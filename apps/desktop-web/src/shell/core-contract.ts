@@ -73,6 +73,11 @@ export interface CoreHandle {
   dispatch<T = unknown>(request: ActionRequest): Promise<ActionResponse<T>>;
   subscribe(cursor: EventCursor | null, handler: (event: EventEnvelope) => void): Unsubscribe;
   capabilities(): Promise<CoreCapabilities>;
+  /**
+   * 清空本账号 IndexedDB（kv/events/outbox）。可选：测试替身可以不实现，
+   * 但真实 WASM 宿主必须实现，否则会话边界只能清 localStorage，清不掉 outbox 与缓存。
+   */
+  clearLocalState?(): Promise<void>;
 }
 
 /** Stable action ids used by G10 screens. Domain owners ratify in G00-03. */

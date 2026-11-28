@@ -336,3 +336,63 @@ beforeEach(() => {
   setTransport(null);
   localStorage.clear();
 });
+describe("H-40：切号时先清本地真相，再读新工作区", () => {
+  it("loadWorkspace 会等 IndexedDB 清理完成才发第一枪", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls: string[] = [];
+    let wiped = false;
+    const core: CoreHandle = {
+      async dispatch<T>(request: ActionRequest): Promise<ActionResponse<T>> {
+        calls.push(request.action_id);
+        if (request.action_id === ACTIONS.conversationsList) {
+          return { ok: true, data: { items: [] } as unknown as T };
+        }
+        if (request.action_id === ACTIONS.relationsList) {
+          return { ok: true, data: { items: [] } as unknown as T };
+        }
+        if (request.action_id === ACTIONS.preferencesGet) {
+          return { ok: true, data: {} as unknown as T };
+        }
+        return { ok: true, data: [] as unknown as T };
+      },
+      subscribe: () => () => undefined,
+      capabilities: async () => ({
+        contract_version: "test",
+        transport: "wasm",
+        actions: [],
+        qr_login: false,
+        secrets_os_backed: false,
+        sync_range: false,
+      }),
+      clearLocalState: async () => {
+        await gate;
+        wiped = true;
+      },
+    };
+    installCoreSession(core);
+    const store = new AppStore();
+    store.sessionBoundary("account-switch");
+    store.applyEvent(
+      envelope("session.state", "user-beta", {
+        phase: "authenticated",
+        account: { user_id: "user-beta", name: "新账号", avatar: "", device_id: "d", session_id: "s" },
+      } satisfies SessionProjection),
+    );
+
+    const loading = store.loadWorkspace(core, "user-beta");
+    await Promise.resolve();
+    expect(wiped).toBe(false);
+    expect(calls).toEqual([]);
+
+    release();
+    await loading;
+    expect(wiped).toBe(true);
+    expect(calls.sort()).toEqual(
+      [ACTIONS.preferencesGet, ACTIONS.conversationsList, ACTIONS.relationsList, ACTIONS.requestsIncoming].sort(),
+    );
+    expect(store.workspaceFor).toBe("user-beta");
+  });
+});

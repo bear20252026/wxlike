@@ -20,6 +20,28 @@ function sessionStore(): Storage | null {
   }
 }
 
+/**
+ * H-40：清掉浏览器侧的会话级 secret 缓存。
+ *
+ * `secrets` 的持久层是 `sessionStorage` 的 `wxlike.session.` 前缀；没有
+ * `sessionStorage` 的环境退回模块内存 Map。退出/切号/换服务器时两者都要
+ * 清，否则新账号仍能按同一个 key 读到旧账号的秘密。返回实际清掉的条目数。
+ */
+export function clearBrowserSecretCache(): number {
+  let removed = memorySecrets.size;
+  memorySecrets.clear();
+  const store = sessionStore();
+  if (store) {
+    for (let i = store.length - 1; i >= 0; i -= 1) {
+      const key = store.key(i);
+      if (!key || !key.startsWith(SESSION_PREFIX)) continue;
+      store.removeItem(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 function notificationApi(): typeof Notification | null {
   const api = (globalThis as { Notification?: typeof Notification }).Notification;
   return typeof api === "function" ? api : null;

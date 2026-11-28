@@ -196,6 +196,30 @@ export function clearLegacySession(): string[] {
   return removed;
 }
 
+/**
+ * H-40：账号本地态的 localStorage 部分。
+ *
+ * `wxlike.` 前缀是 WASM 核心的缓存密钥（`WebSecrets`），`wxlike-web-device`
+ * 是浏览器设备 id，`wxlike-server` 是旧服务器地址。它们都不带账号维度，
+ * 所以退出/切号/换服务器时必须一起清——否则新账号会继承旧账号的设备身份，
+ * 旧密钥也会继续解出旧账号的 IndexedDB 密文。清 Key 不等于清密文：调用方
+ * 还必须等待核心 `clearLocalState()` 清空 IndexedDB。
+ */
+const ACCOUNT_LOCAL_PREFIXES = ["wxlike.", "wxlike-web-", "wxlike-server"] as const;
+
+export function clearAccountLocalStorage(): string[] {
+  if (typeof localStorage === "undefined") return [];
+  const removed: string[] = [];
+  for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+    const key = localStorage.key(i);
+    if (!key) continue;
+    if (!ACCOUNT_LOCAL_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+    removed.push(key);
+    localStorage.removeItem(key);
+  }
+  return removed;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,

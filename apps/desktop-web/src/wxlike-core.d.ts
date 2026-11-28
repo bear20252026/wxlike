@@ -21,6 +21,8 @@ declare module "wxlike-core" {
     /** 一轮 outbox 补发 → {attempted,sent,deferred,failed} JSON 字符串。 */
     pump_once(): Promise<string>;
     retry_outbox(key: string): Promise<boolean>;
+    /** 清空本账号 IndexedDB（kv/events/outbox）；切号、退出前必须等待完成。 */
+    clearLocalState(): Promise<void>;
     set_token(token?: string | null): void;
     /** 每条事件以 JSON 字符串喂 `onEvent`；返回订阅句柄。 */
     subscribe(onEvent: (text: string) => void): Promise<WxlikeSubscription>;

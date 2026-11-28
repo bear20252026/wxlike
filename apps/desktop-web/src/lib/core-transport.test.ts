@@ -44,6 +44,7 @@ import {
   filesRouteCensus,
   installCoreSession,
   miniRouteCensus,
+  purgeAccountLocalState,
   isRoutedOrBlocked,
   resetCoreSession,
   uninstallCoreSession,
@@ -1289,4 +1290,32 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(res.status).not.toBe(0);
     expect(`${res.stderr}${res.stdout}`).toContain("WXLIKE_CORE_TRANSPORT_OVERRIDES");
   });
+  it("purgeAccountLocalState：清 localStorage 账号键，并等核心清 IndexedDB", async () => {
+    localStorage.setItem("wxlike.cache.key", "旧账号的缓存密钥");
+    localStorage.setItem("wxlike-web-device", "web-old-device");
+    sessionStorage.setItem("wxlike.session.cacheKey", "旧账号的会话级密钥");
+    let cleared = 0;
+    const core: CoreHandle = {
+      async dispatch<T>(): Promise<ActionResponse<T>> {
+        return { ok: true, data: null as T };
+      },
+      subscribe: () => () => undefined,
+      capabilities: async () => ({ contract_version: "test", transport: "wasm", actions: [], qr_login: false, secrets_os_backed: false, sync_range: false }),
+      clearLocalState: async () => {
+        cleared += 1;
+      },
+    };
+    installCoreSession(core);
+
+    const result = await purgeAccountLocalState();
+
+    expect(result.core).toBe(true);
+    expect(result.secretsCleared).toBe(1);
+    expect(result.keys.sort()).toEqual(["wxlike-web-device", "wxlike.cache.key"].sort());
+    expect(localStorage.getItem("wxlike.cache.key")).toBeNull();
+    expect(localStorage.getItem("wxlike-web-device")).toBeNull();
+    expect(sessionStorage.getItem("wxlike.session.cacheKey")).toBeNull();
+    expect(cleared).toBe(1);
+  });
+
 });

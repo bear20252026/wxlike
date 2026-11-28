@@ -337,6 +337,20 @@ mod bindgen_entry {
             self.transport.set_token(token);
         }
 
+        /// 清空本账号的本地真相：IndexedDB 的 `kv`/`events`（含 outbox、
+        /// 游标与敏感缓存密文）。宿主在退出/切号/换服务器时调用，**必须在
+        /// 加载新工作区之前完成**；失败要如实拒绝，不能把“没清掉”说成清掉了。
+        ///
+        /// 只清本地，不碰服务端。token 由之前（或之后的）`set_token` 负责。
+        pub async fn clear_local_state(&self) -> Result<(), JsValue> {
+            self.session
+                .ports()
+                .store
+                .purge()
+                .await
+                .map_err(|err| JsValue::from_str(&format!("清空本地状态失败：{err}")))
+        }
+
         /// 订阅事件流：每条事件以 `EventEnvelope` 的 JSON 字符串喂给 `on_event`。
         ///
         /// 实时通道直接开 WebSocket（`ws(s)://<host>/ws`，与服务端网关对齐）；

@@ -169,7 +169,10 @@ describe("desktop workspace generation races (H-23)", () => {
 
     const refresh = store.refreshSession(core);
     core.resolve<SessionProjection>(ACTIONS.sessionProjection, account("user-beta"));
-    // refreshSession 拿到投影后会进入 loadWorkspace；先让四路请求挂上再喂空数据。
+    // refreshSession 拿到投影后会进入 loadWorkspace；H-40 的本地态清理要
+    // 先落地，再让四路请求挂上。
+    await Promise.resolve();
+    await store.awaitAccountPurge();
     await Promise.resolve();
     for (const action of [
       ACTIONS.conversationsList,

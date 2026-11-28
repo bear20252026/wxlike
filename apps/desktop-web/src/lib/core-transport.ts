@@ -30,6 +30,7 @@
 import {
   ApiError,
   blockedError,
+  clearAccountLocalStorage,
   clearLegacySession,
   fetchTransport,
   isCoreOnlyPath,
@@ -39,6 +40,7 @@ import {
   type Transport,
 } from "./http";
 import { newRequest, ACTIONS, type CoreHandle, type DomainError } from "../shell/core-contract";
+import { clearBrowserSecretCache } from "../shell/platform/web-platform";
 
 /**
  * 钱包 action 的名字只在 `shell/core-contract.ts` 的 `ACTIONS` 里有一份；这里只是
@@ -204,6 +206,60 @@ export function resetCoreSession(reason: string): {
   };
   const clearedKeys = clearLegacySession();
   return { generation: session.generation, dropped, clearedKeys, reason };
+}
+
+/**
+ * H-40: 清本账号的完整本地状态。
+ *
+ * localStorage 部分（缓存密钥、设备 id、旧服务器地址）在这里同步清；
+ * IndexedDB 部分（ outbox / 事件 / 敏感缓存密文）走核心
+ * `clearLocalState()`。必须 await 这个函数，才能加载新账号的工作区。
+ * 核心没有 clearLocalState（测试替身或旧产物）时只清 localStorage，
+ * 并如实记错误；不能把“没清”说成“清了”。
+ */
+export interface AccountLocalPurge {
+  /** 实际删掉的 localStorage 键。 */
+  keys: string[];
+  /** IndexedDB 是否已经被核心清空。 */
+  core: boolean;
+  /** sessionStorage/内存里清掉的会话级 secret 条目数。 */
+  secretsCleared: number;
+  /** 核心清空失败时的原因；成功为 undefined。 */
+  error?: string;
+}
+
+/** 浏览器侧（localStorage/sessionStorage/内存）的清理结果。 */
+export interface AccountBrowserState {
+  keys: string[];
+  secretsCleared: number;
+}
+
+/** 同步清 localStorage 的账号键与 sessionStorage/内存的 secret 缓存。 */
+export function clearAccountBrowserState(): AccountBrowserState {
+  return {
+    keys: clearAccountLocalStorage(),
+    secretsCleared: clearBrowserSecretCache(),
+  };
+}
+
+/** 只清核心 IndexedDB；不抛异常，把失败原因交给调用方展示。 */
+export async function clearCoreLocalState(): Promise<{ core: boolean; error?: string }> {
+  const core = session.core;
+  if (!core || typeof core.clearLocalState !== "function") {
+    return { core: false, error: "核心未提供 clearLocalState" };
+  }
+  try {
+    await core.clearLocalState();
+    return { core: true };
+  } catch (error) {
+    return { core: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function purgeAccountLocalState(): Promise<AccountLocalPurge> {
+  const local = clearAccountBrowserState();
+  const status = await clearCoreLocalState();
+  return { ...local, ...status };
 }
 
 export function coreSessionSnapshot(): CoreSessionSnapshot {

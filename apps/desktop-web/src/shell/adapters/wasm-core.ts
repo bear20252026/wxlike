@@ -55,6 +55,8 @@ interface WasmCoreInstance {
   shutdown(): void;
   set_token?(token?: string | null): void;
   retry_outbox?(key: string): Promise<boolean>;
+  /** 清空本账号 IndexedDB（kv/events/outbox）。旧产物可能没有。 */
+  clear_local_state?(): Promise<void>;
 }
 
 export interface WasmCoreOptions {
@@ -192,6 +194,13 @@ export async function createWasmCore(options: WasmCoreOptions = {}): Promise<Cor
         sync_range: Boolean(raw.sync_range),
         notes: Array.isArray(raw.notes) ? raw.notes : undefined,
       };
+    },
+
+    async clearLocalState(): Promise<void> {
+      if (typeof instance.clear_local_state !== "function") {
+        throw new Error("WASM 核心未提供 clear_local_state（产物过旧）");
+      }
+      await instance.clear_local_state();
     },
   };
 }

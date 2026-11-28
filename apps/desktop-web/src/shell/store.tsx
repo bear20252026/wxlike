@@ -32,10 +32,13 @@ import type {
 import type { FixtureCore } from "./adapters/fixture/fixture-core";
 import type { PlatformPort } from "./platform/port";
 import {
+  clearAccountBrowserState,
+  clearCoreLocalState,
   coreSessionSnapshot,
   installCoreSession,
   resetCoreSession,
   uninstallCoreSession,
+  type AccountLocalPurge,
 } from "../lib/core-transport";
 
 export interface Toast {
@@ -55,6 +58,14 @@ export interface SessionBoundaryReport {
   dropped: number;
   /** 实际从 localStorage 抹掉的遗留会话键。 */
   clearedKeys: string[];
+  /** localStorage 中账号级密钥/设备 id/旧服务器地址实际删掉的键。 */
+  localStateKeys: string[];
+  /** IndexedDB（ outbox/事件/敏感缓存）是否已被核心清空。 */
+  localStatePurged: boolean;
+  /** 浏览器 sessionStorage/内存里清掉的会话级 secret 条目数。 */
+  localStateSecrets: number;
+  /** 核心清空失败的原因；成功为 undefined。 */
+  localStateError?: string;
   /** 被清掉的各域内存态条目数（会话列表/消息/联系人/申请/偏好）。 */
   clearedDomains: number;
 }
@@ -120,6 +131,9 @@ export class AppStore {
   private listeners = new Set<Listener>();
   private toastSeq = 0;
 
+  /** 本会话边界发起的本地态清理；新账号加载工作区前必须 await 它。 */
+  private accountPurge: Promise<AccountLocalPurge> | null = null;
+
   getSnapshot = (): AppState => this.state;
 
   subscribe = (listener: Listener): (() => void) => {
@@ -165,6 +179,13 @@ export class AppStore {
       (current.requests.length > 0 ? 1 : 0) +
       (current.preferences ? 1 : 0);
     const reset = resetCoreSession(reason);
+    // 本地 key/secret 立即清；核心 IndexedDB 清空串行执行，避免上一个账号的
+    // 清空晚到、把新账号刚写回的数据又抹掉。
+    const local = clearAccountBrowserState();
+    const purge = (this.accountPurge ?? Promise.resolve())
+      .then(() => clearCoreLocalState())
+      .then((status) => ({ ...local, ...status }));
+    this.accountPurge = purge;
     this.workspaceFor = null;
     this.workspaceFailureNoted = false;
     const report: SessionBoundaryReport = {
@@ -173,6 +194,9 @@ export class AppStore {
       dropped: reset.dropped,
       clearedKeys: reset.clearedKeys,
       clearedDomains,
+      localStateKeys: local.keys,
+      localStatePurged: false,
+      localStateSecrets: local.secretsCleared,
     };
     this.set({
       sessionBoundary: report,
@@ -184,7 +208,26 @@ export class AppStore {
       unreadTotal: 0,
       qr: null,
     });
+    // H-40：核心清 IndexedDB 是异步的；报告先按“待完成”写，落地后再更新。
+    // 新账号加载工作区会在 loadWorkspace 的 await accountPurge 处等它。
+    void purge.then((result) => {
+      if (this.state.sessionBoundary?.generation !== report.generation) return;
+      this.set({
+        sessionBoundary: {
+          ...report,
+          localStateKeys: result.keys,
+          localStatePurged: result.core,
+          localStateSecrets: result.secretsCleared,
+          localStateError: result.error,
+        },
+      });
+    });
     return report;
+  }
+
+  /** 等本会话边界的 IndexedDB 清理落地；测试与组合根用它避免竞态。 */
+  async awaitAccountPurge(): Promise<AccountLocalPurge> {
+    return this.accountPurge ?? { keys: [], secretsCleared: 0, core: false, error: "no session boundary yet" };
   }
 
   applyEvent(event: EventEnvelope): void {
@@ -333,7 +376,6 @@ export class AppStore {
   private workspaceFailureNoted = false;
 
   async loadWorkspace(core: CoreHandle, accountId?: string): Promise<void> {
-    const generation = coreSessionSnapshot().generation;
     const target =
       accountId ??
       (this.state.session.phase === "authenticated" ? this.state.session.account?.user_id ?? null : null);
@@ -342,6 +384,9 @@ export class AppStore {
     if (this.workspaceFor !== null && target !== null && this.workspaceFor !== target) {
       this.sessionBoundary("account-switch");
     }
+    // H-40：旧账号的本地真相可能还在清，先等它落地，再读工作区。
+    if (this.accountPurge) await this.accountPurge;
+    const generation = coreSessionSnapshot().generation;
     const [preferences, conversations, contacts, requests] = await Promise.all([
       core.dispatch<Preferences>(newRequest(ACTIONS.preferencesGet, {})),
       core.dispatch<Page<Conversation>>(newRequest(ACTIONS.conversationsList, { filter: "all", limit: 100 })),
