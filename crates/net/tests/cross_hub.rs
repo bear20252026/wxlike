@@ -217,3 +217,86 @@ async fn a_remote_delivery_receipt_retires_the_source_outbox() {
     .await
     .expect("source outbox retires after the receipt");
 }
+
+/// H-35：一个 hub 的 backlog 额度满了，不能把同一次广播里其他 hub 的投递
+/// 一起中断。
+///
+/// 这里用一个只对 hub-b 队列失败的 `MessageQueue` 包住内存后端：hub-a 发起
+/// 服务端广播时，hub-b 这一份会拿到预算错误，但 hub-c 上的 carol 仍然必须
+/// 收到；错误最终还是要抛给调用方（不吞错），只是排在其余 hub 投完之后。
+#[tokio::test]
+async fn one_hub_over_budget_does_not_starve_the_others() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BudgetedMq {
+        inner: Arc<MemoryMq>,
+        fail_for: String,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl wxlike_mq::MessageQueue for BudgetedMq {
+        async fn publish(&self, queue: &str, payload: Vec<u8>) -> anyhow::Result<()> {
+            if queue == self.fail_for {
+                self.attempts.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("mq backlog budget exceeded: global limit 0 entries");
+            }
+            self.inner.publish(queue, payload).await
+        }
+
+        async fn consume(&self, queue: &str) -> anyhow::Result<Vec<u8>> {
+            self.inner.consume(queue).await
+        }
+    }
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mq = Arc::new(BudgetedMq {
+        inner: Arc::new(MemoryMq::new()),
+        fail_for: wxlike_mq::hub_queue("hub-b"),
+        attempts: attempts.clone(),
+    });
+    let router = MqRouter::new(mq, MemoryRoutes::new());
+
+    let hub_a = run_mq_hub("hub-a", "127.0.0.1:0".parse().unwrap(), router.clone())
+        .await
+        .unwrap();
+    let hub_b = run_mq_hub("hub-b", "127.0.0.1:0".parse().unwrap(), router.clone())
+        .await
+        .unwrap();
+    let hub_c = run_mq_hub("hub-c", "127.0.0.1:0".parse().unwrap(), router)
+        .await
+        .unwrap();
+
+    // 连接本身要在整个用例期间活着（断了 hub 就不知道这些用户在线了）。
+    let _alice = Client::connect(hub_a.local_addr().unwrap(), "localhost", "alice")
+        .await
+        .unwrap();
+    let bob = Client::connect(hub_b.local_addr().unwrap(), "localhost", "bob")
+        .await
+        .unwrap();
+    let carol = Client::connect(hub_c.local_addr().unwrap(), "localhost", "carol")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let err = hub_a
+        .handle()
+        .publish(&Envelope::text("room", "system", 2, "budgeted broadcast"))
+        .await
+        .expect_err("预算错误必须报给调用方");
+    assert!(err.to_string().contains("budget"), "{err}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1, "失败的那一份只投一次");
+
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), carol.next_envelope())
+        .await
+        .expect("hub-c 不应被 hub-b 的预算错误饿死")
+        .unwrap();
+    assert_eq!(got.sender, "system");
+    // hub-b 没拿到那一份是预期内的：广播本来就是尽力而为，权威状态靠信箱/历史补拉。
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), bob.next_envelope())
+            .await
+            .is_err(),
+        "hub-b 的队列写失败了就不该收到"
+    );
+}

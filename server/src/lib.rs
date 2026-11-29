@@ -793,12 +793,20 @@ async fn build_mq_router(mq_mode: &str) -> anyhow::Result<wxlike_mq::MqRouter> {
             {
                 let url = std::env::var("WXLIKE_REDIS_URL")
                     .unwrap_or_else(|_| "redis://127.0.0.1:6379".into());
+                // H-35：所有 hub 队列的合计额度。超了就让 `publish` 直接失败，
+                // 由发送方承受背压；绝不靠裁剪已有条目腾地方。
+                let max_backlog = std::env::var("WXLIKE_MQ_MAX_BACKLOG")
+                    .ok()
+                    .and_then(|raw| raw.trim().parse::<u64>().ok())
+                    .filter(|n| *n > 0)
+                    .unwrap_or(wxlike_mq::streams::DEFAULT_MAX_BACKLOG);
                 // Streams, not lists: entries stay pending until the hub has
                 // delivered them, and the reclaim patrol recovers what a dead
                 // hub left in flight.
                 let streams =
                     wxlike_mq::streams::RedisStreamsMq::connect(&url, Some(&url_consumer(&url)))?
-                        .with_timeouts(5_000, wxlike_net::DEFAULT_CLAIM_IDLE_MS);
+                        .with_timeouts(5_000, wxlike_net::DEFAULT_CLAIM_IDLE_MS)
+                        .with_backlog_budget(max_backlog);
                 let streams = Arc::new(streams);
                 let routes = Arc::new(wxlike_mq::redis_backend::RedisRoutes::connect(&url)?);
                 Ok(wxlike_mq::MqRouter::with_reliable(

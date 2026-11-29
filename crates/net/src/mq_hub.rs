@@ -2603,14 +2603,27 @@ async fn route_envelope(
         // broadcast: everyone local (minus the sender) plus every other hub
         deliver_local(state, env).await;
         let frame = WireFrame::Msg(env.clone()).to_bytes()?;
+        // 一个 hub 的 backlog 额度满，不该把后面还在额度内的 hub 一起饿死：
+        // 逐个投，记下第一个错误，投完再把错误抛给调用方（发布计数/重试交给
+        // 上层，这里不吞错）。
+        let mut first_err: Option<anyhow::Error> = None;
         for other in state.router.routes.list_hubs().await? {
-            if other != state.hub_id {
-                state
-                    .router
-                    .mq
-                    .publish(&hub_queue(&other), frame.clone())
-                    .await?;
+            if other == state.hub_id {
+                continue;
             }
+            if let Err(err) = state
+                .router
+                .mq
+                .publish(&hub_queue(&other), frame.clone())
+                .await
+            {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
         return Ok(());
     }

@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use wxlike_mq::streams::BacklogBudget;
 use wxlike_mq::{MessageQueue, ReliableQueue};
 
 fn redis_url() -> Option<String> {
@@ -222,4 +223,70 @@ async fn streams_retention_never_trims_pending() {
     for (id, _) in &reclaimed {
         mq.ack(&queue, id).await.unwrap();
     }
+}
+
+/// H-35：全局额度满了就拒绝**新**发布——不是裁旧条目。
+///
+/// 用进程内账本（`MemoryBacklog`）钉住语义，走的是真 Redis 的 `XADD`：
+/// 预算 3 时前三次进得去，第四次在碰 Redis 之前就被拒；ack 掉最老的一条、
+/// 触发一次精确裁剪后额度归还，发布恢复。
+#[tokio::test]
+#[ignore = "requires REDIS_URL"]
+async fn streams_backlog_budget_rejects_then_recovers() {
+    let url = require_redis!();
+    let queue = unique_queue("budget");
+    let budget = wxlike_mq::streams::MemoryBacklog::new(3);
+    let mq = wxlike_mq::streams::RedisStreamsMq::connect(&url, Some("budget-consumer"))
+        .unwrap()
+        .with_timeouts(2_000, 1_000)
+        // 每次 ack / publish 都扫一遍，测试不用等 256 次
+        .with_retention(1, 1)
+        .with_backlog(budget);
+
+    for i in 0..3u8 {
+        mq.publish(&queue, vec![b'b', i]).await.unwrap();
+    }
+    assert_eq!(mq.backlog_total().await, 3);
+    let err = mq
+        .publish(&queue, b"over budget".to_vec())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("budget"), "{err}");
+    assert_eq!(
+        mq.stream_len(&queue).await.unwrap(),
+        3,
+        "被拒的发布不能落库，也不能为了腾地方裁掉旧条目"
+    );
+
+    // 消费并 ack 最老的一条：ack 触发 sweep，额度吃紧时走精确裁剪，
+    // 物理行删掉后额度归还。
+    let (id, _) = read_within(&mq, &queue).await;
+    mq.ack(&queue, &id).await.unwrap();
+    assert_eq!(mq.backlog_total().await, 2, "ack + 精确裁剪后归还一格");
+    assert_eq!(mq.stream_len(&queue).await.unwrap(), 2);
+
+    mq.publish(&queue, b"fits again".to_vec()).await.unwrap();
+    assert_eq!(mq.backlog_total().await, 3);
+}
+
+/// H-35：`RedisBacklog` 是跨进程共享的计数器，占额/归还必须对得上。
+///
+/// 只断言**增量**：全局 key 可能被同一次运行里的其他用例动过，绝对值不可靠。
+#[tokio::test]
+#[ignore = "requires REDIS_URL"]
+async fn redis_backlog_counts_across_instances() {
+    let url = require_redis!();
+    let stream = unique_queue("ledger");
+    let client = redis::Client::open(url.as_str()).unwrap();
+    let a = wxlike_mq::streams::RedisBacklog::new(client.clone(), 1_000_000);
+    let b = wxlike_mq::streams::RedisBacklog::new(client, 1_000_000);
+
+    let base = a.total().await;
+    a.reserve(&stream).await.unwrap();
+    b.reserve(&stream).await.unwrap();
+    assert_eq!(a.total().await, base + 2, "两个实例共用一个计数器");
+    assert_eq!(b.total().await, base + 2);
+
+    b.release(2).await;
+    assert_eq!(a.total().await, base, "归还后回到基线");
 }

@@ -89,6 +89,8 @@ WXLIKE_QUIC      QUIC 绑定（默认 0.0.0.0:9443）
 WXLIKE_HUB_ID    hub 标识（多节点时区分）
 WXLIKE_MQ        memory | redis
 WXLIKE_REDIS_URL redis://127.0.0.1:6379
+WXLIKE_MQ_MAX_BACKLOG  所有 hub 队列合计的 backlog 上限（默认 200000 条）：
+                 满了 publish 直接失败形成背压，绝不裁剪未投递/未 ack 的条目
 WXLIKE_LOG       日志过滤，如 "wxlike_server=debug,info"
 
 # 通话相关
