@@ -340,46 +340,67 @@ impl MediaService {
     }
 
     pub fn restore_file(&self, user_id: &str, file_id: &str) -> Result<()> {
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let file = self.trashed_file_row(user_id, file_id)?;
         let now = now_ms();
-        {
-            let c = self.db.lock();
-            c.execute(
-                "UPDATE media_file SET trashed_at = NULL, updated_at = ?1
-                 WHERE file_id = ?2 AND owner = ?3",
-                params![now, file_id, user_id],
-            )?;
-            let audience = Audience::User {
-                id: user_id.to_string(),
-            };
-            let spec = RefSpec {
-                ref_type: RefType::File,
-                ext_id: file_id,
-                owner: user_id,
-                audience: &audience,
-                purpose: Purpose::File,
-            };
-            add_ref_conn(&c, &file.object_id, &spec, now)?;
+        let object = self.object(&file.object_id)?;
+        if !object.ready() {
+            return Err(MediaError::Gone("the object is no longer available".into()));
         }
+        if self.store.size(&file.object_id)?.is_none() {
+            return Err(MediaError::Gone("the object bytes are missing".into()));
+        }
+        let mut c = self.db.lock();
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE media_file SET trashed_at = NULL, updated_at = ?1
+             WHERE file_id = ?2 AND owner = ?3 AND trashed_at IS NOT NULL",
+            params![now, file_id, user_id],
+        )?;
+        if changed == 0 {
+            return Err(MediaError::NotFound);
+        }
+        let audience = Audience::User {
+            id: user_id.to_string(),
+        };
+        let spec = RefSpec {
+            ref_type: RefType::File,
+            ext_id: file_id,
+            owner: user_id,
+            audience: &audience,
+            purpose: Purpose::File,
+        };
+        add_ref_conn(&tx, &file.object_id, &spec, now)?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Hard delete from the recycle bin. Only this removes the file row and the
     /// object reference; GC then frees the blob if nothing else needs it.
     pub fn purge_file(&self, user_id: &str, file_id: &str) -> Result<()> {
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let file = self.trashed_file_row(user_id, file_id)?;
         let now = now_ms();
         {
-            let c = self.db.lock();
-            let changed = c.execute(
+            let mut c = self.db.lock();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
                 "DELETE FROM media_file WHERE file_id = ?1 AND owner = ?2 AND trashed_at IS NOT NULL",
                 params![file_id, user_id],
             )?;
             if changed == 0 {
                 return Err(MediaError::NotFound);
             }
-            remove_ref_conn(&c, &file.object_id, RefType::File, file_id, now)?;
+            remove_ref_conn(&tx, &file.object_id, RefType::File, file_id, now)?;
+            tx.commit()?;
         }
+        drop(_lifecycle);
         self.gc_object(&file.object_id).map(|_| ())
     }
 
@@ -399,40 +420,64 @@ impl MediaService {
     /// an object is marked deleted only when no active ref, non-trashed file
     /// or live share points at it. The blob is removed after commit.
     pub fn gc_object(&self, object_id: &str) -> Result<bool> {
-        let mut c = self.db.lock();
-        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let live_refs: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
-            params![object_id],
-            |row| row.get(0),
-        )?;
-        let live_files: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM media_file WHERE object_id = ?1",
-            params![object_id],
-            |row| row.get(0),
-        )?;
-        let live_shares: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM media_share
-             WHERE object_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
-            params![object_id, now_ms()],
-            |row| row.get(0),
-        )?;
-        if live_refs + live_files + live_shares > 0 {
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (changed, should_delete) = {
+            let mut c = self.db.lock();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let live_refs: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
+                params![object_id],
+                |row| row.get(0),
+            )?;
+            let live_files: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM media_file WHERE object_id = ?1",
+                params![object_id],
+                |row| row.get(0),
+            )?;
+            let live_shares: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM media_share
+                 WHERE object_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
+                params![object_id, now_ms()],
+                |row| row.get(0),
+            )?;
+            if live_refs + live_files + live_shares > 0 {
+                tx.commit()?;
+                return Ok(false);
+            }
+            let status: Option<String> = tx
+                .query_row(
+                    "SELECT status FROM media_object WHERE object_id = ?1",
+                    params![object_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let changed = if status.as_deref() == Some("ready") {
+                tx.execute(
+                    "UPDATE media_object SET status = 'deleted', deleted_at = ?1
+                     WHERE object_id = ?2 AND status = 'ready'",
+                    params![now_ms(), object_id],
+                )?
+            } else {
+                0
+            };
+            let should_delete = changed > 0 || status.as_deref() == Some("deleted");
             tx.commit()?;
+            (changed, should_delete)
+        };
+        if !should_delete {
             return Ok(false);
         }
-        let changed = tx.execute(
-            "UPDATE media_object SET status = 'deleted', deleted_at = ?1
-             WHERE object_id = ?2 AND status = 'ready'",
-            params![now_ms(), object_id],
-        )?;
-        tx.commit()?;
-        drop(c);
-        if changed > 0 {
-            self.purge_derived_for_source(object_id)?;
-            self.store.delete(object_id)?;
-        }
-        Ok(changed > 0)
+        // Keep the lifecycle guard through the unlink. A concurrent
+        // `finish_upload` that tries to revive the row waits here; if it
+        // arrives after the bytes are gone it sees `Gone` instead of
+        // publishing a file row over a missing blob.
+        let removed = self.store.delete(object_id)?;
+        drop(_lifecycle);
+        self.purge_derived_for_source(object_id)?;
+        Ok(changed > 0 || removed)
     }
 
     pub fn create_share(
@@ -442,6 +487,10 @@ impl MediaService {
         ttl_ms: i64,
         audience: Option<Audience>,
     ) -> Result<ShareGrant> {
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let file = self.file_row(user_id, file_id)?;
         let ttl = ttl_ms.clamp(SHARE_MIN_TTL_MS, self.config.share_ttl_ms);
         let now = now_ms();
@@ -546,6 +595,10 @@ impl MediaService {
         audience: Audience,
         purpose: Purpose,
     ) -> Result<()> {
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         self.authorize_read(user_id, object_id)?;
         let now = now_ms();
         let c = self.db.lock();

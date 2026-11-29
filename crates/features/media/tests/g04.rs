@@ -434,6 +434,186 @@ fn trash_keeps_history_refs_and_purge_collects() {
 }
 
 #[test]
+fn reupload_revives_a_gc_deleted_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path());
+    let first = upload(
+        &service,
+        "u1",
+        "revive.txt",
+        "text/plain",
+        Purpose::File,
+        b"revive",
+    );
+    service.trash_file("u1", &first.file_id).unwrap();
+    service.purge_file("u1", &first.file_id).unwrap();
+    let deleted = service.object(&first.object_id).unwrap();
+    assert_eq!(deleted.status, "deleted");
+    assert!(service.open_object(&first.object_id).unwrap().is_none());
+
+    let second = upload(
+        &service,
+        "u1",
+        "revive.txt",
+        "text/plain",
+        Purpose::File,
+        b"revive",
+    );
+    assert_eq!(second.object_id, first.object_id);
+    assert!(
+        second.newly_stored,
+        "the deleted row must not count as a usable hit"
+    );
+    assert_eq!(service.object(&first.object_id).unwrap().status, "ready");
+    assert!(service.open_object(&first.object_id).unwrap().is_some());
+    service.authorize_read("u1", &first.object_id).unwrap();
+}
+
+#[test]
+fn restore_refuses_an_object_marked_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("media.sqlite");
+    let service = MediaService::open(
+        MediaConfig::new(dir.path()),
+        Some(db_path.to_str().unwrap()),
+        Arc::new(Port::default()),
+    )
+    .unwrap();
+    let done = upload(
+        &service,
+        "u1",
+        "gone.txt",
+        "text/plain",
+        Purpose::File,
+        b"gone",
+    );
+    service.trash_file("u1", &done.file_id).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE media_object SET status = 'deleted', deleted_at = 1
+             WHERE object_id = ?1",
+            [done.object_id.as_str()],
+        )
+        .unwrap();
+    }
+    let error = service.restore_file("u1", &done.file_id).unwrap_err();
+    assert!(matches!(error, MediaError::Gone(_)), "{error:?}");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let trashed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM media_file
+             WHERE file_id = ?1 AND trashed_at IS NOT NULL",
+            [done.file_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(trashed, 1, "a refused restore must not untrash the row");
+    let active_file_refs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM media_ref
+             WHERE object_id = ?1 AND ref_type = 'file' AND deleted_at IS NULL",
+            [done.object_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        active_file_refs, 0,
+        "no reference may point at a deleted object"
+    );
+}
+
+#[test]
+fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let objects = dir.path().join("objects");
+    let db = dir.path().join("media.db");
+    let entered = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let store = Arc::new(GcBlockStore {
+        inner: LocalObjectStore::new(&objects).unwrap(),
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    });
+    let service = Arc::new(
+        MediaService::open(
+            MediaConfig::new(&objects),
+            Some(db.to_str().unwrap()),
+            Arc::new(Port::default()),
+        )
+        .unwrap()
+        .with_store(store),
+    );
+    // Stage the second upload while the object is still absent. If we started
+    // it after GC marked the row deleted, `upload_start` would block on the
+    // lifecycle guard itself and prove nothing about the completion path.
+    let second = service
+        .upload_start(
+            "u1",
+            UploadStart {
+                purpose: Purpose::File,
+                name: "race.txt".into(),
+                size: 4,
+                mime: "text/plain".into(),
+                digest: ids::sha256_hex(b"race"),
+            },
+        )
+        .unwrap();
+    assert_eq!(second.status, UploadStatus::Open);
+    service
+        .upload_chunk("u1", &second.upload_id, 0, b"race", None)
+        .unwrap();
+    let first = upload(
+        &service,
+        "u1",
+        "race.txt",
+        "text/plain",
+        Purpose::File,
+        b"race",
+    );
+    service.trash_file("u1", &first.file_id).unwrap();
+    let purge = {
+        let service = Arc::clone(&service);
+        let file_id = first.file_id.clone();
+        std::thread::spawn(move || service.purge_file("u1", &file_id))
+    };
+    wait_for(&entered);
+
+    let releaser = {
+        let release = Arc::clone(&release);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap_or_else(|error| error.into_inner()) = true;
+            cv.notify_all();
+        })
+    };
+    let first_attempt =
+        service.upload_complete("u1", &second.upload_id, Some(&ids::sha256_hex(b"race")));
+    releaser.join().unwrap();
+    purge.join().unwrap().unwrap();
+    let completed = match first_attempt {
+        Ok(completed) => completed,
+        Err(error) => {
+            assert!(matches!(error, MediaError::Gone(_)), "{error:?}");
+            service
+                .upload_complete("u1", &second.upload_id, Some(&ids::sha256_hex(b"race")))
+                .unwrap()
+        }
+    };
+    assert_eq!(completed.object_id, first.object_id);
+    assert_eq!(service.object(&first.object_id).unwrap().status, "ready");
+    assert!(service.open_object(&first.object_id).unwrap().is_some());
+    service.authorize_read("u1", &first.object_id).unwrap();
+    let page = service.list_files("u1", FileListQuery::default()).unwrap();
+    assert_eq!(
+        page.items.len(),
+        1,
+        "the revived upload must own exactly one file row"
+    );
+}
+
+#[test]
 fn shares_are_revocable_bearer_references() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
@@ -1465,6 +1645,63 @@ impl ObjectStore for FaultStore {
 
     fn cache_path(&self, key: &str) -> std::path::PathBuf {
         self.inner.cache_path(key)
+    }
+}
+
+/// 在 `delete` 入口停住，用来把 GC 的“标记已删 -> 物理 unlink”窗口拉长，
+/// 验证新的 upload 只能等待，不能在窗口里挂出一条指向缺失字节的文件行。
+struct GcBlockStore {
+    inner: LocalObjectStore,
+    entered: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl ObjectStore for GcBlockStore {
+    fn put_file(&self, object_id: &str, source: &Path) -> Result<u64> {
+        self.inner.put_file(object_id, source)
+    }
+    fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
+        self.inner.put_bytes(object_id, bytes)
+    }
+    fn open(&self, object_id: &str) -> Result<Option<std::fs::File>> {
+        self.inner.open(object_id)
+    }
+    fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>> {
+        self.inner.read_range(object_id, start, len)
+    }
+    fn size(&self, object_id: &str) -> Result<Option<u64>> {
+        self.inner.size(object_id)
+    }
+    fn delete(&self, object_id: &str) -> Result<bool> {
+        let (lock, cv) = &*self.entered;
+        let mut entered = lock.lock().unwrap_or_else(|error| error.into_inner());
+        *entered = true;
+        cv.notify_all();
+        drop(entered);
+        let (lock, cv) = &*self.release;
+        let mut release = lock.lock().unwrap_or_else(|error| error.into_inner());
+        while !*release {
+            release = cv.wait(release).unwrap_or_else(|error| error.into_inner());
+        }
+        drop(release);
+        self.inner.delete(object_id)
+    }
+    fn upload_path(&self, upload_id: &str) -> std::path::PathBuf {
+        self.inner.upload_path(upload_id)
+    }
+    fn work_path(&self, job_id: &str) -> std::path::PathBuf {
+        self.inner.work_path(job_id)
+    }
+    fn cache_path(&self, key: &str) -> std::path::PathBuf {
+        self.inner.cache_path(key)
+    }
+}
+
+fn wait_for(flag: &Arc<(Mutex<bool>, std::sync::Condvar)>) {
+    let (lock, cv) = &**flag;
+    let mut ready = lock.lock().unwrap_or_else(|error| error.into_inner());
+    while !*ready {
+        ready = cv.wait(ready).unwrap_or_else(|error| error.into_inner());
     }
 }
 

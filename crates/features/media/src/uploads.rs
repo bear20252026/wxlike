@@ -8,7 +8,7 @@
 
 use std::io::{Seek as _, SeekFrom, Write as _};
 
-use rusqlite::{params, OptionalExtension as _};
+use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::access::{add_ref_conn, object_by_id_conn, RefSpec};
@@ -194,6 +194,10 @@ impl MediaService {
         digest: &str,
         size: u64,
     ) -> Result<()> {
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let Some(record) = object_by_id_conn(&self.db.lock(), digest)? else {
             return Ok(());
         };
@@ -201,7 +205,7 @@ impl MediaService {
             return Ok(());
         }
         let row = self.upload_row(owner_id, upload_id)?;
-        self.finish_upload(&row, digest, size).map(|_| ())
+        self.finish_upload_locked(&row, digest, size).map(|_| ())
     }
 
     fn check_upload_quota(&self, owner_id: &str, incoming: u64) -> Result<()> {
@@ -442,7 +446,7 @@ impl MediaService {
         if size != row.declared_size {
             return Err(MediaError::Tampered("staged size mismatch".into()));
         }
-        let existed = self.store.size(&computed)?.is_some() || self.object_exists(&computed)?;
+        let existed = self.store.size(&computed)?.is_some() && self.object_exists(&computed)?;
         self.store.put_file(&computed, &temp)?;
         let file_id = self.finish_upload(&row, &computed, size)?;
         std::fs::remove_file(&temp).ok();
@@ -475,19 +479,42 @@ impl MediaService {
     }
 
     pub(crate) fn object_exists(&self, object_id: &str) -> Result<bool> {
-        Ok(object_by_id_conn(&self.db.lock(), object_id)?.is_some())
+        Ok(object_by_id_conn(&self.db.lock(), object_id)?.is_some_and(|object| object.ready()))
     }
 
     fn finish_upload(&self, row: &UploadRow, object_id: &str, size: u64) -> Result<String> {
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.finish_upload_locked(row, object_id, size)
+    }
+
+    /// Caller holds [`MediaService::object_lifecycle`]. The guard is what makes
+    /// the blob-existence check and the `deleted -> ready` revival one atomic
+    /// decision with respect to `gc_object`/`restore_file`.
+    fn finish_upload_locked(&self, row: &UploadRow, object_id: &str, size: u64) -> Result<String> {
+        let existing = object_by_id_conn(&self.db.lock(), object_id)?;
+        if existing.as_ref().is_some_and(|object| !object.ready())
+            && self.store.size(object_id)?.is_none()
+        {
+            return Err(MediaError::Gone(
+                "the object bytes are no longer available".into(),
+            ));
+        }
         let now = now_ms();
         let file_id = format!("file_{}", row.upload_id);
         let category = category_for(row.purpose, &row.mime);
-        let c = self.db.lock();
-        c.execute(
+        let mut c = self.db.lock();
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO media_object
                 (object_id, owner, size, digest, mime, status, access_epoch, created_at)
              VALUES(?1, ?2, ?3, ?4, ?5, 'ready', 0, ?6)
-             ON CONFLICT(object_id) DO NOTHING",
+             ON CONFLICT(object_id) DO UPDATE
+                 SET owner = excluded.owner, size = excluded.size, mime = excluded.mime,
+                     status = 'ready', deleted_at = NULL
+                 WHERE media_object.status = 'deleted'",
             params![object_id, row.owner, size as i64, object_id, row.mime, now],
         )?;
         let audience = Audience::User {
@@ -500,8 +527,8 @@ impl MediaService {
             audience: &audience,
             purpose: row.purpose,
         };
-        add_ref_conn(&c, object_id, &spec, now)?;
-        c.execute(
+        add_ref_conn(&tx, object_id, &spec, now)?;
+        tx.execute(
             "INSERT OR IGNORE INTO media_file
                 (file_id, object_id, owner, name, folder, category, size, created_at, updated_at)
              VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?7)",
@@ -515,11 +542,12 @@ impl MediaService {
                 now
             ],
         )?;
-        c.execute(
+        tx.execute(
             "UPDATE media_upload SET status = 'completed', object_id = ?1, updated_at = ?2
              WHERE upload_id = ?3",
             params![object_id, now, row.upload_id],
         )?;
+        tx.commit()?;
         Ok(file_id)
     }
 

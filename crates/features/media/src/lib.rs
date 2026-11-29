@@ -130,6 +130,11 @@ pub struct MediaService {
     pub(crate) keys: Arc<dyn KeyEscrowPort>,
     pub(crate) runner: Arc<dyn processing::TransformRunner>,
     pub(crate) cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Serializes object retirement against new references/uploads/restores.
+    /// The SQLite lock is released before filesystem work, so this guard is
+    /// the one that keeps a `deleted` row from being revived or referenced in
+    /// the gap between the metadata commit and the blob unlink.
+    pub(crate) object_lifecycle: Mutex<()>,
     pub(crate) config: MediaConfig,
 }
 
@@ -148,6 +153,7 @@ impl MediaService {
             keys: Arc::new(backup::NoKeyEscrow),
             runner: Arc::new(processing::FfmpegRunner::from_env()),
             cancels: Mutex::new(HashMap::new()),
+            object_lifecycle: Mutex::new(()),
             config,
         })
     }
