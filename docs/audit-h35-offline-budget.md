@@ -76,10 +76,12 @@
 ## 仍未收口（H-35 保持 open）
 
 - **跨 hub 回执**已在后续批次收口，见 `docs/audit-h35-remote-receipts.md`。
-- **离线行仍是用户级**：v3 `StoredAck` 已按 `conn/conv/device` 退休 inflight，
-  但 `offline_inbox` 没有设备维度；“一台设备 ack 删除用户级离线行”的语义
-  仍需产品/协议拍板。
+- **设备级离线补发**已在后续批次收口：失败设备各自落专项行，`claim/ack`
+  按设备隔离，见 `docs/audit-h35-device-inbox.md`。
 - **广播不进离线队列**：广播只覆盖当前在线连接；离线成员依赖信箱/历史补拉，
-  不在本批次改变。
+  仍未改变。
+- **Redis Streams 全局 backlog 预算**仍未实现；不能用会裁 pending 的
+  `MAXLEN` 冒充。
 
-这三项需要协议或产品决策，不能靠本轮局部加固冒充关闭。
+剩余两项需要协议/产品决策或独立实现，不能靠本轮局部加固冒充关闭。
+

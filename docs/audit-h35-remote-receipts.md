@@ -66,9 +66,8 @@ hub 投递失败时源 outbox 已经显示“已送达”，patrol 不会再补�
 
 ## 仍未收口（H-35 保持 open）
 
-- **离线行仍是用户级**：v3 `StoredAck` 已按 `conn/conv/device` 退休 inflight，
-  但 `offline_inbox` 没有设备维度；“一台设备 ack 删除用户级离线行”的语义
-  仍需产品/协议拍板。
+- **设备级离线补发**已在后续批次收口，见 `docs/audit-h35-device-inbox.md`。
 - **广播不进离线队列**：广播只覆盖当前在线连接；离线成员依赖信箱/历史补拉。
 - **Redis Streams 全局 backlog 预算**：H-29 已去掉会删 pending 的 `MAXLEN`，
   消费者长期不前进时 stream 仍会增长；全局预算/背压尚未实现。
+
