@@ -19,6 +19,7 @@ use wxlike_report::Action;
 
 use crate::error::{AdminError, Result};
 use crate::rbac::Role;
+use crate::secrets::SecretBox;
 
 /// 用户名长度上限。比平台的 64 短是有意的：这个串会进 `x-admin-actor` 头，
 /// 也会出现在审计与留痕里，短一点更好读。
@@ -148,11 +149,17 @@ pub struct Session {
 #[derive(Clone)]
 pub struct AccountStore {
     inner: Arc<Mutex<Connection>>,
+    secrets: Arc<SecretBox>,
 }
 
 impl AccountStore {
     /// 打开（必要时创建）adminx 自己的库。这张库是 adminx 唯一允许写的地方。
     pub fn open(path: &Path) -> Result<Self> {
+        let secrets = SecretBox::load(path)?;
+        Self::open_with_secrets(path, secrets)
+    }
+
+    fn open_with_secrets(path: &Path, secrets: SecretBox) -> Result<Self> {
         crate::ensure_parent(path)?;
         let conn = Connection::open(path)?;
         conn.execute_batch(
@@ -160,12 +167,15 @@ impl AccountStore {
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
+            -- H-13：删除/覆盖旧凭据时用零覆盖，避免明文残留在空闲页。
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS admin_accounts (
                 id           TEXT PRIMARY KEY,
                 name         TEXT NOT NULL UNIQUE,
                 pw_hash      TEXT NOT NULL,
                 role         TEXT NOT NULL DEFAULT 'viewer',
+                -- H-13: `v1:<hex(nonce||ciphertext)>`；明文只存在于内存/二维码响应。
                 totp_secret  TEXT,
                 totp_enabled INTEGER NOT NULL DEFAULT 0,
                 disabled     INTEGER NOT NULL DEFAULT 0,
@@ -174,6 +184,7 @@ impl AccountStore {
             );
 
             CREATE TABLE IF NOT EXISTS admin_sessions (
+                -- H-13: 只存 `hmac-sha256:<hex>` 带密钥摘要；原始 bearer 不落库。
                 token      TEXT PRIMARY KEY,
                 account_id TEXT NOT NULL REFERENCES admin_accounts(id) ON DELETE CASCADE,
                 created_at INTEGER NOT NULL,
@@ -201,9 +212,65 @@ impl AccountStore {
             CREATE INDEX IF NOT EXISTS idx_ol_op ON admin_oplog(op, at_ms);
             "#,
         )?;
-        Ok(Self {
+        // H-13：启动时就把所有已加密 TOTP 解一遍。key 丢失/拿错/密文损坏
+        // 必须在这里失败，而不是等管理员登录到一半再 500；也避免“换了新
+        // key 还照常启动”把旧 seed 永久锁死却不自知。
+        let encrypted: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT totp_secret FROM admin_accounts
+                 WHERE totp_secret IS NOT NULL AND totp_secret LIKE 'v1:%'",
+            )?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for sealed in encrypted {
+            if let Err(err) = secrets.open_totp(&sealed) {
+                tracing::error!(
+                    "管理员 TOTP 密文无法用当前 master key 解密；请恢复正确的 key 文件/环境变量"
+                );
+                return Err(err);
+            }
+        }
+        let store = Self {
             inner: Arc::new(Mutex::new(conn)),
-        })
+            secrets: Arc::new(secrets),
+        };
+        store.migrate_legacy_at_rest()?;
+        Ok(store)
+    }
+
+    /// 旧库兼容：明文 TOTP 加密后写回；旧原始会话令牌直接丢弃（哈希无法从
+    /// 原始串反推，保留它们只会让升级后的校验永远失败）。迁移是幂等的。
+    fn migrate_legacy_at_rest(&self) -> Result<()> {
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM admin_sessions WHERE token NOT LIKE 'hmac-sha256:%'",
+            [],
+        )?;
+        let legacy: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, totp_secret FROM admin_accounts
+                 WHERE totp_secret IS NOT NULL AND totp_secret NOT LIKE 'v1:%'",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let migrated = !legacy.is_empty();
+        for (id, plaintext) in legacy {
+            let sealed = self.secrets.seal_totp(&plaintext)?;
+            tx.execute(
+                "UPDATE admin_accounts SET totp_secret = ?2 WHERE id = ?1",
+                params![id, sealed],
+            )?;
+        }
+        tx.commit()?;
+        if deleted > 0 || migrated {
+            // 旧 raw bearer/明文 seed 已经不在表里；再把 WAL 里可能残留的旧页
+            // 截断，迁移后的库不带着可读的旧值继续跑。
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        Ok(())
     }
 
     /// 锁中毒只可能发生在 SQL panic 中途，连接还活着：恢复守卫比崩掉好。
@@ -315,6 +382,13 @@ impl AccountStore {
         }
     }
 
+    fn totp_secret(&self, row: &AccountRow) -> Result<Option<String>> {
+        row.totp_secret
+            .as_deref()
+            .map(|sealed| self.secrets.open_totp(sealed))
+            .transpose()
+    }
+
     pub fn account(&self, name: &str) -> Result<Option<Account>> {
         Ok(match self.row_by_name(name)? {
             Some(r) => Some(r.public()?),
@@ -402,11 +476,12 @@ impl AccountStore {
             .row_by_name(name)?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         let secret = wxlike_platform::totp_generate_secret();
+        let sealed = self.secrets.seal_totp(&secret)?;
         let c = self.lock();
         let tx = c.unchecked_transaction()?;
         tx.execute(
             "UPDATE admin_accounts SET totp_secret = ?2, totp_enabled = 0, updated_at = ?3 WHERE id = ?1",
-            params![row.id, secret, crate::read::now_ms()],
+            params![row.id, sealed, crate::read::now_ms()],
         )?;
         // H-14：换 seed 等于换身份，旧会话和旧 step-up 必须一起失效。
         Self::revoke_mfa_bound_state(&tx, &row.id)?;
@@ -419,8 +494,8 @@ impl AccountStore {
         let row = self
             .row_by_name(name)?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
-        let secret = row
-            .totp_secret
+        let secret = self
+            .totp_secret(&row)?
             .ok_or_else(|| AdminError::bad_input("还没生成 TOTP 密钥，先调 enroll"))?;
         if !wxlike_platform::totp_verify(&secret, code) {
             return Err(AdminError::bad_input(
@@ -452,8 +527,8 @@ impl AccountStore {
                     .into(),
             ));
         }
-        let secret = row
-            .totp_secret
+        let secret = self
+            .totp_secret(&row)?
             .ok_or_else(|| AdminError::bad_input("TOTP 已启用但密钥缺失，重新 enroll"))?;
         if !wxlike_platform::totp_verify(&secret, code) {
             return Err(AdminError::Forbidden(
@@ -469,8 +544,8 @@ impl AccountStore {
         let row = self
             .row_by_name(name)?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
-        let secret = row
-            .totp_secret
+        let secret = self
+            .totp_secret(&row)?
             .ok_or(AdminError::bad_input("这个账号没有绑定 TOTP"))?;
         if !wxlike_platform::totp_verify(&secret, code) {
             return Err(AdminError::Forbidden("动态码不对".into()));
@@ -512,7 +587,7 @@ impl AccountStore {
             return Err(AdminError::Unauthorized);
         }
         let role = row.role()?;
-        let mfa = Self::check_mfa(&row, totp)?;
+        let mfa = self.check_mfa(&row, totp)?;
         let now = crate::read::now_ms();
         let token = self.insert_session(&row, mfa, ttl_ms, ip, now)?;
         Ok((
@@ -528,7 +603,7 @@ impl AccountStore {
     }
 
     /// 开了 TOTP 就必须验码；没开的账号可以登录，但 `mfa=false`（只读会话）。
-    fn check_mfa(row: &AccountRow, totp: Option<&str>) -> Result<bool> {
+    fn check_mfa(&self, row: &AccountRow, totp: Option<&str>) -> Result<bool> {
         if !row.totp_enabled {
             // 没开 MFA 也接受登录，但会话没有写权限。多余的码忽略：
             // 一个还没绑码的账号不该因为多填字段而登不进去。
@@ -540,10 +615,10 @@ impl AccountStore {
                 row.name
             )));
         };
-        let secret = row.totp_secret.as_deref().ok_or_else(|| {
+        let secret = self.totp_secret(row)?.ok_or_else(|| {
             AdminError::bad_input(format!("账号 {} 开了 TOTP 但没有密钥", row.name))
         })?;
-        if !wxlike_platform::totp_verify(secret, code) {
+        if !wxlike_platform::totp_verify(&secret, code) {
             return Err(AdminError::MfaRequired("动态码不对".into()));
         }
         Ok(true)
@@ -559,11 +634,12 @@ impl AccountStore {
         now: i64,
     ) -> Result<String> {
         let token = wxlike_platform::random_hex(32);
+        let token_hash = self.secrets.session_token_hash(&token)?;
         self.lock().execute(
             "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip) \
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
             params![
-                token,
+                token_hash,
                 row.id,
                 now,
                 now.saturating_add(ttl_ms as i64),
@@ -577,6 +653,7 @@ impl AccountStore {
     /// 会话校验：过期就删行并返回 `None`（与平台 `lookup_token` 同一做法）。
     /// 账号被停用同样立刻失效——停用必须当场生效，不能等令牌自然过期。
     pub fn session(&self, token: &str) -> Result<Option<Session>> {
+        let token_hash = self.secrets.session_token_hash(token)?;
         let now = crate::read::now_ms();
         let found = {
             let c = self.lock();
@@ -585,7 +662,7 @@ impl AccountStore {
                  FROM admin_sessions s JOIN admin_accounts a ON a.id = s.account_id \
                  WHERE s.token = ?1",
             )?;
-            let mut rows = stmt.query_map(params![token], |r| {
+            let mut rows = stmt.query_map(params![token_hash], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
@@ -622,9 +699,10 @@ impl AccountStore {
     }
 
     pub fn logout(&self, token: &str) -> Result<()> {
+        let token_hash = self.secrets.session_token_hash(token)?;
         self.lock().execute(
             "DELETE FROM admin_sessions WHERE token = ?1",
-            params![token],
+            params![token_hash],
         )?;
         Ok(())
     }
@@ -1097,6 +1175,161 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("2048"), "{err}");
         assert_eq!(s.ops(&OpLogQuery::default()).unwrap().total, 0);
+    }
+
+    #[test]
+    fn session_tokens_are_hashed_at_rest_but_still_work() {
+        let (_dir, s) = store("session-hash");
+        s.add("ops-hash", "a-fairly-long-pass", Role::Viewer)
+            .unwrap();
+        let (_, token) = s
+            .login("ops-hash", "a-fairly-long-pass", None, 60_000, "")
+            .unwrap();
+        let stored: String = s
+            .lock()
+            .query_row("SELECT token FROM admin_sessions", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            stored.starts_with("hmac-sha256:"),
+            "库里必须是带密钥摘要，不是 bearer: {stored}"
+        );
+        assert_ne!(stored, token, "原始 bearer 不能落库");
+        assert_eq!(
+            s.session(&token).unwrap().unwrap().account_id,
+            s.account("ops-hash").unwrap().unwrap().id
+        );
+        s.logout(&token).unwrap();
+        assert!(s.session(&token).unwrap().is_none());
+        // 拿库里的摘要当 bearer 用也不能通过：session() 会再哈希一次。
+        assert!(s.session(&stored).unwrap().is_none());
+    }
+
+    #[test]
+    fn totp_secret_is_sealed_at_rest_and_survives_restart() {
+        let dir = TmpDir::create("totp-sealed");
+        let path = dir.join("adminx.db");
+        let s1 = AccountStore::open(&path).unwrap();
+        s1.add("ops-sealed", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let secret = s1.totp_enroll("ops-sealed").unwrap();
+        let stored: String = s1
+            .lock()
+            .query_row(
+                "SELECT totp_secret FROM admin_accounts WHERE name = 'ops-sealed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(stored.starts_with("v1:"), "TOTP 必须信封加密: {stored}");
+        assert!(!stored.contains(&secret), "密文里不能出现明文 seed");
+        drop(s1);
+
+        let s2 = AccountStore::open(&path).unwrap();
+        let code = current_code(&secret);
+        s2.totp_confirm("ops-sealed", &code).unwrap();
+        assert!(s2.account("ops-sealed").unwrap().unwrap().mfa_enabled);
+        let (sess, token) = s2
+            .login("ops-sealed", "a-fairly-long-pass", Some(&code), 60_000, "")
+            .unwrap();
+        assert!(sess.mfa, "重启后仍能用同一 seed 验码");
+        drop(s2);
+        let s3 = AccountStore::open(&path).unwrap();
+        assert!(
+            s3.session(&token).unwrap().is_some(),
+            "同一 master key 下会话摘要必须跨重启可校验"
+        );
+    }
+
+    #[test]
+    fn legacy_plaintext_totp_is_encrypted_and_raw_sessions_dropped_on_open() {
+        let dir = TmpDir::create("legacy-secrets");
+        let path = dir.join("adminx.db");
+        let s1 = AccountStore::open(&path).unwrap();
+        let acc = s1
+            .add("ops-legacy", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let legacy_secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+        s1.lock()
+            .execute(
+                "UPDATE admin_accounts SET totp_secret = ?2, totp_enabled = 1 WHERE id = ?1",
+                params![acc.id, legacy_secret],
+            )
+            .unwrap();
+        s1.lock()
+            .execute(
+                "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip)
+                 VALUES('legacy-raw-token', ?1, 1, 99999999999999, 0, '')",
+                params![acc.id],
+            )
+            .unwrap();
+        drop(s1);
+
+        let s2 = AccountStore::open(&path).unwrap();
+        let stored: String = s2
+            .lock()
+            .query_row(
+                "SELECT totp_secret FROM admin_accounts WHERE name = 'ops-legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            stored.starts_with("v1:"),
+            "旧明文 seed 必须在 open 时加密: {stored}"
+        );
+        let legacy_sessions: i64 = s2
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM admin_sessions WHERE token = 'legacy-raw-token'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy_sessions, 0, "旧 raw session 必须清掉");
+        let code = current_code(legacy_secret);
+        s2.totp_disable("ops-legacy", &code).unwrap();
+        assert!(!s2.account("ops-legacy").unwrap().unwrap().mfa_enabled);
+    }
+
+    #[test]
+    fn missing_master_key_for_encrypted_totp_refuses_to_open() {
+        let dir = TmpDir::create("missing-master-key");
+        let path = dir.join("adminx.db");
+        let s1 = AccountStore::open(&path).unwrap();
+        s1.add("ops-no-key", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        s1.totp_enroll("ops-no-key").unwrap();
+        drop(s1);
+        let key_path = path.with_file_name("adminx.db.master.key");
+        std::fs::remove_file(&key_path).unwrap();
+        let err = AccountStore::open(&path)
+            .err()
+            .expect("missing key must fail");
+        assert!(matches!(err, AdminError::SecretProtection), "{err}");
+    }
+
+    #[test]
+    fn tampered_totp_ciphertext_fails_closed() {
+        let (_dir, s) = store("totp-tampered");
+        let acc = s
+            .add("ops-tampered", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        s.lock()
+            .execute(
+                "UPDATE admin_accounts SET totp_secret = 'v1:not-a-valid-ciphertext', totp_enabled = 1 WHERE id = ?1",
+                params![acc.id],
+            )
+            .unwrap();
+        let err = s
+            .login(
+                "ops-tampered",
+                "a-fairly-long-pass",
+                Some("000000"),
+                60_000,
+                "",
+            )
+            .unwrap_err();
+        assert!(matches!(err, AdminError::SecretProtection), "{err}");
     }
 
     #[test]

@@ -28,7 +28,13 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 # G14 审计哈希链与域端口：都在 workspace 已有依赖里选，不引入新的第三方代码。
 sha2 = { workspace = true }
+hmac = { workspace = true }
+hkdf = { workspace = true }
 hex = { workspace = true }
+# H-13：TOTP seed 的静态信封加密与会话 keyed digest。chacha20poly1305、
+# hkdf、hmac 都已在 workspace 锁定依赖里；不引入新的第三方包。
+chacha20poly1305 = { workspace = true }
+rand = { workspace = true }
 async-trait = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

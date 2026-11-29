@@ -45,6 +45,10 @@ pub enum AdminError {
     /// 细节只进日志——"后台的准入逻辑坏了"本身就是不该对外披露的事实。
     #[error("admin admission failure")]
     Admission,
+    /// 管理员 TOTP 静态密钥不可用（缺 master key、密钥文件被改、密文损坏）。
+    /// **fail closed**：这里只报类别，具体路径/密钥细节不进 HTTP 响应。
+    #[error("admin secret protection failure")]
+    SecretProtection,
     /// 转发到平台失败（平台没起 / 令牌不对 / 工单状态非法）。
     /// 502：这条链路上 adminx 是客户端，平台才是上游。
     #[error("upstream platform failure")]
@@ -84,6 +88,10 @@ impl AdminError {
             AdminError::Admission => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "admin admission failure".into(),
+            ),
+            AdminError::SecretProtection => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "admin secret protection failure".into(),
             ),
             AdminError::Upstream { status, detail } => {
                 // 平台的原文可能带表名、列名甚至栈信息。只有一类原文是运维真要看的

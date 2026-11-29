@@ -67,6 +67,8 @@ WXLIKE_ADMIN_TOKEN=<token> wxlike-admin
 | `WXLIKE_ADMIN_TOKEN` | **是** | — | 读面令牌。缺失或全空白 → **拒绝启动**（`d1_read_only.rs::binary_refuses_to_start_without_the_admin_token` 用真子进程验退出码） |
 | `WXLIKE_DB` | 否 | `<数据目录>/wxlike/wxlike.db` | 平台库路径。`":memory:"` 被**拒绝**：独立进程读内存库只会读到空表 |
 | `WXLIKE_ADMIN_DB` | 否 | `<数据目录>/wxlike/adminx.db` | adminx 自己的账号/会话/留痕库 |
+| `WXLIKE_ADMIN_MASTER_KEY` | 否（生产必须显式） | — | H-13：32 字节 hex master key，加密 TOTP seed、派生会话摘要 key。生产应由 secret manager 注入；缺省会退回同目录 key 文件 |
+| `WXLIKE_ADMIN_MASTER_KEY_FILE` | 否 | `<adminx.db>.master.key` | H-13：master key 文件路径。显式配置但文件不存在 → **拒绝启动**；Unix 下文件必须是 `0600` |
 | `WXLIKE_ADMIN_BIND` | 否 | `127.0.0.1:8090` | 监听地址。默认只绑回环；要对外必须显式改，并且**先上反代 + TLS** |
 | `WXLIKE_PLATFORM_URL` | 否 | `http://127.0.0.1:8099` | 写操作转发目标 |
 | `WXLIKE_ADMIN_PLATFORM_TOKEN` | 否 | 复用 `WXLIKE_ADMIN_TOKEN` | 平台 `x-admin-token`。轮换后台登录令牌时不该被迫同时轮换平台令牌 |
@@ -137,6 +139,7 @@ docker compose up -d adminx
 | `WXLIKE_ADMIN_PLATFORM_TOKEN` | **是（写面）** | 必须是 identity 域签发的 **Admin audience 会话令牌**（PR #453）；静态令牌打 `/api/admin/identity/*` 治理端点一律 401 |
 | `WXLIKE_DB` | 是（部署） | 平台库路径，adminx 只读打开 |
 | `WXLIKE_ADMIN_DB` | 是（部署） | adminx 自己的账号库，唯一可写文件 |
+| `WXLIKE_ADMIN_MASTER_KEY` | **是（生产）** | H-13：32 字节 hex master key；缺失时退回同目录 key 文件，生产不应依赖该默认 |
 
 两条部署约束：
 
