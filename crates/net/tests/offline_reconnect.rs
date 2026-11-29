@@ -137,7 +137,7 @@ async fn sqlite_cap_evicts_oldest_across_reopen() {
     {
         let store = SqliteOffline::open(Some(&path), 2).unwrap();
         for i in 0..4u8 {
-            store.enqueue("bob", vec![b'f', i]).await.unwrap();
+            store.enqueue("bob", None, vec![b'f', i]).await.unwrap();
         }
     }
     let store = SqliteOffline::open(Some(&path), 2).unwrap();

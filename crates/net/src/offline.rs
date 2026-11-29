@@ -52,7 +52,7 @@ fn budget_error(rows: usize, bytes: usize, limits: OfflineLimits) -> anyhow::Err
 }
 
 /// Parked-message store. Semantics: per-user FIFO, capped, oldest dropped past
-/// the cap.
+/// the cap; rows are optionally scoped to one device (H-35).
 ///
 /// # 为什么是 claim/ack 而不是 drain（issue #10）
 ///
@@ -74,14 +74,25 @@ pub struct ClaimedFrame {
 
 #[async_trait]
 pub trait OfflineStore: Send + Sync + 'static {
-    async fn enqueue(&self, user: &str, frame: Vec<u8>) -> anyhow::Result<()>;
+    /// 落一条离线帧。`device = Some(id)` 只让该设备领取；`None` 是
+    /// any-device 行，任一台设备都能领（路由完全未知时用）。
+    async fn enqueue(&self, user: &str, device: Option<&str>, frame: Vec<u8>)
+        -> anyhow::Result<()>;
 
     /// 领取最多 `limit` 条（**不删除**），最老的在前。
+    ///
+    /// `device = Some(id)` 可领 any-device 行 + 该设备专属行；`None` 只领
+    /// any-device 行，不会偷走别的设备的专属补发。
     ///
     /// 已被别人领取且未过期的条目不会被返回——同一用户的两次并发 Hello
     /// 不会重复发同一批。每次领取生成新的 `claim_token`；lease 过期后
     /// 新 claimant 拿到的是新 token，旧 token 的 ack/release 影响 0 行。
-    async fn claim(&self, user: &str, limit: usize) -> anyhow::Result<Vec<ClaimedFrame>>;
+    async fn claim(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ClaimedFrame>>;
 
     /// 投递成功 → 删掉这一条。`claim_token` 不匹配时什么都不做。
     async fn ack(&self, id: i64, claim_token: &str) -> anyhow::Result<()>;
@@ -89,11 +100,12 @@ pub trait OfflineStore: Send + Sync + 'static {
     /// 投递失败 → 立刻重新可见（不等 lease 到期）。token 不匹配时不动。
     async fn release(&self, id: i64, claim_token: &str) -> anyhow::Result<()>;
 
-    /// 便捷封装：领取全部并立刻 ack（"拿走就不管"的调用方，主要是测试）。
+    /// 便捷封装：领取全部 any-device 行并立刻 ack（"拿走就不管"的调用方，主要是测试）。
     ///
-    /// **不要**在真实投递路径上用它——那正是 #10 的 bug。
+    /// **不要**在真实投递路径上用它——那正是 #10 的 bug。设备专项行不会
+    /// 被它领走，避免测试/工具误删别的设备的补发。
     async fn drain(&self, user: &str) -> anyhow::Result<Vec<Vec<u8>>> {
-        let batch = self.claim(user, usize::MAX).await?;
+        let batch = self.claim(user, None, usize::MAX).await?;
         let mut out = Vec::with_capacity(batch.len());
         for claimed in batch {
             self.ack(claimed.id, &claimed.claim_token).await?;
@@ -121,6 +133,8 @@ fn claim_token() -> String {
 /// 都不需要 `as` 转换。
 struct MemEntry {
     id: i64,
+    /// `Some` = 只补发给这台设备；`None` = 任一台设备可领。
+    device: Option<String>,
     frame: Vec<u8>,
     claimed_until: i64,
     claim_token: String,
@@ -156,7 +170,13 @@ impl MemoryOffline {
 
 #[async_trait]
 impl OfflineStore for MemoryOffline {
-    async fn enqueue(&self, user: &str, frame: Vec<u8>) -> anyhow::Result<()> {
+    async fn enqueue(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        frame: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let device = device.filter(|d| !d.is_empty());
         let mut m = self.inner.lock().await;
         let rows = self.total_rows.load(Ordering::Relaxed);
         let bytes = self.total_bytes.load(Ordering::Relaxed);
@@ -184,6 +204,7 @@ impl OfflineStore for MemoryOffline {
         let added_bytes = frame.len();
         dq.push_back(MemEntry {
             id,
+            device: device.map(str::to_string),
             frame,
             claimed_until: 0,
             claim_token: String::new(),
@@ -195,9 +216,15 @@ impl OfflineStore for MemoryOffline {
         Ok(())
     }
 
-    async fn claim(&self, user: &str, limit: usize) -> anyhow::Result<Vec<ClaimedFrame>> {
+    async fn claim(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ClaimedFrame>> {
         let now = wxlike_core::types::now_ms() as i64;
         let token = claim_token();
+        let device = device.filter(|d| !d.is_empty());
         let mut m = self.inner.lock().await;
         let Some(dq) = m.get_mut(user) else {
             return Ok(Vec::new());
@@ -207,7 +234,9 @@ impl OfflineStore for MemoryOffline {
             if out.len() >= limit {
                 break;
             }
-            if e.claimed_until <= now {
+            let for_me =
+                e.device.is_none() || device.is_some_and(|d| e.device.as_deref() == Some(d));
+            if for_me && e.claimed_until <= now {
                 e.claimed_until = now + LEASE_MS;
                 e.claim_token = token.clone();
                 out.push(ClaimedFrame {
@@ -293,6 +322,12 @@ impl SqliteOffline {
         let conn = open_connection(path)?;
         init_schema(&conn)?;
         migrate_claimed_until(&conn)?;
+        migrate_device(&conn)?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_offline_user_device \
+             ON offline_inbox(user, device, id)",
+            [],
+        )?;
         let (rows, bytes): (i64, i64) = conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(LENGTH(frame)), 0) FROM offline_inbox",
             [],
@@ -333,6 +368,8 @@ fn init_schema(conn: &Connection) -> anyhow::Result<()> {
             CREATE TABLE IF NOT EXISTS offline_inbox (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 user         TEXT NOT NULL,
+                -- NULL = 任一台设备可领；否则只有这台设备能领。
+                device       TEXT,
                 frame        BLOB NOT NULL,
                 enqueued_at  INTEGER NOT NULL,
                 -- 0 = 未领取；否则是 lease 到期时间（ms）。老库靠下面的
@@ -363,6 +400,16 @@ fn migrate_claimed_until(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// H-35：老库的离线行没有设备维度。补成 `NULL`，继续按 any-device 语义
+/// 补发；不会把历史行错误地绑定到某个设备。
+fn migrate_device(conn: &Connection) -> anyhow::Result<()> {
+    migrate_column(
+        conn,
+        "device",
+        "ALTER TABLE offline_inbox ADD COLUMN device TEXT",
+    )
+}
+
 fn migrate_column(conn: &Connection, name: &str, sql: &str) -> anyhow::Result<()> {
     let exists: i64 = conn.query_row(
         "SELECT COUNT(*) FROM pragma_table_info('offline_inbox') WHERE name = ?1",
@@ -377,7 +424,13 @@ fn migrate_column(conn: &Connection, name: &str, sql: &str) -> anyhow::Result<()
 
 #[async_trait]
 impl OfflineStore for SqliteOffline {
-    async fn enqueue(&self, user: &str, frame: Vec<u8>) -> anyhow::Result<()> {
+    async fn enqueue(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        frame: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let device = device.filter(|d| !d.is_empty());
         let c = self.c();
         let rows = self.total_rows.load(Ordering::Relaxed);
         let bytes = self.total_bytes.load(Ordering::Relaxed);
@@ -392,8 +445,9 @@ impl OfflineStore for SqliteOffline {
         }
         let added_bytes = frame.len();
         c.execute(
-            "INSERT INTO offline_inbox(user, frame, enqueued_at) VALUES(?1, ?2, ?3)",
-            params![user, frame, wxlike_core::types::now_ms() as i64],
+            "INSERT INTO offline_inbox(user, device, frame, enqueued_at) \
+             VALUES(?1, ?2, ?3, ?4)",
+            params![user, device, frame, wxlike_core::types::now_ms() as i64],
         )?;
         // trim to the newest `cap` rows for this user
         let mut stmt = c.prepare(
@@ -416,31 +470,42 @@ impl OfflineStore for SqliteOffline {
         Ok(())
     }
 
-    async fn claim(&self, user: &str, limit: usize) -> anyhow::Result<Vec<ClaimedFrame>> {
+    async fn claim(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ClaimedFrame>> {
         let now = wxlike_core::types::now_ms() as i64;
         // `usize::MAX`（drain 的便捷封装会传）不能直接塞进 SQLite 的 LIMIT
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let token = claim_token();
+        let device = device.filter(|d| !d.is_empty()).unwrap_or("");
         let c = self.c();
         let mut stmt = c.prepare(
             r#"
-            UPDATE offline_inbox SET claimed_until = ?2, claim_token = ?3
+            UPDATE offline_inbox SET claimed_until = ?3, claim_token = ?4
             WHERE id IN (
                 SELECT id FROM offline_inbox
-                WHERE user = ?1 AND claimed_until <= ?4
-                ORDER BY id LIMIT ?5
+                WHERE user = ?1
+                  AND (device IS NULL OR device = ?2)
+                  AND claimed_until <= ?5
+                ORDER BY id LIMIT ?6
             )
             RETURNING id, frame
             "#,
         )?;
         let rows = stmt
-            .query_map(params![user, now + LEASE_MS, token, now, limit], |r| {
-                Ok(ClaimedFrame {
-                    id: r.get(0)?,
-                    claim_token: token.clone(),
-                    frame: r.get(1)?,
-                })
-            })?
+            .query_map(
+                params![user, device, now + LEASE_MS, token, now, limit],
+                |r| {
+                    Ok(ClaimedFrame {
+                        id: r.get(0)?,
+                        claim_token: token.clone(),
+                        frame: r.get(1)?,
+                    })
+                },
+            )?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -489,8 +554,8 @@ mod tests {
     #[tokio::test]
     async fn park_and_drain() {
         let store = MemoryOffline::new(3);
-        store.enqueue("bob", b"m1".to_vec()).await.unwrap();
-        store.enqueue("bob", b"m2".to_vec()).await.unwrap();
+        store.enqueue("bob", None, b"m1".to_vec()).await.unwrap();
+        store.enqueue("bob", None, b"m2".to_vec()).await.unwrap();
         assert_eq!(
             store.drain("bob").await.unwrap(),
             vec![b"m1".to_vec(), b"m2".to_vec()]
@@ -508,10 +573,10 @@ mod tests {
     #[tokio::test]
     async fn claim_does_not_delete_until_ack() {
         let store = MemoryOffline::new(10);
-        store.enqueue("bob", b"m1".to_vec()).await.unwrap();
-        store.enqueue("bob", b"m2".to_vec()).await.unwrap();
+        store.enqueue("bob", None, b"m1".to_vec()).await.unwrap();
+        store.enqueue("bob", None, b"m2".to_vec()).await.unwrap();
 
-        let first = store.claim("bob", 1).await.unwrap();
+        let first = store.claim("bob", None, 1).await.unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(
             store.depth("bob").await.unwrap(),
@@ -520,7 +585,7 @@ mod tests {
         );
 
         // lease 未过期：同一条不会被再次领取
-        let second = store.claim("bob", 10).await.unwrap();
+        let second = store.claim("bob", None, 10).await.unwrap();
         assert_eq!(second.len(), 1, "只剩第二条可领");
         assert_ne!(second[0].id, first[0].id, "第一条还在 lease 里");
 
@@ -533,7 +598,7 @@ mod tests {
             .release(second[0].id, &second[0].claim_token)
             .await
             .unwrap();
-        let third = store.claim("bob", 10).await.unwrap();
+        let third = store.claim("bob", None, 10).await.unwrap();
         assert_eq!(third.len(), 1, "release 之后应当立刻能再领");
         assert_eq!(third[0].id, second[0].id);
     }
@@ -551,14 +616,17 @@ mod tests {
         let store = SqliteOffline::open(path.to_str(), 10).unwrap();
 
         for m in ["a", "b", "c"] {
-            store.enqueue("bob", m.as_bytes().to_vec()).await.unwrap();
+            store
+                .enqueue("bob", None, m.as_bytes().to_vec())
+                .await
+                .unwrap();
         }
-        let claimed = store.claim("bob", 2).await.unwrap();
+        let claimed = store.claim("bob", None, 2).await.unwrap();
         assert_eq!(claimed.len(), 2);
         assert_eq!(store.depth("bob").await.unwrap(), 3, "claim 不删行");
 
         // 没 ack 的两条在 lease 里，只剩第三条可领
-        let third = store.claim("bob", 10).await.unwrap();
+        let third = store.claim("bob", None, 10).await.unwrap();
         assert_eq!(third.len(), 1, "只剩第三条（前两条还在 lease 里）");
         assert!(
             !claimed.iter().any(|c| c.id == third[0].id),
@@ -580,7 +648,7 @@ mod tests {
         );
 
         // release 的那条立刻重新可见；第三条仍在 lease 里
-        let again = store.claim("bob", 10).await.unwrap();
+        let again = store.claim("bob", None, 10).await.unwrap();
         assert_eq!(again.len(), 1, "只有 release 的那条重新可见");
         assert_eq!(again[0].id, claimed[1].id);
 
@@ -592,9 +660,9 @@ mod tests {
     #[tokio::test]
     async fn stale_claimant_cannot_ack_or_release_the_reclaimed_row() {
         let store = SqliteOffline::open(None, 10).unwrap();
-        store.enqueue("bob", b"m1".to_vec()).await.unwrap();
+        store.enqueue("bob", None, b"m1".to_vec()).await.unwrap();
 
-        let old = store.claim("bob", 1).await.unwrap();
+        let old = store.claim("bob", None, 1).await.unwrap();
         assert_eq!(old.len(), 1);
         // 模拟 30s lease 到期：直接把这行的 lease 归零，不睡 30 秒。
         store
@@ -605,7 +673,7 @@ mod tests {
             )
             .unwrap();
 
-        let fresh = store.claim("bob", 1).await.unwrap();
+        let fresh = store.claim("bob", None, 1).await.unwrap();
         assert_eq!(fresh.len(), 1, "过期行必须能被新 claimant 领到");
         assert_eq!(fresh[0].id, old[0].id);
         assert_ne!(fresh[0].claim_token, old[0].claim_token);
@@ -614,7 +682,7 @@ mod tests {
         store.ack(old[0].id, &old[0].claim_token).await.unwrap();
         store.release(old[0].id, &old[0].claim_token).await.unwrap();
         assert_eq!(store.depth("bob").await.unwrap(), 1);
-        let still_leased = store.claim("bob", 1).await.unwrap();
+        let still_leased = store.claim("bob", None, 1).await.unwrap();
         assert!(
             still_leased.is_empty(),
             "旧 token 的 release 不能把新 lease 提前放出来"
@@ -629,7 +697,10 @@ mod tests {
     async fn cap_drops_oldest() {
         let store = MemoryOffline::new(2);
         for m in ["a", "b", "c"] {
-            store.enqueue("u", m.as_bytes().to_vec()).await.unwrap();
+            store
+                .enqueue("u", None, m.as_bytes().to_vec())
+                .await
+                .unwrap();
         }
         assert_eq!(
             store.drain("u").await.unwrap(),
@@ -645,7 +716,10 @@ mod tests {
         let p = path.to_str().unwrap().to_string();
 
         let first = SqliteOffline::open(Some(&p), 10).unwrap();
-        first.enqueue("bob", b"parked".to_vec()).await.unwrap();
+        first
+            .enqueue("bob", None, b"parked".to_vec())
+            .await
+            .unwrap();
         assert_eq!(first.depth("bob").await.unwrap(), 1);
         drop(first);
 
@@ -662,7 +736,7 @@ mod tests {
     async fn sqlite_cap_keeps_newest() {
         let store = SqliteOffline::open(None, 3).unwrap();
         for i in 0..5u8 {
-            store.enqueue("u", vec![b'x', i]).await.unwrap();
+            store.enqueue("u", None, vec![b'x', i]).await.unwrap();
         }
         let got = store.drain("u").await.unwrap();
         assert_eq!(got.len(), 3, "cap enforced");
@@ -674,8 +748,8 @@ mod tests {
     #[tokio::test]
     async fn sqlite_users_are_isolated() {
         let store = SqliteOffline::open(None, 10).unwrap();
-        store.enqueue("alice", b"a".to_vec()).await.unwrap();
-        store.enqueue("bob", b"b".to_vec()).await.unwrap();
+        store.enqueue("alice", None, b"a".to_vec()).await.unwrap();
+        store.enqueue("bob", None, b"b".to_vec()).await.unwrap();
         assert_eq!(store.drain("alice").await.unwrap(), vec![b"a".to_vec()]);
         assert_eq!(store.depth("bob").await.unwrap(), 1);
     }
@@ -689,10 +763,10 @@ mod tests {
                 max_total_bytes: usize::MAX,
             },
         );
-        store.enqueue("a", b"1".to_vec()).await.unwrap();
-        store.enqueue("b", b"2".to_vec()).await.unwrap();
+        store.enqueue("a", None, b"1".to_vec()).await.unwrap();
+        store.enqueue("b", None, b"2".to_vec()).await.unwrap();
         let err = store
-            .enqueue("c", b"3".to_vec())
+            .enqueue("c", None, b"3".to_vec())
             .await
             .expect_err("third row exceeds the global budget");
         assert!(err.to_string().contains("budget exceeded"), "{err}");
@@ -704,7 +778,7 @@ mod tests {
 
         // 消费掉已有行后预算释放，新行可以重新入队
         assert_eq!(store.drain("a").await.unwrap(), vec![b"1".to_vec()]);
-        store.enqueue("c", b"3".to_vec()).await.unwrap();
+        store.enqueue("c", None, b"3".to_vec()).await.unwrap();
         assert_eq!(store.depth("c").await.unwrap(), 1);
     }
 
@@ -717,10 +791,10 @@ mod tests {
                 max_total_bytes: 4,
             },
         );
-        store.enqueue("a", b"aa".to_vec()).await.unwrap();
-        store.enqueue("b", b"bb".to_vec()).await.unwrap();
+        store.enqueue("a", None, b"aa".to_vec()).await.unwrap();
+        store.enqueue("b", None, b"bb".to_vec()).await.unwrap();
         let err = store
-            .enqueue("c", b"cc".to_vec())
+            .enqueue("c", None, b"cc".to_vec())
             .await
             .expect_err("fifth byte exceeds the global budget");
         assert!(err.to_string().contains("bytes 6/4"), "{err}");
@@ -737,17 +811,129 @@ mod tests {
             },
         )
         .unwrap();
-        store.enqueue("a", b"aa".to_vec()).await.unwrap();
-        store.enqueue("b", b"bb".to_vec()).await.unwrap();
+        store.enqueue("a", None, b"aa".to_vec()).await.unwrap();
+        store.enqueue("b", None, b"bb".to_vec()).await.unwrap();
         let err = store
-            .enqueue("c", b"cc".to_vec())
+            .enqueue("c", None, b"cc".to_vec())
             .await
             .expect_err("global caps apply across users");
         assert!(err.to_string().contains("budget exceeded"), "{err}");
         assert_eq!(store.depth("c").await.unwrap(), 0);
 
         store.drain("a").await.unwrap();
-        store.enqueue("c", b"cc".to_vec()).await.unwrap();
+        store.enqueue("c", None, b"cc".to_vec()).await.unwrap();
         assert_eq!(store.depth("c").await.unwrap(), 1);
+    }
+
+    /// H-35：设备专项行只能由该设备领取；any-device 行任一台可领。
+    #[tokio::test]
+    async fn memory_device_rows_are_scoped() {
+        let store = MemoryOffline::new(10);
+        store
+            .enqueue("bob", Some("phone"), b"for-phone".to_vec())
+            .await
+            .unwrap();
+        store
+            .enqueue("bob", Some("tablet"), b"for-tablet".to_vec())
+            .await
+            .unwrap();
+        store
+            .enqueue("bob", None, b"for-any".to_vec())
+            .await
+            .unwrap();
+
+        let any = store.claim("bob", None, 10).await.unwrap();
+        assert_eq!(any.len(), 1);
+        assert_eq!(any[0].frame, b"for-any");
+
+        let phone = store.claim("bob", Some("phone"), 10).await.unwrap();
+        assert_eq!(phone.len(), 1, "phone 只能领自己的专项行");
+        assert_eq!(phone[0].frame, b"for-phone");
+
+        let tablet = store.claim("bob", Some("tablet"), 10).await.unwrap();
+        assert_eq!(tablet.len(), 1, "tablet 只能领自己的专项行");
+        assert_eq!(tablet[0].frame, b"for-tablet");
+
+        // ack 一台设备不影响另一台的补发
+        store.ack(phone[0].id, &phone[0].claim_token).await.unwrap();
+        assert_eq!(store.depth("bob").await.unwrap(), 2);
+        store
+            .ack(tablet[0].id, &tablet[0].claim_token)
+            .await
+            .unwrap();
+        store.ack(any[0].id, &any[0].claim_token).await.unwrap();
+        assert_eq!(store.depth("bob").await.unwrap(), 0);
+    }
+
+    /// SQLite 是生产路径：设备维度必须跨重启保留，旧库补列后历史行仍是
+    /// any-device，不能被误绑到某台设备。
+    #[tokio::test]
+    async fn sqlite_device_rows_survive_reopen_and_legacy_rows_stay_any_device() {
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-offline-device-{}-{}",
+            std::process::id(),
+            wxlike_core::types::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.db");
+        let p = path.to_str().unwrap().to_string();
+
+        {
+            let store = SqliteOffline::open(Some(&p), 10).unwrap();
+            store
+                .enqueue("bob", Some("phone"), b"for-phone".to_vec())
+                .await
+                .unwrap();
+            store
+                .enqueue("bob", None, b"for-any".to_vec())
+                .await
+                .unwrap();
+        }
+        let store = SqliteOffline::open(Some(&p), 10).unwrap();
+        let any = store.claim("bob", None, 10).await.unwrap();
+        assert_eq!(any.len(), 1, "None 只能领 any-device 行");
+        assert_eq!(any[0].frame, b"for-any");
+        let phone = store.claim("bob", Some("phone"), 10).await.unwrap();
+        assert_eq!(phone.len(), 1, "设备专项行跨重启仍在");
+        assert_eq!(phone[0].frame, b"for-phone");
+        let tablet = store.claim("bob", Some("tablet"), 10).await.unwrap();
+        assert!(tablet.is_empty(), "别的设备不能领 phone 的行");
+        store.ack(any[0].id, &any[0].claim_token).await.unwrap();
+        store.ack(phone[0].id, &phone[0].claim_token).await.unwrap();
+
+        // 模拟 H-35 之前的库：只有四列，没有 device/claim 列。
+        drop(store);
+        let legacy_path = dir.join("legacy.db");
+        {
+            let conn = Connection::open(&legacy_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE offline_inbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user TEXT NOT NULL,
+                    frame BLOB NOT NULL,
+                    enqueued_at INTEGER NOT NULL
+                );
+                INSERT INTO offline_inbox(user, frame, enqueued_at)
+                VALUES('legacy', X'6F6C64', 1);
+                "#,
+            )
+            .unwrap();
+        }
+        let legacy = SqliteOffline::open(Some(legacy_path.to_str().unwrap()), 10).unwrap();
+        let device_col: i64 = legacy
+            .c()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('offline_inbox') WHERE name = 'device'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(device_col, 1, "老库已补 device 列");
+        let rows = legacy.claim("legacy", None, 10).await.unwrap();
+        assert_eq!(rows.len(), 1, "历史行仍是 any-device");
+        assert_eq!(rows[0].frame, b"old");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

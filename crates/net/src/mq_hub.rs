@@ -1626,8 +1626,10 @@ async fn flush_parked(
 ) -> usize {
     const CLAIM_BATCH: usize = 64;
     let mut total = 0usize;
+    // 没认领设备的旧连接只领 any-device 行；不能把别的设备专项补发偷走。
+    let device = (!device_id.is_empty()).then_some(device_id);
     loop {
-        let batch = match state.offline.claim(user_id, CLAIM_BATCH).await {
+        let batch = match state.offline.claim(user_id, device, CLAIM_BATCH).await {
             Ok(b) => b,
             Err(err) => {
                 eprintln!("[mq-hub] offline claim failed: {err:#}");
@@ -2480,34 +2482,83 @@ async fn deliver_here(
     let write = deliver_to(state, user, frame).await;
     // 只有**所有**在线设备都写成功才算整个用户已投递。多设备里一台成功、
     // 另一台超时也必须是"未完成"：否则那台设备永远收不到，而 outbox 已退休。
-    if write.written > 0 && write.failed == 0 {
+    if write.all_written() {
         return Ok(());
     }
     if !park_offline {
         return Ok(());
     }
-    // 失败（或只成功了一部分）就留一份 durable copy；客户端按 msg_id 去重，
-    // 已收到的设备不会重复显示。
-    park(state, user, frame).await
+    // 失败设备各自留一份专属补发；没认领设备的旧连接只能靠 any-device 行。
+    // 客户端按 msg_id 去重，已收到的设备不会重复显示。
+    let mut targets: Vec<Option<&str>> = write
+        .failed_devices
+        .iter()
+        .map(|device| Some(device.as_str()))
+        .collect();
+    if write.failed_unknown > 0 || write.no_live_connections() {
+        targets.push(None);
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
+    park_targets(state, user, &targets, frame).await
+}
+
+/// 落一份 any-device 离线帧：路由完全未知、或没认领设备的旧连接。
+async fn park(state: &Arc<HubState>, user: &str, frame: &[u8]) -> anyhow::Result<()> {
+    park_targets(state, user, &[None], frame).await
 }
 
 /// 落进收件人的离线队列（durable inbox，claim/ack + lease）。
-async fn park(state: &Arc<HubState>, user: &str, frame: &[u8]) -> anyhow::Result<()> {
-    state.offline.enqueue(user, frame.to_vec()).await?;
-    state.metrics.offline_parked(1);
-    tracing::debug!(hub = %state.hub_id, user, "recipient offline, frame parked");
-    if let Some(hook) = state.push_hook.clone() {
-        let env = WireFrame::from_bytes(frame).ok().and_then(|f| match f {
-            WireFrame::Msg(env) => Some(env),
-            _ => None,
-        });
-        if let Some(env) = env {
-            // fire-and-forget: push failure must not roll back the park
-            let user = user.to_string();
-            tokio::spawn(async move { hook.user_offline(&user, &env).await });
+///
+/// 每个目标最多一行：设备专项行只由该设备 claim，any-device 行任一台可领。
+/// 多行入队不是单事务；中途失败时已落的行保留（同 msg_id 重试会被客户端
+/// 去重），调用方仍看到 `Err`，outbox 不会提前退休。
+async fn park_targets(
+    state: &Arc<HubState>,
+    user: &str,
+    targets: &[Option<&str>],
+    frame: &[u8],
+) -> anyhow::Result<()> {
+    let mut parked = 0i64;
+    let mut first_error = None;
+    for device in targets {
+        match state.offline.enqueue(user, *device, frame.to_vec()).await {
+            Ok(()) => parked += 1,
+            Err(err) if first_error.is_none() => first_error = Some(err),
+            Err(_) => {}
         }
     }
-    Ok(())
+    if parked > 0 {
+        state.metrics.offline_parked(parked);
+        tracing::debug!(
+            hub = %state.hub_id,
+            user,
+            parked,
+            "recipient offline, frame parked"
+        );
+        notify_offline(state, user, frame);
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Push 只按用户通知一次，不按设备重复触发。
+fn notify_offline(state: &Arc<HubState>, user: &str, frame: &[u8]) {
+    let Some(hook) = state.push_hook.clone() else {
+        return;
+    };
+    let env = WireFrame::from_bytes(frame).ok().and_then(|f| match f {
+        WireFrame::Msg(env) => Some(env),
+        _ => None,
+    });
+    if let Some(env) = env {
+        // fire-and-forget: push failure must not roll back the park
+        let user = user.to_string();
+        tokio::spawn(async move { hook.user_offline(&user, &env).await });
+    }
 }
 
 /// The `@mention` payload carries the plain text plus who was named. Non-named
@@ -2607,11 +2658,23 @@ async fn deliver_local(state: &Arc<HubState>, env: &Envelope) {
 /// Write one frame to EVERY live connection of `user` (multi-device fan-out,
 /// ADR-4). A user with two phones sees each message on both.
 ///
-/// 一次用户级投递的在线结果。`failed` 包含写错误和超时两种"这条连接没收到"。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// 一次用户级投递的在线结果。`failed_devices` 是已知设备 ID 的失败连接；
+/// `failed_unknown` 是没认领设备的旧连接（只能落 any-device 行）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DeliveryWrite {
     written: usize,
-    failed: usize,
+    failed_devices: Vec<String>,
+    failed_unknown: usize,
+}
+
+impl DeliveryWrite {
+    fn all_written(&self) -> bool {
+        self.written > 0 && self.failed_devices.is_empty() && self.failed_unknown == 0
+    }
+
+    fn no_live_connections(&self) -> bool {
+        self.written == 0 && self.failed_devices.is_empty() && self.failed_unknown == 0
+    }
 }
 
 /// 写一条连接的一帧，超时/失败时废弃整条连接。返回是否写成功。
@@ -2642,21 +2705,27 @@ async fn write_frame_to(conn: &PeerConn, user: &str, frame: &[u8]) -> bool {
 /// "一台成功一台超时"。超时/写失败后主动 [`PeerConn::abort`]，把半帧流废掉，
 /// 避免后续帧接在半帧后造成协议错位。
 async fn deliver_to(state: &Arc<HubState>, user: &str, frame: &[u8]) -> DeliveryWrite {
-    let conns: Vec<PeerConn> = {
+    let conns: Vec<(ConnId, PeerConn)> = {
         let map = state.peers.read().await;
         match map.get(user) {
-            Some(c) => c.values().cloned().collect(),
+            Some(c) => c.iter().map(|(id, conn)| (*id, conn.clone())).collect(),
             None => return DeliveryWrite::default(),
         }
     };
+    let devices = state.conn_devices.read().await.clone();
     let mut out = DeliveryWrite::default();
-    for conn in conns {
+    for (conn_id, conn) in conns {
         if write_frame_to(&conn, user, frame).await {
             out.written += 1;
-        } else {
-            out.failed += 1;
+            continue;
+        }
+        match devices.get(&conn_id) {
+            Some(device) if !device.is_empty() => out.failed_devices.push(device.clone()),
+            _ => out.failed_unknown += 1,
         }
     }
+    out.failed_devices.sort_unstable();
+    out.failed_devices.dedup();
     out
 }
 
@@ -2921,13 +2990,24 @@ mod delivery_tests {
             .write()
             .await
             .insert("u".into(), HashMap::from([(1u64, good), (2u64, bad)]));
+        state
+            .conn_devices
+            .write()
+            .await
+            .insert(1, "good-phone".into());
+        state
+            .conn_devices
+            .write()
+            .await
+            .insert(2, "bad-tablet".into());
 
         let first = deliver_to(&state, "u", b"frame").await;
         assert_eq!(
             first,
             DeliveryWrite {
                 written: 1,
-                failed: 1
+                failed_devices: vec!["bad-tablet".into()],
+                failed_unknown: 0
             }
         );
         assert_eq!(
@@ -2936,8 +3016,88 @@ mod delivery_tests {
             "timed-out conn is aborted"
         );
 
-        // 一台成功不等整个用户成功：必须留 durable copy 给失败/超时的那台设备。
+        // 一台成功不等整个用户成功：补发只落给失败的那台设备。
         deliver_here(&state, "u", b"frame", true).await.unwrap();
         assert_eq!(offline.depth("u").await.unwrap(), 1);
+        assert!(
+            offline
+                .claim("u", Some("good-phone"), 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "成功设备不能领走失败设备的专属补发"
+        );
+        assert_eq!(
+            offline
+                .claim("u", Some("bad-tablet"), 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    /// 一台成功、两台失败（一台认领设备、一台旧连接）：失败设备各拿自己的
+    /// 补发，旧连接只能靠 any-device 行；成功设备不能领走别人的行。
+    #[tokio::test]
+    async fn failed_devices_and_unknown_connections_get_separate_rows() {
+        let offline = MemoryOffline::new(10);
+        let options = MqHubOptions {
+            offline: offline.clone(),
+            ..Default::default()
+        };
+        let state = build_hub_state(
+            "h".into(),
+            MqRouter::new(Arc::new(MemoryMq::new()), MemoryRoutes::new()),
+            options,
+        );
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (good, _) = conn(false, Arc::new(AtomicUsize::new(0)));
+        let (bad_device, _) = conn(true, aborts.clone());
+        let (bad_unknown, _) = conn(true, aborts.clone());
+        state.peers.write().await.insert(
+            "u".into(),
+            HashMap::from([(1u64, good), (2u64, bad_device), (3u64, bad_unknown)]),
+        );
+        state
+            .conn_devices
+            .write()
+            .await
+            .insert(1, "good-phone".into());
+        state
+            .conn_devices
+            .write()
+            .await
+            .insert(2, "bad-tablet".into());
+
+        let write = deliver_to(&state, "u", b"frame").await;
+        assert_eq!(write.written, 1);
+        assert_eq!(write.failed_devices, vec!["bad-tablet".to_string()]);
+        assert_eq!(write.failed_unknown, 1);
+
+        deliver_here(&state, "u", b"frame", true).await.unwrap();
+        assert_eq!(offline.depth("u").await.unwrap(), 2);
+        assert_eq!(
+            offline.claim("u", None, 10).await.unwrap().len(),
+            1,
+            "旧连接靠 any-device 行"
+        );
+        assert!(
+            offline
+                .claim("u", Some("good-phone"), 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "成功设备已经收到，不能再领补发"
+        );
+        assert_eq!(
+            offline
+                .claim("u", Some("bad-tablet"), 10)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "失败设备拿到自己的专项行"
+        );
     }
 }

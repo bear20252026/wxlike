@@ -40,16 +40,26 @@ impl FlakyOffline {
 
 #[async_trait::async_trait]
 impl OfflineStore for FlakyOffline {
-    async fn enqueue(&self, user: &str, frame: Vec<u8>) -> anyhow::Result<()> {
+    async fn enqueue(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        frame: Vec<u8>,
+    ) -> anyhow::Result<()> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.fail_next.swap(false, Ordering::SeqCst) {
             anyhow::bail!("injected: disk full");
         }
-        self.inner.enqueue(user, frame).await
+        self.inner.enqueue(user, device, frame).await
     }
 
-    async fn claim(&self, user: &str, limit: usize) -> anyhow::Result<Vec<ClaimedFrame>> {
-        self.inner.claim(user, limit).await
+    async fn claim(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ClaimedFrame>> {
+        self.inner.claim(user, device, limit).await
     }
 
     async fn ack(&self, id: i64, claim_token: &str) -> anyhow::Result<()> {
