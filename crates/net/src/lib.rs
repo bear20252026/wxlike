@@ -37,4 +37,4 @@ pub use proto::{
     Negotiated, Vector, MIN_SUPPORTED, PROTOCOL_V3,
 };
 pub use server::run_hub;
-pub use transport::{cert_fingerprint, connect_tofu, TofuPins};
+pub use transport::{cert_fingerprint, connect_tofu, PinStoreError, TofuPins};

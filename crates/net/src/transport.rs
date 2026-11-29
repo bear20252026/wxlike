@@ -14,6 +14,7 @@
 //!   certificate.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -199,14 +200,88 @@ fn poison<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Why a pin store could not be trusted (M-04).
+///
+/// A missing file is *not* an error: that is the first connection, which pins
+/// what it sees. Everything else (unreadable file, malformed JSON) is an error
+/// because silently starting from an empty trust set would forget every pin
+/// that was already earned.
+#[derive(Debug)]
+pub enum PinStoreError {
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Corrupt {
+        path: PathBuf,
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for PinStoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, source } => {
+                write!(f, "pin store {} is unreadable: {source}", path.display())
+            }
+            Self::Corrupt { path, detail } => write!(
+                f,
+                "pin store {} is corrupt ({detail}); refusing to connect. Delete the file to re-pin.",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PinStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Corrupt { .. } => None,
+        }
+    }
+}
+
 impl TofuPins {
+    /// Lenient loader for diagnostics and tests: a corrupt or unreadable file
+    /// reads as an empty store. Never use this to make a trust decision — the
+    /// connection path goes through [`TofuPins::load_checked`].
     pub fn load(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref().to_path_buf();
-        let pins = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        Self { path, pins }
+        match Self::load_checked(&path) {
+            Ok(store) => store,
+            Err(e) => {
+                // Never silent: a corrupt store read through this lenient path
+                // is still worth a line on stderr.
+                eprintln!("[tofu] ignoring pin store: {e}");
+                Self {
+                    path,
+                    pins: HashMap::new(),
+                }
+            }
+        }
+    }
+
+    /// Strict loader: missing file = empty store (first connection), any other
+    /// read error or malformed JSON is surfaced so the caller can fail closed.
+    pub fn load_checked(path: impl AsRef<Path>) -> Result<Self, PinStoreError> {
+        let path = path.as_ref().to_path_buf();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    path,
+                    pins: HashMap::new(),
+                })
+            }
+            Err(source) => return Err(PinStoreError::Io { path, source }),
+        };
+        let pins: HashMap<String, String> =
+            serde_json::from_str(&text).map_err(|e| PinStoreError::Corrupt {
+                path: path.clone(),
+                detail: e.to_string(),
+            })?;
+        Ok(Self { path, pins })
     }
 
     /// `Ok(true)` = freshly pinned, `Ok(false)` = pin already matched,
@@ -220,19 +295,43 @@ impl TofuPins {
             None => {
                 self.pins
                     .insert(server_name.to_string(), fingerprint.to_string());
-                self.save().map_err(|e| e.to_string())?;
+                // Persist before reporting success: a pin that only lives in
+                // memory would be forgotten on the next process start, and the
+                // next connection would trust whatever it sees (TOFU reset).
+                if let Err(e) = self.save() {
+                    self.pins.remove(server_name);
+                    return Err(format!("could not persist pin for '{server_name}': {e}"));
+                }
                 Ok(true)
             }
         }
     }
 
+    /// Write the pins atomically: a temp file in the same directory, fsync,
+    /// then rename over the old store. A crash mid-write leaves the previous
+    /// pins intact instead of a half-written file that reads as "no pins".
     fn save(&self) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        std::fs::write(&self.path, serde_json::to_string_pretty(&self.pins)?)
+        let mut tmp = self.path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        let body = serde_json::to_string_pretty(&self.pins)?;
+        {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+        }
+        match std::fs::rename(&tmp, &self.path) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -264,9 +363,12 @@ pub async fn connect_tofu(
     pins_path: impl AsRef<Path>,
 ) -> anyhow::Result<Connection> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // Fail closed on an unreadable/corrupt pin store (M-04): an empty trust set
+    // would silently re-pin whatever this connection sees.
+    let pins = TofuPins::load_checked(pins_path).context("pin store")?;
     let verifier = TofuVerifier {
         provider: provider.clone(),
-        pins: Mutex::new(TofuPins::load(pins_path)),
+        pins: Mutex::new(pins),
     };
     let mut crypto = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])

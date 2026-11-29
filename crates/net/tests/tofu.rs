@@ -160,3 +160,64 @@ async fn client_connect_verified_uses_tofu() {
             .is_err()
     );
 }
+
+/// M-04：pin 文件损坏时不能静默变成空 trust set（那等于把所有 pin 忘掉、
+/// 对眼前这张证书重新 TOFU）。连接路径必须 fail closed。
+#[tokio::test]
+async fn corrupt_pin_store_refuses_to_connect() {
+    let pins_path = pin_file("corrupt");
+    let (_hub, addr) = free_endpoint();
+    std::fs::write(&pins_path, b"{\"localhost\": 42, not json").unwrap();
+
+    let err = connect_tofu(addr, "localhost", &pins_path)
+        .await
+        .expect_err("a corrupt pin store must not be silently replaced");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("pin store") && msg.contains("corrupt"),
+        "error should name the corrupt store: {msg}"
+    );
+
+    // 失败的连接不能顺手改写/清空原文件
+    let text = std::fs::read_to_string(&pins_path).unwrap();
+    assert_eq!(text, "{\"localhost\": 42, not json");
+}
+
+/// 写入用 tmp + rename：成功路径不留 `.tmp`，文件本身是完整 JSON。
+#[tokio::test]
+async fn pin_store_is_written_atomically() {
+    let pins_path = pin_file("atomic");
+    let _ = std::fs::remove_file(&pins_path);
+    let (_hub, addr) = free_endpoint();
+
+    let conn = connect_tofu(addr, "localhost", &pins_path).await.unwrap();
+    conn.close(0u32.into(), b"done");
+    drop(conn);
+
+    let mut tmp = pins_path.clone().into_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    assert!(!tmp.exists(), "no half-written temp file left behind");
+
+    let text = std::fs::read_to_string(&pins_path).unwrap();
+    let parsed: std::collections::HashMap<String, String> = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed.len(), 1);
+}
+
+/// 严格加载器：缺失 = 首次连接（空 store）；损坏 = 错误。
+#[test]
+fn load_checked_separates_missing_from_corrupt() {
+    let pins_path = pin_file("checked");
+    let _ = std::fs::remove_file(&pins_path);
+    assert!(wxlike_net::transport::TofuPins::load_checked(&pins_path)
+        .unwrap()
+        .is_empty());
+
+    std::fs::write(&pins_path, b"[]").unwrap();
+    let err = wxlike_net::transport::TofuPins::load_checked(&pins_path)
+        .expect_err("an array is not a pin map");
+    assert!(matches!(
+        err,
+        wxlike_net::transport::PinStoreError::Corrupt { .. }
+    ));
+}
