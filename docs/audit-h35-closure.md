@@ -64,3 +64,13 @@
 - `cargo test -p wxlike-net --test offline_reconnect --locked`：5 passed（新增
   `a_broadcast_is_not_parked_for_offline_members`）。
 - 其余用例见各子项文档；本批次不新增生产代码，只补语义回归与收口文档。
+
+## 6. CI
+
+本批提交 `2e3be48`：
+
+- ci `46258961074` success：Ubuntu test 20m35s、macOS 18m8s、Windows 29m10s、
+  coverage 18m57s；clippy、doc、fmt、unwrap、contract、pg-migration、native、
+  e2e、performance、image、wasm 全绿。
+- security `46258961098` success。
+- audit `46258961204` success。
