@@ -200,6 +200,42 @@ async fn disconnect_device_only_touches_that_device() {
     hub.shutdown().await;
 }
 
+/// M-02：`device_id` 是客户端自称的，两个用户可能撞名。设备撤销只能命中
+/// **该用户名下**的连接；以前按全局 `conn_devices` 找第一个，会关掉别人的连接。
+#[tokio::test]
+async fn disconnect_device_is_scoped_to_the_owner() {
+    let hub = hub().await;
+    let mut a = Peer::attach(&hub);
+    hello_v3(&mut a, "u1", "d1").await;
+    let mut b = Peer::attach(&hub);
+    hello_v3(&mut b, "u2", "d2").await;
+
+    // 1) 拿别人的设备名来撤：必须 no-op，且不能关掉 u2 的连接。
+    //    （旧实现会找到 u2 的 ConnId，按 u1 去断——连接被关、返回 true。）
+    assert!(
+        !hub.handle().disconnect_device("u1", "d2").await,
+        "u2 的设备不在 u1 名下"
+    );
+    assert!(!b.is_closed(), "u2 的连接不能被 u1 的撤销误杀");
+    assert_eq!(hub.handle().conn_count("u2").await, 1);
+
+    // 2) 自己的设备正常撤销。
+    assert!(hub.handle().disconnect_device("u1", "d1").await);
+    assert!(a.is_closed());
+
+    // 3) 同名设备：u2 也认领 "d1" 之后，u1 再撤 "d1" 不能命中 u2 的那条
+    //    （此时全局表里唯一的 "d1" 就是 u2 的）。
+    let mut c = Peer::attach(&hub);
+    hello_v3(&mut c, "u2", "d1").await;
+    assert!(
+        !hub.handle().disconnect_device("u1", "d1").await,
+        "u1 已经没有 d1 了，不能顺手关掉 u2 的同名设备"
+    );
+    assert!(!c.is_closed(), "u2 的同名设备必须还活着");
+    assert_eq!(hub.handle().conn_count("u2").await, 2);
+    hub.shutdown().await;
+}
+
 #[tokio::test]
 async fn disconnect_unknown_user_is_a_noop() {
     let hub = hub().await;

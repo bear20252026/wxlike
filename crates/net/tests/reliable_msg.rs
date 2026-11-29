@@ -55,6 +55,52 @@ async fn hub_and_store(hub_id: &str) -> (Arc<Store>, std::net::SocketAddr) {
     (store, addr)
 }
 
+/// 无权威存储的 hub（测试/单机场景）：撤回无法确认作者，必须 fail closed。
+/// M-03：以前 `(None, _) => true` 直接放行，任意成员都能撤回别人的消息。
+async fn hub_without_store(hub_id: &str) -> std::net::SocketAddr {
+    let hub = run_mq_hub_with(
+        hub_id,
+        "127.0.0.1:0".parse().unwrap(),
+        router(),
+        MqHubOptions {
+            auth: Some(std::sync::Arc::new(wxlike_net::auth::StaticAuth)),
+            // storage 故意不注入
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let addr = hub.local_addr().unwrap();
+    std::mem::forget(hub);
+    addr
+}
+
+#[tokio::test]
+async fn recall_without_a_store_is_refused() {
+    let addr = hub_without_store("hub-nostore").await;
+    let alice = connect(addr, "alice").await;
+    let bob = connect(addr, "bob").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let msg = Envelope::direct("conv1", "alice", vec!["bob".into()], 1, "no store here");
+    alice.send(&msg).await.unwrap();
+    let delivered = drain(&bob, Duration::from_millis(300)).await;
+    assert!(
+        delivered.iter().any(|env| env.msg_id == msg.msg_id),
+        "没有 store 也要能正常投递"
+    );
+
+    // 作者本人来撤：没有权威副本可裁决，同样拒绝（不给"无 store 就能撤"开口子）
+    alice
+        .send(&Envelope::recall("conv1", "alice", msg.msg_id))
+        .await
+        .unwrap();
+    assert!(
+        drain(&bob, Duration::from_millis(300)).await.is_empty(),
+        "无 store 时撤回应 fail closed，不能转发"
+    );
+}
+
 #[tokio::test]
 async fn recall_reaches_the_peer_and_hides_the_original() {
     let (store, addr) = hub_and_store("hub-1").await;

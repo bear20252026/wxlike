@@ -363,15 +363,32 @@ impl HubHandle {
     /// 只断开该用户绑在某设备上的连接（设备撤销精确打击）。
     /// `device_id` 来自 `ClientHello`（记在 `conn_devices` 表），
     /// 未认领设备的连接（空 device_id）不会被误伤。返回是否真的断开了连接。
+    ///
+    /// `conn_devices` 只存 `ConnId -> device_id`，没有归属信息；而 `device_id`
+    /// 是客户端自称的，两个用户完全可能撞名。所以这里必须再按 `peers[user]`
+    /// 过滤：否则 A 用户的撤销请求会把 B 用户同 device_id 的连接关掉。
     pub async fn disconnect_device(&self, user: &str, device_id: &str) -> bool {
-        let conn_id = {
+        // 先收集同名的候选连接（可能 0..n 个，跨用户），再挑出确实属于 `user` 的。
+        let candidates: Vec<ConnId> = {
             let devices = self.state.conn_devices.read().await;
             devices
                 .iter()
-                .find(|(_, d)| d.as_str() == device_id)
+                .filter(|(_, d)| d.as_str() == device_id)
                 .map(|(c, _)| *c)
+                .collect()
         };
-        match conn_id {
+        if candidates.is_empty() {
+            return false;
+        }
+        let owned = {
+            let peers = self.state.peers.read().await;
+            peers.get(user).and_then(|conns| {
+                candidates
+                    .into_iter()
+                    .find(|conn_id| conns.contains_key(conn_id))
+            })
+        };
+        match owned {
             Some(c) => {
                 disconnect_conn(&self.state, user, c).await;
                 true
@@ -2095,20 +2112,25 @@ async fn handle_recall(
     if env.msg_id != NO_MSG_ID && state.seen.lock().await.check_and_insert(env.msg_id) {
         return Ok(());
     }
-    if let (Some(mailbox), Some(target)) = (&state.mailbox, env.refers_to()) {
-        let owner = if env.conv_id.starts_with("d-") {
-            wxlike_message::OwnerType::Direct
-        } else {
-            wxlike_message::OwnerType::Group
-        };
-        let _ = mailbox.withdraw((owner, &env.conv_id), &hex::encode(target), &env.sender);
-    }
     let permitted = match (&state.storage, env.refers_to()) {
         (Some(store), Some(target)) => store.withdraw(&target, &env.sender)?,
-        // no store on this hub: forward, peers apply it to their own copies
-        (None, _) => true,
+        // 没有权威存储就无法确认"frame 是不是 sender 自己写的"：fail closed，
+        // 不转发。以前这里是放行，等于让任意成员撤回别人的消息（M-03）。
+        (None, _) => false,
         (Some(_), None) => false,
     };
+    // 只有归档裁决通过后才动信箱副本：否则"无 store + 有 mailbox"的部署里，
+    // 未授权撤回会先把信箱里的副本删掉，再被拒绝——留下一半副作用。
+    if permitted {
+        if let (Some(mailbox), Some(target)) = (&state.mailbox, env.refers_to()) {
+            let owner = if env.conv_id.starts_with("d-") {
+                wxlike_message::OwnerType::Direct
+            } else {
+                wxlike_message::OwnerType::Group
+            };
+            let _ = mailbox.withdraw((owner, &env.conv_id), &hex::encode(target), &env.sender);
+        }
+    }
     if !permitted {
         eprintln!("[mq-hub] recall refused (unknown or not the author's own)");
         return Ok(());
