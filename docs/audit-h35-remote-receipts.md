@@ -64,11 +64,10 @@ hub 投递失败时源 outbox 已经显示“已送达”，patrol 不会再补�
 - `cargo fmt --all -- --check`、`cargo clippy -p wxlike-net --all-targets -D warnings`、
   `python3 scripts/count_unwraps.py --fail-on-increase --details` 通过。
 
-## 仍未收口（H-35 保持 open）
+## 后续与收口
 
-- **设备级离线补发**已在后续批次收口，见 `docs/audit-h35-device-inbox.md`。
-- **广播不进离线队列**：广播只覆盖当前在线连接；离线成员依赖信箱/历史补拉。
-- **Redis Streams 全局 backlog 预算**已在后续批次收口：全局额度 + 发布前
-  拒绝背压，不用会裁 pending 的 `MAXLEN`，见
-  `docs/audit-h35-global-backlog.md`。
+- **设备级离线补发**：`docs/audit-h35-device-inbox.md`。
+- **Redis Streams 全局 backlog 预算**：`docs/audit-h35-global-backlog.md`。
+- **广播语义**：只覆盖在线连接，离线靠信箱/历史补拉，已由用例钉住。
+- H-35 已整体关闭，见 `docs/audit-h35-closure.md`。
 

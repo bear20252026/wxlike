@@ -2,7 +2,8 @@
 
 审计条目：`H-35 MQ 投递语义 / 背压`（默认生产）。
 
-本批次只收口 H-35 的三个可独立验证的风险点，**不把 H-35 标成全部关闭**：
+本批次只收口 H-35 的三个可独立验证的风险点，当时**不把 H-35 标成全部关闭**
+（其后已整体关闭，见 `docs/audit-h35-closure.md`）：
 
 1. 离线队列只有每用户上限（生产 `5_000` 行），没有全库行数/字节预算；
 2. 多设备投递只要有一台设备写成功，就把整个用户当成已投递；
@@ -75,14 +76,11 @@
 
 ## 仍未收口（H-35 保持 open）
 
-- **跨 hub 回执**已在后续批次收口，见 `docs/audit-h35-remote-receipts.md`。
-- **设备级离线补发**已在后续批次收口：失败设备各自落专项行，`claim/ack`
-  按设备隔离，见 `docs/audit-h35-device-inbox.md`。
-- **广播不进离线队列**：广播只覆盖当前在线连接；离线成员依赖信箱/历史补拉，
-  仍未改变。
-- **Redis Streams 全局 backlog 预算**已在后续批次收口：全局额度 + 发布前
-  拒绝背压，不用会裁 pending 的 `MAXLEN`，见
-  `docs/audit-h35-global-backlog.md`。
+- **跨 hub 回执**：`docs/audit-h35-remote-receipts.md`。
+- **设备级离线补发**：`docs/audit-h35-device-inbox.md`。
+- **广播不进离线队列**：只覆盖在线连接，离线成员依赖信箱/历史补拉；已按语义
+  决策钉成用例，见 `docs/audit-h35-closure.md`。
+- **Redis Streams 全局 backlog 预算**：`docs/audit-h35-global-backlog.md`。
 
-剩余两项需要协议/产品决策或独立实现，不能靠本轮局部加固冒充关闭。
+H-35 已整体关闭，见 `docs/audit-h35-closure.md`。
 

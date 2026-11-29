@@ -3,7 +3,8 @@
 审计条目：`H-35 MQ 投递语义/背压`（默认生产）。
 
 本批次只收口“离线行是用户级，一台设备 ack 掉另一台设备的补发”这一子项，
-**不把 H-35 标成全部关闭**。
+**当时不把 H-35 标成全部关闭**（其后已整体关闭，见
+`docs/audit-h35-closure.md`）。
 
 ## 根因
 
@@ -87,8 +88,8 @@
   `msg_id` 去重。调用方仍收到 `Err`，不会误退休 outbox。
 - 每用户 `cap_per_user` 仍是用户级总行数；设备很多时最旧的专项行仍可能被
   容量淘汰。这是既有上限语义，本批次未改成“每设备独立上限”。
-- **广播仍只覆盖在线连接**，不给离线收件人落队列；权威状态依赖信箱/历史
-  补拉。该语义仍需协议/产品拍板。
-- **Redis Streams 全局 backlog 预算**已在后续批次收口，见
-  `docs/audit-h35-global-backlog.md`。
-- H-35 整体保持 open。
+- **广播只覆盖在线连接**，不给离线收件人落队列；权威状态依赖信箱/历史
+  补拉。这条已作为语义决策被用例钉住（`offline_reconnect::
+  a_broadcast_is_not_parked_for_offline_members`）。
+- **Redis Streams 全局 backlog 预算**：`docs/audit-h35-global-backlog.md`。
+- H-35 已整体关闭，见 `docs/audit-h35-closure.md`。
