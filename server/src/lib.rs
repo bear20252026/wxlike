@@ -781,6 +781,17 @@ fn mq_context(mq: &wxlike_mq::nats_backend::NatsMq) -> async_nats::jetstream::Co
     mq.context()
 }
 
+/// `WXLIKE_MQ_MAX_BACKLOG` 的解析规则：空值/非数字/0 都退回默认值。
+///
+/// 单独抽出来是为了跟 `redis` feature 解耦：默认构建（没有 redis）也要能编译
+/// 并单测这段规则，否则覆盖率门槛会把这几行判成“改动未被插桩”。
+#[cfg_attr(not(feature = "redis"), allow(dead_code))]
+fn mq_max_backlog_from(raw: Option<&str>, default: u64) -> u64 {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(default)
+}
+
 async fn build_mq_router(mq_mode: &str) -> anyhow::Result<wxlike_mq::MqRouter> {
     match mq_mode {
         "memory" => {
@@ -795,11 +806,10 @@ async fn build_mq_router(mq_mode: &str) -> anyhow::Result<wxlike_mq::MqRouter> {
                     .unwrap_or_else(|_| "redis://127.0.0.1:6379".into());
                 // H-35：所有 hub 队列的合计额度。超了就让 `publish` 直接失败，
                 // 由发送方承受背压；绝不靠裁剪已有条目腾地方。
-                let max_backlog = std::env::var("WXLIKE_MQ_MAX_BACKLOG")
-                    .ok()
-                    .and_then(|raw| raw.trim().parse::<u64>().ok())
-                    .filter(|n| *n > 0)
-                    .unwrap_or(wxlike_mq::streams::DEFAULT_MAX_BACKLOG);
+                let max_backlog = mq_max_backlog_from(
+                    std::env::var("WXLIKE_MQ_MAX_BACKLOG").ok().as_deref(),
+                    wxlike_mq::streams::DEFAULT_MAX_BACKLOG,
+                );
                 // Streams, not lists: entries stay pending until the hub has
                 // delivered them, and the reclaim patrol recovers what a dead
                 // hub left in flight.
@@ -1929,5 +1939,28 @@ mod turn_tests {
         // 签发的过期时刻必须是 now + ttl，不得为 0 或负偏移
         let (username, _) = turn_rest_credentials("s", "u", 50_000, 3_600);
         assert!(username.starts_with("53600:"));
+    }
+}
+
+#[cfg(test)]
+mod mq_budget_tests {
+    use super::mq_max_backlog_from;
+
+    #[test]
+    fn backlog_env_falls_back_to_the_default() {
+        assert_eq!(mq_max_backlog_from(None, 200_000), 200_000);
+        // 空串、纯空白、非数字、0 都算“没配”，不能把预算配成 0 把发送全禁掉
+        assert_eq!(mq_max_backlog_from(Some(""), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("   "), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("lots"), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("0"), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("-5"), 200_000), 200_000);
+    }
+
+    #[test]
+    fn backlog_env_accepts_a_trimmed_number() {
+        assert_eq!(mq_max_backlog_from(Some("5000"), 200_000), 5_000);
+        assert_eq!(mq_max_backlog_from(Some(" 5000\n"), 200_000), 5_000);
+        assert_eq!(mq_max_backlog_from(Some("1"), 200_000), 1);
     }
 }

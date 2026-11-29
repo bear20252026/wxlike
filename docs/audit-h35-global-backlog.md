@@ -117,6 +117,14 @@ RedisStreamsMq::connect(&url, ...)?
 - `PYTHONPATH=tools/source-audit python3 -m sourceaudit authz check --root .`：
   249 routes / 249 matrix rows，fail=0。
 
+首次推送的 CI（`46252282976`）在 **coverage** 上失败，原因不是测试挂了，而是
+C11 覆盖率门槛：`server/src/lib.rs` 属安全路径，改动的可插桩行必须在 lcov 里
+出现；原来的 env 解析整段写在 `#[cfg(feature = "redis")]` 块内，默认构建
+（`cargo llvm-cov --workspace` 不带 feature）根本不编译那几行，于是被判
+“changed lines are not instrumented”。修正：把解析规则抽成与 feature 无关的
+纯函数 `mq_max_backlog_from(raw, default)`，加 `mq_budget_tests` 两个单测
+（默认构建即可执行），redis 分支只调用它。
+
 ### 真 Redis 用例的边界（如实说明）
 
 新增两个 `#[ignore]` 用例，本机与 CI 都**没有** Redis service，因此**没有
