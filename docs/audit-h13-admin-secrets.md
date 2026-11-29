@@ -58,9 +58,13 @@ master key 不进 SQLite。来源优先级（精确 env 名）：
 不再包含明文 seed；直接读 `admin_sessions` 里不存在旧 raw token；用旧 seed
 仍能生成当前码并通过 `totp_disable`，证明迁移后 seed 可用而非只是“看起来变了”。
 
+## 提交
+
+- `51aeb01 H-13: seal admin TOTP secrets and key session digests`
+
 ## 测试
 
-`cargo test -p wxlike-admin --locked`（lib 138 条；新增/改写的 H-13 用例）：
+`cargo test -p wxlike-admin --lib --locked`（138 条；新增/改写的 H-13 用例）：
 
 - `session_tokens_are_hashed_at_rest_but_still_work`：登录后库里是
   `hmac-sha256:` 摘要、不是 bearer；拿摘要当 bearer 用不能通过；logout 仍按
@@ -96,12 +100,17 @@ master key 不进 SQLite。来源优先级（精确 env 名）：
 - `python3 scripts/platform_surface_audit.py --max-pub 0 --check-facades`：通过。
 - `PYTHONPATH=tools/source-audit python3 -m sourceaudit authz check --root .`：
   249 routes / 249 matrix rows，通过。
-- 全量 CI / security / audit：待填（提交后回填 run id）。
+- 全量 CI：**`46229501388` success**。`cargo test --workspace --locked`
+  在 Ubuntu（19m07s）、macOS（15m42s）、Windows（33m20s）全部通过；
+  `coverage`（19m11s）、`clippy`、`doc`、`fmt`、`unwrap`、`contract`、
+  `pg-migration`、`desktop`、`e2e`、`performance`、`image` 同轮通过。
+- security：**`46229501613` success**（authz + abuse + decode 4m01s、
+  source + policy、gate）。
+- audit：**`46229501372` success**（cargo audit/RustSec 15s）。
 
-> 本地没有把 `cargo test -p wxlike-admin` 的 **全部** 12 个集成测试
-> 二进制都链接完：这台 8 GiB 云主机的 rust-lld 会同时吃 2 GiB+ 并长时间
-> 卡在内存压力上。H-13 直接相关的 lib 138 与 `d3_rbac_mfa` 14 已跑完；
-> 全量集成由 CI 的 Windows/macOS/Ubuntu job 覆盖，结果回填在下面。
+> 本地只跑了 H-13 直接相关的 lib 138 与 `d3_rbac_mfa` 14；这台 8 GiB
+> 云主机的 rust-lld 同时链接多个 admin 集成测试时会吃 2 GiB+ 并卡在内存
+> 压力上，因此**全量集成以 CI 的三平台结果为准**，上面已回填。
 
 ## 边界
 
