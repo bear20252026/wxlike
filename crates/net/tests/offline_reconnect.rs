@@ -72,6 +72,49 @@ async fn parked_message_is_flushed_on_hello() {
     drop(hub);
 }
 
+/// H-35 的**语义决策**（把“广播不给离线收件人落队列”钉成预期行为，而不是
+/// 未修的缺口）：服务端广播只覆盖当前在线连接；离线成员靠信箱/历史补拉拿
+/// 权威状态。定向帧必须照旧落队——不然这条用例只是把“什么都不落”当成正确。
+#[tokio::test]
+async fn a_broadcast_is_not_parked_for_offline_members() {
+    let offline = MemoryOffline::new(500);
+    let (hub, addr) = hub(offline.clone()).await;
+
+    // alice 在线（接收方之一），bob 从未连过——广播的潜在离线收件人
+    let alice = Client::connect(addr, "localhost", "alice").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    hub.handle()
+        .publish(&Envelope::text("lobby", "system", 1, "server broadcast"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        offline.depth("bob").await.unwrap(),
+        0,
+        "广播是尽力而为：不给离线成员落队列"
+    );
+
+    // 对照：同一条链路上的定向帧仍然 durable，证明上面的 0 不是“离线队列没接上”
+    alice
+        .send(&Envelope::direct(
+            "dm",
+            "alice",
+            vec!["bob".into()],
+            2,
+            "direct still parks",
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        offline.depth("bob").await.unwrap(),
+        1,
+        "定向帧照旧落队（广播的语义不是全局关掉 park）"
+    );
+    drop(hub);
+}
+
 #[tokio::test]
 async fn parked_messages_survive_a_hub_restart() {
     // the durability claim, end to end: write through one hub process, read
