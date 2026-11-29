@@ -1380,7 +1380,15 @@ impl Crypto {
         Ok(envelope)
     }
 
-    /// 打开一条信封。校验顺序：结构 → 收件设备 → 代次 → 解密。
+    /// 打开一条信封。校验顺序：结构 → 收件设备 → 代次 → 身份绑定 → 解密。
+    ///
+    /// M-05：`sender_user` / `session_id` 这些路由元数据在 AEAD 之外，中继可以
+    /// 随便改。所以这里不信任信封自报的身份，而是把它和调用方**已经认证过**
+    /// 的 `peer_user` 绑定：
+    /// * `sender_user` 必须等于 `peer_user`，否则拒绝——否则调用方按信封显示
+    ///   "谁发的"，一条被改过 sender 的密文就会被算到别人头上；
+    /// * 本地已有会话时，`session_id` 必须与本地会话一致，避免把别的会话的
+    ///   密文塞进这条链上试解密。
     pub fn open_envelope(
         &mut self,
         my_device: &str,
@@ -1391,6 +1399,14 @@ impl Crypto {
         envelope.validate()?;
         envelope.addressed_to(my_device)?;
         envelope.check_epoch(expected_epoch)?;
+        if envelope.sender_user != peer_user {
+            return Err(CryptoError::Malformed);
+        }
+        if let Some(local_session) = self.session_id_with(peer_user) {
+            if envelope.session_id != local_session {
+                return Err(CryptoError::Malformed);
+            }
+        }
         self.decrypt_dm(peer_user, &envelope.sealed)
     }
 }
