@@ -80,8 +80,9 @@
   按设备隔离，见 `docs/audit-h35-device-inbox.md`。
 - **广播不进离线队列**：广播只覆盖当前在线连接；离线成员依赖信箱/历史补拉，
   仍未改变。
-- **Redis Streams 全局 backlog 预算**仍未实现；不能用会裁 pending 的
-  `MAXLEN` 冒充。
+- **Redis Streams 全局 backlog 预算**已在后续批次收口：全局额度 + 发布前
+  拒绝背压，不用会裁 pending 的 `MAXLEN`，见
+  `docs/audit-h35-global-backlog.md`。
 
 剩余两项需要协议/产品决策或独立实现，不能靠本轮局部加固冒充关闭。
 

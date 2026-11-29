@@ -68,6 +68,7 @@ hub 投递失败时源 outbox 已经显示“已送达”，patrol 不会再补�
 
 - **设备级离线补发**已在后续批次收口，见 `docs/audit-h35-device-inbox.md`。
 - **广播不进离线队列**：广播只覆盖当前在线连接；离线成员依赖信箱/历史补拉。
-- **Redis Streams 全局 backlog 预算**：H-29 已去掉会删 pending 的 `MAXLEN`，
-  消费者长期不前进时 stream 仍会增长；全局预算/背压尚未实现。
+- **Redis Streams 全局 backlog 预算**已在后续批次收口：全局额度 + 发布前
+  拒绝背压，不用会裁 pending 的 `MAXLEN`，见
+  `docs/audit-h35-global-backlog.md`。
 
