@@ -732,13 +732,101 @@ impl FfmpegRunner {
     ) -> Result<std::process::Output> {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(map_spawn_error)?;
-        loop {
-            check_stop(&mut child, deadline, cancel)?;
+        // M-12：必须先起读取线程，再等退出。FFmpeg 往管道写满 64KB 就会阻塞，
+        // 而 `try_wait` 只有在子进程退出后才返回 Some——边写边等 = 互相等到死。
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| pipe_error("stdout 没有被接管"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| pipe_error("stderr 没有被接管"))?;
+        let out_reader = std::thread::spawn(move || read_capped(stdout, PIPE_CAP_BYTES));
+        let err_reader = std::thread::spawn(move || read_capped(stderr, PIPE_CAP_BYTES));
+
+        let status = loop {
+            if let Err(stop) = check_stop(&mut child, deadline, cancel) {
+                // 已经 kill：先收尸，再让两个读取线程跑到 EOF，不能把线程漏在后台。
+                let _ = child.wait();
+                break Err(stop);
+            }
             if let Some(status) = child.try_wait()? {
-                return finish_process(child, status);
+                break Ok(status);
             }
             std::thread::sleep(Duration::from_millis(POLL_MS));
+        };
+
+        let (stdout, stderr) = collect_pipes(out_reader, err_reader)?;
+        match status {
+            Ok(status) if status.success() => Ok(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }),
+            Ok(status) => Err(status_error(status, &stderr)),
+            Err(stop) => Err(stop),
         }
+    }
+}
+
+/// 单侧管道最多留在内存里的字节数。超过就不再增长，但仍然继续读空——
+/// 停止读取只会把子进程重新堵死，那正是 M-12 要修的东西。
+const PIPE_CAP_BYTES: usize = 32 * 1024 * 1024;
+/// 单次 `read` 的块大小。
+const PIPE_CHUNK_BYTES: usize = 64 * 1024;
+/// 波形 PCM 读取的时长外余量。
+const WAVEFORM_PCM_SLACK_BYTES: u64 = 1024 * 1024;
+/// 波形 PCM 的硬上限（防止预算本身被配成天文数字）。
+const WAVEFORM_PCM_HARD_CAP: u64 = 256 * 1024 * 1024;
+
+fn pipe_error(msg: &str) -> MediaError {
+    MediaError::Io(std::io::Error::other(msg.to_string()))
+}
+
+fn read_capped<R: std::io::Read>(mut reader: R, cap: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; PIPE_CHUNK_BYTES];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            return Ok((kept, false));
+        }
+        let room = cap.saturating_sub(kept.len());
+        let take = room.min(read);
+        kept.extend_from_slice(&chunk[..take]);
+        if take < read {
+            // 超限：把剩下的读空再返回，子进程不会因为没人读而阻塞。
+            let mut sink = [0u8; PIPE_CHUNK_BYTES];
+            while reader.read(&mut sink)? > 0 {}
+            return Ok((kept, true));
+        }
+    }
+}
+
+/// 收齐两个读取线程；任一侧被截断就按"输出超预算"拒绝，而不是拿半截数据继续。
+fn collect_pipes(
+    out_reader: std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+    err_reader: std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (stdout, out_cut) = join_pipe(out_reader, "stdout")?;
+    let (stderr, err_cut) = join_pipe(err_reader, "stderr")?;
+    if out_cut || err_cut {
+        return Err(MediaError::BudgetExceeded(format!(
+            "ffmpeg 输出超过 {PIPE_CAP_BYTES} 字节上限"
+        )));
+    }
+    Ok((stdout, stderr))
+}
+
+fn join_pipe(
+    handle: std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+    which: &str,
+) -> Result<(Vec<u8>, bool)> {
+    match handle.join() {
+        Ok(Ok(pair)) => Ok(pair),
+        Ok(Err(err)) => Err(MediaError::Io(err)),
+        Err(_) => Err(pipe_error(&format!("ffmpeg {which} 读取线程异常结束"))),
     }
 }
 
@@ -752,15 +840,6 @@ fn check_stop(child: &mut Child, deadline: Instant, cancel: &AtomicBool) -> Resu
         return Err(MediaError::BudgetExceeded("wall clock".into()));
     }
     Ok(())
-}
-
-fn finish_process(child: Child, status: ExitStatus) -> Result<std::process::Output> {
-    let output = child.wait_with_output()?;
-    if status.success() {
-        Ok(output)
-    } else {
-        Err(status_error(status, &output.stderr))
-    }
 }
 
 impl TransformRunner for FfmpegRunner {
@@ -924,6 +1003,12 @@ impl FfmpegRunner {
     }
 
     fn render_waveform(&self, request: &TransformRequest) -> Result<Vec<TransformOutput>> {
+        // M-12：PCM 落临时文件，不再走 stdout。
+        // 8kHz/16bit 单声道 = 16KB/s，一小时的音频就是 57MB；走管道要么被
+        // `read_capped` 截断成错数据，要么把整段音频留在内存里。文件同时给了
+        // "读之前先看大小"的机会，超预算直接拒绝，连读都不读。
+        let pcm_path = request.output_dir.join("waveform.pcm");
+        let limit = format!("{}", request.budget.max_duration_ms as f64 / 1000.0);
         let mut cmd = self.base_command(&self.ffmpeg, &request.output_dir);
         cmd.args([
             "-nostdin",
@@ -934,17 +1019,22 @@ impl FfmpegRunner {
         ])
         .args(["-i"])
         .arg(&request.input)
+        .args(["-t"])
+        .arg(limit)
         .args(["-vn", "-ac", "1", "-ar"])
         .arg(WAVEFORM_RATE.to_string())
-        .args(["-f", "s16le", "-"]);
+        .args(["-f", "s16le"])
+        .arg(&pcm_path);
         let deadline = deadline_of(request);
-        let output = self.wait_with_deadline(&mut cmd, deadline, &request.cancel)?;
-        let bars = waveform_bars(&output.stdout)?;
+        let run = self.wait_with_deadline(&mut cmd, deadline, &request.cancel);
+        if let Err(err) = run {
+            std::fs::remove_file(&pcm_path).ok();
+            return Err(err);
+        }
+        let pcm = read_pcm(&pcm_path, request.budget.max_duration_ms)?;
+        let bars = waveform_bars(&pcm)?;
         let path = request.output_dir.join("waveform.json");
-        let duration_ms = request
-            .budget
-            .max_duration_ms
-            .min(samples_duration(&output.stdout));
+        let duration_ms = request.budget.max_duration_ms.min(samples_duration(&pcm));
         std::fs::write(
             &path,
             serde_json::to_vec(&serde_json::json!({
@@ -967,6 +1057,29 @@ fn output_of(kind: &str, path: PathBuf, mime: &str) -> TransformOutput {
         path,
         mime: mime.into(),
     }
+}
+
+/// 读回 PCM 临时文件，读前先按预算卡大小；无论成败都删掉临时文件。
+fn read_pcm(path: &std::path::Path, max_duration_ms: u64) -> Result<Vec<u8>> {
+    // 时长预算换算出的字节数 + 余量；再叠一个硬顶，
+    // 防止 `max_duration_ms` 本身被配成天文数字。
+    let by_budget = max_duration_ms
+        .saturating_mul(u64::from(WAVEFORM_RATE))
+        .saturating_mul(SAMPLE_BYTES as u64)
+        / 1000
+        + WAVEFORM_PCM_SLACK_BYTES;
+    let cap = by_budget.min(WAVEFORM_PCM_HARD_CAP);
+    let read = (|| -> Result<Vec<u8>> {
+        let len = std::fs::metadata(path)?.len();
+        if len > cap {
+            return Err(MediaError::BudgetExceeded(format!(
+                "波形 PCM {len} 字节超过预算上限 {cap}"
+            )));
+        }
+        Ok(std::fs::read(path)?)
+    })();
+    std::fs::remove_file(path).ok();
+    read
 }
 
 fn samples_duration(bytes: &[u8]) -> u64 {
@@ -1049,6 +1162,41 @@ impl TransformRunner for FixtureRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_capped_keeps_the_prefix_but_drains_the_rest() {
+        let data = vec![7u8; 1024 * 1024];
+        let (kept, cut) = read_capped(std::io::Cursor::new(data.clone()), 4096).unwrap();
+        assert!(cut);
+        assert_eq!(kept.len(), 4096);
+        assert!(kept.iter().all(|b| *b == 7));
+
+        let (kept, cut) = read_capped(std::io::Cursor::new(b"short".to_vec()), 4096).unwrap();
+        assert!(!cut);
+        assert_eq!(kept, b"short");
+    }
+
+    /// M-12 的回归：子进程往两个管道各写 300KB（远超 64KB 管道缓冲）。
+    /// 旧实现先 `try_wait` 后 `wait_with_output`，父子互相等，测试会挂死；
+    /// 新实现边等边读，必须正常返回完整输出。
+    #[test]
+    fn large_child_output_does_not_deadlock_the_waiter() {
+        let runner = FfmpegRunner::new("/bin/true", "/bin/true");
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2",
+        ]);
+        let output = runner
+            .wait_with_deadline(
+                &mut cmd,
+                Instant::now() + Duration::from_secs(30),
+                &AtomicBool::new(false),
+            )
+            .expect("draining pipes must not deadlock");
+        assert_eq!(output.stdout.len(), 300_000);
+        assert_eq!(output.stderr.len(), 300_000);
+    }
 
     #[test]
     fn executables_are_refused_before_decoding() {
@@ -1222,6 +1370,60 @@ mod tests {
         let outputs = runner.transform(&request).unwrap();
         assert_eq!(outputs.len(), 1);
         assert!(outputs[0].path.is_file());
+    }
+
+    /// M-12 的端到端证据：10 分钟音频的 PCM 是 9.6MB，远超 64KB 管道缓冲。
+    /// 旧实现会在这里卡到 deadline；新实现（PCM 落文件）应当秒级返回。
+    #[test]
+    #[ignore = "requires ffmpeg and ffprobe on PATH"]
+    fn long_audio_waveform_finishes_without_pipe_backpressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("long.wav");
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=600:sample_rate=8000",
+                "-ac",
+                "1",
+            ])
+            .arg(&input)
+            .status();
+        let Ok(status) = generated else {
+            eprintln!("ffmpeg is not installed; skipping");
+            return;
+        };
+        assert!(status.success());
+        let runner = FfmpegRunner::from_env();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let request = TransformRequest {
+            input,
+            preset: Preset::Waveform,
+            output_dir: out,
+            budget: Budget::default(),
+            deadline_ms: now_ms() + JOB_TIMEOUT_MS as i64,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let outputs = runner
+            .transform(&request)
+            .expect("10 分钟音频的波形不能被管道卡死");
+        assert_eq!(outputs.len(), 1);
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&outputs[0].path).unwrap()).unwrap();
+        assert!(
+            json["duration_ms"].as_u64().unwrap() >= 590_000,
+            "时长应接近 10 分钟: {json}"
+        );
+        assert_eq!(json["bars"].as_array().unwrap().len(), WAVEFORM_BARS);
+        assert!(
+            !request.output_dir.join("waveform.pcm").exists(),
+            "PCM 临时文件必须清掉"
+        );
     }
 
     #[test]

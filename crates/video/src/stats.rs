@@ -15,6 +15,11 @@
 //! "谁看了多久"，但不能当作可信的身份。要把 viewer 绑到 user_id，得由命令面
 //! （`crates/cmd`）加一条带鉴权的入口，已写进 PR 交集成方。
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
+
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
@@ -41,6 +46,29 @@ pub const DEFAULT_VIEWER_PAGE: u32 = 50;
 pub const STATS_TOKEN_ENV: &str = "WXLIKE_VIDEO_STATS_TOKEN";
 /// 名单鉴权请求头。
 pub const STATS_TOKEN_HEADER: &str = "x-wxlike-video-stats-token";
+/// 客户端幂等键的长度上限。
+pub const MAX_EVENT_ID_CHARS: usize = 64;
+/// 单个 viewer 的上报速率：突发 30 条，之后每秒补 5 条。
+///
+/// 值是照"播放器 4 秒一条心跳 + 暂停/拖动时的补发"定的：正常客户端永远碰不到，
+/// 而一个脚本化的上报循环会在几十条内被挡住。
+pub const WATCH_BURST: f64 = 30.0;
+pub const WATCH_REFILL_PER_SEC: f64 = 5.0;
+/// 单个视频的全局上报速率（所有 viewer 合计）：突发 600 条，之后每秒 200 条。
+///
+/// 匿名端点不能只按 viewer 限流——viewer 是客户端自报的，换一个字符串就是新桶。
+pub const WATCH_VIDEO_BURST: f64 = 600.0;
+pub const WATCH_VIDEO_REFILL_PER_SEC: f64 = 200.0;
+/// 单个视频允许保留的事件条数上限（跨重启从库里数）。
+pub const WATCH_MAX_EVENTS_PER_VIDEO: u64 = 200_000;
+/// 事件保留天数：`watch_events` 是明细，聚合要看的是最近的行为。
+pub const WATCH_RETENTION_DAYS: i64 = 90;
+/// 限流表最多记多少个 key（超过就整体清空：宁可短时放宽，也不让表无限长）。
+const WATCH_LIMITER_MAX_KEYS: usize = 20_000;
+/// 两次清理之间的最小间隔。
+const PRUNE_INTERVAL_MS: i64 = 3_600_000;
+/// 一天的毫秒数（保留期换算用）。
+const DAY_MS: i64 = 86_400_000;
 
 /// 一次观看上报（客户端心跳，或暂停/关闭时补发最后一段）。
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -58,6 +86,10 @@ pub struct WatchEvent {
     /// 客户端自报看完。服务端不猜（进度到末尾 ≠ 看完）。
     #[serde(default)]
     pub completed: bool,
+    /// 客户端生成的幂等键（可选）：同一个键重复上报只算一条。
+    /// 老客户端不传也不会受影响——不传就没有去重，与本字段出现之前一致。
+    #[serde(default)]
+    pub event_id: String,
 }
 
 /// 一条聚合结果。
@@ -111,6 +143,10 @@ pub enum WatchError {
     UnknownVideo,
     /// 存储层出错
     Store(anyhow::Error),
+    /// 上报太频繁（按 viewer 或按视频的令牌桶空了）
+    RateLimited(String),
+    /// 这个视频的事件条数到了上限
+    Quota(String),
 }
 
 impl std::fmt::Display for WatchError {
@@ -119,6 +155,7 @@ impl std::fmt::Display for WatchError {
             Self::Invalid(msg) => write!(f, "invalid watch report: {msg}"),
             Self::UnknownVideo => write!(f, "no such video"),
             Self::Store(err) => write!(f, "watch store: {err:#}"),
+            Self::RateLimited(msg) | Self::Quota(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -132,7 +169,7 @@ impl From<rusqlite::Error> for WatchError {
 }
 
 /// 校验观看事件的两个自由字段；返回去空白后的 viewer 与最终 session_id。
-fn watch_fields(event: &WatchEvent) -> Result<(String, String), WatchError> {
+fn watch_fields(event: &WatchEvent) -> Result<(String, String, String), WatchError> {
     let viewer = event.viewer.trim();
     if viewer.is_empty() {
         return Err(WatchError::Invalid("viewer must not be empty".into()));
@@ -158,27 +195,262 @@ fn watch_fields(event: &WatchEvent) -> Result<(String, String), WatchError> {
     } else {
         raw_session.to_string()
     };
-    Ok((viewer.to_string(), session_id))
+    let event_id = validate_event_id(event)?;
+    Ok((viewer.to_string(), session_id, event_id))
+}
+
+fn validate_event_id(event: &WatchEvent) -> Result<String, WatchError> {
+    let event_id = event.event_id.trim();
+    if event_id.chars().count() > MAX_EVENT_ID_CHARS {
+        return Err(WatchError::Invalid(format!(
+            "event_id longer than {MAX_EVENT_ID_CHARS} chars"
+        )));
+    }
+    if event_id.chars().any(|c| c.is_control()) {
+        return Err(WatchError::Invalid("event_id contains controls".into()));
+    }
+    Ok(event_id.to_string())
+}
+
+/// 匿名上报端点的准入：按 viewer 与按视频两道令牌桶，外加每视频事件上限。
+///
+/// 为什么两道：viewer 是客户端自报的，只按 viewer 限流，换个字符串就能绕过；
+/// 只按视频限流，一个正常的爆款会把所有人的心跳一起挡掉。两道都过才收。
+///
+/// 状态在内存里，进程重启即清零——这层挡的是"脚本化刷量"，不是计费，
+/// 所以不追求跨实例一致；真正的账在 `watch_events` 的条数上限与保留期上。
+pub struct WatchLimiter {
+    viewers: Mutex<HashMap<String, Bucket>>,
+    videos: Mutex<HashMap<String, Bucket>>,
+    /// 每个视频已记的条数（首见时从库里数一次，之后只增不减）。
+    counts: Mutex<HashMap<String, u64>>,
+    last_prune_ms: AtomicI64,
+    max_events_per_video: u64,
+    retention_days: i64,
+}
+
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl Bucket {
+    fn new(burst: f64) -> Self {
+        Self {
+            tokens: burst,
+            at: Instant::now(),
+        }
+    }
+
+    /// 取一个令牌；不够就返回 false（不等待——匿名端点不该让请求排队）。
+    fn take(&mut self, burst: f64, per_sec: f64) -> bool {
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(self.at).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * per_sec).min(burst);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn take_from(
+    map: &Mutex<HashMap<String, Bucket>>,
+    key: &str,
+    burst: f64,
+    per_sec: f64,
+    what: &str,
+) -> Result<(), WatchError> {
+    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.len() >= WATCH_LIMITER_MAX_KEYS && !guard.contains_key(key) {
+        guard.clear();
+    }
+    let bucket = guard
+        .entry(key.to_string())
+        .or_insert_with(|| Bucket::new(burst));
+    if bucket.take(burst, per_sec) {
+        Ok(())
+    } else {
+        Err(WatchError::RateLimited(format!(
+            "{what} 上报过于频繁，请稍后再试"
+        )))
+    }
+}
+
+impl Default for WatchLimiter {
+    fn default() -> Self {
+        Self::new(WATCH_MAX_EVENTS_PER_VIDEO, WATCH_RETENTION_DAYS)
+    }
+}
+
+impl WatchLimiter {
+    pub fn new(max_events_per_video: u64, retention_days: i64) -> Self {
+        Self {
+            viewers: Mutex::new(HashMap::new()),
+            videos: Mutex::new(HashMap::new()),
+            counts: Mutex::new(HashMap::new()),
+            last_prune_ms: AtomicI64::new(0),
+            max_events_per_video,
+            retention_days,
+        }
+    }
+
+    fn check_viewer(&self, viewer: &str) -> Result<(), WatchError> {
+        take_from(
+            &self.viewers,
+            viewer,
+            WATCH_BURST,
+            WATCH_REFILL_PER_SEC,
+            "该观看者",
+        )
+    }
+
+    fn check_video(&self, video_id: &str) -> Result<(), WatchError> {
+        take_from(
+            &self.videos,
+            video_id,
+            WATCH_VIDEO_BURST,
+            WATCH_VIDEO_REFILL_PER_SEC,
+            "该视频",
+        )
+    }
+
+    /// 计入一条事件前先查上限。`seed` 只在该视频第一次出现时调用一次。
+    fn note_event(
+        &self,
+        video_id: &str,
+        seed: impl FnOnce() -> Result<u64, WatchError>,
+    ) -> Result<(), WatchError> {
+        let mut guard = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = match guard.get(video_id) {
+            Some(n) => *n,
+            None => {
+                let n = seed()?;
+                guard.insert(video_id.to_string(), n);
+                n
+            }
+        };
+        if count >= self.max_events_per_video {
+            return Err(WatchError::Quota(format!(
+                "该视频的观看事件已达上限（{} 条）",
+                self.max_events_per_video
+            )));
+        }
+        guard.insert(video_id.to_string(), count + 1);
+        Ok(())
+    }
+
+    /// 每小时最多清一次过期事件。
+    fn maybe_prune(&self, conn: &rusqlite::Connection) {
+        let now = wxlike_core::types::now_ms() as i64;
+        let last = self.last_prune_ms.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < PRUNE_INTERVAL_MS {
+            return;
+        }
+        self.last_prune_ms.store(now, Ordering::Relaxed);
+        let cutoff = now.saturating_sub(self.retention_days.saturating_mul(DAY_MS));
+        match conn.execute(
+            "DELETE FROM watch_events WHERE created_at < ?1",
+            params![cutoff],
+        ) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(deleted = n, "清理过期观看事件"),
+            Err(err) => tracing::warn!(error = %err, "清理过期观看事件失败"),
+        }
+    }
+}
+
+/// 冲突时只取 id；拿不到就交给调用方报 500，不要在这里猜。
+fn watch_id_of(
+    c: &rusqlite::Connection,
+    video_id: &str,
+    viewer: &str,
+    event_id: &str,
+) -> Option<i64> {
+    c.query_row(
+        "SELECT id FROM watch_events
+         WHERE video_id = ?1 AND viewer = ?2 AND event_id = ?3
+         LIMIT 1",
+        params![video_id, viewer, event_id],
+        |row| row.get(0),
+    )
+    .ok()
 }
 
 impl VideoStore {
     /// 记一条观看事件。
+    ///
+    /// 顺序是刻意的：先认幂等键，再限流，最后才落库。客户端重试被去重时
+    /// **不消耗**限流令牌，否则网络抖动会把正常用户挡在门外。
     pub fn record_watch(
         &self,
         video_id: &str,
         event: &WatchEvent,
     ) -> Result<WatchEventRecord, WatchError> {
-        let (viewer, session_id) = watch_fields(event)?;
+        let (viewer, session_id, event_id) = watch_fields(event)?;
         if !self.contains(video_id) {
             return Err(WatchError::UnknownVideo);
         }
+        if !event_id.is_empty() {
+            if let Some(existing) = self.watch_by_event_id(video_id, &viewer, &event_id)? {
+                return Ok(existing);
+            }
+        }
+        self.watch_limiter().check_viewer(&viewer)?;
+        self.watch_limiter().check_video(video_id)?;
         let now = wxlike_core::types::now_ms() as i64;
-        let event_id = self.insert_watch(video_id, &viewer, &session_id, event, now)?;
+        let event_id = self.insert_watch(video_id, &viewer, &session_id, &event_id, event, now)?;
         Ok(WatchEventRecord {
             event_id,
             viewer,
             session_id,
             recorded_at_ms: now,
+        })
+    }
+
+    /// 幂等键命中时把**原来那条**原样回执，客户端看到的是同一个 event_id。
+    fn watch_by_event_id(
+        &self,
+        video_id: &str,
+        viewer: &str,
+        event_id: &str,
+    ) -> Result<Option<WatchEventRecord>, WatchError> {
+        let db = self.db().map_err(WatchError::Store)?;
+        let c = db.c();
+        let mut stmt = c.prepare(
+            "SELECT id, session_id, created_at FROM watch_events
+                 WHERE video_id = ?1 AND viewer = ?2 AND event_id = ?3
+                 LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![video_id, viewer, event_id])?;
+        let mut found = None;
+        if let Some(row) = rows.next()? {
+            found = Some(WatchEventRecord {
+                event_id: row.get(0)?,
+                viewer: viewer.to_string(),
+                session_id: row.get(1)?,
+                recorded_at_ms: row.get(2)?,
+            });
+        }
+        Ok(found)
+    }
+
+    /// 上限检查要在同一条连接里数：数的是"库里已有多少条"，不是内存猜测。
+    fn check_event_budget(
+        &self,
+        video_id: &str,
+        c: &rusqlite::Connection,
+    ) -> Result<(), WatchError> {
+        self.watch_limiter().note_event(video_id, || {
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM watch_events WHERE video_id = ?1",
+                params![video_id],
+                |row| row.get(0),
+            )?;
+            Ok(n.max(0) as u64)
         })
     }
 
@@ -189,18 +461,18 @@ impl VideoStore {
         video_id: &str,
         viewer: &str,
         session_id: &str,
+        event_id: &str,
         event: &WatchEvent,
         now: i64,
     ) -> Result<i64, WatchError> {
-        let db = match self.db() {
-            Ok(db) => db,
-            Err(err) => return Err(WatchError::Store(err)),
-        };
+        let db = self.db().map_err(WatchError::Store)?;
         let c = db.c();
+        self.check_event_budget(video_id, &c)?;
+        self.watch_limiter().maybe_prune(&c);
         let stored = c.execute(
             "INSERT INTO watch_events(video_id, viewer, session_id, watched_ms,
-                                      position_ms, completed, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                      position_ms, completed, created_at, event_id)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 video_id,
                 viewer,
@@ -208,15 +480,33 @@ impl VideoStore {
                 event.watched_ms as i64,
                 event.position_ms as i64,
                 i64::from(event.completed),
-                now
+                now,
+                if event_id.is_empty() {
+                    None
+                } else {
+                    Some(event_id)
+                }
             ],
-        )?;
-        if stored != 1 {
-            return Err(WatchError::Store(anyhow::anyhow!(
-                "watch insert affected {stored} rows"
-            )));
+        );
+        match stored {
+            Ok(1) => Ok(c.last_insert_rowid()),
+            Ok(n) => Err(WatchError::Store(anyhow::anyhow!(
+                "watch insert affected {n} rows"
+            ))),
+            // 幂等键撞上了唯一索引：说明并发的另一条请求刚插进去，
+            // 回执用那一行，不报 500。
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ConstraintViolation && !event_id.is_empty() =>
+            {
+                let existing = watch_id_of(&c, video_id, viewer, event_id);
+                // 先放锁再返回：`watch_by_event_id` 会再取同一把库锁。
+                drop(c);
+                existing.ok_or_else(|| {
+                    WatchError::Store(anyhow::anyhow!("watch event_id conflict but no row found"))
+                })
+            }
+            Err(err) => Err(WatchError::Store(err.into())),
         }
-        Ok(c.last_insert_rowid())
     }
 
     /// 聚合：多少事件、多少人、看了多久、平均完成度。
@@ -349,6 +639,9 @@ async fn record_view(
         Ok(record) => Ok((StatusCode::CREATED, Json(record))),
         Err(WatchError::Invalid(msg)) => Err(ApiError::unprocessable(msg)),
         Err(WatchError::UnknownVideo) => Err(ApiError::not_found("no such video")),
+        Err(WatchError::RateLimited(msg)) | Err(WatchError::Quota(msg)) => {
+            Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, msg))
+        }
         Err(err @ WatchError::Store(_)) => Err(ApiError::internal(err.to_string())),
     }
 }
@@ -416,4 +709,57 @@ fn random_hex(n: usize) -> String {
     let mut buf = vec![0u8; n];
     rand::thread_rng().fill_bytes(&mut buf);
     hex::encode(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_counts_from_the_seed_only_once() {
+        let limiter = WatchLimiter::new(2, 90);
+        let mut seeds = 0;
+        limiter
+            .note_event("v1", || {
+                seeds += 1;
+                Ok(0)
+            })
+            .unwrap();
+        limiter
+            .note_event("v1", || {
+                seeds += 1;
+                Ok(0)
+            })
+            .unwrap();
+        assert!(matches!(
+            limiter.note_event("v1", || {
+                seeds += 1;
+                Ok(0)
+            }),
+            Err(WatchError::Quota(_))
+        ));
+        assert_eq!(seeds, 1, "第二次起不该再数库");
+
+        // 库里已经满了的视频，第一条新事件就该被挡，而不是先写进去再说
+        let full = WatchLimiter::new(2, 90);
+        assert!(matches!(
+            full.note_event("v2", || Ok(2)),
+            Err(WatchError::Quota(_))
+        ));
+    }
+
+    #[test]
+    fn buckets_are_per_key_and_exhaust_after_the_burst() {
+        let limiter = WatchLimiter::new(10, 90);
+        for _ in 0..WATCH_BURST as usize {
+            assert!(limiter.check_viewer("a").is_ok());
+        }
+        assert!(matches!(
+            limiter.check_viewer("a"),
+            Err(WatchError::RateLimited(_))
+        ));
+        // 换个人、换个视频各有各的桶
+        assert!(limiter.check_viewer("b").is_ok());
+        assert!(limiter.check_video("vid").is_ok());
+    }
 }

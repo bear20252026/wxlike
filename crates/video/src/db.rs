@@ -40,6 +40,15 @@ impl VideoDb {
         // 用 `pragma_table_info` 判断而不是 `ALTER ... IF NOT EXISTS`（SQLite
         // 没有后者），失败时宁可报错也不要静默跳过。
         ensure_column(&conn, "video_jobs", "owner", "TEXT NOT NULL DEFAULT ''")?;
+        // M-13：客户端重试带上 event_id 时，同一条心跳只能落一行。
+        // 建在补列之后：老库的 `watch_events` 此时才刚有 `event_id`。
+        ensure_column(&conn, "watch_events", "event_id", "TEXT")?;
+        conn.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS watch_events_idempotent
+                 ON watch_events(video_id, viewer, event_id)
+                 WHERE event_id IS NOT NULL AND event_id <> '';",
+        )
+        .context("create watch_events idempotency index")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

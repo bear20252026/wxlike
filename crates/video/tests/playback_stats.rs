@@ -8,7 +8,8 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use tower::ServiceExt as _;
 use wxlike_video::{
-    routes, VideoState, VideoStore, MAX_WATCHED_MS, STATS_TOKEN_ENV, STATS_TOKEN_HEADER,
+    routes, VideoState, VideoStore, MAX_EVENT_ID_CHARS, MAX_WATCHED_MS, STATS_TOKEN_ENV,
+    STATS_TOKEN_HEADER, WATCH_BURST,
 };
 
 /// 手搭一个"已转码完成"的对象：`duration_ms = 3000`，完成度才算得出。
@@ -348,6 +349,7 @@ async fn watch_events_are_recorded_aggregated_and_gated() {
                 watched_ms: 700,
                 position_ms: 700,
                 completed: false,
+                event_id: String::new(),
             },
         )
         .unwrap();
@@ -483,4 +485,136 @@ fn selection_route_reports_why_it_chose_a_rendition() {
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     });
+}
+
+// ---------------------------------------------------------------------------
+// M-13：匿名上报端点的准入（幂等 / 限流 / 保留期）
+// ---------------------------------------------------------------------------
+
+/// 同一个 `event_id` 重发（客户端超时重试）只能落一行，回执是同一个 `event_id`。
+#[tokio::test]
+async fn replayed_event_id_is_recorded_once() {
+    let (state, id) = fake_object();
+    let app = routes(state.clone());
+    let view = format!("/api/video/{id}/view");
+    let body = serde_json::json!({
+        "viewer": "retry-u1",
+        "watched_ms": 1_000,
+        "position_ms": 1_000,
+        "event_id": "hb-0001",
+    });
+
+    let (first_status, first) = post_json(&app, &view, body.clone()).await;
+    assert_eq!(first_status, StatusCode::CREATED, "{first}");
+    let (second_status, second) = post_json(&app, &view, body).await;
+    assert_eq!(second_status, StatusCode::CREATED, "{second}");
+    assert_eq!(
+        first["event_id"], second["event_id"],
+        "重试必须回执原来那条"
+    );
+
+    let (status, stats) = get_json_with(&app, &format!("/api/video/{id}/stats"), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stats["events"].as_u64().unwrap(), 1, "{stats}");
+    assert_eq!(stats["total_watched_ms"].as_u64().unwrap(), 1_000);
+}
+
+/// 脚本化的突发上报会在令牌用完后拿到 429，而不是无限写库。
+#[tokio::test]
+async fn a_scripted_burst_is_rate_limited() {
+    let (state, id) = fake_object();
+    let app = routes(state);
+    let view = format!("/api/video/{id}/view");
+    let burst = WATCH_BURST as usize;
+
+    for i in 0..burst {
+        let (status, body) = post_json(
+            &app,
+            &view,
+            serde_json::json!({
+                "viewer": "burst-u1",
+                "watched_ms": 100,
+                "position_ms": i as u64 * 100,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "第 {i} 条被误挡: {body}");
+    }
+    let (status, body) = post_json(
+        &app,
+        &view,
+        serde_json::json!({
+            "viewer": "burst-u1",
+            "watched_ms": 100,
+            "position_ms": burst as u64 * 100,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+
+    // 换一个 viewer 仍可上报：限流是按人的，不是把整个视频锁死。
+    let (status, body) = post_json(
+        &app,
+        &view,
+        serde_json::json!({"viewer": "burst-u2", "watched_ms": 100}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// 超过保留期的事件在下一次上报时被清掉，且不会误删新事件。
+#[tokio::test]
+async fn expired_watch_events_are_pruned_on_write() {
+    let (state, id) = fake_object();
+    let app = routes(state.clone());
+    // 先碰一次 /stats，让 `video.db` 建出来（库是懒建的）。
+    let (status, _) = get_json_with(&app, &format!("/api/video/{id}/stats"), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let now = wxlike_core::types::now_ms() as i64;
+    let ancient = now - 91 * 24 * 60 * 60 * 1000;
+    {
+        let conn = rusqlite::Connection::open(state.store.root().join("video.db")).unwrap();
+        conn.execute(
+            "INSERT INTO watch_events(video_id, viewer, session_id, watched_ms,
+                                      position_ms, completed, created_at)
+             VALUES(?1, 'ancient', 's-old', 1000, 1000, 0, ?2)",
+            rusqlite::params![id, ancient],
+        )
+        .unwrap();
+    }
+
+    let (status, body) = post_json(
+        &app,
+        &format!("/api/video/{id}/view"),
+        serde_json::json!({"viewer": "fresh", "watched_ms": 500}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (_, stats) = get_json_with(&app, &format!("/api/video/{id}/stats"), &[]).await;
+    assert_eq!(
+        stats["events"].as_u64().unwrap(),
+        1,
+        "过期的行应被清掉: {stats}"
+    );
+    assert_eq!(stats["unique_viewers"].as_u64().unwrap(), 1);
+}
+
+/// `event_id` 也有长度上限：不能拿它当无界字段往库里塞。
+#[tokio::test]
+async fn oversized_event_id_is_rejected() {
+    let (state, id) = fake_object();
+    let app = routes(state);
+    let (status, body) = post_json(
+        &app,
+        &format!("/api/video/{id}/view"),
+        serde_json::json!({
+            "viewer": "u1",
+            "watched_ms": 1_000,
+            "event_id": "e".repeat(MAX_EVENT_ID_CHARS + 1),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }

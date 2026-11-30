@@ -61,7 +61,8 @@ pub use policy::{CallbackPolicy, VideoAuth, VideoPolicy};
 pub use range::{parse_range, read_range, serve_range, ByteRange, Served};
 pub use stats::{
     ViewerWatch, WatchError, WatchEvent, WatchEventRecord, WatchStats, DEFAULT_VIEWER_PAGE,
-    MAX_VIEWER_PAGE, MAX_WATCHED_MS, MAX_WATCH_ID_CHARS, STATS_TOKEN_ENV, STATS_TOKEN_HEADER,
+    MAX_EVENT_ID_CHARS, MAX_VIEWER_PAGE, MAX_WATCHED_MS, MAX_WATCH_ID_CHARS, STATS_TOKEN_ENV,
+    STATS_TOKEN_HEADER, WATCH_BURST,
 };
 
 /// Upload cap for the video endpoint: 500 MB, generous for a research VOD
@@ -356,6 +357,8 @@ struct Inner {
     db: Mutex<Option<Arc<db::VideoDb>>>,
     /// 控制面准入（认证、配额、回调目标）。见 `policy` 模块与 issue #7/#8。
     policy: Arc<policy::VideoPolicy>,
+    /// 匿名观看上报的准入（M-13）：令牌桶 + 每视频事件上限 + 保留期。
+    watch: stats::WatchLimiter,
 }
 
 impl VideoStore {
@@ -367,6 +370,7 @@ impl VideoStore {
             // 装配层（server）必须显式装上认证器——忘了装是"不能用"，
             // 不是"谁都能用"。
             policy: Arc::new(policy::VideoPolicy::default()),
+            watch: stats::WatchLimiter::default(),
         };
         Self {
             inner: Arc::new(inner),
@@ -379,12 +383,18 @@ impl VideoStore {
             root: self.inner.root.clone(),
             db: Mutex::new(None),
             policy: Arc::new(policy),
+            watch: stats::WatchLimiter::default(),
         });
         self
     }
 
     pub fn policy(&self) -> &policy::VideoPolicy {
         &self.inner.policy
+    }
+
+    /// 观看上报的限流器（`stats` 用；测试也可以据此设小上限）。
+    pub(crate) fn watch_limiter(&self) -> &stats::WatchLimiter {
+        &self.inner.watch
     }
 
     pub fn root(&self) -> &Path {
