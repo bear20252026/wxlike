@@ -1,84 +1,199 @@
 //! `SqliteStorage` 的 schema 迁移链：建表 + 老库原地补列。
 //!
-//! 本文件是纯移动：从 `storage.rs` 的 `impl SqliteStorage` 里搬出来，方法体与
-//! 注释逐字未改。顺序集中在 [`SqliteStorage::run_all`]，存储端口只调一次；
+//! M-01：链是**版本化 + 原子**的——每一步是 [`MIGRATIONS`] 里的一条（版本号、
+//! 名字、`apply(&Connection)`），已应用的版本记在 `schema_migrations` 表里，
+//! 重启只跑差集；整条链在同一个 `BEGIN IMMEDIATE` 事务里，任何一步失败都回滚
+//! 到迁移前，不会留下半套 schema。并发启动由 SQLite 写锁 + `busy_timeout`
+//! 串行化（`configure_sqlite` 已设 5s）。
+//!
+//! 老库（本表还不存在时建的库）走同一条路径：所有步骤都幂等（`IF NOT EXISTS`
+//! / `has_column`），整链跑完后一次性记满版本，等价于一次基线，不需要猜它停在
+//! 旧链的哪一步。顺序集中在 [`SqliteStorage::run_all`]，存储端口只调一次；
 //! 以后接 PostgreSQL 时，迁移链与端口生命周期不会继续缠在同一个文件里。
 
 use super::schema::{SCHEMA, SCHEMA_G05, SCHEMA_P4};
 use super::SqliteStorage;
 use crate::error::Result;
+use rusqlite::{params, Connection, TransactionBehavior};
 
 impl SqliteStorage {
-    /// 按既有顺序跑完全部迁移。顺序本身是契约：先建基表，再补列/回填。
+    /// 跑迁移链。版本表决定"还差哪几步"，整条链在一个事务里（M-01）。
     pub(super) fn run_all(&self) -> Result<()> {
-        self.migrate()?;
-        self.migrate_friends_meta()?;
-        self.migrate_groups_admin()?;
-        self.migrate_security_columns()?;
-        self.migrate_p4()?;
-        self.migrate_communities()?;
-        self.migrate_prekey_signature()?;
-        self.migrate_identity()?;
-        self.migrate_relations()?;
-        self.migrate_g05()?;
-        self.migrate_round5()?;
-        self.migrate_account()?;
-        self.migrate_governance_columns()?;
-        Ok(())
+        let mut c = self.lock();
+        apply_migrations(&mut c, MIGRATIONS)
     }
+}
 
-    /// G02-05（#114）注销：**排队标记**。
-    ///
-    /// `deleted_at` 只回答一件事——"这个账号已经不再属于活人"。所有发凭证的
-    /// 入口（登录口令校验、会话签发）都按它 fail-closed，因此**不等 worker 跑完
-    /// 清理，账号的数据就已经取不到了**；行本身保留到清理完成，`groups.owner_uid`
-    /// 这类没有 CASCADE 的外键才不会因为一次 DELETE 把整条链顶回来。
-    ///
-    /// 原地补列（与 `migrate_security_columns` 同一手法）：老行 `NULL` = 未注销。
-    fn migrate_account(&self) -> Result<()> {
-        let c = self.lock();
-        if !Self::has_column(&c, "users", "deleted_at")? {
-            c.execute_batch("ALTER TABLE users ADD COLUMN deleted_at INTEGER;")?;
+/// 迁移链的一步：版本号是 `schema_migrations` 的主键，名字只用于人读。
+pub(super) struct Migration {
+    pub version: u32,
+    pub name: &'static str,
+    pub apply: fn(&Connection) -> Result<()>,
+}
+
+/// 顺序本身是契约：先建基表，再补列/回填；新步骤只追加版本号，不改旧号。
+pub(super) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "core_schema",
+        apply: migrate,
+    },
+    Migration {
+        version: 2,
+        name: "friends_meta",
+        apply: migrate_friends_meta,
+    },
+    Migration {
+        version: 3,
+        name: "groups_admin",
+        apply: migrate_groups_admin,
+    },
+    Migration {
+        version: 4,
+        name: "security_columns",
+        apply: migrate_security_columns,
+    },
+    Migration {
+        version: 5,
+        name: "p4_tables",
+        apply: migrate_p4,
+    },
+    Migration {
+        version: 6,
+        name: "communities",
+        apply: migrate_communities,
+    },
+    Migration {
+        version: 7,
+        name: "prekey_signature",
+        apply: migrate_prekey_signature,
+    },
+    Migration {
+        version: 8,
+        name: "identity",
+        apply: migrate_identity,
+    },
+    Migration {
+        version: 9,
+        name: "relations",
+        apply: migrate_relations,
+    },
+    Migration {
+        version: 10,
+        name: "g05",
+        apply: migrate_g05,
+    },
+    Migration {
+        version: 11,
+        name: "round5",
+        apply: migrate_round5,
+    },
+    Migration {
+        version: 12,
+        name: "account_deleted_at",
+        apply: migrate_account,
+    },
+    Migration {
+        version: 13,
+        name: "governance_columns",
+        apply: migrate_governance_columns,
+    },
+];
+
+/// 版本化 + 原子化的迁移执行器（M-01）。
+///
+/// * `BEGIN IMMEDIATE` 先拿写锁：两个进程同时启动时，后到的那个在
+///   `busy_timeout`（见 `configure_sqlite`）内等锁，不会两边各跑一半；
+/// * 已记录的版本直接跳过，重启只补差集；
+/// * 每条成功后**在同一事务里**写 `schema_migrations`，任何一步失败都整链
+///   回滚——不会留下"表建了一半、版本却记上了"的库。
+///
+/// 老库（版本表还不存在的库）走同一条路径：所有步骤都是幂等的，整链跑完后
+/// 一次性记满 13 条，等价于一次基线，不需要猜它停在旧链的哪一步。
+fn apply_migrations(c: &mut Connection, migrations: &[Migration]) -> Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version    INTEGER PRIMARY KEY,
+            name       TEXT NOT NULL,
+            applied_at INTEGER NOT NULL
+        );",
+    )?;
+    let mut applied = std::collections::HashSet::new();
+    {
+        let mut stmt = tx.prepare("SELECT version FROM schema_migrations")?;
+        let rows = stmt.query_map([], |r| r.get::<_, u32>(0))?;
+        for version in rows {
+            applied.insert(version?);
         }
-        Ok(())
     }
-
-    /// G02-09 治理镜像列（schema/proposals/G02/governance.sql，集成请求
-    /// REQ-G00-governance-users-migration）：users 表归平台，治理状态要在
-    /// 平台登录/会话路径可读。域自有表（identity_user_governance 等）已随
-    /// `wxlike_identity::migrate` 幂等落地；这三个补列是**镜像**，权威在域表。
-    fn migrate_governance_columns(&self) -> Result<()> {
-        let c = self.lock();
-        let mut have = Vec::new();
-        {
-            let mut stmt = c.prepare("PRAGMA table_info(users)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
-            }
+    for migration in migrations {
+        if applied.contains(&migration.version) {
+            continue;
         }
-        for (col, ddl) in [
-            ("suspended", "INTEGER NOT NULL DEFAULT 0"),
-            ("disabled", "INTEGER NOT NULL DEFAULT 0"),
-            ("suspended_until_ms", "INTEGER"),
-        ] {
-            if !have.iter().any(|name| name == col) {
-                c.execute_batch(&format!("ALTER TABLE users ADD COLUMN {col} {ddl};"))?;
-            }
-        }
-        Ok(())
+        (migration.apply)(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![
+                migration.version,
+                migration.name,
+                wxlike_core::types::now_ms() as i64
+            ],
+        )?;
     }
+    tx.commit()?;
+    Ok(())
+}
 
-    /// 审计第 5 轮：两个小表——
-    /// * `qr_ticket_creator`：扫码登录 HTTP 适配层的归属表（哪张票是谁建的，
-    ///   以及服务端持有的 PKCE verifier——见 `qr_login` 模块头）。规则本体在
-    ///   `identity_qr`（features crate 建），这里只补 HTTP 面需要的映射；
-    /// * `wallet_idem`：钱包写接口的幂等键（`Idempotency-Key` → 24h 内重放
-    ///   同一结果），见 `wallet` 模块。
-    fn migrate_round5(&self) -> Result<()> {
-        let c = self.lock();
-        c.execute_batch(
-            "CREATE TABLE IF NOT EXISTS qr_ticket_creator (
+/// G02-05（#114）注销：**排队标记**。
+///
+/// `deleted_at` 只回答一件事——"这个账号已经不再属于活人"。所有发凭证的
+/// 入口（登录口令校验、会话签发）都按它 fail-closed，因此**不等 worker 跑完
+/// 清理，账号的数据就已经取不到了**；行本身保留到清理完成，`groups.owner_uid`
+/// 这类没有 CASCADE 的外键才不会因为一次 DELETE 把整条链顶回来。
+///
+/// 原地补列（与 `migrate_security_columns` 同一手法）：老行 `NULL` = 未注销。
+fn migrate_account(c: &Connection) -> Result<()> {
+    if !has_column(c, "users", "deleted_at")? {
+        c.execute_batch("ALTER TABLE users ADD COLUMN deleted_at INTEGER;")?;
+    }
+    Ok(())
+}
+
+/// G02-09 治理镜像列（schema/proposals/G02/governance.sql，集成请求
+/// REQ-G00-governance-users-migration）：users 表归平台，治理状态要在
+/// 平台登录/会话路径可读。域自有表（identity_user_governance 等）已随
+/// `wxlike_identity::migrate` 幂等落地；这三个补列是**镜像**，权威在域表。
+fn migrate_governance_columns(c: &Connection) -> Result<()> {
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(users)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for name in rows {
+            have.push(name?);
+        }
+    }
+    for (col, ddl) in [
+        ("suspended", "INTEGER NOT NULL DEFAULT 0"),
+        ("disabled", "INTEGER NOT NULL DEFAULT 0"),
+        ("suspended_until_ms", "INTEGER"),
+    ] {
+        if !have.iter().any(|name| name == col) {
+            c.execute_batch(&format!("ALTER TABLE users ADD COLUMN {col} {ddl};"))?;
+        }
+    }
+    Ok(())
+}
+
+/// 审计第 5 轮：两个小表——
+/// * `qr_ticket_creator`：扫码登录 HTTP 适配层的归属表（哪张票是谁建的，
+///   以及服务端持有的 PKCE verifier——见 `qr_login` 模块头）。规则本体在
+///   `identity_qr`（features crate 建），这里只补 HTTP 面需要的映射；
+/// * `wallet_idem`：钱包写接口的幂等键（`Idempotency-Key` → 24h 内重放
+///   同一结果），见 `wallet` 模块。
+fn migrate_round5(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS qr_ticket_creator (
                 ticket_id   TEXT PRIMARY KEY,
                 creator     TEXT NOT NULL,
                 verifier    TEXT NOT NULL,
@@ -92,164 +207,158 @@ impl SqliteStorage {
                 created_at   INTEGER NOT NULL,
                 PRIMARY KEY (user_id, key)
             );",
-        )?;
-        Ok(())
-    }
+    )?;
+    Ok(())
+}
 
-    /// G02-02：关系域补充表（群可见性 / 解散、好友标签、关系审计）。
-    /// 与身份域同理：DDL 在 features crate 里，这里只执行。
-    fn migrate_relations(&self) -> Result<()> {
-        let c = self.lock();
-        wxlike_relations::migrate(&c)?;
-        Ok(())
-    }
+/// G02-02：关系域补充表（群可见性 / 解散、好友标签、关系审计）。
+/// 与身份域同理：DDL 在 features crate 里，这里只执行。
+fn migrate_relations(c: &Connection) -> Result<()> {
+    wxlike_relations::migrate(c)?;
+    Ok(())
+}
 
-    /// G02-01：身份域的刷新链 / step-up / 设备表。建表语句在 features crate 里
-    /// （`crates/features/identity`），这里只负责在平台库上执行——规则只有一份。
-    fn migrate_identity(&self) -> Result<()> {
-        let c = self.lock();
-        wxlike_identity::migrate(&c)?;
-        Ok(())
-    }
+/// G02-01：身份域的刷新链 / step-up / 设备表。建表语句在 features crate 里
+/// （`crates/features/identity`），这里只负责在平台库上执行——规则只有一份。
+fn migrate_identity(c: &Connection) -> Result<()> {
+    wxlike_identity::migrate(c)?;
+    Ok(())
+}
 
-    /// AR-1（第四轮审计 C-1）：prekey 目录补签名列。老库的既有 bundle 无
-    /// 签名，客户端验签 fail-closed 会拒绝它们——属主重新 publish 即恢复，
-    /// 这是把"服务端可换身份密钥"的口子关上的代价，见 docs/threat-model.md。
-    /// G05 内容/社交/收藏/检索：新增表 + 对既有 moments/favorites 的增量列。
-    ///
-    /// 回滚兼容：所有新表都是 `IF NOT EXISTS`，新列只增不删；旧二进制读带新列
-    /// 的库时按显式列名查询，不受影响。删除本迁移的代码**不会**回收列，也不需要。
-    fn migrate_g05(&self) -> Result<()> {
-        let c = self.lock();
-        c.execute_batch(SCHEMA_G05)?;
-        for (table, col, ddl) in [
-            ("moments", "audience_group", "TEXT NOT NULL DEFAULT ''"),
-            (
-                "favorites",
-                "source_kind",
-                "TEXT NOT NULL DEFAULT 'message'",
-            ),
-            ("favorites", "source_id", "TEXT NOT NULL DEFAULT ''"),
-            ("favorites", "snapshot_label", "TEXT NOT NULL DEFAULT ''"),
-            ("favorites", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
-            ("favorites", "revoked", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !Self::has_column(&c, table, col)? {
-                c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl};"))?;
-            }
+/// AR-1（第四轮审计 C-1）：prekey 目录补签名列。老库的既有 bundle 无
+/// 签名，客户端验签 fail-closed 会拒绝它们——属主重新 publish 即恢复，
+/// 这是把"服务端可换身份密钥"的口子关上的代价，见 docs/threat-model.md。
+/// G05 内容/社交/收藏/检索：新增表 + 对既有 moments/favorites 的增量列。
+///
+/// 回滚兼容：所有新表都是 `IF NOT EXISTS`，新列只增不删；旧二进制读带新列
+/// 的库时按显式列名查询，不受影响。删除本迁移的代码**不会**回收列，也不需要。
+fn migrate_g05(c: &Connection) -> Result<()> {
+    c.execute_batch(SCHEMA_G05)?;
+    for (table, col, ddl) in [
+        ("moments", "audience_group", "TEXT NOT NULL DEFAULT ''"),
+        (
+            "favorites",
+            "source_kind",
+            "TEXT NOT NULL DEFAULT 'message'",
+        ),
+        ("favorites", "source_id", "TEXT NOT NULL DEFAULT ''"),
+        ("favorites", "snapshot_label", "TEXT NOT NULL DEFAULT ''"),
+        ("favorites", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
+        ("favorites", "revoked", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !has_column(c, table, col)? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl};"))?;
         }
-        // 必须在增量列之后建：旧库的 favorites 先补 source_kind/source_id 才能
-        // 建这个部分唯一索引。
-        c.execute_batch(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_favorites_object
-                 ON favorites(user_id, source_kind, source_id) WHERE source_id <> '';",
-        )?;
-        Ok(())
     }
+    // 必须在增量列之后建：旧库的 favorites 先补 source_kind/source_id 才能
+    // 建这个部分唯一索引。
+    c.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_favorites_object
+                 ON favorites(user_id, source_kind, source_id) WHERE source_id <> '';",
+    )?;
+    Ok(())
+}
 
-    fn has_column(c: &rusqlite::Connection, table: &str, col: &str) -> Result<bool> {
-        let mut stmt = c.prepare(&format!("PRAGMA table_info({table})"))?;
+fn has_column(c: &Connection, table: &str, col: &str) -> Result<bool> {
+    let mut stmt = c.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for name in rows {
+        if name? == col {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn migrate_prekey_signature(c: &Connection) -> Result<()> {
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(prekey_bundles)")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
         for name in rows {
-            if name? == col {
-                return Ok(true);
-            }
+            have.push(name?);
         }
-        Ok(false)
     }
-
-    fn migrate_prekey_signature(&self) -> Result<()> {
-        let c = self.lock();
-        let mut have = Vec::new();
-        {
-            let mut stmt = c.prepare("PRAGMA table_info(prekey_bundles)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
-            }
-        }
-        if !have.iter().any(|name| name == "signature") {
-            c.execute_batch(
-                "ALTER TABLE prekey_bundles ADD COLUMN signature TEXT NOT NULL DEFAULT '';",
-            )?;
-        }
-        Ok(())
-    }
-
-    /// P4 表：人机校验、恢复码、对账、举报工单、秘密聊天设置、审核挂起队列，
-    /// 以及会话的设备列（设备管理页要按设备下线）。
-    fn migrate_p4(&self) -> Result<()> {
-        // 建表之后还有"老库补列 + 回填"的活，所以这里要留住连接。
-        let c = self.lock();
-        c.execute_batch(SCHEMA_P4)?;
-
-        // 会话表补设备列（设备管理页：按设备下线、最近活跃）
-        let mut have = Vec::new();
-        {
-            let mut stmt = c.prepare("PRAGMA table_info(sessions)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
-            }
-        }
-        for (col, ddl) in [
-            ("sid", "TEXT"),
-            ("device_id", "TEXT NOT NULL DEFAULT ''"),
-            ("device_name", "TEXT NOT NULL DEFAULT ''"),
-            ("ip", "TEXT NOT NULL DEFAULT ''"),
-            ("last_seen", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !have.iter().any(|name| name == col) {
-                c.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {col} {ddl};"))?;
-            }
-        }
-        // media 补 conv_id（issue #14）：老库里的媒体没有归属会话，
-        // 只能由上传者自己取——宁可严一点，也不要默认公开。
-        {
-            let mut have = Vec::new();
-            {
-                let mut stmt = c.prepare("PRAGMA table_info(media)")?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-                for name in rows {
-                    have.push(name?);
-                }
-            }
-            if !have.iter().any(|name| name == "conv_id") {
-                c.execute_batch("ALTER TABLE media ADD COLUMN conv_id TEXT NOT NULL DEFAULT '';")?;
-            }
-            if !have.iter().any(|name| name == "public") {
-                c.execute_batch("ALTER TABLE media ADD COLUMN public INTEGER NOT NULL DEFAULT 0;")?;
-            }
-        }
-
-        // 老会话没有 sid：补一个（12 hex），保证设备页能寻址
-        let missing: Vec<String> = {
-            let mut stmt = c.prepare("SELECT token FROM sessions WHERE sid IS NULL OR sid = ''")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for token in missing {
-            let sid = crate::auth::random_hex(6);
-            c.execute(
-                "UPDATE sessions SET sid = ?1 WHERE token = ?2",
-                rusqlite::params![sid, token],
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Zone C · C1/C3：频道级角色表 + 话题订阅的静音列。
-    ///
-    /// `channel_role` 是**新表**，直接建；`thread_subs.muted` 走"老库原地补列"
-    /// （与 `migrate_groups_admin` 同一手法）：没有旧行要搬迁，缺列就是缺功能。
-    ///
-    /// 角色名写字符串而不是复用 `community_members` 的整数编号：社区级三档
-    /// （0 成员 / 1 群主 / 2 管理员）里**没有 guest**，而频道级必须能表达
-    /// "只看不能传附件"。整数字典两套并存迟早会有人拿错，字符串自带可读性。
-    fn migrate_communities(&self) -> Result<()> {
-        let c = self.lock();
+    if !have.iter().any(|name| name == "signature") {
         c.execute_batch(
-            r#"
+            "ALTER TABLE prekey_bundles ADD COLUMN signature TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
+/// P4 表：人机校验、恢复码、对账、举报工单、秘密聊天设置、审核挂起队列，
+/// 以及会话的设备列（设备管理页要按设备下线）。
+fn migrate_p4(c: &Connection) -> Result<()> {
+    // 建表之后还有"老库补列 + 回填"的活，所以这里要留住连接。
+    c.execute_batch(SCHEMA_P4)?;
+
+    // 会话表补设备列（设备管理页：按设备下线、最近活跃）
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(sessions)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for name in rows {
+            have.push(name?);
+        }
+    }
+    for (col, ddl) in [
+        ("sid", "TEXT"),
+        ("device_id", "TEXT NOT NULL DEFAULT ''"),
+        ("device_name", "TEXT NOT NULL DEFAULT ''"),
+        ("ip", "TEXT NOT NULL DEFAULT ''"),
+        ("last_seen", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !have.iter().any(|name| name == col) {
+            c.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {col} {ddl};"))?;
+        }
+    }
+    // media 补 conv_id（issue #14）：老库里的媒体没有归属会话，
+    // 只能由上传者自己取——宁可严一点，也不要默认公开。
+    {
+        let mut have = Vec::new();
+        {
+            let mut stmt = c.prepare("PRAGMA table_info(media)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for name in rows {
+                have.push(name?);
+            }
+        }
+        if !have.iter().any(|name| name == "conv_id") {
+            c.execute_batch("ALTER TABLE media ADD COLUMN conv_id TEXT NOT NULL DEFAULT '';")?;
+        }
+        if !have.iter().any(|name| name == "public") {
+            c.execute_batch("ALTER TABLE media ADD COLUMN public INTEGER NOT NULL DEFAULT 0;")?;
+        }
+    }
+
+    // 老会话没有 sid：补一个（12 hex），保证设备页能寻址
+    let missing: Vec<String> = {
+        let mut stmt = c.prepare("SELECT token FROM sessions WHERE sid IS NULL OR sid = ''")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for token in missing {
+        let sid = crate::auth::random_hex(6);
+        c.execute(
+            "UPDATE sessions SET sid = ?1 WHERE token = ?2",
+            rusqlite::params![sid, token],
+        )?;
+    }
+    Ok(())
+}
+
+/// Zone C · C1/C3：频道级角色表 + 话题订阅的静音列。
+///
+/// `channel_role` 是**新表**，直接建；`thread_subs.muted` 走"老库原地补列"
+/// （与 `migrate_groups_admin` 同一手法）：没有旧行要搬迁，缺列就是缺功能。
+///
+/// 角色名写字符串而不是复用 `community_members` 的整数编号：社区级三档
+/// （0 成员 / 1 群主 / 2 管理员）里**没有 guest**，而频道级必须能表达
+/// "只看不能传附件"。整数字典两套并存迟早会有人拿错，字符串自带可读性。
+fn migrate_communities(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        r#"
             -- 频道级角色：有行才覆盖社区角色，无行则继承（见 communities.rs）
             CREATE TABLE IF NOT EXISTS channel_role (
                 channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
@@ -262,96 +371,278 @@ impl SqliteStorage {
             CREATE INDEX IF NOT EXISTS idx_channel_role_user
                 ON channel_role(user_id, channel_id);
             "#,
-        )?;
+    )?;
 
-        let mut have = Vec::new();
-        {
-            let mut stmt = c.prepare("PRAGMA table_info(thread_subs)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
-            }
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(thread_subs)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for name in rows {
+            have.push(name?);
         }
-        // 目前只有一个待补列。单元素 `for` 会被 clippy 拦（single_element_loop），
-        // 直接展开；将来要补第二列时再改成 `vec![...]` 遍历。
-        let (col, ddl) = ("muted", "INTEGER NOT NULL DEFAULT 0");
+    }
+    // 目前只有一个待补列。单元素 `for` 会被 clippy 拦（single_element_loop），
+    // 直接展开；将来要补第二列时再改成 `vec![...]` 遍历。
+    let (col, ddl) = ("muted", "INTEGER NOT NULL DEFAULT 0");
+    if !have.iter().any(|name| name == col) {
+        c.execute_batch(&format!("ALTER TABLE thread_subs ADD COLUMN {col} {ddl};"))?;
+    }
+    Ok(())
+}
+
+fn migrate(c: &Connection) -> Result<()> {
+    c.execute_batch(SCHEMA)?;
+    Ok(())
+}
+
+/// P4 安全列（pw_algo/totp_*）：老库原地补列。
+fn migrate_security_columns(c: &Connection) -> Result<()> {
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(users)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for name in rows {
+            have.push(name?);
+        }
+    }
+    for (col, ddl) in [
+        ("pw_algo", "TEXT NOT NULL DEFAULT 'pbkdf2'"),
+        ("totp_secret", "TEXT"),
+        ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
         if !have.iter().any(|name| name == col) {
-            c.execute_batch(&format!("ALTER TABLE thread_subs ADD COLUMN {col} {ddl};"))?;
+            c.execute_batch(&format!("ALTER TABLE users ADD COLUMN {col} {ddl};"))?;
         }
-        Ok(())
+    }
+    Ok(())
+}
+
+/// P3 群管理列（公告/审批开关/全员禁言）：老库原地补列。
+fn migrate_groups_admin(c: &Connection) -> Result<()> {
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(groups)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for name in rows {
+            have.push(name?);
+        }
+    }
+    for (col, ddl) in [
+        ("announcement", "TEXT NOT NULL DEFAULT ''"),
+        ("approval", "INTEGER NOT NULL DEFAULT 0"),
+        ("all_muted", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !have.iter().any(|name| name == col) {
+            c.execute_batch(&format!("ALTER TABLE groups ADD COLUMN {col} {ddl};"))?;
+        }
+    }
+    Ok(())
+}
+
+/// P3 关系元数据列（星标/标签/分组）：老库原地补列，无重写。
+fn migrate_friends_meta(c: &Connection) -> Result<()> {
+    let mut have = Vec::new();
+    {
+        let mut stmt = c.prepare("PRAGMA table_info(friends)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for name in rows {
+            have.push(name?);
+        }
+    }
+    for (col, ddl) in [
+        ("starred", "INTEGER NOT NULL DEFAULT 0"),
+        ("tags", "TEXT NOT NULL DEFAULT '[]'"),
+        ("friend_group", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !have.iter().any(|name| name == col) {
+            c.execute_batch(&format!("ALTER TABLE friends ADD COLUMN {col} {ddl};"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory() -> Connection {
+        Connection::open_in_memory().expect("in-memory sqlite")
     }
 
-    fn migrate(&self) -> Result<()> {
-        self.lock().execute_batch(SCHEMA)?;
-        Ok(())
+    fn applied_versions(c: &Connection) -> Vec<u32> {
+        let mut stmt = c
+            .prepare("SELECT version FROM schema_migrations ORDER BY version")
+            .expect("version table exists");
+        let rows = stmt.query_map([], |r| r.get::<_, u32>(0)).expect("query");
+        rows.map(|r| r.expect("row")).collect()
     }
 
-    /// P4 安全列（pw_algo/totp_*）：老库原地补列。
-    fn migrate_security_columns(&self) -> Result<()> {
-        let c = self.lock();
-        let mut have = Vec::new();
+    #[test]
+    fn the_chain_records_every_version_once() {
+        let mut c = memory();
+        apply_migrations(&mut c, MIGRATIONS).expect("fresh migrate");
+        let versions = applied_versions(&c);
+        assert_eq!(versions.len(), MIGRATIONS.len());
+        assert_eq!(versions.first(), Some(&1));
+        assert_eq!(versions.last(), Some(&13));
+        // 版本记上了，表也要真的建出来——不能只写台账不干活
+        let users: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("sqlite_master");
+        assert_eq!(users, 1);
+    }
+
+    #[test]
+    fn a_recorded_version_is_never_applied_again() {
+        fn create(c: &Connection) -> Result<()> {
+            c.execute_batch("CREATE TABLE m01_once (id INTEGER);")?;
+            Ok(())
+        }
+        fn must_not_run(_: &Connection) -> Result<()> {
+            panic!("已记录的版本被重跑了");
+        }
+        let mut c = memory();
+        let first = [Migration {
+            version: 1,
+            name: "first",
+            apply: create,
+        }];
+        apply_migrations(&mut c, &first).expect("first run");
+        let replay = [Migration {
+            version: 1,
+            name: "first",
+            apply: must_not_run,
+        }];
+        apply_migrations(&mut c, &replay).expect("recorded version is skipped");
+        assert_eq!(applied_versions(&c), vec![1]);
+    }
+
+    #[test]
+    fn concurrent_startups_serialise_on_one_chain() {
+        let path = std::env::temp_dir().join(format!(
+            "wxlike-m01-boot-{}-{:?}.db",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let path = path.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut c = Connection::open(&path).expect("open");
+                c.execute_batch(
+                    "PRAGMA busy_timeout = 10000;
+                     PRAGMA foreign_keys = ON;",
+                )
+                .expect("pragmas");
+                apply_migrations(&mut c, MIGRATIONS)
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("join").expect("concurrent migrate");
+        }
+        let c = Connection::open(&path).expect("reopen");
+        assert_eq!(applied_versions(&c).len(), 13, "四条链只能记一份版本");
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn an_old_database_is_upgraded_and_baselined() {
+        // 模拟 M-01 之前的库：旧链跑到第 8 步、没有版本表，重启后新代码接手。
+        let path = std::env::temp_dir().join(format!(
+            "wxlike-m01-legacy-{}-{:?}.db",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
         {
-            let mut stmt = c.prepare("PRAGMA table_info(users)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
+            let c = Connection::open(&path).expect("open legacy db");
+            c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+                .expect("pragmas");
+            for migration in &MIGRATIONS[..8] {
+                (migration.apply)(&c).expect("legacy step");
             }
+            let armed: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name = 'schema_migrations'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("sqlite_master");
+            assert_eq!(armed, 0, "老库本来没有版本表");
         }
-        for (col, ddl) in [
-            ("pw_algo", "TEXT NOT NULL DEFAULT 'pbkdf2'"),
-            ("totp_secret", "TEXT"),
-            ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !have.iter().any(|name| name == col) {
-                c.execute_batch(&format!("ALTER TABLE users ADD COLUMN {col} {ddl};"))?;
-            }
+        {
+            let mut c = Connection::open(&path).expect("reopen");
+            c.execute_batch("PRAGMA foreign_keys = ON;")
+                .expect("pragmas");
+            apply_migrations(&mut c, MIGRATIONS).expect("upgrade legacy db");
+            let versions: Vec<u32> = (1..=13).collect();
+            assert_eq!(applied_versions(&c), versions, "整链记满，等价于一次基线");
+            assert!(
+                has_column(&c, "users", "deleted_at").expect("table_info"),
+                "第 12 步的列必须真的补上"
+            );
         }
-        Ok(())
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
-    /// P3 群管理列（公告/审批开关/全员禁言）：老库原地补列。
-    fn migrate_groups_admin(&self) -> Result<()> {
-        let c = self.lock();
-        let mut have = Vec::new();
-        {
-            let mut stmt = c.prepare("PRAGMA table_info(groups)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
-            }
+    #[test]
+    fn a_failing_step_rolls_the_whole_chain_back() {
+        fn make_probe(c: &Connection) -> Result<()> {
+            c.execute_batch("CREATE TABLE m01_probe (id INTEGER);")?;
+            Ok(())
         }
-        for (col, ddl) in [
-            ("announcement", "TEXT NOT NULL DEFAULT ''"),
-            ("approval", "INTEGER NOT NULL DEFAULT 0"),
-            ("all_muted", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !have.iter().any(|name| name == col) {
-                c.execute_batch(&format!("ALTER TABLE groups ADD COLUMN {col} {ddl};"))?;
-            }
+        fn boom(_: &Connection) -> Result<()> {
+            Err(rusqlite::Error::InvalidQuery.into())
         }
-        Ok(())
-    }
+        let mut c = memory();
+        let chain = [
+            Migration {
+                version: 1,
+                name: "probe",
+                apply: make_probe,
+            },
+            Migration {
+                version: 2,
+                name: "boom",
+                apply: boom,
+            },
+        ];
+        assert!(
+            apply_migrations(&mut c, &chain).is_err(),
+            "boom 必须让整链失败"
+        );
+        // 失败前建的表、以及版本台账本身，都必须一起回滚
+        let left: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name IN ('m01_probe', 'schema_migrations')",
+                [],
+                |r| r.get(0),
+            )
+            .expect("sqlite_master");
+        assert_eq!(left, 0, "半套 schema 不能留下");
 
-    /// P3 关系元数据列（星标/标签/分组）：老库原地补列，无重写。
-    fn migrate_friends_meta(&self) -> Result<()> {
-        let c = self.lock();
-        let mut have = Vec::new();
-        {
-            let mut stmt = c.prepare("PRAGMA table_info(friends)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
-            }
-        }
-        for (col, ddl) in [
-            ("starred", "INTEGER NOT NULL DEFAULT 0"),
-            ("tags", "TEXT NOT NULL DEFAULT '[]'"),
-            ("friend_group", "TEXT NOT NULL DEFAULT ''"),
-        ] {
-            if !have.iter().any(|name| name == col) {
-                c.execute_batch(&format!("ALTER TABLE friends ADD COLUMN {col} {ddl};"))?;
-            }
-        }
-        Ok(())
+        // 失败后重跑一条干净链仍然可用（回滚没有把连接弄坏）
+        let retry = [Migration {
+            version: 1,
+            name: "probe",
+            apply: make_probe,
+        }];
+        apply_migrations(&mut c, &retry).expect("retry after rollback");
+        assert_eq!(applied_versions(&c), vec![1]);
     }
 }
