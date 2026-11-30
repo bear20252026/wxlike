@@ -471,7 +471,7 @@ async fn get_playlist(
     let bytes = state
         .store
         .live_playlist_bytes(&stream_key)
-        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+        .map_err(|e| crate::internal_error(&e, "live playlist read failed"))?;
     Ok(match bytes {
         Some(body) => (
             StatusCode::OK,
@@ -522,7 +522,7 @@ async fn push_segment(
     let existing = state
         .store
         .live_window(&stream_key)
-        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+        .map_err(|e| crate::internal_error(&e, "live window read failed"))?;
     if let Some(window) = existing {
         if window.ended {
             return Err(ApiError::conflict(format!(
@@ -541,8 +541,8 @@ async fn push_segment(
         store.live_append_segment(&key, &name, &body, duration_ms)
     })
     .await
-    .map_err(|e| ApiError::internal(format!("packager task: {e}")))?
-    .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    .map_err(crate::panic_as_internal)?
+    .map_err(|e| crate::internal_error(&e, "live segment append failed"))?;
     let last_seq = window
         .segments
         .last()
@@ -572,14 +572,14 @@ async fn stop_session(
     let key = stream_key.clone();
     let result = tokio::task::spawn_blocking(move || store.live_end(&key))
         .await
-        .map_err(|e| ApiError::internal(format!("packager task: {e}")))?;
+        .map_err(crate::panic_as_internal)?;
     match result {
         Ok(window) => Ok(Json(window)),
         // 没推过流、或已经停过：404，而不是"成功停了一个空会话"
         Err(err) if err.to_string().contains("no live session") => {
             Err(ApiError::not_found(err.to_string()))
         }
-        Err(err) => Err(ApiError::internal(format!("{err:#}"))),
+        Err(err) => Err(crate::internal_error(&err, "live session end failed")),
     }
 }
 

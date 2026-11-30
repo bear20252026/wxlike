@@ -267,3 +267,41 @@ async fn live_push_without_secret_is_a_json_503() {
         "503 的说明要点名缺哪个配置，运维才知道去配：{msg}"
     );
 }
+
+/// M-15：500 只给固定一句，SQL/IO/磁盘路径只进日志。
+///
+/// 造一个坏库（`video.db` 不是 SQLite 文件）让 `/stats` 走进 500 分支；
+/// 旧实现把 `{e:#}` 直接拼进响应体，客户端能看到 "file is not a database"
+/// 甚至路径；新实现必须逐字等于固定文案。
+#[tokio::test]
+async fn internal_errors_do_not_leak_storage_details() {
+    let dir = std::env::temp_dir().join(format!(
+        "wxlike-video-errcontract-{}-{}-corrupt",
+        std::process::id(),
+        wxlike_core::types::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("video.db"), b"this is not a sqlite database").unwrap();
+    let app = routes(VideoState {
+        store: VideoStore::new(&dir),
+    });
+
+    let reply = call(
+        &app,
+        Method::GET,
+        &format!("/api/video/{}/stats", missing_id()),
+        None,
+    )
+    .await;
+    let msg = reply.expect_error(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        msg, "video service internal error",
+        "500 必须是固定文案，不能回显内部错误：{msg}"
+    );
+    for needle in ["video.db", "sqlite", dir.to_str().unwrap()] {
+        assert!(
+            !msg.contains(needle),
+            "响应体泄露了内部细节 {needle:?}: {msg}"
+        );
+    }
+}

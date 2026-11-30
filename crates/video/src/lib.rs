@@ -1177,17 +1177,17 @@ async fn upload(
                 axum::http::StatusCode::TOO_MANY_REQUESTS,
                 rejected.message.clone(),
             ),
-            None => ApiError::internal(format!("quota: {err:#}")),
+            None => internal_error(&err, "video quota check failed"),
         })?;
     let ingested = state
         .store
         .ingest_file(source.path())
         .await
-        .map_err(|e| ApiError::internal(format!("ingest: {e:#}")))?;
+        .map_err(|e| internal_error(&e, "video ingest failed"))?;
     state
         .store
         .set_owner(&ingested.video_id, &caller, size)
-        .map_err(|e| ApiError::internal(format!("owner: {e:#}")))?;
+        .map_err(|e| internal_error(&e, "video owner write failed"))?;
     Ok(Json(ingested))
 }
 
@@ -1225,6 +1225,15 @@ async fn read_segment_blocking(
 fn panic_as_internal(err: tokio::task::JoinError) -> ApiError {
     tracing::error!(error = %err, "video read task panicked");
     ApiError::internal("video storage failure")
+}
+
+/// 500 的对外文案只有这一句（`docs/api.md`：SQL/IO 细节只进服务端日志）。
+pub(crate) const VIDEO_INTERNAL_ERROR: &str = "video service internal error";
+
+/// 内部错误统一出口：完整 anyhow 链进日志，响应体只给固定一句。
+pub(crate) fn internal_error(err: &anyhow::Error, what: &str) -> ApiError {
+    tracing::error!(error = %format!("{err:#}"), "{what}");
+    ApiError::internal(VIDEO_INTERNAL_ERROR)
 }
 
 async fn meta(
@@ -1343,7 +1352,7 @@ pub(crate) async fn serve_file(
 ) -> axum::response::Response {
     tokio::task::spawn_blocking(move || range::respond_with_range(&path, content_type, &headers))
         .await
-        .unwrap_or_else(|err| ApiError::internal(format!("file task: {err}")).into_response())
+        .unwrap_or_else(|err| panic_as_internal(err).into_response())
 }
 
 /// 选流（Track B 的"按码率选流"）：规则写在 Rust 里，三端才可能选到同一档。

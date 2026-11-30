@@ -655,7 +655,7 @@ async fn get_stats(
         .store
         .watch_stats(&video_id)
         .map(Json)
-        .map_err(|e| ApiError::internal(format!("{e:#}")))
+        .map_err(|e| crate::internal_error(&e, "watch stats query failed"))
 }
 
 async fn get_viewers(
@@ -671,7 +671,7 @@ async fn get_viewers(
         .store
         .watch_viewers(&video_id, limit)
         .map(Json)
-        .map_err(|e| ApiError::internal(format!("{e:#}")))
+        .map_err(|e| crate::internal_error(&e, "watch viewers query failed"))
 }
 
 /// 按人名单的门：没配 `WXLIKE_VIDEO_STATS_TOKEN` 就直接拒绝。
