@@ -440,11 +440,20 @@ impl AppState {
         Ok(v["balance"].as_i64().unwrap_or(0))
     }
 
-    pub fn wallet_transfer(&self, to_uid: &str, amount: i64, memo: &str) -> Result<String, String> {
-        let reply = self.http().expect_json(
-            "POST",
+    pub fn wallet_transfer(
+        &self,
+        to_uid: &str,
+        amount: i64,
+        memo: &str,
+        idempotency_key: &str,
+    ) -> Result<String, String> {
+        if idempotency_key.trim().is_empty() {
+            return Err("wallet.transfer 需要 idempotency_key".into());
+        }
+        let reply = self.http().post_idempotent(
             "/api/wallet/transfer",
-            Some(&serde_json::json!({"to_uid": to_uid, "amount": amount, "memo": memo})),
+            &serde_json::json!({"to_uid": to_uid, "amount": amount, "memo": memo}),
+            idempotency_key,
         )?;
         Ok(reply["transfer_id"]
             .as_str()

@@ -225,7 +225,9 @@ async fn wallet_transfer_redpacket_conservation() {
     assert_eq!(alice.wallet_balance().unwrap(), 100_000);
 
     // transfer
-    alice.wallet_transfer(&bob_id, 30_000, "午饭").unwrap();
+    alice
+        .wallet_transfer(&bob_id, 30_000, "午饭", "ui-conservation-1")
+        .unwrap();
     assert_eq!(alice.wallet_balance().unwrap(), 70_000);
     assert_eq!(bob.wallet_balance().unwrap(), 30_000);
 
@@ -250,7 +252,7 @@ async fn wallet_transfer_redpacket_conservation() {
 
     // over-spend is refused and rolls back cleanly
     let err = alice
-        .wallet_transfer(&bob_id, 999_999_999, "豪")
+        .wallet_transfer(&bob_id, 999_999_999, "豪", "ui-conservation-2")
         .unwrap_err();
     assert!(!err.is_empty());
     assert_eq!(alice.wallet_balance().unwrap(), 50_000);
