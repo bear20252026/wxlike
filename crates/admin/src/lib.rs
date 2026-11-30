@@ -48,6 +48,7 @@
 //!     report_sla_ms: 24 * 60 * 60 * 1000,
 //!     session_ttl_ms: 8 * 60 * 60 * 1000,
 //!     shutdown_grace: std::time::Duration::from_secs(10),
+//!     trust_proxy: false,
 //! };
 //! let app = wxlike_admin::App::open(&cfg)?.router();
 //! # let _ = app; Ok(()) }
