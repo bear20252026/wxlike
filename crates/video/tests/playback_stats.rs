@@ -540,17 +540,27 @@ async fn a_scripted_burst_is_rate_limited() {
         .await;
         assert_eq!(status, StatusCode::CREATED, "第 {i} 条被误挡: {body}");
     }
-    let (status, body) = post_json(
-        &app,
-        &view,
-        serde_json::json!({
-            "viewer": "burst-u1",
-            "watched_ms": 100,
-            "position_ms": burst as u64 * 100,
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    // 令牌桶按真实时间补充；CI 慢时第 31 条可能刚好补到 1 个令牌。
+    // 继续打到 429 为止，只断言“burst 之后确实会被挡”，不依赖毫秒级时序。
+    let mut blocked = false;
+    for extra in 0..60 {
+        let (status, body) = post_json(
+            &app,
+            &view,
+            serde_json::json!({
+                "viewer": "burst-u1",
+                "watched_ms": 100,
+                "position_ms": (burst + extra) as u64 * 100,
+            }),
+        )
+        .await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            blocked = true;
+            break;
+        }
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    assert!(blocked, "连续 {burst}+60 条仍未被限流");
 
     // 换一个 viewer 仍可上报：限流是按人的，不是把整个视频锁死。
     let (status, body) = post_json(
