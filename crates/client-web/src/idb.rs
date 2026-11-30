@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 use wxlike_client_core::ports::{
     check_cursor_advance, event_cursor_floor, page_events, LocalStore, OutboxRecord, StoreError,
@@ -107,37 +107,28 @@ impl IdbStore {
             .and_then(|slot| slot.clone())
     }
 
-    fn store(
-        &self,
-        name: &str,
-        mode: IdbTransactionMode,
-    ) -> Result<web_sys::IdbObjectStore, StoreError> {
-        let tx = self
-            .db
-            .transaction_with_str_and_mode(name, mode)
-            .map_err(|err| dom_error(&err))?;
-        tx.object_store(name).map_err(|err| dom_error(&err))
+    fn tx(&self, stores: &[&str], mode: IdbTransactionMode) -> Result<Tx, StoreError> {
+        Tx::new(&self.db, stores, mode)
     }
 
     async fn put(&self, store: &str, key: &str, value: &JsValue) -> Result<(), StoreError> {
-        let object = self.store(store, IdbTransactionMode::Readwrite)?;
+        let tx = self.tx(&[store], IdbTransactionMode::Readwrite)?;
+        let object = tx.store(store)?;
         let request = object
             .put_with_key(value, &JsValue::from_str(key))
             .map_err(|err| dom_error(&err))?;
-        JsFuture::from(request_promise(&request))
-            .await
-            .map(|_| ())
-            .map_err(|err| dom_error(&err))
+        tx.request(request).await?;
+        tx.commit().await
     }
 
     async fn get(&self, store: &str, key: &str) -> Result<Option<JsValue>, StoreError> {
-        let object = self.store(store, IdbTransactionMode::Readonly)?;
+        let tx = self.tx(&[store], IdbTransactionMode::Readonly)?;
+        let object = tx.store(store)?;
         let request = object
             .get(&JsValue::from_str(key))
             .map_err(|err| dom_error(&err))?;
-        let value = JsFuture::from(request_promise(&request))
-            .await
-            .map_err(|err| dom_error(&err))?;
+        let value = tx.request(request).await?;
+        tx.commit().await?;
         if value.is_undefined() || value.is_null() {
             return Ok(None);
         }
@@ -145,25 +136,99 @@ impl IdbStore {
     }
 
     async fn delete(&self, store: &str, key: &str) -> Result<(), StoreError> {
-        let object = self.store(store, IdbTransactionMode::Readwrite)?;
+        let tx = self.tx(&[store], IdbTransactionMode::Readwrite)?;
+        let object = tx.store(store)?;
         let request = object
             .delete(&JsValue::from_str(key))
             .map_err(|err| dom_error(&err))?;
+        tx.request(request).await?;
+        tx.commit().await
+    }
+
+    async fn all(&self, store: &str) -> Result<Vec<JsValue>, StoreError> {
+        let tx = self.tx(&[store], IdbTransactionMode::Readonly)?;
+        let object = tx.store(store)?;
+        let request = object.get_all().map_err(|err| dom_error(&err))?;
+        let value = tx.request(request).await?;
+        tx.commit().await?;
+        let array = js_sys::Array::from(&value);
+        Ok(array.iter().collect())
+    }
+}
+
+/// 一次 IndexedDB 事务：请求与 `oncomplete` 一起等。
+///
+/// 审计 M-16：旧实现每个操作单独开事务，`await` 到 request success 就返回——
+/// 但 IndexedDB 的持久化在 **transaction complete** 才成立（浏览器可能在
+/// success 之后、commit 之前丢数据）。这里把完成事件也包成 promise：
+/// 所有写方法返回时，数据已经 commit；事务 abort 则向上报错，而不是静默成功。
+struct Tx {
+    tx: IdbTransaction,
+    done: js_sys::Promise,
+}
+
+impl Tx {
+    fn new(
+        db: &IdbDatabase,
+        stores: &[&str],
+        mode: IdbTransactionMode,
+    ) -> Result<Self, StoreError> {
+        let names = js_sys::Array::new();
+        for name in stores {
+            names.push(&JsValue::from_str(name));
+        }
+        // 先挂完成监听、再发请求：complete 只会在所有请求结束后触发，
+        // 但监听必须在控制权回到事件循环之前就绪。
+        let tx = db
+            .transaction_with_str_sequence_and_mode(&names.into(), mode)
+            .map_err(|err| dom_error(&err))?;
+        let done = transaction_promise(&tx);
+        Ok(Self { tx, done })
+    }
+
+    fn store(&self, name: &str) -> Result<web_sys::IdbObjectStore, StoreError> {
+        self.tx.object_store(name).map_err(|err| dom_error(&err))
+    }
+
+    async fn request(&self, request: IdbRequest) -> Result<JsValue, StoreError> {
         JsFuture::from(request_promise(&request))
+            .await
+            .map_err(|err| dom_error(&err))
+    }
+
+    async fn commit(self) -> Result<(), StoreError> {
+        JsFuture::from(self.done)
             .await
             .map(|_| ())
             .map_err(|err| dom_error(&err))
     }
+}
 
-    async fn all(&self, store: &str) -> Result<Vec<JsValue>, StoreError> {
-        let object = self.store(store, IdbTransactionMode::Readonly)?;
-        let request = object.get_all().map_err(|err| dom_error(&err))?;
-        let value = JsFuture::from(request_promise(&request))
-            .await
-            .map_err(|err| dom_error(&err))?;
-        let array = js_sys::Array::from(&value);
-        Ok(array.iter().collect())
-    }
+/// 事务完成/中止 → promise。abort 时优先取 `transaction.error`（QuotaExceeded
+/// 等分类信息在它里面），拿不到再给一句通用错误。
+fn transaction_promise(tx: &IdbTransaction) -> js_sys::Promise {
+    js_sys::Promise::new(&mut |resolve, reject| {
+        let on_complete = {
+            let resolve = resolve.clone();
+            Closure::once_into_js(move |_event: web_sys::Event| {
+                let _ = resolve.call0(&JsValue::UNDEFINED);
+            })
+        };
+        tx.set_oncomplete(Some(on_complete.unchecked_ref()));
+        let on_abort = {
+            let reject = reject.clone();
+            Closure::once_into_js(move |event: web_sys::Event| {
+                let error = event
+                    .target()
+                    .and_then(|target| target.dyn_into::<IdbTransaction>().ok())
+                    .and_then(|tx| tx.error())
+                    .map(JsValue::from)
+                    .unwrap_or_else(|| JsValue::from_str("IndexedDB 事务中止"));
+                let _ = reject.call1(&JsValue::UNDEFINED, &error);
+            })
+        };
+        tx.set_onabort(Some(on_abort.unchecked_ref()));
+    })
 }
 
 /// 建库 / 升级时整理 store 与索引（幂等）。
@@ -314,10 +379,24 @@ impl LocalStore for IdbStore {
         retry_at_ms: i64,
         error: &str,
     ) -> Result<(), StoreError> {
-        let Some(value) = self.get(STORE_KV, &outbox_key(key)).await? else {
+        // 读—改—写必须同事务：两个 tab 同时 defer 同一条时，后写者不能把
+        // 前者加的 attempts 覆盖掉。
+        let tx = self.tx(&[STORE_KV], IdbTransactionMode::Readwrite)?;
+        let object = tx.store(STORE_KV)?;
+        let key = outbox_key(key);
+        let value = tx
+            .request(
+                object
+                    .get(&JsValue::from_str(&key))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        if value.is_undefined() || value.is_null() {
+            tx.commit().await?;
             return Ok(());
-        };
+        }
         let Some(text) = value.as_string() else {
+            tx.commit().await?;
             return Ok(());
         };
         let mut record: OutboxRecord =
@@ -327,13 +406,30 @@ impl LocalStore for IdbStore {
         record.last_error = Some(error.to_string());
         let text =
             serde_json::to_string(&record).map_err(|err| StoreError::Corrupt(err.to_string()))?;
-        self.put(STORE_KV, &outbox_key(key), &JsValue::from_str(&text))
-            .await
+        tx.request(
+            object
+                .put_with_key(&JsValue::from_str(&text), &JsValue::from_str(&key))
+                .map_err(|err| dom_error(&err))?,
+        )
+        .await?;
+        tx.commit().await
     }
 
     async fn append_event(&self, event: &EventEnvelope) -> Result<bool, StoreError> {
         let key = event_key(&event.event_id);
-        if self.get(STORE_EVENTS, &key).await?.is_some() {
+        // get 与 put 在同一个 readwrite 事务里：两个 tab 同时收到同一条事件时，
+        // 后一个事务会看到前一个已提交的行，返回 false 而不是重复插入。
+        let tx = self.tx(&[STORE_EVENTS], IdbTransactionMode::Readwrite)?;
+        let object = tx.store(STORE_EVENTS)?;
+        let existing = tx
+            .request(
+                object
+                    .get(&JsValue::from_str(&key))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        if !existing.is_undefined() && !existing.is_null() {
+            tx.commit().await?;
             return Ok(false);
         }
         let text =
@@ -347,8 +443,14 @@ impl LocalStore for IdbStore {
             &JsValue::from_str("_seq"),
             &JsValue::from_str(&seq_sort_key(event.seq.get())),
         );
-        self.put(STORE_EVENTS, &key, &value).await?;
-        self.prune_events().await?;
+        tx.request(
+            object
+                .put_with_key(&value, &JsValue::from_str(&key))
+                .map_err(|err| dom_error(&err))?,
+        )
+        .await?;
+        self.prune_within(&tx, &object).await?;
+        tx.commit().await?;
         Ok(true)
     }
 
@@ -381,13 +483,33 @@ impl LocalStore for IdbStore {
             ));
         }
         let key = cursor_key(incoming.conv.as_ref());
-        let current = self
-            .get(STORE_KV, &key)
-            .await?
-            .and_then(|value| value.as_string());
+        // 检查与写入同事务：两个 tab 同时推进游标时，不能让较旧的游标
+        // 在检查之后、写入之前挤进去（那会导致事件重复交付）。
+        let tx = self.tx(&[STORE_KV], IdbTransactionMode::Readwrite)?;
+        let object = tx.store(STORE_KV)?;
+        let value = tx
+            .request(
+                object
+                    .get(&JsValue::from_str(&key))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        let current = if value.is_undefined() || value.is_null() {
+            None
+        } else {
+            value.as_string()
+        };
         check_cursor_advance(current.as_deref(), cursor)?;
-        self.put(STORE_KV, &key, &JsValue::from_str(cursor.as_str()))
-            .await
+        tx.request(
+            object
+                .put_with_key(
+                    &JsValue::from_str(cursor.as_str()),
+                    &JsValue::from_str(&key),
+                )
+                .map_err(|err| dom_error(&err))?,
+        )
+        .await?;
+        tx.commit().await
     }
 
     async fn cursor(&self, conv: Option<&ConvId>) -> Result<Option<Cursor>, StoreError> {
@@ -461,14 +583,15 @@ impl LocalStore for IdbStore {
     }
 
     async fn purge(&self) -> Result<(), StoreError> {
+        // 两个 store 必须在同一个事务里清：中途失败时不能留下"kv 清了、events 没清"
+        // 的半清状态（下次启动会把旧事件当成新事件重放）。
+        let tx = self.tx(&[STORE_KV, STORE_EVENTS], IdbTransactionMode::Readwrite)?;
         for store in [STORE_KV, STORE_EVENTS] {
-            let object = self.store(store, IdbTransactionMode::Readwrite)?;
+            let object = tx.store(store)?;
             let request = object.clear().map_err(|err| dom_error(&err))?;
-            JsFuture::from(request_promise(&request))
-                .await
-                .map_err(|err| dom_error(&err))?;
+            tx.request(request).await?;
         }
-        Ok(())
+        tx.commit().await
     }
 }
 
@@ -481,25 +604,25 @@ impl IdbStore {
     /// 只能经由 promise 的微任务续体（`request_promise` 在 onsuccess 里
     /// resolve，续体仍在同一轮任务里发出 delete——与 js 侧 `idb` 库同一套
     /// 约定），跨 `await` 再开新事务是删不动已提交事务的。
-    async fn prune_events(&self) -> Result<(), StoreError> {
-        let object = self.store(STORE_EVENTS, IdbTransactionMode::Readwrite)?;
+    async fn prune_within(
+        &self,
+        tx: &Tx,
+        object: &web_sys::IdbObjectStore,
+    ) -> Result<(), StoreError> {
         let index = object.index(INDEX_BY_SEQ).map_err(|err| dom_error(&err))?;
         let keys_request = index.get_all_keys().map_err(|err| dom_error(&err))?;
-        let keys = JsFuture::from(request_promise(&keys_request))
-            .await
-            .map_err(|err| dom_error(&err))?;
+        let keys = tx.request(keys_request).await?;
         let all = js_sys::Array::from(&keys);
         let total = all.length() as usize;
         if total <= MAX_EVENTS {
             return Ok(());
         }
-        // 索引序（补零 seq 字符串序）= 旧→新；删掉头部多余的主键
+        // 索引序（补零 seq 字符串序）= 旧→新；删掉头部多余的主键。
+        // 全部请求留在 append_event 的同一个事务里，提交前不会"删一半"。
         let excess = total - MAX_EVENTS;
         for key in all.iter().take(excess) {
             let request = object.delete(&key).map_err(|err| dom_error(&err))?;
-            JsFuture::from(request_promise(&request))
-                .await
-                .map_err(|err| dom_error(&err))?;
+            tx.request(request).await?;
         }
         Ok(())
     }

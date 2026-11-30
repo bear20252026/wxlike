@@ -32,7 +32,7 @@ use wxlike_client_core::ports::{
 use crate::clock::WebClock;
 
 /// 租约键。
-const LEASE_KEY: &str = "wxlike.core.lease";
+pub const LEASE_KEY: &str = "wxlike.core.lease";
 /// 租约有效期（毫秒）：页面崩溃后最多这么久别的 tab 才能接手。
 pub const LEASE_MS: u64 = 15_000;
 /// 续约间隔建议值（毫秒）：比有效期短一半，留一次重试的余量。
@@ -95,7 +95,7 @@ impl WebPlatform {
         let Ok(storage) = local_storage() else {
             return false;
         };
-        write_lease(&storage, tab_id).is_ok()
+        renew_lease(&storage, tab_id).unwrap_or(false)
     }
 
     fn storage() -> Result<web_sys::Storage, PlatformError> {
@@ -126,6 +126,22 @@ fn new_tab_id() -> String {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     format!("tab-{}-{sequence}", now_ms())
+}
+
+/// 续约的 CAS：只有"没人持有 / 已过期 / 本来就是我"才写，写完读回确认。
+///
+/// 审计 M-17：旧实现直接 `write_lease`，即使租约已经被另一个 tab 拿走也照写，
+/// 于是两个 tab 会轮流"续"同一个键，15 秒过期机制形同虚设。这里先读：
+/// 别人持有且未过期 → `Ok(false)`，调用方据此降级为只读。
+fn renew_lease(storage: &web_sys::Storage, tab_id: &str) -> Result<bool, String> {
+    if let Some((owner, expires)) = read_lease(storage) {
+        if owner != tab_id && expires > now_ms() {
+            return Ok(false);
+        }
+    }
+    write_lease(storage, tab_id)?;
+    // 读回确认：两个 tab 同 tick 写时后写者胜，只有读回自己才算续上。
+    Ok(read_lease(storage).is_some_and(|(owner, _)| owner == tab_id))
 }
 
 fn write_lease(storage: &web_sys::Storage, tab_id: &str) -> Result<(), String> {

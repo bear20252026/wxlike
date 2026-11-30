@@ -57,6 +57,8 @@ interface WasmCoreInstance {
   retry_outbox?(key: string): Promise<boolean>;
   /** 清空本账号 IndexedDB（kv/events/outbox）。旧产物可能没有。 */
   clear_local_state?(): Promise<void>;
+  /** 跨 tab 租约续约（M-17）。旧产物没有；没有时不做心跳。 */
+  renew_lease?(): boolean;
 }
 
 export interface WasmCoreOptions {
@@ -116,6 +118,12 @@ function parseResponse(text: string, requestId: string): ActionResponse<unknown>
   });
 }
 
+/**
+ * 租约续约间隔（毫秒）。与 Rust 侧 `LEASE_RENEW_MS` 保持一致：
+ * 有效期 15 秒，每 5 秒续一次，留两次重试的余量。
+ */
+const LEASE_RENEW_MS = 5_000;
+
 async function loadModule(loader?: () => Promise<unknown>): Promise<WasmModule> {
   const mod = (await (loader ? loader() : import("wxlike-core"))) as unknown as WasmModule;
   // wasm-pack `--target web` 的默认导出是 `init()`；调用后 wasm 实例才就绪。
@@ -128,6 +136,28 @@ async function loadModule(loader?: () => Promise<unknown>): Promise<WasmModule> 
 export async function createWasmCore(options: WasmCoreOptions = {}): Promise<CoreHandle> {
   const mod = await loadModule(options.loader);
   const instance = await mod.WxlikeCore.new(resolveBaseUrl(options.baseUrl));
+
+  // M-17：跨 tab 租约必须由页面持续续约，否则 15 秒后别的 tab 会认为本页已崩。
+  // 续约返回 false = 租约已被另一个 tab 接手：停止心跳，由核心侧降级（不再写）。
+  let heartbeat: ReturnType<typeof setInterval> | null = null;
+  const stopHeartbeat = () => {
+    if (heartbeat !== null) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+  };
+  if (typeof instance.renew_lease === "function") {
+    heartbeat = setInterval(() => {
+      try {
+        if (!instance.renew_lease?.()) stopHeartbeat();
+      } catch {
+        // 一次续约异常不代表失去租约；下一轮再试。
+      }
+    }, LEASE_RENEW_MS);
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", stopHeartbeat, { once: true });
+    }
+  }
 
   return {
     async dispatch<T>(request: ActionRequest): Promise<ActionResponse<T>> {

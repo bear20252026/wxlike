@@ -150,6 +150,63 @@ async fn idb_survives_a_reopen_which_is_what_refresh_replay_needs() {
     reopened.purge().await.expect("收尾");
 }
 
+/// 让我们自己的 future 活到下一个宏任务（IndexedDB 事件在任务队列里派发）。
+async fn wait_ms(ms: i32) {
+    use wasm_bindgen::JsCast as _;
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        web_sys::window()
+            .expect("window")
+            .set_timeout_with_callback_and_timeout_and_arguments_0(resolve.unchecked_ref(), ms)
+            .expect("setTimeout");
+    });
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .expect("定时器");
+}
+
+/// M-16：两个连接同时 append 同一条事件，只能有一个 `true`、库里只能有一行。
+///
+/// 旧实现先 `get` 再 `put`，两个事务都能读到"不存在"，于是都返回 true，
+/// 后写者覆盖前者——调用方会以为两条都写成功（游标据此前进就可能跳过事件）。
+#[wasm_bindgen_test]
+async fn concurrent_appends_of_one_event_have_exactly_one_winner() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen_futures::spawn_local;
+
+    let first = IdbStore::open().await.expect("连接 1");
+    first.purge().await.expect("清空");
+    let second = IdbStore::open().await.expect("连接 2");
+
+    let results = Rc::new(RefCell::new(Vec::<bool>::new()));
+    for store in [first, second] {
+        let results = Rc::clone(&results);
+        let ev = event("evt-race", 7);
+        spawn_local(async move {
+            let inserted = store.append_event(&ev).await.expect("append");
+            results.borrow_mut().push(inserted);
+        });
+    }
+    for _ in 0..40 {
+        if results.borrow().len() >= 2 {
+            break;
+        }
+        wait_ms(25).await;
+    }
+    let mut got = results.borrow().clone();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        vec![false, true],
+        "同一条事件只能有一个写入者，实际 {got:?}"
+    );
+
+    let verify = IdbStore::open().await.expect("校验连接");
+    let rows = verify.events_after(None, None, 10).await.expect("读");
+    assert_eq!(rows.len(), 1, "并发写入不能产生两行");
+    verify.purge().await.expect("收尾");
+}
+
 #[wasm_bindgen_test]
 async fn offline_fetch_is_retryable_not_a_protocol_error() {
     // 指向一个必然连不上的地址：浏览器报 TypeError → Offline
@@ -188,6 +245,56 @@ async fn second_tab_cannot_take_the_lease_while_the_first_holds_it() {
     second.acquire_instance_lock().await.expect("释放后可再抢");
 }
 
+/// M-17：续约必须先确认租约仍属于自己。
+///
+/// 伪造成"另一个 tab 在有效期内持有"，`renew_lease()` 必须返回 false 且**不覆盖**
+/// 对方的租约；等对方过期后，本 tab 才能重新续上。
+#[wasm_bindgen_test]
+async fn renewing_a_lease_owned_by_another_tab_is_refused() {
+    use wxlike_client_core::ports::Platform;
+    use wxlike_client_web::platform::{WebPlatform, LEASE_KEY, LEASE_MS};
+
+    let first = WebPlatform::new();
+    let lock = first.acquire_instance_lock().await.expect("先拿到租约");
+    assert!(first.renew_lease(), "自己持有，续约应当成功");
+
+    let storage = web_sys::window()
+        .expect("window")
+        .local_storage()
+        .expect("localStorage 可用")
+        .expect("localStorage 存在");
+    let now = js_sys::Date::now() as i64;
+
+    // 另一个 tab 在有效期内持有：不能续、也不能把人家的键覆盖掉。
+    storage
+        .set_item(
+            LEASE_KEY,
+            &format!("other-tab|{}", now.saturating_add(LEASE_MS as i64)),
+        )
+        .expect("写测试租约");
+    assert!(!first.renew_lease(), "别人的有效租约不能续");
+    assert_eq!(
+        storage.get_item(LEASE_KEY).unwrap().unwrap(),
+        format!("other-tab|{}", now.saturating_add(LEASE_MS as i64)),
+        "续约失败时不能改写对方的租约"
+    );
+
+    // 对方已过期：本 tab 可以接手并续上。
+    storage
+        .set_item(LEASE_KEY, &format!("other-tab|{}", now.saturating_sub(1)))
+        .expect("写过期的测试租约");
+    assert!(first.renew_lease(), "过期后应当可以接手");
+    assert!(
+        storage
+            .get_item(LEASE_KEY)
+            .unwrap()
+            .unwrap()
+            .starts_with("tab-"),
+        "续约后租约应属于本 tab"
+    );
+    drop(lock);
+}
+
 #[wasm_bindgen_test]
 fn policy_covers_the_browser_specific_failures() {
     assert_eq!(
@@ -196,7 +303,7 @@ fn policy_covers_the_browser_specific_failures() {
     );
     assert!(!StorageMode::Unavailable.can_queue());
     assert!(is_sensitive_cache("msg:d-a~b"));
-    assert!(PageState::Frozen.needs_resync(PageState::Frozen) == false);
+    assert!(!PageState::Frozen.needs_resync(PageState::Frozen));
     assert!(PageState::Visible.needs_resync(PageState::Frozen));
 }
 
