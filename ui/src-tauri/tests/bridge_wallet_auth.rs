@@ -409,7 +409,7 @@ async fn idempotency_key_dedupes_a_retry_and_absence_is_honest() {
             "wallet.transfer",
             json!({"to_uid": bob_id, "amount_minor": 100, "memo": memo}),
         );
-        error(&reply, "无键转账", "validation");
+        error(&reply, "无键转账", "VALIDATION");
     }
     assert_eq!(balance_of(&alice), 4_400, "无键转账不许落账");
     assert_eq!(
