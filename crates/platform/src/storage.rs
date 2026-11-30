@@ -629,11 +629,16 @@ fn configure_sqlite(conn: &mut Connection) -> Result<()> {
 /// 找到同名表/视图；少一个就说明迁移没跑全或连错了库，直接拒绝启动。
 const REQUIRED_PG_OBJECTS: &str = include_str!("../tests/schema_snapshot.txt");
 
+/// 引擎自己的记账表：SQLite 有（M-01 的迁移版本表），PG 侧没有同名对象，
+/// 也不该有——PG 的迁移账本归 `pg-migration`/导入控制表管。启动校验与
+/// `pg_schema_parity` 守卫都必须跳过它，否则 PG profile 永远起不来。
+const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
+
 fn required_pg_objects() -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for line in REQUIRED_PG_OBJECTS.lines() {
         if let Some((table, _column)) = line.split_once('.') {
-            if !table.is_empty() {
+            if !table.is_empty() && !ENGINE_BOOKKEEPING_TABLES.contains(&table) {
                 names.insert(table.to_string());
             }
         }
@@ -646,7 +651,10 @@ fn required_pg_columns() -> Vec<String> {
     for line in REQUIRED_PG_OBJECTS.lines() {
         if let Some((table, rest)) = line.split_once('.') {
             if let Some(column) = rest.split_whitespace().next() {
-                if !table.is_empty() && !column.is_empty() {
+                if !table.is_empty()
+                    && !column.is_empty()
+                    && !ENGINE_BOOKKEEPING_TABLES.contains(&table)
+                {
                     names.insert(format!("{table}.{column}"));
                 }
             }
@@ -911,6 +919,17 @@ mod tests {
         let mut deduped = objects.clone();
         deduped.dedup();
         assert_eq!(deduped, objects, "表名必须去重且有序");
+    }
+
+    #[test]
+    fn engine_bookkeeping_tables_are_not_required_from_postgres() {
+        // M-01 的版本表是 SQLite 自己的账本：PG profile 不该去找它，
+        // 否则打开 PG 时必然"缺表"。
+        assert!(!required_pg_objects().contains(&"schema_migrations".to_string()));
+        assert!(!required_pg_columns()
+            .iter()
+            .any(|c| c.starts_with("schema_migrations.")));
+        assert!(required_pg_objects().contains(&"users".to_string()));
     }
 
     #[test]

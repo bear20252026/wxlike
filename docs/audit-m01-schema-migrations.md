@@ -103,3 +103,27 @@ schema_migrations.applied_at INTEGER notnull=1 pk=0
 快照只记录表结构（列名/类型/非空/主键），不记录索引与触发器，因此本次
 M-01 没有别的快照影响面；`schema_migrations` 的 `version` 是主键，
 `name`/`applied_at` 都非空，与 `apply_migrations` 的建表语句一致。
+
+## CI 收尾二：PG 侧的两个快照消费者（`d503068` 之后）
+
+同一份 `crates/platform/tests/schema_snapshot.txt` 还有第二个读者：
+`crates/platform/src/storage.rs::required_pg_objects()` / `required_pg_columns()`——
+PG profile 打开时要求 `public` schema 里存在快照里的**每一个**表与列。
+`schema_migrations` 是 SQLite 迁移链自己的账本，PG 侧没有、也不该有
+（PG 的迁移由 `pg-migration` 与导入控制表负责），所以这两个函数现在跳过
+`ENGINE_BOOKKEEPING_TABLES = ["schema_migrations"]`，并新增
+`engine_bookkeeping_tables_are_not_required_from_postgres` 用例钉住：
+`required_pg_objects()` 不含 `schema_migrations`、`required_pg_columns()` 不含
+它的列，同时 `users` 仍在。
+
+第三个读者是 `crates/platform/tests/pg_schema_parity.rs`：它断言快照里每张表
+在 `schema/proposals/**/*.sql` 里都有对应 `CREATE TABLE/VIEW`。同一条豁免
+（`ENGINE_BOOKKEEPING_TABLES`）在这里也必须存在，否则"M-01 加了版本表"会被
+判成"忘了写 PG 迁移"。为此该文件：
+
+- 过滤掉记账表后再比对；
+- 新增 `bookkeeping_exemptions_still_exist_in_the_snapshot`：豁免项必须真的还在
+  快照里，表哪天被删了而豁免没删，会立刻红——否则豁免会悄悄挡住真正的漂移。
+
+本地验证：`cargo test -p wxlike-platform --test pg_schema_parity --locked` 3 passed；
+`cargo test -p wxlike-platform --lib --locked` 80 passed / 20 ignored。

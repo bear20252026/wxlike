@@ -12,6 +12,13 @@ use std::path::{Path, PathBuf};
 
 const SQLITE_SNAPSHOT: &str = include_str!("schema_snapshot.txt");
 
+/// 每个引擎自己的记账表，不属于业务 schema，不要求 PG 侧有同名对象。
+///
+/// `schema_migrations`（M-01）是 SQLite 迁移链的版本表；PG 侧由导入器的控制表
+/// 与 `pg-migration` 自己的账本负责，在 proposals 里再造一张同名表只会让人
+/// 以为两边共用一条迁移链。
+const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -106,6 +113,7 @@ fn sqlite_tables() -> BTreeSet<String> {
         .lines()
         .filter_map(|line| line.split_once('.').map(|(table, _)| table.to_string()))
         .filter(|table| !table.is_empty())
+        .filter(|table| !ENGINE_BOOKKEEPING_TABLES.contains(&table.as_str()))
         .collect()
 }
 
@@ -129,6 +137,20 @@ fn every_sqlite_table_or_view_has_a_pg_object() {
         missing.is_empty(),
         "SQLite 快照里有、PG proposals 里没有对应 CREATE TABLE/VIEW：{missing:?}"
     );
+}
+
+/// 豁免项必须真的还在快照里：表被删掉后忘了删豁免，比漏写 PG 迁移更难发现。
+#[test]
+fn bookkeeping_exemptions_still_exist_in_the_snapshot() {
+    for table in ENGINE_BOOKKEEPING_TABLES {
+        let prefix = format!("{table}.");
+        assert!(
+            SQLITE_SNAPSHOT
+                .lines()
+                .any(|line| line.starts_with(&prefix)),
+            "{table} 已不在快照里：删掉这条豁免，别让它挡住真正的漂移"
+        );
+    }
 }
 
 #[test]
