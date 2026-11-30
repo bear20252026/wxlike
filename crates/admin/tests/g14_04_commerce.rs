@@ -190,8 +190,8 @@ async fn small_refund_needs_only_one_approval() {
     assert_eq!(env.money.calls().len(), 1);
     assert_eq!(
         env.money.actors(),
-        vec!["root".to_string()],
-        "出账归因必须是复核人（M-11）"
+        vec!["fin".to_string()],
+        "单笔小额单人审批：出账归因就是批准人（M-11）"
     );
 }
 

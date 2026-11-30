@@ -69,3 +69,20 @@
   本条只保证后台不再发假身份，不能替域侧做鉴权。
 - 归因修复不回填历史数据：老条目里的 `submitted_by` 可能本来就是 body 写的，
   没有可信来源可以纠正，只能保证从此以后正确。
+
+## CI 收尾：断言放错了用例
+
+`f41b12f` 的 `test` / `coverage` job 红在
+`g14_04_commerce.rs::small_refund_needs_only_one_approval`：
+`left: ["fin"]`、`right: ["root"]`。
+
+原因是同一段"approved + 一次出账"的断言文本在该文件里出现两次，批量替换把
+"复核人是 root"的期望同时塞进了小额单人审批的用例；那条用例的批准人本来就是
+`fin`（单人即可放行小额退款）。修正为：
+
+- 双人复核用例（`refund_over_threshold_needs_two_different_approvers`）：
+  `money.actors() == ["root"]`——出账归因是第二复核人；
+- 小额单人用例：`money.actors() == ["fin"]`——出账归因就是批准人。
+
+两条合起来覆盖了 `MoneyPort` 的两种放款路径，且都断言"上游收到的 actor 是真人"，
+不是只看"有没有调用"。
