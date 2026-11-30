@@ -410,10 +410,10 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "bd82c64896d36065fb13f69cc92e2dbce49d6641a43a1cfca5bbb363f6ba88c2",
+      "local_sha256": "6dc79d6e71e874377967251dc476c92d5f6c7eed5e1a94e5a7d9304dc9714911",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-auth-level.md",
       "used_by": "AuthLevel / Features / 令牌序列号 / 签发侧车表与鉴权时的作废与级别判定",
-      "updated_at": "2026-11-24"
+      "updated_at": "2026-11-30"
     },
     {
       "path": "crates/features/identity/src/refresh.rs",
@@ -422,9 +422,10 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "18db2ef06f6c3516047d688354f2ab4afe26d8ebf38e575863980b42de441cb2",
+      "local_sha256": "d254c27c295da51aa932444272acabf8d913245a2b290fc873b36a6c4c600a61",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-signed-ticket.md",
-      "used_by": "HMAC 自包含签名票据（TicketSigner）的签发与五步校验；刷新链的 lifetime 三态与临时认证闸门"
+      "used_by": "HMAC 自包含签名票据（TicketSigner）的签发与五步校验；刷新链的 lifetime 三态与临时认证闸门",
+      "updated_at": "2026-11-30"
     },
     {
       "path": "crates/features/identity/src/throttle.rs",

@@ -39,3 +39,11 @@ test result: ok. 95 passed; 0 failed; ...
 
 - `PartialEq/Eq` 仍保留，测试或业务比较仍会触碰明文；这是功能需要，不是日志面。
 - 其他 crate 的 token 类型未在本条内逐个审计，后续可加一条“敏感类型禁止 derive Debug”的静态检查。
+
+## 供应链登记
+
+`SessionGrant` / `Rotated` 是 adapted 文件；改完后 `sourceaudit provenance check`
+因 `local_sha256` 不符报 2 条 CRITICAL（M-46 的 CI 首次运行即被拦下）。
+`third_party/reviews/registry.json` 已把这 2 个文件的 `local_sha256` 更新为
+committed blob 的 SHA-256，并记录 `updated_at=2026-11-30`；本地
+`python3 -m sourceaudit provenance check --root .` → `PASS fail=0 ... pass=78`。
