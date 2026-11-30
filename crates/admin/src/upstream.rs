@@ -138,7 +138,7 @@ impl Upstream {
     /// GET 原始字节（M-07 取隐私产物）。
     ///
     /// 与 [`Self::call`] 同一套鉴权、超时与"不跟随跳转"；非 2xx 仍按
-    /// [`error_text`] 的口径转述，不把平台内部文本原样漏给调用方。
+    /// 与 `error_text` 的口径一致，不把平台内部文本原样漏给调用方。
     pub async fn get_raw(&self, path: &str, actor: &str) -> Result<Vec<u8>> {
         let this = self.clone();
         let path = path.to_string();

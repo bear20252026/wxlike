@@ -731,7 +731,7 @@ impl PrivacyService {
     /// 少一个字节都可能是截断的导出，不能当成功。
     pub async fn refresh(&self, id: &str) -> Result<PrivacyRequest> {
         crate::upstream::check_target(id)?;
-        let request = self.get(id)?.ok_or(AdminError::NotFound)?;
+        let request = self.get_async(id).await?.ok_or(AdminError::NotFound)?;
         if request.domain_job_id.is_empty() {
             return Err(AdminError::bad_input(
                 "这条请求没有域侧作业句柄：先发起作业，不能凭票据标记完成",
@@ -784,7 +784,7 @@ impl PrivacyService {
                 })
                 .await?;
         }
-        self.get(id)?.ok_or(AdminError::NotFound)
+        self.get_async(id).await?.ok_or(AdminError::NotFound)
     }
 
     /// 标记已交付。**只有域侧 `done` + 产物就绪才允许**；否则拒。
@@ -798,7 +798,7 @@ impl PrivacyService {
     ) -> Result<PrivacyRequest> {
         auth::require(role, Resource::Privacy, Action::Write)?;
         crate::upstream::check_target(id)?;
-        let current = self.get(id)?.ok_or(AdminError::NotFound)?;
+        let current = self.get_async(id).await?.ok_or(AdminError::NotFound)?;
         if current.state != "pending" {
             return Err(AdminError::bad_input(format!(
                 "请求状态是 {}：只有 pending 能标记交付",
@@ -848,7 +848,7 @@ impl PrivacyService {
                 "请求状态刚刚变了：只有 pending 能标记交付",
             ));
         }
-        let request = self.get(id)?.ok_or(AdminError::NotFound)?;
+        let request = self.get_async(id).await?.ok_or(AdminError::NotFound)?;
         self.audit.append(
             Draft::new(
                 actor,
@@ -923,13 +923,14 @@ impl PrivacyService {
     pub fn get(&self, id: &str) -> Result<Option<PrivacyRequest>> {
         crate::upstream::check_target(id)?;
         let conn = self.store.lock();
-        Ok(conn
-            .query_row(
-                &format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.id = ?1"),
-                [id],
-                row_to_privacy,
-            )
-            .optional()?)
+        load_privacy(&conn, id)
+    }
+
+    /// ADR-28：async 调用方查票据走 blocking 池，锁不跨 `await`。
+    async fn get_async(&self, id: &str) -> Result<Option<PrivacyRequest>> {
+        crate::upstream::check_target(id)?;
+        let id = id.to_string();
+        self.store.blocking(move |c| load_privacy(c, &id)).await
     }
 
     pub fn list(&self, user_id: Option<&str>) -> Result<Vec<PrivacyRequest>> {
@@ -990,6 +991,16 @@ fn attach_domain_job(c: &mut rusqlite::Connection, id: &str, job: &DomainPrivacy
         params![id, job.job_id, job.kind, job.status],
     )?;
     Ok(())
+}
+
+fn load_privacy(conn: &rusqlite::Connection, id: &str) -> Result<Option<PrivacyRequest>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.id = ?1"),
+            [id],
+            row_to_privacy,
+        )
+        .optional()?)
 }
 
 fn row_to_privacy(row: &Row<'_>) -> rusqlite::Result<PrivacyRequest> {
