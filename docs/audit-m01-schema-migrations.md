@@ -76,3 +76,30 @@
   本地只做 `cargo test` 编译级别的检查）。
 - 未在真实部署库上做升级演练；本批证据是连接级测试（含文件库），部署验收
   仍需一次"拿线上库副本启动新二进制"的演练。
+
+## CI 收尾：表结构快照（`281ab18` 之后）
+
+批 96 推送后 `ci` 在 ubuntu / macos 的 `test` job 红在
+`crates/platform/tests/schema_snapshot.rs::schema_matches_the_committed_snapshot`，
+原因很直接：版本表 `schema_migrations` 是新表，而
+`crates/platform/tests/schema_snapshot.txt` 仍是旧结构的快照。
+
+这条测试存在的意义就是"改表必须显式改快照"，所以不该绕开。按测试头部写的
+更新方式重新生成：
+
+```bash
+WXLIKE_UPDATE_SCHEMA=1 cargo test -p wxlike-platform --test schema_snapshot --locked
+```
+
+diff 只有三行，正好是版本表的三列（排在 `reports.*` 与 `secret_settings.*` 之间）：
+
+```
+schema_migrations.version INTEGER notnull=0 pk=1
+schema_migrations.name TEXT notnull=1 pk=0
+schema_migrations.applied_at INTEGER notnull=1 pk=0
+```
+
+不带 `WXLIKE_UPDATE_SCHEMA` 重跑：`1 passed`。
+快照只记录表结构（列名/类型/非空/主键），不记录索引与触发器，因此本次
+M-01 没有别的快照影响面；`schema_migrations` 的 `version` 是主键，
+`name`/`applied_at` 都非空，与 `apply_migrations` 的建表语句一致。

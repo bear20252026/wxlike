@@ -580,6 +580,9 @@ reports.handler TEXT notnull=0 pk=0
 reports.created_at INTEGER notnull=1 pk=0
 reports.updated_at INTEGER notnull=1 pk=0
 reports.history_json TEXT notnull=1 pk=0
+schema_migrations.version INTEGER notnull=0 pk=1
+schema_migrations.name TEXT notnull=1 pk=0
+schema_migrations.applied_at INTEGER notnull=1 pk=0
 secret_settings.conv_id TEXT notnull=0 pk=1
 secret_settings.enabled INTEGER notnull=1 pk=0
 secret_settings.ttl_ms INTEGER notnull=1 pk=0
