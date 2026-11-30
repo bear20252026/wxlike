@@ -31,8 +31,9 @@
 - `apps/desktop-web/src/features/chat/forward-dialog.test.ts`：body 同时带源/目标、
   目标去重、空源会话保留空值由调用方拒绝。`vitest run` 2 passed。
 - `apps/desktop-web` `tsc --noEmit` 通过。
-- 旧 `ui/src-tauri` 测试在 Linux 缺 GTK3 开发包，本地无法编译；CI 也不再构建
-  旧 UI，因此桥接改动以代码审查和服务端契约测试为准。
+- 旧 `ui/src-tauri` 测试在 Linux 缺 GTK3 开发包，本地无法编译；CI 的 `desktop`
+  job 会构建旧 UI。桥接改动已通过 `cargo fmt` 与服务端契约测试，CI 若报错以
+  `desktop` job 为准。
 
 ## 未做
 

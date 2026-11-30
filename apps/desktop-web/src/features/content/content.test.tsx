@@ -126,7 +126,10 @@ describe("MomentsPage — publish", () => {
     fireEvent.click(screen.getByTitle("发布"));
     await waitFor(() => expect(screen.getByTestId("moment-m-new")).toBeInTheDocument());
     expect(screen.getByTestId("composer-text")).toHaveValue("");
-    expect(localStorage.getItem("wxlike-draft:moments-composer")).toContain('""');
+    const draft = localStorage.getItem("wxlike-draft:moments-composer");
+    // 发布成功会 clearDraft；随后的 effect 也可能把空文本重新存成 {"text":""}。
+    // 两种都是“已清空”，不能因为竞态把 null 当成失败。
+    expect(draft === null || (JSON.parse(draft) as { text?: string }).text === "").toBe(true);
   });
 
   it("参数错误：空文本时发布按钮禁用", async () => {

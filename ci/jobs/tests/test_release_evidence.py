@@ -1,8 +1,22 @@
+import importlib.util
+import pathlib
 import tempfile
 import unittest
 from pathlib import Path
 
-from check_release_evidence import check_release_evidence
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "ci/jobs/contract/check_release_evidence.py"
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("check_release_evidence", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+check_release_evidence = load().check_release_evidence
 
 
 class ReleaseEvidenceTest(unittest.TestCase):

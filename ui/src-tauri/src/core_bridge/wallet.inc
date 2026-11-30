@@ -71,6 +71,8 @@ fn act_wallet_transfer<R: tauri::Runtime>(
     let to_uid = param_path_id(params, "to_uid")?;
     let amount = param_amount(params, "amount_minor")?;
     let memo = opt_str(params, "memo")?;
+    // 先过会话闸门：没登录时应当是 UNAUTHENTICATED，而不是先抱怨缺幂等键。
+    require_session(state)?;
     // 转账是不可逆的资金动作：没有稳定幂等键就不发。调用方重试时必须复用
     // 同一个 key，否则网络超时后的重试会变成第二笔转账。
     let key = req

@@ -554,10 +554,11 @@ async fn missing_server_fields_are_not_fabricated() {
 
     // 2xx + 不是 JSON 的体：照样是错误，不是"没有数据"。
     error(
-        &call(
+        &call_with(
             &handle,
             "wallet.transfer",
             json!({"to_uid": "u_bob", "amount_minor": 100}),
+            Some("lying-key"),
         ),
         "转账响应不是 JSON",
         "INTERNAL",

@@ -177,6 +177,7 @@ def suite_smoke(args) -> Suite:
             200,
             body={"to_uid": bob["user_id"], "amount": 250, "memo": "e2e"},
             token=alice["token"],
+            extra_headers={"Idempotency-Key": f"e2e-{uuid.uuid4()}"},
         )
         if not (transfer.body or {}).get("transfer_id"):
             raise CaseFailure(f"transfer reply: {transfer.body}")
@@ -453,6 +454,7 @@ def suite_restart_seed(args) -> Suite:
             client.expect(
                 "POST", "/api/wallet/transfer", 200,
                 body={"to_uid": bob["user_id"], "amount": 125}, token=alice["token"],
+                extra_headers={"Idempotency-Key": f"e2e-{uuid.uuid4()}"},
             )
             balance = client.expect("GET", "/api/wallet/balance", 200, token=alice["token"]).body["balance"]
         state = {

@@ -46,7 +46,7 @@ cargo test -p wxlike-platform --test wallet --locked
 test result: ok. 23 passed; 0 failed
 ```
 
-`ui/src-tauri` 是已退役的独立 crate，当前 Linux 环境缺 GTK3 开发包，无法本地编译该测试；CI 也不再构建旧 UI（`ui (old-UI retirement guard)` 只做守卫）。
+`ui/src-tauri` 是独立 crate，当前 Linux 环境缺 GTK3 开发包，无法本地编译该测试；CI 的 `desktop` job 仍会构建并运行它。首轮 CI 因此抓到 3 处旧断言：未登录转账在缺键时先报 VALIDATION、缺字段用例没带键。桥已把 `require_session` 提到缺键检查之前（未登录仍是 UNAUTHENTICATED），缺字段用例改用 `call_with(..., Some("lying-key"))`。
 
 ## 残余风险
 
