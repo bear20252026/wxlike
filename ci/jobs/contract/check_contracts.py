@@ -15,6 +15,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from check_delivery_checksums import check as check_delivery_checksums
+
 ROOT = Path(__file__).resolve().parents[3]
 # Canonical registry schema frozen by G00-03 (`composition/entries.json`).
 REQUIRED_ENTRY_FIELDS = {
@@ -178,6 +180,10 @@ def main(argv: list[str] | None = None) -> int:
     errors, notes = check_registry(args.root, args.require_registry)
     all_errors += errors
     all_notes += notes
+
+    manifest = args.root / "docs/full-platform-delivery/checksums.json"
+    if check_delivery_checksums(args.root, manifest, "HEAD") != 0:
+        all_errors.append("delivery checksums do not match committed blobs (M-31)")
 
     for note in all_notes:
         print(f"NOTE {note}")
