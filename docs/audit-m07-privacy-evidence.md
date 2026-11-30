@@ -100,3 +100,31 @@ CI 的 `cargo test --workspace`，本地只做了 `cargo check --tests`。
   （admin=23 / public=12 / user=217）。
 - 未在真实部署（平台进程 + adminx + 媒体仓）上跑端到端；本批证据是集成
   测试级别，部署验收仍需一次真实导出/注销演练。
+
+## CI 收尾（`ac30a44` 之后）
+
+`ac30a44` 的 `ci` 红在两个 job，都是本批引入的形状问题，不是语义回退：
+
+- `doc`：`crates/admin/src/upstream.rs::get_raw` 的文档用 ``[`error_text`]``
+  链到私有项，`-D warnings` 下 `rustdoc::private-intra-doc-links` 直接报错。
+  改成普通代码字面量，口径不变。
+- `audit`（C10 / C0-C11 gate）：ADR-28 守卫把 `FixturePrivacyPort` 当成
+  "async 里持同步查库锁"——它锁的是作业台账 `Mutex<FixtureState>`，没有
+  SQLite 连接；同时 `refresh` / `fulfill` / `deliver` 在 async 里直接调同步
+  `get`，这一条是真违规。
+
+修法与守卫既有机制对齐：
+
+- `refresh` / `fulfill` / `deliver` 改走 `store.blocking(...)` 的新
+  `PrivacyService::get_async`，锁不跨 `await`；同步 `get` 保留给同步调用方。
+- `FixturePrivacyPort` 登记进守卫的 `NON_DB_IMPL_TYPES`（与 `identity.rs::FixturePort`、
+  `publishing.rs::FixtureContentPort` 同款，按"文件 + 类型"精确豁免，块内出现
+  `db().lock()` 仍会自动失效），`scripts/guard_scope_guard.py` 复核 9 个
+  async+DB crate 无违规。
+
+本地复核（修复后）：`cargo doc -p wxlike-admin --no-deps` 通过；
+`python3 scripts/adr28_async_db_guard.py` 0 违规（311 个生产文件）；
+`ci/jobs` 的 `Adr28AsyncDbGuardTest` 9 passed；`cargo test -p wxlike-admin --lib`
+146 passed；`cargo clippy -p wxlike-admin --all-targets -- -D warnings` 通过；
+`cargo fmt --all -- --check` 通过。adminx 的两个集成二进制仍按上文约定交给
+CI 的 `cargo test --workspace`。
