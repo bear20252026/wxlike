@@ -1037,6 +1037,9 @@ pub struct HealthSummary {
     pub audit_entries: i64,
     pub audit_chain_ok: bool,
     pub audit_broken_at: Option<i64>,
+    /// 留痕写入失败次数（M-09 起跨重启累计）。非 0 就是"有动作没记上"，
+    /// 链校验看不见这种缺口，只能靠它。
+    pub audit_write_failures: u64,
     /// 明确写出这个面提供了什么、没提供什么，避免有人来要"更细的"。
     pub exposed: &'static str,
     pub withheld: &'static str,
@@ -1063,13 +1066,15 @@ pub fn health_summary(store: &Store, audit: &AuditLog, uptime_ms: u128) -> Resul
     }
     let chain = audit.verify()?;
     Ok(HealthSummary {
-        ok: chain.broken_at.is_none(),
+        // 链断了是事故；链自洽但有写失败同样是事故——有动作没留下追责记录。
+        ok: chain.broken_at.is_none() && chain.append_failures == 0,
         uptime_ms,
         counts,
         audit_entries: chain.entries,
         audit_chain_ok: chain.broken_at.is_none(),
         audit_broken_at: chain.broken_at,
-        exposed: "任务/审核/退款/差异计数 + 审计链完整性 + 运行时长",
+        audit_write_failures: chain.append_failures,
+        exposed: "任务/审核/退款/差异计数 + 审计链完整性 + 留痕写入失败数（跨重启）+ 运行时长",
         withheld: "配置值、连接串、密钥、令牌、任何用户内容与个人信息",
     })
 }
@@ -1527,6 +1532,7 @@ mod tests {
         let summary = health_summary(&store, &audit, 1_234).unwrap();
         assert!(summary.ok);
         assert!(summary.audit_chain_ok);
+        assert_eq!(summary.audit_write_failures, 0);
         assert_eq!(summary.counts["jobs"], 1);
         assert_eq!(summary.counts["privacy_requests"], 1);
         assert_eq!(summary.uptime_ms, 1_234);
@@ -1538,6 +1544,22 @@ mod tests {
             );
         }
         assert!(summary.withheld.contains("密钥"));
+    }
+
+    #[tokio::test]
+    async fn health_summary_goes_not_ok_when_an_audit_write_was_lost() {
+        // M-09：链可以自洽，但"有动作没记上"必须让健康面变红，而且重启后还算数。
+        let (_jobs, _privacy, _p, store, _pv) = services();
+        {
+            let conn = store.lock();
+            assert_eq!(store.note_audit_write_failure(&conn), 1);
+        }
+        let audit = AuditLog::new(store.clone());
+        let summary = health_summary(&store, &audit, 10).unwrap();
+        assert!(summary.audit_chain_ok, "空链本身是自洽的");
+        assert_eq!(summary.audit_write_failures, 1);
+        assert!(!summary.ok, "有留痕写失败时健康面不许说 ok");
+        assert!(summary.exposed.contains("留痕写入失败数"));
     }
 
     #[test]

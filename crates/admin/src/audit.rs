@@ -387,8 +387,13 @@ impl AuditLog {
         self.store.audit_write_failures()
     }
 
-    fn note_write_failure(&self, context: &str, err: &rusqlite::Error) {
-        let seen = self.store.note_audit_write_failure();
+    fn note_write_failure(
+        &self,
+        conn: &rusqlite::Connection,
+        context: &str,
+        err: &rusqlite::Error,
+    ) {
+        let seen = self.store.note_audit_write_failure(conn);
         tracing::error!(failures = seen, %err, context, "审计留痕写入失败：这次动作将无法追责");
     }
 
@@ -450,7 +455,7 @@ impl AuditLog {
                 hash
             ],
         ) {
-            self.note_write_failure("audit.append", &err);
+            self.note_write_failure(&conn, "audit.append", &err);
             return Err(err.into());
         }
         Ok(draft.into_entry(

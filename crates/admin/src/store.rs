@@ -29,6 +29,9 @@ pub const UP_SQL_V2: &str = include_str!("../migrations/0002_privacy_evidence.sq
 /// M-08：`g14_journal` 的 no-delete trigger（补账分录只增不改）。
 pub const UP_SQL_V3: &str = include_str!("../migrations/0003_journal_no_delete.sql");
 
+/// M-09：留痕写入失败次数的持久化单行表。
+pub const UP_SQL_V4: &str = include_str!("../migrations/0004_audit_failures.sql");
+
 /// 回滚脚本。同样内嵌，供 `Store::rollback_all`（运维/测试）使用。
 pub const DOWN_SQL: &str = include_str!("../migrations/0001_g14_ops.down.sql");
 
@@ -38,13 +41,16 @@ pub const DOWN_SQL_V2: &str = include_str!("../migrations/0002_privacy_evidence.
 /// M-08 的回滚（只摘 no-delete trigger）。
 pub const DOWN_SQL_V3: &str = include_str!("../migrations/0003_journal_no_delete.down.sql");
 
+/// M-09 的回滚（删失败计数表）。
+pub const DOWN_SQL_V4: &str = include_str!("../migrations/0004_audit_failures.down.sql");
+
 /// 本进程认识的 schema 版本。`PRAGMA user_version` 比它大 = 有新版本进程写过
 /// 这份库，旧进程不该继续猜结构。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// 逐版迁移：`found < version` 才跑。每一步自带 `PRAGMA user_version`，
 /// 因此"从 0 升到 3"与"从 2 升到 3"走的是同一段脚本，不另写分支。
-const MIGRATIONS: &[(i64, &str)] = &[(1, UP_SQL), (2, UP_SQL_V2), (3, UP_SQL_V3)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, UP_SQL), (2, UP_SQL_V2), (3, UP_SQL_V3), (4, UP_SQL_V4)];
 
 const CONNECTION_PRAGMAS: &str = concat!(
     "PRAGMA journal_mode = WAL;\n",
@@ -91,9 +97,15 @@ impl Store {
                 conn.execute_batch(sql)?;
             }
         }
+        // M-09：失败计数从库里接着数，重启不归零。
+        let persisted_failures: i64 = conn.query_row(
+            "SELECT failures FROM g14_audit_failures WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
-            audit_write_failures: Arc::new(AtomicU64::new(0)),
+            audit_write_failures: Arc::new(AtomicU64::new(persisted_failures.max(0) as u64)),
         })
     }
 
@@ -129,8 +141,20 @@ impl Store {
     }
 
     /// 记一次留痕写入失败，返回累计值（1-based，日志里直接可读）。
-    pub(crate) fn note_audit_write_failure(&self) -> u64 {
-        self.audit_write_failures.fetch_add(1, Ordering::Relaxed) + 1
+    ///
+    /// 必须在**已持有锁的连接**上调用：失败通常就发生在同一次 `append` 的
+    /// 临界区里，这里再 `lock()` 会自锁。持久化是尽力而为——写留痕都失败了，
+    /// 这次 `UPDATE` 也可能失败；那就保留内存计数并报错，不能因为
+    /// "记不上失败次数"把原始错误吞掉。
+    pub(crate) fn note_audit_write_failure(&self, conn: &Connection) -> u64 {
+        let seen = self.audit_write_failures.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Err(err) = conn.execute(
+            "UPDATE g14_audit_failures SET failures = ?1, last_at_ms = ?2 WHERE id = 1",
+            rusqlite::params![seen as i64, wxlike_core::types::now_ms() as i64],
+        ) {
+            tracing::error!(%err, failures = seen, "留痕失败次数没能持久化（内存计数仍然有效）");
+        }
+        seen
     }
 
     /// 累计留痕写入失败次数。`/api/g14/audit/verify` 与健康面都读它。
@@ -147,6 +171,7 @@ impl Store {
     /// 执行回滚脚本。**会丢数据**，只给测试与人工回滚用（生产先快照）。
     pub fn rollback_all(&self) -> Result<()> {
         let conn = self.lock();
+        conn.execute_batch(DOWN_SQL_V4)?;
         conn.execute_batch(DOWN_SQL_V3)?;
         conn.execute_batch(DOWN_SQL_V2)?;
         conn.execute_batch(DOWN_SQL)?;
@@ -288,6 +313,39 @@ mod tests {
             .query_row("SELECT count(*) FROM g14_journal", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, 1, "升级不该动既有分录");
+    }
+
+    #[test]
+    fn audit_write_failures_survive_a_restart() {
+        // M-09：失败计数落库，重启接着数；内存里与库里必须是同一个数。
+        let path = std::env::temp_dir().join(format!(
+            "wxlike-admin-m09-{}.db",
+            wxlike_platform::random_hex(8)
+        ));
+        {
+            let store = Store::open(&path).unwrap();
+            {
+                let conn = store.lock();
+                assert_eq!(store.note_audit_write_failure(&conn), 1);
+                assert_eq!(store.note_audit_write_failure(&conn), 2);
+            }
+            assert_eq!(store.audit_write_failures(), 2);
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.audit_write_failures(),
+            2,
+            "重启不许把已经发生的缺口归零"
+        );
+        let persisted: i64 = store
+            .lock()
+            .query_row(
+                "SELECT failures FROM g14_audit_failures WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted, 2);
     }
 
     #[test]
