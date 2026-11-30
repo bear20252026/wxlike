@@ -342,7 +342,12 @@ export function ChatView({ conv }: { conv: Conversation }) {
         </button>
       </div>
 
-      <ForwardDialog open={forwardIds !== null} msgIds={forwardIds ?? []} onClose={() => setForwardIds(null)} />
+      <ForwardDialog
+        open={forwardIds !== null}
+        sourceConvId={conv.conv_id}
+        msgIds={forwardIds ?? []}
+        onClose={() => setForwardIds(null)}
+      />
       <ConfirmDialog
         open={recallTarget !== null}
         title="撤回这条消息？"

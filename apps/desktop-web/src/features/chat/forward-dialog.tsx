@@ -5,12 +5,25 @@ import { useAppState, useCoreAction, useToast } from "../../shell/store";
 import { Avatar, Button, Dialog, EmptyState, cn } from "../../shell/ui";
 import { usePending } from "../../shell/hooks";
 
+/** The server requires both ends: `from_conv_id` is what stops a caller from
+ * forwarding a message out of a conversation they can read but were not
+ * looking at. Kept pure so the contract is testable without a browser. */
+export function forwardRequest(sourceConvId: string, msgIds: string[], targetConvIds: string[]) {
+  return {
+    from_conv_id: sourceConvId,
+    msg_ids: msgIds,
+    target_conv_ids: [...new Set(targetConvIds)],
+  };
+}
+
 export function ForwardDialog({
   open,
+  sourceConvId,
   msgIds,
   onClose,
 }: {
   open: boolean;
+  sourceConvId: string;
   msgIds: string[];
   onClose: () => void;
 }) {
@@ -29,10 +42,11 @@ export function ForwardDialog({
   };
 
   const submit = async () => {
-    if (!targets.length || !msgIds.length) return;
+    if (!targets.length || !msgIds.length || !sourceConvId) return;
     await run(async () => {
-      const response = await dispatch(ACTIONS.messageForward, { msg_ids: msgIds, target_conv_ids: targets }, {
-        idempotencyKey: `forward:${msgIds.join(",")}:${targets.join(",")}`,
+      const request = forwardRequest(sourceConvId, msgIds, targets);
+      const response = await dispatch(ACTIONS.messageForward, request, {
+        idempotencyKey: `forward:${sourceConvId}:${msgIds.join(",")}:${targets.join(",")}`,
       });
       if (response.ok) {
         toast(`已转发 ${msgIds.length} 条消息到 ${targets.length} 个会话`);

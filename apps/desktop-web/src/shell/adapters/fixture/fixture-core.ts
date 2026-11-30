@@ -734,13 +734,19 @@ export function createFixtureCore(options: FixtureOptions = {}): FixtureCore {
       case ACTIONS.messageForward: {
         const user = account();
         if (!user) return emptyError("UNAUTHENTICATED", "尚未登录", requestId);
+        const from = String(params.from_conv_id ?? "");
         const msgIds = Array.isArray(params.msg_ids) ? (params.msg_ids as string[]) : [];
         const targets = Array.isArray(params.target_conv_ids) ? (params.target_conv_ids as string[]) : [];
+        if (!from) return fail(domainError("VALIDATION", "缺少源会话", requestId));
         if (!msgIds.length) return fail(domainError("VALIDATION", "请选择要转发的消息", requestId));
         if (!targets.length) return fail(domainError("VALIDATION", "请选择转发目标", requestId));
-        const sourceRows = Object.values(user.messages).flat();
+        if (!user.conversations.some((conv) => conv.conv_id === from)) {
+          return emptyError("FORBIDDEN", "没有读取源会话的权限", requestId);
+        }
+        // 只允许转发源会话里的消息：不能拿 ID 去读别的会话。
+        const sourceRows = user.messages[from] ?? [];
         const sources = msgIds.map((id) => sourceRows.find((msg) => msg.msg_id === id));
-        if (sources.some((msg) => !msg)) return emptyError("VALIDATION", "部分消息不存在", requestId);
+        if (sources.some((msg) => !msg)) return emptyError("VALIDATION", "部分消息不在源会话", requestId);
         let created = 0;
         for (const target of targets) {
           if (!user.conversations.some((conv) => conv.conv_id === target)) {

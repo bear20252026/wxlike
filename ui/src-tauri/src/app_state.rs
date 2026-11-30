@@ -1008,17 +1008,24 @@ impl AppState {
     /// snapshot (the original stays where it is; a recall does not follow).
     ///
     /// **秘密会话的内容禁止转发**：转发会造出第三份副本，而密钥只在两端，
-    /// 消失消息也不追到副本上。来源会话从条目自带的 `conv_id` 判断。
+    /// 消失消息也不追到副本上。来源会话必须由调用方显式携带 `from_conv`；
+    /// 缺失时拒绝，避免退回“拿目标会话当来源”的旧行为。
     pub fn forward_message(
         &self,
         to_conv: &str,
         to: Vec<String>,
         item: &serde_json::Value,
     ) -> Result<(), String> {
-        if let Some(from) = item.get("conv_id").and_then(|v| v.as_str()) {
-            if self.conv_is_secret(from) {
-                return Err("秘密聊天的消息不能转发".into());
-            }
+        let from = item
+            .get("from_conv")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .ok_or("转发缺少源会话")?;
+        if self.conv_is_secret(from) {
+            return Err("秘密聊天的消息不能转发".into());
+        }
+        if self.conv_is_secret(to_conv) {
+            return Err("不能转发到秘密聊天".into());
         }
         self.send_body(
             to_conv,

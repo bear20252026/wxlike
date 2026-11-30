@@ -106,6 +106,11 @@ fn act_messaging_forward<R: tauri::Runtime>(
                 .collect()
         })
         .unwrap_or_default();
+    let source_conv = params
+        .get("from_conv_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let targets: Vec<String> = params
         .get("target_conv_ids")
         .and_then(Value::as_array)
@@ -115,7 +120,7 @@ fn act_messaging_forward<R: tauri::Runtime>(
                 .collect()
         })
         .unwrap_or_default();
-    if msg_ids.is_empty() || targets.is_empty() {
+    if source_conv.is_empty() || msg_ids.is_empty() || targets.is_empty() {
         return Err(BridgeError::Validation("转发参数不合法".into()));
     }
     let me = state.user_id()?;
@@ -123,7 +128,11 @@ fn act_messaging_forward<R: tauri::Runtime>(
     for target in &targets {
         let to = recipients_of(target, &me);
         for msg_id in &msg_ids {
-            let item = json!({ "conv_id": target, "msg_id": msg_id });
+            let item = json!({
+                "from_conv": source_conv,
+                "conv_id": target,
+                "msg_id": msg_id,
+            });
             state.forward_message(target, to.clone(), &item)?;
             created += 1;
         }
