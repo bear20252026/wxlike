@@ -132,6 +132,9 @@ WAIVER = "TODO(ADR-28)"
 NON_DB_IMPL_TYPES = {
     ("crates/admin/src/identity.rs", "FixturePort"),
     ("crates/admin/src/publishing.rs", "FixtureContentPort"),
+    # M-07：隐私作业的测试替身只锁作业台账（HashMap）与故障注入开关，
+    # 没有 SQLite 连接；生产装配只用 `HttpPrivacyPort`。
+    ("crates/admin/src/privacy_port.rs", "FixturePrivacyPort"),
 }
 # 这些 `Platform` 方法锁的是进程内纯 CPU 状态（审核管线/风险窗口），不是
 # SQLite 连接。它们仍会被 `moderate` 这类同步方法调用；若把它们当种子，
