@@ -615,31 +615,30 @@ async fn conv_list(
     let me = get_json(transport, command, "/api/me".to_string(), deadline).await?;
     let me_id = me["user_id"].as_str().unwrap_or_default().to_string();
 
+    // 群/好友列表是会话清单的主体：失败必须显式冒泡，不能返回
+    // “只有一半会话”的列表让 UI 当成完整结果缓存。
+    let groups = get_json(transport, command, "/api/groups/mine".to_string(), deadline).await?;
+    let friends = get_json(transport, command, "/api/friends".to_string(), deadline).await?;
     let mut out: Vec<Value> = Vec::new();
-    if let Ok(groups) = get_json(transport, command, "/api/groups/mine".to_string(), deadline).await
-    {
-        for group in groups.as_array().cloned().unwrap_or_default() {
-            let id = group["id"].as_str().unwrap_or_default().to_string();
-            out.push(json!({
-                "conv": id,
-                "kind": "group",
-                "title": group["name"],
-                "members": group["member_count"],
-            }));
-        }
+    for group in groups.as_array().cloned().unwrap_or_default() {
+        let id = group["id"].as_str().unwrap_or_default().to_string();
+        out.push(json!({
+            "conv": id,
+            "kind": "group",
+            "title": group["name"],
+            "members": group["member_count"],
+        }));
     }
-    if let Ok(friends) = get_json(transport, command, "/api/friends".to_string(), deadline).await {
-        for friend in friends.as_array().cloned().unwrap_or_default() {
-            let uid = friend["friend_id"].as_str().unwrap_or_default().to_string();
-            if uid.is_empty() {
-                continue;
-            }
-            out.push(json!({
-                "conv": wxlike_types::direct_conv_id(&me_id, &uid),
-                "kind": "direct",
-                "title": uid,
-            }));
+    for friend in friends.as_array().cloned().unwrap_or_default() {
+        let uid = friend["friend_id"].as_str().unwrap_or_default().to_string();
+        if uid.is_empty() {
+            continue;
         }
+        out.push(json!({
+            "conv": wxlike_types::direct_conv_id(&me_id, &uid),
+            "kind": "direct",
+            "title": uid,
+        }));
     }
 
     // 未读：逐个问信箱。单条失败不炸整个列表（会话还在，未读未知）。
@@ -933,6 +932,29 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["unread"], Value::Null);
         assert_eq!(list[0]["unread_error"], "forbidden");
+    }
+
+    /// 群/好友列表失败必须显式报错：不能把半份会话清单当成完整结果。
+    #[tokio::test]
+    async fn conv_list_surfaces_group_and_friend_failures() {
+        let transport = ScriptTransport::with(vec![
+            (200, json!({"user_id": "a"})),
+            (500, json!({"error": "groups unavailable"})),
+        ]);
+        let err = composite(&transport, &action("conv.list"), &json!({}), None)
+            .await
+            .expect_err("groups failure must surface");
+        assert_eq!(err.code(), "internal", "{err:?}");
+
+        let transport = ScriptTransport::with(vec![
+            (200, json!({"user_id": "a"})),
+            (200, json!([])),
+            (403, json!({"error": "friends forbidden"})),
+        ]);
+        let err = composite(&transport, &action("conv.list"), &json!({}), None)
+            .await
+            .expect_err("friends failure must surface");
+        assert_eq!(err.code(), "forbidden", "{err:?}");
     }
 
     /// `conv.ack` 复合：带 seq / 不带 seq 两种 body，同一端点。
