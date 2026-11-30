@@ -71,13 +71,20 @@ fn act_wallet_transfer<R: tauri::Runtime>(
     let to_uid = param_path_id(params, "to_uid")?;
     let amount = param_amount(params, "amount_minor")?;
     let memo = opt_str(params, "memo")?;
+    // 转账是不可逆的资金动作：没有稳定幂等键就不发。调用方重试时必须复用
+    // 同一个 key，否则网络超时后的重试会变成第二笔转账。
+    let key = req
+        .idempotency_key
+        .as_deref()
+        .filter(|key| !key.trim().is_empty())
+        .ok_or_else(|| BridgeError::Validation("wallet.transfer 需要 idempotency_key".into()))?;
     let body = json!({ "to_uid": to_uid, "amount": amount, "memo": memo });
     let reply = authed_json(
         state,
         "POST",
         "/api/wallet/transfer",
         Some(&body),
-        req.idempotency_key.as_deref(),
+        Some(key),
     )?;
     Ok(json!({ "transfer_id": need_str(&reply, "transfer_id")? }))
 }

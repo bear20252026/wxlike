@@ -402,23 +402,20 @@ async fn idempotency_key_dedupes_a_retry_and_absence_is_honest() {
     );
     assert_eq!(balance_of(&alice), 4_400, "换键要真的再扣一次");
 
-    // 没给键就不发这个头：桥**不**替调用方编一个键（那会把两笔不同操作认成
-    // 同一笔），所以两次都是独立的账本行——这是"没有安全网"的如实表现。
+    // 没给键：桥直接拒绝，不替调用方编键、也不发请求。
     for memo in ["无键一", "无键二"] {
-        ok_data(
-            &call(
-                &alice,
-                "wallet.transfer",
-                json!({"to_uid": bob_id, "amount_minor": 100, "memo": memo}),
-            ),
-            "无键转账",
+        let reply = call(
+            &alice,
+            "wallet.transfer",
+            json!({"to_uid": bob_id, "amount_minor": 100, "memo": memo}),
         );
+        error(&reply, "无键转账", "validation");
     }
-    assert_eq!(balance_of(&alice), 4_200, "两笔无键转账都要落账");
+    assert_eq!(balance_of(&alice), 4_400, "无键转账不许落账");
     assert_eq!(
         kinds(&alice, "transfer_out").len(),
-        4,
-        "四笔转出：同键 1 + 换键 1 + 无键 2"
+        2,
+        "只有同键 1 + 换键 1 两笔"
     );
     let _ = app;
 }

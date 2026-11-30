@@ -64,7 +64,12 @@ async fn transfer(
     let actor = authed.user_id.clone();
     let to_uid = body.to_uid;
     let amount = body.amount;
-    let key = idem_key(&headers);
+    let key = idem_key(&headers).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "wallet transfer requires an Idempotency-Key header",
+        )
+    })?;
     let hash = request_hash(&[&actor, &to_uid, &amount.to_string(), &memo]);
     let idem_key = key.clone();
     let hash_for_task = hash.clone();
@@ -73,7 +78,7 @@ async fn transfer(
     let memo_for_task = memo.clone();
     let (hit, ref_id) = offload_api(&platform, move |p| {
         if let Some(hit) =
-            replay_or_proceed(p, &actor_for_task, idem_key.as_deref(), &hash_for_task)?
+            replay_or_proceed(p, &actor_for_task, Some(idem_key.as_str()), &hash_for_task)?
         {
             return Ok((Some(hit), None));
         }
@@ -101,7 +106,7 @@ async fn transfer(
         ))
         .await;
     let response = serde_json::json!({ "transfer_id": ref_id });
-    store_idem(&platform, &actor, key, &hash, &response).await?;
+    store_idem(&platform, &actor, Some(key), &hash, &response).await?;
     Ok(Json(response))
 }
 

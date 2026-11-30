@@ -6,6 +6,7 @@
 //! different subset of it, so unused helpers are expected, not dead code.
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -31,10 +32,37 @@ pub fn app(state: PlatformState) -> Router {
 }
 
 pub fn req(method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
+    req_inner(method, path, body, token, true)
+}
+
+/// 不给 `POST /api/wallet/transfer` 自动补幂等键：专门用来断言服务端拒绝无键转账。
+pub fn req_without_idem(
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> Request<Body> {
+    req_inner(method, path, body, token, false)
+}
+
+fn req_inner(
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+    auto_idem: bool,
+) -> Request<Body> {
+    static NEXT_IDEM: AtomicU64 = AtomicU64::new(1);
     let mut b = Request::builder()
         .method(method)
         .uri(path)
         .header(header::CONTENT_TYPE, "application/json");
+    if auto_idem && method == "POST" && path == "/api/wallet/transfer" {
+        b = b.header(
+            "Idempotency-Key",
+            format!("test-{}", NEXT_IDEM.fetch_add(1, Ordering::Relaxed)),
+        );
+    }
     if let Some(t) = token {
         b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }

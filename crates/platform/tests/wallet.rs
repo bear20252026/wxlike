@@ -4,7 +4,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{app, call, req, signup, Recorder};
+use common::{app, call, req, req_without_idem, signup, Recorder};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use wxlike_core::MsgBody;
@@ -1100,10 +1100,10 @@ async fn idempotency_key_replays_one_transfer_and_rejects_param_drift() {
     assert_eq!(s3, StatusCode::CONFLICT, "{b3}");
     assert_eq!(st.wallet_balance(&alice).unwrap(), 10_000 - 100);
 
-    // 不带键：各转各的
-    let (s4, _) = call(
+    // 不带键：直接拒绝，绝不产生第二笔
+    let (s4, b4) = call(
         &app,
-        req(
+        req_without_idem(
             "POST",
             "/api/wallet/transfer",
             Some(json!({"to_uid": bob, "amount": 100, "memo": "rent"})),
@@ -1111,9 +1111,31 @@ async fn idempotency_key_replays_one_transfer_and_rejects_param_drift() {
         ),
     )
     .await;
-    assert_eq!(s4, StatusCode::OK);
-    assert_eq!(st.wallet_balance(&alice).unwrap(), 10_000 - 200);
+    assert_eq!(s4, StatusCode::BAD_REQUEST, "{b4}");
+    assert_eq!(st.wallet_balance(&alice).unwrap(), 10_000 - 100);
     let _ = rec.take();
+}
+
+#[tokio::test]
+async fn transfer_without_idempotency_key_is_rejected_before_moving_money() {
+    let (st, _rec) = scene().await;
+    let app = app(st.clone());
+    let (alice, at) = signup(&app, "alice_no_key").await;
+    let (bob, _) = signup(&app, "bob_no_key").await;
+    st.fund(&alice, 1_000, "test").unwrap();
+
+    let (status, body) = call(
+        &app,
+        req_without_idem(
+            "POST",
+            "/api/wallet/transfer",
+            Some(json!({"to_uid": bob, "amount": 100})),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(st.wallet_balance(&alice).unwrap(), 1_000);
 }
 
 #[tokio::test]
