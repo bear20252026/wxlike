@@ -578,9 +578,9 @@ export default function App() {
               </span>
               <div>
                 <div className="flex items-center gap-2 text-[11px] font-semibold text-[#2E3A32]">
-                  实时双端预览
+                  静态双端预览（无传输）
                   <span className="flex items-center gap-1 rounded-full bg-[#07C160]/10 px-2 py-0.5 text-[7px] font-bold tracking-[0.1em] text-[#078A47]">
-                    <span className="h-1 w-1 animate-pulse rounded-full bg-[#07C160]" /> LIVE
+                    <span className="h-1 w-1 animate-pulse rounded-full bg-[#07C160]" /> MOCK
                   </span>
                 </div>
                 <div className="mt-0.5 text-[7.5px] tracking-[0.16em] text-[#999F94]">CLICK ANYTHING · 全站可交互</div>
@@ -951,7 +951,7 @@ export default function App() {
                 ))}
               </div>
               <div className="mt-5 flex flex-wrap gap-2">
-                {["React", "Vite", "Tailwind CSS", "Lucide Icons", `${TOTAL_SCREENS} screens`, "Fully Interactive", "Responsive"].map((tag) => (
+                {["React", "Vite", "Tailwind CSS", "Lucide Icons", `${TOTAL_SCREENS} screens`, "Prototype Only", "Responsive"].map((tag) => (
                   <span key={tag} className="rounded-full border border-black/[0.07] bg-white/70 px-2.5 py-1 text-[8px] font-medium text-[#788375]">{tag}</span>
                 ))}
               </div>

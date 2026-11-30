@@ -243,7 +243,7 @@ export function DesktopWeChat({
           </div>
           <div className="mt-auto flex flex-col items-center gap-[3px]">
             <span className="mb-1 h-px w-8 bg-white/10" />
-            <button onClick={() => onNotify("手机端已同步 · 消息实时互传")} title="已连接手机" className="group relative grid h-10 w-10 place-items-center rounded-[11px] text-[#8f8f8f] transition hover:bg-white/[0.07] hover:text-[#E5E5E5]">
+            <button onClick={() => onNotify("原型演示：不会同步或发送")} title="已连接手机" className="group relative grid h-10 w-10 place-items-center rounded-[11px] text-[#8f8f8f] transition hover:bg-white/[0.07] hover:text-[#E5E5E5]">
               <Smartphone size={18} strokeWidth={1.65} />
               <span className="absolute right-[9px] top-[9px] h-[7px] w-[7px] rounded-full border-[1.5px] border-[#262626] bg-[#07C160]" />
             </button>
