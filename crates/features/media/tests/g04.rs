@@ -850,6 +850,50 @@ impl ChatSnapshotPort for ChatFixture {
     }
 }
 
+/// 卡在聊天交接阶段的端口：用来证明 `chat_committing` 之后回滚会被拒绝。
+struct BlockingChat {
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    released: Mutex<bool>,
+    wake: std::sync::Condvar,
+}
+
+impl BlockingChat {
+    fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                entered: Mutex::new(Some(tx)),
+                released: Mutex::new(false),
+                wake: std::sync::Condvar::new(),
+            },
+            rx,
+        )
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.wake.notify_all();
+    }
+}
+
+impl ChatSnapshotPort for BlockingChat {
+    fn import(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+        _messages: &[ChatSnapshotMessage],
+    ) -> Result<ChatImportReport> {
+        if let Some(tx) = self.entered.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let mut released = self.released.lock().unwrap();
+        while !*released {
+            released = self.wake.wait(released).unwrap();
+        }
+        Ok(ChatImportReport::default())
+    }
+}
+
 struct KeyFixture {
     seen: Mutex<Vec<String>>,
 }
@@ -1289,10 +1333,10 @@ fn export_plan_matches_the_package_and_flags_missing_blobs() {
 }
 
 /// #122 恢复语义：先落盘（blob 内容校验 + fsync + 元数据同事务）再切游标
-/// （G05 快照端口）。快照端口挂掉 = 游标未动 = 可回滚；回滚后重跑必须从零
-/// 导入成功；completed 之后拒绝回滚（那是数据丢失，不是错误恢复）。
+/// （G05 快照端口）。聊天交接开始后回滚必须拒绝（端口可能已写入引用）；
+/// 端口恢复后重跑从交接点继续；completed 之后同样拒绝回滚。
 #[test]
-fn failed_chat_import_lands_then_rolls_back_and_reimports() {
+fn failed_chat_import_is_not_rollbackable_and_resumes() {
     let source_dir = tempfile::tempdir().unwrap();
     let source_chat = Arc::new(ChatFixture::new(
         chat_messages(),
@@ -1344,33 +1388,35 @@ fn failed_chat_import_lands_then_rolls_back_and_reimports() {
         2
     );
 
+    // 聊天交接已经开始（chat_committing），回滚必须拒绝：端口可能已经/即将
+    // 写入引用这些 blob 的消息。失败后的恢复路径是重试，不是回滚。
     let verified = target.verify_backup(&package).unwrap();
-    let outcome = target
+    let err = target
         .rollback_backup_import("u1", &verified.backup_id)
-        .unwrap();
-    assert_eq!(outcome.state, "rolled_back");
-    assert_eq!(outcome.reset_entries, 2);
-    assert_eq!(outcome.removed_objects, 2);
-    assert_eq!(outcome.kept_objects, 0);
+        .unwrap_err();
+    assert!(matches!(err, MediaError::Conflict(_)), "{err:?}");
     for id in [&a.object_id, &b.object_id] {
         assert!(
-            !target_dir.path().join(&id[..2]).join(id).exists(),
-            "回滚后 blob {id} 必须被回收"
+            target_dir.path().join(&id[..2]).join(id).is_file(),
+            "拒绝回滚后 blob {id} 必须原样保留"
         );
-        assert!(target.authorize_read("u1", id).is_err());
+        assert!(target.authorize_read("u1", id).is_ok());
     }
-    assert!(target
-        .list_files("u1", FileListQuery::default())
-        .unwrap()
-        .items
-        .is_empty());
+    assert_eq!(
+        target
+            .list_files("u1", FileListQuery::default())
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
 
-    // 端口恢复 → 重跑 = 从零导入（游标已复位），不是残缺续跑；
+    // 端口恢复 → 重跑 = 从 chat 交接点继续；已落盘条目走 skipped，
     // 交给 G05 端口的消息必须保持包内原始 seq/message_id（不许本地重编号）。
     flaky.fail.store(false, std::sync::atomic::Ordering::SeqCst);
     let rerun = target.import_backup("u1", "device-b", &package).unwrap();
-    assert_eq!(rerun.imported, 2);
-    assert_eq!(rerun.skipped, 0);
+    assert_eq!(rerun.imported, 0, "已落盘条目不应重复计数");
+    assert_eq!(rerun.skipped, 2);
     {
         let handed_over = flaky.imported.lock().unwrap();
         assert_eq!(handed_over.len(), 2);
@@ -1403,22 +1449,21 @@ fn failed_chat_import_lands_then_rolls_back_and_reimports() {
     ));
 }
 
-/// 去重内容在回滚时必须保留：目标机上本地原件先引用着同一内容地址，
-/// 导入只该加 restore 引用；回滚撤掉 restore 的文件行/引用后，
-/// 对象因仍有本地引用而保留（kept_objects），原件照常可下载。
+/// M-14：默认 NoChatSnapshot 不能把“包里有聊天记录”的导入静默当成成功。
 #[test]
-fn rollback_keeps_content_the_local_library_still_needs() {
+fn import_with_chat_messages_requires_a_configured_chat_port() {
     let source_dir = tempfile::tempdir().unwrap();
-    let source_chat = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
-    let source = service_at(source_dir.path()).with_chat_port(source_chat);
-    let payload = b"shared between both devices";
-    let original = upload(
+    let source = service_at(source_dir.path()).with_chat_port(Arc::new(ChatFixture::new(
+        chat_messages(),
+        ChatImportReport::default(),
+    )));
+    let a = upload(
         &source,
         "u1",
-        "shared.bin",
+        "a.bin",
         "application/octet-stream",
         Purpose::File,
-        payload,
+        b"alpha bytes",
     );
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
@@ -1426,24 +1471,105 @@ fn rollback_keeps_content_the_local_library_still_needs() {
     let package = source.backup_package("u1", &summary.backup_id).unwrap();
 
     let target_dir = tempfile::tempdir().unwrap();
-    // 目标机先有同一内容的本地原件（dedup 命中），再导入同一备份包。
-    let flaky = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
-    let target = service_at(target_dir.path()).with_chat_port(flaky.clone());
+    let target = service_at(target_dir.path()); // 默认 NoChatSnapshot
+    let err = target
+        .import_backup("u1", "device-b", &package)
+        .unwrap_err();
+    assert!(matches!(err, MediaError::Unsupported(_)), "{err:?}");
+    assert!(
+        !target_dir
+            .path()
+            .join(&a.object_id[..2])
+            .join(&a.object_id)
+            .exists(),
+        "fail closed 必须发生在落盘之前"
+    );
+    assert!(target
+        .list_files("u1", FileListQuery::default())
+        .unwrap()
+        .items
+        .is_empty());
+}
+
+/// M-14：聊天交接（chat_committing）期间并发回滚必须被拒绝，blob 不能被删。
+#[test]
+fn rollback_during_chat_handoff_is_refused() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = service_at(source_dir.path()).with_chat_port(Arc::new(ChatFixture::new(
+        chat_messages(),
+        ChatImportReport::default(),
+    )));
+    let a = upload(
+        &source,
+        "u1",
+        "a.bin",
+        "application/octet-stream",
+        Purpose::File,
+        b"alpha bytes",
+    );
+    let summary = source
+        .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .unwrap();
+    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+
+    let target_dir = tempfile::tempdir().unwrap();
+    let (chat, entered) = BlockingChat::new();
+    let chat = Arc::new(chat);
+    let target = service_at(target_dir.path()).with_chat_port(chat.clone());
+
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| target.import_backup("u1", "device-b", &package));
+        entered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("聊天端口应在 5 秒内进入 import");
+        let err = target
+            .rollback_backup_import("u1", &summary.backup_id)
+            .unwrap_err();
+        assert!(matches!(err, MediaError::Conflict(_)), "{err:?}");
+        assert!(
+            target_dir
+                .path()
+                .join(&a.object_id[..2])
+                .join(&a.object_id)
+                .is_file(),
+            "交接期间回滚不许删 blob"
+        );
+        chat.release();
+        let outcome = import.join().unwrap().unwrap();
+        assert_eq!(outcome.state, "completed");
+    });
+}
+
+/// 去重内容在回滚时必须保留：目标机上本地原件先引用着同一内容地址，
+/// 导入只该加 restore 引用；回滚撤掉 restore 的文件行/引用后，
+/// 对象因仍有本地引用而保留（kept_objects），原件照常可下载。
+#[test]
+fn rollback_keeps_content_the_local_library_still_needs() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let (backup_id, package, ids) = two_entry_package(source_dir.path());
+
+    let target_dir = tempfile::tempdir().unwrap();
+    let faults = Arc::new(Faults::default());
+    let target = faulty_service_at(target_dir.path(), Arc::clone(&faults)).with_chat_port(
+        Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default())),
+    );
+
+    // 目标机先有第一条内容的本地原件（dedup 命中）；本地这次上传占掉 put #1，
+    // 导入时第一条不再写盘，第二条 put #2 失败 → 状态 failed，可回滚。
     let local = upload(
         &target,
         "u1",
         "local-copy.bin",
         "application/octet-stream",
         Purpose::File,
-        payload,
+        b"the first payload lands",
     );
-    assert_eq!(local.object_id, original.object_id);
-    flaky.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(local.object_id, ids[0]);
+    faults.fail_at(2, false);
     assert!(target.import_backup("u1", "device-b", &package).is_err());
+    faults.heal();
 
-    let outcome = target
-        .rollback_backup_import("u1", &summary.backup_id)
-        .unwrap();
+    let outcome = target.rollback_backup_import("u1", &backup_id).unwrap();
     assert_eq!(outcome.reset_entries, 1);
     assert_eq!(outcome.removed_objects, 0);
     assert_eq!(outcome.kept_objects, 1);
@@ -1452,11 +1578,8 @@ fn rollback_keeps_content_the_local_library_still_needs() {
     let page = target.list_files("u1", FileListQuery::default()).unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].file_id, local.file_id);
-    assert!(target.authorize_read("u1", &original.object_id).is_ok());
-    assert!(target
-        .verify_object_digest(&original.object_id)
-        .unwrap()
-        .unwrap());
+    assert!(target.authorize_read("u1", &ids[0]).is_ok());
+    assert!(target.verify_object_digest(&ids[0]).unwrap().unwrap());
 }
 
 /// 并发：同一备份包同时被两个导入者落地、又赶上第三个线程申请回滚时，

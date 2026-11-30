@@ -73,6 +73,9 @@ pub const PLAN_MAX_MISSING_REPORTED: usize = 64;
 pub const STATE_READY: &str = "ready";
 pub const STATE_IMPORTING: &str = "importing";
 pub const STATE_CHAT_COMMITTED: &str = "chat_committed";
+/// 已把聊天游标的所有权从导入流程手里接走；此时回滚必须拒绝，
+/// 否则会删掉聊天侧已经/即将引用的 blob。
+pub const STATE_CHAT_COMMITTING: &str = "chat_committing";
 pub const STATE_COMPLETED: &str = "completed";
 pub const STATE_FAILED: &str = "failed";
 pub const STATE_ROLLING_BACK: &str = "rolling_back";
@@ -239,6 +242,12 @@ pub struct RollbackOutcome {
 /// Chat data is owned by G02/G05. A restore must never renumber message ids or
 /// seq values; the port reports conflicts instead of overwriting newer truth.
 pub trait ChatSnapshotPort: Send + Sync {
+    /// 端口是否真的接上了聊天域。默认 `true`；`NoChatSnapshot` 返回 `false`，
+    /// 导入器据此对“包里有聊天记录”的备份 fail closed，而不是静默丢聊天。
+    fn is_configured(&self) -> bool {
+        true
+    }
+
     fn snapshot(&self, _user_id: &str) -> Result<Vec<ChatSnapshotMessage>> {
         Ok(Vec::new())
     }
@@ -260,7 +269,11 @@ pub trait KeyEscrowPort: Send + Sync {
 }
 
 pub struct NoChatSnapshot;
-impl ChatSnapshotPort for NoChatSnapshot {}
+impl ChatSnapshotPort for NoChatSnapshot {
+    fn is_configured(&self) -> bool {
+        false
+    }
+}
 
 pub struct NoKeyEscrow;
 impl KeyEscrowPort for NoKeyEscrow {
@@ -637,6 +650,12 @@ impl MediaService {
         let parsed = self.read_container(package, true)?;
         let manifest = parsed.manifest;
         ensure_supported_encryption(&manifest.encryption)?;
+        if !manifest.chat_messages.is_empty() && !self.chat.is_configured() {
+            return Err(MediaError::Unsupported(
+                "chat snapshot port is not configured; refusing to import a backup with chat messages"
+                    .into(),
+            ));
+        }
         self.register_import(user_id, &manifest, &parsed.package_digest)?;
         let mut outcome = ImportOutcome {
             backup_id: manifest.backup_id.clone(),
@@ -833,24 +852,55 @@ impl MediaService {
         manifest: &BackupManifest,
         outcome: &mut ImportOutcome,
     ) -> Result<()> {
+        // Claim the chat phase **before** handing messages to the port.
+        // Rollback only accepts importing/failed, so once this CAS succeeds a
+        // concurrent rollback can no longer delete blobs the chat side may
+        // already reference. There is no cross-database transaction between
+        // media and chat; this state flip is the hand-off point.
+        let claimed = {
+            let c = self.db.lock();
+            c.execute(
+                "UPDATE media_backup SET state = ?1, updated_at = ?2
+                 WHERE backup_id = ?3 AND state = ?4",
+                params![
+                    STATE_CHAT_COMMITTING,
+                    now_ms(),
+                    manifest.backup_id,
+                    STATE_IMPORTING
+                ],
+            )?
+        };
+        if claimed == 0 {
+            return Err(MediaError::conflict(format!(
+                "import {} lost its state race before chat hand-off",
+                manifest.backup_id
+            )));
+        }
         let report = self
             .chat
             .import(user_id, device_id, &manifest.chat_messages)?;
         outcome.chat_imported = report.imported;
         outcome.chat_conflicts = report.conflicts;
-        // The chat cursor only flips after every blob has landed; recording
-        // that fact is what makes a later failure non-rollback-able by design.
+        // The port reported success: only now is the chat cursor committed.
+        // If this CAS loses, the state is not chat_committed and the caller
+        // must not treat the import as completed.
         let c = self.db.lock();
-        c.execute(
+        let committed = c.execute(
             "UPDATE media_backup SET state = ?1, updated_at = ?2
              WHERE backup_id = ?3 AND state = ?4",
             params![
                 STATE_CHAT_COMMITTED,
                 now_ms(),
                 manifest.backup_id,
-                STATE_IMPORTING
+                STATE_CHAT_COMMITTING
             ],
         )?;
+        if committed == 0 {
+            return Err(MediaError::conflict(format!(
+                "import {} lost its state race during chat hand-off",
+                manifest.backup_id
+            )));
+        }
         Ok(())
     }
 
