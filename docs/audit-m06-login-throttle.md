@@ -76,7 +76,11 @@
 ## 验证
 
 - `cargo test -p wxlike-admin --test m06_login_throttle --locked`：3 passed。
-- `cargo test -p wxlike-admin --locked`：全量通过（含 D3/G14 既有用例）。
+- `cargo test -p wxlike-admin --lib --locked`：144 passed（含退避 5 条与
+  `trust_proxy` 解析 1 条）；`cargo test -p wxlike-admin --doc --locked`：
+  1 passed。其余集成目标（十几个测试二进制）在本机（4 核 + 网络盘）并行链接
+  每个都需十几分钟且多次长时间零进展，整跑被终止；这部分由 CI 的
+  `cargo test --workspace` 覆盖，不在本机结论里冒充"全量通过"。
 - `cargo clippy -p wxlike-admin --all-targets --locked -- -D warnings`、`cargo
   fmt --all -- --check`：通过；unwrap 70 → 70；Platform 278 / pub=0；authz
   249/249 PASS。
