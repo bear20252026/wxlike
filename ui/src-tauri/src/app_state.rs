@@ -1016,8 +1016,11 @@ impl AppState {
         to: Vec<String>,
         item: &serde_json::Value,
     ) -> Result<(), String> {
+        // 新桥发的条目用 `from_conv`；旧转发快照沿用 `origin_conv`。
+        // 两者都缺失才拒绝，绝不退回用目标会话当来源。
         let from = item
             .get("from_conv")
+            .or_else(|| item.get("origin_conv"))
             .and_then(|v| v.as_str())
             .filter(|v| !v.is_empty())
             .ok_or("转发缺少源会话")?;

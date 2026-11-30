@@ -177,6 +177,7 @@ async fn secret_conversation_refuses_plaintext_and_forwarding() {
 
     // 转发：来源是秘密会话 → 拒绝
     let item = serde_json::json!({
+        "from_conv": conv,
         "conv_id": conv,
         "kind": "e2ee",
         "text": "加密的",
