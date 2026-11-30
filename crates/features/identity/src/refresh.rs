@@ -30,7 +30,7 @@ pub struct ChainRow {
 }
 
 /// 轮换结果：新令牌 + 该链的归属信息（调用方据此重建访问令牌）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Rotated {
     pub sid: String,
     pub user_id: String,
@@ -39,6 +39,20 @@ pub struct Rotated {
     pub generation: i64,
     pub refresh_token: String,
     pub expires_at: i64,
+}
+
+impl std::fmt::Debug for Rotated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rotated")
+            .field("sid", &self.sid)
+            .field("user_id", &self.user_id)
+            .field("device_id", &self.device_id)
+            .field("audience", &self.audience)
+            .field("generation", &self.generation)
+            .field("refresh_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// 链上一行的**原文**读法（文本列先按字符串取，状态判定留到 [`decode`]）。
@@ -942,5 +956,21 @@ mod tests {
             rotate(&conn, &raw, 1_200),
             Err(IdError::Unauthorized("session revoked"))
         ));
+    }
+    #[test]
+    fn rotated_debug_output_redacts_refresh_token() {
+        let rotated = Rotated {
+            sid: "s-1".into(),
+            user_id: "u-1".into(),
+            device_id: "d-1".into(),
+            audience: Audience::User,
+            generation: 2,
+            refresh_token: "refresh-secret-value".into(),
+            expires_at: 42,
+        };
+        let shown = format!("{rotated:?}");
+        assert!(shown.contains("s-1"));
+        assert!(!shown.contains("refresh-secret-value"), "{shown}");
+        assert!(shown.contains("<redacted>"));
     }
 }

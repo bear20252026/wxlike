@@ -125,13 +125,25 @@ impl Features {
 }
 
 /// 一次登录的产物。**只在这里**出现明文令牌，调用方负责送达客户端。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionGrant {
     pub sid: String,
     pub access_token: String,
     pub refresh_token: String,
     pub expires_at: i64,
     pub audience: Audience,
+}
+
+impl std::fmt::Debug for SessionGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionGrant")
+            .field("sid", &self.sid)
+            .field("access_token", &"<redacted>")
+            .field("refresh_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("audience", &self.audience)
+            .finish()
+    }
 }
 
 impl SessionGrant {
@@ -1121,6 +1133,22 @@ mod tests {
             Err(IdError::Corrupt("features"))
         ));
         assert!(!Features::empty().contains(Features::NO_LOGIN));
+    }
+
+    #[test]
+    fn debug_output_redacts_tokens() {
+        let grant = SessionGrant {
+            sid: "s-1".into(),
+            access_token: "access-secret-value".into(),
+            refresh_token: "refresh-secret-value".into(),
+            expires_at: 42,
+            audience: Audience::User,
+        };
+        let shown = format!("{grant:?}");
+        assert!(shown.contains("s-1"));
+        assert!(!shown.contains("access-secret-value"), "{shown}");
+        assert!(!shown.contains("refresh-secret-value"), "{shown}");
+        assert!(shown.contains("<redacted>"));
     }
 
     #[test]
