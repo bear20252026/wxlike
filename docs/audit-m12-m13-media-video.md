@@ -35,8 +35,9 @@ FFmpeg 写满之后阻塞在 `write`，而父进程在等它退出——两边�
 
 - `read_capped_keeps_the_prefix_but_drains_the_rest`：超限只留前缀、`cut=true`，
   且底层 reader 被读到 EOF；未超限原样返回。
-- `large_child_output_does_not_deadlock_the_waiter`：子进程向两个管道各写
-  300KB（远超 64KB），旧实现会挂死，新实现必须返回完整 300KB。
+- `large_child_output_does_not_deadlock_the_waiter`（`#[cfg(unix)]`，用 `sh`
+  造大输出）：子进程向两个管道各写 300KB（远超 64KB），旧实现会挂死，
+  新实现必须返回完整 300KB。Windows 上这条不跑；管道读线程本身是跨平台的。
 - `long_audio_waveform_finishes_without_pipe_backpressure`（`#[ignore]`，需要
   ffmpeg）：生成 10 分钟 8kHz 单声道音频（PCM 9.6MB），断言波形 JSON 的
   `duration_ms >= 590000`、`bars == 40`、`waveform.pcm` 已清理。

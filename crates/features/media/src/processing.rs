@@ -1180,6 +1180,7 @@ mod tests {
     /// 旧实现先 `try_wait` 后 `wait_with_output`，父子互相等，测试会挂死；
     /// 新实现边等边读，必须正常返回完整输出。
     #[test]
+    #[cfg(unix)]
     fn large_child_output_does_not_deadlock_the_waiter() {
         let runner = FfmpegRunner::new("/bin/true", "/bin/true");
         let mut cmd = Command::new("sh");
