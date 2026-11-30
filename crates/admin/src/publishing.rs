@@ -38,6 +38,7 @@ pub trait ContentPort: Send + Sync {
     /// 下架 / 恢复 / 放行。`state` 取 `approved` / `taken_down`。
     async fn set_visibility(
         &self,
+        actor: &str,
         subject_kind: &str,
         subject_id: &str,
         state: &str,
@@ -47,6 +48,7 @@ pub trait ContentPort: Send + Sync {
     /// 给小程序包签名，返回签名串（真实实现由 G07 的签名服务产出）。
     async fn sign_package(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         idempotency_key: &str,
@@ -54,6 +56,7 @@ pub trait ContentPort: Send + Sync {
     /// 发布一个已签名的版本。
     async fn publish_release(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         signature: &str,
@@ -62,6 +65,7 @@ pub trait ContentPort: Send + Sync {
     /// 撤回已发布的版本。
     async fn revoke_release(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         reason: &str,
@@ -80,13 +84,15 @@ impl HttpContentPort {
 
     async fn post(
         &self,
+        actor: &str,
         path: &str,
         body: serde_json::Value,
         idempotency_key: &str,
     ) -> Result<String> {
+        // M-11：`x-admin-actor` 必须是真正操作的人，不能是常量 "admin"。
         let reply = self
             .upstream
-            .call_with_idempotency("POST", path, "admin", Some(body), Some(idempotency_key))
+            .call_with_idempotency("POST", path, actor, Some(body), Some(idempotency_key))
             .await?;
         Ok(reply.reference())
     }
@@ -96,6 +102,7 @@ impl HttpContentPort {
 impl ContentPort for HttpContentPort {
     async fn set_visibility(
         &self,
+        actor: &str,
         subject_kind: &str,
         subject_id: &str,
         state: &str,
@@ -109,6 +116,7 @@ impl ContentPort for HttpContentPort {
             _ => format!("/api/admin/content/{subject_id}/visibility"),
         };
         self.post(
+            actor,
             &path,
             serde_json::json!({"state": state, "note": note}),
             idempotency_key,
@@ -118,6 +126,7 @@ impl ContentPort for HttpContentPort {
 
     async fn sign_package(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         idempotency_key: &str,
@@ -125,6 +134,7 @@ impl ContentPort for HttpContentPort {
         upstream::check_target(app_id)?;
         upstream::check_target(version)?;
         self.post(
+            actor,
             &format!("/api/admin/mini/{app_id}/versions/{version}/sign"),
             serde_json::json!({}),
             idempotency_key,
@@ -134,6 +144,7 @@ impl ContentPort for HttpContentPort {
 
     async fn publish_release(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         signature: &str,
@@ -141,6 +152,7 @@ impl ContentPort for HttpContentPort {
     ) -> Result<String> {
         upstream::check_target(app_id)?;
         self.post(
+            actor,
             &format!("/api/admin/mini/{app_id}/versions/{version}/publish"),
             serde_json::json!({"signature": signature}),
             idempotency_key,
@@ -150,6 +162,7 @@ impl ContentPort for HttpContentPort {
 
     async fn revoke_release(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         reason: &str,
@@ -157,6 +170,7 @@ impl ContentPort for HttpContentPort {
     ) -> Result<String> {
         upstream::check_target(app_id)?;
         self.post(
+            actor,
             &format!("/api/admin/mini/{app_id}/versions/{version}/revoke"),
             serde_json::json!({"reason": reason}),
             idempotency_key,
@@ -198,6 +212,7 @@ impl FixtureContentPort {
 impl ContentPort for FixtureContentPort {
     async fn set_visibility(
         &self,
+        actor: &str,
         subject_kind: &str,
         subject_id: &str,
         state: &str,
@@ -206,25 +221,27 @@ impl ContentPort for FixtureContentPort {
     ) -> Result<String> {
         self.record(
             "set_visibility",
-            serde_json::json!({"kind": subject_kind, "id": subject_id, "state": state, "note": note, "idempotency_key": idempotency_key}),
+            serde_json::json!({"actor": actor, "kind": subject_kind, "id": subject_id, "state": state, "note": note, "idempotency_key": idempotency_key}),
         )
     }
 
     async fn sign_package(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         idempotency_key: &str,
     ) -> Result<String> {
         self.record(
             "sign_package",
-            serde_json::json!({"app": app_id, "version": version, "idempotency_key": idempotency_key}),
+            serde_json::json!({"actor": actor, "app": app_id, "version": version, "idempotency_key": idempotency_key}),
         )?;
         Ok(format!("sig:fixture:{app_id}:{version}"))
     }
 
     async fn publish_release(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         signature: &str,
@@ -232,12 +249,13 @@ impl ContentPort for FixtureContentPort {
     ) -> Result<String> {
         self.record(
             "publish_release",
-            serde_json::json!({"app": app_id, "version": version, "signature": signature, "idempotency_key": idempotency_key}),
+            serde_json::json!({"actor": actor, "app": app_id, "version": version, "signature": signature, "idempotency_key": idempotency_key}),
         )
     }
 
     async fn revoke_release(
         &self,
+        actor: &str,
         app_id: &str,
         version: &str,
         reason: &str,
@@ -245,7 +263,7 @@ impl ContentPort for FixtureContentPort {
     ) -> Result<String> {
         self.record(
             "revoke_release",
-            serde_json::json!({"app": app_id, "version": version, "reason": reason, "idempotency_key": idempotency_key}),
+            serde_json::json!({"actor": actor, "app": app_id, "version": version, "reason": reason, "idempotency_key": idempotency_key}),
         )
     }
 }
@@ -398,8 +416,6 @@ pub struct Submission {
     pub kind: String,
     pub subject_id: String,
     pub version: String,
-    #[serde(default)]
-    pub submitted_by: String,
     /// 幂等键。同一个 `idem` 重放不会产生第二条待审项。
     pub idem: String,
 }
@@ -561,11 +577,9 @@ fn new_item(sub: &Submission, rule: &str, subject_id: String, actor: &str, now: 
         version: sub.version.trim().to_string(),
         rule_version: rule.to_string(),
         state: ItemState::Pending.as_str().to_string(),
-        submitted_by: if sub.submitted_by.trim().is_empty() {
-            actor.to_string()
-        } else {
-            sub.submitted_by.trim().to_string()
-        },
+        // M-11：归因只来自 AuthContext。`Submission` 上不再有 `submitted_by`，
+        // 客户端即便在 body 里塞了这个字段也会被 serde 忽略。
+        submitted_by: actor.to_string(),
         decided_by: None,
         reason: String::new(),
         created_at: now,
@@ -728,6 +742,7 @@ impl PublishingService {
         if let Err(err) = self
             .port
             .set_visibility(
+                actor,
                 &item.kind,
                 &item.subject_id,
                 state_word,
@@ -945,7 +960,7 @@ impl PublishingService {
         }
         let signature = match self
             .port
-            .sign_package(&release.app_id, &release.version, &idempotency_key)
+            .sign_package(&actor, &release.app_id, &release.version, &idempotency_key)
             .await
         {
             Ok(signature) => signature,
@@ -1083,6 +1098,7 @@ impl PublishingService {
         let reference = match self
             .port
             .publish_release(
+                &actor,
                 &release.app_id,
                 &release.version,
                 &signature,
@@ -1198,7 +1214,13 @@ impl PublishingService {
         }
         let reference = match self
             .port
-            .revoke_release(&release.app_id, &release.version, &reason, &idempotency_key)
+            .revoke_release(
+                &actor,
+                &release.app_id,
+                &release.version,
+                &reason,
+                &idempotency_key,
+            )
             .await
         {
             Ok(reference) => reference,
@@ -1568,9 +1590,18 @@ mod tests {
             kind: "content".into(),
             subject_id: "post_1".into(),
             version: "v1".into(),
-            submitted_by: "u_1".into(),
             idem: idem.into(),
         }
+    }
+
+    #[test]
+    fn submitted_by_is_always_the_authenticated_actor() {
+        // M-11：归因只来自 AuthContext；Submission 上已没有可覆盖它的字段。
+        let (svc, _p, _s) = service();
+        let item = svc
+            .submit("ops", Role::Moderator, "t1", sub("idem-actor"))
+            .unwrap();
+        assert_eq!(item.submitted_by, "ops");
     }
 
     #[test]

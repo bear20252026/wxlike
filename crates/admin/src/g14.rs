@@ -960,8 +960,8 @@ struct SubmissionBody {
     kind: String,
     subject_id: String,
     version: String,
-    #[serde(default)]
-    submitted_by: String,
+    /// 无 `submitted_by`：归因只取会话里的 actor。客户端多塞这个字段会被
+    /// serde 忽略，不能借此改写"谁提交的"（M-11）。
     idem: String,
 }
 
@@ -982,7 +982,6 @@ async fn submit_review(
                 kind: body.kind,
                 subject_id: body.subject_id,
                 version: body.version,
-                submitted_by: body.submitted_by,
                 idem: body.idem,
             },
         )

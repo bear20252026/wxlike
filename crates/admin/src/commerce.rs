@@ -45,9 +45,11 @@ pub fn mask_payout(raw: &str) -> String {
 
 #[async_trait]
 pub trait MoneyPort: Send + Sync {
-    /// 放行一笔退款。返回域侧回执号。
+    /// 放行一笔退款。返回域侧回执号。`actor` 进上游的 `x-admin-actor`，
+    /// 归因必须落在真正批准的人身上（M-11）。
     async fn apply_refund(
         &self,
+        actor: &str,
         refund_id: &str,
         order_id: &str,
         amount_cents: i64,
@@ -68,6 +70,7 @@ impl HttpMoneyPort {
 impl MoneyPort for HttpMoneyPort {
     async fn apply_refund(
         &self,
+        actor: &str,
         refund_id: &str,
         order_id: &str,
         amount_cents: i64,
@@ -79,7 +82,7 @@ impl MoneyPort for HttpMoneyPort {
             .call_with_idempotency(
                 "POST",
                 &format!("/api/admin/commerce/refunds/{refund_id}/apply"),
-                "admin",
+                actor,
                 Some(serde_json::json!({"order_id": order_id, "amount_cents": amount_cents})),
                 Some(&idempotency_key),
             )
@@ -91,6 +94,8 @@ impl MoneyPort for HttpMoneyPort {
 #[derive(Default)]
 pub struct FixtureMoneyPort {
     pub calls: std::sync::Mutex<Vec<(String, i64)>>,
+    /// 每次出账带的操作者，供测试断言 actor 真的透到了域侧（M-11）。
+    pub actors: std::sync::Mutex<Vec<String>>,
     pub fail_next: std::sync::Mutex<Option<AdminError>>,
 }
 
@@ -103,6 +108,13 @@ impl FixtureMoneyPort {
         *self.fail_next.lock().unwrap() = Some(err);
     }
 
+    pub fn actors(&self) -> Vec<String> {
+        self.actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn calls(&self) -> Vec<(String, i64)> {
         self.calls.lock().unwrap().clone()
     }
@@ -112,6 +124,7 @@ impl FixtureMoneyPort {
 impl MoneyPort for FixtureMoneyPort {
     async fn apply_refund(
         &self,
+        actor: &str,
         refund_id: &str,
         _order_id: &str,
         amount_cents: i64,
@@ -119,6 +132,10 @@ impl MoneyPort for FixtureMoneyPort {
         if let Some(err) = self.fail_next.lock().unwrap().take() {
             return Err(err);
         }
+        self.actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(actor.to_string());
         self.calls
             .lock()
             .unwrap()
@@ -701,7 +718,7 @@ impl CommerceService {
         let (state, reference) = if apply {
             match self
                 .port
-                .apply_refund(&refund.id, &refund.order_id, refund.amount_cents)
+                .apply_refund(&actor, &refund.id, &refund.order_id, refund.amount_cents)
                 .await
             {
                 Ok(reference) => ("approved", reference),

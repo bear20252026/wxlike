@@ -40,6 +40,29 @@ async fn queue_is_empty_at_first_and_reports_rule_versions() {
 }
 
 #[tokio::test]
+async fn submitted_by_in_the_body_is_ignored() {
+    // M-11：客户端自带 submitted_by 不能改写归因，落库的必须是会话 actor。
+    let mut env = Env::new("g14-03-actor");
+    let mod_token = env.token("mod");
+    let (st, body) = env
+        .call(
+            "POST",
+            "/api/g14/publishing/submissions",
+            Some(&mod_token),
+            Some(json!({
+                "kind": "content",
+                "subject_id": "post_1",
+                "version": "v1",
+                "idem": "actor-idem",
+                "submitted_by": "someone_else"
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["item"]["submitted_by"], "mod", "{body}");
+}
+
+#[tokio::test]
 async fn duplicate_submission_keeps_one_review_item() {
     let mut env = Env::new("g14-03-idem");
     let mod_token = env.token("mod");
@@ -86,10 +109,10 @@ async fn takedown_and_restore_change_client_visible_state() {
     // 客户端可见状态由域侧接口改写（Feed/目录/启动授权都读它）
     let calls = env.content.calls();
     assert!(
-        calls
-            .iter()
-            .any(|(op, d)| op == "set_visibility" && d["state"] == "taken_down"),
-        "{calls:?}"
+        calls.iter().any(|(op, d)| op == "set_visibility"
+            && d["state"] == "taken_down"
+            && d["actor"] == "mod"),
+        "域侧必须看到真正的操作者（M-11）：{calls:?}"
     );
 
     let (st, body) = env

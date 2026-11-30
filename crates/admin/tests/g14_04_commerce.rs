@@ -144,6 +144,11 @@ async fn refund_over_threshold_needs_two_different_approvers() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["refund"]["state"], "approved", "{body}");
     assert_eq!(env.money.calls().len(), 1);
+    assert_eq!(
+        env.money.actors(),
+        vec!["root".to_string()],
+        "出账归因必须是复核人（M-11）"
+    );
 
     // 重复审批：幂等，不打第二次款
     let (st, _) = env
@@ -183,6 +188,11 @@ async fn small_refund_needs_only_one_approval() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["refund"]["state"], "approved", "{body}");
     assert_eq!(env.money.calls().len(), 1);
+    assert_eq!(
+        env.money.actors(),
+        vec!["root".to_string()],
+        "出账归因必须是复核人（M-11）"
+    );
 }
 
 #[tokio::test]
