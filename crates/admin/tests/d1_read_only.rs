@@ -353,6 +353,30 @@ async fn page_is_served_with_the_right_type_and_no_data_leak() {
             .and_then(|v| v.to_str().ok()),
         Some("text/html; charset=utf-8")
     );
+    // M-10：后台页面不能被 frame 进任何站点，也不许加载外部资源
+    let csp = resp
+        .headers()
+        .get(axum::http::header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .expect("缺少 Content-Security-Policy");
+    assert!(csp.contains("default-src 'none'"), "CSP 太松: {csp}");
+    assert!(
+        csp.contains("frame-ancestors 'none'"),
+        "CSP 没禁 frame: {csp}"
+    );
+    assert!(csp.contains("connect-src 'self'"), "CSP 没限定外连: {csp}");
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::X_FRAME_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
     let bytes = http_body_util::BodyExt::collect(resp.into_body())
         .await
         .unwrap()

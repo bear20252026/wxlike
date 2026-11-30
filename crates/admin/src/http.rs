@@ -177,6 +177,9 @@ impl App {
             .route("/api/op/{op}", post(run_op))
             .merge(crate::g14::router())
             .with_state(self.clone())
+            // M-10：安全响应头包在路由上（仅 HTML 需要 CSP，但 API 响应加上也
+            // 无害，且能覆盖将来新增的页面）。
+            .layer(axum::middleware::from_fn(security_headers))
             // 默认拒绝：除 `auth::is_public` 之外的每一条路由都先过门。
             // 门跑在 router 外面，所以 body 解析不可能先于凭据校验（#245）。
             .layer(axum::middleware::from_fn_with_state(
@@ -281,6 +284,43 @@ async fn page() -> Response {
         web::page(env!("CARGO_PKG_VERSION")),
     )
         .into_response()
+}
+
+/// M-10：后台页面的点击劫持与资源边界。
+///
+/// SPA 是内联脚本 + 内联样式（`web.rs` 的模板），所以 CSP 只能给
+/// `script-src/style-src 'unsafe-inline'`；但 `default-src 'none'` +
+/// `connect-src 'self'` 仍然把外部脚本、外连、表单目标全关掉，
+/// `frame-ancestors 'none'` 让后台页面不能被打进任何 iframe。
+/// `X-Frame-Options: DENY` 给不认 CSP 的老浏览器兜底；
+/// `nosniff` 与 `no-referrer` 顺手把 MIME 嗅探和 Referer 泄露关掉。
+async fn security_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static(
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+             img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+             frame-ancestors 'none'",
+        ),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        header::HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        header::HeaderValue::from_static("no-referrer"),
+    );
+    response
 }
 
 // ---------------------------------------------------------------------------
