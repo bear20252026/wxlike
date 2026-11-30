@@ -35,6 +35,13 @@ def quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+# Engine bookkeeping that happens to live in SQLite but is not platform data:
+# `schema_migrations` is the SQLite migration ledger (M-01). PostgreSQL has its
+# own ledger, so importing this table would either fail ("target missing from
+# public schema") or, worse, overwrite the target's bookkeeping.
+ENGINE_BOOKKEEPING_TABLES = frozenset({"schema_migrations"})
+
+
 def list_tables(connection: sqlite3.Connection) -> list[str]:
     """Physical user tables, excluding SQLite's own bookkeeping tables."""
 
@@ -43,7 +50,11 @@ def list_tables(connection: sqlite3.Connection) -> list[str]:
         "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
         "ORDER BY name"
     ).fetchall()
-    return [str(row[0]) for row in rows]
+    return [
+        str(row[0])
+        for row in rows
+        if str(row[0]) not in ENGINE_BOOKKEEPING_TABLES
+    ]
 
 
 def kind_for_sqlite_type(declared_type: str) -> Kind:

@@ -53,6 +53,18 @@ class SqliteSourceTest(unittest.TestCase):
     def test_lists_physical_tables_but_not_sqlite_sequence(self) -> None:
         self.assertEqual(list_tables(self.conn), ["auto", "child", "users"])
 
+    def test_skips_the_sqlite_migration_ledger(self) -> None:
+        # M-01 的版本表属于 SQLite 自己；PG 侧没有同名对象，导入计划里也不该有。
+        writer = sqlite3.connect(self.path)
+        writer.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)")
+        writer.commit()
+        writer.close()
+        conn = open_readonly(self.path)
+        try:
+            self.assertEqual(list_tables(conn), ["auto", "child", "users"])
+        finally:
+            conn.close()
+
     def test_generated_column_is_not_insertable(self) -> None:
         users = source_table(self.conn, "users")
         self.assertEqual([column.name for column in users.insertable_columns], ["id", "n", "note", "payload"])

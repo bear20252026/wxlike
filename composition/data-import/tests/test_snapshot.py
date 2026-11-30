@@ -65,8 +65,10 @@ class SnapshotDatabaseTest(unittest.TestCase):
                 encoding="utf-8"
             )
         )
-        self.assertEqual(len(tables), 110)
-        self.assertEqual(sum(len(table.columns) for table in tables), 704)
+        # 111 = 110 张业务表 + M-01 的 SQLite 迁移账本（导入时会被跳过）。
+        self.assertEqual(len(tables), 111)
+        self.assertEqual(sum(len(table.columns) for table in tables), 707)
         names = {table.name for table in tables}
         self.assertIn("identity_session_token", names)
         self.assertIn("wallets", names)
+        self.assertIn("schema_migrations", names)

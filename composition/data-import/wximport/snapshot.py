@@ -2,9 +2,10 @@
 
 The platform's `schema_snapshot.txt` is the reviewed inventory of every SQLite
 table and column. It contains no foreign keys, so a database built from it is a
-catalog fixture, not a data fixture: it exists to prove that all 110 source
+catalog fixture, not a data fixture: it exists to prove that all 110 business
 tables have a PostgreSQL landing shape before anyone points the importer at a
-production snapshot.
+production snapshot. The SQLite migration ledger (`schema_migrations`, M-01) is
+engine bookkeeping and is deliberately not imported.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .model import Kind
-from .sqlite_source import list_tables
+from .sqlite_source import ENGINE_BOOKKEEPING_TABLES, list_tables
 
 
 class SnapshotError(ValueError):
@@ -109,13 +110,17 @@ def parse_snapshot(text: str) -> tuple[SnapshotTable, ...]:
 
 
 def build_snapshot_database(snapshot_path: Path, sqlite_path: Path) -> tuple[SnapshotTable, ...]:
-    """Create or replace `sqlite_path` with the empty 110-table shape.
+    """Create or replace `sqlite_path` with the empty 110-business-table shape.
 
     The destination is removed first so a stale database cannot silently make a
     census look better than the snapshot. No rows are inserted.
     """
 
-    tables = parse_snapshot(snapshot_path.read_text(encoding="utf-8"))
+    tables = tuple(
+        table
+        for table in parse_snapshot(snapshot_path.read_text(encoding="utf-8"))
+        if table.name not in ENGINE_BOOKKEEPING_TABLES
+    )
     if sqlite_path.exists():
         sqlite_path.unlink()
     sqlite_path.parent.mkdir(parents=True, exist_ok=True)

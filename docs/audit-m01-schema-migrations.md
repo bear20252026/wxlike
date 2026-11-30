@@ -127,3 +127,26 @@ PG profile 打开时要求 `public` schema 里存在快照里的**每一个**表
 
 本地验证：`cargo test -p wxlike-platform --test pg_schema_parity --locked` 3 passed；
 `cargo test -p wxlike-platform --lib --locked` 80 passed / 20 ignored。
+
+## CI 收尾三：SQLite→PG 导入器（`1764cb1` 之后）
+
+`pg-migration` job 在 `static` 步骤红在
+`FAIL schema_migrations: target 'schema_migrations' is missing from PostgreSQL public schema`。
+这次不是测试守卫，而是真的导入计划：`composition/data-import/wximport/sqlite_source.py::list_tables`
+把快照里的每张表都当成待导入对象，于是 M-01 的版本表也被排进计划，
+`pg.py::apply_catalog` 在 PG 目录里找不到同名目标就拒绝执行——这正是它该做的事
+（宁可拒绝，也不猜一个落点）。
+
+修法：把"引擎自己的账本"变成一个显式常量，而不是在各处零散过滤。
+
+- `sqlite_source.py` 新增 `ENGINE_BOOKKEEPING_TABLES = frozenset({"schema_migrations"})`，
+  `list_tables()` 统一跳过（census / plan / preflight 都走这一个入口，
+  所以 `preflight.py` 的"110 张表"检查仍然是 110，不会因为版本表变成 111）；
+- `snapshot.py::build_snapshot_database` 建 shape 库时同样跳过，并保持
+  "建出来的表集合 == 返回的表集合"，不制造第二套口径；
+- 测试：`test_sqlite_source.py` 新增"建了 `schema_migrations` 也不出现在
+  `list_tables` 里"；`test_snapshot.py::test_platform_snapshot_has_all_110_tables`
+  改成断言快照本身 111 张表 / 707 列，并显式要求 `schema_migrations` 在快照里
+  （它该被记录、不该被导入）。
+
+本地：`cd composition/data-import && python3 -m unittest discover -s tests -q` → 69 tests OK。
