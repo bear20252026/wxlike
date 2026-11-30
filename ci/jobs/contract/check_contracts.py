@@ -16,6 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from check_delivery_checksums import check as check_delivery_checksums
+from check_script_modes import check as check_script_modes
 
 ROOT = Path(__file__).resolve().parents[3]
 # Canonical registry schema frozen by G00-03 (`composition/entries.json`).
@@ -184,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
     manifest = args.root / "docs/full-platform-delivery/checksums.json"
     if check_delivery_checksums(args.root, manifest, "HEAD") != 0:
         all_errors.append("delivery checksums do not match committed blobs (M-31)")
+    if check_script_modes(args.root) != 0:
+        all_errors.append("tracked shell scripts are not executable (M-40)")
 
     for note in all_notes:
         print(f"NOTE {note}")

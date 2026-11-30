@@ -79,7 +79,7 @@ curl --noproxy '*' -s -X POST http://127.0.0.1:8099/api/register \
   -H 'content-type: application/json' -d '{"name":"alice","password":"hunter2"}'
 ```
 
-安全要点：口令 PBKDF2-HMAC-SHA256 100_000 轮 + 每用户随机盐（轮数入库，可后续上调）；
+安全要点：口令默认 Argon2id + 每用户随机盐；历史 PBKDF2 账户在首次成功登录时透明升级，legacy 校验下限 600_000 轮（见 `crates/platform/src/domain/users.rs` 与 `auth.rs`）；
 token 为 32 字节随机 hex、有效期 30 天、过期即惰性清理；`/api/me` 与所有写接口强制 Bearer 校验；
 SQL 全部参数化，且输入层再挡一层超长/控制字符/引号分号（WP-01 A4）。
 `GET /api/profile/{id}` 只回 `user_id/name/avatar`——`signature` 仅本人可见。
@@ -337,11 +337,12 @@ cargo test -p wxlike-net --test tofu           # 5 项（首连钉扎/伪造证�
 
 P1 四项交付全部落地，新增 24 项测试（下限 10）：
 
-**① E2EE 接入客户端消息路径**（秘密聊天雏形 + 回退日志）：UI Rust 层持有本会话
+**① E2EE 接入客户端消息路径（fail closed）**：UI Rust 层持有本会话
 Olm 账户（`AppState.secret`），`secret_enable` 发布预密钥目录；锁形开关开启后
 `send_secret_text` 以 `Custom{kind:"e2ee.dm"}` 密文进消息路径，接收端经
-`render_event` 解密后渲染 🔐 气泡。**回退是文档化行为**：对端无预密钥/预密钥耗尽/
-加密失败时 warn 日志 + 明文发送（消息不丢），P4 完整秘密聊天时改为拒绝。
+`render_event` 解密后渲染 🔐 气泡。**任何加密侧失败都取消发送**：对端无预密钥、
+预密钥耗尽、没有会话或加密失败时返回错误并提示，绝不退化成明文
+（`ui/src-tauri/src/app_state.rs::send_secret_text`、`crates/core/src/e2ee.rs`）。
 
 **② 消息操作五件套**：
 - **正在输入**：`Custom{kind:"typing"}` 瞬态帧——hub 在 `handle_inbound` 早期识别，
