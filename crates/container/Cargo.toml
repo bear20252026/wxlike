@@ -14,4 +14,4 @@ thiserror = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
 # P5 小程序包签名（ed25519，与 vodozemac 同一实现族）
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
