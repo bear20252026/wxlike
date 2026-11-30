@@ -92,7 +92,13 @@ fn act_identity_session_restore<R: tauri::Runtime>(
     match token {
         Some(token) if !token.is_empty() => {
             state.set_auth_token(&token);
-            open_session(app, state, core)
+            let result = open_session(app, state, core)?;
+            // 设置过应用锁的账号，重启后先停在锁定态；restore 本身放行，
+            // 因为解锁需要先把账号投影恢复出来。
+            if core.lock_state().passcode_sha.is_some() {
+                core.lock_state().locked = true;
+            }
+            Ok(result)
         }
         _ => Err(BridgeError::Unauth("没有可恢复的会话".into())),
     }
@@ -137,7 +143,7 @@ fn act_security_unlock<R: tauri::Runtime>(
     let password = str_param("password");
     let expected = core.lock_state().passcode_sha.clone();
     if let Some(expected_sha) = expected {
-        if short_hash_full(&password) != expected_sha {
+        if !verify_passcode(&password, &expected_sha) {
             return Err(BridgeError::Unauth("口令不正确".into()));
         }
     }
@@ -446,4 +452,3 @@ fn qr_challenge(ticket: &str, state: &str, reply: &Value) -> Value {
         "account_hint": reply.get("account_hint").cloned().unwrap_or(Value::Null),
     })
 }
-

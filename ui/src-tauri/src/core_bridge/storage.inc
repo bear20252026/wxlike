@@ -27,7 +27,7 @@ fn act_secrets_lock<R: tauri::Runtime>(
 
 fn act_secrets_migrate<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    _state: &AppState,
+    state: &AppState,
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
@@ -44,14 +44,18 @@ fn act_secrets_migrate<R: tauri::Runtime>(
     let next = str_param("new_password");
     let expected = core.lock_state().passcode_sha.clone();
     if let Some(expected_sha) = expected {
-        if short_hash_full(&current) != expected_sha {
+        if !verify_passcode(&current, &expected_sha) {
             return Err(BridgeError::Validation("当前口令不正确".into()));
         }
     }
     if next.len() < 8 {
         return Err(BridgeError::Validation("新口令至少 8 位".into()));
     }
-    core.lock_state().passcode_sha = Some(short_hash_full(&next));
+    let sha = hash_passcode(&next)?;
+    // 只放内存等于重启就解锁：口令 PHC 串（Argon2id + 盐）必须落到本地库
+    // （不是明文），启动时由 open_session 读回。
+    with_local(state, |store| store.kv_put("lock_passcode_sha", &sha))?;
+    core.lock_state().passcode_sha = Some(sha);
     Ok(json!({ "migrated": true, "os_backed": false }))
 }
 
@@ -213,4 +217,3 @@ fn act_app_info<R: tauri::Runtime>(
 // 没有任何调用点，所以那些请求**根本没带凭据**（#293 的缺陷本体）。改由桥代持
 // 会话之后，webview 不再发 HTTP，token 也不出 Rust。
 // ---------------------------------------------------------------------------
-

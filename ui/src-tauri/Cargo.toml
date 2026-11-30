@@ -33,6 +33,8 @@ ureq = { version = "3", features = ["json"] }
 http = "1"
 base64 = "0.22"
 sha2 = "0.10"
+# 应用锁口令：Argon2id（盐随 PHC 字符串一起存），不是裸 SHA-256
+argon2 = "0.5"
 # 秘密聊天设备密钥（静态加密的密钥材料）
 rand = "0.8"
 hex = "0.4"

@@ -628,7 +628,11 @@ fn message_send<R: tauri::Runtime>(
         return Err(BridgeError::Validation("消息参数不合法".into()));
     }
     let me = state.user_id()?;
-    send_body_by_kind(state, conv_id, &me, &body)?;
+    let accepted = send_body_by_kind(state, conv_id, &me, &body)?;
+    if !accepted {
+        // 只落本地 outbox：绝不伪造 `message.created`，也不报 SERVER_ACCEPTED。
+        return Ok(json!({ "client_msg_id": client_msg_id, "state": "LOCAL_QUEUED" }));
+    }
     notify_sent_message(app, state, conv_id, &me, &client_msg_id)
 }
 
@@ -638,7 +642,7 @@ fn send_body_by_kind(
     conv_id: &str,
     me: &str,
     body: &Value,
-) -> Result<(), BridgeError> {
+) -> Result<bool, BridgeError> {
     let to = recipients_of(conv_id, me);
     let kind = body["kind"].as_str().unwrap_or_default();
     match kind {
@@ -647,48 +651,41 @@ fn send_body_by_kind(
             if text.trim().is_empty() {
                 return Err(BridgeError::Validation("不能发送空消息".into()));
             }
-            state.send_text(conv_id, to, text)?;
+            state.send_text_status(conv_id, to, text)?
         }
         "image" => {
             let media_id = body["media_id"].as_str().unwrap_or_default();
             if media_id.is_empty() {
                 return Err(BridgeError::Validation("图片尚未上传".into()));
             }
-            state.send_image(conv_id, to, media_id)?;
+            state.send_image_status(conv_id, to, media_id)?
         }
-        "file" => {
-            state.send_file(
-                conv_id,
-                to,
-                body["media_id"].as_str().unwrap_or_default(),
-                body["name"].as_str().unwrap_or_default(),
-                body["size"].as_u64().unwrap_or(0),
-                body["sha256"].as_str().unwrap_or(""),
-            )?;
-        }
-        "voice" => {
-            state.send_voice(
-                conv_id,
-                to,
-                body["media_id"].as_str().unwrap_or_default(),
-                body["duration_ms"].as_u64().unwrap_or(0) as u32,
-                Vec::new(),
-            )?;
-        }
-        "sticker" => {
-            state.send_sticker(
-                conv_id,
-                to,
-                body["media_id"].as_str().unwrap_or_default(),
-                "default",
-                body["sticker"].as_str().unwrap_or_default(),
-            )?;
-        }
+        "file" => state.send_file_status(
+            conv_id,
+            to,
+            body["media_id"].as_str().unwrap_or_default(),
+            body["name"].as_str().unwrap_or_default(),
+            body["size"].as_u64().unwrap_or(0),
+            body["sha256"].as_str().unwrap_or(""),
+        )?,
+        "voice" => state.send_voice_status(
+            conv_id,
+            to,
+            body["media_id"].as_str().unwrap_or_default(),
+            body["duration_ms"].as_u64().unwrap_or(0) as u32,
+            Vec::new(),
+        )?,
+        "sticker" => state.send_sticker_status(
+            conv_id,
+            to,
+            body["media_id"].as_str().unwrap_or_default(),
+            "default",
+            body["sticker"].as_str().unwrap_or_default(),
+        )?,
         other => {
             return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息")));
         }
     }
-    Ok(())
 }
 
 /// 发送落库后的本地回显：最新一条推给 UI 立即上屏。
@@ -723,4 +720,3 @@ fn notify_sent_message<R: tauri::Runtime>(
 // ---------------------------------------------------------------------------
 // 关系 / 搜索 / 偏好
 // ---------------------------------------------------------------------------
-

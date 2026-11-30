@@ -31,6 +31,13 @@ fn open_session<R: tauri::Runtime>(
     if !state.local_ready() {
         state.local_open(&data_dir.join("messages.db"))?;
     }
+    // 应用锁口令也落 kv：CoreState 是进程内存，重启后必须还能验证同一个口令。
+    // 每次开会话都以磁盘为准（含“没有口令”），避免上一个账号的摘要残留。
+    let saved_passcode = with_local(state, |store| Ok(store.kv_get("lock_passcode_sha")))
+        .ok()
+        .flatten()
+        .filter(|sha| !sha.is_empty());
+    core.lock_state().passcode_sha = saved_passcode;
     // 会话凭据落 kv：重启后 restore 用。
     if let Some(token) = state.auth_token() {
         let _ = with_local(state, |store| {
@@ -91,6 +98,31 @@ fn short_hash(input: &str) -> String {
 
 fn short_hash_full(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
+}
+
+/// 应用锁口令：Argon2id + 随机盐，PHC 字符串（含参数/盐）直接落库。
+fn hash_passcode(passcode: &str) -> Result<String, BridgeError> {
+    use argon2::password_hash::SaltString;
+    use argon2::PasswordHasher as _;
+    let salt = SaltString::generate(&mut rand::rngs::OsRng);
+    argon2::Argon2::default()
+        .hash_password(passcode.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|e| BridgeError::Other(format!("应用锁口令哈希失败：{e}")))
+}
+
+/// 校验口令；兼容旧版本已经落库的裸 SHA-256（下次改口令会升级成 Argon2id）。
+fn verify_passcode(passcode: &str, stored: &str) -> bool {
+    if stored.starts_with("$argon2") {
+        use argon2::PasswordVerifier as _;
+        let Ok(parsed) = argon2::PasswordHash::new(stored) else {
+            return false;
+        };
+        return argon2::Argon2::default()
+            .verify_password(passcode.as_bytes(), &parsed)
+            .is_ok();
+    }
+    short_hash_full(passcode) == stored
 }
 
 /// 确保本地库已打开（restore/凭据读取的前置条件；重启后第一个被调用的
@@ -196,14 +228,13 @@ fn sign_out_confirmed<R: tauri::Runtime>(
         }
     }
     state.http().token = None;
-    core.account
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    // kv 里那份凭据也要抹掉，否则 restore 会把这张已撤销的票再捡回来。
+    core.clear_account();
+    // kv 里那份凭据也要抹掉，否则 restore 会把这张已撤销的票再捡回来；
+    // 应用锁口令摘要同样不能留给下一个账号。
     let _ = with_local(state, |s| {
         s.kv_delete("auth_token")?;
-        s.kv_delete("account")
+        s.kv_delete("account")?;
+        s.kv_delete("lock_passcode_sha")
     });
     emit_core(
         app,
@@ -213,4 +244,3 @@ fn sign_out_confirmed<R: tauri::Runtime>(
     );
     Ok(())
 }
-

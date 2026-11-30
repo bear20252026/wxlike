@@ -278,10 +278,26 @@ impl AppState {
 
     // ---- server / auth ---------------------------------------------------
 
-    pub fn set_server(&self, base_url: &str) {
-        let token = self.http().token.clone();
-        *self.http() = Http::new(base_url);
-        self.http().token = token;
+    /// 切换服务端。**origin 变了就丢弃旧凭据**：token 是某个服务器签发的，
+    /// 带到另一台服务器既无效、又可能被对方记录/重放。返回是否真的换过。
+    pub fn set_server(&self, base_url: &str) -> bool {
+        let next = base_url.trim_end_matches('/');
+        let changed = {
+            let http = self.http();
+            http.base.trim_end_matches('/') != next
+        };
+        if !changed {
+            return false;
+        }
+        *self.http() = Http::new(next);
+        if self.local_ready() {
+            let _ = with_local(self, |store| {
+                store.kv_delete("auth_token")?;
+                store.kv_delete("account")?;
+                store.kv_delete("lock_passcode_sha")
+            });
+        }
+        true
     }
 
     pub fn register(&self, name: &str, password: &str) -> Result<serde_json::Value, String> {
@@ -555,6 +571,17 @@ impl AppState {
         self.send_body_with_echo(conv_id, to, body, None)
     }
 
+    /// 发送并如实告诉调用方：服务端已收（true 的 `accepted`）还是只落本地
+    /// outbox。UI 不能把“排队”显示成“已发送”。
+    pub(crate) fn send_body_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        body: MsgBody,
+    ) -> Result<(Envelope, bool), String> {
+        self.send_body_with_echo_status(conv_id, to, body, None)
+    }
+
     /// `echo` 是**发送方自己已经知道的明文**（只有秘密聊天需要）：
     /// 自己的密文不能用接收方的路径去解——对端是自己，没有会话，必然失败。
     pub(crate) fn send_body_with_echo(
@@ -564,6 +591,19 @@ impl AppState {
         body: MsgBody,
         echo: Option<&str>,
     ) -> Result<Envelope, String> {
+        self.send_body_with_echo_status(conv_id, to, body, echo)
+            .map(|(env, _)| env)
+    }
+
+    /// `Ok((envelope, accepted))`：`accepted=false` 表示已落盘排队、还没到
+    /// 服务端。返回值仍是 envelope，重试泵要用同一条。
+    pub(crate) fn send_body_with_echo_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        body: MsgBody,
+        echo: Option<&str>,
+    ) -> Result<(Envelope, bool), String> {
         // 秘密会话只收密文：明文（文本/图片/转发卡片）进秘密会话，等于把
         // 内容原样交给服务器，UI 上却挂着锁——这是"承诺没兑现"（issue #15）。
         // 控制帧（typing）放行：它本来就不落库、不带内容。
@@ -578,10 +618,12 @@ impl AppState {
         match wait(client.send(&env)) {
             Ok(()) => {
                 self.append_own_echo(&env, echo);
-                Ok(env)
+                Ok((env, true))
             }
             // 连接问题不该变成"用户手动重发"：落盘排队，后台泵连上就发
-            Err(err) => self.queue_for_retry(&env, &err, echo),
+            Err(err) => self
+                .queue_for_retry(&env, &err, echo)
+                .map(|env| (env, false)),
         }
     }
 
@@ -651,15 +693,34 @@ impl AppState {
     }
 
     pub fn send_text(&self, conv_id: &str, to: Vec<String>, text: &str) -> Result<(), String> {
-        self.send_body(conv_id, to, MsgBody::Text(text.to_string()))?;
-        Ok(())
+        self.send_text_status(conv_id, to, text).map(|_| ())
+    }
+
+    pub(crate) fn send_text_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        text: &str,
+    ) -> Result<bool, String> {
+        let (_, accepted) = self.send_body_status(conv_id, to, MsgBody::Text(text.to_string()))?;
+        Ok(accepted)
     }
 
     /// Image message: `MsgBody::Bytes(media_id)` — the reference, never the
     /// bytes (WP-05); the peer downloads by id.
     pub fn send_image(&self, conv_id: &str, to: Vec<String>, media_id: &str) -> Result<(), String> {
-        self.send_body(conv_id, to, MsgBody::Bytes(media_id.as_bytes().to_vec()))?;
-        Ok(())
+        self.send_image_status(conv_id, to, media_id).map(|_| ())
+    }
+
+    pub(crate) fn send_image_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        media_id: &str,
+    ) -> Result<bool, String> {
+        let (_, accepted) =
+            self.send_body_status(conv_id, to, MsgBody::Bytes(media_id.as_bytes().to_vec()))?;
+        Ok(accepted)
     }
 
     pub fn send_redpacket(
@@ -699,6 +760,18 @@ impl AppState {
         duration_ms: u32,
         waveform: Vec<u8>,
     ) -> Result<(), String> {
+        self.send_voice_status(conv_id, to, media_id, duration_ms, waveform)
+            .map(|_| ())
+    }
+
+    pub(crate) fn send_voice_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        media_id: &str,
+        duration_ms: u32,
+        waveform: Vec<u8>,
+    ) -> Result<bool, String> {
         let payload = wxlike_core::msgmeta::VoicePayload {
             media_id: media_id.to_string(),
             duration_ms,
@@ -706,7 +779,7 @@ impl AppState {
             asr: None, // 转文字占位: provider lands at P4
         };
         payload.validate()?;
-        self.send_body(
+        let (_, accepted) = self.send_body_status(
             conv_id,
             to,
             MsgBody::Custom {
@@ -714,7 +787,7 @@ impl AppState {
                 payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
             },
         )?;
-        Ok(())
+        Ok(accepted)
     }
 
     pub fn send_file(
@@ -726,6 +799,19 @@ impl AppState {
         size: u64,
         sha256: &str,
     ) -> Result<(), String> {
+        self.send_file_status(conv_id, to, media_id, name, size, sha256)
+            .map(|_| ())
+    }
+
+    pub(crate) fn send_file_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        media_id: &str,
+        name: &str,
+        size: u64,
+        sha256: &str,
+    ) -> Result<bool, String> {
         let payload = wxlike_core::msgmeta::FilePayload {
             media_id: media_id.to_string(),
             name: name.to_string(),
@@ -733,7 +819,7 @@ impl AppState {
             sha256: sha256.to_string(),
         };
         payload.validate()?;
-        self.send_body(
+        let (_, accepted) = self.send_body_status(
             conv_id,
             to,
             MsgBody::Custom {
@@ -741,7 +827,7 @@ impl AppState {
                 payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
             },
         )?;
-        Ok(())
+        Ok(accepted)
     }
 
     pub fn send_sticker(
@@ -752,13 +838,25 @@ impl AppState {
         pack: &str,
         id: &str,
     ) -> Result<(), String> {
+        self.send_sticker_status(conv_id, to, media_id, pack, id)
+            .map(|_| ())
+    }
+
+    pub(crate) fn send_sticker_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        media_id: &str,
+        pack: &str,
+        id: &str,
+    ) -> Result<bool, String> {
         let payload = wxlike_core::msgmeta::StickerPayload {
             media_id: media_id.to_string(),
             pack: pack.to_string(),
             id: id.to_string(),
         };
         payload.validate()?;
-        self.send_body(
+        let (_, accepted) = self.send_body_status(
             conv_id,
             to,
             MsgBody::Custom {
@@ -766,7 +864,7 @@ impl AppState {
                 payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
             },
         )?;
-        Ok(())
+        Ok(accepted)
     }
 
     /// Uploads bytes to video-service (P2 minimal: single-res HLS + thumb +

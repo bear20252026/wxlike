@@ -18,10 +18,30 @@ fn dispatch_inner<R: tauri::Runtime>(
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
+    if core.is_locked() && !lock_exempt(&req.action_id) {
+        return Err(BridgeError::Unauth("应用已锁定，请先解锁".into()));
+    }
     let Some(route) = route_for::<R>(&req.action_id) else {
         return Err(unrouted(req));
     };
     route(app, state, core, req)
+}
+
+/// 锁定态仍必须能走的路：查看锁定投影、解锁、退出登录、会话恢复（解锁需要
+/// 账号投影）、以及不含用户数据的应用信息。其余一律在总入口挡掉，避免每个
+/// 子路由各写一遍再漏一条。
+fn lock_exempt(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        "security.unlock"
+            | "security.lock"
+            | "identity.session.projection"
+            | "identity.session.restore"
+            | "identity.session.logout"
+            | "secrets.status"
+            | "app.info"
+            | "app.capabilities"
+    )
 }
 
 /// 域前缀表：action 的第一段（identity 取到第二段）→ 子路由。
@@ -402,4 +422,3 @@ pub fn capabilities() -> Value {
 // ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
-

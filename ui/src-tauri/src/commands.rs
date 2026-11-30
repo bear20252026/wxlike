@@ -179,8 +179,16 @@ pub fn verify_peer(
 }
 
 #[tauri::command]
-pub fn set_server(state: tauri::State<'_, AppState>, base_url: String) -> Result<(), String> {
-    state.set_server(&base_url);
+pub fn set_server(
+    state: tauri::State<'_, AppState>,
+    core: tauri::State<'_, crate::core_bridge::CoreState>,
+    base_url: String,
+) -> Result<(), String> {
+    if state.set_server(&base_url) {
+        // 内存里的会话投影也必须一起消失；只清 HTTP token 会让 UI 继续显示
+        // “已登录”，下一条动作却撞 401。
+        core.clear_account();
+    }
     Ok(())
 }
 

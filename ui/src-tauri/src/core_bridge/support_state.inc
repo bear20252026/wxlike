@@ -155,6 +155,24 @@ impl CoreState {
             .clone()
     }
 
+    fn is_locked(&self) -> bool {
+        self.lock_state().locked
+    }
+
+    /// 丢掉内存里的账号投影（换服务端/会话边界用）。
+    ///
+    /// 应用锁也必须一起失效：否则换到另一个服务端、登录另一个账号后，
+    /// 上一个账号的口令摘要还会锁住新会话。
+    pub(crate) fn clear_account(&self) {
+        self.account
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let mut lock = self.lock_state();
+        lock.locked = false;
+        lock.passcode_sha = None;
+    }
+
     fn lock_state(&self) -> MutexGuard<'_, LockState> {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -373,4 +391,3 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
 /// `GET /api/wallet/redpacket`（见 #293 交付说明）时，这条搬到
 /// [`IMPLEMENTED_ACTIONS`] 并接上 [`authed_json`]。
 pub const STUBBED_ACTIONS: &[&str] = &["wallet.redpacket.list"];
-
