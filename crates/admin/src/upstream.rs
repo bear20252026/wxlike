@@ -135,6 +135,43 @@ impl Upstream {
         .map_err(|e| AdminError::upstream(0, format!("转发任务被终止: {e}")))?
     }
 
+    /// GET 原始字节（M-07 取隐私产物）。
+    ///
+    /// 与 [`Self::call`] 同一套鉴权、超时与"不跟随跳转"；非 2xx 仍按
+    /// [`error_text`] 的口径转述，不把平台内部文本原样漏给调用方。
+    pub async fn get_raw(&self, path: &str, actor: &str) -> Result<Vec<u8>> {
+        let this = self.clone();
+        let path = path.to_string();
+        let actor = actor.to_string();
+        tokio::task::spawn_blocking(move || this.get_raw_blocking(&path, &actor))
+            .await
+            .map_err(|e| AdminError::upstream(0, format!("转发任务被终止: {e}")))?
+    }
+
+    fn get_raw_blocking(&self, path: &str, actor: &str) -> Result<Vec<u8>> {
+        let url = format!("{}{}", self.base, path);
+        let req = ureq::get(&url)
+            .config()
+            .timeout_global(Some(self.timeout))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build()
+            .header("x-admin-token", &self.token)
+            .header("x-admin-actor", actor);
+        match req.call() {
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                let bytes = resp.body_mut().read_to_vec().unwrap_or_default();
+                if !(200..300).contains(&status) {
+                    let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                    return Err(AdminError::upstream(status, error_text(&value, status)));
+                }
+                Ok(bytes)
+            }
+            Err(err) => Err(AdminError::upstream(0, format!("连不上平台 {url}: {err}"))),
+        }
+    }
+
     fn call_blocking(
         &self,
         method: &str,

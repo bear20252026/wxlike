@@ -120,8 +120,16 @@ async fn privacy_export_token_is_the_only_way_to_fetch() {
         .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     let id = body["request"]["id"].as_str().unwrap().to_string();
+    let job_id = body["request"]["domain_job_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let token = body["download_token"].as_str().unwrap().to_string();
     assert!(token.starts_with("prv_"), "{body}");
+    // M-07：申请当场就发起了域侧作业
+    assert_eq!(body["request"]["domain_state"], "queued", "{body}");
+    assert_eq!(env.privacy.starts().len(), 1);
+    assert_eq!(env.privacy.starts()[0].0, "u_51");
 
     // 列表里没有令牌明文
     let (st, list) = env
@@ -130,7 +138,47 @@ async fn privacy_export_token_is_the_only_way_to_fetch() {
     assert_eq!(st, StatusCode::OK, "{list}");
     assert!(!list.to_string().contains(&token), "列表泄漏令牌: {list}");
 
-    // 带令牌取件（不需要会话）
+    // 还没交付：带令牌也取不到，且不给空壳
+    let (st, resp) = env
+        .call(
+            "GET",
+            &format!("/api/g14/privacy/requests/{id}/download?token={token}"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+
+    // 域侧没跑完 → 不能标记交付
+    let (st, resp) = env
+        .call(
+            "POST",
+            &format!("/api/g14/privacy/requests/{id}/fulfill"),
+            Some(&mod_token),
+            Some(json!({"reason":"已交付"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+    assert!(
+        resp["error"].as_str().unwrap().contains("域侧作业"),
+        "{resp}"
+    );
+
+    // 域侧完成并产出真产物 → 刷新 + 交付
+    let artifact = br#"{"user_id":"u_51","scopes":["profile"]}"#.to_vec();
+    env.privacy.finish(&job_id, artifact.clone());
+    let (st, body) = env
+        .call(
+            "POST",
+            &format!("/api/g14/privacy/requests/{id}/fulfill"),
+            Some(&mod_token),
+            Some(json!({"reason":"已交付"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["request"]["state"], "fulfilled", "{body}");
+
+    // 带令牌取件（不需要会话）：响应体就是产物原文
     let (st, body) = env
         .call(
             "GET",
@@ -140,7 +188,18 @@ async fn privacy_export_token_is_the_only_way_to_fetch() {
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["request"]["user_id"], "u_51");
+    assert_eq!(body["user_id"], "u_51");
+
+    // 第二次兑换同一令牌：403（一次性）
+    let (st, _) = env
+        .call(
+            "GET",
+            &format!("/api/g14/privacy/requests/{id}/download?token={token}"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
     // 错令牌
     let (st, _) = env
@@ -165,15 +224,6 @@ async fn privacy_export_token_is_the_only_way_to_fetch() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // 标记交付后不能重复交付
-    let (st, _) = env
-        .call(
-            "POST",
-            &format!("/api/g14/privacy/requests/{id}/fulfill"),
-            Some(&mod_token),
-            Some(json!({"reason":"已交付"})),
-        )
-        .await;
-    assert_eq!(st, StatusCode::OK);
     let (st, body) = env
         .call(
             "POST",

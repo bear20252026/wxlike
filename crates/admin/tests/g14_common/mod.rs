@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use wxlike_admin::commerce::FixtureMoneyPort;
 use wxlike_admin::identity::FixturePort;
+use wxlike_admin::privacy_port::FixturePrivacyPort;
 use wxlike_admin::publishing::FixtureContentPort;
 use wxlike_admin::rbac::Role;
 use wxlike_admin::{AccountStore, App, PlatformRead, Store};
@@ -40,6 +41,7 @@ pub struct Env {
     pub identity: Arc<FixturePort>,
     pub content: Arc<FixtureContentPort>,
     pub money: Arc<FixtureMoneyPort>,
+    pub privacy: Arc<FixturePrivacyPort>,
     secrets: HashMap<String, String>,
     tokens: HashMap<String, String>,
 }
@@ -62,6 +64,7 @@ impl Env {
         let identity = Arc::new(FixturePort::new());
         let content = Arc::new(FixtureContentPort::new());
         let money = Arc::new(FixtureMoneyPort::new());
+        let privacy = Arc::new(FixturePrivacyPort::new());
         let app = App::assemble_with_ports(
             PlatformRead::open(&platform_db).unwrap(),
             accounts,
@@ -70,6 +73,7 @@ impl Env {
             identity.clone(),
             content.clone(),
             money.clone(),
+            privacy.clone(),
         );
 
         let mut secrets = HashMap::new();
@@ -87,6 +91,7 @@ impl Env {
             identity,
             content,
             money,
+            privacy,
             secrets,
             tokens: HashMap::new(),
         }

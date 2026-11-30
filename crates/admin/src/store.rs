@@ -23,12 +23,22 @@ use crate::error::Result;
 /// 迁移正本。内嵌进二进制：部署时不需要额外分发 .sql 文件。
 pub const UP_SQL: &str = include_str!("../migrations/0001_g14_ops.sql");
 
+/// M-07：隐私证据表（域侧作业句柄 / 终态 / 产物 / 一次性领取）。
+pub const UP_SQL_V2: &str = include_str!("../migrations/0002_privacy_evidence.sql");
+
 /// 回滚脚本。同样内嵌，供 `Store::rollback_all`（运维/测试）使用。
 pub const DOWN_SQL: &str = include_str!("../migrations/0001_g14_ops.down.sql");
 
+/// M-07 的回滚（先删证据表，再走 0001 的回滚）。
+pub const DOWN_SQL_V2: &str = include_str!("../migrations/0002_privacy_evidence.down.sql");
+
 /// 本进程认识的 schema 版本。`PRAGMA user_version` 比它大 = 有新版本进程写过
 /// 这份库，旧进程不该继续猜结构。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// 逐版迁移：`found < version` 才跑。每一步自带 `PRAGMA user_version`，
+/// 因此"从 0 升到 2"与"从 1 升到 2"走的是同一段脚本，不另写分支。
+const MIGRATIONS: &[(i64, &str)] = &[(1, UP_SQL), (2, UP_SQL_V2)];
 
 const CONNECTION_PRAGMAS: &str = concat!(
     "PRAGMA journal_mode = WAL;\n",
@@ -70,8 +80,10 @@ impl Store {
                  拒绝在更新的库上按旧结构写数据（换新版本二进制再起）"
             )));
         }
-        if found < SCHEMA_VERSION {
-            conn.execute_batch(UP_SQL)?;
+        for (version, sql) in MIGRATIONS {
+            if found < *version {
+                conn.execute_batch(sql)?;
+            }
         }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -128,7 +140,9 @@ impl Store {
 
     /// 执行回滚脚本。**会丢数据**，只给测试与人工回滚用（生产先快照）。
     pub fn rollback_all(&self) -> Result<()> {
-        self.lock().execute_batch(DOWN_SQL)?;
+        let conn = self.lock();
+        conn.execute_batch(DOWN_SQL_V2)?;
+        conn.execute_batch(DOWN_SQL)?;
         Ok(())
     }
 
@@ -168,11 +182,14 @@ mod tests {
             "g14_recon_diff",
             "g14_job",
             "g14_privacy_request",
+            "g14_privacy_evidence",
         ] {
             assert!(before.iter().any(|t| t == want), "缺表 {want}");
         }
         // 再跑一遍迁移：不该报错，也不该多出表
-        store.lock().execute_batch(UP_SQL).unwrap();
+        for (_, sql) in MIGRATIONS {
+            store.lock().execute_batch(sql).unwrap();
+        }
         assert_eq!(store.tables().unwrap(), before);
     }
 
@@ -198,7 +215,9 @@ mod tests {
             .unwrap();
         assert_eq!(keep, 1);
         // 回滚后还能重新迁移（降级-升级往返）
-        store.lock().execute_batch(UP_SQL).unwrap();
+        for (_, sql) in MIGRATIONS {
+            store.lock().execute_batch(sql).unwrap();
+        }
         assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
     }
 

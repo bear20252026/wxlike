@@ -27,7 +27,7 @@
 //! `domain::identity_admin`，handler 只负责 HTTP 形状与 `spawn_blocking`。
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -51,6 +51,18 @@ pub fn routes() -> Router<PlatformState> {
             post(revoke_device),
         )
         .route("/api/admin/identity/groups/{id}/govern", post(govern_group))
+        .route(
+            "/api/admin/identity/users/{id}/privacy/{kind}",
+            post(privacy_start),
+        )
+        .route(
+            "/api/admin/identity/users/{id}/privacy/jobs/{job}",
+            get(privacy_job),
+        )
+        .route(
+            "/api/admin/identity/users/{id}/privacy/jobs/{job}/artifact",
+            get(privacy_artifact),
+        )
         .route("/api/admin/identity/users/{id}", get(user_metadata_view))
         .route(
             "/api/admin/identity/devices/{id}",
@@ -202,6 +214,88 @@ async fn govern_group(
         Ok(Err(err)) => Err(err),
         Err(err) => Err(join_err(err)),
     }
+}
+
+#[derive(Deserialize)]
+pub struct PrivacyStartBody {
+    pub reason: String,
+    pub actor: String,
+    #[serde(default)]
+    pub trace: String,
+}
+
+/// `POST /api/admin/identity/users/{id}/privacy/{export|delete}`：管理端发起隐私作业。
+///
+/// 导出只排队，打包由域侧 worker 完成；注销当场撤销全部会话并在事务里清数据。
+/// 响应带作业 handle，管理端必须拿它去复读终态，不能凭 202 就标记完成。
+async fn privacy_start(
+    State(platform): State<PlatformState>,
+    Path((id, kind)): Path<(String, String)>,
+    operator: AdminAuthSession,
+    ApiJson(body): ApiJson<PrivacyStartBody>,
+) -> Result<Json<crate::domain::identity_admin::AdminPrivacyJobView>, ApiError> {
+    let ran = tokio::task::spawn_blocking(move || {
+        platform.admin_privacy_start(
+            &operator.token,
+            &id,
+            &kind,
+            &body.actor,
+            &body.reason,
+            &body.trace,
+        )
+    })
+    .await;
+    match ran {
+        Ok(Ok(view)) => Ok(Json(view)),
+        Ok(Err(err)) => Err(err),
+        Err(err) => Err(join_err(err)),
+    }
+}
+
+/// `GET /api/admin/identity/users/{id}/privacy/jobs/{job}`：复读作业终态。
+async fn privacy_job(
+    State(platform): State<PlatformState>,
+    Path((id, job)): Path<(String, String)>,
+    operator: AdminAuthSession,
+) -> Result<Json<crate::domain::identity_admin::AdminPrivacyJobView>, ApiError> {
+    let ran =
+        tokio::task::spawn_blocking(move || platform.admin_privacy_job(&operator.token, &id, &job))
+            .await;
+    match ran {
+        Ok(Ok(view)) => Ok(Json(view)),
+        Ok(Err(err)) => Err(err),
+        Err(err) => Err(join_err(err)),
+    }
+}
+
+/// `GET /api/admin/identity/users/{id}/privacy/jobs/{job}/artifact`：取产物原文。
+///
+/// 未完成 → 409（`artifact only exists after done`）；产物摘要取不到 → 404。
+/// 这条路由**不**落一次性链接：adminx 领到字节后自己按一次性令牌发给申请者。
+async fn privacy_artifact(
+    State(platform): State<PlatformState>,
+    Path((id, job)): Path<(String, String)>,
+    operator: AdminAuthSession,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], Vec<u8>), ApiError> {
+    let token = operator.token.clone();
+    let p = platform.clone();
+    let sha =
+        tokio::task::spawn_blocking(move || p.admin_privacy_artifact_ref(&token, &id, &job)).await;
+    let (kind, reference) = match sha {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err)) => return Err(err),
+        Err(err) => return Err(join_err(err)),
+    };
+    // 注销的产物是每域清点摘要本身；导出的产物是媒体仓里的内容摘要。
+    let bytes = if kind == "delete" {
+        reference.into_bytes()
+    } else {
+        platform
+            .admin_job_artifact(&reference)
+            .await
+            .map_err(ApiError::from)?
+    };
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes))
 }
 
 /// `GET /api/admin/identity/users/{id}`：管理员元数据视图（白名单投影，

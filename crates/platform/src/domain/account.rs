@@ -374,6 +374,18 @@ impl Platform {
         bytes.ok_or(PlatformError::NotFound)
     }
 
+    /// M-07：管理端按作业产物摘要取件（导出文档 / 注销清理摘要）。
+    ///
+    /// 与 [`Self::take_export_download`] 的区别只在**谁持有凭据**：那边兑换的是
+    /// 用户手上的单次链接，这边是 adminx 在后台会话里核过 Admin audience 之后
+    /// 的一次读。产物仍按内容摘要取，产物不在就是 404，不编空包。
+    pub(crate) async fn admin_job_artifact(&self, artifact: &str) -> Result<Vec<u8>> {
+        if artifact.is_empty() {
+            return Err(PlatformError::Internal("job artifact missing".to_string()));
+        }
+        self.read_artifact(artifact).await
+    }
+
     /// 落注销标记并撤销全部会话/刷新链/step-up。返回作业与撤销的会话数。
     ///
     /// 三种状态分得很清楚，**没有"静默再做一遍"**：

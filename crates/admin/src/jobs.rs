@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rusqlite::{params, Row};
+use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -25,6 +25,7 @@ use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
 use crate::identity::PlatformPort;
 use crate::offload::offload;
+use crate::privacy_port::{DomainPrivacyJob, SharedPrivacyPort};
 use crate::rbac::Role;
 use crate::read::{kind_state_clause, now_ms, paging, Paged};
 use crate::store::Store;
@@ -562,13 +563,40 @@ pub struct PrivacyRequest {
     pub fulfilled_at: Option<i64>,
     pub expires_at: i64,
     pub note: String,
+    /// M-07：域侧作业句柄。空 = 还没发起（发起失败时本地票据会回滚）。
+    pub domain_job_id: String,
+    /// 域侧原文：`queued` / `running` / `done` / `failed`。
+    pub domain_state: String,
+    /// 产物摘要与体积；`artifact_ready` 才是"能取件"。
+    pub artifact_sha: String,
+    pub artifact_bytes: i64,
+    pub artifact_ready: bool,
+    /// 一次性令牌被兑换的时间。第二次兑换直接拒。
+    pub claimed_at: Option<i64>,
 }
 
+/// 隐私请求的读列：票据字段 + 证据字段（LEFT JOIN，历史票据没有证据行）。
+const PRIVACY_COLS: &str = "r.id, r.user_id, r.kind, r.state, r.requested_by, r.requested_at, \
+    r.fulfilled_at, r.expires_at, r.note, COALESCE(e.domain_job_id, ''), \
+    COALESCE(e.domain_state, ''), COALESCE(e.artifact_sha, ''), \
+    COALESCE(e.artifact_size, 0), e.artifact IS NOT NULL, e.claimed_at";
+
+const PRIVACY_FROM: &str =
+    " FROM g14_privacy_request r LEFT JOIN g14_privacy_evidence e ON e.request_id = r.id";
+
+/// 隐私申请/交付。M-07 之后这里**不再**只看自己的状态机：
+///
+/// * `request` 当场把作业发起给域侧（平台 `privacy/export|delete`），回执的
+///   `job_id` 落进证据表；发起失败就删掉本地票据，不留"排队中"的假象；
+/// * `fulfill` 前必须 `refresh` 到 `domain_state = done` 且产物就绪，
+///   否则拒——"显示完成"不能先于"真的导出/真的清理"；
+/// * `claim` 在同一个锁里验令牌、验状态、记 `claimed_at`，第二次兑换 403。
 #[derive(Clone)]
 pub struct PrivacyService {
     store: Store,
     audit: AuditLog,
     stepup: crate::auth::StepUp,
+    port: SharedPrivacyPort,
 }
 
 /// 令牌只回一次，库里只存哈希。
@@ -577,16 +605,22 @@ fn token_hash(token: &str) -> String {
 }
 
 impl PrivacyService {
-    pub fn new(store: Store, audit: AuditLog, stepup: crate::auth::StepUp) -> Self {
+    pub fn new(
+        store: Store,
+        audit: AuditLog,
+        stepup: crate::auth::StepUp,
+        port: SharedPrivacyPort,
+    ) -> Self {
         Self {
             store,
             audit,
             stepup,
+            port,
         }
     }
 
-    /// 申请。返回 (请求, 明文令牌)——令牌只在这里出现一次。
-    pub fn request(
+    /// 申请并当场发起域侧作业。返回 (请求, 明文令牌)——令牌只在这里出现一次。
+    pub async fn request(
         &self,
         actor: &str,
         role: Role,
@@ -620,82 +654,141 @@ impl PrivacyService {
             fulfilled_at: None,
             expires_at: now + PRIVACY_TOKEN_TTL_MS,
             note: reason.trim().to_string(),
+            domain_job_id: String::new(),
+            domain_state: String::new(),
+            artifact_sha: String::new(),
+            artifact_bytes: 0,
+            artifact_ready: false,
+            claimed_at: None,
         };
-        self.insert_request(&request, &token)?;
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "privacy.request",
-                "privacy_request",
-                &request.id,
-            )
-            .reason(&request.note)
-            .trace(trace)
-            .after(serde_json::json!({"user_id": request.user_id, "kind": request.kind})),
-        )?;
-        Ok((request, token))
+        let insert = request.clone();
+        let token_for_db = token.clone();
+        self.store
+            .blocking(move |c| insert_privacy_row(c, &insert, &token_for_db))
+            .await?;
+
+        // 真发起。域侧不可达 → 删掉刚写的票据：不能留一条"排队中"却永远不动的记录。
+        match self
+            .port
+            .start(&request.user_id, kind, actor, &request.note, trace)
+            .await
+        {
+            Ok(job) => {
+                let id = request.id.clone();
+                let domain_job_id = job.job_id.clone();
+                self.store
+                    .blocking(move |c| attach_domain_job(c, &id, &job))
+                    .await?;
+                self.audit.append(
+                    Draft::new(
+                        actor,
+                        role.as_str(),
+                        "privacy.request",
+                        "privacy_request",
+                        &request.id,
+                    )
+                    .reason(request.note.clone())
+                    .trace(trace)
+                    .after(serde_json::json!({
+                        "user_id": request.user_id,
+                        "kind": request.kind,
+                        "domain_job_id": domain_job_id,
+                    })),
+                )?;
+                let stored = self.get(&request.id)?.unwrap_or(request);
+                Ok((stored, token))
+            }
+            Err(err) => {
+                let id = request.id.clone();
+                let _ = self
+                    .store
+                    .blocking(move |c| {
+                        c.execute("DELETE FROM g14_privacy_request WHERE id = ?1", [&id])?;
+                        Ok(())
+                    })
+                    .await;
+                let _ = self.audit.append(
+                    Draft::new(
+                        actor,
+                        role.as_str(),
+                        "privacy.request",
+                        "privacy_request",
+                        &request.id,
+                    )
+                    .reason(request.note.clone())
+                    .trace(trace)
+                    .outcome(Outcome::Failed)
+                    .after(serde_json::json!({"error": err.to_string()})),
+                );
+                Err(err)
+            }
+        }
     }
 
-    fn insert_request(&self, request: &PrivacyRequest, token: &str) -> Result<()> {
-        self.store.lock().execute(
-            "INSERT INTO g14_privacy_request (id, user_id, kind, state, token_hash, requested_by, \
-             requested_at, fulfilled_at, expires_at, note) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?8,?9)",
-            params![
-                request.id,
-                request.user_id,
-                request.kind,
-                request.state,
-                token_hash(token),
-                request.requested_by,
-                request.requested_at,
-                request.expires_at,
-                request.note
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// 凭令牌领取。令牌错、过期、已领取都会拒——不给"猜对了"和"过期了"以外的区分。
-    pub fn claim(&self, id: &str, token: &str) -> Result<PrivacyRequest> {
+    /// 复读域侧终态；`done` 时把产物原文取回并落证据（摘要 + 体积 + 字节）。
+    ///
+    /// 体积校验是硬条件：域侧回执说 N 字节，拿到的就必须是 N 字节——
+    /// 少一个字节都可能是截断的导出，不能当成功。
+    pub async fn refresh(&self, id: &str) -> Result<PrivacyRequest> {
         crate::upstream::check_target(id)?;
-        let conn = self.store.lock();
-        let row = conn
-            .query_row(
-                "SELECT id, user_id, kind, state, token_hash, requested_by, requested_at, \
-                 fulfilled_at, expires_at, note FROM g14_privacy_request WHERE id = ?1",
-                [id],
-                |r| {
-                    Ok((
-                        PrivacyRequest {
-                            id: r.get(0)?,
-                            user_id: r.get(1)?,
-                            kind: r.get(2)?,
-                            state: r.get(3)?,
-                            requested_by: r.get(5)?,
-                            requested_at: r.get(6)?,
-                            fulfilled_at: r.get(7)?,
-                            expires_at: r.get(8)?,
-                            note: r.get(9)?,
-                        },
-                        r.get::<_, String>(4)?,
-                    ))
-                },
-            )
-            .map_err(|_| AdminError::NotFound)?;
-        let (request, stored_hash) = row;
-        if token_hash(token) != stored_hash {
-            return Err(AdminError::Forbidden("令牌不对".into()));
+        let request = self.get(id)?.ok_or(AdminError::NotFound)?;
+        if request.domain_job_id.is_empty() {
+            return Err(AdminError::bad_input(
+                "这条请求没有域侧作业句柄：先发起作业，不能凭票据标记完成",
+            ));
         }
-        if request.expires_at <= now_ms() {
-            return Err(AdminError::Forbidden("令牌已过期，重新申请".into()));
+        let job = self
+            .port
+            .job(&request.user_id, &request.domain_job_id)
+            .await?;
+        if job.status == "done" {
+            let bytes = self
+                .port
+                .artifact(&request.user_id, &request.domain_job_id)
+                .await?;
+            if bytes.is_empty() {
+                return Err(AdminError::bad_input(
+                    "域侧作业 done 但产物为空：不是一次成功交付",
+                ));
+            }
+            if job.bytes > 0 && bytes.len() as i64 != job.bytes {
+                return Err(AdminError::bad_input(format!(
+                    "产物体量对不上：域侧回执 {} 字节，实际取到 {} 字节",
+                    job.bytes,
+                    bytes.len()
+                )));
+            }
+            let sha = hex::encode(Sha256::digest(&bytes));
+            let size = bytes.len() as i64;
+            let id_owned = id.to_string();
+            self.store
+                .blocking(move |c| {
+                    c.execute(
+                        "UPDATE g14_privacy_evidence SET domain_state = 'done', artifact_sha = ?2, \
+                         artifact_size = ?3, artifact = ?4, fetched_at = ?5 WHERE request_id = ?1",
+                        params![id_owned, sha, size, bytes, now_ms()],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+        } else {
+            let id_owned = id.to_string();
+            let state = job.status.clone();
+            self.store
+                .blocking(move |c| {
+                    c.execute(
+                        "UPDATE g14_privacy_evidence SET domain_state = ?2 WHERE request_id = ?1",
+                        params![id_owned, state],
+                    )?;
+                    Ok(())
+                })
+                .await?;
         }
-        Ok(request)
+        self.get(id)?.ok_or(AdminError::NotFound)
     }
 
-    /// 标记已交付。删除请求在这里只是"处理完"，真实删除由域侧执行并回执。
-    pub fn fulfill(
+    /// 标记已交付。**只有域侧 `done` + 产物就绪才允许**；否则拒。
+    pub async fn fulfill(
         &self,
         actor: &str,
         role: Role,
@@ -705,20 +798,57 @@ impl PrivacyService {
     ) -> Result<PrivacyRequest> {
         auth::require(role, Resource::Privacy, Action::Write)?;
         crate::upstream::check_target(id)?;
-        let now = now_ms();
-        let changed = self.store.lock().execute(
-            "UPDATE g14_privacy_request SET state = 'fulfilled', fulfilled_at = ?2, \
-             note = CASE WHEN ?3 = '' THEN note ELSE ?3 END WHERE id = ?1 AND state = 'pending'",
-            params![id, now, note],
-        )?;
-        let request = self.get(id)?.ok_or(AdminError::NotFound)?;
-        if changed == 0 {
-            // 没有行被改 = 已经处理过（或不存在）。不能靠"再看一眼是 fulfilled"糊过去。
+        let current = self.get(id)?.ok_or(AdminError::NotFound)?;
+        if current.state != "pending" {
             return Err(AdminError::bad_input(format!(
                 "请求状态是 {}：只有 pending 能标记交付",
-                request.state
+                current.state
             )));
         }
+        let refreshed = self.refresh(id).await?;
+        if refreshed.domain_state != "done" {
+            return Err(AdminError::bad_input(format!(
+                "域侧作业还在 {}：导出未完成 / 数据未清理前不能标记交付",
+                if refreshed.domain_state.is_empty() {
+                    "未发起"
+                } else {
+                    refreshed.domain_state.as_str()
+                }
+            )));
+        }
+        if !refreshed.artifact_ready {
+            return Err(AdminError::bad_input(
+                "域侧作业 done 但没有产物：拒绝把空结果当交付",
+            ));
+        }
+        let now = now_ms();
+        let evidence = format!(
+            "domain_job={} state=done artifact_sha={} bytes={}",
+            refreshed.domain_job_id, refreshed.artifact_sha, refreshed.artifact_bytes
+        );
+        let merged = if note.trim().is_empty() {
+            evidence
+        } else {
+            format!("{} | {}", note.trim(), evidence)
+        };
+        let id_owned = id.to_string();
+        let merged_for_db = merged.clone();
+        let changed = self
+            .store
+            .blocking(move |c| {
+                Ok(c.execute(
+                    "UPDATE g14_privacy_request SET state = 'fulfilled', fulfilled_at = ?2, \
+                     note = ?3 WHERE id = ?1 AND state = 'pending'",
+                    params![id_owned, now, merged_for_db],
+                )?)
+            })
+            .await?;
+        if changed == 0 {
+            return Err(AdminError::bad_input(
+                "请求状态刚刚变了：只有 pending 能标记交付",
+            ));
+        }
+        let request = self.get(id)?.ok_or(AdminError::NotFound)?;
         self.audit.append(
             Draft::new(
                 actor,
@@ -727,15 +857,67 @@ impl PrivacyService {
                 "privacy_request",
                 id,
             )
-            .reason(if note.is_empty() {
-                "交付完成"
-            } else {
-                note
-            })
+            .reason(merged.clone())
             .trace(trace)
-            .after(serde_json::json!({"state": "fulfilled"})),
+            .after(serde_json::json!({
+                "state": "fulfilled",
+                "domain_job_id": request.domain_job_id,
+                "artifact_sha": request.artifact_sha,
+                "artifact_bytes": request.artifact_bytes,
+            })),
         )?;
         Ok(request)
+    }
+
+    /// 凭令牌取件。只发一次：令牌错、过期、未交付、已领取都拒。
+    pub fn claim(&self, id: &str, token: &str) -> Result<(PrivacyRequest, Vec<u8>)> {
+        crate::upstream::check_target(id)?;
+        let conn = self.store.lock();
+        let stored_hash: String = conn
+            .query_row(
+                "SELECT token_hash FROM g14_privacy_request WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(|_| AdminError::NotFound)?;
+        let request = conn
+            .query_row(
+                &format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.id = ?1"),
+                [id],
+                row_to_privacy,
+            )
+            .map_err(|_| AdminError::NotFound)?;
+        if token_hash(token) != stored_hash {
+            return Err(AdminError::Forbidden("令牌不对".into()));
+        }
+        if request.expires_at <= now_ms() {
+            return Err(AdminError::Forbidden("令牌已过期，重新申请".into()));
+        }
+        if request.state != "fulfilled" {
+            return Err(AdminError::bad_input(format!(
+                "请求状态是 {}：域侧作业完成并交付后才能取件",
+                request.state
+            )));
+        }
+        let artifact: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT artifact FROM g14_privacy_evidence WHERE request_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(bytes) = artifact else {
+            return Err(AdminError::bad_input("没有产物：拒绝返回空文件充当交付"));
+        };
+        let changed = conn.execute(
+            "UPDATE g14_privacy_evidence SET claimed_at = ?2 \
+             WHERE request_id = ?1 AND claimed_at IS NULL",
+            params![id, now_ms()],
+        )?;
+        if changed == 0 {
+            return Err(AdminError::Forbidden("令牌已使用或已过期".into()));
+        }
+        Ok((request, bytes))
     }
 
     pub fn get(&self, id: &str) -> Result<Option<PrivacyRequest>> {
@@ -743,34 +925,71 @@ impl PrivacyService {
         let conn = self.store.lock();
         Ok(conn
             .query_row(
-                "SELECT id, user_id, kind, state, requested_by, requested_at, fulfilled_at, \
-                 expires_at, note FROM g14_privacy_request WHERE id = ?1",
+                &format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.id = ?1"),
                 [id],
                 row_to_privacy,
             )
-            .ok())
+            .optional()?)
     }
 
     pub fn list(&self, user_id: Option<&str>) -> Result<Vec<PrivacyRequest>> {
         let conn = self.store.lock();
-        let (sql, args): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match user_id {
+        let (sql, args): (String, Vec<Box<dyn rusqlite::ToSql>>) = match user_id {
             Some(u) => (
-                "SELECT id, user_id, kind, state, requested_by, requested_at, fulfilled_at, \
-                 expires_at, note FROM g14_privacy_request WHERE user_id = ?1 ORDER BY requested_at DESC",
+                format!(
+                    "SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.user_id = ?1 \
+                     ORDER BY r.requested_at DESC"
+                ),
                 vec![Box::new(u.to_string()) as Box<dyn rusqlite::ToSql>],
             ),
             None => (
-                "SELECT id, user_id, kind, state, requested_by, requested_at, fulfilled_at, \
-                 expires_at, note FROM g14_privacy_request ORDER BY requested_at DESC",
+                format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} ORDER BY r.requested_at DESC"),
                 Vec::<Box<dyn rusqlite::ToSql>>::new(),
             ),
         };
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(args), row_to_privacy)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+}
+
+/// 写票据行（不含证据）。抽成自由函数是为了能整段进 `Store::blocking`。
+fn insert_privacy_row(
+    c: &mut rusqlite::Connection,
+    request: &PrivacyRequest,
+    token: &str,
+) -> Result<()> {
+    c.execute(
+        "INSERT INTO g14_privacy_request (id, user_id, kind, state, token_hash, requested_by, \
+         requested_at, fulfilled_at, expires_at, note) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?8,?9)",
+        params![
+            request.id,
+            request.user_id,
+            request.kind,
+            request.state,
+            token_hash(token),
+            request.requested_by,
+            request.requested_at,
+            request.expires_at,
+            request.note
+        ],
+    )?;
+    Ok(())
+}
+
+/// 域侧回执落到证据行。`kind` 用域侧回答的（回执是权威），不用本地猜的。
+fn attach_domain_job(c: &mut rusqlite::Connection, id: &str, job: &DomainPrivacyJob) -> Result<()> {
+    c.execute(
+        "INSERT INTO g14_privacy_evidence (request_id, domain_job_id, domain_kind, domain_state) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(request_id) DO UPDATE SET domain_job_id = excluded.domain_job_id, \
+         domain_kind = excluded.domain_kind, domain_state = excluded.domain_state",
+        params![id, job.job_id, job.kind, job.status],
+    )?;
+    Ok(())
 }
 
 fn row_to_privacy(row: &Row<'_>) -> rusqlite::Result<PrivacyRequest> {
@@ -784,6 +1003,12 @@ fn row_to_privacy(row: &Row<'_>) -> rusqlite::Result<PrivacyRequest> {
         fulfilled_at: row.get(6)?,
         expires_at: row.get(7)?,
         note: row.get(8)?,
+        domain_job_id: row.get(9)?,
+        domain_state: row.get(10)?,
+        artifact_sha: row.get(11)?,
+        artifact_bytes: row.get(12)?,
+        artifact_ready: row.get(13)?,
+        claimed_at: row.get(14)?,
     })
 }
 
@@ -894,6 +1119,7 @@ impl RateLimiter {
 mod tests {
     use super::*;
     use crate::identity::FixturePort;
+    use crate::privacy_port::FixturePrivacyPort;
 
     fn open_stepup(store: &Store, actor: &str) {
         store
@@ -905,25 +1131,34 @@ mod tests {
             .unwrap();
     }
 
-    fn services() -> (JobService, PrivacyService, Arc<FixturePort>, Store) {
+    fn services() -> (
+        JobService,
+        PrivacyService,
+        Arc<FixturePort>,
+        Store,
+        Arc<FixturePrivacyPort>,
+    ) {
         let store = Store::open_memory().unwrap();
         let audit = AuditLog::new(store.clone());
         let port = Arc::new(FixturePort::new());
+        let privacy_port = Arc::new(FixturePrivacyPort::new());
         (
             JobService::new(store.clone(), audit.clone(), port.clone()),
             PrivacyService::new(
                 store.clone(),
                 audit,
                 crate::auth::StepUp::new(store.clone()),
+                privacy_port.clone(),
             ),
             port,
             store,
+            privacy_port,
         )
     }
 
     #[test]
     fn retry_resumes_the_same_job_instead_of_creating_a_new_one() {
-        let (jobs, _p, _port, _store) = services();
+        let (jobs, _p, _port, _store, _pv) = services();
         let job = jobs.enqueue("transcode", "media_1").unwrap();
         jobs.finish(&job.id, false, "worker crashed").unwrap();
         let failed = jobs.job(&job.id).unwrap().unwrap();
@@ -942,7 +1177,7 @@ mod tests {
 
     #[test]
     fn succeeded_jobs_cannot_be_retried() {
-        let (jobs, _p, _port, _s) = services();
+        let (jobs, _p, _port, _s, _pv) = services();
         let job = jobs.enqueue("push", "msg_1").unwrap();
         jobs.finish(&job.id, true, "").unwrap();
         let err = jobs
@@ -953,7 +1188,7 @@ mod tests {
 
     #[test]
     fn cancel_is_terminal_and_idempotent() {
-        let (jobs, _p, _port, _s) = services();
+        let (jobs, _p, _port, _s, _pv) = services();
         let job = jobs.enqueue("sync", "batch_9").unwrap();
         let cancelled = jobs.cancel("ops", Role::Moderator, "t1", &job.id).unwrap();
         assert_eq!(cancelled.state, "cancelled");
@@ -982,14 +1217,14 @@ mod tests {
 
     #[test]
     fn unknown_job_kind_is_refused() {
-        let (jobs, _p, _port, _s) = services();
+        let (jobs, _p, _port, _s, _pv) = services();
         let err = jobs.enqueue("rm -rf /", "x").unwrap_err();
         assert!(err.to_string().contains("未知作业类型"), "{err}");
     }
 
     #[test]
     fn empty_job_list_is_not_an_error() {
-        let (jobs, _p, _port, _s) = services();
+        let (jobs, _p, _port, _s, _pv) = services();
         let page = jobs.list(&JobFilter::default()).unwrap();
         assert_eq!(page.total, 0);
         assert!(page.rows.is_empty());
@@ -997,7 +1232,7 @@ mod tests {
 
     #[tokio::test]
     async fn batch_records_receipts_and_can_be_cancelled_midway() {
-        let (jobs, _p, port, store) = services();
+        let (jobs, _p, port, store, _pv) = services();
         port.set_delay_ms(30);
         // 让取消在水合前生效：开启窗口与角色
         store
@@ -1034,7 +1269,7 @@ mod tests {
 
     #[tokio::test]
     async fn batch_failure_is_reported_per_item_not_swallowed() {
-        let (jobs, _p, port, store) = services();
+        let (jobs, _p, port, store, _pv) = services();
         store
             .lock()
             .execute(
@@ -1068,7 +1303,7 @@ mod tests {
 
     #[tokio::test]
     async fn batch_requires_destructive_permission_and_a_reason() {
-        let (jobs, _p, _port, _s) = services();
+        let (jobs, _p, _port, _s, _pv) = services();
         let err = jobs
             .run_batch("ops", Role::Viewer, "t", "理由", &["u1".to_string()])
             .await
@@ -1086,9 +1321,9 @@ mod tests {
         assert!(err.to_string().contains("为空"), "{err}");
     }
 
-    #[test]
-    fn privacy_token_is_returned_once_and_expires() {
-        let (_jobs, privacy, _p, store) = services();
+    #[tokio::test]
+    async fn privacy_download_needs_a_done_domain_job_and_is_single_use() {
+        let (_jobs, privacy, _p, store, pv) = services();
         open_stepup(&store, "ops");
         let (req, token) = privacy
             .request(
@@ -1099,22 +1334,101 @@ mod tests {
                 PrivacyKind::Export,
                 "用户本人申请",
             )
+            .await
             .unwrap();
         assert!(token.starts_with("prv_"));
+        // 申请当场就把作业发起了（理由/操作者都要到域侧）
+        assert_eq!(req.domain_state, "queued");
+        assert_eq!(pv.starts().len(), 1);
+        assert_eq!(pv.starts()[0].0, "u_9");
+        assert_eq!(pv.starts()[0].2, "ops");
         // 明文不落库
         let dump = serde_json::to_string(&privacy.list(None).unwrap()).unwrap();
         assert!(!dump.contains(&token), "库/列表里不能有令牌明文");
 
-        // 正确令牌可领取
-        assert_eq!(privacy.claim(&req.id, &token).unwrap().user_id, "u_9");
+        // 域侧没跑完 → 不能标记交付；票据仍是 pending
+        let err = privacy
+            .fulfill("ops", Role::Superadmin, "t2", &req.id, "提前交付")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("域侧作业还在"), "{err}");
+        assert_eq!(privacy.get(&req.id).unwrap().unwrap().state, "pending");
+
+        // 域侧 done + 产物 → 交付成功，产物原文取得到
+        let artifact = br#"{"user_id":"u_9","scopes":["profile"]}"#.to_vec();
+        pv.finish(&req.domain_job_id, artifact.clone());
+        let done = privacy
+            .fulfill("ops", Role::Superadmin, "t3", &req.id, "已交付")
+            .await
+            .unwrap();
+        assert_eq!(done.state, "fulfilled");
+        assert!(done.artifact_ready);
+        assert_eq!(done.artifact_bytes, artifact.len() as i64);
+        assert!(done.note.contains("domain_job="), "{}", done.note);
+
+        let (_, bytes) = privacy.claim(&req.id, &token).unwrap();
+        assert_eq!(bytes, artifact);
+        // 第二次兑换同一令牌：403
+        let err = privacy.claim(&req.id, &token).unwrap_err();
+        assert!(matches!(err, AdminError::Forbidden(_)), "{err:?}");
         // 错误令牌拒
         let err = privacy.claim(&req.id, "prv_wrong").unwrap_err();
         assert!(matches!(err, AdminError::Forbidden(_)), "{err:?}");
     }
 
-    #[test]
-    fn privacy_export_needs_superadmin_and_delete_needs_destructive() {
-        let (_jobs, privacy, _p, store) = services();
+    #[tokio::test]
+    async fn privacy_request_failure_leaves_no_phantom_ticket() {
+        let (_jobs, privacy, _p, store, pv) = services();
+        open_stepup(&store, "root");
+        pv.fail_next_start();
+        let err = privacy
+            .request(
+                "root",
+                Role::Superadmin,
+                "t",
+                "u_9",
+                PrivacyKind::Export,
+                "申请",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AdminError::Upstream { status: 503, .. }),
+            "{err:?}"
+        );
+        assert!(
+            privacy.list(None).unwrap().is_empty(),
+            "发起失败不能留下票据"
+        );
+    }
+
+    #[tokio::test]
+    async fn privacy_fulfill_refuses_a_failed_domain_job() {
+        let (_jobs, privacy, _p, store, pv) = services();
+        open_stepup(&store, "root");
+        let (req, _token) = privacy
+            .request(
+                "root",
+                Role::Superadmin,
+                "t",
+                "u_9",
+                PrivacyKind::Delete,
+                "本人注销",
+            )
+            .await
+            .unwrap();
+        pv.fail(&req.domain_job_id, "wallet balance remains");
+        let err = privacy
+            .fulfill("root", Role::Superadmin, "t2", &req.id, "清理完成")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("failed"), "{err}");
+        assert_eq!(privacy.get(&req.id).unwrap().unwrap().state, "pending");
+    }
+
+    #[tokio::test]
+    async fn privacy_export_needs_superadmin_and_delete_needs_destructive() {
+        let (_jobs, privacy, _p, store, _pv) = services();
         open_stepup(&store, "ops");
         open_stepup(&store, "root");
         let err = privacy
@@ -1126,6 +1440,7 @@ mod tests {
                 PrivacyKind::Export,
                 "申请",
             )
+            .await
             .unwrap_err();
         assert!(err.to_string().contains("superadmin"), "{err}");
         let err = privacy
@@ -1137,6 +1452,7 @@ mod tests {
                 PrivacyKind::Delete,
                 "申请",
             )
+            .await
             .unwrap_err();
         assert!(err.to_string().contains("superadmin"), "{err}");
         // superadmin 两种都能发起
@@ -1149,12 +1465,13 @@ mod tests {
                 PrivacyKind::Export,
                 "申请"
             )
+            .await
             .is_ok());
     }
 
-    #[test]
-    fn fulfilled_privacy_request_cannot_be_fulfilled_twice() {
-        let (_jobs, privacy, _p, store) = services();
+    #[tokio::test]
+    async fn fulfilled_privacy_request_cannot_be_fulfilled_twice() {
+        let (_jobs, privacy, _p, store, pv) = services();
         open_stepup(&store, "root");
         let (req, _token) = privacy
             .request(
@@ -1165,19 +1482,23 @@ mod tests {
                 PrivacyKind::Export,
                 "申请",
             )
+            .await
             .unwrap();
+        pv.finish(&req.domain_job_id, b"{}".to_vec());
         privacy
-            .fulfill("root", Role::Moderator, "t2", &req.id, "已交付")
+            .fulfill("root", Role::Superadmin, "t2", &req.id, "已交付")
+            .await
             .unwrap();
         let err = privacy
-            .fulfill("root", Role::Moderator, "t3", &req.id, "再交付")
+            .fulfill("root", Role::Superadmin, "t3", &req.id, "再交付")
+            .await
             .unwrap_err();
         assert!(err.to_string().contains("fulfilled"), "{err}");
     }
 
-    #[test]
-    fn health_summary_exposes_counts_and_never_secrets() {
-        let (jobs, privacy, _p, store) = services();
+    #[tokio::test]
+    async fn health_summary_exposes_counts_and_never_secrets() {
+        let (jobs, privacy, _p, store, _pv) = services();
         jobs.enqueue("import", "orders.csv").unwrap();
         open_stepup(&store, "root");
         privacy
@@ -1189,6 +1510,7 @@ mod tests {
                 PrivacyKind::Export,
                 "申请",
             )
+            .await
             .unwrap();
         let audit = AuditLog::new(store.clone());
         let summary = health_summary(&store, &audit, 1_234).unwrap();

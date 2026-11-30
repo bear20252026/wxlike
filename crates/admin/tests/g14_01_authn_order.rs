@@ -262,6 +262,10 @@ async fn privacy_download_stays_token_bound() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let id = body["request"]["id"].as_str().unwrap().to_string();
+    let job_id = body["request"]["domain_job_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let token = body["download_token"].as_str().unwrap().to_string();
 
     // 缺令牌：422 说的是"这条路由自己的凭据"，不是后台会话
@@ -313,7 +317,31 @@ async fn privacy_download_stays_token_bound() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{resp}");
 
-    // 正确的令牌才放行——这正是"它在门外"的唯一理由：凭据换了人
+    // 令牌对但还没交付：取不到（M-07：没有域侧产物不发空壳）
+    let (status, resp) = env
+        .call(
+            "GET",
+            &format!("/api/g14/privacy/requests/{id}/download?token={token}"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+
+    // 域侧作业完成 + 交付之后，令牌才放行——这正是"它在门外"的唯一理由：凭据换了人
+    env.privacy.finish(
+        &job_id,
+        br#"{"user_id":"u_51","scopes":["profile"]}"#.to_vec(),
+    );
+    let (status, resp) = env
+        .call(
+            "POST",
+            &format!("/api/g14/privacy/requests/{id}/fulfill"),
+            Some(&root),
+            Some(json!({"reason":"已交付"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
     let (status, body) = env
         .call(
             "GET",
@@ -323,7 +351,7 @@ async fn privacy_download_stays_token_bound() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["request"]["user_id"], "u_51");
+    assert_eq!(body["user_id"], "u_51");
 }
 
 /// 4a：静态运营令牌的写尝试也是越权尝试，**必须**进审计链。

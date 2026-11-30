@@ -89,6 +89,7 @@ pub mod http;
 pub mod identity;
 pub mod jobs;
 mod offload;
+pub mod privacy_port;
 pub mod publishing;
 pub mod rbac;
 pub mod read;

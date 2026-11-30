@@ -207,6 +207,42 @@
     },
     {
       "method": "POST",
+      "path": "/api/admin/identity/users/{id}/privacy/{kind}",
+      "handler": "privacy_start",
+      "module": "crates/platform/src/identity_admin.rs",
+      "auth": "admin",
+      "object": "endpoint",
+      "scope": "admin",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/identity/users/{id}/privacy/jobs/{job}",
+      "handler": "privacy_job",
+      "module": "crates/platform/src/identity_admin.rs",
+      "auth": "admin",
+      "object": "endpoint",
+      "scope": "admin",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/identity/users/{id}/privacy/jobs/{job}/artifact",
+      "handler": "privacy_artifact",
+      "module": "crates/platform/src/identity_admin.rs",
+      "auth": "admin",
+      "object": "endpoint",
+      "scope": "admin",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/admin/identity/users/{id}/unsuspend",
       "handler": "unsuspend_user",
       "module": "crates/platform/src/identity_admin.rs",
@@ -2998,6 +3034,6 @@
       ]
     }
   ],
-  "updated_at": "2026-11-19",
+  "updated_at": "2026-11-30",
   "policy": "auth 由源码扫描得出（Authed 提取器=user、require_admin/admin_ok=admin、否则 public）；check 会与源码逐条核对，手改 auth 会触发 AUTHZ-AUTH-DRIFT。tests 必须指向 tests/security 里真实存在的用例函数名；缺证据的私有端点会被 AUTHZ-NO-TEST 拦住。"
 }

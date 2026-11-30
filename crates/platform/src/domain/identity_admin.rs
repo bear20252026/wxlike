@@ -7,6 +7,8 @@
 //! 同步域 API 仍由 handler 包进 `spawn_blocking`（ADR-28）；本模块不引入
 //! `await`，事务边界保持在一次连接守卫内。
 
+use serde::Serialize;
+
 use crate::domain::qr_login::id_err;
 use crate::error::{ApiError, PlatformError};
 use crate::storage::sql_port::StorageSqlExec;
@@ -14,10 +16,47 @@ use crate::Platform;
 use wxlike_identity::governance::{
     self, AdminDeviceView, AdminUserView, GovernCommand, GovernEffect, PlatformGovernancePort,
 };
+use wxlike_identity::preferences::{Job, JobKind, JobStatus};
 use wxlike_relations::governance::{
     self as relations_governance, AdminGroupView, GroupGovernCommand, GroupGovernEffect,
     GroupGovernanceEvent,
 };
+
+/// M-07：管理端隐私作业视图。
+///
+/// 只有域侧 worker 能推进作业；这个视图把可核验的终态（状态、产物体量、失败
+/// 原因）交给 adminx，让"标记完成"必须有真实执行做前提，而不是一句 bookkeeping。
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminPrivacyJobView {
+    pub job_id: String,
+    pub user_id: String,
+    pub kind: String,
+    pub status: String,
+    pub requested_at: i64,
+    pub bytes: i64,
+    /// 产物已就绪（只有导出在 `done` 时为真）。
+    pub download_ready: bool,
+    pub error: String,
+    /// 注销起始响应才带：本次连带撤销的会话数。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked_sessions: Option<usize>,
+}
+
+impl AdminPrivacyJobView {
+    fn of(job: &Job) -> Self {
+        Self {
+            job_id: job.id.clone(),
+            user_id: job.user_id.clone(),
+            kind: job.kind.as_str().to_string(),
+            status: job.status.as_str().to_string(),
+            requested_at: job.requested_at,
+            bytes: job.bytes,
+            download_ready: job.kind == JobKind::Export && job.status == JobStatus::Done,
+            error: job.error.clone(),
+            revoked_sessions: None,
+        }
+    }
+}
 
 impl Platform {
     /// 封禁：域内即时撤销会话，平台镜像/事件经 `GovernanceLinks` 端口。
@@ -158,4 +197,124 @@ impl Platform {
         }
         Ok(effect)
     }
+
+    /// 管理端隐私作业（M-07）：Admin audience 会话校验。
+    ///
+    /// 与治理端点是同一套信任模型：`x-admin-token` 不是静态密钥，而是 identity
+    /// 域签发的管理会话令牌；受众不对（用户令牌）一律 401。
+    fn require_admin_operator(&self, operator_token: &str) -> Result<(), ApiError> {
+        let now = wxlike_core::types::now_ms() as i64;
+        self.db()
+            .with_tx(|c| {
+                wxlike_identity::session::authenticate_with(
+                    &StorageSqlExec(c),
+                    operator_token,
+                    wxlike_identity::Audience::Admin,
+                    now,
+                )?;
+                Ok(())
+            })
+            .map_err(ApiError::from)
+    }
+
+    /// 管理端发起隐私导出/注销（M-07）。
+    ///
+    /// 作业仍是域侧的唯一执行者：这里只调用 [`Self::request_export_job`] /
+    /// [`Self::schedule_deletion`]，不自行落"完成"标记。导出产物由 worker 写入
+    /// 媒体仓；注销在事务里清数据并留每域清点摘要。
+    pub(crate) fn admin_privacy_start(
+        &self,
+        operator_token: &str,
+        target: &str,
+        kind: &str,
+        actor: &str,
+        reason: &str,
+        trace: &str,
+    ) -> Result<AdminPrivacyJobView, ApiError> {
+        let target = crate::validate::id(target)?;
+        let actor = check_admin_actor(actor)?;
+        let reason = check_admin_reason(reason)?;
+        self.require_admin_operator(operator_token)?;
+        let mut view = match kind {
+            "export" => AdminPrivacyJobView::of(&self.request_export_job(target)?),
+            "delete" => {
+                let (job, revoked) = self.schedule_deletion(target)?;
+                let mut view = AdminPrivacyJobView::of(&job);
+                view.revoked_sessions = Some(revoked);
+                view
+            }
+            _ => {
+                return Err(ApiError::unprocessable(
+                    "bad input: kind must be export or delete",
+                ))
+            }
+        };
+        view.kind = kind.to_string();
+        self.audit(
+            &actor,
+            &format!("admin.privacy.{kind}.start"),
+            target,
+            &format!("trace={trace} reason={reason}"),
+        );
+        Ok(view)
+    }
+
+    /// 管理端复读作业（M-07）。别人的作业一律 404——作业 id 不是存在性探测面。
+    pub(crate) fn admin_privacy_job(
+        &self,
+        operator_token: &str,
+        target: &str,
+        job_id: &str,
+    ) -> Result<AdminPrivacyJobView, ApiError> {
+        let target = crate::validate::id(target)?;
+        self.require_admin_operator(operator_token)?;
+        let job = self.account_job(target, job_id)?;
+        Ok(AdminPrivacyJobView::of(&job))
+    }
+
+    /// 管理端取产物引用（M-07）：只有 `done` 且产物非空的作业才放行。
+    ///
+    /// 两种作业的 `artifact` 语义不同，必须分开：
+    /// * 导出 → 媒体仓里的**内容摘要**，再用 [`Self::admin_job_artifact`] 取件；
+    /// * 注销 → 每域清点摘要**本身就是产物**（不是媒体 id），直接回原文。
+    ///
+    /// 返回 `(kind, reference)`，由 handler 决定取件方式。
+    pub(crate) fn admin_privacy_artifact_ref(
+        &self,
+        operator_token: &str,
+        target: &str,
+        job_id: &str,
+    ) -> Result<(String, String), ApiError> {
+        let target = crate::validate::id(target)?;
+        self.require_admin_operator(operator_token)?;
+        let job = self.account_job(target, job_id)?;
+        if job.status != JobStatus::Done {
+            return Err(ApiError::conflict(format!(
+                "job is {}: artifact only exists after done",
+                job.status.as_str()
+            )));
+        }
+        if job.artifact.is_empty() {
+            return Err(ApiError::internal("job has no artifact"));
+        }
+        Ok((job.kind.as_str().to_string(), job.artifact))
+    }
+}
+
+/// 管理端操作者名：审计要落到具体的人，不能是空串或控制字符。
+fn check_admin_actor(raw: &str) -> Result<String, ApiError> {
+    let t = raw.trim();
+    if t.is_empty() || t.chars().count() > 64 || t.chars().any(|c| c.is_control()) {
+        return Err(ApiError::unprocessable("bad input: actor"));
+    }
+    Ok(t.to_string())
+}
+
+/// 管理端依据必填（合规请求要能复核"谁批的、凭什么"）。
+fn check_admin_reason(raw: &str) -> Result<String, ApiError> {
+    let t = raw.trim();
+    if t.is_empty() || t.chars().count() > 200 || t.chars().any(|c| c.is_control()) {
+        return Err(ApiError::unprocessable("bad input: reason"));
+    }
+    Ok(t.to_string())
 }

@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -38,6 +39,7 @@ use crate::jobs::{
     health_summary, JobFilter, JobService, JobState, PrivacyKind, PrivacyService, RateLimiter,
 };
 use crate::offload::offload;
+use crate::privacy_port::{HttpPrivacyPort, SharedPrivacyPort};
 use crate::publishing::{
     ContentPort, Decision, HttpContentPort, ItemState, PublishingService, QueueFilter,
 };
@@ -86,12 +88,13 @@ impl G14 {
             jobs: JobService::new(
                 store.clone(),
                 AuditLog::new(store.clone()),
-                Arc::new(HttpPort::new(upstream)),
+                Arc::new(HttpPort::new(upstream.clone())),
             ),
             privacy: PrivacyService::new(
                 store.clone(),
                 AuditLog::new(store.clone()),
                 StepUp::new(store),
+                Arc::new(HttpPrivacyPort::new(upstream)),
             ),
             limiter: Arc::new(RateLimiter::new(60, 2.0)),
         }
@@ -103,6 +106,7 @@ impl G14 {
         identity: Arc<dyn PlatformPort>,
         content: Arc<dyn ContentPort>,
         money: Arc<dyn MoneyPort>,
+        privacy: SharedPrivacyPort,
     ) -> Self {
         Self {
             audit: AuditLog::new(store.clone()),
@@ -131,6 +135,7 @@ impl G14 {
                 store.clone(),
                 AuditLog::new(store.clone()),
                 StepUp::new(store),
+                privacy,
             ),
             limiter: Arc::new(RateLimiter::new(ADMIN_RATE_CAPACITY, ADMIN_RATE_PER_SECOND)),
         }
@@ -255,6 +260,10 @@ fn jobs_privacy_routes() -> Router<Shared> {
         .route(
             "/api/g14/privacy/requests/{id}/fulfill",
             post(fulfill_privacy),
+        )
+        .route(
+            "/api/g14/privacy/requests/{id}/refresh",
+            post(refresh_privacy),
         )
         .route(
             "/api/g14/privacy/requests/{id}/download",
@@ -1551,31 +1560,45 @@ async fn request_privacy(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let (request, token) = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t)?;
-        let kind = PrivacyKind::parse(&body.kind)
-            .ok_or_else(|| AdminError::bad_input("kind 只能是 export 或 delete"))?;
-        let action = match kind {
-            PrivacyKind::Export => Action::ExportPii,
-            PrivacyKind::Delete => Action::Destructive,
-        };
-        auth::require(caller.session.role, Resource::Privacy, action)?;
-        app.g14().privacy.request(
-            &caller.session.actor,
-            caller.session.role,
-            &t,
-            &body.user_id,
-            kind,
-            &body.reason,
-        )
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t)?;
+    let kind = PrivacyKind::parse(&body.kind)
+        .ok_or_else(|| AdminError::bad_input("kind 只能是 export 或 delete"))?;
+    let action = match kind {
+        PrivacyKind::Export => Action::ExportPii,
+        PrivacyKind::Delete => Action::Destructive,
+    };
+    auth::require(caller.session.role, Resource::Privacy, action)?;
+    let actor = caller.session.actor.clone();
+    let role = caller.session.role;
+    // M-07：这一步会把作业真发起给域侧；域侧不可达时票据会被回滚，绝不留下
+    // "排队中"却永远不动的请求。
+    let (request, token) = app
+        .g14()
+        .privacy
+        .request(&actor, role, &t, &body.user_id, kind, &body.reason)
+        .await?;
     // 令牌只在这一条响应里出现一次
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
         "request": request,
         "download_token": token,
-        "next": "把 download_token 交给申请者；GET /api/g14/privacy/requests/{id}/download?token=…",
+        "next": "域侧作业 done 且 fulfill 之后，用 download_token 取件；GET /api/g14/privacy/requests/{id}/download?token=…",
+    })))
+}
+
+/// 复读域侧终态（作业 `done` 时顺手取回产物并落证据）。
+async fn refresh_privacy(
+    State(app): State<Shared>,
+    incoming: auth::AdminAuth,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    let trace = new_trace();
+    let t = trace.clone();
+    read_role(&app, &incoming, Resource::Privacy, &t)?;
+    let request = app.g14().privacy.refresh(&id).await?;
+    Ok(Json(serde_json::json!({
+        "trace": trace.as_ref(),
+        "request": request,
     })))
 }
 
@@ -1587,35 +1610,46 @@ async fn fulfill_privacy(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let request = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t)?;
-        app.g14().privacy.fulfill(
-            &caller.session.actor,
-            caller.session.role,
-            &t,
-            &id,
-            &body.reason,
-        )
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t)?;
+    let actor = caller.session.actor.clone();
+    let role = caller.session.role;
+    let request = app
+        .g14()
+        .privacy
+        .fulfill(&actor, role, &t, &id, &body.reason)
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "request": request}),
     ))
 }
 
+/// 取件：**响应体就是产物原文**，不再是"请求元数据 + 一句 note"。
+///
+/// 令牌单次：第二次来这里会拿到 403（见 `PrivacyService::claim`）；未交付时
+/// 是 422，不会有人先把空壳当导出交出去。
 async fn download_privacy(
     State(app): State<Shared>,
     Path(id): Path<String>,
     Query(q): Query<std::collections::HashMap<String, String>>,
-) -> Result<Json<serde_json::Value>> {
+) -> Result<Response> {
     // 这条路由**不要**会话令牌：申请者手里只有 download_token。
     let token = qstr(&q, "token")
         .ok_or_else(|| AdminError::bad_input("缺少 token：用申请时返回的 download_token"))?;
-    let request = offload(move || app.g14().privacy.claim(&id, &token)).await?;
-    Ok(Json(serde_json::json!({
-        "request": request,
-        "note": "导出内容由域侧作业产出；此端点只放行申请者本人拿令牌取件",
-    })))
+    let id_for_name = id.clone();
+    let (request, bytes) = offload(move || app.g14().privacy.claim(&id, &token)).await?;
+    let filename = format!("wxlike-privacy-{}-{id_for_name}.json", request.kind);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 // ---------------------------------------------------------------------------

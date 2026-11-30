@@ -109,9 +109,10 @@ impl App {
         identity: std::sync::Arc<dyn crate::identity::PlatformPort>,
         content: std::sync::Arc<dyn crate::publishing::ContentPort>,
         money: std::sync::Arc<dyn crate::commerce::MoneyPort>,
+        privacy: crate::privacy_port::SharedPrivacyPort,
     ) -> Arc<Self> {
         let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
-        let g14 = G14::with_ports(store.clone(), identity, content, money);
+        let g14 = G14::with_ports(store.clone(), identity, content, money, privacy);
         Self::build(read, accounts, store, g14, upstream, cfg)
     }
 
