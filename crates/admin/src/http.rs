@@ -193,7 +193,11 @@ impl App {
         let addr = listener.local_addr()?;
         let app = self.clone();
         let handle = tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, app.router()).await {
+            // M-06：带上 TCP 对端地址，登录退避与留痕才有真实来源。
+            let service = app
+                .router()
+                .into_make_service_with_connect_info::<std::net::SocketAddr>();
+            if let Err(err) = axum::serve(listener, service).await {
                 tracing::error!(%err, "adminx HTTP 服务结束");
             }
         });
@@ -459,9 +463,6 @@ struct LoginBody {
     password: String,
     #[serde(default)]
     totp: Option<String>,
-    /// 仅展示用：留痕与会话里记下发起登录的来源。
-    #[serde(default)]
-    ip: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -470,10 +471,61 @@ struct LoginReply {
     session: Session,
 }
 
+/// M-06：登录来源只从可信渠道取。
+///
+/// * `trust_proxy` 打开时取 `X-Forwarded-For` 的第一个地址（反代追加在左边）；
+/// * 否则用 TCP 对端；取不到就留空（退避仍按账号生效，只是没有 IP 维度）。
+///
+/// body 里的任何自称地址都不参与。
+fn client_ip(
+    cfg: &Config,
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+) -> String {
+    if cfg.trust_proxy {
+        if let Some(first) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return first.to_string();
+        }
+    }
+    peer.map(|p| p.ip().to_string()).unwrap_or_default()
+}
+
+/// 取 TCP 对端地址的宽松提取器：`axum::serve` 带 `ConnectInfo` 时拿得到，
+/// `tower::oneshot` 这类没有连接信息的调用则安静地给 `None`。
+struct PeerAddr(Option<std::net::SocketAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PeerAddr {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|c| c.0),
+        ))
+    }
+}
+
 async fn login(
     State(app): State<Shared>,
+    headers: axum::http::HeaderMap,
+    peer: PeerAddr,
     ApiJson(body): ApiJson<LoginBody>,
 ) -> Result<Json<LoginReply>> {
+    // M-06：来源地址只从"可信的地方"取——直连时是 TCP 对端，反代后是
+    // 我们显式信任的 X-Forwarded-For。以前读 body 里的 `ip`，等于让客户端
+    // 自报家门，退避和留痕都能被伪造。
+    let ip = client_ip(&app.cfg, &headers, peer.0);
     // 登录里有 argon2 校验 + 会话表写入：整段进阻塞池（ADR-28）。
     let (session, token) = offload(move || {
         app.accounts.login(
@@ -481,7 +533,7 @@ async fn login(
             &body.password,
             body.totp.as_deref(),
             app.cfg.session_ttl_ms,
-            body.ip.as_deref().unwrap_or(""),
+            &ip,
         )
     })
     .await?;

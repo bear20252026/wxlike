@@ -139,6 +139,7 @@ pub fn cfg(platform_db: PathBuf, accounts_db: PathBuf, platform_url: String) -> 
         report_sla_ms: 60_000,
         session_ttl_ms: 60_000,
         shutdown_grace: std::time::Duration::from_secs(1),
+        trust_proxy: false,
     }
 }
 

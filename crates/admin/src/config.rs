@@ -46,6 +46,9 @@ pub struct Config {
     pub report_sla_ms: u64,
     pub session_ttl_ms: u64,
     pub shutdown_grace: Duration,
+    /// M-06：是否信任反代写的 `X-Forwarded-For`。默认不信任——
+    /// 直连时来源取 TCP 对端；只有明确部署在可信反代后面才打开。
+    pub trust_proxy: bool,
 }
 
 /// 配置错误的三种形状，消息里都带"该怎么修"。
@@ -70,6 +73,20 @@ fn value(get: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
     get(key)
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+fn flag(get: &dyn Fn(&str) -> Option<String>, key: &str) -> Result<bool, ConfigError> {
+    match value(get, key) {
+        None => Ok(false),
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(ConfigError::BadValue(
+                key.to_string(),
+                format!("{raw:?} 不是布尔值"),
+            )),
+        },
+    }
 }
 
 fn number(
@@ -114,6 +131,7 @@ impl Config {
             platform_url: value(get, "WXLIKE_PLATFORM_URL")
                 .unwrap_or_else(|| DEFAULT_PLATFORM_URL.into()),
             bind: value(get, "WXLIKE_ADMIN_BIND").unwrap_or_else(|| DEFAULT_BIND.into()),
+            trust_proxy: flag(get, "WXLIKE_ADMIN_TRUST_PROXY")?,
             report_sla_ms: number(
                 get,
                 "WXLIKE_ADMIN_REPORT_SLA_MS",
@@ -210,6 +228,27 @@ mod tests {
         assert!(
             matches!(err, ConfigError::BadValue(ref k, _) if k == "WXLIKE_ADMIN_REPORT_SLA_MS"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn trust_proxy_is_off_by_default_and_parsed_explicitly() {
+        let cfg = resolve(&[("WXLIKE_ADMIN_TOKEN", "t0ken")]).unwrap();
+        assert!(!cfg.trust_proxy, "默认不信任 X-Forwarded-For");
+        let on = resolve(&[
+            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
+            ("WXLIKE_ADMIN_TRUST_PROXY", "true"),
+        ])
+        .unwrap();
+        assert!(on.trust_proxy);
+        let err = resolve(&[
+            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
+            ("WXLIKE_ADMIN_TRUST_PROXY", "maybe"),
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::BadValue(ref k, _) if k == "WXLIKE_ADMIN_TRUST_PROXY"),
+            "布尔值配错要报错，不要静默按 false: {err}"
         );
     }
 

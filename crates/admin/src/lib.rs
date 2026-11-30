@@ -93,6 +93,7 @@ pub mod rbac;
 pub mod read;
 mod secrets;
 pub mod store;
+pub mod throttle;
 pub mod upstream;
 pub mod web;
 

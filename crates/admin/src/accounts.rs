@@ -31,6 +31,20 @@ pub const DETAIL_MAX_CHARS: usize = 2_048;
 const ACCOUNT_COLS: &str = "id, name, pw_hash, role, totp_secret, totp_enabled, disabled, \
      created_at, updated_at";
 
+/// M-06：登录尝试留痕的保留窗口（30 天）。表不随攻击次数无限长。
+const LOGIN_ATTEMPT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// 退避键：账号名做小写归一（否则 `Admin` / `admin` 可绕过），
+/// 来源地址非空时再加一个。空/unknown 不加 IP 键，避免所有人共用一个桶。
+fn throttle_keys(name: &str, ip: &str) -> Vec<String> {
+    let mut keys = vec![format!("user:{}", name.trim().to_lowercase())];
+    let ip = ip.trim();
+    if !ip.is_empty() && ip != "unknown" {
+        keys.push(format!("ip:{ip}"));
+    }
+    keys
+}
+
 /// 一次写操作的留痕（谁做的 + 做了什么 + 结果）。
 #[derive(Clone, Debug)]
 pub struct OpRecord {
@@ -150,6 +164,8 @@ pub struct Session {
 pub struct AccountStore {
     inner: Arc<Mutex<Connection>>,
     secrets: Arc<SecretBox>,
+    /// M-06：按账号 + 来源的失败退避。进程内记账，见 `crate::throttle`。
+    throttle: Arc<crate::throttle::LoginThrottle>,
 }
 
 impl AccountStore {
@@ -210,6 +226,16 @@ impl AccountStore {
             );
             CREATE INDEX IF NOT EXISTS idx_ol_actor ON admin_oplog(account_id, at_ms);
             CREATE INDEX IF NOT EXISTS idx_ol_op ON admin_oplog(op, at_ms);
+
+            -- M-06：登录尝试留痕。失败也记账，审计要能看到"谁试过"。
+            CREATE TABLE IF NOT EXISTS admin_login_attempts (
+                id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                name    TEXT NOT NULL,
+                ip      TEXT NOT NULL DEFAULT '',
+                outcome TEXT NOT NULL,
+                at_ms   INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_la_at ON admin_login_attempts(at_ms);
             "#,
         )?;
         // H-13：启动时就把所有已加密 TOTP 解一遍。key 丢失/拿错/密文损坏
@@ -234,6 +260,7 @@ impl AccountStore {
         let store = Self {
             inner: Arc::new(Mutex::new(conn)),
             secrets: Arc::new(secrets),
+            throttle: Arc::new(crate::throttle::LoginThrottle::new()),
         };
         store.migrate_legacy_at_rest()?;
         Ok(store)
@@ -576,20 +603,40 @@ impl AccountStore {
         ttl_ms: u64,
         ip: &str,
     ) -> Result<(Session, String)> {
+        let now = crate::read::now_ms();
+        let keys = throttle_keys(name, ip);
+        // M-06：先看退避再验密——否则每次尝试都白烧一次 argon2id。
+        if let Some(remaining) = self.throttle.blocked_for(&keys, now) {
+            self.note_attempt(name, ip, "blocked", now);
+            return Err(AdminError::RateLimited(format!(
+                "登录尝试过于频繁，请 {} 秒后再试",
+                (remaining + 999) / 1000
+            )));
+        }
         let Some(row) = self.row_by_name(name)? else {
             // 账号不存在与口令错给同一个响应：否则可以枚举账号名。
+            self.fail_login(&keys, name, ip, "unknown_account", now);
             return Err(AdminError::Unauthorized);
         };
         if row.disabled {
+            self.fail_login(&keys, name, ip, "disabled", now);
             return Err(AdminError::Forbidden(format!("账号 {} 已停用", row.name)));
         }
         if !wxlike_platform::verify_argon2id(password, &row.pw_hash) {
+            self.fail_login(&keys, name, ip, "bad_password", now);
             return Err(AdminError::Unauthorized);
         }
         let role = row.role()?;
-        let mfa = self.check_mfa(&row, totp)?;
-        let now = crate::read::now_ms();
+        let mfa = match self.check_mfa(&row, totp) {
+            Ok(mfa) => mfa,
+            Err(err) => {
+                self.fail_login(&keys, name, ip, "mfa_failed", now);
+                return Err(err);
+            }
+        };
         let token = self.insert_session(&row, mfa, ttl_ms, ip, now)?;
+        self.throttle.record_success(&keys);
+        self.note_attempt(name, ip, "ok", now);
         Ok((
             Session {
                 account_id: row.id.clone(),
@@ -600,6 +647,51 @@ impl AccountStore {
             },
             token,
         ))
+    }
+
+    /// 最近的登录尝试（新 → 旧）：`(name, ip, outcome, at_ms)`。
+    /// 审计与测试共用；不返回任何凭据材料。
+    pub fn recent_login_attempts(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String, i64)>> {
+        let c = self.lock();
+        let mut stmt = c.prepare(
+            "SELECT name, ip, outcome, at_ms FROM admin_login_attempts \
+             ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    fn fail_login(&self, keys: &[String], name: &str, ip: &str, outcome: &str, now: i64) {
+        self.throttle.record_failure(keys, now);
+        self.note_attempt(name, ip, outcome, now);
+    }
+
+    /// 留痕一次登录尝试（成功/失败/被退避挡下）。审计要看"谁试过"，
+    /// 所以失败也落库；写失败只记日志，不能把认证错误替换成 500。
+    fn note_attempt(&self, name: &str, ip: &str, outcome: &str, now: i64) {
+        if let Err(err) = self.insert_login_attempt(name, ip, outcome, now) {
+            tracing::warn!(%err, outcome, "登录尝试留痕写入失败");
+        }
+    }
+
+    fn insert_login_attempt(&self, name: &str, ip: &str, outcome: &str, now: i64) -> Result<()> {
+        let c = self.lock();
+        c.execute(
+            "INSERT INTO admin_login_attempts(name, ip, outcome, at_ms) VALUES(?1, ?2, ?3, ?4)",
+            params![name, ip, outcome, now],
+        )?;
+        // 30 天窗口足够了；表不随攻击次数无限长。
+        c.execute(
+            "DELETE FROM admin_login_attempts WHERE at_ms < ?1",
+            params![now.saturating_sub(LOGIN_ATTEMPT_TTL_MS)],
+        )?;
+        Ok(())
     }
 
     /// 开了 TOTP 就必须验码；没开的账号可以登录，但 `mfa=false`（只读会话）。
