@@ -290,14 +290,21 @@ impl AppState {
             return false;
         }
         *self.http() = Http::new(next);
-        if self.local_ready() {
-            let _ = with_local(self, |store| {
-                store.kv_delete("auth_token")?;
-                store.kv_delete("account")?;
-                store.kv_delete("lock_passcode_sha")
-            });
-        }
+        self.clear_persisted_identity();
         true
+    }
+
+    /// 本地库里跟“这台服务器/这个账号”绑定的凭据一起清掉；锁口令摘要也清，
+    /// 否则下一次登录会继承上一个账号的锁。
+    fn clear_persisted_identity(&self) {
+        let slot = self.local_arc();
+        let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(store) = guard.as_ref() else {
+            return;
+        };
+        let _ = store.kv_delete("auth_token");
+        let _ = store.kv_delete("account");
+        let _ = store.kv_delete("lock_passcode_sha");
     }
 
     pub fn register(&self, name: &str, password: &str) -> Result<serde_json::Value, String> {

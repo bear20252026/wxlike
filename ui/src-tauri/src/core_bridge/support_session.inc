@@ -146,7 +146,7 @@ fn ensure_local<R: tauri::Runtime>(
         .map_err(BridgeError::Other)
 }
 
-pub(crate) fn with_local<T>(
+fn with_local<T>(
     state: &AppState,
     f: impl FnOnce(&LocalStore) -> anyhow::Result<T>,
 ) -> Result<T, BridgeError> {
