@@ -248,84 +248,109 @@ def parse_catalog() -> list[dict]:
     为什么解析 Rust 源码而不是维护一份 JSON：目录**只能有一处定义**。
     多一份副本就一定会漂移，而漂移的表现是"CLI 说支持、执行器没实现"。
 
-    定义形式（#329 起 catalog 按域拆成 `catalog/<域>.rs`，每条命令一次构造器
-    调用）：`spec(id, summary, params, capability, …)`，以及它的简写
-    `read_no_args(id, summary, scope)`（能力恒为 Read）。生成器只取前两个
-    字符串字面量当 id / summary，能力取 `spec` 实参里的 `Capability::X`。
-    `with_host(spec(…), HostCapability::X)` 这种包一层的照取不误——里面的
-    `spec(` 也是调用点。
+    定义形式（#329 起 catalog 按域拆成 `catalog/<域>.rs`，每条命令一个
+    `pub(super) const NAME: CommandSpec = spec(...)` 常量）：`spec(id, summary,
+    params, capability, …)`，以及它的简写 `read_no_args(id, summary, scope)`
+    （能力恒为 Read）。生成器只取前两个字符串字面量当 id / summary，能力取
+    `spec` 实参里的 `Capability::X`。`with_host(spec(…), HostCapability::X)`
+    这种包一层的照取不误——里面的 `spec(` 也是调用点。
 
-    两道闸，都是为了"格式变了要吵"：
+    三道闸，都是为了"格式变了要吵"：
 
     1. **一条都解析不出来就报错**。旧的 `len(ids) == len(summaries) ==
        len(capabilities)` 在 0==0==0 时也成立，于是解析器与源码脱节时会
        静默生成空列表——跑一次就把三端命令表清空。这是本函数最不能出的
        错，所以单独拦。
-    2. **与 `CATALOG` 装配的条数对账**。域文件里加了一条命令却没进装配表
-       （或反过来），这里会红，而不是等运行时才发现。
+    2. **每条命令必须是具名常量**。常量名是 `mod.rs` 装配的唯一引用；
+       匿名 `spec(...)` 无法证明它进了 `CATALOG`。
+    3. **与 `CATALOG` 装配逐项对账，而不只是数条数**。数量相同但换了一条
+       命令，旧实现会放过；同时输出顺序跟 `CATALOG` 走——catalog 顺序就是
+       CLI 帮助与 `tools/list` 的输出顺序（见 `contract_v1_baseline.rs`）。
     """
     if not CATALOG_DIR.is_dir():
         raise SystemExit(f"找不到命令目录：{CATALOG_DIR}")
-    commands: list[dict] = []
+    declared: dict[str, dict] = {}
+    seen_ids: dict[str, str] = {}
     for path in sorted(CATALOG_DIR.glob("*.rs")):
         if path.name in CATALOG_NON_DATA:
             continue
         text = path.read_text(encoding="utf-8")
         masked = _mask_rust(text)
-        for match in re.finditer(r"\b(spec|read_no_args)\s*\(", masked):
-            # `const fn spec(` 是定义，不是调用点
-            if text[: match.start()].rstrip().endswith("fn"):
-                continue
-            body = _balanced(text, match.end() - 1)
+        declarations = list(
+            re.finditer(r"\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*CommandSpec\s*=\s*", masked)
+        )
+        if not declarations:
+            if re.search(r"\b(spec|read_no_args)\s*\(", masked):
+                raise SystemExit(
+                    f"命令目录解析失败：{path.name} 有 spec 调用但没有 "
+                    "`const NAME: CommandSpec = ...` 常量；匿名命令无法与 CATALOG 对账"
+                )
+            continue
+        for index, decl in enumerate(declarations):
+            name = decl.group(1)
+            segment_end = (
+                declarations[index + 1].start()
+                if index + 1 < len(declarations)
+                else len(masked)
+            )
+            call = re.search(r"\b(spec|read_no_args)\s*\(", masked[decl.end():segment_end])
+            if not call:
+                raise SystemExit(
+                    f"命令目录解析失败：{path.name} 的常量 {name} 不是 spec/read_no_args 构造"
+                )
+            call_start = decl.end() + call.start()
+            body = _balanced(text, call_start + len(call.group(0)) - 1)
             literals = _string_literals(body)
             if len(literals) < 2:
-                # 注释/文档里提到的 `spec(…)` 已被 `_mask_rust` 遮成空格，
-                # 不会走到这里。真走到这里 = 一个真实调用点没有字面量 id /
-                # summary，那就是目录写法变了——报错，不要静默跳过。
                 raise SystemExit(
-                    f"命令目录解析失败：{path.name} 的 {match.group(1)}(…) "
-                    "里抽不到 id / summary 字符串字面量"
+                    f"命令目录解析失败：{path.name} 的 {name} 里抽不到 id / summary 字符串字面量"
                 )
             command_id, summary = literals[0], literals[1]
             if not _COMMAND_ID.match(command_id):
                 raise SystemExit(
-                    f"命令目录解析失败：{path.name} 抽出非法命令 id {command_id!r}"
+                    f"命令目录解析失败：{path.name} 的 {name} 抽出非法命令 id {command_id!r}"
                     "（命令 id 的形状是 `域.动作`）"
                 )
-            if match.group(1) == "read_no_args":
+            if command_id in seen_ids:
+                raise SystemExit(
+                    f"命令目录解析失败：命令 id {command_id!r} 重复定义于 "
+                    f"{seen_ids[command_id]} 与 {path.name}::{name}"
+                )
+            if call.group(1) == "read_no_args":
                 capability = "read"
             else:
                 found = re.search(r"Capability::(\w+)", body)
                 if not found:
                     raise SystemExit(
-                        f"命令目录解析失败：{path.name} 的 spec(…) 里找不到 Capability::"
+                        f"命令目录解析失败：{path.name} 的 {name} 里找不到 Capability::"
                     )
                 capability = found.group(1).lower()
             params = _parse_params(body, _mask_rust(body), f"{path.name} {command_id}")
-            commands.append(
-                {
-                    "id": command_id,
-                    "summary": summary,
-                    "capability": capability,
-                    "params": params,
-                }
-            )
+            ref = f"{path.stem}::{name}"
+            if ref in declared:
+                raise SystemExit(f"命令目录解析失败：常量引用重复 {ref}")
+            declared[ref] = {
+                "id": command_id,
+                "summary": summary,
+                "capability": capability,
+                "params": params,
+            }
+            seen_ids[command_id] = ref
 
-    if not commands:
+    if not declared:
         raise SystemExit(
             "命令目录解析出 0 条命令。这比生成一个空列表更危险——空列表会让"
             "三端命令表全部清空。解析器与 catalog 的定义形式不一致了，请修"
             " tools/codegen/generate.py 的 parse_catalog()。"
         )
-    _reconcile_with_assembly(commands)
-    return commands
+    return _reconcile_with_assembly(declared)
 
 
-def _reconcile_with_assembly(commands: list[dict]) -> None:
-    """与 `catalog/mod.rs` 里 `CATALOG` 装配的条数对账。
+def _reconcile_with_assembly(declared: dict[str, dict]) -> list[dict]:
+    """把域文件常量与 `mod.rs` 的 `CATALOG` 逐项对账，并按装配顺序输出。
 
-    域文件里那条命令没进装配表（或装配表多了一条），生成物会少一条/多一条，
-    而这条偏差只有在运行时才看得出来——所以在这里就拦住。
+    只比条数会漏掉"少一条 + 多一条"的同数替换；只比 id 集合会漏掉顺序漂移，
+    而 catalog 顺序就是 CLI 帮助 / `tools/list` 的输出顺序。
     """
     mod_rs = CATALOG_DIR / "mod.rs"
     if not mod_rs.is_file():
@@ -334,13 +359,30 @@ def _reconcile_with_assembly(commands: list[dict]) -> None:
     block = re.search(r"pub const CATALOG[^=]*=\s*&\[(.*?)\];", text, re.S)
     if not block:
         raise SystemExit("命令目录解析失败：mod.rs 里找不到 CATALOG 装配")
-    assembled = re.findall(r"::([A-Za-z_][A-Za-z0-9_]*)", re.sub(r"//[^\n]*", "", block.group(1)))
-    if len(assembled) != len(commands):
-        raise SystemExit(
-            f"命令目录解析失败：域文件里解析出 {len(commands)} 条命令，"
-            f"而 mod.rs 的 CATALOG 装配了 {len(assembled)} 条。两者必须一致"
-            "——新增命令要同时加 spec(…) 与装配项。"
+    assembled = [
+        f"{m.group(1)}::{m.group(2)}"
+        for m in re.finditer(
+            r"\b([a-z][a-z0-9_]*)::([A-Z][A-Z0-9_]*)",
+            re.sub(r"//[^\n]*", "", block.group(1)),
         )
+    ]
+
+    problems: list[str] = []
+    seen: set[str] = set()
+    for ref in assembled:
+        if ref in seen:
+            problems.append(f"CATALOG 重复装配：{ref}")
+        seen.add(ref)
+    missing = [ref for ref in declared if ref not in seen]
+    extra = [ref for ref in assembled if ref not in declared]
+    if missing:
+        detail = "、".join(f"{ref}({declared[ref]['id']})" for ref in missing)
+        problems.append(f"域文件里有、CATALOG 未装配：{detail}")
+    if extra:
+        problems.append("CATALOG 里有、域文件找不到对应常量：" + "、".join(extra))
+    if problems:
+        raise SystemExit("命令目录解析失败：\n  - " + "\n  - ".join(problems))
+    return [declared[ref] for ref in assembled]
 
 
 def header(comment: str, digest: str) -> str:

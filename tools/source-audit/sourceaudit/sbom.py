@@ -22,7 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
-from .inventory import CARGO_LOCKS, NPM_LOCKS
+from .inventory import CARGO_LOCKS, NPM_LOCKS, validate as validate_lock_coverage
 from .model import Report, Severity
 from .util import DataError, atomic_write, load_json, read_text, repo_root
 
@@ -67,6 +67,7 @@ class Component:
 
 
 def collect(root: Path) -> list[Component]:
+    validate_lock_coverage(root)
     comps: list[Component] = []
     comps.extend(_cargo(root, _cargo_licenses(root)))
     comps.extend(_npm(root))

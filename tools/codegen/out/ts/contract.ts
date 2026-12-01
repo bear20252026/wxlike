@@ -56,16 +56,31 @@ export interface EventEnvelope {
 
 /** 已登记的命令（与 crates/cmd 的目录同源）。 */
 export const ACTIONS = [
-  { id: "channel.roles", capability: "read" },
-  { id: "community.threads", capability: "read" },
   { id: "conv.list", capability: "read" },
   { id: "conv.unread", capability: "read" },
   { id: "conv.history", capability: "read" },
   { id: "conv.sync", capability: "read" },
-  { id: "conv.ack", capability: "write" },
+  { id: "msg.list", capability: "read" },
+  { id: "msg.search", capability: "read" },
+  { id: "msg.get", capability: "read" },
+  { id: "group.members", capability: "read" },
+  { id: "group.info", capability: "read" },
+  { id: "group.announcement.get", capability: "read" },
+  { id: "group.mute_all.get", capability: "read" },
+  { id: "community.threads", capability: "read" },
+  { id: "channel.roles", capability: "read" },
+  { id: "me.info", capability: "read" },
+  { id: "me.sessions", capability: "read" },
   { id: "friend.list", capability: "read" },
   { id: "friend.requests.incoming", capability: "read" },
   { id: "friend.requests.outgoing", capability: "read" },
+  { id: "msg.send", capability: "write" },
+  { id: "conv.ack", capability: "write" },
+  { id: "msg.forward", capability: "write" },
+  { id: "group.create", capability: "write" },
+  { id: "group.add_member", capability: "write" },
+  { id: "group.announcement.set", capability: "write" },
+  { id: "group.mute_all.set", capability: "write" },
   { id: "friend.request.create", capability: "write" },
   { id: "friend.request.accept", capability: "write" },
   { id: "friend.request.decline", capability: "write" },
@@ -76,36 +91,21 @@ export const ACTIONS = [
   { id: "friend.block.remove", capability: "write" },
   { id: "friend.privacy.get", capability: "read" },
   { id: "friend.privacy.set", capability: "write" },
-  { id: "group.members", capability: "read" },
-  { id: "group.info", capability: "read" },
-  { id: "group.announcement.get", capability: "read" },
-  { id: "group.mute_all.get", capability: "read" },
-  { id: "group.create", capability: "write" },
-  { id: "group.add_member", capability: "write" },
-  { id: "group.announcement.set", capability: "write" },
-  { id: "group.mute_all.set", capability: "write" },
-  { id: "group.kick", capability: "destructive" },
-  { id: "me.info", capability: "read" },
-  { id: "me.sessions", capability: "read" },
+  { id: "video.select", capability: "read" },
+  { id: "video.stats", capability: "read" },
+  { id: "video.job.get", capability: "read" },
   { id: "media.files.list", capability: "read" },
   { id: "media.upload.get", capability: "read" },
+  { id: "video.job.create", capability: "write" },
+  { id: "video.job.retry", capability: "write" },
+  { id: "video.view.report", capability: "write" },
   { id: "media.upload.start", capability: "write" },
   { id: "media.upload.complete", capability: "write" },
   { id: "media.upload.cancel", capability: "write" },
   { id: "media.object.access", capability: "write" },
   { id: "media.object.revoke", capability: "write" },
-  { id: "msg.list", capability: "read" },
-  { id: "msg.search", capability: "read" },
-  { id: "msg.get", capability: "read" },
-  { id: "msg.send", capability: "write" },
-  { id: "msg.forward", capability: "write" },
+  { id: "group.kick", capability: "destructive" },
   { id: "msg.recall", capability: "destructive" },
-  { id: "video.select", capability: "read" },
-  { id: "video.stats", capability: "read" },
-  { id: "video.job.get", capability: "read" },
-  { id: "video.job.create", capability: "write" },
-  { id: "video.job.retry", capability: "write" },
-  { id: "video.view.report", capability: "write" },
 ] as const;
 
 /** 已知 action id 集合。 */
@@ -113,16 +113,31 @@ export const KNOWN_ACTIONS: ReadonlySet<string> = new Set(ACTIONS.map((a) => a.i
 
 /** 逐命令的参数类型（与 crates/cmd 的 Param 声明同源）。 */
 export interface ActionParams {
-  "channel.roles": { conv: string };
-  "community.threads": { community: string; limit?: number };
   "conv.list": Record<string, never>;
   "conv.unread": { conv: string };
   "conv.history": { conv: string; before_seq?: number; limit?: number };
   "conv.sync": { conv: string; version: number };
-  "conv.ack": { conv: string; seq?: number };
+  "msg.list": { conv: string; from_seq: number; to_seq?: number };
+  "msg.search": { q: string; limit?: number };
+  "msg.get": { conv: string; msg_id: string };
+  "group.members": { conv: string; after_user?: string; limit?: number };
+  "group.info": { conv: string };
+  "group.announcement.get": { conv: string };
+  "group.mute_all.get": { conv: string };
+  "community.threads": { community: string; limit?: number };
+  "channel.roles": { conv: string };
+  "me.info": Record<string, never>;
+  "me.sessions": Record<string, never>;
   "friend.list": Record<string, never>;
   "friend.requests.incoming": Record<string, never>;
   "friend.requests.outgoing": Record<string, never>;
+  "msg.send": { conv: string; text: string; reply_to?: string; idempotency_key: string };
+  "conv.ack": { conv: string; seq?: number };
+  "msg.forward": { from_conv: string; to_conv: string; msg_id: string; idempotency_key: string };
+  "group.create": { name: string; member_ids?: string[]; idempotency_key: string };
+  "group.add_member": { conv: string; user_ids: string[] };
+  "group.announcement.set": { conv: string; text: string; media_id?: string };
+  "group.mute_all.set": { conv: string; on: boolean };
   "friend.request.create": { to_user_id: string; message?: string };
   "friend.request.accept": { req_id: string };
   "friend.request.decline": { req_id: string };
@@ -133,36 +148,21 @@ export interface ActionParams {
   "friend.block.remove": { user_id: string };
   "friend.privacy.get": Record<string, never>;
   "friend.privacy.set": { allow: boolean };
-  "group.members": { conv: string; after_user?: string; limit?: number };
-  "group.info": { conv: string };
-  "group.announcement.get": { conv: string };
-  "group.mute_all.get": { conv: string };
-  "group.create": { name: string; member_ids?: string[]; idempotency_key: string };
-  "group.add_member": { conv: string; user_ids: string[] };
-  "group.announcement.set": { conv: string; text: string; media_id?: string };
-  "group.mute_all.set": { conv: string; on: boolean };
-  "group.kick": { conv: string; user_id: string; confirmation_token?: string };
-  "me.info": Record<string, never>;
-  "me.sessions": Record<string, never>;
+  "video.select": { video_id: string; kbps: number };
+  "video.stats": { video_id: string };
+  "video.job.get": { job_id: string };
   "media.files.list": { category?: string; folder?: string; sort?: string; cursor?: string; limit?: number };
   "media.upload.get": { upload_id: string };
+  "video.job.create": { path: string; callback_url?: string };
+  "video.job.retry": { job_id: string };
+  "video.view.report": { video_id: string; viewer: string; watched_ms: number; position_ms?: number; completed?: boolean; session_id?: string };
   "media.upload.start": { purpose: string; name: string; size: number; mime: string; digest?: string };
   "media.upload.complete": { upload_id: string; digest?: string };
   "media.upload.cancel": { upload_id: string };
   "media.object.access": { object_id: string };
   "media.object.revoke": { object_id: string };
-  "msg.list": { conv: string; from_seq: number; to_seq?: number };
-  "msg.search": { q: string; limit?: number };
-  "msg.get": { conv: string; msg_id: string };
-  "msg.send": { conv: string; text: string; reply_to?: string; idempotency_key: string };
-  "msg.forward": { from_conv: string; to_conv: string; msg_id: string; idempotency_key: string };
+  "group.kick": { conv: string; user_id: string; confirmation_token?: string };
   "msg.recall": { conv: string; msg_id: string; confirmation_token?: string };
-  "video.select": { video_id: string; kbps: number };
-  "video.stats": { video_id: string };
-  "video.job.get": { job_id: string };
-  "video.job.create": { path: string; callback_url?: string };
-  "video.job.retry": { job_id: string };
-  "video.view.report": { video_id: string; viewer: string; watched_ms: number; position_ms?: number; completed?: boolean; session_id?: string };
 }
 
 /**

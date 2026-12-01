@@ -170,11 +170,11 @@ class SbomTest(unittest.TestCase):
     # ---- 夹具 -------------------------------------------------------------
     def _add_npm(self) -> None:
         self.repo.write_json(
-            "ui/package-lock.json",
+            "apps/desktop-web/package-lock.json",
             {
                 "lockfileVersion": 3,
                 "packages": {
-                    "": {"name": "ui"},
+                    "": {"name": "desktop-web"},
                     "node_modules/react": {
                         "version": "18.3.1",
                         "license": "MIT",

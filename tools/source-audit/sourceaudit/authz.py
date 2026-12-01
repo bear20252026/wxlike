@@ -80,9 +80,16 @@ def scan_routes(root: Path) -> list[Route]:
         for args in _route_calls(text):
             literal = _LITERAL_RE.search(args)
             if not literal:
-                continue
+                # 动态路径（变量/常量）无法做矩阵对照；静默跳过等于少一条
+                # 端点。要求先把路径写成字面量，再登记矩阵。
+                raise DataError(
+                    f"路由路径不是字符串字面量：{module} 的 .route(...)；"
+                    "授权矩阵无法核对动态路径"
+                )
             for method, handler, auth in _methods_of(args, text, macro_defs):
                 routes.append(Route(method.upper(), literal.group(1), handler, module, auth))
+    if not routes:
+        raise DataError("没有扫到任何 .route(...)：平台路由结构变了，拒绝对空集合出授权结论")
     return routes
 
 
@@ -256,7 +263,21 @@ def check(root: Path | None = None) -> Report:
     report = Report("authz", meta={"matrix_rows": len(rows)})
     routes = scan_routes(root)
     by_key = {(r["method"], r["path"]): r for r in rows}
+    if len(by_key) != len(rows):
+        report.fail(
+            "AUTHZ-DUPLICATE",
+            "matrix",
+            f"矩阵有 {len(rows)} 行，但只有 {len(by_key)} 个唯一 (method,path)：重复行会互相覆盖",
+            Severity.HIGH,
+        )
     source_keys = {(r.method, r.path) for r in routes}
+    if len(source_keys) != len(routes):
+        report.fail(
+            "AUTHZ-DUPLICATE",
+            "source",
+            f"源码扫出 {len(routes)} 条路由，但只有 {len(source_keys)} 个唯一 (method,path)",
+            Severity.HIGH,
+        )
 
     for route in routes:
         row = by_key.get((route.method, route.path))

@@ -22,7 +22,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .inventory import CARGO_LOCKS, NPM_LOCKS, SURFACE_ECOSYSTEM
+from .inventory import (
+    CARGO_LOCKS,
+    NPM_LOCKS,
+    SURFACE_ECOSYSTEM,
+    validate as validate_lock_coverage,
+)
 from .model import Report, Severity
 from .provenance import expires_ok
 from .util import DataError, load_json, read_text, repo_root, sha256_text, today
@@ -62,6 +67,7 @@ def check(
     timeout: float = 10.0,
 ) -> Report:
     root = root or repo_root()
+    validate_lock_coverage(root)
     policy = load_json(root / "security/advisory-policy/policy.json")
     dataset = load_json(root / "security/advisory-policy/advisories.json")
     if policy.get("schema") != POLICY_SCHEMA:

@@ -130,6 +130,15 @@ delete_endpoint!(remove, remove_favorite);
         self.assertTrue(found)
         self.assertEqual({r.auth for r in found}, {"user"})
 
+    def test_dynamic_route_path_is_rejected(self) -> None:
+        """路径不是字面量时不能静默跳过，否则矩阵会少一条端点。"""
+        (self.repo.root / "crates/platform/src/dynamic.rs").write_text(
+            'pub fn r() -> R { Router::new().route(API_PATH, get(me)) }\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(DataError):
+            authz.scan_routes(self.repo.root)
+
     def test_named_collision_does_not_hide_handler(self) -> None:
         """同名业务方法在前、处理器在后：必须判成 user，而不是 public。"""
         (self.repo.root / "crates/platform/src/community.rs").write_text(

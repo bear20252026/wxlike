@@ -12,6 +12,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from sourceaudit.inventory import CARGO_LOCKS, NPM_LOCKS, PUBSPEC_LOCKS
+
 SRC_FILE = "console.log('vendored');\n"
 
 
@@ -37,6 +39,7 @@ class FakeRepo:
             '[[package]]\nname = "dep"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
+        self._seed_registered_locks()
         (self.root / "ui/src/vendor").mkdir(parents=True)
         self.vendored = self.root / "ui/src/vendor/x.ts"
         # 必须按字节写：文本模式在 Windows 会把换行翻成 CRLF，sha256 立刻对不上
@@ -77,6 +80,21 @@ class FakeRepo:
         self.write_gitattributes("ui/src/vendor/x.ts text eol=lf\n")
 
     # ---- 操作 -------------------------------------------------------------
+    def _seed_registered_locks(self) -> None:
+        """把清单里的锁全部建出来，让覆盖率校验看到“登记齐全”的最小仓库。"""
+        for rel, _surface in CARGO_LOCKS:
+            path = self.root / rel
+            if path.exists():
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("version = 3\n", encoding="utf-8")
+        for rel, _surface in NPM_LOCKS:
+            self.write_json(rel, {"lockfileVersion": 3, "packages": {}})
+        for rel, _surface in PUBSPEC_LOCKS:
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("packages: {}\n", encoding="utf-8")
+
     def write_json(self, rel: str, data: object) -> Path:
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)

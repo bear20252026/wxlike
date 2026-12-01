@@ -53,6 +53,35 @@ class CodegenEmittersTest(unittest.TestCase):
         cls.kotlin = gen.emit_kotlin(cls.schemas, cls.digest, cls.actions)
         cls.catalog_ids = {a["id"] for a in cls.actions}
 
+    def test_catalog_order_matches_contract_baseline(self):
+        """生成物顺序必须跟 `CATALOG` 走，而 `CATALOG` 顺序由 Rust 基线钉住。
+
+        只比 id 集合会放过“顺序漂移”：CLI 帮助与 MCP tools/list 都按目录顺序
+        输出，换了顺序就是外部契约变化。
+        """
+        baseline = ROOT / "crates/cmd/tests/contract_v1_baseline.rs"
+        text = baseline.read_text(encoding="utf-8")
+        block = re.search(
+            r"const BASELINE_IDS:\s*\[&str;\s*BASELINE_COMMANDS\]\s*=\s*\[(.*?)\];",
+            text,
+            re.S,
+        )
+        self.assertIsNotNone(block, "找不到 BASELINE_IDS")
+        expected = re.findall(r'"([^"]+)"', block.group(1))
+        self.assertEqual([a["id"] for a in self.actions], expected)
+
+    def test_catalog_assembly_has_no_duplicate_refs(self):
+        """CATALOG 里的常量引用不能重复；重复会让“少一条 + 多一条”混过去。"""
+        mod_rs = ROOT / "crates/cmd/src/catalog/mod.rs"
+        block = re.search(
+            r"pub const CATALOG[^=]*=\s*&\[(.*?)\];",
+            mod_rs.read_text(encoding="utf-8"),
+            re.S,
+        )
+        self.assertIsNotNone(block)
+        refs = re.findall(r"\b([a-z][a-z0-9_]*)::([A-Z][A-Z0-9_]*)", block.group(1))
+        self.assertEqual(len(refs), len(set(refs)), "CATALOG 重复装配了同一个常量")
+
     def test_four_emitters_share_action_ids(self):
         blocks = (
             ("ts", self.ts, "export const ACTIONS = [", "] as const;"),

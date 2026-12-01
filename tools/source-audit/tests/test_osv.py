@@ -29,7 +29,7 @@ class OsvTransportTest(unittest.TestCase):
             requests.extend(queries)
             return response({"results": [{} for _ in queries]})
 
-        inventory = {"same-name": {"1.0": {"rust-root", "web", "mobile"}}, "debian": {"bookworm": {"infra"}}}
+        inventory = {"same-name": {"1.0": {"rust-root", "desktop-web", "mobile"}}, "debian": {"bookworm": {"infra"}}}
         with patch.object(advisories.urllib.request, "urlopen", side_effect=send):
             scanned = advisories._fetch_osv(inventory, 1)
         self.assertEqual({q["package"]["ecosystem"] for q in requests}, {"crates.io", "npm", "Pub"})
@@ -47,7 +47,7 @@ class OsvTransportTest(unittest.TestCase):
             return response({"results": [{"vulns": [{"id": "B"}]}]})
 
         with patch.object(advisories.urllib.request, "urlopen", side_effect=send):
-            scanned = advisories._fetch_osv({"a": {"1": {"web"}}, "b": {"1": {"web"}}}, 1)
+            scanned = advisories._fetch_osv({"a": {"1": {"desktop-web"}}, "b": {"1": {"desktop-web"}}}, 1)
         self.assertEqual(len(requests[1]), 1)
         self.assertEqual(requests[1][0]["page_token"], "p2")
         self.assertEqual([v["id"] for v in scanned["osv"]["results"][0]["vulns"]], ["A", "B"])
@@ -56,7 +56,7 @@ class OsvTransportTest(unittest.TestCase):
     def test_missing_response_row_is_not_a_clean_scan(self):
         with patch.object(advisories.urllib.request, "urlopen", return_value=response({"results": []})):
             with self.assertRaises(DataError):
-                advisories._fetch_osv({"a": {"1": {"web"}}}, 1)
+                advisories._fetch_osv({"a": {"1": {"desktop-web"}}}, 1)
 
     def test_repeating_page_token_fails_instead_of_losing_results(self):
         def send(*_, **__):
@@ -64,7 +64,7 @@ class OsvTransportTest(unittest.TestCase):
 
         with patch.object(advisories.urllib.request, "urlopen", side_effect=send):
             with self.assertRaises(DataError):
-                advisories._fetch_osv({"a": {"1": {"web"}}}, 1)
+                advisories._fetch_osv({"a": {"1": {"desktop-web"}}}, 1)
 
     def test_detail_network_failure_is_not_an_unverified_success(self):
         with patch.object(advisories.urllib.request, "urlopen", side_effect=urllib.error.URLError("timeout")):
@@ -91,7 +91,7 @@ class OsvClassificationTest(unittest.TestCase):
 
     def test_cargo_version_cannot_be_confused_with_same_named_npm_package(self):
         row = {"id": "TEST", "component": "x", "ecosystem": "npm", "severity": "high", "affected": ["<2"]}
-        hits = advisories._judge(row, {"x": {"1": {"rust-root"}, "3": {"web"}}}, {})
+        hits = advisories._judge(row, {"x": {"1": {"rust-root"}, "3": {"desktop-web"}}}, {})
         self.assertEqual([(h.version, h.verdict) for h in hits], [("3", advisories.FIXED)])
 
     def test_unsound_is_not_downgraded_to_unmaintained(self):

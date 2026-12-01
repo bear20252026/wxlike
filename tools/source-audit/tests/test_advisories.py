@@ -100,6 +100,9 @@ class AdvisoriesTest(unittest.TestCase):
                 report = advisories.check(self.repo.root, offline=True)
                 self.assertTrue(any(f.subject.startswith("@vitejs/plugin-rsc@") for f in report.blocking))
                 self.repo.rm(path)
+                # 恢复空锁：扫描面覆盖校验要求登记的锁一直在，下一个 subTest
+                # 不能因为上一个用例清理而误报“锁缺失”。
+                self.repo.write_json(path, {"lockfileVersion": 3, "packages": {}})
 
     def test_known_fixed_version_passes(self) -> None:
         self.write_lock([("webpki-roots", "1.0.10")])
@@ -115,7 +118,7 @@ class AdvisoriesTest(unittest.TestCase):
     def test_react_spa_without_rsc_is_not_flagged(self) -> None:
         """没有安装 plugin-rsc 的 React SPA 不得因为 React 版本被判受影响。"""
         self.repo.write_json(
-            "ui/package-lock.json",
+            "apps/desktop-web/package-lock.json",
             {"lockfileVersion": 3, "packages": {"node_modules/react": {"version": "18.3.1"}}},
         )
         self.write_lock([("serde", "1.0.200")])
@@ -125,7 +128,7 @@ class AdvisoriesTest(unittest.TestCase):
 
     def test_installed_rsc_blocks(self) -> None:
         self.repo.write_json(
-            "ui/package-lock.json",
+            "apps/desktop-web/package-lock.json",
             {"lockfileVersion": 3, "packages": {"node_modules/@vitejs/plugin-rsc": {"version": "0.5.0"}}},
         )
         self.write_lock([("serde", "1.0.200")])
