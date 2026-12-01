@@ -651,37 +651,37 @@ fn send_body_by_kind(
             if text.trim().is_empty() {
                 return Err(BridgeError::Validation("不能发送空消息".into()));
             }
-            state.send_text_status(conv_id, to, text)?
+            Ok(state.send_text_status(conv_id, to, text)?)
         }
         "image" => {
             let media_id = body["media_id"].as_str().unwrap_or_default();
             if media_id.is_empty() {
                 return Err(BridgeError::Validation("图片尚未上传".into()));
             }
-            state.send_image_status(conv_id, to, media_id)?
+            Ok(state.send_image_status(conv_id, to, media_id)?)
         }
-        "file" => state.send_file_status(
+        "file" => Ok(state.send_file_status(
             conv_id,
             to,
             body["media_id"].as_str().unwrap_or_default(),
             body["name"].as_str().unwrap_or_default(),
             body["size"].as_u64().unwrap_or(0),
             body["sha256"].as_str().unwrap_or(""),
-        )?,
-        "voice" => state.send_voice_status(
+        )?),
+        "voice" => Ok(state.send_voice_status(
             conv_id,
             to,
             body["media_id"].as_str().unwrap_or_default(),
             body["duration_ms"].as_u64().unwrap_or(0) as u32,
             Vec::new(),
-        )?,
-        "sticker" => state.send_sticker_status(
+        )?),
+        "sticker" => Ok(state.send_sticker_status(
             conv_id,
             to,
             body["media_id"].as_str().unwrap_or_default(),
             "default",
             body["sticker"].as_str().unwrap_or_default(),
-        )?,
+        )?),
         other => {
             return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息")));
         }
