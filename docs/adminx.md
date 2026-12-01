@@ -121,10 +121,8 @@ platform_options.admin_token = std::env::var("WXLIKE_ADMIN_TOKEN")
 ```bash
 # 生产（单机 compose，镜像按 digest 引用；两个 env-file 都要给）
 cp deploy/production/wxlike-admin.env.example deploy/production/wxlike-admin.env
-# 填写 WXLIKE_ADMIN_TOKEN 与 WXLIKE_ADMIN_PLATFORM_TOKEN（见下）
-docker compose -f containers/server/compose.prod.yml \
-  --env-file deploy/production/wxlike.env \
-  --env-file deploy/production/wxlike-admin.env up -d
+# 填写 WXLIKE_ADMIN_TOKEN、WXLIKE_ADMIN_PLATFORM_TOKEN 与 digest 后：
+deploy/production/up.sh
 # 探针：curl --noproxy '*' http://127.0.0.1:8090/health
 
 # 开发（本地构建镜像）

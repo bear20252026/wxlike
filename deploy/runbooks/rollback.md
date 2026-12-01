@@ -5,7 +5,7 @@
 1. 从 `release-manifest.json` 找到上一版 digest；
 2. 修改 `deploy/production/wxlike.env` 的 `WXLIKE_IMAGE` 为
    `ghcr.io/<repo>/wxlike-server@sha256:<previous>`；
-3. `docker compose -f containers/server/compose.prod.yml --env-file deploy/production/wxlike.env up -d`；
+3. `deploy/production/up.sh`（先校验 digest，再 `docker compose up -d`）；
 4. 等待 `/health` 200，跑 `POST /api/admin/reconcile` 要求 `ok=true`；
 5. 观察 10 分钟错误率/延迟。
 

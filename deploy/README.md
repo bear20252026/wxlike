@@ -1,6 +1,6 @@
 # 部署
 
-三种形态，按场景选一种即可。三者跑的是**同一个二进制**，区别只在"谁拉起它、
+四种形态，按场景选一种即可。它们跑的是**同一个二进制**，区别只在"谁拉起它、
 数据放哪、日志去哪"。
 
 | 形态 | 适用 | 入口 |
@@ -119,9 +119,11 @@ WXLIKE_LIVE_INGEST_SECRET  直播推流密钥；**缺失时进程拒绝启动**
 2. `media/`（用户上传的附件）
 
 ```bash
-# 每小时一致性备份 + manifest + 媒体归档
+# 每小时一致性备份 + manifest + 媒体归档。
+# systemd 数据目录固定为 /var/lib/wxlike；Compose 的 wxlike-data 卷见
+# deploy/runbooks/backup-restore.md 的路径表，不要假设固定宿主机路径。
 17 * * * * /opt/wxlike/deploy/production/backup.sh \
-  --db /srv/wxlike/wxlike.db --media /srv/wxlike/media \
+  --db /var/lib/wxlike/wxlike.db --media /var/lib/wxlike/media \
   --out /var/backups/wxlike --label hourly
 ```
 

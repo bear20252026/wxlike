@@ -2,18 +2,23 @@
 #
 #   cp deploy/production/wxlike.env.example deploy/production/wxlike.env
 #   cp deploy/production/wxlike-admin.env.example deploy/production/wxlike-admin.env
-#   # edit secrets in both, then (adminx 的镜像引用与令牌走第二个 env-file):
-#   docker compose -f containers/server/compose.prod.yml \
-#     --env-file deploy/production/wxlike.env \
-#     --env-file deploy/production/wxlike-admin.env up -d
+#   # edit secrets and digest-pinned images in both, then:
+#   deploy/production/up.sh
+#   # (up.sh validates both image digests before invoking docker compose)
 #
 # Redis is only started with --profile redis; a managed Redis is preferred in
 # production (set WXLIKE_REDIS_URL accordingly).
+#
+# Image references are digest-pinned by contract. Compose interpolation cannot
+# validate them, so use deploy/production/up.sh (it runs check-image-ref.sh)
+# instead of calling `docker compose up` directly.
 name: wxlike
 
 services:
   server:
     image: ${WXLIKE_IMAGE:?set WXLIKE_IMAGE to an immutable image reference}
+    cpus: "2.0"
+    mem_limit: 2g
     read_only: true
     user: "10001:10001"
     cap_drop: [ALL]
@@ -52,6 +57,8 @@ services:
   # 不变量由 containers/admin/verify-image.sh 与 containers/admin/smoke.sh 守。
   adminx:
     image: ${WXLIKE_ADMIN_IMAGE:?set WXLIKE_ADMIN_IMAGE to an immutable image reference}
+    cpus: "1.0"
+    mem_limit: 512m
     read_only: true
     user: "10001:10001"
     cap_drop: [ALL]
@@ -99,6 +106,8 @@ services:
 
   redis:
     image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    cpus: "1.0"
+    mem_limit: 512m
     profiles: ["redis"]
     command: ["redis-server", "--appendonly", "yes"]
     read_only: true

@@ -10,12 +10,24 @@
 
 **没有实测的 RTO 不算数**。发布前跑一次演练，把 `drill.json` 附在发布证据里。
 
+## 路径约定
+
+| 部署形态 | 数据目录 | 数据库/媒体 |
+|---|---|---|
+| Linux systemd（`deploy/linux/install.sh`） | **`/var/lib/wxlike`** | `/var/lib/wxlike/wxlike.db`、`/var/lib/wxlike/media` |
+| macOS launchd | `~/Library/Application Support/wxlike` | 同目录下的 `wxlike.db`、`media/` |
+| Docker Compose（`compose.prod.yml`） | 命名卷 **`wxlike-data`**，容器内 `/data` | 容器内 `/data/wxlike.db`、`/data/media` |
+
+Compose 的命名卷由 Docker 管理，**不存在固定的宿主机数据目录**。
+备份前用 `docker volume inspect wxlike_wxlike-data` 确认 `Mountpoint`，或把卷
+只读挂到备份容器；不要假设它和 systemd 的 `/var/lib/wxlike` 是同一个目录。
+
 ## 备份
 
 ```bash
 deploy/production/backup.sh \
-  --db /srv/wxlike/wxlike.db \
-  --media /srv/wxlike/media \
+  --db /var/lib/wxlike/wxlike.db \
+  --media /var/lib/wxlike/media \
   --out /var/backups/wxlike \
   --label hourly
 ```
@@ -25,14 +37,23 @@ deploy/production/backup.sh \
 1. `sqlite3 .backup`（在线一致快照，不是 `cp`）；
 2. `PRAGMA integrity_check` 必须为 `ok`；
 3. 记录 schema user_version、用户数、消息数；
-4. 打包 `media/` 并计算 SHA256；
-5. 写 `manifest.json`（含耗时和校验和）。
+4. **只有显式传 `--media` 才打包媒体**；传了但目录不存在直接失败，
+   不会静默生成一个“看起来成功、实际没有媒体”的备份；
+5. 写 `manifest.json`（含 `media.included`、SHA256 和字节数）；
+6. 备份目录强制 `0700`，数据库/媒体包/manifest 强制 `0600`，不依赖调用方 umask。
+
+不传 `--media` 表示明确只要数据库备份，manifest 的 `media.included=false`。
 
 cron 示例：
 
 ```cron
-17 * * * * /opt/wxlike/deploy/production/backup.sh --db /srv/wxlike/wxlike.db --media /srv/wxlike/media --out /var/backups/wxlike --label hourly >> /var/log/wxlike-backup.log 2>&1
+17 * * * * /opt/wxlike/deploy/production/backup.sh --db /var/lib/wxlike/wxlike.db --media /var/lib/wxlike/media --out /var/backups/wxlike --label hourly >> /var/log/wxlike-backup.log 2>&1
 ```
+
+Compose 形态没有 `/var/lib/wxlike`，也没有固定的宿主机数据目录：先在宿主机
+定位卷（`docker volume inspect wxlike_wxlike-data`），再把卷只读挂到执行
+`backup.sh` 的容器/临时容器。systemd 与 Compose 的备份产物必须写到同一个
+`--out` 约定（默认 `/var/backups/wxlike`），恢复演练命令不变。
 
 ## 恢复演练（不改生产）
 

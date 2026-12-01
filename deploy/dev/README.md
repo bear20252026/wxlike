@@ -1,6 +1,6 @@
 # 本地开发环境
 
-本地用仓库根目录的 `docker-compose.yml`（Redis + server + MinIO），不要在这里再造一份：
+本地用仓库根目录的 `docker-compose.yml`（Redis + server + adminx + SeaweedFS S3，NATS 为可选 profile），不要在这里再造一份：
 
 ```bash
 cp deploy/dev/wxlike.env.example .env      # 仅第一次
@@ -21,8 +21,18 @@ curl --noproxy '*' http://127.0.0.1:8099/health
 ## 重置
 
 ```bash
-docker compose down -v          # 删除 server-data / redis-data / minio-data
+docker compose down -v          # 删除 server-data / redis-data / s3-data / nats-data
 ```
+
+## NATS JetStream（可选 profile）
+
+```bash
+docker compose --profile nats up -d
+```
+
+`nats-data` 卷挂到 NATS 的 `/data`，命令显式带 `-sd /data`：重建容器不会丢掉
+stream/consumer，只有 `down -v` 才会删。这个 compose 是**本地 dev 栈**，不是
+生产默认；生产使用自己的受管 MQ/持久化存储，不能拿它冒充生产持久卷。
 
 `deploy/dev/wxlike.env.example` 只包含开发值。任何以 `CHANGE_ME` 开头的值在
 `containers/server/verify-image.sh` 的配置检查里会被拒绝用于生产。

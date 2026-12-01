@@ -106,11 +106,15 @@ services:
   #     （构建后按 digest 引用，不改这里）。
   nats:
     image: nats:2-alpine@sha256:823e7f1d6d8ffe3b30dbd73d4a06bbb939acf94929f7fdf224404da7a05bafb5
-    command: ["-js", "-m", "8222"]
+    # `-sd /data` makes JetStream use the named volume below. Without the
+    # explicit store dir and mount, streams disappear on container recreation.
+    command: ["-js", "-sd", "/data", "-m", "8222"]
     profiles: ["nats"]
     ports:
       - "4222:4222"
       - "8222:8222"
+    volumes:
+      - nats-data:/data
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz"]
       interval: 5s
@@ -141,3 +145,6 @@ volumes:
   redis-data:
   server-data:
   s3-data:
+  # JetStream persists through `docker compose down` (but not `down -v`).
+  # This is a dev-only stack; production uses its own managed MQ/durable store.
+  nats-data:
