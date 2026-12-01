@@ -181,7 +181,11 @@ async fn main() -> anyhow::Result<()> {
 
     let latencies = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let mut read_tasks = Vec::with_capacity(clients.len());
-    for client in clients.iter().cloned() {
+    // Owned clone of the client list: each read task needs a `'static Client`.
+    // Iterating a borrow cannot satisfy `tokio::spawn`; `iter().cloned()` trips
+    // clippy's `unnecessary_to_owned` even though the ownership is real.
+    let read_clients = clients.clone();
+    for client in read_clients {
         let tally = tally.clone();
         let latencies = latencies.clone();
         read_tasks.push(tokio::spawn(async move {
