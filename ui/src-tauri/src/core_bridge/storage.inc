@@ -385,7 +385,7 @@ fn act_backup_create<R: tauri::Runtime>(
     remove_sqlite_sidecars(&snapshot);
     std::fs::copy(&path, &snapshot)
         .map_err(|e| BridgeError::Other(format!("复制本地库快照失败：{e}")))?;
-    let result = (|| {
+    let result: Result<Value, BridgeError> = (|| {
         strip_backup_secrets(&snapshot)?;
         remove_sqlite_sidecars(&snapshot);
         let bytes = std::fs::read(&snapshot)
@@ -463,7 +463,7 @@ fn act_backup_verify<R: tauri::Runtime>(
         }));
     }
     let tmp = path.with_extension("backup-verify.db");
-    let result = (|| {
+    let result: Result<Value, BridgeError> = (|| {
         write_temp_backup(&tmp, &unpacked.bytes)?;
         validate_backup_db(&tmp, &current)?;
         Ok(json!({
