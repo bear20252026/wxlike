@@ -72,7 +72,8 @@ manifest 不复制第二份证书状态；这里绑定的是更新器实际信�
 
 - `test_manifest_binds_each_supported_artifact_to_tests_and_signature`：三个桌面目标
   全部进入 `supported_targets`，每条都有 artifact hash、签名摘要、CI run 与 commit；
-- `test_manifest_rejects_a_publish_without_a_ci_run_id`：没有 CI run 不允许发布；
+- `test_manifest_rejects_a_publish_without_a_ci_run_id`：没有 CI run 不允许发布（显式清空
+  `GITHUB_RUN_ID`，避免 CI 自身环境变量把缺参兜成通过）；
 - `test_unsigned_or_unhashed_desktop_platform_is_not_supported`：缺签名或哈希的桌面
   平台既不通过门禁，也不进入 supported 列表；
 - `test_supported_mobile_needs_a_pinned_signer_certificate`：策略声明 Android supported

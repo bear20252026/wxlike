@@ -557,7 +557,10 @@ class ReleaseGateScopeTest(unittest.TestCase):
                     skip_next = True
                     continue
                 stripped.append(item)
-            result = self._run([*stripped, "--require-clean", "--output", str(root / "out.json")])
+            # 显式清空：CI 自身有 GITHUB_RUN_ID，省略参数会落回环境默认值。
+            result = self._run(
+                [*stripped, "--ci-run-id", "", "--require-clean", "--output", str(root / "out.json")]
+            )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("test evidence is missing", result.stdout)
 
