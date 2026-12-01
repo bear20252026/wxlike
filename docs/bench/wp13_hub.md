@@ -3,7 +3,15 @@
 任务书目标：**单 hub 10_000 并发连接、每秒 1_000 条 Envelope、持续 60 s；
 断连率 0；p99 端到端（hub 入→出）< 50 ms（release 构建）**。
 
-## 结果（2026-10-16，全量目标运行）
+> **2026-12-01 / M-34：下面 2026-10-16 的 PASS 已作废。**
+> 旧 harness 只给每 10 个连接中的 receiver 起 read task（8000 个 silent
+> client 没有读侧），因此服务端记录的 8,500 条 `connection lost: timed out`
+> 没有进入 "involuntary disconnects"；verdict 也只用了这个残缺 tally 与 p99。
+> 修复后的 harness 给**每条连接**起 read task，并把 connect/read/send 错误与
+> `delivered != offered` 全部纳入 fail。新全量 10k/60s 重跑完成前，本文件不再
+> 宣称 PASS；原始日志 `wp13_hub_raw.txt` 保留作为旧 harness 的反例证据。
+
+## 旧结果（2026-10-16，只读 1/10 连接；已作废，仅作历史记录）
 
 | metric | value | target |
 |---|---|---|
@@ -15,7 +23,7 @@
 | involuntary disconnects | **0** | 0 |
 | inject wall time | 60.0 s | 60 s |
 | latency p50 / p95 / p99 / max | **3 / 4 / 5 / 9 ms** | p99 < 50 ms |
-| verdict | **PASS** | |
+| verdict | **PASS（旧 harness，错误）** | |
 
 时延 = 接收端读到的 `sent_at_ms` 与本地时钟差（同一进程内同源时钟，无跨机偏移）。
 hub 侧 `wxlike_hub_messages_total` 与接收侧计数一致，说明无静默丢弃。

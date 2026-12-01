@@ -88,6 +88,9 @@ pub struct Stack {
     /// 通知 HTTP 服务停止接新连接并排空在飞请求。
     shutdown: tokio::sync::watch::Sender<bool>,
     http_task: tokio::task::JoinHandle<()>,
+    /// G02-09/ M-36：治理断连命令的后台消费者。保留句柄是为了停机时
+    /// 明确 abort，而不是把任务留成不可追踪的 detached 状态。
+    governance_task: tokio::task::JoinHandle<()>,
 }
 
 impl Stack {
@@ -112,6 +115,7 @@ impl Stack {
         if let Err(err) = self.hub_lease.unregister().await {
             tracing::warn!("hub unregister on shutdown failed: {err:#}");
         }
+        self.governance_task.abort();
         self.platform.checkpoint_wal();
     }
 }
@@ -219,6 +223,12 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     let quic_addr = hub.local_addr()?;
     let handle = hub.handle();
 
+    // M-36：平台治理端口（封禁/撤销会话/撤销设备）必须真正接到 hub。
+    // 只删除 sessions 行不够：一个 idle 的 WS/QUIC 连接不会收到下一帧，
+    // 于是"后台封了、前端还收消息"会一直持续到它自己断开。
+    let (governance_sink, governance_rx) = wxlike_platform::ChannelGovernanceSink::new();
+    platform.set_governance_sink(Arc::new(governance_sink));
+    let governance_task = tokio::spawn(drain_governance_disconnects(handle.clone(), governance_rx));
     platform.set_event_sink(Arc::new(HubSink(handle.clone())));
     // M-11：hub 泄漏常驻 + 停机钩子（原先裸 mem::forget，注销无门）
 
@@ -254,6 +264,7 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
         quic_addr,
         shutdown: shutdown_tx,
         http_task,
+        governance_task,
     })
 }
 
@@ -1750,6 +1761,29 @@ async fn faucet_fund(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("{{\"error\":\"{err}\"}}"),
         ),
+    }
+}
+
+/// G02-09 / M-36：把平台同步 dispatch 投来的断连命令交给 async hub。
+///
+/// 这是 `ChannelGovernanceSink` 文档里那条桥的生产实现。没有它时，封禁
+/// 只删除 sessions 行，idle 连接仍然挂在 hub 上；有了它，本 hub 上该用户
+/// 的所有 WS/QUIC 泵会被主动关闭。
+async fn drain_governance_disconnects(
+    hub: HubHandle,
+    mut cmds: tokio::sync::mpsc::UnboundedReceiver<wxlike_platform::GovernanceDisconnect>,
+) {
+    while let Some(cmd) = cmds.recv().await {
+        match cmd {
+            wxlike_platform::GovernanceDisconnect::User(user_id) => {
+                let dropped = hub.disconnect_user(&user_id).await;
+                tracing::info!(%user_id, dropped, "governance closed local hub connections");
+            }
+            wxlike_platform::GovernanceDisconnect::Device { user_id, device_id } => {
+                let dropped = hub.disconnect_device(&user_id, &device_id).await;
+                tracing::info!(%user_id, %device_id, dropped, "governance closed local device connection");
+            }
+        }
     }
 }
 

@@ -7539,6 +7539,7 @@ dependencies = [
  "wxlike-core",
  "wxlike-discovery",
  "wxlike-dpage",
+ "wxlike-identity",
  "wxlike-ledger",
  "wxlike-media",
  "wxlike-message",

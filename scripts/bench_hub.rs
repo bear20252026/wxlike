@@ -23,7 +23,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::future::join_all;
 use wxlike_core::{Envelope, MsgBody, MsgKind, PROTOCOL_VERSION};
 use wxlike_net::Client;
 
@@ -52,7 +51,35 @@ impl Config {
 #[derive(Default)]
 struct Tally {
     delivered: AtomicU64,
-    disconnected: AtomicU64,
+    /// Every read-side error is a disconnect from the benchmark's point of
+    /// view. Silence is not evidence of a healthy connection.
+    read_errors: AtomicU64,
+    /// Send errors are connection failures too (the writer saw the pipe die).
+    send_errors: AtomicU64,
+    /// A failed QUIC handshake never becomes a `Client`, so it needs its own
+    /// counter instead of disappearing from the denominator.
+    connect_failures: AtomicU64,
+}
+
+/// The single acceptance decision. Kept as a pure function so a unit test can
+/// prove that every error/gap actually fails the run (the old harness only
+/// counted receiver read tasks).
+fn verdict(
+    connect_failures: u64,
+    read_errors: u64,
+    send_errors: u64,
+    dead_connections: u64,
+    delivered: u64,
+    offered: u64,
+    p99: u64,
+    p99_budget: u64,
+) -> bool {
+    connect_failures == 0
+        && read_errors == 0
+        && send_errors == 0
+        && dead_connections == 0
+        && delivered == offered
+        && p99 < p99_budget
 }
 
 fn env_for(seq: u64, body: &str, sender: &str, to: &str) -> Envelope {
@@ -111,15 +138,17 @@ async fn main() -> anyhow::Result<()> {
     let tally = Arc::new(Tally::default());
     let started = Instant::now();
     let mut clients = Vec::with_capacity(cfg.conns);
-    let mut connect_failures = 0usize;
     for i in 0..cfg.conns {
         match Client::connect(addr, "localhost", format!("u{i}")).await {
             Ok(c) => clients.push(c),
-            Err(_) => connect_failures += 1,
+            Err(_) => {
+                tally.connect_failures.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
+    let connect_failures = tally.connect_failures.load(Ordering::Relaxed);
     // wait until the hub has actually bound them all
-    while hub.handle().online_users().await + connect_failures < cfg.conns {
+    while hub.handle().online_users().await + (connect_failures as usize) < cfg.conns {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let connect_ms = started.elapsed().as_millis();
@@ -129,26 +158,30 @@ async fn main() -> anyhow::Result<()> {
         connect_failures
     );
 
-    // 2. every 10th client is a sender; receivers measure arrival latency
+    // 2. every 10th client is a sender; every 10th+7 client is a receiver.
+    //    **Every** connection gets a read task, including the ~8,000 silent
+    //    clients. Otherwise a timed-out idle connection is invisible and the
+    //    benchmark reports "0 involuntary disconnects" while the hub is closing
+    //    thousands of them (the M-34 false PASS).
     let senders: Vec<(usize, Client)> = clients
         .iter()
         .enumerate()
         .filter(|(i, _)| i % 10 == 0)
         .map(|(i, c)| (i, c.clone()))
         .collect();
-    let receivers: Vec<(usize, Client)> = clients
+    let targets: Vec<String> = clients
         .iter()
         .enumerate()
         .filter(|(i, _)| i % 10 == 7)
-        .map(|(i, c)| (i, c.clone()))
+        .map(|(i, _)| format!("u{i}"))
         .collect();
-    // deterministic round-robin over the receivers: every offered message has
-    // a home, so "delivered/offered" measures the hub, not the dice
-    let targets: Vec<String> = receivers.iter().map(|(i, _)| format!("u{i}")).collect();
+    if senders.is_empty() || targets.is_empty() {
+        anyhow::bail!("BENCH_CONNS must provide at least one sender and receiver");
+    }
 
     let latencies = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
-    let mut read_tasks = Vec::with_capacity(receivers.len());
-    for (i, client) in receivers {
+    let mut read_tasks = Vec::with_capacity(clients.len());
+    for client in clients.iter().cloned() {
         let tally = tally.clone();
         let latencies = latencies.clone();
         read_tasks.push(tokio::spawn(async move {
@@ -163,8 +196,7 @@ async fn main() -> anyhow::Result<()> {
                             .push(now.saturating_sub(env.sent_at_ms));
                     }
                     Err(_) => {
-                        tally.disconnected.fetch_add(1, Ordering::Relaxed);
-                        let _ = i;
+                        tally.read_errors.fetch_add(1, Ordering::Relaxed);
                         break;
                     }
                 }
@@ -195,7 +227,7 @@ async fn main() -> anyhow::Result<()> {
             let target = &targets[(seq as usize - 1) % targets.len()];
             let env = env_for(seq, "bench", &format!("u{i}"), target);
             if sender.send(&env).await.is_err() {
-                tally.disconnected.fetch_add(1, Ordering::Relaxed);
+                tally.send_errors.fetch_add(1, Ordering::Relaxed);
             }
         }
         let now = Instant::now();
@@ -208,12 +240,20 @@ async fn main() -> anyhow::Result<()> {
     }
     let inject_elapsed = inject_started.elapsed();
 
-    // 4. let the last messages drain, then collect
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // 4. let the last messages drain (bounded), then collect. The old fixed
+    //    2s wait could hide a delivery gap; a missing message is now a fail.
+    let drain_deadline = Instant::now() + Duration::from_secs(10);
+    while (tally.delivered.load(Ordering::Relaxed) as usize) < offered
+        && Instant::now() < drain_deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     for t in read_tasks {
         t.abort();
     }
-    let _ = join_all(std::iter::empty::<tokio::task::JoinHandle<()>>()).await;
+    // 兜底：read task 可能在 abort 前还没观察到关闭；直接检查每条连接的
+    // quinn close_reason，确保没有“沉默的断连”从 tally 里漏掉。
+    let dead_connections = clients.iter().filter(|c| !c.is_alive()).count() as u64;
 
     let metrics_text = wxlike_net::prometheus_text();
     let routed_by_hub = metrics_text
@@ -223,7 +263,9 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or("?")
         .to_string();
     let delivered = tally.delivered.load(Ordering::Relaxed);
-    let disconnected = tally.disconnected.load(Ordering::Relaxed);
+    let read_errors = tally.read_errors.load(Ordering::Relaxed);
+    let send_errors = tally.send_errors.load(Ordering::Relaxed);
+    let disconnected = read_errors + send_errors;
     let (p50, p95, p99, max) = percentiles(latencies.lock().unwrap().clone());
 
     println!("\n```markdown");
@@ -239,6 +281,9 @@ async fn main() -> anyhow::Result<()> {
     );
     println!("| routed by hub (metrics) | {routed_by_hub} | offered |");
     println!("| delivered | {delivered} | ~offered |");
+    println!("| read errors | {read_errors} | 0 |");
+    println!("| send errors | {send_errors} | 0 |");
+    println!("| dead connections (post-drain) | {dead_connections} | 0 |");
     println!("| involuntary disconnects | {disconnected} | 0 |");
     println!(
         "| inject wall time | {:.1}s | {}s |",
@@ -255,7 +300,16 @@ async fn main() -> anyhow::Result<()> {
         "release"
     };
     let p99_budget = if cfg!(debug_assertions) { 300 } else { 50 };
-    let verdict = disconnected == 0 && p99 < p99_budget;
+    let passed = verdict(
+        connect_failures,
+        read_errors,
+        send_errors,
+        dead_connections,
+        delivered,
+        offered as u64,
+        p99,
+        p99_budget,
+    );
     println!(
         "- profile: **{profile}** (p99 budget {p99_budget} ms per the task book{})",
         if cfg!(debug_assertions) {
@@ -264,8 +318,27 @@ async fn main() -> anyhow::Result<()> {
             ""
         }
     );
-    println!("- verdict: **{}**", if verdict { "PASS" } else { "FAIL" });
+    println!("- verdict: **{}**", if passed { "PASS" } else { "FAIL" });
     println!("```");
     drop(hub);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verdict;
+
+    #[test]
+    fn any_connection_error_or_delivery_gap_fails() {
+        assert!(verdict(0, 0, 0, 0, 100, 100, 49, 50));
+        assert!(!verdict(1, 0, 0, 0, 100, 100, 49, 50), "connect failure");
+        assert!(!verdict(0, 1, 0, 0, 100, 100, 49, 50), "idle read timeout");
+        assert!(!verdict(0, 0, 1, 0, 100, 100, 49, 50), "send error");
+        assert!(!verdict(0, 0, 0, 1, 100, 100, 49, 50), "dead connection");
+        assert!(!verdict(0, 0, 0, 0, 99, 100, 49, 50), "missing delivery");
+        assert!(
+            !verdict(0, 0, 0, 0, 100, 100, 50, 50),
+            "p99 budget is strict"
+        );
+    }
 }
