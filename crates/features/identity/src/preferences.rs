@@ -530,17 +530,20 @@ fn enqueue_with<E: SqlExec + ?Sized>(
     now: i64,
 ) -> Result<Job> {
     let id = random_hex(JOB_ID_BYTES);
+    // M-47：`find_open_with` 与 INSERT 之间不是原子的。唯一索引
+    // `idx_identity_job_one_open` 是最终裁决；冲突方不能把数据库错误
+    // 直接甩给用户，而是回头取赢家已经写入的那条开放作业。
     exec.exec(
         "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
-         VALUES(?1, ?2, ?3, 'queued', ?4, '', 0, '')",
+         VALUES(?1, ?2, ?3, 'queued', ?4, '', 0, '') ON CONFLICT DO NOTHING",
         &[
-            SqlParam::Text(id.clone()),
+            SqlParam::Text(id),
             SqlParam::Text(user_id.to_string()),
             SqlParam::Text(kind.as_str().to_string()),
             SqlParam::Int(now),
         ],
     )?;
-    job_with(exec, &id)?.ok_or(IdError::NotFound("job"))
+    find_open_with(exec, user_id, kind)?.ok_or(IdError::NotFound("job"))
 }
 
 /// 单条作业。
@@ -560,39 +563,63 @@ pub fn job_with<E: SqlExec + ?Sized>(exec: &E, id: &str) -> Result<Option<Job>> 
 
 /// 后台 worker 取一条排队作业（条件 UPDATE 保证只有一个 worker 拿到）。
 ///
-/// 取之前先验原文：一行已经坏掉的作业**不该被标记成 running**，否则它从此
-/// 既读不出状态、也不会再被任何 worker 取走（取的是 `status='queued'`）。
+/// 取之前先验原文：坏行不标记成 `running`，而是 dead-letter 成 `failed`，
+/// 让队列继续往前走；`job()` / `list()` 仍然对坏行报错，不能把损坏状态
+/// 伪装成可下载的导出。
 pub fn claim(conn: &Connection, now: i64) -> Result<Option<Job>> {
     claim_with(&SqliteExec(conn), now)
 }
 
 /// 端口版 `claim`。
+///
+/// M-47：最老的 `queued` 行如果 `kind` 读不懂，不能再把它留在队列里——
+/// 每次 claim 都会先选中它、解析失败、原样返回错误，后面的正常作业永远
+/// 轮不到。这里把它条件 UPDATE 成 `failed`（保留可读原因），然后继续取
+/// 下一条；只有状态真的被别的 worker 改走时才重试当前查询，不会死循环。
 pub fn claim_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Option<Job>> {
-    let kinds = [ColKind::Text, ColKind::Text, ColKind::Text];
-    let rows = exec.query_many(
-        "SELECT id, kind, status FROM identity_job WHERE status = 'queued' \
-         ORDER BY requested_at ASC LIMIT 1",
-        &[],
-        &kinds,
-    )?;
-    let Some(values) = rows.into_iter().next() else {
-        return Ok(None);
-    };
-    let mut it = values.into_iter();
-    let id = job_text(&mut it)?;
-    let kind = job_text(&mut it)?;
-    let status = job_text(&mut it)?;
-    JobKind::parse(&kind).ok_or(IdError::Corrupt("identity_job.kind"))?;
-    JobStatus::parse(&status).ok_or(IdError::Corrupt("identity_job.status"))?;
-    let n = exec.exec(
-        "UPDATE identity_job SET status = 'running', started_at = ?2 \
-         WHERE id = ?1 AND status = 'queued'",
-        &[SqlParam::Text(id.clone()), SqlParam::Int(now)],
-    )?;
-    if n != 1 {
-        return Ok(None);
+    loop {
+        let kinds = [ColKind::Text, ColKind::Text, ColKind::Text];
+        let rows = exec.query_many(
+            "SELECT id, kind, status FROM identity_job WHERE status = 'queued' \
+             ORDER BY requested_at ASC, id ASC LIMIT 1",
+            &[],
+            &kinds,
+        )?;
+        let Some(values) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        let mut it = values.into_iter();
+        let id = job_text(&mut it)?;
+        let kind = job_text(&mut it)?;
+        let status = job_text(&mut it)?;
+        let bad = match (JobKind::parse(&kind), JobStatus::parse(&status)) {
+            (None, _) => Some("corrupt identity_job.kind"),
+            (_, None) => Some("corrupt identity_job.status"),
+            _ => None,
+        };
+        if let Some(reason) = bad {
+            exec.exec(
+                "UPDATE identity_job SET status = 'failed', error = ?2, finished_at = ?3 \
+                 WHERE id = ?1 AND status = 'queued'",
+                &[
+                    SqlParam::Text(id),
+                    SqlParam::Text(reason.to_string()),
+                    SqlParam::Int(now),
+                ],
+            )?;
+            // 这条已经离开 queued（成功或正好被别的 worker 改走），继续取下一条。
+            continue;
+        }
+        let n = exec.exec(
+            "UPDATE identity_job SET status = 'running', started_at = ?2 \
+             WHERE id = ?1 AND status = 'queued'",
+            &[SqlParam::Text(id.clone()), SqlParam::Int(now)],
+        )?;
+        if n != 1 {
+            continue;
+        }
+        return job_with(exec, &id);
     }
-    job_with(exec, &id)
 }
 
 /// 完成作业（写入产物路径与大小）。

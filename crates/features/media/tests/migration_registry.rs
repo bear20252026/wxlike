@@ -21,9 +21,10 @@ const MEDIA_ID: &str = "M009";
 /// 媒体/账本/内容兼容迁移占用，M015 由 identity 重试预算表、M016 由 identity
 /// 会话侧车列、M017 由 identity 会话侧车表、M018 由侧车清理触发器、
 /// M019/M020 由 G03 消息时间线与投递表、M021 由关系域 ACL 表、M022 由
-/// 全局令牌序列号、M023 由割接导入控制表、M024 由全量导入兼容补齐
-/// 占用（schema/registry/migrations.json），故此处随登记表前移到 M025。
-const NEXT_ID: &str = "M026";
+/// 全局令牌序列号、M023 由割接导入控制表、M024 由全量导入兼容补齐、
+/// M025 由导入 run 租约、M026 由 identity_job 开放作业唯一索引占用
+/// （schema/registry/migrations.json），故此处随登记表前移到 M027。
+const NEXT_ID: &str = "M027";
 /// M009 应当建的 9 张表。
 const MEDIA_TABLES: &[&str] = &[
     "media_object",

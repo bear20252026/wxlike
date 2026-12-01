@@ -22,10 +22,14 @@ fn db() -> Connection {
 /// 直接写原文：这些行模拟"迁移/人工/别的写入方留下的坏数据"，
 /// 不是任何公开 API 能产生的形状——正是必须失败的那一类。
 fn insert_raw_job(conn: &Connection, id: &str, kind: &str, status: &str) {
+    insert_raw_job_at(conn, id, kind, status, 1_000);
+}
+
+fn insert_raw_job_at(conn: &Connection, id: &str, kind: &str, status: &str, requested_at: i64) {
     conn.execute(
         "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
-         VALUES(?1, 'u1', ?2, ?3, 1000, '', 0, '')",
-        rusqlite::params![id, kind, status],
+         VALUES(?1, 'u1', ?2, ?3, ?4, '', 0, '')",
+        rusqlite::params![id, kind, status, requested_at],
     )
     .expect("insert raw job");
 }
@@ -62,20 +66,130 @@ fn deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export() {
     // 于是 claim→finish→export_link 一路畅通，给一份不存在的产物签了下载链接。
     insert_raw_job(&conn, "j1", "deleet", "queued");
 
-    let claimed = preferences::claim(&conn, 1_100);
+    // M-47：坏行会被 dead-letter，而不是永远卡在队列头；没有好行时 claim 返回
+    // None，不把整条队列变成 500。
+    let claimed = preferences::claim(&conn, 1_100).expect("坏行要被隔离，不阻断 claim");
+    assert!(claimed.is_none(), "没有正常作业时不应返回坏行");
+
+    let (status, error): (String, String) = conn
+        .query_row(
+            "SELECT status, error FROM identity_job WHERE id = 'j1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "failed", "坏行要 dead-letter，不能留在 queued");
+    assert!(error.contains("identity_job.kind"), "{error}");
+
+    // 后面的正常作业仍然能被取走：这是审计要求的“坏 job 不毒死 worker”。
+    let good = preferences::request_export(&conn, "u2", 1_200).unwrap();
+    let next = preferences::claim(&conn, 1_300).unwrap().expect("正常作业");
+    assert_eq!(next.id, good.id);
+}
+
+#[test]
+fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
+    let conn = db();
+    let first = preferences::request_export(&conn, "u1", 1_000).unwrap();
+
+    let duplicate = conn.execute(
+        "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
+         VALUES('j2', 'u1', 'export', 'queued', 1_001, '', 0, '')",
+        [],
+    );
     assert!(
-        claimed.is_err(),
-        "worker 不能把坏行领走：{:?}",
-        claimed.map(|j| j.map(|j| (j.id, j.kind, j.status)))
+        duplicate.is_err(),
+        "同一 user/kind 的第二条 queued 行必须被唯一索引拒绝"
     );
 
-    // 没被改坏：它仍然是 queued，等人工处置，而不是"正在跑的导出"
-    let raw: String = conn
-        .query_row("SELECT status FROM identity_job WHERE id = 'j1'", [], |r| {
+    // 完成第一条之后，历史 done 行可以有多条，且能再开一条新作业。
+    preferences::claim(&conn, 1_100)
+        .unwrap()
+        .expect("claim first");
+    preferences::finish(&conn, &first.id, "/tmp/one.zip", 1, 1_200).unwrap();
+    conn.execute(
+        "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
+         VALUES('j3', 'u1', 'export', 'done', 1_250, '/tmp/two.zip', 1, '')",
+        [],
+    )
+    .expect("done 行不受部分唯一索引约束");
+    let fresh = preferences::request_export(&conn, "u1", 1_300).unwrap();
+    assert_ne!(fresh.id, first.id);
+}
+
+#[test]
+fn migrate_prefers_a_running_job_over_a_newer_queued_duplicate() {
+    let conn = db();
+    conn.execute_batch("DROP INDEX idx_identity_job_one_open")
+        .unwrap();
+    insert_raw_job_at(&conn, "active", "export", "running", 1_000);
+    insert_raw_job_at(&conn, "queued", "export", "queued", 2_000);
+
+    wxlike_identity::migrate(&conn).expect("收敛重复开放行");
+
+    let active: String = conn
+        .query_row(
+            "SELECT status FROM identity_job WHERE id = 'active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(active, "running", "正在执行的工作不能被较新的排队行顶掉");
+    let queued: String = conn
+        .query_row(
+            "SELECT status FROM identity_job WHERE id = 'queued'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, "failed");
+    assert!(preferences::claim(&conn, 3_000).unwrap().is_none());
+}
+
+#[test]
+fn migrate_dedupes_legacy_open_jobs_before_creating_the_unique_index() {
+    let conn = db();
+    conn.execute_batch("DROP INDEX idx_identity_job_one_open")
+        .unwrap();
+    insert_raw_job_at(&conn, "old", "export", "queued", 1_000);
+    insert_raw_job_at(&conn, "new", "export", "queued", 2_000);
+
+    wxlike_identity::migrate(&conn).expect("旧库重复行要能被收敛后升级");
+
+    let open: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM identity_job WHERE user_id = 'u1' AND kind = 'export' \
+             AND status IN ('queued', 'running')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 1, "每个 user/kind 只能留一条开放作业");
+    let (status, error): (String, String) = conn
+        .query_row(
+            "SELECT status, error FROM identity_job WHERE id = 'old'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "failed");
+    assert!(error.contains("superseded"), "{error}");
+    let survivor: String = conn
+        .query_row("SELECT id FROM identity_job WHERE id = 'new'", [], |r| {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(raw, "queued", "验原文失败时不得先改状态");
+    assert_eq!(survivor, "new", "保留最新请求的开放作业");
+
+    // 索引已重建：再插重复行仍然失败；migrate 也可重入。
+    assert!(conn
+        .execute(
+            "INSERT INTO identity_job(id, user_id, kind, status, requested_at) \
+             VALUES('dup', 'u1', 'export', 'queued', 3_000)",
+            [],
+        )
+        .is_err());
+    wxlike_identity::migrate(&conn).expect("migrate 可重入");
 }
 
 #[test]

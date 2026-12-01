@@ -265,19 +265,26 @@ pub fn rotate_serial(conn: &Connection, now: i64) -> Result<i64> {
     Ok(next)
 }
 
-/// 端口版轮转。调用方负责事务：读当前值 + 写回必须原子，否则两个并发轮转
-/// 可能都读到同一个旧值、写出同一个新值。
+/// 端口版轮转。调用方负责事务；单条 UPSERT 在 SQLite / PG 上原子递增，
+/// `RETURNING serial` 把本次真正分配到的序列号带回来。
+///
+/// M-48：旧实现先读 `serial` 再写 `serial+1`，两个并发轮转会读到同一个旧值，
+/// 写出同一个新值——等于少作废一轮令牌。现在数据库行锁/UPSERT 决定顺序，
+/// 不再有 read-modify-write 窗口。
 pub fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<i64> {
-    let next = current_serial_with(exec)?.saturating_add(1);
-    exec.exec(
-        "INSERT INTO identity_token_serial(id, serial, rotated_at) VALUES(1, ?1, ?2) \
-         ON CONFLICT(id) DO UPDATE SET serial = ?1, rotated_at = ?2",
-        &[
-            crate::sqlport::SqlParam::Int(next),
-            crate::sqlport::SqlParam::Int(now),
-        ],
+    let row = exec.query(
+        "INSERT INTO identity_token_serial(id, serial, rotated_at) VALUES(1, 1, ?1) \
+         ON CONFLICT(id) DO UPDATE SET \
+           serial = identity_token_serial.serial + 1, rotated_at = excluded.rotated_at \
+         RETURNING serial",
+        &[SqlParam::Int(now)],
+        &[ColKind::Int],
     )?;
-    Ok(next)
+    match row.and_then(|mut row| row.pop()) {
+        Some(crate::sqlport::SqlValue::Int(v)) => Ok(v),
+        Some(_) => Err(IdError::Corrupt("token serial column")),
+        None => Err(IdError::Corrupt("token serial upsert")),
+    }
 }
 
 /// 读会话的令牌侧车。没有行 = 这条会话不是本 crate 签发的（平台历史数据），
@@ -984,6 +991,44 @@ mod tests {
         let fresh = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_100).unwrap();
         authenticate(&conn, &fresh.access_token, Audience::User, 1_101).unwrap();
         let _ = logout(&conn, "u1", &fresh.sid, 1_102);
+    }
+
+    #[test]
+    fn concurrent_serial_rotations_return_each_distinct_serial() {
+        // M-48：文件库 + 两个真实连接，让 SQLite 写锁真正裁决顺序；
+        // 旧实现会在 read-modify-write 窗口里返回重复 serial。
+        let file = wxlike_core::test_support::FileDb::new("identity-serial-race");
+        {
+            let conn = file.connect().unwrap();
+            crate::migrate(&conn).unwrap();
+        }
+
+        let mut values = Vec::new();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                handles.push(scope.spawn(|| {
+                    let conn = file.connect().unwrap();
+                    let mut out = Vec::new();
+                    for i in 0..10 {
+                        out.push(rotate_serial(&conn, 1_000 + i).unwrap());
+                    }
+                    out
+                }));
+            }
+            for handle in handles {
+                values.extend(handle.join().unwrap());
+            }
+        });
+
+        values.sort_unstable();
+        assert_eq!(
+            values,
+            (1..=20).collect::<Vec<_>>(),
+            "20 次并发轮转必须拿到 1..=20，不允许重复/丢号"
+        );
+        let conn = file.connect().unwrap();
+        assert_eq!(current_serial(&conn).unwrap(), 20);
     }
 
     #[test]

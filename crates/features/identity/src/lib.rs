@@ -255,6 +255,9 @@ CREATE TABLE IF NOT EXISTS identity_job (
     error        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_identity_job_user ON identity_job(user_id, requested_at);
+-- M-47：同一 user/kind 只允许一条 queued/running。旧库可能已有重复行，
+-- 因此唯一索引由 `ensure_job_open_unique` 先收敛再创建，不能直接写在这里：
+-- `CREATE UNIQUE INDEX` 撞到历史重复行会让整个 migrate 失败。
 
 CREATE TABLE IF NOT EXISTS identity_export_link (
     token_hash TEXT PRIMARY KEY,
@@ -364,8 +367,45 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(SESSIONS)?;
     conn.execute_batch(SCHEMA)?;
+    ensure_job_open_unique(conn)?;
     governance::migrate(conn)?;
     ensure_sessions_audience(conn)
+}
+
+/// M-47：收敛历史重复的开放作业，再建部分唯一索引。
+///
+/// 同一 `(user_id, kind)` 只保留一条 `queued/running`：优先保留 `running`
+/// 行（正在执行的工作不能被较新的排队行顶掉），同类状态再保留最新请求。
+/// 更老的重复行标成 `failed` 并留下原因。这样旧库升级不会因为唯一索引
+/// 创建失败而卡死，也不会让 worker 永远先撞到一条坏行。整个过程可重入：
+/// 索引已存在时 UPDATE 不再命中，`IF NOT EXISTS` 也不报错。
+fn ensure_job_open_unique(conn: &rusqlite::Connection) -> Result<()> {
+    conn.execute_batch(
+        "UPDATE identity_job \
+         SET status = 'failed', \
+             error = 'superseded open job', \
+             finished_at = COALESCE(finished_at, requested_at) \
+         WHERE status IN ('queued', 'running') \
+           AND EXISTS ( \
+             SELECT 1 FROM identity_job newer \
+             WHERE newer.user_id = identity_job.user_id \
+               AND newer.kind = identity_job.kind \
+               AND newer.status IN ('queued', 'running') \
+               AND ( \
+                 (identity_job.status = 'queued' AND newer.status = 'running') \
+                 OR ( \
+                   newer.status = identity_job.status \
+                   AND (newer.requested_at > identity_job.requested_at \
+                        OR (newer.requested_at = identity_job.requested_at \
+                            AND newer.id > identity_job.id)) \
+                 ) \
+               ) \
+           ); \
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_identity_job_one_open \
+           ON identity_job(user_id, kind) \
+           WHERE status IN ('queued', 'running');",
+    )?;
+    Ok(())
 }
 
 /// 老库补 `audience` 列：存在才补，缺表就跳过（由平台建表时自带）。

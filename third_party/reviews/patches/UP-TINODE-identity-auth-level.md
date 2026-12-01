@@ -33,7 +33,10 @@
 - `Features::parse` 同理：未知字母 → `IdError::Corrupt`（上游 `UnmarshalText` 返回 error，
   但把 `""` 与错值都当 0，这里不折）；
 - 序列号不符的错误串与"令牌不存在"**完全同形**（`invalid or expired token`），
-  照上游 `ErrFailed` 的处置，避免鉴权错误变成轮转状态探测仪。
+  照上游 `ErrFailed` 的处置，避免鉴权错误变成轮转状态探测仪；
+- M-48：上游 `serial_num` 是进程配置，换值即重启；本平台把它落成
+  `identity_token_serial` 单行表，轮转必须用单条 UPSERT + `RETURNING serial`
+  原子递增，不能读-改-写（两个并发轮转会写出同一个 serial）。
 
 ## 没抄什么
 

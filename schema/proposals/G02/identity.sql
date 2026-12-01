@@ -160,6 +160,11 @@ CREATE TABLE IF NOT EXISTS identity_job (
     error        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_identity_job_user ON identity_job(user_id, requested_at);
+-- M-47：同一 user/kind 只允许一条 queued/running；M026 的前向迁移会先收敛
+-- 旧重复行再建这个索引（见 `schema/proposals/G02/0009_identity_job_open_unique.sql`）。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_identity_job_one_open
+    ON identity_job(user_id, kind)
+    WHERE status IN ('queued', 'running');
 
 CREATE TABLE IF NOT EXISTS identity_export_link (
     token_hash TEXT PRIMARY KEY,
