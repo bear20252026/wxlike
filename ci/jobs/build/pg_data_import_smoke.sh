@@ -8,6 +8,7 @@
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
+export WXLIKE_PG_URL="$DATABASE_URL"
 SQLITE_FILE="$(mktemp /tmp/wxlike-data-import-XXXXXX.db)"
 WORK_DIR="$(mktemp -d /tmp/wxlike-data-import-work-XXXXXX)"
 trap 'rm -f "$SQLITE_FILE"; rm -rf "$WORK_DIR"' EXIT
@@ -123,7 +124,6 @@ SQL
 
 python3 composition/data-import/import_all.py \
     --sqlite "$SQLITE_FILE" \
-    --dsn "$DATABASE_URL" \
     --work-dir "$WORK_DIR" \
     --mapping "$WORK_DIR/mapping.json" \
     --run-id ci-import \
@@ -203,7 +203,6 @@ SQL
 
 python3 composition/data-import/import_all.py \
     --sqlite "$SQLITE_FILE" \
-    --dsn "$DATABASE_URL" \
     --work-dir "$WORK_DIR" \
     --mapping "$WORK_DIR/mapping.json" \
     --run-id ci-import \

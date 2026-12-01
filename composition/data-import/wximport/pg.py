@@ -10,12 +10,16 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import re
+import shlex
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .model import ImportPlan, Kind, TablePlan
 
@@ -306,6 +310,63 @@ def order_by_target_dependencies(
     return plan
 
 
+SERVICE_NAME = "wxlike_import"
+_SERVICE_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def parse_dsn(dsn: str) -> dict[str, str]:
+    """Parse a libpq URL or key=value DSN into service-file entries.
+
+    ``psql -d <dsn>`` exposes the password in the process table. The importer
+    writes the parsed values to a 0600 service file and points libpq at it via
+    ``PGSERVICE``/``PGSERVICEFILE`` instead.
+    """
+
+    text = dsn.strip()
+    if not text:
+        raise PsqlError("PostgreSQL DSN is empty")
+    entries: dict[str, str] = {}
+    if text.startswith(("postgres://", "postgresql://")):
+        try:
+            parts = urlsplit(text)
+            port = parts.port
+        except ValueError as err:
+            raise PsqlError("invalid PostgreSQL URL") from err
+        if parts.hostname:
+            entries["host"] = parts.hostname
+        if port is not None:
+            entries["port"] = str(port)
+        if parts.username:
+            entries["user"] = unquote(parts.username)
+        if parts.password:
+            entries["password"] = unquote(parts.password)
+        database = unquote(parts.path.lstrip("/"))
+        if database:
+            entries["dbname"] = database
+        for key, value in parse_qsl(parts.query, keep_blank_values=True):
+            entries[key.lower()] = value
+    else:
+        try:
+            tokens = shlex.split(text)
+        except ValueError as err:
+            raise PsqlError("invalid PostgreSQL DSN quoting") from err
+        for token in tokens:
+            if "=" not in token:
+                raise PsqlError("invalid PostgreSQL DSN token: missing '='")
+            key, value = token.split("=", 1)
+            entries[key.lower()] = value
+    for key, value in entries.items():
+        if not _SERVICE_KEY.fullmatch(key):
+            raise PsqlError(f"invalid PostgreSQL DSN key: {key!r}")
+        if key in {"service", "servicefile"}:
+            raise PsqlError(f"recursive PostgreSQL service key is not allowed: {key}")
+        if any(ch in value for ch in "\n\r\x00"):
+            raise PsqlError(f"PostgreSQL DSN value for {key} contains a line break or NUL")
+    if not entries:
+        raise PsqlError("PostgreSQL DSN has no connection fields")
+    return entries
+
+
 class Psql:
     def __init__(self, dsn: str, binary: str | None = None, timeout: int = 600):
         self.dsn = dsn
@@ -313,6 +374,19 @@ class Psql:
         if not self.binary:
             raise PsqlError("psql is not on PATH; install the PostgreSQL client tools")
         self.timeout = timeout
+        self._service_dir = tempfile.TemporaryDirectory(prefix="wxlike-psql-")
+        service_path = Path(self._service_dir.name) / "pg_service.conf"
+        lines = [f"[{SERVICE_NAME}]"]
+        for key, value in sorted(parse_dsn(dsn).items()):
+            lines.append(f"{key}={value}")
+        service_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            os.chmod(service_path, 0o600)
+        except OSError:
+            pass
+        self.env = os.environ.copy()
+        self.env["PGSERVICEFILE"] = str(service_path)
+        self.env["PGSERVICE"] = SERVICE_NAME
 
     @staticmethod
     def _arg(sql: str) -> str:
@@ -327,8 +401,6 @@ class Psql:
             "-q",
             "-v",
             "ON_ERROR_STOP=1",
-            "-d",
-            self.dsn,
             "-A",
             "-t",
             "-c",
@@ -342,6 +414,7 @@ class Psql:
                 text=True,
                 capture_output=True,
                 timeout=self.timeout,
+                env=self.env,
             )
         finally:
             if stdin_handle:
@@ -367,8 +440,6 @@ class Psql:
             "-q",
             "-v",
             "ON_ERROR_STOP=1",
-            "-d",
-            self.dsn,
             "-f",
             "-",
         ]
@@ -378,6 +449,7 @@ class Psql:
             text=True,
             capture_output=True,
             timeout=self.timeout,
+            env=self.env,
         )
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip().splitlines()
@@ -401,8 +473,6 @@ class Psql:
             "-q",
             "-v",
             "ON_ERROR_STOP=1",
-            "-d",
-            self.dsn,
             "-c",
             self._arg(sql),
         ]
@@ -412,6 +482,7 @@ class Psql:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
+            env=self.env,
         )
         assert process.stdout is not None
         try:

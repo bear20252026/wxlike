@@ -6,6 +6,7 @@
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
+export WXLIKE_PG_URL="$DATABASE_URL"
 SQLITE_FILE="$(mktemp /tmp/wxlike-shape-XXXXXX.db)"
 WORK_DIR="$(mktemp -d /tmp/wxlike-shape-work-XXXXXX)"
 trap 'rm -f "$SQLITE_FILE"; rm -rf "$WORK_DIR"' EXIT
@@ -27,12 +28,10 @@ psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q \
 
 PYTHONPATH=composition/data-import python3 composition/data-import/preflight.py \
   --sqlite "$SQLITE_FILE" \
-  --dsn "$DATABASE_URL" \
   --output "$WORK_DIR/preflight.json"
 
 python3 composition/data-import/import_all.py \
   --sqlite "$SQLITE_FILE" \
-  --dsn "$DATABASE_URL" \
   --work-dir "$WORK_DIR" \
   --run-id ci-shape \
   --max-window-seconds 300

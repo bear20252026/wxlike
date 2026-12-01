@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -53,10 +54,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--sqlite", type=Path)
     parser.add_argument("--mapping", type=Path)
-    parser.add_argument("--dsn", required=True)
     parser.add_argument("--psql", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    dsn = os.environ.get("WXLIKE_PG_URL", "").strip()
+    if not dsn:
+        parser.error("WXLIKE_PG_URL is required (the DSN is never accepted in argv)")
     if args.snapshot is None and args.sqlite is None:
         parser.error("one of --snapshot or --sqlite is required")
 
@@ -74,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     assert sqlite_path is not None
     plan = build_plan(sqlite_path, args.mapping)
     binary = str(args.psql) if args.psql else None
-    payload = census_payload(plan, Psql(args.dsn, binary=binary).catalog())
+    payload = census_payload(plan, Psql(dsn, binary=binary).catalog())
     if args.output:
         args.output.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 

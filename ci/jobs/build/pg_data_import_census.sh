@@ -6,12 +6,12 @@
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
+export WXLIKE_PG_URL="$DATABASE_URL"
 OUT="$(mktemp /tmp/wxlike-census-XXXXXX.json)"
 trap 'rm -f "$OUT"' EXIT
 
 PYTHONPATH=composition/data-import python3 composition/data-import/census.py \
   --snapshot crates/platform/tests/schema_snapshot.txt \
-  --dsn "$DATABASE_URL" \
   --output "$OUT"
 
 python3 - "$OUT" <<'PY'

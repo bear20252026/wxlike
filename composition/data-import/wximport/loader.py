@@ -84,12 +84,17 @@ def sequence_sql(plan: TablePlan, relation: PgRelation) -> list[str]:
         column_sql = ident(column.name)
         table_literal = literal(ident(plan.target))
         column_literal = literal(column.name)
+        expected = (
+            f"GREATEST(COALESCE((SELECT MAX({column_sql}) FROM {table}), 0), 1)"
+        )
         statements.append(
-            "SELECT setval("
+            "SELECT v / CASE WHEN v = "
+            f"{expected} THEN 1 ELSE 0 END "
+            "FROM (SELECT setval("
             f"pg_get_serial_sequence({table_literal}, {column_literal}), "
-            f"GREATEST(COALESCE((SELECT MAX({column_sql}) FROM {table}), 0), 1), "
+            f"{expected}, "
             f"COALESCE((SELECT MAX({column_sql}) FROM {table}), 0) > 0"
-            ");"
+            ") AS v) AS reset;"
         )
     return statements
 

@@ -86,7 +86,12 @@
   类型族不兼容都会拒绝；不允许“先复制再发现丢列”。
 - M023（`schema/proposals/G00/0001_import_control.sql`）新增
   `import_run` / `import_table`，记录源 SHA、data_version、逐表行数/摘要/状态，
-  支撑 `--resume` 与失败表重跑；当前 `next_id=M025`。
+  支撑 `--resume` 与失败表重跑。
+- M025（`schema/proposals/G00/0003_import_run_lease.sql`）给 `import_run`
+  补 `lease_token` / `lease_expires_at`：导入进程创建/恢复 run 时原子认领，
+  每次表状态迁移续租，活动租约属于别的进程时拒绝 resume，finish 释放；
+  旧库由本迁移补列（`ADD COLUMN IF NOT EXISTS`），新库 0001 直接带列；复跑 0001 也可自愈旧库。
+  当前 `next_id=M026`。
 - CI：`pg-migration` 在 M023 断言后跑 `pg_data_import_smoke.sh`（合成五表：
   父子外键、identity、空表、bytea/CRLF/numeric），验证清空旧行、NULL/空串、
   摘要、续跑和序列复位。`composition/data-import/**` 属于完整矩阵触发路径。

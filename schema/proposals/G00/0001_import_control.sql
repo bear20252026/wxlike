@@ -22,8 +22,18 @@ CREATE TABLE IF NOT EXISTS import_run (
                         CHECK (status IN ('running', 'verified', 'failed', 'aborted')),
     quiescent           BOOLEAN NOT NULL DEFAULT FALSE,
     window_ms           BIGINT,
-    notes               TEXT NOT NULL DEFAULT ''
+    notes               TEXT NOT NULL DEFAULT '',
+    lease_token         TEXT NOT NULL DEFAULT '',
+    lease_expires_at    BIGINT NOT NULL DEFAULT 0
 );
+
+-- 0001 is also re-run against databases created by the pre-lease version.
+-- ADD COLUMN IF NOT EXISTS makes the old table self-heal before the index
+-- below references the new columns; 0003 repeats it for incremental deploys.
+ALTER TABLE import_run
+    ADD COLUMN IF NOT EXISTS lease_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE import_run
+    ADD COLUMN IF NOT EXISTS lease_expires_at BIGINT NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS import_table (
     run_id        TEXT NOT NULL REFERENCES import_run(run_id) ON DELETE CASCADE,
@@ -43,6 +53,8 @@ CREATE TABLE IF NOT EXISTS import_table (
 
 CREATE INDEX IF NOT EXISTS idx_import_table_status
     ON import_table(status);
+CREATE INDEX IF NOT EXISTS idx_import_run_lease
+    ON import_run(lease_token, lease_expires_at);
 CREATE INDEX IF NOT EXISTS idx_import_table_target
     ON import_table(target_table);
 

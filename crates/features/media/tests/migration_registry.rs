@@ -23,7 +23,7 @@ const MEDIA_ID: &str = "M009";
 /// M019/M020 由 G03 消息时间线与投递表、M021 由关系域 ACL 表、M022 由
 /// 全局令牌序列号、M023 由割接导入控制表、M024 由全量导入兼容补齐
 /// 占用（schema/registry/migrations.json），故此处随登记表前移到 M025。
-const NEXT_ID: &str = "M025";
+const NEXT_ID: &str = "M026";
 /// M009 应当建的 9 张表。
 const MEDIA_TABLES: &[&str] = &[
     "media_object",

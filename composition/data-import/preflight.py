@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import census
@@ -122,14 +123,16 @@ def preflight_payload(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="read-only SQLite -> PostgreSQL cutover preflight")
     parser.add_argument("--sqlite", required=True, type=Path)
-    parser.add_argument("--dsn", required=True)
     parser.add_argument("--mapping", type=Path)
     parser.add_argument("--psql", type=Path)
     parser.add_argument("--min-pg-version", type=int, default=160000)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    dsn = os.environ.get("WXLIKE_PG_URL", "").strip()
+    if not dsn:
+        parser.error("WXLIKE_PG_URL is required (the DSN is never accepted in argv)")
 
-    psql = Psql(args.dsn, binary=str(args.psql) if args.psql else None)
+    psql = Psql(dsn, binary=str(args.psql) if args.psql else None)
     payload = preflight_payload(args.sqlite, psql, args.mapping, args.min_pg_version)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

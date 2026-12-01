@@ -16,7 +16,6 @@ from wximport.runner import RunnerConfig, run_import
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="resumable SQLite -> PostgreSQL row import")
     parser.add_argument("--sqlite", required=True, type=Path)
-    parser.add_argument("--dsn", default=os.environ.get("WXLIKE_PG_URL", ""))
     parser.add_argument("--work-dir", type=Path, help="CSV/state directory (required for --resume)")
     parser.add_argument("--run-id")
     parser.add_argument("--mapping", type=Path)
@@ -32,14 +31,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-window-seconds", type=int)
     args = parser.parse_args(argv)
 
-    if not args.plan_only and not args.dsn:
-        parser.error("--dsn or WXLIKE_PG_URL is required")
+    dsn = os.environ.get("WXLIKE_PG_URL", "").strip()
+    if not args.plan_only and not dsn:
+        parser.error("WXLIKE_PG_URL is required (the DSN is never accepted in argv)")
     if args.resume and not args.work_dir:
         parser.error("--resume needs the original --work-dir")
     work_dir = args.work_dir or Path(tempfile.mkdtemp(prefix="wxlike-data-import-"))
     config = RunnerConfig(
         sqlite=args.sqlite,
-        dsn=args.dsn,
+        dsn=dsn,
         work_dir=work_dir,
         run_id=args.run_id,
         mapping=args.mapping,

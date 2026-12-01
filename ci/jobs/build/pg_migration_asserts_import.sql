@@ -30,10 +30,29 @@ BEGIN
     END IF;
 
     IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'import_run'
+          AND column_name = 'lease_token' AND data_type = 'text'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'import_run'
+          AND column_name = 'lease_expires_at' AND data_type = 'bigint'
+    ) THEN
+        RAISE EXCEPTION 'M025: import_run lease columns are missing';
+    END IF;
+
+    IF NOT EXISTS (
         SELECT 1 FROM pg_indexes
         WHERE schemaname = 'public' AND indexname = 'idx_import_table_status'
     ) THEN
         RAISE EXCEPTION 'M023: idx_import_table_status is missing';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname = 'idx_import_run_lease'
+    ) THEN
+        RAISE EXCEPTION 'M025: idx_import_run_lease is missing';
     END IF;
 
     INSERT INTO import_run (

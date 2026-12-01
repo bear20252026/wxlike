@@ -26,17 +26,17 @@
 | 目标盘点 | `pg.py` | 通过 `psql` 读取 `pg_class`/`pg_attribute`/`pg_attrdef`/`pg_constraint` 的 JSON catalog；识别表/视图/物化视图/分区表；复制任何行之前拒绝缺目标、物化视图、源独有列、目标独有 NOT NULL 无默认列、类型族不兼容；再按目标外键把父表移到子表之前（兼容视图的基表会映射回源表，`users` 身份根固定最先） |
 | 形状普查 | `snapshot.py` / `census.py` | 从 `crates/platform/tests/schema_snapshot.txt` 生成空 SQLite 形状库（110 表/704 列，无外键、无数据）；逐表跑 `apply_catalog`，输出 verified/failures JSON；失败表不进入行导入 |
 | 导出 | `codec.py` / `exporter.py` | 流式 SELECT；NULL 写未加引号的 `\N`，空串写 `""`，bytea 写 `"\x..."`，所有非 NULL 字段加引号；逐行规范化哈希后排序再 SHA-256，得到顺序无关的行多重集摘要 |
-| 装载 | `loader.py` | 先按依赖逆序清空未验证目标（子表先于父表，表和视图统一 `DELETE`）；普通表 `COPY ... FROM STDIN`，兼容视图先 `COPY` 到临时 staging 表，再 `INSERT INTO view SELECT ...` 让 INSTEAD OF 触发器生效（PostgreSQL 不支持 COPY FROM 视图）；装载后对 identity/serial 列 `setval(max, true)`，空表 `setval(1, false)` |
+| 装载 | `loader.py` | 先按依赖逆序清空未验证目标（子表先于父表，表和视图统一 `DELETE`）；普通表 `COPY ... FROM STDIN`，兼容视图先 `COPY` 到临时 staging 表，再 `INSERT INTO view SELECT ...` 让 INSTEAD OF 触发器生效（PostgreSQL 不支持 COPY FROM 视图）；装载后对 identity/serial 列 `setval(max, true)`，空表 `setval(1, false)`；语句同时断言 `pg_get_serial_sequence` 非空且 `setval` 返回值等于表内 max；不一致时执行 `v / 0` 让整批事务回滚 |
 | 校验 | `verifier.py` / `pg.py` | `COPY (SELECT ...) TO STDOUT` 流式回读；`csv.reader` 直接吃 raw pipe 并保留字段内 CR/LF；按目标类型解码 `\N`、空串、`\x`、`t/f`、数值；重建同一个 `RowDigest`，比对行数与摘要 |
 | 状态/续跑 | `state.py` / `runner.py` | M023 `import_run` / `import_table` 记录源 SHA、data_version、逐表行数/摘要/状态；已验证表跳过；失败表置 `failed`，`--resume` 只重跑失败/未完成表；run 收口为 `verified`/`failed` |
 | 停写窗口 | `window.py` | 记录源 SHA、SQLite data_version、逐表耗时、总耗时；前后 SHA 与 data_version 都不变才算 `quiescent`；产出 `window.json`；可设 `--max-window-seconds` 上限 |
 
-CLI 入口是 `composition/data-import/import_all.py`：
+CLI 入口是 `composition/data-import/import_all.py`。DSN 只从
+`WXLIKE_PG_URL` 环境变量读取，不接受 `--dsn`，避免口令进入进程 argv：
 
 ```bash
-python3 composition/data-import/import_all.py \
+WXLIKE_PG_URL="$DATABASE_URL" python3 composition/data-import/import_all.py \
   --sqlite /path/to/app.db \
-  --dsn "$DATABASE_URL" \
   --work-dir /path/to/import-work \
   --run-id cutover-20261126
 ```
@@ -48,9 +48,9 @@ python3 composition/data-import/import_all.py \
 停写窗口前先跑只读 preflight，确认源文件、PG 版本、M023 控制表和 107 个目标形状：
 
 ```bash
-PYTHONPATH=composition/data-import python3 composition/data-import/preflight.py \
+WXLIKE_PG_URL="$DATABASE_URL" PYTHONPATH=composition/data-import \
+python3 composition/data-import/preflight.py \
   --sqlite /path/to/app.db \
-  --dsn "$DATABASE_URL" \
   --output /path/to/preflight.json
 ```
 
@@ -60,9 +60,9 @@ PYTHONPATH=composition/data-import python3 composition/data-import/preflight.py 
 形状普查独立于行导入，可对快照或真实 SQLite 运行：
 
 ```bash
-PYTHONPATH=composition/data-import python3 composition/data-import/census.py \
+WXLIKE_PG_URL="$DATABASE_URL" PYTHONPATH=composition/data-import \
+python3 composition/data-import/census.py \
   --snapshot crates/platform/tests/schema_snapshot.txt \
-  --dsn "$DATABASE_URL" \
   --output /path/to/census.json
 ```
 
@@ -95,8 +95,8 @@ PYTHONPATH=composition/data-import python3 composition/data-import/census.py \
 - `import_table`：每表源/目标行数、双侧摘要、`pending/loading/loaded/verified/failed/skipped`、错误；
 - 复合主键 `(run_id, source_table)`、`ON DELETE CASCADE`、状态 CHECK、状态/目标索引。
 
-M023 已追加到 `schema/registry/migrations.json`；当前 `next_id=M025`，
-`crates/features/media/tests/migration_registry.rs` 的 `NEXT_ID` 同步为 M025。
+M023 已追加到 `schema/registry/migrations.json`；当前 `next_id=M026`，
+`crates/features/media/tests/migration_registry.rs` 的 `NEXT_ID` 同步为 M026。
 
 M024（`schema/proposals/G00/0002_import_compat_backfill.sql`）是 110 表普查
 发现的兼容补齐：
@@ -105,7 +105,13 @@ M024（`schema/proposals/G00/0002_import_compat_backfill.sql`）是 110 表普�
   `granted_by` / `created_at` 与 `(user_id, channel_id)` 索引；
 - 新增 `friend_tag`、`group_governance_audit`、`relations_audit` 三张关系域
   物理表，两张审计表的 `seq` 使用 identity；
-- M014 保持不改，M024 只做前向修复；`next_id=M025`、`NEXT_ID=M025` 已同步。
+- M014 保持不改，M024 只做前向修复；`next_id=M026`、`NEXT_ID=M026` 已同步。
+
+M025（`schema/proposals/G00/0003_import_run_lease.sql`）补 `import_run` 的
+`lease_token` / `lease_expires_at`：导入器创建/恢复 run 时原子认领，每次表状态
+迁移续租；活动租约属于别的进程时拒绝 `--resume`，`finish` 释放。旧库用
+`ADD COLUMN IF NOT EXISTS` 补列，新库 0001 直接带列；0001 也带同样的
+`ADD COLUMN`，复跑 0001 可自愈旧库；两处都建 `idx_import_run_lease`。
 
 ## 4. 验证证据
 

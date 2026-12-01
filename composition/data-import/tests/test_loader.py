@@ -89,6 +89,9 @@ class LoaderTest(unittest.TestCase):
         self.assertTrue(all("setval(" in statement for statement in statements))
         self.assertTrue(any('"seq"' in statement for statement in statements))
         self.assertTrue(all("GREATEST(" in statement for statement in statements))
+        self.assertTrue(all("FROM (SELECT setval(" in statement for statement in statements))
+        self.assertTrue(all("AS v) AS reset;" in statement for statement in statements))
+        self.assertTrue(all("THEN 1 ELSE 0 END" in statement for statement in statements))
         self.assertFalse(any("MAX(\"id\") FROM \"items\"), 0) + 1" in statement for statement in statements))
 
     def test_sequence_reset_is_skipped_for_views(self) -> None:
@@ -104,8 +107,8 @@ class LoaderTest(unittest.TestCase):
         self.assertTrue(psql.calls[0][0].startswith("DELETE FROM"))
         self.assertTrue(psql.calls[1][0].startswith("COPY"))
         self.assertEqual(psql.calls[1][1], csv_path)
-        self.assertTrue(psql.calls[2][0].startswith("SELECT setval("))
-        self.assertTrue(psql.calls[3][0].startswith("SELECT setval("))
+        self.assertTrue(psql.calls[2][0].startswith("SELECT v / CASE WHEN v = "))
+        self.assertTrue(psql.calls[3][0].startswith("SELECT v / CASE WHEN v = "))
 
     def test_view_is_staged_then_inserted_once(self) -> None:
         psql = FakePsql()
