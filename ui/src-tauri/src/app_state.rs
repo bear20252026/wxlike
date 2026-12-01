@@ -1585,6 +1585,12 @@ impl AppState {
         self.local.clone()
     }
 
+    /// 备份导入前关闭本地库与发送队列：整文件替换必须先让两条连接放手。
+    pub(crate) fn close_local(&self) {
+        *self.outbox.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.local.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// 备份导入后重开本地库与发送队列（同一文件，两条连接一起换）。
     pub fn reopen_local(&self, path: &std::path::Path) -> Result<(), String> {
         let store = LocalStore::open(path).map_err(|e| format!("local db: {e:#}"))?;

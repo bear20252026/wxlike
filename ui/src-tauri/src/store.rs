@@ -12,6 +12,9 @@ use super::*;
 ///
 /// Rows are the same JSON event payloads the webview renders, so the
 /// frontend merges hub-live, local, and server pages with one function.
+/// 本地库结构版本。备份 envelope 与导入都按它拒绝跨版本文件。
+pub(crate) const LOCAL_SCHEMA_VERSION: i64 = 1;
+
 pub struct LocalStore {
     conn: Mutex<rusqlite::Connection>,
     /// 库文件路径（备份/导入要整文件换）。
@@ -101,6 +104,15 @@ impl LocalStore {
             );
             "#,
         )?;
+        let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if current > LOCAL_SCHEMA_VERSION {
+            anyhow::bail!(
+                "本地库结构版本 {current} 高于本程序支持的 {LOCAL_SCHEMA_VERSION}，请升级客户端"
+            );
+        }
+        if current < LOCAL_SCHEMA_VERSION {
+            conn.execute_batch(&format!("PRAGMA user_version = {LOCAL_SCHEMA_VERSION};"))?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
@@ -257,7 +269,8 @@ impl LocalStore {
     }
 
     pub(crate) fn kv_delete(&self, key: &str) -> anyhow::Result<()> {
-        self.lock().execute("DELETE FROM core_kv WHERE key = ?1", rusqlite::params![key])?;
+        self.lock()
+            .execute("DELETE FROM core_kv WHERE key = ?1", rusqlite::params![key])?;
         Ok(())
     }
 
@@ -270,7 +283,11 @@ impl LocalStore {
              FROM local_messages GROUP BY conv_id",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }

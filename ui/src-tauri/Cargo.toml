@@ -35,6 +35,8 @@ base64 = "0.22"
 sha2 = "0.10"
 # 应用锁口令：Argon2id（盐随 PHC 字符串一起存），不是裸 SHA-256
 argon2 = "0.5"
+# M-20 备份 envelope：ChaCha20-Poly1305（认证加密，密钥不随备份走）
+chacha20poly1305 = "0.10"
 # 秘密聊天设备密钥（静态加密的密钥材料）
 rand = "0.8"
 hex = "0.4"
