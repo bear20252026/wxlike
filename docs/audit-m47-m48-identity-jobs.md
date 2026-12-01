@@ -93,6 +93,10 @@ SQL 语句（`RETURNING` 由两者共同支持）。
     SQLite 连接、20 次并发轮转，断言拿到 `1..=20` 且最终 `current_serial = 20`。
 - `crates/features/media/tests/migration_registry.rs`
   - `next_id` 从 M026 前移到 M027，登记表仍连续、唯一、与文件一致。
+- `crates/platform/tests/account_surfaces.rs`
+  - `a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export`：坏 kind 行
+    被标为 `failed` 并写入 `corrupt` 原因；同一次 `run_account_jobs` 继续
+    推进后面正常排队的 export 到 `done`，证明 worker 不再被毒死。
 
 本机结果：
 

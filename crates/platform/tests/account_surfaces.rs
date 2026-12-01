@@ -495,7 +495,7 @@ async fn export_payload_actually_contains_the_users_data() {
 }
 
 #[tokio::test]
-async fn a_corrupt_job_row_is_an_error_not_a_fabricated_export() {
+async fn a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export() {
     let st = platform();
     let app = app(st.clone());
     let (_uid, tok, _) = login(&app, "gina", "dev-g").await;
@@ -532,16 +532,33 @@ async fn a_corrupt_job_row_is_an_error_not_a_fabricated_export() {
     );
     assert_ne!(body["kind"], "export", "{body}");
 
-    // worker 也不能把它领走：验原文在改状态之前，作业仍然是 queued 等人处置
-    let err = st.run_account_jobs().await.unwrap_err();
-    assert!(
-        err.to_string().contains("corrupt"),
-        "应当是数据损坏而不是别的错误: {err}"
-    );
+    // M-47：坏行不能永远卡住队列。它先被条件 UPDATE 成 failed（原因入库），
+    // worker 继续领下一条正常作业；新排队的一条 export 必须能跑完，而不是
+    // 因为前面有一条坏 kind 永远返回错误、把整个队列耗死。
+    let (_, body) = request_export(&app, &tok).await;
+    let healthy = body["job_id"].as_str().unwrap().to_string();
+    let processed = st
+        .run_account_jobs()
+        .await
+        .expect("坏行必须被 dead-letter，而不是把 worker 打挂");
+    assert_eq!(processed, 1, "坏行之后的那条正常作业必须被推进");
     assert_eq!(
         text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
-        "queued",
-        "验不过原文就绝不该把行改成 running"
+        "failed",
+        "坏 kind 只能进 dead-letter，绝不能假装成 export 跑完"
+    );
+    assert!(
+        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job).contains("corrupt"),
+        "坏行的失败原因必须写清楚是数据损坏"
+    );
+    assert_eq!(
+        text(
+            &st,
+            "SELECT status FROM identity_job WHERE id = ?1",
+            &healthy
+        ),
+        "done",
+        "排在坏行后面的正常导出不能被毒死"
     );
 }
 
