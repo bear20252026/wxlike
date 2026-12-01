@@ -16,6 +16,9 @@
 | 外部阻塞照样阻断 | `external: true` 只是"不计完成"，不是"可以放行" | `REL-BLOCKER-EXTERNAL` |
 | 崩溃样本必须登记 | `corpus/manifest.json` 里 `blocked` 的样本要出现在 `blockers.json` | `REL-CORPUS-UNTRACKED` |
 | 例外必须到期 | 任何 `exceptions[]` 都要 `owner` + `issue` + 未过期的 `expires` | `REL-EXC` / `EXC-EXPIRED` |
+| 证据必须绑定提交 | `release.commit` 必须存在且能在本仓库历史里解析 | `REL-NO-COMMIT` / `REL-COMMIT-UNKNOWN` |
+| 评审不能过期 | `release.commit` 落后 HEAD 不超过 50 个提交 | `REL-STALE-COMMIT` |
+| 日期必须新鲜 | `reviewed_at` 是 ISO 日期且距今天不超过 30 天 | `REL-REVIEW-DATE` / `REL-STALE-DATE` |
 
 ## 证据的 `kind` 决定分量
 
@@ -66,3 +69,7 @@ open ──(补丁合入 + 测试转绿)──> closed（必须带 closed_eviden
 | `REVIEW-2026-10-24.md` | 第一轮评审记录（人读版，含逐项结论与翻案条件） |
 
 当前复核见 `REVIEW-2026-10-25.md`，五项 open 阻塞仍使发布为 BLOCK。历史证据不覆盖。`closed` 缺证据、blocked 语料引用 closed 阻塞均为硬错误。
+
+freshness 是硬阻断：当前 `evidence/latest.json` 指向的 `19af893…` 已无法在当前历史解析，
+`reviewed_at=2026-11-05` 也超过 30 天，因此 `release check` 返回 `verdict=BLOCK`（rc=3）。
+必须在当前 `main` 上重新评审并生成新的证据包，不能改日期或伪造 commit 来“修绿”。

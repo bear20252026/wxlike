@@ -258,37 +258,37 @@ class ReleaseFreshnessTest(unittest.TestCase):
         self.assertNotIn("REL-STALE-COMMIT", codes)
         self.assertNotIn("REL-STALE-DATE", codes)
 
-    def test_stale_commit_distance_warns(self) -> None:
+    def test_stale_commit_distance_blocks(self) -> None:
         first = self._init_repo(commits=release.MAX_COMMIT_DISTANCE + 2)
-        codes = self._codes(self._bundle(first))
-        self.assertIn("REL-STALE-COMMIT", codes)
+        report = release.check(self.repo.root, evidence=self._bundle(first))
+        self.assertIn("REL-STALE-COMMIT", [f.code for f in report.blocking])
 
-    def test_old_review_date_warns(self) -> None:
+    def test_old_review_date_blocks(self) -> None:
         head = self._init_repo(commits=1)
-        codes = self._codes(self._bundle(head, reviewed_at="2020-01-01"))
-        self.assertIn("REL-STALE-DATE", codes)
+        report = release.check(
+            self.repo.root, evidence=self._bundle(head, reviewed_at="2020-01-01")
+        )
+        self.assertIn("REL-STALE-DATE", [f.code for f in report.blocking])
 
-    def test_missing_commit_warns(self) -> None:
+    def test_missing_commit_blocks(self) -> None:
         self._init_repo(commits=1)
-        codes = self._codes(self._bundle(""))
-        self.assertIn("REL-NO-COMMIT", codes)
+        report = release.check(self.repo.root, evidence=self._bundle(""))
+        self.assertIn("REL-NO-COMMIT", [f.code for f in report.blocking])
 
-    def test_unknown_commit_warns(self) -> None:
+    def test_unknown_commit_blocks(self) -> None:
         self._init_repo(commits=1)
-        codes = self._codes(self._bundle("f" * 40))
-        self.assertIn("REL-COMMIT-UNKNOWN", codes)
+        report = release.check(self.repo.root, evidence=self._bundle("f" * 40))
+        self.assertIn("REL-COMMIT-UNKNOWN", [f.code for f in report.blocking])
 
     def test_non_git_repo_degrades_to_warn_not_crash(self) -> None:
         # 夹具默认不是 git 仓库：新鲜度核验降级为 warn，门禁本体不崩。
         codes = self._codes(self._bundle("abcdef0"))
         self.assertIn("REL-FRESHNESS-NO-GIT", codes)
 
-    def test_freshness_is_warn_not_block_by_default(self) -> None:
-        # 阈值策略当前为 warn 级（研究骨架不对外分发）；升阻断属所有者裁决。
+    def test_stale_freshness_blocks(self) -> None:
         first = self._init_repo(commits=release.MAX_COMMIT_DISTANCE + 2)
         report = release.check(self.repo.root, evidence=self._bundle(first))
-        self.assertEqual(report.blocking, [], report.render_text())
-        self.assertIn("REL-STALE-COMMIT", [f.code for f in report.findings])
+        self.assertIn("REL-STALE-COMMIT", [f.code for f in report.blocking])
 
 
 if __name__ == "__main__":

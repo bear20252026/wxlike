@@ -85,10 +85,87 @@ class SbomTest(unittest.TestCase):
         with self.assertRaises(DataError):
             sbom.build(self.repo.root)
 
-    def test_license_is_never_guessed(self) -> None:
+    def test_dependency_graph_is_emitted_from_locks(self) -> None:
         bom = sbom.build(self.repo.root)
+        graph = {entry["ref"]: entry["dependsOn"] for entry in bom["dependencies"]}
+        self.assertIn("pkg:generic/wxlike", graph)
+        self.assertEqual(graph["pkg:cargo/serde@1.0.200"], ["pkg:cargo/dep@2.0.0"])
+        self.assertGreater(
+            int({p["name"]: p["value"] for p in bom["metadata"]["properties"]}["wxlike:sbom:dependency-edges"]),
+            0,
+        )
+
+    def test_npm_dependency_edges_are_resolved(self) -> None:
+        self._add_npm()
+        bom = sbom.build(self.repo.root)
+        graph = {entry["ref"]: entry["dependsOn"] for entry in bom["dependencies"]}
+        self.assertIn(
+            "pkg:npm/scheduler@0.23.2",
+            graph["pkg:npm/react@18.3.1"],
+        )
+
+    def test_check_blocks_empty_dependency_graph(self) -> None:
+        out = self.repo.root / "third_party/reviews/sbom/wxlike.cdx.json"
+        sbom.write(self.repo.root, out)
+        bom = json.loads(out.read_text(encoding="utf-8"))
+        bom["dependencies"] = []
+        out.write_text(json.dumps(bom), encoding="utf-8")
+        codes = [f.code for f in sbom.check(self.repo.root).blocking]
+        self.assertIn("SBOM-NO-DEPS", codes)
+
+    def test_check_blocks_all_noassertion(self) -> None:
+        out = self.repo.root / "third_party/reviews/sbom/wxlike.cdx.json"
+        sbom.write(self.repo.root, out)
+        bom = json.loads(out.read_text(encoding="utf-8"))
         for comp in bom["components"]:
-            self.assertEqual(comp["licenses"], [{"license": {"name": "NOASSERTION"}}])
+            comp["licenses"] = [{"license": {"name": "NOASSERTION"}}]
+        out.write_text(json.dumps(bom), encoding="utf-8")
+        codes = [f.code for f in sbom.check(self.repo.root).blocking]
+        self.assertIn("SBOM-LICENSE-EMPTY", codes)
+
+    def test_check_blocks_missing_vulnerability_status(self) -> None:
+        out = self.repo.root / "third_party/reviews/sbom/wxlike.cdx.json"
+        sbom.write(self.repo.root, out)
+        bom = json.loads(out.read_text(encoding="utf-8"))
+        bom["metadata"]["properties"] = [
+            p for p in bom["metadata"]["properties"]
+            if p["name"] != "wxlike:sbom:vulnerability-status"
+        ]
+        out.write_text(json.dumps(bom), encoding="utf-8")
+        codes = [f.code for f in sbom.check(self.repo.root).blocking]
+        self.assertIn("SBOM-NO-VULN-STATUS", codes)
+
+    def test_offline_advisory_match_is_reported_as_in_triage(self) -> None:
+        self.repo.write_json(
+            "security/advisory-policy/advisories.json",
+            {
+                "schema": "wxlike.advisories.v1",
+                "advisories": [
+                    {
+                        "id": "TEST-2026-0001",
+                        "component": "dep",
+                        "ecosystem": "crates.io",
+                        "affected": ["<2.0.1"],
+                        "severity": "high",
+                        "url": "https://example.invalid/TEST-2026-0001",
+                    }
+                ],
+            },
+        )
+        bom = sbom.build(self.repo.root)
+        self.assertEqual(len(bom["vulnerabilities"]), 1)
+        self.assertEqual(bom["vulnerabilities"][0]["analysis"]["state"], "in_triage")
+        self.assertEqual(bom["vulnerabilities"][0]["affects"], [{"ref": "pkg:cargo/dep@2.0.0"}])
+        props = {p["name"]: p["value"] for p in bom["metadata"]["properties"]}
+        self.assertEqual(props["wxlike:sbom:vulnerability-status"], "offline-advisories")
+
+    def test_license_evidence_is_kept_and_unknown_is_not_guessed(self) -> None:
+        bom = sbom.build(self.repo.root)
+        by_name = {comp["name"]: comp for comp in bom["components"]}
+        self.assertEqual(by_name["dep"]["licenses"], [{"license": {"name": "MIT"}}])
+        self.assertEqual(
+            by_name["serde"]["licenses"], [{"license": {"name": "NOASSERTION"}}]
+        )
 
     # ---- 夹具 -------------------------------------------------------------
     def _add_npm(self) -> None:
@@ -98,8 +175,13 @@ class SbomTest(unittest.TestCase):
                 "lockfileVersion": 3,
                 "packages": {
                     "": {"name": "ui"},
-                    "node_modules/react": {"version": "18.3.1"},
-                    "node_modules/@vitejs/plugin-rsc": {"version": "0.4.0"},
+                    "node_modules/react": {
+                        "version": "18.3.1",
+                        "license": "MIT",
+                        "dependencies": {"scheduler": "^0.23"},
+                    },
+                    "node_modules/scheduler": {"version": "0.23.2", "license": "MIT"},
+                    "node_modules/@vitejs/plugin-rsc": {"version": "0.4.0", "license": "MIT"},
                 },
             },
         )

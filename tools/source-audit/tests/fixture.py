@@ -25,10 +25,16 @@ class FakeRepo:
             '[dependencies]\nserde = "1"\n',
             encoding="utf-8",
         )
+        (self.root / "crates/dep").mkdir(parents=True)
+        (self.root / "crates/dep/Cargo.toml").write_text(
+            '[package]\nname = "dep"\nversion = "2.0.0"\nedition = "2021"\nlicense = "MIT"\n',
+            encoding="utf-8",
+        )
         (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/demo"]\n', encoding="utf-8")
         (self.root / "Cargo.lock").write_text(
             'version = 3\n\n[[package]]\nname = "serde"\nversion = "1.0.200"\n'
-            'checksum = "' + "a" * 64 + '"\n',
+            'checksum = "' + "a" * 64 + '"\ndependencies = ["dep"]\n\n'
+            '[[package]]\nname = "dep"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
         (self.root / "ui/src/vendor").mkdir(parents=True)
