@@ -493,15 +493,17 @@ fn replace_local_db_atomically(
     state.close_local();
     remove_sqlite_sidecars(path);
     if path.exists() {
-        std::fs::rename(path, &backup)
-            .map_err(|e| BridgeError::Other(format!("保存旧本地库失败：{e}")))?;
+        if let Err(err) = std::fs::rename(path, &backup) {
+            let _ = state.reopen_local(path);
+            return Err(BridgeError::Other(format!("保存旧本地库失败：{err}")));
+        }
     }
     sync_parent_dir(path);
     if let Err(err) = std::fs::rename(tmp, path) {
         if backup.exists() {
             let _ = std::fs::rename(&backup, path);
-            let _ = state.reopen_local(path);
         }
+        let _ = state.reopen_local(path);
         return Err(BridgeError::Other(format!("替换本地库失败：{err}")));
     }
     sync_parent_dir(path);
