@@ -25,6 +25,10 @@ G00 负责应用）。触发：`v*` tag 或手动 `workflow_dispatch`（`publish
    `check_device_evidence.py`（真机 push/call/WebView/权限/重连）。要恢复这一条硬门槛，
    给 `make_release_manifest.py` 传 `--require-device-evidence`。
 4. 最近一次 `restore-drill.sh` 在 7 天内。
+5. `release-manifest.json` 的 `supported_targets` 只应包含真正要发布的桌面目标；
+   `android-release` / `ios-release` 退役期间不得出现在该列表（`retired_targets`
+   仅供追溯）。每个 supported artifact 都必须有 `artifact_evidence`，缺 CI run、
+   sha256 或签名指纹时 `--require-clean` 会失败。
 
 ## 演练（不发布）
 
@@ -50,7 +54,8 @@ git tag v0.2.0 && git push origin v0.2.0
 - `cosign sign` 并立即 `cosign verify`（keyless，OIDC 身份限定本仓库）；
 - 生成 build provenance attestation；
 - 合并三平台 updater 清单并逐包验签；
-- 写 `release-manifest.json`（含 gap 状态、移动端/真机证据哈希）；
+- 写 `release-manifest.json`（含 gap 状态、`supported_targets`、每个 artifact 的
+  sha256/签名指纹/CI run 与移动端/真机证据哈希）；
 - `gh release create/upload` 附加安装包、清单、SBOM。
 
 ## 发布后验证

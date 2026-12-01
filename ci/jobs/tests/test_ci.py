@@ -36,6 +36,7 @@ gate = load("gate", JOBS / "build" / "gate.py")
 check_pins = load("check_pins", JOBS / "audit" / "check_pins.py")
 device = load_optional("check_device_evidence", JOBS / "mobile" / "check_device_evidence.py")
 apk_gate = load_optional("check_apk", JOBS / "mobile" / "check_apk.py")
+ipa_gate = load_optional("check_ipa", JOBS / "mobile" / "check_ipa.py")
 
 
 class PathSelectionTest(unittest.TestCase):
@@ -408,7 +409,12 @@ class ReleaseGateScopeTest(unittest.TestCase):
                 {
                     "version": "1.0.0",
                     "platforms": {
-                        name: {"url": f"https://x/{name}", "signature": "sig"}
+                        name: {
+                            "url": f"https://x/{name}",
+                            "sha256": "c" * 64,
+                            "size": 1024,
+                            "signature": "sig",
+                        }
                         for name in ("linux-x86_64", "windows-x86_64", "darwin-aarch64")
                     },
                 }
@@ -430,6 +436,7 @@ class ReleaseGateScopeTest(unittest.TestCase):
             "--android-evidence", str(root / "android-release.json"),
             "--ios-evidence", str(root / "ios-release.json"),
             "--gaps-json", str(root / "gaps.json"),
+            "--ci-run-id", "12345",
             "--published",
         ]
 
@@ -504,6 +511,122 @@ class ReleaseGateScopeTest(unittest.TestCase):
         data = json.loads((JOBS / "policy" / "disabled-jobs.json").read_text(encoding="utf-8"))
         release_retired = {e["job"] for e in data["disabled"] if e["workflow"] == "release.yml"}
         self.assertEqual(release_retired, {"android-release", "ios-release"})
+
+    def test_manifest_binds_each_supported_artifact_to_tests_and_signature(self):
+        # M-45：supported_targets 才是可发布的真相；每个条目都要有
+        # 内容哈希、签名指纹和产生它的 CI run，而不是只有一句 "signed"。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = self._run([*self._fixtures(root), "--require-clean", "--output", str(root / "out.json")])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads((root / "out.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(payload["schema_version"], 2)
+            self.assertEqual(
+                payload["supported_targets"],
+                ["darwin-aarch64", "linux-x86_64", "windows-x86_64"],
+            )
+            self.assertNotIn("android", payload["supported_targets"])
+            self.assertNotIn("ios", payload["supported_targets"])
+            records = {item["target"]: item for item in payload["artifact_evidence"]}
+            self.assertEqual(set(records), set(payload["supported_targets"]))
+            for target, record in records.items():
+                self.assertEqual(record["kind"], "desktop", target)
+                self.assertRegex(record["artifact"]["sha256"], r"^[0-9a-f]{64}$")
+                self.assertEqual(record["signature"]["kind"], "minisign")
+                self.assertTrue(record["signature"]["present"])
+                self.assertRegex(record["signature"]["sha256"], r"^[0-9a-f]{64}$")
+                self.assertEqual(record["test_evidence"]["ci_run_id"], "12345")
+                self.assertEqual(record["test_evidence"]["commit"], "0" * 40)
+                self.assertEqual(
+                    record["test_evidence"]["required_checks"], ["ci-gate", "security-gate"]
+                )
+
+    def test_manifest_rejects_a_publish_without_a_ci_run_id(self):
+        # 只写 artifact sha 不够：没有产生/测试它的 CI run 就没有证据链。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = self._fixtures(root)
+            stripped = []
+            skip_next = False
+            for item in args:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if item == "--ci-run-id":
+                    skip_next = True
+                    continue
+                stripped.append(item)
+            result = self._run([*stripped, "--require-clean", "--output", str(root / "out.json")])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("test evidence is missing", result.stdout)
+
+    def test_unsigned_or_unhashed_desktop_platform_is_not_supported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = self._fixtures(root)
+            desktop = json.loads((root / "desktop.json").read_text(encoding="utf-8"))
+            desktop["platforms"]["linux-x86_64"].pop("signature")
+            desktop["platforms"]["linux-x86_64"].pop("sha256")
+            (root / "desktop.json").write_text(json.dumps(desktop), encoding="utf-8")
+            result = self._run([*args, "--require-clean", "--output", str(root / "out.json")])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("linux-x86_64 is unsigned", result.stdout)
+            payload = json.loads((root / "out.json").read_text(encoding="utf-8"))
+            self.assertNotIn("linux-x86_64", payload["supported_targets"])
+
+    def test_supported_mobile_needs_a_pinned_signer_certificate(self):
+        # 把“支持 Android”显式写进策略后，只有 artifact hash 的证据仍然不够：
+        # 必须带签名证书 SHA-256，否则 supported_targets 里不能出现它。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policy = root / "mobile-support.json"
+            policy.write_text(
+                json.dumps({"supported": True, "release_targets": ["android"]}),
+                encoding="utf-8",
+            )
+            ledger = json.loads((JOBS / "policy" / "disabled-jobs.json").read_text(encoding="utf-8"))
+            ledger["disabled"] = [entry for entry in ledger["disabled"] if entry["job"] != "android-release"]
+            ledger_path = root / "disabled-jobs.json"
+            ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+            args = self._fixtures(root)
+            no_cert = self._run(
+                [*args, "--mobile-support", str(policy), "--disabled-jobs", str(ledger_path),
+                 "--require-clean", "--output", str(root / "out.json")]
+            )
+            self.assertNotEqual(no_cert.returncode, 0)
+            self.assertIn("no signer-certificate SHA-256", no_cert.stdout)
+
+            evidence = json.loads((root / "android-release.json").read_text(encoding="utf-8"))
+            evidence["signer_sha256"] = "d" * 64
+            (root / "android-release.json").write_text(json.dumps(evidence), encoding="utf-8")
+            with_cert = self._run(
+                [*args, "--mobile-support", str(policy), "--disabled-jobs", str(ledger_path),
+                 "--require-clean", "--output", str(root / "out.json")]
+            )
+            self.assertEqual(with_cert.returncode, 0, with_cert.stdout + with_cert.stderr)
+            payload = json.loads((root / "out.json").read_text(encoding="utf-8"))
+            self.assertIn("android", payload["supported_targets"])
+            android = next(item for item in payload["artifact_evidence"] if item["target"] == "android")
+            self.assertEqual(android["kind"], "android-apk")
+            self.assertEqual(android["signature"]["fingerprint_sha256"], "d" * 64)
+
+    def test_ipa_parser_reads_team_and_certificate_fingerprint(self):
+        if ipa_gate is None:
+            self.skipTest("check_ipa.py absent")
+        details = (
+            "Authority=Apple Distribution: Wxlike Ltd (ABCDE12345)\n"
+            "Authority=Apple Worldwide Developer Relations Certification Authority\n"
+            "TeamIdentifier=ABCDE12345\n"
+        )
+        self.assertEqual(ipa_gate.parse_team_id(details), "ABCDE12345")
+        self.assertEqual(
+            ipa_gate.parse_cert_fingerprint(
+                "SHA256 Fingerprint=AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:"
+                "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\n"
+            ),
+            "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        )
 
 
 class WireVariantTest(unittest.TestCase):
