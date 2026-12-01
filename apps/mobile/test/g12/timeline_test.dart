@@ -242,8 +242,8 @@ void main() {
       expect(port.historyCalls, callsWhileBackground);
 
       controller.setForeground(true);
-      await Future<void>.delayed(Duration.zero);
-      expect(port.flushCalls, greaterThanOrEqualTo(0));
+      await controller.onSignal(ChatSignal.resumed);
+      expect(port.flushCalls, 1, reason: '前台恢复必须真的泵一次离线队列');
       expect(port.watchSubscriptions, greaterThan(subs));
       controller.dispose();
     });

@@ -141,7 +141,12 @@ File tempDb(String tag) {
 
 void main() {
   final library = _hostLibrary();
-  final reason = library == null ? '找不到宿主动态库，设 WXLIKE_FFI_LIB 指向它' : false;
+  setUpAll(() {
+    if (library == null) {
+      fail('找不到宿主动态库：这是阻断项，不再 skip。先构建 wxlike_ffi，'
+          '或用 WXLIKE_FFI_LIB 指向它');
+    }
+  });
 
   test('FFI 跨界冒烟：登录 → 发送 → 断网读缓存 → 恢复后补发同一条', () async {
     final fake = FakeWx();
@@ -238,7 +243,7 @@ void main() {
     expect((await after.conversations()).conversations, isEmpty, reason: '会话缓存要跟着清');
     expect((await after.history('d-alice~bob', 0, 50)).messages, isEmpty,
         reason: '本地正文要跟着凭据一起走');
-  }, skip: reason);
+  });
 
   test('离线时错误分类是网络类而不是"未知"（FFI 层看到的类型要对）', () async {
     final dead = await deadBase();
@@ -248,7 +253,7 @@ void main() {
       () async => service.login('alice', 'pw'),
       throwsA(isA<WxlikeErrorExceptionNetwork>()),
     );
-  }, skip: reason);
+  });
 
 /// issue #17 的验收：**UI isolate 不能被 FFI 卡住**。
 ///
@@ -278,6 +283,6 @@ test('慢 FFI 调用不阻塞 UI isolate（页面还能动）', () async {
         '${watch.elapsedMilliseconds}ms 才醒过来）',
   );
   await caught;
-}, skip: reason);
+});
 }
 

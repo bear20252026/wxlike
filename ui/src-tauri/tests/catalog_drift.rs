@@ -646,14 +646,11 @@ fn every_action_the_ui_dispatches_is_accounted_for() {
     let manifest = env!("CARGO_MANIFEST_DIR");
     let path =
         std::path::Path::new(manifest).join("../../apps/desktop-web/src/shell/core-contract.ts");
-    let Ok(ts) = std::fs::read_to_string(&path) else {
-        eprintln!("SKIP：没有 {path:?}（只有装了前端才有这条可查）");
-        return;
-    };
-    let Some(start) = ts.find("export const ACTIONS") else {
-        eprintln!("SKIP：core-contract.ts 里找不到 ACTIONS 常量");
-        return;
-    };
+    let ts = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("前端契约缺失，无法核对 dispatch 面：{path:?}: {err}"));
+    let start = ts
+        .find("export const ACTIONS")
+        .unwrap_or_else(|| panic!("core-contract.ts 里找不到 ACTIONS 常量：{path:?}"));
     let declared: BTreeSet<String> = string_literals(&ts[start..])
         .into_iter()
         .filter(|lit| is_action_id(lit))

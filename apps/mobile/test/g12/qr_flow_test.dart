@@ -15,6 +15,14 @@ import 'composer_support.dart';
 import 'qr_support.dart';
 import 'support.dart';
 
+/// 去注释后再做源码守卫：否则把接线注释掉、留一句同样的注释也能骗过
+/// 正则。这不是运行时证明，但至少要求真实代码行存在。
+String _withoutDartComments(String source) {
+  return source
+      .replaceAll(RegExp(r'/\*[\s\S]*?\*/'), '')
+      .replaceAll(RegExp(r'//[^\n]*'), '');
+}
+
 /// 「扫码登录」这一条路从组合根到 HTTP 请求的贯通测试。
 ///
 /// 用 [buildQrIdentityPort] —— 与 `lib/main.dart` 里 `ProductionRoot` 调的是
@@ -303,7 +311,7 @@ void main() {
       isTrue,
       reason: 'flutter test 的工作目录应是 apps/mobile；找不到文件就等于守卫空转',
     );
-    final source = root.readAsStringSync();
+    final source = _withoutDartComments(root.readAsStringSync());
     expect(
       RegExp(r'_identity\s*=\s*buildQrIdentityPort\(').hasMatch(source),
       isTrue,

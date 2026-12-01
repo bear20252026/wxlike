@@ -175,22 +175,26 @@ async fn secret_conversation_refuses_plaintext_and_forwarding() {
         .expect("密文到达");
     assert_eq!(ev["text"], "加密的");
 
-    // 转发：来源是秘密会话 → 拒绝
-    let item = serde_json::json!({
-        "from_conv": conv,
-        "conv_id": conv,
-        "kind": "e2ee",
-        "text": "加密的",
-        "sender": alice_id,
-    });
-    let err = alice
-        .forward_message(&conv, vec![bob_id.clone()], &item)
-        .expect_err("秘密聊天的消息不能转发");
-    assert!(err.contains("不能转发"), "{err}");
-    let err = alice
-        .merge_forward(&conv, vec![bob_id.clone()], &[item])
-        .expect_err("合并转发同样要拦住");
-    assert!(err.contains("不能转发"), "{err}");
+    // 转发：来源是秘密会话 → 拒绝。生产上游同时发过 `origin_conv`（旧快照）
+    // 与 `from_conv`（新桥），两个字段都要被秘密来源判定覆盖；只测一个会让
+    // 另一条真实 payload 漏过去。
+    for source_field in ["origin_conv", "from_conv"] {
+        let mut item = serde_json::json!({
+            "conv_id": conv,
+            "kind": "e2ee",
+            "text": "加密的",
+            "sender": alice_id,
+        });
+        item[source_field] = serde_json::json!(conv.clone());
+        let err = alice
+            .forward_message(&conv, vec![bob_id.clone()], &item)
+            .expect_err("秘密聊天的消息不能转发");
+        assert!(err.contains("不能转发"), "{source_field}: {err}");
+        let err = alice
+            .merge_forward(&conv, vec![bob_id.clone()], &[item])
+            .expect_err("合并转发同样要拦住");
+        assert!(err.contains("不能转发"), "{source_field}: {err}");
+    }
 
     // 关掉之后普通消息恢复
     alice.secret_configure(&conv, false, 0).unwrap();
