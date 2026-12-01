@@ -71,7 +71,7 @@ WXLIKE_ADMIN_TOKEN=<token> wxlike-admin
 | `WXLIKE_ADMIN_MASTER_KEY_FILE` | 否 | `<adminx.db>.master.key` | H-13：master key 文件路径。显式配置但文件不存在 → **拒绝启动**；Unix 下文件必须是 `0600` |
 | `WXLIKE_ADMIN_BIND` | 否 | `127.0.0.1:8090` | 监听地址。默认只绑回环；要对外必须显式改，并且**先上反代 + TLS** |
 | `WXLIKE_PLATFORM_URL` | 否 | `http://127.0.0.1:8099` | 写操作转发目标 |
-| `WXLIKE_ADMIN_PLATFORM_TOKEN` | 否 | 复用 `WXLIKE_ADMIN_TOKEN` | 平台 `x-admin-token`。轮换后台登录令牌时不该被迫同时轮换平台令牌 |
+| `WXLIKE_ADMIN_PLATFORM_TOKEN` | 否（身份治理必填） | 复用 `WXLIKE_ADMIN_TOKEN`，仅限 `/api/admin/reports` | 平台 `x-admin-token`。身份治理端点必须使用 identity 签发的 Admin audience 会话令牌，**不能复用静态读面令牌**；只有旧 reports 写面允许沿用默认值 |
 | `WXLIKE_ADMIN_REPORT_SLA_MS` | 否 | 86 400 000 | 工单超时口径（`overdue` 用它算） |
 | `WXLIKE_ADMIN_SESSION_TTL_MS` | 否 | 28 800 000（8 h） | 后台会话时长 |
 | `WXLIKE_ADMIN_SHUTDOWN_GRACE` | 否 | 10 | 关闭排空上限（秒） |
@@ -98,9 +98,11 @@ platform_options.admin_token = std::env::var("WXLIKE_ADMIN_TOKEN")
     .filter(|v| !v.is_empty());
 ```
 
-变量名与 adminx 的读面令牌**故意同名**：一套部署里由运维决定要不要拆成两个
-（adminx 侧支持 `WXLIKE_ADMIN_PLATFORM_TOKEN` 覆盖）。合并这行之后，本卡 §13 的第 4 项
-才算真的可验。
+变量名与 adminx 的读面令牌**故意同名**，但语义只对 `/api/admin/reports` 这套旧
+`AdminAuth` 成立：身份治理端点要的是 identity 签发的 Admin audience 会话令牌，
+静态读面令牌打过去仍是 401。生产部署应由运维显式设置
+`WXLIKE_ADMIN_PLATFORM_TOKEN` 为会话令牌，不要依赖“复用读面令牌”的默认值。
+合并这行之后，本卡 §13 的第 4 项才算真的可验。
 
 
 **启动即失败的两类情况**（都刻意为之，宁可起不来也不要起一个空看板）：
@@ -134,7 +136,7 @@ docker compose up -d adminx
 | 变量 | 必填 | 说明 |
 |---|---|---|
 | `WXLIKE_ADMIN_TOKEN` | **是** | 读面令牌。缺失或全空白 → **拒绝启动** |
-| `WXLIKE_ADMIN_PLATFORM_TOKEN` | **是（写面）** | 必须是 identity 域签发的 **Admin audience 会话令牌**（PR #453）；静态令牌打 `/api/admin/identity/*` 治理端点一律 401 |
+| `WXLIKE_ADMIN_PLATFORM_TOKEN` | **是（身份治理）** | 必须是 identity 域签发的 **Admin audience 会话令牌**（PR #453）；静态令牌打 `/api/admin/identity/*` 治理端点一律 401，不能复用 `WXLIKE_ADMIN_TOKEN` |
 | `WXLIKE_DB` | 是（部署） | 平台库路径，adminx 只读打开 |
 | `WXLIKE_ADMIN_DB` | 是（部署） | adminx 自己的账号库，唯一可写文件 |
 | `WXLIKE_ADMIN_MASTER_KEY` | **是（生产）** | H-13：32 字节 hex master key；缺失时退回同目录 key 文件，生产不应依赖该默认 |

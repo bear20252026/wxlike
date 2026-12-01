@@ -11,6 +11,12 @@ import 'screens/login.dart';
 import 'shell/mobile_app.dart';
 import 'src/service.dart';
 
+/// 退役参考壳：本文件不是受支持的移动端发布入口。
+///
+/// Flutter CI/release 作业已在 `ci/jobs/policy/disabled-jobs.json` 登记退役，
+/// 当前没有受支持的 APK/IPA 产物；`ProductionRoot` 只用于本地复现历史界面，
+/// 不得作为 native parity 证据。状态见 `docs/mobile-support.md`。
+///
 /// 过渡期 A/B 开关：`flutter run --dart-define=WXLIKE_LEGACY_APP=true`
 /// 跑旧壳（WxlikeApp）；默认进 G12 产品壳（WxlikeMobileApp）。
 const bool _useLegacyApp = bool.fromEnvironment('WXLIKE_LEGACY_APP');

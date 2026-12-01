@@ -1,5 +1,9 @@
 # IM 的 AI 命令面：借 WordCraft 的架构，不借它的形
 
+> **历史分析（2026-10-19，基线 `14b2a40`）**：下文记录当时的命令面现状与
+> 演进过程，不是当前计数。当前代码为 **50 条命令 + 4 个元工具 = 54 个 MCP tools**
+> （`crates/cmd/src/catalog/mod.rs`、`crates/mcp/src/server.rs`）；以代码和测试为准。
+
 > 日期：2026-10-19 · 基线：`main @ 14b2a40`
 > 结论先说：**四条原则照搬，三处必须偏离，两个坑别踩。**
 
@@ -272,7 +276,8 @@ $ wxlike-cli ... run --cmd 'conv.sync={"conv":"540a2aaaf0153369","version":0}'
 > G15-04（958e2b26，#188）加了 `im_jobs`。以代码为准：
 > `crates/mcp/src/server.rs:38` `const META_TOOLS: [&str; 4] = ["im_list_commands",
 > "im_execute", "im_inspect", "im_jobs"]`，`crates/mcp/tests/stdio_surface.rs:54`
-> 断言 `tools/list` 共 30 = 26 条命令 + 4 个元工具。
+> 当前 `tools/list` 为 54 = 50 条命令 + 4 个元工具；本段早期的 30/26 是
+> P2 落地时的历史快照。
 > `crates/mcp/src/main.rs:7` 与 `crates/mcp/src/server.rs:213` 的注释仍写"三个"，
 > 属 `crates/mcp/**` 写路径（#320），本卡只读未改。
 
@@ -441,7 +446,7 @@ $ wxlike-cli ... run --cmd 'conv.unread={"conv":"d-…"}'   # 以 bob 身份
 | 审计 | ✅ 中间件 |
 | 转发 / 撤回 | ⬜ 仍需数据面能力 |
 
-## 十五、`msg.forward` / `msg.recall`：命令面 18/18 全通
+## 十五、`msg.forward` / `msg.recall`：当时命令面 18/18 全通（历史）
 
 两个端点都走 hub 的入站路径，因此撤回会同时撤掉归档与信箱、转发会正常落库
 与扇出——不需要任何特判。
@@ -463,7 +468,7 @@ $ wxlike-cli ... run --cmd 'msg.recall={"conv":"d-…ab","msg_id":"0ef6…"}'
 {"recalled":true,"msg_id":"0ef6…"}
 ```
 
-### 命令面完成度：18/18
+### 当时命令面完成度：18/18（历史快照；当前 catalog 50 条）
 
 | 域 | 命令 | 状态 |
 |---|---|---|

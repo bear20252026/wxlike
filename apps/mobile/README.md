@@ -1,5 +1,11 @@
 # wxlike 移动端（Zone B：Flutter + Rust UniFFI）
 
+> **发布状态：不受支持（unsupported）。**
+> 本目录没有受支持的 Android/iOS 生产构建，也不产出 APK/AAB/IPA 发布物。
+> 机器可读状态见 `ci/jobs/policy/mobile-support.json`，完整边界见
+> `docs/mobile-support.md`。下面的构建说明只用于本地复现历史问题，不能当作
+> 发布证据，也不能用于关闭 `MOBILE-NATIVE-SHELLS`。
+
 > **⚠️ 退役过渡（ADR-29 D1「−Dart」，2026-11-16）**
 > 本 Flutter 壳已从 CI 与发布链退役（ci/jobs/policy/disabled-jobs.json）。
 > 第三方 uniffi-bindgen-dart 0.2.0 不支持 D3 的 EventSink 回调接口，生成的

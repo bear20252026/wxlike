@@ -27,7 +27,7 @@
 | **客户端宿主层**：`CallHost` 把状态机 / str0m / 真 UDP socket 接在一起（候选注入早于 offer） | `crates/rtc/src/host.rs` | — | ✅ |
 | **两通客户端真打通**：127.0.0.1 上真 UDP，ICE+DTLS 连通且音频帧到达 | `crates/rtc/tests/host_udp.rs` | 2 | ✅ |
 | **桌面端接线**：引擎线程（10ms 节拍）+ 中继收发 + `call://rtc` 事件 + 通话页按钮 | `ui/src-tauri/src/callrtc.rs` · `ui/src/callpage.ts` | tsc + esbuild | ✅ |
-| **真实声卡**：麦克风 → 48k 单声道 20ms 帧 → Opus → RTP；RTP → Opus → 扬声器（`--features audio`） | `crates/rtc/src/audio_io.rs` · `crates/rtc/src/capture.rs` | 需真机 | ✅ |
+| **真实声卡**：麦克风 → 48k 单声道 20ms 帧 → Opus → RTP；RTP → Opus → 扬声器（`--features audio`） | `crates/rtc/src/audio_io.rs` · `crates/rtc/src/capture.rs` | **未在真机验证** | ⚠️ |
 | **DSP 小件**：有状态线性重采样（跨缓冲相位连续）、20ms 分帧、声道平均 | `crates/rtc/src/dsp.rs` | 8 | ✅ |
 | **TURN 客户端**：Allocate（401 挑战 + MESSAGE-INTEGRITY）、CreatePermission、ChannelBind、Refresh | `crates/rtc/src/turn.rs` | 6 | ✅ |
 | **中继路径**：对着最小 TURN 服务器双向转发媒体 | `crates/rtc/tests/turn_alloc.rs` | 2 | ✅ |
@@ -167,6 +167,8 @@ callpage.ts（按钮 + "已连通 · N 帧" 徽标）
 
 仍未接的：麦克风采集与播放（`rtc` 的 `audio` feature 需要声卡与 libopus，
 CI 无设备），所以目前 `audio_frames` 是"媒体面在流动"的证据，不是"能听见声音"。
+**本报告不把这一项算作已验收**：没有真机/声卡证据前，状态保持 ⚠️，不能引用
+本报告的 ✅ 数量宣称语音通话端到端完成。
 
 ## 声音怎么过去的（`audio` feature）
 

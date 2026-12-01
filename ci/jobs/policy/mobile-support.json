@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "updated_at": "2026-12-01",
+  "supported": false,
+  "shell": "flutter-retired",
+  "native_shells": "not-built",
+  "release_targets": [],
+  "docs": "docs/mobile-support.md",
+  "gap": "MOBILE-NATIVE-SHELLS",
+  "reason": "uniffi-bindgen-dart 0.2.0 cannot generate EventSink callback bindings; Flutter CI/release jobs are retired and no native iOS/Android shell exists.",
+  "close_when": "Native iOS and Android shells consume the shared core, build on real runners, record device push/reconnect evidence, and their release jobs are removed from disabled-jobs.json."
+}

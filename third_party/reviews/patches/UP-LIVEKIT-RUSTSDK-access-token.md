@@ -5,7 +5,7 @@
 - 交叉核对源（服务端，另一条 upstream）：
   <https://github.com/livekit/livekit/blob/94edd5da75246bd3c04becf88e3fda563e3d6e1c/pkg/service/auth.go>（`UP-LIVEKIT-SERVER`）
 - 许可：Apache-2.0（许可不阻挡本项目，但来源必须可复查）
-- 本地 sha256：`a2c3a74383f13b1fe79a88bde53f97827d4a9011b97af2fafab1f28971f14275`
+- 本地 sha256：`319c1ffc1c3b81abc57f3c456a11979c8e307b8a75a31f9045e257a03d824db9`
   （按 Git LF 字节计算；根目录 `.gitattributes` 把该文件钉成 `text eol=lf`，
   避免 Windows `core.autocrlf=true` 下检出成 CRLF 后指纹漂移——`sfu.rs` 就踩过这个坑。
   下面这段改动说明是相对上游而言的，拆分没有改变其中任何一条：本文件只做了

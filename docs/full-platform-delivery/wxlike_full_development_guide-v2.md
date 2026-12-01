@@ -1,8 +1,14 @@
-<!-- UI v2当前总册；原版在archives；产品业务尚未因此实现。 -->
+<!-- 历史设计包：冻结于 d0bef13（2026-10-24）；不是当前实现状态。 -->
 
 # wxlike 全平台开发交接包
 
-基线：`d0bef13ad60c1f8b56a741789aab93c66026ae8b`；研究日期：2026-10-24。
+> **历史设计包（冻结于 `d0bef13`，2026-10-24），不是当前实现状态。**
+> 本文件记录冻结时的全平台设计、ADR 与任务卡；当前实现以仓库代码、CI 和
+> `docs/audit-*.md` 整改证据为准。包内“Flutter + UniFFI”“str0m 首选”“100 卡”
+> 均为冻结时设计；当前 Flutter 壳已退役、RTC 走 LiveKit sidecar、任务台账为
+> 101 张。移动端发布状态见 `docs/mobile-support.md`。
+
+冻结基线：`d0bef13ad60c1f8b56a741789aab93c66026ae8b`；研究日期：2026-10-24。
 
 范围：Win/macOS/Linux桌面、网页、Android/iOS；一套Rust服务端（Linux生产/Docker、Win/Mac可跑）；管理后台、小程序容器、MCP/CLI；共享Rust业务核心、统一云CI。目标是UI每个产品入口实现字面功能，并有持久化、权限、错误恢复和跨端证据。
 
@@ -11,7 +17,7 @@
 1. `00_master_guide.md`：范围、架构ADR、各组所有权、协议、安全、CI与合并次序。
 2. `01_contracts_and_data.md`：具体模块结构、表约束、API族、跨域事务/补偿和测试场景。
 3. `02_staffing_and_distance.md`：目前差距、8–12人职责编排、208–378开发人周粗估与里程碑；不能当固定报价。
-4. `teams/G00.md`到`teams/G17.md`：18组100卡，每卡目标路径、接口、具体实现、验收、交接及上游参考。
+4. `teams/G00.md`到`teams/G17.md`：冻结时的 18 组 100 卡（当前台账 101 张），每卡目标路径、接口、具体实现、验收、交接及上游参考。
 5. `references.md`与`upstream_manifest.json`：用户8仓及新增成熟项目；29个远端完整SHA研究锚点、许可边界与直接依赖/移植/参考分类。
 
 ## 分派与追踪
@@ -34,9 +40,9 @@
 
 ## 当前版本与任务入口
 
-当前UI v2有10个桌面页、27个手机页；新增/扩展任务详见[UI变更](03_ui_v2_changes.md)。[GitHub任务总索引](issues/index.md)包含18组、100张任务卡与真实Issue链接；任务以Issue状态为准，不从原型演示推定完成。
+冻结时 UI v2 有 10 个桌面页、27 个手机页；新增/扩展任务详见[UI变更](03_ui_v2_changes.md)。[GitHub任务总索引](issues/index.md)包含冻结时的 18 组、100 张任务卡与真实 Issue 链接（当前台账 101 张）；任务以 Issue 状态为准，不从原型演示推定完成。
 
-原版总册和ZIP在archives；当前总册为wxlike_full_development_guide-v2.md，当前打包为wxlike_team_handoff-v2.zip。
+原版总册和 ZIP 在 `archives/`；本冻结包的总册为 `wxlike_full_development_guide-v2.md`，打包为 `wxlike_team_handoff-v2.zip`。它们是历史交付物，不是当前实现说明。
 
 
 ---
@@ -3606,7 +3612,7 @@ Apache-2.0保留版权和NOTICE、标明修改；MIT保留许可与版权；MPL-
 
 # GitHub全平台交付任务索引
 
-总跟踪：[Issue #80](https://github.com/bear20252026/wxlike/issues/80)。本轮实际创建 **119 个Issues = 1 总跟踪 + 18 组跟踪 + 100 开发任务**。
+总跟踪：[Issue #80](https://github.com/bear20252026/wxlike/issues/80)。冻结时实际创建 **119 个 Issues = 1 总跟踪 + 18 组跟踪 + 100 开发任务**；当前仓库任务台账为 101 张。
 
 最新设计：桌面10页、手机27页；331个onClick位置为待展开的入口种子。全部新任务当前均为PLANNED，不代表功能已实现；完成度以实际Issue、CI与真机证据为准。
 
