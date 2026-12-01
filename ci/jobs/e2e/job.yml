@@ -2,7 +2,7 @@ jobs:
   e2e:
     name: e2e
     needs: [select]
-    if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
+    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

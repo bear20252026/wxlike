@@ -48,23 +48,23 @@ _FALLBACK_SELECT_FLAGS = {
     "fmt": ["rust"],
     "clippy": ["rust"],
     "test": ["rust"],
-    "native": ["rust"],
-    "doc": ["rust"],
-    "wasm": ["rust"],
-    "wasm-browser": ["rust"],
+    "native": ["rust", "full_tier"],
+    "doc": ["rust", "full_tier"],
+    "wasm": ["rust", "full_tier"],
+    "wasm-browser": ["rust", "full_tier"],
     "unwrap": ["rust", "contract"],
-    "coverage": ["rust", "contract"],
+    "coverage": ["rust", "contract", "full_tier"],
     "audit": ["rust", "ci"],
     "contract": ["contract", "rust"],
     "ui": ["ui", "desktop"],
     "web-v2": ["ui"],
-    "desktop": ["desktop", "ui"],
-    "desktop-package": ["desktop", "ui"],
-    "image": ["rust", "ci"],
-    "ingest-image": ["rust", "ci"],
-    "e2e": ["rust", "ci"],
-    "pg-migration": ["rust"],
-    "performance": ["rust", "ci"],
+    "desktop": ["desktop", "ui", "full_tier"],
+    "desktop-package": ["desktop", "ui", "full_tier"],
+    "image": ["rust", "ci", "full_tier"],
+    "ingest-image": ["rust", "ci", "full_tier"],
+    "e2e": ["rust", "ci", "full_tier"],
+    "pg-migration": ["rust", "full_tier"],
+    "performance": ["rust", "ci", "full_tier"],
     "ios": ["mobile", "contract"],
     # flutter / android 已退役（disabled-jobs.json），不走选路判定。
 }
@@ -120,6 +120,10 @@ def select_skips_job(name: str, select: dict) -> bool:
     flags = JOB_SELECT_FLAGS.get(domain)
     if not flags:
         return False
+    # `full_tier` is an AND gate: PRs run the quick tier even when a path flag
+    # (rust/ui/ci) is true. Every other select flag in these conditions is ORed.
+    if "full_tier" in flags and select.get("full_tier") == "false":
+        return True
     for flag in flags:
         value = select.get(flag)
         if isinstance(value, str) and value.lower() == "true":

@@ -7,7 +7,7 @@
 
 | 验收点 | 证据 | 状态 |
 |---|---|---|
-| C0–C11 全部由片段生成 | `ci/jobs/workflows/*.workflow.yml` + `compose.py` → `generated/ci.yml`（22 jobs）、`generated/release.yml`（4 jobs） | 已验证（`compose.py --check` 通过） |
+| C0–C11 全部由片段生成 | `ci/jobs/workflows/*.workflow.yml` + `compose.py` → `generated/ci.yml`（25 jobs）、`generated/release.yml`（7 jobs） | 已验证（`compose.py --check` 通过） |
 | action 全部 40-hex 且与策略一致 | `policy/action-pins.json`；`check_pins.py` 反向索引校验 SHA | 已验证（0 violations） |
 | 合同变更强制全矩阵 | `tests/test_ci.py::test_contract_change_forces_full_matrix` | 已验证（4/4 path tests） |
 | 未知路径失败安全 | `test_unknown_path_forces_full_matrix` | 已验证 |

@@ -18,6 +18,52 @@ from lib.paths import GlobSet, normalize  # noqa: E402
 ROOT = HERE.parents[2]
 POLICY = HERE.parent / "policy" / "paths.json"
 TARGETS = ("rust", "contract", "ui", "mobile", "desktop", "ci")
+QUICK_PLATFORMS = ["ubuntu-latest"]
+FULL_PLATFORMS = ["ubuntu-latest", "windows-latest", "macos-latest"]
+PACKAGE_ROOTS = ("crates/", "server/")
+WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
+WORKSPACE_DIRS = (".cargo/",)
+
+
+def tier_for(event_name: str | None) -> tuple[str, list[str]]:
+    """Routine pushes and PRs use the fast Linux tier; releases use the matrix.
+
+    The old split made every merge to main pay for Windows and macOS even when
+    the PR had already proved the same tree on Linux. The full platform matrix
+    is now reserved for ``workflow_call`` (release), schedule and explicit
+    manual runs; a plain push to main stays on the quick tier.
+    """
+    deep = event_name not in ("pull_request", "push")
+    return ("full", FULL_PLATFORMS) if deep else ("quick", QUICK_PLATFORMS)
+
+
+def package_manifests(files: list[str], root: Path = ROOT) -> list[str]:
+    """Return workspace manifests owning the changed Rust files.
+
+    This is deliberately a path-to-manifest mapping, not a reverse-dependency
+    graph: it keeps the quick tier cheap and predictable. ``clippy`` still
+    compiles the whole workspace, so a changed API cannot silently break a
+    dependent crate; behaviour of dependents is covered by the release tier.
+    """
+    manifests: set[str] = set()
+    for raw in files:
+        if not raw.startswith(PACKAGE_ROOTS):
+            continue
+        candidate = root / raw
+        for parent in (candidate.parent, *candidate.parent.parents):
+            if parent == root.parent:
+                break
+            manifest = parent / "Cargo.toml"
+            if manifest.is_file():
+                rel = manifest.relative_to(root).as_posix()
+                if rel.startswith(PACKAGE_ROOTS):
+                    manifests.add(rel)
+                break
+    return sorted(manifests)
+
+
+def touches_workspace_manifest(files: list[str]) -> bool:
+    return any(path in WORKSPACE_FILES or path.startswith(WORKSPACE_DIRS) for path in files)
 
 
 def classify(files: list[str], policy: dict) -> dict:
@@ -47,11 +93,17 @@ def classify(files: list[str], policy: dict) -> dict:
     if full_reason:
         targets = {name: True for name in TARGETS}
 
+    packages = package_manifests(files) if targets["rust"] else []
+    workspace_full = full_reason is not None or touches_workspace_manifest(files)
+
     return {
         "files": files,
         "targets": targets,
+        "packages": packages,
+        "workspace_full": workspace_full,
         "full": full_reason is not None,
-        "reason": full_reason or ("no code targets" if not files else "path-selected"),
+        "reason": full_reason
+        or ("no code targets" if not any(targets.values()) else "path-selected"),
     }
 
 
@@ -81,15 +133,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--github-output", help="append key=value outputs to this file")
     parser.add_argument("--policy", type=Path, default=POLICY)
+    parser.add_argument(
+        "--event-name",
+        default=os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        help="GitHub event name; pull_request selects the quick Linux-only tier",
+    )
     args = parser.parse_args(argv)
 
     policy = json.loads(args.policy.read_text(encoding="utf-8"))
     files, git_error = read_changed(args, args.root)
     result = classify(files, policy)
+    result["tier"], result["platforms"] = tier_for(args.event_name)
     if git_error:
         result["full"] = True
         result["reason"] = f"cannot compute diff: {git_error}"
         result["targets"] = {name: True for name in TARGETS}
+        result["packages"] = []
+        result["workspace_full"] = True
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -101,6 +161,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.github_output:
         lines = [f"{name}={str(result['targets'][name]).lower()}" for name in TARGETS]
         lines.append(f"full={str(result['full']).lower()}")
+        lines.append(f"full_tier={str(result['tier'] == 'full').lower()}")
+        lines.append(f"platforms={json.dumps(result['platforms'])}")
+        lines.append(f"packages={json.dumps(result['packages'])}")
+        lines.append(f"workspace_full={str(result['workspace_full']).lower()}")
         lines.append(f"reason={result['reason']}")
         with open(args.github_output, "a", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")

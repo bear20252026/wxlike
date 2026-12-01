@@ -1,7 +1,5 @@
 {
   "full_matrix_triggers": [
-    "ci/**",
-    ".github/**",
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain",

@@ -2,7 +2,7 @@ jobs:
   desktop:
     name: desktop
     needs: [select]
-    if: needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true'
+    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -52,7 +52,7 @@ jobs:
   desktop-package:
     name: desktop-package (${{ matrix.platform }})
     needs: [select, desktop]
-    if: needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true'
+    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
     strategy:
       fail-fast: false
       matrix:

@@ -42,7 +42,7 @@ class GlobSet:
         self._compiled = [(p, glob_to_regex(p)) for p in self.patterns]
 
     def match(self, path: str) -> str | None:
-        path = path.replace("\\", "/").lstrip("./")
+        path = normalize(path)
         for raw, rx in self._compiled:
             if rx.match(path):
                 return raw
@@ -53,7 +53,13 @@ class GlobSet:
 
 
 def normalize(path: str) -> str:
-    return path.replace("\\", "/").lstrip("./")
+    path = path.replace("\\", "/")
+    # `lstrip("./")` also ate the dot in `.github/...`, silently turning the
+    # repo's CI directory into `github/...` and making `.github/**` policy
+    # globs unmatchable. Strip only actual `./` prefixes.
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
 def read_lines(path: Path) -> list[str]:

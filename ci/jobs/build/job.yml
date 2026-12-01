@@ -12,6 +12,10 @@ jobs:
       desktop: ${{ steps.select.outputs.desktop }}
       ci: ${{ steps.select.outputs.ci }}
       full: ${{ steps.select.outputs.full }}
+      full_tier: ${{ steps.select.outputs.full_tier }}
+      platforms: ${{ steps.select.outputs.platforms }}
+      packages: ${{ steps.select.outputs.packages }}
+      workspace_full: ${{ steps.select.outputs.workspace_full }}
       reason: ${{ steps.select.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
@@ -72,7 +76,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Routine pushes and PRs prove the changed packages on Linux; the
+        # release workflow expands the same matrix to Windows and macOS.
+        # The list lives in select_targets.py so tests can prove the tiers
+        # cannot drift.
+        os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
@@ -85,16 +93,35 @@ jobs:
         with:
           add-rust-environment-hash-key: false
           key: ${{ runner.os }}-test-${{ env.RUSTUP_TOOLCHAIN }}
-      - run: cargo test --workspace --locked
+      - name: cargo test (full workspace)
+        if: needs.select.outputs.workspace_full == 'true' || needs.select.outputs.full_tier == 'true'
+        run: cargo test --workspace --locked
+      - name: cargo test (changed packages)
+        if: needs.select.outputs.workspace_full != 'true' && needs.select.outputs.full_tier != 'true'
+        shell: bash
+        env:
+          PACKAGES: ${{ needs.select.outputs.packages }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get("PACKAGES", "[]"))]' > "$RUNNER_TEMP/manifests.txt"
+          if [ ! -s "$RUNNER_TEMP/manifests.txt" ]; then
+            echo "no Rust package changes; nothing to test"
+            exit 0
+          fi
+          while IFS= read -r manifest; do
+            echo "::group::cargo test --manifest-path $manifest"
+            cargo test --locked --manifest-path "$manifest"
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/manifests.txt"
 
   native:
     name: native (${{ matrix.os }})
     needs: [select]
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
@@ -112,7 +139,7 @@ jobs:
   doc:
     name: doc
     needs: [select]
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
@@ -129,7 +156,7 @@ jobs:
   wasm:
     name: wasm
     needs: [select]
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
@@ -163,7 +190,7 @@ jobs:
   wasm-browser:
     name: wasm-browser
     needs: [select]
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
@@ -264,7 +291,7 @@ jobs:
   pg-migration:
     name: pg-migration
     needs: [select]
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

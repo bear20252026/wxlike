@@ -64,7 +64,7 @@ jobs:
   coverage:
     name: coverage
     needs: [select]
-    if: needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true'
+    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7

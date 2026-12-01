@@ -37,6 +37,7 @@ check_pins = load("check_pins", JOBS / "audit" / "check_pins.py")
 device = load_optional("check_device_evidence", JOBS / "mobile" / "check_device_evidence.py")
 apk_gate = load_optional("check_apk", JOBS / "mobile" / "check_apk.py")
 ipa_gate = load_optional("check_ipa", JOBS / "mobile" / "check_ipa.py")
+docs_only = load("is_docs_only", JOBS / "build" / "is_docs_only.py")
 
 
 class PathSelectionTest(unittest.TestCase):
@@ -47,6 +48,40 @@ class PathSelectionTest(unittest.TestCase):
         result = select_targets.classify(["docs/guide.md", "design/ui-v2/a.png"], self.policy)
         self.assertFalse(result["full"])
         self.assertFalse(any(result["targets"].values()))
+
+    def test_ci_metadata_does_not_force_the_full_matrix(self):
+        # CI policy/tests and workflow edits must run CI checks, not every
+        # Rust/UI/platform job. This is the regression that made every
+        # docs+test batch pay for Windows and macOS.
+        for path in (
+            "ci/jobs/build/select_targets.py",
+            "ci/jobs/tests/test_ci.py",
+            ".github/workflows/security.yml",
+        ):
+            result = select_targets.classify([path], self.policy)
+            self.assertFalse(result["full"], path)
+            self.assertEqual(
+                [name for name, on in result["targets"].items() if on],
+                ["ci"],
+                path,
+            )
+
+    def test_pr_tier_is_linux_only(self):
+        tier, platforms = select_targets.tier_for("pull_request")
+        self.assertEqual(tier, "quick")
+        self.assertEqual(platforms, ["ubuntu-latest"])
+
+    def test_main_push_is_quick_but_release_is_full(self):
+        tier, platforms = select_targets.tier_for("push")
+        self.assertEqual(tier, "quick")
+        self.assertEqual(platforms, ["ubuntu-latest"])
+        for event in ("workflow_dispatch", "workflow_call", None):
+            tier, platforms = select_targets.tier_for(event)
+            self.assertEqual(tier, "full")
+            self.assertEqual(
+                platforms,
+                ["ubuntu-latest", "windows-latest", "macos-latest"],
+            )
 
     def test_contract_change_forces_full_matrix(self):
         result = select_targets.classify(["contracts/proto/seed.csv"], self.policy)
@@ -62,6 +97,21 @@ class PathSelectionTest(unittest.TestCase):
         self.assertFalse(result["full"])
         self.assertTrue(result["targets"]["rust"])
         self.assertFalse(result["targets"]["ui"])
+        self.assertEqual(result["packages"], ["server/Cargo.toml"])
+        self.assertFalse(result["workspace_full"])
+
+    def test_leaf_crate_change_tests_only_its_manifest(self):
+        result = select_targets.classify(
+            ["crates/features/media/src/lib.rs"], self.policy
+        )
+        self.assertFalse(result["full"])
+        self.assertEqual(result["packages"], ["crates/features/media/Cargo.toml"])
+        self.assertFalse(result["workspace_full"])
+
+    def test_workspace_manifest_forces_workspace_tests(self):
+        result = select_targets.classify(["Cargo.lock"], self.policy)
+        self.assertTrue(result["full"])
+        self.assertTrue(result["workspace_full"])
 
     def test_release_ledger_paths_select_no_ci_jobs(self):
         """Ledger/audit-tool paths must not cost the full matrix.
@@ -102,12 +152,33 @@ class PathSelectionTest(unittest.TestCase):
         self.assertTrue(select_targets.classify(["tools/codegen/main.rs"], self.policy)["full"])
 
 
-class SecurityWorkflowCoverageTest(unittest.TestCase):
-    """Why the ignored ledger/audit paths are safe: security.yml runs on every PR.
+class DocsOnlyClassifierTest(unittest.TestCase):
+    def test_pure_documentation_is_docs_only(self):
+        for files in (
+            ["docs/guide.md"],
+            ["README.md", "docs/a.md", "design/ui-v2/a.png"],
+        ):
+            self.assertTrue(docs_only.docs_only(files), files)
 
-    If someone adds a `paths:` filter to security.yml, ignoring those globs in
-    paths.json stops being a cost saving and becomes a coverage hole. This test
-    is the tripwire.
+    def test_empty_or_mixed_change_is_not_docs_only(self):
+        for files in (
+            [],
+            ["docs/a.md", "crates/core/src/lib.rs"],
+            ["security/advisory-policy/advisories.json"],
+            ["tools/source-audit/sourceaudit/release.py"],
+            ["tests/security/tests/authorization.rs"],
+            ["third_party/reviews/registry.json"],
+        ):
+            self.assertFalse(docs_only.docs_only(files), files)
+
+
+class SecurityWorkflowCoverageTest(unittest.TestCase):
+    """Security runs weekly and on release, not on every PR.
+
+    The heavy static/regression jobs are deliberately off the PR fast lane;
+    the release workflow calls this workflow through ``workflow_call`` so the
+    security gate still blocks publication. No workflow-level path filter is
+    allowed here: a skipped required context would leave release waiting.
     """
 
     @classmethod
@@ -116,13 +187,28 @@ class SecurityWorkflowCoverageTest(unittest.TestCase):
             (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
         )
 
-    def test_security_workflow_is_not_path_filtered(self):
+    def test_security_runs_on_release_and_schedule_not_pr(self):
         on = self.workflow.get("on", self.workflow.get(True))
-        for event in ("pull_request", "push"):
+        for event in ("workflow_call", "schedule"):
             self.assertIn(event, on, f"security.yml no longer triggers on {event}")
             node = on[event]
             if isinstance(node, dict):
                 self.assertNotIn("paths", node, f"security.yml {event} gained a paths filter")
+        self.assertNotIn("pull_request", on)
+        self.assertNotIn("push", on)
+
+    def test_docs_only_gate_still_reports(self):
+        jobs = self.workflow["jobs"]
+        self.assertIn("classify", jobs)
+        classify = jobs["classify"]
+        script = "\n".join(step.get("run", "") for step in classify["steps"])
+        self.assertIn("is_docs_only.py", script)
+        for name in ("static", "regression"):
+            self.assertIn("classify", jobs[name]["needs"])
+            self.assertIn("docs_only", jobs[name]["if"])
+        self.assertIn("classify", jobs["gate"]["needs"])
+        gate_script = "\n".join(step.get("run", "") for step in jobs["gate"]["steps"])
+        self.assertIn("DOCS_ONLY", gate_script)
 
     def test_ignored_globs_are_still_executed(self):
         steps = self.workflow["jobs"]["static"]["steps"] + self.workflow["jobs"]["regression"]["steps"]
@@ -130,6 +216,32 @@ class SecurityWorkflowCoverageTest(unittest.TestCase):
         for needle in ("tools/source-audit/tests", "sourceaudit authz check", "sourceaudit advisories check"):
             self.assertIn(needle, script)
         self.assertIn("tests/security/Cargo.toml", script)
+
+
+class AuditWorkflowCoverageTest(unittest.TestCase):
+    """Cargo audit is weekly/manual/release, never a per-PR tax."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = yaml.safe_load(
+            (ROOT / ".github" / "workflows" / "audit.yml").read_text(encoding="utf-8")
+        )
+        cls.release = yaml.safe_load(
+            (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        )
+
+    def test_audit_is_not_pr_triggered_but_is_callable(self):
+        on = self.workflow.get("on", self.workflow.get(True))
+        self.assertIn("workflow_call", on)
+        self.assertIn("schedule", on)
+        self.assertIn("workflow_dispatch", on)
+        self.assertNotIn("pull_request", on)
+        self.assertNotIn("push", on)
+
+    def test_release_blocks_on_audit_gate(self):
+        jobs = self.release["jobs"]
+        self.assertIn("audit-gate", jobs)
+        self.assertIn("audit-gate", jobs["release"]["needs"])
 
 
 class GateTest(unittest.TestCase):
@@ -175,7 +287,46 @@ class GateTest(unittest.TestCase):
         # desktop-package 受 desktop||ui：ui=true 时本应运行，跳过即未解释 → 红。
         result = self.run_gate(
             self.needs({"desktop-package": "skipped"}),
-            select={"ui": "true", "desktop": "false"},
+            select={"ui": "true", "desktop": "false", "full_tier": "true"},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexplained skips", result.stderr)
+
+    def test_docs_only_skips_all_code_jobs_but_gate_passes(self):
+        # The required `gate` context must stay green when every code job is
+        # path-skipped; otherwise a docs-only PR waits forever at "Expected".
+        result = self.run_gate(
+            self.needs(
+                {
+                    name: "skipped"
+                    for name in self.needs({})
+                    if name != "select"
+                }
+            ),
+            select={"full_tier": "false"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_deep_job_skipped_on_quick_tier_passes(self):
+        # PR 快层不跑镜像/E2E/打包：路径标志为 true，但 full_tier=false。
+        # gate 必须把 full_tier 当 AND 门，而不是误报“未解释跳过”。
+        result = self.run_gate(
+            self.needs({"image": "skipped", "e2e": "skipped", "desktop-package": "skipped"}),
+            select={
+                "rust": "true",
+                "ci": "true",
+                "ui": "true",
+                "desktop": "true",
+                "full_tier": "false",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("path-selected skips", result.stdout)
+
+    def test_deep_job_skipped_on_full_tier_is_unexplained(self):
+        result = self.run_gate(
+            self.needs({"image": "skipped"}),
+            select={"rust": "true", "ci": "true", "full_tier": "true"},
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("unexplained skips", result.stderr)
