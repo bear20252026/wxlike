@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "verified_at": "2026-12-01",
+  "source": "第四轮审计 §4 代码事实判定；2026-12-01 复核组档（M-33 收口），完成度不变",
+  "groups": {
+    "G00": {
+      "default": "PARTIAL",
+      "evidence": "拆分/契约/所有权落地；PG 迁移未做（G00-04）；G06/G14 集成请求积压 ready-for-G00",
+      "overrides": {
+        "G00-04": [
+          "PARTIAL",
+          "PG M010-M025 迁移链、导入器、19.0 CI 已落地；H-04 事务降级/H-28 原子装载/H-45 启动 schema 校验已修；生产拓扑、真实 19.0 run、真实快照演练未完成"
+        ]
+      }
+    },
+    "G01": {
+      "default": "LANDED",
+      "evidence": "类型/核心/UniFFI/生成落地",
+      "overrides": {
+        "G01-03": [
+          "SEAM",
+          "client-web WASM 入口未打包进 desktop-web"
+        ]
+      }
+    },
+    "G02": {
+      "default": "PARTIAL",
+      "evidence": "会话/关系/拉黑/群管理落地；G02-09 治理域已实现（封禁/解封/撤设备/群治理+元数据视图，38 测试）；E2EE 库就绪新 UI 未接",
+      "overrides": {
+        "G02-09": [
+          "PARTIAL",
+          "2026-11-19 域侧实现（identity/relations governance）；HTTP 面挂载/平台会话联动/users 表迁移编号待 G00 集成（G02-09-governance.yaml ready-for-G00）"
+        ]
+      }
+    },
+    "G03": {
+      "default": "LANDED",
+      "evidence": "读扩散信箱/多设备/WS/未读落地；推送聚合已实现，APNs 未接",
+      "overrides": {}
+    },
+    "G04": {
+      "default": "LANDED",
+      "evidence": "media_mount 装配、备份导入回滚落地",
+      "overrides": {}
+    },
+    "G05": {
+      "default": "PARTIAL",
+      "evidence": "朋友圈/收藏/贴纸/搜索落地；内容治理 admin 端点不存在（G14-03 上游缺口）",
+      "overrides": {}
+    },
+    "G06": {
+      "default": "PARTIAL",
+      "evidence": "commerce+ledger 域实现+测试完整；回调+全部动作面已挂载（2026-11-19：通用动作面/旧 webhook 入口/audience 闸门/真实群成员端口/到期与对账后台作业），PAYMENT-CALLBACK-REPLAY 已关闭；七个集成请求 executed-pending-live-evidence，真实供应商取证归 G16、PG 迁移归 G00-04",
+      "overrides": {}
+    },
+    "G07": {
+      "default": "PARTIAL",
+      "evidence": "service-catalog 已挂载；discovery（扫码/二维码/附近）2026-11-19 接线；vision/translation 编排面已挂载但无供应商凭据=诚实 503 拒绝面（真实适配器待接）；购物/游戏 provider 未接",
+      "overrides": {}
+    },
+    "G08": {
+      "default": "PARTIAL",
+      "evidence": "container/dpage/miniapps 2026-11-19 经 mini_runtime 真实接线（审核目录搜索/推荐、包检视、根信任验签、容器沙箱启动）；安装/签包发布诚实 501（缺签名上传流式核心与离线根密钥）；SEAM 登记已移除",
+      "overrides": {}
+    },
+    "G09": {
+      "default": "PARTIAL",
+      "evidence": "str0m 媒体+房间制+直播控制面+信令落地；ADR-25 门禁对齐但 LiveKit sidecar 未接",
+      "overrides": {}
+    },
+    "G10": {
+      "default": "LANDED",
+      "evidence": "desktop-web 262 测试、核心装配/会话边界/历史分页落地；旧 UI 与 raw IPC 已退役（功能等价待补）",
+      "overrides": {}
+    },
+    "G11": {
+      "default": "LANDED",
+      "evidence": "wallet/files/mini/discover/video/calls 功能页+core-only 迁移层落地",
+      "overrides": {}
+    },
+    "G12": {
+      "default": "RETIRED",
+      "evidence": "Flutter 退役（ADR-29）；原生壳未建（MOBILE-NATIVE-SHELLS）",
+      "overrides": {}
+    },
+    "G13": {
+      "default": "RETIRED",
+      "evidence": "Flutter 退役（ADR-29）；团队卡未标退役",
+      "overrides": {}
+    },
+    "G14": {
+      "default": "PARTIAL",
+      "evidence": "RBAC/审计/幂等真实（d1/d2/d3 打真平台）；域侧动作全 fixture、上游端点不存在（目标已纠正 G02-09/G08-01/G07-04/G06-03）、未部署（N2/N3，缺口 ADMIN-NOT-DEPLOYED 已显式登记）",
+      "overrides": {}
+    },
+    "G15": {
+      "default": "LANDED",
+      "evidence": "50 命令目录、MCP tools/list+call、AuthGate+Policy 落地",
+      "overrides": {}
+    },
+    "G16": {
+      "default": "PARTIAL",
+      "evidence": "CI 门禁/发布证据链/桌面打包落地；发布评审新鲜度守卫已落地（release check 核 commit 距离/评审日期，N6），但证据包本身仍过时（落后 298 commit，待重新评审）；设备证据缺",
+      "overrides": {}
+    },
+    "G17": {
+      "default": "LANDED",
+      "evidence": "威胁模型/越权/滥用/模糊测试 51 条、来源审查落地；评审证据过时（N6）",
+      "overrides": {}
+    }
+  }
+}

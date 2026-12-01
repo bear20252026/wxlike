@@ -10,7 +10,9 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "progress_snapshot.py"
@@ -73,10 +75,64 @@ class ProgressSnapshotTest(unittest.TestCase):
         ]
         self.assertTrue(closed_not_landed, "GitHub 开闭与完成度应解耦")
 
+
+    def test_group_assessment_is_external_evidence(self) -> None:
+        data = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+        tasks = json.loads((ROOT / "docs/full-platform-delivery/tasks.json").read_text(encoding="utf-8"))
+        assessment = json.loads(
+            (ROOT / "docs/full-platform-delivery/group-assessment.json").read_text(encoding="utf-8")
+        )
+        self.assertNotIn("GROUP_ASSESSMENT = {", SCRIPT.read_text(encoding="utf-8"))
+        self.assertEqual(set(assessment["groups"]), {task["group"] for task in tasks})
+        self.assertEqual(data["assessment_source"], assessment["source"])
+        self.assertTrue(all(entry["evidence"] for entry in assessment["groups"].values()))
+
+    def test_missing_group_assessment_is_a_hard_failure(self) -> None:
+        data = json.loads(
+            (ROOT / "docs/full-platform-delivery/group-assessment.json").read_text(encoding="utf-8")
+        )
+        data["groups"].pop("G00")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+            handle.flush()
+            with mock.patch.object(SNAP, "ASSESSMENT", pathlib.Path(handle.name)):
+                with self.assertRaises(ValueError):
+                    SNAP.build_snapshot()
+
+    def test_stale_verified_at_is_blocking(self) -> None:
+        original = SNAPSHOT.read_bytes()
+        data = json.loads(original.decode("utf-8"))
+        data["verified_at"] = "2000-01-01"
+        try:
+            SNAPSHOT.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            red = subprocess.run(
+                [sys.executable, str(SCRIPT), "--check"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(red.returncode, 0)
+            self.assertIn("核对日期过期", red.stderr)
+        finally:
+            SNAPSHOT.write_bytes(original)
+
+    def test_non_card_field_drift_is_blocking(self) -> None:
+        original = SNAPSHOT.read_bytes()
+        data = json.loads(original.decode("utf-8"))
+        data["by_status"]["PARTIAL"] += 1
+        try:
+            SNAPSHOT.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            red = subprocess.run(
+                [sys.executable, str(SCRIPT), "--check"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(red.returncode, 0)
+            self.assertIn("by_status 漂移", red.stderr)
+        finally:
+            SNAPSHOT.write_bytes(original)
+
     def test_injected_drift_goes_red(self):
         # 临时改快照里一张卡的状态 → --check 必须红；改回必须绿。
-        original = SNAPSHOT.read_text(encoding="utf-8")
-        data = json.loads(original)
+        original = SNAPSHOT.read_bytes()
+        data = json.loads(original.decode("utf-8"))
         target = data["cards"][0]
         old = target["status"]
         target["status"] = "LANDED" if old != "LANDED" else "MISSING"
@@ -89,7 +145,7 @@ class ProgressSnapshotTest(unittest.TestCase):
             self.assertNotEqual(red.returncode, 0, "注入的完成度漂移竟然没报错")
             self.assertIn("漂移", red.stderr)
         finally:
-            SNAPSHOT.write_text(original, encoding="utf-8")
+            SNAPSHOT.write_bytes(original)
         green = subprocess.run(
             [sys.executable, str(SCRIPT), "--check"],
             capture_output=True, text=True,

@@ -1,7 +1,8 @@
 {
   "schema": 1,
-  "verified_at": "2026-11-19",
-  "authority": "代码事实（孤岛台账/缺口台账/集成请求/审计判定）；GitHub 开闭仅旁证，issue 闭≠验收过",
+  "verified_at": "2026-12-01",
+  "assessment_source": "第四轮审计 §4 代码事实判定；2026-12-01 复核组档（M-33 收口），完成度不变",
+  "authority": "代码事实（组档/孤岛台账/缺口台账/集成请求/审计判定）；GitHub 开闭仅旁证，issue 闭≠验收过",
   "note": "单一权威进度源（第四轮审计 N5）。替代 tasks.json/GitHub/delivery/蓝图四源手工对账。LANDED 指代码+接线+测试存在，不代表真机/生产验证。",
   "card_count": 101,
   "by_status": {
@@ -163,7 +164,7 @@
       "title": "服务端数据库生产迁移",
       "wave": "W2",
       "status": "PARTIAL",
-      "evidence": "PG M010-M024 迁移链、导入器、19.0 CI 已落地；H-04 事务降级/H-28 原子装载/H-45 启动 schema 校验已修；生产拓扑、真实 19.0 run、真实快照演练未完成",
+      "evidence": "PG M010-M025 迁移链、导入器、19.0 CI 已落地；H-04 事务降级/H-28 原子装载/H-45 启动 schema 校验已修；生产拓扑、真实 19.0 run、真实快照演练未完成",
       "tasks_json_status": "PLANNED",
       "github_issue_number": 104,
       "github_issue_state": "OPEN"

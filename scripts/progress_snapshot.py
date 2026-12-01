@@ -45,36 +45,66 @@ WIRING = ROOT / "scripts/wiring-baseline.json"
 GAPS = ROOT / "ci/jobs/policy/known-gaps.json"
 IR_DIR = ROOT / "integration-requests"
 SNAPSHOT = ROOT / "docs/full-platform-delivery/progress-snapshot.json"
+DEFAULT_ISSUES = ROOT / "docs/full-platform-delivery/issues-state.json"
 
-# 逐组完成度判定（第四轮审计 §4 的代码事实结论）。这是**审计员对账后的判定**，
-# 不是从 tasks.json 的 status 推出来的（那 100 卡全 PLANNED，正是 N5 要治的误导）。
-# 每组给 default 档 + 例外卡 + 证据/缺口说明；新增卡未登记时落 default 并在
-# --check 里提示需要人工复核，不许静默当成已完成。
-GROUP_ASSESSMENT = {
-    "G00": {"default": "PARTIAL", "evidence": "拆分/契约/所有权落地；PG 迁移未做（G00-04）；G06/G14 集成请求积压 ready-for-G00", "overrides": {}},
-    "G01": {"default": "LANDED", "evidence": "类型/核心/UniFFI/生成落地", "overrides": {"G01-03": ("SEAM", "client-web WASM 入口未打包进 desktop-web")}},
-    "G02": {"default": "PARTIAL", "evidence": "会话/关系/拉黑/群管理落地；G02-09 治理域已实现（封禁/解封/撤设备/群治理+元数据视图，38 测试）；E2EE 库就绪新 UI 未接", "overrides": {"G02-09": ("PARTIAL", "2026-11-19 域侧实现（identity/relations governance）；HTTP 面挂载/平台会话联动/users 表迁移编号待 G00 集成（G02-09-governance.yaml ready-for-G00）")}},
-    "G03": {"default": "LANDED", "evidence": "读扩散信箱/多设备/WS/未读落地；推送聚合已实现，APNs 未接", "overrides": {}},
-    "G04": {"default": "LANDED", "evidence": "media_mount 装配、备份导入回滚落地", "overrides": {}},
-    "G05": {"default": "PARTIAL", "evidence": "朋友圈/收藏/贴纸/搜索落地；内容治理 admin 端点不存在（G14-03 上游缺口）", "overrides": {}},
-    "G06": {"default": "PARTIAL", "evidence": "commerce+ledger 域实现+测试完整；回调+全部动作面已挂载（2026-11-19：通用动作面/旧 webhook 入口/audience 闸门/真实群成员端口/到期与对账后台作业），PAYMENT-CALLBACK-REPLAY 已关闭；七个集成请求 executed-pending-live-evidence，真实供应商取证归 G16、PG 迁移归 G00-04", "overrides": {}},
-    "G07": {"default": "PARTIAL", "evidence": "service-catalog 已挂载；discovery（扫码/二维码/附近）2026-11-19 接线；vision/translation 编排面已挂载但无供应商凭据=诚实 503 拒绝面（真实适配器待接）；购物/游戏 provider 未接", "overrides": {}},
-    "G08": {"default": "PARTIAL", "evidence": "container/dpage/miniapps 2026-11-19 经 mini_runtime 真实接线（审核目录搜索/推荐、包检视、根信任验签、容器沙箱启动）；安装/签包发布诚实 501（缺签名上传流式核心与离线根密钥）；SEAM 登记已移除", "overrides": {}},
-    "G09": {"default": "PARTIAL", "evidence": "str0m 媒体+房间制+直播控制面+信令落地；ADR-25 门禁对齐但 LiveKit sidecar 未接", "overrides": {}},
-    "G10": {"default": "LANDED", "evidence": "desktop-web 262 测试、核心装配/会话边界/历史分页落地；旧 UI 与 raw IPC 已退役（功能等价待补）", "overrides": {}},
-    "G11": {"default": "LANDED", "evidence": "wallet/files/mini/discover/video/calls 功能页+core-only 迁移层落地", "overrides": {}},
-    "G12": {"default": "RETIRED", "evidence": "Flutter 退役（ADR-29）；原生壳未建（MOBILE-NATIVE-SHELLS）", "overrides": {}},
-    "G13": {"default": "RETIRED", "evidence": "Flutter 退役（ADR-29）；团队卡未标退役", "overrides": {}},
-    "G14": {"default": "PARTIAL", "evidence": "RBAC/审计/幂等真实（d1/d2/d3 打真平台）；域侧动作全 fixture、上游端点不存在（目标已纠正 G02-09/G08-01/G07-04/G06-03）、未部署（N2/N3，缺口 ADMIN-NOT-DEPLOYED 已显式登记）", "overrides": {}},
-    "G15": {"default": "LANDED", "evidence": "50 命令目录、MCP tools/list+call、AuthGate+Policy 落地", "overrides": {}},
-    "G16": {"default": "PARTIAL", "evidence": "CI 门禁/发布证据链/桌面打包落地；发布评审新鲜度守卫已落地（release check 核 commit 距离/评审日期，N6），但证据包本身仍过时（落后 298 commit，待重新评审）；设备证据缺", "overrides": {}},
-    "G17": {"default": "LANDED", "evidence": "威胁模型/越权/滥用/模糊测试 51 条、来源审查落地；评审证据过时（N6）", "overrides": {}},
-}
-
+# 组完成度判定是审计证据，不是脚本里的 if/else：独立 JSON 保存每组 default、
+# 证据和例外卡，脚本只做校验与展开。新增组/卡未登记时构建失败，禁止静默落档。
+ASSESSMENT = ROOT / "docs/full-platform-delivery/group-assessment.json"
+MAX_AGE_DAYS = 30
+VALID_STATUS = {"LANDED", "SEAM", "PARTIAL", "MISSING", "RETIRED"}
 
 def load_json(path):
     # utf-8-sig 兼容带 BOM 的文件（PowerShell `Out-File -Encoding utf8` 会加 BOM）。
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def load_assessment():
+    """读取并校验组档证据；任何未登记组/卡或非法状态都直接失败。"""
+    data = load_json(ASSESSMENT)
+    if data.get("schema") != 1:
+        raise ValueError("group-assessment.json schema must be 1")
+    verified_at = str(data.get("verified_at") or "")
+    try:
+        checked = datetime.date.fromisoformat(verified_at)
+    except ValueError as err:
+        raise ValueError("group-assessment.json verified_at must be YYYY-MM-DD") from err
+    groups = data.get("groups")
+    if not isinstance(groups, dict) or not groups:
+        raise ValueError("group-assessment.json groups must be a non-empty object")
+    normalized = {}
+    for group, entry in groups.items():
+        if not re.fullmatch(r"G\d{2}", group):
+            raise ValueError(f"invalid group id in assessment: {group!r}")
+        if not isinstance(entry, dict):
+            raise ValueError(f"assessment for {group} must be an object")
+        default = entry.get("default")
+        evidence = str(entry.get("evidence") or "").strip()
+        if default not in VALID_STATUS:
+            raise ValueError(f"{group} default status is invalid: {default!r}")
+        if not evidence:
+            raise ValueError(f"{group} assessment evidence is empty")
+        overrides = {}
+        raw_overrides = entry.get("overrides") or {}
+        if not isinstance(raw_overrides, dict):
+            raise ValueError(f"{group} overrides must be an object")
+        for cid, pair in raw_overrides.items():
+            if not re.fullmatch(r"G\d{2}-\d{2}", str(cid)):
+                raise ValueError(f"invalid card id in {group} overrides: {cid!r}")
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError(f"{group}/{cid} override must be [status, evidence]")
+            status, why = pair
+            if status not in VALID_STATUS or not str(why).strip():
+                raise ValueError(f"{group}/{cid} override is invalid")
+            overrides[str(cid)] = (status, str(why))
+        normalized[group] = {
+            "default": default,
+            "evidence": evidence,
+            "overrides": overrides,
+        }
+    source = str(data.get("source") or "").strip()
+    if not source:
+        raise ValueError("group-assessment.json source is empty")
+    return checked, normalized, source
 
 
 def team_card_ids():
@@ -115,39 +145,54 @@ def ir_backlog():
     return counts
 
 
-def assess_card(card, seams):
+def assess_card(card, assessment):
     group = card["group"]
     cid = card["id"]
-    ga = GROUP_ASSESSMENT.get(group)
+    ga = assessment.get(group)
     if ga is None:
-        return "MISSING", f"组 {group} 未在审计判定中登记——需人工复核"
+        raise ValueError(f"组 {group} 未在 group-assessment.json 登记——需人工复核")
     if cid in ga["overrides"]:
         return ga["overrides"][cid]
     return ga["default"], ga["evidence"]
 
 
-def build_snapshot(issues_path=None):
-    tasks = load_json(TASKS)
-    team_ids = team_card_ids()
-    seams = seam_tasks()
-    gaps = gap_index()
-    backlog = ir_backlog()
-
+def load_issue_states(issues_path):
     issues = {}
     if issues_path and pathlib.Path(issues_path).is_file():
-        for it in load_json(pathlib.Path(issues_path)):
-            issues[it["number"]] = it["state"]
+        for item in load_json(pathlib.Path(issues_path)):
+            issues[item["number"]] = item["state"]
+    return issues
 
-    cards = []
+
+def assessment_drift(tasks, assessment):
+    """组档覆盖 tasks 全集；未登记组/卡一律 drift。"""
     drift = []
+    task_groups = {card["group"] for card in tasks}
+    missing_groups = sorted(task_groups - set(assessment))
+    if missing_groups:
+        raise ValueError(f"group-assessment.json is missing groups: {missing_groups}")
+    for group in sorted(set(assessment) - task_groups):
+        drift.append(f"组档包含未使用的组：{group}")
+    by_id = {card["id"]: card for card in tasks}
+    for group, entry in assessment.items():
+        for cid in entry["overrides"]:
+            if cid not in by_id:
+                drift.append(f"组档例外卡 {cid} 不在 tasks.json")
+            elif by_id[cid]["group"] != group:
+                drift.append(
+                    f"组档例外卡 {cid} 登记在 {group}，实际属于 {by_id[cid]['group']}"
+                )
+    return drift
+
+
+def build_cards(tasks, team_ids, assessment, issues, drift):
+    cards = []
     for card in tasks:
         cid = card["id"]
-        # 双射核对：tasks.json 与 teams 卡必须一一对应。
         if cid not in team_ids:
             drift.append(f"{cid} 在 tasks.json 但 teams 卡缺失")
-        status, evidence = assess_card(card, seams)
+        status, evidence = assess_card(card, assessment)
         issue_no = card.get("github_issue_number")
-        issue_state = issues.get(issue_no) if issue_no else None
         cards.append({
             "id": cid,
             "group": card["group"],
@@ -157,25 +202,40 @@ def build_snapshot(issues_path=None):
             "evidence": evidence,
             "tasks_json_status": card.get("status"),
             "github_issue_number": issue_no,
-            "github_issue_state": issue_state,
+            "github_issue_state": issues.get(issue_no) if issue_no else None,
         })
     for tid in sorted(team_ids - {c["id"] for c in tasks}):
         drift.append(f"{tid} 在 teams 卡但 tasks.json 缺失")
+    return cards
 
+
+def aggregate_cards(cards):
     by_status = {}
     by_group = {}
-    for c in cards:
-        by_status[c["status"]] = by_status.get(c["status"], 0) + 1
-        g = by_group.setdefault(c["group"], {"total": 0, "statuses": {}})
-        g["total"] += 1
-        g["statuses"][c["status"]] = g["statuses"].get(c["status"], 0) + 1
+    for card in cards:
+        by_status[card["status"]] = by_status.get(card["status"], 0) + 1
+        group = by_group.setdefault(card["group"], {"total": 0, "statuses": {}})
+        group["total"] += 1
+        group["statuses"][card["status"]] = group["statuses"].get(card["status"], 0) + 1
+    return by_status, by_group
 
+
+def build_snapshot(issues_path=None):
+    tasks = load_json(TASKS)
+    checked, assessment, assessment_source = load_assessment()
+    team_ids = team_card_ids()
+    gaps = gap_index()
+    backlog = ir_backlog()
+    issues = load_issue_states(issues_path)
+    drift = assessment_drift(tasks, assessment)
+    cards = build_cards(tasks, team_ids, assessment, issues, drift)
+    by_status, by_group = aggregate_cards(cards)
     blocking = [gid for gid, g in gaps.items() if g.get("status") == "open" and g.get("blocks_release")]
-
     snapshot = {
         "schema": 1,
-        "verified_at": datetime.date.today().isoformat(),
-        "authority": "代码事实（孤岛台账/缺口台账/集成请求/审计判定）；GitHub 开闭仅旁证，issue 闭≠验收过",
+        "verified_at": checked.isoformat(),
+        "assessment_source": assessment_source,
+        "authority": "代码事实（组档/孤岛台账/缺口台账/集成请求/审计判定）；GitHub 开闭仅旁证，issue 闭≠验收过",
         "note": "单一权威进度源（第四轮审计 N5）。替代 tasks.json/GitHub/delivery/蓝图四源手工对账。LANDED 指代码+接线+测试存在，不代表真机/生产验证。",
         "card_count": len(cards),
         "by_status": by_status,
@@ -197,7 +257,14 @@ def main(argv=None):
     if not TASKS.is_file():
         print(f"找不到任务表：{TASKS}", file=sys.stderr)
         return 2
-    snapshot, drift = build_snapshot(args.issues)
+    issues_path = args.issues
+    if issues_path is None and DEFAULT_ISSUES.is_file():
+        issues_path = str(DEFAULT_ISSUES)
+    try:
+        snapshot, drift = build_snapshot(issues_path)
+    except (OSError, ValueError) as err:
+        print(f"进度快照无法生成：{err}", file=sys.stderr)
+        return 2
 
     if args.check:
         if not SNAPSHOT.is_file():
@@ -205,14 +272,21 @@ def main(argv=None):
             return 1
         committed = load_json(SNAPSHOT)
         problems = list(drift)
-        # 逐卡状态对账：快照里的判定必须与当前事实一致。
-        cur = {c["id"]: c["status"] for c in snapshot["cards"]}
-        old = {c["id"]: c["status"] for c in committed.get("cards", [])}
-        for cid in sorted(set(cur) | set(old)):
-            if cur.get(cid) != old.get(cid):
-                problems.append(f"{cid} 完成度漂移：快照 {old.get(cid)} → 当前 {cur.get(cid)}")
-        if committed.get("card_count") != snapshot["card_count"]:
-            problems.append(f"卡数漂移：快照 {committed.get('card_count')} → 当前 {snapshot['card_count']}")
+        # 全字段对账：不只卡状态，by_status/by_group/缺口/积压/证据文本都必须一致。
+        for key in sorted(set(committed) | set(snapshot)):
+            if key == "verified_at":
+                continue
+            if committed.get(key) != snapshot.get(key):
+                problems.append(f"{key} 漂移")
+        committed_at = str(committed.get("verified_at") or "")
+        try:
+            age = (datetime.date.today() - datetime.date.fromisoformat(committed_at)).days
+        except ValueError:
+            age = MAX_AGE_DAYS + 1
+        if age < 0 or age > MAX_AGE_DAYS:
+            problems.append(
+                f"核对日期过期：{committed_at}（{age} 天，上限 {MAX_AGE_DAYS}）"
+            )
         for line in problems:
             print(f"进度漂移：{line}", file=sys.stderr)
         print(f"进度快照校验：{snapshot['card_count']} 卡，漂移 {len(problems)} 条")
@@ -220,7 +294,8 @@ def main(argv=None):
 
     text = json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n"
     if args.write:
-        SNAPSHOT.write_text(text, encoding="utf-8")
+        # 该文件长期以 CRLF 保存；按字节写，避免一次生成把全文件行尾翻掉。
+        SNAPSHOT.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
         print(f"已写入 {SNAPSHOT.relative_to(ROOT)}（{snapshot['card_count']} 卡，核对日期 {snapshot['verified_at']}）")
         for line in drift:
             print(f"双射警告：{line}", file=sys.stderr)
