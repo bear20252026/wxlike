@@ -51,6 +51,7 @@
     "ci": [
       "ci/**",
       ".github/**",
+      ".githooks/**",
       "integration-requests/**"
     ]
   },

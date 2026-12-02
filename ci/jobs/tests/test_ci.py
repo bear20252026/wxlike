@@ -136,6 +136,14 @@ class PathSelectionTest(unittest.TestCase):
         self.assertFalse(result["full"])
         self.assertEqual([name for name, on in result["targets"].items() if on], ["ci"])
 
+    def test_git_hooks_select_ci_only(self):
+        # .githooks is CI metadata; without this rule the new pre-push hook is
+        # "unclassified", which forces a full workspace test on its own PR.
+        result = select_targets.classify([".githooks/pre-push"], self.policy)
+        self.assertFalse(result["full"])
+        self.assertFalse(result["workspace_full"])
+        self.assertEqual([name for name, on in result["targets"].items() if on], ["ci"])
+
     def test_composition_seed_selects_contract_only(self):
         result = select_targets.classify(["composition/entries.json"], self.policy)
         self.assertFalse(result["full"])
