@@ -33,7 +33,7 @@ fi
 
 cargo fmt --check
 
-selection="$(python3 ci/jobs/build/select_targets.py --changed-files-file "$changed" --json)"
+selection="$(python3 ci/jobs/build/select_targets.py --changed-files-file "$changed" --base "$base" --head HEAD --json)"
 packages="$(printf '%s' "$selection" | python3 -c '
 import json, sys
 for manifest in json.load(sys.stdin).get("packages", []):

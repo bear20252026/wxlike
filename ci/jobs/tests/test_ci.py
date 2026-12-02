@@ -32,6 +32,7 @@ def load_optional(name: str, path: Path):
 
 
 select_targets = load("select_targets", JOBS / "build" / "select_targets.py")
+workspace_impact = load("workspace_impact", JOBS / "build" / "workspace_impact.py")
 gate = load("gate", JOBS / "build" / "gate.py")
 check_pins = load("check_pins", JOBS / "audit" / "check_pins.py")
 device = load_optional("check_device_evidence", JOBS / "mobile" / "check_device_evidence.py")
@@ -175,6 +176,84 @@ class PathSelectionTest(unittest.TestCase):
     def test_codegen_still_forces_full_matrix(self):
         """tools/codegen emits contract baselines - deliberately left unclassified."""
         self.assertTrue(select_targets.classify(["tools/codegen/main.rs"], self.policy)["full"])
+
+
+class WorkspaceImpactTest(unittest.TestCase):
+    def setUp(self):
+        self.policy = json.loads((JOBS / "policy" / "paths.json").read_text(encoding="utf-8"))
+
+    def test_members_only_manifest_change_is_local(self):
+        old = '[workspace]\nresolver = "2"\nmembers = ["crates/a"]\n'
+        new = '[workspace]\nresolver = "2"\nmembers = ["crates/a", "crates/b"]\n'
+        self.assertTrue(workspace_impact.only_workspace_members_changed(old, new))
+
+    def test_removing_workspace_member_is_not_local(self):
+        old = '[workspace]\nresolver = "2"\nmembers = ["crates/a", "crates/b"]\n'
+        new = '[workspace]\nresolver = "2"\nmembers = ["crates/a"]\n'
+        self.assertFalse(workspace_impact.only_workspace_members_changed(old, new))
+
+    def test_workspace_dependency_change_is_not_local(self):
+        old = '[workspace]\nmembers = ["crates/a"]\n[workspace.dependencies]\nserde = "1"\n'
+        new = '[workspace]\nmembers = ["crates/a"]\n[workspace.dependencies]\nserde = "2"\n'
+        self.assertFalse(workspace_impact.only_workspace_members_changed(old, new))
+
+    def test_local_lock_package_is_local(self):
+        old = 'version = 4\n\n[[package]]\nname = "wxlike-a"\nversion = "0.1.0"\n'
+        new = (
+            'version = 4\n\n[[package]]\nname = "wxlike-a"\nversion = "0.1.0"\n\n'
+            '[[package]]\nname = "wxlike-b"\nversion = "0.1.0"\n'
+            'dependencies = ["wxlike-a"]\n'
+        )
+        self.assertTrue(workspace_impact.only_local_lock_packages_changed(old, new))
+
+    def test_removing_local_lock_package_is_not_local(self):
+        old = (
+            'version = 4\n\n[[package]]\nname = "wxlike-a"\nversion = "0.1.0"\n\n'
+            '[[package]]\nname = "wxlike-b"\nversion = "0.1.0"\n'
+        )
+        new = 'version = 4\n\n[[package]]\nname = "wxlike-a"\nversion = "0.1.0"\n'
+        self.assertFalse(workspace_impact.only_local_lock_packages_changed(old, new))
+
+    def test_registry_lock_change_is_not_local(self):
+        old = (
+            'version = 4\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "aaaa"\n'
+        )
+        new = old.replace('checksum = "aaaa"', 'checksum = "bbbb"')
+        self.assertFalse(workspace_impact.only_local_lock_packages_changed(old, new))
+
+    def test_local_workspace_change_keeps_pr_quick(self):
+        result = select_targets.classify(
+            [
+                "Cargo.toml",
+                "Cargo.lock",
+                "crates/net/Cargo.toml",
+                "crates/wire/Cargo.toml",
+                "crates/wire/src/lib.rs",
+            ],
+            self.policy,
+            {"Cargo.toml": False, "Cargo.lock": False},
+        )
+        result = select_targets.apply_tier(result, "pull_request")
+        self.assertFalse(result["full"])
+        self.assertFalse(result["workspace_full"])
+        self.assertEqual(result["tier"], "quick")
+        self.assertEqual(
+            result["packages"],
+            ["crates/net/Cargo.toml", "crates/wire/Cargo.toml"],
+        )
+        self.assertEqual(result["reason"], "local workspace-only change")
+
+    def test_external_dependency_change_keeps_full(self):
+        result = select_targets.classify(
+            ["Cargo.lock"],
+            self.policy,
+            {"Cargo.lock": True},
+        )
+        result = select_targets.apply_tier(result, "pull_request")
+        self.assertTrue(result["full"])
+        self.assertEqual(result["tier"], "full")
 
 
 class DocsOnlyClassifierTest(unittest.TestCase):

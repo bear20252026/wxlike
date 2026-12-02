@@ -11,9 +11,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
 
 from lib.gitdiff import GitError, changed_files  # noqa: E402
 from lib.paths import GlobSet, normalize  # noqa: E402
+from workspace_impact import full_trigger_overrides  # noqa: E402
 
 ROOT = HERE.parents[2]
 POLICY = HERE.parent / "policy" / "paths.json"
@@ -31,8 +33,9 @@ def tier_for(event_name: str | None) -> tuple[str, list[str]]:
     The old split made every merge to main pay for Windows and macOS even when
     the PR had already proved the same tree on Linux. The full platform matrix
     is now reserved for ``workflow_call`` (release), schedule, explicit manual
-    runs, and full-trigger paths (``Cargo.toml`` / contracts / unclassified).
-    A plain push or PR without those paths stays on the quick tier.
+    runs, and full-trigger paths (dependency-affecting manifests / contracts /
+    unclassified). A plain push or PR without those paths stays on the quick
+    tier.
     """
     deep = event_name not in ("pull_request", "push")
     return ("full", FULL_PLATFORMS) if deep else ("quick", QUICK_PLATFORMS)
@@ -67,7 +70,11 @@ def touches_workspace_manifest(files: list[str]) -> bool:
     return any(path in WORKSPACE_FILES or path.startswith(WORKSPACE_DIRS) for path in files)
 
 
-def classify(files: list[str], policy: dict) -> dict:
+def classify(
+    files: list[str],
+    policy: dict,
+    trigger_overrides: dict[str, bool] | None = None,
+) -> dict:
     files = [normalize(f) for f in files]
     ignore = GlobSet(policy.get("ignore", []))
     full_triggers = GlobSet(policy.get("full_matrix_triggers", []))
@@ -79,7 +86,10 @@ def classify(files: list[str], policy: dict) -> dict:
 
     for path in files:
         trigger = full_triggers.match(path)
-        if trigger:
+        # A root manifest can be a policy-level trigger but still be local-only
+        # (workspace member/path-package changes). Only a ``False`` override
+        # suppresses the trigger; everything else stays fail-safe.
+        if trigger and (trigger_overrides or {}).get(path) is not False:
             full_reason = full_reason or f"{path} matches full-matrix trigger {trigger}"
         for name, gs in target_sets.items():
             if gs.any(path):
@@ -95,7 +105,22 @@ def classify(files: list[str], policy: dict) -> dict:
         targets = {name: True for name in TARGETS}
 
     packages = package_manifests(files) if targets["rust"] else []
-    workspace_full = full_reason is not None or touches_workspace_manifest(files)
+    workspace_touched = touches_workspace_manifest(files)
+    local_workspace = bool(trigger_overrides) and workspace_touched and all(
+        trigger_overrides.get(path) is False
+        for path in files
+        if path in WORKSPACE_FILES or path.startswith(WORKSPACE_DIRS)
+    )
+    workspace_full = full_reason is not None or (workspace_touched and not local_workspace)
+
+    if full_reason:
+        reason = full_reason
+    elif local_workspace:
+        reason = "local workspace-only change"
+    elif not any(targets.values()):
+        reason = "no code targets"
+    else:
+        reason = "path-selected"
 
     return {
         "files": files,
@@ -103,8 +128,7 @@ def classify(files: list[str], policy: dict) -> dict:
         "packages": packages,
         "workspace_full": workspace_full,
         "full": full_reason is not None,
-        "reason": full_reason
-        or ("no code targets" if not any(targets.values()) else "path-selected"),
+        "reason": reason,
     }
 
 
@@ -112,8 +136,8 @@ def apply_tier(result: dict, event_name: str | None) -> dict:
     """Attach the runner tier; full-trigger paths override the quick tier."""
     result["tier"], result["platforms"] = tier_for(event_name)
     if result["full"]:
-        # Cargo.toml / contracts / unclassified paths cannot be covered by a
-        # changed-package pass; upgrade them to the full tier even on a PR.
+        # Contract/type/import changes and real dependency-graph changes cannot
+        # be covered by a changed-package pass; keep the full matrix.
         result["tier"], result["platforms"] = "full", FULL_PLATFORMS
     return result
 
@@ -153,7 +177,10 @@ def main(argv: list[str] | None = None) -> int:
 
     policy = json.loads(args.policy.read_text(encoding="utf-8"))
     files, git_error = read_changed(args, args.root)
-    result = classify(files, policy)
+    overrides = full_trigger_overrides(
+        args.root, args.base or "", args.head or "", files
+    )
+    result = classify(files, policy, overrides)
     if git_error:
         result["full"] = True
         result["reason"] = f"cannot compute diff: {git_error}"

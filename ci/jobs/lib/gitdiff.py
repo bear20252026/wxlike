@@ -31,6 +31,11 @@ def changed_files(root: Path, base: str, head: str) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+def file_at(root: Path, rev: str, path: str) -> str:
+    """Read one file exactly as it exists at a revision."""
+    return _git(root, "show", f"{rev}:{path}")
+
+
 def added_lines(root: Path, base: str, head: str, path: str) -> set[int]:
     """New-file line numbers that were added by the diff."""
     out = _git(root, "diff", "-U0", "--no-color", f"{base}...{head}", "--", path)
