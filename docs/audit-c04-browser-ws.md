@@ -8,7 +8,7 @@
 
 ### 1. 浏览器 bincode 镜像
 
-`crates/client-web/src/wire.rs` 按字段位置镜像 `crates/net/src/wire.rs` 与 `crates/core/src/types.rs`：
+`crates/client-web/src/wire.rs` 按字段位置镜像 `crates/wire/src/lib.rs` 与 `crates/core/src/types.rs`：
 
 - `WireFrame` 11 个变体顺序一致；
 - `Envelope` 11 个字段顺序一致；

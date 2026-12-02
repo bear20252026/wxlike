@@ -1,0 +1,11 @@
+[package]
+name = "wxlike-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wxlike-core = { path = "../core" }
+serde = { workspace = true }
+bincode = { workspace = true }
+anyhow = { workspace = true }

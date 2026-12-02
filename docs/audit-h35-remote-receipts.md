@@ -19,7 +19,7 @@ hub 投递失败时源 outbox 已经显示“已送达”，patrol 不会再补�
 
 ## 修复
 
-`crates/net/src/wire.rs` 追加两个 **hub-to-hub only** 帧（放在 `Resume` 之后，
+`crates/wire/src/lib.rs` 追加两个 **hub-to-hub only** 帧（放在 `Resume` 之后，
 客户端可见的 variant index 不变）：
 
 - `RoutedMsg { source_hub, envelope }`：源 hub 转发内容帧时包一层，带上自己的

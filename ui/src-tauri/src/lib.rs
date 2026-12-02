@@ -64,7 +64,6 @@ pub(crate) use util::*;
 /// command registry is testable next to the code it calls.
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .manage(AppState::new("http://127.0.0.1:8099"))
         .manage(core_bridge::CoreState::new())
         .manage(callrtc::CallEngine::default())

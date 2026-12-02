@@ -1,7 +1,7 @@
 //! 浏览器侧的 bincode wire 镜像。
 //!
 //! `/ws` 只有一种线上格式：`bincode` 1.3 编码的 [`crate::wire::WireFrame`]
-//! （`crates/net/src/wire.rs` / `crates/core/src/types.rs`）。浏览器不能复用
+//! （`crates/wire/src/lib.rs` / `crates/core/src/types.rs`）。浏览器不能复用
 //! `wxlike-core`（它带 rusqlite/vodozemac），所以这里按字段位置逐项镜像；
 //! 任何字段顺序、枚举序号、`u64` 长度前缀的漂移都由 `ci/jobs/contract/
 //! check_wire_variants.py` 与 `wire_matches_server` 测试钉住。
@@ -104,7 +104,7 @@ pub struct Envelope {
     pub receipt: Option<Receipt>,
 }
 
-/// `/ws` 控制帧。变体序号 **必须**与 `crates/net/src/wire.rs` 的声明顺序一致。
+/// `/ws` 控制帧。变体序号 **必须**与 `crates/wire/src/lib.rs` 的声明顺序一致。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum WireFrame {
     /// v2 首帧：只带凭据。

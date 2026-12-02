@@ -1,4 +1,8 @@
-//! Control-plane frames sent on the client's control stream before envelopes.
+//! Wire protocol frames shared by the hub, clients, and hub-to-hub transport.
+//!
+//! This crate intentionally contains only serialization types. Bincode encodes
+//! enum variants by declaration order, so **new variants must be appended**;
+//! reordering or inserting one silently breaks every existing peer.
 
 use serde::{Deserialize, Serialize};
 use wxlike_core::Envelope;
@@ -114,5 +118,17 @@ impl WireFrame {
 
     pub fn from_bytes(b: &[u8]) -> anyhow::Result<Self> {
         Ok(bincode::deserialize(b)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ping_keeps_its_v2_variant_index() {
+        // bincode encodes an enum variant as a little-endian u32. Ping is the
+        // fifth variant, so its wire image must stay exactly 4.
+        assert_eq!(WireFrame::Ping.to_bytes().unwrap(), 4u32.to_le_bytes());
     }
 }

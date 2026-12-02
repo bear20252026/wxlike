@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root
 
-    server_wire = root / "crates/net/src/wire.rs"
+    server_wire = root / "crates/wire/src/lib.rs"
     server_types = root / "crates/core/src/types.rs"
     browser_wire = root / "crates/client-web/src/wire.rs"
 

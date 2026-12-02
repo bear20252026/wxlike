@@ -9,7 +9,7 @@ group_issue: 84
 contract_version: wire-v3
 artifacts:
   - crates/net/src/proto.rs
-  - crates/net/src/wire.rs
+  - crates/wire/src/lib.rs
   - crates/net/src/policy.rs
   - crates/mq/src/lib.rs
   - crates/mq/src/memory.rs

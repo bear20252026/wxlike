@@ -7350,6 +7350,7 @@ dependencies = [
  "wxlike-mq",
  "wxlike-net",
  "wxlike-platform",
+ "wxlike-wire",
 ]
 
 [[package]]
@@ -7650,6 +7651,16 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "wxlike-wire"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "serde",
+ "wxlike-core",
 ]
 
 [[package]]

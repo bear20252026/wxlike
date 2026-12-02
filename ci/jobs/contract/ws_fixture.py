@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Minimal `/ws` fixture for the C-04 browser test.
 
-It speaks the same bincode frames as `crates/net/src/wire.rs` but only the
+It speaks the same bincode frames as `crates/wire/src/lib.rs` but only the
 subset the browser test needs:
 
 * first connection: ClientHello + Hello -> Auth; read Subscribe; send Msg(42);

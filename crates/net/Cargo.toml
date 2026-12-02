@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 wxlike-core = { path = "../core" }
+wxlike-wire = { path = "../wire" }
 wxlike-mq = { path = "../mq" }
 wxlike-message = { path = "../message" }
 tokio = { workspace = true }

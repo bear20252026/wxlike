@@ -17,7 +17,10 @@ pub mod policy;
 pub mod proto;
 pub mod server;
 pub mod transport;
-pub mod wire;
+
+// The wire types live in `wxlike-wire`; keep the old `wxlike_net::wire`
+// path working for downstream crates and tests.
+pub use wxlike_wire as wire;
 
 pub use auth::{HubAuthenticator, HubIdentity, StaticAuth};
 pub use client::Client;
