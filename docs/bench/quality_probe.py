@@ -103,7 +103,14 @@ def rust_files():
 
 
 def production_lines(path):
-    """生产代码的行：截到第一个 `#[cfg(test)]` 之前。"""
+    """生产代码的行：截到第一个 `#[cfg(test)]` 之前。
+
+    独立测试文件（`src/**/tests.rs`）没有内联的 `#[cfg(test)]` 标记，
+    但整份文件都是测试代码；按文件名直接排除，避免把断言里的数字和
+    重复的测试夹具算进生产指标。
+    """
+    if path.endswith("/tests.rs"):
+        return []
     try:
         lines = open(path, encoding="utf-8").read().splitlines()
     except Exception:

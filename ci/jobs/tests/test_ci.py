@@ -1154,9 +1154,9 @@ async fn bad_tx(&self) -> Result<()> {
 
     def _admin_fixture(self, body: str) -> Path:
         root = Path(tempfile.mkdtemp(prefix="adr28-admin-"))
-        target = root / "crates" / "admin" / "src"
+        target = root / "crates" / "admin" / "src" / "identity"
         target.mkdir(parents=True)
-        (target / "identity.rs").write_text(body, encoding="utf-8")
+        (target / "model.rs").write_text(body, encoding="utf-8")
         return root
 
     def test_admin_indirect_lock_in_async_handler_goes_red(self):

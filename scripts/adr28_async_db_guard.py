@@ -130,8 +130,8 @@ WAIVER = "TODO(ADR-28)"
 # .lock()+transaction）时豁免自动失效。改造完删登记，陈旧登记由
 # scripts/guard_scope_guard.py 判红。
 NON_DB_IMPL_TYPES = {
-    ("crates/admin/src/identity.rs", "FixturePort"),
-    ("crates/admin/src/publishing.rs", "FixtureContentPort"),
+    ("crates/admin/src/identity/model.rs", "FixturePort"),
+    ("crates/admin/src/publishing/model.rs", "FixtureContentPort"),
     # M-07：隐私作业的测试替身只锁作业台账（HashMap）与故障注入开关，
     # 没有 SQLite 连接；生产装配只用 `HttpPrivacyPort`。
     ("crates/admin/src/privacy_port.rs", "FixturePrivacyPort"),

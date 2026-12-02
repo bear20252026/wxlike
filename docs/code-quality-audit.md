@@ -773,3 +773,24 @@ python -c "import json;d=json.load(open('/tmp/quality.json'));print(d['deps'])"
 ```
 
 基线文件（`docs/bench/quality-baseline.json`）在第 0 波里生成，之后 CI 只比对差值。
+
+## 八、admin 四模块拆分（2026-12-02）
+
+`crates/admin/src/{commerce,identity,jobs,publishing}.rs` 四个模块此前各 1.6k–2.0k 行，
+服务实现、端口、模型、行映射和测试混在一个文件里。本轮按职责拆成目录：
+
+| 模块 | 拆分后 |
+|---|---|
+| `commerce` | `model.rs`（模型 + 资金端口）、`service.rs`（服务编排）、`helpers.rs`（退款/分录/行映射）、`tests.rs` |
+| `identity` | `model.rs`（端口 + 确认 + 工单模型）、`service.rs`、`helpers.rs`、`tests.rs` |
+| `jobs` | `model.rs`（作业）、`service.rs`、`privacy.rs`（隐私票据与交付）、`health.rs`（健康面 + 限流）、`tests.rs` |
+| `publishing` | `model.rs`（端口 + 审核模型）、`service.rs`、`helpers.rs`、`tests.rs` |
+
+公开面从“模块内所有 `pub` 项由 `pub use model::*` 整体透出”改为显式导出：
+服务/端口/模型保留，`mask_payout`、`fingerprint*`、`project`、`check_key_ref`、
+`rule_version_for`、`JOB_KINDS`、`PRIVACY_TOKEN_TTL_MS` 等内部辅助改为
+`pub(super)`/`pub(crate)`；子模块本身全部私有。外部调用点无需改动。
+
+质量探针同步修正：独立测试文件 `src/**/tests.rs` 整份按测试代码排除，避免把
+测试断言里的数字和重复夹具算进生产指标。拆分后全量门禁仍为：
+`>60=0`、`>100=0`、`deep=0`、`dup=4`、`magic=170`。
