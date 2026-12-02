@@ -708,7 +708,15 @@ impl CommerceService {
         {
             Ok(reference) => Ok(("approved", reference)),
             Err(err) => {
-                self.mark_refund_apply_failed(&refund.id);
+                // 同步 UPDATE 必须离开 async 上下文：ADR-28 守卫会检查
+                // await 函数里直接持同步连接锁的点位。
+                let svc = self.clone();
+                let refund_id = refund.id.clone();
+                let _ = offload(move || {
+                    svc.mark_refund_apply_failed(&refund_id);
+                    Ok::<(), AdminError>(())
+                })
+                .await;
                 Err(err)
             }
         }
