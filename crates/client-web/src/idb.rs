@@ -28,7 +28,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 use wxlike_client_core::ports::{
-    check_cursor_advance, event_cursor_floor, page_events, LocalStore, OutboxRecord, StoreError,
+    check_cursor_advance, decode_event_cursor, event_cursor_floor, page_events, LocalStore,
+    OutboxRecord, StoreError,
 };
 use wxlike_types::{ConvId, Cursor, CursorKind, EventEnvelope, IdempotencyKey};
 
@@ -474,14 +475,7 @@ impl LocalStore for IdbStore {
     }
 
     async fn put_cursor(&self, cursor: &Cursor) -> Result<(), StoreError> {
-        let incoming = cursor
-            .decode()
-            .map_err(|err| StoreError::Corrupt(err.to_string()))?;
-        if incoming.kind != CursorKind::Event {
-            return Err(StoreError::Corrupt(
-                "本地事件游标槽只接受 Event 游标".to_string(),
-            ));
-        }
+        let incoming = decode_event_cursor(cursor)?;
         let key = cursor_key(incoming.conv.as_ref());
         // 检查与写入同事务：两个 tab 同时推进游标时，不能让较旧的游标
         // 在检查之后、写入之前挤进去（那会导致事件重复交付）。

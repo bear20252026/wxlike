@@ -15,6 +15,7 @@
 //! 一个"没法取消、没法超时"的端口，在移动端就是内存泄漏与电量黑洞。
 
 pub mod clock;
+pub mod event;
 pub mod notification;
 pub mod paging;
 pub mod platform;
@@ -25,11 +26,12 @@ pub mod transport;
 use std::sync::Arc;
 
 pub use clock::Clock;
+pub use event::{event_kind_for, EnvelopeShape};
 pub use notification::{Notification, NotificationError, NotificationSink};
 pub use paging::{check_cursor_advance, event_cursor_floor, page_events};
 pub use platform::{InstanceLock, Lifecycle, Platform, PlatformCaps, PlatformError, Release};
 pub use secrets::{Secret, SecretError, Secrets};
-pub use store::{LocalStore, OutboxRecord, StoreError};
+pub use store::{decode_event_cursor, LocalStore, OutboxRecord, StoreError};
 pub use transport::{
     EventSource, HttpMethod, Transport, TransportError, TransportRequest, TransportResponse,
 };

@@ -272,6 +272,19 @@ jobs:
     permissions:
       contents: read
     secrets: inherit
+  quality-gate:
+    name: quality gate (full)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.12'
+    - name: full quality baseline
+      run: python scripts/quality-gate.py
   security-gate:
     name: security gate
     uses: ./.github/workflows/security.yml
@@ -288,12 +301,13 @@ jobs:
     name: release
     needs:
     - ci-gate
+    - quality-gate
     - security-gate
     - audit-gate
     - android-release
     - ios-release
     - desktop-release
-    if: always() && needs.ci-gate.result == 'success' && needs.security-gate.result == 'success' && needs.audit-gate.result == 'success' && needs.desktop-release.result == 'success'
+    if: always() && needs.ci-gate.result == 'success' && needs.quality-gate.result == 'success' && needs.security-gate.result == 'success' && needs.audit-gate.result == 'success' && needs.desktop-release.result == 'success'
     runs-on: ubuntu-latest
     environment: production-release
     permissions:

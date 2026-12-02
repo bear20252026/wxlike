@@ -352,14 +352,7 @@ impl Platform {
             };
             // 直聊/群在资金事务内用同一连接再判一次成员，关掉“校验后被踢”
             // 的窗口；频道没有群成员表，沿用事务前的平台判定。
-            if !state.conv_id.is_empty() && state.conv_id != id {
-                match Self::redpacket_member_on(port, &state.conv_id, by)? {
-                    Some(true) => {}
-                    Some(false) => return Err(PlatformError::Forbidden),
-                    None if !member_before => return Err(PlatformError::Forbidden),
-                    None => {}
-                }
-            }
+            Self::ensure_claim_member(port, &state.conv_id, id, by, member_before)?;
             let claimers = Self::claimable(&state, by)?;
             let share = draw_share(
                 state.total - state.claimed_total,
@@ -367,6 +360,24 @@ impl Platform {
             );
             Self::pay_claim(port, id, by, share, claimers)?;
             Ok((share, state.claimed, state.count, state.conv_id))
+        }
+    }
+
+    fn ensure_claim_member(
+        port: &crate::storage::StorageConnection<'_>,
+        conv_id: &str,
+        id: &str,
+        by: &str,
+        member_before: bool,
+    ) -> Result<()> {
+        if conv_id.is_empty() || conv_id == id {
+            return Ok(());
+        }
+        match Platform::redpacket_member_on(port, conv_id, by)? {
+            Some(true) => Ok(()),
+            Some(false) => Err(PlatformError::Forbidden),
+            None if !member_before => Err(PlatformError::Forbidden),
+            None => Ok(()),
         }
     }
 

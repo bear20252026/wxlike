@@ -16,9 +16,12 @@
 //! * `payload`：整个 Envelope 的 JSON（保留 sender/body/receipt 等原文）。
 //! * `contract`：本端 [`CONTRACT_VERSION`]（线上信封不带，由本端补）。
 
+use wxlike_client_core::ports::{event_kind_for, EnvelopeShape};
 use wxlike_core::{Envelope, MsgBody, MsgKind, Receipt};
 use wxlike_types::contract::CONTRACT_VERSION;
-use wxlike_types::{ConvId, EventEnvelope, EventId, EventKind, Seq};
+#[cfg(test)]
+use wxlike_types::EventKind;
+use wxlike_types::{ConvId, EventEnvelope, EventId, Seq};
 
 // 注意分层（dependency_tree 守卫）：本 crate 属客户端闭包，**不许**链接
 // wxlike-net——net 含 axum（hub 服务端），链接它等于把 Web 框架塞进 APK。
@@ -32,7 +35,7 @@ use wxlike_types::{ConvId, EventEnvelope, EventId, EventKind, Seq};
 #[must_use]
 pub fn envelope_to_event(env: &Envelope) -> EventEnvelope {
     let event_id = event_id_for(env);
-    let kind = event_kind_for(env);
+    let kind = event_kind_for(&NativeEnvelope(env));
     let conv = ConvId::parse(env.conv_id.clone()).ok();
     let payload = serde_json::to_value(env).unwrap_or(serde_json::Value::Null);
     EventEnvelope {
@@ -58,23 +61,27 @@ fn event_id_for(env: &Envelope) -> EventId {
     EventId::parse(raw).unwrap_or_default()
 }
 
-/// 事件类型映射。
-fn event_kind_for(env: &Envelope) -> EventKind {
-    // 已读回执优先（receipt 携带 Read）。
-    if matches!(env.receipt, Some(Receipt::Read { .. })) {
-        return EventKind::ReadReceipt;
+/// 原生 `Envelope` 的只读适配器。
+///
+/// `EnvelopeShape` 定义在 `wxlike-client-core`、`Envelope` 定义在
+/// `wxlike-core`，两者都是外部类型，按孤儿规则不能在原生 crate 直接为
+/// `Envelope` 实现该 trait；这一层新类型只做字段转发，映射规则仍只有一份。
+struct NativeEnvelope<'a>(&'a Envelope);
+
+impl EnvelopeShape for NativeEnvelope<'_> {
+    fn is_read_receipt(&self) -> bool {
+        matches!(&self.0.receipt, Some(Receipt::Read { .. }))
     }
-    match &env.body {
-        MsgBody::Recall { .. } => EventKind::MessageRecalled,
-        MsgBody::Custom { kind, .. } => match kind.as_str() {
-            k if k.starts_with("call.") => EventKind::CallSignal,
-            "typing" => EventKind::Typing,
-            "presence" => EventKind::Presence,
-            "member.changed" => EventKind::MemberChanged,
-            _ => EventKind::MessageNew,
-        },
-        // Text / Bytes / Notice 都是新消息。
-        _ => EventKind::MessageNew,
+
+    fn is_recall(&self) -> bool {
+        matches!(&self.0.body, MsgBody::Recall { .. })
+    }
+
+    fn custom_kind(&self) -> Option<&str> {
+        match &self.0.body {
+            MsgBody::Custom { kind, .. } => Some(kind.as_str()),
+            _ => None,
+        }
     }
 }
 

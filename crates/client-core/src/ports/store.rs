@@ -15,7 +15,9 @@
 //!    返回错误而不是 panic 或静默丢弃——浏览器私有模式下 IndexedDB 打不开，
 //!    用户该看到"当前模式不能离线保存"，而不是白屏。
 
-use wxlike_types::{ActionId, ConvId, Cursor, EventEnvelope, IdempotencyKey};
+use wxlike_types::{
+    ActionId, ConvId, Cursor, CursorKind, CursorValue, EventEnvelope, IdempotencyKey,
+};
 
 use super::MaybeSend;
 
@@ -99,6 +101,21 @@ impl StoreError {
     }
 }
 
+/// 解码事件游标并确认它确实是 Event 类；原生/Web 两个实现共用同一条
+/// 校验，避免一边收紧、另一边漏掉。
+pub fn decode_event_cursor(cursor: &Cursor) -> Result<CursorValue, StoreError> {
+    let incoming = cursor
+        .decode()
+        .map_err(|err| StoreError::Corrupt(err.to_string()))?;
+    if incoming.kind != CursorKind::Event {
+        return Err(StoreError::Corrupt(
+            "本地事件游标槽只接受 Event 游标".to_string(),
+        ));
+    }
+    Ok(incoming)
+}
+
+/// 本地存储端口。
 /// 本地存储端口。
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]

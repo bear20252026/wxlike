@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use wxlike_client_core::ports::event_kind_for;
 use wxlike_types::contract::CONTRACT_VERSION;
 use wxlike_types::{ConvId, EventEnvelope, EventId, EventKind, Seq};
 
@@ -268,21 +269,7 @@ fn event_id_for(env: &Envelope) -> EventId {
     EventId::parse(raw).unwrap_or_default()
 }
 
-fn event_kind_for(env: &Envelope) -> EventKind {
-    if matches!(env.receipt, Some(Receipt::Read { .. })) {
-        return EventKind::ReadReceipt;
-    }
-    match &env.body {
-        MsgBody::Recall { .. } => EventKind::MessageRecalled,
-        MsgBody::Custom { kind, .. } => match kind.as_str() {
-            k if k.starts_with("call.") => EventKind::CallSignal,
-            "presence" => EventKind::Presence,
-            "member.changed" => EventKind::MemberChanged,
-            _ => EventKind::MessageNew,
-        },
-        _ => EventKind::MessageNew,
-    }
-}
+wxlike_client_core::impl_envelope_shape!(Envelope, Receipt, MsgBody);
 
 /// 把线上信封投影成桌面 UI 的 `ChatMessage` 形状（`core-contract.ts`）。
 fn ui_message(env: &Envelope, self_user: Option<&str>) -> Value {

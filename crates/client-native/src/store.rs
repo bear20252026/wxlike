@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use wxlike_client_core::ports::{
-    check_cursor_advance, event_cursor_floor, LocalStore, OutboxRecord, StoreError,
+    check_cursor_advance, decode_event_cursor, event_cursor_floor, LocalStore, OutboxRecord,
+    StoreError,
 };
 use wxlike_types::{ActionId, ConvId, Cursor, CursorKind, EventEnvelope, IdempotencyKey};
 
@@ -323,14 +324,7 @@ impl LocalStore for SqliteStore {
     }
 
     async fn put_cursor(&self, cursor: &Cursor) -> Result<(), StoreError> {
-        let incoming = cursor
-            .decode()
-            .map_err(|err| StoreError::Corrupt(err.to_string()))?;
-        if incoming.kind != CursorKind::Event {
-            return Err(StoreError::Corrupt(
-                "本地事件游标槽只接受 Event 游标".to_string(),
-            ));
-        }
+        let incoming = decode_event_cursor(cursor)?;
         let key = cursor_key(incoming.conv.as_ref());
         let text = cursor.as_str().to_string();
         let incoming = cursor.clone();

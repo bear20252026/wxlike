@@ -21,7 +21,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -146,50 +146,17 @@ impl Drop for UploadTemp {
 /// 把 multipart 的 `bytes`/`file` 字段流式写入临时文件。**不把整个字段
 /// 读成 `Vec<u8>`**；长度边写边累计，超过 500 MiB 立即中止。
 pub(crate) async fn stage_field(
-    mut field: Field<'_>,
+    field: Field<'_>,
     root: &Path,
 ) -> Result<(UploadTemp, u64), String> {
     let (temp, std_file) =
         UploadTemp::new_file(root, "upload").map_err(|err| format!("create upload temp: {err}"))?;
-    let mut file = tokio::fs::File::from_std(std_file);
+    let file = tokio::fs::File::from_std(std_file);
     // 有界 channel：读 body 与写盘解耦，但最多积压 4 个 body frame；磁盘慢时
     // `send` 反压到网络读，峰值内存不随文件大小增长。
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(4);
-    let writer = tokio::spawn(async move {
-        let mut size = 0u64;
-        while let Some(chunk) = rx.recv().await {
-            size = size.saturating_add(chunk.len() as u64);
-            if size > MAX_VIDEO_BYTES as u64 {
-                return Err(format!("upload exceeds {} bytes", MAX_VIDEO_BYTES));
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|err| format!("write upload temp: {err}"))?;
-        }
-        file.flush()
-            .await
-            .map_err(|err| format!("flush upload temp: {err}"))?;
-        Ok::<u64, String>(size)
-    });
-
-    let mut read_err: Option<String> = None;
-    loop {
-        match field.chunk().await {
-            Ok(Some(chunk)) => {
-                // writer 已经失败（超限/磁盘错）时接收端关闭，这里停止继续读 body。
-                if tx.send(chunk).await.is_err() {
-                    break;
-                }
-            }
-            Ok(None) => break,
-            Err(err) => {
-                read_err = Some(format!("read upload chunk: {err}"));
-                break;
-            }
-        }
-    }
-    drop(tx);
-
+    let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(4);
+    let writer = tokio::spawn(write_upload(file, rx));
+    let read_err = pump_upload_field(field, tx).await;
     let written = writer
         .await
         .map_err(|err| format!("upload writer task: {err}"))?;
@@ -201,6 +168,50 @@ pub(crate) async fn stage_field(
         return Err("empty upload".into());
     }
     Ok((temp, size))
+}
+
+async fn write_upload(
+    mut file: tokio::fs::File,
+    mut rx: tokio::sync::mpsc::Receiver<axum::body::Bytes>,
+) -> Result<u64, String> {
+    let mut size = 0u64;
+    while let Some(chunk) = rx.recv().await {
+        size = size.saturating_add(chunk.len() as u64);
+        if size > MAX_VIDEO_BYTES as u64 {
+            return Err(format!("upload exceeds {} bytes", MAX_VIDEO_BYTES));
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|err| format!("write upload temp: {err}"))?;
+    }
+    file.flush()
+        .await
+        .map_err(|err| format!("flush upload temp: {err}"))?;
+    Ok(size)
+}
+
+async fn pump_upload_field(
+    mut field: Field<'_>,
+    tx: tokio::sync::mpsc::Sender<axum::body::Bytes>,
+) -> Option<String> {
+    loop {
+        let chunk = match field.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return None,
+            Err(err) => return Some(format!("read upload chunk: {err}")),
+        };
+        // writer 已经失败（超限/磁盘错）时接收端关闭，这里停止继续读 body。
+        if !forward_chunk(&tx, chunk).await {
+            return None;
+        }
+    }
+}
+
+async fn forward_chunk(
+    tx: &tokio::sync::mpsc::Sender<axum::body::Bytes>,
+    chunk: axum::body::Bytes,
+) -> bool {
+    tx.send(chunk).await.is_ok()
 }
 
 /// 实际产出的档位：阶梯中 ≤ 源高的项；源比最小档还矮时保留源高（封顶 720）。
@@ -1018,6 +1029,20 @@ fn run_limited(
     label: &str,
     capture_stdout: bool,
 ) -> anyhow::Result<Output> {
+    configure_tool_command(&mut cmd, capture_stdout);
+    let mut child = cmd.spawn().with_context(|| format!("spawn {label}"))?;
+    let status = wait_with_timeout(&mut child, timeout, label)?;
+    let stdout = read_child_stdout(&mut child, capture_stdout)?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    })
+}
+
+/// 配置外部工具：stdout 可丢弃，stderr 一律丢弃；Unix 上让子进程自成
+/// 进程组，超时才能对负 pid 发 SIGKILL，连 ffmpeg 的子进程一起收掉。
+fn configure_tool_command(cmd: &mut Command, capture_stdout: bool) {
     cmd.stdout(if capture_stdout {
         Stdio::piped()
     } else {
@@ -1029,51 +1054,52 @@ fn run_limited(
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
         #[cfg(target_os = "linux")]
-        {
-            // pre_exec 在 fork 后 exec 前执行；只在这里设置子进程自己的
-            // rlimit，不影响 hub 本体。
-            unsafe {
-                cmd.pre_exec(move || {
-                    let cpu = libc::rlimit {
-                        rlim_cur: TOOL_CPU_LIMIT_SECS,
-                        rlim_max: TOOL_CPU_LIMIT_SECS,
-                    };
-                    let fsize = libc::rlimit {
-                        rlim_cur: TOOL_FSIZE_LIMIT,
-                        rlim_max: TOOL_FSIZE_LIMIT,
-                    };
-                    let address = libc::rlimit {
-                        rlim_cur: TOOL_AS_LIMIT,
-                        rlim_max: TOOL_AS_LIMIT,
-                    };
-                    if libc::setrlimit(libc::RLIMIT_CPU, &cpu) != 0
-                        || libc::setrlimit(libc::RLIMIT_FSIZE, &fsize) != 0
-                        || libc::setrlimit(libc::RLIMIT_AS, &address) != 0
-                    {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
+        install_linux_limits(cmd);
     }
-    let mut child = cmd.spawn().with_context(|| format!("spawn {label}"))?;
-    let pid = child.id();
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_limits(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // pre_exec 在 fork 后 exec 前执行；只在这里设置子进程自己的
+    // rlimit，不影响 hub 本体。
+    unsafe {
+        cmd.pre_exec(move || {
+            let cpu = libc::rlimit {
+                rlim_cur: TOOL_CPU_LIMIT_SECS,
+                rlim_max: TOOL_CPU_LIMIT_SECS,
+            };
+            let fsize = libc::rlimit {
+                rlim_cur: TOOL_FSIZE_LIMIT,
+                rlim_max: TOOL_FSIZE_LIMIT,
+            };
+            let address = libc::rlimit {
+                rlim_cur: TOOL_AS_LIMIT,
+                rlim_max: TOOL_AS_LIMIT,
+            };
+            if libc::setrlimit(libc::RLIMIT_CPU, &cpu) != 0
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &fsize) != 0
+                || libc::setrlimit(libc::RLIMIT_AS, &address) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+fn wait_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+    label: &str,
+) -> anyhow::Result<ExitStatus> {
     let started = Instant::now();
-    let status = loop {
+    loop {
         if let Some(status) = child.try_wait()? {
-            break status;
+            return Ok(status);
         }
         if started.elapsed() >= timeout {
-            #[cfg(unix)]
-            unsafe {
-                // 负 pid 表示整个进程组；子进程已退出时 ESRCH 也无害。
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = child.kill();
-            }
+            kill_tool_group(child);
             let _ = child.wait();
             anyhow::bail!(
                 "{label} timed out after {}s",
@@ -1081,18 +1107,30 @@ fn run_limited(
             );
         }
         std::thread::sleep(TOOL_POLL);
-    };
-    let mut stdout = Vec::new();
-    if capture_stdout {
-        if let Some(mut pipe) = child.stdout.take() {
-            pipe.read_to_end(&mut stdout)?;
-        }
     }
-    Ok(Output {
-        status,
-        stdout,
-        stderr: Vec::new(),
-    })
+}
+
+fn kill_tool_group(child: &mut Child) {
+    #[cfg(unix)]
+    unsafe {
+        // 负 pid 表示整个进程组；子进程已退出时 ESRCH 也无害。
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+    }
+}
+
+fn read_child_stdout(child: &mut Child, capture_stdout: bool) -> anyhow::Result<Vec<u8>> {
+    let mut stdout = Vec::new();
+    if !capture_stdout {
+        return Ok(stdout);
+    }
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_end(&mut stdout)?;
+    }
+    Ok(stdout)
 }
 
 // ---------------------------------------------------------------------------

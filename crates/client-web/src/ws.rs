@@ -198,88 +198,26 @@ impl WebSocketEvents {
         self.shared.socket_closed.set(false);
         self.shared.online.set(false);
 
-        let on_open = {
-            let shared = self.shared.clone();
-            let config = self.config.clone();
-            let socket = socket.clone();
-            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
-                if shared.generation.get() != generation {
-                    return;
-                }
-                shared.online.set(true);
-                shared.socket_closed.set(false);
-                shared.attempts.set(0);
-                shared.last_ping_ms.set(js_sys::Date::now());
-                // v3 先认领设备，再交 token；身份仍只由服务端从 token 解析。
-                let _ = send_frame(
-                    &socket,
-                    &WireFrame::ClientHello {
-                        device_id: config.device_id.clone(),
-                        protocol: PROTOCOL_V3,
-                        caps: CAP_RESUME,
-                    },
-                );
-                let _ = send_frame(
-                    &socket,
-                    &WireFrame::Hello {
-                        token: config.token.clone(),
-                    },
-                );
-            })
-        };
+        let on_open = open_handler(
+            self.shared.clone(),
+            self.config.clone(),
+            socket.clone(),
+            generation,
+        );
         socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
 
-        let on_message = {
-            let shared = self.shared.clone();
-            let config = self.config.clone();
-            let socket = socket.clone();
-            Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-                if shared.generation.get() != generation {
-                    return;
-                }
-                let Some(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>().ok() else {
-                    // `/ws` 只接受 binary；text 是协议错误，不猜 JSON。
-                    *shared.error.borrow_mut() = Some("收到 text 帧；/ws 只接受 binary".into());
-                    return;
-                };
-                let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
-                let Ok(frame) = WireFrame::from_bytes(&bytes) else {
-                    // 单帧坏数据不打断整条流；真正协议漂移由下面的 fatal 覆盖。
-                    *shared.error.borrow_mut() =
-                        Some(format!("无法解码 {} 字节的 wire 帧", bytes.len()));
-                    return;
-                };
-                handle_frame(&shared, &socket, &config, frame);
-            })
-        };
+        let on_message = message_handler(
+            self.shared.clone(),
+            self.config.clone(),
+            socket.clone(),
+            generation,
+        );
         socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
 
-        let on_close = {
-            let shared = self.shared.clone();
-            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
-                if shared.generation.get() != generation {
-                    return;
-                }
-                shared.online.set(false);
-                shared.socket_closed.set(true);
-                if shared.error.borrow().is_none() {
-                    *shared.error.borrow_mut() = Some("WebSocket 连接已关闭".into());
-                }
-            })
-        };
+        let on_close = close_handler(self.shared.clone(), generation);
         socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
 
-        let on_error = {
-            let shared = self.shared.clone();
-            Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
-                if shared.generation.get() != generation {
-                    return;
-                }
-                shared.online.set(false);
-                shared.socket_closed.set(true);
-                *shared.error.borrow_mut() = Some("WebSocket 错误".into());
-            })
-        };
+        let on_error = error_handler(self.shared.clone(), generation);
         socket.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
         self.socket = Some(socket);
@@ -339,6 +277,87 @@ impl WebSocketEvents {
     }
 }
 
+fn open_handler(
+    shared: Rc<Shared>,
+    config: Config,
+    socket: WebSocket,
+    generation: u64,
+) -> Closure<dyn FnMut(Event)> {
+    Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        if shared.generation.get() != generation {
+            return;
+        }
+        shared.online.set(true);
+        shared.socket_closed.set(false);
+        shared.attempts.set(0);
+        shared.last_ping_ms.set(js_sys::Date::now());
+        // v3 先认领设备，再交 token；身份仍只由服务端从 token 解析。
+        let _ = send_frame(
+            &socket,
+            &WireFrame::ClientHello {
+                device_id: config.device_id.clone(),
+                protocol: PROTOCOL_V3,
+                caps: CAP_RESUME,
+            },
+        );
+        let _ = send_frame(
+            &socket,
+            &WireFrame::Hello {
+                token: config.token.clone(),
+            },
+        );
+    })
+}
+
+fn message_handler(
+    shared: Rc<Shared>,
+    config: Config,
+    socket: WebSocket,
+    generation: u64,
+) -> Closure<dyn FnMut(MessageEvent)> {
+    Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+        if shared.generation.get() != generation {
+            return;
+        }
+        let Some(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>().ok() else {
+            // `/ws` 只接受 binary；text 是协议错误，不猜 JSON。
+            *shared.error.borrow_mut() = Some("收到 text 帧；/ws 只接受 binary".into());
+            return;
+        };
+        let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+        let Ok(frame) = WireFrame::from_bytes(&bytes) else {
+            // 单帧坏数据不打断整条流；真正协议漂移由下面的 fatal 覆盖。
+            *shared.error.borrow_mut() = Some(format!("无法解码 {} 字节的 wire 帧", bytes.len()));
+            return;
+        };
+        handle_frame(&shared, &socket, &config, frame);
+    })
+}
+
+fn close_handler(shared: Rc<Shared>, generation: u64) -> Closure<dyn FnMut(Event)> {
+    Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        if shared.generation.get() != generation {
+            return;
+        }
+        shared.online.set(false);
+        shared.socket_closed.set(true);
+        if shared.error.borrow().is_none() {
+            *shared.error.borrow_mut() = Some("WebSocket 连接已关闭".into());
+        }
+    })
+}
+
+fn error_handler(shared: Rc<Shared>, generation: u64) -> Closure<dyn FnMut(Event)> {
+    Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        if shared.generation.get() != generation {
+            return;
+        }
+        shared.online.set(false);
+        shared.socket_closed.set(true);
+        *shared.error.borrow_mut() = Some("WebSocket 错误".into());
+    })
+}
+
 fn handle_frame(shared: &Shared, socket: &WebSocket, config: &Config, frame: WireFrame) {
     match frame {
         WireFrame::HelloAck { user_id, .. } => {
@@ -352,10 +371,7 @@ fn handle_frame(shared: &Shared, socket: &WebSocket, config: &Config, frame: Wir
                     scopes: config.scopes.clone(),
                 },
             );
-            let cursors = shared.last_seq.borrow().clone();
-            for (conv_id, cursor) in cursors {
-                let _ = send_frame(socket, &WireFrame::Resume { conv_id, cursor });
-            }
+            resume_subscriptions(shared, socket);
         }
         WireFrame::HelloReject { reason } => {
             *shared.fatal.borrow_mut() = Some(reason.clone());
@@ -370,9 +386,7 @@ fn handle_frame(shared: &Shared, socket: &WebSocket, config: &Config, frame: Wir
                 .insert(env.conv_id.clone(), env.seq);
             let self_user = shared.self_user.borrow().clone();
             if let Some(event) = envelope_to_event(&env, self_user.as_deref()) {
-                if let Ok(mut queue) = shared.queue.try_borrow_mut() {
-                    queue.push_back(event);
-                }
+                queue_event(shared, event);
             }
         }
         // 范围提示不是消息本身；缺口由 HTTP 历史补齐，不在这里造假事件。
@@ -385,6 +399,19 @@ fn handle_frame(shared: &Shared, socket: &WebSocket, config: &Config, frame: Wir
         | WireFrame::Resume { .. }
         | WireFrame::RoutedMsg { .. }
         | WireFrame::DeliveryReceipt { .. } => {}
+    }
+}
+
+fn resume_subscriptions(shared: &Shared, socket: &WebSocket) {
+    let cursors = shared.last_seq.borrow().clone();
+    for (conv_id, cursor) in cursors {
+        let _ = send_frame(socket, &WireFrame::Resume { conv_id, cursor });
+    }
+}
+
+fn queue_event(shared: &Shared, event: EventEnvelope) {
+    if let Ok(mut queue) = shared.queue.try_borrow_mut() {
+        queue.push_back(event);
     }
 }
 
