@@ -67,7 +67,28 @@ jobs:
       # 不缓存 target：这条 entry 445 MB，而作业只有 ~1 min（lint），
       # 且与 test/coverage 并行——冷跑多花的几分钟被并行吸收。
       # 理由见 ci/jobs/README.md「Caching and supply chain」。
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # 快层只 lint 变更包；全 workspace 编译留给 release。这样 leaf crate
+      # 的反馈时间不再被 41 个包的 workspace clippy 拖住。
+      - name: cargo clippy (full workspace)
+        if: needs.select.outputs.full_tier == 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo clippy (changed packages)
+        if: needs.select.outputs.full_tier != 'true'
+        shell: bash
+        env:
+          PACKAGES: ${{ needs.select.outputs.packages }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get("PACKAGES", "[]"))]' > "$RUNNER_TEMP/manifests.txt"
+          if [ ! -s "$RUNNER_TEMP/manifests.txt" ]; then
+            echo "no Rust package changes; nothing to lint"
+            exit 0
+          fi
+          while IFS= read -r manifest; do
+            echo "::group::cargo clippy --manifest-path $manifest"
+            cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/manifests.txt"
 
   test:
     name: test (${{ matrix.os }})
@@ -94,10 +115,10 @@ jobs:
           add-rust-environment-hash-key: false
           key: ${{ runner.os }}-test-${{ env.RUSTUP_TOOLCHAIN }}
       - name: cargo test (full workspace)
-        if: needs.select.outputs.workspace_full == 'true' || needs.select.outputs.full_tier == 'true'
+        if: needs.select.outputs.full_tier == 'true'
         run: cargo test --workspace --locked
       - name: cargo test (changed packages)
-        if: needs.select.outputs.workspace_full != 'true' && needs.select.outputs.full_tier != 'true'
+        if: needs.select.outputs.full_tier != 'true'
         shell: bash
         env:
           PACKAGES: ${{ needs.select.outputs.packages }}

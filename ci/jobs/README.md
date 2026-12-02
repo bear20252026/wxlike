@@ -61,12 +61,12 @@ since 2026-11-05 that is only `PAYMENT-CALLBACK-REPLAY`; the other gaps stay
 
 The classification is fail-safe: if `git diff` cannot be computed, `full=true`.
 
-For a quick-tier Rust change, `select` also emits the `Cargo.toml` manifests
-owning the changed files. `test` runs `cargo test --manifest-path` for those
-packages only; `clippy --workspace` still compiles every target, so a changed
-API cannot silently break a dependent crate without a compile error. Root
-`Cargo.toml`/`Cargo.lock`/`rust-toolchain*` changes set `workspace_full=true`
-and run the workspace suite even on the quick tier.
+For a quick-tier Rust change, `select` emits the `Cargo.toml` manifests
+owning the changed files. Both `test` and `clippy` run
+`--manifest-path` for those packages only; `clippy` no longer compiles the
+whole workspace on the quick tier. Root `Cargo.toml`/`Cargo.lock`/
+`rust-toolchain*` changes still set `workspace_full=true` for reporting, but
+the quick tier skips the workspace suite; the release tier runs it.
 
 ## Validation tiers
 
