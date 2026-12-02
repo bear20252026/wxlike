@@ -93,10 +93,11 @@ Slow jobs gated to the full tier: `native`, `doc`, `wasm`, `wasm-browser`,
 `audit`: a superseded push is cancelled instead of burning a full pipeline.
 
 `security.yml` and `audit.yml` no longer run on every PR/push. `security`
-runs on schedule, manual dispatch and release `workflow_call`; `audit` runs
-weekly and manually. This keeps the PR fast lane to formatting, lint, changed
-package tests, and the UI check, while release still gets the full security
-gate.
+runs only on explicit manual dispatch and release `workflow_call`; `audit`
+runs only on explicit manual dispatch and release `workflow_call`. There is no
+schedule: nightly scans wait for an explicit instruction. This keeps the PR
+fast lane to formatting, lint, changed package tests, and the UI check, while
+release still gets the full security gate.
 
 ## Caching and supply chain
 

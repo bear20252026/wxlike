@@ -1,9 +1,10 @@
 name: audit
 
-# T-F1（#61 L-3）：cargo audit 单独成 workflow，**周跑 + 发版前跑，失败阻断**。
+# T-F1（#61 L-3）：cargo audit 单独成 workflow，**只在手动发版/显式手动触发时跑，失败阻断**。
 #
 # 常规 PR / main push 不再跑 cargo audit：它由 release 的 security gate
-# 和每周 schedule 覆盖，避免每个轻量提交都付一次安装 cargo-audit 的成本。
+# 和显式 workflow_dispatch 覆盖，避免每个轻量提交都付一次安装 cargo-audit 的成本。
+# 定时 schedule 已关闭：夜间扫描也要等明确指令再手动跑，节约 runner 时间。
 # 与 ci.yml 的 cargo deny（advisories/bans/sources）互补：
 # deny 管依赖来源与公告，audit 只盯 RustSec 公告，输出更好读。
 # 许可证这道闸已按 G00 决定删除，两个 workflow 都不判许可。
@@ -11,9 +12,6 @@ name: audit
 
 on:
   workflow_call: null
-  schedule:
-    # 每周一 03:17 UTC（避开整点排队）
-    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:

@@ -181,7 +181,7 @@ class DocsOnlyClassifierTest(unittest.TestCase):
 
 
 class SecurityWorkflowCoverageTest(unittest.TestCase):
-    """Security runs weekly and on release, not on every PR.
+    """Security runs on release and explicit manual dispatch, not on a timer.
 
     The heavy static/regression jobs are deliberately off the PR fast lane;
     the release workflow calls this workflow through ``workflow_call`` so the
@@ -195,13 +195,14 @@ class SecurityWorkflowCoverageTest(unittest.TestCase):
             (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
         )
 
-    def test_security_runs_on_release_and_schedule_not_pr(self):
+    def test_security_runs_on_release_and_manual_dispatch_not_pr(self):
         on = self.workflow.get("on", self.workflow.get(True))
-        for event in ("workflow_call", "schedule"):
+        for event in ("workflow_call", "workflow_dispatch"):
             self.assertIn(event, on, f"security.yml no longer triggers on {event}")
             node = on[event]
             if isinstance(node, dict):
                 self.assertNotIn("paths", node, f"security.yml {event} gained a paths filter")
+        self.assertNotIn("schedule", on, "security.yml must not run on a timer")
         self.assertNotIn("pull_request", on)
         self.assertNotIn("push", on)
 
@@ -227,7 +228,7 @@ class SecurityWorkflowCoverageTest(unittest.TestCase):
 
 
 class AuditWorkflowCoverageTest(unittest.TestCase):
-    """Cargo audit is weekly/manual/release, never a per-PR tax."""
+    """Cargo audit is manual/release only, never a per-PR or scheduled tax."""
 
     @classmethod
     def setUpClass(cls):
@@ -238,11 +239,11 @@ class AuditWorkflowCoverageTest(unittest.TestCase):
             (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         )
 
-    def test_audit_is_not_pr_triggered_but_is_callable(self):
+    def test_audit_is_not_pr_or_schedule_triggered_but_is_callable(self):
         on = self.workflow.get("on", self.workflow.get(True))
         self.assertIn("workflow_call", on)
-        self.assertIn("schedule", on)
         self.assertIn("workflow_dispatch", on)
+        self.assertNotIn("schedule", on, "audit.yml must not run on a timer")
         self.assertNotIn("pull_request", on)
         self.assertNotIn("push", on)
 

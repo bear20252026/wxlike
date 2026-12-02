@@ -2,8 +2,6 @@ name: security
 
 on:
   workflow_call: null
-  schedule:
-    - cron: "41 4 * * *"
   workflow_dispatch:
     inputs:
       release_review:
@@ -106,7 +104,7 @@ jobs:
 
   online:
     name: security (online advisories)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -123,7 +121,7 @@ jobs:
   # into a single check so the admin only has to require one string.
   #
   # Only jobs that run on every event may be needed here. `online` and
-  # `release-review` are schedule/dispatch-only: needing them would leave this
+  # `release-review` are dispatch-only: needing them would leave this
   # job pending forever on a normal PR.
   gate:
     name: security (gate)
