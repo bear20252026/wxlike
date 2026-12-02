@@ -6,7 +6,7 @@
 这个脚本负责把反弹**看见**——默认非阻断，计数回潮时退出码仍是 0：
 
 - 只统计生产代码：`crates/*/src`、`server/src`、`ui/src-tauri/src`；
-  跳过 `tests/`、`examples/`、`benches/` 与 `#[cfg(test)]` 修饰的整项。
+  跳过 `tests/`、`examples/`、`benches/`、独立 `tests.rs` 与 `#[cfg(test)]` 修饰的整项。
 - cfg 谓词要**求值**，不能见到 test 就当测试：`#[cfg(not(test))]` 是生产代码，
   `#[cfg(any(test, feature = "x"))]` 也可能在生产构建里编进来。
 - 基线在 `scripts/unwrap-baseline.json`，**只许单向下降**：`--update` 拒绝写回更大的总数。
@@ -57,7 +57,7 @@ def rust_files() -> list[str]:
         for path in base.rglob("*.rs"):
             rel = path.relative_to(ROOT).as_posix()
             parts = set(rel.split("/"))
-            if parts & SKIP_DIRS or rel in TEST_ONLY_FILES:
+            if parts & SKIP_DIRS or rel in TEST_ONLY_FILES or path.name == "tests.rs":
                 continue
             found.append(rel)
     return sorted(found)

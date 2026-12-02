@@ -794,3 +794,7 @@ python -c "import json;d=json.load(open('/tmp/quality.json'));print(d['deps'])"
 质量探针同步修正：独立测试文件 `src/**/tests.rs` 整份按测试代码排除，避免把
 测试断言里的数字和重复夹具算进生产指标。拆分后全量门禁仍为：
 `>60=0`、`>100=0`、`deep=0`、`dup=4`、`magic=170`。
+
+`scripts/count_unwraps.py` 也按同一口径排除独立 `tests.rs`，并把
+`unwrap-baseline.json` 中 admin 的两条路径迁到 `commerce/model.rs` 与
+`publishing/model.rs`；`unwrap()/expect()` 生产代码总数保持 70，没有放宽基线。

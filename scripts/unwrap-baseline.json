@@ -6,9 +6,9 @@
  ],
  "total": 70,
  "by_file": {
-  "crates/admin/src/commerce.rs": 4,
+  "crates/admin/src/commerce/model.rs": 4,
   "crates/admin/src/http.rs": 1,
-  "crates/admin/src/publishing.rs": 4,
+  "crates/admin/src/publishing/model.rs": 4,
   "crates/container/src/broker/ports.rs": 5,
   "crates/container/src/engine.rs": 1,
   "crates/container/src/host/mod.rs": 3,
