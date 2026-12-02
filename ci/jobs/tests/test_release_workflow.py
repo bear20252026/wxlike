@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[3]
 MODULE_PATH = ROOT / "ci" / "jobs" / "release" / "release_meta.py"
 
@@ -74,6 +76,13 @@ class ReleaseWorkflowGateTest(unittest.TestCase):
         self.release = (ROOT / ".github" / "workflows" / "release.yml").read_text(
             encoding="utf-8"
         )
+
+    def test_release_is_manual_only(self):
+        workflow = yaml.safe_load(self.release)
+        on = workflow.get("on", workflow.get(True))
+        self.assertIn("workflow_dispatch", on)
+        self.assertNotIn("push", on, "a tag push must not start a release")
+        self.assertNotIn("schedule", on, "release must not run on a timer")
 
     def test_release_waits_for_main_ci_and_security(self):
         for job in ("ci-gate:", "security-gate:"):
