@@ -83,6 +83,23 @@ class PathSelectionTest(unittest.TestCase):
                 ["ubuntu-latest", "windows-latest", "macos-latest"],
             )
 
+    def test_full_trigger_upgrades_pr_to_full_tier(self):
+        result = select_targets.classify(["Cargo.lock"], self.policy)
+        result = select_targets.apply_tier(result, "pull_request")
+        self.assertEqual(result["tier"], "full")
+        self.assertEqual(
+            result["platforms"],
+            ["ubuntu-latest", "windows-latest", "macos-latest"],
+        )
+
+    def test_leaf_change_keeps_pr_on_quick_tier(self):
+        result = select_targets.classify(
+            ["crates/features/media/src/lib.rs"], self.policy
+        )
+        result = select_targets.apply_tier(result, "pull_request")
+        self.assertEqual(result["tier"], "quick")
+        self.assertEqual(result["platforms"], ["ubuntu-latest"])
+
     def test_contract_change_forces_full_matrix(self):
         result = select_targets.classify(["contracts/proto/seed.csv"], self.policy)
         self.assertTrue(result["full"])
@@ -225,6 +242,23 @@ class SecurityWorkflowCoverageTest(unittest.TestCase):
         for needle in ("tools/source-audit/tests", "sourceaudit authz check", "sourceaudit advisories check"):
             self.assertIn(needle, script)
         self.assertIn("tests/security/Cargo.toml", script)
+
+
+class CiWorkflowTriggerTest(unittest.TestCase):
+    """The PR already validated the tree; merging must not rerun it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = yaml.safe_load(
+            (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        )
+
+    def test_main_merge_does_not_rerun_pr_validation(self):
+        on = self.workflow.get("on", self.workflow.get(True))
+        for event in ("pull_request", "workflow_dispatch", "workflow_call"):
+            self.assertIn(event, on)
+        self.assertNotIn("push", on, "ci.yml must not rerun on the post-merge tree")
+        self.assertNotIn("schedule", on)
 
 
 class AuditWorkflowCoverageTest(unittest.TestCase):

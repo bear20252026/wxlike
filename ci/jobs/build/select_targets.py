@@ -30,8 +30,9 @@ def tier_for(event_name: str | None) -> tuple[str, list[str]]:
 
     The old split made every merge to main pay for Windows and macOS even when
     the PR had already proved the same tree on Linux. The full platform matrix
-    is now reserved for ``workflow_call`` (release), schedule and explicit
-    manual runs; a plain push to main stays on the quick tier.
+    is now reserved for ``workflow_call`` (release), schedule, explicit manual
+    runs, and full-trigger paths (``Cargo.toml`` / contracts / unclassified).
+    A plain push or PR without those paths stays on the quick tier.
     """
     deep = event_name not in ("pull_request", "push")
     return ("full", FULL_PLATFORMS) if deep else ("quick", QUICK_PLATFORMS)
@@ -107,6 +108,16 @@ def classify(files: list[str], policy: dict) -> dict:
     }
 
 
+def apply_tier(result: dict, event_name: str | None) -> dict:
+    """Attach the runner tier; full-trigger paths override the quick tier."""
+    result["tier"], result["platforms"] = tier_for(event_name)
+    if result["full"]:
+        # Cargo.toml / contracts / unclassified paths cannot be covered by a
+        # changed-package pass; upgrade them to the full tier even on a PR.
+        result["tier"], result["platforms"] = "full", FULL_PLATFORMS
+    return result
+
+
 def read_changed(args, root: Path) -> tuple[list[str], str | None]:
     if args.changed_file:
         return list(args.changed_file), None
@@ -143,13 +154,13 @@ def main(argv: list[str] | None = None) -> int:
     policy = json.loads(args.policy.read_text(encoding="utf-8"))
     files, git_error = read_changed(args, args.root)
     result = classify(files, policy)
-    result["tier"], result["platforms"] = tier_for(args.event_name)
     if git_error:
         result["full"] = True
         result["reason"] = f"cannot compute diff: {git_error}"
         result["targets"] = {name: True for name in TARGETS}
         result["packages"] = []
         result["workspace_full"] = True
+    result = apply_tier(result, args.event_name)
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
