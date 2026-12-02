@@ -1006,30 +1006,7 @@ impl IdentityService {
         F: FnOnce(Command) -> Fut,
         Fut: std::future::Future<Output = Result<Effect>>,
     {
-        let svc = self.clone();
-        let op = op.to_string();
-        let kind = object_kind.to_string();
-        let target = upstream::check_target(&req.target)?;
-        // 预览与确认都必须先由服务端复读当前状态；客户端 body 里的 current
-        // 已不在请求结构里。复读失败就拒绝，不拿陈旧/伪造状态做确认。
-        let current = self
-            .port
-            .current_state(object_kind, &target, &req.actor)
-            .await?;
-        let req_for_prepare = req.clone();
-        let (op_for_prepare, kind_for_prepare) = (op.clone(), kind.clone());
-        let target_for_prepare = target.clone();
-        let current_for_prepare = current.clone();
-        let prepared = offload(move || {
-            svc.danger_prepare(
-                &req_for_prepare,
-                &op_for_prepare,
-                &kind_for_prepare,
-                &target_for_prepare,
-                &current_for_prepare,
-            )
-        })
-        .await?;
+        let prepared = self.prepare_danger(&req, op, object_kind).await?;
         let (target, reason, cmd, confirmed_current) = match prepared {
             DangerPrep::Preview(preview) => return Ok(Dangerous::Preview(preview)),
             DangerPrep::Execute {
@@ -1042,7 +1019,52 @@ impl IdentityService {
 
         // 执行并留痕。失败也留痕（含上游 5xx / 传输失败）；留痕段整段进池。
         let outcome = run(cmd).await;
+        self.record_danger(
+            &req,
+            op,
+            object_kind,
+            target,
+            reason,
+            confirmed_current,
+            outcome,
+        )
+        .await
+    }
+
+    async fn prepare_danger(
+        &self,
+        req: &DangerRequest,
+        op: &str,
+        object_kind: &str,
+    ) -> Result<DangerPrep> {
+        let target = upstream::check_target(&req.target)?;
+        // 预览与确认都必须先由服务端复读当前状态；客户端 body 里的 current
+        // 已不在请求结构里。复读失败就拒绝，不拿陈旧/伪造状态做确认。
+        let current = self
+            .port
+            .current_state(object_kind, &target, &req.actor)
+            .await?;
         let svc = self.clone();
+        let req = req.clone();
+        let (op, kind) = (op.to_string(), object_kind.to_string());
+        let (target, current) = (target.clone(), current.clone());
+        offload(move || svc.danger_prepare(&req, &op, &kind, &target, &current)).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_danger(
+        &self,
+        req: &DangerRequest,
+        op: &str,
+        object_kind: &str,
+        target: String,
+        reason: String,
+        confirmed_current: serde_json::Value,
+        outcome: Result<Effect>,
+    ) -> Result<Dangerous> {
+        let svc = self.clone();
+        let req = req.clone();
+        let (op, kind) = (op.to_string(), object_kind.to_string());
         offload(move || {
             svc.record_effect(
                 &req,

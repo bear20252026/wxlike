@@ -1,7 +1,11 @@
 {
   "_comment": "质量门禁豁免名单。只有在这里登记的位点才算豁免，未登记的退化一律报错。",
   "_usage": "确实无法避免退化时，在对应指标下登记位点，并写明理由。",
-  "dup_windows": [],
+  "dup_windows": [
+    "crates/features/identity/src/lib.rs:64 ↔ crates/features/relations/src/lib.rs:58：两个独立领域的存储错误枚举刻意镜像 Corrupt/Db/Storage/Json 四个变体；抽共享错误类型会把领域边界重新耦在一起，故保留结构重复。",
+    "crates/features/identity/src/lib.rs:65 ↔ crates/features/relations/src/lib.rs:59：同上，Db 变体。",
+    "crates/features/identity/src/lib.rs:66 ↔ crates/features/relations/src/lib.rs:60：同上，Storage/Json 变体。"
+  ],
   "count_len_gt100": [],
   "count_nest_gt3": [],
   "magic_total": [],

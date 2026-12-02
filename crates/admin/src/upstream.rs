@@ -180,26 +180,45 @@ impl Upstream {
         body: Option<serde_json::Value>,
         idempotency_key: Option<&str>,
     ) -> Result<Reply> {
-        let url = format!("{}{}", self.base, path);
-        if method == "GET" {
-            let req = ureq::get(&url)
-                .config()
-                .timeout_global(Some(self.timeout))
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .build()
-                .header("x-admin-token", &self.token)
-                .header("x-admin-actor", actor)
-                .header("content-type", "application/json");
-            return match req.call() {
-                Ok(mut resp) => {
-                    let (status, value) = read_json(&mut resp);
-                    finish_reply(status, value)
-                }
-                Err(err) => Err(AdminError::upstream(0, format!("连不上平台 {url}: {err}"))),
-            };
+        match method {
+            "GET" => self.call_get_blocking(path, actor),
+            "POST" | "PUT" => self.call_write_blocking(method, path, actor, body, idempotency_key),
+            other => Err(AdminError::bad_input(format!(
+                "目录里出现了不支持的方法 {other}"
+            ))),
         }
-        let mut req = match method {
+    }
+
+    fn call_get_blocking(&self, path: &str, actor: &str) -> Result<Reply> {
+        let url = format!("{}{}", self.base, path);
+        let req = ureq::get(&url)
+            .config()
+            .timeout_global(Some(self.timeout))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build()
+            .header("x-admin-token", &self.token)
+            .header("x-admin-actor", actor)
+            .header("content-type", "application/json");
+        match req.call() {
+            Ok(mut resp) => {
+                let (status, value) = read_json(&mut resp);
+                finish_reply(status, value)
+            }
+            Err(err) => Err(AdminError::upstream(0, format!("连不上平台 {url}: {err}"))),
+        }
+    }
+
+    fn call_write_blocking(
+        &self,
+        method: &str,
+        path: &str,
+        actor: &str,
+        body: Option<serde_json::Value>,
+        idempotency_key: Option<&str>,
+    ) -> Result<Reply> {
+        let url = format!("{}{}", self.base, path);
+        let req = match method {
             "POST" => ureq::post(&url),
             "PUT" => ureq::put(&url),
             other => {
@@ -208,7 +227,7 @@ impl Upstream {
                 )))
             }
         };
-        req = req
+        let mut req = req
             .config()
             .timeout_global(Some(self.timeout))
             // 4xx/5xx 不当错误：平台的结论写在 body 的 `error` 字段里，
@@ -218,8 +237,7 @@ impl Upstream {
             // 3xx 跟随 = 凭据外泄到 Location 指向的任何地方。0 且
             // will_error=false ⇒ 3xx 原样返回，由状态码检查显式拒绝。
             .max_redirects(0)
-            .build();
-        let mut req = req
+            .build()
             .header("x-admin-token", &self.token)
             .header("x-admin-actor", actor)
             .header("content-type", "application/json");

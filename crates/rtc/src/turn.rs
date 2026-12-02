@@ -30,6 +30,15 @@ use crate::ice::TurnConfig;
 
 pub const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
 
+/// STUN 固定头长度（type/len/cookie/txid）。
+const STUN_HEADER_LEN: usize = 20;
+/// STUN transaction id 长度。
+const STUN_TXID_LEN: usize = 12;
+/// XOR-MAPPED-ADDRESS 的 IPv6 地址段长度。
+const XOR_ADDR_V6_LEN: usize = 20;
+/// SHA-1 摘要长度（MESSAGE-INTEGRITY 用）。
+const SHA1_LEN: usize = 20;
+
 // methods
 pub const M_ALLOCATE: u16 = 0x003;
 pub const M_REFRESH: u16 = 0x004;
@@ -94,7 +103,7 @@ pub fn put_attr(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
 
 /// XOR-MAPPED / XOR-RELAYED / XOR-PEER 共用的地址编码。
 pub fn encode_xor_addr(addr: SocketAddr) -> Vec<u8> {
-    let mut v = Vec::with_capacity(20);
+    let mut v = Vec::with_capacity(XOR_ADDR_V6_LEN);
     v.push(0);
     match addr.ip() {
         IpAddr::V4(ip) => {
@@ -125,9 +134,9 @@ pub fn decode_xor_addr(v: &[u8]) -> Option<SocketAddr> {
             let ip = Ipv4Addr::from(raw ^ u32::from_be_bytes(MAGIC_COOKIE));
             Some(SocketAddr::new(IpAddr::V4(ip), port))
         }
-        0x02 if v.len() >= 20 => {
+        0x02 if v.len() >= XOR_ADDR_V6_LEN => {
             let mut raw = [0u8; 16];
-            raw.copy_from_slice(&v[4..20]);
+            raw.copy_from_slice(&v[4..XOR_ADDR_V6_LEN]);
             let ip = Ipv6Addr::from(
                 u128::from_be_bytes(raw) ^ u128::from(u32::from_be_bytes(MAGIC_COOKIE)),
             );
@@ -142,7 +151,7 @@ pub fn decode_xor_addr(v: &[u8]) -> Option<SocketAddr> {
 pub struct Message {
     pub method: u16,
     pub class: u16,
-    pub txid: [u8; 12],
+    pub txid: [u8; STUN_TXID_LEN],
     pub attrs: Vec<(u16, Vec<u8>)>,
     /// 原始字节，校验 MESSAGE-INTEGRITY 时要用。
     pub raw: Vec<u8>,
@@ -150,23 +159,23 @@ pub struct Message {
 
 impl Message {
     pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < 20 || buf[0] & 0xC0 != 0 {
+        if buf.len() < STUN_HEADER_LEN || buf[0] & 0xC0 != 0 {
             return None;
         }
         if buf[4..8] != MAGIC_COOKIE {
             return None;
         }
         let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
-        if buf.len() < 20 + len {
+        if buf.len() < STUN_HEADER_LEN + len {
             return None;
         }
         let t = u16::from_be_bytes([buf[0], buf[1]]);
         let (method, class) = split_type(t);
-        let mut txid = [0u8; 12];
-        txid.copy_from_slice(&buf[8..20]);
+        let mut txid = [0u8; STUN_TXID_LEN];
+        txid.copy_from_slice(&buf[8..STUN_HEADER_LEN]);
         let mut attrs = Vec::new();
-        let mut i = 20;
-        while i + 4 <= 20 + len {
+        let mut i = STUN_HEADER_LEN;
+        while i + 4 <= STUN_HEADER_LEN + len {
             let kind = u16::from_be_bytes([buf[i], buf[i + 1]]);
             let alen = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
             if i + 4 + alen > buf.len() {
@@ -180,7 +189,7 @@ impl Message {
             class,
             txid,
             attrs,
-            raw: buf[..20 + len].to_vec(),
+            raw: buf[..STUN_HEADER_LEN + len].to_vec(),
         })
     }
 
@@ -218,7 +227,7 @@ pub fn long_term_key(user: &str, realm: &str, pass: &str) -> [u8; 16] {
     h.finalize().into()
 }
 
-pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; SHA1_LEN] {
     let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(key).expect("hmac 接受任意长度 key");
     mac.update(data);
     mac.finalize().into_bytes().into()
@@ -232,7 +241,7 @@ pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
 pub fn build(
     method: u16,
     class: u16,
-    txid: [u8; 12],
+    txid: [u8; STUN_TXID_LEN],
     attrs: &[(u16, Vec<u8>)],
     integrity_key: Option<&[u8]>,
 ) -> Vec<u8> {
@@ -241,7 +250,7 @@ pub fn build(
         put_attr(&mut body, *k, v);
     }
     let mi_len = if integrity_key.is_some() { 24 } else { 0 };
-    let mut msg = Vec::with_capacity(20 + body.len() + mi_len);
+    let mut msg = Vec::with_capacity(STUN_HEADER_LEN + body.len() + mi_len);
     msg.extend_from_slice(&msg_type(method, class).to_be_bytes());
     msg.extend_from_slice(&((body.len() + mi_len) as u16).to_be_bytes());
     msg.extend_from_slice(&MAGIC_COOKIE);
@@ -258,7 +267,7 @@ pub fn build(
 /// 校验对端消息的 MESSAGE-INTEGRITY。
 pub fn verify_integrity(msg: &Message, key: &[u8]) -> bool {
     // 找到 MI 属性的起点
-    let mut i = 20;
+    let mut i = STUN_HEADER_LEN;
     let end = msg.raw.len();
     while i + 4 <= end {
         let kind = u16::from_be_bytes([msg.raw[i], msg.raw[i + 1]]);
@@ -266,10 +275,10 @@ pub fn verify_integrity(msg: &Message, key: &[u8]) -> bool {
         if kind == A_MESSAGE_INTEGRITY {
             let mut head = msg.raw[..i].to_vec();
             // length 要覆盖到 MI 结束
-            let total = (i - 20 + 4 + 20) as u16;
+            let total = (i - STUN_HEADER_LEN + 4 + SHA1_LEN) as u16;
             head[2..4].copy_from_slice(&total.to_be_bytes());
             let want = hmac_sha1(key, &head);
-            let got = &msg.raw[i + 4..i + 4 + alen.min(20)];
+            let got = &msg.raw[i + 4..i + 4 + alen.min(SHA1_LEN)];
             return got == want;
         }
         i += 4 + alen + pad4(alen);
@@ -604,9 +613,9 @@ pub fn read_message(socket: &UdpSocket) -> anyhow::Result<(Message, SocketAddr)>
     Ok((msg, from))
 }
 
-fn rand_txid() -> [u8; 12] {
+fn rand_txid() -> [u8; STUN_TXID_LEN] {
     use rand::RngCore as _;
-    let mut t = [0u8; 12];
+    let mut t = [0u8; STUN_TXID_LEN];
     rand::thread_rng().fill_bytes(&mut t);
     t
 }
@@ -665,7 +674,7 @@ mod tests {
 
     #[test]
     fn attributes_survive_padding() {
-        let txid = [7u8; 12];
+        let txid = [7u8; STUN_TXID_LEN];
         // 3 字节的值必须补 1 字节，否则后续属性错位
         let msg = build(
             M_ALLOCATE,
@@ -689,7 +698,7 @@ mod tests {
         let msg = build(
             M_ALLOCATE,
             C_REQUEST,
-            [1u8; 12],
+            [1u8; STUN_TXID_LEN],
             &[(A_USERNAME, b"user".to_vec())],
             Some(&key),
         );
@@ -712,7 +721,13 @@ mod tests {
         // ERROR-CODE: class=4 number=1 -> 401
         let mut v = vec![0u8, 0, 4, 1];
         v.extend_from_slice(b"Unauthorized");
-        let msg = build(M_ALLOCATE, C_ERROR, [2u8; 12], &[(A_ERROR_CODE, v)], None);
+        let msg = build(
+            M_ALLOCATE,
+            C_ERROR,
+            [2u8; STUN_TXID_LEN],
+            &[(A_ERROR_CODE, v)],
+            None,
+        );
         let parsed = Message::parse(&msg).unwrap();
         assert_eq!(parsed.error_code(), Some(401));
         assert_eq!(parsed.error_reason(), "Unauthorized");

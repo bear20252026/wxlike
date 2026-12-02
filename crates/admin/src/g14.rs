@@ -339,16 +339,9 @@ fn write_via(
         Err(err) => {
             // 静态令牌试着写也是越权尝试：同样要留痕，否则"运维令牌被人捡到
             // 后试过哪些动作"这条线索根本不存在。
-            record_denial(
-                app,
-                incoming.actor(),
-                incoming.audience.as_str(),
-                resource,
-                action,
-                trace,
-                &err,
-            );
-            return Err(err);
+            let actor = incoming.actor();
+            let role = incoming.audience.as_str();
+            return Err(denial(app, actor, role, resource, action, trace, err));
         }
     };
     let caller = Caller { session };
@@ -359,45 +352,43 @@ fn write_via(
         let err = AdminError::MfaRequired(
             "G14 写操作需要 MFA 会话：请重新登录并完成动态码验证（POST /api/login）".into(),
         );
-        record_denial(
+        return Err(denial(
             app,
             &caller.session.actor,
             caller.session.role.as_str(),
             resource,
             action,
             trace,
-            &err,
-        );
-        return Err(err);
+            err,
+        ));
     }
     if let Err(err) = auth::require(caller.session.role, resource, action) {
-        record_denial(
+        return Err(denial(
             app,
             &caller.session.actor,
             caller.session.role.as_str(),
             resource,
             action,
             trace,
-            &err,
-        );
-        return Err(err);
+            err,
+        ));
     }
-    // H-08：角色够 ≠ 可以写。G14 的写入口统一要求登录时真的验过动态码；
-    // 没开 MFA / 没验码的会话只能读。
-    if !caller.session.mfa {
-        let err = AdminError::MfaRequired("G14 write requires an MFA-verified session".into());
-        record_denial(
-            app,
-            &caller.session.actor,
-            caller.session.role.as_str(),
-            resource,
-            action,
-            trace,
-            &err,
-        );
-        return Err(err);
-    }
+    // H-08：角色够 ≠ 可以写。上面已经确认 mfa，无需要求第二次。
     Ok(caller)
+}
+
+/// 记录越权尝试并原样返回错误，避免每个分支重复展开。
+fn denial(
+    app: &Shared,
+    actor: &str,
+    role: &str,
+    resource: Resource,
+    action: Action,
+    trace: &str,
+    err: AdminError,
+) -> AdminError {
+    record_denial(app, actor, role, resource, action, trace, &err);
+    err
 }
 
 /// 越权尝试落一条 `Denied` 审计。
@@ -856,46 +847,16 @@ async fn batch_suspend(
     ApiJson(body): ApiJson<BatchBody>,
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
-    let jobs = app.g14().jobs.clone();
-    let t = trace.clone();
-    let app_for_gate = app.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(
-            &app_for_gate,
-            &incoming,
-            Resource::Identity,
-            Action::Destructive,
-            &t,
-        )?;
-        Ok((caller.session.actor, caller.session.role))
-    })
+    let (actor, role, prep) = prepare_batch(
+        app.clone(),
+        incoming,
+        body.reason.clone(),
+        body.targets,
+        body.confirm,
+        trace.clone(),
+    )
     .await?;
-
-    let svc = app.g14().identity.clone();
-    let reason = body.reason.clone();
-    let targets = body.targets.clone();
-    let confirm = body.confirm.clone();
-    let actor_for_prep = actor.clone();
-    let prep = match offload(move || {
-        svc.batch_prepare(&actor_for_prep, role, &reason, &targets, confirm.as_deref())
-    })
-    .await
-    {
-        Ok(prep) => prep,
-        Err(err) => {
-            record_denial(
-                &app,
-                &actor,
-                role.as_str(),
-                Resource::Identity,
-                Action::Destructive,
-                &trace,
-                &err,
-            );
-            return Err(err);
-        }
-    };
-    let (targets, target_hash) = match prep {
+    let (targets, _target_hash) = match prep {
         crate::identity::BatchPrep::Preview(preview) => {
             return Ok(Json(
                 serde_json::json!({"trace": trace.as_ref(), "result": preview}),
@@ -906,13 +867,59 @@ async fn batch_suspend(
             target_hash,
         } => (targets, target_hash),
     };
-    let job = jobs
+    let job = app
+        .g14()
+        .jobs
         .run_batch(&actor, role, &trace, &body.reason, &targets)
         .await?;
-    let _ = target_hash;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "job": job}),
     ))
+}
+
+async fn prepare_batch(
+    app: Shared,
+    incoming: auth::AdminAuth,
+    reason: String,
+    targets: Vec<String>,
+    confirm: Option<String>,
+    trace: Arc<str>,
+) -> Result<(String, Role, crate::identity::BatchPrep)> {
+    let gate_app = app.clone();
+    let gate_trace = trace.clone();
+    let (actor, role) = offload(move || {
+        let caller = write_caller(
+            &gate_app,
+            &incoming,
+            Resource::Identity,
+            Action::Destructive,
+            &gate_trace,
+        )?;
+        Ok((caller.session.actor, caller.session.role))
+    })
+    .await?;
+
+    let svc = app.g14().identity.clone();
+    let actor_for_prep = actor.clone();
+    match offload(move || {
+        svc.batch_prepare(&actor_for_prep, role, &reason, &targets, confirm.as_deref())
+    })
+    .await
+    {
+        Ok(prep) => Ok((actor, role, prep)),
+        Err(err) => {
+            record_denial(
+                &app,
+                &actor,
+                role.as_str(),
+                Resource::Identity,
+                Action::Destructive,
+                &trace,
+                &err,
+            );
+            Err(err)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

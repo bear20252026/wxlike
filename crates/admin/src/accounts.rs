@@ -168,18 +168,8 @@ pub struct AccountStore {
     throttle: Arc<crate::throttle::LoginThrottle>,
 }
 
-impl AccountStore {
-    /// 打开（必要时创建）adminx 自己的库。这张库是 adminx 唯一允许写的地方。
-    pub fn open(path: &Path) -> Result<Self> {
-        let secrets = SecretBox::load(path)?;
-        Self::open_with_secrets(path, secrets)
-    }
-
-    fn open_with_secrets(path: &Path, secrets: SecretBox) -> Result<Self> {
-        crate::ensure_parent(path)?;
-        let conn = Connection::open(path)?;
-        conn.execute_batch(
-            r#"
+/// adminx 自己的库结构；只允许写这张库。
+const ADMIN_SCHEMA_SQL: &str = r#"
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
@@ -236,8 +226,19 @@ impl AccountStore {
                 at_ms   INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_la_at ON admin_login_attempts(at_ms);
-            "#,
-        )?;
+"#;
+
+impl AccountStore {
+    /// 打开（必要时创建）adminx 自己的库。这张库是 adminx 唯一允许写的地方。
+    pub fn open(path: &Path) -> Result<Self> {
+        let secrets = SecretBox::load(path)?;
+        Self::open_with_secrets(path, secrets)
+    }
+
+    fn open_with_secrets(path: &Path, secrets: SecretBox) -> Result<Self> {
+        crate::ensure_parent(path)?;
+        let conn = Connection::open(path)?;
+        conn.execute_batch(ADMIN_SCHEMA_SQL)?;
         // H-13：启动时就把所有已加密 TOTP 解一遍。key 丢失/拿错/密文损坏
         // 必须在这里失败，而不是等管理员登录到一半再 500；也避免“换了新
         // key 还照常启动”把旧 seed 永久锁死却不自知。

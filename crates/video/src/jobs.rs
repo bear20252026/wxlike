@@ -1041,54 +1041,61 @@ pub async fn deliver_callback_signed_to(
     let url = url.to_string();
     let token = token.map(str::to_string);
     let pinned = pinned.to_vec();
-    let host = url_host(&url);
-    let sent = tokio::task::spawn_blocking(move || -> Result<Sent, String> {
-        // ureq 3：超时是 agent 级配置（顺带白拿连接池），body 用 `send()`。
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_millis(CALLBACK_TIMEOUT_MS)))
-            // 4xx/5xx 不当错误：状态码要交给 `classify_status` 分流
-            // （429 是限流、5xx 才重试），当成错误就分不出来了。
-            .http_status_as_error(false)
-            // **不跟随重定向**（issue #8）：跟随等于把"目标白名单"交给对端决定。
-            // ureq 2 对 POST 本来就不跟；3 默认会跟（还把 POST 改成 GET），
-            // 所以这里显式关掉，顺便让 3xx 落回 `classify_status` 的永久档。
-            .max_redirects(0)
-            // 出站回调不能吃环境里的 HTTP(S)_PROXY：代理会自己解析目标，
-            // 我们固定的 IP/白名单就失效了。回调要么直连，要么显式配置。
-            .proxy(None)
-            .build();
-        let agent: ureq::Agent = if pinned.is_empty() {
-            config.into()
-        } else {
-            ureq::Agent::with_parts(
-                config,
-                ureq::unversioned::transport::DefaultConnector::default(),
-                PinnedResolver {
-                    host,
-                    addrs: pinned,
-                },
-            )
-        };
-        let mut request = agent.post(&url).header("content-type", "application/json");
-        if let Some(token) = token.as_deref() {
-            request = request.header(CALLBACK_TOKEN_HEADER, token);
-        }
-        match request.send(json.as_str()) {
-            Ok(response) => Ok(Sent::Status(response.status().as_u16())),
-            Err(ureq::Error::BadUri(_)) => {
-                // 配置错误重试一万次也是错的
-                Ok(Sent::Unusable("callback url is unusable".to_string()))
-            }
-            Err(err) => Ok(Sent::Transport(format!("callback transport: {err}"))),
-        }
-    })
-    .await;
+    let sent =
+        tokio::task::spawn_blocking(move || send_callback_blocking(url, json, token, pinned)).await;
     match sent {
         Err(err) => Delivery::Retryable(format!("callback task: {err}")),
         Ok(Err(err)) => Delivery::Retryable(err),
         Ok(Ok(Sent::Unusable(message))) => Delivery::Permanent(message),
         Ok(Ok(Sent::Transport(message))) => Delivery::Retryable(message),
         Ok(Ok(Sent::Status(status))) => classify_status(status),
+    }
+}
+
+fn send_callback_blocking(
+    url: String,
+    json: String,
+    token: Option<String>,
+    pinned: Vec<std::net::IpAddr>,
+) -> Result<Sent, String> {
+    let host = url_host(&url);
+    // ureq 3：超时是 agent 级配置（顺带白拿连接池），body 用 `send()`。
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(CALLBACK_TIMEOUT_MS)))
+        // 4xx/5xx 不当错误：状态码要交给 `classify_status` 分流
+        // （429 是限流、5xx 才重试），当成错误就分不出来了。
+        .http_status_as_error(false)
+        // **不跟随重定向**（issue #8）：跟随等于把"目标白名单"交给对端决定。
+        // ureq 2 对 POST 本来就不跟；3 默认会跟（还把 POST 改成 GET），
+        // 所以这里显式关掉，顺便让 3xx 落回 `classify_status` 的永久档。
+        .max_redirects(0)
+        // 出站回调不能吃环境里的 HTTP(S)_PROXY：代理会自己解析目标，
+        // 我们固定的 IP/白名单就失效了。回调要么直连，要么显式配置。
+        .proxy(None)
+        .build();
+    let agent: ureq::Agent = if pinned.is_empty() {
+        config.into()
+    } else {
+        ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            PinnedResolver {
+                host,
+                addrs: pinned,
+            },
+        )
+    };
+    let mut request = agent.post(&url).header("content-type", "application/json");
+    if let Some(token) = token.as_deref() {
+        request = request.header(CALLBACK_TOKEN_HEADER, token);
+    }
+    match request.send(json.as_str()) {
+        Ok(response) => Ok(Sent::Status(response.status().as_u16())),
+        Err(ureq::Error::BadUri(_)) => {
+            // 配置错误重试一万次也是错的
+            Ok(Sent::Unusable("callback url is unusable".to_string()))
+        }
+        Err(err) => Ok(Sent::Transport(format!("callback transport: {err}"))),
     }
 }
 
@@ -1332,6 +1339,18 @@ async fn read_callback_field(
     Ok(())
 }
 
+async fn read_source_field(
+    field: axum::extract::multipart::Field<'_>,
+    source: &mut Option<(UploadTemp, u64)>,
+    store: &VideoStore,
+) -> Result<(), String> {
+    if source.is_some() {
+        return Err("duplicate `bytes` field".into());
+    }
+    *source = Some(crate::stage_field(field, store.root()).await?);
+    Ok(())
+}
+
 /// 一次遍历把 `bytes` 与可选的 `callback_url` 都读出来。视频字段直接流式
 /// 落到临时文件，不读成 `Vec<u8>`；重复出现直接报错（否则静默丢第一份）。
 async fn read_job_fields(
@@ -1349,10 +1368,7 @@ async fn read_job_fields(
         match name.as_str() {
             // `file` 是 `bytes` 的别名（与 `/api/video` 同一收宽口径）
             "bytes" | "file" => {
-                if source.is_some() {
-                    return Err("duplicate `bytes` field".into());
-                }
-                source = Some(crate::stage_field(field, store.root()).await?);
+                read_source_field(field, &mut source, store).await?;
             }
             "callback_url" => read_callback_field(field, &mut callback_url).await?,
             other => return Err(format!("unexpected field `{other}`")),

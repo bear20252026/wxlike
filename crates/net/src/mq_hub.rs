@@ -256,15 +256,16 @@ impl PreauthBudget {
 
 impl Drop for PreauthPermit {
     fn drop(&mut self) {
-        if let Some(addr) = self.ip {
-            if let Ok(mut counts) = self.budget.per_ip.lock() {
-                if let Some(held) = counts.get_mut(&addr) {
-                    *held = held.saturating_sub(1);
-                    if *held == 0 {
-                        counts.remove(&addr);
-                    }
-                }
-            }
+        let Some(addr) = self.ip else { return };
+        let Ok(mut counts) = self.budget.per_ip.lock() else {
+            return;
+        };
+        let Some(held) = counts.get_mut(&addr) else {
+            return;
+        };
+        *held = held.saturating_sub(1);
+        if *held == 0 {
+            counts.remove(&addr);
         }
     }
 }
@@ -823,29 +824,7 @@ async fn deliver_bytes(state: &Arc<HubState>, bytes: &[u8]) -> anyhow::Result<()
         Ok(WireFrame::RoutedMsg {
             source_hub,
             envelope,
-        }) => {
-            // 先真正写进实时连接/离线队列，再向源 hub 发回执。回执发布失败
-            // 返回 Err，消费循环不 ack，目标 hub 的可靠队列会重投；客户端按
-            // msg_id 去重，重投不会变成重复消息。
-            deliver_envelope(state, &envelope).await?;
-            if envelope.msg_id != NO_MSG_ID {
-                let msg_key = hex::encode(envelope.msg_id);
-                for recipient in &envelope.to {
-                    let receipt = WireFrame::DeliveryReceipt {
-                        msg_key: msg_key.clone(),
-                        recipient: recipient.clone(),
-                    }
-                    .to_bytes()?;
-                    state
-                        .router
-                        .mq
-                        .publish(&hub_queue(&source_hub), receipt)
-                        .await
-                        .context("publish delivery receipt")?;
-                }
-            }
-            Ok(())
-        }
+        }) => deliver_routed(state, &source_hub, &envelope).await,
         Ok(WireFrame::DeliveryReceipt { msg_key, recipient }) => {
             // 源 hub：目标 hub 已经写成功或落盘，才退休 outbox 里的这个收件人。
             mark_content_delivered(state, &msg_key, &recipient);
@@ -860,6 +839,36 @@ async fn deliver_bytes(state: &Arc<HubState>, bytes: &[u8]) -> anyhow::Result<()
     }
 }
 
+async fn deliver_routed(
+    state: &Arc<HubState>,
+    source_hub: &str,
+    envelope: &Envelope,
+) -> anyhow::Result<()> {
+    // 先真正写进实时连接/离线队列，再向源 hub 发回执。回执发布失败
+    // 返回 Err，消费循环不 ack，目标 hub 的可靠队列会重投；客户端按
+    // msg_id 去重，重投不会变成重复消息。
+    deliver_envelope(state, envelope).await?;
+    if envelope.msg_id == NO_MSG_ID {
+        return Ok(());
+    }
+    let msg_key = hex::encode(envelope.msg_id);
+    for recipient in &envelope.to {
+        let receipt = WireFrame::DeliveryReceipt {
+            msg_key: msg_key.clone(),
+            recipient: recipient.clone(),
+        }
+        .to_bytes()?;
+        state
+            .router
+            .mq
+            .publish(&hub_queue(source_hub), receipt)
+            .await
+            .context("publish delivery receipt")?;
+    }
+    Ok(())
+}
+
+/// 把一条已解码的信封投到本 hub 的收件人；空 `to` 走尽力广播。
 /// 把一条已解码的信封投到本 hub 的收件人；空 `to` 走尽力广播。
 async fn deliver_envelope(state: &Arc<HubState>, env: &Envelope) -> anyhow::Result<()> {
     if env.to.is_empty() {
@@ -1341,6 +1350,33 @@ async fn admit_content(state: &Arc<HubState>, user_id: &str) -> bool {
     allowed
 }
 
+async fn acquire_preauth(state: &Arc<HubState>, conn: &PeerConn) -> anyhow::Result<PreauthPermit> {
+    match state.preauth.try_acquire(conn.peer_ip()) {
+        Ok(permit) => Ok(permit),
+        Err(limit) => {
+            state.metrics.limit_dropped(limit);
+            reject_hello(conn, "too many unauthenticated connections").await;
+            anyhow::bail!("pre-auth connection budget exhausted");
+        }
+    }
+}
+
+async fn read_hello(state: &Arc<HubState>, conn: &PeerConn) -> anyhow::Result<Hello> {
+    match tokio::time::timeout(
+        Duration::from_millis(state.limits.handshake_timeout_ms.max(1)),
+        accept_hello(state, conn),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            state.metrics.limit_dropped("handshake_timeout");
+            reject_hello(conn, "handshake timed out").await;
+            anyhow::bail!("handshake deadline exceeded");
+        }
+    }
+}
+
 async fn serve_transport(
     state: Arc<HubState>,
     conn: PeerConn,
@@ -1349,27 +1385,8 @@ async fn serve_transport(
     let conn_id = state
         .next_conn
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let preauth = match state.preauth.try_acquire(conn.peer_ip()) {
-        Ok(permit) => permit,
-        Err(limit) => {
-            state.metrics.limit_dropped(limit);
-            reject_hello(&conn, "too many unauthenticated connections").await;
-            anyhow::bail!("pre-auth connection budget exhausted");
-        }
-    };
-    let hello = match tokio::time::timeout(
-        Duration::from_millis(state.limits.handshake_timeout_ms.max(1)),
-        accept_hello(&state, &conn),
-    )
-    .await
-    {
-        Ok(result) => result?,
-        Err(_) => {
-            state.metrics.limit_dropped("handshake_timeout");
-            reject_hello(&conn, "handshake timed out").await;
-            anyhow::bail!("handshake deadline exceeded");
-        }
-    };
+    let preauth = acquire_preauth(&state, &conn).await?;
+    let hello = read_hello(&state, &conn).await?;
     let identity = authenticate_hello(&state, &conn, &hello).await?;
     let user_id = identity.user_id.clone();
     let generation =
@@ -2460,6 +2477,19 @@ enum RouteOutcome {
     RemoteQueued,
 }
 
+/// 内容帧多包一层，把源 hub 带给目标；目标写完/落盘后发回执。
+/// 没有 msg_id 的瞬时帧不包，避免无意义的回执。
+fn routed_payload(source_hub: &str, frame: &[u8]) -> anyhow::Result<Vec<u8>> {
+    match WireFrame::from_bytes(frame) {
+        Ok(WireFrame::Msg(env)) if env.msg_id != NO_MSG_ID => Ok(WireFrame::RoutedMsg {
+            source_hub: source_hub.to_string(),
+            envelope: env,
+        }
+        .to_bytes()?),
+        _ => Ok(frame.to_vec()),
+    }
+}
+
 async fn deliver_via_route(
     state: &Arc<HubState>,
     user: &str,
@@ -2472,16 +2502,7 @@ async fn deliver_via_route(
             Ok(RouteOutcome::Delivered)
         }
         Some(h) => {
-            // 内容帧多包一层，把源 hub 带给目标；目标写完/落盘后发回执。
-            // 没有 msg_id 的瞬时帧不包，避免无意义的回执。
-            let payload = match WireFrame::from_bytes(frame) {
-                Ok(WireFrame::Msg(env)) if env.msg_id != NO_MSG_ID => WireFrame::RoutedMsg {
-                    source_hub: state.hub_id.clone(),
-                    envelope: env,
-                }
-                .to_bytes()?,
-                _ => frame.to_vec(),
-            };
+            let payload = routed_payload(&state.hub_id, frame)?;
             state.router.mq.publish(&hub_queue(&h), payload).await?;
             Ok(RouteOutcome::RemoteQueued)
         }
@@ -2622,36 +2643,40 @@ async fn route_envelope(
     park_offline: bool,
 ) -> anyhow::Result<()> {
     if env.to.is_empty() {
-        // broadcast: everyone local (minus the sender) plus every other hub
-        deliver_local(state, env).await;
-        let frame = WireFrame::Msg(env.clone()).to_bytes()?;
-        // 一个 hub 的 backlog 额度满，不该把后面还在额度内的 hub 一起饿死：
-        // 逐个投，记下第一个错误，投完再把错误抛给调用方（发布计数/重试交给
-        // 上层，这里不吞错）。
-        let mut first_err: Option<anyhow::Error> = None;
-        for other in state.router.routes.list_hubs().await? {
-            if other == state.hub_id {
-                continue;
-            }
-            if let Err(err) = state
-                .router
-                .mq
-                .publish(&hub_queue(&other), frame.clone())
-                .await
-            {
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
-        }
-        if let Some(err) = first_err {
-            return Err(err);
-        }
-        return Ok(());
+        return broadcast_envelope(state, env).await;
     }
     // directed traffic uses the same per-recipient path as group fan-out:
     // concurrent writes, parked when the recipient is nowhere online
     fanout(state, env, &env.to, park_offline).await
+}
+
+async fn broadcast_envelope(state: &Arc<HubState>, env: &Envelope) -> anyhow::Result<()> {
+    // broadcast: everyone local (minus the sender) plus every other hub
+    deliver_local(state, env).await;
+    let frame = WireFrame::Msg(env.clone()).to_bytes()?;
+    // 一个 hub 的 backlog 额度满，不该把后面还在额度内的 hub 一起饿死：
+    // 逐个投，记下第一个错误，投完再把错误抛给调用方（发布计数/重试交给
+    // 上层，这里不吞错）。
+    let mut first_err: Option<anyhow::Error> = None;
+    for other in state.router.routes.list_hubs().await? {
+        if other == state.hub_id {
+            continue;
+        }
+        if let Err(err) = state
+            .router
+            .mq
+            .publish(&hub_queue(&other), frame.clone())
+            .await
+        {
+            if first_err.is_none() {
+                first_err = Some(err);
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Write to every local connection except the sender's. Multi-device: each

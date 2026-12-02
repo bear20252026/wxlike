@@ -78,6 +78,13 @@ impl TurnConfig {
 const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
 
+/// STUN 固定头长度（type/len/cookie/txid）。
+const STUN_HEADER_LEN: usize = 20;
+/// STUN transaction id 长度。
+const STUN_TXID_LEN: usize = 12;
+/// XOR-MAPPED-ADDRESS 的 IPv6 地址段长度。
+const XOR_ADDR_V6_LEN: usize = 20;
+
 fn crc32(data: &[u8]) -> u32 {
     // RFC 5389 §15.4 (same polynomial as the STUN fingerprint)
     let mut crc: u32 = 0;
@@ -95,7 +102,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Builds a STUN Binding Request with the RFC fingerprint attribute.
-pub fn binding_request(transaction_id: [u8; 12]) -> Vec<u8> {
+pub fn binding_request(transaction_id: [u8; STUN_TXID_LEN]) -> Vec<u8> {
     let mut msg = Vec::with_capacity(28);
     msg.extend_from_slice(&0x0001_u16.to_be_bytes()); // BINDING REQUEST
     msg.extend_from_slice(&0u16.to_be_bytes()); // length, patched below
@@ -105,7 +112,7 @@ pub fn binding_request(transaction_id: [u8; 12]) -> Vec<u8> {
     let mut attr = vec![0x80, 0x28, 0x00, 0x04];
     attr.extend_from_slice(&crc32(&msg).to_be_bytes());
     msg.extend_from_slice(&attr);
-    let len = (msg.len() - 20) as u16;
+    let len = (msg.len() - STUN_HEADER_LEN) as u16;
     msg[2..4].copy_from_slice(&len.to_be_bytes());
     msg
 }
@@ -126,10 +133,10 @@ fn xor_mapped_address(body: &[u8], alen: usize) -> Option<SocketAddr> {
                 xport,
             )))
         }
-        0x02 if alen >= 20 => {
+        0x02 if alen >= XOR_ADDR_V6_LEN => {
             let mut octets = [0u8; 16];
             octets[..4].copy_from_slice(&MAGIC_COOKIE);
-            octets[4..].copy_from_slice(&body[4..20]);
+            octets[4..].copy_from_slice(&body[4..XOR_ADDR_V6_LEN]);
             Some(SocketAddr::from((
                 std::net::IpAddr::V6(octets.into()),
                 xport,
@@ -141,7 +148,7 @@ fn xor_mapped_address(body: &[u8], alen: usize) -> Option<SocketAddr> {
 
 /// Parses a Binding Response for XOR-MAPPED-ADDRESS.
 pub fn parse_xor_mapped_address(response: &[u8]) -> Option<SocketAddr> {
-    if response.len() < 20 {
+    if response.len() < STUN_HEADER_LEN {
         return None;
     }
     if response[0..2] != 0x0101_u16.to_be_bytes() {
@@ -150,7 +157,7 @@ pub fn parse_xor_mapped_address(response: &[u8]) -> Option<SocketAddr> {
     if response[4..8] != MAGIC_COOKIE {
         return None;
     }
-    let mut offset = 20;
+    let mut offset = STUN_HEADER_LEN;
     while offset + 4 <= response.len() {
         let atype = u16::from_be_bytes([response[offset], response[offset + 1]]);
         let alen = u16::from_be_bytes([response[offset + 2], response[offset + 3]]) as usize;
@@ -180,7 +187,7 @@ pub fn stun_bind(
         UdpSocket::bind("[::]:0")?
     };
     local.connect(server)?;
-    let mut tid = [0u8; 12];
+    let mut tid = [0u8; STUN_TXID_LEN];
     {
         use rand::RngCore as _;
         rand::thread_rng().fill_bytes(&mut tid);
@@ -191,7 +198,7 @@ pub fn stun_bind(
     loop {
         let n = local.recv(&mut buf)?;
         // ignore responses for other transactions: match the id
-        if n >= 20 && buf[8..20] == tid[..] {
+        if n >= STUN_HEADER_LEN && buf[8..STUN_HEADER_LEN] == tid[..] {
             let reflexive = parse_xor_mapped_address(&buf[..n]).ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "no xor-mapped-address")
             })?;
@@ -227,12 +234,16 @@ mod tests {
 
     #[test]
     fn binding_request_well_formed() {
-        let msg = binding_request([7; 12]);
+        let msg = binding_request([7; STUN_TXID_LEN]);
         assert_eq!(u16::from_be_bytes([msg[0], msg[1]]), 0x0001);
         assert_eq!(&msg[4..8], &MAGIC_COOKIE);
-        assert_eq!(&msg[8..20], &[7; 12]);
+        assert_eq!(&msg[8..20], &[7; STUN_TXID_LEN]);
         let declared = u16::from_be_bytes([msg[2], msg[3]]) as usize;
-        assert_eq!(declared, msg.len() - 20, "length covers the attributes");
+        assert_eq!(
+            declared,
+            msg.len() - STUN_HEADER_LEN,
+            "length covers the attributes"
+        );
         // last attribute is the fingerprint
         assert_eq!(
             &msg[msg.len() - 8..msg.len() - 4],
@@ -247,7 +258,7 @@ mod tests {
         resp.extend_from_slice(&0x0101_u16.to_be_bytes());
         resp.extend_from_slice(&12u16.to_be_bytes()); // attr bytes
         resp.extend_from_slice(&MAGIC_COOKIE);
-        resp.extend_from_slice(&[1; 12]);
+        resp.extend_from_slice(&[1; STUN_TXID_LEN]);
         resp.extend_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
         resp.extend_from_slice(&8u16.to_be_bytes());
         resp.extend_from_slice(&[0]); // reserved
@@ -278,7 +289,7 @@ mod tests {
         resp.extend_from_slice(&0x0101_u16.to_be_bytes());
         resp.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
         resp.extend_from_slice(&MAGIC_COOKIE);
-        resp.extend_from_slice(&[0x5A; 12]);
+        resp.extend_from_slice(&[0x5A; STUN_TXID_LEN]);
         resp.extend_from_slice(&attrs);
         resp
     }
@@ -316,7 +327,11 @@ mod tests {
             (0x8003, vec![3, 3, 3]),
         ];
         let resp = success_response(&prefix, addr);
-        assert_eq!((resp.len() - 20) % 4, 0, "wire 上的属性区必须 4 字节对齐");
+        assert_eq!(
+            (resp.len() - STUN_HEADER_LEN) % 4,
+            0,
+            "wire 上的属性区必须 4 字节对齐"
+        );
 
         let parsed = Message::parse(&resp).expect("turn 解析器应接受同一份编码");
         assert_eq!(parsed.attr(0x8001), Some(&[1u8][..]));
@@ -334,7 +349,7 @@ mod tests {
         assert!(parse_xor_mapped_address(&[0u8; 30]).is_none());
         // error response class
         let mut resp = vec![0x01, 0x11, 0, 0, 0x21, 0x12, 0xA4, 0x42];
-        resp.extend_from_slice(&[0u8; 12]);
+        resp.extend_from_slice(&[0u8; STUN_TXID_LEN]);
         assert!(parse_xor_mapped_address(&resp).is_none());
     }
 }

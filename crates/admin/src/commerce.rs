@@ -595,28 +595,10 @@ impl CommerceService {
         let order = self.order(scope, order_id)?.ok_or(AdminError::NotFound)?;
         validate_refund_request(order.amount_cents, amount_cents, reason, idem)?;
         let conn = self.store.lock();
-        if let Ok(existing) = conn.query_row(
-            "SELECT id, order_id, amount_cents, state, reason, requested_by, approved_by, \
-             second_approver, created_at, updated_at FROM g14_refund WHERE idem = ?1",
-            [idem],
-            row_to_refund,
-        ) {
+        if let Some(existing) = refund_by_idem(&conn, idem)? {
             return Ok(existing);
         }
-        // H-11：同一订单的未结/已结退款总额不能超过订单金额。查询与插入
-        // 在同一把 SQLite 锁里，避免两个不同 idem 的申请并发穿透单笔校验。
-        let already_refunded: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(amount_cents), 0) FROM g14_refund \
-             WHERE order_id = ?1 AND state IN ('pending','partially_approved','processing','approved')",
-            [order.id.as_str()],
-            |row| row.get(0),
-        )?;
-        if already_refunded.saturating_add(amount_cents) > order.amount_cents {
-            return Err(AdminError::bad_input(format!(
-                "累计退款 {} + 本笔 {} 超过订单金额 {} 分",
-                already_refunded, amount_cents, order.amount_cents
-            )));
-        }
+        ensure_refund_capacity(&conn, &order, amount_cents)?;
         let now = now_ms();
         let refund = Refund {
             id: format!("rf_{}", wxlike_platform::random_hex(8)),
@@ -663,20 +645,9 @@ impl CommerceService {
         refund_id: &str,
         note: &str,
     ) -> Result<Refund> {
-        let svc = self.clone();
-        let (actor, trace, refund_id, note) = (
-            actor.to_string(),
-            trace.to_string(),
-            refund_id.to_string(),
-            note.to_string(),
-        );
-        let (a, t, rid, n) = (
-            actor.clone(),
-            trace.clone(),
-            refund_id.clone(),
-            note.clone(),
-        );
-        let prepared = offload(move || svc.approve_refund_prepare(&a, role, &t, &rid, &n)).await?;
+        let prepared = self
+            .approve_refund_prepare_async(actor, role, trace, refund_id, note)
+            .await?;
         let (refund, first, second, needs_two, apply) = match prepared {
             RefundPrep::Done(refund) => return Ok(refund),
             RefundPrep::Proceed {
@@ -693,11 +664,86 @@ impl CommerceService {
         } else {
             "partially_approved"
         };
+        let reserved = self
+            .reserve_refund_async(&refund, &first, &second, reserve_state)
+            .await?;
+        if !reserved {
+            return Err(AdminError::bad_input(
+                "退款状态已被其他审批改变，请刷新后重试",
+            ));
+        }
+
+        let (state, reference) = self.apply_refund_decision(apply, actor, &refund).await?;
+
+        self.finish_approved_refund(
+            actor,
+            role,
+            trace,
+            refund_id,
+            note,
+            refund,
+            first,
+            second,
+            needs_two,
+            reserve_state,
+            state,
+            reference,
+        )
+        .await
+    }
+
+    async fn apply_refund_decision(
+        &self,
+        apply: bool,
+        actor: &str,
+        refund: &Refund,
+    ) -> Result<(&'static str, String)> {
+        if !apply {
+            return Ok(("partially_approved", String::new()));
+        }
+        match self
+            .port
+            .apply_refund(actor, &refund.id, &refund.order_id, refund.amount_cents)
+            .await
+        {
+            Ok(reference) => Ok(("approved", reference)),
+            Err(err) => {
+                self.mark_refund_apply_failed(&refund.id);
+                Err(err)
+            }
+        }
+    }
+
+    async fn approve_refund_prepare_async(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        refund_id: &str,
+        note: &str,
+    ) -> Result<RefundPrep> {
+        let svc = self.clone();
+        let (actor, trace, refund_id, note) = (
+            actor.to_string(),
+            trace.to_string(),
+            refund_id.to_string(),
+            note.to_string(),
+        );
+        offload(move || svc.approve_refund_prepare(&actor, role, &trace, &refund_id, &note)).await
+    }
+
+    async fn reserve_refund_async(
+        &self,
+        refund: &Refund,
+        first: &Option<String>,
+        second: &Option<String>,
+        reserve_state: &'static str,
+    ) -> Result<bool> {
         let svc = self.clone();
         let (rid, from_state) = (refund.id.clone(), refund.state.clone());
         let (ef, es) = (refund.approved_by.clone(), refund.second_approver.clone());
         let (nf, ns) = (first.clone(), second.clone());
-        let reserved = offload(move || {
+        offload(move || {
             svc.reserve_refund(
                 &rid,
                 &from_state,
@@ -708,30 +754,32 @@ impl CommerceService {
                 reserve_state,
             )
         })
-        .await?;
-        if !reserved {
-            return Err(AdminError::bad_input(
-                "退款状态已被其他审批改变，请刷新后重试",
-            ));
-        }
+        .await
+    }
 
-        let (state, reference) = if apply {
-            match self
-                .port
-                .apply_refund(&actor, &refund.id, &refund.order_id, refund.amount_cents)
-                .await
-            {
-                Ok(reference) => ("approved", reference),
-                Err(err) => {
-                    self.mark_refund_apply_failed(&refund.id);
-                    return Err(err);
-                }
-            }
-        } else {
-            ("partially_approved", String::new())
-        };
-
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_approved_refund(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        refund_id: &str,
+        note: &str,
+        refund: Refund,
+        first: Option<String>,
+        second: Option<String>,
+        needs_two: bool,
+        reserve_state: &'static str,
+        state: &'static str,
+        reference: String,
+    ) -> Result<Refund> {
         let svc = self.clone();
+        let (actor, trace, refund_id, note) = (
+            actor.to_string(),
+            trace.to_string(),
+            refund_id.to_string(),
+            note.to_string(),
+        );
         offload(move || {
             svc.approve_refund_finish(
                 &actor,
@@ -1133,6 +1181,43 @@ fn redeem_value(conn: &rusqlite::Connection, card_id: &str, order_id: &str) -> R
         ));
     }
     Ok(face)
+}
+
+/// 同一 idem 重放返回原单；只有“确实没有”才返回 None，
+/// 数据库损坏/锁失败必须冒泡，不能静默当成新申请。
+fn refund_by_idem(conn: &rusqlite::Connection, idem: &str) -> Result<Option<Refund>> {
+    match conn.query_row(
+        "SELECT id, order_id, amount_cents, state, reason, requested_by, approved_by, \
+         second_approver, created_at, updated_at FROM g14_refund WHERE idem = ?1",
+        [idem],
+        row_to_refund,
+    ) {
+        Ok(refund) => Ok(Some(refund)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// H-11：同一订单的未结/已结退款总额不能超过订单金额。
+/// 查询与插入在同一把 SQLite 锁里，避免两个不同 idem 的申请并发穿透单笔校验。
+fn ensure_refund_capacity(
+    conn: &rusqlite::Connection,
+    order: &Order,
+    amount_cents: i64,
+) -> Result<()> {
+    let already_refunded: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(amount_cents), 0) FROM g14_refund \
+         WHERE order_id = ?1 AND state IN ('pending','partially_approved','processing','approved')",
+        [order.id.as_str()],
+        |row| row.get(0),
+    )?;
+    if already_refunded.saturating_add(amount_cents) > order.amount_cents {
+        return Err(AdminError::bad_input(format!(
+            "累计退款 {} + 本笔 {} 超过订单金额 {} 分",
+            already_refunded, amount_cents, order.amount_cents
+        )));
+    }
+    Ok(())
 }
 
 fn validate_refund_request(

@@ -183,15 +183,7 @@ impl ScopeSet {
                 let Some(selector) = selector_intersection(&left.selector, &right.selector) else {
                     continue;
                 };
-                if !entries
-                    .iter()
-                    .any(|e| e.class == left.class && e.selector == selector)
-                {
-                    entries.push(Scope {
-                        class: left.class,
-                        selector,
-                    });
-                }
+                push_unique_scope(&mut entries, left.class, selector);
             }
         }
         ScopeSet {
@@ -201,6 +193,17 @@ impl ScopeSet {
     }
 }
 
+fn push_unique_scope(entries: &mut Vec<Scope>, class: ScopeClass, selector: String) {
+    if entries
+        .iter()
+        .any(|entry| entry.class == class && entry.selector == selector)
+    {
+        return;
+    }
+    entries.push(Scope { class, selector });
+}
+
+/// 两个选择器的语义交集；算不出精确交集时返回 `None`（保守拒绝）。
 /// 两个选择器的语义交集；算不出精确交集时返回 `None`（保守拒绝）。
 ///
 /// 常见形态（`*`、精确资源、`prefix*`）给出精确结果；两个复杂 glob

@@ -600,6 +600,47 @@ pub struct PrivacyService {
 }
 
 /// 令牌只回一次，库里只存哈希。
+fn ensure_pending(current: &PrivacyRequest) -> Result<()> {
+    if current.state != "pending" {
+        return Err(AdminError::bad_input(format!(
+            "请求状态是 {}：只有 pending 能标记交付",
+            current.state
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_domain_ready(refreshed: &PrivacyRequest) -> Result<()> {
+    if refreshed.domain_state != "done" {
+        return Err(AdminError::bad_input(format!(
+            "域侧作业还在 {}：导出未完成 / 数据未清理前不能标记交付",
+            if refreshed.domain_state.is_empty() {
+                "未发起"
+            } else {
+                refreshed.domain_state.as_str()
+            }
+        )));
+    }
+    if !refreshed.artifact_ready {
+        return Err(AdminError::bad_input(
+            "域侧作业 done 但没有产物：拒绝把空结果当交付",
+        ));
+    }
+    Ok(())
+}
+
+fn fulfillment_note(note: &str, refreshed: &PrivacyRequest) -> String {
+    let evidence = format!(
+        "domain_job={} state=done artifact_sha={} bytes={}",
+        refreshed.domain_job_id, refreshed.artifact_sha, refreshed.artifact_bytes
+    );
+    if note.trim().is_empty() {
+        evidence
+    } else {
+        format!("{} | {}", note.trim(), evidence)
+    }
+}
+
 fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
@@ -629,7 +670,20 @@ impl PrivacyService {
         kind: PrivacyKind,
         reason: &str,
     ) -> Result<(PrivacyRequest, String)> {
-        // 删除是破坏性动作；导出要专门的 PII 权限。
+        let (request, token) = self.prepare_request(actor, role, user_id, kind, reason)?;
+        self.insert_request(&request, &token).await?;
+        self.start_request(actor, role, trace, request, token, kind)
+            .await
+    }
+
+    fn prepare_request(
+        &self,
+        actor: &str,
+        role: Role,
+        user_id: &str,
+        kind: PrivacyKind,
+        reason: &str,
+    ) -> Result<(PrivacyRequest, String)> {
         let action = match kind {
             PrivacyKind::Export => Action::ExportPii,
             PrivacyKind::Delete => Action::Destructive,
@@ -661,13 +715,26 @@ impl PrivacyService {
             artifact_ready: false,
             claimed_at: None,
         };
-        let insert = request.clone();
-        let token_for_db = token.clone();
-        self.store
-            .blocking(move |c| insert_privacy_row(c, &insert, &token_for_db))
-            .await?;
+        Ok((request, token))
+    }
 
-        // 真发起。域侧不可达 → 删掉刚写的票据：不能留一条"排队中"却永远不动的记录。
+    async fn insert_request(&self, request: &PrivacyRequest, token: &str) -> Result<()> {
+        let request = request.clone();
+        let token = token.to_string();
+        self.store
+            .blocking(move |c| insert_privacy_row(c, &request, &token))
+            .await
+    }
+
+    async fn start_request(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        request: PrivacyRequest,
+        token: String,
+        kind: PrivacyKind,
+    ) -> Result<(PrivacyRequest, String)> {
         match self
             .port
             .start(&request.user_id, kind, actor, &request.note, trace)
@@ -699,30 +766,46 @@ impl PrivacyService {
                 Ok((stored, token))
             }
             Err(err) => {
-                let id = request.id.clone();
-                let _ = self
-                    .store
-                    .blocking(move |c| {
-                        c.execute("DELETE FROM g14_privacy_request WHERE id = ?1", [&id])?;
-                        Ok(())
-                    })
-                    .await;
-                let _ = self.audit.append(
-                    Draft::new(
-                        actor,
-                        role.as_str(),
-                        "privacy.request",
-                        "privacy_request",
-                        &request.id,
-                    )
-                    .reason(request.note.clone())
-                    .trace(trace)
-                    .outcome(Outcome::Failed)
-                    .after(serde_json::json!({"error": err.to_string()})),
-                );
+                self.discard_request(&request.id).await;
+                self.audit_failed_request(actor, role, trace, &request, &err);
                 Err(err)
             }
         }
+    }
+
+    async fn discard_request(&self, id: &str) {
+        let id = id.to_string();
+        let _ = self
+            .store
+            .blocking(move |c| {
+                c.execute("DELETE FROM g14_privacy_request WHERE id = ?1", [&id])?;
+                Ok(())
+            })
+            .await;
+    }
+
+    fn audit_failed_request(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        request: &PrivacyRequest,
+        err: &AdminError,
+    ) {
+        // 审计是旁路：写失败不能覆盖真正的域侧错误（与原实现一致）。
+        let _ = self.audit.append(
+            Draft::new(
+                actor,
+                role.as_str(),
+                "privacy.request",
+                "privacy_request",
+                &request.id,
+            )
+            .reason(request.note.clone())
+            .trace(trace)
+            .outcome(Outcome::Failed)
+            .after(serde_json::json!({"error": err.to_string()})),
+        );
     }
 
     /// 复读域侧终态；`done` 时把产物原文取回并落证据（摘要 + 体积 + 字节）。
@@ -799,38 +882,22 @@ impl PrivacyService {
         auth::require(role, Resource::Privacy, Action::Write)?;
         crate::upstream::check_target(id)?;
         let current = self.get_async(id).await?.ok_or(AdminError::NotFound)?;
-        if current.state != "pending" {
-            return Err(AdminError::bad_input(format!(
-                "请求状态是 {}：只有 pending 能标记交付",
-                current.state
-            )));
-        }
+        ensure_pending(&current)?;
         let refreshed = self.refresh(id).await?;
-        if refreshed.domain_state != "done" {
-            return Err(AdminError::bad_input(format!(
-                "域侧作业还在 {}：导出未完成 / 数据未清理前不能标记交付",
-                if refreshed.domain_state.is_empty() {
-                    "未发起"
-                } else {
-                    refreshed.domain_state.as_str()
-                }
-            )));
-        }
-        if !refreshed.artifact_ready {
-            return Err(AdminError::bad_input(
-                "域侧作业 done 但没有产物：拒绝把空结果当交付",
-            ));
-        }
+        ensure_domain_ready(&refreshed)?;
+        let merged = fulfillment_note(note, &refreshed);
+        self.mark_fulfilled(actor, role, trace, id, merged).await
+    }
+
+    async fn mark_fulfilled(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        id: &str,
+        merged: String,
+    ) -> Result<PrivacyRequest> {
         let now = now_ms();
-        let evidence = format!(
-            "domain_job={} state=done artifact_sha={} bytes={}",
-            refreshed.domain_job_id, refreshed.artifact_sha, refreshed.artifact_bytes
-        );
-        let merged = if note.trim().is_empty() {
-            evidence
-        } else {
-            format!("{} | {}", note.trim(), evidence)
-        };
         let id_owned = id.to_string();
         let merged_for_db = merged.clone();
         let changed = self
@@ -857,7 +924,7 @@ impl PrivacyService {
                 "privacy_request",
                 id,
             )
-            .reason(merged.clone())
+            .reason(merged)
             .trace(trace)
             .after(serde_json::json!({
                 "state": "fulfilled",
