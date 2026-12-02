@@ -11,15 +11,22 @@ jobs:
     permissions:
       contents: read
     secrets: inherit
+  audit-gate:
+    name: audit gate
+    uses: ./.github/workflows/audit.yml
+    permissions:
+      contents: read
+    secrets: inherit
   release:
     name: release
     needs:
     - ci-gate
     - security-gate
+    - audit-gate
     - android-release
     - ios-release
     - desktop-release
-    if: always() && needs.ci-gate.result == 'success' && needs.security-gate.result == 'success' && needs.desktop-release.result == 'success'
+    if: always() && needs.ci-gate.result == 'success' && needs.security-gate.result == 'success' && needs.audit-gate.result == 'success' && needs.desktop-release.result == 'success'
     runs-on: ubuntu-latest
     environment: production-release
     permissions:

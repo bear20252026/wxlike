@@ -12,11 +12,12 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
   RUSTDOCFLAGS: -D warnings
+  RUSTFLAGS: -C debuginfo=0
   RUSTUP_TOOLCHAIN: 1.97.1
   WXLIKE_CI: '1'
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 jobs:
   select:
     name: select
@@ -31,6 +32,10 @@ jobs:
       desktop: ${{ steps.select.outputs.desktop }}
       ci: ${{ steps.select.outputs.ci }}
       full: ${{ steps.select.outputs.full }}
+      full_tier: ${{ steps.select.outputs.full_tier }}
+      platforms: ${{ steps.select.outputs.platforms }}
+      packages: ${{ steps.select.outputs.packages }}
+      workspace_full: ${{ steps.select.outputs.workspace_full }}
       reason: ${{ steps.select.outputs.reason }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -76,7 +81,15 @@ jobs:
         rustup default "$RUSTUP_TOOLCHAIN"
 
         '
-    - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+    - name: cargo clippy (full workspace)
+      if: needs.select.outputs.full_tier == 'true'
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+    - name: cargo clippy (changed packages)
+      if: needs.select.outputs.full_tier != 'true'
+      shell: bash
+      env:
+        PACKAGES: ${{ needs.select.outputs.packages }}
+      run: "set -euo pipefail\npython3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get(\"PACKAGES\", \"[]\"))]' > \"$RUNNER_TEMP/manifests.txt\"\nif [ ! -s \"$RUNNER_TEMP/manifests.txt\" ]; then\n  echo \"no Rust package changes; nothing to lint\"\n  exit 0\nfi\nwhile IFS= read -r manifest; do\n  echo \"::group::cargo clippy --manifest-path $manifest\"\n  cargo clippy --locked --manifest-path \"$manifest\" --all-targets -- -D warnings\n  echo \"::endgroup::\"\ndone < \"$RUNNER_TEMP/manifests.txt\"\n"
   test:
     name: test (${{ matrix.os }})
     needs:
@@ -85,10 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-        - ubuntu-latest
-        - windows-latest
-        - macos-latest
+        os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -103,19 +113,24 @@ jobs:
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-test-${{ env.RUSTUP_TOOLCHAIN }}
-    - run: cargo test --workspace --locked
+    - name: cargo test (full workspace)
+      if: needs.select.outputs.full_tier == 'true'
+      run: cargo test --workspace --locked
+    - name: cargo test (changed packages)
+      if: needs.select.outputs.full_tier != 'true'
+      shell: bash
+      env:
+        PACKAGES: ${{ needs.select.outputs.packages }}
+      run: "set -euo pipefail\npython3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get(\"PACKAGES\", \"[]\"))]' > \"$RUNNER_TEMP/manifests.txt\"\nif [ ! -s \"$RUNNER_TEMP/manifests.txt\" ]; then\n  echo \"no Rust package changes; nothing to test\"\n  exit 0\nfi\nwhile IFS= read -r manifest; do\n  echo \"::group::cargo test --manifest-path $manifest\"\n  cargo test --locked --manifest-path \"$manifest\"\n  echo \"::endgroup::\"\ndone < \"$RUNNER_TEMP/manifests.txt\"\n"
   native:
     name: native (${{ matrix.os }})
     needs:
     - select
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os:
-        - ubuntu-latest
-        - windows-latest
-        - macos-latest
+        os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -135,7 +150,7 @@ jobs:
     name: doc
     needs:
     - select
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -151,7 +166,7 @@ jobs:
     name: wasm
     needs:
     - select
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -175,7 +190,7 @@ jobs:
     name: wasm-browser
     needs:
     - select
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -253,7 +268,7 @@ jobs:
     name: pg-migration
     needs:
     - select
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -495,7 +510,7 @@ jobs:
     name: coverage
     needs:
     - select
-    if: needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true'
+    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -592,7 +607,7 @@ jobs:
     name: image
     needs:
     - select
-    if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
+    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -675,7 +690,7 @@ jobs:
     name: ingest-image
     needs:
     - select
-    if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
+    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -820,7 +835,7 @@ jobs:
     name: desktop
     needs:
     - select
-    if: needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true'
+    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -879,7 +894,7 @@ jobs:
     needs:
     - select
     - desktop
-    if: needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true'
+    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -974,7 +989,7 @@ jobs:
     name: e2e
     needs:
     - select
-    if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
+    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1009,7 +1024,7 @@ jobs:
     name: performance
     needs:
     - select
-    if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
+    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Opt in with: git config core.hooksPath .githooks
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/scripts/ci-fast.sh"

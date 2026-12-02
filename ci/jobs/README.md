@@ -46,15 +46,57 @@ since 2026-11-05 that is only `PAYMENT-CALLBACK-REPLAY`; the other gaps stay
 `ui`, `mobile`, `desktop`, `ci`). The rules live in
 `policy/paths.json`. Two rules matter:
 
-- A change under `contracts/**`, `crates/types/**`, `ci/**`, `.github/**`,
-  any workspace manifest/lock, or `rust-toolchain*` sets `full=true` and runs
-  every target. A contract change can never ride on a partial matrix.
+- A change under `contracts/**`, `crates/types/**`, the root `Cargo.toml` /
+  `Cargo.lock`, or `rust-toolchain*` sets `full=true` and runs every target.
+  A contract change can never ride on a partial matrix. Editing a package's
+  own `Cargo.toml` only selects that package.
+- CI metadata (`ci/**`, `.github/**`, `integration-requests/**`) selects the
+  `ci` target only. Editing a policy script or a test must not pay for the
+  Rust/UI/desktop matrix; `test_ci.py` runs in the `audit` job when CI
+  metadata or Rust changes select it.
 - Unrecognised non-documentation files also force `full=true`. New top-level
   directories are not silently skipped.
 - Documentation-only changes select nothing; `gate` passes with an explicit
   "no code targets" summary.
 
 The classification is fail-safe: if `git diff` cannot be computed, `full=true`.
+
+For a quick-tier Rust change, `select` emits the `Cargo.toml` manifests
+owning the changed files. Both `test` and `clippy` run
+`--manifest-path` for those packages only; `clippy` no longer compiles the
+whole workspace on the quick tier. Root `Cargo.toml`/`Cargo.lock`/
+`rust-toolchain*` changes still set `workspace_full=true` for reporting, but
+the quick tier skips the workspace suite; the release tier runs it.
+
+## Validation tiers
+
+Path selection decides *which modules* run. The event decides *how wide* the
+same module proof must be:
+
+| Event | Tier | Rust test/native matrix | Integration / E2E / packaging |
+| --- | --- | --- | --- |
+| `pull_request` | quick | `ubuntu-latest` only | skipped |
+| push to `main` | quick | `ubuntu-latest` only | skipped |
+| tag, manual `workflow_dispatch`, release `workflow_call` | full | Ubuntu + Windows + macOS | runs |
+
+`select_targets.py --event-name` emits `full_tier` and the JSON `platforms`
+list; the matrix jobs consume it through `fromJSON`. Routine pushes and PRs
+prove the changed packages once on Linux; the release workflow is the
+cross-platform proof. This avoids paying for a full matrix on every merge.
+
+Slow jobs gated to the full tier: `native`, `doc`, `wasm`, `wasm-browser`,
+`desktop`, `desktop-package`, `pg-migration`, `image`, `ingest-image`, `e2e`,
+`performance`, and `coverage`. `fmt`, `clippy`, `test`, `contract`, `audit`,
+`unwrap`, `ui`, `web-v2`, and `gate` remain on the quick path.
+
+`concurrency.cancel-in-progress: true` is set on `ci`, `security`, and
+`audit`: a superseded push is cancelled instead of burning a full pipeline.
+
+`security.yml` and `audit.yml` no longer run on every PR/push. `security`
+runs on schedule, manual dispatch and release `workflow_call`; `audit` runs
+weekly and manually. This keeps the PR fast lane to formatting, lint, changed
+package tests, and the UI check, while release still gets the full security
+gate.
 
 ## Caching and supply chain
 

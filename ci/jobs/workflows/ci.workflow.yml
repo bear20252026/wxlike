@@ -14,12 +14,15 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUSTDOCFLAGS: -D warnings
+  RUSTFLAGS: -C debuginfo=0
   RUSTUP_TOOLCHAIN: "1.97.1"
   WXLIKE_CI: "1"
 
 concurrency:
+  # A superseded run has no value on any branch: when a newer commit lands,
+  # cancel the old one instead of paying for a pipeline that can never merge.
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 x-wxlike-fragments:
   - build
