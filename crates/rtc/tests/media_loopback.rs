@@ -66,7 +66,7 @@ async fn media_connects_over_real_loopback_udp() {
 
     // candidates BEFORE negotiation: str0m's SDP mode does not trickle
     let pair = LoopbackPair::bind().await.unwrap();
-    pair.register(&mut a, &mut b);
+    pair.register(&mut a, &mut b).unwrap();
 
     let offer = a.offer(false).unwrap();
     let answer = b.accept_offer(offer).unwrap();

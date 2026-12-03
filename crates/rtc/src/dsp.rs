@@ -50,7 +50,9 @@ impl Resampler {
             self.started = true;
         }
         if self.identity() {
-            self.prev = *input.last().unwrap();
+            if let Some(last) = input.last() {
+                self.prev = *last;
+            }
             return input.to_vec();
         }
 

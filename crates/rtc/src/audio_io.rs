@@ -121,7 +121,10 @@ const QUEUE_CAP: usize = (RATE as usize / 1000) * 400;
 ///
 /// 直接在输出缓冲上写，避免每次回调先 clear 再 push 一遍临时 `Vec`。
 fn fill_playback_f32(data: &mut [f32], queue: &Mutex<VecDeque<i16>>) {
-    let mut q = queue.lock().unwrap();
+    // 音频回调用不了 `?`；锁中毒时继续用内部数据，不能让播放线程 panic。
+    let mut q = queue
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     for sample in data.iter_mut() {
         let value = q.pop_front().unwrap_or(0);
         *sample = f32::from(value) / f32::from(i16::MAX);
@@ -129,7 +132,9 @@ fn fill_playback_f32(data: &mut [f32], queue: &Mutex<VecDeque<i16>>) {
 }
 
 fn fill_playback_i16(data: &mut [i16], queue: &Mutex<VecDeque<i16>>) {
-    let mut q = queue.lock().unwrap();
+    let mut q = queue
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     for sample in data.iter_mut() {
         *sample = q.pop_front().unwrap_or(0);
     }
@@ -185,7 +190,10 @@ impl SpeakerSink {
     pub fn push(&mut self, pcm: &[i16]) {
         let dev = self.resampler.process(pcm);
         let inter = dsp::mono_to_interleaved(&dev, self.channels);
-        let mut q = self.queue.lock().unwrap();
+        let mut q = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for v in inter {
             let s = (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
             if q.len() >= QUEUE_CAP {

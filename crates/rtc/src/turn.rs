@@ -227,10 +227,12 @@ pub fn long_term_key(user: &str, realm: &str, pass: &str) -> [u8; 16] {
     h.finalize().into()
 }
 
-pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; SHA1_LEN] {
-    let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(key).expect("hmac 接受任意长度 key");
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> Option<[u8; SHA1_LEN]> {
+    // HMAC 接受任意长度 key；`new_from_slice` 仍返回 Result，这里显式 fail-closed，
+    // 不把理论上不可达的 InvalidLength 变成进程 panic。
+    let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(key).ok()?;
     mac.update(data);
-    mac.finalize().into_bytes().into()
+    Some(mac.finalize().into_bytes().into())
 }
 
 /// 组一条消息。`integrity_key` 有值时追加 MESSAGE-INTEGRITY。
@@ -258,7 +260,10 @@ pub fn build(
     msg.extend_from_slice(&body);
 
     if let Some(key) = integrity_key {
-        let digest = hmac_sha1(key, &msg);
+        let Some(digest) = hmac_sha1(key, &msg) else {
+            // 不可达的 key 初始化失败：返回空报文，让调用方发送失败而不是 panic。
+            return Vec::new();
+        };
         put_attr(&mut msg, A_MESSAGE_INTEGRITY, &digest);
     }
     msg
@@ -277,7 +282,9 @@ pub fn verify_integrity(msg: &Message, key: &[u8]) -> bool {
             // length 要覆盖到 MI 结束
             let total = (i - STUN_HEADER_LEN + 4 + SHA1_LEN) as u16;
             head[2..4].copy_from_slice(&total.to_be_bytes());
-            let want = hmac_sha1(key, &head);
+            let Some(want) = hmac_sha1(key, &head) else {
+                return false;
+            };
             let got = &msg.raw[i + 4..i + 4 + alen.min(SHA1_LEN)];
             return got == want;
         }

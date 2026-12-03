@@ -75,10 +75,11 @@ const SHA1_LEN: usize = 20;
 const B64_SHIFT_FIRST: u32 = 18;
 const B64_SHIFT_SECOND: u32 = 12;
 
-fn hmac_sha1(secret: &[u8], data: &[u8]) -> [u8; SHA1_LEN] {
-    let mut mac = HmacSha1::new_from_slice(secret).expect("HMAC accepts any key length");
+fn hmac_sha1(secret: &[u8], data: &[u8]) -> Option<[u8; SHA1_LEN]> {
+    // HMAC 接受任意长度 key；保留 Option 让调用方 fail-closed，不 panic。
+    let mut mac = HmacSha1::new_from_slice(secret).ok()?;
     mac.update(data);
-    mac.finalize().into_bytes().into()
+    Some(mac.finalize().into_bytes().into())
 }
 
 /// 标准 base64（带 padding）。只用于 coturn 协议，不引入额外依赖。
@@ -127,7 +128,8 @@ pub fn issue(
     }
     let expires_at_unix = now_ms / 1_000 + ttl_secs;
     let username = format!("{expires_at_unix}:{user}:{device}");
-    let password = base64_encode(&hmac_sha1(secret, username.as_bytes()));
+    let digest = hmac_sha1(secret, username.as_bytes()).ok_or(TurnAuthError::Malformed)?;
+    let password = base64_encode(&digest);
     Ok(TurnCredentials {
         username,
         password,
@@ -159,7 +161,8 @@ pub fn verify(
     if now_ms / 1_000 >= expires_at_unix {
         return Err(TurnAuthError::Expired);
     }
-    let expected = base64_encode(&hmac_sha1(secret, username.as_bytes()));
+    let digest = hmac_sha1(secret, username.as_bytes()).ok_or(TurnAuthError::BadSignature)?;
+    let expected = base64_encode(&digest);
     if !constant_time_eq(expected.as_bytes(), password.as_bytes()) {
         return Err(TurnAuthError::BadSignature);
     }

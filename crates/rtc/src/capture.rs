@@ -50,13 +50,6 @@ impl OpusCodec {
     }
 }
 
-#[cfg(feature = "audio")]
-impl Default for OpusCodec {
-    fn default() -> Self {
-        Self::new().expect("opus codec init")
-    }
-}
-
 #[cfg(not(feature = "audio"))]
 impl OpusCodec {
     pub fn new() -> anyhow::Result<Self> {

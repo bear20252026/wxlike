@@ -380,7 +380,7 @@ impl<S: LiveSideEffects> LiveServer<S> {
         stream_id: &str,
         now_ms: u64,
     ) -> Result<LiveStart, LiveError> {
-        let existing = self.streams.get(stream_id).expect("checked caller");
+        let existing = self.streams.get(stream_id).ok_or(LiveError::NotFound)?;
         if existing.host != host {
             return Err(LiveError::Forbidden);
         }
@@ -398,7 +398,7 @@ impl<S: LiveSideEffects> LiveServer<S> {
         now_ms: u64,
         already_live: bool,
     ) -> Result<LiveStart, LiveError> {
-        let stream = self.streams.get(stream_id).expect("caller checked");
+        let stream = self.streams.get(stream_id).ok_or(LiveError::NotFound)?;
         let token = self.issue(
             stream_id,
             host,

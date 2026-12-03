@@ -339,7 +339,7 @@ pub fn pump(
 /// let mut a = MediaSession::new(true);
 /// let mut b = MediaSession::new(false);
 /// let pair = LoopbackPair::bind().await?;
-/// pair.register(&mut a, &mut b);
+/// pair.register(&mut a, &mut b)?;
 /// let offer = a.offer(false)?;
 /// let answer = b.accept_offer(offer)?;
 /// a.accept_answer(answer)?;
@@ -363,9 +363,10 @@ impl LoopbackPair {
 
     /// Registers each side's socket address as its host candidate. Call this
     /// before the SDP offer/answer (see the struct docs).
-    pub fn register(&self, a: &mut MediaSession, b: &mut MediaSession) {
-        a.add_host_candidate(self.sock_a.local_addr().expect("bound socket has addr"));
-        b.add_host_candidate(self.sock_b.local_addr().expect("bound socket has addr"));
+    pub fn register(&self, a: &mut MediaSession, b: &mut MediaSession) -> anyhow::Result<()> {
+        a.add_host_candidate(self.sock_a.local_addr()?);
+        b.add_host_candidate(self.sock_b.local_addr()?);
+        Ok(())
     }
 
     /// Ferries datagrams through the OS for `wall_budget`. Returns packets

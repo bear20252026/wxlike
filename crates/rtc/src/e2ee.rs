@@ -31,26 +31,26 @@ mod hkdf_sha256 {
     /// SHA-256 摘要与 HMAC 输出宽度。
     const HASH_LEN: usize = 32;
 
-    fn hmac(key: &[u8], data: &[&[u8]]) -> [u8; HASH_LEN] {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts any key");
+    fn hmac(key: &[u8], data: &[&[u8]]) -> Option<[u8; HASH_LEN]> {
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(key).ok()?;
         for part in data {
             mac.update(part);
         }
-        mac.finalize().into_bytes().into()
+        Some(mac.finalize().into_bytes().into())
     }
 
-    pub fn extract(salt: &[u8], ikm: &[u8]) -> [u8; HASH_LEN] {
+    pub fn extract(salt: &[u8], ikm: &[u8]) -> Option<[u8; HASH_LEN]> {
         hmac(salt, &[ikm])
     }
 
     /// `okm` 最长 255×32 字节（协议里只取 32 字节，够用）。
-    pub fn expand(prk: &[u8], info: &[u8], okm: &mut [u8]) {
+    pub fn expand(prk: &[u8], info: &[u8], okm: &mut [u8]) -> Option<()> {
         let mut t = [0u8; HASH_LEN];
         let mut prev_len = 0usize; // T(0) 为空
         let mut filled = 0usize;
         let mut counter: u8 = 1;
         while filled < okm.len() {
-            let block: [u8; HASH_LEN] = hmac(prk, &[&t[..prev_len], info, &[counter]]);
+            let block: [u8; HASH_LEN] = hmac(prk, &[&t[..prev_len], info, &[counter]])?;
             let n = (okm.len() - filled).min(HASH_LEN);
             okm[filled..filled + n].copy_from_slice(&block[..n]);
             t.copy_from_slice(&block);
@@ -58,6 +58,7 @@ mod hkdf_sha256 {
             filled += n;
             counter += 1;
         }
+        Some(())
     }
 }
 
@@ -335,11 +336,8 @@ impl MediaKeyRing {
         let salt = self.call.as_bytes();
         let info = format!("wxlike-media-e2ee-v1|{}|{}", self.epoch, sender);
         let mut key = [0u8; KEY_LEN];
-        hkdf_sha256::expand(
-            &hkdf_sha256::extract(salt, &self.secret.0),
-            info.as_bytes(),
-            &mut key,
-        );
+        let prk = hkdf_sha256::extract(salt, &self.secret.0).ok_or(E2eeError::BadFrame)?;
+        hkdf_sha256::expand(&prk, info.as_bytes(), &mut key).ok_or(E2eeError::BadFrame)?;
         Ok(key)
     }
 
@@ -420,13 +418,13 @@ mod tests {
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
         ];
         let info = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
-        let prk = hkdf_sha256::extract(&salt, &ikm);
+        let prk = hkdf_sha256::extract(&salt, &ikm).expect("hkdf extract");
         assert_eq!(
             hex::encode(prk),
             "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
         );
         let mut okm = [0u8; 42];
-        hkdf_sha256::expand(&prk, &info, &mut okm);
+        hkdf_sha256::expand(&prk, &info, &mut okm).expect("hkdf expand");
         assert_eq!(
             hex::encode(okm),
             "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf\
