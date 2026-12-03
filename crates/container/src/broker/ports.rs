@@ -12,6 +12,14 @@ use std::sync::{Arc, Mutex};
 use super::calls::{FilePurpose, HttpMethod};
 use super::grants::Perm;
 
+/// 测试替身的锁不承载跨线程不变量；中毒后继续取内部值，
+/// 避免一次失败断言把同一进程里的后续用例全部毒死。
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub const MAX_PHOTO_REFERENCE: usize = 256;
 pub const MAX_FILE_NAME: usize = 200;
 /// 桩文件大小：足以让读写路径都走到真实分支。
@@ -275,7 +283,7 @@ pub mod fixtures {
 
     impl PaymentPort for RecordingPayments {
         fn pay(&mut self, request: &PaymentRequest) -> Result<PaymentReceipt, String> {
-            let mut calls = self.calls.lock().unwrap();
+            let mut calls = lock_or_recover(&self.calls);
             calls.push(request.clone());
             Ok(PaymentReceipt {
                 reference: format!("receipt-{}", calls.len()),
@@ -290,7 +298,7 @@ pub mod fixtures {
 
     impl PaymentLog {
         pub fn entries(&self) -> Vec<PaymentRequest> {
-            self.calls.lock().unwrap().clone()
+            lock_or_recover(&self.calls).clone()
         }
     }
 
@@ -314,7 +322,7 @@ pub mod fixtures {
 
     impl PaymentPort for SandboxPayments {
         fn pay(&mut self, request: &PaymentRequest) -> Result<PaymentReceipt, String> {
-            let mut calls = self.calls.lock().unwrap();
+            let mut calls = lock_or_recover(&self.calls);
             calls.push(request.clone());
             Ok(PaymentReceipt {
                 reference: format!("sandbox-{}", calls.len()),
@@ -355,7 +363,7 @@ pub mod fixtures {
         }
 
         fn pick_file(&mut self, purpose: FilePurpose) -> Result<FileHandle, String> {
-            self.prompts.lock().unwrap().push(purpose);
+            lock_or_recover(&self.prompts).push(purpose);
             Ok(FileHandle {
                 name: "lease.pdf".into(),
                 size: LEASE_FILE_BYTES,
@@ -370,7 +378,7 @@ pub mod fixtures {
 
     impl DeviceLog {
         pub fn prompts(&self) -> Vec<FilePurpose> {
-            self.prompts.lock().unwrap().clone()
+            lock_or_recover(&self.prompts).clone()
         }
     }
 }

@@ -37,7 +37,8 @@ fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
             dir.join("adminx.db"),
             "http://127.0.0.1:1".into(),
         ),
-    );
+    )
+    .unwrap();
     (dir, app)
 }
 

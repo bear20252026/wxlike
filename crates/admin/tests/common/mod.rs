@@ -152,6 +152,7 @@ pub fn readonly_app(platform_db: PathBuf, accounts_db: PathBuf) -> std::sync::Ar
         accounts,
         cfg(platform_db, accounts_db, "http://127.0.0.1:1".into()),
     )
+    .unwrap()
 }
 
 /// 起一个真的平台 HTTP 服务，返回 base URL。
@@ -257,7 +258,8 @@ pub async fn live(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
         read,
         accounts,
         cfg(db.clone(), dir.join("adminx.db"), base.clone()),
-    );
+    )
+    .unwrap();
     (dir, p, app, base)
 }
 

@@ -201,7 +201,7 @@ async fn adminx_platform_token_drives_suspend_through_upstream() {
     cfg.platform_token = admin_token.clone();
     let read = PlatformRead::open(&env.db).expect("平台在线时应能严格只读打开");
     let accounts = wxlike_admin::AccountStore::open(&accounts_db).unwrap();
-    let app = App::assemble(read, accounts, cfg);
+    let app = App::assemble(read, accounts, cfg).unwrap();
 
     // (a) 直接复用 adminx 的 Upstream（与 App::open 同一个构造）：
     //     platform_token 作 x-admin-token，打平台 suspend。

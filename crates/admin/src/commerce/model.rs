@@ -87,18 +87,15 @@ impl FixtureMoneyPort {
     }
 
     pub fn fail_next(&self, err: AdminError) {
-        *self.fail_next.lock().unwrap() = Some(err);
+        *crate::lock_or_recover(&self.fail_next) = Some(err);
     }
 
     pub fn actors(&self) -> Vec<String> {
-        self.actors
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::lock_or_recover(&self.actors).clone()
     }
 
     pub fn calls(&self) -> Vec<(String, i64)> {
-        self.calls.lock().unwrap().clone()
+        crate::lock_or_recover(&self.calls).clone()
     }
 }
 
@@ -111,17 +108,11 @@ impl MoneyPort for FixtureMoneyPort {
         _order_id: &str,
         amount_cents: i64,
     ) -> Result<String> {
-        if let Some(err) = self.fail_next.lock().unwrap().take() {
+        if let Some(err) = crate::lock_or_recover(&self.fail_next).take() {
             return Err(err);
         }
-        self.actors
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(actor.to_string());
-        self.calls
-            .lock()
-            .unwrap()
-            .push((refund_id.to_string(), amount_cents));
+        crate::lock_or_recover(&self.actors).push(actor.to_string());
+        crate::lock_or_recover(&self.calls).push((refund_id.to_string(), amount_cents));
         Ok(format!("fixture:refund:{refund_id}"))
     }
 }

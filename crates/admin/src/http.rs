@@ -92,12 +92,13 @@ impl App {
         ))
     }
 
-    /// 老调用点：三个端口全部走 HTTP 转发。保留这个签名是为了不惊动既有集成测试。
-    pub fn assemble(read: PlatformRead, accounts: AccountStore, cfg: Config) -> Arc<Self> {
-        let store = Store::open(&cfg.accounts_db).expect("G14 存储打开失败：adminx 库路径不可写");
+    /// 老调用点：三个端口全部走 HTTP 转发。把库打开错误交回调用方，
+    /// 不再在装配阶段 panic；集成测试按普通 `Result` 处理。
+    pub fn assemble(read: PlatformRead, accounts: AccountStore, cfg: Config) -> Result<Arc<Self>> {
+        let store = Store::open(&cfg.accounts_db)?;
         let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
         let g14 = G14::with_http(store.clone(), upstream.clone());
-        Self::build(read, accounts, store, g14, upstream, cfg)
+        Ok(Self::build(read, accounts, store, g14, upstream, cfg))
     }
 
     /// G14 集成测试用：域侧端口由测试注入（fixture），其余与生产一致。

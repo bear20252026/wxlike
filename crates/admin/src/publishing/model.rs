@@ -169,18 +169,18 @@ impl FixtureContentPort {
     }
 
     pub fn fail_next(&self, err: AdminError) {
-        *self.fail_next.lock().unwrap() = Some(err);
+        *crate::lock_or_recover(&self.fail_next) = Some(err);
     }
 
     pub fn calls(&self) -> Vec<(String, serde_json::Value)> {
-        self.calls.lock().unwrap().clone()
+        crate::lock_or_recover(&self.calls).clone()
     }
 
     fn record(&self, op: &str, detail: serde_json::Value) -> Result<String> {
-        if let Some(err) = self.fail_next.lock().unwrap().take() {
+        if let Some(err) = crate::lock_or_recover(&self.fail_next).take() {
             return Err(err);
         }
-        self.calls.lock().unwrap().push((op.to_string(), detail));
+        crate::lock_or_recover(&self.calls).push((op.to_string(), detail));
         Ok(format!("fixture:{op}"))
     }
 }

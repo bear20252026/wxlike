@@ -99,13 +99,13 @@ impl MiniHost {
     }
 
     pub fn pause(&mut self) -> Result<(), HostError> {
-        self.expect(HostState::Running)?;
+        self.require_state(HostState::Running)?;
         self.state = HostState::Paused;
         Ok(())
     }
 
     pub fn resume(&mut self) -> Result<(), HostError> {
-        self.expect(HostState::Paused)?;
+        self.require_state(HostState::Paused)?;
         self.state = HostState::Running;
         Ok(())
     }
@@ -137,7 +137,7 @@ impl MiniHost {
         payload: &str,
         storage: &mut std::collections::BTreeMap<String, String>,
     ) -> Result<String, HostError> {
-        self.expect(HostState::Running)?;
+        self.require_state(HostState::Running)?;
         let page_bytes: u64 = page.files.values().map(|f| f.len() as u64).sum();
         if let Err(err) = self.budgets.reserve_memory(page_bytes) {
             self.state = HostState::Terminated;
@@ -169,7 +169,7 @@ impl MiniHost {
         }
     }
 
-    fn expect(&self, expected: HostState) -> Result<(), HostError> {
+    fn require_state(&self, expected: HostState) -> Result<(), HostError> {
         if self.state == expected {
             Ok(())
         } else {

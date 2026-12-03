@@ -620,7 +620,7 @@ async fn platform_refusing_the_token_is_reported_not_swallowed() {
     cfg.platform_token = "wrong-token".into();
     let read = wxlike_admin::PlatformRead::open(&cfg.platform_db).unwrap();
     let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).unwrap();
-    let broken = wxlike_admin::App::assemble(read, store, cfg);
+    let broken = wxlike_admin::App::assemble(read, store, cfg).unwrap();
     let router = broken.router();
     let superadmin = login_mfa(&broken, "s6", Role::Superadmin);
     let (status, body) = call(
@@ -672,7 +672,8 @@ async fn dead_platform_is_a_transport_error_with_a_trail() {
             dir.join("adminx.db"),
             "http://127.0.0.1:1".into(), // 一定连不上
         ),
-    );
+    )
+    .unwrap();
     let router = app.router();
     let superadmin = login_mfa(&app, "s7", Role::Superadmin);
     let (status, body) = call(

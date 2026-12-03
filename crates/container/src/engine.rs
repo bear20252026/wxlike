@@ -18,6 +18,9 @@ thread_local! {
 
 pub struct BoaEngine {
     ctx: Context,
+    /// 桥安装失败时保留原因，后续 `eval`/`call_global` fail-closed；
+    /// 构造器不 panic，让调用方能按普通页面错误处理。
+    bridge_error: Option<String>,
 }
 
 /// AR-4/H-7 (audit round 4): page packages are untrusted code. Without a
@@ -53,11 +56,12 @@ impl BoaEngine {
         let mut ctx = Context::default();
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
-        install_bridge(&mut ctx).expect("install wxhost bridge");
-        Self { ctx }
+        let bridge_error = install_bridge(&mut ctx).err().map(|e| e.to_string());
+        Self { ctx, bridge_error }
     }
 
     pub fn eval(&mut self, code: &str) -> anyhow::Result<String> {
+        self.ensure_bridge()?;
         let value = self
             .ctx
             .eval(Source::from_bytes(code.as_bytes()))
@@ -65,11 +69,19 @@ impl BoaEngine {
         Ok(dump(&value, &mut self.ctx))
     }
 
+    fn ensure_bridge(&self) -> anyhow::Result<()> {
+        if let Some(err) = &self.bridge_error {
+            anyhow::bail!("wxhost bridge unavailable: {err}");
+        }
+        Ok(())
+    }
+
     pub fn call_global(
         &mut self,
         name: &str,
         args_json: &[serde_json::Value],
     ) -> anyhow::Result<String> {
+        self.ensure_bridge()?;
         // AR-4/M-3 (audit round 4): never build JS source from the name or
         // the args. `format!("{name}({args})")` + eval meant a crafted name
         // (or an arg containing `)` / quotes) executed attacker-controlled

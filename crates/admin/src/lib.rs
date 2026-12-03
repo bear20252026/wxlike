@@ -54,6 +54,14 @@
 //! # let _ = app; Ok(()) }
 //! ```
 
+/// fixture/内存态锁不承载跨线程不变量；中毒时继续用内部数据，
+/// 避免测试替身在一次断言失败后把后续用例全部毒死。
+pub(crate) fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// 审核台服务共用的构造函数骨架：`store + audit + 上游端口 + step-up`。
 ///
 /// adminx 的每个审核服务都拿这四样东西，字段名与初始化顺序完全一致；

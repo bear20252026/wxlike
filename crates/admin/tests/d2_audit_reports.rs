@@ -33,6 +33,7 @@ fn app_for(db: &std::path::Path, accounts: &std::path::Path) -> Arc<wxlike_admin
             "http://127.0.0.1:1".into(),
         ),
     )
+    .unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -484,7 +485,7 @@ async fn overdue_follows_the_configured_sla_not_a_hardcoded_number() {
         let store = wxlike_admin::AccountStore::open(&accounts_db).unwrap();
         let mut c = cfg(db.clone(), accounts_db.clone(), "http://127.0.0.1:1".into());
         c.report_sla_ms = sla;
-        let app = wxlike_admin::App::assemble(read, store, c);
+        let app = wxlike_admin::App::assemble(read, store, c).unwrap();
         let (_, queue) = call(
             &app.router(),
             req("GET", "/api/reports", None, Some(ADMIN_TOKEN)),
