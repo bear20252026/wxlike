@@ -5,7 +5,7 @@
 - 交叉核对源（服务端，另一条 upstream）：
   <https://github.com/livekit/livekit/blob/94edd5da75246bd3c04becf88e3fda563e3d6e1c/pkg/service/auth.go>（`UP-LIVEKIT-SERVER`）
 - 许可：Apache-2.0（许可不阻挡本项目，但来源必须可复查）
-- 本地 sha256：`9ed69e5d281f1a4edb2421199502dddc22d05f4ca722b744a2f2505650fd35b8`
+- 本地 sha256：`d72dd48e31bd1641808603c2eb4d2bf5dce22d70d1b2e92c4727f1e997534487`
   （全仓 `cargo fmt` 后的 LF 字节指纹；指纹随格式变化，语义未变）
   避免 Windows `core.autocrlf=true` 下检出成 CRLF 后指纹漂移——`sfu.rs` 就踩过这个坑。
   下面这段改动说明是相对上游而言的，拆分没有改变其中任何一条：本文件只做了

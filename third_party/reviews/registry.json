@@ -166,7 +166,7 @@
       "upstream_path": "apps/meteor/app/authorization/server/functions/upsertPermissions.js",
       "decision": "behavior_reference",
       "notes": "channel-role 形状：角色持有权限字符串，端点问 can(user,'post-message') 而不看角色名。命名保持可比，但判定逻辑是本仓库自有纯函数 channel_role_perms/perm_for_type。无源码复制。",
-      "local_sha256": "9454410f82d81f1d03a1bc81ef02435198060e08e0b282c3294ba10d015fe952"
+      "local_sha256": "d9ca064d83a7a558fe61ec75aaca3c80fb83c5cb0f67951b0256393c5c75bd90"
     },
     {
       "path": "crates/mq/src",
@@ -261,7 +261,7 @@
       "commit": "052f089166b6864bc5f7e92906f6a7897b9f546c",
       "decision": "adapted",
       "license_spdx": "Apache-2.0",
-      "local_sha256": "9ed69e5d281f1a4edb2421199502dddc22d05f4ca722b744a2f2505650fd35b8",
+      "local_sha256": "d72dd48e31bd1641808603c2eb4d2bf5dce22d70d1b2e92c4727f1e997534487",
       "patchlog": "third_party/reviews/patches/UP-LIVEKIT-RUSTSDK-access-token.md",
       "used_by": "crates/rtc/src/{call_session,room}.rs 的 ADR-25 入房凭证签发与校验（P3-12 从 crates/rtc/src/token.rs 纯移动拆出，代码逐字节未变）",
       "cross_checked_in": [
@@ -302,7 +302,7 @@
       "commit": "fe463ef1f79adbd0701219bb65514b9f7dcd4a84",
       "decision": "adapted",
       "license_spdx": "NOASSERTION",
-      "local_sha256": "3c4233d81feed450cdfcc0ef313626df965e12e78d51562deafe1013005d3bcc",
+      "local_sha256": "c4e983ad53d771ce2e48a10fdc8a9f93d3f8a526bf482448404fa97d416b7680",
       "patchlog": "third_party/reviews/patches/UP-FORMANCE-ledger-idempotency.md",
       "used_by": "wxlike-ledger post_checked_in/post_in 的幂等分流（命中即返回、异参冲突、Applied 与 Replayed 回报）、stored_request_digest 两步读回、validate_lines 的资产与借贷平衡校验"
     },
