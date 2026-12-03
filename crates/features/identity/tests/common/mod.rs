@@ -39,7 +39,7 @@ pub fn add_device(conn: &Connection, user: &str, device_id: &str) -> device::Dev
         app_version: "1.0.0".to_string(),
         identity_key: "key-".to_string() + device_id,
     };
-    device::register(conn, user, device_id, &reg, 1_000).expect("register device")
+    device::register_with(&wxlike_identity::sqlport::SqliteExec(conn),  user, device_id, &reg, 1_000).expect("register device")
 }
 
 /// 造一台设备并开一个会话，返回访问令牌与刷新令牌。
@@ -70,4 +70,23 @@ pub fn retry<T>(db: &FileDb, f: impl Fn(&Connection) -> Result<T, IdError>) -> R
 /// `retry` 的"就当我确定它会成功"版本，用于准备数据。
 pub fn setup<T>(db: &FileDb, f: impl Fn(&Connection) -> Result<T, IdError>) -> T {
     retry(db, f).expect("setup step must succeed")
+}
+
+/// 测试专用：刷新令牌轮换的事务便捷封装。
+///
+/// 生产端口入口是 [`wxlike_identity::refresh::rotate_outcome_with`]（调用方负责
+/// 事务与提交，返回可提交的 `RotateOutcome`）；这里在测试里包一层事务并把
+/// `RotateOutcome` 转成 `Result<Rotated>`，仅为减少样板。它走的是
+/// `SqliteExec`（真实 SQLite），**不是 PG 驱动**；PG 验收（S5–S6）尚未完成。
+pub fn rotate_refresh(
+    conn: &Connection,
+    raw: &str,
+    now: i64,
+) -> wxlike_identity::Result<wxlike_identity::refresh::Rotated> {
+    use wxlike_identity::sqlport::SqliteExec;
+    let tx = conn.unchecked_transaction().expect("rotate tx");
+    let outcome =
+        wxlike_identity::refresh::rotate_outcome_with(&SqliteExec(&tx), raw, now)?;
+    tx.commit().expect("rotate commit");
+    outcome.into_result()
 }

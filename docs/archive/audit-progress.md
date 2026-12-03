@@ -81,7 +81,7 @@ TOTP 失败记账号键 + 来源键，并写 `user.login / totp_failed` 审计�
 |---|---|---|---|
 | #17 | P1 | 后半（同步 FFI 阻塞主 isolate）：要把 ureq 调用搬进后台 isolate | 改 `service.dart` + 生成的绑定调用方式 |
 | #20 | P2 | Redis Stream 无保留策略、路由无租约 | 改 `mq` crate 的 XADD/XACK 与 `RedisRoutes` |
-| #22 | P2 | ureq 3 迁移：7 张卡、三处 API 破坏性变更 | 已有任务单 `docs/task-ureq3-migration.md`，需 2–3 人日 |
+| #22 | P2 | ureq 3 迁移：7 张卡、三处 API 破坏性变更 | 已有任务单 `docs/archive/task-ureq3-migration.md`，需 2–3 人日 |
 
 ## 二点五、本轮补的三条（2026-10-21 下半场）
 
@@ -519,6 +519,6 @@ ureq 3 迁移。没有一条需要再动协议核心。
    处理完（现在只等"写进 socket"，见 §二点九）。
 2. **#15 剩余**（3–5 天）——多设备 bundle、搜索过滤、本地真删除。
 3. **#22**（2–3 人日）——ureq 3 迁移，有现成任务单
-   `docs/task-ureq3-migration.md`。
+   `docs/archive/task-ureq3-migration.md`。
 
 > 排序依据：**能不能被外部直接利用** > **数据会不会丢** > **体验/债务**。

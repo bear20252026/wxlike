@@ -9,7 +9,7 @@ contract_version: action-catalog-v1
 artifacts:
   - crates/cmd/src/catalog.rs
   - crates/cmd/src/catalog/spec.rs
-  - crates/mcp/src/server.rs
+  - crates/mcp/src/server/mod.rs
   - crates/mcp/src/transport.rs
   - crates/cli/src/args.rs
   - crates/cli/src/run.rs
@@ -22,7 +22,7 @@ requests:
       并在 `crates/mcp/Cargo.toml` 引用 `rmcp.workspace = true`；随后按 G00 串行流程更新 `Cargo.lock`。
     rationale: 根依赖与锁归 G00；G15 不得私改根清单。协议语义已在本卡用
       手写 JSON-RPC 分派实现并有 fixture 覆盖，rmcp 接入属**替换实现**而非新增能力，
-      接口边界见 `crates/mcp/src/server.rs`（一帧进、一帧出）。
+      接口边界见 `crates/mcp/src/server/mod.rs`（一帧进、一帧出）。
     acceptance: >-
       `cargo build -p wxlike-mcp` 通过，且 `crates/mcp/tests/stdio_surface.rs`
       在 rmcp 版本下仍全绿（同一批 fixture 不改）。
@@ -73,10 +73,10 @@ notes:
     + **4 个元工具**（`im_list_commands` / `im_execute` 兼容入口 / `im_inspect` /
     `im_jobs`）。#314 核清口径：以代码为准是 4 个，本备注原先写 3 个是 G15-04
     （958e2b26，#188）加 `im_jobs` 时漏改。证据：
-    `crates/mcp/src/server.rs:38` `const META_TOOLS: [&str; 4] = ["im_list_commands",
+    `crates/mcp/src/server/mod.rs:38` `const META_TOOLS: [&str; 4] = ["im_list_commands",
     "im_execute", "im_inspect", "im_jobs"]`、`crates/mcp/tests/stdio_surface.rs:54`
     断言 `tools/list` 共 30 = 26 + 4。`crates/mcp/src/main.rs:7` 与
-    `crates/mcp/src/server.rs:213` 的注释仍写"三个"，那两处属 `crates/mcp/**`
+    `crates/mcp/src/server/mod.rs:213` 的注释仍写"三个"，那两处属 `crates/mcp/**`
     写路径（#320 rmcp 那张卡），本卡只读未改。
   - 协议版本协商支持 2025-06-18 / 2025-03-26 / 2024-11-05，未知版本回最新。
   - 参数校验在协议边（CLI 与 MCP 各一次），未知参数/类型不符一律拒绝；

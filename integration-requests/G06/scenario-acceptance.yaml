@@ -21,7 +21,7 @@ requests:
   - id: REQ-G17-scenario-library
     target: G17
     action: >-
-      把 docs/wechat-scene-gap.md 扩成结构化场景库 CSV
+      把 docs/archive/wechat-scene-gap.md 扩成结构化场景库 CSV
       （列：场景/前置/动作/预期状态/资金路径/来源标记=官方帮助|实测|逆向推断），
       挂 G17-05 事实核对。逆向独有价值在公开帮助不写的内部状态机
       （群主转移中途退出、红包过期瞬间双端同步等）。

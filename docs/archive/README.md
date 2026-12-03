@@ -1,14 +1,38 @@
 # docs/archive — 历史审计快照（冻结）
 
-> 本目录存放 **2026-10 ~ 2026-12 各轮安全 / 质量审计的当时快照**（`audit-*.md`）。
-> 它们只用于追溯当时发现了什么、如何关闭，**不代表当前实现状态**。
-> 当前事实以 `docs/code-quality-audit.md`（质量总账）、`scripts/unwrap-baseline.json`、
-> `scripts/progress-snapshot.py`（UI v2 进度）与 `docs/architecture-boundaries.md`（新旧并存边界）为准。
+> 本目录存放两类冻结 / 历史文档：
+> 1. **2026-10 ~ 2026-12 各轮安全 / 质量审计的当时快照**（`audit-*.md`，86 篇）；
+> 2. **2026-12-03 第二轮从 `docs/` 根迁入的历史规划 / 时点报告 / 合同文档**（12 篇，见文末"第二轮迁入"）。
 >
-> 2026-12-03 由 `docs/` 根目录整体迁入；仓库内引用已同步改写为 `docs/archive/...`。
+> 它们只用于追溯当时发现了什么、如何关闭、当时如何规划，**不代表当前实现状态**。
+> 当前事实以 `docs/code-quality-audit.md`（质量总账）、`scripts/unwrap-baseline.json`、
+> `scripts/progress_snapshot.py`（UI v2 进度）与 `docs/architecture-boundaries.md`（新旧并存边界）为准。
+>
+> 2026-12-03 第一轮：86 篇 `audit-*.md` 由 `docs/` 根整体迁入，仓库内引用已同步改写为 `docs/archive/...`。
 > 唯一例外：`docs/audit-report.md` 保留在 `docs/` 根，因为 `crates/video/src/live.rs` 注释引用它（Rust 代码本轮不改动）。
+> 2026-12-03 第二轮：12 篇历史规划 / 时点 / 合同文档迁入（见文末），引用（含 `integration-requests/` YAML）已同步改写。
 
-共 86 篇。
+共 98 篇内容文档（86 篇 `audit-*.md` + 12 篇第二轮迁入），另本 README 索引；`find docs/archive -name '*.md' | wc -l` = 99。
+
+## 第二轮迁入（2026-12-03）：历史规划 / 时点 / 合同文档（12 篇）
+
+- [master-blueprint.md](master-blueprint.md) — 旧总蓝图（ADR-1~24、产品/技术树、路线表）；现行边界以 `docs/architecture-boundaries.md` 为准
+- [feature-comparison.md](feature-comparison.md) — 2026-10 WP 视角功能对照底稿（被 feature-gap-matrix 扩展终版取代）
+- [feature-gap-matrix.md](feature-gap-matrix.md) — 2026-10 四产品九域差距矩阵（时点快照）
+- [wechat-parity-matrix.md](wechat-parity-matrix.md) — 旧微信功能对照矩阵（时点调研）
+- [wechat-scene-gap.md](wechat-scene-gap.md) — 旧微信场景差距库（时点调研；IR G06 引用已改指本目录）
+- [reference-projects.md](reference-projects.md) — 参考项目调研（2026-11-05 许可口径修订前的历史记录）
+- [mars-network-assessment.md](mars-network-assessment.md) — Tencent Mars 弱网/保活调研（IR G03 引用已改指本目录）
+- [task-ureq3-migration.md](task-ureq3-migration.md) — 旧 ureq3 迁移任务单（已完成的历史任务）
+- [outsourcing-contract.md](outsourcing-contract.md) — 外包合同及附件清单（历史合同证据，归档不删除）
+- [p3-communities.md](p3-communities.md) — P3 社群层阶段报告（时点快照；`docs/api.md` 链接已改指本目录）
+- [security-audit-2026-10-22.md](security-audit-2026-10-22.md) — 2026-10-22 深度安全审计报告（时点快照）
+- [task-order-audit-fixes.md](task-order-audit-fixes.md) — 外包审计修复批次任务单（第四轮审计之后的历史批次）
+
+> 仍保留在 `docs/` 根的同类历史文档（task-assignment、WORK_BREAKDOWN、parallel-tracks、3 篇 handover、
+> miniprogram-blueprint、reference-mirror、reference-quickmap、g14-delivery、p3-mailbox、p4-report、p5-report、
+> audit-report）因被代码注释 / 根 README / THIRD-PARTY-NOTICES / .github 模板 / CI 测试引用而暂留，
+> 原因见 `docs/README.md` 第 3、4 节。
 
 ## C 系列：关闭记录（旧 UI / 服务目录 / 浏览器 WS）
 

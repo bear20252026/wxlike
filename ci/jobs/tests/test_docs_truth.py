@@ -62,7 +62,15 @@ class CurrentDocTruthTest(unittest.TestCase):
 
     def test_livekit_patchlog_hash_matches_registry(self):
         registry = json.loads((ROOT / "third_party/reviews/registry.json").read_text(encoding="utf-8"))
-        entry = next(f for f in registry["files"] if f["path"] == "crates/rtc/src/token/livekit.rs")
+        # LiveKit 令牌已拆成目录模块：按"模块根"匹配，别把单文件布局写成契约。
+        entry = next(
+            f
+            for f in registry["files"]
+            if f["path"] in (
+                "crates/rtc/src/token/livekit.rs",
+                "crates/rtc/src/token/livekit/mod.rs",
+            )
+        )
         patchlog = (ROOT / entry["patchlog"]).read_text(encoding="utf-8")
         match = re.search(r"本地 sha256：`([0-9a-f]{64})`", patchlog)
         self.assertIsNotNone(match, "patchlog 缺本地 sha256")
@@ -70,9 +78,22 @@ class CurrentDocTruthTest(unittest.TestCase):
 
     def test_ai_command_surface_counts_match_code(self):
         catalog = (ROOT / "crates/cmd/src/catalog/mod.rs").read_text(encoding="utf-8")
-        server = (ROOT / "crates/mcp/src/server.rs").read_text(encoding="utf-8")
+        # MCP server 已按职责拆成目录模块，别把文件布局写死成契约：
+        # 在目录内递归找 META_TOOLS 声明，文件怎么再拆都不会误红。
+        server_dir = ROOT / "crates/mcp/src/server"
+        sources = (
+            [p for p in sorted(server_dir.rglob("*.rs"))]
+            if server_dir.is_dir()
+            else [ROOT / "crates/mcp/src/server.rs"]
+        )
+        meta = None
+        for path in sources:
+            found = re.search(r"const META_TOOLS: \[&str; (\d+)\]", path.read_text(encoding="utf-8"))
+            if found:
+                meta = int(found.group(1))
+                break
+        self.assertIsNotNone(meta, "crates/mcp/src/server/** 里找不到 META_TOOLS 声明")
         commands = int(re.search(r"assert_eq!\(CATALOG\.len\(\), (\d+)", catalog).group(1))
-        meta = int(re.search(r"const META_TOOLS: \[&str; (\d+)\]", server).group(1))
         text = (ROOT / "docs/ai-command-surface.md").read_text(encoding="utf-8")
         self.assertIn(f"{commands} 条命令", text)
         self.assertIn(f"{commands + meta} 个 MCP tools", text)

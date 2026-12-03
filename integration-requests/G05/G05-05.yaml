@@ -8,7 +8,7 @@ paths:
   - crates/platform/src/content_index.rs
   - crates/platform/src/inbox.rs
   - crates/platform/src/db.rs（SCHEMA_G05 的 content_index/notifications 段）
-  - crates/platform/tests/g05_content.rs
+  - crates/platform/tests/g05_content/main.rs
   - schema/proposals/G05/content.sql
 
 root_registration:
@@ -34,5 +34,5 @@ acceptance_notes:
   - 已读推进限定本人；up_to_seq（含）或按 id 列表（≤200）
 
 tests:
-  - crates/platform/tests/g05_content.rs::search_authorization_trends_and_cross_device_read
+  - crates/platform/tests/g05_content/main.rs::search_authorization_trends_and_cross_device_read
   - cargo test -p wxlike-platform --test g05_content

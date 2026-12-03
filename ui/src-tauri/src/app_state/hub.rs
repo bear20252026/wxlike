@@ -1,0 +1,186 @@
+//! Hub 连接与重发泵：连接/状态、outbox 泵线程与发送成功回写本地库。
+
+use super::*;
+
+impl AppState {
+    /// Connects to the QUIC hub with TOFU pinning. `pins_path` is where the
+    /// hub certificate fingerprint is remembered between runs.
+    /// `token` 是**凭据**，不是 user_id：hub 从它解析身份并回 `HelloAck`
+    /// （issue #3）。`Client::user_id` 是服务端给的，不是我们传的。
+    pub fn connect_hub(
+        &self,
+        addr: &str,
+        token: &str,
+        pins_path: &std::path::Path,
+    ) -> Result<String, String> {
+        let sock: std::net::SocketAddr = addr.parse().map_err(|e| format!("bad addr: {e}"))?;
+        let client = wait(Client::connect_verified(
+            sock,
+            "localhost",
+            token,
+            pins_path,
+        ))
+        .map_err(|e| format!("connect: {e:#}"))?;
+        *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
+        *self.hub_addr.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr.to_string());
+        Ok(format!("quic {sock} (tofu pinned)"))
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// 切换服务端。**origin 变了就丢弃旧凭据**：token 是某个服务器签发的，
+    /// 带到另一台服务器既无效、又可能被对方记录/重放。返回是否真的换过。
+    pub fn set_server(&self, base_url: &str) -> bool {
+        let next = base_url.trim_end_matches('/');
+        let changed = {
+            let http = self.http();
+            http.base.trim_end_matches('/') != next
+        };
+        if !changed {
+            return false;
+        }
+        *self.http() = Http::new(next);
+        self.clear_persisted_identity();
+        true
+    }
+
+    /// 后台重发泵：每秒看一次队列。
+    ///
+    /// 用**独立 OS 线程**而不是 async 任务：`wait()` 在 async 上下文里要走
+    /// `block_in_place`，而这里本来就是阻塞式的发送调用，放线程里更直白，
+    /// 也不会和收包泵抢同一个 runtime 的工作线程。
+    pub fn start_outbox_pump<R: tauri::Runtime>(&self, app: tauri::AppHandle<R>) {
+        let Some(outbox) = self.outbox() else {
+            return;
+        };
+        if self
+            .outbox_pump
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return; // 已经在跑了
+        }
+        let client_slot = self.client.clone();
+        let local = self.local.clone();
+        let secret = self.secret.clone();
+        let avalanche = self.avalanche.clone();
+        std::thread::spawn(move || {
+            run_outbox_pump(outbox, client_slot, local, secret, avalanche, app);
+        });
+    }
+
+}
+
+/// 重发泵的一轮任务：解码 → 本地限流 → 发送 → 落本地库。
+fn flush_outbox_task(
+    client: &Client,
+    secret: &Arc<Mutex<Option<SecretStore>>>,
+    local: &Arc<Mutex<Option<LocalStore>>>,
+    avalanche: &wxlike_net::avalanche::Avalanche,
+    task: &wxlike_core::outbox::OutboxTask,
+    now: i64,
+) -> Result<(), wxlike_core::outbox::SendFailure> {
+    let (env, echo) = decode_outbox_task(&task.payload)?;
+    // 本地防雪崩：弱网下重发风暴会把流量打光、把连接堵死。
+    // 键用 conv_id——同一条命令不同会话互不牵连。
+    let bytes = task.payload.to_string().len();
+    if let wxlike_net::avalanche::Verdict::Deny {
+        reason,
+        retry_after_ms,
+    } = avalanche.check(&task.conv_id, bytes, now)
+    {
+        return Err(wxlike_core::outbox::SendFailure::throttled(format!(
+            "本地限流（{}），{}ms 后再试",
+            reason.as_str(),
+            retry_after_ms
+        )));
+    }
+    match wait(client.send(&env)) {
+        Ok(()) => {
+            persist_local_echo(&env, echo.as_deref(), secret, local);
+            Ok(())
+        }
+        Err(e) => Err(wxlike_core::outbox::SendFailure::retryable(format!(
+            "{e:#}"
+        ))),
+    }
+}
+
+/// 发送成功后把这条消息补进本地库；撤回/输入态不落历史。
+fn persist_local_echo(
+    env: &Envelope,
+    echo: Option<&str>,
+    secret: &Arc<Mutex<Option<SecretStore>>>,
+    local: &Arc<Mutex<Option<LocalStore>>>,
+) {
+    if env.is_recall() || env.is_typing() {
+        return;
+    }
+    let payload = render_event_with(env, secret, echo);
+    let guard = local.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(store) = guard.as_ref() {
+        let _ = store.append(&payload);
+    }
+}
+
+/// 把一条已渲染事件补进本地库（没有本地库时静默跳过）。
+pub(super) fn append_local_event(local: &Arc<Mutex<Option<LocalStore>>>, payload: &serde_json::Value) {
+    let guard = local.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(store) = guard.as_ref() {
+        let _ = store.append(payload);
+    }
+}
+
+/// 重发泵线程主体：每秒读一次连接槽，按自适应心跳采样，再冲一轮队列。
+fn run_outbox_pump<R: tauri::Runtime>(
+    outbox: Arc<wxlike_core::outbox::Outbox>,
+    client_slot: Arc<Mutex<Option<Client>>>,
+    local: Arc<Mutex<Option<LocalStore>>>,
+    secret: Arc<Mutex<Option<SecretStore>>>,
+    avalanche: Arc<wxlike_net::avalanche::Avalanche>,
+    app: tauri::AppHandle<R>,
+) {
+    use tauri::Emitter as _;
+    let mut next_sample = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let client = client_slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(client) = client else {
+            continue;
+        };
+        // 自适应心跳：按策略给的时间点采一次 RTT/存活状态。
+        // 收敛结果在**下一次连接**时生效——QUIC 的 TransportConfig 是
+        // 连接级不可变的，改不了已建连接的保活间隔。
+        if std::time::Instant::now() >= next_sample {
+            let interval = client.sample_heartbeat();
+            next_sample = std::time::Instant::now() + interval;
+        }
+        let now = wxlike_core::types::now_ms() as i64;
+        let report = outbox.flush_with(now, 20, |task| {
+            flush_outbox_task(&client, &secret, &local, &avalanche, task, now)
+        });
+        let Ok(report) = report else {
+            continue;
+        };
+        if report.sent > 0 || report.failed > 0 || report.throttled > 0 {
+            let pending = outbox.pending_count().unwrap_or(0);
+            let _ = app.emit(
+                "im-outbox",
+                serde_json::json!({
+                    "sent": report.sent,
+                    "retrying": report.retrying,
+                    "failed": report.failed,
+                    "throttled": report.throttled,
+                    "pending": pending,
+                }),
+            );
+        }
+    }
+}

@@ -46,12 +46,12 @@ use crate::{IdError, Result};
 
 pub use device::{revoke_device, revoke_device_tx};
 pub use user::{
-    add_label, add_label_with, ensure_user_active, ensure_user_active_with, remove_label,
-    remove_label_with, set_disabled, set_disabled_tx, settle_expired, settle_expired_tx, suspend,
-    suspend_tx, unsuspend, unsuspend_tx, user_state, GovernCommit, UserState,
+    add_label_with, ensure_user_active_with, remove_label_with,
+    set_disabled, set_disabled_tx, settle_expired, settle_expired_tx, suspend, suspend_tx,
+    unsuspend, unsuspend_tx, user_state_with, GovernCommit, UserState,
 };
 pub use view::{
-    device_view_with, user_view, user_view_with, AdminDeviceView, AdminUserView, NoCounts,
+    device_view_with, user_view_with, AdminDeviceView, AdminUserView, NoCounts,
     METADATA_FIELDS,
 };
 
@@ -142,7 +142,10 @@ pub trait UserMetadataPort {
 }
 
 /// 治理域建表（幂等）。由 [`crate::migrate`] 调用；正式迁移编号归 G00。
-pub fn migrate(conn: &Connection) -> Result<()> {
+///
+/// 仅 crate 内迁移入口使用（DDL 走 SQLite 专有 `execute_batch`），不对外暴露；
+/// 域业务入口已全部端口化到 `*_with` + [`crate::sqlport::SqlExec`]。
+pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     Ok(())
 }

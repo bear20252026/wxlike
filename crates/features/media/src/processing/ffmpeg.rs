@@ -1,0 +1,509 @@
+//! 生产 FFmpeg 转码器：子进程隔离、管道采集、截止/取消与波形/探测解析。
+
+use super::*;
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rusqlite::{params, OptionalExtension as _};
+use serde::{Deserialize, Serialize};
+
+use crate::access::{add_ref_conn, RefSpec};
+use crate::db::now_ms;
+use crate::error::{MediaError, Result};
+use crate::ids;
+use crate::model::{Artifact, Audience, JobState, ObjectRecord, Preset, Purpose, RefType};
+use crate::store::stream_digest_file;
+use crate::{MediaService, GIB, MIB};
+
+/// Real FFmpeg adapter. `ffmpeg`/`ffprobe` are looked up next to the binary
+/// (`WXLIKE_FFMPEG_DIR`) or on `PATH`; nothing is executed through a shell.
+pub struct FfmpegRunner {
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+}
+
+impl FfmpegRunner {
+    pub fn new(ffmpeg: impl Into<PathBuf>, ffprobe: impl Into<PathBuf>) -> Self {
+        Self {
+            ffmpeg: ffmpeg.into(),
+            ffprobe: ffprobe.into(),
+        }
+    }
+
+    pub fn from_env() -> Self {
+        let dir = std::env::var_os("WXLIKE_FFMPEG_DIR").map(PathBuf::from);
+        let join = |name: &str| match &dir {
+            Some(dir) => dir.join(name),
+            None => PathBuf::from(name),
+        };
+        Self::new(join("ffmpeg"), join("ffprobe"))
+    }
+
+    fn base_command(&self, program: &Path, cwd: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .current_dir(cwd)
+            .env_clear();
+        cmd
+    }
+
+    fn probe_json(&self, input: &Path, budget: &Budget) -> Result<serde_json::Value> {
+        let cwd = input.parent().unwrap_or(Path::new("."));
+        let mut cmd = self.base_command(&self.ffprobe, cwd);
+        cmd.args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(input);
+        let deadline = Instant::now() + Duration::from_millis(budget.timeout_ms);
+        let output = self.wait_with_deadline(&mut cmd, deadline, &AtomicBool::new(false))?;
+        serde_json::from_slice(&output.stdout).map_err(MediaError::from)
+    }
+
+    #[cfg(unix)]
+    fn apply_rlimits(cmd: &mut Command, budget: &Budget) {
+        use std::os::unix::process::CommandExt as _;
+        let cpu = budget.cpu_seconds;
+        let memory = budget.memory_bytes;
+        let fsize = budget.max_output_bytes;
+        let configure = move || {
+            // SAFETY: setrlimit/prctl only mutate the child after fork; no
+            // allocation or locks happen in this pre-exec closure.
+            unsafe {
+                let cpu_limit = libc::rlimit {
+                    rlim_cur: cpu,
+                    rlim_max: cpu,
+                };
+                libc::setrlimit(libc::RLIMIT_CPU, &cpu_limit);
+                let mem_limit = libc::rlimit {
+                    rlim_cur: memory,
+                    rlim_max: memory,
+                };
+                libc::setrlimit(libc::RLIMIT_AS, &mem_limit);
+                let file_limit = libc::rlimit {
+                    rlim_cur: fsize,
+                    rlim_max: fsize,
+                };
+                libc::setrlimit(libc::RLIMIT_FSIZE, &file_limit);
+                // prctl(PR_SET_NO_NEW_PRIVS) is Linux-only; rlimits cover the
+                // rest of the platforms.
+                #[cfg(target_os = "linux")]
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            }
+            Ok(())
+        };
+        // SAFETY: see `configure`.
+        unsafe {
+            cmd.pre_exec(configure);
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn apply_rlimits(_cmd: &mut Command, _budget: &Budget) {}
+
+    pub(super) fn wait_with_deadline(
+        &self,
+        cmd: &mut Command,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<std::process::Output> {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(map_spawn_error)?;
+        // M-12：必须先起读取线程，再等退出。FFmpeg 往管道写满 64KB 就会阻塞，
+        // 而 `try_wait` 只有在子进程退出后才返回 Some——边写边等 = 互相等到死。
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| pipe_error("stdout 没有被接管"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| pipe_error("stderr 没有被接管"))?;
+        let out_reader = std::thread::spawn(move || read_capped(stdout, PIPE_CAP_BYTES));
+        let err_reader = std::thread::spawn(move || read_capped(stderr, PIPE_CAP_BYTES));
+
+        let status = loop {
+            if let Err(stop) = check_stop(&mut child, deadline, cancel) {
+                // 已经 kill：先收尸，再让两个读取线程跑到 EOF，不能把线程漏在后台。
+                let _ = child.wait();
+                break Err(stop);
+            }
+            if let Some(status) = child.try_wait()? {
+                break Ok(status);
+            }
+            std::thread::sleep(Duration::from_millis(POLL_MS));
+        };
+
+        let (stdout, stderr) = collect_pipes(out_reader, err_reader)?;
+        match status {
+            Ok(status) if status.success() => Ok(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }),
+            Ok(status) => Err(status_error(status, &stderr)),
+            Err(stop) => Err(stop),
+        }
+    }
+}
+
+/// 单侧管道最多留在内存里的字节数。超过就不再增长，但仍然继续读空——
+/// 停止读取只会把子进程重新堵死，那正是 M-12 要修的东西。
+const PIPE_CAP_BYTES: usize = 32 * 1024 * 1024;
+/// 单次 `read` 的块大小。
+const PIPE_CHUNK_BYTES: usize = 64 * 1024;
+/// 波形 PCM 读取的时长外余量。
+const WAVEFORM_PCM_SLACK_BYTES: u64 = 1024 * 1024;
+/// 波形 PCM 的硬上限（防止预算本身被配成天文数字）。
+const WAVEFORM_PCM_HARD_CAP: u64 = 256 * 1024 * 1024;
+
+fn pipe_error(msg: &str) -> MediaError {
+    MediaError::Io(std::io::Error::other(msg.to_string()))
+}
+
+pub(super) fn read_capped<R: std::io::Read>(mut reader: R, cap: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; PIPE_CHUNK_BYTES];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            return Ok((kept, false));
+        }
+        let room = cap.saturating_sub(kept.len());
+        let take = room.min(read);
+        kept.extend_from_slice(&chunk[..take]);
+        if take < read {
+            // 超限：把剩下的读空再返回，子进程不会因为没人读而阻塞。
+            let mut sink = [0u8; PIPE_CHUNK_BYTES];
+            while reader.read(&mut sink)? > 0 {}
+            return Ok((kept, true));
+        }
+    }
+}
+
+/// 收齐两个读取线程；任一侧被截断就按"输出超预算"拒绝，而不是拿半截数据继续。
+fn collect_pipes(
+    out_reader: std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+    err_reader: std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (stdout, out_cut) = join_pipe(out_reader, "stdout")?;
+    let (stderr, err_cut) = join_pipe(err_reader, "stderr")?;
+    if out_cut || err_cut {
+        return Err(MediaError::BudgetExceeded(format!(
+            "ffmpeg 输出超过 {PIPE_CAP_BYTES} 字节上限"
+        )));
+    }
+    Ok((stdout, stderr))
+}
+
+fn join_pipe(
+    handle: std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+    which: &str,
+) -> Result<(Vec<u8>, bool)> {
+    match handle.join() {
+        Ok(Ok(pair)) => Ok(pair),
+        Ok(Err(err)) => Err(MediaError::Io(err)),
+        Err(_) => Err(pipe_error(&format!("ffmpeg {which} 读取线程异常结束"))),
+    }
+}
+
+fn check_stop(child: &mut Child, deadline: Instant, cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::SeqCst) {
+        kill(child);
+        return Err(MediaError::Canceled);
+    }
+    if Instant::now() >= deadline {
+        kill(child);
+        return Err(MediaError::BudgetExceeded("wall clock".into()));
+    }
+    Ok(())
+}
+
+impl TransformRunner for FfmpegRunner {
+    fn probe(&self, input: &Path, budget: &Budget) -> Result<ProbeInfo> {
+        let json = self.probe_json(input, budget)?;
+        Ok(probe_from_json(&json))
+    }
+
+    fn transform(&self, request: &TransformRequest) -> Result<Vec<TransformOutput>> {
+        validate_input_path(&request.input)?;
+        match request.preset {
+            Preset::Thumbnail => self.render_thumbnail(request),
+            Preset::Waveform => self.render_waveform(request),
+            preset => self.render_playback(request, preset),
+        }
+    }
+}
+
+fn probe_from_json(json: &serde_json::Value) -> ProbeInfo {
+    let format = &json["format"];
+    let streams = json["streams"].as_array().cloned().unwrap_or_default();
+    let video = streams
+        .iter()
+        .find(|stream| stream["codec_type"] == "video");
+    let audio = streams
+        .iter()
+        .find(|stream| stream["codec_type"] == "audio");
+    let fps = video
+        .and_then(|v| v["avg_frame_rate"].as_str())
+        .and_then(parse_fraction)
+        .unwrap_or_default();
+    let duration_ms = format["duration"]
+        .as_str()
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(|secs| (secs * 1000.0) as u64)
+        .unwrap_or_default();
+    let frames = video
+        .and_then(|v| v["nb_frames"].as_str())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or_else(|| (duration_ms as f64 / 1000.0 * fps) as u64);
+    ProbeInfo {
+        duration_ms,
+        width: video.and_then(|v| v["width"].as_u64()).unwrap_or_default() as u32,
+        height: video.and_then(|v| v["height"].as_u64()).unwrap_or_default() as u32,
+        frames,
+        has_video: video.is_some(),
+        has_audio: audio.is_some(),
+        format: format["format_name"].as_str().unwrap_or("unknown").into(),
+    }
+}
+
+fn parse_fraction(raw: &str) -> Option<f64> {
+    let (num, den) = raw.split_once('/')?;
+    let num: f64 = num.parse().ok()?;
+    let den: f64 = den.parse().ok()?;
+    if den <= 0.0 {
+        return None;
+    }
+    Some(num / den)
+}
+
+fn validate_input_path(input: &Path) -> Result<()> {
+    let raw = input.to_string_lossy();
+    if raw.contains("://") {
+        return Err(MediaError::Unsupported(
+            "remote inputs are not allowed".into(),
+        ));
+    }
+    if !input.is_file() {
+        return Err(MediaError::NotFound);
+    }
+    Ok(())
+}
+
+fn map_spawn_error(err: std::io::Error) -> MediaError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return MediaError::Unsupported("ffmpeg is not installed".into());
+    }
+    MediaError::Io(err)
+}
+
+fn status_error(status: ExitStatus, stderr: &[u8]) -> MediaError {
+    let text = String::from_utf8_lossy(stderr);
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(400)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    tracing::warn!(?status, %tail, "ffmpeg failed");
+    MediaError::Unsupported("decoder rejected the input".into())
+}
+
+fn kill(child: &mut Child) {
+    child.kill().ok();
+    child.wait().ok();
+}
+
+impl FfmpegRunner {
+    fn render_thumbnail(&self, request: &TransformRequest) -> Result<Vec<TransformOutput>> {
+        let path = request.output_dir.join("thumbnail.jpg");
+        let scale = format!("scale={THUMBNAIL_EDGE}:-2");
+        let mut cmd = self.base_command(&self.ffmpeg, &request.output_dir);
+        cmd.args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+        ])
+        .args(["-i"])
+        .arg(&request.input)
+        .args(["-frames:v", "1", "-vf"])
+        .arg(scale)
+        .arg(&path);
+        Self::apply_rlimits(&mut cmd, &request.budget);
+        let deadline = deadline_of(request);
+        self.wait_with_deadline(&mut cmd, deadline, &request.cancel)?;
+        Ok(vec![output_of("thumbnail", path, "image/jpeg")])
+    }
+
+    fn render_playback(
+        &self,
+        request: &TransformRequest,
+        preset: Preset,
+    ) -> Result<Vec<TransformOutput>> {
+        let height = preset
+            .height()
+            .ok_or_else(|| MediaError::bad("preset is not a playback rendition"))?;
+        let path = request.output_dir.join(format!("playback_{height}.mp4"));
+        let scale = format!("scale=-2:{height}");
+        let bitrate = format!("{AUDIO_BITRATE_KBPS}k");
+        let limit = format!("{}", request.budget.max_duration_ms as f64 / 1000.0);
+        let threads = MAX_THREADS.to_string();
+        let mut cmd = self.base_command(&self.ffmpeg, &request.output_dir);
+        cmd.args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+        ])
+        .args(["-i"])
+        .arg(&request.input)
+        .args(["-t"])
+        .arg(limit)
+        .args(["-vf"])
+        .arg(scale)
+        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"])
+        .args(["-c:a", "aac", "-b:a"])
+        .arg(bitrate)
+        .args(["-movflags", "+faststart", "-threads"])
+        .arg(threads)
+        .arg(&path);
+        Self::apply_rlimits(&mut cmd, &request.budget);
+        let deadline = deadline_of(request);
+        self.wait_with_deadline(&mut cmd, deadline, &request.cancel)?;
+        Ok(vec![output_of("playback", path, "video/mp4")])
+    }
+
+    fn render_waveform(&self, request: &TransformRequest) -> Result<Vec<TransformOutput>> {
+        // M-12：PCM 落临时文件，不再走 stdout。
+        // 8kHz/16bit 单声道 = 16KB/s，一小时的音频就是 57MB；走管道要么被
+        // `read_capped` 截断成错数据，要么把整段音频留在内存里。文件同时给了
+        // "读之前先看大小"的机会，超预算直接拒绝，连读都不读。
+        let pcm_path = request.output_dir.join("waveform.pcm");
+        let limit = format!("{}", request.budget.max_duration_ms as f64 / 1000.0);
+        let mut cmd = self.base_command(&self.ffmpeg, &request.output_dir);
+        cmd.args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+        ])
+        .args(["-i"])
+        .arg(&request.input)
+        .args(["-t"])
+        .arg(limit)
+        .args(["-vn", "-ac", "1", "-ar"])
+        .arg(WAVEFORM_RATE.to_string())
+        .args(["-f", "s16le"])
+        .arg(&pcm_path);
+        let deadline = deadline_of(request);
+        let run = self.wait_with_deadline(&mut cmd, deadline, &request.cancel);
+        if let Err(err) = run {
+            std::fs::remove_file(&pcm_path).ok();
+            return Err(err);
+        }
+        let pcm = read_pcm(&pcm_path, request.budget.max_duration_ms)?;
+        let bars = waveform_bars(&pcm)?;
+        let path = request.output_dir.join("waveform.json");
+        let duration_ms = request.budget.max_duration_ms.min(samples_duration(&pcm));
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "bars": bars,
+                "duration_ms": duration_ms,
+            }))?,
+        )?;
+        Ok(vec![output_of("waveform", path, "application/json")])
+    }
+}
+
+fn deadline_of(request: &TransformRequest) -> Instant {
+    let remaining = (request.deadline_ms - now_ms()).max(0) as u64;
+    Instant::now() + Duration::from_millis(remaining)
+}
+
+pub(super) fn output_of(kind: &str, path: PathBuf, mime: &str) -> TransformOutput {
+    TransformOutput {
+        kind: kind.into(),
+        path,
+        mime: mime.into(),
+    }
+}
+
+/// 读回 PCM 临时文件，读前先按预算卡大小；无论成败都删掉临时文件。
+fn read_pcm(path: &std::path::Path, max_duration_ms: u64) -> Result<Vec<u8>> {
+    // 时长预算换算出的字节数 + 余量；再叠一个硬顶，
+    // 防止 `max_duration_ms` 本身被配成天文数字。
+    let by_budget = max_duration_ms
+        .saturating_mul(u64::from(WAVEFORM_RATE))
+        .saturating_mul(SAMPLE_BYTES as u64)
+        / 1000
+        + WAVEFORM_PCM_SLACK_BYTES;
+    let cap = by_budget.min(WAVEFORM_PCM_HARD_CAP);
+    let read = (|| -> Result<Vec<u8>> {
+        let len = std::fs::metadata(path)?.len();
+        if len > cap {
+            return Err(MediaError::BudgetExceeded(format!(
+                "波形 PCM {len} 字节超过预算上限 {cap}"
+            )));
+        }
+        Ok(std::fs::read(path)?)
+    })();
+    std::fs::remove_file(path).ok();
+    read
+}
+
+fn samples_duration(bytes: &[u8]) -> u64 {
+    let rate = u64::from(WAVEFORM_RATE);
+    let samples = bytes.len() as u64 / SAMPLE_BYTES as u64;
+    samples * 1000 / rate.max(1)
+}
+
+pub(super) fn waveform_bars(bytes: &[u8]) -> Result<Vec<u8>> {
+    if bytes.is_empty() {
+        return Err(MediaError::Unsupported("empty audio stream".into()));
+    }
+    let samples: Vec<i16> = bytes
+        .as_chunks::<SAMPLE_BYTES>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair))
+        .collect();
+    if samples.is_empty() {
+        return Err(MediaError::Unsupported("empty audio stream".into()));
+    }
+    let chunk = samples.len().div_ceil(WAVEFORM_BARS).max(1);
+    let mut bars = Vec::with_capacity(WAVEFORM_BARS);
+    for bucket in samples.chunks(chunk).take(WAVEFORM_BARS) {
+        let peak = bucket
+            .iter()
+            .map(|sample| (*sample).unsigned_abs())
+            .max()
+            .unwrap_or_default();
+        let scaled = (u32::from(peak) * u32::from(WAVEFORM_MAX)
+            / u32::from(SAMPLE_MAX.unsigned_abs()))
+        .min(u32::from(WAVEFORM_MAX));
+        bars.push(scaled as u8);
+    }
+    while bars.len() < WAVEFORM_BARS {
+        bars.push(0);
+    }
+    Ok(bars)
+}

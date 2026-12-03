@@ -5,7 +5,7 @@ group_issue: 90
 branch: feat/FP-G09-02
 contract: calls-v1
 paths:
-  - crates/rtc/src/call_session.rs
+  - crates/rtc/src/call_session/mod.rs
   - crates/rtc/src/call_store.rs
   - crates/rtc/src/token.rs
   - crates/rtc/schema/calls.sql

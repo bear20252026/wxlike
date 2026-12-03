@@ -8,10 +8,10 @@ branch: feat/G04-media-backup
 title: "G04-04（#122）服务端已交付：翻转覆盖表 blocked 行并登记 media.backup.* 命令"
 
 owned_artifacts:
-  - crates/features/media/src/backup.rs      # plan/rollback/两阶段导入 + fsync
+  - crates/features/media/src/backup/mod.rs      # plan/rollback/两阶段导入 + fsync
   - crates/features/media/src/store.rs       # publish 先 fsync 再 rename（落盘语义）
   - crates/features/media/src/http.rs        # POST /api/v1/backups/plan、POST /api/v1/backups/{id}/rollback
-  - crates/features/media/tests/g04.rs       # 计划一致性 / 失败回滚 / 去重保留 / 并发收敛
+  - crates/features/media/tests/g04/main.rs       # 计划一致性 / 失败回滚 / 去重保留 / 并发收敛
   - crates/features/media/tests/http_api.rs  # HTTP 鉴权 / 409 / 404 形状
 
 db_schema_change: none  # 复用 media_backup.state 文本列与 media_backup_entry.imported，无新表新列，M009 不变
@@ -45,7 +45,7 @@ g00_owned_changes:
       backup.rollback = POST /api/v1/backups/{id}/rollback -> RollbackOutcome；
       并在 backup.import 的说明里补两阶段语义（先落盘后切游标）与
       state 机 importing/chat_committed/completed/failed/rolled_back。
-      新 DTO 样例可从 crates/features/media/src/backup.rs 的
+      新 DTO 样例可从 crates/features/media/src/backup/mod.rs 的
       BackupPlan / RollbackOutcome 序列化结果直接生成 fixtures。
 
 requests:

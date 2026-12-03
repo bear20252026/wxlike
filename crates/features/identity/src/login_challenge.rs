@@ -217,31 +217,6 @@ fn issued(prepared: Prepared) -> ChallengeIssued {
     }
 }
 
-/// 下发一次挑战。同号/同 IP 超限时返回 `RateLimited`。
-#[allow(clippy::too_many_arguments)]
-pub fn issue(
-    conn: &Connection,
-    phone_raw: &str,
-    default_cc: &str,
-    purpose: &str,
-    device_id: &str,
-    ip: &str,
-    pepper: &[u8],
-    limits: Limits,
-    now: i64,
-) -> Result<ChallengeIssued> {
-    issue_with(
-        &SqliteExec(conn),
-        phone_raw,
-        default_cc,
-        purpose,
-        device_id,
-        ip,
-        pepper,
-        limits,
-        now,
-    )
-}
 
 /// 端口版 `issue`。限速桶、过期清扫与挑战行写入都走同一个 `SqlExec`；
 /// 调用方负责把 `issue_with` 放进事务（需要和发短信的副作用一起回滚时）。
@@ -355,16 +330,6 @@ fn challenge_int(value: Option<crate::sqlport::SqlValue>) -> Result<i64> {
     }
 }
 
-/// 校验并消费。任何失败都不透露"这个号码是否存在"。
-pub fn verify(
-    conn: &Connection,
-    challenge_id: &str,
-    code: &str,
-    pepper: &[u8],
-    now: i64,
-) -> Result<Verified> {
-    verify_with(&SqliteExec(conn), challenge_id, code, pepper, now)
-}
 
 /// 端口版 `verify`。调用方可以把它包进事务；不包时消费仍是条件 UPDATE，
 /// 并发验证只有一个请求能把 `consumed_at` 从 NULL 改掉。
@@ -544,6 +509,11 @@ fn resend_target_with<E: SqlExec + ?Sized>(
 }
 
 /// 重发：旧码立即作废，新码绑定同一手机号/用途/设备。
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用端口核心 `resend_with`（旧码作废 + 新码插入同事务）后提交；
+/// 多语句与提交回滚边界在本层，属于 SQLite 装配适配，不是可替换存储的端口面。
+/// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是 `resend_with`；
+/// 跨存储或生产装配应走 `resend_with`，本函数仅在 SQLite 适配处调用。
 pub fn resend(
     conn: &Connection,
     challenge_id: &str,
@@ -616,8 +586,7 @@ mod tests {
     const PEPPER: &[u8] = b"test-pepper-not-in-repo";
 
     fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
-        issue(
-            conn,
+        issue_with(&crate::sqlport::SqliteExec(conn), 
             "138 0000 0000",
             "+86",
             "login",
@@ -667,11 +636,11 @@ mod tests {
         let conn = db();
         let c = issue_one(&conn, 1_000);
         assert!(!format!("{c:?}").contains(&c.code), "Debug 不得打印验证码");
-        let v = verify(&conn, &c.id, &c.code, PEPPER, 1_100).unwrap();
+        let v = verify_with(&crate::sqlport::SqliteExec(&conn),  &c.id, &c.code, PEPPER, 1_100).unwrap();
         assert_eq!(v.phone_e164, "+8613800000000");
         assert!(
             matches!(
-                verify(&conn, &c.id, &c.code, PEPPER, 1_200),
+                verify_with(&crate::sqlport::SqliteExec(&conn),  &c.id, &c.code, PEPPER, 1_200),
                 Err(IdError::Unauthorized(_))
             ),
             "重放必须失败"
@@ -683,12 +652,11 @@ mod tests {
         let conn = db();
         let c = issue_one(&conn, 1_000);
         assert!(matches!(
-            verify(&conn, &c.id, "000000", PEPPER, 1_100),
+            verify_with(&crate::sqlport::SqliteExec(&conn),  &c.id, "000000", PEPPER, 1_100),
             Err(IdError::Unauthorized(_))
         ));
         // 用另一枚挑战测过期，避免被尝试次数影响。
-        let stale = issue(
-            &conn,
+        let stale = issue_with(&crate::sqlport::SqliteExec(&conn), 
             "+14155550100",
             "+1",
             "login",
@@ -700,8 +668,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            verify(
-                &conn,
+            verify_with(&crate::sqlport::SqliteExec(&conn), 
                 &stale.id,
                 &stale.code,
                 PEPPER,
@@ -709,8 +676,7 @@ mod tests {
             ),
             Err(IdError::Expired)
         ));
-        let capped = issue(
-            &conn,
+        let capped = issue_with(&crate::sqlport::SqliteExec(&conn), 
             "+14155550101",
             "+1",
             "login",
@@ -722,10 +688,10 @@ mod tests {
         )
         .unwrap();
         for _ in 0..DEFAULT_MAX_ATTEMPTS {
-            let _ = verify(&conn, &capped.id, "999999", PEPPER, 3_100);
+            let _ = verify_with(&crate::sqlport::SqliteExec(&conn),  &capped.id, "999999", PEPPER, 3_100);
         }
         assert!(matches!(
-            verify(&conn, &capped.id, &capped.code, PEPPER, 3_200),
+            verify_with(&crate::sqlport::SqliteExec(&conn),  &capped.id, &capped.code, PEPPER, 3_200),
             Err(IdError::Unauthorized(m)) if m.contains("too many")
         ));
     }
@@ -736,7 +702,7 @@ mod tests {
         let conn = db();
         let c = issue_one(&conn, 1_000);
         for _ in 0..2 {
-            assert!(verify(&conn, &c.id, "000000", PEPPER, 1_100).is_err());
+            assert!(verify_with(&crate::sqlport::SqliteExec(&conn),  &c.id, "000000", PEPPER, 1_100).is_err());
         }
         let attempts: i64 = conn
             .query_row(
@@ -747,7 +713,7 @@ mod tests {
             .unwrap();
         assert_eq!(attempts, 2, "两次错 = 2，不是 3");
         // 正确那次不该再吃掉配额（这枚码本身仍是单次可用的）。
-        verify(&conn, &c.id, &c.code, PEPPER, 1_200).unwrap();
+        verify_with(&crate::sqlport::SqliteExec(&conn),  &c.id, &c.code, PEPPER, 1_200).unwrap();
     }
 
     #[test]
@@ -758,8 +724,7 @@ mod tests {
         let conn = db();
         let budget = crate::throttle::key_credential("phone", "+8613800000000");
         for round in 0..3 {
-            let c = issue(
-                &conn,
+            let c = issue_with(&crate::sqlport::SqliteExec(&conn), 
                 "138 0000 0000",
                 "+86",
                 "login",
@@ -771,16 +736,15 @@ mod tests {
             )
             .unwrap();
             for _ in 0..5 {
-                assert!(verify(&conn, &c.id, "000000", PEPPER, 1_000 + round).is_err());
+                assert!(verify_with(&crate::sqlport::SqliteExec(&conn),  &c.id, "000000", PEPPER, 1_000 + round).is_err());
             }
         }
         assert_eq!(
-            crate::throttle::budget_attempts(&conn, &budget).unwrap(),
+            crate::throttle::budget_attempts_with(&crate::sqlport::SqliteExec(&conn),  &budget).unwrap(),
             15,
             "重发不得清零预算（与上游 :0: 的分歧点）"
         );
-        let last = issue(
-            &conn,
+        let last = issue_with(&crate::sqlport::SqliteExec(&conn), 
             "138 0000 0000",
             "+86",
             "login",
@@ -793,7 +757,7 @@ mod tests {
         .unwrap();
         // 预算见底之后：**连码都不比**（顺序与上游一致），且正确的码也一样失败。
         assert!(matches!(
-            verify(&conn, &last.id, &last.code, PEPPER, 2_001),
+            verify_with(&crate::sqlport::SqliteExec(&conn),  &last.id, &last.code, PEPPER, 2_001),
             Err(IdError::RateLimited { .. })
         ));
     }
@@ -802,8 +766,7 @@ mod tests {
     fn success_retires_sibling_codes_of_the_same_credential() {
         let conn = db();
         let a = issue_one(&conn, 1_000);
-        let b = issue(
-            &conn,
+        let b = issue_with(&crate::sqlport::SqliteExec(&conn), 
             "138 0000 0000",
             "+86",
             "login",
@@ -814,10 +777,10 @@ mod tests {
             1_001,
         )
         .unwrap();
-        verify(&conn, &a.id, &a.code, PEPPER, 1_100).unwrap();
+        verify_with(&crate::sqlport::SqliteExec(&conn),  &a.id, &a.code, PEPPER, 1_100).unwrap();
         // 同一手机号+用途下的另一枚码即便自己没被用过，也不能再换会话。
         assert!(matches!(
-            verify(&conn, &b.id, &b.code, PEPPER, 1_101),
+            verify_with(&crate::sqlport::SqliteExec(&conn),  &b.id, &b.code, PEPPER, 1_101),
             Err(IdError::Unauthorized(_))
         ));
     }
@@ -831,8 +794,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM identity_challenge", [], |r| r.get(0))
             .unwrap();
         assert_eq!(before, 1);
-        issue(
-            &conn,
+        issue_with(&crate::sqlport::SqliteExec(&conn), 
             "139 0000 0001",
             "+86",
             "login",
@@ -858,8 +820,7 @@ mod tests {
         let conn = db();
         let c = issue_one(&conn, 1_000);
         // 同一个码换设备：摘要输入不同，必须对不上。
-        let other = issue(
-            &conn,
+        let other = issue_with(&crate::sqlport::SqliteExec(&conn), 
             "+8613900000000",
             "+86",
             "reset",
@@ -870,7 +831,7 @@ mod tests {
             1_000,
         )
         .unwrap();
-        assert!(verify(&conn, &other.id, &c.code, PEPPER, 1_100).is_err());
+        assert!(verify_with(&crate::sqlport::SqliteExec(&conn),  &other.id, &c.code, PEPPER, 1_100).is_err());
     }
 
     #[test]
@@ -890,9 +851,8 @@ mod tests {
         )
         .unwrap();
         assert_ne!(c2.id, c.id);
-        assert!(verify(&conn, &c.id, &c.code, PEPPER, 1_000 + DEFAULT_RESEND_MS + 1).is_err());
-        verify(
-            &conn,
+        assert!(verify_with(&crate::sqlport::SqliteExec(&conn),  &c.id, &c.code, PEPPER, 1_000 + DEFAULT_RESEND_MS + 1).is_err());
+        verify_with(&crate::sqlport::SqliteExec(&conn), 
             &c2.id,
             &c2.code,
             PEPPER,
@@ -908,8 +868,7 @@ mod tests {
             issue_one(&conn, 1_000 + i);
         }
         assert!(matches!(
-            issue(
-                &conn,
+            issue_with(&crate::sqlport::SqliteExec(&conn), 
                 "138 0000 0000",
                 "+86",
                 "login",
@@ -926,7 +885,7 @@ mod tests {
     #[test]
     fn unknown_challenge_is_generic() {
         let conn = db();
-        let err = verify(&conn, "nope", "123456", PEPPER, 1_000).unwrap_err();
+        let err = verify_with(&crate::sqlport::SqliteExec(&conn),  "nope", "123456", PEPPER, 1_000).unwrap_err();
         assert!(matches!(
             err,
             IdError::Unauthorized("invalid or expired code")
@@ -937,8 +896,7 @@ mod tests {
     fn bad_purpose_rejected() {
         let conn = db();
         assert!(matches!(
-            issue(
-                &conn,
+            issue_with(&crate::sqlport::SqliteExec(&conn), 
                 "13800000000",
                 "+86",
                 "admin_override",

@@ -19,7 +19,7 @@
 1. 根 `Cargo.toml` 的 `members` 追加三个 `crates/features/*`。
    理由：不加入 workspace，CI 不会编译这三个 crate，等于没有门禁。G00 的
    "生成绑定"流程请把它们纳入生成清单，避免下次重生成时丢失。
-2. `crates/core/src/e2ee.rs` 纯新增 `EncryptedEnvelope` 与 `seal_secret_blob` /
+2. `crates/core/src/e2ee/mod.rs` 纯新增 `EncryptedEnvelope` 与 `seal_secret_blob` /
    `open_secret_blob`（该文件在 G02 的 exclusive roots 内），未改动任何既有签名。
 
 ## 尚未完成（不得据此标 ACCEPTED）

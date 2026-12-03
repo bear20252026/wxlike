@@ -31,7 +31,7 @@
 ## Zone C：社群层（社区 / 频道 / 话题）
 
 来源：`crates/platform/src/communities.rs`（合同 §3.4，ADR-16 三支柱之三）。
-设计与两例取舍见 [p3-communities.md](p3-communities.md)。
+设计与两例取舍见 [p3-communities.md](archive/p3-communities.md)。
 
 ```yaml
 openapi: 3.1.0

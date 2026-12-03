@@ -5,7 +5,7 @@ group_issue: 90
 branch: feat/FP-G09-05
 contract: calls-v1
 paths:
-  - crates/rtc/src/live_session.rs
+  - crates/rtc/src/live_session/mod.rs
   - crates/sfu/src/live.rs
   - crates/rtc/tests/live.rs
   - crates/sfu/tests/live_room.rs

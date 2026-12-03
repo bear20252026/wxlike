@@ -233,7 +233,7 @@ MI 8 的 MIUI 省电策略会把后台应用冻住，**这一步必须先手动�
 |---|---|
 | E2EE 密聊 | 移动端没有。桌面端的 `send_secret_text` 路径未进绑定；`crates/core::e2ee` 在那边，不在这里 |
 | 图片/语音/视频消息 | 只有 `media_id` 字段透传，没有渲染器，也没有上传 |
-| 撤回 / 群管理 | `Policy` 明确关掉破坏性命令（`crates/ffi/src/client.rs` 构造处），移动端不出现这两个入口 |
+| 撤回 / 群管理 | `Policy` 明确关掉破坏性命令（`crates/ffi/src/client/mod.rs` 构造处），移动端不出现这两个入口 |
 | 实时到达 | 无 QUIC/WS 长连接。原因写在 `crates/ffi` 模块头：`crates/net` 里 hub 与 axum 同 crate，链它等于把 web server 装进手机 |
 | 昵称/头像 | 直聊标题是对方 `user_id` 原文（服务端 `conv.list` 给的就是这个），没做 profile 解析 |
 | UI 卡顿 | FFI 调用同步跑在 UI isolate 上。接口已经是 `Future`，换成 isolate actor 只改 `lib/src/service.dart` 一个文件 |

@@ -133,10 +133,6 @@ pub struct PrefRow {
     pub device_id: String,
 }
 
-/// 读取全部服务端偏好（缺的键不补，让客户端用自己的默认值）。
-pub fn get(conn: &Connection, user_id: &str) -> Result<ServerPrefs> {
-    get_with(&SqliteExec(conn), user_id)
-}
 
 /// 端口版读取：偏好是键值对，按两列一次拉完。
 pub fn get_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<ServerPrefs> {
@@ -162,6 +158,11 @@ pub fn get_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<ServerPr
 }
 
 /// 字段级补丁。幂等：同样的补丁重复提交结果一致。
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用端口核心 `patch_with` 后提交；字段补丁的多语句与提交回滚边界在本层，
+/// 属于 SQLite 装配适配，不是可替换存储的端口面。端口核心（`SqlExec`/内存实现可注入，
+/// 事务由调用方持有）是 `patch_with`；跨存储或生产装配应走 `patch_with`，本函数仅在
+/// SQLite 适配处调用。
 pub fn patch(
     conn: &Connection,
     user_id: &str,
@@ -232,10 +233,6 @@ pub fn patch_with<E: SqlExec + ?Sized>(
     get_with(exec, user_id)
 }
 
-/// 增量同步：`since_seq` 之后的变更（另一台设备拉取用）。
-pub fn since(conn: &Connection, user_id: &str, since_seq: i64, limit: i64) -> Result<Vec<PrefRow>> {
-    since_with(&SqliteExec(conn), user_id, since_seq, limit)
-}
 
 /// 端口版增量读取：`since_seq` 之后的变更（另一台设备拉取用）。
 pub fn since_with<E: SqlExec + ?Sized>(
@@ -290,14 +287,6 @@ pub fn since_with<E: SqlExec + ?Sized>(
         .collect()
 }
 
-/// 当前游标上界（客户端下次从这里接着拉）。
-///
-/// 空账号返回 0 是因为 SQL 里 `COALESCE(MAX(seq), 0)` 真的没有行；
-/// **查询本身失败绝不折成 0**——那会把"库读不动"伪装成"这个账号还没写过偏好"，
-/// 客户端于是把游标重置到 0，同步从下一次开始静默漏掉全部增量。
-pub fn head_seq(conn: &Connection, user_id: &str) -> Result<i64> {
-    head_seq_with(&SqliteExec(conn), user_id)
-}
 
 /// 端口版游标上界。
 pub fn head_seq_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
@@ -492,10 +481,6 @@ fn find_open_with<E: SqlExec + ?Sized>(
     .transpose()
 }
 
-/// 申请导出。已有排队/执行中的导出时返回同一条（幂等，不重复打包）。
-pub fn request_export(conn: &Connection, user_id: &str, now: i64) -> Result<Job> {
-    request_export_with(&SqliteExec(conn), user_id, now)
-}
 
 /// 端口版 `request_export`。
 pub fn request_export_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<Job> {
@@ -505,13 +490,6 @@ pub fn request_export_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i6
     enqueue_with(exec, user_id, JobKind::Export, now)
 }
 
-/// 申请注销：**先撤销全部会话与刷新链**，再排队清理各域。
-pub fn request_delete(conn: &Connection, user_id: &str, now: i64) -> Result<Job> {
-    let tx = conn.unchecked_transaction()?;
-    let job = request_delete_with(&SqliteExec(&tx), user_id, now)?;
-    tx.commit()?;
-    Ok(job)
-}
 
 /// 端口版 `request_delete`：**调用方负责事务**（撤销凭证 + 排队必须一起成功）。
 pub fn request_delete_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<Job> {
@@ -546,10 +524,6 @@ fn enqueue_with<E: SqlExec + ?Sized>(
     find_open_with(exec, user_id, kind)?.ok_or(IdError::NotFound("job"))
 }
 
-/// 单条作业。
-pub fn job(conn: &Connection, id: &str) -> Result<Option<Job>> {
-    job_with(&SqliteExec(conn), id)
-}
 
 /// 端口版 `job`。
 pub fn job_with<E: SqlExec + ?Sized>(exec: &E, id: &str) -> Result<Option<Job>> {
@@ -561,14 +535,6 @@ pub fn job_with<E: SqlExec + ?Sized>(exec: &E, id: &str) -> Result<Option<Job>> 
         .transpose()
 }
 
-/// 后台 worker 取一条排队作业（条件 UPDATE 保证只有一个 worker 拿到）。
-///
-/// 取之前先验原文：坏行不标记成 `running`，而是 dead-letter 成 `failed`，
-/// 让队列继续往前走；`job()` / `list()` 仍然对坏行报错，不能把损坏状态
-/// 伪装成可下载的导出。
-pub fn claim(conn: &Connection, now: i64) -> Result<Option<Job>> {
-    claim_with(&SqliteExec(conn), now)
-}
 
 /// 端口版 `claim`。
 ///
@@ -622,10 +588,6 @@ pub fn claim_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Option<Job>
     }
 }
 
-/// 完成作业（写入产物路径与大小）。
-pub fn finish(conn: &Connection, id: &str, artifact: &str, bytes: i64, now: i64) -> Result<()> {
-    finish_with(&SqliteExec(conn), id, artifact, bytes, now)
-}
 
 /// 端口版 `finish`。
 pub fn finish_with<E: SqlExec + ?Sized>(
@@ -651,10 +613,6 @@ pub fn finish_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-/// 作业失败（保留原因，供用户看到"为什么没导出来"）。
-pub fn fail(conn: &Connection, id: &str, reason: &str, now: i64) -> Result<()> {
-    fail_with(&SqliteExec(conn), id, reason, now)
-}
 
 /// 端口版 `fail`。
 pub fn fail_with<E: SqlExec + ?Sized>(exec: &E, id: &str, reason: &str, now: i64) -> Result<()> {
@@ -670,18 +628,6 @@ pub fn fail_with<E: SqlExec + ?Sized>(exec: &E, id: &str, reason: &str, now: i64
     Ok(())
 }
 
-/// 取消一条**还在排队**的作业。
-///
-/// 只有 `queued` 能取消：一条已经 `running` 的作业正在读库/写媒体仓，把它标成
-/// 取消只会得到"状态说没做、产物却真的存在"的两份真相。已经 `done` 的导出更不
-/// 可能"取消"——东西已经打包好了，能做的是让下载链接过期。
-///
-/// 注销作业按种类直接拒绝：`request_delete` 撤销会话与刷新链是**不可逆**的，
-/// 现在把作业标成取消，用户面对的是一个"已恢复"却没恢复任何凭证的账号。
-/// 错误串是 `'static` 常量，平台层照原样映射成 409，不掺用户数据。
-pub fn cancel(conn: &Connection, job_id: &str, user_id: &str, now: i64) -> Result<Job> {
-    cancel_with(&SqliteExec(conn), job_id, user_id, now)
-}
 
 /// 端口版 `cancel`。
 pub fn cancel_with<E: SqlExec + ?Sized>(
@@ -715,10 +661,6 @@ pub fn cancel_with<E: SqlExec + ?Sized>(
     job_with(exec, job_id)?.ok_or(IdError::NotFound("job"))
 }
 
-/// 账号的全部作业，最近在前。
-pub fn list(conn: &Connection, user_id: &str) -> Result<Vec<Job>> {
-    list_with(&SqliteExec(conn), user_id)
-}
 
 /// 端口版 `list`。
 pub fn list_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<Job>> {
@@ -732,10 +674,6 @@ pub fn list_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<Job
         .collect()
 }
 
-/// 为已完成的导出签发短时下载令牌（只存摘要）。
-pub fn export_link(conn: &Connection, job_id: &str, user_id: &str, now: i64) -> Result<String> {
-    export_link_with(&SqliteExec(conn), job_id, user_id, now)
-}
 
 /// 端口版 `export_link`。
 pub fn export_link_with<E: SqlExec + ?Sized>(
@@ -764,13 +702,6 @@ pub fn export_link_with<E: SqlExec + ?Sized>(
     Ok(raw)
 }
 
-/// 兑换下载令牌：单次、限时。返回产物路径。
-pub fn redeem_link(conn: &Connection, raw: &str, now: i64) -> Result<String> {
-    let tx = conn.unchecked_transaction()?;
-    let artifact = redeem_link_with(&SqliteExec(&tx), raw, now)?;
-    tx.commit()?;
-    Ok(artifact)
-}
 
 /// 端口版 `redeem_link`：**调用方负责事务**（标记已用与读产物必须一起完成）。
 pub fn redeem_link_with<E: SqlExec + ?Sized>(exec: &E, raw: &str, now: i64) -> Result<String> {
@@ -825,7 +756,7 @@ mod tests {
     #[test]
     fn patch_is_field_level_and_syncs_incrementally() {
         let conn = db();
-        let head = head_seq(&conn, "u1").unwrap();
+        let head = head_seq_with(&crate::sqlport::SqliteExec(&conn),  "u1").unwrap();
         assert_eq!(head, 0);
         patch(
             &conn,
@@ -835,7 +766,7 @@ mod tests {
             1_000,
         )
         .unwrap();
-        let after_first = head_seq(&conn, "u1").unwrap();
+        let after_first = head_seq_with(&crate::sqlport::SqliteExec(&conn),  "u1").unwrap();
         patch(
             &conn,
             "u1",
@@ -844,12 +775,12 @@ mod tests {
             2_000,
         )
         .unwrap();
-        let delta = since(&conn, "u1", after_first, 100).unwrap();
+        let delta = since_with(&crate::sqlport::SqliteExec(&conn),  "u1", after_first, 100).unwrap();
         assert_eq!(delta.len(), 1);
         assert_eq!(delta[0].key, "privacy.discover_by_phone");
         assert_eq!(delta[0].device_id, "dev-b");
 
-        let prefs = get(&conn, "u1").unwrap();
+        let prefs = get_with(&crate::sqlport::SqliteExec(&conn),  "u1").unwrap();
         assert!(!prefs.get_bool("notify.dm", true));
         assert!(!prefs.get_bool("privacy.discover_by_phone", true));
         assert!(
@@ -887,24 +818,24 @@ mod tests {
     #[test]
     fn export_job_lifecycle_and_single_use_link() {
         let conn = db();
-        let job = request_export(&conn, "u1", 1_000).unwrap();
+        let job = request_export_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
         assert_eq!(job.status, JobStatus::Queued);
-        let again = request_export(&conn, "u1", 1_100).unwrap();
+        let again = request_export_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_100).unwrap();
         assert_eq!(again.id, job.id, "重复申请不重复打包");
-        let claimed = claim(&conn, 1_200).unwrap().unwrap();
+        let claimed = claim_with(&crate::sqlport::SqliteExec(&conn),  1_200).unwrap().unwrap();
         assert_eq!(claimed.id, job.id);
-        assert!(claim(&conn, 1_300).unwrap().is_none(), "同一条不会被取两次");
-        finish(&conn, &job.id, "/tmp/export.zip", 4_096, 1_400).unwrap();
+        assert!(claim_with(&crate::sqlport::SqliteExec(&conn),  1_300).unwrap().is_none(), "同一条不会被取两次");
+        finish_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "/tmp/export.zip", 4_096, 1_400).unwrap();
 
-        let link = export_link(&conn, &job.id, "u1", 1_500).unwrap();
-        assert_eq!(redeem_link(&conn, &link, 1_600).unwrap(), "/tmp/export.zip");
+        let link = export_link_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "u1", 1_500).unwrap();
+        assert_eq!(redeem_link_with(&crate::sqlport::SqliteExec(&conn),  &link, 1_600).unwrap(), "/tmp/export.zip");
         assert!(matches!(
-            redeem_link(&conn, &link, 1_700),
+            redeem_link_with(&crate::sqlport::SqliteExec(&conn),  &link, 1_700),
             Err(IdError::Unauthorized(_))
         ));
-        let stale = export_link(&conn, &job.id, "u1", 1_800).unwrap();
+        let stale = export_link_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "u1", 1_800).unwrap();
         assert!(matches!(
-            redeem_link(&conn, &stale, 1_800 + EXPORT_LINK_TTL_MS + 1),
+            redeem_link_with(&crate::sqlport::SqliteExec(&conn),  &stale, 1_800 + EXPORT_LINK_TTL_MS + 1),
             Err(IdError::Unauthorized(_))
         ));
     }
@@ -912,11 +843,11 @@ mod tests {
     #[test]
     fn link_is_scoped_to_owner() {
         let conn = db();
-        let job = request_export(&conn, "u1", 1_000).unwrap();
-        claim(&conn, 1_100).unwrap();
-        finish(&conn, &job.id, "/tmp/x.zip", 1, 1_200).unwrap();
+        let job = request_export_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
+        claim_with(&crate::sqlport::SqliteExec(&conn),  1_100).unwrap();
+        finish_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "/tmp/x.zip", 1, 1_200).unwrap();
         assert!(matches!(
-            export_link(&conn, &job.id, "u2", 1_300),
+            export_link_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "u2", 1_300),
             Err(IdError::Forbidden(_))
         ));
     }
@@ -928,7 +859,7 @@ mod tests {
             platform: "ios".into(),
             ..Default::default()
         };
-        crate::device::register(&conn, "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
+        crate::device::register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
         let grant = crate::session::open_default(
             &conn,
             "u1",
@@ -938,30 +869,29 @@ mod tests {
             1_000,
         )
         .unwrap();
-        crate::step_up::grant_default(&conn, "u1", &grant.sid, "account.delete", 1_000).unwrap();
-        let job = request_delete(&conn, "u1", 1_100).unwrap();
+        crate::step_up::grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", &grant.sid, "account.delete", 1_000).unwrap();
+        let job = request_delete_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_100).unwrap();
         assert_eq!(job.kind, JobKind::Delete);
-        assert!(crate::session::authenticate(
-            &conn,
+        assert!(crate::session::authenticate_with(&crate::sqlport::SqliteExec(&conn), 
             &grant.access_token,
             crate::Audience::User,
             1_200
         )
         .is_err());
-        assert!(crate::refresh::find(&conn, &grant.refresh_token)
+        assert!(crate::refresh::find_with(&crate::sqlport::SqliteExec(&conn),  &grant.refresh_token)
             .unwrap()
             .unwrap()
             .revoked_at
             .is_some());
-        assert_eq!(list(&conn, "u1").unwrap().len(), 1);
+        assert_eq!(list_with(&crate::sqlport::SqliteExec(&conn),  "u1").unwrap().len(), 1);
     }
 
     #[test]
     fn fail_marks_reason() {
         let conn = db();
-        let job = request_export(&conn, "u1", 1_000).unwrap();
-        claim(&conn, 1_100).unwrap();
-        fail(&conn, &job.id, "storage unavailable", 1_200).unwrap();
+        let job = request_export_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
+        claim_with(&crate::sqlport::SqliteExec(&conn),  1_100).unwrap();
+        fail_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "storage unavailable", 1_200).unwrap();
         let after = job_by_id(&conn, &job.id);
         assert_eq!(after.status, JobStatus::Failed);
         assert!(after.error.contains("storage"));
@@ -970,53 +900,53 @@ mod tests {
     #[test]
     fn cancel_only_stops_a_queued_export() {
         let conn = db();
-        let job = request_export(&conn, "u1", 1_000).unwrap();
+        let job = request_export_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
 
         // 别人的作业与不存在同形
         assert!(matches!(
-            cancel(&conn, &job.id, "u2", 1_050),
+            cancel_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "u2", 1_050),
             Err(IdError::NotFound("job"))
         ));
 
-        let after = cancel(&conn, &job.id, "u1", 1_100).unwrap();
+        let after = cancel_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "u1", 1_100).unwrap();
         assert_eq!(after.status, JobStatus::Cancelled);
         // 取消之后 worker 再也领不到它
-        assert!(claim(&conn, 1_200).unwrap().is_none());
+        assert!(claim_with(&crate::sqlport::SqliteExec(&conn),  1_200).unwrap().is_none());
         // 重复取消：已经离开队列，如实拒绝，不"再成功一次"
         assert!(matches!(
-            cancel(&conn, &job.id, "u1", 1_300),
+            cancel_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "u1", 1_300),
             Err(IdError::Conflict("job already left the queue"))
         ));
         // 排队状态没被"复活"
         assert_eq!(job_by_id(&conn, &job.id).status, JobStatus::Cancelled);
         // 取消之后再申请是一条新作业（那条不算在排）
-        let fresh = request_export(&conn, "u1", 1_400).unwrap();
+        let fresh = request_export_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_400).unwrap();
         assert_ne!(fresh.id, job.id);
     }
 
     #[test]
     fn cancel_refuses_a_delete_because_revocation_is_irreversible() {
         let conn = db();
-        let job = request_delete(&conn, "u1", 1_000).unwrap();
+        let job = request_delete_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
         assert!(matches!(
-            cancel(&conn, &job.id, "u1", 1_100),
+            cancel_with(&crate::sqlport::SqliteExec(&conn),  &job.id, "u1", 1_100),
             Err(IdError::Conflict("deletion cannot be cancelled"))
         ));
         // 拒绝不改状态：它仍然在排，等 worker 清理
         assert_eq!(job_by_id(&conn, &job.id).status, JobStatus::Queued);
         // 已经 running 的导出同样不能取消（正在写产物）
-        let exp = request_export(&conn, "u2", 1_500).unwrap();
+        let exp = request_export_with(&crate::sqlport::SqliteExec(&conn),  "u2", 1_500).unwrap();
         // 队首是上面那条 delete 作业（requested_at 更早），先领走它再领导出
-        claim(&conn, 1_600).unwrap().expect("领走 delete");
-        let claimed = claim(&conn, 1_700).unwrap().expect("领走 export");
+        claim_with(&crate::sqlport::SqliteExec(&conn),  1_600).unwrap().expect("领走 delete");
+        let claimed = claim_with(&crate::sqlport::SqliteExec(&conn),  1_700).unwrap().expect("领走 export");
         assert_eq!(claimed.id, exp.id);
         assert!(matches!(
-            cancel(&conn, &exp.id, "u2", 1_800),
+            cancel_with(&crate::sqlport::SqliteExec(&conn),  &exp.id, "u2", 1_800),
             Err(IdError::Conflict("job already left the queue"))
         ));
     }
 
     fn job_by_id(conn: &Connection, id: &str) -> Job {
-        job(conn, id).unwrap().unwrap()
+        job_with(&crate::sqlport::SqliteExec(conn),  id).unwrap().unwrap()
     }
 }

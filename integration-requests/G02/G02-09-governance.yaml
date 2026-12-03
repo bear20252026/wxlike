@@ -39,7 +39,7 @@ code_paths:
   - crates/features/identity/src/governance/view.rs
   - crates/features/identity/src/lib.rs
   - crates/features/relations/src/governance.rs
-  - crates/features/relations/src/group.rs
+  - crates/features/relations/src/group/mod.rs
   - crates/features/relations/src/lib.rs
   - crates/features/identity/tests/governance.rs
   - crates/features/relations/tests/governance.rs

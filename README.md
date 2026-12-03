@@ -287,7 +287,7 @@ v1 的字节仍可解码（bincode 是位置式编码，`from_bytes` 显式回�
 `msg_id` 保持全零表示"无去重键"）。`Custom` 的 payload 以 JSON 文本承载——
 bincode 不支持 `deserialize_any`，直接放 `serde_json::Value` 会在编组时炸掉。
 
-hub 的入站顺序（`crates/net/src/mq_hub.rs`）：
+hub 的入站顺序（`crates/net/src/mq_hub/`，模块文档见 `mq_hub/mod.rs`，入站入口 `mq_hub/session.rs::handle_inbound`、路由 `mq_hub/routing.rs::route_envelope`）：
 
 1. **发送者校验**：帧里的 `sender` 必须等于该连接 `Hello` 的身份，否则整帧丢弃——
    这挡住了伪造他人的撤回；
@@ -342,7 +342,7 @@ Olm 账户（`AppState.secret`），`secret_enable` 发布预密钥目录；锁�
 `send_secret_text` 以 `Custom{kind:"e2ee.dm"}` 密文进消息路径，接收端经
 `render_event` 解密后渲染 🔐 气泡。**任何加密侧失败都取消发送**：对端无预密钥、
 预密钥耗尽、没有会话或加密失败时返回错误并提示，绝不退化成明文
-（`ui/src-tauri/src/app_state.rs::send_secret_text`、`crates/core/src/e2ee.rs`）。
+（`ui/src-tauri/src/app_state/mod.rs::send_secret_text`、`crates/core/src/e2ee/mod.rs`）。
 
 **② 消息操作五件套**：
 - **正在输入**：`Custom{kind:"typing"}` 瞬态帧——hub 在 `handle_inbound` 早期识别，

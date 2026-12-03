@@ -1,3 +1,5 @@
+status: closed
+resolution: "2026-12-03 治理复核关闭：关联 GitHub issue #105 已 closed(completed 2026-10-24)；scripts/progress_snapshot.py 判定 G01-02 LANDED（代码+接线+测试在 HEAD 84aa4ef）。代码证据：见 HEAD 树与快照证据；快照事实：类型/核心/UniFFI/生成落地。同组 G01-03/#106 仍 open（SEAM），属另一卡；本卡关闭以 GitHub issue 关闭+HEAD 代码事实为据；真机/供应商/生产验收按各 issue 关闭前清单另行跟踪。"
 card: G01-02
 issue: 105
 branch: feat/FP-G01-02
@@ -31,7 +33,7 @@ requests:
       桌面端的 outbox 泵与事件订阅现在有两条实现（ui/src-tauri 与
       client-native）。两条实现必然漂移，需要收敛到一处。
     change:
-      file: ui/src-tauri/src/app_state.rs
+      file: ui/src-tauri/src/app_state/mod.rs
       owner: G04
       action: >-
         start_outbox_pump / start_recv_pump 改为薄壳，

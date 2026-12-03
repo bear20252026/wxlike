@@ -1,17 +1,15 @@
 //! **仓储层**（`users`）：只干 SQL。可见性 `pub(in crate::domain)`——
 //! handler 层在编译期看不到这里，绕不过去。
 //!
-//! # 第一批 seam（G00-04 S2）
+//! # 端口化现状（G00-04 S2，2026-12-03）
 //!
-//! 本文件定义 `UsersRepo` 单一端口与 `SqliteUsersRepo` 实现。**现有 51 个
-//! repo 函数的签名一个都没改**；旧调用点仍走原来的 SQL，本端口先作为
-//! 后续分批迁移的落点。PostgreSQL 实现随 sqlx 落地时只新增
-//! `PostgresUsersRepo`，不改 trait。
-//!
-//! `#[allow(dead_code)]` 是刻意的：seam 先就位、调用点后迁，避免为了消警告
-//! 把 56 处 `users` SQL 一次性全改掉。
-
-#![allow(dead_code)]
+//! `UsersRepo` 单一端口定义在 `wxlike-persistence`；本文件同时提供
+//! `SqliteUsersRepo`（rusqlite）与 `PostgresUsersRepo`（sqlx，物理表
+//! `identity_user`），并由 `BackendUsersRepo` 按 `StorageConnection` 后端选择。
+//! crates/platform 共 38 个 repo 文件已接 `StorageConnection` 双后端端口，
+//! identity 域裸 `&Connection` 生产入口已清零并统一走 `*_with`/`SqliteExec`。
+//! **PostgreSQL 尚未验收（S5–S6 未完成）**：PG 集成测试带 `#[ignore]`，
+//! 需 `WXLIKE_TEST_PG_URL` 指向已应用 M011 的库。
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 use sqlx::Row;

@@ -1,0 +1,391 @@
+//! 退款：冻结收款方余额 → 供应商退款 → 成功才入账；含可退资格校验。
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+use wxlike_ledger::{Currency, Money, PostingLine, PostingRequest};
+
+use crate::error::{CommerceError, Result};
+use crate::payments::{IntentDirection, IntentStatus};
+use crate::ports::map_provider;
+use crate::store;
+use crate::Commerce;
+
+use super::{Refund, RefundStatus};
+
+impl Commerce {
+    /// 发起退款：冻结收款方余额 → 供应商退款 → 成功才入账。
+    ///
+    /// # Errors
+    /// 意图不可退、金额超可退额、余额不足、供应商失败或存储失败。
+    pub fn request_refund(
+        &self,
+        actor: &str,
+        intent_id: &str,
+        amount: Money,
+        business_key: &str,
+    ) -> Result<Refund> {
+        store::validate_id("actor", actor)?;
+        store::validate_id("intent", intent_id)?;
+        store::validate_key(business_key)?;
+        store::check_limit(amount, self.config.max_payment_minor)?;
+        let digest = store::digest_hex(&[
+            intent_id,
+            actor,
+            &amount.minor().to_string(),
+            amount.currency().as_str(),
+        ]);
+        let now = self.now();
+        let (refund, created) =
+            self.insert_refund(intent_id, business_key, &digest, actor, amount, now)?;
+        if !created {
+            // 同参重放只回放现状；供应商退款由 refresh_refund 显式重试。
+            return Ok(refund);
+        }
+        self.dispatch_refund(&refund)
+    }
+
+    /// 幂等创建退款单：冻结收款方钱包，同事务提交业务记录与 hold。
+    /// 返回 `(退款单, 是否本次新建)`：重放时不该再碰供应商。
+    fn insert_refund(
+        &self,
+        intent_id: &str,
+        business_key: &str,
+        digest: &str,
+        actor: &str,
+        amount: Money,
+        now: i64,
+    ) -> Result<(Refund, bool)> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(existing) = store::replay(load_refund_by_key(&tx, business_key)?, digest)? {
+            return Ok((existing, false));
+        }
+        let intent = load_intent_row(&tx, intent_id)?.ok_or(CommerceError::NotFound)?;
+        ensure_refundable(&intent, actor, amount)?;
+        let id = store::new_id(self.entropy());
+        let hold_key = format!("refund:{id}:hold");
+        let wallet = self.ensure_wallet_conn(&tx, &intent.payee_id, amount.currency(), now)?;
+        wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now).map_err(store::map_ledger)?;
+        tx.execute(
+            "INSERT INTO commerce_refunds
+                (id, business_key, intent_id, actor_id, amount_minor, currency, status,
+                 hold_key, provider_ref, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'processing', ?7, NULL, ?8, ?8)",
+            params![
+                id,
+                business_key,
+                intent_id,
+                actor,
+                amount.minor(),
+                amount.currency().as_str(),
+                hold_key,
+                now
+            ],
+        )?;
+        let refund = load_refund(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+        tx.commit()?;
+        Ok((refund, true))
+    }
+
+    /// 用同一幂等键重试供应商退款。
+    ///
+    /// # Errors
+    /// 不存在或供应商失败。
+    pub fn refresh_refund(&self, actor: &str, refund_id: &str) -> Result<Refund> {
+        let current = {
+            let conn = self.lock();
+            let refund = load_refund(&conn, refund_id)?.ok_or(CommerceError::NotFound)?;
+            if refund.actor_id != actor {
+                return Err(CommerceError::Forbidden);
+            }
+            refund
+        };
+        if current.status != RefundStatus::Processing {
+            return Ok(current);
+        }
+        self.dispatch_refund(&current)
+    }
+
+    fn dispatch_refund(&self, refund: &Refund) -> Result<Refund> {
+        let intent = {
+            let guard = self.lock();
+            load_intent_row(&guard, &refund.intent_id)?.ok_or(CommerceError::NotFound)?
+        };
+        let Some(provider_ref) = intent.provider_ref else {
+            return Err(CommerceError::ProviderNotConfigured);
+        };
+        let request = crate::ports::ProviderRefundRequest {
+            idempotency_key: format!("refund:{}", refund.id),
+            provider_ref,
+            amount: refund.amount,
+        };
+        match self.ports.provider.refund(&request) {
+            Ok(result) => {
+                if result.refunded != refund.amount {
+                    return Err(CommerceError::BadInput(
+                        "provider refunded amount mismatch".into(),
+                    ));
+                }
+                self.apply_refund(&refund.id)
+            }
+            Err(error) => {
+                if error == crate::ProviderError::Rejected {
+                    let conn = self.lock();
+                    release_refund_hold(&conn, &refund.id, self.now())?;
+                }
+                Err(map_provider(error))
+            }
+        }
+    }
+
+    fn apply_refund(&self, refund_id: &str) -> Result<Refund> {
+        let now = self.now();
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let refund = load_refund(&tx, refund_id)?.ok_or(CommerceError::NotFound)?;
+        if refund.status == RefundStatus::Succeeded {
+            return Ok(refund);
+        }
+        let intent = load_intent_row(&tx, &refund.intent_id)?.ok_or(CommerceError::NotFound)?;
+        let Some(provider_ref) = intent.provider_ref.clone() else {
+            return Err(CommerceError::ProviderNotConfigured);
+        };
+        capture_refund(&tx, self, &refund, &intent, &provider_ref, now)?;
+        let refunded = intent.refunded_minor + refund.amount.minor();
+        let status = if refunded >= intent.amount.minor() {
+            IntentStatus::Refunded
+        } else {
+            IntentStatus::PartiallyRefunded
+        };
+        tx.execute(
+            "UPDATE commerce_payment_intents
+             SET refunded_minor = ?1, status = ?2, updated_at = ?3, version = version + 1
+             WHERE id = ?4",
+            params![refunded, status.as_str(), now, intent.id],
+        )?;
+        store::emit(
+            &tx,
+            self.entropy(),
+            "payment.refunded",
+            &intent.id,
+            &serde_json::json!({
+                "intent_id": intent.id,
+                "refund_id": refund_id,
+                "amount_minor": refund.amount.minor().to_string(),
+            }),
+            now,
+        )?;
+        let updated = load_refund(&tx, refund_id)?.ok_or(CommerceError::NotFound)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+}
+
+/// 退款资格：金额不超可退、币种一致、意图已成功，且操作方是收款方
+/// （充值单退款则允许付款人本人）。
+fn ensure_refundable(intent: &IntentRow, actor: &str, amount: Money) -> Result<()> {
+    let refundable = intent.amount.minor() - intent.refunded_minor;
+    if refundable <= 0 || amount.minor() > refundable {
+        return Err(CommerceError::BadInput(
+            "refund exceeds the refundable amount".into(),
+        ));
+    }
+    if amount.currency() != intent.amount.currency() {
+        return Err(CommerceError::BadInput("refund currency mismatch".into()));
+    }
+    if !matches!(
+        intent.status,
+        IntentStatus::Succeeded | IntentStatus::PartiallyRefunded
+    ) {
+        return Err(CommerceError::IllegalTransition(
+            "intent is not refundable".into(),
+        ));
+    }
+    let authorized = actor == intent.payee_id
+        || (intent.direction == IntentDirection::Topup && actor == intent.actor_id);
+    if !authorized {
+        return Err(CommerceError::Forbidden);
+    }
+    Ok(())
+}
+
+/// 退款到账：capture hold 成正式分录（借记收款钱包、贷记外部世界）。
+fn capture_refund(
+    conn: &Connection,
+    commerce: &Commerce,
+    refund: &Refund,
+    intent: &IntentRow,
+    provider_ref: &str,
+    now: i64,
+) -> Result<()> {
+    let external = store::ensure_external(
+        conn,
+        commerce.provider_name(),
+        refund.amount.currency(),
+        commerce.config.fund_class,
+        now,
+    )?;
+    let wallet = store::wallet_account(&intent.payee_id, refund.amount.currency());
+    let request = PostingRequest::new(
+        format!("refund:{}:settled", refund.id),
+        "payment.refunded",
+        refund.amount.currency(),
+        vec![
+            PostingLine::debit(wallet, refund.amount.minor()),
+            PostingLine::credit(external, refund.amount.minor()),
+        ],
+    )
+    .with_memo("refund settled");
+    let hold_key = format!("refund:{}:hold", refund.id);
+    wxlike_ledger::capture_hold_in(conn, &hold_key, &request, now).map_err(store::map_ledger)?;
+    conn.execute(
+        "UPDATE commerce_refunds
+         SET status = 'succeeded', provider_ref = ?1, updated_at = ?2
+         WHERE id = ?3",
+        params![provider_ref, now, refund.id],
+    )?;
+    Ok(())
+}
+
+fn release_refund_hold(conn: &Connection, refund_id: &str, now: i64) -> Result<()> {
+    wxlike_ledger::release_hold_in(conn, &format!("refund:{refund_id}:hold"), now)?;
+    conn.execute(
+        "UPDATE commerce_refunds SET status = 'failed', updated_at = ?1 WHERE id = ?2",
+        params![now, refund_id],
+    )?;
+    Ok(())
+}
+
+struct IntentRow {
+    id: String,
+    direction: IntentDirection,
+    actor_id: String,
+    payee_id: String,
+    amount: Money,
+    status: IntentStatus,
+    provider_ref: Option<String>,
+    refunded_minor: i64,
+}
+
+struct RawIntentCore {
+    direction: String,
+    actor_id: String,
+    payee_id: String,
+    amount_minor: i64,
+    currency: String,
+    status: String,
+    provider_ref: Option<String>,
+    refunded_minor: i64,
+}
+
+fn load_intent_row(conn: &Connection, id: &str) -> Result<Option<IntentRow>> {
+    let raw: Option<RawIntentCore> = conn
+        .query_row(
+            "SELECT id, direction, actor_id, payee_id, amount_minor, currency, status,
+                    provider_ref, refunded_minor
+             FROM commerce_payment_intents WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(RawIntentCore {
+                    direction: r.get(1)?,
+                    actor_id: r.get(2)?,
+                    payee_id: r.get(3)?,
+                    amount_minor: r.get(4)?,
+                    currency: r.get(5)?,
+                    status: r.get(6)?,
+                    provider_ref: r.get(7)?,
+                    refunded_minor: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    raw.map(|raw| {
+        Ok(IntentRow {
+            id: id.to_string(),
+            direction: IntentDirection::parse(&raw.direction)
+                .ok_or_else(|| CommerceError::BadInput("stored intent direction".into()))?,
+            actor_id: raw.actor_id,
+            payee_id: raw.payee_id,
+            amount: Money::from_minor(raw.amount_minor, Currency::parse(&raw.currency)?),
+            status: IntentStatus::parse(&raw.status)
+                .ok_or_else(|| CommerceError::BadInput("stored intent status".into()))?,
+            provider_ref: raw.provider_ref,
+            refunded_minor: raw.refunded_minor,
+        })
+    })
+    .transpose()
+}
+
+fn load_refund(conn: &Connection, id: &str) -> Result<Option<Refund>> {
+    let raw = conn
+        .query_row(
+            "SELECT id, intent_id, actor_id, amount_minor, currency, status, provider_ref,
+                    created_at, updated_at
+             FROM commerce_refunds WHERE id = ?1",
+            params![id],
+            scan_refund,
+        )
+        .optional()?;
+    raw.map(build_refund).transpose()
+}
+
+fn load_refund_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Refund)>> {
+    let raw = conn
+        .query_row(
+            "SELECT id, intent_id, actor_id, amount_minor, currency, status, provider_ref,
+                    created_at, updated_at
+             FROM commerce_refunds WHERE business_key = ?1",
+            params![key],
+            scan_refund,
+        )
+        .optional()?;
+    raw.map(|raw| {
+        let digest = store::digest_hex(&[
+            &raw.intent_id,
+            &raw.actor_id,
+            &raw.amount_minor.to_string(),
+            &raw.currency,
+        ]);
+        Ok((digest, build_refund(raw)?))
+    })
+    .transpose()
+}
+
+struct RawRefund {
+    id: String,
+    intent_id: String,
+    actor_id: String,
+    amount_minor: i64,
+    currency: String,
+    status: String,
+    provider_ref: Option<String>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+fn scan_refund(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawRefund> {
+    Ok(RawRefund {
+        id: r.get(0)?,
+        intent_id: r.get(1)?,
+        actor_id: r.get(2)?,
+        amount_minor: r.get(3)?,
+        currency: r.get(4)?,
+        status: r.get(5)?,
+        provider_ref: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+    })
+}
+
+fn build_refund(raw: RawRefund) -> Result<Refund> {
+    Ok(Refund {
+        id: raw.id,
+        intent_id: raw.intent_id,
+        actor_id: raw.actor_id,
+        amount: Money::from_minor(raw.amount_minor, Currency::parse(&raw.currency)?),
+        status: RefundStatus::parse(&raw.status)?,
+        provider_ref: raw.provider_ref,
+        created_at: raw.created_at,
+        updated_at: raw.updated_at,
+    })
+}

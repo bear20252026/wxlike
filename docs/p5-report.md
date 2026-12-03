@@ -26,7 +26,7 @@
 | **真 socket 冒烟**：axum 起在真实 TCP 端口，裸 HTTP/1.1 驱动（204 空 body、409 错误体、401） | `crates/platform/tests/call_tcp.rs` | 1 | ✅ |
 | **客户端宿主层**：`CallHost` 把状态机 / str0m / 真 UDP socket 接在一起（候选注入早于 offer） | `crates/rtc/src/host.rs` | — | ✅ |
 | **两通客户端真打通**：127.0.0.1 上真 UDP，ICE+DTLS 连通且音频帧到达 | `crates/rtc/tests/host_udp.rs` | 2 | ✅ |
-| **桌面端接线**：引擎线程（10ms 节拍）+ 中继收发 + `call://rtc` 事件 + 通话页按钮 | `ui/src-tauri/src/callrtc.rs` · `ui/src/callpage.ts` | tsc + esbuild | ✅ |
+| **桌面端接线**：引擎线程（10ms 节拍）+ 中继收发 + `call://rtc` 事件 + 通话页按钮 | `ui/src-tauri/src/callrtc/mod.rs` · `ui/src/callpage.ts` | tsc + esbuild | ✅ |
 | **真实声卡**：麦克风 → 48k 单声道 20ms 帧 → Opus → RTP；RTP → Opus → 扬声器（`--features audio`） | `crates/rtc/src/audio_io.rs` · `crates/rtc/src/capture.rs` | **未在真机验证** | ⚠️ |
 | **DSP 小件**：有状态线性重采样（跨缓冲相位连续）、20ms 分帧、声道平均 | `crates/rtc/src/dsp.rs` | 8 | ✅ |
 | **TURN 客户端**：Allocate（401 挑战 + MESSAGE-INTEGRITY）、CreatePermission、ChannelBind、Refresh | `crates/rtc/src/turn.rs` | 6 | ✅ |

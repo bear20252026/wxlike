@@ -8,9 +8,7 @@
 //! * 绑定：`(user_id, sid, purpose)` 三元组，A 会话的授权不能给 B 会话用；
 //! * 用途封闭：只接受白名单里的 purpose，写错的用途不会意外放行。
 
-use rusqlite::Connection;
-
-use crate::sqlport::{SqlExec, SqlParam, SqliteExec};
+use crate::sqlport::{SqlExec, SqlParam};
 use crate::{IdError, Result, STEP_UP_TTL_MS};
 
 /// 允许 step-up 的动作。封闭集合：新增动作必须显式加进来。
@@ -32,17 +30,6 @@ fn check_purpose(purpose: &str) -> Result<()> {
     }
 }
 
-/// 授予一次 step-up，返回到期时间。重复授予刷新有效期（旧授权不叠加）。
-pub fn grant(
-    conn: &Connection,
-    user_id: &str,
-    sid: &str,
-    purpose: &str,
-    ttl_ms: i64,
-    now: i64,
-) -> Result<i64> {
-    grant_with(&SqliteExec(conn), user_id, sid, purpose, ttl_ms, now)
-}
 
 /// 端口版 `grant`。
 pub fn grant_with<E: SqlExec + ?Sized>(
@@ -71,16 +58,6 @@ pub fn grant_with<E: SqlExec + ?Sized>(
     Ok(expires_at)
 }
 
-/// 默认 5 分钟的授予。
-pub fn grant_default(
-    conn: &Connection,
-    user_id: &str,
-    sid: &str,
-    purpose: &str,
-    now: i64,
-) -> Result<i64> {
-    grant(conn, user_id, sid, purpose, STEP_UP_TTL_MS, now)
-}
 
 /// 端口版 `grant_default`。
 pub fn grant_default_with<E: SqlExec + ?Sized>(
@@ -93,10 +70,6 @@ pub fn grant_default_with<E: SqlExec + ?Sized>(
     grant_with(exec, user_id, sid, purpose, STEP_UP_TTL_MS, now)
 }
 
-/// 消费授权：单次有效。失败一律同一个错误，不区分"没授权"和"已用过"。
-pub fn consume(conn: &Connection, user_id: &str, sid: &str, purpose: &str, now: i64) -> Result<()> {
-    consume_with(&SqliteExec(conn), user_id, sid, purpose, now)
-}
 
 /// 端口版 `consume`。
 pub fn consume_with<E: SqlExec + ?Sized>(
@@ -124,16 +97,6 @@ pub fn consume_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-/// 只检查不消费（页面渲染"是否还需要输密码"用）。
-pub fn require(conn: &Connection, user_id: &str, sid: &str, purpose: &str, now: i64) -> Result<()> {
-    require_with(
-        &crate::sqlport::SqliteExec(conn),
-        user_id,
-        sid,
-        purpose,
-        now,
-    )
-}
 
 /// 端口版 `require`：只检查不消费，SQLite / PG 同一份 SQL。
 pub fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -163,10 +126,6 @@ pub fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
     }
 }
 
-/// 改密 / 注销后清空该账号全部授权。
-pub fn revoke_all(conn: &Connection, user_id: &str) -> Result<usize> {
-    revoke_all_with(&SqliteExec(conn), user_id)
-}
 
 /// 端口版 `revoke_all`。
 pub fn revoke_all_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<usize> {
@@ -184,11 +143,11 @@ mod tests {
     #[test]
     fn grant_then_consume_once() {
         let conn = db();
-        grant_default(&conn, "u1", "s1", "password.change", 1_000).unwrap();
-        require(&conn, "u1", "s1", "password.change", 1_100).unwrap();
-        consume(&conn, "u1", "s1", "password.change", 1_200).unwrap();
+        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_000).unwrap();
+        require_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_100).unwrap();
+        consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_200).unwrap();
         assert!(matches!(
-            consume(&conn, "u1", "s1", "password.change", 1_300),
+            consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_300),
             Err(IdError::Unauthorized(_))
         ));
     }
@@ -196,22 +155,22 @@ mod tests {
     #[test]
     fn expired_and_wrong_scope_are_rejected() {
         let conn = db();
-        grant(&conn, "u1", "s1", "device.revoke", 10, 1_000).unwrap();
+        grant_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "device.revoke", 10, 1_000).unwrap();
         assert!(matches!(
-            consume(&conn, "u1", "s1", "device.revoke", 5_000),
+            consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "device.revoke", 5_000),
             Err(IdError::Unauthorized(_))
         ));
-        grant_default(&conn, "u1", "s1", "device.revoke", 1_000).unwrap();
+        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "device.revoke", 1_000).unwrap();
         assert!(
             matches!(
-                consume(&conn, "u1", "s2", "device.revoke", 1_100),
+                consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s2", "device.revoke", 1_100),
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定会话，不能跨会话复用"
         );
         assert!(
             matches!(
-                consume(&conn, "u1", "s1", "password.change", 1_100),
+                consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_100),
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定用途"
@@ -222,7 +181,7 @@ mod tests {
     fn unknown_purpose_is_bad_input() {
         let conn = db();
         assert!(matches!(
-            grant_default(&conn, "u1", "s1", "transfer.all.money", 1_000),
+            grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "transfer.all.money", 1_000),
             Err(IdError::BadInput(_))
         ));
     }
@@ -230,10 +189,10 @@ mod tests {
     #[test]
     fn regrant_after_consume_works() {
         let conn = db();
-        grant_default(&conn, "u1", "s1", "account.export", 1_000).unwrap();
-        consume(&conn, "u1", "s1", "account.export", 1_100).unwrap();
-        grant_default(&conn, "u1", "s1", "account.export", 1_200).unwrap();
-        consume(&conn, "u1", "s1", "account.export", 1_300).unwrap();
-        assert_eq!(revoke_all(&conn, "u1").unwrap(), 1);
+        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_000).unwrap();
+        consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_100).unwrap();
+        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_200).unwrap();
+        consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_300).unwrap();
+        assert_eq!(revoke_all_with(&crate::sqlport::SqliteExec(&conn),  "u1").unwrap(), 1);
     }
 }

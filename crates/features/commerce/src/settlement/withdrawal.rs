@@ -1,0 +1,379 @@
+//! 提现：冻结 → 供应商出款 → 到账才入账；超时保持冻结并按同一幂等键重试。
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+use wxlike_ledger::{Currency, Money, PostingLine, PostingRequest};
+
+use crate::error::{CommerceError, Result};
+use crate::ports::map_provider;
+use crate::store;
+use crate::Commerce;
+
+use super::{Withdrawal, WithdrawalStatus};
+
+impl Commerce {
+    /// 发起提现：冻结 → 供应商出款 → 到账才入账。
+    ///
+    /// # Errors
+    /// 余额不足、参数非法、供应商超时/拒绝或存储失败。
+    pub fn request_withdrawal(
+        &self,
+        actor: &str,
+        amount: Money,
+        account_ref: &str,
+        business_key: &str,
+    ) -> Result<Withdrawal> {
+        store::validate_id("actor", actor)?;
+        store::validate_id("account", account_ref)?;
+        store::validate_key(business_key)?;
+        store::check_limit(amount, self.config.max_transfer_minor)?;
+        let digest = store::digest_hex(&[
+            actor,
+            account_ref,
+            &amount.minor().to_string(),
+            amount.currency().as_str(),
+        ]);
+        let now = self.now();
+        let (withdrawal, created) =
+            self.insert_withdrawal(business_key, &digest, actor, amount, account_ref, now)?;
+        if !created {
+            // 同参重放只回放现状；供应商出款由 refresh_withdrawal 显式推进。
+            return Ok(withdrawal);
+        }
+        let request = crate::ports::ProviderPayoutRequest {
+            idempotency_key: format!("withdrawal:{}", withdrawal.id),
+            amount: withdrawal.amount,
+            account_ref: withdrawal.account_ref.clone(),
+        };
+        match self.ports.provider.payout(&request) {
+            Ok(payout) => self.apply_payout(&withdrawal.id, payout.status, &payout.provider_ref),
+            Err(error) => self.payout_rejected(&withdrawal, error),
+        }
+    }
+
+    /// 幂等创建提现单并冻结资金（同事务提交业务记录与 hold）。
+    /// 返回 `(提现单, 是否本次新建)`：重放时不该再碰供应商。
+    fn insert_withdrawal(
+        &self,
+        business_key: &str,
+        digest: &str,
+        actor: &str,
+        amount: Money,
+        account_ref: &str,
+        now: i64,
+    ) -> Result<(Withdrawal, bool)> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(existing) = store::replay(load_withdrawal_by_key(&tx, business_key)?, digest)? {
+            return Ok((existing, false));
+        }
+        let id = store::new_id(self.entropy());
+        let hold_key = format!("withdrawal:{id}:hold");
+        let wallet = self.ensure_wallet_conn(&tx, actor, amount.currency(), now)?;
+        wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now).map_err(store::map_ledger)?;
+        tx.execute(
+            "INSERT INTO commerce_withdrawals
+                (id, business_key, actor_id, amount_minor, currency, status, hold_key,
+                 provider_ref, account_ref, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, 'pending', ?6, NULL, ?7, ?8, ?8)",
+            params![
+                id,
+                business_key,
+                actor,
+                amount.minor(),
+                amount.currency().as_str(),
+                hold_key,
+                account_ref,
+                now
+            ],
+        )?;
+        let withdrawal = load_withdrawal(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+        tx.commit()?;
+        Ok((withdrawal, true))
+    }
+
+    /// 供应商拒绝立即解冻；超时等其他错误保持冻结、状态转处理中。
+    fn payout_rejected(
+        &self,
+        withdrawal: &Withdrawal,
+        error: crate::ports::ProviderError,
+    ) -> Result<Withdrawal> {
+        if error == crate::ProviderError::Rejected {
+            let conn = self.lock();
+            release_hold(&conn, &withdrawal.id, "failed", self.now())?;
+        } else {
+            let conn = self.lock();
+            conn.execute(
+                "UPDATE commerce_withdrawals SET status = 'processing', updated_at = ?1
+                 WHERE id = ?2 AND status = 'pending'",
+                params![self.now(), withdrawal.id],
+            )?;
+        }
+        Err(map_provider(error))
+    }
+
+    /// 查询提现单。
+    ///
+    /// # Errors
+    /// 不存在或无权查看。
+    pub fn withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
+        store::validate_id("actor", actor)?;
+        let conn = self.lock();
+        let withdrawal = load_withdrawal(&conn, withdrawal_id)?.ok_or(CommerceError::NotFound)?;
+        if withdrawal.actor_id != actor {
+            return Err(CommerceError::Forbidden);
+        }
+        Ok(withdrawal)
+    }
+
+    /// 用同一幂等键重新查询/提交出款，解决超时后的未知状态。
+    ///
+    /// # Errors
+    /// 不存在、无权查看、已终态或供应商失败。
+    pub fn refresh_withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
+        let current = self.withdrawal(actor, withdrawal_id)?;
+        if matches!(
+            current.status,
+            WithdrawalStatus::Paid | WithdrawalStatus::Failed
+        ) {
+            return Ok(current);
+        }
+        let request = crate::ports::ProviderPayoutRequest {
+            idempotency_key: format!("withdrawal:{}", current.id),
+            amount: current.amount,
+            account_ref: current.account_ref.clone(),
+        };
+        match self.ports.provider.payout(&request) {
+            Ok(payout) => self.apply_payout(&current.id, payout.status, &payout.provider_ref),
+            Err(error) => Err(map_provider(error)),
+        }
+    }
+
+    /// 处理中提现批量重试（后台作业 `commerce.withdrawal.refresh`）。
+    ///
+    /// 只挑 `processing` 状态（超时后资金保持冻结的那批），逐笔走与
+    /// [`Self::refresh_withdrawal`] 相同的供应商通道与同一 payout 幂等键
+    /// `withdrawal:{id}`——供应商侧重复提交不会出第二笔款。单笔仍超时/
+    /// 不可达只跳过该笔，状态保持 processing 等下一轮；绝不本地写已到账。
+    /// 返回本轮推进到终态（paid/failed）的笔数。
+    ///
+    /// # Errors
+    /// 选取清单时存储失败。
+    pub fn refresh_processing_withdrawals(&self) -> Result<usize> {
+        let due = self.processing_withdrawals()?;
+        let mut advanced = 0usize;
+        for (id, actor) in due {
+            if self.refresh_advanced(&actor, &id) {
+                advanced += 1;
+            }
+        }
+        Ok(advanced)
+    }
+
+    /// 本轮要重试的 processing 提现（最多 50 笔，按更新时间升序）。
+    fn processing_withdrawals(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, actor_id FROM commerce_withdrawals
+                 WHERE status = 'processing'
+                 ORDER BY updated_at ASC, id ASC LIMIT 50",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    /// 重试一笔；返回它是否推进到了终态（paid/failed）。
+    fn refresh_advanced(&self, actor: &str, id: &str) -> bool {
+        match self.refresh_withdrawal(actor, id) {
+            Ok(withdrawal) => matches!(
+                withdrawal.status,
+                WithdrawalStatus::Paid | WithdrawalStatus::Failed
+            ),
+            // 仍未知：保持冻结与 processing，下一轮用同一幂等键再试。
+            Err(_) => false,
+        }
+    }
+
+    fn apply_payout(
+        &self,
+        withdrawal_id: &str,
+        status: crate::ports::ProviderPayoutStatus,
+        provider_ref: &str,
+    ) -> Result<Withdrawal> {
+        let now = self.now();
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let withdrawal = load_withdrawal(&tx, withdrawal_id)?.ok_or(CommerceError::NotFound)?;
+        if matches!(
+            withdrawal.status,
+            WithdrawalStatus::Paid | WithdrawalStatus::Failed
+        ) {
+            return Ok(withdrawal);
+        }
+        match status {
+            crate::ports::ProviderPayoutStatus::Paid => {
+                self.capture_payout(&tx, &withdrawal, provider_ref, now)?;
+            }
+            crate::ports::ProviderPayoutStatus::Failed => {
+                wxlike_ledger::release_hold_in(
+                    &tx,
+                    &format!("withdrawal:{withdrawal_id}:hold"),
+                    now,
+                )?;
+                tx.execute(
+                    "UPDATE commerce_withdrawals
+                     SET status = 'failed', provider_ref = ?1, updated_at = ?2
+                     WHERE id = ?3",
+                    params![provider_ref, now, withdrawal_id],
+                )?;
+            }
+            crate::ports::ProviderPayoutStatus::Submitted => {
+                tx.execute(
+                    "UPDATE commerce_withdrawals
+                     SET status = 'processing', provider_ref = ?1, updated_at = ?2
+                     WHERE id = ?3",
+                    params![provider_ref, now, withdrawal_id],
+                )?;
+            }
+        }
+        let updated = load_withdrawal(&tx, withdrawal_id)?.ok_or(CommerceError::NotFound)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// 出款到账：capture hold 成正式分录（借记钱包、贷记外部世界）。
+    fn capture_payout(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        withdrawal: &Withdrawal,
+        provider_ref: &str,
+        now: i64,
+    ) -> Result<()> {
+        let withdrawal_id = &withdrawal.id;
+        let external = store::ensure_external(
+            tx,
+            self.provider_name(),
+            withdrawal.amount.currency(),
+            self.config.fund_class,
+            now,
+        )?;
+        let wallet = store::wallet_account(&withdrawal.actor_id, withdrawal.amount.currency());
+        let request = PostingRequest::new(
+            format!("withdrawal:{withdrawal_id}:paid"),
+            "withdrawal.paid",
+            withdrawal.amount.currency(),
+            vec![
+                PostingLine::debit(wallet, withdrawal.amount.minor()),
+                PostingLine::credit(external, withdrawal.amount.minor()),
+            ],
+        )
+        .with_memo("withdrawal paid");
+        let hold_key = format!("withdrawal:{withdrawal_id}:hold");
+        wxlike_ledger::capture_hold_in(tx, &hold_key, &request, now).map_err(store::map_ledger)?;
+        tx.execute(
+            "UPDATE commerce_withdrawals
+             SET status = 'paid', provider_ref = ?1, updated_at = ?2
+             WHERE id = ?3",
+            params![provider_ref, now, withdrawal_id],
+        )?;
+        store::emit(
+            tx,
+            self.entropy(),
+            "withdrawal.paid",
+            withdrawal_id,
+            &serde_json::json!({
+                "withdrawal_id": withdrawal_id,
+                "amount_minor": withdrawal.amount.minor().to_string(),
+            }),
+            now,
+        )?;
+        Ok(())
+    }
+}
+
+fn release_hold(conn: &Connection, withdrawal_id: &str, status: &str, now: i64) -> Result<()> {
+    wxlike_ledger::release_hold_in(conn, &format!("withdrawal:{withdrawal_id}:hold"), now)?;
+    conn.execute(
+        "UPDATE commerce_withdrawals SET status = ?1, updated_at = ?2 WHERE id = ?3",
+        params![status, now, withdrawal_id],
+    )?;
+    Ok(())
+}
+
+fn load_withdrawal(conn: &Connection, id: &str) -> Result<Option<Withdrawal>> {
+    let raw = conn
+        .query_row(
+            "SELECT id, actor_id, amount_minor, currency, status, account_ref, provider_ref,
+                    created_at, updated_at
+             FROM commerce_withdrawals WHERE id = ?1",
+            params![id],
+            scan_withdrawal,
+        )
+        .optional()?;
+    raw.map(build_withdrawal).transpose()
+}
+
+fn load_withdrawal_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Withdrawal)>> {
+    let raw = conn
+        .query_row(
+            "SELECT id, actor_id, amount_minor, currency, status, account_ref, provider_ref,
+                    created_at, updated_at
+             FROM commerce_withdrawals WHERE business_key = ?1",
+            params![key],
+            scan_withdrawal,
+        )
+        .optional()?;
+    raw.map(|raw| {
+        let digest = store::digest_hex(&[
+            &raw.actor_id,
+            &raw.account_ref,
+            &raw.amount_minor.to_string(),
+            &raw.currency,
+        ]);
+        Ok((digest, build_withdrawal(raw)?))
+    })
+    .transpose()
+}
+
+struct RawWithdrawal {
+    id: String,
+    actor_id: String,
+    amount_minor: i64,
+    currency: String,
+    status: String,
+    account_ref: String,
+    provider_ref: Option<String>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+fn scan_withdrawal(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawWithdrawal> {
+    Ok(RawWithdrawal {
+        id: r.get(0)?,
+        actor_id: r.get(1)?,
+        amount_minor: r.get(2)?,
+        currency: r.get(3)?,
+        status: r.get(4)?,
+        account_ref: r.get(5)?,
+        provider_ref: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+    })
+}
+
+fn build_withdrawal(raw: RawWithdrawal) -> Result<Withdrawal> {
+    Ok(Withdrawal {
+        id: raw.id,
+        actor_id: raw.actor_id,
+        amount: Money::from_minor(raw.amount_minor, Currency::parse(&raw.currency)?),
+        status: WithdrawalStatus::parse(&raw.status)?,
+        account_ref: raw.account_ref,
+        provider_ref: raw.provider_ref,
+        created_at: raw.created_at,
+        updated_at: raw.updated_at,
+    })
+}

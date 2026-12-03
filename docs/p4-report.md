@@ -8,11 +8,11 @@
 | 合同条目 | 交付物 | 代码位置 | 测试 |
 |---|---|---|---|
 | 风控/审核/举报三层 | 三个独立 crate + 平台接入面 | `crates/risk` · `crates/moderation` · `crates/report` · `crates/platform/src/{trust,report}.rs` | 26 |
-| 发送实时拦截 | `DeliveryPolicy::send_gate` 帧级闸门 | `crates/net/src/policy.rs` · `mq_hub.rs` · `server/src/lib.rs` | 2 |
-| 通话房间制 + 会议管控 | 名册/静音/踢人/锁定/录制/移交 | `crates/rtc/src/room.rs` | 13 |
+| 发送实时拦截 | `DeliveryPolicy::send_gate` 帧级闸门 | `crates/net/src/policy.rs` · `crates/net/src/mq_hub/`（`session.rs`/`routing.rs`）· `server/src/lib.rs` | 2 |
+| 通话房间制 + 会议管控 | 名册/静音/踢人/锁定/录制/移交 | `crates/rtc/src/room/`（`room/mod.rs`） | 13 |
 | 对账任务 | 三条核对线 + 定时任务 + 运行记录 | `crates/platform/src/reconcile.rs` | 4 |
 | 找回 + captcha | 一次性恢复码 + 算术挑战 + 来源限流 | `crates/platform/src/recovery.rs` | 5 |
-| 秘密聊天完整版 | 会话开关/消失消息 TTL/安全码核对 | `crates/platform/src/secret.rs`（加密在 `crates/core/src/e2ee.rs`） | 2 |
+| 秘密聊天完整版 | 会话开关/消失消息 TTL/安全码核对 | `crates/platform/src/secret.rs`（加密在 `crates/core/src/e2ee/mod.rs`） | 2 |
 | 设备管理页 | 会话列表/远程下线/一键退出其他设备 + UI 页 | `crates/platform/src/sessions.rs` · `ui/src/ui.ts` · `ui/src-tauri/src/lib.rs` | 2 |
 | 红包卡片回写（ADR-5） | ephemeral 通道原地更新 | `crates/platform/src/wallet.rs`（上期） | 3 |
 | 2FA / argon2id（ADR-3） | TOTP + 透明升级 | `crates/platform/src/security.rs`（上期） | 6 |

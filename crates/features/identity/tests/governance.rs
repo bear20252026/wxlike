@@ -96,11 +96,11 @@ fn suspend_revokes_all_sessions_and_blocks_access() {
     assert_eq!(effect.before["state"], "active");
 
     // 两把令牌立即失效（API 面）。
-    assert!(session::authenticate(&conn, &a, Audience::User, 1_200).is_err());
-    assert!(session::authenticate(&conn, &b, Audience::User, 1_200).is_err());
+    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &a, Audience::User, 1_200).is_err());
+    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &b, Audience::User, 1_200).is_err());
     // 登录闸门也挡住（重新登录不行）。
     assert!(matches!(
-        governance::ensure_user_active(&conn, "u1", 1_200),
+        governance::ensure_user_active_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_200),
         Err(IdError::Forbidden(_))
     ));
 
@@ -126,7 +126,7 @@ fn unsuspend_restores_access_and_leaves_trail() {
     let effect = governance::unsuspend(&conn, &token, &undo, &port, 1_200).unwrap();
     assert!(!effect.already);
     assert_eq!(effect.after["state"], "active");
-    assert!(governance::ensure_user_active(&conn, "u1", 1_300).is_ok());
+    assert!(governance::ensure_user_active_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_300).is_ok());
 
     // 留痕：suspend 与 unsuspend 两条审计都在，理由可读。
     let rows: Vec<(String, String)> = {
@@ -143,7 +143,7 @@ fn unsuspend_restores_access_and_leaves_trail() {
     assert!(actions.contains(&"suspend") && actions.contains(&"unsuspend"));
     assert!(rows.iter().any(|(_, r)| r.contains("误封")));
     // 旧令牌不会因解封复活（会话已删，需重新登录）。
-    assert!(session::authenticate(&conn, &a, Audience::User, 1_300).is_err());
+    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &a, Audience::User, 1_300).is_err());
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn user_token_cannot_suspend_and_effect_is_closed() {
     assert!(matches!(err, IdError::Unauthorized(_)));
     // 越权没有产生任何效果：状态仍 active，无镜像、无会话撤销。
     assert_eq!(
-        governance::user_state(&conn, "u1", 1_200).unwrap(),
+        governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_200).unwrap(),
         governance::UserState::Active
     );
     assert!(port.mirrors.lock().unwrap().is_empty());
@@ -175,7 +175,7 @@ fn repeated_suspend_is_idempotent() {
     assert_eq!(again.sessions_revoked, 0, "幂等命中不再二次撤销会话");
     // 状态没有二次变化。
     assert_eq!(
-        governance::user_state(&conn, "u1", 1_300).unwrap(),
+        governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_300).unwrap(),
         governance::UserState::Suspended
     );
 }
@@ -210,23 +210,23 @@ fn temporary_suspension_expires_lazily() {
     governance::suspend(&conn, &token, &c, &port, 1_100).unwrap();
     // 期内：封禁生效。
     assert!(matches!(
-        governance::ensure_user_active(&conn, "u1", 1_500),
+        governance::ensure_user_active_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_500),
         Err(IdError::Forbidden(_))
     ));
     // 到期：惰性判定立即放行（不等后台清扫）。
-    assert!(governance::ensure_user_active(&conn, "u1", 2_000).is_ok());
+    assert!(governance::ensure_user_active_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 2_000).is_ok());
     assert_eq!(
-        governance::user_state(&conn, "u1", 2_000).unwrap(),
+        governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 2_000).unwrap(),
         governance::UserState::Expired
     );
     // 旧会话不会因到期复活（已删，需重新登录）。
-    assert!(session::authenticate(&conn, &a, Audience::User, 2_100).is_err());
+    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &a, Audience::User, 2_100).is_err());
 
     // 物理结算：落 suspend.expire 审计并镜像平台。
     let n = governance::settle_expired(&conn, &port, 2_500).unwrap();
     assert_eq!(n, 1);
     assert_eq!(
-        governance::user_state(&conn, "u1", 2_600).unwrap(),
+        governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 2_600).unwrap(),
         governance::UserState::Active
     );
     let expired_audits: i64 = conn
@@ -271,12 +271,12 @@ fn disable_is_independent_of_suspension() {
     // 解封不清停用（独立处置）。
     governance::unsuspend(&conn, &token, &cmd("u1"), &port, 1_200).unwrap();
     assert_eq!(
-        governance::user_state(&conn, "u1", 1_300).unwrap(),
+        governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_300).unwrap(),
         governance::UserState::Disabled
     );
     // 启用恢复。
     governance::set_disabled(&conn, &token, &cmd("u1"), false, &port, 1_400).unwrap();
-    assert!(governance::ensure_user_active(&conn, "u1", 1_500).is_ok());
+    assert!(governance::ensure_user_active_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_500).is_ok());
 }
 
 /// 跨域计数端口 fixture（群数/举报数由平台装配注入）。
@@ -300,10 +300,10 @@ fn admin_view_is_metadata_only_and_reflects_state() {
     let mut c = cmd("u1");
     c.until_ms = Some(9_000);
     governance::suspend(&conn, &token, &c, &port, 1_100).unwrap();
-    governance::add_label(&conn, &token, "u1", "高风险", 1_150).unwrap();
-    governance::add_label(&conn, &token, "u1", "高风险", 1_160).unwrap(); // 幂等
+    governance::add_label_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &token, "u1", "高风险", 1_150).unwrap();
+    governance::add_label_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &token, "u1", "高风险", 1_160).unwrap(); // 幂等
 
-    let view = governance::user_view(&conn, &token, "u1", &FixedCounts, 1_200).unwrap();
+    let view = governance::user_view_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &token, "u1", &FixedCounts, 1_200).unwrap();
     assert_eq!(view.user_id, "u1");
     assert_eq!(view.state, "suspended");
     assert_eq!(view.suspended_until_ms, Some(9_000));
@@ -339,7 +339,7 @@ fn device_revoke_via_governance_kills_device_sessions() {
     let effect = governance::revoke_device(&conn, &token, &c, &port, 1_100).unwrap();
     assert_eq!(effect.sessions_revoked, 1);
     assert!(!effect.already);
-    assert!(session::authenticate(&conn, &a, Audience::User, 1_200).is_err());
+    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &a, Audience::User, 1_200).is_err());
     // 幂等。
     let again = governance::revoke_device(&conn, &token, &c, &port, 1_300).unwrap();
     assert!(again.already);

@@ -9,7 +9,7 @@ paths:
   - crates/platform/src/notes.rs
   - crates/platform/src/stickers.rs
   - crates/platform/src/db.rs（SCHEMA_G05 的 notes/stickers 段 + favorites 补列）
-  - crates/platform/tests/g05_content.rs
+  - crates/platform/tests/g05_content/main.rs
   - schema/proposals/G05/content.sql
 
 root_registration:
@@ -44,7 +44,7 @@ acceptance_notes:
   - sticker 媒体必须本人上传的图片、≤5MB、包内 ≤100 张；安装幂等且保留用户自己的 sort_order
 
 tests:
-  - crates/platform/tests/g05_content.rs::notes_conflict_autosave_and_favorites_order
-  - crates/platform/tests/g05_content.rs::stickers_install_send_reinstall_and_license
+  - crates/platform/tests/g05_content/main.rs::notes_conflict_autosave_and_favorites_order
+  - crates/platform/tests/g05_content/main.rs::stickers_install_send_reinstall_and_license
   - cargo test -p wxlike-platform --test g05_content
   - cargo test -p wxlike-platform --test favorites（P1 消息收藏回归）

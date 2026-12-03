@@ -1,0 +1,127 @@
+//! 入站事件泵：next_event、收包泵线程与事件渲染/下发。
+
+use super::*;
+use super::hub::append_local_event;
+
+impl AppState {
+    /// The next envelope from the hub, as the structured event payload the
+    /// frontend renders (`None` when not connected; the live pump in the
+    /// running app loops on this, tests call it directly).
+    pub async fn next_event(&self) -> Result<Option<serde_json::Value>, String> {
+        let Some(client) = self
+            .client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(None);
+        };
+        let env = client
+            .next_envelope()
+            .await
+            .map_err(|e| format!("recv: {e:#}"))?;
+        let payload = self.render_event(&env);
+        self.local_append(&payload);
+        Ok(Some(payload))
+    }
+
+    /// The receiver pump: forwards hub envelopes to the webview as `im-in`.
+    pub fn start_recv_pump<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+    ) -> Result<(), String> {
+        let Some(client) = self
+            .client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Err("未连接到服务器".into());
+        };
+        // 代次守卫：新泵起跑即宣告旧泵退场。旧泵在当前 await 返回后自检
+        // 退出；它的 Client 已被替换，流本来也会断——不再重复发 `im-in`，
+        // 断开误报（`im-down`）也只由当前代发。
+        let pump_generation = self.pump_generation.clone();
+        let generation = pump_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let secret = self.secret.clone();
+        let local = self.local.clone();
+        // 方向判定需要"我是谁"：连接时问一次控制面；失败不阻断泵
+        //（消息方向退化为全部"入站"，多端同步自己的消息时才受影响）。
+        let me = self.user_id().ok();
+        tauri::async_runtime::spawn(async move {
+            recv_pump_loop(client, app, secret, local, me, pump_generation, generation).await;
+        });
+        Ok(())
+    }
+
+}
+
+/// 入站事件的两条 UI 通道：`im-in` 与契约 v1 的信封桥。
+fn emit_inbound_event<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    env: &Envelope,
+    payload: &serde_json::Value,
+    me: Option<&str>,
+) {
+    use tauri::Emitter as _;
+    let _ = app.emit("im-in", payload);
+    crate::core_bridge::forward_inbound(app, env, payload, me);
+}
+
+/// 这一代泵是否仍是当前泵（重连后旧泵要自己退场）。
+fn pump_generation_is_current(generation: &AtomicU64, mine: u64) -> bool {
+    generation.load(Ordering::SeqCst) == mine
+}
+
+/// 拉下一条信封；只有当前代才报 `im-down`，返回 `None` 表示泵该退出。
+async fn next_envelope_or_notify<R: tauri::Runtime>(
+    client: &Client,
+    app: &tauri::AppHandle<R>,
+    pump_generation: &AtomicU64,
+    generation: u64,
+) -> Option<wxlike_core::Envelope> {
+    match client.next_envelope().await {
+        Ok(env) => Some(env),
+        Err(_) => {
+            notify_disconnected(app, pump_generation, generation);
+            None
+        }
+    }
+}
+
+/// 断流时只由当前代报 `im-down`（旧泵已经退场，不该再打扰 UI）。
+fn notify_disconnected<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    pump_generation: &AtomicU64,
+    generation: u64,
+) {
+    use tauri::Emitter as _;
+    if !pump_generation_is_current(pump_generation, generation) {
+        return;
+    }
+    let _ = app.emit("im-down", serde_json::json!({"reason": "hub 连接断开"}));
+}
+
+/// 收包泵主体：拉一条信封 → 渲染 → 落本地库 → 发 UI；断流时只由当前代报 `im-down`。
+async fn recv_pump_loop<R: tauri::Runtime>(
+    client: Client,
+    app: tauri::AppHandle<R>,
+    secret: Arc<Mutex<Option<SecretStore>>>,
+    local: Arc<Mutex<Option<LocalStore>>>,
+    me: Option<String>,
+    pump_generation: Arc<AtomicU64>,
+    generation: u64,
+) {
+    while pump_generation_is_current(&pump_generation, generation) {
+        let Some(env) = next_envelope_or_notify(&client, &app, &pump_generation, generation).await
+        else {
+            break;
+        };
+        if !pump_generation_is_current(&pump_generation, generation) {
+            break;
+        }
+        let payload = render_event_with(&env, &secret, None);
+        append_local_event(&local, &payload);
+        emit_inbound_event(&app, &env, &payload, me.as_deref());
+    }
+}

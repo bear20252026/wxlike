@@ -1,0 +1,595 @@
+//! 群：角色、成员、解散与可见性。
+//!
+//! 角色只有三级（owner / admin / member），规则全部在服务端：
+//!
+//! | 动作 | owner | admin | member |
+//! |---|---|---|---|
+//! | 拉人入群 | ✓ | ✓ | ✗ |
+//! | 授予/收回 admin | ✓ | ✗ | ✗ |
+//! | 踢人 | 任何人（除自己） | 只能踢 member | ✗ |
+//! | 退群 | ✗（须先转让或解散） | ✓ | ✓ |
+//! | 解散 | ✓ | ✗ | ✗ |
+//!
+//! 解散是**软删**：`group_meta.dissolved_at` 落时间戳，成员行保留供审计与
+//! 对账；所有写命令都先过内部的 `require_active` 闸门，解散后的群不能再改。
+
+use rusqlite::{params, Connection, OptionalExtension as _};
+
+use crate::port::Acs;
+use crate::{
+    audit, check_text, random_hex, RelError, Result, GROUP_ID_BYTES, MAX_GROUP_MEMBERS,
+    MAX_TEXT_CHARS,
+};
+
+/// 角色取值（封闭集合，与平台 `group_members.role` 同口径）。
+pub const ROLES: [&str; 3] = ["owner", "admin", "member"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Owner,
+    Admin,
+    Member,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Admin => "admin",
+            Self::Member => "member",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "owner" => Some(Self::Owner),
+            "admin" => Some(Self::Admin),
+            "member" => Some(Self::Member),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Public,
+    Private,
+}
+
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "public" => Some(Self::Public),
+            "private" => Some(Self::Private),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub owner_uid: String,
+    pub visibility: Visibility,
+    pub created_at: i64,
+    pub dissolved: bool,
+    /// G02-09 管理端冻结：冻结后成员只读（与解散同口径，但可解冻恢复）。
+    pub frozen: bool,
+}
+
+pub(super) const SELECT_GROUP: &str = "SELECT g.id, g.name, g.owner_uid, g.created_at, \
+     m.visibility, m.dissolved_at, m.frozen_at FROM groups g \
+     LEFT JOIN group_meta m ON m.group_id = g.id";
+
+/// 原文读法：`visibility` 取 `Option<String>`，判定留到 [`decode_group`]。
+pub(super) struct RawGroup {
+    id: String,
+    name: String,
+    owner_uid: String,
+    created_at: i64,
+    visibility: Option<String>,
+    dissolved_at: Option<i64>,
+    frozen_at: Option<i64>,
+}
+
+pub(super) fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawGroup> {
+    Ok(RawGroup {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        owner_uid: r.get(2)?,
+        created_at: r.get(3)?,
+        visibility: r.get(4)?,
+        dissolved_at: r.get(5)?,
+        frozen_at: r.get(6)?,
+    })
+}
+
+/// 原文 → 领域对象。
+///
+/// **`visibility` 读不懂时绝不能折成 `Public`**：`may_see` 对非成员的判定就是
+/// "公开且未解散"，一个坏掉的私有群一旦折成公开，非成员立刻能看见它——这是
+/// 向外敞开的 fail-open，比报错严重得多。
+///
+/// 只有一种情况容忍缺失：**整行 `group_meta` 不存在**（`NULL`）。那是本平台
+/// 引入 `group_meta` 之前建出来的存量群，形状单一且可枚举，按公开处理是
+/// 有意的向后兼容；而 `'privat'` 这种**存在但解析不出**的值是新写入的损坏，
+/// 必须报错。这两者的区别正是本函数存在的理由。
+pub(super) fn decode_group(raw: RawGroup) -> Result<Group> {
+    let visibility = match raw.visibility.as_deref() {
+        None => Visibility::Public,
+        Some(v) => Visibility::parse(v).ok_or(RelError::Corrupt("group_meta.visibility"))?,
+    };
+    Ok(Group {
+        id: raw.id,
+        name: raw.name,
+        owner_uid: raw.owner_uid,
+        created_at: raw.created_at,
+        visibility,
+        dissolved: raw.dissolved_at.is_some(),
+        frozen: raw.frozen_at.is_some(),
+    })
+}
+
+pub(super) fn load(conn: &Connection, group_id: &str) -> Result<Group> {
+    let sql = format!("{SELECT_GROUP} WHERE g.id = ?1");
+    conn.query_row(&sql, params![group_id], row_of)
+        .optional()?
+        .map(decode_group)
+        .transpose()?
+        .ok_or(RelError::NotFound("group"))
+}
+
+/// 群存在且未解散，否则写入一律失败。
+pub(super) fn require_active(conn: &Connection, group_id: &str) -> Result<Group> {
+    let g = load(conn, group_id)?;
+    if g.dissolved {
+        return Err(RelError::Conflict("group dissolved"));
+    }
+    Ok(g)
+}
+pub(super) fn join(conn: &Connection, group_id: &str, user: &str, role: Role, now: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "INSERT OR IGNORE INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+         VALUES(?1, ?2, ?3, '', ?4)",
+        params![group_id, user, role.as_str(), now],
+    )?)
+}
+
+mod members;
+mod permissions;
+mod profile;
+
+pub use members::{dissolve, kick, leave, members, role_of, set_role};
+pub use permissions::{acs_of_role, can_kick, grant_member, member_acs, member_want, set_member_want};
+pub use profile::{add_members, common_groups, create, groups_of, may_invite, may_see, set_visibility};
+
+pub(in crate::group) use permissions::{forget_member_acs, stored_member_acs, upsert_member_acs};
+#[cfg(test)]
+mod acs_tests {
+    use super::*;
+    use crate::port::Acs;
+    use crate::testing::db;
+
+    fn seed(conn: &Connection) -> Group {
+        create(
+            conn,
+            "u1",
+            "研发群",
+            &["u2".to_string(), "u3".to_string()],
+            Visibility::Public,
+            1_000,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn role_defaults_map_to_documented_bits() {
+        assert_eq!(acs_of_role(Role::Owner), Acs::FULL);
+        assert_eq!(acs_of_role(Role::Admin).bits(), 63, "JRWPAS");
+        assert_eq!(acs_of_role(Role::Member).bits(), 15, "JRWP：member 没有 S");
+        // 权限矩阵的三行必须与位一致，否则表与代码会各自演化。
+        assert!(!acs_of_role(Role::Member).is_sharer());
+        assert!(acs_of_role(Role::Admin).is_sharer());
+        assert!(acs_of_role(Role::Admin).is_approver());
+        assert!(!acs_of_role(Role::Admin).is_owner());
+    }
+
+    #[test]
+    fn outsider_of_public_group_is_reader_only() {
+        let conn = db();
+        let g = seed(&conn);
+        let acs = member_acs(&conn, &g.id, "u9", &g).unwrap();
+        assert_eq!(acs, Acs::READ_ONLY, "看得见、进不来、发不了");
+        assert!(
+            !acs.is_writer(),
+            "READ_ONLY 里的 J 只表示能被看见，发不了言"
+        );
+        let secret = create(&conn, "u1", "私密", &[], Visibility::Private, 2_000).unwrap();
+        assert_eq!(
+            member_acs(&conn, &secret.id, "u9", &secret).unwrap(),
+            Acs::NONE
+        );
+        assert!(!may_see(&conn, "u9", &secret.id).unwrap());
+        assert!(may_see(&conn, "u2", &g.id).unwrap());
+    }
+
+    #[test]
+    fn invite_needs_both_shares() {
+        let conn = db();
+        let g = seed(&conn);
+        // member 没有 S：拉不动人（与权限矩阵、与旧的角色判定同结果）。
+        assert!(!may_invite(&conn, "u2", &g.id, "u8").unwrap());
+        assert!(may_invite(&conn, "u1", &g.id, "u8").unwrap());
+        // 给 u2 单开 S 位之后就能拉人——这是角色枚举做不到的那一格。
+        grant_member(&conn, "u1", &g.id, "u2", "+S", 1_100).unwrap();
+        assert!(may_invite(&conn, "u2", &g.id, "u8").unwrap());
+        // 被邀方自己关掉了"允许别人加我"：拉人方有 S 也不行。
+        crate::friend::set_policy(&conn, "u8", crate::port::RelationLevel::Anon, "-S", 1_200)
+            .unwrap();
+        assert!(!may_invite(&conn, "u1", &g.id, "u8").unwrap());
+        assert!(!crate::friend::may_add(&conn, "u1", "u8").unwrap());
+    }
+
+    #[test]
+    fn only_admin_writes_explicit_mode_and_only_owner_transfers() {
+        let conn = db();
+        let g = seed(&conn);
+        grant_member(&conn, "u1", &g.id, "u2", "+S", 1_100).unwrap();
+        let e = grant_member(&conn, "u2", &g.id, "u3", "JR", 1_200);
+        assert!(
+            matches!(e, Err(RelError::Forbidden(_))),
+            "sharer 不能写明确位串（上游同一条）"
+        );
+        let e = grant_member(&conn, "u2", &g.id, "u3", "+D", 1_200);
+        assert!(
+            matches!(e, Err(RelError::Forbidden(_))),
+            "u2 有 S 能拉人，但 D 超出 member 的角色上限"
+        );
+        let e = grant_member(&conn, "u1", &g.id, "u3", "JRWPASDO", 1_300);
+        assert!(
+            matches!(e, Err(RelError::Forbidden(_))),
+            "转让只能给 O 这一格，整串塞满 A/D 一样越权"
+        );
+        let e = grant_member(&conn, "u1", &g.id, "u3", "-J", 1_400);
+        assert!(
+            matches!(e, Err(RelError::BadInput(_))),
+            "静默 ban 走 kick，不走增量"
+        );
+    }
+
+    #[test]
+    fn ownership_transfer_strips_old_owner_bits() {
+        let conn = db();
+        let g = seed(&conn);
+        let granted = grant_member(&conn, "u1", &g.id, "u2", "+O", 1_100).unwrap();
+        assert!(granted.is_owner());
+        assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Owner));
+        assert_eq!(role_of(&conn, &g.id, "u1").unwrap(), Some(Role::Admin));
+        let old = member_acs(&conn, &g.id, "u1", &load(&conn, &g.id).unwrap()).unwrap();
+        assert!(!old.is_owner(), "老 owner 的 O 必须收回，不能两个 owner");
+        assert!(old.is_approver(), "降级为 admin：仍保留 A/S");
+    }
+
+    #[test]
+    fn kick_is_decided_by_bits() {
+        let conn = db();
+        let g = seed(&conn);
+        assert!(can_kick(&conn, &g.id, "u1", "u2").unwrap());
+        assert!(
+            !can_kick(&conn, &g.id, "u1", "u1").unwrap(),
+            "owner 不能踢自己"
+        );
+        assert!(
+            !can_kick(&conn, &g.id, "u2", "u3").unwrap(),
+            "member 没有 A"
+        );
+        set_role(&conn, "u1", &g.id, "u2", Role::Admin, 1_100).unwrap();
+        assert!(can_kick(&conn, &g.id, "u2", "u3").unwrap());
+        assert!(!can_kick(&conn, &g.id, "u2", "u1").unwrap(), "不能动 owner");
+        assert!(!can_kick(&conn, &g.id, "u2", "u2").unwrap());
+    }
+
+    #[test]
+    fn want_can_narrow_given_but_never_widen() {
+        let conn = db();
+        let g = seed(&conn);
+        // 关掉提示（免打扰）：还在群里、还能读写，只是不再收 presence。
+        let acc = set_member_want(&conn, "u2", &g.id, "-P", 1_100).unwrap();
+        assert!(!acc.is_presencer() && acc.is_reader() && acc.is_writer());
+        // 关掉 R：等同"看不见这个群"，但成员行还在（may_see 走累积权限）。
+        set_member_want(&conn, "u3", &g.id, "-R", 1_200).unwrap();
+        assert!(!may_see(&conn, "u3", &g.id).unwrap());
+        // 反向：want 里写 S 不会凭空得到 S——given 才是权力来源。
+        set_member_want(&conn, "u3", &g.id, "+S", 1_300).unwrap();
+        let group = load(&conn, &g.id).unwrap();
+        assert!(!member_acs(&conn, &g.id, "u3", &group).unwrap().is_sharer());
+        assert!(matches!(
+            set_member_want(&conn, "u9", &g.id, "-P", 1_400),
+            Err(RelError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn explicit_grant_is_capped_by_role() {
+        let conn = db();
+        let g = seed(&conn);
+        // 直接往 member 行里写一个 member 本不该有的位：被角色夹住。
+        // 一行里既有合法位（JRW）又有越权位（O）：越权的那格抹掉，合法的那几格留。
+        let poisoned = Acs::parse("JRW").unwrap().with(Acs::OWNER);
+        upsert_member_acs(&conn, &g.id, "u2", Acs::UNSET, poisoned, 1_100).unwrap();
+        let group = load(&conn, &g.id).unwrap();
+        let acs = member_acs(&conn, &g.id, "u2", &group).unwrap();
+        assert!(!acs.is_owner() && !acs.is_approver(), "越权位不产生特权");
+        assert!(
+            acs.is_reader() && acs.is_writer(),
+            "合法位不该被一行坏数据连坐"
+        );
+        // 纯越权的一行（只有 O）夹完就是零位：宁可不给，也不凭空造出第二个 owner。
+        upsert_member_acs(
+            &conn,
+            &g.id,
+            "u3",
+            Acs::UNSET,
+            Acs::parse("O").unwrap(),
+            1_100,
+        )
+        .unwrap();
+        let acs = member_acs(&conn, &g.id, "u3", &group).unwrap();
+        assert!(acs.is_zero(), "只写着 O 的 member 行 → 无任何权限");
+    }
+
+    #[test]
+    fn corrupt_acs_string_is_not_folded() {
+        let conn = db();
+        let g = seed(&conn);
+        conn.execute(
+            "INSERT INTO friend_acs(user_id, peer_id, mode_want, mode_given, updated_at) \
+             VALUES('u2','u1','','Z',1_300)",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            crate::friend::acs_toward(&conn, "u1", "u2"),
+            Err(RelError::Corrupt(_))
+        ));
+        conn.execute(
+            "INSERT INTO group_member_acs(group_id, user_id, mode_want, mode_given, updated_at) \
+             VALUES(?1,'u2','ZQ','',1_300)",
+            params![g.id],
+        )
+        .unwrap();
+        assert!(matches!(
+            set_member_want(&conn, "u2", &g.id, "-P", 1_200),
+            Err(RelError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn dissolved_group_drops_to_read_only_for_members() {
+        let conn = db();
+        let g = seed(&conn);
+        dissolve(&conn, "u1", &g.id, 1_100).unwrap();
+        let group = load(&conn, &g.id).unwrap();
+        let acs = member_acs(&conn, &g.id, "u2", &group).unwrap();
+        assert!(acs.is_reader() && !acs.is_writer(), "解散后只读");
+        assert!(!may_invite(&conn, "u1", &g.id, "u8").unwrap());
+    }
+
+    #[test]
+    fn kick_and_leave_clear_acs_rows() {
+        let conn = db();
+        let g = seed(&conn);
+        grant_member(&conn, "u1", &g.id, "u2", "+S", 1_100).unwrap();
+        kick(&conn, "u1", &g.id, "u2", 1_200).unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM group_member_acs WHERE group_id = ?1 AND user_id = 'u2'",
+                params![g.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "残留位行会在重新入群时复活旧特权");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::db;
+
+    fn team(conn: &Connection) -> Group {
+        create(
+            conn,
+            "u1",
+            "研发群",
+            &["u2".to_string(), "u3".to_string()],
+            Visibility::Public,
+            1_000,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn create_dedupes_and_sets_owner() {
+        let conn = db();
+        let g = create(
+            &conn,
+            "u1",
+            "群",
+            &["u2".into(), "u2".into(), "u1".into()],
+            Visibility::Public,
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(members(&conn, &g.id).unwrap(), vec!["u1", "u2"]);
+        assert_eq!(role_of(&conn, &g.id, "u1").unwrap(), Some(Role::Owner));
+        assert_eq!(role_of(&conn, &g.id, "u9").unwrap(), None);
+    }
+
+    #[test]
+    fn member_cannot_invite_or_kick() {
+        let conn = db();
+        let g = team(&conn);
+        assert!(matches!(
+            add_members(&conn, "u2", &g.id, &["u9".into()], 1_100),
+            Err(RelError::Forbidden(_))
+        ));
+        assert!(matches!(
+            kick(&conn, "u2", &g.id, "u3", 1_100),
+            Err(RelError::Forbidden(_))
+        ));
+        assert!(matches!(
+            set_role(&conn, "u2", &g.id, "u3", Role::Admin, 1_100),
+            Err(RelError::Forbidden(_))
+        ));
+    }
+
+    #[test]
+    fn admin_can_kick_member_but_not_admin() {
+        let conn = db();
+        let g = team(&conn);
+        set_role(&conn, "u1", &g.id, "u2", Role::Admin, 1_100).unwrap();
+        kick(&conn, "u2", &g.id, "u3", 1_200).unwrap();
+        set_role(&conn, "u1", &g.id, "u4", Role::Admin, 1_200).ok();
+        add_members(&conn, "u1", &g.id, &["u4".into()], 1_250).unwrap();
+        set_role(&conn, "u1", &g.id, "u4", Role::Admin, 1_260).unwrap();
+        assert!(
+            matches!(
+                kick(&conn, "u2", &g.id, "u4", 1_300),
+                Err(RelError::Forbidden(_))
+            ),
+            "admin 不能踢同级"
+        );
+        assert!(
+            matches!(
+                kick(&conn, "u2", &g.id, "u2", 1_300),
+                Err(RelError::Forbidden(_))
+            ),
+            "admin 不能踢自己"
+        );
+    }
+
+    #[test]
+    fn owner_transfer_demotes_old_owner() {
+        let conn = db();
+        let g = team(&conn);
+        set_role(&conn, "u1", &g.id, "u2", Role::Owner, 1_100).unwrap();
+        assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Owner));
+        assert_eq!(role_of(&conn, &g.id, "u1").unwrap(), Some(Role::Admin));
+        let owner: String = conn
+            .query_row(
+                "SELECT owner_uid FROM groups WHERE id = ?1",
+                params![g.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner, "u2");
+        assert!(
+            matches!(
+                set_role(&conn, "u1", &g.id, "u3", Role::Admin, 1_200),
+                Err(RelError::Forbidden(_))
+            ),
+            "降级后不再有改角色的权力"
+        );
+    }
+
+    #[test]
+    fn owner_cannot_leave_but_can_dissolve() {
+        let conn = db();
+        let g = team(&conn);
+        assert!(matches!(
+            leave(&conn, "u1", &g.id, 1_100),
+            Err(RelError::Conflict(_))
+        ));
+        leave(&conn, "u2", &g.id, 1_100).unwrap();
+        assert_eq!(members(&conn, &g.id).unwrap().len(), 2);
+        assert!(matches!(
+            dissolve(&conn, "u2", &g.id, 1_200),
+            Err(RelError::Forbidden(_))
+        ));
+        let notified = dissolve(&conn, "u1", &g.id, 1_300).unwrap();
+        assert_eq!(notified.len(), 2);
+        assert!(matches!(
+            add_members(&conn, "u1", &g.id, &["u9".into()], 1_400),
+            Err(RelError::Conflict(_))
+        ));
+        assert!(groups_of(&conn, "u1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn common_groups_is_an_intersection() {
+        let conn = db();
+        let g1 = team(&conn);
+        create(
+            &conn,
+            "u1",
+            "另一个群",
+            &["u3".into()],
+            Visibility::Private,
+            2_000,
+        )
+        .unwrap();
+        let shared = common_groups(&conn, "u1", "u3").unwrap();
+        assert_eq!(shared.len(), 2);
+        assert!(common_groups(&conn, "u1", "u9").unwrap().is_empty());
+        assert_eq!(shared[0].id, g1.id);
+    }
+
+    #[test]
+    fn private_group_name_is_hidden_from_outsiders() {
+        let conn = db();
+        let g = create(
+            &conn,
+            "u1",
+            "私密",
+            &["u2".into()],
+            Visibility::Private,
+            1_000,
+        )
+        .unwrap();
+        assert!(may_see(&conn, "u2", &g.id).unwrap());
+        assert!(!may_see(&conn, "u9", &g.id).unwrap());
+        assert!(common_groups(&conn, "u2", "u9").unwrap().is_empty());
+        let public = team(&conn);
+        assert!(may_see(&conn, "u9", &public.id).unwrap());
+    }
+
+    #[test]
+    fn add_is_idempotent_and_limited() {
+        let conn = db();
+        let g = team(&conn);
+        assert_eq!(
+            add_members(&conn, "u1", &g.id, &["u2".into(), "u9".into()], 1_100).unwrap(),
+            1,
+            "已在群里的人不重复加"
+        );
+        assert_eq!(members(&conn, &g.id).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn bad_input() {
+        let conn = db();
+        assert!(matches!(
+            create(&conn, "u1", "  ", &[], Visibility::Public, 1_000),
+            Err(RelError::BadInput(_))
+        ));
+        let long = "x".repeat(MAX_TEXT_CHARS + 1);
+        assert!(matches!(
+            create(&conn, "u1", &long, &[], Visibility::Public, 1_000),
+            Err(RelError::BadInput(_))
+        ));
+        assert!(role_of(&conn, "missing", "u1").unwrap().is_none());
+        assert!(matches!(
+            kick(&conn, "u1", "missing", "u2", 1_000),
+            Err(RelError::NotFound(_))
+        ));
+    }
+}

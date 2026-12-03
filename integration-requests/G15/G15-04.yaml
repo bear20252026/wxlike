@@ -10,7 +10,7 @@ artifacts:
   - crates/cmd/src/jobs.rs
   - crates/cmd/src/catalog.rs
   - crates/cli/src/run.rs
-  - crates/mcp/src/server.rs
+  - crates/mcp/src/server/mod.rs
 
 requests:
   - id: REQ-G00-confirmation-in-handlers

@@ -333,8 +333,8 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
         app_version: "1.0.0".to_string(),
         identity_key: "key-admin".to_string(),
     };
-    wxlike_identity::device::register(
-        &conn,
+    wxlike_identity::device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
         &operator,
         "device-e2e-admin",
         &reg,

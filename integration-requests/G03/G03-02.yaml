@@ -2,6 +2,8 @@
 # 独占写路径内已完成：crates/message/{src/delivery.rs,tests/g03_02_delivery.rs}、
 # crates/net/{src/delivery.rs,src/offline.rs 语义不变}、crates/net/src/mq_hub.rs 接线。
 
+status: closed
+resolution: "2026-12-03 治理复核关闭：关联 GitHub issue #118 已 closed(completed 2026-10-25)；scripts/progress_snapshot.py 判定 G03-02 LANDED（代码+接线+测试在 HEAD 84aa4ef）。代码证据：见 HEAD 树与快照证据；快照事实：读扩散信箱/多设备/WS/未读落地；推送聚合已实现，APNs 未接。同组 G03-05/#124 仍 open（APNs 未接），属另一卡；本卡关闭以 GitHub issue 关闭+HEAD 代码事实为据；真机/供应商/生产验收按各 issue 关闭前清单另行跟踪。"
 request_id: G03-02
 task_issue: 118
 group_issue: 84

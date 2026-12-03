@@ -6,7 +6,7 @@ crate: wxlike-security
 contract: security-v1
 paths:
   - crates/features/security/src/device_keys.rs
-  - crates/core/src/e2ee.rs
+  - crates/core/src/e2ee/mod.rs
 
 root_registration:
   - action: cargo_workspace_member
@@ -24,7 +24,7 @@ root_registration:
     tables: [security_device_key, security_device_verify, security_rotation]
 
 core_changes:
-  file: crates/core/src/e2ee.rs
+  file: crates/core/src/e2ee/mod.rs
   added:
     - EncryptedEnvelope（v / sender_device / recipient_device / session_id / rotation_epoch / sealed）
     - Crypto::seal_envelope、Crypto::open_envelope（结构 -> 收件设备 -> 代次 -> 解密）

@@ -1,0 +1,267 @@
+//! 不进 uniffi 绑定的内部动作：HTTP、凭据、队列状态、发送与缓存读取。
+
+use super::*;
+
+/// 不进绑定的内部动作：拼 HTTP、读凭据、写队列状态。
+impl WxlikeClient {
+    pub(super) fn now_ms() -> i64 {
+        wxlike_core::types::now_ms() as i64
+    }
+
+    pub(super) fn http(&self) -> Http {
+        let mut http = Http::new(self.base.clone());
+        http.token = self
+            .token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        http
+    }
+
+    pub(super) fn executor(&self) -> Executor {
+        Executor::new(self.http(), self.policy.clone())
+    }
+
+    pub(super) fn my_id(&self) -> String {
+        self.my_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn set_token(&self, token: Option<String>) {
+        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = token;
+    }
+
+    pub(super) fn token(&self) -> Option<String> {
+        self.token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn set_my_id(&self, user_id: &str) -> Result<(), WxlikeError> {
+        *self.my_id.lock().unwrap_or_else(PoisonError::into_inner) = user_id.to_string();
+        self.cache.set_meta("user_id", user_id)?;
+        Ok(())
+    }
+
+    pub(super) fn set_online(&self, online: bool) {
+        self.online.store(online, Ordering::SeqCst);
+        // 状态一变就跳一拍：断网要立刻降到空闲节拍，恢复要立刻开始补发
+        let _ = self
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(());
+    }
+
+    pub(super) fn note_pump_error(&self, message: &str) {
+        *self
+            .pump_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = message.to_string();
+    }
+
+    pub(super) fn clear_pump_error(&self) {
+        self.pump_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// `register` / `login` 的同一条路。它们不在命令 catalog 里：那是 agent 能力表，
+    /// 而建立凭据是客户端自己的动作。仍然由 Rust 发——Dart 全程碰不到 token。
+    pub(super) fn credentials(
+        &self,
+        name: &str,
+        password: &str,
+        login: bool,
+    ) -> Result<SessionInfo, WxlikeError> {
+        let path = if login { "/api/login" } else { "/api/register" };
+        let reply = self
+            .http()
+            .expect_json(
+                "POST",
+                path,
+                Some(&json!({ "name": name, "password": password })),
+            )
+            .map_err(|err| classify(&err))?;
+        let user_id = reply["user_id"].as_str().unwrap_or_default();
+        let token = reply["token"].as_str().unwrap_or_default();
+        if user_id.is_empty() || !usable_token(token) {
+            return Err(WxlikeError::unexpected(format!(
+                "{path} 回来的凭据不完整或不可用（user_id / token 缺一个）"
+            )));
+        }
+        self.set_token(Some(token.to_string()));
+        self.set_my_id(user_id)?;
+        self.cache.set_meta("token", token)?;
+        self.set_online(true);
+        Ok(SessionInfo {
+            user_id: user_id.to_string(),
+            server: self.base.clone(),
+            signed_in: true,
+        })
+    }
+
+    /// 每个会话还有几条没发出去。
+    pub(super) fn pending_by_conv(&self) -> Result<HashMap<String, i64>, WxlikeError> {
+        let mut map: HashMap<String, i64> = HashMap::new();
+        for task in self.scan_pending()? {
+            *map.entry(task.conv_id).or_insert(0) += 1;
+        }
+        Ok(map)
+    }
+
+    pub(super) fn scan_pending(&self) -> Result<Vec<OutboxTask>, WxlikeError> {
+        self.outbox
+            .due(DUE_ALL, QUEUE_SCAN)
+            .map_err(|e| WxlikeError::unexpected(e.to_string()))
+    }
+
+    pub(super) fn failed_tasks(&self) -> Result<Vec<OutboxTask>, WxlikeError> {
+        self.outbox
+            .failed(QUEUE_SCAN)
+            .map_err(|e| WxlikeError::unexpected(e.to_string()))
+    }
+
+    /// 只负责"发一次"，不碰队列状态——这样 `Outbox::flush_with` 能直接把它当 sender 用。
+    ///
+    /// 幂等键就是 `task_id`：服务端用它派生 `msg_id`，所以重试同一个任务
+    /// 不会产生第二条消息。
+    pub(super) fn try_send(&self, task: &OutboxTask) -> Result<String, SendFailure> {
+        let conv = task
+            .payload
+            .get("conv")
+            .and_then(Value::as_str)
+            .unwrap_or(&task.conv_id);
+        let text = task
+            .payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if conv.is_empty() {
+            return Err(SendFailure::permanent("队列里的这条没有目标会话"));
+        }
+        match self.executor().run(
+            "msg.send",
+            &json!({ "conv": conv, "text": text, "idempotency_key": task.task_id }),
+        ) {
+            Ok(reply) => Ok(reply["msg_id"].as_str().unwrap_or_default().to_string()),
+            // 用构造器而不是字面量：`SendFailure` 以后再加字段（比如 `throttled`），
+            // 这里不会再因为少一个字段而编译不过。
+            Err(err) => Err(if classify(&err).retryable() {
+                SendFailure::retryable(err)
+            } else {
+                SendFailure::permanent(err)
+            }),
+        }
+    }
+
+    /// 成功路径：队列状态与本地缓存各自记账，失败只进 notes。
+    pub(super) fn complete_sent(&self, task: &OutboxTask, msg_id: String) -> SendOutcome {
+        let mut notes: Vec<String> = Vec::new();
+        if let Err(err) = self.outbox.mark_sent(&task.task_id) {
+            // 下一轮会用同一个幂等键重发，服务端返回第一次的结果，
+            // 所以"重复发"在这里是安全的，"看不见失败"才危险。
+            notes.push(format!("已发送但队列状态没写成 sent（会幂等重发）: {err}"));
+        }
+        let mut row = message_of(task, &self.my_id());
+        row.msg_id = msg_id.clone();
+        if let Err(err) = self.cache.put_sent(&row) {
+            notes.push(format!("已发送但本地缓存没写上: {err}"));
+        }
+        SendOutcome {
+            task_id: task.task_id.clone(),
+            state: OutboxState::Sent,
+            msg_id,
+            error: notes.join("; "),
+        }
+    }
+
+    /// 失败路径：可重试的写退避，不可重试的直接判死；写不进去也进 notes。
+    pub(super) fn complete_failure(&self, task: &OutboxTask, failure: SendFailure) -> SendOutcome {
+        let mut notes: Vec<String> = Vec::new();
+        let state = if failure.retryable {
+            match self
+                .outbox
+                .record_failure(&task.task_id, &failure.message, Self::now_ms())
+            {
+                // None = 退避次数用尽，队列自己已经标成 failed
+                Ok(None) => OutboxState::Failed,
+                Ok(Some(_)) => OutboxState::Pending,
+                Err(err) => {
+                    notes.push(format!("退避状态没写上: {err}"));
+                    OutboxState::Pending
+                }
+            }
+        } else {
+            if let Err(err) = self.outbox.mark_failed(&task.task_id, &failure.message) {
+                notes.push(format!("失败状态没写上: {err}"));
+            }
+            OutboxState::Failed
+        };
+        notes.insert(0, failure.message);
+        SendOutcome {
+            task_id: task.task_id.clone(),
+            state,
+            msg_id: String::new(),
+            error: notes.join("; "),
+        }
+    }
+
+    /// 发一条并落地：成功 → `sent` + 本地占位行；失败 → 按错误语义决定重试还是判死。
+    ///
+    /// 队列状态写不进去时不咽下去，把它拼进 `error`：那条消息**已经**在服务端了，
+    /// UI 必须同时知道"发出去了"和"本地状态没落上"。
+    pub(super) fn send_now(&self, task: &OutboxTask) -> SendOutcome {
+        match self.try_send(task) {
+            Ok(msg_id) => self.complete_sent(task, msg_id),
+            Err(failure) => self.complete_failure(task, failure),
+        }
+    }
+}
+
+/// `conversations` 的内部辅助，放在普通 impl 里避免被 uniffi 导出。
+impl WxlikeClient {
+    pub(super) fn conversations_from_remote(
+        &self,
+        value: &Value,
+        pending: &HashMap<String, i64>,
+    ) -> Result<ConversationList, WxlikeError> {
+        let conversations: Vec<ConversationRow> = value
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|item| conversation_row(item, pending))
+            .collect();
+        self.cache.put_conversations(&conversations)?;
+        Ok(ConversationList {
+            conversations,
+            from_cache: false,
+        })
+    }
+
+    pub(super) fn conversations_from_cache(
+        &self,
+        pending: &HashMap<String, i64>,
+        err: &str,
+    ) -> Result<ConversationList, WxlikeError> {
+        let classified = classify(err);
+        if !classified.retryable() {
+            return Err(classified);
+        }
+        self.set_online(false);
+        let mut conversations = self.cache.conversations(&self.my_id())?;
+        for row in &mut conversations {
+            row.pending = *pending.get(&row.conv).unwrap_or(&0);
+        }
+        Ok(ConversationList {
+            conversations,
+            from_cache: true,
+        })
+    }
+}
+

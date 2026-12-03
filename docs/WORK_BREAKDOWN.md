@@ -2,7 +2,7 @@
 
 > 版本 2026-10-16。面向外包/协作开发者。**每条验收标准都必须可用命令或测试验证**，
 > 无法客观验证的表述一律不作为验收项。
-> 配套阅读：[reference-projects.md](reference-projects.md)（架构参考）、[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)（许可边界）。
+> 配套阅读：[reference-projects.md](archive/reference-projects.md)（架构参考）、[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)（许可边界）。
 
 ---
 
@@ -150,7 +150,7 @@ GET  /api/friends/changes?since=<cursor>                          -> 增量（�
 ### WP-03 消息强化：去重 / 回执 / 撤回 / 引用 / 多端（8 人日）
 
 **目标**：把 Envelope 升级到可靠消息语义，这决定后面所有功能的底座。
-**功能清单对照**：唐僧叨叨（Apache-2.0）已实现的消息能力——撤回/回复/转发/合并转发/收藏/@提醒/正在输入/未读数/多端同步/消息搜索——是本 WP 的完整性基准（docs/reference-projects.md 第三批）。
+**功能清单对照**：唐僧叨叨（Apache-2.0）已实现的消息能力——撤回/回复/转发/合并转发/收藏/@提醒/正在输入/未读数/多端同步/消息搜索——是本 WP 的完整性基准（docs/archive/reference-projects.md 第三批）。
 
 **接口契约**（改 `wxlike-core::types`，`version: 2`，旧字段全部 `#[serde(default)]`）：
 ```rust

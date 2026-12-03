@@ -1,0 +1,328 @@
+//! AppState：一个窗口的整个后端状态与业务方法。
+//!
+//! G00-02 纯移动拆分：内容自原 app_state.rs 原样搬出，签名零改动；
+//! 状态结构、构造与跨子模块共享原语留在本模块，业务按职责分到
+//! auth/social/wallet/media/hub/messaging/local_store/secret/sessions/events。
+//! 可见性经 lib.rs 的 pub(crate) 再导出 + `use super::*` 保持。
+
+use super::*;
+
+pub struct AppState {
+    pub(super) http: Mutex<Http>,
+    /// `Arc` 是为了让后台泵能跨线程持有它（重连会替换里面的 Client，
+    /// 泵每轮重新读一次，所以必须共享同一个槽而不是拷贝一份）。
+    pub(super) client: Arc<Mutex<Option<Client>>>,
+    pub(super) hub_addr: Mutex<Option<String>>,
+    pub(super) seq: AtomicU64,
+    /// P1 secret chat: the local Olm account, held for the app session
+    /// (key persistence lands with P4's full secret chats). Shared with the
+    /// receive pump so inbound sealed payloads decrypt before emit.
+    pub(super) secret: Arc<Mutex<Option<SecretStore>>>,
+    /// 数据目录（本地库所在目录）：秘密聊天的密钥与快照也放这里。
+    pub(super) data_dir: Mutex<Option<std::path::PathBuf>>,
+    /// 秘密会话开关的本地缓存。**服务端是唯一真相**（`secret_settings`），
+    /// 这里只是发送路径的快速判断：每发一条都去 GET 一次不现实，而且网络
+    /// 抖动不该让"这条能不能发"变得不可知。
+    pub(super) secret_convs: Mutex<std::collections::HashMap<String, bool>>,
+    /// 会话 TTL 缓存（0 = 不消失）。与本地库 `secret_ttls` 表同步，
+    /// 这样重启后离线也能继续按期限清理。
+    pub(super) secret_ttls: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+    pub(super) ttl_purge_started: AtomicBool,
+    /// P2 local message library (client-side SQLite): the chat opens from
+    /// disk instantly, the server history only *adds* older rows.
+    pub(super) local: Arc<Mutex<Option<LocalStore>>>,
+    /// 发送队列：`send()` 失败的消息落盘，连上后自动重发。
+    /// 进程被杀也不丢——见 `wxlike_core::outbox`。
+    pub(super) outbox: Mutex<Option<Arc<wxlike_core::outbox::Outbox>>>,
+    /// 重发泵只起一次：每次 `connect_hub` 都 spawn 一个的话，
+    /// 重连三次就有三个线程同时抢同一条任务（靠数据库状态不会重发两次，
+    /// 但白烧 CPU）。
+    pub(super) outbox_pump: std::sync::atomic::AtomicBool,
+    /// 收包泵代次：每次 start_recv_pump 抬一代，旧泵在下一条事件/错误后
+    /// 退场——重连不再叠出双泵（旧实现重连后两个泵同时跑，重复 `im-in`、
+    /// 旧泵断开时还会误报 `im-down`）。
+    pub(super) pump_generation: Arc<AtomicU64>,
+    /// 本地防雪崩：给**自动重发**用的频率/流量漏斗。
+    /// 用户手点发送不走它（`set_active` 的语义见 `crates/net/src/avalanche.rs`）。
+    pub(super) avalanche: Arc<wxlike_net::avalanche::Avalanche>,
+}
+
+mod auth;
+mod events;
+mod hub;
+mod local_store;
+mod media;
+mod messaging;
+mod secret;
+mod sessions;
+mod social;
+mod wallet;
+
+impl AppState {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            http: Mutex::new(Http::new(base_url)),
+            client: Arc::new(Mutex::new(None)),
+            hub_addr: Mutex::new(None),
+            seq: AtomicU64::new(1),
+            secret: Arc::new(Mutex::new(None)),
+            data_dir: Mutex::new(None),
+            secret_convs: Mutex::new(std::collections::HashMap::new()),
+            secret_ttls: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            ttl_purge_started: AtomicBool::new(false),
+            local: Arc::new(Mutex::new(None)),
+            outbox: Mutex::new(None),
+            outbox_pump: std::sync::atomic::AtomicBool::new(false),
+            pump_generation: Arc::new(AtomicU64::new(0)),
+            avalanche: Arc::new(wxlike_net::avalanche::Avalanche::new(
+                wxlike_net::avalanche::AvalancheConfig::messages(),
+            )),
+        }
+    }
+
+    pub(crate) fn http(&self) -> MutexGuard<'_, Http> {
+        self.http.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn client(&self) -> Result<Client, String> {
+        self.client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| "未连接到服务器".to_string())
+    }
+
+    pub(crate) fn send_body(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        body: MsgBody,
+    ) -> Result<Envelope, String> {
+        self.send_body_with_echo(conv_id, to, body, None)
+    }
+
+    /// 发送并如实告诉调用方：服务端已收（true 的 `accepted`）还是只落本地
+    /// outbox。UI 不能把“排队”显示成“已发送”。
+    pub(crate) fn send_body_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        body: MsgBody,
+    ) -> Result<(Envelope, bool), String> {
+        self.send_body_with_echo_status(conv_id, to, body, None)
+    }
+
+    /// `echo` 是**发送方自己已经知道的明文**（只有秘密聊天需要）：
+    /// 自己的密文不能用接收方的路径去解——对端是自己，没有会话，必然失败。
+    pub(crate) fn send_body_with_echo(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        body: MsgBody,
+        echo: Option<&str>,
+    ) -> Result<Envelope, String> {
+        self.send_body_with_echo_status(conv_id, to, body, echo)
+            .map(|(env, _)| env)
+    }
+
+    /// `Ok((envelope, accepted))`：`accepted=false` 表示已落盘排队、还没到
+    /// 服务端。返回值仍是 envelope，重试泵要用同一条。
+    pub(crate) fn send_body_with_echo_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        body: MsgBody,
+        echo: Option<&str>,
+    ) -> Result<(Envelope, bool), String> {
+        // 秘密会话只收密文：明文（文本/图片/转发卡片）进秘密会话，等于把
+        // 内容原样交给服务器，UI 上却挂着锁——这是"承诺没兑现"（issue #15）。
+        // 控制帧（typing）放行：它本来就不落库、不带内容。
+        let allowed_in_secret = matches!(&body, MsgBody::Custom { kind, .. }
+            if kind == custom_kind::E2EE_DM || kind == custom_kind::TYPING);
+        if !allowed_in_secret && self.conv_is_secret(conv_id) {
+            return Err("这是秘密聊天会话：只能发送加密消息，明文已取消发送".into());
+        }
+        let client = self.client()?;
+        let me = self.user_id()?;
+        let env = Envelope::with_body(conv_id, me, to, self.next_seq(), body);
+        match wait(client.send(&env)) {
+            Ok(()) => {
+                self.append_own_echo(&env, echo);
+                Ok((env, true))
+            }
+            // 连接问题不该变成"用户手动重发"：落盘排队，后台泵连上就发
+            Err(err) => self
+                .queue_for_retry(&env, &err, echo)
+                .map(|env| (env, false)),
+        }
+    }
+
+    /// 自己的消息落本地库（秘密聊天时用发送方已知的明文，不去解密自己的密文）。
+    pub(crate) fn append_own_echo(&self, env: &Envelope, echo: Option<&str>) {
+        if env.is_recall() || env.is_typing() {
+            return;
+        }
+        self.local_append(&render_event_with(env, &self.secret, echo));
+    }
+
+    /// 发送失败 → 写进 outbox，等后台泵重发。
+    ///
+    /// `task_id` 用 `msg_id`：重试时把**同一条 envelope** 原样重发，服务端按
+    /// `msg_id` 去重，所以重试不会变成两条消息。这也是 `enqueue_with_id`
+    /// 存在的原因——同一个 id 重复入队是空操作。
+    pub(crate) fn queue_for_retry(
+        &self,
+        env: &Envelope,
+        err: &anyhow::Error,
+        echo: Option<&str>,
+    ) -> Result<Envelope, String> {
+        let Some(outbox) = self.outbox() else {
+            // 没打开本地库 = 无处落盘，只能如实报错（总比假装成功好）
+            return Err(format!("send: {err:#}"));
+        };
+        // 秘密消息把明文一起存：重发成功后本地回显才能显示正文，而不是
+        // "无法解密"。普通消息保持裸 envelope，老队列项照样能读。
+        let payload = match echo {
+            Some(text) => serde_json::json!({ "env": env, "echo": text }),
+            None => serde_json::to_value(env).map_err(|e| format!("outbox encode: {e}"))?,
+        };
+        outbox
+            .enqueue_with_id(
+                &hex_str(&env.msg_id),
+                &env.conv_id,
+                "envelope",
+                &payload,
+                wxlike_core::types::now_ms() as i64,
+            )
+            .map_err(|e| format!("outbox: {e:#}"))?;
+        Ok(env.clone())
+    }
+
+    /// 数据目录。秘密聊天**必须**有它才能持久化密钥，所以没打开本地库时
+    /// 明确报错，而不是退回进程内状态（那等于"重启换身份"）。
+    pub(crate) fn data_dir(&self) -> Result<std::path::PathBuf, String> {
+        self.data_dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| "本地库未打开：秘密聊天需要数据目录保存密钥".to_string())
+    }
+
+    /// 控制面地址（`http://host:port`），诊断用。
+    pub(crate) fn http_base(&self) -> String {
+        self.http
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .base
+            .clone()
+    }
+
+    pub(crate) fn hub_addr(&self) -> Option<String> {
+        self.hub_addr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn outbox(&self) -> Option<Arc<wxlike_core::outbox::Outbox>> {
+        self.outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 本地库槽位（core 桥与备份导入共用同一把锁）。
+    pub(crate) fn local_arc(&self) -> Arc<Mutex<Option<LocalStore>>> {
+        self.local.clone()
+    }
+
+    /// 备份导入前关闭本地库与发送队列：整文件替换必须先让两条连接放手。
+    pub(crate) fn close_local(&self) {
+        *self.outbox.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.local.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Event payload with the local secret account applied (sealed messages
+    /// come out as cleartext for the UI, or as a marked failure).
+    pub(crate) fn render_event(&self, env: &Envelope) -> serde_json::Value {
+        render_event_with(env, &self.secret, None)
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R5 #73 复核：local_history 的翻页游标必须在 TTL 过滤**前**按原始页判定。
+    ///
+    /// 构造：5 条消息，最新一条（seq 5）已到期，其余 4 条新鲜；limit=4。
+    /// store.page 取满 4 条（seq 5,4,3,2），TTL 过滤掉 seq 5 后只剩 3 条。
+    /// 正确行为：原始页取满 limit ⇒ 还有更旧消息（seq 1），游标应非空，
+    /// 翻页能拿到 seq 1。若用过滤后的 rows.len()==limit 判定，会误以为到底，
+    /// 游标置 null，seq 1 被静默丢弃。
+    #[test]
+    fn local_history_cursor_survives_ttl_filtering() {
+        // 纳秒级唯一目录+会话 id：避免并行测试/残留文件互相干扰（flaky 防护）。
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("wxlike-ttl-cursor-{}-{}", std::process::id(), uniq));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("local.db");
+
+        let state = AppState::new("http://127.0.0.1:1");
+        state.local_open(&db).unwrap();
+
+        let conv = format!("d-ttl-cursor-{uniq}");
+        let conv = conv.as_str();
+        // 60s 而不是 1s：CI 冷启动时 local_open + 五条写入可能超过 1s，
+        // 那样连“新鲜”消息也会过期，测试会以 0 条失败。TTL 长短不影响
+        // 本用例的翻页语义，只影响时间余量。
+        let ttl_ms: u64 = 60_000;
+        // 直接写内存 TTL 缓存，避免依赖服务端（单元测试离线）。
+        state.cache_secret_conv(conv, true, ttl_ms);
+        let now = wxlike_core::types::now_ms() as i64;
+
+        // seq 1..4 新鲜；seq 5 已到期（sent_at + ttl <= now）。
+        for seq in 1..=4i64 {
+            state.local_append(&serde_json::json!({
+                "kind": "msg.text", "conv_id": conv, "seq": seq,
+                "msg_id": format!("m{seq}"), "sender": "a", "text": format!("fresh {seq}"),
+                "sent_at_ms": now,
+            }));
+        }
+        state.local_append(&serde_json::json!({
+            "kind": "msg.text", "conv_id": conv, "seq": 5,
+            "msg_id": "m5", "sender": "a", "text": "expired 5",
+            "sent_at_ms": now - ttl_ms as i64 - 10_000,
+        }));
+
+        let page1 = state.local_history(conv, 0, 4).unwrap();
+        let msgs = page1["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3, "到期的 seq 5 被过滤，剩 seq 2,3,4");
+        assert!(msgs.iter().all(|m| m["text"] != "expired 5"));
+
+        let cursor = page1["next_before_seq"].as_i64();
+        assert!(
+            cursor.is_some(),
+            "原始页取满 limit，仍有更旧的 seq 1，游标不能为 null（R5 #73）"
+        );
+
+        let page2 = state.local_history(conv, cursor.unwrap(), 4).unwrap();
+        let msgs2 = page2["messages"].as_array().unwrap();
+        assert!(
+            msgs2.iter().any(|m| m["text"] == "fresh 1"),
+            "翻页必须能拿到更旧的 seq 1，不能被静默丢弃"
+        );
+
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

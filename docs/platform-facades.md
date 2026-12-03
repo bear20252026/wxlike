@@ -39,7 +39,7 @@ python3 scripts/platform_surface_audit.py --max-pub 0 --check-facades
 
 ## 已落地的 trait 试点
 
-`AccountSessions`（`crates/platform/src/facade.rs`）先切 Account 的会话入口：
+`AccountSessions`（`crates/platform/src/facade/mod.rs`）先切 Account 的会话入口：
 
 ```rust
 pub trait AccountSessions {

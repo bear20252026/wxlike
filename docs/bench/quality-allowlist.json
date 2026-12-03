@@ -11,7 +11,9 @@
   "magic_total": [],
   "long_fn_keys": [],
   "deep_fn_keys": [],
-  "_file_size_usage": "文件体量豁免：在 file_size 数组里登记仓库相对路径（如 crates/rtc/src/room.rs），该文件的净增长与 800/1200 越线判定会被跳过；必须写明理由，且只用于拆分进行中的临时豁免，拆分落地后应移除。800/1200 绝对硬线不被 --slack 豁免，只能走这里显式登记。",
-  "file_size": []
+  "_file_size_usage": "生产文件体量豁免：在 file_size 数组里登记仓库相对路径（如 crates/rtc/src/room.rs），该文件的净增长与 800/1200 越线判定会被跳过；必须写明理由，且只用于拆分进行中的临时豁免，拆分落地后应移除。800/1200 绝对硬线不被 --slack 豁免，只能走这里显式登记。",
+  "file_size": [],
+  "_test_file_size_usage": "集成测试文件体量豁免：在 test_file_size 数组里登记测试文件仓库相对路径（如 crates/platform/tests/wallet.rs），口径与 file_size 相同（净增长与 800/1200 越线跳过）；必须写明理由，只用于测试巨石拆分进行中的临时豁免，拆分落地后移除。测试文件体量同时受 docs/bench/quality-targets.json 的分阶段下降里程碑约束。",
+  "test_file_size": []
 }
 

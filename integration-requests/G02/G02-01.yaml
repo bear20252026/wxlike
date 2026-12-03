@@ -8,7 +8,7 @@ status: HTTP 面已接线（本组自有 platform 文件），只剩平台/真�
 
 paths:
   - crates/features/identity/src/device.rs
-  - crates/features/identity/src/session.rs
+  - crates/features/identity/src/session/mod.rs
   - crates/features/identity/src/refresh.rs
   - crates/features/identity/src/step_up.rs
   - crates/features/identity/src/throttle.rs

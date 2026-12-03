@@ -95,7 +95,7 @@ UPDATE users SET deleted_at = NULL WHERE id = :uid;
 **不可回滚**的部分：作业一旦 `done`，逐域 DELETE 与匿名化已经提交，
 昵称、签名、口令材料、关系、内容都没了。因此**注销没有"取消"接口**
 （`preferences::cancel` 按种类拒绝 `delete`，HTTP 面回 409
-`deletion cannot be cancelled`），`crates/platform/tests/account_surfaces.rs`
+`deletion cannot be cancelled`），`crates/platform/tests/account_surfaces/main.rs`
 的 `cancel_stops_a_queued_export_and_never_undoes_a_deletion` 就是钉这条的。
 
 ### 3.3 分域处置（法定/业务必需记录）

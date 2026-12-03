@@ -34,7 +34,7 @@ what_this_pr_adds_for_114:
       校验失败不许把已存在的标签清空；非好友写偏好一律 NotFound 而不是顺手建行。
   - name: 偏好读法里的 fail-closed 口径统一
     files:
-      - crates/features/identity/src/session.rs
+      - crates/features/identity/src/session/mod.rs
       - crates/features/identity/src/refresh.rs
       - crates/features/identity/tests/corrupt_identity_rows.rs
     covers: >

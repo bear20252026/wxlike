@@ -1,0 +1,206 @@
+//! export：由 account_surfaces.rs 机械拆分而来的测试子模块（只搬代码，未改断言）。
+
+use super::*;
+
+#[tokio::test]
+async fn export_payload_actually_contains_the_users_data() {
+    let st = platform();
+    let app = app(st.clone());
+    let (alice, at, _r) = login(&app, "erin", "dev-e").await;
+    let (_bob, bt, _) = login(&app, "frank", "dev-f").await;
+
+    put_prefs(&app, &at, json!({"patch": {"general.language": "zh-CN"}})).await;
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            "/api/favorites",
+            Some(json!({
+                "source_conv": "d-erin~frank",
+                "source_msg_id": "0123456789abcdef0123456789abcdef",
+                "kind": "text",
+                "text": "登机口 B12 改了",
+                "sender": "frank",
+                "sent_at_ms": 1,
+            })),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "favorite: {body}");
+    st.fund(&alice, 500, "seed funding").unwrap();
+
+    // 申请：只回执作业 handle，状态是真的"排队中"
+    let (status, body) = request_export(&app, &at).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["status"], "queued");
+    assert_eq!(body["kind"], "export");
+    assert_eq!(body["download_ready"], false);
+    let job = body["job_id"].as_str().unwrap().to_string();
+
+    // 重复申请是同一作业（不重复打包）
+    let (_, again) = request_export(&app, &at).await;
+    assert_eq!(again["job_id"], job, "导出必须幂等: {again}");
+
+    // 没做完就想签下载链接 → 403
+    let (status, _) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/account/export/{job}/link"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "还没产物就签链接是假的成功");
+
+    // 推进作业（服务端由 worker 周期跑，测试直接调，推进是确定的）
+    assert_eq!(st.run_account_jobs().await.unwrap(), 1);
+
+    let (status, body) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/account/export/{job}"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "done");
+    assert_eq!(body["download_ready"], true);
+    assert!(body["bytes"].as_i64().unwrap() > 0, "{body}");
+
+    let (status, link) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/account/export/{job}/link"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{link}");
+    assert_eq!(link["single_use"], true);
+    let url = link["url"].as_str().unwrap().to_string();
+
+    // 取件：里面的必须是这个人的真数据
+    let (status, doc) = call(&app, req("GET", &url, None, None)).await;
+    assert_eq!(status, StatusCode::OK, "{doc}");
+    assert_eq!(doc["profile"]["name"], "erin");
+    assert_eq!(doc["profile"]["id"], alice);
+    assert_eq!(doc["settings"]["preferences"]["general.language"], "zh-CN");
+    let messages = doc["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "收藏就是这个人的一条消息快照: {doc}");
+    assert_eq!(messages[0]["text"], "登机口 B12 改了");
+    let ledger = doc
+        .get("ledger")
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("导出少了 ledger 域（六个契约域一个都不能少）: {doc}"));
+    assert!(!ledger.is_empty(), "账目域不能是空的: {doc}");
+    assert_eq!(ledger[0]["amount"], 500);
+    assert_eq!(doc["scopes"].as_array().unwrap().len(), 6);
+    for scope in wxlike_identity::preferences::EXPORT_SCOPES {
+        assert!(
+            doc.get(scope).is_some(),
+            "导出缺少契约声明的 {scope} 域: {doc}"
+        );
+    }
+
+    // 凭据材料一律不外泄
+    let rendered = doc.to_string();
+    for banned in ["pw_hash", "pw_salt", "totp_secret", "token"] {
+        assert!(
+            !rendered.contains(banned),
+            "导出里出现了 {banned}: {rendered}"
+        );
+    }
+
+    // 单次兑换
+    let (status, _) = call(&app, req("GET", &url, None, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "下载链接必须只能用一次");
+
+    // 别人的作业读不到（也不告诉你它存在）
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/account/export/{job}"),
+            None,
+            Some(&bt),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export() {
+    let st = platform();
+    let app = app(st.clone());
+    let (_uid, tok, _) = login(&app, "gina", "dev-g").await;
+
+    let (_, body) = request_export(&app, &tok).await;
+    let job = body["job_id"].as_str().unwrap().to_string();
+
+    // 模拟别的写入方/迁移留下的坏行：kind 是拼错的 delete
+    st.db()
+        .lock()
+        .expect("db lock")
+        .execute(
+            "UPDATE identity_job SET kind = 'deleet' WHERE id = ?1",
+            params![job],
+        )
+        .unwrap();
+
+    // 旧实现 `unwrap_or(JobKind::Export)` 会在这里回一个正常的 export。
+    // 现在必须是 500：坏数据不许假装功能正常。
+    let (status, body) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/account/export/{job}"),
+            None,
+            Some(&tok),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "坏行必须报错，实际回的是: {body}"
+    );
+    assert_ne!(body["kind"], "export", "{body}");
+
+    // M-47：坏行不能永远卡住队列。它先被条件 UPDATE 成 failed（原因入库），
+    // worker 继续领下一条正常作业；新排队的一条 export 必须能跑完，而不是
+    // 因为前面有一条坏 kind 永远返回错误、把整个队列耗死。
+    let (_, body) = request_export(&app, &tok).await;
+    let healthy = body["job_id"].as_str().unwrap().to_string();
+    let processed = st
+        .run_account_jobs()
+        .await
+        .expect("坏行必须被 dead-letter，而不是把 worker 打挂");
+    assert_eq!(processed, 1, "坏行之后的那条正常作业必须被推进");
+    assert_eq!(
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        "failed",
+        "坏 kind 只能进 dead-letter，绝不能假装成 export 跑完"
+    );
+    assert!(
+        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job).contains("corrupt"),
+        "坏行的失败原因必须写清楚是数据损坏"
+    );
+    assert_eq!(
+        text(
+            &st,
+            "SELECT status FROM identity_job WHERE id = ?1",
+            &healthy
+        ),
+        "done",
+        "排在坏行后面的正常导出不能被毒死"
+    );
+}

@@ -7,7 +7,7 @@ contract: content-v1
 paths:
   - crates/platform/src/video_feed.rs
   - crates/platform/src/db.rs（SCHEMA_G05 的 video_posts 段）
-  - crates/platform/tests/g05_content.rs
+  - crates/platform/tests/g05_content/main.rs
   - schema/proposals/G05/content.sql
 
 root_registration:
@@ -34,5 +34,5 @@ acceptance_notes:
   - 行内附带 live 标志（作者有进行中直播时前端可挂"直播中"角标）
 
 tests:
-  - crates/platform/tests/g05_content.rs::videos_require_transcode_and_filter_deleted_from_feeds
+  - crates/platform/tests/g05_content/main.rs::videos_require_transcode_and_filter_deleted_from_feeds
   - cargo test -p wxlike-platform --test g05_content

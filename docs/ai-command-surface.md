@@ -2,7 +2,7 @@
 
 > **历史分析（2026-10-19，基线 `14b2a40`）**：下文记录当时的命令面现状与
 > 演进过程，不是当前计数。当前代码为 **50 条命令 + 4 个元工具 = 54 个 MCP tools**
-> （`crates/cmd/src/catalog/mod.rs`、`crates/mcp/src/server.rs`）；以代码和测试为准。
+> （`crates/cmd/src/catalog/mod.rs`、`crates/mcp/src/server/mod.rs`）；以代码和测试为准。
 
 > 日期：2026-10-19 · 基线：`main @ 14b2a40`
 > 结论先说：**四条原则照搬，三处必须偏离，两个坑别踩。**
@@ -274,11 +274,11 @@ $ wxlike-cli ... run --cmd 'conv.sync={"conv":"540a2aaaf0153369","version":0}'
 
 > **元工具口径（#314 更正）**：标题里的"三个"是 P2 落地时的事实，**现在代码里是 4 个**——
 > G15-04（958e2b26，#188）加了 `im_jobs`。以代码为准：
-> `crates/mcp/src/server.rs:38` `const META_TOOLS: [&str; 4] = ["im_list_commands",
+> `crates/mcp/src/server/mod.rs:38` `const META_TOOLS: [&str; 4] = ["im_list_commands",
 > "im_execute", "im_inspect", "im_jobs"]`，`crates/mcp/tests/stdio_surface.rs:54`
 > 当前 `tools/list` 为 54 = 50 条命令 + 4 个元工具；本段早期的 30/26 是
 > P2 落地时的历史快照。
-> `crates/mcp/src/main.rs:7` 与 `crates/mcp/src/server.rs:213` 的注释仍写"三个"，
+> `crates/mcp/src/main.rs:7` 与 `crates/mcp/src/server/mod.rs:213` 的注释仍写"三个"，
 > 属 `crates/mcp/**` 写路径（#320），本卡只读未改。
 
 ```jsonc

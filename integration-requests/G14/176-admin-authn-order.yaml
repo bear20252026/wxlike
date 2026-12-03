@@ -13,7 +13,7 @@ branch: feat/G14-admin-rbac
 base_issue: 245
 artifacts:
   - crates/admin/src/auth.rs              # AdminAuth 提取器 + 路由层 gate + 精确公开面表
-  - crates/admin/src/http.rs              # 会话/口令/MFA/老操作目录改用提取器；router 挂门
+  - crates/admin/src/http/mod.rs              # 会话/口令/MFA/老操作目录改用提取器；router 挂门
   - crates/admin/src/g14.rs               # matrix / stepup / audit / audit-verify 改用提取器
   - crates/admin/src/audit.rs             # append_denied + 留痕失败计数进 ChainReport
   - crates/admin/src/store.rs             # 计数落在 Store（六个子域共享同一个总数）

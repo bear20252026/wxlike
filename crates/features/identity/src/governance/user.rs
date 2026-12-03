@@ -140,10 +140,6 @@ fn sql_int(value: Option<SqlValue>) -> Result<i64> {
     }
 }
 
-/// 读用户有效治理状态（无行 = active）。
-pub fn user_state(conn: &Connection, user_id: &str, now: i64) -> Result<UserState> {
-    user_state_with(&SqliteExec(conn), user_id, now)
-}
 
 /// 端口版有效状态。
 pub fn user_state_with<E: SqlExec + ?Sized>(
@@ -156,11 +152,6 @@ pub fn user_state_with<E: SqlExec + ?Sized>(
         .unwrap_or(UserState::Active))
 }
 
-/// 登录/签发会话前的治理闸门：被封禁/停用一律 `Forbidden`。
-/// 平台登录入口在口令校验后调用它（G00 集成面）；临时封禁到期自动放行。
-pub fn ensure_user_active(conn: &Connection, user_id: &str, now: i64) -> Result<()> {
-    ensure_user_active_with(&SqliteExec(conn), user_id, now)
-}
 
 /// 端口版登录闸门：会话签发与认证咽喉共用同一份有效状态判定。
 pub fn ensure_user_active_with<E: SqlExec + ?Sized>(
@@ -372,6 +363,11 @@ fn close_tx_with<E: SqlExec + ?Sized>(
     })
 }
 
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用 `suspend_tx` 后提交，再由 `GovernCommit::finish(port)` 发布镜像/
+/// 事件；事务与提交后派发边界在本层，属于 SQLite 装配适配，不是端口面。
+/// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是 `suspend_tx`；
+/// 跨存储或生产装配应走 `suspend_tx`，本函数仅在 SQLite 适配处调用。
 pub fn suspend(
     conn: &Connection,
     operator_token: &str,
@@ -447,6 +443,11 @@ pub fn suspend_tx<E: SqlExec + ?Sized>(
 }
 
 /// 解封（可逆且本身留痕）。永久/临时封禁都清；`disabled` 是独立处置，不受影响。
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用 `unsuspend_tx` 后提交，再由 `GovernCommit::finish(port)` 发布镜像/
+/// 事件；事务与提交后派发边界在本层，属于 SQLite 装配适配，不是端口面。
+/// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是 `unsuspend_tx`；
+/// 跨存储或生产装配应走 `unsuspend_tx`，本函数仅在 SQLite 适配处调用。
 pub fn unsuspend(
     conn: &Connection,
     operator_token: &str,
@@ -504,6 +505,11 @@ pub fn unsuspend_tx<E: SqlExec + ?Sized>(
 }
 
 /// 停用/启用（`disabled` 标志，独立于封禁）。停用同样即时撤销全部会话。
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用 `set_disabled_tx` 后提交，再由 `GovernCommit::finish(port)` 发布
+/// 镜像/事件；事务与提交后派发边界在本层，属于 SQLite 装配适配，不是端口面。
+/// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是 `set_disabled_tx`；
+/// 跨存储或生产装配应走 `set_disabled_tx`，本函数仅在 SQLite 适配处调用。
 pub fn set_disabled(
     conn: &Connection,
     operator_token: &str,
@@ -574,6 +580,11 @@ pub fn set_disabled_tx<E: SqlExec + ?Sized>(
 
 /// 结算到期的临时封禁（平台定时作业调用；读路径的惰性判定不依赖它）。
 /// 返回结算的用户数；每个被结算的用户落一条 `suspend.expire` 审计并镜像平台。
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用 `settle_expired_tx` 后提交，并逐个 `GovernCommit::finish(port)`
+/// 发布审计镜像/事件；事务与提交后派发边界在本层，属于 SQLite 装配适配，不是端口面。
+/// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有，返回 `Vec<GovernCommit>`
+/// 由调用方在提交后逐个发布）是 `settle_expired_tx`；跨存储或生产装配应走该端口核心。
 pub fn settle_expired(
     conn: &Connection,
     port: &dyn PlatformGovernancePort,
@@ -670,16 +681,6 @@ fn audit_expiry_with<E: SqlExec + ?Sized>(
     )
 }
 
-/// 给用户打管理标签（幂等：同标签重复打不产生第二行）。
-pub fn add_label(
-    conn: &Connection,
-    operator_token: &str,
-    user_id: &str,
-    label: &str,
-    now: i64,
-) -> Result<()> {
-    add_label_with(&SqliteExec(conn), operator_token, user_id, label, now)
-}
 
 /// 端口版打标签：一条语句，事务由调用方决定。
 pub fn add_label_with<E: SqlExec + ?Sized>(
@@ -708,16 +709,6 @@ pub fn add_label_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-/// 移除管理标签（幂等：不存在也不报错）。
-pub fn remove_label(
-    conn: &Connection,
-    operator_token: &str,
-    user_id: &str,
-    label: &str,
-    now: i64,
-) -> Result<()> {
-    remove_label_with(&SqliteExec(conn), operator_token, user_id, label, now)
-}
 
 /// 端口版移除标签：一条语句，事务由调用方决定。
 pub fn remove_label_with<E: SqlExec + ?Sized>(
@@ -772,7 +763,7 @@ mod tests {
     #[test]
     fn no_row_means_active() {
         let conn = db();
-        assert_eq!(user_state(&conn, "nobody", 1).unwrap(), UserState::Active);
-        assert!(ensure_user_active(&conn, "nobody", 1).is_ok());
+        assert_eq!(user_state_with(&crate::sqlport::SqliteExec(&conn),  "nobody", 1).unwrap(), UserState::Active);
+        assert!(ensure_user_active_with(&crate::sqlport::SqliteExec(&conn),  "nobody", 1).is_ok());
     }
 }

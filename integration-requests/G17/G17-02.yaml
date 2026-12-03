@@ -1,3 +1,5 @@
+status: closed
+resolution: "2026-12-03 治理复核关闭：关联 GitHub issue #195 已 closed(completed 2026-10-25)；scripts/progress_snapshot.py 判定 G17-02 LANDED（代码+接线+测试在 HEAD 84aa4ef）。代码证据：`security/advisory-policy/policy.json`、`security/advisory-policy/advisories.json`、`security/advisory-policy/README.md`；快照事实：威胁模型/越权/滥用/模糊测试 51 条、来源审查落地；评审证据过时（N6）。组级集成验收与发布证据刷新另见组跟踪 #98/#189；本卡关闭以 GitHub issue 关闭+HEAD 代码事实为据；真机/供应商/生产验收按各 issue 关闭前清单另行跟踪。"
 task: G17-02
 title: 近期漏洞与依赖准入门禁
 issue: https://github.com/bear20252026/wxlike/issues/195

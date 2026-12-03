@@ -57,8 +57,8 @@ fn ensure_device(conn: &rusqlite::Connection, user_id: &str, device_id: &str) {
         app_version: "1.0.0".to_string(),
         identity_key: format!("key-{device_id}"),
     };
-    wxlike_identity::device::register(
-        conn,
+    wxlike_identity::device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(conn),
         user_id,
         device_id,
         &reg,

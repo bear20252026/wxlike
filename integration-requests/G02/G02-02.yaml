@@ -7,7 +7,7 @@ contract: relations-v1
 paths:
   - crates/features/relations/src/friend.rs
   - crates/features/relations/src/prefs.rs
-  - crates/features/relations/src/group.rs
+  - crates/features/relations/src/group/mod.rs
   - crates/features/relations/src/port.rs
 
 status: 部分接线（群可见性 / 解散 / 跨域闸门已完成；发现面过滤待 G05）

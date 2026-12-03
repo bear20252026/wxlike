@@ -10,7 +10,7 @@ status: executed-pending-live-evidence
 depends_on:
   - G06-02
 code_paths:
-  - crates/features/commerce/src/settlement.rs
+  - crates/features/commerce/src/settlement/mod.rs
 routes:
   mount:
     - action: topup.create

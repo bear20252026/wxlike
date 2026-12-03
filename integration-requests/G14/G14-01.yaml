@@ -14,7 +14,7 @@ artifacts:
   - crates/admin/migrations/0001_g14_ops.sql
   - crates/admin/migrations/0001_g14_ops.down.sql
   - crates/admin/src/rbac.rs        # Role 增加 publisher / finance（能力模型未变）
-  - crates/admin/src/accounts.rs    # 新增 verify_second_factor（只验码，不改状态）
+  - crates/admin/src/accounts/mod.rs    # 新增 verify_second_factor（只验码，不改状态）
   - crates/admin/src/g14.rs         # /api/g14/* 路由（挂在 adminx 自己的 router 上）
   - crates/admin/tests/g14_01_auth_audit.rs
 

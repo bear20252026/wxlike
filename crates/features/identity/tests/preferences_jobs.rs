@@ -39,14 +39,14 @@ fn unknown_kind_is_an_error_not_an_export() {
     let conn = db();
     insert_raw_job(&conn, "j1", "deleet", "queued");
 
-    let err = preferences::job(&conn, "j1").expect_err("坏 kind 必须失败，不能折成 Export");
+    let err = preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "j1").expect_err("坏 kind 必须失败，不能折成 Export");
     assert!(
         err.to_string().contains("identity_job.kind"),
         "错误要指到具体列：{err}"
     );
 
     // list 也不能放过它（作业列表页读的就是这个）
-    let err = preferences::list(&conn, "u1").expect_err("list 同样不得折默认值");
+    let err = preferences::list_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").expect_err("list 同样不得折默认值");
     assert!(err.to_string().contains("identity_job.kind"), "{err}");
 }
 
@@ -55,7 +55,7 @@ fn unknown_status_is_an_error_not_a_queue() {
     let conn = db();
     // 'don'：一个字母的 typo 在旧实现里读成 Queued，进度条从此永不推进
     insert_raw_job(&conn, "j1", "export", "don");
-    let err = preferences::job(&conn, "j1").expect_err("坏 status 必须失败");
+    let err = preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "j1").expect_err("坏 status 必须失败");
     assert!(err.to_string().contains("identity_job.status"), "{err}");
 }
 
@@ -68,7 +68,7 @@ fn deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export() {
 
     // M-47：坏行会被 dead-letter，而不是永远卡在队列头；没有好行时 claim 返回
     // None，不把整条队列变成 500。
-    let claimed = preferences::claim(&conn, 1_100).expect("坏行要被隔离，不阻断 claim");
+    let claimed = preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn),  1_100).expect("坏行要被隔离，不阻断 claim");
     assert!(claimed.is_none(), "没有正常作业时不应返回坏行");
 
     let (status, error): (String, String) = conn
@@ -82,15 +82,15 @@ fn deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export() {
     assert!(error.contains("identity_job.kind"), "{error}");
 
     // 后面的正常作业仍然能被取走：这是审计要求的“坏 job 不毒死 worker”。
-    let good = preferences::request_export(&conn, "u2", 1_200).unwrap();
-    let next = preferences::claim(&conn, 1_300).unwrap().expect("正常作业");
+    let good = preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u2", 1_200).unwrap();
+    let next = preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn),  1_300).unwrap().expect("正常作业");
     assert_eq!(next.id, good.id);
 }
 
 #[test]
 fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
     let conn = db();
-    let first = preferences::request_export(&conn, "u1", 1_000).unwrap();
+    let first = preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
 
     let duplicate = conn.execute(
         "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
@@ -103,17 +103,17 @@ fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
     );
 
     // 完成第一条之后，历史 done 行可以有多条，且能再开一条新作业。
-    preferences::claim(&conn, 1_100)
+    preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn),  1_100)
         .unwrap()
         .expect("claim first");
-    preferences::finish(&conn, &first.id, "/tmp/one.zip", 1, 1_200).unwrap();
+    preferences::finish_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &first.id, "/tmp/one.zip", 1, 1_200).unwrap();
     conn.execute(
         "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
          VALUES('j3', 'u1', 'export', 'done', 1_250, '/tmp/two.zip', 1, '')",
         [],
     )
     .expect("done 行不受部分唯一索引约束");
-    let fresh = preferences::request_export(&conn, "u1", 1_300).unwrap();
+    let fresh = preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_300).unwrap();
     assert_ne!(fresh.id, first.id);
 }
 
@@ -143,7 +143,7 @@ fn migrate_prefers_a_running_job_over_a_newer_queued_duplicate() {
         )
         .unwrap();
     assert_eq!(queued, "failed");
-    assert!(preferences::claim(&conn, 3_000).unwrap().is_none());
+    assert!(preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn),  3_000).unwrap().is_none());
 }
 
 #[test]
@@ -195,19 +195,19 @@ fn migrate_dedupes_legacy_open_jobs_before_creating_the_unique_index() {
 #[test]
 fn well_known_values_still_round_trip() {
     let conn = db();
-    let job = preferences::request_export(&conn, "u1", 1_000).unwrap();
+    let job = preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
     assert_eq!(job.kind, JobKind::Export);
     assert_eq!(job.status, JobStatus::Queued);
-    preferences::claim(&conn, 1_100).unwrap().expect("能领走");
-    preferences::finish(&conn, &job.id, "/tmp/a.zip", 10, 1_200).unwrap();
-    let done = preferences::job(&conn, &job.id).unwrap().unwrap();
+    preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn),  1_100).unwrap().expect("能领走");
+    preferences::finish_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &job.id, "/tmp/a.zip", 10, 1_200).unwrap();
+    let done = preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &job.id).unwrap().unwrap();
     assert_eq!(done.status, JobStatus::Done);
     assert_eq!(done.artifact, "/tmp/a.zip");
 
-    let del = preferences::request_delete(&conn, "u2", 1_300).unwrap();
+    let del = preferences::request_delete_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u2", 1_300).unwrap();
     assert_eq!(del.kind, JobKind::Delete);
     assert_eq!(
-        preferences::job(&conn, &del.id).unwrap().unwrap().kind,
+        preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &del.id).unwrap().unwrap().kind,
         JobKind::Delete
     );
 }
@@ -218,15 +218,15 @@ fn same_key_update_advances_seq_and_reaches_another_device() {
     let mut first = std::collections::BTreeMap::new();
     first.insert("notify.dm".to_string(), "off".to_string());
     preferences::patch(&conn, "u1", &first, "dev-a", 1_000).unwrap();
-    let cursor = preferences::head_seq(&conn, "u1").unwrap();
+    let cursor = preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").unwrap();
 
     let mut second = std::collections::BTreeMap::new();
     second.insert("notify.dm".to_string(), "on".to_string());
     preferences::patch(&conn, "u1", &second, "dev-b", 2_000).unwrap();
-    let new_head = preferences::head_seq(&conn, "u1").unwrap();
+    let new_head = preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").unwrap();
     assert!(new_head > cursor, "同 key 更新必须推进 seq");
 
-    let rows = preferences::since(&conn, "u1", cursor, 10).unwrap();
+    let rows = preferences::since_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", cursor, 10).unwrap();
     assert_eq!(rows.len(), 1, "另一台设备应看到这次更新: {rows:?}");
     assert_eq!(rows[0].key, "notify.dm");
     assert_eq!(rows[0].value, "on");
@@ -248,12 +248,12 @@ fn same_key_update_advances_seq_and_reaches_another_device() {
 fn head_seq_reports_a_broken_database_instead_of_zero() {
     let conn = db();
     // 正常的空账号：0 是真答案
-    assert_eq!(preferences::head_seq(&conn, "u1").unwrap(), 0);
+    assert_eq!(preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").unwrap(), 0);
 
     // 表没了：旧实现 .unwrap_or(0) 与"没有偏好"完全同形，客户端会把游标
     // 重置到 0 并静默漏掉之后所有增量
     conn.execute("DROP TABLE identity_pref", []).unwrap();
-    let err = preferences::head_seq(&conn, "u1").expect_err("读库失败必须报错");
+    let err = preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").expect_err("读库失败必须报错");
     assert!(
         matches!(err, wxlike_identity::IdError::Db(_)),
         "应当是库错误而不是编造的状态：{err:?}"
@@ -268,9 +268,9 @@ fn patch_and_read_survive_a_head_seq_failure() {
     let mut patch = std::collections::BTreeMap::new();
     patch.insert("notify.dm".to_string(), "off".to_string());
     preferences::patch(&conn, "u1", &patch, "dev-a", 1_000).unwrap();
-    assert_eq!(preferences::head_seq(&conn, "u1").unwrap(), 1);
+    assert_eq!(preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").unwrap(), 1);
     assert!(
-        !preferences::get(&conn, "u1")
+        !preferences::get_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1")
             .unwrap()
             .get_bool("notify.dm", true),
         "关掉的开关不能被读成开"

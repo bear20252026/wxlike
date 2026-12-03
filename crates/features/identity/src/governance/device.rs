@@ -16,6 +16,11 @@ use crate::sqlport::{SqlExec, SqliteExec};
 use crate::{device, IdError, Result};
 
 /// 管理端撤销设备。`cmd.target` 是 device_id。
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用 `revoke_device_tx` 后提交，并在提交后经 `port.dispatch` 派发事件；
+/// 多语句、提交/回滚与事件派发边界都在本层，属于 SQLite 装配适配，不是端口面。
+/// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有，事件在提交后由调用方派发）
+/// 是 `revoke_device_tx`；跨存储或生产装配应走该端口核心。
 pub fn revoke_device(
     conn: &Connection,
     operator_token: &str,
@@ -159,7 +164,7 @@ mod tests {
             platform: "desktop".into(),
             ..Default::default()
         };
-        device::register(conn, "ops", "dev-ops00001", &reg, 1_000).unwrap();
+        device::register_with(&crate::sqlport::SqliteExec(conn),  "ops", "dev-ops00001", &reg, 1_000).unwrap();
         let grant =
             crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
                 .unwrap();
@@ -186,7 +191,7 @@ mod tests {
             platform: "android".into(),
             ..Default::default()
         };
-        device::register(&conn, "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
+        device::register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
         let grant =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
                 .unwrap();
@@ -195,7 +200,7 @@ mod tests {
         assert_eq!(effect.sessions_revoked, 1);
         assert!(!effect.already);
         assert!(
-            crate::session::authenticate(&conn, &grant.access_token, Audience::User, 1_200)
+            crate::session::authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_200)
                 .is_err()
         );
 
@@ -211,7 +216,7 @@ mod tests {
             platform: "android".into(),
             ..Default::default()
         };
-        device::register(&conn, "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
+        device::register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
                 .unwrap();
@@ -225,7 +230,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
         // 设备仍然活跃（越权没有产生效果）。
-        assert!(device::get(&conn, "dev-aaaa1111")
+        assert!(device::get_with(&crate::sqlport::SqliteExec(&conn),  "dev-aaaa1111")
             .unwrap()
             .unwrap()
             .is_active());

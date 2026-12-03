@@ -3,6 +3,8 @@
 # src/delivery.rs 接线,src/metrics.rs 观察项}、crates/mq/{src/lib.rs 世代方法,
 # src/memory.rs,src/redis_backend.rs}、crates/net/tests/proto_v3.rs。
 
+status: closed
+resolution: "2026-12-03 治理复核关闭：关联 GitHub issue #123 已 closed(completed 2026-10-25)；scripts/progress_snapshot.py 判定 G03-04 LANDED（代码+接线+测试在 HEAD 84aa4ef）。代码证据：见 HEAD 树与快照证据；快照事实：读扩散信箱/多设备/WS/未读落地；推送聚合已实现，APNs 未接。同组 G03-05/#124 仍 open（APNs 未接），属另一卡；本卡关闭以 GitHub issue 关闭+HEAD 代码事实为据；真机/供应商/生产验收按各 issue 关闭前清单另行跟踪。"
 request_id: G03-04
 task_issue: 123
 group_issue: 84

@@ -7,7 +7,7 @@ contract: content-v1
 paths:
   - crates/platform/src/moments.rs
   - crates/platform/src/db.rs（migrate_g05 + SCHEMA_G05 的 moment_drafts 段）
-  - crates/platform/tests/g05_content.rs
+  - crates/platform/tests/g05_content/main.rs
   - schema/proposals/G05/content.sql
 
 root_registration:
@@ -37,7 +37,7 @@ cross_module_changes:
   - crates/report/src/lib.rs TARGET_KINDS 增加 moment/article/video/status（内容举报入同一工单流）
 
 tests:
-  - crates/platform/tests/g05_content.rs::moments_group_visibility_block_like_and_delete_index
-  - crates/platform/tests/g05_content.rs::moment_report_lands_in_moderation_queue
+  - crates/platform/tests/g05_content/main.rs::moments_group_visibility_block_like_and_delete_index
+  - crates/platform/tests/g05_content/main.rs::moment_report_lands_in_moderation_queue
   - cargo test -p wxlike-platform --test g05_content
   - cargo test -p wxlike-platform --test moments

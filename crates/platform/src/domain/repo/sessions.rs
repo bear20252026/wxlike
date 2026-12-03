@@ -1,13 +1,15 @@
 //! **仓储层**（`sessions`）：只干 SQL。可见性 `pub(in crate::domain)`——
 //! handler 层在编译期看不到这里，绕不过去。
 //!
-//! # 第一批 seam（G00-04 S2）
+//! # 端口化现状（G00-04 S2，2026-12-03）
 //!
-//! `SessionsRepo` 是访问会话的单一端口；`SqliteSessionsRepo` 复用现有 SQL，
-//! PG 实现随 sqlx 落地时只新增 `PostgresSessionsRepo`。现有调用点与签名
-//! **一个都没改**。
-
-#![allow(dead_code)]
+//! `SessionsRepo` 单一端口定义在 `wxlike-persistence`；本文件提供
+//! `SqliteSessionsRepo`（rusqlite）与 `PostgresSessionsRepo`（sqlx，物理表
+//! `identity_session_token`），由 `BackendSessionsRepo` 按 `StorageConnection`
+//! 后端选择；identity 刷新链 / step-up 的端口适配（`issue_refresh`、
+//! `grant_step_up` 等）也在本文件。crates/platform 共 38 个 repo 文件已接
+//! `StorageConnection`。**PostgreSQL 尚未验收（S5–S6 未完成）**：PG 集成测试
+//! 带 `#[ignore]`，需 `WXLIKE_TEST_PG_URL` 指向已应用 M014 的库。
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 use sqlx::Row;
@@ -611,6 +613,12 @@ pub(in crate::domain) fn consume_step_up(
 }
 
 /// 清空一个账号的全部 step-up。
+// 保留理由（G00-04 S5–S6）：这是 identity `step_up::revoke_all_with` 的
+// StorageConnection 端口适配，供 domain 层在「登出 / 改密清空 step-up」链路接入；
+// 截至 2026-12-03 `cargo check --all-targets` 确认 domain 调用点尚未迁移（零引用）。
+// 仅对本 item 显式允许 dead_code，不恢复模块级 `#![allow(dead_code)]`；
+// 待 domain 接入后删除本属性，若确认废弃则连同本函数一并删除。
+#[allow(dead_code)]
 pub(in crate::domain) fn revoke_all_step_up(
     conn: &StorageConnection<'_>,
     user_id: &str,

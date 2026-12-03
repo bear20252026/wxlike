@@ -23,7 +23,7 @@ paths:
   - crates/platform/src/sessions.rs                # IdError::Corrupt → 500
   - crates/platform/src/qr_login.rs                # 同上（该模块自己的错误映射）
   - crates/platform/Cargo.toml                     # + wxlike-security
-  - crates/platform/tests/account_surfaces.rs      # 16 例
+  - crates/platform/tests/account_surfaces/main.rs      # 16 例
   - crates/platform/tests/schema_snapshot.txt      # + users.deleted_at
   - integration-requests/G02/G02-05.yaml
   - integration-requests/G02/G02-05-migration.md   # 迁移草稿 + 回滚兼容说明

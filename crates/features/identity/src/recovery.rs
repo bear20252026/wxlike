@@ -7,8 +7,6 @@
 //! 唯一的差别是后台有没有真的发一封邮件，这个差别不能出现在响应体、状态码
 //! 或响应时间上（发送走异步队列，不在请求路径里等）。
 
-use rusqlite::Connection;
-
 use crate::{digest, random_hex, Result, TOKEN_BYTES};
 
 /// 找回链接有效期：30 分钟。
@@ -31,17 +29,6 @@ pub fn response() -> ResetResponse {
     }
 }
 
-/// 是否允许真的下发一次找回凭据（限速桶由调用方给：按提交的标识符建桶）。
-///
-/// 返回 `false` 时调用方仍然返回 [`response`]，只是不排队发送。
-pub fn should_issue(
-    conn: &Connection,
-    bucket: &str,
-    limit: crate::throttle::Limit,
-    now: i64,
-) -> Result<bool> {
-    should_issue_with(&crate::sqlport::SqliteExec(conn), bucket, limit, now)
-}
 
 /// 端口版 `should_issue`：限速桶的读写走同一后端。
 pub fn should_issue_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -60,10 +47,6 @@ pub fn should_issue_with<E: crate::sqlport::SqlExec + ?Sized>(
     }
 }
 
-/// 给已确认存在的账号签发找回令牌（库里只存摘要）。重复调用各自独立，互不覆盖。
-pub fn issue_token(conn: &Connection, user_id: &str, now: i64) -> Result<String> {
-    issue_token_with(&crate::sqlport::SqliteExec(conn), user_id, now)
-}
 
 /// 端口版 `issue_token`。
 pub fn issue_token_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -86,13 +69,6 @@ pub fn issue_token_with<E: crate::sqlport::SqlExec + ?Sized>(
     Ok(raw)
 }
 
-/// 消费找回令牌：单次、限时。成功后同一账号其余令牌一并作废。
-pub fn consume_token(conn: &Connection, raw: &str, now: i64) -> Result<String> {
-    let tx = conn.unchecked_transaction()?;
-    let user_id = consume_token_with(&crate::sqlport::SqliteExec(&tx), raw, now)?;
-    tx.commit()?;
-    Ok(user_id)
-}
 
 /// 端口版 `consume_token`：**调用方负责事务**（标记已用与作废旧令牌必须一起成功）。
 pub fn consume_token_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -139,8 +115,8 @@ mod tests {
     #[test]
     fn response_is_identical_for_unknown_accounts() {
         let conn = db();
-        let known = should_issue(&conn, "id:alice", crate::throttle::SMS_PHONE, 1_000).unwrap();
-        let unknown = should_issue(&conn, "id:nobody", crate::throttle::SMS_PHONE, 1_000).unwrap();
+        let known = should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:alice", crate::throttle::SMS_PHONE, 1_000).unwrap();
+        let unknown = should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:nobody", crate::throttle::SMS_PHONE, 1_000).unwrap();
         assert!(known && unknown);
         assert_eq!(response(), response());
         assert!(response().accepted);
@@ -154,8 +130,8 @@ mod tests {
             window_ms: 60_000,
             block_ms: 60_000,
         };
-        assert!(should_issue(&conn, "id:alice", limit, 1_000).unwrap());
-        assert!(!should_issue(&conn, "id:alice", limit, 2_000).unwrap());
+        assert!(should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:alice", limit, 1_000).unwrap());
+        assert!(!should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:alice", limit, 2_000).unwrap());
         // 对外仍是"已受理"。
         assert!(response().accepted);
     }
@@ -163,21 +139,21 @@ mod tests {
     #[test]
     fn token_is_single_use_and_short_lived() {
         let conn = db();
-        let raw = issue_token(&conn, "u1", 1_000).unwrap();
-        assert_eq!(consume_token(&conn, &raw, 1_100).unwrap(), "u1");
-        assert!(consume_token(&conn, &raw, 1_200).is_err());
+        let raw = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
+        assert_eq!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &raw, 1_100).unwrap(), "u1");
+        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &raw, 1_200).is_err());
 
-        let stale = issue_token(&conn, "u1", 2_000).unwrap();
-        assert!(consume_token(&conn, &stale, 2_000 + RESET_TTL_MS + 1).is_err());
-        assert!(consume_token(&conn, "forged", 2_100).is_err());
+        let stale = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 2_000).unwrap();
+        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &stale, 2_000 + RESET_TTL_MS + 1).is_err());
+        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  "forged", 2_100).is_err());
     }
 
     #[test]
     fn consuming_one_token_kills_the_others() {
         let conn = db();
-        let a = issue_token(&conn, "u1", 1_000).unwrap();
-        let b = issue_token(&conn, "u1", 1_000).unwrap();
-        consume_token(&conn, &a, 1_100).unwrap();
-        assert!(consume_token(&conn, &b, 1_200).is_err());
+        let a = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
+        let b = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
+        consume_token_with(&crate::sqlport::SqliteExec(&conn),  &a, 1_100).unwrap();
+        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &b, 1_200).is_err());
     }
 }

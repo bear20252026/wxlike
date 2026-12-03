@@ -90,7 +90,7 @@ endpoints:
 coverage_note: |
   三行的 tests 数组都只写了 unauth_sweep_rejects_every_private_route，
   这是"未登录一律 401"的扫描用例，够用但不完整。真正的正例在
-  crates/platform/tests/g05_content.rs::scopes_album_and_admin_review_endpoints：
+  crates/platform/tests/g05_content/main.rs::scopes_album_and_admin_review_endpoints：
   它对三个端点各断了一次 401，并对 album 断到"public 可见 / friends 可见 /
   private 不可见 / groups 按 friend_group 命中"这一层，还断到
   "拉黑者与不存在的用户响应逐字段一致"（防枚举）；对 review 断到

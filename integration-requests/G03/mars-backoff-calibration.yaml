@@ -1,6 +1,8 @@
 # G03-04 路由租约、重连与协议兼容 —— 评审期参数校准输入（不停工）
 # 在途 PR #223 正常评审；本输入只在评审时对照常数，不返工。
 
+status: closed
+resolution: "2026-12-03 治理复核关闭：关联 GitHub issue #123 已 closed(completed 2026-10-25)；scripts/progress_snapshot.py 判定 G03-04 LANDED（代码+接线+测试在 HEAD 84aa4ef）。代码证据：见 HEAD 树与快照证据；快照事实：读扩散信箱/多设备/WS/未读落地；推送聚合已实现，APNs 未接。同组 G03-05/#124 仍 open（APNs 未接），属另一卡；本卡关闭以 GitHub issue 关闭+HEAD 代码事实为据；真机/供应商/生产验收按各 issue 关闭前清单另行跟踪。"
 request_id: G03-mars-backoff-calibration
 task_issue: 123
 group_issue: 84
@@ -12,7 +14,7 @@ action: >-
   - stn/config.h：WiFi/GPRS 两套完整参数表（首包 12s/15s、最小速率 12/4 KB/s、任务延迟 1.5s/3s）
   - stn/src/smart_heartbeat.cc：3.5–10 分钟自适应心跳，按网络指纹持久化
   - anti_avalanche：频率/流量双漏斗
-  详见 docs/mars-network-assessment.md。
+  详见 docs/archive/mars-network-assessment.md。
 
 notes:
   - mmtls 仅作设计动机文献（Citizen Lab 2024 深度分析 + WeMobileDev 官方文章），

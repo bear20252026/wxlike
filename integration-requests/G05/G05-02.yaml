@@ -7,7 +7,7 @@ contract: content-v1
 paths:
   - crates/platform/src/articles.rs
   - crates/platform/src/db.rs（SCHEMA_G05 的 publishers/articles 段）
-  - crates/platform/tests/g05_content.rs
+  - crates/platform/tests/g05_content/main.rs
   - schema/proposals/G05/content.sql
 
 root_registration:
@@ -34,5 +34,5 @@ acceptance_notes:
   - 发布/更新同事务写 content_index（kind=article）与媒体引用；删除同事务清理并撤收藏
 
 tests:
-  - crates/platform/tests/g05_content.rs::articles_subscription_reading_reactions_and_versioning
+  - crates/platform/tests/g05_content/main.rs::articles_subscription_reading_reactions_and_versioning
   - cargo test -p wxlike-platform --test g05_content

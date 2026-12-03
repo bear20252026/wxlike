@@ -6,7 +6,7 @@ contract_version: media-v1
 branch: feat/FP-G04
 
 owned_artifacts:
-  - crates/features/media/src/backup.rs
+  - crates/features/media/src/backup/mod.rs
   - contracts/domains/media/fixtures/backup-*.json
   - contracts/domains/media/fixtures/cache-plan.json
 

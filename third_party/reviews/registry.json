@@ -255,7 +255,7 @@
       "used_by": "rank_trends / rank_trends_paged（热搜榜；平台侧 /api/search/trends 的算法基线。platform -> wxlike-search 这条依赖边会动根 Cargo.lock，属串行热点，见 integration-requests/G05/authz-matrix-additions.yaml 的 related 段，等 G00 挂）"
     },
     {
-      "path": "crates/rtc/src/token/livekit.rs",
+      "path": "crates/rtc/src/token/livekit/mod.rs",
       "upstream": "UP-LIVEKIT-RUSTSDK",
       "upstream_path": "livekit-token/src/access_token.rs",
       "commit": "052f089166b6864bc5f7e92906f6a7897b9f546c",
@@ -296,7 +296,7 @@
       "used_by": "wxlike-ledger 记账请求的 typed asset（CNY 与 CNY/2 规范形态）与 metadata（128 条/256B 键/16KiB 值/64KiB 总额）校验；commerce 的分录构造全部经此"
     },
     {
-      "path": "crates/ledger/src/store.rs",
+      "path": "crates/ledger/src/store/mod.rs",
       "upstream": "UP-FORMANCE",
       "upstream_path": "internal/infra/state/machine.go",
       "commit": "fe463ef1f79adbd0701219bb65514b9f7dcd4a84",
@@ -341,7 +341,7 @@
       "used_by": "commerce 幂等入口：replay() 摘要形状检查 + 新增 replay_legs()/Leg/is_canonical_digest()，全部腿落库才算重放"
     },
     {
-      "path": "crates/features/commerce/src/payments.rs",
+      "path": "crates/features/commerce/src/payments/mod.rs",
       "upstream": "UP-BLNK",
       "upstream_path": "transaction_inflight.go",
       "commit": "cb48a92f0afe7b5b2ba8d876d4f326e9f645b13e",
@@ -382,7 +382,7 @@
       "used_by": "好友方向的 given/want 推导、隐私规则（谁能加谁）、自禁与解除、P2P 夹紧"
     },
     {
-      "path": "crates/features/relations/src/group.rs",
+      "path": "crates/features/relations/src/group/mod.rs",
       "upstream": "UP-TINODE",
       "upstream_path": "server/topic.go",
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
@@ -404,7 +404,7 @@
       "used_by": "friend_acs / friend_policy / group_member_acs 三张表的列形状（两列 mode + 两档默认位）"
     },
     {
-      "path": "crates/features/identity/src/session.rs",
+      "path": "crates/features/identity/src/session/mod.rs",
       "upstream": "UP-TINODE",
       "upstream_path": "server/auth/auth.go",
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",

@@ -1,6 +1,6 @@
 # wxlike 小程序自研方案详细说明（Rong + LingXia/Wry + Wasmtime）
 
-> 2026-10-16。第五轮补充的完整展开，对应总蓝图 [master-blueprint.md](master-blueprint.md) 的
+> 2026-10-16。第五轮补充的完整展开，对应总蓝图 [master-blueprint.md](archive/master-blueprint.md) 的
 > **ADR-14**。路线决策：**不走微信兼容路线**（不逆向 WXML/WXSS 语义），自定义 DSL 与运行时
 > 契约，用 Rust 组件拼装"逻辑执行、沙箱隔离、视图渲染"三层分离的原生宿主体系。
 >

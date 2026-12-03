@@ -202,7 +202,7 @@ typos && python scripts/quality-gate.py
 - R5 PR 正文（#288，提交 `dd353c5d`）"7 orphaned domains mounted" → 需限定为
   "mounted **into the desktop-web shell**"，并列明 §4.2 表中所列路径当前在 server 侧无任何注册点。
 - 附带发现（不在 #295 范围，登记给 G00）：
-  `crates/admin` 同为无入边的 workspace 成员（根 `Cargo.toml:3` 列了它），而且**它和 media 一样已经有真 `Router`**（`crates/admin/src/http.rs:143` `pub fn router`；`cargo tree -i -p wxlike-admin` 同样只返回自己，`crates/admin/Cargo.toml:2,8`），却不在 `server/Cargo.toml:12-22` 里；
+  `crates/admin` 同为无入边的 workspace 成员（根 `Cargo.toml:3` 列了它），而且**它和 media 一样已经有真 `Router`**（`crates/admin/src/http/mod.rs:143` `pub fn router`；`cargo tree -i -p wxlike-admin` 同样只返回自己，`crates/admin/Cargo.toml:2,8`），却不在 `server/Cargo.toml:12-22` 里；
   `crates/platform/src/db.rs:53-56` 的 `migrate_identity` / `migrate_relations` / `migrate_round5`
   三段建表**未登记进** `schema/registry/migrations.json`（`:11-21` 止于 M008）——
   登记表与执行点已经对不上，这是比"某域没挂"更早的债。

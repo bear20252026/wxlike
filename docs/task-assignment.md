@@ -444,7 +444,7 @@ cd ../worktrees/<card-id>
 crates/platform/src/lib.rs      # 路由注册、PlatformOptions
 server/src/lib.rs               # 装配、所有 HTTP 端点
 ui/src-tauri/src/lib.rs         # 2100 行，命令与本地库
-crates/net/src/mq_hub.rs        # 扇出、镜像、投递策略
+crates/net/src/mq_hub/          # 扇出、镜像、投递策略（已目录化：hub/routing/delivery/guards/session 等）
 Cargo.lock                      # 合并时以 main 为准重新生成
 ```
 

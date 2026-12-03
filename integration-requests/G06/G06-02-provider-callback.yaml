@@ -30,7 +30,7 @@ summary: >-
   `tests/fault/run.py` 里那条 Blocked 用例翻成真实重放场景。
 
 code_paths:
-  - crates/features/commerce/src/payments.rs
+  - crates/features/commerce/src/payments/mod.rs
   - crates/features/commerce/src/http.rs
   - crates/features/commerce/src/schema.rs
   - crates/features/commerce/tests/common/mod.rs

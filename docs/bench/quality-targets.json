@@ -1,0 +1,84 @@
+{
+  "_comment": "质量门禁的分阶段下降目标（驱动存量收敛，而不是只冻结）。ratchet（只许变好、变差即非 0）的权威基线仍是 docs/bench/quality-baseline.json；本文件只定义'到期必须降到多少'的里程碑。门禁在全量模式下按今天日期找最近一个已到期里程碑，逐项比对当前净值/原值，到期未达标即失败（退出码 1）。--diff 增量模式只做同文件集 ratchet，不做全仓里程碑日期判定（子集总量不可比）。日期与目标可按迭代节奏调整，但不得靠放宽阈值/删指标来'通过'。",
+  "_baseline_note": "baseline 字段是 2026-12-03 探针实测的初始快照（dup/magic 为扣减 allowlist 后的净值）；权威 ratchet 基线以 quality-baseline.json 为准，由 quality-gate.py --update 在汇总阶段统一刷新。",
+  "version": 1,
+  "milestones": [
+    { "id": "M1", "date": "2026-12-10", "label": "测试巨石（>1200）清零，存量冻结不反弹" },
+    { "id": "M2", "date": "2026-12-24", "label": "重复/魔法/认知/内聚第一批实质下降" },
+    { "id": "M3", "date": "2027-01-15", "label": "测试与生产文件体量收敛到结构线内，复杂度持续下降" }
+  ],
+  "metrics": {
+    "dup_windows": {
+      "label": "跨文件重复窗口（净值）",
+      "net": true,
+      "baseline": 4,
+      "targets": { "M1": 4, "M2": 3, "M3": 2 },
+      "failure": "到期里程碑的净值 > 目标即失败；未到期时仅受 ratchet（不得高于 quality-baseline.json 净值）约束。"
+    },
+    "magic_total": {
+      "label": "魔法数字总数（净值）",
+      "net": true,
+      "baseline": 170,
+      "targets": { "M1": 170, "M2": 155, "M3": 140 },
+      "failure": "到期净值 > 目标即失败；下降靠按含义命名的常量收口，不靠放宽 BORING 白名单。"
+    },
+    "cognitive_total": {
+      "label": "认知复杂度总量（扁平决策点）",
+      "net": false,
+      "baseline": 17791,
+      "targets": { "M1": 17791, "M2": 17200, "M3": 16500 },
+      "failure": "到期总量 > 目标即失败；通过拆分支/守卫子句/表驱动下降，不得删指标。"
+    },
+    "count_cognitive_gt20": {
+      "label": "认知复杂度 >20 的函数数",
+      "net": false,
+      "baseline": 12,
+      "targets": { "M1": 12, "M2": 8, "M3": 4 },
+      "failure": "到期超阈值函数数 > 目标即失败；热点名单 cognitive_hot_keys 另做集合差 ratchet。"
+    },
+    "cohesion_impl_gt8": {
+      "label": "单文件顶层 impl 块 >8 的文件数（内聚代理）",
+      "net": false,
+      "baseline": 7,
+      "targets": { "M1": 7, "M2": 5, "M3": 3 },
+      "failure": "到期 > 目标即失败；靠按职责拆目录/门面 trait 收敛，不靠把 impl 挪进同一文件。"
+    },
+    "prod_files_over_1200": {
+      "label": "生产文件 >1200 行数量",
+      "net": false,
+      "baseline": 0,
+      "targets": { "M1": 0, "M2": 0, "M3": 0 },
+      "failure": "到期出现 >1200 行生产文件即失败（硬结构线，--slack 不豁免）。"
+    },
+    "prod_files_over_800": {
+      "label": "生产文件 >800 行数量",
+      "net": false,
+      "baseline": 1,
+      "targets": { "M1": 1, "M2": 0, "M3": 0 },
+      "failure": "到期 > 目标即失败；逐文件净增长另受 file_size ratchet 约束。"
+    },
+    "test_files_over_1200_count": {
+      "label": "集成测试文件 >1200 行数量",
+      "net": false,
+      "baseline": 4,
+      "targets": { "M1": 0, "M2": 0, "M3": 0 },
+      "failure": "到期仍有 >1200 行测试巨石即失败；本批 g04/account_surfaces/g05_content/wallet 必须拆到 <=800。"
+    },
+    "test_files_over_800_count": {
+      "label": "集成测试文件 >800 行数量",
+      "net": false,
+      "baseline": 12,
+      "targets": { "M1": 8, "M2": 4, "M3": 0 },
+      "failure": "到期 > 目标即失败；逐文件净增长另受 test_file_size ratchet 约束。"
+    }
+  },
+  "file_size": {
+    "production": { "hard": 800, "huge": 1200, "growth": 50, "allowlist_key": "file_size", "label": "生产" },
+    "tests": { "hard": 800, "huge": 1200, "growth": 50, "allowlist_key": "test_file_size", "label": "测试" }
+  },
+  "guards": {
+    "_comment": "全量模式下质量门复用以下既有守卫（单一真相源，不另建一套）；任一非 0 即质量门失败。CI 的 --diff 增量模式由 audit/unwrap 独立 job 分别兜底。",
+    "dep_graph": "scripts/dep_graph_guard.py",
+    "unwrap": "scripts/count_unwraps.py --fail-on-increase"
+  }
+}

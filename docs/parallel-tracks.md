@@ -78,7 +78,7 @@
 crates/platform/src/lib.rs      # 路由注册、PlatformOptions、open_with
 server/src/lib.rs               # 装配、HistoryDeps、所有 HTTP 端点
 ui/src-tauri/src/lib.rs         # 2100 行，命令与本地库编排
-crates/net/src/mq_hub.rs        # 扇出、镜像、投递策略
+crates/net/src/mq_hub/          # 扇出、镜像、投递策略（已目录化：hub/routing/delivery/guards/session 等）
 Cargo.lock                      # 各轨道都会改，合并时以 main 为准重新生成
 ```
 

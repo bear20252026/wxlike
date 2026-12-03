@@ -91,7 +91,7 @@ schema_change: none
   # unwrap_or 即可恢复旧读法，库内数据形状未变。
 
 paths_touched:
-  - crates/features/identity/src/session.rs
+  - crates/features/identity/src/session/mod.rs
   - crates/features/identity/src/refresh.rs
   - crates/features/identity/src/qr_login.rs
   - crates/features/identity/src/device.rs

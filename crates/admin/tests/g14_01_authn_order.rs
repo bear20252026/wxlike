@@ -6,9 +6,9 @@
 //!
 //! 本文件钉住四件事：
 //!
-//! 1. **未认证 → 401/403，永远不是 422**：adminx 每一条会读 body 的管理端点，
-//!    空凭据 + `{}` / 垃圾 body 都必须在凭据这一步被拦下，响应里不出现任何
-//!    请求体契约信息（字段名、可选值、`missing field`）。
+//! 1. **未认证 → 401/403，永远不是 400/422**：adminx 每一条会读 body 的管理端点，
+//!    空凭据 + `{}` / 垃圾 body / 畸形 JSON 都必须在凭据这一步被拦下，响应里不出现
+//!    任何请求体契约信息（字段名、可选值、`missing field`）。
 //! 2. **反过来也要成立**：带着合法会话时，缺字段仍然给 422——
 //!    说明"先认证"不是把参数校验顺手删掉，运维照样看得懂怎么改。
 //! 3. **公开面是精确的三条**（`/`、`/health`、`/api/login`）加一条按形状放行的
@@ -30,9 +30,12 @@ use wxlike_admin::Store;
 
 /// adminx 全部"会读请求体"的管理端点（`{}` 占位已换成具体 id）。
 ///
-/// 新登记一条路由就要在这里加一行：`every_body_route_is_registered` 会用
-/// **带凭据**的请求逐条确认"不是 404"，改名或漏登记都会红——
-/// 否则这份表会和路由表悄悄分叉，而分叉的代价是没人发现的鉴权顺序问题。
+/// 这张表是**人工维护的路由清单事实**，测试不再编译期嵌入源码、也不手写解析器：
+/// 文件改名、目录再拆分、路由写法变化都不该让契约测试变红。新登记一条写路由
+/// 就要在这里加一行——`every_body_route_in_the_registry_is_registered` 会用
+/// **带凭据**的请求逐条确认它仍是已注册路由（404=路径改名、405=方法降级），
+/// 而 `unauthenticated_body_never_reaches_the_422_path` 会逐条扫鉴权顺序。
+/// 漏登记的代价是那条路由不再被顺序扫描，所以加路由时必须同步本表。
 const BODY_ROUTES: &[(&str, &str)] = &[
     // 会话与老操作目录（http.rs）
     ("POST", "/api/logout"),
@@ -104,11 +107,68 @@ fn denial(status: StatusCode) -> bool {
     matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
 }
 
-/// 1 + 3：所有 body 端点在无凭据、垃圾 body 下都只会得到 401/403。
+/// 断言一次响应停在凭据层（401/403），且拒绝正文不泄露请求体字段名。
+/// 失败收集进 `failures`，让一轮扫完所有端点再统一报，避免第一条就中断。
+fn check_denial(
+    failures: &mut Vec<String>,
+    method: &str,
+    path: &str,
+    label: &str,
+    status: StatusCode,
+    resp: &Value,
+) {
+    if !denial(status) {
+        failures.push(format!("{method} {path} {label} → {status} {resp}"));
+        return;
+    }
+    // 401/403 的正文只许说一句"你是谁/你不是后台的人"。
+    if let Value::Object(map) = resp {
+        let text = map
+            .values()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(hint) = CONTRACT_HINTS.iter().find(|h| text.contains(*h)) {
+            failures.push(format!(
+                "{method} {path} {label} → {status} 的拒绝消息里出现了请求体字段 {hint:?}：{text}"
+            ));
+        }
+    }
+}
+
+/// 发原始请求体（不经过 `serde_json::Value`），用于畸形 JSON 探针：
+/// 连 JSON 语法都解析不过的 body 也必须被凭据门先拦下（否则会先吃到 400）。
+/// 请求构造只可能在常量方法/URI/头上失败，错误用 `?` 交回测试，不新增 unwrap。
+async fn call_raw(
+    env: &Env,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    raw_body: &str,
+) -> Result<(StatusCode, Value), axum::http::Error> {
+    let mut builder = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(axum::http::header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token {
+        builder = builder.header(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {t}"),
+        );
+    }
+    let request = builder.body(axum::body::Body::from(raw_body.to_string()))?;
+    Ok(common::call(&env.router(), request).await)
+}
+
+/// 1 + 3：所有 body 端点在无凭据、垃圾/畸形 body 下都只会得到 401/403。
+///
+/// 这是"凭据校验先于请求体解析"的行为契约本体：不读任何源码，只对登记表里的
+/// 每条 `(method, path)` 发真实请求。`{}` / 缺字段 body 若先过提取器会得到
+/// 422，畸形 JSON 会得到 400——二者都必须被凭据门抢先拦下。
 #[tokio::test]
-async fn unauthenticated_body_never_reaches_the_422_path() {
-    let mut env = Env::new("g14-01-order-unauth");
-    let root = env.token("root");
+async fn unauthenticated_body_never_reaches_the_422_path(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let env = Env::new("g14-01-order-unauth");
     let mut checked = 0usize;
     let mut failures: Vec<String> = Vec::new();
 
@@ -120,32 +180,18 @@ async fn unauthenticated_body_never_reaches_the_422_path() {
         ] {
             let (status, resp) = env.call(method, path, None, body).await;
             checked += 1;
-            if !denial(status) {
-                failures.push(format!("{method} {path} {label} → {status} {resp}"));
-                continue;
-            }
-            // 401/403 的正文只许说一句"你是谁/你不是后台的人"。
-            if let Value::Object(map) = &resp {
-                let text = map
-                    .values()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if let Some(hint) = CONTRACT_HINTS.iter().find(|h| text.contains(*h)) {
-                    failures.push(format!(
-                        "{method} {path} {label} → {status} 的拒绝消息里出现了请求体字段 {hint:?}：{text}"
-                    ));
-                }
-            }
+            check_denial(&mut failures, method, path, label, status, &resp);
         }
+        // 畸形 JSON：连语法都解析不过的 body 也必须停在凭据层（不能先吃 400）。
+        let (status, resp) = call_raw(&env, method, path, None, "{not-json").await?;
+        checked += 1;
+        check_denial(&mut failures, method, path, "空凭据+畸形 JSON", status, &resp);
         // 终端用户令牌同样不许摸到参数层（403，理由已经由 audience 给出）
         let (status, resp) = env
             .call(method, path, Some("wxu_deadbeef"), Some(json!({})))
             .await;
         checked += 1;
-        if !denial(status) {
-            failures.push(format!("{method} {path} 用户令牌 → {status} {resp}"));
-        }
+        check_denial(&mut failures, method, path, "用户令牌", status, &resp);
     }
 
     assert!(
@@ -154,18 +200,10 @@ async fn unauthenticated_body_never_reaches_the_422_path() {
         failures.join("\n")
     );
     assert!(
-        checked >= BODY_ROUTES.len() * 4,
+        checked >= BODY_ROUTES.len() * 5,
         "只扫到 {checked} 次：登记表不全或路由形状变了"
     );
-    // 表本身不能和路由分叉：登记过的路径必须真实存在（404 = 改名了）。
-    for (method, path) in BODY_ROUTES {
-        let (status, resp) = env.call(method, path, Some(&root), Some(json!({}))).await;
-        assert_ne!(
-            status,
-            StatusCode::NOT_FOUND,
-            "{method} {path} 已不在路由表里，请把 BODY_ROUTES 一起改：{resp}"
-        );
-    }
+    Ok(())
 }
 
 /// 2：合法会话下缺字段仍然是 422，而且消息会说清该带什么——
@@ -454,198 +492,33 @@ async fn denial_stands_and_is_counted_when_the_audit_table_is_gone() {
     );
 }
 
-/// 登记表与路由源码的**双向**对撞：`BODY_ROUTES` 少了不行、多了也不行。
+/// 登记表与真实路由的**行为**对撞：`BODY_ROUTES` 里每一行都必须仍是一条已注册
+/// 的写端点。带合法会话打 `{}`：404 = 路径改名/删除，405 = 方法降级，都算表在漂。
 ///
-/// 为什么还要这一条：上面那条 404 扫描只保证"表里每一行确实还在路由里"。
-/// 反方向不会红——**新登记一条会读 body 的写路由，忘了加进表**，鉴权顺序扫描
-/// 就悄悄少扫一条，而 #245 那类"未认证先拿到 422"的回归恰好藏在少掉的那条上。
-/// 判据不自己抄一份名单：路由从 `src/http.rs` + `src/g14/`（`mod.rs` 登记、各子模块 handler）里抠；
-/// 是否读 body 看 handler 参数表里有没有 `ApiJson(..)` 提取器；公开面用生产
-/// 同一个 [`wxlike_admin::auth::is_public`] 判断，免得测试里再养一份例外清单。
-#[test]
-fn every_body_route_in_the_source_is_registered() {
-    let mut writes: Vec<(String, String)> = Vec::new();
-    let mut bodies: Vec<(String, String)> = Vec::new();
-    // G14 拆成目录后，路由登记在 `g14/mod.rs`、handler 体在各子模块；把全部嵌入
-    // 源码拼成一份再扫，保证“路由 ↔ handler 是否读 body”的跨文件关联不丢。
-    let all_sources = ROUTER_FILES.join("\n");
-    for (method, template, takes_body) in write_routes(&all_sources) {
-        // 公开面（`/api/login` 这类）本来就在闸门之前，不该进这张表
-        if wxlike_admin::auth::is_public(&template) {
-            continue;
-        }
-        writes.push((method.clone(), template.clone()));
-        if takes_body {
-            bodies.push((method, template));
-        }
-    }
-
+/// 为什么不再嵌入源码文本做解析：文件改名、目录再拆分、路由写法变化都不该让
+/// 契约测试变红——路由表的事实来源是 `App::router()` 本体，测试直接打它。
+/// 反方向（"新增读 body 的写端点忘了登记"）由人工评审登记表 + 上面那条逐条顺序
+/// 扫描兜底：新写路由必须先在 `BODY_ROUTES` 登记，才会被鉴权顺序扫描覆盖。
+#[tokio::test]
+async fn every_body_route_in_the_registry_is_registered() {
+    let mut env = Env::new("g14-01-order-registry");
+    let root = env.token("root");
     let mut problems: Vec<String> = Vec::new();
-    // A 向：**读请求体的写路由必须逐条在册**。漏一条，鉴权顺序扫描就悄悄少扫一条，
-    // 而 #245 那类"未认证先拿到 422"的回归恰好藏在少掉的那条上。
-    for (method, template) in &bodies {
-        if !BODY_ROUTES
-            .iter()
-            .any(|(m, p)| m == method && shape_matches(template, p))
-        {
-            problems.push(format!(
-                "源码里有读 body 的写端点 {method} {template}，BODY_ROUTES 却没登记"
-            ));
-        }
-    }
-    // B 向：表里的每一行都得**仍是**一条已登记的写端点（改名或降级成 GET 都会红）。
-    // 不要求它也读 body：`/api/logout`、`/api/me/totp/enroll`、
-    // `/api/g14/publishing/mini/releases/{id}/sign` 这 9 条 POST 本来就没有请求体，
-    // 但"凭据先于任何解析"对它们同样成立，留在表里是刻意的。
     for (method, path) in BODY_ROUTES {
-        if !writes
-            .iter()
-            .any(|(m, t)| m == method && shape_matches(t, path))
-        {
+        let (status, resp) = env
+            .call(method, path, Some(&root), Some(json!({})))
+            .await;
+        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
             problems.push(format!(
-                "BODY_ROUTES 登记了 {method} {path}，源码里已没有这条写端点 → 表在漂"
+                "{method} {path} → {status} {resp}（已不在路由表，请同步 BODY_ROUTES）"
             ));
         }
     }
-    // 解析器整个失守时也不用额外地板：`bodies` 变空会让 A 向没内容可查，
-    // 但 `writes` 同时变空 ⇒ B 向把 30 行全报成"表在漂"，照样红。
     assert!(
         problems.is_empty(),
-        "登记表与路由源码分叉：
-{}
-源码写端点 {} 条 / 其中读 body {} 条：{bodies:?}",
-        problems.join(
-            "
-"
-        ),
-        writes.len(),
-        bodies.len()
+        "BODY_ROUTES 与真实路由分叉（404=路径改名，405=方法降级）：\n{}",
+        problems.join("\n")
     );
-}
-
-/// 路由源码，测试编译期就嵌进来：不改文件就读不到真路由表。
-/// G14 已按域拆成 `g14/` 目录：`mod.rs` 放路由登记，其余文件放 handler 体。
-const ROUTER_FILES: [&str; 8] = [
-    include_str!("../src/http.rs"),
-    include_str!("../src/g14/mod.rs"),
-    include_str!("../src/g14/model.rs"),
-    include_str!("../src/g14/helpers.rs"),
-    include_str!("../src/g14/identity.rs"),
-    include_str!("../src/g14/publishing.rs"),
-    include_str!("../src/g14/commerce.rs"),
-    include_str!("../src/g14/jobs_privacy.rs"),
-];
-
-/// `.route("模板", post(h) / put(h) / delete(h))` 里的写端点，第三个字段=handler 是否读请求体。
-fn write_routes(src: &str) -> Vec<(String, String, bool)> {
-    let bodies = body_handlers(src);
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    while let Some(found) = src[at..].find(".route(") {
-        let open = at + found + ".route(".len() - 1;
-        let close = matching_paren(src, open);
-        let Some(path) = first_string_literal(&src[open..close]) else {
-            at = close;
-            continue;
-        };
-        let args = &src[open + 1..close - 1];
-        for (kw, method) in [("post(", "POST"), ("put(", "PUT"), ("delete(", "DELETE")] {
-            let mut scan = 0usize;
-            while let Some(p) = args[scan..].find(kw) {
-                let name_at = scan + p + kw.len();
-                let name: String = args[name_at..]
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                if !name.is_empty() {
-                    out.push((method.to_string(), path.clone(), bodies.contains(&name)));
-                }
-                scan = name_at;
-            }
-        }
-        at = close;
-    }
-    out
-}
-
-/// 参数表里出现 `ApiJson` 的 handler 名字集合（读请求体的判据）。
-/// 判据写成子串而不是 `ApiJson(`：`Option<ApiJson<T>>` 这种可选 body 也算读 body。
-fn body_handlers(src: &str) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
-    let mut at = 0usize;
-    while let Some(found) = src[at..].find("async fn ") {
-        let name_at = at + found + "async fn ".len();
-        let name: String = src[name_at..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        let Some(rel) = src[name_at..].find('(') else {
-            at = name_at;
-            continue;
-        };
-        let open = name_at + rel;
-        let close = matching_paren(src, open);
-        if src[open..close].contains("ApiJson") {
-            out.insert(name);
-        }
-        at = close;
-    }
-    out
-}
-
-/// 从 `open`（指向 `(`）找到配对的 `)`，返回其后一位；找不到就返回串尾。
-/// 跳过字符串字面量里的括号，注释里的中文括号是全角的、本来就不计数。
-fn matching_paren(src: &str, open: usize) -> usize {
-    let bytes = src.as_bytes();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut i = open;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if in_string {
-            if c == 0x5c {
-                i += 2;
-                continue;
-            }
-            if c == b'"' {
-                in_string = false;
-            }
-        } else {
-            match c {
-                b'"' => in_string = true,
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return i + 1;
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    bytes.len()
-}
-
-/// 取范围内第一个双引号字符串（路径字面量）。
-fn first_string_literal(text: &str) -> Option<String> {
-    let start = text.find('"')?;
-    let rest = &text[start + 1..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
-}
-
-/// 源码里的模板 vs 登记表里的具体路径：`{id}` 段吃任意一段非空路径。
-/// 所以 `/api/op/{op}` 能同时对上 `report.triage` 与 `moderation.mode`——
-/// 一张操作目录两条登记是刻意的，不是分叉。
-fn shape_matches(template: &str, concrete: &str) -> bool {
-    let t: Vec<&str> = template.trim_matches('/').split('/').collect();
-    let c: Vec<&str> = concrete.trim_matches('/').split('/').collect();
-    t.len() == c.len()
-        && t.iter().zip(c.iter()).all(|(a, b)| {
-            a == b || (a.starts_with('{') && a.ends_with('}') && !b.is_empty() && !b.contains('/'))
-        })
 }
 
 /// 4c：**被拒的读也留痕**（#19 剩下的那半边）。

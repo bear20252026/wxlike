@@ -95,16 +95,6 @@ fn valid_device_id(raw: &str) -> bool {
 const SELECT_ROW: &str = "SELECT device_id, user_id, platform, label, os_version, app_version, \
      identity_key, trust, created_at, last_seen, revoked_at FROM identity_device";
 
-/// 注册或刷新一台设备。重复调用同一台设备是幂等的（只更新元数据）。
-pub fn register(
-    conn: &Connection,
-    user_id: &str,
-    device_id: &str,
-    reg: &Registration,
-    now: i64,
-) -> Result<DeviceRow> {
-    register_with(&SqliteExec(conn), user_id, device_id, reg, now)
-}
 
 /// 端口版 `register`：注册/刷新设备的所有读写走同一份 SQL。
 pub fn register_with<E: SqlExec + ?Sized>(
@@ -235,10 +225,6 @@ fn admit_with<E: SqlExec + ?Sized>(
     get_with(exec, device_id)?.ok_or(IdError::NotFound("device"))
 }
 
-/// 单台设备（含已撤销）。
-pub fn get(conn: &Connection, device_id: &str) -> Result<Option<DeviceRow>> {
-    get_with(&SqliteExec(conn), device_id)
-}
 
 /// 端口版：读一台设备（不存在返回 None）。
 pub fn get_with<E: SqlExec + ?Sized>(exec: &E, device_id: &str) -> Result<Option<DeviceRow>> {
@@ -316,10 +302,6 @@ fn device_int(value: Option<crate::sqlport::SqlValue>) -> Result<i64> {
     }
 }
 
-/// 该账号的设备列表，最近活跃在前。默认不含已撤销。
-pub fn list(conn: &Connection, user_id: &str, include_revoked: bool) -> Result<Vec<DeviceRow>> {
-    list_with(&SqliteExec(conn), user_id, include_revoked)
-}
 
 /// 端口版 `list`。
 pub fn list_with<E: SqlExec + ?Sized>(
@@ -342,10 +324,6 @@ pub fn list_with<E: SqlExec + ?Sized>(
     .collect()
 }
 
-/// 心跳：更新最近活跃时间。设备已撤销时返回错误，调用方据此断开连接。
-pub fn touch(conn: &Connection, user_id: &str, device_id: &str, now: i64) -> Result<()> {
-    touch_with(&SqliteExec(conn), user_id, device_id, now)
-}
 
 /// 端口版 `touch`。
 pub fn touch_with<E: SqlExec + ?Sized>(
@@ -369,10 +347,6 @@ pub fn touch_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-/// 设备验证结果（G02-03 写入，G02-07 读）。
-pub fn set_trust(conn: &Connection, user_id: &str, device_id: &str, trust: Trust) -> Result<()> {
-    set_trust_with(&SqliteExec(conn), user_id, device_id, trust)
-}
 
 /// 端口版 `set_trust`。
 pub fn set_trust_with<E: SqlExec + ?Sized>(
@@ -400,6 +374,11 @@ pub fn set_trust_with<E: SqlExec + ?Sized>(
 }
 
 /// 移除设备：会话与刷新链**同一事务**内作废，随后调用方广播"该设备下线"事件。
+/// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
+/// 开启事务、调用端口核心 `revoke_with` 后提交；会话/刷新链/step-up 的多语句与
+/// 提交回滚边界都在本层，属于 SQLite 装配适配，不是可替换存储的端口面。
+/// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是 `revoke_with`；
+/// 跨存储或生产装配应走 `revoke_with`，本函数仅在 SQLite 适配处调用。
 pub fn revoke(
     conn: &Connection,
     user_id: &str,
@@ -486,10 +465,6 @@ fn revoke_credentials_with<E: SqlExec + ?Sized>(
     Ok(sessions)
 }
 
-/// 当前活跃设备数（限额与运营视图共用）。
-pub fn active_count(conn: &Connection, user_id: &str) -> Result<i64> {
-    active_count_with(&SqliteExec(conn), user_id)
-}
 
 /// 端口版：活跃设备数。
 pub fn active_count_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
@@ -504,10 +479,6 @@ pub fn active_count_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result
     }
 }
 
-/// 给设备打心跳时的"现在"，抽出来便于调用方注入固定时钟。
-pub fn touch_now(conn: &Connection, user_id: &str, device_id: &str) -> Result<()> {
-    touch_now_with(&SqliteExec(conn), user_id, device_id)
-}
 
 /// 端口版 `touch_now`。
 pub fn touch_now_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, device_id: &str) -> Result<()> {
@@ -535,43 +506,43 @@ mod tests {
     #[test]
     fn register_cannot_claim_a_device_owned_by_another_account() {
         let conn = db();
-        register(&conn, "alice", "dev-aaaa1111", &reg("android", ""), 1_000).unwrap();
-        let err = register(&conn, "bob", "dev-aaaa1111", &reg("web", ""), 2_000)
+        register_with(&crate::sqlport::SqliteExec(&conn),  "alice", "dev-aaaa1111", &reg("android", ""), 1_000).unwrap();
+        let err = register_with(&crate::sqlport::SqliteExec(&conn),  "bob", "dev-aaaa1111", &reg("web", ""), 2_000)
             .expect_err("别人的设备必须拒绝");
         assert!(
             matches!(err, IdError::Conflict("device already claimed")),
             "{err:?}"
         );
-        let row = get(&conn, "dev-aaaa1111").unwrap().unwrap();
+        let row = get_with(&crate::sqlport::SqliteExec(&conn),  "dev-aaaa1111").unwrap().unwrap();
         assert_eq!(row.user_id, "alice", "归属不得被改写");
         assert_eq!(row.last_seen, 1_000, "输家不得刷新赢家的 last_seen");
         // 本人重复注册仍幂等（合法路径不受影响）。
-        let again = register(&conn, "alice", "dev-aaaa1111", &reg("android", ""), 3_000).unwrap();
+        let again = register_with(&crate::sqlport::SqliteExec(&conn),  "alice", "dev-aaaa1111", &reg("android", ""), 3_000).unwrap();
         assert_eq!(again.last_seen, 3_000);
     }
 
     #[test]
     fn register_is_idempotent_and_keeps_trust() {
         let conn = db();
-        let a = register(&conn, "u1", "dev-aaaa1111", &reg("android", "keyA"), 1_000).unwrap();
+        let a = register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("android", "keyA"), 1_000).unwrap();
         assert_eq!(a.trust, Trust::Unverified);
-        set_trust(&conn, "u1", "dev-aaaa1111", Trust::Trusted).unwrap();
-        let b = register(&conn, "u1", "dev-aaaa1111", &reg("android", "keyA"), 2_000).unwrap();
+        set_trust_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", Trust::Trusted).unwrap();
+        let b = register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("android", "keyA"), 2_000).unwrap();
         assert_eq!(b.created_at, 1_000);
         assert_eq!(b.last_seen, 2_000);
         assert_eq!(b.trust, Trust::Trusted, "重复注册不得重置信任状态");
-        assert_eq!(list(&conn, "u1", false).unwrap().len(), 1);
+        assert_eq!(list_with(&crate::sqlport::SqliteExec(&conn),  "u1", false).unwrap().len(), 1);
     }
 
     #[test]
     fn rejects_bad_input() {
         let conn = db();
         assert!(matches!(
-            register(&conn, "u1", "short", &reg("android", ""), 1),
+            register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "short", &reg("android", ""), 1),
             Err(IdError::BadInput("device_id"))
         ));
         assert!(matches!(
-            register(&conn, "u1", "dev-aaaa1111", &reg("symbian", ""), 1),
+            register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("symbian", ""), 1),
             Err(IdError::BadInput("platform"))
         ));
         let long = Registration {
@@ -580,7 +551,7 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            register(&conn, "u1", "dev-aaaa1111", &long, 1),
+            register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &long, 1),
             Err(IdError::BadInput("label"))
         ));
     }
@@ -588,8 +559,8 @@ mod tests {
     #[test]
     fn identity_key_change_needs_rotation() {
         let conn = db();
-        register(&conn, "u1", "dev-aaaa1111", &reg("ios", "keyA"), 1).unwrap();
-        let err = register(&conn, "u1", "dev-aaaa1111", &reg("ios", "keyB"), 2).unwrap_err();
+        register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("ios", "keyA"), 1).unwrap();
+        let err = register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("ios", "keyB"), 2).unwrap_err();
         assert!(
             matches!(err, IdError::Conflict(_)),
             "静默换密钥 = 服务端可伪装设备"
@@ -599,15 +570,15 @@ mod tests {
     #[test]
     fn revoked_device_cannot_come_back() {
         let conn = db();
-        register(&conn, "u1", "dev-aaaa1111", &reg("android", "keyA"), 1).unwrap();
+        register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("android", "keyA"), 1).unwrap();
         let out = revoke(&conn, "u1", "dev-aaaa1111", 5).unwrap();
         assert_eq!(out.device_id, "dev-aaaa1111");
         assert!(matches!(
-            register(&conn, "u1", "dev-aaaa1111", &reg("android", "keyA"), 6),
+            register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("android", "keyA"), 6),
             Err(IdError::Forbidden(_))
         ));
         assert!(matches!(
-            touch(&conn, "u1", "dev-aaaa1111", 7),
+            touch_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", 7),
             Err(IdError::Unauthorized(_))
         ));
         // 幂等：再撤一次不报错，也不返回第二次的连带计数。
@@ -618,7 +589,7 @@ mod tests {
     #[test]
     fn revoke_is_scoped_to_owner() {
         let conn = db();
-        register(&conn, "u1", "dev-aaaa1111", &reg("android", ""), 1).unwrap();
+        register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg("android", ""), 1).unwrap();
         assert!(matches!(
             revoke(&conn, "u2", "dev-aaaa1111", 2),
             Err(IdError::NotFound(_))
@@ -628,18 +599,18 @@ mod tests {
     #[test]
     fn empty_list_and_limit() {
         let conn = db();
-        assert!(list(&conn, "nobody", false).unwrap().is_empty());
+        assert!(list_with(&crate::sqlport::SqliteExec(&conn),  "nobody", false).unwrap().is_empty());
         for i in 0..MAX_DEVICES_PER_USER {
             let id = format!("dev-{i:08}");
-            register(&conn, "u1", &id, &reg("web", ""), i).unwrap();
+            register_with(&crate::sqlport::SqliteExec(&conn),  "u1", &id, &reg("web", ""), i).unwrap();
         }
         assert!(matches!(
-            register(&conn, "u1", "dev-overflow", &reg("web", ""), 99),
+            register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-overflow", &reg("web", ""), 99),
             Err(IdError::Conflict(_))
         ));
         // 回收一台后又能进一台。
         revoke(&conn, "u1", "dev-00000000", 100).unwrap();
-        register(&conn, "u1", "dev-overflow", &reg("web", ""), 101).unwrap();
-        assert_eq!(active_count(&conn, "u1").unwrap(), MAX_DEVICES_PER_USER);
+        register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-overflow", &reg("web", ""), 101).unwrap();
+        assert_eq!(active_count_with(&crate::sqlport::SqliteExec(&conn),  "u1").unwrap(), MAX_DEVICES_PER_USER);
     }
 }

@@ -1,0 +1,153 @@
+//! 群成员管理：角色查询、成员列表、角色设置、踢人、退群与解散。
+//!
+//! 从原 `group.rs` 按"成员管理"职责原样搬来；成员表写入与审计口径不变。
+
+use super::*;
+
+/// 群内角色（非成员返回 `None`）。
+///
+/// "这一行存在但 `role` 读不懂"和"这一行不存在"必须分开：把损坏折成 `None`
+/// 会让成员被告知"你不是成员"，而排查方向就此指向了错误的地方。
+pub fn role_of(conn: &Connection, group_id: &str, user: &str) -> Result<Option<Role>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+            params![group_id, user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        None => Ok(None),
+        Some(v) => Role::parse(&v)
+            .map(Some)
+            .ok_or(RelError::Corrupt("group_members.role")),
+    }
+}
+/// 成员 id 列表（owner 在前，其次按入群时间）。
+pub fn members(conn: &Connection, group_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT user_id FROM group_members WHERE group_id = ?1 \
+         ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, joined_at ASC",
+    )?;
+    let rows = stmt.query_map(params![group_id], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+/// 授予/收回角色。只有 owner 能改；把某人设为 owner 即**转让**，原 owner 降为 admin。
+pub fn set_role(
+    conn: &Connection,
+    actor: &str,
+    group_id: &str,
+    target: &str,
+    role: Role,
+    now: i64,
+) -> Result<()> {
+    require_active(conn, group_id)?;
+    let actor_role = role_of(conn, group_id, actor)?.ok_or(RelError::Forbidden("not a member"))?;
+    if actor_role != Role::Owner {
+        return Err(RelError::Forbidden("owner only"));
+    }
+    if target == actor && role != Role::Owner {
+        return Err(RelError::Conflict("owner must transfer or dissolve"));
+    }
+    let tx = conn.unchecked_transaction()?;
+    let n = tx.execute(
+        "UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND user_id = ?2",
+        params![group_id, target, role.as_str()],
+    )?;
+    if n == 0 {
+        return Err(RelError::NotFound("member"));
+    }
+    // 角色一改，那一行的 `mode_given` 就按新角色重写成缺省位。
+    //
+    // 为什么必须重写而不是留着：位是比角色更细的真相，但**角色变更是用户对
+    // "这个人是什么"的显式裁决**，留着旧的显式行会出现"降级成 member 却仍带 A"
+    // 这种两套真相打架的行（`role_cap` 的读时夹紧只是兜底，不是同步机制）。
+    // 副作用是随角色变更一起清掉单独授予的 S——要恢复就再 `grant_member("+S")`。
+    let (target_want, _) = stored_member_acs(&tx, group_id, target)?;
+    upsert_member_acs(&tx, group_id, target, target_want, acs_of_role(role), now)?;
+    if role == Role::Owner {
+        let (actor_want, _) = stored_member_acs(&tx, group_id, actor)?;
+        upsert_member_acs(
+            &tx,
+            group_id,
+            actor,
+            actor_want,
+            acs_of_role(Role::Admin),
+            now,
+        )?;
+        tx.execute(
+            "UPDATE groups SET owner_uid = ?2 WHERE id = ?1",
+            params![group_id, target],
+        )?;
+        tx.execute(
+            "UPDATE group_members SET role = 'admin' WHERE group_id = ?1 AND user_id = ?2",
+            params![group_id, actor],
+        )?;
+    }
+    audit(&tx, actor, target, "group.role", now)?;
+    tx.commit()?;
+    Ok(())
+}
+/// 踢人。owner 可踢任何人（除自己）；admin 只能踢 member。
+///
+/// 判定权交给位模型（[`can_kick`]），这里只保留写入。成员行与位行**一起删**：
+/// 残留的 `mode_given` 行会在他被重新拉进群时复活旧的 S/A 特权，
+/// 而上游删除订阅时是把两个 mode 一起带走的。
+pub fn kick(conn: &Connection, actor: &str, group_id: &str, target: &str, now: i64) -> Result<()> {
+    require_active(conn, group_id)?;
+    // 读取顺序是钉死的：**先发起方、后目标**。
+    // * 发起方那一行存在但 `role` 读不懂 → `Corrupt` 必须先冒出来
+    //   （`tests/corrupt_rows.rs`），不能被"目标不在群里"的 NotFound 抢掉；
+    // * 目标根本不是成员 → `NotFound`（`tests/group_rbac.rs`）：approver 已经
+    //   知道群里有谁，"没这个人"与"你没权力"必须是两种答案。
+    role_of(conn, group_id, actor)?.ok_or(RelError::Forbidden("not a member"))?;
+    role_of(conn, group_id, target)?.ok_or(RelError::NotFound("member"))?;
+    if !can_kick(conn, group_id, actor, target)? {
+        return Err(RelError::Forbidden("insufficient role"));
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+        params![group_id, target],
+    )?;
+    forget_member_acs(&tx, group_id, target)?;
+    tx.commit()?;
+    audit(conn, actor, target, "group.kick", now)?;
+    Ok(())
+}
+/// 退群。owner 不能直接退（否则群无人负责），必须先转让或解散。
+pub fn leave(conn: &Connection, user: &str, group_id: &str, now: i64) -> Result<()> {
+    require_active(conn, group_id)?;
+    match role_of(conn, group_id, user)? {
+        None => return Err(RelError::NotFound("member")),
+        Some(Role::Owner) => return Err(RelError::Conflict("owner must transfer or dissolve")),
+        Some(_) => {}
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+        params![group_id, user],
+    )?;
+    forget_member_acs(&tx, group_id, user)?;
+    tx.commit()?;
+    audit(conn, user, group_id, "group.leave", now)?;
+    Ok(())
+}
+/// 解散（owner）。返回需要通知的成员 id（含 owner）。
+pub fn dissolve(conn: &Connection, actor: &str, group_id: &str, now: i64) -> Result<Vec<String>> {
+    let group = require_active(conn, group_id)?;
+    if group.owner_uid != actor {
+        return Err(RelError::Forbidden("owner only"));
+    }
+    let list = members(conn, group_id)?;
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO group_meta(group_id, visibility, dissolved_at, dissolved_by) \
+         VALUES(?1, ?2, ?3, ?4) \
+         ON CONFLICT(group_id) DO UPDATE SET dissolved_at = ?3, dissolved_by = ?4",
+        params![group_id, group.visibility.as_str(), now, actor],
+    )?;
+    audit(&tx, actor, group_id, "group.dissolve", now)?;
+    tx.commit()?;
+    Ok(list)
+}

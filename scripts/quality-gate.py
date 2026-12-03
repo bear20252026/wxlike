@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""质量闸门：**只允许变好**，但允许渐进式改进。
+"""质量闸门：**只允许变好**，但允许渐进式改进；存量允许、下降有期限。
 
 背景见 `docs/code-quality-audit.md`。审计给了四个基线数字，但"当时达标"
 不等于"以后不退化"——没有闸门，下一轮并行开发会把数字原样还回去。
 
 ## 三种运行模式
 
-1. **全量模式**（默认）：扫全项目，与基线逐项比对。任何一项变差就退出码 1。
+1. **全量模式**（默认）：扫全项目，与基线逐项比对。任何一项变差就退出码 1；
+   另外执行 `docs/bench/quality-targets.json` 里已到期的分阶段下降里程碑，
+   到期未达标同样退出码 1；并复用依赖图守卫与 unwrap 守卫。
 2. **增量模式** `--diff`：只扫 PR diff 涉及的文件，检查这些文件有没有引入
-   新的退化。这是 CI 日常运行的模式——存量问题不该阻塞每个 PR。
+   新的退化。这是 CI 日常运行的模式——存量问题不该阻塞每个 PR。里程碑是全仓
+   总量口径，子集不可比，故 `--diff` 不做日期里程碑判定（CI 另有 audit/unwrap
+   独立 job 兜底依赖图与 unwrap）。
 3. **容错模式** `--slack N`：允许 `base + N` 的退化，用于大型重构期间。
 
 ## 豁免机制
@@ -16,16 +20,26 @@
 确实无法避免退化时，在 `docs/bench/quality-allowlist.json` 里登记位点并写明
 理由。豁免是**显式的**、**有理由的**，不是"改不动就绕过"。
 
+## 指标分层
+
+- **ratchet（只许变好）**：`METRICS` 里的标量净值 + 名称名单 + 逐文件体量，
+  与 `docs/bench/quality-baseline.json` 比对，变差即非 0。
+- **里程碑（驱动下降）**：`docs/bench/quality-targets.json` 定义每个指标的
+  分阶段目标与到期日；全量模式下最近一个已到期里程碑的目标未达成即失败。
+- **复用守卫**：依赖图方向/环/孤儿（`scripts/dep_graph_guard.py`）与生产
+  unwrap/expect=0（`scripts/count_unwraps.py --fail-on-increase`）。
+
 用法：
     python scripts/quality-gate.py               # 全量检查（CI 用这个）
     python scripts/quality-gate.py --diff        # 增量检查（只扫 PR diff）
-    python scripts/quality-gate.py --slack 5     # 允许 base+5 的退化
+    python scripts/quality-gate.py --slack 5      # 允许 base+5 的退化
     python scripts/quality-gate.py --update      # 把当前值写成新基线（标量存净值）
     python scripts/quality-gate.py --explain     # 打印每个指标的口径
 """
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import pathlib
@@ -38,14 +52,29 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROBE = ROOT / "docs" / "bench" / "quality_probe.py"
 BASELINE = ROOT / "docs" / "bench" / "quality-baseline.json"
 ALLOWLIST = ROOT / "docs" / "bench" / "quality-allowlist.json"
+TARGETS = ROOT / "docs" / "bench" / "quality-targets.json"
+DEP_GUARD = ROOT / "scripts" / "dep_graph_guard.py"
+UNWRAP_GUARD = ROOT / "scripts" / "count_unwraps.py"
 
 # (键, 中文名, 口径说明)。数值型指标：**越小越好**。
+# 前五项是历史 ratchet 指标；后十项是 2026-12-03 新增的复杂度/内聚/体量指标。
 METRICS = [
     ("count_len_gt60", "函数 >60 行", "单函数行数（含签名行，不含注释剥离后的空行）"),
     ("count_len_gt100", "函数 >100 行", "同上；超过 100 行的函数另有名单比对"),
     ("count_nest_gt3", "嵌套 >3 层", "函数体内大括号最大深度减一（跳过字符串字面量）"),
-    ("dup_windows", "跨文件重复窗口", "8 行窗口归一化后跨文件命中次数"),
+    ("dup_windows", "跨文件重复窗口", "8 行窗口归一化后跨文件命中次数（净值扣 allowlist）"),
     ("magic_total", "魔法数字总数", "两位以上、非 const/static 行、非常见值（0/1/10/100…）"),
+    # —— 2026-12-03 新增：推动下降的结构指标（基线快照 + 里程碑目标）——
+    ("cognitive_total", "认知复杂度总量", "函数体扁平决策点计数（if/for/while/match/&&/||/?）之和"),
+    ("cognitive_max", "单函数认知峰值", "单个函数扁平决策点计数的最大值"),
+    ("count_cognitive_gt20", "认知复杂度>20 函数", "决策点计数 >20 的函数数（热点名单另做集合差）"),
+    ("impl_blocks_total", "顶层 impl 块总数", "全部生产文件列 0 起始 impl 块计数之和（内聚代理）"),
+    ("impl_blocks_max", "单文件 impl 块峰值", "单个生产文件顶层 impl 块数最大值（god object 信号）"),
+    ("cohesion_impl_gt8", "impl>8 的文件数", "顶层 impl 块 >8 的生产文件数（职责混装代理）"),
+    ("prod_files_over_800", "生产文件 >800 行", "生产代码物理行数 >800 的文件数"),
+    ("prod_files_over_1200", "生产文件 >1200 行", "生产代码物理行数 >1200 的文件数"),
+    ("test_files_over_800_count", "测试文件 >800 行", "集成测试文件物理行数 >800 的文件数（覆盖 tests/）"),
+    ("test_files_over_1200_count", "测试文件 >1200 行", "集成测试文件物理行数 >1200 的文件数（测试巨石）"),
 ]
 
 # 文件体量 ratchet（与 docs/bench/quality_probe.py 的 FILE_* 阈值对齐）。
@@ -59,45 +88,97 @@ FILE_GROWTH_LINES = 50
 EXPLAIN = """
 口径（都是启发式，别当编译器级结论）：
 
+【历史函数级指标】
 - 只统计生产代码：不含 `tests/` 目录，不含 `#[cfg(test)]` 之后的模块。
 - 嵌套按大括号算，跳过字符串与字符字面量；`match` 的多行模式会略微高估。
 - 重复窗口是 8 行归一化后做哈希，跨文件比对；同文件内重复不计。
+- 重复窗口的样板过滤（口径修正）：拆目录模块后多个子文件机械复制同一段
+  `use`/`pub use`/`mod`/`extern crate`/`//!`/`//`/块注释/空行前导，属于 Rust 模块组织
+  常态（改 crate 路径一次全局替换），不是"改一处要改二十处"的逻辑重复；探针在哈希前
+  剔除这些行，若窗口剔除后为空、或仅剩一个声明开头部（如导入块末尾的 `impl X {`），
+  则不计入。**只要窗口内含可执行语句/表达式（let、函数调用、SQL、字段映射、闭包等）
+  就一律保留**，不会借"样板"之名掩盖抄录的业务逻辑；函数签名/结构体字段等声明镜像
+  也仍计入，交人工判断。命中明细见探针 `dup_sample` 与 `docs/code-quality-audit.md` 第十节。
 - 魔法数字排除了 const/static 行与 0/1/2/10/16/24/60/100/1000 等常见值，
   以及 HTTP 状态码（它们是协议常量，不是"魔法"）。
-- `long_fn_keys` 比对的是 `文件::函数名`：数量不变但换了个函数变长，同样算退化。
+- `long_fn_keys` / `cognitive_hot_keys` 比对的是 `文件::函数名`：数量不变但换了个
+  函数变长/变复杂，同样算退化。
 
-文件体量（堵"函数变小、文件变巨石"的畸形结构）：
-- 探针额外输出全量 `file_lines`（路径 → 生产行数）与 `files_over_800` /
-  `files_over_1200` 超阈值清单，口径与函数指标一致（只算生产代码，排除
-  `tests/`、`#[cfg(test)]` 之后与独立 `tests.rs`）。
-- 全量模式：基线里已有的文件净增长超过 `FILE_GROWTH_LINES`(50) 行，或文件
-  新越过 800/1200 行绝对阈值，即失败；基线没有的新文件只要超过 800/1200
-  也失败（新增超限文件）。
-- `--diff` 模式：只对本批改动文件，与 base worktree 的同文件集比较；新增文件
-  在 base 不存在，只受 800/1200 绝对阈值约束。
+【新增：认知复杂度（决策点计数）】
+- 口径：对每个函数体逐行 `strip_code`（去注释/字符串/字符字面量）后，统计
+  `if`（含 `else if`）、`for`、`while`、`match`、`&&`、`||`、`?` 的出现次数，
+  求和得到 `cognitive_total`，单函数最大为 `cognitive_max`，>20 的函数数为
+  `count_cognitive_gt20`。
+- 这是**扁平计数**，不是 SonarSource 按嵌套深度加权的认知复杂度；嵌套深度已由
+  `count_nest_gt3` 单独度量，两者互补。编译器级口径以 `clippy::cognitive_complexity`
+  （`clippy.toml` 阈值 20）为准。
+- 失败条件：ratchet 下总量/峰值/超阈值数不得高于基线净值；全量模式下还须满足
+  `quality-targets.json` 已到期里程碑的下降目标。热点函数名单 `cognitive_hot_keys`
+  按集合差比对（新增即失败）。
+
+【新增：模块内聚（职责/impl 数与函数长度分布）】
+- `impl_blocks_total` / `impl_blocks_max` / `cohesion_impl_gt8`：统计每个生产文件
+  列 0 起始的顶层 `impl` 块数（函数签名里的 `impl Trait` 不计）。一个文件挂大量
+  impl 块是 god object / 职责混装的结构信号；`>8` 进入文件数指标。
+- 函数长度分布桶 `fn_len_buckets`（≤30 / 31–60 / 61–100 / >100）与 `fn_len_max`
+  由探针输出，用于看长尾结构；ratchet 仍以 `count_len_gt60/gt100` 为准。
+- 失败条件：impl 总量/峰值/超阈值文件数不得高于基线；里程碑要求到期下降。
+  内聚是启发式代理，最终职责边界以 `dep_graph_guard.py` 的分层/环/孤儿与评审为准。
+
+【新增：模块边界 / 依赖方向（复用 dep_graph_guard.py）】
+- 不另建依赖图：全量模式直接运行 `scripts/dep_graph_guard.py`（复用
+  `scripts/dep_graph_baseline.json` 与 `wiring-baseline.json`）。它权威判定：
+  生产依赖环（硬）、`wxlike-platform → wxlike-net` 分层反向边（硬）、新增孤儿
+  （基线只降）、测而未接的孤岛 SEAM。任一非 0，质量门即失败。
+- 为什么复用而非另建：依赖图解析（cargo metadata、dev/build 依赖区分、外部桌面
+  入口闭包）已有单一真相源与自测，另建一套会产生口径漂移；探针里的 `deps` 仅作
+  展示，不参与判定。`--diff` 模式由 CI 的 audit job 单独跑同一守卫兜底。
+
+【文件体量（生产 + 测试，覆盖 tests/）】
+- 生产：探针输出全量 `file_lines`（路径 → 生产行数）与 `files_over_800` /
+  `files_over_1200`；口径只算生产代码（排除 `tests/`、`#[cfg(test)]` 之后与
+  独立 `tests.rs`）。
+- 测试：探针新增 `test_file_lines`（`crates/*/tests/**` 与根 `tests/**` 的**物理
+  行数**，整份测试文件都算）与 `test_files_over_800` / `test_files_over_1200`，
+  专门堵测试巨石；测试断言强度不在本探针度量内。
+- 全量模式：基线已有的文件净增长超过 `FILE_GROWTH_LINES`(50) 行，或文件新越过
+  800/1200 绝对阈值，即失败；基线没有的新文件只要超过 800/1200 也失败。测试文件
+  走同一套规则，豁免键为 `test_file_size`（生产为 `file_size`）。
+- `--diff` 模式：只对本批改动文件，与 base worktree 的同文件集比较；新增文件在
+  base 不存在，只受 800/1200 绝对阈值约束。
 - `--slack N` 只放宽单文件净增长容差（50+N）；800/1200 是硬结构线，不被豁免。
-- 确需豁免某个文件的体量退化时，在 quality-allowlist.json 的 `"file_size"`
-  数组里登记仓库相对路径并写明理由。
+- 确需豁免某个文件的体量退化时，在 quality-allowlist.json 的 `"file_size"` /
+  `"test_file_size"` 数组里登记仓库相对路径并写明理由。
 
-为什么要单独卡文件体量：只奖励"小函数"会被"把大函数拆成小函数、逻辑却堆进
-同一个巨石文件"绕过——函数数达标了，单文件几千行依然无法评审、diff 噪音大、
-合并冲突集中。文件体量门禁与函数门禁互补，一起约束"拆得散、也拆得开"。
+【分阶段下降里程碑（到期未达标即失败）】
+- `docs/bench/quality-targets.json` 定义 M1/M2/M3 里程碑日期与每个指标的目标值。
+- 全量模式按本机日期取最近一个已到期里程碑：当前值（dup/magic 为扣豁免后的净值）
+  高于该里程碑目标即失败；未到第一个里程碑前只做 ratchet（允许存量、不反弹）。
+- 里程碑是**驱动下降**，不是放宽：目标值只许在配置里按迭代节奏收紧，不得靠扩大
+  allowlist、删指标或抬高阈值来"通过"。`--diff` 模式不做日期里程碑判定。
+
+【unwrap=0 守卫（复用 count_unwraps.py）】
+- 全量模式运行 `scripts/count_unwraps.py --fail-on-increase`：生产代码
+  `unwrap()/expect()` 总数基线为 0，任何回潮退出码非 0，质量门随之失败。
+  该守卫自身的基线与 `--update` 语义保持不变；`--diff` 模式由 CI 的 unwrap job 兜底。
 
 三种模式：
-- 全量：扫全项目，任何变差都报错。适合发布前检查。
+- 全量：扫全项目，任何变差/到期未达标/守卫失败都报错。适合发布前检查。
 - 增量（--diff）：只扫 PR diff 涉及的文件，并与这些文件的 base 版本比较
-  （同文件集）。存量问题不阻塞新 PR。
+  （同文件集）。存量问题不阻塞新 PR；不做里程碑日期判定。
 - 容错（--slack N）：允许 base+N 的退化。适合大型重构期间。
 
 豁免：在 docs/bench/quality-allowlist.json 里登记位点并写明理由。
 
 净值口径（基线存净值，避免下一个人再踩）：
-- 基线 JSON 里的标量指标（>60/>100/嵌套/重复窗口/魔法数字）存的是**净值**：
-  `--update` 写盘时把探针原始值减去当时 allowlist 中该指标的豁免条数。
+- 基线 JSON 里的标量指标（>60/>100/嵌套/重复窗口/魔法数字/认知/内聚/体量计数）
+  存的是**净值**：`--update` 写盘时把探针原始值减去当时 allowlist 中该指标的豁免条数。
 - 常规检查时，当前原始值也先减去**当前**豁免条数得到净值，再与基线净值比较；
   豁免条数只从当前值扣减，不回改基线。`--update` 与比对循环共用
   `net_metric_value()`，不会出现"更新按原始值拒绝、检查按净值放行"的不一致。
 - 名称类名单（如 long_fn_keys）按集合差 + 豁免集合处理，不按条数扣减。
+- 新增指标首次进入基线（基线缺键）时，常规检查跳过该指标的 ratchet 并提示待
+  `--update`；`--update` 对缺键指标按首次快照写入，不按"变差"拒绝。
 """
 
 
@@ -151,6 +232,22 @@ def load_allowlist() -> dict:
         sys.exit(2)
 
 
+def load_targets() -> dict:
+    """读取分阶段下降目标配置。缺失/格式错误直接 fail-closed（全量模式）。"""
+    if not TARGETS.exists():
+        print(f"缺少里程碑配置 {TARGETS.relative_to(ROOT)}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        data = json.loads(TARGETS.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as err:
+        print(f"里程碑配置格式错误：{err}", file=sys.stderr)
+        sys.exit(2)
+    if not isinstance(data.get("milestones"), list) or not isinstance(data.get("metrics"), dict):
+        print("里程碑配置缺少 milestones/metrics 字段", file=sys.stderr)
+        sys.exit(2)
+    return data
+
+
 def net_metric_value(key: str, raw: int, allowlist: dict) -> int:
     """标量指标的**净值**：探针原始值减去当前豁免条数，下限 0。
 
@@ -177,8 +274,9 @@ def build_baseline_snapshot(current: dict, allowlist: dict) -> dict:
     """构造 ``--update`` 写盘的基线快照。
 
     标量 ratchet 指标（:data:`METRICS`）写成**净值**（原始值 − 豁免条数），
-    其余探针字段（``file_lines`` / ``largest_files`` / ``long_fn_keys`` /
-    ``dup_sample`` 等诊断与名单）原样保留，保证全量 ``file_lines`` 比对生效。
+    其余探针字段（``file_lines`` / ``test_file_lines`` / ``largest_files`` /
+    ``long_fn_keys`` / ``dup_sample`` 等诊断与名单）原样保留，保证全量
+    ``file_lines`` / ``test_file_lines`` 比对生效。
     """
     snapshot = dict(current)
     for key, _, _ in METRICS:
@@ -186,16 +284,71 @@ def build_baseline_snapshot(current: dict, allowlist: dict) -> dict:
     return snapshot
 
 
-def baseline_file_lines(base: dict) -> dict[str, int]:
-    """从基线取 ``文件 → 生产行数`` 映射。
+def baseline_file_lines(base: dict, key: str = "file_lines") -> dict[str, int]:
+    """从基线取 ``文件 → 行数`` 映射。
 
-    新基线有全量 ``file_lines``；旧基线只有 top20 ``largest_files``，退化为它，
-    此时逐文件增长比对只覆盖 top20（绝对阈值跨越比对仍可工作）。
+    新基线有全量 ``file_lines`` / ``test_file_lines``；旧基线只有 top20
+    ``largest_files``（仅生产），退化为它，此时逐文件增长比对只覆盖 top20
+    （绝对阈值跨越比对仍可工作）。
     """
-    raw = base.get("file_lines")
+    raw = base.get(key)
     if isinstance(raw, dict) and raw:
         return {str(k): int(v) for k, v in raw.items()}
-    return {str(p): int(n) for p, n in base.get("largest_files", [])}
+    if key == "file_lines":
+        return {str(p): int(n) for p, n in base.get("largest_files", [])}
+    return {}
+
+
+def evaluate_size_map(
+    cur_map: dict[str, int],
+    base_map: dict[str, int],
+    complete_inventory: bool,
+    slack: int,
+    allowed: set[str],
+    growth_limit: int,
+    hard: int,
+    huge: int,
+    label: str,
+) -> list[str]:
+    """通用文件体量 ratchet，返回失败描述列表（空列表 = 通过）。
+
+    两条规则：
+
+    1. **绝对结构线**：文件新越过 ``huge/hard``（基线没越过、当前越过），或基线
+       没有的新文件直接超过阈值 → 失败。硬门槛，``--slack`` 不豁免。
+    2. **增量膨胀**：基线已有的文件净增长 > ``growth_limit + slack`` → 失败。
+       已越过绝对线的文件若同时增长，只报绝对线那条，避免同一文件重复计数。
+
+    ``complete_inventory`` 表示基线是否提供完整文件清单；旧基线只有 top20 时，
+    缺失项不能当新增判。生产与测试文件共用本函数，仅阈值/映射/豁免键不同。
+    """
+    failures: list[str] = []
+    for path in sorted(cur_map):
+        if path in allowed:
+            continue
+        now = cur_map[path]
+        before = base_map.get(path)
+        if before is None and not complete_inventory:
+            continue
+        # 1) 绝对阈值跨越（含"新文件出生即超限"）；先判高档再判低档。
+        crossed = None
+        for threshold in (huge, hard):
+            if now > threshold and (before is None or before <= threshold):
+                crossed = threshold
+                break
+        if crossed is not None:
+            base_desc = "新增" if before is None else f"{before}"
+            failures.append(
+                f"{label}文件超过 {crossed} 行阈值：{path}（{base_desc} → {now}）"
+            )
+            continue
+        # 2) 已跟踪文件的净增长（slack 只放宽这一条）。
+        if before is not None and now - before > growth_limit:
+            failures.append(
+                f"{label}文件变大：{path}（{before} → {now}，+{now - before}，"
+                f"容差 +{growth_limit}）"
+            )
+    return failures
 
 
 def evaluate_file_sizes(
@@ -204,54 +357,94 @@ def evaluate_file_sizes(
     slack: int = 0,
     allowed: set[str] | None = None,
 ) -> list[str]:
-    """文件体量 ratchet，返回失败描述列表（空列表 = 通过）。
-
-    两条规则：
-
-    1. **绝对结构线**：文件新越过 800/1200（基线没越过、当前越过），或基线没有
-       的新文件直接超过阈值 → 失败。硬门槛，``--slack`` 不豁免。
-    2. **增量膨胀**：基线已有的文件净增长 > ``FILE_GROWTH_LINES + slack`` → 失败。
-       已越过绝对线的文件若同时增长，只报绝对线那条，避免同一文件重复计数。
-
-    全量模式的 ``base`` 是 ``quality-baseline.json``；``--diff`` 模式的 ``base``
-    是 base worktree 里同文件集的探针输出，两边都是"同一份文件集"，可直接相减。
-    """
+    """生产文件体量 ratchet（保留旧入口，内部转通用函数）。"""
     allowed = allowed or set()
     cur = {str(p): int(n) for p, n in current.get("file_lines", {}).items()}
-    base_map = baseline_file_lines(base)
-    # 基线是否提供完整文件清单：新基线的 file_lines，或 --diff 同文件集 base 探针
-    # 输出（只含本批文件，但"缺席"在该集合内就等于 base 侧没有）。旧基线只有 top20
-    # largest_files，无法区分"新文件"与"原本就在 top20 之外"，缺失项不能当新增判。
+    base_map = baseline_file_lines(base, "file_lines")
     complete_inventory = isinstance(base.get("file_lines"), dict)
-    growth_limit = FILE_GROWTH_LINES + slack
-    failures: list[str] = []
+    return evaluate_size_map(
+        cur, base_map, complete_inventory, slack, allowed,
+        FILE_GROWTH_LINES + slack, FILE_LARGE_THRESHOLD, FILE_HUGE_THRESHOLD, "生产",
+    )
 
-    for path in sorted(cur):
-        if path in allowed:
+
+def evaluate_test_file_sizes(
+    current: dict,
+    base: dict,
+    slack: int = 0,
+    allowed: set[str] | None = None,
+) -> list[str]:
+    """集成测试文件体量 ratchet（覆盖 tests/，阈值与生产一致、豁免键独立）。"""
+    allowed = allowed or set()
+    cur = {str(p): int(n) for p, n in current.get("test_file_lines", {}).items()}
+    base_map = baseline_file_lines(base, "test_file_lines")
+    complete_inventory = isinstance(base.get("test_file_lines"), dict)
+    return evaluate_size_map(
+        cur, base_map, complete_inventory, slack, allowed,
+        FILE_GROWTH_LINES + slack, FILE_LARGE_THRESHOLD, FILE_HUGE_THRESHOLD, "测试",
+    )
+
+
+def active_milestone(targets: dict, today: _dt.date | None = None):
+    """返回最近一个已到期里程碑（按日期升序取最后一个）；未到期返回 None。"""
+    today = today or _dt.date.today()
+    active = None
+    for m in sorted(targets.get("milestones", []), key=lambda x: x.get("date", "")):
+        try:
+            due = _dt.date.fromisoformat(m["date"])
+        except (KeyError, ValueError):
             continue
-        now = cur[path]
-        before = base_map.get(path)
-        if before is None and not complete_inventory:
+        if due <= today:
+            active = m
+    return active
+
+
+def evaluate_milestones(
+    current: dict, targets: dict, allowlist: dict, today: _dt.date | None = None
+) -> tuple[list[tuple], list[str], dict | None]:
+    """全量模式的分阶段下降目标检查。
+
+    返回 (行记录, 失败描述, 生效里程碑)。未到第一个里程碑时只返回空行与空失败
+    （ratchet 仍在别处生效）。``net=true`` 的指标按豁免后净值比较。
+    """
+    active = active_milestone(targets, today)
+    if active is None:
+        return [], [], None
+    rows: list[tuple] = []
+    failures: list[str] = []
+    mid = active["id"]
+    for key, spec in targets.get("metrics", {}).items():
+        raw = int(current.get(key, 0))
+        now = net_metric_value(key, raw, allowlist) if spec.get("net") else raw
+        target = spec.get("targets", {}).get(mid)
+        if target is None:
             continue
-        # 1) 绝对阈值跨越（含"新文件出生即超限"）；先判高档再判低档。
-        crossed = None
-        for threshold in (FILE_HUGE_THRESHOLD, FILE_LARGE_THRESHOLD):
-            if now > threshold and (before is None or before <= threshold):
-                crossed = threshold
-                break
-        if crossed is not None:
-            base_desc = "新增" if before is None else f"{before}"
+        ok = now <= int(target)
+        rows.append((key, spec.get("label", key), spec.get("baseline"), now, target, mid, ok))
+        if not ok:
             failures.append(
-                f"文件超过 {crossed} 行阈值：{path}（{base_desc} → {now}）"
+                f"里程碑 {mid}（{active.get('date')} 到期）{spec.get('label', key)}："
+                f"当前 {now} > 目标 {target}（初始基线 {spec.get('baseline')}）"
             )
-            continue
-        # 2) 已跟踪文件的净增长（slack 只放宽这一条）。
-        if before is not None and now - before > growth_limit:
-            failures.append(
-                f"文件变大：{path}（{before} → {now}，+{now - before}，"
-                f"容差 +{growth_limit}）"
-            )
-    return failures
+    return rows, failures, active
+
+
+def run_external_guard(name: str, cmd: list[str]) -> tuple[bool, str]:
+    """复用既有守卫脚本（依赖图 / unwrap），返回 (是否通过, 输出)。
+
+    依赖图守卫内部要调 ``cargo metadata``；本机 cargo 装在 ``~/.cargo/bin``，
+    若调用方 PATH 未包含（例如直接 ``python3 scripts/quality-gate.py``），给子进程
+    补上，避免"守卫跑不起来"被误判成架构违规。CI 环境本就有 cargo，不受影响。
+    """
+    env = dict(os.environ)
+    cargo_bin = pathlib.Path.home() / ".cargo" / "bin"
+    if cargo_bin.is_dir():
+        path_parts = env.get("PATH", "").split(os.pathsep)
+        if str(cargo_bin) not in path_parts:
+            env["PATH"] = str(cargo_bin) + os.pathsep + env.get("PATH", "")
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=env)
+    output = (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode == 0, output.strip()
 
 
 def resolve_diff_base() -> str:
@@ -376,7 +569,7 @@ def main() -> int:
 
     if "--update" in sys.argv:
         current = run_probe()
-        # 写盘快照：标量指标存净值，file_lines 等其余字段原样保留。
+        # 写盘快照：标量指标存净值，file_lines/test_file_lines 等其余字段原样保留。
         snapshot = build_baseline_snapshot(current, allowlist)
         if not BASELINE.exists():
             BASELINE.write_text(
@@ -386,8 +579,11 @@ def main() -> int:
             return 0
         base = json.loads(BASELINE.read_text(encoding="utf-8"))
         # 与常规比对同一套净口径：基线存净值，当前值扣减当前豁免条数后再比。
+        # 新增指标首次进入基线（base 缺键）按首次快照写入，不按"变差"拒绝。
         worse = []
         for key, label, _ in METRICS:
+            if key not in base:
+                continue
             raw = int(current.get(key, 0))
             n_allowed = len(allowlist.get(key, [])) if isinstance(allowlist.get(key, []), list) else 0
             now_net = net_metric_value(key, raw, allowlist)
@@ -400,16 +596,30 @@ def main() -> int:
                 detail = f"（原始 {raw} − 豁免 {n_allowed} = 净 {now_net}）" if n_allowed else ""
                 print(f"  {label}({key}): 基线净值 {before_net} → 当前净值 {now_net} {detail}")
             return 1
+        # 复用守卫也必须干净，避免把守卫红灯的瞬时状态固化成基线。
+        for name, cmd in (
+            ("依赖图守卫", [sys.executable, str(DEP_GUARD)]),
+            ("unwrap 守卫", [sys.executable, str(UNWRAP_GUARD), "--fail-on-increase"]),
+        ):
+            ok, output = run_external_guard(name, cmd)
+            if not ok:
+                print(f"拒绝更新：{name} 未通过：\n{output[-1500:]}")
+                return 1
         BASELINE.write_text(
             json.dumps(snapshot, ensure_ascii=False, indent=1), encoding="utf-8"
         )
-        print(f"基线已收紧：{BASELINE.relative_to(ROOT)}（标量存净值，file_lines 全量落盘）")
+        print(f"基线已收紧：{BASELINE.relative_to(ROOT)}（标量存净值，file_lines/test_file_lines 全量落盘）")
         for key, label, _ in METRICS:
+            if key not in base:
+                print(f"  {label}: 新指标首次写入净值 {net_metric_value(key, current.get(key, 0), allowlist)}")
+                continue
             now_net = net_metric_value(key, current.get(key, 0), allowlist)
             before_net = int(base.get(key, 0))
             if now_net < before_net:
                 print(f"  {label}: 净值 {before_net} → {now_net}")
         return 0
+
+    targets = None if diff_mode else load_targets()
 
     if diff_mode:
         diff_files = get_diff_files()
@@ -438,11 +648,15 @@ def main() -> int:
 
     failures: list[str] = []
 
-    print(f"{'指标':<22}{'基线':>8}{'当前':>8}{'容错':>8}{'变化':>8}")
+    print(f"{'指标':<26}{'基线':>8}{'当前':>8}{'容错':>8}{'变化':>8}")
     for key, label, _ in METRICS:
-        before = base.get(key, 0)
         # 净值口径：当前原始值减去当前豁免条数；基线本身存的就是净值。
         now = net_metric_value(key, current.get(key, 0), allowlist)
+        if key not in base:
+            # 新指标首次进入：基线缺键，跳过 ratchet，提示待 --update。
+            print(f"{label:<26}{'—':>8}{now:>8}{'':>8}{'新':>8}")
+            continue
+        before = base.get(key, 0)
         # 两种模式的 before/now 都是「同一份文件集」：
         #   全量模式 = 全仓库的基线 vs 当前；
         #   增量模式 = diff 文件的 base 版本 vs HEAD。
@@ -450,23 +664,31 @@ def main() -> int:
         delta = now - before
         mark = "  " if delta <= slack else " ✗"
         slack_str = f"+{slack}" if slack else ""
-        print(f"{label:<22}{before:>8}{now:>8}{slack_str:>8}{delta:>+8}{mark}")
+        print(f"{label:<26}{before:>8}{now:>8}{slack_str:>8}{delta:>+8}{mark}")
         if delta > slack:
             failures.append(
                 f"{label}：{before} → {now}（+{delta}，容错 +{slack}）"
             )
 
-    # 名单比对：数量没变，但"哪个函数长"变了，也要能看出来。
+    # 名单比对：数量没变，但"哪个函数长/复杂"变了，也要能看出来。
     # 增量模式下 base 是「同文件集的 base 版本」，比较同样成立。
-    base_long = set(base.get("long_fn_keys", []))
-    now_long = set(current.get("long_fn_keys", []))
-    allowed_long = set(allowlist.get("long_fn_keys", []))
-    for key in sorted(now_long - base_long - allowed_long):
-        failures.append(f"新增长函数（>100 行）：{key}")
-    for key in sorted(base_long - now_long):
-        print(f"  ✓ 已拆掉：{key}")
+    for list_key, allow_key, label in (
+        ("long_fn_keys", "long_fn_keys", "新增长函数（>100 行）"),
+        ("cognitive_hot_keys", "cognitive_hot_keys", "新增认知热点函数（>20 决策点）"),
+    ):
+        if list_key not in base:
+            # 新名单首次进入基线：缺键时不把存量全部误判成"新增"，待 --update 快照。
+            print(f"  注：基线缺 {list_key} 名单，首次 --update 后启用集合差比对。")
+            continue
+        base_set = set(base.get(list_key, []))
+        now_set = set(current.get(list_key, []))
+        allowed_set = set(allowlist.get(allow_key, []))
+        for key in sorted(now_set - base_set - allowed_set):
+            failures.append(f"{label}：{key}")
+        for key in sorted(base_set - now_set):
+            print(f"  ✓ 已消除：{key}")
 
-    # 文件体量 ratchet：全量与 --diff 共用 evaluate_file_sizes；diff 的 base 是
+    # 生产文件体量 ratchet：全量与 --diff 共用 evaluate_file_sizes；diff 的 base 是
     # base worktree 同文件集探针输出，全量的 base 是 quality-baseline.json。
     allowed_files = set(allowlist.get("file_size", []))
     file_failures = evaluate_file_sizes(
@@ -475,7 +697,7 @@ def main() -> int:
     over800 = current.get("files_over_800", [])
     over1200 = current.get("files_over_1200", [])
     print(
-        f"文件体量：>800 行 {len(over800)} 个、>1200 行 {len(over1200)} 个"
+        f"生产文件体量：>800 行 {len(over800)} 个、>1200 行 {len(over1200)} 个"
         f"（单文件净增长容差 +{FILE_GROWTH_LINES + slack} 行；800/1200 为硬线）"
     )
     if "file_lines" not in base:
@@ -485,6 +707,50 @@ def main() -> int:
         )
     for item in file_failures:
         failures.append(item)
+
+    # 测试文件体量 ratchet（覆盖 tests/，独立豁免键 test_file_size）。
+    allowed_test_files = set(allowlist.get("test_file_size", []))
+    test_failures = evaluate_test_file_sizes(
+        current, base, slack=slack, allowed=allowed_test_files
+    )
+    t_over800 = current.get("test_files_over_800", [])
+    t_over1200 = current.get("test_files_over_1200", [])
+    print(
+        f"测试文件体量：>800 行 {len(t_over800)} 个、>1200 行 {len(t_over1200)} 个"
+        f"（物理行数；单文件净增长容差 +{FILE_GROWTH_LINES + slack} 行；800/1200 为硬线）"
+    )
+    if "test_file_lines" not in base:
+        print(
+            "  注：基线尚无 test_file_lines，测试文件逐文件增长比对待 --update 刷新后生效；"
+            "当前仅绝对阈值跨越与里程碑生效。"
+        )
+    for item in test_failures:
+        failures.append(item)
+
+    # 分阶段下降里程碑（仅全量模式；--diff 子集总量不可比）。
+    if targets is not None:
+        milestone_rows, milestone_failures, active = evaluate_milestones(current, targets, allowlist)
+        if active is not None:
+            print(f"里程碑下降目标（已到期 {active['id']}，{active.get('date')}）：")
+            print(f"  {'指标':<26}{'初始基线':>8}{'当前':>8}{'目标':>8}{'状态':>8}")
+            for _key, label, baseline, now, target, mid, ok in milestone_rows:
+                print(f"  {label:<26}{str(baseline):>8}{now:>8}{target:>8}{('达标' if ok else '未达标'):>8}")
+        else:
+            print("里程碑：首个里程碑尚未到期，当前只做 ratchet（允许存量、不反弹）。")
+        for item in milestone_failures:
+            failures.append(item)
+
+    # 复用守卫：依赖图方向/环/孤儿 + 生产 unwrap=0（仅全量模式；CI --diff 由独立 job 兜底）。
+    if not diff_mode:
+        for name, cmd in (
+            ("依赖图守卫 dep_graph_guard", [sys.executable, str(DEP_GUARD)]),
+            ("unwrap 守卫 count_unwraps", [sys.executable, str(UNWRAP_GUARD), "--fail-on-increase"]),
+        ):
+            ok, output = run_external_guard(name, cmd)
+            if ok:
+                print(f"守卫通过：{name}")
+            else:
+                failures.append(f"{name} 未通过：\n{output[-1200:]}")
 
     print()
     if failures:
@@ -498,10 +764,10 @@ def main() -> int:
         print("确实无法避免时，在 docs/bench/quality-allowlist.json 登记豁免并写明理由。")
         return 1
 
-    if slack and any(current.get(k, 0) > base.get(k, 0) for k, _, _ in METRICS):
+    if slack and any(current.get(k, 0) > base.get(k, 0) for k, _, _ in METRICS if k in base):
         print(f"质量闸门通过（容错 +{slack} 内）。")
     else:
-        print("质量闸门通过（没有指标变差）。")
+        print("质量闸门通过（没有指标变差；里程碑/守卫均通过）。")
     return 0
 
 

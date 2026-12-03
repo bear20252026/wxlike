@@ -12,7 +12,7 @@ root_registration:
     note: 纯本地能力，无路由、无迁移；调用方是 G10/G12 的本地存储层
 
 core_changes:
-  file: crates/core/src/e2ee.rs
+  file: crates/core/src/e2ee/mod.rs
   added: [seal_secret_blob, open_secret_blob]
 
 client_wiring:

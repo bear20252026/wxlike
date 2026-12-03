@@ -66,29 +66,51 @@
 
 ### 1.3 已知边界：G00-04-PG 仍 open（不是已完成）
 
-- 台账 `integration-requests/G00/G00-04.yaml`：`status: UNBLOCKED_READY`，但 `progress.remaining`
-  明确剩余 **S2 PG profile/repository、S3 数据导入与影子读对账、S4 可回退快照与停写窗口、
-  S5 restore drill、S6 真实 PG 版本裁决**；`G00-04-PG` 仍 open。
+- 台账 `integration-requests/G00/G00-04.yaml`：`status: UNBLOCKED_READY`。S2 端口化
+  （双后端 repo + identity `*_with`/`SqliteExec`）已于 2026-12-03 落地，但 **PG 真实验收仍未完成**：
+  S3 数据导入与影子读对账、S4 可回退快照与停写窗口、S5 restore drill、S6 真实 PG 版本裁决
+  均未完成；`G00-04-PG` 仍 open，**禁止标记 DONE**。
 - 平台 repo 层已普遍接收 `&StorageConnection`（如 `crates/platform/src/domain/repo/account.rs`、
   `qr_login.rs`、`governance.rs`、`sessions.rs`），并经 `StorageSqlExec` 调 identity 域的
   `_with` 端口变体（例：`crates/platform/src/domain/repo/account_jobs.rs` 调
   `preferences::list_with(&StorageSqlExec(conn), ..)`；`crates/platform/src/domain/repo/sessions.rs`
   调 `ensure_user_active_with` / `refresh::rotate_outcome_with`）。
-- 但 identity 子系统仍保留**裸 SQLite 形状的原生入口**（`&rusqlite::Connection`），
-  它们与 `_with<E: SqlExec>` 端口变体并存，是"SQLite-only 深链"的来源：
-  - `crates/features/identity/src/preferences.rs::{claim, cancel, list}(&Connection)`
-    （对应 `claim_with` / `cancel_with` / `list_with`）；
-  - `crates/features/identity/src/refresh.rs::rotate(&Connection)`（对应 `rotate_outcome_with`）；
-  - `crates/features/identity/src/governance/user.rs::ensure_user_active(&Connection)`
-    （对应 `ensure_user_active_with`）；
-  - `crates/features/identity/src/qr_login.rs::refresh(&Connection)`（对应 `refresh_with`）；
-  - `crates/features/identity/src/session.rs::rotate_serial(&Connection)`（对应 `rotate_serial_with`）。
-- 按 G00-04 台账点名的剩余 SQLite-only 链：**account（注销作业 preferences）、
-  qr_login（`identity_qr` 无 PG 兼容 DDL / 刷新）、governance（`ensure_user_active` 域自有表）、
-  sessions 刷新链（rotate / step-up / ensure_user_active）**。
-  注意：repo 层走端口不等于底层状态机/DDL 已在 PG 验收；这些链在 PG profile 下的真实就绪度以
-  [`g00-04-s3-m019-m022-pg-coverage.md`](g00-04-s3-m019-m022-pg-coverage.md) 与 G00-04 台账为准，
-  **不得在 G00-04-PG 验收前宣称 PG 割接完成**。
+- **identity 公开面已完成第二阶段收口（2026-12-03）：单行裸入口 59→0，五链全部落到 `*_with` 端口。**
+  - 验收命令 `grep -rn "pub fn .*&Connection" crates/features/identity/src | wc -l`：
+    改前（只读复核 `git grep -n "pub fn .*&Connection" HEAD -- crates/features/identity/src | wc -l`）
+    = **59**，当前工作树 = **0**。`governance/mod.rs::migrate` 已降为 `pub(crate)` 内部 DDL，不计公开面。
+  - 五条链的端口落点（`*_with<E: SqlExec>`，执行器可注入、事务由调用方持有）：
+    - preferences：`preferences.rs:545 claim_with`、`:633 cancel_with`、`:666 list_with`；
+    - refresh 旋转：`refresh.rs:260 rotate_outcome_with`；
+    - governance 活跃用户：`governance/user.rs:157 ensure_user_active_with`；
+    - qr_login 刷新：`qr_login.rs:522 refresh_with`；
+    - session 序列号旋转：`session/mod.rs:263 rotate_serial_with`。
+  - **15 个 A 类纯转发包装已删除**（函数体仅 `name_with(&SqliteExec(conn), ..)`），调用点统一迁移到
+    `*_with(&SqliteExec(...), ..)`：identity 内 185 处 + 外部 5 处 `device::register`→`register_with`
+    （`server/tests/governance_live_revoke.rs`、`crates/platform/tests/privacy_admin.rs`、
+    `crates/platform/tests/governance_device_link.rs`、`crates/platform/tests/governance_admin.rs`、
+    `crates/net/tests/governance_link.rs`），合计 190 处；外部 5 个文件已逐一复核。
+  - **12 个 B 类「SQLite 事务适配层」保留原名**（`conn: &Connection` 跨行签名；内部
+    `unchecked_transaction → *_with/*_tx → commit`，或提交后 `port.dispatch` /
+    `GovernCommit.finish(port)`，承担事务边界与事件派发），已逐个补 doc 标注对应端口核心：
+    `device::revoke`（`device.rs:382`）、`governance/device::revoke_device`（`governance/device.rs:24`）、
+    `governance/user::{suspend:371, unsuspend:451, set_disabled:513, settle_expired:588}`、
+    `login_challenge::resend`（`login_challenge.rs:517`）、`preferences::patch`（`preferences.rs:166`）、
+    `session::{open:208, open_with:358, open_temp:479, open_default:529}`（`session/mod.rs`）。
+    其中 `session::open_with` 名字最易误导：其 doc（`session/mod.rs:350-356`）明确它是 SQLite 事务适配、
+    真正端口面是 `open_tx_with`，并非可注入 `SqlExec` 的端口核心。这 12 个是**存量允许**（ratchet 冻结，
+    非 `quality-allowlist.json` 豁免），待调用方全部走端口后清零。
+    > 口径演进：第一阶段收口时曾记录 27 个跨行入口；第二阶段删除 15 个纯转发包装后收敛为上述 12 个
+    > 事务适配层（当前可复现命令：`grep -rnE '^\s*conn: &(mut )?(rusqlite::)?Connection,?\s*$'
+    > crates/features/identity/src | wc -l` → 12）。
+- **PG 仍未验收（不得写成已完成）**：G00-04 台账保持 `status: UNBLOCKED_READY`，S5 restore drill、
+  S6 真实 PG 版本裁决未完成；`crates/features/identity/tests/port_parity.rs` 用 `SqliteExec` 与测试内
+  内存 `ScriptedExec` 假实现比对五链成功/错误路径，**ScriptedExec 不是 PG 驱动**。当前
+  `crates/platform/src` 静态可见 **20 个** `#[ignore]` PG 集成测试（均带 `requires WXLIKE_TEST_PG_URL`
+  理由，分布在 `db.rs` 与 `domain/repo/{account,account_jobs,communities,content_index,governance,
+  inbox,qr_login,qr_state,report,sessions,users}.rs`）；收口过程测试运行口径曾记 21 个 ignored、其中
+  20 个为 PG（`cargo test -p wxlike-platform --lib` 当前为 80 passed / 20 ignored）。repo 层走端口不等于
+  底层状态机/DDL 已在 PG 验收，**在 G00-04-PG 验收前不得宣称 PG 割接完成**。
 
 ---
 
@@ -144,11 +166,11 @@
   `WXLIKE_DB`（平台库**只读**打开）、`WXLIKE_ADMIN_PLATFORM_TOKEN`、`WXLIKE_PLATFORM_URL`
   （默认 `http://127.0.0.1:8099`）。
 - 三条不可动摇边界（[`adminx.md`](adminx.md) 第 1 节）：
-  1. **adminx 不写平台库**：`crates/admin/src/read.rs::strict_read_only_path_blocks_writes` /
+  1. **adminx 不写平台库**：`crates/admin/src/read/mod.rs::strict_read_only_path_blocks_writes` /
      `fallback_path_also_blocks_writes`（`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON`）；
   2. **业务规则不在后台**：工单状态机用 `wxlike-report::Ticket`，审核判定走平台端点；
   3. **没有 MFA 就不能写**：`crates/admin/src/rbac.rs::authorize` 一处生效（RBAC + MFA）。
-- HTTP 面：`crates/admin/src/http.rs`、`crates/admin/src/web.rs`；G14 运营闭环在
+- HTTP 面：`crates/admin/src/http/mod.rs`、`crates/admin/src/web.rs`；G14 运营闭环在
   `crates/admin/src/g14/`（`commerce` / `identity` / `jobs_privacy` / `publishing` 等）。
 - 写操作转发到 `wxlike-server` 的 `/api/admin/*`：
   - `crates/platform/src/identity_admin.rs::routes`（`/api/admin/identity/users/{id}/suspend`、
@@ -198,11 +220,12 @@
 | PG schema 缺对象/列 | `PgStorage::open` → `require_objects` / `require_columns` | 打开即失败，提示缺哪张表/列，不带着错 schema 启动 |
 | identity/relations 适配层错误归一 | `crates/platform/src/storage/sql_port.rs::{db_err, rel_err}` | `PlatformError::Storage` 映射为 `wxlike_identity::IdError::Storage` / `wxlike_relations::RelError::Storage` |
 
-- 仍以 SQLite 原生 `&Connection` 为形参的链（见 §1.3）：account 注销作业（`preferences::*`）、
-  qr_login（`identity_qr` / `qr_login::refresh`）、governance（`ensure_user_active`）、
-  sessions 刷新链（`refresh::rotate` / `session::rotate_serial` / step-up）。
-  这些链的 PG 适配走 `_with<E: SqlExec>` + `StorageSqlExec`；**任何仍强制裸 SQLite 连接的调用在 PG
-  profile 下都应落到上表的受控 `Storage` 错误，而不是 panic、`unwrap` 或偷偷退回 SQLite**。
+- identity 公开面单行裸 `pub fn …&Connection` 已清零（59→0，见 §1.3），五链均走 `*_with<E: SqlExec>`
+  端口（`preferences::{claim,cancel,list}_with`、`refresh::rotate_outcome_with`、
+  `governance::ensure_user_active_with`、`qr_login::refresh_with`、`session::rotate_serial_with`）；
+  仅保留 12 个 SQLite 事务适配层（`conn: &Connection`，内部开事务调 `*_with/*_tx` 后提交，见 §1.3）。
+  这些适配层与 `StorageSqlExec` 的 PG 适配并存；**任何仍强制裸 SQLite 连接的调用在 PG profile 下都应
+  落到上表的受控 `Storage` 错误，而不是 panic、`unwrap` 或偷偷退回 SQLite**。
 - 方言差异在适配器内显式分派（`StorageSqlExec::insert_returning` / `table_exists`），
   不允许用"SQLite 语法在 PG 上试错"代替显式分支。
 

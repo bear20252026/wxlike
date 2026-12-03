@@ -65,7 +65,7 @@ schema_change: none
 paths_touched:
   - crates/features/relations/src/lib.rs
   - crates/features/relations/src/friend.rs
-  - crates/features/relations/src/group.rs
+  - crates/features/relations/src/group/mod.rs
   - crates/features/relations/tests/common/mod.rs
   - crates/features/relations/tests/corrupt_rows.rs
   - crates/features/relations/tests/concurrency.rs

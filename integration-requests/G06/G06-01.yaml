@@ -13,7 +13,7 @@ code_paths:
   - crates/ledger/src/lib.rs
   - crates/ledger/src/model.rs
   - crates/ledger/src/schema.rs
-  - crates/ledger/src/store.rs
+  - crates/ledger/src/store/mod.rs
   - crates/ledger/tests/conservation.rs
   - crates/features/commerce/src/accounts.rs
   - crates/features/commerce/src/store.rs
