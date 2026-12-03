@@ -4,7 +4,7 @@
 
 本批次只收口“离线行是用户级，一台设备 ack 掉另一台设备的补发”这一子项，
 **当时不把 H-35 标成全部关闭**（其后已整体关闭，见
-`docs/audit-h35-closure.md`）。
+`docs/archive/audit-h35-closure.md`）。
 
 ## 根因
 
@@ -91,5 +91,5 @@
 - **广播只覆盖在线连接**，不给离线收件人落队列；权威状态依赖信箱/历史
   补拉。这条已作为语义决策被用例钉住（`offline_reconnect::
   a_broadcast_is_not_parked_for_offline_members`）。
-- **Redis Streams 全局 backlog 预算**：`docs/audit-h35-global-backlog.md`。
-- H-35 已整体关闭，见 `docs/audit-h35-closure.md`。
+- **Redis Streams 全局 backlog 预算**：`docs/archive/audit-h35-global-backlog.md`。
+- H-35 已整体关闭，见 `docs/archive/audit-h35-closure.md`。

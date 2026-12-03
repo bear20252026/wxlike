@@ -1,0 +1,175 @@
+//! 历史/搜索面的授权、行序列化与请求体/纯函数辅助。
+
+use axum::http::StatusCode;
+use wxlike_core::store::StoredMessage;
+use wxlike_core::{MsgBody, MsgId, Store};
+use wxlike_platform::{ConversationAccess, GroupMembership, Platform};
+
+/// May `user_id` read conversation `conv_id`? Direct chats: the caller must
+/// be one of the two id halves. Groups: platform membership. This check is
+/// what keeps history/search from becoming a cross-tenant read primitive.
+pub fn authorize_conv(platform: &Platform, user_id: &str, conv_id: &str) -> bool {
+    // 规则只有一份（`Platform::may_read_conv`）：媒体下载也要用它，
+    // 两处各写一遍迟早漂移。
+    platform.may_read_conv(user_id, conv_id)
+}
+
+/// Every conversation whose messages `user_id` may see: their groups plus the
+/// direct pairs they belong to that actually have rows.
+///
+/// # 已知性能债（审计第 5 轮挂账）
+///
+/// `list_conversations()` 是全表扫描，直聊会话只有 id 两半可查（store 的
+/// `conversations` 表没有可下推的成员索引）。加 `conversations_of_user`
+/// 或 members 索引要动 `crates/core`——不在本轮可改范围。当下先封顶单次
+/// 请求的授权循环工作量：只看最近活跃的 [`MAX_DIRECT_CONV_SCAN`] 个
+/// 会话，更旧的直聊不进搜索范围（history 与实时投递不受影响）。
+pub const MAX_DIRECT_CONV_SCAN: usize = 500;
+
+pub fn allowed_convs(platform: &Platform, store: &Store, user_id: &str) -> Vec<String> {
+    let mut convs = platform.groups_of_user(user_id).unwrap_or_default();
+    if let Ok(all) = store.list_conversations() {
+        for conv in all.into_iter().take(MAX_DIRECT_CONV_SCAN) {
+            if conv.id.starts_with("d-") && authorize_conv(platform, user_id, &conv.id) {
+                convs.push(conv.id);
+            }
+        }
+    }
+    convs.sort();
+    convs.dedup();
+    convs
+}
+
+/// One history/search row in the wire shape the UI renders (mirrors the hub
+/// event payload so the client maps both the same way).
+pub fn message_json(row: &StoredMessage) -> serde_json::Value {
+    message_json_with_seq(row, row.seq)
+}
+
+/// 消失消息判定：`ttl_ms == 0` 表示不消失；时间戳缺失时**不隐藏**。
+pub(crate) fn secret_ttl_expired(ttl_ms: u64, v: &serde_json::Value) -> bool {
+    if ttl_ms == 0 {
+        return false;
+    }
+    match v["sent_at_ms"].as_u64() {
+        None => false,
+        Some(sent) => sent.saturating_add(ttl_ms) <= wxlike_core::types::now_ms(),
+    }
+}
+
+/// 同上，但用调用方给的序列号（history 用信箱序列号，search 用归档 seq）。
+pub fn message_json_with_seq(row: &StoredMessage, seq: i64) -> serde_json::Value {
+    let env = &row.envelope;
+    let mut v = serde_json::json!({
+        "conv_id": env.conv_id,
+        "seq": seq,
+        "sender": env.sender,
+        "to": env.to,
+        "msg_id": hex(env.msg_id),
+        "sent_at_ms": env.sent_at_ms,
+        "withdrawn": row.withdrawn,
+        "quote_of": env.quote_of.map(hex),
+    });
+    match &env.body {
+        MsgBody::Text(t) => {
+            v["kind"] = "text".into();
+            v["text"] = t.as_str().into();
+        }
+        MsgBody::Bytes(b) => {
+            v["kind"] = "image".into();
+            v["media_id"] = String::from_utf8_lossy(b).into_owned().into();
+        }
+        MsgBody::Notice(n) => {
+            v["kind"] = "system".into();
+            v["text"] = n.as_str().into();
+        }
+        MsgBody::Recall { target } => {
+            v["kind"] = "recall".into();
+            v["target"] = hex(*target).into();
+        }
+        MsgBody::Custom { kind, payload } => {
+            v["kind"] = kind.as_str().into();
+            v["payload"] = payload.clone();
+        }
+    }
+    v
+}
+
+pub(crate) fn hex(id: MsgId) -> String {
+    hex::encode(id)
+}
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct HistoryQuery {
+    /// Exclusive upper bound; 0/absent = first (newest) page.
+    pub(crate) before_seq: Option<i64>,
+    pub(crate) limit: Option<usize>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct SendBody {
+    pub(crate) text: String,
+    /// 幂等键：同一个键重试会落在**同一条消息**上（msg_id 由它派生）。
+    #[serde(default)]
+    pub(crate) idempotency_key: Option<String>,
+    /// #331：引用回复——被引用消息的 `msg_id`（hex，32 个字符 = 16 字节）。
+    ///
+    /// 只是 HTTP 面的透传入口：解出来之后塞进 `Envelope.quote_of`，线格式、
+    /// 落库（`crates/core/src/store.rs` 的 `quote_of` 列）与读回
+    /// （`message_json` 的 `quote_of`）早就有了，不需要再加一层。
+    /// 空串按"不带引用"处理，口径与 `idempotency_key` 一致。
+    #[serde(default)]
+    pub(crate) quote_of: Option<String>,
+}
+
+/// msg_id 的 hex 解码 + 形状校验。
+///
+/// 字符集与奇偶长度由 `hex` crate 判，长度由 16 字节定长数组的 `try_into`
+/// 判——不在这里手写 `len() == 32`，参照 `crates/features/media/src/ids.rs`
+/// 的 `is_sha256_hex`（那里也是"长度 + 字符集"两件事各自交给唯一的真相源）。
+pub(crate) fn parse_msg_id_hex(field: &str, value: &str) -> Result<MsgId, (StatusCode, String)> {
+    let bad = |why: &str| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("{field} {why} (32 hex characters)"),
+        )
+    };
+    let bytes = hex::decode(value.trim()).map_err(|_| bad("must be hex"))?;
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| bad("must be 16 bytes"))
+}
+
+/// 幂等键 → 稳定的 msg_id（`key + user + conv` 的 SHA-256 前 16 字节）。
+/// 同一个键重试要落在同一条消息上，所以派生方式必须是**唯一的一份**。
+pub(crate) fn idempotent_msg_id(key: &str, user: &str, conv: &str) -> MsgId {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in [key, user, conv] {
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut id: MsgId = [0u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    id
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct RecallBody {
+    pub(crate) msg_id: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ForwardBody {
+    pub(crate) from_conv: String,
+    pub(crate) to_conv: String,
+    pub(crate) msg_id: String,
+    pub(crate) idempotency_key: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct SearchQuery {
+    pub(crate) q: String,
+    pub(crate) limit: Option<usize>,
+}

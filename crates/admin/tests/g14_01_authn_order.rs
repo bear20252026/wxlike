@@ -459,23 +459,24 @@ async fn denial_stands_and_is_counted_when_the_audit_table_is_gone() {
 /// 为什么还要这一条：上面那条 404 扫描只保证"表里每一行确实还在路由里"。
 /// 反方向不会红——**新登记一条会读 body 的写路由，忘了加进表**，鉴权顺序扫描
 /// 就悄悄少扫一条，而 #245 那类"未认证先拿到 422"的回归恰好藏在少掉的那条上。
-/// 判据不自己抄一份名单：路由从 `src/http.rs` + `src/g14.rs` 的登记语句里抠；
+/// 判据不自己抄一份名单：路由从 `src/http.rs` + `src/g14/`（`mod.rs` 登记、各子模块 handler）里抠；
 /// 是否读 body 看 handler 参数表里有没有 `ApiJson(..)` 提取器；公开面用生产
 /// 同一个 [`wxlike_admin::auth::is_public`] 判断，免得测试里再养一份例外清单。
 #[test]
 fn every_body_route_in_the_source_is_registered() {
     let mut writes: Vec<(String, String)> = Vec::new();
     let mut bodies: Vec<(String, String)> = Vec::new();
-    for src in ROUTER_FILES {
-        for (method, template, takes_body) in write_routes(src) {
-            // 公开面（`/api/login` 这类）本来就在闸门之前，不该进这张表
-            if wxlike_admin::auth::is_public(&template) {
-                continue;
-            }
-            writes.push((method.clone(), template.clone()));
-            if takes_body {
-                bodies.push((method, template));
-            }
+    // G14 拆成目录后，路由登记在 `g14/mod.rs`、handler 体在各子模块；把全部嵌入
+    // 源码拼成一份再扫，保证“路由 ↔ handler 是否读 body”的跨文件关联不丢。
+    let all_sources = ROUTER_FILES.join("\n");
+    for (method, template, takes_body) in write_routes(&all_sources) {
+        // 公开面（`/api/login` 这类）本来就在闸门之前，不该进这张表
+        if wxlike_admin::auth::is_public(&template) {
+            continue;
+        }
+        writes.push((method.clone(), template.clone()));
+        if takes_body {
+            bodies.push((method, template));
         }
     }
 
@@ -522,10 +523,17 @@ fn every_body_route_in_the_source_is_registered() {
     );
 }
 
-/// 两份路由源码，测试编译期就嵌进来：不改文件就读不到真路由表。
-const ROUTER_FILES: [&str; 2] = [
+/// 路由源码，测试编译期就嵌进来：不改文件就读不到真路由表。
+/// G14 已按域拆成 `g14/` 目录：`mod.rs` 放路由登记，其余文件放 handler 体。
+const ROUTER_FILES: [&str; 8] = [
     include_str!("../src/http.rs"),
-    include_str!("../src/g14.rs"),
+    include_str!("../src/g14/mod.rs"),
+    include_str!("../src/g14/model.rs"),
+    include_str!("../src/g14/helpers.rs"),
+    include_str!("../src/g14/identity.rs"),
+    include_str!("../src/g14/publishing.rs"),
+    include_str!("../src/g14/commerce.rs"),
+    include_str!("../src/g14/jobs_privacy.rs"),
 ];
 
 /// `.route("模板", post(h) / put(h) / delete(h))` 里的写端点，第三个字段=handler 是否读请求体。

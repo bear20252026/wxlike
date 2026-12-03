@@ -46,7 +46,7 @@ pending 通常是最老的条目，下一批 `XADD MAXLEN` 会先把它删掉；
   “代码路径与编译级验证”，不能当作真实 Redis 已经跑过。
 - 不再有 `XADD MAXLEN` 硬上限：消费者长期不前进时 stream 会增长。这是有意的取舍——
   丢未确认消息比增长更糟；全局 backlog 预算/背压属于 H-35，已在
-  `docs/audit-h35-global-backlog.md` 收口（发布前拒绝，不裁旧条目）。
+  `docs/archive/audit-h35-global-backlog.md` 收口（发布前拒绝，不裁旧条目）。
 - `sweep()` 先 `XPENDING`、再 `XINFO`、再 `XLEN`、再 `XTRIM`，不是原子脚本；但这些读只
   用来计算**保守边界**：边界基于已观察到的 pending / last-delivered，读取之间新增的条目
   不会被裁到。若后续要进一步收紧，可改成单条 Lua 脚本。

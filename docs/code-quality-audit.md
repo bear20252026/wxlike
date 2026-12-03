@@ -798,3 +798,114 @@ python -c "import json;d=json.load(open('/tmp/quality.json'));print(d['deps'])"
 `scripts/count_unwraps.py` 也按同一口径排除独立 `tests.rs`，并把
 `unwrap-baseline.json` 中 admin 的两条路径迁到 `commerce/model.rs` 与
 `publishing/model.rs`；`unwrap()/expect()` 生产代码总数保持 70，没有放宽基线。
+
+> **【2026-12-03 勘误】** 上一段"总数保持 70"是 2026-12-02 admin 四模块拆分
+> **当时**的快照。随后提交 `b2e8620`（admin/container  panic 清理）与
+> `69f0e7d`（清零剩余生产 `unwrap()/expect()`）已把生产代码 `unwrap/expect`
+> 清到 **0**；当前 `scripts/unwrap-baseline.json` 的 `total` 为 `0`，
+> `python3 scripts/count_unwraps.py` 实测"基线 0 → 当前 0"。历史审计文档里出现的
+> "70 处"只属于各自当时的快照，**不代表当前状态**；现状一律以
+> `scripts/unwrap-baseline.json` 与 `count_unwraps.py` 输出为准。
+
+---
+
+## 九、文件体量门禁（2026-12-03 补）
+
+### 9.1 为什么还要单独卡"文件行数"
+
+前面的函数级指标（`>60` 行函数、`>100` 行函数、深嵌套、重复窗口、魔法数字）
+约束的是**单个函数**。它们有一个结构性盲区：**把大函数拆成一堆小函数，同时把
+逻辑继续堆在同一个文件里**，函数指标会全部达标，但文件仍是几千行的巨石。
+
+这种"小函数 + 巨石文件"的畸形结构同样有害：
+
+- **不可评审**：一次 diff 横跨上千行，reviewer 无法建立整体心智模型；
+- **diff 噪音与合并冲突集中**：多人改同一文件的不同函数，git 合并冲突概率高；
+- **定位与导航成本高**：符号都在一个文件里，跳转、搜索、按需编译都变慢；
+- **掩盖职责混装**：文件行数本身是"这个模块可能塞了多件事"的信号，和 P0-1
+  的 god object 问题互为表里。
+
+所以文件体量与函数体量是**互补**的两条轴：函数门禁管"单个函数是否过长"，
+文件门禁管"一个编译单元是否过大"。只奖励小函数会被"拆函数不拆文件"绕过，
+文件体量 ratchet 堵的正是这个口子。
+
+### 9.2 探针输出（`docs/bench/quality_probe.py`）
+
+在原有 `largest_files`（top20，仅展示）之外，新增三个字段，口径与函数指标
+完全一致——只统计生产代码（排除 `tests/` 目录、`#[cfg(test)]` 之后的模块、
+独立 `tests.rs`）：
+
+| 字段 | 内容 |
+|---|---|
+| `file_lines` | **全量** `{仓库相对路径: 生产行数}`，ratchet 逐文件比较的唯一真相 |
+| `files_over_800` | 生产行数 `> 800` 的文件，按行数降序 |
+| `files_over_1200` | 生产行数 `> 1200` 的文件，按行数降序 |
+| `largest_files` | 保留 top20 展示（历史基线也只有它） |
+
+阈值是启发式：`800` 行以上评审/定位成本显著上升，`1200` 行属于明显巨石、
+应优先按职责拆目录。阈值常量在探针 `FILE_LARGE_LINES` / `FILE_HUGE_LINES`。
+
+### 9.3 门禁规则（`scripts/quality-gate.py`）
+
+文件体量纳入"只许变好"的 ratchet，与函数指标共用同一套 `--slack` /
+`--update` / `--explain` / 豁免机制：
+
+1. **绝对结构线（硬门槛，`--slack` 不豁免）**：文件新越过 `800` / `1200` 行阈值
+   即失败；在提供完整清单的基线下，基线没有的新文件出生即超过 `800` / `1200`
+   也失败（"新增超限文件"）。
+2. **增量膨胀（可被 `--slack` 放宽）**：基线已跟踪文件的净增长超过
+   `FILE_GROWTH_LINES`（默认 `50`）行即失败；`--slack N` 把容差加到 `50+N`。
+   已经越过绝对线的文件若同时增长，只报绝对线一条，不重复计数。
+3. **全量模式**：`base` 为 `docs/bench/quality-baseline.json`。新基线含全量
+   `file_lines`，逐文件精确比较；旧基线只有 top20 `largest_files`，此时逐文件
+   增长比对只覆盖 top20，且**不**把 top20 之外的既有文件误判成"新增"（旧基线
+   无法区分新文件与 top20 外旧文件），并在输出里提示待 `--update` 刷新。
+4. **`--diff` 模式**：沿用现有 base worktree 机制，把**同一份改动文件列表**分别
+   喂给 HEAD 与 base 探针，做同文件集比较；base 侧不存在的新增文件只受
+   `800/1200` 绝对阈值约束（与函数名单比对的既有约定一致）。
+5. **豁免**：确需临时豁免某文件的体量退化，在
+   `docs/bench/quality-allowlist.json` 的 `"file_size"` 数组登记仓库相对路径并写
+   理由；拆分落地后应移除。`--explain` 已补充上述口径。
+
+`--update` 与常规比对共用同一套**净值口径**（`net_metric_value()`）：基线 JSON
+里的标量指标存的是净值（写盘时把探针原始值减去当时 allowlist 豁免条数），检查时
+当前原始值也先减去当前豁免条数得到净值再与基线净值比较；豁免条数只从当前值扣减、
+不回改基线。`--update` 仅在标量净值没有变差时把当前探针快照写回基线（标量落净值，
+`file_lines`/`largest_files`/`long_fn_keys` 等其余字段原样保留）；文件体量的逐
+文件结构比较在常规门禁运行时生效，基线刷新是拆分落地后的显式人工动作。
+
+### 9.4 基线刷新纪律与 2026-12-03 收尾刷新
+
+`docs/bench/quality-baseline.json` 仍是 2026-11-24 第六轮收紧时的口径
+（`largest_files` 仅 top20、无 `file_lines`）。当前四个巨石与 admin 目录化拆分
+正在并发进行（例如 `crates/rtc/src/room.rs` 拆成 `crates/rtc/src/room/`、
+`crates/admin/src/{commerce,identity,jobs,publishing}.rs` 已目录化），**本轮不运行
+`quality-gate.py --update`**，避免把拆分中途的瞬时行数固化成新基线。
+
+因此 2026-12-03 跑全量 `python3 scripts/quality-gate.py` 会因文件体量如实报红
+（部分旧巨石相对旧 top20 基线增长、拆分中的目录化子模块进入 `>800` 清单等），
+这是"拆分进行中"的预期差异：**不放宽基线、不手改基线、不把瞬时值 `--update`
+进去**。待拆分落地、全量门禁稳定后，统一执行一次 `--update`，届时全量
+`file_lines` 生效，逐文件增长比对从 top20 扩到全部生产文件。
+
+**2026-12-03 收尾刷新（四个巨石拆分落地后）**：本批基线已刷新，四个巨石
+`crates/rtc/src/room.rs`（拆为 `crates/rtc/src/room/` 目录，最大 602 行）、
+`crates/net/src/mq_hub.rs`（拆为 `crates/net/src/mq_hub/` 目录，最大 625 行）、
+`server/src/lib.rs`（60 行）、`crates/admin/src/g14.rs`（拆为 `crates/admin/src/g14/`
+目录，最大 374 行）均已拆到 `<800`；其余 27 个 `>800` 存量文件随本次 `--update`
+以当前行数写入 `file_lines` 基线，按 ratchet **冻结**——允许继续存在，但净增长超过
+`50` 行（`--slack` 可加）或新越过 `800/1200` 硬线即失败，**不**靠往 `file_size`
+白名单塞路径来放行。刷新后全量 `python3 scripts/quality-gate.py` 退出码为 0。
+另：`dup_windows` 原始 7 条中有 3 条是 allowlist 里 identity/relations 存储错误枚举
+镜像的历史豁免（`crates/features/identity/src/lib.rs` ↔
+`crates/features/relations/src/lib.rs`），扣减后净值 4，与基线 4 持平，并非本次拆分
+引入的重复。
+
+### 9.5 与 unwrap 护栏的关系
+
+`scripts/count_unwraps.py` 用 `rglob("*.rs")` 递归扫描 `crates/`、`server/src`、
+`ui/src-tauri/src`，目录化后的子模块（实测 `crates/admin/src/commerce/service.rs`
+等 18 个嵌套文件）天然在扫描范围内，不会因路径从 `foo.rs` 变成 `foo/mod.rs`
+而漏扫；`tests/`、`examples/`、`benches/`、独立 `tests.rs` 与 `#[cfg(test)]`
+整项仍按既有口径排除。当前 `unwrap-baseline.json` 为 `total: 0`，CI 的
+`--fail-on-increase` 持续守底。

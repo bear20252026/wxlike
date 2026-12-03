@@ -1,0 +1,291 @@
+//! 环境变量与基础设施构建：平台选项、MQ 路由、搜索索引、视频域状态/策略。
+//!
+//! 从原 `server/src/lib.rs` 按职责拆出；`non_empty_env`/`sidecar_dir` 经
+//! `pub(crate) use` 留在 crate 根，供既有 `*_mount.rs` 以 `crate::` 引用。
+
+use std::sync::Arc;
+
+use wxlike_core::Store;
+use wxlike_platform::{AccountSessions, PlatformState};
+
+use crate::media_mount;
+
+/// 视频域的存储与策略（控制面认证/配额/回调白名单归 issue #7 #8）。
+///
+/// 忘了装认证器的后果是"视频控制面不可用"，不是"谁都能用"——
+/// 所以这一句留在组合根里，而不是塞进 `wxlike_video` 的默认值。
+pub(crate) fn build_video_state(
+    db_path: Option<&str>,
+    platform: &PlatformState,
+) -> wxlike_video::VideoState {
+    wxlike_video::VideoState {
+        store: wxlike_video::VideoStore::new(sidecar_dir(db_path, "video"))
+            .with_policy(video_policy_from_env(platform.clone())),
+    }
+}
+
+/// 平台选项：三条凭据都**没有公开默认值**。
+///
+/// 推流密钥没配就随机生成（重启后旧 token 失效，可接受——它本来就是短期的）；
+/// 管理面与视频回调没配就是**关闭**，不是"放行"。默认值等于把这三件事一起敞开。
+///
+/// `WXLIKE_MEDIA_SECRET` 此前只是 `PlatformOptions::media_signing_key` 的
+/// **文档承诺**（`crates/platform/src/lib.rs:150` 写着"多实例部署必须用它配成
+/// 同一个值"），全仓 grep 零命中 = 从来没人读过它。现在它同时喂两个面：
+/// platform 的 `/api/media/{id}/url` 短期链接与 #295 挂上来的 media 域。
+pub(crate) fn platform_options_from_env() -> wxlike_platform::PlatformOptions {
+    let mut options = wxlike_platform::PlatformOptions::default();
+    match std::env::var("WXLIKE_LIVE_INGEST_SECRET") {
+        Ok(secret) if !secret.is_empty() => options.live_ingest_secret = secret,
+        _ => {
+            options.live_ingest_secret = wxlike_platform::random_hex(32);
+            tracing::warn!(
+                "WXLIKE_LIVE_INGEST_SECRET 未设置：已生成本次启动的随机密钥（重启后旧推流 token 失效）"
+            );
+        }
+    }
+    // 空 = 交给平台 `normalize_options` 随机化；短密钥由
+    // `media_mount::assemble` 拒绝装配（见 media_mount.rs）。
+    options.media_signing_key = non_empty_env(media_mount::SECRET_ENV).unwrap_or_default();
+    options.admin_token = non_empty_env("WXLIKE_ADMIN_TOKEN");
+    options.video_callback_token = non_empty_env("WXLIKE_VIDEO_CALLBACK_TOKEN");
+    options
+}
+
+/// 读一个"配了就用、没配就是 `None`"的环境变量；空串与纯空白算没配。
+pub(crate) fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// 与数据库同级的子目录（`<db 所在目录>/<name>`）；内存库给一个唯一临时目录。
+///
+/// 两处（搜索索引、视频对象）原本各写了一遍"pop 再 join"，改动时容易只改一处。
+pub(crate) fn sidecar_dir(db_path: Option<&str>, name: &str) -> std::path::PathBuf {
+    match db_path {
+        Some(path) => {
+            let mut dir = std::path::PathBuf::from(path);
+            dir.pop();
+            dir.join(name)
+        }
+        None => {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            std::env::temp_dir().join(format!(
+                "wxlike-{name}-{}-{}-{}",
+                std::process::id(),
+                wxlike_core::types::now_ms(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ))
+        }
+    }
+}
+
+/// 打开搜索索引，并把写侧挂到 store 的 append 监听上。
+///
+/// 读侧**不静默降级到内存索引**：那会让搜索"看着能用、结果全空"，与写侧
+/// 刻意返回错误而不是 panic 的策略矛盾。索引打不开就是配置/磁盘问题，必须
+/// 启动失败。
+pub(crate) fn build_search(
+    db_path: Option<&str>,
+    store: &Store,
+) -> anyhow::Result<Arc<wxlike_search::SearchIndex>> {
+    // P3 ADR-22: the Tantivy writer runs in its own thread (commit/fsync off the
+    // gateway path — blocking the hub on a search commit stalled deliveries in
+    // testing); the query side is a read-only replica whose reader reloads
+    // before each search, so a committed batch is visible.
+    let search_dir = sidecar_dir(db_path, "search-index");
+    let search: Arc<wxlike_search::SearchIndex> = Arc::new(
+        wxlike_search::SearchIndex::open_query(&search_dir)
+            .map_err(|e| anyhow::anyhow!("open tantivy query index at {search_dir:?}: {e}"))?,
+    );
+
+    struct Indexer(wxlike_search::IndexerHandle);
+    impl wxlike_core::store::AppendListener for Indexer {
+        fn on_append(&self, conv_id: &str, seq: i64, env: &wxlike_core::Envelope) {
+            // searchable text = the preview line (all kinds have one);
+            // recall filtering happens at query time against the store
+            let text = env.body.preview_text();
+            if text.trim().is_empty() {
+                return;
+            }
+            self.0.submit(conv_id, seq, &env.sender, text);
+        }
+    }
+    // the writer thread owns its own index instance on the same directory
+    // (tantivy allows exactly one writer per directory)
+    let writer_index = wxlike_search::SearchIndex::open_writer(&search_dir)
+        .map_err(|e| anyhow::anyhow!("open tantivy writer at {search_dir:?}: {e}"))?;
+    store.set_append_listener(Arc::new(Indexer(wxlike_search::IndexerHandle::spawn(
+        writer_index,
+    ))));
+    Ok(search)
+}
+
+/// 视频控制面的认证器：**平台会话表就是真相**。
+///
+/// 与 hub 的 `SessionAuth` 同一份凭据、同一个 `lookup_token`——视频面不该有
+/// 第二套"谁能上传"的答案。认 `Authorization: Bearer <token>`。
+struct SessionVideoAuth {
+    platform: PlatformState,
+}
+
+impl wxlike_video::VideoAuth for SessionVideoAuth {
+    fn caller(&self, headers: &axum::http::HeaderMap) -> Option<String> {
+        let token = headers
+            .get(axum::http::header::AUTHORIZATION)?
+            .to_str()
+            .ok()?
+            .strip_prefix("Bearer ")?
+            .trim();
+        if token.is_empty() {
+            return None;
+        }
+        match self.platform.lookup_token(token) {
+            Ok(found) => found,
+            Err(err) => {
+                // 库坏了不等于"凭据有效"：拒绝并留日志（与 hub 同一约定）
+                tracing::error!(error = %err, "lookup_token failed during video auth");
+                None
+            }
+        }
+    }
+}
+
+/// 视频控制面策略：认证器 + 回调白名单（都是运维配置，不是用户输入）。
+///
+/// - `WXLIKE_VIDEO_CALLBACK_ALLOW=host1,host2`：允许客户端把回调发到这些主机。
+///   **不配就是不允许**——回调是服务端发起的出站请求，默认放开等于把内网
+///   探测能力借给任何能提交作业的人。
+/// - `WXLIKE_VIDEO_CALLBACK_ALLOW_PRIVATE=1`：额外允许私网/回环目标（本地联调）。
+fn video_policy_from_env(platform: PlatformState) -> wxlike_video::VideoPolicy {
+    let hosts: Vec<String> = non_empty_env("WXLIKE_VIDEO_CALLBACK_ALLOW")
+        .map(|raw| {
+            raw.split(',')
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let callbacks = wxlike_video::CallbackPolicy::allow_hosts(hosts)
+        .allow_private(non_empty_env("WXLIKE_VIDEO_CALLBACK_ALLOW_PRIVATE").as_deref() == Some("1"))
+        // 与平台侧的 `/api/video/callback` 用同一个共享令牌：不配对配置的话
+        // 回调会一直 401（平台侧"未配置令牌 = 接口关闭"）。
+        .with_token(non_empty_env("WXLIKE_VIDEO_CALLBACK_TOKEN"));
+    wxlike_video::VideoPolicy::default()
+        .with_auth(std::sync::Arc::new(SessionVideoAuth { platform }))
+        .with_callbacks(callbacks)
+}
+
+/// The NatsRoutes table shares the backend's JetStream context.
+#[cfg(feature = "nats")]
+fn mq_context(mq: &wxlike_mq::nats_backend::NatsMq) -> async_nats::jetstream::Context {
+    mq.context()
+}
+
+/// `WXLIKE_MQ_MAX_BACKLOG` 的解析规则：空值/非数字/0 都退回默认值。
+///
+/// 单独抽出来是为了跟 `redis` feature 解耦：默认构建（没有 redis）也要能编译
+/// 并单测这段规则，否则覆盖率门槛会把这几行判成“改动未被插桩”。
+#[cfg_attr(not(feature = "redis"), allow(dead_code))]
+fn mq_max_backlog_from(raw: Option<&str>, default: u64) -> u64 {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(default)
+}
+
+pub(crate) async fn build_mq_router(mq_mode: &str) -> anyhow::Result<wxlike_mq::MqRouter> {
+    match mq_mode {
+        "memory" => {
+            let mq = Arc::new(wxlike_mq::memory::MemoryMq::new());
+            let routes = wxlike_mq::memory::MemoryRoutes::new();
+            Ok(wxlike_mq::MqRouter::new(mq, routes))
+        }
+        "redis" => {
+            #[cfg(feature = "redis")]
+            {
+                let url = std::env::var("WXLIKE_REDIS_URL")
+                    .unwrap_or_else(|_| "redis://127.0.0.1:6379".into());
+                // H-35：所有 hub 队列的合计额度。超了就让 `publish` 直接失败，
+                // 由发送方承受背压；绝不靠裁剪已有条目腾地方。
+                let max_backlog = mq_max_backlog_from(
+                    std::env::var("WXLIKE_MQ_MAX_BACKLOG").ok().as_deref(),
+                    wxlike_mq::streams::DEFAULT_MAX_BACKLOG,
+                );
+                // Streams, not lists: entries stay pending until the hub has
+                // delivered them, and the reclaim patrol recovers what a dead
+                // hub left in flight.
+                let streams =
+                    wxlike_mq::streams::RedisStreamsMq::connect(&url, Some(&url_consumer(&url)))?
+                        .with_timeouts(5_000, wxlike_net::DEFAULT_CLAIM_IDLE_MS)
+                        .with_backlog_budget(max_backlog);
+                let streams = Arc::new(streams);
+                let routes = Arc::new(wxlike_mq::redis_backend::RedisRoutes::connect(&url)?);
+                Ok(wxlike_mq::MqRouter::with_reliable(
+                    streams.clone(),
+                    routes,
+                    streams,
+                ))
+            }
+            #[cfg(not(feature = "redis"))]
+            {
+                anyhow::bail!("server built without --features redis; rebuild with: cargo build -p wxlike-server --features redis")
+            }
+        }
+        "nats" => {
+            #[cfg(feature = "nats")]
+            {
+                let url =
+                    std::env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into());
+                let mq = Arc::new(wxlike_mq::nats_backend::NatsMq::connect(&url).await?);
+                let routes =
+                    Arc::new(wxlike_mq::nats_backend::NatsRoutes::connect(&mq_context(&mq)).await?);
+                Ok(wxlike_mq::MqRouter::with_reliable(mq.clone(), routes, mq))
+            }
+            #[cfg(not(feature = "nats"))]
+            {
+                anyhow::bail!("server built without --features nats; rebuild with: cargo build -p wxlike-server --features nats")
+            }
+        }
+        other => anyhow::bail!("unknown mq mode '{other}' (memory|redis|nats)"),
+    }
+}
+
+/// Consumer identity per Redis database, so two hubs on one Redis are
+/// distinguishable in XPENDING output.
+///
+/// AR-2/H-10 (audit round 4): the URL itself is deliberately NOT part of the
+/// name — Redis connection strings carry the password (`redis://:pw@host`),
+/// and consumer names surface in XINFO CONSUMERS / XPENDING output and slow
+/// logs. A short SHA-8 of the URL keeps per-database distinctness without
+/// ever printing the credentials.
+#[cfg(feature = "redis")]
+fn url_consumer(url: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let hash = hex::encode(&Sha256::digest(url.as_bytes())[..4]);
+    format!("hub-{hash}-pid-{}", std::process::id())
+}
+
+#[cfg(test)]
+mod mq_budget_tests {
+    use super::mq_max_backlog_from;
+
+    #[test]
+    fn backlog_env_falls_back_to_the_default() {
+        assert_eq!(mq_max_backlog_from(None, 200_000), 200_000);
+        // 空串、纯空白、非数字、0 都算“没配”，不能把预算配成 0 把发送全禁掉
+        assert_eq!(mq_max_backlog_from(Some(""), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("   "), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("lots"), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("0"), 200_000), 200_000);
+        assert_eq!(mq_max_backlog_from(Some("-5"), 200_000), 200_000);
+    }
+
+    #[test]
+    fn backlog_env_accepts_a_trimmed_number() {
+        assert_eq!(mq_max_backlog_from(Some("5000"), 200_000), 5_000);
+        assert_eq!(mq_max_backlog_from(Some(" 5000\n"), 200_000), 5_000);
+        assert_eq!(mq_max_backlog_from(Some("1"), 200_000), 1);
+    }
+}

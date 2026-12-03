@@ -1,0 +1,306 @@
+//! 组合根：`Stack`/`StackOptions`、`start_stack` 编排、后台 worker 与 HTTP 服务生命周期。
+//!
+//! 从原 `server/src/lib.rs` 按职责拆出；hub 装配与平台适配器在 [`hub`]。
+
+use std::sync::Arc;
+
+use axum::Router;
+use wxlike_core::Store;
+use wxlike_net::HubHandle;
+use wxlike_platform::{Platform, PlatformState};
+
+use crate::env::{build_mq_router, build_search, build_video_state, platform_options_from_env};
+use crate::feature_apps::{build_app, FeatureApps};
+use crate::history::HistoryDeps;
+use crate::{ai_mount, commerce_mount, discover_mount, discovery_mount, media_mount, mini_mount};
+
+mod hub;
+use hub::{build_hub, drain_governance_disconnects, HubSink};
+
+/// A running stack: one QUIC hub + one HTTP router over one SQLite file.
+pub struct Stack {
+    pub platform: PlatformState,
+    pub store: Arc<Store>,
+    /// G06/N7：支付/账本域句柄。集成测试用它创建意图、签名回调、独立 SQL 取证。
+    pub commerce: Arc<wxlike_commerce::Commerce>,
+    pub hub: HubHandle,
+    /// M-11（#32）：hub 常驻钩子（`MqHub::leak` 的返回物）。hub 本体泄漏
+    /// 到进程退出（与原 `mem::forget` 语义一致，ops_recovery 这类依赖
+    /// Drop 停 hub 的测试不受影响）；优雅停机时经它从路由表注销本 hub——
+    /// 多节点下别的 hub 不再向死地址投递。
+    hub_lease: wxlike_net::HubLease,
+    pub http_addr: std::net::SocketAddr,
+    pub quic_addr: std::net::SocketAddr,
+    /// 监听端口上跑的**同一个** Router（`Router: Clone`，克隆的是同一套餐）。
+    /// 集成测试可以直接 `tower::oneshot` 它，这样"打进真实组合根"不需要
+    /// 再起一次进程，也不会出现"测试自己拼了一个近似 app"的假绿。
+    pub app: Router,
+    /// 通知 HTTP 服务停止接新连接并排空在飞请求。
+    shutdown: tokio::sync::watch::Sender<bool>,
+    http_task: tokio::task::JoinHandle<()>,
+    /// G02-09/ M-36：治理断连命令的后台消费者。保留句柄是为了停机时
+    /// 明确 abort，而不是把任务留成不可追踪的 detached 状态。
+    governance_task: tokio::task::JoinHandle<()>,
+}
+
+impl Stack {
+    /// 优雅关闭：停止接新请求 → 等在飞请求完成（上限 `grace`）→ WAL 落盘。
+    ///
+    /// 调用方拿到信号（SIGTERM/SIGINT）后调它，然后正常退出进程。
+    /// QUIC hub 与 MQ 不单独拆——进程退出时一并回收；这里保证的是
+    /// **HTTP 请求不被腰斩**与**SQLite 干净落盘**这两件会留下可见损坏的事。
+    pub async fn shutdown(self, grace: std::time::Duration) {
+        let _ = self.shutdown.send(true);
+        match tokio::time::timeout(grace, self.http_task).await {
+            Ok(Ok(())) => tracing::info!("http 已排空并停止"),
+            Ok(Err(err)) => tracing::warn!(%err, "http 任务异常结束"),
+            Err(_) => tracing::warn!(
+                "在 {:?} 内没排空完，强制退出（未完成的请求会被切断）",
+                grace
+            ),
+        }
+        // M-11：HTTP 排空后注销 hub 路由（MQ 侧其他节点立刻停止向本 hub
+        // 投递），再做 WAL 落盘——顺序保证停机窗口内不再产生新的投递需求。
+        // hub 本体随进程退出回收（泄漏常驻是刻意语义，见 HubLease 注释）。
+        if let Err(err) = self.hub_lease.unregister().await {
+            tracing::warn!("hub unregister on shutdown failed: {err:#}");
+        }
+        self.governance_task.abort();
+        self.platform.checkpoint_wal();
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StackOptions {
+    pub hub_id: String,
+    /// `None` = in-memory (tests, demos).
+    pub db_path: Option<String>,
+    /// "memory" | "redis"
+    pub mq_mode: String,
+    pub http_bind: std::net::SocketAddr,
+    pub quic_bind: std::net::SocketAddr,
+}
+
+impl Default for StackOptions {
+    fn default() -> Self {
+        Self {
+            hub_id: "hub-1".into(),
+            db_path: None,
+            mq_mode: "memory".into(),
+            http_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            quic_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+        }
+    }
+}
+
+/// Boots the whole stack on the given binds (OS-assigned ports with `:0`).
+///
+/// 进程级的后台作业循环：**谁在推进那些只入队的表**。
+///
+/// 集中成一个函数有两个理由，都不是审美：
+/// ① `start_stack` 已经贴着质量闸门的函数长度上限（`>60 行` 是硬基线，
+///    只许变好、不许 `--update` 放宽），把四条循环摊进它中间会把它推过线；
+/// ② 这四条同构决定的**相互关系**才是要读的东西——它们不是各拍一个数：
+///    对账（300s）故意比红包清扫（60s）疏，是为了不与大表扫描抢锁；
+///    导出/注销（30s）比清扫密、比对账疏，因为两个面都是"一次做成、重试无收益"。
+///
+/// 句柄交给调用方攥着（`let _workers = …`）：这些循环都活到进程结束，
+/// 但句柄在手里，将来加停机钩子时有处可接——M-11 补的就是这种东西
+/// （原先 hub 是裸 `mem::forget`，注销无门）。
+fn spawn_background_workers(
+    platform: &PlatformState,
+    media: &Arc<wxlike_media::MediaService>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    use std::time::Duration;
+    // 写成"一条数组、每条上面挂它自己的理由"，而不是 `Vec::new()` + 四次 `push`：
+    // clippy 的 `vec_init_then_push` 会拦后者，而这里四条本来就是要一起读完的。
+    [
+        // 红包清扫 60s 一轮。对账不通过时由 reconcile 内部写审计并打日志，
+        // 运营看板读 reconcile_runs。
+        wxlike_platform::spawn_redpacket_sweeper(platform.clone(), Duration::from_secs(60)),
+        // 对账 300s 一轮：**故意比清扫疏**，避免与大表扫描抢锁。
+        wxlike_platform::spawn_reconciler(platform.clone(), Duration::from_secs(300)),
+        // G02-05（#114）`worker_mount` 的执行。**不起这条循环，`identity_job`
+        // 在真实进程里永远停在 queued**——集成测试之所以绿，是因为它们直接调
+        // `run_account_jobs()`，那不等于运行中的进程里有执行者。
+        wxlike_platform::spawn_account_job_worker(platform.clone(), Duration::from_secs(30)),
+        // G04（#295 挂载之后才暴露的同形问题）：`POST /api/v1/jobs` 只把转码作业
+        // 写进 `media_job`，而此前全仓 `run_due_jobs` 的调用方**只有测试**。
+        // 单轮最多 4 个；循环内部每轮走 `spawn_blocking`，因为 `execute_job`
+        // 要等 ffmpeg 子进程，压在 async 上会占住 worker 线程。
+        Arc::clone(media).spawn_job_worker(Duration::from_secs(10), 4),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// G07 孤岛接线后的进程级清理循环（integration-requests/G07 登记的 job）：
+/// 扫码支付 nonce 过期清理 + 识别结果 TTL 清理，都是每分钟一轮。
+/// 句柄交给调用方攥着（与 `spawn_background_workers` 同一口径）。
+fn spawn_g07_workers(
+    discovery: &discovery_mount::DiscoveryMount,
+    ai: &ai_mount::AiMount,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let nonces = discovery.nonces_handle();
+    let nonce_worker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            nonces.prune(wxlike_core::types::now_ms() as i64);
+        }
+    });
+    vec![
+        nonce_worker,
+        ai.spawn_purge_worker(std::time::Duration::from_secs(60)),
+    ]
+}
+
+/// 起栈。
+///
+/// 这个函数只做**编排**：读配置 → 开存储 → 起 hub → 拼路由 → 起 HTTP。
+/// 每一步的细节都在下面几个 `build_*` 里，改一步不用在 200 行里找位置。
+pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
+    let router = build_mq_router(&opts.mq_mode).await?;
+    let platform =
+        Platform::open_with(opts.db_path.as_deref(), platform_options_from_env())?.shared();
+
+    let store = Arc::new(Store::open(opts.db_path.as_deref())?);
+    let mailbox = Arc::new(wxlike_message::MessageStore::open(opts.db_path.as_deref())?);
+    let offline = wxlike_net::offline::SqliteOffline::open(opts.db_path.as_deref(), 5_000)?;
+    let search = build_search(opts.db_path.as_deref(), &store)?;
+    let video_state = build_video_state(opts.db_path.as_deref(), &platform);
+
+    let hub = build_hub(&opts, router, &store, &mailbox, offline, &platform).await?;
+    let quic_addr = hub.local_addr()?;
+    let handle = hub.handle();
+
+    // M-36：平台治理端口（封禁/撤销会话/撤销设备）必须真正接到 hub。
+    // 只删除 sessions 行不够：一个 idle 的 WS/QUIC 连接不会收到下一帧，
+    // 于是"后台封了、前端还收消息"会一直持续到它自己断开。
+    let (governance_sink, governance_rx) = wxlike_platform::ChannelGovernanceSink::new();
+    platform.set_governance_sink(Arc::new(governance_sink));
+    let governance_task = tokio::spawn(drain_governance_disconnects(handle.clone(), governance_rx));
+    platform.set_event_sink(Arc::new(HubSink(handle.clone())));
+    // M-11：hub 泄漏常驻 + 停机钩子（原先裸 mem::forget，注销无门）
+
+    let deps = Arc::new(HistoryDeps {
+        platform: platform.clone(),
+        store: store.clone(),
+        mailbox: mailbox.clone(),
+        hub: handle.clone(),
+        search,
+    });
+    // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
+    let (feature, commerce) = assemble_apps(&platform, opts.db_path.as_deref()).await?;
+    let app = build_app(
+        opts.hub_id.clone(),
+        quic_addr,
+        platform.clone(),
+        video_state,
+        handle.clone(),
+        deps,
+        feature,
+    );
+    let (http_addr, shutdown_tx, http_task) = serve_http(opts.http_bind, app.clone()).await?;
+
+    let hub_lease = hub.leak();
+    Ok(Stack {
+        platform,
+        store,
+        commerce,
+        hub: handle,
+        hub_lease,
+        app,
+        http_addr,
+        quic_addr,
+        shutdown: shutdown_tx,
+        http_task,
+        governance_task,
+    })
+}
+
+/// 各功能域的装配：装表（幂等）、拼路由、起清理作业。返回 [`FeatureApps`]
+/// 与 commerce 句柄（作业循环与 `/health` 还要用它）。
+async fn assemble_apps(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+) -> anyhow::Result<(FeatureApps, Arc<wxlike_commerce::Commerce>)> {
+    // #295：media 域装一次 = 顺带把 M009 打到平台那个库里（MediaDb::open 幂等建表）。
+    let (media_app, media_service) = media_mount::assemble(platform, db_path)?;
+    let discover_app = discover_mount::assemble(platform, db_path).await?;
+    let mini_app = mini_mount::assemble(platform, db_path)?;
+    // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
+    let (commerce_app, commerce) = commerce_mount::assemble(platform, db_path)?;
+    // G07/第四轮审计：发现域（扫码/附近/摇一摇）与识物/翻译域进组合根。
+    // 状态是进程内的（域实现即内存态）；视觉/翻译无供应商凭据 → 诚实拒绝面。
+    let discovery_mount = discovery_mount::assemble(platform)?;
+    let ai_mount = ai_mount::assemble(platform);
+
+    // 作业句柄 drop 即 detach，任务照常跑；这里不保存返回值。
+    spawn_background_workers(platform, &media_service);
+    // G06-02/03/04 的 jobs：支付意图到期、转账/红包 24h 退回、processing 提现
+    // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
+    commerce_mount::spawn_commerce_workers(Arc::clone(&commerce));
+    // G07 契约登记的两个清理 job：过期 nonce / 过期识别结果（每分钟一轮）。
+    spawn_g07_workers(&discovery_mount, &ai_mount);
+
+    Ok((
+        FeatureApps {
+            media: media_app,
+            discover: discover_app,
+            mini: mini_app,
+            commerce: commerce_app,
+            discovery: discovery_mount.router,
+            ai: ai_mount.router,
+        },
+        commerce,
+    ))
+}
+
+/// 起 HTTP 服务并返回（地址、停机信号、任务句柄）。
+async fn serve_http(
+    bind: std::net::SocketAddr,
+    app: Router,
+) -> anyhow::Result<(
+    std::net::SocketAddr,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+)> {
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    let http_addr = listener.local_addr()?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let http_task = tokio::spawn(serve_http_loop(listener, app, shutdown_rx));
+    Ok((http_addr, shutdown_tx, http_task))
+}
+
+/// 跑 HTTP 服务直到收到停机信号。
+async fn serve_http_loop(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    // with_graceful_shutdown：收到信号后不再 accept，已建立的连接把
+    // 手头请求处理完。没有它，launchd 的 SIGTERM 会直接切断在飞请求。
+    //
+    // 注意：发送端全部被 drop（例如调用方直接丢掉 Stack）时 `changed()`
+    // 返回 Err。那**不是**停止请求——测试与嵌入式用法会丢掉 Stack 但
+    // 希望服务继续跑。只有真正收到 `true` 才停。
+    let stop = async move {
+        while shutdown_rx.changed().await.is_ok() {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    };
+    // `into_make_service_with_connect_info` 让 handler 能拿到**真实对端地址**：
+    // 限流的来源默认用它，而不是客户端可伪造的 `x-forwarded-for`（issue #19）。
+    if let Err(err) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop)
+    .await
+    {
+        eprintln!("[wxlike-server] http serve failed: {err}");
+    }
+}

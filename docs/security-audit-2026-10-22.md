@@ -17,7 +17,7 @@
 > #57（MQ `register_hub` 未接线）、#58（SFU `join` 无鉴权）、#59（STUN `pad4`）、
 > #60（admin 3xx 语义）、#61（`limits` 名不副实 + CI 缺 audit）。
 
-> 第三轮独立审计。前两轮见 `docs/audit-report.md`、`docs/audit-progress.md` 与 issue #3–#22。
+> 第三轮独立审计。前两轮见 `docs/audit-report.md`、`docs/archive/audit-progress.md` 与 issue #3–#22。
 > 本报告只记录**可复现的增量发现**，每条都给出文件与行号；无法在代码中复现的猜测一律不写入。
 
 ## 0. 审计基线

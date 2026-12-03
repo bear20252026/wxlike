@@ -66,8 +66,8 @@ hub 投递失败时源 outbox 已经显示“已送达”，patrol 不会再补�
 
 ## 后续与收口
 
-- **设备级离线补发**：`docs/audit-h35-device-inbox.md`。
-- **Redis Streams 全局 backlog 预算**：`docs/audit-h35-global-backlog.md`。
+- **设备级离线补发**：`docs/archive/audit-h35-device-inbox.md`。
+- **Redis Streams 全局 backlog 预算**：`docs/archive/audit-h35-global-backlog.md`。
 - **广播语义**：只覆盖在线连接，离线靠信箱/历史补拉，已由用例钉住。
-- H-35 已整体关闭，见 `docs/audit-h35-closure.md`。
+- H-35 已整体关闭，见 `docs/archive/audit-h35-closure.md`。
 

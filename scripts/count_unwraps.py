@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """#53 防回潮：统计非测试生产代码里的 unwrap()/expect()，并与基线做 diff。
 
-背景见 `docs/audit-progress.md` 与 issue #53。逐处清理完不等于以后不会长回来：
+背景见 `docs/archive/audit-progress.md` 与 issue #53。逐处清理完不等于以后不会长回来：
 下一轮并行开发只要在请求路径上顺手写一个 `unwrap()`，计数就会原样反弹。
 这个脚本负责把反弹**看见**——默认非阻断，计数回潮时退出码仍是 0：
 
@@ -48,14 +48,21 @@ UNWRAP_RE = re.compile(r"\.unwrap\s*\(\s*\)")
 EXPECT_RE = re.compile(r"\.expect\s*\(")
 
 
-def rust_files() -> list[str]:
+def rust_files(repo_root: pathlib.Path | None = None) -> list[str]:
+    """列出受扫描的生产 ``.rs`` 文件（repo 相对路径，排序）。
+
+    ``repo_root`` 仅用于自测注入临时仓库根；生产调用用默认 :data:`ROOT`。
+    用 ``rglob`` 递归遍历，因此目录化拆分（``foo.rs`` → ``foo/mod.rs`` +
+    ``foo/*.rs``）后新增的子模块文件不会因路径变化而漏扫。
+    """
+    root = repo_root or ROOT
     found: list[str] = []
-    for root in ROOTS:
-        base = ROOT / root
+    for sub in ROOTS:
+        base = root / sub
         if not base.exists():
             continue
         for path in base.rglob("*.rs"):
-            rel = path.relative_to(ROOT).as_posix()
+            rel = path.relative_to(root).as_posix()
             parts = set(rel.split("/"))
             if parts & SKIP_DIRS or rel in TEST_ONLY_FILES or path.name == "tests.rs":
                 continue

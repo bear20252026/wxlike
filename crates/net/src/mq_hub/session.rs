@@ -1,0 +1,625 @@
+//! 单连接会话：入站泵、控制帧分派、断线收尾与客户端帧编排。
+
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use wxlike_core::types::NO_MSG_ID;
+use wxlike_core::Envelope;
+
+use crate::conn::PeerConn;
+use crate::proto::Negotiated;
+use crate::wire::WireFrame;
+
+use super::delivery::{content_recipients, fanout_content, flush_parked, persist_content};
+use super::guards::{
+    broadcast_shape_ok, check_replay, direct_members, direct_shape_ok, gate_content,
+    resolve_members, sender_allowed,
+};
+use super::handshake::{
+    acquire_preauth, authenticate_hello, confirm_hello, read_hello, register_connection,
+};
+use super::model::ConnId;
+use super::routing::{route_envelope, route_or_fanout};
+use super::state::{ConnCloser, HubState};
+
+pub(super) async fn serve_conn(
+    conn: quinn::Connection,
+    state: Arc<HubState>,
+) -> anyhow::Result<()> {
+    let peer_ip = conn.remote_address().ip();
+    let (send, recv) = conn.accept_bi().await.context("accept control stream")?;
+    serve_transport(
+        state,
+        PeerConn::quic(send, recv).with_peer_ip(peer_ip),
+        Some(ConnCloser::Quic(conn)),
+    )
+    .await
+}
+/// 一条已认证连接的身份切片（只借用，不复制字符串）。
+struct Session<'a> {
+    user_id: &'a str,
+    token: &'a str,
+    device_id: &'a str,
+    negotiated: Negotiated,
+}
+/// 订阅只记账，授权判定在 `handle_inbound` 的成员/策略检查里。
+async fn handle_subscribe(
+    state: &Arc<HubState>,
+    conn_id: ConnId,
+    user_id: &str,
+    scopes: &[String],
+) -> anyhow::Result<()> {
+    let mut subs = state.subscriptions.write().await;
+    let held = subs.entry(conn_id).or_insert(0usize);
+    if *held + scopes.len() > state.limits.max_subscriptions_per_conn {
+        state.metrics.limit_dropped("max_subscriptions_per_conn");
+        anyhow::bail!("subscription ceiling exceeded");
+    }
+    *held += scopes.len();
+    drop(subs);
+    tracing::debug!(hub = %state.hub_id, user = %user_id, conn = conn_id, scopes = scopes.len(), "v3 subscribe");
+    Ok(())
+}
+/// 客户端确认落库：退休 inflight、清离线行、推进设备信箱游标，再补发队列。
+async fn handle_stored_ack(
+    state: &Arc<HubState>,
+    conn: &PeerConn,
+    session: &Session<'_>,
+    conn_id: ConnId,
+    conv_id: &str,
+    stored_cursor: u64,
+) -> anyhow::Result<()> {
+    let retired = state.inflight.confirm(conn_id, conv_id, stored_cursor);
+    if retired.is_empty() {
+        return Ok(());
+    }
+    state.metrics.inflight_unacked(-(retired.len() as i64));
+    for p in &retired {
+        if let Err(err) = state.offline.ack(p.store_id, &p.claim_token).await {
+            eprintln!("[mq-hub] stored-ack retire {} failed: {err:#}", p.store_id);
+        }
+    }
+    // 信箱侧的设备游标：这条设备的"已落库"进度，与账号已读无关
+    if let Some(mailbox) = &state.mailbox {
+        if let Err(err) =
+            mailbox.stored_ack(session.user_id, session.device_id, conv_id, stored_cursor)
+        {
+            eprintln!("[mq-hub] stored_ack {conv_id}@{stored_cursor} failed: {err:#}");
+        }
+    }
+    // 窗口腾出来之后把还在队列里的补上（否则要等下一次重连）
+    let flushed = flush_parked(
+        state,
+        conn,
+        conn_id,
+        session.user_id,
+        session.device_id,
+        session.negotiated,
+    )
+    .await;
+    tracing::trace!(hub = %state.hub_id, user = %session.user_id, conv = %conv_id, stored_cursor, retired = retired.len(), flushed, "stored ack");
+    Ok(())
+}
+/// v3 断线续传：先补发离线队列，再按设备游标回一个缺口提示。
+async fn handle_resume(
+    state: &Arc<HubState>,
+    conn: &PeerConn,
+    session: &Session<'_>,
+    conn_id: ConnId,
+    conv_id: &str,
+    cursor: u64,
+) -> anyhow::Result<()> {
+    let flushed = flush_parked(
+        state,
+        conn,
+        conn_id,
+        session.user_id,
+        session.device_id,
+        session.negotiated,
+    )
+    .await;
+    let hint = state.mailbox.as_ref().and_then(|m| {
+        m.sync_hint(conv_id, session.user_id, session.device_id, cursor)
+            .ok()
+            .flatten()
+    });
+    if let Some((from_seq, to_seq, gap)) = hint {
+        conn.send_frame(
+            &WireFrame::Event {
+                conv_id: conv_id.to_string(),
+                from_seq,
+                to_seq,
+                gap,
+            }
+            .to_bytes()?,
+        )
+        .await
+        .context("send event hint")?;
+    }
+    tracing::debug!(hub = %state.hub_id, user = %session.user_id, conv = %conv_id, cursor, flushed, "v3 resume");
+    Ok(())
+}
+/// 处理控制帧；`Ok(Some(env))` 才是需要继续路由的内容帧。
+async fn dispatch_control(
+    state: &Arc<HubState>,
+    conn: &PeerConn,
+    session: &Session<'_>,
+    conn_id: ConnId,
+    wire: WireFrame,
+) -> anyhow::Result<Option<Envelope>> {
+    match wire {
+        WireFrame::Msg(env) => Ok(admit_content(state, session.user_id).await.then_some(env)),
+        WireFrame::Ping => Ok(None),
+        WireFrame::Hello { .. }
+        | WireFrame::HelloAck { .. }
+        | WireFrame::HelloReject { .. }
+        | WireFrame::ClientHello { .. } => {
+            // 重复握手帧：忽略。身份只在首帧建立，再声明一次不改变任何事实
+            Ok(None)
+        }
+        WireFrame::Subscribe { scopes } => {
+            handle_subscribe(state, conn_id, session.user_id, &scopes).await?;
+            Ok(None)
+        }
+        WireFrame::Ack {
+            conv_id,
+            stored_cursor,
+        } => {
+            handle_stored_ack(state, conn, session, conn_id, &conv_id, stored_cursor).await?;
+            Ok(None)
+        }
+        WireFrame::Resume { conv_id, cursor } => {
+            handle_resume(state, conn, session, conn_id, &conv_id, cursor).await?;
+            Ok(None)
+        }
+        WireFrame::Event { .. }
+        | WireFrame::Auth { .. }
+        | WireFrame::RoutedMsg { .. }
+        | WireFrame::DeliveryReceipt { .. } => {
+            // 服务端下行/ hub 间控制帧：客户端不得冒充
+            tracing::warn!(hub = %state.hub_id, user = %session.user_id, "server-only control frame from client; ignored");
+            Ok(None)
+        }
+    }
+}
+/// 用户级速率上限（G03-04 要求 3）：超了丢帧并计量，不把连接挂起（挂起等于
+/// 让攻击者占用任务）。
+async fn admit_content(state: &Arc<HubState>, user_id: &str) -> bool {
+    let allowed = {
+        let mut rates = state.user_rate.write().await;
+        match rates.get_mut(user_id) {
+            Some(bucket) => bucket.spend(wxlike_core::types::now_ms(), 1),
+            None => true,
+        }
+    };
+    if !allowed {
+        state.metrics.limit_dropped("max_msgs_per_user_per_min");
+        tracing::warn!(hub = %state.hub_id, user = %user_id, "inbound rate ceiling hit");
+    }
+    allowed
+}
+pub(super) async fn serve_transport(
+    state: Arc<HubState>,
+    conn: PeerConn,
+    closer: Option<ConnCloser>,
+) -> anyhow::Result<()> {
+    let conn_id = state
+        .next_conn
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let preauth = acquire_preauth(&state, &conn).await?;
+    let hello = read_hello(&state, &conn).await?;
+    let identity = authenticate_hello(&state, &conn, &hello).await?;
+    let user_id = identity.user_id.clone();
+    let generation =
+        register_connection(&state, &conn, conn_id, &user_id, &hello.device_id, closer).await?;
+    // Handshake is over: this connection no longer consumes the pre-auth
+    // budget, even if it later stays connected for hours.
+    drop(preauth);
+    if let Err(err) = confirm_hello(&state, &conn, &hello, &identity).await {
+        release_conn(&state, &user_id, conn_id, generation).await;
+        return Err(err);
+    }
+
+    let session = Session {
+        user_id: &user_id,
+        token: &hello.token,
+        device_id: &hello.device_id,
+        negotiated: hello.negotiated,
+    };
+    flush_parked(
+        &state,
+        &conn,
+        conn_id,
+        session.user_id,
+        session.device_id,
+        session.negotiated,
+    )
+    .await;
+
+    let res = pump_frames(&state, &conn, &session, conn_id).await;
+    release_conn(&state, session.user_id, conn_id, generation).await;
+    res
+}
+/// 入站读取结果：正常帧、对端正常断开。
+enum Incoming {
+    Frame(Vec<u8>),
+    End,
+}
+async fn next_incoming(state: &Arc<HubState>, conn: &PeerConn) -> anyhow::Result<Incoming> {
+    let frame = match conn.read_frame().await {
+        Ok(f) => f,
+        Err(err) => {
+            if is_disconnect(&err) {
+                return Ok(Incoming::End);
+            }
+            return Err(err);
+        }
+    };
+    if frame.len() > state.limits.max_frame_bytes {
+        state.metrics.limit_dropped("max_frame_bytes");
+        anyhow::bail!("inbound frame over the configured ceiling");
+    }
+    Ok(Incoming::Frame(frame))
+}
+/// 解码并做 v3 控制帧的世代校验；坏帧返回 `None`（静默跳过）。
+fn decode_wire(session: &Session<'_>, frame: &[u8]) -> anyhow::Result<Option<WireFrame>> {
+    let Ok(wire) = WireFrame::from_bytes(frame) else {
+        return Ok(None);
+    };
+    // v3 控制帧只属于已经协商出 v3 的连接；v2 对端发来它们说明实现有 bug，
+    // 静默忽略会把协议错误变成长期兼容层——直接断。
+    if session.negotiated.version < crate::proto::PROTOCOL_V3 && crate::proto::is_v3_control(&wire)
+    {
+        anyhow::bail!("v3 control frame on a v2 connection; closing");
+    }
+    Ok(Some(wire))
+}
+/// 心跳与每条入站帧都复查凭据：HTTP 那边退出登录/远程下线之后，
+/// 这条 QUIC/WS 连接最多只能再活一帧的时间（原来是一个心跳周期）。
+fn ensure_not_revoked(state: &Arc<HubState>, session: &Session<'_>) -> anyhow::Result<()> {
+    if state
+        .auth
+        .as_ref()
+        .is_some_and(|a| a.is_revoked(session.token))
+    {
+        tracing::info!(hub = %state.hub_id, user = %session.user_id, "credential revoked; closing long connection");
+        anyhow::bail!("credential revoked");
+    }
+    Ok(())
+}
+/// 入站主循环：读帧 → 校验 → 控制帧就地处理 / 内容帧交给 `handle_inbound`。
+async fn pump_frames(
+    state: &Arc<HubState>,
+    conn: &PeerConn,
+    session: &Session<'_>,
+    conn_id: ConnId,
+) -> anyhow::Result<()> {
+    loop {
+        let frame = match next_incoming(state, conn).await? {
+            Incoming::Frame(frame) => frame,
+            Incoming::End => break Ok(()),
+        };
+        let Some(wire) = decode_wire(session, &frame)? else {
+            continue;
+        };
+        ensure_not_revoked(state, session)?;
+        let Some(env) = dispatch_control(state, conn, session, conn_id, wire).await? else {
+            continue;
+        };
+        let started = std::time::Instant::now();
+        let outcome = handle_inbound(state, session.user_id, &env).await;
+        state.metrics.message_routed();
+        state.metrics.delivery_latency(started.elapsed());
+        tracing::trace!(
+            hub = %state.hub_id,
+            from = %session.user_id,
+            conv = %env.conv_id,
+            elapsed_us = started.elapsed().as_micros() as u64,
+            "envelope routed"
+        );
+        if let Err(err) = outcome {
+            eprintln!("[mq-hub] inbound error: {err:#}");
+        }
+    }
+}
+/// 一条连接结束时把它从 hub 摘掉（ADR-4 多设备：只摘自己，用户最后一条连接
+/// 消失才解绑路由）。**幂等**：主动撤销（[`HubHandle::disconnect_user`]）与
+/// 对端自然断开可能各调一次，重复调用必须是 no-op。
+async fn release_conn(state: &Arc<HubState>, user_id: &str, conn_id: ConnId, generation: u64) {
+    let keep_bound = drop_conn_registrations(state, user_id, conn_id).await;
+    if !keep_bound {
+        state.user_rate.write().await.remove(user_id);
+        if generation != 0 {
+            state.route_generations.write().await.remove(user_id);
+        }
+    }
+    // G03-02：这条连接写了但没被确认落库的帧，全部放回离线队列。
+    // 不释放就等于"已经交出去但没人收到"，正是本卡要避免的丢失窗口。
+    release_inflight(state, user_id, conn_id).await;
+    state.metrics.disconnected();
+    if keep_bound {
+        tracing::debug!(hub = %state.hub_id, user = %user_id, conn = %conn_id, "conn unbound (devices remain)");
+    } else {
+        tracing::debug!(hub = %state.hub_id, user = %user_id, "user unbound");
+        unbind_route(state, user_id, generation).await;
+    }
+}
+/// 摘掉这条连接的各种登记，返回"该用户是否还有别的连接"。
+pub(super) async fn drop_conn_registrations(
+    state: &Arc<HubState>,
+    user_id: &str,
+    conn_id: ConnId,
+) -> bool {
+    // 先清主动撤销侧的登记：`ConnCloser::Quic` 持有整个 `quinn::Connection`，
+    // 不在这里 drop 掉的话，连接对端永远收不到关闭（自然断开路径同样要走）。
+    state.conn_closers.write().await.remove(&conn_id);
+    state.conn_devices.write().await.remove(&conn_id);
+    let mut keep_bound = false;
+    {
+        let mut peers = state.peers.write().await;
+        if let Some(conns) = peers.get_mut(user_id) {
+            conns.remove(&conn_id);
+            if conns.is_empty() {
+                peers.remove(user_id);
+            } else {
+                keep_bound = true;
+            }
+        }
+    }
+    state.subscriptions.write().await.remove(&conn_id);
+    keep_bound
+}
+/// 未确认落库的帧放回离线队列。
+async fn release_inflight(state: &Arc<HubState>, user_id: &str, conn_id: ConnId) {
+    let owed = state.inflight.discard(conn_id);
+    if owed.is_empty() {
+        return;
+    }
+    state.metrics.inflight_unacked(-(owed.len() as i64));
+    for p in &owed {
+        if let Err(err) = state.offline.release(p.store_id, &p.claim_token).await {
+            eprintln!(
+                "[mq-hub] release on disconnect {} failed: {err:#}",
+                p.store_id
+            );
+        }
+    }
+    tracing::info!(hub = %state.hub_id, user = %user_id, conn = %conn_id, count = owed.len(), "unacked writes requeued");
+}
+/// 用户最后一条连接消失后解绑路由。
+async fn unbind_route(state: &Arc<HubState>, user_id: &str, generation: u64) {
+    let cleared = if generation == 0 {
+        let _ = state
+            .router
+            .routes
+            .unbind_user(user_id, &state.hub_id)
+            .await;
+        true
+    } else {
+        // compare-and-clear：别的连接已经接手时，这里什么都不做
+        state
+            .router
+            .routes
+            .clear_route(user_id, &state.hub_id, generation)
+            .await
+            .unwrap_or(false)
+    };
+    if generation != 0 && !cleared {
+        tracing::info!(hub = %state.hub_id, user = %user_id, "stale route unlink refused: a newer generation holds it");
+    }
+}
+/// 主动断开一条连接（G02-09 设备撤销的进程内效果）。先清自己登记的两张表
+/// （`conn_devices`/`conn_closers`），再断链：QUIC 用 `Connection::close`（立即
+/// 断开、所有流 reset），WS 载体无句柄则走 [`PeerConn::close`]（发 Close 帧）。
+/// 最后调 [`release_conn`] 收尾，与对端自然断开走同一套逻辑。
+///
+/// 返回该连接是否真的存在过（不存在 = 幂等命中 / 已经断开了）。
+pub(super) async fn disconnect_conn(state: &Arc<HubState>, user_id: &str, conn_id: ConnId) -> bool {
+    let closer = state.conn_closers.write().await.remove(&conn_id);
+    state.conn_devices.write().await.remove(&conn_id);
+    let peer = {
+        let mut peers = state.peers.write().await;
+        peers.get_mut(user_id).and_then(|m| m.remove(&conn_id))
+    };
+    let existed = peer.is_some();
+    match closer {
+        Some(ConnCloser::Quic(conn)) => {
+            conn.close(0u32.into(), b"revoked by administrator");
+        }
+        None => {
+            if let Some(p) = peer.as_ref() {
+                p.close().await;
+            }
+        }
+    }
+    let generation = state
+        .route_generations
+        .read()
+        .await
+        .get(user_id)
+        .copied()
+        .unwrap_or(0);
+    release_conn(state, user_id, conn_id, generation).await;
+    existed
+}
+/// QUIC close surfaces as UnexpectedEof on the stream; WS close as a generic
+/// error message. Both mean "the peer is gone", not "the transport is broken".
+fn is_disconnect(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}");
+    text.contains("EOF") || text.contains("closed") || text.contains("connection lost")
+}
+pub(super) async fn handle_inbound(
+    state: &Arc<HubState>,
+    bound_user: &str,
+    env: &Envelope,
+) -> anyhow::Result<()> {
+    if !sender_allowed(bound_user, env) {
+        return Ok(());
+    }
+    let members = resolve_members(state, env).await?;
+    if !direct_shape_ok(env) || !broadcast_shape_ok(env, &members) {
+        return Ok(());
+    }
+    let Some(mut env) = gate_content(state, env.clone(), &members).await? else {
+        return Ok(());
+    };
+
+    // Transient signals (typing indicators) are the transitional form of the
+    // P3 `high_priority` channel: routed to whoever is online right now,
+    // never persisted, never parked — a user who connects later must not see
+    // "对方正在输入" from an hour ago (contract §3.5).
+    if env.is_typing() {
+        return route_or_fanout(state, &env, members, false).await;
+    }
+    // Control frames (receipts, recalls) are never conversation content.
+    if env.receipt.is_some() {
+        return handle_receipt(state, &env, members.as_deref()).await;
+    }
+    if env.is_recall() {
+        return handle_recall(state, &env, members).await;
+    }
+    handle_content(state, &mut env, members.as_deref()).await
+}
+/// 回执：只回原消息作者，且必须绑定原消息的会话与合法接收者。
+///
+/// 客户端传来的 `env.to` 一律不参与收件人推导：`refers_to` 找到归档行，
+/// 用归档行的 `conv_id` 校验 `env.conv_id`，再用直聊对端 / 群成员 / 原
+/// 收件人列表判断 `env.sender` 是否有权对这条消息回执。伪造会话 id 或
+/// 指定任意 `to` 都不会产生通知。
+async fn handle_receipt(
+    state: &Arc<HubState>,
+    env: &Envelope,
+    members: Option<&[String]>,
+) -> anyhow::Result<()> {
+    if env.msg_id != NO_MSG_ID && state.seen.lock().await.check_and_insert(env.msg_id) {
+        return Ok(());
+    }
+    let Some(store) = &state.storage else {
+        eprintln!("[mq-hub] receipt without archival storage, dropping");
+        return Ok(());
+    };
+    let Some(target) = env.refers_to() else {
+        eprintln!("[mq-hub] receipt without refers_to, dropping");
+        return Ok(());
+    };
+    let Some(original) = store.message_by_id(&target)? else {
+        eprintln!("[mq-hub] receipt for an unknown message, dropping");
+        return Ok(());
+    };
+    if original.envelope.conv_id != env.conv_id {
+        eprintln!(
+            "[mq-hub] receipt conv {} does not own message {} (conv {}), dropping",
+            env.conv_id,
+            hex::encode(target),
+            original.envelope.conv_id
+        );
+        return Ok(());
+    }
+    if original.envelope.sender == env.sender {
+        eprintln!("[mq-hub] author cannot receipt their own message, dropping");
+        return Ok(());
+    }
+    let allowed = if let Some((a, b)) = direct_members(&env.conv_id) {
+        env.sender == a || env.sender == b
+    } else if let Some(members) = members {
+        members.iter().any(|member| member == &env.sender)
+    } else {
+        original
+            .envelope
+            .to
+            .iter()
+            .any(|recipient| recipient == &env.sender)
+    };
+    if !allowed {
+        eprintln!(
+            "[mq-hub] {} is not a legal recipient of {}, receipt dropped",
+            env.sender,
+            hex::encode(target)
+        );
+        return Ok(());
+    }
+    // 作者从归档行取，收件人只留作者；`env.to` 被完全忽略。
+    let mut directed = env.clone();
+    directed.to = vec![original.envelope.sender];
+    route_envelope(state, &directed, true).await
+}
+/// 撤回：先撤信箱副本，再让归档裁决（非作者/未知 id 直接丢弃）。
+async fn handle_recall(
+    state: &Arc<HubState>,
+    env: &Envelope,
+    members: Option<Vec<String>>,
+) -> anyhow::Result<()> {
+    if env.msg_id != NO_MSG_ID && state.seen.lock().await.check_and_insert(env.msg_id) {
+        return Ok(());
+    }
+    let permitted = match (&state.storage, env.refers_to()) {
+        (Some(store), Some(target)) => store.withdraw(&target, &env.sender)?,
+        // 没有权威存储就无法确认"frame 是不是 sender 自己写的"：fail closed，
+        // 不转发。以前这里是放行，等于让任意成员撤回别人的消息（M-03）。
+        (None, _) => false,
+        (Some(_), None) => false,
+    };
+    // 只有归档裁决通过后才动信箱副本：否则"无 store + 有 mailbox"的部署里，
+    // 未授权撤回会先把信箱里的副本删掉，再被拒绝——留下一半副作用。
+    if permitted {
+        if let (Some(mailbox), Some(target)) = (&state.mailbox, env.refers_to()) {
+            let owner = if env.conv_id.starts_with("d-") {
+                wxlike_message::OwnerType::Direct
+            } else {
+                wxlike_message::OwnerType::Group
+            };
+            let _ = mailbox.withdraw((owner, &env.conv_id), &hex::encode(target), &env.sender);
+        }
+    }
+    if !permitted {
+        eprintln!("[mq-hub] recall refused (unknown or not the author's own)");
+        return Ok(());
+    }
+    route_or_fanout(state, env, members, true).await
+}
+/// 3. 内容帧：持久化 → 标记 seen → 登记投递 → 只投还没收到的人。
+async fn handle_content(
+    state: &Arc<HubState>,
+    env: &mut Envelope,
+    members: Option<&[String]>,
+) -> anyhow::Result<()> {
+    if env.msg_id != NO_MSG_ID {
+        if state.seen.lock().await.contains(env.msg_id) {
+            return replay_content(state, env, members).await;
+        }
+        persist_content(state, env).await?;
+        // **落库完成之后**才标记：这样"落库失败 → 客户端重试"仍然能进来。
+        state.seen.lock().await.insert(env.msg_id);
+    }
+
+    let recipients = content_recipients(env, members);
+    // 没有 msg_id 的老帧（v1）没有投递任务可查：空串 = "不走 outbox"。
+    let msg_key = if env.msg_id == NO_MSG_ID {
+        String::new()
+    } else {
+        hex::encode(env.msg_id)
+    };
+    if let (Some(store), false) = (&state.storage, env.msg_id == NO_MSG_ID) {
+        store.ensure_deliveries(&msg_key, &recipients)?;
+    }
+    fanout_content(state, env, &recipients, &msg_key).await
+}
+/// 已落库的重放：跳过 append/mirror，只补投上次失败的收件人。
+async fn replay_content(
+    state: &Arc<HubState>,
+    env: &Envelope,
+    members: Option<&[String]>,
+) -> anyhow::Result<()> {
+    let msg_key = hex::encode(env.msg_id);
+    let recipients = content_recipients(env, members);
+    if let Some(store) = &state.storage {
+        check_replay(store, env)?;
+        store.ensure_deliveries(&msg_key, &recipients)?;
+    }
+    tracing::debug!(
+        hub = %state.hub_id,
+        msg = %msg_key,
+        "duplicate msg_id: persisted already, retrying undelivered recipients"
+    );
+    fanout_content(state, env, &recipients, &msg_key).await
+}

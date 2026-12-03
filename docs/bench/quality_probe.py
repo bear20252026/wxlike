@@ -21,6 +21,13 @@ import sys
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 ROOTS = ["crates", "server/src", "ui/src-tauri/src"]
 
+# 文件体量阈值（生产代码行数，口径与函数指标一致：截到 #[cfg(test)] 之前、
+# 排除独立 tests.rs）。超过即进入超阈值清单，供 quality-gate 做"只许变好"
+# 的文件体量 ratchet。阈值是启发式：800 行以上评审/定位成本显著上升，1200 行
+# 属于明显的巨石文件，应优先按职责拆分。
+FILE_LARGE_LINES = 800
+FILE_HUGE_LINES = 1200
+
 TEST_MODULE_RE = re.compile(r"^\s*#\[cfg\(test\)\]")
 
 
@@ -308,6 +315,15 @@ report = {
     ),
     "deep_fn_keys": sorted(
         f"{r['file']}::{r['name']}" for r in fns if r["nest"] > 3
+    ),
+    # 文件体量：file_lines 是**全量** 文件→生产行数映射（ratchet 逐文件比较的
+    # 唯一真相）；largest_files 保留 top20 仅作终端展示，历史基线也只有它。
+    "file_lines": dict(sorted(files_info, key=lambda x: x[0])),
+    "files_over_800": sorted(
+        [[p, n] for p, n in files_info if n > FILE_LARGE_LINES], key=lambda x: -x[1]
+    ),
+    "files_over_1200": sorted(
+        [[p, n] for p, n in files_info if n > FILE_HUGE_LINES], key=lambda x: -x[1]
     ),
     "largest_files": sorted(files_info, key=lambda x: -x[1])[:20],
     "long_fns": sorted([r for r in fns if r["len"] > 60], key=lambda r: -r["len"])[:35],

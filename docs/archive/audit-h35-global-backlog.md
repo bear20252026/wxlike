@@ -2,7 +2,7 @@
 
 审计条目：`H-35 MQ 投递语义 / 背压`（默认生产）。本批次只收口“总 backlog
 无界”这一点，当时**不把 H-35 标成全部关闭**（广播语义随后单独收口，
-现见 `docs/audit-h35-closure.md`）。
+现见 `docs/archive/audit-h35-closure.md`）。
 
 ## 问题
 
@@ -150,7 +150,7 @@ REDIS_URL=redis://127.0.0.1:6379 cargo test -p wxlike-mq --features redis -- --i
 ## 边界
 
 - **广播不进离线队列**：广播只覆盖当前在线连接与各 hub 队列，离线成员靠
-  信箱/历史补拉；语义与回归用例见 `docs/audit-h35-closure.md`。
+  信箱/历史补拉；语义与回归用例见 `docs/archive/audit-h35-closure.md`。
 - 额度是**进程内可见、Redis 内共享**的计数，不是计费口径；崩溃残留的虚账
   靠拒绝路径的 `XLEN` 校准自愈，没有额外的定时校准任务（有意为之：少一个
   后台循环，误差只影响一次判断）。

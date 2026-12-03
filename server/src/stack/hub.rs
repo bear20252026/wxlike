@@ -1,0 +1,231 @@
+//! QUIC hub 装配与平台→hub 适配器（投递策略、设备目录、免打扰、成员、事件 sink）。
+
+use std::sync::Arc;
+
+use wxlike_core::Envelope;
+use wxlike_core::Store;
+use wxlike_net::HubHandle;
+use wxlike_platform::{
+    AccountDevices, GovernanceGate, GroupModeration, MessagingPrefs, PlatformState, SocialGraph,
+};
+
+use crate::env::sidecar_dir;
+use crate::routes::SessionAuth;
+use crate::stack::StackOptions;
+
+/// 起 QUIC hub：信箱、成员、策略、离线队列、推送钩子都在这里接上。
+pub(crate) async fn build_hub(
+    opts: &StackOptions,
+    router: wxlike_mq::MqRouter,
+    store: &Arc<Store>,
+    mailbox: &Arc<wxlike_message::MessageStore>,
+    offline: Arc<dyn wxlike_net::offline::OfflineStore>,
+    platform: &PlatformState,
+) -> anyhow::Result<wxlike_net::MqHub> {
+    wxlike_net::run_mq_hub_with(
+        opts.hub_id.clone(),
+        opts.quic_bind,
+        router,
+        wxlike_net::MqHubOptions {
+            storage: Some(store.clone()),
+            // 信箱：读扩散的唯一真相。用**独立连接**打开同一个库——
+            // MessageStore 的序列号分配是 `UPDATE … RETURNING`（原子），
+            // 加上 WAL + busy_timeout，两个连接并发写是安全的。
+            mailbox: Some(mailbox.clone()),
+            offline,
+            membership: Some(Arc::new(PlatformMembership(platform.clone()))),
+            policy: Some(Arc::new(PlatformPolicy(platform.clone()))),
+            // 身份只从凭据解析：`Hello` 不再接受客户端自报的 user_id（issue #3）。
+            // 没有这一行，hub 会拒绝所有连接（fail closed）——这是故意的。
+            auth: Some(Arc::new(SessionAuth {
+                platform: platform.clone(),
+            })),
+            // QUIC 证书要跟着数据目录走：换了证书，所有客户端 pin 都对不上，
+            // 表现与"有人做中间人"完全相同（issue #12）。
+            // 跟着数据目录走：内存库（测试）每次给一个唯一临时目录，
+            // 文件库用 db 的父目录 —— 重启后证书不变，pin 仍然匹配。
+            cert_dir: Some(sidecar_dir(opts.db_path.as_deref(), "quic")),
+            reclaim_idle_ms: Some(wxlike_net::DEFAULT_CLAIM_IDLE_MS),
+            push_hook: Some(wxlike_push::AggregatingDispatchHook::spawn(
+                wxlike_push::DispatchHook::new(
+                    Arc::new(PlatformDevices(platform.clone())),
+                    wxlike_push::provider_from_env(),
+                ),
+                Arc::new(PlatformRules(platform.clone())),
+                std::env::var("WXLIKE_PUSH_WINDOW_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(30_000),
+            )),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// G02-09 / M-36：把平台同步 dispatch 投来的断连命令交给 async hub。
+///
+/// 这是 `ChannelGovernanceSink` 文档里那条桥的生产实现。没有它时，封禁
+/// 只删除 sessions 行，idle 连接仍然挂在 hub 上；有了它，本 hub 上该用户
+/// 的所有 WS/QUIC 泵会被主动关闭。
+pub(crate) async fn drain_governance_disconnects(
+    hub: HubHandle,
+    mut cmds: tokio::sync::mpsc::UnboundedReceiver<wxlike_platform::GovernanceDisconnect>,
+) {
+    while let Some(cmd) = cmds.recv().await {
+        match cmd {
+            wxlike_platform::GovernanceDisconnect::User(user_id) => {
+                let dropped = hub.disconnect_user(&user_id).await;
+                tracing::info!(%user_id, dropped, "governance closed local hub connections");
+            }
+            wxlike_platform::GovernanceDisconnect::Device { user_id, device_id } => {
+                let dropped = hub.disconnect_device(&user_id, &device_id).await;
+                tracing::info!(%user_id, %device_id, dropped, "governance closed local device connection");
+            }
+        }
+    }
+}
+
+/// Pushes platform system envelopes (friend/group lifecycle) into the QUIC hub.
+pub(crate) struct HubSink(pub(crate) HubHandle);
+
+#[async_trait::async_trait]
+impl wxlike_platform::EventSink for HubSink {
+    async fn publish(&self, env: Envelope) -> anyhow::Result<()> {
+        self.0.publish(&env).await
+    }
+}
+
+/// The platform's `devices` table behind the push dispatcher's directory
+/// trait (WP-06). Adapter lives here for the same layering reason as below.
+struct PlatformDevices(PlatformState);
+
+#[async_trait::async_trait]
+impl wxlike_push::DeviceDirectory for PlatformDevices {
+    async fn devices_of(&self, user_id: &str) -> anyhow::Result<Vec<(String, String)>> {
+        Ok(self
+            .0
+            .devices_of(user_id)?
+            .into_iter()
+            .map(|d| (d.platform, d.device_token))
+            .collect())
+    }
+}
+
+/// P3 投递策略适配器：把 hub 的裁决咨询翻译成平台关系/禁言表查询。
+/// 查询失败一律放行（fail-open）——拦截增强不得成为可用性单点。
+struct PlatformPolicy(PlatformState);
+
+#[async_trait::async_trait]
+impl wxlike_net::DeliveryPolicy for PlatformPolicy {
+    async fn blocked(&self, from: &str, to: &str) -> bool {
+        match self.0.is_blocked(from, to) {
+            Ok(v) => v,
+            Err(err) => {
+                tracing::warn!(from, to, "policy blocked lookup failed (fail-open): {err}");
+                false
+            }
+        }
+    }
+
+    async fn muted(&self, group: &str, user: &str) -> bool {
+        match self.0.is_muted(group, user) {
+            Ok(v) => v,
+            Err(err) => {
+                tracing::warn!(group, user, "policy mute lookup failed (fail-open): {err}");
+                false
+            }
+        }
+    }
+
+    /// AR-6（第四轮审计 #30）：秘密会话 TTL——hub 补发离线帧时丢弃已过期
+    /// 消息，实时链路的服务端兜底与 HTTP 检索/搜索面同口径。
+    async fn secret_ttl_ms(&self, conv_id: &str) -> Option<u64> {
+        match self.0.secret_state(conv_id) {
+            Ok(state) if state.enabled => Some(state.ttl_ms),
+            Ok(_) => None,
+            Err(err) => {
+                tracing::warn!(
+                    conv = conv_id,
+                    "secret ttl lookup failed (fail-open): {err}"
+                );
+                None
+            }
+        }
+    }
+
+    /// P4 发送闸门：风控限流 + 内容审核（ADR-20 前两层）。
+    ///
+    /// 失败语义是 **fail-open**：风控/审核查询出错时放行并记日志——拦截
+    /// 增强不能变成可用性单点（与 P3 投递策略同一约定）。
+    async fn send_gate(&self, from: &str, conv: &str, text: &str) -> wxlike_net::SendGate {
+        let now = wxlike_core::types::now_ms();
+        match self.0.risk().check(wxlike_risk::Action::Send, from, now) {
+            Ok(wxlike_risk::Verdict::Allow) => {}
+            Ok(wxlike_risk::Verdict::Throttle { retry_after_ms }) => {
+                return wxlike_net::SendGate::Throttle { retry_after_ms };
+            }
+            Ok(wxlike_risk::Verdict::Deny { reason }) => {
+                return wxlike_net::SendGate::Reject { reason };
+            }
+            Ok(wxlike_risk::Verdict::Challenge { .. }) => {
+                // 发送路径没有挑战交互，按限流处理
+                return wxlike_net::SendGate::Throttle {
+                    retry_after_ms: 1_000,
+                };
+            }
+            Err(err) => tracing::warn!(from, "risk check failed (fail-open): {err}"),
+        }
+        if let Err(err) = self.0.risk().record(wxlike_risk::Action::Send, from, now) {
+            tracing::warn!(from, "risk record failed: {err}");
+        }
+        match self.0.moderate_for_send(from, conv, text) {
+            Ok(v) => match v.decision.outcome {
+                wxlike_moderation::Outcome::Publish
+                | wxlike_moderation::Outcome::PublishFlagged => wxlike_net::SendGate::Allow,
+                wxlike_moderation::Outcome::Hold => wxlike_net::SendGate::Reject {
+                    reason: "held for review".into(),
+                },
+                wxlike_moderation::Outcome::Reject => wxlike_net::SendGate::Reject {
+                    reason: "blocked by moderation".into(),
+                },
+            },
+            Err(err) => {
+                tracing::warn!(from, conv, "moderation failed (fail-open): {err}");
+                wxlike_net::SendGate::Allow
+            }
+        }
+    }
+
+    async fn direct_allowed(&self, from: &str, to: &str) -> bool {
+        let friends = self.0.are_friends(from, to).unwrap_or(false);
+        if friends {
+            return true;
+        }
+        // 不变式 9：非好友需对方接受过陌生人请求（接受→正常会话）
+        self.0.stranger_accepted(from, to).unwrap_or(false)
+    }
+}
+
+/// P3 免打扰规则适配器：hub 决策层的查询落到平台通知设置表。
+struct PlatformRules(PlatformState);
+
+#[async_trait::async_trait]
+impl wxlike_push::MuteRuleDirectory for PlatformRules {
+    async fn rule_of(&self, user: &str, conv: &str) -> Option<wxlike_push::MuteRule> {
+        let raw = self.0.notification_rule(user, conv).ok()??;
+        let level = wxlike_push::MuteLevel::parse(&raw.level)?;
+        Some(wxlike_push::MuteRule::new(level, &raw.keywords))
+    }
+}
+
+/// Hands the hub the platform's group membership table (WP-04). The adapter
+/// lives here so `wxlike-platform` does not have to depend on `wxlike-net`.
+struct PlatformMembership(PlatformState);
+
+#[async_trait::async_trait]
+impl wxlike_net::Membership for PlatformMembership {
+    async fn members_of(&self, conv_id: &str) -> anyhow::Result<Option<Vec<String>>> {
+        Ok(self.0.cached_members(conv_id)?)
+    }
+}

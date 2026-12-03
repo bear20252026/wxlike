@@ -1,84 +1,601 @@
 {
- "total_files": 480,
- "total_lines": 145006,
- "fn_total": 7074,
- "count_len_gt30": 584,
+ "total_files": 539,
+ "total_lines": 154659,
+ "fn_total": 7544,
+ "count_len_gt30": 645,
  "count_len_gt60": 0,
  "count_len_gt100": 0,
  "count_nest_gt3": 0,
  "count_mixed_sql_http": 1,
- "magic_total": 171,
- "magic_unique": 55,
+ "magic_total": 170,
+ "magic_unique": 59,
  "long_fn_keys": [],
  "deep_fn_keys": [],
- "largest_files": [
+ "file_lines": {
+  "crates/admin/src/accounts.rs": 955,
+  "crates/admin/src/audit.rs": 596,
+  "crates/admin/src/auth.rs": 665,
+  "crates/admin/src/bin/wxlike_admin.rs": 347,
+  "crates/admin/src/commerce/helpers.rs": 289,
+  "crates/admin/src/commerce/mod.rs": 17,
+  "crates/admin/src/commerce/model.rs": 239,
+  "crates/admin/src/commerce/service.rs": 911,
+  "crates/admin/src/config.rs": 177,
+  "crates/admin/src/error.rs": 160,
+  "crates/admin/src/g14/commerce.rs": 236,
+  "crates/admin/src/g14/helpers.rs": 374,
+  "crates/admin/src/g14/identity.rs": 293,
+  "crates/admin/src/g14/jobs_privacy.rs": 199,
+  "crates/admin/src/g14/mod.rs": 161,
+  "crates/admin/src/g14/model.rs": 238,
+  "crates/admin/src/g14/publishing.rs": 264,
+  "crates/admin/src/http.rs": 1122,
+  "crates/admin/src/identity/helpers.rs": 25,
+  "crates/admin/src/identity/mod.rs": 20,
+  "crates/admin/src/identity/model.rs": 691,
+  "crates/admin/src/identity/service.rs": 525,
+  "crates/admin/src/jobs/health.rs": 117,
+  "crates/admin/src/jobs/mod.rs": 20,
+  "crates/admin/src/jobs/model.rs": 171,
+  "crates/admin/src/jobs/privacy.rs": 579,
+  "crates/admin/src/jobs/service.rs": 348,
+  "crates/admin/src/lib.rs": 121,
+  "crates/admin/src/offload.rs": 37,
+  "crates/admin/src/privacy_port.rs": 269,
+  "crates/admin/src/publishing/helpers.rs": 50,
+  "crates/admin/src/publishing/mod.rs": 19,
+  "crates/admin/src/publishing/model.rs": 514,
+  "crates/admin/src/publishing/service.rs": 998,
+  "crates/admin/src/rbac.rs": 321,
+  "crates/admin/src/read.rs": 967,
+  "crates/admin/src/secrets.rs": 178,
+  "crates/admin/src/store.rs": 191,
+  "crates/admin/src/throttle.rs": 108,
+  "crates/admin/src/tmp.rs": 37,
+  "crates/admin/src/upstream.rs": 303,
+  "crates/admin/src/web.rs": 504,
+  "crates/api/src/lib.rs": 221,
+  "crates/cli/src/args.rs": 358,
+  "crates/cli/src/main.rs": 33,
+  "crates/cli/src/run.rs": 482,
+  "crates/client-core/src/cache_cipher.rs": 133,
+  "crates/client-core/src/cancel.rs": 219,
+  "crates/client-core/src/lib.rs": 33,
+  "crates/client-core/src/ports/clock.rs": 18,
+  "crates/client-core/src/ports/event.rs": 61,
+  "crates/client-core/src/ports/mod.rs": 102,
+  "crates/client-core/src/ports/notification.rs": 56,
+  "crates/client-core/src/ports/paging.rs": 86,
+  "crates/client-core/src/ports/platform.rs": 149,
+  "crates/client-core/src/ports/secrets.rs": 94,
+  "crates/client-core/src/ports/store.rs": 203,
+  "crates/client-core/src/ports/transport.rs": 255,
+  "crates/client-core/src/runtime/backoff.rs": 124,
+  "crates/client-core/src/runtime/mod.rs": 28,
+  "crates/client-core/src/runtime/router.rs": 689,
+  "crates/client-core/src/runtime/session.rs": 484,
+  "crates/client-core/src/runtime/subscription.rs": 125,
+  "crates/client-native/src/clock.rs": 31,
+  "crates/client-native/src/core.rs": 352,
+  "crates/client-native/src/lib.rs": 35,
+  "crates/client-native/src/notify.rs": 86,
+  "crates/client-native/src/platform.rs": 136,
+  "crates/client-native/src/realtime.rs": 21,
+  "crates/client-native/src/secrets.rs": 182,
+  "crates/client-native/src/store.rs": 434,
+  "crates/client-native/src/transport.rs": 133,
+  "crates/client-web/src/clock.rs": 41,
+  "crates/client-web/src/crypto.rs": 151,
+  "crates/client-web/src/fetch.rs": 204,
+  "crates/client-web/src/idb.rs": 645,
+  "crates/client-web/src/lib.rs": 415,
+  "crates/client-web/src/platform.rs": 221,
+  "crates/client-web/src/policy.rs": 153,
+  "crates/client-web/src/wire.rs": 409,
+  "crates/client-web/src/ws.rs": 493,
+  "crates/client/src/execute.rs": 115,
+  "crates/client/src/execute/handlers.rs": 532,
+  "crates/client/src/lib.rs": 562,
+  "crates/cmd/src/auth.rs": 855,
+  "crates/cmd/src/availability.rs": 95,
+  "crates/cmd/src/bin/wxlike-cmd.rs": 54,
+  "crates/cmd/src/catalog/channel.rs": 21,
+  "crates/cmd/src/catalog/community.rs": 24,
+  "crates/cmd/src/catalog/conv.rs": 74,
+  "crates/cmd/src/catalog/friend.rs": 176,
+  "crates/cmd/src/catalog/group.rs": 159,
+  "crates/cmd/src/catalog/me.rs": 19,
+  "crates/cmd/src/catalog/media.rs": 140,
+  "crates/cmd/src/catalog/mod.rs": 501,
+  "crates/cmd/src/catalog/msg.rs": 121,
+  "crates/cmd/src/catalog/spec.rs": 341,
+  "crates/cmd/src/catalog/video.rs": 102,
+  "crates/cmd/src/confirmation.rs": 351,
+  "crates/cmd/src/contract.rs": 232,
+  "crates/cmd/src/domains.rs": 357,
+  "crates/cmd/src/jobs.rs": 264,
+  "crates/cmd/src/lib.rs": 42,
+  "crates/cmd/src/policy.rs": 373,
+  "crates/container/examples/research_wmpf.rs": 84,
+  "crates/container/examples/run_demo_page.rs": 58,
+  "crates/container/src/bridge.rs": 8,
+  "crates/container/src/broker/calls.rs": 166,
+  "crates/container/src/broker/grants.rs": 81,
+  "crates/container/src/broker/mod.rs": 493,
+  "crates/container/src/broker/ports.rs": 384,
+  "crates/container/src/engine.rs": 248,
+  "crates/container/src/host/budget.rs": 154,
+  "crates/container/src/host/mod.rs": 198,
+  "crates/container/src/host/profile.rs": 174,
+  "crates/container/src/lib.rs": 79,
+  "crates/container/src/package.rs": 245,
+  "crates/core/src/e2ee.rs": 1427,
+  "crates/core/src/error.rs": 93,
+  "crates/core/src/level.rs": 39,
+  "crates/core/src/lib.rs": 28,
+  "crates/core/src/msgmeta.rs": 267,
+  "crates/core/src/net.rs": 18,
+  "crates/core/src/outbox.rs": 409,
+  "crates/core/src/privacy.rs": 19,
+  "crates/core/src/retry.rs": 60,
+  "crates/core/src/secure.rs": 20,
+  "crates/core/src/sql.rs": 43,
+  "crates/core/src/store.rs": 592,
+  "crates/core/src/test_support.rs": 121,
+  "crates/core/src/text.rs": 22,
+  "crates/core/src/tx.rs": 81,
+  "crates/core/src/types.rs": 326,
+  "crates/dpage/src/bin/dpage.rs": 91,
+  "crates/dpage/src/lib.rs": 338,
+  "crates/features/commerce/src/accounts.rs": 157,
+  "crates/features/commerce/src/cards.rs": 329,
+  "crates/features/commerce/src/config.rs": 196,
+  "crates/features/commerce/src/entitlements.rs": 663,
+  "crates/features/commerce/src/error.rs": 52,
+  "crates/features/commerce/src/http.rs": 754,
+  "crates/features/commerce/src/infrastructure/mod.rs": 8,
+  "crates/features/commerce/src/infrastructure/sandbox.rs": 356,
+  "crates/features/commerce/src/lib.rs": 132,
+  "crates/features/commerce/src/orders.rs": 388,
+  "crates/features/commerce/src/payments.rs": 1252,
+  "crates/features/commerce/src/ports.rs": 243,
+  "crates/features/commerce/src/redpackets.rs": 637,
+  "crates/features/commerce/src/schema.rs": 372,
+  "crates/features/commerce/src/settlement.rs": 1427,
+  "crates/features/commerce/src/store.rs": 389,
+  "crates/features/commerce/src/sweep.rs": 73,
+  "crates/features/commerce/src/testkit.rs": 97,
+  "crates/features/commerce/src/transfers.rs": 529,
+  "crates/features/discovery/src/clock.rs": 52,
+  "crates/features/discovery/src/contact_qr.rs": 338,
+  "crates/features/discovery/src/crypto.rs": 86,
+  "crates/features/discovery/src/error.rs": 54,
+  "crates/features/discovery/src/geo.rs": 387,
+  "crates/features/discovery/src/id.rs": 13,
+  "crates/features/discovery/src/lib.rs": 16,
+  "crates/features/discovery/src/location_share.rs": 481,
+  "crates/features/discovery/src/matching.rs": 253,
+  "crates/features/discovery/src/qr/camera.rs": 42,
+  "crates/features/discovery/src/qr/codec.rs": 132,
+  "crates/features/discovery/src/qr/mod.rs": 13,
+  "crates/features/discovery/src/qr/render.rs": 135,
+  "crates/features/discovery/src/qr/scanner.rs": 367,
+  "crates/features/discovery/src/qr/wire.rs": 144,
+  "crates/features/identity/src/consent.rs": 255,
+  "crates/features/identity/src/device.rs": 516,
+  "crates/features/identity/src/governance/device.rs": 136,
+  "crates/features/identity/src/governance/mod.rs": 293,
+  "crates/features/identity/src/governance/user.rs": 738,
+  "crates/features/identity/src/governance/view.rs": 211,
+  "crates/features/identity/src/lib.rs": 428,
+  "crates/features/identity/src/login_challenge.rs": 609,
+  "crates/features/identity/src/preferences.rs": 799,
+  "crates/features/identity/src/qr_login.rs": 634,
+  "crates/features/identity/src/recovery.rs": 133,
+  "crates/features/identity/src/refresh.rs": 722,
+  "crates/features/identity/src/session.rs": 878,
+  "crates/features/identity/src/sqlport.rs": 178,
+  "crates/features/identity/src/step_up.rs": 178,
+  "crates/features/identity/src/throttle.rs": 451,
+  "crates/features/media/src/access.rs": 261,
+  "crates/features/media/src/backup.rs": 1545,
+  "crates/features/media/src/db.rs": 61,
+  "crates/features/media/src/error.rs": 101,
+  "crates/features/media/src/files.rs": 748,
+  "crates/features/media/src/http.rs": 719,
+  "crates/features/media/src/ids.rs": 105,
+  "crates/features/media/src/lib.rs": 200,
+  "crates/features/media/src/model.rs": 312,
+  "crates/features/media/src/platform.rs": 408,
+  "crates/features/media/src/processing.rs": 1161,
+  "crates/features/media/src/store.rs": 231,
+  "crates/features/media/src/uploads.rs": 587,
+  "crates/features/miniapps/src/bin/mini.rs": 230,
+  "crates/features/miniapps/src/catalog/data.rs": 117,
+  "crates/features/miniapps/src/catalog/mod.rs": 467,
+  "crates/features/miniapps/src/catalog/recent.rs": 182,
+  "crates/features/miniapps/src/catalog/source.rs": 184,
+  "crates/features/miniapps/src/catalog/takedown.rs": 51,
+  "crates/features/miniapps/src/catalog/upgrade.rs": 57,
+  "crates/features/miniapps/src/lib.rs": 13,
+  "crates/features/miniapps/src/packages/error.rs": 69,
+  "crates/features/miniapps/src/packages/format.rs": 224,
+  "crates/features/miniapps/src/packages/install.rs": 535,
+  "crates/features/miniapps/src/packages/manifest.rs": 228,
+  "crates/features/miniapps/src/packages/mod.rs": 22,
+  "crates/features/miniapps/src/packages/trust.rs": 232,
+  "crates/features/miniapps/src/toolchain.rs": 431,
+  "crates/features/relations/src/exec.rs": 165,
+  "crates/features/relations/src/friend.rs": 728,
+  "crates/features/relations/src/governance.rs": 222,
+  "crates/features/relations/src/group.rs": 837,
+  "crates/features/relations/src/lib.rs": 231,
+  "crates/features/relations/src/port.rs": 606,
+  "crates/features/relations/src/prefs.rs": 125,
+  "crates/features/security/src/device_keys.rs": 411,
+  "crates/features/security/src/lib.rs": 98,
+  "crates/features/security/src/privacy.rs": 178,
+  "crates/features/security/src/secrets.rs": 425,
+  "crates/ffi/src/bin/uniffi-bindgen-dart.rs": 11,
+  "crates/ffi/src/bin/uniffi-bindgen.rs": 8,
+  "crates/ffi/src/cache.rs": 242,
+  "crates/ffi/src/client.rs": 875,
+  "crates/ffi/src/core_handle.rs": 175,
+  "crates/ffi/src/error.rs": 192,
+  "crates/ffi/src/lib.rs": 45,
+  "crates/ffi/src/types.rs": 163,
+  "crates/http-auth/src/lib.rs": 28,
+  "crates/ledger/src/lib.rs": 418,
+  "crates/ledger/src/model.rs": 692,
+  "crates/ledger/src/schema.rs": 249,
+  "crates/ledger/src/store.rs": 1002,
+  "crates/limits/src/lib.rs": 190,
+  "crates/mcp/src/lib.rs": 8,
+  "crates/mcp/src/main.rs": 201,
+  "crates/mcp/src/server.rs": 1205,
+  "crates/mcp/src/transport.rs": 57,
+  "crates/message/examples/bench_mailbox.rs": 160,
+  "crates/message/src/conversations.rs": 603,
+  "crates/message/src/delivery.rs": 433,
+  "crates/message/src/lib.rs": 1505,
+  "crates/message/src/push.rs": 403,
+  "crates/message/src/submit.rs": 553,
+  "crates/message/src/sync.rs": 341,
+  "crates/moderation/src/lib.rs": 348,
+  "crates/mq/src/lib.rs": 157,
+  "crates/mq/src/memory.rs": 333,
+  "crates/mq/src/nats_backend.rs": 265,
+  "crates/mq/src/redis_backend.rs": 335,
+  "crates/mq/src/streams.rs": 775,
+  "crates/net/examples/chat.rs": 132,
+  "crates/net/src/auth.rs": 111,
+  "crates/net/src/avalanche.rs": 250,
+  "crates/net/src/client.rs": 249,
+  "crates/net/src/conn.rs": 230,
+  "crates/net/src/delivery.rs": 150,
+  "crates/net/src/diag.rs": 419,
+  "crates/net/src/framing.rs": 32,
+  "crates/net/src/heartbeat.rs": 419,
+  "crates/net/src/lib.rs": 43,
+  "crates/net/src/membership.rs": 20,
+  "crates/net/src/metrics.rs": 223,
+  "crates/net/src/mq_hub/delivery.rs": 531,
+  "crates/net/src/mq_hub/guards.rs": 319,
+  "crates/net/src/mq_hub/handshake.rs": 304,
+  "crates/net/src/mq_hub/hub.rs": 160,
+  "crates/net/src/mq_hub/mod.rs": 31,
+  "crates/net/src/mq_hub/model.rs": 100,
+  "crates/net/src/mq_hub/routing.rs": 399,
+  "crates/net/src/mq_hub/session.rs": 625,
+  "crates/net/src/mq_hub/state.rs": 361,
+  "crates/net/src/mq_hub/tasks.rs": 139,
+  "crates/net/src/offline.rs": 549,
+  "crates/net/src/policy.rs": 236,
+  "crates/net/src/proto.rs": 277,
+  "crates/net/src/server.rs": 135,
+  "crates/net/src/transport.rs": 511,
+  "crates/persistence/src/lib.rs": 18,
+  "crates/persistence/src/sessions.rs": 77,
+  "crates/persistence/src/users.rs": 94,
+  "crates/platform/examples/wp01_demo.rs": 151,
+  "crates/platform/src/account.rs": 328,
+  "crates/platform/src/articles.rs": 207,
+  "crates/platform/src/audit_mw.rs": 69,
+  "crates/platform/src/auth.rs": 193,
+  "crates/platform/src/call.rs": 265,
+  "crates/platform/src/communities.rs": 490,
+  "crates/platform/src/content_index.rs": 87,
+  "crates/platform/src/db.rs": 72,
+  "crates/platform/src/db/schema.rs": 705,
+  "crates/platform/src/devices.rs": 39,
+  "crates/platform/src/domain/account.rs": 695,
+  "crates/platform/src/domain/articles.rs": 664,
+  "crates/platform/src/domain/audit.rs": 39,
+  "crates/platform/src/domain/call.rs": 301,
+  "crates/platform/src/domain/communities.rs": 872,
+  "crates/platform/src/domain/content_index.rs": 411,
+  "crates/platform/src/domain/devices.rs": 54,
+  "crates/platform/src/domain/favorites.rs": 321,
+  "crates/platform/src/domain/friends.rs": 232,
+  "crates/platform/src/domain/governance.rs": 321,
+  "crates/platform/src/domain/groups.rs": 445,
+  "crates/platform/src/domain/groups_admin.rs": 324,
+  "crates/platform/src/domain/identity_admin.rs": 320,
+  "crates/platform/src/domain/inbox.rs": 84,
+  "crates/platform/src/domain/keys.rs": 191,
+  "crates/platform/src/domain/live.rs": 349,
+  "crates/platform/src/domain/media.rs": 514,
+  "crates/platform/src/domain/mod.rs": 78,
+  "crates/platform/src/domain/moments.rs": 614,
+  "crates/platform/src/domain/notes.rs": 150,
+  "crates/platform/src/domain/notification.rs": 83,
+  "crates/platform/src/domain/perms.rs": 285,
+  "crates/platform/src/domain/qr_login.rs": 271,
+  "crates/platform/src/domain/read.rs": 193,
+  "crates/platform/src/domain/reconcile.rs": 240,
+  "crates/platform/src/domain/recovery.rs": 277,
+  "crates/platform/src/domain/relations.rs": 260,
+  "crates/platform/src/domain/repo/account.rs": 414,
+  "crates/platform/src/domain/repo/account_jobs.rs": 117,
+  "crates/platform/src/domain/repo/articles.rs": 692,
+  "crates/platform/src/domain/repo/audit.rs": 46,
+  "crates/platform/src/domain/repo/call.rs": 2,
+  "crates/platform/src/domain/repo/communities.rs": 463,
+  "crates/platform/src/domain/repo/content_index.rs": 142,
+  "crates/platform/src/domain/repo/devices.rs": 54,
+  "crates/platform/src/domain/repo/favorites.rs": 353,
+  "crates/platform/src/domain/repo/friends.rs": 244,
+  "crates/platform/src/domain/repo/governance.rs": 50,
+  "crates/platform/src/domain/repo/groups.rs": 322,
+  "crates/platform/src/domain/repo/groups_admin.rs": 258,
+  "crates/platform/src/domain/repo/inbox.rs": 106,
+  "crates/platform/src/domain/repo/keys.rs": 93,
+  "crates/platform/src/domain/repo/live.rs": 194,
+  "crates/platform/src/domain/repo/media.rs": 92,
+  "crates/platform/src/domain/repo/mod.rs": 82,
+  "crates/platform/src/domain/repo/moments.rs": 585,
+  "crates/platform/src/domain/repo/notes.rs": 125,
+  "crates/platform/src/domain/repo/notification.rs": 55,
+  "crates/platform/src/domain/repo/perms.rs": 62,
+  "crates/platform/src/domain/repo/preferences.rs": 51,
+  "crates/platform/src/domain/repo/qr_login.rs": 142,
+  "crates/platform/src/domain/repo/qr_state.rs": 88,
+  "crates/platform/src/domain/repo/read.rs": 32,
+  "crates/platform/src/domain/repo/reconcile.rs": 158,
+  "crates/platform/src/domain/repo/recovery.rs": 133,
+  "crates/platform/src/domain/repo/relations.rs": 228,
+  "crates/platform/src/domain/repo/report.rs": 91,
+  "crates/platform/src/domain/repo/secret.rs": 84,
+  "crates/platform/src/domain/repo/security.rs": 7,
+  "crates/platform/src/domain/repo/sessions.rs": 712,
+  "crates/platform/src/domain/repo/status.rs": 375,
+  "crates/platform/src/domain/repo/stickers.rs": 241,
+  "crates/platform/src/domain/repo/trust.rs": 70,
+  "crates/platform/src/domain/repo/users.rs": 581,
+  "crates/platform/src/domain/repo/video_feed.rs": 578,
+  "crates/platform/src/domain/repo/video_refs.rs": 72,
+  "crates/platform/src/domain/repo/wallet.rs": 340,
+  "crates/platform/src/domain/report.rs": 260,
+  "crates/platform/src/domain/secret.rs": 187,
+  "crates/platform/src/domain/security.rs": 177,
+  "crates/platform/src/domain/sessions.rs": 312,
+  "crates/platform/src/domain/status.rs": 381,
+  "crates/platform/src/domain/stickers.rs": 222,
+  "crates/platform/src/domain/trust.rs": 122,
+  "crates/platform/src/domain/users.rs": 330,
+  "crates/platform/src/domain/video_feed.rs": 489,
+  "crates/platform/src/domain/video_refs.rs": 246,
+  "crates/platform/src/domain/wallet.rs": 662,
+  "crates/platform/src/error.rs": 187,
+  "crates/platform/src/extract.rs": 9,
+  "crates/platform/src/facade.rs": 1005,
+  "crates/platform/src/favorites.rs": 173,
+  "crates/platform/src/friends.rs": 217,
+  "crates/platform/src/groups.rs": 372,
+  "crates/platform/src/groups_admin.rs": 274,
+  "crates/platform/src/identity_admin.rs": 346,
+  "crates/platform/src/inbox.rs": 77,
+  "crates/platform/src/keys.rs": 75,
+  "crates/platform/src/lib.rs": 559,
+  "crates/platform/src/live.rs": 133,
+  "crates/platform/src/media.rs": 312,
+  "crates/platform/src/moments.rs": 385,
+  "crates/platform/src/notes.rs": 137,
+  "crates/platform/src/notification.rs": 68,
+  "crates/platform/src/page.rs": 58,
+  "crates/platform/src/perms.rs": 103,
+  "crates/platform/src/qr_login.rs": 184,
+  "crates/platform/src/read.rs": 74,
+  "crates/platform/src/reconcile.rs": 51,
+  "crates/platform/src/recovery.rs": 80,
+  "crates/platform/src/relations.rs": 185,
+  "crates/platform/src/report.rs": 166,
+  "crates/platform/src/risk_mw.rs": 158,
+  "crates/platform/src/secret.rs": 116,
+  "crates/platform/src/sessions.rs": 178,
+  "crates/platform/src/status.rs": 176,
+  "crates/platform/src/stickers.rs": 129,
+  "crates/platform/src/storage.rs": 389,
+  "crates/platform/src/storage/migrate.rs": 463,
+  "crates/platform/src/storage/port.rs": 555,
+  "crates/platform/src/storage/sql_port.rs": 237,
+  "crates/platform/src/trust.rs": 111,
+  "crates/platform/src/users.rs": 313,
+  "crates/platform/src/validate.rs": 141,
+  "crates/platform/src/video_feed.rs": 255,
+  "crates/platform/src/video_refs.rs": 40,
+  "crates/platform/src/wallet.rs": 330,
+  "crates/push/src/aggregator.rs": 329,
+  "crates/push/src/lib.rs": 132,
+  "crates/report/src/lib.rs": 427,
+  "crates/risk/src/gcra.rs": 213,
+  "crates/risk/src/lib.rs": 334,
+  "crates/risk/src/store.rs": 130,
+  "crates/rtc/src/audio_io.rs": 224,
+  "crates/rtc/src/call.rs": 498,
+  "crates/rtc/src/call_session.rs": 826,
+  "crates/rtc/src/call_store.rs": 413,
+  "crates/rtc/src/capture.rs": 74,
+  "crates/rtc/src/compat.rs": 385,
+  "crates/rtc/src/device.rs": 240,
+  "crates/rtc/src/dsp.rs": 167,
+  "crates/rtc/src/e2ee.rs": 408,
+  "crates/rtc/src/host.rs": 278,
+  "crates/rtc/src/ice.rs": 209,
+  "crates/rtc/src/lib.rs": 39,
+  "crates/rtc/src/live_session.rs": 927,
+  "crates/rtc/src/media.rs": 560,
+  "crates/rtc/src/recording.rs": 387,
+  "crates/rtc/src/room/audit.rs": 223,
+  "crates/rtc/src/room/commands.rs": 387,
+  "crates/rtc/src/room/engine.rs": 246,
+  "crates/rtc/src/room/lifecycle.rs": 580,
+  "crates/rtc/src/room/member.rs": 348,
+  "crates/rtc/src/room/mod.rs": 58,
+  "crates/rtc/src/room/model.rs": 358,
+  "crates/rtc/src/room/service.rs": 456,
+  "crates/rtc/src/room/state.rs": 602,
+  "crates/rtc/src/sfu.rs": 121,
+  "crates/rtc/src/signal.rs": 234,
+  "crates/rtc/src/state.rs": 222,
+  "crates/rtc/src/token.rs": 51,
+  "crates/rtc/src/token/livekit.rs": 968,
+  "crates/rtc/src/token/media.rs": 240,
+  "crates/rtc/src/turn.rs": 644,
+  "crates/rtc/src/turn_auth.rs": 257,
+  "crates/search/src/lib.rs": 348,
+  "crates/search/src/query.rs": 442,
+  "crates/search/src/trends.rs": 256,
+  "crates/search/src/unified.rs": 343,
+  "crates/service-catalog/src/auth.rs": 34,
+  "crates/service-catalog/src/catalog.rs": 179,
+  "crates/service-catalog/src/clock.rs": 17,
+  "crates/service-catalog/src/error.rs": 69,
+  "crates/service-catalog/src/http.rs": 317,
+  "crates/service-catalog/src/ids.rs": 4,
+  "crates/service-catalog/src/lib.rs": 38,
+  "crates/service-catalog/src/order.rs": 806,
+  "crates/service-catalog/src/payment.rs": 51,
+  "crates/service-catalog/src/provider.rs": 156,
+  "crates/service-catalog/src/providers/games.rs": 482,
+  "crates/service-catalog/src/providers/mod.rs": 31,
+  "crates/service-catalog/src/providers/reservations.rs": 771,
+  "crates/service-catalog/src/providers/retail.rs": 305,
+  "crates/service-catalog/src/providers/utilities.rs": 429,
+  "crates/service-catalog/src/quote.rs": 67,
+  "crates/service-catalog/src/store.rs": 527,
+  "crates/service-catalog/src/support.rs": 14,
+  "crates/sfu/src/lib.rs": 473,
+  "crates/sfu/src/live.rs": 143,
+  "crates/translation/src/error.rs": 14,
+  "crates/translation/src/lib.rs": 14,
+  "crates/translation/src/ports.rs": 26,
+  "crates/translation/src/service.rs": 245,
+  "crates/types/src/action.rs": 247,
+  "crates/types/src/bearer.rs": 69,
+  "crates/types/src/contract.rs": 127,
+  "crates/types/src/conv.rs": 89,
+  "crates/types/src/cursor.rs": 309,
+  "crates/types/src/deadline.rs": 70,
+  "crates/types/src/error.rs": 487,
+  "crates/types/src/event.rs": 221,
+  "crates/types/src/ids.rs": 437,
+  "crates/types/src/lib.rs": 52,
+  "crates/types/src/money.rs": 231,
+  "crates/types/src/seq.rs": 80,
+  "crates/video/src/bin/wxlike-live-ingest.rs": 409,
+  "crates/video/src/db.rs": 139,
+  "crates/video/src/jobs.rs": 1379,
+  "crates/video/src/lib.rs": 1620,
+  "crates/video/src/live.rs": 608,
+  "crates/video/src/policy.rs": 367,
+  "crates/video/src/range.rs": 244,
+  "crates/video/src/stats.rs": 713,
+  "crates/video/src/timing.rs": 6,
+  "crates/vision/src/error.rs": 65,
+  "crates/vision/src/lib.rs": 19,
+  "crates/vision/src/ports.rs": 90,
+  "crates/vision/src/service.rs": 502,
+  "crates/wire/src/lib.rs": 123,
+  "server/src/ai_mount.rs": 432,
+  "server/src/commerce_mount.rs": 498,
+  "server/src/discover_mount.rs": 100,
+  "server/src/discovery_mount.rs": 671,
+  "server/src/env.rs": 269,
+  "server/src/feature_apps.rs": 153,
+  "server/src/history/handlers.rs": 495,
+  "server/src/history/mod.rs": 76,
+  "server/src/history/model.rs": 175,
+  "server/src/history_archive.rs": 71,
+  "server/src/lib.rs": 60,
+  "server/src/main.rs": 307,
+  "server/src/media_mount.rs": 126,
+  "server/src/mini_mount.rs": 374,
+  "server/src/mini_runtime.rs": 536,
+  "server/src/mount_common.rs": 56,
+  "server/src/platform_sessions.rs": 32,
+  "server/src/routes/dev.rs": 187,
+  "server/src/routes/mod.rs": 9,
+  "server/src/routes/presence.rs": 29,
+  "server/src/routes/ws.rs": 87,
+  "server/src/stack/hub.rs": 231,
+  "server/src/stack/mod.rs": 306,
+  "server/src/web_static.rs": 114,
+  "ui/src-tauri/src/app_state.rs": 1610,
+  "ui/src-tauri/src/callrtc.rs": 910,
+  "ui/src-tauri/src/commands.rs": 781,
+  "ui/src-tauri/src/core_bridge.rs": 38,
+  "ui/src-tauri/src/lib.rs": 83,
+  "ui/src-tauri/src/main.rs": 10,
+  "ui/src-tauri/src/realtime.rs": 50,
+  "ui/src-tauri/src/render.rs": 216,
+  "ui/src-tauri/src/store.rs": 384,
+  "ui/src-tauri/src/util.rs": 71
+ },
+ "files_over_800": [
   [
-   "crates/rtc/src/room.rs",
-   3206
+   "crates/video/src/lib.rs",
+   1620
   ],
   [
-   "crates/net/src/mq_hub.rs",
-   2504
+   "ui/src-tauri/src/app_state.rs",
+   1610
   ],
   [
-   "server/src/lib.rs",
-   1815
-  ],
-  [
-   "crates/admin/src/g14.rs",
-   1564
+   "crates/features/media/src/backup.rs",
+   1545
   ],
   [
    "crates/message/src/lib.rs",
    1505
   ],
   [
-   "ui/src-tauri/src/app_state.rs",
-   1480
-  ],
-  [
-   "crates/features/media/src/backup.rs",
-   1450
+   "crates/core/src/e2ee.rs",
+   1427
   ],
   [
    "crates/features/commerce/src/settlement.rs",
    1427
   ],
   [
-   "crates/core/src/e2ee.rs",
-   1366
-  ],
-  [
-   "crates/admin/src/publishing.rs",
-   1323
+   "crates/video/src/jobs.rs",
+   1379
   ],
   [
    "crates/features/commerce/src/payments.rs",
    1252
   ],
   [
-   "crates/admin/src/commerce.rs",
-   1213
-  ],
-  [
-   "crates/video/src/lib.rs",
-   1206
-  ],
-  [
    "crates/mcp/src/server.rs",
    1205
   ],
   [
-   "crates/video/src/jobs.rs",
-   1204
-  ],
-  [
    "crates/features/media/src/processing.rs",
-   1048
+   1161
   ],
   [
    "crates/admin/src/http.rs",
-   1028
+   1122
   ],
   [
    "crates/platform/src/facade.rs",
@@ -89,8 +606,180 @@
    1002
   ],
   [
+   "crates/admin/src/publishing/service.rs",
+   998
+  ],
+  [
    "crates/rtc/src/token/livekit.rs",
    968
+  ],
+  [
+   "crates/admin/src/read.rs",
+   967
+  ],
+  [
+   "crates/admin/src/accounts.rs",
+   955
+  ],
+  [
+   "crates/rtc/src/live_session.rs",
+   927
+  ],
+  [
+   "crates/admin/src/commerce/service.rs",
+   911
+  ],
+  [
+   "ui/src-tauri/src/callrtc.rs",
+   910
+  ],
+  [
+   "crates/features/identity/src/session.rs",
+   878
+  ],
+  [
+   "crates/ffi/src/client.rs",
+   875
+  ],
+  [
+   "crates/platform/src/domain/communities.rs",
+   872
+  ],
+  [
+   "crates/cmd/src/auth.rs",
+   855
+  ],
+  [
+   "crates/features/relations/src/group.rs",
+   837
+  ],
+  [
+   "crates/rtc/src/call_session.rs",
+   826
+  ],
+  [
+   "crates/service-catalog/src/order.rs",
+   806
+  ]
+ ],
+ "files_over_1200": [
+  [
+   "crates/video/src/lib.rs",
+   1620
+  ],
+  [
+   "ui/src-tauri/src/app_state.rs",
+   1610
+  ],
+  [
+   "crates/features/media/src/backup.rs",
+   1545
+  ],
+  [
+   "crates/message/src/lib.rs",
+   1505
+  ],
+  [
+   "crates/core/src/e2ee.rs",
+   1427
+  ],
+  [
+   "crates/features/commerce/src/settlement.rs",
+   1427
+  ],
+  [
+   "crates/video/src/jobs.rs",
+   1379
+  ],
+  [
+   "crates/features/commerce/src/payments.rs",
+   1252
+  ],
+  [
+   "crates/mcp/src/server.rs",
+   1205
+  ]
+ ],
+ "largest_files": [
+  [
+   "crates/video/src/lib.rs",
+   1620
+  ],
+  [
+   "ui/src-tauri/src/app_state.rs",
+   1610
+  ],
+  [
+   "crates/features/media/src/backup.rs",
+   1545
+  ],
+  [
+   "crates/message/src/lib.rs",
+   1505
+  ],
+  [
+   "crates/core/src/e2ee.rs",
+   1427
+  ],
+  [
+   "crates/features/commerce/src/settlement.rs",
+   1427
+  ],
+  [
+   "crates/video/src/jobs.rs",
+   1379
+  ],
+  [
+   "crates/features/commerce/src/payments.rs",
+   1252
+  ],
+  [
+   "crates/mcp/src/server.rs",
+   1205
+  ],
+  [
+   "crates/features/media/src/processing.rs",
+   1161
+  ],
+  [
+   "crates/admin/src/http.rs",
+   1122
+  ],
+  [
+   "crates/platform/src/facade.rs",
+   1005
+  ],
+  [
+   "crates/ledger/src/store.rs",
+   1002
+  ],
+  [
+   "crates/admin/src/publishing/service.rs",
+   998
+  ],
+  [
+   "crates/rtc/src/token/livekit.rs",
+   968
+  ],
+  [
+   "crates/admin/src/read.rs",
+   967
+  ],
+  [
+   "crates/admin/src/accounts.rs",
+   955
+  ],
+  [
+   "crates/rtc/src/live_session.rs",
+   927
+  ],
+  [
+   "crates/admin/src/commerce/service.rs",
+   911
+  ],
+  [
+   "ui/src-tauri/src/callrtc.rs",
+   910
   ]
  ],
  "long_fns": [],
@@ -99,8 +788,8 @@
   {
    "file": "crates/platform/src/domain/repo/qr_login.rs",
    "name": "check_qr_state",
-   "line": 103,
-   "len": 25,
+   "line": 69,
+   "len": 24,
    "nest": 1,
    "sql": true,
    "http": true,
@@ -110,10 +799,6 @@
  ],
  "magic_top": [
   [
-   20,
-   25
-  ],
-  [
    50,
    14
   ],
@@ -122,28 +807,40 @@
    13
   ],
   [
-   12,
-   13
+   64,
+   12
   ],
   [
-   64,
+   20,
    10
+  ],
+  [
+   12,
+   8
   ],
   [
    30,
    8
   ],
   [
-   5000,
+   13,
    7
   ],
   [
-   512,
+   11,
+   7
+  ],
+  [
+   5000,
    6
   ],
   [
    256,
-   5
+   6
+  ],
+  [
+   512,
+   6
   ],
   [
    9,
@@ -154,8 +851,8 @@
    4
   ],
   [
-   11,
-   4
+   6,
+   3
   ],
   [
    300,
@@ -170,34 +867,19 @@
    3
   ],
   [
+   503,
+   2
+  ],
+  [
    600,
    2
   ],
   [
    19,
    2
-  ],
-  [
-   96,
-   2
-  ],
-  [
-   15,
-   2
-  ],
-  [
-   6,
-   2
   ]
  ],
  "magic_sites": {
-  "20": [
-   "crates/features/identity/src/refresh.rs:493",
-   "crates/features/identity/src/refresh.rs:501",
-   "crates/limits/src/lib.rs:165",
-   "crates/platform/src/reconcile.rs:35",
-   "crates/rtc/src/ice.rs:108"
-  ],
   "50": [
    "crates/admin/src/web.rs:182",
    "crates/admin/src/bin/wxlike_admin.rs:252",
@@ -206,18 +888,11 @@
    "crates/platform/src/communities.rs:235"
   ],
   "32": [
-   "crates/admin/src/accounts.rs:524",
-   "crates/admin/src/config.rs:56",
+   "crates/admin/src/accounts.rs:729",
+   "crates/admin/src/config.rs:59",
    "crates/admin/src/bin/wxlike_admin.rs:281",
-   "crates/client-native/src/realtime.rs:83",
+   "crates/client-web/src/wire.rs:338",
    "crates/container/src/package.rs:241"
-  ],
-  "12": [
-   "crates/limits/src/lib.rs:164",
-   "crates/platform/src/db/schema.rs:299",
-   "crates/platform/src/domain/live.rs:139",
-   "crates/platform/src/domain/repo/report.rs:71",
-   "crates/platform/src/domain/repo/video_refs.rs:26"
   ],
   "64": [
    "crates/admin/src/upstream.rs:29",
@@ -226,39 +901,67 @@
    "crates/container/src/package.rs:74",
    "crates/container/src/package.rs:165"
   ],
+  "20": [
+   "crates/features/identity/src/refresh.rs:638",
+   "crates/features/identity/src/refresh.rs:646",
+   "crates/limits/src/lib.rs:165",
+   "crates/platform/src/reconcile.rs:35",
+   "crates/platform/src/storage.rs:288"
+  ],
+  "12": [
+   "crates/admin/src/jobs/privacy.rs:575",
+   "crates/limits/src/lib.rs:164",
+   "crates/platform/src/db/schema.rs:299",
+   "crates/platform/src/domain/live.rs:139",
+   "crates/platform/src/domain/repo/report.rs:65"
+  ],
   "30": [
-   "crates/features/identity/src/refresh.rs:494",
-   "crates/features/identity/src/refresh.rs:502",
+   "crates/features/identity/src/refresh.rs:639",
+   "crates/features/identity/src/refresh.rs:647",
    "crates/limits/src/lib.rs:168",
    "crates/net/src/avalanche.rs:64",
    "crates/platform/src/domain/secret.rs:38"
   ],
+  "13": [
+   "crates/admin/src/accounts.rs:176",
+   "crates/admin/src/accounts.rs:184",
+   "crates/admin/src/accounts.rs:193",
+   "crates/admin/src/jobs/privacy.rs:576",
+   "crates/platform/src/db/schema.rs:422"
+  ],
+  "11": [
+   "crates/admin/src/jobs/privacy.rs:574",
+   "crates/features/identity/src/device.rs:257",
+   "crates/platform/src/domain/repo/report.rs:65",
+   "crates/platform/src/domain/repo/video_refs.rs:25",
+   "crates/platform/src/domain/repo/video_refs.rs:69"
+  ],
   "5000": [
-   "crates/admin/src/accounts.rs:162",
+   "crates/admin/src/accounts.rs:175",
    "crates/core/src/store.rs:73",
    "crates/message/src/lib.rs:249",
-   "crates/net/src/offline.rs:213",
-   "crates/platform/src/storage.rs:390"
+   "crates/net/src/offline.rs:367",
+   "crates/platform/src/domain/governance.rs:147"
+  ],
+  "256": [
+   "crates/admin/src/accounts.rs:346",
+   "crates/client/src/lib.rs:364",
+   "crates/client/src/lib.rs:417",
+   "crates/net/src/avalanche.rs:66",
+   "crates/net/src/offline.rs:40"
   ],
   "512": [
-   "crates/admin/src/accounts.rs:742",
-   "crates/admin/src/http.rs:945",
+   "crates/admin/src/accounts.rs:950",
+   "crates/admin/src/http.rs:1039",
    "crates/container/examples/research_wmpf.rs:38",
    "crates/net/src/avalanche.rs:55",
    "crates/net/src/diag.rs:367"
   ],
-  "256": [
-   "crates/admin/src/accounts.rs:251",
-   "crates/client/src/lib.rs:364",
-   "crates/client/src/lib.rs:417",
-   "crates/net/src/avalanche.rs:66",
-   "ui/src-tauri/src/app_state.rs:767"
-  ],
   "9": [
-   "crates/features/identity/src/governance/mod.rs:145",
-   "crates/features/identity/src/governance/mod.rs:157",
-   "crates/features/identity/src/governance/mod.rs:174",
-   "crates/features/relations/src/lib.rs:142",
+   "crates/features/identity/src/governance/mod.rs:151",
+   "crates/features/identity/src/governance/mod.rs:163",
+   "crates/features/identity/src/governance/mod.rs:180",
+   "crates/features/relations/src/lib.rs:146",
    "crates/platform/src/db/schema.rs:236"
   ],
   "128": [
@@ -267,26 +970,29 @@
    "crates/platform/src/domain/keys.rs:68",
    "crates/platform/src/domain/keys.rs:75"
   ],
-  "11": [
-   "crates/platform/src/domain/repo/report.rs:71",
-   "crates/platform/src/domain/repo/video_refs.rs:26",
-   "crates/platform/src/domain/repo/video_refs.rs:71",
-   "crates/video/src/jobs.rs:985"
+  "6": [
+   "crates/admin/src/accounts.rs:220",
+   "crates/platform/src/db/schema.rs:313",
+   "crates/platform/src/db/schema.rs:677"
   ],
   "300": [
    "crates/core/src/test_support.rs:114",
-   "server/src/lib.rs:168",
-   "ui/src-tauri/src/callrtc.rs:796"
+   "server/src/stack/mod.rs:122",
+   "ui/src-tauri/src/callrtc.rs:801"
   ],
   "17": [
-   "crates/rtc/src/turn.rs:327",
-   "crates/rtc/src/turn.rs:368",
-   "crates/rtc/src/turn.rs:589"
+   "crates/rtc/src/turn.rs:343",
+   "crates/rtc/src/turn.rs:384",
+   "crates/rtc/src/turn.rs:605"
   ],
   "2048": [
    "crates/sfu/src/lib.rs:356",
-   "ui/src-tauri/src/callrtc.rs:531",
-   "ui/src-tauri/src/callrtc.rs:538"
+   "ui/src-tauri/src/callrtc.rs:537",
+   "ui/src-tauri/src/callrtc.rs:544"
+  ],
+  "503": [
+   "crates/admin/src/privacy_port.rs:216",
+   "crates/types/src/error.rs:349"
   ],
   "600": [
    "crates/admin/src/web.rs:25",
@@ -295,60 +1001,78 @@
   "19": [
    "crates/admin/src/web.rs:224",
    "crates/platform/src/db/schema.rs:192"
-  ],
-  "96": [
-   "crates/core/src/e2ee.rs:393",
-   "crates/video/src/live.rs:388"
-  ],
-  "15": [
-   "crates/features/identity/src/throttle.rs:127",
-   "crates/risk/src/lib.rs:108"
-  ],
-  "6": [
-   "crates/platform/src/db/schema.rs:313",
-   "crates/platform/src/db/schema.rs:677"
   ]
  },
  "dup_windows": 4,
  "dup_sample": [
   [
    [
-    "crates/core/src/error.rs",
-    31
+    "crates/client-native/src/store.rs",
+    292
    ],
    [
-    "crates/features/identity/src/lib.rs",
-    61
+    "crates/client-web/src/idb.rs",
+    456
    ]
   ],
   [
    [
-    "crates/core/src/error.rs",
-    31
+    "crates/client-web/src/wire.rs",
+    231
    ],
    [
-    "crates/features/identity/src/lib.rs",
+    "crates/core/src/types.rs",
     62
    ]
   ],
   [
    [
-    "crates/core/src/error.rs",
-    31
+    "crates/features/identity/src/lib.rs",
+    64
    ],
    [
     "crates/features/relations/src/lib.rs",
-    56
+    58
    ]
   ],
   [
    [
-    "crates/core/src/error.rs",
-    31
+    "crates/features/identity/src/lib.rs",
+    65
    ],
    [
     "crates/features/relations/src/lib.rs",
-    57
+    59
+   ]
+  ],
+  [
+   [
+    "crates/features/identity/src/lib.rs",
+    66
+   ],
+   [
+    "crates/features/relations/src/lib.rs",
+    60
+   ]
+  ],
+  [
+   [
+    "crates/admin/src/http.rs",
+    553
+   ],
+   [
+    "crates/platform/src/domain/users.rs",
+    40
+   ]
+  ],
+  [
+   [
+    "crates/features/relations/src/friend.rs",
+    158
+   ],
+   [
+    "crates/platform/src/domain/repo/relations.rs",
+    205
    ]
   ]
  ],
@@ -418,7 +1142,8 @@
   "net": [
    "core",
    "message",
-   "mq"
+   "mq",
+   "wire"
   ],
   "persistence": [],
   "platform": [
@@ -464,7 +1189,10 @@
    "api",
    "core"
   ],
-  "vision": []
+  "vision": [],
+  "wire": [
+   "core"
+  ]
  },
  "dev_deps": {
   "admin": [],
@@ -517,6 +1245,7 @@
    "client"
   ],
   "video": [],
-  "vision": []
+  "vision": [],
+  "wire": []
  }
 }

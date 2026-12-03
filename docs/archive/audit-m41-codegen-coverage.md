@@ -83,5 +83,5 @@ python3 -m unittest ci/jobs/tests/test_codegen_emitters.py -v
 - 没有把 `tests/security/Cargo.lock` 纳入产品 SBOM；它是独立回归工程，
   豁免原因写在 `inventory.py`，不是遗漏。
 - 旧 `ui/package-lock.json` 与 `design/ui-v2/package-lock.json` 的删除依据是
-  `docs/audit-c02-old-ui-retirement.md` 与 `ci/jobs/README.md` 的退役记录；
+  `docs/archive/audit-c02-old-ui-retirement.md` 与 `ci/jobs/README.md` 的退役记录；
   本批不恢复旧 UI。

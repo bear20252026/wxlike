@@ -10,7 +10,7 @@
 > 基线：main `e126222`｜分支：`fix/audit-round5-integration`｜138 文件，+10261/−1391
 > 目标：**以 Rust 为核心，让新版 UI 所有入口完成真实操作**——打通
 > 「最新 UI → Rust 核心 → 真服务端 → 另一台客户端收到 → 重启后数据仍正确」的完整链路。
-> 前四轮审计（安全向）见 `docs/audit-round4-report.md`；本轮聚焦**产品贯通 + 全面质量**。
+> 前四轮审计（安全向）见 `docs/archive/audit-round4-report.md`；本轮聚焦**产品贯通 + 全面质量**。
 
 ---
 
