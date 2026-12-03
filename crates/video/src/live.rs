@@ -199,8 +199,10 @@ pub fn playlist_of(window: &LiveWindow) -> String {
 
 /// 与平台同形的签名：`hmac_sha256(secret, "{stream_key}|{exp_ms}")`。
 pub fn sign_ingest(secret: &str, stream_key: &str, exp_ms: u64) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .unwrap_or_else(|_| HmacSha256::new_from_slice(b"wxlike-live").expect("static key"));
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
+        // HMAC 接受任意长度密钥；不可达错误按空签名 fail-closed。
+        return String::new();
+    };
     mac.update(stream_key.as_bytes());
     mac.update(b"|");
     mac.update(exp_ms.to_string().as_bytes());

@@ -4,24 +4,6 @@
   "server/src",
   "ui/src-tauri/src"
  ],
- "total": 40,
- "by_file": {
-  "crates/client-native/src/realtime.rs": 2,
-  "crates/dpage/src/lib.rs": 3,
-  "crates/features/commerce/src/store.rs": 2,
-  "crates/features/discovery/src/crypto.rs": 2,
-  "crates/features/media/src/access.rs": 1,
-  "crates/features/miniapps/src/catalog/data.rs": 7,
-  "crates/features/miniapps/src/catalog/recent.rs": 2,
-  "crates/message/src/push.rs": 4,
-  "crates/net/src/avalanche.rs": 1,
-  "crates/net/src/transport.rs": 2,
-  "crates/platform/src/domain/live.rs": 1,
-  "crates/platform/src/domain/media.rs": 1,
-  "crates/service-catalog/src/providers/utilities.rs": 2,
-  "crates/video/src/live.rs": 1,
-  "server/src/lib.rs": 3,
-  "ui/src-tauri/src/callrtc.rs": 5,
-  "ui/src-tauri/src/lib.rs": 1
- }
+ "total": 0,
+ "by_file": {}
 }

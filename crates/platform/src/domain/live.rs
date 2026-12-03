@@ -79,8 +79,11 @@ impl Platform {
     }
 
     fn sign_ingest(&self, stream_key: &str, exp_ms: u64) -> String {
-        let mut mac = HmacSha256::new_from_slice(self.live_secret().as_bytes())
-            .unwrap_or_else(|_| HmacSha256::new_from_slice(b"wxlike-live").expect("static key"));
+        let mut mac = match HmacSha256::new_from_slice(self.live_secret().as_bytes()) {
+            Ok(mac) => mac,
+            // HMAC 接受任意长度密钥；不可达错误按空签名 fail-closed。
+            Err(_) => return String::new(),
+        };
         mac.update(stream_key.as_bytes());
         mac.update(b"|");
         mac.update(exp_ms.to_string().as_bytes());

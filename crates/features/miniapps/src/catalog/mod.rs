@@ -28,6 +28,14 @@ use source::{
 use takedown::{RuntimeAuthority, Takedown, TakedownReport};
 use upgrade::UpgradePlan;
 
+/// 目录内存态锁不承载跨线程不变量；中毒时继续用内部数据，
+/// 避免一次失败断言把同一进程里的后续用例全部毒死。
+pub(crate) fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserDecision {
     Confirm,

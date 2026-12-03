@@ -137,8 +137,8 @@ impl Default for StackOptions {
             hub_id: "hub-1".into(),
             db_path: None,
             mq_mode: "memory".into(),
-            http_bind: "127.0.0.1:0".parse().unwrap(),
-            quic_bind: "127.0.0.1:0".parse().unwrap(),
+            http_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            quic_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
         }
     }
 }
@@ -1660,7 +1660,10 @@ fn turn_rest_credentials(
     use hmac::{Hmac, Mac as _};
     type HmacSha1 = Hmac<sha1::Sha1>;
     let username = format!("{}:{}", now_epoch_secs.saturating_add(ttl_secs), user_id);
-    let mut mac = HmacSha1::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key length");
+    let Ok(mut mac) = HmacSha1::new_from_slice(secret.as_bytes()) else {
+        // HMAC 接受任意长度密钥；不可达错误按空密码 fail-closed。
+        return (username, String::new());
+    };
     mac.update(username.as_bytes());
     let digest = mac.finalize().into_bytes();
     // coturn REST 规范：password = base64(HMAC-SHA1(secret, username))

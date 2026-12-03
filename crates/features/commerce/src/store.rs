@@ -140,7 +140,10 @@ fn is_canonical_digest(value: &str) -> bool {
 
 /// HMAC-SHA256，输出 hex。
 pub(crate) fn hmac_hex(secret: &[u8], parts: &[&str]) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key length");
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        // HMAC 接受任意长度密钥；这里 fail-closed，避免把不可达错误变成 panic。
+        return String::new();
+    };
     for part in parts {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part.as_bytes());
@@ -153,7 +156,9 @@ pub(crate) fn hmac_verify(secret: &[u8], parts: &[&str], presented_hex: &str) ->
     let Ok(presented) = hex::decode(presented_hex) else {
         return false;
     };
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key length");
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
     for part in parts {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part.as_bytes());

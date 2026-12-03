@@ -5,6 +5,6 @@
 #![allow(linker_messages)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {
+fn main() -> Result<(), tauri::Error> {
     wxlike_ui_lib::run()
 }

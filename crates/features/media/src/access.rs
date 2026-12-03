@@ -239,7 +239,10 @@ impl MediaService {
 
     fn signature(&self, object_id: &str, epoch: i64, exp: i64) -> String {
         let key = &self.config.signing_key;
-        let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
+        let Ok(mut mac) = HmacSha256::new_from_slice(key) else {
+            // HMAC 接受任意长度密钥；不可达错误按空签名 fail-closed。
+            return String::new();
+        };
         mac.update(format!("media-access:v1:{object_id}:{epoch}:{exp}").as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }

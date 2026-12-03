@@ -36,7 +36,9 @@ pub fn client_transport_config() -> quinn::TransportConfig {
     let (keep_alive, idle) = crate::heartbeat::keepalive();
     let mut cfg = quinn::TransportConfig::default();
     cfg.keep_alive_interval(Some(keep_alive));
-    cfg.max_idle_timeout(Some(idle.try_into().expect("idle timeout fits in VarInt")));
+    if let Ok(idle) = idle.try_into() {
+        cfg.max_idle_timeout(Some(idle));
+    }
     cfg
 }
 
@@ -47,11 +49,9 @@ pub fn client_transport_config() -> quinn::TransportConfig {
 /// 这类错误配置的兜底——服务端不会因为对端配置离谱就永远留着死连接。
 pub fn server_transport_config() -> quinn::TransportConfig {
     let mut cfg = quinn::TransportConfig::default();
-    cfg.max_idle_timeout(Some(
-        std::time::Duration::from_secs(90)
-            .try_into()
-            .expect("90s fits in VarInt"),
-    ));
+    if let Ok(idle) = std::time::Duration::from_secs(90).try_into() {
+        cfg.max_idle_timeout(Some(idle));
+    }
     cfg
 }
 

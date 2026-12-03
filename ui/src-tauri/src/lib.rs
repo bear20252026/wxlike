@@ -62,14 +62,13 @@ pub(crate) use util::*;
 
 /// Runs the app. Kept in the library so `main.rs` stays a two-liner and the
 /// command registry is testable next to the code it calls.
-pub fn run() {
+pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .manage(AppState::new("http://127.0.0.1:8099"))
         .manage(core_bridge::CoreState::new())
         .manage(callrtc::CallEngine::default())
         .invoke_handler(handlers())
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
 }
 
 /// 命令注册表单独成函数：`run` 只保留装配逻辑，注册列表本身不再撑长它。

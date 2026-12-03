@@ -153,7 +153,7 @@ impl SharedRecents {
 impl RecentSync for SharedRecents {
     fn push(&mut self, account: &str, entry: &RecentEntry) -> Result<(), SyncError> {
         self.healthy()?;
-        let mut rows = self.rows.lock().unwrap();
+        let mut rows = super::lock_or_recover(&self.rows);
         let slot = rows
             .entry(account.to_string())
             .or_default()
@@ -166,7 +166,7 @@ impl RecentSync for SharedRecents {
 
     fn pull(&mut self, account: &str) -> Result<Vec<RecentEntry>, SyncError> {
         self.healthy()?;
-        let rows = self.rows.lock().unwrap();
+        let rows = super::lock_or_recover(&self.rows);
         let mut entries: Vec<_> = rows
             .get(account)
             .map(|apps| apps.values().cloned().collect())

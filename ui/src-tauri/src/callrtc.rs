@@ -32,6 +32,12 @@ use wxlike_rtc::host::{CallHost, Effect};
 use wxlike_rtc::ice::TurnConfig;
 use wxlike_rtc::signal::Signal;
 
+/// UI 引擎句柄的锁只保护短临界区；中毒时继续使用内部值，
+/// 避免一次线程失败把整个通话引擎变成不可用。
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// UI → 引擎的命令。
 pub enum Cmd {
     Accept,
@@ -346,9 +352,9 @@ impl CallEngine {
         let call_id = call_ids.first().cloned().unwrap_or_default();
 
         let (tx, rx) = channel();
-        *self.tx.lock().unwrap() = Some(tx);
+        *lock_or_recover(&self.tx) = Some(tx);
         self.stop.store(false, Ordering::SeqCst);
-        *self.status.lock().unwrap() = EngineStatus {
+        *lock_or_recover(&self.status) = EngineStatus {
             active: true,
             conv: conv.clone(),
             call_id: call_id.clone(),
@@ -369,12 +375,12 @@ impl CallEngine {
                 run(app, cfg, host, transport, rx, stop, status, effects);
             })
             .map_err(|e| format!("启动通话线程失败: {e}"))?;
-        *self.join.lock().unwrap() = Some(handle);
+        *lock_or_recover(&self.join) = Some(handle);
         Ok(call_ids)
     }
 
     pub fn send(&self, cmd: Cmd) {
-        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+        if let Some(tx) = lock_or_recover(&self.tx).as_ref() {
             let _ = tx.send(cmd);
         }
     }
@@ -391,7 +397,7 @@ impl CallEngine {
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.send(Cmd::Stop);
-        if let Some(handle) = self.join.lock().unwrap().take() {
+        if let Some(handle) = lock_or_recover(&self.join).take() {
             let _ = handle.join();
         }
         if let Ok(mut s) = self.status.lock() {
@@ -547,7 +553,6 @@ impl Transport {
 fn bind_addr() -> String {
     std::env::var("WXLIKE_MEDIA_BIND").unwrap_or_else(|_| "0.0.0.0:0".into())
 }
-
 
 /// 一个副作用的落地结果：是否需要退出循环，以及要不要播放这帧音频。
 #[derive(Default)]

@@ -19,6 +19,14 @@ use serde::{Deserialize, Serialize};
 
 use super::{MailError, MessageStore, Result};
 
+/// 测试替身的锁不承载跨线程不变量；中毒后继续取内部值，
+/// 避免一次失败断言把同一进程里的后续用例全部毒死。
+fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// How long one hint may be held back while the aggregator coalesces a burst.
 pub const DEFAULT_AGGREGATION_WINDOW_MS: u64 = 30_000;
 /// A device that has not refreshed its token in this long is treated as stale
@@ -174,14 +182,11 @@ impl RecordingPort {
     }
 
     pub fn sent(&self) -> Vec<(String, SyncHint)> {
-        self.sent.lock().unwrap().clone()
+        lock_or_recover(&self.sent).clone()
     }
 
     pub fn fail_with(&self, device_id: &str, err: PushError) {
-        self.outcomes
-            .lock()
-            .unwrap()
-            .insert(device_id.to_string(), Err(err));
+        lock_or_recover(&self.outcomes).insert(device_id.to_string(), Err(err));
     }
 }
 
@@ -191,18 +196,12 @@ impl PushPort for RecordingPort {
     }
 
     fn send(&self, target: &PushTarget, hint: &SyncHint) -> std::result::Result<(), PushError> {
-        let outcome = self
-            .outcomes
-            .lock()
-            .unwrap()
+        let outcome = lock_or_recover(&self.outcomes)
             .get(&target.device_id)
             .cloned()
             .unwrap_or(Ok(()));
         if outcome.is_ok() {
-            self.sent
-                .lock()
-                .unwrap()
-                .push((target.device_id.clone(), hint.clone()));
+            lock_or_recover(&self.sent).push((target.device_id.clone(), hint.clone()));
         }
         outcome
     }

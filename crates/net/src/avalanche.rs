@@ -189,8 +189,9 @@ impl Avalanche {
             hits.pop_front();
         }
         if hits.len() as u32 >= self.cfg.freq_max {
-            let oldest = *hits.front().expect("非空：len >= freq_max > 0");
-            let wait = (oldest + self.cfg.freq_window_ms as i64 - now_ms).max(0) as u64;
+            let wait = hits.front().map_or(0, |oldest| {
+                (*oldest + self.cfg.freq_window_ms as i64 - now_ms).max(0) as u64
+            });
             inner.denied += 1;
             return Verdict::Deny {
                 reason: DenyReason::Frequency,

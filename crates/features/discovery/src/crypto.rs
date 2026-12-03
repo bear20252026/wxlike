@@ -20,7 +20,10 @@ impl Signer {
     }
 
     pub fn sign(&self, canonical: &str) -> String {
-        let mut mac = HmacSha256::new_from_slice(&self.key).expect("hmac accepts any key length");
+        let Ok(mut mac) = HmacSha256::new_from_slice(&self.key) else {
+            // 密钥长度对 HMAC 不受限；fail-closed，调用方会把空签名当无效。
+            return String::new();
+        };
         mac.update(canonical.as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
@@ -29,7 +32,9 @@ impl Signer {
         let Ok(sig) = hex::decode(signature_hex) else {
             return false;
         };
-        let mut mac = HmacSha256::new_from_slice(&self.key).expect("hmac accepts any key length");
+        let Ok(mut mac) = HmacSha256::new_from_slice(&self.key) else {
+            return false;
+        };
         mac.update(canonical.as_bytes());
         mac.verify_slice(&sig).is_ok()
     }

@@ -170,8 +170,16 @@ pub fn peek(blob: &[u8]) -> anyhow::Result<(u32, u32)> {
     anyhow::ensure!(blob.len() >= STUB_LEN, "blob shorter than stub");
     anyhow::ensure!(&blob[..4] == MAGIC, "bad magic");
     Ok((
-        u32::from_be_bytes(blob[4..8].try_into().unwrap()),
-        u32::from_be_bytes(blob[8..12].try_into().unwrap()),
+        u32::from_be_bytes(
+            blob[4..8]
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("truncated dpage stub"))?,
+        ),
+        u32::from_be_bytes(
+            blob[8..12]
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("truncated dpage stub"))?,
+        ),
     ))
 }
 
@@ -232,7 +240,11 @@ pub struct RawPackage {
 pub fn unpack_raw(blob: &[u8]) -> anyhow::Result<RawPackage> {
     let (version, id) = peek(blob)?;
     anyhow::ensure!(version == 1, "unsupported dpage version {version}");
-    let payload_len = u64::from_be_bytes(blob[12..20].try_into().unwrap());
+    let payload_len = u64::from_be_bytes(
+        blob[12..20]
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("truncated dpage stub"))?,
+    );
     let actual_len = u64::try_from(blob.len() - STUB_LEN).context("payload size exceeds u64")?;
     anyhow::ensure!(
         actual_len == payload_len,

@@ -39,9 +39,7 @@ impl MemoryInstallLedger {
     }
 
     pub fn version_on(&self, app_id: &str, device_id: &str) -> Option<String> {
-        self.rows
-            .lock()
-            .unwrap()
+        super::lock_or_recover(&self.rows)
             .get(app_id)
             .and_then(|devices| devices.get(device_id))
             .cloned()
@@ -53,9 +51,7 @@ impl InstallLedger for MemoryInstallLedger {
         if device_id.is_empty() || device_id.len() > MAX_DEVICE_ID_LEN {
             return Err(SyncError::Store("invalid device id".into()));
         }
-        self.rows
-            .lock()
-            .unwrap()
+        super::lock_or_recover(&self.rows)
             .entry(app.app_id.clone())
             .or_default()
             .insert(device_id.to_string(), app.version.clone());
@@ -63,7 +59,7 @@ impl InstallLedger for MemoryInstallLedger {
     }
 
     fn remove(&mut self, device_id: &str, app_id: &str) -> Result<(), SyncError> {
-        let mut rows = self.rows.lock().unwrap();
+        let mut rows = super::lock_or_recover(&self.rows);
         if let Some(devices) = rows.get_mut(app_id) {
             devices.remove(device_id);
             if devices.is_empty() {
@@ -74,10 +70,7 @@ impl InstallLedger for MemoryInstallLedger {
     }
 
     fn devices(&mut self, app_id: &str) -> Result<Vec<String>, SyncError> {
-        Ok(self
-            .rows
-            .lock()
-            .unwrap()
+        Ok(super::lock_or_recover(&self.rows)
             .get(app_id)
             .map(|devices| devices.keys().cloned().collect())
             .unwrap_or_default())
@@ -97,18 +90,14 @@ impl MemoryData {
     }
 
     pub fn put(&self, app_id: &str, key: &str, bytes: usize) {
-        self.rows
-            .lock()
-            .unwrap()
+        super::lock_or_recover(&self.rows)
             .entry(app_id.to_string())
             .or_default()
             .insert(key.to_string(), bytes);
     }
 
     pub fn keys(&self, app_id: &str) -> Vec<String> {
-        self.rows
-            .lock()
-            .unwrap()
+        super::lock_or_recover(&self.rows)
             .get(app_id)
             .map(|keys| keys.keys().cloned().collect())
             .unwrap_or_default()
@@ -117,7 +106,9 @@ impl MemoryData {
 
 impl DataWiper for MemoryData {
     fn wipe(&mut self, app_id: &str) -> Result<WipedData, String> {
-        let rows = self.rows.lock().unwrap().remove(app_id).unwrap_or_default();
+        let rows = super::lock_or_recover(&self.rows)
+            .remove(app_id)
+            .unwrap_or_default();
         Ok(WipedData {
             storage_keys: rows.len(),
             bytes: rows.values().map(|size| *size as u64).sum(),

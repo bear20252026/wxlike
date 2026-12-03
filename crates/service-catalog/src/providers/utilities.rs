@@ -42,7 +42,10 @@ impl VendorBill {
 }
 
 pub fn sign_bill(key: &[u8], bill: &VendorBill) -> String {
-    let mut mac = HmacSha256::new_from_slice(key).expect("hmac key");
+    let Ok(mut mac) = HmacSha256::new_from_slice(key) else {
+        // HMAC 接受任意长度密钥；不可达错误按空签名 fail-closed。
+        return String::new();
+    };
     mac.update(bill.canonical().as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -51,7 +54,9 @@ fn verify_bill(key: &[u8], bill: &VendorBill) -> bool {
     let Ok(signature) = hex::decode(&bill.signature) else {
         return false;
     };
-    let mut mac = HmacSha256::new_from_slice(key).expect("hmac key");
+    let Ok(mut mac) = HmacSha256::new_from_slice(key) else {
+        return false;
+    };
     mac.update(bill.canonical().as_bytes());
     mac.verify_slice(&signature).is_ok()
 }

@@ -402,9 +402,12 @@ impl Platform {
 
     fn media_sig(&self, media_id: &str, exp: u64) -> String {
         use hmac::Mac as _;
-        let mut mac =
+        let Ok(mut mac) =
             hmac::Hmac::<Sha256>::new_from_slice(self.options().media_signing_key.as_bytes())
-                .expect("hmac accepts any key length");
+        else {
+            // HMAC 接受任意长度密钥；不可达错误按空签名 fail-closed。
+            return String::new();
+        };
         mac.update(format!("{media_id}:{exp}").as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
