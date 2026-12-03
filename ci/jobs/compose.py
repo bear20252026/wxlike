@@ -36,6 +36,7 @@ def load_yaml(path: Path) -> dict:
 
 def compose_one(base_path: Path, pins: dict, required: dict, name: str) -> tuple[str, list[str]]:
     base = load_yaml(base_path)
+    header_comments = base.pop("x-wxlike-comments", None)
     fragments = base.pop("x-wxlike-fragments", None)
     if not fragments:
         raise ValueError(f"{base_path}: missing x-wxlike-fragments")
@@ -62,6 +63,11 @@ def compose_one(base_path: Path, pins: dict, required: dict, name: str) -> tuple
                 raise ValueError(f"job {job_id} needs unknown job {need}")
 
     rendered = yaml.safe_dump(base, sort_keys=False, allow_unicode=True, width=4096)
+    if header_comments:
+        lines = rendered.splitlines()
+        insert_at = 1 if lines and lines[0].startswith("name:") else 0
+        lines[insert_at:insert_at] = str(header_comments).rstrip("\n").splitlines()
+        rendered = "\n".join(lines) + "\n"
     with tempfile.TemporaryDirectory() as tmpdir:
         # check_pins keys workflow-specific rules by file name.
         tmp = Path(tmpdir, name)

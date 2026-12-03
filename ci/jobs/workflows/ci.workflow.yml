@@ -1,8 +1,12 @@
 name: ci
 
+# yaml.safe_dump drops comments; this block is re-inserted after the name line
+# so the composed output stays byte-identical to the checked-in workflow.
+x-wxlike-comments: |
+  # main 只接受 PR 合并：PR CI 已经验证同一棵树，合并后不再重复跑。
+  # 需要复验 main 时用 workflow_dispatch。
+
 'on':
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:

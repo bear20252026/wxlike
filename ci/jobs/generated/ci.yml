@@ -1,8 +1,7 @@
 name: ci
+# main 只接受 PR 合并：PR CI 已经验证同一棵树，合并后不再重复跑。
+# 需要复验 main 时用 workflow_dispatch。
 'on':
-  push:
-    branches:
-    - main
   pull_request: null
   workflow_dispatch: null
   workflow_call: null
