@@ -89,11 +89,7 @@ impl SqlExec for ScriptedExec {
         }
     }
 
-    fn insert_returning(
-        &self,
-        _sql: &str,
-        _params: &[SqlParam],
-    ) -> wxlike_identity::Result<i64> {
+    fn insert_returning(&self, _sql: &str, _params: &[SqlParam]) -> wxlike_identity::Result<i64> {
         // 五条链的 parity 场景都走 `query`/`exec`，不使用 insert_returning；
         // 若某条链意外调用，直接让测试失败而不是静默返回假值。
         panic!("ScriptedExec: insert_returning 未在五条链 parity 场景中使用");
@@ -162,8 +158,7 @@ fn preferences_claim_cancel_list_parity() {
     // cancel 成功：queued export 作业 -> cancelled。
     let conn = common::db();
     let job = preferences::request_export_with(&SqliteExec(&conn), "u1", 1000).unwrap();
-    let cancelled =
-        preferences::cancel_with(&SqliteExec(&conn), &job.id, "u1", 1100).unwrap();
+    let cancelled = preferences::cancel_with(&SqliteExec(&conn), &job.id, "u1", 1100).unwrap();
     assert_eq!(format!("{:?}", cancelled.status), "Cancelled");
     assert_eq!(cancelled.user_id, "u1");
 
@@ -299,8 +294,11 @@ fn refresh_rotate_parity() {
     )
     .unwrap();
     // 把刷新链过期时间固定到与脚本假实现一致的 99999。
-    conn.execute("UPDATE identity_refresh SET expires_at = 99999 WHERE sid = 'sid1'", [])
-        .unwrap();
+    conn.execute(
+        "UPDATE identity_refresh SET expires_at = 99999 WHERE sid = 'sid1'",
+        [],
+    )
+    .unwrap();
     let tx = conn.unchecked_transaction().unwrap();
     let out = refresh::rotate_outcome_with(&SqliteExec(&tx), &raw, 2000).unwrap();
     tx.commit().unwrap();
@@ -396,11 +394,7 @@ fn ensure_user_active_parity() {
     .unwrap();
     let e_sql = governance::ensure_user_active_with(&SqliteExec(&conn), "u1", 1000).unwrap_err();
     assert_eq!(err_tag(&e_sql), "Forbidden");
-    let fake = ScriptedExec::new(vec![Reply::Query(Some(vec![
-        int(1),
-        int(0),
-        int(99999),
-    ]))]);
+    let fake = ScriptedExec::new(vec![Reply::Query(Some(vec![int(1), int(0), int(99999)]))]);
     let e_fake = governance::ensure_user_active_with(&fake, "u1", 1000).unwrap_err();
     assert_eq!(err_tag(&e_fake), "Forbidden");
     assert_eq!(fake.remaining(), 0);

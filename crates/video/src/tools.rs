@@ -23,12 +23,16 @@ const TOOL_POLL: Duration = Duration::from_millis(20);
 pub const MAX_TRANSCODE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 
 /// 单个外部工具进程的 CPU 硬上限（秒）；与命令 deadline 同量级。
+/// 只被 `#[cfg(target_os = "linux")]` 的 setrlimit 分支使用，按同一 cfg 收口（否则其它平台上是死代码）。
+#[cfg(target_os = "linux")]
 const TOOL_CPU_LIMIT_SECS: u64 = 25 * 60;
 
 /// 单个输出文件上限；HLS 分片/MP4 都不应该接近这个值。
+#[cfg(target_os = "linux")]
 const TOOL_FSIZE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
 /// 外部工具地址空间上限（Linux）；防止病态媒体把 ffmpeg 吃成 OOM killer。
+#[cfg(target_os = "linux")]
 const TOOL_AS_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 
 fn tool(env_key: &str, default: &str) -> String {
@@ -308,4 +312,3 @@ mod tool_timeout_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
-

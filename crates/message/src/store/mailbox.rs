@@ -5,15 +5,15 @@ use rusqlite::{params, OptionalExtension as _};
 
 use wxlike_core::tx::ConnectionTx as _;
 
-use crate::model::{
-    BodyKind, CardUpdate, ChannelClass, MailChange, MailError, MailMessage, OwnerType, Result,
-    channel_class_of,
-};
 use super::tx::{
-    bump_change, insert_mailbox_tx, next_seq_tx, refresh_projection_after_recall_tx,
-    row_to_mail, touch_projection_tx, MAIL_COLS, MailInsert,
+    bump_change, insert_mailbox_tx, next_seq_tx, refresh_projection_after_recall_tx, row_to_mail,
+    touch_projection_tx, MailInsert, MAIL_COLS,
 };
 use super::MessageStore;
+use crate::model::{
+    channel_class_of, BodyKind, CardUpdate, ChannelClass, MailChange, MailError, MailMessage,
+    OwnerType, Result,
+};
 
 impl MessageStore {
     /// **normal 通道**追加：注册表校验 → 原子分配序列号 → 写入时间线。

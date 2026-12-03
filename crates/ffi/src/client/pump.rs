@@ -44,4 +44,3 @@ pub(super) fn pump_once(this: &WxlikeClient) -> Duration {
         IDLE_TICK
     }
 }
-

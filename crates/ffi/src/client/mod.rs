@@ -25,8 +25,6 @@ use crate::types::{
     OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo, UnreadState,
 };
 
-
-
 mod internal;
 mod mappers;
 mod pump;
@@ -474,4 +472,3 @@ impl WxlikeClient {
             .map_err(|e| WxlikeError::unexpected(format!("drop: {e}")))
     }
 }
-

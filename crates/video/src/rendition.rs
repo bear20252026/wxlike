@@ -60,4 +60,3 @@ pub fn master_playlist(renditions: &[Rendition]) -> String {
     }
     out
 }
-

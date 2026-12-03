@@ -149,6 +149,8 @@ fn create_key_file(path: &Path, key: &[u8; KEY_BYTES]) -> std::io::Result<()> {
     file.sync_all()
 }
 
+// 权限位检查只在 unix 有效；其它平台保留签名（调用点不变）但参数不参与计算。
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn verify_private_permissions(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {

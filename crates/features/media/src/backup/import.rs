@@ -1,23 +1,19 @@
 //! 备份导入与恢复：两阶段落地、条目游标、聊天快照、失败标记、回滚入口与密钥/对象暂存。
 
-use super::*;
 use super::container::cleanup_payloads;
 use super::landing::{restored_object_conn, undo_landed_entries};
+use super::*;
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
-use crate::access::{add_ref_conn, object_by_id_conn, remove_ref_conn, RefSpec};
+use crate::access::object_by_id_conn;
 use crate::db::now_ms;
 use crate::error::{MediaError, Result};
 use crate::ids;
-use crate::model::{Audience, Purpose, RefType};
-use crate::store::STREAM_BUFFER_BYTES;
-use crate::{MediaService, GIB, MIB};
+use crate::MediaService;
 
 impl MediaService {
     /// Verify then import, in two phases: every payload blob lands durably
@@ -483,5 +479,4 @@ impl MediaService {
         std::fs::remove_file(&path).ok();
         result
     }
-
 }

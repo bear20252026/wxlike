@@ -56,7 +56,14 @@ fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
         app_version: "1.0.0".to_string(),
         identity_key: "key-privacy-admin".to_string(),
     };
-    wxlike_identity::device::register_with(&wxlike_identity::sqlport::SqliteExec(&c), operator_user_id, "device-admin01", &reg, now).unwrap();
+    wxlike_identity::device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&c),
+        operator_user_id,
+        "device-admin01",
+        &reg,
+        now,
+    )
+    .unwrap();
     session::open(
         &c,
         operator_user_id,

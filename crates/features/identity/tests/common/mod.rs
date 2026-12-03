@@ -39,7 +39,14 @@ pub fn add_device(conn: &Connection, user: &str, device_id: &str) -> device::Dev
         app_version: "1.0.0".to_string(),
         identity_key: "key-".to_string() + device_id,
     };
-    device::register_with(&wxlike_identity::sqlport::SqliteExec(conn),  user, device_id, &reg, 1_000).expect("register device")
+    device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(conn),
+        user,
+        device_id,
+        &reg,
+        1_000,
+    )
+    .expect("register device")
 }
 
 /// 造一台设备并开一个会话，返回访问令牌与刷新令牌。
@@ -85,8 +92,7 @@ pub fn rotate_refresh(
 ) -> wxlike_identity::Result<wxlike_identity::refresh::Rotated> {
     use wxlike_identity::sqlport::SqliteExec;
     let tx = conn.unchecked_transaction().expect("rotate tx");
-    let outcome =
-        wxlike_identity::refresh::rotate_outcome_with(&SqliteExec(&tx), raw, now)?;
+    let outcome = wxlike_identity::refresh::rotate_outcome_with(&SqliteExec(&tx), raw, now)?;
     tx.commit().expect("rotate commit");
     outcome.into_result()
 }

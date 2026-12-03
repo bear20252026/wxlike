@@ -4,8 +4,7 @@ use super::{Order, OrderService, OrderState};
 use crate::error::{Result, ServiceError, ServiceErrorCode as Code};
 use crate::payment::RefundRequest;
 use crate::provider::{
-    map_provider_error, ProviderCancellation, ProviderError, ProviderOrderState,
-    ProviderReceipt,
+    map_provider_error, ProviderCancellation, ProviderError, ProviderOrderState, ProviderReceipt,
 };
 
 impl OrderService {

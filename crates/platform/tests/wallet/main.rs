@@ -1,4 +1,3 @@
-
 //! WP-09 A1 + A2: money conservation, the 100-concurrent transfer test, red
 //! packet freeze/claim/refund, and the adversarial set.
 
@@ -121,8 +120,7 @@ async fn post_with_header(
     (status, value)
 }
 
-
-mod transfer;
-mod redpacket;
-mod ledger_auth;
 mod idempotency;
+mod ledger_auth;
+mod redpacket;
+mod transfer;

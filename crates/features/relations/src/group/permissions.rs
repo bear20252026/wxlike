@@ -65,7 +65,11 @@ fn role_cap(role: Role) -> Acs {
 ///
 /// 与 `friend::stored_acs` 同一条纪律：存在但读不懂 → [`RelError::Corrupt`]，
 /// 绝不折成"没权限"（会把好数据判成屏蔽）也绝不折成"全权限"。
-pub(super) fn stored_member_acs(conn: &Connection, group_id: &str, user: &str) -> Result<(Acs, Acs)> {
+pub(super) fn stored_member_acs(
+    conn: &Connection,
+    group_id: &str,
+    user: &str,
+) -> Result<(Acs, Acs)> {
     let row: Option<(String, String)> = conn
         .query_row(
             "SELECT mode_want, mode_given FROM group_member_acs WHERE group_id = ?1 AND user_id = ?2",

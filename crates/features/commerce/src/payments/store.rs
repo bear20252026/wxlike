@@ -6,7 +6,7 @@ use wxlike_ledger::{Currency, Money};
 
 use crate::error::{CommerceError, Result};
 
-use super::{IntentDirection, IntentStatus, IntentRow, PaymentIntent};
+use super::{IntentDirection, IntentRow, IntentStatus, PaymentIntent};
 
 pub(super) fn load_intent(conn: &Connection, id: &str) -> Result<Option<IntentRow>> {
     let row = conn
@@ -22,7 +22,10 @@ pub(super) fn load_intent(conn: &Connection, id: &str) -> Result<Option<IntentRo
     row.map(build_row).transpose()
 }
 
-pub(super) fn load_by_business_key(conn: &Connection, key: &str) -> Result<Option<(String, IntentRow)>> {
+pub(super) fn load_by_business_key(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<(String, IntentRow)>> {
     let row = conn
         .query_row(
             "SELECT id, business_key, direction, actor_id, payee_id, amount_minor, currency,

@@ -11,7 +11,7 @@ use crate::Commerce;
 
 use super::capture::apply_success;
 use super::store::{load_by_business_key, load_intent};
-use super::{IntentDirection, IntentStatus, IntentRow, PaymentIntent, PaymentTicket};
+use super::{IntentDirection, IntentRow, IntentStatus, PaymentIntent, PaymentTicket};
 
 impl Commerce {
     /// 创建支付意图并返回二维码票据。

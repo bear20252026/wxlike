@@ -23,11 +23,11 @@
 //! 4. **结束是终态**：乱序到达的 accept/reject 不会复活通话；重复挂断幂等，
 //!    通话记录只落一条。
 //!
-//! 通话记录经 [`CallRecordSink`] 落库；本模块自带 SQLite 实现
+//! 通话记录经 [`crate::call_store::CallRecordSink`] 落库；本模块自带 SQLite 实现
 //! （[`crate::call_store::SqliteCallRecords`]），真实服务接线由 G00 按
 //! `integration-requests/G09/G09-02.yaml` 执行。
 //!
-//! 拆分说明：单次呼叫的状态迁移（[`session`]）与服务端编排（[`server`]）
+//! 拆分说明：单次呼叫的状态迁移（`session`）与服务端编排（`server`）
 //! 分在子模块里，共用 [`CallSession`] 的字段与 [`CallServer`] 的内部原语。
 //! 公开面仍由 `crate::call_session` 暴露——`lib.rs` 的 `pub mod call_session`
 //! 不变，外部调用点不需要改。

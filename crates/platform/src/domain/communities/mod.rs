@@ -25,8 +25,8 @@
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::communities`]。
 //!
-//! 拆分说明：成员/角色与社区本体在 [`members`]，频道角色与频道消息在
-//! [`channels`]，话题（Thread）在 [`threads`]；三者共用本模块的常量、
+//! 拆分说明：成员/角色与社区本体在 `members`，频道角色与频道消息在
+//! `channels`，话题（Thread）在 `threads`；三者共用本模块的常量、
 //! 数据形状与纯函数。公开路径 `crate::domain::communities::*` 不变。
 
 use serde::{Deserialize, Serialize};
@@ -234,8 +234,8 @@ pub struct ThreadSubscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Platform;
     use crate::domain::perms::Perm;
+    use crate::Platform;
 
     /// 矩阵本身要能被钉住：加一个权限点、动一档角色，先在这里红。
     #[test]

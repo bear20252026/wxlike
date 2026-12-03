@@ -11,9 +11,9 @@
 //! - 新方法先加到这里，再把 `Platform` 的同名方法收成 `pub(crate)`；调用方
 //!   通过 `use wxlike_platform::AccountSessions` 拿到接口。
 //!
-//! 拆分说明：25 个门面 trait 按业务域分在 [`identity`]、[`security`]、
-//! [`governance`]、[`commerce`]、[`social`]、[`messaging`]、[`realtime`]、
-//! [`media`]、[`status`] 九个兄弟模块；每个 trait 与其 `impl Trait for Platform`
+//! 拆分说明：25 个门面 trait 按业务域分在 `identity`、`security`、
+//! `governance`、`commerce`、`social`、`messaging`、`realtime`、
+//! `media`、`status` 九个兄弟模块；每个 trait 与其 `impl Trait for Platform`
 //! 同文件，方法签名、返回类型与错误类型逐字不变。`pub use` 保持
 //! `crate::facade::<Trait>` 路径，`lib.rs` 的再导出清单无需改动。
 
@@ -35,7 +35,7 @@ pub use messaging::{MailboxRead, MessagingPrefs};
 pub use realtime::{CallInspector, LiveOps, RealtimeCalls};
 pub use security::{AccountSecurity, ConversationAccess, GovernanceGate};
 pub use social::{
-    CommunityOps, Favorites, FriendRequests, GroupMembership, GroupModeration,
-    SocialGraph, SocialRelations,
+    CommunityOps, Favorites, FriendRequests, GroupMembership, GroupModeration, SocialGraph,
+    SocialRelations,
 };
 pub use status::StatusOps;

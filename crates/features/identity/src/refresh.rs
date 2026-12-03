@@ -147,7 +147,6 @@ fn decode(raw: RawChain) -> Result<ChainRow> {
 const SELECT_ROW: &str = "SELECT token_hash, sid, user_id, device_id, audience, generation, \
      created_at, expires_at, used_at, revoked_at FROM identity_refresh";
 
-
 /// 端口版 `issue`。
 pub fn issue_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -186,7 +185,6 @@ pub fn issue_with<E: SqlExec + ?Sized>(
     Ok(raw)
 }
 
-
 /// 端口版 `issue_default`。
 pub fn issue_default_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -199,7 +197,6 @@ pub fn issue_default_with<E: SqlExec + ?Sized>(
     issue_with(exec, user_id, sid, device_id, audience, REFRESH_TTL_MS, now)
 }
 
-
 /// 端口版 `find`。
 pub fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<ChainRow>> {
     let sql = format!("{SELECT_ROW} WHERE token_hash = ?1");
@@ -209,7 +206,6 @@ pub fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<Chai
         .map(decode)
         .transpose()
 }
-
 
 /// 轮换结果的二值形态：被拒绝也已“在事务内完成撤销”，提交后再转错误。
 #[derive(Clone, Debug)]
@@ -611,7 +607,6 @@ fn level_from_code(code: u8) -> crate::session::AuthLevel {
 /// SHA-256 摘要长度：上游 `tokenLayout` 末尾那 32 字节签名段的等价物。
 const TAG_BYTES: usize = 32;
 
-
 /// 端口版 `revoke_sid`。
 pub fn revoke_sid_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Result<usize> {
     exec.exec(
@@ -619,7 +614,6 @@ pub fn revoke_sid_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Re
         &[SqlParam::Text(sid.to_string()), SqlParam::Int(now)],
     )
 }
-
 
 /// 端口版 `revoke_device`。
 pub fn revoke_device_with<E: SqlExec + ?Sized>(
@@ -639,7 +633,6 @@ pub fn revoke_device_with<E: SqlExec + ?Sized>(
     )
 }
 
-
 /// 端口版 `revoke_user`。
 pub fn revoke_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<usize> {
     exec.exec(
@@ -647,7 +640,6 @@ pub fn revoke_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) 
         &[SqlParam::Text(user_id.to_string()), SqlParam::Int(now)],
     )
 }
-
 
 /// 端口版 `chain_of`。
 pub fn chain_of_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Vec<ChainRow>> {
@@ -664,9 +656,9 @@ pub fn chain_of_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Vec<Cha
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
     use crate::testing::db;
     use rusqlite::params;
+    use rusqlite::Connection;
 
     fn session_row(conn: &Connection, sid: &str, now: i64) {
         conn.execute(
@@ -693,22 +685,41 @@ mod tests {
     fn rotation_advances_generation() {
         let conn = db();
         session_row(&conn, "s1", 1_000);
-        let first =
-            issue_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, 1_000).unwrap();
+        let first = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
         let second = rotate(&conn, &first, 1_100).unwrap();
         assert_eq!(second.generation, 2);
         assert_ne!(second.refresh_token, first);
         let third = rotate(&conn, &second.refresh_token, 1_200).unwrap();
         assert_eq!(third.generation, 3);
-        assert_eq!(chain_of_with(&crate::sqlport::SqliteExec(&conn),  "s1").unwrap().len(), 3);
+        assert_eq!(
+            chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test]
     fn replay_kills_the_whole_chain() {
         let conn = db();
         session_row(&conn, "s1", 1_000);
-        let first =
-            issue_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, 1_000).unwrap();
+        let first = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
         let second = rotate(&conn, &first, 1_100).unwrap();
         let err = rotate(&conn, &first, 1_200).unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(m) if m.contains("replay")));
@@ -723,7 +734,16 @@ mod tests {
     fn expired_and_unknown_are_rejected() {
         let conn = db();
         session_row(&conn, "s1", 1_000);
-        let raw = issue_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, 10, 1_000).unwrap();
+        let raw = issue_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            10,
+            1_000,
+        )
+        .unwrap();
         assert!(matches!(rotate(&conn, &raw, 5_000), Err(IdError::Expired)));
         assert!(matches!(
             rotate(&conn, "not-a-token", 1_000),
@@ -845,12 +865,31 @@ mod tests {
         let conn = db();
         session_row(&conn, "s1", 1_000);
         // 0 → 缺省 30 天（上游 GenSecret 的 "rec.Lifetime == 0" 分支）。
-        let raw = issue_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, 0, 1_000).unwrap();
-        let row = find_with(&crate::sqlport::SqliteExec(&conn),  &raw).unwrap().expect("row");
+        let raw = issue_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            0,
+            1_000,
+        )
+        .unwrap();
+        let row = find_with(&crate::sqlport::SqliteExec(&conn), &raw)
+            .unwrap()
+            .expect("row");
         assert_eq!(row.expires_at, 1_000 + REFRESH_TTL_MS);
         // 负数：拒签，库里不留行。
         assert!(matches!(
-            issue_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, -1, 1_000),
+            issue_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "s1",
+                "dev-aaaa1111",
+                Audience::User,
+                -1,
+                1_000
+            ),
             Err(IdError::Expired)
         ));
         let rows: i64 = conn
@@ -863,7 +902,15 @@ mod tests {
     fn temp_auth_chain_is_killed_instead_of_rotated() {
         let conn = db();
         session_row(&conn, "s1", 1_000);
-        let raw = issue_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, 1_000).unwrap();
+        let raw = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
         // 直接落一条带 `L` 的侧车行：等价于 `session::open_temp` 的产物，
         // 但不必把 device 注册那套搬进本模块的测试里。
         conn.execute(
@@ -877,7 +924,7 @@ mod tests {
             "{err:?}"
         );
         // 整条链作废：再来一次也只能是失败，而不是"又试一次"。
-        assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn),  "s1")
+        assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
             .unwrap()
             .iter()
             .all(|row| row.revoked_at.is_some()));
@@ -887,9 +934,23 @@ mod tests {
     fn device_revocation_kills_refresh() {
         let conn = db();
         session_row(&conn, "s1", 1_000);
-        let raw = issue_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, 1_000).unwrap();
+        let raw = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
         assert_eq!(
-            revoke_device_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", 1_100).unwrap(),
+            revoke_device_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "dev-aaaa1111",
+                1_100
+            )
+            .unwrap(),
             1
         );
         assert!(matches!(
@@ -902,7 +963,15 @@ mod tests {
     fn deleting_the_session_kills_refresh() {
         let conn = db();
         session_row(&conn, "s1", 1_000);
-        let raw = issue_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "dev-aaaa1111", Audience::User, 1_000).unwrap();
+        let raw = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
         conn.execute("DELETE FROM sessions WHERE sid = 's1'", [])
             .unwrap();
         assert!(matches!(

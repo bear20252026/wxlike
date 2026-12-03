@@ -13,8 +13,8 @@
 //! is exactly what was routed.
 //!
 //! 本文件是**门面**：只保留模块声明与显式 `pub use`。按职责拆分后的实现位于
-//! [`stack`]（组合根）、[`env`]（环境/基础设施构建）、[`feature_apps`]（路由总装）、
-//! [`routes`]（WS/在线状态/开发辅助路由）与 [`history`]（历史与搜索面）。
+//! `stack`（组合根）、[`env`]（环境/基础设施构建）、`feature_apps`（路由总装）、
+//! `routes`（WS/在线状态/开发辅助路由）与 `history`（历史与搜索面）。
 
 /// G07/第四轮审计：识物/OCR/转写与翻译域的组合根装配（无供应商凭据诚实拒绝）。
 pub mod ai_mount;

@@ -7,7 +7,6 @@
 
 use super::*;
 
-
 /// 上游 `is_default`（`access_token.rs:98`）：配合 `skip_serializing_if` 使用，
 /// 让"没有声明的能力"在 JSON 里**缺席**而不是写成 `false`。这两件事在 LiveKit
 /// 语义里不等价 —— 缺省由读取侧按 `unwrap_or(true)` 等规则补齐。

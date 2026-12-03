@@ -5,24 +5,23 @@ use super::*;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::access::{add_ref_conn, object_by_id_conn, remove_ref_conn, RefSpec};
-use crate::db::now_ms;
 use crate::error::{MediaError, Result};
 use crate::ids;
-use crate::model::{Audience, Purpose, RefType};
 use crate::store::STREAM_BUFFER_BYTES;
-use crate::{MediaService, GIB, MIB};
+use crate::{MediaService, MIB};
 
 impl MediaService {
     pub(super) fn read_manifest_only(&self, package: &Path) -> Result<BackupManifest> {
         Ok(self.read_container(package, false)?.manifest)
     }
 
-    pub(super) fn read_container(&self, package: &Path, keep_payloads: bool) -> Result<ParsedContainer> {
+    pub(super) fn read_container(
+        &self,
+        package: &Path,
+        keep_payloads: bool,
+    ) -> Result<ParsedContainer> {
         let meta = std::fs::metadata(package)?;
         if meta.len() > BACKUP_MAX_BYTES + MIB {
             return Err(MediaError::PayloadTooLarge);
@@ -79,7 +78,6 @@ impl MediaService {
         }
         Ok(payloads)
     }
-
 }
 
 fn read_header(
@@ -178,7 +176,11 @@ pub(super) fn validate_manifest(manifest: &BackupManifest) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn write_hashed(file: &mut std::fs::File, hasher: &mut Sha256, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_hashed(
+    file: &mut std::fs::File,
+    hasher: &mut Sha256,
+    bytes: &[u8],
+) -> Result<()> {
     file.write_all(bytes)?;
     hasher.update(bytes);
     Ok(())

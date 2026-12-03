@@ -50,7 +50,6 @@ fn validate(doc: &str, purpose: &str, version: &str, locale: &str) -> Result<()>
     Ok(())
 }
 
-
 /// 端口版 `record`：`ON CONFLICT DO NOTHING` 在 SQLite / PG 上同一语义。
 #[allow(clippy::too_many_arguments)]
 pub fn record_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -82,7 +81,6 @@ pub fn record_with<E: crate::sqlport::SqlExec + ?Sized>(
     )?;
     latest_of_with(exec, user_id, doc, Some(version))?.ok_or(IdError::NotFound("consent receipt"))
 }
-
 
 /// 端口版 `latest`。
 pub fn latest_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -164,7 +162,6 @@ fn int(value: Option<crate::sqlport::SqlValue>) -> Result<i64> {
     }
 }
 
-
 /// 端口版 `has_accepted`。
 pub fn has_accepted_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
@@ -229,30 +226,84 @@ mod tests {
     #[test]
     fn record_is_idempotent() {
         let conn = db();
-        let a = record_with(&crate::sqlport::SqliteExec(&conn),  "u1", "terms", "1.0", "signup", "zh-CN", "iphash", 1_000,
+        let a = record_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "terms",
+            "1.0",
+            "signup",
+            "zh-CN",
+            "iphash",
+            1_000,
         )
         .unwrap();
-        let b = record_with(&crate::sqlport::SqliteExec(&conn),  "u1", "terms", "1.0", "login", "zh-CN", "iphash", 2_000,
+        let b = record_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "terms",
+            "1.0",
+            "login",
+            "zh-CN",
+            "iphash",
+            2_000,
         )
         .unwrap();
         assert_eq!(a.id, b.id, "同一版本重复提交必须返回同一条");
         assert_eq!(a.agreed_at, 1_000, "首次同意时间不被覆盖");
-        assert_eq!(latest_with(&crate::sqlport::SqliteExec(&conn),  "u1", "terms").unwrap().unwrap().id, a.id);
+        assert_eq!(
+            latest_with(&crate::sqlport::SqliteExec(&conn), "u1", "terms")
+                .unwrap()
+                .unwrap()
+                .id,
+            a.id
+        );
     }
 
     #[test]
     fn version_upgrade_keeps_history_and_gates() {
         let conn = db();
-        record_with(&crate::sqlport::SqliteExec(&conn),  "u1", "privacy", "1.0", "signup", "zh-CN", "", 1_000).unwrap();
-        assert!(has_accepted_with(&crate::sqlport::SqliteExec(&conn),  "u1", "privacy", "1.0").unwrap());
-        assert!(!has_accepted_with(&crate::sqlport::SqliteExec(&conn),  "u1", "privacy", "1.1").unwrap());
-        record_with(&crate::sqlport::SqliteExec(&conn),  "u1", "privacy", "1.1", "login", "zh-CN", "", 2_000).unwrap();
-        assert!(has_accepted_with(&crate::sqlport::SqliteExec(&conn),  "u1", "privacy", "1.1").unwrap());
+        record_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "privacy",
+            "1.0",
+            "signup",
+            "zh-CN",
+            "",
+            1_000,
+        )
+        .unwrap();
+        assert!(
+            has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.0").unwrap()
+        );
+        assert!(
+            !has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.1").unwrap()
+        );
+        record_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "privacy",
+            "1.1",
+            "login",
+            "zh-CN",
+            "",
+            2_000,
+        )
+        .unwrap();
+        assert!(
+            has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.1").unwrap()
+        );
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM identity_consent", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 2, "历史版本必须保留");
-        assert!(latest_with(&crate::sqlport::SqliteExec(&conn),  "u1", "privacy").unwrap().unwrap().version == "1.1");
+        assert!(
+            latest_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy")
+                .unwrap()
+                .unwrap()
+                .version
+                == "1.1"
+        );
     }
 
     #[test]
@@ -266,17 +317,48 @@ mod tests {
     #[test]
     fn empty_and_bad_input() {
         let conn = db();
-        assert!(latest_with(&crate::sqlport::SqliteExec(&conn),  "u1", "terms").unwrap().is_none());
+        assert!(
+            latest_with(&crate::sqlport::SqliteExec(&conn), "u1", "terms")
+                .unwrap()
+                .is_none()
+        );
         assert!(matches!(
-            record_with(&crate::sqlport::SqliteExec(&conn),  "u1", "eula", "1.0", "signup", "", "", 1),
+            record_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "eula",
+                "1.0",
+                "signup",
+                "",
+                "",
+                1
+            ),
             Err(IdError::BadInput("doc"))
         ));
         assert!(matches!(
-            record_with(&crate::sqlport::SqliteExec(&conn),  "u1", "terms", "v1", "signup", "", "", 1),
+            record_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "terms",
+                "v1",
+                "signup",
+                "",
+                "",
+                1
+            ),
             Err(IdError::BadInput("version"))
         ));
         assert!(matches!(
-            record_with(&crate::sqlport::SqliteExec(&conn),  "u1", "terms", "1.0", "browse", "", "", 1),
+            record_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "terms",
+                "1.0",
+                "browse",
+                "",
+                "",
+                1
+            ),
             Err(IdError::BadInput("purpose"))
         ));
     }

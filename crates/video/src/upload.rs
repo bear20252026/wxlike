@@ -134,4 +134,3 @@ async fn forward_chunk(
 ) -> bool {
     tx.send(chunk).await.is_ok()
 }
-

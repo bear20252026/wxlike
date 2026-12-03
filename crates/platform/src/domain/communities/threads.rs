@@ -8,16 +8,11 @@ use crate::validate;
 use crate::Platform;
 
 use crate::domain::repo::communities::{
-    community_threads as repo_community_threads,
-    delete_thread_sub as repo_delete_thread_sub,
-    fetch_thread_messages as repo_fetch_thread_messages,
-    insert_thread as repo_insert_thread,
-    insert_thread_message as repo_insert_thread_message,
-    list_threads as repo_list_threads,
-    thread_channel as repo_thread_channel,
-    thread_community as repo_thread_community,
-    thread_fanout as repo_thread_fanout,
-    thread_subscribers as repo_thread_subscribers,
+    community_threads as repo_community_threads, delete_thread_sub as repo_delete_thread_sub,
+    fetch_thread_messages as repo_fetch_thread_messages, insert_thread as repo_insert_thread,
+    insert_thread_message as repo_insert_thread_message, list_threads as repo_list_threads,
+    thread_channel as repo_thread_channel, thread_community as repo_thread_community,
+    thread_fanout as repo_thread_fanout, thread_subscribers as repo_thread_subscribers,
     upsert_thread_sub as repo_upsert_thread_sub,
 };
 

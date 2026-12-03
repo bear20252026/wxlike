@@ -1,4 +1,3 @@
-
 //! #114（G02-05）账户四面的 HTTP 面：资料、偏好 / 数据导出 / 注销。
 //!
 //! 全部走 `tower::oneshot` 打**真路由**（[`wxlike_platform::Platform::router`]），
@@ -173,9 +172,8 @@ async fn befriend(app: &axum::Router, from_tok: &str, to_uid: &str, to_tok: &str
     assert_eq!(status, StatusCode::OK, "accept: {body}");
 }
 
-
-mod preferences;
-mod export;
 mod delete;
-mod jobs_profile;
+mod export;
 mod export_failures;
+mod jobs_profile;
+mod preferences;

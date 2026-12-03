@@ -20,7 +20,7 @@
 //!    the backup row moves `importing -> chat_committed -> completed`.
 //!
 //! A failure before the chat cursor moved leaves state `failed`;
-//! [`MediaService::rollback_backup_import`] then undoes the landing (restore
+//! [`crate::MediaService::rollback_backup_import`] then undoes the landing (restore
 //! refs/files dropped, objects freed only when nothing else references them,
 //! per-entry cursors reset) so the same package can be re-imported cleanly.
 //! Bytes that a crash published *before* the cursor of their own entry flipped
@@ -34,9 +34,9 @@
 //! deduplicated rather than rewritten, and a re-run resumes at the first
 //! unimported entry instead of letting a restore overwrite local truth.
 //!
-//! 拆分说明：导出打包在 [`export`]，导入/恢复/回滚在 [`import`]，备份包线格式
-//! 与容器读取在 [`container`]，缓存容量计划在 [`cache`]，落地 SQL 辅助在
-//! [`landing`]；本模块保留共享常量、数据形状、端口与构造原语。公开路径
+//! 拆分说明：导出打包在 `export`，导入/恢复/回滚在 `import`，备份包线格式
+//! 与容器读取在 `container`，缓存容量计划在 `cache`，落地 SQL 辅助在
+//! `landing`；本模块保留共享常量、数据形状、端口与构造原语。公开路径
 //! `crate::features::media::backup::*` 与 `wxlike_media::backup::*` 不变。
 
 use std::path::Path;
@@ -53,9 +53,10 @@ mod import;
 mod landing;
 
 // 内联测试在本模块，经测试模块内的 `use super::*` 访问这两个跨子模块校验函数。
+#[cfg(test)]
 use cache::validate_cache_key;
+#[cfg(test)]
 use container::validate_manifest;
-
 pub const BACKUP_MAGIC: &[u8; 4] = b"WXBK";
 pub const BACKUP_VERSION: u16 = 1;
 pub const BACKUP_HEADER_LEN: usize = 10;
@@ -210,7 +211,7 @@ pub struct BackupPlanEntry {
 
 /// Dry-run answer to "what would a backup cost and can it succeed?". No files
 /// are written and no `media_backup` row is created; the numbers come from the
-/// same queries [`MediaService::export_backup`] uses, so plan and product
+/// same queries [`crate::MediaService::export_backup`] uses, so plan and product
 /// cannot disagree.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct BackupPlan {

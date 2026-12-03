@@ -46,13 +46,12 @@ use crate::{IdError, Result};
 
 pub use device::{revoke_device, revoke_device_tx};
 pub use user::{
-    add_label_with, ensure_user_active_with, remove_label_with,
-    set_disabled, set_disabled_tx, settle_expired, settle_expired_tx, suspend, suspend_tx,
-    unsuspend, unsuspend_tx, user_state_with, GovernCommit, UserState,
+    add_label_with, ensure_user_active_with, remove_label_with, set_disabled, set_disabled_tx,
+    settle_expired, settle_expired_tx, suspend, suspend_tx, unsuspend, unsuspend_tx,
+    user_state_with, GovernCommit, UserState,
 };
 pub use view::{
-    device_view_with, user_view_with, AdminDeviceView, AdminUserView, NoCounts,
-    METADATA_FIELDS,
+    device_view_with, user_view_with, AdminDeviceView, AdminUserView, NoCounts, METADATA_FIELDS,
 };
 
 /// 处置理由上限（与 admin `audit::REASON_MAX_CHARS` 同口径）。

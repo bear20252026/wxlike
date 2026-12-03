@@ -2,20 +2,12 @@
 
 use super::*;
 
-use std::io::{Read as _, Write as _};
-use std::path::{Path, PathBuf};
-
-use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
+use rusqlite::params;
 
 use crate::access::{add_ref_conn, object_by_id_conn, remove_ref_conn, RefSpec};
 use crate::db::now_ms;
-use crate::error::{MediaError, Result};
-use crate::ids;
+use crate::error::Result;
 use crate::model::{Audience, Purpose, RefType};
-use crate::store::STREAM_BUFFER_BYTES;
-use crate::{MediaService, GIB, MIB};
 
 /// Publish the metadata half of one restored entry. Runs inside the caller's
 /// transaction so the object row, its retention ref, the synthetic file row

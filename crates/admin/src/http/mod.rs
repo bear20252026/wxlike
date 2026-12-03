@@ -33,7 +33,7 @@
 //!
 //! 拆分说明：`health`（存活/页面/安全头）、`reads`（只读 handler 与查询参数）、
 //! `session`（登录/会话/TOTP）、`ops`（`/api/op/{op}` 写操作编排）分在兄弟子模块，
-//! 共用 [`App`] 与 [`Shared`]。公开面仍由 `crate::http::App` 暴露，`lib.rs` 不变。
+//! 共用 `App` 与私有 `Shared`。公开面仍由 `crate::http::App` 暴露，`lib.rs` 不变。
 
 use std::sync::Arc;
 

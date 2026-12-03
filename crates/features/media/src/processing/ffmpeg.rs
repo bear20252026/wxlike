@@ -2,23 +2,14 @@
 
 use super::*;
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, OptionalExtension as _};
-use serde::{Deserialize, Serialize};
-
-use crate::access::{add_ref_conn, RefSpec};
 use crate::db::now_ms;
 use crate::error::{MediaError, Result};
-use crate::ids;
-use crate::model::{Artifact, Audience, JobState, ObjectRecord, Preset, Purpose, RefType};
-use crate::store::stream_digest_file;
-use crate::{MediaService, GIB, MIB};
+use crate::model::Preset;
 
 /// Real FFmpeg adapter. `ffmpeg`/`ffprobe` are looked up next to the binary
 /// (`WXLIKE_FFMPEG_DIR`) or on `PATH`; nothing is executed through a shell.
@@ -172,7 +163,10 @@ fn pipe_error(msg: &str) -> MediaError {
     MediaError::Io(std::io::Error::other(msg.to_string()))
 }
 
-pub(super) fn read_capped<R: std::io::Read>(mut reader: R, cap: usize) -> std::io::Result<(Vec<u8>, bool)> {
+pub(super) fn read_capped<R: std::io::Read>(
+    mut reader: R,
+    cap: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
     let mut kept = Vec::new();
     let mut chunk = [0u8; PIPE_CHUNK_BYTES];
     loop {

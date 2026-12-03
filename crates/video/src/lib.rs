@@ -68,12 +68,13 @@ pub use ingest::HLS_SECONDS;
 pub use media::{play_url, playlist_url, thumb_url, Ingested, Rendition, TranscodeInfo, VideoMeta};
 pub use probe::{Probe, ProbeFormat, ProbeStream};
 pub use rendition::{
-    master_playlist, select_rendition, usable_bandwidth, rendition_heights, LADDER,
+    master_playlist, rendition_heights, select_rendition, usable_bandwidth, LADDER,
     SELECTION_HEADROOM_PCT, TARGET_HEIGHT,
 };
 pub use store::VideoStore;
-pub use tools::{ffmpeg_bin, ffprobe_bin, tools_available, FFPROBE_TIMEOUT, FFMPEG_TIMEOUT,
-    MAX_TRANSCODE_BYTES};
+pub use tools::{
+    ffmpeg_bin, ffprobe_bin, tools_available, FFMPEG_TIMEOUT, FFPROBE_TIMEOUT, MAX_TRANSCODE_BYTES,
+};
 pub use upload::MAX_VIDEO_BYTES;
 
 // crate 内部跨模块复用项（不进入公开 API）。

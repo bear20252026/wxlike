@@ -13,4 +13,3 @@ pub(super) fn error_frame(id: Option<RequestId>, e: &RpcError) -> String {
     let frame = ServerJsonRpcMessage::error(e.to_mcp(), id);
     serde_json::to_string(&frame).unwrap_or_default()
 }
-

@@ -34,9 +34,10 @@
 //! Routing metadata (`Envelope.conv_id`, `to`, `msg_id`) stays in the clear
 //! because the hub must route on it; see `docs/threat-model.md`.
 //!
-//! 拆分说明：静态加密（[`at_rest`]）、口令快照 KDF（[`snapshot`]）、预密钥包
-//! （[`bundle`]）、设备账户（[`device`]）、1:1 会话（[`dm`]）、群聊（[`group`]）、
-//! 持久化（[`persist`]）与多设备信封（[`envelope`]）分在兄弟子模块；公开面仍由
+//! 拆分说明：静态加密（`at_rest`）、口令快照 KDF（`snapshot`）、预密钥包
+//! （`bundle`）、设备账户（`device`）、1:1 会话（`dm`）、群聊（`group`）、
+//! 持久化（`persist`）与多设备信封（`envelope`）分在兄弟子模块（子模块为私有，
+//! 这里只写纯文本名，避免公开文档链接到私有项）；公开面仍由
 //! `e2ee` 根模块暴露，`crate::lib` 的 `pub mod e2ee` 与外部调用点不需要改。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};

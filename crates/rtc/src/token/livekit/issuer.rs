@@ -6,7 +6,6 @@
 
 use super::*;
 
-
 /// LiveKit 访问令牌签发器。克隆代价只是密钥字节；不要写进日志。
 #[derive(Clone)]
 pub struct LiveKitIssuer {
@@ -244,4 +243,3 @@ fn random_jti() -> String {
     rand::thread_rng().fill_bytes(&mut buf);
     hex::encode(buf)
 }
-

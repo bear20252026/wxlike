@@ -233,7 +233,7 @@ mod account;
 mod oplog;
 mod session;
 mod totp;
-pub use oplog::{OpLogQuery, OpLogRow, parse_action, parse_note};
+pub use oplog::{parse_action, parse_note, OpLogQuery, OpLogRow};
 
 impl AccountStore {
     /// 打开（必要时创建）adminx 自己的库。这张库是 adminx 唯一允许写的地方。

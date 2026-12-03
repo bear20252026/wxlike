@@ -7,13 +7,10 @@ use crate::validate;
 use crate::Platform;
 
 use crate::domain::repo::communities::{
-    channel_community as repo_channel_community,
-    channel_kind as repo_channel_kind,
-    community_members as repo_community_members,
-    community_role as repo_community_role,
+    channel_community as repo_channel_community, channel_kind as repo_channel_kind,
+    community_members as repo_community_members, community_role as repo_community_role,
     create_community as repo_create_community,
-    insert_community_member as repo_insert_community_member,
-    join_limits as repo_join_limits,
+    insert_community_member as repo_insert_community_member, join_limits as repo_join_limits,
     my_communities as repo_my_communities,
 };
 

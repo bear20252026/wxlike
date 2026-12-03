@@ -44,12 +44,12 @@ mod model;
 mod store;
 
 pub use model::{
-    BodyKind, CardUpdate, ChannelClass, DELTA_MAX, MailChange, MailError, MailMessage,
-    MemberChange, OwnerType, READ_RECEIPT_MAX_MEMBERS, Result, SyncDirective, channel_class_of,
-    mirror_of, read_receipt_allowed,
+    channel_class_of, mirror_of, read_receipt_allowed, BodyKind, CardUpdate, ChannelClass,
+    MailChange, MailError, MailMessage, MemberChange, OwnerType, Result, SyncDirective, DELTA_MAX,
+    READ_RECEIPT_MAX_MEMBERS,
 };
-pub use store::MessageStore;
 pub(crate) use store::tx::{
     apply_projection_row_tx, bump_change, insert_mailbox_tx, next_seq_tx,
     refresh_projection_after_recall_tx, row_to_mail, touch_projection_tx, MailInsert,
 };
+pub use store::MessageStore;

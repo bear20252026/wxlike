@@ -45,9 +45,11 @@ class CountUnwrapsCoverageTest(unittest.TestCase):
             and "/" in f[len("crates/admin/src/"):]
         ]
         self.assertTrue(admin_nested, "admin 目录化子模块应被递归扫描，实际为空")
+        # service.rs 已继续拆成 service/ 目录（mod/export/journal/merchant/...），
+        # 这里钉住"两层嵌套的子文件"确实被 rglob 扫到，而不是旧单文件路径。
         self.assertTrue(
-            any(f.endswith("commerce/service.rs") for f in admin_nested),
-            f"缺少 commerce/service.rs，实际：{admin_nested[:10]}",
+            any(f.endswith("commerce/service/export.rs") for f in admin_nested),
+            f"缺少 commerce/service/export.rs，实际：{admin_nested[:10]}",
         )
         # 排除口径：测试目录 / 示例 / 基准 / 独立 tests.rs 一律不扫。
         leaked = [

@@ -1,4 +1,3 @@
-
 //! G05 验收：朋友圈 / 文章订阅 / 收藏笔记表情 / 视频号 / 检索与通知 / 状态。
 //!
 //! 全部用真实 SQLite 域与真实 HTTP 路由；没有 mock。媒体行由测试直接落库
@@ -85,8 +84,7 @@ async fn ok(app: &axum::Router, r: axum::http::Request<axum::body::Body>) -> ser
     body
 }
 
-
 mod moments_articles;
 mod notes_stickers;
-mod videos_search;
 mod status_scopes;
+mod videos_search;

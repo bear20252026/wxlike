@@ -1,4 +1,3 @@
-
 //! Domain acceptance tests for G04. These use the real SQLite schema, the real
 //! filesystem store and the real authorization rules; only the FFmpeg child and
 //! the G02/G05 ports are replaced by deterministic fixtures.
@@ -550,10 +549,9 @@ fn two_entry_package(source_dir: &Path) -> (String, std::path::PathBuf, Vec<Stri
     )
 }
 
-
-mod upload;
+mod crash_recovery;
 mod file_center;
+mod import_rollback;
 mod shares;
 mod transcode_backup;
-mod import_rollback;
-mod crash_recovery;
+mod upload;

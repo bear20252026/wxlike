@@ -88,4 +88,3 @@ pub fn thumb_url(video_id: &str) -> String {
 pub fn play_url(video_id: &str) -> String {
     format!("/api/video/{video_id}/play.mp4")
 }
-

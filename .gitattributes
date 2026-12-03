@@ -13,9 +13,9 @@ crates/rtc/src/sfu.rs text eol=lf
 # 同一批 registry.json 里按 sha256 核对的 LiveKit 移植文件（UP-LIVEKIT-RUSTSDK）。
 # 本地 core.autocrlf=true，不钉 LF 的话重新 checkout 会变 CRLF ⇒ PROV-SHA-MISMATCH
 # 直接 CRITICAL，而 CI 在 ubuntu 上永远是绿的，只有换机器才红。
-crates/rtc/src/room.rs text eol=lf
+crates/rtc/src/room/mod.rs text eol=lf
 # token.rs 在 P3-12 后只剩 pub use 转发，不再是 sha256 登记对象；登记对象是子模块。
-crates/rtc/src/token/livekit.rs text eol=lf
+crates/rtc/src/token/livekit/mod.rs text eol=lf
 
 # 契约生成物是三端共用的**逐字节**基线：`generate.py --check` 按字节比，
 # 而生成器固定写 LF。检出端若被 core.autocrlf 改成 CRLF，--check 就在所有平台变红；
@@ -38,11 +38,11 @@ deploy/** text eol=lf
 # 于是同一个文件在这台机器上算出两个摘要：本地 provenance 报 6 条 PROV-SHA-MISMATCH
 # CRITICAL，而 CI 在 ubuntu 上永远绿——即"只有换机器才红"，正是 sfu.rs 那次踩过的坑。
 crates/ledger/src/model.rs text eol=lf
-crates/ledger/src/store.rs text eol=lf
+crates/ledger/src/store/mod.rs text eol=lf
 crates/ledger/src/schema.rs text eol=lf
 crates/ledger/src/lib.rs text eol=lf
 crates/features/commerce/src/store.rs text eol=lf
-crates/features/commerce/src/payments.rs text eol=lf
+crates/features/commerce/src/payments/mod.rs text eol=lf
 
 # UP-TINODE 的 adapted 登记对象（relations / identity 两个 crate）。同一个坑：
 # 不钉 LF，core.autocrlf=true 的机器上这 9 个文件重新 checkout 会变 CRLF，
@@ -50,9 +50,9 @@ crates/features/commerce/src/payments.rs text eol=lf
 # 没有 LF 钉"直接报成 PROV-NO-LF-PIN，不再靠人记得补。
 crates/features/relations/src/port.rs text eol=lf
 crates/features/relations/src/friend.rs text eol=lf
-crates/features/relations/src/group.rs text eol=lf
+crates/features/relations/src/group/mod.rs text eol=lf
 crates/features/relations/src/lib.rs text eol=lf
-crates/features/identity/src/session.rs text eol=lf
+crates/features/identity/src/session/mod.rs text eol=lf
 crates/features/identity/src/refresh.rs text eol=lf
 crates/features/identity/src/throttle.rs text eol=lf
 crates/features/identity/src/login_challenge.rs text eol=lf

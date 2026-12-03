@@ -27,12 +27,24 @@ fn open_authenticate_and_logout_roundtrip_with_cache_events() {
     let conn = db();
     let (access, refresh_token) = login(&conn, "u1", DEV1, Audience::User);
 
-    let ctx = session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &access, Audience::User, 1_500).expect("auth ok");
+    let ctx = session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &access,
+        Audience::User,
+        1_500,
+    )
+    .expect("auth ok");
     assert_eq!(ctx.user_id, "u1");
     assert_eq!(ctx.device_id, DEV1);
     assert!(!ctx.sid.is_empty(), "会话必须有可用于登出的 sid");
 
-    let out = session::logout_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", &ctx.sid, 1_600).expect("logout");
+    let out = session::logout_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        &ctx.sid,
+        1_600,
+    )
+    .expect("logout");
     assert_eq!(out.refresh_revoked, 1, "登出要一并作废刷新链");
     assert!(
         out.cache_events
@@ -44,7 +56,12 @@ fn open_authenticate_and_logout_roundtrip_with_cache_events() {
 
     // 登出后两把令牌都死了。
     assert!(matches!(
-        session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &access, Audience::User, 1_700),
+        session::authenticate_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
+            &access,
+            Audience::User,
+            1_700
+        ),
         Err(IdError::Unauthorized(_))
     ));
     assert!(matches!(
@@ -53,7 +70,12 @@ fn open_authenticate_and_logout_roundtrip_with_cache_events() {
     ));
     // 重复登出同一个 sid：说清楚"这个会话没了"。
     assert!(matches!(
-        session::logout_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", &ctx.sid, 1_800),
+        session::logout_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
+            "u1",
+            &ctx.sid,
+            1_800
+        ),
         Err(IdError::NotFound(_))
     ));
 }
@@ -66,10 +88,21 @@ fn expired_session_is_rejected_and_row_removed() {
         session::open(&conn, "u1", DEV1, Audience::User, 60_000, "1.2.3.4", 1_000).expect("open");
 
     // 窗口内可用。
-    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_001).is_ok());
+    assert!(session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &grant.access_token,
+        Audience::User,
+        1_001
+    )
+    .is_ok());
     // 过期即拒（同一句话不区分"过期"和"无效"，避免给探测者线索）。
-    let err = session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 61_001)
-        .expect_err("过期令牌必须拒绝");
+    let err = session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &grant.access_token,
+        Audience::User,
+        61_001,
+    )
+    .expect_err("过期令牌必须拒绝");
     assert!(matches!(err, IdError::Unauthorized(_)));
     assert!(
         !err.to_string().contains(&grant.access_token),
@@ -90,12 +123,26 @@ fn purge_expired_leaves_live_sessions_alone() {
     let dead = session::open(&conn, "u1", DEV1, Audience::User, 1_000, "ip", 1_000).unwrap();
     let alive = session::open(&conn, "u1", DEV2, Audience::User, 1_000, "ip", 2_000).unwrap();
 
-    let removed = session::purge_expired_with(&wxlike_identity::sqlport::SqliteExec(&conn),  2_500).unwrap();
+    let removed =
+        session::purge_expired_with(&wxlike_identity::sqlport::SqliteExec(&conn), 2_500).unwrap();
     assert!(removed >= 1, "至少要清掉那一条死的，实际 {removed}");
-    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &alive.access_token, Audience::User, 2_500).is_ok());
-    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &dead.access_token, Audience::User, 2_500).is_err());
+    assert!(session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &alive.access_token,
+        Audience::User,
+        2_500
+    )
+    .is_ok());
+    assert!(session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &dead.access_token,
+        Audience::User,
+        2_500
+    )
+    .is_err());
     // 清理是幂等的：再跑一次不会误伤活会话。
-    let again = session::purge_expired_with(&wxlike_identity::sqlport::SqliteExec(&conn),  2_500).unwrap();
+    let again =
+        session::purge_expired_with(&wxlike_identity::sqlport::SqliteExec(&conn), 2_500).unwrap();
     assert_eq!(again, 0);
 }
 
@@ -106,23 +153,47 @@ fn audience_is_a_hard_boundary_in_both_directions() {
     let (admin_token, _) = login(&conn, "ops", DEV2, Audience::Admin);
 
     // 各自的正面都能过。
-    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &user_token, Audience::User, 1_500).is_ok());
-    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &admin_token, Audience::Admin, 1_500).is_ok());
+    assert!(session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &user_token,
+        Audience::User,
+        1_500
+    )
+    .is_ok());
+    assert!(session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &admin_token,
+        Audience::Admin,
+        1_500
+    )
+    .is_ok());
     // 交叉一律拒绝，而且不给"这是管理令牌"这类额外信息。
-    let e1 = session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &user_token, Audience::Admin, 1_500)
-        .expect_err("用户令牌进不了管理面");
-    let e2 = session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &admin_token, Audience::User, 1_500)
-        .expect_err("管理令牌不该被当成用户令牌用");
+    let e1 = session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &user_token,
+        Audience::Admin,
+        1_500,
+    )
+    .expect_err("用户令牌进不了管理面");
+    let e2 = session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &admin_token,
+        Audience::User,
+        1_500,
+    )
+    .expect_err("管理令牌不该被当成用户令牌用");
     for e in [e1, e2] {
         assert!(matches!(e, IdError::Unauthorized(_)), "实际: {e}");
     }
     // 列表里也要如实标出受众，运维页据此决定撤销谁。
-    let rows = session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "ops", 1_600).unwrap();
+    let rows =
+        session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "ops", 1_600).unwrap();
     assert_eq!(
         rows.iter().map(|r| r.audience).collect::<Vec<_>>(),
         vec![Audience::Admin]
     );
-    let rows = session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 1_600).unwrap();
+    let rows =
+        session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_600).unwrap();
     assert_eq!(
         rows.iter().map(|r| r.audience).collect::<Vec<_>>(),
         vec![Audience::User]
@@ -134,10 +205,30 @@ fn removing_a_device_kills_its_api_and_refresh_but_nothing_else() {
     let conn = db();
     let (access, refresh_token) = login(&conn, "u1", DEV1, Audience::User);
     let (other_access, other_refresh) = login(&conn, "u1", DEV2, Audience::User);
-    let ctx = session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &access, Audience::User, 1_500).unwrap();
+    let ctx = session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &access,
+        Audience::User,
+        1_500,
+    )
+    .unwrap();
     // 移除之前，这台设备上刚验证出来的敏感操作授权是有效的。
-    step_up::grant_default_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", &ctx.sid, "password.change", 1_550).expect("grant");
-    assert!(step_up::require_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", &ctx.sid, "password.change", 1_560).is_ok());
+    step_up::grant_default_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        &ctx.sid,
+        "password.change",
+        1_550,
+    )
+    .expect("grant");
+    assert!(step_up::require_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        &ctx.sid,
+        "password.change",
+        1_560
+    )
+    .is_ok());
 
     let out = device::revoke(&conn, "u1", DEV1, 1_600).expect("revoke");
     assert_eq!(out.device_id, DEV1);
@@ -145,7 +236,12 @@ fn removing_a_device_kills_its_api_and_refresh_but_nothing_else() {
     assert!(out.refresh >= 1, "该设备的刷新链要被作废");
 
     assert!(matches!(
-        session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &access, Audience::User, 1_700),
+        session::authenticate_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
+            &access,
+            Audience::User,
+            1_700
+        ),
         Err(IdError::Unauthorized(_))
     ));
     assert!(matches!(
@@ -153,14 +249,32 @@ fn removing_a_device_kills_its_api_and_refresh_but_nothing_else() {
         Err(IdError::Unauthorized(_))
     ));
     // 另一台设备完全不受影响——这是"一端移除"的关键边界。
-    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &other_access, Audience::User, 1_700).is_ok());
+    assert!(session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &other_access,
+        Audience::User,
+        1_700
+    )
+    .is_ok());
     assert!(common::rotate_refresh(&conn, &other_refresh, 1_700).is_ok());
     // 绑在这台设备上的敏感操作授权也必须一起消失（与 logout 同强度）。
-    let e = step_up::require_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", &ctx.sid, "password.change", 1_700)
-        .expect_err("设备已移除，敏感操作授权不许还能用");
+    let e = step_up::require_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        &ctx.sid,
+        "password.change",
+        1_700,
+    )
+    .expect_err("设备已移除，敏感操作授权不许还能用");
     assert!(matches!(e, IdError::Unauthorized(_)), "实际: {e}");
-    let e = step_up::consume_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", &ctx.sid, "password.change", 1_700)
-        .expect_err("设备已移除，敏感操作授权不许还能被消费");
+    let e = step_up::consume_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        &ctx.sid,
+        "password.change",
+        1_700,
+    )
+    .expect_err("设备已移除，敏感操作授权不许还能被消费");
     assert!(matches!(e, IdError::Unauthorized(_)), "实际: {e}");
 }
 
@@ -182,16 +296,25 @@ fn device_revoke_is_idempotent_and_scoped_to_the_owner() {
     assert!(!err.to_string().contains(DEV2));
 
     // 设备行仍保留，只是被标记撤销（审计与历史消息签名要它）。
-    let row = device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn),  DEV1).unwrap().expect("设备行还在");
+    let row = device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn), DEV1)
+        .unwrap()
+        .expect("设备行还在");
     assert_eq!(row.trust, Trust::Revoked);
     assert!(!row.is_active());
-    assert_eq!(device::active_count_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").unwrap(), 0);
+    assert_eq!(
+        device::active_count_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1").unwrap(),
+        0
+    );
     assert!(
-        device::list_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", false).unwrap().is_empty(),
+        device::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", false)
+            .unwrap()
+            .is_empty(),
         "默认列表不含已撤销"
     );
     assert_eq!(
-        device::list_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", true).unwrap().len(),
+        device::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", true)
+            .unwrap()
+            .len(),
         1,
         "显式要求才给历史"
     );
@@ -211,7 +334,14 @@ fn registering_the_same_device_twice_updates_instead_of_multiplying() {
         app_version: "2.0.0".to_string(),
         identity_key: format!("key-{DEV1}"),
     };
-    let again = device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", DEV1, &reg, 3_000).unwrap();
+    let again = device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        DEV1,
+        &reg,
+        3_000,
+    )
+    .unwrap();
     assert_eq!(again.device_id, DEV1);
     assert_eq!(again.label, "改名后的本机");
     assert_eq!(again.app_version, "2.0.0");
@@ -226,10 +356,18 @@ fn registering_the_same_device_twice_updates_instead_of_multiplying() {
         identity_key: "key-someone-else".to_string(),
         ..reg.clone()
     };
-    let err =
-        device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", DEV1, &swapped, 3_100).expect_err("身份密钥变更必须冲突");
+    let err = device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        DEV1,
+        &swapped,
+        3_100,
+    )
+    .expect_err("身份密钥变更必须冲突");
     assert!(matches!(err, IdError::Conflict(_)), "实际: {err}");
-    let still = device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn),  DEV1).unwrap().expect("行还在");
+    let still = device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn), DEV1)
+        .unwrap()
+        .expect("行还在");
     assert_eq!(
         still.identity_key,
         format!("key-{DEV1}"),
@@ -239,12 +377,21 @@ fn registering_the_same_device_twice_updates_instead_of_multiplying() {
 
     // 已撤销的设备不能靠重复注册复活。
     device::revoke(&conn, "u1", DEV1, 3_200).unwrap();
-    let err = device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", DEV1, &reg, 3_300).expect_err("已撤销设备不许复活");
+    let err = device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        DEV1,
+        &reg,
+        3_300,
+    )
+    .expect_err("已撤销设备不许复活");
     assert!(matches!(err, IdError::Forbidden(_)), "实际: {err}");
-    assert!(!device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn),  DEV1)
-        .unwrap()
-        .expect("行仍在")
-        .is_active());
+    assert!(
+        !device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn), DEV1)
+            .unwrap()
+            .expect("行仍在")
+            .is_active()
+    );
 }
 
 #[test]
@@ -256,7 +403,13 @@ fn device_input_validation_and_capacity() {
     };
     // 太短/太长的设备 id、非白名单平台、含控制字符的标签。
     assert!(matches!(
-        device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", "short", &reg, 1_000),
+        device::register_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
+            "u1",
+            "short",
+            &reg,
+            1_000
+        ),
         Err(IdError::BadInput("device_id"))
     ));
     let bad = device::Registration {
@@ -264,7 +417,13 @@ fn device_input_validation_and_capacity() {
         ..Default::default()
     };
     assert!(matches!(
-        device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", DEV1, &bad, 1_000),
+        device::register_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
+            "u1",
+            DEV1,
+            &bad,
+            1_000
+        ),
         Err(IdError::BadInput("platform"))
     ));
     let ctrl = device::Registration {
@@ -273,7 +432,13 @@ fn device_input_validation_and_capacity() {
         ..Default::default()
     };
     assert!(matches!(
-        device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", DEV1, &ctrl, 1_000),
+        device::register_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
+            "u1",
+            DEV1,
+            &ctrl,
+            1_000
+        ),
         Err(IdError::BadInput(_))
     ));
     assert_eq!(
@@ -287,7 +452,8 @@ fn device_input_validation_and_capacity() {
     // 设备数上限：到顶之后新设备被拒，而不是把旧的挤掉。
     for i in 0..device::MAX_DEVICES_PER_USER {
         let id = format!("device-{i:06}");
-        device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn), 
+        device::register_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
             "cap",
             &id,
             &device::Registration {
@@ -298,7 +464,8 @@ fn device_input_validation_and_capacity() {
         )
         .unwrap_or_else(|e| panic!("设备 {i} 注册失败: {e}"));
     }
-    let over = device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn), 
+    let over = device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
         "cap",
         "device-overflow",
         &device::Registration {
@@ -309,11 +476,11 @@ fn device_input_validation_and_capacity() {
     );
     assert!(over.is_err(), "超过上限必须拒绝，实际: {over:?}");
     assert_eq!(
-        device::active_count_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "cap").unwrap(),
+        device::active_count_with(&wxlike_identity::sqlport::SqliteExec(&conn), "cap").unwrap(),
         device::MAX_DEVICES_PER_USER
     );
     assert_eq!(
-        device::active_count_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1").unwrap(),
+        device::active_count_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1").unwrap(),
         0,
         "别人的上限不该被别人占用"
     );
@@ -326,19 +493,36 @@ fn logout_all_revokes_everything_for_the_account() {
     let (a2, r2) = login(&conn, "u1", DEV2, Audience::User);
     let (other, _) = login(&conn, "u2", "device-cccccccc", Audience::User);
 
-    let n = session::logout_all_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 2_000).unwrap();
+    let n = session::logout_all_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 2_000)
+        .unwrap();
     assert_eq!(n, 2, "两条会话都要撤掉");
     for (token, audience) in [(&a1, Audience::User), (&a2, Audience::User)] {
-        assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  token, audience, 2_100).is_err());
+        assert!(session::authenticate_with(
+            &wxlike_identity::sqlport::SqliteExec(&conn),
+            token,
+            audience,
+            2_100
+        )
+        .is_err());
     }
     for rt in [&r1, &r2] {
         let e = common::rotate_refresh(&conn, rt, 2_100).expect_err("会话全撤后刷新链也必须全废");
         assert!(matches!(e, IdError::Unauthorized(_)), "实际: {e}");
     }
     // 别的账号不受牵连。
-    assert!(session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &other, Audience::User, 2_100).is_ok());
+    assert!(session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &other,
+        Audience::User,
+        2_100
+    )
+    .is_ok());
     // 重复"退出所有设备"是幂等的。
-    assert_eq!(session::logout_all_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 2_200).unwrap(), 0);
+    assert_eq!(
+        session::logout_all_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 2_200)
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -346,17 +530,35 @@ fn session_list_is_scoped_and_reports_last_seen() {
     let conn = db();
     let (access, _) = login(&conn, "u1", DEV1, Audience::User);
     login(&conn, "u2", DEV2, Audience::User);
-    let ctx = session::authenticate_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &access, Audience::User, 5_000).unwrap();
-    session::touch_with(&wxlike_identity::sqlport::SqliteExec(&conn),  &ctx.sid, 5_100).unwrap();
+    let ctx = session::authenticate_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &access,
+        Audience::User,
+        5_000,
+    )
+    .unwrap();
+    session::touch_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &ctx.sid,
+        5_100,
+    )
+    .unwrap();
 
-    let mine: Vec<SessionRow> = session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 5_200).unwrap();
+    let mine: Vec<SessionRow> =
+        session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 5_200).unwrap();
     assert_eq!(mine.len(), 1, "只能看到自己的会话");
     assert_eq!(mine[0].device_id, DEV1);
     assert_eq!(mine[0].last_seen, 5_100, "心跳要如实反映最近活跃");
     // 别人的心跳动不了我的行。
-    session::touch_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "no-such-sid", 9_999).unwrap();
+    session::touch_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "no-such-sid",
+        9_999,
+    )
+    .unwrap();
     assert_eq!(
-        session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn),  "u1", 5_200).unwrap()[0].last_seen,
+        session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 5_200).unwrap()[0]
+            .last_seen,
         5_100
     );
 }

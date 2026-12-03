@@ -90,4 +90,3 @@ pub(super) fn not_found_if_missing(err: anyhow::Error) -> ApiError {
     tracing::error!(error = %format!("{err:#}"), "video artifact read failed");
     ApiError::internal("video storage failure")
 }
-

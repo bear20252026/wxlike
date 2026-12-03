@@ -16,7 +16,6 @@ pub fn touch_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Result<
     Ok(())
 }
 
-
 /// 端口版 `list`。
 pub fn list_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -63,7 +62,6 @@ fn decode_values(row: Vec<crate::sqlport::SqlValue>) -> Result<SessionRow> {
         audience: Audience::parse(&text(it.next())?).ok_or(IdError::Corrupt("audience"))?,
     })
 }
-
 
 /// 端口版 `logout`：**调用方负责事务**（删会话/侧车/刷新链/step-up 必须一起成功）。
 pub fn logout_with<E: SqlExec + ?Sized>(
@@ -127,7 +125,6 @@ pub fn logout_with<E: SqlExec + ?Sized>(
     })
 }
 
-
 /// 端口版 `logout_all`：**调用方负责事务**，四张表必须一起成功。
 pub fn logout_all_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<usize> {
     let revoked = exec.exec(
@@ -145,7 +142,6 @@ pub fn logout_all_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -
     )?;
     Ok(revoked)
 }
-
 
 /// 端口版 `purge_expired`：**调用方负责事务**。
 ///
@@ -165,4 +161,3 @@ pub fn purge_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<usi
     )?;
     Ok(removed)
 }
-

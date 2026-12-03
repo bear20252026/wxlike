@@ -30,7 +30,6 @@ fn check_purpose(purpose: &str) -> Result<()> {
     }
 }
 
-
 /// 端口版 `grant`。
 pub fn grant_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -58,7 +57,6 @@ pub fn grant_with<E: SqlExec + ?Sized>(
     Ok(expires_at)
 }
 
-
 /// 端口版 `grant_default`。
 pub fn grant_default_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -69,7 +67,6 @@ pub fn grant_default_with<E: SqlExec + ?Sized>(
 ) -> Result<i64> {
     grant_with(exec, user_id, sid, purpose, STEP_UP_TTL_MS, now)
 }
-
 
 /// 端口版 `consume`。
 pub fn consume_with<E: SqlExec + ?Sized>(
@@ -96,7 +93,6 @@ pub fn consume_with<E: SqlExec + ?Sized>(
     }
     Ok(())
 }
-
 
 /// 端口版 `require`：只检查不消费，SQLite / PG 同一份 SQL。
 pub fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -126,7 +122,6 @@ pub fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
     }
 }
 
-
 /// 端口版 `revoke_all`。
 pub fn revoke_all_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<usize> {
     exec.exec(
@@ -143,11 +138,38 @@ mod tests {
     #[test]
     fn grant_then_consume_once() {
         let conn = db();
-        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_000).unwrap();
-        require_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_100).unwrap();
-        consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_200).unwrap();
+        grant_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "password.change",
+            1_000,
+        )
+        .unwrap();
+        require_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "password.change",
+            1_100,
+        )
+        .unwrap();
+        consume_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "password.change",
+            1_200,
+        )
+        .unwrap();
         assert!(matches!(
-            consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_300),
+            consume_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "s1",
+                "password.change",
+                1_300
+            ),
             Err(IdError::Unauthorized(_))
         ));
     }
@@ -155,22 +177,55 @@ mod tests {
     #[test]
     fn expired_and_wrong_scope_are_rejected() {
         let conn = db();
-        grant_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "device.revoke", 10, 1_000).unwrap();
+        grant_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "device.revoke",
+            10,
+            1_000,
+        )
+        .unwrap();
         assert!(matches!(
-            consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "device.revoke", 5_000),
+            consume_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "s1",
+                "device.revoke",
+                5_000
+            ),
             Err(IdError::Unauthorized(_))
         ));
-        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "device.revoke", 1_000).unwrap();
+        grant_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "device.revoke",
+            1_000,
+        )
+        .unwrap();
         assert!(
             matches!(
-                consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s2", "device.revoke", 1_100),
+                consume_with(
+                    &crate::sqlport::SqliteExec(&conn),
+                    "u1",
+                    "s2",
+                    "device.revoke",
+                    1_100
+                ),
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定会话，不能跨会话复用"
         );
         assert!(
             matches!(
-                consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "password.change", 1_100),
+                consume_with(
+                    &crate::sqlport::SqliteExec(&conn),
+                    "u1",
+                    "s1",
+                    "password.change",
+                    1_100
+                ),
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定用途"
@@ -181,7 +236,13 @@ mod tests {
     fn unknown_purpose_is_bad_input() {
         let conn = db();
         assert!(matches!(
-            grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "transfer.all.money", 1_000),
+            grant_default_with(
+                &crate::sqlport::SqliteExec(&conn),
+                "u1",
+                "s1",
+                "transfer.all.money",
+                1_000
+            ),
             Err(IdError::BadInput(_))
         ));
     }
@@ -189,10 +250,41 @@ mod tests {
     #[test]
     fn regrant_after_consume_works() {
         let conn = db();
-        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_000).unwrap();
-        consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_100).unwrap();
-        grant_default_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_200).unwrap();
-        consume_with(&crate::sqlport::SqliteExec(&conn),  "u1", "s1", "account.export", 1_300).unwrap();
-        assert_eq!(revoke_all_with(&crate::sqlport::SqliteExec(&conn),  "u1").unwrap(), 1);
+        grant_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "account.export",
+            1_000,
+        )
+        .unwrap();
+        consume_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "account.export",
+            1_100,
+        )
+        .unwrap();
+        grant_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "account.export",
+            1_200,
+        )
+        .unwrap();
+        consume_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "account.export",
+            1_300,
+        )
+        .unwrap();
+        assert_eq!(
+            revoke_all_with(&crate::sqlport::SqliteExec(&conn), "u1").unwrap(),
+            1
+        );
     }
 }

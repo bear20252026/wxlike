@@ -206,4 +206,3 @@ pub(super) fn tool_err(message: &str) -> Value {
         "isError": true
     })
 }
-

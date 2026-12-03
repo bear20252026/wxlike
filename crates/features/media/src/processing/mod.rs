@@ -12,20 +12,24 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use rusqlite::{params, OptionalExtension as _};
+#[cfg(test)]
+use rusqlite::params;
+use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 
-use crate::access::{add_ref_conn, RefSpec};
+#[cfg(test)]
 use crate::db::now_ms;
 use crate::error::{MediaError, Result};
+#[cfg(test)]
 use crate::ids;
-use crate::model::{Artifact, Audience, JobState, ObjectRecord, Preset, Purpose, RefType};
-use crate::store::stream_digest_file;
+#[cfg(test)]
+use crate::model::Purpose;
+use crate::model::{Artifact, JobState, Preset};
 use crate::{GIB, MIB};
 
 /// 魔数嗅探框长（RIFF/WEBP/FTYP 的头部跨度）。
@@ -250,13 +254,18 @@ mod jobs;
 pub use ffmpeg::FfmpegRunner;
 pub use fixture::FixtureRunner;
 // 内联测试在本模块，经测试模块内的 `use super::*` 访问 ffmpeg 侧纯函数。
+#[cfg(test)]
 use ffmpeg::read_capped;
+#[cfg(test)]
 use ffmpeg::waveform_bars;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::MediaService;
+    // 只被 `#[cfg(unix)]` 的管道死锁回归测试使用，按同一 cfg 收口。
+    #[cfg(unix)]
+    use std::time::{Duration, Instant};
 
     #[test]
     fn read_capped_keeps_the_prefix_but_drains_the_rest() {

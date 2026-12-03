@@ -202,7 +202,7 @@ pub(super) fn open_snapshot(passphrase: &str, blob: &[u8]) -> Result<Vec<u8>> {
 
 /// 用口令派生密钥密封**任意**字节（WXSC2 外壳）。
 ///
-/// 与 [`Device::seal_with_passphrase`] 同格式、同参数：盐与 Argon2id 参数写在
+/// 与 `Device::seal_with_passphrase` 同格式、同参数：盐与 Argon2id 参数写在
 /// 头部，口令不落盘。G02-04 的本地 SecretStore 用它包主密钥，这样"设备账户
 /// 快照"和"密钥库"共用一套经过审计的 KDF 与文件头。
 pub fn seal_secret_blob(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>> {

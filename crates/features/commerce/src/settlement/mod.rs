@@ -3,8 +3,8 @@
 //! 出款类动作统一"先冻结、再调供应商、成功才转正式分录"：供应商超时
 //! 时资金保持冻结且状态为处理中，重试使用同一幂等键，绝不重复出款。
 //!
-//! 拆分说明：充值（[`topup`]）、提现（[`withdrawal`]）、退款（[`refund`]）与
-//! 对账（[`reconciliation`]）的 `impl Commerce` 方法分在兄弟子模块；公开数据
+//! 拆分说明：充值（`topup`）、提现（`withdrawal`）、退款（`refund`）与
+//! 对账（`reconciliation`）的 `impl Commerce` 方法分在兄弟子模块；公开数据
 //! 类型仍定义在本根模块，`crate::settlement::Topup` 等路径保持不变。
 
 use wxlike_ledger::Money;

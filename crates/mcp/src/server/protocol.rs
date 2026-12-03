@@ -96,4 +96,3 @@ pub(super) fn clamp_text(text: String) -> String {
     }
     format!("{}\n…[truncated at {MAX_TEXT_BYTES} bytes]", &text[..cut])
 }
-

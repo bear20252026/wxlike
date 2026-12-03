@@ -8,9 +8,7 @@ use super::{require_card_available, OrderService};
 use crate::catalog::ServiceCard;
 use crate::error::{Result, ServiceError, ServiceErrorCode as Code};
 use crate::ids::new_id;
-use crate::provider::{
-    map_provider_error, Availability, QuoteContext, ServiceProvider,
-};
+use crate::provider::{map_provider_error, Availability, QuoteContext, ServiceProvider};
 use crate::quote::Quote;
 
 impl OrderService {
@@ -50,10 +48,7 @@ impl OrderService {
         Ok(quote)
     }
 
-    pub(super) fn require_provider(
-        &self,
-        card: &ServiceCard,
-    ) -> Result<&Arc<dyn ServiceProvider>> {
+    pub(super) fn require_provider(&self, card: &ServiceCard) -> Result<&Arc<dyn ServiceProvider>> {
         let provider = self
             .providers
             .iter()

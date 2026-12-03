@@ -140,7 +140,6 @@ fn sql_int(value: Option<SqlValue>) -> Result<i64> {
     }
 }
 
-
 /// 端口版有效状态。
 pub fn user_state_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -151,7 +150,6 @@ pub fn user_state_with<E: SqlExec + ?Sized>(
         .map(|r| r.state(now))
         .unwrap_or(UserState::Active))
 }
-
 
 /// 端口版登录闸门：会话签发与认证咽喉共用同一份有效状态判定。
 pub fn ensure_user_active_with<E: SqlExec + ?Sized>(
@@ -681,7 +679,6 @@ fn audit_expiry_with<E: SqlExec + ?Sized>(
     )
 }
 
-
 /// 端口版打标签：一条语句，事务由调用方决定。
 pub fn add_label_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -708,7 +705,6 @@ pub fn add_label_with<E: SqlExec + ?Sized>(
     )?;
     Ok(())
 }
-
 
 /// 端口版移除标签：一条语句，事务由调用方决定。
 pub fn remove_label_with<E: SqlExec + ?Sized>(
@@ -763,7 +759,10 @@ mod tests {
     #[test]
     fn no_row_means_active() {
         let conn = db();
-        assert_eq!(user_state_with(&crate::sqlport::SqliteExec(&conn),  "nobody", 1).unwrap(), UserState::Active);
-        assert!(ensure_user_active_with(&crate::sqlport::SqliteExec(&conn),  "nobody", 1).is_ok());
+        assert_eq!(
+            user_state_with(&crate::sqlport::SqliteExec(&conn), "nobody", 1).unwrap(),
+            UserState::Active
+        );
+        assert!(ensure_user_active_with(&crate::sqlport::SqliteExec(&conn), "nobody", 1).is_ok());
     }
 }

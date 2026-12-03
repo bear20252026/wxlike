@@ -25,7 +25,7 @@ pub struct PreKeyBundle {
     /// Ed25519 signature (base64) by the owner's `identity_signing` key over
     /// `(user_id, identity)` — the binding that stops a zero-trust directory
     /// from swapping someone's identity key. A bundle without valid
-    /// signatures is **rejected** by [`Crypto::encrypt_dm`]: "the server
+    /// signatures is **rejected** by `Crypto::encrypt_dm`: "the server
     /// returned this key" is not evidence the key is the owner's.
     ///
     /// `#[serde(default)]` keeps old JSON parseable at the transport layer;

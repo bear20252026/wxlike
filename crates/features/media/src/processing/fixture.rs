@@ -1,25 +1,13 @@
 //! 测试用确定性转码器 FixtureRunner：不依赖本机编解码器。
 
-use super::*;
 use super::ffmpeg::output_of;
+use super::*;
 
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::sync::atomic::Ordering;
 
-use rusqlite::{params, OptionalExtension as _};
-use serde::{Deserialize, Serialize};
-
-use crate::access::{add_ref_conn, RefSpec};
-use crate::db::now_ms;
 use crate::error::{MediaError, Result};
-use crate::ids;
-use crate::model::{Artifact, Audience, JobState, ObjectRecord, Preset, Purpose, RefType};
-use crate::store::stream_digest_file;
-use crate::{MediaService, GIB, MIB};
+use crate::model::Preset;
 
 /// A deterministic runner for tests and for environments without a codec. It
 /// still honours deadlines and cancellation, so scheduling tests are real.

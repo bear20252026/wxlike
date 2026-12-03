@@ -4,9 +4,9 @@ use rusqlite::params;
 
 use wxlike_core::tx::ConnectionTx as _;
 
-use crate::model::{DELTA_MAX, MemberChange, OwnerType, Result, SyncDirective};
 use super::tx::bump_change;
 use super::MessageStore;
+use crate::model::{MemberChange, OwnerType, Result, SyncDirective, DELTA_MAX};
 
 impl MessageStore {
     /// 成员变更入账（join/leave/role_change/mute…），version 单点原子。

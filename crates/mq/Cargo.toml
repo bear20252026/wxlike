@@ -14,7 +14,23 @@ serde_json = { workspace = true }
 # optional redis backend (feature "redis")
 redis = { version = "0.27", default-features = false, features = ["tokio-comp"], optional = true }
 # P3 ADR blueprint: NATS as the realtime channel backend (feature "nats")
-async-nats = { version = "0.50", optional = true }
+# 默认特性里的 `nkeys`（NKey/JWT 认证）会拖入 ed25519-dalek 2 → curve25519-dalek 4，
+# 后者命中 RUSTSEC-2026-0620；本仓库只用 URL + JetStream/KV，不用 NKey 认证，
+# 因此显式关掉默认特性，只保留同样的其余特性（default 减去 nkeys）。
+async-nats = { version = "0.50", optional = true, default-features = false, features = [
+  "crypto",
+  "jetstream",
+  "kv",
+  "nuid",
+  "object-store",
+  "ring",
+  "server_2_10",
+  "server_2_11",
+  "server_2_12",
+  "server_2_14",
+  "service",
+  "websockets",
+] }
 futures-util = "0.3"
 
 [features]

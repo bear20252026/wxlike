@@ -45,11 +45,11 @@ mod submit;
 mod worker;
 
 pub use callback::{
-    deliver_callback, deliver_callback_signed, deliver_callback_signed_to, CallbackBody,
-    Delivery, CALLBACK_TOKEN_HEADER,
+    deliver_callback, deliver_callback_signed, deliver_callback_signed_to, CallbackBody, Delivery,
+    CALLBACK_TOKEN_HEADER,
 };
-pub use worker::spawn_worker;
 pub(crate) use http::routes;
+pub use worker::spawn_worker;
 
 /// 作业最多尝试几次（含首次）。超过进 `failed`，等运营点重试。
 ///
@@ -236,7 +236,8 @@ pub struct WorkerReport {
 pub(super) const OWNER_COLUMN: usize = 14;
 
 /// 作业行的全部列（三条查询共用一份，少写一遍就会错一位）。
-pub(super) const JOB_SELECT_COLUMNS: &str = "job_id, state, attempts, next_retry_at, created_at, updated_at,
+pub(super) const JOB_SELECT_COLUMNS: &str =
+    "job_id, state, attempts, next_retry_at, created_at, updated_at,
             last_error, source_size, result, callback_state, callback_url,
             callback_attempts, callback_next_retry_at, callback_error, owner";
 

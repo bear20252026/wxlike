@@ -238,7 +238,6 @@ pub struct TokenRecord {
     pub expires_at: i64,
 }
 
-
 /// 端口版：同一份 SQL 在 SQLite / PG 上执行。
 pub fn current_serial_with<E: SqlExec + ?Sized>(exec: &E) -> Result<i64> {
     let row = exec.query(
@@ -252,7 +251,6 @@ pub fn current_serial_with<E: SqlExec + ?Sized>(exec: &E) -> Result<i64> {
         None => Ok(0),
     }
 }
-
 
 /// 端口版轮转。调用方负责事务；单条 UPSERT 在 SQLite / PG 上原子递增，
 /// `RETURNING serial` 把本次真正分配到的序列号带回来。
@@ -275,7 +273,6 @@ pub fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<i64
         None => Err(IdError::Corrupt("token serial upsert")),
     }
 }
-
 
 /// 端口版：会话侧车行。
 pub fn token_record_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Option<TokenRecord>> {
@@ -558,7 +555,6 @@ pub fn open_default_with<E: SqlExec + ?Sized>(
     )
 }
 
-
 /// 端口版鉴权：同一组规则在 SQLite / PG 上执行。
 pub fn authenticate_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -677,9 +673,7 @@ mod lifecycle;
 
 /// 会话生命周期（查询 / 登出 / 过期清扫）的端口实现；公开路径经 `pub use`
 /// 汇总，`wxlike_identity::session::logout_with` 等路径逐字不变。
-pub use lifecycle::{
-    list_with, logout_all_with, logout_with, purge_expired_with, touch_with,
-};
+pub use lifecycle::{list_with, logout_all_with, logout_with, purge_expired_with, touch_with};
 
 #[cfg(test)]
 mod tests {
@@ -692,7 +686,8 @@ mod tests {
             platform: "android".into(),
             ..Default::default()
         };
-        crate::device::register_with(&crate::sqlport::SqliteExec(conn),  user, id, &reg, now).unwrap();
+        crate::device::register_with(&crate::sqlport::SqliteExec(conn), user, id, &reg, now)
+            .unwrap();
     }
 
     #[test]
@@ -711,16 +706,27 @@ mod tests {
         assert_eq!(grant.audience, Audience::User);
         assert!(!grant.audit_label().contains(&grant.access_token));
 
-        let ctx = authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_100).unwrap();
+        let ctx = authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &grant.access_token,
+            Audience::User,
+            1_100,
+        )
+        .unwrap();
         assert_eq!(ctx.user_id, "u1");
         assert_eq!(ctx.sid, grant.sid);
         assert_eq!(ctx.device_id, "dev-aaaa1111");
 
-        let out = logout_with(&crate::sqlport::SqliteExec(&conn),  "u1", &grant.sid, 1_200).unwrap();
+        let out = logout_with(&crate::sqlport::SqliteExec(&conn), "u1", &grant.sid, 1_200).unwrap();
         assert_eq!(out.refresh_revoked, 1);
         assert!(out.cache_events.iter().any(|e| e.scope == "session"));
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_300),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &grant.access_token,
+                Audience::User,
+                1_300
+            ),
             Err(IdError::Unauthorized(_))
         ));
     }
@@ -732,13 +738,23 @@ mod tests {
         let user_grant =
             open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &user_grant.access_token, Audience::Admin, 1_100),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &user_grant.access_token,
+                Audience::Admin,
+                1_100
+            ),
             Err(IdError::Unauthorized("wrong audience"))
         ));
         let admin_grant =
             open_default(&conn, "u1", "dev-aaaa1111", Audience::Admin, "", 1_000).unwrap();
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &admin_grant.access_token, Audience::User, 1_100),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &admin_grant.access_token,
+                Audience::User,
+                1_100
+            ),
             Err(IdError::Unauthorized("wrong audience"))
         ));
     }
@@ -749,10 +765,17 @@ mod tests {
         device(&conn, "u1", "dev-aaaa1111", 1_000);
         let grant = open(&conn, "u1", "dev-aaaa1111", Audience::User, 10, "", 1_000).unwrap();
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 2_000),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &grant.access_token,
+                Audience::User,
+                2_000
+            ),
             Err(IdError::Unauthorized(_))
         ));
-        assert!(list_with(&crate::sqlport::SqliteExec(&conn),  "u1", 2_000).unwrap().is_empty());
+        assert!(list_with(&crate::sqlport::SqliteExec(&conn), "u1", 2_000)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -763,7 +786,12 @@ mod tests {
         let out = crate::device::revoke(&conn, "u1", "dev-aaaa1111", 1_100).unwrap();
         assert_eq!(out.sessions, 1);
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_200),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &grant.access_token,
+                Audience::User,
+                1_200
+            ),
             Err(IdError::Unauthorized(_))
         ));
     }
@@ -784,18 +812,35 @@ mod tests {
         device(&conn, "u1", "dev-aaaa1111", 1_000);
         let a = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
         let b = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_001).unwrap();
-        assert_eq!(current_serial_with(&crate::sqlport::SqliteExec(&conn)).unwrap(), 0);
-        assert_eq!(rotate_serial_with(&crate::sqlport::SqliteExec(&conn),  1_002).unwrap(), 1);
+        assert_eq!(
+            current_serial_with(&crate::sqlport::SqliteExec(&conn)).unwrap(),
+            0
+        );
+        assert_eq!(
+            rotate_serial_with(&crate::sqlport::SqliteExec(&conn), 1_002).unwrap(),
+            1
+        );
         for grant in [a, b] {
             assert!(matches!(
-                authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_100),
+                authenticate_with(
+                    &crate::sqlport::SqliteExec(&conn),
+                    &grant.access_token,
+                    Audience::User,
+                    1_100
+                ),
                 // 与"令牌不存在"完全同形：轮转状态不可被探测。
                 Err(IdError::Unauthorized("invalid or expired token"))
             ));
         }
         let fresh = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_100).unwrap();
-        authenticate_with(&crate::sqlport::SqliteExec(&conn),  &fresh.access_token, Audience::User, 1_101).unwrap();
-        let _ = logout_with(&crate::sqlport::SqliteExec(&conn),  "u1", &fresh.sid, 1_102);
+        authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &fresh.access_token,
+            Audience::User,
+            1_101,
+        )
+        .unwrap();
+        let _ = logout_with(&crate::sqlport::SqliteExec(&conn), "u1", &fresh.sid, 1_102);
     }
 
     #[test]
@@ -816,7 +861,10 @@ mod tests {
                     let conn = file.connect().unwrap();
                     let mut out = Vec::new();
                     for i in 0..10 {
-                        out.push(rotate_serial_with(&crate::sqlport::SqliteExec(&conn),  1_000 + i).unwrap());
+                        out.push(
+                            rotate_serial_with(&crate::sqlport::SqliteExec(&conn), 1_000 + i)
+                                .unwrap(),
+                        );
                     }
                     out
                 }));
@@ -833,7 +881,10 @@ mod tests {
             "20 次并发轮转必须拿到 1..=20，不允许重复/丢号"
         );
         let conn = file.connect().unwrap();
-        assert_eq!(current_serial_with(&crate::sqlport::SqliteExec(&conn)).unwrap(), 20);
+        assert_eq!(
+            current_serial_with(&crate::sqlport::SqliteExec(&conn)).unwrap(),
+            20
+        );
     }
 
     #[test]
@@ -841,7 +892,7 @@ mod tests {
         let conn = db();
         device(&conn, "u1", "dev-aaaa1111", 1_000);
         let user = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
-        let rec = token_record_with(&crate::sqlport::SqliteExec(&conn),  &user.sid)
+        let rec = token_record_with(&crate::sqlport::SqliteExec(&conn), &user.sid)
             .unwrap()
             .expect("sidecar row");
         assert_eq!(rec.auth_level, AuthLevel::Auth);
@@ -852,20 +903,36 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &user.access_token, Audience::Admin, 1_100),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &user.access_token,
+                Audience::Admin,
+                1_100
+            ),
             Err(IdError::Unauthorized("wrong audience"))
         ));
         // 用户面同样要求 Auth：anon 侧车一律挡在门外。
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &user.access_token, Audience::User, 1_100),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &user.access_token,
+                Audience::User,
+                1_100
+            ),
             Err(IdError::Unauthorized(_))
         ));
         let admin = open_default(&conn, "u1", "dev-aaaa1111", Audience::Admin, "", 1_100).unwrap();
-        let rec = token_record_with(&crate::sqlport::SqliteExec(&conn),  &admin.sid)
+        let rec = token_record_with(&crate::sqlport::SqliteExec(&conn), &admin.sid)
             .unwrap()
             .expect("sidecar row");
         assert_eq!(rec.auth_level, AuthLevel::Root);
-        authenticate_with(&crate::sqlport::SqliteExec(&conn),  &admin.access_token, Audience::Admin, 1_101).unwrap();
+        authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &admin.access_token,
+            Audience::Admin,
+            1_101,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -896,13 +963,19 @@ mod tests {
             1_000,
         )
         .unwrap();
-        let rec = token_record_with(&crate::sqlport::SqliteExec(&conn),  &temp.sid)
+        let rec = token_record_with(&crate::sqlport::SqliteExec(&conn), &temp.sid)
             .unwrap()
             .expect("sidecar row");
         assert!(rec.features.contains(Features::NO_LOGIN));
         assert_eq!(rec.features.to_flags(), "L");
         // 临时认证能过鉴权（它得撑住确认页），但换不出新会话。
-        authenticate_with(&crate::sqlport::SqliteExec(&conn),  &temp.access_token, Audience::User, 1_100).unwrap();
+        authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &temp.access_token,
+            Audience::User,
+            1_100,
+        )
+        .unwrap();
         let rotate_outcome = crate::refresh::rotate_outcome_with(
             &crate::sqlport::SqliteExec(&conn),
             &temp.refresh_token,
@@ -926,7 +999,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            token_record_with(&crate::sqlport::SqliteExec(&conn),  &grant.sid),
+            token_record_with(&crate::sqlport::SqliteExec(&conn), &grant.sid),
             Err(IdError::Corrupt("auth_level"))
         ));
         conn.execute(
@@ -935,7 +1008,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            token_record_with(&crate::sqlport::SqliteExec(&conn),  &grant.sid),
+            token_record_with(&crate::sqlport::SqliteExec(&conn), &grant.sid),
             Err(IdError::Corrupt("features"))
         ));
     }
@@ -953,7 +1026,12 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_100),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &grant.access_token,
+                Audience::User,
+                1_100
+            ),
             Err(IdError::Unauthorized("invalid or expired token"))
         ));
     }
@@ -970,7 +1048,12 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_100),
+            authenticate_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &grant.access_token,
+                Audience::User,
+                1_100
+            ),
             Err(IdError::Unauthorized("invalid or expired token"))
         ));
     }
@@ -1014,8 +1097,23 @@ mod tests {
         device(&conn, "u1", "dev-bbbb2222", 1_000);
         let a = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
         let b = open_default(&conn, "u1", "dev-bbbb2222", Audience::User, "", 1_000).unwrap();
-        assert_eq!(logout_all_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_100).unwrap(), 2);
-        assert!(authenticate_with(&crate::sqlport::SqliteExec(&conn),  &a.access_token, Audience::User, 1_200).is_err());
-        assert!(authenticate_with(&crate::sqlport::SqliteExec(&conn),  &b.access_token, Audience::User, 1_200).is_err());
+        assert_eq!(
+            logout_all_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_100).unwrap(),
+            2
+        );
+        assert!(authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &a.access_token,
+            Audience::User,
+            1_200
+        )
+        .is_err());
+        assert!(authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &b.access_token,
+            Audience::User,
+            1_200
+        )
+        .is_err());
     }
 }

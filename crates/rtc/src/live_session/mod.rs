@@ -14,8 +14,8 @@
 //! * 弱网恢复是显式状态机（Buffering / Playing / Stalled / AwaitingGesture），
 //!   浏览器自动播放被拦截时宁可停在 `AwaitingGesture`，也不假装在播。
 //!
-//! 拆分说明：会话生命周期（[`lifecycle`]）、观众与连麦互动（[`viewers`]）、
-//! 令牌校验与续期（[`tokens`]）分在子模块里，共用 [`LiveStream`] 的字段与
+//! 拆分说明：会话生命周期（`lifecycle`）、观众与连麦互动（`viewers`）、
+//! 令牌校验与续期（`tokens`）分在子模块里，共用 [`LiveStream`] 的字段与
 //! [`LiveServer`] 的内部原语。公开面仍由 `crate::live_session` 暴露——
 //! `lib.rs` 的 `pub mod live_session` 不变，外部调用点不需要改。
 

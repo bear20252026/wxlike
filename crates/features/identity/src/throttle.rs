@@ -136,7 +136,6 @@ pub fn key_credential(method: &str, value: &str) -> String {
     format!("budget:{method}:{value}")
 }
 
-
 /// 端口版 `check_budget`。
 pub fn check_budget_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -181,7 +180,6 @@ pub fn check_budget_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-
 /// 端口版 `spend_failure`。
 pub fn spend_failure_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -200,7 +198,6 @@ pub fn spend_failure_with<E: SqlExec + ?Sized>(
     budget_attempts_with(exec, bucket)
 }
 
-
 /// 端口版 `budget_attempts`。
 pub fn budget_attempts_with<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<i64> {
     let Some(values) = exec.query(
@@ -218,7 +215,6 @@ pub fn budget_attempts_with<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Resu
         .into_int()
 }
 
-
 /// 端口版 `clear_budget`。
 pub fn clear_budget_with<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<()> {
     exec.exec(
@@ -227,7 +223,6 @@ pub fn clear_budget_with<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<
     )?;
     Ok(())
 }
-
 
 /// 端口版 `arm_budget`。
 pub fn arm_budget_with<E: SqlExec + ?Sized>(
@@ -247,7 +242,6 @@ pub fn arm_budget_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-
 /// 端口版 `sweep`：用主键 `bucket` 的子查询，不依赖 `rowid`（PG 没有）。
 pub fn sweep_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
     exec.exec(
@@ -256,7 +250,6 @@ pub fn sweep_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result
         &[SqlParam::Int(now), SqlParam::Int(limit)],
     )
 }
-
 
 /// 端口版 `check`。
 pub fn check_with<E: SqlExec + ?Sized>(
@@ -301,7 +294,6 @@ pub fn check_with<E: SqlExec + ?Sized>(
     }
     Ok(())
 }
-
 
 /// 端口版 `record_failure`：**调用方负责事务**（`Db::with_tx` 或 SQLite 包装）。
 pub fn record_failure_with<E: SqlExec + ?Sized>(
@@ -356,7 +348,6 @@ pub fn record_failure_with<E: SqlExec + ?Sized>(
     })
 }
 
-
 /// 端口版 `reset`。
 pub fn reset_with<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<()> {
     exec.exec(
@@ -365,7 +356,6 @@ pub fn reset_with<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<()> {
     )?;
     Ok(())
 }
-
 
 /// 端口版 `status`。
 pub fn status_with<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<Option<Status>> {
@@ -400,24 +390,51 @@ mod tests {
         let conn = db();
         let bucket = key_ip("203.0.113.9");
         for i in 0..LOGIN_IP.max_attempts {
-            check_with(&crate::sqlport::SqliteExec(&conn),  &bucket, LOGIN_IP, 1_000 + i).unwrap();
-            record_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, LOGIN_IP, 1_000 + i).unwrap();
+            check_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &bucket,
+                LOGIN_IP,
+                1_000 + i,
+            )
+            .unwrap();
+            record_failure_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &bucket,
+                LOGIN_IP,
+                1_000 + i,
+            )
+            .unwrap();
         }
-        let err = check_with(&crate::sqlport::SqliteExec(&conn),  &bucket, LOGIN_IP, 2_000).unwrap_err();
+        let err =
+            check_with(&crate::sqlport::SqliteExec(&conn), &bucket, LOGIN_IP, 2_000).unwrap_err();
         assert!(matches!(err, crate::IdError::RateLimited { .. }));
         // 封禁到期后放行（窗口也一起过去了）。
         let later = 1_000 + LOGIN_IP.block_ms + LOGIN_IP.window_ms;
-        check_with(&crate::sqlport::SqliteExec(&conn),  &bucket, LOGIN_IP, later).unwrap();
+        check_with(&crate::sqlport::SqliteExec(&conn), &bucket, LOGIN_IP, later).unwrap();
     }
 
     #[test]
     fn success_clears_the_bucket() {
         let conn = db();
         let bucket = key_user("u1");
-        record_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, LOGIN_USER, 1_000).unwrap();
-        assert_eq!(status_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap().unwrap().attempts, 1);
-        reset_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap();
-        assert!(status_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap().is_none());
+        record_failure_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            LOGIN_USER,
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(
+            status_with(&crate::sqlport::SqliteExec(&conn), &bucket)
+                .unwrap()
+                .unwrap()
+                .attempts,
+            1
+        );
+        reset_with(&crate::sqlport::SqliteExec(&conn), &bucket).unwrap();
+        assert!(status_with(&crate::sqlport::SqliteExec(&conn), &bucket)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -425,10 +442,22 @@ mod tests {
         let conn = db();
         let bucket = key_phone("+8613800000000");
         for _ in 0..3 {
-            record_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, SMS_PHONE, 1_000).unwrap();
+            record_failure_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &bucket,
+                SMS_PHONE,
+                1_000,
+            )
+            .unwrap();
         }
         let after = 1_000 + SMS_PHONE.window_ms + 1;
-        let s = record_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, SMS_PHONE, after).unwrap();
+        let s = record_failure_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            SMS_PHONE,
+            after,
+        )
+        .unwrap();
         assert_eq!(s.attempts, 1, "窗口过期后计数必须重开，否则用户永远被挡");
     }
 
@@ -437,17 +466,50 @@ mod tests {
         let conn = db();
         let bucket = key_credential("email", "a@b.c");
         for i in 0..CODE_BUDGET.max_retries {
-            check_budget_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, 1_000 + i).unwrap();
+            check_budget_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &bucket,
+                CODE_BUDGET,
+                1_000 + i,
+            )
+            .unwrap();
             let now = 1_000 + i;
-            let n = spend_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, now).unwrap();
+            let n = spend_failure_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &bucket,
+                CODE_BUDGET,
+                now,
+            )
+            .unwrap();
             assert_eq!(n, i + 1);
         }
         // 与窗口桶的关键差别：窗口滑走也不会放行，预算只随凭据寿命走。
-        assert!(check_budget_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, 1_000).is_err());
-        assert!(check_budget_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, 1_000 + 60_000).is_err());
+        assert!(check_budget_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            CODE_BUDGET,
+            1_000
+        )
+        .is_err());
+        assert!(check_budget_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            CODE_BUDGET,
+            1_000 + 60_000
+        )
+        .is_err());
         // TTL（= 凭据寿命）过去后才清行，之后允许从 0 重新计。
-        check_budget_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, 1_000 + CODE_BUDGET.ttl_ms).unwrap();
-        assert_eq!(budget_attempts_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap(), 0);
+        check_budget_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            CODE_BUDGET,
+            1_000 + CODE_BUDGET.ttl_ms,
+        )
+        .unwrap();
+        assert_eq!(
+            budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &bucket).unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -465,10 +527,11 @@ mod tests {
         };
         for (method, budget, still_open) in [("m1", at, false), ("m2", after, true)] {
             let bucket = key_credential(method, "same");
-            spend_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, budget, 1_000).unwrap();
-            spend_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, budget, 1_000).unwrap();
+            spend_failure_with(&crate::sqlport::SqliteExec(&conn), &bucket, budget, 1_000).unwrap();
+            spend_failure_with(&crate::sqlport::SqliteExec(&conn), &bucket, budget, 1_000).unwrap();
             assert_eq!(
-                check_budget_with(&crate::sqlport::SqliteExec(&conn),  &bucket, budget, 1_000).is_ok(),
+                check_budget_with(&crate::sqlport::SqliteExec(&conn), &bucket, budget, 1_000)
+                    .is_ok(),
                 still_open,
                 "{budget:?}"
             );
@@ -479,38 +542,85 @@ mod tests {
     fn arm_clear_and_sweep() {
         let conn = db();
         let bucket = key_credential("email", "x@y.z");
-        spend_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, 1_000).unwrap();
+        spend_failure_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            CODE_BUDGET,
+            1_000,
+        )
+        .unwrap();
         // 上弦：已有行只续期，计数不清零（与上游的分歧点，见 arm_budget 文档）。
-        arm_budget_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, 2_000).unwrap();
-        assert_eq!(budget_attempts_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap(), 1);
-        let fresh = key_credential("email", "brand-new@y.z");
-        arm_budget_with(&crate::sqlport::SqliteExec(&conn),  &fresh, CODE_BUDGET, 2_000).unwrap();
+        arm_budget_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            CODE_BUDGET,
+            2_000,
+        )
+        .unwrap();
         assert_eq!(
-            budget_attempts_with(&crate::sqlport::SqliteExec(&conn),  &fresh).unwrap(),
+            budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &bucket).unwrap(),
+            1
+        );
+        let fresh = key_credential("email", "brand-new@y.z");
+        arm_budget_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &fresh,
+            CODE_BUDGET,
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(
+            budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &fresh).unwrap(),
             0,
             "没有行才从 0 开始"
         );
-        spend_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, CODE_BUDGET, 3_000).unwrap();
-        assert_eq!(budget_attempts_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap(), 2);
-        clear_budget_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap();
-        assert_eq!(budget_attempts_with(&crate::sqlport::SqliteExec(&conn),  &bucket).unwrap(), 0);
+        spend_failure_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bucket,
+            CODE_BUDGET,
+            3_000,
+        )
+        .unwrap();
+        assert_eq!(
+            budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &bucket).unwrap(),
+            2
+        );
+        clear_budget_with(&crate::sqlport::SqliteExec(&conn), &bucket).unwrap();
+        assert_eq!(
+            budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &bucket).unwrap(),
+            0
+        );
         // sweep 只删过期的，活着的行不动。
         let short = Budget {
             max_retries: 5,
             cap: Cap::AtCap,
             ttl_ms: 100,
         };
-        spend_failure_with(&crate::sqlport::SqliteExec(&conn),  &bucket, short, 4_000).unwrap();
+        spend_failure_with(&crate::sqlport::SqliteExec(&conn), &bucket, short, 4_000).unwrap();
         let long_bucket = key_credential("email", "keep@y.z");
-        spend_failure_with(&crate::sqlport::SqliteExec(&conn),  &long_bucket, CODE_BUDGET, 4_000).unwrap();
-        assert_eq!(sweep_with(&crate::sqlport::SqliteExec(&conn),  5_000, SWEEP_LIMIT).unwrap(), 1);
-        assert_eq!(budget_attempts_with(&crate::sqlport::SqliteExec(&conn),  &long_bucket).unwrap(), 1);
+        spend_failure_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &long_bucket,
+            CODE_BUDGET,
+            4_000,
+        )
+        .unwrap();
+        assert_eq!(
+            sweep_with(&crate::sqlport::SqliteExec(&conn), 5_000, SWEEP_LIMIT).unwrap(),
+            1
+        );
+        assert_eq!(
+            budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &long_bucket).unwrap(),
+            1
+        );
     }
 
     #[test]
     fn empty_bucket_is_open() {
         let conn = db();
-        check_with(&crate::sqlport::SqliteExec(&conn),  "ip:none", LOGIN_IP, 1).unwrap();
-        assert!(status_with(&crate::sqlport::SqliteExec(&conn),  "ip:none").unwrap().is_none());
+        check_with(&crate::sqlport::SqliteExec(&conn), "ip:none", LOGIN_IP, 1).unwrap();
+        assert!(status_with(&crate::sqlport::SqliteExec(&conn), "ip:none")
+            .unwrap()
+            .is_none());
     }
 }

@@ -155,7 +155,13 @@ pub(super) fn require_active(conn: &Connection, group_id: &str) -> Result<Group>
     }
     Ok(g)
 }
-pub(super) fn join(conn: &Connection, group_id: &str, user: &str, role: Role, now: i64) -> Result<usize> {
+pub(super) fn join(
+    conn: &Connection,
+    group_id: &str,
+    user: &str,
+    role: Role,
+    now: i64,
+) -> Result<usize> {
     Ok(conn.execute(
         "INSERT OR IGNORE INTO group_members(group_id, user_id, role, my_remark, joined_at) \
          VALUES(?1, ?2, ?3, '', ?4)",
@@ -168,8 +174,12 @@ mod permissions;
 mod profile;
 
 pub use members::{dissolve, kick, leave, members, role_of, set_role};
-pub use permissions::{acs_of_role, can_kick, grant_member, member_acs, member_want, set_member_want};
-pub use profile::{add_members, common_groups, create, groups_of, may_invite, may_see, set_visibility};
+pub use permissions::{
+    acs_of_role, can_kick, grant_member, member_acs, member_want, set_member_want,
+};
+pub use profile::{
+    add_members, common_groups, create, groups_of, may_invite, may_see, set_visibility,
+};
 
 pub(in crate::group) use permissions::{forget_member_acs, stored_member_acs, upsert_member_acs};
 #[cfg(test)]

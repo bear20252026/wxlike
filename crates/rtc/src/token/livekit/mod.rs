@@ -7,8 +7,8 @@
 //! 按"两件事"拆开后落在这半。**依赖单向**：本模块 `use super::media` 的
 //! `MediaScope` / `TokenError`，`media` 不引用这里。
 //!
-//! 拆分说明：claims 与 grant 结构（[`claims`]）、权限硬闸与 `ensure_*`
-//! （[`permission`]）、签发器与验签（[`issuer`]）、base64url 原语（[`encoding`]）
+//! 拆分说明：claims 与 grant 结构（`claims`）、权限硬闸与 `ensure_*`
+//! （`permission`）、签发器与验签（`issuer`）、base64url 原语（`encoding`）
 //! 分在子模块里。JWT claim 字段名、TTL、签名算法与 grant 结构一字未改；公开面
 //! 仍由 `crate::token::livekit` 暴露，`token.rs` 的 `pub use` 清单不变。
 

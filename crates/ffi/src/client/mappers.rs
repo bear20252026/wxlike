@@ -107,4 +107,3 @@ pub(super) fn conversation_row(item: &Value, pending: &HashMap<String, i64>) -> 
         conv,
     }
 }
-

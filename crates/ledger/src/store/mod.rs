@@ -5,8 +5,8 @@
 //! 所有写事务必须用 `IMMEDIATE` 开启（见 [`crate::Ledger`] 与 commerce），
 //! 否则"先查可用余额再写锁额"会在并发下退化。
 //!
-//! 拆分说明：账户与余额（[`account`]）、记账与幂等（[`posting`]）、锁额
-//! （[`hold`]）、流水与守恒校验（[`statement`]）、日结（[`closing`]）分在兄弟
+//! 拆分说明：账户与余额（`account`）、记账与幂等（`posting`）、锁额
+//! （`hold`）、流水与守恒校验（`statement`）、日结（`closing`）分在兄弟
 //! 子模块；公开面仍由 `store` 根模块经 `crate::lib` 的 `pub use store::{...}`
 //! 暴露，调用点不需要改。
 

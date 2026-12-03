@@ -151,10 +151,7 @@ async fn call_raw(
         .uri(path)
         .header(axum::http::header::CONTENT_TYPE, "application/json");
     if let Some(t) = token {
-        builder = builder.header(
-            axum::http::header::AUTHORIZATION,
-            format!("Bearer {t}"),
-        );
+        builder = builder.header(axum::http::header::AUTHORIZATION, format!("Bearer {t}"));
     }
     let request = builder.body(axum::body::Body::from(raw_body.to_string()))?;
     Ok(common::call(&env.router(), request).await)
@@ -166,8 +163,8 @@ async fn call_raw(
 /// 每条 `(method, path)` 发真实请求。`{}` / 缺字段 body 若先过提取器会得到
 /// 422，畸形 JSON 会得到 400——二者都必须被凭据门抢先拦下。
 #[tokio::test]
-async fn unauthenticated_body_never_reaches_the_422_path(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn unauthenticated_body_never_reaches_the_422_path() -> Result<(), Box<dyn std::error::Error>>
+{
     let env = Env::new("g14-01-order-unauth");
     let mut checked = 0usize;
     let mut failures: Vec<String> = Vec::new();
@@ -185,7 +182,14 @@ async fn unauthenticated_body_never_reaches_the_422_path(
         // 畸形 JSON：连语法都解析不过的 body 也必须停在凭据层（不能先吃 400）。
         let (status, resp) = call_raw(&env, method, path, None, "{not-json").await?;
         checked += 1;
-        check_denial(&mut failures, method, path, "空凭据+畸形 JSON", status, &resp);
+        check_denial(
+            &mut failures,
+            method,
+            path,
+            "空凭据+畸形 JSON",
+            status,
+            &resp,
+        );
         // 终端用户令牌同样不许摸到参数层（403，理由已经由 audience 给出）
         let (status, resp) = env
             .call(method, path, Some("wxu_deadbeef"), Some(json!({})))
@@ -505,9 +509,7 @@ async fn every_body_route_in_the_registry_is_registered() {
     let root = env.token("root");
     let mut problems: Vec<String> = Vec::new();
     for (method, path) in BODY_ROUTES {
-        let (status, resp) = env
-            .call(method, path, Some(&root), Some(json!({})))
-            .await;
+        let (status, resp) = env.call(method, path, Some(&root), Some(json!({}))).await;
         if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
             problems.push(format!(
                 "{method} {path} → {status} {resp}（已不在路由表，请同步 BODY_ROUTES）"

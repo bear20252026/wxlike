@@ -1,7 +1,7 @@
 //! rmcp `ServerHandler` 适配：把 [`Core`] 接进 MCP 方法分派。
 
-use super::*;
 use super::core::Core;
+use super::*;
 
 /// rmcp 的服务面：把 [`Core`] 接进 MCP 的分派。
 pub(super) struct Handler {
@@ -203,4 +203,3 @@ impl ServerHandler for Handler {
         ))
     }
 }
-

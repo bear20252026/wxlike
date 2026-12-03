@@ -164,7 +164,14 @@ mod tests {
             platform: "desktop".into(),
             ..Default::default()
         };
-        device::register_with(&crate::sqlport::SqliteExec(conn),  "ops", "dev-ops00001", &reg, 1_000).unwrap();
+        device::register_with(
+            &crate::sqlport::SqliteExec(conn),
+            "ops",
+            "dev-ops00001",
+            &reg,
+            1_000,
+        )
+        .unwrap();
         let grant =
             crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
                 .unwrap();
@@ -191,7 +198,14 @@ mod tests {
             platform: "android".into(),
             ..Default::default()
         };
-        device::register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
+        device::register_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "dev-aaaa1111",
+            &reg,
+            1_000,
+        )
+        .unwrap();
         let grant =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
                 .unwrap();
@@ -199,10 +213,13 @@ mod tests {
         let effect = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_100).unwrap();
         assert_eq!(effect.sessions_revoked, 1);
         assert!(!effect.already);
-        assert!(
-            crate::session::authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_200)
-                .is_err()
-        );
+        assert!(crate::session::authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &grant.access_token,
+            Audience::User,
+            1_200
+        )
+        .is_err());
 
         let again = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_300).unwrap();
         assert!(again.already);
@@ -216,7 +233,14 @@ mod tests {
             platform: "android".into(),
             ..Default::default()
         };
-        device::register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
+        device::register_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "dev-aaaa1111",
+            &reg,
+            1_000,
+        )
+        .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
                 .unwrap();
@@ -230,10 +254,12 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
         // 设备仍然活跃（越权没有产生效果）。
-        assert!(device::get_with(&crate::sqlport::SqliteExec(&conn),  "dev-aaaa1111")
-            .unwrap()
-            .unwrap()
-            .is_active());
+        assert!(
+            device::get_with(&crate::sqlport::SqliteExec(&conn), "dev-aaaa1111")
+                .unwrap()
+                .unwrap()
+                .is_active()
+        );
     }
 
     #[test]

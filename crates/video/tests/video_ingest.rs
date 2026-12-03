@@ -8,7 +8,10 @@
 //! cargo test -p wxlike-video                  # logic, no ffmpeg needed
 //! ```
 
-use axum::body::{Body, Bytes};
+use axum::body::Body;
+// 只被 `#[cfg(target_os = "linux")]` 的 near-limit 压测 body 使用，按同一 cfg 收口。
+#[cfg(target_os = "linux")]
+use axum::body::Bytes;
 use axum::http::{HeaderMap, Request, StatusCode};
 use sha2::Digest as _;
 use std::sync::Arc;
@@ -49,6 +52,7 @@ fn state() -> VideoState {
 /// 不先把整份文件攒在测试进程里的 multipart body：prefix + `zeros_left`
 /// 个 1 MiB 的零块 + suffix。`poll_frame` 每次只产出一块，配合服务端的
 /// 有界 channel，测试进程自身的 RSS 不会随文件大小增长。
+#[cfg(target_os = "linux")]
 struct StreamingMultipart {
     prefix: Bytes,
     zeros_left: u64,
@@ -62,6 +66,7 @@ struct StreamingMultipart {
     yield_next: bool,
 }
 
+#[cfg(target_os = "linux")]
 impl StreamingMultipart {
     fn new(file_bytes: u64, boundary: &str) -> Self {
         let prefix = format!(
@@ -78,6 +83,7 @@ impl StreamingMultipart {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl http_body::Body for StreamingMultipart {
     type Data = Bytes;
     type Error = std::convert::Infallible;

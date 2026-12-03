@@ -58,7 +58,6 @@ impl UserMetadataPort for NoCounts {
     }
 }
 
-
 /// 端口版管理视图：鉴权、治理状态、平台 Profile、会话活跃、设备数、标签。
 pub fn user_view_with<E: SqlExec + ?Sized>(
     exec: &E,
@@ -198,9 +197,9 @@ fn labels_of_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<St
 mod tests {
     use super::*;
     use crate::sqlport::SqliteExec;
-    use rusqlite::Connection;
     use crate::testing::db;
     use crate::{device::Registration, Audience, IdError};
+    use rusqlite::Connection;
 
     struct FixedCounts;
     impl UserMetadataPort for FixedCounts {
@@ -217,7 +216,14 @@ mod tests {
             platform: "desktop".into(),
             ..Default::default()
         };
-        crate::device::register_with(&crate::sqlport::SqliteExec(conn),  "ops", "dev-ops00001", &reg, 1_000).unwrap();
+        crate::device::register_with(
+            &crate::sqlport::SqliteExec(conn),
+            "ops",
+            "dev-ops00001",
+            &reg,
+            1_000,
+        )
+        .unwrap();
         crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
             .unwrap()
             .access_token
@@ -227,7 +233,14 @@ mod tests {
     fn view_serializes_exactly_the_whitelist() {
         let conn = db();
         let token = admin_token(&conn);
-        let view = user_view_with(&crate::sqlport::SqliteExec(&conn),  &token, "u1", &FixedCounts, 1_000).unwrap();
+        let view = user_view_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &token,
+            "u1",
+            &FixedCounts,
+            1_000,
+        )
+        .unwrap();
         let value = serde_json::to_value(&view).unwrap();
         let obj = value.as_object().unwrap();
         let mut keys: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
@@ -244,7 +257,14 @@ mod tests {
         let conn = db();
         let token = admin_token(&conn);
         // 即便库里别处有正文，视图结构体也没有承载它的字段。
-        let view = user_view_with(&crate::sqlport::SqliteExec(&conn),  &token, "u1", &NoCounts, 1_000).unwrap();
+        let view = user_view_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &token,
+            "u1",
+            &NoCounts,
+            1_000,
+        )
+        .unwrap();
         let text = serde_json::to_string(&view).unwrap();
         for field in ["message", "ciphertext", "session_key", "content", "body"] {
             assert!(
@@ -274,11 +294,25 @@ mod tests {
             platform: "android".into(),
             ..Default::default()
         };
-        crate::device::register_with(&crate::sqlport::SqliteExec(&conn),  "u1", "dev-aaaa1111", &reg, 1_000).unwrap();
+        crate::device::register_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "dev-aaaa1111",
+            &reg,
+            1_000,
+        )
+        .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
                 .unwrap();
-        let err = user_view_with(&crate::sqlport::SqliteExec(&conn),  &user.access_token, "u1", &NoCounts, 1_100).unwrap_err();
+        let err = user_view_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &user.access_token,
+            "u1",
+            &NoCounts,
+            1_100,
+        )
+        .unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
     }
 }

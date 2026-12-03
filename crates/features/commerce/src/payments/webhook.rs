@@ -12,8 +12,8 @@ use crate::Commerce;
 use super::capture::apply_success;
 use super::store::load_intent;
 use super::{
-    CallbackEnvelope, CallbackOutcome, CallbackRecord, IntentStatus, PaymentIntent,
-    WebhookOutcome, WebhookPayload,
+    CallbackEnvelope, CallbackOutcome, CallbackRecord, IntentStatus, PaymentIntent, WebhookOutcome,
+    WebhookPayload,
 };
 
 impl Commerce {

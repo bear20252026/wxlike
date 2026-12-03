@@ -321,4 +321,3 @@ fn make_thumbnail(source: &Path, temp_dir: &Path, duration_ms: u32) -> anyhow::R
 fn cleanup(dir: &std::path::Path) {
     std::fs::remove_dir_all(dir).ok();
 }
-

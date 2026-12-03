@@ -32,4 +32,3 @@ impl RmcpTransport<RoleServer> for FrameTransport {
         Ok(())
     }
 }
-

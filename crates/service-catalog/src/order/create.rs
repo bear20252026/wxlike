@@ -2,14 +2,16 @@
 
 use sha2::{Digest, Sha256};
 
-use super::{require_card_available, CreateOrderRequest, Order, OrderEvent, OrderService, OrderState};
+use super::{
+    require_card_available, CreateOrderRequest, Order, OrderEvent, OrderService, OrderState,
+};
 use crate::catalog::ServiceCard;
 use crate::error::{Result, ServiceError, ServiceErrorCode as Code};
 use crate::ids::new_id;
 use crate::payment::{PaymentIntent, PaymentIntentRequest};
 use crate::provider::{
-    map_provider_error, ProviderOrder, ProviderOrderRequest, ProviderOrderState,
-    ProviderReceipt, ProviderResult,
+    map_provider_error, ProviderOrder, ProviderOrderRequest, ProviderOrderState, ProviderReceipt,
+    ProviderResult,
 };
 use crate::quote::Quote;
 

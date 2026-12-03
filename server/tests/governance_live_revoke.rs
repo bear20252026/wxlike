@@ -57,7 +57,14 @@ fn admin_token(db: &std::path::Path, operator: &str) -> String {
         app_version: "1.0.0".to_string(),
         identity_key: "m36-admin-key".to_string(),
     };
-    device::register_with(&wxlike_identity::sqlport::SqliteExec(&conn), operator, "m36-admin-device", &reg, now_ms() as i64).unwrap();
+    device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        operator,
+        "m36-admin-device",
+        &reg,
+        now_ms() as i64,
+    )
+    .unwrap();
     session::open(
         &conn,
         operator,

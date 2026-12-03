@@ -251,7 +251,6 @@ fn check_verifier(verifier: &str) -> Result<()> {
     }
 }
 
-
 /// 端口版 `create`：同一份 SQL，后端由调用方适配。
 pub fn create_with<E: QrExec + ?Sized>(exec: &E, now: i64) -> Result<Ticket> {
     let id = random_hex(CHALLENGE_ID_BYTES);
@@ -274,7 +273,6 @@ pub fn create_with<E: QrExec + ?Sized>(exec: &E, now: i64) -> Result<Ticket> {
         poll_interval_ms: POLL_INTERVAL_MS,
     })
 }
-
 
 /// 端口版 `bind`。
 #[allow(clippy::too_many_arguments)]
@@ -314,7 +312,6 @@ pub fn bind_with<E: QrExec + ?Sized>(
     }
     Ok(())
 }
-
 
 /// 端口版 `scan`。
 pub fn scan_with<E: QrExec + ?Sized>(
@@ -364,7 +361,6 @@ pub fn scan_with<E: QrExec + ?Sized>(
     })
 }
 
-
 /// 端口版 `approve`。
 pub fn approve_with<E: QrExec + ?Sized>(
     exec: &E,
@@ -374,7 +370,6 @@ pub fn approve_with<E: QrExec + ?Sized>(
 ) -> Result<()> {
     decide_with(exec, id, scanner_user, QrState::Approved, now)
 }
-
 
 /// 端口版 `reject`。
 pub fn reject_with<E: QrExec + ?Sized>(
@@ -415,7 +410,6 @@ fn decide_with<E: QrExec + ?Sized>(
     }
     Ok(())
 }
-
 
 /// 端口版 `poll`。
 pub fn poll_with<E: QrExec + ?Sized>(
@@ -475,7 +469,6 @@ fn adopt_device_with<E: QrExec + ?Sized>(
     }
 }
 
-
 /// 端口版 `exchange`：调用方可以把它包进事务，让"抢占 challenge + 登记设备 +
 /// 开会话"整体成功或回滚；不包时，challenge 的消费是条件 UPDATE，仍然是
 /// 一次性的——后续步骤失败也不会把码退回。
@@ -516,7 +509,6 @@ pub fn exchange_with<E: QrExec + ?Sized>(
     )?;
     crate::session::open_default_with(exec, &row.scanned_by, &row.device_id, audience, ip, now)
 }
-
 
 /// 端口版 `refresh`：**调用方负责事务**（作废旧码与写入新码必须一起成功）。
 pub fn refresh_with<E: QrExec + ?Sized>(
@@ -572,8 +564,8 @@ pub fn refresh_with<E: QrExec + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
     use crate::testing::db;
+    use rusqlite::Connection;
 
     const VERIFIER: &str = "0123456789abcdef0123456789abcdef0123456789ab";
 
@@ -583,9 +575,17 @@ mod tests {
             label: "MacBook Pro".into(),
             ..Default::default()
         };
-        crate::device::register_with(&crate::sqlport::SqliteExec(conn),  "u1", "dev-desk0001", &reg, now).unwrap();
-        let ticket = create_with(&crate::sqlport::SqliteExec(conn),  now).unwrap();
-        bind_with(&crate::sqlport::SqliteExec(conn), 
+        crate::device::register_with(
+            &crate::sqlport::SqliteExec(conn),
+            "u1",
+            "dev-desk0001",
+            &reg,
+            now,
+        )
+        .unwrap();
+        let ticket = create_with(&crate::sqlport::SqliteExec(conn), now).unwrap();
+        bind_with(
+            &crate::sqlport::SqliteExec(conn),
             &ticket.id,
             VERIFIER,
             "dev-desk0001",
@@ -603,17 +603,36 @@ mod tests {
         let conn = db();
         let (ticket, verifier) = desktop(&conn, 1_000);
         assert_eq!(
-            poll_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, 1_100).unwrap(),
+            poll_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &ticket.id,
+                &verifier,
+                1_100
+            )
+            .unwrap(),
             PollState::Pending
         );
-        let view = scan_with(&crate::sqlport::SqliteExec(&conn),  &ticket.secret, "u1", 1_200).unwrap();
+        let view = scan_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.secret,
+            "u1",
+            1_200,
+        )
+        .unwrap();
         assert_eq!(view.label, "MacBook Pro");
         assert_eq!(
-            poll_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, 1_300).unwrap(),
+            poll_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &ticket.id,
+                &verifier,
+                1_300
+            )
+            .unwrap(),
             PollState::Scanned
         );
-        approve_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, "u1", 1_400).unwrap();
-        let grant = exchange_with(&crate::sqlport::SqliteExec(&conn), 
+        approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_400).unwrap();
+        let grant = exchange_with(
+            &crate::sqlport::SqliteExec(&conn),
             &ticket.id,
             &verifier,
             Audience::User,
@@ -621,8 +640,13 @@ mod tests {
             1_500,
         )
         .unwrap();
-        let ctx = crate::session::authenticate_with(&crate::sqlport::SqliteExec(&conn),  &grant.access_token, Audience::User, 1_600)
-            .unwrap();
+        let ctx = crate::session::authenticate_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &grant.access_token,
+            Audience::User,
+            1_600,
+        )
+        .unwrap();
         assert_eq!(ctx.user_id, "u1");
         assert_eq!(ctx.device_id, "dev-desk0001");
     }
@@ -632,10 +656,17 @@ mod tests {
         let conn = db();
         let (ticket, _verifier) = desktop(&conn, 1_000);
         // 第三方拿到二维码内容（secret），能扫，但没有 verifier。
-        scan_with(&crate::sqlport::SqliteExec(&conn),  &ticket.secret, "u1", 1_100).unwrap();
-        approve_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, "u1", 1_200).unwrap();
+        scan_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.secret,
+            "u1",
+            1_100,
+        )
+        .unwrap();
+        approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200).unwrap();
         assert!(matches!(
-            poll_with(&crate::sqlport::SqliteExec(&conn), 
+            poll_with(
+                &crate::sqlport::SqliteExec(&conn),
                 &ticket.id,
                 "attacker-verifier-012345678901234567890123456789",
                 1_300
@@ -643,7 +674,8 @@ mod tests {
             Err(IdError::Unauthorized(_))
         ));
         assert!(matches!(
-            exchange_with(&crate::sqlport::SqliteExec(&conn), 
+            exchange_with(
+                &crate::sqlport::SqliteExec(&conn),
                 &ticket.id,
                 "attacker-verifier-012345678901234567890123456789",
                 Audience::User,
@@ -658,10 +690,23 @@ mod tests {
     fn scan_alone_is_not_approval() {
         let conn = db();
         let (ticket, verifier) = desktop(&conn, 1_000);
-        scan_with(&crate::sqlport::SqliteExec(&conn),  &ticket.secret, "u1", 1_100).unwrap();
+        scan_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.secret,
+            "u1",
+            1_100,
+        )
+        .unwrap();
         assert!(
             matches!(
-                exchange_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, Audience::User, "", 1_200),
+                exchange_with(
+                    &crate::sqlport::SqliteExec(&conn),
+                    &ticket.id,
+                    &verifier,
+                    Audience::User,
+                    "",
+                    1_200
+                ),
                 Err(IdError::Conflict(_))
             ),
             "已扫码 ≠ 已授权"
@@ -672,17 +717,43 @@ mod tests {
     fn reject_and_expiry_are_terminal() {
         let conn = db();
         let (ticket, verifier) = desktop(&conn, 1_000);
-        scan_with(&crate::sqlport::SqliteExec(&conn),  &ticket.secret, "u1", 1_100).unwrap();
-        reject_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, "u1", 1_200).unwrap();
+        scan_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.secret,
+            "u1",
+            1_100,
+        )
+        .unwrap();
+        reject_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200).unwrap();
         assert_eq!(
-            poll_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, 1_300).unwrap(),
+            poll_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &ticket.id,
+                &verifier,
+                1_300
+            )
+            .unwrap(),
             PollState::Rejected
         );
-        assert!(exchange_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, Audience::User, "", 1_400).is_err());
+        assert!(exchange_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.id,
+            &verifier,
+            Audience::User,
+            "",
+            1_400
+        )
+        .is_err());
 
         let (stale, v2) = desktop(&conn, 2_000);
         assert_eq!(
-            poll_with(&crate::sqlport::SqliteExec(&conn),  &stale.id, &v2, 2_000 + QR_TTL_MS + 1).unwrap(),
+            poll_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &stale.id,
+                &v2,
+                2_000 + QR_TTL_MS + 1
+            )
+            .unwrap(),
             PollState::Expired
         );
     }
@@ -691,11 +762,32 @@ mod tests {
     fn two_desktops_race_only_one_wins() {
         let conn = db();
         let (ticket, verifier) = desktop(&conn, 1_000);
-        scan_with(&crate::sqlport::SqliteExec(&conn),  &ticket.secret, "u1", 1_100).unwrap();
-        approve_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, "u1", 1_200).unwrap();
-        exchange_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, Audience::User, "", 1_300).unwrap();
+        scan_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.secret,
+            "u1",
+            1_100,
+        )
+        .unwrap();
+        approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200).unwrap();
+        exchange_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.id,
+            &verifier,
+            Audience::User,
+            "",
+            1_300,
+        )
+        .unwrap();
         assert!(matches!(
-            exchange_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, Audience::User, "", 1_400),
+            exchange_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &ticket.id,
+                &verifier,
+                Audience::User,
+                "",
+                1_400
+            ),
             Err(IdError::Conflict(_))
         ));
     }
@@ -704,30 +796,58 @@ mod tests {
     fn refresh_kills_the_old_code() {
         let conn = db();
         let (ticket, verifier) = desktop(&conn, 1_000);
-        let fresh = refresh_with(&crate::sqlport::SqliteExec(&conn),  &ticket.id, &verifier, 1_100).unwrap();
+        let fresh = refresh_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &ticket.id,
+            &verifier,
+            1_100,
+        )
+        .unwrap();
         assert_ne!(fresh.id, ticket.id);
         assert!(matches!(
-            scan_with(&crate::sqlport::SqliteExec(&conn),  &ticket.secret, "u1", 1_200),
+            scan_with(
+                &crate::sqlport::SqliteExec(&conn),
+                &ticket.secret,
+                "u1",
+                1_200
+            ),
             Err(IdError::Expired) | Err(IdError::NotFound(_))
         ));
-        scan_with(&crate::sqlport::SqliteExec(&conn),  &fresh.secret, "u1", 1_300).unwrap();
+        scan_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &fresh.secret,
+            "u1",
+            1_300,
+        )
+        .unwrap();
     }
 
     #[test]
     fn unbound_and_wrong_scanner_are_rejected() {
         let conn = db();
-        let ticket = create_with(&crate::sqlport::SqliteExec(&conn),  1_000).unwrap();
+        let ticket = create_with(&crate::sqlport::SqliteExec(&conn), 1_000).unwrap();
         assert!(
             matches!(
-                scan_with(&crate::sqlport::SqliteExec(&conn),  &ticket.secret, "u1", 1_100),
+                scan_with(
+                    &crate::sqlport::SqliteExec(&conn),
+                    &ticket.secret,
+                    "u1",
+                    1_100
+                ),
                 Err(IdError::Conflict(_))
             ),
             "没绑设备的码不能扫"
         );
         let (bound, _v) = desktop(&conn, 2_000);
-        scan_with(&crate::sqlport::SqliteExec(&conn),  &bound.secret, "u1", 2_100).unwrap();
+        scan_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &bound.secret,
+            "u1",
+            2_100,
+        )
+        .unwrap();
         assert!(matches!(
-            approve_with(&crate::sqlport::SqliteExec(&conn),  &bound.id, "u2", 2_200),
+            approve_with(&crate::sqlport::SqliteExec(&conn), &bound.id, "u2", 2_200),
             Err(IdError::Forbidden(_))
         ));
     }

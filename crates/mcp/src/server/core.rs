@@ -330,4 +330,3 @@ impl Core {
         Ok(json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]}))
     }
 }
-

@@ -21,8 +21,8 @@ use crate::stats;
 use crate::VideoStore;
 
 mod validate;
-pub use validate::{check_id, check_segment_name, check_rendition, check_id_ok, check_segment_ok};
 use validate::not_found_if_missing;
+pub use validate::{check_id, check_id_ok, check_rendition, check_segment_name, check_segment_ok};
 
 /// Shared service state.
 #[derive(Clone)]
@@ -346,4 +346,3 @@ async fn read_field(form: &mut Multipart, root: &Path) -> Result<(UploadTemp, u6
     }
     Err("missing `bytes` field".into())
 }
-

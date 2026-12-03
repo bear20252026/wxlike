@@ -64,7 +64,6 @@ use wxlike_cmd::contract;
 use wxlike_cmd::jobs::{JobRegistry, LONG_RUNNING_ACTION};
 use wxlike_cmd::policy::Policy;
 
-
 mod core;
 mod framing;
 mod handler;
@@ -350,4 +349,3 @@ async fn terminal_reply(
         }
     }
 }
-

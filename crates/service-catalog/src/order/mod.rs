@@ -14,9 +14,7 @@ use crate::catalog::{Catalog, ServiceCard, ServiceType};
 use crate::clock::Clock;
 use crate::error::{Result, ServiceError, ServiceErrorCode as Code};
 use crate::payment::{PaymentPort, RefundReceipt};
-use crate::provider::{
-    map_provider_error, ProviderError, ProviderReceipt, ServiceProvider,
-};
+use crate::provider::{map_provider_error, ProviderError, ProviderReceipt, ServiceProvider};
 use crate::store::{MemoryStore, OrderStore};
 use crate::support::SupportPort;
 
@@ -238,12 +236,7 @@ impl OrderService {
         self.store.save_order(order).await
     }
 
-    pub(super) async fn ticket(
-        &self,
-        actor: &str,
-        order_id: &str,
-        reason: &str,
-    ) -> Option<String> {
+    pub(super) async fn ticket(&self, actor: &str, order_id: &str, reason: &str) -> Option<String> {
         let support = self.support.as_ref()?;
         support.open_ticket(actor, order_id, reason).await.ok()
     }
@@ -264,10 +257,7 @@ impl OrderService {
 }
 
 /// 报价/下单共用的服务卡片可用性校验。
-pub(super) fn require_card_available(
-    catalog: &Catalog,
-    card: &ServiceCard,
-) -> Result<()> {
+pub(super) fn require_card_available(catalog: &Catalog, card: &ServiceCard) -> Result<()> {
     if !card.enabled {
         return Err(ServiceError::new(Code::BlockedExternal, "service disabled"));
     }

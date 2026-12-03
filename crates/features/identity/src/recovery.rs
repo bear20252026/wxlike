@@ -1,7 +1,7 @@
 //! G02-01 找回流程：**不泄漏账号是否存在**。
 //!
 //! 这个模块的形状本身就是契约：对外只有一个固定响应。调用方必须先调
-//! [`should_issue`] 判断是否要真的发信/发短信，然后**无论如何**返回同一个
+//! `should_issue` 判断是否要真的发信/发短信，然后**无论如何**返回同一个
 //! [`response`]。账号不存在、被限速、刚发过——用户看到的完全一样。
 //!
 //! 唯一的差别是后台有没有真的发一封邮件，这个差别不能出现在响应体、状态码
@@ -29,7 +29,6 @@ pub fn response() -> ResetResponse {
     }
 }
 
-
 /// 端口版 `should_issue`：限速桶的读写走同一后端。
 pub fn should_issue_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
@@ -46,7 +45,6 @@ pub fn should_issue_with<E: crate::sqlport::SqlExec + ?Sized>(
         Err(other) => Err(other),
     }
 }
-
 
 /// 端口版 `issue_token`。
 pub fn issue_token_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -68,7 +66,6 @@ pub fn issue_token_with<E: crate::sqlport::SqlExec + ?Sized>(
     )?;
     Ok(raw)
 }
-
 
 /// 端口版 `consume_token`：**调用方负责事务**（标记已用与作废旧令牌必须一起成功）。
 pub fn consume_token_with<E: crate::sqlport::SqlExec + ?Sized>(
@@ -115,8 +112,20 @@ mod tests {
     #[test]
     fn response_is_identical_for_unknown_accounts() {
         let conn = db();
-        let known = should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:alice", crate::throttle::SMS_PHONE, 1_000).unwrap();
-        let unknown = should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:nobody", crate::throttle::SMS_PHONE, 1_000).unwrap();
+        let known = should_issue_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "id:alice",
+            crate::throttle::SMS_PHONE,
+            1_000,
+        )
+        .unwrap();
+        let unknown = should_issue_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "id:nobody",
+            crate::throttle::SMS_PHONE,
+            1_000,
+        )
+        .unwrap();
         assert!(known && unknown);
         assert_eq!(response(), response());
         assert!(response().accepted);
@@ -130,8 +139,14 @@ mod tests {
             window_ms: 60_000,
             block_ms: 60_000,
         };
-        assert!(should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:alice", limit, 1_000).unwrap());
-        assert!(!should_issue_with(&crate::sqlport::SqliteExec(&conn),  "id:alice", limit, 2_000).unwrap());
+        assert!(
+            should_issue_with(&crate::sqlport::SqliteExec(&conn), "id:alice", limit, 1_000)
+                .unwrap()
+        );
+        assert!(
+            !should_issue_with(&crate::sqlport::SqliteExec(&conn), "id:alice", limit, 2_000)
+                .unwrap()
+        );
         // 对外仍是"已受理"。
         assert!(response().accepted);
     }
@@ -139,21 +154,29 @@ mod tests {
     #[test]
     fn token_is_single_use_and_short_lived() {
         let conn = db();
-        let raw = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
-        assert_eq!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &raw, 1_100).unwrap(), "u1");
-        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &raw, 1_200).is_err());
+        let raw = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000).unwrap();
+        assert_eq!(
+            consume_token_with(&crate::sqlport::SqliteExec(&conn), &raw, 1_100).unwrap(),
+            "u1"
+        );
+        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn), &raw, 1_200).is_err());
 
-        let stale = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 2_000).unwrap();
-        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &stale, 2_000 + RESET_TTL_MS + 1).is_err());
-        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  "forged", 2_100).is_err());
+        let stale = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 2_000).unwrap();
+        assert!(consume_token_with(
+            &crate::sqlport::SqliteExec(&conn),
+            &stale,
+            2_000 + RESET_TTL_MS + 1
+        )
+        .is_err());
+        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn), "forged", 2_100).is_err());
     }
 
     #[test]
     fn consuming_one_token_kills_the_others() {
         let conn = db();
-        let a = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
-        let b = issue_token_with(&crate::sqlport::SqliteExec(&conn),  "u1", 1_000).unwrap();
-        consume_token_with(&crate::sqlport::SqliteExec(&conn),  &a, 1_100).unwrap();
-        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn),  &b, 1_200).is_err());
+        let a = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000).unwrap();
+        let b = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000).unwrap();
+        consume_token_with(&crate::sqlport::SqliteExec(&conn), &a, 1_100).unwrap();
+        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn), &b, 1_200).is_err());
     }
 }

@@ -8,20 +8,15 @@ use crate::validate;
 use crate::Platform;
 
 use crate::domain::repo::communities::{
-    channel_ids as repo_channel_ids,
-    channel_role_raw as repo_channel_role,
-    channel_roles_raw as repo_channel_roles_raw,
-    community_member_ids as repo_community_member_ids,
-    delete_channel_role as repo_delete_channel_role,
-    insert_channel as repo_insert_channel,
-    list_channels as repo_list_channels,
-    upsert_channel_role as repo_upsert_channel_role,
+    channel_ids as repo_channel_ids, channel_role_raw as repo_channel_role,
+    channel_roles_raw as repo_channel_roles_raw, community_member_ids as repo_community_member_ids,
+    delete_channel_role as repo_delete_channel_role, insert_channel as repo_insert_channel,
+    list_channels as repo_list_channels, upsert_channel_role as repo_upsert_channel_role,
 };
 
 fn valid_kind(kind: &str) -> bool {
     CHANNEL_KINDS.contains(&kind)
 }
-
 
 impl Platform {
     // ---- 频道角色（C2）----

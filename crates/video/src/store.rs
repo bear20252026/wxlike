@@ -175,4 +175,3 @@ impl VideoStore {
         self.dir(video_id)
     }
 }
-

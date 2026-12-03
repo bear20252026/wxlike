@@ -2,15 +2,12 @@
 
 use super::*;
 
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rusqlite::{params, OptionalExtension as _};
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
 
 use crate::access::{add_ref_conn, RefSpec};
 use crate::db::now_ms;
@@ -18,7 +15,7 @@ use crate::error::{MediaError, Result};
 use crate::ids;
 use crate::model::{Artifact, Audience, JobState, ObjectRecord, Preset, Purpose, RefType};
 use crate::store::stream_digest_file;
-use crate::{MediaService, GIB, MIB};
+use crate::MediaService;
 
 impl MediaService {
     /// Submit is idempotent per `(object, preset)`: the second call returns the
