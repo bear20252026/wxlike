@@ -148,7 +148,6 @@ mod pg_tests {
     use crate::Db;
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_qr_ticket_roundtrip_and_consume() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;

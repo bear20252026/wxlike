@@ -440,6 +440,19 @@ jobs:
         run: bash ci/jobs/build/pg_data_import_smoke.sh
       - name: M013 导入器全链路（SQLite → COPY → CALL）
         run: bash ci/jobs/build/pg_import_smoke.sh
+      - name: toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          key: ${{ runner.os }}-pg-repo-${{ env.RUSTUP_TOOLCHAIN }}
+      - name: PostgreSQL repo tests（真实 PG，已去 ignore）
+        env:
+          WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        run: bash ci/jobs/build/pg_platform_tests.sh
       - name: 备份/恢复演练（pg_dump 19 → psql restore → 断言）
         env:
           ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
@@ -452,18 +465,3 @@ jobs:
           PG_CONTAINER=$(docker ps --filter "ancestor=postgres:19.0" --format "{{.ID}}" | head -1)
           test -n "$PG_CONTAINER" || { echo "postgres:19.0 service container not found" >&2; exit 1; }
           PG_DUMP_CONTAINER="$PG_CONTAINER" bash ci/jobs/build/pg_restore_drill.sh
-      - name: toolchain
-        shell: bash
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          rustup default "$RUSTUP_TOOLCHAIN"
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # Swatinem/rust-cache@v2
-        with:
-          add-rust-environment-hash-key: false
-          key: ${{ runner.os }}-pg-repo-${{ env.RUSTUP_TOOLCHAIN }}
-      - name: PostgreSQL repo tests
-        env:
-          WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
-        run: |
-          cargo test --locked -p wxlike-platform --lib domain::repo:: -- --ignored
-

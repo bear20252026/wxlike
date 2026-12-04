@@ -56,7 +56,6 @@ mod pg_tests {
     use crate::Db;
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_governance_counts_read_platform_tables() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;

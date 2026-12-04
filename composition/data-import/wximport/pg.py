@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -465,7 +466,14 @@ class Psql:
         ``csv.reader`` is fed the live pipe, so a text field containing a
         newline stays one row. stderr goes to a temporary file to keep it out
         of the CSV stream and avoid a full-pipe deadlock.
+
+        On Windows psql.exe translates LF to CRLF on the STDOUT pipe, doubling
+        a CR inside quoted text fields and breaking the row digest; spool via
+        a client-side copy-to-file instead. Linux/macOS keep the stream path.
         """
+        if sys.platform == "win32":
+            yield from self._iter_copy_rows_to_file(sql)
+            return
 
         command = [
             self.binary,
@@ -499,3 +507,26 @@ class Psql:
                 process.kill()
                 process.wait()
             stderr.close()
+
+    def _iter_copy_rows_to_file(self, sql: str) -> Iterator[list[str]]:
+        """Windows-safe COPY OUT: spool to a client file, then parse it.
+
+        psql.exe STDOUT pipe translates LF to CRLF, corrupting embedded CRLF
+        inside quoted text fields. The client-side copy-to-file path writes
+        binary-safe bytes (verified on PostgreSQL 19 / Windows).
+        """
+        tmp = tempfile.NamedTemporaryFile(prefix="wximport-copy-", suffix=".csv", delete=False)
+        tmp.close()
+        path = Path(tmp.name)
+        try:
+            file_sql = sql.replace(" TO STDOUT", " TO '" + path.as_posix() + "'", 1)
+            if file_sql.lstrip()[:5].upper() == "COPY ":
+                file_sql = chr(92) + file_sql.lstrip()
+            self.run_script(file_sql + os.linesep)
+            with path.open("rb") as handle:
+                yield from _iter_csv_rows(handle)
+        finally:
+            try:
+                path.unlink()
+            except OSError:
+                pass

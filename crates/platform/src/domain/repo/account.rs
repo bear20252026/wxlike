@@ -422,7 +422,6 @@ mod pg_tests {
     use crate::Db;
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_account_jobs_and_wallet_are_readable() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
@@ -456,7 +455,6 @@ mod pg_tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_step_up_throttle_blocks_after_one_failure() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;

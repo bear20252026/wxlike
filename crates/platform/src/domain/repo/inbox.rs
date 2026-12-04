@@ -110,10 +110,10 @@ mod pg_tests {
     use crate::storage::{PostgresPool, StorageConnection};
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M014 applied"]
     fn postgres_notify_dedupes_and_marks_read() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL inbox test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         pg.block_on(
             sqlx::query("DELETE FROM notifications WHERE user_id = 'pgbe-inbox'")

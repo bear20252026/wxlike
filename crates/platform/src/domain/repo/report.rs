@@ -98,9 +98,10 @@ mod pg_tests {
     /// `reports` 在 PG 上走同一份 SQL：占位符转换 + 行适配。
     /// 依赖 M014 已执行；只有 `WXLIKE_TEST_PG_URL` 存在时跑。
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL with M014 applied"]
     fn postgres_report_roundtrip() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL").expect("set WXLIKE_TEST_PG_URL");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(

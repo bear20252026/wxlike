@@ -8,8 +8,9 @@
 //! `identity_session_token`），由 `BackendSessionsRepo` 按 `StorageConnection`
 //! 后端选择；identity 刷新链 / step-up 的端口适配（`issue_refresh`、
 //! `grant_step_up` 等）也在本文件。crates/platform 共 38 个 repo 文件已接
-//! `StorageConnection`。**PostgreSQL 尚未验收（S5–S6 未完成）**：PG 集成测试
-//! 带 `#[ignore]`，需 `WXLIKE_TEST_PG_URL` 指向已应用 M014 的库。
+//! `StorageConnection`。PG 集成测试是普通 `#[test]`：开头读 `WXLIKE_TEST_PG_URL`，
+//! 未设置时直接 return（无 PG 即跳过）；设置后连真实 PostgreSQL 跑，CI 入口见
+//! `ci/jobs/build/pg_platform_tests.sh`。
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 use sqlx::Row;
@@ -783,10 +784,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M011 applied"]
     fn postgres_repo_covers_insert_list_touch_and_revoke() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL repo test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(
@@ -801,6 +802,14 @@ mod tests {
             .expect("cleanup user");
         };
         cleanup();
+        // delete_expired_batch 是无 user 过滤的全局批量清理（与 SQLite 实现一致）；
+        // 共享 PG 库（如 CI pg-migration 库）可能残留 expires_at <= 200 的
+        // fixture/历史会话行，先按同一截止线清掉，保证下面断言删除数恰为 1。
+        pg.block_on(
+            sqlx::query("DELETE FROM identity_session_token WHERE expires_at <= 200")
+                .execute(pg.pool()),
+        )
+        .expect("cleanup expired tokens");
         pg.block_on(
             sqlx::query(
                 "INSERT INTO identity_user(user_id, name, pw_hash, created_at)
@@ -868,10 +877,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M011 applied"]
     fn postgres_backend_sessions_repo_uses_the_outer_transaction() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL transaction test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(
@@ -926,10 +935,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M011 applied"]
     fn postgres_backend_sessions_repo_routes_to_postgres() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL backend test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(
@@ -1003,7 +1012,6 @@ mod refresh_pg_tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_refresh_issue_and_revoke_share_the_port() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
@@ -1040,7 +1048,6 @@ mod refresh_pg_tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_refresh_rotate_commits_replay_revocation() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;

@@ -96,7 +96,6 @@ mod tests {
     const VERIFIER: &str = "0123456789abcdef0123456789abcdef0123456789ab";
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_qr_state_moves_from_pending_to_approved() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;

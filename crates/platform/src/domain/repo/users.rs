@@ -8,8 +8,9 @@
 //! `identity_user`），并由 `BackendUsersRepo` 按 `StorageConnection` 后端选择。
 //! crates/platform 共 38 个 repo 文件已接 `StorageConnection` 双后端端口，
 //! identity 域裸 `&Connection` 生产入口已清零并统一走 `*_with`/`SqliteExec`。
-//! **PostgreSQL 尚未验收（S5–S6 未完成）**：PG 集成测试带 `#[ignore]`，
-//! 需 `WXLIKE_TEST_PG_URL` 指向已应用 M011 的库。
+//! PG 集成测试是普通 `#[test]`：开头读 `WXLIKE_TEST_PG_URL`，未设置时直接
+//! return（无 PG 即跳过）；设置后连真实 PostgreSQL 跑，CI 入口见
+//! `ci/jobs/build/pg_platform_tests.sh`。
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 use sqlx::Row;
@@ -644,10 +645,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M011 applied"]
     fn postgres_repo_covers_register_profile_and_delete() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL repo test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(
@@ -707,10 +708,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M011 applied"]
     fn postgres_backend_users_repo_uses_the_outer_transaction() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL transaction test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(
@@ -753,10 +754,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M011 applied"]
     fn postgres_backend_users_repo_routes_to_postgres() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL backend test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(

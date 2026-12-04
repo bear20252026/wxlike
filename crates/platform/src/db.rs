@@ -527,7 +527,6 @@ mod pg_profile_tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn pg_with_tx_commits_and_rolls_back() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
@@ -572,7 +571,6 @@ mod pg_profile_tests {
     }
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL"]
     fn pg_profile_opens_and_hands_out_postgres() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;

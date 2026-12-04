@@ -26,3 +26,6 @@ apps/mobile/android/app/src/main/jniLibs/*/libwxlike_ffi.so
 
 # UniFFI 生成的 Dart 绑定：`bash crates/ffi/regenerate.sh` 重建（同 packages/wasm-client 的口径，生成物不进 git）
 apps/mobile/lib/src/rust/
+
+# 本地生成物（代表性快照、导入对账现场等，不进仓库）
+/var/

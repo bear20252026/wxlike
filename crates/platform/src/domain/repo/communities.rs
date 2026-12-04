@@ -467,10 +467,10 @@ mod pg_tests {
     use crate::storage::{params, StorageProfile};
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL pointing at a DB with M014 applied"]
     fn postgres_community_and_thread_transactions_commit() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL")
-            .expect("set WXLIKE_TEST_PG_URL to run the PostgreSQL communities test");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let db = crate::Db::open_profile(StorageProfile::Postgres { url }, None)
             .expect("postgres db");
         let cleanup = || {

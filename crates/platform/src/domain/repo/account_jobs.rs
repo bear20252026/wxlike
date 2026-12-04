@@ -123,7 +123,6 @@ mod pg_tests {
     use wxlike_identity::preferences::JobStatus;
 
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL and M014 applied"]
     fn postgres_account_export_job_is_created_listed_and_cancelled() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;

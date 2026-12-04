@@ -149,9 +149,10 @@ mod pg_tests {
     /// 内容索引在 PG 上走同一份 SQL：`INSERT OR IGNORE` 被翻译成
     /// `ON CONFLICT DO NOTHING`，`?N` 被翻译成 `$N`。
     #[test]
-    #[ignore = "requires WXLIKE_TEST_PG_URL with M014 applied"]
     fn postgres_content_index_roundtrip() {
-        let url = std::env::var("WXLIKE_TEST_PG_URL").expect("set WXLIKE_TEST_PG_URL");
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
         let pg = PostgresPool::open(&url).expect("postgres pool");
         let cleanup = || {
             pg.block_on(

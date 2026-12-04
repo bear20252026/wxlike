@@ -115,11 +115,69 @@
 - 目标外键排序：catalog 读取 `pg_constraint`，父表先于子表；`identity_user`
   等兼容视图基表映射回 `users` 源表，`users` 身份根固定最先，避免推演顺序
   漏掉 PG-only 外键。
-- 边界：本地/CI 只证 PostgreSQL 空库形状与合成数据；真实 110 表的行导入、
-  生产快照、生产 restore drill 仍未执行。CI 已在 2026-11-27 切到 PostgreSQL 19.0，
-  但 19.0 上的完整实跑证据尚未产出，不能把 16 的历史 run 当作 19 的 PASS。
+- 边界（2026-12-04 更新）：**空库形状 + 合成数据 + 真实 PG 19.0 上的行导入/对账/恢复演练**
+  已有证据（见下节 S5）；仍缺的是**生产快照、生产停写窗口、生产拓扑与备份/PITR**。
   旧 `pg-table-map.json` 已 stale。
 - 详细口径与回滚见 `docs/g00-04-s4-data-import.md`。
+
+## S5 真实 PostgreSQL 19.0 验收证据（2026-12-04）
+
+本节只登记**实际跑出来**的结果，命令与原始日志在 `C:\Users\17296\pg-evidence\`
+（A/B/C 三份 md 与 logs），未跑的一律不写。
+
+- **版本**：本地用 EDB `postgresql-19.0-1-windows-x64-binaries`，`select version()` =
+  `PostgreSQL 19.0 on x86_64-windows`，`server_version_num` = 190000，端口 55432；
+  CI 用 `services.postgres: image: postgres:19.0`，容器日志
+  `starting PostgreSQL 19.0 (Debian 19.0-2.pgdg13+1) on x86_64-pc-linux-gnu`。
+  **16 的历史 run 不作为 19 的证据。**
+- **PG repo 测试去 ignore（S3 收尾）**：`crates/platform/src/db.rs` 与
+  `domain/repo/{account,account_jobs,communities,content_index,governance,inbox,qr_login,qr_state,report,sessions,users}.rs`
+  共 **20 个** `#[ignore]` PG 测试全部改为「有 `WXLIKE_TEST_PG_URL` 就连真实 PG 跑、
+  没有就在开头 `return`」的普通 `#[test]`（沿用 `storage.rs` 既有约定），
+  `crates/platform` 内已无 `#[ignore]`。真实 19.0 上
+  `cargo test -p wxlike-platform --lib -- postgres_ pg_ --test-threads=1` =
+  **27 passed / 0 failed / 0 ignored**（20 个目标 + 7 个被名字命中的相邻 PG 测试）；
+  未设置 `WXLIKE_TEST_PG_URL` 时全量 `--lib` 仍 **100 passed / 0 failed / 0 ignored**。
+  唯一基线失败（`postgres_repo_covers_insert_list_touch_and_revoke`，期望 1 实得 2）
+  根因是 `ci/jobs/build/pg_m017_backfill_fixture.sql` 播种的 `expires_at=200` 行被
+  全局 `delete_expired_batch(200,10)` 计入——属**测试隔离**问题，修复是在该测试播种前
+  按同一截止线前置清理，断言原样保留，未改业务 SQL。
+  CI 步骤：`pg-migration` 内 `bash ci/jobs/build/pg_platform_tests.sh`（放在
+  restore drill **之前**，避免 drill 种子数据污染全局计数断言）。
+- **真实 SQLite 快照全量导入（S4 行导入）**：仓库内可复现生成器
+  `composition/data-import/build_representative_snapshot.py`（固定 seed=20261204，
+  二次生成字节级一致，sha256 `ff0027e8…a787`）产出 **110 表 / 2293 行**
+  代表性快照（**非生产**）；导入器计划 **107 表**（跳过 `wallets`/`ledger` 由 M013 处理、
+  `identity_session_token` 由 M017 sidecar 处理），实际 **107/107 `verified`**，
+  装载 **2243 行**，三方（SQLite 计数 / PG 实时计数 / `import_table` 台账）**0 不一致**。
+- **钱包/账本对账**：M013 严格模式（无补差）8 钱包 / 36 流水 → 36 日记账、72 分录、
+  0 hold；不变量 I1–I10 全绿（每笔双分录配平、无孤儿分录、无悬空 hold、无负余额、
+  全局净额 0）；钱包余额合计 **5,348,548 minor**，SQLite 钱包 = 带符号流水汇总 =
+  PG `wallet_balances` 视图，逐户 8/8 相等。
+- **`--resume`**：verify 阶段 `taskkill /T /F` 真实中断（中断快照 64 表 verified /
+  43 表 loaded），清 30 分钟租约后同 work-dir/run-id `--resume`，只补跑 42 表、
+  与已 verified 的 64 表 **overlap=0**，60.4s 收尾，最终 107/107 verified。
+- **停写窗口测量**：`window.json` 记录 `quiescent=true`、窗口 **145,741 ms**、
+  前后源 sha 与 `data_version` 不变、逐表 658–1367 ms；已显式标注
+  `evidence_class=non_production` / `production_cutover_claim=false`，
+  **不得**当作生产停写窗口。
+- **Windows 导入器缺陷（真缺陷，已修）**：`composition/data-import/wximport/pg.py`
+  的 `iter_copy_rows` 在 Windows 上把 `psql.exe` 的 `COPY … TO STDOUT` 管道里的
+  字段内 `\n` 翻成 `\r\n`，导致 `\r\n` 变 `\r\r\n`、`users` 视图摘要不一致；
+  修复为 win32 走 `\copy … TO <临时文件>`（二进制安全），Linux 保持流式原路径。
+- **restore drill（S5）**：`ci/jobs/build/pg_restore_drill.sh` 在原有
+  dump→过滤→建库→restore→回放 10 个 `pg_migration_asserts*.sql` 之上新增
+  **数据级断言**：15 张表 `count(*)` 源 vs 恢复、6 项金额标量汇总、
+  8 个不可变表 UPDATE/DELETE 必须报 **SQLSTATE P0001**。本地 19.0 连跑两次
+  exit 0（dump 263,616 bytes，26.95s / 36.28s），新增静态结构测试
+  `ci/jobs/tests/test_restore_drill_pg.py` 8/8 OK。CI 侧同一脚本已在
+  run 47189413224（job `pg-migration`，SHA `419a01a3`）的 `postgres:19.0` 服务容器上
+  打印 `restore drill: OK`。
+- **仍不能证明**：生产快照与生产数据分布；生产停写窗口与外部停写信号；
+  生产拓扑（单主/副本）、备份与 PITR（`deploy/production/backup.sh` 只有 SQLite
+  `.backup`，全仓无 WAL 归档，`backup-restore.md:91` 仍 defer PG）；
+  PG-only 表（`ledger_holds`/`commerce_orders`/`commerce_refunds`）的非空业务不变量；
+  生产规模性能/锁等待；`PostgresPool` 的 `max_connections(8)` 仍是硬编码。
 
 ## S2 设计决策（开工前需拍板）
 - **PG 驱动**：`sqlx`（编译期校验、自带池）vs `tokio-postgres`（更贴近现有手写 SQL 风格）。现有 `crates/platform/src/domain/repo/*.rs` 是手写 SQL，`tokio-postgres` 迁移成本可能更低；`sqlx` 的编译期查询校验在 132K 行手写 SQL 上收益有限。
@@ -131,20 +189,24 @@
 ## 后续待办（未落地，属 G00-04 剩余工作）
 
 1. **PG repository**：platform 的 `StorageProfile` / `Db` PG profile、平台域
-   repo 端口化、identity 可复用面与 relations 治理写路径均已落地；commerce/ledger
-   的 PG repository 仍待做。
-2. **数据导入**：`composition/data-import/` 工具链已落地（S4，2026-11-27），
-   覆盖盘点/计划/CSV/装载/回读摘要/中断续跑/停写窗口；110 表形状普查已在
-   PostgreSQL 空库全绿。仍需对真实 SQLite 快照执行全量行导入、钱包对账
-   与生产停写窗口演练。
-3. **restore drill**：CI `pg-migration` 作业的历史证据是 PostgreSQL 16；
-   2026-11-27 起配置为 19.0（服务容器内 pg_dump，避免 runner 客户端版本过低），
-   需在 19.0 上重跑 `pg_dump → psql restore → 断言` 后才能把 19 的车道标绿。
-   生产部署环境的 drill 仍需在割接窗口前实跑。
-   `deploy/runbooks/backup-restore.md:70-71`、`deploy/runbooks/migration.md:37-38`
-   仍明确 defer：生产 PG 备份/回滚口径随割接一起改并重新演练。
-4. **真实版本**：生产 PG 大版本已定为 19.0；连接池（sqlx / tokio-postgres）与部署
-   拓扑仍由 G00-04 后续决定。
+   repo 端口化、identity 可复用面与 relations 治理写路径均已落地，
+   且 20 个 PG 测试已在真实 19.0 上跑通（S5）；commerce/ledger
+   的 PG repository 仍待做（这两个 crate 内无 PG 实现，`PgPool` 只在 platform）。
+   服务端默认仍是 SQLite（`WXLIKE_STORAGE` 未设为 postgres），PG 不是默认路径。
+2. **数据导入**：`composition/data-import/` 工具链已落地（S4），
+   覆盖盘点/计划/CSV/装载/回读摘要/中断续跑/停写窗口；110 表形状普查在
+   PostgreSQL 空库全绿；2026-12-04 已对**可复现的非生产代表性快照**完成
+   107/107 全量行导入、三方对账与钱包账本不变量（S5）。
+   仍需对**生产快照**执行同一流程，并在生产停写窗口演练。
+3. **restore drill**：2026-11-27 起 CI 用 `postgres:19.0` 服务容器 + 容器内 pg_dump；
+   2026-12-04 已在 19.0 上实跑并补数据级断言（行数/金额/不可变 P0001，S5），
+   CI run 47189413224 打印 `restore drill: OK`。
+   生产部署环境的 drill 仍需在割接窗口前实跑：`deploy/production/backup.sh` 只有
+   SQLite `.backup`，无 PG 生产备份脚本、无 WAL 归档（不具备 PITR），
+   `deploy/runbooks/backup-restore.md:91` 仍 defer。
+4. **真实版本/拓扑**：生产 PG 大版本已定为 19.0（已实测）；连接池实现是 sqlx
+   `PgPoolOptions`，**`max_connections(8)` 硬编码**；单主 vs 单主+只读副本、
+   池参数化、备份/PITR、割接回滚预案均属 **owner 决策**，未拍板、不构成验收通过。
 
 ## 与 SQLite 的一致性对账口径
 

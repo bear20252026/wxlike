@@ -151,6 +151,30 @@ python3 -m unittest discover -s composition/data-import/tests \
 `composition/data-import/**` 已加入 `ci/jobs/policy/paths.json` 的
 `full_matrix_triggers`，导入器改动会触发完整矩阵，而不是只跑 Python 语法检查。
 
+### 2026-12-04 真实 PostgreSQL 19.0 行导入证据（非生产快照）
+
+- 快照：`composition/data-import/build_representative_snapshot.py`（固定 seed=20261204，
+  复用仓库 110 表 DDL；二次生成 sha256 字节一致 `ff0027e8…a787`）产出
+  `wxlike-representative.db`：**110 表 / 2293 行**，含 NULL/空串/CRLF/大整数/numeric
+  边界，并附 `source-manifest.json` 逐表行数与 sha。**明确标注非生产快照。**
+- 目标库：本地 PostgreSQL **19.0**（x86_64-windows，`select version()` 实测，
+  端口 55432），按 `ci.yml` 的 `pg-migration` 顺序应用 16 个 schema 文件
+  （public 145 个关系）。
+- 结果：`import_all.py` 计划 **107 表**（`wallets`/`ledger`/`identity_session_token`
+  按设计跳过），装载 **2243 行**、`107/107 verified`；三方对账
+  SQLite 计数 / PG 实时计数 / `import_table` 台账 **0 不一致**。
+- 钱包账本：M013 严格模式（无补差）8 钱包 / 36 流水 → 36 日记账 / 72 分录 / 0 hold，
+  钱包余额合计 **5,348,548 minor** 与 `wallet_balances` 逐户 8/8 一致，I1–I10 全绿。
+- `--resume`：verify 阶段真实 `taskkill /T /F`（中断点 64 verified / 43 loaded），
+  清 30 分钟租约后 `--resume` 只补 **42 表**、与已 verified **overlap=0**，
+  60.4s 收尾到 107/107 verified。
+- 窗口：`window.json` `quiescent=true`、**145,741 ms**，并显式标
+  `evidence_class=non_production`、`production_cutover_claim=false`。
+- 缺陷修复：Windows 下 `composition/data-import/wximport/pg.py::iter_copy_rows`
+  改走 `\copy … TO <临时文件>`（win32 分支），修复 `psql.exe` 的
+  `COPY … TO STDOUT` 管道把字段内 `\n` 翻成 CRLF、使 `\r\n` 变 `\r\r\n` 并导致
+  `users` 兼容视图摘要不一致的问题；Linux 原流式路径未改。
+
 ## 5. 未完成与边界
 
 - **真实生产快照的行导入未执行**：形状普查与兼容视图 staging 已证明列/类型/目标
@@ -166,6 +190,12 @@ python3 -m unittest discover -s composition/data-import/tests \
   `schema/registry/pg-cutover.md` §S6 决定。
 - **生产 restore drill 未执行**：CI 只证明 `pg_dump → psql restore` 在合成库
   上成立；生产快照演练仍需在割接窗口前完成。
+- **19.0 实跑范围（2026-12-04）**：已证的是**非生产代表性快照**的 107 表行导入、
+  三方对账、钱包账本不变量、`--resume` 与 145.7s 窗口测量，以及 19.0 上的
+  restore drill（含数据级断言）。**未证**：生产快照与真实数据分布、生产停写窗口
+  与外部停写信号、PG-only 表（`ledger_holds`/`commerce_orders`/`commerce_refunds`）
+  的非空业务不变量、生产规模性能与锁等待。`--resume` 只覆盖 verify 阶段中断，
+  未覆盖 load 中途、租约 TTL、并发双跑。
 
 ## 6. 回滚
 
