@@ -13,6 +13,7 @@ use crate::error::{CommerceError, Result};
 use crate::payments::IntentStatus;
 
 mod reconciliation;
+mod record;
 mod refund;
 mod topup;
 mod withdrawal;

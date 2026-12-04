@@ -4,7 +4,7 @@
 use crate::auth::Authed;
 use crate::db::{offload, offload_api};
 use crate::error::ApiError;
-use crate::extract::ApiJson;
+use crate::extract::{ApiJson, PeerAddr};
 use crate::validate;
 use crate::PlatformState;
 use axum::extract::{Path, State};
@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::domain::users::{
-    auth_reply, client_key, AuthReply, Credentials, PeerAddr, Profile, ProfilePatch, PublicProfile,
+    auth_reply, client_key, AuthReply, Credentials, Profile, ProfilePatch, PublicProfile,
 };
 
 pub fn routes() -> Router<PlatformState> {

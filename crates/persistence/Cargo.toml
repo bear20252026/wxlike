@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 # 纯 trait + DTO；不依赖任何数据库驱动，也不依赖业务 crate。
+# serde 仅用于 DTO 的 JSON 序列化（admin 后台响应），不引入驱动依赖。
+serde = { workspace = true, features = ["derive"] }

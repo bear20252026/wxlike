@@ -20,7 +20,8 @@ pub use account::{available_minor, balance_minor, create_account_in, load_accoun
 pub use closing::{close_range_in, closing_balances_in, closings_in, verify_closing_in};
 pub use hold::{capture_hold_in, hold_in, release_hold_in};
 pub use posting::{
-    post_checked_in, post_in, stored_request_digest, transaction_by_key, transfer_request,
+    post_checked_in, post_in, request_digest, stored_request_digest, transaction_by_key,
+    transfer_request,
 };
 pub use statement::{statement_in, total_sum_is_zero, type_total, verify_journals};
 

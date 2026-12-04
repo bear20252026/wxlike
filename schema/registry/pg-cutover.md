@@ -179,6 +179,59 @@
   PG-only 表（`ledger_holds`/`commerce_orders`/`commerce_refunds`）的非空业务不变量；
   生产规模性能/锁等待；`PostgresPool` 的 `max_connections(8)` 仍是硬编码。
 
+## S6 commerce/ledger PG repository 与 vm Linux 侧 19.0 复验（2026-12-04）
+
+本节同样是**实际跑出来才写**。与 S5 的区别：S5 是 Windows 本地 19.0 + CI 容器，
+本节是 **vm Linux 上 `postgresql-19`（PGDG `19.0-2.pgdg22.04+1`，`127.0.0.1:5432`）**
+上重新采集的独立证据，数字不复用 S5。
+
+- **commerce / ledger 的 PG repository（补齐 S2 的最后两个域）**
+  - 端口定义：`crates/persistence/src/{commerce,ledger}.rs`（`CommerceRepo` / `LedgerRepo`
+    trait + DTO），与既有 `UsersRepo` 同风格。
+  - ledger 实现：`crates/ledger/src/repo/{mod,pg}.rs`（`SqliteLedgerRepo` 委托既有
+    `store::*`，`PostgresLedgerRepo` 为 sqlx 实现），后端按 `StorageConnection` 选择。
+  - commerce 实现：`crates/admin/src/commerce/{backend,pg,sqlite_repo,repo_error}.rs`，
+    后端选择器 `CommerceBackend`，SQLite 侧委托既有 `service/*` 语义。
+  - 并发正确性：SQLite 的 `IMMEDIATE` 串行等价物在 PG 侧用 `SELECT … FOR UPDATE`
+    行锁 + 唯一约束 `ON CONFLICT`；幂等键摘要 `request_digest_hex` 两后端共用一份实现
+    （`posting.rs` 导出，避免摘要漂移）。
+- **真实 PG19 parity 测试（不是 ScriptedExec）**：`crates/ledger/tests/pg_ledger_parity.rs`
+  （2 passed）与 `crates/admin/tests/pg_commerce_parity.rs`（2 passed），测试开头读
+  `WXLIKE_TEST_PG_URL`，未设置则 `return`（与 platform 既有约定一致）。同一业务脚本
+  分别在 SQLite 临时库与 PG 临时 schema 上跑，整体快照（余额/分录/journal/日结 checksum）
+  逐字段相等。实测并发：ledger 20 线程 × 100 笔恰 10 成功 / 10 `Insufficient`，
+  同键 1 `Applied` / 9 `Replayed`；commerce 10 × 2000 恰 5 成功 / 5 容量拒绝（used=10000），
+  同键 1 插入 / 9 重放。临时 schema 用完 `DROP SCHEMA … CASCADE`。
+- **回归基线**：`cargo test -p wxlike-ledger` **27 passed**、
+  `cargo test -p wxlike-admin` **238 passed**（lib 150 + 集成 87 + doctest 1），
+  均 0 failed；`cargo clippy -p wxlike-ledger -p wxlike-admin --all-targets -- -D warnings`
+  RC=0。
+- **真实导入与对账（vm 复验）**：`build_representative_snapshot.py` 固定 seed 产出
+  **110 表 / 2293 行**（sha256 `94995fcc…aaa63dd1`）→ `import_all.py`
+  **107/107 verified / 2243 行**、failures=[]；三方对账 A（SQLite 钱包）= B（PG
+  `wallet_balances`）= C（PG 钱包侧分录）= D（SQLite 带符号流水）= **5,348,548 minor**，
+  差额全 0，全局分录合计 0、0 不平衡 journal、8 户逐户 diff=0；M013 重跑与
+  `--resume`（52 ms）均幂等。
+- **停写窗口（非生产）**：`scripts/pg_stop_write_window.sh` 在自建 19.0 实例上实跑，
+  `duration_ms=11102`，5/5 写入被 **SQLSTATE 25006** 拒绝，resume 后探针写入成功，
+  前后行数一致；`evidence_class=non_production`，不构成生产窗口。
+- **回退快照 / PITR / 物理 restore（脚本可复用）**：
+  `scripts/pg_sqlite_rollback.py`（`VACUUM INTO` 快照 sha256 `c7aeac26…`，污染后
+  回滚到字节一致 + 余额 5,348,548 复原）；`scripts/pg_pitr_drill.sh`
+  （`archive_mode=on` + 本地归档 52 段 + `recovery_target_time`，**RTO=3 s**，
+  恢复后 25 行 / 298,785 与目标一致，`pg_waldump` 命中 25 条 Heap INSERT）；
+  `scripts/pg_physical_restore_drill.sh`（`pg_basebackup` + `pg_verifybackup`
+  `backup successfully verified`、新端口恢复 **RTO=4 s / 模拟 RPO=52 s**、8 项一致性检查全过）。
+- **runbook**：`docs/ops/pg-cutover-runbook.md`（前置检查、停写信号、导入校验、
+  回退触发与决策人、PITR 保留、restore 验收、演练频率、`owner` 占位）。
+- **默认存储**：仍为 **SQLite**。`WXLIKE_STORAGE=postgres` 需显式开启，
+  `max_connections(8)` 仍硬编码；**未做生产验收前不切默认**。
+- **本节仍不能证明**（逐条 `owner/ops` 阻塞，详见
+  `/home/user/pg-import-drill-report.md` 第十一节 B1–B8）：生产快照获取与脱敏、
+  生产停写信号与应用协调、真实生产拓扑（单主/副本/池）、生产 PITR 保留与异地备份、
+  生产备份演练窗口与 RTO/RPO 签字、生产回滚开关与 PG→SQLite 反向同步、
+  生产迁移执行与真实账本核对、割接后巡检告警。
+
 ## S2 设计决策（开工前需拍板）
 - **PG 驱动**：`sqlx`（编译期校验、自带池）vs `tokio-postgres`（更贴近现有手写 SQL 风格）。现有 `crates/platform/src/domain/repo/*.rs` 是手写 SQL，`tokio-postgres` 迁移成本可能更低；`sqlx` 的编译期查询校验在 132K 行手写 SQL 上收益有限。
 - **双实现策略**：trait 双实现（`PlatformXxxRepo for SqliteRepo / PgRepo`）vs 条件编译 vs 单一 `Storage` 端口。trait 双实现类型与编译时间翻倍；条件编译会让"同一份逻辑两种方言"难以对账；单一端口需在 repo 层引入方言抽象。**建议先做单一 `Storage` 端口 + SQLite 实现跑通，再落 PG 实现**——方向性决策，需 owner 拍板。
@@ -190,9 +243,10 @@
 
 1. **PG repository**：platform 的 `StorageProfile` / `Db` PG profile、平台域
    repo 端口化、identity 可复用面与 relations 治理写路径均已落地，
-   且 20 个 PG 测试已在真实 19.0 上跑通（S5）；commerce/ledger
-   的 PG repository 仍待做（这两个 crate 内无 PG 实现，`PgPool` 只在 platform）。
-   服务端默认仍是 SQLite（`WXLIKE_STORAGE` 未设为 postgres），PG 不是默认路径。
+   且 20 个 PG 测试已在真实 19.0 上跑通（S5）。**2026-12-04 已补齐 commerce/ledger
+   两个域的 PG repository 与真实 19.0 parity 测试（S6）**，S2 端口化范围内不再有
+   未接后端的域。服务端默认仍是 SQLite（`WXLIKE_STORAGE` 未设为 postgres），
+   PG 不是默认路径，默认切换需等生产验收（S6 末段 blocker）。
 2. **数据导入**：`composition/data-import/` 工具链已落地（S4），
    覆盖盘点/计划/CSV/装载/回读摘要/中断续跑/停写窗口；110 表形状普查在
    PostgreSQL 空库全绿；2026-12-04 已对**可复现的非生产代表性快照**完成

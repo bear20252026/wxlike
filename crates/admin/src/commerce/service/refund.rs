@@ -36,6 +36,7 @@ impl CommerceService {
             requested_by: actor.to_string(),
             approved_by: None,
             second_approver: None,
+            idem: idem.to_string(),
             created_at: now,
             updated_at: now,
         };

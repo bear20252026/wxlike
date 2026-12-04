@@ -6838,6 +6838,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "thiserror 2.0.21",
  "tokio",
  "totp-rs",
@@ -6847,6 +6848,7 @@ dependencies = [
  "ureq",
  "wxlike-cmd",
  "wxlike-core",
+ "wxlike-persistence",
  "wxlike-platform",
  "wxlike-report",
  "wxlike-types",
@@ -7003,6 +7005,7 @@ dependencies = [
  "thiserror 2.0.21",
  "vodozemac",
  "wxlike-limits",
+ "wxlike-types",
 ]
 
 [[package]]
@@ -7088,8 +7091,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "thiserror 2.0.21",
+ "tokio",
  "wxlike-core",
+ "wxlike-persistence",
  "wxlike-types",
 ]
 
@@ -7229,6 +7235,9 @@ dependencies = [
 [[package]]
 name = "wxlike-persistence"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "wxlike-platform"

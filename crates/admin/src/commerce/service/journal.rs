@@ -54,6 +54,7 @@ impl CommerceService {
                 Ok(JournalEntry {
                     id: r.get(0)?,
                     entry_no: r.get(1)?,
+                    line_no: 0,
                     account: r.get(2)?,
                     direction: r.get(3)?,
                     amount_cents: r.get(4)?,

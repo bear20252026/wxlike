@@ -33,6 +33,7 @@ pub mod deadline;
 pub mod error;
 pub mod event;
 pub mod ids;
+pub mod json_text;
 pub mod money;
 pub mod seq;
 

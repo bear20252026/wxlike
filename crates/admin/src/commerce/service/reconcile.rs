@@ -48,20 +48,10 @@ impl CommerceService {
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(args), |r| {
-                Ok(ReconDiff {
-                    id: r.get(0)?,
-                    batch: r.get(1)?,
-                    external_no: r.get(2)?,
-                    internal_no: r.get(3)?,
-                    kind: r.get(4)?,
-                    amount_delta_cents: r.get(5)?,
-                    state: r.get(6)?,
-                    note: r.get(7)?,
-                    resolved_by: r.get(8)?,
-                    resolved_at: r.get(9)?,
-                })
-            })?
+            .query_map(
+                rusqlite::params_from_iter(args),
+                crate::commerce::sqlite_repo::map_recon,
+            )?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }

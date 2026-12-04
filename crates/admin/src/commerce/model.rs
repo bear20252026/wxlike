@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditLog;
 use crate::auth::StepUp;
@@ -118,7 +117,7 @@ impl MoneyPort for FixtureMoneyPort {
 }
 
 // ---------------------------------------------------------------------------
-// 模型
+// 域模型（商户隔离）
 // ---------------------------------------------------------------------------
 
 /// 调用方能看哪些商户。`All` 只给财务/超管；商户自助账号拿到的是 `Only`。
@@ -137,93 +136,13 @@ impl MerchantScope {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Merchant {
-    pub id: String,
-    pub name: String,
-    pub state: String,
-    pub payout_masked: String,
-    pub created_at: i64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Order {
-    pub id: String,
-    pub merchant_id: String,
-    pub internal_no: String,
-    pub external_no: String,
-    pub amount_cents: i64,
-    pub currency: String,
-    pub state: String,
-    pub created_at: i64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Refund {
-    pub id: String,
-    pub order_id: String,
-    pub amount_cents: i64,
-    pub state: String,
-    pub reason: String,
-    pub requested_by: String,
-    pub approved_by: Option<String>,
-    pub second_approver: Option<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ReconDiff {
-    pub id: String,
-    pub batch: String,
-    pub external_no: String,
-    pub internal_no: String,
-    pub kind: String,
-    pub amount_delta_cents: i64,
-    pub state: String,
-    pub note: String,
-    pub resolved_by: Option<String>,
-    pub resolved_at: Option<i64>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct JournalEntry {
-    pub id: String,
-    pub entry_no: String,
-    pub account: String,
-    pub direction: String,
-    pub amount_cents: i64,
-    pub memo: String,
-    pub source: String,
-    pub created_by: String,
-    pub created_at: i64,
-}
-
-/// 一条分录的输入。
-#[derive(Clone, Debug, Deserialize)]
-pub struct JournalLine {
-    pub account: String,
-    /// `debit` 或 `credit`。
-    pub direction: String,
-    pub amount_cents: i64,
-}
-
+/// 订单列表查询入参（非持久化行，端口层无对应结构，保留在 admin 侧）。
 #[derive(Clone, Debug, Default)]
 pub struct OrderFilter {
     pub merchant_id: Option<String>,
     pub state: Option<String>,
     pub limit: Option<usize>,
     pub offset: Option<i64>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Card {
-    pub id: String,
-    pub merchant_id: String,
-    pub title: String,
-    pub face_value_cents: i64,
-    pub state: String,
-    pub issued_at: i64,
 }
 
 // ---------------------------------------------------------------------------

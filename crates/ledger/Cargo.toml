@@ -11,6 +11,10 @@ serde = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 wxlike-types = { path = "../types" }
+# G00-04 PG repository：端口 trait 在 wxlike-persistence，PG 驱动与 platform 同版本。
+wxlike-persistence = { path = "../persistence" }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
+tokio = { workspace = true }
 
 [dev-dependencies]
 wxlike-core = { path = "../core" }

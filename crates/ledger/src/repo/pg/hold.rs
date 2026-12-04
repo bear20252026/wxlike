@@ -1,0 +1,300 @@
+//! `hold` / `release_hold` / `capture_hold` 的 PG 异步编排。
+//!
+//! 锁额状态机（held → released/captured）用条件 UPDATE 做 CAS；幂等重放与
+//! 账户/币种/借记校验拆成独立小函数，保证每个函数 ≤60 行、认知点 ≤20。
+
+use sqlx::postgres::PgPool;
+use sqlx::Row;
+use wxlike_persistence::{LedgerHoldRow, LedgerPostingInput, LedgerTransactionRow};
+
+use crate::{LedgerError, Result};
+
+use super::helpers::{
+    balance_sum, hold_row_from, insert_entries, insert_journal, journal_id, load_account_meta,
+    load_transaction_by_key, locked_sum, validate_and_lock,
+};
+use super::posting::replay_same_journal;
+
+const HOLD_SELECT: &str = "SELECT account, amount_minor, currency, status, journal_id, \
+     created_at, updated_at, request_digest FROM ledger_holds WHERE business_key = $1";
+
+/// 锁额行的可捕获字段（capture 只需要账户/金额/币种/状态）。
+struct CapturableHold {
+    account: String,
+    amount: i64,
+    currency: String,
+}
+
+async fn fetch_hold_row(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+) -> Result<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query(HOLD_SELECT)
+        .bind(key)
+        .fetch_optional(conn)
+        .await?)
+}
+
+async fn load_hold_row(conn: &mut sqlx::PgConnection, key: &str) -> Result<LedgerHoldRow> {
+    let row = sqlx::query(HOLD_SELECT).bind(key).fetch_one(conn).await?;
+    hold_row_from(&row, key)
+}
+
+/// 同键摘要一致则重放既有锁额；摘要冲突报错；不存在返回 `None`。
+async fn replay_hold_if_same(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+    digest: &str,
+) -> Result<Option<LedgerHoldRow>> {
+    let Some(row) = fetch_hold_row(conn, key).await? else {
+        return Ok(None);
+    };
+    let existing_digest: String = row.get(7);
+    if existing_digest != digest {
+        return Err(LedgerError::IdempotencyConflict);
+    }
+    Ok(Some(hold_row_from(&row, key)?))
+}
+
+/// 锁账户行、校验币种与可用余额（booked - locked ≥ 冻结额）。
+async fn lock_hold_account(
+    conn: &mut sqlx::PgConnection,
+    account: &str,
+    currency: &str,
+    amount_minor: i64,
+) -> Result<()> {
+    sqlx::query("SELECT 1 FROM ledger_accounts WHERE name = $1 FOR UPDATE")
+        .bind(account)
+        .execute(&mut *conn)
+        .await?;
+    let meta = load_account_meta(conn, account)
+        .await?
+        .ok_or_else(|| LedgerError::UnknownAccount(account.to_string()))?;
+    if meta.currency != currency {
+        return Err(LedgerError::CurrencyMismatch {
+            left: wxlike_types::Currency::parse(&meta.currency)?,
+            right: wxlike_types::Currency::parse(currency)?,
+        });
+    }
+    let booked = balance_sum(conn, account).await?;
+    let held = locked_sum(conn, account).await?;
+    let available = booked
+        .checked_sub(held)
+        .ok_or(LedgerError::VolumeOverflow {
+            account: account.to_string(),
+            current: booked,
+            amount: -held,
+        })?;
+    if available < amount_minor {
+        return Err(LedgerError::InsufficientFunds(
+            account.to_string(),
+            available,
+        ));
+    }
+    Ok(())
+}
+
+async fn insert_hold(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+    account: &str,
+    amount_minor: i64,
+    currency: &str,
+    digest: &str,
+    now_ms: i64,
+) -> Result<u64> {
+    Ok(sqlx::query(
+        "INSERT INTO ledger_holds
+            (business_key, account, amount_minor, currency, status, request_digest, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'held', $5, $6, $6)
+         ON CONFLICT (business_key) DO NOTHING",
+    )
+    .bind(key)
+    .bind(account)
+    .bind(amount_minor)
+    .bind(currency)
+    .bind(digest)
+    .bind(now_ms)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected())
+}
+
+/// `hold` 事务体：幂等重放 → 锁账户校验 → 插入（冲突回查）→ 提交。
+pub(super) async fn hold_async(
+    pool: &PgPool,
+    key: &str,
+    account: &str,
+    amount_minor: i64,
+    currency: &str,
+    now_ms: i64,
+    digest: &str,
+) -> Result<LedgerHoldRow> {
+    let mut tx = pool.begin().await?;
+    if let Some(row) = replay_hold_if_same(&mut tx, key, digest).await? {
+        tx.rollback().await?;
+        return Ok(row);
+    }
+    lock_hold_account(&mut tx, account, currency, amount_minor).await?;
+    let affected = insert_hold(
+        &mut tx,
+        key,
+        account,
+        amount_minor,
+        currency,
+        digest,
+        now_ms,
+    )
+    .await?;
+    if affected == 0 {
+        let row = replay_hold_if_same(&mut tx, key, digest)
+            .await?
+            .ok_or(LedgerError::IdempotencyConflict)?;
+        tx.rollback().await?;
+        return Ok(row);
+    }
+    let out = load_hold_row(&mut tx, key).await?;
+    tx.commit().await?;
+    Ok(out)
+}
+
+async fn hold_status(conn: &mut sqlx::PgConnection, key: &str) -> Result<String> {
+    sqlx::query("SELECT status FROM ledger_holds WHERE business_key = $1")
+        .bind(key)
+        .fetch_optional(conn)
+        .await?
+        .map(|row| row.get::<String, _>(0))
+        .ok_or_else(|| LedgerError::UnknownHold(key.to_string()))
+}
+
+/// `held` 状态的 CAS 翻转；并发抢先时回查最新状态并按 released/captured 分流。
+async fn release_held(conn: &mut sqlx::PgConnection, key: &str, now_ms: i64) -> Result<()> {
+    let affected = sqlx::query(
+        "UPDATE ledger_holds SET status = 'released', updated_at = $1
+         WHERE business_key = $2 AND status = 'held'",
+    )
+    .bind(now_ms)
+    .bind(key)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if affected == 1 {
+        return Ok(());
+    }
+    match hold_status(conn, key).await?.as_str() {
+        "released" => Ok(()),
+        "captured" => Err(LedgerError::HoldAlreadyCaptured(key.to_string())),
+        _ => Err(LedgerError::BadInput("invalid hold status")),
+    }
+}
+
+/// `release_hold` 事务体：released 幂等、captured 报错、held 走 CAS。
+pub(super) async fn release_hold_async(pool: &PgPool, key: &str, now_ms: i64) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let status = hold_status(&mut tx, key).await?;
+    match status.as_str() {
+        "released" => {
+            tx.rollback().await?;
+            Ok(())
+        }
+        "captured" => Err(LedgerError::HoldAlreadyCaptured(key.to_string())),
+        "held" => {
+            release_held(&mut tx, key, now_ms).await?;
+            tx.commit().await?;
+            Ok(())
+        }
+        _ => Err(LedgerError::BadInput("invalid hold status")),
+    }
+}
+
+async fn load_capturable_hold(
+    conn: &mut sqlx::PgConnection,
+    hold_key: &str,
+) -> Result<CapturableHold> {
+    let row = sqlx::query(HOLD_SELECT)
+        .bind(hold_key)
+        .fetch_optional(conn)
+        .await?
+        .ok_or_else(|| LedgerError::UnknownHold(hold_key.to_string()))?;
+    let status: String = row.get(3);
+    match status.as_str() {
+        "captured" => return Err(LedgerError::HoldAlreadyCaptured(hold_key.to_string())),
+        "released" => return Err(LedgerError::HoldReleased(hold_key.to_string())),
+        "held" => {}
+        _ => return Err(LedgerError::BadInput("invalid hold status")),
+    }
+    Ok(CapturableHold {
+        account: row.get(0),
+        amount: row.get(1),
+        currency: row.get(2),
+    })
+}
+
+fn validate_capture_debit(hold: &CapturableHold, req: &LedgerPostingInput) -> Result<()> {
+    if req.currency != hold.currency {
+        return Err(LedgerError::CurrencyMismatch {
+            left: wxlike_types::Currency::parse(&hold.currency)?,
+            right: wxlike_types::Currency::parse(&req.currency)?,
+        });
+    }
+    let debit = req.lines.iter().find(|l| l.account == hold.account);
+    match debit {
+        Some(line) if line.amount_minor == -hold.amount => Ok(()),
+        _ => Err(LedgerError::BadInput("capture must debit the held amount")),
+    }
+}
+
+async fn cas_capture_hold(
+    conn: &mut sqlx::PgConnection,
+    hold_key: &str,
+    journal_id: &str,
+    now_ms: i64,
+) -> Result<()> {
+    let affected = sqlx::query(
+        "UPDATE ledger_holds SET status = 'captured', journal_id = $1, updated_at = $2
+         WHERE business_key = $3 AND status = 'held'",
+    )
+    .bind(journal_id)
+    .bind(now_ms)
+    .bind(hold_key)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if affected != 1 {
+        return Err(LedgerError::HoldAlreadyCaptured(hold_key.to_string()));
+    }
+    Ok(())
+}
+
+/// `capture_hold` 事务体：幂等重放 → 锁额状态/借记校验 → CAS → 写正式分录。
+pub(super) async fn capture_hold_async(
+    pool: &PgPool,
+    hold_key: &str,
+    req: &LedgerPostingInput,
+    now_ms: i64,
+    digest: &str,
+) -> Result<LedgerTransactionRow> {
+    let mut tx = pool.begin().await?;
+    if let Some(txn) = replay_same_journal(&mut tx, &req.business_key, digest).await? {
+        tx.rollback().await?;
+        return Ok(txn);
+    }
+    let hold = load_capturable_hold(&mut tx, hold_key).await?;
+    validate_capture_debit(&hold, req)?;
+    cas_capture_hold(&mut tx, hold_key, &journal_id(&req.business_key), now_ms).await?;
+    validate_and_lock(&mut tx, req).await?;
+    let inserted = insert_journal(&mut tx, req, digest, now_ms).await?;
+    if inserted == 0 {
+        let txn = replay_same_journal(&mut tx, &req.business_key, digest)
+            .await?
+            .ok_or(LedgerError::IdempotencyConflict)?;
+        tx.rollback().await?;
+        return Ok(txn);
+    }
+    insert_entries(&mut tx, req, now_ms).await?;
+    let txn = load_transaction_by_key(&mut tx, &req.business_key)
+        .await?
+        .ok_or(LedgerError::BadInput("journal just inserted"))?;
+    tx.commit().await?;
+    Ok(txn)
+}

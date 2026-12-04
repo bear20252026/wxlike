@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# G00-04 PG 生产化演练：在一个【专用空库】上按 .github/workflows/ci.yml 的
+# pg-migration job 顺序应用 M010-M024 DDL（含 CI 中的幂等重跑）。
+#
+# 本脚本只连接 DATABASE_URL 指向的库，不 stop/restart 任何集群，不 drop 其它库。
+# 用法：
+#   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/wxlike_drill \
+#     bash scripts/pg_apply_migrations.sh
+#
+# 可选：
+#   APPLY_ASSERTS=1  额外执行 ci/jobs/build/pg_migration_asserts*.sql（CI 断言）
+#
+# 退出码：0 全部成功；非 0 首个失败步骤的 psql 退出码。
+set -euo pipefail
+
+: "${DATABASE_URL:?DATABASE_URL is required}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "$REPO_ROOT"
+
+PSQL_BIN="${PSQL:-psql}"
+# 统一走 -X -v ON_ERROR_STOP=1，与 CI 一致。
+psql_run() {
+  local desc="$1"; shift
+  echo "=== [$(date -u +%FT%TZ)] $desc ==="
+  "$PSQL_BIN" -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q "$@"
+}
+
+# M010 首次 + 重跑（幂等）
+psql_run "M010 G06 ledger_commerce (1/2)" -f schema/proposals/G06/0001_ledger_commerce.sql
+psql_run "M010 G06 ledger_commerce (2/2)" -f schema/proposals/G06/0001_ledger_commerce.sql
+
+# M011-M016 首次 + 重跑
+for f in \
+  schema/proposals/G02/0002_identity_pg_compat.sql \
+  schema/proposals/G04/0002_media_pg_compat.sql \
+  schema/proposals/G06/0002_ledger_wallets_backfill.sql \
+  schema/proposals/G05/0003_content_pg_compat.sql \
+  schema/proposals/G02/0003_identity_retry.sql \
+  schema/proposals/G02/0004_identity_session_meta.sql; do
+  psql_run "M011-M016 $f (1/2)" -f "$f"
+  psql_run "M011-M016 $f (2/2)" -f "$f"
+done
+
+# M017 前旧侧车 fixture
+psql_run "M017 pre-fixture pg_m017_backfill_fixture.sql" -f ci/jobs/build/pg_m017_backfill_fixture.sql
+
+# M017 首次 + 重跑
+for _ in 1 2; do
+  psql_run "M017 identity_session_meta ($_/2)" -f schema/proposals/G02/0005_identity_session_meta.sql
+done
+
+# M018 首次 + 重跑
+for _ in 1 2; do
+  psql_run "M018 session_meta_cleanup ($_/2)" -f schema/proposals/G02/0006_identity_session_meta_cleanup.sql
+done
+
+# M019-M022 首次 + 重跑
+for f in \
+  schema/proposals/G03/0001_message_timeline.sql \
+  schema/proposals/G03/0002_message_delivery.sql \
+  schema/proposals/G02/0007_relations_acs.sql \
+  schema/proposals/G02/0008_identity_token_serial.sql; do
+  psql_run "M019-M022 $f (1/2)" -f "$f"
+  psql_run "M019-M022 $f (2/2)" -f "$f"
+done
+
+# M023 导入控制表 首次 + 重跑
+for _ in 1 2; do
+  psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql
+done
+
+# M024 全量导入兼容补齐 首次 + 重跑
+for _ in 1 2; do
+  psql_run "M024 import_compat_backfill ($_/2)" -f schema/proposals/G00/0002_import_compat_backfill.sql
+done
+
+if [[ "${APPLY_ASSERTS:-0}" == "1" ]]; then
+  for a in \
+    ci/jobs/build/pg_migration_asserts.sql \
+    ci/jobs/build/pg_migration_asserts_compat.sql \
+    ci/jobs/build/pg_migration_asserts_content.sql \
+    ci/jobs/build/pg_migration_asserts_identity_retry.sql \
+    ci/jobs/build/pg_migration_asserts_identity_session_meta.sql \
+    ci/jobs/build/pg_migration_asserts_identity_session_meta_table.sql \
+    ci/jobs/build/pg_migration_asserts_identity_session_meta_cleanup.sql \
+    ci/jobs/build/pg_migration_asserts_g03.sql \
+    ci/jobs/build/pg_m019_m022_behavior.sql \
+    ci/jobs/build/pg_migration_asserts_import.sql \
+    ci/jobs/build/pg_migration_asserts_import_compat.sql; do
+    psql_run "ASSERT $a" -f "$a"
+  done
+fi
+
+echo "pg_apply_migrations: OK -> $DATABASE_URL"

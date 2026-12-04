@@ -216,24 +216,12 @@ impl WireFrame {
 }
 
 /// `json_bytes`：`serde_json::Value` 在 bincode 里以 JSON 文本承载。
+///
+/// 实现收敛到叶子契约 crate `wxlike_types::json_text`（与服务端
+/// `wxlike_core::types::json_bytes` 同一份）；保留本地 `json_text` 路径供
+/// `#[serde(with = "json_text")]` 使用，浏览器侧公开 API 不变。
 mod json_text {
-    use serde::{de, Deserialize, Deserializer, Serializer};
-    use serde_json::Value;
-
-    pub fn serialize<S>(value: &Value, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&value.to_string())
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let text = String::deserialize(deserializer)?;
-        serde_json::from_str(&text).map_err(de::Error::custom)
-    }
+    pub use wxlike_types::json_text::{deserialize, serialize};
 }
 
 /// 把线上信封映射成核心/UI 共用的规范事件。

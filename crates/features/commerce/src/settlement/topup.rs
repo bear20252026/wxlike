@@ -2,13 +2,14 @@
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use wxlike_ledger::{Currency, Money};
+use wxlike_ledger::Money;
 
 use crate::error::{CommerceError, Result};
 use crate::payments::{IntentDirection, IntentStatus, PaymentTicket};
 use crate::store;
 use crate::Commerce;
 
+use super::record::{money_from_row, scan_settlement_row, SettlementRow};
 use super::{Topup, TopupStatus};
 
 impl Commerce {
@@ -127,7 +128,7 @@ fn load_topup(conn: &Connection, id: &str) -> Result<Option<Topup>> {
                     created_at, updated_at
              FROM commerce_topups WHERE id = ?1",
             params![id],
-            scan_topup,
+            scan_settlement_row,
         )
         .optional()?;
     raw.map(build_topup).transpose()
@@ -140,7 +141,7 @@ fn load_topup_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Top
                     created_at, updated_at
              FROM commerce_topups WHERE business_key = ?1",
             params![key],
-            scan_topup,
+            scan_settlement_row,
         )
         .optional()?;
     raw.map(|raw| {
@@ -155,38 +156,13 @@ fn load_topup_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Top
     .transpose()
 }
 
-struct RawTopup {
-    id: String,
-    actor_id: String,
-    intent_id: String,
-    amount_minor: i64,
-    currency: String,
-    status: String,
-    provider_ref: Option<String>,
-    created_at: i64,
-    updated_at: i64,
-}
-
-fn scan_topup(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawTopup> {
-    Ok(RawTopup {
-        id: r.get(0)?,
-        actor_id: r.get(1)?,
-        intent_id: r.get(2)?,
-        amount_minor: r.get(3)?,
-        currency: r.get(4)?,
-        status: r.get(5)?,
-        provider_ref: r.get(6)?,
-        created_at: r.get(7)?,
-        updated_at: r.get(8)?,
-    })
-}
-
-fn build_topup(raw: RawTopup) -> Result<Topup> {
+fn build_topup(raw: SettlementRow) -> Result<Topup> {
+    let amount = money_from_row(&raw)?;
     Ok(Topup {
         id: raw.id,
         actor_id: raw.actor_id,
         intent_id: raw.intent_id,
-        amount: Money::from_minor(raw.amount_minor, Currency::parse(&raw.currency)?),
+        amount,
         status: parse_topup_status(&raw.status)?,
         provider_ref: raw.provider_ref,
         created_at: raw.created_at,

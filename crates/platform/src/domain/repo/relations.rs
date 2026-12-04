@@ -196,18 +196,18 @@ pub(in crate::domain) fn blocked_either(
 }
 
 /// 是否互为好友：两个方向的行都在才算。
+///
+/// SQL 与 `COUNT == 2` 谓词收敛到
+/// [`wxlike_relations::friend::mutual_friends_via`]（经 `RelExec` 端口，
+/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `StorageSqlExec`，
+/// 并把关系域错误映射到平台错误，SQL 语义与返回值不变。
 pub(in crate::domain) fn are_friends(
     c: &StorageConnection<'_>,
     a: &str,
     b: &str,
 ) -> Result<bool> {
-    let n: i64 = c.query_row(
-        "SELECT COUNT(*) FROM friends WHERE (user_id = ?1 AND friend_id = ?2) \
-         OR (user_id = ?2 AND friend_id = ?1)",
-        params![a, b],
-        |r| r.get(0),
-    )?;
-    Ok(n == 2)
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::mutual_friends_via(&exec, a, b).map_err(Into::into)
 }
 
 /// 两人共同的、未解散的群 id（按建群时间升序，非成员拿不到任何行）。

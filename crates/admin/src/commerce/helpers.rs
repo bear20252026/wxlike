@@ -216,6 +216,7 @@ pub(super) fn insert_journal_lines(
         let entry = JournalEntry {
             id: format!("jn_{}", wxlike_platform::random_hex(6)),
             entry_no: entry_no.trim().to_string(),
+            line_no: line_no as i64,
             account: line.account.trim().to_string(),
             direction: line.direction.clone(),
             amount_cents: line.amount_cents,
@@ -283,6 +284,7 @@ pub(super) fn row_to_refund(row: &Row<'_>) -> rusqlite::Result<Refund> {
         requested_by: row.get(5)?,
         approved_by: row.get(6)?,
         second_approver: row.get(7)?,
+        idem: String::new(),
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
     })

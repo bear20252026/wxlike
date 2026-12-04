@@ -20,30 +20,8 @@ impl Credentials {
     }
 }
 
-/// 可选的连接对端地址。
-///
-/// `axum::extract::ConnectInfo<T>` 在缺失时直接 500，而测试里用
-/// `Router::oneshot` 调用根本没有 connect info。这里自己包一层：有就取，
-/// 没有就是 `None`（调用方退化为按账号名计数）。
-pub(crate) struct PeerAddr(pub(crate) Option<std::net::SocketAddr>);
-impl<S> axum::extract::FromRequestParts<S> for PeerAddr
-where
-    S: Send + Sync,
-{
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> std::result::Result<Self, Self::Rejection> {
-        Ok(PeerAddr(
-            parts
-                .extensions
-                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                .map(|c| c.0),
-        ))
-    }
-}
+// `PeerAddr` 提取器已收敛到 [`crate::extract::PeerAddr`]，供 platform 与
+// admin 后台登录共用同一份 `FromRequestParts` 实现。
 
 /// 来源标识：**默认只认真实 peer 地址**（issue #19）。
 ///

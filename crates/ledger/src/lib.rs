@@ -16,8 +16,12 @@
 //! 并在同一个事务里调用 `store` 模块的 `*_in` 函数，业务记录与分录同库提交。
 
 mod model;
+mod repo;
 mod schema;
 mod store;
+
+/// G00-04 双后端仓储：`SqliteLedgerRepo` / `PgLedgerRepo` / `LedgerBackend`。
+pub use repo::{LedgerBackend, PgLedgerRepo, SqliteLedgerRepo};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -36,8 +40,9 @@ pub use schema::{init_schema, SCHEMA_VERSION};
 pub use store::{
     available_minor, balance_minor, capture_hold_in, close_range_in, closing_balances_in,
     closings_in, create_account_in, hold_in, load_account, locked_minor, post_checked_in, post_in,
-    release_hold_in, request_digest_hex, statement_in, stored_request_digest, total_sum_is_zero,
-    transaction_by_key, transfer_request, type_total, verify_closing_in, verify_journals, MAX_PAGE,
+    release_hold_in, request_digest, request_digest_hex, statement_in, stored_request_digest,
+    total_sum_is_zero, transaction_by_key, transfer_request, type_total, verify_closing_in,
+    verify_journals, MAX_PAGE,
 };
 pub use wxlike_types::{Currency, Money, MoneyError};
 
@@ -108,6 +113,8 @@ pub enum LedgerError {
     ClosingMismatch(String),
     #[error("storage failure: {0}")]
     Storage(#[from] rusqlite::Error),
+    #[error("postgres storage failure: {0}")]
+    PgStorage(#[from] sqlx::Error),
 }
 
 impl From<MoneyError> for LedgerError {
@@ -122,6 +129,18 @@ impl From<MoneyError> for LedgerError {
 
 /// 账本结果。
 pub type Result<T> = std::result::Result<T, LedgerError>;
+
+/// 资产类账户透支的纯判定：`available < -amount` 即报 [`LedgerError::InsufficientFunds`]。
+///
+/// SQLite（`store::check_available`）与 PG（`repo::pg::check_debit_availability`）
+/// 共用这一份判定，避免同一套 `checked_neg` + 比较 + 报错在两个后端各抄一遍。
+pub(crate) fn ensure_debit_available(name: &str, available: i64, amount: i64) -> Result<()> {
+    let needed = amount.checked_neg().ok_or(LedgerError::Overflow)?;
+    if available < needed {
+        return Err(LedgerError::InsufficientFunds(name.to_string(), available));
+    }
+    Ok(())
+}
 
 /// 连接超时（毫秒）。WAL 模式下写锁短暂竞争时在这里排队。
 const BUSY_TIMEOUT_MS: i64 = 5_000;

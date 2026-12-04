@@ -85,6 +85,12 @@ pub fn post_checked_in(conn: &Connection, req: &PostingRequest, now: i64) -> Res
 /// 摘要片段顺序固定为：kind、currency、memo、(asset)、(metadata…)、
 /// 逐条 (account, amount)。`asset` 未声明、`metadata` 为空时不产生任何
 /// 片段，因此与升级前的摘要逐字节相同。
+/// 对外暴露的幂等摘要：PG 仓储（`crate::repo::pg`）复用同一套摘要规范，
+/// 保证 SQLite 与 PostgreSQL 算出的 `request_digest` 逐字节一致。
+pub fn request_digest(req: &PostingRequest) -> Result<String> {
+    posting_digest(req)
+}
+
 pub(super) fn posting_digest(req: &PostingRequest) -> Result<String> {
     if req.business_key.is_empty() || req.business_key.len() > 200 {
         return Err(LedgerError::BadInput("business key"));
@@ -188,10 +194,7 @@ fn check_available(conn: &Connection, net: &BTreeMap<String, (Account, i64)>) ->
             continue;
         }
         let available = available_minor(conn, name)?;
-        let needed = amount.checked_neg().ok_or(LedgerError::Overflow)?;
-        if available < needed {
-            return Err(LedgerError::InsufficientFunds(name.clone(), available));
-        }
+        crate::ensure_debit_available(name, available, *amount)?;
     }
     Ok(())
 }

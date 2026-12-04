@@ -10,6 +10,7 @@ use crate::ports::map_provider;
 use crate::store;
 use crate::Commerce;
 
+use super::record::{money_from_row, scan_settlement_row, SettlementRow};
 use super::{Refund, RefundStatus};
 
 impl Commerce {
@@ -323,7 +324,7 @@ fn load_refund(conn: &Connection, id: &str) -> Result<Option<Refund>> {
                     created_at, updated_at
              FROM commerce_refunds WHERE id = ?1",
             params![id],
-            scan_refund,
+            scan_settlement_row,
         )
         .optional()?;
     raw.map(build_refund).transpose()
@@ -336,7 +337,7 @@ fn load_refund_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Re
                     created_at, updated_at
              FROM commerce_refunds WHERE business_key = ?1",
             params![key],
-            scan_refund,
+            scan_settlement_row,
         )
         .optional()?;
     raw.map(|raw| {
@@ -351,38 +352,13 @@ fn load_refund_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Re
     .transpose()
 }
 
-struct RawRefund {
-    id: String,
-    intent_id: String,
-    actor_id: String,
-    amount_minor: i64,
-    currency: String,
-    status: String,
-    provider_ref: Option<String>,
-    created_at: i64,
-    updated_at: i64,
-}
-
-fn scan_refund(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawRefund> {
-    Ok(RawRefund {
-        id: r.get(0)?,
-        intent_id: r.get(1)?,
-        actor_id: r.get(2)?,
-        amount_minor: r.get(3)?,
-        currency: r.get(4)?,
-        status: r.get(5)?,
-        provider_ref: r.get(6)?,
-        created_at: r.get(7)?,
-        updated_at: r.get(8)?,
-    })
-}
-
-fn build_refund(raw: RawRefund) -> Result<Refund> {
+fn build_refund(raw: SettlementRow) -> Result<Refund> {
+    let amount = money_from_row(&raw)?;
     Ok(Refund {
         id: raw.id,
         intent_id: raw.intent_id,
         actor_id: raw.actor_id,
-        amount: Money::from_minor(raw.amount_minor, Currency::parse(&raw.currency)?),
+        amount,
         status: RefundStatus::parse(&raw.status)?,
         provider_ref: raw.provider_ref,
         created_at: raw.created_at,

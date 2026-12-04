@@ -13,6 +13,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension as _};
 
+use crate::exec::{RelExec, RelKind, RelParam};
 use crate::port::{Acs, DefaultAcs, RelationLevel};
 use crate::{audit, check_text, random_hex, RelError, Result, MAX_MESSAGE_CHARS, REQUEST_ID_BYTES};
 
@@ -152,15 +153,36 @@ pub fn is_blocked(conn: &Connection, by: &str, target: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// 互为好友的唯一 SQL：两个方向的好友行都在（COUNT == 2）。
+///
+/// 走 [`RelExec`] 执行端口：rusqlite 直连（本 crate 命令路径）与平台
+/// `StorageConnection`（SQLite/PG 双后端 repo）共用同一份查询文本与谓词，
+/// 避免两条路径各抄一遍 SQL 与 `n == 2` 判定。
+pub const MUTUAL_FRIENDS_SQL: &str =
+    "SELECT COUNT(*) FROM friends WHERE (user_id = ?1 AND friend_id = ?2) \
+     OR (user_id = ?2 AND friend_id = ?1)";
+
+/// 经 [`RelExec`] 判定互为好友；`exec` 由调用方提供（rusqlite `Connection`
+/// 或平台 `StorageSqlExec`）。
+pub fn mutual_friends_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
+    let row = exec
+        .query(
+            MUTUAL_FRIENDS_SQL,
+            &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
+            &[RelKind::Int],
+        )?
+        .ok_or_else(|| RelError::Corrupt("friends count missing"))?;
+    let n = row
+        .into_iter()
+        .next()
+        .ok_or_else(|| RelError::Corrupt("friends count missing"))?
+        .into_int()?;
+    Ok(n == 2)
+}
+
 /// 是否互为好友（两行都在才算）。
 pub fn are_friends(conn: &Connection, a: &str, b: &str) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM friends WHERE (user_id = ?1 AND friend_id = ?2) \
-         OR (user_id = ?2 AND friend_id = ?1)",
-        params![a, b],
-        |r| r.get(0),
-    )?;
-    Ok(n == 2)
+    mutual_friends_via(conn, a, b)
 }
 
 /// 发好友申请。

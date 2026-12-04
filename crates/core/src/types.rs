@@ -48,23 +48,13 @@ pub mod custom_kind {
 /// directly (`deserialize_any` is unsupported). The payload is carried as its
 /// JSON text instead, which keeps the ergonomic `Value` API for feature code
 /// and the compact positional wire format for the transport.
+///
+/// 实现已收敛到叶子契约 crate [`wxlike_types::json_text`]，与 wasm 浏览器镜像
+/// `wxlike-client-web::wire::json_text` 共用同一份；这里保留 `json_bytes` 路径，
+/// 使既有 `#[serde(with = "json_bytes")]` 与 `wxlike_core::json_bytes` 公开 API
+/// 完全不变。
 pub mod json_bytes {
-    use serde::{de, Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S>(value: &serde_json::Value, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&value.to_string())
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<serde_json::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let text = String::deserialize(deserializer)?;
-        serde_json::from_str(&text).map_err(de::Error::custom)
-    }
+    pub use wxlike_types::json_text::{deserialize, serialize};
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

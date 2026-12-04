@@ -10,7 +10,7 @@ use crate::auth::AdminAuth;
 use crate::config::Config;
 use crate::error::{AdminError, Result};
 use crate::offload::offload;
-use wxlike_platform::extract::ApiJson;
+use wxlike_platform::extract::{ApiJson, PeerAddr};
 
 use super::Shared;
 
@@ -53,25 +53,8 @@ fn client_ip(
     peer.map(|p| p.ip().to_string()).unwrap_or_default()
 }
 
-/// 取 TCP 对端地址的宽松提取器：`axum::serve` 带 `ConnectInfo` 时拿得到，
-/// `tower::oneshot` 这类没有连接信息的调用则安静地给 `None`。
-pub(super) struct PeerAddr(Option<std::net::SocketAddr>);
-
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PeerAddr {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> std::result::Result<Self, Self::Rejection> {
-        Ok(Self(
-            parts
-                .extensions
-                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                .map(|c| c.0),
-        ))
-    }
-}
+// `PeerAddr` 提取器复用 platform 的公共实现（`wxlike_platform::extract::PeerAddr`），
+// 与 platform 注册/登录共用同一份 `FromRequestParts` 行为，避免两处复制漂移。
 
 pub(super) async fn login(
     State(app): State<Shared>,
