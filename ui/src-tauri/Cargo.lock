@@ -7889,6 +7889,7 @@ dependencies = [
  "thiserror 2.0.21",
  "vodozemac",
  "wxlike-limits",
+ "wxlike-types",
 ]
 
 [[package]]
@@ -7952,7 +7953,10 @@ dependencies = [
  "rusqlite",
  "serde",
  "sha2 0.10.9",
+ "sqlx",
  "thiserror 2.0.21",
+ "tokio",
+ "wxlike-persistence",
  "wxlike-types",
 ]
 
@@ -8063,6 +8067,9 @@ dependencies = [
 [[package]]
 name = "wxlike-persistence"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "wxlike-platform"

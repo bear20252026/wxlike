@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-11-17",
+  "updated_at": "2026-12-04",
   "note": "ADR-28 守卫扫描范围台账（第四轮审计 N1 的结构性修复）。凡生产依赖同时含 tokio 与 rusqlite 的 crate，必须在此登记：covered=已被 SCAN_ROOTS 覆盖且不被 SKIP_DIR_PARTS 跳过；exempt=显式豁免且必须给理由。新增 crate 未登记即判红（scripts/guard_scope_guard.py）。豁免不是永久状态：改造完成后把 exempt 改 covered 并删理由，陈旧豁免由守卫判红。",
   "crates": [
     {
@@ -35,6 +35,13 @@
       "src": "crates/video/src",
       "status": "covered",
       "note": "读面已走 *_blocking 卸载；纳入扫描以防退化。"
+    },
+    {
+      "crate": "wxlike-ledger",
+      "manifest": "crates/ledger/Cargo.toml",
+      "src": "crates/ledger/src",
+      "status": "covered",
+      "note": "G00-04 第二轮新增 PG 仓储（sqlx async）后生产依赖同时含 tokio+rusqlite；纳入 SCAN_ROOTS 与 ENFORCED 判据防 async 持锁退化。"
     },
     {
       "crate": "wxlike-media",

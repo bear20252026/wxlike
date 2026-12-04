@@ -46,6 +46,7 @@ SCAN_ROOTS = (
     "crates/admin/src",
     "crates/rtc/src",
     "crates/video/src",
+    "crates/ledger/src",
     "server/src",
 )
 # 客户端/CLI/MCP/FFI 与桌面壳不在本闸范围（它们不是服务端 await 上下文里的
