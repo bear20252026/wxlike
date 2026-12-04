@@ -49,3 +49,11 @@
   "任何账号都能发申请，被加方有权不接"，所以 `PLATFORM_DEFAULT` 的 anon 档给了
   `ModeCPublic`（含 `S`）。若改成上游口径，所有存量好友关系会一夜之间加不了——
   登记在此，避免以后被当成抄漏。
+
+## 2026-12-04 变更
+
+互为好友判定（`MUTUAL_FRIENDS_SQL` 的 SQL 文本 + 「双向两条边且 `COUNT == 2`」判据）
+从 `crates/platform/src/repo/relations.rs` 收回到本文件，以
+`pub const MUTUAL_FRIENDS_SQL` 与 `mutual_friends_via(&impl RelExec, &str, &str)` 导出，
+platform 侧改为调用。判定语义（锚定上游的「双向边才算好友」）未改，只是把两份拷贝
+合成一份；`local_sha256` 已重登。

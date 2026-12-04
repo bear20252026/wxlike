@@ -63,3 +63,14 @@
 `crates/ledger/tests/conservation.rs::idempotent_journal_and_insufficient_funds`
 （一字未改）与 `crates/features/commerce/tests/g06_06_provider_callback.rs`
 （一字未改）。
+
+## 2026-12-04 变更（G00-04 双后端仓储）
+
+`store/mod.rs` 的「资产账户可用余额是否够扣」判定抽成纯函数 `ensure_debit_available`
+（落在 `lib.rs`，SQLite 的 `store::check_available` 与 PG 的
+`repo::pg::check_debit_availability` 共用同一份 `checked_neg` + 比较 + 报错），
+`request_digest` 由模块私有改为 `pub` 供 PG 侧重放判定复用。幂等分流、摘要形状、
+两步读回的行为**未改**，`local_sha256` 已按新内容重登。等价性由
+`crates/ledger/tests/pg_ledger_parity.rs`（同一批用例在 SQLite/PG 各跑一遍）与既有
+`crates/ledger/tests/conservation.rs::idempotent_journal_and_insufficient_funds`
+（一字未改）守住。

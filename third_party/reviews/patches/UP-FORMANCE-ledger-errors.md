@@ -50,3 +50,10 @@
 `PYTHONPATH=tools/source-audit python -m sourceaudit provenance check`；
 测试见 `crates/ledger/src/{model,store,schema}.rs` 的 `#[cfg(test)] mod tests`
 与既有 `crates/ledger/tests/{conservation,immutability}.rs`（一字未改）。
+
+## 2026-12-04 变更（G00-04 双后端仓储）
+
+`LedgerError` 新增 `PgStorage(#[from] sqlx::Error)` —— PG 仓储引入的唯一新错误面；
+`lib.rs` 同时新增 `mod repo` 与其再导出（`LedgerBackend` / `SqliteLedgerRepo` /
+`PgLedgerRepo`）以及 `ensure_debit_available`。既有错误变体的载荷形状、`Display`
+文案、`From<MoneyError>` 映射均未改；`local_sha256` 已重登。

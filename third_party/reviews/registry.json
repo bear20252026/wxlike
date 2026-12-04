@@ -302,7 +302,7 @@
       "commit": "fe463ef1f79adbd0701219bb65514b9f7dcd4a84",
       "decision": "adapted",
       "license_spdx": "NOASSERTION",
-      "local_sha256": "c4e983ad53d771ce2e48a10fdc8a9f93d3f8a526bf482448404fa97d416b7680",
+      "local_sha256": "5ebe0cc7b85a533fc2b25942f98c946ecb56b68ff2f79f593dc6714063df4985",
       "patchlog": "third_party/reviews/patches/UP-FORMANCE-ledger-idempotency.md",
       "used_by": "wxlike-ledger post_checked_in/post_in 的幂等分流（命中即返回、异参冲突、Applied 与 Replayed 回报）、stored_request_digest 两步读回、validate_lines 的资产与借贷平衡校验"
     },
@@ -324,7 +324,7 @@
       "commit": "fe463ef1f79adbd0701219bb65514b9f7dcd4a84",
       "decision": "adapted",
       "license_spdx": "NOASSERTION",
-      "local_sha256": "0eb414d4398dc7d8a2f16804954661e73cbbfa2fde6d4df048817500d1ea7913",
+      "local_sha256": "ba07600da25736fce75d9bc6a32cd1c70129d0da97dbb3e5244084408dadc2e5",
       "patchlog": "third_party/reviews/patches/UP-FORMANCE-ledger-errors.md",
       "used_by": "LedgerError 新增变体的载荷形状（VolumeOverflow/BadAsset/AssetMismatch/Metadata 系列）与 ApplyOutcome/PostReport 再导出",
       "updated_at": "2026-11-24"
@@ -377,7 +377,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "2708629ac9231044321d2765a507c831b763ea18a066c345862e1fe973ca367a",
+      "local_sha256": "ecc86bd8daaeb1b1efdc40dd1235d54a74b9ce441d4b14cb465e3c0151e117fd",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-friend-acs.md",
       "used_by": "好友方向的 given/want 推导、隐私规则（谁能加谁）、自禁与解除、P2P 夹紧"
     },
