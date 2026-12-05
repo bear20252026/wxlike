@@ -8,6 +8,16 @@ use wxlike_persistence::CommerceJournalLine;
 
 use super::repo_error::CommerceRepoError;
 
+/// 卡与订单不属于同一商户。
+pub(super) fn card_order_mismatch() -> CommerceRepoError {
+    CommerceRepoError::business("card and order belong to different merchants")
+}
+
+/// 同一张卡已经对该订单核销过。
+pub(super) fn card_already_redeemed() -> CommerceRepoError {
+    CommerceRepoError::business("card already redeemed for this order")
+}
+
 /// 补账分录写库前校验：至少一行、每行金额为正、方向合法、借贷必须平衡。
 ///
 /// 判定顺序与历史两份实现逐字对齐（先空行、再逐行金额/方向、最后平衡），

@@ -14,7 +14,7 @@ use wxlike_persistence::{
 };
 
 use super::repo_error::CommerceRepoError;
-use super::rules::validate_journal_lines;
+use super::rules::{card_already_redeemed, card_order_mismatch, validate_journal_lines};
 
 /// SQLite 实现，借用一条连接（parity 测试传临时文件库连接）。
 pub struct SqliteCommerceRepo<'a> {
@@ -165,6 +165,114 @@ fn insert_refund_tx(
     Ok(())
 }
 
+fn redeem_card_tx(
+    tx: &rusqlite::Transaction<'_>,
+    card_id: &str,
+    order_id: &str,
+    redeem_id: &str,
+    at_ms: i64,
+) -> Result<i64, CommerceRepoError> {
+    let (merchant_id, face_cents) = load_active_redeem_card(tx, card_id)?;
+    ensure_redeem_order_merchant(tx, order_id, &merchant_id)?;
+    ensure_card_not_redeemed(tx, card_id, order_id)?;
+    insert_card_redeem(tx, redeem_id, card_id, order_id, face_cents, at_ms)?;
+    mark_card_redeemed(tx, card_id)?;
+    Ok(face_cents)
+}
+
+fn load_active_redeem_card(
+    tx: &rusqlite::Transaction<'_>,
+    card_id: &str,
+) -> Result<(String, i64), CommerceRepoError> {
+    let card = tx
+        .query_row(
+            "SELECT merchant_id, face_value_cents, state FROM g14_card WHERE id = ?1",
+            [card_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(CommerceRepoError::NotFound)?;
+    if card.2 != "active" {
+        return Err(CommerceRepoError::business("card is not active"));
+    }
+    Ok((card.0, card.1))
+}
+
+fn ensure_redeem_order_merchant(
+    tx: &rusqlite::Transaction<'_>,
+    order_id: &str,
+    card_merchant: &str,
+) -> Result<(), CommerceRepoError> {
+    let order_merchant: String = tx
+        .query_row(
+            "SELECT merchant_id FROM g14_order WHERE id = ?1",
+            [order_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(CommerceRepoError::NotFound)?;
+    if order_merchant != card_merchant {
+        return Err(card_order_mismatch());
+    }
+    Ok(())
+}
+
+fn ensure_card_not_redeemed(
+    tx: &rusqlite::Transaction<'_>,
+    card_id: &str,
+    order_id: &str,
+) -> Result<(), CommerceRepoError> {
+    let already = tx
+        .query_row(
+            "SELECT 1 FROM g14_card_redeem WHERE card_id = ?1 AND order_id = ?2",
+            rusqlite::params![card_id, order_id],
+            |_| Ok(()),
+        )
+        .optional()?;
+    if already.is_some() {
+        return Err(card_already_redeemed());
+    }
+    Ok(())
+}
+
+fn insert_card_redeem(
+    tx: &rusqlite::Transaction<'_>,
+    redeem_id: &str,
+    card_id: &str,
+    order_id: &str,
+    face_cents: i64,
+    at_ms: i64,
+) -> Result<(), CommerceRepoError> {
+    tx.execute(
+        "INSERT INTO g14_card_redeem(id, card_id, order_id, amount_cents, at_ms)
+         VALUES (?1,?2,?3,?4,?5)",
+        rusqlite::params![redeem_id, card_id, order_id, face_cents, at_ms],
+    )?;
+    Ok(())
+}
+
+fn mark_card_redeemed(
+    tx: &rusqlite::Transaction<'_>,
+    card_id: &str,
+) -> Result<(), CommerceRepoError> {
+    let affected = tx.execute(
+        "UPDATE g14_card SET state = 'redeemed' WHERE id = ?1 AND state = 'active'",
+        [card_id],
+    )?;
+    if affected != 1 {
+        return Err(CommerceRepoError::conflict(
+            "card state changed concurrently",
+        ));
+    }
+    Ok(())
+}
+
 impl CommerceRepo for SqliteCommerceRepo<'_> {
     type Error = CommerceRepoError;
 
@@ -291,64 +399,9 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
         at_ms: i64,
     ) -> Result<i64, Self::Error> {
         let tx = self.conn.unchecked_transaction()?;
-        let card = tx
-            .query_row(
-                "SELECT merchant_id, face_value_cents, state FROM g14_card WHERE id = ?1",
-                [card_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or(CommerceRepoError::NotFound)?;
-        if card.2 != "active" {
-            return Err(CommerceRepoError::business("card is not active"));
-        }
-        let order_merchant = tx
-            .query_row(
-                "SELECT merchant_id FROM g14_order WHERE id = ?1",
-                [order_id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .ok_or(CommerceRepoError::NotFound)?;
-        if order_merchant != card.0 {
-            return Err(CommerceRepoError::business(
-                "card and order belong to different merchants",
-            ));
-        }
-        let already = tx
-            .query_row(
-                "SELECT 1 FROM g14_card_redeem WHERE card_id = ?1 AND order_id = ?2",
-                rusqlite::params![card_id, order_id],
-                |_| Ok(()),
-            )
-            .optional()?;
-        if already.is_some() {
-            return Err(CommerceRepoError::business(
-                "card already redeemed for this order",
-            ));
-        }
-        tx.execute(
-            "INSERT INTO g14_card_redeem(id, card_id, order_id, amount_cents, at_ms)
-             VALUES (?1,?2,?3,?4,?5)",
-            rusqlite::params![redeem_id, card_id, order_id, card.1, at_ms],
-        )?;
-        let affected = tx.execute(
-            "UPDATE g14_card SET state = 'redeemed' WHERE id = ?1 AND state = 'active'",
-            [card_id],
-        )?;
-        if affected != 1 {
-            return Err(CommerceRepoError::conflict(
-                "card state changed concurrently",
-            ));
-        }
+        let face_cents = redeem_card_tx(&tx, card_id, order_id, redeem_id, at_ms)?;
         tx.commit()?;
-        Ok(card.1)
+        Ok(face_cents)
     }
 
     fn refund_by_idem(&self, idem: &str) -> Result<Option<CommerceRefundRow>, Self::Error> {

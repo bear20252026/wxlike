@@ -23,7 +23,6 @@ use std::future::Future;
 use std::sync::Arc;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::Row;
 use wxlike_persistence::{
     CommerceCardRow, CommerceJournalEntryRow, CommerceJournalLine, CommerceMerchantRow,
     CommerceOrderRow, CommerceReconDiffRow, CommerceRefundRow, CommerceRepo,
@@ -32,16 +31,17 @@ use wxlike_persistence::{
 use super::repo_error::CommerceRepoError;
 use super::rules::validate_journal_lines;
 
+mod cards;
 mod helpers;
 mod mapping;
+mod refunds;
 mod schema;
 
+use cards::redeem_card_async;
 use helpers::*;
 use mapping::*;
+use refunds::{insert_refund_plain, request_refund_async};
 pub use schema::PG_G14_SCHEMA_SQL;
-
-const INSERT_REFUND_SQL: &str = "INSERT INTO g14_refund (id, order_id, amount_cents, state, reason, requested_by, approved_by, second_approver, idem, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)";
-const INSERT_REFUND_ON_CONFLICT_SQL: &str = "INSERT INTO g14_refund (id, order_id, amount_cents, state, reason, requested_by, approved_by, second_approver, idem, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (idem) DO NOTHING";
 
 /// PostgreSQL commerce 仓储。
 #[derive(Clone)]
@@ -228,70 +228,9 @@ impl CommerceRepo for PgCommerceRepo {
         redeem_id: &str,
         at_ms: i64,
     ) -> Result<i64, Self::Error> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            // 锁卡行：并发核销同一卡时串行，第二个看到非 active。
-            let card = sqlx::query(
-                "SELECT merchant_id, face_value_cents, state FROM g14_card WHERE id = $1 FOR UPDATE",
-            )
-            .bind(card_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(CommerceRepoError::NotFound)?;
-            let card_merchant: String = card.get(0);
-            let face: i64 = card.get(1);
-            let card_state: String = card.get(2);
-            if card_state != "active" {
-                return Err(CommerceRepoError::business("card is not active"));
-            }
-            let order_merchant: Option<String> = sqlx::query_scalar(
-                "SELECT merchant_id FROM g14_order WHERE id = $1",
-            )
-            .bind(order_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let order_merchant = order_merchant.ok_or(CommerceRepoError::NotFound)?;
-            if order_merchant != card_merchant {
-                return Err(CommerceRepoError::business(
-                    "card and order belong to different merchants",
-                ));
-            }
-            let already: Option<String> = sqlx::query_scalar(
-                "SELECT 1 FROM g14_card_redeem WHERE card_id = $1 AND order_id = $2",
-            )
-            .bind(card_id)
-            .bind(order_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if already.is_some() {
-                return Err(CommerceRepoError::business(
-                    "card already redeemed for this order",
-                ));
-            }
-            sqlx::query(
-                "INSERT INTO g14_card_redeem(id, card_id, order_id, amount_cents, at_ms)
-                 VALUES ($1,$2,$3,$4,$5)",
-            )
-            .bind(redeem_id)
-            .bind(card_id)
-            .bind(order_id)
-            .bind(face)
-            .bind(at_ms)
-            .execute(&mut *tx)
-            .await?;
-            let affected = sqlx::query(
-                "UPDATE g14_card SET state = 'redeemed' WHERE id = $1 AND state = 'active'",
-            )
-            .bind(card_id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if affected != 1 {
-                return Err(CommerceRepoError::conflict("card state changed concurrently"));
-            }
-            tx.commit().await?;
-            Ok(face)
-        })
+        self.block_on(redeem_card_async(
+            &self.pool, card_id, order_id, redeem_id, at_ms,
+        ))
     }
 
     fn refund_by_idem(&self, idem: &str) -> Result<Option<CommerceRefundRow>, Self::Error> {
@@ -309,87 +248,14 @@ impl CommerceRepo for PgCommerceRepo {
     }
 
     fn insert_refund(&self, refund: &CommerceRefundRow) -> Result<(), Self::Error> {
-        self.block_on(async {
-            sqlx::query(INSERT_REFUND_SQL)
-                .bind(&refund.id)
-                .bind(&refund.order_id)
-                .bind(refund.amount_cents)
-                .bind(&refund.state)
-                .bind(&refund.reason)
-                .bind(&refund.requested_by)
-                .bind(&refund.approved_by)
-                .bind(&refund.second_approver)
-                .bind(&refund.idem)
-                .bind(refund.created_at)
-                .bind(refund.updated_at)
-                .execute(&self.pool)
-                .await?;
-            Ok(())
-        })
+        self.block_on(insert_refund_plain(&self.pool, refund))
     }
 
     fn request_refund(
         &self,
         refund: &CommerceRefundRow,
     ) -> Result<(CommerceRefundRow, bool), Self::Error> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            // 1) 幂等命中：直接重放。
-            if let Some(existing) = refund_by_idem(&mut tx, &refund.idem).await? {
-                tx.commit().await?;
-                return Ok((existing, true));
-            }
-            // 2) 锁订单行，串行化同一订单的并发退款容量检查。
-            let order_amount: Option<i64> =
-                sqlx::query_scalar("SELECT amount_cents FROM g14_order WHERE id = $1 FOR UPDATE")
-                    .bind(&refund.order_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            let order_amount = order_amount.ok_or(CommerceRepoError::NotFound)?;
-            // 锁订单行后复查幂等：并发同键赢家可能已提交，先分流重放，
-            // 避免在容量已满时把重复幂等键误判成容量错误（对齐 SQLite 先查 idem）。
-            if let Some(existing) = refund_by_idem(&mut tx, &refund.idem).await? {
-                tx.commit().await?;
-                return Ok((existing, true));
-            }
-            if refund.amount_cents <= 0 {
-                return Err(CommerceRepoError::business(
-                    "refund amount must be positive",
-                ));
-            }
-            let used = capacity_used(&mut tx, &refund.order_id).await?;
-            if used
-                .checked_add(refund.amount_cents)
-                .is_none_or(|total| total > order_amount)
-            {
-                return Err(CommerceRepoError::business("refund capacity exceeded"));
-            }
-            // 3) 插入；ON CONFLICT 兜底并发同键（不同事务同时通过检查）。
-            let affected = sqlx::query(INSERT_REFUND_ON_CONFLICT_SQL)
-                .bind(&refund.id)
-                .bind(&refund.order_id)
-                .bind(refund.amount_cents)
-                .bind(&refund.state)
-                .bind(&refund.reason)
-                .bind(&refund.requested_by)
-                .bind(&refund.approved_by)
-                .bind(&refund.second_approver)
-                .bind(&refund.idem)
-                .bind(refund.created_at)
-                .bind(refund.updated_at)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            if affected == 0 {
-                let existing = refund_by_idem(&mut tx, &refund.idem)
-                    .await?
-                    .ok_or(CommerceRepoError::Conflict("idem race".into()))?;
-                tx.commit().await?;
-                return Ok((existing, true));
-            }
-            tx.commit().await?;
-            Ok((refund.clone(), false))
-        })
+        self.block_on(request_refund_async(&self.pool, refund))
     }
 
     fn get_refund(&self, id: &str) -> Result<Option<CommerceRefundRow>, Self::Error> {
