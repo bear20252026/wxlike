@@ -369,13 +369,15 @@ pub(super) async fn balances_as_of(
     .bind(end)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows
-        .iter()
-        .map(|r| LedgerClosingBalance {
-            account: r.get(0),
-            balance_minor: r.get(1),
-        })
-        .collect())
+    Ok(rows.iter().map(closing_balance_from_row).collect())
+}
+
+/// 把 `ledger_closing_balances` 的一行映射成端口 DTO。
+pub(super) fn closing_balance_from_row(row: &sqlx::postgres::PgRow) -> LedgerClosingBalance {
+    LedgerClosingBalance {
+        account: row.get(0),
+        balance_minor: row.get(1),
+    }
 }
 
 pub(super) async fn locked_as_of(

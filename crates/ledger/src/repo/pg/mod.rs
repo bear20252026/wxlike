@@ -438,13 +438,7 @@ impl LedgerRepo for PgLedgerRepo {
             .bind(currency)
             .fetch_all(&self.pool)
             .await?;
-            Ok(rows
-                .iter()
-                .map(|r| LedgerClosingBalance {
-                    account: r.get(0),
-                    balance_minor: r.get(1),
-                })
-                .collect())
+            Ok(rows.iter().map(closing_balance_from_row).collect())
         })
     }
 }
