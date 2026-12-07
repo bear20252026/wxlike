@@ -78,9 +78,9 @@ jobs:
         shell: bash
         run: bash crates/ffi/regenerate.sh debug
 
-      - name: Cross-compile libwxlike_ffi.so (three ABIs)
+      - name: Cross-compile libwxlike_ffi.so (three ABIs, release)
         shell: bash
-        run: bash scripts/mobile/build-android-so.sh --debug
+        run: bash scripts/mobile/build-android-so.sh
 
       - name: Stage native libraries into the Android app
         shell: bash
