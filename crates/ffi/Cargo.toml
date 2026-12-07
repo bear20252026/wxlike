@@ -19,6 +19,8 @@ wxlike-types = { path = "../types" }
 wxlike-client-core = { path = "../client-core" }
 wxlike-client-native = { path = "../client-native" }
 tokio = { workspace = true }
+# FFI 层 MemSecrets 实现 client-core 的 Secrets trait（async_trait 过程宏）
+async-trait = { workspace = true }
 # `scaffolding-ffi-buffer-fns` 不是可选项：uniffi-bindgen-dart 生成的绑定走的是
 # ffibuffer 调用约定（一次调用把参数打成一个 buffer 递进去），而 uniffi 0.32 默认
 # 不导出那批 `uniffi_ffibuffer_*` 符号。不开它的话绑定层每个调用都在

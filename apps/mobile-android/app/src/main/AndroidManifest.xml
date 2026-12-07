@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  WxLike 原生 Android 壳（ADR-29 D1）。
+
+  权限口径（任务要求：相机/相册只声明真正需要的）：
+  * INTERNET：访问 Rust core 经 HTTP 调用的服务端（必需）。
+  * ACCESS_NETWORK_STATE：连接状态条读取系统网络变化作为辅助信号；
+    权威在线/离线状态仍以 CoreHandle 事件帧（result/error）为准，不用定时器假装。
+  * 不声明 CAMERA：本壳只用 Photo Picker（ActivityResultContracts.PickVisualMedia）
+    选图，不做拍照采集。
+  * 不声明 READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE：PickVisualMedia 通过
+    content:// 临时授权读取，无需存储权限（Android 13+ 与经 Google Play 服务的
+    旧版本均如此）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 开发期允许 http://局域网/模拟器回环；正式发布必须改 https 并移除本开关。 -->
+    <application
+        android:name=".WxlikeApp"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.WxlikeMobile"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

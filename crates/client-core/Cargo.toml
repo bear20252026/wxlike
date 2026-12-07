@@ -15,6 +15,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
+# media.upload.part：把壳传入的 data_base64 解码成原始字节再走二进制分片通道
+base64 = "0.22"
 # 敏感缓存的 AEAD 与十六进制：原生与浏览器共用一份（见 cache_cipher.rs）。
 # 关掉默认的 getrandom，否则 wasm 目标编译不过（随机数由各平台自己给）。
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }

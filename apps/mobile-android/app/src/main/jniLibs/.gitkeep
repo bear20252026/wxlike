@@ -1,0 +1,2 @@
+# 占位：scripts/build-rust.sh 会在本目录下生成 <abi>/libwxlike_ffi.so。
+# 不要在此提交伪造的 .so；缺工具链时构建脚本会非零退出。

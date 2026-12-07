@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>Wxlike</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>MinimumOSVersion</key>
+    <string>16.0</string>
+
+    <!-- 相册：选择要发送的图片（PHPicker / PhotosPicker）。文案必须真实说明用途。 -->
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>需要访问相册以选择并发送聊天图片。</string>
+
+    <!-- 相机：拍摄并发送图片。 -->
+    <key>NSCameraUsageDescription</key>
+    <string>需要访问相机以拍摄并发送聊天图片。</string>
+
+    <!--
+      网络：iOS 没有独立的“网络权限”弹窗（不同于 Android INTERNET）。
+      这里仅配置 ATS：开发/局域网服务端常为明文 HTTP（如 http://127.0.0.1:8099），
+      故允许任意加载；生产环境必须改用 HTTPS 并移除 NSAllowsArbitraryLoads。
+      真机上的网络访问由系统自动授予，无需在 Info.plist 声明 usage description。
+    -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+
+    <!-- 竖屏为主；聊天场景不支持横屏（与旧 Flutter 壳验收口径一致）。 -->
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+    </array>
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    </array>
+</dict>
+</plist>

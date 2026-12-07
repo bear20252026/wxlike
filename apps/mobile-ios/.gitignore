@@ -1,0 +1,15 @@
+# apps/mobile-ios 本地生成物（不进仓库；根 .gitignore 不覆盖本目录，故在此声明）
+# XcodeGen 生成的工程
+WxlikeMobile.xcodeproj/
+WxlikeMobile.xcworkspace/
+# Xcode 构建产物
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+# Rust 交叉编译产物与打包出的 XCFramework（由 scripts/ 重建，不伪造、不提交）
+Frameworks/
+*.xcframework/
+# SwiftPM 本地缓存
+.build/
+.swiftpm/

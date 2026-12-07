@@ -1,8 +1,10 @@
 # IM 的 AI 命令面：借 WordCraft 的架构，不借它的形
 
 > **历史分析（2026-10-19，基线 `14b2a40`）**：下文记录当时的命令面现状与
-> 演进过程，不是当前计数。当前代码为 **50 条命令 + 4 个元工具 = 54 个 MCP tools**
-> （`crates/cmd/src/catalog/mod.rs`、`crates/mcp/src/server/mod.rs`）；以代码和测试为准。
+> 演进过程，不是当前计数。当前代码为 **51 条命令 + 4 个元工具 = 55 个 MCP tools**
+> （`crates/cmd/src/catalog/mod.rs` 的 `assert_eq!(CATALOG.len(), 51)`、
+> `crates/mcp/src/server/mod.rs` 的 `META_TOOLS` 4 个）；以代码和测试为准。
+> 当前 51 条 id 的权威顺序与全集见文末 §十七（`crates/cmd/tests/contract_v1_baseline.rs::BASELINE_IDS`）。
 
 > 日期：2026-10-19 · 基线：`main @ 14b2a40`
 > 结论先说：**四条原则照搬，三处必须偏离，两个坑别踩。**
@@ -276,7 +278,7 @@ $ wxlike-cli ... run --cmd 'conv.sync={"conv":"540a2aaaf0153369","version":0}'
 > G15-04（958e2b26，#188）加了 `im_jobs`。以代码为准：
 > `crates/mcp/src/server/mod.rs:38` `const META_TOOLS: [&str; 4] = ["im_list_commands",
 > "im_execute", "im_inspect", "im_jobs"]`，`crates/mcp/tests/stdio_surface.rs:54`
-> 当前 `tools/list` 为 54 = 50 条命令 + 4 个元工具；本段早期的 30/26 是
+> 当前 `tools/list` 为 55 = 51 条命令 + 4 个元工具；本段早期的 30/26 是
 > P2 落地时的历史快照。
 > `crates/mcp/src/main.rs:7` 与 `crates/mcp/src/server/mod.rs:213` 的注释仍写"三个"，
 > 属 `crates/mcp/**` 写路径（#320），本卡只读未改。
@@ -468,7 +470,7 @@ $ wxlike-cli ... run --cmd 'msg.recall={"conv":"d-…ab","msg_id":"0ef6…"}'
 {"recalled":true,"msg_id":"0ef6…"}
 ```
 
-### 当时命令面完成度：18/18（历史快照；当前 catalog 50 条）
+### 当时命令面完成度：18/18（历史快照；当前 catalog 51 条，见 §十七）
 
 | 域 | 命令 | 状态 |
 |---|---|---|
@@ -512,3 +514,50 @@ fn every_catalog_command_is_implemented() {
 
 实测：`msg.list 1..2` → `['m1','m2']`；`msg.get` → `seq=3, text=m3`；
 `me.sessions` → 返回当前会话（`current: true`）。
+
+## 十七、当前命令清单（2026-12-07 核对：51 条命令 + 4 个元工具 = 55 个 MCP tools）
+
+> 权威顺序与全集以 [`crates/cmd/tests/contract_v1_baseline.rs`](../crates/cmd/tests/contract_v1_baseline.rs)
+> 的 `BASELINE_IDS`（`const BASELINE_COMMANDS = 51`）为准；`crates/cmd/src/catalog/mod.rs`
+> 末尾 `assert_eq!(CATALOG.len(), 51)` 钉死数量，`crates/mcp/src/server/mod.rs` 的
+> `META_TOOLS` 为 4 个（`im_list_commands` / `im_execute` / `im_inspect` / `im_jobs`）。
+> 下面按域分组仅为可读，**集合与基线完全一致**（51 条）；正文 §五/§十一/§十五 里的
+> 18 / 20 / 26 / 54 等数字是对应时期的历史快照，不代表当前计数。
+
+```text
+会话 conv (5):
+  conv.list  conv.unread  conv.history  conv.sync  conv.ack
+消息 msg (6):
+  msg.list  msg.search  msg.get  msg.send  msg.forward  msg.recall
+群管理 group (9):
+  group.members  group.info  group.announcement.get  group.mute_all.get
+  group.create  group.add_member  group.announcement.set  group.mute_all.set  group.kick
+社群/频道 (2):
+  community.threads  channel.roles
+自查 me (2):
+  me.info  me.sessions
+好友 friend (13):
+  friend.list  friend.requests.incoming  friend.requests.outgoing
+  friend.request.create  friend.request.accept  friend.request.decline
+  friend.remark.set  friend.remove
+  friend.block.list  friend.block.add  friend.block.remove
+  friend.privacy.get  friend.privacy.set
+视频 video (6):
+  video.select  video.stats  video.job.get
+  video.job.create  video.job.retry  video.view.report
+媒体 media (8):
+  media.files.list  media.upload.get
+  media.upload.start  media.upload.part  media.upload.complete  media.upload.cancel
+  media.object.access  media.object.revoke
+```
+
+- **`media.upload.part` 已注册**：分片上传的 part 登记命令，属于媒体上传族
+  `media.upload.start / part / complete / cancel`（另含 `media.upload.get`、
+  `media.files.list`、`media.object.access / revoke`）。它是当前 51 条之一；
+  媒体分片的 FFI 侧对应 `WxlikeClient.mediaUploadPart` / `media_upload_part`
+  （见 `docs/mobile-native/release-manifest.md` 与 `contracts/mobile/ffi-binding.md`）。
+- 复核命令：`cargo test -p wxlike-cmd`（`contract_v1_baseline` 等快照测试）；
+  文档计数由 `ci/jobs/tests/test_docs_truth.py::CurrentDocTruthTest::test_ai_command_surface_counts_match_code`
+  从代码正则取真值并断言本文含「51 条命令」「55 个 MCP tools」。
+- MCP `tools/list` 总数 = 51 条 catalog 命令 + 4 个元工具 = **55**；
+  工具名由命令 id 的 `.` → `-` 派生（如 `media.upload.part` → `media-upload-part`）。

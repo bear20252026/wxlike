@@ -1,0 +1,120 @@
+# 原生移动端已知缺口（known-gaps）
+
+> 盘点日期：2026-12-07（Linux 云主机，仓库 HEAD `59babb4` 之后的并行工作树）。
+> 口径：**只记录可由仓库文件/命令核实的事实**；未跑过的一律标 `unverified`，不写成已完成。
+> 机器可读缺口台账在 `ci/jobs/policy/known-gaps.json`（`MOBILE-NATIVE-SHELLS`、`MOBILE-DEVICE-EVIDENCE`、
+> `SECRETS-OS-BACKED`、`DART-BINDGEN-RETIRED`），本文件是移动端执行层的展开，**不替代**该 JSON，也不修改它。
+
+## A. 工具链与构建环境
+
+### G1. 本机无 Android SDK/NDK/JDK，未交叉编译 `.so`、未打 APK
+- 现状：Linux 云主机无 `ANDROID_HOME`、无 `cargo-ndk`、无三个 android rust target；`scripts/mobile/build-android-so.sh --preflight` 如实输出 `so_ready=0` 与缺失项（exit 0 仅为 CI 解析，不代表可构建）。
+- 证据：`bash scripts/mobile/build-android-so.sh --preflight`（本机输出 `so_missing=cargo-ndk ANDROID_HOME rust target ...`）；`apps/mobile-android/app/src/main/jniLibs/` 仅有 `.gitkeep`。
+- 影响：三 ABI `libwxlike_ffi.so`、debug/release APK、AAB 均未产出（见 `release-manifest.md`）。
+- 关闭条件：在装有 JDK 17 + Android SDK（platforms;android-35、build-tools;35.0.0）+ NDK + `cargo-ndk` 的 runner 上，`build-android-so.sh` 三 ABI 真实产出并被 `gradlew` 打包进 APK。
+
+### G2. Android 壳缺 Gradle wrapper，`./gradlew assembleDebug` 尚不能干净复现
+- 现状：`apps/mobile-android/` 有 `build.gradle.kts`、`settings.gradle.kts`、`gradle/wrapper/gradle-wrapper.properties`，但**没有** `gradlew`/`gradlew.bat`/`gradle-wrapper.jar`。
+- 证据：`find apps/mobile-android -maxdepth 3 -name 'gradlew*'` 无结果；`app/build.gradle.kts` 声明 `compileSdk=35`、`minSdk=26`、`abiFilters=[arm64-v8a, armeabi-v7a, x86_64]`。
+- 影响：CI `mobile-android` job 的 gradle 步骤当前会 skip（`gradle_ready=0`）；新检出需先用 Android Studio 或 `gradle wrapper` 生成 wrapper。
+- 关闭条件：提交可复现的 wrapper（含 jar），`./gradlew assembleDebug` 在干净 runner 通过，APK 内含三 ABI `.so`。
+
+### G3. 无 macOS/Xcode，iOS 不能 `swift build`/`xcodebuild`/打 xcframework
+- 现状：本机非 Darwin，无 `xcodebuild`；`apps/mobile-ios/` 只有 `project.yml`（XcodeGen 描述）与源码，**无 `.xcodeproj`/`.xcworkspace`/`Package.swift`**，也无 `apps/mobile-ios/Frameworks/wxlike_ffi.xcframework`。
+- 证据：`find apps/mobile-ios -maxdepth 2 \( -name '*.xcodeproj' -o -name 'Package.swift' \)` 无结果；`apps/mobile-ios/scripts/build-rust.sh`、`make-xcframework.sh` 在非 macOS 显式 exit 1（不伪造 `.a`/`.xcframework`）。
+- 影响：`wxlike_ffi.xcframework`、iOS `.app`/IPA 均未产出；Swift 壳未经过编译器验证。
+- 关闭条件：macOS runner 上 `build-rust.sh` + `make-xcframework.sh` 产出 device+simulator 切片 xcframework，`xcodegen generate` + `xcodebuild build CODE_SIGNING_ALLOWED=NO` 通过。
+
+### G4. 两壳均无单元/UI 测试，静态校验不替代编译
+- 现状：`apps/mobile-android` 无 `src/test`/`androidTest`，`apps/mobile-ios` 无 `*Tests.swift`；`verify-bindings.mjs` 是正则/词法级静态交叉校验。
+- 证据：`find apps/mobile-android -path '*test*' -name '*.kt'`、`find apps/mobile-ios -name '*Tests*.swift'` 均无结果。
+- 影响：Kotlin/Swift 编译期错误、协程/并发、Swift 并发 actor 隔离、资源/清单合并等均未被捕获。
+- 关闭条件：壳工程接入可在 CI 运行的测试（Android `test`/`androidTest`、iOS XCTest），并在对应 runner 绿。
+
+## B. 真机、签名与发布
+
+### G5. 未真机/模拟器验证（MOBILE-DEVICE-EVIDENCE 仍 open）
+- 现状：无设备矩阵、无模拟器运行记录；登录、会话、聊天、outbox、事件回调、媒体、扫码/短信登录均未在 Android/iOS 真机或模拟器跑过。
+- 证据：`ci/jobs/policy/known-gaps.json` `MOBILE-DEVICE-EVIDENCE`（status=open，"No licensed device runner or signing secrets ... only unsigned artefacts can be produced"）。
+- 关闭条件：冻结设备矩阵上的冷启动、登录、收发、断网/弱网、后台、推送、回调证据（见 `acceptance-map.md`）。
+
+### G6. 未签名，release APK/AAB/IPA 为 blocked
+- 现状：无 Android keystore（`ANDROID_KEYSTORE_*` secret）、无 Apple 证书/provisioning profile/Team ID；Android `app/build.gradle.kts` release 开混淆但注释明确"本轮不产出签名 APK"，iOS `project.yml` 为 Automatic 签名但本机无团队证书。
+- 证据：`ci/jobs/mobile-release/job.yml` 旧 Flutter 签名流程（`if:false` 退役）；`docs/mobile-native/release-manifest.md` 签名行均为 `blocked(reason)`。
+- 关闭条件：`mobile-release` environment 配置签名 secret，apksigner/`codesign` 校验证书指纹，产物进入 release manifest 并绑定测试证据。
+
+### G7. 未产出任何 APK/AAB/IPA/xcframework（见 release-manifest）
+- 现状：所有原生二进制发布物状态为 `not-built` 或 `blocked(reason)`；本地 `cargo build` 产出的是 Linux host `target/debug/libwxlike_ffi.so`，**不是** Android ABI 产物，不计入 manifest。
+- 关闭条件：见 `release-manifest.md` 复现命令与 `acceptance-map.md` 证据。
+
+## C. 功能与运行时缺口
+
+### G8. EventSink 回调未在真机验证
+- 现状：Rust 侧有 `crates/ffi/tests/event_sink.rs`（真实 core + 回环 HTTP，`successful_dispatch_fans_result_frame_to_sink_and_poll`）；Android `CoreGateway.kt` 实现 `EventSink.onEvent` 入 Channel、IO 收集器解析，iOS `CoreGateway.swift`/`ConnectionStore.swift` 接 `onEvent`。但回调线程、扇出、销毁、背压（DROP_OLDEST）、Swift 并发隔离均未在真机/模拟器验证。
+- 证据：`apps/mobile-android/.../core/CoreGateway.kt`（`sink`/`rawFrames`/`scope.launch`）；`apps/mobile-ios/WxlikeMobile/Core/CoreGateway.swift:209-213`；`contracts/mobile/ffi-binding.md` §4。
+- 关闭条件：真机上验证事件帧到达、`poll` 与 `onEvent` 一致性、订阅/取消/销毁无泄漏与崩溃。
+
+### G9. 推送未接入（旧 B4 仍未做）
+- 现状：Rust 已导出 `WxlikeClient.registerPushToken(platform,token)`（`contracts/mobile/ffi-binding.md` §2.3），但两壳**未调用**：Android 无 FCM 依赖/`google-services.json`，iOS 无 APNs/`UNUserNotificationCenter` 注册；grep 壳源码无 `registerPushToken` 调用。
+- 证据：`grep -r registerPushToken apps/mobile-android apps/mobile-ios` 无壳侧命中；旧 `docs/mobile-acceptance.md` §6 的 FCM 步骤仍适用但未执行。
+- 关闭条件：Android FCM / iOS APNs 接入，token 上报 `POST /api/devices`，杀进程通知、点击跳转会话、前台不重复等 6.1–6.6 真机证据。
+
+### G10. 短信登录通道服务端未配置时返回 501（壳已诚实展示，非壳缺陷）
+- 现状：服务端短信适配器无凭据时 fail-closed 返回 `501 SMS_CHANNEL_NOT_CONFIGURED`；Android `LoginScreen.kt:38` 与 iOS `CoreModels.swift`/`AuthViewModel.swift`/`SmsLoginView.swift` 识别并展示原文、引导改用二维码，不降级为假验证码。
+- 证据：`apps/mobile-android/.../ui/login/LoginScreen.kt` 注释；`apps/mobile-ios/WxlikeMobile/Features/Auth/SmsLoginView.swift:50`；服务端 `server/src/providers_mount.rs` 同型 501 模式。
+- 影响：短信验证码登录在服务端开通通道前不可用；二维码登录（`qrLoginCreate/Bind/Poll/Exchange`）为当前可用路径，但同样未真机联调。
+- 关闭条件：服务端配置短信供应商凭据并完成真机验证码登录闭环。
+
+### G11. G07 生活服务 provider 无凭据返回 501 `PROVIDER_NOT_CONFIGURED`
+- 现状：`server/src/providers_mount.rs` 对生活服务供应商动作统一鉴权后，无凭据即 `501 PROVIDER_NOT_CONFIGURED`；这是服务端供应商配置缺口，不是移动端 core 阻塞，但壳若接入生活服务动作会遇到该错误。
+- 证据：`server/src/providers_mount.rs:10,50,68`（`StatusCode::NOT_IMPLEMENTED`）；`server/src/feature_apps.rs:106` 注释。
+- 关闭条件：配置真实 provider 凭据并在移动端联调对应动作（本轮不属原生壳构建收口范围）。
+
+### G12. CoreHandle token/outbox FFI 已在 Round2 补齐；壳当前仍走 WxlikeClient（双栈未收敛）
+- 现状（Round2，2026-12-07）：`CoreHandle` 已导出 `set_token(token)`/`clear_token()`（内存共享槽、不写盘，进程重启需重新注入）与 `outbox_status()/outbox_flush(limit)/outbox_retry(task_id)/outbox_drop(task_id)`（同步 FFI，`outbox_status` 返回 JSON 字符串）；`media.upload.part` 也可经 `dispatch` 路由。
+- 壳侧现状（本轮不改壳）：两壳的登录态/媒体/outbox 仍走 `WxlikeClient`（Android `WxlikeCore.kt`/`CoreRepository.kt`、iOS `WxlikeClientGateway.swift`/`ChatViewModel.swift` 调 `client.outboxStatus()`/`mediaUploadPart(...)`）；grep 壳源码**无** `setToken/clearToken/openWithSecrets/outboxFlush/outboxRetry/outboxDrop` 调用。
+- 证据：`crates/ffi/src/core_handle.rs:749,763,781,801,827,844`；`contracts/mobile/ffi-binding.md` §2.1、§6、§7.2；`node scripts/mobile/verify-bindings.mjs --check-exports` RC=0（24 项）。
+- 残留缺口：壳尚未选用 CoreHandle 鉴权/outbox；两套本地栈（CoreHandle JSON 通道 + WxlikeClient executor/outbox/cache，各自持有独立存储）的收敛是壳侧决策，需在改壳轮次处理（或在 ADR-30 正式接受双栈）。**壳可选用 CoreHandle `set_token`/`outbox_*`，当前仍走 WxlikeClient。**
+- 关闭条件（壳侧）：壳切换到 CoreHandle token/outbox 并在真机验证，或在 ADR 中正式记录双栈长期并存。
+
+### G13. FFI 密钥注入入口已补齐（open_with_secrets）；OS 级 Keystore/Keychain 壳侧实现与真机验证仍缺
+- 现状（Round2）：`CoreHandle::open_with_secrets(config_json, secrets_json)` 已导出（Kotlin `openWithSecrets` / Swift `openWithSecrets`），走内存 `MemSecrets`、不落 `secrets.tsv`；`CoreHandle::open` 仍回退到 `FileSecrets`（`secrets.tsv`，Unix 0600）并在 stderr 警告"仅开发"。
+- 壳侧现状（本轮不改壳）：iOS `Support/KeychainStore.swift` 仅存壳侧 URL/deviceId，**不是** Rust core secrets 后端；Android 壳配置走 `SharedPreferences`/`ServerConfig`，未见 Keystore 加密；两壳均未调用 `openWithSecrets`。
+- 证据：`crates/ffi/src/core_handle.rs:630`（`open_with_secrets`）、`:278,292,411`（MemSecrets 注入）；`contracts/mobile/ffi-binding.md` §2.1、§7.7；`--check-exports` 含 `open_with_secrets`。
+- 残留缺口：Android Keystore / iOS Keychain 的存取与首次生成 `cache-key`（64-hex，须持久化并每次启动注入，否则加密缓存重启不可解密）属壳侧实现，不在 `crates/ffi` 域；`ci/jobs/policy/known-gaps.json` `SECRETS-OS-BACKED` 仍 open。
+- 关闭条件：壳实现 OS 密钥后端并经 `open_with_secrets` 注入，测试证明密钥落 OS 存储而非 `secrets.tsv`，且真机验证重启可解密。
+
+### G14. 媒体分片上传 FFI/路由已就绪，真机全链路与图片回读渲染未验证
+- 现状（Round2）：`media.upload.part` 已注册进 `crates/cmd` catalog（当前 51 条之一，见 `docs/ai-command-surface.md` §十七），并经 `CoreHandle.dispatch` 路由到 `PUT .../chunks`（原始字节 body + `x-chunk-sha256`；`crates/ffi/tests/round2_gaps.rs::media_upload_part_routed_over_loopback` 回环测试通过）。类型化分片 API 在 `WxlikeClient.mediaUploadPart`（Kotlin/Swift `mediaUploadPart`），两壳已调用（Android `CoreRepository.kt:93`、iOS `ChatViewModel.swift:146`/`WxlikeClientGateway.swift:299`）。`media.blob.get` 仍仅经类型化 `WxlikeClient.mediaBlobGet` 可达（不经 `CoreHandle.dispatch`）。
+- 残留缺口：分片上传→服务端落库→`mediaBlobGet` 回读→图片渲染的真机/服务端联调未做；iOS `ImagePicking.swift`/`ImageMessageView.swift`、Android `ImageHasher.kt` 仅静态存在。
+- 证据：`contracts/mobile/ffi-binding.md` §2.3、§7.8、§8；`docs/ai-command-surface.md` §十七；`node scripts/mobile/verify-bindings.mjs` RC=0（`media.upload.part` action 与 `mediaUploadPart` 方法均命中）。
+- 关闭条件：真机选图→分片上传→服务端落库→回读渲染全链路证据。
+
+### G15. 连接生命周期/自动重连与实时到达未在真机证实
+- 现状：iOS `Features/Connection/ConnectionStore.swift` 有 `reconnect` 封装与 `ConnectionStatusBar`，Android 有 `ui/components/ConnectionStatusBar.kt` 与 `CoreGateway` 帧派生连接态；但移动端无 QUIC/WS 长连接（沿用旧结论：`crates/net` hub 与 axum 同 crate，链入手机等于装 web server），实时性依赖 EventSink/poll + 推送（G9 未接）。网络恢复后 outbox 自动补发的触发源在旧 Flutter 验收中即为缺口（旧 §0.5 缺陷 3），新壳未见经真机验证的自动泵。
+- 证据：`apps/mobile-ios/.../Features/Connection/ConnectionStore.swift:106`；`apps/mobile-android/.../ui/components/OutboxPanel.kt`；旧 `docs/mobile-acceptance.md` §0.5/§3。
+- 关闭条件：真机切网/弱网/后台测试证明状态条、outbox 补发与事件到达符合 `acceptance-map.md` §3/§5。
+
+## D. CI 与台账口径
+
+### G16. 新 CI job 非必过，缺 SDK 时 skip 而非 success
+- 现状：`mobile-android`/`mobile-ios` 未加入 `required-checks.json`、不在 `gate.needs`；Android 缺 NDK/wrapper、iOS 非 macOS/缺 Xcode 时 step 级 skip 并写 `GITHUB_STEP_SUMMARY` 原因，job 结论为绿但**不代表构建成功**。
+- 证据：`ci/jobs/mobile-android/job.yml`、`ci/jobs/mobile-ios/job.yml` 头注释与 gap 步骤；`ci/jobs/policy/required-checks.json`（无新 job）。
+- 关闭条件：满足 job 头注释的进门禁条件后，再加入 required-checks 与 `gate.needs`，并移除 skip 分支。
+
+### G17. 路径选路未登记新壳目录（当前 fail-safe 全量 tier）
+- 现状：`ci/jobs/policy/paths.json` 未登记 `apps/mobile-android`、`apps/mobile-ios`；改动这些目录会走 fail-safe full tier。新 job 不进门禁，暂不影响合并，但进门禁前应补路径映射。
+- 证据：`ci/jobs/policy/paths.json`（无两壳条目）；`ci/jobs/build/select` 选路逻辑。
+- 关闭条件：登记两壳路径到 mobile 选路标志，并由 `test_ci.py` 选路测试覆盖。
+
+### G18. 旧支持文档文案与新壳源码现状存在时间差
+- 现状：`docs/mobile-support.md` 仍写"原生 iOS/Android 壳尚未落地：`apps/mobile-ios` 不存在"，而本轮并行代理已创建两壳源码（未跟踪）。该文件被 `ci/jobs/tests/test_mobile_support.py` 钉死 `unsupported`/`不产出 APK/AAB/IPA`/`不得写成发布证据` 文案，本轮**不改**它；当前事实以本目录与 `release-manifest.md` 为准（源码已在，但仍 unsupported、无产物）。
+- 关闭条件：原生壳满足 `docs/mobile-support.md`「重新支持的条件」后，统一更新该文件与 `mobile-support.json`（由 G13/发布流程处理）。
+
+## 附：本轮已验证（非缺口）
+
+- `cargo build -p wxlike-ffi --features bindgen` + `bash crates/ffi/regenerate.sh debug` 在本机 exit 0，生成 Kotlin/Swift 绑定（Round2：kt 5296 行 / swift 4475 行 / h 1109 行）。
+- `node scripts/mobile/verify-bindings.mjs` 完整跑通（含构建/生成）RC=0：43 壳文件、527 个 cmd action、10 个派发 action、58 个类型、101 个方法全部命中（详见 `acceptance-map.md` 与汇报）。
+- `node scripts/mobile/verify-bindings.mjs --check-exports` RC=0：Round2 关键导出（`set_token/clear_token/open_with_secrets/outbox_*/media_upload_part/OutboxSummary`）在 Kotlin/Swift 绑定中均存在；`--self-test` 7 项断言通过。
+- `docs/ai-command-surface.md` 计数同步为 51 条命令 + 4 个元工具 = 55 个 MCP tools（补 `media.upload.part` 与 §十七清单），`ci.jobs.tests.test_docs_truth` 绿。
+- 两壳源码目录只读扫描，未被本轮修改；未 commit/push/reset。

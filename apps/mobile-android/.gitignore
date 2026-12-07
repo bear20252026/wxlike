@@ -1,0 +1,14 @@
+# Gradle / Android 构建产物
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# cargo-ndk 产出的原生库（由 scripts/build-rust.sh 生成，不提交二进制）
+app/src/main/jniLibs/**/*.so
+app/src/main/jniLibs/**/*.a
+
+# 生成的 UniFFI 绑定在仓库根 crates/ffi/generated/（gitignored），不在本目录

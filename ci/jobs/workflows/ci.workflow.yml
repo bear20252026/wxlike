@@ -35,6 +35,8 @@ x-wxlike-fragments:
   - audit
   - server
   - mobile
+  - mobile-android
+  - mobile-ios
   - desktop
   - e2e
   - performance

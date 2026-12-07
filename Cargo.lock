@@ -6895,6 +6895,7 @@ name = "wxlike-client-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chacha20poly1305 0.10.1",
  "hex",
  "serde",
@@ -7086,6 +7087,7 @@ name = "wxlike-ffi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "rusqlite",
  "serde",
  "serde_json",

@@ -1,0 +1,82 @@
+# XcodeGen 工程描述：iOS 原生壳（替代已退役的 Flutter 壳 apps/mobile）。
+#
+# 生成工程：
+#   brew install xcodegen
+#   cd apps/mobile-ios && xcodegen generate
+#   open WxlikeMobile.xcodeproj
+#
+# 前置（顺序见 README.md）：
+#   1. bash crates/ffi/regenerate.sh            # 生成 crates/ffi/generated/swift（gitignored）
+#   2. bash apps/mobile-ios/scripts/build-rust.sh release
+#   3. bash apps/mobile-ios/scripts/make-xcframework.sh
+#
+# 本文件只描述工程，不提交生成的 .xcodeproj / .xcframework（见 .gitignore）。
+name: WxlikeMobile
+
+options:
+  bundleIdPrefix: com.wxlike
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+  xcodeVersion: "15.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    SDKROOT: iphoneos
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_PREVIEWS: YES
+    # UniFFI 生成的 Swift 绑定通过 `import wxlike_ffiFFI` 引用 C 模块；
+    # 该模块由 make-xcframework.sh 产出的 wxlike_ffi.xcframework 提供。
+    SWIFT_INCLUDE_PATHS:
+      - "$(SRCROOT)/../../crates/ffi/generated/swift"
+    HEADER_SEARCH_PATHS:
+      - "$(SRCROOT)/../../crates/ffi/generated/swift"
+    # 静态库切片由 xcframework 链接；Rust 静态库自带 std，通常无需额外 -lc++。
+    # 若链接期报 C++ 符号缺失，再在 Xcode Build Settings 补 OTHER_LDFLAGS = -lc++。
+    OTHER_LDFLAGS: ""
+
+targets:
+  WxlikeMobile:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      # 应用自身源码
+      - path: WxlikeMobile
+      # UniFFI 官方 Swift 后端生成物（gitignored；缺失时 xcodegen 不报错，
+      # 但编译会失败——先跑 regenerate.sh）。只把 .swift 编入 target，
+      # C 头/modulemap 由 xcframework 的 Headers 提供。
+      - path: ../../crates/ffi/generated/swift/wxlike_ffi.swift
+        optional: true
+        buildPhase: sources
+    info:
+      path: WxlikeMobile/Resources/Info.plist
+      # Info.plist 由仓库内手写文件提供（含真实权限文案），XcodeGen 不覆盖。
+      generate: false
+    frameworks:
+      # make-xcframework.sh 产物；缺失时 xcodegen 仍可生成工程，
+      # 但链接阶段会失败（这是预期的：先跑脚本，不伪造 xcframework）。
+      - path: Frameworks/wxlike_ffi.xcframework
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: WxlikeMobile
+        PRODUCT_BUNDLE_IDENTIFIER: com.wxlike.mobile
+        INFOPLIST_FILE: WxlikeMobile/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        # 签名：本机没有团队证书时先保持 Automatic，Xcode 打开后在
+        # Signing & Capabilities 选择 Team；真机/签名未在本 Linux 环境验证。
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGNING_ALLOWED: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_EMIT_LOC_STRINGS: YES
+
+# 说明：
+# - 不声明 AppIcon / 启动屏资源：本壳不伪造图标与截图，Xcode 打开后可自行添加。
+# - 若 XcodeGen 对 optional 外部源路径或 xcframework 引用报错，可改为在 Xcode
+#   里手动 Add Files：把 crates/ffi/generated/swift/wxlike_ffi.swift 加入 target，
+#   并把 Frameworks/wxlike_ffi.xcframework 拖入 Frameworks, Libraries, and Embedded Content
+#   （静态库选择 Do Not Embed）。步骤见 README.md「Xcode 手动接入兜底」。

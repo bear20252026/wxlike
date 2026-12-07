@@ -1,0 +1,123 @@
+jobs:
+  # 原生 iOS 壳（apps/mobile-ios，Swift + XcodeGen）的**非阻断**构建/契约作业。
+  #
+  # 为什么现在不进门禁（required-checks.json / gate）：
+  #   1. 壳工程只有 project.yml（XcodeGen 描述），尚未生成 .xcodeproj，也没有
+  #      Package.swift；`xcodebuild`/`swift build` 目前无工程可构建；
+  #   2. wxlike_ffi.xcframework 未产出（需 macOS + Xcode + iOS rust targets），
+  #      未签名、未产 IPA（见 docs/mobile-native/release-manifest.md）；
+  #   3. EventSink 回调、XCFramework 链接、真机安装均未验证。
+  # 因此本作业**不加入** required-checks.json，gate.py 不评估它。
+  #
+  # runner 选择（刻意）：当前 runs-on: ubuntu-latest。绑定生成与 verify-bindings
+  # 是跨平台步骤，在 Linux 上真实执行；xcodebuild / swift build / xcframework 打包
+  # 仅在 preflight 判定为 macOS + Xcode + 工程齐备时才跑，非 macOS 走 step 级
+  # skip + GITHUB_STEP_SUMMARY 原因记录，绝不伪造 .xcframework/IPA。
+  # 当 iOS 壳具备可构建工程后，把 runs-on 改为 macos-latest（或新增 macos 变体），
+  # 同一批 guarded 步骤即变为真实构建；届时再按下面条件申请进门禁。
+  #
+  # 什么条件后进门禁：
+  #   - macos runner 上 build-rust.sh + make-xcframework.sh 真实产出
+  #     apps/mobile-ios/Frameworks/wxlike_ffi.xcframework（device+simulator 切片）；
+  #   - `xcodegen generate` + `xcodebuild build CODE_SIGNING_ALLOWED=NO` 通过；
+  #   - verify-bindings.mjs 稳定 PASS；
+  #   - 真机/模拟器完成登录、会话、消息与 EventSink 回调验证（acceptance-map.md）；
+  #   - 签名链（Apple 证书 + provisioning profile secret）接入，IPA 进入 manifest。
+  mobile-ios:
+    name: mobile-ios (native Swift shell, non-blocking)
+    needs: [select]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Rust toolchain (host, for binding generation)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          key: ${{ runner.os }}-mobile-ios-${{ env.RUSTUP_TOOLCHAIN }}
+      - name: Generate UniFFI Swift/Kotlin bindings (debug, gitignored)
+        shell: bash
+        run: bash crates/ffi/regenerate.sh debug
+      - name: Verify shell↔core contract (actions / FFI types / core methods)
+        shell: bash
+        run: node scripts/mobile/verify-bindings.mjs --skip-build
+      - name: Install iOS Rust targets (macOS only)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      - name: iOS macOS/Xcode/project preflight
+        id: preflight
+        shell: bash
+        run: |
+          ready=1
+          missing=()
+          if [ "$(uname -s)" != "Darwin" ]; then
+            ready=0
+            missing+=("runner OS=$(uname -s)；xcodebuild/swift build/xcframework 仅能在 macOS 执行")
+          fi
+          if ! command -v xcodebuild >/dev/null 2>&1; then
+            ready=0
+            missing+=("xcodebuild（安装 Xcode 并 xcode-select -s /Applications/Xcode.app）")
+          fi
+          if [ ! -d apps/mobile-ios ]; then
+            ready=0
+            missing+=("apps/mobile-ios 壳工程目录缺失")
+          fi
+          if [ "$(uname -s)" = "Darwin" ]; then
+            if ! ls apps/mobile-ios/*.xcodeproj >/dev/null 2>&1 && ! command -v xcodegen >/dev/null 2>&1; then
+              ready=0
+              missing+=("Xcode 工程缺失：apps/mobile-ios/project.yml 存在但无 .xcodeproj，且无 xcodegen（先 brew install xcodegen && xcodegen generate）")
+            fi
+            for t in aarch64-apple-ios aarch64-apple-ios-sim; do
+              if ! rustup target list --installed 2>/dev/null | grep -q "^$t$"; then
+                ready=0
+                missing+=("rust target $t（rustup target add $t）")
+              fi
+            done
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "missing=${missing[*]:-}" >> "$GITHUB_OUTPUT"
+          echo "iOS preflight ready=$ready; missing=${missing[*]:-none}"
+      - name: Build iOS static libs and package wxlike_ffi.xcframework
+        if: steps.preflight.outputs.ready == '1'
+        shell: bash
+        run: |
+          bash apps/mobile-ios/scripts/build-rust.sh debug
+          bash apps/mobile-ios/scripts/make-xcframework.sh debug
+      - name: swift build (SwiftPM only when Package.swift exists)
+        if: steps.preflight.outputs.ready == '1'
+        shell: bash
+        run: |
+          if [ -f apps/mobile-ios/Package.swift ]; then
+            swift build --package-path apps/mobile-ios
+          else
+            echo "SKIP swift build: apps/mobile-ios/Package.swift 不存在；该壳走 XcodeGen + xcodebuild，而非 SwiftPM。"
+          fi
+      - name: Build debug iOS app without signing (xcodebuild)
+        if: steps.preflight.outputs.ready == '1'
+        shell: bash
+        run: |
+          (cd apps/mobile-ios && xcodegen generate)
+          xcodebuild -project apps/mobile-ios/WxlikeMobile.xcodeproj \
+            -scheme WxlikeMobile -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Record honest skip when iOS macOS inputs are absent
+        if: steps.preflight.outputs.ready != '1'
+        shell: bash
+        run: |
+          {
+            echo "### mobile-ios: macOS build steps SKIPPED (not a success)"
+            echo "- preflight ready: ${{ steps.preflight.outputs.ready }}"
+            echo "- missing: ${{ steps.preflight.outputs.missing }}"
+            echo "- xcodebuild / swift build / xcframework / IPA are NOT produced by a skipped step."
+            echo "- Status tracked in docs/mobile-native/release-manifest.md; contract verification ran above."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::mobile-ios native build skipped (non-macOS or missing Xcode/project); this is NOT a built IPA/xcframework."

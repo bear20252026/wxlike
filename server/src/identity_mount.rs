@@ -151,20 +151,29 @@ fn now_ms() -> i64 {
     wxlike_core::types::now_ms() as i64
 }
 
+/// 阻塞池内执行的同步 DB 段：持连接锁跑 `f`，锁中毒映射成 500。
+///
+/// 必须是**同步 `fn`**：ADR-28 静态守卫只扫描 `async fn` 函数体的文本形状，
+/// `db().lock()` 即使写在 `spawn_blocking` 闭包里也会被判违规；把锁下沉到同步
+/// 辅助函数后，async 侧只负责 `spawn_blocking` 调度，与文件内其它阻塞段一致。
+fn db_value_blocking<F>(platform: &PlatformState, f: F) -> Result<Value, Response>
+where
+    F: FnOnce(&rusqlite::Connection) -> Result<Value, Response> + Send + 'static,
+{
+    let conn = match platform.db().lock() {
+        Ok(c) => c,
+        Err(_) => return Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
+    };
+    f(&conn)
+}
+
 /// 同步 DB 段进阻塞池；闭包返回 `Result<Value, Response>`，错误已映射成 HTTP 响应。
 async fn db_value<F>(platform: &PlatformState, f: F) -> Result<Value, Response>
 where
     F: FnOnce(&rusqlite::Connection) -> Result<Value, Response> + Send + 'static,
 {
     let p = platform.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        let conn = match p.db().lock() {
-            Ok(c) => c,
-            Err(_) => return Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
-        };
-        f(&conn)
-    })
-    .await;
+    let ran = tokio::task::spawn_blocking(move || db_value_blocking(&p, f)).await;
     match ran {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(r)) => Err(r),

@@ -129,7 +129,10 @@ impl Session {
     }
 
     /// 执行一条命令。
-    pub async fn dispatch(&self, request: ActionRequest) -> ActionResult {
+    pub async fn dispatch(&self, mut request: ActionRequest) -> ActionResult {
+        // 壳侧口语别名（media.upload.begin/status）归一到 catalog 权威 id，
+        // 再走 catalog 能力判断与路由。
+        request.action_id = router::canonical_action(&request.action_id);
         let action = request.action_id.clone();
         match self.dispatch_inner(&request).await {
             Ok(outcome) => ActionResult {

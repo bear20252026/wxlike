@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 
 use wxlike_ffi::{CoreHandle, EventSink, WxlikeError};
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn config(dir: &Path) -> String {
     serde_json::json!({
         "base_url": "http://127.0.0.1:1",
@@ -158,6 +161,67 @@ fn slow_sink_does_not_block_dispatch() {
         start.elapsed() < Duration::from_millis(500),
         "dispatch 不该被慢回调反向阻塞：{:?}",
         start.elapsed()
+    );
+    handle.dispose();
+}
+
+/// 真实 core + 真实回环 HTTP 的**成功路径**：`me.info` 经 NativeCore 路由到
+/// `GET /api/me`，服务端 200 回 `{user_id}`，worker 产出 `kind=result` 帧，
+/// 既推给 EventSink，也进 poll 兜底队列（扇出）。不是 mock 回调、不是死地址错误帧。
+#[test]
+fn successful_dispatch_fans_result_frame_to_sink_and_poll() {
+    let server = support::FakeHttp::start(r#"{"user_id":"u-1","server":"http://127.0.0.1:1"}"#);
+    let dir = tempfile::tempdir().expect("临时目录");
+    let config = serde_json::json!({
+        "base_url": server.url(),
+        "data_dir": dir.path().to_string_lossy(),
+    })
+    .to_string();
+    let handle = CoreHandle::open(config).expect("打开核心");
+    let sink = Arc::new(CollectingSink::default());
+    handle
+        .subscribe(Box::new(ArcSink(sink.clone())))
+        .expect("注册回调");
+
+    handle.dispatch(request("d3-ok")).expect("投递");
+
+    // 回调在专用分发线程上触发：等到 sink 收到成功 result 帧。
+    let got = wait_until(Duration::from_secs(8), || {
+        sink.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.contains("\"kind\":\"result\"") && e.contains("\"status\":\"ok\""))
+    });
+    assert!(got, "EventSink 应收到成功 result 帧：{:?}", sink.events.lock().unwrap());
+
+    let events = sink.events.lock().unwrap();
+    let frame_text = events
+        .iter()
+        .find(|e| e.contains("\"kind\":\"result\""))
+        .expect("result 帧");
+    let frame: serde_json::Value = serde_json::from_str(frame_text).expect("帧是合法 JSON");
+    assert_eq!(frame["kind"], "result");
+    assert_eq!(frame["request_id"].as_str().unwrap().starts_with("req-"), true);
+    assert_eq!(frame["action_id"], "me.info");
+    assert_eq!(frame["status"], "ok");
+    assert_eq!(frame["data"]["user_id"], "u-1");
+    // 成功帧不应带 error 字段。
+    assert!(frame.get("error").is_none(), "成功帧不应有 error：{frame}");
+    drop(events);
+
+    // 扇出而非替换：poll 兜底队列里同一条结果也能取到。
+    let batch = handle.poll(3_000);
+    assert!(
+        batch.contains("\"kind\":\"result\"") && batch.contains("\"status\":\"ok\""),
+        "poll 兜底应仍有成功 result 帧：{batch}"
+    );
+
+    // 请求真的经 NativeCore 发到了回环服务（不是本地伪造成功）。
+    let paths = server.hit_paths();
+    assert!(
+        paths.iter().any(|p| p.contains("/api/me")),
+        "应真实命中 GET /api/me，实际：{paths:?}"
     );
     handle.dispose();
 }

@@ -828,6 +828,117 @@ jobs:
         echo "This is tracked as MOBILE-DEVICE-EVIDENCE; open, but no longer release-blocking since 2026-11-05." >&2
 
         '
+  mobile-android:
+    name: mobile-android (native Kotlin shell, non-blocking)
+    needs:
+    - select
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: '22'
+    - name: Rust toolchain + Android targets
+      shell: bash
+      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+        rustup default "$RUSTUP_TOOLCHAIN"
+
+        rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+        '
+    - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91
+      with:
+        tool: cargo-ndk
+    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+      with:
+        add-rust-environment-hash-key: false
+        key: ${{ runner.os }}-mobile-android-${{ env.RUSTUP_TOOLCHAIN }}
+    - name: Generate UniFFI Kotlin/Swift bindings (debug, gitignored)
+      shell: bash
+      run: bash crates/ffi/regenerate.sh debug
+    - name: Verify shell↔core contract (actions / FFI types / core methods)
+      shell: bash
+      run: node scripts/mobile/verify-bindings.mjs --skip-build
+    - name: Android NDK/SDK + Gradle preflight
+      id: preflight
+      shell: bash
+      run: "out=\"$(bash scripts/mobile/build-android-so.sh --preflight)\"\necho \"$out\"\nfor key in so_ready so_missing gradle_ready gradle_missing; do\n  value=\"$(printf '%s\\n' \"$out\" | sed -n \"s/^${key}=//p\")\"\n  echo \"${key}=${value}\" >> \"$GITHUB_OUTPUT\"\ndone\n"
+    - name: Cross-compile libwxlike_ffi.so (arm64-v8a / armeabi-v7a / x86_64)
+      if: steps.preflight.outputs.so_ready == '1'
+      shell: bash
+      run: bash scripts/mobile/build-android-so.sh
+    - name: Assemble debug APK via Gradle wrapper
+      if: steps.preflight.outputs.gradle_ready == '1'
+      shell: bash
+      working-directory: apps/mobile-android
+      run: ./gradlew assembleDebug
+    - name: Record honest skip when Android build inputs are absent
+      if: steps.preflight.outputs.so_ready != '1' || steps.preflight.outputs.gradle_ready != '1'
+      shell: bash
+      run: "{\n  echo \"### mobile-android: native build steps SKIPPED (not a success)\"\n  echo \"- cargo-ndk .so ready: ${{ steps.preflight.outputs.so_ready }}; missing: ${{ steps.preflight.outputs.so_missing }}\"\n  echo \"- gradle assembleDebug ready: ${{ steps.preflight.outputs.gradle_ready }}; missing: ${{ steps.preflight.outputs.gradle_missing }}\"\n  echo \"- A skipped step produces NO .so/APK/AAB; status is tracked in docs/mobile-native/release-manifest.md.\"\n  echo \"- Contract verification (verify-bindings) still ran above and is the Linux-runnable evidence.\"\n} >> \"$GITHUB_STEP_SUMMARY\"\necho \"::warning::mobile-android native packaging skipped (missing inputs); this is NOT a built APK.\"\n"
+  mobile-ios:
+    name: mobile-ios (native Swift shell, non-blocking)
+    needs:
+    - select
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: '22'
+    - name: Rust toolchain (host, for binding generation)
+      shell: bash
+      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+        rustup default "$RUSTUP_TOOLCHAIN"
+
+        '
+    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+      with:
+        add-rust-environment-hash-key: false
+        key: ${{ runner.os }}-mobile-ios-${{ env.RUSTUP_TOOLCHAIN }}
+    - name: Generate UniFFI Swift/Kotlin bindings (debug, gitignored)
+      shell: bash
+      run: bash crates/ffi/regenerate.sh debug
+    - name: Verify shell↔core contract (actions / FFI types / core methods)
+      shell: bash
+      run: node scripts/mobile/verify-bindings.mjs --skip-build
+    - name: Install iOS Rust targets (macOS only)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+    - name: iOS macOS/Xcode/project preflight
+      id: preflight
+      shell: bash
+      run: "ready=1\nmissing=()\nif [ \"$(uname -s)\" != \"Darwin\" ]; then\n  ready=0\n  missing+=(\"runner OS=$(uname -s)；xcodebuild/swift build/xcframework 仅能在 macOS 执行\")\nfi\nif ! command -v xcodebuild >/dev/null 2>&1; then\n  ready=0\n  missing+=(\"xcodebuild（安装 Xcode 并 xcode-select -s /Applications/Xcode.app）\")\nfi\nif [ ! -d apps/mobile-ios ]; then\n  ready=0\n  missing+=(\"apps/mobile-ios 壳工程目录缺失\")\nfi\nif [ \"$(uname -s)\" = \"Darwin\" ]; then\n  if ! ls apps/mobile-ios/*.xcodeproj >/dev/null 2>&1 && ! command -v xcodegen >/dev/null 2>&1; then\n    ready=0\n    missing+=(\"Xcode 工程缺失：apps/mobile-ios/project.yml 存在但无 .xcodeproj，且无 xcodegen（先 brew install xcodegen && xcodegen generate）\")\n  fi\n  for t in aarch64-apple-ios aarch64-apple-ios-sim; do\n    if ! rustup target list --installed 2>/dev/null | grep -q \"^$t$\"; then\n      ready=0\n      missing+=(\"rust target $t（rustup target add $t）\")\n    fi\n  done\nfi\necho \"ready=$ready\" >> \"$GITHUB_OUTPUT\"\necho \"missing=${missing[*]:-}\" >> \"$GITHUB_OUTPUT\"\necho \"iOS preflight ready=$ready; missing=${missing[*]:-none}\"\n"
+    - name: Build iOS static libs and package wxlike_ffi.xcframework
+      if: steps.preflight.outputs.ready == '1'
+      shell: bash
+      run: 'bash apps/mobile-ios/scripts/build-rust.sh debug
+
+        bash apps/mobile-ios/scripts/make-xcframework.sh debug
+
+        '
+    - name: swift build (SwiftPM only when Package.swift exists)
+      if: steps.preflight.outputs.ready == '1'
+      shell: bash
+      run: "if [ -f apps/mobile-ios/Package.swift ]; then\n  swift build --package-path apps/mobile-ios\nelse\n  echo \"SKIP swift build: apps/mobile-ios/Package.swift 不存在；该壳走 XcodeGen + xcodebuild，而非 SwiftPM。\"\nfi\n"
+    - name: Build debug iOS app without signing (xcodebuild)
+      if: steps.preflight.outputs.ready == '1'
+      shell: bash
+      run: "(cd apps/mobile-ios && xcodegen generate)\nxcodebuild -project apps/mobile-ios/WxlikeMobile.xcodeproj \\\n  -scheme WxlikeMobile -destination 'generic/platform=iOS' \\\n  CODE_SIGNING_ALLOWED=NO build\n"
+    - name: Record honest skip when iOS macOS inputs are absent
+      if: steps.preflight.outputs.ready != '1'
+      shell: bash
+      run: "{\n  echo \"### mobile-ios: macOS build steps SKIPPED (not a success)\"\n  echo \"- preflight ready: ${{ steps.preflight.outputs.ready }}\"\n  echo \"- missing: ${{ steps.preflight.outputs.missing }}\"\n  echo \"- xcodebuild / swift build / xcframework / IPA are NOT produced by a skipped step.\"\n  echo \"- Status tracked in docs/mobile-native/release-manifest.md; contract verification ran above.\"\n} >> \"$GITHUB_STEP_SUMMARY\"\necho \"::warning::mobile-ios native build skipped (non-macOS or missing Xcode/project); this is NOT a built IPA/xcframework.\"\n"
   desktop:
     name: desktop
     needs:

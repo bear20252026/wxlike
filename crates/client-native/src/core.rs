@@ -327,6 +327,62 @@ impl NativeCore {
         Ok(rows.len())
     }
 
+    /// 读取 outbox 全部记录（含退避/搁置），供 FFI 状态展示。
+    ///
+    /// 用 `i64::MAX` 作为 now：`due_outbox` 的 SQL 是 `next_attempt_at <= now`，
+    /// 这样连被退避到很远未来的记录也能列出（状态面板要看到全部待发）。
+    ///
+    /// # Errors
+    /// 读本地存储失败。
+    pub async fn outbox_status(
+        &self,
+    ) -> Result<Vec<wxlike_client_core::ports::OutboxRecord>, DomainError> {
+        use wxlike_client_core::ports::LocalStore as _;
+        self.store
+            .due_outbox(i64::MAX, u32::MAX)
+            .await
+            .map_err(|err| DomainError::unavailable(err.to_string()))
+    }
+
+    /// 立刻补发一轮 outbox。
+    ///
+    /// # Errors
+    /// 补发过程中的存储/会话错误（单条发送失败仍计入 `PumpReport`，不抛）。
+    pub async fn outbox_flush(&self, limit: u32) -> Result<PumpReport, DomainError> {
+        self.session.pump(limit).await
+    }
+
+    /// 手动重试一条 outbox 记录（重置重试预算）。
+    ///
+    /// # Errors
+    /// 键非法或存储错误。
+    pub async fn outbox_retry(&self, key: &str) -> Result<bool, DomainError> {
+        self.session.retry_outbox(key).await
+    }
+
+    /// 从 outbox 删除一条记录（不发送）。返回是否存在并已删除。
+    ///
+    /// # Errors
+    /// 键非法或存储删除失败。
+    pub async fn outbox_drop(&self, key: &str) -> Result<bool, DomainError> {
+        use wxlike_client_core::ports::LocalStore as _;
+        let idem = wxlike_types::IdempotencyKey::parse(key)
+            .map_err(|err| DomainError::invalid_field("task_id", format!("非法幂等键：{err}")))?;
+        let all = self
+            .store
+            .due_outbox(i64::MAX, u32::MAX)
+            .await
+            .map_err(|err| DomainError::unavailable(err.to_string()))?;
+        let exists = all.iter().any(|row| row.idempotency_key.as_str() == key);
+        if exists {
+            self.store
+                .mark_outbox_done(&idem)
+                .await
+                .map_err(|err| DomainError::unavailable(err.to_string()))?;
+        }
+        Ok(exists)
+    }
+
     /// 退出：停补发、取消订阅、释放锁。幂等。
     pub fn shutdown(&self) {
         if let Some(handle) = self.pump.lock().unwrap_or_else(|e| e.into_inner()).take() {

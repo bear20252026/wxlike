@@ -11,6 +11,9 @@ use std::path::Path;
 
 use wxlike_ffi::{CoreHandle, WxlikeError};
 
+#[path = "support/mod.rs"]
+mod support;
+
 fn config(dir: &Path) -> String {
     serde_json::json!({
         "base_url": "http://127.0.0.1:1",
@@ -132,5 +135,44 @@ fn error_frame_carries_canonical_domain_error() {
         frame.get("payload").is_none(),
         "不应再有 payload 包裹：{frame}"
     );
+    handle.dispose();
+}
+
+/// 真实 core 成功路径（无 EventSink）：dispatch 后 poll 拿到 `kind=result` /
+/// `status=ok` 的规范 ActionResult 帧，数据来自回环 HTTP 服务，不是 mock。
+#[test]
+fn dispatch_success_poll_returns_result_frame() {
+    let server = support::FakeHttp::start(r#"{"user_id":"u-2"}"#);
+    let dir = tempfile::tempdir().expect("临时目录");
+    let config = serde_json::json!({
+        "base_url": server.url(),
+        "data_dir": dir.path().to_string_lossy(),
+    })
+    .to_string();
+    let handle = CoreHandle::open(config).expect("打开");
+
+    let request = serde_json::json!({
+        "action_id": "me.info",
+        "params": {},
+        "trace_id": "t-ok",
+        "contract": "1.0",
+    })
+    .to_string();
+    let request_id = handle.dispatch(request).expect("投递");
+    assert!(request_id.starts_with("req-"));
+
+    let batch = handle.poll(8_000);
+    let frames: Vec<serde_json::Value> = serde_json::from_str(&batch).expect("帧数组");
+    let result = frames
+        .iter()
+        .find(|f| f["kind"] == "result")
+        .expect("应有 result 帧");
+    assert_eq!(result["action_id"], "me.info");
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["data"]["user_id"], "u-2");
+    assert_eq!(result["request_id"].as_str().unwrap(), request_id);
+
+    let paths = server.hit_paths();
+    assert!(paths.iter().any(|p| p.contains("/api/me")), "实际命中：{paths:?}");
     handle.dispose();
 }

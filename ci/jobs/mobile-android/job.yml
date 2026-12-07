@@ -1,0 +1,87 @@
+jobs:
+  # 原生 Android 壳（apps/mobile-android，Kotlin + Compose）的**非阻断**构建/契约作业。
+  #
+  # 为什么现在不进门禁（required-checks.json / gate）：
+  #   1. 壳工程仍在并行创建：Gradle wrapper（gradlew/gradle-wrapper.jar）尚未提交，
+  #      `./gradlew assembleDebug` 目前无法在干净 runner 上真实跑通；
+  #   2. 尚未在真机/模拟器安装运行，EventSink 回调、JNA 加载、ABI 打包均未验证；
+  #   3. 未签名、未产出 APK/AAB（见 docs/mobile-native/release-manifest.md）。
+  # 因此本作业**不加入** ci/jobs/policy/required-checks.json，gate.py 不评估它；
+  # 它只做 Linux 上可诚实执行的部分（绑定生成、契约校验、cargo-ndk 交叉编译），
+  # 缺 SDK/NDK/wrapper 时走 step 级 skip + GITHUB_STEP_SUMMARY 原因记录，绝不标成
+  # “APK 构建成功”。
+  #
+  # 什么条件后进门禁（满足后再改 required-checks.json + gate.needs，并移除本注释）：
+  #   - apps/mobile-android 提交可复现的 Gradle wrapper，`assembleDebug` 在 ubuntu
+  #     runner 真实通过且产物含三 ABI libwxlike_ffi.so；
+  #   - verify-bindings.mjs 在 CI 稳定 PASS；
+  #   - 至少一台真机/模拟器完成登录、会话、消息收发与 EventSink 回调验证（证据入
+  #     docs/mobile-native/acceptance-map.md）；
+  #   - release 签名链（keystore secret + apksigner 校验）接入，APK/AAB 进入 manifest。
+  mobile-android:
+    name: mobile-android (native Kotlin shell, non-blocking)
+    needs: [select]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # 与旧 ci/jobs/mobile/job.yml 同一口径：runner 上 $ANDROID_HOME 显式指向预装 SDK。
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Rust toolchain + Android targets
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          key: ${{ runner.os }}-mobile-android-${{ env.RUSTUP_TOOLCHAIN }}
+      - name: Generate UniFFI Kotlin/Swift bindings (debug, gitignored)
+        shell: bash
+        run: bash crates/ffi/regenerate.sh debug
+      - name: Verify shell↔core contract (actions / FFI types / core methods)
+        shell: bash
+        # 绑定已由上一步生成，这里用 --skip-build 只做静态交叉校验；
+        # 本地默认（不带 --skip-build）会先跑 cargo build + regenerate。
+        run: node scripts/mobile/verify-bindings.mjs --skip-build
+      - name: Android NDK/SDK + Gradle preflight
+        id: preflight
+        shell: bash
+        run: |
+          out="$(bash scripts/mobile/build-android-so.sh --preflight)"
+          echo "$out"
+          for key in so_ready so_missing gradle_ready gradle_missing; do
+            value="$(printf '%s\n' "$out" | sed -n "s/^${key}=//p")"
+            echo "${key}=${value}" >> "$GITHUB_OUTPUT"
+          done
+      - name: Cross-compile libwxlike_ffi.so (arm64-v8a / armeabi-v7a / x86_64)
+        if: steps.preflight.outputs.so_ready == '1'
+        shell: bash
+        run: bash scripts/mobile/build-android-so.sh
+      - name: Assemble debug APK via Gradle wrapper
+        if: steps.preflight.outputs.gradle_ready == '1'
+        shell: bash
+        working-directory: apps/mobile-android
+        run: ./gradlew assembleDebug
+      - name: Record honest skip when Android build inputs are absent
+        if: steps.preflight.outputs.so_ready != '1' || steps.preflight.outputs.gradle_ready != '1'
+        shell: bash
+        run: |
+          {
+            echo "### mobile-android: native build steps SKIPPED (not a success)"
+            echo "- cargo-ndk .so ready: ${{ steps.preflight.outputs.so_ready }}; missing: ${{ steps.preflight.outputs.so_missing }}"
+            echo "- gradle assembleDebug ready: ${{ steps.preflight.outputs.gradle_ready }}; missing: ${{ steps.preflight.outputs.gradle_missing }}"
+            echo "- A skipped step produces NO .so/APK/AAB; status is tracked in docs/mobile-native/release-manifest.md."
+            echo "- Contract verification (verify-bindings) still ran above and is the Linux-runnable evidence."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::mobile-android native packaging skipped (missing inputs); this is NOT a built APK."

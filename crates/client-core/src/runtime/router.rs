@@ -35,6 +35,10 @@ pub const COMPOSITE: &[(&str, &str)] = &[
     ("msg.list", "区间查询由 history 翻页 + 本地过滤拼出"),
     ("conv.ack", "带 seq 走 mark_upto、不带走 mark_all，两条路径"),
     ("video.job.create", "需要二进制上传通道，不走 JSON 路由"),
+    (
+        "media.upload.part",
+        "二进制分片上传：data_base64 解码后走 Transport::upload_chunk（PUT 原始字节 + x-chunk-sha256），不走 JSON 路由",
+    ),
 ];
 
 /// 路由表。顺序与 catalog 一致，便于人工比对。
@@ -255,7 +259,9 @@ pub const ROUTES: &[Route] = &[
         method: HttpMethod::Post,
         path: "/api/conv/{conv}/send",
         // 命令面叫 reply_to，HTTP 面叫 quote_of（服务端 SendBody）。
-        body: &["text", "quote_of", "idempotency_key"],
+        // kind/media_id 透传图片消息（kind:"image" + media_id）；缺 media_id
+        // 的图片在 route() 里被前置拒绝（MEDIA_ID_REQUIRED），不会静默退化成文本。
+        body: &["text", "quote_of", "idempotency_key", "kind", "media_id"],
     },
     Route {
         id: "msg.forward",
@@ -454,6 +460,46 @@ fn wire_aliases(id: &str, params: &Value) -> Value {
     out
 }
 
+/// `msg.send` 前置校验：图片消息必须带 `media_id`。
+///
+/// 服务端 `SendBody` 用 `kind:"image"` + `media_id` 表达图片；旧路由只挑
+/// `text`，会把 `kind/media_id` 静默丢掉、退化成一条空文本。这里在发请求前
+/// 直接按 400 语义（`invalid_argument`，消息带稳定标记 `MEDIA_ID_REQUIRED`）
+/// 拒绝，不发 HTTP、不进 outbox 重试。
+fn validate_msg_send(params: &Value) -> Result<(), DomainError> {
+    let kind = params.get("kind").and_then(Value::as_str).unwrap_or("");
+    let media_id = params
+        .get("media_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if kind.eq_ignore_ascii_case("image") && media_id.trim().is_empty() {
+        return Err(DomainError::invalid_field(
+            "media_id",
+            "MEDIA_ID_REQUIRED: kind=image 的消息必须携带非空 media_id（先完成 \
+             media.upload.complete 取得 media_id），不得静默退化为文本",
+        ));
+    }
+    Ok(())
+}
+
+/// 命令别名归一化：壳侧常用名 → catalog 权威 action id。
+///
+/// 只放**纯别名**（同一端点、同一参数形状）；`media.upload.part` 是二进制
+/// 通道，走 [`COMPOSITE`] 而不是这里。
+#[must_use]
+pub fn canonical_action(action: &ActionId) -> ActionId {
+    match action.as_str() {
+        // FFI 方法名 media_upload_begin 对应 catalog 的 media.upload.start；
+        // 壳在 CoreHandle.dispatch 里可能直接发 begin/status 这两个口语名。
+        "media.upload.begin" => ActionId::parse("media.upload.start")
+            .unwrap_or_else(|_| action.clone()),
+        "media.upload.status" => {
+            ActionId::parse("media.upload.get").unwrap_or_else(|_| action.clone())
+        }
+        _ => action.clone(),
+    }
+}
+
 /// 把调用方的独立幂等键合并进 wire 参数。`ActionRequest.idempotency_key`
 /// 是唯一权威；params 里同名键只允许与它一致（旧调用方兼容），不一致直接
 /// 拒绝，避免"请求头一个键、body 另一个键"。
@@ -516,6 +562,9 @@ pub fn route(action: &ActionId, params: &Value) -> Result<TransportRequest, Doma
         DomainError::invalid(format!("{} 不能直接路由：{hint}", action.as_str()))
     })?;
     let filled = wire_aliases(route.id, &with_defaults(route.id, params));
+    if route.id == "msg.send" {
+        validate_msg_send(&filled)?;
+    }
     let path = fill(route.path, &filled)?;
     let mut request = TransportRequest {
         method: route.method,
@@ -567,8 +616,73 @@ pub async fn composite(
     match action.as_str() {
         "conv.list" => conv_list(transport, action, deadline).await,
         "conv.ack" => conv_ack(transport, action, params, deadline).await,
+        "media.upload.part" => upload_part(transport, params, deadline).await,
         other => Err(host_only_error(other)),
     }
+}
+
+/// `media.upload.part`：解码 `data_base64` 后走二进制分片通道。
+///
+/// 参数形状与 `crates/cmd` catalog 的 `media.upload.part` 一致：
+/// `upload_id`、`offset`（字节偏移，不是 part_no）、可选 `sha256`、
+/// `data_base64`（JSON/壳传参惯例）或 `file`（本地路径，核心不读文件系统，
+/// 由壳/CLI 读取后以 `data_base64` 传入）。
+///
+/// 成功回包是服务端 `UploadProgress{upload_id,offset,declared_size,complete}`；
+/// HTTP 4xx/5xx 由 [`TransportResponse::json`] 映射成规范 [`DomainError`]，
+/// 不返回假分片回执。
+async fn upload_part(
+    transport: &dyn Transport,
+    params: &Value,
+    _deadline: Option<Deadline>,
+) -> Result<Value, DomainError> {
+    let upload_id = params
+        .get("upload_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::invalid_field("upload_id", "media.upload.part 缺少 upload_id"))?;
+    if upload_id.is_empty()
+        || !upload_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(DomainError::invalid_field(
+            "upload_id",
+            "upload_id 非法（只允许字母数字、`_`、`-`）",
+        ));
+    }
+    let offset = params
+        .get("offset")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| DomainError::invalid_field("offset", "media.upload.part 缺少 offset"))?;
+    let sha256 = params
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+
+    let bytes = if let Some(b64) = params.get("data_base64").and_then(Value::as_str) {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|err| {
+                DomainError::invalid_field("data_base64", format!("base64 解码失败：{err}"))
+            })?
+    } else if params.get("file").is_some() {
+        // 核心（含 wasm）不碰文件系统；移动端壳应先读文件再 base64 传入。
+        return Err(DomainError::invalid(
+            "media.upload.part 核心路由仅支持 data_base64；file 本地路径由壳/CLI 读取后以 data_base64 传入",
+        ));
+    } else {
+        return Err(DomainError::invalid_field(
+            "data_base64",
+            "media.upload.part 缺少 data_base64（或 file）",
+        ));
+    };
+
+    let response = transport
+        .upload_chunk(upload_id, offset, &bytes, sha256)
+        .await
+        .map_err(|err| err.into_domain())?;
+    response.json()
 }
 
 /// 核心未实现的复合命令：不可重试（重试也不会变好），点名宿主回退路径。

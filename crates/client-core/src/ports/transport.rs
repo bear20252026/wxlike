@@ -243,6 +243,28 @@ pub trait Transport: MaybeSend {
     /// 见 [`TransportError`]。
     async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError>;
 
+    /// 上传一个分片（`PUT /api/v1/uploads/{upload_id}/chunks?offset=N`，
+    /// 原始字节 body + 可选 `x-chunk-sha256` 头）。
+    ///
+    /// 与 [`Transport::send`] 分开：普通请求走 JSON 端口，分片是二进制
+    /// 通道（`Http::upload_chunk`）。默认实现明确拒绝——不支持二进制上传的
+    /// 传输（如 Web 替身）不应假装成功；原生 [`HttpTransport`] 覆盖它。
+    ///
+    /// # Errors
+    /// 见 [`TransportError`]；HTTP 4xx/5xx 以 [`TransportResponse`] 返回，由
+    /// 调用方按状态/`code` 映射领域错误（与 [`Transport::send`] 一致）。
+    async fn upload_chunk(
+        &self,
+        _upload_id: &str,
+        _offset: u64,
+        _bytes: &[u8],
+        _sha256: Option<&str>,
+    ) -> Result<TransportResponse, TransportError> {
+        Err(TransportError::Protocol(
+            "当前传输实现不支持分片上传（media.upload.part）".to_string(),
+        ))
+    }
+
     /// 打开事件流。
     ///
     /// # Errors

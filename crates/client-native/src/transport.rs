@@ -9,7 +9,7 @@
 //! 主动拉取承担（`crates/ffi` 的边界说明），桌面端的 WS 在 `ui/src-tauri`。
 //! 这里返回一个明确的"未接入"错误，而不是假装订阅成功。
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use wxlike_client::Http;
 use wxlike_client_core::ports::{
     EventSource, HttpMethod, Transport, TransportError, TransportRequest, TransportResponse,
@@ -117,6 +117,47 @@ impl Transport for HttpTransport {
         }
     }
 
+    async fn upload_chunk(
+        &self,
+        upload_id: &str,
+        offset: u64,
+        bytes: &[u8],
+        sha256: Option<&str>,
+    ) -> Result<TransportResponse, TransportError> {
+        // 复用协议层 Http::upload_chunk（PUT 原始字节 + x-chunk-sha256，
+        // Bearer 鉴权由 prepare 统一带上）。ureq 阻塞，放 spawn_blocking。
+        let http = self.http.clone();
+        let id = upload_id.to_string();
+        let digest = sha256.map(str::to_string);
+        let data = bytes.to_vec();
+        let joined = tokio::task::spawn_blocking(move || {
+            http.upload_chunk(&id, offset, &data, digest.as_deref())
+        })
+        .await;
+        match joined {
+            Ok(Ok(value)) => Ok(TransportResponse {
+                status: 200,
+                body: value.to_string().into_bytes(),
+            }),
+            Ok(Err(message)) => {
+                // Http::upload_chunk 在非 2xx 时把状态码拼在错误文案末尾
+                // （upload_status_error 的 `({status})`）。还原成带状态的响应，
+                // 交给 TransportResponse::json 按状态/code 映射领域错误，
+                // 而不是一律当成可重试的网络错误。
+                if let Some(status) = parse_status_suffix(&message) {
+                    let body = serde_json::to_vec(&json!({"error": message}))
+                        .unwrap_or_else(|_| message.as_bytes().to_vec());
+                    Ok(TransportResponse { status, body })
+                } else {
+                    Err(TransportError::Protocol(message))
+                }
+            }
+            Err(join_error) => Err(TransportError::Protocol(format!(
+                "传输线程异常：{join_error}"
+            ))),
+        }
+    }
+
     async fn subscribe(
         &self,
         _request: SubscribeRequest,
@@ -126,6 +167,16 @@ impl Transport for HttpTransport {
                 .to_string(),
         ))
     }
+}
+
+/// 从 `upload_status_error` 文案末尾解析 `(NNN)` 状态码。
+fn parse_status_suffix(message: &str) -> Option<u16> {
+    let open = message.rfind('(')?;
+    let close = message.rfind(')')?;
+    if close <= open + 1 {
+        return None;
+    }
+    message[open + 1..close].parse::<u16>().ok()
 }
 
 fn method_text(method: HttpMethod) -> &'static str {
