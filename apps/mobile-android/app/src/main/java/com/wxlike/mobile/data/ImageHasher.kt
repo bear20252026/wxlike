@@ -36,11 +36,11 @@ object ImageHasher {
      *
      * @return 实际读取的总字节数。
      */
-    fun readChunks(
+    suspend fun readChunks(
         context: Context,
         uri: Uri,
         chunkSize: Int,
-        onChunk: (offset: Long, bytes: ByteArray, chunkSha256: String) -> Unit,
+        onChunk: suspend (offset: Long, bytes: ByteArray, chunkSha256: String) -> Unit,
     ): Long {
         require(chunkSize > 0) { "chunkSize 必须为正" }
         var offset = 0L
@@ -78,7 +78,7 @@ object ImageHasher {
         return -1L
     }
 
-    /** 查询 MIME（PickVisualMedia 通常能给 image/*；取不到返回 null）。 */
+    /** 查询 MIME（PickVisualMedia 通常能给 image 类型；取不到返回 null）。 */
     fun queryMime(context: Context, uri: Uri): String? =
         runCatching { context.contentResolver.getType(uri) }.getOrNull()
 

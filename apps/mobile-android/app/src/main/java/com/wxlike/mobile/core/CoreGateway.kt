@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -98,7 +99,7 @@ class CoreGateway private constructor(private val handle: CoreHandle) : AutoClos
 
             is CoreEvent.Fatal -> {
                 _frameConnection.value = ConnectionState.Offline
-                pending.keys().forEach { id ->
+                pending.keys.forEach { id ->
                     pending.remove(id)?.completeExceptionally(CoreFailure.Unexpected(event.message))
                 }
             }
@@ -184,7 +185,7 @@ class CoreGateway private constructor(private val handle: CoreHandle) : AutoClos
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        pending.keys().forEach { id ->
+        pending.keys.forEach { id ->
             pending.remove(id)?.completeExceptionally(CoreFailure.Disposed("CoreGateway.close"))
         }
         rawFrames.close()

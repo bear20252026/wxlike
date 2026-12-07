@@ -32,7 +32,9 @@ sealed interface CoreState {
  */
 class AppContainer(context: Context) {
 
-    val config: ServerConfig = ServerConfig(context)
+    private val appContext = context.applicationContext
+
+    val config: ServerConfig = ServerConfig(appContext)
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -67,7 +69,7 @@ class AppContainer(context: Context) {
                 val gw = runCatching { CoreGateway.open(config.baseUrl, config.dataDir) }.getOrNull()
                 gateway = gw
 
-                repository = CoreRepository(client, gw, config, context.applicationContext)
+                repository = CoreRepository(client, gw, config, appContext)
                 _coreState.value = CoreState.Ready
             } catch (t: Throwable) {
                 wxlike?.close()
