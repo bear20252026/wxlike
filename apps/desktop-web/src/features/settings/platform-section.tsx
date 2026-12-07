@@ -11,8 +11,10 @@ import {
   PanelTop,
 } from "lucide-react";
 import type { PlatformCapability, PlatformResult } from "../../shell/platform/port";
+import { ACTIONS } from "../../shell/core-contract";
 import { useApp, useAppState, useToast } from "../../shell/store";
 import { Button, cn } from "../../shell/ui";
+import { lockedPlatformDeny } from "../shared/lock-guard";
 
 function CapabilityRow({
   title,
@@ -130,6 +132,11 @@ export function PlatformSection() {
 
   const testClipboard = () =>
     run("clipboard", async () => {
+      const deny = lockedPlatformDeny(ACTIONS.platformClipboardWrite);
+      if (deny) {
+        toast(deny, "error");
+        return;
+      }
       const result = await platform.clipboard.writeText(`wxlike 剪贴板检查 ${new Date().toLocaleTimeString()}`);
       const message = resultText(result, "已写入剪贴板，可粘贴验证");
       toast(message.text, message.tone);
@@ -137,6 +144,11 @@ export function PlatformSection() {
 
   const testNotification = () =>
     run("notification", async () => {
+      const deny = lockedPlatformDeny(ACTIONS.platformNotificationShow);
+      if (deny) {
+        toast(deny, "error");
+        return;
+      }
       const result = await platform.notifications.show({
         title: "wxlike 权限检查",
         body: state.preferences?.notification_preview === false ? "你收到一条新通知。" : "这是一条由 PlatformPort 发出的测试通知。",

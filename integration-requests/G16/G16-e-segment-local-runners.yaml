@@ -1,0 +1,78 @@
+# G16（#107/#108）E 段离线 runner 落地记录：CI 门禁 / 跨系统与移动构建 / e2e 故障容量 / 可观测恢复。
+#
+# 本文件登记 E 段新增的可执行入口与阻塞项；云 job 定义仍以 ci/jobs/**/job.yml 为准，
+# 本批 runner 不替代 GitHub Actions，只把"本机离线能跑什么、缺什么"做成真实退出码。
+request_id: G16-E-SEGMENT-LOCAL-RUNNERS
+card: G16-01..05
+issue: 107
+group_issue: 81
+status: local-runners-landed-cloud-blocked
+owner: G16
+updated: 2026-12-06
+
+delivered:
+  - id: G16-01-LOCAL-GATES
+    entry: ci/run-local-gates.sh
+    detail: >-
+      离线聚合 cargo-fmt/cargo-clippy/cargo-check、tsc、lock-policy 校验、
+      catalog_drift、契约漂移（check_contracts + contract-versions + types fixture）、
+      IR 审计；缺工具链标 NOT_RUN(exit 3)，真实失败 FAIL(exit 1)，全过 exit 0。
+      支持 --quick/--full、--only/--skip。
+  - id: G16-02-CROSS-BUILD
+    entry: ci/run-cross-builds.sh server|desktop|all
+    detail: >-
+      server 预检 docker 后执行 containers/server 的 build/verify-image/smoke；
+      desktop 预检 cargo/tauri-cli/webkit2gtk/node_modules 后执行 npm build + cargo tauri build。
+      缺依赖 fail-with-reason(exit 3)，不产出假绿；云定义 ci/jobs/server/job.yml、ci/jobs/desktop/job.yml。
+  - id: G16-03-MOBILE-CLOUD
+    entry: ci/run-cross-builds.sh android|android-release|ios
+    detail: >-
+      android 预检 cargo-ndk/java/ANDROID_HOME/rust target/apps/mobile/android 工程，
+      通过后执行与 ci/jobs/mobile/job.yml 同源的 cargo ndk 三 ABI 构建；
+      android-release 预检 ANDROID_KEYSTORE_* 云凭据；ios 仅 macOS+xcodebuild+
+      APPLE_* 签名凭据可跑，Linux 直接 fail-with-reason。
+  - id: G16-04-E2E-FAULT-PERF
+    entry: ci/run-e2e-local.sh --suite e2e|fault|perf|all
+    detail: >-
+      e2e 调 tests/e2e/ci.sh（happy/error/timeout/restart + 故障权限套件）；
+      fault 起停 server 后跑 tests/fault/run.py；perf 跑 tests/perf/run.py 容量预算。
+      缺 server 二进制/依赖标 NOT_RUN(exit 3)，真实套件失败 FAIL(exit 1)。
+  - id: G16-05-OBSERVABILITY-RECOVERY
+    entry: ci/run-observability-checks.sh health|metrics|logs|recovery|all
+    detail: >-
+      /health 与 /metrics 端点检查（无环境 NOT_RUN，--require-live 时不可达即 FAIL）；
+      日志 JSON Lines 字段检查 tools/observability/check_log_fields.py + 既有密钥脱敏扫描；
+      recovery 静态核对 runbook/脚本齐备可执行，--drill 实跑 restore-drill（缺备份/sqlite3/PG 则 NOT_RUN）。
+
+cloud_and_sdk_blockers:
+  - id: G16-02-DOCKER
+    card: G16-02
+    missing: 本机无 docker daemon；server 容器镜像构建/冒烟只能在带 docker 的 CI/部署机执行。
+  - id: G16-02-DESKTOP-SDK
+    card: G16-02
+    missing: 本机缺 tauri-cli 与 webkit2gtk 开发库（Linux 桌面打包依赖）；npm 依赖已在但原生打包链不全。
+  - id: G16-03-ANDROID-SDK
+    card: G16-03
+    missing: 本机缺 cargo-ndk、Android SDK/NDK、aarch64-linux-android target 与 apps/mobile/android 原生工程；
+      云 flutter APK 作业当前 if:false（ADR-29 D1「−Dart」退役过渡），原生 Android spike 未落地。
+  - id: G16-03-ANDROID-SIGNING
+    card: G16-03
+    missing: 无 ANDROID_KEYSTORE_BASE64/PASSWORD/KEY_ALIAS/KEY_PASSWORD/CERT_SHA256 云 secret，release 签名不可执行。
+  - id: G16-03-IOS
+    card: G16-03
+    missing: iOS 构建必须 macOS + xcodebuild；apps/mobile/ios 工程缺失（ci/jobs/mobile-release/job.yml ios-release if:false）；
+      无 APPLE_CERTIFICATE_BASE64/PASSWORD/PROVISIONING_PROFILE_BASE64/TEAM_ID 签名凭据。
+  - id: G16-04-LIVE-SERVER
+    card: G16-04
+    missing: 容量/故障套件需要可运行 server 与足够资源；本机有 debug 二进制时可跑，CI 以 service container/真机为准。
+  - id: G16-05-LIVE-ENV
+    card: G16-05
+    missing: 无运行中的 wxlike-server、无 JSON 日志文件、无真实备份目录；健康/指标/恢复演练在无环境时只能 NOT_RUN。
+  - id: G16-05-PG-RESTORE
+    card: G16-05
+    missing: PG 物理/PITR 恢复演练需要 PG 实例与对象存储（与 G00-04 同一阻塞，PG 不在本轮范围）。
+
+honesty_note: >-
+  本文件是 runner 落地与阻塞登记，不是 G16 全卡 ACCEPTED 证据。云构建/签名/真机/生产演练
+  在 SDK、凭据、macOS、PG 与真实环境齐备前保持 NOT_RUN/阻塞；runner 退出码 3 表示
+  fail-with-reason，不得解读为通过。

@@ -16,6 +16,7 @@ import type { ChatMessage } from "../../shell/models";
 import { Avatar, cn } from "../../shell/ui";
 import { formatClock } from "./format";
 import { formatBytes } from "./upload";
+import { MediaImage } from "./media-image";
 
 const stateLabel: Partial<Record<ChatMessage["state"], string>> = {
   LOCAL_QUEUED: "排队中",
@@ -82,18 +83,24 @@ export function MessageRow({
       ) : null}
       {message.body.kind === "text" ? <p className="whitespace-pre-wrap break-words">{message.body.text}</p> : null}
       {message.body.kind === "sticker" ? <p className="text-[30px] leading-9">{message.body.sticker}</p> : null}
-      {message.body.kind === "image" ? (
-        <button
-          type="button"
-          onClick={() => onOpenMedia(message)}
-          className="flex w-[220px] flex-col items-start gap-1.5 rounded-md bg-black/5 p-2 text-left dark:bg-white/10"
-          data-testid={`msg-image-${message.msg_id}`}
+      {message.body.kind === "image" && message.body.media_id ? (
+        <MediaImage
+          mediaId={message.body.media_id}
+          name={message.body.name}
+          size={message.body.size}
+          testId={`msg-image-${message.msg_id}`}
+        />
+      ) : message.body.kind === "image" ? (
+        <span
+          role="alert"
+          className="flex w-[220px] flex-col items-start gap-1 rounded-md bg-black/5 p-2 text-left dark:bg-white/10"
+          data-testid={`msg-image-${message.msg_id}-error`}
         >
-          <span className="flex h-[92px] w-full items-center justify-center rounded bg-black/5 dark:bg-white/5">
-            <ImageIcon size={26} className="opacity-50" />
+          <span className="flex items-center gap-1.5 text-[10px] font-medium text-[var(--danger)]">
+            <ImageIcon size={14} aria-hidden /> 图片不可用
           </span>
-          <span className="text-[10px] opacity-80">{message.body.name ?? "图片"} · {formatBytes(message.body.size ?? 0)}</span>
-        </button>
+          <span className="text-[9.5px] leading-4 text-[var(--ink-2)]">消息缺少 media_id，无法读取图片字节</span>
+        </span>
       ) : null}
       {message.body.kind === "voice" ? (
         <button

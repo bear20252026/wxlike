@@ -57,6 +57,8 @@ enum BridgeError {
     NotImpl(String),
     Dependency(String),
     Offline(String),
+    /// 用户在原生对话框里取消（文件选择/保存）。契约错误码 CANCELLED。
+    Cancelled(String),
     Other(String),
 }
 

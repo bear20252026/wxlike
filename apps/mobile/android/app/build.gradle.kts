@@ -58,6 +58,12 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // 与 tool/build-rust.sh 产出的 jniLibs ABI 对齐：
+        // arm64-v8a=真机，x86_64=模拟器。armeabi-v7a 未交叉编译，不打包。
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     buildTypes {

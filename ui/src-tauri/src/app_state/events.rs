@@ -99,6 +99,10 @@ fn notify_disconnected<R: tauri::Runtime>(
     if !pump_generation_is_current(pump_generation, generation) {
         return;
     }
+    // 真实断流记账：app.connection.status 据此报 offline，而不是只发旧通道事件。
+    if let Some(state) = app.try_state::<AppState>() {
+        state.record_hub_disconnected("收包泵读到 hub 断流（next_envelope 失败）");
+    }
     let _ = app.emit("im-down", serde_json::json!({"reason": "hub 连接断开"}));
 }
 
@@ -119,6 +123,10 @@ async fn recv_pump_loop<R: tauri::Runtime>(
         };
         if !pump_generation_is_current(&pump_generation, generation) {
             break;
+        }
+        // 收到入站信封 = 泵存活，刷新连接状态的最后事件时间。
+        if let Some(state) = app.try_state::<AppState>() {
+            state.record_hub_activity();
         }
         let payload = render_event_with(&env, &secret, None);
         append_local_event(&local, &payload);

@@ -71,6 +71,43 @@ impl From<HostError> for BrokerError {
     }
 }
 
+impl BrokerError {
+    /// Map to the `mini-host.v1` `x-errors` code. The host bridge serializes
+    /// this as the guest-facing `{code,message}` envelope. A missing grant is
+    /// `not_granted` (explicit refusal, never a silent degraded fallback); a
+    /// user denial/cancel stay distinct (`denied`/`cancelled`).
+    pub fn code(&self) -> &'static str {
+        match self {
+            BrokerError::UnknownApp(_) => "unknown_app",
+            BrokerError::OriginMismatch => "origin_mismatch",
+            BrokerError::SessionClosed => "session_closed",
+            BrokerError::SessionMismatch => "session_mismatch",
+            BrokerError::Replayed(_) => "replayed",
+            BrokerError::NotGranted(_) => "not_granted",
+            BrokerError::Denied(_) => "denied",
+            BrokerError::Cancelled(_) => "cancelled",
+            BrokerError::InvalidCall(_) => "invalid_call",
+            BrokerError::Budget(_) => "budget",
+            BrokerError::Host(_) => "host",
+            BrokerError::Port { .. } => "port",
+        }
+    }
+
+    /// Stable, guest-safe reason text. It never carries host paths, tokens or
+    /// the guest's payload; the detailed `Display` is for host logs only.
+    pub fn guest_message(&self) -> String {
+        match self {
+            BrokerError::NotGranted(perm) => {
+                format!("权限未授予：{}（宿主逐项裁决，未静默降级）", perm.as_str())
+            }
+            BrokerError::Denied(perm) => format!("用户拒绝了 {} 能力", perm.as_str()),
+            BrokerError::Cancelled(perm) => format!("用户取消了 {} 授权", perm.as_str()),
+            BrokerError::Budget(kind) => format!("预算超限，已终止：{kind}"),
+            other => other.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditOutcome {
     Ok,

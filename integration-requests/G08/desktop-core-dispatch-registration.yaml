@@ -1,0 +1,125 @@
+# G08 桌面 core_dispatch 注册请求（本轮 G08 落地增量）。
+# 契约版本：mini-catalog.v1 / mini-host.v1 / mini-package.v1。
+#
+# 背景：G08 五张 PARTIAL 卡的 Rust 能力（包格式/验签门面、隔离预算、权限 broker、
+# 目录持久化、离线示例工具链）与桌面面板（features/mini/**，只走 core_dispatch 的
+# mini.* action）已在 G08 独占目录内落地并通过本地自检。但桌面桥 dispatch.inc /
+# support_state.inc / core_bridge.rs / shell/core-contract.ts / domain-registry.ts
+# 不在 G08 写权限内，需要 R1/G00/G11 串行注册后前端才能真正连通。
+#
+# 本文件只登记“待注册”，不要求 G08 改根 Cargo.toml（wxlike-miniapps 已在 workspace
+# members）、不改 dispatch.inc/support_state.inc、不 commit/push。
+
+request_id: G08-desktop-core-dispatch-registration
+task: G08
+group: G08
+status: pending-registration
+contracts:
+  - mini-catalog.v1
+  - mini-host.v1
+  - mini-package.v1
+frontend_action_source: apps/desktop-web/src/features/mini/actions.ts
+bridge_proposal: ui/src-tauri/src/core_bridge/domains/mini.inc
+
+requests:
+  - id: include-g08-mini-fragment
+    file: ui/src-tauri/src/core_bridge.rs
+    owner: R1/G00
+    change: >-
+      在 include!("core_bridge/mini.inc"); 之后增加
+      include!("core_bridge/domains/mini.inc");
+    reason: >-
+      domains/mini.inc 当前是未被 include 的注册提案碎片（不参与编译）。
+      注册后其中 act_g08_mini_* 与 g08_mini_router 才进入构建。
+
+  - id: register-mini-catalog-host-release-arms
+    file: ui/src-tauri/src/core_bridge/dispatch.inc
+    owner: R1
+    change: >-
+      在既有 mini_router（已含 mini.list/releases/grants/grant/revoke/uninstall 六臂）
+      的 match 中追加 domains/mini.inc 的 17 个新臂，或在 mini_router 末尾委托
+      g08_mini_router(app, state, core, req)；不要重复定义旧 6 臂。
+    reason: >-
+      前端 CoreMiniPorts 只派发 mini.catalog.* / mini.host.* / mini.release.*；
+      未注册时 core.dispatch 回未知 action/NOT_IMPLEMENTED，面板显式提示“待注册”，
+      不伪造成功。
+
+  - id: implement-actions-capability-registry
+    file: ui/src-tauri/src/core_bridge/support_state.inc
+    owner: R1
+    change: >-
+      把 domains/mini.inc 末尾 G08_MINI_ACTIONS（17 个 action_id）追加到
+      IMPLEMENTED_ACTIONS，使 capabilities 如实上报；未登记前前端按 NOT_IMPLEMENTED 处理。
+    reason: 能力上报与实际路由必须一致，避免前端误判已连通。
+
+  - id: frontend-action-contract-registry
+    file: apps/desktop-web/src/shell/core-contract.ts
+    owner: G11/R1
+    change: >-
+      在 ACTIONS 登记 17 个 mini.* action_id（mini.catalog.search/recommend/recent/
+      favorite/install/upgrade/uninstall；mini.host.request/launch/pause/resume/
+      terminate/status；mini.release.verify/install/update/rollback），并在
+      apps/desktop-web/src/lib/domain-registry.ts 登记 mini 域路由/契约映射。
+    reason: >-
+      actions.ts 已集中定义 id 与 params/data 形状；shell 契约与域注册表需同步，
+      否则 core 会话能力清单与守卫 census 会报 drift。
+
+  - id: ui-crate-miniapps-container-deps
+    file: ui/src-tauri/Cargo.toml
+    owner: G00/G11
+    change: >-
+      若采用“桌面本地目录/宿主”方案（非 server 代理），为 ui crate 增加
+      wxlike-miniapps 与 wxlike-container 路径依赖（根 workspace members 已含二者，
+      无需改根 Cargo.toml），并在 AppState/CoreState 注入 Catalog（with_files 持久化）、
+      ReleaseService（TrustRoot）与 MiniHost/Broker 会话。
+    reason: >-
+      catalog 持久化（recents.json/catalog-state.json）、ReleaseService 验签门面、
+      MiniHost 预算与 Broker 裁决已在对应 crate 实现；桥碎片当前对 host/release
+      动作回 NotImpl，待此接线后替换为本地调用。
+
+  - id: server-mini-catalog-and-host
+    file: server/src/lib.rs
+    owner: G01/G02/G04/G06
+    change: >-
+      可选的 server 代理方案：挂载 mini-catalog 审核目录/安装台账/最近同步/下架事件，
+      mini.host.request 经 G06 PaymentPort 与 broker 对接，release 信任根由发布服务持有。
+    reason: >-
+      与 G08-01/03/04.yaml 的 server 侧请求一致；在服务端挂载前，catalog.* 桥臂经
+      authed_json 得到 404/501 并如实回错，host/release 本地动作保持 NOT_IMPLEMENTED。
+
+commands:
+  - mini.catalog.search
+  - mini.catalog.recommend
+  - mini.catalog.recent
+  - mini.catalog.favorite
+  - mini.catalog.install
+  - mini.catalog.upgrade
+  - mini.catalog.uninstall
+  - mini.host.request
+  - mini.host.launch
+  - mini.host.pause
+  - mini.host.resume
+  - mini.host.terminate
+  - mini.host.status
+  - mini.release.verify
+  - mini.release.install
+  - mini.release.update
+  - mini.release.rollback
+
+non_goals:
+  - 不改根 Cargo.toml / Cargo.lock（wxlike-miniapps 已是 workspace member；本轮无新外部依赖）。
+  - 不改 dispatch.inc / support_state.inc / core_bridge.rs / shell/** / crates/api/** / scripts/**。
+  - 不 commit、不 push、不 reset 他人未提交改动。
+  - 不新增 raw IPC；前端只经 core_dispatch 走 mini.*。
+
+verification:
+  cargo_check: "cargo check -p wxlike-container -p wxlike-dpage -p wxlike-miniapps 退出 0"
+  cargo_tests_compile: "cargo check -p wxlike-container -p wxlike-miniapps --tests 退出 0（未运行 cargo test）"
+  frontend_tsc: "cd apps/desktop-web && npx tsc --noEmit 退出 0"
+  examples_offline: "node packages/mini-sdk/scripts/build-examples.mjs 退出 0（4 个示例 pack+inspect）"
+
+notes: >-
+  旧控制面 mini.list/releases/grants/grant/revoke/uninstall 已由 core_bridge/mini.inc
+  注册并被前端 GrantsDialog/兼容端口复用，本请求不重复登记。前端 features/mini/api.ts
+  保留（core-transport 守卫把它作为已迁移域 census 来源，且 GrantsDialog 依赖
+  isUpstreamMissing）；新面板 MiniAppsPage 只使用 actions.ts 的 core_dispatch 客户端。

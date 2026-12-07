@@ -408,6 +408,48 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         }
         http.expect_json("POST", "/api/v1/uploads", Some(&body))
     }),
+    // 分片上传（v1 可续传）：字节来源二选一——`data_base64`（JSON/CLI 传参）或
+    // `file`（执行器读本地文件）。成功原样返回服务端 `UploadProgress`
+    // `{upload_id,offset,declared_size,complete,...}`，不二次加工、不造字段。
+    // 401/403/404/409/413 由 `Http::upload_chunk` 的 `status_error` 保留状态码后缀上抛。
+    ("media.upload.part", |_ex, http, p| {
+        let id = path_segment(str_param(p, "upload_id")?, "upload_id")?;
+        let offset = p["offset"]
+            .as_u64()
+            .ok_or_else(|| "缺少参数 offset（本片在整文件中的字节偏移，非 part_no）".to_string())?;
+        let sha = p.get("sha256").and_then(Value::as_str);
+
+        let bytes = if let Some(b64) = p.get("data_base64").and_then(Value::as_str) {
+            if b64.trim().is_empty() {
+                return Err(
+                    "MEDIA_PART_PAYLOAD_REQUIRED: data_base64 为空且未提供 file 参数".to_string()
+                );
+            }
+            base64_decode(b64).map_err(|e| format!("MEDIA_PART_PAYLOAD_INVALID: {e}"))?
+        } else if let Some(path) = p.get("file").and_then(Value::as_str) {
+            if path.trim().is_empty() {
+                return Err(
+                    "MEDIA_PART_PAYLOAD_REQUIRED: file 为空且未提供 data_base64 参数".to_string()
+                );
+            }
+            std::fs::read(path).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("MEDIA_PART_FILE_NOT_FOUND: 找不到分片文件 {path}")
+                } else {
+                    format!("MEDIA_PART_FILE_READ_FAILED: 读取分片文件 {path}: {e}")
+                }
+            })?
+        } else {
+            return Err(
+                "MEDIA_PART_PAYLOAD_REQUIRED: media.upload.part 需要 data_base64 或 file 参数（分片原始字节）".to_string()
+            );
+        };
+        if bytes.is_empty() {
+            return Err("MEDIA_PART_PAYLOAD_INVALID: 分片字节为空（服务端拒绝空片）".to_string());
+        }
+
+        http.upload_chunk(id, offset, &bytes, sha)
+    }),
     ("media.upload.complete", |_ex, http, p| {
         let id = path_segment(str_param(p, "upload_id")?, "upload_id")?;
         let mut body = json!({});
@@ -511,6 +553,37 @@ pub(super) fn path_segment<'a>(raw: &'a str, key: &str) -> Result<&'a str, Strin
         ));
     }
     Ok(raw)
+}
+
+/// 最小标准 base64 解码（`media.upload.part` 的 `data_base64` 入参专用；
+/// client crate 不引 base64 依赖，也不改 Cargo.toml）。忽略空白，遇 `=` 结束，
+/// 非法字符返回可见错误（由 handler 包成 `MEDIA_PART_PAYLOAD_INVALID`）。
+pub(super) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.is_empty() {
+        return Err("base64 为空".to_string());
+    }
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for c in clean.chars() {
+        if c == '=' {
+            break;
+        }
+        let v = ALPHABET
+            .iter()
+            .position(|&a| a == c as u8)
+            .ok_or_else(|| format!("非法 base64 字符 {c:?}"))? as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= if bits == 0 { 0 } else { (1u32 << bits) - 1 };
+        }
+    }
+    Ok(out)
 }
 
 /// 最小 URL 编码：只要把空格、`&`、`#`、`+`、`?`、`%` 处理掉。

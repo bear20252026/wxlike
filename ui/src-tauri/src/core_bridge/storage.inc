@@ -4,13 +4,30 @@ fn act_secrets_status<R: tauri::Runtime>(
     core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
     let lock = core.lock_state();
+    // 与 capabilities 的 secrets_os_backed 同源（启动 keyring 探测缓存）；
+    // keyring 不可用时按数据目录可解析性报 file/none。
+    let backend = secrets_backend_status(app, core);
+    let note = match backend {
+        SecretsBackend::OsKeychain => {
+            "桌面凭据存系统钥匙串（keyring）；应用锁口令存本地库（Argon2id）"
+        }
+        SecretsBackend::EncryptedFile => {
+            "当前平台无 Secret Service，secrets.* 以 AEAD 加密存应用数据目录文件（密文 secrets-file.json，主密钥在独立 keys/ 目录 0600 文件）；应用锁口令存本地库（Argon2id）"
+        }
+        SecretsBackend::Unknown => {
+            "尚未成功读写凭据：本地加密文件后端可用性待确认（unknown），首次写入成功后报 file；应用锁口令存本地库（Argon2id）"
+        }
+        SecretsBackend::None => {
+            "系统钥匙串与本地加密文件均不可用，secrets.* 无法持久化；应用锁口令存本地库（Argon2id）"
+        }
+    };
     Ok(json!({
         "locked": lock.locked,
-        "os_backed": false,
+        "os_backed": backend == SecretsBackend::OsKeychain,
+        "storage": backend.as_str(),
         "passphrase_migration": if lock.passcode_sha.is_some() { "migrated" } else { "available" },
-        "note": "桌面锁口令存本地库（sha256）；OS 密钥库由 G02 提供",
+        "note": note,
     }))
 }
 
@@ -65,12 +82,22 @@ fn act_storage_status<R: tauri::Runtime>(
     core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
     let bytes = with_local(state, |s| {
         Ok(std::fs::metadata(s.path()).map(|m| m.len()).unwrap_or(0))
     })
     .unwrap_or(0);
-    Ok(json!({ "cache_bytes": 0, "message_bytes": bytes, "media_bytes": 0 }))
+    // 契约第四轮「data.storage 同口径」：本仓冻结 action 目录里没有独立的
+    // `data.storage` action（前端数据存储状态走 `storage.status`，见
+    // core-contract.ts storageStatus），因此把凭据后端四态挂在 storage.status
+    // 响应的 `storage` 字段，与 secrets.status.storage 同源：
+    // os_keychain / file / unknown（首次成功读写前不乐观报 file）/ none。
+    let backend = secrets_backend_status(app, core);
+    Ok(json!({
+        "cache_bytes": 0,
+        "message_bytes": bytes,
+        "media_bytes": 0,
+        "storage": backend.as_str(),
+    }))
 }
 
 fn act_storage_cache_clear<R: tauri::Runtime>(

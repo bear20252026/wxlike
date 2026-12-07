@@ -24,8 +24,10 @@
 //! 查询侧的切词就是 [`query::tokenize`]，把用户输入切成字母数字/CJK token
 //! 后 AND 起来，Tantivy 查询语法（AND/OR/field:）不会泄漏给终端用户。
 
+pub mod content_provider;
 pub mod query;
 pub mod trends;
+pub mod trends_source;
 pub mod unified;
 
 use std::path::Path;
@@ -42,6 +44,11 @@ pub use trends::{
     TrendTerm,
 };
 pub use unified::{Candidate, Item, Page, Provider, ProviderResult, SearchError, SearchService};
+pub use content_provider::{
+    content_provider_for, ContentAuthorizer, ContentProvider, ContentProjector, ContentSearchBackend,
+    ContentSource, PortProvider,
+};
+pub use trends_source::{trends_or_unavailable, TrendsOutcome, TrendsSource, UnavailableTrends};
 
 /// 命中：调用方拿它回权威存储取正文并做撤回/授权裁决。
 #[derive(Clone, Debug, PartialEq)]

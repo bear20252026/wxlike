@@ -26,6 +26,9 @@ import type {
 } from "./model";
 import { categoryOf } from "./model";
 import { Banner, DotMenu, EmptyState, GhostButton, Modal, PrimaryButton, formatTime } from "../content/ui";
+import { useResumeOnReconnect } from "../../shell/resume-registry";
+import { ACTIONS } from "../../shell/core-contract";
+import { useLockGuard } from "../shared/lock-guard";
 
 interface UploadTask {
   id: string;
@@ -63,11 +66,17 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
   const [planBusy, setPlanBusy] = useState(false);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
+  const lockGuard = useLockGuard();
+  // 锁定态下直接调 PlatformPort 的入口（选文件/保存/复制）前置拦截，不发起调用。
+  const filePickDeny = lockGuard.denyMessage(ACTIONS.platformFilePick);
+  const fileSaveDeny = lockGuard.denyMessage(ACTIONS.platformFileSave);
+  const clipboardDeny = lockGuard.denyMessage(ACTIONS.platformClipboardWrite);
 
   const refresh = useCallback(async () => {
     setError("");
     try {
       const list = await ports.list();
+      // 先拉成功再替换；404/501 是“G04 目录未开通”的明确状态，其余失败保留旧列表。
       setRemote(list);
       setUpstreamMissing(false);
     } catch (err) {
@@ -83,6 +92,9 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // 重连/补发后刷新挂载中的文件页，复用挂载时的 file.list（ports.list）。
+  useResumeOnReconnect("files-page", refresh);
 
   const records = useMemo(() => {
     const merged = [...journalAll(), ...(remote ?? [])];
@@ -102,6 +114,11 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
 
   const startUpload = useCallback(
     (file: File) => {
+      if (filePickDeny) {
+        // 锁定态前置拦截：不发起选文件/上传调用，错误在页面 Banner 可见。
+        setError(filePickDeny);
+        return;
+      }
       const idem = `up-${file.name}-${file.size}-${file.lastModified}`;
       if (tasks.some((task) => task.id === idem)) return; // 重复提交：同一文件只排一次
       const controller = new AbortController();
@@ -148,7 +165,7 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
         }
       })();
     },
-    [ports, tasks],
+    [ports, tasks, filePickDeny],
   );
 
   const setRecordsFromJournal = () => {
@@ -167,6 +184,10 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
 
   const download = async (record: FileRecord) => {
     setError("");
+    if (fileSaveDeny) {
+      setError(fileSaveDeny);
+      return;
+    }
     try {
       const blob = await ports.download(record.media_id, {
         expectedDigest: record.digest,
@@ -197,6 +218,10 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
 
   const share = async (record: FileRecord) => {
     setError("");
+    if (clipboardDeny) {
+      setError(clipboardDeny);
+      return;
+    }
     try {
       const result = await ports.share(record.media_id);
       const ok = await platform().copyText(result.url);
@@ -334,12 +359,19 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
           <option value="largest">按大小</option>
           <option value="name">按名称</option>
         </select>
-        <label className="cursor-pointer rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700">
+        <label
+          className={`rounded-lg px-3 py-1.5 text-sm font-medium text-white ${
+            filePickDeny ? "cursor-not-allowed bg-zinc-400" : "cursor-pointer bg-emerald-600 hover:bg-emerald-700"
+          }`}
+          title={filePickDeny ?? "上传文件"}
+          aria-disabled={Boolean(filePickDeny)}
+        >
           上传文件
           <input
             type="file"
             multiple
             className="hidden"
+            disabled={Boolean(filePickDeny)}
             data-testid="files-input"
             onChange={(event) => {
               for (const file of Array.from(event.target.files ?? [])) startUpload(file);
@@ -445,9 +477,19 @@ export function FilesPage({ ports }: { ports: FilesPorts }) {
             </div>
             <DotMenu
               items={[
-                { label: "下载", onSelect: () => void download(record) },
+                {
+                  label: "下载",
+                  onSelect: () => void download(record),
+                  disabled: Boolean(fileSaveDeny),
+                  title: fileSaveDeny ?? undefined,
+                },
                 { label: "重命名", onSelect: () => { setRenaming(record); setRenameValue(record.name); } },
-                { label: "分享", onSelect: () => void share(record) },
+                {
+                  label: "分享",
+                  onSelect: () => void share(record),
+                  disabled: Boolean(clipboardDeny),
+                  title: clipboardDeny ?? undefined,
+                },
                 { label: "删除", onSelect: () => void remove(record), danger: true },
               ]}
             />

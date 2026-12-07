@@ -2,22 +2,30 @@
 
 export type CallTrack = "audio" | "video";
 
+/**
+ * 参与人视图。字段名与服务端 `ParticipantView`（crates/platform/src/domain/call.rs）
+ * 一致；core-transport 的 call.state 路由把 participants 原样透传，不做改名。
+ */
 export interface CallParticipant {
   user: string;
-  device?: string;
   role?: string;
-  state?: string;
-  muted_audio?: boolean;
-  muted_video?: boolean;
+  audio_muted?: boolean;
+  video_muted?: boolean;
   hand_raised?: boolean;
+  joined_at?: number;
 }
 
+/**
+ * CallApi.state 的返回形状。core-transport 把服务端原始
+ * `{conv_id, live, locked, recording, participants}` 投影成：
+ * `live=false → state:"idle"`；`live=true && locked → "locked"`；否则 `"active"`。
+ * 注意：capacity 只出现在 start 请求体，state 响应不返回，故不在此声明。
+ */
 export interface CallState {
   conv: string;
   state: "idle" | "active" | "locked" | string;
   participants: CallParticipant[];
   recording?: boolean;
-  capacity?: number;
 }
 
 export interface CallSignal {

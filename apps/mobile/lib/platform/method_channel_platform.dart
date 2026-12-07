@@ -19,6 +19,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -175,6 +177,70 @@ class MethodChannelPlatform implements PlatformPort {
     }
   }
 
+  /// 经原生 `media.readBytes` 读取 `content://` / 文件引用的真实字节。
+  ///
+  /// 原生侧（`MainActivity.kt`）回 `{data_b64, sha256, mime_type, size}`；
+  /// 这里 base64 解码并校验摘要非空。通道未实现（旧原生壳）时 `_invoke` 抛
+  /// `MissingPluginException` → `PLATFORM_UNWIRED`，由 `PlatformMediaByteLoader`
+  /// 包成明确失败态，绝不返回空字节。
+  Future<LoadedMediaBytes> readMediaBytes(String ref,
+      {String expectedMime = ''}) async {
+    final map = await _invoke<Map<Object?, Object?>>(
+      'media.readBytes',
+      <String, Object?>{'ref': ref},
+    );
+    if (map == null) {
+      throw const G12Failure(
+        G12FailureKind.unavailable,
+        'MEDIA_BYTES_UNAVAILABLE',
+        '原生 media.readBytes 返回空',
+      );
+    }
+    final b64 = (map['data_b64'] as String? ?? '').trim();
+    if (b64.isEmpty) {
+      throw const G12Failure(
+        G12FailureKind.unavailable,
+        'MEDIA_BYTES_EMPTY',
+        '原生 media.readBytes 未回传 data_b64',
+      );
+    }
+    final Uint8List bytes;
+    try {
+      bytes = base64Decode(b64);
+    } on FormatException catch (error) {
+      // base64 非法时 base64Decode 直接抛、不会产出半截字节；这里显式转成
+      // 可定位错误，避免上层把它笼统归成 MEDIA_BYTES_UNAVAILABLE。
+      throw G12Failure(
+        G12FailureKind.invalidArgument,
+        'MEDIA_BYTES_DECODE_FAILED',
+        '原生 media.readBytes 回传的 data_b64 无法解码：$error',
+      );
+    }
+    final sha = (map['sha256'] as String? ?? '').trim();
+    if (sha.isEmpty) {
+      throw const G12Failure(
+        G12FailureKind.unavailable,
+        'MEDIA_DIGEST_UNAVAILABLE',
+        '原生 media.readBytes 未回传 sha256',
+      );
+    }
+    final declaredSize = (map['size'] as num?)?.toInt();
+    if (declaredSize != null && declaredSize > 0 && declaredSize != bytes.length) {
+      throw G12Failure(
+        G12FailureKind.invalidArgument,
+        'MEDIA_BYTES_SIZE_MISMATCH',
+        '原生 size=$declaredSize 与解码字节数 ${bytes.length} 不一致，拒绝使用半截/错配字节',
+      );
+    }
+    final mime = (map['mime_type'] as String? ?? '').trim();
+    return LoadedMediaBytes(
+      bytes: bytes,
+      sha256: sha,
+      mimeType: mime.isNotEmpty ? mime : expectedMime,
+      size: declaredSize ?? bytes.length,
+    );
+  }
+
   Future<T?> _invoke<T>(String method, [Map<String, Object?> args = const {}]) async {
     try {
       return await _channel.invokeMethod<T>(method, args);
@@ -240,6 +306,18 @@ G12Failure mapPlatformError(Object error, String operation) {
     return switch (error.code) {
       'PERMISSION_DENIED' => G12Failure(G12FailureKind.forbidden, error.code, message),
       'PERMISSION_PERMANENT' => G12Failure(G12FailureKind.forbidden, 'PERMISSION_DENIED', message),
+      // media.readBytes 的稳定错误码：权限/URI/超限/解码/尺寸都是不可重试的
+      // 输入或授权问题；只有读取 IO 失败允许重试。
+      'MEDIA_BYTES_PERMISSION_DENIED' => G12Failure(G12FailureKind.forbidden, error.code, message),
+      'MEDIA_BYTES_URI_INVALID' ||
+      'MEDIA_BYTES_TOO_LARGE' ||
+      'MEDIA_BYTES_DECODE_FAILED' ||
+      'MEDIA_BYTES_SIZE_MISMATCH' =>
+        G12Failure(G12FailureKind.invalidArgument, error.code, message),
+      'MEDIA_BYTES_EMPTY' || 'MEDIA_DIGEST_UNAVAILABLE' =>
+        G12Failure(G12FailureKind.unavailable, error.code, message),
+      'MEDIA_BYTES_READ_FAILED' =>
+        G12Failure(G12FailureKind.unavailable, error.code, message, retryable: true),
       'UNAVAILABLE' || 'NO_HANDLER' => G12Failure(G12FailureKind.unavailable, error.code, message),
       'TIMEOUT' => G12Failure(G12FailureKind.timeout, error.code, message, retryable: true),
       _ => G12Failure(G12FailureKind.unexpected, error.code, message, retryable: true),

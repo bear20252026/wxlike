@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { BellRing, Info, MonitorSmartphone, ShieldCheck, UserRound } from "lucide-react";
+import { BellRing, Info, MonitorSmartphone, ServerCog, ShieldCheck, UserRound } from "lucide-react";
 import { AccountSection } from "./account-section";
 import { NotificationSection } from "./notification-section";
 import { SecuritySection } from "./security-section";
 import { PlatformSection } from "./platform-section";
+import { ServerSettingsPage } from "./server-settings-page";
 import { AboutPage } from "./about-page";
 import { PageHeader, cn } from "../../shell/ui";
 
@@ -12,6 +13,7 @@ const TABS = [
   { id: "notification", label: "通知与同步", icon: BellRing },
   { id: "security", label: "安全与备份", icon: ShieldCheck },
   { id: "platform", label: "平台能力", icon: MonitorSmartphone },
+  { id: "server", label: "服务器与连接", icon: ServerCog },
   { id: "about", label: "关于", icon: Info },
 ] as const;
 
@@ -47,7 +49,7 @@ export function SettingsPage() {
       </nav>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {tab === "about" ? null : (
+        {tab === "about" || tab === "server" ? null : (
           <PageHeader title={active?.label ?? "设置"} description={tab === "platform" ? "真实的系统能力状态与测试入口。" : undefined} />
         )}
         <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -55,6 +57,7 @@ export function SettingsPage() {
           {tab === "notification" ? <NotificationSection /> : null}
           {tab === "security" ? <SecuritySection /> : null}
           {tab === "platform" ? <PlatformSection /> : null}
+          {tab === "server" ? <ServerSettingsPage /> : null}
           {tab === "about" ? <AboutPage embedded /> : null}
         </div>
       </div>

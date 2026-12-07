@@ -6989,6 +6989,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wxlike-content"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wxlike-favorites",
+]
+
+[[package]]
 name = "wxlike-core"
 version = "0.1.0"
 dependencies = [
@@ -7037,6 +7049,36 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "zstd",
+]
+
+[[package]]
+name = "wxlike-favorites"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "wxlike-features-calls"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "wxlike-features-messaging"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wxlike-message",
 ]
 
 [[package]]
@@ -7369,7 +7411,9 @@ name = "wxlike-search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde_json",
  "tantivy",
+ "wxlike-content",
  "wxlike-core",
 ]
 
@@ -7419,9 +7463,11 @@ dependencies = [
  "ureq",
  "wxlike-commerce",
  "wxlike-container",
+ "wxlike-content",
  "wxlike-core",
  "wxlike-discovery",
  "wxlike-dpage",
+ "wxlike-favorites",
  "wxlike-identity",
  "wxlike-ledger",
  "wxlike-media",
@@ -7435,6 +7481,7 @@ dependencies = [
  "wxlike-report",
  "wxlike-risk",
  "wxlike-search",
+ "wxlike-security",
  "wxlike-service-catalog",
  "wxlike-translation",
  "wxlike-video",

@@ -1,0 +1,17 @@
+# Flutter iOS 生成物与用户态文件（Runner.xcodeproj/project.pbxproj 除外，
+# 它由 `flutter create` 生成后应提交，这里不忽略）。
+Pods/
+.symlinks/
+Flutter/Flutter.framework
+Flutter/Flutter.podspec
+Flutter/Generated.xcconfig
+Flutter/ephemeral/
+Flutter/app.flx
+Flutter/app.zip
+Flutter/flutter_assets/
+Flutter/flutter_export_environment.sh
+ServiceDefinitions.json
+Runner/GeneratedPluginRegistrant.*
+Runner.xcworkspace/
+Runner.xcodeproj/project.xcworkspace/
+Runner.xcodeproj/xcuserdata/

@@ -21,13 +21,28 @@
 
 mod conversations;
 mod delivery;
+mod local_history;
 mod push;
+mod secret_chat;
+mod session_manage;
 mod submit;
 mod sync;
 
 pub use conversations::{
     ConvPrefs, ConversationCursor, ConversationEvent, ConversationFilter, ConversationPage,
     ConversationRow, ConversationScope, PrefField, MAX_SCOPE_CONVERSATIONS,
+};
+pub use local_history::{
+    HistorySearchHit, HistorySearchPage, JumpWindow, LocalHistoryPage, LocalHistoryRow,
+    MergeReport, PurgeReport, RetentionPolicy,
+};
+pub use secret_chat::{
+    AgreementProposal, BurnEntry, BurnState, EphemeralSecretMessage, EphemeralSecretStore,
+    NotImplementedAgreement, SecretChatService, SecretError, SecretKeyAgreementPort,
+    SecretPolicy, SecretResult, SecretSessionStatus, SessionKeyHandle,
+};
+pub use session_manage::{
+    BatchOpResult, BatchReport, LocalDeleteState, DELETE_RECOVER_WINDOW_MS,
 };
 pub use delivery::{
     DeliveryTask, ResumePlan, ResumePolicy, DEFAULT_LEASE_MS, MAX_CLAIM_BATCH, TASK_RETENTION_MS,

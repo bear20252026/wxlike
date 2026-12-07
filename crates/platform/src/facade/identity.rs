@@ -1,7 +1,67 @@
 //! 账号身份与会话：凭据换 token、会话吊销/签发、推送设备目录、密码找回。
 
-use crate::error::Result;
+use crate::error::{PlatformError, Result};
 use crate::Platform;
+
+/// 平台会话凭据对：access（平台 `sessions` 表 bearer）+ refresh
+/// （`identity_refresh` 刷新链，一次性轮换）。
+///
+/// 由 [`AccountSessions::issue_session_pair`] /
+/// [`AccountSessions::rotate_session_refresh`] 签发；server 只把这对值回给客户端，
+/// 不把 identity 域的 `SessionGrant` 直接当平台 token。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SessionPair {
+    /// 平台 access token（`sessions` 表摘要落库，明文只在本次响应出现）。
+    pub access_token: String,
+    /// 独立的 refresh token（与 access 不同值；`identity_refresh` 链首枚/轮换枚）。
+    pub refresh_token: String,
+    /// access token 到期时刻（epoch 毫秒）。
+    pub expires_at: i64,
+    /// `"user"` | `"admin"`；本轮门面只签发/旋转 user 面。
+    pub audience: String,
+    pub user_id: String,
+    /// 平台会话 sid（刷新链按 sid 归组，撤销时一并失效）。
+    pub sid: String,
+}
+
+/// 签发会话时附带的设备明细（可选）。字段缺失时门面如实落 `"unknown"`，
+/// 不编造设备 id / 名称 / IP。
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct SessionDevice {
+    pub device_id: Option<String>,
+    /// 设备名 / UA / 平台展示名。
+    pub device_name: Option<String>,
+    pub ip: Option<String>,
+}
+
+impl SessionDevice {
+    pub fn new(
+        device_id: impl Into<String>,
+        device_name: impl Into<String>,
+        ip: impl Into<String>,
+    ) -> Self {
+        Self {
+            device_id: Some(device_id.into()),
+            device_name: Some(device_name.into()),
+            ip: Some(ip.into()),
+        }
+    }
+
+    fn normalized(&self) -> (String, String, String) {
+        let pick = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| "unknown".to_string())
+        };
+        (
+            pick(&self.device_id),
+            pick(&self.device_name),
+            pick(&self.ip),
+        )
+    }
+}
 
 /// Account 门面的会话切片：凭据换身份、退出登录。
 pub trait AccountSessions {
@@ -32,6 +92,67 @@ pub trait AccountSessions {
         device_name: &str,
         ip: &str,
     ) -> Result<String>;
+
+    /// 签发一对平台会话凭据（access + 独立 refresh），内部复用既有
+    /// `create_session_for_device` + `issue_refresh` 链（同一 sid 归组）。
+    /// 不带设备明细（等价于 [`Self::issue_session_pair_with_device`] 传 `None`）。
+    fn issue_session_pair(
+        &self,
+        user_id: &str,
+        audience: &str,
+        ttl_ms: u64,
+    ) -> Result<SessionPair> {
+        self.issue_session_pair_with_device(user_id, audience, ttl_ms, None)
+    }
+
+    /// 同 [`Self::issue_session_pair`]，额外落设备明细到平台 `sessions` 行；
+    /// `device` 为 `None` 或字段为空时如实写 `"unknown"`，不编造。
+    fn issue_session_pair_with_device(
+        &self,
+        user_id: &str,
+        audience: &str,
+        ttl_ms: u64,
+        device: Option<&SessionDevice>,
+    ) -> Result<SessionPair>;
+
+    /// 显式签发 **admin audience** 的平台 session pair（access + admin refresh）。
+    /// 供 adminx 管理面下一轮接线使用；`/api/auth/refresh` 仍只接受 user 链，
+    /// admin refresh 不能经该端点旋转。
+    fn issue_admin_session_pair(
+        &self,
+        user_id: &str,
+        ttl_ms: u64,
+        device: Option<&SessionDevice>,
+    ) -> Result<SessionPair> {
+        self.issue_session_pair_with_device(user_id, "admin", ttl_ms, device)
+    }
+
+    /// 用 refresh token 旋转签发新的 access + refresh：旧 refresh 立即失效
+    /// （`identity_refresh.used_at` 条件更新，并发重复使用只有一个成功，
+    /// 输家按重放处理并作废整条链）。仅服务 user audience 链；admin 链在本
+    /// 门面拒绝，user/admin 不互通。无效/过期/已消费/已撤销统一返回
+    /// [`PlatformError::Unauthorized`]，由 server 映射为 401 `REFRESH_INVALID`。
+    fn rotate_session_refresh(&self, refresh_token: &str) -> Result<SessionPair>;
+
+    /// 作用域刷新旋转（adminx 管理面用）：按 refresh 行的**真实 audience** 与
+    /// `expected_audience`（`"user"` / `"admin"`）校验，一致才原子一次性消费；
+    /// 签发的新 access + refresh **保持同一 audience、同一 sid**（admin 链出新
+    /// admin access，不降级成 user），旧 refresh 立即失效。
+    ///
+    /// * audience 不一致：[`PlatformError::Unauthorized`]，**不消费**该 refresh；
+    /// * 未知/已撤销/过期/会话消失：[`PlatformError::Unauthorized`]（或过期映射）；
+    /// * 同一 refresh 第二次使用（重放）/ 并发抢用失败：
+    ///   [`PlatformError::RefreshReplayed`]，并在事务内吊销整条 sid 链
+    ///   （`identity_refresh.revoked_at` + 平台 `sessions` 按 `user_id+sid` 删除）；
+    /// * admin 与 user 链按 sid 各自吊销，互不牵连；并发两次旋转只有一个成功。
+    ///
+    /// 旧 [`Self::rotate_session_refresh`]（user-only）行为不变；`/api/auth/refresh`
+    /// 仍只接受 user。adminx 的 `/api/admin/auth/refresh` 应改用本方法并传 `"admin"`。
+    fn rotate_session_refresh_scoped(
+        &self,
+        refresh_token: &str,
+        expected_audience: &str,
+    ) -> Result<SessionPair>;
 }
 
 impl AccountSessions for Platform {
@@ -68,6 +189,111 @@ impl AccountSessions for Platform {
         ip: &str,
     ) -> Result<String> {
         Platform::create_session_for_device(self, user_id, ttl_ms, device_id, device_name, ip)
+    }
+
+    fn issue_session_pair_with_device(
+        &self,
+        user_id: &str,
+        audience: &str,
+        ttl_ms: u64,
+        device: Option<&SessionDevice>,
+    ) -> Result<SessionPair> {
+        let aud = wxlike_identity::Audience::parse(audience).ok_or_else(|| {
+            PlatformError::BadInput("audience must be \"user\" or \"admin\"")
+        })?;
+        let (device_id, device_name, ip) = device
+            .cloned()
+            .unwrap_or_default()
+            .normalized();
+        // 复用既有平台会话签发（含注销/封禁闸门）与刷新链首枚签发；audience 透传，
+        // user/admin 写各自的 sessions.audience 与 identity_refresh.audience。
+        let access = Platform::create_session_for_device_audience(
+            self,
+            user_id,
+            ttl_ms,
+            &device_id,
+            &device_name,
+            &ip,
+            aud.as_str(),
+        )?;
+        let sid = Platform::session_sid(self, &access)?.unwrap_or_default();
+        let refresh = Platform::issue_refresh_audience(self, user_id, &sid, &device_id, aud)?;
+        let expires_at = wxlike_core::types::now_ms() as i64 + ttl_ms as i64;
+        Ok(SessionPair {
+            access_token: access,
+            refresh_token: refresh,
+            expires_at,
+            audience: aud.as_str().to_string(),
+            user_id: user_id.to_string(),
+            sid,
+        })
+    }
+
+    fn rotate_session_refresh(&self, refresh_token: &str) -> Result<SessionPair> {
+        // audience 隔离（SQL 读链行，不靠内存）：本门面只服务 user 刷新链。
+        // admin 链不得在这里被旋转成 user 平台会话；未知令牌直接按无效处理。
+        let audience = {
+            let conn = self.db().lock()?;
+            let exec = wxlike_identity::sqlport::SqliteExec(&*conn);
+            wxlike_identity::refresh::find_with(&exec, refresh_token)?
+                .map(|row| row.audience)
+        };
+        let Some(audience) = audience else {
+            return Err(PlatformError::Unauthorized);
+        };
+        if audience != wxlike_identity::Audience::User {
+            return Err(PlatformError::Unauthorized);
+        }
+        // 复用既有旋转链：条件 UPDATE 消费旧 refresh（一次性）、重放吊销整条链、
+        // 过期/会话消失/临时认证拒绝，随后签发新平台 access 会话与新 refresh。
+        let (rotated, access) = Platform::rotate_refresh(self, refresh_token, "")?;
+        let expires_at =
+            wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
+        Ok(SessionPair {
+            access_token: access,
+            refresh_token: rotated.refresh_token,
+            expires_at,
+            audience: rotated.audience.as_str().to_string(),
+            user_id: rotated.user_id,
+            sid: rotated.sid,
+        })
+    }
+
+    fn rotate_session_refresh_scoped(
+        &self,
+        refresh_token: &str,
+        expected_audience: &str,
+    ) -> Result<SessionPair> {
+        let expected = wxlike_identity::Audience::parse(expected_audience).ok_or_else(|| {
+            PlatformError::BadInput("audience must be \"user\" or \"admin\"")
+        })?;
+        // 预检链上真实 audience（只读，不消费）：不一致直接拒绝，避免误消费对方链。
+        // audience 列在链生命周期内不可变，预检与旋转之间不存在被改写的窗口。
+        let row_audience = {
+            let conn = self.db().lock()?;
+            let exec = wxlike_identity::sqlport::SqliteExec(&*conn);
+            wxlike_identity::refresh::find_with(&exec, refresh_token)?
+                .map(|row| row.audience)
+        };
+        let Some(row_audience) = row_audience else {
+            return Err(PlatformError::Unauthorized);
+        };
+        if row_audience != expected {
+            return Err(PlatformError::Unauthorized);
+        }
+        // 复用同一套旋转链：条件 UPDATE 一次性消费、重放吊销整链、同 sid 续链；
+        // domain 层按 rotated.audience 签新 access（admin 链 → admin access）。
+        let (rotated, access) = Platform::rotate_refresh_audience(self, refresh_token, "")?;
+        let expires_at =
+            wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
+        Ok(SessionPair {
+            access_token: access,
+            refresh_token: rotated.refresh_token,
+            expires_at,
+            audience: rotated.audience.as_str().to_string(),
+            user_id: rotated.user_id,
+            sid: rotated.sid,
+        })
     }
 }
 

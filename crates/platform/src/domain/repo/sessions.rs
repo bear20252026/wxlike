@@ -537,7 +537,8 @@ impl SessionsRepo for BackendSessionsRepo<'_> {
     }
 }
 
-/// 首枚刷新令牌：SQL 在 identity `refresh::issue_with`，这里只做端口适配。
+/// 首枚刷新令牌（默认 user audience）：SQL 在 identity `refresh::issue_with`，
+/// 这里只做端口适配。
 pub(in crate::domain) fn issue_refresh(
     conn: &StorageConnection<'_>,
     user_id: &str,
@@ -545,12 +546,31 @@ pub(in crate::domain) fn issue_refresh(
     device_id: &str,
     now: i64,
 ) -> Result<String> {
+    issue_refresh_audience(
+        conn,
+        user_id,
+        sid,
+        device_id,
+        wxlike_identity::Audience::User,
+        now,
+    )
+}
+
+/// 首枚刷新令牌，audience 可参数化（`user` / `admin`）；同一 `identity_refresh` 表。
+pub(in crate::domain) fn issue_refresh_audience(
+    conn: &StorageConnection<'_>,
+    user_id: &str,
+    sid: &str,
+    device_id: &str,
+    audience: wxlike_identity::Audience,
+    now: i64,
+) -> Result<String> {
     Ok(refresh::issue_default_with(
         &StorageSqlExec(conn),
         user_id,
         sid,
         device_id,
-        wxlike_identity::Audience::User,
+        audience,
         now,
     )?)
 }

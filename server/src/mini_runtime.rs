@@ -458,6 +458,11 @@ fn catalog_err(err: CatalogError) -> RuntimeError {
         CatalogError::Cancelled(_) => (StatusCode::CONFLICT, "operation cancelled"),
         CatalogError::Sync(_) => (StatusCode::BAD_GATEWAY, "recent sync unavailable"),
         CatalogError::DataWipe(_) => (StatusCode::INTERNAL_SERVER_ERROR, "data wipe failed"),
+        // 持久化失败（建目录/写库等本地存储 IO 错误）：明确 5xx 稳定分类，不回显内部报文、不吞成 Ok。
+        CatalogError::Persistence(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "catalog persistence failed",
+        ),
         CatalogError::Package(err) => return mini_err(err),
     };
     RuntimeError::new(status, label)

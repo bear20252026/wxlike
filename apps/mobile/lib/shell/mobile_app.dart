@@ -14,6 +14,7 @@ import '../features/auth/qr_approval/qr_approval_page.dart';
 import '../features/auth/qr_approval/qr_scan_login_page.dart';
 import '../features/chat/composer/composer_ports.dart';
 import '../features/chat/composer/draft_store.dart';
+import '../features/chat/composer/ffi_attachment_port.dart';
 import '../features/chat/timeline/conversations_controller.dart';
 import '../features/chat/timeline/conversations_page.dart';
 import '../features/chat/timeline/messaging_ports.dart';
@@ -46,6 +47,7 @@ class WxlikeMobileApp extends StatefulWidget {
     required this.secrets,
     this.identity = const UnavailableIdentityPort(),
     this.attachments = const UnavailableAttachmentPort(),
+    this.mediaView = const UnavailableMediaViewPort(),
     this.redPackets = const UnavailableRedPacketComposerPort(),
     this.entries = const UnavailableComposerEntryPort(),
     this.actions = const UnavailableMessageActionsPort(),
@@ -54,6 +56,7 @@ class WxlikeMobileApp extends StatefulWidget {
     this.discoverBuilder,
     this.contactsBuilder,
     this.onSwitchServer,
+    this.qrLoginService,
   });
 
   final AccountPort account;
@@ -65,6 +68,9 @@ class WxlikeMobileApp extends StatefulWidget {
   final SecretStore secrets;
   final IdentityPort identity;
   final AttachmentPort attachments;
+
+  /// 已接收图片消息的读取端口；默认明确未接线，不渲染假图。
+  final MediaViewPort mediaView;
   final RedPacketComposerPort redPackets;
   final ComposerEntryPort entries;
   final MessageActionsPort actions;
@@ -75,6 +81,9 @@ class WxlikeMobileApp extends StatefulWidget {
   /// G12-04 接入前由调用方注入；为空时显示明确的阻塞原因。
   final WidgetBuilder? contactsBuilder;
   final Future<AccountPort> Function(String base)? onSwitchServer;
+
+  /// PKCE 发起端扫码登录的 FFI 服务；为空时登录页不显示"扫码登录"入口。
+  final WxlikeService? qrLoginService;
 
   @override
   State<WxlikeMobileApp> createState() => _WxlikeMobileAppState();
@@ -255,6 +264,7 @@ class _WxlikeMobileAppState extends State<WxlikeMobileApp> {
       secrets: widget.secrets,
       onSignedIn: _onSignedIn,
       onSwitchServer: widget.onSwitchServer,
+      qrInitiator: widget.qrLoginService,
       onOpenQrApproval: (challengeId) => _onDeepLinkBeforeLogin(
         Uri.parse('wxlike://qr/$challengeId'),
       ),
@@ -359,6 +369,7 @@ class _WxlikeMobileAppState extends State<WxlikeMobileApp> {
         drafts: _drafts,
         platform: widget.platform,
         attachments: widget.attachments,
+        mediaView: widget.mediaView,
         redPackets: widget.redPackets,
         entries: widget.entries,
         actions: widget.actions,

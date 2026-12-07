@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "allow": [
+    "security.unlock",
+    "security.lock",
+    "identity.session.projection",
+    "identity.session.restore",
+    "identity.session.logout",
+    "secrets.status",
+    "app.info",
+    "app.capabilities",
+    "platform.window.minimize",
+    "platform.window.toggle_maximize",
+    "platform.window.close",
+    "platform.window.fullscreen",
+    "platform.tray.set_badge",
+    "platform.notification.permission",
+    "platform.notification.request",
+    "platform.autostart.get",
+    "platform.autostart.set",
+    "platform.shortcut.register",
+    "platform.shortcut.unregister",
+    "app.server.config.get",
+    "app.connection.status",
+    "app.connection.reconnect",
+    "app.connection.watermark.clear"
+  ],
+  "deny": [
+    {
+      "action": "platform.notification.show",
+      "reason": "锁定状态下不弹通知（可能泄露消息内容），解锁后可用"
+    },
+    {
+      "action": "platform.secrets.get",
+      "reason": "锁定状态下不可读写凭据"
+    },
+    {
+      "action": "platform.secrets.set",
+      "reason": "锁定状态下不可读写凭据"
+    },
+    {
+      "action": "platform.secrets.delete",
+      "reason": "锁定状态下不可读写凭据"
+    },
+    {
+      "action": "platform.file.pick",
+      "reason": "锁定状态下不可访问本地文件"
+    },
+    {
+      "action": "platform.file.read_chunk",
+      "reason": "锁定状态下不可访问本地文件"
+    },
+    {
+      "action": "platform.file.save",
+      "reason": "锁定状态下不可访问本地文件"
+    },
+    {
+      "action": "platform.clipboard.write",
+      "reason": "锁定状态下不可写剪贴板"
+    },
+    {
+      "action": "app.server.config.set",
+      "reason": "锁定状态下不可切换服务器（会作废当前解锁会话）"
+    }
+  ],
+  "deny_prefixes": [
+    {
+      "prefix": "platform.secrets.",
+      "reason": "锁定状态下不可读写凭据"
+    },
+    {
+      "prefix": "platform.file.",
+      "reason": "锁定状态下不可访问本地文件"
+    }
+  ]
+}

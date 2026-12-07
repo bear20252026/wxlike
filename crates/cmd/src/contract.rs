@@ -176,6 +176,16 @@ pub fn classify(message: &str) -> DomainError {
     {
         return DomainError::forbidden(message.to_string());
     }
+    // 媒体分片本地校验（media.upload.part）：文件不存在 → not_found（CLI 退出码 4）；
+    // 载荷缺失/非法 → invalid_argument（退出码 2）。映射到既有退出码，不新增码。
+    if message.contains("MEDIA_PART_FILE_NOT_FOUND") {
+        return DomainError::not_found(message.to_string());
+    }
+    if message.contains("MEDIA_PART_PAYLOAD_REQUIRED")
+        || message.contains("MEDIA_PART_PAYLOAD_INVALID")
+    {
+        return DomainError::invalid(message.to_string());
+    }
     if message.contains("needs a `conv` param")
         || message.contains("缺少")
         || message.contains("untrusted content")

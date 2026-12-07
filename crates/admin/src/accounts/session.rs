@@ -57,6 +57,11 @@ impl AccountStore {
                 role,
                 mfa,
                 expires_at: now + ttl_ms as i64,
+                // 本地登录先建一条本地会话；HTTP handler 若成功签发平台对，
+                // 会用平台 access token 再桥接一行并删掉这条临时行。
+                sid: None,
+                platform_user_id: None,
+                platform: false,
             },
             token,
         ))
@@ -163,7 +168,8 @@ impl AccountStore {
         let found = {
             let c = self.lock();
             let mut stmt = c.prepare(
-                "SELECT s.account_id, s.expires_at, s.mfa, a.name, a.role, a.disabled \
+                "SELECT s.account_id, s.expires_at, s.mfa, a.name, a.role, a.disabled, \
+                        s.sid, s.platform_user_id, s.platform \
                  FROM admin_sessions s JOIN admin_accounts a ON a.id = s.account_id \
                  WHERE s.token = ?1",
             )?;
@@ -175,17 +181,22 @@ impl AccountStore {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, i64>(5)? != 0,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, i64>(8)? != 0,
                 ))
             })?;
             rows.next().transpose()?
         };
-        let Some((account_id, expires_at, mfa, actor, role, disabled)) = found else {
+        let Some((account_id, expires_at, mfa, actor, role, disabled, sid, platform_user_id, platform)) =
+            found
+        else {
             return Ok(None);
         };
         if expires_at <= now || disabled {
             self.lock().execute(
                 "DELETE FROM admin_sessions WHERE token = ?1",
-                params![token],
+                params![token_hash],
             )?;
             return Ok(None);
         }
@@ -200,7 +211,128 @@ impl AccountStore {
             role,
             mfa,
             expires_at,
+            sid,
+            platform_user_id,
+            platform,
         }))
+    }
+
+    /// 按平台 sid 查本地桥接会话（吊销他人会话时做归属与权限判定）。
+    pub fn session_by_sid(&self, sid: &str) -> Result<Option<Session>> {
+        let now = crate::read::now_ms();
+        let found = {
+            let c = self.lock();
+            let mut stmt = c.prepare(
+                "SELECT s.account_id, s.expires_at, s.mfa, a.name, a.role, a.disabled, \
+                        s.sid, s.platform_user_id, s.platform \
+                 FROM admin_sessions s JOIN admin_accounts a ON a.id = s.account_id \
+                 WHERE s.sid = ?1 AND s.platform = 1 ORDER BY s.expires_at DESC LIMIT 1",
+            )?;
+            let mut rows = stmt.query_map(params![sid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)? != 0,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, i64>(8)? != 0,
+                ))
+            })?;
+            rows.next().transpose()?
+        };
+        let Some((account_id, expires_at, mfa, actor, role, disabled, sid, platform_user_id, platform)) =
+            found
+        else {
+            return Ok(None);
+        };
+        if expires_at <= now || disabled {
+            return Ok(None);
+        }
+        let role = Role::parse(&role).ok_or_else(|| {
+            AdminError::bad_input(format!(
+                "账号 {account_id} 的角色 {role:?} 无法识别（可选 viewer|moderator|superadmin）"
+            ))
+        })?;
+        Ok(Some(Session {
+            account_id,
+            actor,
+            role,
+            mfa,
+            expires_at,
+            sid,
+            platform_user_id,
+            platform,
+        }))
+    }
+
+    /// 把平台签发的 access token 桥接成一条本地会话行：门内 `accounts.session()`
+    /// 据此识别 Bearer，无需改动既有 gate。refresh token 只存带密钥摘要，不存明文。
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_platform_session(
+        &self,
+        account_id: &str,
+        mfa: bool,
+        expires_at: i64,
+        ip: &str,
+        access_token: &str,
+        sid: &str,
+        platform_user_id: &str,
+        refresh_token: &str,
+    ) -> Result<()> {
+        let access_hash = self.secrets.session_token_hash(access_token)?;
+        let refresh_hash = self.secrets.session_token_hash(refresh_token)?;
+        let now = crate::read::now_ms();
+        self.lock().execute(
+            "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip, \
+             sid, platform_user_id, refresh_hash, platform) \
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1) \
+             ON CONFLICT(token) DO UPDATE SET expires_at=excluded.expires_at, mfa=excluded.mfa, \
+             sid=excluded.sid, platform_user_id=excluded.platform_user_id, \
+             refresh_hash=excluded.refresh_hash, platform=1",
+            params![
+                access_hash,
+                account_id,
+                now,
+                expires_at,
+                mfa as i64,
+                ip,
+                sid,
+                platform_user_id,
+                refresh_hash,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 删除某 sid 的全部本地桥接会话，返回删除行数。
+    pub fn delete_sessions_by_sid(&self, sid: &str) -> Result<usize> {
+        Ok(self
+            .lock()
+            .execute("DELETE FROM admin_sessions WHERE sid = ?1", params![sid])?)
+    }
+
+    /// 记录一次已执行的 sid 吊销（幂等台账）。重复调用不报错。
+    pub fn record_revoked_sid(&self, sid: &str, by_account: &str) -> Result<()> {
+        let now = crate::read::now_ms();
+        self.lock().execute(
+            "INSERT OR IGNORE INTO admin_revoked_sids(sid, revoked_at, by_account) \
+             VALUES(?1, ?2, ?3)",
+            params![sid, now, by_account],
+        )?;
+        Ok(())
+    }
+
+    /// 该 sid 是否已经吊销过（用于重复吊销幂等 200）。
+    pub fn was_revoked_sid(&self, sid: &str) -> Result<bool> {
+        let n: i64 = self.lock().query_row(
+            "SELECT COUNT(*) FROM admin_revoked_sids WHERE sid = ?1",
+            params![sid],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
     }
 
     pub fn logout(&self, token: &str) -> Result<()> {

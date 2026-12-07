@@ -52,9 +52,39 @@ pub enum MiniError {
     Io(#[from] std::io::Error),
     #[error("package codec error: {0}")]
     Codec(String),
+    /// No publisher trust root is configured in this build. Verification is
+    /// explicitly unavailable (core code NOT_IMPLEMENTED) and must never
+    /// default to "allow": an unsigned/untrusted package cannot be installed.
+    #[error("未配置发布信任根：无法验证发布者签名，禁止默认放行")]
+    TrustRootNotConfigured,
 }
 
 pub type Result<T> = std::result::Result<T, MiniError>;
+
+impl MiniError {
+    /// Stable machine code for the host bridge response. The desktop core
+    /// maps `NOT_IMPLEMENTED` to its own error enum; package-level failures
+    /// use the mini-catalog/mini-host `x-errors` vocabulary.
+    pub fn code(&self) -> &'static str {
+        match self {
+            MiniError::TrustRootNotConfigured => "NOT_IMPLEMENTED",
+            MiniError::NotInstalled(_) => "not_installed",
+            MiniError::Downgrade(..)
+            | MiniError::VersionConflict(..)
+            | MiniError::WrongChannel(..)
+            | MiniError::HostTooOld(_, _) => "package",
+            MiniError::Io(_) | MiniError::Codec(_) | MiniError::InjectedFault(_) => "host",
+            _ => "package",
+        }
+    }
+
+    /// Human-readable, user-facing Chinese message. The `thiserror` Display
+    /// already carries the exact reason; this helper keeps the bridge mapping
+    /// explicit and avoids leaking internal paths.
+    pub fn user_message(&self) -> String {
+        self.to_string()
+    }
+}
 
 impl From<anyhow::Error> for MiniError {
     fn from(err: anyhow::Error) -> Self {

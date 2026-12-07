@@ -6,7 +6,9 @@
   "description": "wxlike desktop and web core UI (G10). React + Vite, talks to Rust only through CoreHandle/PlatformPort.",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node ../../scripts/gen-lock-policy-ts.mjs",
     "build": "npm run typecheck && vite build",
+    "pretypecheck": "node ../../scripts/gen-lock-policy-ts.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:ci": "vitest run",

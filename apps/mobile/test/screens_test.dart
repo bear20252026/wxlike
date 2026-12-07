@@ -149,6 +149,121 @@ class StubService implements WxlikeService {
   @override
   Future<void> registerPushToken(String platform, String token) async {}
 
+  // 新增 FFI 面的测试替身：界面测试不覆盖媒体/短信链路，显式抛未实现，
+  // 避免"接口加了方法、替身漏实现"导致测试目标编译失败。
+  @override
+  Future<FfiMediaUploadSession> mediaUploadBegin(
+    String purpose,
+    String name,
+    int size,
+    String mime,
+    String digest,
+  ) async =>
+      throw UnimplementedError('StubService 不覆盖媒体上传');
+
+  @override
+  Future<FfiUploadPartAck> mediaUploadPart(
+    String uploadId,
+    int offset,
+    Uint8List bytes,
+    String digest,
+  ) async =>
+      throw UnimplementedError('StubService 不覆盖分片上传');
+
+  @override
+  Future<FfiMediaUploadResult> mediaUploadComplete(String uploadId, String digest) async =>
+      throw UnimplementedError('StubService 不覆盖上传完成');
+
+  @override
+  Future<FfiMediaUploadStatus> mediaUploadStatus(String uploadId) async =>
+      throw UnimplementedError('StubService 不覆盖上传状态查询');
+
+  @override
+  Future<SendOutcome> sendImage(
+    String conv,
+    String mediaId,
+    String text,
+    String idempotencyKey,
+  ) async =>
+      SendOutcome(taskId: idempotencyKey, state: OutboxState.sent, msgId: 'stub-img', error: '');
+
+  @override
+  Future<FfiMediaBlob> mediaBlobGet(String mediaId, bool thumb) async =>
+      throw UnimplementedError('StubService 不覆盖媒体读取');
+
+  @override
+  Future<FfiSmsChallenge> identityLoginChallenge(
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  ) async =>
+      throw UnimplementedError('StubService 不覆盖短信挑战');
+
+  @override
+  Future<SessionInfo> identityLoginVerify(
+    String challengeId,
+    String code,
+    String consentsJson,
+    String idempotencyKey,
+  ) async =>
+      session();
+
+  @override
+  Future<FfiSmsChallenge> identityLoginResend(
+    String challengeId,
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  ) async =>
+      throw UnimplementedError('StubService 不覆盖短信重发');
+
+  @override
+  Future<FfiQrTicket> qrLoginCreate(
+    String deviceId,
+    String platform,
+    String label,
+  ) async =>
+      throw UnimplementedError('StubService 不覆盖 QR 建票');
+
+  @override
+  Future<FfiQrDecision> qrLoginBind(
+    String qrId,
+    String secret,
+    String verifier,
+    String deviceId,
+    String platform,
+    String label,
+  ) async =>
+      throw UnimplementedError('StubService 不覆盖 QR 绑定');
+
+  @override
+  Future<FfiQrScanResult> qrLoginScan(String secret) async =>
+      throw UnimplementedError('StubService 不覆盖 QR 扫码上报');
+
+  @override
+  Future<FfiQrDecision> qrLoginApprove(String qrId) async =>
+      throw UnimplementedError('StubService 不覆盖 QR 批准');
+
+  @override
+  Future<FfiQrDecision> qrLoginReject(String qrId) async =>
+      throw UnimplementedError('StubService 不覆盖 QR 拒绝');
+
+  @override
+  Future<FfiQrPoll> qrLoginPoll(String qrId, String verifier) async =>
+      throw UnimplementedError('StubService 不覆盖 QR 轮询');
+
+  @override
+  Future<FfiQrExchangeResult> qrLoginExchange(
+    String qrId,
+    String verifier,
+    String deviceId,
+    String platform,
+    String userAgent,
+  ) async =>
+      throw UnimplementedError('StubService 不覆盖 QR 兑换');
+
   @override
   void close() {}
 }

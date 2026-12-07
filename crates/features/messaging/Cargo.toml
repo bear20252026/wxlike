@@ -1,0 +1,20 @@
+[package]
+name = "wxlike-features-messaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# G03 桌面聊天三块编排 crate（本地历史 / 会话管理 / 秘密聊天）。
+# 第三轮入根 workspace members：删除自检期的空 [workspace] 表（一个 package 不能同时属于两个 workspace），
+# version/edition/license 与外部依赖统一继承根 workspace；wxlike-message 为同 workspace 内 path 依赖
+# （对齐 crates/features/commerce 保留内部 path 依赖的范式）。
+[dependencies]
+wxlike-message = { path = "../../message" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[features]
+default = []
+# 预留：接入真实 E2EE 协商/传输适配器（R1 登记 workspace member 且服务端路由就绪后开启）。
+e2ee-channel = []

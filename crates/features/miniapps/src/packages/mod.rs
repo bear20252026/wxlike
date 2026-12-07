@@ -4,6 +4,7 @@ pub mod error;
 pub mod format;
 pub mod install;
 pub mod manifest;
+pub mod release;
 pub mod trust;
 
 pub use error::{MiniError, Result};
@@ -12,6 +13,9 @@ pub use format::{
     SignedPackage, VerifiedPackage, MAX_MANIFEST_BYTES,
 };
 pub use install::{FaultPoint, Faults, InstallOutcome, InstalledApp, Installer, NoFaults};
+pub use release::{
+    verify_without_trust_root, ReleaseService, ReleaseStatus, ReleaseVerification, TrustRoot,
+};
 pub use manifest::{
     Channel, Manifest, CAPABILITIES, COMPLETE_MARKER, MANIFEST_FILE, MAX_PACKAGE_BYTES,
     MAX_RESOURCES, MAX_RESOURCE_BYTES, PIN_FILE, RESERVED_RESOURCES,

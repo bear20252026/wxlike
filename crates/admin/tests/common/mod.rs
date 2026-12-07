@@ -140,6 +140,12 @@ pub fn cfg(platform_db: PathBuf, accounts_db: PathBuf, platform_url: String) -> 
         session_ttl_ms: 60_000,
         shutdown_grace: std::time::Duration::from_secs(1),
         trust_proxy: false,
+        // 既有集成测试默认不挂 SPA：`/` 走 D1 旧内联页，d1_read_only 的断言保持有效。
+        // 静态托管专项用例（g14_web_static.rs）会在 cfg 上覆盖成临时 dist 目录。
+        web_dir: None,
+        audience: "admin".to_string(),
+        registration_id: None,
+        platform_admin_user_id: None,
     }
 }
 

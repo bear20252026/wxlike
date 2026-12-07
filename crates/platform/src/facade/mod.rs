@@ -29,7 +29,7 @@ mod status;
 
 pub use commerce::WalletLedger;
 pub use governance::{AdminAccess, AuditTrail, ModerationDesk, ReportDesk};
-pub use identity::{AccountDevices, AccountRecovery, AccountSessions};
+pub use identity::{AccountDevices, AccountRecovery, AccountSessions, SessionDevice, SessionPair};
 pub use media::MediaOps;
 pub use messaging::{MailboxRead, MessagingPrefs};
 pub use realtime::{CallInspector, LiveOps, RealtimeCalls};

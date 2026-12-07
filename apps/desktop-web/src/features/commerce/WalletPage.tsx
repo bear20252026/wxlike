@@ -22,11 +22,29 @@ import type {
   WalletPorts,
 } from "./model";
 import { QrIntentPanel } from "./QrIntent";
+import {
+  EntitlementsG06Panel,
+  OrdersG06Panel,
+  RedpacketG06Panel,
+  SettlementPanel,
+  TransferG06Panel,
+} from "./g06-panels";
 import { Banner, EmptyState, GhostButton, Modal, PrimaryButton, formatTime } from "../content/ui";
+import { useResumeOnReconnect } from "../../shell/resume-registry";
 
 const UPSTREAM = "支付意图/提现充值/绑卡/卡券（G06 CommercePort）尚未开通";
 
-type Tab = "wallet" | "receive" | "transfer" | "redpacket" | "cards";
+type Tab =
+  | "wallet"
+  | "settlement"
+  | "receive"
+  | "transfer"
+  | "redpacket"
+  | "cards"
+  | "transfer-g06"
+  | "redpacket-g06"
+  | "entitlements"
+  | "orders";
 
 /** Module-level default so the `ports` identity is stable across renders
  *  (a per-render `new WalletApi()` would loop the refresh effect and keep
@@ -55,16 +73,26 @@ export function WalletPage({ ports = DEFAULT_PORTS }: { ports?: WalletPorts }) {
     void refresh();
   }, [refresh]);
 
+  // 重连/游标补发后只刷新挂载中的钱包页：复用挂载时同一批 wallet.balance.get
+  // （ports.accounts）与 wallet.ledger.page（ports.ledger(undefined, 50)），
+  // 不另造请求；refresh 先拉成功再替换 state，失败走页面内 Banner，不清空旧数据。
+  useResumeOnReconnect("wallet-page", refresh);
+
   return (
     <div className="mx-auto flex h-full w-full max-w-2xl flex-col gap-3 overflow-y-auto p-4" data-testid="wallet-page">
       <div className="flex flex-wrap items-center gap-1.5">
         {(
           [
             ["wallet", "零钱"],
+            ["settlement", "充值提现"],
             ["receive", "收付款"],
             ["transfer", "转账"],
             ["redpacket", "红包"],
             ["cards", "银行卡/卡包"],
+            ["transfer-g06", "转账(G06)"],
+            ["redpacket-g06", "红包(G06)"],
+            ["entitlements", "卡券票证"],
+            ["orders", "订单"],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -83,8 +111,14 @@ export function WalletPage({ ports = DEFAULT_PORTS }: { ports?: WalletPorts }) {
       <Banner tone="info" text={notice} />
 
       {tab === "wallet" ? (
-        <WalletOverview accounts={accounts} ledger={ledger} onRefresh={() => void refresh()} />
+        <WalletOverview
+          accounts={accounts}
+          ledger={ledger}
+          onRefresh={() => void refresh()}
+          onGoSettlement={() => setTab("settlement")}
+        />
       ) : null}
+      {tab === "settlement" ? <SettlementPanel /> : null}
       {tab === "receive" ? <ReceivePanel ports={ports} onError={setError} onNotice={setNotice} /> : null}
       {tab === "transfer" ? (
         <TransferPanel
@@ -98,6 +132,10 @@ export function WalletPage({ ports = DEFAULT_PORTS }: { ports?: WalletPorts }) {
         <RedpacketPanel ports={ports} onError={setError} onNotice={setNotice} onDone={() => void refresh()} />
       ) : null}
       {tab === "cards" ? <CardsPanel ports={ports} onError={setError} /> : null}
+      {tab === "transfer-g06" ? <TransferG06Panel /> : null}
+      {tab === "redpacket-g06" ? <RedpacketG06Panel /> : null}
+      {tab === "entitlements" ? <EntitlementsG06Panel /> : null}
+      {tab === "orders" ? <OrdersG06Panel /> : null}
     </div>
   );
 }
@@ -106,10 +144,12 @@ function WalletOverview({
   accounts,
   ledger,
   onRefresh,
+  onGoSettlement,
 }: {
   accounts: Account[] | null;
   ledger: LedgerPage | null;
   onRefresh: () => void;
+  onGoSettlement: () => void;
 }) {
   return (
     <section className="space-y-3">
@@ -132,6 +172,11 @@ function WalletOverview({
           </div>
         ))}
         {accounts === null ? <p className="text-sm text-zinc-400" role="status">加载中…</p> : null}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <GhostButton onClick={onGoSettlement} testId="wallet-quick-topup">充值</GhostButton>
+        <GhostButton onClick={onGoSettlement} testId="wallet-quick-withdraw">提现</GhostButton>
       </div>
 
       <div className="flex items-center justify-between">

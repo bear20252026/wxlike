@@ -157,6 +157,35 @@ impl SearchService {
             .collect()
     }
 
+    /// 注册 wxlike-content 真实内容 Provider（`moment`/`article`/`video`/`status`
+    /// 四个 scope）。
+    ///
+    /// 可见性授权在 Provider 的 `authorize` 内逐条走内容域读时裁决（先授权后投影），
+    /// 无权内容不会进入结果；内容库为空时候选为空、自然回空页，不编造内容。
+    /// 重复调用会重复注册（同名多 Provider 时编排层全部保留，见 [`Self::select`]），
+    /// 挂载层应只装配一次。
+    pub fn register_content(&mut self, content: Arc<wxlike_content::Content>) {
+        for kind in ["moment", "article", "video", "status"] {
+            self.providers.push(crate::content_provider::content_provider_for(
+                Arc::clone(&content),
+                kind,
+            ));
+        }
+    }
+
+    /// 某 scope 是否已注册（server 可据此在搜索响应里给明确 `available` 标志；
+    /// 未注册时该 scope 走 fail-closed 空页/UnknownScope，不返回编造结果）。
+    pub fn has_scope(&self, kind: &str) -> bool {
+        self.providers.iter().any(|p| p.kind() == kind)
+    }
+
+    /// 内容域四个 scope（moment/article/video/status）是否全部注册。
+    pub fn content_available(&self) -> bool {
+        ["moment", "article", "video", "status"]
+            .iter()
+            .all(|k| self.has_scope(k))
+    }
+
     /// `scopes` 为空 = 全部已注册域；不认识的 scope 直接报错，
     /// **不静默退化成全量**（那会把"只能搜公开内容"的调用变成越权探测面）。
     ///

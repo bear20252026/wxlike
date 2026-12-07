@@ -6,6 +6,7 @@
 include!("support_state.inc");
 include!("support_events.inc");
 include!("support_subscribe.inc");
+include!("support_persist.inc");
 include!("support_session.inc");
 include!("support_http.inc");
 include!("support_params.inc");

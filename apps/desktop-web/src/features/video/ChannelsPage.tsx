@@ -10,7 +10,9 @@ import { ApiError, errorText } from "../../lib/http";
 import type { DanmakuMessage, FeedTab, IngestedVideo, VideoFeedItem, VideoPorts } from "./model";
 import { playbackUrls as urlsOf } from "./api";
 import { VideoPlayer } from "./VideoPlayer";
+import { VideoMetaDialog } from "./VideoMetaDialog";
 import { Banner, EmptyState, GhostButton, PrimaryButton, formatTime } from "../content/ui";
+import { useResumeOnReconnect } from "../../shell/resume-registry";
 
 const UPSTREAM_FEED = "视频号 feed（/api/videos/feed）尚未开通";
 /** Nominal watch heartbeat for the view report; the server requires watched_ms ≥ 1. */
@@ -28,32 +30,31 @@ export function ChannelsPage({ ports }: { ports: VideoPorts }) {
   const [danmakuText, setDanmakuText] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [published, setPublished] = useState<IngestedVideo | null>(null);
+  const [metaVideo, setMetaVideo] = useState<VideoFeedItem | null>(null);
   const publishAbort = useRef<AbortController | null>(null);
   const publishInFlight = useRef(false);
   const liveInFlight = useRef(false);
 
-  useEffect(() => {
-    let alive = true;
-    void ports
-      .feed(tab)
-      .then((items) => {
-        if (!alive) return;
-        setFeed(items);
-        setFeedMissing(false);
-      })
-      .catch((err: unknown) => {
-        if (!alive) return;
-        if (err instanceof ApiError && (err.status === 404 || err.status === 501)) {
-          setFeedMissing(true);
-          setFeed([]);
-        } else {
-          setError(errorText(err));
-        }
-      });
-    return () => {
-      alive = false;
-    };
+  // 挂载时的 video.feed（按当前 tab，参数照抄原 effect）；resume 复用同一函数。
+  const refreshFeed = useCallback(async () => {
+    try {
+      const items = await ports.feed(tab);
+      // 先拉成功再替换；404/501 是“上游未开通”的明确状态，其余失败保留旧 feed。
+      setFeed(items);
+      setFeedMissing(false);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 501)) {
+        setFeedMissing(true);
+        setFeed([]);
+      } else {
+        setError(errorText(err));
+      }
+    }
   }, [ports, tab]);
+
+  useEffect(() => {
+    void refreshFeed();
+  }, [refreshFeed]);
 
   const refreshLive = useCallback(async () => {
     try {
@@ -68,6 +69,14 @@ export function ChannelsPage({ ports }: { ports: VideoPorts }) {
   useEffect(() => {
     void refreshLive();
   }, [refreshLive]);
+
+  // 重连/补发后刷新挂载中的视频页：复用挂载时同一批 video.feed 与直播状态
+  // （ports.liveState）。video.meta 由「播放信息」弹窗在打开时按 video_id 拉取，
+  // resume 注册在 VideoMetaDialog 内（id "video-meta"），弹窗关闭即注销。
+  const resumeRefresh = useCallback(async () => {
+    await Promise.all([refreshFeed(), refreshLive()]);
+  }, [refreshFeed, refreshLive]);
+  useResumeOnReconnect("video-channels-page", resumeRefresh);
 
   const toggleLive = async () => {
     if (liveInFlight.current) return; // 写操作重复提交
@@ -172,6 +181,11 @@ export function ChannelsPage({ ports }: { ports: VideoPorts }) {
               onViewed={() => void ports.recordView(item.video_id, VIEW_WATCHED_MS)}
             />
           </div>
+          <div className="mt-2 flex justify-end">
+            <GhostButton testId={`feed-meta-${item.video_id}`} onClick={() => setMetaVideo(item)}>
+              播放信息
+            </GhostButton>
+          </div>
         </article>
       ))}
 
@@ -254,6 +268,10 @@ export function ChannelsPage({ ports }: { ports: VideoPorts }) {
           ))}
         </ul>
       </section>
+
+      {metaVideo ? (
+        <VideoMetaDialog ports={ports} video={metaVideo} onClose={() => setMetaVideo(null)} />
+      ) : null}
     </div>
   );
 }

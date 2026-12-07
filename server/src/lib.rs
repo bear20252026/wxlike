@@ -20,6 +20,20 @@
 pub mod ai_mount;
 /// G06/N7：支付/账本域供应商回调的组合根装配（原始 body 验签，幂等落 commerce 域）。
 pub mod commerce_mount;
+/// G02：身份域组合根装配（登录挑战/校验/重发、登录方式、密钥轮换、扫码登录、隐私评估）。
+pub mod identity_mount;
+/// G05：内容域组合根装配（转发 `wxlike_content::http::dispatch`，域内可见性过滤）。
+pub mod content_mount;
+/// G05：收藏域组合根装配（转发 `wxlike_favorites::http::dispatch`，按 actor 过滤）。
+pub mod favorites_mount;
+/// G05：搜索域组合根装配（`SearchService` + `TrendsSource`，热搜无源 `available:false`）。
+pub mod search_mount;
+/// G06：提现只读投影（只读查 commerce 库，按用户过滤，不改账本分录）。
+pub mod withdrawal_mount;
+/// G07：生活服务供应商动作面（缴费/公益/出行/酒店/电影/医疗/购物/游戏/应用，无凭据 501）。
+pub mod providers_mount;
+/// G09：通话/设备/录制/直播动作面（媒体平面缺失诚实 501，不伪造接通）。
+pub mod calls_mount;
 /// G07/D6：服务目录域的组合根装配（会话校验落平台 sessions 表，无凭据诚实阻塞）。
 pub mod discover_mount;
 /// G07/第四轮审计：发现域（扫码/附近/摇一摇）的组合根装配（会话校验落平台 sessions 表）。

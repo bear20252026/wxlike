@@ -46,3 +46,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# UniFFI Dart 生成物（由 tool/gen-bindings.sh 从 crates/ffi 生成，禁止提交/手改）。
+# service.dart 以 `import 'rust/wxlike_ffi.dart'` 引用；生成前该文件缺失属预期，
+# 不得手写假绑定或伪造 analyze/build 绿灯。
+/lib/src/rust/

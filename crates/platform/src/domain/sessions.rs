@@ -83,6 +83,7 @@ impl Platform {
 
     /// 带设备信息的会话（P4 设备管理页：按设备下线、看最近活跃）。
     /// 设备字段为空时与老会话等价，只多一个 `sid` 供设备页寻址。
+    /// 默认签发 `audience="user"`；admin 面走 [`Self::create_session_for_device_audience`]。
     pub(crate) fn create_session_for_device(
         &self,
         user_id: &str,
@@ -91,6 +92,31 @@ impl Platform {
         device_name: &str,
         ip: &str,
     ) -> Result<String> {
+        self.create_session_for_device_audience(
+            user_id,
+            ttl_ms,
+            device_id,
+            device_name,
+            ip,
+            "user",
+        )
+    }
+
+    /// 与 [`Self::create_session_for_device`] 同一条签发链，仅 audience 可参数化
+    /// （`"user"` / `"admin"`）。不重写会话逻辑：注销/封禁闸门、sid、摘要落库都复用。
+    pub(crate) fn create_session_for_device_audience(
+        &self,
+        user_id: &str,
+        ttl_ms: u64,
+        device_id: &str,
+        device_name: &str,
+        ip: &str,
+        audience: &str,
+    ) -> Result<String> {
+        let audience = match audience {
+            "user" | "admin" => audience,
+            _ => return Err(PlatformError::BadInput("audience must be \"user\" or \"admin\"")),
+        };
         let token = crate::auth::random_hex(crate::auth::TOKEN_BYTES);
         let token_digest = crate::auth::token_digest(&token);
         let sid = crate::auth::random_hex(6);
@@ -116,7 +142,7 @@ impl Platform {
             device_name,
             ip,
             last_seen: now,
-            audience: "user",
+            audience,
         })?;
         Ok(token)
     }
@@ -203,9 +229,28 @@ impl Platform {
         sid: &str,
         device_id: &str,
     ) -> Result<String> {
+        self.issue_refresh_audience(
+            user_id,
+            sid,
+            device_id,
+            wxlike_identity::Audience::User,
+        )
+    }
+
+    /// 与 [`Self::issue_refresh`] 同一条刷新链，仅 audience 可参数化
+    /// （`user` / `admin`）；SQL 仍走 identity `refresh::issue_with`，不建第二套表。
+    pub(crate) fn issue_refresh_audience(
+        &self,
+        user_id: &str,
+        sid: &str,
+        device_id: &str,
+        audience: wxlike_identity::Audience,
+    ) -> Result<String> {
         let now = wxlike_core::types::now_ms() as i64;
         self.db().with_tx(|c| {
-            crate::domain::repo::sessions::issue_refresh(c, user_id, sid, device_id, now)
+            crate::domain::repo::sessions::issue_refresh_audience(
+                c, user_id, sid, device_id, audience, now,
+            )
         })
     }
 
@@ -233,6 +278,73 @@ impl Platform {
             &rotated.device_id,
             &device_name,
             ip,
+        )?;
+        // 新会话沿用链上的 sid：同一台设备只有一个 sid，撤销时一并失效。
+        let digest = crate::auth::token_digest(&token);
+        self.db().with_tx(|c| {
+            crate::domain::repo::sessions::update_sid(c, &digest, &rotated.sid)?;
+            crate::domain::repo::sessions::delete_by_sid_except_token(c, &rotated.sid, &digest)?;
+            Ok(())
+        })?;
+        Ok((rotated, token))
+    }
+
+    /// 作用域刷新旋转（adminx 管理面）：与 [`Self::rotate_refresh`] 同一条 identity
+    /// 轮换链（条件 UPDATE 一次性消费、重放吊销整链、同 sid 续链），唯一区别是新
+    /// access 按链上真实 `audience` 签发——admin 链出新 admin access，不降级成 user。
+    /// audience 一致性由 facade 预检；这里只信任 identity 行保留的 `rotated.audience`
+    /// （`mint_successor_with` 原样复制，客户端无法改写）。
+    ///
+    /// 重放（旧 refresh 二次使用 / 并发抢用失败）在**第一个事务内**除
+    /// `identity_refresh.revoked_at` 外，再把平台 `sessions` 按 `user_id + sid`
+    /// 一并删除，整链原子吊销；admin/user 链 sid 不同，互不牵连。
+    pub(crate) fn rotate_refresh_audience(
+        &self,
+        raw: &str,
+        ip: &str,
+    ) -> Result<(Rotated, String)> {
+        let now = wxlike_core::types::now_ms() as i64;
+        let (outcome, device_name) = self.db().with_tx(|c| {
+            let outcome = refresh::rotate_outcome_with(&StorageSqlExec(c), raw, now)?;
+            if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) =
+                &outcome
+            {
+                // identity 已在本事务 `revoke_sid_with`（identity_refresh.revoked_at）；
+                // 平台 access 会话按 user_id+sid 同事务删除，避免重放后旧 access 仍有效。
+                if let Some(row) = refresh::find_with(&StorageSqlExec(c), raw)? {
+                    BackendSessionsRepo::new(c)?.revoke_by_sid(&row.user_id, sid)?;
+                }
+            }
+            let name = match &outcome {
+                refresh::RotateOutcome::Rotated(rotated) => {
+                    crate::domain::repo::sessions::device_name_by_sid(c, &rotated.sid)?
+                        .unwrap_or_default()
+                }
+                refresh::RotateOutcome::Rejected(_) => String::new(),
+            };
+            Ok((outcome, name))
+        })?;
+        let rotated = match outcome {
+            refresh::RotateOutcome::Rotated(rotated) => rotated,
+            refresh::RotateOutcome::Rejected(reject) => {
+                // 重放单独成类（facade 可精确匹配）；其余拒绝（未知/吊销/过期/
+                // 会话消失/临时认证）仍映射为既有 Unauthorized/Expired。
+                return Err(match reject {
+                    refresh::RotateReject::Replay { sid } => {
+                        PlatformError::RefreshReplayed { sid }
+                    }
+                    other => PlatformError::from(IdError::from(other)),
+                });
+            }
+        };
+        // 新 access 沿用链上 audience（admin 链 → admin access），不复用硬编码 user。
+        let token = self.create_session_for_device_audience(
+            &rotated.user_id,
+            self.options().session_ttl_ms,
+            &rotated.device_id,
+            &device_name,
+            ip,
+            rotated.audience.as_str(),
         )?;
         // 新会话沿用链上的 sid：同一台设备只有一个 sid，撤销时一并失效。
         let digest = crate::auth::token_digest(&token);

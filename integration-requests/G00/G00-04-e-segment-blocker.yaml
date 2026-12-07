@@ -1,0 +1,59 @@
+# G00-04（#104）E 段阻塞登记：服务端数据库生产迁移 —— 本轮明确不做。
+#
+# 本文件是 E 段（G00/G01-03/G16 剩余 PARTIAL/SEAM）的可执行阻塞项，不是完成证据。
+# 任务单要求：G00-04 明确不做时写清阻塞（PG 不在本轮范围），不得假装完成。
+request_id: G00-04-E-BLOCKER
+card: G00-04
+issue: 104
+group_issue: 81
+status: blocked-out-of-scope
+blocked_since: 2026-12-06
+owner: G00
+scope_decision: >-
+  E 段（离线可执行门禁 / 组合根 / WASM 加载闭环 / CI 本地 runner）不包含
+  PostgreSQL 生产切库。G00-04 的生产拓扑、真实 PG19 运行、影子读对账与停写切换
+  均不在本轮交付范围；以下只登记现状与具体缺项，禁止把 CI 里的 PG 迁移冒烟
+  （M010-M025 DDL 幂等、导入器、restore drill 脚本）表述为"生产迁移完成"。
+
+what_exists:
+  - PG 迁移链 M010-M025（schema/proposals/G00、ci/jobs/build/pg_migration_asserts_*.sql）
+  - SQLite→PG 导入器 composition/data-import/（含 census/full_shape/smoke 脚本）
+  - CI PG 冒烟：ci/jobs/build/pg_platform_tests.sh、pg_data_import_*.sh、pg_restore_drill.sh
+  - 服务端 StorageConnection 端口与部分域写读迁移（见 ci/jobs/policy/known-gaps.json G00-04-PG）
+  - 备份/恢复脚本 deploy/production/backup.sh、restore-drill.sh（SQLite 路径已可跑）
+
+missing_for_production_cutover:
+  - id: PG-PROD-TOPOLOGY
+    item: 生产 PG 连接池/事务/时间/锁策略统一与非 root 只读根 fs 部署拓扑（G16-02 协同）
+    why_blocked: 本轮无生产 PG 实例、无部署环境与凭据；不得用本地 SQLite 冒烟替代。
+  - id: PG-REAL-19-RUN
+    item: 真实 PostgreSQL 19.0 稳定版上的全量迁移 + 域 repo #[ignore] 测试实跑记录
+    why_blocked: 本机/本轮 CI 未提供持久 PG19 服务与真实数据集；ci/jobs/build 的 service container 冒烟只证 DDL/导入/恢复。
+  - id: PG-SHADOW-RECONCILE
+    item: 影子读对账（SQLite 旧库 ↔ PG）、ID/seq/密文/余额/附件引用一致性导入与摘要核对
+    why_blocked: 需要真实旧库快照与双读窗口；composition/data-import 已有工具但未在生产数据上执行。
+  - id: PG-CUTOVER-WINDOW
+    item: 停写切换窗口测量、可回退快照、禁止跨库临时双写与多 hub 各自 SQLite 事实库
+    why_blocked: 涉及线上停写与资金数据，需发布窗口与值班演练（G16-05），本轮不执行。
+  - id: PG-BACKUP-RESTORE-DRILL
+    item: PG 物理备份/PITR 恢复演练（scripts/pg_physical_restore_drill.sh、pg_pitr_drill.sh）在真实 PG 上的 RPO/RTO 实测
+    why_blocked: 无 PG 实例与对象存储；SQLite restore-drill 不等于 PG 恢复演练。
+  - id: PG-REPOS-REMAINING
+    item: 剩余约 51 个旧 SQLite repo 切到 PG（known-gaps G00-04-PG 持续登记）
+    why_blocked: 域 owner 逐个迁移 + 真实 PG 测试，属 W2 波次，不在 E 段。
+
+unblock_conditions:
+  - 提供稳定 PG19 实例（或 CI service container 持久化）与脱敏生产/准生产数据集；
+  - G16-02 容器/部署拓扑与 G16-05 备份恢复演练就绪；
+  - 影子读对账与停写切换方案经 G00 评审，回滚快照与资金分录保护到位；
+  - 域 repo 迁移与 #[ignore] 测试在 PG 上全绿。
+
+how_to_verify_when_unblocked:
+  - bash ci/jobs/build/pg_platform_tests.sh（PG19 service container）
+  - bash ci/jobs/build/pg_data_import_full_shape.sh 与 pg_data_import_smoke.sh
+  - bash scripts/pg_physical_restore_drill.sh / scripts/pg_pitr_drill.sh
+  - 影子读对账：composition/data-import/preflight.py + verifier.py（真实 DSN）
+
+honesty_note: >-
+  本文件是阻塞登记，不是 ACCEPTED 证据。progress-snapshot.json 中 G00-04 维持
+  PARTIAL；在上述缺项关闭前，任何"PG 生产迁移已完成"的表述都与本登记冲突。

@@ -7,12 +7,14 @@
 //! (search text, recents) stays out of audit lines.
 
 pub mod data;
+pub mod persistence;
 pub mod recent;
 pub mod source;
 pub mod takedown;
 pub mod upgrade;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use crate::packages::format::verify;
 use crate::packages::install::{InstallOutcome, InstalledApp, Installer};
@@ -21,6 +23,7 @@ use crate::packages::trust::PackageSignature;
 use crate::packages::MiniError;
 
 use data::{DataWiper, InstallLedger, WipedData, MAX_DEVICE_ID_LEN};
+use persistence::{FileCatalogState, FileRecentStore};
 use recent::{RecentStore, RecentSync, RecentView, SyncError, SyncState, MAX_RECENT_LIMIT};
 use source::{
     CatalogEntry, CatalogSource, SearchQuery, SourceError, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT,
@@ -65,8 +68,32 @@ pub enum CatalogError {
     Sync(#[from] SyncError),
     #[error("could not wipe app data: {0}")]
     DataWipe(String),
+    #[error("catalog persistence failed: {0}")]
+    Persistence(String),
     #[error("package error: {0}")]
     Package(#[from] MiniError),
+}
+
+impl CatalogError {
+    /// User-facing Chinese reason for the desktop panel. In particular a
+    /// withdrawn/revoked app must be unlaunchable with an explicit message,
+    /// never a silent no-op or a fallback launch.
+    pub fn user_message(&self) -> String {
+        match self {
+            CatalogError::Revoked(app_id) => format!(
+                "小程序 {app_id} 已被下架或撤销，无法启动；如已卸载，请在目录中重新安装"
+            ),
+            CatalogError::NotInstalled(app_id) => {
+                format!("小程序 {app_id} 尚未安装，无法启动")
+            }
+            CatalogError::Cancelled(app_id) => format!("已取消对 {app_id} 的操作"),
+            CatalogError::Denied(app_id) => format!("已拒绝对 {app_id} 的操作"),
+            CatalogError::Persistence(message) => {
+                format!("本地目录持久化失败：{message}")
+            }
+            other => other.to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +132,9 @@ pub struct Catalog {
     favorites: BTreeSet<String>,
     /// `None` value = every version withdrawn; `Some(set)` = those versions.
     withdrawn: BTreeMap<String, Option<BTreeSet<String>>>,
+    /// Optional durable local state (favorites + withdrawal tombstones).
+    /// `None` for the in-memory test/embedded default.
+    state: Option<FileCatalogState>,
     audit: Vec<CatalogAudit>,
 }
 
@@ -116,8 +146,44 @@ impl Catalog {
             sync: None,
             favorites: BTreeSet::new(),
             withdrawn: BTreeMap::new(),
+            state: None,
             audit: Vec::new(),
         }
+    }
+
+    /// Build a catalog backed by a local per-user data directory. Recents and
+    /// favorites/withdrawal tombstones survive restarts and work fully offline.
+    /// The reviewed source still comes from the host (network or fixture).
+    pub fn with_files(
+        source: Box<dyn CatalogSource>,
+        dir: &Path,
+    ) -> Result<Self, CatalogError> {
+        std::fs::create_dir_all(dir).map_err(|e| CatalogError::Persistence(e.to_string()))?;
+        let recents = FileRecentStore::open(dir.join("recents.json"))
+            .map_err(|e| CatalogError::Persistence(e.to_string()))?;
+        let state = FileCatalogState::open(dir.join("catalog-state.json"))?;
+        let snapshot = state.load()?;
+        let catalog = Self {
+            source,
+            recents: Box::new(recents),
+            sync: None,
+            favorites: snapshot.favorites.into_iter().collect(),
+            withdrawn: snapshot.withdrawn,
+            state: Some(state),
+            audit: Vec::new(),
+        };
+        // Normalize the loaded snapshot back to disk (sorted/atomic).
+        catalog.persist_state()?;
+        Ok(catalog)
+    }
+
+    /// Persist favorites and withdrawal tombstones. No-op for the in-memory
+    /// catalog. A write failure is surfaced (never silently swallowed).
+    fn persist_state(&self) -> Result<(), CatalogError> {
+        if let Some(state) = &self.state {
+            state.save(&self.favorites, &self.withdrawn)?;
+        }
+        Ok(())
     }
 
     pub fn enable_sync(
@@ -155,6 +221,7 @@ impl Catalog {
         } else {
             self.favorites.remove(app_id)
         };
+        self.persist_state()?;
         self.record("favorite", Some(app_id.to_string()), "ok");
         Ok(changed)
     }
@@ -309,6 +376,9 @@ impl Catalog {
         self.withdraw(&takedown.app_id, version.as_deref());
         let _ = self.recents.remove(&takedown.app_id);
         self.favorites.remove(&takedown.app_id);
+        // Persist the withdrawal tombstone so the app stays blocked after a
+        // restart; authorize_launch refuses with CatalogError::Revoked.
+        self.persist_state()?;
         self.record("takedown", Some(takedown.app_id.clone()), "ok");
         Ok(TakedownReport {
             app_id: takedown.app_id,
@@ -346,6 +416,7 @@ impl Catalog {
         ledger.remove(device_id, app_id)?;
         let _ = self.recents.remove(app_id);
         self.favorites.remove(app_id);
+        self.persist_state()?;
         self.record("uninstall", Some(app_id.to_string()), "ok");
         Ok(UninstallReport {
             app_id: app_id.to_string(),

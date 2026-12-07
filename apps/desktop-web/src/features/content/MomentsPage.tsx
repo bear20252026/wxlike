@@ -15,6 +15,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { clearDraft, loadDraft, saveDraft } from "../../lib/draft";
 import { errorText, request } from "../../lib/http";
 import { platform } from "../../lib/platform";
+import { ACTIONS } from "../../shell/core-contract";
+import { lockedPlatformDeny } from "../shared/lock-guard";
 import { useOptionalUserId } from "../../shell/store";
 import { sanitizeRichText } from "../../lib/sanitize";
 import type { ContentPorts } from "./model";
@@ -416,6 +418,11 @@ function MomentCard({
   );
 
   async function copyMoment(item: MomentHead) {
+    const deny = lockedPlatformDeny(ACTIONS.platformClipboardWrite);
+    if (deny) {
+      setError(deny);
+      return;
+    }
     const ok = await platform().copyText(item.text);
     if (!ok) setError("复制失败");
   }

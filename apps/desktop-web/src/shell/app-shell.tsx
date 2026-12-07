@@ -7,6 +7,7 @@ import {
   Minus,
   Moon,
   Search,
+  Server,
   Settings,
   Square,
   Sun,
@@ -54,6 +55,7 @@ function isRailRoute(id: string): boolean {
     "group",
     "search",
     "settings",
+    "server_settings",
     "about",
     "video",
     "wallet",
@@ -66,12 +68,17 @@ function isRailRoute(id: string): boolean {
     "stickers",
     "calls",
     "call",
+    "call_records",
+    "call_live",
+    "unified_search",
+    "video_feed",
   ].includes(id);
 }
 
 function railActive(itemId: string, route: Route): boolean {
   if (itemId === "chats") return route.id === "chats" || route.id === "chat" || route.id === "group";
   if (itemId === "contacts") return route.id === "contacts" || route.id === "contact";
+  if (itemId === "search") return route.id === "search" || route.id === "unified_search";
   if (itemId === "discover") {
     return [
       "discover",
@@ -85,6 +92,9 @@ function railActive(itemId: string, route: Route): boolean {
       "stickers",
       "calls",
       "call",
+      "call_records",
+      "call_live",
+      "video_feed",
     ].includes(route.id);
   }
   return route.id === itemId;
@@ -92,8 +102,10 @@ function railActive(itemId: string, route: Route): boolean {
 
 export function WindowControls() {
   const { platform } = useApp();
+  const state = useAppState();
   const toast = useToast();
-  const caps = platform.capabilities();
+  // 能力探测是异步的：store 快照落地后重渲染，避免首帧把未知当可用。
+  const caps = state.platformCapabilities ?? platform.capabilities();
 
   const report = async (promise: Promise<{ ok: boolean; message?: string }>) => {
     const result = await promise;
@@ -257,6 +269,15 @@ export function Rail({ route }: { route: Route }) {
   );
 }
 
+function hostOf(baseUrl: string | null | undefined): string {
+  if (!baseUrl) return "服务器设置";
+  try {
+    return new URL(baseUrl).host || baseUrl;
+  } catch {
+    return baseUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  }
+}
+
 export function StatusBar({ note }: { note?: string }) {
   const state = useAppState();
   const { platform } = useApp();
@@ -264,6 +285,7 @@ export function StatusBar({ note }: { note?: string }) {
   const days = state.preferences?.sync_range_days ?? 7;
   const range = days === 0 ? "全部历史" : `近 ${days} 天`;
   const platformText = caps.kind === "tauri" ? "桌面宿主" : "浏览器";
+  const serverLabel = hostOf(state.serverConfig?.base_url ?? state.connection.baseUrl);
 
   return (
     <footer className="flex h-[24px] shrink-0 items-center gap-3 border-t border-[var(--line)] bg-[var(--surface-2)] px-3 text-[9px] text-[var(--muted)]">
@@ -273,11 +295,48 @@ export function StatusBar({ note }: { note?: string }) {
       </span>
       <span className="hidden sm:inline">{platformText}</span>
       <span>同步范围：{range}</span>
+      <button
+        type="button"
+        onClick={() => navigate({ id: "server_settings" })}
+        title="服务器地址设置（切换服务器后会清理本地态并重新登录/拉取会话）"
+        className="flex max-w-[180px] items-center gap-1 truncate rounded px-1 py-0.5 hover:bg-[var(--surface-3)] hover:text-[var(--ink-2)]"
+        data-testid="server-settings-entry"
+      >
+        <Server size={10} className="shrink-0" />
+        <span className="truncate">{serverLabel}</span>
+      </button>
       <span className="ml-auto tabular-nums">
         {state.session.account ? state.session.account.name : "未登录"}
         {state.session.account ? ` · ${state.session.account.device_id}` : ""}
       </span>
     </footer>
+  );
+}
+
+/** 顶部真实连接状态条：connecting/offline 才显示，online/unknown 不占位、不假装正常。 */
+export function ConnectionBanner() {
+  const state = useAppState();
+  const connection = state.connection;
+  if (connection.phase === "online" || connection.phase === "unknown") return null;
+  const connecting = connection.phase === "connecting";
+  return (
+    <div
+      role="status"
+      data-testid="connection-banner"
+      data-phase={connection.phase}
+      className={cn(
+        "flex h-[22px] shrink-0 items-center justify-center gap-2 px-3 text-[9.5px]",
+        connecting
+          ? "bg-[var(--warn)]/15 text-[var(--warn)]"
+          : "bg-[var(--danger)]/12 text-[var(--danger)]",
+      )}
+    >
+      <span className={cn("h-1.5 w-1.5 rounded-full", connecting ? "animate-pulse bg-[var(--warn)]" : "bg-[var(--danger)]")} />
+      {connecting
+        ? `正在重新连接服务器…（第 ${connection.attempts} 次尝试）`
+        : `与服务器连接已断开，正在自动重连（第 ${connection.attempts} 次尝试）`}
+      {connection.lastError ? <span className="truncate opacity-80">：{connection.lastError}</span> : null}
+    </div>
   );
 }
 
@@ -324,6 +383,7 @@ export function ShellFrame({
           {note}
         </div>
       ) : null}
+      <ConnectionBanner />
       <TitleBar title={title} onOpenSearch={onOpenSearch} />
       <div className="flex min-h-0 flex-1">
         {showRail ? <Rail route={route} /> : null}

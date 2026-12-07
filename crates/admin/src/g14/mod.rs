@@ -117,6 +117,7 @@ fn publishing_routes() -> Router<Shared> {
 fn commerce_routes() -> Router<Shared> {
     Router::new()
         .route("/api/g14/commerce/merchants", get(list_merchants))
+        .route("/api/g14/commerce/cards", get(list_cards))
         .route("/api/g14/commerce/orders", get(list_orders))
         .route("/api/g14/commerce/orders/export.csv", get(export_orders))
         .route(

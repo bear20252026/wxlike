@@ -67,13 +67,13 @@ fn fully_specified_initialize_goes_through_the_typed_path() {
     assert!(v["result"]["instructions"]
         .as_str()
         .expect("instructions")
-        .contains("50 条命令"));
+        .contains("51 条命令"));
     // 握手之后业务方法立即可用
     let v = call(
         &mut srv,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
     );
-    assert_eq!(v["result"]["tools"].as_array().expect("tools").len(), 54);
+    assert_eq!(v["result"]["tools"].as_array().expect("tools").len(), 55);
 }
 
 #[test]

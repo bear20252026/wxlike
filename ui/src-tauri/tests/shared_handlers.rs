@@ -549,7 +549,7 @@ async fn group_kick_removes_the_member_for_real() {
 /// 静态对账互补：那边管"源码别漂"，这边管"上报的确实是这份表"。
 #[test]
 fn kick_is_advertised_as_implemented() {
-    let caps = capabilities();
+    let caps = capabilities(&CoreState::new());
     let advertised: Vec<&str> = caps["actions"]
         .as_array()
         .expect("capabilities 要有 actions 数组")

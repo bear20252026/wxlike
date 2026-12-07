@@ -19,9 +19,11 @@ pub mod device;
 pub mod governance;
 pub mod login_challenge;
 pub mod preferences;
+pub mod sms_channel;
 pub mod sqlport;
 
 pub mod qr_login;
+pub mod qr_rate;
 pub mod recovery;
 pub mod refresh;
 pub mod session;
@@ -367,6 +369,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(SESSIONS)?;
     conn.execute_batch(SCHEMA)?;
+    qr_rate::migrate(conn)?;
     ensure_job_open_unique(conn)?;
     governance::migrate(conn)?;
     ensure_sessions_audience(conn)

@@ -395,12 +395,13 @@ fn coverage_table_flips_and_keeps_the_rest() {
             && matches!(e.state, EntryState::Host(_))),
         "拍照/录像采集必须仍是 host_only"
     );
-    // 域计数分开：media.* 与 video.* 不混（开发顺序清单的明文要求）
+    // 域计数分开：media.* 与 video.* 不混（开发顺序清单的明文要求）。
+    // #319 批次是 7 条；其后 media.upload.part 分片上传接入，media.* 共 8 条。
     let media_cmds = CATALOG
         .iter()
         .filter(|c| c.id.starts_with("media."))
         .count();
-    assert_eq!(media_cmds, 7);
+    assert_eq!(media_cmds, 8);
 }
 
 /// CLI / MCP 两面：media 域帮助与工具定义同步出现，且 scope 是 media。

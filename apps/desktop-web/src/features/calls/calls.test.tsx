@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CallApi } from "./api";
 import { CallSession, describeCallError, type CallSnapshot } from "./session";
-import type { CallPorts, CallTrack } from "./model";
+import type { CallParticipant, CallPorts, CallState, CallTrack } from "./model";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -276,6 +276,88 @@ describe("CallSession — controls", () => {
       { kind: "answer", sdp: "answer-sdp" },
     ]);
     expect(h.peer.currentRemoteDescription).toMatchObject({ type: "answer", sdp: "answer-sdp" });
+  });
+});
+
+describe("CallSession — applyState（resume 状态合并）", () => {
+  it("活跃会话：合并参与人/录制，state=locked 时置 locked，空参与人数组是真实值", async () => {
+    const h = await harness();
+    await h.session.start("c1");
+
+    h.session.applyState({
+      conv: "c1",
+      state: "active",
+      recording: true,
+      participants: [
+        { user: "u1", role: "host", audio_muted: true, hand_raised: true },
+        { user: "u2", video_muted: true },
+      ],
+    });
+    let snap = h.snapshot();
+    expect(snap.serverState).toBe("active");
+    expect(snap.locked).toBe(false);
+    expect(snap.recording).toBe(true);
+    expect(snap.participants).toHaveLength(2);
+    expect(snap.participants?.[0]).toMatchObject({
+      user: "u1",
+      audio_muted: true,
+      hand_raised: true,
+    });
+
+    h.session.applyState({ conv: "c1", state: "locked", participants: [] });
+    snap = h.snapshot();
+    expect(snap.serverState).toBe("locked");
+    expect(snap.locked).toBe(true);
+    expect(snap.participants).toEqual([]);
+  });
+
+  it("无可应用字段：保留已有状态且只 warn 一次，不用默认值清空", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const h = await harness();
+    await h.session.start("c1");
+    h.session.applyState({
+      conv: "c1",
+      state: "active",
+      recording: true,
+      participants: [{ user: "u1", audio_muted: true }],
+    });
+    expect(h.snapshot().participants).toHaveLength(1);
+    expect(h.snapshot().recording).toBe(true);
+
+    // 空对象 / null 都属于“无可应用字段”，不得覆盖已有合并结果
+    h.session.applyState({} as CallState);
+    h.session.applyState(null);
+
+    const after = h.snapshot();
+    expect(after.participants).toHaveLength(1);
+    expect(after.recording).toBe(true);
+    expect(after.serverState).toBe("active");
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("字段类型错误：对应字段保留原值，不拿默认值覆盖、不臆造状态", async () => {
+    const h = await harness();
+    await h.session.start("c1");
+    h.session.applyState({
+      conv: "c1",
+      state: "active",
+      recording: true,
+      participants: [{ user: "u1" }],
+    });
+
+    h.session.applyState({
+      conv: "c1",
+      state: "locked",
+      recording: "yes" as unknown as boolean,
+      participants: "nope" as unknown as CallParticipant[],
+    });
+
+    const snap = h.snapshot();
+    expect(snap.serverState).toBe("locked");
+    expect(snap.locked).toBe(true);
+    expect(snap.recording).toBe(true); // 类型错误 → 旧值保留
+    expect(snap.participants).toEqual([{ user: "u1" }]); // 类型错误 → 旧值保留
   });
 });
 

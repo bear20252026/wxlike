@@ -35,4 +35,17 @@ include!("core_bridge/mini.inc");
 include!("core_bridge/search.inc");
 include!("core_bridge/prefs.inc");
 include!("core_bridge/storage.inc");
+include!("core_bridge/platform.inc");
+include!("core_bridge/server.inc");
+// 第八轮集成：G09/G06/G07/G08/G02 领域碎片（纯 JSON 转发，符号均带域前缀，无交叉冲突）。
+include!("core_bridge/domains/calls.inc");
+include!("core_bridge/domains/commerce.inc");
+include!("core_bridge/domains/discover.inc");
+include!("core_bridge/domains/mini.inc");
+include!("core_bridge/domains/identity.inc");
+// 第九轮集成：G05 内容/收藏/搜索。
+include!("core_bridge/domains/content.inc");
+// 第四轮：G03 chat 碎片 owner 已修复 4 处（OnceLock 惰性初始化、e.code()/e.message()、conv_id 先 to_string），
+// 重新接入：secret 头直连 + messaging.history/session 兜底 + IMPLEMENTED 27 条。
+include!("core_bridge/domains/chat.inc");
 include!("core_bridge/tests.inc");

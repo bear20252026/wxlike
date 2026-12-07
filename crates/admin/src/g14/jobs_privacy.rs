@@ -81,21 +81,69 @@ pub(super) async fn cancel_job(
     ))
 }
 
+/// 隐私列表默认每页 20 条；硬上限 100，防止一次拉全量。
+const PRIVACY_DEFAULT_LIMIT: i64 = 20;
+const PRIVACY_MAX_LIMIT: i64 = 100;
+
+/// 隐私列表的严格分页参数。缺省 limit=20；不可解析、为负、为 0 或超过 100 一律
+/// 400 `PAGINATION_INVALID`（不静默夹紧——前端不该以为拿到了被截断的全量）。
+fn privacy_page_params(
+    q: &std::collections::HashMap<String, String>,
+) -> Result<(i64, i64)> {
+    let limit = match qstr(q, "limit") {
+        None => PRIVACY_DEFAULT_LIMIT,
+        Some(raw) => {
+            let n: i64 = raw.parse().map_err(|_| {
+                AdminError::PaginationInvalid(format!("limit 必须是整数，收到 {raw:?}"))
+            })?;
+            if !(1..=PRIVACY_MAX_LIMIT).contains(&n) {
+                return Err(AdminError::PaginationInvalid(format!(
+                    "limit 必须在 1..={PRIVACY_MAX_LIMIT} 之间，收到 {n}"
+                )));
+            }
+            n
+        }
+    };
+    let offset = match qstr(q, "offset") {
+        None => 0,
+        Some(raw) => {
+            let n: i64 = raw.parse().map_err(|_| {
+                AdminError::PaginationInvalid(format!("offset 必须是非负整数，收到 {raw:?}"))
+            })?;
+            if n < 0 {
+                return Err(AdminError::PaginationInvalid(format!(
+                    "offset 不能为负，收到 {n}"
+                )));
+            }
+            n
+        }
+    };
+    Ok((limit, offset))
+}
+
 pub(super) async fn list_privacy(
     State(app): State<Shared>,
     incoming: auth::AdminAuth,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
+    // 分页参数在进 blocking 池前先校验：非法参数直接 400，不碰库、不写审计。
+    let (limit, offset) = privacy_page_params(&q)?;
     let trace = new_trace();
     let t = trace.clone();
-    let requests = offload(move || {
+    let page = offload(move || {
         read_role(&app, &incoming, Resource::Privacy, &t)?;
         let user = qstr(&q, "user_id");
-        app.g14().privacy.list(user.as_deref())
+        app.g14()
+            .privacy
+            .list_page(user.as_deref(), limit, offset)
     })
     .await?;
+    // 兼容旧前端：旧版只认顶层 `requests`（当前页行）。新前端读 `page.rows/total`。
+    // 两个字段同时返回，老调用方不破坏；`requests` 不是全量，只是本页 rows。
+    let requests = page.rows.clone();
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
+        "page": page,
         "requests": requests,
     })))
 }

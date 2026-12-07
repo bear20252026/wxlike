@@ -15,14 +15,13 @@ use crate::env::non_empty_env;
 /// `base64(HMAC-SHA1(secret, user))` 签发 ≤1 小时、按用户的凭据；泄漏窗口
 /// 从"永久"收敛到"剩余有效期"。桌面端改从本端点取凭据（客户端半边另跟踪）。
 ///
-/// 没配 `WXLIKE_TURN_SECRET` 就不挂路由——凭据面遵守"没配就是关"。
+/// 路由**始终挂载**：未配 `WXLIKE_TURN_SECRET` 时端点在鉴权后诚实返回 501
+/// `TURN_NOT_CONFIGURED`（G09 要求"缺凭据 → 501"，而不是让桥拿到 404）。
 /// 凭据有效期：3600s 是 coturn 文档的建议量级。
 const TURN_CRED_TTL_SECS: u64 = 3_600;
 
 pub(crate) fn turn_routes(platform: PlatformState) -> Router {
-    let Some(secret) = non_empty_env("WXLIKE_TURN_SECRET") else {
-        return Router::new();
-    };
+    let secret = non_empty_env("WXLIKE_TURN_SECRET");
     let turn_uris: Vec<String> = non_empty_env("WXLIKE_TURN_URL")
         .map(|u| vec![u])
         .unwrap_or_default();
@@ -37,10 +36,10 @@ pub(crate) fn turn_routes(platform: PlatformState) -> Router {
     )
 }
 
-/// 签发一组合法凭据；未登录一律 401，不泄漏任何 secret 形状。
+/// 签发一组合法凭据；未登录一律 401，不泄漏任何 secret 形状；缺 secret → 501。
 async fn turn_credentials(
     platform: PlatformState,
-    secret: String,
+    secret: Option<String>,
     turn_uris: Vec<String>,
     headers: axum::http::HeaderMap,
 ) -> (StatusCode, axum::Json<serde_json::Value>) {
@@ -50,6 +49,15 @@ async fn turn_credentials(
         return (
             StatusCode::UNAUTHORIZED,
             axum::Json(serde_json::json!({"error": "login required"})),
+        );
+    };
+    let Some(secret) = secret else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            axum::Json(serde_json::json!({
+                "error": "TURN_NOT_CONFIGURED",
+                "message": "WXLIKE_TURN_SECRET 未配置；无法签发 TURN 短期凭据"
+            })),
         );
     };
     let now = wxlike_core::types::now_ms() / 1000;
@@ -219,9 +227,9 @@ mod turn_tests {
         let _ = secret;
     }
 
-    /// 没配 secret 就不挂路由（凭据面"没配就是关"）——turn_routes 的
-    /// 环境变量分支无法在并行测试里安全改 env，这里只验证纯函数层；
-    /// 路由挂载条件本身是 4 行 if-let，由 code review 把关。
+    /// turn_routes 现在**始终挂载**：缺 secret 时端点在鉴权后回 501
+    /// `TURN_NOT_CONFIGURED`（G09），不再"不挂路由"。环境变量分支无法在并行
+    /// 测试里安全改 env，这里只验证纯函数层；501 分支由 code review 把关。
     #[test]
     fn turn_ttl_is_bounded() {
         // 签发的过期时刻必须是 now + ttl，不得为 0 或负偏移

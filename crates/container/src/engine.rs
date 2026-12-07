@@ -35,6 +35,27 @@ pub const MAX_LOG_LINES: usize = 256;
 /// Maximum UTF-8 bytes retained for a log line, including separators.
 pub const MAX_LOG_LINE_BYTES: usize = 4 * 1024;
 
+/// Host/native globals that must never be reachable from guest JS. The
+/// engine only installs the `wxhost` bridge (log/title/storage/now); there is
+/// deliberately no filesystem passthrough, no Node/Deno/Bun runtime and no
+/// raw native handle. The list is the fail-closed assertion run at
+/// construction: if a future Boa default or dependency injects one of these,
+/// the engine marks itself unusable instead of silently exposing it.
+pub const FORBIDDEN_GLOBALS: &[&str] = &[
+    "require",
+    "module",
+    "exports",
+    "process",
+    "Deno",
+    "Bun",
+    "NodeJS",
+    "fs",
+    "child_process",
+    "nativeHandle",
+    "__wxNative",
+    "wxNative",
+];
+
 impl Default for BoaEngine {
     fn default() -> Self {
         Self::new()
@@ -57,7 +78,45 @@ impl BoaEngine {
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
         let bridge_error = install_bridge(&mut ctx).err().map(|e| e.to_string());
-        Self { ctx, bridge_error }
+        let mut engine = Self { ctx, bridge_error };
+        // Fail closed: a forbidden host global present at construction makes
+        // the engine unusable rather than exposing a filesystem/native handle.
+        if let Err(err) = engine.ensure_converged() {
+            engine.bridge_error = Some(err.to_string());
+        }
+        engine
+    }
+
+    /// Names of forbidden host/native globals currently reachable from guest
+    /// JS. Empty means the capability surface is converged to `wxhost`.
+    pub fn forbidden_globals(&mut self) -> Vec<String> {
+        let mut found = Vec::new();
+        for name in FORBIDDEN_GLOBALS {
+            let Ok(value) = self
+                .ctx
+                .global_object()
+                .get(boa_engine::JsString::from(*name), &mut self.ctx)
+            else {
+                continue;
+            };
+            if !value.is_undefined() {
+                found.push((*name).to_string());
+            }
+        }
+        found
+    }
+
+    /// Assert the sandbox exposes no filesystem passthrough or native handle.
+    pub fn ensure_converged(&mut self) -> anyhow::Result<()> {
+        let found = self.forbidden_globals();
+        if found.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(
+                "sandbox capability convergence failed: forbidden globals present: {}",
+                found.join(", ")
+            ))
+        }
     }
 
     pub fn eval(&mut self, code: &str) -> anyhow::Result<String> {

@@ -6,6 +6,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { errorText } from "../../lib/http";
 import { platform } from "../../lib/platform";
+import { ACTIONS } from "../../shell/core-contract";
+import { lockedPlatformDeny } from "../shared/lock-guard";
 import type { ContentPorts, FavoriteKindFilter, FavoriteRecord, FavoriteSortKey } from "./model";
 import { Banner, DotMenu, EmptyState, GhostButton, Modal, PrimaryButton, formatTime } from "./ui";
 
@@ -76,12 +78,22 @@ export function FavoritesPage({ ports }: { ports: ContentPorts }) {
   };
 
   const copy = async (record: FavoriteRecord) => {
+    const deny = lockedPlatformDeny(ACTIONS.platformClipboardWrite);
+    if (deny) {
+      setError(deny);
+      return;
+    }
     const ok = await platform().copyText(record.text);
     if (!ok) setError("复制失败");
   };
 
   const share = async (record: FavoriteRecord) => {
     // 分享 = 把收藏快照转发到会话，通过 PlatformPort 打开系统分享面（web 端为复制 + 打开提示）。
+    const deny = lockedPlatformDeny(ACTIONS.platformClipboardWrite);
+    if (deny) {
+      setError(deny);
+      return;
+    }
     const ok = await platform().copyText(`【收藏分享】${record.text}`);
     if (!ok) setError("分享失败");
   };

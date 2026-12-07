@@ -1,0 +1,103 @@
+{
+  "manifest_version": "contract-versions-v1",
+  "task": "G00-03（#101）契约版本与组合根冻结",
+  "description": "契约版本清单：把 contracts/ 下的版本声明与代码常量/生成物锁/数据底册配对，tools/contract-versions/check_versions.py 逐条比对，漂移即 exit≠0。注意区分三条版本线：(1) 跨面契约 contract-v1 / 1.0（crates/types CONTRACT_VERSION + codegen lock）；(2) 组合根抽象信封 v1（composition/action-registry.rs COMPOSITION_ENVELOPE_VERSION ↔ envelope.schema.json）；(3) 服务端/浏览器 hub 线协议 v2（crates/core PROTOCOL_VERSION ↔ crates/client-web ENVELOPE_VERSION）。三者语义不同，禁止合并成一个常量。",
+  "entries": [
+    {
+      "id": "cross-surface-contract-version-1.0",
+      "kind": "code-contract",
+      "description": "跨面契约主.次版本：Rust 常量 CONTRACT_VERSION 必须与 codegen 锁 contract 一致。",
+      "code": {
+        "path": "crates/types/src/contract.rs",
+        "symbol": "CONTRACT_VERSION",
+        "extract": "rust_contract_version"
+      },
+      "contract": {
+        "path": "tools/codegen/contract.lock.json",
+        "json_pointer": "/contract"
+      },
+      "compare": "semver"
+    },
+    {
+      "id": "cross-surface-schema-version-contract-v1",
+      "kind": "code-contract",
+      "description": "schema 目录名 contract-v1：Rust SCHEMA_VERSION 必须与 codegen 锁 schema_version 一致。",
+      "code": {
+        "path": "crates/types/src/contract.rs",
+        "symbol": "SCHEMA_VERSION",
+        "extract": "rust_str_const"
+      },
+      "contract": {
+        "path": "tools/codegen/contract.lock.json",
+        "json_pointer": "/schema_version"
+      },
+      "compare": "exact"
+    },
+    {
+      "id": "envelope-schema-title-contract-v1",
+      "kind": "code-contract",
+      "description": "envelope schema 标题必须标注 contract-v1（契约标签），与 SCHEMA_VERSION 同源。",
+      "code": {
+        "path": "crates/types/src/contract.rs",
+        "symbol": "SCHEMA_VERSION",
+        "extract": "rust_str_const"
+      },
+      "contract": {
+        "path": "contracts/common/envelope.schema.json",
+        "json_pointer": "/title"
+      },
+      "compare": "contains"
+    },
+    {
+      "id": "composition-envelope-version-v1",
+      "kind": "code-contract",
+      "description": "组合根抽象信封版本：composition/action-registry.rs 常量必须等于 envelope.schema.json 的 version.const。",
+      "code": {
+        "path": "composition/action-registry.rs",
+        "symbol": "COMPOSITION_ENVELOPE_VERSION",
+        "extract": "rust_int_const"
+      },
+      "contract": {
+        "path": "contracts/common/envelope.schema.json",
+        "json_pointer": "/properties/version/const"
+      },
+      "compare": "exact"
+    },
+    {
+      "id": "server-wire-protocol-v2-mirror",
+      "kind": "code-code",
+      "description": "hub 线协议版本：服务端 crates/core PROTOCOL_VERSION 与浏览器镜像 crates/client-web ENVELOPE_VERSION 必须同值（wire.rs 注释声明镜像）。",
+      "code": {
+        "path": "crates/core/src/types.rs",
+        "symbol": "PROTOCOL_VERSION",
+        "extract": "rust_int_const"
+      },
+      "code2": {
+        "path": "crates/client-web/src/wire.rs",
+        "symbol": "ENVELOPE_VERSION",
+        "extract": "rust_int_const"
+      },
+      "compare": "exact"
+    },
+    {
+      "id": "entry-ledger-version-entries-v1",
+      "kind": "contract-data",
+      "description": "入口总账版本：entries.schema.json 的 contract_version.const 必须与 composition/entries.json 数据一致。",
+      "contract": {
+        "path": "contracts/common/entries.schema.json",
+        "json_pointer": "/properties/contract_version/const"
+      },
+      "data": {
+        "path": "composition/entries.json",
+        "json_pointer": "/contract_version"
+      },
+      "compare": "exact"
+    }
+  ],
+  "domain_contracts": {
+    "glob": "contracts/domains/*/contract.json",
+    "version_pointer": "/transport/request/version",
+    "expect_pattern": "^<domain>-v[0-9]+$",
+    "description": "域契约文件若声明 /transport/request/version，必须是 <域名>-vN 形态（如 calls-v1）；未声明该字段的域契约（content/favorites/relations/search/security 等）记 NOTE 跳过；只用 actions.yaml/events.yaml 的域（如 commerce）不在此列。"
+  }
+}

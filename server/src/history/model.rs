@@ -108,7 +108,17 @@ pub(crate) struct HistoryQuery {
 
 #[derive(serde::Deserialize)]
 pub(crate) struct SendBody {
+    /// 文本正文。`kind=="image"` 时可为空（图片走 `media_id`）。
+    #[serde(default)]
     pub(crate) text: String,
+    /// 消息种类：`text`（默认）或 `image`。其它值在 handler 层 400。
+    #[serde(default)]
+    pub(crate) kind: Option<String>,
+    /// 图片消息引用的媒体对象 id（`kind=="image"` 时必填）。
+    /// 写库用历史模型既有的 `MsgBody::Bytes(media_id)` 序列化，
+    /// `GET /api/history/{conv_id}` 原样读回为 `kind:"image", media_id`。
+    #[serde(default)]
+    pub(crate) media_id: Option<String>,
     /// 幂等键：同一个键重试会落在**同一条消息**上（msg_id 由它派生）。
     #[serde(default)]
     pub(crate) idempotency_key: Option<String>,

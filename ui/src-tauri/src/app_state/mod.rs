@@ -45,9 +45,17 @@ pub struct AppState {
     /// 本地防雪崩：给**自动重发**用的频率/流量漏斗。
     /// 用户手点发送不走它（`set_active` 的语义见 `crates/net/src/avalanche.rs`）。
     pub(super) avalanche: Arc<wxlike_net::avalanche::Avalanche>,
+    /// 当前控制面基址的来源（`default`/`saved`/`env`），由引导与 config.set 维护。
+    pub(super) server_source: Mutex<String>,
+    /// hub/收包泵连接状态（attempts、last_error、last_event_at_ms）。
+    pub(super) conn: Mutex<ConnStatus>,
+    /// hub 连接是否存活：connect_hub 成功置 true，收包泵断流/切服务器置 false。
+    pub(super) hub_alive: AtomicBool,
 }
 
 mod auth;
+mod connection;
+use connection::*;
 mod events;
 mod hub;
 mod local_store;
@@ -59,6 +67,11 @@ mod social;
 mod wallet;
 
 impl AppState {
+    /// 控制面默认基址的**唯一**收敛点。lib.rs 装配处不再写死地址；启动优先级见
+    /// [`AppState::bootstrap`]（本地 SQLite kv `server.base_url` > 环境变量
+    /// `WXLIKE_SERVER` > 本常量）。
+    pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8099";
+
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             http: Mutex::new(Http::new(base_url)),
@@ -77,7 +90,22 @@ impl AppState {
             avalanche: Arc::new(wxlike_net::avalanche::Avalanche::new(
                 wxlike_net::avalanche::AvalancheConfig::messages(),
             )),
+            server_source: Mutex::new("default".to_string()),
+            conn: Mutex::new(ConnStatus::default()),
+            hub_alive: AtomicBool::new(false),
         }
+    }
+
+    /// 启动引导：按 **本地 SQLite kv `server.base_url` > 环境变量 `WXLIKE_SERVER`
+    /// > [`DEFAULT_BASE_URL`]** 的优先级解析控制面基址，并记录来源。
+    ///
+    /// 本地库尚未打开（登录前）时，这里只在 `messages.db` 已存在的情况下短开一条
+    /// 只读连接读 kv，不替换 AppState 的本地库槽位；读不到/文件不存在就继续往下。
+    pub fn bootstrap(data_dir: Option<&std::path::Path>) -> (Self, String) {
+        let (base, source) = resolve_initial_base_url(data_dir);
+        let state = Self::new(base);
+        *state.server_source.lock().unwrap_or_else(PoisonError::into_inner) = source.clone();
+        (state, source)
     }
 
     pub(crate) fn http(&self) -> MutexGuard<'_, Http> {

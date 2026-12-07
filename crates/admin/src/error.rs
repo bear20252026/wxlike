@@ -27,6 +27,33 @@ pub enum AdminError {
     /// 拒绝要可读，运维看完能自己纠正）。
     #[error("not permitted: {0}")]
     Forbidden(String),
+    /// 分页参数非法（limit/offset 不可解析、为负或超过上限）。
+    /// 400 + 稳定错误码 `PAGINATION_INVALID`，前端据此提示而不是静默夹紧。
+    #[error("invalid pagination: {0}")]
+    PaginationInvalid(String),
+    /// 凭据 audience 与管理面期望不一致（典型：终端用户令牌 `wxu_*` 打管理 API）。
+    /// 401 + 稳定错误码 `AUDIENCE_MISMATCH`，与"没带/认不出令牌"区分开。
+    #[error("audience mismatch: {0}")]
+    AudienceMismatch(String),
+    /// refresh 令牌无效/过期/已消费/已撤销。401 + `REFRESH_INVALID`。
+    #[error("invalid refresh token")]
+    RefreshInvalid,
+    /// 同一枚 refresh 被第二次使用（重放）。401 + `REFRESH_REPLAYED`；
+    /// 平台旋转引擎已在事务内吊销整条 sid 链，adminx 再同步本地桥接/台账。
+    /// 携带平台返回的 sid 供 handler 做本地吊销同步（不直接回给客户端）。
+    #[error("refresh token replay detected: {0}")]
+    RefreshReplayed(String),
+    /// 平台会话服务暂时不可用（未装配句柄 / 平台库锁或上游故障）。
+    /// 503 + `ADMIN_REFRESH_UNAVAILABLE`，可重试；不伪装成旋转成功。
+    #[error("admin refresh unavailable: {0}")]
+    RefreshUnavailable(String),
+    /// 吊销他人会话且调用者不是 superadmin。403 + `REVOKE_FORBIDDEN`。
+    #[error("revoke forbidden: {0}")]
+    RevokeForbidden(String),
+    /// 已挂平台会话句柄但缺 `WXLIKE_ADMIN_PLATFORM_USER_ID`，无法签发 admin 平台会话。
+    /// 503 + `ADMIN_PLATFORM_USER_NOT_CONFIGURED`，不伪造签发。
+    #[error("admin platform session user not configured")]
+    PlatformUserMissing,
     /// D3 的硬门：没有 MFA 就没有任何写操作。
     #[error("mfa required: {0}")]
     MfaRequired(String),
@@ -80,6 +107,24 @@ impl AdminError {
                 "admin session expired, log in again".into(),
             ),
             AdminError::Forbidden(m) => (StatusCode::FORBIDDEN, format!("not permitted: {m}")),
+            AdminError::PaginationInvalid(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AdminError::AudienceMismatch(m) => (StatusCode::UNAUTHORIZED, m.clone()),
+            AdminError::RefreshInvalid => (
+                StatusCode::UNAUTHORIZED,
+                "refresh 令牌无效、过期或已被使用，请重新登录".into(),
+            ),
+            AdminError::RefreshReplayed(_sid) => (
+                StatusCode::UNAUTHORIZED,
+                "检测到 refresh 令牌重放，整条会话链已被吊销，请重新登录".into(),
+            ),
+            AdminError::RefreshUnavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m.clone()),
+            AdminError::RevokeForbidden(m) => (StatusCode::FORBIDDEN, format!("无权吊销：{m}")),
+            AdminError::PlatformUserMissing => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "未配置 WXLIKE_ADMIN_PLATFORM_USER_ID，无法签发平台 admin 会话；\
+                 请先由同版本 server 建好平台用户并在 adminx 配置其 id"
+                    .into(),
+            ),
             AdminError::MfaRequired(m) => (StatusCode::FORBIDDEN, format!("mfa required: {m}")),
             AdminError::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
             AdminError::RateLimited(m) => (StatusCode::TOO_MANY_REQUESTS, m.clone()),
@@ -127,15 +172,35 @@ impl AdminError {
             }
         }
     }
+
+    /// 稳定机器可读错误码。只有需要前端按码分支处理的两类错误带 `code` 字段；
+    /// 其余保持 `{"error": "中文消息"}` 的旧信封，不破坏既有调用方。
+    fn code(&self) -> Option<&'static str> {
+        match self {
+            AdminError::PaginationInvalid(_) => Some("PAGINATION_INVALID"),
+            AdminError::AudienceMismatch(_) => Some("AUDIENCE_MISMATCH"),
+            AdminError::RefreshInvalid => Some("REFRESH_INVALID"),
+            AdminError::RefreshReplayed(_) => Some("REFRESH_REPLAYED"),
+            AdminError::RefreshUnavailable(_) => Some("ADMIN_REFRESH_UNAVAILABLE"),
+            AdminError::RevokeForbidden(_) => Some("REVOKE_FORBIDDEN"),
+            AdminError::PlatformUserMissing => Some("ADMIN_PLATFORM_USER_NOT_CONFIGURED"),
+            _ => None,
+        }
+    }
 }
 
 impl IntoResponse for AdminError {
     fn into_response(self) -> Response {
+        let code = self.code();
         let (status, message) = self.parts();
         if status.is_server_error() {
             tracing::warn!(%status, %message, "admin request failed");
         }
-        (status, Json(serde_json::json!({ "error": message }))).into_response()
+        let body = match code {
+            Some(code) => serde_json::json!({ "error": message, "code": code }),
+            None => serde_json::json!({ "error": message }),
+        };
+        (status, Json(body)).into_response()
     }
 }
 

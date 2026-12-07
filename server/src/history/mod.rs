@@ -37,6 +37,9 @@ pub struct HistoryDeps {
     /// visibility is always re-checked against the store; the writer lives in
     /// the background indexer thread).
     pub search: std::sync::Arc<wxlike_search::SearchIndex>,
+    /// G05/图片 ingress：发送 `kind:"image"` 前用它校验 media 对象存在且
+    /// `owner == 发送者`。`None` 表示媒体平面未装配（发送图片诚实回 501）。
+    pub media: Option<Arc<wxlike_media::MediaService>>,
 }
 
 /// Bearer auth for the history/search routes. Same token semantics as the

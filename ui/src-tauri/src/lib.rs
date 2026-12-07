@@ -63,12 +63,34 @@ pub(crate) use util::*;
 /// Runs the app. Kept in the library so `main.rs` stays a two-liner and the
 /// command registry is testable next to the code it calls.
 pub fn run() -> Result<(), tauri::Error> {
-    tauri::Builder::default()
-        .manage(AppState::new("http://127.0.0.1:8099"))
+    // platform 域的原生能力插件：全部是 Rust 侧直接调用（core_dispatch 内
+    // `app.notification()` 等），不经过 IPC，因此不需要改 capabilities JSON。
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--wxlike-autostart"]),
+        ))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(core_bridge::CoreState::new())
         .manage(callrtc::CallEngine::default())
         .invoke_handler(handlers())
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?;
+
+    // 平台能力探测改为首次 core_capabilities 时懒执行（见 platform.inc::ensure_platform_caps）：
+    // global-shortcut/dialog/clipboard 的托管状态在各插件 setup 钩子里才 manage，
+    // 托盘 build 也需事件循环/主线程；run 前探测会误报 false。keyring 探测在后台线程回填。
+
+    // 控制面基址：本地 SQLite kv `server.base_url` > 环境变量 WXLIKE_SERVER
+    // > AppState::DEFAULT_BASE_URL（唯一默认常量，不再在装配处写死）。
+    let data_dir = app.path().app_data_dir().ok();
+    let (state, _server_source) = AppState::bootstrap(data_dir.as_deref());
+    app.manage(state);
+
+    app.run(|_app_handle, _event| {});
+    Ok(())
 }
 
 /// 命令注册表单独成函数：`run` 只保留装配逻辑，注册列表本身不再撑长它。

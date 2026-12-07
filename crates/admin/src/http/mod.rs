@@ -35,7 +35,8 @@
 //! `session`（登录/会话/TOTP）、`ops`（`/api/op/{op}` 写操作编排）分在兄弟子模块，
 //! 共用 `App` 与私有 `Shared`。公开面仍由 `crate::http::App` 暴露，`lib.rs` 不变。
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use axum::routing::{get, post};
 use axum::Router;
@@ -45,6 +46,8 @@ use crate::auth;
 use crate::config::Config;
 use crate::error::Result;
 use crate::g14::G14;
+use crate::mount::registration;
+use crate::platform_sessions::AdminSessionIssuer;
 use crate::read::PlatformRead;
 use crate::store::Store;
 use crate::upstream::Upstream;
@@ -53,11 +56,13 @@ mod health;
 mod ops;
 mod reads;
 mod session;
+mod web_static;
 
-use health::{health, page, security_headers};
+use health::{health, security_headers};
 use ops::run_op;
 use reads::{audit, catalog, groups, moderation, oplog, read_one_report, reports, stats, users};
-use session::{login, logout, me, totp_confirm, totp_disable, totp_enroll};
+use session::{login, logout, me, refresh, revoke, totp_confirm, totp_disable, totp_enroll};
+use web_static::{assets, fallback, root};
 
 pub struct App {
     read: PlatformRead,
@@ -66,6 +71,11 @@ pub struct App {
     g14: G14,
     upstream: Upstream,
     cfg: Config,
+    /// G14 SPA 构建目录（`apps/admin/dist`）；`None` 时 `/` 用旧内联页。
+    web_dir: Option<PathBuf>,
+    /// 平台 admin 会话签发/吊销端口（第 4 轮）。测试可在装配后注入；
+    /// 生产 `App::open` 尝试挂 `Platform`，失败则留 `None`，登录回退本地会话。
+    session_issuer: OnceLock<Arc<dyn AdminSessionIssuer>>,
     started: std::time::Instant,
 }
 
@@ -80,14 +90,29 @@ impl App {
         let store = Store::open(&cfg.accounts_db)?;
         let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
         let g14 = G14::with_http(store.clone(), upstream.clone());
-        Ok(Self::build(
+        let app = Self::build(
             read,
             accounts,
             store,
             g14,
             upstream,
             cfg.clone(),
-        ))
+        );
+        // 登录签发/吊销平台 admin 会话需要平台句柄。打开失败不拖垮只读后台：
+        // 留 None 时 HTTP 登录回退本地会话（响应 platform:false），并在日志明示。
+        match wxlike_platform::Platform::open(Some(cfg.platform_db.to_string_lossy().as_ref())) {
+            Ok(platform) => {
+                app.attach_session_issuer(Arc::new(platform));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    "平台会话句柄打开失败：HTTP 登录将回退 adminx 本地会话，\
+                     不签发平台 access/refresh 对；请确认平台库已由同版本 server 迁移"
+                );
+            }
+        }
+        Ok(app)
     }
 
     /// 老调用点：三个端口全部走 HTTP 转发。把库打开错误交回调用方，
@@ -123,13 +148,33 @@ impl App {
         upstream: Upstream,
         cfg: Config,
     ) -> Arc<Self> {
+        // 启动即把前端目录的解析结果写进日志：配错路径时运维第一眼能看到，
+        // 而不是等浏览器拿到 503 才回头查。
+        match &cfg.web_dir {
+            Some(dir) if dir.is_dir() => {
+                tracing::info!(path = %dir.display(), "adminx 托管 G14 前端构建目录（apps/admin/dist）");
+            }
+            Some(dir) => {
+                tracing::warn!(
+                    path = %dir.display(),
+                    code = web_static::MISSING_CODE,
+                    "前端目录不存在：/ 与 /assets/*、SPA 回退将返回 503 ADMIN_WEB_DIR_MISSING；\
+                     请先在 apps/admin 执行 npm run build，或设置 WXLIKE_ADMIN_WEB_DIR"
+                );
+            }
+            None => {
+                tracing::info!("未配置前端构建目录：/ 提供内置旧版内联页；构建 apps/admin/dist 或设置 WXLIKE_ADMIN_WEB_DIR 启用 SPA");
+            }
+        }
         Arc::new(Self {
             read,
             accounts,
             store,
             g14,
             upstream,
+            web_dir: cfg.web_dir.clone(),
             cfg,
+            session_issuer: OnceLock::new(),
             started: std::time::Instant::now(),
         })
     }
@@ -154,10 +199,30 @@ impl App {
         &self.cfg
     }
 
+    /// 测试/组合根注入平台会话签发器（生产由 [`App::open`] 自动挂 `Platform`）。
+    pub fn attach_session_issuer(&self, issuer: Arc<dyn AdminSessionIssuer>) {
+        let _ = self.session_issuer.set(issuer);
+    }
+
+    /// 当前平台会话签发器；未装配（只读测试装配）时为 `None`。
+    pub fn session_issuer(&self) -> Option<&Arc<dyn AdminSessionIssuer>> {
+        self.session_issuer.get()
+    }
+
+    /// G14 SPA 构建目录；`None` 表示未启用静态托管（`/` 回退旧内联页）。
+    pub fn web_dir(&self) -> Option<&std::path::Path> {
+        self.web_dir.as_deref()
+    }
+
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
-            .route("/", get(page))
+            // `/` 由 web_static::root 决定：SPA 入口（dist 存在）或 D1 旧内联页（未配置）。
+            .route("/", get(root))
+            // G14 前端构建产物（JS/CSS/字体/图片），公开只读；路径穿越在 handler 内拦截。
+            .route("/assets/{*path}", get(assets))
             .route("/health", get(health))
+            // G00 挂载自省（公开探针，见 auth::PUBLIC_PATHS）：未登记返回 200 available:false。
+            .route("/api/admin/registration", get(registration))
             .route("/api/stats", get(stats))
             .route("/api/users", get(users))
             .route("/api/groups", get(groups))
@@ -169,12 +234,17 @@ impl App {
             .route("/api/ops", get(catalog))
             .route("/api/login", post(login))
             .route("/api/logout", post(logout))
+            // refresh 公开（body 带 refresh_token，无 access bearer）；revoke 在门后。
+            .route("/api/admin/auth/refresh", post(refresh))
+            .route("/api/admin/auth/revoke", post(revoke))
             .route("/api/me", get(me))
             .route("/api/me/totp/enroll", post(totp_enroll))
             .route("/api/me/totp/confirm", post(totp_confirm))
             .route("/api/me/totp/disable", post(totp_disable))
             .route("/api/op/{op}", post(run_op))
             .merge(crate::g14::router())
+            // 未命中路由：/api/* → JSON 404（不回退 index.html）；非 /api → SPA index.html。
+            .fallback(fallback)
             .with_state(self.clone())
             // M-10：安全响应头包在路由上（仅 HTML 需要 CSP，但 API 响应加上也
             // 无害，且能覆盖将来新增的页面）。

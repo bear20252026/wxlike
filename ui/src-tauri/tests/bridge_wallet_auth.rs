@@ -676,7 +676,7 @@ async fn bearer_token_never_crosses_the_bridge() {
             "wallet.redpacket.get",
             json!({"redpacket_id": "nope-not-here"}),
         ),
-        capabilities(),
+        capabilities(&CoreState::new()),
     ];
     seen.push(
         error(

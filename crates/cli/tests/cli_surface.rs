@@ -5,7 +5,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_wxlike-cli"))
@@ -44,8 +44,9 @@ fn list_lists_every_command_without_a_server() {
     let (code, stdout, _) = run(&["list"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("msg.send"), "{stdout}");
-    // #316：relations 第一批 +6 条好友命令（26 → 32）；#317：第二批 +7 → 39；#318：群管理 +3 → 42；#319：媒体 +7 → 49；#318 缺口收口 +1 → 50
-    assert_eq!(stdout.lines().count(), 50, "每条命令一行：{stdout}");
+    // #316：relations 第一批 +6 条好友命令（26 → 32）；#317：第二批 +7 → 39；#318：群管理 +3 → 42；#319：媒体 +7 → 49；#318 缺口收口 +1 → 50；
+    // media.upload.part 分片上传执行链接入 catalog → 51（CLI `--file` 切片同步计数）。
+    assert_eq!(stdout.lines().count(), 51, "每条命令一行：{stdout}");
     assert!(
         stdout.contains("friend.list")
             && stdout.contains("friend.request.accept")
@@ -68,6 +69,8 @@ fn usage_errors_exit_with_2() {
         vec!["nope", "nada"],
         vec!["conv", "unread", "--param", "cnv=g-1"],
         vec!["--nope"],
+        vec!["me", "info", "--fil", "/tmp/x"],
+        vec!["media", "upload.part", "--file"],
         vec!["run"],
     ] {
         let (code, _, stderr) = run(&bad);
@@ -220,8 +223,9 @@ fn coverage_report_lists_every_domain_and_gap_owner() {
     let (code, stdout, stderr) = run(&["coverage", "--json"]);
     assert_eq!(code, 0, "{stderr}");
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
-    // #316：automated 26 → 32；#317：→ 39；#318：→ 42；#319：七条媒体命令各登记一条 media 入口 → 49；缺口收口翻一条 messaging 入口 → 50
-    assert_eq!(v["summary"]["automated"], 50);
+    // #316：automated 26 → 32；#317：→ 39；#318：→ 42；#319：七条媒体命令各登记一条 media 入口 → 49；缺口收口翻一条 messaging 入口 → 50；
+    // media.upload.part 分片上传补登记一条 media automated 入口 → 51。
+    assert_eq!(v["summary"]["automated"], 51);
     assert_eq!(v["domains"].as_array().map(Vec::len), Some(8));
 }
 
@@ -317,8 +321,9 @@ fn doctor_reports_local_state_without_network() {
     assert_eq!(code, 0, "{stderr}");
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
     assert_eq!(v["report"], "wxlike-cli doctor");
-    // #316：catalog 命令数 26 → 32；#317：→ 39；#318：→ 42；#319：→ 49；缺口收口 → 50
-    assert_eq!(v["catalog"]["commands"], 50);
+    // #316：catalog 命令数 26 → 32；#317：→ 39；#318：→ 42；#319：→ 49；缺口收口 → 50；
+    // media.upload.part 接入 → 51。
+    assert_eq!(v["catalog"]["commands"], 51);
     assert!(
         v["coverage"]["blocked"].as_u64().is_some(),
         "覆盖统计里的 blocked 必须是数字"
@@ -447,4 +452,255 @@ fn missing_idempotency_key_fails_before_network() {
     ]);
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("idempotency_key"), "{stderr}");
+}
+
+// ---------------------------------------------------------------- --file flag
+
+/// 起一个捕获请求行与请求体的桩：固定回 200 + UploadProgress，
+/// 把每次 `(path, body)` 存进共享 Vec，供断言字节源是否真的到达 handler。
+fn stub_capture_upload() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap = captured.clone();
+    std::thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            let mut buf = Vec::new();
+            let mut header_end = None;
+            while header_end.is_none() {
+                let mut chunk = [0u8; 4096];
+                match sock.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                        }
+                    }
+                }
+                if buf.len() > 1_000_000 {
+                    break;
+                }
+            }
+            let Some(he) = header_end else { continue; };
+            let header = String::from_utf8_lossy(&buf[..he]);
+            if header.to_ascii_lowercase().contains("expect: 100-continue") {
+                let _ = sock.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+            }
+            let path = header
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
+            let content_length: usize = header
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            let mut body = buf[he..].to_vec();
+            while body.len() < content_length {
+                let mut chunk = [0u8; 4096];
+                match sock.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => body.extend_from_slice(&chunk[..n]),
+                }
+            }
+            body.truncate(content_length);
+            cap.lock().unwrap().push((path, body.clone()));
+            let resp_body = r#"{"upload_id":"up_1","offset":0,"declared_size":11,"complete":false}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = sock.write_all(resp.as_bytes());
+        }
+    });
+    (format!("http://{addr}"), captured)
+}
+
+/// `--file <path>`：本地文件被 handler 原样读成 PUT body，退出 0。
+#[test]
+fn file_flag_reads_local_path_and_uploads_raw_bytes() {
+    let (base, captured) = stub_capture_upload();
+    let path = std::env::temp_dir().join(format!("wxlike-cli-file-{}.bin", std::process::id()));
+    let payload = b"file-bytes-0123456789";
+    std::fs::write(&path, payload).expect("write temp file");
+    let (code, stdout, stderr) = run(&[
+        "--server",
+        &base,
+        "--token",
+        "t",
+        "--allow-write",
+        "--json",
+        "media",
+        "upload.part",
+        "--param",
+        "upload_id=up_1",
+        "--param",
+        "offset=0",
+        "--file",
+        path.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(code, 0, "{stderr}");
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 1, "应当恰好发出一次 PUT：{reqs:?}");
+    let (req_path, body) = &reqs[0];
+    assert!(
+        req_path.starts_with("/api/v1/uploads/up_1/chunks"),
+        "{req_path}"
+    );
+    assert!(req_path.contains("offset=0"), "{req_path}");
+    assert_eq!(body, payload, "本地文件字节应原样作为请求体");
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["status"], "ok");
+}
+
+/// `--file -`：stdin 管道字节被内联 base64 归一后由 handler 解码上传，退出 0。
+#[test]
+fn file_flag_dash_reads_piped_stdin_and_uploads_raw_bytes() {
+    let (base, captured) = stub_capture_upload();
+    let mut child = bin()
+        .args([
+            "--server",
+            &base,
+            "--token",
+            "t",
+            "--allow-write",
+            "--json",
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--param",
+            "offset=0",
+            "--file",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let payload = b"stdin-chunk-bytes";
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(payload).expect("write stdin");
+    } // drop 关闭 stdin，触发 EOF
+    let out = child.wait_with_output().expect("wait");
+    let code = out.status.code().unwrap_or(-1);
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 1, "应当恰好发出一次 PUT：{reqs:?}");
+    let (req_path, body) = &reqs[0];
+    assert!(
+        req_path.starts_with("/api/v1/uploads/up_1/chunks"),
+        "{req_path}"
+    );
+    assert_eq!(body, payload, "stdin 字节应原样作为请求体（经 base64 往返）");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["status"], "ok");
+}
+
+/// `--file -` 但 stdin 为空（/dev/null）：本地用法错误，退出 2，不挂起。
+#[test]
+fn file_flag_dash_with_empty_stdin_is_usage_error() {
+    let out = bin()
+        .args([
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--param",
+            "offset=0",
+            "--file",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("stdin 没有字节"), "{stderr}");
+}
+
+/// `--file <不存在路径>`：handler 读盘失败回 MEDIA_PART_FILE_NOT_FOUND，退出码 4。
+#[test]
+fn file_flag_missing_path_reports_media_part_file_not_found_exit_4() {
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--allow-write",
+        "media",
+        "upload.part",
+        "--param",
+        "upload_id=up_1",
+        "--param",
+        "offset=0",
+        "--file",
+        "/nonexistent/wxlike-chunk.bin",
+    ]);
+    assert_eq!(code, 4, "{stderr}");
+    assert!(stderr.contains("MEDIA_PART_FILE_NOT_FOUND"), "{stderr}");
+}
+
+/// `--file` 与 `--param data_base64=` 同时给：flag 覆盖 param。
+/// 若 data_base64 胜出，handler 会去连 127.0.0.1:1（退出 6）；
+/// flag 胜出则先读不存在的文件，回 MEDIA_PART_FILE_NOT_FOUND（退出 4）。
+#[test]
+fn file_flag_overrides_data_base64_param() {
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--allow-write",
+        "media",
+        "upload.part",
+        "--param",
+        "upload_id=up_1",
+        "--param",
+        "offset=0",
+        "--param",
+        "data_base64=AAAA",
+        "--file",
+        "/nonexistent/wxlike-chunk.bin",
+    ]);
+    assert_eq!(code, 4, "{stderr}");
+    assert!(stderr.contains("MEDIA_PART_FILE_NOT_FOUND"), "{stderr}");
+}
+
+/// 非 media 命令传 `--file`：明确报"该命令不支持 --file"，退出 2，不静默忽略。
+#[test]
+fn non_media_command_rejects_file_flag() {
+    let (code, _, stderr) = run(&["me", "info", "--file", "/tmp/x"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("不支持 --file"), "{stderr}");
+}
+
+/// `--file` 缺值在解析期就报错（退出 2），不拖到运行时。
+#[test]
+fn file_flag_without_value_is_parse_usage_error() {
+    let (code, _, stderr) = run(&["media", "upload.part", "--file"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--file"), "{stderr}");
+    assert!(stderr.contains("需要一个值"), "{stderr}");
 }

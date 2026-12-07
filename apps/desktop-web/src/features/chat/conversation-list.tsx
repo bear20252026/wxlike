@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BellOff, Check, MessageSquarePlus, MoreHorizontal, Pin, PinOff, Search, X } from "lucide-react";
+import { BellOff, Check, CheckSquare, History, MessageSquarePlus, MoreHorizontal, Pin, Search, X } from "lucide-react";
 import { ACTIONS, type DomainError } from "../../shell/core-contract";
 import type { Conversation } from "../../shell/models";
 import { useAppState, useCoreAction, useToast } from "../../shell/store";
 import { useDebounced } from "../../shell/hooks";
 import { Avatar, Badge, Button, Dialog, EmptyState, ErrorState, LoadingState, cn } from "../../shell/ui";
 import { formatRelative } from "./format";
+import { SessionRowMenu, type SessionConversation } from "./session-menu";
+import { HistorySearchDialog } from "./history-search";
+import { SessionBatchBar } from "./session-batch-bar";
 
 const ROW_HEIGHT = 64;
 const PAGE_SIZE = 30;
@@ -22,69 +25,6 @@ function mergeRows(rows: Conversation[], incoming: Conversation[]): Conversation
   );
 }
 
-function RowMenu({
-  conv,
-  onClose,
-  onDone,
-}: {
-  conv: Conversation;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const dispatch = useCoreAction();
-  const toast = useToast();
-  const [pending, setPending] = useState(false);
-
-  const run = async (action: string, params: unknown, label: string) => {
-    if (pending) return;
-    setPending(true);
-    const response = await dispatch(action, params, { idempotencyKey: `${action}:${conv.conv_id}:${JSON.stringify(params)}` });
-    setPending(false);
-    onClose();
-    if (response.ok) {
-      toast(label);
-      onDone();
-    }
-  };
-
-  return (
-    <>
-      <div className="fixed inset-0 z-20" onClick={onClose} />
-      <div className="absolute right-2 top-11 z-30 w-[148px] overflow-hidden rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] py-1 shadow-[var(--shadow-pop)]">
-        <button
-          type="button"
-          disabled={pending}
-          onClick={() => void run(ACTIONS.conversationPin, { conv_id: conv.conv_id, value: !conv.pinned }, conv.pinned ? "已取消置顶" : "已置顶")}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-[10.5px] text-[var(--ink-2)] hover:bg-[var(--surface-3)]"
-          data-testid="row-menu-pin"
-        >
-          {conv.pinned ? <PinOff size={12} /> : <Pin size={12} />}
-          {conv.pinned ? "取消置顶" : "置顶会话"}
-        </button>
-        <button
-          type="button"
-          disabled={pending}
-          onClick={() => void run(ACTIONS.conversationMute, { conv_id: conv.conv_id, value: !conv.muted }, conv.muted ? "已恢复提醒" : "已设为免打扰")}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-[10.5px] text-[var(--ink-2)] hover:bg-[var(--surface-3)]"
-          data-testid="row-menu-mute"
-        >
-          <BellOff size={12} />
-          {conv.muted ? "恢复提醒" : "消息免打扰"}
-        </button>
-        <button
-          type="button"
-          disabled={pending || conv.unread === 0}
-          onClick={() => void run(ACTIONS.messageRead, { conv_id: conv.conv_id }, "已标为已读")}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-[10.5px] text-[var(--ink-2)] hover:bg-[var(--surface-3)] disabled:opacity-40"
-          data-testid="row-menu-read"
-        >
-          <Check size={12} /> 标为已读
-        </button>
-      </div>
-    </>
-  );
-}
-
 function ConversationRow({
   conv,
   active,
@@ -92,13 +32,21 @@ function ConversationRow({
   onSelect,
   menuOpen,
   onMenu,
+  batchMode,
+  selected,
+  onToggleSelect,
+  onChanged,
 }: {
-  conv: Conversation;
+  conv: SessionConversation;
   active: boolean;
   index: number;
   onSelect: () => void;
   menuOpen: boolean;
   onMenu: (open: boolean) => void;
+  batchMode: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
+  onChanged: () => void;
 }) {
   return (
     <div className="absolute left-0 right-0" style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT }}>
@@ -106,10 +54,26 @@ function ConversationRow({
         className={cn(
           "group relative flex h-full w-full items-center gap-2.5 px-3 text-left transition-colors",
           active ? "bg-[var(--surface-3)]" : "hover:bg-[var(--surface-3)]/60",
+          selected ? "bg-[var(--accent)]/10" : null,
         )}
       >
         {active ? <span className="absolute left-0 top-1/2 h-8 w-[3px] -translate-y-1/2 rounded-r bg-[var(--accent)]" /> : null}
-        <button type="button" onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-2.5 text-left" data-testid={`conv-${conv.conv_id}`}>
+        {batchMode ? (
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={onToggleSelect}
+            aria-label={`选择 ${conv.title}`}
+            className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+            data-testid={`conv-select-${conv.conv_id}`}
+          />
+        ) : null}
+        <button
+          type="button"
+          onClick={batchMode ? onToggleSelect : onSelect}
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          data-testid={`conv-${conv.conv_id}`}
+        >
           <span className="relative">
             <Avatar src={conv.avatar} name={conv.title} size={40} rounded="rounded-[7px]" />
             {conv.kind === "group" ? (
@@ -147,16 +111,20 @@ function ConversationRow({
             </span>
           </span>
         </button>
-        <button
-          type="button"
-          aria-label={`${conv.title} 的更多操作`}
-          onClick={() => onMenu(!menuOpen)}
-          className="grid h-6 w-6 shrink-0 place-items-center rounded text-[var(--muted)] opacity-0 transition hover:bg-[var(--surface-2)] hover:text-[var(--ink)] group-hover:opacity-100 focus-visible:opacity-100"
-          data-testid={`conv-menu-${conv.conv_id}`}
-        >
-          <MoreHorizontal size={13} />
-        </button>
-        {menuOpen ? <RowMenu conv={conv} onClose={() => onMenu(false)} onDone={() => onMenu(false)} /> : null}
+        {!batchMode ? (
+          <button
+            type="button"
+            aria-label={`${conv.title} 的更多操作`}
+            onClick={() => onMenu(!menuOpen)}
+            className="grid h-6 w-6 shrink-0 place-items-center rounded text-[var(--muted)] opacity-0 transition hover:bg-[var(--surface-2)] hover:text-[var(--ink)] group-hover:opacity-100 focus-visible:opacity-100"
+            data-testid={`conv-menu-${conv.conv_id}`}
+          >
+            <MoreHorizontal size={13} />
+          </button>
+        ) : null}
+        {menuOpen && !batchMode ? (
+          <SessionRowMenu conv={conv} onClose={() => onMenu(false)} onChanged={onChanged} />
+        ) : null}
       </div>
     </div>
   );
@@ -165,9 +133,12 @@ function ConversationRow({
 export function ConversationList({
   activeConvId,
   onSelect,
+  onJump,
 }: {
   activeConvId?: string;
   onSelect: (conv: Conversation) => void;
+  /** 本地历史搜索命中后跳转：(conv_id, seq) => 由 ChatPage 切会话并定位。 */
+  onJump?: (convId: string, seq: number) => void;
 }) {
   const state = useAppState();
   const dispatch = useCoreAction();
@@ -183,10 +154,27 @@ export function ConversationList({
   const [error, setError] = useState<DomainError | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(560);
   const generation = useRef(0);
   const scrollerRef = useRef<HTMLDivElement>(null);
+
+  const toggleSelected = (convId: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(convId)) next.delete(convId);
+      else next.add(convId);
+      return next;
+    });
+  };
+
+  const exitBatch = () => {
+    setBatchMode(false);
+    setSelected(new Set());
+  };
 
   const filterParam = filter === "all" ? "all" : filter;
 
@@ -292,6 +280,15 @@ export function ConversationList({
           <div className="flex items-center gap-1">
             <button
               type="button"
+              onClick={() => setHistoryOpen(true)}
+              title="搜索本地历史并跳转"
+              className="grid h-7 w-7 place-items-center rounded-md text-[var(--ink-2)] hover:bg-[var(--surface-3)]"
+              data-testid="conv-history-search"
+            >
+              <History size={15} />
+            </button>
+            <button
+              type="button"
               onClick={() => setNewChatOpen(true)}
               title="发起新会话"
               className="grid h-7 w-7 place-items-center rounded-md text-[var(--ink-2)] hover:bg-[var(--surface-3)]"
@@ -307,6 +304,18 @@ export function ConversationList({
               data-testid="conv-read-all"
             >
               <Check size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => (batchMode ? exitBatch() : setBatchMode(true))}
+              title="批量管理会话"
+              className={cn(
+                "grid h-7 w-7 place-items-center rounded-md hover:bg-[var(--surface-3)]",
+                batchMode ? "bg-[var(--surface-3)] text-[var(--accent-ink)]" : "text-[var(--ink-2)]",
+              )}
+              data-testid="conv-batch-toggle"
+            >
+              <CheckSquare size={15} />
             </button>
           </div>
         </div>
@@ -365,12 +374,16 @@ export function ConversationList({
             {visible.map((conv, index) => (
               <ConversationRow
                 key={conv.conv_id}
-                conv={conv}
+                conv={conv as SessionConversation}
                 active={conv.conv_id === activeConvId}
                 index={start + index}
                 onSelect={() => onSelect(conv)}
                 menuOpen={menuFor === conv.conv_id}
                 onMenu={(open) => setMenuFor(open ? conv.conv_id : null)}
+                batchMode={batchMode}
+                selected={selected.has(conv.conv_id)}
+                onToggleSelect={() => toggleSelected(conv.conv_id)}
+                onChanged={() => void loadPage("reset")}
               />
             ))}
           </div>
@@ -378,16 +391,29 @@ export function ConversationList({
         {loadingMore ? <div className="py-2 text-center text-[9px] text-[var(--muted)]">加载更早会话…</div> : null}
       </div>
 
-      <div className="flex h-7 shrink-0 items-center justify-between border-t border-[var(--line)] px-3 text-[9px] text-[var(--muted)]">
-        <span>{rows.length} 个会话</span>
-        <span>按服务端排序</span>
-      </div>
+      {batchMode ? (
+        <SessionBatchBar
+          selected={selected}
+          onClear={exitBatch}
+          onChanged={() => void loadPage("reset")}
+        />
+      ) : (
+        <div className="flex h-7 shrink-0 items-center justify-between border-t border-[var(--line)] px-3 text-[9px] text-[var(--muted)]">
+          <span>{rows.length} 个会话</span>
+          <span>置顶优先 · 时间倒序</span>
+        </div>
+      )}
 
       <NewChatDialog
         open={newChatOpen}
         onClose={() => setNewChatOpen(false)}
         onPick={(userId) => void createChat(userId)}
         notify={(text) => toast(text, "error")}
+      />
+      <HistorySearchDialog
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onJump={(convId, seq) => onJump?.(convId, seq)}
       />
     </aside>
   );

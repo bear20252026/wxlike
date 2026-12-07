@@ -1,0 +1,169 @@
+# G02 桌面桥碎片 domains/identity.inc —— 注册请求（R1 路由/IMPLEMENTED + G00 路由对齐）
+#
+# 域侧 crate（wxlike-identity / wxlike-relations / wxlike-security / wxlike-core）
+# 已在工作树编译通过；本文件只提交"桥碎片已建好，需要 R1 串行登记"以及"服务端路由
+# 现状与契约目标的漂移"。G02 不修改 dispatch.inc / support_state.inc / core_bridge.rs。
+
+request_id: G02-bridge-fragment
+task: G02-01/03/05/06/07
+title: G02 identity/device/security 桌面桥处理器碎片注册
+branch: feat/G02-bridge-identity
+crate: [wxlike-identity, wxlike-relations, wxlike-security, wxlike-core]
+contract: [identity-v1, security-v1]
+status: fragment-built-pending-r1-registration
+wave: W1/W2/W3
+depends_on:
+  - G02-01 (#103) 会话/设备
+  - G02-03 (#111) 多设备 E2EE/密钥分发
+  - G02-05 (#114) 设置/数据生命周期
+  - G02-06 (#112) 验证码/登录方式/协议
+  - G02-07 (#115) 扫码登录
+  - G00-03 (#101) contract-v1 冻结
+
+code_paths:
+  - ui/src-tauri/src/core_bridge/domains/identity.inc   # 新建：32 个处理器 + g02_identity_router
+  - crates/features/identity/src/sms_channel.rs          # 新建：SmsSender 端口 + UnconfiguredSmsSender
+  - crates/features/identity/src/login_challenge.rs      # 新增 burn_with（投递失败作废挑战）
+  - crates/features/identity/src/lib.rs                   # 登记 pub mod sms_channel
+  - docs/plan/identity.md                                 # 逐卡实现/待注册/自检/缺口
+
+# 碎片覆盖的 action_id（与 docs/plan/identity.md 第 3.1 节一一对应）。
+# 旧 dispatch 已占臂（identity.session.* 旧 5 个、identity.qr_login.create/cancel/
+# switch_account、security.lock/unlock）不在本碎片重复定义，避免 unreachable/catalog drift。
+actions:
+  - identity.login
+  - identity.logout
+  - identity.refresh
+  - identity.session.list
+  - identity.session.revoke
+  - identity.device.list
+  - identity.device.revoke
+  - identity.login.challenge
+  - identity.login.verify
+  - identity.login.methods
+  - identity.qr_login.scan
+  - identity.qr_login.approve
+  - identity.qr_login.reject
+  - identity.qr_login.bind
+  - identity.qr_login.poll
+  - identity.qr_login.exchange
+  - identity.qr_login.refresh
+  - identity.preferences.patch
+  - identity.export.request
+  - identity.export.status
+  - identity.account.jobs
+  - identity.account.job.cancel
+  - identity.account.delete
+  - security.keys.publish
+  - security.keys.claim
+  - security.keys.rotate
+  - security.keys.list
+  - security.device.verify
+  - security.privacy.evaluate
+  - device.list
+  - device.revoke
+  - device.verify
+
+requests:
+  - id: REQ-R1-identity-bridge-include
+    target: R1
+    action: >-
+      在 ui/src-tauri/src/core_bridge.rs 的 dispatch.inc 与 support 辅助之后
+      include!("core_bridge/domains/identity.inc");（与 domains/calls.inc、commerce.inc、
+      mini.inc 并列）。碎片签名与 dispatch.inc act_* 一致，仅依赖 support_http 的
+      authed_json/call_platform/status_error 与 support_params 的 param_str/param_path_id/
+      missing_param，不引入新依赖。
+    rationale: 碎片当前未被编译进 wxlike-ui；include 后才能在正式 crate 内类型检查。
+    blocking: true
+    evidence: ui/src-tauri/src/core_bridge/domains/identity.inc（/tmp 桩工程 cargo check exit 0）
+
+  - id: REQ-R1-identity-route-arms
+    target: R1
+    action: >-
+      route_for 增加 ("device", _) => g02_identity_router::<R>；identity 头当前整体指向
+      session_router，建议加 identity_router 分发：旧 id（session.projection/login/register/
+      logout/restore、qr_login.create/cancel/switch_account）保留原 router，本表新 id 委托
+      g02_identity_router；security 头当前指向 session_router（lock/unlock），分流
+      security.lock/unlock 保留旧臂，security.keys.*/device.verify/privacy.evaluate 委托
+      g02_identity_router。
+    rationale: 避免在单一 head 路由里覆盖旧臂；R1 掌握 dispatch.inc 与 route_for 所有权。
+    blocking: true
+
+  - id: REQ-R1-identity-implemented-catalog
+    target: R1
+    action: >-
+      把上述 32 个 action_id 登记进 support_state.inc 的 IMPLEMENTED_ACTIONS 与
+      tests/catalog_drift.rs 覆盖目录，并按 docs/plan/identity.md 第 3.1 节补 params/data
+      形状；catalog_drift 校验每条臂可达且在册。
+    blocking: true
+
+  - id: REQ-R1-identity-lock-policy
+    target: lock-policy-owner
+    action: >-
+      identity.login/refresh/login.challenge/login.verify/login.methods/qr_login.scan/
+      poll/exchange/refresh 为登录前公开动作，需在 contracts/lock-policy* 显式放行；
+      其余 identity.*/device.*/security.* 敏感写默认 Locked。G02 不修改 lock-policy 文件。
+    blocking: false
+
+  - id: REQ-G00-login-challenge-sms
+    target: G00
+    action: >-
+      注册 POST /api/login/challenge、/api/login/verify、/api/login/resend、
+      GET /api/login/methods，接 wxlike_identity::login_challenge 与新增的
+      sms_channel::issue_and_deliver_with；注入真实 SmsSender（阿里云/腾讯云/Twilio），
+      缺省保持 UnconfiguredSmsSender fail-closed（未接入返回 not_implemented，不回显验证码）。
+      verify 成功后串联 session::open 与 consent::record（版本化协议留痕）。
+    rationale: G02-06 卡因短信供应商 sandbox 证据缺失未 ACCEPTED；域状态机与 fail-closed
+      端口已就绪，只差 HTTP 装配与真实供应商。
+    blocking: true
+    evidence: crates/features/identity/src/sms_channel.rs、login_challenge.rs
+
+  - id: REQ-G00-keys-rotate-and-verify-path
+    target: G00
+    action: >-
+      注册 POST /api/keys/rotate（域函数 device_keys::rotate 已实现，含新包先验与轮换原因）；
+      统一设备安全码验证路径：契约目标 POST /api/devices/{peer_device}/verify，
+      platform 现状为 POST /api/secret/{peer}/verify，请统一前缀与请求体
+      （peer_user/peer_device/safety_number），或确认桥改指真实路径。
+    blocking: true
+
+  - id: REQ-G00-qr-login-path-bind-refresh
+    target: G00
+    action: >-
+      扫码登录契约前缀为 /api/qr/login/*，platform 现状为 /api/qr/tickets/*
+      （create/GET/scan/approve/reject/exchange 已挂）；补齐 /bind 与 /refresh
+      （qr_login::bind_with/refresh_with 已实现），并统一前缀或由桥改指 /api/qr/tickets。
+    blocking: false
+
+  - id: REQ-G00-privacy-evaluate
+    target: G00
+    action: >-
+      挂载 POST /api/privacy/evaluate 接 wxlike_security::privacy 纯函数
+      （profile_visibility/searchable_by/may_send_stranger/may_read_receipts/notification），
+      或由 R1 在桥内接本地规则通道；在此之前 security.privacy.evaluate 桥臂返回
+      NOT_IMPLEMENTED，不返回伪造判定。
+    blocking: false
+
+  - id: REQ-G00-account-worker
+    target: G00
+    action: >-
+      起 account 导出/注销作业 worker（G02-05 root_registration 已列），否则 identity_job
+      停在 queued；注销保持"立即撤会话+step-up、users.deleted_at 软删、分域异步 purge、
+      不可取消"的既定口径，不新增可撤销冷静期（如需冷静期须先改 identity 契约）。
+    blocking: false
+
+notes:
+  - 桥碎片为 HTTP-only：ui/src-tauri 仅依赖 wxlike-core，不链接 features crate；
+    本地判定（privacy.evaluate）与本地密钥库（SecretStore）不在桥内直接调域 crate。
+  - 桥不伪造成功：服务端 404/501 经 status_error 如实回错；本地无通道动作显式 NotImpl。
+  - G02-09 治理为服务端管理面（/api/admin/identity/* 已挂），由 G14 经 HttpPort 消费；
+    桌面 core_dispatch 不新增 admin.* 动作。
+  - 本轮自检仅 cargo check（identity/relations/security/core 基线 exit 0；identity 新增模块
+    后 exit 0；碎片 /tmp 桩 exit 0），未跑 cargo test / --all-targets。
+
+remaining_before_accept:
+  - R1 include + 路由臂 + IMPLEMENTED/catalog + lock-policy；include 后 cargo check -p wxlike-ui。
+  - G00 短信供应商真实凭据与 sandbox 证据、keys.rotate/verify/qr 路径对齐、privacy 端点、
+    account worker。
+  - W1 shell ACTIONS 登记与桌面 UI 挂载（其他代理）。
+  - 统一测试窗口运行 identity/relations/security 既有 175 个 #[test] 与 sms_channel 3 个新单测。

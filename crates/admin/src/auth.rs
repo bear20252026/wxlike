@@ -90,13 +90,18 @@ pub fn audience_of(presented: &str, operator_token: &str, known_admin_session: b
 }
 
 /// 管理面准入：终端用户令牌不是"密码错"，是"走错了门"。
-pub fn require_admin_audience(audience: Audience) -> Result<()> {
+///
+/// `expected` 是本进程声明的管理 audience（默认 `admin`，可由
+/// `WXLIKE_ADMIN_AUDIENCE` 覆盖）。认出是用户侧凭据（`EndUser`）一律 401
+/// `AUDIENCE_MISMATCH`——与"没带/认不出令牌"（[`AdminError::Unauthorized`]）
+/// 区分开，前端可据此提示"请用后台会话登录，不要拿用户令牌"。
+pub fn require_admin_audience(audience: Audience, expected: &str) -> Result<()> {
     match audience {
         Audience::Operator | Audience::AdminSession => Ok(()),
-        Audience::EndUser => Err(AdminError::Forbidden(
-            "这是终端用户令牌：管理 API 使用独立 audience，只接受后台会话（POST /api/login）"
-                .into(),
-        )),
+        Audience::EndUser => Err(AdminError::AudienceMismatch(format!(
+            "凭据 audience=user 与管理面期望 audience={expected} 不匹配：这是终端用户令牌，\
+             管理 API 使用独立 audience，只接受后台会话（POST /api/login）"
+        ))),
         Audience::Unknown => Err(AdminError::Unauthorized),
     }
 }
@@ -206,7 +211,7 @@ pub fn authenticate(app: &App, credential: Option<&str>) -> Result<AdminAuth> {
     };
     let session = app.accounts().session(presented)?;
     let audience = audience_of(presented, &app.config().token, session.is_some());
-    require_admin_audience(audience)?;
+    require_admin_audience(audience, &app.config().audience)?;
     Ok(AdminAuth {
         credential: presented.to_string(),
         audience,
@@ -266,7 +271,19 @@ async fn admission_in_blocking_pool(app: Arc<App>, credential: String) -> Result
 /// * `/`：登录页本身（内联单页，数据一律另走 `/api/*`）。
 /// * `/health`：存活探针。探针拿不到令牌是常态。
 /// * `/api/login`：换凭据的地方——它要凭据就死循环了。
-pub const PUBLIC_PATHS: &[&str] = &["/", "/health", "/api/login"];
+/// * `/api/admin/registration`：G00 挂载自省探针（`GET`）。只回服务名/audience/
+///   路由摘要/版本与登记状态，不含令牌或库内数据；G00 在尚未登记时也要能读到
+///   `available:false` + `descriptor` 来决定注册流程，故与 `/health` 同类公开。
+/// * `/api/admin/auth/refresh`：refresh 旋转端点（`POST`）。客户端在 access 过期后
+///   只持 refresh_token，没有 access bearer，故必须在门外；令牌有效性由 handler 内
+///   经平台链只读/旋转判定，user/admin audience 隔离在那里完成。
+pub const PUBLIC_PATHS: &[&str] = &[
+    "/",
+    "/health",
+    "/api/login",
+    "/api/admin/registration",
+    "/api/admin/auth/refresh",
+];
 
 /// 路径是否可以不认证就到达。
 ///
@@ -284,8 +301,17 @@ pub const PUBLIC_PATHS: &[&str] = &["/", "/health", "/api/login"];
 ///
 /// 其余路径**默认在门后**：新增管理端点不需要登记任何东西，
 /// 就已经有 #245 的顺序保证；反过来，往这里加一行必须同时加一条用例。
+///
+/// G14 例外：`/assets/*` 是 SPA 构建产物（JS/CSS/字体/图片），不含管理数据，
+/// 登录页加载它们时还没有会话；只放行 `/assets/` 前缀且不含 `..` 的形状，
+/// 精确的 `/assets`（无尾斜杠）与 `/assets../` 都不放行。
 pub fn is_public(path: &str) -> bool {
-    PUBLIC_PATHS.contains(&path) || is_privacy_download(path)
+    PUBLIC_PATHS.contains(&path) || is_privacy_download(path) || is_static_asset(path)
+}
+
+/// `/assets/...` 静态构建产物：公开只读，穿越形状（`..`）不放行。
+fn is_static_asset(path: &str) -> bool {
+    path.starts_with("/assets/") && !path.contains("..")
 }
 
 /// `GET /api/g14/privacy/requests/{id}/download`：只放行这一条形状。
@@ -688,12 +714,26 @@ mod tests {
         );
         assert_eq!(audience_of("sess", "ops-secret", false), Audience::Unknown);
 
-        let err = require_admin_audience(Audience::EndUser).unwrap_err();
+        let err = require_admin_audience(Audience::EndUser, "admin").unwrap_err();
         assert!(err.to_string().contains("独立 audience"), "{err}");
-        let err = require_admin_audience(Audience::Unknown).unwrap_err();
+        assert!(matches!(err, AdminError::AudienceMismatch(_)), "{err:?}");
+        let err = require_admin_audience(Audience::Unknown, "admin").unwrap_err();
         assert!(matches!(err, AdminError::Unauthorized), "{err:?}");
-        assert!(require_admin_audience(Audience::Operator).is_ok());
-        assert!(require_admin_audience(Audience::AdminSession).is_ok());
+        assert!(require_admin_audience(Audience::Operator, "admin").is_ok());
+        assert!(require_admin_audience(Audience::AdminSession, "admin").is_ok());
+    }
+
+    #[tokio::test]
+    async fn end_user_audience_mismatch_renders_401_with_code() {
+        let err = require_admin_audience(Audience::EndUser, "admin").unwrap_err();
+        let resp = err.into_response();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .expect("响应体必须收得完");
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("AUDIENCE_MISMATCH"), "{body}");
+        assert!(body.contains("admin"), "{body}");
     }
 
     #[test]
@@ -883,7 +923,12 @@ mod tests {
             "/",
             "/health",
             "/api/login",
+            "/api/admin/registration",
+            "/api/admin/auth/refresh",
             "/api/g14/privacy/requests/req1/download",
+            "/assets/index-abc123.js",
+            "/assets/css/app.css",
+            "/assets/fonts/inter.woff2",
         ] {
             assert!(is_public(p), "{p} 应当在门外");
         }
@@ -899,6 +944,13 @@ mod tests {
             "/api/g14/session/stepup",
             "/api/op/report.act",
             "/api/me/totp/confirm",
+            // revoke 必须在门后（要识别调用者并做归属/角色判定）；refresh 才公开。
+            "/api/admin/auth/revoke",
+            "/api/admin/other-secret",
+            // /assets 本身（无尾斜杠）不是文件；穿越形状必须在门后（handler 再拦一道）。
+            "/assets",
+            "/assets/../etc/passwd",
+            "/assets../x.js",
         ] {
             assert!(!is_public(p), "{p} 必须在门后");
         }

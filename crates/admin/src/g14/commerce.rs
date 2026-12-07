@@ -35,6 +35,31 @@ pub(super) async fn list_merchants(
     })))
 }
 
+/// 卡券只读列表（G14-04「商户卡券资金对账台」）。
+///
+/// 卡券发行/核销写路径在 `CommerceService::issue_card/redeem_card`（商户运营动作，
+/// 归 G06/商户自助域）；管理台对账面只做**只读查询**，不在这里开放发行/核销写口，
+/// 避免后台绕过账本与商户归属直接改卡状态。`?merchant_id=` 仅做过滤，
+/// 商户级 scope 绑定（REQ-G0X-merchant-account-scope）落地后再收紧。
+pub(super) async fn list_cards(
+    State(app): State<Shared>,
+    incoming: auth::AdminAuth,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>> {
+    let trace = new_trace();
+    let t = trace.clone();
+    let cards = offload(move || {
+        read_role(&app, &incoming, Resource::Merchant, &t)?;
+        let merchant_id = qstr(&q, "merchant_id");
+        app.g14().commerce.cards(merchant_id.as_deref())
+    })
+    .await?;
+    Ok(Json(serde_json::json!({
+        "trace": trace.as_ref(),
+        "cards": cards,
+    })))
+}
+
 pub(super) async fn list_orders(
     State(app): State<Shared>,
     incoming: auth::AdminAuth,

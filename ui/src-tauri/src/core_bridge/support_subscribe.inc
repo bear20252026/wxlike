@@ -123,10 +123,20 @@ pub fn subscribe<R: tauri::Runtime>(
     let replay = match parse_cursor(core, &incoming) {
         Resume::Fresh => Replay::nothing(head),
         Resume::Invalid => Replay::missing(head, "invalid_cursor"),
-        Resume::At { epoch, seq, token } => resume_at(app, core, &epoch, seq, &token, head),
+        Resume::At { epoch, seq, token } => {
+            if epoch == core.epoch {
+                // 同进程：内存环形 journal 真补发（带去重）。
+                resume_at(app, core, &epoch, seq, &token, head)
+            } else {
+                // 跨重启（epoch 来自上一进程）：优先从 SQLite 持久层按原信封补发；
+                // 持久层缺失/损坏 → journal_lost，绝不假装续上（见 support_persist.inc）。
+                persisted_resume(app, core, &persist_scope(app), seq, head)
+            }
+        }
     };
 
-    subscribe_reply(core, head, replay)
+    // 回执 head/游标以补发结果的权威水位为准（重启持久补发时是持久水位，而非新进程的 0）。
+    subscribe_reply(core, replay.head, replay)
 }
 
 /// 一次续订的补发结果（喂给 [`subscribe_reply`]）。
@@ -139,6 +149,10 @@ struct Replay {
     /// 补发窗口的左右边界（没补发时 = 基线 head）。
     from: u64,
     to: u64,
+    /// 回执使用的权威 head（重启持久补发时为 SQLite 水位；其余 = 入参 head）。
+    head: u64,
+    /// 本次补发/回执是否有持久层支撑（重启后从 SQLite 读到水位/事件为 true）。
+    persisted: bool,
 }
 
 impl Replay {
@@ -149,6 +163,8 @@ impl Replay {
             count: 0,
             from: head,
             to: head,
+            head,
+            persisted: false,
         }
     }
 
@@ -187,6 +203,8 @@ fn resume_at<R: tauri::Runtime>(
         count: pending.len() as u64,
         from: pending.first().map(|(s, _)| *s).unwrap_or(base),
         to: head,
+        head,
+        persisted: false,
     };
     // 锁已在 [`take_replay`] 返回前释放：emit 会同步回调监听器，监听器里可能再次订阅。
     for (event_seq, envelope) in &pending {
@@ -242,12 +260,19 @@ fn subscribe_reply(core: &CoreState, head: u64, replay: Replay) -> Value {
         .map(|(s, _)| s.saturating_sub(1))
         .unwrap_or(head);
     let gap = replay.gap;
+    // 本次补发是否有持久层支撑：既要真的从 SQLite 补发（replay.persisted），
+    // 也要持久化写入当前健康（最近一次异步落盘失败会把 persist_health 置 false，
+    // 此时即便读到旧行也不在回执里乐观报 true——写失败必须在回执体现为 persisted=false）。
+    let persisted = replay.persisted && core.persist_available();
     json!({
         "subscribed": true,
         "stream_id": EVENT_STREAM_ID,
         // 调用方把它原样带回 core_subscribe 即可续订。
         "cursor": { "stream_id": EVENT_STREAM_ID, "cursor": core.cursor_at(head) },
         "head": head,
+        // 本次补发是否由 SQLite 持久层支撑（重启后真补发且写入健康为 true；
+        // 同进程内存补发/冷订阅/落盘失败为 false）。
+        "persisted": persisted,
         "replayed": replay.count,
         "replayed_from": replay.from,
         "replayed_to": replay.to,

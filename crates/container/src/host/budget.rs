@@ -7,18 +7,21 @@
 use crate::host::HostError;
 
 const DESKTOP_CPU_MS: u64 = 5_000;
+const DESKTOP_DURATION_MS: u64 = 30_000;
 const DESKTOP_MEMORY: u64 = 256 * 1024 * 1024;
 const DESKTOP_STORAGE: u64 = 16 * 1024 * 1024;
 const DESKTOP_NETWORK: u64 = 8 * 1024 * 1024;
 const DESKTOP_BRIDGE_CALLS: u64 = 512;
 
 const WEB_CPU_MS: u64 = 3_000;
+const WEB_DURATION_MS: u64 = 15_000;
 const WEB_MEMORY: u64 = 128 * 1024 * 1024;
 const WEB_STORAGE: u64 = 8 * 1024 * 1024;
 const WEB_NETWORK: u64 = 4 * 1024 * 1024;
 const WEB_BRIDGE_CALLS: u64 = 256;
 
 const MOBILE_CPU_MS: u64 = 3_000;
+const MOBILE_DURATION_MS: u64 = 10_000;
 const MOBILE_MEMORY: u64 = 96 * 1024 * 1024;
 const MOBILE_STORAGE: u64 = 8 * 1024 * 1024;
 const MOBILE_NETWORK: u64 = 4 * 1024 * 1024;
@@ -27,6 +30,9 @@ const MOBILE_BRIDGE_CALLS: u64 = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BudgetLimits {
     pub cpu_millis: u64,
+    /// Wall-clock duration budget for one guest run. A call that completes
+    /// evaluation but runs longer than this is terminated as `duration`.
+    pub duration_millis: u64,
     pub memory_bytes: u64,
     pub storage_bytes: u64,
     pub network_bytes: u64,
@@ -37,6 +43,7 @@ impl BudgetLimits {
     pub const fn desktop() -> Self {
         Self {
             cpu_millis: DESKTOP_CPU_MS,
+            duration_millis: DESKTOP_DURATION_MS,
             memory_bytes: DESKTOP_MEMORY,
             storage_bytes: DESKTOP_STORAGE,
             network_bytes: DESKTOP_NETWORK,
@@ -47,6 +54,7 @@ impl BudgetLimits {
     pub const fn web() -> Self {
         Self {
             cpu_millis: WEB_CPU_MS,
+            duration_millis: WEB_DURATION_MS,
             memory_bytes: WEB_MEMORY,
             storage_bytes: WEB_STORAGE,
             network_bytes: WEB_NETWORK,
@@ -57,6 +65,7 @@ impl BudgetLimits {
     pub const fn mobile() -> Self {
         Self {
             cpu_millis: MOBILE_CPU_MS,
+            duration_millis: MOBILE_DURATION_MS,
             memory_bytes: MOBILE_MEMORY,
             storage_bytes: MOBILE_STORAGE,
             network_bytes: MOBILE_NETWORK,
@@ -68,6 +77,7 @@ impl BudgetLimits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BudgetUsage {
     pub cpu_millis: u64,
+    pub duration_millis: u64,
     pub memory_bytes: u64,
     pub storage_bytes: u64,
     pub network_bytes: u64,
@@ -102,6 +112,18 @@ impl BudgetLedger {
             return Err(HostError::BudgetExceeded("cpu"));
         }
         self.usage.cpu_millis = used;
+        Ok(())
+    }
+
+    /// Charge wall-clock elapsed time for one run. Over the duration budget
+    /// the host must terminate the guest and report `duration`; it must not
+    /// silently let a long-running call finish.
+    pub fn charge_duration(&mut self, millis: u64) -> Result<(), HostError> {
+        let used = checked_add(self.usage.duration_millis, millis, "duration")?;
+        if used > self.limits.duration_millis {
+            return Err(HostError::BudgetExceeded("duration"));
+        }
+        self.usage.duration_millis = used;
         Ok(())
     }
 
@@ -159,6 +181,7 @@ mod tests {
     fn tiny() -> BudgetLedger {
         BudgetLedger::new(BudgetLimits {
             cpu_millis: 10,
+            duration_millis: 1_000,
             memory_bytes: 100,
             storage_bytes: 50,
             network_bytes: 40,

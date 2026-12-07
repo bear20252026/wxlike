@@ -6,11 +6,14 @@ license = "AGPL-3.0-only"
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
+# 第六轮：build.rs 编译期解析 contracts/lock-policy.json 并 codegen 锁策略常量。
+# build script 独立编译，serde_json 必须放在 build-dependencies（与 [dependencies] 分开）。
+serde_json = "1"
 
 [dependencies]
 # 客户端协议层（与未来 Flutter/UniFFI 共用）
 wxlike-client = { path = "../../crates/client" }
-tauri = { version = "2.13", features = [] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -40,6 +43,12 @@ chacha20poly1305 = "0.10"
 rand = "0.8"
 hex = "0.4"
 rusqlite = { version = "0.41", features = ["bundled"] }
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+keyring = "3"
 
 [features]
 # 真实声卡（cpal + libopus，需要 cmake 构建 vendored opus）。

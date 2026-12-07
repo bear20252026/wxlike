@@ -158,6 +158,14 @@ pub struct Session {
     /// 这次登录有没有真的验过动态码。写操作的闸门看这个字段。
     pub mfa: bool,
     pub expires_at: i64,
+    /// 平台会话 sid（仅平台签发的 admin 会话有；本地回退会话为 `None`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sid: Option<String>,
+    /// 平台 `users.id`（平台会话归属；仅平台签发会话有）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_user_id: Option<String>,
+    /// 是否为平台签发的 admin 会话（`true`）；本地 dev/回退会话为 `false`。
+    pub platform: bool,
 }
 
 #[derive(Clone)]
@@ -196,9 +204,26 @@ const ADMIN_SCHEMA_SQL: &str = r#"
                 created_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL,
                 mfa        INTEGER NOT NULL DEFAULT 0,
-                ip         TEXT NOT NULL DEFAULT ''
+                ip         TEXT NOT NULL DEFAULT '',
+                -- 第 4 轮：平台签发的 admin 会话桥接字段。
+                -- sid 对应平台 sessions/identity_refresh 的归组 id；platform_user_id 是
+                -- 平台 users.id；refresh_hash 存 refresh token 的带密钥摘要（不存明文）；
+                -- platform=1 表示该本地行由平台会话桥接而来，0 为本地回退/旧会话。
+                sid                TEXT,
+                platform_user_id   TEXT,
+                refresh_hash       TEXT,
+                platform           INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_as_account ON admin_sessions(account_id, expires_at);
+            CREATE INDEX IF NOT EXISTS idx_as_sid ON admin_sessions(sid);
+
+            -- 吊销幂等台账：同一 sid 首次吊销执行平台/本地清理，重复调用回 200 幂等；
+            -- 从未出现过的 sid 仍回 404（见 http/session.rs revoke）。
+            CREATE TABLE IF NOT EXISTS admin_revoked_sids (
+                sid        TEXT PRIMARY KEY,
+                revoked_at INTEGER NOT NULL,
+                by_account TEXT NOT NULL DEFAULT ''
+            );
 
             -- 留痕：每次"试图写"都落一行（含被拒的）。这是 D3 的验收面。
             CREATE TABLE IF NOT EXISTS admin_oplog (
@@ -235,6 +260,28 @@ mod session;
 mod totp;
 pub use oplog::{parse_action, parse_note, OpLogQuery, OpLogRow};
 
+/// 旧库幂等补列：`admin_sessions` 第 4 轮新增 sid / platform_user_id /
+/// refresh_hash / platform。列已存在时跳过，不报错、不覆盖数据。
+fn migrate_session_columns(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(admin_sessions)")?;
+    let existing: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<_, _>>()?;
+    let add: [(&str, &str); 4] = [
+        ("sid", "TEXT"),
+        ("platform_user_id", "TEXT"),
+        ("refresh_hash", "TEXT"),
+        ("platform", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+    for (col, decl) in add {
+        if !existing.iter().any(|c| c == col) {
+            conn.execute_batch(&format!("ALTER TABLE admin_sessions ADD COLUMN {col} {decl};"))?;
+        }
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_as_sid ON admin_sessions(sid);")?;
+    Ok(())
+}
+
 impl AccountStore {
     /// 打开（必要时创建）adminx 自己的库。这张库是 adminx 唯一允许写的地方。
     pub fn open(path: &Path) -> Result<Self> {
@@ -246,6 +293,9 @@ impl AccountStore {
         crate::ensure_parent(path)?;
         let conn = Connection::open(path)?;
         conn.execute_batch(ADMIN_SCHEMA_SQL)?;
+        // 旧库 admin_sessions 没有第 4 轮新增的桥接列；CREATE TABLE IF NOT EXISTS
+        // 不会改已有表，这里按 pragma 逐列幂等补齐（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。
+        migrate_session_columns(&conn)?;
         // H-13：启动时就把所有已加密 TOTP 解一遍。key 丢失/拿错/密文损坏
         // 必须在这里失败，而不是等管理员登录到一半再 500；也避免“换了新
         // key 还照常启动”把旧 seed 永久锁死却不自知。

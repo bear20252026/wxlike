@@ -18,6 +18,16 @@
 
 use std::collections::HashMap;
 
+/// G00-03 组合根抽象信封版本（与 `contracts/common/envelope.schema.json`
+/// `/properties/version/const` 一一对应；`tools/contract-versions/check_versions.py`
+/// 会校验二者一致，漂移即 exit≠0）。
+///
+/// 注意区分：这是**组合根装配层**的 EventEnvelope 形状版本（当前 1）；
+/// 服务端 hub 线协议 `crates/core/src/types.rs::PROTOCOL_VERSION`（当前 2）
+/// 与浏览器镜像 `crates/client-web/src/wire.rs::ENVELOPE_VERSION`（当前 2）
+/// 是另一条演进线，由同一校验器的 code-code 条目交叉核对，不得混为一个常量。
+pub const COMPOSITION_ENVELOPE_VERSION: u8 = 1;
+
 /// 命令的调用者上下文：身份只来自已验证的会话，绝不来自参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorContext {
@@ -283,7 +293,7 @@ mod tests {
     #[test]
     fn event_envelope_carries_unknown_fields_forward() {
         let env = EventEnvelope {
-            version: 1,
+            version: COMPOSITION_ENVELOPE_VERSION,
             conv_id: "d-a~b".into(),
             sender: "a".into(),
             to: vec!["b".into()],
@@ -294,5 +304,12 @@ mod tests {
             unknown_fields: vec![("v9_priority".into(), "high".into())],
         };
         assert_eq!(env.unknown_fields.len(), 1, "未知字段进兼容窗口，旧端忽略");
+    }
+
+    #[test]
+    fn composition_envelope_version_matches_frozen_schema_const() {
+        // 与 contracts/common/envelope.schema.json 的 version.const 必须一致；
+        // tools/contract-versions/check_versions.py 做跨文件校验，这里是编译期兜底。
+        assert_eq!(COMPOSITION_ENVELOPE_VERSION, 1);
     }
 }

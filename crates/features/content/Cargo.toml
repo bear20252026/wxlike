@@ -1,0 +1,19 @@
+[package]
+name = "wxlike-content"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# G05 内容域（content-v1）：朋友圈/相册/可见性、公众号与文章、视频号、状态、通知。
+# 第九轮入根 workspace members：删除独立 [workspace] 表，version/edition/license
+# 与依赖统一继承根 workspace（与 crates/features/commerce 同范式）。
+
+[dependencies]
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
+# G05-03 收藏域端口（ObjectAuthority/MediaAuthority）：content 提供真实适配器，
+# 由 server 挂载层注入 wxlike-favorites::Favorites；方向 content -> favorites 无环。
+wxlike-favorites = { path = "../../favorites" }

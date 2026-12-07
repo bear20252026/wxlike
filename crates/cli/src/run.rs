@@ -17,6 +17,7 @@
 //!
 //! 3 与 5 必须分开：脚本遇到"没权限"要人改配置，遇到"业务失败"要重试或报障。
 
+use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
 use serde_json::{json, Value};
@@ -47,6 +48,18 @@ pub fn execute(inv: Invocation) -> ExitCode {
 fn run(inv: Invocation) -> u8 {
     let policy = build_policy(&inv.options);
     let Invocation { options, command } = inv;
+    // `--file` 是 media.upload.part 专属的字节源 flag：其他命令收到必须明确报错，
+    // 不能静默忽略（否则用户以为文件被读了，实际什么都没发生）。
+    // 解析期它是合法全局 flag（未知 flag 仍在 args.rs 解析期报错），适用性在这里判。
+    if options.file.is_some()
+        && !matches!(
+            &command,
+            Command::Invoke { spec, .. } if spec.id == "media.upload.part"
+        )
+    {
+        eprintln!("--file 仅支持 media.upload.part（分片字节源）；该命令不支持 --file");
+        return EXIT_USAGE;
+    }
     match command {
         Command::Help(domain) => {
             print!("{}", catalog::cli_help(domain.as_deref()));
@@ -97,9 +110,24 @@ fn build_policy(options: &Options) -> Policy {
 
 /// 一条业务命令的执行路径：闸门 → 执行器 → 输出。
 fn invoke_command(options: &Options, policy: &Policy, spec: &CommandSpec, params: &Value) -> u8 {
+    // `--file` flag 先并入参数对象（flag 覆盖 `--param file=` / `--param data_base64=`），
+    // 这样 dry-run 计划与真实执行看到的是同一份参数。
+    let merged = apply_file_flag(params, options.file.as_deref());
+    let params = &merged;
     if options.dry_run {
         return emit_plan(spec, params, options.json, "dry_run");
     }
+    // media.upload.part：把 stdin / `file=-` 字节源在进契约层与执行器前归一成
+    // data_base64（file 真实路径保留给 handler 读）。缺源在本地以用法错误退出，不挂起。
+    let prepared: Option<Value> = if spec.id == "media.upload.part" {
+        match prepare_media_part(params) {
+            Ok(p) => Some(p),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
+    let params: &Value = prepared.as_ref().unwrap_or(params);
     let gate = match build_gate(options) {
         Ok(g) => g,
         Err(e) => {
@@ -405,6 +433,15 @@ fn run_commands(exec: &Executor, cmds: &[String], json_out: bool) -> u8 {
                 return EXIT_USAGE;
             }
         };
+        // 与 Invoke 路径一致：media.upload.part 的 stdin/file=- 字节源先归一。
+        let params = if id == "media.upload.part" {
+            match prepare_media_part(&params) {
+                Ok(p) => p,
+                Err(code) => return code,
+            }
+        } else {
+            params
+        };
         match exec.run(&id, &params) {
             Ok(v) => emit(&v, json_out),
             Err(e) => return fail(&id, &e),
@@ -430,6 +467,150 @@ fn parse_cmd(raw: &str) -> Result<(String, Value), String> {
             Ok((id.to_string(), v))
         }
     }
+}
+
+/// 把 `--file` flag 合并进 `media.upload.part` 的参数对象。
+///
+/// 优先级（三者共存时）：**`--file` flag 覆盖 `--param file=` 与
+/// `--param data_base64=`**。具体地：flag 存在时覆写 `file`，并移除共存的
+/// `data_base64`——handler 优先读 `data_base64`，不移除会让 `--file` 被静默架空。
+/// flag 缺席时原样返回（`--param` 路径行为不变）。
+fn apply_file_flag(params: &Value, file: Option<&str>) -> Value {
+    let Some(file) = file else {
+        return params.clone();
+    };
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    out.insert("file".to_string(), Value::String(file.to_string()));
+    out.remove("data_base64");
+    Value::Object(out)
+}
+
+/// `media.upload.part` 字节源的纯分类结果（不碰 stdin/磁盘，便于单测）。
+enum MediaSource {
+    /// 显式 stdin（`--file -` / `--param file=-`），stdin 非终端：读管道。
+    StdinExplicit,
+    /// 未给来源且 stdin 非终端：自动读管道。
+    StdinAuto,
+    /// 显式 stdin 但 stdin 是终端（非管道/重定向）：拒绝阻塞，用法错误。
+    StdinTerminal,
+    /// 真实文件路径：原样交给 handler 读盘。
+    FilePath,
+    /// 已有非空 `data_base64`：原样透传。
+    Base64,
+    /// 缺来源且 stdin 是终端：用法错误（不阻塞）。
+    Missing,
+}
+
+/// 按 `file` / `data_base64` / stdin 是否终端判定字节源。
+fn classify_media_source(file: &str, has_b64: bool, stdin_is_terminal: bool) -> MediaSource {
+    if file == "-" {
+        return if stdin_is_terminal {
+            MediaSource::StdinTerminal
+        } else {
+            MediaSource::StdinExplicit
+        };
+    }
+    if !has_b64 && file.is_empty() {
+        return if stdin_is_terminal {
+            MediaSource::Missing
+        } else {
+            MediaSource::StdinAuto
+        };
+    }
+    if !file.is_empty() {
+        MediaSource::FilePath
+    } else {
+        MediaSource::Base64
+    }
+}
+
+/// `media.upload.part` 的字节源归一（CLI 侧，只在 run.rs 内）。
+///
+/// 三种来源（`--file` flag 与 `--param` 汇入同一参数对象，flag 优先，见
+/// [`apply_file_flag`]）：
+/// 1. `--file <path>` / `--param file=<path>`：真实路径原样保留，由 client handler
+///    读盘；文件不存在时 handler 回 `MEDIA_PART_FILE_NOT_FOUND`（CLI 退出码 4）。
+/// 2. `--file -` / `--param file=-`，或未给 `file`/`data_base64` 且 stdin 是管道：
+///    读 stdin 原始字节，内联 base64 编码成 `data_base64` 交给 handler（client 不引
+///    base64 依赖）。显式 `-` 但 stdin 是终端（非管道/重定向）时直接用法错误（退出码 2），
+///    不阻塞等待输入；管道为空同样退出 2。
+/// 3. `--param data_base64=<b64>`：原样透传，handler 解码。
+///
+/// 终端（TTY）且没有任何来源时**不阻塞读 stdin**，直接用法错误（退出码 2）并给指引。
+fn prepare_media_part(params: &Value) -> Result<Value, u8> {
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    let file = out
+        .get("file")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let has_b64 = out
+        .get("data_base64")
+        .and_then(Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    match classify_media_source(file, has_b64, std::io::stdin().is_terminal()) {
+        MediaSource::StdinExplicit | MediaSource::StdinAuto => {
+            let mut buf = Vec::new();
+            std::io::stdin().read_to_end(&mut buf).map_err(|e| {
+                eprintln!("media.upload.part: 读取 stdin 失败: {e}");
+                EXIT_FAILED
+            })?;
+            if buf.is_empty() {
+                eprintln!(
+                    "media.upload.part: stdin 没有字节；请用 --file <path>、\
+                     --param data_base64=<base64>，或经管道传入分片（--file - 显式读 stdin）"
+                );
+                return Err(EXIT_USAGE);
+            }
+            out.remove("file");
+            out.insert("data_base64".to_string(), Value::String(base64_encode(&buf)));
+            Ok(Value::Object(out))
+        }
+        MediaSource::StdinTerminal => {
+            eprintln!(
+                "media.upload.part: --file -（或 --param file=-）需要从管道/重定向读取 stdin，\
+                 但当前 stdin 是终端；请用 `... | wxlike media upload.part --file -`，\
+                 或改用 --file <path> / --param data_base64=<base64>"
+            );
+            Err(EXIT_USAGE)
+        }
+        MediaSource::Missing => {
+            eprintln!(
+                "media.upload.part: 缺少分片字节源：--file <path>、\
+                 --param data_base64=<base64>，或经 stdin 管道传入（--file - 显式读 stdin）"
+            );
+            Err(EXIT_USAGE)
+        }
+        // 真实 file 路径或已有 data_base64：原样交给执行器。
+        MediaSource::FilePath | MediaSource::Base64 => Ok(Value::Object(out)),
+    }
+}
+
+/// 最小标准 base64 编码（CLI 把 stdin 字节包成 `data_base64`；无外部依赖）。
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        if chunk.len() >= 2 {
+            out.push(ALPHABET[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() >= 3 {
+            out.push(ALPHABET[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 fn print_list(query: &str, json_out: bool) {
@@ -602,5 +783,91 @@ mod tests {
         let p = build_policy(&options);
         assert!(!p.allow_write());
         assert!(!p.allow_destructive());
+    }
+
+    #[test]
+    fn apply_file_flag_overrides_file_and_data_base64_params() {
+        // flag 覆盖 `--param file=`：同名键被改写。
+        let params = json!({"upload_id": "up_1", "offset": 0, "file": "/old/path"});
+        let merged = apply_file_flag(&params, Some("/new/path"));
+        assert_eq!(merged["file"], "/new/path");
+
+        // flag 覆盖 `--param data_base64=`：handler 优先读 data_base64，
+        // 所以共存时必须移除 data_base64，否则 --file 被静默架空。
+        let params = json!({"upload_id": "up_1", "offset": 0, "data_base64": "AAAA"});
+        let merged = apply_file_flag(&params, Some("/new/path"));
+        assert_eq!(merged["file"], "/new/path");
+        assert!(merged.get("data_base64").is_none(), "{merged}");
+
+        // `--file -` 同样覆盖，留给 prepare_media_part 走 stdin。
+        let params = json!({"data_base64": "AAAA"});
+        let merged = apply_file_flag(&params, Some("-"));
+        assert_eq!(merged["file"], "-");
+        assert!(merged.get("data_base64").is_none());
+    }
+
+    #[test]
+    fn apply_file_flag_absent_keeps_params_untouched() {
+        let params = json!({"upload_id": "up_1", "offset": 0, "file": "/old/path"});
+        let merged = apply_file_flag(&params, None);
+        assert_eq!(merged, params);
+    }
+
+    #[test]
+    fn classify_media_source_covers_stdin_terminal_and_missing() {
+        // 显式 `file=-`：非终端读管道；终端直接拒绝（不阻塞）。
+        assert!(matches!(
+            classify_media_source("-", false, false),
+            MediaSource::StdinExplicit
+        ));
+        assert!(matches!(
+            classify_media_source("-", false, true),
+            MediaSource::StdinTerminal
+        ));
+        // 无来源：非终端自动读管道；终端报缺源。
+        assert!(matches!(
+            classify_media_source("", false, false),
+            MediaSource::StdinAuto
+        ));
+        assert!(matches!(
+            classify_media_source("", false, true),
+            MediaSource::Missing
+        ));
+        // 真实路径与已有 base64 透传。
+        assert!(matches!(
+            classify_media_source("/tmp/x", false, true),
+            MediaSource::FilePath
+        ));
+        assert!(matches!(
+            classify_media_source("", true, true),
+            MediaSource::Base64
+        ));
+        // 路径与 b64 同时给：路径优先透传（handler 自己决定读哪个）。
+        assert!(matches!(
+            classify_media_source("/tmp/x", true, true),
+            MediaSource::FilePath
+        ));
+    }
+
+    #[test]
+    fn prepare_media_part_passes_through_real_file_and_base64() {
+        // 真实路径不做本地读取（读盘在 client handler），原样保留。
+        let out = prepare_media_part(&json!({
+            "upload_id": "up_1",
+            "offset": 0,
+            "file": "/tmp/chunk.bin",
+        }))
+        .expect("file 路径透传");
+        assert_eq!(out["file"], "/tmp/chunk.bin");
+        assert!(out.get("data_base64").is_none());
+
+        // 已有 data_base64 原样透传。
+        let out = prepare_media_part(&json!({
+            "upload_id": "up_1",
+            "offset": 0,
+            "data_base64": "AAAA",
+        }))
+        .expect("data_base64 透传");
+        assert_eq!(out["data_base64"], "AAAA");
     }
 }

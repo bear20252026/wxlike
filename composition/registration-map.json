@@ -1,0 +1,87 @@
+{
+  "manifest_version": "registration-map-v1",
+  "task": "G00-03（#101）组合根冻结",
+  "description": "组合根真实注册位置清单。领域代理不得直接改这些文件（desktop-bridge-contract.md 第七节注册协议）；只能在自己的 crate/feature 内实现，把注册请求写进 integration-requests/<Gxx>/<card>.yaml，由 G00/R1/W1 串行注册。tools/composition/check_registration_map.py 校验本清单：文件存在、present 锚点可在文件中找到、id 唯一、owner 非空。status=pending-* 的条目表示锚点尚待对应 owner 串行注册，checker 只校验文件存在。",
+  "registration_points": [
+    {
+      "id": "root-workspace-members",
+      "kind": "workspace-member",
+      "owner": "G00",
+      "file": "Cargo.toml",
+      "anchor": "members",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "新 crate 先落盘 crates/<name>/Cargo.toml（不改 members），G00 在每波收口时把 \"./crates/<name>\" 加入 [workspace] members；根 Cargo.toml 禁止其他组修改。"
+    },
+    {
+      "id": "tauri-lib-modules",
+      "kind": "rust-module",
+      "owner": "R1",
+      "file": "ui/src-tauri/src/lib.rs",
+      "anchor": "mod ",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "R1 在 ui/src-tauri/src/lib.rs 声明新模块（mod xxx;）并在 run() 中挂载；领域代理只提交 crate 与模块路径。"
+    },
+    {
+      "id": "core-bridge-dispatch-arms",
+      "kind": "action-arm",
+      "owner": "R1",
+      "file": "ui/src-tauri/src/core_bridge/dispatch.inc",
+      "anchor": "dispatch",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "每个新 action_id 在 dispatch.inc 增加一条 match 臂，调用领域 crate 的 handler；action 形状（params/data/错误码）以 integration-requests 为准。R1 独占，领域代理不得直接改。"
+    },
+    {
+      "id": "desktop-core-contract-actions",
+      "kind": "ts-action",
+      "owner": "W1",
+      "file": "apps/desktop-web/src/shell/core-contract.ts",
+      "anchor": "ACTIONS",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "W1 在 core-contract.ts 的 ACTIONS 映射登记 action_id → 前端 dispatch 形状；领域代理只提交 action 清单与 fixture。"
+    },
+    {
+      "id": "server-lib-mounts",
+      "kind": "server-mount",
+      "owner": "G00-server",
+      "file": "server/src/lib.rs",
+      "anchor": "mod ",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "服务端路由/中间件/仓储挂载在 server/src/lib.rs 或 server/src/<domain>_mount.rs；COMMERCE 等卡的挂载点由对应 owner 提交、G00 串行合入。"
+    },
+    {
+      "id": "action-registry-mount-into-types",
+      "kind": "registry-mount",
+      "owner": "G01-01",
+      "file": "composition/action-registry.rs",
+      "anchor": "pub struct ActionRegistry",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "REQ-G01-01-mount-registry：G01-01 把 composition/action-registry.rs 挂载进 crates/types（include! 或移植），使 ActionRequest/EventEnvelope/DomainError/ActorContext 成为公共契约；挂载后保留文件内测试。目标 crate：crates/types/src/lib.rs。"
+    },
+    {
+      "id": "wasm-client-package",
+      "kind": "registry-mount",
+      "owner": "G01-03",
+      "file": "packages/wasm-client/package.json",
+      "anchor": "\"name\"",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "wasm-pack 产物包（wxlike-client-web）；构建闭环见 tools/wasm-client/build.sh 与 ci/run-wasm-client.sh，headless 冒烟见 tools/wasm-client/smoke.mjs。"
+    },
+    {
+      "id": "integration-requests-g00-execution",
+      "kind": "server-mount",
+      "owner": "G00",
+      "file": "integration-requests/G00/G00-03.yaml",
+      "anchor": "request_id",
+      "anchor_regex": false,
+      "status": "present",
+      "insert_hint": "跨组注册请求的唯一交接协议；G00 读 integration-requests/**/*.yaml 执行根清单/路由/command/schema 注册。积压清点：tools/integration-backlog/list_backlog.py。"
+    }
+  ]
+}

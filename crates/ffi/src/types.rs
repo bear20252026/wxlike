@@ -161,3 +161,160 @@ pub struct LiveInfo {
     /// 就是本项目明令禁止的"看着能用、其实什么都没发生"。
     pub pump_error: String,
 }
+
+// ---------------------------------------------------------------- 媒体
+
+/// `media.upload.begin`（底层 `media.upload.start`）返回的上传会话。
+///
+/// `upload_id` 是服务端分配的真实会话 id；`raw_json` 保留服务端原始回包，
+/// 供 Dart 侧在字段对齐期读取尚未固化的键（如分片 URL、过期时间），
+/// 但 Dart 不得据此伪造任何 id。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiMediaUploadSession {
+    pub upload_id: String,
+    pub purpose: String,
+    pub name: String,
+    pub size: i64,
+    pub mime: String,
+    /// 服务端建议的分片大小（字节）；未给时为 0。
+    pub part_size: i64,
+    pub raw_json: String,
+}
+
+/// `media.upload.part` 的分片回执（对应服务端 `UploadProgress`）。
+///
+/// 服务端分片端点是 offset 顺序写入（`PUT /api/v1/uploads/{id}/chunks?offset=N`），
+/// 不是 part_no/total；`offset` 是服务端确认后的下一字节偏移（= 入参 offset + 本片长度）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiUploadPartAck {
+    pub upload_id: String,
+    pub offset: i64,
+    pub declared_size: i64,
+    pub complete: bool,
+    pub raw_json: String,
+}
+
+/// `media.upload.complete`（底层 `media.upload.complete`）的结果。
+///
+/// `media_id` 为空表示服务端完成回包未带对象 id（Dart 侧必须拒绝发送，
+/// 不能拿 upload_id 或本地占位冒充 media_id）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiMediaUploadResult {
+    pub upload_id: String,
+    pub media_id: String,
+    pub raw_json: String,
+}
+
+/// `media.upload.status`（`GET /api/v1/uploads/{upload_id}`）的会话状态视图。
+///
+/// 用于跨次上传续传：`complete=true` 且 `object_id` 非空时直接复用该对象，
+/// 不重传；否则从 `offset` 继续分片。`status` 原样透传服务端状态串
+/// （`uploading`/`completed`/`canceled`/`expired` 等），Dart 不据此猜进度。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiMediaUploadStatus {
+    pub upload_id: String,
+    /// 服务端已确认落盘的字节偏移（下一片从这里开始）。
+    pub offset: i64,
+    pub declared_size: i64,
+    /// 服务端建议分片大小；未给为 0。
+    pub chunk_size: i64,
+    /// 服务端原始状态串。
+    pub status: String,
+    /// 服务端判定会话已完成（status=completed 或已带 object_id）。
+    pub complete: bool,
+    /// 完成后的对象 id（即图片 media_id）；未完成/无对象为空串。
+    pub object_id: String,
+    pub raw_json: String,
+}
+
+/// `media.blob.get` 按 media_id 取回的字节与 MIME。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiMediaBlob {
+    pub media_id: String,
+    pub mime: String,
+    pub size: i64,
+    pub bytes: Vec<u8>,
+}
+
+// ---------------------------------------------------------------- 短信验证码
+
+/// `identity.login.challenge` / `identity.login.resend` 的挑战视图。
+///
+/// 字段与 `contracts/domains/identity/contract.json` 的 `challenge` 契约对齐；
+/// 服务端尚未挂载路由时这些方法会以真实网络错误失败，**不会**返回假挑战。
+/// 时间戳统一毫秒；服务端若只给秒级 `expires_at`，Dart 侧按 0/缺省处理，
+/// 倒计时以服务端裁定为准。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiSmsChallenge {
+    pub challenge_id: String,
+    pub masked_phone: String,
+    /// `sms` / `unavailable` / `rate_limited`；缺省按 `sms` 透传。
+    pub delivery: String,
+    pub expires_at_ms: i64,
+    pub resend_after_ms: i64,
+    pub attempts_left: i64,
+}
+
+// ---------------------------------------------------------------- 扫码登录（PKCE 流，docs/plan/identity.md 第 7 节冻结契约）
+
+/// `POST /api/qr/login` 建票响应（公开）。`secret` 仅本次返回，库内只存摘要；
+/// `verifier_required=true` 表示客户端须自行生成 PKCE verifier 并在 bind 提交。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiQrTicket {
+    pub qr_id: String,
+    pub secret: String,
+    pub expires_at: i64,
+    pub poll_interval_ms: i64,
+    pub verifier_required: bool,
+    pub bind_endpoint: String,
+    pub raw_json: String,
+}
+
+/// `POST /api/qr/login/scan` 扫码上报响应（手机批准端）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiQrScanResult {
+    pub challenge_id: String,
+    pub platform: String,
+    pub label: String,
+    pub ip_hint: String,
+    pub raw_json: String,
+}
+
+/// bind / approve / reject 的统一回包。
+///
+/// - bind 成功回 `{bound:true, already_bound:bool}`：同 secret+verifier 重复 bind 幂等，
+///   `already_bound=true` 表示此前已绑定，Dart 应直接进入轮询而非报错；
+/// - approve/reject 服务端只回 `{ok:true}`，`already_bound` 恒为 false。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiQrDecision {
+    pub ok: bool,
+    pub already_bound: bool,
+    pub raw_json: String,
+}
+
+/// `GET /api/qr/login/{id}?verifier=` 轮询状态。
+///
+/// `state` 原样透传服务端 `pending/scanned/approved/rejected/expired`；
+/// 已消费（consumed）在服务端 `PollState::of` 归并为 `expired`，并发重复兑换
+/// 则以 409 `QR_ALREADY_CONSUMED` 错误上抛，Dart 不臆造 `consumed` 状态。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiQrPoll {
+    pub state: String,
+    pub raw_json: String,
+}
+
+/// `POST /api/qr/login/{id}/exchange` 一次性兑换结果。
+///
+/// 成功后 Rust 已把 `access_token` 写入与短信 verify 同一条本地凭据存储，
+/// `session` 即登录态；`refresh_token` 一并回传（Rust 侧也落本地 meta）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiQrExchangeResult {
+    pub session: SessionInfo,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: i64,
+    pub audience: String,
+    pub user_id: String,
+    pub sid: String,
+    pub raw_json: String,
+}

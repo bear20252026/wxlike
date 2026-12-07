@@ -1,6 +1,8 @@
 // support 碎片 1/6：桥状态与能力目录（CoreState/BridgeError/CoreReply、
 // 常量、IMPLEMENTED_ACTIONS/STUBBED_ACTIONS）。由 support.inc 按序 include。
 
+use std::sync::atomic::AtomicBool;
+
 impl BridgeError {
     fn code(&self) -> &'static str {
         match self {
@@ -13,6 +15,7 @@ impl BridgeError {
             BridgeError::NotImpl(_) => "NOT_IMPLEMENTED",
             BridgeError::Dependency(_) => "DEPENDENCY_UNAVAILABLE",
             BridgeError::Offline(_) => "OFFLINE",
+            BridgeError::Cancelled(_) => "CANCELLED",
             BridgeError::Other(_) => "INTERNAL",
         }
     }
@@ -27,6 +30,7 @@ impl BridgeError {
             | BridgeError::NotImpl(m)
             | BridgeError::Dependency(m)
             | BridgeError::Offline(m)
+            | BridgeError::Cancelled(m)
             | BridgeError::Other(m) => m,
         }
     }
@@ -88,12 +92,31 @@ impl CoreReply {
     }
 }
 
-/// 桥自身的状态（与 AppState 分开管理：只放会话投影、锁、上传会话、事件日志）。
+/// 平台能力的**运行时探测结果**（首次 `core_capabilities` 时 `ensure_platform_caps`
+/// 懒探测并缓存；keyring 后台探测完成后回填；`capabilities(core)` 只读这份缓存，绝不硬编码 `true`）。
+///
+/// 每个 bool 都对应一次真实探测：钥匙串走 keyring 探针键 set/get/delete；
+/// 通知/自启走插件功能调用；快捷键/对话框/剪贴板走插件托管状态是否存在；
+/// 托盘走一次 build+drop 探针图标。未探测（如单元测试直接 `CoreState::new()`）时
+/// 全部为 `false`——宁可保守报不可用，也不在没探测时谎报能力。
+#[derive(Clone, Default, Debug)]
+pub(crate) struct PlatformCaps {
+    pub secrets_os_backed: bool,
+    pub tray: bool,
+    pub notifications: bool,
+    pub autostart: bool,
+    pub global_shortcuts: bool,
+    pub file_picker: bool,
+    pub clipboard: bool,
+}
+
+/// 桥自身的状态（与 AppState 分开管理：只放会话投影、锁、上传摘要、事件日志）。
 pub struct CoreState {
     /// 当前会话投影的账号部分（user_id/name/avatar）。
     account: Mutex<Option<Value>>,
     lock: Mutex<LockState>,
-    uploads: Mutex<HashMap<String, UploadSession>>,
+    /// 上传会话的常量内存增量 SHA-256 累加器（只存哈希器，不缓存分片字节）。
+    upload_digests: Mutex<HashMap<String, UploadDigestState>>,
     event_seq: AtomicU64,
     /// 本进程事件流的标识：游标只在同一 epoch 内可比（见 [`subscribe`]）。
     epoch: String,
@@ -102,6 +125,27 @@ pub struct CoreState {
     /// QR 登录轮询的代次：新一次 create/取消会抬版本，旧线程自灭。
     qr_poll_generation: AtomicU64,
     qr_active: Mutex<Option<String>>,
+    /// 平台能力运行时探测缓存（Mutex：同步探测先写，后台 keyring 探测完成后回填
+    /// secrets_os_backed；capabilities 只读这份缓存）。
+    platform_caps: Mutex<PlatformCaps>,
+    /// 同步能力探测是否已发起（ensure_platform_caps 只跑一次；keyring 后台线程另算）。
+    caps_probed: AtomicBool,
+    /// 事件持久化层最近一次写入是否成功（失败置 false，订阅回执 persisted 据此如实反映）。
+    persist_health: AtomicBool,
+    /// 事件持久化写入失败累计次数（记账，不静默丢）。
+    persist_failures: AtomicU64,
+    /// secrets 后端的**运行时已确认**状态：首次成功读写前为 None（status 报 unknown，
+    /// 不乐观报 file）；成功后写入 OsKeychain/EncryptedFile。
+    secrets_runtime: Mutex<Option<SecretsBackend>>,
+    /// Windows 密钥文件 ACL 收紧结果（None=非 Windows 或尚未尝试；Some 为真实执行结果）。
+    secrets_acl: Mutex<Option<SecretsAclStatus>>,
+}
+
+/// Windows 密钥文件 DACL 收紧（icacls）的真实执行结果，供 capabilities notes 如实反映。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SecretsAclStatus {
+    pub ok: bool,
+    pub error: String,
 }
 
 #[derive(Default)]
@@ -111,12 +155,24 @@ struct LockState {
     passcode_sha: Option<String>,
 }
 
-struct UploadSession {
-    name: String,
-    mime: String,
-    size: u64,
-    buf: Vec<u8>,
-    last_index: u64,
+/// 上传会话的**常量内存**增量摘要状态（不是字节缓冲）。
+///
+/// native `POST /api/v1/uploads/{id}/complete` 强制校验原始文件 SHA-256，而前端只在
+/// 分片流经时给分片摘要；桥在 part 转发时对连续新偏移累计一个 [`Sha256`]，complete 时
+/// 产出真实摘要。只存哈希器与下一个连续字节偏移，不缓存任何分片字节（旧的
+/// `UploadSession.buf: Vec<u8>` 内存缓冲已随真实转发删除）。
+struct UploadDigestState {
+    hasher: Sha256,
+    next_offset: u64,
+}
+
+impl UploadDigestState {
+    fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+            next_offset: 0,
+        }
+    }
 }
 
 /// 有界事件环形日志（`core_subscribe` 的补发来源）。
@@ -139,13 +195,87 @@ impl CoreState {
         Self {
             account: Mutex::new(None),
             lock: Mutex::new(LockState::default()),
-            uploads: Mutex::new(HashMap::new()),
+            upload_digests: Mutex::new(HashMap::new()),
             event_seq: AtomicU64::new(1),
             epoch: new_epoch(),
             events: Mutex::new(EventJournal::default()),
             qr_poll_generation: AtomicU64::new(0),
             qr_active: Mutex::new(None),
+            platform_caps: Mutex::new(PlatformCaps::default()),
+            caps_probed: AtomicBool::new(false),
+            persist_health: AtomicBool::new(true),
+            persist_failures: AtomicU64::new(0),
+            secrets_runtime: Mutex::new(None),
+            secrets_acl: Mutex::new(None),
         }
+    }
+
+    /// 缓存平台能力探测结果（同步探测先写一份；后台 keyring 探测再回填单字段）。
+    pub(crate) fn set_platform_caps(&self, caps: PlatformCaps) {
+        *self.platform_caps.lock().unwrap_or_else(PoisonError::into_inner) = caps;
+    }
+
+    /// 后台 keyring 探测完成后只回填 secrets_os_backed，不动其它已探测 flag。
+    pub(crate) fn set_secrets_os_backed(&self, backed: bool) {
+        self.platform_caps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .secrets_os_backed = backed;
+    }
+
+    /// 读取平台能力探测结果；未探测时返回全 false 的保守默认值。
+    pub(crate) fn platform_caps(&self) -> PlatformCaps {
+        self.platform_caps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 事件持久化写入成功记账。
+    pub(crate) fn record_persist_ok(&self) {
+        self.persist_health.store(true, Ordering::Relaxed);
+    }
+
+    /// 事件持久化写入失败记账（累计次数 + 健康位 false），订阅回执据此报 persisted=false。
+    pub(crate) fn record_persist_failure(&self) {
+        self.persist_health.store(false, Ordering::Relaxed);
+        self.persist_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 持久化层当前是否健康（最近一次写入成功/未失败）。
+    pub(crate) fn persist_available(&self) -> bool {
+        self.persist_health.load(Ordering::Relaxed)
+    }
+
+    /// 记录 secrets 后端的运行时确认结果（首次成功读写后调用）。
+    pub(crate) fn record_secrets_backend(&self, backend: SecretsBackend) {
+        *self.secrets_runtime.lock().unwrap_or_else(PoisonError::into_inner) = Some(backend);
+    }
+
+    /// 读运行时已确认的 secrets 后端（未确认 = None，status 据此报 unknown）。
+    pub(crate) fn secrets_runtime(&self) -> Option<SecretsBackend> {
+        self.secrets_runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 记录 Windows 密钥文件 ACL 收紧结果。
+    pub(crate) fn record_secrets_acl(&self, status: SecretsAclStatus) {
+        *self.secrets_acl.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+    }
+
+    /// 读 Windows 密钥文件 ACL 状态（None = 非 Windows/未尝试）。
+    pub(crate) fn secrets_acl_status(&self) -> Option<SecretsAclStatus> {
+        self.secrets_acl
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 把进程内事件序号抬到至少 `min`（重启后从持久水位之上继续数，避免 seq 回退/主键冲突）。
+    pub(crate) fn advance_event_seq_to(&self, min: u64) {
+        self.event_seq.fetch_max(min + 1, Ordering::Relaxed);
     }
 
     fn account(&self) -> Option<Value> {
@@ -153,6 +283,14 @@ impl CoreState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// 只读当前账号 user_id（未登录/投影缺失/空串返回 None）。
+    /// 供持久层 scope key（server + '\n' + account）与清理端同源使用。
+    pub(crate) fn account_user_id(&self) -> Option<String> {
+        self.account()
+            .and_then(|a| a["user_id"].as_str().map(str::to_string))
+            .filter(|id| !id.trim().is_empty())
     }
 
     fn is_locked(&self) -> bool {
@@ -371,6 +509,325 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
     "backup.verify",
     "backup.import",
     "app.info",
+    // ---- platform 域（桌面原生能力；运行时拿不到则回 NOT_IMPLEMENTED）----
+    "platform.window.minimize",
+    "platform.window.toggle_maximize",
+    "platform.window.close",
+    "platform.window.fullscreen",
+    "platform.notification.permission",
+    "platform.notification.request",
+    "platform.notification.show",
+    "platform.autostart.get",
+    "platform.autostart.set",
+    "platform.shortcut.register",
+    "platform.shortcut.unregister",
+    "platform.tray.set_badge",
+    "platform.secrets.get",
+    "platform.secrets.set",
+    "platform.secrets.delete",
+    "platform.file.pick",
+    "platform.file.read_chunk",
+    "platform.file.save",
+    "platform.clipboard.write",
+    // ---- media 域：按 id 分片读媒体字节 ----
+    "media.blob.get",
+    // ---- app 域：服务器地址配置与连接状态 ----
+    "app.server.config.get",
+    "app.server.config.set",
+    "app.connection.status",
+    "app.connection.reconnect",
+    "app.connection.watermark.clear",
+    // ---- 第八轮集成注册：领域碎片清单（纯 JSON 转发；此处只追加 action id）----
+    // G07 discover 域（G07_DISCOVER_ACTIONS；6 条 discover.* 旧臂由顶层 discover_router 保留，不重复登记）：72 条
+    "qr.scan.decode",
+    "qr.scan.confirm_external",
+    "qr.scan.approve_payment",
+    "qr.render",
+    "ocr.vision.identify",
+    "ocr.vision.ocr",
+    "ocr.speech.transcribe",
+    "ocr.vision.consent.grant",
+    "ocr.vision.consent.revoke",
+    "ocr.vision.data.delete",
+    "translate.text",
+    "translate.consent.grant",
+    "translate.consent.revoke",
+    "translate.data.delete",
+    "location.geo.opt_in",
+    "location.geo.publish",
+    "location.geo.revoke",
+    "location.geo.nearby",
+    "location.geo.block",
+    "location.geo.report",
+    "location.match.start",
+    "location.match.join",
+    "location.match.confirm",
+    "location.match.cancel",
+    "location.poi.search",
+    "location.navigate",
+    "location.share.start",
+    "location.share.join",
+    "location.share.update",
+    "location.share.latest",
+    "location.share.leave",
+    "location.share.stop",
+    "services.catalog.list",
+    "services.catalog.get",
+    "services.quote.create",
+    "services.quote.get",
+    "services.order.create",
+    "services.order.list",
+    "services.order.get",
+    "services.order.fulfill",
+    "services.order.cancel",
+    "services.order.refund",
+    "services.order.query",
+    "services.utilities.bill_lookup",
+    "services.utilities.pay_bill",
+    "services.utilities.donate",
+    "services.reservations.search",
+    "services.reservations.hold",
+    "services.reservations.confirm",
+    "services.reservations.profile.seal",
+    "services.reservations.profile.open",
+    "services.reservations.profile.delete",
+    "services.reservations.cancel",
+    "services.retail.search",
+    "services.retail.cart.add",
+    "services.retail.cart.remove",
+    "services.retail.checkout",
+    "services.games.list",
+    "services.games.purchase",
+    "services.games.launch",
+    "services.games.save.write",
+    "services.games.save.read",
+    "services.games.save.delete",
+    "services.games.external_link",
+    "card.create",
+    "card.render",
+    "card.resolve",
+    "card.rotate",
+    "card.revoke_all",
+    "card.request_friend",
+    "card.save",
+    "card.share",
+    // G08 mini 域（G08_MINI_ACTIONS）：17 条
+    "mini.catalog.search",
+    "mini.catalog.recommend",
+    "mini.catalog.recent",
+    "mini.catalog.favorite",
+    "mini.catalog.install",
+    "mini.catalog.upgrade",
+    "mini.catalog.uninstall",
+    "mini.host.request",
+    "mini.host.launch",
+    "mini.host.pause",
+    "mini.host.resume",
+    "mini.host.terminate",
+    "mini.host.status",
+    "mini.release.verify",
+    "mini.release.install",
+    "mini.release.update",
+    "mini.release.rollback",
+    // G06 commerce 域（COMMERCE_ACTIONS）：44 条
+    "commerce.balance.get",
+    "commerce.statement.page",
+    "commerce.payment.create",
+    "commerce.payment.pay",
+    "commerce.payment.get",
+    "commerce.payment.qr.pay",
+    "commerce.payment.refresh",
+    "commerce.card.bind",
+    "commerce.card.list",
+    "commerce.card.unbind",
+    "commerce.topup.create",
+    "commerce.topup.get",
+    "commerce.topup.confirm",
+    "commerce.withdrawal.create",
+    "commerce.withdrawal.get",
+    "commerce.withdrawal.refresh",
+    "commerce.refund.create",
+    "commerce.refund.refresh",
+    "commerce.reconcile.run",
+    "commerce.reconcile.list",
+    "commerce.reconcile.resolve",
+    "commerce.transfer.prepare",
+    "commerce.transfer.create",
+    "commerce.transfer.accept",
+    "commerce.transfer.reject",
+    "commerce.transfer.expire",
+    "commerce.transfer.get",
+    "commerce.redpacket.create",
+    "commerce.redpacket.claim",
+    "commerce.redpacket.expire",
+    "commerce.redpacket.get",
+    "commerce.entitlement.rule.publish",
+    "commerce.entitlement.issue",
+    "commerce.entitlement.claim",
+    "commerce.entitlement.get",
+    "commerce.entitlement.token",
+    "commerce.entitlement.redeem",
+    "commerce.entitlement.barcode",
+    "commerce.order.create",
+    "commerce.order.pay",
+    "commerce.order.fulfil",
+    "commerce.order.cancel",
+    "commerce.order.get",
+    "commerce.order.payment",
+    // G09 calls 域（g09_calls_router；22 臂 / 23 个 action id，含 live.watch 别名）：23 条
+    "call.invite",
+    "call.accept",
+    "call.reject",
+    "call.cancel",
+    "call.end",
+    "call.session.state",
+    "call.records.list",
+    "call.track.mute",
+    "call.track.switch",
+    "call.camera",
+    "call.track.list",
+    "rtc.device.list",
+    "rtc.device.select",
+    "rtc.turn.credentials",
+    "rtc.e2ee.status",
+    "rtc.e2ee.key.rotate",
+    "rtc.recording.request",
+    "rtc.recording.consent",
+    "rtc.recording.stop",
+    "call.live.watch",
+    "live.watch",
+    "call.live.leave",
+    "call.live.stop",
+    // G02 identity 域（g02_identity_router）：32 条
+    "identity.login",
+    "identity.logout",
+    "identity.refresh",
+    "identity.session.list",
+    "identity.session.revoke",
+    "identity.device.list",
+    "identity.device.revoke",
+    "identity.login.challenge",
+    "identity.login.verify",
+    "identity.login.methods",
+    "identity.qr_login.scan",
+    "identity.qr_login.approve",
+    "identity.qr_login.reject",
+    "identity.qr_login.bind",
+    "identity.qr_login.poll",
+    "identity.qr_login.exchange",
+    "identity.qr_login.refresh",
+    "identity.preferences.patch",
+    "identity.export.request",
+    "identity.export.status",
+    "identity.account.jobs",
+    "identity.account.job.cancel",
+    "identity.account.delete",
+    "security.keys.publish",
+    "security.keys.claim",
+    "security.keys.rotate",
+    "security.keys.list",
+    "security.device.verify",
+    "security.privacy.evaluate",
+    "device.list",
+    "device.revoke",
+    "device.verify",
+    // ---- 第九轮集成注册：G05 内容/收藏/搜索 + G03 聊天（纯 JSON 转发/本地历史；此处只追加 action id）----
+    // G05 content 域（G05_CONTENT_ACTIONS；6 条 moment.* 旧 id 已在上方保留，不重复登记）：40 条
+    "moment.draft.save",
+    "moment.draft.list",
+    "moment.draft.delete",
+    "moment.delete",
+    "moment.comment.delete",
+    "moment.album",
+    "moment.report",
+    "official.publisher.create",
+    "official.publisher.list",
+    "official.publisher.get",
+    "official.publisher.follow",
+    "official.publisher.unfollow",
+    "official.publisher.articles",
+    "official.publisher.unread",
+    "official.article.create",
+    "official.article.update",
+    "official.article.get",
+    "official.article.read",
+    "official.article.react",
+    "official.article.delete",
+    "channel.publish",
+    "channel.feed",
+    "channel.detail",
+    "channel.play",
+    "channel.like",
+    "channel.unlike",
+    "channel.comment",
+    "channel.follow",
+    "channel.unfollow",
+    "channel.delete",
+    "status.set",
+    "status.list",
+    "status.detail",
+    "status.clear",
+    "status.background.save",
+    "status.background.get",
+    "status.react",
+    "status.sweep",
+    "notification.list",
+    "notification.read",
+    // G05 favorites 域（G05_FAVORITES_ACTIONS；favorite.list/update 旧 id 去重）：23 条
+    "favorite.message.add",
+    "favorite.object.add",
+    "favorite.get",
+    "favorite.delete",
+    "favorite.search",
+    "favorite.reorder",
+    "note.create",
+    "note.list",
+    "note.get",
+    "note.update",
+    "note.autosave",
+    "note.versions",
+    "note.delete",
+    "sticker.pack.create",
+    "sticker.pack.list",
+    "sticker.pack.get",
+    "sticker.pack.delete",
+    "sticker.install",
+    "sticker.uninstall",
+    "sticker.list",
+    "sticker.order",
+    "sticker.delete",
+    "sticker.send",
+    // G05 search 域（G05_SEARCH_ACTIONS；search.query 旧 id 去重）：2 条
+    "search.content",
+    "search.trends",
+    // ---- 第四轮集成注册：G03 chat 域（chat_router：messaging.history/session + secret；碎片无 CHAT_ACTIONS 常量，从 router 臂提取 27 条）----
+    "messaging.history.clear",
+    "messaging.history.jump",
+    "messaging.history.page",
+    "messaging.history.purge",
+    "messaging.history.retention.get",
+    "messaging.history.retention.set",
+    "messaging.history.search",
+    "messaging.history.stats",
+    "messaging.session.archive",
+    "messaging.session.batch",
+    "messaging.session.delete_everywhere",
+    "messaging.session.delete_local",
+    "messaging.session.list",
+    "messaging.session.mark_read",
+    "messaging.session.mark_unread",
+    "messaging.session.mute",
+    "messaging.session.pin",
+    "messaging.session.recover_window",
+    "messaging.session.restore",
+    "secret.message.burn",
+    "secret.message.tick",
+    "secret.policy.get",
+    "secret.session.agree",
+    "secret.session.disable",
+    "secret.session.enable",
+    "secret.session.exit_clear",
+    "secret.session.status",
 ];
 
 /// 已在路由表登记、但处理器如实返回 `NOT_IMPLEMENTED` 的 action（服务端能力缺失，

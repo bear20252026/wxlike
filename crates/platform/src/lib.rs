@@ -129,8 +129,8 @@ pub use crate::facade::{
     AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AuditTrail,
     CallInspector, CommunityOps, ConversationAccess, Favorites, FriendRequests, GovernanceGate,
     GroupMembership, GroupModeration, LiveOps, MailboxRead, MediaOps, MessagingPrefs,
-    ModerationDesk, RealtimeCalls, ReportDesk, SocialGraph, SocialRelations, StatusOps,
-    WalletLedger,
+    ModerationDesk, RealtimeCalls, ReportDesk, SocialGraph, SocialRelations, SessionDevice,
+    SessionPair, StatusOps, WalletLedger,
 };
 pub use wxlike_report::Ticket;
 

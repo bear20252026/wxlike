@@ -22,13 +22,24 @@
 //! `MediaApp::router` 内部，挂载点不改它 —— 它与已挂载 `/api/media` 的
 //! 100 MiB 是两份互不相干的上限。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use crate::platform_sessions::PlatformSessions;
-use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::Digest as _;
 use wxlike_media::http::MediaApp;
-use wxlike_media::{AudiencePort, MediaConfig, MediaService};
+use wxlike_media::{AudiencePort, MediaConfig, MediaError, MediaService};
 use wxlike_platform::{ConversationAccess, GroupMembership, PlatformState};
+
+use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::platform_sessions::PlatformSessions;
 
 /// 签名密钥的最短字节数。短于此长度的"密钥"是给部署方的错觉，不是安全边界；
 /// 平台自己随机生成时用的就是这个长度（`normalize_options`）。
@@ -103,14 +114,29 @@ pub fn assemble(
         db_path,
         Arc::new(PlatformAudience::new(platform.clone())),
     )?);
-    Ok((
-        MediaApp::new(
-            Arc::clone(&service),
-            Arc::new(PlatformSessions::new(platform.clone())),
+    // G05/手机端分片上传：media crate 自带顺序流式 `/api/v1/uploads/{id}/chunks`
+    // （PUT + offset）；手机 FFI `media.upload.part` 目标是 part_no 语义的
+    // `POST /api/v1/uploads/{id}/parts`。这里在同一 MediaService 上挂薄适配路由，
+    // 真实字节仍走 `upload_chunk`（同一暂存目录、同一 complete 清单与发布逻辑）。
+    let parts_state = PartsState {
+        platform: platform.clone(),
+        media: service.clone(),
+        parts: Arc::new(Mutex::new(HashMap::new())),
+    };
+    let parts_router = Router::new()
+        .route("/api/v1/uploads/{upload_id}/parts", post(upload_part))
+        .route(
+            "/api/v1/uploads/{upload_id}/parts/complete",
+            post(complete_parts),
         )
-        .router(),
-        service,
-    ))
+        .with_state(parts_state);
+    let router = MediaApp::new(
+        Arc::clone(&service),
+        Arc::new(PlatformSessions::new(platform.clone())),
+    )
+    .router()
+    .merge(parts_router);
+    Ok((router, service))
 }
 
 /// 对象根目录：优先 `WXLIKE_MEDIA_DIR`（与已挂载的 `/api/media` 同一份配置，
@@ -122,6 +148,251 @@ fn object_root(db_path: Option<&str>) -> std::path::PathBuf {
         Some(dir) => std::path::PathBuf::from(dir),
         None => crate::sidecar_dir(db_path, "media"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// G05/手机端分片上传适配：POST /api/v1/uploads/{id}/parts
+//
+// media crate 原生提供顺序流式 `PUT /api/v1/uploads/{id}/chunks?offset=N` 与
+// `POST /api/v1/uploads/{id}/complete`（同一暂存文件、同一 content-addressed
+// 发布）。手机 FFI `media.upload.part` 的目标契约是 part_no/total 语义的
+// `POST .../parts`，这里在**不修改领域 crate** 的前提下做薄适配：
+// * 鉴权只用平台会话（`actor_of`），不引入 media crate 自带的 StaticBearer；
+// * 归属校验走 `MediaService::upload_status`（按 owner 过滤），文件模式下再用
+//   只读 `media_upload` 查询把"他人会话"显式映射成 403（缺失为 404）；
+// * part_no/total 越界 → 400 `PART_OUT_OF_RANGE`；原始字节超 chunk 上限 →
+//   413 `PART_TOO_LARGE`；
+// * 同 part 重传：首次接受的偏移记在进程内表，重传走同一 offset，media 服务的
+//   digest 回放保证幂等（相同字节 no-op，不追加；不同字节冲突 409）；
+// * 字节仍由 `upload_chunk` 落盘到 media 服务的暂存目录，complete 复用
+//   `upload_complete` 的分片齐全/总大小/摘要校验。
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct PartsState {
+    platform: PlatformState,
+    media: Arc<MediaService>,
+    /// upload_id → (part_no → 首次接受的偏移/长度/摘要)，仅用于同 part 重传定位。
+    parts: Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
+}
+
+/// part_no → 首次接受的字节偏移；同 part 重传据此回到原始 offset，幂等回放由
+/// media 服务的 digest/长度校验保证（相同字节 no-op，不追加；不同字节冲突 409）。
+struct PartRecord {
+    offset: u64,
+}
+
+#[derive(Deserialize)]
+struct PartQuery {
+    /// 1-based 分片号（优先）。
+    part_no: Option<u64>,
+    /// 0-based 分片索引（兼容 FFI `part_index`；存在时 +1）。
+    part_index: Option<i64>,
+    /// 总分片数。
+    total: Option<u64>,
+    /// 可选分片摘要（hex sha256），透传给 media 服务校验。
+    sha256: Option<String>,
+}
+
+/// `POST /api/v1/uploads/{upload_id}/parts`（会话鉴权）。
+async fn upload_part(
+    State(state): State<PartsState>,
+    Path(upload_id): Path<String>,
+    Query(q): Query<PartQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let Some(actor) = actor_of(&state.platform, &headers) else {
+        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    };
+    let part_no = match q.part_no {
+        Some(n) if n >= 1 => n,
+        _ => match q.part_index {
+            Some(i) if i >= 0 => (i as u64) + 1,
+            _ => return err_response(StatusCode::BAD_REQUEST, "PART_OUT_OF_RANGE"),
+        },
+    };
+    let Some(total) = q.total.filter(|t| *t >= 1) else {
+        return err_response(StatusCode::BAD_REQUEST, "PART_OUT_OF_RANGE");
+    };
+    if part_no > total {
+        return err_response(StatusCode::BAD_REQUEST, "PART_OUT_OF_RANGE");
+    }
+    // 原始字节 body 限长：以 media 服务声明的单 chunk 上限为准（默认 8 MiB）。
+    let cap = state.media.capabilities().max_chunk_bytes.max(1) as usize;
+    let bytes = match axum::body::to_bytes(body, cap).await {
+        Ok(b) => b,
+        Err(_) => return err_response(StatusCode::PAYLOAD_TOO_LARGE, "PART_TOO_LARGE"),
+    };
+    if bytes.is_empty() {
+        return err_response(StatusCode::BAD_REQUEST, "PART_EMPTY");
+    }
+    let sha256 = q.sha256.filter(|s| !s.is_empty());
+
+    let media = state.media.clone();
+    let platform = state.platform.clone();
+    let parts_map = state.parts.clone();
+    let id = upload_id.clone();
+    let ran = tokio::task::spawn_blocking(move || {
+        upload_part_blocking(
+            &platform,
+            &media,
+            &parts_map,
+            &id,
+            &actor,
+            part_no,
+            total,
+            &bytes,
+            sha256.as_deref(),
+        )
+    })
+    .await;
+    match ran {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(r)) => r,
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upload_part_blocking(
+    platform: &PlatformState,
+    media: &Arc<MediaService>,
+    parts: &Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
+    upload_id: &str,
+    actor: &str,
+    part_no: u64,
+    total: u64,
+    bytes: &[u8],
+    sha256: Option<&str>,
+) -> Result<Value, Response> {
+    // 权威归属校验：media 服务按 owner 过滤；foreign/missing 均报 NotFound。
+    let status = match media.upload_status(actor, upload_id) {
+        Ok(s) => s,
+        Err(MediaError::NotFound) => {
+            // 文件模式下 media_upload 与平台同库：只读查 owner，把他人会话显式 403。
+            if let Some(owner) = media_upload_owner(platform, upload_id) {
+                if owner != actor {
+                    return Err(err_response(StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN"));
+                }
+            }
+            return Err(err_response(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND"));
+        }
+        Err(e) => return Err(media_part_error(e)),
+    };
+
+    // 同 part 重传 → 首次记录的原始偏移；新 part → 服务端当前顺序偏移。
+    let offset = {
+        let map = parts.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(upload_id)
+            .and_then(|m| m.get(&part_no))
+            .map(|r| r.offset)
+            .unwrap_or(status.offset)
+    };
+
+    let progress = match media.upload_chunk(actor, upload_id, offset, bytes, sha256) {
+        Ok(p) => p,
+        Err(e) => return Err(media_part_error(e)),
+    };
+
+    let digest = hex::encode(sha2::Sha256::digest(bytes));
+    {
+        let mut map = parts.lock().unwrap_or_else(|p| p.into_inner());
+        map.entry(upload_id.to_string())
+            .or_default()
+            .insert(part_no, PartRecord { offset });
+    }
+
+    let complete = progress.offset >= status.declared_size;
+    Ok(json!({
+        "upload_id": upload_id,
+        "part_no": part_no,
+        "total": total,
+        "offset": progress.offset,
+        "size": bytes.len() as u64,
+        "etag": digest,
+        "received": true,
+        "complete": complete,
+        "declared_size": status.declared_size,
+    }))
+}
+
+/// `POST /api/v1/uploads/{upload_id}/parts/complete`（会话鉴权）：part 协议的
+/// 完成端点，复用 media 服务的 `upload_complete`（分片齐全 + 总大小 + 摘要校验）。
+/// 不齐时 media 服务返回 Conflict，这里映射为稳定码 `UPLOAD_INCOMPLETE`（409）。
+async fn complete_parts(
+    State(state): State<PartsState>,
+    Path(upload_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(actor) = actor_of(&state.platform, &headers) else {
+        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    };
+    let digest = parse_json(&body)
+        .and_then(|v| v.get("digest").and_then(|d| d.as_str()).map(str::to_string));
+    let media = state.media.clone();
+    let id = upload_id.clone();
+    let ran = tokio::task::spawn_blocking(move || {
+        match media.upload_complete(&actor, &id, digest.as_deref()) {
+            Ok(done) => Ok(json!({
+                "upload_id": id,
+                "media_id": done.object_id,
+                "object_id": done.object_id,
+                "file_id": done.file_id,
+                "size": done.size,
+                "digest": done.digest,
+                "mime": done.mime,
+                "newly_stored": done.newly_stored,
+            })),
+            Err(MediaError::Conflict(_)) => {
+                Err(err_response(StatusCode::CONFLICT, "UPLOAD_INCOMPLETE"))
+            }
+            Err(MediaError::NotFound) => Err(err_response(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND")),
+            Err(MediaError::Forbidden) => Err(err_response(StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN")),
+            Err(MediaError::Gone(_)) => Err(err_response(StatusCode::GONE, "UPLOAD_GONE")),
+            Err(MediaError::Tampered(_)) => {
+                Err(err_response(StatusCode::BAD_REQUEST, "UPLOAD_DIGEST_MISMATCH"))
+            }
+            Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
+        }
+    })
+    .await;
+    match ran {
+        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(Err(r)) => r,
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    }
+}
+
+/// 文件模式下 media_upload 与平台同库；只读查 owner（内存模式 media 用独立库，
+/// 查询失败返回 None，由调用方回退到 media 服务的 owner 过滤口径）。
+fn media_upload_owner(platform: &PlatformState, upload_id: &str) -> Option<String> {
+    let conn = platform.db().lock().ok()?;
+    conn.query_row(
+        "SELECT owner FROM media_upload WHERE upload_id = ?1",
+        [upload_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+/// media 分片写入错误 → 稳定 HTTP 状态码 + 错误码。
+fn media_part_error(e: MediaError) -> Response {
+    let (status, code) = match &e {
+        MediaError::NotFound => (StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND"),
+        MediaError::Forbidden => (StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN"),
+        MediaError::Unauthorized => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
+        MediaError::Conflict(_) => (StatusCode::CONFLICT, "PART_CONFLICT"),
+        MediaError::Gone(_) => (StatusCode::GONE, "UPLOAD_GONE"),
+        MediaError::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "PART_TOO_LARGE"),
+        MediaError::QuotaExceeded => (StatusCode::TOO_MANY_REQUESTS, "UPLOAD_QUOTA_EXCEEDED"),
+        MediaError::Tampered(_) | MediaError::BadInput(_) => {
+            (StatusCode::BAD_REQUEST, "PART_INVALID")
+        }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    };
+    err_response(status, code)
 }
 
 #[cfg(test)]

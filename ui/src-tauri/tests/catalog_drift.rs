@@ -26,7 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wxlike_ui_lib::core_bridge::{capabilities, IMPLEMENTED_ACTIONS};
+use wxlike_ui_lib::core_bridge::{capabilities, CoreState, IMPLEMENTED_ACTIONS};
 
 /// core_bridge 已按域物理拆分为 `core_bridge/*.inc`（include! 组装，语义不变）。
 /// 静态对账需要完整源码文本：入口 + 全部片段拼接（顺序不影响字符串扫描）。
@@ -40,6 +40,7 @@ fn bridge_source() -> &'static str {
         s.push_str(include_str!("../src/core_bridge/support_state.inc"));
         s.push_str(include_str!("../src/core_bridge/support_events.inc"));
         s.push_str(include_str!("../src/core_bridge/support_subscribe.inc"));
+        s.push_str(include_str!("../src/core_bridge/support_persist.inc"));
         s.push_str(include_str!("../src/core_bridge/support_session.inc"));
         s.push_str(include_str!("../src/core_bridge/support_http.inc"));
         s.push_str(include_str!("../src/core_bridge/support_params.inc"));
@@ -58,7 +59,18 @@ fn bridge_source() -> &'static str {
         s.push_str(include_str!("../src/core_bridge/search.inc"));
         s.push_str(include_str!("../src/core_bridge/prefs.inc"));
         s.push_str(include_str!("../src/core_bridge/storage.inc"));
+        s.push_str(include_str!("../src/core_bridge/platform.inc"));
+        s.push_str(include_str!("../src/core_bridge/server.inc"));
         s.push_str(include_str!("../src/core_bridge/tests.inc"));
+        // 第九轮集成：domains/ 碎片经 core_bridge.rs 的 include! 组装，静态对账同样要读本体
+        // （与 check-core-transport.mjs 读全部 *.inc 同口径）；只补源收集，不改任何断言。
+        s.push_str(include_str!("../src/core_bridge/domains/calls.inc"));
+        s.push_str(include_str!("../src/core_bridge/domains/chat.inc"));
+        s.push_str(include_str!("../src/core_bridge/domains/commerce.inc"));
+        s.push_str(include_str!("../src/core_bridge/domains/content.inc"));
+        s.push_str(include_str!("../src/core_bridge/domains/discover.inc"));
+        s.push_str(include_str!("../src/core_bridge/domains/identity.inc"));
+        s.push_str(include_str!("../src/core_bridge/domains/mini.inc"));
         s
     })
 }
@@ -69,6 +81,18 @@ const VETTED_SHARED_HANDLERS: &[&str] = &[
     "act_messaging_conversation_pin",
     "act_relations_request_accept",
     "act_relations_tag_set",
+    // G06 commerce 纯转发器：44 条 commerce.* 臂都只调 act_commerce_action。
+    // 它剥 "commerce." 后缀后交 commerce_call（domains/commerce.inc:38-49,130-155），
+    // 自身无 per-action 分支、无本地可变状态/缓存；commerce_params 在 req.params.clone()
+    // 上补幂等键（:113-123），成功 Ok(value) 原样返回（:141-143），失败仅按服务端
+    // label/status 统一分类（:144-154）；后缀只进 URL path，不回写、不污染兄弟 action 投影。
+    "act_commerce_action",
+    // G09 同语义别名："call.live.watch" | "live.watch" 共用 act_g09_live_watch
+    // （domains/calls.inc:535,447-464）。handler 不读 action_id，两条名字走同一组入参
+    // 校验（stream_id/device 必填、require_gesture 可选，calls.inc:39-56）、同一鉴权
+    // authed_json、同一 POST /api/live/{stream_id}/watch 与同一原样返回投影，
+    // 不存在 call_id/live_id 参数形状分叉，故无需拆臂。
+    "act_g09_live_watch",
 ];
 
 // ---------------------------------------------------------------------------
@@ -145,9 +169,16 @@ fn literals_with_tail(text: &str) -> Vec<(&str, &str)> {
 
 /// `=>` 后面的目标函数名（`qr_router::<R>` → `qr_router`）。
 fn arm_target(after: &str) -> String {
-    after
-        .trim_start()
-        .chars()
+    // 块臂 `=> { g07_router::<R> }` 的目标前有 `{`，先跳过起始非标识符，
+    // 否则会解析成空目标（误报 dangling）。
+    let mut chars = after.trim_start().chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_alphanumeric() || c == '_' {
+            break;
+        }
+        chars.next();
+    }
+    chars
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect()
 }
@@ -157,9 +188,12 @@ fn arm_target(after: &str) -> String {
 /// 只认 match 模式位上的字面量：后面紧跟 `|`（同一臂续写）或 `=>`（臂结尾）。
 /// 处理器体里的 `"text" | "e2ee" =>` 之类没有点号，被 [`is_action_id`] 挡掉。
 fn routes(table: &str) -> Vec<(String, String)> {
+    // 先剥注释：注释里被停用的旧臂（如 discover.inc 中 6 条 `// "discover.*" =>`）
+    // 不能被当成真实 match 臂计入；字符串字面量内的 `//`、`/*` 由 strip_comments 保留。
+    let table = strip_comments(table);
     let mut out = Vec::new();
     let mut pending: Vec<String> = Vec::new();
-    for (literal, tail) in literals_with_tail(table) {
+    for (literal, tail) in literals_with_tail(&table) {
         let rest = tail.trim_start();
         if let Some(after) = rest.strip_prefix("=>") {
             if is_action_id(literal) {
@@ -189,26 +223,34 @@ fn routes(table: &str) -> Vec<(String, String)> {
 /// 下所有 action 都归这个子路由"）。`_ => return None` 这种没有字面量的臂跳过。
 /// 一个元组一行（rustfmt 不会把这么短的行折开），所以按行解析。
 fn entry_table(body: &str) -> Vec<(String, Option<String>, String)> {
+    // 同样先剥注释，避免注释掉的前缀臂被当成有效条目。
+    let body = strip_comments(body);
     let mut out = Vec::new();
-    for line in body.lines() {
-        let Some((pattern, target)) = line.split_once("=>") else {
-            continue;
-        };
-        let name = arm_target(target);
-        // 一行可以挂多个元组（`("a", _) | ("b", _)`）：按 `|` 切开后成对读字面量。
-        for piece in pattern.split('|') {
-            match string_literals(piece).as_slice() {
-                [] => {}
-                [head] => out.push(((*head).to_string(), None, name.clone())),
-                [head, family] => out.push((
-                    (*head).to_string(),
-                    Some((*family).to_string()),
-                    name.clone(),
-                )),
-                // 三元组以上说明这张表不是"每段一个前缀"，解析器得跟着重写。
-                many => panic!("域前缀的一行里出现意外的字面量数量：{line} {many:?}"),
+    let mut offset = 0usize;
+    for line in body.split_inclusive('\n') {
+        let line_len = line.len();
+        if let Some(rel) = line.find("=>") {
+            let pattern = &line[..rel];
+            // 目标可能跨行：块臂 `("qr" | ..., _) => { g07_router::<R> }` 的 router 名
+            // 在下一行。从 `=>` 起在整段 body 上取第一个标识符，arm_target 会跳过
+            // `{`、空白与换行；同行臂则直接读到 router 名（遇 `:`/`(` 即停）。
+            let name = arm_target(&body[offset + rel + 2..]);
+            // 一行可以挂多个元组（`("a", _) | ("b", _)`）：按 `|` 切开后成对读字面量。
+            for piece in pattern.split('|') {
+                match string_literals(piece).as_slice() {
+                    [] => {}
+                    [head] => out.push(((*head).to_string(), None, name.clone())),
+                    [head, family] => out.push((
+                        (*head).to_string(),
+                        Some((*family).to_string()),
+                        name.clone(),
+                    )),
+                    // 三元组以上说明这张表不是"每段一个前缀"，解析器得跟着重写。
+                    many => panic!("域前缀的一行里出现意外的字面量数量：{line} {many:?}"),
+                }
             }
         }
+        offset += line_len;
     }
     out
 }
@@ -227,6 +269,65 @@ fn strip_line_comments(text: &str) -> String {
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<&str>>()
         .join("\n")
+}
+
+/// 去掉 `//` 行注释与 `/* */` 块注释（字符串字面量内的 `//`、`/*` 不剥）。
+/// 注释字符替换为空格但保留换行，保证按行解析（entry_table）与列扫描（routes）稳定。
+/// 仅用于桥源码文本（include! 拼接的 .inc），这些文件不使用 raw string。
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                // 转义字符：原样保留下一字符（含 `\"`），避免字符串提前结束。
+                if let Some(&next) = chars.peek() {
+                    out.push(next);
+                    chars.next();
+                }
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            out.push(c);
+            continue;
+        }
+        if c == '/' {
+            if let Some(&'/') = chars.peek() {
+                chars.next(); // 吃掉第二个 '/'
+                for ch in chars.by_ref() {
+                    if ch == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+                continue;
+            }
+            if let Some(&'*') = chars.peek() {
+                chars.next(); // 吃掉 '*'
+                let mut prev = '\0';
+                for ch in chars.by_ref() {
+                    if prev == '*' && ch == '/' {
+                        break;
+                    }
+                    if ch == '\n' {
+                        out.push('\n');
+                    } else {
+                        out.push(' ');
+                    }
+                    prev = ch;
+                }
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// 顶层条目的起始字节（列 0 上的 `fn`/`pub fn`/`const`/`impl`/`mod`/`static`）。
@@ -289,6 +390,70 @@ fn routing_tables(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// 全部顶层 fn 条目（含 `delegate_*` 辅助函数），用于追踪 router 兜底委托链。
+fn fn_bodies(text: &str) -> BTreeMap<String, String> {
+    let starts = item_starts(text);
+    let mut out = BTreeMap::new();
+    for (rank, start) in starts.iter().enumerate() {
+        let end = starts.get(rank + 1).copied().unwrap_or(text.len());
+        let item = &text[*start..end];
+        let head = item
+            .trim_start_matches("pub ")
+            .trim_start_matches("pub(crate) ");
+        let Some(rest) = head.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        out.insert(name, item.to_string());
+    }
+    out
+}
+
+/// 抽取一段源码里的标识符 token（调用点/类型名混在一起，由调用方按 fn 表过滤）。
+fn called_identifiers(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in body.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// 从一组根 router 出发，沿"函数调用 → 已知顶层 fn"的边做闭包，
+/// 返回可达的全部 `*_router`（含根自身）。这样旧 router 末尾的
+/// `_ => 碎片_router(...)` 与经 `delegate_*` helper 的转发都算可达。
+fn router_reachability(fns: &BTreeMap<String, String>, roots: &[String]) -> BTreeSet<String> {
+    let mut visited = BTreeSet::new();
+    let mut routers = BTreeSet::new();
+    let mut stack: Vec<String> = roots.to_vec();
+    while let Some(name) = stack.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        if name.ends_with("_router") {
+            routers.insert(name.clone());
+        }
+        if let Some(body) = fns.get(&name) {
+            for callee in called_identifiers(body) {
+                if fns.contains_key(&callee) {
+                    stack.push(callee);
+                }
+            }
+        }
+    }
+    routers
+}
+
 /// 抠 `pub const NAME: &[&str] = &[ ... ];` 里的字面量；常量不存在时返回 None。
 fn const_list(text: &str, name: &str) -> Option<Vec<String>> {
     let marker = format!("pub const {name}: &[&str] = &[");
@@ -311,9 +476,18 @@ fn routed_set(tables: &[(String, String)]) -> BTreeSet<String> {
         .collect()
 }
 
+/// 动态前缀 router（无字面量 match 臂，靠前缀表 + ACTIONS 常量分发）与其动作清单常量。
+/// 这些常量是被注册面消费的元数据（已改为 `pub const`）；解析器把其中 id 视作该 router
+/// 的臂，参与 routed_set / 正向归属 / 反向前缀对账，而不是误判成"已登记但没路由"。
+const DYNAMIC_ROUTER_ACTION_CONSTS: &[(&str, &str)] = &[
+    ("g05_content_router", "G05_CONTENT_ACTIONS"),
+    ("g05_favorites_router", "G05_FAVORITES_ACTIONS"),
+    ("g05_search_router", "G05_SEARCH_ACTIONS"),
+];
+
 /// 同上，但要"是谁挂的"：`(action, 所在子路由)`。
 fn router_arms(tables: &[(String, String)]) -> BTreeSet<(String, String)> {
-    tables
+    let mut arms: BTreeSet<(String, String)> = tables
         .iter()
         .filter(|(name, _)| name.ends_with("_router"))
         .flat_map(|(name, body)| {
@@ -321,7 +495,20 @@ fn router_arms(tables: &[(String, String)]) -> BTreeSet<(String, String)> {
                 .into_iter()
                 .map(move |(action, _)| (action, name.clone()))
         })
-        .collect()
+        .collect();
+    let src = bridge_source();
+    for (router, const_name) in DYNAMIC_ROUTER_ACTION_CONSTS {
+        if !tables.iter().any(|(name, _)| name == router) {
+            continue;
+        }
+        let ids = const_list(&src, const_name).unwrap_or_else(|| {
+            panic!("动态 router {router} 的清单常量 {const_name} 必须存在（应为 pub const）")
+        });
+        for id in ids {
+            arms.insert((id, (*router).to_string()));
+        }
+    }
+    arms
 }
 
 /// action 的域键：第一段，以及第二段（identity 有两个域）。
@@ -510,12 +697,26 @@ fn prefix_table_routes_every_router_arm() {
         "域前缀表指向了不存在的子路由：{dangling:?}"
     );
 
-    // 正向：每条臂都能走到自己所在的那个路由。
+    // 兜底委托链：旧 head router（call/video/mini/session/qr/messaging/content/search）
+    // 末尾 `_ => 碎片_router(...)` 或经 delegate_* helper 转发；碎片臂在静态前缀表里
+    // 解析到旧 router，沿真实调用边可达即视为同一归属（旧臂优先、未命中再委托）。
+    let fns = fn_bodies(&SRC);
+    let mut reach_from: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (_, _, target) in &prefixes {
+        reach_from
+            .entry(target.clone())
+            .or_insert_with(|| router_reachability(&fns, std::slice::from_ref(target)));
+    }
+    // 正向：每条臂都能走到自己所在的那个路由（直连，或经兜底委托链可达）。
     let mut wrong: Vec<(String, String, String)> = Vec::new();
     let mut strays: Vec<String> = Vec::new();
     for (action, owner) in &arms {
         match resolve(&prefixes, action) {
             Some(target) if target == owner => {}
+            Some(target)
+                if reach_from
+                    .get(target)
+                    .is_some_and(|reach| reach.contains(owner)) => {}
             Some(target) => wrong.push((action.clone(), owner.clone(), target.to_string())),
             None => strays.push(action.clone()),
         }
@@ -548,12 +749,16 @@ fn prefix_table_routes_every_router_arm() {
         "域前缀 {dead:?} 手上一臂都没有——要么删掉，要么把 action 登记到它指向的子路由"
     );
 
-    // 反向：每个子路由都要被总入口走到（没被走到 = 死代码）。
+    // 反向：每个子路由都要被总入口走到（直连，或经旧 router 的兜底委托链可达）。
     let targeted: BTreeSet<String> = prefixes
         .iter()
         .map(|(_, _, target)| target.clone())
         .collect();
-    let unreachable: Vec<&String> = routers.difference(&targeted).collect();
+    let reachable: BTreeSet<String> = targeted
+        .iter()
+        .flat_map(|t| router_reachability(&fns, std::slice::from_ref(t)))
+        .collect();
+    let unreachable: Vec<&String> = routers.difference(&reachable).collect();
     assert!(
         unreachable.is_empty(),
         "子路由 {unreachable:?} 没有任何前缀指向它（走不到，等于没实现）"
@@ -674,7 +879,7 @@ fn every_action_the_ui_dispatches_is_accounted_for() {
 /// `core_capabilities()` 报的就是这份目录（不是另一份手抄表）。
 #[test]
 fn capabilities_advertise_exactly_the_catalog() {
-    let advertised: Vec<String> = capabilities()["actions"]
+    let advertised: Vec<String> = capabilities(&CoreState::new())["actions"]
         .as_array()
         .expect("capabilities 要有 actions 数组")
         .iter()

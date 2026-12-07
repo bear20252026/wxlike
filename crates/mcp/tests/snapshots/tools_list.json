@@ -1818,6 +1818,60 @@
     },
     {
       "_meta": {
+        "wxlike/actionId": "media.upload.part",
+        "wxlike/confirmation": "none",
+        "wxlike/host": "none",
+        "wxlike/platforms": [
+          "desktop",
+          "web",
+          "android",
+          "ios"
+        ],
+        "wxlike/scope": "media"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "上传一个分片（v1 可续传：PUT /api/v1/uploads/{id}/chunks?offset=N，原始字节 body + 可选 x-chunk-sha256）｜参数：{upload_id: string, offset: number, sha256?: string, data_base64?: string, file?: string}",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "data_base64": {
+            "description": "分片原始字节的 base64（JSON/CLI 传参惯例；与 file 二选一）",
+            "type": "string"
+          },
+          "file": {
+            "description": "本地分片文件路径（CLI 可用 --file <path> 传入，--file - 表示从 stdin 读；执行器读取原始字节；与 data_base64 二选一）",
+            "type": "string"
+          },
+          "offset": {
+            "description": "本片在整文件中的字节偏移；服务端按 offset 顺序写入，重复 offset 且摘要一致时幂等重放",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sha256": {
+            "description": "本片 SHA-256 hex（可选）；非空时执行器带 x-chunk-sha256 头，服务端校验不符返回 400",
+            "type": "string"
+          },
+          "upload_id": {
+            "description": "上传会话 id（up_ 前缀，来自 media.upload.start）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "name": "media-upload-part",
+      "title": "上传一个分片（v1 可续传：PUT /api/v1/uploads/{id}/chunks?offset=N，原始字节 body + 可选 x-chunk-sha256）"
+    },
+    {
+      "_meta": {
         "wxlike/actionId": "media.upload.complete",
         "wxlike/confirmation": "none",
         "wxlike/host": "none",

@@ -7,6 +7,7 @@
   { "domain": "media", "label": "观看心跳上报", "state": "automated", "command": "video.view.report" },
   { "domain": "media", "label": "文件中心查询", "state": "automated", "command": "media.files.list" },
   { "domain": "media", "label": "上传会话创建", "state": "automated", "command": "media.upload.start" },
+  { "domain": "media", "label": "分片上传", "state": "automated", "command": "media.upload.part", "note": "写操作（media 域，Capability::Write，scope=media，不走会话白名单）；参数 upload_id(必填)、offset(必填，本片字节偏移)、sha256?(可选)、data_base64?、file?（CLI --file <path> 并入 file，--file - 读 stdin）；执行器归属 wxlike-client 的 execute/handlers.rs 的 media.upload.part 处理器：file 走 std::fs::read、data_base64 解码后 PUT /api/v1/uploads/{upload_id}/chunks?offset=N（sha256 非空带 x-chunk-sha256 头）；本地错误码 MEDIA_PART_PAYLOAD_REQUIRED（缺字节源/空载荷，invalid_argument→CLI 退出码 2）、MEDIA_PART_PAYLOAD_INVALID（base64 非法/空片，→2）、MEDIA_PART_FILE_NOT_FOUND（file 路径不存在，not_found→CLI 退出码 4）。" },
   { "domain": "media", "label": "上传会话查询", "state": "automated", "command": "media.upload.get" },
   { "domain": "media", "label": "上传完成确认", "state": "automated", "command": "media.upload.complete" },
   { "domain": "media", "label": "上传会话取消", "state": "automated", "command": "media.upload.cancel" },

@@ -227,6 +227,80 @@ CREATE TABLE IF NOT EXISTS push_device (
 );
 CREATE INDEX IF NOT EXISTS idx_push_user
     ON push_device(user_id, revoked);
+
+-- ===========================================================================
+-- 桌面端本地历史库（G03 桌面三块之一：本地历史）。
+-- 与服务端读扩散信箱 mailbox 分开：mailbox 是服务端域投影（G03-01/02/03），
+-- 这组表是**本机离线可读**的消息副本，按 msg_id 全局唯一去重，在线增量合并
+-- 用 INSERT OR IGNORE，事件 journal/持久游标负责补发，这里不重复补发。
+-- ===========================================================================
+CREATE TABLE IF NOT EXISTS local_history_message (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    conv_id        TEXT NOT NULL,
+    msg_id         TEXT NOT NULL UNIQUE,
+    seq            INTEGER NOT NULL DEFAULT 0,
+    sender         TEXT NOT NULL DEFAULT '',
+    kind           TEXT NOT NULL DEFAULT '',
+    text           TEXT NOT NULL DEFAULT '',
+    media_id       TEXT NOT NULL DEFAULT '',
+    payload        TEXT NOT NULL DEFAULT '',
+    quote_of       TEXT NOT NULL DEFAULT '',
+    sent_at_ms     INTEGER NOT NULL DEFAULT 0,
+    received_at_ms INTEGER NOT NULL DEFAULT 0,
+    source         TEXT NOT NULL DEFAULT 'sync'
+);
+CREATE INDEX IF NOT EXISTS idx_lhm_conv_seq
+    ON local_history_message(conv_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_lhm_conv_time
+    ON local_history_message(conv_id, sent_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_lhm_conv_kind
+    ON local_history_message(conv_id, kind);
+
+-- 每会话本地同步水位：与 core_bridge 事件 journal/持久游标分工——
+-- 后者管事件流补发，这里管"已合并到本地历史的最大服务端 seq"，
+-- 重复合并靠 msg_id UNIQUE + 本水位单调，不重复插入。
+CREATE TABLE IF NOT EXISTS local_history_cursor (
+    conv_id        TEXT PRIMARY KEY,
+    last_sync_seq  INTEGER NOT NULL DEFAULT 0,
+    last_sync_at_ms INTEGER NOT NULL DEFAULT 0,
+    updated_at     INTEGER NOT NULL DEFAULT 0
+);
+
+-- 本地历史保留策略：conv_id='*' 是全局默认；0 表示该维度不限。
+CREATE TABLE IF NOT EXISTS local_history_retention (
+    conv_id        TEXT PRIMARY KEY,
+    retention_days INTEGER NOT NULL DEFAULT 0,
+    max_messages   INTEGER NOT NULL DEFAULT 0,
+    updated_at     INTEGER NOT NULL DEFAULT 0
+);
+
+-- ===========================================================================
+-- 会话管理（G03 桌面三块之二）：本地删除可恢复窗口 + 手动未读标记。
+-- 置顶/免打扰/归档复用 conversation_pref（跨端偏好，G03-03）；
+-- 本地删除（只影响本机列表、消息仍在服务端）与全端删除
+-- （delete_conversation，软删投影 + 域事件）是两条命令、两张表。
+-- ===========================================================================
+CREATE TABLE IF NOT EXISTS session_local_delete (
+    user_id        TEXT NOT NULL,
+    conv_id        TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'deleted',
+    deleted_at_ms  INTEGER NOT NULL,
+    recover_until_ms INTEGER NOT NULL,
+    restored_at_ms INTEGER,
+    PRIMARY KEY (user_id, conv_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sld_recover
+    ON session_local_delete(status, recover_until_ms);
+
+-- 手动"标记未读"是本机视图状态，不回写共享 read_cursor（避免跨设备回退）。
+-- manual_unread_seq = 标记时的已读边界；未读 = max(派生未读, last_seq - 该边界)。
+CREATE TABLE IF NOT EXISTS session_unread_flag (
+    user_id           TEXT NOT NULL,
+    conv_id           TEXT NOT NULL,
+    manual_unread_seq INTEGER NOT NULL DEFAULT 0,
+    marked_at_ms      INTEGER NOT NULL,
+    PRIMARY KEY (user_id, conv_id)
+);
 "#;
 
 /// 持久化打开时先把父目录建出来（`:memory:` 走不到这里）。

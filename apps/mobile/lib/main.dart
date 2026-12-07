@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import 'features/auth/auth_ports.dart';
+import 'features/auth/ffi_identity_port.dart';
 import 'features/auth/qr_approval/qr_wiring.dart';
+import 'features/chat/composer/ffi_attachment_port.dart';
 import 'features/chat/timeline/messaging_ports.dart';
 import 'platform/method_channel_platform.dart';
+import 'platform/media_byte_loader.dart';
 import 'screens/conversations.dart';
 import 'screens/login.dart';
 import 'shell/mobile_app.dart';
@@ -65,16 +69,31 @@ class _ProductionRootState extends State<ProductionRoot> {
   late final ServiceAccountPort _account = ServiceAccountPort(_switching);
   late final FfiMessagingPort _messaging = FfiMessagingPort(_switching);
 
-  /// #115 移动端那一半：扫码登录的身份端口。
+  /// 图片/语音媒体通路：mobile 侧适配层。网关用 [PlatformMediaByteLoader] 取真实字节
+  /// （Dart 读文件 + crypto 摘要；content:// 走原生 media.readBytes），再走
+  /// begin→分片→complete→sendImage 入 outbox；拿不到字节时明确失败，绝不伪造 media_id。
+  late final FfiAttachmentPort _attachments = FfiAttachmentPort(
+    _switching,
+    gateway: FfiMediaCoreGateway(
+      _switching,
+      byteLoader: PlatformMediaByteLoader(platform: _platform),
+    ),
+  );
+
+  /// 身份端口：短信验证码走真实 FFI（[FfiIdentityPort] → identity.login.*），
+  /// 扫码授权走同一个组合根工厂 [buildQrIdentityPort]（HTTP 端口）作为 fallback；
+  /// 协议文档/挑战恢复等本轮无 FFI 导出的入口再退到 [UnavailableIdentityPort]。
   ///
-  /// 走的是同一个组合根工厂 [buildQrIdentityPort]——入口页、控制器、HTTP 端口
-  /// 都在这一条线上；测试也调这一个函数，所以"没接线"会立刻让测试变红。
   /// base/session 都用闭包读当前值，换服务器后不需要重建端口。
-  late final IdentityPort _identity = buildQrIdentityPort(
-    serverBase: () => _currentBase ?? _defaultServer,
-    sessionProvider: () => _session,
-    // 短信/协议半边继续交给明确的"未接线"实现（不伪造验证码）。
-    fallback: const UnavailableIdentityPort(),
+  late final IdentityPort _identity = FfiIdentityPort(
+    _switching,
+    fallback: buildQrIdentityPort(
+      serverBase: () => _currentBase ?? _defaultServer,
+      sessionProvider: () => _session,
+      // 短信半边已由外层 FfiIdentityPort 接管；QR 端口内部的兜底仍用明确的
+      // "未接线"实现（不伪造验证码/协议）。
+      fallback: const UnavailableIdentityPort(),
+    ),
   );
 
   @override
@@ -156,8 +175,11 @@ class _ProductionRootState extends State<ProductionRoot> {
       push: _push,
       lifecycle: _lifecycle,
       secrets: _platform,
+      attachments: _attachments,
+      mediaView: _attachments,
       deepLinks: _platform.deepLinks(),
       onSwitchServer: _switchServer,
+      qrLoginService: _switching,
     );
   }
 }
@@ -235,6 +257,112 @@ class _SwitchingService implements WxlikeService {
   @override
   Future<void> registerPushToken(String platform, String token) =>
       _current.registerPushToken(platform, token);
+
+  @override
+  Future<FfiMediaUploadSession> mediaUploadBegin(
+    String purpose,
+    String name,
+    int size,
+    String mime,
+    String digest,
+  ) =>
+      _current.mediaUploadBegin(purpose, name, size, mime, digest);
+
+  @override
+  Future<FfiUploadPartAck> mediaUploadPart(
+    String uploadId,
+    int offset,
+    Uint8List bytes,
+    String digest,
+  ) =>
+      _current.mediaUploadPart(uploadId, offset, bytes, digest);
+
+  @override
+  Future<FfiMediaUploadResult> mediaUploadComplete(String uploadId, String digest) =>
+      _current.mediaUploadComplete(uploadId, digest);
+
+  @override
+  Future<FfiMediaUploadStatus> mediaUploadStatus(String uploadId) =>
+      _current.mediaUploadStatus(uploadId);
+
+  @override
+  Future<SendOutcome> sendImage(
+    String conv,
+    String mediaId,
+    String text,
+    String idempotencyKey,
+  ) =>
+      _current.sendImage(conv, mediaId, text, idempotencyKey);
+
+  @override
+  Future<FfiMediaBlob> mediaBlobGet(String mediaId, bool thumb) =>
+      _current.mediaBlobGet(mediaId, thumb);
+
+  @override
+  Future<FfiSmsChallenge> identityLoginChallenge(
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  ) =>
+      _current.identityLoginChallenge(phone, purpose, deviceId, defaultCc);
+
+  @override
+  Future<SessionInfo> identityLoginVerify(
+    String challengeId,
+    String code,
+    String consentsJson,
+    String idempotencyKey,
+  ) =>
+      _current.identityLoginVerify(challengeId, code, consentsJson, idempotencyKey);
+
+  @override
+  Future<FfiSmsChallenge> identityLoginResend(
+    String challengeId,
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  ) =>
+      _current.identityLoginResend(challengeId, phone, purpose, deviceId, defaultCc);
+
+  @override
+  Future<FfiQrTicket> qrLoginCreate(String deviceId, String platform, String label) =>
+      _current.qrLoginCreate(deviceId, platform, label);
+
+  @override
+  Future<FfiQrDecision> qrLoginBind(
+    String qrId,
+    String secret,
+    String verifier,
+    String deviceId,
+    String platform,
+    String label,
+  ) =>
+      _current.qrLoginBind(qrId, secret, verifier, deviceId, platform, label);
+
+  @override
+  Future<FfiQrScanResult> qrLoginScan(String secret) => _current.qrLoginScan(secret);
+
+  @override
+  Future<FfiQrDecision> qrLoginApprove(String qrId) => _current.qrLoginApprove(qrId);
+
+  @override
+  Future<FfiQrDecision> qrLoginReject(String qrId) => _current.qrLoginReject(qrId);
+
+  @override
+  Future<FfiQrPoll> qrLoginPoll(String qrId, String verifier) =>
+      _current.qrLoginPoll(qrId, verifier);
+
+  @override
+  Future<FfiQrExchangeResult> qrLoginExchange(
+    String qrId,
+    String verifier,
+    String deviceId,
+    String platform,
+    String userAgent,
+  ) =>
+      _current.qrLoginExchange(qrId, verifier, deviceId, platform, userAgent);
 
   @override
   void close() => _owner._service?.close();

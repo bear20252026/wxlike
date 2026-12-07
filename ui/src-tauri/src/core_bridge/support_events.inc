@@ -9,6 +9,15 @@
 ///
 /// 信封里带 `cursor`（`EventCursor` 形状）：调用方每收到一条就把它记下来，
 /// 重订阅时原样带回，[`subscribe`] 据此补发漏掉的事件。
+///
+/// 第三轮 cursor 审计（结论：无代码缺口，仅注释固化）：
+/// - 所有**新产生**的 `core://event` 事件都必须经本函数（统一写 cursor 并登记 journal）；
+///   全仓唯一另一处 `app.emit("core://event", ..)` 是 `support_subscribe.inc::resume_at`
+///   对**已登记信封**的补发重放（不新增 seq、不重复 record），属有意例外。
+/// - `commands::core_subscribe` 把前端入参 `cursor: Option<Value>` 原样透传给
+///   [`subscribe`]，不裁剪/不重建；`subscribe` 已支持契约 `EventCursor {stream_id,cursor}`、
+///   裸序号与 `epoch:seq`，gap 时回 `reason`（invalid_cursor/stream_reset/cursor_ahead/
+///   journal_truncated）+ `refetch` 清单 + 回执 cursor（见 support_subscribe.inc）。
 fn emit_core<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event_type: &str,
@@ -30,7 +39,10 @@ fn emit_core<R: tauri::Runtime>(
         "payload": payload,
     });
     core.record(seq, envelope.clone());
-    let _ = app.emit("core://event", envelope);
+    let _ = app.emit("core://event", &envelope);
+    // 第四轮：事件 + 每流游标水位异步落 SQLite（不阻塞派发）；失败记账到 CoreState，
+    // 订阅回执 persisted=false。详见 support_persist.inc。
+    persist_event_async(app, seq, envelope.clone());
 }
 
 

@@ -13,16 +13,24 @@ impl AppState {
         token: &str,
         pins_path: &std::path::Path,
     ) -> Result<String, String> {
+        self.record_connect_attempt();
         let sock: std::net::SocketAddr = addr.parse().map_err(|e| format!("bad addr: {e}"))?;
-        let client = wait(Client::connect_verified(
+        let client = match wait(Client::connect_verified(
             sock,
             "localhost",
             token,
             pins_path,
-        ))
-        .map_err(|e| format!("connect: {e:#}"))?;
+        )) {
+            Ok(client) => client,
+            Err(e) => {
+                let msg = format!("connect: {e:#}");
+                self.record_hub_disconnected(&msg);
+                return Err(msg);
+            }
+        };
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
         *self.hub_addr.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr.to_string());
+        self.record_hub_connected();
         Ok(format!("quic {sock} (tofu pinned)"))
     }
 

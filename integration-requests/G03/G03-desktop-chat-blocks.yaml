@@ -1,0 +1,288 @@
+# G03 桌面壳三块补缺（秘密聊天 / 本地历史 / 会话管理）—— 集成请求
+# 本文件由 G10 桌面侧在独占写路径内完成，**未改** dispatch.inc / support_state.inc /
+# shell/** / 根 Cargo.toml / server/src/lib.rs / crates/api/** / server/src/*_mount.rs /
+# contracts/lock-policy* / scripts/** / 其他组 crate。
+#
+# 现状：域层与前端已落地并通过各自自检（见 docs/plan/chat.md 第 4 节）；
+# 桥碎片 ui/src-tauri/src/core_bridge/domains/chat.inc 只定义处理器、**尚未被 include**，
+# 因此当前不参与 cargo 编译，R1 注册后需在 wxlike-ui crate 再编一次。
+status: open
+request_id: G03-desktop-chat-blocks
+group_issue: 84
+contract_version: messaging-v3-draft
+owner_scope:
+  - crates/message/**
+  - crates/features/messaging/**（新建 crate，未进根 workspace）
+  - apps/desktop-web/src/features/chat/**
+  - apps/desktop-web/src/features/contacts/**
+  - integration-requests/G03/**
+  - docs/plan/chat.md
+  - ui/src-tauri/src/core_bridge/domains/chat.inc（仅新建，未改既有 inc）
+
+artifacts:
+  # Rust 域层（wxlike-message，workspace 成员）
+  - crates/message/src/local_history.rs        # 本地历史库：合并去重/分页/跳转/搜索/保留清理/统计
+  - crates/message/src/session_manage.rs       # 会话管理：手动未读/本地删除恢复窗口/批量幂等
+  - crates/message/src/secret_chat.rs          # 秘密聊天：协商端口 trait + 诚实 NOT_IMPLEMENTED adapter + 内存阅后即焚
+  - crates/message/src/store/mod.rs             # SCHEMA_SQL 追加 5 张本机表与索引
+  - crates/message/src/conversations.rs        # 列表 SQL 叠加手动未读/本机删除过滤/归档字段
+  - crates/message/src/lib.rs                  # 注册模块与 re-export
+  - crates/message/tests/g03_desktop_blocks.rs # 9 个集成测试
+  # 桌面 feature crate（独立 manifest，R1 登记根 members）
+  - crates/features/messaging/Cargo.toml
+  - crates/features/messaging/src/lib.rs
+  - crates/features/messaging/src/actions.rs
+  - crates/features/messaging/src/service.rs
+  # 桥碎片（未注册）
+  - ui/src-tauri/src/core_bridge/domains/chat.inc
+  # 前端（自有 actions.ts，未改 shell ACTIONS）
+  - apps/desktop-web/src/features/chat/actions.ts
+  - apps/desktop-web/src/features/chat/session-menu.tsx
+  - apps/desktop-web/src/features/chat/history-search.tsx
+  - apps/desktop-web/src/features/chat/secret-chat.tsx
+  - apps/desktop-web/src/features/chat/session-batch-bar.tsx
+  - apps/desktop-web/src/features/chat/conversation-list.tsx   # 接线：新菜单/历史搜索/批量条
+  - apps/desktop-web/src/features/chat/chat-view.tsx           # 接线：秘密入口/跳转高亮
+  - apps/desktop-web/src/features/chat/chat-page.tsx          # 接线：jump 状态提升
+  - apps/desktop-web/src/features/contacts/contact-detail.tsx  # 接线：秘密聊天入口
+  - docs/plan/chat.md
+
+requests:
+  # ------------------------------------------------------------------ R1 桥注册
+  - id: REQ-R1-chat-inc-include
+    target: R1-core-bridge
+    action: >-
+      在 ui/src-tauri/src/core_bridge/core_bridge.rs（或现有 include 聚合处）、
+      dispatch.inc 与 messaging.inc 之后追加
+      `include!("domains/chat.inc");`，与 domains/calls.inc、domains/commerce.inc 同范式。
+      chat.inc 只定义 `chat_router` 与 `act_*` 处理器，不自我注册。
+    rationale: 当前碎片未被 include，cargo 不编译它；R1 include 后需在 wxlike-ui 再编译并修类型。
+
+  - id: REQ-R1-route-arms
+    target: R1-core-bridge
+    action: >-
+      1) dispatch.inc 的 `route_for` 增加前缀臂 `("secret", _) => chat_router`
+      （当前只有 messaging.* 臂，无 secret 域）。
+      2) `messaging_router` 的 match 增加 `messaging.history.*` 与 `messaging.session.*`
+      臂，统一委托 `chat_router(app, state, core, req)`（这些前缀仍属 messaging 域，
+      必须进 messaging_router，不能只靠 route_for 前缀路由）。
+    action_ids:
+      history:
+        - messaging.history.page
+        - messaging.history.search
+        - messaging.history.jump
+        - messaging.history.retention.get
+        - messaging.history.retention.set
+        - messaging.history.purge
+        - messaging.history.clear
+        - messaging.history.stats
+      session:
+        - messaging.session.list
+        - messaging.session.pin
+        - messaging.session.mute
+        - messaging.session.archive
+        - messaging.session.mark_unread
+        - messaging.session.mark_read
+        - messaging.session.delete_local
+        - messaging.session.restore
+        - messaging.session.delete_everywhere
+        - messaging.session.batch
+        - messaging.session.recover_window
+      secret:
+        - secret.session.agree
+        - secret.session.enable
+        - secret.session.status
+        - secret.session.disable
+        - secret.session.exit_clear
+        - secret.message.burn
+        - secret.message.tick
+        - secret.policy.get
+
+  - id: REQ-R1-action-shapes
+    target: R1-core-bridge
+    action: >-
+      注册时按下列 params/data 形状对齐（与 chat.inc 处理器、前端 actions.ts 一致）。
+      所有写命令幂等；失败返回 BridgeError，前端不做假乐观。下列为字面形状说明（非 YAML 映射）。
+    shapes: |
+      messaging.history.page
+        params: {conv_id: string, before_seq?: i64, limit?: i64(1..500, 默认50)}
+        data: {items: HistoryMessage[], next_before_seq: i64|null, has_more: bool, source: "local"}
+      messaging.history.search
+        params: {query: string, conv_id?: string, limit?: i64(1..200)}
+        data: 在线代理 GET /api/search/messages；离线/未挂载如实回错，不返回假结果
+      messaging.history.jump
+        params: {conv_id: string, seq: i64(>=0), before?: i64(0..200), after?: i64(0..200)}
+        data: {conv_id, target_seq, items: HistoryMessage[], target_index: i64|null, source, note}
+      messaging.history.retention.get
+        params: {conv_id?: string}
+        data: {conv_id, retention_days: i64(默认180), max_messages: i64(默认10000), source: "default|conv"}
+      messaging.history.retention.set
+        params: {conv_id?: string, retention_days?: i64(0..3650), max_messages?: i64(0..1000000)}
+        data: 落盘后的策略对象；两者至少给一个
+      messaging.history.purge
+        params: {now_ms?: i64}
+        data: {deleted_by_age, deleted_by_capacity, remaining}  # [WIRING] 当前 NOT_IMPLEMENTED，待 ChatService 接通
+      messaging.history.clear
+        params: {conv_id: string}
+        data: {cleared: i64}  # [WIRING] 当前 NOT_IMPLEMENTED；只清本机副本，不动服务端
+      messaging.history.stats
+        params: {conv_id?: string}
+        data: {messages: i64, bytes: i64, oldest_ms: i64|null}  # [WIRING] 当前 NOT_IMPLEMENTED
+      messaging.session.list
+        params: {filter?: string, cursor?: string, limit?: i64}
+        data: 既有 conversations_list 投影 + 本机 archived/manual_unread/local_delete 叠加字段
+      messaging.session.pin
+        params: {conv_id: string, value: bool}
+        data: 更新后的会话摘要（pinned）；同值幂等
+      messaging.session.mute
+        params: {conv_id: string, value: bool}
+        data: 更新后的会话摘要（muted）
+      messaging.session.archive
+        params: {conv_id: string, value: bool}
+        data: 更新后的会话摘要（archived，本机 kv，跨端归档待服务端偏好）
+      messaging.session.mark_unread
+        params: {conv_id: string}
+        data: {marked: true, conv_id}
+      messaging.session.mark_read
+        params: {conv_id: string}
+        data: {read: true, conv_id}；清本机手动未读 + 调服务端 mark_conv_read，失败如实报错
+      messaging.session.delete_local
+        params: {conv_id: string}
+        data: {deleted: true, idempotent?: bool, conv_id, recover_until_ms, recoverable: true, window_ms: 604800000}
+      messaging.session.restore
+        params: {conv_id: string}
+        data: {restored: bool, conv_id}
+      messaging.session.delete_everywhere
+        params: {conv_id: string}
+        data: 当前 NOT_IMPLEMENTED（服务端全端删除路由缺失）；不得用本地删除冒充
+      messaging.session.batch
+        params: {ops: [{action: "pin|mute|archive|mark_read|delete_local|restore", conv_id: string, value?: bool}]}
+        data: {total: i64, succeeded: i64, failed: i64, results: [{conv_id, action, ok, error?}]}
+      messaging.session.recover_window
+        params: {}
+        data: {window_ms: 604800000, policy: "local_delete_recoverable_7d"}
+      secret.session.agree
+        params: {conv_id: string, peer_user_id: string}
+        data: 当前 NOT_IMPLEMENTED（无真实 E2EE 协商通道）；禁止返回伪造 proposal/密钥
+      secret.session.enable
+        params: {conv_id: string, peer_user_id: string}
+        data: 当前 NOT_IMPLEMENTED；fail-closed，不返回 enabled=true
+      secret.session.status
+        params: {conv_id?: string}
+        data: {conv_id, enabled: false, agreement: "unavailable", reason, policy: SecretPolicy}
+      secret.session.disable
+        params: {conv_id: string}
+        data: {disabled: true, local_only: true, conv_id, cleared_burns: i64}
+      secret.session.exit_clear
+        params: {}
+        data: {cleared: true, burns: i64}  # 清进程内计时器；密钥/明文从不落盘
+      secret.message.burn
+        params: {conv_id: string, msg_id: string, ttl_ms?: i64(1000..604800000, 默认60000)}
+        data: {armed: true, conv_id, msg_id, burn_at_ms, ttl_ms, persisted: false}
+      secret.message.tick
+        params: {now_ms?: i64}
+        data: {destroyed: [{conv_id, msg_id}], count: i64}
+      secret.policy.get
+        params: {}
+        data: SecretPolicy（screenshot/forward/copy/exit/burn 标记 + enforcement="ui_only_until_native_channel"）
+
+  - id: REQ-R1-implemented-actions
+    target: R1-core-bridge
+    action: >-
+      把上述 27 个 action_id 登记进 support_state.inc 的 IMPLEMENTED_ACTIONS（或先
+      STUBBED_ACTIONS）。注意：chat.inc 对未接通项（history.purge/clear/stats、
+      session.delete_everywhere、secret.session.agree/enable）返回的是显式
+      BridgeError::NotImpl，**不是 stub 成功**；登记目录时应保留"未实现但可达"语义，
+      避免 catalog_drift 误判为已完整实现。
+    rationale: support_state.inc 由 R1 独占，本任务只读未改。
+
+  - id: REQ-R1-wiring-chat-service
+    target: R1-core-bridge
+    action: >-
+      可选但建议：登记 wxlike-features-messaging workspace member 并给 ui/src-tauri/Cargo.toml
+      加依赖后，把 chat.inc 中标记 `// [WIRING]` 的处理器（history.purge/clear/stats、
+      session.delete_everywhere 的服务端部分、secret.session.agree/enable）改为调用
+      `wxlike_features_messaging::ChatService`，替换当前桥内 kv/LocalStore 临时实现。
+      桥内现有实现已真实落盘（core_kv）/走既有 LocalStore，非内存假数据。
+
+  # ------------------------------------------------------------------ W1 前端壳
+  - id: REQ-W1-shell-actions
+    target: W1-desktop-shell
+    action: >-
+      把 apps/desktop-web/src/features/chat/actions.ts 的 CHAT_ACTIONS 27 个 id 登记进
+      apps/desktop-web/src/shell/core-contract.ts 的 ACTIONS 映射（及必要 params/data 类型）。
+      本任务按协议未改 shell/**；在登记前 useCoreAction 对这些 id 走核心 dispatch，
+      未注册时桥回 NOT_IMPLEMENTED/未知 action，UI 已如实展示。
+    rationale: action id 由 feature 自持，shell ACTIONS 由 W1 独占。
+
+  - id: REQ-W1-shell-mount
+    target: W1-desktop-shell
+    action: >-
+      三块 UI 已接入既有路由组件，无需新页面路由：会话列表行菜单/批量条/历史搜索在
+      ConversationList；秘密入口与倒计时在 ChatView 头部与 ContactDetail；jump 状态在
+      ChatsPage 提升。W1 只需确保 shell 能力目录、core_subscribe 事件
+      （conversation.upsert/deleted_local/restored_local、secret.session.*）与
+      Conversation 类型扩展字段（archived/manual_unread/local_delete）的类型合并。
+    rationale: shell Conversation 类型不可由本任务改，扩展字段当前在前端本地 SessionConversation。
+
+  # ------------------------------------------------------------------ workspace
+  - id: REQ-R1-workspace-member
+    target: R1-cargo-workspace
+    action: >-
+      根 Cargo.toml 的 members 增加 `crates/features/messaging`（包名
+      wxlike-features-messaging）。登记后：
+      1) 删除 crates/features/messaging/Cargo.toml 末尾为独立自检临时加的空 `[workspace]` 表；
+      2) 可用 `cargo check -p wxlike-features-messaging`；
+      3) 若 ui/src-tauri 依赖它，按 REQ-R1-wiring-chat-service 接线。
+    rationale: 根 Cargo.toml 由 R1/G00 串行合入，本任务禁止改；未登记时该 crate 只能用
+      `cargo check --manifest-path` 独立验证（其 Cargo.toml 内空 [workspace] 表仅为绕过归属报错）。
+
+  # ------------------------------------------------------------------ G00 服务端
+  - id: REQ-G00-server-secret-agreement
+    target: G00-server
+    action: >-
+      挂载秘密聊天会话密钥协商服务端路由（建议 /api/secret/session/agree|enable|disable、
+      /api/secret/keys 轮换），并定义真实 E2EE 传输适配器；在通道合入前，桥与域层保持
+      NOT_IMPLEMENTED，不允许前端伪造 enabled 或密钥。
+    rationale: server/src 下当前无 /api/secret*、/api/keys 路由（grep 为空）。
+
+  - id: REQ-G00-server-delete-everywhere
+    target: G00-server
+    action: >-
+      挂载全端删除会话路由（服务端语义：删除投影 + 发域事件，区别于本机
+      messaging.session.delete_local 的 7 天可恢复墓碑），并与 G03-03 的
+      conversation.clear（只清本人视图）/conversation.delete（全端）命令区分对齐。
+    rationale: server/src/history/mod.rs 当前仅有 /api/history/{conv_id}、
+      /api/conv/{id}/send|recall|forward、/api/conv/{id}/msg/{msg_id}、/api/search/messages，
+      无全端删除会话路由。
+
+  - id: REQ-G00-server-history-retention
+    target: G00-server
+    action: >-
+      明确本地历史保留期/容量清理与服务端持久游标/journal 的关系：本机 purge/clear
+      只删本机副本，不得触发服务端补发；持久游标（device cursor / journal）与本地
+      消息库去重合并（local_history_merge 按 msg_id 唯一）需在 G03-02 设备持久化确认
+      合入后联调，避免重复补发。
+    rationale: 本地库已实现合并去重与保留清理，但与服务端 cursor/journal 的端到端关系待 G03-02。
+
+notes:
+  - 诚实口径：秘密聊天无真实 E2EE 通道，secret.session.agree/enable 显式 NOT_IMPLEMENTED；
+    阅后即焚计时器仅进程内存（static Mutex / EphemeralSecretStore），密钥与明文都不写入
+    消息库，退出即清；不使用 raw IPC，全部经 CoreRequest/BridgeError/emit_core。
+  - 会话管理本地与服务端语义分离：pin/mute/archive 走本机 core_kv（pin/mute 与既有
+    conv_flags 同源，保证列表/菜单一致），mark_read 同时调服务端已读游标；
+    delete_local 是本机 7 天恢复窗口墓碑（幂等、不延长窗口），delete_everywhere 是服务端
+    语义（当前 NOT_IMPLEMENTED），二者不同命令不同事件。
+  - 未读一致性：手动未读标记叠加在 conversations 列表 SQL/桥投影上；mark_read 清标记并
+    调服务端 mark_conv_read；列表排序固定 置顶→最后消息时间 倒序。
+  - 批量操作逐条 op 执行，桥返回每条 ok/error，部分失败不伪装整批成功；前端按
+    succeeded/failed 如实 toast，失败不做前端假乐观。
+  - 本地历史：schema 5 张表（local_history_message/local_history_cursor/local_history_retention/
+    session_local_delete/session_unread_flag）在 crates/message/src/store/mod.rs 的
+    SCHEMA_SQL 用 CREATE TABLE IF NOT EXISTS 追加，属客户端 SQLite，不需要 G00 服务端迁移编号；
+    分页为 before_seq keyset，搜索在线代理 /api/search/messages，离线本地检索由
+    wxlike-message::local_history_search 提供（待 ChatService 接线到桥）。
+  - 关联既有测试红线：crates/message/tests/g03_03_conversations.rs 断言 delete_conversation
+    二次调用返回 MailError::BadOwner（未改）；apps/desktop-web/src/features/chat/chat.test.tsx
+    依赖 conv-virtual-window/conv-conv-spring/conv-conv-lin/composer-input/message-scroller 等
+    testid（本任务保留）；features/contacts/contacts.test.tsx 未破坏。

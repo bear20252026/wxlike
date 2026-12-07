@@ -1,0 +1,18 @@
+[package]
+name = "wxlike-features-calls"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+# G09 通话/直播桌面端编排 crate（G09-02/03/04/05 的 features 层）。
+# 按 desktop-bridge-contract.md「七、注册协议」：新建 crate 先落在领域目录、
+# 写好 Cargo.toml，但**不改根 workspace members**；由 R1 在每波结束时统一登记。
+# 因此本 crate 不使用 `workspace = true` 继承，独立可 `cargo check --manifest-path`。
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[features]
+default = []
+# 预留：接入 wxlike-rtc 的真实媒体/信令端口（R1 登记 workspace member 后开启）。
+rtc = []

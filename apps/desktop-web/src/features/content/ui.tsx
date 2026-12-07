@@ -91,7 +91,11 @@ export function Spinner() {
  * Three-dot menu. 验收要求所有三点菜单展开可用：菜单内每一项都是真实按钮，
  * 空菜单（无可用项）不会渲染触点。
  */
-export function DotMenu({ items }: { items: Array<{ label: string; onSelect: () => void; danger?: boolean }> }) {
+export function DotMenu({
+  items,
+}: {
+  items: Array<{ label: string; onSelect: () => void; danger?: boolean; disabled?: boolean; title?: string }>;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -123,11 +127,14 @@ export function DotMenu({ items }: { items: Array<{ label: string; onSelect: () 
               key={item.label}
               type="button"
               role="menuitem"
+              disabled={item.disabled}
+              title={item.title}
               onClick={() => {
+                if (item.disabled) return;
                 setOpen(false);
                 item.onSelect();
               }}
-              className={`block w-full px-3 py-1.5 text-left text-sm hover:bg-zinc-100 ${item.danger ? "text-red-600" : "text-zinc-700"}`}
+              className={`block w-full px-3 py-1.5 text-left text-sm hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent ${item.danger ? "text-red-600" : "text-zinc-700"}`}
             >
               {item.label}
             </button>

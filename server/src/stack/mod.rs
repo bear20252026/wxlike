@@ -12,7 +12,11 @@ use wxlike_platform::{Platform, PlatformState};
 use crate::env::{build_mq_router, build_search, build_video_state, platform_options_from_env};
 use crate::feature_apps::{build_app, FeatureApps};
 use crate::history::HistoryDeps;
-use crate::{ai_mount, commerce_mount, discover_mount, discovery_mount, media_mount, mini_mount};
+use crate::{
+    ai_mount, calls_mount, commerce_mount, content_mount, discover_mount, discovery_mount,
+    favorites_mount, identity_mount, media_mount, mini_mount, providers_mount, search_mount,
+    withdrawal_mount,
+};
 
 mod hub;
 use hub::{build_hub, drain_governance_disconnects, HubSink};
@@ -182,15 +186,26 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     platform.set_event_sink(Arc::new(HubSink(handle.clone())));
     // M-11：hub 泄漏常驻 + 停机钩子（原先裸 mem::forget，注销无门）
 
+    // media 域先装配：HistoryDeps 的图片发送归属校验与 FeatureApps 共用同一个
+    // MediaService 句柄（只装配一次，避免双份迁移/后台作业/路由）。
+    let (media_app, media_service) = media_mount::assemble(&platform, opts.db_path.as_deref())?;
+
     let deps = Arc::new(HistoryDeps {
         platform: platform.clone(),
         store: store.clone(),
         mailbox: mailbox.clone(),
         hub: handle.clone(),
         search,
+        media: Some(media_service.clone()),
     });
     // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
-    let (feature, commerce) = assemble_apps(&platform, opts.db_path.as_deref()).await?;
+    let (feature, commerce) = assemble_apps(
+        &platform,
+        opts.db_path.as_deref(),
+        media_app,
+        media_service,
+    )
+    .await?;
     let app = build_app(
         opts.hub_id.clone(),
         quic_addr,
@@ -223,13 +238,34 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
 async fn assemble_apps(
     platform: &PlatformState,
     db_path: Option<&str>,
+    media_app: Router,
+    media_service: Arc<wxlike_media::MediaService>,
 ) -> anyhow::Result<(FeatureApps, Arc<wxlike_commerce::Commerce>)> {
-    // #295：media 域装一次 = 顺带把 M009 打到平台那个库里（MediaDb::open 幂等建表）。
-    let (media_app, media_service) = media_mount::assemble(platform, db_path)?;
+    // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
     let discover_app = discover_mount::assemble(platform, db_path).await?;
     let mini_app = mini_mount::assemble(platform, db_path)?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) = commerce_mount::assemble(platform, db_path)?;
+    // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
+    let identity_app = identity_mount::assemble(platform)?;
+    // G05：content 先建（共享 g05 库 + 平台关系图/媒体闸/收藏撤权端口）；favorites 与
+    // search 复用同一个 Arc<Content>，不各建一份。favorites 建好后晚绑定到 content 的
+    // 撤权端口（Content↔Favorites 构造期环，见 content_mount::FavoritesRevoke）。
+    let content_asm = content_mount::assemble(platform, db_path, media_service.clone())?;
+    let (favorites_app, favorites) = favorites_mount::assemble(
+        platform,
+        content_asm.shared_db.as_deref(),
+        content_asm.content.clone(),
+        media_service.clone(),
+    )?;
+    content_asm.revoke.bind(favorites);
+    let search_app = search_mount::assemble(platform, content_asm.content.clone());
+    // G06：提现只读投影（只读查 commerce 库，必须在 commerce 建表之后装配）。
+    let withdrawal_app = withdrawal_mount::assemble(platform, db_path);
+    // G07：生活服务供应商动作面（无凭据 → 501）。
+    let providers_app = providers_mount::assemble(platform);
+    // G09：通话/设备/录制/直播动作面（媒体平面缺失 → 501）。
+    let calls_app = calls_mount::assemble(platform);
     // G07/第四轮审计：发现域（扫码/附近/摇一摇）与识物/翻译域进组合根。
     // 状态是进程内的（域实现即内存态）；视觉/翻译无供应商凭据 → 诚实拒绝面。
     let discovery_mount = discovery_mount::assemble(platform)?;
@@ -251,6 +287,13 @@ async fn assemble_apps(
             commerce: commerce_app,
             discovery: discovery_mount.router,
             ai: ai_mount.router,
+            identity: identity_app,
+            content: content_asm.router,
+            favorites: favorites_app,
+            search: search_app,
+            withdrawal: withdrawal_app,
+            providers: providers_app,
+            calls: calls_app,
         },
         commerce,
     ))

@@ -12,7 +12,7 @@
  * - 切页无摄像头泄漏 → dispose() stops every local track exactly once.
  */
 
-import type { CallPorts, CallEndReason, CallTrack } from "./model";
+import type { CallParticipant, CallPorts, CallEndReason, CallState, CallTrack } from "./model";
 
 export type PermissionKind = "camera" | "microphone";
 
@@ -37,6 +37,11 @@ export interface CallSnapshot {
   remoteStream: MediaStream | null;
   endReason?: CallEndReason;
   error?: string;
+  /** call.state（core-transport 投影后）合并字段：仅在服务端返回时写入，缺省不覆盖本地。 */
+  serverState?: string;
+  locked?: boolean;
+  recording?: boolean;
+  participants?: CallParticipant[];
 }
 
 export class CallSession {
@@ -46,6 +51,7 @@ export class CallSession {
   private peer: RTCPeerConnection | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
+  private stateWarned = false;
   private snap: CallSnapshot = {
     phase: "idle",
     minimized: false,
@@ -219,6 +225,56 @@ export class CallSession {
   /** 最小化只改变布局：状态翻转，媒体/信令/房间一律不动。 */
   setMinimized(minimized: boolean): void {
     this.emit({ minimized });
+  }
+
+  /**
+   * 合并 call.state（重连 resume 后由 CallPanel 调用；形状见 model.CallState）。
+   *
+   * 只写入服务端确实返回且类型正确的字段：参与人（含其 audio_muted/video_muted/
+   * hand_raised）、锁（state==="locked"）、录制。缺失或类型不符的字段保留本地原值；
+   * 整包无可应用字段时 warn 一次，绝不用默认值覆盖真实状态，也不据此臆造本地 phase
+   * （phase 仍由信令泵/通话动作驱动）。
+   */
+  applyState(state: CallState | null | undefined): void {
+    if (!state || typeof state !== "object") {
+      this.warnUnrecognized("call.state 为空");
+      return;
+    }
+    const patch: Partial<CallSnapshot> = {};
+    const issues: string[] = [];
+
+    if (typeof state.state === "string" && state.state.length > 0) {
+      patch.serverState = state.state;
+      // 锁状态以服务端枚举 "locked" 为准；active/idle 是明确的非锁定值。
+      patch.locked = state.state === "locked";
+    } else if (state.state !== undefined) {
+      issues.push("state 非字符串");
+    }
+
+    if (Array.isArray(state.participants)) {
+      patch.participants = state.participants;
+    } else if (state.participants !== undefined) {
+      issues.push("participants 非数组");
+    }
+
+    if (typeof state.recording === "boolean") {
+      patch.recording = state.recording;
+    } else if (state.recording !== undefined) {
+      issues.push("recording 非布尔");
+    }
+
+    if (Object.keys(patch).length === 0) {
+      this.warnUnrecognized(`无可应用字段${issues.length ? `：${issues.join("；")}` : ""}`);
+      return;
+    }
+    this.emit(patch);
+  }
+
+  private warnUnrecognized(detail: string): void {
+    if (this.stateWarned) return;
+    this.stateWarned = true;
+    // eslint-disable-next-line no-console
+    console.warn(`[calls] applyState 忽略无法识别的 call.state，保留本地会话状态：${detail}`);
   }
 
   /** Hang up with a reason; idempotent — second call is a no-op. */

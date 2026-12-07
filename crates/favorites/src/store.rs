@@ -1,0 +1,106 @@
+//! favorites-v1 SQLite 持久层：建表与连接。
+//!
+//! 约束全部落在数据库（真实约束，不内存假装）：
+//! * 对象收藏部分唯一索引 `(user_id, source_kind, source_id) WHERE source_id<>''`；
+//! * 消息收藏按 `(user_id, source_conv, source_msg_id)` 幂等；
+//! * 笔记乐观锁版本由服务端事务递增；
+//! * 表情包安装 `(user_id, sticker_id)` 唯一，卸载只删本人安装行。
+
+use rusqlite::Connection;
+
+use crate::error::Result;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS favorites (
+    id              TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL,
+    source_kind     TEXT NOT NULL DEFAULT 'message',
+    source_conv     TEXT NOT NULL DEFAULT '',
+    source_msg_id   TEXT NOT NULL DEFAULT '',
+    source_id       TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT '',
+    text            TEXT NOT NULL DEFAULT '',
+    media_id        TEXT NOT NULL DEFAULT '',
+    sender          TEXT NOT NULL DEFAULT '',
+    sent_at_ms      INTEGER NOT NULL DEFAULT 0,
+    snapshot_label  TEXT NOT NULL DEFAULT '',
+    sort_order      INTEGER NOT NULL DEFAULT 0,
+    revoked         INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+-- 对象收藏：同一 (user, kind, source_id) 唯一（部分索引，消息快照 source_id='' 不参与）。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_favorites_object
+    ON favorites(user_id, source_kind, source_id)
+    WHERE source_id <> '';
+-- 消息收藏幂等：同一用户同一会话同一消息只存一份快照。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_favorites_message
+    ON favorites(user_id, source_conv, source_msg_id)
+    WHERE source_kind = 'message' AND source_msg_id <> '';
+CREATE INDEX IF NOT EXISTS idx_favorites_user_order
+    ON favorites(user_id, sort_order, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    version     INTEGER NOT NULL DEFAULT 1,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_user ON notes(user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS note_versions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id     TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    UNIQUE(note_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_note_versions_note ON note_versions(note_id, version);
+
+CREATE TABLE IF NOT EXISTS sticker_packs (
+    id          TEXT PRIMARY KEY,
+    creator_id  TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    license     TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    deleted     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_sticker_packs_creator ON sticker_packs(creator_id, deleted);
+
+CREATE TABLE IF NOT EXISTS stickers (
+    id          TEXT PRIMARY KEY,
+    pack_id     TEXT NOT NULL,
+    media_id    TEXT NOT NULL,
+    name        TEXT NOT NULL DEFAULT '',
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stickers_pack ON stickers(pack_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS user_stickers (
+    user_id     TEXT NOT NULL,
+    sticker_id  TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    installed_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, sticker_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_stickers_user ON user_stickers(user_id, sort_order);
+"#;
+
+/// 打开（或创建）收藏库连接并建表。`path=None` 为内存库（测试/演示）。
+pub fn open_conn(path: Option<&str>) -> Result<Connection> {
+    let conn = match path {
+        Some(p) => Connection::open(p)?,
+        None => Connection::open_in_memory()?,
+    };
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}

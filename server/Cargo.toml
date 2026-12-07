@@ -36,6 +36,12 @@ wxlike-discovery = { path = "../crates/features/discovery" }
 wxlike-vision = { path = "../crates/vision" }
 # G07/第四轮审计：文本翻译编排域首次进组合根；无供应商凭据诚实拒绝
 wxlike-translation = { path = "../crates/translation" }
+# G05：内容/收藏域首次进组合根（content_mount / favorites_mount，转发域 http::dispatch）
+wxlike-content = { path = "../crates/features/content" }
+wxlike-favorites = { path = "../crates/favorites" }
+# G02：身份域（登录挑战/扫码/会话）与安全域（隐私纯函数评估）首次进组合根
+wxlike-identity = { path = "../crates/features/identity" }
+wxlike-security = { path = "../crates/features/security" }
 # 与 crates/mq 同款：关掉默认特性里的 `nkeys`（NKey 认证），
 # 避免 ed25519-dalek 2 → curve25519-dalek 4（RUSTSEC-2026-0620）进依赖图。
 async-nats = { version = "0.50", optional = true, default-features = false, features = [
@@ -73,6 +79,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 平台数据目录惯例（macOS ~/Library/Application Support、Linux ~/.local/share）
 dirs = "6"
+# G06：提现只读投影用只读连接查 commerce sidecar 库（不改账本分录）
+rusqlite = { workspace = true }
 
 [features]
 default = []

@@ -12,6 +12,7 @@ import { formatMoney } from "../../lib/money";
 import { DiscoverApi, isUpstreamMissing, orderStateLabel } from "./api";
 import type { DiscoverPorts, Quote, ServiceEntry, ServiceOrder } from "./model";
 import { ScanPanel } from "./ScanPanel";
+import { DiscoverHub } from "./DiscoverHub";
 import { Banner, EmptyState, GhostButton, PrimaryButton, formatTime } from "../content/ui";
 
 /** Stable entry id per tile: services grid + scan + vision are enumerated. */
@@ -179,6 +180,10 @@ export function ServicesPage({ ports = DEFAULT_PORTS }: { ports?: DiscoverPorts 
           ))}
         </section>
       ) : null}
+
+      {/* G07 核心动作入口：识物/OCR/翻译、附近/摇一摇、出行生活、名片码。
+          懒加载、挂载不发请求；桥未注册时各面板显示真实 NOT_IMPLEMENTED 原因。 */}
+      <DiscoverHub />
     </div>
   );
 }

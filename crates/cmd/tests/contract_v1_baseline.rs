@@ -37,7 +37,9 @@ use wxlike_cmd::domains::{entries, EntryState};
 /// `#318` 再扩：+ 3 条群管理命令 = 42；`#319` 再扩：+ 7 条媒体命令 = 49；
 /// `#318` 缺口收口再扩：+ 1 条全员禁言状态查询命令 = **50**（platform 同步
 /// 补 `GET /api/groups/{id}/mute-all` 读取端点，缺口不再是缺口）。
-const BASELINE_COMMANDS: usize = 50;
+/// 媒体分片上传执行链接入：+ 1 条 `media.upload.part` = **51**（CLI `--file`
+/// 切片同步契约；该命令的覆盖入口登记在 `data/entries/media.json`）。
+const BASELINE_COMMANDS: usize = 51;
 /// contract-v1 冻结的入口条数（评论核实的第 2 条）。
 /// `#316`：64 + 新增 4 条 relations 入口（2 条 blocked 翻成 automated，
 /// 另外 4 条命令各需一条自己的入口）= 68；
@@ -47,7 +49,8 @@ const BASELINE_COMMANDS: usize = 50;
 /// + 1 条 blocked——全员禁言状态查询无服务端读取端点，缺口保留）= 76；
 ///
 /// 最后一笔是 `#319`：加 5 条（media 两条 blocked 拆成七条 automated，其中两条翻转就地、其余新加）= **81**。
-const BASELINE_ENTRIES: usize = 81;
+/// `media.upload.part` 分片上传补登记一条 automated 入口 = **82**。
+const BASELINE_ENTRIES: usize = 82;
 /// 覆盖表的三态基线：automated / blocked / host_only（评论核实的第 2 条）。
 /// `#316`：automated 26→32（六条新命令各登记一次）、blocked 33→31
 /// （翻掉的是 `好友列表与新朋友`、`好友申请处理` 两条，G02 #108），
@@ -60,7 +63,8 @@ const BASELINE_ENTRIES: usize = 81;
 /// （翻掉 `文件中心与消息附件`、`上传会话与对象权限` 两条，G04）。
 /// `#318` 缺口收口：automated 49→50、blocked 27→26（翻掉
 /// `全员禁言状态查询` 一条，入口总数不变——它本就在表里占着一条）。
-const BASELINE_AUTOMATED: usize = 50;
+/// `media.upload.part` 新增一条 automated 入口：automated 50→51（blocked/host 不变）。
+const BASELINE_AUTOMATED: usize = 51;
 const BASELINE_BLOCKED: usize = 26;
 const BASELINE_HOST_ONLY: usize = 5;
 /// 业务域个数（`domains.json` 的 domains 数组）。
@@ -113,6 +117,7 @@ const BASELINE_IDS: [&str; BASELINE_COMMANDS] = [
     "video.job.retry",
     "video.view.report",
     "media.upload.start",
+    "media.upload.part",
     "media.upload.complete",
     "media.upload.cancel",
     "media.object.access",
@@ -266,7 +271,7 @@ fn contract_v1_entries_per_domain_are_frozen() {
         ("admin", 5),
         ("content", 7),
         // #319：media 由 10 涨到 15（两条 blocked 拆成 7 条 automated）
-        ("media", 15),
+        ("media", 16),
         // #318：messaging 由 19 涨到 22（`群公告与全员禁言` 拆成 4 条）
         ("messaging", 22),
         ("miniprogram", 4),
@@ -296,7 +301,7 @@ fn contract_v1_commands_per_domain_are_frozen() {
         ("friend", 13),
         ("group", 9),
         ("me", 2),
-        ("media", 7),
+        ("media", 8),
         ("msg", 6),
         ("video", 6),
     ];
@@ -308,7 +313,7 @@ fn contract_v1_commands_per_domain_are_frozen() {
 /// 证据：`crates/mcp/src/server.rs` 的
 /// `const META_TOOLS: [&str; 4] = ["im_list_commands", "im_execute", "im_inspect", "im_jobs"]`，
 /// 另有 `crates/mcp/tests/stdio_surface.rs` 断言 `tools/list` 的面 = 命令 + 元工具。
-/// 这里守的是**命令面那 50 条**（#314 冻的 26 条 + #316 的 6 条 + #317 的 7 条 + #318 的 3 条 + #319 的 7 条 + #318 缺口收口的 1 条）：
+/// 这里守的是**命令面那 51 条**（#314 冻的 26 条 + #316 的 6 条 + #317 的 7 条 + #318 的 3 条 + #319 的 7 条 + #318 缺口收口的 1 条 + 媒体分片上传 1 条）：
 /// `tools/list` = 元工具 + catalog 全量，所以 catalog 一变，
 /// MCP 侧的三处数字（`stdio_surface.rs` 的面、`server.rs` 的单测、
 /// `tools_list_snapshot.rs` 的逐字节基线）与 CLI 侧的四处
@@ -317,7 +322,7 @@ fn contract_v1_commands_per_domain_are_frozen() {
 fn contract_v1_tool_surface_is_commands_plus_meta() {
     const META_TOOLS: [&str; 4] = ["im_list_commands", "im_execute", "im_inspect", "im_jobs"];
     let surface = META_TOOLS.len() + catalog::CATALOG.len();
-    assert_eq!(surface, 54, "tools/list 的面：50 条命令 + 4 个元工具");
+    assert_eq!(surface, 55, "tools/list 的面：51 条命令 + 4 个元工具");
     assert_eq!(
         catalog::CATALOG.len(),
         BASELINE_COMMANDS,
@@ -482,5 +487,25 @@ fn contract_v1_generated_surface_digest_is_frozen() {
 ///
 /// 派生影响：CLI 总表多出 1 行；覆盖表条目总数不变（`全员禁言状态
 /// 查询` 本就在表里），全局 automated 49→50、blocked 27→26。
+///
+/// **本次翻新（CLI `--file` 字节源 flag，逐条理由）**——`593367fc…` → `e86402c0…`。
+/// 生成面变化来自两处：
+/// 1. `media.upload.part` 已在执行链 WIP 中注册进 CATALOG（MCP 工具定义、
+///    JSON Schema、CLI 帮助均新增该命令的生成字节；命令计数/覆盖表基线的同步
+///    属该命令注册的独立契约动作，不在本卡 `--file` 切片内）；
+/// 2. 本卡给 `media.upload.part` 的 `file` 参数说明补上 CLI 专属 flag
+///    `--file <path>`（`--file -` 读 stdin）的用法，CLI 域帮助与 JSON Schema
+///    description 随之变化。
+/// 未新增/删除命令 id，未改任何参数名与类型。
+///
+/// **本次翻新（`media.upload.part` 契约收口，逐条理由）**——`e86402c0…` → `0ba65fbc…`。
+/// 命令声明（MCP 工具定义 / JSON Schema / CLI 帮助）在上一笔 `--file` 切片里已随
+/// CATALOG 注册进入摘要，本笔只补**覆盖表**：`data/entries/media.json` 新增一条
+/// `state=automated`、`command=media.upload.part` 的入口（参数 / wxlike-client
+/// handler 归属 / `MEDIA_PART_*` 错误码写进 `note`，与既有 note 惯例一致），
+/// 因此 `domains::report()` 与 `domains::render()` 的字节变化，摘要随之更新。
+/// 同步的冻结常量（非摘要）：命令 50→51、entries 81→82、automated 50→51、
+/// media 域命令 7→8 / 入口 15→16、工具面 54→55、`BASELINE_IDS` 按 catalog
+/// 顺序插入 `media.upload.part`；blocked 26 / host_only 5 / 域数 8 不变。
 const GENERATED_SURFACE_SHA256: &str =
-    "593367fc0fa0963e26bb4b31075d01660ca615d9610c839451d6ec600d0e3ae3";
+    "0ba65fbc14e527a3182b60212569a9413d418cd8d9ebd58bf7090a661ebf7720";

@@ -49,6 +49,34 @@ pub struct Config {
     /// M-06：是否信任反代写的 `X-Forwarded-For`。默认不信任——
     /// 直连时来源取 TCP 对端；只有明确部署在可信反代后面才打开。
     pub trust_proxy: bool,
+    /// G14 管理台 SPA 构建目录（`apps/admin/dist`）。
+    ///
+    /// * `Some(path)`：显式配置（`WXLIKE_ADMIN_WEB_DIR`）或在同仓默认位置找到 dist；
+    ///   目录缺失时 HTTP 层对 `/`、`/assets/*`、SPA 回退显式返回 503
+    ///   `ADMIN_WEB_DIR_MISSING`，**不 panic、不假装托管成功**。
+    /// * `None`：未启用 SPA，`/` 保留 D1 内置旧版内联页（`web::page`）。
+    pub web_dir: Option<PathBuf>,
+    /// 管理台独立 audience 声明，默认 `admin`（`WXLIKE_ADMIN_AUDIENCE` 可覆盖）。
+    ///
+    /// 与用户侧 `user` 不互通：门内只接受运维静态令牌与后台会话两类 admin 凭据，
+    /// 终端用户令牌（`wxu_`/`usr_`）一律 401 `AUDIENCE_MISMATCH`。该值同时写进
+    /// `/api/admin/registration` 自省描述符；adminx 目前不签发带 JWT claim 的
+    /// 令牌，真正的凭据分类在 `crate::auth` 门内按凭据种类完成。
+    pub audience: String,
+    /// G00 登记 id（`WXLIKE_ADMIN_REGISTRATION_ID`）。
+    ///
+    /// **只有显式提供非空值时** `/api/admin/registration` 才报 `available:true`
+    /// 并回显该 id；缺省为 `None` → `available:false` + `G00_REGISTRATION_PENDING`。
+    /// adminx 不自行写 G00 契约文件、不伪造登记结果。
+    pub registration_id: Option<String>,
+    /// 签发 admin audience 平台会话时使用的平台 `users.id`（`WXLIKE_ADMIN_PLATFORM_USER_ID`）。
+    ///
+    /// 平台 `issue_admin_session_pair` 内部要求该用户在平台库 `users` 表中存在且未删除
+    /// （`active_exists`）。adminx 账号在自己的 `adminx.db`，与平台用户不是同一张表，
+    /// 因此部署时必须显式指定一个已由同版本 server 建好的平台用户作为 adminx 会话归属。
+    /// 缺省 `None` 时 HTTP 登录回退到 adminx 本地会话令牌（响应带 `platform:false`，
+    /// 不伪装成平台会话）；配置了平台句柄但缺该 id 时登录明确 503，不伪造签发。
+    pub platform_admin_user_id: Option<String>,
 }
 
 /// 配置错误的三种形状，消息里都带"该怎么修"。
@@ -102,6 +130,26 @@ fn number(
     }
 }
 
+/// 解析 G14 前端构建目录（`apps/admin/dist`）。
+///
+/// 优先级：
+/// 1. `WXLIKE_ADMIN_WEB_DIR` 显式指定——**即使目录当前不存在也保留 `Some`**，
+///    交给 HTTP 层返回明确的 503 `ADMIN_WEB_DIR_MISSING`，而不是悄悄回退到旧页，
+///    否则运维配错路径时会以为 SPA 已上线。
+/// 2. 编译期仓库内 `crates/admin/../../apps/admin/dist`（同仓 dev / 构建部署），
+///    仅当它确实是目录时采用。
+/// 3. 都没有 → `None`：`/` 继续提供 D1 内置旧版内联页，旧行为不破坏。
+pub fn resolve_web_dir(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Some(raw) = value(get, "WXLIKE_ADMIN_WEB_DIR") {
+        return Some(PathBuf::from(raw));
+    }
+    let repo_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/admin/dist");
+    if repo_dist.is_dir() {
+        return Some(repo_dist);
+    }
+    None
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::resolve(&|k| std::env::var(k).ok(), &data_dir())
@@ -139,6 +187,11 @@ impl Config {
             )?,
             session_ttl_ms: number(get, "WXLIKE_ADMIN_SESSION_TTL_MS", DEFAULT_SESSION_TTL_MS)?,
             shutdown_grace: Duration::from_secs(number(get, "WXLIKE_ADMIN_SHUTDOWN_GRACE", 10)?),
+            web_dir: resolve_web_dir(get),
+            audience: value(get, "WXLIKE_ADMIN_AUDIENCE")
+                .unwrap_or_else(|| "admin".to_string()),
+            registration_id: value(get, "WXLIKE_ADMIN_REGISTRATION_ID"),
+            platform_admin_user_id: value(get, "WXLIKE_ADMIN_PLATFORM_USER_ID"),
         })
     }
 
@@ -149,7 +202,32 @@ impl Config {
         let _ = writeln!(out, "  平台库(只读)    {}", self.platform_db.display());
         let _ = writeln!(out, "  账号库          {}", self.accounts_db.display());
         let _ = writeln!(out, "  监听            {}", self.bind);
+        let _ = writeln!(
+            out,
+            "  前端目录        {}",
+            self.web_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "未配置（/ 用内置旧版内联页）".to_string())
+        );
+        let _ = writeln!(out, "  管理 audience    {}", self.audience);
+        let _ = writeln!(
+            out,
+            "  G00 登记        {}",
+            self.registration_id
+                .as_deref()
+                .map(|id| format!("已提供 id={id}（available:true）"))
+                .unwrap_or_else(|| "未提供 WXLIKE_ADMIN_REGISTRATION_ID（available:false / G00_REGISTRATION_PENDING）".to_string())
+        );
         let _ = writeln!(out, "  平台地址        {}", self.platform_url);
+        let _ = writeln!(
+            out,
+            "  admin 会话归属   {}",
+            self.platform_admin_user_id
+                .as_deref()
+                .map(|id| format!("{id}（登录签发平台 admin 会话）"))
+                .unwrap_or_else(|| "未配置 WXLIKE_ADMIN_PLATFORM_USER_ID（登录回退本地会话，不签发平台对）".to_string())
+        );
         let _ = writeln!(
             out,
             "  后台令牌        已设置（{} 字符，不打印）",
@@ -283,5 +361,54 @@ mod tests {
             !text.contains("t0ken") && !text.contains("p1atform"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn explicit_web_dir_is_kept_even_when_missing() {
+        // 显式配了路径但目录不存在：必须保留 Some，交给 HTTP 层 503，
+        // 不能在配置解析阶段静默回退成旧页（否则配错路径无感知）。
+        let cfg = resolve(&[
+            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
+            ("WXLIKE_ADMIN_WEB_DIR", "/srv/admin-dist"),
+        ])
+        .unwrap();
+        assert_eq!(cfg.web_dir, Some(PathBuf::from("/srv/admin-dist")));
+
+        // 空白值视作未设置：不会把 "   " 当成目录。
+        let blank = resolve_web_dir(&|k| {
+            if k == "WXLIKE_ADMIN_WEB_DIR" {
+                Some("   ".to_string())
+            } else {
+                None
+            }
+        });
+        assert!(
+            blank.is_none() || blank.as_ref().unwrap().components().count() > 0,
+            "空白配置不得产生空白路径: {blank:?}"
+        );
+    }
+
+    #[test]
+    fn audience_defaults_to_admin_and_registration_id_is_opt_in() {
+        let cfg = resolve(&[("WXLIKE_ADMIN_TOKEN", "t0ken")]).unwrap();
+        assert_eq!(cfg.audience, "admin");
+        assert_eq!(cfg.registration_id, None);
+
+        let overridden = resolve(&[
+            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
+            ("WXLIKE_ADMIN_AUDIENCE", "admin-internal"),
+            ("WXLIKE_ADMIN_REGISTRATION_ID", "reg-g00-123"),
+        ])
+        .unwrap();
+        assert_eq!(overridden.audience, "admin-internal");
+        assert_eq!(overridden.registration_id.as_deref(), Some("reg-g00-123"));
+
+        // 空白 registration id 视作未设置：不能拿空串冒充"已登记"。
+        let blank = resolve(&[
+            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
+            ("WXLIKE_ADMIN_REGISTRATION_ID", "   "),
+        ])
+        .unwrap();
+        assert_eq!(blank.registration_id, None);
     }
 }

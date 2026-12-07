@@ -50,6 +50,11 @@ export interface EventEnvelope<T = unknown> {
   event_type: string;
   server_time_ms: string;
   payload: T;
+  /**
+   * 桥 emit_core 每条事件携带的续传游标（Rust 发的是对象 `{stream_id, cursor}`，
+   * 不是字符串）。订阅方据此记 lastCursor，断线重连/重订阅时回传 core_subscribe。
+   */
+  cursor?: EventCursor;
 }
 
 export interface EventCursor {
@@ -59,6 +64,91 @@ export interface EventCursor {
 
 export type Unsubscribe = () => void;
 
+/**
+ * core_subscribe 回执（Rust support_subscribe.inc 实际返回，字段名照桥，不自造）。
+ * 桥按 EventCursor 补发；补不出时 gap=true 并给 reason + refetch 重拉清单。
+ */
+export interface ResumeAck {
+  subscribed: boolean;
+  stream_id: string;
+  /** 桥确认的最新位点（对象 {stream_id,cursor}）；无论 gap 与否都应作为下一次订阅的 lastCursor。 */
+  cursor: EventCursor;
+  /** 桥侧事件日志头序号（Rust u64，JSON number）；不是游标对象，禁止当 EventCursor 读 .cursor。 */
+  head: number;
+  replayed: number;
+  /** 本次补发的起始序号（Rust u64，JSON number）。 */
+  replayed_from: number;
+  /** 本次补发的结束序号（Rust u64，JSON number）。 */
+  replayed_to: number;
+  gap: boolean;
+  /** stream_reset / journal_truncated / journal_lost / retention_expired / invalid_cursor / cursor_ahead；无缺口为 null。 */
+  reason: string | null;
+  /** 缺口时桥要求重拉的 action_id 清单。 */
+  refetch: string[];
+  /** 桥侧游标水位是否已落本地持久层（第四轮新增可选字段）；缺省视为未知，不臆造 true。 */
+  persisted?: boolean;
+}
+
+/**
+ * 续订"未知"信号：老桥回 NOT_IMPLEMENTED、invoke 失败或回执无法解析时使用。
+ * 绝不伪造 gap:false——上层据此走一次全量刷新并给用户可见提示。
+ */
+export interface ResumeUnavailable {
+  unavailable: true;
+  code: string;
+  message?: string;
+}
+
+export type ResumeResult = ResumeAck | ResumeUnavailable;
+
+export interface SubscribeOptions {
+  /** core_subscribe 回执（含缺口/补发信息）或"续订不可用"未知信号。 */
+  onResume?: (result: ResumeResult) => void;
+}
+
+/**
+ * app.connection.watermark.clear 回执（第七轮 A2 扩为三值 scope，Rust 持久层 server+账号级）。
+ * scope 键 = `server_base_url + "\n" + account_user_id`（账号未知时账号段为 "-"）。
+ * - "current"：当前 server × 当前账号，server=当前基址、account=当前账号（未知 null）、scopes=1；
+ * - "account"：该账号在所有 server 上的 scope，server=null、account=<id>、scopes=真实 distinct 数；
+ * - "all"：跨账号全清，server/account=null，scopes=实际清掉的不同 scope 数（前端换服务器不用）。
+ * 桥未实现该 action 时回 NOT_IMPLEMENTED（绝不回 cleared:false），前端按“水位未显式清理，已按冷订阅处理”降级。
+ */
+export interface ConnectionWatermarkClearData {
+  cleared: boolean;
+  scope: "current" | "all" | "account";
+  /** 被清掉的游标水位行数。 */
+  watermarks: number;
+  /** 被清掉的持久事件行数。 */
+  events: number;
+  /** 清理时桥认定的当前服务器基址；"account"/"all" 时为 null。 */
+  server: string | null;
+  /** 清理时桥认定的账号 user_id；"account" 为目标账号，"current" 为当前账号，"all" 为 null。 */
+  account: string | null;
+  /** 实际清掉的不同 scope（server+账号）数；"current" 恒为 1，"account"/"all" 为真实 scope 数。 */
+  scopes: number;
+}
+
+/** app.connection.watermark.clear 请求参数（第七轮 A2：scope 三值 + 可选 account）。 */
+export interface ConnectionWatermarkClearParams {
+  scope: "current" | "all" | "account";
+  /** scope:"account" 时指定目标账号；缺省由桥用当前账号，账号未知 → VALIDATION。 */
+  account?: string;
+}
+
+/** 平台能力开关：由桥的 core_capabilities 如实上报，前端不得硬编码 "true"。 */
+export interface PlatformFeatureFlags {
+  window_controls: boolean;
+  tray: boolean;
+  notifications: boolean;
+  autostart: boolean;
+  global_shortcuts: boolean;
+  secrets_os_backed: boolean;
+  file_picker: boolean;
+  clipboard: boolean;
+  screenshot: boolean;
+}
+
 export interface CoreCapabilities {
   contract_version: string | null;
   transport: "tauri" | "wasm" | "fixture";
@@ -67,11 +157,21 @@ export interface CoreCapabilities {
   secrets_os_backed: boolean;
   sync_range: boolean;
   notes?: string[];
+  /** 桌面平台能力；缺失就是未知，界面按不可用处理。 */
+  platform?: Partial<PlatformFeatureFlags>;
 }
 
 export interface CoreHandle {
   dispatch<T = unknown>(request: ActionRequest): Promise<ActionResponse<T>>;
-  subscribe(cursor: EventCursor | null, handler: (event: EventEnvelope) => void): Unsubscribe;
+  /**
+   * 订阅核心事件。cursor 为上次收到的位点（null=从头/最新由桥决定）；
+   * options.onResume 接收 core_subscribe 回执（补发/gap）或"续订不可用"信号。
+   */
+  subscribe(
+    cursor: EventCursor | null,
+    handler: (event: EventEnvelope) => void,
+    options?: SubscribeOptions,
+  ): Unsubscribe;
   capabilities(): Promise<CoreCapabilities>;
   /**
    * 清空本账号 IndexedDB（kv/events/outbox）。可选：测试替身可以不实现，
@@ -80,7 +180,14 @@ export interface CoreHandle {
   clearLocalState?(): Promise<void>;
 }
 
-/** Stable action ids used by G10 screens. Domain owners ratify in G00-03. */
+/**
+ * Stable action ids used by G10 screens. Domain owners ratify in G00-03.
+ *
+ * 第八轮 W1：各领域 `features/<域>/actions.ts` 的新 id 常量（calls/commerce/mini/
+ * discover/content/search/chat）统一汇总在 `./actions-registry.ts`（`REGISTERED_ACTIONS`
+ * 先展开本表再按 `<domain>.<key>` 命名空间合并）。本表旧 camelCase key 保持不变，
+ * 不要把几百条域常量手抄进来造成漂移；新增域只改 actions-registry.ts。
+ */
 export const ACTIONS = {
   sessionProjection: "identity.session.projection",
   login: "identity.session.login",
@@ -219,6 +326,40 @@ export const ACTIONS = {
   miniGrant: "mini.grant",
   miniRevoke: "mini.revoke",
   miniUninstall: "mini.uninstall",
+
+  // 平台能力域（桌面端）。全部走 core_dispatch 的 action 面，不新增 raw IPC 命令；
+  // 拿不到的项由桥如实回 NOT_IMPLEMENTED/UNSUPPORTED，界面据此显示不可用，
+  // 不允许把失败渲染成成功。字段形状见 docs/plan/desktop-bridge-contract.md。
+  platformWindowMinimize: "platform.window.minimize",
+  platformWindowToggleMaximize: "platform.window.toggle_maximize",
+  platformWindowClose: "platform.window.close",
+  platformWindowFullscreen: "platform.window.fullscreen",
+  platformNotificationPermission: "platform.notification.permission",
+  platformNotificationRequest: "platform.notification.request",
+  platformNotificationShow: "platform.notification.show",
+  platformAutostartGet: "platform.autostart.get",
+  platformAutostartSet: "platform.autostart.set",
+  platformShortcutRegister: "platform.shortcut.register",
+  platformShortcutUnregister: "platform.shortcut.unregister",
+  platformTrayBadge: "platform.tray.set_badge",
+  platformSecretGet: "platform.secrets.get",
+  platformSecretSet: "platform.secrets.set",
+  platformSecretDelete: "platform.secrets.delete",
+  platformFilePick: "platform.file.pick",
+  platformFileReadChunk: "platform.file.read_chunk",
+  platformFileSave: "platform.file.save",
+  platformClipboardWrite: "platform.clipboard.write",
+
+  // 媒体读取：图片消息下载字节。上传仍走 mediaUpload*，发图不新增 action。
+  mediaBlobGet: "media.blob.get",
+
+  // 服务器地址与连接状态：地址持久化在 Rust 侧本地 SQLite kv，不落 localStorage。
+  serverConfigGet: "app.server.config.get",
+  serverConfigSet: "app.server.config.set",
+  connectionStatus: "app.connection.status",
+  connectionReconnect: "app.connection.reconnect",
+  /** 显式清持久事件水位（换服务器后、bootstrap 前调用）；params {scope?: "current"|"all"}。 */
+  connectionWatermarkClear: "app.connection.watermark.clear",
 
   searchQuery: "search.query",
   preferencesGet: "preferences.get",

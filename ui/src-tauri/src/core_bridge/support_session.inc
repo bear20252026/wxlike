@@ -31,6 +31,10 @@ fn open_session<R: tauri::Runtime>(
     if !state.local_ready() {
         state.local_open(&data_dir.join("messages.db"))?;
     }
+    // 第七轮 A1：拿到 user_id 且本地库已开后、任何 core_subscribe/重启补发之前，
+    // 把匿名 scope（server\n-）的水位合并进当前账号 scope。内部已兜底：库未开跳过、
+    // 迁移失败只 eprintln + 记 persist failure，绝不阻断登录。
+    migrate_anonymous_scope_after_login(state, core, &user_id);
     // 应用锁口令也落 kv：CoreState 是进程内存，重启后必须还能验证同一个口令。
     // 每次开会话都以磁盘为准（含“没有口令”），避免上一个账号的摘要残留。
     let saved_passcode = with_local(state, |store| Ok(store.kv_get("lock_passcode_sha")))
@@ -143,7 +147,10 @@ fn ensure_local<R: tauri::Runtime>(
     };
     state
         .local_open(&data_dir.join("messages.db"))
-        .map_err(BridgeError::Other)
+        .map_err(BridgeError::Other)?;
+    // 首次开库（登录/restore）：把进程内 event_seq 抬到持久水位之上，并按保留策略清理。
+    after_local_open_maintenance(app);
+    Ok(())
 }
 
 fn with_local<T>(
@@ -227,6 +234,9 @@ fn sign_out_confirmed<R: tauri::Runtime>(
             ))
         }
     }
+    // 必须在 core.clear_account() 之前捕获账号：clear_account 会清空内存投影，
+    // 之后只能退化为全清。账号已知 → 清该账号全部 scope；未知 → 全清。
+    let account_user_id = core.account_user_id();
     state.http().token = None;
     core.clear_account();
     // kv 里那份凭据也要抹掉，否则 restore 会把这张已撤销的票再捡回来；
@@ -236,6 +246,10 @@ fn sign_out_confirmed<R: tauri::Runtime>(
         s.kv_delete("account")?;
         s.kv_delete("lock_passcode_sha")
     });
+    // 退出登录/换号是会话边界：清该账号在所有服务器上的持久事件水位，
+    // 下一个账号/服务器不能续上旧会话的事件流；账号未知才退化为全清。
+    // security.lock 不走这里（锁不清）。
+    clear_account_persisted_scopes(app, account_user_id.as_deref());
     emit_core(
         app,
         "session.state",

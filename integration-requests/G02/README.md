@@ -34,3 +34,14 @@
 * G02-07 真实手机扫真实桌面码证据（需 G10/G12 页面合入）。
 
 逐条状态见 `docs/full-platform-delivery/handoff/G02-delivery.md`。
+
+## 桌面桥碎片（R1 待注册，勿在碎片内自行 include）
+
+`G02-bridge-fragment.yaml` 登记本轮新增的 `ui/src-tauri/src/core_bridge/domains/identity.inc`
+（32 个 `identity.*` / `device.*` / `security.*` 处理器 + `g02_identity_router`）。
+碎片已用最小桩工程 `cargo check --offline` 验证类型，但**尚未被 `core_bridge.rs` include**，
+需桥 owner 按桌面桥契约第七节串行完成：`include!`、`route_for` 加 `("device", _) => g02_identity_router`
+并对 `identity`/`security` 头做新旧分流、`IMPLEMENTED_ACTIONS`/catalog 登记与锁策略。
+`relations.*` 不在本碎片重复（旧根 `core_bridge/relations.inc` 已存在）；
+`security.privacy.evaluate` 因桥 HTTP-only 且 ui crate 不链接 features，显式返回 `NotImpl`。
+详见 `docs/plan/identity.md` 第 3–4 节。

@@ -35,6 +35,9 @@ dependencies:
   ffi: ^2.1.3
   # 本地库文件放在应用私有目录；这是唯一需要"写到哪儿"的能力
   path_provider: ^2.1.5
+  # 选图字节在 Dart 侧读文件时计算整文件 SHA-256（服务端 upload.complete 强制校验摘要）。
+  # content:// 由原生通道回传摘要时不需要它；两者都缺摘要时网关明确失败，不伪造。
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_test:

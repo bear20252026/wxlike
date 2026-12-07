@@ -45,6 +45,8 @@ import javax.crypto.spec.GCMParameterSpec
  * 线协议（必须与 lib/platform/method_channel_platform.dart 逐条对齐）：
  * - `permission.status` / `permission.request` {permission} -> "granted|limited|denied|permanentlyDenied|restricted"
  * - `photo.pick` / `photo.capture` / `file.pick` -> {ref,kind,name,mime_type,bytes,duration_ms} 或 null（用户取消）
+ * - `media.readBytes` {ref} -> {data_b64,sha256,mime_type,size}（content:///文件真实字节；
+ *   失败走 error，不伪造；错误码 MEDIA_BYTES_PERMISSION_DENIED/URI_INVALID/TOO_LARGE/EMPTY/READ_FAILED）
  * - `settings.open` {page: app|notifications|location}
  * - `location.current` -> {latitude,longitude,accuracy_m,captured_at_ms}
  * - `network.status` -> "online|offline"；事件通道 `wxlike/platform/network` 推同一字符串
@@ -215,6 +217,7 @@ class MainActivity : FlutterActivity() {
                     persistable = true,
                 )
                 "photo.capture" -> capturePhoto(result)
+                "media.readBytes" -> readMediaBytes(call.argument<String>("ref"), result)
 
                 "voice.start", "voice.stop" -> unavailable(
                     result,
@@ -467,6 +470,159 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * 读取选图/拍照引用的真实字节并回传摘要（Dart 侧 [PlatformMediaByteLoader] 调用）。
+     *
+     * 线协议：入参 `{ref: String}`；成功回 `{data_b64, sha256, mime_type, size}`。
+     * **不伪造字节**：任何失败都走 `result.error`，绝不 success 半截数据。
+     *
+     * 稳定错误码（与 iOS `MediaBytesChannel`、Dart `mapPlatformError` 逐条对齐）：
+     * - `INVALID_ARGUMENT`：ref 为空；
+     * - `MEDIA_BYTES_PERMISSION_DENIED`：权限被拒（SecurityException）；
+     * - `MEDIA_BYTES_URI_INVALID`：URI/文件失效、不存在、无法打开；
+     * - `MEDIA_BYTES_TOO_LARGE`：超过 [MAX_MEDIA_BYTES]（先查声明大小，未知则流式限读）；
+     * - `MEDIA_BYTES_EMPTY`：读到 0 字节；
+     * - `MEDIA_BYTES_READ_FAILED`：其它 IO/读取失败（不再一律归 UNAVAILABLE）。
+     *
+     * 注意：MethodChannel 回调默认在主线程，大图读取会阻塞 UI；真机接入时应把
+     * 读盘/摘要放到后台线程，完成后再 `result.success`（本骨架保持与既有处理器一致的同步写法）。
+     */
+    private fun readMediaBytes(ref: String?, result: MethodChannel.Result) {
+        if (ref.isNullOrEmpty()) {
+            result.error("INVALID_ARGUMENT", "media.readBytes 需要非空 ref", null)
+            return
+        }
+        try {
+            val (bytes, mime) = readRefBytes(ref)
+            if (bytes.isEmpty()) {
+                result.error("MEDIA_BYTES_EMPTY", "媒体字节为空: $ref", null)
+                return
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+            val dataB64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            result.success(
+                mapOf<String, Any>(
+                    "data_b64" to dataB64,
+                    "sha256" to digest,
+                    "mime_type" to mime,
+                    "size" to bytes.size.toLong(),
+                ),
+            )
+        } catch (error: MediaBytesException) {
+            result.error(error.code, error.message, null)
+        } catch (error: SecurityException) {
+            result.error("MEDIA_BYTES_PERMISSION_DENIED", "读取媒体被拒绝: ${error.message}", null)
+        } catch (error: Exception) {
+            result.error(
+                "MEDIA_BYTES_READ_FAILED",
+                "读取媒体字节失败: ${error.javaClass.simpleName}: ${error.message}",
+                null,
+            )
+        }
+    }
+
+    /** 媒体字节读取的可分类异常：code 直接作为 MethodChannel errorCode。 */
+    private class MediaBytesException(val code: String, message: String) : Exception(message)
+
+    /** 按 ref 形态读字节：content:// 走 contentResolver，file:// 与裸路径走 File。 */
+    private fun readRefBytes(ref: String): Pair<ByteArray, String> {
+        return when {
+            ref.startsWith("content://") -> readContentUri(Uri.parse(ref))
+            ref.startsWith("file://") -> {
+                val path = Uri.parse(ref).path
+                    ?: throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "file:// 缺少路径: $ref")
+                readFileBytes(File(path))
+            }
+            else -> readFileBytes(File(ref))
+        }
+    }
+
+    /** 本地文件读取：先查大小上限，再完整读入；不存在/不可读给具体码。 */
+    private fun readFileBytes(file: File): Pair<ByteArray, String> {
+        if (!file.exists()) {
+            throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "文件不存在: ${file.absolutePath}")
+        }
+        if (!file.isFile) {
+            throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "不是普通文件: ${file.absolutePath}")
+        }
+        val declared = file.length()
+        if (declared > MAX_MEDIA_BYTES) {
+            throw MediaBytesException(
+                "MEDIA_BYTES_TOO_LARGE",
+                "文件 $declared 字节超过上限 $MAX_MEDIA_BYTES",
+            )
+        }
+        val mime = android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(file.extension.lowercase()) ?: ""
+        val bytes = try {
+            file.readBytes()
+        } catch (error: SecurityException) {
+            throw error // 交给外层统一映射 PERMISSION_DENIED
+        } catch (error: java.io.FileNotFoundException) {
+            throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "文件无法打开: ${error.message}")
+        } catch (error: java.io.IOException) {
+            throw MediaBytesException("MEDIA_BYTES_READ_FAILED", "文件读取失败: ${error.message}")
+        }
+        return bytes to mime
+    }
+
+    /** content:// 读取：先查 OpenableColumns.SIZE，未知大小则流式限读，超限即失败。 */
+    private fun readContentUri(uri: Uri): Pair<ByteArray, String> {
+        val mime = try {
+            contentResolver.getType(uri) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        var declared = -1L
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    declared = cursor.getLong(0)
+                }
+            }
+        } catch (_: Exception) {
+            // 查不到声明大小：下面流式读取时再按累计字节判上限。
+        }
+        if (declared > MAX_MEDIA_BYTES) {
+            throw MediaBytesException(
+                "MEDIA_BYTES_TOO_LARGE",
+                "内容大小 $declared 字节超过上限 $MAX_MEDIA_BYTES",
+            )
+        }
+        val input = try {
+            contentResolver.openInputStream(uri)
+        } catch (error: SecurityException) {
+            throw error // 外层映射 PERMISSION_DENIED
+        } catch (error: java.io.FileNotFoundException) {
+            throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "content URI 无法打开（可能已失效）: ${error.message}")
+        } catch (error: IllegalArgumentException) {
+            throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "content URI 非法: ${error.message}")
+        } catch (error: Exception) {
+            throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "content URI 无法打开: ${error.message}")
+        } ?: throw MediaBytesException("MEDIA_BYTES_URI_INVALID", "contentResolver 返回空流: $uri")
+
+        return input.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_MEDIA_BYTES) {
+                    throw MediaBytesException(
+                        "MEDIA_BYTES_TOO_LARGE",
+                        "流式读取超过上限 $MAX_MEDIA_BYTES",
+                    )
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray() to mime
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -667,6 +823,10 @@ class MainActivity : FlutterActivity() {
     private companion object {
         // 固定权限请求码，避开 activity result 用的 47000+ 递增区间。
         const val REQUEST_PERMISSIONS = 46900
+
+        // media.readBytes 单次读入内存的硬上限（100 MiB）：超限时在全量读入前拒绝，
+        // 避免大图 OOM；真机如需更大文件应改走分片/文件句柄，而不是一次性 base64。
+        const val MAX_MEDIA_BYTES = 100L * 1024 * 1024
     }
 }
 

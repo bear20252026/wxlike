@@ -12,6 +12,7 @@ import {
   Search,
 } from "lucide-react";
 import { ACTIONS, type DomainError } from "../../shell/core-contract";
+import { lockedPlatformDeny } from "../shared/lock-guard";
 import type { ChatMessage, Conversation } from "../../shell/models";
 import { useApp, useAppState, useCoreAction, useToast } from "../../shell/store";
 import { navigate } from "../../shell/router";
@@ -19,6 +20,8 @@ import { Button, ConfirmDialog, EmptyState, ErrorState, IconButton, LoadingState
 import { Composer } from "./composer";
 import { MessageRow } from "./message-row";
 import { ForwardDialog } from "./forward-dialog";
+import { SecretChatButton, SecretChatDialog } from "./secret-chat";
+import { CHAT_ACTIONS } from "./actions";
 
 const PAGE_SIZE = 30;
 
@@ -55,7 +58,16 @@ function separatorLabel(iso: string): string {
   return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
 }
 
-export function ChatView({ conv }: { conv: Conversation }) {
+export function ChatView({
+  conv,
+  jumpSeq,
+  onJumpConsumed,
+}: {
+  conv: Conversation;
+  /** 本地历史搜索命中后要求定位的 seq；null 表示无待处理跳转。 */
+  jumpSeq?: number | null;
+  onJumpConsumed?: () => void;
+}) {
   const state = useAppState();
   const dispatch = useCoreAction();
   const toast = useToast();
@@ -71,6 +83,8 @@ export function ChatView({ conv }: { conv: Conversation }) {
   const [recallTarget, setRecallTarget] = useState<ChatMessage | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [secretOpen, setSecretOpen] = useState(false);
+  const [highlightMsgId, setHighlightMsgId] = useState<string | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const loadTicket = useRef(0);
@@ -126,6 +140,26 @@ export function ChatView({ conv }: { conv: Conversation }) {
     void dispatch(ACTIONS.messageRead, { conv_id: conv.conv_id }, { silent: true, idempotencyKey: `read:${conv.conv_id}:${messages[messages.length - 1]?.seq}` });
   }, [messages, conv.conv_id, dispatch]);
 
+  // 本地历史搜索跳转：已载消息内滚动定位并高亮；未载入则调桥记录跳转位置并如实提示，不伪造滚动。
+  useEffect(() => {
+    if (jumpSeq == null) return;
+    const target = messages.find((m) => Number(m.seq) === jumpSeq);
+    if (target) {
+      const node = scrollerRef.current?.querySelector<HTMLElement>(`[data-msg-seq="${jumpSeq}"]`);
+      node?.scrollIntoView({ block: "center", behavior: "smooth" });
+      setHighlightMsgId(target.msg_id);
+      const timer = window.setTimeout(() => setHighlightMsgId(null), 2400);
+      onJumpConsumed?.();
+      return () => window.clearTimeout(timer);
+    }
+    if (!loading) {
+      void dispatch(CHAT_ACTIONS.historyJump, { conv_id: conv.conv_id, seq: jumpSeq }, { silent: true });
+      toast("目标消息不在当前已载分页，已记录本地历史定位；可向上加载更早消息后重试。", "info");
+      onJumpConsumed?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpSeq, messages.length, loading]);
+
   const loadOlder = async () => {
     if (loadingOlder || !hasMore || !cursor) return;
     setLoadingOlder(true);
@@ -178,20 +212,33 @@ export function ChatView({ conv }: { conv: Conversation }) {
   };
 
   const copy = async (message: ChatMessage) => {
+    const deny = lockedPlatformDeny(ACTIONS.platformClipboardWrite);
+    if (deny) {
+      toast(deny, "error");
+      return;
+    }
     const result = await platform.clipboard.writeText(message.body.text ?? "");
     if (result.ok) toast("已复制到剪贴板");
     else toast(result.message, "error");
   };
 
   const playMedia = (message: ChatMessage) => {
-    // Informational, not an error: the media exists, this host just cannot
-    // play it yet (G04 blob read is not mounted).
-    toast(
-      message.body.media_id
-        ? `媒体 ${message.body.media_id} 由 G04 媒体服务提供；当前宿主未挂载 blob 读取接口，无法在此播放`
-        : "该消息没有可读取的媒体内容",
-      "info",
-    );
+    // 图片消息由 MessageRow 内的 MediaImage 直接拉取并支持大图；
+    // 这里只承接语音/文件等尚未接入播放或下载的媒体，如实提示而非假装可用。
+    if (message.body.kind === "voice") {
+      toast("语音播放尚未接入，当前宿主暂不支持播放该语音", "info");
+      return;
+    }
+    if (message.body.kind === "file") {
+      toast(
+        message.body.media_id
+          ? `文件「${message.body.name ?? message.body.media_id}」的下载/预览尚未接入`
+          : "该消息没有可读取的文件内容",
+        "info",
+      );
+      return;
+    }
+    toast("该消息暂不支持预览", "info");
   };
 
   const toggleSelected = (id: string) => {
@@ -247,6 +294,7 @@ export function ChatView({ conv }: { conv: Conversation }) {
           <IconButton label={conv.muted ? "恢复提醒" : "消息免打扰"} onClick={() => void toggleFlag("mute")} data-testid="chat-mute">
             {conv.muted ? <Bell size={15} /> : <BellOff size={15} />}
           </IconButton>
+          <SecretChatButton convId={conv.conv_id} onClick={() => setSecretOpen(true)} />
           <IconButton label="会话信息" onClick={openInfo} data-testid="chat-info">
             <Info size={15} />
           </IconButton>
@@ -281,7 +329,14 @@ export function ChatView({ conv }: { conv: Conversation }) {
                 ? messages.find((row) => row.msg_id === message.body.quote_msg_id)
                 : undefined;
               return (
-                <div key={message.msg_id}>
+                <div
+                  key={message.msg_id}
+                  data-msg-seq={message.seq}
+                  className={cn(
+                    "rounded-md transition-colors",
+                    highlightMsgId === message.msg_id ? "bg-[var(--accent)]/15 ring-1 ring-[var(--accent)]/40" : "",
+                  )}
+                >
                   {separator ? (
                     <div className="my-2 text-center text-[8.5px] text-[var(--muted)]">{separatorLabel(message.created_at_ms)}</div>
                   ) : null}
@@ -357,6 +412,7 @@ export function ChatView({ conv }: { conv: Conversation }) {
         onConfirm={() => void recall()}
         onClose={() => setRecallTarget(null)}
       />
+      <SecretChatDialog open={secretOpen} onClose={() => setSecretOpen(false)} convId={conv.conv_id} />
     </section>
   );
 }

@@ -42,9 +42,17 @@ pub async fn core_subscribe(
 }
 
 /// 能力上报：如实列出已实现的 action，未列出的返回 NOT_IMPLEMENTED。
+///
+/// `platform` 段与顶层 `secrets_os_backed` 由 CoreState 里的运行时探测缓存决定
+/// （首次 core_capabilities 时 `ensure_platform_caps` 懒探测写入），不是硬编码 true。
 #[tauri::command]
-pub async fn core_capabilities() -> serde_json::Value {
-    crate::core_bridge::capabilities()
+pub async fn core_capabilities(
+    app: tauri::AppHandle,
+    core: tauri::State<'_, crate::core_bridge::CoreState>,
+) -> Result<serde_json::Value, String> {
+    // 首次调用懒探测（插件 setup 已完成、托盘后端可用）；keyring 后台探测回填。
+    crate::core_bridge::ensure_platform_caps(&app, &core);
+    Ok(crate::core_bridge::capabilities(&core))
 }
 
 // -- P4/P5: 通话房间控制面 + 设备验证（前端不碰 HTTP，全部经此桥） --------

@@ -24,6 +24,7 @@ library;
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -36,6 +37,16 @@ export 'rust/wxlike_ffi.dart'
         ChatMessage,
         ConversationList,
         ConversationRow,
+        FfiMediaBlob,
+        FfiMediaUploadResult,
+        FfiMediaUploadSession,
+        FfiQrDecision,
+        FfiQrExchangeResult,
+        FfiQrPoll,
+        FfiQrScanResult,
+        FfiQrTicket,
+        FfiSmsChallenge,
+        FfiUploadPartAck,
         FlushReport,
         LiveInfo,
         LiveState,
@@ -48,6 +59,7 @@ export 'rust/wxlike_ffi.dart'
         UnreadState,
         WxlikeErrorException,
         WxlikeErrorExceptionNetwork,
+        WxlikeErrorExceptionNotImplemented,
         WxlikeErrorExceptionPermission,
         WxlikeErrorExceptionUnauthorized,
         WxlikeErrorExceptionUnexpected;
@@ -94,6 +106,113 @@ abstract class WxlikeService {
   Future<bool> dropOutbox(String taskId);
 
   Future<void> registerPushToken(String platform, String token);
+
+  // ---- 媒体上传 / 图片消息（对应 crates/ffi 的 media.* / send_image）----
+
+  /// 发起分片上传会话（底层 media.upload.start）。
+  Future<FfiMediaUploadSession> mediaUploadBegin(
+    String purpose,
+    String name,
+    int size,
+    String mime,
+    String digest,
+  );
+
+  /// 上传一个分片（真实链路：PUT /api/v1/uploads/{id}/chunks?offset=N）。
+  /// [offset] 为本片在整文件中的字节偏移；[digest] 可选，非空时带 x-chunk-sha256。
+  /// 服务端 404/409/413/400 经 Rust 上抛为明确错误，不返回假回执。
+  Future<FfiUploadPartAck> mediaUploadPart(
+    String uploadId,
+    int offset,
+    Uint8List bytes,
+    String digest,
+  );
+
+  /// 完成上传会话（底层 media.upload.complete）。
+  Future<FfiMediaUploadResult> mediaUploadComplete(String uploadId, String digest);
+
+  /// 查询上传会话状态（media.upload.status，GET /api/v1/uploads/{id}），用于跨次续传：
+  /// [FfiMediaUploadStatus.complete] 且 objectId 非空时直接复用，否则从 offset 续传。
+  Future<FfiMediaUploadStatus> mediaUploadStatus(String uploadId);
+
+  /// 发送图片消息（kind:"image" + media_id）。服务端图片 ingress 未就绪时
+  /// 真实错误上抛，不伪造 msg_id。
+  Future<SendOutcome> sendImage(
+    String conv,
+    String mediaId,
+    String text,
+    String idempotencyKey,
+  );
+
+  /// 按 media_id 取字节（media.blob.get）。
+  Future<FfiMediaBlob> mediaBlobGet(String mediaId, bool thumb);
+
+  // ---- 短信验证码登录（对应 crates/ffi 的 identity.login.*）----
+
+  Future<FfiSmsChallenge> identityLoginChallenge(
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  );
+
+  Future<SessionInfo> identityLoginVerify(
+    String challengeId,
+    String code,
+    String consentsJson,
+    String idempotencyKey,
+  );
+
+  Future<FfiSmsChallenge> identityLoginResend(
+    String challengeId,
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  );
+
+  // ---- 扫码登录（PKCE 流，对应 crates/ffi 的 qr_login_*；契约 identity.md §7）----
+  //
+  // 发起端（出码手机/桌面）：create → 本地生成 verifier → bind → poll → exchange。
+  // 批准端（已登录手机扫码）：scan → approve/reject。所有方法真发 HTTP，
+  // 失败经 WxlikeErrorException* 上抛，界面不得把失败显示成登录成功。
+
+  /// 建票：回 qrId/secret/expiresAt/pollIntervalMs/verifierRequired/bindEndpoint。
+  Future<FfiQrTicket> qrLoginCreate(String deviceId, String platform, String label);
+
+  /// 发起端提交一次性 secret + PKCE verifier + 设备信息（公开但凭持有证明）。
+  ///
+  /// 成功回 `FfiQrDecision.alreadyBound`：同 secret+verifier 重复 bind 幂等为 true，
+  /// 调用方应直接进入轮询；`QR_SECRET_INVALID`/`QR_BIND_CONFLICT` 等经异常上抛。
+  Future<FfiQrDecision> qrLoginBind(
+    String qrId,
+    String secret,
+    String verifier,
+    String deviceId,
+    String platform,
+    String label,
+  );
+
+  /// 批准端扫码上报（secret 即凭据）。
+  Future<FfiQrScanResult> qrLoginScan(String secret);
+
+  /// 批准端本机确认。
+  Future<FfiQrDecision> qrLoginApprove(String qrId);
+
+  /// 批准端本机拒绝。
+  Future<FfiQrDecision> qrLoginReject(String qrId);
+
+  /// 发起端轮询：state ∈ pending/scanned/approved/rejected/expired。
+  Future<FfiQrPoll> qrLoginPoll(String qrId, String verifier);
+
+  /// 发起端一次性兑换 session pair；成功后 Rust 已写本地 token 存储。
+  Future<FfiQrExchangeResult> qrLoginExchange(
+    String qrId,
+    String verifier,
+    String deviceId,
+    String platform,
+    String userAgent,
+  );
 
   void close();
 }
@@ -291,6 +410,55 @@ Object? _dispatch(rust.WxlikeClient client, String op, List<Object?> a) {
     case 'registerPushToken':
       client.registerPushToken(a[0] as String, a[1] as String);
       return null;
+    case 'mediaUploadBegin':
+      return client.mediaUploadBegin(
+        a[0] as String, a[1] as String, a[2] as int, a[3] as String, a[4] as String,
+      );
+    case 'mediaUploadPart':
+      return client.mediaUploadPart(
+        a[0] as String, a[1] as int, a[2] as Uint8List, a[3] as String,
+      );
+    case 'mediaUploadComplete':
+      return client.mediaUploadComplete(a[0] as String, a[1] as String);
+    case 'mediaUploadStatus':
+      return client.mediaUploadStatus(a[0] as String);
+    case 'sendImage':
+      return client.sendImage(
+        a[0] as String, a[1] as String, a[2] as String, a[3] as String,
+      );
+    case 'mediaBlobGet':
+      return client.mediaBlobGet(a[0] as String, a[1] as bool);
+    case 'identityLoginChallenge':
+      return client.identityLoginChallenge(
+        a[0] as String, a[1] as String, a[2] as String, a[3] as String,
+      );
+    case 'identityLoginVerify':
+      return client.identityLoginVerify(
+        a[0] as String, a[1] as String, a[2] as String, a[3] as String,
+      );
+    case 'identityLoginResend':
+      return client.identityLoginResend(
+        a[0] as String, a[1] as String, a[2] as String, a[3] as String, a[4] as String,
+      );
+    case 'qrLoginCreate':
+      return client.qrLoginCreate(a[0] as String, a[1] as String, a[2] as String);
+    case 'qrLoginBind':
+      return client.qrLoginBind(
+        a[0] as String, a[1] as String, a[2] as String, a[3] as String, a[4] as String,
+        a[5] as String,
+      );
+    case 'qrLoginScan':
+      return client.qrLoginScan(a[0] as String);
+    case 'qrLoginApprove':
+      return client.qrLoginApprove(a[0] as String);
+    case 'qrLoginReject':
+      return client.qrLoginReject(a[0] as String);
+    case 'qrLoginPoll':
+      return client.qrLoginPoll(a[0] as String, a[1] as String);
+    case 'qrLoginExchange':
+      return client.qrLoginExchange(
+        a[0] as String, a[1] as String, a[2] as String, a[3] as String, a[4] as String,
+      );
     case 'close':
       client.close();
       return null;
@@ -408,6 +576,140 @@ class FfiWxlikeService implements WxlikeService {
       _call<void>('registerPushToken', [platform, token]);
 
   @override
+  Future<FfiMediaUploadSession> mediaUploadBegin(
+    String purpose,
+    String name,
+    int size,
+    String mime,
+    String digest,
+  ) async =>
+      _call<FfiMediaUploadSession>(
+        'mediaUploadBegin',
+        [purpose, name, size, mime, digest],
+      );
+
+  @override
+  Future<FfiUploadPartAck> mediaUploadPart(
+    String uploadId,
+    int offset,
+    Uint8List bytes,
+    String digest,
+  ) async =>
+      _call<FfiUploadPartAck>(
+        'mediaUploadPart',
+        [uploadId, offset, bytes, digest],
+      );
+
+  @override
+  Future<FfiMediaUploadResult> mediaUploadComplete(String uploadId, String digest) async =>
+      _call<FfiMediaUploadResult>('mediaUploadComplete', [uploadId, digest]);
+
+  @override
+  Future<FfiMediaUploadStatus> mediaUploadStatus(String uploadId) async =>
+      _call<FfiMediaUploadStatus>('mediaUploadStatus', [uploadId]);
+
+  @override
+  Future<SendOutcome> sendImage(
+    String conv,
+    String mediaId,
+    String text,
+    String idempotencyKey,
+  ) async =>
+      _call<SendOutcome>('sendImage', [conv, mediaId, text, idempotencyKey]);
+
+  @override
+  Future<FfiMediaBlob> mediaBlobGet(String mediaId, bool thumb) async =>
+      _call<FfiMediaBlob>('mediaBlobGet', [mediaId, thumb]);
+
+  @override
+  Future<FfiSmsChallenge> identityLoginChallenge(
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  ) async =>
+      _call<FfiSmsChallenge>(
+        'identityLoginChallenge',
+        [phone, purpose, deviceId, defaultCc],
+      );
+
+  @override
+  Future<SessionInfo> identityLoginVerify(
+    String challengeId,
+    String code,
+    String consentsJson,
+    String idempotencyKey,
+  ) async =>
+      _call<SessionInfo>(
+        'identityLoginVerify',
+        [challengeId, code, consentsJson, idempotencyKey],
+      );
+
+  @override
+  Future<FfiSmsChallenge> identityLoginResend(
+    String challengeId,
+    String phone,
+    String purpose,
+    String deviceId,
+    String defaultCc,
+  ) async =>
+      _call<FfiSmsChallenge>(
+        'identityLoginResend',
+        [challengeId, phone, purpose, deviceId, defaultCc],
+      );
+
+  @override
+  Future<FfiQrTicket> qrLoginCreate(
+    String deviceId,
+    String platform,
+    String label,
+  ) async =>
+      _call<FfiQrTicket>('qrLoginCreate', [deviceId, platform, label]);
+
+  @override
+  Future<FfiQrDecision> qrLoginBind(
+    String qrId,
+    String secret,
+    String verifier,
+    String deviceId,
+    String platform,
+    String label,
+  ) async =>
+      _call<FfiQrDecision>(
+        'qrLoginBind',
+        [qrId, secret, verifier, deviceId, platform, label],
+      );
+
+  @override
+  Future<FfiQrScanResult> qrLoginScan(String secret) async =>
+      _call<FfiQrScanResult>('qrLoginScan', [secret]);
+
+  @override
+  Future<FfiQrDecision> qrLoginApprove(String qrId) async =>
+      _call<FfiQrDecision>('qrLoginApprove', [qrId]);
+
+  @override
+  Future<FfiQrDecision> qrLoginReject(String qrId) async =>
+      _call<FfiQrDecision>('qrLoginReject', [qrId]);
+
+  @override
+  Future<FfiQrPoll> qrLoginPoll(String qrId, String verifier) async =>
+      _call<FfiQrPoll>('qrLoginPoll', [qrId, verifier]);
+
+  @override
+  Future<FfiQrExchangeResult> qrLoginExchange(
+    String qrId,
+    String verifier,
+    String deviceId,
+    String platform,
+    String userAgent,
+  ) async =>
+      _call<FfiQrExchangeResult>(
+        'qrLoginExchange',
+        [qrId, verifier, deviceId, platform, userAgent],
+      );
+
+  @override
   void close() => _worker.shutdown();
 }
 
@@ -426,6 +728,9 @@ String describeError(Object error) {
   }
   if (error is WxlikeErrorExceptionPermission) {
     return '没有权限：${error.detail}';
+  }
+  if (error is WxlikeErrorExceptionNotImplemented) {
+    return '该能力尚未接通：${error.detail}';
   }
   if (error is WxlikeErrorExceptionUnexpected) {
     return '出错了：${error.detail}';

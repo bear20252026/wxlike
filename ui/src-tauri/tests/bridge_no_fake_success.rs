@@ -17,11 +17,12 @@
 //! 2. `identity.session.logout` / `identity.qr_login.switch_account`：必须真的调
 //!    `POST /api/logout`，并且**回查**旧凭据再打 `/api/me` 拿到 401 才算撤销；
 //!    撤销没生效时本地会话原样保留（抹掉一张还生效的凭据只会让人失去重试机会）。
-//! 3. `media.upload.cancel`：`upload_id` 缺失/空白/不在表里一律 `VALIDATION`（旧写法
-//!    `unwrap_or_default()` 拿到空串、`remove("")` 必然落空却照样回成功）；真的取消
-//!    只丢本地记账，服务端没有可通知的分片会话，所以如实回
-//!    `local_only: true / server_notified: false`，不再冒充 `cancelled: true`——
-//!    并用"取消后 complete 必须失败"证明本地记账真的丢了。
+//! 3. `media.upload.begin/part/complete/cancel` 已改为真实转发到
+//!    `/api/v1/uploads`：缺/空/非字符串 `upload_id` 在发 HTTP 前一律 `VALIDATION`；
+//!    未知会话的 cancel/part/complete 撞服务端 404 → `VALIDATION`（不是本地成功）；
+//!    cancel 走 `POST /api/v1/uploads/{id}/cancel` 并回服务端 `status:"canceled"`，
+//!    不再有 `local_only/server_notified:false` 假回执；取消后 complete 撞 410 →
+//!    `CONFLICT`，重复 cancel 幂等返回同一 canceled 会话。
 //! 4. `AppState::login/register`：响应 2xx 但没有 `token` 时报错，不存 `Some("")`
 //!    ——空 bearer 之后的现象是远程 401/超时，栈里查不到"登录其实没拿到凭据"。
 //!
@@ -754,79 +755,106 @@ async fn blank_ticket_id_never_becomes_the_revoke_target() {
 // 台账第 3 条：media.upload.cancel 不许把"没删掉"报成"已取消"
 // ---------------------------------------------------------------------------
 
-/// 缺 `upload_id`：VALIDATION。这一步必须发生在任何本地写入/删除之前，
-/// 所以拿死端口当服务端也能验——真发了 HTTP 才是问题。
+/// 缺 `upload_id`：VALIDATION。这一步必须发生在任何 HTTP 之前，
+/// 所以拿死端口当服务端也能验——真发了 HTTP 才会折成 OFFLINE/INTERNAL。
+/// cancel/part/complete 三条上传面共用同一道入参闸（part/complete 也先取 upload_id）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn media_upload_cancel_requires_an_upload_id() {
     let (app, handle) = boot();
     app.manage(AppState::new("http://127.0.0.1:1"));
 
+    let actions = [
+        "media.upload.cancel",
+        "media.upload.part",
+        "media.upload.complete",
+    ];
     let cases = [
         ("参数整个没给", json!({})),
         ("空串", json!({ "upload_id": "" })),
         ("全空白", json!({ "upload_id": "   " })),
         ("不是字符串", json!({ "upload_id": 42 })),
     ];
-    for (what, params) in cases {
-        let reply = call(&handle, "media.upload.cancel", params);
-        error(
-            &reply,
-            &format!("缺 upload_id 的取消（{what}）"),
-            "VALIDATION",
-        );
+    for action in actions {
+        for (what, params) in &cases {
+            let reply = call(&handle, action, params.clone());
+            error(
+                &reply,
+                &format!("{action} 缺 upload_id（{what}）"),
+                "VALIDATION",
+            );
+            let text = reply.to_string();
+            assert!(
+                !text.contains("cancelled") && !text.contains("media_id"),
+                "{action}（{what}）：入参校验失败不许带假成功字段：{reply}"
+            );
+        }
+    }
+}
+
+/// 服务端根本没有这张会话：cancel/part/complete 都必须撞服务端 404 并映射成
+/// VALIDATION，不许在本地"remove 落空照样回成功"，也不许返回假 media_id/分片进度。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_an_unknown_upload_is_an_error_not_a_cancelled_receipt() {
+    let (http, _quic, _platform) = stack().await;
+    let (_app, handle, _token) = signed_in(&http, "q_unknown_media");
+
+    // (action, params, 说明)：三条上传面在未知 upload_id 上都要走服务端 404。
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "media.upload.cancel",
+            json!({ "upload_id": "up-unknown-cancel-0001" }),
+            "取消不存在的上传",
+        ),
+        (
+            "media.upload.part",
+            json!({
+                "upload_id": "up-unknown-part-0002",
+                "offset": 0,
+                "length": 1,
+                "data_base64": "eA=="
+            }),
+            "给不存在的上传分片",
+        ),
+        (
+            "media.upload.complete",
+            json!({ "upload_id": "up-unknown-complete-0003" }),
+            "完成不存在的上传",
+        ),
+    ];
+    for (action, params, what) in cases {
+        let reply = call(&handle, action, params);
+        let err = error(&reply, what, "VALIDATION");
         assert!(
-            !reply.to_string().contains("cancelled"),
-            "{what}：旧写法就是在这里回 cancelled:true：{reply}"
+            err["message"].as_str().unwrap_or_default().contains("404"),
+            "{what}：应钉住服务端 404 映射，实际：{reply}"
+        );
+        let text = reply.to_string();
+        assert!(
+            !text.contains("local_only") && !text.contains("\"media_id\""),
+            "{what}：未知会话不许回本地假回执/假 media_id：{reply}"
         );
     }
 }
 
-/// 表里根本没有这张会话：报错，不许"remove 落空照样回成功"。
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cancelling_an_unknown_upload_is_an_error_not_a_cancelled_receipt() {
-    let (app, handle) = boot();
-    app.manage(AppState::new("http://127.0.0.1:1"));
-
-    let reply = call(
-        &handle,
-        "media.upload.cancel",
-        json!({ "upload_id": "up-does-not-exist" }),
-    );
-    let err = error(&reply, "取消一张不存在的上传", "VALIDATION");
-    assert!(
-        err["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("up-does-not-exist"),
-        "要点名是哪张会话：{reply}"
-    );
-    assert!(!reply.to_string().contains("cancelled"), "{reply}");
-}
-
-/// 真的取消：只丢本地分片记账。判据有两半——回执必须写清 `local_only` /
-/// `server_notified: false`（不许冒充"已取消上传"），并且**取消之后 complete
-/// 必须失败**，证明表里那条会话真的没了，不是只回了个好看的信封。
+/// 真实取消：begin 拿到服务端 upload_id，cancel 转发到
+/// `POST /api/v1/uploads/{id}/cancel`，回执是服务端会话（`status:"canceled"`），
+/// 不再有 `local_only/server_notified` 本地假字段。判据有三：
+/// 1) cancel 成功且回显同一 upload_id + `canceled` 状态；
+/// 2) 取消后 complete 被服务端拒绝（410 → CONFLICT），证明会话在服务端真的关了；
+/// 3) 重复 cancel 幂等成功（服务端对已 canceled 会话原样返回，不报错）。
 // 环境变量是进程级的：这条用例整测试体持锁串行化，跨 await 持锁是刻意的
 // （与 `core_bridge_e2e.rs` 同一口径）。
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn media_upload_cancel_drops_the_local_session_and_says_local_only() {
+async fn media_upload_cancel_forwards_to_server_and_reports_canceled_session() {
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (http, _quic, _platform) = stack().await;
     std::env::set_var("WXLIKE_DATA_DIR", fresh_data_dir("upload_cancel"));
-    let (app, handle) = boot();
-    app.manage(AppState::new(&http));
+    let (_app, handle, _token) = signed_in(&http, "q_upload_cancel");
 
-    // 分片记账只在登录之后才开得了：begin 认的是桥内的会话投影。
-    let login = call(
-        &handle,
-        "identity.session.register",
-        json!({ "username": "q_upload", "password": "pw-pass", "name": "q_upload" }),
-    );
-    ok_data(&login, "注册并打开会话（media 记账的前置）");
-
+    // begin 走真实 POST /api/v1/uploads：回服务端签发的 upload_id 与分片大小。
     let begun = call(
         &handle,
         "media.upload.begin",
@@ -836,44 +864,55 @@ async fn media_upload_cancel_drops_the_local_session_and_says_local_only() {
     let upload_id = begin["upload_id"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| panic!("begin 没给 upload_id：{begin}"))
+        .unwrap_or_else(|| panic!("begin 没给服务端 upload_id：{begin}"))
         .to_string();
+    assert!(
+        begin["chunk_size"].as_u64().unwrap_or(0) > 0,
+        "begin 应回服务端 chunk_size：{begin}"
+    );
+    assert_eq!(begin["declared_size"], json!(4), "{begin}");
 
+    // cancel 走真实服务端：回执是 UploadSession，状态 canceled，且不许再有本地假字段。
     let reply = call(
         &handle,
         "media.upload.cancel",
         json!({ "upload_id": upload_id.clone() }),
     );
     let data = ok_data(&reply, "取消上传");
-    assert_eq!(data["local_only"], json!(true), "{reply}");
-    assert_eq!(data["server_notified"], json!(false), "{reply}");
-    assert_eq!(data["local_bookkeeping_dropped"], json!(true), "{reply}");
     assert_eq!(data["upload_id"], json!(upload_id), "{reply}");
+    assert_eq!(data["status"], json!("canceled"), "{reply}");
     assert!(
-        !reply.to_string().contains("cancelled"),
-        "不许再回一个含糊的 cancelled:true：{reply}"
+        data.get("local_only").is_none()
+            && data.get("server_notified").is_none()
+            && data.get("local_bookkeeping_dropped").is_none(),
+        "真实转发后不该再有本地记账假回执字段：{reply}"
     );
 
-    // 取消到底生效没有，看这张表：complete 必须再也找不到这条会话。
-    error(
-        &call(
-            &handle,
-            "media.upload.complete",
-            json!({ "upload_id": upload_id.clone() }),
-        ),
-        "取消之后再提交",
-        "VALIDATION",
+    // 取消在服务端生效：complete 撞 410（会话已关闭）→ 桥映射 CONFLICT，不许成功出 media_id。
+    let after_cancel = call(
+        &handle,
+        "media.upload.complete",
+        json!({ "upload_id": upload_id.clone() }),
     );
-    // 同一张会话也不许被取消第二次（"已经没了"不是"又取消了一次"）。
-    error(
-        &call(
-            &handle,
-            "media.upload.cancel",
-            json!({ "upload_id": upload_id }),
-        ),
-        "重复取消同一条上传",
-        "VALIDATION",
+    let err = error(&after_cancel, "取消之后再 complete", "CONFLICT");
+    assert!(
+        err["message"].as_str().unwrap_or_default().contains("410"),
+        "应钉住服务端 410 Gone 映射：{after_cancel}"
     );
+    assert!(
+        !after_cancel.to_string().contains("media_id"),
+        "取消后 complete 不许伪造 media_id：{after_cancel}"
+    );
+
+    // 重复取消：服务端对已 canceled 会话幂等返回 200（不是"又取消一次"的错误）。
+    let repeat = call(
+        &handle,
+        "media.upload.cancel",
+        json!({ "upload_id": upload_id }),
+    );
+    let repeat_data = ok_data(&repeat, "重复取消同一条上传");
+    assert_eq!(repeat_data["status"], json!("canceled"), "{repeat}");
+
     std::env::remove_var("WXLIKE_DATA_DIR");
 }
 

@@ -130,11 +130,18 @@ fn status_error(status: http::StatusCode, value: Value, path: &str) -> BridgeErr
         .unwrap_or("服务端拒绝了该请求");
     let message = format!("{reason}（{path} → {status}）");
     match status.as_u16() {
+        // 400 客户端请求非法（含分片摘要不符/参数错）、413 超限（分片/对象过大）：
+        // 桥没有独立的 PayloadTooLarge 变体，统一归 VALIDATION 这一档 4xx。
+        400 | 413 => BridgeError::Validation(message),
         401 => BridgeError::Unauth(message),
         403 => BridgeError::Forbidden(message),
         404 => BridgeError::Validation(message),
         409 => BridgeError::Conflict(message),
+        // 410 Gone：上传会话已取消/过期，再 complete 属于状态冲突（不是服务端故障）。
+        410 => BridgeError::Conflict(message),
         429 => BridgeError::RateLimited(message),
+        // 501 是"服务端明确没实现"，透传 NOT_IMPLEMENTED，不要折成依赖不可用。
+        501 => BridgeError::NotImpl(message),
         _ if status.is_server_error() => BridgeError::Dependency(message),
         _ => BridgeError::Other(message),
     }

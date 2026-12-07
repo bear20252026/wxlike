@@ -43,6 +43,14 @@ pub enum WxlikeError {
     /// 已经销毁的句柄"（那是生命周期 bug）和"这次调用失败了"。
     #[error("disposed: {detail}")]
     Disposed { detail: String },
+    /// 该能力在共享 core（`crates/client` / `crates/ffi`）里**尚未实现**。
+    ///
+    /// 与 `Unexpected` 分开：这是"明确的缺口 + 原因"（例如分片上传没有字节
+    /// 发送通道），调用方据此显示"待核心补齐"，而不是当成服务端 5xx 去重试，
+    /// 更不能返回假 id / 假回执冒充成功。`detail` 必须写清缺哪个底层符号、
+    /// 补在哪一层。
+    #[error("not_implemented: {detail}")]
+    NotImplemented { detail: String },
 }
 
 impl WxlikeError {
@@ -85,6 +93,13 @@ impl WxlikeError {
     pub fn disposed() -> Self {
         Self::Disposed {
             detail: "CoreHandle 已销毁".to_string(),
+        }
+    }
+
+    /// 能力尚未实现（明确缺口，非瞬时故障，不应自动重试）。
+    pub fn not_implemented(detail: impl Into<String>) -> Self {
+        Self::NotImplemented {
+            detail: detail.into(),
         }
     }
 

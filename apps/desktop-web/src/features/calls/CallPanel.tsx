@@ -9,6 +9,7 @@ import { CallApi } from "./api";
 import { CallSession, describeCallError, type CallSnapshot } from "./session";
 import type { CallPorts } from "./model";
 import { platform } from "../../lib/platform";
+import { useResumeOnReconnect } from "../../shell/resume-registry";
 import { Banner, GhostButton, PrimaryButton } from "../content/ui";
 
 const DEFAULT_PORTS = new CallApi();
@@ -37,6 +38,20 @@ export function CallPanel({ conv, ports = DEFAULT_PORTS }: { conv: string; ports
   // Leaving the page must not leak the camera/mic or keep the room occupied:
   // hang up on unmount (idempotent — a finished session is a no-op).
   useEffect(() => () => void session.hangup("local-hangup"), [session]);
+
+  // 重连 resume：仅在已有活跃通话（ringing/connecting/connected）时补拉 call.state
+  // 并合并进会话；idle/ended 直接跳过，绝不凭空发起通话。失败落到面板内错误 Banner。
+  useResumeOnReconnect("call-panel", async () => {
+    const phase = session.snapshot.phase;
+    if (phase === "idle" || phase === "ended") return;
+    try {
+      const remote = await ports.state(conv);
+      session.applyState(remote);
+      setSnap((prev) => (prev.error ? { ...prev, error: undefined } : prev));
+    } catch (err) {
+      setSnap((prev) => ({ ...prev, error: describeCallError(err) }));
+    }
+  });
 
   const dial = async () => {
     if (busy) return;

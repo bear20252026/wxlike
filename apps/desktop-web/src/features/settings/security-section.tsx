@@ -6,6 +6,7 @@ import { useApp, useAppState, useCoreAction, useToast } from "../../shell/store"
 import { useAsync, usePending } from "../../shell/hooks";
 import { formatBytes } from "../chat/upload";
 import { Button, ConfirmDialog, InlineError, Spinner, TextField } from "../../shell/ui";
+import { lockedPlatformDeny } from "../shared/lock-guard";
 
 interface SecretsStatus {
   locked: boolean;
@@ -85,6 +86,11 @@ export function SecuritySection() {
   };
 
   const createBackup = async () => {
+    const denySave = lockedPlatformDeny(ACTIONS.platformFileSave);
+    if (denySave) {
+      toast(denySave, "error");
+      return;
+    }
     const response = await dispatch<{ info: BackupInfo; base64: string }>(ACTIONS.backupCreate, {}, {
       idempotencyKey: `backup-create:${new Date().toISOString().slice(0, 10)}`,
     });
@@ -104,6 +110,11 @@ export function SecuritySection() {
   };
 
   const pickBackup = async () => {
+    const denyPick = lockedPlatformDeny(ACTIONS.platformFilePick);
+    if (denyPick) {
+      toast(denyPick, "error");
+      return;
+    }
     const picked = await platform.files.open({ accept: ".json,application/json" });
     if (!picked.ok) {
       if (picked.code !== "CANCELLED") toast(picked.message, "error");

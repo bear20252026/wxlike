@@ -1,0 +1,61 @@
+# G01-03（#102 SEAM）E 段闭环记录：packages/wasm-client 构建/加载脚本化。
+#
+# 本文件记录 E 段实际落地的可执行闭环，以及仍需浏览器/真实服务的验收阻塞。
+# 不把 headless 加载冒烟表述为"浏览器双账号闭环已完成"。
+request_id: G01-03-E-SEGMENT
+card: G01-03
+issue: 102
+group_issue: 81
+status: headless-load-closed-browser-acceptance-blocked
+owner: G01
+updated: 2026-12-06
+
+delivered:
+  - id: WASM-BUILD-RUNNER
+    item: tools/wasm-client/build.sh + ci/run-wasm-client.sh --build
+    detail: >-
+      预检 cargo/rustc/wasm-pack 与 wasm32-unknown-unknown target（缺则 exit 3
+      fail-with-reason），调用既有 scripts/build-wasm.sh（wasm-pack build
+      crates/client-web --target web --out-dir packages/wasm-client --release），
+      构建后自动跑 headless 冒烟；构建失败/产物缺失非零退出，不返回假成功。
+  - id: WASM-HEADLESS-SMOKE
+    item: tools/wasm-client/smoke.mjs（Node 内置 WebAssembly，不依赖浏览器）
+    detail: >-
+      校验 package.json main/types/files、wasm magic(\0asm) 与非空、JS glue 可导入、
+      initSync({module:bytes}) 实例化成功、WxlikeCore.new 与 8 个核心方法、
+      WxlikeSubscription 导出面完整。退出码 0 通过 / 1 实例化失败 / 2 产物缺失 /
+      3 --runtime 缺浏览器 API（NOT_RUN）。
+  - id: WASM-CI-ENTRY
+    item: ci/run-wasm-client.sh
+    detail: 默认对现有产物跑冒烟；--build 重建；--runtime 运行时探针；--help。
+
+what_headless_smoke_proves:
+  - 产物二进制合法且可被 JS 运行时实例化（导入解析满足）；
+  - 导出的类/方法形状与 packages/wasm-client/wxlike-core.d.ts 一致；
+  - 包描述与落盘文件一致，不存在"package.json 指向空/缺失产物"的假成功。
+
+remaining_blocker:
+  id: G01-03-BROWSER-DUAL-ACCOUNT-ACCEPTANCE
+  title: 真实浏览器内 WASM 网页可运行闭环（C6b wasm-browser + G10 消费）
+  why_blocked: >-
+    headless Node 冒烟不提供 IndexedDB / fetch / WebSocket / WebCrypto / Web Locks，
+    WxlikeCore.new(baseUrl) 依赖 IndexedDB 本地库与租约；双账号实时消息、
+    离线 outbox 重放、订阅回调、shutdown 释放等必须在 headless Chrome/Chromium
+    与真实 wxlike-server 上验证。本轮环境无浏览器自动化依赖与运行中的服务端。
+  exact_missing:
+    - headless Chromium + wasm-pack test --headless（或 Playwright/Puppeteer）依赖；
+    - 可启动的 wxlike-server（target/debug/wxlike-server 或 docker compose）与测试账号；
+    - 浏览器侧 IndexedDB 持久化与 Web Locks 租约的自动化断言；
+    - 双账号消息/已读/撤回/重连的 e2e 用例（tests/e2e 目前以 Tauri 原生桥为主）；
+    - G10 桌面端/网页消费方接入 packages/wasm-client 的真实页面（G01-03-R2 已登记
+      wasm-browser job 与 client-web 源码，但 desktop-web 打包入口仍需接线）。
+  how_to_verify_when_unblocked:
+    - bash ci/run-wasm-client.sh --build
+    - node tools/wasm-client/smoke.mjs --runtime --base-url http://127.0.0.1:8099  # 需 Node 提供 IndexedDB 或改浏览器 runner
+    - wasm-pack test --headless --chrome crates/client-web
+    - 启动 server 后跑 tests/e2e 双账号套件（见 ci/run-e2e-local.sh）
+
+honesty_note: >-
+  progress-snapshot.json 中 G01-03 维持 SEAM/PARTIAL：E 段关闭的是"构建/加载脚本化
+  与产物完整性"，浏览器双账号验收与 desktop-web 打包接线仍按上述阻塞项跟踪，
+  不得把 Node 加载冒烟等同于网页端可运行验收。

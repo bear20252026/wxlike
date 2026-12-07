@@ -59,6 +59,12 @@ pub enum PlatformError {
     Conflict(String),
     #[error("missing or invalid credentials")]
     Unauthorized,
+    /// 刷新令牌重放（旧 refresh 被二次使用 / 并发抢用失败）：已在事务内吊销整条
+    /// sid 链（`identity_refresh.revoked_at` + 平台 `sessions` 按 `user_id + sid`
+    /// 删除）。与泛化 [`PlatformError::Unauthorized`] 区分，供 adminx / server 精确
+    /// 分流（重放是安全事件，客户端必须重新登录，而不是简单重试）。
+    #[error("refresh token replay detected: {sid}")]
+    RefreshReplayed { sid: String },
     #[error("not permitted")]
     Forbidden,
     #[error("payload too large")]
@@ -123,6 +129,8 @@ impl PlatformError {
             // 靠 `code` 分。
             PlatformError::Conflict(_) | PlatformError::Blocked(_) => StatusCode::CONFLICT,
             PlatformError::Unauthorized => StatusCode::UNAUTHORIZED,
+            // 重放的 refresh 凭据已失效：按 401 处理（adminx 可据变体单独记安全事件）。
+            PlatformError::RefreshReplayed { .. } => StatusCode::UNAUTHORIZED,
             // 403 也有两种：登录了但没权限 / 管理面未启用。
             PlatformError::Forbidden | PlatformError::AdminRequired => StatusCode::FORBIDDEN,
             PlatformError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -154,6 +162,9 @@ impl From<PlatformError> for DomainError {
                 DomainError::conflict(format!("already exists: {reason}"))
             }
             PlatformError::Unauthorized => DomainError::unauthorized("unauthorized"),
+            PlatformError::RefreshReplayed { .. } => {
+                DomainError::unauthorized("refresh token replay detected")
+            }
             PlatformError::Forbidden => DomainError::forbidden("not permitted"),
             // 413 / 428 必须落到**不可重试**的变体（`is_retryable()` 为假）：
             // 同样的请求体再发一次还是太大，人机验证也不会因为重发而消失。
@@ -212,6 +223,10 @@ mod tests {
             (PlatformError::Mail("down".into()), "internal"),
             (PlatformError::Conflict("dup".into()), "conflict"),
             (PlatformError::Unauthorized, "unauthorized"),
+            (
+                PlatformError::RefreshReplayed { sid: "s".into() },
+                "unauthorized",
+            ),
             (PlatformError::Forbidden, "forbidden"),
             (PlatformError::PayloadTooLarge, "payload_too_large"),
             (

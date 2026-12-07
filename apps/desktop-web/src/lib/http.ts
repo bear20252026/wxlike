@@ -129,10 +129,12 @@ export function isCoreOnlyPath(path: string): boolean {
 export type Json = Record<string, unknown>;
 
 export function baseUrl(): string {
-  if (typeof localStorage === "undefined") return "http://127.0.0.1:8099";
+  // 遗留 fetch 出口的兜底：浏览器环境用同源相对地址；非浏览器（node 测试）
+  // 返回空串，绝不写死某个本地端口（桌面端服务器地址由 app.server.config.* 走桥持久化）。
+  if (typeof localStorage === "undefined") return "";
   const stored = localStorage.getItem(KEY_BASE);
   if (stored) return stored.replace(/\/+$/, "");
-  if (typeof location === "undefined") return "http://127.0.0.1:8099";
+  if (typeof location === "undefined") return "";
   return `${location.protocol}//${location.host}`;
 }
 

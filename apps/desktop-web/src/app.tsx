@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
+import { Clapperboard, History, Radio, ScanSearch } from "lucide-react";
 import { selectCore, type CoreSelection } from "./shell/adapters";
 import { detectPlatform } from "./shell/platform/detect";
 import type { PlatformPort } from "./shell/platform/port";
 import type { ChatMessage } from "./shell/models";
 import { AppProvider, useApp, useAppState, useToast } from "./shell/store";
+import { injectDomainDispatchers } from "./shell/domain-injection";
 import { guardedRoute, useRoute, type Route } from "./shell/router";
 import { RAIL_ITEMS, ShellFrame, routeTitle, useThemeSync } from "./shell/app-shell";
+import { ServerSetupGuide } from "./shell/server-setup";
 import { ErrorState, LoadingState, Toasts } from "./shell/ui";
 import { LoginPage } from "./features/auth/login-page";
 import { QrLoginPage } from "./features/auth/qr-login-page";
@@ -18,6 +21,7 @@ import { GroupPage } from "./features/contacts/group-page";
 import { SearchPage } from "./features/search/search-page";
 import { SearchOverlay } from "./features/search/search-overlay";
 import { SettingsPage } from "./features/settings/settings-page";
+import { ServerSettingsPage } from "./features/settings/server-settings-page";
 import { AboutPage } from "./features/settings/about-page";
 import { ChannelsPage } from "./features/video/ChannelsPage";
 import { VideoApi } from "./features/video/api";
@@ -32,6 +36,10 @@ import { FavoritesPage } from "./features/content/FavoritesPage";
 import { StickerPanel } from "./features/content/StickerPanel";
 import { ContentApi } from "./features/content/api";
 import { CallPanel } from "./features/calls/CallPanel";
+import { CallRecordsPage } from "./features/calls/CallRecordsPage";
+import { LiveWatchPage } from "./features/calls/LiveWatchPage";
+import { UnifiedSearchPage } from "./features/search/UnifiedSearchPage";
+import { VideoFeedPage } from "./features/content/VideoFeedPage";
 import { navigate } from "./shell/router";
 import { DOMAIN_BY_ROUTE, type DomainStatus } from "./lib/domain-registry";
 
@@ -85,6 +93,17 @@ const DISCOVER_LINKS: Array<{ route: Route; label: string; icon: string }> = [
   { route: { id: "stickers" }, label: "表情", icon: "😀" },
 ];
 
+/**
+ * 第八轮 W1：各域代理新交付、但未进旧 emoji 九宫格的主页面入口。
+ * 图标统一用现有 lucide 风格（与 shell 导航一致），路由在 shell/router.tsx 登记。
+ */
+const MORE_DISCOVER_LINKS: Array<{ route: Route; label: string; icon: typeof History }> = [
+  { route: { id: "unified_search" }, label: "统一搜索", icon: ScanSearch },
+  { route: { id: "video_feed" }, label: "视频动态", icon: Clapperboard },
+  { route: { id: "call_records" }, label: "通话记录", icon: History },
+  { route: { id: "call_live" }, label: "直播观看", icon: Radio },
+];
+
 function DiscoverPage() {
   return (
     <div className="mx-auto flex h-full w-full max-w-2xl flex-col gap-3 overflow-y-auto p-4">
@@ -99,6 +118,20 @@ function DiscoverPage() {
           >
             <p className="text-2xl">{item.icon}</p>
             <p className="mt-1 truncate text-xs text-zinc-700">{item.label}</p>
+          </button>
+        ))}
+      </section>
+      <section aria-label="更多域页面" className="grid grid-cols-4 gap-2" data-testid="discover-more-links">
+        {MORE_DISCOVER_LINKS.map((item) => (
+          <button
+            key={item.route.id}
+            type="button"
+            onClick={() => navigate(item.route)}
+            data-testid={`discover-more-${item.route.id}`}
+            className="flex flex-col items-center gap-1 rounded-xl border border-zinc-200 bg-white px-2 py-3 text-center transition hover:border-emerald-300 hover:bg-emerald-50"
+          >
+            <item.icon size={18} className="text-emerald-600" />
+            <span className="truncate text-[11px] text-zinc-700">{item.label}</span>
           </button>
         ))}
       </section>
@@ -122,6 +155,26 @@ function CallsPage({ convId }: { convId?: string }) {
           className="mt-1 w-full rounded-lg border border-zinc-200 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
         />
       </label>
+      <div className="flex gap-2" data-testid="calls-sub-links">
+        <button
+          type="button"
+          onClick={() => navigate({ id: "call_records" })}
+          data-testid="calls-link-records"
+          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-700 transition hover:border-emerald-300 hover:bg-emerald-50"
+        >
+          <History size={13} />
+          通话记录
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ id: "call_live" })}
+          data-testid="calls-link-live"
+          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-700 transition hover:border-emerald-300 hover:bg-emerald-50"
+        >
+          <Radio size={13} />
+          直播观看
+        </button>
+      </div>
       {roomId ? <CallPanel conv={roomId} /> : null}
     </div>
   );
@@ -155,6 +208,8 @@ function PageContent({ route }: { route: Route }) {
       return <SearchPage key={route.query} initialQuery={route.query} />;
     case "settings":
       return <SettingsPage />;
+    case "server_settings":
+      return <ServerSettingsPage onClose={() => navigate({ id: "settings" })} />;
     case "about":
       return <AboutPage />;
     case "video":
@@ -179,6 +234,14 @@ function PageContent({ route }: { route: Route }) {
       return <CallsPage />;
     case "call":
       return <CallsPage convId={route.convId} />;
+    case "call_records":
+      return <CallRecordsPage />;
+    case "call_live":
+      return <LiveWatchPage />;
+    case "unified_search":
+      return <UnifiedSearchPage />;
+    case "video_feed":
+      return <VideoFeedPage />;
     case "login":
     case "qr_login":
     case "lock":
@@ -279,6 +342,8 @@ function AppView() {
   const target = guardedRoute(route, state.session);
   const authenticated = state.session.phase === "authenticated";
   const preview = state.preferences?.notification_preview ?? true;
+  // 平台能力异步探测：store 快照落地后用派生值，未落地前退回端口同步缓存（全 false）。
+  const caps = state.platformCapabilities ?? platform.capabilities();
 
   useThemeSync();
 
@@ -322,7 +387,7 @@ function AppView() {
   }, [authenticated]);
 
   useEffect(() => {
-    if (!authenticated || !platform.capabilities().global_shortcuts.supported) return;
+    if (!authenticated || !caps.global_shortcuts.supported) return;
     let disposed = false;
     void platform.shortcuts
       .register("CommandOrControl+K", () => setSearchOpen(true))
@@ -333,7 +398,7 @@ function AppView() {
       disposed = true;
       void platform.shortcuts.unregister("CommandOrControl+K");
     };
-  }, [authenticated, platform, toast]);
+  }, [authenticated, platform, toast, caps]);
 
   /** Incoming messages notify only when the window is not in the foreground. */
   useEffect(() => {
@@ -354,10 +419,31 @@ function AppView() {
     return unsubscribe;
   }, [authenticated, core, platform, preview]);
 
+  /**
+   * 第八轮 W1：核心就绪、core 身份切换或断线重连（connectionEpoch 变化）后，把各域
+   * setXDispatcher 式全局注入点重注到当前 CoreHandle。单域失败不阻断界面，但必须真实
+   * 记录：console.error 留痕 + 一次醒目 error toast（不静默、不伪装成功）。
+   * calls/mini/chat 无全局 setter，页面经 useCoreAction() 自取，不在此列。
+   */
   useEffect(() => {
-    if (!authenticated || !platform.capabilities().tray.supported) return;
+    const result = injectDomainDispatchers(core);
+    if (result.errors.length > 0) {
+      console.error("[domain-injection] 部分域 dispatcher 注入失败", result.errors);
+      for (const failure of result.errors) {
+        toast(`域 dispatcher 注入失败（${failure.domain}）：${failure.message}`, "error");
+      }
+    }
+  }, [core, state.connectionEpoch, toast]);
+
+  useEffect(() => {
+    if (!authenticated || !caps.tray.supported) return;
     void platform.tray.setBadge(state.unreadTotal);
-  }, [authenticated, platform, state.unreadTotal]);
+  }, [authenticated, platform, state.unreadTotal, caps]);
+
+  // 首启服务器引导优先于一切会话屏：source=="default" 且连不上时由 bootstrap 置位。
+  if (state.serverSetupRequired) {
+    return <ServerSetupGuide />;
+  }
 
   if (!state.bootstrapped || state.session.phase === "loading" || state.session.phase === "restoring") {
     return <SessionSplash />;
@@ -408,6 +494,53 @@ function AppView() {
   );
 }
 
+/**
+ * 锁定态 FORBIDDEN 提示条：shell 只负责状态与“前往解锁”入口，
+ * 点击跳到既有 #/lock（由 features/auth/lock-screen.tsx 渲染），不在 shell 重画锁屏。
+ */
+function LockPromptHost() {
+  const state = useAppState();
+  const { store } = useApp();
+  const { go } = useRoute();
+  const prompt = state.lockPrompt;
+
+  useEffect(() => {
+    // 解锁成功（投影回到 authenticated）后清掉提示，避免残留。
+    if (state.session.phase === "authenticated" && state.lockPrompt) store.clearLockPrompt();
+  }, [state.session.phase, state.lockPrompt, store]);
+
+  if (!prompt) return null;
+  return (
+    <div
+      role="alertdialog"
+      aria-label="锁定提示"
+      data-testid="lock-prompt"
+      className="fixed inset-x-0 top-0 z-[60] flex items-center gap-3 border-b border-amber-300 bg-amber-50 px-4 py-2 text-[12px] text-amber-900 shadow-sm"
+    >
+      <span className="flex-1">
+        {prompt.message || "当前处于锁定状态，该操作不可用。"}
+        {prompt.actionId ? <span className="ml-1 text-amber-700">（{prompt.actionId}）</span> : null}
+      </span>
+      <button
+        type="button"
+        data-testid="lock-prompt-unlock"
+        className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-amber-700"
+        onClick={() => go({ id: "lock" })}
+      >
+        前往解锁
+      </button>
+      <button
+        type="button"
+        data-testid="lock-prompt-dismiss"
+        className="rounded-md px-2 py-1 text-[11px] text-amber-800 hover:bg-amber-100"
+        onClick={() => store.clearLockPrompt()}
+      >
+        关闭
+      </button>
+    </div>
+  );
+}
+
 export function App({
   selection,
   platform,
@@ -416,7 +549,9 @@ export function App({
   platform?: PlatformPort;
 } = {}) {
   const [coreSelection, setCoreSelection] = useState<CoreSelection | null>(selection ?? null);
-  const [platformPort] = useState(() => platform ?? detectPlatform());
+  // 平台端口依赖核心句柄：Tauri 下必须用 core_dispatch 走桥，不能在核心就绪前
+  // 用无 core 的占位实现。测试/预览显式传入 platform 时直接使用。
+  const [platformPort, setPlatformPort] = useState<PlatformPort | null>(() => platform ?? null);
 
   // 生产 Web 的核心是异步加载的（wasm import + init + 打开 IndexedDB）；
   // 显式传入 selection 的宿主（测试 / 预览）直接同步可用。
@@ -433,7 +568,12 @@ export function App({
     };
   }, [selection]);
 
-  if (!coreSelection) {
+  useEffect(() => {
+    if (platform) return;
+    if (coreSelection) setPlatformPort(detectPlatform(coreSelection.core));
+  }, [platform, coreSelection]);
+
+  if (!coreSelection || !platformPort) {
     return <LoadingState label="正在加载本地核心…" />;
   }
 
@@ -446,6 +586,7 @@ export function App({
       note={coreSelection.note}
     >
       <AppView />
+      <LockPromptHost />
       <Toasts />
     </AppProvider>
   );

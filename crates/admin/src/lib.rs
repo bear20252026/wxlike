@@ -49,6 +49,10 @@
 //!     session_ttl_ms: 8 * 60 * 60 * 1000,
 //!     shutdown_grace: std::time::Duration::from_secs(10),
 //!     trust_proxy: false,
+//!     web_dir: None,
+//!     audience: "admin".to_string(),
+//!     registration_id: None,
+//!     platform_admin_user_id: None,
 //! };
 //! let app = wxlike_admin::App::open(&cfg)?.router();
 //! # let _ = app; Ok(()) }
@@ -96,8 +100,10 @@ pub mod g14;
 pub mod http;
 pub mod identity;
 pub mod jobs;
+pub mod mount;
 mod offload;
 pub mod privacy_port;
+pub mod platform_sessions;
 pub mod publishing;
 pub mod rbac;
 pub mod read;

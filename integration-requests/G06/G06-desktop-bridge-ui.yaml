@@ -1,0 +1,145 @@
+# G06 桌面端钱包/红包 UI + 桥碎片注册请求（R1 / W1）
+#
+# 目的：把 G06 商业域的桌面端闭环接到 core_dispatch。G06 代理已完成：
+#   - 桌面 UI：apps/desktop-web/src/features/commerce/actions.ts（44 个 commerce.* id）
+#              + g06-panels.tsx（充值提现/转账/红包/卡券票证/订单）
+#              + WalletPage.tsx 增量 tab；
+#   - 桥碎片（仅新建，未注册）：ui/src-tauri/src/core_bridge/domains/commerce.inc；
+#   - 服务端动作面已挂载：server/src/commerce_mount.rs（stack/mod.rs:232 已 assemble）。
+# 本 IR 只请求 R1/W1 做注册与组合根接线；G06 不代改 dispatch.inc / support_state.inc / shell/**。
+
+request: G06-desktop-bridge-ui
+card: G06-01..G06-05
+owner: G06
+to: [R1, W1]
+status: pending-registration
+branch: feat/G06-ledger-payments
+
+summary: >-
+  commerce.* 动作面在 Rust 域、服务端挂载与桌面 UI 三层均已就绪并通过
+  cargo check -p wxlike-commerce -p wxlike-ledger（exit 0）与 npx tsc --noEmit（exit 0）。
+  缺的是桥侧 include/路由/IMPLEMENTED 登记（R1）与 shell ACTIONS/dispatcher 注入（W1）。
+  注册前桌面新 tab 如实显示 NOT_IMPLEMENTED，不伪造数据；无真实支付供应商时桥显式回
+  「未接入支付渠道」，绝不回成功。
+
+code_paths:
+  - apps/desktop-web/src/features/commerce/actions.ts
+  - apps/desktop-web/src/features/commerce/g06-panels.tsx
+  - apps/desktop-web/src/features/commerce/WalletPage.tsx
+  - ui/src-tauri/src/core_bridge/domains/commerce.inc
+  - server/src/commerce_mount.rs
+  - server/src/stack/mod.rs
+  - docs/plan/commerce.md
+
+requests:
+  - id: REQ-R1-commerce-bridge-register
+    target: R1
+    action: >-
+      注册 commerce 桥碎片。三步：
+      (1) ui/src-tauri/src/core_bridge.rs 的 include 序列追加
+          include!("core_bridge/domains/commerce.inc");
+      (2) ui/src-tauri/src/core_bridge/dispatch.inc::route_for 增加
+          ("commerce", _) => commerce_router::<R>,
+      (3) ui/src-tauri/src/core_bridge/support_state.inc::IMPLEMENTED_ACTIONS
+          追加碎片末尾 COMMERCE_ACTIONS 的 44 个 commerce.* id。
+    handler: commerce_router::<R>
+    signature: >-
+      fn(&tauri::AppHandle<R>, &AppState, &CoreState, &CoreRequest)
+      -> Result<Value, BridgeError>  // 与 dispatch.inc Route<R> 一致
+    transport:
+      method: POST
+      path: /api/v1/commerce/actions/{suffix}
+      body: "CoreRequest.params 原样；idempotency_key 同时合并进 body 并由 call_platform 带 Idempotency-Key 头"
+      success: "动作 JSON 直接作为响应体（服务端 Json(value)，无 {ok,data} 外层）"
+      error: '{"error":"<LABEL>"}；PROVIDER_NOT_CONFIGURED/PROVIDER_UNAVAILABLE 由碎片翻成 NOT_IMPLEMENTED「未接入支付渠道」'
+    action_ids:
+      - commerce.balance.get
+      - commerce.statement.page
+      - commerce.payment.create
+      - commerce.payment.pay
+      - commerce.payment.get
+      - commerce.payment.qr.pay
+      - commerce.payment.refresh
+      - commerce.card.bind
+      - commerce.card.list
+      - commerce.card.unbind
+      - commerce.topup.create
+      - commerce.topup.get
+      - commerce.topup.confirm
+      - commerce.withdrawal.create
+      - commerce.withdrawal.get
+      - commerce.withdrawal.refresh
+      - commerce.refund.create
+      - commerce.refund.refresh
+      - commerce.reconcile.run
+      - commerce.reconcile.list
+      - commerce.reconcile.resolve
+      - commerce.transfer.prepare
+      - commerce.transfer.create
+      - commerce.transfer.accept
+      - commerce.transfer.reject
+      - commerce.transfer.expire
+      - commerce.transfer.get
+      - commerce.redpacket.create
+      - commerce.redpacket.claim
+      - commerce.redpacket.expire
+      - commerce.redpacket.get
+      - commerce.entitlement.rule.publish
+      - commerce.entitlement.issue
+      - commerce.entitlement.claim
+      - commerce.entitlement.get
+      - commerce.entitlement.token
+      - commerce.entitlement.redeem
+      - commerce.entitlement.barcode
+      - commerce.order.create
+      - commerce.order.pay
+      - commerce.order.fulfil
+      - commerce.order.cancel
+      - commerce.order.get
+      - commerce.order.payment
+    verify:
+      - "cargo check -p wxlike-ui（ui crate 包名 wxlike-ui）"
+      - "tests/catalog_drift.rs 校验 commerce_router 每条臂可从 route_for 到达"
+      - "未登录调用应被 require_session 拦在发请求之前（UNAUTHENTICATED）"
+
+  - id: REQ-W1-commerce-actions-and-dispatcher
+    target: W1
+    action: >-
+      在 apps/desktop-web/src/shell/core-contract.ts 的 ACTIONS 登记 44 个 commerce.*
+      （camelCase 键 → "commerce.*"，清单同 features/commerce/actions.ts 的 COMMERCE_ACTIONS）；
+      并在组合根（shell/store.tsx AppProvider 拿到 CoreHandle 后或 app.tsx 启动处）调用
+      setCommerceDispatcher(core)（从 features/commerce/actions.ts 导出）注入 core.dispatch。
+      本代理被禁止改 shell/**，故未代做。
+    shape:
+      register: "ACTIONS.commerceBalanceGet = \"commerce.balance.get\" 等 44 项"
+      inject: "setCommerceDispatcher(core)  // core: CoreHandle，Pick<\"dispatch\">"
+      request: "newRequest(actionId, params, idempotencyKey?)  // ActionId=string，已可编译"
+      response: "ActionResponse<T> = {ok:true,data:T} | {ok:false,error:DomainError}"
+    note: >-
+      若 W1 选择经 lib/core-transport.ts 回退本地 HTTP，需在 DOMAIN_REGISTRY 增加
+      /api/v1/commerce/actions → commerce.* 映射；推荐走 core_dispatch。
+
+  - id: REQ-G00-commerce-pg-migration
+    target: G00
+    action: >-
+      G06 SQLite schema（crates/features/commerce/src/schema.rs、crates/ledger/src/schema.rs）
+      已就绪；schema/proposals/G06/0001_ledger_commerce.sql 待分配正式 PG 迁移编号（G00-04）。
+      不阻塞本地 SQLite dev server。
+
+  - id: REQ-G16-live-payment-provider
+    target: G16
+    action: >-
+      接入持牌支付供应商 adapter（PaymentProvider: create_intent/pay/query_payment/refund/payout/statement）
+      与 webhook 密钥引用；当前 server/src/commerce_mount.rs::assemble 默认 SandboxProvider（仅本地/测试）。
+      Live 未配置时领域返回 ProviderNotConfigured，桥/UI 显式 NOT_IMPLEMENTED，禁止回成功。
+
+not_implemented:
+  - 真实支付/提现/退款通道（G16）
+  - PostgreSQL 正式迁移编号（G00-04）
+  - transfer.list / entitlement.list / order.list 列表动作（契约与 http.rs 暂缺，UI 仅支持按 ID 查询）
+  - 新 G06 面板的 vitest 组件用例（现有 19 个 commerce 测试全过，未改测试期望）
+
+self_check:
+  cargo_check: "cargo check -p wxlike-commerce -p wxlike-ledger => exit 0"
+  tsc: "npx tsc --noEmit => exit 0"
+  vitest: "npx vitest run src/features/commerce/commerce.test.tsx => 19/19 passed"

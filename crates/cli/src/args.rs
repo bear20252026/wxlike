@@ -82,6 +82,13 @@ pub struct Options {
     pub entry_id: Option<String>,
     /// 绝对截止时间（unix 毫秒）。过期就地拒绝，不发请求。
     pub deadline_ms: Option<i64>,
+    /// `--file <path>`：`media.upload.part` 的字节源 flag。
+    ///
+    /// 仅 `media.upload.part` 接受；其他命令收到会在执行期明确报错（不静默忽略）。
+    /// `-` 表示从 stdin 读原始字节。与 `--param file=` / `--param data_base64=`
+    /// 共存时 **flag 覆盖 param**；重复给 `--file` 以**最后出现的一次为准**
+    /// （与 `--server` 等标量 flag 一致）。
+    pub file: Option<String>,
 }
 
 /// 解析后的完整调用。
@@ -92,7 +99,7 @@ pub struct Invocation {
 }
 
 /// 带值的 flag：形态统一是 `--name value`。
-const VALUE_FLAGS: [&str; 13] = [
+const VALUE_FLAGS: [&str; 14] = [
     "--server",
     "--token",
     "--allow-conv",
@@ -106,6 +113,7 @@ const VALUE_FLAGS: [&str; 13] = [
     "--trace-id",
     "--entry-id",
     "--deadline-ms",
+    "--file",
 ];
 
 /// 一个位置参数被吃掉了几格，或者该收尾了。
@@ -194,6 +202,10 @@ impl Parser {
                 self.options.deadline_ms = Some(value.parse().map_err(|_| {
                     UsageError(format!("--deadline-ms 需要整数毫秒，收到 {value:?}"))
                 })?);
+            }
+            "--file" => {
+                // 标量覆盖：重复 `--file` 以最后出现的为准（见 Options.file 文档）。
+                self.options.file = Some(value.to_string());
             }
             _ => {
                 let (k, v) = value
@@ -574,5 +586,118 @@ mod tests {
         }
         let err = parse(&args(&["conv", "unread", "--params", "[1,2]"])).unwrap_err();
         assert!(err.0.contains("JSON 对象"), "{err}");
+    }
+
+    #[test]
+    fn file_flag_is_parsed_as_a_value_flag() {
+        // 放在命令前、命令后都要能解析（flag 与位置参数顺序无关）。
+        let inv = parse(&args(&[
+            "--file",
+            "/tmp/chunk.bin",
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--param",
+            "offset=0",
+        ]))
+        .expect("parse");
+        assert_eq!(inv.options.file.as_deref(), Some("/tmp/chunk.bin"));
+
+        let inv = parse(&args(&[
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--param",
+            "offset=0",
+            "--file",
+            "/tmp/chunk.bin",
+        ]))
+        .expect("parse");
+        assert_eq!(inv.options.file.as_deref(), Some("/tmp/chunk.bin"));
+    }
+
+    #[test]
+    fn file_flag_dash_means_stdin_and_is_kept_verbatim() {
+        let inv = parse(&args(&[
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--param",
+            "offset=0",
+            "--file",
+            "-",
+        ]))
+        .expect("parse");
+        assert_eq!(inv.options.file.as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn repeated_file_flag_uses_the_last_occurrence() {
+        let inv = parse(&args(&[
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--param",
+            "offset=0",
+            "--file",
+            "/tmp/first",
+            "--file",
+            "/tmp/second",
+        ]))
+        .expect("parse");
+        assert_eq!(inv.options.file.as_deref(), Some("/tmp/second"));
+    }
+
+    #[test]
+    fn file_flag_coexists_with_param_data_base64_at_parse_time() {
+        // 解析期不判优先级（优先级在 run.rs 合并时定：flag 覆盖 param），
+        // 但两者必须能同时解析成功，不能在参数解析阶段互斥报错。
+        let inv = parse(&args(&[
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--param",
+            "offset=0",
+            "--param",
+            "data_base64=AAAA",
+            "--file",
+            "/tmp/chunk.bin",
+        ]))
+        .expect("parse");
+        assert_eq!(inv.options.file.as_deref(), Some("/tmp/chunk.bin"));
+        match inv.command {
+            Command::Invoke { params, .. } => {
+                assert_eq!(params["data_base64"], "AAAA");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn file_flag_requires_a_value_at_parse_time() {
+        // 缺值必须在解析期（退出码 2）报错，不能拖到运行时。
+        let err = parse(&args(&["media", "upload.part", "--file"])).unwrap_err();
+        assert!(err.0.contains("--file"), "{err}");
+        assert!(err.0.contains("需要一个值"), "{err}");
+    }
+
+    #[test]
+    fn unknown_flag_still_fails_at_parse_time() {
+        // `--file` 是已知 flag；拼错的 `--fil` 之类仍要解析期拒绝。
+        let err = parse(&args(&[
+            "media",
+            "upload.part",
+            "--param",
+            "upload_id=up_1",
+            "--fil",
+            "/tmp/x",
+        ]))
+        .unwrap_err();
+        assert!(err.0.contains("未知参数"), "{err}");
     }
 }

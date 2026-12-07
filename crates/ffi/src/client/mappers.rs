@@ -40,7 +40,14 @@ pub(super) fn message_of(task: &OutboxTask, my_id: &str) -> ChatMessage {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        media_id: String::new(),
+        // 图片消息把入队时持久化的 media_id 带进本地占位行，时间线才能渲染图片气泡；
+        // 文本消息该字段为空。服务端历史回来后按 msg_id 就地更新。
+        media_id: task
+            .payload
+            .get("media_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         sent_at_ms: wxlike_core::types::now_ms() as i64,
         withdrawn: false,
         mine: true,

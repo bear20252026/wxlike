@@ -91,6 +91,12 @@ pub struct ConversationRow {
     pub pref_version: u64,
     pub cleared_before_seq: u64,
     pub unread: u64,
+    /// 本机手动未读基线（session_unread_flag）叠加后的额外未读；0 表示无手动标记。
+    pub manual_unread: u64,
+    /// 本机删除墓碑状态：`None`=未删除；`Some("deleted")`=恢复窗口内；
+    /// `Some("restored")`=已恢复（审计保留）。
+    pub local_delete_status: Option<String>,
+    pub recover_until_ms: Option<u64>,
 }
 
 impl ConversationRow {
@@ -164,8 +170,36 @@ impl MessageStore {
         after: Option<&ConversationCursor>,
         limit: usize,
     ) -> Result<ConversationPage> {
+        self.fetch_conversations(user, scope, filter, after, limit, false)
+    }
+
+    /// 桌面会话管理列表：`include_deleted=true` 时返回恢复窗口内的本机删除会话
+    /// （回收站）；默认列表隐藏它们。其余排序/未读/分页与 [`Self::conversations`] 一致。
+    pub fn conversations_managed(
+        &self,
+        user: &str,
+        scope: ConversationScope<'_>,
+        filter: ConversationFilter,
+        after: Option<&ConversationCursor>,
+        limit: usize,
+        include_deleted: bool,
+    ) -> Result<ConversationPage> {
+        self.fetch_conversations(user, scope, filter, after, limit, include_deleted)
+    }
+
+    fn fetch_conversations(
+        &self,
+        user: &str,
+        scope: ConversationScope<'_>,
+        filter: ConversationFilter,
+        after: Option<&ConversationCursor>,
+        limit: usize,
+        include_deleted: bool,
+    ) -> Result<ConversationPage> {
         let limit = limit.clamp(1, MAX_PAGE) as i64;
-        let (sql, args) = list_page_query(user, scope, filter, after, limit)?;
+        let now = wxlike_core::types::now_ms();
+        let (sql, args) =
+            list_page_query(user, scope, filter, after, limit, include_deleted, now)?;
         let c = self.c();
         let mut stmt = c.prepare(&sql)?;
         let mut items = stmt
@@ -459,6 +493,8 @@ fn list_page_query(
     filter: ConversationFilter,
     after: Option<&ConversationCursor>,
     limit: i64,
+    include_deleted: bool,
+    now_ms: u64,
 ) -> Result<(String, Vec<rusqlite::types::Value>)> {
     let visible = match scope {
         ConversationScope::All => None,
@@ -469,7 +505,8 @@ fn list_page_query(
             Some(ids)
         }
     };
-    let placeholders: Vec<String> = (0..visible.map_or(0, <[String]>::len))
+    let scope_count = visible.map_or(0, <[String]>::len);
+    let placeholders: Vec<String> = (0..scope_count)
         .map(|i| format!("?{}", FIRST_SCOPE_PARAM + i))
         .collect();
     let scope_sql = if placeholders.is_empty() {
@@ -477,6 +514,9 @@ fn list_page_query(
     } else {
         format!(" AND c.conv_id IN ({})", placeholders.join(","))
     };
+    // 作用域占位符之后追加两个绑定参数：include_deleted、now_ms。
+    let p_include_deleted = FIRST_SCOPE_PARAM + scope_count;
+    let p_now = p_include_deleted + 1;
     let sql = format!(
         "SELECT {LIST_COLUMNS}{LIST_UNREAD}
            FROM conversation_projection c
@@ -484,6 +524,8 @@ fn list_page_query(
            LEFT JOIN conversation_clear cl ON cl.conv_id = c.conv_id AND cl.user_id = ?1
            LEFT JOIN read_cursor rc ON rc.owner_type = c.owner_type
                                    AND rc.owner_id = c.conv_id AND rc.user_id = ?1
+           LEFT JOIN session_unread_flag uf ON uf.conv_id = c.conv_id AND uf.user_id = ?1
+           LEFT JOIN session_local_delete sd ON sd.conv_id = c.conv_id AND sd.user_id = ?1
           WHERE c.deleted = 0
             AND (?2 IS NULL OR COALESCE(p.archived, 0) = ?2)
             AND (?3 IS NULL OR COALESCE(p.pinned, 0) = ?3)
@@ -491,10 +533,14 @@ fn list_page_query(
             AND (?5 = 1 OR COALESCE(p.hidden, 0) = 0)
             AND (?6 IS NULL OR
                  (COALESCE(p.pinned, 0), c.last_at_ms, c.conv_id) < (?6, ?7, ?8)){scope_sql}
+            AND (?{p_include_deleted} = 1
+                 OR sd.status IS NULL
+                 OR sd.status <> 'deleted'
+                 OR sd.recover_until_ms <= ?{p_now})
           ORDER BY COALESCE(p.pinned, 0) DESC, c.last_at_ms DESC, c.conv_id DESC
           LIMIT ?9"
     );
-    let args = list_args(user, visible, filter, after, limit);
+    let args = list_args(user, visible, filter, after, limit, include_deleted, now_ms);
     Ok((sql, args))
 }
 
@@ -506,6 +552,8 @@ fn list_args(
     filter: ConversationFilter,
     after: Option<&ConversationCursor>,
     limit: i64,
+    include_deleted: bool,
+    now_ms: u64,
 ) -> Vec<rusqlite::types::Value> {
     let num = |v: Option<i64>| {
         v.map(rusqlite::types::Value::Integer)
@@ -531,6 +579,8 @@ fn list_args(
                 .map(|id| rusqlite::types::Value::Text(id.clone())),
         );
     }
+    args.push(rusqlite::types::Value::Integer(bool_to_int(include_deleted)));
+    args.push(rusqlite::types::Value::Integer(now_ms as i64));
     args
 }
 
@@ -546,30 +596,47 @@ const LIST_COLUMNS: &str = "c.conv_id, c.owner_type, c.last_seq, c.last_at_ms, c
                     c.last_type, c.preview, c.member_count, c.last_withdrawn,
                     COALESCE(p.pinned, 0), COALESCE(p.muted, 0), COALESCE(p.archived, 0),
                     COALESCE(p.hidden, 0), COALESCE(p.version, 0),
-                    COALESCE(cl.cleared_before_seq, 0)";
+                    COALESCE(cl.cleared_before_seq, 0),
+                    uf.manual_unread_seq, sd.status, sd.recover_until_ms";
 
 /// Unread is a difference, never a counter: `last_seq` minus the further of the
-/// account read cursor and this viewer's cleared-watermark.
+/// account read cursor and this viewer's cleared-watermark, then MAX with the
+/// local manual-unread baseline (mark-as-unread is a device-local view).
 const LIST_UNREAD: &str = ",
-                    CASE WHEN c.last_seq > MAX(COALESCE(rc.last_ack_seq, 0),
-                                               COALESCE(cl.cleared_before_seq, 0))
-                         THEN c.last_seq - MAX(COALESCE(rc.last_ack_seq, 0),
-                                               COALESCE(cl.cleared_before_seq, 0))
-                         ELSE 0 END";
+                    MAX(
+                      CASE WHEN c.last_seq > MAX(COALESCE(rc.last_ack_seq, 0),
+                                                 COALESCE(cl.cleared_before_seq, 0))
+                           THEN c.last_seq - MAX(COALESCE(rc.last_ack_seq, 0),
+                                                 COALESCE(cl.cleared_before_seq, 0))
+                           ELSE 0 END,
+                      CASE WHEN uf.manual_unread_seq IS NOT NULL
+                           THEN MAX(0, c.last_seq - uf.manual_unread_seq)
+                           ELSE 0 END
+                    )";
 
-/// Column positions of the list page decode (see `LIST_COLUMNS` + unread).
+/// Column positions of the list page decode.
+/// 顺序必须与 `LIST_COLUMNS`（含追加的 manual/status/recover 三列）+ `LIST_UNREAD` 一致：
+/// 0-14 基础列，15 manual_unread_seq，16 delete status，17 recover_until，18 unread。
 const C_MUTED: usize = 10;
 const C_ARCHIVED: usize = 11;
 const C_HIDDEN: usize = 12;
 const C_PREF_VERSION: usize = 13;
 const C_CLEARED: usize = 14;
-const C_UNREAD: usize = 15;
+const C_MANUAL_SEQ: usize = 15;
+const C_DELETE_STATUS: usize = 16;
+const C_RECOVER_UNTIL: usize = 17;
+const C_UNREAD: usize = 18;
 
 fn row_to_conversation(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRow> {
+    let manual_seq: Option<i64> = r.get(C_MANUAL_SEQ)?;
+    let last_seq = r.get::<_, i64>(2)? as u64;
+    let manual_unread = manual_seq
+        .map(|seq| last_seq.saturating_sub(seq as u64))
+        .unwrap_or(0);
     Ok(ConversationRow {
         conv_id: r.get(0)?,
         owner_type: r.get(1)?,
-        last_seq: r.get::<_, i64>(2)? as u64,
+        last_seq: last_seq,
         last_at_ms: r.get::<_, i64>(3)? as u64,
         last_sender: r.get(4)?,
         last_type: r.get(5)?,
@@ -583,6 +650,9 @@ fn row_to_conversation(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRo
         pref_version: r.get::<_, i64>(C_PREF_VERSION)? as u64,
         cleared_before_seq: r.get::<_, i64>(C_CLEARED)? as u64,
         unread: r.get::<_, i64>(C_UNREAD)? as u64,
+        manual_unread,
+        local_delete_status: r.get(C_DELETE_STATUS)?,
+        recover_until_ms: r.get::<_, Option<i64>>(C_RECOVER_UNTIL)?.map(|v| v as u64),
     })
 }
 

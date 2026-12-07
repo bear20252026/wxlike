@@ -8,6 +8,7 @@ import '../../../src/service.dart';
 import '../auth_controller.dart';
 import '../auth_models.dart';
 import '../auth_ports.dart';
+import '../qr_login/qr_login_page.dart';
 
 const _strings = {
   'zh': {
@@ -51,6 +52,7 @@ class LoginPage extends StatefulWidget {
     required this.onSignedIn,
     this.onSwitchServer,
     this.onOpenQrApproval,
+    this.qrInitiator,
   });
 
   final IdentityPort identity;
@@ -63,6 +65,9 @@ class LoginPage extends StatefulWidget {
 
   /// 登录态下收到桌面扫码挑战时的入口；未登录时由上层暂存。
   final ValueChanged<String>? onOpenQrApproval;
+
+  /// 扫码登录（PKCE 发起端）所需的 FFI 服务；为空时不渲染入口，绝不假接。
+  final WxlikeService? qrInitiator;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -178,6 +183,13 @@ class _LoginPageState extends State<LoginPage> {
               onPressed: _openAccountLogin,
               child: Text(_t('more'), style: const TextStyle(color: WxColors.link, fontSize: 12)),
             ),
+            if (widget.qrInitiator != null)
+              TextButton.icon(
+                key: const Key('login-qr-initiate'),
+                onPressed: _openQrLogin,
+                icon: const Icon(Icons.qr_code_scanner, size: 16),
+                label: const Text('扫码登录', style: TextStyle(color: WxColors.link, fontSize: 12)),
+              ),
             const SizedBox(height: 8),
             _consentBlock(subtle),
             const SizedBox(height: 24),
@@ -432,6 +444,21 @@ class _LoginPageState extends State<LoginPage> {
           account: widget.account,
           onSwitchServer: widget.onSwitchServer,
           onSignedIn: widget.onSignedIn,
+        ),
+      ),
+    );
+  }
+
+  /// 打开 PKCE 发起端扫码登录页；exchange 成功后由该页回调 [widget.onSignedIn]。
+  Future<void> _openQrLogin() async {
+    final service = widget.qrInitiator;
+    if (service == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => QrLoginPage(
+          service: service,
+          onSignedIn: widget.onSignedIn,
+          secrets: widget.secrets,
         ),
       ),
     );

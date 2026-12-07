@@ -1,0 +1,180 @@
+task: G05-registration-round2
+title: G05 桌面波次注册（桥碎片 R1 / shell W1 / workspace G00 / 服务端挂载）
+issue: https://github.com/bear20252026/wxlike/issues/126
+branch: feat/FP-G05-desktop-wave
+contract: [content-v1, favorites-v1, search-v1]
+owner_scope: 本轮仅写 crates/features/content/**、crates/favorites/**、crates/search/**、
+  apps/desktop-web/src/features/content/**、apps/desktop-web/src/features/search/**、
+  integration-requests/G05/**、docs/plan/content.md，以及新建
+  ui/src-tauri/src/core_bridge/domains/content.inc。未改 dispatch.inc/support_state.inc/shell/
+  根 Cargo.toml/server/src/lib.rs/crates/api/server/src/*_mount.rs/contracts/lock-policy*/scripts。
+
+# ── R1：Tauri 桥注册（core_bridge 属主）─────────────────────────────
+r1_bridge_registration:
+  fragment: ui/src-tauri/src/core_bridge/domains/content.inc   # 已新建，当前未被 include
+  include:
+    file: ui/src-tauri/src/core_bridge.rs
+    after: 'include!("core_bridge/dispatch.inc");'
+    add: 'include!("core_bridge/domains/content.inc");'
+  route_for_arms:
+    - heads: ["moment"]
+      router: g05_content_router
+      note: 覆盖 moment.* 及旧兼容 id；与旧根 content.inc content_router 的去留由 R1 拍板
+    - heads: ["official"]
+      router: g05_content_router
+    - heads: ["channel"]
+      router: g05_content_router
+    - heads: ["status"]
+      router: g05_content_router
+    - heads: ["notification"]
+      router: g05_content_router
+    - heads: ["favorite"]
+      router: g05_favorites_router
+    - heads: ["note"]
+      router: g05_favorites_router
+    - heads: ["sticker"]
+      router: g05_favorites_router
+    - heads: ["search"]
+      router: g05_search_router
+      note: 覆盖 search.query/content/trends；旧根 search.inc search_router 去留由 R1 拍板
+  implemented_actions_append:
+    file: ui/src-tauri/src/core_bridge/support_state.inc
+    consts:
+      - G05_CONTENT_ACTIONS   # 46 个 action_id，清单见 content.inc 末尾
+      - G05_FAVORITES_ACTIONS # 25 个
+      - G05_SEARCH_ACTIONS    # 3 个：search.query / search.content / search.trends
+    shape: '&[&str] action_id 字符串，与既有 IMPLEMENTED_ACTIONS 元素一致'
+  router_contract:
+    transport: 'POST /api/v1/content/actions/<full_action>、/api/v1/favorites/actions/<full_action>、/api/v1/search/actions/<full_action>'
+    auth: require_session（Bearer 不出 Rust）
+    idempotency: 信封头 + body.idempotency_key（g05_params 已透传）
+    error_map: '501 或 body.error=="not_implemented" -> BridgeError::NotImpl；其余 status_error'
+  explicit_not_implemented:
+    - channel.play        # 播放权裁决后 501，桌面播放器未接入（G04）
+    - official.push       # 无真实推送通道，仅站内通知（PushAdapter=NotImplementedPush）
+    - search.trends       # 无真实热度源时 available=false，不伪造榜单
+    - moment.report       # 工单走 G14 crates/report（TARGET_KINDS 待加 moment/article/video/status）
+    - sticker.send        # 仅校验安装，真实投递走 G03 messaging.send
+    - status.sweep        # 服务端调度动作，挂载层应限内部调用
+  catalog_drift_test:
+    file: ui/src-tauri/tests/catalog_drift.rs
+    action_required:
+      - bridge_source() 的 include_str! 列表加入 ../src/core_bridge/domains/content.inc（当前未扫描该碎片）
+      - 确认 g05 前缀校验+通用 POST 形态被臂解析器接受；若要求逐 action 臂则补 match 或走共享处理器白名单
+      - 切换 moment/favorite/sticker/search 前缀后处理旧根 content.inc/search.inc 对应臂，避免双 router 漂移
+  lock_policy_note: >-
+    新前缀 official/channel/status/notification/note 未在 contracts/lock-policy.json 白名单时，
+    应用锁定态默认 Locked→UNAUTH（安全默认）；如需锁定放行只读动作，由 lock-policy 属主(G00)修改，
+    本轮禁改 contracts/lock-policy*。
+
+# ── W1：桌面 shell 注册（apps/desktop-web/src/shell 属主）──────────
+w1_shell_registration:
+  actions_catalog:
+    file: apps/desktop-web/src/shell/core-contract.ts
+    add_values_from:
+      - apps/desktop-web/src/features/content/actions.ts#CONTENT_ACTIONS
+      - apps/desktop-web/src/features/content/actions.ts#FAVORITES_ACTIONS
+      - apps/desktop-web/src/features/search/actions.ts#SEARCH_ACTIONS
+    note: ActionId=string，按既有 ACTIONS 目录形状登记；本组未改 shell
+  dispatcher_injection:
+    - setContentDispatcher(core)   # features/content/actions.ts
+    - setSearchDispatcher(core)    # features/search/actions.ts
+    at: 组合根 CoreHandle 就绪处（shell/store 或 main 装配）
+  routes_to_mount:
+    - path: /content/channels
+      component: apps/desktop-web/src/features/content/VideoFeedPage.tsx
+    - path: /content/status
+      component: apps/desktop-web/src/features/content/StatusPanel.tsx
+    - path: /content/notifications
+      component: apps/desktop-web/src/features/content/NotificationsPanel.tsx
+    - path: /search/unified
+      component: apps/desktop-web/src/features/search/UnifiedSearchPage.tsx
+    existing_pages:
+      - features/content/MomentsPage.tsx      # 朋友圈（旧 api.ts REST，未破坏）
+      - features/content/ArticlesPage.tsx      # 公众号
+      - features/content/FavoritesPage.tsx     # 收藏
+      - features/content/StickerPanel.tsx      # 表情包
+  ui_contract:
+    - 未注入 dispatcher 时页面如实显示「核心桥尚未注册（待 R1/W1）」，不回退旧 HTTP 伪造数据
+    - 错误经 contentErrorText/searchErrorText 展示服务端真实原因（含 NOT_IMPLEMENTED）
+    - 热搜 available=false 显示原因，不渲染假榜单；channel.play 不渲染假播放器
+
+# ── G00/R1：workspace 成员与 manifest 归一 ─────────────────────────
+g00_workspace_registration:
+  root_cargo_toml:
+    file: Cargo.toml
+    workspace_members_add:
+      - crates/features/content
+      - crates/favorites
+    note: crates/search 已是成员
+  manifest_normalize_after_member:
+    - crates/features/content/Cargo.toml
+    - crates/favorites/Cargo.toml
+    changes:
+      - 删除自带空 [workspace] 表（入册后由根 workspace 统一解析）
+      - version/edition/license 与依赖版本改回 *.workspace=true，对齐 crates/features/commerce
+    reason: 本轮为不改根 Cargo.toml，两 crate 用显式版本 + 空 [workspace] 成为独立工作区根以便 cargo check --manifest-path
+
+# ── 服务端挂载（server 属主 / 父代理）──────────────────────────────
+server_mount_registration:
+  forbidden_for_this_round: [server/src/lib.rs, server/src/*_mount.rs, crates/api/**]
+  mounts:
+    - file: server/src/content_mount.rs
+      dispatch: wxlike_content::http::dispatch
+      route: POST /api/v1/content/actions/:action
+      wiring:
+        - RelationGraph（G02 好友/分组/拉黑）
+        - MediaGate（G04 上传与转码成功门禁）
+        - Clock（服务端 now，状态 24h 到期）
+        - EventSink（StatusChanged 等领域事件）
+        - PushAdapter（默认 NotImplementedPush）
+        - FavoriteRevokePort（与 favorites 共享同一连接/事务实现撤权）
+    - file: server/src/favorites_mount.rs
+      dispatch: wxlike_favorites::http::dispatch
+      route: POST /api/v1/favorites/actions/:action
+      wiring:
+        - MediaAuthority（G04 本人图片/大小/格式）
+        - ObjectAuthority（复用 wxlike-content visibility 做对象收藏先授权）
+    - file: server/src/search_mount.rs
+      dispatch: wxlike_search::SearchService + TrendsSource
+      route: POST /api/v1/search/actions/search.content|search.trends
+      wiring:
+        - 注册 moment/article/video/status/favorite/person/group/message 的 PortProvider
+        - TrendsSource 接 content_index 7d 去重聚合（纯排名见 crates/search/src/trends.rs）
+  scheduled_jobs:
+    - status.sweep 定时调用 wxlike_content::Content::status_sweep_expired（expires_at<=now 置 expired、撤收藏、事件、审计）
+  schema_migration:
+    proposal: schema/proposals/G05/content.sql + favorites.sql（由 G00 统一编号）
+    align_with: crates/platform/src/db/schema.rs SCHEMA_G05（避免双份迁移字段冲突）
+    tables:
+      content: [moments, moment_likes, moment_comments, moment_drafts, content_media_refs,
+        publishers, articles, article_versions, publisher_follows, article_reads,
+        publisher_read_cursors, article_reactions, video_posts, video_likes, video_comments,
+        video_follows, statuses, status_reactions, status_background_drafts, status_audit,
+        notifications, content_index]
+      favorites: [favorites, notes, note_versions, sticker_packs, stickers, user_stickers]
+
+# ── 跨组依赖（需属主确认）─────────────────────────────────────────
+cross_module_changes:
+  - crates/report/src/lib.rs TARGET_KINDS 增加 moment/article/video/status（内容举报进同一工单流）
+  - G03 messaging.send：sticker.send 真实投递复用其发送动作（本轮仅安装校验）
+  - G04 媒体：MediaGate 上传/转码状态查询、MediaAuthority 本人图片校验
+  - G02 关系：RelationGraph 好友/分组/双向拉黑查询
+  - G14 推送：PushAdapter 真实通道（本轮 NOT_IMPLEMENTED）
+
+# ── 自检（真实 exit code 以最终运行为准，回填 docs/plan/content.md 第 7 节）──
+self_check:
+  - cargo check -p wxlike-search
+  - cargo check --manifest-path crates/favorites/Cargo.toml
+  - cargo check --manifest-path crates/features/content/Cargo.toml
+  - cd apps/desktop-web && npx tsc --noEmit
+  note: 未运行 cargo test（任务要求只 check）；未改测试期望；未 commit/push/reset。
+
+acceptance_notes:
+  - 朋友圈读时可见性（作者恒可见、好友/分组按读时刻、双向拉黑失效、private 仅作者），写入与读取两端都生效
+  - 点赞/评论计数事务内按表重算；评论层级≤2 且 reply 同帖；删帖同事务清索引/媒体引用并撤对象收藏
+  - 收藏去重与来源引用（消息快照/对象引用+撤权占位清正文）；笔记 expected_version 乐观锁，autosave 不写版本
+  - 表情包 license 白名单+本人图片+5MiB+100 张+安装幂等；视频转码 succeeded 门禁+同(author,media)幂等+游标分页
+  - 统一搜索先授权后投影，无权限内容不出现；热搜无源时 available=false 不伪造；通知 dedupe+read_at 服务端列
+  - 状态 24h 服务端到期、唯一 active、受众裁决、sweep 审计+撤收藏+事件
+  - 所有 NOT_IMPLEMENTED 在 UI 显示真实原因，不伪造成功/榜单/播放地址

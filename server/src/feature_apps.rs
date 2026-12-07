@@ -30,6 +30,20 @@ pub(crate) struct FeatureApps {
     pub(crate) discovery: Router,
     /// G07 识物/OCR/转写与翻译域（`/api/v1/recognition|translation`，无凭据诚实拒绝）。
     pub(crate) ai: Router,
+    /// G02 身份域（`/api/login/*`、`/api/keys/rotate`、`/api/qr/login/*`、`/api/privacy/evaluate`）。
+    pub(crate) identity: Router,
+    /// G05 内容域（`/api/v1/content/actions/{action}`）。
+    pub(crate) content: Router,
+    /// G05 收藏域（`/api/v1/favorites/actions/{action}`）。
+    pub(crate) favorites: Router,
+    /// G05 搜索域（`/api/v1/search/actions/{action}`）。
+    pub(crate) search: Router,
+    /// G06 提现只读面（`/api/withdrawals*`）。
+    pub(crate) withdrawal: Router,
+    /// G07 生活服务供应商动作面（`/api/v1/{utilities,reservations,retail,games,services}/actions/*`）。
+    pub(crate) providers: Router,
+    /// G09 通话/设备/录制/直播动作面（`/api/calls*`、`/api/devices/select`、`/api/recordings/*`、`/api/live/*/watch`）。
+    pub(crate) calls: Router,
 }
 
 /// 拼路由：健康检查、平台、media 域、视频、WS、在线状态、历史、静态页、开发辅助。
@@ -81,6 +95,18 @@ pub(crate) fn build_app(
         // G07/第四轮审计：识物/翻译域（/api/v1/recognition、/api/v1/translation；
         // 无供应商凭据 → 503 DEPENDENCY_UNAVAILABLE，绝不返回样例结果）。
         .merge(features.ai)
+        // G02 身份域（登录/扫码/密钥轮换/隐私评估）。
+        .merge(features.identity)
+        // G05 内容/收藏/搜索域（转发领域 http::dispatch，域内可见性过滤）。
+        .merge(features.content)
+        .merge(features.favorites)
+        .merge(features.search)
+        // G06 提现只读投影。
+        .merge(features.withdrawal)
+        // G07 生活服务供应商动作面（无凭据 → 501 PROVIDER_NOT_CONFIGURED）。
+        .merge(features.providers)
+        // G09 通话/录制/直播动作面（媒体平面缺失 → 501）。
+        .merge(features.calls)
         .merge(wxlike_video::routes(video_state))
         .merge(ws_routes(handle.clone()))
         .merge(presence_routes(handle.clone(), platform.clone()))

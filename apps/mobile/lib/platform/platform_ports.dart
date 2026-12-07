@@ -5,6 +5,8 @@
 /// `method_channel_platform.dart`，iOS 目标当前不在仓库内（见 README）。
 library;
 
+import 'dart:typed_data';
+
 enum PlatformPermission { camera, microphone, photos, location, notifications, files }
 
 enum PermissionStatus {
@@ -27,6 +29,8 @@ class CapturedMedia {
     this.mimeType = '',
     this.bytes = 0,
     this.durationMs = 0,
+    this.data,
+    this.sha256,
   });
 
   /// 平台侧可再次读取的引用（Android 为 content:// 或应用私有文件路径）。
@@ -35,8 +39,60 @@ class CapturedMedia {
   final MediaKind kind;
   final String name;
   final String mimeType;
+
+  /// 媒体字节大小（整数，来自平台通道 map['bytes']），不是字节载荷本身。
   final int bytes;
   final int durationMs;
+
+  /// 可选的原始字节载荷。当前 `method_channel_platform.dart` 只回传大小整数、
+  /// 不回传字节，故运行期为 null；网关据此诚实失败（MEDIA_BYTES_UNAVAILABLE），
+  /// 绝不拿空字节或 ref 冒充上传成功。平台通道补齐字节回传后即走真实分片序列。
+  final Uint8List? data;
+
+  /// 可选的整文件 SHA-256（由平台侧原生计算）。服务端 upload.complete 强制校验
+  /// 摘要；mobile 未引入 crypto 包，故由平台通道回传。缺失时网关在分片后明确报错。
+  final String? sha256;
+
+  /// 用解析出的字节/摘要派生一份带载荷的副本（其余字段不变）。
+  CapturedMedia copyWith({
+    Uint8List? data,
+    String? sha256,
+    int? bytes,
+  }) =>
+      CapturedMedia(
+        ref: ref,
+        kind: kind,
+        name: name,
+        mimeType: mimeType,
+        bytes: bytes ?? this.bytes,
+        durationMs: durationMs,
+        data: data ?? this.data,
+        sha256: sha256 ?? this.sha256,
+      );
+}
+
+/// 选图/拍照后真正拿到的字节载荷 + 整文件摘要（分片上传用）。
+class LoadedMediaBytes {
+  const LoadedMediaBytes({
+    required this.bytes,
+    required this.sha256,
+    required this.mimeType,
+    required this.size,
+  });
+
+  final Uint8List bytes;
+  final String sha256;
+  final String mimeType;
+  final int size;
+}
+
+/// 媒体字节加载接缝：把 [CapturedMedia] 的 `ref`（真实文件路径或 `content://`）
+/// 解析成真实字节 + SHA-256。默认实现见 `media_byte_loader.dart`；测试可注入假实现。
+///
+/// 实现必须**返回真实字节**；拿不到就抛 [G12Failure]（unavailable/retryable），
+/// 绝不允许返回空字节或伪造摘要让网关假装上传成功。
+abstract class MediaByteLoader {
+  Future<LoadedMediaBytes> load(CapturedMedia media);
 }
 
 class LocationFix {

@@ -5,6 +5,7 @@ import type { PermissionState } from "../../shell/platform/port";
 import { useApp, useAppState, useCoreAction, useToast } from "../../shell/store";
 import { SyncRangeControl } from "../auth/sync-range";
 import { Button, Switch } from "../../shell/ui";
+import { lockedPlatformDeny } from "../shared/lock-guard";
 
 const PERMISSION_LABEL: Record<PermissionState, string> = {
   granted: "已授予",
@@ -45,6 +46,11 @@ export function NotificationSection() {
   };
 
   const test = async () => {
+    const deny = lockedPlatformDeny(ACTIONS.platformNotificationShow);
+    if (deny) {
+      toast(deny, "error");
+      return;
+    }
     if (busy) return;
     setBusy(true);
     const result = await platform.notifications.show({

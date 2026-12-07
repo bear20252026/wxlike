@@ -69,6 +69,12 @@ impl TrustStore {
         }
     }
 
+    /// Stable id of the offline root this store pins (reported in verify
+    /// receipts so the host can show which trust root was used).
+    pub fn root_key_id(&self) -> &str {
+        &self.root_key_id
+    }
+
     /// Verify a root-signed certificate and add it to the trust store.
     pub fn enroll(&mut self, signed: &SignedCert, now: u64) -> Result<()> {
         if signed.root_key_id != self.root_key_id {

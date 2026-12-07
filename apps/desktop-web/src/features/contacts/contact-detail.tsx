@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { Ban, MessageSquare, Star, UserPlus } from "lucide-react";
+import { Ban, MessageSquare, Shield, Star, UserPlus } from "lucide-react";
 import { ACTIONS } from "../../shell/core-contract";
 import type { RelationProfile } from "../../shell/models";
 import { useAppState, useCoreAction, useToast } from "../../shell/store";
 import { useAsync, usePending } from "../../shell/hooks";
 import { navigate } from "../../shell/router";
 import { Avatar, Button, ConfirmDialog, ErrorState, LoadingState, TextField } from "../../shell/ui";
+import { SecretChatDialog } from "../chat/secret-chat";
 
 export function ContactDetail({ userId }: { userId: string }) {
   const state = useAppState();
@@ -19,6 +20,7 @@ export function ContactDetail({ userId }: { userId: string }) {
   const [tags, setTags] = useState("");
   const [tagError, setTagError] = useState<string | null>(null);
   const [blockOpen, setBlockOpen] = useState(false);
+  const [secretConvId, setSecretConvId] = useState<string | null>(null);
 
   const profile = profileState.data;
   useEffect(() => {
@@ -29,6 +31,14 @@ export function ContactDetail({ userId }: { userId: string }) {
   const openChat = async () => {
     const response = await dispatch<{ conv_id: string }>(ACTIONS.conversationEnsure, { user_id: userId });
     if (response.ok) navigate({ id: "chat", convId: response.data.conv_id });
+  };
+
+  // 秘密聊天入口：先确保与该联系人的会话存在，再打开秘密聊天对话框；
+  // 真实 E2EE 协商未接入时由对话框如实展示 NOT_IMPLEMENTED，不伪造启用。
+  const openSecret = async () => {
+    const response = await dispatch<{ conv_id: string }>(ACTIONS.conversationEnsure, { user_id: userId });
+    if (response.ok) setSecretConvId(response.data.conv_id);
+    else toast("无法建立会话，秘密聊天入口暂不可用", "error");
   };
 
   const toggleStar = async () => {
@@ -125,6 +135,9 @@ export function ContactDetail({ userId }: { userId: string }) {
                 <Button size="sm" variant="primary" disabled={profile.blocked} onClick={() => void openChat()} data-testid="contact-message">
                   <MessageSquare size={12} /> 发消息
                 </Button>
+                <Button size="sm" variant="ghost" disabled={profile.blocked} onClick={() => void openSecret()} data-testid="contact-secret">
+                  <Shield size={12} /> 秘密聊天
+                </Button>
                 <Button size="sm" onClick={() => void toggleStar()} pending={pending} data-testid="contact-star">
                   <Star size={12} className={contact?.star ? "text-[var(--warn)]" : undefined} /> {contact?.star ? "取消星标" : "星标"}
                 </Button>
@@ -219,6 +232,9 @@ export function ContactDetail({ userId }: { userId: string }) {
         onConfirm={() => void setBlocked(!profile.blocked)}
         onClose={() => setBlockOpen(false)}
       />
+      {secretConvId ? (
+        <SecretChatDialog open={secretConvId !== null} onClose={() => setSecretConvId(null)} convId={secretConvId} />
+      ) : null}
     </section>
   );
 }

@@ -4,15 +4,26 @@ import { ACTIONS, newIdempotencyKey } from "../../shell/core-contract";
 import type { ChatMessage, MessageBody } from "../../shell/models";
 import { useApp, useAppState, useCoreAction, useToast } from "../../shell/store";
 import { Button, IconButton, cn } from "../../shell/ui";
+import type { PickedFile } from "../../shell/platform/port";
 import { formatBytes, uploadFile, UploadCancelled, UploadError, MAX_UPLOAD_BYTES } from "./upload";
+import { ImagePreview } from "./image-preview";
+import { useLockGuard } from "../shared/lock-guard";
 
 const EMOJIS = ["😀", "😂", "🥰", "🌿", "☕", "✦", "🌷", "👍", "🎉", "🐱", "📷", "🌙", "✨", "🙌", "😭", "🤝"];
+
+/** 预览缩略图只对不超过 20MiB 的图片读字节；更大的文件退化为图标占位，不把整文件读进内存。 */
+const PREVIEW_THUMBNAIL_MAX_BYTES = 20 * 1024 * 1024;
 
 interface UploadState {
   name: string;
   sent: number;
   total: number;
   cancelled: boolean;
+}
+
+interface PendingImage {
+  file: PickedFile;
+  thumbnailUrl: string | null;
 }
 
 export function Composer({
@@ -28,13 +39,19 @@ export function Composer({
   const dispatch = useCoreAction();
   const toast = useToast();
   const { platform } = useApp();
+  const lockGuard = useLockGuard();
+  // 选图/选文件都走 platform.file.pick：锁定态前置拦截，不发起宿主调用。
+  const filePickDeny = lockGuard.denyMessage(ACTIONS.platformFilePick);
   const [text, setText] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [upload, setUpload] = useState<UploadState | null>(null);
+  const [pendingImage, setPendingImage] = useState<PendingImage | null>(null);
   const [recording, setRecording] = useState<{ seconds: number } | null>(null);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const pendingImageRef = useRef<PendingImage | null>(null);
+  pendingImageRef.current = pendingImage;
   const draftLoaded = useRef("");
   const draftTicket = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -71,6 +88,7 @@ export function Composer({
       abortRef.current?.abort();
       if (recordTimer.current) clearInterval(recordTimer.current);
       recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
+      if (pendingImageRef.current?.thumbnailUrl) URL.revokeObjectURL(pendingImageRef.current.thumbnailUrl);
     };
   }, []);
 
@@ -102,9 +120,14 @@ export function Composer({
     }
   };
 
-  const pickAndSend = async (accept: string, kind: "image" | "file") => {
-    if (upload) return;
-    const picked = await platform.files.open({ accept, multiple: false });
+  /** 选图：只进入预览态，用户确认后才真正上传与发送。 */
+  const pickImage = async () => {
+    if (upload || pendingImage) return;
+    if (filePickDeny) {
+      toast(filePickDeny, "error");
+      return;
+    }
+    const picked = await platform.files.open({ accept: "image/*", multiple: false });
     if (!picked.ok) {
       if (picked.code !== "CANCELLED") toast(picked.message, "error");
       return;
@@ -115,14 +138,45 @@ export function Composer({
       toast(`「${file.name}」超出 1GB 上传预算，未开始上传`, "error");
       return;
     }
-    await uploadAndSend(file, kind);
+    let thumbnailUrl: string | null = null;
+    if (file.size <= PREVIEW_THUMBNAIL_MAX_BYTES) {
+      try {
+        const bytes = await file.bytes();
+        thumbnailUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: file.type || "image/*" }));
+      } catch {
+        // 预览缩略图读不出来不阻断发送：退化为图标占位，确认后仍走分片上传。
+        thumbnailUrl = null;
+      }
+    }
+    setPendingImage({ file, thumbnailUrl });
+  };
+
+  /** 普通文件：保持原有“选择即上传发送”路径（需求只要求图片加预览）。 */
+  const pickFile = async () => {
+    if (upload) return;
+    if (filePickDeny) {
+      toast(filePickDeny, "error");
+      return;
+    }
+    const picked = await platform.files.open({ accept: "*/*", multiple: false });
+    if (!picked.ok) {
+      if (picked.code !== "CANCELLED") toast(picked.message, "error");
+      return;
+    }
+    const file = picked.value[0];
+    if (!file) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(`「${file.name}」超出 1GB 上传预算，未开始上传`, "error");
+      return;
+    }
+    await uploadAndSend(file, "file");
   };
 
   const uploadAndSend = async (
     file: { name: string; size: number; type: string; lastModified: number; bytes: () => Promise<Uint8Array>; read?: (offset: number, length: number) => Promise<Uint8Array> },
     kind: "image" | "file" | "voice",
     durationMs?: number,
-  ) => {
+  ): Promise<boolean> => {
     const controller = new AbortController();
     abortRef.current = controller;
     setUpload({ name: file.name, sent: 0, total: file.size, cancelled: false });
@@ -143,9 +197,12 @@ export function Composer({
       const response = await dispatch(ACTIONS.messageSend, { conv_id: convId, body, client_msg_id: clientMsgId }, {
         idempotencyKey: clientMsgId,
       });
-      if (response.ok) {
-        toast(`已上传 ${formatBytes(media.size)} · ${media.digest_algorithm} ${media.digest.slice(0, 16)}…`);
+      if (!response.ok) {
+        // useCoreAction 已按错误策略提示；这里返回 false 让预览态保留，便于重试。
+        return false;
       }
+      toast(`已上传 ${formatBytes(media.size)} · ${media.digest_algorithm} ${media.digest.slice(0, 16)}…`);
+      return true;
     } catch (error) {
       if (error instanceof UploadCancelled) {
         toast("上传已取消，服务端会话已撤销");
@@ -154,6 +211,7 @@ export function Composer({
       } else {
         toast(error instanceof Error ? error.message : "上传失败", "error");
       }
+      return false;
     } finally {
       abortRef.current = null;
       setUpload(null);
@@ -163,6 +221,25 @@ export function Composer({
   const cancelUpload = () => {
     abortRef.current?.abort();
     setUpload(null);
+    if (pendingImageRef.current?.thumbnailUrl) URL.revokeObjectURL(pendingImageRef.current.thumbnailUrl);
+    setPendingImage(null);
+  };
+
+  /** 预览态确认：上传+发送成功后才清预览；失败保留，用户可重试或取消。 */
+  const confirmImage = async () => {
+    const pending = pendingImage;
+    if (!pending || upload) return;
+    const ok = await uploadAndSend(pending.file, "image");
+    if (ok) {
+      if (pending.thumbnailUrl) URL.revokeObjectURL(pending.thumbnailUrl);
+      setPendingImage(null);
+    }
+  };
+
+  /** 预览态取消：尚未开始上传，直接清状态，不卡 uploading。 */
+  const cancelPendingImage = () => {
+    if (pendingImage?.thumbnailUrl) URL.revokeObjectURL(pendingImage.thumbnailUrl);
+    setPendingImage(null);
   };
 
   const startRecording = async () => {
@@ -237,6 +314,18 @@ export function Composer({
         </div>
       ) : null}
 
+      {pendingImage && !upload ? (
+        <ImagePreview
+          name={pendingImage.file.name}
+          size={pendingImage.file.size}
+          mime={pendingImage.file.type}
+          thumbnailUrl={pendingImage.thumbnailUrl}
+          sending={Boolean(upload)}
+          onCancel={cancelPendingImage}
+          onConfirm={() => void confirmImage()}
+        />
+      ) : null}
+
       {upload ? (
         <div className="mb-1.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] p-2" data-testid="upload-progress">
           <div className="flex items-center justify-between text-[9.5px] text-[var(--ink-2)]">
@@ -268,10 +357,22 @@ export function Composer({
 
       <div className="flex items-end gap-1.5">
         <div className="flex items-center gap-0.5">
-          <IconButton label="选择图片" onClick={() => void pickAndSend("image/*", "image")} disabled={Boolean(upload) || Boolean(recording)} data-testid="composer-image">
+          <IconButton
+            label="选择图片"
+            title={filePickDeny ?? "选择图片"}
+            onClick={() => void pickImage()}
+            disabled={Boolean(upload) || Boolean(recording) || Boolean(pendingImage) || Boolean(filePickDeny)}
+            data-testid="composer-image"
+          >
             <ImagePlus size={16} />
           </IconButton>
-          <IconButton label="发送文件（单文件上限 1GB）" onClick={() => void pickAndSend("*/*", "file")} disabled={Boolean(upload) || Boolean(recording)} data-testid="composer-file">
+          <IconButton
+            label="发送文件（单文件上限 1GB）"
+            title={filePickDeny ?? "发送文件（单文件上限 1GB）"}
+            onClick={() => void pickFile()}
+            disabled={Boolean(upload) || Boolean(recording) || Boolean(filePickDeny)}
+            data-testid="composer-file"
+          >
             <FilePlus2 size={16} />
           </IconButton>
           <IconButton

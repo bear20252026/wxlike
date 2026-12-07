@@ -251,11 +251,24 @@ fn check_verifier(verifier: &str) -> Result<()> {
     }
 }
 
-/// 端口版 `create`：同一份 SQL，后端由调用方适配。
+/// 端口版 `create`：同一份 SQL，后端由调用方适配。TTL 用缺省 [`QR_TTL_MS`]。
 pub fn create_with<E: QrExec + ?Sized>(exec: &E, now: i64) -> Result<Ticket> {
+    create_with_ttl(exec, now, QR_TTL_MS)
+}
+
+/// 端口版 `create`，显式 TTL（毫秒）；`ttl_ms <= 0` 时回退缺省 120s。
+///
+/// 建票只写 `secret_hash`（手机扫码凭据）与 pending 状态；PKCE verifier 由桌面端
+/// 生成并在 `bind_with` 提交，设备信息也在 bind 时落库——建票阶段不伪造设备。
+pub fn create_with_ttl<E: QrExec + ?Sized>(
+    exec: &E,
+    now: i64,
+    ttl_ms: i64,
+) -> Result<Ticket> {
+    let ttl = if ttl_ms > 0 { ttl_ms } else { QR_TTL_MS };
     let id = random_hex(CHALLENGE_ID_BYTES);
     let secret = random_hex(CHALLENGE_BYTES);
-    let expires_at = now.saturating_add(QR_TTL_MS);
+    let expires_at = now.saturating_add(ttl);
     exec.exec(
         "INSERT INTO identity_qr(id, secret_hash, state, created_at, expires_at) \
          VALUES(?1, ?2, 'pending', ?3, ?4)",
@@ -311,6 +324,158 @@ pub fn bind_with<E: QrExec + ?Sized>(
         return Err(IdError::Conflict("challenge already bound"));
     }
     Ok(())
+}
+
+/// 公开 bind（发起端桌面尚未登录）的封闭错误分类；server 逐字映射到冻结 HTTP 码。
+#[derive(Debug)]
+pub enum QrBindError {
+    /// qr_id 不存在 → 404 `QR_NOT_FOUND`。
+    NotFound,
+    /// 票据已过期 → 410 `QR_EXPIRED`。
+    Expired,
+    /// 票据已被兑换（`consumed_at` 非空或 `state='consumed'`）→ 409 `QR_ALREADY_CONSUMED`。
+    AlreadyConsumed,
+    /// 一次性扫码 secret 不匹配 → 401 `QR_SECRET_INVALID`。
+    BadSecret,
+    /// PKCE verifier 形状非法，或与已绑定 `pkce_hash` 不匹配 → 401 `QR_VERIFIER_INVALID`。
+    BadVerifier,
+    /// 票据已被不同 verifier 绑定，或当前状态不可首次绑定 → 409 `QR_BIND_CONFLICT`。
+    AlreadyBound,
+    /// platform/label 形状非法 → 400 `BAD_INPUT`。
+    BadInput(&'static str),
+    /// 存储/数据完整性错误 → 500（不折成任何客户端状态）。
+    Storage(IdError),
+}
+
+impl From<IdError> for QrBindError {
+    fn from(e: IdError) -> Self {
+        Self::Storage(e)
+    }
+}
+
+/// bind 结果：`newly_bound=false` 表示同一 verifier 重复 bind 的幂等成功。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QrBindOutcome {
+    pub newly_bound: bool,
+}
+
+/// 公开版 bind：发起端桌面尚未登录，凭建票时返回的一次性 `secret` + 本地 PKCE
+/// `verifier` 证明持有该票，**不要求平台 Bearer**。
+///
+/// 真实约束（不能变成"无凭据改票"）：
+/// * `secret` 必须与 `identity_qr.secret_hash` 定长匹配；
+/// * 票据未过期、未被消费；
+/// * 首次绑定仅允许 `pending` 且 `pkce_hash=''`，条件 UPDATE 抢占；
+/// * 重复 bind：同一 `verifier` 幂等返回 `newly_bound=false`；不同 verifier →
+///   [`QrBindError::AlreadyBound`]（409），不覆盖既有绑定。
+///
+/// 旧的 [`bind_with`]（不校验 secret，供域内状态机/测试使用）保持不变；HTTP 公开面走本函数。
+#[allow(clippy::too_many_arguments)]
+pub fn bind_with_secret_with<E: QrExec + ?Sized>(
+    exec: &E,
+    id: &str,
+    secret: &str,
+    verifier: &str,
+    device_id: &str,
+    platform: &str,
+    label: &str,
+    ip_hint: &str,
+    now: i64,
+) -> std::result::Result<QrBindOutcome, QrBindError> {
+    if check_verifier(verifier).is_err() {
+        return Err(QrBindError::BadVerifier);
+    }
+    if secret.is_empty() {
+        return Err(QrBindError::BadSecret);
+    }
+
+    const BIND_COLS: &str = "id, state, secret_hash, pkce_hash, expires_at, consumed_at";
+    const BIND_KINDS: [QrKind; 6] = [
+        QrKind::Text,
+        QrKind::Text,
+        QrKind::Text,
+        QrKind::Text,
+        QrKind::Int,
+        QrKind::OptInt,
+    ];
+    let row = exec
+        .query(
+            &format!("SELECT {BIND_COLS} FROM identity_qr WHERE id = ?1"),
+            &[QrParam::Text(id.to_string())],
+            &BIND_KINDS,
+        )
+        .map_err(QrBindError::from)?
+        .map(|values| {
+            let mut it = values.into_iter();
+            let id = take_text(&mut it)?;
+            let state_raw = take_text(&mut it)?;
+            let secret_hash = take_text(&mut it)?;
+            let pkce_hash = take_text(&mut it)?;
+            let expires_at = take_int(&mut it)?;
+            let consumed_at = it
+                .next()
+                .ok_or(IdError::Corrupt("identity_qr.consumed_at.width"))?
+                .into_opt_int()?;
+            Ok::<_, IdError>((id, state_raw, secret_hash, pkce_hash, expires_at, consumed_at))
+        })
+        .transpose()
+        .map_err(QrBindError::from)?
+        .ok_or(QrBindError::NotFound)?;
+
+    let (_id, state_raw, secret_hash, pkce_hash, expires_at, consumed_at) = row;
+    let state = QrState::parse(&state_raw).map_err(QrBindError::from)?;
+
+    if consumed_at.is_some() || state == QrState::Consumed {
+        return Err(QrBindError::AlreadyConsumed);
+    }
+    if expires_at <= now
+        && matches!(state, QrState::Pending | QrState::Scanned | QrState::Approved)
+    {
+        let _ = exec.exec(
+            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN \
+             ('pending','scanned','approved')",
+            &[QrParam::Text(id.to_string())],
+        );
+        return Err(QrBindError::Expired);
+    }
+    if !crate::ct_eq(secret_hash.as_bytes(), digest(secret).as_bytes()) {
+        return Err(QrBindError::BadSecret);
+    }
+
+    if !pkce_hash.is_empty() {
+        // 重复 bind：同一 verifier 幂等；不同 verifier 拒绝覆盖。
+        if crate::ct_eq(pkce_hash.as_bytes(), digest(verifier).as_bytes()) {
+            return Ok(QrBindOutcome { newly_bound: false });
+        }
+        return Err(QrBindError::AlreadyBound);
+    }
+
+    // 首次绑定：仅 pending（scan 要求先 bind，故未绑定态不应出现在 scanned/approved）。
+    if state != QrState::Pending {
+        return Err(QrBindError::AlreadyBound);
+    }
+    if !crate::device::PLATFORMS.contains(&platform) {
+        return Err(QrBindError::BadInput("platform"));
+    }
+    let label = crate::check_label(label, "label").map_err(|_| QrBindError::BadInput("label"))?;
+    let n = exec
+        .exec(
+            "UPDATE identity_qr SET pkce_hash = ?2, device_id = ?3, platform = ?4, label = ?5, \
+             ip_hint = ?6 WHERE id = ?1 AND state = 'pending' AND pkce_hash = ''",
+            &[
+                QrParam::Text(id.to_string()),
+                QrParam::Text(digest(verifier)),
+                QrParam::Text(device_id.to_string()),
+                QrParam::Text(platform.to_string()),
+                QrParam::Text(label),
+                QrParam::Text(ip_hint.to_string()),
+            ],
+        )
+        .map_err(QrBindError::from)?;
+    if n != 1 {
+        return Err(QrBindError::AlreadyBound);
+    }
+    Ok(QrBindOutcome { newly_bound: true })
 }
 
 /// 端口版 `scan`。
@@ -558,6 +723,243 @@ pub fn refresh_with<E: QrExec + ?Sized>(
         secret,
         expires_at,
         poll_interval_ms: POLL_INTERVAL_MS,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 平台会话兑换（server `POST /api/qr/login/{id}/exchange` 专用）
+// ---------------------------------------------------------------------------
+
+/// 兑换成功后交给 server 签发平台会话的票据归属信息。
+///
+/// 这里**不**签发 identity [`crate::session::SessionGrant`]：平台 HTTP 面的
+/// Bearer 会话由 `wxlike-platform` 的 sessions/refresh 链签发，server 必须经
+/// `AccountSessions::issue_session_pair` 落真实平台 token，绝不能把 identity
+/// 域令牌直接回给客户端。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QrExchangeClaim {
+    /// 批准这次登录的手机账号（`identity_qr.scanned_by`）。
+    pub user_id: String,
+    pub device_id: String,
+    pub platform: String,
+    pub label: String,
+    pub ip_hint: String,
+}
+
+/// exchange 请求体里可选的设备覆盖信息。字段缺失时**不编造**：回退到 bind 时
+/// 已落库的 `identity_qr` 绑定；仍为空则不登记 `identity_device`。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QrExchangeDevice {
+    pub device_id: Option<String>,
+    pub platform: Option<String>,
+    /// 客户端上报的 UA / 设备名；合法时写入 `identity_device.label`。
+    pub user_agent: Option<String>,
+}
+
+/// 平台兑换的封闭错误分类；server 逐字映射到冻结契约的 HTTP 码。
+#[derive(Debug)]
+pub enum QrExchangeConsumeError {
+    /// 挑战 id 不存在 → 404 `QR_NOT_FOUND`。
+    NotFound,
+    /// 已过有效期 → 410 `QR_EXPIRED`。
+    Expired,
+    /// 已被兑换（`consumed_at` 非空或 `state='consumed'`）→ 409 `QR_ALREADY_CONSUMED`。
+    AlreadyConsumed,
+    /// 尚未被手机批准（pending/scanned/rejected）→ 409 `QR_NOT_CONFIRMED`。
+    NotConfirmed,
+    /// PKCE verifier 形状非法或不匹配 → 401 `QR_VERIFIER_INVALID`。
+    BadVerifier,
+    /// 设备 id 已被其它账号登记（归属不可变）→ 409 `QR_DEVICE_CONFLICT`。
+    DeviceConflict,
+    /// 存储/数据完整性错误 → 500（不折成任何客户端状态）。
+    Storage(IdError),
+}
+
+impl From<IdError> for QrExchangeConsumeError {
+    fn from(e: IdError) -> Self {
+        Self::Storage(e)
+    }
+}
+
+const EXCHANGE_COLS: &str = "id, state, pkce_hash, device_id, platform, label, ip_hint, \
+     expires_at, scanned_by, consumed_at";
+
+const EXCHANGE_KINDS: [QrKind; 10] = [
+    QrKind::Text,
+    QrKind::Text,
+    QrKind::Text,
+    QrKind::Text,
+    QrKind::Text,
+    QrKind::Text,
+    QrKind::Text,
+    QrKind::Int,
+    QrKind::Text,
+    QrKind::OptInt,
+];
+
+struct ExchangeRow {
+    state: QrState,
+    pkce_hash: String,
+    device_id: String,
+    platform: String,
+    label: String,
+    ip_hint: String,
+    expires_at: i64,
+    scanned_by: String,
+    consumed_at: Option<i64>,
+}
+
+fn decode_exchange(values: Vec<QrValue>) -> Result<ExchangeRow> {
+    let mut it = values.into_iter();
+    // 第一列 id 仅用于对齐列序，结构里不需要。
+    let _id = take_text(&mut it)?;
+    let state_raw = take_text(&mut it)?;
+    let pkce_hash = take_text(&mut it)?;
+    let device_id = take_text(&mut it)?;
+    let platform = take_text(&mut it)?;
+    let label = take_text(&mut it)?;
+    let ip_hint = take_text(&mut it)?;
+    let expires_at = take_int(&mut it)?;
+    let scanned_by = take_text(&mut it)?;
+    let consumed_at = it
+        .next()
+        .ok_or_else(|| IdError::Corrupt("identity_qr.consumed_at.width"))?
+        .into_opt_int()?;
+    Ok(ExchangeRow {
+        state: QrState::parse(&state_raw)?,
+        pkce_hash,
+        device_id,
+        platform,
+        label,
+        ip_hint,
+        expires_at,
+        scanned_by,
+        consumed_at,
+    })
+}
+
+/// 原子消费一张已批准的扫码票据，返回批准者与设备绑定信息。
+///
+/// 与 [`exchange_with`] 的区别：本函数**只做抢占式消费与归属读取**，不打开
+/// identity 会话；平台会话由 server 经平台门面签发。消费用条件 UPDATE
+/// （`state='approved' AND consumed_at IS NULL`），两台桌面并发兑换只有一个
+/// 赢家；输家重查后按已消费/过期/未批准分类，绝不假装成功。
+///
+/// 顺序刻意为：先分类（不存在/已消费/过期/未批准/verifier），最后才 CAS 抢占；
+/// CAS 成功即视为票据一次性消费，后续平台签发失败也不把码退回（与
+/// [`exchange_with`] 同一口径）。
+/// 无设备覆盖的兑换（等价于 [`consume_exchange_with_device`] 传 `None`）。
+pub fn consume_exchange_with<E: QrExec + ?Sized>(
+    exec: &E,
+    id: &str,
+    verifier: &str,
+    now: i64,
+) -> std::result::Result<QrExchangeClaim, QrExchangeConsumeError> {
+    consume_exchange_with_device(exec, id, verifier, now, None)
+}
+
+/// 原子消费已批准票据并登记设备归属；`device` 为 exchange 请求体可选覆盖。
+///
+/// 设备解析顺序：请求体非空字段优先，否则回退 bind 时落库的 `identity_qr` 绑定；
+/// 平台名必须在 [`crate::device::PLATFORMS`] 封闭集合内，UA/label 经长度与控制符
+/// 校验，非法时回退票据 label，**不编造**设备。登记复用 `adopt_device_with` 的
+/// 归属不可变规则（设备已被他人登记 → `DeviceConflict`）。
+pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
+    exec: &E,
+    id: &str,
+    verifier: &str,
+    now: i64,
+    device: Option<&QrExchangeDevice>,
+) -> std::result::Result<QrExchangeClaim, QrExchangeConsumeError> {
+    if check_verifier(verifier).is_err() {
+        return Err(QrExchangeConsumeError::BadVerifier);
+    }
+    let select_sql = format!("SELECT {EXCHANGE_COLS} FROM identity_qr WHERE id = ?1");
+    let row = exec
+        .query(&select_sql, &[QrParam::Text(id.to_string())], &EXCHANGE_KINDS)
+        .map_err(QrExchangeConsumeError::from)?
+        .map(decode_exchange)
+        .transpose()
+        .map_err(QrExchangeConsumeError::from)?
+        .ok_or(QrExchangeConsumeError::NotFound)?;
+
+    if row.consumed_at.is_some() || row.state == QrState::Consumed {
+        return Err(QrExchangeConsumeError::AlreadyConsumed);
+    }
+    if row.expires_at <= now {
+        // 惰性把仍在活动态的票标过期；已消费/已拒绝不动。
+        let _ = exec.exec(
+            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN \
+             ('pending','scanned','approved')",
+            &[QrParam::Text(id.to_string())],
+        );
+        return Err(QrExchangeConsumeError::Expired);
+    }
+    if row.state != QrState::Approved || row.scanned_by.is_empty() {
+        return Err(QrExchangeConsumeError::NotConfirmed);
+    }
+    if !crate::ct_eq(row.pkce_hash.as_bytes(), digest(verifier).as_bytes()) {
+        return Err(QrExchangeConsumeError::BadVerifier);
+    }
+
+    // 原子抢占：只有 approved 且未消费的行能被更新（数据库条件更新，不靠内存）。
+    let n = exec
+        .exec(
+            "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 \
+             WHERE id = ?1 AND state = 'approved' AND consumed_at IS NULL",
+            &[
+                QrParam::Text(id.to_string()),
+                QrParam::Int(now),
+            ],
+        )
+        .map_err(QrExchangeConsumeError::from)?;
+    if n != 1 {
+        // 并发输家：重查分类，绝不假装成功。
+        let again = exec
+            .query(&select_sql, &[QrParam::Text(id.to_string())], &EXCHANGE_KINDS)
+            .map_err(QrExchangeConsumeError::from)?
+            .map(decode_exchange)
+            .transpose()
+            .map_err(QrExchangeConsumeError::from)?;
+        return Err(match again {
+            Some(r) if r.consumed_at.is_some() || r.state == QrState::Consumed => {
+                QrExchangeConsumeError::AlreadyConsumed
+            }
+            Some(r) if r.expires_at <= now => QrExchangeConsumeError::Expired,
+            _ => QrExchangeConsumeError::NotConfirmed,
+        });
+    }
+
+    // 设备明细：请求体覆盖优先，缺失回退 bind 绑定；不编造。
+    let device_id = device
+        .and_then(|d| d.device_id.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| row.device_id.clone());
+    let platform = device
+        .and_then(|d| d.platform.clone())
+        .filter(|p| crate::device::PLATFORMS.contains(&p.as_str()))
+        .unwrap_or_else(|| row.platform.clone());
+    let label = device
+        .and_then(|d| d.user_agent.clone())
+        .filter(|ua| !ua.is_empty())
+        .and_then(|ua| crate::check_label(&ua, "user_agent").ok())
+        .unwrap_or_else(|| row.label.clone());
+
+    // 登记 identity_device（归属不可变：已被他人登记则冲突，不抢归属）。
+    if !device_id.is_empty() {
+        match adopt_device_with(exec, &row.scanned_by, &device_id, &platform, &label, now) {
+            Ok(()) => {}
+            Err(IdError::NotFound(_)) => return Err(QrExchangeConsumeError::DeviceConflict),
+            Err(other) => return Err(QrExchangeConsumeError::Storage(other)),
+        }
+    }
+
+    Ok(QrExchangeClaim {
+        user_id: row.scanned_by,
+        device_id,
+        platform,
+        label,
+        ip_hint: row.ip_hint,
     })
 }
 
@@ -859,5 +1261,127 @@ mod tests {
             Err(IdError::BadInput("pkce verifier"))
         ));
         assert!(check_verifier(VERIFIER).is_ok());
+    }
+
+    #[test]
+    fn public_bind_requires_secret_and_is_idempotent() {
+        let conn = db();
+        let exec = SqliteExec(&conn);
+        let ticket = create_with(&exec, 1_000).unwrap();
+        // 错误 secret → 401 分类，且不写任何绑定。
+        assert!(matches!(
+            bind_with_secret_with(
+                &exec,
+                &ticket.id,
+                "wrong-secret",
+                VERIFIER,
+                "dev-desk0001",
+                "desktop",
+                "MBP",
+                "",
+                1_000,
+            ),
+            Err(QrBindError::BadSecret)
+        ));
+        // 正确 secret + verifier → 首次绑定。
+        let first = bind_with_secret_with(
+            &exec,
+            &ticket.id,
+            &ticket.secret,
+            VERIFIER,
+            "dev-desk0001",
+            "desktop",
+            "MBP",
+            "1.2.3.4",
+            1_000,
+        )
+        .unwrap();
+        assert!(first.newly_bound);
+        // 同 secret+verifier 重复 → 幂等成功（不覆盖、不报错）。
+        let again = bind_with_secret_with(
+            &exec,
+            &ticket.id,
+            &ticket.secret,
+            VERIFIER,
+            "dev-desk0001",
+            "desktop",
+            "MBP",
+            "1.2.3.4",
+            1_001,
+        )
+        .unwrap();
+        assert!(!again.newly_bound);
+        // 不同 verifier → 409 冲突，不覆盖既有 pkce_hash。
+        let other_v = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert!(matches!(
+            bind_with_secret_with(
+                &exec,
+                &ticket.id,
+                &ticket.secret,
+                other_v,
+                "dev-desk0001",
+                "desktop",
+                "MBP",
+                "",
+                1_002,
+            ),
+            Err(QrBindError::AlreadyBound)
+        ));
+        // 不存在 → NotFound。
+        assert!(matches!(
+            bind_with_secret_with(
+                &exec,
+                "no-such-id",
+                &ticket.secret,
+                VERIFIER,
+                "d",
+                "desktop",
+                "",
+                "",
+                1_000,
+            ),
+            Err(QrBindError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn public_bind_rejects_expired_and_consumed() {
+        let conn = db();
+        let exec = SqliteExec(&conn);
+        // 100ms TTL：过期后 bind → Expired。
+        let stale = create_with_ttl(&exec, 1_000, 100).unwrap();
+        assert!(matches!(
+            bind_with_secret_with(
+                &exec,
+                &stale.id,
+                &stale.secret,
+                VERIFIER,
+                "d",
+                "desktop",
+                "",
+                "",
+                1_200,
+            ),
+            Err(QrBindError::Expired)
+        ));
+        // 已兑换（consumed）的票再 bind → AlreadyConsumed。
+        let (ticket, verifier) = desktop(&conn, 5_000);
+        scan_with(&exec, &ticket.secret, "u1", 5_100).unwrap();
+        approve_with(&exec, &ticket.id, "u1", 5_200).unwrap();
+        exchange_with(&exec, &ticket.id, &verifier, Audience::User, "", 5_300).unwrap();
+        assert!(matches!(
+            bind_with_secret_with(
+                &exec,
+                &ticket.id,
+                &ticket.secret,
+                &verifier,
+                "d",
+                "desktop",
+                "",
+                "",
+                5_400,
+            ),
+            Err(QrBindError::AlreadyConsumed)
+        ));
     }
 }

@@ -18,8 +18,19 @@ fn dispatch_inner<R: tauri::Runtime>(
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    if core.is_locked() && !lock_exempt(&req.action_id) {
-        return Err(BridgeError::Unauth("应用已锁定，请先解锁".into()));
+    if core.is_locked() {
+        match lock_policy(&req.action_id) {
+            // 锁定时仍放行：基础操作（窗口/托盘/通知权限/自启/快捷键/服务器状态）。
+            LockPolicy::Allow => {}
+            // 显式拒绝：必须回 FORBIDDEN + 明确原因，不许静默 UNAUTHENTICATED。
+            LockPolicy::Deny(reason) => {
+                return Err(BridgeError::Forbidden(reason.to_string()));
+            }
+            // 其余业务 action：维持原行为，锁定 → UNAUTHENTICATED。
+            LockPolicy::Locked => {
+                return Err(BridgeError::Unauth("应用已锁定，请先解锁".into()));
+            }
+        }
     }
     let Some(route) = route_for::<R>(&req.action_id) else {
         return Err(unrouted(req));
@@ -27,21 +38,49 @@ fn dispatch_inner<R: tauri::Runtime>(
     route(app, state, core, req)
 }
 
-/// 锁定态仍必须能走的路：查看锁定投影、解锁、退出登录、会话恢复（解锁需要
-/// 账号投影）、以及不含用户数据的应用信息。其余一律在总入口挡掉，避免每个
-/// 子路由各写一遍再漏一条。
-fn lock_exempt(action_id: &str) -> bool {
-    matches!(
-        action_id,
-        "security.unlock"
-            | "security.lock"
-            | "identity.session.projection"
-            | "identity.session.restore"
-            | "identity.session.logout"
-            | "secrets.status"
-            | "app.info"
-            | "app.capabilities"
-    )
+/// 应用锁定时的三态策略（总入口统一执行，避免每个子路由各写一遍再漏一条）。
+enum LockPolicy {
+    /// 锁定时仍可用：解锁/会话恢复/应用信息，以及不含敏感数据的基础操作。
+    Allow,
+    /// 锁定时拒绝，但回 `FORBIDDEN` + 明确原因（不静默 `UNAUTHENTICATED`）。
+    Deny(&'static str),
+    /// 其余：维持原行为，锁定 → `UNAUTHENTICATED`（消息/媒体/钱包/联系人等受保护）。
+    Locked,
+}
+
+/// 锁策略单一来源：仓库级 `contracts/lock-policy.json`。
+///
+/// 第六轮起改为**编译期 codegen**：`build.rs` 读 JSON、校验形状（非法直接 panic 让
+/// 编译失败），生成 `$OUT_DIR/lock_policy_generated.rs`（四个 `pub const`）。这里只
+/// `include!` 生成物，不再有 include_str!/serde/OnceLock 运行时解析，也没有"解析失败
+/// 全 Locked"的运行时兜底——形状错误在编译期就挂。
+mod lock_policy_generated {
+    include!(concat!(env!("OUT_DIR"), "/lock_policy_generated.rs"));
+}
+use lock_policy_generated::{LOCK_ALLOW, LOCK_DENY, LOCK_DENY_PREFIXES, LOCK_POLICY_VERSION};
+
+/// 锁定态三态策略（总入口统一执行，避免每个子路由各写一遍再漏一条）。
+///
+/// 判定顺序固定：allow → deny → deny_prefixes → 其余 Locked；reason 直接取生成常量。
+/// - Allow：锁定时仍可用（解锁/会话恢复/应用信息/基础操作）；
+/// - Deny(reason)：锁定时显式拒绝并带用户可见原因（FORBIDDEN，复用 BridgeError::Forbidden）；
+/// - Locked：其余业务 action 锁定 → UNAUTHENTICATED。
+fn lock_policy(action_id: &str) -> LockPolicy {
+    use LockPolicy::{Allow, Deny, Locked};
+    if LOCK_ALLOW.contains(&action_id) {
+        return Allow;
+    }
+    for (action, reason) in LOCK_DENY {
+        if *action == action_id {
+            return Deny(*reason);
+        }
+    }
+    for (prefix, reason) in LOCK_DENY_PREFIXES {
+        if action_id.starts_with(*prefix) {
+            return Deny(*reason);
+        }
+    }
+    Locked
 }
 
 /// 域前缀表：action 的第一段（identity 取到第二段）→ 子路由。
@@ -71,12 +110,31 @@ fn route_for<R: tauri::Runtime>(action_id: &str) -> Option<Route<R>> {
         ("file", _) => files_router::<R>,
         ("discover", _) => discover_router::<R>,
         ("mini", _) => mini_router::<R>,
+        // 第九轮：G05 统一搜索的新 family（content/trends）直连碎片；search.query 仍走旧 search_router。
+        ("search", "content") => g05_search_router::<R>,
+        ("search", "trends") => g05_search_router::<R>,
         ("search", _) => search_router::<R>,
         ("preferences", _) => settings_router::<R>,
         ("secrets", _) => settings_router::<R>,
         ("storage", _) => settings_router::<R>,
         ("backup", _) => settings_router::<R>,
         ("app", _) => info_router::<R>,
+        ("platform", _) => platform_router::<R>,
+        // ---- 第八轮集成：G09/G06/G07/G02 新域前缀（碎片自带 router，纯 JSON 转发）----
+        ("rtc", _) => g09_calls_router::<R>,
+        ("commerce", _) => commerce_router::<R>,
+        ("qr" | "ocr" | "translate" | "location" | "services" | "card", _) => {
+            g07_discover_domain_router::<R>
+        }
+        ("device", _) => g02_identity_router::<R>,
+        // ---- 第九轮集成：G05 内容/收藏、G03 秘密聊天新前缀（碎片自带 router）----
+        ("official", _) => g05_content_router::<R>,
+        ("channel", _) => g05_content_router::<R>,
+        ("status", _) => g05_content_router::<R>,
+        ("notification", _) => g05_content_router::<R>,
+        ("note", _) => g05_favorites_router::<R>,
+        // 第四轮：G03 secret 头直连 chat_router。
+        ("secret", _) => chat_router::<R>,
         _ => return None,
     })
 }
@@ -106,7 +164,25 @@ fn session_router<R: tauri::Runtime>(
         "security.unlock" => act_security_unlock(app, state, core, req),
         "sync.range.get" => act_sync_range_get(app, state, core, req),
         "sync.range.set" => act_sync_range_set(app, state, core, req),
-        _ => Err(unrouted(req)),
+        // 第八轮：identity/security 下未被旧臂接住的新 id 委托 G02 碎片；sync 等其余头仍诚实 unrouted。
+        _ => delegate_g02_identity_or_unrouted(app, state, core, req),
+    }
+}
+
+/// session_router 只服务 identity（非 qr_login）/security/sync 三个头。
+/// identity/security 的新 action（G02 碎片）兜底交给 g02_identity_router；
+/// 其余头（如 sync）保持旧的 unrouted 诚实报错，不把无关 action 误投给 G02。
+fn delegate_g02_identity_or_unrouted<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let head = req.action_id.split('.').next().unwrap_or("");
+    if head == "identity" || head == "security" {
+        g02_identity_router(app, state, core, req)
+    } else {
+        Err(unrouted(req))
     }
 }
 
@@ -122,7 +198,9 @@ fn qr_router<R: tauri::Runtime>(
         "identity.qr_login.switch_account" => {
             act_identity_qr_login_switch_account(app, state, core, req)
         }
-        _ => Err(unrouted(req)),
+        // 第八轮：identity.qr_login.* 的新 id（scan/approve/reject/bind/poll/exchange/refresh）
+        // 委托 G02 碎片；旧 create/cancel/switch_account 已在上方优先命中。
+        _ => g02_identity_router(app, state, core, req),
     }
 }
 
@@ -149,7 +227,24 @@ fn messaging_router<R: tauri::Runtime>(
         "messaging.draft.get" => act_messaging_draft_get(app, state, core, req),
         "messaging.draft.save" => act_messaging_draft_save(app, state, core, req),
         "messaging.draft.clear" => act_messaging_draft_clear(app, state, core, req),
-        _ => Err(unrouted(req)),
+        // 第四轮：messaging.history.*/messaging.session.* 委托 G03 chat 碎片；conversation/draft 旧臂已命中。
+        _ => delegate_chat_or_unrouted(app, state, core, req),
+    }
+}
+
+/// messaging_router 只服务 messaging 头；history/session 两个 family 交给 G03 chat_router，
+/// 其余 family（conversation/draft 等）保持旧的 unrouted 诚实报错。
+fn delegate_chat_or_unrouted<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let family = req.action_id.split('.').nth(1).unwrap_or("");
+    if family == "history" || family == "session" {
+        chat_router(app, state, core, req)
+    } else {
+        Err(unrouted(req))
     }
 }
 
@@ -164,6 +259,7 @@ fn media_router<R: tauri::Runtime>(
         "media.upload.part" => act_media_upload_part(app, state, core, req),
         "media.upload.complete" => act_media_upload_complete(app, state, core, req),
         "media.upload.cancel" => act_media_upload_cancel(app, state, core, req),
+        "media.blob.get" => act_media_blob_get(app, state, core, req),
         _ => Err(unrouted(req)),
     }
 }
@@ -240,7 +336,8 @@ fn call_router<R: tauri::Runtime>(
         "call.kick" => act_call_kick(app, state, core, req),
         "call.signal.post" => act_call_signal_post(app, state, core, req),
         "call.signal.take" => act_call_signal_take(app, state, core, req),
-        _ => Err(unrouted(req)),
+        // 第九轮：旧 call.* 臂未命中的新 id（invite/accept/track/call.live.* 等）兜底委托 G09 碎片。
+        _ => g09_calls_router(app, state, core, req),
     }
 }
 
@@ -265,7 +362,24 @@ fn video_router<R: tauri::Runtime>(
         "live.join" => act_live_join(app, state, core, req),
         "live.leave" => act_live_leave(app, state, core, req),
         "live.danmaku" => act_live_danmaku(app, state, core, req),
-        _ => Err(unrouted(req)),
+        // 第九轮：live.* 新 id（如 live.watch）兜底委托 G09；video.* 旧播放面仍诚实 unrouted。
+        _ => delegate_g09_live_or_unrouted(app, state, core, req),
+    }
+}
+
+/// video_router 同时服务 video/live 两个头；仅 live 头的未命中 id 交给 G09，
+/// video 头（播放面按设计匿名/阻塞）保持旧的 unrouted。
+fn delegate_g09_live_or_unrouted<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let head = req.action_id.split('.').next().unwrap_or("");
+    if head == "live" {
+        g09_calls_router(app, state, core, req)
+    } else {
+        Err(unrouted(req))
     }
 }
 
@@ -294,6 +408,23 @@ fn content_router<R: tauri::Runtime>(
         "favorite.update" => act_favorite_update(app, state, core, req),
         "sticker.packs" => act_sticker_packs(app, state, core, req),
         "moment.media_url" => act_media_signed_url(app, state, core, req),
+        // 第九轮：moment/favorite/sticker 的新增 id 兜底委托 G05 碎片；report.* 无 G05 碎片，保持 unrouted。
+        _ => delegate_g05_content_or_unrouted(app, state, core, req),
+    }
+}
+
+/// content_router 服务 moment/favorite/report/sticker 头；moment→G05 内容路由，
+/// favorite/sticker→G05 收藏路由；report 等无碎片的头保持旧 unrouted。
+fn delegate_g05_content_or_unrouted<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let head = req.action_id.split('.').next().unwrap_or("");
+    match head {
+        "moment" => g05_content_router(app, state, core, req),
+        "favorite" | "sticker" => g05_favorites_router(app, state, core, req),
         _ => Err(unrouted(req)),
     }
 }
@@ -355,7 +486,8 @@ fn mini_router<R: tauri::Runtime>(
         "mini.grant" => act_mini_grant(app, state, core, req),
         "mini.revoke" => act_mini_revoke(app, state, core, req),
         "mini.uninstall" => act_mini_uninstall(app, state, core, req),
-        _ => Err(unrouted(req)),
+        // 第八轮：mini.catalog.*/mini.host.*/mini.release.* 委托 G08 碎片；旧 6 条 mini.* 已在上方优先命中。
+        _ => g08_mini_router(app, state, core, req),
     }
 }
 fn search_router<R: tauri::Runtime>(
@@ -366,7 +498,8 @@ fn search_router<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     match req.action_id.as_str() {
         "search.query" => act_search_query(app, state, core, req),
-        _ => Err(unrouted(req)),
+        // 第九轮：search.content/trends 等新 id 兜底委托 G05 统一搜索碎片（route_for 已对 content/trends 直连，此处兜底其余 family）。
+        _ => g05_search_router(app, state, core, req),
     }
 }
 
@@ -399,23 +532,82 @@ fn info_router<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     match req.action_id.as_str() {
         "app.info" => act_app_info(app, state, core, req),
+        "app.server.config.get" => act_app_server_config_get(app, state, core, req),
+        "app.server.config.set" => act_app_server_config_set(app, state, core, req),
+        "app.connection.status" => act_app_connection_status(app, state, core, req),
+        "app.connection.reconnect" => act_app_connection_reconnect(app, state, core, req),
+        "app.connection.watermark.clear" => {
+            act_app_connection_watermark_clear(app, state, core, req)
+        }
         _ => Err(unrouted(req)),
     }
 }
 
 /// capabilities：如实上报。动作清单 = 真实实现的那组（见 IMPLEMENTED_ACTIONS）。
-pub fn capabilities() -> Value {
+///
+/// `platform` 段与顶层 `secrets_os_backed` **全部来自 CoreState 里的运行时探测缓存**
+/// （首次 core_capabilities 时 `ensure_platform_caps` 懒探测写入，keyring 后台回填），
+/// 不硬编码 true：探测失败/降级时对应 flag 为 false，前端据此显示"不支持"，
+/// 而对应 action 仍会如实回 NOT_IMPLEMENTED。
+/// `window_controls` 是 tauri core API（无插件），报 true 表示有实现；运行时无主窗口时
+/// 由 `platform.window.*` action 回 NOT_IMPLEMENTED。`screenshot` 契约无对应 action，报 false。
+pub fn capabilities(core: &CoreState) -> Value {
+    let caps = core.platform_caps();
+    let secrets_ok = caps.secrets_os_backed;
+
+    let mut notes: Vec<String> = vec![
+        "G01-02：新 UI 经 core_dispatch 走与旧 UI 同一 Rust 后端（HTTP 控制面 + QUIC hub + 本地 SQLite）".to_string(),
+        "未列出的 action 一律返回 NOT_IMPLEMENTED，不伪造成功".to_string(),
+        "platform.secrets.* 优先系统钥匙串（keyring），不可用时降级应用数据目录 AEAD 加密文件（密文 secrets-file.json，主密钥在独立 keys/ 目录），data.storage 如实报 os_keychain/file/unknown/none".to_string(),
+        "锁定态策略：窗口控制/托盘角标/通知权限/开机自启/全局快捷键/服务器配置读取与连接状态等基础操作锁定时仍可用；通知弹窗、凭据读写、本地文件、剪贴板写入、切换服务器在锁定时回 FORBIDDEN 并附原因；其余业务 action（消息/媒体/钱包/联系人等）锁定时回 UNAUTHENTICATED。".to_string(),
+        format!("锁策略单一来源：contracts/lock-policy.json（allow/deny/deny_prefixes），build.rs 编译期 codegen 为常量 v{LOCK_POLICY_VERSION}，形状非法编译失败；前端由生成器消费同一份。"),
+    ];
+    if !secrets_ok {
+        notes.push(
+            "当前平台无 Secret Service/系统钥匙串，secrets.* 以 AEAD 加密落在应用数据目录（密文 secrets-file.json，主密钥在独立 keys/ 目录 0600），secrets_os_backed=false；首次成功读写前 data.storage 报 unknown".to_string(),
+        );
+    }
+    if let Some(acl) = core.secrets_acl_status() {
+        if !acl.ok {
+            notes.push(format!(
+                "Windows 密钥文件 ACL 收紧失败（icacls）：{}；密钥文件仍经 write_private 写 0600，但 DACL 未按预期收紧，不得假设 ACL 已生效。",
+                acl.error
+            ));
+        }
+    }
+    if !caps.tray {
+        notes.push("托盘运行时探测不可用（platform.tray=false）；platform.tray.set_badge 将如实返回 NOT_IMPLEMENTED。".to_string());
+    }
+    if !caps.notifications {
+        notes.push("通知运行时探测不可用（platform.notifications=false）；platform.notification.show 将如实返回 NOT_IMPLEMENTED。".to_string());
+    }
+    if !caps.autostart {
+        notes.push("开机自启运行时探测不可用（platform.autostart=false）；platform.autostart.set 将如实返回 NOT_IMPLEMENTED。".to_string());
+    }
+    if !caps.global_shortcuts {
+        notes.push("全局快捷键插件未就绪（platform.global_shortcuts=false）；platform.shortcut.register 将如实返回 NOT_IMPLEMENTED。".to_string());
+    }
+
     json!({
         "contract_version": "1",
         "transport": "tauri",
         "actions": IMPLEMENTED_ACTIONS,
         "qr_login": true,
-        "secrets_os_backed": false,
+        // 顶层与 platform 段的 secrets_os_backed 必须同源（运行时探测），不再自相矛盾。
+        "secrets_os_backed": secrets_ok,
         "sync_range": true,
-        "notes": [
-            "G01-02：新 UI 经 core_dispatch 走与旧 UI 同一 Rust 后端（HTTP 控制面 + QUIC hub + 本地 SQLite）",
-            "未列出的 action 一律返回 NOT_IMPLEMENTED，不伪造成功",
-        ],
+        "platform": {
+            "window_controls": true,
+            "tray": caps.tray,
+            "notifications": caps.notifications,
+            "autostart": caps.autostart,
+            "global_shortcuts": caps.global_shortcuts,
+            "secrets_os_backed": secrets_ok,
+            "file_picker": caps.file_picker,
+            "clipboard": caps.clipboard,
+            "screenshot": false,
+        },
+        "notes": notes,
     })
 }
 

@@ -232,6 +232,7 @@ pub const CATALOG: &[CommandSpec] = &[
     video::VIDEO_VIEW_REPORT,
     // ---- 写：媒体对象（#319）----
     media::MEDIA_UPLOAD_START,
+    media::MEDIA_UPLOAD_PART,
     media::MEDIA_UPLOAD_COMPLETE,
     media::MEDIA_UPLOAD_CANCEL,
     media::MEDIA_OBJECT_ACCESS,
@@ -506,7 +507,7 @@ mod tests {
 
     #[test]
     fn catalog_is_well_formed() {
-        assert_eq!(CATALOG.len(), 50, "命令数变了：快照测试要一起加 id");
+        assert_eq!(CATALOG.len(), 51, "命令数变了：快照测试要一起加 id");
         let mut ids = HashSet::new();
         let mut tools = HashSet::new();
         for spec in CATALOG {
@@ -585,6 +586,7 @@ mod tests {
                 "video.job.retry",
                 "video.view.report",
                 "media.upload.start",
+                "media.upload.part",
                 "media.upload.complete",
                 "media.upload.cancel",
                 "media.object.access",

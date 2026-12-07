@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use wxlike_core::{Envelope, MsgId, Store};
+use wxlike_core::{Envelope, MsgBody, MsgId, Store};
 use wxlike_platform::extract::ApiJson;
 use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
@@ -191,9 +191,10 @@ pub(crate) async fn send_message(
     if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
-    let text = body.text.trim();
-    if text.is_empty() || text.chars().count() > 5_000 {
-        return Err((StatusCode::UNPROCESSABLE_ENTITY, "text required".into()));
+    // kind 只接受 text（默认）/ image；其它值 400，不静默当文本发。
+    let kind = body.kind.as_deref().unwrap_or("text").trim();
+    if !matches!(kind, "text" | "image") {
+        return Err((StatusCode::BAD_REQUEST, "unsupported message kind".into()));
     }
     // 引用先校验再发送：非法引用在这里就 4xx，绝不落到 hub
     let quote = resolve_quote(&deps.store, &conv_id, body.quote_of.as_deref())?;
@@ -207,7 +208,49 @@ pub(crate) async fn send_message(
             .collect::<Vec<_>>(),
         None => Vec::new(),
     };
-    let mut env = Envelope::direct(&conv_id, authed.user_id.clone(), to, 0, text);
+
+    let mut env = if kind == "image" {
+        // 图片 ingress（mobile messaging.send(kind:"image", media_id)）：
+        // 1) media_id 必填，缺失 400 MEDIA_ID_REQUIRED；
+        // 2) media 必须存在且 owner 是当前用户（会话成员资格已由上面 authorize_conv 守住）；
+        // 3) 用历史模型既有的 MsgBody::Bytes 序列化，hub 落库/扇出/审计与文本同路径，
+        //    GET /api/history/{conv_id} 经 message_json 原样读回 kind=image/media_id。
+        let media_id = body
+            .media_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or((StatusCode::BAD_REQUEST, "MEDIA_ID_REQUIRED".to_string()))?;
+        let media = deps.media.as_ref().ok_or((
+            StatusCode::NOT_IMPLEMENTED,
+            "MEDIA_PLANE_NOT_CONFIGURED".to_string(),
+        ))?;
+        let record = media.object(media_id).map_err(|err| match err {
+            wxlike_media::MediaError::NotFound => {
+                (StatusCode::NOT_FOUND, "MEDIA_NOT_FOUND".to_string())
+            }
+            wxlike_media::MediaError::Forbidden => {
+                (StatusCode::FORBIDDEN, "MEDIA_FORBIDDEN".to_string())
+            }
+            _ => (StatusCode::FORBIDDEN, "MEDIA_NOT_ACCESSIBLE".to_string()),
+        })?;
+        if record.owner != authed.user_id {
+            return Err((StatusCode::FORBIDDEN, "MEDIA_NOT_OWNED".to_string()));
+        }
+        Envelope::with_body(
+            &conv_id,
+            authed.user_id.clone(),
+            to,
+            0,
+            MsgBody::Bytes(media_id.as_bytes().to_vec()),
+        )
+    } else {
+        let text = body.text.trim();
+        if text.is_empty() || text.chars().count() > 5_000 {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, "text required".into()));
+        }
+        Envelope::direct(&conv_id, authed.user_id.clone(), to, 0, text.to_string())
+    };
     if let Some(quote) = quote {
         env = env.quoted(quote);
     }

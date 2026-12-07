@@ -11,6 +11,8 @@ import {
   type DomainError,
   type EventCursor,
   type EventEnvelope,
+  type ResumeAck,
+  type SubscribeOptions,
   type Unsubscribe,
 } from "../../core-contract";
 import type {
@@ -53,6 +55,14 @@ export interface FixtureCore extends CoreHandle {
   setOffline(offline: boolean): void;
   currentSession(): SessionProjection;
   reset(): void;
+  /** 最近一次 subscribe 收到的 cursor（测试断言重订阅带游标）。 */
+  lastSubscribeCursor(): EventCursor | null;
+  /** 最近一次 subscribe 的 options（测试据此触发 onResume）。 */
+  lastSubscribeOptions(): SubscribeOptions | undefined;
+  /** 测试：模拟桥回 core_subscribe 回执（含 gap/refetch/replayed）。 */
+  emitResumeAck(ack: ResumeAck): void;
+  /** 测试：模拟老桥 NOT_IMPLEMENTED / 坏回执的“续订未知”信号。 */
+  emitResumeUnavailable(code?: string): void;
 }
 
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
@@ -197,6 +207,8 @@ export function createFixtureCore(options: FixtureOptions = {}): FixtureCore {
   let messageSeq = 100;
   let requestSeq = 100;
   const listeners = new Set<(event: EventEnvelope) => void>();
+  let lastSubscribeCursor: EventCursor | null = null;
+  let lastSubscribeOptions: SubscribeOptions | undefined;
   const idempotency = new Map<string, { action_id: string; digest: string; response: ActionResponse<unknown> }>();
   const uploads = new Map<string, {
     name: string;
@@ -226,6 +238,8 @@ export function createFixtureCore(options: FixtureOptions = {}): FixtureCore {
       event_type,
       server_time_ms: new Date().toISOString(),
       payload,
+      // 与 Rust emit_core 对齐：每条事件带对象形态游标 {stream_id, cursor}。
+      cursor: { stream_id: "core", cursor: `fixture:${eventSeq}` },
     };
     for (const listener of listeners) listener(envelope);
   }
@@ -1303,9 +1317,31 @@ export function createFixtureCore(options: FixtureOptions = {}): FixtureCore {
       }
       return response as ActionResponse<T>;
     },
-    subscribe(_cursor: EventCursor | null, handler: (event: EventEnvelope) => void): Unsubscribe {
+    subscribe(
+      cursor: EventCursor | null,
+      handler: (event: EventEnvelope) => void,
+      options?: SubscribeOptions,
+    ): Unsubscribe {
+      lastSubscribeCursor = cursor;
+      lastSubscribeOptions = options;
       listeners.add(handler);
       return () => listeners.delete(handler);
+    },
+    lastSubscribeCursor() {
+      return lastSubscribeCursor;
+    },
+    lastSubscribeOptions() {
+      return lastSubscribeOptions;
+    },
+    emitResumeAck(ack: ResumeAck) {
+      lastSubscribeOptions?.onResume?.(ack);
+    },
+    emitResumeUnavailable(code = "NOT_IMPLEMENTED") {
+      lastSubscribeOptions?.onResume?.({
+        unavailable: true,
+        code,
+        message: "fixture 模拟续订不可用",
+      });
     },
     async capabilities(): Promise<CoreCapabilities> {
       return {
@@ -1352,6 +1388,8 @@ export function createFixtureCore(options: FixtureOptions = {}): FixtureCore {
       idempotency.clear();
       uploads.clear();
       secretsLocked = false;
+      lastSubscribeCursor = null;
+      lastSubscribeOptions = undefined;
     },
   };
 }

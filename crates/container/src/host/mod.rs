@@ -122,7 +122,9 @@ impl MiniHost {
     ///
     /// * an infinite loop trips Boa's iteration limit and terminates the host;
     /// * a payload larger than the memory budget is refused before eval;
-    /// * exceeding the CPU budget terminates the host after the call.
+    /// * exceeding the CPU budget terminates the host after the call;
+    /// * exceeding the wall-clock duration budget terminates the host after
+    ///   the call and names `duration` (never silently allowed to finish).
     pub fn run(&mut self, page: &Page, payload: &str) -> Result<String, HostError> {
         let mut storage = std::collections::BTreeMap::new();
         self.run_persisted(page, payload, &mut storage)
@@ -150,6 +152,13 @@ impl MiniHost {
         *storage = container.storage();
         let elapsed = started.elapsed().as_millis().max(1) as u64;
         if let Err(err) = self.budgets.charge_cpu(elapsed) {
+            self.state = HostState::Terminated;
+            return Err(err);
+        }
+        // Wall-clock duration is checked after CPU so a tight loop that
+        // already tripped the iteration/CPU limit reports `cpu`; a call that
+        // completed but overran the time budget reports `duration`.
+        if let Err(err) = self.budgets.charge_duration(elapsed) {
             self.state = HostState::Terminated;
             return Err(err);
         }

@@ -509,6 +509,53 @@ impl PrivacyService {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    /// 真分页：COUNT 与当前页 SELECT 共用同一套 `user_id` 过滤，LIMIT/OFFSET 下推到
+    /// SQL（不在内存里切全量）。`limit`/`offset` 由 handler 严格校验（默认 20、上限 100）。
+    pub fn list_page(
+        &self,
+        user_id: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<crate::read::Paged<PrivacyRequest>> {
+        let conn = self.store.lock();
+        let (where_sql, mut args): (String, Vec<Box<dyn rusqlite::ToSql>>) = match user_id {
+            Some(u) => (
+                " WHERE r.user_id = ?1".to_string(),
+                vec![Box::new(u.to_string()) as Box<dyn rusqlite::ToSql>],
+            ),
+            None => (String::new(), Vec::new()),
+        };
+
+        // 总数只数请求主表（证据表是 1:1 LEFT JOIN，不参与计数，避免重复行）。
+        let total: i64 = {
+            let count_sql = format!("SELECT COUNT(*) FROM g14_privacy_request r{where_sql}");
+            conn.query_row(
+                &count_sql,
+                rusqlite::params_from_iter(args.iter()),
+                |r| r.get(0),
+            )?
+        };
+
+        let limit_idx = args.len() + 1;
+        let offset_idx = args.len() + 2;
+        args.push(Box::new(limit));
+        args.push(Box::new(offset));
+        let sql = format!(
+            "SELECT {PRIVACY_COLS}{PRIVACY_FROM}{where_sql} ORDER BY r.requested_at DESC \
+             LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(args), row_to_privacy)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(crate::read::Paged {
+            total,
+            limit,
+            offset,
+            rows,
+        })
+    }
 }
 
 /// 写票据行（不含证据）。抽成自由函数是为了能整段进 `Store::blocking`。

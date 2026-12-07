@@ -17,11 +17,13 @@ async fn end_user_tokens_and_unknown_tokens_are_refused() {
     let mut env = Env::new("g14-01-audience");
     let root = env.token("root");
 
-    // 终端用户令牌：403，且理由说清"走错门"，不是"密码错"
+    // 终端用户令牌：401 AUDIENCE_MISMATCH（第 3 轮统一为 401 + 稳定错误码），
+    // 理由说清"走错门"，不是"密码错"。
     let (st, body) = env
         .call("GET", "/api/g14/audit", Some("wxu_deadbeef"), None)
         .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["code"], "AUDIENCE_MISMATCH", "{body}");
     assert!(
         body["error"].as_str().unwrap().contains("独立 audience"),
         "{body}"

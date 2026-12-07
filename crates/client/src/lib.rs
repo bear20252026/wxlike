@@ -403,6 +403,55 @@ impl Http {
             .map_err(|e| format!("upload decode: {e}"))
     }
 
+    /// 上传 v1 可续传会话的一个分片：`PUT /api/v1/uploads/{upload_id}/chunks?offset={offset}`。
+    ///
+    /// 服务端（`crates/features/media/src/http.rs::upload_chunk`）按 **offset 顺序**
+    /// 落盘：body 是原始字节，可选 `x-chunk-sha256` 头做分片摘要校验；重复 offset
+    /// 且摘要一致时幂等重放。返回 `UploadProgress { upload_id, offset, declared_size, complete }`。
+    ///
+    /// 与 [`Self::upload`]（一次性 multipart `POST /api/media`）的区别：本方法走
+    /// 上传会话的分片端点，offset 由调用方按已确认进度维护；它不负责建会话/完成，
+    /// 那两步分别是 `media.upload.start` / `media.upload.complete`。
+    ///
+    /// 注意：`crates/cmd` 的 catalog 目前没有 `media.upload.part` 动作（本轮只读
+    /// `crates/cmd`），所以 ffi 层直接调用本方法（Bearer 鉴权由 `prepare` 统一带上），
+    /// 不走 `Executor::run`；catalog 注册是 CLI/桌面 parity 的后续项。
+    pub fn upload_chunk(
+        &self,
+        upload_id: &str,
+        offset: u64,
+        bytes: &[u8],
+        chunk_sha256: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        // upload_id 是服务端生成的 `up...` 不透明 id；拼进路径前先过字符集，防路径注入。
+        if upload_id.is_empty()
+            || !upload_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err("upload_id 非法（只允许字母数字、`_`、`-`）".to_string());
+        }
+        let path = format!("/api/v1/uploads/{upload_id}/chunks?offset={offset}");
+        let mut req = self
+            .req_write("PUT", &path)
+            .header("Content-Type", "application/octet-stream");
+        if let Some(digest) = chunk_sha256.filter(|d| !d.is_empty()) {
+            req = req.header("x-chunk-sha256", digest);
+        }
+        let mut resp = req
+            .send(bytes)
+            .map_err(|e| format!("upload chunk: {}", transport_text(&e)))?;
+        if !resp.status().is_success() {
+            // 404（会话不存在/过期）、409（offset 错位/摘要冲突）、413（分片过大）、
+            // 400（摘要不符）都在这里带服务端 error 文案返回，ffi 归类后由 UI 显式失败，
+            // 绝不返回假的分片回执。
+            return Err(Self::status_error(resp));
+        }
+        resp.body_mut()
+            .read_json::<serde_json::Value>()
+            .map_err(|e| format!("upload chunk decode: {e}"))
+    }
+
     /// 提交一个转码作业（multipart：`bytes` 文件 + 可选 `callback_url`）。
     ///
     /// 与 [`Self::upload`] 的区别只是目标路由和字段名——两处都用 `send_bytes` 手搭

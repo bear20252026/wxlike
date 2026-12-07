@@ -6,5 +6,11 @@ license.workspace = true
 
 [dependencies]
 wxlike-core = { path = "../core" }
+# G05-05 内容域真实 Provider：SearchService::register_content(&Arc<Content>)。
+# 方向 search -> content -> favorites，无环（favorites 不依赖任何 workspace crate）。
+wxlike-content = { path = "../features/content" }
 tantivy = "0.27"
 anyhow = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

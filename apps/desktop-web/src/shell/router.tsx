@@ -14,6 +14,7 @@ export type Route =
   | { id: "group"; groupId: string }
   | { id: "search"; query: string }
   | { id: "settings" }
+  | { id: "server_settings" }
   | { id: "about" }
   | { id: "video" }
   | { id: "wallet" }
@@ -25,7 +26,11 @@ export type Route =
   | { id: "favorites" }
   | { id: "stickers" }
   | { id: "calls" }
-  | { id: "call"; convId: string };
+  | { id: "call"; convId: string }
+  | { id: "call_records" }
+  | { id: "call_live" }
+  | { id: "unified_search" }
+  | { id: "video_feed" };
 
 export interface RouteDescriptor {
   id: Route["id"];
@@ -48,6 +53,7 @@ export const ROUTES: RouteDescriptor[] = [
   { id: "group", pattern: "#/groups/:groupId", title: "群聊", access: "authenticated" },
   { id: "search", pattern: "#/search", title: "搜索", access: "authenticated" },
   { id: "settings", pattern: "#/settings", title: "设置", access: "authenticated" },
+  { id: "server_settings", pattern: "#/settings/server", title: "服务器设置", access: "authenticated" },
   { id: "about", pattern: "#/about", title: "关于", access: "authenticated" },
   { id: "video", pattern: "#/video", title: "视频号", access: "authenticated" },
   { id: "wallet", pattern: "#/wallet", title: "钱包", access: "authenticated" },
@@ -60,6 +66,10 @@ export const ROUTES: RouteDescriptor[] = [
   { id: "stickers", pattern: "#/moments/stickers", title: "表情", access: "authenticated" },
   { id: "calls", pattern: "#/calls", title: "通话", access: "authenticated" },
   { id: "call", pattern: "#/calls/:convId", title: "通话", access: "authenticated" },
+  { id: "call_records", pattern: "#/calls/records", title: "通话记录", access: "authenticated" },
+  { id: "call_live", pattern: "#/calls/live", title: "直播观看", access: "authenticated" },
+  { id: "unified_search", pattern: "#/search/unified", title: "统一搜索", access: "authenticated" },
+  { id: "video_feed", pattern: "#/moments/video", title: "视频动态", access: "authenticated" },
 ];
 
 export interface ParsedHash {
@@ -98,8 +108,10 @@ export function parseHashDetail(hash: string): ParsedHash {
       if (parts[1]) return { route: { id: "group", groupId: decodeURIComponent(parts[1]) }, known: true };
       return { route: { id: "chats" }, known: false };
     case "search":
+      if (parts[1] === "unified") return { route: { id: "unified_search" }, known: true };
       return { route: { id: "search", query: query.get("q") ?? "" }, known: parts.length === 1 };
     case "settings":
+      if (parts[1] === "server") return { route: { id: "server_settings" }, known: true };
       return { route: { id: "settings" }, known: parts.length === 1 };
     case "about":
       return { route: { id: "about" }, known: parts.length === 1 };
@@ -117,8 +129,11 @@ export function parseHashDetail(hash: string): ParsedHash {
       if (parts[1] === "articles") return { route: { id: "articles" }, known: true };
       if (parts[1] === "favorites") return { route: { id: "favorites" }, known: true };
       if (parts[1] === "stickers") return { route: { id: "stickers" }, known: true };
+      if (parts[1] === "video") return { route: { id: "video_feed" }, known: true };
       return { route: { id: "moments" }, known: parts.length === 1 };
     case "calls":
+      if (parts[1] === "records") return { route: { id: "call_records" }, known: true };
+      if (parts[1] === "live") return { route: { id: "call_live" }, known: true };
       if (parts[1]) return { route: { id: "call", convId: decodeURIComponent(parts[1]) }, known: true };
       return { route: { id: "calls" }, known: true };
     default:
@@ -158,6 +173,8 @@ export function routeToHash(route: Route): string {
       return route.query ? `#/search?q=${encodeURIComponent(route.query)}` : "#/search";
     case "settings":
       return "#/settings";
+    case "server_settings":
+      return "#/settings/server";
     case "about":
       return "#/about";
     case "video":
@@ -182,6 +199,14 @@ export function routeToHash(route: Route): string {
       return "#/calls";
     case "call":
       return `#/calls/${encodeURIComponent(route.convId)}`;
+    case "call_records":
+      return "#/calls/records";
+    case "call_live":
+      return "#/calls/live";
+    case "unified_search":
+      return "#/search/unified";
+    case "video_feed":
+      return "#/moments/video";
     default:
       return assertNever(route);
   }

@@ -12,6 +12,7 @@ import '../composer/composer_controller.dart';
 import '../composer/composer_panel.dart';
 import '../composer/composer_ports.dart';
 import '../composer/draft_store.dart';
+import '../composer/ffi_attachment_port.dart';
 import 'timeline_controller.dart';
 
 class TimelinePage extends StatefulWidget {
@@ -26,6 +27,7 @@ class TimelinePage extends StatefulWidget {
     required this.actions,
     required this.lifecycle,
     required this.networkStatus,
+    this.mediaView = const UnavailableMediaViewPort(),
     this.title = '会话',
     this.isGroup = false,
   });
@@ -35,6 +37,9 @@ class TimelinePage extends StatefulWidget {
   final DraftStore drafts;
   final PlatformPort platform;
   final AttachmentPort attachments;
+
+  /// 已接收图片的读取端口；默认未接线，图片气泡走明确失败态而非假图。
+  final MediaViewPort mediaView;
   final RedPacketComposerPort redPackets;
   final ComposerEntryPort entries;
   final MessageActionsPort actions;
@@ -285,25 +290,28 @@ class _TimelinePageState extends State<TimelinePage> {
                     ),
                   ),
                 ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_selected.contains(message.msgId))
-                    const Padding(
-                      padding: EdgeInsets.only(right: 6),
-                      child: Icon(Icons.check_circle, size: 14, color: WxColors.brand),
-                    ),
-                  Flexible(
-                    child: Text(
-                      content,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontStyle: message.withdrawn ? FontStyle.italic : FontStyle.normal,
+              if (!message.withdrawn && message.kind == 'image')
+                _imageContent(message, selected: _selected.contains(message.msgId))
+              else
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_selected.contains(message.msgId))
+                      const Padding(
+                        padding: EdgeInsets.only(right: 6),
+                        child: Icon(Icons.check_circle, size: 14, color: WxColors.brand),
+                      ),
+                    Flexible(
+                      child: Text(
+                        content,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontStyle: message.withdrawn ? FontStyle.italic : FontStyle.normal,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
               const SizedBox(height: 2),
               Text(
                 formatMessageTime(message.sentAtMs),
@@ -369,6 +377,96 @@ class _TimelinePageState extends State<TimelinePage> {
       ),
     );
   }
+
+  /// 图片消息气泡：核心未导出 media.blob.get 时显示占位 + 明确失败态，
+  /// 绝不拿假 URL/本地图冒充服务端图片。点击经 [MediaViewPort] 真实读取。
+  Widget _imageContent(ChatMessage message, {required bool selected}) {
+    final hasMedia = message.mediaId.trim().isNotEmpty;
+    return InkWell(
+      key: Key('image-msg-${message.msgId}'),
+      // 多选模式下把点击让给外层 GestureDetector 做勾选。
+      onTap: selected ? null : () => _openImage(message),
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        width: 172,
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.04),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.image_outlined, size: 30, color: WxColors.textSecondary),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('图片消息', style: TextStyle(fontSize: 13)),
+                  const SizedBox(height: 2),
+                  Text(
+                    hasMedia ? 'media_id: ${_shortMediaId(message.mediaId)}' : '缺少 media_id',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 9, color: WxColors.textTertiary),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    hasMedia ? '点击查看 / 下载' : '媒体不可用',
+                    style: const TextStyle(fontSize: 9, color: WxColors.brand),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openImage(ChatMessage message) async {
+    if (message.mediaId.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('这条图片消息缺少 media_id，无法读取')),
+      );
+      return;
+    }
+    try {
+      final blob = await widget.mediaView.fetchImage(message.mediaId);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => Dialog(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (blob.bytes.isNotEmpty)
+                Image.memory(blob.bytes, fit: BoxFit.contain)
+              else
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text('媒体内容为空'),
+                ),
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text('${blob.mimeType.isEmpty ? 'image' : blob.mimeType} · ${blob.size} B'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('图片暂不可用：${asG12Failure(error).displayText}')),
+      );
+    }
+  }
+
+  String _shortMediaId(String id) =>
+      id.length <= 12 ? id : '${id.substring(0, 8)}…${id.substring(id.length - 4)}';
 
   String _kindLabel(String kind) => switch (kind) {
         'image' => '[图片]',

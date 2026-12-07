@@ -17,6 +17,7 @@ ui/src-tauri/gen
 ui/src-tauri/data/
 # G10 新版 Web UI 产物（vite build 输出）
 apps/desktop-web/dist/
+apps/desktop-web/src/generated/
 # G01-03 Rust WASM 打包产物（scripts/build-wasm.sh 生成，wasm-pack 出）
 packages/wasm-client/
 
@@ -29,3 +30,12 @@ apps/mobile/lib/src/rust/
 
 # 本地生成物（代表性快照、导入对账现场等，不进仓库）
 /var/
+
+# 本地最小服务端开发运行目录（SQLite/媒体/日志，不进仓库）
+/.local-dev/
+
+# messaging crate 独立构建目录（本地 cargo test 产生）
+crates/features/messaging/target/
+
+# 本地 e2e 证据（每次运行覆盖，不进仓库）
+/tests/e2e/evidence/local/

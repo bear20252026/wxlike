@@ -1,0 +1,25 @@
+{
+  "name": "wxlike-admin-console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "wxlike G14 运营管理台（Vite + React + TS）。只调用 crates/admin 暴露的 /api/g14/* 真实 HTTP 路由，不内置假数据。",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.26.2"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.5",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.2",
+    "typescript": "^5.6.2",
+    "vite": "^5.4.8"
+  }
+}
