@@ -220,7 +220,8 @@ jobs:
           APP="${{ steps.locate.outputs.app }}"
           DMG="${{ steps.locate.outputs.dmg }}"
           BUNDLE_ROOT="${{ steps.locate.outputs.bundle_root }}"
-          APP_TGZ="$BUNDLE_ROOT/WxLike_0.3.0_universal.app.tar.gz"
+          VERSION="$(python3 -c "import json;print(json.load(open('ui/src-tauri/tauri.macos.conf.json'))['version'])")"
+          APP_TGZ="$BUNDLE_ROOT/WxLike_${VERSION}_universal.app.tar.gz"
           rm -f "$APP_TGZ"
           # --keepParent 让 tar 内保留 WxLike.app 顶层目录；--sequesterRsrc 保留资源分叉。
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$APP_TGZ"
@@ -247,7 +248,7 @@ jobs:
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: wxlike-macos-0.3.0
+          name: wxlike-macos-${{ github.sha }}
           path: |
             ui/src-tauri/target/universal-apple-darwin/release/bundle/**
           retention-days: 30
