@@ -1,0 +1,483 @@
+/* WxLike Windows v5 — chat & group-chat page local styles.
+   Only tokens (tokens.css) and ui.tsx primitives are used; no hard-coded colors.
+   Reuses global classes from win.css (.wx-chat/.wx-header/.wx-msg/.wx-composer 等). */
+
+.wx-c2-root {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--wx-bg-content);
+}
+/* Modal overlays cover the whole app window (reference 21 dims rail + list too). */
+.wx-c2-root .wx-overlay { position: fixed; inset: 0; }
+.wx-c2-root--panel { flex-direction: row; }
+.wx-c2-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- header extras ---------- */
+.wx-c2-header-qr { color: var(--wx-text-link); flex: 0 0 auto; }
+.wx-c2-header__ai {
+  display: inline-flex;
+  align-items: center;
+  height: 1.35em;
+  padding: 0 0.4em;
+  border-radius: var(--wx-radius-sm);
+  background: var(--wx-bg-input-plain);
+  color: var(--wx-text-secondary);
+  font-size: var(--wx-fs-11);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+/* ---------- group announcement strip ---------- */
+.wx-c2-announce {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  width: 100%;
+  padding: 0.55em 1em;
+  border: 0;
+  border-bottom: 1px solid var(--wx-border-divider);
+  background: var(--wx-bg-content);
+  color: var(--wx-text-secondary);
+  font-size: var(--wx-fs-12);
+  text-align: left;
+  cursor: default;
+}
+.wx-c2-announce:hover { background: var(--wx-bg-hover); }
+.wx-c2-announce:active { background: var(--wx-border-strong); }
+.wx-c2-announce:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.wx-c2-announce__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wx-text-link);
+}
+
+/* ---------- messages ---------- */
+.wx-c2-msg__body { min-width: 0; max-width: 72%; }
+.wx-c2-msg .wx-msg__bubble { max-width: 100%; }
+.wx-c2-msg--other .wx-msg__bubble { background: var(--wx-bg-input-plain); }
+.wx-c2-imgph {
+  display: block;
+  width: 15em;
+  height: 8.5em;
+  border-radius: var(--wx-radius-sm);
+  background: linear-gradient(135deg, var(--wx-avatar-a), var(--wx-avatar-b));
+}
+
+/* ---------- composer (boxed, tools inside) ---------- */
+.wx-c2-composer {
+  flex: 0 0 auto;
+  padding: 0.7em 1em 0.9em;
+  background: var(--wx-bg-content);
+}
+.wx-c2-composer__box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+  min-height: 10.5em;
+  padding: 0.7em 0.9em 0.55em;
+  border: 1px solid var(--wx-border-input);
+  border-radius: var(--wx-radius-md);
+  background: var(--wx-bg-input);
+}
+.wx-c2-composer__box:focus-within { border-color: var(--wx-brand); }
+.wx-c2-composer__box .wx-textarea { flex: 1; min-height: 4.5em; }
+.wx-c2-composer__tools {
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+  margin-top: auto;
+}
+.wx-c2-composer__scissors { display: inline-flex; align-items: center; }
+.wx-c2-composer__right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+}
+.wx-c2-voice {
+  width: 2em;
+  height: 2em;
+  border-radius: 50%;
+  border: 1px solid var(--wx-border-strong);
+  background: transparent;
+  color: var(--wx-text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: default;
+  transition: background var(--wx-dur) var(--wx-ease), color var(--wx-dur) var(--wx-ease);
+}
+.wx-c2-voice:hover { background: var(--wx-bg-hover); color: var(--wx-text-primary); }
+.wx-c2-voice:active { background: var(--wx-border-strong); }
+.wx-c2-voice:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: 1px; }
+
+/* ---------- members right panel ---------- */
+.wx-c2-root .wx-rightpanel { background: var(--wx-bg-card); }
+.wx-c2-members-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.8em 0.9em 0.5em;
+}
+.wx-c2-members-head .wx-search { flex: 1; min-width: 0; }
+.wx-c2-drawer-close { display: none; flex: 0 0 auto; }
+.wx-c2-members {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1em 0.3em;
+  padding: 0.4em 0.9em 0.7em;
+}
+.wx-c2-member {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.3em 0.1em;
+  border: 0;
+  border-radius: var(--wx-radius-sm);
+  background: transparent;
+  cursor: default;
+  transition: background var(--wx-dur) var(--wx-ease);
+}
+.wx-c2-member:hover { background: var(--wx-bg-hover); }
+.wx-c2-member:active { background: var(--wx-border-strong); }
+.wx-c2-member:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: 1px; }
+.wx-c2-member__name {
+  max-width: 100%;
+  font-size: var(--wx-fs-11);
+  line-height: 1.3;
+  color: var(--wx-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wx-c2-member__addbox {
+  width: 2.5em;
+  height: 2.5em;
+  border: 1px dashed var(--wx-border-strong);
+  border-radius: var(--wx-radius-sm);
+  display: grid;
+  place-items: center;
+  color: var(--wx-text-secondary);
+  transition: border-color var(--wx-dur) var(--wx-ease), color var(--wx-dur) var(--wx-ease);
+}
+.wx-c2-member--add:hover .wx-c2-member__addbox { border-color: var(--wx-brand); color: var(--wx-brand); }
+.wx-c2-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3em;
+  width: 100%;
+  padding: 0.55em 0;
+  border: 0;
+  background: transparent;
+  color: var(--wx-text-secondary);
+  font-size: var(--wx-fs-12);
+  cursor: default;
+}
+.wx-c2-more:hover { color: var(--wx-text-primary); background: var(--wx-bg-hover); }
+.wx-c2-more:active { background: var(--wx-border-strong); }
+.wx-c2-more:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.wx-c2-info {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--wx-border-divider);
+}
+.wx-c2-infoblock {
+  display: block;
+  width: 100%;
+  padding: 0.95em 1em;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: default;
+}
+button.wx-c2-infoblock { transition: background var(--wx-dur) var(--wx-ease); }
+button.wx-c2-infoblock:hover { background: var(--wx-bg-hover); }
+button.wx-c2-infoblock:active { background: var(--wx-border-strong); }
+button.wx-c2-infoblock:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.wx-c2-infolabel {
+  font-size: var(--wx-fs-12);
+  color: var(--wx-text-secondary);
+  margin-bottom: 0.55em;
+}
+.wx-c2-infovalue {
+  font-size: var(--wx-fs-13);
+  line-height: 1.55;
+  color: var(--wx-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.wx-c2-infovalue--muted { color: var(--wx-text-tertiary); }
+.wx-c2-infovalue--single {
+  -webkit-line-clamp: 1;
+  white-space: nowrap;
+}
+.wx-c2-info-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+  width: 100%;
+  padding: 0.95em 1em;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: default;
+}
+.wx-c2-info-row:hover { background: var(--wx-bg-hover); }
+.wx-c2-info-row:active { background: var(--wx-border-strong); }
+.wx-c2-info-row:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.wx-c2-info-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.25em; }
+.wx-c2-info-row__link {
+  font-size: var(--wx-fs-13);
+  color: var(--wx-text-link);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wx-c2-info-row__sub {
+  font-size: var(--wx-fs-12);
+  color: var(--wx-text-secondary);
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.wx-c2-info-row > .wx-icon { flex: 0 0 auto; margin-top: 0.15em; }
+
+/* ---------- group settings modal (reference 21) ---------- */
+.wx-c2-setmodal { position: relative; }
+.wx-c2-setmodal .wx-modal__body { padding: 0; }
+.wx-c2-setmodal .wx-setnav {
+  font-size: var(--wx-fs-13);
+  width: 12em;
+  flex-basis: 12em;
+  background: var(--wx-bg-modal);
+}
+.wx-c2-setmodal .wx-setnav__item:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.wx-c2-setpane { padding: 1.5em 2em 2em; }
+.wx-c2-set-title {
+  margin: 0 0 1.1em;
+  font-size: var(--wx-fs-15);
+  font-weight: 500;
+  color: var(--wx-text-primary);
+}
+.wx-c2-set-title--gap { margin-top: 1.6em; }
+.wx-c2-setrow {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  min-height: 3.6em;
+  padding: 0.75em 0;
+  border-bottom: 1px solid var(--wx-border-divider);
+}
+.wx-c2-setrow:last-child { border-bottom: 0; }
+.wx-c2-setrow__label { flex: 1; min-width: 0; }
+.wx-c2-setrow__name { font-size: var(--wx-fs-14); line-height: 1.4; color: var(--wx-text-primary); }
+.wx-c2-setrow__desc {
+  margin-top: 0.25em;
+  font-size: var(--wx-fs-12);
+  line-height: 1.5;
+  color: var(--wx-text-tertiary);
+}
+.wx-c2-select {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  height: 2em;
+  padding: 0 0.7em;
+  border: 1px solid var(--wx-border-input);
+  border-radius: var(--wx-radius-md);
+  background: var(--wx-bg-input);
+  color: var(--wx-text-primary);
+  font-size: var(--wx-fs-13);
+  cursor: default;
+  transition: border-color var(--wx-dur) var(--wx-ease), background var(--wx-dur) var(--wx-ease);
+}
+.wx-c2-select:hover { background: var(--wx-bg-hover); border-color: var(--wx-border-strong); }
+.wx-c2-select:active { background: var(--wx-border-strong); }
+.wx-c2-select:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: 1px; }
+.wx-c2-slider { flex: 0 0 auto; width: 11em; display: flex; flex-direction: column; gap: 0.4em; }
+.wx-c2-slider input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  margin: 0.5em 0 0.2em;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--wx-brand) var(--fill, 42%),
+    var(--wx-border-divider) var(--fill, 42%)
+  );
+  outline: none;
+  cursor: default;
+}
+.wx-c2-slider input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--wx-bg-card);
+  border: 1px solid var(--wx-border-strong);
+  box-shadow: var(--wx-shadow-1);
+  cursor: default;
+}
+.wx-c2-slider input[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--wx-bg-card);
+  border: 1px solid var(--wx-border-strong);
+  box-shadow: var(--wx-shadow-1);
+  cursor: default;
+}
+.wx-c2-slider input[type="range"]:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: 4px; }
+.wx-c2-slider__labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--wx-fs-11);
+  color: var(--wx-text-tertiary);
+}
+.wx-c2-set-placeholder {
+  padding: 2em 0;
+  font-size: var(--wx-fs-13);
+  color: var(--wx-text-secondary);
+  text-align: center;
+}
+.wx-c2-modal-close {
+  position: absolute;
+  top: 0.55em;
+  right: 0.55em;
+  z-index: 3;
+}
+
+/* ---------- image send preview layer (reference 33 intent) ---------- */
+.wx-c2-preview-modal {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--wx-bg-overlay);
+}
+/* Integration shim: main.tsx also mounts the overlays-group placeholder
+   ImagePreview (overlays.tsx). While the chat-group preview is open, hide that
+   duplicate placeholder overlay so only the full preview layer shows. */
+body[data-chat-preview="1"] .wx-overlay:has(.wx-modal:not(.wx-c2-preview-modal)) {
+  display: none;
+}
+.wx-c2-preview-modal .wx-modal__body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.wx-c2-preview-top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.8em 1.2em;
+  color: var(--wx-text-primary);
+}
+.wx-c2-preview-top__name { font-size: var(--wx-fs-13); }
+.wx-c2-preview-top .wx-iconbtn { color: var(--wx-text-primary); }
+.wx-c2-preview-top .wx-iconbtn:hover { background: var(--wx-bg-hover); color: var(--wx-text-primary); }
+.wx-c2-preview-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 1.5em;
+}
+.wx-c2-preview-img {
+  width: 46em;
+  max-width: 72vw;
+  height: 26em;
+  max-height: 52vh;
+  border-radius: var(--wx-radius-md);
+  background: linear-gradient(135deg, var(--wx-avatar-a), var(--wx-avatar-b));
+  box-shadow: var(--wx-shadow-modal);
+}
+.wx-c2-preview-strip {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  gap: 0.6em;
+  padding: 0.8em 1em;
+}
+.wx-c2-preview-thumb {
+  width: 3.4em;
+  height: 3.4em;
+  border-radius: var(--wx-radius-sm);
+  border: 2px solid transparent;
+  background: linear-gradient(135deg, var(--wx-avatar-a), var(--wx-avatar-b));
+  cursor: default;
+  transition: border-color var(--wx-dur) var(--wx-ease);
+}
+.wx-c2-preview-thumb:hover { border-color: var(--wx-border-strong); }
+.wx-c2-preview-thumb:active { border-color: var(--wx-brand); background: var(--wx-bg-hover); }
+.wx-c2-preview-thumb.is-active { border-color: var(--wx-brand); }
+.wx-c2-preview-thumb:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: 1px; }
+.wx-c2-preview-actions {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.8em;
+  padding: 0.6em 1.4em 1.3em;
+}
+
+/* ---------- empty watermark ---------- */
+.wx-c2-watermark {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--wx-text-tertiary);
+  opacity: 0.14;
+}
+
+/* ---------- responsive degradation ---------- */
+@media (max-width: 1079px) {
+  .wx-c2-drawer-close { display: grid; }
+  .wx-c2-setpane { padding: 1.2em 1.4em 1.6em; }
+}
+@media (max-width: 759px) {
+  .wx-c2-composer { padding: 0.5em 0.7em 0.7em; }
+  .wx-c2-composer__box { min-height: 8em; }
+  .wx-c2-members { grid-template-columns: repeat(5, 1fr); gap: 0.9em 0.2em; }
+  .wx-c2-preview-img { width: 80vw; height: 34vh; }
+  .wx-c2-setrow { flex-wrap: wrap; }
+  .wx-c2-slider { width: 100%; }
+  .wx-c2-setmodal {
+    width: 100% !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    border-radius: 0 !important;
+  }
+  .wx-c2-setmodal .wx-setnav { width: 11.5em; flex-basis: 11.5em; }
+}
+@media (max-width: 559px) {
+  .wx-c2-composer__box { min-height: 7em; }
+  .wx-c2-composer__right { gap: 0.5em; }
+  .wx-c2-preview-thumb { width: 2.8em; height: 2.8em; }
+}
