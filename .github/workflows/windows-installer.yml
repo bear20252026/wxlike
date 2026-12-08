@@ -16,6 +16,8 @@ jobs:
   build:
     name: build-windows-x64
     runs-on: windows-latest
+    env:
+      WX_WIN_BUILD: '1'
     timeout-minutes: 60
 
     steps:
@@ -87,3 +89,4 @@ jobs:
             ui/src-tauri/target/release/bundle/**
           retention-days: 30
           if-no-files-found: error
+
