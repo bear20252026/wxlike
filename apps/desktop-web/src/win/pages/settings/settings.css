@@ -198,3 +198,14 @@
 .wx-keycap--readonly kbd { opacity: 0.75; }
 .wx-keycap--clickable { cursor: pointer; }
 .wx-keycap--clickable:hover { border-color: var(--wx-brand); }
+
+/* 退出登录行（真实态账号 tab；演示态不渲染，故不影响 14/15 基线） */
+.wx-logout-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--wx-line);
+  border-radius: 10px;
+}

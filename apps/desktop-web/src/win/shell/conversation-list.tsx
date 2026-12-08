@@ -69,7 +69,14 @@ export function RealChatsListHead() {
         disabled={conv.unreadTotal === 0 || conv.loading}
         onClick={() => void markAllConversationsRead(svc, toast)}
       />
-      <IconButton icon="plus" label="新建聊天" lg onClick={() => undefined} />
+      <IconButton
+        icon="plus"
+        label="新建聊天"
+        lg
+        // 新建会话必须选人：跳通讯录，选中联系人后由 `conversation.ensure` 建/取会话
+        // （桥里没有"空白会话"的概念，这里不做假的新建弹窗）。
+        onClick={() => go("/contacts")}
+      />
     </>
   );
 }

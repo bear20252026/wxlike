@@ -410,7 +410,25 @@ function ServerConfigSection() {
 export function AccountPaneReal() {
   const auth = useAuth();
   const settings = useSettings();
+  const service = useDesktopAppService();
+  const toast = useToast();
   const account = auth.account;
+  const [signingOut, setSigningOut] = useState(false);
+
+  const signOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      // service 内部走 beginSessionBoundary：generation++ 并清空五域与游标，
+      // 宿主层 useAuthGate 观察到 signed_out 后自动回 #/login。
+      await service.auth.logout();
+      toast("已退出登录");
+    } catch (e) {
+      toast(errMessage(e));
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   return (
     <div>
@@ -423,6 +441,20 @@ export function AccountPaneReal() {
           </div>
         </div>
         <UnavailableButton label="编辑资料" reason="资料编辑（relations.profile / note.set）未在桌面 service 暴露" />
+      </div>
+
+      {/* 退出登录：唯一真实入口（TitleBar 不放按钮，避免改动既定视觉）。
+          仅登录态可点；失败时如实报错，不做"已退出"的假反馈。 */}
+      <div className="wx-logout-row">
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13 }}>退出登录</div>
+          <div className="wx-tiny" style={{ marginTop: 2 }}>
+            {account ? "退出后本地会话与消息投影会被清空，需重新扫码或密码登录" : "当前未登录"}
+          </div>
+        </div>
+        <Btn variant="danger" size="sm" disabled={signingOut || !account} onClick={() => void signOut()}>
+          {signingOut ? "退出中…" : "退出登录"}
+        </Btn>
       </div>
 
       <ServerConfigSection />
