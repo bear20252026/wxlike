@@ -48,7 +48,11 @@ export function ContactsListBody({ onPick, selectedId }: { onPick?: (id: string)
 
   return (
     <>
-      <button type="button" className="wx-btn contacts-manage" onClick={() => toast("通讯录管理（演示态）")}>
+      <button
+        type="button"
+        className="wx-btn contacts-manage"
+        onClick={() => toast("演示态不可保存：通讯录管理仅在连接真实服务后生效")}
+      >
         <Icon name="contacts" size={17} />
         通讯录管理
       </button>
@@ -58,7 +62,7 @@ export function ContactsListBody({ onPick, selectedId }: { onPick?: (id: string)
           key={e.id}
           type="button"
           className="contacts-entry"
-          onClick={() => toast(`${e.label}（演示态）`)}
+          onClick={() => toast(`演示态不可保存：${e.label}仅在连接真实服务后生效`)}
         >
           <span className="contacts-entry__chev">
             <Icon name="chevronRight" size={15} />
@@ -80,7 +84,11 @@ export function ContactsListBody({ onPick, selectedId }: { onPick?: (id: string)
         <span className="contacts-section-head__count">56</span>
       </button>
 
-      <button type="button" className="contacts-star" onClick={() => toast("星标朋友（演示态）")}>
+      <button
+        type="button"
+        className="contacts-star"
+        onClick={() => toast("演示态不可保存：星标朋友仅在连接真实服务后生效")}
+      >
         <span className="contacts-star__ico">
           <StarIcon size={17} />
         </span>
@@ -179,10 +187,10 @@ export function ContactsDetail({ id }: { id?: string }) {
           </div>
         </div>
         <div className="contacts-profile__actions">
-          <Btn variant="primary" onClick={() => toast("发起会话（演示态）")}>
+          <Btn variant="primary" onClick={() => toast("演示态不可保存：发消息仅在连接真实服务后生效")}>
             发消息
           </Btn>
-          <Btn onClick={() => toast("音视频通话（演示态）")}>音视频通话</Btn>
+          <Btn onClick={() => toast("演示态不可保存：音视频通话仅在连接真实服务后生效")}>音视频通话</Btn>
         </div>
         <div className="contacts-profile__info">
           <div className="contacts-profile__row">
