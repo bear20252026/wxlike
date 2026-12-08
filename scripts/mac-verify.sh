@@ -13,7 +13,7 @@
 #   2. .app/Contents/MacOS 主二进制存在且 > 5 MB
 #   3. lipo -info 同时含 x86_64 与 arm64（universal）
 #   4. codesign -dv 记录 Signature=adhoc（ad-hoc，未公证）
-#   5. .app/Contents/Resources 内前端资源（html + assets/）存在
+#   5. 前端随包发布：松散资源（html+assets/）或 Tauri v2 默认的二进制嵌入标记 + icon.icns
 #   6. hdiutil verify 校验 .dmg
 set -u
 
@@ -119,23 +119,50 @@ else
   bad "skip codesign check: no .app"
 fi
 
-# 5) Contents/Resources 里必须有前端资源（html + assets/）。
-#    Tauri v2 通常把 frontendDist 直接放到 Resources 根，这里递归查找以兼容层级差异。
+# 5) 前端资源随包发布校验。
+#    Tauri v2 在 macOS 上默认把 frontendDist 嵌入主二进制（运行时经 tauri:// 自定义协议提供），
+#    Contents/Resources 通常只放 icon.icns；因此兼容两种布局：
+#      (a) 松散资源：Contents/Resources 下存在 html + 非空 assets/；
+#      (b) 嵌入布局（Tauri v2 默认）：Contents/Resources/icon.icns 存在，且主二进制内含入口 HTML
+#          与 Tauri 注入的桥 CSP（ipc.localhost）标记，证明打包的不是空壳。
 if [ -n "$APP" ] && [ -d "$APP/Contents/Resources" ]; then
   RES="$APP/Contents/Resources"
-  HTML_FILE="$(find "$RES" -maxdepth 3 -type f \( -name 'index.html' -o -name 'win.html' \) 2>/dev/null | head -n1 || true)"
-  ASSETS_DIR="$(find "$RES" -maxdepth 3 -type d -name assets 2>/dev/null | head -n1 || true)"
-  ASSETS_NONEMPTY=0
-  if [ -n "$ASSETS_DIR" ] && [ -n "$(find "$ASSETS_DIR" -type f 2>/dev/null | head -n1)" ]; then
-    ASSETS_NONEMPTY=1
+  ICON="$RES/icon.icns"
+  ICON_OK=0
+  if [ -f "$ICON" ] && [ -s "$ICON" ]; then ICON_OK=1; fi
+
+  LOOSE_HTML="$(find "$RES" -maxdepth 3 -type f \( -name 'index.html' -o -name 'win.html' \) 2>/dev/null | head -n1 || true)"
+  LOOSE_ASSETS="$(find "$RES" -maxdepth 3 -type d -name assets 2>/dev/null | head -n1 || true)"
+  LOOSE_ASSETS_NONEMPTY=0
+  if [ -n "$LOOSE_ASSETS" ] && [ -n "$(find "$LOOSE_ASSETS" -type f 2>/dev/null | head -n1)" ]; then
+    LOOSE_ASSETS_NONEMPTY=1
   fi
-  if [ -n "$HTML_FILE" ] && [ "$ASSETS_NONEMPTY" -eq 1 ]; then
-    ok "frontend resources present in Contents/Resources (html + assets/)"
-    echo "    html: $HTML_FILE"
-    echo "    assets: $ASSETS_DIR"
+
+  EMBED_OK=0
+  EMBED_WHY=""
+  if [ -n "$BIN" ] && [ -f "$BIN" ]; then
+    HAS_ENTRY=0; HAS_BRIDGE=0
+    if grep -a -q -E 'win\.html|index\.html' "$BIN" 2>/dev/null; then HAS_ENTRY=1; fi
+    if grep -a -q 'ipc\.localhost' "$BIN" 2>/dev/null; then HAS_BRIDGE=1; fi
+    if [ "$HAS_ENTRY" -eq 1 ] && [ "$HAS_BRIDGE" -eq 1 ]; then
+      EMBED_OK=1
+      EMBED_WHY="entry HTML + ipc.localhost CSP embedded in main binary"
+    fi
+  fi
+
+  if [ -n "$LOOSE_HTML" ] && [ "$LOOSE_ASSETS_NONEMPTY" -eq 1 ]; then
+    ok "loose frontend resources present in Contents/Resources (html + assets/)"
+    echo "    html: $LOOSE_HTML"
+    echo "    assets: $LOOSE_ASSETS"
     find "$RES" -maxdepth 2 -type f 2>/dev/null | head -n 20 | sed 's/^/    /'
+  elif [ "$ICON_OK" -eq 1 ] && [ "$EMBED_OK" -eq 1 ]; then
+    ok "frontend embedded in main binary (Tauri v2 layout); Contents/Resources/icon.icns present"
+    echo "    icon: $ICON ($(stat -f%z "$ICON" 2>/dev/null || echo 0) bytes)"
+    echo "    embedded markers: $EMBED_WHY"
+    echo "    Contents/Resources listing:"
+    ls -la "$RES" | sed 's/^/      /'
   else
-    bad "frontend resources incomplete under $RES (html='${HTML_FILE:-<none>}', assets=$ASSETS_NONEMPTY)"
+    bad "frontend not found: loose(html='${LOOSE_HTML:-<none>}',assets=$LOOSE_ASSETS_NONEMPTY) icon.icns=$ICON_OK embedded=$EMBED_OK"
   fi
 else
   bad "Contents/Resources missing under $APP"
