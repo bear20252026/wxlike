@@ -15,8 +15,8 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, MenuEvent, State, Theme, WebviewWindow};
+use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewWindow};
 
 /// macOS 宿主侧可变偏好（外观模式 / 未读数 / Dock badge 开关）。
 #[derive(Default)]
