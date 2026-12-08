@@ -116,22 +116,23 @@ else
   bad "skip codesign check: no .app"
 fi
 
-# 5) Contents/Resources 里必须有前端资源（html + assets/）
+# 5) Contents/Resources 里必须有前端资源（html + assets/）。
+#    Tauri v2 通常把 frontendDist 直接放到 Resources 根，这里递归查找以兼容层级差异。
 if [ -n "$APP" ] && [ -d "$APP/Contents/Resources" ]; then
   RES="$APP/Contents/Resources"
-  HAS_HTML=0
-  HAS_ASSETS=0
-  if [ -f "$RES/index.html" ] || [ -f "$RES/win.html" ]; then
-    HAS_HTML=1
+  HTML_FILE="$(find "$RES" -maxdepth 3 -type f \( -name 'index.html' -o -name 'win.html' \) 2>/dev/null | head -n1 || true)"
+  ASSETS_DIR="$(find "$RES" -maxdepth 3 -type d -name assets 2>/dev/null | head -n1 || true)"
+  ASSETS_NONEMPTY=0
+  if [ -n "$ASSETS_DIR" ] && [ -n "$(find "$ASSETS_DIR" -type f 2>/dev/null | head -n1)" ]; then
+    ASSETS_NONEMPTY=1
   fi
-  if [ -d "$RES/assets" ] && [ -n "$(find "$RES/assets" -type f 2>/dev/null | head -n1)" ]; then
-    HAS_ASSETS=1
-  fi
-  if [ "$HAS_HTML" -eq 1 ] && [ "$HAS_ASSETS" -eq 1 ]; then
+  if [ -n "$HTML_FILE" ] && [ "$ASSETS_NONEMPTY" -eq 1 ]; then
     ok "frontend resources present in Contents/Resources (html + assets/)"
+    echo "    html: $HTML_FILE"
+    echo "    assets: $ASSETS_DIR"
     find "$RES" -maxdepth 2 -type f 2>/dev/null | head -n 20 | sed 's/^/    /'
   else
-    bad "frontend resources incomplete under $RES (html=$HAS_HTML, assets=$HAS_ASSETS)"
+    bad "frontend resources incomplete under $RES (html='${HTML_FILE:-<none>}', assets=$ASSETS_NONEMPTY)"
   fi
 else
   bad "Contents/Resources missing under $APP"
