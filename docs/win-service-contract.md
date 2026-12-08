@@ -416,3 +416,69 @@ unavailable 全量重拉、游标 reset、订阅通知与不可变快照。
 
 > 若 Wave 1 发现某个 action 在 `core_bridge` 里**没有对应分支**，**不要自造 id**：在 `docs/win-action-matrix.md`
 > 标 `未实现（桥无此 action）`，并回报主控进入"补契约 + 测试"流程（本轮不授权改 `crates/**`、`contracts/**`）。
+
+---
+
+## 12. Wave 1 变更记录（2026-12-08，基准 `1f7688f`，版本 `0.4.0`）
+
+> 本节只记录 Wave 1 代码核对后**新增/修正的约定**；与前文冲突时以本节为准。逐条证据见
+> `docs/win-action-matrix.md` 与 `docs/win-real-demo-inventory.md`。
+
+### 12.1 修正：`relations.block` 必须显式带 `blocked: true`
+
+| 项 | 约定 |
+|---|---|
+| action | `relations.block`（`app-service.ts:1090` `blockContact`） |
+| 必带参数 | `{ user_id, blocked: true }`，**不得省略 `blocked`** |
+| 原因 | 桥侧 `relations.inc:120-124` 对 `blocked` 缺省按 `false` 解析（走 DELETE/取消拉黑语义）；Wave 0 原实现漏传会把"拉黑"执行成"取消拉黑" |
+| 正确实现 | service 固定 `blocked: true`（`app-service.ts:1097`）；页面仅在确认弹窗后调用（`contacts-real.tsx:454`），成功才更新本地 blocked 态（`app-service.ts:1101-1104`），失败列表不变 |
+| 幂等键 | `relations.block:${userId}`（契约 §4.2 已列） |
+
+### 12.2 宿主层职责：`main.tsx` 唯一负责事件流、鉴权闸门与锁屏
+
+| 职责 | 位置 | 约定 |
+|---|---|---|
+| 事件流生命周期 | `win/main.tsx:28-35` `useEventStream` | 非 demo 才 `startEvents()`（`app-service.ts:1176`），卸载 `stopEvents()`；**demo 模式不订阅**（`:31`）。页面/组件不得自行 `subscribe` 或 `startEvents` |
+| 启动恢复与鉴权闸门 | `win/main.tsx:44-67` `useAuthGate` | 启动先 `identity.session.restore`（`:52`）；`signed_out`/恢复错误 → `#/login`，`authenticated` 停在 login → `#/chats`（`:59-63`）；`float`/`login` 路由例外。页面不得各自实现登录跳转判断 |
+| 锁屏覆盖 | `win/main.tsx:171-173` | `auth.phase==="locked"` 时宿主层全屏渲染 `LockScreen`，不渲染上个账号的主壳数据；解锁走 `security.unlock`（`lock-screen.tsx:35`），成功后由闸门切回 |
+| 锁屏快捷键 | `win/main.tsx:70-87` `useLockShortcut` | ⌘⌃Q（macOS）/ Win+L（Windows）调 `security.lock`（`:79`）；**TitleBar 不设锁按钮**（`shell.tsx:13-70` 仅窗口控制），`?state=lock` 仅作路由兜底（`real-login.tsx:247`） |
+| 宿主菜单广播 | `win/main.tsx:110-150` `useMacMenu` | macOS 菜单经 `window.dispatchEvent(new CustomEvent("wx:new-chat"|"wx:focus-search"))` 下发；`wx:focus-search` 有监听（`conversation-list.tsx:52-58`），`wx:new-chat` 当前**无监听者**（新建聊天按钮亦 no-op，见清单 §3） |
+
+### 12.3 页面不得自行 `invoke`；二级页薄数据层只允许走 `win/service` barrel
+
+| 约定 | 说明 |
+|---|---|
+| 禁止直接 `invoke` | `win/pages/**` 不得 import `@tauri-apps/api/core` 或自行 `invoke("core_dispatch", ...)`；统一经 `win/service`（`useDesktopAppService()` / `getDesktopAppService()` / `getWinCoreClient()`，barrel 见 `win/service/index.ts`） |
+| 允许的页面内薄 api 层 | 二级页可在页面目录内建 `*-api.ts`（如 `favorites/favorites-api.ts`、`moments/moments-api.ts`、`discover/discover-api.ts`），但**只能从 `../../service` barrel 导入** `getWinCoreClient`、`stableIdempotencyKey`、`toServiceError` 等，不得新增 store、不得绕过 core-client |
+| typed CoreClient 直调 | 允许页面经 `getWinCoreClient().call(actionId, body)` 调桥中存在的 action（如 `chat/members.tsx:149-151` 调 `relations.group.members`）；该路径与 domain service 等价，失败同样抛 `ServiceError`，但后续应收敛进 domain service |
+| 禁止跨层 import | 页面不得 import `win/shell/core-contract.ts` 的 `ACTIONS` 常量或 `win/service/app-service.ts` 内部实现；需要新 action 时先在 service 域补方法/常量，再由页面调用 |
+
+### 12.4 `isDemoMode()` 的语义边界（`win/demo.ts`）
+
+| 边界 | 约定 |
+|---|---|
+| 唯一开关 | `?demo=1` / `window.__WXLIKE_DEMO=1` / `localStorage["wx.demo"]==="1"` 三来源（`demo.ts:27-37`），首次求值后缓存并写 `data-wx-demo`（`:57-65`）；不得在页面内另造演示开关 |
+| 演示态只做预览 | `isDemoMode()` 为 true 时，页面只渲染 fixture/只读预览，**不发任何 core action、不订阅事件、不做 restore/闸门/锁屏快捷键**（`main.tsx:31,51,56,73`；`settings.tsx:422`；`use-preferences.ts:12`；`conversation-draft.ts` 早退） |
+| 演示态不是数据源回退 | 真实态（非 demo）下 action 失败必须走错误态/回滚/FAILED，**禁止 catch 后回退到 fixture 或伪造成功**（`demo.ts:20` 铁律：写操作在演示态走不出去，不许假成功） |
+| 真实态下的本地占位不算 demo 分支 | 部分组件在非 demo 时仍只做本地 state/toast（如 `discover/settings-modal.tsx`、`chat/group-settings.tsx`、`overlays.tsx` 的 `NotificationLayer`、`macos/context-menu.tsx`）；它们**不属 `isDemoMode()` 分支**，矩阵统一标"演示（真实态仍为本地占位）"并在清单 §3 登记，不得误标为"真实" |
+| 演示态与截图 | `?demo=1` 仅用于视觉回归截图；无 Tauri/无服务端时真实态呈现错误态/空态是预期（见清单 §4.1-4.2），截图门禁不得把真实态错误态当回归 |
+
+### 12.5 Wave 1 写操作失败 UI 与"无假成功"约定
+
+1. **乐观更新必须可回滚**：pin/mute/readAll（`conversation-actions.ts:26-56` + `app-service.ts:751-801`）、`preferences.set`（`app-service.ts:1130-1141`）、favorite remove（`favorites-real.tsx:87-95`）、moment like/comment（`moments-real.tsx:73-107`）均先存快照，catch 中还原并 toast 真实错误码。
+2. **消息发送失败落 FAILED**：`messaging.send` 乐观 PENDING，`executeSend` 成功置 SENT/LOCAL_QUEUED、失败置 FAILED（`app-service.ts:891,925-938`）；FAILED 气泡保留重试入口，重试复用原 `idempotency_key`（`app-service.ts:951`）。
+3. **成功后才改态的写操作**：撤回（`app-service.ts:971`）、拉黑（`:1101`）、接受/拒绝请求（`:1079,:1087`）、服务器配置（`:1168`）均 `await` 成功后才更新本地快照；失败不改态。
+4. **页面 catch 行为**：toast / InlineError / 内联错误；不清空输入、不关闭弹窗、不乐观追加（`composer.tsx:156-159`、`favorites-real.tsx:266-274`、`moments-real.tsx:135-141`、`contacts-real.tsx:74,86,111,461`）。
+5. **未实现能力显式呈现**：桥无 action 或页面未接时用 `NotImplemented`（`discover/secondary-ui.tsx:16-52`）/ `aria-disabled` + 提示文案，禁止静默成功。
+
+### 12.6 其他 Wave 1 核实/修正项
+
+| 项 | 结论 |
+|---|---|
+| `identity.qr_login.poll` | 桥已实现：`ui/src-tauri/src/core_bridge/domains/identity.inc:714`（`act_g02_identity_qr_poll`）；`shell/core-contract.ts` ACTIONS 常量仍缺，service 暂用字面量 `QR_LOGIN_POLL_ACTION`（`app-service.ts:28`），后续补常量替换 |
+| 扫码轮询策略 | 2s 起指数退避封顶 15s（`use-qr-login.ts:36-37,180-183`），页面隐藏暂停（`:111-114`），CONFIRMED/SUCCESS 后必须 `restore()` 成功才跳转（`:124-141`） |
+| 草稿生命周期 | 过渡方案为 DOM 事件委托（`shell/conversation-draft.ts:9-14` 注释）：`wx:draft-get/save` 自定义事件 + 隐藏 textarea；待 Composer 支持 draft props 后收敛；`messaging.draft.clear` 已封装但发送成功后尚未调用（清单 §3-D） |
+| 附件上传 | `media.upload.begin/part/complete` 512KiB 分片（`chat/media-api.ts:30,50,70,81`），完成后才 `messaging.send`；历史大图 `media.blob.get` 只读查看（`chat/image-preview.tsx:83`） |
+| 群成员 | `relations.group.members` 经 typed CoreClient 直调（`chat/members.tsx:149`）；`relations.group.member.add` 桥无，添加按钮显式未实现（`:226`） |
+| 版本号 | 桌面壳版本升至 `0.4.0`（`apps/desktop-web/package.json` / `win` 构建常量） |
+| 文档配套 | 状态逐行核对结果见 `docs/win-action-matrix.md`；真实/演示/未实现总表、写操作清单、未实现清单与已知限制见 `docs/win-real-demo-inventory.md` |
