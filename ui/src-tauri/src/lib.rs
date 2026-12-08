@@ -48,6 +48,9 @@ mod render;
 mod store;
 mod util;
 pub mod win;
+// macOS 平台层（原生菜单 / mac_* 命令 / 生命周期）；Windows 构建整体 cfg 掉。
+#[cfg(target_os = "macos")]
+pub mod mac;
 
 pub use app_state::AppState;
 pub use core_bridge::CoreState;
@@ -79,7 +82,23 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(callrtc::CallEngine::default())
         .invoke_handler(handlers())
         .setup(|app| {
+            // 主窗在 tauri.conf.json 中声明为 create:false，这里用 from_config
+            // 显式创建，以便在窗口创建时注入平台标记 init script
+            // （window.__WXLIKE_PLATFORM，前端 platform.ts 优先读取）。
+            let window_cfg = app
+                .config()
+                .app
+                .windows
+                .first()
+                .cloned()
+                .ok_or("missing main window config in tauri.conf.json")?;
+            let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &window_cfg)?;
+            builder
+                .initialization_script(platform_init_script())
+                .build()?;
             win::restore(app.handle());
+            #[cfg(target_os = "macos")]
+            mac::setup(app)?;
             Ok(())
         })
         .build(tauri::generate_context!())?;
@@ -97,13 +116,42 @@ pub fn run() -> Result<(), tauri::Error> {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
             if label == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     win::save(app_handle);
+                    // macOS：关窗只隐藏窗口、不退出进程；Cmd+Q / 菜单 Quit 才 exit。
+                    #[cfg(target_os = "macos")]
+                    {
+                        api.prevent_close();
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.hide();
+                        }
+                    }
+                    // Windows：保持默认关闭行为（decorations:false 自绘按钮走 close）。
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = api;
                 }
+            }
+        }
+        // macOS Dock 点击重开（RunEvent::Reopen）：显示并聚焦主窗。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = &event {
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
             }
         }
     });
     Ok(())
+}
+
+/// 窗口创建时注入的平台标记 init script（文档启动前执行）。
+/// 前端 `platform.ts` 优先读 `window.__WXLIKE_PLATFORM`，UA 仅作兜底。
+fn platform_init_script() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "window.__WXLIKE_PLATFORM='macos';"
+    } else {
+        "window.__WXLIKE_PLATFORM='windows';"
+    }
 }
 
 /// 命令注册表单独成函数：`run` 只保留装配逻辑，注册列表本身不再撑长它。
@@ -116,6 +164,15 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         // 自定义标题栏（decorations:false）：置顶/最小化/最大化/关闭/全屏 + 状态查询
         win::win_control,
         win::win_state,
+        // macOS 平台层命令（仅 mac 编译；Windows 前端不会调用）
+        #[cfg(target_os = "macos")]
+        mac::mac_prefs,
+        #[cfg(target_os = "macos")]
+        mac::mac_set_appearance,
+        #[cfg(target_os = "macos")]
+        mac::mac_set_badge,
+        #[cfg(target_os = "macos")]
+        mac::mac_focus_window,
     ]
 }
 

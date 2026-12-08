@@ -3,6 +3,7 @@ import { Icon } from "./icons";
 import { Avatar, Badge, IconButton, Search } from "./ui";
 import { go, useRoute } from "./router";
 import { isTauri, winControl, winState } from "./bridge";
+import { invokeHost, isMac } from "./platform";
 import { CHATS } from "./data";
 
 /* ---------------- title bar ---------------- */
@@ -19,34 +20,48 @@ export function TitleBar({ title }: { title?: string }) {
     });
   }, []);
 
+  // macOS：双击标题栏走原生 zoom（Rust win_control "zoom" → tao zoom）；
+  // Windows/Web 保持最大化切换。
+  const onTitleDoubleClick = () => {
+    if (isMac) {
+      void invokeHost("win_control", { action: "zoom" });
+    } else {
+      void winControl("maximize");
+    }
+  };
+
   return (
-    <div className="wx-titlebar" data-tauri-drag-region>
-      <div className="wx-titlebar__drag" data-tauri-drag-region onDoubleClick={() => winControl("maximize")} />
+    <div className={"wx-titlebar" + (isMac ? " wx-titlebar--mac" : "")} data-tauri-drag-region>
+      <div className="wx-titlebar__drag" data-tauri-drag-region onDoubleClick={onTitleDoubleClick} />
       {title && <div className="wx-titlebar__center">{title}</div>}
-      <div className="wx-winbtns">
-        <button
-          type="button"
-          className="wx-winbtn"
-          aria-label="置顶"
-          aria-pressed={pinned}
-          title={pinned ? "取消置顶" : "置顶窗口"}
-          onClick={async () => {
-            setPinned(!pinned);
-            await winControl("pin", !pinned);
-          }}
-        >
-          <Icon name="pin" size={15} />
-        </button>
-        <button type="button" className="wx-winbtn" aria-label="最小化" title="最小化" onClick={() => winControl("minimize")}>
-          <Icon name="minimize" size={15} />
-        </button>
-        <button type="button" className="wx-winbtn" aria-label="最大化" title={maxed ? "向下还原" : "最大化"} onClick={async () => { setMaxed(!maxed); await winControl("maximize"); }}>
-          <Icon name={maxed ? "restore" : "maximize"} size={13} />
-        </button>
-        <button type="button" className="wx-winbtn wx-winbtn--close" aria-label="关闭" title="关闭" onClick={() => winControl("close")}>
-          <Icon name="close" size={15} />
-        </button>
-      </div>
+      {/* macOS 右侧 Windows 风格 pin/min/max/close 按钮组直接不渲染（不是 display:none），
+          窗口控件由系统 traffic lights 与原生菜单承担。 */}
+      {!isMac && (
+        <div className="wx-winbtns">
+          <button
+            type="button"
+            className="wx-winbtn"
+            aria-label="置顶"
+            aria-pressed={pinned}
+            title={pinned ? "取消置顶" : "置顶窗口"}
+            onClick={async () => {
+              setPinned(!pinned);
+              await winControl("pin", !pinned);
+            }}
+          >
+            <Icon name="pin" size={15} />
+          </button>
+          <button type="button" className="wx-winbtn" aria-label="最小化" title="最小化" onClick={() => winControl("minimize")}>
+            <Icon name="minimize" size={15} />
+          </button>
+          <button type="button" className="wx-winbtn" aria-label="最大化" title={maxed ? "向下还原" : "最大化"} onClick={async () => { setMaxed(!maxed); await winControl("maximize"); }}>
+            <Icon name={maxed ? "restore" : "maximize"} size={13} />
+          </button>
+          <button type="button" className="wx-winbtn wx-winbtn--close" aria-label="关闭" title="关闭" onClick={() => winControl("close")}>
+            <Icon name="close" size={15} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { invokeHost, isHost, isMac } from "./platform";
 
 export type ThemeMode = "system" | "light" | "dark";
 const KEY = "wx.theme";
@@ -44,6 +45,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setResolved(applyTheme(mode));
+  }, [mode]);
+
+  // macOS 宿主：把三态外观同步给原生窗口（system → Rust set_theme(None) 跟随系统
+  // appearance；light/dark → 显式 NSAppearance）。Windows/Web 不调用，行为不变。
+  // localStorage.wx.theme 三态仍由 setMode 持久化，这里只负责宿主同步。
+  useEffect(() => {
+    if (!isMac || !isHost) return;
+    void invokeHost("mac_set_appearance", { mode });
   }, [mode]);
 
   useEffect(() => {

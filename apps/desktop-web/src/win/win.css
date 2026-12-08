@@ -413,3 +413,43 @@ button { font-family: inherit; }
 .wx-pad-16 { padding: 16px; }
 .wx-mt-8 { margin-top: 8px; }
 .wx-hidden { display: none !important; }
+
+/* ============ macOS platform layer (M1) ============ */
+/* 仅在 macOS 平台标记下生效（宿主 init script 注入或截图台 --platform macos）。
+   Windows/Web 不命中这些规则，原布局、字体栈、滚动条一律不变。
+   契约：docs/ui-v5-macos-spec.md §4（数值冻结：标题栏 inset 78px、字体栈）。 */
+:root[data-wx-platform="macos"] {
+  /* 标题栏左侧为系统 traffic lights 预留的宽度（CSS px）。 */
+  --wx-titlebar-inset: 78px;
+  /* macOS 原生字体栈；字号层级/行高 token 不动。Linux 截图环境无 -apple-system，
+     会回退到后续 sans-serif，属预期。 */
+  --wx-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Helvetica Neue", sans-serif;
+}
+
+/* 标题栏左侧让出 traffic light 区；右侧 Windows 按钮组在 shell.tsx 直接不渲染。 */
+:root[data-wx-platform="macos"] .wx-titlebar {
+  padding-left: var(--wx-titlebar-inset);
+}
+
+/* macOS 滚动条由系统 overlay 负责：不占位、hover 显形，WebKit 滚动条隐藏。 */
+:root[data-wx-platform="macos"] ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+:root[data-wx-platform="macos"] ::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+/* 弹性滚动 / 不越界回弹；列表容器启用 iOS 风格惯性滚动。 */
+:root[data-wx-platform="macos"] html,
+:root[data-wx-platform="macos"] body {
+  overscroll-behavior: contain;
+}
+:root[data-wx-platform="macos"] .wx-list__body,
+:root[data-wx-platform="macos"] .wx-chat__scroll,
+:root[data-wx-platform="macos"] .wx-setpane,
+:root[data-wx-platform="macos"] .wx-setnav,
+:root[data-wx-platform="macos"] .wx-drawer {
+  -webkit-overflow-scrolling: touch;
+}

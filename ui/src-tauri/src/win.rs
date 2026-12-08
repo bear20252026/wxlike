@@ -114,9 +114,19 @@ pub fn win_control(
 ) -> Result<serde_json::Value, String> {
     let on = on.unwrap_or(true);
     match action.as_str() {
-        "pin" => window.set_always_on_top(on).map_err(|e| e.to_string())?,
+        "pin" => {
+            // macOS 标题栏由系统 traffic lights 接管，无置顶按钮语义：静默成功。
+            #[cfg(target_os = "macos")]
+            {
+                let _ = on;
+            }
+            #[cfg(not(target_os = "macos"))]
+            window.set_always_on_top(on).map_err(|e| e.to_string())?;
+        }
         "minimize" => window.minimize().map_err(|e| e.to_string())?,
-        "maximize" => {
+        // macOS：maximize 与 zoom 都走原生 zoom（tao 在 macOS 把 maximize/unmaximize
+        // 映射到 NSWindow zoom:）；Windows 保持最大化/还原切换。
+        "maximize" | "zoom" => {
             if window.is_maximized().unwrap_or(false) {
                 window.unmaximize().map_err(|e| e.to_string())?
             } else {
