@@ -205,6 +205,23 @@ describe("contact / settings 域", () => {
     // 乐观写入 dark 后失败，必须回滚为旧值 light
     expect(service.settings.snapshot().preferences?.theme).toBe("light");
   });
+
+  it("block 必须显式传 blocked:true（否则桥按 false 走取消拉黑）", async () => {
+    const fake = createFakeCore((req) =>
+      req.action_id === ACTIONS.relationsList
+        ? ok({ items: [{ user_id: "u1", name: "甲", blocked: false }], tags: [] })
+        : ok({}),
+    );
+    const client = createCoreClient({ core: fake.handle });
+    const service = createAppService({ client });
+    await service.contact.list();
+    await service.contact.block("u1");
+
+    const call = fake.calls.find((c) => c.action_id === ACTIONS.relationBlock);
+    expect(call).toBeTruthy();
+    expect(call?.params).toMatchObject({ user_id: "u1", blocked: true });
+    expect(service.contact.snapshot().items[0].blocked).toBe(true);
+  });
 });
 
 describe("订阅与不可变快照", () => {

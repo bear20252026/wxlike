@@ -1090,7 +1090,13 @@ export class DesktopAppService {
   async blockContact(userId: string): Promise<void> {
     const gen = this.generation;
     const key = stableIdempotencyKey(ACTIONS.relationBlock, userId);
-    await this.client.call<unknown>(ACTIONS.relationBlock, { user_id: userId }, { idempotencyKey: key });
+    // `blocked: true` 是必须的：桥对缺失该字段按 false 处理，会走 DELETE（取消拉黑），
+    // 语义正好相反。这里显式带上，测试用 `relations.block.blocked === true` 守住。
+    await this.client.call<unknown>(
+      ACTIONS.relationBlock,
+      { user_id: userId, blocked: true },
+      { idempotencyKey: key },
+    );
     if (this.isStale(gen)) return;
     this.contactStore.set((p) => ({
       ...p,
