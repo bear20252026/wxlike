@@ -5,6 +5,8 @@ import { go } from "../router";
 import { winControl } from "../bridge";
 import { isMac } from "../platform";
 import { MacSheet } from "../macos/MacSheet";
+import { isDemoMode } from "../demo";
+import { RealLoginContent } from "./login/real-login";
 
 /**
  * G5 登录页组（参考 04 扫码等待 / 35 需手机确认 / 01-03 手机端确认卡）。
@@ -332,8 +334,12 @@ function PhoneSuccess() {
   );
 }
 
-/* ---------------- 入口 ---------------- */
-export function LoginContent({ state }: { state?: string }) {
+/* ---------------- 演示态入口（?demo=1 / 宿主注入 / localStorage） ----------------
+ * 保留 Wave 1 基线五态（waiting / confirm / phone-confirm / phone-reminder /
+ * phone-success）的 fixture 预览，DOM 与 class 名与历史完全一致；
+ * 演示态不调用任何真实 action（RealLoginContent 才接 DesktopAppService）。
+ */
+function DemoLoginContent({ state }: { state?: string }) {
   const s = state ?? "waiting";
   const known = ["waiting", "confirm", "phone-confirm", "phone-reminder", "phone-success"];
   const node = (
@@ -376,4 +382,12 @@ export function LoginContent({ state }: { state?: string }) {
       {node}
     </MacSheet>
   );
+}
+
+/* ---------------- 入口：演示态 fixture 预览 / 真实态 DesktopAppService ---------------- */
+export function LoginContent({ state }: { state?: string }) {
+  if (isDemoMode()) {
+    return <DemoLoginContent state={state} />;
+  }
+  return <RealLoginContent state={state} />;
 }
