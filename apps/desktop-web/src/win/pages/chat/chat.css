@@ -386,6 +386,13 @@ button.wx-c2-infoblock:focus-visible { outline: 2px solid var(--wx-brand); outli
 body[data-chat-preview="1"] .wx-overlay:has(.wx-modal:not(.wx-c2-preview-modal)) {
   display: none;
 }
+/* overlays.tsx 的全局占位 ImagePreview 用 MacSheet（.wx-mac-sheet），
+   上面的 .wx-overlay 选择器命中不到；聊天组预览打开时一并隐藏其 sheet/backdrop。
+   聊天组自己的预览层是 ui Modal（.wx-c2-preview-modal），不受此规则影响。 */
+body[data-chat-preview="1"] .wx-mac-sheet,
+body[data-chat-preview="1"] .wx-mac-sheet__backdrop {
+  display: none !important;
+}
 .wx-c2-preview-modal .wx-modal__body {
   padding: 0;
   overflow: hidden;
@@ -480,4 +487,238 @@ body[data-chat-preview="1"] .wx-overlay:has(.wx-modal:not(.wx-c2-preview-modal))
   .wx-c2-composer__box { min-height: 7em; }
   .wx-c2-composer__right { gap: 0.5em; }
   .wx-c2-preview-thumb { width: 2.8em; height: 2.8em; }
+}
+
+/* ========================================================================== */
+/* 真实态（DesktopAppService 驱动）追加样式；演示态规则在上方，勿改。          */
+/* 仅使用 tokens.css 变量，不写死颜色。                                        */
+/* ========================================================================== */
+
+.wx-c2-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.wx-c2-scroll-wrap > .wx-chat__scroll { flex: 1; min-height: 0; }
+
+/* 顶部历史分页状态 */
+.wx-c2-scroll-top {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 10px;
+}
+.wx-c2-scroll-top__hint {
+  font-size: var(--wx-fs-12);
+  color: var(--wx-text-tertiary);
+}
+
+/* 行内错误（分页/首屏/成员） */
+.wx-c2-inline-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6em;
+  font-size: var(--wx-fs-12);
+  color: var(--wx-danger);
+}
+.wx-c2-inline-error--block {
+  margin: auto;
+  max-width: 340px;
+  flex-direction: column;
+  text-align: center;
+  padding: 1.2em 1.4em;
+  border: 1px solid var(--wx-border-divider);
+  border-radius: var(--wx-radius-md);
+  background: var(--wx-bg-card);
+}
+.wx-c2-inline-error__retry {
+  border: 0;
+  background: transparent;
+  color: var(--wx-brand);
+  font-size: var(--wx-fs-12);
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+
+/* 首屏骨架 */
+.wx-c2-skeleton { padding: 12px 24px; }
+.wx-c2-skeleton__row { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.wx-c2-skeleton__avatar {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--wx-radius-sm);
+  background: var(--wx-bg-input-plain);
+}
+.wx-c2-skeleton__line {
+  height: 12px;
+  width: 42%;
+  border-radius: 6px;
+  background: var(--wx-bg-input-plain);
+}
+
+/* 消息状态行（发送中/失败重试/撤回） */
+.wx-c2-msg__meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  margin-top: 4px;
+  font-size: var(--wx-fs-11);
+  min-height: 1.4em;
+}
+.wx-c2-msg__status--pending { color: var(--wx-text-tertiary); }
+.wx-c2-msg__status--failed { color: var(--wx-danger); }
+.wx-c2-msg__retry {
+  border: 1px solid var(--wx-danger);
+  background: transparent;
+  color: var(--wx-danger);
+  border-radius: var(--wx-radius-sm);
+  font-size: var(--wx-fs-11);
+  line-height: 1.5;
+  padding: 0 0.6em;
+  cursor: pointer;
+}
+.wx-c2-msg__retry:disabled { opacity: 0.6; cursor: default; }
+.wx-c2-msg__recall {
+  border: 0;
+  background: transparent;
+  color: var(--wx-text-tertiary);
+  font-size: var(--wx-fs-11);
+  padding: 0;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--wx-dur) var(--wx-ease);
+}
+.wx-c2-msg:hover .wx-c2-msg__recall,
+.wx-c2-msg__recall:focus-visible { opacity: 1; }
+.wx-c2-msg__recall:hover { color: var(--wx-text-primary); }
+@media (hover: none) {
+  .wx-c2-msg__recall { opacity: 0.7; }
+}
+.wx-c2-msg__text { white-space: pre-wrap; word-break: break-word; }
+
+/* 新消息提示 pill */
+.wx-c2-newmsg-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 6;
+  border: 0;
+  border-radius: 14px;
+  padding: 6px 16px;
+  background: var(--wx-brand);
+  color: #fff;
+  font-size: var(--wx-fs-12);
+  cursor: pointer;
+  box-shadow: var(--wx-shadow-modal);
+}
+
+/* 图片/文件消息 */
+.wx-c2-media-img {
+  display: block;
+  max-width: 15em;
+  max-height: 20em;
+  border-radius: var(--wx-radius-sm);
+  cursor: zoom-in;
+  object-fit: cover;
+}
+.wx-c2-media-loading,
+.wx-c2-media-fail {
+  display: block;
+  width: 15em;
+  height: 8.5em;
+  border-radius: var(--wx-radius-sm);
+  background: var(--wx-bg-input-plain);
+  color: var(--wx-text-tertiary);
+  font-size: var(--wx-fs-12);
+  display: grid;
+  place-items: center;
+}
+.wx-c2-media-fail { border: 1px dashed var(--wx-border-strong); }
+.wx-c2-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  max-width: 17em;
+  padding: 0.5em 0.7em;
+  border: 1px solid var(--wx-border-input);
+  border-radius: var(--wx-radius-sm);
+  background: var(--wx-bg-input-plain);
+  color: var(--wx-text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+.wx-c2-file-chip:disabled { opacity: 0.7; cursor: default; }
+.wx-c2-file-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--wx-fs-13);
+}
+.wx-c2-file-chip__size { flex: 0 0 auto; font-size: var(--wx-fs-11); color: var(--wx-text-tertiary); }
+
+/* 附件上传进度条 */
+.wx-c2-upload-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4em;
+  padding: 0.3em 0 0.5em;
+}
+.wx-c2-upload-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  max-width: 100%;
+  padding: 0.25em 0.5em;
+  border: 1px solid var(--wx-border-input);
+  border-radius: var(--wx-radius-sm);
+  background: var(--wx-bg-input-plain);
+  font-size: var(--wx-fs-11);
+  color: var(--wx-text-secondary);
+}
+.wx-c2-upload-chip.is-error { border-color: var(--wx-danger); color: var(--wx-danger); }
+.wx-c2-upload-chip__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12em; }
+.wx-c2-upload-chip__pct { color: var(--wx-brand); }
+.wx-c2-upload-chip__ok { color: var(--wx-brand); }
+.wx-c2-upload-chip__err { color: var(--wx-danger); }
+.wx-c2-upload-chip__x {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+}
+
+/* 群成员角色徽标 */
+.wx-c2-member-role {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.5;
+  vertical-align: middle;
+}
+.wx-c2-member-role--owner { background: var(--wx-brand); color: #fff; }
+.wx-c2-member-role--admin { background: var(--wx-bg-input-plain); color: var(--wx-text-link); }
+.wx-c2-members-state { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; }
+.wx-c2-members-state .wx-c2-skeleton__line { width: 80%; }
+
+/* 图片预览查看器（真实态） */
+.wx-c2-preview-viewer {
+  max-width: 88vw;
+  max-height: 62vh;
+  object-fit: contain;
+  border-radius: var(--wx-radius-md);
+  box-shadow: var(--wx-shadow-modal);
+}
+.wx-c2-preview-fail {
+  padding: 2em;
+  color: var(--wx-text-tertiary);
+  font-size: var(--wx-fs-13);
+  text-align: center;
 }
