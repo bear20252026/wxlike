@@ -1,6 +1,8 @@
 import { Icon } from "../icons";
 import { Avatar, IconButton, Row, Search, useToast } from "../ui";
+import { isDemoMode } from "../demo";
 import { ARTICLE_LIST_ROWS, ARTICLE_SOURCES, ARTICLES } from "./discover/fixtures";
+import { NotImplemented } from "./discover/secondary-ui";
 import "./discover/discover.css";
 
 /**
@@ -11,6 +13,26 @@ import "./discover/discover.css";
  */
 
 export function ArticlesListColumn() {
+  // 真实态：桥无 articles/publishers 分支，整列明确占位（保留 wx-list 骨架，不白屏）。
+  if (!isDemoMode()) return <ArticlesListColumnReal />;
+  return <ArticlesListColumnDemo />;
+}
+
+function ArticlesListColumnReal() {
+  return (
+    <section className="wx-list" aria-label="内容号列表">
+      <div className="wx-list__head wx-ar-list-head">
+        <Search placeholder="搜索" />
+        <IconButton icon="plus" label="添加" lg disabled title="当前版本未实现" />
+      </div>
+      <div className="wx-list__body">
+        <NotImplemented compact detail="公众号文章与内容号订阅在当前桌面版本尚未接入，列表暂不可用。" />
+      </div>
+    </section>
+  );
+}
+
+function ArticlesListColumnDemo() {
   const toast = useToast();
   return (
     <section className="wx-list" aria-label="内容号列表">
@@ -103,6 +125,31 @@ function ArticleCard({ a }: { a: (typeof ARTICLES)[number] }) {
 }
 
 export function ArticlesContent() {
+  // 真实态：桥无 articles/publishers 分支，整页明确「当前版本未实现」占位（保留版式骨架）。
+  if (!isDemoMode()) return <ArticlesContentReal />;
+  return <ArticlesContentDemo />;
+}
+
+function ArticlesContentReal() {
+  return (
+    <div className="wx-content wx-ar-content">
+      <div className="wx-header">
+        <span className="wx-header__title">内容号</span>
+        <div className="wx-header__spacer" />
+        <div className="wx-header__actions">
+          <IconButton icon="search" label="搜索内容" disabled title="当前版本未实现" />
+          <IconButton icon="bell" label="通知" disabled title="当前版本未实现" />
+          <IconButton icon="account" label="我的" disabled title="当前版本未实现" />
+        </div>
+      </div>
+      <div className="wx-ar-scroll">
+        <NotImplemented detail="公众号文章与内容号订阅在当前桌面版本尚未接入，暂无法浏览文章。" />
+      </div>
+    </div>
+  );
+}
+
+function ArticlesContentDemo() {
   const toast = useToast();
   return (
     <div className="wx-content wx-ar-content">

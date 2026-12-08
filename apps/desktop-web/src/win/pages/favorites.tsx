@@ -1,5 +1,6 @@
 import { ListColumn } from "../shell";
 import { useBreakpoint } from "../theme";
+import { isDemoMode } from "../demo";
 import {
   FavoritesCategory,
   FavoritesCompactNav,
@@ -27,8 +28,8 @@ export function FavoritesContent({ id }: { id?: string }) {
   const { bp } = useBreakpoint();
   const compact = bp === "compact" || bp === "mini";
 
-  if (compact && !id) {
-    // 27 窄版基线为「链接」选中态；紧凑档无路由 id 时对齐该截图状态。
+  // 仅演示态保留 27 窄版「链接」选中态的紧凑导航基线；真实态紧凑档直接渲染收藏列表。
+  if (isDemoMode() && compact && !id) {
     return <FavoritesCompactNav active="link" />;
   }
 

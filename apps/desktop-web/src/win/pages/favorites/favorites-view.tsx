@@ -2,8 +2,10 @@ import { Icon } from "../../icons";
 import { EmptyState, Search, useToast } from "../../ui";
 import { go, useRoute, segments } from "../../router";
 import { useBreakpoint } from "../../theme";
+import { isDemoMode } from "../../demo";
 import { FAV_NAV, FAV_CATEGORY_TITLE, favItemsFor, type FavCardItem, type FavKind } from "./favorites-data";
 import { FavIcon } from "./favorites-icons";
+import { FavoritesNavHeadReal, FavoritesStorageReal, RealFavoritesCategory } from "./favorites-real";
 import "./favorites.css";
 
 /* ---------------- 二级导航 ---------------- */
@@ -41,6 +43,12 @@ export function FavoritesNavBody({ active, onPick }: { active: string; onPick?: 
 }
 
 export function FavoritesNavHead() {
+  // 演示态：原 fixture 头部（DOM/class 不变）；真实态：写笔记走 favorite.add。
+  if (!isDemoMode()) return <FavoritesNavHeadReal />;
+  return <FavoritesNavHeadDemo />;
+}
+
+function FavoritesNavHeadDemo() {
   const toast = useToast();
   return (
     <div className="fav-head">
@@ -54,6 +62,11 @@ export function FavoritesNavHead() {
 }
 
 export function FavoritesStorage() {
+  if (!isDemoMode()) return <FavoritesStorageReal />;
+  return <FavoritesStorageDemo />;
+}
+
+function FavoritesStorageDemo() {
   return <div className="fav-storage">已使用 72.0M 还剩 1.9G</div>;
 }
 
@@ -170,6 +183,12 @@ function FileList() {
 
 /* ---------------- 右侧内容区 ---------------- */
 export function FavoritesCategory({ id }: { id?: string }) {
+  // 演示态：原 fixture 分类内容（DOM/class 不变）；真实态：favorite.list 投影。
+  if (!isDemoMode()) return <RealFavoritesCategory id={id} />;
+  return <FavoritesCategoryDemo id={id} />;
+}
+
+function FavoritesCategoryDemo({ id }: { id?: string }) {
   const { bp } = useBreakpoint();
   const compact = bp === "compact" || bp === "mini";
   const active = id ?? "all";
