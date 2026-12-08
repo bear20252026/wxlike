@@ -4,6 +4,8 @@ import { Icon } from "../icons";
 import { Avatar, Btn, Modal, SectionTitle, SettingRow, Switch, useToast } from "../ui";
 import { useTheme, type ThemeMode } from "../theme";
 import { go } from "../router";
+import { isMac, modKey, modKeyAlt, MENU_LABELS } from "../platform";
+import { MacSheet } from "../macos/MacSheet";
 import "./settings/settings.css";
 
 /**
@@ -202,17 +204,34 @@ function KeyCap({
   );
 }
 
+/** Windows 键位串 → macOS 展示符号（仅 isMac 时调用；键位排布/行高不变，只换文本）。
+ *  已知动作统一取 MENU_LABELS，其余组合用 modKey/modKeyAlt 常量替换，不手写 Ctrl/Alt。 */
+function macCombo(win: string): string {
+  return win
+    .replace(/Ctrl\+Win\+Shift/g, `${modKey}⌃⇧`)
+    .replace(/Ctrl\+Win/g, `${modKey}⌃`)
+    .replace(/Ctrl\+Alt\+W/g, `${modKey}${modKeyAlt}W`)
+    .replace(/Ctrl\+L/g, `${modKey}L`)
+    .replace(/Alt\+A/g, `${modKeyAlt}A`)
+    .replace(/Ctrl/g, modKey)
+    .replace(/Alt/g, modKeyAlt)
+    .replace(/Win/g, "⌃")
+    .replace(/Shift/g, "⇧")
+    .replace(/Enter/g, MENU_LABELS.send);
+}
+
 function ShortcutsPane() {
   const toast = useToast();
   const [scope, setScope] = useState("chat");
   const clear = () => toast("演示态：快捷键可在设置中自定义");
+  const k = (win: string) => (isMac ? macCombo(win) : win);
 
   return (
     <div>
       <div className="wx-scrow">
         <div className="wx-scrow__label">发送消息</div>
         <div className="wx-scrow__ctrl">
-          <KeyCap accent>Enter</KeyCap>
+          <KeyCap accent>{MENU_LABELS.send}</KeyCap>
         </div>
       </div>
 
@@ -221,7 +240,7 @@ function ShortcutsPane() {
         <div className="wx-scrow__ctrl">
           <span className="wx-scrow__hold">按住</span>
           <KeyCap clearable onClear={clear}>
-            右 Alt
+            {isMac ? `右 ${modKeyAlt}` : "右 Alt"}
           </KeyCap>
         </div>
       </div>
@@ -232,13 +251,13 @@ function ShortcutsPane() {
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className="wx-scrow__hold">按住</span>
             <KeyCap clearable onClear={clear}>
-              Ctrl+Win
+              {k("Ctrl+Win")}
             </KeyCap>
           </div>
           <div className="wx-scrow__sub" style={{ marginTop: 0 }}>
             <span className="wx-scrow__subhint">按下开始，再按结束</span>
             <KeyCap clearable onClear={clear}>
-              Ctrl+Win+Shift
+              {k("Ctrl+Win+Shift")}
             </KeyCap>
           </div>
         </div>
@@ -248,7 +267,7 @@ function ShortcutsPane() {
         <div className="wx-scrow__label">截图</div>
         <div className="wx-scrow__ctrl">
           <KeyCap clearable onClear={clear}>
-            Alt+A
+            {k("Alt+A")}
           </KeyCap>
         </div>
       </div>
@@ -257,7 +276,7 @@ function ShortcutsPane() {
         <div className="wx-scrow__label">锁定</div>
         <div className="wx-scrow__ctrl">
           <KeyCap clearable onClear={clear}>
-            Ctrl+L
+            {k("Ctrl+L")}
           </KeyCap>
         </div>
       </div>
@@ -266,7 +285,7 @@ function ShortcutsPane() {
         <div className="wx-scrow__label">显示/隐藏窗口</div>
         <div className="wx-scrow__ctrl">
           <KeyCap clearable onClear={clear}>
-            Ctrl+Alt+W
+            {k("Ctrl+Alt+W")}
           </KeyCap>
         </div>
       </div>
@@ -388,8 +407,8 @@ function AboutPane() {
       <div className="wx-about__logo">
         <Icon name="chat" size={34} />
       </div>
-      <div className="wx-about__name">WxLike Windows 客户端</div>
-      <div className="wx-about__ver">v0.3.0-win · 演示构建</div>
+      <div className="wx-about__name">WxLike {isMac ? "macOS" : "Windows"} 客户端</div>
+      <div className="wx-about__ver">v0.3.0-{isMac ? "mac" : "win"} · 演示构建</div>
       <div className="wx-about__meta">
         React 19 + Vite + Tauri 2
         <br />
@@ -422,36 +441,55 @@ export function SettingsContent({ tab }: { tab?: string }) {
 
   const close = () => go("/chats");
 
-  return createPortal(
-    <Modal open onClose={close} width={760} height={660} className="wx-setmodal" closeIcon={false}>
-      <div className="wx-setmodal__body">
-        <nav className="wx-setnav" aria-label="设置分类">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className="wx-setnav__item"
-              aria-selected={active === t.id}
-              onClick={() => setActive(t.id)}
-            >
-              <Icon name={t.icon} size={17} strokeWidth={1.7} />
-              {t.label}
-            </button>
-          ))}
-        </nav>
-        <div className="wx-setpane">
-          <button type="button" className="wx-setclose" aria-label="关闭设置" title="关闭" onClick={close}>
-            <Icon name="close" size={17} />
+  // 内容只写一份：Windows 走居中 Modal，macOS 走窗口顶部 sheet（仅换容器与动效）。
+  const modalBody = (
+    <div className="wx-setmodal__body">
+      <nav className="wx-setnav" aria-label="设置分类">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className="wx-setnav__item"
+            aria-selected={active === t.id}
+            onClick={() => setActive(t.id)}
+          >
+            <Icon name={t.icon} size={17} strokeWidth={1.7} />
+            {t.label}
           </button>
-          {active === "account" && <AccountPane />}
-          {active === "general" && <GeneralPane />}
-          {active === "shortcuts" && <ShortcutsPane />}
-          {active === "notify" && <NotifyPane />}
-          {active === "plugins" && <PluginsPane />}
-          {active === "about" && <AboutPane />}
-        </div>
+        ))}
+      </nav>
+      <div className="wx-setpane">
+        <button type="button" className="wx-setclose" aria-label="关闭设置" title="关闭" data-mac-default onClick={close}>
+          <Icon name="close" size={17} />
+        </button>
+        {active === "account" && <AccountPane />}
+        {active === "general" && <GeneralPane />}
+        {active === "shortcuts" && <ShortcutsPane />}
+        {active === "notify" && <NotifyPane />}
+        {active === "plugins" && <PluginsPane />}
+        {active === "about" && <AboutPane />}
       </div>
-    </Modal>,
+    </div>
+  );
+
+  return createPortal(
+    isMac ? (
+      <MacSheet
+        open
+        onClose={close}
+        width={720}
+        height={660}
+        className="wx-setmodal"
+        defaultAction={close}
+        ariaLabel="设置"
+      >
+        {modalBody}
+      </MacSheet>
+    ) : (
+      <Modal open onClose={close} width={760} height={660} className="wx-setmodal" closeIcon={false}>
+        {modalBody}
+      </Modal>
+    ),
     document.body,
   );
 }

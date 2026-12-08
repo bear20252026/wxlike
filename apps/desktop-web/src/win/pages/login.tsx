@@ -3,6 +3,8 @@ import { Icon } from "../icons";
 import { IconButton } from "../ui";
 import { go } from "../router";
 import { winControl } from "../bridge";
+import { isMac } from "../platform";
+import { MacSheet } from "../macos/MacSheet";
 
 /**
  * G5 登录页组（参考 04 扫码等待 / 35 需手机确认 / 01-03 手机端确认卡）。
@@ -333,7 +335,8 @@ function PhoneSuccess() {
 /* ---------------- 入口 ---------------- */
 export function LoginContent({ state }: { state?: string }) {
   const s = state ?? "waiting";
-  return (
+  const known = ["waiting", "confirm", "phone-confirm", "phone-reminder", "phone-success"];
+  const node = (
     <>
       <style>{LOGIN_CSS}</style>
       {s === "waiting" && <WaitingLogin />}
@@ -341,7 +344,36 @@ export function LoginContent({ state }: { state?: string }) {
       {s === "phone-confirm" && <PhoneConfirm />}
       {s === "phone-reminder" && <PhoneReminder />}
       {s === "phone-success" && <PhoneSuccess />}
-      {!["waiting", "confirm", "phone-confirm", "phone-reminder", "phone-success"].includes(s) && <WaitingLogin />}
+      {!known.includes(s) && <WaitingLogin />}
     </>
+  );
+
+  if (!isMac) return node;
+
+  // macOS：登录五态统一为窗口顶部 sheet；Esc/Cmd+. 取消，Return 触发各态默认动作。
+  let onClose: () => void;
+  let defaultAction: (() => void) | undefined;
+  if (s === "waiting") {
+    onClose = () => void winControl("close");
+  } else if (s === "confirm") {
+    // 34 需手机确认：取消回到扫码等待；Return 等价于演示态「确认」进入手机验证通过。
+    onClose = () => go("/login?state=waiting");
+    defaultAction = () => go("/login?state=phone-success");
+  } else if (s === "phone-confirm") {
+    onClose = () => go("/login?state=waiting");
+    defaultAction = () => go("/login?state=phone-success");
+  } else if (s === "phone-reminder") {
+    onClose = () => go("/login?state=waiting");
+    defaultAction = () => go("/login?state=phone-confirm");
+  } else {
+    // phone-success：确定进入主界面。
+    onClose = () => go("/chats");
+    defaultAction = () => go("/chats");
+  }
+
+  return (
+    <MacSheet open onClose={onClose} className="wx-lg-sheet" ariaLabel="登录" defaultAction={defaultAction}>
+      {node}
+    </MacSheet>
   );
 }

@@ -1,0 +1,297 @@
+/* WxLike macOS 平台层样式（M2 独占）。
+   所有规则仅在 html[data-wx-platform="macos"] 下生效；Windows/Web 零影响。
+   颜色只使用 tokens.css 的 var(--wx-*) 与系统语义色（#0a84ff 为 macOS 菜单高亮，契约允许）。
+   布局/字号/组件尺寸一律不改，只追加平台容器、菜单、附件条与滚动条行为。 */
+
+/* ---------- 字体栈（契约 §4，仅 macOS） ---------- */
+html[data-wx-platform="macos"] {
+  --wx-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+}
+
+/* ---------- 滚动条：overlay 自动隐藏、不占位；弹性滚动 ---------- */
+html[data-wx-platform="macos"] ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+html[data-wx-platform="macos"] * {
+  scrollbar-width: none;
+}
+html[data-wx-platform="macos"] body {
+  overscroll-behavior: contain;
+}
+html[data-wx-platform="macos"] .wx-list__body,
+html[data-wx-platform="macos"] .wx-chat__scroll,
+html[data-wx-platform="macos"] .wx-setpane,
+html[data-wx-platform="macos"] .wx-modal__body,
+html[data-wx-platform="macos"] .wx-setnav,
+html[data-wx-platform="macos"] .fav-scroll,
+html[data-wx-platform="macos"] .contacts-compact__body,
+html[data-wx-platform="macos"] .wx-c2-members,
+html[data-wx-platform="macos"] .wx-c2-preview-strip,
+html[data-wx-platform="macos"] .wx-mac-sheet,
+html[data-wx-platform="macos"] .wx-mac-menu {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+/* ---------- 窗口顶部 sheet 容器（契约 §4 数值冻结） ---------- */
+html[data-wx-platform="macos"] .wx-mac-sheet__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--wx-bg-overlay);
+}
+html[data-wx-platform="macos"] .wx-mac-sheet {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  z-index: 91;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--wx-bg-modal);
+  border-radius: 0 0 12px 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  animation: wx-mac-sheet-in 180ms ease-out;
+}
+html[data-wx-platform="macos"] .wx-mac-sheet .wx-modal__title {
+  flex: 0 0 auto;
+}
+html[data-wx-platform="macos"] .wx-mac-sheet .wx-modal__body {
+  flex: 1;
+  min-height: 0;
+}
+@keyframes wx-mac-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-wx-platform="macos"] .wx-mac-sheet {
+    animation: none;
+  }
+}
+
+/* ---------- 未迁移到 MacSheet 的既有 Modal（发现页设置 12 等）：CSS 换容器 ---------- */
+html[data-wx-platform="macos"] .wx-overlay {
+  position: fixed;
+  inset: 0;
+  display: block;
+  background: var(--wx-bg-overlay);
+  z-index: 80;
+}
+html[data-wx-platform="macos"] .wx-overlay .wx-modal:not(.wx-c2-preview-modal) {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: min(720px, 100% - 32px) !important;
+  max-width: min(720px, 100% - 32px) !important;
+  height: auto !important;
+  max-height: calc(100vh - 24px) !important;
+  border-radius: 0 0 12px 12px !important;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28) !important;
+  animation: wx-mac-sheet-in 180ms ease-out;
+}
+html[data-wx-platform="macos"] .wx-overlay .wx-modal:not(.wx-c2-preview-modal) .wx-modal__body {
+  max-height: calc(100vh - 120px);
+}
+
+/* ---------- 登录五态：sheet 内边距与卡片去重 ---------- */
+html[data-wx-platform="macos"] .wx-mac-sheet.wx-lg-sheet {
+  background: var(--wx-bg-app);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+}
+html[data-wx-platform="macos"] .wx-mac-sheet.wx-lg-sheet .wx-lg-root {
+  height: auto;
+  min-height: 0;
+  padding: 20px 0;
+  align-items: flex-start;
+  background: transparent;
+}
+html[data-wx-platform="macos"] .wx-mac-sheet.wx-lg-sheet .wx-lg-card {
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+html[data-wx-platform="macos"] .wx-mac-sheet.wx-lg-sheet .wx-lg-phone {
+  height: auto;
+  min-height: 620px;
+  max-width: 400px;
+  margin: 0 auto;
+  border-radius: 0 0 12px 12px;
+  box-shadow: none;
+}
+
+/* ---------- macOS 右键菜单 ---------- */
+html[data-wx-platform="macos"] .wx-mac-menu {
+  position: fixed;
+  z-index: 100;
+  min-width: 200px;
+  max-width: 320px;
+  padding: 4px;
+  background: var(--wx-bg-card);
+  border: 1px solid var(--wx-border-divider);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  font-size: var(--wx-fs-13);
+  color: var(--wx-text-primary);
+  user-select: none;
+  animation: wx-mac-menu-in 90ms ease-out;
+}
+@keyframes wx-mac-menu-in {
+  from { opacity: 0; transform: scale(0.98) translateY(-2px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wx-text-primary);
+  font-family: inherit;
+  font-size: var(--wx-fs-13);
+  text-align: left;
+  cursor: default;
+  white-space: nowrap;
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item .wx-mac-menu__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item .wx-mac-menu__shortcut {
+  margin-left: 16px;
+  font-size: var(--wx-fs-12);
+  color: var(--wx-text-tertiary);
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item:hover,
+html[data-wx-platform="macos"] .wx-mac-menu__item.is-active {
+  background: #0a84ff;
+  color: #fff;
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item:hover .wx-mac-menu__shortcut,
+html[data-wx-platform="macos"] .wx-mac-menu__item.is-active .wx-mac-menu__shortcut {
+  color: rgba(255, 255, 255, 0.82);
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item:focus-visible {
+  outline: 2px solid #0a84ff;
+  outline-offset: -2px;
+  background: #0a84ff;
+  color: #fff;
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item:disabled,
+html[data-wx-platform="macos"] .wx-mac-menu__item.is-disabled {
+  color: var(--wx-text-tertiary);
+  background: transparent;
+  cursor: default;
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item:disabled:hover {
+  background: transparent;
+  color: var(--wx-text-tertiary);
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item--danger {
+  color: var(--wx-danger);
+}
+html[data-wx-platform="macos"] .wx-mac-menu__item--danger:hover,
+html[data-wx-platform="macos"] .wx-mac-menu__item--danger.is-active {
+  background: #0a84ff;
+  color: #fff;
+}
+html[data-wx-platform="macos"] .wx-mac-menu__sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--wx-border-divider);
+}
+
+/* ---------- 拖拽附件条（仅新增条目，不改输入区尺寸） ---------- */
+html[data-wx-platform="macos"] .wx-mac-attach-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+html[data-wx-platform="macos"] .wx-mac-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--wx-border-input);
+  background: var(--wx-bg-input-plain);
+  color: var(--wx-text-primary);
+  font-size: var(--wx-fs-12);
+}
+html[data-wx-platform="macos"] .wx-mac-attach-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-wx-platform="macos"] .wx-mac-attach-chip__x {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--wx-text-tertiary);
+  cursor: default;
+}
+html[data-wx-platform="macos"] .wx-mac-attach-chip__x:hover {
+  background: var(--wx-bg-hover);
+  color: var(--wx-text-primary);
+}
+html[data-wx-platform="macos"] .wx-mac-attach-chip__x:focus-visible {
+  outline: 2px solid var(--wx-brand);
+  outline-offset: 1px;
+}
+html[data-wx-platform="macos"] body[data-wx-mac-dragging="1"] .wx-c2-composer__box {
+  outline: 2px dashed var(--wx-brand);
+  outline-offset: 2px;
+}
+
+/* ---------- 平台轻提示（宿主不可用时的诚实降级） ---------- */
+html[data-wx-platform="macos"] .wx-mac-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 40px;
+  transform: translate(-50%, 8px);
+  z-index: 200;
+  max-width: calc(100vw - 48px);
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--wx-bg-toast);
+  color: #fff;
+  font-size: var(--wx-fs-13);
+  box-shadow: var(--wx-shadow-modal);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+html[data-wx-platform="macos"] .wx-mac-toast.is-show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}

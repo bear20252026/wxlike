@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../icons";
-import { Avatar, Modal } from "../ui";
+import { Avatar } from "../ui";
 import { CHATS } from "../data";
 import { go } from "../router";
 import { winControl } from "../bridge";
 import { useBreakpoint } from "../theme";
+import { isMac } from "../platform";
+import { hostNotify } from "../macos/host";
+import { MacSheet } from "../macos/MacSheet";
+// 副作用挂载 macOS 全局集成（右键菜单/滑动返回/Dock badge/拖拽/通知点击）。
+import "../macos/integration";
 
 /**
  * G5 通知与悬浮窗组（参考 34 桌面通知 / 31 悬浮窗）。
@@ -30,6 +35,8 @@ export function NotificationLayer({ open }: { open?: boolean }) {
       return;
     }
     setVisible(true);
+    // macOS 宿主通知中心：宿主不可用时 invokeHost 返回 null，静默降级，不伪造成功。
+    if (isMac) void hostNotify("WxLike", "你有一条新的会话消息，点击查看（演示通知）");
     const timer = window.setTimeout(() => setVisible(false), 2500);
     return () => window.clearTimeout(timer);
   }, [open]);
@@ -100,11 +107,20 @@ export function NotificationLayer({ open }: { open?: boolean }) {
 export function ImagePreview({ open }: { open?: boolean }) {
   if (!open) return null;
   return (
-    <Modal open onClose={() => undefined} title="图片预览" width={520} height={380}>
-      <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--wx-text-tertiary)", fontSize: 13 }}>
+    <MacSheet open onClose={() => undefined} title="图片预览" width={520} height={380} ariaLabel="图片预览">
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "grid",
+          placeItems: "center",
+          color: "var(--wx-text-tertiary)",
+          fontSize: 13,
+        }}
+      >
         图片预览由聊天组（G2）实现
       </div>
-    </Modal>
+    </MacSheet>
   );
 }
 
