@@ -130,19 +130,43 @@ jobs:
           echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
           echo "bundle_root=$BUNDLE_ROOT" >> "$GITHUB_OUTPUT"
 
-      - name: Ad-hoc sign .app and .dmg (NO Developer ID, NO notarization)
+      - name: Ad-hoc sign .app (NO Developer ID, NO notarization)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="${{ steps.locate.outputs.app }}"
+          echo "== codesign .app (ad-hoc, --deep) =="
+          codesign --force --deep --sign - "$APP"
+          echo "== verify .app signature (informational; not a gate) =="
+          codesign --verify --deep --strict --verbose=2 "$APP" || true
+
+      - name: Rebuild .dmg from the signed .app, then ad-hoc sign .dmg
         shell: bash
         run: |
           set -euo pipefail
           APP="${{ steps.locate.outputs.app }}"
           DMG="${{ steps.locate.outputs.dmg }}"
-          echo "== codesign .app (ad-hoc, --deep) =="
-          codesign --force --deep --sign - "$APP"
-          echo "== codesign .dmg (ad-hoc) =="
-          # --deep 只对 bundle 有意义；.dmg 是单个磁盘镜像文件，直接对文件签名即可。
+          BUNDLE_ROOT="${{ steps.locate.outputs.bundle_root }}"
+          APP_NAME="$(basename "$APP")"
+          STAGING="$BUNDLE_ROOT/dmg-staging"
+          echo "== stage the SIGNED .app for dmg rebuild =="
+          rm -rf "$STAGING"
+          mkdir -p "$STAGING"
+          # ditto 保留 macOS 元数据/符号链接/资源分叉；不能用 -srcfolder 直接指向 .app，
+          # 否则 dmg 根会变成 Contents/ 而不是 WxLike.app。
+          ditto "$APP" "$STAGING/$APP_NAME"
+          # 标准拖拽布局：根目录放 Applications 软链，用户拖入 /Applications。
+          ln -s /Applications "$STAGING/Applications"
+          echo "== hdiutil create (UDZO compressed) -> $DMG =="
+          # -ov 覆盖 Tauri 原始 dmg；重建后的 dmg 内是已 ad-hoc 签名的 .app。
+          hdiutil create -volname "WxLike" -srcfolder "$STAGING" -ov -format UDZO "$DMG"
+          rm -rf "$STAGING"
+          echo "== hdiutil verify (right after create, before codesign) =="
+          hdiutil verify "$DMG"
+          echo "== codesign .dmg (ad-hoc outer signature) =="
           codesign --force --sign - "$DMG"
-          echo "== verify .app signature (informational) =="
-          codesign --verify --deep --strict --verbose=2 "$APP" || true
+          echo "== hdiutil verify (after codesign) =="
+          hdiutil verify "$DMG"
 
       - name: Record codesign + lipo evidence (SIGNING.txt / LIPO.txt)
         shell: bash
