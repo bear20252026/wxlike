@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { Icon } from "../../icons";
 import { Avatar, Btn, useToast } from "../../ui";
+import { isDemoMode } from "../../demo";
 import { MOMENTS_POSTS, type MomentPost } from "./moments-data";
 import { MomIcon } from "./moments-icons";
+import { MomentsReal } from "./moments-real";
 import "./moments.css";
 
 /* ---------------- 封面 ---------------- */
@@ -173,6 +175,12 @@ function PostCard({ post }: { post: MomentPost }) {
 
 /* ---------------- 页面出口 ---------------- */
 export function MomentsContent() {
+  // 演示态：原 fixture 朋友圈（DOM/class 不变）；真实态：moment.feed 等真实链路。
+  if (!isDemoMode()) return <MomentsReal />;
+  return <MomentsContentDemo />;
+}
+
+function MomentsContentDemo() {
   return (
     <div className="wx-content moments">
       <div className="moments__scroll">

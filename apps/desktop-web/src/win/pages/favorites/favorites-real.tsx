@@ -1,0 +1,330 @@
+/**
+ * 收藏页真实链路（Wave 1 二级页 D 路）。
+ *
+ * 仅在 isDemoMode() === false 时挂载；演示态仍由 favorites-view.tsx 的原 fixture 分支渲染，
+ * DOM/class 与基线保持一致。本文件：
+ * - favorite.list 真实投影 + 加载/空/错误态；
+ * - favorite.remove 乐观删除，失败回滚并如实暴露 ServiceError；
+ * - 点条目：有 convId 先 conversation.select 再跳 /chats/:id；
+ * - 写笔记走 favorite.add（桥要求 body 快照对象）。
+ */
+import { useCallback, useEffect, useState } from "react";
+import { Icon } from "../../icons";
+import { Btn, Modal, Search, useToast } from "../../ui";
+import { go } from "../../router";
+import { useBreakpoint } from "../../theme";
+import { useDesktopAppService, ServiceError } from "../../service";
+import { FAV_CATEGORY_TITLE } from "./favorites-data";
+import { FavIcon } from "./favorites-icons";
+import {
+  addFavoriteNote,
+  filterFavoritesByCategory,
+  listFavorites,
+  removeFavorite,
+  type FavoriteRecord,
+} from "./favorites-api";
+import { InlineError, SecondaryEmpty, SecondaryError, SecondaryLoading } from "../discover/secondary-ui";
+import "./favorites.css";
+
+function toServiceError(error: unknown): ServiceError {
+  if (error instanceof ServiceError) return error;
+  return new ServiceError({
+    code: "UNKNOWN",
+    message: error instanceof Error ? error.message : "收藏操作失败",
+    actionId: "favorite",
+    requestId: "local",
+  });
+}
+
+function kindIcon(kind: string): string {
+  switch (kind.toLowerCase()) {
+    case "video":
+    case "channels":
+      return "video";
+    case "file":
+      return "file";
+    case "image":
+      return "image";
+    case "chat":
+      return "chat";
+    case "voice":
+      return "mic";
+    case "mini":
+      return "grid";
+    default:
+      return "link";
+  }
+}
+
+/* ---------------- 列表数据 hook（页面本地态，非全局 store） ---------------- */
+function useFavoriteList() {
+  const [items, setItems] = useState<FavoriteRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<ServiceError | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const rows = await listFavorites();
+      setItems(rows);
+    } catch (e) {
+      setError(toServiceError(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /** 乐观删除；失败回滚到删除前列表，并把错误抛给调用方提示。 */
+  const remove = useCallback(
+    async (id: string) => {
+      const prev = items;
+      setItems((cur) => cur.filter((f) => f.id !== id));
+      setRemovingId(id);
+      setError(null);
+      try {
+        await removeFavorite(id);
+      } catch (e) {
+        // 回滚到删除前列表；变更错误由调用方以内联错误/toast 呈现，
+        // 不写入加载态 error，避免整页错误面板把已回滚的列表卸载。
+        setItems(prev);
+        throw toServiceError(e);
+      } finally {
+        setRemovingId(null);
+      }
+    },
+    [items],
+  );
+
+  return { items, loading, error, removingId, load, remove };
+}
+
+/* ---------------- 收藏卡片 ---------------- */
+function RealFavCard({
+  item,
+  removing,
+  onOpen,
+  onRemove,
+}: {
+  item: FavoriteRecord;
+  removing: boolean;
+  onOpen: (item: FavoriteRecord) => void;
+  onRemove: (item: FavoriteRecord) => void;
+}) {
+  return (
+    <article className="fav-card" role="button" tabIndex={0} onClick={() => onOpen(item)}>
+      <div className="fav-card__main">
+        <div className="fav-card__title">{item.title}</div>
+        {item.desc && <div className="fav-card__desc">{item.desc}</div>}
+        <div className="fav-card__meta">
+          {item.source && (
+            <span className="fav-card__source">
+              <Icon name="article" size={14} />
+              <span className="fav-card__source-name">{item.source}</span>
+            </span>
+          )}
+          {item.source && item.author && <span className="fav-card__sep">|</span>}
+          {item.author && <span className="fav-card__author">{item.author}</span>}
+        </div>
+      </div>
+      <div className="fav-card__side">
+        <div className="fav-card__thumb">
+          <Icon name={kindIcon(item.kind)} size={26} />
+        </div>
+        <span className="fav-card__date">{item.time}</span>
+        <button
+          type="button"
+          className="fav-card__delete"
+          aria-label={`删除收藏 ${item.title}`}
+          title="删除收藏"
+          data-testid="fav-delete"
+          disabled={removing}
+          onClick={(e) => {
+            e.stopPropagation();
+            void onRemove(item);
+          }}
+          style={{
+            marginTop: 6,
+            border: 0,
+            background: "transparent",
+            color: "var(--wx-text-tertiary)",
+            cursor: "pointer",
+            padding: 2,
+          }}
+        >
+          <Icon name="trash" size={15} />
+        </button>
+      </div>
+    </article>
+  );
+}
+
+/* ---------------- 右侧分类内容（真实态） ---------------- */
+export function RealFavoritesCategory({ id }: { id?: string }) {
+  const { bp } = useBreakpoint();
+  const compact = bp === "compact" || bp === "mini";
+  const active = id ?? "all";
+  const title = FAV_CATEGORY_TITLE[active] ?? "收藏";
+  const toast = useToast();
+  const svc = useDesktopAppService();
+  const { items, loading, error, removingId, load, remove } = useFavoriteList();
+  const [mutationError, setMutationError] = useState<ServiceError | null>(null);
+
+  const visible = filterFavoritesByCategory(items, active);
+
+  const openItem = useCallback(
+    (item: FavoriteRecord) => {
+      if (item.convId) {
+        // 有会话 id：先选中会话（本地 UI 态），再跳转对应会话/消息。
+        svc.conversation.select(item.convId);
+        go(`/chats/${item.convId}`);
+        return;
+      }
+      if (item.url) {
+        toast("该收藏为外部链接，当前桌面版本暂不支持直接打开");
+        return;
+      }
+      toast("该收藏暂未关联可跳转的会话或消息");
+    },
+    [svc, toast],
+  );
+
+  const onRemove = useCallback(
+    async (item: FavoriteRecord) => {
+      setMutationError(null);
+      try {
+        await remove(item.id);
+        toast("已删除收藏");
+      } catch (e) {
+        const se = e instanceof ServiceError ? e : toServiceError(e);
+        setMutationError(se);
+        toast(`删除失败：${se.message}`);
+      }
+    },
+    [remove, toast],
+  );
+
+  return (
+    <div className="wx-content fav-content">
+      <div className="wx-header">
+        {compact && (
+          <button type="button" className="wx-iconbtn" aria-label="返回收藏导航" onClick={() => go("/favorites")}>
+            <Icon name="arrowLeft" size={18} />
+          </button>
+        )}
+        <span className="wx-header__title">{title}</span>
+        <div className="wx-header__spacer" />
+      </div>
+      <div className="fav-scroll">
+        {loading ? (
+          <SecondaryLoading text="正在加载收藏…" />
+        ) : error ? (
+          <SecondaryError error={error} onRetry={() => void load()} />
+        ) : visible.length === 0 ? (
+          <SecondaryEmpty text="暂无收藏" />
+        ) : (
+          <div className="fav-cards">
+            {visible.map((it) => (
+              <RealFavCard
+                key={it.id}
+                item={it}
+                removing={removingId === it.id}
+                onOpen={openItem}
+                onRemove={onRemove}
+              />
+            ))}
+          </div>
+        )}
+        <InlineError error={mutationError} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 左列头部：写笔记（favorite.add 真实写） ---------------- */
+export function FavoritesNavHeadReal() {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [content, setContent] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<ServiceError | null>(null);
+
+  const submit = async () => {
+    if (!title.trim() && !content.trim()) {
+      setError(new ServiceError({ code: "VALIDATION", message: "请填写标题或内容", actionId: "favorite.add", requestId: "local" }));
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await addFavoriteNote({ title: title.trim() || content.trim().slice(0, 20), content });
+      setOpen(false);
+      setTitle("");
+      setContent("");
+      toast("收藏已添加");
+    } catch (e) {
+      const se = e instanceof ServiceError ? e : toServiceError(e);
+      setError(se);
+      toast(`添加失败：${se.message}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fav-head">
+      <Search placeholder="搜索收藏" />
+      <button type="button" className="wx-btn fav-write" onClick={() => setOpen(true)}>
+        <FavIcon name="note" size={16} />
+        写笔记
+      </button>
+      <Modal
+        open={open}
+        onClose={() => !submitting && setOpen(false)}
+        title="写笔记"
+        width={420}
+        footer={
+          <>
+            <Btn onClick={() => setOpen(false)} disabled={submitting}>
+              取消
+            </Btn>
+            <Btn variant="primary" onClick={() => void submit()} disabled={submitting}>
+              {submitting ? "保存中…" : "保存"}
+            </Btn>
+          </>
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <input
+            className="wx-input"
+            placeholder="标题"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            aria-label="笔记标题"
+          />
+          <textarea
+            className="wx-input"
+            placeholder="笔记内容"
+            rows={5}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            aria-label="笔记内容"
+            style={{ resize: "vertical" }}
+          />
+          {error && <InlineError error={error} />}
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+/* ---------------- 左列底部存储条（真实态不伪造容量数字） ---------------- */
+export function FavoritesStorageReal() {
+  return <div className="fav-storage">收藏内容保存在服务端</div>;
+}

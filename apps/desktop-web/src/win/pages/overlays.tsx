@@ -8,6 +8,9 @@ import { useBreakpoint } from "../theme";
 import { isMac } from "../platform";
 import { hostNotify } from "../macos/host";
 import { MacSheet } from "../macos/MacSheet";
+import { isDemoMode } from "../demo";
+import { useConversation, useDesktopAppService } from "../service";
+import { SecondaryEmpty, SecondaryError, SecondaryLoading } from "./discover/secondary-ui";
 // 副作用挂载 macOS 全局集成（右键菜单/滑动返回/Dock badge/拖拽/通知点击）。
 import "../macos/integration";
 
@@ -133,6 +136,12 @@ const QUICK_ENTRIES = [
 ];
 
 export function FloatingWindow() {
+  // 演示态：原 fixture 悬浮窗（DOM/class 不变）；真实态：conversation.list 投影。
+  if (!isDemoMode()) return <FloatingWindowReal />;
+  return <FloatingWindowDemo />;
+}
+
+function FloatingWindowDemo() {
   const { bp } = useBreakpoint();
   const compact = bp === "mini" || bp === "compact";
 
@@ -278,6 +287,167 @@ export function FloatingWindow() {
         </div>
 
         {/* 底部展开主窗口 */}
+        <div style={{ flex: "0 0 auto", padding: "8px 10px 10px", borderTop: "1px solid var(--wx-border-divider)" }}>
+          <button
+            type="button"
+            className="wx-float-expand"
+            onClick={() => go("/chats")}
+            style={{
+              width: "100%", height: 30, borderRadius: 6,
+              border: "1px solid var(--wx-border-strong)", background: "var(--wx-bg-card)",
+              color: "var(--wx-text-primary)", fontSize: 12, fontFamily: "inherit", cursor: "default",
+            }}
+          >
+            展开主窗口
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 31 悬浮窗（真实态：conversation.list） ---------------- */
+function formatFloatTime(ms: string): string {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function FloatingWindowReal() {
+  const { bp } = useBreakpoint();
+  const compact = bp === "mini" || bp === "compact";
+  const conv = useConversation();
+  const svc = useDesktopAppService();
+
+  useEffect(() => {
+    if (!conv.loaded && !conv.loading) void svc.conversation.list();
+    // 仅挂载时拉取一次；store 后续由会话域更新。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div
+      style={{
+        position: "fixed", inset: 0, overflow: "hidden",
+        background:
+          "radial-gradient(1200px 820px at 72% 16%, #33629f 0%, #1e3c6d 46%, #12233f 100%)",
+      }}
+    >
+      <style>{OVERLAY_CSS}</style>
+
+      <div
+        style={{
+          position: "absolute",
+          left: compact ? 12 : "18%",
+          top: compact ? 12 : "6%",
+          width: 320,
+          maxWidth: "calc(100vw - 24px)",
+          maxHeight: "calc(100vh - 24px)",
+          background: "var(--wx-bg-card)",
+          borderRadius: 12,
+          boxShadow: "var(--wx-shadow-window)",
+          border: "1px solid var(--wx-border-divider)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        <div
+          data-tauri-drag-region
+          style={{
+            height: 32, flex: "0 0 32px", display: "flex", alignItems: "center", gap: 7,
+            padding: "0 6px 0 10px", background: "var(--wx-bg-titlebar)",
+            borderBottom: "1px solid var(--wx-border-divider)",
+          }}
+        >
+          <span
+            style={{
+              width: 18, height: 18, borderRadius: 5, flex: "0 0 auto",
+              background: "var(--wx-brand)", color: "#fff", display: "grid", placeItems: "center",
+            }}
+          >
+            <Icon name="chat" size={11} />
+          </span>
+          <span style={{ fontSize: 12, color: "var(--wx-text-secondary)", flex: 1, whiteSpace: "nowrap" }}>
+            WxLike 悬浮窗
+          </span>
+          <button type="button" className="wx-iconbtn" style={{ width: 24, height: 24 }} aria-label="置顶" title="置顶" onClick={() => void winControl("pin", true)}>
+            <Icon name="pin" size={13} />
+          </button>
+          <button type="button" className="wx-iconbtn" style={{ width: 24, height: 24 }} aria-label="最小化" title="最小化" onClick={() => void winControl("minimize")}>
+            <Icon name="minimize" size={13} />
+          </button>
+          <button type="button" className="wx-iconbtn" style={{ width: 24, height: 24 }} aria-label="关闭" title="关闭" onClick={() => void winControl("close")}>
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", borderBottom: "1px solid var(--wx-border-divider)" }}>
+          {QUICK_ENTRIES.map((q) => (
+            <button
+              key={q.id}
+              type="button"
+              className="wx-float-quick"
+              onClick={() => go(`/${q.id}`)}
+              style={{
+                height: 54, border: 0, background: "transparent", cursor: "default", fontFamily: "inherit",
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4,
+                color: "var(--wx-text-secondary)",
+              }}
+            >
+              <Icon name={q.icon} size={19} />
+              <span style={{ fontSize: 11 }}>{q.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "4px 0" }}>
+          {conv.loading && conv.items.length === 0 ? (
+            <SecondaryLoading text="正在加载会话…" />
+          ) : conv.error ? (
+            <SecondaryError error={conv.error} onRetry={() => void svc.conversation.list()} />
+          ) : conv.items.length === 0 ? (
+            <SecondaryEmpty text="暂无会话" />
+          ) : (
+            conv.items.slice(0, 7).map((c) => (
+              <div
+                key={c.conv_id}
+                className="wx-float-row"
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  svc.conversation.select(c.conv_id);
+                  go(`/chats/${c.conv_id}`);
+                }}
+                style={{ display: "flex", alignItems: "center", gap: 9, padding: "7px 12px", cursor: "default" }}
+              >
+                <Avatar name={c.title} size={32} radius={4} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+                    <span style={{ fontSize: 13, fontWeight: 500, color: "var(--wx-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {c.title}
+                    </span>
+                    {formatFloatTime(c.last_at_ms) && (
+                      <span style={{ fontSize: 10, color: "var(--wx-text-tertiary)", marginLeft: "auto", flex: "0 0 auto" }}>
+                        {formatFloatTime(c.last_at_ms)}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--wx-text-secondary)", marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {c.last_preview || c.draft || "暂无消息"}
+                  </div>
+                </div>
+                {c.unread > 0 && <span className="wx-badge">{c.unread}</span>}
+              </div>
+            ))
+          )}
+        </div>
+
         <div style={{ flex: "0 0 auto", padding: "8px 10px 10px", borderTop: "1px solid var(--wx-border-divider)" }}>
           <button
             type="button"
