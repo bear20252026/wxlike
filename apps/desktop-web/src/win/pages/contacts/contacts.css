@@ -1,0 +1,177 @@
+/* 通讯录组页面样式：颜色全部走 tokens.css 变量；仅页面级间距/行高使用数值。 */
+
+/* ---------- 列表列（宽/中档，shell 内 .wx-list） ---------- */
+.contacts-list { position: relative; }
+.contacts-head { width: 100%; }
+
+.contacts-manage {
+  width: 100%;
+  height: 38px;
+  margin: 2px 0 6px;
+  border-radius: var(--wx-radius-md);
+  font-size: var(--wx-fs-15);
+  gap: 8px;
+}
+
+/* 顶部功能入口行（› 标签 …… 计数/角标） */
+.contacts-entry {
+  width: 100%;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border: 0;
+  background: transparent;
+  color: var(--wx-text-primary);
+  font-size: var(--wx-fs-15);
+  text-align: left;
+  cursor: default;
+  transition: background var(--wx-dur) var(--wx-ease);
+}
+.contacts-entry:hover { background: var(--wx-bg-hover); }
+.contacts-entry:active { background: var(--wx-border-strong); }
+.contacts-entry:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.contacts-entry__chev { color: var(--wx-text-secondary); display: grid; place-items: center; flex: 0 0 auto; }
+.contacts-entry__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contacts-entry__count { font-size: var(--wx-fs-13); color: var(--wx-text-tertiary); flex: 0 0 auto; }
+
+/* 「联系人」分组展开头 */
+.contacts-section-head {
+  width: 100%;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border: 0;
+  background: transparent;
+  color: var(--wx-text-primary);
+  font-size: var(--wx-fs-15);
+  text-align: left;
+  cursor: default;
+}
+.contacts-section-head:hover { background: var(--wx-bg-hover); }
+.contacts-section-head:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.contacts-section-head__chev { color: var(--wx-text-secondary); display: grid; place-items: center; }
+.contacts-section-head__label { flex: 1; }
+.contacts-section-head__count { font-size: var(--wx-fs-13); color: var(--wx-text-tertiary); }
+
+/* 星标朋友（缩进子行） */
+.contacts-star {
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px 0 38px;
+  border: 0;
+  background: transparent;
+  color: var(--wx-text-secondary);
+  font-size: var(--wx-fs-14);
+  text-align: left;
+  cursor: default;
+}
+.contacts-star:hover { background: var(--wx-bg-hover); }
+.contacts-star:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+.contacts-star__ico { color: var(--wx-text-tertiary); display: grid; place-items: center; }
+
+/* 字母分组标题 */
+.contacts-group-label {
+  padding: 12px 16px 4px;
+  font-size: var(--wx-fs-12);
+  color: var(--wx-text-secondary);
+  line-height: 18px;
+}
+
+/* 联系人行：参考图行高约 52px，头像 36–40 */
+.contacts-person.wx-row { min-height: 52px; padding: 0 16px; gap: 12px; }
+.contacts-person[aria-selected="true"] { background: var(--wx-bg-hover); }
+.contacts-person:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -2px; }
+
+/* A–Z 索引条（静态参考图未展示，悬停列表时浮现；点击滚动到分组） */
+.contacts-index {
+  position: absolute;
+  top: 52px;
+  bottom: 8px;
+  right: 1px;
+  width: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity var(--wx-dur) var(--wx-ease);
+  z-index: 5;
+}
+.contacts-list:hover .contacts-index,
+.contacts-index:focus-within { opacity: 1; }
+.contacts-index__letter {
+  width: 14px;
+  height: 13px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wx-text-secondary);
+  font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+  cursor: default;
+  border-radius: var(--wx-radius-sm);
+}
+.contacts-index__letter:hover { color: var(--wx-brand); background: var(--wx-bg-hover); }
+.contacts-index__letter:focus-visible { outline: 2px solid var(--wx-brand); outline-offset: -1px; }
+
+/* ---------- Compact 档：内容区单列铺满（25 用例） ---------- */
+.contacts-compact {
+  background: var(--wx-bg-list);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.contacts-compact__head { padding: 14px 12px 10px; flex: 0 0 auto; }
+.contacts-compact__body { flex: 1; overflow-y: auto; overflow-x: hidden; padding-bottom: 8px; }
+.contacts-compact .contacts-index { top: 12px; }
+
+/* ---------- 内容区：空态水印 / 资料卡 ---------- */
+.contacts-watermark {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--wx-text-tertiary);
+  opacity: 0.16;
+  pointer-events: none;
+}
+.contacts-detail {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--wx-bg-content);
+}
+.contacts-detail__back { padding: 10px 12px 0; }
+.contacts-profile {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 28px 32px 40px;
+}
+.contacts-profile__head { display: flex; align-items: center; gap: 16px; }
+.contacts-profile__name { font-size: var(--wx-fs-20); font-weight: 600; color: var(--wx-text-primary); }
+.contacts-profile__sub { font-size: var(--wx-fs-13); color: var(--wx-text-secondary); margin-top: 4px; }
+.contacts-profile__actions { display: flex; gap: 10px; margin: 20px 0 24px; }
+.contacts-profile__info { background: var(--wx-bg-card); border-radius: var(--wx-radius-md); overflow: hidden; }
+.contacts-profile__row {
+  display: flex;
+  gap: 16px;
+  padding: 13px 16px;
+  font-size: var(--wx-fs-13);
+}
+.contacts-profile__row + .contacts-profile__row { border-top: 1px solid var(--wx-border-divider); }
+.contacts-profile__k { flex: 0 0 72px; color: var(--wx-text-secondary); }
+.contacts-profile__v { flex: 1; min-width: 0; color: var(--wx-text-primary); }
+
+/* ---------- 窄档适配 ---------- */
+@media (max-width: 759px) {
+  .contacts-profile { padding: 20px 16px 32px; }
+  .contacts-index { display: none; }
+}

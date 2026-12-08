@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "wxlike",
-  "version": "0.1.0",
-  "identifier": "dev.wxlike.ui",
+  "productName": "WxLike",
+  "version": "0.3.0",
+  "identifier": "com.wxlike.desktop",
   "build": {
     "frontendDist": "../../apps/desktop-web/dist"
   },
@@ -10,9 +10,21 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "wxlike",
+        "label": "main",
+        "url": "win.html",
+        "title": "WxLike",
         "width": 1180,
-        "height": 760
+        "height": 760,
+        "minWidth": 360,
+        "minHeight": 560,
+        "decorations": false,
+        "resizable": true,
+        "maximizable": true,
+        "minimizable": true,
+        "closable": true,
+        "center": true,
+        "shadow": true,
+        "dragDropEnabled": true
       }
     ],
     "security": {
@@ -20,14 +32,27 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": ["msi", "nsis"],
+    "publisher": "WxLike",
+    "copyright": "WxLike internal build (unsigned)",
+    "category": "SocialNetworking",
+    "shortDescription": "WxLike desktop client",
+    "longDescription": "WxLike desktop client (internal test build, unsigned)",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.png",
-      "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      },
+      "wix": { "language": ["zh-CN", "en-US"] }
+    }
   }
 }

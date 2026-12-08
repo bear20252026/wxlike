@@ -85,6 +85,13 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       target: "es2022",
+      rollupOptions: {
+        input: {
+          index: path.resolve(here, "index.html"),
+          // Windows/Tauri 入口（v5 设计基线）；index.html 保留旧 Web 壳不动。
+          win: path.resolve(here, "win.html"),
+        },
+      },
       // Sources are shipped to users; keep maps out of production bundles.
       sourcemap: !production,
     },

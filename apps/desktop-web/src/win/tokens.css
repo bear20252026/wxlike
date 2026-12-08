@@ -1,0 +1,128 @@
+/* WxLike Windows v5 — design tokens (light / dark), measured from ui-design-reference-windows.
+   Rule: pages never hard-code colors/sizes; they use these vars or the primitives in ui.tsx. */
+
+:root {
+  /* type */
+  --wx-font: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --wx-fs-11: 11px;
+  --wx-fs-12: 12px;
+  --wx-fs-13: 13px;
+  --wx-fs-14: 14px;
+  --wx-fs-15: 15px;
+  --wx-fs-16: 16px;
+  --wx-fs-20: 20px;
+
+  /* geometry (logical px @100%) */
+  --wx-titlebar-h: 40px;
+  --wx-rail-w: 64px;
+  --wx-rail-w-md: 56px;
+  --wx-list-w: 264px;
+  --wx-list-w-md: 264px;
+  --wx-right-w: 260px;
+  --wx-header-h: 48px;
+  --wx-row-h: 56px;
+  --wx-radius-sm: 4px;
+  --wx-radius-md: 8px;
+  --wx-radius-lg: 12px;
+  --wx-shadow-window: 0 8px 32px rgba(0, 0, 0, 0.24);
+  --wx-shadow-modal: 0 12px 48px rgba(0, 0, 0, 0.28);
+  --wx-ease: cubic-bezier(0.2, 0, 0.2, 1);
+  --wx-dur: 120ms;
+}
+
+/* ---------- light ---------- */
+:root,
+[data-wx-theme="light"] {
+  color-scheme: light;
+  --wx-bg-app: #f7f7f7;
+  --wx-bg-rail: #e0e0e0;
+  --wx-bg-list: #eeeeee;
+  --wx-bg-content: #fafafa;
+  --wx-bg-card: #ffffff;
+  --wx-bg-modal: #f7f7f7;
+  --wx-bg-input: #ffffff;
+  --wx-bg-input-plain: #f2f2f2;
+  --wx-bg-hover: #e7e7e7;
+  --wx-bg-selected: #e4fff9;
+  --wx-bg-selected-strong: #07c160;
+  --wx-bg-titlebar: #e0e0e0;
+  --wx-bg-titlebar-alt: #eeeeee;
+  --wx-bg-overlay: rgba(0, 0, 0, 0.28);
+  --wx-bg-tooltip: #4c4c4c;
+  --wx-bg-toast: #4c4c4c;
+
+  --wx-text-primary: #191919;
+  --wx-text-secondary: #7f7f7f;
+  --wx-text-tertiary: #a6a6a6;
+  --wx-text-inverse: #ffffff;
+  --wx-text-on-brand: #ffffff;
+  --wx-text-link: #576b95;
+
+  --wx-border-divider: #e7e7e7;
+  --wx-border-strong: #d6d6d6;
+  --wx-border-input: #dcdcdc;
+
+  --wx-brand: #07c160;
+  --wx-brand-hover: #06ad56;
+  --wx-brand-pressed: #059a4c;
+  --wx-brand-soft: rgba(7, 193, 96, 0.12);
+  --wx-danger: #fa5151;
+  --wx-warning: #ff9f0a;
+  --wx-success: #07c160;
+  --wx-badge: #fa5151;
+  --wx-scrollbar: rgba(0, 0, 0, 0.18);
+  --wx-scrollbar-hover: rgba(0, 0, 0, 0.32);
+
+  --wx-avatar-a: #d8d8d8;
+  --wx-avatar-b: #c4c4c4;
+  --wx-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --wx-shadow-modal: 0 12px 48px rgba(0, 0, 0, 0.18);
+}
+
+/* ---------- dark ---------- */
+[data-wx-theme="dark"] {
+  color-scheme: dark;
+  --wx-bg-app: #1e1e1e;
+  --wx-bg-rail: #242424;
+  --wx-bg-list: #2f2f2f;
+  --wx-bg-content: #1e1e1e;
+  --wx-bg-card: #2c2c2c;
+  --wx-bg-modal: #2b2b2b;
+  --wx-bg-input: #3a3a3a;
+  --wx-bg-input-plain: #383838;
+  --wx-bg-hover: #3a3a3a;
+  --wx-bg-selected: #123a2a;
+  --wx-bg-selected-strong: #07c160;
+  --wx-bg-titlebar: #242424;
+  --wx-bg-titlebar-alt: #2f2f2f;
+  --wx-bg-overlay: rgba(0, 0, 0, 0.45);
+  --wx-bg-tooltip: #4a4a4a;
+  --wx-bg-toast: #4a4a4a;
+
+  --wx-text-primary: #d8d8d8;
+  --wx-text-secondary: #8c8c8c;
+  --wx-text-tertiary: #6f6f6f;
+  --wx-text-inverse: #191919;
+  --wx-text-on-brand: #ffffff;
+  --wx-text-link: #7d90b8;
+
+  --wx-border-divider: #3a3a3a;
+  --wx-border-strong: #4a4a4a;
+  --wx-border-input: #4a4a4a;
+
+  --wx-brand: #07c160;
+  --wx-brand-hover: #0ad06a;
+  --wx-brand-pressed: #06ad56;
+  --wx-brand-soft: rgba(7, 193, 96, 0.14);
+  --wx-danger: #fa5151;
+  --wx-warning: #ff9f0a;
+  --wx-success: #07c160;
+  --wx-badge: #fa5151;
+  --wx-scrollbar: rgba(255, 255, 255, 0.16);
+  --wx-scrollbar-hover: rgba(255, 255, 255, 0.3);
+
+  --wx-avatar-a: #3d3d3d;
+  --wx-avatar-b: #4a4a4a;
+  --wx-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --wx-shadow-modal: 0 12px 48px rgba(0, 0, 0, 0.55);
+}

@@ -47,6 +47,7 @@ pub mod realtime;
 mod render;
 mod store;
 mod util;
+pub mod win;
 
 pub use app_state::AppState;
 pub use core_bridge::CoreState;
@@ -77,6 +78,10 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(core_bridge::CoreState::new())
         .manage(callrtc::CallEngine::default())
         .invoke_handler(handlers())
+        .setup(|app| {
+            win::restore(app.handle());
+            Ok(())
+        })
         .build(tauri::generate_context!())?;
 
     // 平台能力探测改为首次 core_capabilities 时懒执行（见 platform.inc::ensure_platform_caps）：
@@ -89,7 +94,15 @@ pub fn run() -> Result<(), tauri::Error> {
     let (state, _server_source) = AppState::bootstrap(data_dir.as_deref());
     app.manage(state);
 
-    app.run(|_app_handle, _event| {});
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
+            if label == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    win::save(app_handle);
+                }
+            }
+        }
+    });
     Ok(())
 }
 
@@ -100,6 +113,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::core_dispatch,
         commands::core_subscribe,
         commands::core_capabilities,
+        // 自定义标题栏（decorations:false）：置顶/最小化/最大化/关闭/全屏 + 状态查询
+        win::win_control,
+        win::win_state,
     ]
 }
 
