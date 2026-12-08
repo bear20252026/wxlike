@@ -1,0 +1,230 @@
+name: macos-installer
+
+# 仅手动触发：macOS 内部测试 Universal 安装包（.app + .dmg + .app.tar.gz，ad-hoc 签名，未公证）。
+# 不复用 ci.yml / release.yml 的 full_tier 门禁与签名 secrets —— 这条路只做一件事：
+# 在 macos-latest 上产出 universal-apple-darwin（x86_64 + arm64）的 .app / .dmg。
+#
+# 推送注意：本文件含 .github/workflows/* 变更，bear20252026 这台 Linux 机器的 gh token
+# 没有 workflow scope，需由主控从另一台机器代推；推送后用
+#   gh workflow run macos-installer.yml --ref main
+# 触发（本 workflow 只有 workflow_dispatch，push 不会自动跑）。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build-macos-universal
+    runs-on: macos-latest
+    # 必须：CI 上 packages/wasm-client（wasm-pack 产物）没有预构建，wxlike-core 解析失败。
+    # WX_WIN_BUILD=1 让 apps/desktop-web/vite.config.ts 把 wxlike-core 设为 external
+    # （与 windows-installer.yml 已验证的修法一致；macOS 侧同样需要这个 env）。
+    env:
+      WX_WIN_BUILD: '1'
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop-web/package-lock.json
+
+      - name: Setup Rust (stable, universal targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui/src-tauri -> target
+          key: macos-installer-v1
+
+      - name: Toolchain versions
+        shell: bash
+        run: |
+          node -v
+          npm -v
+          rustc --version
+          cargo --version
+          rustup target list --installed
+
+      - name: npm ci
+        working-directory: apps/desktop-web
+        run: npm ci
+
+      - name: Web build
+        working-directory: apps/desktop-web
+        run: npm run build
+
+      - name: Host guard (check:host)
+        working-directory: apps/desktop-web
+        run: npm run check:host
+
+      - name: Assert bundle entry exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in apps/desktop-web/dist/index.html apps/desktop-web/dist/win.html; do
+            if [ ! -f "$f" ]; then
+              echo "::error::$f missing - Tauri would ship an empty shell"
+              exit 1
+            fi
+          done
+          assets=$(find apps/desktop-web/dist/assets -type f 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$assets" -lt 1 ]; then
+            echo "::error::apps/desktop-web/dist/assets missing"
+            exit 1
+          fi
+          echo "index.html=$(wc -c < apps/desktop-web/dist/index.html | tr -d ' ') bytes; win.html=$(wc -c < apps/desktop-web/dist/win.html | tr -d ' ') bytes; assets=$assets files"
+
+      - name: Tauri build (universal app + dmg)
+        working-directory: ui
+        shell: bash
+        run: |
+          set -euo pipefail
+          # M1 负责落地 src-tauri/tauri.macos.conf.json（decorations/titleBarStyle/
+          # trafficLightPosition/targets/minimumSystemVersion）。文件未落地前先用基础
+          # tauri.conf.json 跑通工具链（CLI --bundles app,dmg 会覆盖 config 的 targets）；
+          # 文件一旦存在，本步骤自动带上 --config 深合并，无需改 workflow。
+          CONFIG_FLAG=""
+          if [ -f "src-tauri/tauri.macos.conf.json" ]; then
+            CONFIG_FLAG="--config src-tauri/tauri.macos.conf.json"
+            echo "Using macOS override: src-tauri/tauri.macos.conf.json"
+            echo "----- tauri.macos.conf.json -----"
+            cat src-tauri/tauri.macos.conf.json
+          else
+            echo "::warning::src-tauri/tauri.macos.conf.json not present yet (M1 owns it); building with base tauri.conf.json for toolchain validation. The override is picked up automatically once it lands."
+          fi
+          # 注意：$CONFIG_FLAG 故意不加引号，空值时展开为空，非空时拆成 --config <path>。
+          # shellcheck disable=SC2086
+          npx --yes @tauri-apps/cli@2.9.0 build --ci \
+            --target universal-apple-darwin \
+            --bundles app,dmg \
+            $CONFIG_FLAG
+
+      - name: Locate macOS artifacts
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE_ROOT="ui/src-tauri/target/universal-apple-darwin/release/bundle"
+          APP="$(find "$BUNDLE_ROOT/macos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n1 || true)"
+          DMG="$(find "$BUNDLE_ROOT/dmg" -maxdepth 1 -name '*.dmg' -type f 2>/dev/null | head -n1 || true)"
+          if [ -z "$APP" ]; then echo "::error::no .app under $BUNDLE_ROOT/macos"; exit 1; fi
+          if [ -z "$DMG" ]; then echo "::error::no .dmg under $BUNDLE_ROOT/dmg"; exit 1; fi
+          echo "APP=$APP"
+          echo "DMG=$DMG"
+          echo "app=$APP" >> "$GITHUB_OUTPUT"
+          echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
+          echo "bundle_root=$BUNDLE_ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Ad-hoc sign .app and .dmg (NO Developer ID, NO notarization)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="${{ steps.locate.outputs.app }}"
+          DMG="${{ steps.locate.outputs.dmg }}"
+          echo "== codesign .app (ad-hoc, --deep) =="
+          codesign --force --deep --sign - "$APP"
+          echo "== codesign .dmg (ad-hoc) =="
+          # --deep 只对 bundle 有意义；.dmg 是单个磁盘镜像文件，直接对文件签名即可。
+          codesign --force --sign - "$DMG"
+          echo "== verify .app signature (informational) =="
+          codesign --verify --deep --strict --verbose=2 "$APP" || true
+
+      - name: Record codesign + lipo evidence (SIGNING.txt / LIPO.txt)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="${{ steps.locate.outputs.app }}"
+          DMG="${{ steps.locate.outputs.dmg }}"
+          BUNDLE_ROOT="${{ steps.locate.outputs.bundle_root }}"
+          EXEC="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+          if [ -z "$EXEC" ]; then
+            EXEC="$(find "$APP/Contents/MacOS" -maxdepth 1 -type f -perm -u+x 2>/dev/null | head -n1 || true)"
+            [ -n "$EXEC" ] && EXEC="$(basename "$EXEC")"
+          fi
+          BIN="$APP/Contents/MacOS/$EXEC"
+          {
+            echo "WxLike macOS build evidence (ad-hoc)"
+            echo "Generated (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Runner: $(uname -a)"
+            echo "App bundle : $APP"
+            echo "Dmg image  : $DMG"
+            echo "Main binary: $BIN"
+            echo
+            echo "===== codesign -dv --verbose=4 (APP) ====="
+            codesign -dv --verbose=4 "$APP" 2>&1 || true
+            echo
+            echo "===== codesign -dv --verbose=4 (DMG) ====="
+            codesign -dv --verbose=4 "$DMG" 2>&1 || true
+            echo
+            echo "IMPORTANT: This build is AD-HOC signed (Signature=adhoc)."
+            echo "It is NOT signed with a Developer ID and NOT notarized by Apple."
+            echo "Gatekeeper bypass on the target Mac:"
+            echo "  1) Right-click WxLike.app -> Open (first launch), or"
+            echo "  2) System Settings -> Privacy & Security -> 'Open Anyway', or"
+            echo "  3) xattr -dr com.apple.quarantine /Applications/WxLike.app"
+          } | tee "$BUNDLE_ROOT/SIGNING.txt"
+          {
+            echo "===== lipo -info (main binary) ====="
+            lipo -info "$BIN" 2>&1 || true
+            echo
+            echo "===== lipo -archs ====="
+            lipo -archs "$BIN" 2>&1 || true
+            echo
+            echo "===== file ====="
+            file "$BIN" 2>&1 || true
+          } | tee "$BUNDLE_ROOT/LIPO.txt"
+
+      - name: Package signed .app into tar.gz and generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="${{ steps.locate.outputs.app }}"
+          DMG="${{ steps.locate.outputs.dmg }}"
+          BUNDLE_ROOT="${{ steps.locate.outputs.bundle_root }}"
+          APP_TGZ="$BUNDLE_ROOT/WxLike_0.3.0_universal.app.tar.gz"
+          rm -f "$APP_TGZ"
+          # --keepParent 让 tar 内保留 WxLike.app 顶层目录；--sequesterRsrc 保留资源分叉。
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$APP_TGZ"
+          DMG_REL="dmg/$(basename "$DMG")"
+          TGZ_REL="$(basename "$APP_TGZ")"
+          ( cd "$BUNDLE_ROOT" && shasum -a 256 "$DMG_REL" "$TGZ_REL" > SHA256SUMS )
+          echo "----- SHA256SUMS -----"
+          cat "$BUNDLE_ROOT/SHA256SUMS"
+          echo "----- artifact sizes -----"
+          ls -lh "$DMG" "$APP_TGZ"
+          echo "----- top-level bundle files -----"
+          find "$BUNDLE_ROOT" -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.tar.gz' -o -name 'SHA256SUMS' -o -name 'SIGNING.txt' -o -name 'LIPO.txt' \) -exec ls -lh {} \;
+
+      - name: macOS artifact health check (scripts/mac-verify.sh)
+        shell: bash
+        env:
+          BUNDLE_ROOT: ${{ github.workspace }}/ui/src-tauri/target/universal-apple-darwin/release/bundle
+        run: bash scripts/mac-verify.sh
+
+      - name: Validate macOS override config (read-only, non-fatal)
+        shell: bash
+        run: bash scripts/mac-config-check.sh ui/src-tauri/tauri.macos.conf.json
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wxlike-macos-0.3.0
+          path: |
+            ui/src-tauri/target/universal-apple-darwin/release/bundle/**
+          retention-days: 30
+          if-no-files-found: error
