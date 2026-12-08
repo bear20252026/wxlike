@@ -161,3 +161,40 @@
   .wx-theme-seg__item { padding: 0 8px; }
   .wx-fontslider-wrap { width: 180px; }
 }
+
+/* ---------- Wave 1 D 路：真实态追加样式（演示态不渲染这些节点，基线不受影响） ---------- */
+.wx-set-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 8px 0 12px; padding: 10px 12px;
+  border: 1px solid var(--wx-danger, #e5484d); border-radius: 8px;
+  background: color-mix(in srgb, var(--wx-danger, #e5484d) 8%, transparent);
+  color: var(--wx-danger, #e5484d); font-size: var(--wx-fs-12);
+}
+.wx-unavailable-block {
+  margin: 4px 0 14px; padding: 12px 14px;
+  border: 1px dashed var(--wx-border-strong); border-radius: 10px;
+  background: var(--wx-bg-hover);
+}
+.wx-unavailable__note {
+  display: block; margin-top: 8px;
+  font-size: var(--wx-fs-12); color: var(--wx-text-tertiary); line-height: 18px;
+}
+.wx-btn--unavailable {
+  opacity: 0.55; cursor: not-allowed;
+}
+.wx-btn--unavailable:hover { opacity: 0.75; }
+.wx-server { margin-bottom: 14px; }
+.wx-server__row { display: flex; gap: 8px; align-items: center; }
+.wx-server__input {
+  flex: 1; min-width: 0; height: 32px; padding: 0 10px;
+  border: 1px solid var(--wx-border-strong); border-radius: 8px;
+  background: var(--wx-bg-input); color: var(--wx-text-primary);
+  font-size: var(--wx-fs-13); outline: none;
+}
+.wx-server__input:focus { border-color: var(--wx-brand); }
+.wx-server__hint { margin-top: 8px; font-size: var(--wx-fs-12); color: var(--wx-text-tertiary); }
+.wx-server__error { margin-top: 8px; font-size: var(--wx-fs-12); color: var(--wx-danger, #e5484d); }
+.wx-server__default { margin-top: 6px; font-size: var(--wx-fs-12); color: var(--wx-text-tertiary); }
+.wx-keycap--readonly kbd { opacity: 0.75; }
+.wx-keycap--clickable { cursor: pointer; }
+.wx-keycap--clickable:hover { border-color: var(--wx-brand); }

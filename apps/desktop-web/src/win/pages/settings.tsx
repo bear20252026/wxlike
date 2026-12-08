@@ -2,10 +2,25 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../icons";
 import { Avatar, Btn, Modal, SectionTitle, SettingRow, Switch, useToast } from "../ui";
-import { useTheme, type ThemeMode } from "../theme";
 import { go } from "../router";
-import { isMac, modKey, modKeyAlt, MENU_LABELS } from "../platform";
+import { isMac, modKeyAlt, MENU_LABELS } from "../platform";
 import { MacSheet } from "../macos/MacSheet";
+import { isDemoMode } from "../demo";
+import { useDesktopAppService } from "../service";
+import {
+  AppearanceControl,
+  KeyCap,
+  MiniSelect,
+  macCombo,
+} from "./settings/settings-shared";
+import {
+  AboutPaneReal,
+  AccountPaneReal,
+  GeneralPaneReal,
+  NotifyPaneReal,
+  PluginsPaneReal,
+  ShortcutsPaneReal,
+} from "./settings/settings-real";
 import "./settings/settings.css";
 
 /**
@@ -24,33 +39,10 @@ const TABS = [
   { id: "about", label: "关于", icon: "info" },
 ] as const;
 
-/* ---------------- 外观三态 pill ---------------- */
-function AppearanceControl() {
-  const { mode, setMode } = useTheme();
-  const opts: { id: ThemeMode; label: string; icon: string }[] = [
-    { id: "system", label: "跟随系统", icon: "monitor" },
-    { id: "light", label: "浅色", icon: "sun" },
-    { id: "dark", label: "深色", icon: "moon" },
-  ];
-  return (
-    <div className="wx-theme-seg" role="group" aria-label="外观主题">
-      {opts.map((o) => (
-        <button
-          key={o.id}
-          type="button"
-          className={"wx-theme-seg__item" + (mode === o.id ? " is-on" : "")}
-          aria-pressed={mode === o.id}
-          onClick={() => setMode(o.id)}
-        >
-          <Icon name={o.icon} size={13} />
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
+/* 外观三态 pill（AppearanceControl）与迷你下拉（MiniSelect）、快捷键键帽（KeyCap）、
+   键位转换（macCombo）均抽到 ./settings/settings-shared，演示态/真实态共用。 */
 
-/* ---------------- 字体大小滑杆 ---------------- */
+/* ---------------- 字体大小滑杆（演示态本地预览） ---------------- */
 function FontSlider() {
   const [pct, setPct] = useState(34);
   return (
@@ -76,43 +68,16 @@ function FontSlider() {
   );
 }
 
-/* ---------------- 迷你下拉（绿色箭头块） ---------------- */
-function MiniSelect({
-  value,
-  options,
-  onChange,
-  width = 150,
-  ariaLabel,
-}: {
-  value: string;
-  options: { value: string; label: string }[];
-  onChange?: (v: string) => void;
-  width?: number;
-  ariaLabel?: string;
-}) {
-  return (
-    <span className="wx-miniselect" style={{ width }}>
-      <select value={value} aria-label={ariaLabel} onChange={(e) => onChange?.(e.target.value)}>
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-      <span className="wx-miniselect__chev">
-        <Icon name="chevronDown" size={12} strokeWidth={2.2} />
-      </span>
-    </span>
-  );
-}
-
-/* ---------------- 通用 tab（14） ---------------- */
-function GeneralPane() {
+/* ---------------- 通用 tab（14，演示态 fixture） ---------------- */
+function GeneralPaneDemo() {
+  const toast = useToast();
   const [autoTranslate, setAutoTranslate] = useState(false);
   const [readOnlyFiles, setReadOnlyFiles] = useState(true);
   const [webHistory, setWebHistory] = useState(true);
   const [language, setLanguage] = useState("system");
   const [translateTo, setTranslateTo] = useState("current");
+  // 演示态：本地预览可切换，但任何偏好写操作都不调 action，明确提示不可保存。
+  const demoWrite = (label: string) => toast(`演示态不可保存：${label}仅在连接真实服务后生效`);
 
   return (
     <div>
@@ -131,7 +96,10 @@ function GeneralPane() {
               { value: "zh-CN", label: "简体中文" },
               { value: "en-US", label: "English" },
             ]}
-            onChange={setLanguage}
+            onChange={(v) => {
+              setLanguage(v);
+              demoWrite("界面语言");
+            }}
           />
         }
       />
@@ -149,81 +117,67 @@ function GeneralPane() {
               { value: "en-US", label: "English" },
               { value: "ja-JP", label: "日本語" },
             ]}
-            onChange={setTranslateTo}
+            onChange={(v) => {
+              setTranslateTo(v);
+              demoWrite("翻译目标语言");
+            }}
           />
         }
       />
       <SettingRow
         name="自动翻译聊天中收到的消息"
         desc="开启后，所有聊天收到的消息会被自动翻译。"
-        control={<Switch checked={autoTranslate} onChange={setAutoTranslate} label="自动翻译聊天消息" />}
+        control={
+          <Switch
+            checked={autoTranslate}
+            onChange={(v) => {
+              setAutoTranslate(v);
+              demoWrite("自动翻译");
+            }}
+            label="自动翻译聊天消息"
+          />
+        }
       />
 
       <SectionTitle>功能</SectionTitle>
       <SettingRow
         name="以只读的方式打开聊天中的文件"
         desc="开启后，可保护聊天中的文件不被修改。"
-        control={<Switch checked={readOnlyFiles} onChange={setReadOnlyFiles} label="只读打开聊天文件" />}
+        control={
+          <Switch
+            checked={readOnlyFiles}
+            onChange={(v) => {
+              setReadOnlyFiles(v);
+              demoWrite("只读打开文件");
+            }}
+            label="只读打开聊天文件"
+          />
+        }
       />
       <div className="wx-setting-last">
         <SettingRow
           name="显示网络搜索历史"
-          control={<Switch checked={webHistory} onChange={setWebHistory} label="显示网络搜索历史" />}
+          control={
+            <Switch
+              checked={webHistory}
+              onChange={(v) => {
+                setWebHistory(v);
+                demoWrite("网络搜索历史");
+              }}
+              label="显示网络搜索历史"
+            />
+          }
         />
       </div>
     </div>
   );
 }
 
-/* ---------------- 快捷键 tab（15） ---------------- */
-function KeyCap({
-  children,
-  accent = false,
-  clearable = false,
-  onClear,
-}: {
-  children: React.ReactNode;
-  accent?: boolean;
-  clearable?: boolean;
-  onClear?: () => void;
-}) {
-  return (
-    <span className="wx-keycap">
-      <kbd>{children}</kbd>
-      {clearable && (
-        <button type="button" className="wx-keycap__x" aria-label="清除快捷键" onClick={onClear}>
-          <Icon name="close" size={11} strokeWidth={2.2} />
-        </button>
-      )}
-      {accent && (
-        <span className="wx-keycap__chev">
-          <Icon name="chevronDown" size={12} strokeWidth={2.4} />
-        </span>
-      )}
-    </span>
-  );
-}
-
-/** Windows 键位串 → macOS 展示符号（仅 isMac 时调用；键位排布/行高不变，只换文本）。
- *  已知动作统一取 MENU_LABELS，其余组合用 modKey/modKeyAlt 常量替换，不手写 Ctrl/Alt。 */
-function macCombo(win: string): string {
-  return win
-    .replace(/Ctrl\+Win\+Shift/g, `${modKey}⌃⇧`)
-    .replace(/Ctrl\+Win/g, `${modKey}⌃`)
-    .replace(/Ctrl\+Alt\+W/g, `${modKey}${modKeyAlt}W`)
-    .replace(/Ctrl\+L/g, `${modKey}L`)
-    .replace(/Alt\+A/g, `${modKeyAlt}A`)
-    .replace(/Ctrl/g, modKey)
-    .replace(/Alt/g, modKeyAlt)
-    .replace(/Win/g, "⌃")
-    .replace(/Shift/g, "⇧")
-    .replace(/Enter/g, MENU_LABELS.send);
-}
-
-function ShortcutsPane() {
+/* ---------------- 快捷键 tab（15，演示态 fixture） ---------------- */
+function ShortcutsPaneDemo() {
   const toast = useToast();
   const [scope, setScope] = useState("chat");
-  const clear = () => toast("演示态：快捷键可在设置中自定义");
+  const clear = () => toast("演示态不可保存：快捷键自定义仅在连接真实服务后生效");
   const k = (win: string) => (isMac ? macCombo(win) : win);
 
   return (
@@ -307,15 +261,16 @@ function ShortcutsPane() {
       </div>
 
       <div className="wx-scrow__footer">
-        <Btn onClick={() => toast("已恢复默认快捷键（演示态）")}>恢复默认设置</Btn>
+        <Btn onClick={() => toast("演示态不可保存：恢复默认快捷键仅在连接真实服务后生效")}>恢复默认设置</Btn>
       </div>
     </div>
   );
 }
 
-/* ---------------- 账号与存储 ---------------- */
-function AccountPane() {
+/* ---------------- 账号与存储（演示态 fixture） ---------------- */
+function AccountPaneDemo() {
   const toast = useToast();
+  const demoWrite = (label: string) => toast(`演示态不可保存：${label}仅在连接真实服务后生效`);
   return (
     <div>
       <div className="wx-storage-head">
@@ -326,7 +281,7 @@ function AccountPane() {
             WxLike 账号 · 本地演示数据
           </div>
         </div>
-        <Btn size="sm" onClick={() => toast("演示态：账号资料编辑未接入")}>
+        <Btn size="sm" onClick={() => demoWrite("账号资料编辑")}>
           编辑资料
         </Btn>
       </div>
@@ -340,10 +295,10 @@ function AccountPane() {
         <span>剩余 1.9G</span>
       </div>
       <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-        <Btn size="sm" onClick={() => toast("演示态：缓存清理未执行")}>
+        <Btn size="sm" onClick={() => demoWrite("缓存清理")}>
           清理缓存
         </Btn>
-        <Btn size="sm" onClick={() => toast("演示态：存储位置更改未接入")}>
+        <Btn size="sm" onClick={() => demoWrite("更改存储位置")}>
           更改存储位置
         </Btn>
       </div>
@@ -351,21 +306,23 @@ function AccountPane() {
   );
 }
 
-/* ---------------- 通知 ---------------- */
-function NotifyPane() {
+/* ---------------- 通知（演示态 fixture） ---------------- */
+function NotifyPaneDemo() {
+  const toast = useToast();
   const [msg, setMsg] = useState(true);
   const [sound, setSound] = useState(true);
   const [desktop, setDesktop] = useState(true);
   const [vibrate, setVibrate] = useState(false);
   const [dnd, setDnd] = useState(false);
+  const demoWrite = (label: string) => toast(`演示态不可保存：${label}仅在连接真实服务后生效`);
   return (
     <div>
       <SectionTitle>消息通知</SectionTitle>
-      <SettingRow name="新消息通知" desc="接收聊天与群聊的新消息提醒" control={<Switch checked={msg} onChange={setMsg} label="新消息通知" />} />
-      <SettingRow name="消息提示音" control={<Switch checked={sound} onChange={setSound} label="消息提示音" />} />
-      <SettingRow name="桌面通知弹层" desc="在桌面右下角显示系统通知卡片" control={<Switch checked={desktop} onChange={setDesktop} label="桌面通知弹层" />} />
-      <SettingRow name="震动提醒" control={<Switch checked={vibrate} onChange={setVibrate} label="震动提醒" />} />
-      <SettingRow name="免打扰时段" desc="22:00 – 08:00 仅保留红点，不弹出通知" control={<Switch checked={dnd} onChange={setDnd} label="免打扰时段" />} />
+      <SettingRow name="新消息通知" desc="接收聊天与群聊的新消息提醒" control={<Switch checked={msg} onChange={(v) => { setMsg(v); demoWrite("新消息通知"); }} label="新消息通知" />} />
+      <SettingRow name="消息提示音" control={<Switch checked={sound} onChange={(v) => { setSound(v); demoWrite("消息提示音"); }} label="消息提示音" />} />
+      <SettingRow name="桌面通知弹层" desc="在桌面右下角显示系统通知卡片" control={<Switch checked={desktop} onChange={(v) => { setDesktop(v); demoWrite("桌面通知弹层"); }} label="桌面通知弹层" />} />
+      <SettingRow name="震动提醒" control={<Switch checked={vibrate} onChange={(v) => { setVibrate(v); demoWrite("震动提醒"); }} label="震动提醒" />} />
+      <SettingRow name="免打扰时段" desc="22:00 – 08:00 仅保留红点，不弹出通知" control={<Switch checked={dnd} onChange={(v) => { setDnd(v); demoWrite("免打扰时段"); }} label="免打扰时段" />} />
     </div>
   );
 }
@@ -378,7 +335,8 @@ const PLUGINS = [
   { name: "文件传输", desc: "跨设备文件传输与断点续传", icon: "folder" },
 ];
 
-function PluginsPane() {
+function PluginsPaneDemo() {
+  const toast = useToast();
   const [on, setOn] = useState<Record<string, boolean>>({ 截图增强: true, 快捷回复: true, 翻译助手: false, 文件传输: true });
   return (
     <div>
@@ -392,15 +350,22 @@ function PluginsPane() {
             <div className="wx-plugin-row__name">{p.name}</div>
             <div className="wx-plugin-row__desc">{p.desc}</div>
           </div>
-          <Switch checked={Boolean(on[p.name])} onChange={(v) => setOn((s) => ({ ...s, [p.name]: v }))} label={p.name} />
+          <Switch
+            checked={Boolean(on[p.name])}
+            onChange={(v) => {
+              setOn((s) => ({ ...s, [p.name]: v }));
+              toast(`演示态不可保存：插件「${p.name}」开关仅在连接真实服务后生效`);
+            }}
+            label={p.name}
+          />
         </div>
       ))}
     </div>
   );
 }
 
-/* ---------------- 关于 ---------------- */
-function AboutPane() {
+/* ---------------- 关于（演示态 fixture） ---------------- */
+function AboutPaneDemo() {
   const toast = useToast();
   return (
     <div className="wx-about">
@@ -415,7 +380,7 @@ function AboutPane() {
         本界面为本地演示态，不连接真实服务
       </div>
       <div style={{ marginTop: 18 }}>
-        <Btn size="sm" onClick={() => toast("当前已是最新演示版本")}>
+        <Btn size="sm" onClick={() => toast("演示态不可保存：检查更新仅在连接真实服务后生效")}>
           检查更新
         </Btn>
       </div>
@@ -423,13 +388,45 @@ function AboutPane() {
   );
 }
 
+/* ---------------- 演示/真实 分流包装（demo=1 保基线 DOM；否则纯 service） ---------------- */
+function GeneralPane() {
+  return isDemoMode() ? <GeneralPaneDemo /> : <GeneralPaneReal />;
+}
+function ShortcutsPane() {
+  return isDemoMode() ? <ShortcutsPaneDemo /> : <ShortcutsPaneReal />;
+}
+function AccountPane() {
+  return isDemoMode() ? <AccountPaneDemo /> : <AccountPaneReal />;
+}
+function NotifyPane() {
+  return isDemoMode() ? <NotifyPaneDemo /> : <NotifyPaneReal />;
+}
+function PluginsPane() {
+  return isDemoMode() ? <PluginsPaneDemo /> : <PluginsPaneReal />;
+}
+function AboutPane() {
+  return isDemoMode() ? <AboutPaneDemo /> : <AboutPaneReal />;
+}
+
 /* ---------------- 弹窗主体 ---------------- */
 export function SettingsContent({ tab }: { tab?: string }) {
   const [active, setActive] = useState<string>(tab && TABS.some((t) => t.id === tab) ? tab : "general");
+  const svc = useDesktopAppService();
 
   useEffect(() => {
     if (tab && TABS.some((t) => t.id === tab)) setActive(tab);
   }, [tab]);
+
+  // 真实态打开设置即读 preferences / 服务器配置；演示态不发任何 action。
+  useEffect(() => {
+    if (isDemoMode()) return;
+    void svc.settings.getPreferences().catch(() => {
+      /* 错误由各面板经 useSettings().error 呈现 */
+    });
+    void svc.settings.getServerConfig().catch(() => {
+      /* 同上 */
+    });
+  }, [svc]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

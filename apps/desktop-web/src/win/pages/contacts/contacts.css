@@ -175,3 +175,51 @@
   .contacts-profile { padding: 20px 16px 32px; }
   .contacts-index { display: none; }
 }
+
+/* ---------- Wave 1 D 路：真实态追加样式（演示态不渲染这些节点，基线不受影响） ---------- */
+.contacts-state {
+  padding: 28px 16px; text-align: center; color: var(--wx-text-secondary);
+  font-size: var(--wx-fs-13); display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.contacts-state--error { color: var(--wx-danger); }
+.contacts-entry.is-active { background: var(--wx-bg-hover); }
+.contacts-detail__back {
+  display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent;
+  color: var(--wx-text-secondary); font-size: var(--wx-fs-13); cursor: pointer; padding: 4px 0; margin-bottom: 12px;
+}
+.contacts-info { background: var(--wx-bg-card); border-radius: var(--wx-radius-md); overflow: hidden; margin-top: 8px; }
+.contacts-info__row { display: flex; gap: 16px; padding: 13px 16px; font-size: var(--wx-fs-13); }
+.contacts-info__row + .contacts-info__row { border-top: 1px solid var(--wx-border-divider); }
+.contacts-info__row span { flex: 0 0 64px; color: var(--wx-text-secondary); }
+.contacts-info__row b { flex: 1; min-width: 0; font-weight: 500; color: var(--wx-text-primary); word-break: break-all; }
+
+.contacts-requests { padding: 4px 2px; }
+.contacts-requests__back {
+  display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent;
+  color: var(--wx-text-secondary); font-size: var(--wx-fs-13); cursor: pointer; padding: 4px 0 10px;
+}
+.contacts-requests__title { font-size: var(--wx-fs-16); font-weight: 600; margin-bottom: 12px; }
+.contacts-request-list { display: flex; flex-direction: column; gap: 8px; }
+.contacts-request { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--wx-bg-card); border-radius: var(--wx-radius-md); }
+.contacts-request__main { flex: 1; min-width: 0; }
+.contacts-request__name { font-size: var(--wx-fs-14); font-weight: 600; color: var(--wx-text-primary); }
+.contacts-request__msg { font-size: var(--wx-fs-12); color: var(--wx-text-secondary); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contacts-request__time { font-size: 11px; color: var(--wx-text-tertiary); margin-top: 2px; }
+.contacts-request__actions { display: flex; gap: 8px; flex: none; }
+
+.contacts-addform {
+  margin-top: 18px; padding: 14px; border: 1px solid var(--wx-border-divider);
+  border-radius: var(--wx-radius-md); background: var(--wx-bg-card);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.contacts-addform__title { font-size: var(--wx-fs-13); font-weight: 600; color: var(--wx-text-primary); }
+.contacts-addform__input,
+.contacts-addform__textarea {
+  width: 100%; box-sizing: border-box; border: 1px solid var(--wx-border-strong); border-radius: 8px;
+  background: var(--wx-bg-input); color: var(--wx-text-primary); padding: 8px 10px;
+  font-size: var(--wx-fs-13); outline: none; font-family: inherit;
+}
+.contacts-addform__textarea { min-height: 64px; resize: vertical; }
+.contacts-addform__input:focus,
+.contacts-addform__textarea:focus { border-color: var(--wx-brand); }
+.contacts-addform__error { font-size: var(--wx-fs-12); color: var(--wx-danger); }
