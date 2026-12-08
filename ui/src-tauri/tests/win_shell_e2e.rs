@@ -95,7 +95,7 @@ fn error_code(reply: &Value) -> &str {
     reply["error"]["code"].as_str().unwrap_or("<no error code>")
 }
 
-fn assert_ok(reply: &Value, what: &str) -> &Value {
+fn assert_ok<'a>(reply: &'a Value, what: &str) -> &'a Value {
     assert_eq!(
         reply["ok"],
         json!(true),
@@ -225,7 +225,7 @@ async fn attach_bob(a: &Alice, tag: &str) -> Bob {
     assert_eq!(
         conv_id,
         wxlike_ui_lib::direct_conv_id(&a.alice_id, &bob_id),
-        "直聊 conv_id 必须是 d-{a}~{b}"
+        "直聊 conv_id 必须是 d-<alice>~<bob>"
     );
 
     Bob {
