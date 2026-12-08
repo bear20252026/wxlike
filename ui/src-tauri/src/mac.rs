@@ -87,8 +87,9 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ],
     )?;
 
-    // ── File：新建会话 / 关闭窗口 ──
+    // ── File：新建会话 / 查找 / 关闭窗口 ──
     let new_chat = MenuItem::with_id(app, "new_chat", "新建会话", true, Some("Cmd+N"))?;
+    let find = MenuItem::with_id(app, "find", "查找", true, Some("Cmd+F"))?;
     let close_window = MenuItem::with_id(app, "close_window", "关闭窗口", true, Some("Cmd+W"))?;
     let file_menu = Submenu::with_items(
         app,
@@ -96,6 +97,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         &[
             &new_chat,
+            &find,
             &PredefinedMenuItem::separator(app)?,
             &close_window,
         ],
