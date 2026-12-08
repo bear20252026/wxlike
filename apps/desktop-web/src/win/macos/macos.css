@@ -105,6 +105,25 @@ html[data-wx-platform="macos"] .wx-overlay .wx-modal:not(.wx-c2-preview-modal) .
   max-height: calc(100vh - 120px);
 }
 
+/* ---------- shell 路由标题栏避让（M1 合入的 40px .wx-titlebar，mac 左 inset 78px） ----------
+   仅当 integration.tsx 探测到 .wx-titlebar 并在 body 置 data-wx-titlebar="1" 时生效；
+   登录等无标题栏路由保持 top:0。sheet 贴标题栏下沿，不覆盖拖拽区与 traffic lights，
+   首行标题/关闭按钮落在标题栏之下；宽度仍为 min(720px,100%-32px)，左右至少 16px。 */
+html[data-wx-platform="macos"] body[data-wx-titlebar="1"] .wx-mac-sheet__backdrop {
+  top: var(--wx-titlebar-h, 40px);
+}
+html[data-wx-platform="macos"] body[data-wx-titlebar="1"] .wx-mac-sheet {
+  top: var(--wx-titlebar-h, 40px);
+  max-height: calc(100vh - var(--wx-titlebar-h, 40px) - 12px);
+}
+html[data-wx-platform="macos"] body[data-wx-titlebar="1"] .wx-overlay {
+  top: var(--wx-titlebar-h, 40px);
+}
+html[data-wx-platform="macos"] body[data-wx-titlebar="1"] .wx-overlay .wx-modal:not(.wx-c2-preview-modal) {
+  top: var(--wx-titlebar-h, 40px);
+  max-height: calc(100vh - var(--wx-titlebar-h, 40px) - 12px) !important;
+}
+
 /* ---------- 登录五态：sheet 内边距与卡片去重 ---------- */
 html[data-wx-platform="macos"] .wx-mac-sheet.wx-lg-sheet {
   background: var(--wx-bg-app);

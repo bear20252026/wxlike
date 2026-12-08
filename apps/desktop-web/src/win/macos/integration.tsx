@@ -77,6 +77,26 @@ function MacIntegration() {
     [],
   );
 
+  // 探测 shell 标题栏（M1 合入的 .wx-titlebar），供 macos.css 让 sheet 避让标题栏；
+  // 登录等独立路由不渲染 AppShell，故无该节点，sheet 保持贴顶。
+  useEffect(() => {
+    const update = () => {
+      if (document.querySelector(".wx-titlebar")) {
+        document.body.dataset.wxTitlebar = "1";
+      } else {
+        delete document.body.dataset.wxTitlebar;
+      }
+    };
+    update();
+    const mo = new MutationObserver(update);
+    mo.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("hashchange", update);
+    return () => {
+      mo.disconnect();
+      window.removeEventListener("hashchange", update);
+    };
+  }, []);
+
   // 拖拽进入窗口时的输入区高亮（纯 class 切换，不改变尺寸）。
   useEffect(() => {
     let depth = 0;
