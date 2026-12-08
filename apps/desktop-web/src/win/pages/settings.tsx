@@ -106,7 +106,6 @@ function MiniSelect({
 
 /* ---------------- 通用 tab（14） ---------------- */
 function GeneralPane() {
-  const toast = useToast();
   const [autoTranslate, setAutoTranslate] = useState(false);
   const [readOnlyFiles, setReadOnlyFiles] = useState(true);
   const [webHistory, setWebHistory] = useState(true);
@@ -164,14 +163,12 @@ function GeneralPane() {
         desc="开启后，可保护聊天中的文件不被修改。"
         control={<Switch checked={readOnlyFiles} onChange={setReadOnlyFiles} label="只读打开聊天文件" />}
       />
-      <SettingRow
-        name="显示网络搜索历史"
-        control={<Switch checked={webHistory} onChange={setWebHistory} label="显示网络搜索历史" />}
-      />
-      <div style={{ height: 8 }} />
-      <Btn variant="ghost" size="sm" onClick={() => toast("演示态：更多通用设置将在后续版本提供")}>
-        了解更多设置
-      </Btn>
+      <div className="wx-setting-last">
+        <SettingRow
+          name="显示网络搜索历史"
+          control={<Switch checked={webHistory} onChange={setWebHistory} label="显示网络搜索历史" />}
+        />
+      </div>
     </div>
   );
 }
@@ -230,20 +227,20 @@ function ShortcutsPane() {
       </div>
 
       <div className="wx-scrow">
-        <div className="wx-scrow__label">
-          语音输入文字
-          <div className="wx-scrow__sub">
+        <div className="wx-scrow__label">语音输入文字</div>
+        <div className="wx-scrow__ctrl" style={{ flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className="wx-scrow__hold">按住</span>
+            <KeyCap clearable onClear={clear}>
+              Ctrl+Win
+            </KeyCap>
+          </div>
+          <div className="wx-scrow__sub" style={{ marginTop: 0 }}>
             <span className="wx-scrow__subhint">按下开始，再按结束</span>
             <KeyCap clearable onClear={clear}>
               Ctrl+Win+Shift
             </KeyCap>
           </div>
-        </div>
-        <div className="wx-scrow__ctrl">
-          <span className="wx-scrow__hold">按住</span>
-          <KeyCap clearable onClear={clear}>
-            Ctrl+Win
-          </KeyCap>
         </div>
       </div>
 

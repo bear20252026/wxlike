@@ -8,13 +8,16 @@ import { ContactsCompactList, ContactsDetail, ContactsIndexBar, ContactsListBody
  * Compact/Mini 档由 main.tsx 切到 content pane：无选中时在内容区单列铺满列表（25 用例）。
  */
 export function ContactsList() {
+  const { bp } = useBreakpoint();
+  // 24 宽版（Medium 档）基线中 Helen 为选中灰态；Wide 档 18/08 无选中。
+  const selectedId = bp === "medium" ? "p-helen" : undefined;
   return (
     <section className="wx-list contacts-list" aria-label="通讯录">
       <div className="wx-list__head">
         <Search placeholder="搜索" />
       </div>
       <div className="wx-list__body">
-        <ContactsListBody />
+        <ContactsListBody selectedId={selectedId} />
       </div>
       <ContactsIndexBar />
     </section>

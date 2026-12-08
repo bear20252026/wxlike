@@ -6,6 +6,13 @@
 .wx-setmodal { position: relative; }
 .wx-setmodal .wx-modal__body { display: flex; }
 .wx-setmodal__body { display: flex; flex: 1; min-height: 0; width: 100%; }
+/* 参考 14/15：深色下左导航比右侧面板略亮一档；浅色下导航为浅灰、面板更亮 */
+.wx-setmodal .wx-setnav { background: var(--wx-bg-list); padding: 0; gap: 0; }
+.wx-setmodal .wx-setnav__item { border-radius: 0; height: 38px; padding: 0 14px; }
+.wx-setmodal .wx-setpane { background: var(--wx-bg-modal); }
+/* 右侧分组行细分隔线（参考 14/15 行间距） */
+.wx-setpane .wx-setting { border-bottom: 1px solid var(--wx-border-divider); }
+.wx-setpane .wx-setting-last .wx-setting { border-bottom: 0; }
 
 .wx-setclose {
   position: absolute; top: 10px; right: 12px; z-index: 3;

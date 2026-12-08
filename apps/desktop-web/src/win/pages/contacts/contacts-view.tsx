@@ -39,7 +39,7 @@ export function ContactsIndexBar() {
 }
 
 /* ---------------- 列表主体（shell 列与 Compact 单列共用） ---------------- */
-export function ContactsListBody({ onPick }: { onPick?: (id: string) => void }) {
+export function ContactsListBody({ onPick, selectedId }: { onPick?: (id: string) => void; selectedId?: string }) {
   const toast = useToast();
   const pick = (p: ContactPerson) => {
     if (onPick) onPick(p.id);
@@ -96,6 +96,7 @@ export function ContactsListBody({ onPick }: { onPick?: (id: string) => void }) 
               className="wx-row contacts-person"
               role="button"
               tabIndex={0}
+              aria-selected={selectedId === p.id}
               onClick={() => pick(p)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
@@ -111,11 +112,6 @@ export function ContactsListBody({ onPick }: { onPick?: (id: string) => void }) 
                 </div>
                 {p.sub ? <div className="wx-row__sub">{p.sub}</div> : null}
               </div>
-              {p.star && (
-                <span style={{ color: "var(--wx-warning)", display: "grid", placeItems: "center" }}>
-                  <StarIcon size={14} />
-                </span>
-              )}
             </div>
           ))}
         </section>
@@ -132,7 +128,7 @@ export function ContactsCompactList() {
         <Search placeholder="搜索" />
       </div>
       <div className="contacts-compact__body">
-        <ContactsListBody />
+        <ContactsListBody selectedId="p-helen" />
       </div>
       <ContactsIndexBar />
     </div>

@@ -1,3 +1,282 @@
-export function NotificationLayer(_: { open?: boolean }) { return null; }
-export function ImagePreview(_: { open?: boolean }) { return null; }
-export function FloatingWindow() { return null; }
+import { useEffect, useState } from "react";
+import { Icon } from "../icons";
+import { Avatar, Modal } from "../ui";
+import { CHATS } from "../data";
+import { go } from "../router";
+import { winControl } from "../bridge";
+import { useBreakpoint } from "../theme";
+
+/**
+ * G5 通知与悬浮窗组（参考 34 桌面通知 / 31 悬浮窗）。
+ * - NotificationLayer：右下角系统通知卡，?notify=1 出现，2.5s 自动消失，可手动关闭。
+ * - FloatingWindow：/float 独立小窗，320 宽、紧凑标题栏、快捷入口 + 悬浮会话列表。
+ * - ImagePreview：占位导出，具体实现交给聊天组（G2）。
+ */
+
+const OVERLAY_CSS = `
+.wx-float-row:hover{background:var(--wx-bg-hover);}
+.wx-float-quick:hover{background:var(--wx-bg-hover);color:var(--wx-text-primary);}
+.wx-float-expand:hover{background:var(--wx-bg-hover);}
+.wx-notify-close:hover{background:var(--wx-bg-hover);color:var(--wx-text-primary);}
+`;
+
+/* ---------------- 34 右下角系统通知卡 ---------------- */
+export function NotificationLayer({ open }: { open?: boolean }) {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setVisible(false);
+      return;
+    }
+    setVisible(true);
+    const timer = window.setTimeout(() => setVisible(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  if (!visible) return null;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      onClick={() => {
+        setVisible(false);
+        go("/chats");
+      }}
+      style={{
+        position: "fixed", right: 16, bottom: 16, width: 340, maxWidth: "calc(100vw - 32px)",
+        zIndex: 120, background: "var(--wx-bg-card)", border: "1px solid var(--wx-border-divider)",
+        borderRadius: 10, boxShadow: "var(--wx-shadow-modal)", padding: "12px 12px 12px 14px",
+        display: "flex", gap: 10, cursor: "default",
+      }}
+    >
+      <span
+        style={{
+          width: 36, height: 36, borderRadius: 8, flex: "0 0 auto",
+          background: "var(--wx-brand)", color: "#fff", display: "grid", placeItems: "center",
+        }}
+      >
+        <Icon name="chat" size={19} />
+      </span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wx-text-primary)" }}>WxLike</span>
+          <span style={{ fontSize: 11, color: "var(--wx-text-tertiary)" }}>现在</span>
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="wx-notify-close"
+            aria-label="关闭通知"
+            onClick={(e) => {
+              e.stopPropagation();
+              setVisible(false);
+            }}
+            style={{
+              width: 22, height: 22, border: 0, borderRadius: 4, background: "transparent",
+              color: "var(--wx-text-tertiary)", display: "grid", placeItems: "center", cursor: "default",
+            }}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+        <div style={{ fontSize: 13, fontWeight: 500, color: "var(--wx-text-primary)", marginTop: 3 }}>
+          新消息
+        </div>
+        <div
+          style={{
+            fontSize: 12, color: "var(--wx-text-secondary)", marginTop: 2, lineHeight: "17px",
+            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+          }}
+        >
+          你有一条新的会话消息，点击查看（演示通知）。
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 图片预览占位（交 G2） ---------------- */
+export function ImagePreview({ open }: { open?: boolean }) {
+  if (!open) return null;
+  return (
+    <Modal open onClose={() => undefined} title="图片预览" width={520} height={380}>
+      <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--wx-text-tertiary)", fontSize: 13 }}>
+        图片预览由聊天组（G2）实现
+      </div>
+    </Modal>
+  );
+}
+
+/* ---------------- 31 悬浮窗（/float，320 宽小窗） ---------------- */
+const QUICK_ENTRIES = [
+  { id: "chats", label: "聊天", icon: "chat" },
+  { id: "contacts", label: "通讯录", icon: "contacts" },
+  { id: "favorites", label: "收藏", icon: "box" },
+  { id: "discover", label: "发现", icon: "compass" },
+];
+
+export function FloatingWindow() {
+  const { bp } = useBreakpoint();
+  const compact = bp === "mini" || bp === "compact";
+
+  return (
+    <div
+      style={{
+        position: "fixed", inset: 0, overflow: "hidden",
+        background:
+          "radial-gradient(1200px 820px at 72% 16%, #33629f 0%, #1e3c6d 46%, #12233f 100%)",
+      }}
+    >
+      <style>{OVERLAY_CSS}</style>
+
+      <div
+        style={{
+          position: "absolute",
+          left: compact ? 12 : "18%",
+          top: compact ? 12 : "6%",
+          width: 320,
+          maxWidth: "calc(100vw - 24px)",
+          maxHeight: "calc(100vh - 24px)",
+          background: "var(--wx-bg-card)",
+          borderRadius: 12,
+          boxShadow: "var(--wx-shadow-window)",
+          border: "1px solid var(--wx-border-divider)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        {/* 紧凑标题栏 */}
+        <div
+          data-tauri-drag-region
+          style={{
+            height: 32, flex: "0 0 32px", display: "flex", alignItems: "center", gap: 7,
+            padding: "0 6px 0 10px", background: "var(--wx-bg-titlebar)",
+            borderBottom: "1px solid var(--wx-border-divider)",
+          }}
+        >
+          <span
+            style={{
+              width: 18, height: 18, borderRadius: 5, flex: "0 0 auto",
+              background: "var(--wx-brand)", color: "#fff", display: "grid", placeItems: "center",
+            }}
+          >
+            <Icon name="chat" size={11} />
+          </span>
+          <span style={{ fontSize: 12, color: "var(--wx-text-secondary)", flex: 1, whiteSpace: "nowrap" }}>
+            WxLike 悬浮窗
+          </span>
+          <button
+            type="button"
+            className="wx-iconbtn"
+            style={{ width: 24, height: 24 }}
+            aria-label="置顶"
+            title="置顶"
+            onClick={() => void winControl("pin", true)}
+          >
+            <Icon name="pin" size={13} />
+          </button>
+          <button
+            type="button"
+            className="wx-iconbtn"
+            style={{ width: 24, height: 24 }}
+            aria-label="最小化"
+            title="最小化"
+            onClick={() => void winControl("minimize")}
+          >
+            <Icon name="minimize" size={13} />
+          </button>
+          <button
+            type="button"
+            className="wx-iconbtn"
+            style={{ width: 24, height: 24 }}
+            aria-label="关闭"
+            title="关闭"
+            onClick={() => void winControl("close")}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+
+        {/* 快捷入口 */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", borderBottom: "1px solid var(--wx-border-divider)" }}>
+          {QUICK_ENTRIES.map((q) => (
+            <button
+              key={q.id}
+              type="button"
+              className="wx-float-quick"
+              onClick={() => go(`/${q.id}`)}
+              style={{
+                height: 54, border: 0, background: "transparent", cursor: "default", fontFamily: "inherit",
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4,
+                color: "var(--wx-text-secondary)",
+              }}
+            >
+              <Icon name={q.icon} size={19} />
+              <span style={{ fontSize: 11 }}>{q.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* 悬浮会话列表 */}
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "4px 0" }}>
+          {CHATS.slice(0, 7).map((c) => (
+            <div
+              key={c.id}
+              className="wx-float-row"
+              role="button"
+              tabIndex={0}
+              onClick={() => go(`/chats/${c.id}`)}
+              style={{ display: "flex", alignItems: "center", gap: 9, padding: "7px 12px", cursor: "default" }}
+            >
+              <Avatar name={c.name} size={32} radius={4} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+                  <span
+                    style={{
+                      fontSize: 13, fontWeight: 500, color: "var(--wx-text-primary)",
+                      overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                    }}
+                  >
+                    {c.name}
+                  </span>
+                  {c.time && (
+                    <span style={{ fontSize: 10, color: "var(--wx-text-tertiary)", marginLeft: "auto", flex: "0 0 auto" }}>
+                      {c.time}
+                    </span>
+                  )}
+                </div>
+                <div
+                  style={{
+                    fontSize: 11, color: "var(--wx-text-secondary)", marginTop: 2,
+                    overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                  }}
+                >
+                  {c.preview || "暂无消息"}
+                </div>
+              </div>
+              {c.unread != null && <span className="wx-badge">{c.unread}</span>}
+            </div>
+          ))}
+        </div>
+
+        {/* 底部展开主窗口 */}
+        <div style={{ flex: "0 0 auto", padding: "8px 10px 10px", borderTop: "1px solid var(--wx-border-divider)" }}>
+          <button
+            type="button"
+            className="wx-float-expand"
+            onClick={() => go("/chats")}
+            style={{
+              width: "100%", height: 30, borderRadius: 6,
+              border: "1px solid var(--wx-border-strong)", background: "var(--wx-bg-card)",
+              color: "var(--wx-text-primary)", fontSize: 12, fontFamily: "inherit", cursor: "default",
+            }}
+          >
+            展开主窗口
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

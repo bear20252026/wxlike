@@ -1,2 +1,126 @@
-import { EmptyState } from "../ui";
-export function ArticlesContent() { return <EmptyState icon="article" text="公众号（G4 实现）" />; }
+import { Icon } from "../icons";
+import { Avatar, IconButton, Row, Search, useToast } from "../ui";
+import { ARTICLE_LIST_ROWS, ARTICLE_SOURCES, ARTICLES } from "./discover/fixtures";
+import "./discover/discover.css";
+
+/**
+ * 内容号（原公众号）页组：
+ * - ArticlesContent：/discover/articles 右侧文章流（常看的号 + 文章卡片：未读点/来源/时间/缩略图占位）。
+ * - ArticlesListColumn：同一路由下壳的左侧列表列（搜索 + 内容号选中绿行 + 最近会话，基线 06）。
+ * 深色保留「深色卡片 + 品牌绿强调」，不反色。
+ */
+
+export function ArticlesListColumn() {
+  const toast = useToast();
+  return (
+    <section className="wx-list" aria-label="内容号列表">
+      <div className="wx-list__head wx-ar-list-head">
+        <Search placeholder="搜索" />
+        <IconButton icon="plus" label="添加" lg onClick={() => toast("演示态：新建内容号会话")} />
+      </div>
+      <div className="wx-list__body">
+        {ARTICLE_LIST_ROWS.map((r) => (
+          <Row
+            key={r.id}
+            brand={r.selected}
+            selected={r.selected}
+            avatar={<Avatar name={r.initial} size={40} radius={4} />}
+            name={r.name}
+            sub={r.sub}
+            time={r.time}
+            badge={r.badge}
+            onClick={() => toast(`「${r.name}」会话由聊天页组承接（本地演示态）`)}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function SourceRow() {
+  const toast = useToast();
+  return (
+    <div className="wx-ar-sources">
+      <div className="wx-ar-sources__label">常看的号</div>
+      <div className="wx-ar-sources__row">
+        {ARTICLE_SOURCES.map((s) => (
+          <button
+            key={s.name}
+            type="button"
+            className="wx-ar-src"
+            onClick={() => toast(`「${s.name}」主页由内容号详情承接（本地演示态）`)}
+          >
+            <span className="wx-ar-src__avatar">
+              {s.initial}
+              {s.dot && <span className="wx-ar-src__dot" />}
+            </span>
+            <span className="wx-ar-src__name">{s.name}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ArticleCard({ a }: { a: (typeof ARTICLES)[number] }) {
+  const toast = useToast();
+  return (
+    <article className="wx-ar-card">
+      <div className="wx-ar-card__body">
+        <div className="wx-ar-card__meta">
+          <span className="wx-ar-card__src">
+            <span className="wx-ar-card__src-avatar">
+              {a.initial}
+              {a.unread && <span className="wx-ar-unread" style={{ position: "absolute", top: -2, right: -2, border: "2px solid var(--wx-bg-card)" }} />}
+            </span>
+            <span className="wx-ar-card__src-name">{a.source}</span>
+          </span>
+          {a.time && <span className="wx-ar-card__time">{a.time}</span>}
+          {a.ad && (
+            <span className="wx-ar-card__ad">
+              广告
+              <Icon name="chevronRight" size={12} />
+            </span>
+          )}
+        </div>
+        <h3 className="wx-ar-card__title">{a.title}</h3>
+        <div className="wx-ar-card__foot">
+          {a.more && (
+            <button type="button" className="wx-ar-card__more" onClick={() => toast("演示态：展开余下文章")}>
+              {a.more}
+              <Icon name="chevronRight" size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+      {a.thumb && (
+        <div className="wx-ar-card__thumb" aria-hidden="true">
+          <Icon name={a.thumb} size={30} strokeWidth={1.3} />
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function ArticlesContent() {
+  const toast = useToast();
+  return (
+    <div className="wx-content wx-ar-content">
+      <div className="wx-header">
+        <span className="wx-header__title">内容号</span>
+        <div className="wx-header__spacer" />
+        <div className="wx-header__actions">
+          <IconButton icon="search" label="搜索内容" onClick={() => toast("演示态：搜索内容号文章")} />
+          <IconButton icon="bell" label="通知" onClick={() => toast("演示态：内容号通知")} />
+          <IconButton icon="account" label="我的" onClick={() => toast("演示态：我的内容号")} />
+        </div>
+      </div>
+      <div className="wx-ar-scroll">
+        <SourceRow />
+        {ARTICLES.map((a) => (
+          <ArticleCard key={a.id} a={a} />
+        ))}
+      </div>
+    </div>
+  );
+}

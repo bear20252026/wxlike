@@ -31,7 +31,7 @@ export const CONTACT_GROUPS_LOCAL: { letter: string; people: ContactPerson[] }[]
   {
     letter: "A",
     people: [
-      { id: "p-helen", name: "Helen", letter: "A", star: true, sub: "星标朋友" },
+      { id: "p-helen", name: "Helen", letter: "A" },
       { id: "p-a00kai", name: "A00凯【接推广】急事…", letter: "A" },
       { id: "p-ai-xu", name: "Ai订阅找我-姓许", letter: "A" },
       { id: "p-anqi", name: "安琪", letter: "A" },
