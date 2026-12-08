@@ -1,8 +1,31 @@
-import { Avatar } from "../../ui";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { Avatar, Btn, EmptyState, useToast } from "../../ui";
+import { Icon } from "../../icons";
 import type { Msg } from "../../data";
+import { isDemoMode } from "../../demo";
+import { go } from "../../router";
+import {
+  useConversation,
+  useDesktopAppService,
+  useMessage,
+  type ChatMessage,
+} from "../../service";
+import { useChatConvId } from "./use-chat-route";
+import { describeError, fetchMediaBlob } from "./media-api";
+
+/* ========================================================================== */
+/* 演示态：逐字保留 Wave 1 基线 DOM/class（13 张聊天/群聊/预览基线像素对照）。  */
+/* 仅在 isDemoMode() 为真时渲染；真实态走下方 RealMessageList。                 */
+/* ========================================================================== */
 
 /** Message stream: other / self (green bubble) / centered system gray text. */
-export function MessageList({ msgs, isGroup }: { msgs: Msg[]; isGroup: boolean }) {
+function DemoMessageList({ msgs, isGroup }: { msgs: Msg[]; isGroup: boolean }) {
   return (
     <div className="wx-chat__scroll">
       {msgs.map((m) =>
@@ -35,6 +58,425 @@ export function MessageList({ msgs, isGroup }: { msgs: Msg[]; isGroup: boolean }
       )}
     </div>
   );
+}
+
+/* ========================================================================== */
+/* 真实态：纯 DesktopAppService 快照驱动（message 域）。                      */
+/* 乐观更新由 service 负责（PENDING→SENT/FAILED），本组件只反映快照，          */
+/* 绝不在 catch 里把消息标成成功。                                              */
+/* ========================================================================== */
+
+function formatSize(size?: number): string {
+  if (!size || size <= 0) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 图片消息：经 media.blob.get 取真实附件字节；失败显式报错，不放假图。 */
+function MediaImage({ mediaId, alt, convId }: { mediaId: string; alt: string; convId: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let revoked = false;
+    let objectUrl: string | null = null;
+    setUrl(null);
+    setError(null);
+    fetchMediaBlob(mediaId)
+      .then((blob) => {
+        if (revoked) {
+          URL.revokeObjectURL(blob.url);
+          return;
+        }
+        objectUrl = blob.url;
+        setUrl(blob.url);
+      })
+      .catch((e) => setError(describeError(e)));
+    return () => {
+      revoked = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [mediaId]);
+
+  if (error) {
+    return (
+      <span className="wx-c2-media-fail" role="img" aria-label="图片加载失败">
+        图片加载失败
+      </span>
+    );
+  }
+  if (!url) {
+    return <span className="wx-c2-media-loading" role="img" aria-label="图片加载中" />;
+  }
+  return (
+    <img
+      className="wx-c2-media-img"
+      src={url}
+      alt={alt}
+      onClick={() => go(`/chats/${convId}`, { preview: "1", media: mediaId, name: alt })}
+    />
+  );
+}
+
+/** 文件消息：名称/大小 + 点击经 media.blob.get 下载。 */
+function FileChip({ msg }: { msg: ChatMessage }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const mediaId = msg.body.media_id;
+  const name = msg.body.name || "文件";
+  const size = formatSize(msg.body.size);
+
+  const open = async () => {
+    if (!mediaId || busy) return;
+    setBusy(true);
+    try {
+      const blob = await fetchMediaBlob(mediaId);
+      const a = document.createElement("a");
+      a.href = blob.url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blob.url), 4000);
+    } catch (e) {
+      toast(`文件打开失败：${describeError(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <button type="button" className="wx-c2-file-chip" onClick={() => void open()} disabled={busy}>
+      <Icon name="file" size={16} />
+      <span className="wx-c2-file-chip__name" title={name}>
+        {name}
+      </span>
+      {size && <span className="wx-c2-file-chip__size">{size}</span>}
+    </button>
+  );
+}
+
+/**
+ * 已读上报：可见且窗口聚焦时 markRead，节流 1s；失败静默重试一次后放弃。
+ * 已读非关键路径，不弹错；绝不本地伪造对方已读（只调 service）。
+ */
+function useMarkRead(convId: string | undefined) {
+  const svc = useDesktopAppService();
+  const lastCallAt = useRef(0);
+
+  useEffect(() => {
+    if (!convId) return;
+    let cancelled = false;
+    let retryTimer: number | undefined;
+
+    const doRead = async () => {
+      const now = Date.now();
+      if (now - lastCallAt.current < 1000) return; // 节流 1s，避免刷屏
+      lastCallAt.current = now;
+      try {
+        await svc.message.markRead(convId);
+      } catch {
+        if (cancelled) return;
+        // 静默重试一次；仍失败则放弃（已读非关键路径，不弹错）。
+        retryTimer = window.setTimeout(() => {
+          svc.message.markRead(convId).catch(() => undefined);
+        }, 1200);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void doRead();
+    };
+    const onFocus = () => void doRead();
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    void doRead();
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+      if (retryTimer) window.clearTimeout(retryTimer);
+    };
+  }, [convId, svc]);
+}
+
+function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
+  const convId = useChatConvId();
+  const svc = useDesktopAppService();
+  const msgState = useMessage();
+  const convState = useConversation();
+  const toast = useToast();
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const anchorScrollHeight = useRef<number | null>(null);
+  const atBottomRef = useRef(true);
+  const prevLenRef = useRef(0);
+  const didInitScrollRef = useRef<string | null>(null);
+  const [newCount, setNewCount] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+
+  useMarkRead(convId);
+
+  const messages = convId ? msgState.byConv[convId] ?? [] : [];
+  const hasMore = convId ? Boolean(msgState.hasMore[convId]) : false;
+  const nextCursor = convId ? msgState.nextCursor[convId] ?? null : null;
+  const conv = convId ? convState.items.find((c) => c.conv_id === convId) : undefined;
+  const isGroupChat = propIsGroup || conv?.kind === "group";
+
+  /* 进入/切换会话：选中 + 首屏分页。 */
+  useEffect(() => {
+    if (!convId) return;
+    svc.message.select(convId);
+    void svc.message.page(convId).catch(() => {
+      /* 错误已写入 msgState.error，由内联错误态展示，不静默吞掉。 */
+    });
+  }, [convId, svc]);
+
+  /* 切换会话重置本地滚动/分页 UI 态。 */
+  useEffect(() => {
+    setNewCount(0);
+    setOlderError(null);
+    setLoadingOlder(false);
+    atBottomRef.current = true;
+    prevLenRef.current = 0;
+    didInitScrollRef.current = null;
+  }, [convId]);
+
+  /* 首屏消息到达后滚到底。 */
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !convId) return;
+    if (didInitScrollRef.current !== convId && messages.length > 0) {
+      didInitScrollRef.current = convId;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [convId, messages.length]);
+
+  /* 新消息到达：仅当用户本来在底部才自动滚底，否则累计“N 条新消息”。 */
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const len = messages.length;
+    if (len > prevLenRef.current) {
+      const added = len - prevLenRef.current;
+      if (atBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      } else {
+        setNewCount((c) => c + added);
+      }
+    }
+    prevLenRef.current = len;
+  }, [messages]);
+
+  /* 上一页加载后恢复滚动锚点，避免跳动。 */
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && anchorScrollHeight.current != null) {
+      el.scrollTop = el.scrollHeight - anchorScrollHeight.current;
+      anchorScrollHeight.current = null;
+    }
+  }, [messages]);
+
+  const loadOlder = useCallback(async () => {
+    const el = scrollRef.current;
+    if (!convId || !el || loadingOlder || !hasMore) return;
+    anchorScrollHeight.current = el.scrollHeight;
+    setLoadingOlder(true);
+    setOlderError(null);
+    try {
+      await svc.message.page(convId, nextCursor ?? undefined);
+    } catch (e) {
+      anchorScrollHeight.current = null;
+      setOlderError(describeError(e));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [convId, loadingOlder, hasMore, nextCursor, svc]);
+
+  const onScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    atBottomRef.current = nearBottom;
+    if (nearBottom) setNewCount(0);
+    if (el.scrollTop < 40) void loadOlder();
+  }, [loadOlder]);
+
+  const jumpToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    atBottomRef.current = true;
+    setNewCount(0);
+  }, []);
+
+  const retrySend = useCallback(
+    async (m: ChatMessage) => {
+      if (!convId || !m.client_msg_id || retryingId) return;
+      setRetryingId(m.client_msg_id);
+      try {
+        // service 复用原 client_msg_id 与幂等键，不重复 append。
+        await svc.message.retrySend(convId, m.client_msg_id);
+      } catch (e) {
+        toast(`重试失败：${describeError(e)}`);
+      } finally {
+        setRetryingId(null);
+      }
+    },
+    [convId, retryingId, svc, toast],
+  );
+
+  const recall = useCallback(
+    async (m: ChatMessage) => {
+      if (!convId) return;
+      try {
+        // 成功后 service 把快照置为 RECALLED；CONFLICT/FORBIDDEN 抛错且不改本地态。
+        await svc.message.recall(convId, m.msg_id);
+      } catch (e) {
+        toast(`撤回失败：${describeError(e)}`);
+      }
+    },
+    [convId, svc, toast],
+  );
+
+  if (!convId) return null;
+
+  const initialLoading = msgState.loading && messages.length === 0;
+  const initialError = msgState.error && messages.length === 0;
+
+  return (
+    <div className="wx-c2-scroll-wrap">
+      <div className="wx-chat__scroll" ref={scrollRef} onScroll={onScroll}>
+        {messages.length > 0 && (
+          <div className="wx-c2-scroll-top">
+            {loadingOlder && <span className="wx-c2-scroll-top__hint">加载中…</span>}
+            {olderError && (
+              <span className="wx-c2-inline-error">
+                历史消息加载失败：{olderError}
+                <button type="button" className="wx-c2-inline-error__retry" onClick={() => void loadOlder()}>
+                  重试
+                </button>
+              </span>
+            )}
+            {!loadingOlder && !olderError && !hasMore && (
+              <span className="wx-c2-scroll-top__hint">没有更多消息</span>
+            )}
+          </div>
+        )}
+
+        {initialLoading && (
+          <div className="wx-c2-skeleton" aria-label="消息加载中">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="wx-c2-skeleton__row">
+                <span className="wx-c2-skeleton__avatar" />
+                <span className="wx-c2-skeleton__line" />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {initialError && (
+          <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
+            <span>消息加载失败：{describeError(msgState.error)}</span>
+            <Btn size="sm" onClick={() => void svc.message.page(convId)}>
+              重试
+            </Btn>
+          </div>
+        )}
+
+        {!initialLoading && !initialError && messages.length === 0 && (
+          <EmptyState icon="chat" text="暂无消息，发送第一条消息吧" />
+        )}
+
+        {messages.map((m) => {
+          if (m.state === "RECALLED") {
+            return (
+              <div key={m.msg_id || m.client_msg_id} className="wx-msg__sys">
+                {m.direction === "out" ? "你撤回了一条消息" : `${m.sender.name || "对方"}撤回了一条消息`}
+              </div>
+            );
+          }
+
+          const self = m.direction === "out";
+          const key = m.msg_id || m.client_msg_id || `${m.conv_id}-${m.seq ?? ""}`;
+          return (
+            <div
+              key={key}
+              className={
+                "wx-msg" +
+                (self ? " wx-msg--self" : "") +
+                (isGroupChat && !self ? " wx-c2-msg--other" : "")
+              }
+            >
+              <Avatar name={m.sender.name || "?"} size={36} radius={4} />
+              <div className="wx-c2-msg__body">
+                {isGroupChat && !self && <div className="wx-msg__name">{m.sender.name}</div>}
+                <div className="wx-msg__bubble">
+                  {m.body.kind === "image" && m.body.media_id ? (
+                    <MediaImage mediaId={m.body.media_id} alt={m.body.name || "图片"} convId={convId} />
+                  ) : m.body.kind === "file" && m.body.media_id ? (
+                    <FileChip msg={m} />
+                  ) : (
+                    <span className="wx-c2-msg__text">{m.body.text ?? ""}</span>
+                  )}
+                </div>
+
+                <div className="wx-c2-msg__meta">
+                  {self && m.state === "PENDING" && (
+                    <span className="wx-c2-msg__status wx-c2-msg__status--pending">发送中…</span>
+                  )}
+                  {self && m.state === "FAILED" && (
+                    <>
+                      <span className="wx-c2-msg__status wx-c2-msg__status--failed">发送失败</span>
+                      <button
+                        type="button"
+                        className="wx-c2-msg__retry"
+                        aria-label="重试发送"
+                        disabled={retryingId === m.client_msg_id}
+                        onClick={() => void retrySend(m)}
+                      >
+                        {retryingId === m.client_msg_id ? "重试中…" : "重试"}
+                      </button>
+                    </>
+                  )}
+                  {self && m.state === "SENT" && (
+                    <button
+                      type="button"
+                      className="wx-c2-msg__recall"
+                      aria-label="撤回消息"
+                      title="撤回"
+                      onClick={() => void recall(m)}
+                    >
+                      撤回
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {newCount > 0 && (
+        <button type="button" className="wx-c2-newmsg-pill" onClick={jumpToBottom}>
+          {newCount} 条新消息
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Message stream: other / self (green bubble) / centered system gray text.
+ *  `msgs` 仅演示态使用（chat.tsx 传入 fixture）；真实态由 service 快照驱动，可省略。 */
+export function MessageList({ msgs, isGroup }: { msgs?: Msg[]; isGroup: boolean }) {
+  if (isDemoMode()) {
+    return <DemoMessageList msgs={msgs ?? []} isGroup={isGroup} />;
+  }
+  return <RealMessageList isGroup={isGroup} />;
 }
 
 /** Faint double-bubble watermark for the wide empty chat state (reference 05). */
