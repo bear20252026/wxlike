@@ -5,6 +5,9 @@ import { go, useRoute } from "./router";
 import { isTauri, winControl, winState } from "./bridge";
 import { invokeHost, isMac } from "./platform";
 import { CHATS } from "./data";
+import { isDemoMode } from "./demo";
+import { useConversation } from "./service";
+import { RealChatRows, RealChatsListHead } from "./shell/conversation-list";
 
 /* ---------------- title bar ---------------- */
 export function TitleBar({ title }: { title?: string }) {
@@ -77,12 +80,17 @@ const RAIL = [
 export function Rail({ active }: { active: string }) {
   const route = useRoute();
   const [, setTick] = useState(0);
+  const conv = useConversation();
+  const demo = isDemoMode();
   return (
     <nav className="wx-rail" aria-label="主导航">
       <div className="wx-rail__avatar">
         <Avatar name="Bear" size={40} radius={4} />
       </div>
-      {RAIL.map((r) => (
+      {RAIL.map((r) => {
+        // 演示态保持 fixture 徽标（基线像素一致）；真实态聊天徽标取未读总数，为 0 时隐藏。
+        const badge = r.id === "chats" ? (demo ? 2 : conv.unreadTotal) : r.badge;
+        return (
         <button
           key={r.id}
           type="button"
@@ -93,10 +101,11 @@ export function Rail({ active }: { active: string }) {
           onClick={() => { go(`/${r.id}`); setTick((t) => t + 1); }}
         >
           <Icon name={r.icon} size={23} strokeWidth={1.5} />
-          {r.badge != null && <span className="wx-rail__badge">{r.badge}</span>}
+          {badge != null && badge > 0 && <span className="wx-rail__badge">{badge}</span>}
           {r.dot && <span className="wx-rail__dot" />}
         </button>
-      ))}
+        );
+      })}
       <div className="wx-rail__spacer" />
       <button type="button" className="wx-rail__item" aria-label="手机" title="手机" onClick={() => go("/chats")}>
         <Icon name="phone" size={21} strokeWidth={1.5} />
@@ -132,55 +141,63 @@ export function ListColumn({
 }
 
 export function ChatsListHead() {
-  return (
-    <>
-      <Search placeholder="搜索" />
-      <IconButton icon="plus" label="新建聊天" lg onClick={() => undefined} />
-    </>
-  );
+  // 演示态：保持基线 DOM/class（fixture 预览），不接真实 action。
+  if (isDemoMode()) {
+    return (
+      <>
+        <Search placeholder="搜索" />
+        <IconButton icon="plus" label="新建聊天" lg onClick={() => undefined} />
+      </>
+    );
+  }
+  return <RealChatsListHead />;
 }
 
 export function ChatRows({ activeId }: { activeId?: string }) {
-  return (
-    <>
-      <div style={{ padding: "4px 16px 10px", fontSize: 12, color: "var(--wx-text-secondary)", display: "flex", gap: 6, alignItems: "center" }}>
-        <Icon name="download" size={13} />
-        正在从手机导入最近的聊天记录
-      </div>
-      {CHATS.map((c) => (
-        <div
-          key={c.id}
-          className={"wx-row" + (activeId === c.id ? " wx-row--brand" : "")}
-          aria-selected={activeId === c.id}
-          role="button"
-          tabIndex={0}
-          onClick={() => go(`/chats/${c.id}`)}
-        >
-          {c.type === "official" ? (
-            <Avatar name="公" size={40} radius={4} />
-          ) : c.type === "file" ? (
-            <Avatar name="传" size={40} radius={4} />
-          ) : (
-            <Avatar name={c.name} size={40} radius={4} />
-          )}
-          <div className="wx-row__main">
-            <div className="wx-row__top">
-              <span className="wx-row__name">{c.name}</span>
-              {c.muted && <Icon name="mute" size={13} />}
-              {c.time && <span className="wx-row__time">{c.time}</span>}
-            </div>
-            {c.preview && (
-              <div className="wx-row__sub">
-                {c.draft && <span style={{ color: "var(--wx-danger)" }}>[草稿]</span>}
-                {c.preview}
-              </div>
-            )}
-          </div>
-          {c.unread != null && <Badge value={c.unread} />}
+  // 演示态：继续用 win/data.ts 的 CHATS 渲染，DOM/class 与 Wave 1 基线一致，且不调真实 action。
+  if (isDemoMode()) {
+    return (
+      <>
+        <div style={{ padding: "4px 16px 10px", fontSize: 12, color: "var(--wx-text-secondary)", display: "flex", gap: 6, alignItems: "center" }}>
+          <Icon name="download" size={13} />
+          正在从手机导入最近的聊天记录
         </div>
-      ))}
-    </>
-  );
+        {CHATS.map((c) => (
+          <div
+            key={c.id}
+            className={"wx-row" + (activeId === c.id ? " wx-row--brand" : "")}
+            aria-selected={activeId === c.id}
+            role="button"
+            tabIndex={0}
+            onClick={() => go(`/chats/${c.id}`)}
+          >
+            {c.type === "official" ? (
+              <Avatar name="公" size={40} radius={4} />
+            ) : c.type === "file" ? (
+              <Avatar name="传" size={40} radius={4} />
+            ) : (
+              <Avatar name={c.name} size={40} radius={4} />
+            )}
+            <div className="wx-row__main">
+              <div className="wx-row__top">
+                <span className="wx-row__name">{c.name}</span>
+                {c.muted && <Icon name="mute" size={13} />}
+                {c.time && <span className="wx-row__time">{c.time}</span>}
+              </div>
+              {c.preview && (
+                <div className="wx-row__sub">
+                  {c.draft && <span style={{ color: "var(--wx-danger)" }}>[草稿]</span>}
+                  {c.preview}
+                </div>
+              )}
+            </div>
+            {c.unread != null && <Badge value={c.unread} />}
+          </div>
+        ))}
+      </>
+    );
+  }
+  return <RealChatRows activeId={activeId} />;
 }
 
 /* ---------------- app shell ---------------- */

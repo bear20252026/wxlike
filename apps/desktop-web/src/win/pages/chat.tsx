@@ -4,6 +4,8 @@ import { IconButton, useToast } from "../ui";
 import { GROUP_INFO, MESSAGES, SELF_MSGS, type Msg } from "../data";
 import { go, useRoute } from "../router";
 import { useBreakpoint } from "../theme";
+import { isDemoMode } from "../demo";
+import { useConversationDraftLifecycle } from "../shell/conversation-draft";
 import { Composer } from "./chat/composer";
 import { MembersPanel } from "./chat/members";
 import { GroupSettingsModal } from "./chat/group-settings";
@@ -41,6 +43,9 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
   const [extra, setExtra] = useState<Msg[]>([]);
   const [localSettings, setLocalSettings] = useState(false);
 
+  // 草稿生命周期：进入会话 getDraft，离开/切会话 saveDraft（失败 toast 且不清空输入）。
+  useConversationDraftLifecycle(chatId);
+
   const modalParam = route.params.get("modal");
   const previewOpen = route.params.get("preview") === "1";
   const settingsOpen = modalParam === "group-settings" || localSettings;
@@ -49,9 +54,22 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
   /* ---------------- empty state (05 dark wide / 22 light narrow) ---------------- */
   if (!chatId) {
     if (bp === "wide") {
+      if (isDemoMode()) {
+        return (
+          <div className="wx-chat wx-content wx-c2-root">
+            <Watermark />
+          </div>
+        );
+      }
+      // 真实态：未选会话的显式空态（未登录 / 没有会话的区分在左侧列表空态）。
       return (
         <div className="wx-chat wx-content wx-c2-root">
-          <Watermark />
+          <div className="wx-content__empty">
+            <div style={{ textAlign: "center", color: "var(--wx-text-tertiary)" }}>
+              <Icon name="chat" size={48} strokeWidth={1.2} />
+              <div style={{ marginTop: 8, fontSize: 13 }}>选择一个会话开始聊天</div>
+            </div>
+          </div>
         </div>
       );
     }
@@ -69,7 +87,9 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
             </div>
           </div>
           <div className="wx-chat__scroll" />
-          <Composer onSend={() => toast("请先选择一个会话（演示态）")} />
+          <Composer
+            onSend={() => toast(isDemoMode() ? "请先选择一个会话（演示态）" : "请先选择一个会话")}
+          />
         </div>
       </div>
     );
