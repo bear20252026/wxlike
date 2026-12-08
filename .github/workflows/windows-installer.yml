@@ -1,0 +1,89 @@
+name: windows-installer
+
+# 仅手动触发：Windows 内部测试安装包（未签名）。不复用 ci.yml / release.yml 的
+# full_tier 门禁与签名 secrets —— 这条路只做一件事：产出 .msi / NSIS .exe。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build-windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop-web/package-lock.json
+
+      - name: Setup Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui/src-tauri -> target
+          key: windows-installer-v1
+
+      - name: npm ci
+        working-directory: apps/desktop-web
+        run: npm ci
+
+      - name: Web build
+        working-directory: apps/desktop-web
+        run: npm run build
+
+      - name: Host guard
+        working-directory: apps/desktop-web
+        run: npm run check:host
+
+      - name: Assert bundle entry exists
+        shell: pwsh
+        run: |
+          $win = "apps/desktop-web/dist/win.html"
+          if (-not (Test-Path $win)) { throw "dist/win.html missing - Tauri would ship an empty shell" }
+          $assets = Get-ChildItem "apps/desktop-web/dist/assets" -File -ErrorAction SilentlyContinue
+          if (-not $assets) { throw "dist/assets missing" }
+          "win.html = {0} bytes, assets = {1} files" -f (Get-Item $win).Length, $assets.Count
+
+      - name: Tauri build (nsis + msi)
+        working-directory: ui
+        run: npx --yes @tauri-apps/cli@2.9.0 build --ci --bundles nsis,msi
+
+      - name: SHA-256
+        shell: pwsh
+        run: |
+          $bundle = "ui/src-tauri/target/release/bundle"
+          $files = Get-ChildItem $bundle -Recurse -File -Include *.msi,*.exe
+          if (-not $files) { throw "no installer produced under $bundle" }
+          $root = (Resolve-Path $bundle).Path
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "{0}  {1}  {2}" -f $h, $f.Length, $f.FullName.Substring($root.Length + 1)
+          }
+          $lines | Set-Content -Path "$bundle/SHA256SUMS.txt" -Encoding utf8
+          $lines
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: wxlike-windows-0.3.0
+          path: |
+            ui/src-tauri/target/release/bundle/**
+          retention-days: 30
+          if-no-files-found: error
