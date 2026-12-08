@@ -1,0 +1,50 @@
+/**
+ * win 桌面壳 service 层唯一 barrel。
+ * A–E 五个并行代理只允许从 `../service`（或本目录）导入契约，不要绕过本层直接 invoke。
+ */
+export { ServiceError, mapDomainCode, stableIdempotencyKey, type ServiceErrorCode } from "./errors";
+export { createCoreClient, type CoreClient, type CreateCoreClientDeps } from "./core-client";
+export {
+  ResumeCoordinator,
+  type ResumeCoordinatorSnapshot,
+  type ResumeGapContext,
+  type ResumeHandlers,
+} from "./cursor";
+export {
+  DesktopAppService,
+  createAppService,
+  type AppServiceSnapshot,
+  type AuthState,
+  type AuthActions,
+  type ConversationState,
+  type ConversationActions,
+  type Conversation,
+  type MessageState,
+  type MessageActions,
+  type ChatMessage,
+  type MessageBody,
+  type ContactState,
+  type ContactActions,
+  type Contact,
+  type FriendRequest,
+  type SettingsState,
+  type SettingsActions,
+  type Preferences,
+  type ServerConfig,
+  type ResumeState,
+  type Domain,
+  type SessionBoundaryReport,
+  type CreateAppServiceDeps,
+} from "./app-service";
+export { getDesktopAppService, getWinCoreClient, __resetDesktopAppServiceForTests } from "./singleton";
+export {
+  DesktopAppServiceProvider,
+  useDesktopAppService,
+  useDomainSnapshot,
+  useAuth,
+  useConversation,
+  useMessage,
+  useContact,
+  useSettings,
+  useResume,
+} from "./react";

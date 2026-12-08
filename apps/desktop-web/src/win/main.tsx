@@ -16,6 +16,7 @@ import { ArticlesContent } from "./pages/articles";
 import { SettingsContent } from "./pages/settings";
 import { LoginContent } from "./pages/login";
 import { FloatingWindow, ImagePreview, NotificationLayer } from "./pages/overlays";
+import { DesktopAppServiceProvider } from "./service";
 
 function useGlobalKeys() {
   useEffect(() => {
@@ -151,7 +152,10 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider>
       <ToastProvider>
-        <Shell />
+        {/* Wave 0：唯一领域服务层 Provider；本轮页面尚未全部迁移，先完成接线与单例冻结。 */}
+        <DesktopAppServiceProvider>
+          <Shell />
+        </DesktopAppServiceProvider>
       </ToastProvider>
     </ThemeProvider>
   </StrictMode>,

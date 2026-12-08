@@ -1,4 +1,5 @@
 /** Tauri host bridge (optional). Everything degrades honestly when not running in Tauri. */
+import { getWinCoreClient } from "./service/singleton";
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -36,7 +37,22 @@ export async function winState(): Promise<{ pinned: boolean; maximized: boolean;
   return invokeCmd("win_state");
 }
 
-/** Demo/real core bridge: kept from the existing desktop-web CoreHandle wiring. */
+/**
+ * @deprecated 待删除（Wave 0 冻结）。
+ *
+ * 旧实现有两个致命问题：
+ * 1. 参数名/结构错误：发的是 `invoke("core_dispatch", { method, payload })`，Rust 要的是
+ *    `{ request: CoreRequest }`（action_id/request_id/idempotency_key/params）；
+ * 2. `invokeCmd` 用 try/catch 把所有错误吞成 `null`，等于假成功。
+ *
+ * 现在转调唯一业务出口 `CoreClient.call`（内部走 `newRequest` + `createTauriCore`），
+ * 失败抛 `ServiceError`，不再返回 null。**新代码禁止调用本函数**，一律用
+ * `win/service` 的 `DesktopAppService` / `CoreClient`；页面迁完后删除本壳。
+ */
 export async function coreDispatch(method: string, payload: unknown): Promise<unknown> {
-  return invokeCmd("core_dispatch", { method, payload });
+  console.warn(
+    "[win/bridge] coreDispatch 已废弃（待删除），请改用 win/service 的 DesktopAppService/CoreClient.call；method=",
+    method,
+  );
+  return getWinCoreClient().call(method, (payload ?? {}) as Record<string, unknown>);
 }
