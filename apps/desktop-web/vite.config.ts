@@ -70,6 +70,10 @@ function cspMeta(): Plugin {
 
 export default defineConfig(({ mode }) => {
   const production = mode === "production";
+  // Windows 安装包构建：只关心 Tauri 宿主（走 Rust 桥），浏览器 WASM 核心
+  // （packages/wasm-client，需要 wasm-pack 产物）在 CI 里没有预构建，
+  // 标记为 external 让 index.html 仍能产出，动态 import 在宿主内不会被走到。
+  const winBuild = process.env.WX_WIN_BUILD === "1";
   return {
     plugins: [react(), tailwindcss(), cspMeta()],
     resolve: {
@@ -86,6 +90,7 @@ export default defineConfig(({ mode }) => {
     build: {
       target: "es2022",
       rollupOptions: {
+        external: winBuild ? ["wxlike-core"] : [],
         input: {
           index: path.resolve(here, "index.html"),
           // Windows/Tauri 入口（v5 设计基线）；index.html 保留旧 Web 壳不动。
