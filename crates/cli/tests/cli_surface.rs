@@ -458,6 +458,7 @@ fn missing_idempotency_key_fails_before_network() {
 
 /// 起一个捕获请求行与请求体的桩：固定回 200 + UploadProgress，
 /// 把每次 `(path, body)` 存进共享 Vec，供断言字节源是否真的到达 handler。
+#[allow(clippy::type_complexity)] // 测试桩返回值即该复杂类型；clippy 建议抽 alias，测试代码保持显式
 fn stub_capture_upload() -> (
     String,
     std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>,

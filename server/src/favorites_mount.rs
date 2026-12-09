@@ -2,8 +2,8 @@
 //! `wxlike_favorites::http::dispatch`（收藏/笔记/表情包）。
 //!
 //! 鉴权：平台会话 actor；收藏前的对象可见性权威端口 `ObjectAuthority` 用内容域
-//! [`ContentObjectAuthority`]（复用同一个 `Arc<Content>`，走内容读时可见性裁决）；
-//! 媒体端口 `MediaAuthority` 用 server 侧 [`FavoritesMediaAuthority`]，复用组合根
+//! `ContentObjectAuthority`（复用同一个 `Arc<Content>`，走内容读时可见性裁决）；
+//! 媒体端口 `MediaAuthority` 用 server 侧 `FavoritesMediaAuthority`，复用组合根
 //! 同一个 `Arc<MediaService>`，提供本人图片归属与**真实字节大小**（表情包 5MiB 上限）。
 //!
 //! 持久化：与 content 共用同一个 G05 SQLite 文件（`shared_db`），使内容删帖事务能经
