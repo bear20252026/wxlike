@@ -4,6 +4,9 @@
 // 但保持原顺序便于与旧版本对照。守卫（catalog_drift / check-core-transport）
 // 读取全部碎片拼接后的完整源码。
 include!("support_state.inc");
+// messaging.send 幂等的跨进程/重启持久层（SendDedupeStore）；support_state 的
+// SendDedupeCache 持有其 Arc，故紧随其后 include。
+include!("send_dedupe_store.inc");
 include!("support_events.inc");
 include!("support_subscribe.inc");
 include!("support_persist.inc");

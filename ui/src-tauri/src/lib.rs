@@ -112,6 +112,9 @@ pub fn run() -> Result<(), tauri::Error> {
     let data_dir = app.path().app_data_dir().ok();
     let (state, _server_source) = AppState::bootstrap(data_dir.as_deref());
     app.manage(state);
+    // messaging.send 客户端幂等的跨进程/重启持久层（WXLIKE_DATA_DIR 覆盖，与
+    // messages.db 同源；失败降级纯内存，不阻断发送）。
+    core_bridge::install_send_dedupe_store(&app);
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
