@@ -230,7 +230,7 @@ impl AccountSessions for Platform {
         // admin 链不得在这里被旋转成 user 平台会话；未知令牌直接按无效处理。
         let audience = {
             let conn = self.db().lock()?;
-            let exec = wxlike_identity::sqlport::SqliteExec(&*conn);
+            let exec = wxlike_identity::sqlport::SqliteExec(&conn);
             wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
         };
         let Some(audience) = audience else {
@@ -264,7 +264,7 @@ impl AccountSessions for Platform {
         // audience 列在链生命周期内不可变，预检与旋转之间不存在被改写的窗口。
         let row_audience = {
             let conn = self.db().lock()?;
-            let exec = wxlike_identity::sqlport::SqliteExec(&*conn);
+            let exec = wxlike_identity::sqlport::SqliteExec(&conn);
             wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
         };
         let Some(row_audience) = row_audience else {
