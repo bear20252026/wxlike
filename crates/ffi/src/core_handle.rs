@@ -365,11 +365,7 @@ fn guard<T>(work: impl FnOnce() -> Result<T, WxlikeError>) -> Result<T, WxlikeEr
 }
 
 impl CoreHandle {
-    fn new(
-        shared: Arc<Shared>,
-        core: Arc<NativeCore>,
-        runtime: tokio::runtime::Runtime,
-    ) -> Self {
+    fn new(shared: Arc<Shared>, core: Arc<NativeCore>, runtime: tokio::runtime::Runtime) -> Self {
         let worker_shared = shared.clone();
         let worker_core = core.clone();
         let handle = std::thread::Builder::new()
@@ -632,13 +628,15 @@ impl CoreHandle {
         secrets_json: String,
     ) -> Result<Arc<Self>, WxlikeError> {
         guard(|| {
-            let map: serde_json::Map<String, Value> = serde_json::from_str(&secrets_json)
-                .map_err(|err| WxlikeError::invalid(format!("secrets_json 不是合法 JSON 对象：{err}")))?;
+            let map: serde_json::Map<String, Value> =
+                serde_json::from_str(&secrets_json).map_err(|err| {
+                    WxlikeError::invalid(format!("secrets_json 不是合法 JSON 对象：{err}"))
+                })?;
             let mem = MemSecrets::new();
             for (key, value) in map {
-                let text = value.as_str().ok_or_else(|| {
-                    WxlikeError::invalid(format!("secrets[{key}] 必须是字符串"))
-                })?;
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| WxlikeError::invalid(format!("secrets[{key}] 必须是字符串")))?;
                 // cache-key 与文件后端 secrets.tsv 同形：64 位 hex = 32 字节。
                 // 其余键按 UTF-8 原文存（未来扩展）。
                 let bytes = if key == wxlike_client_core::cache_cipher::CACHE_KEY_NAME {

@@ -188,8 +188,17 @@ impl AccountStore {
             })?;
             rows.next().transpose()?
         };
-        let Some((account_id, expires_at, mfa, actor, role, disabled, sid, platform_user_id, platform)) =
-            found
+        let Some((
+            account_id,
+            expires_at,
+            mfa,
+            actor,
+            role,
+            disabled,
+            sid,
+            platform_user_id,
+            platform,
+        )) = found
         else {
             return Ok(None);
         };
@@ -243,8 +252,17 @@ impl AccountStore {
             })?;
             rows.next().transpose()?
         };
-        let Some((account_id, expires_at, mfa, actor, role, disabled, sid, platform_user_id, platform)) =
-            found
+        let Some((
+            account_id,
+            expires_at,
+            mfa,
+            actor,
+            role,
+            disabled,
+            sid,
+            platform_user_id,
+            platform,
+        )) = found
         else {
             return Ok(None);
         };

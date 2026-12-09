@@ -260,11 +260,7 @@ pub fn create_with<E: QrExec + ?Sized>(exec: &E, now: i64) -> Result<Ticket> {
 ///
 /// 建票只写 `secret_hash`（手机扫码凭据）与 pending 状态；PKCE verifier 由桌面端
 /// 生成并在 `bind_with` 提交，设备信息也在 bind 时落库——建票阶段不伪造设备。
-pub fn create_with_ttl<E: QrExec + ?Sized>(
-    exec: &E,
-    now: i64,
-    ttl_ms: i64,
-) -> Result<Ticket> {
+pub fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> Result<Ticket> {
     let ttl = if ttl_ms > 0 { ttl_ms } else { QR_TTL_MS };
     let id = random_hex(CHALLENGE_ID_BYTES);
     let secret = random_hex(CHALLENGE_BYTES);
@@ -416,7 +412,14 @@ pub fn bind_with_secret_with<E: QrExec + ?Sized>(
                 .next()
                 .ok_or(IdError::Corrupt("identity_qr.consumed_at.width"))?
                 .into_opt_int()?;
-            Ok::<_, IdError>((id, state_raw, secret_hash, pkce_hash, expires_at, consumed_at))
+            Ok::<_, IdError>((
+                id,
+                state_raw,
+                secret_hash,
+                pkce_hash,
+                expires_at,
+                consumed_at,
+            ))
         })
         .transpose()
         .map_err(QrBindError::from)?
@@ -429,7 +432,10 @@ pub fn bind_with_secret_with<E: QrExec + ?Sized>(
         return Err(QrBindError::AlreadyConsumed);
     }
     if expires_at <= now
-        && matches!(state, QrState::Pending | QrState::Scanned | QrState::Approved)
+        && matches!(
+            state,
+            QrState::Pending | QrState::Scanned | QrState::Approved
+        )
     {
         let _ = exec.exec(
             "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN \
@@ -876,7 +882,11 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
     }
     let select_sql = format!("SELECT {EXCHANGE_COLS} FROM identity_qr WHERE id = ?1");
     let row = exec
-        .query(&select_sql, &[QrParam::Text(id.to_string())], &EXCHANGE_KINDS)
+        .query(
+            &select_sql,
+            &[QrParam::Text(id.to_string())],
+            &EXCHANGE_KINDS,
+        )
         .map_err(QrExchangeConsumeError::from)?
         .map(decode_exchange)
         .transpose()
@@ -907,16 +917,17 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
         .exec(
             "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 \
              WHERE id = ?1 AND state = 'approved' AND consumed_at IS NULL",
-            &[
-                QrParam::Text(id.to_string()),
-                QrParam::Int(now),
-            ],
+            &[QrParam::Text(id.to_string()), QrParam::Int(now)],
         )
         .map_err(QrExchangeConsumeError::from)?;
     if n != 1 {
         // 并发输家：重查分类，绝不假装成功。
         let again = exec
-            .query(&select_sql, &[QrParam::Text(id.to_string())], &EXCHANGE_KINDS)
+            .query(
+                &select_sql,
+                &[QrParam::Text(id.to_string())],
+                &EXCHANGE_KINDS,
+            )
             .map_err(QrExchangeConsumeError::from)?
             .map(decode_exchange)
             .transpose()

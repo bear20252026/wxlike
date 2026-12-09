@@ -348,12 +348,17 @@ async fn complete_parts(
             Err(MediaError::Conflict(_)) => {
                 Err(err_response(StatusCode::CONFLICT, "UPLOAD_INCOMPLETE"))
             }
-            Err(MediaError::NotFound) => Err(err_response(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND")),
-            Err(MediaError::Forbidden) => Err(err_response(StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN")),
-            Err(MediaError::Gone(_)) => Err(err_response(StatusCode::GONE, "UPLOAD_GONE")),
-            Err(MediaError::Tampered(_)) => {
-                Err(err_response(StatusCode::BAD_REQUEST, "UPLOAD_DIGEST_MISMATCH"))
+            Err(MediaError::NotFound) => {
+                Err(err_response(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND"))
             }
+            Err(MediaError::Forbidden) => {
+                Err(err_response(StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN"))
+            }
+            Err(MediaError::Gone(_)) => Err(err_response(StatusCode::GONE, "UPLOAD_GONE")),
+            Err(MediaError::Tampered(_)) => Err(err_response(
+                StatusCode::BAD_REQUEST,
+                "UPLOAD_DIGEST_MISMATCH",
+            )),
             Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
         }
     })

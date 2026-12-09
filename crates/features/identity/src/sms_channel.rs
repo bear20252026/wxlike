@@ -252,14 +252,7 @@ mod tests {
         assert!(!err.to_string().contains("code="));
 
         // 挑战已被作废：随便给个码也校验不过（consumed_at 已置）。
-        assert!(login_challenge::verify_with(
-            &exec,
-            "unused",
-            "000000",
-            PEPPER,
-            1_100
-        )
-        .is_err());
+        assert!(login_challenge::verify_with(&exec, "unused", "000000", PEPPER, 1_100).is_err());
     }
 
     #[test]
@@ -288,14 +281,8 @@ mod tests {
         assert_eq!(sent[0].2, SmsPurpose::Login);
 
         // 真实状态机：投递成功的码可以校验通过并签发 Verified。
-        let verified = login_challenge::verify_with(
-            &exec,
-            &issued.id,
-            &issued.code,
-            PEPPER,
-            1_200,
-        )
-        .expect("投递成功的验证码应可校验");
+        let verified = login_challenge::verify_with(&exec, &issued.id, &issued.code, PEPPER, 1_200)
+            .expect("投递成功的验证码应可校验");
         assert_eq!(verified.phone_e164, "+8613800000000");
     }
 
@@ -328,8 +315,9 @@ mod tests {
             other => panic!("应为投递失败，实际：{other:?}"),
         };
         // 作废后该挑战不能再被校验。
-        assert!(login_challenge::verify_with(&exec, &challenge_id, "123456", PEPPER, 1_100)
-            .is_err());
+        assert!(
+            login_challenge::verify_with(&exec, &challenge_id, "123456", PEPPER, 1_100).is_err()
+        );
     }
 
     #[test]

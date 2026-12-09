@@ -166,10 +166,11 @@ impl SearchService {
     /// 挂载层应只装配一次。
     pub fn register_content(&mut self, content: Arc<wxlike_content::Content>) {
         for kind in ["moment", "article", "video", "status"] {
-            self.providers.push(crate::content_provider::content_provider_for(
-                Arc::clone(&content),
-                kind,
-            ));
+            self.providers
+                .push(crate::content_provider::content_provider_for(
+                    Arc::clone(&content),
+                    kind,
+                ));
         }
     }
 

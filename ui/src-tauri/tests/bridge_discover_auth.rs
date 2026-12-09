@@ -60,20 +60,34 @@ fn call(app: &MockHandle, action: &str, params: Value) -> Value {
 
 fn ok_data<'a>(reply: &'a Value, what: &str) -> &'a Value {
     assert_eq!(reply["ok"], json!(true), "{what} 必须成功，实际：{reply}");
-    reply.get("data").unwrap_or_else(|| panic!("{what} 的成功信封必须带 data：{reply}"))
+    reply
+        .get("data")
+        .unwrap_or_else(|| panic!("{what} 的成功信封必须带 data：{reply}"))
 }
 
 fn error<'a>(reply: &'a Value, what: &str, want: &str) -> &'a Value {
-    assert_eq!(reply["ok"], json!(false), "{what} 必须失败，不许伪造成功：{reply}");
-    assert!(reply.get("data").is_none(), "{what} 失败时不许带 data：{reply}");
+    assert_eq!(
+        reply["ok"],
+        json!(false),
+        "{what} 必须失败，不许伪造成功：{reply}"
+    );
+    assert!(
+        reply.get("data").is_none(),
+        "{what} 失败时不许带 data：{reply}"
+    );
     let err = &reply["error"];
     assert_eq!(err["code"], json!(want), "{what} 的错误码不对：{reply}");
     err
 }
 
 fn register(state: &AppState, name: &str) -> String {
-    let reply = state.register(name, "pw").unwrap_or_else(|e| panic!("{name} 注册失败：{e}"));
-    reply["user_id"].as_str().unwrap_or_else(|| panic!("注册响应没有 user_id：{reply}")).to_string()
+    let reply = state
+        .register(name, "pw")
+        .unwrap_or_else(|e| panic!("{name} 注册失败：{e}"));
+    reply["user_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("注册响应没有 user_id：{reply}"))
+        .to_string()
 }
 
 fn signed_in(http: &str, name: &str) -> (MockApp, MockHandle, String) {
@@ -92,7 +106,10 @@ async fn unauthenticated_discover_actions_never_touch_the_network() {
     let cases: Vec<(&str, Value)> = vec![
         ("discover.services", json!({})),
         ("discover.quote", json!({"service_id": "topup-cn"})),
-        ("discover.order_create", json!({"service_id": "topup-cn", "quote_id": "q1"})),
+        (
+            "discover.order_create",
+            json!({"service_id": "topup-cn", "quote_id": "q1"}),
+        ),
         ("discover.order_get", json!({"order_id": "ord1"})),
         ("discover.orders", json!({})),
         ("discover.order_refund", json!({"order_id": "ord1"})),
@@ -101,7 +118,10 @@ async fn unauthenticated_discover_actions_never_touch_the_network() {
         let reply = call(&handle, action, params);
         let err = error(&reply, action, "UNAUTHENTICATED");
         assert!(
-            !err["message"].as_str().unwrap_or_default().contains("传输失败"),
+            !err["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("传输失败"),
             "{action} 必须没发出任何请求：{reply}"
         );
     }
@@ -151,14 +171,21 @@ async fn empty_catalog_and_blocked_quote_are_honest() {
 async fn bearer_token_never_crosses_the_bridge() {
     let (http, _quic, _platform) = stack().await;
     let (app, handle, _id) = signed_in(&http, "d_tok");
-    let token = handle.state::<AppState>().auth_token().expect("登录后要有凭据");
+    let token = handle
+        .state::<AppState>()
+        .auth_token()
+        .expect("登录后要有凭据");
     assert!(!token.is_empty());
 
     let seen = vec![
         call(&handle, "discover.services", json!({})),
         call(&handle, "discover.orders", json!({})),
         call(&handle, "discover.quote", json!({"service_id": "topup-cn"})),
-        call(&handle, "discover.order_get", json!({"order_id": "ord_nope"})),
+        call(
+            &handle,
+            "discover.order_get",
+            json!({"order_id": "ord_nope"}),
+        ),
     ];
     for reply in seen {
         let text = reply.to_string();
@@ -178,6 +205,9 @@ fn discover_actions_are_advertised_in_the_catalog() {
         "discover.orders",
         "discover.order_refund",
     ] {
-        assert!(IMPLEMENTED_ACTIONS.contains(&action), "{action} 必须让 UI 能发现");
+        assert!(
+            IMPLEMENTED_ACTIONS.contains(&action),
+            "{action} 必须让 UI 能发现"
+        );
     }
 }

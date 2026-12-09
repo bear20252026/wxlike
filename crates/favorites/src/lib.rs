@@ -22,7 +22,8 @@ pub use error::{FavError, Result};
 pub use http::{dispatch, FAVORITES_ACTIONS};
 pub use model::{
     DenyMedia, FavoriteKind, FavoriteRecord, InMemoryMedia, InstalledSticker, MediaAuthority,
-    MessageFavoriteInput, Note, NoteVersion, ObjectFavoriteInput, Sticker, StickerPack, StickerPackInput,
-    StickerInput, STICKER_LICENSE_WHITELIST, STICKER_MAX_BYTES, STICKER_MAX_PER_PACK,
+    MessageFavoriteInput, Note, NoteVersion, ObjectFavoriteInput, Sticker, StickerInput,
+    StickerPack, StickerPackInput, STICKER_LICENSE_WHITELIST, STICKER_MAX_BYTES,
+    STICKER_MAX_PER_PACK,
 };
 pub use service::{revoke_object_on_conn, DenyObject, Favorites, ObjectAuthority};

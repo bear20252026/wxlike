@@ -51,5 +51,4 @@ impl AppState {
         )?;
         Ok(v["amount"].as_i64().unwrap_or(0))
     }
-
 }

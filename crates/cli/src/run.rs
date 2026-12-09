@@ -565,7 +565,10 @@ fn prepare_media_part(params: &Value) -> Result<Value, u8> {
                 return Err(EXIT_USAGE);
             }
             out.remove("file");
-            out.insert("data_base64".to_string(), Value::String(base64_encode(&buf)));
+            out.insert(
+                "data_base64".to_string(),
+                Value::String(base64_encode(&buf)),
+            );
             Ok(Value::Object(out))
         }
         MediaSource::StdinTerminal => {

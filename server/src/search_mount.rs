@@ -63,7 +63,10 @@ async fn search_action(
         "search.trends" => trends(&payload),
         "search.capabilities" => capabilities(&state.service),
         "search.query" | "search.content" => query(&state.service, &actor, &payload).await,
-        other => err_response(StatusCode::BAD_REQUEST, &format!("UNKNOWN_SEARCH_ACTION:{other}")),
+        other => err_response(
+            StatusCode::BAD_REQUEST,
+            &format!("UNKNOWN_SEARCH_ACTION:{other}"),
+        ),
     }
 }
 
@@ -116,7 +119,11 @@ fn trends(payload: &Value) -> Response {
 
 /// 综合/内容搜索：以 viewer 进入 `SearchService`，域内 Provider 负责可见性过滤。
 async fn query(service: &Arc<SearchService>, actor: &str, payload: &Value) -> Response {
-    let Some(q) = payload.get("q").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+    let Some(q) = payload
+        .get("q")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
     let scopes: Vec<String> = payload
@@ -183,7 +190,9 @@ async fn query(service: &Arc<SearchService>, actor: &str, payload: &Value) -> Re
         Ok(Err(SearchError::Query(_))) | Ok(Err(SearchError::UnknownScope(_))) => {
             err_response(StatusCode::BAD_REQUEST, "BAD_INPUT")
         }
-        Ok(Err(SearchError::Internal(_))) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        Ok(Err(SearchError::Internal(_))) => {
+            err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")
+        }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }

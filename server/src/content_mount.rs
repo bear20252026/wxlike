@@ -138,15 +138,14 @@ async fn content_action(
 
     let content = Arc::clone(&state.content);
     let action = action.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        dispatch(&content, &action, &payload, &actor)
-    })
-    .await;
+    let ran =
+        tokio::task::spawn_blocking(move || dispatch(&content, &action, &payload, &actor)).await;
 
     match ran {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(err)) => {
-            let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let status =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(err.body())).into_response()
         }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),

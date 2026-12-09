@@ -40,7 +40,11 @@ pub struct Favorites {
 }
 
 impl Favorites {
-    pub fn open(path: Option<&str>, media: Arc<dyn MediaAuthority>, objects: Arc<dyn ObjectAuthority>) -> Result<Self> {
+    pub fn open(
+        path: Option<&str>,
+        media: Arc<dyn MediaAuthority>,
+        objects: Arc<dyn ObjectAuthority>,
+    ) -> Result<Self> {
         Ok(Self {
             conn: Mutex::new(open_conn(path)?),
             media,
@@ -48,7 +52,10 @@ impl Favorites {
         })
     }
 
-    pub fn in_memory(media: Arc<dyn MediaAuthority>, objects: Arc<dyn ObjectAuthority>) -> Result<Self> {
+    pub fn in_memory(
+        media: Arc<dyn MediaAuthority>,
+        objects: Arc<dyn ObjectAuthority>,
+    ) -> Result<Self> {
         Self::open(None, media, objects)
     }
 
@@ -221,12 +228,25 @@ impl Favorites {
     // ------------------------------------------------------------------
 
     /// 创建笔记；`note_id` 是客户端幂等键，重复提交返回同一行。
-    pub fn note_create(&self, user: &str, note_id: Option<&str>, title: &str, body: &str) -> Result<Note> {
-        let id = note_id.filter(|s| !s.trim().is_empty()).map(str::to_string).unwrap_or_else(|| new_id("note"));
+    pub fn note_create(
+        &self,
+        user: &str,
+        note_id: Option<&str>,
+        title: &str,
+        body: &str,
+    ) -> Result<Note> {
+        let id = note_id
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| new_id("note"));
         let now = now_ms();
         let conn = self.lock();
         let existing = conn
-            .query_row("SELECT id FROM notes WHERE id=?1 AND user_id=?2", params![id, user], |r| r.get::<_, String>(0))
+            .query_row(
+                "SELECT id FROM notes WHERE id=?1 AND user_id=?2",
+                params![id, user],
+                |r| r.get::<_, String>(0),
+            )
             .optional()?;
         if existing.is_some() {
             // 先释放本线程持有的 Mutex 守卫，再走 note_get 重新加锁；
@@ -243,20 +263,35 @@ impl Favorites {
     }
 
     /// 显式保存：expected_version 不匹配 → conflict（带当前版本）；成功 version+1 并写历史。
-    pub fn note_update(&self, user: &str, id: &str, title: &str, body: &str, expected: i64) -> Result<Note> {
+    pub fn note_update(
+        &self,
+        user: &str,
+        id: &str,
+        title: &str,
+        body: &str,
+        expected: i64,
+    ) -> Result<Note> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let cur = tx
-            .query_row("SELECT version FROM notes WHERE id=?1 AND user_id=?2", params![id, user], |r| r.get::<_, i64>(0))
+            .query_row(
+                "SELECT version FROM notes WHERE id=?1 AND user_id=?2",
+                params![id, user],
+                |r| r.get::<_, i64>(0),
+            )
             .optional()?
             .ok_or_else(|| FavError::NotFound("笔记不存在".into()))?;
         if cur != expected {
-            return Err(FavError::VersionConflict { expected, current: cur });
+            return Err(FavError::VersionConflict {
+                expected,
+                current: cur,
+            });
         }
         let now = now_ms();
         // 显式保存：先把更新前版本快照进历史，再写新版本（fixture 期望 [2,3]）。
         let (old_title, old_body) = tx.query_row(
-            "SELECT title, body FROM notes WHERE id=?1", params![id],
+            "SELECT title, body FROM notes WHERE id=?1",
+            params![id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )?;
         tx.execute(
@@ -278,14 +313,28 @@ impl Favorites {
     }
 
     /// 自动保存：同样 version+1 与乐观锁，但**不写** note_versions（草稿性质）。
-    pub fn note_autosave(&self, user: &str, id: &str, title: &str, body: &str, expected: i64) -> Result<Note> {
+    pub fn note_autosave(
+        &self,
+        user: &str,
+        id: &str,
+        title: &str,
+        body: &str,
+        expected: i64,
+    ) -> Result<Note> {
         let conn = self.lock();
         let cur = conn
-            .query_row("SELECT version FROM notes WHERE id=?1 AND user_id=?2", params![id, user], |r| r.get::<_, i64>(0))
+            .query_row(
+                "SELECT version FROM notes WHERE id=?1 AND user_id=?2",
+                params![id, user],
+                |r| r.get::<_, i64>(0),
+            )
             .optional()?
             .ok_or_else(|| FavError::NotFound("笔记不存在".into()))?;
         if cur != expected {
-            return Err(FavError::VersionConflict { expected, current: cur });
+            return Err(FavError::VersionConflict {
+                expected,
+                current: cur,
+            });
         }
         let n = conn.execute(
             "UPDATE notes SET title=?1, body=?2, version=version+1, updated_at=?3 WHERE id=?4 AND user_id=?5",
@@ -341,7 +390,10 @@ impl Favorites {
     pub fn note_delete(&self, user: &str, id: &str) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let n = tx.execute("DELETE FROM notes WHERE id=?1 AND user_id=?2", params![id, user])?;
+        let n = tx.execute(
+            "DELETE FROM notes WHERE id=?1 AND user_id=?2",
+            params![id, user],
+        )?;
         if n == 0 {
             return Err(FavError::NotFound("笔记不存在".into()));
         }
@@ -372,7 +424,9 @@ impl Favorites {
         }
         for s in &input.stickers {
             if !self.media.owns_image(user, &s.media_id) {
-                return Err(FavError::Forbidden("贴纸媒体必须是创建者本人上传的图片".into()));
+                return Err(FavError::Forbidden(
+                    "贴纸媒体必须是创建者本人上传的图片".into(),
+                ));
             }
             if let Some(size) = self.media.image_size_bytes(&s.media_id) {
                 if size > STICKER_MAX_BYTES {
@@ -442,7 +496,9 @@ impl Favorites {
         let mut stmt = conn.prepare(
             "SELECT id,pack_id,media_id,name,sort_order FROM stickers WHERE pack_id=?1 ORDER BY sort_order ASC",
         )?;
-        let stickers = stmt.query_map(params![pack_id], map_sticker)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let stickers = stmt
+            .query_map(params![pack_id], map_sticker)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(StickerPack { stickers, ..pack })
     }
 
@@ -468,14 +524,21 @@ impl Favorites {
     /// 安装（幂等）：保持用户自己的 sort_order；返回当前包内贴纸数。
     pub fn sticker_install(&self, user: &str, pack_id: &str) -> Result<u64> {
         let conn = self.lock();
-        let pack_exists = conn.query_row(
-            "SELECT 1 FROM sticker_packs WHERE id=?1 AND deleted=0", params![pack_id], |_| Ok(()),
-        ).optional()?.is_some();
+        let pack_exists = conn
+            .query_row(
+                "SELECT 1 FROM sticker_packs WHERE id=?1 AND deleted=0",
+                params![pack_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         if !pack_exists {
             return Err(FavError::NotFound("表情包不存在".into()));
         }
         let stickers: Vec<(String, i64)> = {
-            let mut stmt = conn.prepare("SELECT id, sort_order FROM stickers WHERE pack_id=?1 ORDER BY sort_order ASC")?;
+            let mut stmt = conn.prepare(
+                "SELECT id, sort_order FROM stickers WHERE pack_id=?1 ORDER BY sort_order ASC",
+            )?;
             let rows = stmt.query_map(params![pack_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -553,10 +616,14 @@ impl Favorites {
     /// 发送前校验：必须已安装（防未安装引用）。真实消息投递由 G03 messaging.send 承担。
     pub fn sticker_send_check(&self, user: &str, sticker_id: &str) -> Result<()> {
         let conn = self.lock();
-        let installed = conn.query_row(
-            "SELECT 1 FROM user_stickers WHERE user_id=?1 AND sticker_id=?2",
-            params![user, sticker_id], |_| Ok(()),
-        ).optional()?.is_some();
+        let installed = conn
+            .query_row(
+                "SELECT 1 FROM user_stickers WHERE user_id=?1 AND sticker_id=?2",
+                params![user, sticker_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         if !installed {
             return Err(FavError::Forbidden("未安装该表情，不能发送".into()));
         }
@@ -579,7 +646,11 @@ impl Favorites {
 /// [`rusqlite::Error`] 直接转成 `wxlike_content::ContentError::Storage`；
 /// [`Favorites::revoke_object`] 则把错误转成收藏域 [`FavError`]。
 /// 返回被撤权的收藏行数。
-pub fn revoke_object_on_conn(conn: &Connection, kind: &str, source_id: &str) -> rusqlite::Result<u64> {
+pub fn revoke_object_on_conn(
+    conn: &Connection,
+    kind: &str,
+    source_id: &str,
+) -> rusqlite::Result<u64> {
     let n = conn.execute(
         "UPDATE favorites SET revoked=1, text='', media_id='', snapshot_label='', updated_at=?1
          WHERE source_kind='object' AND kind=?2 AND source_id=?3 AND revoked=0",
@@ -659,7 +730,10 @@ fn escape_like(input: &str) -> String {
 
 pub(crate) fn now_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub(crate) fn new_id(prefix: &str) -> String {
@@ -688,27 +762,59 @@ mod tests {
         let a = s.note_autosave("u", "n1", "t", "autosaved", 1).unwrap();
         assert_eq!(a.version, 2);
         let conflict = s.note_update("u", "n1", "t", "stale", 1).unwrap_err();
-        assert!(matches!(conflict, FavError::VersionConflict { current: 2, .. }));
+        assert!(matches!(
+            conflict,
+            FavError::VersionConflict { current: 2, .. }
+        ));
         let ok = s.note_update("u", "n1", "t", "fresh", 2).unwrap();
         assert_eq!(ok.version, 3);
         let versions = s.note_versions("u", "n1").unwrap();
-        assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(
+            versions.iter().map(|v| v.version).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
     }
 
     #[test]
     fn sticker_license_and_ownership_gate() {
         let s = svc();
-        let bad = s.sticker_pack_create("creator", &StickerPackInput {
-            name: "p".into(), license: "proprietary".into(), stickers: vec![StickerInput { media_id: "m1".into(), name: "c".into() }],
-        });
+        let bad = s.sticker_pack_create(
+            "creator",
+            &StickerPackInput {
+                name: "p".into(),
+                license: "proprietary".into(),
+                stickers: vec![StickerInput {
+                    media_id: "m1".into(),
+                    name: "c".into(),
+                }],
+            },
+        );
         assert!(matches!(bad, Err(FavError::BadInput(_))));
-        let foreign = s.sticker_pack_create("creator", &StickerPackInput {
-            name: "p".into(), license: "cc0-1.0".into(), stickers: vec![StickerInput { media_id: "foreign".into(), name: "c".into() }],
-        });
+        let foreign = s.sticker_pack_create(
+            "creator",
+            &StickerPackInput {
+                name: "p".into(),
+                license: "cc0-1.0".into(),
+                stickers: vec![StickerInput {
+                    media_id: "foreign".into(),
+                    name: "c".into(),
+                }],
+            },
+        );
         assert!(matches!(foreign, Err(FavError::Forbidden(_))));
-        let pack = s.sticker_pack_create("creator", &StickerPackInput {
-            name: "p".into(), license: "cc0-1.0".into(), stickers: vec![StickerInput { media_id: "m1".into(), name: "cat".into() }],
-        }).unwrap();
+        let pack = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "cc0-1.0".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "m1".into(),
+                        name: "cat".into(),
+                    }],
+                },
+            )
+            .unwrap();
         let added = s.sticker_install("fan", &pack.id).unwrap();
         assert_eq!(added, 1);
         let again = s.sticker_install("fan", &pack.id).unwrap();
@@ -721,14 +827,36 @@ mod tests {
     #[test]
     fn message_favorite_snapshot_survives_and_search_escapes_wildcards() {
         let s = svc();
-        let f = s.add_message("a", &MessageFavoriteInput {
-            source_conv: "c1".into(), source_msg_id: "m1".into(), kind: "text".into(),
-            text: "100%_x".into(), media_id: String::new(), sender: "b".into(), sent_at_ms: 1, snapshot_label: String::new(),
-        }).unwrap();
-        let dup = s.add_message("a", &MessageFavoriteInput {
-            source_conv: "c1".into(), source_msg_id: "m1".into(), kind: "text".into(),
-            text: "100%_x".into(), media_id: String::new(), sender: "b".into(), sent_at_ms: 1, snapshot_label: String::new(),
-        }).unwrap();
+        let f = s
+            .add_message(
+                "a",
+                &MessageFavoriteInput {
+                    source_conv: "c1".into(),
+                    source_msg_id: "m1".into(),
+                    kind: "text".into(),
+                    text: "100%_x".into(),
+                    media_id: String::new(),
+                    sender: "b".into(),
+                    sent_at_ms: 1,
+                    snapshot_label: String::new(),
+                },
+            )
+            .unwrap();
+        let dup = s
+            .add_message(
+                "a",
+                &MessageFavoriteInput {
+                    source_conv: "c1".into(),
+                    source_msg_id: "m1".into(),
+                    kind: "text".into(),
+                    text: "100%_x".into(),
+                    media_id: String::new(),
+                    sender: "b".into(),
+                    sent_at_ms: 1,
+                    snapshot_label: String::new(),
+                },
+            )
+            .unwrap();
         assert_eq!(f.id, dup.id);
         let hits = s.search("a", "100%_x", 10).unwrap();
         assert_eq!(hits.len(), 1);

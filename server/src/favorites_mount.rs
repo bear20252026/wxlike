@@ -102,15 +102,14 @@ async fn favorites_action(
 
     let favorites = Arc::clone(&state.favorites);
     let action = action.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        dispatch(&favorites, &action, &payload, &actor)
-    })
-    .await;
+    let ran =
+        tokio::task::spawn_blocking(move || dispatch(&favorites, &action, &payload, &actor)).await;
 
     match ran {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(err)) => {
-            let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let status =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(serde_json::json!({ "error": err.code() }))).into_response()
         }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),

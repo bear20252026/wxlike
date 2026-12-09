@@ -14,7 +14,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::turn_auth::{issue, TurnAuthError, TurnCredentials, DEFAULT_TTL_SECS, MIN_TURN_SECRET_LEN};
+use crate::turn_auth::{
+    issue, TurnAuthError, TurnCredentials, DEFAULT_TTL_SECS, MIN_TURN_SECRET_LEN,
+};
 
 /// 注入的 TURN 配置。`configured=false` 时不应被用于签发。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +130,9 @@ pub struct TurnRelay {
 
 impl TurnRelay {
     pub fn new(config: TurnConfig) -> Self {
-        Self { config: Some(config) }
+        Self {
+            config: Some(config),
+        }
     }
 
     /// 从环境变量加载；未配置时返回一个"未配置中继"（调用方仍可调用，得到明确错误）。
@@ -193,7 +197,9 @@ impl TurnRelayPort for TurnRelay {
     }
 
     fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| c.configured && !c.urls.is_empty())
+        self.config
+            .as_ref()
+            .is_some_and(|c| c.configured && !c.urls.is_empty())
     }
 }
 
@@ -225,7 +231,9 @@ mod tests {
         };
         let relay = TurnRelay::new(cfg);
         assert!(relay.is_configured());
-        let servers = relay.ice_servers("alice", "dev1", 1_700_000_000_000).unwrap();
+        let servers = relay
+            .ice_servers("alice", "dev1", 1_700_000_000_000)
+            .unwrap();
         assert_eq!(servers[0].urls, vec!["turn:127.0.0.1:3478"]);
         assert!(servers[0].username.contains("alice"));
         assert!(!servers[0].credential.is_empty());

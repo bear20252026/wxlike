@@ -115,27 +115,35 @@ impl Content {
         let conn = self.lock();
         let label = match kind {
             "moment" => conn
-                .query_row("SELECT text FROM moments WHERE id=?1", params![doc_id], |r| {
-                    r.get::<_, String>(0)
-                })
+                .query_row(
+                    "SELECT text FROM moments WHERE id=?1",
+                    params![doc_id],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()?
                 .unwrap_or_default(),
             "article" => conn
-                .query_row("SELECT title FROM articles WHERE id=?1", params![doc_id], |r| {
-                    r.get::<_, String>(0)
-                })
+                .query_row(
+                    "SELECT title FROM articles WHERE id=?1",
+                    params![doc_id],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()?
                 .unwrap_or_default(),
             "video" => conn
-                .query_row("SELECT caption FROM video_posts WHERE id=?1", params![doc_id], |r| {
-                    r.get::<_, String>(0)
-                })
+                .query_row(
+                    "SELECT caption FROM video_posts WHERE id=?1",
+                    params![doc_id],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()?
                 .unwrap_or_default(),
             "status" => conn
-                .query_row("SELECT text FROM statuses WHERE id=?1", params![doc_id], |r| {
-                    r.get::<_, String>(0)
-                })
+                .query_row(
+                    "SELECT text FROM statuses WHERE id=?1",
+                    params![doc_id],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()?
                 .unwrap_or_default(),
             _ => String::new(),
@@ -236,7 +244,11 @@ impl Content {
     ///
     /// 调用方（search provider）必须先过 `object_visible` 授权；本方法不做 viewer 裁决，
     /// 因为投影 trait 不带 viewer（统一编排层保证先授权后投影）。
-    pub fn search_project(&self, kind: &str, doc_id: &str) -> Result<Option<(String, String, i64)>> {
+    pub fn search_project(
+        &self,
+        kind: &str,
+        doc_id: &str,
+    ) -> Result<Option<(String, String, i64)>> {
         let conn = self.lock();
         let row = match kind {
             "moment" => conn
@@ -330,13 +342,19 @@ mod tests {
     fn object_visibility_and_search_candidates_follow_read_time_rules() {
         let c = svc();
         let pub_id = c
-            .moment_publish("alice", &json!({"text":"rustlang alpha","visibility":"public"}))
+            .moment_publish(
+                "alice",
+                &json!({"text":"rustlang alpha","visibility":"public"}),
+            )
             .unwrap()["moment_id"]
             .as_str()
             .unwrap()
             .to_string();
         let priv_id = c
-            .moment_publish("alice", &json!({"text":"secretterm private","visibility":"private"}))
+            .moment_publish(
+                "alice",
+                &json!({"text":"secretterm private","visibility":"private"}),
+            )
             .unwrap()["moment_id"]
             .as_str()
             .unwrap()
@@ -380,8 +398,11 @@ mod tests {
                 Arc::new(NoopFavoriteRevoke),
             )
             .unwrap();
-            c.moment_publish("alice", &json!({"text":"persisted moment","visibility":"public"}))
-                .unwrap()["moment_id"]
+            c.moment_publish(
+                "alice",
+                &json!({"text":"persisted moment","visibility":"public"}),
+            )
+            .unwrap()["moment_id"]
                 .as_str()
                 .unwrap()
                 .to_string()

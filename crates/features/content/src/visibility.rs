@@ -30,12 +30,7 @@ pub fn moment_visible(
 }
 
 /// 状态受众可见性（friends/public/private）。
-pub fn status_visible(
-    viewer: &str,
-    owner: &str,
-    audience: &str,
-    rel: &dyn RelationGraph,
-) -> bool {
+pub fn status_visible(viewer: &str, owner: &str, audience: &str, rel: &dyn RelationGraph) -> bool {
     if viewer == owner {
         return true;
     }
@@ -73,10 +68,14 @@ mod tests {
                 || self.friends.contains_key(&(b.to_string(), a.to_string()))
         }
         fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
-            self.friends.get(&(owner.to_string(), friend.to_string())).cloned()
+            self.friends
+                .get(&(owner.to_string(), friend.to_string()))
+                .cloned()
         }
         fn blocked_either(&self, a: &str, b: &str) -> bool {
-            self.blocks.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+            self.blocks
+                .iter()
+                .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
         }
     }
 
@@ -84,7 +83,10 @@ mod tests {
         let mut friends = HashMap::new();
         friends.insert(("a".into(), "in_g".into()), "同事".into());
         friends.insert(("a".into(), "out_g".into()), "朋友".into());
-        FakeRel { friends, blocks: vec![] }
+        FakeRel {
+            friends,
+            blocks: vec![],
+        }
     }
 
     #[test]

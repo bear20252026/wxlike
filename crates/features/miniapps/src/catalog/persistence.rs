@@ -57,8 +57,8 @@ impl FileRecentStore {
             if bytes.is_empty() {
                 BTreeMap::new()
             } else {
-                let entries: Vec<RecentEntry> = serde_json::from_slice(&bytes)
-                    .map_err(|e| SyncError::Store(e.to_string()))?;
+                let entries: Vec<RecentEntry> =
+                    serde_json::from_slice(&bytes).map_err(|e| SyncError::Store(e.to_string()))?;
                 entries
                     .into_iter()
                     .map(|entry| (entry.app_id.clone(), entry))
@@ -77,8 +77,8 @@ impl FileRecentStore {
                 .cmp(&a.last_used)
                 .then_with(|| a.app_id.cmp(&b.app_id))
         });
-        let bytes = serde_json::to_vec_pretty(&entries)
-            .map_err(|e| SyncError::Store(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(&entries).map_err(|e| SyncError::Store(e.to_string()))?;
         atomic_write(&self.path, &bytes).map_err(|e| SyncError::Store(e.to_string()))
     }
 }

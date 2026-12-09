@@ -1,7 +1,7 @@
 //! 入站事件泵：next_event、收包泵线程与事件渲染/下发。
 
-use super::*;
 use super::hub::append_local_event;
+use super::*;
 
 impl AppState {
     /// The next envelope from the hub, as the structured event payload the
@@ -53,7 +53,6 @@ impl AppState {
         });
         Ok(())
     }
-
 }
 
 /// 入站事件的两条 UI 通道：`im-in` 与契约 v1 的信封桥。

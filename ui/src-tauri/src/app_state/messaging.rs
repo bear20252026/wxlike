@@ -407,5 +407,4 @@ impl AppState {
         self.http()
             .expect_empty("DELETE", &format!("/api/favorites/{id}"), None)
     }
-
 }

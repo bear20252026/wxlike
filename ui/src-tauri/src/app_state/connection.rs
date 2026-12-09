@@ -110,7 +110,10 @@ impl AppState {
     }
 
     pub(crate) fn set_server_source(&self, source: &str) {
-        *self.server_source.lock().unwrap_or_else(PoisonError::into_inner) = source.to_string();
+        *self
+            .server_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = source.to_string();
     }
 
     /// 把 `server.base_url` 持久化到本地 SQLite kv。
@@ -147,34 +150,32 @@ impl AppState {
     /// 校验并归一化 base_url：只接受 `http://` / `https://` 前缀，去掉尾部 `/`，
     /// 拒绝空白与空主机。非法值由调用方折成 `VALIDATION`。
     pub(crate) fn normalize_base_url(input: &str) -> Result<String, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err("base_url 不能为空".into());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let scheme_len = if lower.starts_with("http://") {
-        7
-    } else if lower.starts_with("https://") {
-        8
-    } else {
-        return Err("base_url 必须以 http:// 或 https:// 开头".into());
-    };
-    let body = &trimmed[scheme_len..];
-    if body.is_empty() {
-        return Err("base_url 缺少主机名".into());
-    }
-    if body.chars().any(char::is_whitespace) {
-        return Err("base_url 不能包含空白字符".into());
-    }
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err("base_url 不能为空".into());
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let scheme_len = if lower.starts_with("http://") {
+            7
+        } else if lower.starts_with("https://") {
+            8
+        } else {
+            return Err("base_url 必须以 http:// 或 https:// 开头".into());
+        };
+        let body = &trimmed[scheme_len..];
+        if body.is_empty() {
+            return Err("base_url 缺少主机名".into());
+        }
+        if body.chars().any(char::is_whitespace) {
+            return Err("base_url 不能包含空白字符".into());
+        }
         Ok(trimmed.trim_end_matches('/').to_string())
     }
 }
 
 /// 启动时解析初始基址：本地 kv `server.base_url` > 环境变量 `WXLIKE_SERVER`
 /// > [`AppState::DEFAULT_BASE_URL`]。返回 `(base_url, source)`。
-pub(crate) fn resolve_initial_base_url(
-    data_dir: Option<&std::path::Path>,
-) -> (String, String) {
+pub(crate) fn resolve_initial_base_url(data_dir: Option<&std::path::Path>) -> (String, String) {
     // 1) 持久化配置（本地 SQLite kv）。
     if let Some(dir) = data_dir {
         let db = dir.join("messages.db");
@@ -197,5 +198,8 @@ pub(crate) fn resolve_initial_base_url(
         }
     }
     // 3) 代码内默认常量（唯一收敛点）。
-    (AppState::DEFAULT_BASE_URL.to_string(), "default".to_string())
+    (
+        AppState::DEFAULT_BASE_URL.to_string(),
+        "default".to_string(),
+    )
 }

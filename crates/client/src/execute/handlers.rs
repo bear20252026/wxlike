@@ -422,14 +422,14 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         let bytes = if let Some(b64) = p.get("data_base64").and_then(Value::as_str) {
             if b64.trim().is_empty() {
                 return Err(
-                    "MEDIA_PART_PAYLOAD_REQUIRED: data_base64 为空且未提供 file 参数".to_string()
+                    "MEDIA_PART_PAYLOAD_REQUIRED: data_base64 为空且未提供 file 参数".to_string(),
                 );
             }
             base64_decode(b64).map_err(|e| format!("MEDIA_PART_PAYLOAD_INVALID: {e}"))?
         } else if let Some(path) = p.get("file").and_then(Value::as_str) {
             if path.trim().is_empty() {
                 return Err(
-                    "MEDIA_PART_PAYLOAD_REQUIRED: file 为空且未提供 data_base64 参数".to_string()
+                    "MEDIA_PART_PAYLOAD_REQUIRED: file 为空且未提供 data_base64 参数".to_string(),
                 );
             }
             std::fs::read(path).map_err(|e| {

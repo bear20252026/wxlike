@@ -41,16 +41,19 @@ pub use error::{ContentError, Result};
 pub use favorites_adapter::{ContentMediaAuthority, ContentObjectAuthority};
 pub use http::{dispatch, CONTENT_ACTIONS};
 pub use model::{
-    Clock, DenyMedia, DenyRelations, EventSink, MediaGate, NoopEvents, NotImplementedPush, PushAdapter,
-    RelationGraph, SystemClock, ARTICLE_REACTIONS, MOMENT_VISIBILITIES, STATUS_AUDIENCES, STATUS_TTL_MS,
-    TREND_WINDOW_MS, VIDEO_FEED_MODES,
+    Clock, DenyMedia, DenyRelations, EventSink, MediaGate, NoopEvents, NotImplementedPush,
+    PushAdapter, RelationGraph, SystemClock, ARTICLE_REACTIONS, MOMENT_VISIBILITIES,
+    STATUS_AUDIENCES, STATUS_TTL_MS, TREND_WINDOW_MS, VIDEO_FEED_MODES,
 };
 // 撤权端口原定义在私有 `moments` 模块；这里在 crate 根稳定导出，
 // 供服务端挂载层命名并实现（删帖同事务撤收藏）。
 pub use moments::{FavoriteRevokePort, NoopFavoriteRevoke};
 pub use visibility::{moment_visible, public_content_visible, status_visible};
 
-use crate::model::{Clock as ClockTrait, EventSink as EventSinkTrait, MediaGate as MediaGateTrait, RelationGraph as RelationGraphTrait};
+use crate::model::{
+    Clock as ClockTrait, EventSink as EventSinkTrait, MediaGate as MediaGateTrait,
+    RelationGraph as RelationGraphTrait,
+};
 
 /// 内容域组合根。
 pub struct Content {
@@ -148,7 +151,8 @@ pub(crate) fn new_id(prefix: &str) -> String {
 /// 自由函数场景（事务内通知等）使用的系统时钟；服务端挂载层可改用注入时钟。
 pub(crate) fn now_ms_global() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
-
-

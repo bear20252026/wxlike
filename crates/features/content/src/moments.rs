@@ -33,21 +33,35 @@ impl Content {
         if text.chars().count() > 5000 {
             return Err(ContentError::BadInput("text 最长 5000 字".into()));
         }
-        let visibility = p.get("visibility").and_then(Value::as_str).unwrap_or("public");
+        let visibility = p
+            .get("visibility")
+            .and_then(Value::as_str)
+            .unwrap_or("public");
         if !MOMENT_VISIBILITIES.contains(&visibility) {
-            return Err(ContentError::BadInput(format!("非法 visibility: {visibility}")));
+            return Err(ContentError::BadInput(format!(
+                "非法 visibility: {visibility}"
+            )));
         }
-        let audience_group = p.get("audience_group").and_then(Value::as_str).unwrap_or("");
+        let audience_group = p
+            .get("audience_group")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if visibility == "groups" && audience_group.trim().is_empty() {
-            return Err(ContentError::BadInput("visibility=groups 时 audience_group 必填".into()));
+            return Err(ContentError::BadInput(
+                "visibility=groups 时 audience_group 必填".into(),
+            ));
         }
         let media_ids = parse_media_ids(p)?;
         if media_ids.len() > MOMENT_MAX_MEDIA {
-            return Err(ContentError::BadInput(format!("最多 {MOMENT_MAX_MEDIA} 张图")));
+            return Err(ContentError::BadInput(format!(
+                "最多 {MOMENT_MAX_MEDIA} 张图"
+            )));
         }
         for mid in &media_ids {
             if !self.media.owns_uploaded(viewer, mid) {
-                return Err(ContentError::Forbidden("媒体必须是本人上传且已通过上传闸".into()));
+                return Err(ContentError::Forbidden(
+                    "媒体必须是本人上传且已通过上传闸".into(),
+                ));
             }
         }
         let now = self.now();
@@ -91,22 +105,37 @@ impl Content {
         )?;
         // 从草稿发布：成功后删草稿。
         if let Some(draft_id) = p.get("draft_id").and_then(Value::as_str) {
-            tx.execute("DELETE FROM moment_drafts WHERE id=?1 AND author_id=?2", params![draft_id, viewer])?;
+            tx.execute(
+                "DELETE FROM moment_drafts WHERE id=?1 AND author_id=?2",
+                params![draft_id, viewer],
+            )?;
         }
         tx.commit()?;
-        Ok(json!({ "moment_id": id, "id": id, "created_at": now, "like_count": 0, "comment_count": 0 }))
+        Ok(
+            json!({ "moment_id": id, "id": id, "created_at": now, "like_count": 0, "comment_count": 0 }),
+        )
     }
 
     /// 保存草稿（允许空内容，但 media 必须已存在）。
     pub fn moment_draft_save(&self, viewer: &str, p: &Value) -> Result<Value> {
         let text = p.get("text").and_then(Value::as_str).unwrap_or("");
-        let visibility = p.get("visibility").and_then(Value::as_str).unwrap_or("public");
+        let visibility = p
+            .get("visibility")
+            .and_then(Value::as_str)
+            .unwrap_or("public");
         if !MOMENT_VISIBILITIES.contains(&visibility) {
-            return Err(ContentError::BadInput(format!("非法 visibility: {visibility}")));
+            return Err(ContentError::BadInput(format!(
+                "非法 visibility: {visibility}"
+            )));
         }
-        let audience_group = p.get("audience_group").and_then(Value::as_str).unwrap_or("");
+        let audience_group = p
+            .get("audience_group")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if visibility == "groups" && audience_group.trim().is_empty() {
-            return Err(ContentError::BadInput("visibility=groups 时 audience_group 必填".into()));
+            return Err(ContentError::BadInput(
+                "visibility=groups 时 audience_group 必填".into(),
+            ));
         }
         let media_ids = parse_media_ids(p)?;
         for mid in &media_ids {
@@ -115,7 +144,11 @@ impl Content {
             }
         }
         let now = self.now();
-        let id = p.get("draft_id").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| crate::new_id("mdr"));
+        let id = p
+            .get("draft_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::new_id("mdr"));
         let media_json = serde_json::to_string(&media_ids).unwrap_or_else(|_| "[]".into());
         let conn = self.lock();
         conn.execute(
@@ -149,7 +182,10 @@ impl Content {
 
     pub fn moment_draft_delete(&self, viewer: &str, draft_id: &str) -> Result<()> {
         let conn = self.lock();
-        let n = conn.execute("DELETE FROM moment_drafts WHERE id=?1 AND author_id=?2", params![draft_id, viewer])?;
+        let n = conn.execute(
+            "DELETE FROM moment_drafts WHERE id=?1 AND author_id=?2",
+            params![draft_id, viewer],
+        )?;
         if n == 0 {
             return Err(ContentError::NotFound("草稿不存在".into()));
         }
@@ -173,17 +209,23 @@ impl Content {
             let m = row?;
             let created = m["created_at"].as_i64().unwrap_or(0);
             last_at = Some(created);
-            if moment_visible(viewer, &m["author_id"].as_str().unwrap_or_default(),
+            if moment_visible(
+                viewer,
+                &m["author_id"].as_str().unwrap_or_default(),
                 &m["visibility"].as_str().unwrap_or_default(),
-                &m["audience_group"].as_str().unwrap_or_default(), &*self.relations)
-            {
+                &m["audience_group"].as_str().unwrap_or_default(),
+                &*self.relations,
+            ) {
                 items.push(m);
                 if items.len() as i64 >= limit {
                     break;
                 }
             }
         }
-        let next_cursor = items.last().and_then(|m| m["created_at"].as_i64()).or(last_at);
+        let next_cursor = items
+            .last()
+            .and_then(|m| m["created_at"].as_i64())
+            .or(last_at);
         Ok(json!({
             "items": items,
             "moments": items,
@@ -205,25 +247,31 @@ impl Content {
             .optional()?
             .ok_or_else(|| ContentError::NotFound("朋友圈不存在".into()))?;
         let author = m["author_id"].as_str().unwrap_or_default();
-        if !moment_visible(viewer, author, m["visibility"].as_str().unwrap_or_default(),
-            m["audience_group"].as_str().unwrap_or_default(), &*self.relations)
-        {
+        if !moment_visible(
+            viewer,
+            author,
+            m["visibility"].as_str().unwrap_or_default(),
+            m["audience_group"].as_str().unwrap_or_default(),
+            &*self.relations,
+        ) {
             return Err(ContentError::NotFound("朋友圈不存在".into()));
         }
         let mut cstmt = conn.prepare(
             "SELECT id,author_id,parent_id,depth,text,created_at FROM moment_comments
              WHERE moment_id=?1 AND state='active' ORDER BY created_at ASC",
         )?;
-        let comments = cstmt.query_map(params![moment_id], |r| {
-            Ok(json!({
-                "comment_id": r.get::<_, String>(0)?,
-                "author_id": r.get::<_, String>(1)?,
-                "reply_to_comment_id": r.get::<_, String>(2)?,
-                "depth": r.get::<_, i64>(3)?,
-                "text": r.get::<_, String>(4)?,
-                "created_at": r.get::<_, i64>(5)?,
-            }))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let comments = cstmt
+            .query_map(params![moment_id], |r| {
+                Ok(json!({
+                    "comment_id": r.get::<_, String>(0)?,
+                    "author_id": r.get::<_, String>(1)?,
+                    "reply_to_comment_id": r.get::<_, String>(2)?,
+                    "depth": r.get::<_, i64>(3)?,
+                    "text": r.get::<_, String>(4)?,
+                    "created_at": r.get::<_, i64>(5)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut out = m;
         out["comments"] = json!(comments);
         Ok(out)
@@ -234,16 +282,29 @@ impl Content {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let author: String = tx
-            .query_row("SELECT author_id FROM moments WHERE id=?1 AND state='active'", params![moment_id], |r| r.get(0))
+            .query_row(
+                "SELECT author_id FROM moments WHERE id=?1 AND state='active'",
+                params![moment_id],
+                |r| r.get(0),
+            )
             .optional()?
             .ok_or_else(|| ContentError::NotFound("朋友圈不存在".into()))?;
         if author != viewer {
             return Err(ContentError::Forbidden("只能删除自己的朋友圈".into()));
         }
         let now = self.now();
-        tx.execute("UPDATE moments SET state='deleted', deleted_at=?1, updated_at=?1 WHERE id=?2", params![now, moment_id])?;
-        tx.execute("DELETE FROM content_index WHERE kind='moment' AND doc_id=?1", params![moment_id])?;
-        tx.execute("DELETE FROM content_media_refs WHERE kind='moment' AND ref_id=?1", params![moment_id])?;
+        tx.execute(
+            "UPDATE moments SET state='deleted', deleted_at=?1, updated_at=?1 WHERE id=?2",
+            params![now, moment_id],
+        )?;
+        tx.execute(
+            "DELETE FROM content_index WHERE kind='moment' AND doc_id=?1",
+            params![moment_id],
+        )?;
+        tx.execute(
+            "DELETE FROM content_media_refs WHERE kind='moment' AND ref_id=?1",
+            params![moment_id],
+        )?;
         // 撤对象收藏（同一事务；挂载层注入共享连接实现）。
         self.favorites.revoke_object(&tx, "moment", moment_id)?;
         tx.commit()?;
@@ -255,8 +316,10 @@ impl Content {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         self.assert_moment_visible(&tx, viewer, moment_id)?;
-        tx.execute("INSERT OR IGNORE INTO moment_likes(moment_id,user_id,created_at) VALUES(?1,?2,?3)",
-            params![moment_id, viewer, self.now()])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO moment_likes(moment_id,user_id,created_at) VALUES(?1,?2,?3)",
+            params![moment_id, viewer, self.now()],
+        )?;
         let count = recompute_moment_likes(&tx, moment_id)?;
         tx.commit()?;
         Ok(json!({ "liked": true, "like_count": count }))
@@ -266,14 +329,23 @@ impl Content {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         self.assert_moment_visible(&tx, viewer, moment_id)?;
-        tx.execute("DELETE FROM moment_likes WHERE moment_id=?1 AND user_id=?2", params![moment_id, viewer])?;
+        tx.execute(
+            "DELETE FROM moment_likes WHERE moment_id=?1 AND user_id=?2",
+            params![moment_id, viewer],
+        )?;
         let count = recompute_moment_likes(&tx, moment_id)?;
         tx.commit()?;
         Ok(json!({ "liked": false, "like_count": count }))
     }
 
     /// 评论（层级 ≤2，reply 必须同一条朋友圈）。
-    pub fn moment_comment(&self, viewer: &str, moment_id: &str, text: &str, reply_to: Option<&str>) -> Result<Value> {
+    pub fn moment_comment(
+        &self,
+        viewer: &str,
+        moment_id: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Value> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 1000 {
             return Err(ContentError::BadInput("评论长度需在 1..=1000".into()));
@@ -292,10 +364,14 @@ impl Content {
                     .optional()?
                     .ok_or_else(|| ContentError::BadInput("回复目标评论不存在".into()))?;
                 if pmid != moment_id {
-                    return Err(ContentError::BadInput("reply 目标必须属于同一条朋友圈".into()));
+                    return Err(ContentError::BadInput(
+                        "reply 目标必须属于同一条朋友圈".into(),
+                    ));
                 }
                 if pdepth + 1 > crate::model::COMMENT_MAX_DEPTH {
-                    return Err(ContentError::BadInput("评论层级超过上限（最多回复一层）".into()));
+                    return Err(ContentError::BadInput(
+                        "评论层级超过上限（最多回复一层）".into(),
+                    ));
                 }
                 (pid.to_string(), pdepth + 1)
             }
@@ -310,15 +386,33 @@ impl Content {
         )?;
         let count = recompute_moment_comments(&tx, moment_id)?;
         // 通知作者（事务内、dedupe 去重；评论不去重，每条各一通知）。
-        let author: String = tx.query_row("SELECT author_id FROM moments WHERE id=?1", params![moment_id], |r| r.get(0))?;
+        let author: String = tx.query_row(
+            "SELECT author_id FROM moments WHERE id=?1",
+            params![moment_id],
+            |r| r.get(0),
+        )?;
         if author != viewer {
-            crate::notifications::notify_in_tx(&tx, &author, "moment_comment", viewer, "moment", moment_id, text, "")?;
+            crate::notifications::notify_in_tx(
+                &tx,
+                &author,
+                "moment_comment",
+                viewer,
+                "moment",
+                moment_id,
+                text,
+                "",
+            )?;
         }
         tx.commit()?;
         Ok(json!({ "comment_id": cid, "id": cid, "depth": depth, "comment_count": count }))
     }
 
-    pub fn moment_comment_delete(&self, viewer: &str, moment_id: &str, comment_id: &str) -> Result<()> {
+    pub fn moment_comment_delete(
+        &self,
+        viewer: &str,
+        moment_id: &str,
+        comment_id: &str,
+    ) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let (author, cauthor): (String, String) = tx.query_row(
@@ -328,9 +422,14 @@ impl Content {
             |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?.ok_or_else(|| ContentError::NotFound("评论不存在".into()))?;
         if author != viewer && cauthor != viewer {
-            return Err(ContentError::Forbidden("只能删除自己的评论或自己朋友圈下的评论".into()));
+            return Err(ContentError::Forbidden(
+                "只能删除自己的评论或自己朋友圈下的评论".into(),
+            ));
         }
-        tx.execute("UPDATE moment_comments SET state='deleted' WHERE id=?1", params![comment_id])?;
+        tx.execute(
+            "UPDATE moment_comments SET state='deleted' WHERE id=?1",
+            params![comment_id],
+        )?;
         recompute_moment_comments(&tx, moment_id)?;
         tx.commit()?;
         Ok(())
@@ -348,9 +447,13 @@ impl Content {
         let mut items = Vec::new();
         for row in rows {
             let m = row?;
-            if moment_visible(viewer, owner_id, m["visibility"].as_str().unwrap_or_default(),
-                m["audience_group"].as_str().unwrap_or_default(), &*self.relations)
-            {
+            if moment_visible(
+                viewer,
+                owner_id,
+                m["visibility"].as_str().unwrap_or_default(),
+                m["audience_group"].as_str().unwrap_or_default(),
+                &*self.relations,
+            ) {
                 items.push(m);
             }
         }
@@ -358,12 +461,24 @@ impl Content {
     }
 
     /// 断言朋友圈对 viewer 可见（点赞/评论前）；不存在/无权统一 404。
-    fn assert_moment_visible(&self, conn: &Connection, viewer: &str, moment_id: &str) -> Result<()> {
+    fn assert_moment_visible(
+        &self,
+        conn: &Connection,
+        viewer: &str,
+        moment_id: &str,
+    ) -> Result<()> {
         let row = conn
             .query_row(
                 "SELECT author_id,visibility,audience_group,state FROM moments WHERE id=?1",
                 params![moment_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(|| ContentError::NotFound("朋友圈不存在".into()))?;
@@ -377,7 +492,10 @@ impl Content {
 
 fn parse_media_ids(p: &Value) -> Result<Vec<String>> {
     match p.get("media_ids") {
-        Some(Value::Array(a)) => Ok(a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()),
+        Some(Value::Array(a)) => Ok(a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()),
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(vec![s.trim().to_string()]),
         _ => Ok(Vec::new()),
     }
@@ -400,16 +518,27 @@ fn map_moment(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn recompute_moment_likes(tx: &Connection, moment_id: &str) -> Result<i64> {
-    let count: i64 = tx.query_row("SELECT COUNT(*) FROM moment_likes WHERE moment_id=?1", params![moment_id], |r| r.get(0))?;
-    tx.execute("UPDATE moments SET like_count=?1 WHERE id=?2", params![count, moment_id])?;
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM moment_likes WHERE moment_id=?1",
+        params![moment_id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE moments SET like_count=?1 WHERE id=?2",
+        params![count, moment_id],
+    )?;
     Ok(count)
 }
 
 fn recompute_moment_comments(tx: &Connection, moment_id: &str) -> Result<i64> {
     let count: i64 = tx.query_row(
         "SELECT COUNT(*) FROM moment_comments WHERE moment_id=?1 AND state='active'",
-        params![moment_id], |r| r.get(0),
+        params![moment_id],
+        |r| r.get(0),
     )?;
-    tx.execute("UPDATE moments SET comment_count=?1 WHERE id=?2", params![count, moment_id])?;
+    tx.execute(
+        "UPDATE moments SET comment_count=?1 WHERE id=?2",
+        params![count, moment_id],
+    )?;
     Ok(count)
 }

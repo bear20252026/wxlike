@@ -104,7 +104,10 @@ impl AppState {
     pub fn bootstrap(data_dir: Option<&std::path::Path>) -> (Self, String) {
         let (base, source) = resolve_initial_base_url(data_dir);
         let state = Self::new(base);
-        *state.server_source.lock().unwrap_or_else(PoisonError::into_inner) = source.clone();
+        *state
+            .server_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = source.clone();
         (state, source)
     }
 
@@ -279,7 +282,6 @@ impl AppState {
     pub(crate) fn render_event(&self, env: &Envelope) -> serde_json::Value {
         render_event_with(env, &self.secret, None)
     }
-
 }
 
 #[cfg(test)]

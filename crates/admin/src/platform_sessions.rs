@@ -21,7 +21,7 @@
 //! `sessions` 表 INSERT 去绕过平台领域逻辑。
 
 use rusqlite::params;
-use wxlike_platform::{AccountSessions, Platform, SessionDevice, SessionPair, token_digest};
+use wxlike_platform::{token_digest, AccountSessions, Platform, SessionDevice, SessionPair};
 
 use crate::error::AdminError;
 use crate::read::now_ms;

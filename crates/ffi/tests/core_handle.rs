@@ -173,6 +173,9 @@ fn dispatch_success_poll_returns_result_frame() {
     assert_eq!(result["request_id"].as_str().unwrap(), request_id);
 
     let paths = server.hit_paths();
-    assert!(paths.iter().any(|p| p.contains("/api/me")), "实际命中：{paths:?}");
+    assert!(
+        paths.iter().any(|p| p.contains("/api/me")),
+        "实际命中：{paths:?}"
+    );
     handle.dispose();
 }
