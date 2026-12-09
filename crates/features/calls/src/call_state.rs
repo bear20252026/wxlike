@@ -272,6 +272,11 @@ impl CallSessionMachine {
         now_ms: u64,
         ring_timeout_ms: u64,
     ) -> Result<Transition, CallMachineError> {
+        if self.is_active() {
+            return Err(CallMachineError::AlreadyActive {
+                call_id: self.call_id.clone().unwrap_or_default(),
+            });
+        }
         if self.phase != CallPhase::Idle {
             return Err(self.illegal("start_outgoing"));
         }
@@ -361,9 +366,6 @@ impl CallSessionMachine {
         if self.role != Some(CallRole::Callee) {
             return Err(self.illegal("accept"));
         }
-        if self.phase != CallPhase::Ringing {
-            return Err(self.illegal("accept"));
-        }
         if let Some(winner) = &self.answered_device {
             if winner == &device {
                 return Ok(Transition {
@@ -377,6 +379,9 @@ impl CallSessionMachine {
             return Err(CallMachineError::AnsweredElsewhere {
                 by_device: winner.clone(),
             });
+        }
+        if self.phase != CallPhase::Ringing {
+            return Err(self.illegal("accept"));
         }
         self.answered_device = Some(device.clone());
         self.phase = CallPhase::Connecting;
