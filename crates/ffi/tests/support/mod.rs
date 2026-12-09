@@ -5,6 +5,11 @@
 //! 单线程 HTTP 服务，对所有请求回固定 200 JSON，并记录命中的请求行、请求头与
 //! 原始 body，供断言"请求真的发出去了 / 鉴权头在 / 分片字节与 sha256 头在"。
 
+// 共享测试辅助：core_handle / event_sink / client / round2_gaps 等集成测试目标
+// 各只用到其中一部分字段与方法；`cargo clippy --all-targets` 按目标分别做
+// dead-code 分析，会对未被当前目标引用的共享项误报，故在本测试辅助模块内统一允许。
+#![allow(dead_code)]
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
