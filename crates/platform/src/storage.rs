@@ -632,13 +632,43 @@ const REQUIRED_PG_OBJECTS: &str = include_str!("../tests/schema_snapshot.txt");
 /// 引擎自己的记账表：SQLite 有（M-01 的迁移版本表），PG 侧没有同名对象，
 /// 也不该有——PG 的迁移账本归 `pg-migration`/导入控制表管。启动校验与
 /// `pg_schema_parity` 守卫都必须跳过它，否则 PG profile 永远起不来。
-const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
+pub const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
+
+/// **本机态**表：只存在于用户设备（或同一台机器上多进程共享的同一个 SQLite
+/// 库），服务端 PG 侧没有、也不该有同名对象。它们是"本机才有意义"的状态，
+/// 不是要拷到服务端的数据面：
+///
+/// * `local_history_{cursor,message,retention}` —— 桌面端离线可读的消息副本、
+///   同步水位与保留期（`crates/message/src/local_history.rs` 明说不冒充服务端
+///   真相；服务端权威是 `mailbox`）；
+/// * `session_unread_flag` —— 本机手动未读基线，不回写服务端 `read_cursor`；
+/// * `session_local_delete` —— "仅本机删除"墓碑与恢复窗口（`session_manage.rs`；
+///   全端删除走 `conversation.deleted` 域事件，不落本表）；
+/// * `identity_qr_create_counter` —— 扫码建票限流的 60s 对齐桶，过期行由 GC
+///   删除（`crates/features/identity/src/qr_rate.rs`），属操作态而非用户数据。
+///
+/// 三处消费者必须给同一答案：启动期 schema 守卫（本文件）、
+/// `tests/pg_schema_parity.rs`、以及导入器的 `DEFAULT_SKIP`
+/// （`composition/data-import/wximport/plan.py`）。前两者共用本常量。
+pub const DEVICE_LOCAL_TABLES: &[&str] = &[
+    "identity_qr_create_counter",
+    "local_history_cursor",
+    "local_history_message",
+    "local_history_retention",
+    "session_local_delete",
+    "session_unread_flag",
+];
+
+/// 该对象是否需要在 PG 侧存在同名表/视图。
+fn needs_pg_counterpart(table: &str) -> bool {
+    !ENGINE_BOOKKEEPING_TABLES.contains(&table) && !DEVICE_LOCAL_TABLES.contains(&table)
+}
 
 fn required_pg_objects() -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for line in REQUIRED_PG_OBJECTS.lines() {
         if let Some((table, _column)) = line.split_once('.') {
-            if !table.is_empty() && !ENGINE_BOOKKEEPING_TABLES.contains(&table) {
+            if !table.is_empty() && needs_pg_counterpart(table) {
                 names.insert(table.to_string());
             }
         }
@@ -651,10 +681,7 @@ fn required_pg_columns() -> Vec<String> {
     for line in REQUIRED_PG_OBJECTS.lines() {
         if let Some((table, rest)) = line.split_once('.') {
             if let Some(column) = rest.split_whitespace().next() {
-                if !table.is_empty()
-                    && !column.is_empty()
-                    && !ENGINE_BOOKKEEPING_TABLES.contains(&table)
-                {
+                if !table.is_empty() && !column.is_empty() && needs_pg_counterpart(table) {
                     names.insert(format!("{table}.{column}"));
                 }
             }

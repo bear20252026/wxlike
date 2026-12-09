@@ -35,7 +35,10 @@ impl TrendsSource for UnavailableTrends {
 #[derive(Clone, Debug)]
 pub enum TrendsOutcome {
     /// 真实榜单。
-    Ready { terms: Vec<TrendTerm>, window_ms: i64 },
+    Ready {
+        terms: Vec<TrendTerm>,
+        window_ms: i64,
+    },
     /// 无真实源或源报错：明确 not_implemented + 原因，不返回空数组冒充榜单。
     Unavailable { reason: String },
 }
@@ -57,8 +60,13 @@ pub fn trends_or_unavailable(
         };
     }
     match source.top_terms(since_ms, limit) {
-        Ok(terms) => TrendsOutcome::Ready { terms, window_ms: since_ms },
-        Err(err) => TrendsOutcome::Unavailable { reason: format!("not_implemented: {err:#}") },
+        Ok(terms) => TrendsOutcome::Ready {
+            terms,
+            window_ms: since_ms,
+        },
+        Err(err) => TrendsOutcome::Unavailable {
+            reason: format!("not_implemented: {err:#}"),
+        },
     }
 }
 
@@ -81,14 +89,28 @@ mod tests {
 
     #[test]
     fn no_source_is_unavailable_not_fake() {
-        assert!(matches!(trends_or_unavailable(None, 1, 10), TrendsOutcome::Unavailable { .. }));
+        assert!(matches!(
+            trends_or_unavailable(None, 1, 10),
+            TrendsOutcome::Unavailable { .. }
+        ));
         let off = UnavailableTrends;
-        assert!(matches!(trends_or_unavailable(Some(&off), 1, 10), TrendsOutcome::Unavailable { .. }));
+        assert!(matches!(
+            trends_or_unavailable(Some(&off), 1, 10),
+            TrendsOutcome::Unavailable { .. }
+        ));
     }
 
     #[test]
     fn ready_source_passes_terms() {
-        let src = FakeSource { available: true, terms: vec![TrendTerm { term: "x".into(), score: 1, doc_count: 1, distinct_authors: 1 }] };
+        let src = FakeSource {
+            available: true,
+            terms: vec![TrendTerm {
+                term: "x".into(),
+                score: 1,
+                doc_count: 1,
+                distinct_authors: 1,
+            }],
+        };
         match trends_or_unavailable(Some(&src), 100, 10) {
             TrendsOutcome::Ready { terms, .. } => assert_eq!(terms.len(), 1),
             other => panic!("expected ready, got {other:?}"),

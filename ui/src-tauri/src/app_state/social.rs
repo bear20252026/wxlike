@@ -67,5 +67,4 @@ impl AppState {
         self.http()
             .expect_json("GET", &format!("/api/groups/{group_id}"), None)
     }
-
 }

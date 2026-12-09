@@ -64,16 +64,28 @@ fn ok_data<'a>(reply: &'a Value, what: &str) -> &'a Value {
 }
 
 fn error<'a>(reply: &'a Value, what: &str, want: &str) -> &'a Value {
-    assert_eq!(reply["ok"], json!(false), "{what} 必须失败，不许伪造成功：{reply}");
-    assert!(reply.get("data").is_none(), "{what} 失败时不许带 data：{reply}");
+    assert_eq!(
+        reply["ok"],
+        json!(false),
+        "{what} 必须失败，不许伪造成功：{reply}"
+    );
+    assert!(
+        reply.get("data").is_none(),
+        "{what} 失败时不许带 data：{reply}"
+    );
     let err = &reply["error"];
     assert_eq!(err["code"], json!(want), "{what} 的错误码不对：{reply}");
     err
 }
 
 fn register(state: &AppState, name: &str) -> String {
-    let reply = state.register(name, "pw").unwrap_or_else(|e| panic!("{name} 注册失败：{e}"));
-    reply["user_id"].as_str().unwrap_or_else(|| panic!("注册响应没有 user_id：{reply}")).to_string()
+    let reply = state
+        .register(name, "pw")
+        .unwrap_or_else(|e| panic!("{name} 注册失败：{e}"));
+    reply["user_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("注册响应没有 user_id：{reply}"))
+        .to_string()
 }
 
 fn signed_in(http: &str, name: &str) -> (MockApp, MockHandle, String) {
@@ -113,7 +125,10 @@ async fn unauthenticated_video_actions_never_touch_the_network() {
     let cases: Vec<(&str, Value)> = vec![
         ("video.meta", json!({"video_id": "v1"})),
         ("video.stats", json!({"video_id": "v1"})),
-        ("video.view", json!({"video_id": "v1", "viewer": "ui", "watched_ms": 1000})),
+        (
+            "video.view",
+            json!({"video_id": "v1", "viewer": "ui", "watched_ms": 1000}),
+        ),
         ("video.feed", json!({"mode": "hot"})),
         ("live.state", json!({"channel": "ch1"})),
         ("live.start", json!({"channel": "ch1", "recording": false})),
@@ -126,7 +141,10 @@ async fn unauthenticated_video_actions_never_touch_the_network() {
         let reply = call(&handle, action, params);
         let err = error(&reply, action, "UNAUTHENTICATED");
         assert!(
-            !err["message"].as_str().unwrap_or_default().contains("传输失败"),
+            !err["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("传输失败"),
             "{action} 必须没发出任何请求：{reply}"
         );
     }
@@ -156,26 +174,64 @@ async fn malformed_ids_are_refused_before_the_socket() {
 async fn live_control_plane_round_trip() {
     let (http, _quic, _platform) = stack().await;
     let (app, handle, _id) = signed_in(&http, "v_host");
-    let token = handle.state::<AppState>().auth_token().expect("登录后要有凭据");
+    let token = handle
+        .state::<AppState>()
+        .auth_token()
+        .expect("登录后要有凭据");
     let channel = make_live_channel(&http, &token);
 
     // start：{recording} → {session, ingest_url, ingest_token}。
-    let started = call_with(&handle, "live.start", json!({"channel": channel, "recording": true}), Some("live-start-1"));
+    let started = call_with(
+        &handle,
+        "live.start",
+        json!({"channel": channel, "recording": true}),
+        Some("live-start-1"),
+    );
     let data = ok_data(&started, "开播");
-    assert!(data["ingest_url"].as_str().unwrap_or_default().contains("/live/"), "{data}");
+    assert!(
+        data["ingest_url"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("/live/"),
+        "{data}"
+    );
 
     // state：开播后 live=true。
-    let state = ok_data(&call(&handle, "live.state", json!({"channel": channel})), "直播状态").clone();
+    let state = ok_data(
+        &call(&handle, "live.state", json!({"channel": channel})),
+        "直播状态",
+    )
+    .clone();
     assert_eq!(state["live"], json!(true), "开播后应是 live：{state}");
 
     // join / danmaku / leave。
-    ok_data(&call(&handle, "live.join", json!({"channel": channel})), "加入");
-    ok_data(&call(&handle, "live.danmaku", json!({"channel": channel, "text": "hello"})), "弹幕");
-    ok_data(&call(&handle, "live.leave", json!({"channel": channel})), "离开");
+    ok_data(
+        &call(&handle, "live.join", json!({"channel": channel})),
+        "加入",
+    );
+    ok_data(
+        &call(
+            &handle,
+            "live.danmaku",
+            json!({"channel": channel, "text": "hello"}),
+        ),
+        "弹幕",
+    );
+    ok_data(
+        &call(&handle, "live.leave", json!({"channel": channel})),
+        "离开",
+    );
 
     // stop：204 → {}。
-    ok_data(&call(&handle, "live.stop", json!({"channel": channel})), "停播");
-    let after = ok_data(&call(&handle, "live.state", json!({"channel": channel})), "停播后状态").clone();
+    ok_data(
+        &call(&handle, "live.stop", json!({"channel": channel})),
+        "停播",
+    );
+    let after = ok_data(
+        &call(&handle, "live.state", json!({"channel": channel})),
+        "停播后状态",
+    )
+    .clone();
     assert_eq!(after["live"], json!(false), "停播后应不是 live：{after}");
 
     let _ = app;
@@ -194,7 +250,11 @@ async fn video_read_paths_are_honest_on_empty_store() {
     // 如实报错不伪造成功（不编造观看数/不假装上报成功）。
     let stats = call(&handle, "video.stats", json!({"video_id": "v-read"}));
     error(&stats, "对不存在视频的统计", "VALIDATION");
-    let view = call(&handle, "video.view", json!({"video_id": "v-read", "viewer": "ui", "watched_ms": 1000}));
+    let view = call(
+        &handle,
+        "video.view",
+        json!({"video_id": "v-read", "viewer": "ui", "watched_ms": 1000}),
+    );
     error(&view, "对不存在视频的观看上报", "VALIDATION");
 
     let _ = app;
@@ -204,11 +264,17 @@ async fn video_read_paths_are_honest_on_empty_store() {
 async fn bearer_token_never_crosses_the_bridge() {
     let (http, _quic, _platform) = stack().await;
     let (app, handle, _id) = signed_in(&http, "v_tok");
-    let token = handle.state::<AppState>().auth_token().expect("登录后要有凭据");
+    let token = handle
+        .state::<AppState>()
+        .auth_token()
+        .expect("登录后要有凭据");
     assert!(!token.is_empty());
     let channel = make_live_channel(&http, &token);
 
-    ok_data(&call(&handle, "live.start", json!({"channel": channel})), "开播");
+    ok_data(
+        &call(&handle, "live.start", json!({"channel": channel})),
+        "开播",
+    );
     let seen = vec![
         call(&handle, "live.state", json!({"channel": channel})),
         call(&handle, "live.join", json!({"channel": channel})),
@@ -237,6 +303,9 @@ fn video_actions_are_advertised_in_the_catalog() {
         "live.leave",
         "live.danmaku",
     ] {
-        assert!(IMPLEMENTED_ACTIONS.contains(&action), "{action} 必须让 UI 能发现");
+        assert!(
+            IMPLEMENTED_ACTIONS.contains(&action),
+            "{action} 必须让 UI 能发现"
+        );
     }
 }

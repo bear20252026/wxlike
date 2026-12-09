@@ -38,17 +38,17 @@ use tantivy::query::{BooleanQuery, Occur, Query, TermQuery};
 use tantivy::schema::{IndexRecordOption, Schema, Value as _, STORED, STRING, TEXT};
 use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, Term};
 
+pub use content_provider::{
+    content_provider_for, ContentAuthorizer, ContentProjector, ContentProvider,
+    ContentSearchBackend, ContentSource, PortProvider,
+};
 pub use query::{NormalizedQuery, QueryError, TimeRange, DAY_MS, MAX_RANGE_SPAN_MS};
 pub use trends::{
     rank_trends, rank_trends_paged, utc_date_key, TrendDoc, TrendOptions, TrendRanking, TrendStats,
     TrendTerm,
 };
-pub use unified::{Candidate, Item, Page, Provider, ProviderResult, SearchError, SearchService};
-pub use content_provider::{
-    content_provider_for, ContentAuthorizer, ContentProvider, ContentProjector, ContentSearchBackend,
-    ContentSource, PortProvider,
-};
 pub use trends_source::{trends_or_unavailable, TrendsOutcome, TrendsSource, UnavailableTrends};
+pub use unified::{Candidate, Item, Page, Provider, ProviderResult, SearchError, SearchService};
 
 /// 命中：调用方拿它回权威存储取正文并做撤回/授权裁决。
 #[derive(Clone, Debug, PartialEq)]

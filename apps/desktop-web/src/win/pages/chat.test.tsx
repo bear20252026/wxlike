@@ -1,0 +1,258 @@
+/**
+ * win 新壳聊天页（ChatContent）会话驱动单测。
+ *
+ * 验收口径：
+ *  - 真实态（非 demo）标题只能来自 useConversation() 的服务端会话对象；
+ *    旧的硬编码群 ID 集合、标题查表函数与 fixture 群公告文案不得参与真实渲染；
+ *  - 真实群（conv.kind === "group"）出现群入口，成员面板走 relations.group.members；
+ *  - 真实单聊不出现任何群入口 / 公告条；
+ *  - 演示态（isDemoMode()）仍渲染 fixture 标题、公告与群入口，视觉基线不回归。
+ *
+ * 测试只经 win/service barrel + ChatContent；MembersPanel 真实分支直接用
+ * getWinCoreClient() 单例，这里用 vi.mock 把它接到同一个 fake core 上。
+ */
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { render, screen } from "@testing-library/react";
+import {
+  DesktopAppServiceProvider,
+  createAppService,
+  createCoreClient,
+  type CoreClient,
+  type DesktopAppService,
+} from "../service";
+import { createFakeCore, ok, fail, domainError, type FakeCore } from "../service/test-utils";
+import { __setDemoModeForTest } from "../demo";
+import { ToastProvider } from "../ui";
+import { ChatContent } from "./chat";
+
+/* MembersPanel 真实分支经 getWinCoreClient() 取 client；测试把它替换成 fake client。
+ * 变量名以 mock 开头，满足 vitest hoist 对 vi.mock 工厂的引用限制。 */
+const mockWinClient: { current: CoreClient | null } = { current: null };
+
+vi.mock("../service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../service")>();
+  return {
+    ...actual,
+    getWinCoreClient: () => mockWinClient.current ?? actual.getWinCoreClient(),
+  };
+});
+
+type RouteReq = { action_id: string; params?: unknown };
+
+function makeService(route?: (req: RouteReq) => unknown): {
+  fake: FakeCore;
+  service: DesktopAppService;
+} {
+  const fake = createFakeCore((req) => (route?.(req) ?? ok({})) as never);
+  const client = createCoreClient({ core: fake.handle });
+  const service = createAppService({
+    client,
+    now: () => 1_700_000_000_000,
+    uuid: () => "fixed-uuid-1",
+  });
+  mockWinClient.current = client;
+  return { fake, service };
+}
+
+function renderChat(service: DesktopAppService, ui: ReactNode) {
+  return render(
+    <DesktopAppServiceProvider service={service}>
+      <ToastProvider>{ui}</ToastProvider>
+    </DesktopAppServiceProvider>,
+  );
+}
+
+/** 真实态默认路由：会话列表空、消息分页空、已读/草稿等其余 action 成功。 */
+function defaultRoute(req: RouteReq) {
+  if (req.action_id === "messaging.conversations.list") {
+    return ok({ items: [] });
+  }
+  if (req.action_id === "messaging.messages.page") {
+    return ok({ items: [], next_cursor: null, has_more: false });
+  }
+  return ok({});
+}
+
+function serverConv(overrides: Partial<Record<string, unknown>> & { conv_id: string; kind: string; title: string }) {
+  return {
+    unread: 0,
+    pinned: false,
+    muted: false,
+    last_preview: "",
+    last_at_ms: "",
+    draft: "",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  __setDemoModeForTest(false);
+  window.location.hash = "#/chats/g1";
+});
+
+afterEach(() => {
+  __setDemoModeForTest(null);
+  mockWinClient.current = null;
+  vi.restoreAllMocks();
+});
+
+describe("ChatContent 真实态（非 demo）", () => {
+  it("群聊：标题取自服务端 conv.title，群入口出现，fixture 标题与公告不渲染", async () => {
+    const conv = serverConv({ conv_id: "g1", kind: "group", title: "服务端真实群名" });
+    const { service } = makeService((req) =>
+      req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
+    );
+    await service.conversation.list();
+
+    renderChat(service, <ChatContent chatId="g1" />);
+
+    // 标题只能是服务端会话对象的 title
+    expect(await screen.findByText("服务端真实群名")).toBeInTheDocument();
+
+    // 群相关入口按 conv.kind === "group" 出现
+    expect(screen.getByRole("button", { name: "聊天信息" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "语音通话" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更多" })).toBeInTheDocument();
+    expect(document.querySelector(".wx-c2-header-qr")).toBeInTheDocument();
+
+    // fixture 群标题 / 演示标题不得冒充真实标题
+    expect(screen.queryByText("妙手（CatPaw）用户交流群11（157）")).toBeNull();
+    expect(screen.queryByText("ClawBot AI")).toBeNull();
+    expect(screen.queryByText("WxLike 会话")).toBeNull();
+
+    // 真实态桥无群公告字段：公告条整体隐藏，不读 fixture 群公告常量
+    expect(screen.queryByText("CatPaw 用户交流群公告")).toBeNull();
+    expect(document.querySelector(".wx-c2-announce")).toBeNull();
+  });
+
+  it("单聊：标题取自 conv.title，不出现任何群入口与公告条", async () => {
+    const conv = serverConv({ conv_id: "d1", kind: "direct", title: "服务端单聊名" });
+    const { service } = makeService((req) =>
+      req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
+    );
+    await service.conversation.list();
+    window.location.hash = "#/chats/d1";
+
+    renderChat(service, <ChatContent chatId="d1" />);
+
+    expect(await screen.findByText("服务端单聊名")).toBeInTheDocument();
+
+    // 单聊不得出现群入口
+    expect(screen.queryByRole("button", { name: "聊天信息" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "语音通话" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
+    expect(document.querySelector(".wx-c2-header-qr")).toBeNull();
+
+    // 单聊走普通聊天设置入口
+    expect(screen.getByRole("button", { name: "聊天设置" })).toBeInTheDocument();
+
+    // 无公告条
+    expect(screen.queryByText("CatPaw 用户交流群公告")).toBeNull();
+    expect(document.querySelector(".wx-c2-announce")).toBeNull();
+  });
+
+  it("真实群打开成员面板：走 relations.group.members 并渲染服务端成员，不 fallback fixture", async () => {
+    const conv = serverConv({ conv_id: "g1", kind: "group", title: "服务端真实群名" });
+    const { fake, service } = makeService((req) => {
+      if (req.action_id === "messaging.conversations.list") return ok({ items: [conv] });
+      if (req.action_id === "relations.group.members") {
+        return ok({
+          group_id: "g1",
+          name: "桥返回群名",
+          my_role: "owner",
+          members: [
+            { user_id: "u1", name: "成员甲", role: "member" },
+            { user_id: "u2", name: "群主乙", role: "owner" },
+          ],
+        });
+      }
+      return defaultRoute(req);
+    });
+    await service.conversation.list();
+
+    renderChat(service, <ChatContent chatId="g1" panel="members" />);
+
+    // 真实请求返回的成员与群名
+    expect(await screen.findByText("成员甲")).toBeInTheDocument();
+    expect(screen.getByText("群主乙")).toBeInTheDocument();
+    expect(screen.getByText("桥返回群名")).toBeInTheDocument();
+
+    const memberCalls = fake.calls.filter((c) => c.action_id === "relations.group.members");
+    expect(memberCalls).toHaveLength(1);
+    expect(memberCalls[0].params).toMatchObject({ group_id: "g1" });
+
+    // 不得回退到演示态 fixture 成员
+    expect(screen.queryByText("妙手0…")).toBeNull();
+    expect(screen.queryByText("添加成员（演示态）")).toBeNull();
+  });
+
+  it("真实群成员请求失败：显示真实错误态与重试，不 fallback 到 fixture 成员", async () => {
+    const conv = serverConv({ conv_id: "g1", kind: "group", title: "服务端真实群名" });
+    const { service } = makeService((req) => {
+      if (req.action_id === "messaging.conversations.list") return ok({ items: [conv] });
+      if (req.action_id === "relations.group.members") {
+        return fail(domainError("FORBIDDEN", "无权限查看成员"));
+      }
+      return defaultRoute(req);
+    });
+    await service.conversation.list();
+
+    renderChat(service, <ChatContent chatId="g1" panel="members" />);
+
+    expect(await screen.findByText(/群成员加载失败/)).toBeInTheDocument();
+    expect(screen.getByText(/无权限查看成员/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+
+    // 失败时绝不渲染 fixture 成员列表
+    expect(screen.queryByText("妙手0…")).toBeNull();
+    expect(screen.queryByText("添加成员（演示态）")).toBeNull();
+  });
+
+  it("单聊即便手改 URL 带 panel=members，也不触发 relations.group.members", async () => {
+    const conv = serverConv({ conv_id: "d1", kind: "direct", title: "服务端单聊名" });
+    const { fake, service } = makeService((req) =>
+      req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
+    );
+    await service.conversation.list();
+    window.location.hash = "#/chats/d1?panel=members";
+
+    renderChat(service, <ChatContent chatId="d1" panel="members" />);
+
+    await screen.findByText("服务端单聊名");
+    expect(fake.calls.some((c) => c.action_id === "relations.group.members")).toBe(false);
+    expect(screen.queryByRole("complementary", { name: "群成员" })).toBeNull();
+  });
+});
+
+describe("ChatContent 演示态（isDemoMode）", () => {
+  it("c7 群聊仍渲染 fixture 标题、公告条与群入口，且不发真实 action", () => {
+    __setDemoModeForTest(true);
+    const { fake, service } = makeService(() => ok({}));
+
+    renderChat(service, <ChatContent chatId="c7" />);
+
+    expect(screen.getByText("妙手（CatPaw）用户交流群11（157）")).toBeInTheDocument();
+    expect(screen.getByText("CatPaw 用户交流群公告")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "聊天信息" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "语音通话" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更多" })).toBeInTheDocument();
+    expect(document.querySelector(".wx-c2-announce")).toBeInTheDocument();
+
+    // 演示态只渲染 fixture，不调任何真实 core action
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("c1 单聊保留 ClawBot AI 标题与 AI 角标，不渲染公告条", () => {
+    __setDemoModeForTest(true);
+    const { service } = makeService(() => ok({}));
+
+    renderChat(service, <ChatContent chatId="c1" />);
+
+    expect(screen.getByText("ClawBot AI")).toBeInTheDocument();
+    expect(document.querySelector(".wx-c2-header__ai")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "聊天设置" })).toBeInTheDocument();
+    expect(screen.queryByText("CatPaw 用户交流群公告")).toBeNull();
+    expect(document.querySelector(".wx-c2-announce")).toBeNull();
+  });
+});

@@ -275,7 +275,9 @@ fn migrate_session_columns(conn: &Connection) -> Result<()> {
     ];
     for (col, decl) in add {
         if !existing.iter().any(|c| c == col) {
-            conn.execute_batch(&format!("ALTER TABLE admin_sessions ADD COLUMN {col} {decl};"))?;
+            conn.execute_batch(&format!(
+                "ALTER TABLE admin_sessions ADD COLUMN {col} {decl};"
+            ))?;
         }
     }
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_as_sid ON admin_sessions(sid);")?;

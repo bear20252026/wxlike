@@ -168,7 +168,10 @@ pub(super) async fn assets(State(app): State<Shared>, AxPath(rest): AxPath<Strin
 }
 
 /// 未命中路由的兜底：`/api/*` 给 JSON 404；非 `/api` 回 SPA 入口。
-pub(super) async fn fallback(State(app): State<Shared>, request: axum::extract::Request) -> Response {
+pub(super) async fn fallback(
+    State(app): State<Shared>,
+    request: axum::extract::Request,
+) -> Response {
     let path = request.uri().path().to_string();
     if path == "/api" || path.starts_with("/api/") {
         return api_not_found(&path);

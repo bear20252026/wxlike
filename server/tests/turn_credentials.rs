@@ -101,13 +101,19 @@ async fn turn_credentials_are_short_lived_and_absent_without_secret() {
         expected_password(SECRET, refreshed_name)
     );
 
-    // 没配 secret：路由不挂载，桌面端据此走直连。
+    // 没配 secret：路由仍然挂载，鉴权通过后回 501 + 稳定码 TURN_NOT_CONFIGURED
+    // （`server/src/routes/dev.rs` 的 G09 契约；桌面端据此走直连，而不是把桥
+    // 拦在 404 上猜不出原因）。
     std::env::remove_var("WXLIKE_TURN_SECRET");
     let stack2 = start_stack(StackOptions::default()).await.unwrap();
     let http2 = format!("http://{}", stack2.http_addr);
     let (_, token2) = register(&http2, "turn_user2");
-    let (status, _) = get_credentials(&http2, Some(&token2));
-    assert_eq!(status, 404);
+    let (status, body2) = get_credentials(&http2, Some(&token2));
+    assert_eq!(status, 501);
+    assert_eq!(body2["error"], "TURN_NOT_CONFIGURED");
+    // 未登录仍然先 401：鉴权在"是否配置"之前。
+    let (anon_status, _) = get_credentials(&http2, None);
+    assert_eq!(anon_status, 401);
 
     // 配了 secret 但没配 URL：能签发，uris 为空，客户端同样降级。
     std::env::set_var("WXLIKE_TURN_SECRET", SECRET);

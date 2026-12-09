@@ -48,7 +48,9 @@ pub fn load(app: &AppHandle) -> Option<Bounds> {
 }
 
 pub fn save(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("main") else { return };
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
     let Ok(size) = win.inner_size() else { return };
     let maximized = win.is_maximized().unwrap_or(false);
     let (x, y) = if maximized {
@@ -71,7 +73,13 @@ pub fn save(app: &AppHandle) {
     } else {
         (size.width, size.height)
     };
-    let b = Bounds { x, y, w, h, maximized };
+    let b = Bounds {
+        x,
+        y,
+        w,
+        h,
+        maximized,
+    };
     if let Some(p) = state_path(app) {
         if let Some(dir) = p.parent() {
             let _ = fs::create_dir_all(dir);
@@ -84,7 +92,9 @@ pub fn save(app: &AppHandle) {
 
 /// 启动时恢复上次的尺寸/位置；屏幕不可用（拔了外接屏）就回中并夹到最小尺寸。
 pub fn restore(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("main") else { return };
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
     let Some(b) = load(app) else { return };
     let _ = win.set_size(tauri::PhysicalSize::new(b.w, b.h));
     let _ = win.set_position(tauri::PhysicalPosition::new(b.x, b.y));

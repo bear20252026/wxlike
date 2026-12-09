@@ -29,15 +29,23 @@ impl Content {
         if text.chars().count() > 500 {
             return Err(ContentError::BadInput("状态文案 ≤500 字".into()));
         }
-        let audience = p.get("audience").and_then(Value::as_str).unwrap_or("friends");
+        let audience = p
+            .get("audience")
+            .and_then(Value::as_str)
+            .unwrap_or("friends");
         if !STATUS_AUDIENCES.contains(&audience) {
             return Err(ContentError::BadInput(format!("非法受众: {audience}")));
         }
         let media_id = p.get("media_id").and_then(Value::as_str).unwrap_or("");
         if !media_id.is_empty() && !self.media.image_owned(viewer, media_id) {
-            return Err(ContentError::Forbidden("状态媒体必须是本人上传的图片".into()));
+            return Err(ContentError::Forbidden(
+                "状态媒体必须是本人上传的图片".into(),
+            ));
         }
-        let background = p.get("background_media_id").and_then(Value::as_str).unwrap_or("");
+        let background = p
+            .get("background_media_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if !background.is_empty() && !self.media.image_owned(viewer, background) {
             return Err(ContentError::Forbidden("背景图必须是本人上传".into()));
         }
@@ -62,7 +70,9 @@ impl Content {
         )?;
         tx.commit()?;
         self.events.emit("StatusChanged", json!({ "owner_id": viewer, "status_id": id, "state": "active", "expires_at": expires }));
-        Ok(json!({ "status_id": id, "id": id, "expires_at": expires, "audience": audience, "version": 1 }))
+        Ok(
+            json!({ "status_id": id, "id": id, "expires_at": expires, "audience": audience, "version": 1 }),
+        )
     }
 
     /// 状态列表：scope=mine 仅本人；friends（默认）好友/公开，读时授权且过滤过期。
@@ -80,7 +90,14 @@ impl Content {
         for row in rows {
             let s = row?;
             let owner = s["owner_id"].as_str().unwrap_or_default();
-            if scope == "mine" || status_visible(viewer, owner, s["audience"].as_str().unwrap_or_default(), &*self.relations) {
+            if scope == "mine"
+                || status_visible(
+                    viewer,
+                    owner,
+                    s["audience"].as_str().unwrap_or_default(),
+                    &*self.relations,
+                )
+            {
                 items.push(self.decorate_status(&conn, viewer, s)?);
             }
         }
@@ -98,7 +115,12 @@ impl Content {
             )
             .optional()?
             .ok_or_else(|| ContentError::NotFound("状态不存在或已过期".into()))?;
-        if !status_visible(viewer, s["owner_id"].as_str().unwrap_or_default(), s["audience"].as_str().unwrap_or_default(), &*self.relations) {
+        if !status_visible(
+            viewer,
+            s["owner_id"].as_str().unwrap_or_default(),
+            s["audience"].as_str().unwrap_or_default(),
+            &*self.relations,
+        ) {
             return Err(ContentError::NotFound("状态不存在".into()));
         }
         self.decorate_status(&conn, viewer, s)
@@ -108,17 +130,29 @@ impl Content {
     pub fn status_clear(&self, viewer: &str, status_id: &str) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let owner: String = tx.query_row("SELECT owner_id FROM statuses WHERE id=?1", params![status_id], |r| r.get(0))
-            .optional()?.ok_or_else(|| ContentError::NotFound("状态不存在".into()))?;
+        let owner: String = tx
+            .query_row(
+                "SELECT owner_id FROM statuses WHERE id=?1",
+                params![status_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("状态不存在".into()))?;
         if owner != viewer {
             return Err(ContentError::Forbidden("只能清除自己的状态".into()));
         }
         let now = self.now();
-        tx.execute("UPDATE statuses SET state='cleared', cleared_at=?1 WHERE id=?2", params![now, status_id])?;
+        tx.execute(
+            "UPDATE statuses SET state='cleared', cleared_at=?1 WHERE id=?2",
+            params![now, status_id],
+        )?;
         tx.execute("INSERT INTO status_audit(id,status_id,owner_id,action,reason,at_ms) VALUES(?1,?2,?3,'clear','manual',?4)",
             params![crate::new_id("aud"), status_id, viewer, now])?;
         tx.commit()?;
-        self.events.emit("StatusChanged", json!({ "owner_id": viewer, "status_id": status_id, "state": "cleared" }));
+        self.events.emit(
+            "StatusChanged",
+            json!({ "owner_id": viewer, "status_id": status_id, "state": "cleared" }),
+        );
         Ok(json!({ "cleared": true, "status_id": status_id }))
     }
 
@@ -129,7 +163,10 @@ impl Content {
         }
         let now = self.now();
         let conn = self.lock();
-        conn.execute("UPDATE status_background_drafts SET consumed=1 WHERE owner_id=?1 AND consumed=0", params![viewer])?;
+        conn.execute(
+            "UPDATE status_background_drafts SET consumed=1 WHERE owner_id=?1 AND consumed=0",
+            params![viewer],
+        )?;
         let id = crate::new_id("bgd");
         conn.execute(
             "INSERT INTO status_background_drafts(id,owner_id,media_id,created_at,consumed) VALUES(?1,?2,?3,?4,0)",
@@ -152,21 +189,43 @@ impl Content {
     /// 状态反应（唯一主键，幂等切换）。
     pub fn status_react(&self, viewer: &str, status_id: &str) -> Result<Value> {
         let conn = self.lock();
-        let exists = conn.query_row("SELECT 1 FROM statuses WHERE id=?1 AND state='active'", params![status_id], |_| Ok(()))
-            .optional()?.is_some();
+        let exists = conn
+            .query_row(
+                "SELECT 1 FROM statuses WHERE id=?1 AND state='active'",
+                params![status_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         if !exists {
             return Err(ContentError::NotFound("状态不存在".into()));
         }
-        let had = conn.query_row("SELECT 1 FROM status_reactions WHERE status_id=?1 AND user_id=?2", params![status_id, viewer], |_| Ok(()))
-            .optional()?.is_some();
+        let had = conn
+            .query_row(
+                "SELECT 1 FROM status_reactions WHERE status_id=?1 AND user_id=?2",
+                params![status_id, viewer],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         let active = if had {
-            conn.execute("DELETE FROM status_reactions WHERE status_id=?1 AND user_id=?2", params![status_id, viewer])?;
+            conn.execute(
+                "DELETE FROM status_reactions WHERE status_id=?1 AND user_id=?2",
+                params![status_id, viewer],
+            )?;
             false
         } else {
-            conn.execute("INSERT INTO status_reactions(status_id,user_id,created_at) VALUES(?1,?2,?3)", params![status_id, viewer, self.now()])?;
+            conn.execute(
+                "INSERT INTO status_reactions(status_id,user_id,created_at) VALUES(?1,?2,?3)",
+                params![status_id, viewer, self.now()],
+            )?;
             true
         };
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM status_reactions WHERE status_id=?1", params![status_id], |r| r.get(0))?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM status_reactions WHERE status_id=?1",
+            params![status_id],
+            |r| r.get(0),
+        )?;
         Ok(json!({ "active": active, "reaction_count": count }))
     }
 
@@ -178,13 +237,20 @@ impl Content {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let expired: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT id,owner_id FROM statuses WHERE state='active' AND expires_at<=?1")?;
-            let rows = stmt.query_map(params![now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut stmt = tx.prepare(
+                "SELECT id,owner_id FROM statuses WHERE state='active' AND expires_at<=?1",
+            )?;
+            let rows = stmt.query_map(params![now], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut swept = 0i64;
         for (sid, owner) in expired {
-            tx.execute("UPDATE statuses SET state='expired' WHERE id=?1", params![sid])?;
+            tx.execute(
+                "UPDATE statuses SET state='expired' WHERE id=?1",
+                params![sid],
+            )?;
             tx.execute(
                 "INSERT INTO status_audit(id,status_id,owner_id,action,reason,at_ms) VALUES(?1,?2,?3,'expire','ttl_24h',?4)",
                 params![crate::new_id("aud"), sid, owner, now],
@@ -197,11 +263,26 @@ impl Content {
         Ok(json!({ "swept": swept, "server_time": now }))
     }
 
-    fn decorate_status(&self, conn: &rusqlite::Connection, viewer: &str, mut s: Value) -> Result<Value> {
+    fn decorate_status(
+        &self,
+        conn: &rusqlite::Connection,
+        viewer: &str,
+        mut s: Value,
+    ) -> Result<Value> {
         let sid = s["id"].as_str().unwrap_or_default();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM status_reactions WHERE status_id=?1", params![sid], |r| r.get(0))?;
-        let my = conn.query_row("SELECT 1 FROM status_reactions WHERE status_id=?1 AND user_id=?2", params![sid, viewer], |_| Ok(()))
-            .optional()?.is_some();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM status_reactions WHERE status_id=?1",
+            params![sid],
+            |r| r.get(0),
+        )?;
+        let my = conn
+            .query_row(
+                "SELECT 1 FROM status_reactions WHERE status_id=?1 AND user_id=?2",
+                params![sid, viewer],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         s["reaction_count"] = json!(count);
         s["my_reacted"] = json!(my);
         Ok(s)

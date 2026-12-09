@@ -468,10 +468,7 @@ fn wire_aliases(id: &str, params: &Value) -> Value {
 /// 拒绝，不发 HTTP、不进 outbox 重试。
 fn validate_msg_send(params: &Value) -> Result<(), DomainError> {
     let kind = params.get("kind").and_then(Value::as_str).unwrap_or("");
-    let media_id = params
-        .get("media_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let media_id = params.get("media_id").and_then(Value::as_str).unwrap_or("");
     if kind.eq_ignore_ascii_case("image") && media_id.trim().is_empty() {
         return Err(DomainError::invalid_field(
             "media_id",
@@ -491,8 +488,9 @@ pub fn canonical_action(action: &ActionId) -> ActionId {
     match action.as_str() {
         // FFI 方法名 media_upload_begin 对应 catalog 的 media.upload.start；
         // 壳在 CoreHandle.dispatch 里可能直接发 begin/status 这两个口语名。
-        "media.upload.begin" => ActionId::parse("media.upload.start")
-            .unwrap_or_else(|_| action.clone()),
+        "media.upload.begin" => {
+            ActionId::parse("media.upload.start").unwrap_or_else(|_| action.clone())
+        }
         "media.upload.status" => {
             ActionId::parse("media.upload.get").unwrap_or_else(|_| action.clone())
         }
@@ -639,7 +637,9 @@ async fn upload_part(
     let upload_id = params
         .get("upload_id")
         .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::invalid_field("upload_id", "media.upload.part 缺少 upload_id"))?;
+        .ok_or_else(|| {
+            DomainError::invalid_field("upload_id", "media.upload.part 缺少 upload_id")
+        })?;
     if upload_id.is_empty()
         || !upload_id
             .bytes()

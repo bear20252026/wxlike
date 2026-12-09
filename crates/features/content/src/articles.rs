@@ -24,7 +24,11 @@ impl Content {
         }
         let conn = self.lock();
         if let Some(existing) = conn
-            .query_row("SELECT id,name,bio,created_at FROM publishers WHERE owner_id=?1", params![viewer], map_publisher)
+            .query_row(
+                "SELECT id,name,bio,created_at FROM publishers WHERE owner_id=?1",
+                params![viewer],
+                map_publisher,
+            )
             .optional()?
         {
             return Ok(existing);
@@ -35,7 +39,9 @@ impl Content {
             "INSERT INTO publishers(id,owner_id,name,bio,created_at) VALUES(?1,?2,?3,?4,?5)",
             params![id, viewer, name, bio, now],
         )?;
-        Ok(json!({ "publisher_id": id, "id": id, "owner_id": viewer, "name": name, "bio": bio, "created_at": now }))
+        Ok(
+            json!({ "publisher_id": id, "id": id, "owner_id": viewer, "name": name, "bio": bio, "created_at": now }),
+        )
     }
 
     pub fn publisher_list(&self, q: &str, limit: i64) -> Result<Value> {
@@ -54,16 +60,26 @@ impl Content {
 
     pub fn publisher_get(&self, publisher_id: &str) -> Result<Value> {
         let conn = self.lock();
-        conn.query_row("SELECT id,owner_id,name,bio,created_at FROM publishers WHERE id=?1", params![publisher_id], map_publisher)
-            .optional()?
-            .ok_or_else(|| ContentError::NotFound("发布者不存在".into()))
+        conn.query_row(
+            "SELECT id,owner_id,name,bio,created_at FROM publishers WHERE id=?1",
+            params![publisher_id],
+            map_publisher,
+        )
+        .optional()?
+        .ok_or_else(|| ContentError::NotFound("发布者不存在".into()))
     }
 
     /// 订阅（幂等）。
     pub fn publisher_follow(&self, viewer: &str, publisher_id: &str) -> Result<Value> {
         let conn = self.lock();
-        let exists = conn.query_row("SELECT 1 FROM publishers WHERE id=?1", params![publisher_id], |_| Ok(()))
-            .optional()?.is_some();
+        let exists = conn
+            .query_row(
+                "SELECT 1 FROM publishers WHERE id=?1",
+                params![publisher_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         if !exists {
             return Err(ContentError::NotFound("发布者不存在".into()));
         }
@@ -76,7 +92,10 @@ impl Content {
 
     pub fn publisher_unfollow(&self, viewer: &str, publisher_id: &str) -> Result<Value> {
         let conn = self.lock();
-        conn.execute("DELETE FROM publisher_follows WHERE publisher_id=?1 AND user_id=?2", params![publisher_id, viewer])?;
+        conn.execute(
+            "DELETE FROM publisher_follows WHERE publisher_id=?1 AND user_id=?2",
+            params![publisher_id, viewer],
+        )?;
         Ok(json!({ "followed": false, "publisher_id": publisher_id }))
     }
 
@@ -93,7 +112,14 @@ impl Content {
     }
 
     /// 创建文章（草稿/发布）。
-    pub fn article_create(&self, viewer: &str, publisher_id: Option<&str>, title: &str, doc: &Value, publish: bool) -> Result<Value> {
+    pub fn article_create(
+        &self,
+        viewer: &str,
+        publisher_id: Option<&str>,
+        title: &str,
+        doc: &Value,
+        publish: bool,
+    ) -> Result<Value> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 200 {
             return Err(ContentError::BadInput("标题必填且 ≤200 字".into()));
@@ -103,16 +129,26 @@ impl Content {
         let pid = match publisher_id {
             Some(pid) => pid.to_string(),
             None => conn
-                .query_row("SELECT id FROM publishers WHERE owner_id=?1", params![viewer], |r| r.get::<_, String>(0))
+                .query_row(
+                    "SELECT id FROM publishers WHERE owner_id=?1",
+                    params![viewer],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()?
                 .ok_or_else(|| ContentError::Forbidden("请先创建发布者".into()))?,
         };
-        let owner: String = conn.query_row("SELECT owner_id FROM publishers WHERE id=?1", params![pid], |r| r.get(0))?;
+        let owner: String = conn.query_row(
+            "SELECT owner_id FROM publishers WHERE id=?1",
+            params![pid],
+            |r| r.get(0),
+        )?;
         if owner != viewer {
             return Err(ContentError::Forbidden("只能在自己的发布者下发文".into()));
         }
         let now = self.now();
-        let seq: i64 = conn.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM articles", [], |r| r.get(0))?;
+        let seq: i64 = conn.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM articles", [], |r| {
+            r.get(0)
+        })?;
         let id = crate::new_id("art");
         let state = if publish { "published" } else { "draft" };
         let published_at = if publish { Some(now) } else { None };
@@ -137,7 +173,15 @@ impl Content {
     }
 
     /// 更新文章（乐观锁 + 版本历史）。
-    pub fn article_update(&self, viewer: &str, article_id: &str, title: &str, doc: &Value, expected_version: i64, publish: bool) -> Result<Value> {
+    pub fn article_update(
+        &self,
+        viewer: &str,
+        article_id: &str,
+        title: &str,
+        doc: &Value,
+        expected_version: i64,
+        publish: bool,
+    ) -> Result<Value> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 200 {
             return Err(ContentError::BadInput("标题必填且 ≤200 字".into()));
@@ -145,15 +189,21 @@ impl Content {
         let (clean_doc, body_html) = sanitize_article_doc(doc)?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let (author, cur_version, state): (String, i64, String) = tx.query_row(
-            "SELECT author_id,version,state FROM articles WHERE id=?1", params![article_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        ).optional()?.ok_or_else(|| ContentError::NotFound("文章不存在".into()))?;
+        let (author, cur_version, state): (String, i64, String) = tx
+            .query_row(
+                "SELECT author_id,version,state FROM articles WHERE id=?1",
+                params![article_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("文章不存在".into()))?;
         if author != viewer {
             return Err(ContentError::Forbidden("只能编辑自己的文章".into()));
         }
         if cur_version != expected_version {
-            return Err(ContentError::Conflict(format!("版本冲突：expected {expected_version}, current {cur_version}")));
+            return Err(ContentError::Conflict(format!(
+                "版本冲突：expected {expected_version}, current {cur_version}"
+            )));
         }
         let now = self.now();
         let new_version = cur_version + 1;
@@ -175,7 +225,9 @@ impl Content {
             )?;
         }
         tx.commit()?;
-        Ok(json!({ "article_id": article_id, "id": article_id, "version": new_version, "state": new_state }))
+        Ok(
+            json!({ "article_id": article_id, "id": article_id, "version": new_version, "state": new_state }),
+        )
     }
 
     /// 文章详情：未发布稿仅作者可见。
@@ -188,10 +240,23 @@ impl Content {
         if a["state"].as_str() == Some("draft") && a["author_id"].as_str() != Some(viewer) {
             return Err(ContentError::NotFound("文章不存在".into()));
         }
-        let wow: i64 = conn.query_row("SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind='wow'", params![article_id], |r| r.get(0))?;
-        let share: i64 = conn.query_row("SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind='share'", params![article_id], |r| r.get(0))?;
-        let fav: i64 = conn.query_row("SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind='favorite'", params![article_id], |r| r.get(0))?;
-        let mut my_stmt = conn.prepare("SELECT kind FROM article_reactions WHERE article_id=?1 AND user_id=?2")?;
+        let wow: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind='wow'",
+            params![article_id],
+            |r| r.get(0),
+        )?;
+        let share: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind='share'",
+            params![article_id],
+            |r| r.get(0),
+        )?;
+        let fav: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind='favorite'",
+            params![article_id],
+            |r| r.get(0),
+        )?;
+        let mut my_stmt =
+            conn.prepare("SELECT kind FROM article_reactions WHERE article_id=?1 AND user_id=?2")?;
         let my_rows = my_stmt.query_map(params![article_id, viewer], |r| r.get::<_, String>(0))?;
         let my: Vec<String> = my_rows.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut out = a;
@@ -203,12 +268,19 @@ impl Content {
     /// 推进个人已读（article_reads + 订阅 read_cursor）。
     pub fn article_read(&self, viewer: &str, article_id: &str) -> Result<Value> {
         let conn = self.lock();
-        let (pid, seq): (String, i64) = conn.query_row(
-            "SELECT publisher_id,seq FROM articles WHERE id=?1 AND state='published'", params![article_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?.ok_or_else(|| ContentError::NotFound("文章不存在或未发布".into()))?;
+        let (pid, seq): (String, i64) = conn
+            .query_row(
+                "SELECT publisher_id,seq FROM articles WHERE id=?1 AND state='published'",
+                params![article_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("文章不存在或未发布".into()))?;
         let now = self.now();
-        conn.execute("INSERT OR IGNORE INTO article_reads(article_id,user_id,read_at) VALUES(?1,?2,?3)", params![article_id, viewer, now])?;
+        conn.execute(
+            "INSERT OR IGNORE INTO article_reads(article_id,user_id,read_at) VALUES(?1,?2,?3)",
+            params![article_id, viewer, now],
+        )?;
         conn.execute(
             "INSERT INTO publisher_read_cursors(publisher_id,user_id,last_seq,updated_at) VALUES(?1,?2,?3,?4)
              ON CONFLICT(publisher_id,user_id) DO UPDATE SET last_seq=MAX(publisher_read_cursors.last_seq,excluded.last_seq), updated_at=excluded.updated_at",
@@ -220,28 +292,46 @@ impl Content {
     /// 反应（在看/分享/收藏）：三元组唯一，再点取消（幂等切换）。
     pub fn article_react(&self, viewer: &str, article_id: &str, kind: &str) -> Result<Value> {
         if !ARTICLE_REACTIONS.contains(&kind) {
-            return Err(ContentError::BadInput(format!("非法 reaction kind: {kind}")));
+            return Err(ContentError::BadInput(format!(
+                "非法 reaction kind: {kind}"
+            )));
         }
         let conn = self.lock();
-        let exists = conn.query_row(
-            "SELECT 1 FROM articles WHERE id=?1 AND state='published'", params![article_id], |_| Ok(()),
-        ).optional()?.is_some();
+        let exists = conn
+            .query_row(
+                "SELECT 1 FROM articles WHERE id=?1 AND state='published'",
+                params![article_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         if !exists {
             return Err(ContentError::NotFound("文章不存在或未发布".into()));
         }
-        let had = conn.query_row(
-            "SELECT 1 FROM article_reactions WHERE article_id=?1 AND user_id=?2 AND kind=?3",
-            params![article_id, viewer, kind], |_| Ok(()),
-        ).optional()?.is_some();
+        let had = conn
+            .query_row(
+                "SELECT 1 FROM article_reactions WHERE article_id=?1 AND user_id=?2 AND kind=?3",
+                params![article_id, viewer, kind],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         let active = if had {
-            conn.execute("DELETE FROM article_reactions WHERE article_id=?1 AND user_id=?2 AND kind=?3", params![article_id, viewer, kind])?;
+            conn.execute(
+                "DELETE FROM article_reactions WHERE article_id=?1 AND user_id=?2 AND kind=?3",
+                params![article_id, viewer, kind],
+            )?;
             false
         } else {
             conn.execute("INSERT INTO article_reactions(article_id,user_id,kind,created_at) VALUES(?1,?2,?3,?4)",
                 params![article_id, viewer, kind, self.now()])?;
             true
         };
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind=?2", params![article_id, kind], |r| r.get(0))?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM article_reactions WHERE article_id=?1 AND kind=?2",
+            params![article_id, kind],
+            |r| r.get(0),
+        )?;
         Ok(json!({ "kind": kind, "active": active, "count": count }))
     }
 
@@ -249,14 +339,29 @@ impl Content {
     pub fn article_delete(&self, viewer: &str, article_id: &str) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let author: String = tx.query_row("SELECT author_id FROM articles WHERE id=?1", params![article_id], |r| r.get(0))
-            .optional()?.ok_or_else(|| ContentError::NotFound("文章不存在".into()))?;
+        let author: String = tx
+            .query_row(
+                "SELECT author_id FROM articles WHERE id=?1",
+                params![article_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("文章不存在".into()))?;
         if author != viewer {
             return Err(ContentError::Forbidden("只能删除自己的文章".into()));
         }
-        tx.execute("UPDATE articles SET state='deleted',updated_at=?1 WHERE id=?2", params![self.now(), article_id])?;
-        tx.execute("DELETE FROM content_index WHERE kind='article' AND doc_id=?1", params![article_id])?;
-        tx.execute("DELETE FROM content_media_refs WHERE kind='article' AND ref_id=?1", params![article_id])?;
+        tx.execute(
+            "UPDATE articles SET state='deleted',updated_at=?1 WHERE id=?2",
+            params![self.now(), article_id],
+        )?;
+        tx.execute(
+            "DELETE FROM content_index WHERE kind='article' AND doc_id=?1",
+            params![article_id],
+        )?;
+        tx.execute(
+            "DELETE FROM content_media_refs WHERE kind='article' AND ref_id=?1",
+            params![article_id],
+        )?;
         self.favorites.revoke_object(&tx, "article", article_id)?;
         tx.commit()?;
         Ok(())
@@ -265,13 +370,18 @@ impl Content {
     /// 订阅未读数（read_cursor 服务端列，跨端共享）。
     pub fn publisher_unread(&self, viewer: &str, publisher_id: &str) -> Result<Value> {
         let conn = self.lock();
-        let cursor: i64 = conn.query_row(
-            "SELECT last_seq FROM publisher_read_cursors WHERE publisher_id=?1 AND user_id=?2",
-            params![publisher_id, viewer], |r| r.get(0),
-        ).optional()?.unwrap_or(0);
+        let cursor: i64 = conn
+            .query_row(
+                "SELECT last_seq FROM publisher_read_cursors WHERE publisher_id=?1 AND user_id=?2",
+                params![publisher_id, viewer],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
         let unread: i64 = conn.query_row(
             "SELECT COUNT(*) FROM articles WHERE publisher_id=?1 AND state='published' AND seq>?2",
-            params![publisher_id, cursor], |r| r.get(0),
+            params![publisher_id, cursor],
+            |r| r.get(0),
         )?;
         Ok(json!({ "publisher_id": publisher_id, "unread": unread, "read_cursor": cursor }))
     }
@@ -308,15 +418,23 @@ fn map_article_full(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn plain_text(doc: &Value) -> String {
-    doc.get("blocks").and_then(Value::as_array).map(|bs| {
-        bs.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ")
-    }).unwrap_or_default()
+    doc.get("blocks")
+        .and_then(Value::as_array)
+        .map(|bs| {
+            bs.iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
 }
 
 fn escape_like(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for c in input.chars() {
-        if matches!(c, '%' | '_' | '\\') { out.push('\\'); }
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
         out.push(c);
     }
     out

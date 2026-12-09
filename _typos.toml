@@ -41,6 +41,9 @@ onwer = "onwer"
 userr = "userr"
 # `fnd` 是 Tinode 的 `ModeCMeFnd`（friend 的缩写），协议常量。
 fnd = "fnd"
+# G07 附近位置授权的 UI 短名（opt-in 连写）：testid `g07-geo-optin` 与本地 busy
+# label `"optin"`；真实协议动作是 location.geo.opt_in、后端路由 /api/v1/nearby/opt-in。
+optin = "optin"
 
 [files]
 # 生成物与第三方镜像不参与检查

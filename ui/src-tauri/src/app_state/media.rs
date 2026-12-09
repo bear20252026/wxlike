@@ -107,5 +107,4 @@ impl AppState {
         self.update_profile(None, Some(&media_id), None)?;
         Ok(media_id)
     }
-
 }

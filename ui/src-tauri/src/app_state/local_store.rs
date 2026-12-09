@@ -155,5 +155,4 @@ impl AppState {
         *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
         Ok(())
     }
-
 }

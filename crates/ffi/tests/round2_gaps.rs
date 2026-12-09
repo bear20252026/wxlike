@@ -60,8 +60,7 @@ where
     while start.elapsed() < Duration::from_millis(timeout_ms) {
         let batch = handle.poll(200);
         if batch != "[]" {
-            let frames: Vec<serde_json::Value> =
-                serde_json::from_str(&batch).unwrap_or_default();
+            let frames: Vec<serde_json::Value> = serde_json::from_str(&batch).unwrap_or_default();
             if let Some(frame) = frames.into_iter().find(&predicate) {
                 return frame;
             }
@@ -140,9 +139,7 @@ fn msg_send_image_without_media_id_rejected_without_http() {
 /// 缺口②：media.upload.part 经 router 走二进制分片通道（PUT 原始字节）。
 #[test]
 fn media_upload_part_routed_over_loopback() {
-    let server = support::FakeHttp::start(
-        r#"{"upload_id":"up-1","offset":0,"complete":false}"#,
-    );
+    let server = support::FakeHttp::start(r#"{"upload_id":"up-1","offset":0,"complete":false}"#);
     let dir = tempfile::tempdir().expect("临时目录");
     let handle = open_with(&server.url(), dir.path());
 
@@ -164,7 +161,18 @@ fn media_upload_part_routed_over_loopback() {
         8_000,
     );
     assert_eq!(frame["status"], "ok", "{frame}");
-    assert_eq!(frame["data"]["upload_id"], "up-1");
+    // 帧里带上 `retry_reason`、回环命中路径与 outbox 行的 `last_error`：分片是写命令，
+    // HTTP 一旦被判成可重试错误就会被 outbox 收进队列、回 `{"queued":true,...}`
+    // 而不是分片回执（Windows CI 上出现过 data 里没有 upload_id 的形态）。
+    // 这三样合起来足以区分"请求根本没到达服务端"、"到了但回执形状不对"与
+    // "到了但客户端解码失败"。
+    assert_eq!(
+        frame["data"]["upload_id"],
+        "up-1",
+        "分片回执缺 upload_id：frame={frame}；命中路径={:?}；outbox={}",
+        server.hit_paths(),
+        handle.outbox_status().unwrap_or_else(|e| format!("<{e}>"))
+    );
 
     let part = server
         .requests()
@@ -208,9 +216,9 @@ fn outbox_status_flush_retry_drop_roundtrip() {
     let status = handle.outbox_status().expect("outbox_status");
     let records: Vec<serde_json::Value> = serde_json::from_str(&status).expect("JSON 数组");
     assert!(
-        records.iter().any(|r| {
-            r["idempotency_key"] == "idem-outbox-1" && r["action_id"] == "msg.send"
-        }),
+        records
+            .iter()
+            .any(|r| { r["idempotency_key"] == "idem-outbox-1" && r["action_id"] == "msg.send" }),
         "outbox_status 应含该记录：{status}"
     );
 

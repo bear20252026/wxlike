@@ -34,7 +34,11 @@ pub struct EngineStatus {
 }
 
 impl EngineStatus {
-    pub fn unavailable(engine: impl Into<String>, reason: impl Into<String>, endpoint: Option<String>) -> Self {
+    pub fn unavailable(
+        engine: impl Into<String>,
+        reason: impl Into<String>,
+        endpoint: Option<String>,
+    ) -> Self {
         Self {
             engine: engine.into(),
             available: false,
@@ -160,7 +164,9 @@ impl LiveKitSidecarAdapter {
     fn unavailable(&self) -> EngineError {
         let p = self.probe.probe();
         EngineError::Unavailable {
-            reason: p.detail.unwrap_or_else(|| "LiveKit sidecar 不可达".to_string()),
+            reason: p
+                .detail
+                .unwrap_or_else(|| "LiveKit sidecar 不可达".to_string()),
         }
     }
 }
@@ -183,7 +189,8 @@ impl RtcEnginePort for LiveKitSidecarAdapter {
         } else {
             EngineStatus::unavailable(
                 ENGINE_LIVEKIT,
-                p.detail.unwrap_or_else(|| "LiveKit sidecar 不可达".to_string()),
+                p.detail
+                    .unwrap_or_else(|| "LiveKit sidecar 不可达".to_string()),
                 p.endpoint,
             )
         }
@@ -197,7 +204,9 @@ impl RtcEnginePort for LiveKitSidecarAdapter {
         // 不返回 media_connected=true 的假句柄。
         let _ = req;
         Err(EngineError::NotImplemented {
-            reason: "LiveKit sidecar 已探活，但桌面端通话媒体/信令接线尚未实现（G09-01 待 R1/G10 接入）".into(),
+            reason:
+                "LiveKit sidecar 已探活，但桌面端通话媒体/信令接线尚未实现（G09-01 待 R1/G10 接入）"
+                    .into(),
         })
     }
 
@@ -272,23 +281,33 @@ impl RtcEnginePort for ColdStandbyStr0mAdapter {
     }
 
     fn accept(&self, _call_id: &str, _device: &str) -> Result<(), EngineError> {
-        Err(EngineError::ColdStandby("str0m 冷备引擎禁止接听在线通话".into()))
+        Err(EngineError::ColdStandby(
+            "str0m 冷备引擎禁止接听在线通话".into(),
+        ))
     }
 
     fn reject(&self, _call_id: &str) -> Result<(), EngineError> {
-        Err(EngineError::ColdStandby("str0m 冷备引擎不参与在线通话".into()))
+        Err(EngineError::ColdStandby(
+            "str0m 冷备引擎不参与在线通话".into(),
+        ))
     }
 
     fn end(&self, _call_id: &str) -> Result<(), EngineError> {
-        Err(EngineError::ColdStandby("str0m 冷备引擎不参与在线通话".into()))
+        Err(EngineError::ColdStandby(
+            "str0m 冷备引擎不参与在线通话".into(),
+        ))
     }
 
     fn set_muted(&self, _call_id: &str, _kind: MediaKind, _muted: bool) -> Result<(), EngineError> {
-        Err(EngineError::ColdStandby("str0m 冷备引擎不参与在线通话".into()))
+        Err(EngineError::ColdStandby(
+            "str0m 冷备引擎不参与在线通话".into(),
+        ))
     }
 
     fn list_tracks(&self, _call_id: &str) -> Result<Vec<TrackInfo>, EngineError> {
-        Err(EngineError::ColdStandby("str0m 冷备引擎不提供在线轨道".into()))
+        Err(EngineError::ColdStandby(
+            "str0m 冷备引擎不提供在线轨道".into(),
+        ))
     }
 }
 
@@ -301,7 +320,8 @@ pub fn select_engine(probe: &dyn SidecarProbe) -> EngineStatus {
     } else {
         EngineStatus::unavailable(
             ENGINE_LIVEKIT,
-            p.detail.unwrap_or_else(|| "LiveKit sidecar 不可达".to_string()),
+            p.detail
+                .unwrap_or_else(|| "LiveKit sidecar 不可达".to_string()),
             p.endpoint,
         )
     }
@@ -324,7 +344,10 @@ mod tests {
             caller_device: "dev".into(),
             video: false,
         };
-        assert!(matches!(engine.start_call(&req), Err(EngineError::Unavailable { .. })));
+        assert!(matches!(
+            engine.start_call(&req),
+            Err(EngineError::Unavailable { .. })
+        ));
         assert!(engine.list_tracks("c1").is_err());
     }
 
@@ -339,6 +362,9 @@ mod tests {
             caller_device: "dev".into(),
             video: false,
         };
-        assert!(matches!(engine.start_call(&req), Err(EngineError::ColdStandby(_))));
+        assert!(matches!(
+            engine.start_call(&req),
+            Err(EngineError::ColdStandby(_))
+        ));
     }
 }

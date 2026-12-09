@@ -119,7 +119,10 @@ mod tests {
             fn select(&self, _kind: DeviceKind, _id: &str) -> Result<MediaDevice, DevicePortError> {
                 Err(DevicePortError::DeviceUnavailable("x".into()))
             }
-            fn permission_state(&self, _kind: DeviceKind) -> Result<PermissionState, DevicePortError> {
+            fn permission_state(
+                &self,
+                _kind: DeviceKind,
+            ) -> Result<PermissionState, DevicePortError> {
                 Ok(PermissionState::Granted)
             }
         }

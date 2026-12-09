@@ -37,7 +37,9 @@ async fn p2_voice_file_sticker_roundtrip() {
 
     // voice: upload the "audio" then send the payload with a 40-bar waveform
     let audio: Vec<u8> = (0..512u32).map(|i| (i * 7 % 251) as u8).collect();
-    let up = alice.upload_media(audio, "audio/webm", None, Some(&conv), false).unwrap();
+    let up = alice
+        .upload_media(audio, "audio/webm", None, Some(&conv), false)
+        .unwrap();
     let audio_id = up["media_id"].as_str().unwrap().to_string();
     let waveform: Vec<u8> = (0..40u32).map(|i| (i * 5 % 100) as u8 + 1).collect();
     alice
@@ -122,7 +124,8 @@ async fn p2_voice_file_sticker_roundtrip() {
         .header("Authorization", &format!("Bearer {token}"))
         .call()
         .unwrap()
-        .body_mut().read_json()
+        .body_mut()
+        .read_json()
         .unwrap();
     let kinds: Vec<&str> = rows["messages"]
         .as_array()
@@ -172,7 +175,8 @@ async fn p2_avatar_wired_to_media_store() {
         .header("Authorization", &format!("Bearer {token}"))
         .call()
         .unwrap()
-        .body_mut().read_json()
+        .body_mut()
+        .read_json()
         .unwrap();
     assert_eq!(
         profile["avatar"], media_id,

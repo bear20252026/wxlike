@@ -21,10 +21,11 @@ use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 use crate::cache::Cache;
 use crate::error::{classify, WxlikeError};
 use crate::types::{
-    ChatMessage, FfiMediaBlob, FfiMediaUploadResult, FfiMediaUploadSession, FfiMediaUploadStatus,
-    FfiQrDecision, FfiQrExchangeResult, FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiSmsChallenge,
-    FfiUploadPartAck, ConversationList, ConversationRow, FlushReport, LiveInfo, LiveState,
-    MessagePage, OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo, UnreadState,
+    ChatMessage, ConversationList, ConversationRow, FfiMediaBlob, FfiMediaUploadResult,
+    FfiMediaUploadSession, FfiMediaUploadStatus, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
+    FfiQrScanResult, FfiQrTicket, FfiSmsChallenge, FfiUploadPartAck, FlushReport, LiveInfo,
+    LiveState, MessagePage, OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo,
+    UnreadState,
 };
 
 mod internal;
@@ -646,17 +647,16 @@ impl WxlikeClient {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
-            return Err(WxlikeError::invalid("upload_id 非法（只允许字母数字、`_`、`-`）"));
+            return Err(WxlikeError::invalid(
+                "upload_id 非法（只允许字母数字、`_`、`-`）",
+            ));
         }
         let reply = self
             .http()
             .expect_json("GET", &format!("/api/v1/uploads/{id}"), None)
             .map_err(|err| classify(&err))?;
         let status = reply["status"].as_str().unwrap_or_default().to_string();
-        let object_id = reply["object_id"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
+        let object_id = reply["object_id"].as_str().unwrap_or_default().to_string();
         let complete = status.eq_ignore_ascii_case("completed") || !object_id.is_empty();
         Ok(FfiMediaUploadStatus {
             upload_id: reply["upload_id"].as_str().unwrap_or(id).to_string(),
@@ -722,13 +722,7 @@ impl WxlikeClient {
         // 调用方幂等键作为 outbox task_id：入队即持久化，重试（含重启恢复）复用同一 id。
         // ON CONFLICT DO NOTHING：同一幂等键重复入队不会产生第二条队列行。
         self.outbox
-            .enqueue_with_id(
-                &idempotency_key,
-                &conv,
-                "image",
-                &params,
-                Self::now_ms(),
-            )
+            .enqueue_with_id(&idempotency_key, &conv, "image", &params, Self::now_ms())
             .map_err(|e| WxlikeError::unexpected(format!("enqueue image: {e}")))?;
         let task = OutboxTask {
             task_id: idempotency_key.clone(),
@@ -748,7 +742,11 @@ impl WxlikeClient {
     /// 注意：这是平台媒体挂载的旧路由；v1 对象读 `media.object.access`
     /// （`POST /api/v1/objects/{id}/access` 取签名 URL）是另一条路径，
     /// 后续若服务端只开放签名短链，需要在此切换或新增方法。
-    pub fn media_blob_get(&self, media_id: String, thumb: bool) -> Result<FfiMediaBlob, WxlikeError> {
+    pub fn media_blob_get(
+        &self,
+        media_id: String,
+        thumb: bool,
+    ) -> Result<FfiMediaBlob, WxlikeError> {
         if media_id.trim().is_empty() {
             return Err(WxlikeError::invalid("media_id 为空"));
         }
@@ -959,7 +957,10 @@ impl WxlikeClient {
             expires_at: reply["expires_at"].as_i64().unwrap_or(0),
             poll_interval_ms: reply["poll_interval_ms"].as_i64().unwrap_or(2000).max(200),
             verifier_required: reply["verifier_required"].as_bool().unwrap_or(true),
-            bind_endpoint: reply["bind_endpoint"].as_str().unwrap_or_default().to_string(),
+            bind_endpoint: reply["bind_endpoint"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
             raw_json: reply.to_string(),
         })
     }
@@ -1024,7 +1025,10 @@ impl WxlikeClient {
             .expect_json("POST", &path, Some(&body))
             .map_err(|err| classify(&err))?;
         Ok(FfiQrDecision {
-            ok: reply["bound"].as_bool().or_else(|| reply["ok"].as_bool()).unwrap_or(true),
+            ok: reply["bound"]
+                .as_bool()
+                .or_else(|| reply["ok"].as_bool())
+                .unwrap_or(true),
             already_bound: reply["already_bound"].as_bool().unwrap_or(false),
             raw_json: reply.to_string(),
         })
@@ -1042,7 +1046,10 @@ impl WxlikeClient {
             .expect_json("POST", QR_LOGIN_SCAN_PATH, Some(&body))
             .map_err(|err| classify(&err))?;
         Ok(FfiQrScanResult {
-            challenge_id: reply["challenge_id"].as_str().unwrap_or_default().to_string(),
+            challenge_id: reply["challenge_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
             platform: reply["platform"].as_str().unwrap_or_default().to_string(),
             label: reply["label"].as_str().unwrap_or_default().to_string(),
             ip_hint: reply["ip_hint"].as_str().unwrap_or_default().to_string(),
@@ -1082,11 +1089,7 @@ impl WxlikeClient {
     ///
     /// 状态串原样透传；409 `QR_ALREADY_CONSUMED`/`QR_NOT_CONFIRMED`、410 `QR_EXPIRED`、
     /// 401 `QR_VERIFIER_INVALID`、404 `QR_NOT_FOUND` 经 classify 上抛，Dart 按码分支。
-    pub fn qr_login_poll(
-        &self,
-        qr_id: String,
-        verifier: String,
-    ) -> Result<FfiQrPoll, WxlikeError> {
+    pub fn qr_login_poll(&self, qr_id: String, verifier: String) -> Result<FfiQrPoll, WxlikeError> {
         let id = qr_id.trim();
         if !valid_qr_id(id) {
             return Err(WxlikeError::invalid("qr_id 非法（1–128 位字母数字/_/-）"));
@@ -1152,13 +1155,19 @@ impl WxlikeClient {
             .expect_json("POST", &path, Some(&body))
             .map_err(|err| classify(&err))?;
 
-        let access_token = reply["access_token"].as_str().unwrap_or_default().to_string();
+        let access_token = reply["access_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         if access_token.is_empty() {
             return Err(WxlikeError::unexpected(
                 "qr_login_exchange 成功但未返回 access_token；不伪造登录态",
             ));
         }
-        let refresh_token = reply["refresh_token"].as_str().unwrap_or_default().to_string();
+        let refresh_token = reply["refresh_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let user_id = reply["user_id"].as_str().unwrap_or_default().to_string();
         let session = SessionInfo {
             user_id: user_id.clone(),
@@ -1198,7 +1207,8 @@ const QR_LOGIN_SCAN_PATH: &str = "/api/qr/login/scan";
 fn valid_qr_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && id.bytes()
+        && id
+            .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
@@ -1231,7 +1241,9 @@ const IDENTITY_RESEND_PATH: &str = "/api/v1/identity/login/resend";
 fn identity_data(reply: &Value) -> Result<Value, WxlikeError> {
     if reply.get("ok").and_then(Value::as_bool) == Some(false) {
         let code = reply["error"]["code"].as_str().unwrap_or("IDENTITY_ERROR");
-        let message = reply["error"]["message"].as_str().unwrap_or("identity 请求失败");
+        let message = reply["error"]["message"]
+            .as_str()
+            .unwrap_or("identity 请求失败");
         return Err(WxlikeError::unexpected(format!("{code}: {message}")));
     }
     Ok(reply
@@ -1296,7 +1308,9 @@ fn normalize_media_purpose(raw: &str) -> String {
         "audio" | "voice-message" | "voice_message" => "voice".to_string(),
         "video-message" | "video_message" => "video".to_string(),
         // 已是合法枚举值：原样返回
-        "attachment" | "avatar" | "sticker" | "voice" | "video" | "file" | "backup" | "derived" => p,
+        "attachment" | "avatar" | "sticker" | "voice" | "video" | "file" | "backup" | "derived" => {
+            p
+        }
         // 未知：不伪造，交给服务端校验并返回明确错误
         other => other.to_string(),
     }

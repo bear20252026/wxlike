@@ -458,6 +458,7 @@ fn missing_idempotency_key_fails_before_network() {
 
 /// 起一个捕获请求行与请求体的桩：固定回 200 + UploadProgress，
 /// 把每次 `(path, body)` 存进共享 Vec，供断言字节源是否真的到达 handler。
+#[allow(clippy::type_complexity)] // 测试桩返回值即该复杂类型；clippy 建议抽 alias，测试代码保持显式
 fn stub_capture_upload() -> (
     String,
     std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>,
@@ -485,7 +486,9 @@ fn stub_capture_upload() -> (
                     break;
                 }
             }
-            let Some(he) = header_end else { continue; };
+            let Some(he) = header_end else {
+                continue;
+            };
             let header = String::from_utf8_lossy(&buf[..he]);
             if header.to_ascii_lowercase().contains("expect: 100-continue") {
                 let _ = sock.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
@@ -516,7 +519,8 @@ fn stub_capture_upload() -> (
             }
             body.truncate(content_length);
             cap.lock().unwrap().push((path, body.clone()));
-            let resp_body = r#"{"upload_id":"up_1","offset":0,"declared_size":11,"complete":false}"#;
+            let resp_body =
+                r#"{"upload_id":"up_1","offset":0,"declared_size":11,"complete":false}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 resp_body.len(),
@@ -607,7 +611,10 @@ fn file_flag_dash_reads_piped_stdin_and_uploads_raw_bytes() {
         req_path.starts_with("/api/v1/uploads/up_1/chunks"),
         "{req_path}"
     );
-    assert_eq!(body, payload, "stdin 字节应原样作为请求体（经 base64 往返）");
+    assert_eq!(
+        body, payload,
+        "stdin 字节应原样作为请求体（经 base64 往返）"
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
     assert_eq!(v["status"], "ok");

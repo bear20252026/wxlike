@@ -16,12 +16,12 @@
 //!   `refresh::find_with`；吊销等价 `refresh::revoke_sid_with` + 平台 repo
 //!   `revoke_by_sid`），不改动平台/身份域源码。
 //!
-//! 边界：audience 不符由 handler 先用 [`Self::refresh_chain`] 只读预读拦截（平台
+//! 边界：audience 不符由 handler 先用 `Self::refresh_chain` 只读预读拦截（平台
 //! scoped 方法把 audience 不符与无效都归为 `Unauthorized`）；本适配器不自行拼
 //! `sessions` 表 INSERT 去绕过平台领域逻辑。
 
 use rusqlite::params;
-use wxlike_platform::{AccountSessions, Platform, SessionDevice, SessionPair, token_digest};
+use wxlike_platform::{token_digest, AccountSessions, Platform, SessionDevice, SessionPair};
 
 use crate::error::AdminError;
 use crate::read::now_ms;

@@ -1,7 +1,7 @@
 //! Local directory persistence for the mini-app catalog (G08-04).
 //!
 //! The in-memory catalog is the test/embedded default; the desktop host
-//! constructs [`Catalog::with_files`] against a per-user data directory and
+//! constructs [`super::Catalog::with_files`] against a per-user data directory and
 //! gets two durable JSON files:
 //!
 //! * `recents.json` — [`FileRecentStore`] implementing [`RecentStore`], sorted
@@ -14,7 +14,7 @@
 //!   allowing it after the process restarts.
 //!
 //! This is a local file store, not a database and not a network service; it
-//! works fully offline. Cross-device sync remains an optional [`RecentSync`].
+//! works fully offline. Cross-device sync remains an optional [`super::recent::RecentSync`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -26,7 +26,14 @@ use super::recent::{RecentEntry, RecentStore, SyncError};
 use super::CatalogError;
 
 /// Atomic JSON file write: temp file in the same directory, fsync, rename.
+///
+/// The fsync deliberately goes through a **write** handle: on Windows
+/// `FlushFileBuffers` on a read-only handle fails with `ERROR_ACCESS_DENIED`
+/// (`os error 5`), which used to make every catalog save fail there while the
+/// same code passed on Unix. Writing through the same handle avoids the reopen.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -37,8 +44,10 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .unwrap_or("catalog"),
         std::process::id()
     ));
-    fs::write(&tmp, bytes)?;
-    fs::File::open(&tmp).and_then(|f| f.sync_all())?;
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -57,8 +66,8 @@ impl FileRecentStore {
             if bytes.is_empty() {
                 BTreeMap::new()
             } else {
-                let entries: Vec<RecentEntry> = serde_json::from_slice(&bytes)
-                    .map_err(|e| SyncError::Store(e.to_string()))?;
+                let entries: Vec<RecentEntry> =
+                    serde_json::from_slice(&bytes).map_err(|e| SyncError::Store(e.to_string()))?;
                 entries
                     .into_iter()
                     .map(|entry| (entry.app_id.clone(), entry))
@@ -77,8 +86,8 @@ impl FileRecentStore {
                 .cmp(&a.last_used)
                 .then_with(|| a.app_id.cmp(&b.app_id))
         });
-        let bytes = serde_json::to_vec_pretty(&entries)
-            .map_err(|e| SyncError::Store(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(&entries).map_err(|e| SyncError::Store(e.to_string()))?;
         atomic_write(&self.path, &bytes).map_err(|e| SyncError::Store(e.to_string()))
     }
 }

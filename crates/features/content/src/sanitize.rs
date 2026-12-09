@@ -39,7 +39,9 @@ pub fn sanitize_article_doc(doc: &Value) -> Result<(Value, String)> {
         }
         // span 文本纯净化：拒绝 HTML 标签字面量（契约：<b> 等直接拒绝）。
         if text.contains('<') || text.contains('>') {
-            return Err(ContentError::BadInput("正文文本不允许 HTML 标签字面量".into()));
+            return Err(ContentError::BadInput(
+                "正文文本不允许 HTML 标签字面量".into(),
+            ));
         }
         let mut clean_block = json!({ "type": ty, "text": text });
         match ty {
@@ -49,7 +51,9 @@ pub fn sanitize_article_doc(doc: &Value) -> Result<(Value, String)> {
                     .and_then(Value::as_str)
                     .ok_or_else(|| ContentError::BadInput("link 块缺少 href".into()))?;
                 if !is_safe_url(href) {
-                    return Err(ContentError::BadInput(format!("链接仅允许 http/https：{href}")));
+                    return Err(ContentError::BadInput(format!(
+                        "链接仅允许 http/https：{href}"
+                    )));
                 }
                 clean_block["href"] = json!(href);
                 html.push_str(&format!(
@@ -119,6 +123,9 @@ mod tests {
         let (clean, html) = sanitize_article_doc(&doc).unwrap();
         assert!(html.contains("&amp;"));
         assert!(html.contains("https://example.com/a?b=1"));
-        assert!(clean["blocks"][2]["href"].as_str().unwrap().starts_with("https://"));
+        assert!(clean["blocks"][2]["href"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://"));
     }
 }

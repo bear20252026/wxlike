@@ -12,9 +12,9 @@ use std::path::Path;
 
 use wxlike_message::{
     BatchReport, ConversationCursor, ConversationFilter, ConversationPage, ConversationScope,
-    EphemeralSecretStore, LocalDeleteState, LocalHistoryPage, LocalHistoryRow, MergeReport,
-    MessageStore, PrefField, PurgeReport, RetentionPolicy, SecretChatService, SecretError,
-    SecretSessionStatus, SecretPolicy, HistorySearchPage, JumpWindow,
+    EphemeralSecretStore, HistorySearchPage, JumpWindow, LocalDeleteState, LocalHistoryPage,
+    LocalHistoryRow, MergeReport, MessageStore, PrefField, PurgeReport, RetentionPolicy,
+    SecretChatService, SecretError, SecretPolicy, SecretSessionStatus,
 };
 
 /// features 层错误：域错误透传，参数/未接入在本层归类。
@@ -70,7 +70,9 @@ impl ChatService {
         after_id: Option<i64>,
         limit: usize,
     ) -> FeatureResult<HistorySearchPage> {
-        Ok(self.store.local_history_search(conv_id, query, after_id, limit)?)
+        Ok(self
+            .store
+            .local_history_search(conv_id, query, after_id, limit)?)
     }
 
     pub fn history_jump(
@@ -80,7 +82,9 @@ impl ChatService {
         before: usize,
         after: usize,
     ) -> FeatureResult<JumpWindow> {
-        Ok(self.store.local_history_jump(conv_id, target_seq, before, after)?)
+        Ok(self
+            .store
+            .local_history_jump(conv_id, target_seq, before, after)?)
     }
 
     pub fn history_retention_get(&self, conv_id: &str) -> FeatureResult<RetentionPolicy> {
@@ -144,7 +148,8 @@ impl ChatService {
         field: PrefField,
         value: bool,
     ) -> FeatureResult<()> {
-        self.store.set_conversation_pref(user_id, conv_id, field, value)?;
+        self.store
+            .set_conversation_pref(user_id, conv_id, field, value)?;
         Ok(())
     }
 
@@ -225,9 +230,7 @@ impl ChatService {
         user_id: &str,
         conv_ids: &[String],
     ) -> FeatureResult<BatchReport> {
-        Ok(self
-            .store
-            .session_batch_restore_local(user_id, conv_ids)?)
+        Ok(self.store.session_batch_restore_local(user_id, conv_ids)?)
     }
 
     // ---- 秘密聊天 ----------------------------------------------------------

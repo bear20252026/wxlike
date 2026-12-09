@@ -198,8 +198,7 @@ impl MessageStore {
     ) -> Result<ConversationPage> {
         let limit = limit.clamp(1, MAX_PAGE) as i64;
         let now = wxlike_core::types::now_ms();
-        let (sql, args) =
-            list_page_query(user, scope, filter, after, limit, include_deleted, now)?;
+        let (sql, args) = list_page_query(user, scope, filter, after, limit, include_deleted, now)?;
         let c = self.c();
         let mut stmt = c.prepare(&sql)?;
         let mut items = stmt
@@ -579,7 +578,9 @@ fn list_args(
                 .map(|id| rusqlite::types::Value::Text(id.clone())),
         );
     }
-    args.push(rusqlite::types::Value::Integer(bool_to_int(include_deleted)));
+    args.push(rusqlite::types::Value::Integer(bool_to_int(
+        include_deleted,
+    )));
     args.push(rusqlite::types::Value::Integer(now_ms as i64));
     args
 }
@@ -636,7 +637,7 @@ fn row_to_conversation(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRo
     Ok(ConversationRow {
         conv_id: r.get(0)?,
         owner_type: r.get(1)?,
-        last_seq: last_seq,
+        last_seq,
         last_at_ms: r.get::<_, i64>(3)? as u64,
         last_sender: r.get(4)?,
         last_type: r.get(5)?,

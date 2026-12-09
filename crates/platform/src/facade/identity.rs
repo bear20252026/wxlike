@@ -198,13 +198,9 @@ impl AccountSessions for Platform {
         ttl_ms: u64,
         device: Option<&SessionDevice>,
     ) -> Result<SessionPair> {
-        let aud = wxlike_identity::Audience::parse(audience).ok_or_else(|| {
-            PlatformError::BadInput("audience must be \"user\" or \"admin\"")
-        })?;
-        let (device_id, device_name, ip) = device
-            .cloned()
-            .unwrap_or_default()
-            .normalized();
+        let aud = wxlike_identity::Audience::parse(audience)
+            .ok_or_else(|| PlatformError::BadInput("audience must be \"user\" or \"admin\""))?;
+        let (device_id, device_name, ip) = device.cloned().unwrap_or_default().normalized();
         // 复用既有平台会话签发（含注销/封禁闸门）与刷新链首枚签发；audience 透传，
         // user/admin 写各自的 sessions.audience 与 identity_refresh.audience。
         let access = Platform::create_session_for_device_audience(
@@ -234,9 +230,8 @@ impl AccountSessions for Platform {
         // admin 链不得在这里被旋转成 user 平台会话；未知令牌直接按无效处理。
         let audience = {
             let conn = self.db().lock()?;
-            let exec = wxlike_identity::sqlport::SqliteExec(&*conn);
-            wxlike_identity::refresh::find_with(&exec, refresh_token)?
-                .map(|row| row.audience)
+            let exec = wxlike_identity::sqlport::SqliteExec(&conn);
+            wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
         };
         let Some(audience) = audience else {
             return Err(PlatformError::Unauthorized);
@@ -247,8 +242,7 @@ impl AccountSessions for Platform {
         // 复用既有旋转链：条件 UPDATE 消费旧 refresh（一次性）、重放吊销整条链、
         // 过期/会话消失/临时认证拒绝，随后签发新平台 access 会话与新 refresh。
         let (rotated, access) = Platform::rotate_refresh(self, refresh_token, "")?;
-        let expires_at =
-            wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
+        let expires_at = wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
         Ok(SessionPair {
             access_token: access,
             refresh_token: rotated.refresh_token,
@@ -264,16 +258,14 @@ impl AccountSessions for Platform {
         refresh_token: &str,
         expected_audience: &str,
     ) -> Result<SessionPair> {
-        let expected = wxlike_identity::Audience::parse(expected_audience).ok_or_else(|| {
-            PlatformError::BadInput("audience must be \"user\" or \"admin\"")
-        })?;
+        let expected = wxlike_identity::Audience::parse(expected_audience)
+            .ok_or_else(|| PlatformError::BadInput("audience must be \"user\" or \"admin\""))?;
         // 预检链上真实 audience（只读，不消费）：不一致直接拒绝，避免误消费对方链。
         // audience 列在链生命周期内不可变，预检与旋转之间不存在被改写的窗口。
         let row_audience = {
             let conn = self.db().lock()?;
-            let exec = wxlike_identity::sqlport::SqliteExec(&*conn);
-            wxlike_identity::refresh::find_with(&exec, refresh_token)?
-                .map(|row| row.audience)
+            let exec = wxlike_identity::sqlport::SqliteExec(&conn);
+            wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
         };
         let Some(row_audience) = row_audience else {
             return Err(PlatformError::Unauthorized);
@@ -284,8 +276,7 @@ impl AccountSessions for Platform {
         // 复用同一套旋转链：条件 UPDATE 一次性消费、重放吊销整链、同 sid 续链；
         // domain 层按 rotated.audience 签新 access（admin 链 → admin access）。
         let (rotated, access) = Platform::rotate_refresh_audience(self, refresh_token, "")?;
-        let expires_at =
-            wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
+        let expires_at = wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
         Ok(SessionPair {
             access_token: access,
             refresh_token: rotated.refresh_token,

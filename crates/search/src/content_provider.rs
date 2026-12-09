@@ -59,7 +59,12 @@ impl PortProvider {
         authorizer: Arc<dyn ContentAuthorizer>,
         projector: Arc<dyn ContentProjector>,
     ) -> Self {
-        Self { kind: kind.into(), source, authorizer, projector }
+        Self {
+            kind: kind.into(),
+            source,
+            authorizer,
+            projector,
+        }
     }
 }
 
@@ -76,7 +81,8 @@ impl Provider for PortProvider {
         before_id: &str,
         limit: usize,
     ) -> ProviderResult<Vec<Candidate>> {
-        self.source.candidates(q, range, before_at, before_id, limit)
+        self.source
+            .candidates(q, range, before_at, before_id, limit)
     }
 
     fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool> {
@@ -141,10 +147,9 @@ impl ContentAuthorizer for ContentSearchBackend {
     fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool> {
         // 不可见（含不存在/已删/过期）一律 false；存储错误上抛为 Internal，
         // 不把 DB 故障伪装成"无权"。
-        Ok(self
-            .content
+        self.content
             .object_visible(viewer, &self.kind, doc_id)
-            .map_err(anyhow::Error::from)?)
+            .map_err(anyhow::Error::from)
     }
 }
 
@@ -190,10 +195,16 @@ mod tests {
     fn service_with_content() -> (Arc<Content>, SearchService) {
         let content = Arc::new(Content::in_memory().unwrap());
         content
-            .moment_publish("alice", &json!({"text":"rustlang alpha","visibility":"public"}))
+            .moment_publish(
+                "alice",
+                &json!({"text":"rustlang alpha","visibility":"public"}),
+            )
             .unwrap();
         content
-            .moment_publish("alice", &json!({"text":"secretterm private","visibility":"private"}))
+            .moment_publish(
+                "alice",
+                &json!({"text":"secretterm private","visibility":"private"}),
+            )
             .unwrap();
         let mut svc = SearchService::new(vec![]);
         svc.register_content(Arc::clone(&content));

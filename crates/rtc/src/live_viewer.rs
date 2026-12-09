@@ -73,7 +73,9 @@ impl WatchConfig {
         }
         let exp = attempt.saturating_sub(1);
         let factor = 1u64.checked_shl(exp.min(63)).unwrap_or(u64::MAX);
-        self.base_backoff_ms.saturating_mul(factor).min(self.max_backoff_ms)
+        self.base_backoff_ms
+            .saturating_mul(factor)
+            .min(self.max_backoff_ms)
     }
 }
 
@@ -193,7 +195,10 @@ impl WatchSession {
         require_gesture: bool,
     ) -> Result<(), WatchError> {
         if self.phase != WatchPhase::Idle && self.phase != WatchPhase::Ended {
-            return Err(WatchError::BadState(format!("watch 在 {:?} 阶段被调用", self.phase)));
+            return Err(WatchError::BadState(format!(
+                "watch 在 {:?} 阶段被调用",
+                self.phase
+            )));
         }
         self.stream_id = Some(stream_id.into());
         self.device = Some(device.into());
@@ -214,7 +219,10 @@ impl WatchSession {
     /// 用户手势（点击播放）后从 AwaitingGesture 进入 Connecting。
     pub fn user_gesture(&mut self) -> Result<(), WatchError> {
         if self.phase != WatchPhase::AwaitingGesture {
-            return Err(WatchError::BadState(format!("user_gesture 在 {:?} 阶段被调用", self.phase)));
+            return Err(WatchError::BadState(format!(
+                "user_gesture 在 {:?} 阶段被调用",
+                self.phase
+            )));
         }
         self.phase = WatchPhase::Connecting;
         Ok(())
@@ -225,7 +233,11 @@ impl WatchSession {
         match self.phase {
             WatchPhase::Connecting | WatchPhase::Reconnecting => self.phase = WatchPhase::Buffering,
             WatchPhase::Buffering => {}
-            other => return Err(WatchError::BadState(format!("media_buffering 在 {other:?} 阶段被调用"))),
+            other => {
+                return Err(WatchError::BadState(format!(
+                    "media_buffering 在 {other:?} 阶段被调用"
+                )))
+            }
         }
         Ok(())
     }
@@ -233,7 +245,10 @@ impl WatchSession {
     /// 媒体平面报告正在播放：Buffering → Playing。
     pub fn media_playing(&mut self, now_ms: u64) -> Result<(), WatchError> {
         if self.phase != WatchPhase::Buffering && self.phase != WatchPhase::Playing {
-            return Err(WatchError::BadState(format!("media_playing 在 {:?} 阶段被调用", self.phase)));
+            return Err(WatchError::BadState(format!(
+                "media_playing 在 {:?} 阶段被调用",
+                self.phase
+            )));
         }
         self.phase = WatchPhase::Playing;
         self.playing_at_ms = Some(now_ms);
@@ -262,7 +277,10 @@ impl WatchSession {
     /// 播放卡顿：Playing → Stalled（等待媒体恢复或网络丢失事件）。
     pub fn stalled(&mut self) -> Result<(), WatchError> {
         if self.phase != WatchPhase::Playing {
-            return Err(WatchError::BadState(format!("stalled 在 {:?} 阶段被调用", self.phase)));
+            return Err(WatchError::BadState(format!(
+                "stalled 在 {:?} 阶段被调用",
+                self.phase
+            )));
         }
         self.phase = WatchPhase::Stalled;
         Ok(())
@@ -270,8 +288,14 @@ impl WatchSession {
 
     /// 网络丢失/断流：进入 Reconnecting，attempt+1，设置宽限截止与退避计划。
     pub fn network_lost(&mut self, now_ms: u64) -> Result<ReconnectPlan, WatchError> {
-        if matches!(self.phase, WatchPhase::Ended | WatchPhase::Idle | WatchPhase::AwaitingGesture) {
-            return Err(WatchError::BadState(format!("network_lost 在 {:?} 阶段被调用", self.phase)));
+        if matches!(
+            self.phase,
+            WatchPhase::Ended | WatchPhase::Idle | WatchPhase::AwaitingGesture
+        ) {
+            return Err(WatchError::BadState(format!(
+                "network_lost 在 {:?} 阶段被调用",
+                self.phase
+            )));
         }
         self.attempt = self.attempt.saturating_add(1);
         if self.attempt > self.config.max_attempts {
@@ -288,13 +312,20 @@ impl WatchSession {
         self.phase = WatchPhase::Reconnecting;
         self.reconnect_deadline_ms = Some(now_ms.saturating_add(self.config.reconnect_grace_ms));
         let delay = self.config.next_backoff_ms(self.attempt);
-        Ok(ReconnectPlan { attempt: self.attempt, delay_ms: delay, exhausted: false })
+        Ok(ReconnectPlan {
+            attempt: self.attempt,
+            delay_ms: delay,
+            exhausted: false,
+        })
     }
 
     /// 重连成功（信令/订阅恢复）：Reconnecting → Buffering，必须重新缓冲，不直接 Playing。
     pub fn reconnect_succeeded(&mut self, now_ms: u64) -> Result<(), WatchError> {
         if self.phase != WatchPhase::Reconnecting {
-            return Err(WatchError::BadState(format!("reconnect_succeeded 在 {:?} 阶段被调用", self.phase)));
+            return Err(WatchError::BadState(format!(
+                "reconnect_succeeded 在 {:?} 阶段被调用",
+                self.phase
+            )));
         }
         self.generation = self.generation.saturating_add(1);
         self.phase = WatchPhase::Buffering;
@@ -305,18 +336,36 @@ impl WatchSession {
     }
 
     /// 单次重连失败：仍在宽限内则保持 Reconnecting 并给出下一次退避；超限则终态。
-    pub fn reconnect_failed(&mut self, now_ms: u64, reason: &str) -> Result<ReconnectPlan, WatchError> {
+    pub fn reconnect_failed(
+        &mut self,
+        now_ms: u64,
+        reason: &str,
+    ) -> Result<ReconnectPlan, WatchError> {
         if self.phase != WatchPhase::Reconnecting {
-            return Err(WatchError::BadState(format!("reconnect_failed 在 {:?} 阶段被调用", self.phase)));
+            return Err(WatchError::BadState(format!(
+                "reconnect_failed 在 {:?} 阶段被调用",
+                self.phase
+            )));
         }
         self.last_error = Some(reason.to_string());
         self.attempt = self.attempt.saturating_add(1);
         if self.attempt > self.config.max_attempts {
-            self.finish(WatchPhase::Ended, now_ms, Some(format!("重连耗尽：{reason}")));
-            return Err(WatchError::ReconnectExhausted { attempt: self.attempt, reason: reason.to_string() });
+            self.finish(
+                WatchPhase::Ended,
+                now_ms,
+                Some(format!("重连耗尽：{reason}")),
+            );
+            return Err(WatchError::ReconnectExhausted {
+                attempt: self.attempt,
+                reason: reason.to_string(),
+            });
         }
         let delay = self.config.next_backoff_ms(self.attempt);
-        Ok(ReconnectPlan { attempt: self.attempt, delay_ms: delay, exhausted: false })
+        Ok(ReconnectPlan {
+            attempt: self.attempt,
+            delay_ms: delay,
+            exhausted: false,
+        })
     }
 
     /// 定时器：重连宽限超时 → Ended(HostLost)。
@@ -324,7 +373,11 @@ impl WatchSession {
         if self.phase == WatchPhase::Reconnecting
             && self.reconnect_deadline_ms.is_some_and(|d| now_ms >= d)
         {
-            self.finish(WatchPhase::Ended, now_ms, Some("重连宽限超时，主播可能已断流".into()));
+            self.finish(
+                WatchPhase::Ended,
+                now_ms,
+                Some("重连宽限超时，主播可能已断流".into()),
+            );
             return Some(WatchError::Ended("重连宽限超时".into()));
         }
         None
@@ -367,7 +420,10 @@ mod tests {
         s.media_buffering().unwrap();
         assert_eq!(s.phase, WatchPhase::Buffering);
         let plane = UnimplementedLiveMediaPlane;
-        assert!(matches!(s.confirm_playing(&plane, 1100), Err(WatchError::MediaPlaneNotImplemented(_))));
+        assert!(matches!(
+            s.confirm_playing(&plane, 1100),
+            Err(WatchError::MediaPlaneNotImplemented(_))
+        ));
         assert_eq!(s.phase, WatchPhase::Buffering);
     }
 
@@ -378,10 +434,18 @@ mod tests {
         s.media_buffering().unwrap();
         struct FakePlane;
         impl LiveMediaPlane for FakePlane {
-            fn attach(&self, _: &str, _: &str) -> Result<(), WatchError> { Ok(()) }
-            fn play(&self, _: &str) -> Result<(), WatchError> { Ok(()) }
-            fn stop(&self, _: &str) -> Result<(), WatchError> { Ok(()) }
-            fn is_playing(&self, _: &str) -> bool { true }
+            fn attach(&self, _: &str, _: &str) -> Result<(), WatchError> {
+                Ok(())
+            }
+            fn play(&self, _: &str) -> Result<(), WatchError> {
+                Ok(())
+            }
+            fn stop(&self, _: &str) -> Result<(), WatchError> {
+                Ok(())
+            }
+            fn is_playing(&self, _: &str) -> bool {
+                true
+            }
         }
         s.confirm_playing(&FakePlane, 1200).unwrap();
         assert_eq!(s.phase, WatchPhase::Playing);

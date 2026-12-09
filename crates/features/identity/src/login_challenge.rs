@@ -435,7 +435,7 @@ fn consume_challenge_with<E: SqlExec + ?Sized>(exec: &E, id: &str, now: i64) -> 
 
 /// 作废一枚**尚未投递成功**的挑战（短信供应商发送失败时调用）。
 ///
-/// 与验证成功走的 [`consume_challenge_with`] 是同一条条件 UPDATE：把
+/// 与验证成功走的 `consume_challenge_with` 是同一条条件 UPDATE：把
 /// `consumed_at` 置上，使"已生成但没真正发到用户手机"的验证码无法再被校验。
 /// 幂等：挑战不存在、已消费或已过期都不报错（作废是 best-effort，真正的
 /// 投递错误由调用方原样上抛，不能被作废失败掩盖）。

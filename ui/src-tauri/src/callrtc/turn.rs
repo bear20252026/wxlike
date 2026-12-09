@@ -38,12 +38,16 @@ fn turn_credentials_url(base: &str) -> String {
 }
 
 /// 服务端 `GET /api/turn/credentials` 的响应语义：
-/// 200 → 凭据；404 → 没配 `WXLIKE_TURN_SECRET`，调用方走直连降级。
+/// * 200 → 凭据；
+/// * **501 + `error=TURN_NOT_CONFIGURED`** → 路由始终挂载但没配
+///   `WXLIKE_TURN_SECRET`（`server/src/routes/dev.rs` 的 G09 契约："缺凭据 → 501，
+///   而不是让桥拿到 404"），调用方走直连降级；
+/// * 404 → 兼容更早的服务端（那时未配置即不挂路由），同样走直连降级。
 fn parse_turn_credentials(
     status: u16,
     body: &serde_json::Value,
 ) -> Result<Option<TurnCredentials>, String> {
-    if status == 404 {
+    if status == 404 || (status == 501 && body["error"] == "TURN_NOT_CONFIGURED") {
         return Ok(None);
     }
     if !(200..300).contains(&status) {
@@ -180,9 +184,22 @@ mod tests {
 
     #[test]
     fn missing_turn_secret_degrades_to_direct() {
+        // 服务端现行契约：路由挂载但没配 secret → 501 + 稳定码 TURN_NOT_CONFIGURED。
+        assert!(
+            parse_turn_credentials(
+                501,
+                &serde_json::json!({"error": "TURN_NOT_CONFIGURED", "message": "..."})
+            )
+            .unwrap()
+            .is_none()
+        );
+        // 更早的服务端不挂路由，返回 404：同样降级，不算错误。
         assert!(parse_turn_credentials(404, &serde_json::Value::Null)
             .unwrap()
             .is_none());
+        // 其它 5xx 仍然如实报错，不能被当成"没配"吞掉。
+        assert!(parse_turn_credentials(500, &serde_json::json!({})).is_err());
+        assert!(parse_turn_credentials(501, &serde_json::json!({"error": "OTHER"})).is_err());
         let configured_without_uri = parse_turn_credentials(
             200,
             &serde_json::json!({

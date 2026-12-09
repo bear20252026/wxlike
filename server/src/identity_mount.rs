@@ -14,6 +14,12 @@
 //! 且轮换要求设备已有密钥行；在该装配补齐前，路由真实存在、先做鉴权与参数校验，
 //! 再诚实回 501 `KEY_ROTATION_NOT_CONFIGURED`，不伪造轮换成功。
 
+// axum `Response` 本体超过 clippy `result_large_err` 的 128 字节阈值；本模块的
+// 阻塞 DB 辅助函数/闭包以 `Result<_, Response>` 为既有错误形状，错误只在鉴权/坏输入
+// 冷路径构造（与 `mount_common.rs` 装箱理由一致）。模块级定向豁免该 lint，不影响其它
+// clippy 规则，也不改运行时类型/行为。
+#![allow(clippy::result_large_err)]
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -33,9 +39,7 @@ use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
 use wxlike_identity::sqlport::SqliteExec;
 use wxlike_identity::IdError;
 use wxlike_platform::{AccountSessions, PlatformState, SessionDevice};
-use wxlike_security::privacy::{
-    self, MapPrefs, NotifyKind, PrivacyPrefs, SearchKey, Viewer,
-};
+use wxlike_security::privacy::{self, MapPrefs, NotifyKind, PrivacyPrefs, SearchKey, Viewer};
 
 use crate::mount_common::{actor_of, err_response, parse_json};
 
@@ -125,11 +129,8 @@ fn spawn_qr_counter_sweeper(platform: PlatformState) {
                     return;
                 };
                 let exec = SqliteExec(&conn);
-                let _ = qr_rate::sweep_expired_with(
-                    &exec,
-                    now_ms(),
-                    qr_rate::QR_CREATE_SWEEP_LIMIT,
-                );
+                let _ =
+                    qr_rate::sweep_expired_with(&exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT);
             })
             .await;
             if let Err(join_err) = ran {
@@ -219,7 +220,10 @@ fn id_error_response(e: &IdError) -> Response {
 }
 
 fn require_str<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
-    payload.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+    payload
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
 }
 
 /// 契约 `default_cc`：`+` 后 1–3 位数字（`^\+[0-9]{1,3}$`）。
@@ -262,7 +266,10 @@ async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Respons
     let Some(phone) = require_str(&payload, "phone") else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    let purpose_raw = payload.get("purpose").and_then(|v| v.as_str()).unwrap_or("login");
+    let purpose_raw = payload
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .unwrap_or("login");
     let Some(purpose) = SmsPurpose::parse(purpose_raw) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
@@ -276,7 +283,10 @@ async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Respons
     if !valid_default_cc(default_cc) {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     }
-    let device_id = payload.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
+    let device_id = payload
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let ip = payload.get("ip").and_then(|v| v.as_str()).unwrap_or("");
     let phone = phone.to_string();
     let default_cc = default_cc.to_string();
@@ -316,10 +326,9 @@ async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Respons
                     StatusCode::TOO_MANY_REQUESTS,
                     "SMS_RATE_LIMITED",
                 )),
-                sms_channel::SmsSendError::Provider { .. } => Err(err_response(
-                    StatusCode::BAD_GATEWAY,
-                    "SMS_PROVIDER_ERROR",
-                )),
+                sms_channel::SmsSendError::Provider { .. } => {
+                    Err(err_response(StatusCode::BAD_GATEWAY, "SMS_PROVIDER_ERROR"))
+                }
             },
             Err(sms_channel::SmsIssueError::Challenge(e)) => Err(id_error_response(&e)),
         }
@@ -418,7 +427,10 @@ async fn login_resend(State(s): State<IdentityState>, body: Bytes) -> Response {
     let Some(challenge_id) = require_str(&payload, "challenge_id") else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    let purpose_raw = payload.get("purpose").and_then(|v| v.as_str()).unwrap_or("login");
+    let purpose_raw = payload
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .unwrap_or("login");
     if SmsPurpose::parse(purpose_raw).is_none() {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     }
@@ -446,10 +458,7 @@ async fn login_resend(State(s): State<IdentityState>, body: Bytes) -> Response {
         cooldown.insert(key, now);
     }
     // 本构建未接短信供应商：fail-closed 501（与 challenge 同口径）。
-    err_response(
-        StatusCode::NOT_IMPLEMENTED,
-        "SMS_CHANNEL_NOT_CONFIGURED",
-    )
+    err_response(StatusCode::NOT_IMPLEMENTED, "SMS_CHANNEL_NOT_CONFIGURED")
 }
 
 // ---------------------------------------------------------------------------
@@ -703,11 +712,7 @@ async fn qr_decide(
 
 /// `POST /api/qr/login/{id}/bind`（**公开**；发起端桌面尚未登录，凭建票一次性
 /// `secret` + 本地 PKCE `verifier` 证明持有票据，不要求 Bearer）。
-async fn qr_bind(
-    State(s): State<IdentityState>,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Response {
+async fn qr_bind(State(s): State<IdentityState>, Path(id): Path<String>, body: Bytes) -> Response {
     qr_bind_inner(&s, &id, &body).await
 }
 
@@ -741,7 +746,10 @@ async fn qr_bind_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
     let label = payload.get("label").and_then(|v| v.as_str()).unwrap_or("");
-    let ip_hint = payload.get("ip_hint").and_then(|v| v.as_str()).unwrap_or("");
+    let ip_hint = payload
+        .get("ip_hint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let id = id.to_string();
     let secret = secret.to_string();
     let verifier = verifier.to_string();
@@ -845,7 +853,11 @@ async fn qr_poll(
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(verifier) = q.get("verifier").map(String::as_str).filter(|v| !v.is_empty()) else {
+    let Some(verifier) = q
+        .get("verifier")
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+    else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
     let id = id.to_string();
@@ -902,13 +914,8 @@ async fn qr_exchange(
     // 闭包结束即提交/释放锁。
     let claim = match db_value(&s.platform, move |conn| {
         let exec = SqliteExec(conn);
-        match qr_login::consume_exchange_with_device(
-            &exec,
-            &id,
-            &verifier,
-            now_ms(),
-            Some(&device),
-        ) {
+        match qr_login::consume_exchange_with_device(&exec, &id, &verifier, now_ms(), Some(&device))
+        {
             Ok(claim) => Ok(json!({
                 "user_id": claim.user_id,
                 "device_id": claim.device_id,
@@ -1036,7 +1043,11 @@ async fn auth_refresh(State(s): State<IdentityState>, body: Bytes) -> Response {
 
 /// `POST /api/privacy/evaluate`（会话鉴权）：输入 viewer/prefs，输出可见性、
 /// 可搜索维度、陌生人消息、已读回执与通知判定。规则全部在 `wxlike-security::privacy`。
-async fn privacy_evaluate(State(s): State<IdentityState>, headers: HeaderMap, body: Bytes) -> Response {
+async fn privacy_evaluate(
+    State(s): State<IdentityState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let Some(_actor) = actor_of(&s.platform, &headers) else {
         return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
     };
@@ -1077,7 +1088,14 @@ async fn privacy_evaluate(State(s): State<IdentityState>, headers: HeaderMap, bo
     if let Some(obj) = prefs_v.as_object() {
         for (k, v) in obj {
             if let Some(b) = v.as_bool() {
-                map.insert(k.clone(), if b { "on".to_string() } else { "off".to_string() });
+                map.insert(
+                    k.clone(),
+                    if b {
+                        "on".to_string()
+                    } else {
+                        "off".to_string()
+                    },
+                );
             }
         }
     }

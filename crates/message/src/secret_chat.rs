@@ -134,7 +134,8 @@ impl SecretKeyAgreementPort for NotImplementedAgreement {
             conv_id: conv_id.to_string(),
             enabled: false,
             agreement: "unavailable".to_string(),
-            reason: "桌面桥尚未接入真实 E2EE 会话密钥协商通道；当前仅提供阅后即焚计时与策略标记".to_string(),
+            reason: "桌面桥尚未接入真实 E2EE 会话密钥协商通道；当前仅提供阅后即焚计时与策略标记"
+                .to_string(),
             ttl_ms: 0,
             policy: SecretPolicy::default(),
         })
@@ -202,7 +203,10 @@ impl SecretBurnRegistry {
             burn_at_ms: now_ms + ttl_ms,
             state: BurnState::Armed,
         };
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         entries.insert(burn_key(conv_id, msg_id), entry.clone());
         Ok(entry)
     }
@@ -210,7 +214,10 @@ impl SecretBurnRegistry {
     /// 到期扫描：把到期条目置为 Burning 并返回（调用方据此从内存消息库移除明文）。
     /// 已 Burning 的条目不重复返回。
     pub fn tick(&self, now_ms: u64) -> Vec<BurnEntry> {
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut due = Vec::new();
         for entry in entries.values_mut() {
             if entry.state == BurnState::Armed && entry.burn_at_ms <= now_ms {
@@ -223,13 +230,19 @@ impl SecretBurnRegistry {
 
     /// 确认销毁：从注册表移除并返回是否存在。
     pub fn confirm_destroyed(&self, conv_id: &str, msg_id: &str) -> bool {
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         entries.remove(&burn_key(conv_id, msg_id)).is_some()
     }
 
     /// 清空某会话的全部计时器（退出会话/禁用秘密聊天）。返回清除条数。
     pub fn clear_conv(&self, conv_id: &str) -> usize {
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = entries.len();
         entries.retain(|k, _| !k.starts_with(&format!("{conv_id}\u{1}")));
         before - entries.len()
@@ -237,7 +250,10 @@ impl SecretBurnRegistry {
 
     /// 退出应用：清空全部计时器。
     pub fn exit_clear(&self) -> usize {
-        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let n = entries.len();
         entries.clear();
         n
@@ -269,7 +285,7 @@ pub struct EphemeralSecretStore {
 }
 
 impl EphemeralSecretStore {
-    /// 放入一条秘密消息并武装计时（ttl_ms 合法区间同 [`SecretBurnRegistry::arm`]）。
+    /// 放入一条秘密消息并武装计时（ttl_ms 合法区间同 `SecretBurnRegistry::arm`）。
     pub fn put(
         &self,
         conv_id: &str,
@@ -431,8 +447,7 @@ impl SecretChatService {
         for id in &destroyed {
             self.burns.confirm_destroyed(
                 // 计时器 key 需要 conv_id；到期条目里有，逐个确认。
-                &due
-                    .iter()
+                due.iter()
                     .find(|e| &e.msg_id == id)
                     .map(|e| e.conv_id.as_str())
                     .unwrap_or(""),
@@ -497,13 +512,17 @@ mod tests {
     #[test]
     fn ephemeral_messages_are_dropped_on_expiry_and_exit() {
         let store = EphemeralSecretStore::default();
-        store.put("c-1", "m-1", "secret".to_string(), 1_000, 1_000).unwrap();
+        store
+            .put("c-1", "m-1", "secret".to_string(), 1_000, 1_000)
+            .unwrap();
         assert_eq!(store.len(), 1);
         let expired = store.expire(2_000);
         assert_eq!(expired, vec!["m-1"]);
         assert!(store.is_empty());
 
-        store.put("c-1", "m-2", "secret2".to_string(), 60_000, 1_000).unwrap();
+        store
+            .put("c-1", "m-2", "secret2".to_string(), 60_000, 1_000)
+            .unwrap();
         assert_eq!(store.exit_clear(), 1);
         assert!(store.is_empty());
     }

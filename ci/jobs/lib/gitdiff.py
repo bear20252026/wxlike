@@ -77,5 +77,59 @@ def added_line_text(root: Path, base: str, head: str, path: str) -> dict[int, st
     return rows
 
 
+def pure_reflow_lines(root: Path, base: str, head: str, path: str) -> set[int]:
+    """Added line numbers that belong to *formatting-only* hunks.
+
+    `cargo fmt` re-wraps code: a call that spanned seven lines becomes one, a
+    one-line match arm grows braces, trailing commas appear. Every such hunk is
+    a rewrite of code that already existed, so demanding fresh test coverage for
+    its "new" lines is a false positive — the executable behaviour is identical
+    to the base.
+
+    A hunk counts as formatting-only when the added and the removed text become
+    identical after dropping whitespace and the punctuation rustfmt is allowed to
+    add or remove (braces, commas, semicolons). Any real edit — a renamed
+    identifier, a new argument, a changed literal — keeps the two sides
+    different and stays in scope.
+    """
+    out = _git(root, "diff", "-U0", "--no-color", f"{base}...{head}", "--", path)
+    result: set[int] = set()
+    new_line = None
+    added: list[int] = []
+    removed_text: list[str] = []
+    added_text: list[str] = []
+
+    def flush() -> None:
+        if added and _normalise("".join(added_text)) == _normalise("".join(removed_text)):
+            result.update(added)
+        added.clear()
+        added_text.clear()
+        removed_text.clear()
+
+    for line in out.splitlines():
+        if line.startswith("@@"):
+            flush()
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            new_line = int(m.group(1)) if m else None
+            continue
+        if new_line is None:
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added.append(new_line)
+            added_text.append(line[1:])
+            new_line += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed_text.append(line[1:])
+        elif line.startswith(" "):
+            new_line += 1
+    flush()
+    return result
+
+
+def _normalise(text: str) -> str:
+    drop = set(" \t\r\n{},;")
+    return "".join(ch for ch in text if ch not in drop)
+
+
 def merge_base(root: Path, base: str, head: str) -> str:
     return _git(root, "merge-base", base, head).strip()

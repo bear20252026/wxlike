@@ -5,6 +5,11 @@
 //! 单线程 HTTP 服务，对所有请求回固定 200 JSON，并记录命中的请求行、请求头与
 //! 原始 body，供断言"请求真的发出去了 / 鉴权头在 / 分片字节与 sha256 头在"。
 
+// 共享测试辅助：core_handle / event_sink / client / round2_gaps 等集成测试目标
+// 各只用到其中一部分字段与方法；`cargo clippy --all-targets` 按目标分别做
+// dead-code 分析，会对未被当前目标引用的共享项误报，故在本测试辅助模块内统一允许。
+#![allow(dead_code)]
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +64,16 @@ impl FakeHttp {
                 while !stop_thread.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _peer)) => {
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            // Winsock 与 BSD 的差异：**accept 出来的 socket 继承监听
+                            // socket 的非阻塞位**（Windows），而 POSIX 不继承。监听
+                            // socket 为了能边等边看 stop 已经设成非阻塞，若不在这里
+                            // 显式改回阻塞，Windows 上第一次 `read` 就大概率拿到
+                            // WouldBlock，请求行被记成空串、body 根本没读，服务端提前
+                            // 回包并关闭 → 客户端写 body 撞 RST → 分片上传被判成可重试
+                            // 网络错误。UBUNTU/macOS 不继承，所以这个坑只在 Windows 上
+                            // 偶发（数据恰好已在内核缓冲时又能读到）。
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                             let mut buf = Vec::new();
                             let mut chunk = [0u8; 4096];
                             // 先读到头部结束。
@@ -88,6 +102,12 @@ impl FakeHttp {
                             let mut parts = request_line.split_whitespace();
                             let method = parts.next().unwrap_or("").to_string();
                             let path = parts.next().unwrap_or("").to_string();
+                            // 连请求行都没读到（对端连接后立刻关闭 / 读超时）：这不是
+                            // 一条请求，记下来只会让 hit_paths 出现空串、把真正的
+                            // "请求没到" 与 "到了但没解析" 混在一起。
+                            if method.is_empty() || path.is_empty() {
+                                continue;
+                            }
                             let mut headers = Vec::new();
                             let mut content_length = 0usize;
                             for line in lines {

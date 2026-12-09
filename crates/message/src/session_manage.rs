@@ -299,7 +299,11 @@ impl MessageStore {
     }
 
     /// 批量本地删除（可恢复窗口）。
-    pub fn session_batch_delete_local(&self, user: &str, conv_ids: &[String]) -> Result<BatchReport> {
+    pub fn session_batch_delete_local(
+        &self,
+        user: &str,
+        conv_ids: &[String],
+    ) -> Result<BatchReport> {
         let mut report = BatchReport::default();
         for conv_id in conv_ids {
             match self.session_delete_local(user, conv_id) {
@@ -311,7 +315,11 @@ impl MessageStore {
     }
 
     /// 批量恢复本地删除。
-    pub fn session_batch_restore_local(&self, user: &str, conv_ids: &[String]) -> Result<BatchReport> {
+    pub fn session_batch_restore_local(
+        &self,
+        user: &str,
+        conv_ids: &[String],
+    ) -> Result<BatchReport> {
         let mut report = BatchReport::default();
         for conv_id in conv_ids {
             match self.session_restore_local(user, conv_id) {

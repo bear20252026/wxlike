@@ -539,6 +539,9 @@ impl SessionsRepo for BackendSessionsRepo<'_> {
 
 /// 首枚刷新令牌（默认 user audience）：SQL 在 identity `refresh::issue_with`，
 /// 这里只做端口适配。
+// 生产门面走 `issue_refresh_audience`（可指定 user/admin）；本默认 audience 适配
+// 目前仅同文件测试调用，保留以维持端口对称，故对 lib 构建的 dead_code 定向豁免。
+#[allow(dead_code)]
 pub(in crate::domain) fn issue_refresh(
     conn: &StorageConnection<'_>,
     user_id: &str,

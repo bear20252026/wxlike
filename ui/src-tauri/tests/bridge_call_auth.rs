@@ -68,7 +68,11 @@ fn ok_data<'a>(reply: &'a Value, what: &str) -> &'a Value {
 }
 
 fn error<'a>(reply: &'a Value, what: &str, want: &str) -> &'a Value {
-    assert_eq!(reply["ok"], json!(false), "{what} 必须失败，不许伪造成功：{reply}");
+    assert_eq!(
+        reply["ok"],
+        json!(false),
+        "{what} 必须失败，不许伪造成功：{reply}"
+    );
     assert!(
         reply.get("data").is_none(),
         "{what} 失败时不许带 data 字段（UI 会把 null 当空载荷）：{reply}"
@@ -76,7 +80,11 @@ fn error<'a>(reply: &'a Value, what: &str, want: &str) -> &'a Value {
     let err = &reply["error"];
     assert_eq!(err["code"], json!(want), "{what} 的错误码不对：{reply}");
     assert!(
-        !err["message"].as_str().unwrap_or_default().trim().is_empty(),
+        !err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .is_empty(),
         "{what} 的失败要带上服务端说了什么：{reply}"
     );
     err
@@ -111,20 +119,32 @@ async fn unauthenticated_call_actions_never_touch_the_network() {
         ("call.start", json!({"conv": "c1"})),
         ("call.join", json!({"conv": "c1"})),
         ("call.leave", json!({"conv": "c1"})),
-        ("call.mute", json!({"conv": "c1", "track": "audio", "muted": true})),
-        ("call.mute_all", json!({"conv": "c1", "track": "audio", "muted": true})),
+        (
+            "call.mute",
+            json!({"conv": "c1", "track": "audio", "muted": true}),
+        ),
+        (
+            "call.mute_all",
+            json!({"conv": "c1", "track": "audio", "muted": true}),
+        ),
         ("call.lock", json!({"conv": "c1", "value": true})),
         ("call.record", json!({"conv": "c1", "value": true})),
         ("call.hand", json!({"conv": "c1", "value": true})),
         ("call.kick", json!({"conv": "c1", "target": "u_bob"})),
-        ("call.signal.post", json!({"conv": "c1", "signal": {"kind": "offer"}})),
+        (
+            "call.signal.post",
+            json!({"conv": "c1", "signal": {"kind": "offer"}}),
+        ),
         ("call.signal.take", json!({"conv": "c1"})),
     ];
     for (action, params) in cases {
         let reply = call(&handle, action, params);
         let err = error(&reply, action, "UNAUTHENTICATED");
         assert!(
-            !err["message"].as_str().unwrap_or_default().contains("传输失败"),
+            !err["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("传输失败"),
             "{action} 必须没发出任何请求（OFFLINE/传输失败都算发了）：{reply}"
         );
     }
@@ -138,22 +158,56 @@ async fn control_endpoints_204_are_honest_success() {
     let conv = wxlike_ui_lib::direct_conv_id(&alice_id, &bob_id);
 
     // start：空 body 合法（默认容量），服务端 204 → 桥读成 {}。
-    let started = call_with(&alice, "call.start", json!({"conv": conv}), Some("call-start-1"));
+    let started = call_with(
+        &alice,
+        "call.start",
+        json!({"conv": conv}),
+        Some("call-start-1"),
+    );
     ok_data(&started, "开房");
 
     // state：开房后 live=true。
-    let state = ok_data(&call(&alice, "call.state", json!({"conv": conv})), "通话状态").clone();
+    let state = ok_data(
+        &call(&alice, "call.state", json!({"conv": conv})),
+        "通话状态",
+    )
+    .clone();
     assert_eq!(state["conv_id"], json!(conv), "{state}");
     assert_eq!(state["live"], json!(true), "开房后应是 live：{state}");
 
     // bob join（204），随后 leave（204）。
-    ok_data(&call_with(&bob, "call.join", json!({"conv": conv}), Some("call-join-1")), "加入");
-    ok_data(&call_with(&bob, "call.leave", json!({"conv": conv}), Some("call-leave-1")), "离开");
+    ok_data(
+        &call_with(
+            &bob,
+            "call.join",
+            json!({"conv": conv}),
+            Some("call-join-1"),
+        ),
+        "加入",
+    );
+    ok_data(
+        &call_with(
+            &bob,
+            "call.leave",
+            json!({"conv": conv}),
+            Some("call-leave-1"),
+        ),
+        "离开",
+    );
 
     // lock / record / hand：{value} → 204。
-    ok_data(&call(&alice, "call.lock", json!({"conv": conv, "value": true})), "锁定");
-    ok_data(&call(&alice, "call.record", json!({"conv": conv, "value": true})), "录制");
-    ok_data(&call(&alice, "call.hand", json!({"conv": conv, "value": true})), "举手");
+    ok_data(
+        &call(&alice, "call.lock", json!({"conv": conv, "value": true})),
+        "锁定",
+    );
+    ok_data(
+        &call(&alice, "call.record", json!({"conv": conv, "value": true})),
+        "录制",
+    );
+    ok_data(
+        &call(&alice, "call.hand", json!({"conv": conv, "value": true})),
+        "举手",
+    );
 
     let _ = (alice_app, bob_app);
 }
@@ -177,20 +231,39 @@ async fn signal_post_and_take_round_trip() {
         "to": bob_id,
         "content": {"type": "invite", "sdp": {"sdp": "offer-sdp"}, "video": true},
     });
-    ok_data(&call(&alice, "call.signal.post", json!({"conv": conv, "signal": invite})), "投递信令");
+    ok_data(
+        &call(
+            &alice,
+            "call.signal.post",
+            json!({"conv": conv, "signal": invite}),
+        ),
+        "投递信令",
+    );
 
-    let taken = ok_data(&call(&bob, "call.signal.take", json!({"conv": conv})), "取信令").clone();
+    let taken = ok_data(
+        &call(&bob, "call.signal.take", json!({"conv": conv})),
+        "取信令",
+    )
+    .clone();
     let signals = taken["signals"].as_array().cloned().unwrap_or_default();
     assert!(
-        signals.iter().any(|s| s["content"]["type"] == json!("invite")),
+        signals
+            .iter()
+            .any(|s| s["content"]["type"] == json!("invite")),
         "bob 要取到 alice 投的 invite：{taken}"
     );
 
     // 再取一次：读即清，队列已空（不重复投递）。
-    let again = ok_data(&call(&bob, "call.signal.take", json!({"conv": conv})), "再取信令").clone();
+    let again = ok_data(
+        &call(&bob, "call.signal.take", json!({"conv": conv})),
+        "再取信令",
+    )
+    .clone();
     let empty = again["signals"].as_array().cloned().unwrap_or_default();
     assert!(
-        !empty.iter().any(|s| s["content"]["type"] == json!("invite")),
+        !empty
+            .iter()
+            .any(|s| s["content"]["type"] == json!("invite")),
         "读即清：同一条 invite 不该被取第二次：{again}"
     );
 
@@ -237,15 +310,25 @@ async fn bearer_token_never_crosses_the_bridge() {
     let seen = vec![
         call(&alice, "call.state", json!({"conv": conv})),
         call(&alice, "call.hand", json!({"conv": conv, "value": true})),
-        call(&alice, "call.signal.post", json!({"conv": conv, "signal": {"kind": "offer"}})),
+        call(
+            &alice,
+            "call.signal.post",
+            json!({"conv": conv, "signal": {"kind": "offer"}}),
+        ),
         call(&alice, "call.signal.take", json!({"conv": conv})),
         // 失败信封也不许把凭据回出去。
         call(&alice, "call.state", json!({"conv": "nope-not-here"})),
     ];
     for reply in seen {
         let text = reply.to_string();
-        assert!(!text.contains(&token), "凭据不许跨过桥（会直接进 webview）：{text}");
-        assert!(!text.contains("Bearer"), "桥不该把鉴权头本身回给 UI：{text}");
+        assert!(
+            !text.contains(&token),
+            "凭据不许跨过桥（会直接进 webview）：{text}"
+        );
+        assert!(
+            !text.contains("Bearer"),
+            "桥不该把鉴权头本身回给 UI：{text}"
+        );
     }
     let _ = alice_app;
 }

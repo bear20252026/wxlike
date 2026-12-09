@@ -80,9 +80,9 @@ impl CatalogError {
     /// never a silent no-op or a fallback launch.
     pub fn user_message(&self) -> String {
         match self {
-            CatalogError::Revoked(app_id) => format!(
-                "小程序 {app_id} 已被下架或撤销，无法启动；如已卸载，请在目录中重新安装"
-            ),
+            CatalogError::Revoked(app_id) => {
+                format!("小程序 {app_id} 已被下架或撤销，无法启动；如已卸载，请在目录中重新安装")
+            }
             CatalogError::NotInstalled(app_id) => {
                 format!("小程序 {app_id} 尚未安装，无法启动")
             }
@@ -154,10 +154,7 @@ impl Catalog {
     /// Build a catalog backed by a local per-user data directory. Recents and
     /// favorites/withdrawal tombstones survive restarts and work fully offline.
     /// The reviewed source still comes from the host (network or fixture).
-    pub fn with_files(
-        source: Box<dyn CatalogSource>,
-        dir: &Path,
-    ) -> Result<Self, CatalogError> {
+    pub fn with_files(source: Box<dyn CatalogSource>, dir: &Path) -> Result<Self, CatalogError> {
         std::fs::create_dir_all(dir).map_err(|e| CatalogError::Persistence(e.to_string()))?;
         let recents = FileRecentStore::open(dir.join("recents.json"))
             .map_err(|e| CatalogError::Persistence(e.to_string()))?;

@@ -1335,9 +1335,33 @@ class OldUiRetirementTest(unittest.TestCase):
 
     def _registered(self) -> list[str]:
         lib = (ROOT / "ui" / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
-        m = re.search(r"generate_handler!\[(.*?)\]", lib, re.S)
-        self.assertIsNotNone(m, "generate_handler 注册表不见了")
-        return [x.strip().split("::")[-1] for x in m.group(1).split(",") if x.strip()]
+        start = lib.find("generate_handler![")
+        self.assertGreaterEqual(start, 0, "generate_handler 注册表不见了")
+        open_bracket = lib.index("[", start)
+        # 平衡括号提取宏体：属性（如 #[cfg(...)]）自身也含 []，不能用非贪婪正则
+        # 匹配到第一个 ]，否则会在第一个 cfg 属性处截断、把注释/属性误当成命令名。
+        depth = 0
+        end = -1
+        for i in range(open_bracket, len(lib)):
+            if lib[i] == "[":
+                depth += 1
+            elif lib[i] == "]":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        self.assertGreater(end, open_bracket, "generate_handler 注册表括号不匹配")
+        body = lib[open_bracket + 1 : end]
+        # 去掉行/块注释与 #[...] 属性，只保留命令路径，再按逗号切分。
+        body = re.sub(r"//[^\n]*", "", body)
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        body = re.sub(r"#\[[^\]]*\]", "", body, flags=re.S)
+        names = []
+        for chunk in body.split(","):
+            chunk = chunk.strip()
+            if chunk:
+                names.append(chunk.split("::")[-1].strip())
+        return names
 
     def _readme(self) -> str:
         return (ROOT / "ui" / "README.md").read_text(encoding="utf-8")
@@ -1397,10 +1421,28 @@ class OldUiRetirementTest(unittest.TestCase):
         self.assertFalse((ROOT / "ui" / "dist-web").exists(), "ui/dist-web 必须删除")
         self.assertFalse((ROOT / "scripts" / "build-web.sh").exists(), "旧网页构建脚本必须删除")
 
+    # 显式、有界的宿主层原生平台命令例外：这些命令由 Tauri 注入 WebviewWindow /
+    # 平台 State 句柄并直接调用原生窗口/系统 API（见 ui/src-tauri/src/win.rs、mac.rs），
+    # 无法在不改窗口句柄注入与 capabilities 最小面设计的前提下收进 core_dispatch 的
+    # 纯 action 面。除此之外新增任何 raw IPC 命令都会让本测试失败；新增条目必须同步
+    # ui/README.md「命令面」与 OLD-UI-RETIREMENT 台账，并经 owner 签字。
+    NATIVE_PLATFORM_COMMANDS = {
+        "win_control",  # 自定义标题栏：置顶/最小化/最大化/关闭/全屏（需 WebviewWindow）
+        "win_state",    # 窗口状态查询（需 WebviewWindow）
+        "mac_prefs",            # macOS 偏好（仅 target_os=macos 编译，需 MacState）
+        "mac_set_appearance",   # macOS 外观
+        "mac_set_badge",        # macOS Dock 角标
+        "mac_focus_window",     # macOS 聚焦窗口
+    }
+
     def test_only_core_bridge_is_registered(self):
+        registered = self._registered()
+        core_bridge = ["core_dispatch", "core_subscribe", "core_capabilities"]
+        # 核心桥之外，只允许上面显式登记的宿主层原生平台命令；精确集合相等，
+        # 既不放过未登记的新 raw IPC，也不让例外集合静默膨胀。
         self.assertEqual(
-            self._registered(),
-            ["core_dispatch", "core_subscribe", "core_capabilities"],
+            sorted(registered),
+            sorted(core_bridge + list(self.NATIVE_PLATFORM_COMMANDS)),
         )
 
 

@@ -100,6 +100,7 @@ export const ACTIONS = [
   { id: "video.job.retry", capability: "write" },
   { id: "video.view.report", capability: "write" },
   { id: "media.upload.start", capability: "write" },
+  { id: "media.upload.part", capability: "write" },
   { id: "media.upload.complete", capability: "write" },
   { id: "media.upload.cancel", capability: "write" },
   { id: "media.object.access", capability: "write" },
@@ -157,6 +158,7 @@ export interface ActionParams {
   "video.job.retry": { job_id: string };
   "video.view.report": { video_id: string; viewer: string; watched_ms: number; position_ms?: number; completed?: boolean; session_id?: string };
   "media.upload.start": { purpose: string; name: string; size: number; mime: string; digest?: string };
+  "media.upload.part": { upload_id: string; offset: number; sha256?: string; data_base64?: string; file?: string };
   "media.upload.complete": { upload_id: string; digest?: string };
   "media.upload.cancel": { upload_id: string };
   "media.object.access": { object_id: string };

@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "ci" / "jobs"))
 
-from lib.gitdiff import GitError, added_line_text, changed_files  # noqa: E402
+from lib.gitdiff import GitError, added_line_text, changed_files, pure_reflow_lines  # noqa: E402
 from lib.paths import GlobSet, normalize  # noqa: E402
 
 
@@ -33,6 +33,10 @@ def instrumentable_lines(added: dict[int, str]) -> set[int]:
     把这些行算进“必须被覆盖的改动行”只会产生假失败：P3-11 拆层给每个
     handler 文件加了 `//!` 层说明，又把 `use crate::<f>::X` 改写成
     `use crate::domain::<f>::X`，于是这几个安全路径文件的“改动行”全是非代码行。
+
+    `mod` / `pub mod` / `extern crate` 同理：它们只做链接装配，不生成任何可
+    插桩语句（`cargo llvm-cov` 在这些行上没有记录），把它们算进覆盖率要求
+    只会逼人写“为 mod 声明补测试”这种空测试。
     """
     out: set[int] = set()
     in_use = False
@@ -43,6 +47,8 @@ def instrumentable_lines(added: dict[int, str]) -> set[int]:
                 in_use = False
             continue
         if not s or s.startswith(('//', '#[', '#!')):
+            continue
+        if s.startswith(('mod ', 'pub mod ', 'pub(crate) mod ', 'extern crate ')):
             continue
         if s.startswith(('use ', 'pub use ')):
             if not s.endswith(';'):
@@ -131,6 +137,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR cannot diff {path}: {err}", file=sys.stderr)
             return 1
         changed = instrumentable_lines(added)
+        # `cargo fmt` 只重排既有的代码（把七行的调用压成一行、给单行 match 臂补
+        # 花括号、补尾逗号）。这些“新增行”在 base 里就是同一段可执行代码，
+        # 要求本 PR 为它们重新拿覆盖率是假失败；真正改了标识符/字面量/参数的
+        # hunk 归一化后不会相等，仍会被要求覆盖。
+        reflow = pure_reflow_lines(args.root, args.base, args.head, path)
+        if reflow:
+            before = len(changed)
+            changed -= reflow
+            print(f"  {path}: {before - len(changed)} formatting-only line(s) ignored")
         if not changed:
             continue
         matched = match_lcov(coverage, path)

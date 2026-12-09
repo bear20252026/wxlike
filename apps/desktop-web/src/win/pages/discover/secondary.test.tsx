@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
-  const fakeClient: any = {
+  const fakeClient = {
     call: vi.fn(async (actionId: string, params?: Record<string, unknown>) => {
       h.calls.push({ id: actionId, params: params ?? {} });
       if (h.route) return h.route(actionId, params ?? {});

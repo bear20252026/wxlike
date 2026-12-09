@@ -80,7 +80,6 @@ impl AppState {
             run_outbox_pump(outbox, client_slot, local, secret, avalanche, app);
         });
     }
-
 }
 
 /// 重发泵的一轮任务：解码 → 本地限流 → 发送 → 落本地库。
@@ -136,7 +135,10 @@ fn persist_local_echo(
 }
 
 /// 把一条已渲染事件补进本地库（没有本地库时静默跳过）。
-pub(super) fn append_local_event(local: &Arc<Mutex<Option<LocalStore>>>, payload: &serde_json::Value) {
+pub(super) fn append_local_event(
+    local: &Arc<Mutex<Option<LocalStore>>>,
+    payload: &serde_json::Value,
+) {
     let guard = local.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(store) = guard.as_ref() {
         let _ = store.append(payload);

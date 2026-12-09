@@ -97,7 +97,12 @@ async fn call_invite(State(s): State<CallsState>, headers: HeaderMap, body: Byte
     };
     let has_peer = ["callee", "peer", "conversation_id", "conv_id"]
         .iter()
-        .any(|k| payload.get(*k).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()));
+        .any(|k| {
+            payload
+                .get(*k)
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| !v.is_empty())
+        });
     if !has_peer {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     }
@@ -111,7 +116,11 @@ async fn call_invite(State(s): State<CallsState>, headers: HeaderMap, body: Byte
     )
 }
 
-async fn call_state(State(s): State<CallsState>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+async fn call_state(
+    State(s): State<CallsState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     if !non_empty_id(&id) {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     }
@@ -184,9 +193,12 @@ async fn device_select(State(s): State<CallsState>, headers: HeaderMap, body: By
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    let has_device = ["device_id", "kind", "media_id"]
-        .iter()
-        .any(|k| payload.get(*k).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()));
+    let has_device = ["device_id", "kind", "media_id"].iter().any(|k| {
+        payload
+            .get(*k)
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| !v.is_empty())
+    });
     if !has_device {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     }
