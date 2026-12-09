@@ -1,7 +1,7 @@
 //! Local directory persistence for the mini-app catalog (G08-04).
 //!
 //! The in-memory catalog is the test/embedded default; the desktop host
-//! constructs [`Catalog::with_files`] against a per-user data directory and
+//! constructs [`super::Catalog::with_files`] against a per-user data directory and
 //! gets two durable JSON files:
 //!
 //! * `recents.json` — [`FileRecentStore`] implementing [`RecentStore`], sorted
@@ -14,7 +14,7 @@
 //!   allowing it after the process restarts.
 //!
 //! This is a local file store, not a database and not a network service; it
-//! works fully offline. Cross-device sync remains an optional [`RecentSync`].
+//! works fully offline. Cross-device sync remains an optional [`super::recent::RecentSync`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
