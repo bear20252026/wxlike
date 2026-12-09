@@ -166,7 +166,7 @@ fn every_sqlite_table_or_view_has_a_pg_object() {
 /// 豁免项必须真的还在快照里：表被删掉后忘了删豁免，比漏写 PG 迁移更难发现。
 #[test]
 fn bookkeeping_exemptions_still_exist_in_the_snapshot() {
-    for table in ENGINE_BOOKKEEPING_TABLES {
+    for table in ENGINE_BOOKKEEPING_TABLES.iter().chain(DEVICE_LOCAL_TABLES) {
         let prefix = format!("{table}.");
         assert!(
             SQLITE_SNAPSHOT
