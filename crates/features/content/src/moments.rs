@@ -211,9 +211,9 @@ impl Content {
             last_at = Some(created);
             if moment_visible(
                 viewer,
-                &m["author_id"].as_str().unwrap_or_default(),
-                &m["visibility"].as_str().unwrap_or_default(),
-                &m["audience_group"].as_str().unwrap_or_default(),
+                m["author_id"].as_str().unwrap_or_default(),
+                m["visibility"].as_str().unwrap_or_default(),
+                m["audience_group"].as_str().unwrap_or_default(),
                 &*self.relations,
             ) {
                 items.push(m);
