@@ -139,6 +139,11 @@ pub struct CoreState {
     secrets_runtime: Mutex<Option<SecretsBackend>>,
     /// Windows 密钥文件 ACL 收紧结果（None=非 Windows 或尚未尝试；Some 为真实执行结果）。
     secrets_acl: Mutex<Option<SecretsAclStatus>>,
+    /// `messaging.send` 进程内幂等去重缓存（契约 §4.2）：同 key 重发直接返回首次结果，
+    /// 不二次发送、不二次 emit `message.created`；只缓存成功 / `LOCAL_QUEUED`，错误不缓存。
+    send_dedupe: Mutex<SendDedupeCache>,
+    /// 进行中占位完成/失败时唤醒等待同一 key 的并发请求（合并并发发送）。
+    send_dedupe_cv: Condvar,
 }
 
 /// Windows 密钥文件 DACL 收紧（icacls）的真实执行结果，供 capabilities notes 如实反映。
@@ -190,6 +195,40 @@ struct EventJournal {
     resumed: HashMap<String, u64>,
 }
 
+/// `messaging.send` 的进程内幂等去重缓存（契约 §4.2）。
+///
+/// 只在内存：跨进程重启后缓存丢失，重启后的同 key 重发只能依赖服务端自身去重
+/// （服务端是否具备由服务端实现决定，本桥不保证）。
+struct SendDedupeCache {
+    /// key = `(conv_id, 幂等键或 client_msg_id)`；值为已完成结果或进行中占位。
+    entries: HashMap<SendDedupeKey, SendDedupeEntry>,
+}
+
+/// 去重缓存键：会话 + 幂等令牌（请求级 idempotency_key 优先，缺省退回 client_msg_id）。
+type SendDedupeKey = (String, String);
+
+#[derive(Clone)]
+enum SendDedupeEntry {
+    /// 首次发送已完成且可复用：完整返回值 + 完成时间（TTL）/最近取用时间（LRU）。
+    Done {
+        value: Value,
+        at_ms: u64,
+        last_used_ms: u64,
+    },
+    /// 首个请求正在锁外执行网络发送；并发同 key 请求等待它，不重复发出。
+    InFlight { started_at_ms: u64 },
+}
+
+/// `send_dedupe_begin` 的裁决结果。
+enum SendDedupeBegin {
+    /// 本调用成为发送者：发送结束后必须调用 `send_dedupe_complete`/`send_dedupe_abort`。
+    Leader,
+    /// 命中新鲜的已完成缓存，直接返回该值。
+    Cached(Value),
+    /// 同 key 已有进行中的发送，调用方应 `send_dedupe_wait` 等待。
+    InFlight,
+}
+
 impl CoreState {
     pub fn new() -> Self {
         Self {
@@ -207,6 +246,10 @@ impl CoreState {
             persist_failures: AtomicU64::new(0),
             secrets_runtime: Mutex::new(None),
             secrets_acl: Mutex::new(None),
+            send_dedupe: Mutex::new(SendDedupeCache {
+                entries: HashMap::new(),
+            }),
+            send_dedupe_cv: Condvar::new(),
         }
     }
 
@@ -271,6 +314,158 @@ impl CoreState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    // ---- messaging.send 幂等去重（契约 §4.2）----
+
+    /// 去重入口：有 key 时按 key 合并/缓存，无 key 时直接执行 `run`（保持原行为）。
+    ///
+    /// 锁只在查/写缓存的短临界区内持有；`run`（网络发送 + emit）在锁外执行，
+    /// 绝不跨阻塞发送持有锁。并发同 key：首个调用成为 Leader，其余在
+    /// [`send_dedupe_wait`] 上等待同一次结果，不会各发一条。
+    pub(crate) fn send_dedupe<F>(
+        &self,
+        key: Option<&SendDedupeKey>,
+        run: F,
+    ) -> Result<Value, BridgeError>
+    where
+        F: FnOnce() -> Result<Value, BridgeError>,
+    {
+        let Some(key) = key else {
+            return run();
+        };
+        loop {
+            match self.send_dedupe_begin(key) {
+                SendDedupeBegin::Cached(value) => return Ok(value),
+                SendDedupeBegin::Leader => {
+                    let outcome = run();
+                    match &outcome {
+                        Ok(value) if send_result_cacheable(value) => {
+                            self.send_dedupe_complete(key, value.clone());
+                        }
+                        Ok(_) => {
+                            // 理论上不会发生：message_send 的 Ok 只有 SERVER_ACCEPTED/
+                            // LOCAL_QUEUED；保守起见不缓存未知形状，移除占位让后续可重试。
+                            self.send_dedupe_abort(key);
+                        }
+                        Err(_) => {
+                            // 错误不缓存：移除进行中占位，允许后续请求重试。
+                            self.send_dedupe_abort(key);
+                        }
+                    }
+                    return outcome;
+                }
+                SendDedupeBegin::InFlight => match self.send_dedupe_wait(key) {
+                    Some(value) => return Ok(value),
+                    None => continue, // 占位被失败方移除或等待超时：重新竞争 Leader
+                },
+            }
+        }
+    }
+
+    /// 查缓存并原子占位：新鲜 Done → Cached；过期 Done/缺失 → 插入 InFlight 并 Leader；
+    /// 已有 InFlight → InFlight。
+    fn send_dedupe_begin(&self, key: &SendDedupeKey) -> SendDedupeBegin {
+        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = wxlike_core::types::now_ms();
+        // 先克隆条目快照再裁决，避免 match 不可变借用与 get_mut 冲突（E0502）。
+        let existing = cache.entries.get(key).cloned();
+        match existing {
+            Some(SendDedupeEntry::Done { value, at_ms, .. }) => {
+                if now.saturating_sub(at_ms) > SEND_DEDUPE_TTL_MS {
+                    cache.entries.insert(
+                        key.clone(),
+                        SendDedupeEntry::InFlight { started_at_ms: now },
+                    );
+                    SendDedupeBegin::Leader
+                } else {
+                    if let Some(SendDedupeEntry::Done { last_used_ms, .. }) =
+                        cache.entries.get_mut(key)
+                    {
+                        *last_used_ms = now;
+                    }
+                    SendDedupeBegin::Cached(value)
+                }
+            }
+            Some(SendDedupeEntry::InFlight { .. }) => SendDedupeBegin::InFlight,
+            None => {
+                cache.entries.insert(
+                    key.clone(),
+                    SendDedupeEntry::InFlight { started_at_ms: now },
+                );
+                SendDedupeBegin::Leader
+            }
+        }
+    }
+
+    /// 等待同 key 的进行中发送完成：完成返回首次结果；占位消失（失败/超时）返回 None。
+    fn send_dedupe_wait(&self, key: &SendDedupeKey) -> Option<Value> {
+        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(SEND_DEDUPE_WAIT_TIMEOUT_MS);
+        loop {
+            match cache.entries.get(key) {
+                Some(SendDedupeEntry::Done { value, .. }) => return Some(value.clone()),
+                Some(SendDedupeEntry::InFlight { .. }) => {
+                    let remaining =
+                        deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        return None;
+                    }
+                    let (guard, _) = self
+                        .send_dedupe_cv
+                        .wait_timeout(cache, remaining)
+                        .unwrap_or_else(|e| e.into_inner());
+                    cache = guard;
+                }
+                None => return None,
+            }
+        }
+    }
+
+    /// 发送成功后回填 Done（含容量淘汰），并唤醒等待者。
+    fn send_dedupe_complete(&self, key: &SendDedupeKey, value: Value) {
+        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = wxlike_core::types::now_ms();
+        cache.entries.insert(
+            key.clone(),
+            SendDedupeEntry::Done {
+                value,
+                at_ms: now,
+                last_used_ms: now,
+            },
+        );
+        while cache.entries.len() > SEND_DEDUPE_CAP {
+            // 只淘汰已完成条目里最久未用的；进行中占位不参与淘汰（避免误删在途发送）。
+            let oldest = cache
+                .entries
+                .iter()
+                .filter_map(|(k, e)| match e {
+                    SendDedupeEntry::Done { last_used_ms, .. } => Some((*last_used_ms, k.clone())),
+                    SendDedupeEntry::InFlight { .. } => None,
+                })
+                .min_by_key(|(ts, _)| *ts)
+                .map(|(_, k)| k);
+            match oldest {
+                Some(k) => {
+                    cache.entries.remove(&k);
+                }
+                None => break, // 全是进行中：允许临时超容量，等完成后再淘汰
+            }
+        }
+        self.send_dedupe_cv.notify_all();
+    }
+
+    /// 发送失败/未知结果时移除自己的 InFlight 占位并唤醒等待者（错误不缓存）。
+    fn send_dedupe_abort(&self, key: &SendDedupeKey) {
+        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(
+            cache.entries.get(key),
+            Some(SendDedupeEntry::InFlight { .. })
+        ) {
+            cache.entries.remove(key);
+            self.send_dedupe_cv.notify_all();
+        }
     }
 
     /// 把进程内事件序号抬到至少 `min`（重启后从持久水位之上继续数，避免 seq 回退/主键冲突）。
@@ -379,6 +574,21 @@ const MAX_PAGE_SIZE: u64 = 100;
 const JOURNAL_CAP: usize = 512;
 /// [`JOURNAL_CAP`] 的十倍：去重表按游标键增长，超过这个数就清空（防御性上限）。
 const RESUME_DEDUPE_CAP: usize = 64;
+/// `messaging.send` 幂等去重缓存容量（条）：超限淘汰最久未用的已完成条目。
+const SEND_DEDUPE_CAP: usize = 1024;
+/// `messaging.send` 幂等缓存 TTL（毫秒）：完成超过 10 分钟的条目视为过期，允许重发。
+const SEND_DEDUPE_TTL_MS: u64 = 10 * 60 * 1000;
+/// 并发同 key 等待进行中发送的最长时间（毫秒）；超时后等待方重新竞争成为发送者。
+const SEND_DEDUPE_WAIT_TIMEOUT_MS: u64 = 120_000;
+
+/// 只有发送成功（`SERVER_ACCEPTED`）或仅落本地 outbox（`LOCAL_QUEUED`）才允许缓存；
+/// 错误走 `Err` 分支不进缓存（失败必须允许重试）。
+fn send_result_cacheable(value: &Value) -> bool {
+    matches!(
+        value["state"].as_str(),
+        Some("SERVER_ACCEPTED") | Some("LOCAL_QUEUED")
+    )
+}
 /// 本桥的事件流 id（只有一条；契约 `EventCursor.stream_id` 用它）。
 pub const EVENT_STREAM_ID: &str = "core";
 

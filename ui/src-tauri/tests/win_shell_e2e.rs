@@ -900,15 +900,9 @@ async fn articles_domain_is_honestly_not_implemented() {
 
 /// 7③ 同一 idempotency_key 重发 messaging.send：不得产生第二条消息且返回 ok。
 ///
-/// 期望（契约 §4.2）：`messaging.send:${convId}:${clientMsgId}` 重复提交时，
-/// 桥/服务端去重，第二次返回 ok 且对端只收到一条、消息页只有一条。
-///
-/// 现状（2026-12 核查）：`act_messaging_send` → `message_send` 既没有读
-/// `req.idempotency_key`，也没把 `client_msg_id` 透传给发送层；`send_body_status`
-/// 每次 `Envelope::with_body` 都新生成 msg_id，桥 dispatch 层也没有按 key 去重的
-/// 缓存。因此同一 key 重发会真的发出第二条。**按任务约束不自行补实现**，先以
-/// `#[ignore]` 钉住期望，待桥补幂等去重后去掉 ignore 跑绿。
-#[ignore = "桥 messaging.send 尚未按 idempotency_key/client_msg_id 去重（见函数注释），需补实现后启用"]
+/// 契约 §4.2：`messaging.send:${convId}:${clientMsgId}` 重复提交时，桥进程内
+/// 去重缓存直接返回首次结果，第二次不发送、不 emit `message.created`，
+/// 对端只收到一条、消息页只有一条且 msg_id 与首次一致。
 #[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idempotent_resend_of_send_produces_exactly_one_message() {

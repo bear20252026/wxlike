@@ -26,9 +26,31 @@ fn act_messaging_send<R: tauri::Runtime>(
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
     let params = &req.params;
-    message_send(app, state, params)
+    let conv_id = params
+        .get("conv_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let client_msg_id = params
+        .get("client_msg_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // 请求级幂等键（契约 §4.2，形如 messaging.send:${convId}:${clientMsgId}）；
+    // 空白键视为缺失，回退到 client_msg_id 组合去重。
+    let idempotency_key = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty());
+    message_send(
+        app,
+        state,
+        core,
+        params,
+        conv_id,
+        client_msg_id,
+        idempotency_key,
+    )
 }
 
 fn act_messaging_retry<R: tauri::Runtime>(
@@ -612,18 +634,38 @@ fn recipients_of(conv_id: &str, me: &str) -> Vec<String> {
 fn message_send<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
+    core: &CoreState,
     params: &Value,
+    conv_id: &str,
+    client_msg_id: &str,
+    idempotency_key: Option<&str>,
 ) -> Result<Value, BridgeError> {
-    let conv_id = params
-        .get("conv_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    // 去重 key 组合：有 idempotency_key 用 conv_id + idempotency_key；
+    // 没有就用 conv_id + client_msg_id；两者都没有则不进缓存（保持原行为，不凭空造 key）。
+    let dedupe_token = idempotency_key
+        .map(str::to_string)
+        .or_else(|| {
+            let c = client_msg_id.trim();
+            (!c.is_empty()).then(|| c.to_string())
+        });
+    let dedupe_key = dedupe_token.map(|token| (conv_id.to_string(), token));
+    // 缓存命中直接返回首次 Value（不二次发送、不二次 emit message.created）；
+    // 并发同 key 由 CoreState 的进行中占位合并，错误不缓存。
+    core.send_dedupe(dedupe_key.as_ref(), || {
+        message_send_once(app, state, params, conv_id, client_msg_id)
+    })
+}
+
+/// 实际发送：参数校验 → 按 body.kind 发送 → 本地回显 / emit。
+/// 幂等缓存与并发合并由外层 [`message_send`] 负责。
+fn message_send_once<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    params: &Value,
+    conv_id: &str,
+    client_msg_id: &str,
+) -> Result<Value, BridgeError> {
     let body = params.get("body").cloned().unwrap_or(Value::Null);
-    let client_msg_id = params
-        .get("client_msg_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
     if conv_id.is_empty() || !body.is_object() {
         return Err(BridgeError::Validation("消息参数不合法".into()));
     }
@@ -633,7 +675,7 @@ fn message_send<R: tauri::Runtime>(
         // 只落本地 outbox：绝不伪造 `message.created`，也不报 SERVER_ACCEPTED。
         return Ok(json!({ "client_msg_id": client_msg_id, "state": "LOCAL_QUEUED" }));
     }
-    notify_sent_message(app, state, conv_id, &me, &client_msg_id)
+    notify_sent_message(app, state, conv_id, &me, client_msg_id)
 }
 
 /// 按 body.kind 分派到对应的 AppState 发送方法。
