@@ -67,8 +67,8 @@ def preflight_payload(
     if journal_mode.lower() == "wal" and wal_path.exists():
         warnings.append(f"WAL file present ({wal_path.stat().st_size} bytes); checkpoint before the stop-write window")
 
-    if len(tables) != 110:
-        warnings.append(f"source has {len(tables)} tables; the reviewed platform snapshot has 110")
+    if len(tables) != 117:
+        warnings.append(f"source has {len(tables)} tables; the reviewed platform snapshot has 117")
     if plan.skipped and len(plan.tables) != 107:
         warnings.append(f"plan has {len(plan.tables)} tables, expected 107")
 

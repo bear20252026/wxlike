@@ -59,15 +59,18 @@ class SnapshotDatabaseTest(unittest.TestCase):
             self.assertEqual([row[1] for row in info], ["id", "name"])
             self.assertEqual([row[5] for row in info], [1, 0])
 
-    def test_platform_snapshot_has_all_110_tables(self) -> None:
+    def test_platform_snapshot_has_all_117_tables(self) -> None:
         tables = parse_snapshot(
             (ROOT / "crates" / "platform" / "tests" / "schema_snapshot.txt").read_text(
                 encoding="utf-8"
             )
         )
-        # 111 = 110 张业务表 + M-01 的 SQLite 迁移账本（导入时会被跳过）。
-        self.assertEqual(len(tables), 111)
-        self.assertEqual(sum(len(table.columns) for table in tables), 707)
+        # 117 = 110 张业务表 + M-01 的 SQLite 迁移账本（导入时会被跳过）+ 6 张
+        # 本机态表（local_history_cursor/message/retention、session_local_delete、
+        # session_unread_flag、identity_qr_create_counter）：这些表在 PG 侧没有
+        # 也不该有落点，导入计划把它们列入 skip（见 wximport.plan.DEFAULT_SKIP）。
+        self.assertEqual(len(tables), 117)
+        self.assertEqual(sum(len(table.columns) for table in tables), 742)
         names = {table.name for table in tables}
         self.assertIn("identity_session_token", names)
         self.assertIn("wallets", names)

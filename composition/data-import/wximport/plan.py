@@ -30,6 +30,17 @@ DEFAULT_SKIP = {
     # copying both would write the same PostgreSQL table twice and make the
     # second digest meaningless.
     "identity_session_token": "M017 migrated the sid sidecar into identity_session_meta",
+    # 以下 6 张表是**本机态**（设备本地），PostgreSQL 侧没有、也不该有对应表；
+    # 导入器必须跳过，否则要么造出服务端不该存在的落点，要么把瞬时/临时状态
+    # 冒充成服务端真相。
+    "local_history_cursor": "device-local read watermark of the local history copy",
+    "local_history_message": "device-local offline copy; server truth is the mailbox table",
+    "local_history_retention": "device-local retention policy (days/max messages)",
+    # 本机视图状态：手动未读基线与"仅本机删除"墓碑，不回写服务端 read_cursor。
+    "session_unread_flag": "device-local manual unread baseline; server keeps read_cursor",
+    "session_local_delete": "device-local delete tombstones with a recover window",
+    # 扫码建票限流是 60s 对齐桶的操作态（过期行由 GC 删除），不是可迁移的用户数据。
+    "identity_qr_create_counter": "ephemeral QR rate-limit buckets, expired rows are GC'd",
 }
 
 
