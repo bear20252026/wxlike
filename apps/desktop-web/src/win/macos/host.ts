@@ -70,9 +70,10 @@ export function onDragDrop(cb: (payload: DragDropPayload) => void): () => void {
 
 /**
  * 通知点击：兼容 notification 插件不同版本的事件名，
- * 以及 M1 可能广播的 mac:notification-click。任一触发即回调。
+ * 以及 M1 可能广播的 mac:notification-click。任一触发即回调，
+ * 并把宿主事件 payload 原样透传（调用方从中提取真实会话 id，禁止硬编码）。
  */
-export function onNotificationClick(cb: () => void): () => void {
+export function onNotificationClick(cb: (payload: unknown) => void): () => void {
   const names = [
     "notification://click",
     "notification://action",
@@ -81,7 +82,7 @@ export function onNotificationClick(cb: () => void): () => void {
   ];
   const uns: (() => void)[] = [];
   names.forEach((n) => {
-    void onHostEvent(n, () => cb()).then((u) => uns.push(u));
+    void onHostEvent(n, (p) => cb(p)).then((u) => uns.push(u));
   });
   return () => uns.forEach((u) => u());
 }
