@@ -1,12 +1,18 @@
 # win 桌面壳 Action 映射表 × 页面真实/演示矩阵（Wave 1 代码核对版）
 
 > 用途：`docs/win-service-contract.md` 的配套矩阵。Wave 0 只冻结 service 层与契约；
-> **Wave 1（截至 `1f7688f`，2026-12-08）已逐行核对 `apps/desktop-web/src/win/**` 代码**，
-> 本表状态列以代码为准，不再照抄 Wave 0 报告。
+> Wave 1 曾截至 `1f7688f` 逐行核对；**r2/docs 重盘（2026-12-09）改以 `f79cbe5` 代码为准**，
+> 本表状态列以当前代码为准，不再照抄 Wave 0 报告。旧基准 `1f7688f`/文档提交 `d424a28` 已过期。
 >
 > 核对方法：对每个页面/交互 `grep` 实际 action 调用（`svc.*` / `getWinCoreClient().call`）、
 > `isDemoMode()` 分支与失败/回滚路径；桥侧在 `ui/src-tauri/src/core_bridge/**` 复核 action 注册。
 > 找不到代码证据的写"未核实"，不臆造。
+>
+> **r2/docs 重盘说明**：任务口径称"0.4.1"，但 `f79cbe5` 仓库内 Tauri 宿主版本仍为 `0.4.0`
+> （`ui/src-tauri/tauri.conf.json:4`），未见项目级 `0.4.1`，故以提交 `f79cbe5` 为权威基准。
+> 统计口径与可复跑计数命令见 `docs/win-real-demo-inventory.md` §0。
+> **在途改动**：`macos/integration.tsx`、`pages/chat.tsx`、`pages/chat/group-settings.tsx`、
+> `pages/overlays.tsx` 本轮另有子代理修改，本表按当前已提交代码记录，**合并后需复核这四处**。
 >
 > 状态图例（三档，状态列只允许这三个词；补充说明放"证据"列）：
 > - **真实**：页面经 `win/service`（或页面目录内 typed `getWinCoreClient()`）调用了桥中存在的 action；
@@ -16,6 +22,11 @@
 >   未调任何桥 action**（证据列注明"真实态仍为本地占位"）。
 > - **未实现**：桥无该 action；或桥/service 有但页面无调用入口；页面以禁用态 / 占位 / 显式提示呈现，
 >   不做假成功。原因细分（桥无 / service 未封装 / 页面未接 / 范围外）见 `docs/win-real-demo-inventory.md`。
+>
+> **三档计数（`f79cbe5`，由 `docs/win-real-demo-inventory.md` §0 命令实跑得到）**：§一 A 动作 **73** 条（真实 **52** / 演示 **1** / 未实现 **20**）；
+> §二 B 页面 **49** 条（真实 **36** / 演示 **9** / 未实现 **4**）。
+> **旧基准（`1f7688f`/`d424a28` 同口径）**：§一 72 条（50 / 1 / 21）；§二 49 条（36 / 9 / 4）。
+> 变化：§一 logout 未实现→真实、新增"列表头新建加号"本地导航行，故 52/1/20（合计 73）；§二 行数与档位不变（仅更新结论/行号）。
 
 ---
 
@@ -35,16 +46,17 @@
 | 取消扫码 | `identity.qr_login.cancel` | `{challenge_id}` | 清空 qr，phase=signed_out | TIMEOUT | `identity.qr_login.cancel:${challengeId|active}` | 真实 | `use-qr-login.ts:241`；service `app-service.ts:653`（key `:656`）；桥 `identity.inc:166` |
 | 锁定（锁屏快捷键 / `?state=lock` 兜底） | `security.lock` | `{}` | phase=locked,locked=true | UNAUTHENTICATED | 无（service 未生成 key） | 真实 | 快捷键 `win/main.tsx:79`（⌘⌃Q/Win+L，`:70-87`）；路由兜底 `real-login.tsx:247`；service `app-service.ts:666`；桥 `identity.inc:107`。**注意：TitleBar 无锁按钮**（`win/shell.tsx:13-70` 只有窗口 pin/min/max/close） |
 | 解锁（LockScreen 密码框） | `security.unlock` | `{password}` | phase=authenticated | UNAUTHENTICATED/VALIDATION | 无（service 未生成 key） | 真实 | `win/pages/login/lock-screen.tsx:35`（失败内联报错 `:38,:74-80`）；service `app-service.ts:673`；桥 `identity.inc:124` |
-| 退出登录（设置账号 tab） | `identity.session.logout` | `{}` | 本地 `beginSessionBoundary("logout")` | 网络失败也清本地 | `identity.session.logout:${accountId}`（契约 §4.2；service 实际未传 key） | 未实现 | service 已封装 `app-service.ts:688`（本地边界 `:695`），但 **`win/pages/**` 无任何调用点**；`settings-real.tsx:410` AccountPaneReal 无退出按钮；`discover/settings-modal.tsx:64` 退出按钮 `onClick={() => undefined}` |
+| 退出登录（设置→账号 tab） | `identity.session.logout` | `{}` | 桥调用后本地 `beginSessionBoundary("logout")`，宿主闸门回 `#/login` | 桥失败被吞但本地边界始终执行（`app-service.ts:689-695`）；页面 catch toast（`settings-real.tsx:426-428`） | 无（service 未生成幂等键，`app-service.ts:691` 直调） | 真实 | **r2/docs 重盘已接真**：`AccountPaneReal.signOut()` → `service.auth.logout()`（`settings-real.tsx:418-431`，按钮 `:455-457`，`disabled={signingOut || !account}`）；service `app-service.ts:688-696`。残留：发现页弹窗退出仍 no-op（`discover/settings-modal.tsx:64`），真实入口仅设置→账号 |
 | 手机端确认/提醒/成功三态 | 无桌面 action（手机端参考稿） | — | 路由态 `state=phone-*` | — | — | 演示 | 仅 `win/pages/login.tsx:342` DemoLoginContent（`isDemoMode()` 分支 `:389-390`）；真实态 `RealLoginContent` 无手机端参考稿 |
 
 ### 2. conversation / 会话列表（`service.conversation`）
 
 | 页面/交互 | action_id | 关键参数 | 成功投影 | 主要失败码 | 幂等键 | 状态 | 证据（文件:行 / 符号） |
 |---|---|---|---|---|---|---|---|
-| 会话列表（RealChatRows） | `messaging.conversations.list` | `{filter,query,limit,offset}` | `ConversationState.items/unreadTotal` | TIMEOUT/UNAUTHENTICATED | 无（读） | 真实 | `win/shell/conversation-list.tsx:88`（初次加载）；service `app-service.ts:700`；桥 `dispatch.inc:205` |
-| 选中会话（行点击） | 本地 `conversation.select(id)` | `conv_id` | `selectedId`（UI 态，无 action） | — | — | 真实 | `conversation-list.tsx:129`；service `app-service.ts:728`（本地 UI，无 core action） |
-| 列表过滤 all/unread/groups | `messaging.conversations.list` | `{filter}` | 过滤后 items | TIMEOUT | 无 | 未实现 | service 有 `setFilter`（`app-service.ts:732`），但 **RealChatRows 无过滤控件、无 `setFilter` 调用**（`conversation-list.tsx:79-159` 仅搜索/全部已读/新建）；`grep setFilter` 仅命中 service 定义 |
+| 会话列表（RealChatRows） | `messaging.conversations.list` | `{filter,query,limit,offset}` | `ConversationState.items/unreadTotal` | TIMEOUT/UNAUTHENTICATED | 无（读） | 真实 | `win/shell/conversation-list.tsx:95`（初次加载 `listConversations`）；service `app-service.ts:700`；桥 `dispatch.inc:205` |
+| 选中会话（行点击） | 本地 `conversation.select(id)` | `conv_id` | `selectedId`（UI 态，无 action） | — | — | 真实 | `conversation-list.tsx:134-137`（行 `onClick`）；service `app-service.ts:728`（本地 UI，无 core action） |
+| 列表过滤 all/unread/groups | `messaging.conversations.list` | `{filter}` | 过滤后 items | TIMEOUT | 无 | 未实现 | service 有 `setFilter`（`app-service.ts:458,1326`），但 **RealChatRows 无过滤控件、无 `setFilter` 调用**（`conversation-list.tsx:80-161` 仅搜索/全部已读/新建加号）；`grep setFilter` 仅命中 service 定义/接口 |
+| 列表头"新建聊天"加号 | 本地路由 `go("/contacts")`（无 core action，选人后才 `conversation.ensure`） | — | 跳转通讯录选择器 | — | — | 真实 | **r2/docs 重盘已接真**：加号 `onClick={() => go("/contacts")}`（`conversation-list.tsx:72-79`）；选人后由 `conversation.ensure` 建/取会话（`contacts-real.tsx`）。残留：macOS 菜单 `wx:new-chat` 广播仍无监听者（`main.tsx:122-126`），见 §三 |
 | 搜索会话（RealChatsListHead） | `messaging.conversations.list` | `{query}` | 匹配 items | TIMEOUT | 无 | 真实 | `conversation-list.tsx:41-49`（250ms 防抖，卸载清 timer）；service `app-service.ts:700` |
 | 置顶/取消置顶（行菜单） | `messaging.conversation.pin` | `{conv_id,value}` | 回显 pinned（乐观+回滚） | CONFLICT/TIMEOUT | `messaging.conversation.pin:${convId}:${value}` | 真实 | `win/shell/conversation-actions.ts:26`；service `app-service.ts:751`（乐观 `:754`、失败回滚 `:762`）；桥 `dispatch.inc:210` |
 | 免打扰/取消（行菜单） | `messaging.conversation.mute` | `{conv_id,value}` | muted（乐观+回滚） | CONFLICT/TIMEOUT | `messaging.conversation.mute:${convId}:${value}` | 真实 | `conversation-actions.ts:40`；service `app-service.ts:767`（回滚 `:778`）；桥 `dispatch.inc:211`（复用 pin handler） |
@@ -59,7 +71,7 @@
 | 页面/交互 | action_id | 关键参数 | 成功投影 | 主要失败码 | 幂等键 | 状态 | 证据（文件:行 / 符号） |
 |---|---|---|---|---|---|---|---|
 | 历史分页（上拉/进入） | `messaging.messages.page` | `{conv_id,limit,before}` | `byConv[convId]`、nextCursor/hasMore | TIMEOUT/UNAUTHENTICATED | 无（读） | 真实 | `win/pages/chat/messages.tsx:235`（首屏）、`:292`（before 游标分页）；service `app-service.ts:850`；桥 `dispatch.inc:206` |
-| 发送文本（RealComposer） | `messaging.send` | `{conv_id,body,client_msg_id}` | 乐观 PENDING→SENT/LOCAL_QUEUED | CONFLICT/VALIDATION/TIMEOUT | `messaging.send:${convId}:${clientMsgId}` | 真实 | `win/pages/chat/composer.tsx:155`；service `app-service.ts:882`（PENDING `:891`，SENT/FAILED `:925-938`）；桥 `dispatch.inc:207` |
+| 发送文本（RealComposer） | `messaging.send` | `{conv_id,body,client_msg_id}` | 乐观 PENDING→SENT/LOCAL_QUEUED | CONFLICT/VALIDATION/TIMEOUT | `messaging.send:${convId}:${clientMsgId}` | 真实 | `win/pages/chat/composer.tsx:155`；service `app-service.ts:882`（PENDING `:891`，SENT/FAILED `:925-938`）；桥 `dispatch.inc:207`。**r2/docs 核实**：当前幂等仅靠确定性键 + 失败重试复用同一键（`:890,:951,:962`）；`f79cbe5` 的 `src/win/service/**` 未见"按 `(conv_id,token)` 去重、TTL 10min/CAP 1024、只缓存成功态"的进程内缓存，若该机制在另一在途分支引入，合并后需补证据 |
 | 失败消息重试（气泡"重试"） | `messaging.send`（复用）/ `messaging.retry` | 同 send；或 `{msg_id}` | FAILED→PENDING→SENT | CONFLICT/TIMEOUT | **复用原 send key**；retryServer 用 `messaging.retry:${msgId}` | 真实 | `messages.tsx:323` retrySend；service `app-service.ts:944`（从 `idempotency_key` 复用 `:951`）；`retryServerMessage` `:959` 已封装但无页面调用；桥 `dispatch.inc:208` |
 | 撤回（自己消息气泡按钮） | `messaging.recall` | `{conv_id,msg_id}` | 消息 state=RECALLED | FORBIDDEN/CONFLICT/TIMEOUT | `messaging.recall:${convId}:${msgId}` | 真实 | `messages.tsx:338`；service `app-service.ts:966`（**await 成功后才置 RECALLED `:971-979`，失败不改态**）；桥 `messaging.inc:61` |
 | 转发（消息菜单→选目标） | `messaging.forward` | `{from_conv_id,msg_ids,target_conv_ids}` | `created` 计数 | VALIDATION/TIMEOUT | `messaging.forward:${from}:${msgIds}:${targets}` | 未实现 | service 已封装 `app-service.ts:982`（暴露 `:475`），但 **无页面调用**；macOS 右键菜单"转发"仍是 demo toast（`win/macos/context-menu.tsx:113`） |
@@ -82,7 +94,7 @@
 | 拉黑（详情页确认弹窗） | `relations.block` | `{user_id,blocked:true}` | contact.blocked=true，列表派生过滤 | FORBIDDEN/CONFLICT | `relations.block:${userId}` | 真实 | `contacts-real.tsx:454`（成功 `:456`、失败列表不变 `:461`）；service `app-service.ts:1090`（**必须显式 `blocked:true` `:1097`**）；桥 `relations.inc:104,120-124` |
 | 联系人资料/备注/共同群 | `relations.profile` / `relations.note.set` / `relations.common_groups` | `{user_id}` / `{user_id,note}` | 资料/备注/群 | NOT_IMPLEMENTED/TIMEOUT | note: `relations.note.set:${userId}` | 未实现 | service 未封装这三个方法（`core-contract.ts:231-235` 仅有 ACTIONS 常量）；详情页备注只读，显示"未设置（桌面 service 暂未返回备注字段）"（`contacts-real.tsx:513-514`）；无编辑入口 |
 | 发起会话（详情页"发消息"） | `messaging.conversation.ensure` | `{user_id}` | 进入会话 | UNAUTHENTICATED/TIMEOUT | service 未生成 key | 真实 | `contacts-real.tsx:443`（失败 toast `:446`）；service `app-service.ts:832` |
-| 音视频通话（详情页/聊天头部） | `call.*` / `video.*`（Wave 后续域） | — | 通话 | NOT_IMPLEMENTED | — | 未实现 | 通讯录详情显式 toast"当前版本未实现：音视频通话（call.* 未在桌面 service 暴露）"（`contacts-real.tsx:486`）；聊天头部语音按钮为无条件 demo toast（`chat.tsx:133`） |
+| 音视频通话（详情页/聊天头部） | `call.*` / `video.*`（Wave 后续域） | — | 通话 | NOT_IMPLEMENTED | — | 未实现 | 通讯录详情显式 toast"当前版本未实现：音视频通话（call.* 未在桌面 service 暴露）"（`contacts-real.tsx:486`）；聊天头部语音按钮真实态 toast"语音通话尚未接入"（`chat.tsx:144`，仍无 core action） |
 
 ### 5. settings / 设置（`service.settings`）
 
@@ -93,16 +105,16 @@
 | 通用-字体/语言/翻译/自动翻译/只读文件/网络历史 | `preferences.set` | `{patch:{font_size,language,translate_target,auto_translate,read_only_files,web_history}}` | preferences 合并 | VALIDATION | 同上 | 真实 | `settings-real.tsx:105,126,139,149,162,173` 均经 `usePrefAction`（`:32-43`，失败 toast"已回滚" `:41`）；service `app-service.ts:1126` |
 | 快捷键-键位持久化/清除/恢复默认/控制范围 | `preferences.set` | `{patch:{shortcuts,shortcut_scope}}` | 键位持久化 | VALIDATION | `preferences.set:${sortedKv}` | 真实 | `settings-real.tsx:210-224`（clear/restore）、`:313`（scope）；service `app-service.ts:1126` |
 | 快捷键-全局注册 | `platform.shortcut.register` | `{action,accelerator}` | 注册结果 | NOT_IMPLEMENTED | — | 未实现 | **`win/pages/**` 无 `platform.shortcut.register` 调用**（grep 仅命中契约文档）；"发送消息"键固定只读（`settings-real.tsx:236-241`）；当前仅偏好持久化，不注册系统全局快捷键 |
-| 通知-新消息/提示音/桌面弹层/震动/免打扰 | `preferences.set` | `{patch:{notify_*,dnd_*}}` | preferences 合并 | VALIDATION | 同上 | 真实 | `settings-real.tsx:469,479,490,500,511`；系统通知 `platform.notification.show` **未接**（见下一行） |
+| 通知-新消息/提示音/桌面弹层/震动/免打扰 | `preferences.set` | `{patch:{notify_*,dnd_*}}` | preferences 合并 | VALIDATION | 同上 | 真实 | `settings-real.tsx:500-543`（NotifyPaneReal `:489` 起）；系统通知 `platform.notification.show` **未接**（见下一行） |
 | 系统桌面通知弹层 | `platform.notification.show` | `{title,body}` | 系统通知 | NOT_IMPLEMENTED | — | 未实现 | 页面无调用；`win/pages/overlays.tsx:42` 仅 macOS `hostNotify` 发"演示通知"文案（`:102` 本地卡片），非 core action |
-| 账号与存储-存储状态 | `storage.status` | `{}` | 用量/路径 | TIMEOUT | 无 | 未实现 | `settings-real.tsx:437` UnavailableNote"storage.status 未在桌面 service 暴露，不展示虚构用量"；service 无方法 |
-| 账号与存储-清除缓存 | `storage.cache.clear` | `{}` | 清理结果 | TIMEOUT | `storage.cache.clear:${scope}` | 未实现 | `settings-real.tsx:439` UnavailableButton；service 无方法 |
-| 更改存储位置 | 无专用 action（桥无存储位置迁移） | — | — | — | — | 未实现 | `settings-real.tsx:440`"桥无存储位置迁移 action（storage.location.set 缺失）" |
-| 插件-开关 | `preferences.set` | `{patch:{plugins:{name:bool}}}` | preferences 合并 | VALIDATION | 同上 | 真实 | `settings-real.tsx:541-543`；插件安装/卸载未接（无 mini 安装/插件域） |
-| 关于-版本号 | 本地 `import.meta.env.VITE_APP_VERSION` | — | 版本展示 | — | — | 真实 | `settings-real.tsx:567,574`（本地构建常量，非 core action） |
-| 关于-检查更新 | `app.info` / 更新 action | `{}` | 版本/平台 | TIMEOUT | 无 | 未实现 | `settings-real.tsx:581` UnavailableButton"应用内更新检查（app.info / 更新 action）未接入" |
+| 账号与存储-存储状态 | `storage.status` | `{}` | 用量/路径 | TIMEOUT | 无 | 未实现 | `settings-real.tsx:469` UnavailableNote"storage.status 未在桌面 service 暴露，不展示虚构用量"；service 无方法 |
+| 账号与存储-清除缓存 | `storage.cache.clear` | `{}` | 清理结果 | TIMEOUT | `storage.cache.clear:${scope}` | 未实现 | `settings-real.tsx:471` UnavailableButton；service 无方法 |
+| 更改存储位置 | 无专用 action（桥无存储位置迁移） | — | — | — | — | 未实现 | `settings-real.tsx:472`"桥无存储位置迁移 action（storage.location.set 缺失）" |
+| 插件-开关 | `preferences.set` | `{patch:{plugins:{name:bool}}}` | preferences 合并 | VALIDATION | 同上 | 真实 | `settings-real.tsx:567-590`（PluginsPaneReal `:567` 起）；插件安装/卸载未接（无 mini 安装/插件域） |
+| 关于-版本号 | 本地 `import.meta.env.VITE_APP_VERSION` | — | 版本展示 | — | — | 真实 | `settings-real.tsx:599`（本地构建常量，非 core action） |
+| 关于-检查更新 | `app.info` / 更新 action | `{}` | 版本/平台 | TIMEOUT | 无 | 未实现 | `settings-real.tsx:613` UnavailableButton"应用内更新检查（app.info / 更新 action）未接入" |
 | 服务器配置（账号 tab） | `app.server.config.get` / `app.server.config.set` | `{}` / `{base_url}` | serverConfig | VALIDATION/TIMEOUT | `app.server.config.set:${baseUrl}` | 真实 | `settings-real.tsx:345`（get）、`:367`（set，成功提示需重连 `:369`）；service `app-service.ts:1146,1163`；桥 `server.inc:10,24` |
-| 开机自启 | `platform.autostart.get` / `platform.autostart.set` | `{}` / `{enabled}` | 自启状态 | NOT_IMPLEMENTED | `platform.autostart.set:${enabled}` | 未实现 | `settings-real.tsx:446-448` UnavailableNote/Button"platform.autostart.set 桥返回 NOT_IMPLEMENTED，当前版本未接入"；service 无方法 |
+| 开机自启 | `platform.autostart.get` / `platform.autostart.set` | `{}` / `{enabled}` | 自启状态 | NOT_IMPLEMENTED | `platform.autostart.set:${enabled}` | 未实现 | `settings-real.tsx:476-482` UnavailableNote/Button"platform.autostart.set 桥返回 NOT_IMPLEMENTED，当前版本未接入"；service 无方法 |
 
 ### 6. discover / favorites / moments / mini / articles（Wave 1 二级页）
 
@@ -141,26 +153,26 @@
 | 锁屏覆盖 | `Shell` 内联 | `auth.locked/phase=locked` 时全屏 `LockScreen`，不渲染上个账号数据 | 真实 | `win/main.tsx:171-173`；`login/lock-screen.tsx:17` |
 | 顶栏 | `TitleBar` | 仅窗口 pin/min/max/close（`winControl` 宿主通道，非 core_dispatch）；**无锁按钮** | 真实 | `win/shell.tsx:13-70`（窗口控制 `:52,:57,:60,:63`） |
 | 左侧导航 | `Rail` | 聊天未读徽标取真实 `conv.unreadTotal`（demo 态保留 fixture 2）；**头像仍硬编码 `<Avatar name="Bear">`，未接 auth.account** | 真实 | `win/shell.tsx:92`（徽标）、`:88`（硬编码头像）、`:104`（badge 渲染） |
-| 列表列头 | `ChatsListHead` | 真实态 `RealChatsListHead`：250ms 防抖搜索、全部已读（未读为 0 禁用）；**"新建聊天"加号 `onClick={() => undefined}` 无动作** | 真实 | `win/shell/conversation-list.tsx:33-75`（新建 no-op `:72`）；分流 `shell.tsx:143-154` |
-| 聊天列表 | `ChatRows` | 真实态 `RealChatRows`：list、骨架/错误(code+重试)/空态（区分未登录与无会话）、行菜单 pin/mute；demo 态读 `CHATS` | 真实 | `conversation-list.tsx:79-159,241-327`；分流 `shell.tsx:156-201` |
+| 列表列头 | `ChatsListHead` | 真实态 `RealChatsListHead`：250ms 防抖搜索、全部已读（未读为 0 禁用）；**"新建聊天"加号已接真：`go("/contacts")`（`conversation-list.tsx:72-79`），选人后 `conversation.ensure` 建会话** | 真实 | `win/shell/conversation-list.tsx:33-80`（加号 `:72-79`）；分流 `shell.tsx:143-154` |
+| 聊天列表 | `ChatRows` | 真实态 `RealChatRows`：list、骨架/错误(code+重试)/空态（区分未登录与无会话）、行菜单 pin/mute；demo 态读 `CHATS`；行头像按 `conv.kind/title` 派生（`:236-244`） | 真实 | `conversation-list.tsx:80-161,244-334`；分流 `shell.tsx:156-201` |
 | 通知浮层 | `NotificationLayer` | **真实态仍为本地演示卡片**：mac 走 `hostNotify` 发"演示通知"文案；未接 `platform.notification.show` | 演示 | `win/pages/overlays.tsx:32,42,102` |
 | 图片浮层 | `ImagePreview`（overlays） | 全局占位导出（"由聊天组实现"）；真实大图在 `chat/image-preview.tsx` | 未实现 | `win/pages/overlays.tsx:110`；对照 `chat/image-preview.tsx:66` |
 | 悬浮窗 | `FloatingWindow` | 真实态 `FloatingWindowReal`：`conversation.list` 投影 + 选中 `conversation.select`；demo 态 fixture | 真实 | `win/pages/overlays.tsx:321,328,424`；分流 `:138-142` |
-| macOS 集成 | `MacIntegration` | 右键菜单委托、滑动返回、Dock badge、拖拽、通知点击；**Dock badge 用 fixture `CHATS` 求和、通知点击硬跳 `/chats/c1`** | 演示 | `win/macos/integration.tsx:37,44,62-65`；右键菜单 `win/macos/context-menu.tsx:124` |
+| macOS 集成 | `MacIntegration` | 右键菜单委托、滑动返回、Dock badge、拖拽、通知点击；**Dock badge 用 fixture `CHATS` 求和（`:44`）、通知点击硬跳 `/chats/c1`（`:64`）**。**该文件本轮另有改动在途，合并后需复核** | 演示 | `win/macos/integration.tsx:37-135`（当前已提交态 `:44,:64`）；右键菜单 `win/macos/context-menu.tsx:124` |
 
 ### 2. 聊天域（`win/pages/chat.tsx`、`chat/*`）
 
 | 路由 | 组件 | Wave 1 核对结论 | 状态 | 证据（文件:行 / 符号） |
 |---|---|---|---|---|
 | `/chats`（无 id，宽屏） | `ChatContent` 空态 | 真实态显式"选择一个会话开始聊天"；demo 态仅水印 | 真实 | `win/pages/chat.tsx:55-74`（demo `:57-63` / real `:65-74`） |
-| `/chats/:id` | `ChatContent` 编排壳 | 壳层仍保留 fixture `baseMsgs` 与本地 `onSend`（`:100,:159,:161-169`），但 `MessageList`/`Composer` 子组件在非 demo 时自分流到真实链路，props 被忽略 | 真实 | `chat.tsx:159`；`chat/messages.tsx:475-476`；`chat/composer.tsx:298-302` |
+| `/chats/:id` | `ChatContent` 编排壳 | 真实态群判定取 `conv.kind === "group"`、标题取 `conv.title`（`chat.tsx:107-109`）；`baseMsgs` 仅 demo 分支构造（`:111-117`），真实态传 `undefined` 由 `MessageList` 自拉；`Composer` 仍收 demo 本地 `onSend`（`:173-181`），真实态被 `Composer` 内部分流忽略 | 真实 | `chat.tsx:105-117,171-181`；`chat/messages.tsx:475-476`；`chat/composer.tsx:298-302` |
 | 消息列表 | `MessageList` / `RealMessageList` | `messages.page`、分页锚点、乐观 PENDING→SENT/FAILED、重试复用幂等键、撤回失败不改态、已读节流；demo 分支读 props | 真实 | `messages.tsx:206,235,292,317-325,337-341,164-204,475-476` |
 | 水印 | `Watermark` | 纯静态 SVG，未接 auth.account | 演示 | `messages.tsx:483-501`（本地静态，无 action） |
 | 输入框 | `Composer` / `RealComposer` | `message.send` 文本、附件 `media.upload.*`+send；草稿生命周期在 `shell/conversation-draft.ts`；表情/截图/语音/按住说话真实态显式"暂未接入" | 真实 | `composer.tsx:135,155,184-193,250-283,298-302`；`shell/conversation-draft.ts:34-89` |
-| 群设置弹窗 | `GroupSettingsModal` | **纯本地 state + demo toast，未接 `relations.group.settings.set` / `preferences.set`**（真实态也渲染） | 演示 | `chat/group-settings.tsx:16-21,70,106,123,157` |
+| 群设置弹窗 | `GroupSettingsModal` | **纯本地 state + demo toast，未接 `relations.group.settings.set` / `preferences.set`**（真实态也渲染）。**该文件本轮另有改动在途，合并后需复核** | 演示 | `chat/group-settings.tsx:16-21,70,106,123,157`（当前已提交态） |
 | 群成员栏 | `MembersPanel` / `RealMembersPanel` | 成员列表经 typed CoreClient 调 `relations.group.members`；**添加成员显式"暂未实现"**；群公告/群二维码等为 toast 占位 | 真实 | `chat/members.tsx:133,149-151,226,257,273`；分流 `:290` |
 | 待发图片预览 | `ImagePreviewLayer` | 真实态是**历史消息大图只读查看**（`media.blob.get`），不是"待发预览/上传"；上传发生在 Composer | 真实 | `chat/image-preview.tsx:66,83,145-159`；上传链 `composer.tsx:184` |
-| 聊天头部按钮（语音/聊天设置/群公告） | `ChatContent` 头部 | 无条件 demo toast（真实态也不接 action） | 演示 | `chat.tsx:133`（语音通话）、`:141`（聊天设置）、`:151`（群公告） |
+| 聊天头部按钮（语音/聊天设置/群公告） | `ChatContent` 头部 | 仍不调 core action：真实态 toast 为"语音通话尚未接入"/"聊天设置暂未接入"（`chat.tsx:144,152`），群公告条真实态隐藏（`:158-169`）；按口径计"演示（真实态本地占位）" | 演示 | `chat.tsx:134-169` |
 
 ### 3. 通讯录（`win/pages/contacts.tsx`、`contacts/*`）
 
@@ -197,12 +209,12 @@
 
 | tab | 组件 | Wave 1 核对结论 | 状态 | 证据（文件:行 / 符号） |
 |---|---|---|---|---|
-| `account` 账号与存储 | `AccountPaneReal` + `ServerConfigSection` | 服务器配置 get/set 真实；编辑资料/存储状态/清缓存/更改位置/开机自启均显式禁用说明；**无退出登录按钮** | 真实 | `settings-real.tsx:336-380,410-455`；退出缺失见 `:410-425` |
+| `account` 账号与存储 | `AccountPaneReal` + `ServerConfigSection` | 服务器配置 get/set 真实；**退出登录已接真**（`signOut → service.auth.logout`，`:418-431,455-457`）；编辑资料/存储状态/清缓存/更改位置/开机自启均显式禁用说明 | 真实 | `settings-real.tsx:336-408`（ServerConfig）、`:410-485`（AccountPane，含退出 `:446-458`） |
 | `general` 通用 | `GeneralPaneReal` | 主题/字体/语言/翻译/自动翻译/只读文件/网络历史均 `preferences.set`，失败回滚 toast | 真实 | `settings-real.tsx:71-181`；`theme.tsx:116-131` |
 | `shortcuts` 快捷键 | `ShortcutsPaneReal` | 键位清除/恢复/范围经 `preferences.set` 持久化；**全局注册未接**，发送键只读 | 真实 | `settings-real.tsx:195-314`；注册缺失见 §一第 5 节 |
-| `notify` 通知 | `NotifyPaneReal` | 5 个开关经 `preferences.set`；系统通知 action 未接 | 真实 | `settings-real.tsx:457-518` |
-| `plugins` 插件 | `PluginsPaneReal` | 4 个内置插件开关经 `preferences.set`；插件安装/卸载未接 | 真实 | `settings-real.tsx:535-562` |
-| `about` 关于 | `AboutPaneReal` | 版本号读构建常量；检查更新显式未接入 | 真实 | `settings-real.tsx:566-585` |
+| `notify` 通知 | `NotifyPaneReal` | 5 个开关经 `preferences.set`；系统通知 action 未接 | 真实 | `settings-real.tsx:489-565` |
+| `plugins` 插件 | `PluginsPaneReal` | 4 个内置插件开关经 `preferences.set`；插件安装/卸载未接 | 真实 | `settings-real.tsx:567-596` |
+| `about` 关于 | `AboutPaneReal` | 版本号读构建常量（`:599`）；检查更新显式未接入（`:613`） | 真实 | `settings-real.tsx:598-617` |
 | 弹窗壳 | `SettingsContent` | 真实态挂载即读 `preferences.get` + `server.config.get`；demo 态不发请求 | 真实 | `settings.tsx:412-429` |
 
 ### 7. 登录五态（`win/pages/login.tsx`、`login/*`）
@@ -224,10 +236,10 @@
 3. 公众号/文章 `articles`/`publishers`：**桥无**（`dispatch.inc:387` 显式阻塞注释）；`/discover/articles` 整页占位（`articles.tsx:29,146`）。
 4. 群成员添加 `relations.group.member.add`：**桥无**（`relations.inc` 仅有 `group.members:270` / kick / settings.set）；按钮显式 toast（`members.tsx:226`）。
 5. 短视频/游戏/视频号：`discover.services` 仅只读目录，无播放/游戏 action；入口禁用（`menu.tsx:38-42`）。
-6. 存储位置迁移：无 `storage.location.set`；按钮禁用说明（`settings-real.tsx:440`）。
-7. `platform.autostart.set`：桥返回 NOT_IMPLEMENTED（页面文案 `settings-real.tsx:446`）；service 未封装。
-8. `platform.shortcut.register` / `platform.notification.show`：桥侧能力 Wave 0 已登记，但 **Wave 1 页面零调用**；当前仅偏好持久化与本地演示浮层。
-9. **service 已封装但页面零调用（Wave 1 新发现，详见 `win-real-demo-inventory.md`）**：`identity.session.logout`（`app-service.ts:688`）、`messaging.draft.clear`（`:820`）、`messaging.forward`（`:982`）、`conversation.setFilter`（`:732`）、`message.retryServer`（`:959`）。
+6. 存储位置迁移：无 `storage.location.set`；按钮禁用说明（`settings-real.tsx:472`）。
+7. `platform.autostart.set`：桥返回 NOT_IMPLEMENTED（页面文案 `settings-real.tsx:478`）；service 未封装。
+8. `platform.shortcut.register` / `platform.notification.show`：桥侧能力 Wave 0 已登记，但 **页面零调用**；当前仅偏好持久化与本地演示浮层。
+9. **service 已封装但页面零调用（r2/docs 重盘，详见 `win-real-demo-inventory.md`）**：`messaging.draft.clear`（`app-service.ts:820`）、`messaging.forward`（`:982`）、`conversation.setFilter`（`:458,1326`）、`message.retryServer`（`:959`）。`identity.session.logout` 已在 `f79cbe5` 由设置→账号 tab 接真（`settings-real.tsx:424`），移出本清单；发现页弹窗退出仍 no-op（`discover/settings-modal.tsx:64`）。
 10. 音视频 `call.*`、钱包 `wallet.*`、直播 `live.*` 等不在本轮范围；触及需另开 service 域并补契约。
 
 ---
@@ -239,7 +251,7 @@
 - **C 通讯录/设置**：`win/pages/contacts*`、`win/pages/settings*`、`win/theme.tsx`。
 - **D 二级页**：`win/pages/favorites*`、`win/pages/moments*`、`win/pages/discover/*`、`win/pages/miniapps.tsx`、`win/pages/articles.tsx`。
 - **E 宿主/浮层**：`win/main.tsx`（事件流/闸门/锁屏/快捷键）、`win/pages/overlays.tsx`、`win/demo.ts`。
-- 遗留与限制（右键菜单 demo、Dock badge fixture、群设置弹窗本地态、logout/转发/草稿清除未接等）统一登记在 **`docs/win-real-demo-inventory.md`**。
+- 遗留与限制（右键菜单 demo、Dock badge fixture、群设置弹窗本地态、转发/草稿清除/列表过滤未接、macOS `wx:new-chat` 事件悬空等）统一登记在 **`docs/win-real-demo-inventory.md`**。退出登录与列表头新建聊天加号已在 `f79cbe5` 接真（见 §一 auth/conversation 行）。
 
 > 后续迁移规则不变：只允许从 `win/service` barrel 导入（二级页可在页面目录内建薄 `*-api.ts`，仅取 `getWinCoreClient`/`stableIdempotencyKey`）；
-> 迁移一个组件就把本表对应行状态改为"真实"并补证据；**不要**改 `apps/desktop-web/src/**` 代码以外的目录，本轮文档任务只改 `docs/**`。
+> 迁移一个组件就把本表对应行状态改为"真实"并补证据；Wave 1 真实化任务要求只改 `docs/**` 与 `src/win/**`（不得改 `src/features/**`、`index.html`、`vite.config.ts`、`win.html`）。**r2/docs 分支例外**：为完成旧 UI 债务标记，本分支另改了 `apps/desktop-web/index.html`（顶部 `@deprecated-old-ui` 注释）并新增 `apps/desktop-web/src/features/DEPRECATED.md`，详见 `docs/old-ui-retirement.md`；本轮未改任何 `src/win/**` 的 `.ts/.tsx`。
