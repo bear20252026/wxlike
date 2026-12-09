@@ -19,5 +19,4 @@ impl AppState {
         self.http()
             .expect_json("POST", "/api/sessions/revoke-others", None)
     }
-
 }

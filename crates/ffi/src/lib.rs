@@ -38,10 +38,11 @@ pub use client::{direct_conv_id, WxlikeClient};
 pub use core_handle::{CoreHandle, EventSink};
 pub use error::{classify, WxlikeError};
 pub use types::{
-    ChatMessage, FfiMediaBlob, FfiMediaUploadResult, FfiMediaUploadSession, FfiMediaUploadStatus,
-    FfiQrDecision, FfiQrExchangeResult, FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiSmsChallenge,
-    FfiUploadPartAck, ConversationList, ConversationRow, FlushReport, LiveInfo, LiveState,
-    MessagePage, OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo, UnreadState,
+    ChatMessage, ConversationList, ConversationRow, FfiMediaBlob, FfiMediaUploadResult,
+    FfiMediaUploadSession, FfiMediaUploadStatus, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
+    FfiQrScanResult, FfiQrTicket, FfiSmsChallenge, FfiUploadPartAck, FlushReport, LiveInfo,
+    LiveState, MessagePage, OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo,
+    UnreadState,
 };
 
 uniffi::setup_scaffolding!();

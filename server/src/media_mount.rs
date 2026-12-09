@@ -22,6 +22,12 @@
 //! `MediaApp::router` 内部，挂载点不改它 —— 它与已挂载 `/api/media` 的
 //! 100 MiB 是两份互不相干的上限。
 
+// axum `Response` 本体超过 clippy `result_large_err` 的 128 字节阈值；本模块的
+// 上传阻塞辅助函数/闭包以 `Result<_, Response>` 为既有错误形状，错误只在归属/坏输入
+// 冷路径构造（与 `mount_common.rs` 装箱理由一致）。模块级定向豁免该 lint，不影响其它
+// clippy 规则，也不改运行时类型/行为。
+#![allow(clippy::result_large_err)]
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -348,12 +354,17 @@ async fn complete_parts(
             Err(MediaError::Conflict(_)) => {
                 Err(err_response(StatusCode::CONFLICT, "UPLOAD_INCOMPLETE"))
             }
-            Err(MediaError::NotFound) => Err(err_response(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND")),
-            Err(MediaError::Forbidden) => Err(err_response(StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN")),
-            Err(MediaError::Gone(_)) => Err(err_response(StatusCode::GONE, "UPLOAD_GONE")),
-            Err(MediaError::Tampered(_)) => {
-                Err(err_response(StatusCode::BAD_REQUEST, "UPLOAD_DIGEST_MISMATCH"))
+            Err(MediaError::NotFound) => {
+                Err(err_response(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND"))
             }
+            Err(MediaError::Forbidden) => {
+                Err(err_response(StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN"))
+            }
+            Err(MediaError::Gone(_)) => Err(err_response(StatusCode::GONE, "UPLOAD_GONE")),
+            Err(MediaError::Tampered(_)) => Err(err_response(
+                StatusCode::BAD_REQUEST,
+                "UPLOAD_DIGEST_MISMATCH",
+            )),
             Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
         }
     })

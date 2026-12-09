@@ -193,7 +193,11 @@ fn successful_dispatch_fans_result_frame_to_sink_and_poll() {
             .iter()
             .any(|e| e.contains("\"kind\":\"result\"") && e.contains("\"status\":\"ok\""))
     });
-    assert!(got, "EventSink 应收到成功 result 帧：{:?}", sink.events.lock().unwrap());
+    assert!(
+        got,
+        "EventSink 应收到成功 result 帧：{:?}",
+        sink.events.lock().unwrap()
+    );
 
     let events = sink.events.lock().unwrap();
     let frame_text = events
@@ -202,7 +206,7 @@ fn successful_dispatch_fans_result_frame_to_sink_and_poll() {
         .expect("result 帧");
     let frame: serde_json::Value = serde_json::from_str(frame_text).expect("帧是合法 JSON");
     assert_eq!(frame["kind"], "result");
-    assert_eq!(frame["request_id"].as_str().unwrap().starts_with("req-"), true);
+    assert!(frame["request_id"].as_str().unwrap().starts_with("req-"));
     assert_eq!(frame["action_id"], "me.info");
     assert_eq!(frame["status"], "ok");
     assert_eq!(frame["data"]["user_id"], "u-1");

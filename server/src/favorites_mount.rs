@@ -2,8 +2,8 @@
 //! `wxlike_favorites::http::dispatch`（收藏/笔记/表情包）。
 //!
 //! 鉴权：平台会话 actor；收藏前的对象可见性权威端口 `ObjectAuthority` 用内容域
-//! [`ContentObjectAuthority`]（复用同一个 `Arc<Content>`，走内容读时可见性裁决）；
-//! 媒体端口 `MediaAuthority` 用 server 侧 [`FavoritesMediaAuthority`]，复用组合根
+//! `ContentObjectAuthority`（复用同一个 `Arc<Content>`，走内容读时可见性裁决）；
+//! 媒体端口 `MediaAuthority` 用 server 侧 `FavoritesMediaAuthority`，复用组合根
 //! 同一个 `Arc<MediaService>`，提供本人图片归属与**真实字节大小**（表情包 5MiB 上限）。
 //!
 //! 持久化：与 content 共用同一个 G05 SQLite 文件（`shared_db`），使内容删帖事务能经
@@ -102,15 +102,14 @@ async fn favorites_action(
 
     let favorites = Arc::clone(&state.favorites);
     let action = action.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        dispatch(&favorites, &action, &payload, &actor)
-    })
-    .await;
+    let ran =
+        tokio::task::spawn_blocking(move || dispatch(&favorites, &action, &payload, &actor)).await;
 
     match ran {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(err)) => {
-            let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let status =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(serde_json::json!({ "error": err.code() }))).into_response()
         }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),

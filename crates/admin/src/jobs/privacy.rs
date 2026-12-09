@@ -530,11 +530,9 @@ impl PrivacyService {
         // 总数只数请求主表（证据表是 1:1 LEFT JOIN，不参与计数，避免重复行）。
         let total: i64 = {
             let count_sql = format!("SELECT COUNT(*) FROM g14_privacy_request r{where_sql}");
-            conn.query_row(
-                &count_sql,
-                rusqlite::params_from_iter(args.iter()),
-                |r| r.get(0),
-            )?
+            conn.query_row(&count_sql, rusqlite::params_from_iter(args.iter()), |r| {
+                r.get(0)
+            })?
         };
 
         let limit_idx = args.len() + 1;

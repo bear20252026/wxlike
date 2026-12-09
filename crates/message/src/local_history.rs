@@ -199,7 +199,10 @@ impl MessageStore {
               ORDER BY seq DESC LIMIT ?3",
         )?;
         let mut rows = stmt
-            .query_map(params![conv_id, before_seq as i64, limit + 1], row_to_history_row)?
+            .query_map(
+                params![conv_id, before_seq as i64, limit + 1],
+                row_to_history_row,
+            )?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let has_more = rows.len() > limit as usize;
         if has_more {
@@ -258,7 +261,10 @@ impl MessageStore {
                   ORDER BY seq ASC LIMIT ?3",
             )?;
             let rows = stmt
-                .query_map(params![conv_id, target_seq as i64, after as i64], row_to_history_row)?
+                .query_map(
+                    params![conv_id, target_seq as i64, after as i64],
+                    row_to_history_row,
+                )?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             items.extend(rows);
         }
@@ -295,28 +301,20 @@ impl MessageStore {
               ORDER BY id ASC LIMIT ?4",
         )?;
         let mut rows = stmt
-            .query_map(
-                params![
-                    conv_id,
-                    like,
-                    after_id,
-                    limit + 1
-                ],
-                |r| {
-                    let text: String = r.get(6)?;
-                    let q = query.to_lowercase();
-                    let snippet = make_snippet(&text, &q);
-                    Ok(HistorySearchHit {
-                        msg_id: r.get(1)?,
-                        conv_id: r.get(2)?,
-                        seq: r.get::<_, i64>(3)? as u64,
-                        sender: r.get(4)?,
-                        kind: r.get(5)?,
-                        snippet,
-                        sent_at_ms: r.get::<_, i64>(7)? as u64,
-                    })
-                },
-            )?
+            .query_map(params![conv_id, like, after_id, limit + 1], |r| {
+                let text: String = r.get(6)?;
+                let q = query.to_lowercase();
+                let snippet = make_snippet(&text, &q);
+                Ok(HistorySearchHit {
+                    msg_id: r.get(1)?,
+                    conv_id: r.get(2)?,
+                    seq: r.get::<_, i64>(3)? as u64,
+                    sender: r.get(4)?,
+                    kind: r.get(5)?,
+                    snippet,
+                    sent_at_ms: r.get::<_, i64>(7)? as u64,
+                })
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let has_more = rows.len() > limit as usize;
         if has_more {
@@ -423,7 +421,9 @@ impl MessageStore {
                   WHERE retention_days > 0",
             )?;
             let policies: Vec<(String, u64)> = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             drop(stmt);
             for (conv_id, days) in &policies {
@@ -459,7 +459,9 @@ impl MessageStore {
                   WHERE max_messages > 0",
             )?;
             let caps: Vec<(String, u64)> = cap_stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             drop(cap_stmt);
             for (conv_id, max) in &caps {
@@ -478,11 +480,10 @@ impl MessageStore {
                     deleted_by_capacity += purge_capacity_tx(tx, &cid, DEFAULT_MAX_MESSAGES)?;
                 }
             }
-            let remaining: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM local_history_message",
-                [],
-                |r| r.get(0),
-            )?;
+            let remaining: i64 =
+                tx.query_row("SELECT COUNT(*) FROM local_history_message", [], |r| {
+                    r.get(0)
+                })?;
             Ok(PurgeReport {
                 deleted_by_age,
                 deleted_by_capacity,
@@ -528,11 +529,7 @@ fn distinct_conv_ids(tx: &rusqlite::Transaction<'_>) -> Result<Vec<String>> {
 }
 
 /// 容量清理事务内原语：保留每会话最新 `max` 条（按 seq 倒序），删其余。
-fn purge_capacity_tx(
-    tx: &rusqlite::Transaction<'_>,
-    conv_id: &str,
-    max: u64,
-) -> Result<u64> {
+fn purge_capacity_tx(tx: &rusqlite::Transaction<'_>, conv_id: &str, max: u64) -> Result<u64> {
     let deleted = tx.execute(
         "DELETE FROM local_history_message
           WHERE conv_id = ?1
@@ -588,7 +585,11 @@ fn make_snippet(text: &str, query_lower: &str) -> String {
     let start = pos.saturating_sub(40);
     let end = (pos + query_lower.len() + 40).min(text.len());
     // 按字符边界切片，避免 panic。
-    let start = text.char_indices().map(|(i, _)| i).find(|&i| i >= start).unwrap_or(0);
+    let start = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .find(|&i| i >= start)
+        .unwrap_or(0);
     let end = text
         .char_indices()
         .map(|(i, _)| i)

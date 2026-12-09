@@ -48,9 +48,9 @@ impl From<&CallSessionMachine> for CallSessionSnapshot {
             started_at_ms: m.started_at_ms,
             connected_at_ms: m.connected_at_ms,
             ended_at_ms: m.ended_at_ms,
-            updated_at_ms: m.ended_at_ms.unwrap_or_else(|| {
-                m.connected_at_ms.unwrap_or(m.started_at_ms.unwrap_or(0))
-            }),
+            updated_at_ms: m
+                .ended_at_ms
+                .unwrap_or_else(|| m.connected_at_ms.unwrap_or(m.started_at_ms.unwrap_or(0))),
         }
     }
 }
@@ -152,18 +152,23 @@ mod tests {
     fn memory_store_roundtrip_and_recent_order() {
         let store = InMemoryCallSnapshotStore::new();
         let mut m1 = CallSessionMachine::new();
-        m1.start_outgoing("c1", "conv", "bob", 1000, 30_000).unwrap();
+        m1.start_outgoing("c1", "conv", "bob", 1000, 30_000)
+            .unwrap();
         let mut s1 = CallSessionSnapshot::from(&m1);
         s1.updated_at_ms = 1000;
         store.save(&s1).unwrap();
 
         let mut m2 = CallSessionMachine::new();
-        m2.start_incoming("c2", "conv", "alice", 2000, 30_000).unwrap();
+        m2.start_incoming("c2", "conv", "alice", 2000, 30_000)
+            .unwrap();
         let mut s2 = CallSessionSnapshot::from(&m2);
         s2.updated_at_ms = 2000;
         store.save(&s2).unwrap();
 
-        assert_eq!(store.load("c1").unwrap().unwrap().call_id.as_deref(), Some("c1"));
+        assert_eq!(
+            store.load("c1").unwrap().unwrap().call_id.as_deref(),
+            Some("c1")
+        );
         assert!(store.load("missing").unwrap().is_none());
         let recent = store.list_recent(10).unwrap();
         assert_eq!(recent[0].call_id.as_deref(), Some("c2"));
@@ -172,8 +177,17 @@ mod tests {
     #[test]
     fn unavailable_store_never_fakes() {
         let store = UnavailableSnapshotStore;
-        assert!(matches!(store.save(&CallSessionSnapshot::from(&CallSessionMachine::new())), Err(SnapshotError::NotImplemented(_))));
-        assert!(matches!(store.load("c"), Err(SnapshotError::NotImplemented(_))));
-        assert!(matches!(store.list_recent(10), Err(SnapshotError::NotImplemented(_))));
+        assert!(matches!(
+            store.save(&CallSessionSnapshot::from(&CallSessionMachine::new())),
+            Err(SnapshotError::NotImplemented(_))
+        ));
+        assert!(matches!(
+            store.load("c"),
+            Err(SnapshotError::NotImplemented(_))
+        ));
+        assert!(matches!(
+            store.list_recent(10),
+            Err(SnapshotError::NotImplemented(_))
+        ));
     }
 }

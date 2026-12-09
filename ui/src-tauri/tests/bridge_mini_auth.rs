@@ -59,20 +59,34 @@ fn call(app: &MockHandle, action: &str, params: Value) -> Value {
 
 fn ok_data<'a>(reply: &'a Value, what: &str) -> &'a Value {
     assert_eq!(reply["ok"], json!(true), "{what} 必须成功，实际：{reply}");
-    reply.get("data").unwrap_or_else(|| panic!("{what} 的成功信封必须带 data：{reply}"))
+    reply
+        .get("data")
+        .unwrap_or_else(|| panic!("{what} 的成功信封必须带 data：{reply}"))
 }
 
 fn error<'a>(reply: &'a Value, what: &str, want: &str) -> &'a Value {
-    assert_eq!(reply["ok"], json!(false), "{what} 必须失败，不许伪造成功：{reply}");
-    assert!(reply.get("data").is_none(), "{what} 失败时不许带 data：{reply}");
+    assert_eq!(
+        reply["ok"],
+        json!(false),
+        "{what} 必须失败，不许伪造成功：{reply}"
+    );
+    assert!(
+        reply.get("data").is_none(),
+        "{what} 失败时不许带 data：{reply}"
+    );
     let err = &reply["error"];
     assert_eq!(err["code"], json!(want), "{what} 的错误码不对：{reply}");
     err
 }
 
 fn register(state: &AppState, name: &str) -> String {
-    let reply = state.register(name, "pw").unwrap_or_else(|e| panic!("{name} 注册失败：{e}"));
-    reply["user_id"].as_str().unwrap_or_else(|| panic!("注册响应没有 user_id：{reply}")).to_string()
+    let reply = state
+        .register(name, "pw")
+        .unwrap_or_else(|e| panic!("{name} 注册失败：{e}"));
+    reply["user_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("注册响应没有 user_id：{reply}"))
+        .to_string()
 }
 
 fn signed_in(http: &str, name: &str) -> (MockApp, MockHandle, String) {
@@ -92,7 +106,10 @@ async fn unauthenticated_mini_actions_never_touch_the_network() {
         ("mini.list", json!({})),
         ("mini.releases", json!({"app_id": "wxmini-0001"})),
         ("mini.grants", json!({})),
-        ("mini.grant", json!({"app_id": "wxmini-0001", "scopes": ["profile.read"]})),
+        (
+            "mini.grant",
+            json!({"app_id": "wxmini-0001", "scopes": ["profile.read"]}),
+        ),
         ("mini.revoke", json!({"app_id": "wxmini-0001"})),
         ("mini.uninstall", json!({"app_id": "wxmini-0001"})),
     ];
@@ -100,7 +117,10 @@ async fn unauthenticated_mini_actions_never_touch_the_network() {
         let reply = call(&handle, action, params);
         let err = error(&reply, action, "UNAUTHENTICATED");
         assert!(
-            !err["message"].as_str().unwrap_or_default().contains("传输失败"),
+            !err["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("传输失败"),
             "{action} 必须没发出任何请求：{reply}"
         );
     }
@@ -138,7 +158,11 @@ async fn empty_catalog_and_unknown_app_grant_are_honest() {
     assert_eq!(grants["items"], json!([]), "{grants}");
 
     // 给不存在的应用授权 → 服务端 404 → VALIDATION，不凭空授权。
-    let reply = call(&handle, "mini.grant", json!({"app_id": "wxmini-nope", "scopes": ["profile.read"]}));
+    let reply = call(
+        &handle,
+        "mini.grant",
+        json!({"app_id": "wxmini-nope", "scopes": ["profile.read"]}),
+    );
     error(&reply, "给不存在的应用授权", "VALIDATION");
 
     let _ = app;
@@ -148,7 +172,10 @@ async fn empty_catalog_and_unknown_app_grant_are_honest() {
 async fn bearer_token_never_crosses_the_bridge() {
     let (http, _quic, _platform) = stack().await;
     let (app, handle, _id) = signed_in(&http, "m_tok");
-    let token = handle.state::<AppState>().auth_token().expect("登录后要有凭据");
+    let token = handle
+        .state::<AppState>()
+        .auth_token()
+        .expect("登录后要有凭据");
     assert!(!token.is_empty());
 
     let seen = vec![
@@ -167,7 +194,17 @@ async fn bearer_token_never_crosses_the_bridge() {
 
 #[test]
 fn mini_actions_are_advertised_in_the_catalog() {
-    for action in ["mini.list", "mini.releases", "mini.grants", "mini.grant", "mini.revoke", "mini.uninstall"] {
-        assert!(IMPLEMENTED_ACTIONS.contains(&action), "{action} 必须让 UI 能发现");
+    for action in [
+        "mini.list",
+        "mini.releases",
+        "mini.grants",
+        "mini.grant",
+        "mini.revoke",
+        "mini.uninstall",
+    ] {
+        assert!(
+            IMPLEMENTED_ACTIONS.contains(&action),
+            "{action} 必须让 UI 能发现"
+        );
     }
 }

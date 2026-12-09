@@ -770,6 +770,43 @@
     },
     {
       "capability": "write",
+      "id": "media.upload.part",
+      "params": [
+        {
+          "name": "upload_id",
+          "note": "上传会话 id（up_ 前缀，来自 media.upload.start）",
+          "required": true,
+          "type": "Str"
+        },
+        {
+          "name": "offset",
+          "note": "本片在整文件中的字节偏移；服务端按 offset 顺序写入，重复 offset 且摘要一致时幂等重放",
+          "required": true,
+          "type": "NonNegativeInt"
+        },
+        {
+          "name": "sha256",
+          "note": "本片 SHA-256 hex（可选）；非空时执行器带 x-chunk-sha256 头，服务端校验不符返回 400",
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "data_base64",
+          "note": "分片原始字节的 base64（JSON/CLI 传参惯例；与 file 二选一）",
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "file",
+          "note": "本地分片文件路径（CLI 可用 --file <path> 传入，--file - 表示从 stdin 读；执行器读取原始字节；与 data_base64 二选一）",
+          "required": false,
+          "type": "Str"
+        }
+      ],
+      "summary": "上传一个分片（v1 可续传：PUT /api/v1/uploads/{id}/chunks?offset=N，原始字节 body + 可选 x-chunk-sha256）"
+    },
+    {
+      "capability": "write",
       "id": "media.upload.complete",
       "params": [
         {

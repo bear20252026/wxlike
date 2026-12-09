@@ -138,5 +138,4 @@ impl AppState {
             .and_then(|v| v["ttl_ms"].as_u64())
             .unwrap_or(0)
     }
-
 }

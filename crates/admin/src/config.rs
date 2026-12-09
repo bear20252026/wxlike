@@ -188,8 +188,7 @@ impl Config {
             session_ttl_ms: number(get, "WXLIKE_ADMIN_SESSION_TTL_MS", DEFAULT_SESSION_TTL_MS)?,
             shutdown_grace: Duration::from_secs(number(get, "WXLIKE_ADMIN_SHUTDOWN_GRACE", 10)?),
             web_dir: resolve_web_dir(get),
-            audience: value(get, "WXLIKE_ADMIN_AUDIENCE")
-                .unwrap_or_else(|| "admin".to_string()),
+            audience: value(get, "WXLIKE_ADMIN_AUDIENCE").unwrap_or_else(|| "admin".to_string()),
             registration_id: value(get, "WXLIKE_ADMIN_REGISTRATION_ID"),
             platform_admin_user_id: value(get, "WXLIKE_ADMIN_PLATFORM_USER_ID"),
         })
@@ -226,7 +225,10 @@ impl Config {
             self.platform_admin_user_id
                 .as_deref()
                 .map(|id| format!("{id}（登录签发平台 admin 会话）"))
-                .unwrap_or_else(|| "未配置 WXLIKE_ADMIN_PLATFORM_USER_ID（登录回退本地会话，不签发平台对）".to_string())
+                .unwrap_or_else(|| {
+                    "未配置 WXLIKE_ADMIN_PLATFORM_USER_ID（登录回退本地会话，不签发平台对）"
+                        .to_string()
+                })
         );
         let _ = writeln!(
             out,

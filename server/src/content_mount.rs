@@ -5,14 +5,14 @@
 //! （作者本人/好友/分组/双向拉黑/删除态），服务端不把无权内容返回给调用方。
 //!
 //! 真实装配（G05 领域侧阻塞解除后）：
-//! * 持久化走 [`Content::open_with_ports`]，库文件放在现有 server 数据目录下的
+//! * 持久化走 `Content::open_with_ports`，库文件放在现有 server 数据目录下的
 //!   `g05/g05.db`，与 favorites **共用同一 SQLite 文件**——内容删帖在事务内经
-//!   [`FavoriteRevokePort`] 调 `wxlike_favorites::revoke_object_on_conn`，该原语在
+//!   `FavoriteRevokePort` 调 `wxlike_favorites::revoke_object_on_conn`，该原语在
 //!   传入的内容事务连接上 `UPDATE favorites`，同文件才能落在同一事务（见 favorites
 //!   crate 对 `revoke_object_on_conn` 的文档）。
-//! * 关系图 [`RelationGraph`] 由平台库 `friends`/`blocks` 只读适配（G02 好友/分组/拉黑）；
-//! * 媒体闸 [`MediaGate`] 复用组合根已装配的同一个 `Arc<MediaService>`（G04 对象归属/状态）；
-//! * 收藏撤权端口 [`FavoritesRevoke`] 内部透传内容事务连接到 favorites 原语，
+//! * 关系图 `RelationGraph` 由平台库 `friends`/`blocks` 只读适配（G02 好友/分组/拉黑）；
+//! * 媒体闸 `MediaGate` 复用组合根已装配的同一个 `Arc<MediaService>`（G04 对象归属/状态）；
+//! * 收藏撤权端口 `FavoritesRevoke` 内部透传内容事务连接到 favorites 原语，
 //!   rusqlite 错误经 `ContentError::Storage` 上抛（`?` 直接转换）。
 //!
 //! 降级：数据目录不可创建或内容库打开失败时，启动日志写明原因并退回 `Content::in_memory()`
@@ -138,15 +138,14 @@ async fn content_action(
 
     let content = Arc::clone(&state.content);
     let action = action.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        dispatch(&content, &action, &payload, &actor)
-    })
-    .await;
+    let ran =
+        tokio::task::spawn_blocking(move || dispatch(&content, &action, &payload, &actor)).await;
 
     match ran {
         Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
         Ok(Err(err)) => {
-            let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let status =
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(err.body())).into_response()
         }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),

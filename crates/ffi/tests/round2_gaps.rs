@@ -60,8 +60,7 @@ where
     while start.elapsed() < Duration::from_millis(timeout_ms) {
         let batch = handle.poll(200);
         if batch != "[]" {
-            let frames: Vec<serde_json::Value> =
-                serde_json::from_str(&batch).unwrap_or_default();
+            let frames: Vec<serde_json::Value> = serde_json::from_str(&batch).unwrap_or_default();
             if let Some(frame) = frames.into_iter().find(&predicate) {
                 return frame;
             }
@@ -140,9 +139,7 @@ fn msg_send_image_without_media_id_rejected_without_http() {
 /// 缺口②：media.upload.part 经 router 走二进制分片通道（PUT 原始字节）。
 #[test]
 fn media_upload_part_routed_over_loopback() {
-    let server = support::FakeHttp::start(
-        r#"{"upload_id":"up-1","offset":0,"complete":false}"#,
-    );
+    let server = support::FakeHttp::start(r#"{"upload_id":"up-1","offset":0,"complete":false}"#);
     let dir = tempfile::tempdir().expect("临时目录");
     let handle = open_with(&server.url(), dir.path());
 
@@ -208,9 +205,9 @@ fn outbox_status_flush_retry_drop_roundtrip() {
     let status = handle.outbox_status().expect("outbox_status");
     let records: Vec<serde_json::Value> = serde_json::from_str(&status).expect("JSON 数组");
     assert!(
-        records.iter().any(|r| {
-            r["idempotency_key"] == "idem-outbox-1" && r["action_id"] == "msg.send"
-        }),
+        records
+            .iter()
+            .any(|r| { r["idempotency_key"] == "idem-outbox-1" && r["action_id"] == "msg.send" }),
         "outbox_status 应含该记录：{status}"
     );
 

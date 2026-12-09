@@ -33,7 +33,9 @@ fn req(action: &str, params: serde_json::Value) -> CoreRequest {
 }
 
 fn data_ok(reply: &serde_json::Value) -> &serde_json::Value {
-    reply.get("data").unwrap_or_else(|| panic!("回复不是 ok 信封: {reply}"))
+    reply
+        .get("data")
+        .unwrap_or_else(|| panic!("回复不是 ok 信封: {reply}"))
 }
 
 fn error_code(reply: &serde_json::Value) -> &str {
@@ -92,7 +94,9 @@ async fn full_chain_login_send_receive_restart() {
     use tauri::Manager as _;
     // 环境变量是进程级的：整个测试体必须在锁内（跨 await 持锁是刻意的）。
     #[allow(unused_variables)]
-    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (http, quic, _platform) = support::stack().await;
     let data_dir = fresh_data_dir("full");
 
@@ -103,8 +107,12 @@ async fn full_chain_login_send_receive_restart() {
         .as_str()
         .unwrap()
         .to_string();
-    bob.connect_hub(&quic.to_string(), &bob.auth_token().unwrap(), &support::pins())
-        .unwrap();
+    bob.connect_hub(
+        &quic.to_string(),
+        &bob.auth_token().unwrap(),
+        &support::pins(),
+    )
+    .unwrap();
 
     // ---- 1. 新 UI 登录：真注册 + 本地库 + hub + 泵一次到位 ----
     std::env::set_var("WXLIKE_DATA_DIR", &data_dir);
@@ -116,56 +124,111 @@ async fn full_chain_login_send_receive_restart() {
         .state::<AppState>()
         .register("alice_e2e", "pw")
         .unwrap();
-    let login = call(handle, "identity.session.login", serde_json::json!({"username": "alice_e2e", "password": "wrong"}));
+    let login = call(
+        handle,
+        "identity.session.login",
+        serde_json::json!({"username": "alice_e2e", "password": "wrong"}),
+    );
     // 口令错（先注册再用错口令登录）：必须失败——桥不伪造成功
-    assert_eq!(error_code(&serde_json::to_value(&login).unwrap()), "UNAUTHENTICATED", "错口令不能登录");
+    assert_eq!(
+        error_code(&serde_json::to_value(&login).unwrap()),
+        "UNAUTHENTICATED",
+        "错口令不能登录"
+    );
 
-    let login = call(handle, "identity.session.login", serde_json::json!({"username": "alice_e2e", "password": "pw"}));
+    let login = call(
+        handle,
+        "identity.session.login",
+        serde_json::json!({"username": "alice_e2e", "password": "pw"}),
+    );
     let login_v = serde_json::to_value(&login).unwrap();
     assert_eq!(data_ok(&login_v)["phase"], "authenticated", "登录投影");
-    let alice_id = data_ok(&login_v)["account"]["user_id"].as_str().unwrap().to_string();
+    let alice_id = data_ok(&login_v)["account"]["user_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // 成为好友（对端审批），保证直聊能发。
-    handle.state::<AppState>().friend_request(&bob_id, "e2e").unwrap();
+    handle
+        .state::<AppState>()
+        .friend_request(&bob_id, "e2e")
+        .unwrap();
     let incoming = bob.friend_requests_incoming().unwrap();
     let rid = incoming[0]["id"].as_str().unwrap().to_string();
     bob.friend_accept(&rid).unwrap();
     // 排空双方的系统通知，别抢下一条 next_event。
     let alice_ref = handle.state::<AppState>();
     for who in [alice_ref.inner(), &bob] {
-        while let Ok(Ok(Some(_))) = tokio::time::timeout(std::time::Duration::from_millis(150), who.next_event()).await {}
+        while let Ok(Ok(Some(_))) =
+            tokio::time::timeout(std::time::Duration::from_millis(150), who.next_event()).await
+        {
+        }
     }
 
     // ---- 2. 会话 + 发送（经 core_dispatch，真 QUIC）----
-    let ensure = call(handle, "messaging.conversation.ensure", serde_json::json!({"user_id": bob_id}));
+    let ensure = call(
+        handle,
+        "messaging.conversation.ensure",
+        serde_json::json!({"user_id": bob_id}),
+    );
     let ensure_v = serde_json::to_value(&ensure).unwrap();
     let conv_id = data_ok(&ensure_v)["conv_id"].as_str().unwrap().to_string();
     assert_eq!(conv_id, wxlike_ui_lib::direct_conv_id(&alice_id, &bob_id));
 
-    let send = call(handle, "messaging.send", serde_json::json!({
-        "conv_id": conv_id,
-        "body": { "kind": "text", "text": "链路验收：新 UI → Rust 核心 → 真服务端" },
-        "client_msg_id": "c-e2e-1",
-    }));
+    let send = call(
+        handle,
+        "messaging.send",
+        serde_json::json!({
+            "conv_id": conv_id,
+            "body": { "kind": "text", "text": "链路验收：新 UI → Rust 核心 → 真服务端" },
+            "client_msg_id": "c-e2e-1",
+        }),
+    );
     let send_v = serde_json::to_value(send).unwrap();
-    assert!(data_ok(&send_v)["msg_id"].as_str().is_some_and(|m| !m.is_empty()), "发送要有 msg_id: {send_v}");
+    assert!(
+        data_ok(&send_v)["msg_id"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()),
+        "发送要有 msg_id: {send_v}"
+    );
 
     // ---- 3. 对端（真客户端）收到同一条消息 ----
     let got = support::next_event(&bob, "对端收到消息").await;
-    assert_eq!(got["text"].as_str().unwrap(), "链路验收：新 UI → Rust 核心 → 真服务端");
+    assert_eq!(
+        got["text"].as_str().unwrap(),
+        "链路验收：新 UI → Rust 核心 → 真服务端"
+    );
     assert_eq!(got["conv_id"].as_str().unwrap(), conv_id);
 
     // ---- 4. 新 UI 读回：会话列表 + 消息页（本地库为唯一渲染源）----
-    let convs = call(handle, "messaging.conversations.list", serde_json::json!({ "filter": "all", "limit": 50 }));
+    let convs = call(
+        handle,
+        "messaging.conversations.list",
+        serde_json::json!({ "filter": "all", "limit": 50 }),
+    );
     let convs_v = serde_json::to_value(&convs).unwrap();
     let items = data_ok(&convs_v)["items"].as_array().unwrap().clone();
-    let conv = items.iter().find(|c| c["conv_id"] == serde_json::json!(conv_id)).expect("会话列表要有这条会话");
+    let conv = items
+        .iter()
+        .find(|c| c["conv_id"] == serde_json::json!(conv_id))
+        .expect("会话列表要有这条会话");
     assert_eq!(conv["kind"], "direct");
 
-    let page = call(handle, "messaging.messages.page", serde_json::json!({ "conv_id": conv_id, "limit": 20 }));
+    let page = call(
+        handle,
+        "messaging.messages.page",
+        serde_json::json!({ "conv_id": conv_id, "limit": 20 }),
+    );
     let page_v = serde_json::to_value(page).unwrap();
     let messages = data_ok(&page_v)["items"].as_array().unwrap().clone();
-    let mine = messages.iter().find(|m| m["body"]["text"].as_str().is_some_and(|t| t.starts_with("链路验收"))).expect("消息页要有刚发的那条");
+    let mine = messages
+        .iter()
+        .find(|m| {
+            m["body"]["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("链路验收"))
+        })
+        .expect("消息页要有刚发的那条");
     assert_eq!(mine["direction"], "out");
     assert_eq!(mine["sender"]["user_id"], serde_json::json!(alice_id));
 
@@ -182,7 +245,10 @@ async fn full_chain_login_send_receive_restart() {
         drop(s);
         token
     };
-    assert!(alice_token_before.is_some(), "登录凭据必须已落盘（否则重启无法恢复）");
+    assert!(
+        alice_token_before.is_some(),
+        "登录凭据必须已落盘（否则重启无法恢复）"
+    );
 
     let app2 = boot();
     let alice2 = AppState::new(&http);
@@ -193,31 +259,69 @@ async fn full_chain_login_send_receive_restart() {
     // restore：从 kv 凭据恢复（不经登录表单）+ 重连 hub
     let restore = call(handle, "identity.session.restore", serde_json::json!({}));
     let restore_v = serde_json::to_value(restore).unwrap();
-    assert_eq!(data_ok(&restore_v)["phase"], "authenticated", "重启后恢复会话: {restore_v}");
-    assert_eq!(data_ok(&restore_v)["account"]["user_id"], serde_json::json!(alice_id));
+    assert_eq!(
+        data_ok(&restore_v)["phase"],
+        "authenticated",
+        "重启后恢复会话: {restore_v}"
+    );
+    assert_eq!(
+        data_ok(&restore_v)["account"]["user_id"],
+        serde_json::json!(alice_id)
+    );
 
     // 重启后数据仍正确：同一条消息、同方向、同内容。
-    let page2 = call(handle, "messaging.messages.page", serde_json::json!({ "conv_id": conv_id, "limit": 20 }));
+    let page2 = call(
+        handle,
+        "messaging.messages.page",
+        serde_json::json!({ "conv_id": conv_id, "limit": 20 }),
+    );
     let page2_v = serde_json::to_value(page2).unwrap();
     let messages2 = data_ok(&page2_v)["items"].as_array().unwrap().clone();
-    let mine2 = messages2.iter().find(|m| m["body"]["text"].as_str().is_some_and(|t| t.starts_with("链路验收"))).expect("重启后消息还在");
-    assert_eq!(mine2["msg_id"], mine["msg_id"], "重启前后同一条消息（msg_id 不变）");
+    let mine2 = messages2
+        .iter()
+        .find(|m| {
+            m["body"]["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("链路验收"))
+        })
+        .expect("重启后消息还在");
+    assert_eq!(
+        mine2["msg_id"], mine["msg_id"],
+        "重启前后同一条消息（msg_id 不变）"
+    );
     assert_eq!(mine2["direction"], "out");
 
     // 会话列表重启后同样可见。
-    let convs2 = call(handle, "messaging.conversations.list", serde_json::json!({}));
+    let convs2 = call(
+        handle,
+        "messaging.conversations.list",
+        serde_json::json!({}),
+    );
     let convs2_v = serde_json::to_value(convs2).unwrap();
     assert!(
-        data_ok(&convs2_v)["items"].as_array().unwrap().iter().any(|c| c["conv_id"] == serde_json::json!(conv_id)),
+        data_ok(&convs2_v)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["conv_id"] == serde_json::json!(conv_id)),
         "重启后会话列表仍含该会话"
     );
 
     // ---- 6. 重启后继续可用：再发一条，对端继续收 ----
-    let send2 = call(handle, "messaging.send", serde_json::json!({
-        "conv_id": conv_id,
-        "body": { "kind": "text", "text": "重启后继续发" },
-    }));
-    assert!(serde_json::to_value(&send2).unwrap()["data"]["msg_id"].as_str().is_some(), "重启后发送失败");
+    let send2 = call(
+        handle,
+        "messaging.send",
+        serde_json::json!({
+            "conv_id": conv_id,
+            "body": { "kind": "text", "text": "重启后继续发" },
+        }),
+    );
+    assert!(
+        serde_json::to_value(&send2).unwrap()["data"]["msg_id"]
+            .as_str()
+            .is_some(),
+        "重启后发送失败"
+    );
     let got2 = support::next_event(&bob, "重启后的第二条").await;
     assert_eq!(got2["text"].as_str().unwrap(), "重启后继续发");
 
@@ -230,7 +334,9 @@ async fn full_chain_login_send_receive_restart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn capabilities_and_unimplemented_are_honest() {
     use tauri::Manager as _;
-    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let app = boot();
     let (http, _quic, _platform) = support::stack().await;
     app.manage(AppState::new(&http));
@@ -238,29 +344,29 @@ async fn capabilities_and_unimplemented_are_honest() {
     let handle = app.handle();
 
     // 能力面：必须含核心动作，且 transport 是 tauri。
-    let caps = serde_json::to_value(
-        call(handle, "app.info", serde_json::json!({})),
-    )
-    .unwrap();
+    let caps = serde_json::to_value(call(handle, "app.info", serde_json::json!({}))).unwrap();
     assert!(caps["data"]["name"].as_str().is_some(), "app.info: {caps}");
 
     // 未实现的 action：明确 NOT_IMPLEMENTED，不伪造成功。
-    let unknown = serde_json::to_value(
-        call(handle, "messaging.nonsense", serde_json::json!({})),
-    )
-    .unwrap();
+    let unknown =
+        serde_json::to_value(call(handle, "messaging.nonsense", serde_json::json!({}))).unwrap();
     assert_eq!(unknown["ok"], serde_json::json!(false));
     assert_eq!(unknown["error"]["code"], "NOT_IMPLEMENTED");
-    assert!(unknown["error"]["request_id"].as_str().is_some(), "错误要带 request_id 回执");
+    assert!(
+        unknown["error"]["request_id"].as_str().is_some(),
+        "错误要带 request_id 回执"
+    );
 
     // 未登录就拉会话列表：UNAUTHENTICATED（本地库没开，不猜身份）。
-    let noauth = serde_json::to_value(
-        call(handle, "sync.range.get", serde_json::json!({})),
-    )
-    .unwrap();
+    let noauth =
+        serde_json::to_value(call(handle, "sync.range.get", serde_json::json!({}))).unwrap();
     // 本地库未打开时投影是 signed_out：sync.range.get 报的是本地库错误，
     // 但绝不能返回成功数据。
-    assert_ne!(noauth["ok"], serde_json::json!(true), "未登录不能出数据: {noauth}");
+    assert_ne!(
+        noauth["ok"],
+        serde_json::json!(true),
+        "未登录不能出数据: {noauth}"
+    );
 }
 
 // 同上：整测试体串行化，跨 await 持锁是刻意的（见文件头）。
@@ -268,7 +374,9 @@ async fn capabilities_and_unimplemented_are_honest() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn qr_login_flow_against_real_server() {
     use tauri::Manager as _;
-    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (http, _quic, _platform) = support::stack().await;
     let data_dir = fresh_data_dir("qr");
     std::env::set_var("WXLIKE_DATA_DIR", &data_dir);
@@ -282,9 +390,11 @@ async fn qr_login_flow_against_real_server() {
     state.register("qr_desk", "pw").unwrap();
     // `State` 只是借用，不实现 Drop：用完即止，这里没有东西要"释放"。
     let _ = state;
-    let create = serde_json::to_value(
-        call(handle, "identity.qr_login.create", serde_json::json!({})),
-    )
+    let create = serde_json::to_value(call(
+        handle,
+        "identity.qr_login.create",
+        serde_json::json!({}),
+    ))
     .unwrap();
     if error_code(&create) == "NOT_IMPLEMENTED" {
         // G14 的 /api/qr/tickets 尚未挂载：如实报告，不算通过也不算失败。
@@ -306,14 +416,25 @@ async fn qr_login_flow_against_real_server() {
         .unwrap();
     let secret = detail["secret"].as_str().map(str::to_string);
     if let Some(secret) = secret {
-        phone.raw_json("POST", &format!("/api/qr/tickets/{ticket}/scan"), Some(&serde_json::json!({"secret": secret}))).unwrap();
-        phone.raw_json("POST", &format!("/api/qr/tickets/{ticket}/approve"), None).unwrap();
+        phone
+            .raw_json(
+                "POST",
+                &format!("/api/qr/tickets/{ticket}/scan"),
+                Some(&serde_json::json!({"secret": secret})),
+            )
+            .unwrap();
+        phone
+            .raw_json("POST", &format!("/api/qr/tickets/{ticket}/approve"), None)
+            .unwrap();
         // 桌面侧轮询线程会把状态推进到 APPROVED；这里直接查服务端确证。
         let polled = handle
             .state::<AppState>()
             .raw_json("GET", &format!("/api/qr/tickets/{ticket}"), None)
             .unwrap();
-        assert_eq!(polled["state"], "APPROVED", "扫码+批准后票据应为 APPROVED: {polled}");
+        assert_eq!(
+            polled["state"], "APPROVED",
+            "扫码+批准后票据应为 APPROVED: {polled}"
+        );
     }
     std::env::remove_var("WXLIKE_DATA_DIR");
 }
@@ -336,7 +457,8 @@ mod support {
     pub fn pins() -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("wxlike-core-e2e-pins-{}-{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wxlike-core-e2e-pins-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("pins.json")
     }

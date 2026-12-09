@@ -122,11 +122,7 @@ pub fn count_and_check_with<E: SqlExec + ?Sized>(
 ///
 /// 用复合主键 `(key, bucket_start)` 的行值子查询定位，避免只按 `key` 删到
 /// 同一 key 的当前活桶；SQLite 与 PG 均支持 `(a,b) IN (SELECT ...)`。
-pub fn sweep_expired_with<E: SqlExec + ?Sized>(
-    exec: &E,
-    now: i64,
-    limit: i64,
-) -> Result<usize> {
+pub fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
     exec.exec(
         "DELETE FROM identity_qr_create_counter \
          WHERE (key, bucket_start) IN ( \

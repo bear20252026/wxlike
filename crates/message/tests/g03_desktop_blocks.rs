@@ -95,7 +95,9 @@ fn local_history_search_finds_text_and_escapes_wildcards() {
     .unwrap();
     let all = s.local_history_search(None, "hello", None, 50).unwrap();
     assert_eq!(all.items.len(), 2);
-    let one_conv = s.local_history_search(Some("c1"), "hello", None, 50).unwrap();
+    let one_conv = s
+        .local_history_search(Some("c1"), "hello", None, 50)
+        .unwrap();
     assert_eq!(one_conv.items.len(), 1);
     // 用户输入的 % 被当字面量，不触发通配。
     let literal = s.local_history_search(None, "100%", None, 50);
@@ -116,7 +118,11 @@ fn local_history_retention_purges_by_age_and_capacity() {
     // 容量策略：c1 只保留最新 1 条。
     s.local_history_retention_set("c1", 0, 1).unwrap();
     let report = s.local_history_purge(now + 100).unwrap();
-    assert!(report.deleted_by_capacity >= 2, "{}", report.deleted_by_capacity);
+    assert!(
+        report.deleted_by_capacity >= 2,
+        "{}",
+        report.deleted_by_capacity
+    );
     let (count, _, _) = s.local_history_stats("c1").unwrap();
     assert_eq!(count, 1);
 }
@@ -140,7 +146,14 @@ fn mark_unread_then_read_clears_manual_flag() {
     let forced = s.session_mark_unread("bob", "c1").unwrap();
     assert_eq!(forced, 1);
     let page = s
-        .conversations_managed("bob", ConversationScope::All, ConversationFilter::default(), None, 50, false)
+        .conversations_managed(
+            "bob",
+            ConversationScope::All,
+            ConversationFilter::default(),
+            None,
+            50,
+            false,
+        )
         .unwrap();
     let row = page.items.iter().find(|r| r.conv_id == "c1").unwrap();
     assert!(row.unread >= 1);
@@ -148,7 +161,14 @@ fn mark_unread_then_read_clears_manual_flag() {
     // 已读推进游标并清标记。
     s.session_mark_read("bob", "dev-bob", "c1", 1).unwrap();
     let page2 = s
-        .conversations_managed("bob", ConversationScope::All, ConversationFilter::default(), None, 50, false)
+        .conversations_managed(
+            "bob",
+            ConversationScope::All,
+            ConversationFilter::default(),
+            None,
+            50,
+            false,
+        )
         .unwrap();
     let row2 = page2.items.iter().find(|r| r.conv_id == "c1").unwrap();
     assert_eq!(row2.manual_unread, 0);
@@ -167,11 +187,25 @@ fn local_delete_has_recover_window_and_is_idempotent() {
 
     // 默认列表隐藏；回收站（include_deleted）可见。
     let hidden = s
-        .conversations_managed("bob", ConversationScope::All, ConversationFilter::default(), None, 50, false)
+        .conversations_managed(
+            "bob",
+            ConversationScope::All,
+            ConversationFilter::default(),
+            None,
+            50,
+            false,
+        )
         .unwrap();
     assert!(hidden.items.iter().all(|r| r.conv_id != "c1"));
     let bin = s
-        .conversations_managed("bob", ConversationScope::All, ConversationFilter::default(), None, 50, true)
+        .conversations_managed(
+            "bob",
+            ConversationScope::All,
+            ConversationFilter::default(),
+            None,
+            50,
+            true,
+        )
         .unwrap();
     let row = bin.items.iter().find(|r| r.conv_id == "c1").unwrap();
     assert_eq!(row.local_delete_status.as_deref(), Some("deleted"));
@@ -179,7 +213,14 @@ fn local_delete_has_recover_window_and_is_idempotent() {
     // 恢复后回到默认列表。
     assert!(s.session_restore_local("bob", "c1").unwrap());
     let visible = s
-        .conversations_managed("bob", ConversationScope::All, ConversationFilter::default(), None, 50, false)
+        .conversations_managed(
+            "bob",
+            ConversationScope::All,
+            ConversationFilter::default(),
+            None,
+            50,
+            false,
+        )
         .unwrap();
     assert!(visible.items.iter().any(|r| r.conv_id == "c1"));
     // 再次恢复是幂等 no-op。
@@ -223,10 +264,7 @@ fn secret_agreement_is_honestly_not_implemented() {
 #[test]
 fn secret_burn_timer_and_ephemeral_plaintext_are_memory_only() {
     let service = SecretChatService::default();
-    let entry = service
-        .burns
-        .arm("c1", "m1", 1_000, 1_000_000)
-        .unwrap();
+    let entry = service.burns.arm("c1", "m1", 1_000, 1_000_000).unwrap();
     assert_eq!(entry.burn_at_ms, 1_001_000);
     assert!(service.tick(1_000_500).is_empty());
     let due = service.tick(1_001_000);

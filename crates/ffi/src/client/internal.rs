@@ -165,10 +165,11 @@ impl WxlikeClient {
                 "media_id": media_id,
                 "idempotency_key": task.task_id,
             });
-            return match self
-                .http()
-                .post_idempotent(&format!("/api/conv/{conv}/send"), &body, &task.task_id)
-            {
+            return match self.http().post_idempotent(
+                &format!("/api/conv/{conv}/send"),
+                &body,
+                &task.task_id,
+            ) {
                 Ok(reply) => Ok(reply["msg_id"].as_str().unwrap_or_default().to_string()),
                 Err(err) => Err(if classify(&err).retryable() {
                     SendFailure::retryable(err)

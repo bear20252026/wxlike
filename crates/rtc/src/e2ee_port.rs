@@ -117,7 +117,11 @@ pub struct E2eeGate {
 
 impl E2eeGate {
     pub fn new(channel: Box<dyn KeyDistributionPort>, ring: Option<MediaKeyRing>) -> Self {
-        Self { channel, ring, negotiating: false }
+        Self {
+            channel,
+            ring,
+            negotiating: false,
+        }
     }
 
     /// 当前 E2EE 状态。判定顺序：
@@ -165,9 +169,15 @@ impl E2eeGate {
     }
 
     /// 发起协商：通道不可用时返回 NOT_IMPLEMENTED，不进入"协商中"假状态。
-    pub fn negotiate(&mut self, call_id: &str, members: &[String]) -> Result<u64, KeyDistributionError> {
+    pub fn negotiate(
+        &mut self,
+        call_id: &str,
+        members: &[String],
+    ) -> Result<u64, KeyDistributionError> {
         if self.ring.is_none() {
-            return Err(KeyDistributionError::NegotiationFailed("本端缺少 E2EE 密钥环".into()));
+            return Err(KeyDistributionError::NegotiationFailed(
+                "本端缺少 E2EE 密钥环".into(),
+            ));
         }
         let epoch = self.channel.propose(call_id, members)?;
         self.negotiating = true;
@@ -175,7 +185,11 @@ impl E2eeGate {
     }
 
     /// 成员变化轮换。
-    pub fn rotate(&mut self, call_id: &str, members: &[String]) -> Result<u64, KeyDistributionError> {
+    pub fn rotate(
+        &mut self,
+        call_id: &str,
+        members: &[String],
+    ) -> Result<u64, KeyDistributionError> {
         let epoch = self.channel.rotate(call_id, members)?;
         self.negotiating = true;
         Ok(epoch)
@@ -195,8 +209,14 @@ mod tests {
     fn unavailable_channel_is_honest() {
         let ch = UnavailableKeyChannel;
         assert!(!ch.is_available());
-        assert!(matches!(ch.propose("c", &[]), Err(KeyDistributionError::NotImplemented(_))));
-        assert!(matches!(ch.rotate("c", &[]), Err(KeyDistributionError::NotImplemented(_))));
+        assert!(matches!(
+            ch.propose("c", &[]),
+            Err(KeyDistributionError::NotImplemented(_))
+        ));
+        assert!(matches!(
+            ch.rotate("c", &[]),
+            Err(KeyDistributionError::NotImplemented(_))
+        ));
     }
 
     #[test]

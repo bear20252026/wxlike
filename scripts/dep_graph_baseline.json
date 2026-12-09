@@ -6,6 +6,8 @@
     "wxlike-commerce",
     "wxlike-container",
     "wxlike-discovery",
+    "wxlike-features-calls",
+    "wxlike-features-messaging",
     "wxlike-ffi",
     "wxlike-mcp",
     "wxlike-miniapps",

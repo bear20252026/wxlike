@@ -68,9 +68,13 @@ describe("Composer 选图预览 → 发送", () => {
     await user.click(screen.getByTestId("image-preview-send"));
 
     await waitFor(() => expect(requests.some((item) => item.action_id === ACTIONS.mediaUploadBegin)).toBe(true));
-    const send = await waitFor(() =>
-      requests.filter((item) => item.action_id === ACTIONS.messageSend).at(-1),
-    );
+    const send = await waitFor(() => {
+      const found = requests.filter((item) => item.action_id === ACTIONS.messageSend).at(-1);
+      // waitFor 只在回调抛错时重试；空数组的 .at(-1) 为 undefined 会被立即 resolve，
+      // 故用断言驱动轮询，直到 messageSend 落账，避免高负载下首帧竞态导致偶发失败。
+      expect(found).toBeTruthy();
+      return found;
+    });
     expect(send).toBeTruthy();
     expect(send!.params).toMatchObject({
       conv_id: "conv-lin",

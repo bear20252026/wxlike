@@ -92,14 +92,7 @@ impl Platform {
         device_name: &str,
         ip: &str,
     ) -> Result<String> {
-        self.create_session_for_device_audience(
-            user_id,
-            ttl_ms,
-            device_id,
-            device_name,
-            ip,
-            "user",
-        )
+        self.create_session_for_device_audience(user_id, ttl_ms, device_id, device_name, ip, "user")
     }
 
     /// 与 [`Self::create_session_for_device`] 同一条签发链，仅 audience 可参数化
@@ -115,7 +108,11 @@ impl Platform {
     ) -> Result<String> {
         let audience = match audience {
             "user" | "admin" => audience,
-            _ => return Err(PlatformError::BadInput("audience must be \"user\" or \"admin\"")),
+            _ => {
+                return Err(PlatformError::BadInput(
+                    "audience must be \"user\" or \"admin\"",
+                ))
+            }
         };
         let token = crate::auth::random_hex(crate::auth::TOKEN_BYTES);
         let token_digest = crate::auth::token_digest(&token);
@@ -229,12 +226,7 @@ impl Platform {
         sid: &str,
         device_id: &str,
     ) -> Result<String> {
-        self.issue_refresh_audience(
-            user_id,
-            sid,
-            device_id,
-            wxlike_identity::Audience::User,
-        )
+        self.issue_refresh_audience(user_id, sid, device_id, wxlike_identity::Audience::User)
     }
 
     /// 与 [`Self::issue_refresh`] 同一条刷新链，仅 audience 可参数化
@@ -298,11 +290,7 @@ impl Platform {
     /// 重放（旧 refresh 二次使用 / 并发抢用失败）在**第一个事务内**除
     /// `identity_refresh.revoked_at` 外，再把平台 `sessions` 按 `user_id + sid`
     /// 一并删除，整链原子吊销；admin/user 链 sid 不同，互不牵连。
-    pub(crate) fn rotate_refresh_audience(
-        &self,
-        raw: &str,
-        ip: &str,
-    ) -> Result<(Rotated, String)> {
+    pub(crate) fn rotate_refresh_audience(&self, raw: &str, ip: &str) -> Result<(Rotated, String)> {
         let now = wxlike_core::types::now_ms() as i64;
         let (outcome, device_name) = self.db().with_tx(|c| {
             let outcome = refresh::rotate_outcome_with(&StorageSqlExec(c), raw, now)?;
@@ -330,9 +318,7 @@ impl Platform {
                 // 重放单独成类（facade 可精确匹配）；其余拒绝（未知/吊销/过期/
                 // 会话消失/临时认证）仍映射为既有 Unauthorized/Expired。
                 return Err(match reject {
-                    refresh::RotateReject::Replay { sid } => {
-                        PlatformError::RefreshReplayed { sid }
-                    }
+                    refresh::RotateReject::Replay { sid } => PlatformError::RefreshReplayed { sid },
                     other => PlatformError::from(IdError::from(other)),
                 });
             }

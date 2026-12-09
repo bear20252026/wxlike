@@ -6,6 +6,13 @@
       "task": "G01-03",
       "close_when": "apps/desktop-web loads the wasm module through a wasm-bindgen entry (JS packaging wired into its build) and the wasm job stays green; mirrors G01-03-WASM in ci/jobs/policy/known-gaps.json.",
       "evidence": "6 tests, zero production dependents. The CI wasm job compiles it for wasm32-unknown-unknown, but no wasm-bindgen entry point / packaging integration exists in apps/desktop-web yet."
+    },
+    {
+      "crate": "wxlike-features-calls",
+      "owner": "G09",
+      "task": "G09-02",
+      "close_when": "ui/src-tauri/Cargo.toml 增加 wxlike-features-calls path 依赖，且 call.* 桥碎片经本地 CallSessionMachine 状态机驱动（而非直连 calls-v1 路由）后，删除本条 SEAM。",
+      "evidence": "9 tests, zero production dependents. crates/features/calls/Cargo.toml 自述『新建 crate 先落在领域目录…由 R1 在每波结束时统一登记』；语义见 docs/plan/calls.md G09-02 与 crates/rtc/docs/calls-and-live.md 多设备接听段。"
     }
   ]
 }

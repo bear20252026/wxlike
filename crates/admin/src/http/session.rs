@@ -156,11 +156,8 @@ pub(super) async fn login(
             device_name: user_agent,
             ip: Some(ip.clone()),
         };
-        let pair = issuer.issue_admin_pair(
-            &platform_user_id,
-            app.cfg.session_ttl_ms,
-            Some(&device),
-        )?;
+        let pair =
+            issuer.issue_admin_pair(&platform_user_id, app.cfg.session_ttl_ms, Some(&device))?;
 
         // 5) 用平台 access token 桥接一条本地会话行，门内既有 accounts.session()
         //    即可识别 Bearer；删掉第 1 步的临时本地令牌行，避免两枚有效会话。

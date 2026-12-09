@@ -93,7 +93,6 @@ impl AppState {
         let _ = store.kv_delete("account");
         let _ = store.kv_delete("lock_passcode_sha");
     }
-
 }
 
 fn session_token(reply: &serde_json::Value, what: &str) -> Result<String, String> {

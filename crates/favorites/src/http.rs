@@ -19,7 +19,10 @@ fn s<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn opt_s<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
-    params.get(key).and_then(Value::as_str).filter(|v| !v.trim().is_empty())
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
 }
 
 fn i64(params: &Value, key: &str) -> Result<i64> {
@@ -30,7 +33,11 @@ fn i64(params: &Value, key: &str) -> Result<i64> {
 }
 
 fn limit(params: &Value, default: i64, max: i64) -> i64 {
-    params.get("limit").and_then(Value::as_i64).unwrap_or(default).clamp(1, max)
+    params
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(default)
+        .clamp(1, max)
 }
 
 /// 动作分发。`viewer` 是已鉴权用户 id（挂载层从会话提取，不信任请求体）。
@@ -66,7 +73,11 @@ pub fn dispatch(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> 
             let ids: Vec<String> = params
                 .get("ids")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
                 .ok_or_else(|| FavError::BadInput("ids 必须是字符串数组".into()))?;
             svc.reorder(viewer, &ids)?;
             json!({ "reordered": ids.len() })
@@ -146,7 +157,9 @@ pub fn dispatch(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> 
             json!({ "sent": true, "sticker_id": sticker_id, "delivery": "via_messaging_send" })
         }
         other => {
-            return Err(FavError::NotImplemented(format!("未注册的收藏域动作: {other}")));
+            return Err(FavError::NotImplemented(format!(
+                "未注册的收藏域动作: {other}"
+            )));
         }
     };
     Ok(out)

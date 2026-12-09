@@ -21,7 +21,11 @@ pub enum RecordingPermissionError {
     #[error("录制权限授权服务未接入（G04/权限门待 R1/G00 接线）：{0}")]
     NotConfigured(String),
     #[error("用户 {actor} 无权录制通话 {call_id}：{reason}")]
-    Denied { actor: String, call_id: String, reason: String },
+    Denied {
+        actor: String,
+        call_id: String,
+        reason: String,
+    },
     #[error("录制同意状态非法：{0}")]
     Consent(String),
 }
@@ -107,7 +111,9 @@ mod tests {
     #[test]
     fn deny_all_authorizer_fails_closed() {
         let gate = RecordingPermissionGate::new(DenyAllRecordingAuthorizer);
-        let err = gate.check("alice", "c1", &["alice".into(), "bob".into()]).unwrap_err();
+        let err = gate
+            .check("alice", "c1", &["alice".into(), "bob".into()])
+            .unwrap_err();
         assert!(matches!(err, RecordingPermissionError::NotConfigured(_)));
     }
 

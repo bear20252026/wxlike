@@ -248,7 +248,7 @@ pub trait Transport: MaybeSend {
     ///
     /// 与 [`Transport::send`] 分开：普通请求走 JSON 端口，分片是二进制
     /// 通道（`Http::upload_chunk`）。默认实现明确拒绝——不支持二进制上传的
-    /// 传输（如 Web 替身）不应假装成功；原生 [`HttpTransport`] 覆盖它。
+    /// 传输（如 Web 替身）不应假装成功；原生 `HttpTransport`（client-native）覆盖它。
     ///
     /// # Errors
     /// 见 [`TransportError`]；HTTP 4xx/5xx 以 [`TransportResponse`] 返回，由

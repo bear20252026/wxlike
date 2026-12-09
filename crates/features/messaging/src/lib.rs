@@ -23,8 +23,7 @@ pub use service::{ChatService, FeatureError, FeatureResult};
 
 // 重新导出领域类型，桥/前端适配层只需依赖本 crate。
 pub use wxlike_message::{
-    BatchReport, BurnEntry, BurnState, EphemeralSecretStore, LocalDeleteState,
-    LocalHistoryPage, LocalHistoryRow, MergeReport, PurgeReport, RetentionPolicy,
-    SecretChatService, SecretError, SecretKeyAgreementPort, SecretPolicy, SecretResult,
-    SecretSessionStatus, SessionKeyHandle,
+    BatchReport, BurnEntry, BurnState, EphemeralSecretStore, LocalDeleteState, LocalHistoryPage,
+    LocalHistoryRow, MergeReport, PurgeReport, RetentionPolicy, SecretChatService, SecretError,
+    SecretKeyAgreementPort, SecretPolicy, SecretResult, SecretSessionStatus, SessionKeyHandle,
 };

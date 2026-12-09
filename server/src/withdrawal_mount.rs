@@ -92,7 +92,11 @@ async fn list_withdrawals(State(state): State<WithdrawalState>, headers: HeaderM
     .await;
 
     match ran {
-        Ok(Ok(items)) => (StatusCode::OK, Json(serde_json::json!({ "withdrawals": items }))).into_response(),
+        Ok(Ok(items)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "withdrawals": items })),
+        )
+            .into_response(),
         Ok(Err(_)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
@@ -110,15 +114,14 @@ async fn get_withdrawal(
     let db_path = state.db_path.clone();
     let ran = tokio::task::spawn_blocking(move || -> Option<serde_json::Value> {
         let conn = open_readonly(&db_path)?;
-        conn
-            .query_row(
-                "SELECT id, amount_minor, currency, status, provider_ref, account_ref, \
+        conn.query_row(
+            "SELECT id, amount_minor, currency, status, provider_ref, account_ref, \
                  created_at, updated_at FROM commerce_withdrawals \
                  WHERE id = ?1 AND actor_id = ?2",
-                rusqlite::params![id, actor],
-                row_to_json,
-            )
-            .ok()
+            rusqlite::params![id, actor],
+            row_to_json,
+        )
+        .ok()
     })
     .await;
 

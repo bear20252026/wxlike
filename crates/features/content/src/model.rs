@@ -94,7 +94,10 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now_ms(&self) -> i64 {
         use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
     }
 }
 
@@ -107,7 +110,12 @@ impl EventSink for NoopEvents {
 /// 无真实推送通道：明确 NOT_IMPLEMENTED（adapter + 错误，不假装推送成功）。
 pub struct NotImplementedPush;
 impl PushAdapter for NotImplementedPush {
-    fn push(&self, _user: &str, _title: &str, _body: &str) -> Result<(), crate::error::ContentError> {
+    fn push(
+        &self,
+        _user: &str,
+        _title: &str,
+        _body: &str,
+    ) -> Result<(), crate::error::ContentError> {
         Err(crate::error::ContentError::NotImplemented(
             "无真实推送通道（G05 仅提供 adapter 端口）：订阅未读/点赞通知只落站内收件箱，不做系统推送".into(),
         ))

@@ -90,14 +90,7 @@ impl App {
         let store = Store::open(&cfg.accounts_db)?;
         let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
         let g14 = G14::with_http(store.clone(), upstream.clone());
-        let app = Self::build(
-            read,
-            accounts,
-            store,
-            g14,
-            upstream,
-            cfg.clone(),
-        );
+        let app = Self::build(read, accounts, store, g14, upstream, cfg.clone());
         // 登录签发/吊销平台 admin 会话需要平台句柄。打开失败不拖垮只读后台：
         // 留 None 时 HTTP 登录回退本地会话（响应 platform:false），并在日志明示。
         match wxlike_platform::Platform::open(Some(cfg.platform_db.to_string_lossy().as_ref())) {

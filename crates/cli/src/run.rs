@@ -565,7 +565,10 @@ fn prepare_media_part(params: &Value) -> Result<Value, u8> {
                 return Err(EXIT_USAGE);
             }
             out.remove("file");
-            out.insert("data_base64".to_string(), Value::String(base64_encode(&buf)));
+            out.insert(
+                "data_base64".to_string(),
+                Value::String(base64_encode(&buf)),
+            );
             Ok(Value::Object(out))
         }
         MediaSource::StdinTerminal => {
@@ -591,7 +594,7 @@ fn prepare_media_part(params: &Value) -> Result<Value, u8> {
 /// 最小标准 base64 编码（CLI 把 stdin 字节包成 `data_base64`；无外部依赖）。
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = chunk.get(1).copied().unwrap_or(0) as u32;

@@ -30,14 +30,30 @@ pub(crate) fn notify_in_tx(
         "INSERT OR IGNORE INTO notifications
             (id,user_id,seq,kind,actor_id,target_kind,target_id,text,dedupe_key,read_at,created_at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL,?10)",
-        params![id, user_id, seq, kind, actor_id, target_kind, target_id, text, dedupe_key, crate::now_ms_global()],
+        params![
+            id,
+            user_id,
+            seq,
+            kind,
+            actor_id,
+            target_kind,
+            target_id,
+            text,
+            dedupe_key,
+            crate::now_ms_global()
+        ],
     )?;
     Ok(())
 }
 
 /// 通知列表（before_seq 游标，倒序）+ unread_count。
 impl Content {
-    pub fn notifications_list(&self, user: &str, before_seq: Option<i64>, limit: i64) -> Result<Value> {
+    pub fn notifications_list(
+        &self,
+        user: &str,
+        before_seq: Option<i64>,
+        limit: i64,
+    ) -> Result<Value> {
         let conn = self.lock();
         let limit = limit.clamp(1, 100);
         let mut stmt = conn.prepare(
@@ -71,7 +87,12 @@ impl Content {
     }
 
     /// 已读推进：up_to_seq（含）或 ids 列表（≤200）；返回 updated 与最新 unread_count。
-    pub fn notifications_read(&self, user: &str, up_to_seq: Option<i64>, ids: &[String]) -> Result<Value> {
+    pub fn notifications_read(
+        &self,
+        user: &str,
+        up_to_seq: Option<i64>,
+        ids: &[String],
+    ) -> Result<Value> {
         if ids.len() > 200 {
             return Err(ContentError::BadInput("ids 单次最多 200 条".into()));
         }

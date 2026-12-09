@@ -18,7 +18,13 @@ use crate::Content;
 
 impl Content {
     /// 发布视频（转码门禁 + 幂等）。
-    pub fn video_publish(&self, viewer: &str, media_id: &str, caption: &str, duration_ms: i64) -> Result<Value> {
+    pub fn video_publish(
+        &self,
+        viewer: &str,
+        media_id: &str,
+        caption: &str,
+        duration_ms: i64,
+    ) -> Result<Value> {
         if media_id.trim().is_empty() {
             return Err(ContentError::BadInput("media_id 必填".into()));
         }
@@ -26,7 +32,9 @@ impl Content {
             return Err(ContentError::Forbidden("视频媒体必须是本人上传".into()));
         }
         if !self.media.transcode_succeeded(media_id) {
-            return Err(ContentError::Forbidden("视频尚未转码成功（video_refs.state != succeeded），禁止发布".into()));
+            return Err(ContentError::Forbidden(
+                "视频尚未转码成功（video_refs.state != succeeded），禁止发布".into(),
+            ));
         }
         if caption.chars().count() > 2000 {
             return Err(ContentError::BadInput("文案 ≤2000 字".into()));
@@ -54,13 +62,23 @@ impl Content {
              VALUES(?1,'video',?2,?3,'public',?4,?5)",
             params![crate::new_id("ci"), id, viewer, caption, now],
         )?;
-        Ok(json!({ "video_id": id, "id": id, "published_at": now, "like_count": 0, "comment_count": 0 }))
+        Ok(
+            json!({ "video_id": id, "id": id, "published_at": now, "like_count": 0, "comment_count": 0 }),
+        )
     }
 
     /// 创作者信息流（游标分页）。
-    pub fn video_feed(&self, viewer: &str, mode: &str, cursor: Option<&str>, limit: i64) -> Result<Value> {
+    pub fn video_feed(
+        &self,
+        viewer: &str,
+        mode: &str,
+        cursor: Option<&str>,
+        limit: i64,
+    ) -> Result<Value> {
         if !VIDEO_FEED_MODES.contains(&mode) {
-            return Err(ContentError::BadInput(format!("非法 feed mode: {mode}（follow/hot/recommend）")));
+            return Err(ContentError::BadInput(format!(
+                "非法 feed mode: {mode}（follow/hot/recommend）"
+            )));
         }
         let limit = limit.clamp(1, 30);
         let (cur_ts, cur_id) = parse_cursor(cursor);
@@ -100,15 +118,25 @@ impl Content {
             }
             if mode == "hot" {
                 candidates.sort_by(|a, b| {
-                    let sa = a["like_count"].as_i64().unwrap_or(0) + a["comment_count"].as_i64().unwrap_or(0);
-                    let sb = b["like_count"].as_i64().unwrap_or(0) + b["comment_count"].as_i64().unwrap_or(0);
-                    sb.cmp(&sa).then_with(|| b["published_at"].as_i64().unwrap_or(0).cmp(&a["published_at"].as_i64().unwrap_or(0)))
+                    let sa = a["like_count"].as_i64().unwrap_or(0)
+                        + a["comment_count"].as_i64().unwrap_or(0);
+                    let sb = b["like_count"].as_i64().unwrap_or(0)
+                        + b["comment_count"].as_i64().unwrap_or(0);
+                    sb.cmp(&sa).then_with(|| {
+                        b["published_at"]
+                            .as_i64()
+                            .unwrap_or(0)
+                            .cmp(&a["published_at"].as_i64().unwrap_or(0))
+                    })
                 });
             }
             items = candidates.into_iter().take(limit as usize).collect();
         }
         if let Some(last_v) = items.last() {
-            last = Some((last_v["published_at"].as_i64().unwrap_or(0), last_v["id"].as_str().unwrap_or_default().to_string()));
+            last = Some((
+                last_v["published_at"].as_i64().unwrap_or(0),
+                last_v["id"].as_str().unwrap_or_default().to_string(),
+            ));
         }
         let next_cursor = last.map(|(ts, id)| format!("{ts}:{id}"));
         Ok(json!({
@@ -129,8 +157,22 @@ impl Content {
         if !self.visible(viewer, &v) {
             return Err(ContentError::NotFound("视频不存在".into()));
         }
-        let liked = conn.query_row("SELECT 1 FROM video_likes WHERE video_id=?1 AND user_id=?2", params![video_id, viewer], |_| Ok(())).optional()?.is_some();
-        let following = conn.query_row("SELECT 1 FROM video_follows WHERE creator_id=?1 AND user_id=?2", params![v["author_id"].as_str().unwrap_or(""), viewer], |_| Ok(())).optional()?.is_some();
+        let liked = conn
+            .query_row(
+                "SELECT 1 FROM video_likes WHERE video_id=?1 AND user_id=?2",
+                params![video_id, viewer],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let following = conn
+            .query_row(
+                "SELECT 1 FROM video_follows WHERE creator_id=?1 AND user_id=?2",
+                params![v["author_id"].as_str().unwrap_or(""), viewer],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         let mut out = v;
         out["my_liked"] = json!(liked);
         out["my_following_creator"] = json!(following);
@@ -140,10 +182,21 @@ impl Content {
     /// 播放权裁决 + 播放器缺失明确 NOT_IMPLEMENTED（不返回假地址）。
     pub fn video_play(&self, viewer: &str, video_id: &str) -> Result<Value> {
         let conn = self.lock();
-        let v = conn.query_row(
-            "SELECT id,author_id,media_id,state FROM video_posts WHERE id=?1", params![video_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
-        ).optional()?.ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
+        let v = conn
+            .query_row(
+                "SELECT id,author_id,media_id,state FROM video_posts WHERE id=?1",
+                params![video_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
         if v.3 != "published" || !public_content_visible(viewer, &v.1, &*self.relations) {
             return Err(ContentError::NotFound("视频不存在或无权播放".into()));
         }
@@ -157,7 +210,10 @@ impl Content {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         self.assert_video_visible(&tx, viewer, video_id)?;
-        tx.execute("INSERT OR IGNORE INTO video_likes(video_id,user_id,created_at) VALUES(?1,?2,?3)", params![video_id, viewer, self.now()])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO video_likes(video_id,user_id,created_at) VALUES(?1,?2,?3)",
+            params![video_id, viewer, self.now()],
+        )?;
         let count = recompute_video_likes(&tx, video_id)?;
         tx.commit()?;
         Ok(json!({ "liked": true, "like_count": count }))
@@ -167,13 +223,22 @@ impl Content {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         self.assert_video_visible(&tx, viewer, video_id)?;
-        tx.execute("DELETE FROM video_likes WHERE video_id=?1 AND user_id=?2", params![video_id, viewer])?;
+        tx.execute(
+            "DELETE FROM video_likes WHERE video_id=?1 AND user_id=?2",
+            params![video_id, viewer],
+        )?;
         let count = recompute_video_likes(&tx, video_id)?;
         tx.commit()?;
         Ok(json!({ "liked": false, "like_count": count }))
     }
 
-    pub fn video_comment(&self, viewer: &str, video_id: &str, text: &str, reply_to: Option<&str>) -> Result<Value> {
+    pub fn video_comment(
+        &self,
+        viewer: &str,
+        video_id: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Value> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 1000 {
             return Err(ContentError::BadInput("评论长度需在 1..=1000".into()));
@@ -183,10 +248,14 @@ impl Content {
         self.assert_video_visible(&tx, viewer, video_id)?;
         let (parent_id, depth) = match reply_to {
             Some(pid) if !pid.is_empty() => {
-                let (pvid, pdepth): (String, i64) = tx.query_row(
-                    "SELECT video_id,depth FROM video_comments WHERE id=?1 AND state='active'", params![pid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                ).optional()?.ok_or_else(|| ContentError::BadInput("回复目标评论不存在".into()))?;
+                let (pvid, pdepth): (String, i64) = tx
+                    .query_row(
+                        "SELECT video_id,depth FROM video_comments WHERE id=?1 AND state='active'",
+                        params![pid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| ContentError::BadInput("回复目标评论不存在".into()))?;
                 if pvid != video_id {
                     return Err(ContentError::BadInput("reply 必须属于同一条视频".into()));
                 }
@@ -212,46 +281,86 @@ impl Content {
             return Err(ContentError::BadInput("不能关注自己".into()));
         }
         let conn = self.lock();
-        let exists = conn.query_row("SELECT 1 FROM video_posts WHERE author_id=?1 LIMIT 1", params![creator_id], |_| Ok(()))
-            .optional()?.is_some();
+        let exists = conn
+            .query_row(
+                "SELECT 1 FROM video_posts WHERE author_id=?1 LIMIT 1",
+                params![creator_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
         if !exists {
             return Err(ContentError::NotFound("创作者不存在".into()));
         }
-        conn.execute("INSERT OR IGNORE INTO video_follows(creator_id,user_id,created_at) VALUES(?1,?2,?3)", params![creator_id, viewer, self.now()])?;
+        conn.execute(
+            "INSERT OR IGNORE INTO video_follows(creator_id,user_id,created_at) VALUES(?1,?2,?3)",
+            params![creator_id, viewer, self.now()],
+        )?;
         Ok(json!({ "following": true, "creator_id": creator_id }))
     }
 
     pub fn video_unfollow(&self, viewer: &str, creator_id: &str) -> Result<Value> {
         let conn = self.lock();
-        conn.execute("DELETE FROM video_follows WHERE creator_id=?1 AND user_id=?2", params![creator_id, viewer])?;
+        conn.execute(
+            "DELETE FROM video_follows WHERE creator_id=?1 AND user_id=?2",
+            params![creator_id, viewer],
+        )?;
         Ok(json!({ "following": false, "creator_id": creator_id }))
     }
 
     pub fn video_delete(&self, viewer: &str, video_id: &str) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let author: String = tx.query_row("SELECT author_id FROM video_posts WHERE id=?1", params![video_id], |r| r.get(0))
-            .optional()?.ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
+        let author: String = tx
+            .query_row(
+                "SELECT author_id FROM video_posts WHERE id=?1",
+                params![video_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
         if author != viewer {
             return Err(ContentError::Forbidden("只能删除自己的视频".into()));
         }
-        tx.execute("UPDATE video_posts SET state='deleted' WHERE id=?1", params![video_id])?;
-        tx.execute("DELETE FROM content_index WHERE kind='video' AND doc_id=?1", params![video_id])?;
-        tx.execute("DELETE FROM content_media_refs WHERE kind='video' AND ref_id=?1", params![video_id])?;
+        tx.execute(
+            "UPDATE video_posts SET state='deleted' WHERE id=?1",
+            params![video_id],
+        )?;
+        tx.execute(
+            "DELETE FROM content_index WHERE kind='video' AND doc_id=?1",
+            params![video_id],
+        )?;
+        tx.execute(
+            "DELETE FROM content_media_refs WHERE kind='video' AND ref_id=?1",
+            params![video_id],
+        )?;
         self.favorites.revoke_object(&tx, "video", video_id)?;
         tx.commit()?;
         Ok(())
     }
 
     fn visible(&self, viewer: &str, v: &Value) -> bool {
-        public_content_visible(viewer, v["author_id"].as_str().unwrap_or_default(), &*self.relations)
+        public_content_visible(
+            viewer,
+            v["author_id"].as_str().unwrap_or_default(),
+            &*self.relations,
+        )
     }
 
-    fn assert_video_visible(&self, conn: &rusqlite::Connection, viewer: &str, video_id: &str) -> Result<()> {
-        let (author, state) = conn.query_row(
-            "SELECT author_id,state FROM video_posts WHERE id=?1", params![video_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        ).optional()?.ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
+    fn assert_video_visible(
+        &self,
+        conn: &rusqlite::Connection,
+        viewer: &str,
+        video_id: &str,
+    ) -> Result<()> {
+        let (author, state) = conn
+            .query_row(
+                "SELECT author_id,state FROM video_posts WHERE id=?1",
+                params![video_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
         if state != "published" || !public_content_visible(viewer, &author, &*self.relations) {
             return Err(ContentError::NotFound("视频不存在".into()));
         }
@@ -282,13 +391,27 @@ fn map_video(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn recompute_video_likes(tx: &rusqlite::Connection, video_id: &str) -> Result<i64> {
-    let count: i64 = tx.query_row("SELECT COUNT(*) FROM video_likes WHERE video_id=?1", params![video_id], |r| r.get(0))?;
-    tx.execute("UPDATE video_posts SET like_count=?1 WHERE id=?2", params![count, video_id])?;
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM video_likes WHERE video_id=?1",
+        params![video_id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE video_posts SET like_count=?1 WHERE id=?2",
+        params![count, video_id],
+    )?;
     Ok(count)
 }
 
 fn recompute_video_comments(tx: &rusqlite::Connection, video_id: &str) -> Result<i64> {
-    let count: i64 = tx.query_row("SELECT COUNT(*) FROM video_comments WHERE video_id=?1 AND state='active'", params![video_id], |r| r.get(0))?;
-    tx.execute("UPDATE video_posts SET comment_count=?1 WHERE id=?2", params![count, video_id])?;
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM video_comments WHERE video_id=?1 AND state='active'",
+        params![video_id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE video_posts SET comment_count=?1 WHERE id=?2",
+        params![count, video_id],
+    )?;
     Ok(count)
 }

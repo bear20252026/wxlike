@@ -409,9 +409,7 @@ async fn replay_revokes_whole_sid_chain_and_admin_user_are_isolated() {
     let app = app(state.clone());
     let (uid, _) = signup(&app, "replayadmin").await;
 
-    let admin0 = state
-        .issue_admin_session_pair(&uid, 60_000, None)
-        .unwrap();
+    let admin0 = state.issue_admin_session_pair(&uid, 60_000, None).unwrap();
     let admin1 = state
         .rotate_session_refresh_scoped(&admin0.refresh_token, "admin")
         .unwrap();
@@ -448,7 +446,10 @@ async fn audience_mismatch_does_not_consume_and_user_cannot_become_admin() {
     let rotated_user = state
         .rotate_session_refresh_scoped(&user.refresh_token, "user")
         .unwrap();
-    assert_eq!(rotated_user.audience, "user", "未消费的 user refresh 仍可按 user 旋转");
+    assert_eq!(
+        rotated_user.audience, "user",
+        "未消费的 user refresh 仍可按 user 旋转"
+    );
 
     // admin refresh 不能按 user 旋转：拒绝且不消费。
     let admin = state.issue_admin_session_pair(&uid, 60_000, None).unwrap();
@@ -473,9 +474,7 @@ async fn concurrent_rotations_of_one_refresh_only_one_succeeds() {
     let state = platform();
     let app = app(state.clone());
     let (uid, _) = signup(&app, "conc").await;
-    let pair = state
-        .issue_admin_session_pair(&uid, 60_000, None)
-        .unwrap();
+    let pair = state.issue_admin_session_pair(&uid, 60_000, None).unwrap();
     let token = pair.refresh_token.clone();
 
     let results = std::thread::scope(|s| {
@@ -492,7 +491,10 @@ async fn concurrent_rotations_of_one_refresh_only_one_succeeds() {
     });
 
     let ok = results.iter().filter(|r| r.is_ok()).count();
-    assert_eq!(ok, 1, "并发两次旋转同一 refresh 必须只有一个成功: {results:?}");
+    assert_eq!(
+        ok, 1,
+        "并发两次旋转同一 refresh 必须只有一个成功: {results:?}"
+    );
     let loser = results.into_iter().find(|r| r.is_err()).unwrap();
     assert!(
         matches!(loser, Err(PlatformError::RefreshReplayed { .. })),

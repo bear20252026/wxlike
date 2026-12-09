@@ -27,7 +27,11 @@ fn setup(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let seed = seed(&p);
     let read = wxlike_admin::PlatformRead::open(&db).expect("只读打开平台库");
     let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
-    let mut config = cfg(db.clone(), dir.join("adminx.db"), "http://127.0.0.1:1".into());
+    let mut config = cfg(
+        db.clone(),
+        dir.join("adminx.db"),
+        "http://127.0.0.1:1".into(),
+    );
     config.platform_admin_user_id = Some(seed.alice.clone());
     let app = App::assemble(read, accounts, config).unwrap();
     app.attach_session_issuer(p.clone());
@@ -56,8 +60,14 @@ async fn login_issues_real_admin_pair_and_gate_accepts_access_token() {
     let (status, body) = http_login(&router, "ops", PW).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["platform"], json!(true), "应标记为平台签发: {body}");
-    let access = body["access_token"].as_str().expect("access_token").to_string();
-    let refresh = body["refresh_token"].as_str().expect("refresh_token").to_string();
+    let access = body["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
+    let refresh = body["refresh_token"]
+        .as_str()
+        .expect("refresh_token")
+        .to_string();
     let sid = body["sid"].as_str().expect("sid").to_string();
     assert_eq!(body["audience"], json!("admin"));
     assert_eq!(body["token"], access, "兼容字段 token=access_token");
@@ -190,9 +200,18 @@ async fn refresh_admin_rotation_issues_new_pair_same_sid() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["audience"], json!("admin"));
     assert_eq!(body["sid"], json!(sid), "旋转必须保持同一 sid");
-    let new_access = body["access_token"].as_str().expect("access_token").to_string();
-    let new_refresh = body["refresh_token"].as_str().expect("refresh_token").to_string();
-    assert!(!new_access.is_empty() && new_access != old_access, "access 必须轮换");
+    let new_access = body["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
+    let new_refresh = body["refresh_token"]
+        .as_str()
+        .expect("refresh_token")
+        .to_string();
+    assert!(
+        !new_access.is_empty() && new_access != old_access,
+        "access 必须轮换"
+    );
     assert!(new_refresh != old_refresh, "refresh 必须轮换");
     assert!(body["expires_at"].as_i64().unwrap_or(0) > 0);
 
@@ -417,7 +436,12 @@ async fn revoke_explicit_idempotent_404_and_403() {
     // 空 body 吊销当前会话 → 200 scope=current。
     let (status, body) = call(
         &router,
-        req("POST", "/api/admin/auth/revoke", Some(json!({})), Some(&boss2_tok)),
+        req(
+            "POST",
+            "/api/admin/auth/revoke",
+            Some(json!({})),
+            Some(&boss2_tok),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

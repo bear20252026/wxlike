@@ -87,9 +87,7 @@ const PRIVACY_MAX_LIMIT: i64 = 100;
 
 /// 隐私列表的严格分页参数。缺省 limit=20；不可解析、为负、为 0 或超过 100 一律
 /// 400 `PAGINATION_INVALID`（不静默夹紧——前端不该以为拿到了被截断的全量）。
-fn privacy_page_params(
-    q: &std::collections::HashMap<String, String>,
-) -> Result<(i64, i64)> {
+fn privacy_page_params(q: &std::collections::HashMap<String, String>) -> Result<(i64, i64)> {
     let limit = match qstr(q, "limit") {
         None => PRIVACY_DEFAULT_LIMIT,
         Some(raw) => {
@@ -133,9 +131,7 @@ pub(super) async fn list_privacy(
     let page = offload(move || {
         read_role(&app, &incoming, Resource::Privacy, &t)?;
         let user = qstr(&q, "user_id");
-        app.g14()
-            .privacy
-            .list_page(user.as_deref(), limit, offset)
+        app.g14().privacy.list_page(user.as_deref(), limit, offset)
     })
     .await?;
     // 兼容旧前端：旧版只认顶层 `requests`（当前页行）。新前端读 `page.rows/total`。

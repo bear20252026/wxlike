@@ -58,7 +58,7 @@ export function useConversationDraftLifecycle(convId: string | undefined): void 
   useEffect(() => {
     // 演示态：只渲染 fixture，不发任何真实 action（任务 §2.7）。
     if (!convId || isDemoMode()) return;
-    let cancelled = false;
+    const cancelled = false;
 
     // 进入会话：拉草稿并 best-effort 回填到输入框。
     void svc.conversation

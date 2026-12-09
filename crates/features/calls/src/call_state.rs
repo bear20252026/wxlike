@@ -89,16 +89,44 @@ pub struct Member {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CallEvent {
-    Invited { call_id: String, role: CallRole },
-    Accepted { call_id: String, device: String },
-    Rejected { call_id: String, user: String },
-    Cancelled { call_id: String },
-    Connecting { call_id: String },
-    Connected { call_id: String },
-    Ended { call_id: String, reason: EndReason },
-    MemberJoined { call_id: String, user: String, device: Option<String> },
-    MemberLeft { call_id: String, user: String },
-    MemberRejected { call_id: String, user: String },
+    Invited {
+        call_id: String,
+        role: CallRole,
+    },
+    Accepted {
+        call_id: String,
+        device: String,
+    },
+    Rejected {
+        call_id: String,
+        user: String,
+    },
+    Cancelled {
+        call_id: String,
+    },
+    Connecting {
+        call_id: String,
+    },
+    Connected {
+        call_id: String,
+    },
+    Ended {
+        call_id: String,
+        reason: EndReason,
+    },
+    MemberJoined {
+        call_id: String,
+        user: String,
+        device: Option<String>,
+    },
+    MemberLeft {
+        call_id: String,
+        user: String,
+    },
+    MemberRejected {
+        call_id: String,
+        user: String,
+    },
 }
 
 /// 一次迁移的结果。`changed=false` 表示幂等确认（如重复接听/重复挂断）。
@@ -111,9 +139,15 @@ pub struct Transition {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CallMachineError {
     #[error("当前阶段 {phase:?} 不允许执行 {action}")]
-    Illegal { action: &'static str, phase: CallPhase },
+    Illegal {
+        action: &'static str,
+        phase: CallPhase,
+    },
     #[error("通话已结束（{reason:?}），迟到的 {action} 被拒绝，终态不复活")]
-    AlreadyEnded { action: &'static str, reason: EndReason },
+    AlreadyEnded {
+        action: &'static str,
+        reason: EndReason,
+    },
     #[error("已有进行中的通话 {call_id}，拒绝并发第二通（重入保护）")]
     AlreadyActive { call_id: String },
     #[error("已在其他设备接听（{by_device}），本设备不再签发媒体令牌")]
@@ -203,11 +237,17 @@ impl CallSessionMachine {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self.phase, CallPhase::Ringing | CallPhase::Connecting | CallPhase::Connected)
+        matches!(
+            self.phase,
+            CallPhase::Ringing | CallPhase::Connecting | CallPhase::Connected
+        )
     }
 
     /// 发起类命令的重入闸门：在途或已有活动通话时拒绝。
-    pub fn begin_command(&mut self, action: &'static str) -> Result<CommandGuard<'_>, CallMachineError> {
+    pub fn begin_command(
+        &mut self,
+        action: &'static str,
+    ) -> Result<CommandGuard<'_>, CallMachineError> {
         if self.command_in_flight {
             return Err(CallMachineError::InFlight(action));
         }
@@ -217,7 +257,10 @@ impl CallSessionMachine {
             });
         }
         self.command_in_flight = true;
-        Ok(CommandGuard { machine: self, released: false })
+        Ok(CommandGuard {
+            machine: self,
+            released: false,
+        })
     }
 
     /// 主叫呼出：Idle → Ringing。
@@ -229,6 +272,11 @@ impl CallSessionMachine {
         now_ms: u64,
         ring_timeout_ms: u64,
     ) -> Result<Transition, CallMachineError> {
+        if self.is_active() {
+            return Err(CallMachineError::AlreadyActive {
+                call_id: self.call_id.clone().unwrap_or_default(),
+            });
+        }
         if self.phase != CallPhase::Idle {
             return Err(self.illegal("start_outgoing"));
         }
@@ -246,12 +294,19 @@ impl CallSessionMachine {
         self.ring_deadline_ms = Some(now_ms.saturating_add(ring_timeout_ms));
         self.members.insert(
             callee.clone(),
-            Member { user: callee, device: None, status: MemberStatus::Ringing },
+            Member {
+                user: callee,
+                device: None,
+                status: MemberStatus::Ringing,
+            },
         );
         self.last_refusal = None;
         Ok(Transition {
             changed: true,
-            event: CallEvent::Invited { call_id, role: CallRole::Caller },
+            event: CallEvent::Invited {
+                call_id,
+                role: CallRole::Caller,
+            },
         })
     }
 
@@ -281,18 +336,29 @@ impl CallSessionMachine {
         self.ring_deadline_ms = Some(now_ms.saturating_add(ring_timeout_ms));
         self.members.insert(
             caller.clone(),
-            Member { user: caller, device: None, status: MemberStatus::Ringing },
+            Member {
+                user: caller,
+                device: None,
+                status: MemberStatus::Ringing,
+            },
         );
         self.last_refusal = None;
         Ok(Transition {
             changed: true,
-            event: CallEvent::Invited { call_id, role: CallRole::Callee },
+            event: CallEvent::Invited {
+                call_id,
+                role: CallRole::Callee,
+            },
         })
     }
 
     /// 被叫接听：Ringing → Connecting。同一设备重复接听幂等；其他设备报
     /// `AnsweredElsewhere`（与服务端多设备竞争裁决一致）。
-    pub fn accept(&mut self, device: impl Into<String>, now_ms: u64) -> Result<Transition, CallMachineError> {
+    pub fn accept(
+        &mut self,
+        device: impl Into<String>,
+        now_ms: u64,
+    ) -> Result<Transition, CallMachineError> {
         let device = device.into();
         if self.phase == CallPhase::Ended {
             return Err(self.already_ended("accept"));
@@ -300,17 +366,22 @@ impl CallSessionMachine {
         if self.role != Some(CallRole::Callee) {
             return Err(self.illegal("accept"));
         }
-        if self.phase != CallPhase::Ringing {
-            return Err(self.illegal("accept"));
-        }
         if let Some(winner) = &self.answered_device {
             if winner == &device {
                 return Ok(Transition {
                     changed: false,
-                    event: CallEvent::Accepted { call_id: self.call_id.clone().unwrap_or_default(), device },
+                    event: CallEvent::Accepted {
+                        call_id: self.call_id.clone().unwrap_or_default(),
+                        device,
+                    },
                 });
             }
-            return Err(CallMachineError::AnsweredElsewhere { by_device: winner.clone() });
+            return Err(CallMachineError::AnsweredElsewhere {
+                by_device: winner.clone(),
+            });
+        }
+        if self.phase != CallPhase::Ringing {
+            return Err(self.illegal("accept"));
         }
         self.answered_device = Some(device.clone());
         self.phase = CallPhase::Connecting;
@@ -323,12 +394,19 @@ impl CallSessionMachine {
         }
         Ok(Transition {
             changed: true,
-            event: CallEvent::Accepted { call_id: self.call_id.clone().unwrap_or_default(), device },
+            event: CallEvent::Accepted {
+                call_id: self.call_id.clone().unwrap_or_default(),
+                device,
+            },
         })
     }
 
     /// 主叫收到被叫接听：Ringing → Connecting。
-    pub fn peer_accepted(&mut self, device: Option<String>, now_ms: u64) -> Result<Transition, CallMachineError> {
+    pub fn peer_accepted(
+        &mut self,
+        device: Option<String>,
+        now_ms: u64,
+    ) -> Result<Transition, CallMachineError> {
         if self.phase == CallPhase::Ended {
             return Err(self.already_ended("peer_accepted"));
         }
@@ -347,7 +425,9 @@ impl CallSessionMachine {
         }
         Ok(Transition {
             changed: true,
-            event: CallEvent::Connecting { call_id: self.call_id.clone().unwrap_or_default() },
+            event: CallEvent::Connecting {
+                call_id: self.call_id.clone().unwrap_or_default(),
+            },
         })
     }
 
@@ -364,7 +444,9 @@ impl CallSessionMachine {
         self.connected_at_ms = Some(now_ms);
         Ok(Transition {
             changed: true,
-            event: CallEvent::Connected { call_id: self.call_id.clone().unwrap_or_default() },
+            event: CallEvent::Connected {
+                call_id: self.call_id.clone().unwrap_or_default(),
+            },
         })
     }
 
@@ -380,7 +462,10 @@ impl CallSessionMachine {
         self.finish(EndReason::Rejected, now_ms);
         Ok(Transition {
             changed: true,
-            event: CallEvent::Rejected { call_id: self.call_id.clone().unwrap_or_default(), user: user.to_string() },
+            event: CallEvent::Rejected {
+                call_id: self.call_id.clone().unwrap_or_default(),
+                user: user.to_string(),
+            },
         })
     }
 
@@ -395,7 +480,9 @@ impl CallSessionMachine {
         self.finish(EndReason::Cancelled, now_ms);
         Ok(Transition {
             changed: true,
-            event: CallEvent::Cancelled { call_id: self.call_id.clone().unwrap_or_default() },
+            event: CallEvent::Cancelled {
+                call_id: self.call_id.clone().unwrap_or_default(),
+            },
         })
     }
 
@@ -418,13 +505,21 @@ impl CallSessionMachine {
     }
 
     /// 成员加入（信令/媒体成员事件）。终态后忽略并返回错误，不复活通话。
-    pub fn member_joined(&mut self, user: &str, device: Option<String>) -> Result<Transition, CallMachineError> {
+    pub fn member_joined(
+        &mut self,
+        user: &str,
+        device: Option<String>,
+    ) -> Result<Transition, CallMachineError> {
         if self.phase == CallPhase::Ended {
             return Err(self.already_ended("member_joined"));
         }
         self.members.insert(
             user.to_string(),
-            Member { user: user.to_string(), device: device.clone(), status: MemberStatus::Joined },
+            Member {
+                user: user.to_string(),
+                device: device.clone(),
+                status: MemberStatus::Joined,
+            },
         );
         Ok(Transition {
             changed: true,
@@ -445,7 +540,9 @@ impl CallSessionMachine {
         let peers = self
             .members
             .values()
-            .filter(|m| m.user != user && matches!(m.status, MemberStatus::Joined | MemberStatus::Ringing))
+            .filter(|m| {
+                m.user != user && matches!(m.status, MemberStatus::Joined | MemberStatus::Ringing)
+            })
             .count();
         if self.phase == CallPhase::Connected && peers == 0 {
             self.finish(EndReason::PeerLeft, now_ms);
@@ -534,7 +631,10 @@ impl CallSessionMachine {
     // ---- 内部 ----
 
     fn illegal(&self, action: &'static str) -> CallMachineError {
-        CallMachineError::Illegal { action, phase: self.phase }
+        CallMachineError::Illegal {
+            action,
+            phase: self.phase,
+        }
     }
 
     fn already_ended(&self, action: &'static str) -> CallMachineError {
@@ -560,7 +660,11 @@ impl CallSessionMachine {
         } else {
             self.members.insert(
                 user.to_string(),
-                Member { user: user.to_string(), device: None, status },
+                Member {
+                    user: user.to_string(),
+                    device: None,
+                    status,
+                },
             );
         }
     }
@@ -600,9 +704,17 @@ impl CallRegistry {
 
     /// 插入/替换一台会话机。若已存在活动通话且新 id 不同，拒绝并发第二通。
     pub fn upsert(&self, machine: CallSessionMachine) -> Result<(), CallMachineError> {
-        let mut guard = self.sessions.lock().map_err(|_| CallMachineError::BadInput("注册表锁中毒"))?;
-        if let Some(active) = guard.iter().find(|(id, m)| m.is_active() && Some(id.as_str()) != machine.call_id.as_deref()) {
-            return Err(CallMachineError::AlreadyActive { call_id: active.0.clone() });
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| CallMachineError::BadInput("注册表锁中毒"))?;
+        if let Some(active) = guard
+            .iter()
+            .find(|(id, m)| m.is_active() && Some(id.as_str()) != machine.call_id.as_deref())
+        {
+            return Err(CallMachineError::AlreadyActive {
+                call_id: active.0.clone(),
+            });
         }
         if let Some(id) = machine.call_id.clone() {
             guard.insert(id, machine);
@@ -632,10 +744,12 @@ mod tests {
     #[test]
     fn caller_happy_path_requires_real_media() {
         let mut m = CallSessionMachine::new();
-        let t = m.start_outgoing("c1", "conv1", "bob", 1000, 30_000).unwrap();
+        let t = m
+            .start_outgoing("c1", "conv1", "bob", 1000, 30_000)
+            .unwrap();
         assert!(t.changed);
         assert_eq!(m.phase, CallPhase::Ringing);
-        assert!(m.peer_accepted(Some("dev-b"), 2000).is_ok());
+        assert!(m.peer_accepted(Some("dev-b".to_string()), 2000).is_ok());
         assert_eq!(m.phase, CallPhase::Connecting);
         // 没有媒体平面报告前，禁止进入 connected。
         assert!(m.media_connected(2000).is_ok());
@@ -648,45 +762,69 @@ mod tests {
     #[test]
     fn callee_reject_and_timeout() {
         let mut m = CallSessionMachine::new();
-        m.start_incoming("c2", "conv1", "alice", 1000, 30_000).unwrap();
+        m.start_incoming("c2", "conv1", "alice", 1000, 30_000)
+            .unwrap();
         assert!(m.reject("alice", 1500).unwrap().changed);
         assert_eq!(m.end_reason, Some(EndReason::Rejected));
         // 终态迟到事件不复活。
         assert!(m.accept("dev-x", 1600).is_err());
 
         let mut t = CallSessionMachine::new();
-        t.start_incoming("c3", "conv1", "alice", 1000, 30_000).unwrap();
+        t.start_incoming("c3", "conv1", "alice", 1000, 30_000)
+            .unwrap();
         let ev = t.tick(40_000).expect("ring timeout");
-        assert_eq!(ev.event, CallEvent::Ended { call_id: "c3".into(), reason: EndReason::Timeout });
+        assert_eq!(
+            ev.event,
+            CallEvent::Ended {
+                call_id: "c3".into(),
+                reason: EndReason::Timeout
+            }
+        );
     }
 
     #[test]
     fn duplicate_accept_idempotent_other_device_elsewhere() {
         let mut m = CallSessionMachine::new();
-        m.start_incoming("c4", "conv1", "alice", 1000, 30_000).unwrap();
+        m.start_incoming("c4", "conv1", "alice", 1000, 30_000)
+            .unwrap();
         m.accept("dev-1", 2000).unwrap();
         let again = m.accept("dev-1", 2100).unwrap();
         assert!(!again.changed);
         let other = m.accept("dev-2", 2200);
-        assert_eq!(other.unwrap_err(), CallMachineError::AnsweredElsewhere { by_device: "dev-1".into() });
+        assert_eq!(
+            other.unwrap_err(),
+            CallMachineError::AnsweredElsewhere {
+                by_device: "dev-1".into()
+            }
+        );
     }
 
     #[test]
     fn reentry_guard_blocks_second_call() {
         let mut m = CallSessionMachine::new();
-        m.start_outgoing("c5", "conv1", "bob", 1000, 30_000).unwrap();
-        let err = m.start_outgoing("c6", "conv1", "carol", 1000, 30_000).unwrap_err();
+        m.start_outgoing("c5", "conv1", "bob", 1000, 30_000)
+            .unwrap();
+        let err = m
+            .start_outgoing("c6", "conv1", "carol", 1000, 30_000)
+            .unwrap_err();
         assert!(matches!(err, CallMachineError::AlreadyActive { .. }));
     }
 
     #[test]
     fn peer_left_while_connected_ends_call() {
         let mut m = CallSessionMachine::new();
-        m.start_outgoing("c7", "conv1", "bob", 1000, 30_000).unwrap();
+        m.start_outgoing("c7", "conv1", "bob", 1000, 30_000)
+            .unwrap();
         m.peer_accepted(None, 2000).unwrap();
         m.media_connected(2100).unwrap();
         let t = m.member_left("bob", 3000).unwrap();
         assert_eq!(m.phase, CallPhase::Ended);
-        assert_eq!(t.event, CallEvent::Ended { call_id: "c7".into(), reason: EndReason::PeerLeft });
+        assert_eq!(
+            t.event,
+            CallEvent::Ended {
+                call_id: "c7".into(),
+                reason: EndReason::PeerLeft
+            }
+        );
     }
 }

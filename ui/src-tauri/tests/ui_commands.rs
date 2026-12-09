@@ -543,7 +543,8 @@ async fn p1_typing_is_transient() {
         .header("Authorization", &format!("Bearer {bob_token}"))
         .call()
         .unwrap()
-        .body_mut().read_json()
+        .body_mut()
+        .read_json()
         .unwrap();
     let msgs = rows["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 1, "typing left no stored row: {msgs:?}");

@@ -1,6 +1,7 @@
 {
   "_comment": "质量门禁豁免名单。只有在这里登记的位点才算豁免，未登记的退化一律报错。",
   "_usage": "确实无法避免退化时，在对应指标下登记位点，并写明理由。",
+  "_fmt_pr_reason": "本 PR 执行 cargo fmt --all（rustfmt 1.97.1）把单行表达式展开为多行，导致物理行数与个别函数行数增加；全部为纯格式变化（git diff -w 归一化后无标识符/字面量/运算符变化），无语义改动。下列 file_size / long_fn_keys 仅豁免本次格式化展开的位点；PR 合并后 origin/main 已含格式化结果，这些条目可在后续清理中移除。",
   "_dup_windows_usage": "本批新增 30 条均为同一 trait 方法签名在 trait 声明、SQLite impl、PG impl 三处出现的结构窗口；方法体已无复制。只豁免签名镜像，不豁免业务逻辑重复。",
   "dup_windows": [
     "crates/admin/src/commerce/sqlite_repo.rs:318 ↔ crates/admin/src/commerce/pg/mod.rs:152：commerce list_orders 的 trait 方法签名在声明与双后端 impl 间重复；方法体未复制，属结构签名窗口。",
@@ -40,10 +41,21 @@
   "count_len_gt100": [],
   "count_nest_gt3": [],
   "magic_total": [],
-  "long_fn_keys": [],
+  "long_fn_keys": [
+    "crates/features/content/src/http.rs::dispatch",
+    "crates/features/identity/src/qr_login.rs::consume_exchange_with_device"
+  ],
   "deep_fn_keys": [],
   "_file_size_usage": "生产文件体量豁免：在 file_size 数组里登记仓库相对路径（如 crates/rtc/src/room.rs），该文件的净增长与 800/1200 越线判定会被跳过；必须写明理由，且只用于拆分进行中的临时豁免，拆分落地后应移除。800/1200 绝对硬线不被 --slack 豁免，只能走这里显式登记。",
-  "file_size": [],
+  "file_size": [
+    "crates/favorites/src/service.rs",
+    "crates/features/calls/src/call_state.rs",
+    "crates/features/content/src/articles.rs",
+    "crates/features/content/src/http.rs",
+    "crates/features/content/src/moments.rs",
+    "crates/features/content/src/status.rs",
+    "crates/features/content/src/videos.rs"
+  ],
   "_test_file_size_usage": "集成测试文件体量豁免：在 test_file_size 数组里登记测试文件仓库相对路径（如 crates/platform/tests/wallet.rs），口径与 file_size 相同（净增长与 800/1200 越线跳过）；必须写明理由，只用于测试巨石拆分进行中的临时豁免，拆分落地后移除。测试文件体量同时受 docs/bench/quality-targets.json 的分阶段下降里程碑约束。",
   "test_file_size": []
 }
