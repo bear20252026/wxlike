@@ -86,11 +86,22 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
       <div className="wx-chat wx-content wx-c2-root">
         <div className="wx-c2-main">
           <div className="wx-header">
-            <span className="wx-header__title">ClawBot AI</span>
-            <span className="wx-c2-header__ai">AI</span>
+            {/* 真实态未选会话时标题用中性“会话”，不泄漏演示态 ClawBot AI 夹具。 */}
+            <span className="wx-header__title">{demo ? "ClawBot AI" : "会话"}</span>
+            {demo && <span className="wx-c2-header__ai">AI</span>}
             <div className="wx-header__spacer" />
             <div className="wx-header__actions">
-              <IconButton icon="gear" label="聊天设置" onClick={() => toast("聊天设置（演示态）")} />
+              {demo ? (
+                <IconButton icon="gear" label="聊天设置" onClick={() => toast("聊天设置（演示态）")} />
+              ) : (
+                // 无选中会话：真实态没有可打开的群/会话设置，禁用并明示，不弹演示态 toast。
+                <IconButton
+                  icon="gear"
+                  label="聊天设置"
+                  disabled
+                  title="当前版本未接入：请先选择一个会话"
+                />
+              )}
             </div>
           </div>
           <div className="wx-chat__scroll" />
@@ -120,6 +131,12 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
     else setLocalSettings(false);
   };
 
+  // 群设置弹窗内“查看群成员”：关闭弹窗并打开右侧真实成员面板（relations.group.members）。
+  const openMembersFromSettings = () => {
+    setLocalSettings(false);
+    go(`/chats/${chatId}`, { panel: "members" });
+  };
+
   const closePreview = () => go(`/chats/${chatId}`);
 
   return (
@@ -138,18 +155,35 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
                   label="聊天信息"
                   onClick={toggleMembers}
                 />
+                {/* 语音通话：win/service 未暴露 call.* 动作（与通讯录详情页一致，
+                    见 contacts-real.tsx「音视频通话」），真实态禁用并明示未接入；
+                    演示态保留原 toast 行为。 */}
                 <IconButton
                   icon="phoneCall"
                   label="语音通话"
-                  onClick={() => toast(demo ? "语音通话（演示态）" : "语音通话尚未接入")}
+                  disabled={!demo}
+                  title={demo ? "语音通话" : "当前版本未接入"}
+                  onClick={() => {
+                    if (demo) toast("语音通话（演示态）");
+                  }}
                 />
-                <IconButton icon="more" label="更多" onClick={() => setLocalSettings(true)} />
+                {/* 群设置入口：演示态保留“更多”基线；真实态显式命名“聊天设置”，
+                    打开真实 GroupSettingsModal（置顶/免打扰/群名称/群成员接真桥）。 */}
+                {demo ? (
+                  <IconButton icon="more" label="更多" onClick={() => setLocalSettings(true)} />
+                ) : (
+                  <IconButton icon="gear" label="聊天设置" onClick={() => setLocalSettings(true)} />
+                )}
               </>
             ) : (
               <IconButton
                 icon="gear"
                 label="聊天设置"
-                onClick={() => toast(demo ? "聊天设置（演示态）" : "聊天设置暂未接入")}
+                onClick={() => {
+                  // 真实态打开会话设置弹窗（置顶/免打扰走真实 service）；演示态保留 toast。
+                  if (demo) toast("聊天设置（演示态）");
+                  else setLocalSettings(true);
+                }}
               />
             )}
           </div>
@@ -187,7 +221,12 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
         <MembersPanel onClose={() => go(`/chats/${chatId}`)} />
       )}
 
-      <GroupSettingsModal open={settingsOpen} onClose={closeSettings} />
+      <GroupSettingsModal
+        open={settingsOpen}
+        onClose={closeSettings}
+        chatId={chatId}
+        onOpenMembers={openMembersFromSettings}
+      />
       <ImagePreviewLayer open={previewOpen} onClose={closePreview} />
     </div>
   );

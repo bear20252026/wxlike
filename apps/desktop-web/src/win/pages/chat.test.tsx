@@ -13,7 +13,7 @@
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import {
   DesktopAppServiceProvider,
   createAppService,
@@ -113,7 +113,8 @@ describe("ChatContent 真实态（非 demo）", () => {
     // 群相关入口按 conv.kind === "group" 出现
     expect(screen.getByRole("button", { name: "聊天信息" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "语音通话" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "更多" })).toBeInTheDocument();
+    // 真实态群设置入口显式命名“聊天设置”（演示态才保留“更多”基线）
+    expect(screen.getByRole("button", { name: "聊天设置" })).toBeInTheDocument();
     expect(document.querySelector(".wx-c2-header-qr")).toBeInTheDocument();
 
     // fixture 群标题 / 演示标题不得冒充真实标题
@@ -254,5 +255,80 @@ describe("ChatContent 演示态（isDemoMode）", () => {
     expect(screen.getByRole("button", { name: "聊天设置" })).toBeInTheDocument();
     expect(screen.queryByText("CatPaw 用户交流群公告")).toBeNull();
     expect(document.querySelector(".wx-c2-announce")).toBeNull();
+  });
+});
+
+describe("ChatContent 真实态头部按钮（r2/web 去演示态泄漏）", () => {
+  beforeEach(() => {
+    window.location.hash = "#/chats/g1";
+    __setDemoModeForTest(false);
+  });
+  afterEach(() => __setDemoModeForTest(null));
+
+  it("群头部：语音通话禁用并提示未接入；聊天设置打开真实群设置弹窗；头部无“演示态”字样", async () => {
+    const conv = serverConv({ conv_id: "g1", kind: "group", title: "服务端真实群名" });
+    const { service } = makeService((req) =>
+      req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
+    );
+    await service.conversation.list();
+    renderChat(service, <ChatContent chatId="g1" />);
+    await screen.findByText("服务端真实群名");
+
+    const voice = screen.getByRole("button", { name: "语音通话" });
+    expect(voice).toBeDisabled();
+    expect(voice).toHaveAttribute("title", "当前版本未接入");
+
+    // 真实态头部不允许出现“演示态”文案
+    const header = document.querySelector(".wx-header");
+    expect(header?.textContent).not.toContain("演示态");
+
+    // 聊天设置 → 真实 GroupSettingsModal（置顶开关来自 service 快照）
+    fireEvent.click(screen.getByRole("button", { name: "聊天设置" }));
+    expect(await screen.findByRole("switch", { name: "置顶聊天" })).toBeInTheDocument();
+  });
+
+  it("单聊头部：聊天设置可打开弹窗（置顶/免打扰），不弹演示态 toast", async () => {
+    const conv = serverConv({ conv_id: "d1", kind: "direct", title: "服务端单聊名" });
+    const { service } = makeService((req) =>
+      req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
+    );
+    await service.conversation.list();
+    window.location.hash = "#/chats/d1";
+    renderChat(service, <ChatContent chatId="d1" />);
+    await screen.findByText("服务端单聊名");
+
+    fireEvent.click(screen.getByRole("button", { name: "聊天设置" }));
+    expect(await screen.findByRole("switch", { name: "消息免打扰" })).toBeInTheDocument();
+    // 真实设置弹窗内不得出现演示态文案
+    expect(screen.queryByText(/演示态/)).toBeNull();
+  });
+
+  it("无选中会话的紧凑空态：真实态标题中性、设置按钮禁用，不泄漏 ClawBot AI", () => {
+    const { service } = makeService(() => ok({}));
+    renderChat(service, <ChatContent />);
+    // jsdom 默认 innerWidth=1024 → medium 紧凑壳分支
+    expect(screen.getByText("会话")).toBeInTheDocument();
+    expect(screen.queryByText("ClawBot AI")).toBeNull();
+    const gear = screen.getByRole("button", { name: "聊天设置" });
+    expect(gear).toBeDisabled();
+    expect(gear).toHaveAttribute("title", expect.stringContaining("当前版本未接入"));
+  });
+});
+
+describe("ChatContent 演示态头部行为保持不变", () => {
+  beforeEach(() => {
+    window.location.hash = "#/chats/c7";
+    __setDemoModeForTest(true);
+  });
+  afterEach(() => __setDemoModeForTest(null));
+
+  it("群头部保留“更多”入口，语音通话可点并弹演示态 toast", async () => {
+    const { service } = makeService(() => ok({}));
+    renderChat(service, <ChatContent chatId="c7" />);
+    expect(screen.getByRole("button", { name: "更多" })).toBeEnabled();
+    const voice = screen.getByRole("button", { name: "语音通话" });
+    expect(voice).toBeEnabled();
+    fireEvent.click(voice);
+    expect(await screen.findByText("语音通话（演示态）")).toBeInTheDocument();
   });
 });

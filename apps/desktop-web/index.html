@@ -1,4 +1,17 @@
 <!doctype html>
+<!--
+  @deprecated-old-ui  旧 Web 壳入口（保留，禁止删除；删除前先读 docs/old-ui-retirement.md）
+  - 本文件仍通过 <script type="module" src="/src/main.tsx"> 挂载旧壳 src/app.tsx
+    （→ src/features/**，共 116 个文件）。它不是打包宿主的用户入口。
+  - 打包进 Tauri 的唯一窗口入口是 win.html → /src/win/main.tsx：
+    ui/src-tauri/tauri.conf.json:15 与 ui/src-tauri/tauri.macos.conf.json:15 均为 "url": "win.html"。
+  - Vite/开发层尚未收敛：vite.config.ts:94-98 仍配置 index + win 双 input；
+    `vite dev` 访问根路径 / 仍会进入旧壳，`vite build` 仍产出 dist/index.html。
+  - 旧实现仅作参考保留：不得在 src/features/** 新增功能；新代码一律进 src/win/ 与 src/win/service/，
+    详见 src/features/DEPRECATED.md。
+  - 删除本文件前必须满足 docs/old-ui-retirement.md 的“零引用 + 同步改守卫”清单；
+    注意 scripts/check-tauri-host.mjs:220,229-234 在 --require-built 下强制 dist/index.html 存在。
+-->
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
