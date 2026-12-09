@@ -59,8 +59,8 @@ impl ObjectAuthority for ContentObjectAuthority {
 
 /// 基于内容域媒体闸的收藏媒体权威（表情包本人图片归属）。
 ///
-/// 归属判定委托 [`MediaGate::image_owned`]；`image_size_bytes` 在当前
-/// [`MediaGate`] 端口下无字节数来源，返回 `None`（收藏域仅在 `Some` 时执行 5MiB
+/// 归属判定委托 [`crate::model::MediaGate::image_owned`]；`image_size_bytes` 在当前
+/// [`crate::model::MediaGate`] 端口下无字节数来源，返回 `None`（收藏域仅在 `Some` 时执行 5MiB
 /// 上限，故此处不伪造大小；G04 挂载层可另注入带大小查询的实现补全）。
 pub struct ContentMediaAuthority {
     content: Arc<Content>,

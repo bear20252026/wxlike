@@ -147,10 +147,9 @@ impl ContentAuthorizer for ContentSearchBackend {
     fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool> {
         // 不可见（含不存在/已删/过期）一律 false；存储错误上抛为 Internal，
         // 不把 DB 故障伪装成"无权"。
-        Ok(self
-            .content
+        self.content
             .object_visible(viewer, &self.kind, doc_id)
-            .map_err(anyhow::Error::from)?)
+            .map_err(anyhow::Error::from)
     }
 }
 
