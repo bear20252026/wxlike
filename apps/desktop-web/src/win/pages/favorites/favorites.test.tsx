@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
-  const fakeClient: any = {
+  const fakeClient = {
     call: vi.fn(async (actionId: string, params?: Record<string, unknown>) => {
       h.calls.push({ id: actionId, params: params ?? {} });
       if (h.route) return h.route(actionId, params ?? {});
@@ -30,7 +30,7 @@ vi.mock("../../service", async (importOriginal) => {
 import { createAppService, DesktopAppServiceProvider, getWinCoreClient } from "../../service";
 import { FavoritesCategory } from "./favorites-view";
 
-const svc = createAppService({ client: getWinCoreClient() as any });
+const svc = createAppService({ client: getWinCoreClient() });
 
 function renderFavorites(id = "all") {
   return render(
