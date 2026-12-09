@@ -496,6 +496,7 @@ fn contract_v1_generated_surface_digest_is_frozen() {
 /// 2. 本卡给 `media.upload.part` 的 `file` 参数说明补上 CLI 专属 flag
 ///    `--file <path>`（`--file -` 读 stdin）的用法，CLI 域帮助与 JSON Schema
 ///    description 随之变化。
+///
 /// 未新增/删除命令 id，未改任何参数名与类型。
 ///
 /// **本次翻新（`media.upload.part` 契约收口，逐条理由）**——`e86402c0…` → `0ba65fbc…`。
