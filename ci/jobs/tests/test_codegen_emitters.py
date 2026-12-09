@@ -118,8 +118,9 @@ class CodegenEmittersTest(unittest.TestCase):
         member_ids = [p for p in create if p["name"] == "member_ids"][0]
         self.assertEqual(member_ids["type"], "StrList")
         self.assertFalse(member_ids["required"])
-        # 参数总数与目录同源（89 条 Param 声明）。
-        self.assertEqual(sum(len(a["params"]) for a in self.actions), 89)
+        # 参数总数与目录同源（94 条 Param 声明；catalog 增加 media.upload.part 后从 89 涨到 94，
+        # 该断言仍是精确快照：目录再变时必须同步更新，漂移会被这里抓住）。
+        self.assertEqual(sum(len(a["params"]) for a in self.actions), 94)
 
     def test_param_notes_emitted_in_swift_kotlin_dart(self):
         # conv.history 的 conv 参数 note 是「会话 id」，三端都应带上。

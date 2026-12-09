@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-04",
+  "updated_at": "2026-12-09",
   "note": "ADR-28 守卫扫描范围台账（第四轮审计 N1 的结构性修复）。凡生产依赖同时含 tokio 与 rusqlite 的 crate，必须在此登记：covered=已被 SCAN_ROOTS 覆盖且不被 SKIP_DIR_PARTS 跳过；exempt=显式豁免且必须给理由。新增 crate 未登记即判红（scripts/guard_scope_guard.py）。豁免不是永久状态：改造完成后把 exempt 改 covered 并删理由，陈旧豁免由守卫判红。",
   "crates": [
     {
@@ -70,6 +70,13 @@
       "src": "ui/src-tauri/src",
       "status": "exempt",
       "reason": "Tauri 桌面壳（workspace 外），非服务端 handler；SKIP_DIR_PARTS 跳过 /ui/。命令面经 core_bridge 走客户端核心，另行治理。"
+    },
+    {
+      "crate": "wxlike-server",
+      "manifest": "server/Cargo.toml",
+      "src": "server/src",
+      "status": "covered",
+      "note": "服务端 mount/handler 层（server/src/*_mount.rs 与 lib.rs）是 ADR-28 的主战场之一，server/src 本就在 SCAN_ROOTS；补登记以消掉未登记红。"
     }
   ]
 }
