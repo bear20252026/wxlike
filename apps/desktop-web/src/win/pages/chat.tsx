@@ -5,6 +5,7 @@ import { GROUP_INFO, MESSAGES, SELF_MSGS, type Msg } from "../data";
 import { go, useRoute } from "../router";
 import { useBreakpoint } from "../theme";
 import { isDemoMode } from "../demo";
+import { useConversation } from "../service";
 import { useConversationDraftLifecycle } from "../shell/conversation-draft";
 import { Composer } from "./chat/composer";
 import { MembersPanel } from "./chat/members";
@@ -21,9 +22,12 @@ const GROUP_MSGS: Msg[] = [
   { id: "g-self", who: "Bear", text: "收到，我这边同步一下进度。", self: true },
 ];
 
-const GROUP_IDS = new Set(["c7", "c3"]);
+/* 演示态基线专用 fixture 元数据：仅在 isDemoMode() 为真时参与渲染。
+ * 真实态（非 demo）的群判定与标题一律来自 useConversation() 的服务端会话对象，
+ * 绝不读取这两个演示常量（见 ChatContent 内 demo 分支）。 */
+const DEMO_FIXTURE_GROUP_IDS = new Set(["c7", "c3"]);
 
-function chatTitle(chatId: string): string {
+function demoFixtureTitle(chatId: string): string {
   if (chatId === "c7") return GROUP_INFO.name;
   if (chatId === "c1") return "ClawBot AI";
   if (chatId === "c4") return "Bear";
@@ -42,6 +46,9 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
   const toast = useToast();
   const [extra, setExtra] = useState<Msg[]>([]);
   const [localSettings, setLocalSettings] = useState(false);
+  const demo = isDemoMode();
+  // 真实态会话对象：标题与群判定的唯一来源；演示态不读它（保留 fixture 基线）。
+  const convState = useConversation();
 
   // 草稿生命周期：进入会话 getDraft，离开/切会话 saveDraft（失败 toast 且不清空输入）。
   useConversationDraftLifecycle(chatId);
@@ -95,9 +102,13 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
     );
   }
 
-  const isGroup = GROUP_IDS.has(chatId);
-  const title = chatTitle(chatId);
-  const baseMsgs = (isGroup ? GROUP_MSGS : SELF_MSGS).concat(extra);
+  // 真实态：conv 来自服务端会话列表（useConversation），kind === "group" 即群聊；
+  // 取不到会话时标题回退中性“会话”，绝不静默回退 fixture。演示态保留 Wave 1 基线查表。
+  const conv = convState.items.find((row) => row.conv_id === chatId);
+  const isGroup = demo ? DEMO_FIXTURE_GROUP_IDS.has(chatId) : conv?.kind === "group";
+  const title = demo ? demoFixtureTitle(chatId) : conv?.title || "会话";
+  // baseMsgs 仅演示态构造；真实态 MessageList 完全走 service（分页/发送/重试）。
+  const baseMsgs = demo ? (isGroup ? GROUP_MSGS : SELF_MSGS).concat(extra) : undefined;
 
   const toggleMembers = () => {
     if (membersOpen) go(`/chats/${chatId}`);
@@ -117,7 +128,7 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
         <div className="wx-header">
           <span className="wx-header__title">{title}</span>
           {isGroup && <Icon name="qr" size={15} className="wx-c2-header-qr" />}
-          {!isGroup && chatId === "c1" && <span className="wx-c2-header__ai">AI</span>}
+          {demo && !isGroup && chatId === "c1" && <span className="wx-c2-header__ai">AI</span>}
           <div className="wx-header__spacer" />
           <div className="wx-header__actions">
             {isGroup ? (
@@ -130,7 +141,7 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
                 <IconButton
                   icon="phoneCall"
                   label="语音通话"
-                  onClick={() => toast("语音通话（演示态）")}
+                  onClick={() => toast(demo ? "语音通话（演示态）" : "语音通话尚未接入")}
                 />
                 <IconButton icon="more" label="更多" onClick={() => setLocalSettings(true)} />
               </>
@@ -138,13 +149,14 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
               <IconButton
                 icon="gear"
                 label="聊天设置"
-                onClick={() => toast("聊天设置（演示态）")}
+                onClick={() => toast(demo ? "聊天设置（演示态）" : "聊天设置暂未接入")}
               />
             )}
           </div>
         </div>
 
-        {isGroup && (
+        {/* 群公告条仅演示态保留 fixture 文案；真实态桥无公告字段，直接隐藏，不伪造空公告。 */}
+        {demo && isGroup && (
           <button
             type="button"
             className="wx-c2-announce"
@@ -169,7 +181,11 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
         />
       </div>
 
-      {membersOpen && <MembersPanel onClose={() => go(`/chats/${chatId}`)} />}
+      {/* 真实态仅群聊可开成员面板（单聊即便手改 URL 也不触发 relations.group.members）；
+          演示态保持原有 membersOpen 行为不变。 */}
+      {membersOpen && (demo || isGroup) && (
+        <MembersPanel onClose={() => go(`/chats/${chatId}`)} />
+      )}
 
       <GroupSettingsModal open={settingsOpen} onClose={closeSettings} />
       <ImagePreviewLayer open={previewOpen} onClose={closePreview} />
