@@ -447,7 +447,7 @@ impl SecretChatService {
         for id in &destroyed {
             self.burns.confirm_destroyed(
                 // 计时器 key 需要 conv_id；到期条目里有，逐个确认。
-                &due.iter()
+                due.iter()
                     .find(|e| &e.msg_id == id)
                     .map(|e| e.conv_id.as_str())
                     .unwrap_or(""),

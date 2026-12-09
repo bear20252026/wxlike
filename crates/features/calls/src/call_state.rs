@@ -744,7 +744,7 @@ mod tests {
             .unwrap();
         assert!(t.changed);
         assert_eq!(m.phase, CallPhase::Ringing);
-        assert!(m.peer_accepted(Some("dev-b"), 2000).is_ok());
+        assert!(m.peer_accepted(Some("dev-b".to_string()), 2000).is_ok());
         assert_eq!(m.phase, CallPhase::Connecting);
         // 没有媒体平面报告前，禁止进入 connected。
         assert!(m.media_connected(2000).is_ok());

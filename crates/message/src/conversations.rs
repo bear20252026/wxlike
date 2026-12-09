@@ -637,7 +637,7 @@ fn row_to_conversation(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRo
     Ok(ConversationRow {
         conv_id: r.get(0)?,
         owner_type: r.get(1)?,
-        last_seq: last_seq,
+        last_seq,
         last_at_ms: r.get::<_, i64>(3)? as u64,
         last_sender: r.get(4)?,
         last_type: r.get(5)?,

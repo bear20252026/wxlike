@@ -133,6 +133,7 @@ pub enum SmsIssueError {
 ///    [`SmsIssueError::Delivery`]，错误体里没有验证码；
 /// 4. 发送成功：返回 [`ChallengeIssued`]（`code` 仅用于平台侧发送/测试，
 ///    HTTP 响应不得回显给客户端）。
+#[allow(clippy::too_many_arguments)]
 pub fn issue_and_deliver_with<E, S>(
     exec: &E,
     sender: &S,
