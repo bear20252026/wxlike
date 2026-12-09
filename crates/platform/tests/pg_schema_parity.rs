@@ -10,37 +10,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// 记账表与"本机态"表的唯一真相源在 `wxlike_platform::storage`：启动期 schema
+/// 守卫用同一份常量决定"PG 里必须有哪些对象"，本守卫是它的离线版本——两处
+/// 各写一份清单就一定会漂移。
+use wxlike_platform::storage::{DEVICE_LOCAL_TABLES, ENGINE_BOOKKEEPING_TABLES};
+
 const SQLITE_SNAPSHOT: &str = include_str!("schema_snapshot.txt");
-
-/// 每个引擎自己的记账表，不属于业务 schema，不要求 PG 侧有同名对象。
-///
-/// `schema_migrations`（M-01）是 SQLite 迁移链的版本表；PG 侧由导入器的控制表
-/// 与 `pg-migration` 自己的账本负责，在 proposals 里再造一张同名表只会让人
-/// 以为两边共用一条迁移链。
-const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
-
-/// **本机态**表：只存在于用户设备（或单机多进程共享的同一个 SQLite 库），
-/// 服务端 PG 侧没有、也不该有同名对象。它们不属于"拷贝到服务端"的数据面：
-///
-/// * `local_history_*` —— 桌面端离线可读的消息副本、水位与保留期（见
-///   `crates/message/src/local_history.rs`：明说不冒充服务端真相，服务端信箱是
-///   `mailbox`）；
-/// * `session_unread_flag` —— 本机手动未读基线，不回写服务端 `read_cursor`；
-/// * `session_local_delete` —— "仅本机删除"墓碑与恢复窗口（见 `session_manage.rs`；
-///   全端删除走 `conversation.deleted` 域事件，与本表无关）；
-/// * `identity_qr_create_counter` —— 扫码建票限流的 60s 对齐桶，过期行由 GC 删除
-///   （见 `crates/features/identity/src/qr_rate.rs`），是操作态而非用户数据。
-///
-/// 这些名字同时在 `composition/data-import/wximport/plan.py` 的 `DEFAULT_SKIP`
-/// 里，两个方向（PG 覆盖守卫、快照导入）对"哪些表是本机态"给出同一答案。
-const DEVICE_LOCAL_TABLES: &[&str] = &[
-    "identity_qr_create_counter",
-    "local_history_cursor",
-    "local_history_message",
-    "local_history_retention",
-    "session_local_delete",
-    "session_unread_flag",
-];
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
