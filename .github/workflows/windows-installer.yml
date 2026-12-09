@@ -22,22 +22,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Setup Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: apps/desktop-web/package-lock.json
 
       - name: Setup Rust (stable, MSVC)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Rust target
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
         with:
           workspaces: ui/src-tauri -> target
           key: windows-installer-v1
@@ -81,10 +81,20 @@ jobs:
           $lines | Set-Content -Path "$bundle/SHA256SUMS.txt" -Encoding utf8
           $lines
 
+      - name: Resolve artifact name (tauri version + short commit sha)
+        id: artifact_meta
+        shell: pwsh
+        run: |
+          $version = (Get-Content "ui/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $artifactName = "wxlike-windows-$version-$shortSha"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "name=$artifactName" -Encoding utf8
+          Write-Host "artifact name: $artifactName"
+
       - name: Upload installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: wxlike-windows-0.3.0
+          name: ${{ steps.artifact_meta.outputs.name }}
           path: |
             ui/src-tauri/target/release/bundle/**
           retention-days: 30

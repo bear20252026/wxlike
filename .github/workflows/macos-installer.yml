@@ -31,22 +31,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Setup Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: apps/desktop-web/package-lock.json
 
       - name: Setup Rust (stable, universal targets)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Rust target
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
         with:
           workspaces: ui/src-tauri -> target
           key: macos-installer-v1
@@ -245,10 +245,22 @@ jobs:
         shell: bash
         run: bash scripts/mac-config-check.sh ui/src-tauri/tauri.macos.conf.json
 
+      - name: Resolve artifact name (tauri version + short commit sha)
+        id: artifact_meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c "import json;print(json.load(open('ui/src-tauri/tauri.macos.conf.json'))['version'])")"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          ARTIFACT_NAME="wxlike-macos-${VERSION}-${SHORT_SHA}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact name: $ARTIFACT_NAME"
+
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: wxlike-macos-${{ github.sha }}
+          name: wxlike-macos-${{ steps.artifact_meta.outputs.version }}-${{ steps.artifact_meta.outputs.short_sha }}
           path: |
             ui/src-tauri/target/universal-apple-darwin/release/bundle/**
           retention-days: 30
