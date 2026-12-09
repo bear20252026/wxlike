@@ -1,6 +1,9 @@
 # 旧 UI 退役台账（`apps/desktop-web` 旧 Web 壳）
 
 > 建立：2026-12-09，分支 `r2/docs`，代码基准 `f79cbe5`（`main` = `f79cbe5`）。
+> 第二轮 `r2/docs2` 基线为 `bd8ef27`（集成分支 `release/0.4.1-r2`，已含第一轮两提交、`r2/web`
+> 四提交与 0.4.1 版本 bump）；本文第 1–10 节的 `f79cbe5` 行号/计数为第一轮历史快照，仍可复跑，
+> 第二轮门禁复跑见第 11 节。
 > 本文只做**标记、入口判定与删除边界**，本轮**不删除** `index.html`、`src/main.tsx`、
 > `src/app.tsx` 或 `src/features/**`（基准时 116 个文件）。
 > 关联：`apps/desktop-web/src/features/DEPRECATED.md`（目录级标记）、
@@ -389,3 +392,43 @@ PY
 
    注意：`check:host` 仍要求 `dist/index.html`（见 `scripts/check-tauri-host.mjs:220,229-234`），
    这正是第 7 节"删除 index.html 前必须先改 check:host"的原因。
+
+---
+
+## 11. 第二轮门禁复跑（`r2/docs2` @ `bd8ef27`，真实输出摘要）
+
+> 第二轮仅改 `docs/**`（两篇盘点文档 + 本台账），**未改任何 `.ts/.tsx`、未动 `.github/workflows/**`**，
+> 故不跑全量 `vitest`；`tsc --noEmit` 随 `npm run build` 通过。基线 `bd8ef27` 已含 0.4.1 版本 bump。
+
+1. `python3 -m unittest ci.jobs.tests.test_ci.OldUiRetirementTest`：
+
+   ```
+   ......
+   ----------------------------------------------------------------------
+   Ran 6 tests in 0.034s
+
+   OK
+   ```
+
+2. `cd apps/desktop-web && npm run build`（`pretypecheck` 生成 `src/generated/lock-policy.ts`（不提交）→ `tsc --noEmit` → `vite build`）：
+
+   ```
+   ✓ 1925 modules transformed.
+   dist/win.html                               0.75 kB │ gzip:   0.43 kB
+   dist/index.html                             2.25 kB │ gzip:   1.40 kB
+   ...（assets 略；chunk 体积/动态导入为既有非致命告警）...
+   ✓ built in 24.81s
+   ```
+
+3. `cd apps/desktop-web && npm run check:host`（build 之后）：
+
+   ```
+   · 产物已就位：apps/desktop-web/dist/index.html
+   · 旧 UI 逃生阀已退役：tauri.conf.old-ui.json 不存在
+   · tauri.conf.new-ui.json 与默认配置一致（保留为文档别名）
+   · 本次核对：3 份宿主配置 × 2 份前端 meta
+   OK: 默认桌面宿主 = 新 UI，桥在双 CSP 交集下存活，产物已就位
+   ```
+
+   结论与第 10 节一致：打包宿主唯一加载 `win.html`，但 Vite 双入口与 `check:host` 对 `dist/index.html`
+   的强制要求仍未收敛（见第 2、7 节）；本轮只做文档收尾，未删除旧入口。
