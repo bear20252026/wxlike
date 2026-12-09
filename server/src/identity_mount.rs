@@ -14,6 +14,12 @@
 //! 且轮换要求设备已有密钥行；在该装配补齐前，路由真实存在、先做鉴权与参数校验，
 //! 再诚实回 501 `KEY_ROTATION_NOT_CONFIGURED`，不伪造轮换成功。
 
+// axum `Response` 本体超过 clippy `result_large_err` 的 128 字节阈值；本模块的
+// 阻塞 DB 辅助函数/闭包以 `Result<_, Response>` 为既有错误形状，错误只在鉴权/坏输入
+// 冷路径构造（与 `mount_common.rs` 装箱理由一致）。模块级定向豁免该 lint，不影响其它
+// clippy 规则，也不改运行时类型/行为。
+#![allow(clippy::result_large_err)]
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
