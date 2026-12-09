@@ -16,15 +16,33 @@
 | 与 Rust 接口 | `core_dispatch` / `core_subscribe` / `core_capabilities` | 原 70 个 Tauri 命令中的 67 个已从 `generate_handler!` 移除（其中 62 个旧 UI 独占） |
 | 守卫 | `scripts/check-tauri-host.mjs` 要求默认指向新 UI，且要求旧配置不存在 | 同左 |
 
-## 命令面（唯一允许）
+## 命令面（应用层唯一入口 + 显式宿主层例外）
 
-`ui/src-tauri/src/lib.rs` 的 `generate_handler!` 只保留：
+`ui/src-tauri/src/lib.rs` 的 `generate_handler!` 注册的命令分两类。
+
+**应用层唯一入口（core bridge）**：
 
 - `core_dispatch`
 - `core_subscribe`
 - `core_capabilities`
 
-其余旧命令函数可以暂时留在源码里做迁移参考，但**不再注册为 Tauri command**，前端无法通过 invoke 调用。新增命令必须走 `core_dispatch` 的 action 面，不能直接加 raw IPC。
+前端业务动作必须走 `core_dispatch` 的 action 面，不能直接加 raw IPC。
+
+**宿主层原生平台命令（显式、有界例外，需 owner 签字）**：
+
+以下命令需要 Tauri 注入的 WebviewWindow / 平台 State 句柄并直接调用原生窗口或系统
+API，无法在不改变窗口句柄注入与 capabilities 最小面设计的前提下收进 `core_dispatch`，
+因此作为唯一允许的 raw IPC 例外保留；新增条目必须同步本文件、
+`ci/jobs/tests/test_ci.py` 的 `NATIVE_PLATFORM_COMMANDS` 与 OLD-UI-RETIREMENT 台账：
+
+- `win_control`：自定义标题栏（decorations:false）的置顶/最小化/最大化/关闭/全屏，需 WebviewWindow。
+- `win_state`：窗口置顶/最大化/全屏与尺寸状态查询，需 WebviewWindow。
+- `mac_prefs`：macOS 平台偏好（仅 macOS 目标编译）。
+- `mac_set_appearance`：macOS 外观切换。
+- `mac_set_badge`：macOS Dock 角标。
+- `mac_focus_window`：macOS 窗口聚焦。
+
+其余旧命令函数可以暂时留在源码里做迁移参考，但**不再注册为 Tauri command**，前端无法通过 invoke 调用。
 
 ## 发布门禁
 
