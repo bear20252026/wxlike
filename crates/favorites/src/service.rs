@@ -60,7 +60,9 @@ impl Favorites {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().expect("favorites mutex poisoned")
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     // ------------------------------------------------------------------
