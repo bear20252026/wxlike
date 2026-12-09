@@ -285,7 +285,7 @@ pub struct EphemeralSecretStore {
 }
 
 impl EphemeralSecretStore {
-    /// 放入一条秘密消息并武装计时（ttl_ms 合法区间同 [`SecretBurnRegistry::arm`]）。
+    /// 放入一条秘密消息并武装计时（ttl_ms 合法区间同 `SecretBurnRegistry::arm`）。
     pub fn put(
         &self,
         conv_id: &str,
