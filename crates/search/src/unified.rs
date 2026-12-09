@@ -162,7 +162,7 @@ impl SearchService {
     ///
     /// 可见性授权在 Provider 的 `authorize` 内逐条走内容域读时裁决（先授权后投影），
     /// 无权内容不会进入结果；内容库为空时候选为空、自然回空页，不编造内容。
-    /// 重复调用会重复注册（同名多 Provider 时编排层全部保留，见 [`Self::select`]），
+    /// 重复调用会重复注册（同名多 Provider 时编排层全部保留，见 `Self::select`），
     /// 挂载层应只装配一次。
     pub fn register_content(&mut self, content: Arc<wxlike_content::Content>) {
         for kind in ["moment", "article", "video", "status"] {
