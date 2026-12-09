@@ -7,6 +7,7 @@
 //!   2. `GET /some/spa/route` → SPA fallback 回 index.html（带只读静态令牌过 gate；
 //!      前端实际用 HashRouter，浏览器不会发起服务端深链）；
 //!   3. `GET /api/nonexistent` → JSON 404（`ADMIN_API_NOT_FOUND`），不是 index.html。
+//!
 //! 另覆盖：缺目录 503 `ADMIN_WEB_DIR_MISSING`、未配置时旧内联页保留、`/assets` 公开。
 
 #[path = "common/mod.rs"]

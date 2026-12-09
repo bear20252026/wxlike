@@ -144,7 +144,10 @@ async fn registration_introspection_reports_pending_then_registered() {
         "描述符应列出路由摘要: {body}"
     );
     assert!(
-        body["descriptor"]["requires"].as_array().unwrap().len() >= 1,
+        !body["descriptor"]["requires"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
         "描述符应列出依赖: {body}"
     );
 
