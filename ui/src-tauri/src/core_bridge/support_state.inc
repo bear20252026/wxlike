@@ -139,8 +139,10 @@ pub struct CoreState {
     secrets_runtime: Mutex<Option<SecretsBackend>>,
     /// Windows 密钥文件 ACL 收紧结果（None=非 Windows 或尚未尝试；Some 为真实执行结果）。
     secrets_acl: Mutex<Option<SecretsAclStatus>>,
-    /// `messaging.send` 进程内幂等去重缓存（契约 §4.2）：同 key 重发直接返回首次结果，
+    /// `messaging.send` 客户端幂等去重缓存（契约 §4.2）：同 key 重发直接返回首次结果，
     /// 不二次发送、不二次 emit `message.created`；只缓存成功 / `LOCAL_QUEUED`，错误不缓存。
+    /// 内存表是同进程快路径；挂了 [`SendDedupeStore`] 后结果与在途 marker 落盘，
+    /// 跨进程 / 重启仍可去重（见 send_dedupe_store.inc 与 docs/desktop-messaging-idempotency.md）。
     send_dedupe: Mutex<SendDedupeCache>,
     /// 进行中占位完成/失败时唤醒等待同一 key 的并发请求（合并并发发送）。
     send_dedupe_cv: Condvar,
@@ -195,13 +197,17 @@ struct EventJournal {
     resumed: HashMap<String, u64>,
 }
 
-/// `messaging.send` 的进程内幂等去重缓存（契约 §4.2）。
+/// `messaging.send` 的客户端幂等去重缓存（契约 §4.2）。
 ///
-/// 只在内存：跨进程重启后缓存丢失，重启后的同 key 重发只能依赖服务端自身去重
-/// （服务端是否具备由服务端实现决定，本桥不保证）。
+/// `entries` 是同进程快路径（含 Condvar 合并）；`store` 为 `Some` 时，成功结果与
+/// 跨进程在途 marker 同时落盘（[`SendDedupeStore`]），重启 / 同机多进程仍可命中。
+/// `store = None`（单测直接 `CoreState::new()`、无头 mock）时退化为纯进程内缓存，
+/// 跨进程重启后丢失——此时同 key 重发只能依赖服务端自身去重（本桥不保证）。
 struct SendDedupeCache {
     /// key = `(conv_id, 幂等键或 client_msg_id)`；值为已完成结果或进行中占位。
     entries: HashMap<SendDedupeKey, SendDedupeEntry>,
+    /// 跨进程 / 重启持久层；None = 纯内存模式（单测 / 未装配）。
+    store: Option<Arc<SendDedupeStore>>,
 }
 
 /// 去重缓存键：会话 + 幂等令牌（请求级 idempotency_key 优先，缺省退回 client_msg_id）。
@@ -248,9 +254,27 @@ impl CoreState {
             secrets_acl: Mutex::new(None),
             send_dedupe: Mutex::new(SendDedupeCache {
                 entries: HashMap::new(),
+                store: None,
             }),
             send_dedupe_cv: Condvar::new(),
         }
+    }
+
+    /// 挂上跨进程 / 重启持久化去重层（生产装配见 `install_send_dedupe_store`）。
+    pub(crate) fn attach_send_dedupe_store(&self, store: Arc<SendDedupeStore>) {
+        self.send_dedupe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .store = Some(store);
+    }
+
+    /// 测试 / 便携装配：用指定数据目录创建带持久层的 CoreState（目录由调用方管理，
+    /// 单测必须传 tempdir，禁止写用户真实数据目录）。
+    pub(crate) fn new_with_dedupe_dir(dir: &std::path::Path) -> std::io::Result<Self> {
+        let store = Arc::new(SendDedupeStore::new(dir)?);
+        let core = Self::new();
+        core.attach_send_dedupe_store(store);
+        Ok(core)
     }
 
     /// 缓存平台能力探测结果（同步探测先写一份；后台 keyring 探测再回填单字段）。
@@ -363,108 +387,196 @@ impl CoreState {
         }
     }
 
-    /// 查缓存并原子占位：新鲜 Done → Cached；过期 Done/缺失 → 插入 InFlight 并 Leader；
-    /// 已有 InFlight → InFlight。
+    /// 查缓存并原子占位：新鲜 Done → Cached；已有 InFlight → InFlight；
+    /// 过期 Done/缺失 → 成为候选 Leader（有持久层时再做跨进程磁盘 claim）。
+    ///
+    /// 阶段 A 在**一把内存锁**内完成"检查 + 插入 InFlight 占位"，保证同进程并发
+    /// 只有一个候选；阶段 B 释放锁后做磁盘 claim（OS 锁 + 文件 IO，短事务，绝不跨
+    /// 网络发送）。磁盘 claim 结果再回锁落内存：Cached 覆盖占位、InFlight 走等待、
+    /// Leader 直接发送。
     fn send_dedupe_begin(&self, key: &SendDedupeKey) -> SendDedupeBegin {
-        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
         let now = wxlike_core::types::now_ms();
-        // 先克隆条目快照再裁决，避免 match 不可变借用与 get_mut 冲突（E0502）。
-        let existing = cache.entries.get(key).cloned();
-        match existing {
-            Some(SendDedupeEntry::Done { value, at_ms, .. }) => {
-                if now.saturating_sub(at_ms) > SEND_DEDUPE_TTL_MS {
+        // 阶段 A：内存快路径 + 候选占位（原子）。
+        let store = {
+            let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            match cache.entries.get(key).cloned() {
+                Some(SendDedupeEntry::Done { value, at_ms, .. }) => {
+                    if now.saturating_sub(at_ms) <= SEND_DEDUPE_TTL_MS {
+                        if let Some(SendDedupeEntry::Done { last_used_ms, .. }) =
+                            cache.entries.get_mut(key)
+                        {
+                            *last_used_ms = now;
+                        }
+                        return SendDedupeBegin::Cached(value);
+                    }
+                    // 内存条目过期：占位覆盖，进入磁盘 claim（另一进程可能已写新鲜结果）。
                     cache.entries.insert(
                         key.clone(),
                         SendDedupeEntry::InFlight { started_at_ms: now },
                     );
-                    SendDedupeBegin::Leader
-                } else {
-                    if let Some(SendDedupeEntry::Done { last_used_ms, .. }) =
-                        cache.entries.get_mut(key)
-                    {
-                        *last_used_ms = now;
-                    }
-                    SendDedupeBegin::Cached(value)
+                    cache.store.clone()
+                }
+                Some(SendDedupeEntry::InFlight { .. }) => return SendDedupeBegin::InFlight,
+                None => {
+                    cache.entries.insert(
+                        key.clone(),
+                        SendDedupeEntry::InFlight { started_at_ms: now },
+                    );
+                    cache.store.clone()
                 }
             }
-            Some(SendDedupeEntry::InFlight { .. }) => SendDedupeBegin::InFlight,
-            None => {
+        };
+
+        let Some(store) = store else {
+            // 无持久层（单测 / 无头 mock）：占位已在阶段 A 插入，本调用即 Leader。
+            return SendDedupeBegin::Leader;
+        };
+
+        // 阶段 B：锁外跨进程 claim（OS 锁仅在文件读写期间持有）。
+        match store.claim(key, now) {
+            Ok(SendDedupeClaim::Cached(value)) => {
+                let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
                 cache.entries.insert(
                     key.clone(),
-                    SendDedupeEntry::InFlight { started_at_ms: now },
+                    SendDedupeEntry::Done {
+                        value: value.clone(),
+                        at_ms: now,
+                        last_used_ms: now,
+                    },
                 );
+                SendDedupeBegin::Cached(value)
+            }
+            Ok(SendDedupeClaim::InFlight) => {
+                // 另一进程在途：内存占位已在阶段 A 插入，走 Condvar + 磁盘轮询等待。
+                SendDedupeBegin::InFlight
+            }
+            Ok(SendDedupeClaim::Leader) => {
+                // 磁盘 marker 与内存占位均已就位：本调用成为发送者。
+                SendDedupeBegin::Leader
+            }
+            Err(e) => {
+                // 磁盘不可用（权限 / 损坏）：降级纯内存，占位已在阶段 A，不阻断发送。
+                eprintln!("[send-dedupe] 磁盘 claim 失败，降级进程内去重：{e}");
                 SendDedupeBegin::Leader
             }
         }
     }
 
     /// 等待同 key 的进行中发送完成：完成返回首次结果；占位消失（失败/超时）返回 None。
+    ///
+    /// 同进程 leader 完成时 notify Condvar；跨进程 leader 不会 notify 本进程，
+    /// 因此挂了持久层时每 ~100ms 额外轮询磁盘 marker/record。
     fn send_dedupe_wait(&self, key: &SendDedupeKey) -> Option<Value> {
-        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = std::time::Instant::now()
             + std::time::Duration::from_millis(SEND_DEDUPE_WAIT_TIMEOUT_MS);
         loop {
-            match cache.entries.get(key) {
-                Some(SendDedupeEntry::Done { value, .. }) => return Some(value.clone()),
-                Some(SendDedupeEntry::InFlight { .. }) => {
-                    let remaining =
-                        deadline.saturating_duration_since(std::time::Instant::now());
-                    if remaining.is_zero() {
-                        return None;
+            // 1) 内存快查（短锁）。
+            let store = {
+                let cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+                match cache.entries.get(key) {
+                    Some(SendDedupeEntry::Done { value, .. }) => return Some(value.clone()),
+                    Some(SendDedupeEntry::InFlight { .. }) => cache.store.clone(),
+                    None => return None,
+                }
+            };
+
+            // 2) 磁盘轮询（跨进程 leader 完成后这里能读到 Done）。
+            if let Some(store) = &store {
+                let now = wxlike_core::types::now_ms();
+                match store.poll(key, now) {
+                    Ok(Some(value)) => {
+                        let mut cache =
+                            self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+                        cache.entries.insert(
+                            key.clone(),
+                            SendDedupeEntry::Done {
+                                value: value.clone(),
+                                at_ms: now,
+                                last_used_ms: now,
+                            },
+                        );
+                        return Some(value);
                     }
-                    let (guard, _) = self
-                        .send_dedupe_cv
-                        .wait_timeout(cache, remaining)
-                        .unwrap_or_else(|e| e.into_inner());
-                    cache = guard;
+                    Ok(None) => {}
+                    Err(e) => eprintln!("[send-dedupe] 磁盘轮询失败：{e}"),
                 }
-                None => return None,
             }
+
+            // 3) 等同进程 Condvar 通知（最多 100ms），避免空转；超时后回到循环重查。
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let wait = remaining.min(std::time::Duration::from_millis(100));
+            let cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            let (guard, _) = self
+                .send_dedupe_cv
+                .wait_timeout(cache, wait)
+                .unwrap_or_else(|e| e.into_inner());
+            drop(guard);
         }
     }
 
-    /// 发送成功后回填 Done（含容量淘汰），并唤醒等待者。
+    /// 发送成功后回填 Done（含容量淘汰），唤醒等待者，并把结果落盘（跨进程/重启可命中）。
     fn send_dedupe_complete(&self, key: &SendDedupeKey, value: Value) {
-        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
         let now = wxlike_core::types::now_ms();
-        cache.entries.insert(
-            key.clone(),
-            SendDedupeEntry::Done {
-                value,
-                at_ms: now,
-                last_used_ms: now,
-            },
-        );
-        while cache.entries.len() > SEND_DEDUPE_CAP {
-            // 只淘汰已完成条目里最久未用的；进行中占位不参与淘汰（避免误删在途发送）。
-            let oldest = cache
-                .entries
-                .iter()
-                .filter_map(|(k, e)| match e {
-                    SendDedupeEntry::Done { last_used_ms, .. } => Some((*last_used_ms, k.clone())),
-                    SendDedupeEntry::InFlight { .. } => None,
-                })
-                .min_by_key(|(ts, _)| *ts)
-                .map(|(_, k)| k);
-            match oldest {
-                Some(k) => {
-                    cache.entries.remove(&k);
+        let store = {
+            let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.entries.insert(
+                key.clone(),
+                SendDedupeEntry::Done {
+                    value: value.clone(),
+                    at_ms: now,
+                    last_used_ms: now,
+                },
+            );
+            while cache.entries.len() > SEND_DEDUPE_CAP {
+                // 只淘汰已完成条目里最久未用的；进行中占位不参与淘汰（避免误删在途发送）。
+                let oldest = cache
+                    .entries
+                    .iter()
+                    .filter_map(|(k, e)| match e {
+                        SendDedupeEntry::Done { last_used_ms, .. } => Some((*last_used_ms, k.clone())),
+                        SendDedupeEntry::InFlight { .. } => None,
+                    })
+                    .min_by_key(|(ts, _)| *ts)
+                    .map(|(_, k)| k);
+                match oldest {
+                    Some(k) => {
+                        cache.entries.remove(&k);
+                    }
+                    None => break, // 全是进行中：允许临时超容量，等完成后再淘汰
                 }
-                None => break, // 全是进行中：允许临时超容量，等完成后再淘汰
+            }
+            self.send_dedupe_cv.notify_all();
+            cache.store.clone()
+        };
+        // 磁盘写在内存锁外：失败只记账，进程内去重仍有效（不影响本次返回）。
+        if let Some(store) = store {
+            if let Err(e) = store.complete(key, &value, now) {
+                eprintln!("[send-dedupe] 结果落盘失败（进程内去重仍有效）：{e}");
             }
         }
-        self.send_dedupe_cv.notify_all();
     }
 
-    /// 发送失败/未知结果时移除自己的 InFlight 占位并唤醒等待者（错误不缓存）。
+    /// 发送失败/未知结果时移除自己的 InFlight 占位并唤醒等待者（错误不缓存、不落盘）。
     fn send_dedupe_abort(&self, key: &SendDedupeKey) {
-        let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(
-            cache.entries.get(key),
-            Some(SendDedupeEntry::InFlight { .. })
-        ) {
-            cache.entries.remove(key);
-            self.send_dedupe_cv.notify_all();
+        let store = {
+            let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            let was_inflight = matches!(
+                cache.entries.get(key),
+                Some(SendDedupeEntry::InFlight { .. })
+            );
+            if was_inflight {
+                cache.entries.remove(key);
+                self.send_dedupe_cv.notify_all();
+            }
+            cache.store.clone()
+        };
+        if let Some(store) = store {
+            if let Err(e) = store.abort(key) {
+                eprintln!("[send-dedupe] marker 清理失败：{e}");
+            }
         }
     }
 
