@@ -26,12 +26,12 @@ pub enum TrustRoot {
     /// unavailable. This is a refusal state, never “pass”.
     Unconfigured,
     /// A pinned offline root with enrolled publisher certificates.
-    Configured(TrustStore),
+    Configured(Box<TrustStore>),
 }
 
 impl TrustRoot {
     pub fn configured(store: TrustStore) -> Self {
-        Self::Configured(store)
+        Self::Configured(Box::new(store))
     }
 
     pub fn unconfigured() -> Self {
