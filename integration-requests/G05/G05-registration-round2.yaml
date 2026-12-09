@@ -77,9 +77,10 @@ w1_shell_registration:
       - apps/desktop-web/src/features/search/actions.ts#SEARCH_ACTIONS
     note: ActionId=string，按既有 ACTIONS 目录形状登记；本组未改 shell
   dispatcher_injection:
-    - setContentDispatcher(core)   # features/content/actions.ts
-    - setSearchDispatcher(core)    # features/search/actions.ts
     at: 组合根 CoreHandle 就绪处（shell/store 或 main 装配）
+    calls:
+      - setContentDispatcher(core)   # features/content/actions.ts
+      - setSearchDispatcher(core)    # features/search/actions.ts
   routes_to_mount:
     - path: /content/channels
       component: apps/desktop-web/src/features/content/VideoFeedPage.tsx
@@ -89,11 +90,11 @@ w1_shell_registration:
       component: apps/desktop-web/src/features/content/NotificationsPanel.tsx
     - path: /search/unified
       component: apps/desktop-web/src/features/search/UnifiedSearchPage.tsx
-    existing_pages:
-      - features/content/MomentsPage.tsx      # 朋友圈（旧 api.ts REST，未破坏）
-      - features/content/ArticlesPage.tsx      # 公众号
-      - features/content/FavoritesPage.tsx     # 收藏
-      - features/content/StickerPanel.tsx      # 表情包
+  existing_pages:
+    - features/content/MomentsPage.tsx      # 朋友圈（旧 api.ts REST，未破坏）
+    - features/content/ArticlesPage.tsx      # 公众号
+    - features/content/FavoritesPage.tsx     # 收藏
+    - features/content/StickerPanel.tsx      # 表情包
   ui_contract:
     - 未注入 dispatcher 时页面如实显示「核心桥尚未注册（待 R1/W1）」，不回退旧 HTTP 伪造数据
     - 错误经 contentErrorText/searchErrorText 展示服务端真实原因（含 NOT_IMPLEMENTED）
@@ -108,10 +109,11 @@ g00_workspace_registration:
       - crates/favorites
     note: crates/search 已是成员
   manifest_normalize_after_member:
-    - crates/features/content/Cargo.toml
-    - crates/favorites/Cargo.toml
+    files:
+      - crates/features/content/Cargo.toml
+      - crates/favorites/Cargo.toml
     changes:
-      - 删除自带空 [workspace] 表（入册后由根 workspace 统一解析）
+      - 删除自带空 '[workspace]' 表（入册后由根 workspace 统一解析）
       - version/edition/license 与依赖版本改回 *.workspace=true，对齐 crates/features/commerce
     reason: 本轮为不改根 Cargo.toml，两 crate 用显式版本 + 空 [workspace] 成为独立工作区根以便 cargo check --manifest-path
 
@@ -164,10 +166,11 @@ cross_module_changes:
 
 # ── 自检（真实 exit code 以最终运行为准，回填 docs/plan/content.md 第 7 节）──
 self_check:
-  - cargo check -p wxlike-search
-  - cargo check --manifest-path crates/favorites/Cargo.toml
-  - cargo check --manifest-path crates/features/content/Cargo.toml
-  - cd apps/desktop-web && npx tsc --noEmit
+  commands:
+    - cargo check -p wxlike-search
+    - cargo check --manifest-path crates/favorites/Cargo.toml
+    - cargo check --manifest-path crates/features/content/Cargo.toml
+    - cd apps/desktop-web && npx tsc --noEmit
   note: 未运行 cargo test（任务要求只 check）；未改测试期望；未 commit/push/reset。
 
 acceptance_notes:
