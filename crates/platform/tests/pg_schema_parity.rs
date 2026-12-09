@@ -19,6 +19,29 @@ const SQLITE_SNAPSHOT: &str = include_str!("schema_snapshot.txt");
 /// 以为两边共用一条迁移链。
 const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
 
+/// **本机态**表：只存在于用户设备（或单机多进程共享的同一个 SQLite 库），
+/// 服务端 PG 侧没有、也不该有同名对象。它们不属于"拷贝到服务端"的数据面：
+///
+/// * `local_history_*` —— 桌面端离线可读的消息副本、水位与保留期（见
+///   `crates/message/src/local_history.rs`：明说不冒充服务端真相，服务端信箱是
+///   `mailbox`）；
+/// * `session_unread_flag` —— 本机手动未读基线，不回写服务端 `read_cursor`；
+/// * `session_local_delete` —— "仅本机删除"墓碑与恢复窗口（见 `session_manage.rs`；
+///   全端删除走 `conversation.deleted` 域事件，与本表无关）；
+/// * `identity_qr_create_counter` —— 扫码建票限流的 60s 对齐桶，过期行由 GC 删除
+///   （见 `crates/features/identity/src/qr_rate.rs`），是操作态而非用户数据。
+///
+/// 这些名字同时在 `composition/data-import/wximport/plan.py` 的 `DEFAULT_SKIP`
+/// 里，两个方向（PG 覆盖守卫、快照导入）对"哪些表是本机态"给出同一答案。
+const DEVICE_LOCAL_TABLES: &[&str] = &[
+    "identity_qr_create_counter",
+    "local_history_cursor",
+    "local_history_message",
+    "local_history_retention",
+    "session_local_delete",
+    "session_unread_flag",
+];
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -114,6 +137,7 @@ fn sqlite_tables() -> BTreeSet<String> {
         .filter_map(|line| line.split_once('.').map(|(table, _)| table.to_string()))
         .filter(|table| !table.is_empty())
         .filter(|table| !ENGINE_BOOKKEEPING_TABLES.contains(&table.as_str()))
+        .filter(|table| !DEVICE_LOCAL_TABLES.contains(&table.as_str()))
         .collect()
 }
 

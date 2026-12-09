@@ -26,7 +26,14 @@ use super::recent::{RecentEntry, RecentStore, SyncError};
 use super::CatalogError;
 
 /// Atomic JSON file write: temp file in the same directory, fsync, rename.
+///
+/// The fsync deliberately goes through a **write** handle: on Windows
+/// `FlushFileBuffers` on a read-only handle fails with `ERROR_ACCESS_DENIED`
+/// (`os error 5`), which used to make every catalog save fail there while the
+/// same code passed on Unix. Writing through the same handle avoids the reopen.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -37,8 +44,10 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .unwrap_or("catalog"),
         std::process::id()
     ));
-    fs::write(&tmp, bytes)?;
-    fs::File::open(&tmp).and_then(|f| f.sync_all())?;
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&tmp, path)?;
     Ok(())
 }
