@@ -161,7 +161,18 @@ fn media_upload_part_routed_over_loopback() {
         8_000,
     );
     assert_eq!(frame["status"], "ok", "{frame}");
-    assert_eq!(frame["data"]["upload_id"], "up-1");
+    // 帧里带上 `retry_reason`、回环命中路径与 outbox 行的 `last_error`：分片是写命令，
+    // HTTP 一旦被判成可重试错误就会被 outbox 收进队列、回 `{"queued":true,...}`
+    // 而不是分片回执（Windows CI 上出现过 data 里没有 upload_id 的形态）。
+    // 这三样合起来足以区分"请求根本没到达服务端"、"到了但回执形状不对"与
+    // "到了但客户端解码失败"。
+    assert_eq!(
+        frame["data"]["upload_id"],
+        "up-1",
+        "分片回执缺 upload_id：frame={frame}；命中路径={:?}；outbox={}",
+        server.hit_paths(),
+        handle.outbox_status().unwrap_or_else(|e| format!("<{e}>"))
+    );
 
     let part = server
         .requests()
