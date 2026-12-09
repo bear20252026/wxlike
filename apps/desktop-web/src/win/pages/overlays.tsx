@@ -31,6 +31,7 @@ const OVERLAY_CSS = `
 /* ---------------- 34 右下角系统通知卡 ---------------- */
 export function NotificationLayer({ open }: { open?: boolean }) {
   const [visible, setVisible] = useState(false);
+  const demo = isDemoMode();
 
   useEffect(() => {
     if (!open) {
@@ -38,13 +39,69 @@ export function NotificationLayer({ open }: { open?: boolean }) {
       return;
     }
     setVisible(true);
-    // macOS 宿主通知中心：宿主不可用时 invokeHost 返回 null，静默降级，不伪造成功。
-    if (isMac) void hostNotify("WxLike", "你有一条新的会话消息，点击查看（演示通知）");
+    // 仅演示态伪造系统通知（?notify=1 截图基线）；真实态没有通知数据源，
+    // 不调 hostNotify、不伪造“新消息”条目，只渲染未接入空态。
+    if (demo && isMac) void hostNotify("WxLike", "你有一条新的会话消息，点击查看（演示通知）");
     const timer = window.setTimeout(() => setVisible(false), 2500);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, [open, demo]);
 
   if (!visible) return null;
+
+  // 真实态：显式空态/未接入，绝不渲染 fixture 会话或假通知文案。
+  if (!demo) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid="notification-empty"
+        style={{
+          position: "fixed", right: 16, bottom: 16, width: 340, maxWidth: "calc(100vw - 32px)",
+          zIndex: 120, background: "var(--wx-bg-card)", border: "1px solid var(--wx-border-divider)",
+          borderRadius: 10, boxShadow: "var(--wx-shadow-modal)", padding: "12px 12px 12px 14px",
+          display: "flex", gap: 10,
+        }}
+      >
+        <span
+          style={{
+            width: 36, height: 36, borderRadius: 8, flex: "0 0 auto",
+            background: "var(--wx-brand)", color: "#fff", display: "grid", placeItems: "center",
+          }}
+        >
+          <Icon name="bell" size={19} />
+        </span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wx-text-primary)" }}>WxLike</span>
+            <span style={{ fontSize: 11, color: "var(--wx-text-tertiary)" }}>现在</span>
+            <span style={{ flex: 1 }} />
+            <button
+              type="button"
+              className="wx-notify-close"
+              aria-label="关闭通知"
+              onClick={() => setVisible(false)}
+              style={{
+                width: 22, height: 22, border: 0, borderRadius: 4, background: "transparent",
+                color: "var(--wx-text-tertiary)", display: "grid", placeItems: "center", cursor: "default",
+              }}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: "var(--wx-text-primary)", marginTop: 3 }}>
+            通知中心当前版本未接入
+          </div>
+          <div
+            style={{
+              fontSize: 12, color: "var(--wx-text-secondary)", marginTop: 2, lineHeight: "17px",
+            }}
+          >
+            桌面通知暂无真实数据源，未伪造通知条目。
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
