@@ -10,13 +10,39 @@
  *
  * 视觉骨架复用 contacts.css 既有 class；仅在真实态追加请求面板/表单/状态样式。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../../icons";
 import { Avatar, Btn, EmptyState, Modal, Search, useToast } from "../../ui";
 import { go } from "../../router";
-import { useContact, useDesktopAppService, type Contact, type FriendRequest } from "../../service";
+import {
+  useContact,
+  useDesktopAppService,
+  type Contact,
+  type ContactProfile,
+  type CommonGroup,
+  type FriendRequest,
+} from "../../service";
 import { ContactsIndexBar } from "./contacts-view";
 import { errMessage } from "../settings/settings-shared";
+
+/* 局部星标图标（icons.tsx 暂无 star，列入建议上收） */
+function StarIcon({ size = 17, filled = false }: { size?: number; filled?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z" />
+    </svg>
+  );
+}
 
 /* ---------------- 工具 ---------------- */
 
@@ -196,6 +222,21 @@ export function RealContactsListBody({ query = "", onPick }: { query?: string; o
   const [starOnly, setStarOnly] = useState(false);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const [starBusy, setStarBusy] = useState<Record<string, boolean>>({});
+
+  // 列表行内星标写入口：service 乐观更新 + 失败回滚，这里只负责 busy 与提示。
+  const toggleStar = async (c: Contact) => {
+    if (starBusy[c.user_id]) return;
+    setStarBusy((b) => ({ ...b, [c.user_id]: true }));
+    try {
+      await svc.contact.setStar(c.user_id, !c.star);
+      toast(c.star ? "已取消星标" : "已设为星标");
+    } catch (e) {
+      toast(`星标操作失败，列表未变更：${errMessage(e)}`);
+    } finally {
+      setStarBusy((b) => ({ ...b, [c.user_id]: false }));
+    }
+  };
 
   // 搜索 / 星标 / 标签过滤都走真实 contact.list；参数变化即重新读。
   useEffect(() => {
@@ -236,7 +277,9 @@ export function RealContactsListBody({ query = "", onPick }: { query?: string; o
       <button
         type="button"
         className="wx-btn contacts-manage"
-        onClick={() => toast("当前版本未实现：通讯录管理（批量分组/备注编辑未在桌面 service 暴露）")}
+        disabled
+        aria-disabled="true"
+        title="当前桌面版本暂未接入通讯录批量管理（分组/批量备注）"
       >
         <Icon name="contacts" size={17} />
         通讯录管理
@@ -253,7 +296,9 @@ export function RealContactsListBody({ query = "", onPick }: { query?: string; o
       <button
         type="button"
         className="contacts-entry"
-        onClick={() => toast("当前版本未实现：群聊列表（relations.group.* 未在桌面 service 暴露）")}
+        disabled
+        aria-disabled="true"
+        title="当前桌面版本暂未接入群聊列表；可在联系人详情的「共同群」中进入群聊"
       >
         <span className="contacts-entry__ico">
           <Icon name="chat" size={18} />
@@ -279,7 +324,9 @@ export function RealContactsListBody({ query = "", onPick }: { query?: string; o
       <button
         type="button"
         className="contacts-entry"
-        onClick={() => toast("当前版本未实现：内容号（无对应桌面 action）")}
+        disabled
+        aria-disabled="true"
+        title="当前桌面版本暂未接入内容号（无对应服务通道）"
       >
         <span className="contacts-entry__ico">
           <Icon name="article" size={18} />
@@ -333,11 +380,18 @@ export function RealContactsListBody({ query = "", onPick }: { query?: string; o
               <div className="contacts-group" key={g.letter} id={`contacts-group-${g.letter}`}>
                 <div className="contacts-group__letter">{g.letter}</div>
                 {g.rows.map((c) => (
-                  <button
-                    type="button"
+                  <div
                     key={c.user_id}
                     className="wx-row contacts-person"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => pick(c.user_id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        pick(c.user_id);
+                      }
+                    }}
                   >
                     <Avatar name={c.name} size={40} radius={8} />
                     <span className="wx-row__main">
@@ -348,7 +402,22 @@ export function RealContactsListBody({ query = "", onPick }: { query?: string; o
                         {c.tags.length > 0 ? c.tags.join(" / ") : c.online ? "在线" : c.user_id}
                       </span>
                     </span>
-                  </button>
+                    <button
+                      type="button"
+                      className={"contacts-star-toggle" + (c.star ? " is-active" : "")}
+                      aria-label={c.star ? `取消星标 ${c.name}` : `设为星标 ${c.name}`}
+                      aria-pressed={c.star}
+                      title={c.star ? "取消星标" : "设为星标"}
+                      data-testid="contact-star-toggle"
+                      disabled={Boolean(starBusy[c.user_id])}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleStar(c);
+                      }}
+                    >
+                      <StarIcon size={16} filled={c.star} />
+                    </button>
+                  </div>
                 ))}
               </div>
             ))
@@ -384,12 +453,57 @@ export function RealContactsDetail({ id }: { id?: string }) {
   const contact = useContact();
   const [sending, setSending] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
+  const [starBusy, setStarBusy] = useState(false);
+  const [profile, setProfile] = useState<ContactProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [groups, setGroups] = useState<CommonGroup[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
 
   const person = useMemo(() => contact.items.find((c) => c.user_id === id), [contact.items, id]);
 
   useEffect(() => {
     if (id && !person) void svc.contact.list().catch(() => {});
   }, [svc, id, person]);
+
+  // 联系人资料（relations.profile）与共同群（relations.common_groups）各自真实拉取；
+  // 失败落本地错误态并给重试，不拿本地快照拼假资料。
+  const loadProfile = useCallback(async (userId: string) => {
+    setProfileLoading(true);
+    setProfileError(null);
+    try {
+      const p = await svc.contact.getProfile(userId);
+      setProfile(p);
+    } catch (e) {
+      setProfileError(errMessage(e));
+    } finally {
+      setProfileLoading(false);
+    }
+  }, [svc]);
+
+  const loadGroups = useCallback(async (userId: string) => {
+    setGroupsLoading(true);
+    setGroupsError(null);
+    try {
+      const gs = await svc.contact.commonGroups(userId);
+      setGroups(gs);
+    } catch (e) {
+      setGroupsError(errMessage(e));
+    } finally {
+      setGroupsLoading(false);
+    }
+  }, [svc]);
+
+  useEffect(() => {
+    if (!id) return;
+    void loadProfile(id);
+    void loadGroups(id);
+  }, [id, loadProfile, loadGroups]);
 
   if (!id) {
     return (
@@ -463,7 +577,52 @@ export function RealContactsDetail({ id }: { id?: string }) {
     }
   };
 
-  const note = (person as unknown as Record<string, unknown>).note;
+  // 详情页星标写入口：service 乐观更新 + 失败回滚，toast 如实反馈。
+  const onToggleStar = async () => {
+    if (starBusy) return;
+    setStarBusy(true);
+    try {
+      await svc.contact.setStar(person.user_id, !person.star);
+      toast(person.star ? "已取消星标" : "已设为星标");
+    } catch (e) {
+      toast(`星标操作失败，状态未变更：${errMessage(e)}`);
+    } finally {
+      setStarBusy(false);
+    }
+  };
+
+  const openNoteEditor = () => {
+    setNoteDraft(profile?.note ?? "");
+    setNoteError(null);
+    setNoteOpen(true);
+  };
+
+  const saveNote = async () => {
+    const note = noteDraft.trim();
+    setSavingNote(true);
+    setNoteError(null);
+    try {
+      await svc.contact.setNote(person.user_id, note);
+      // 成功后本地资料立即反映新备注；列表名由 service 乐观同步。
+      setProfile((p) => (p ? { ...p, note } : p));
+      setNoteOpen(false);
+      toast("备注已保存");
+    } catch (e) {
+      setNoteError(errMessage(e));
+      toast(`备注保存失败：${errMessage(e)}`);
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  // 共同群 group_id 即群会话 conv_id（与聊天页群设置同一约定）；无 id 时禁用。
+  const openGroup = (g: CommonGroup) => {
+    if (!g.group_id) {
+      toast("该群缺少会话标识，暂时无法跳转");
+      return;
+    }
+    go(`/chats/${g.group_id}`);
+  };
 
   return (
     <div className="contacts-detail">
@@ -473,7 +632,11 @@ export function RealContactsDetail({ id }: { id?: string }) {
       </button>
 
       <div className="contacts-profile">
-        <Avatar name={person.name} size={72} radius={12} />
+        {profile?.avatar ? (
+          <img className="contacts-profile__avatar" src={profile.avatar} alt={person.name} width={72} height={72} />
+        ) : (
+          <Avatar name={person.name} size={72} radius={12} />
+        )}
         <div className="contacts-profile__name">{person.name}</div>
         <div className="contacts-profile__sub">{person.tags.length > 0 ? person.tags.join(" · ") : person.user_id}</div>
         <div className="contacts-profile__actions">
@@ -481,14 +644,28 @@ export function RealContactsDetail({ id }: { id?: string }) {
             <Icon name="send" size={15} />
             {sending ? "正在打开…" : "发消息"}
           </Btn>
-          <Btn
-            onClick={() =>
-              toast("当前版本未实现：音视频通话（call.* 未在桌面 service 暴露）")
-            }
+          <button
+            type="button"
+            className={"wx-btn contacts-detail-star" + (person.star ? " is-active" : "")}
+            disabled={starBusy}
+            aria-pressed={person.star}
+            title={person.star ? "取消星标" : "设为星标"}
+            data-testid="contact-detail-star"
+            onClick={() => void onToggleStar()}
+          >
+            <StarIcon size={15} filled={person.star} />
+            {starBusy ? "处理中…" : person.star ? "取消星标" : "设为星标"}
+          </button>
+          <button
+            type="button"
+            className="wx-btn"
+            disabled
+            aria-disabled="true"
+            title="当前桌面版本暂未接入音视频通话（通话通道未在桌面 service 暴露）"
           >
             <Icon name="phoneCall" size={15} />
             音视频通话
-          </Btn>
+          </button>
           <Btn variant="danger" onClick={() => setConfirmBlock(true)}>
             <Icon name="lock" size={15} />
             拉黑
@@ -499,11 +676,23 @@ export function RealContactsDetail({ id }: { id?: string }) {
       <div className="contacts-info">
         <div className="contacts-info__row">
           <span>昵称</span>
-          <b>{person.name}</b>
+          <b>{profile?.name || person.name}</b>
         </div>
         <div className="contacts-info__row">
           <span>账号</span>
           <b>{person.user_id}</b>
+        </div>
+        <div className="contacts-info__row">
+          <span>签名</span>
+          <b>
+            {profileLoading
+              ? "正在加载…"
+              : profileError
+                ? `读取失败：${profileError}`
+                : profile?.signature
+                  ? profile.signature
+                  : "未设置签名"}
+          </b>
         </div>
         <div className="contacts-info__row">
           <span>标签</span>
@@ -511,7 +700,17 @@ export function RealContactsDetail({ id }: { id?: string }) {
         </div>
         <div className="contacts-info__row">
           <span>备注</span>
-          <b>{typeof note === "string" && note ? note : "未设置（桌面 service 暂未返回备注字段）"}</b>
+          <b className="contacts-info__note">
+            {profile?.note ? profile.note : "未设置备注"}
+            <button
+              type="button"
+              className="wx-btn wx-btn--sm"
+              data-testid="contact-note-edit"
+              onClick={openNoteEditor}
+            >
+              编辑
+            </button>
+          </b>
         </div>
         <div className="contacts-info__row">
           <span>状态</span>
@@ -520,6 +719,41 @@ export function RealContactsDetail({ id }: { id?: string }) {
             {person.star ? " · 星标" : ""}
           </b>
         </div>
+      </div>
+
+      <div className="contacts-info contacts-groups">
+        <div className="contacts-info__row contacts-groups__head">
+          <span>共同群</span>
+          <b>{groupsLoading ? "加载中…" : `${groups.length} 个`}</b>
+        </div>
+        {groupsLoading ? (
+          <div className="contacts-groups__state">正在加载共同群…</div>
+        ) : groupsError ? (
+          <div className="contacts-groups__state contacts-state--error" role="alert">
+            <span>共同群读取失败：{groupsError}</span>
+            <Btn size="sm" onClick={() => void loadGroups(person.user_id)}>
+              重试
+            </Btn>
+          </div>
+        ) : groups.length === 0 ? (
+          <div className="contacts-groups__state">暂无共同群</div>
+        ) : (
+          groups.map((g) => (
+            <button
+              key={g.group_id}
+              type="button"
+              className="contacts-groups__item"
+              disabled={!g.group_id}
+              title={g.group_id ? `打开群聊：${g.name}` : "该群缺少会话标识，暂时无法跳转"}
+              data-testid="contact-common-group"
+              onClick={() => openGroup(g)}
+            >
+              <Icon name="chat" size={15} />
+              <span className="contacts-groups__name">{g.name}</span>
+              <Icon name="chevronRight" size={14} />
+            </button>
+          ))
+        )}
       </div>
 
       <Modal
@@ -537,6 +771,41 @@ export function RealContactsDetail({ id }: { id?: string }) {
         }
       >
         确认拉黑「{person.name}」？拉黑后该联系人将从通讯录列表移除。
+      </Modal>
+
+      <Modal
+        open={noteOpen}
+        onClose={() => !savingNote && setNoteOpen(false)}
+        title="编辑备注"
+        width={420}
+        footer={
+          <>
+            <Btn onClick={() => setNoteOpen(false)} disabled={savingNote}>
+              取消
+            </Btn>
+            <Btn variant="primary" onClick={() => void saveNote()} disabled={savingNote}>
+              {savingNote ? "保存中…" : "保存"}
+            </Btn>
+          </>
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <textarea
+            className="wx-input"
+            rows={4}
+            maxLength={200}
+            placeholder="设置备注名（最多 200 字）"
+            aria-label="联系人备注"
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            style={{ resize: "vertical" }}
+          />
+          {noteError ? (
+            <div className="contacts-addform__error" role="alert">
+              备注保存失败：{noteError}
+            </div>
+          ) : null}
+        </div>
       </Modal>
     </div>
   );

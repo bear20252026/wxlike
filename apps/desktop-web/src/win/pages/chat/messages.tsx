@@ -5,11 +5,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { Avatar, Btn, EmptyState, useToast } from "../../ui";
+import { Avatar, Btn, EmptyState, Menu, useToast } from "../../ui";
 import { Icon } from "../../icons";
 import type { Msg } from "../../data";
 import { isDemoMode } from "../../demo";
 import { go } from "../../router";
+import { isMac } from "../../platform";
 import {
   useConversation,
   useDesktopAppService,
@@ -18,6 +19,7 @@ import {
 } from "../../service";
 import { useChatConvId } from "./use-chat-route";
 import { describeError, fetchMediaBlob } from "./media-api";
+import { ForwardPickerModal } from "./forward-picker";
 
 /* ========================================================================== */
 /* 演示态：逐字保留 Wave 1 基线 DOM/class（13 张聊天/群聊/预览基线像素对照）。  */
@@ -71,6 +73,16 @@ function formatSize(size?: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * 服务端 outbox 排队消息（LOCAL_QUEUED）：service 把非 SERVER_ACCEPTED 的发送结果
+ * 落为 PENDING，但 msg_id 已是服务端 id（非 `local-` 前缀）。这类消息走
+ * `messaging.retry`（service.message.retryServer）重新入队；本地失败（FAILED）
+ * 仍走 retrySend 复用原 client_msg_id + 幂等键，两条路径不混用。
+ */
+function isServerQueued(m: ChatMessage): boolean {
+  return m.state === "PENDING" && Boolean(m.msg_id) && !m.msg_id.startsWith("local-");
 }
 
 /** 图片消息：经 media.blob.get 取真实附件字节；失败显式报错，不放假图。 */
@@ -219,8 +231,24 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [retryingServerId, setRetryingServerId] = useState<string | null>(null);
+  const [forwardMenu, setForwardMenu] = useState<{ x: number; y: number; msgId: string } | null>(null);
+  const [forwardTarget, setForwardTarget] = useState<{ convId: string; msgId: string } | null>(null);
 
   useMarkRead(convId);
+
+  // macOS 原生右键菜单（win/macos/context-menu.tsx）点“转发”后广播此事件；
+  // 由本组件打开同一个转发选择器，避免在 context-menu.tsx 里直接依赖 React 树。
+  useEffect(() => {
+    const onForwardRequest = (e: Event) => {
+      const detail = (e as CustomEvent<{ convId?: string; msgId?: string }>).detail;
+      if (!detail?.msgId) return;
+      if (convId && detail.convId && detail.convId !== convId) return;
+      setForwardTarget({ convId: convId ?? detail.convId ?? "", msgId: detail.msgId });
+    };
+    window.addEventListener("wx:forward-message", onForwardRequest);
+    return () => window.removeEventListener("wx:forward-message", onForwardRequest);
+  }, [convId]);
 
   const messages = convId ? msgState.byConv[convId] ?? [] : [];
   const hasMore = convId ? Boolean(msgState.hasMore[convId]) : false;
@@ -330,6 +358,35 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
     [convId, retryingId, svc, toast],
   );
 
+  /** 服务端 outbox 排队消息（LOCAL_QUEUED）重发：走 messaging.retry，按 msg_id 重新入队。 */
+  const retryServer = useCallback(
+    async (m: ChatMessage) => {
+      if (!convId || !m.msg_id || retryingServerId) return;
+      setRetryingServerId(m.msg_id);
+      try {
+        await svc.message.retryServer(m.msg_id);
+        toast("已重新加入发送队列");
+      } catch (e) {
+        toast(`重发失败：${describeError(e)}`);
+      } finally {
+        setRetryingServerId(null);
+      }
+    },
+    [convId, retryingServerId, svc, toast],
+  );
+
+  /** Windows/Web 消息气泡右键菜单；macOS 由原生委托接管（见 context-menu.tsx）。 */
+  const openForwardMenu = useCallback(
+    (e: React.MouseEvent, m: ChatMessage) => {
+      if (isMac) return;
+      e.preventDefault();
+      const msgId = m.msg_id || m.client_msg_id || "";
+      if (!msgId) return;
+      setForwardMenu({ x: e.clientX, y: e.clientY, msgId });
+    },
+    [],
+  );
+
   const recall = useCallback(
     async (m: ChatMessage) => {
       if (!convId) return;
@@ -415,7 +472,12 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
               <Avatar name={m.sender.name || "?"} size={36} radius={4} />
               <div className="wx-c2-msg__body">
                 {isGroupChat && !self && <div className="wx-msg__name">{m.sender.name}</div>}
-                <div className="wx-msg__bubble">
+                <div
+                  className="wx-msg__bubble"
+                  data-msg-id={m.msg_id || m.client_msg_id || ""}
+                  data-conv-id={convId}
+                  onContextMenu={(e) => openForwardMenu(e, m)}
+                >
                   {m.body.kind === "image" && m.body.media_id ? (
                     <MediaImage mediaId={m.body.media_id} alt={m.body.name || "图片"} convId={convId} />
                   ) : m.body.kind === "file" && m.body.media_id ? (
@@ -426,8 +488,20 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
                 </div>
 
                 <div className="wx-c2-msg__meta">
-                  {self && m.state === "PENDING" && (
+                  {self && m.state === "PENDING" && !isServerQueued(m) && (
                     <span className="wx-c2-msg__status wx-c2-msg__status--pending">发送中…</span>
+                  )}
+                  {self && m.state === "PENDING" && isServerQueued(m) && (
+                    <button
+                      type="button"
+                      className="wx-c2-msg__retry"
+                      aria-label="重发消息"
+                      title="重新加入发送队列（messaging.retry）"
+                      disabled={retryingServerId === m.msg_id}
+                      onClick={() => void retryServer(m)}
+                    >
+                      {retryingServerId === m.msg_id ? "重发中…" : "重发"}
+                    </button>
                   )}
                   {self && m.state === "FAILED" && (
                     <>
@@ -454,6 +528,17 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
                       撤回
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="wx-c2-msg__recall"
+                    aria-label="转发消息"
+                    title="转发到其他会话"
+                    onClick={() =>
+                      setForwardTarget({ convId: convId ?? "", msgId: m.msg_id || m.client_msg_id || "" })
+                    }
+                  >
+                    转发
+                  </button>
                 </div>
               </div>
             </div>
@@ -466,6 +551,30 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
           {newCount} 条新消息
         </button>
       )}
+
+      <Menu
+        open={forwardMenu !== null}
+        x={forwardMenu?.x}
+        y={forwardMenu?.y}
+        onClose={() => setForwardMenu(null)}
+        items={[
+          {
+            label: "转发",
+            icon: "send",
+            onClick: () => {
+              if (forwardMenu) {
+                setForwardTarget({ convId: convId ?? "", msgId: forwardMenu.msgId });
+              }
+            },
+          },
+        ]}
+      />
+      <ForwardPickerModal
+        open={forwardTarget !== null}
+        onClose={() => setForwardTarget(null)}
+        fromConvId={forwardTarget?.convId ?? ""}
+        msgIds={forwardTarget ? [forwardTarget.msgId] : []}
+      />
     </div>
   );
 }

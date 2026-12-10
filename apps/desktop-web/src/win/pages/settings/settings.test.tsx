@@ -7,12 +7,13 @@
  *  ⑤ 演示态挂载/读写都不调 action，写操作提示「演示态不可保存」。
  */
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   DesktopAppServiceProvider,
   createAppService,
   createCoreClient,
   ServiceError,
+  type CoreClient,
   type DesktopAppService,
 } from "../../service";
 import { createFakeCore, ok, fail, domainError, type FakeCore } from "../../service/test-utils";
@@ -21,6 +22,19 @@ import { ThemeProvider, __setThemeServiceForTest } from "../../theme";
 import { SettingsContent } from "../settings";
 import { __setDemoModeForTest } from "../../demo";
 
+// 账号页的 StorageSection/AutostartSection 直接用 getWinCoreClient() 单例，
+// 测试必须把 fake client 注入该单例（与 group-settings.test.tsx 同款），
+// 否则只读探测会走默认适配器挂起，存储区一直停在 loading、按钮不渲染。
+const mockWinClient: { current: CoreClient | null } = { current: null };
+
+vi.mock("../../service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../service")>();
+  return {
+    ...actual,
+    getWinCoreClient: () => mockWinClient.current ?? actual.getWinCoreClient(),
+  };
+});
+
 function makeService(route: (req: { action_id: string; params: unknown }) => unknown): {
   svc: DesktopAppService;
   fake: FakeCore;
@@ -28,6 +42,7 @@ function makeService(route: (req: { action_id: string; params: unknown }) => unk
   const fake = createFakeCore((req) => route(req) as never);
   const client = createCoreClient({ core: fake.handle });
   const svc = createAppService({ client });
+  mockWinClient.current = client;
   return { svc, fake };
 }
 
@@ -52,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   __setDemoModeForTest(false);
   __setThemeServiceForTest(null);
+  mockWinClient.current = null;
 });
 
 describe("设置 · 真实态 preferences", () => {
@@ -131,9 +147,30 @@ describe("设置 · 真实态 preferences", () => {
     // 点击后出现 toast（全角冒号区分于面板内的说明文字），不是静默无反应。
     await screen.findByText(/当前版本未实现：/);
 
-    // 没有任何存储/自启 action 被调用。
-    const forbidden = fake.calls.filter((c) => /storage|autostart/.test(c.action_id));
+    // “更改存储位置”是禁用占位：不得触发任何写 action。
+    // 挂载期的 storage.status/storage.location/platform.autostart.get 是只读探测，允许；
+    // 缓存清理、存储迁移、自启写必须为 0。
+    const forbidden = fake.calls.filter((c) =>
+      /storage\.cache\.clear|storage\.location\.set|platform\.autostart\.set/.test(c.action_id),
+    );
     expect(forbidden).toHaveLength(0);
+  });
+
+  it("④b 账号页挂载即只读展示真实存储/自启状态（fake 空响应不崩）", async () => {
+    const { svc } = makeService((req) => {
+      if (req.action_id === "preferences.get") return ok({});
+      if (req.action_id === "app.server.config.get") return ok({ base_url: "", default_base_url: "", source: "default", configurable: true });
+      return ok({});
+    });
+    renderSettings(svc, "account");
+
+    // 存储区与自启区标题渲染；fake 空对象下不抛错、不显示虚构路径。
+    expect(await screen.findByText("存储空间")).toBeInTheDocument();
+    expect(screen.getByText("开机启动")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更改存储位置" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 });
 

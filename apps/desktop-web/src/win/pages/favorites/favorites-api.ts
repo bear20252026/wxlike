@@ -27,6 +27,20 @@ export interface FavoriteRecord {
   convId?: string;
   messageId?: string;
   url?: string;
+  /** favorite.one 详情：服务端快照正文（消息收藏的 text）。 */
+  text?: string;
+  /** 收藏来源发送者（服务端 sender 字段）。 */
+  sender?: string;
+  /** 来源类型：message / moment / article / video / status。 */
+  sourceKind?: string;
+  /** 来源会话 id（消息收藏的 source_conv，可直接跳会话）。 */
+  sourceConv?: string;
+  /** 来源消息 id。 */
+  sourceMsgId?: string;
+  /** 源对象已撤权/删除：服务端清空正文，UI 只展示撤权状态。 */
+  revoked?: boolean;
+  /** 服务端创建时间（原始数值，秒或毫秒由 normalize 归一）。 */
+  createdAtMs?: number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -61,8 +75,56 @@ export function normalizeFavorite(raw: unknown): FavoriteRecord {
   const convId = asString(r.conv_id, asString(r.conversation_id));
   const messageId = asString(r.message_id, asString(r.msg_id));
   const url = asString(r.url, asString(r.link, asString(r.target_url)));
-  const time = formatTime(r.created_at_ms ?? r.created_at ?? r.time ?? r.updated_at);
-  return { id, title, desc: desc || undefined, source: source || undefined, author: author || undefined, time, kind, convId: convId || undefined, messageId: messageId || undefined, url: url || undefined };
+  const text = asString(r.text, asString(r.snapshot_text));
+  const sender = asString(r.sender, asString(r.sender_name));
+  const sourceKind = asString(r.source_kind, asString(r.sourceType));
+  const sourceConv = asString(r.source_conv, asString(r.source_conversation_id));
+  const sourceMsgId = asString(r.source_msg_id, asString(r.source_message_id));
+  const revoked = r.revoked === true;
+  const createdAtRaw = r.created_at_ms ?? r.created_at ?? r.time ?? r.updated_at;
+  const createdAtMs = typeof createdAtRaw === "number" && Number.isFinite(createdAtRaw) ? createdAtRaw : undefined;
+  const time = formatTime(createdAtRaw);
+  return {
+    id,
+    title,
+    desc: desc || undefined,
+    source: source || undefined,
+    author: author || undefined,
+    time,
+    kind,
+    convId: convId || undefined,
+    messageId: messageId || undefined,
+    url: url || undefined,
+    text: text || undefined,
+    sender: sender || undefined,
+    sourceKind: sourceKind || undefined,
+    sourceConv: sourceConv || undefined,
+    sourceMsgId: sourceMsgId || undefined,
+    revoked,
+    createdAtMs,
+  };
+}
+
+/** favorite.one：打开真实详情（GET /api/favorites/{id}），不使用列表快照拼假数据。 */
+export async function getFavorite(id: string): Promise<FavoriteRecord> {
+  const data = await getWinCoreClient().call<unknown>("favorite.one", { id });
+  const record = normalizeFavorite(data);
+  if (!record.id) throw new Error("收藏详情返回缺少 id");
+  return record;
+}
+
+/**
+ * favorite.update：桥只支持 inline PUT 的 snapshot_label（收藏夹展示名/笔记标题）。
+ * 服务端 update_favorite 仅接受 snapshot_label/sort_order，正文 text 不可经此通道修改。
+ */
+export async function updateFavoriteLabel(id: string, label: string): Promise<FavoriteRecord> {
+  const trimmed = label.trim();
+  const data = await getWinCoreClient().call<unknown>(
+    "favorite.update",
+    { id, snapshot_label: trimmed },
+    { idempotencyKey: stableIdempotencyKey("favorite.update", id, trimmed) },
+  );
+  return normalizeFavorite(data);
 }
 
 /** favorite.list：桥无分类参数，返回全量收藏；分类过滤在页面侧做。 */

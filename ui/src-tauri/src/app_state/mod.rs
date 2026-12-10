@@ -61,6 +61,7 @@ mod hub;
 mod local_store;
 mod media;
 mod messaging;
+mod messaging_http;
 mod secret;
 mod sessions;
 mod social;

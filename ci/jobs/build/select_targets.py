@@ -21,6 +21,10 @@ ROOT = HERE.parents[2]
 POLICY = HERE.parent / "policy" / "paths.json"
 TARGETS = ("rust", "contract", "ui", "mobile", "desktop", "ci")
 QUICK_PLATFORMS = ["ubuntu-latest"]
+# 粗粒度 PR 门禁（r42/ci）：PR 也输出 full_tier=true，但 platforms 只收窄
+# test/native 这两个 fromJSON(platforms) 动态矩阵；desktop-package 是静态
+# 三腿 include，不受此输出控制（见 docs/ci-triggers.md）。
+PR_PLATFORMS = ["ubuntu-latest", "windows-latest"]
 FULL_PLATFORMS = ["ubuntu-latest", "windows-latest", "macos-latest"]
 PACKAGE_ROOTS = ("crates/", "server/")
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
@@ -28,17 +32,30 @@ WORKSPACE_DIRS = (".cargo/",)
 
 
 def tier_for(event_name: str | None) -> tuple[str, list[str]]:
-    """Routine pushes and PRs use the fast Linux tier; releases use the matrix.
+    """PRs use the coarse full tier; routine pushes stay quick; releases use full.
 
-    The old split made every merge to main pay for Windows and macOS even when
-    the PR had already proved the same tree on Linux. The full platform matrix
-    is now reserved for ``workflow_call`` (release), schedule, explicit manual
-    runs, and full-trigger paths (dependency-affecting manifests / contracts /
-    unclassified). A plain push or PR without those paths stays on the quick
-    tier.
+    粗粒度 PR 门禁（r42/ci）：本机 token 无 ``workflow`` scope，不能改
+    ``.github/workflows/**``（任何该路径改动都会被远端整体拒绝），因此 PR 直接
+    输出 ``tier=full`` / ``full_tier=true``，复用基线 workflow 既有的
+    ``full_tier`` AND 门，让 desktop / desktop-package / e2e 等作业在 PR 上运行。
+
+    - ``pull_request`` → ``full`` + :data:`PR_PLATFORMS`（ubuntu+windows）。
+      ``platforms`` 只收窄 ``test``/``native`` 两个 ``fromJSON(platforms)`` 动态
+      矩阵；``desktop-package`` 是静态三腿 include（含 macos），不受此控制。
+    - ``push`` → ``quick``（PR 已验证同一棵树，合并后不重复全量；full-trigger
+      路径仍由 :func:`apply_tier` 升级）。
+    - ``workflow_dispatch``/``workflow_call``/``schedule``/``None`` → ``full``
+      三平台。
+
+    更精细的 ``pr_tier`` + 动态 ``desktop_matrix`` + workflow ``if`` 改法
+    （PR 只跑 linux+windows 打包、不跑 macos）保留在
+    ``docs/patches/ci-pr-tier-proper.patch``，待 workflow scope 到位后应用。
     """
-    deep = event_name not in ("pull_request", "push")
-    return ("full", FULL_PLATFORMS) if deep else ("quick", QUICK_PLATFORMS)
+    if event_name == "pull_request":
+        return "full", list(PR_PLATFORMS)
+    if event_name == "push":
+        return "quick", list(QUICK_PLATFORMS)
+    return "full", list(FULL_PLATFORMS)
 
 
 def package_manifests(files: list[str], root: Path = ROOT) -> list[str]:
@@ -133,7 +150,12 @@ def classify(
 
 
 def apply_tier(result: dict, event_name: str | None) -> dict:
-    """Attach the runner tier; full-trigger paths override the quick tier."""
+    """Attach the runner tier; full-trigger paths override the event default.
+
+    PR 事件默认已是 coarse full（PR_PLATFORMS）；若命中 full-trigger 路径
+    （依赖清单/契约/未分类），再升级到完整三平台 FULL_PLATFORMS。push 的
+    quick 默认同样会被 full-trigger 升级。
+    """
     result["tier"], result["platforms"] = tier_for(event_name)
     if result["full"]:
         # Contract/type/import changes and real dependency-graph changes cannot
@@ -171,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--event-name",
         default=os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        help="GitHub event name; pull_request selects the quick Linux-only tier",
+        help="GitHub event name; pull_request selects the coarse full tier (full_tier=true)",
     )
     args = parser.parse_args(argv)
 

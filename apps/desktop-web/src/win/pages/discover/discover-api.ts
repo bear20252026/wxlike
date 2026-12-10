@@ -1,12 +1,17 @@
 /**
- * 发现 / 小程序域页面级数据访问（Wave 1 二级页 D 路）。
+ * 发现 / 小程序域页面级数据访问（Wave 1 二级页 D 路 / R42-A4 补完）。
  *
  * 仅经 win/service barrel 的 CoreClient 调桥；参数以桥为准：
  * - discover.services 无参数 → { items: ServiceEntry[] }（G07 服务目录，空目录即空数组）
  * - mini.list 无参数 → { items: MiniAppRecord[] }（含当前用户 installed_version）
+ * - mini.uninstall { app_id } → DELETE /api/mini-installs/{app_id}（mini.inc 已实现，服务端真实卸载）
  * - mini.install 桥【不存在】：本文件刻意不提供 install 方法，页面渲染禁用 + 未实现说明。
+ *   核实结论（R42-A4）：core_bridge/mini.inc 仅注册 mini.list/releases/grants/grant/revoke/uninstall，
+ *   无 mini.install；服务端 server/src/mini_mount.rs 的 POST /api/mini-installs 诚实返回 501
+ *   （安装包二进制下载 + sha256 校验通道缺失）。缺的是「桥 action + 包体下载/校验提供者」这一层，
+ *   不是页面入口；UI 不得造 action。
  */
-import { getWinCoreClient } from "../../service";
+import { getWinCoreClient, stableIdempotencyKey } from "../../service";
 
 export interface DiscoverServiceEntry {
   id: string;
@@ -67,4 +72,16 @@ export async function listMiniApps(): Promise<MiniAppRecord[]> {
       };
     })
     .filter((a) => a.appId);
+}
+
+/**
+ * mini.uninstall → 卸载已安装小程序（桥 mini.inc 已实现，服务端 DELETE /api/mini-installs/{app_id}）。
+ * 仅对 mini.list 中带 installedVersion 的应用开放；失败由调用方如实展示，不做本地假移除。
+ */
+export async function uninstallMiniApp(appId: string): Promise<void> {
+  await getWinCoreClient().call(
+    "mini.uninstall",
+    { app_id: appId },
+    { idempotencyKey: stableIdempotencyKey("mini.uninstall", appId) },
+  );
 }

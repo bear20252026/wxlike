@@ -17,9 +17,9 @@
 export type DomainState = "core" | "blocked";
 
 export interface DomainStatus {
-  /** 路由 id（`shell/router.tsx` 里的 Route["id"]，钱包页所在域）。 */
+  /** 路由 id（钱包页所在域的路由标识；旧壳路由文件已随旧 UI 退役）。 */
   id: string;
-  /** 对应的业务模块目录：`src/features/<featureDir>/`。 */
+  /** 对应的业务域目录名（守卫台账键，如 commerce/mini；旧 Web UI 时期的目录已删除）。 */
   featureDir: string;
   /** 中文界面名，直接进横幅文案。 */
   label: string;
@@ -215,8 +215,8 @@ export const DOMAIN_BY_ROUTE: Record<string, DomainStatus> = Object.fromEntries(
 
 /**
  * 一个域可能占多个路由（内容域占朋友圈/公众号/收藏/表情）。
- * 这份映射与 `shell/router.tsx` 的 Route id 对齐；写进函数里是为了让静态检查能
- * 只看 `src/features/**` 的目录名，不必解析路由表。
+ * 这份映射是旧 Web UI 路由 id 的台账；保留给 scripts/check-core-transport.mjs
+ * 做四份名单同源对账，不再对应已删除的旧壳路由文件。
  */
 function routeIdsFor(domain: DomainStatus): readonly string[] {
   switch (domain.featureDir) {

@@ -24,6 +24,8 @@ export interface MacMenuItem {
   disabled?: boolean;
   danger?: boolean;
   separator?: boolean;
+  /** 禁用项的悬停原因（如转发在演示消息上不可用）。 */
+  title?: string;
   onClick?: () => void;
 }
 
@@ -107,10 +109,24 @@ function openFavMenu(card: HTMLElement, e: MouseEvent): void {
 
 function openMessageMenu(bubble: HTMLElement, e: MouseEvent): void {
   const text = bubble.textContent?.trim() || "";
+  // 真实态消息气泡由 chat/messages.tsx 写入 data-msg-id/data-conv-id；
+  // 演示态 fixture 气泡没有这两个属性，转发项禁用并通过 title 给出原因。
+  const msgId = bubble.getAttribute("data-msg-id") ?? "";
+  const convId = bubble.getAttribute("data-conv-id") ?? "";
   showMacContextMenu(e.clientX, e.clientY, [
     { label: "复制文本", icon: "link", disabled: !text, onClick: () => void copyText(text) },
     { label: "引用", icon: "chat", disabled: !text, onClick: () => showMacToast("演示态：引用未接入") },
-    { label: "转发", icon: "send", disabled: !text, onClick: () => showMacToast("演示态：转发未接入") },
+    {
+      label: "转发",
+      icon: "send",
+      disabled: !msgId,
+      title: msgId ? "转发到其他会话" : "当前消息不支持转发（演示消息）",
+      onClick: () => {
+        if (!msgId) return;
+        // 交给聊天页 RealMessageList 挂载的 ForwardPickerModal 打开会话选择器。
+        window.dispatchEvent(new CustomEvent("wx:forward-message", { detail: { convId, msgId } }));
+      },
+    },
     { separator: true },
     { label: "另存为…", icon: "download", onClick: () => void saveViaHost("message.txt") },
     { label: "撤回", icon: "trash", danger: true, onClick: () => showMacToast("演示态：撤回未接入") },
@@ -261,6 +277,7 @@ export function MacMenuLayer() {
               (it.disabled ? " is-disabled" : "")
             }
             disabled={it.disabled}
+            title={it.title ?? it.label}
             onClick={() => {
               it.onClick?.();
               closeMacContextMenu();

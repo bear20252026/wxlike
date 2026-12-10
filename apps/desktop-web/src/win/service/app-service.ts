@@ -145,6 +145,22 @@ export interface FriendRequest {
   created_at_ms: string;
 }
 
+/** 联系人资料（relations.profile 桥投影；签名服务端暂未下发时为空串，UI 如实显示未设置）。 */
+export interface ContactProfile {
+  user_id: string;
+  name: string;
+  avatar: string;
+  signature: string;
+  note: string;
+  common_groups: CommonGroup[];
+}
+
+/** 共同群（relations.common_groups 桥投影；group_id 同时是群会话 conv_id）。 */
+export interface CommonGroup {
+  group_id: string;
+  name: string;
+}
+
 export interface ContactState {
   items: Contact[];
   requests: FriendRequest[];
@@ -390,6 +406,27 @@ function normalizeFriendRequest(raw: unknown): FriendRequest {
   };
 }
 
+function normalizeCommonGroup(raw: unknown): CommonGroup {
+  const r = asRecord(raw);
+  return {
+    group_id: asString(r.group_id, asString(r.groupId, asString(r.id))),
+    name: asString(r.name, asString(r.group_name, "群聊")),
+  };
+}
+
+function normalizeContactProfile(raw: unknown, fallbackUserId: string): ContactProfile {
+  const r = asRecord(raw);
+  const groups = Array.isArray(r.common_groups) ? r.common_groups.map(normalizeCommonGroup).filter((g) => g.group_id) : [];
+  return {
+    user_id: asString(r.user_id, fallbackUserId),
+    name: asString(r.name, fallbackUserId),
+    avatar: asString(r.avatar),
+    signature: asString(r.signature),
+    note: asString(r.note),
+    common_groups: groups,
+  };
+}
+
 function normalizePreferences(raw: unknown): Preferences {
   return asRecord(raw) as Preferences;
 }
@@ -482,6 +519,10 @@ export class DesktopAppService {
       acceptRequest: (requestId) => this.acceptFriendRequest(requestId),
       declineRequest: (requestId) => this.declineFriendRequest(requestId),
       block: (userId) => this.blockContact(userId),
+      setStar: (userId, star) => this.setContactStar(userId, star),
+      getProfile: (userId) => this.getContactProfile(userId),
+      setNote: (userId, note) => this.setContactNote(userId, note),
+      commonGroups: (userId) => this.listCommonGroups(userId),
     });
     this.settings = this.bindDomain<SettingsState, SettingsActions>(this.settingsStore, {
       getPreferences: () => this.getPreferences(),
@@ -1104,6 +1145,96 @@ export class DesktopAppService {
     }));
   }
 
+  /**
+   * 星标/取消星标（relations.star.set）。桥把 star 写进本地 contact_meta 并回传
+   * 该联系人投影；这里先乐观改快照，失败精确回滚到旧 star，绝不假成功。
+   */
+  async setContactStar(userId: string, star: boolean): Promise<Contact> {
+    const gen = this.generation;
+    const prev = this.contactStore.getSnapshot().items.find((c) => c.user_id === userId);
+    this.contactStore.set((p) => ({
+      ...p,
+      items: p.items.map((c) => (c.user_id === userId ? { ...c, star } : c)),
+    }));
+    const key = stableIdempotencyKey(ACTIONS.relationStar, userId, star);
+    try {
+      const data = await this.client.call<unknown>(
+        ACTIONS.relationStar,
+        { user_id: userId, star },
+        { idempotencyKey: key },
+      );
+      if (this.isStale(gen)) {
+        return prev ?? { user_id: userId, name: userId, tags: [], star, online: false, blocked: false };
+      }
+      const updated = normalizeContact(data);
+      this.contactStore.set((p) => ({
+        ...p,
+        items: p.items.some((c) => c.user_id === userId)
+          ? p.items.map((c) => (c.user_id === userId ? { ...c, ...updated } : c))
+          : [...p.items, updated],
+      }));
+      return updated;
+    } catch (error) {
+      if (this.isStale(gen)) throw error;
+      this.contactStore.set((p) => ({
+        ...p,
+        items: p.items.map((c) =>
+          c.user_id === userId ? { ...c, star: prev?.star ?? !star } : c,
+        ),
+      }));
+      throw error;
+    }
+  }
+
+  /** 联系人资料（relations.profile）：昵称/头像/签名/备注；签名服务端未下发时为空串。 */
+  async getContactProfile(userId: string): Promise<ContactProfile> {
+    const gen = this.generation;
+    const data = await this.client.call<unknown>(ACTIONS.relationProfile, { user_id: userId });
+    if (this.isStale(gen)) {
+      return { user_id: userId, name: userId, avatar: "", signature: "", note: "", common_groups: [] };
+    }
+    return normalizeContactProfile(data, userId);
+  }
+
+  /**
+   * 备注编辑（relations.note.set → PUT /api/friends/{id}/remark）。
+   * 桥成功回 {user_id, note}；列表 name 投影来自 remark，故乐观同步列表名，
+   * 失败回滚旧名。详情页备注本地态由组件在成功后更新。
+   */
+  async setContactNote(userId: string, note: string): Promise<void> {
+    const gen = this.generation;
+    const prev = this.contactStore.getSnapshot().items.find((c) => c.user_id === userId);
+    const optimisticName = note.trim() || userId;
+    this.contactStore.set((p) => ({
+      ...p,
+      items: p.items.map((c) => (c.user_id === userId ? { ...c, name: optimisticName } : c)),
+    }));
+    const key = stableIdempotencyKey(ACTIONS.relationNote, userId);
+    try {
+      await this.client.call<unknown>(
+        ACTIONS.relationNote,
+        { user_id: userId, note },
+        { idempotencyKey: key },
+      );
+      if (this.isStale(gen)) return;
+    } catch (error) {
+      if (this.isStale(gen)) throw error;
+      this.contactStore.set((p) => ({
+        ...p,
+        items: p.items.map((c) => (c.user_id === userId ? { ...c, name: prev?.name ?? userId } : c)),
+      }));
+      throw error;
+    }
+  }
+
+  /** 共同群（relations.common_groups）：桥遍历我的群并核对成员，返回 [{group_id,name}]。 */
+  async listCommonGroups(userId: string): Promise<CommonGroup[]> {
+    const gen = this.generation;
+    const data = await this.client.call<unknown>(ACTIONS.commonGroups, { user_id: userId });
+    if (this.isStale(gen)) return [];
+    return Array.isArray(data) ? data.map(normalizeCommonGroup).filter((g) => g.group_id) : [];
+  }
+
   /* ---------------- settings 域 ---------------- */
 
   async getPreferences(): Promise<Preferences> {
@@ -1352,6 +1483,14 @@ export interface ContactActions {
   acceptRequest(requestId: string): Promise<void>;
   declineRequest(requestId: string): Promise<void>;
   block(userId: string): Promise<void>;
+  /** 星标/取消星标（relations.star.set）；失败回滚快照并抛错。 */
+  setStar(userId: string, star: boolean): Promise<Contact>;
+  /** 联系人资料（relations.profile）。 */
+  getProfile(userId: string): Promise<ContactProfile>;
+  /** 编辑备注（relations.note.set）；失败回滚列表名并抛错。 */
+  setNote(userId: string, note: string): Promise<void>;
+  /** 共同群列表（relations.common_groups）。 */
+  commonGroups(userId: string): Promise<CommonGroup[]>;
 }
 
 export interface SettingsActions {
@@ -1382,4 +1521,245 @@ function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): ChatMe
 /** 工厂入口：测试注入 fake CoreClient；生产用 singleton.ts 的懒加载单例。 */
 export function createAppService(deps: CreateAppServiceDeps): DesktopAppService {
   return new DesktopAppService(deps);
+}
+
+/* ===========================================================================
+ * r42/a1 追加：群能力 / 桌面平台 / 存储 / app 信息的桥方法（纯追加，不改既有五域）。
+ *
+ * 约定：
+ * - 只做 action 映射与响应类型收敛；NOT_IMPLEMENTED 由桥以 ServiceError 抛出，
+ *   UI 捕获后渲染禁用态 + 人话原因，绝不本地伪造成功。
+ * - 写操作带确定性幂等键（stableIdempotencyKey），重试复用同一 key。
+ * - 页面可直接 `createWinBridgeApi(getWinCoreClient())` 使用，无需改动 barrel。
+ * =========================================================================== */
+
+export interface WinGroupMember {
+  user_id: string;
+  name: string;
+  role: string;
+  /** 我在本群的备注（服务端 MemberRow.my_remark）。 */
+  my_remark: string;
+  joined_at_ms: string;
+}
+
+export interface WinGroupAnnouncement {
+  group_id: string;
+  exists: boolean;
+  text: string | null;
+  media_id: string | null;
+  updated_at_ms: string | null;
+}
+
+export interface WinGroupSettings {
+  group_id: string;
+  name: string;
+  owner_uid: string;
+  my_role: string;
+  visibility: string;
+  dissolved: boolean;
+  announcement: WinGroupAnnouncement | null;
+  all_muted: boolean | null;
+  /** 服务端无 GET approval 读接口，恒为 null，join_approval_readable=false。 */
+  join_approval: boolean | null;
+  join_approval_readable: boolean;
+  writable: Record<string, boolean>;
+}
+
+export interface WinStorageStatus {
+  data_dir?: string;
+  cache_dir?: string;
+  db_path?: string;
+  cache_bytes: number;
+  media_bytes: number;
+  message_bytes: number;
+  total_bytes: number;
+  writable: boolean;
+  storage: string;
+}
+
+export interface WinStorageLocation {
+  path?: string;
+  exists: boolean;
+  writable: boolean;
+  cache_dir?: string;
+  db_path?: string;
+  message_bytes: number;
+}
+
+export interface WinAppInfo {
+  name: string;
+  version: string;
+  platform: string;
+  arch: string;
+  build_profile: string;
+  commit: string;
+  built_at: string;
+}
+
+export interface WinUpdateCheck {
+  current: string;
+  latest: string;
+  available: boolean;
+  download_url: string;
+}
+
+export interface WinAutostartStatus {
+  enabled: boolean;
+  supported: boolean;
+  mechanism?: string;
+  artifact?: string;
+}
+
+/**
+ * 群 / 平台 / 存储 / app 桥能力集合。方法名与 Rust `core_bridge` action 一一对应；
+ * 任何"接不了"的能力（群二维码、应用内更新）桥会抛 NOT_IMPLEMENTED，调用方负责展示原因。
+ */
+export class WinBridgeApi {
+  constructor(private readonly client: CoreClient) {}
+
+  private call<T>(
+    action: Parameters<CoreClient["call"]>[0],
+    params?: Record<string, unknown>,
+    idemSeed?: string,
+  ): Promise<T> {
+    return this.client.call<T>(
+      action,
+      params ?? {},
+      idemSeed ? { idempotencyKey: stableIdempotencyKey(action, idemSeed) } : undefined,
+    );
+  }
+
+  // ---- 群能力 ----
+
+  groupMembers(groupId: string): Promise<{
+    group_id: string;
+    name: string;
+    owner_uid: string;
+    visibility: string;
+    my_role: string;
+    members: WinGroupMember[];
+  }> {
+    return this.call(ACTIONS.groupMembers, { group_id: groupId });
+  }
+
+  /** 拉人入群（POST /api/groups/{id}/members）。 */
+  groupMemberAdd(groupId: string, userIds: string[]): Promise<{ group_id: string; added: number }> {
+    return this.call(
+      ACTIONS.groupMemberAdd,
+      { group_id: groupId, user_ids: userIds },
+      `member-add:${groupId}:${userIds.join(",")}`,
+    );
+  }
+
+  /** 移除群成员（DELETE /api/groups/{id}/members/{uid}，与 group.kick 同路由）。 */
+  groupMemberRemove(groupId: string, userId: string): Promise<{ group_id: string; removed: string }> {
+    return this.call(
+      ACTIONS.groupMemberRemove,
+      { group_id: groupId, user_id: userId },
+      `member-remove:${groupId}:${userId}`,
+    );
+  }
+
+  groupAnnouncementGet(groupId: string): Promise<WinGroupAnnouncement> {
+    return this.call(ACTIONS.groupAnnouncementGet, { group_id: groupId });
+  }
+
+  groupAnnouncementSet(
+    groupId: string,
+    text: string,
+    mediaId?: string,
+  ): Promise<{ group_id: string; text: string; updated: boolean }> {
+    return this.call(
+      ACTIONS.groupAnnouncementSet,
+      { group_id: groupId, text, media_id: mediaId ?? "" },
+      `announcement-set:${groupId}:${text.slice(0, 64)}`,
+    );
+  }
+
+  /** 我在本群的备注（PUT /api/groups/{id}/remark-mine）；空串表示清空。 */
+  groupRemarkSet(groupId: string, remark: string): Promise<{ group_id: string; remark: string }> {
+    return this.call(
+      ACTIONS.groupRemarkSet,
+      { group_id: groupId, remark },
+      `remark-set:${groupId}`,
+    );
+  }
+
+  /** 群二维码：服务端无来源，桥抛 NOT_IMPLEMENTED（UI 应直接渲染禁用态，不必调用）。 */
+  groupQrGet(groupId: string): Promise<never> {
+    return this.call(ACTIONS.groupQrGet, { group_id: groupId });
+  }
+
+  groupSettingsGet(groupId: string): Promise<WinGroupSettings> {
+    return this.call(ACTIONS.groupSettingsGet, { group_id: groupId });
+  }
+
+  /**
+   * 群设置写：仅服务端真支持的字段可点 —— join_approval / all_muted / visibility。
+   * 传 `name` 会被桥以 NOT_IMPLEMENTED 拒绝（服务端无群改名路由）。
+   */
+  groupSettingsSet(
+    groupId: string,
+    patch: { join_approval?: boolean; all_muted?: boolean; visibility?: string },
+  ): Promise<{ group_id: string; updated: string[] }> {
+    return this.call(
+      ACTIONS.groupSettings,
+      { group_id: groupId, ...patch },
+      `settings-set:${groupId}:${JSON.stringify(patch)}`,
+    );
+  }
+
+  // ---- 存储 ----
+
+  storageStatus(): Promise<WinStorageStatus> {
+    return this.call(ACTIONS.storageStatus);
+  }
+
+  storageLocation(): Promise<WinStorageLocation> {
+    return this.call(ACTIONS.storageLocation);
+  }
+
+  storageCacheClear(): Promise<{
+    freed_bytes: number;
+    cleared: string[];
+    cache_dir: string;
+    kept: string[];
+    note: string;
+  }> {
+    return this.call(ACTIONS.cacheClear, {}, "cache-clear");
+  }
+
+  // ---- app ----
+
+  appInfo(): Promise<WinAppInfo> {
+    return this.call(ACTIONS.appInfo);
+  }
+
+  /** 应用内更新：无 updater 插件/发布源时桥抛 NOT_IMPLEMENTED，不做静默下载安装。 */
+  appUpdateCheck(): Promise<WinUpdateCheck> {
+    return this.call(ACTIONS.appUpdateCheck);
+  }
+
+  // ---- 桌面平台 ----
+
+  autostartGet(): Promise<WinAutostartStatus> {
+    return this.call(ACTIONS.platformAutostartGet);
+  }
+
+  autostartSet(enabled: boolean): Promise<{ enabled: boolean }> {
+    return this.call(
+      ACTIONS.platformAutostartSet,
+      { enabled },
+      `autostart-set:${enabled}`,
+    );
+  }
+
+  notificationShow(title: string, body = ""): Promise<{ shown: boolean }> {
+    return this.call(ACTIONS.platformNotificationShow, { title, body });
+  }
+}
+
+/** 工厂入口：页面用 `createWinBridgeApi(getWinCoreClient())` 取得桥方法集合。 */
+export function createWinBridgeApi(client: CoreClient): WinBridgeApi {
+  return new WinBridgeApi(client);
 }

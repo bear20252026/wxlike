@@ -180,3 +180,20 @@
   .fav-card__side { flex-basis: 52px; }
   .fav-card__thumb { width: 48px; height: 48px; }
 }
+
+/* r42/a3：收藏真实详情弹窗（favorite.one / favorite.update） */
+.fav-detail { display: flex; flex-direction: column; gap: 12px; }
+.fav-detail__title { font-size: 15px; font-weight: 600; color: var(--wx-text-primary); line-height: 1.5; word-break: break-word; }
+.fav-detail__meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--wx-text-tertiary); }
+.fav-detail__text {
+  font-size: 13px; line-height: 1.7; color: var(--wx-text-primary); white-space: pre-wrap; word-break: break-word;
+  background: var(--wx-bg-input); border-radius: 8px; padding: 10px 12px; max-height: 260px; overflow: auto;
+}
+.fav-detail__text--empty { color: var(--wx-text-tertiary); background: transparent; padding: 0; }
+.fav-detail__revoked { font-size: 12px; color: var(--wx-warning, #b26a00); background: rgba(245, 166, 35, 0.12); border-radius: 8px; padding: 8px 10px; }
+.fav-detail__url { display: flex; align-items: center; gap: 10px; }
+.fav-detail__url-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--wx-text-secondary); }
+.fav-detail__actions { display: flex; justify-content: flex-end; }
+.fav-detail__edit { display: flex; flex-direction: column; gap: 6px; }
+.fav-detail__label { font-size: 12px; color: var(--wx-text-secondary); }
+.fav-detail__error { font-size: 12px; color: var(--wx-danger); }

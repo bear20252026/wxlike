@@ -652,25 +652,37 @@ fn message_send<R: tauri::Runtime>(
     // 缓存命中直接返回首次 Value（不二次发送、不二次 emit message.created）；
     // 并发同 key 由 CoreState 的进行中占位合并，错误不缓存。
     core.send_dedupe(dedupe_key.as_ref(), || {
-        message_send_once(app, state, params, conv_id, client_msg_id)
+        message_send_once(
+            app,
+            state,
+            params,
+            conv_id,
+            client_msg_id,
+            idempotency_key,
+        )
     })
 }
 
 /// 实际发送：参数校验 → 按 body.kind 发送 → 本地回显 / emit。
 /// 幂等缓存与并发合并由外层 [`message_send`] 负责。
+///
+/// `idempotency_key` 是请求级幂等键（契约 §4.2）：除了外层本地去重缓存，
+/// 还会在 text/image 分支作为 `idempotency_key` 字段发给服务端
+/// `POST /api/conv/{conv}/send`，由服务端按 `(user, conv, key)` 真去重。
 fn message_send_once<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     params: &Value,
     conv_id: &str,
     client_msg_id: &str,
+    idempotency_key: Option<&str>,
 ) -> Result<Value, BridgeError> {
     let body = params.get("body").cloned().unwrap_or(Value::Null);
     if conv_id.is_empty() || !body.is_object() {
         return Err(BridgeError::Validation("消息参数不合法".into()));
     }
     let me = state.user_id()?;
-    let accepted = send_body_by_kind(state, conv_id, &me, &body)?;
+    let accepted = send_body_by_kind(state, conv_id, &me, &body, idempotency_key)?;
     if !accepted {
         // 只落本地 outbox：绝不伪造 `message.created`，也不报 SERVER_ACCEPTED。
         return Ok(json!({ "client_msg_id": client_msg_id, "state": "LOCAL_QUEUED" }));
@@ -678,20 +690,68 @@ fn message_send_once<R: tauri::Runtime>(
     notify_sent_message(app, state, conv_id, &me, client_msg_id)
 }
 
+/// 构造 `POST /api/conv/{conv}/send` 的 JSON body（服务端 `SendBody` 契约，
+/// 见 `server/src/history/model.rs:109-133`）。
+///
+/// 幂等键放在 **body 字段**（服务端不读 `Idempotency-Key` 头）；无键 / 空白键时
+/// 不插入该字段——绝不替调用方编键，那会让服务端把两条不同消息认成同一条。
+/// 仅支持服务端 `/send` 接受的 `text` / `image`；其它 kind（file/voice/…）返回
+/// `None`，调用方回退既有 QUIC 发送路径。
+fn messaging_send_wire_body(
+    kind: &str,
+    text: &str,
+    media_id: &str,
+    key: Option<&str>,
+) -> Option<Value> {
+    let mut wire = serde_json::Map::new();
+    match kind {
+        "text" => {
+            wire.insert("kind".to_string(), json!("text"));
+            wire.insert("text".to_string(), json!(text));
+        }
+        "image" => {
+            wire.insert("kind".to_string(), json!("image"));
+            wire.insert("media_id".to_string(), json!(media_id));
+        }
+        _ => return None,
+    }
+    if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
+        wire.insert("idempotency_key".to_string(), json!(key));
+    }
+    Some(Value::Object(wire))
+}
+
 /// 按 body.kind 分派到对应的 AppState 发送方法。
+///
+/// text/image 在带请求级 `idempotency_key` 时优先走服务端 HTTP 幂等发送
+/// （`AppState::send_message_http`）：服务端按 `(user, conv, key)` 去重，同键重放
+/// 返回同一 `msg_id`。传输层失败（`Ok(None)`）回退 QUIC 路径保投递；服务端明确
+/// 拒绝（`Err`，含同键异参 409）直接报错，不回退以免绕过服务端幂等。
+/// 无键或其它 kind 保持既有 QUIC 行为不变。
 fn send_body_by_kind(
     state: &AppState,
     conv_id: &str,
     me: &str,
     body: &Value,
+    idempotency_key: Option<&str>,
 ) -> Result<bool, BridgeError> {
     let to = recipients_of(conv_id, me);
     let kind = body["kind"].as_str().unwrap_or_default();
+    let key = idempotency_key.map(str::trim).filter(|k| !k.is_empty());
     match kind {
         "text" => {
             let text = body["text"].as_str().unwrap_or_default();
             if text.trim().is_empty() {
                 return Err(BridgeError::Validation("不能发送空消息".into()));
+            }
+            if let Some(key) = key {
+                if let Some(wire) = messaging_send_wire_body("text", text, "", Some(key)) {
+                    match state.send_message_http(conv_id, to.clone(), &wire) {
+                        Ok(Some(_)) => return Ok(true),
+                        Ok(None) => { /* 传输失败：回退 QUIC */ }
+                        Err(e) => return Err(BridgeError::Other(e)),
+                    }
+                }
             }
             Ok(state.send_text_status(conv_id, to, text)?)
         }
@@ -699,6 +759,15 @@ fn send_body_by_kind(
             let media_id = body["media_id"].as_str().unwrap_or_default();
             if media_id.is_empty() {
                 return Err(BridgeError::Validation("图片尚未上传".into()));
+            }
+            if let Some(key) = key {
+                if let Some(wire) = messaging_send_wire_body("image", "", media_id, Some(key)) {
+                    match state.send_message_http(conv_id, to.clone(), &wire) {
+                        Ok(Some(_)) => return Ok(true),
+                        Ok(None) => { /* 传输失败：回退 QUIC */ }
+                        Err(e) => return Err(BridgeError::Other(e)),
+                    }
+                }
             }
             Ok(state.send_image_status(conv_id, to, media_id)?)
         }

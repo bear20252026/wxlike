@@ -28,7 +28,69 @@ import {
   toggleConversationPinned,
 } from "./conversation-actions";
 
-/* ---------------- 列表头：搜索（250ms 防抖）+ 全部已读 + 新建 ---------------- */
+/* ---------------- 列表头：搜索（250ms 防抖）+ 过滤 + 全部已读 + 新建 ---------------- */
+
+/**
+ * 会话过滤档位。真实桥 action 是 `messaging.conversations.list` 的 `filter` 参数
+ * （桥 messaging.inc conversations_list 支持 all/unread/groups）；
+ * service 门面 `conversation.setFilter` 只更新本地快照，必须再调 `conversation.list`
+ * 才会真正按档位拉取，不能只 setFilter 不发请求。
+ */
+const CONV_FILTERS = [
+  { id: "all", label: "全部" },
+  { id: "unread", label: "未读" },
+  { id: "groups", label: "群聊" },
+] as const;
+
+type ConvFilterId = (typeof CONV_FILTERS)[number]["id"];
+
+function ConversationFilterBar() {
+  const svc = useDesktopAppService();
+  const conv = useConversation();
+
+  const changeFilter = (filter: ConvFilterId) => {
+    if (conv.filter === filter) return;
+    // 先落本地快照（aria-pressed / 搜索防抖沿用），再带 filter 发真实 list。
+    svc.conversation.setFilter(filter);
+    void svc.conversation.list(filter, conv.query).catch(() => {
+      // 错误已写入 conv.error，由列表错误态渲染（ServiceError.code + 重试）。
+    });
+  };
+
+  return (
+    <div
+      role="group"
+      aria-label="会话过滤"
+      data-testid="wx-conv-filter-bar"
+      style={{ display: "flex", gap: 4, padding: 2, borderRadius: 6, background: "var(--wx-bg-input)" }}
+    >
+      {CONV_FILTERS.map((f) => {
+        const active = conv.filter === f.id;
+        return (
+          <button
+            key={f.id}
+            type="button"
+            data-testid={`wx-conv-filter-${f.id}`}
+            aria-pressed={active}
+            onClick={() => changeFilter(f.id)}
+            style={{
+              flex: 1,
+              height: 24,
+              border: 0,
+              borderRadius: 4,
+              fontSize: 12,
+              cursor: "pointer",
+              background: active ? "var(--wx-brand)" : "transparent",
+              color: active ? "#fff" : "var(--wx-text-secondary)",
+            }}
+          >
+            {f.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export function RealChatsListHead() {
   const svc = useDesktopAppService();
@@ -58,26 +120,32 @@ export function RealChatsListHead() {
   }, []);
 
   return (
-    <>
-      <div ref={headRef} style={{ flex: "1 1 0", minWidth: 0, display: "flex" }}>
-        <Search placeholder="搜索" value={q} onChange={setQ} />
+    <div
+      ref={headRef}
+      style={{ flex: "1 1 100%", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <div style={{ flex: "1 1 0", minWidth: 0, display: "flex" }}>
+          <Search placeholder="搜索" value={q} onChange={setQ} />
+        </div>
+        <IconButton
+          icon="check"
+          label="全部已读"
+          title="全部已读"
+          disabled={conv.unreadTotal === 0 || conv.loading}
+          onClick={() => void markAllConversationsRead(svc, toast)}
+        />
+        <IconButton
+          icon="plus"
+          label="新建聊天"
+          lg
+          // 新建会话必须选人：跳通讯录，选中联系人后由 `conversation.ensure` 建/取会话
+          // （桥里没有"空白会话"的概念，这里不做假的新建弹窗）。
+          onClick={() => go("/contacts")}
+        />
       </div>
-      <IconButton
-        icon="check"
-        label="全部已读"
-        title="全部已读"
-        disabled={conv.unreadTotal === 0 || conv.loading}
-        onClick={() => void markAllConversationsRead(svc, toast)}
-      />
-      <IconButton
-        icon="plus"
-        label="新建聊天"
-        lg
-        // 新建会话必须选人：跳通讯录，选中联系人后由 `conversation.ensure` 建/取会话
-        // （桥里没有"空白会话"的概念，这里不做假的新建弹窗）。
-        onClick={() => go("/contacts")}
-      />
-    </>
+      <ConversationFilterBar />
+    </div>
   );
 }
 

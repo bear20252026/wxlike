@@ -12,8 +12,8 @@
 //!
 //! 注册协议（desktop-bridge-contract.md 第七节）：本 crate 是 G03 独占写权限内的
 //! 新 crate，尚未加入根 `Cargo.toml` workspace members；由 R1 在波次结束时登记。
-//! 桥侧碎片见 `ui/src-tauri/src/core_bridge/domains/chat.inc`，前端见
-//! `apps/desktop-web/src/features/chat/` 与 `features/contacts/`。
+//! 桥侧碎片见 `ui/src-tauri/src/core_bridge/domains/chat.inc`；新 UI 前端在
+//! `apps/desktop-web/src/win/`（旧 Web 壳已随 `legacy-ui-final` tag 退役，见 docs/old-ui-retirement.md）。
 
 pub mod actions;
 pub mod service;

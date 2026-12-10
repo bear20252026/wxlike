@@ -22,6 +22,64 @@ use base64::Engine as _;
 const PLATFORM_SECRET_SERVICE: &str = "wxlike-desktop";
 const PLATFORM_BLOB_MAX: usize = 8 * 1024 * 1024;
 
+// ---- 开机自启的系统机制（tauri-plugin-autostart → auto-launch crate）----
+// 插件真实写入：macOS `~/Library/LaunchAgents/com.wxlike.desktop.plist`；
+// Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`；
+// Linux `~/.config/autostart/*.desktop`。下面的纯函数把"实际管理的工件路径/键"
+// 暴露给 UI 与单测；测试用可注入 home，绝不真改用户系统。
+fn autostart_home_dir() -> Option<std::path::PathBuf> {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
+        .map(std::path::PathBuf::from)
+}
+
+/// macOS LaunchAgent plist 路径（与 auto-launch 的 macos 实现同文件名）。
+#[allow(dead_code)] // 非 macOS 构建下仅用于单测/文档对账
+fn autostart_launch_agent_path(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("Library/LaunchAgents/com.wxlike.desktop.plist")
+}
+
+/// Windows 当前用户 Run 注册表键（与 auto-launch 的 windows 实现同键）。
+#[allow(dead_code)] // 非 Windows 构建下仅用于单测/文档对账
+fn autostart_windows_run_key() -> &'static str {
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+}
+
+fn autostart_mechanism_info() -> (&'static str, String) {
+    #[cfg(target_os = "macos")]
+    {
+        let artifact = autostart_home_dir()
+            .map(|h| autostart_launch_agent_path(&h).to_string_lossy().into_owned())
+            .unwrap_or_else(|| "~/Library/LaunchAgents/com.wxlike.desktop.plist".to_string());
+        (
+            "tauri-plugin-autostart（auto-launch）→ macOS LaunchAgent",
+            artifact,
+        )
+    }
+    #[cfg(target_os = "windows")]
+    {
+        (
+            "tauri-plugin-autostart（auto-launch）→ Windows 注册表 Run",
+            autostart_windows_run_key().to_string(),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let artifact = autostart_home_dir()
+            .map(|h| {
+                h.join(".config/autostart/wxlike.desktop")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_else(|| "~/.config/autostart/wxlike.desktop".to_string());
+        (
+            "tauri-plugin-autostart（auto-launch）→ XDG 自启 .desktop",
+            artifact,
+        )
+    }
+}
+
 // ---- 本地密钥兜底：AEAD 加密文件（无 Secret Service 时）----
 /// 加密数据文件（信封 JSON，只存 nonce+密文，明文 map 不落盘）。
 const SECRETS_DATA_FILE: &str = "secrets-file.json";
@@ -112,12 +170,23 @@ pub(crate) fn platform_router<R: tauri::Runtime>(
             Ok(serde_json::json!({"shown": true}))
         }
 
-        // ---- 开机自启 ----
+        // ---- 开机自启（tauri-plugin-autostart 真插件：macOS LaunchAgent / Windows Run）----
         "platform.autostart.get" => {
             // 契约：supported=false 不是报错（当前平台/插件不可用时如实上报）。
+            let (mechanism, artifact) = autostart_mechanism_info();
             match app.autolaunch().is_enabled() {
-                Ok(enabled) => Ok(serde_json::json!({"enabled": enabled, "supported": true})),
-                Err(_) => Ok(serde_json::json!({"enabled": false, "supported": false})),
+                Ok(enabled) => Ok(serde_json::json!({
+                    "enabled": enabled,
+                    "supported": true,
+                    "mechanism": mechanism,
+                    "artifact": artifact,
+                })),
+                Err(_) => Ok(serde_json::json!({
+                    "enabled": false,
+                    "supported": false,
+                    "mechanism": mechanism,
+                    "artifact": artifact,
+                })),
             }
         }
         "platform.autostart.set" => {

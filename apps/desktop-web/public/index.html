@@ -1,0 +1,22 @@
+<!doctype html>
+<!--
+  旧 Web UI 退役后的根路径静态跳转（r42/ui，2026-12-10）。
+  唯一应用入口是 win.html（Tauri 主窗口 url 同为 win.html）。
+  本文件只做 meta refresh 跳转，不含任何 app 脚本；Vite 构建时把 public/ 原样拷到
+  dist/index.html，它不是第二个 app entry（无 module script、无 rollup input）。
+  dev server 下 / 与 /index.html 的 302 兜底由 vite.config.ts 的 wxlike-root-redirect
+  中间件负责。退役背景与恢复方式见 docs/old-ui-retirement.md 第 12 节；
+  退役前快照 tag：legacy-ui-final（7e0ec8f）。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="refresh" content="0; url=/win.html" />
+    <link rel="canonical" href="/win.html" />
+    <title>WxLike</title>
+  </head>
+  <body>
+    <p>正在进入 WxLike 新 UI… 若未自动跳转，请点击 <a href="/win.html">前往 /win.html</a>。</p>
+  </body>
+</html>

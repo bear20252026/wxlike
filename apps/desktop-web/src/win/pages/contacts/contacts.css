@@ -223,3 +223,36 @@
 .contacts-addform__input:focus,
 .contacts-addform__textarea:focus { border-color: var(--wx-brand); }
 .contacts-addform__error { font-size: var(--wx-fs-12); color: var(--wx-danger); }
+
+/* r42/a3：星标写入口 / 资料头像 / 备注编辑 / 共同群 */
+.contacts-star-toggle {
+  flex: none; align-self: center; margin-left: 8px; padding: 6px; border: 0;
+  background: transparent; color: var(--wx-text-tertiary); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 6px;
+}
+.contacts-star-toggle:hover:not(:disabled) { color: var(--wx-warning, #f5a623); background: var(--wx-bg-hover, rgba(0,0,0,0.04)); }
+.contacts-star-toggle.is-active { color: var(--wx-warning, #f5a623); }
+.contacts-star-toggle:disabled { cursor: default; opacity: 0.6; }
+
+.contacts-detail-star.is-active { color: var(--wx-warning, #f5a623); border-color: var(--wx-warning, #f5a623); }
+.contacts-profile__avatar { border-radius: 12px; object-fit: cover; flex: none; }
+
+.contacts-info__note { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.contacts-info__note .wx-btn { flex: none; }
+
+.contacts-groups { margin-top: 8px; }
+.contacts-groups__head b { font-weight: 500; color: var(--wx-text-secondary); }
+.contacts-groups__state {
+  display: flex; align-items: center; gap: 10px; padding: 12px 16px;
+  font-size: var(--wx-fs-12); color: var(--wx-text-tertiary);
+}
+.contacts-groups__item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 11px 16px; border: 0; border-top: 1px solid var(--wx-border-divider);
+  background: transparent; color: var(--wx-text-primary); font-size: var(--wx-fs-13);
+  cursor: pointer; text-align: left;
+}
+.contacts-groups__item:hover:not(:disabled) { background: var(--wx-bg-hover, rgba(0,0,0,0.04)); }
+.contacts-groups__item:disabled { cursor: not-allowed; color: var(--wx-text-tertiary); }
+.contacts-groups__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contacts-groups__item svg:last-child { color: var(--wx-text-tertiary); flex: none; }

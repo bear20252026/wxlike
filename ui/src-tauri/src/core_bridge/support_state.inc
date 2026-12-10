@@ -758,6 +758,12 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
     "relations.common_groups",
     "relations.group.members",
     "relations.group.kick",
+    "relations.group.member.add",
+    "relations.group.member.remove",
+    "relations.group.announcement.get",
+    "relations.group.announcement.set",
+    "relations.group.remark.set",
+    "relations.group.settings.get",
     "relations.group.settings.set",
     "wallet.balance.get",
     "wallet.ledger.page",
@@ -826,6 +832,7 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
     "secrets.lock",
     "secrets.migrate",
     "storage.status",
+    "storage.location",
     "storage.cache.clear",
     "backup.create",
     "backup.verify",
@@ -1169,4 +1176,11 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
 /// 那会漏掉别人在群里发的包，还会把 UI 的"领取"按钮点进死路。等服务端补
 /// `GET /api/wallet/redpacket`（见 #293 交付说明）时，这条搬到
 /// [`IMPLEMENTED_ACTIONS`] 并接上 [`authed_json`]。
-pub const STUBBED_ACTIONS: &[&str] = &["wallet.redpacket.list"];
+pub const STUBBED_ACTIONS: &[&str] = &[
+    "wallet.redpacket.list",
+    // 群二维码：服务端无二维码/载荷接口（仅有管理员邀请 token 接口），桥结构化 NOT_IMPLEMENTED。
+    "relations.group.qr.get",
+    // 应用内更新：无 tauri-plugin-updater（离线不可加 crate）且服务端无发布源，
+    // 决策函数 update_check_manifest_decision 已就绪，缺源时如实 NOT_IMPLEMENTED。
+    "app.update.check",
+];

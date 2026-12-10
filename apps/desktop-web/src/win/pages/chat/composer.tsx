@@ -154,6 +154,13 @@ function RealComposer() {
       // service 先追加 PENDING，成功替换 SENT；失败落 FAILED 并抛错。
       await svc.message.send(convId, { kind: "text", text: text.trim() });
       setText("");
+      // 发送成功后清除该会话草稿（messaging.draft.clear）；清草稿失败不影响已发送消息，
+      // 只提示，避免把“消息已发出”误报成失败。
+      try {
+        await svc.conversation.clearDraft(convId);
+      } catch (draftError) {
+        toast(`草稿清除失败：${describeError(draftError)}`);
+      }
     } catch (e) {
       // 失败已由 service 落 FAILED（气泡红色重试）；这里只提示，绝不清空/假装成功。
       toast(`发送失败：${describeError(e)}`);

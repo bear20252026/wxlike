@@ -13,7 +13,7 @@
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import {
   DesktopAppServiceProvider,
   createAppService,
@@ -312,6 +312,57 @@ describe("ChatContent 真实态头部按钮（r2/web 去演示态泄漏）", () 
     const gear = screen.getByRole("button", { name: "聊天设置" });
     expect(gear).toBeDisabled();
     expect(gear).toHaveAttribute("title", expect.stringContaining("当前版本未接入"));
+  });
+});
+
+describe("ChatContent 草稿切会话保存/恢复最小闭环", () => {
+  beforeEach(() => {
+    window.location.hash = "#/chats/g1";
+    __setDemoModeForTest(false);
+  });
+  afterEach(() => __setDemoModeForTest(null));
+
+  it("切会话时保存旧会话草稿（messaging.draft.save）并拉取新会话草稿（messaging.draft.get）", async () => {
+    const { fake, service } = makeService((req) => {
+      if (req.action_id === "messaging.conversations.list") return ok({ items: [] });
+      if (req.action_id === "messaging.messages.page") {
+        return ok({ items: [], next_cursor: null, has_more: false });
+      }
+      return ok({});
+    });
+    const { rerender } = renderChat(service, <ChatContent chatId="g1" />);
+
+    const textarea = await screen.findByLabelText("输入消息");
+    fireEvent.change(textarea, { target: { value: "未发送的草稿" } });
+
+    // 切到 g2：ChatContent 重渲染，草稿生命周期 hook 先清理 g1（save）再进入 g2（get）。
+    // 注意 rerender 会替换整棵根树，必须重新带上 Provider/Toast 包裹。
+    window.location.hash = "#/chats/g2";
+    rerender(
+      <DesktopAppServiceProvider service={service}>
+        <ToastProvider>
+          <ChatContent chatId="g2" />
+        </ToastProvider>
+      </DesktopAppServiceProvider>,
+    );
+
+    await waitFor(() => {
+      const saveCalls = fake.calls.filter((c) => c.action_id === "messaging.draft.save");
+      expect(
+        saveCalls.some(
+          (c) =>
+            (c.params as { conv_id?: string }).conv_id === "g1" &&
+            (c.params as { text?: string }).text === "未发送的草稿",
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(
+        fake.calls.some(
+          (c) => c.action_id === "messaging.draft.get" && (c.params as { conv_id?: string }).conv_id === "g2",
+        ),
+      ).toBe(true);
+    });
   });
 });
 

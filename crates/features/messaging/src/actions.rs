@@ -1,7 +1,8 @@
 //! G03 桌面聊天三块的 action id 与参数/返回形状（冻结契约）。
 //!
-//! 这些 id 与桥碎片 `ui/src-tauri/src/core_bridge/domains/chat.inc`、前端
-//! `apps/desktop-web/src/features/chat/actions.ts` 三处保持一致。R1 注册时：
+//! 这些 id 与桥碎片 `ui/src-tauri/src/core_bridge/domains/chat.inc`、新 UI
+//! `apps/desktop-web/src/win/service/` 保持一致（旧 Web 壳参考实现见 `legacy-ui-final` tag，
+//! 退役台账见 docs/old-ui-retirement.md）。R1 注册时：
 //! * `messaging.history.*` / `messaging.session.*` 加入 `messaging_router` 匹配臂；
 //! * `secret.*` 加入 `route_for` 新路由臂（`("secret", _) => chat_router`）；
 //! * 全部 id 加入 `support_state.inc` 的 `IMPLEMENTED_ACTIONS`（或先 STUBBED）。

@@ -3,6 +3,7 @@ import { useRoute, go, segments } from "../router";
 import { useBreakpoint } from "../theme";
 import { DiscoverMenuList, DiscoverMenuPage } from "./discover/menu";
 import { DiscoverSettingsModal } from "./discover/settings-modal";
+import { DiscoverSearchPanel } from "./discover/search-panel";
 import { ArticlesListColumn } from "./articles";
 import "./discover/discover.css";
 
@@ -20,6 +21,7 @@ export function DiscoverList() {
   if (sub === "articles") return <ArticlesListColumn />;
   if (sub === "mini") return <DiscoverMenuList selected="mini" />;
   if (sub === "moments") return <DiscoverMenuList selected="moments" />;
+  if (sub === "search") return <DiscoverMenuList selected="search" />;
   return <DiscoverMenuList />;
 }
 
@@ -29,6 +31,9 @@ export function DiscoverContent({ sub }: { sub?: string }) {
   const settingsOpen = route.params.get("modal") === "settings";
   const closeSettings = () => go("/discover");
   const compact = bp === "compact" || bp === "mini";
+
+  // 发现搜索面板（R42-A4）：真实接 search.query，窄档/宽档均在内容区渲染。
+  if (sub === "search") return <DiscoverSearchPanel />;
 
   if (compact) {
     return (

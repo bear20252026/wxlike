@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../../icons";
-import { Avatar, Btn, Modal, Switch } from "../../ui";
+import { Avatar, Btn, Modal, Switch, useToast } from "../../ui";
+import { useAuth, useDesktopAppService } from "../../service";
 import { SETTINGS_NAV } from "./fixtures";
 
 /* 发现页 ?modal=settings：基线 12 为内容区内的大设置浮层（左导航 + 账号/存储）。
@@ -12,6 +13,25 @@ export function DiscoverSettingsModal({ open, onClose }: { open: boolean; onClos
   const [autoDownload, setAutoDownload] = useState(true);
   const [autoOther, setAutoOther] = useState(true);
   const [sizeLimit, setSizeLimit] = useState("20");
+  const svc = useDesktopAppService();
+  const auth = useAuth();
+  const toast = useToast();
+  const [signingOut, setSigningOut] = useState(false);
+
+  // 退出登录：走真实 identity.session.logout（service 内部完成本地会话边界，
+  // 宿主闸门观察到 signed_out 后回登录页）；失败如实 toast，不做假成功。
+  const signOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await svc.auth.logout();
+      toast("已退出登录");
+    } catch (e) {
+      toast(`退出登录失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -61,7 +81,13 @@ export function DiscoverSettingsModal({ open, onClose }: { open: boolean; onClos
                     <span className="wx-dc-setaccount__name">Bear</span>
                     <span className="wx-dc-setaccount__id">wxid_o71a1p5tx4hf12</span>
                   </div>
-                  <Btn size="sm" onClick={() => undefined}>退出登录</Btn>
+                  <Btn
+                    size="sm"
+                    disabled={signingOut || !auth.account}
+                    onClick={() => void signOut()}
+                  >
+                    {signingOut ? "退出中…" : "退出登录"}
+                  </Btn>
                 </div>
                 <div className="wx-dc-setrow">
                   <span className="wx-dc-setrow__label">保留聊天记录</span>
