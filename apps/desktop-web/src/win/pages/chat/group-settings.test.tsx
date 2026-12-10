@@ -4,7 +4,8 @@
  * 真实态验收：
  *  - 置顶 / 免打扰走 service 真实 action（messaging.conversation.pin/mute），
  *    开关状态来自 useConversation() 快照，点击后乐观更新；
- *  - 群名称走已核实存在的 relations.group.settings.set（参数 {group_id,name}）；
+ *  - 群改名服务端无路由：群名输入框禁用、不发带 name 的 settings.set；
+ *  - 群公告 / 添加成员走 relations.group.announcement.set / member.add；
  *  - 群成员按钮回调到聊天页真实成员面板；
  *  - 桥没有的写操作（外观/字体/语言/翻译/自动翻译/只读文件/搜索历史）一律 disabled，
  *    并可见“当前版本未接入”，不允许纯本地开关假装生效。
@@ -157,7 +158,7 @@ describe("GroupSettingsModal 真实态接真", () => {
     expect(mute).toHaveAttribute("aria-checked", "true");
   });
 
-  it("群名称保存调 relations.group.settings.set（含幂等键）并提示成功", async () => {
+  it("群名称输入框禁用并说明服务端无改名路由，不发带 name 的 settings.set", async () => {
     const conv = serverConv({ conv_id: "g1", kind: "group", title: "真实群名" });
     const { fake, service } = makeService((req) =>
       req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
@@ -167,20 +168,60 @@ describe("GroupSettingsModal 真实态接真", () => {
     renderModal(service, <GroupSettingsModal open onClose={() => {}} chatId="g1" />);
 
     const nameInput = await screen.findByRole("textbox", { name: "群聊名称" });
+    expect(nameInput).toBeDisabled();
     expect(nameInput).toHaveValue("真实群名");
-    fireEvent.change(nameInput, { target: { value: "新群名" } });
-
-    const saveBtn = screen.getByRole("button", { name: "保存" });
-    expect(saveBtn).toBeEnabled();
-    fireEvent.click(saveBtn);
+    // 改名保存按钮已移除（公告/备注按钮使用独立名称，不会误匹配“保存”）。
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+    expect(await screen.findByText(/服务端未提供群改名接口/)).toBeInTheDocument();
 
     await waitFor(() => {
-      const call = fake.calls.find((c) => c.action_id === "relations.group.settings.set");
-      expect(call).toBeTruthy();
-      expect(call?.params).toMatchObject({ group_id: "g1", name: "新群名" });
-      expect(call?.idempotency_key).toContain("relations.group.settings.set");
+      const write = fake.calls.find(
+        (c) =>
+          c.action_id === "relations.group.settings.set" &&
+          (c.params as { name?: string } | undefined)?.name !== undefined,
+      );
+      expect(write).toBeUndefined();
     });
-    expect(await screen.findByText("群名称已更新")).toBeInTheDocument();
+  });
+
+  it("群公告保存调 relations.group.announcement.set", async () => {
+    const conv = serverConv({ conv_id: "g1", kind: "group", title: "真实群名" });
+    const { fake, service } = makeService((req) =>
+      req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
+    );
+    await service.conversation.list();
+
+    renderModal(service, <GroupSettingsModal open onClose={() => {}} chatId="g1" />);
+
+    const ann = await screen.findByRole("textbox", { name: "群公告" });
+    fireEvent.change(ann, { target: { value: "本周六团建" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存公告" }));
+
+    await waitFor(() => {
+      const call = fake.calls.find((c) => c.action_id === "relations.group.announcement.set");
+      expect(call).toBeTruthy();
+      expect(call?.params).toMatchObject({ group_id: "g1", text: "本周六团建" });
+    });
+  });
+
+  it("添加成员调 relations.group.member.add（user_ids 数组）", async () => {
+    const conv = serverConv({ conv_id: "g1", kind: "group", title: "真实群名" });
+    const { fake, service } = makeService((req) =>
+      req.action_id === "messaging.conversations.list" ? ok({ items: [conv] }) : defaultRoute(req),
+    );
+    await service.conversation.list();
+
+    renderModal(service, <GroupSettingsModal open onClose={() => {}} chatId="g1" />);
+
+    const input = await screen.findByRole("textbox", { name: "添加成员用户 ID" });
+    fireEvent.change(input, { target: { value: "u-1001" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+
+    await waitFor(() => {
+      const call = fake.calls.find((c) => c.action_id === "relations.group.member.add");
+      expect(call).toBeTruthy();
+      expect(call?.params).toMatchObject({ group_id: "g1", user_ids: ["u-1001"] });
+    });
   });
 
   it("群成员按钮回调到聊天页成员面板；未传回调时禁用", async () => {
