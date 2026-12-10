@@ -10,9 +10,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager as _, WebviewWindow};
 
+use crate::win_size;
+
 const FILE: &str = "window-state.json";
-const MIN_W: f64 = 360.0;
-const MIN_H: f64 = 560.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bounds {
@@ -41,8 +41,8 @@ pub fn load(app: &AppHandle) -> Option<Bounds> {
     let raw = fs::read_to_string(p).ok()?;
     let b: Bounds = serde_json::from_str(&raw).ok()?;
     Some(Bounds {
-        w: b.w.max(MIN_W as u32),
-        h: b.h.max(MIN_H as u32),
+        w: b.w.max(win_size::MIN_LOGICAL_W as u32),
+        h: b.h.max(win_size::MIN_LOGICAL_H as u32),
         ..b
     })
 }
@@ -90,14 +90,22 @@ pub fn save(app: &AppHandle) {
     }
 }
 
-/// 启动时恢复上次的尺寸/位置；屏幕不可用（拔了外接屏）就回中并夹到最小尺寸。
+/// 启动恢复（仅已登录场景由前端经 `win_control` 的 "restore" 动作调用）。
+///
+/// 存档是主窗级尺寸 → 恢复上次位置/尺寸/最大化；无存档、或存档是登录态紧凑
+/// 尺寸（440×620，低于主窗阈值）→ 落到默认主窗 1180×760 并居中。这样登录态
+/// 窗口绝不会被"上次保存的紧凑尺寸"恢复成小窗，也不会把未登录时的 1180×760
+/// 大窗存档在登录前闪出来（未登录走 compact resize，不调用本函数）。
 pub fn restore(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    let Some(b) = load(app) else { return };
-    let _ = win.set_size(tauri::PhysicalSize::new(b.w, b.h));
-    let _ = win.set_position(tauri::PhysicalPosition::new(b.x, b.y));
+    let Some(b) = load(app) else {
+        let _ = win.set_size(tauri::LogicalSize::new(win_size::MAIN_W, win_size::MAIN_H));
+        let _ = win.center();
+        return;
+    };
+    win_size::apply_startup_restore(&win, b.w, b.h, b.x, b.y);
     if b.maximized {
         let _ = win.maximize();
     }
@@ -121,6 +129,8 @@ pub fn win_control(
     window: WebviewWindow,
     action: String,
     #[allow(non_snake_case)] on: Option<bool>,
+    width: Option<f64>,
+    height: Option<f64>,
 ) -> Result<serde_json::Value, String> {
     let on = on.unwrap_or(true);
     match action.as_str() {
@@ -151,6 +161,19 @@ pub fn win_control(
             let target = !window.is_fullscreen().unwrap_or(false);
             window.set_fullscreen(target).map_err(|e| e.to_string())?
         }
+        // 逻辑尺寸 resize（注意 DPI scale_factor，换算与策略见 win_size）；
+        // pin 时返回 ok:false/rejected，绝不偷偷改置顶窗口。
+        "resize" => {
+            let (Some(w), Some(h)) = (width, height) else {
+                return Err("resize 缺少 width/height（逻辑像素）".to_string());
+            };
+            return win_size::apply_resize(&window, w, h);
+        }
+        "show" => {
+            let _ = window.show();
+        }
+        // 已登录启动恢复：尊重上次主窗尺寸；未登录由前端走 resize 紧凑档。
+        "restore" => restore(&app),
         "center" => window.center().map_err(|e| e.to_string())?,
         other => return Err(format!("unknown window action: {other}")),
     }

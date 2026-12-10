@@ -48,6 +48,7 @@ mod render;
 mod store;
 mod util;
 pub mod win;
+mod win_size;
 // macOS 平台层（原生菜单 / mac_* 命令 / 生命周期）；Windows 构建整体 cfg 掉。
 #[cfg(target_os = "macos")]
 pub mod mac;
