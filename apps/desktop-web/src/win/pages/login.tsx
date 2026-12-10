@@ -133,8 +133,8 @@ function CardTopButtons() {
 function WaitingLogin() {
   const [agreed, setAgreed] = useState(true);
   return (
-    <div className="wx-lg-root">
-      <div className="wx-lg-card">
+    <div className="wx-lg-root" data-tauri-drag-region>
+      <div className="wx-lg-card" data-tauri-drag-region="false">
         <CardTopButtons />
         <FakeQr />
         <div className="wx-lg-title wx-lg-title--brand">扫码登录</div>
@@ -166,8 +166,8 @@ function WaitingLogin() {
 /* ---------------- 35 需手机确认（深色） ---------------- */
 function ConfirmLogin() {
   return (
-    <div className="wx-lg-root" style={{ background: "var(--wx-bg-app)" }}>
-      <div className="wx-lg-card wx-lg-card--dark" style={{ minHeight: 520 }}>
+    <div className="wx-lg-root" style={{ background: "var(--wx-bg-app)" }} data-tauri-drag-region>
+      <div className="wx-lg-card wx-lg-card--dark" style={{ minHeight: 520 }} data-tauri-drag-region="false">
         <CardTopButtons />
         <FakeQr dimmed />
         <div className="wx-lg-title">需在手机上完成登录</div>
@@ -186,7 +186,7 @@ function ConfirmLogin() {
 /* ---------------- 手机端外壳（01-03） ---------------- */
 function PhoneStatusBar() {
   return (
-    <div className="wx-lg-statusbar">
+    <div className="wx-lg-statusbar" data-tauri-drag-region>
       <span>13:22</span>
       <span className="wx-lg-status-center">
         <Icon name="info" size={13} strokeWidth={2.2} />

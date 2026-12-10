@@ -48,6 +48,7 @@ mod render;
 mod store;
 mod util;
 pub mod win;
+mod win_size;
 // macOS 平台层（原生菜单 / mac_* 命令 / 生命周期）；Windows 构建整体 cfg 掉。
 #[cfg(target_os = "macos")]
 pub mod mac;
@@ -95,8 +96,14 @@ pub fn run() -> Result<(), tauri::Error> {
             let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &window_cfg)?;
             builder
                 .initialization_script(platform_init_script())
+                // 与 tauri.conf.json 的 visible:false 双保险：窗口先隐藏创建，
+                // 等前端 auth restore 判定后由 win_control resize/show 再显示，
+                // 避免启动先闪一个大窗再缩。
+                .visible(false)
                 .build()?;
-            win::restore(app.handle());
+            // 启动尺寸/位置恢复改由前端 auth restore 判定后经 win_control "restore"
+            // 命令驱动（已登录才恢复上次主窗尺寸；未登录走紧凑档），setup 阶段不再
+            // 无条件 restore，避免登录态窗口被恢复成 1180×760。
             #[cfg(target_os = "macos")]
             mac::setup(app)?;
             Ok(())

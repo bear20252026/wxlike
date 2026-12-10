@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "WxLike",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "identifier": "com.wxlike.desktop",
   "build": {
     "frontendDist": "../../apps/desktop-web/dist"
@@ -14,8 +14,9 @@
         "create": false,
         "url": "win.html",
         "title": "WxLike",
-        "width": 1180,
-        "height": 760,
+        "visible": false,
+        "width": 440,
+        "height": 620,
         "minWidth": 360,
         "minHeight": 560,
         "decorations": true,

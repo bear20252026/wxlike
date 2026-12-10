@@ -208,7 +208,8 @@ function BootSplash() {
 function RestoreError({ error, onRetry }: { error: ServiceError | null; onRetry: () => void }) {
   return (
     <div className="wx-lgr-root">
-      <div className="wx-lgr-card">
+      <div className="wx-lgr-drag" data-tauri-drag-region aria-hidden="true" />
+      <div className="wx-lgr-card" data-tauri-drag-region="false">
         <div className="wx-lgr-title">无法恢复登录状态</div>
         <div className="wx-lgr-sub" style={{ marginBottom: 14 }}>
           {error?.message || "网络或服务暂时不可用，请重试"}
@@ -338,7 +339,8 @@ export function RealLoginContent({ state }: { state?: string }) {
     <>
       <style>{REAL_LOGIN_CSS}</style>
       <div className="wx-lgr-root">
-        <div className="wx-lgr-card">
+        <div className="wx-lgr-drag" data-tauri-drag-region aria-hidden="true" />
+        <div className="wx-lgr-card" data-tauri-drag-region="false">
           <div className="wx-lgr-tabs" role="tablist" aria-label="登录方式">
             <button
               type="button"
