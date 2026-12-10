@@ -679,5 +679,149 @@ mod tests {
             "超过租约的残留 marker 必须可被接管"
         );
     }
+
+    // ---------------------------------------------------------------- 服务端幂等透传
+
+    #[test]
+    fn messaging_send_wire_body_carries_key_and_server_shape() {
+        // 文本：kind/text/idempotency_key 齐备，键在 body（服务端不读头）。
+        let text = messaging_send_wire_body("text", "你好", "", Some("k-text")).unwrap();
+        assert_eq!(text["kind"], json!("text"));
+        assert_eq!(text["text"], json!("你好"));
+        assert_eq!(text["idempotency_key"], json!("k-text"));
+
+        // 图片：kind=image + media_id，文本可空。
+        let image = messaging_send_wire_body("image", "", "med-1", Some("k-img")).unwrap();
+        assert_eq!(image["kind"], json!("image"));
+        assert_eq!(image["media_id"], json!("med-1"));
+        assert_eq!(image["idempotency_key"], json!("k-img"));
+
+        // 无键 / 空白键：不插入该字段，绝不替调用方编键。
+        let no_key = messaging_send_wire_body("text", "hi", "", None).unwrap();
+        assert!(no_key.get("idempotency_key").is_none());
+        let blank = messaging_send_wire_body("text", "hi", "", Some("   ")).unwrap();
+        assert!(blank.get("idempotency_key").is_none());
+
+        // 服务端 /send 只接受 text/image；file/voice/sticker 返回 None 走 QUIC。
+        assert!(messaging_send_wire_body("file", "x", "", Some("k")).is_none());
+        assert!(messaging_send_wire_body("voice", "x", "", Some("k")).is_none());
+    }
+
+    /// 真起一个回环 HTTP server（std::net，无外部依赖），验证 `send_message_http`
+    /// 把 `idempotency_key` 放进 POST body、打到 `/api/conv/{conv}/send` 并带鉴权头。
+    #[test]
+    fn send_message_http_posts_idempotency_key_in_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = stop.clone();
+        let server = std::thread::spawn(move || {
+            let mut recorded: Vec<(String, String)> = Vec::new();
+            while !stop_server.load(Ordering::SeqCst) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(15));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                while header_end.is_none() {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let Some(he) = header_end else { continue };
+                let head = String::from_utf8_lossy(&buf[..he]).to_string();
+                // 头名大小写不敏感：ureq 3.x 实际发小写 `content-length`。
+                let cl = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                while buf.len() < he + cl {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        Err(_) => break,
+                    }
+                }
+                let body = String::from_utf8_lossy(&buf[he..he + cl]).to_string();
+                let request_line = head.lines().next().unwrap_or("").to_string();
+                if request_line.contains("/send") {
+                    recorded.push((head.clone(), body.clone()));
+                    let resp = r#"{"msg_id":"0123456789abcdef0123456789abcdef","accepted":true}"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp.len(),
+                            resp
+                        )
+                        .as_bytes(),
+                    );
+                } else {
+                    // 回显路径会调 GET /api/me；给一个最小身份。
+                    let resp = r#"{"user_id":"u-1","name":"t"}"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp.len(),
+                            resp
+                        )
+                        .as_bytes(),
+                    );
+                }
+                let _ = stream.flush();
+            }
+            recorded
+        });
+
+        let state = AppState::new(format!("http://{addr}"));
+        state.set_auth_token("test-token");
+        let wire =
+            messaging_send_wire_body("text", "你好", "", Some("messaging.send:d-u1~u2:c1")).unwrap();
+        let reply = state.send_message_http("d-u1~u2", vec![], &wire).unwrap();
+        assert!(reply.is_some(), "2xx 必须返回 Some(reply)");
+
+        stop.store(true, Ordering::SeqCst);
+        let recorded = server.join().expect("fake server thread");
+        assert_eq!(recorded.len(), 1, "应只发出一次 POST /send");
+        let (head, body) = &recorded[0];
+        assert!(
+            head.starts_with("POST /api/conv/d-u1~u2/send"),
+            "请求行/路径错误: {head}"
+        );
+        // HTTP 头名大小写不敏感；ureq 实际按小写 `authorization` 发出。
+        let head_lc = head.to_lowercase();
+        assert!(
+            head_lc.contains("authorization: bearer test-token"),
+            "必须带鉴权头: {head}"
+        );
+        let v: Value = serde_json::from_str(body).expect("wire body 是 JSON");
+        assert_eq!(v["idempotency_key"], json!("messaging.send:d-u1~u2:c1"));
+        assert_eq!(v["text"], json!("你好"));
+        assert_eq!(v["kind"], json!("text"));
+    }
 }
 
