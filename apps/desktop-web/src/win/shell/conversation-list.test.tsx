@@ -126,4 +126,63 @@ describe("win/shell 会话列表", () => {
     window.dispatchEvent(new CustomEvent("wx:focus-search"));
     expect(document.activeElement).toBe(input);
   });
+
+  it("⑥ 过滤控件：点未读/群聊先 setFilter 再带 filter 调 messaging.conversations.list", async () => {
+    const { fake, svc } = makeSvc(() => ok({ items: [listItem] }));
+    const user = userEvent.setup();
+    renderWithService(svc, (
+      <>
+        <ChatsListHead />
+        <ChatRows />
+      </>
+    ));
+
+    await screen.findByText("测试会话");
+
+    const unread = screen.getByTestId("wx-conv-filter-unread");
+    await user.click(unread);
+    await waitFor(() => expect(svc.conversation.snapshot().filter).toBe("unread"));
+    expect(unread).toHaveAttribute("aria-pressed", "true");
+    const unreadCalls = fake.calls.filter(
+      (c) => c.action_id === "messaging.conversations.list" && (c.params as { filter?: string }).filter === "unread",
+    );
+    expect(unreadCalls).toHaveLength(1);
+    expect(unreadCalls[0].params).toMatchObject({ filter: "unread" });
+
+    const groups = screen.getByTestId("wx-conv-filter-groups");
+    await user.click(groups);
+    await waitFor(() => expect(svc.conversation.snapshot().filter).toBe("groups"));
+    expect(groups).toHaveAttribute("aria-pressed", "true");
+    expect(
+      fake.calls.some(
+        (c) => c.action_id === "messaging.conversations.list" && (c.params as { filter?: string }).filter === "groups",
+      ),
+    ).toBe(true);
+  });
+
+  it("⑦ 过滤请求失败：列表错误态展示真实错误码，不伪装成空列表", async () => {
+    const route: Route = (req) => {
+      if (req.action_id === "messaging.conversations.list") {
+        if ((req.params as { filter?: string }).filter === "unread") {
+          return fail(domainError("OFFLINE", "网络断开"));
+        }
+        return ok({ items: [listItem] });
+      }
+      return ok({});
+    };
+    const { svc } = makeSvc(route);
+    const user = userEvent.setup();
+    renderWithService(svc, (
+      <>
+        <ChatsListHead />
+        <ChatRows />
+      </>
+    ));
+
+    await screen.findByText("测试会话");
+    await user.click(screen.getByTestId("wx-conv-filter-unread"));
+
+    expect(await screen.findByTestId("wx-conv-error")).toBeInTheDocument();
+    expect(screen.getByTestId("wx-conv-error-code")).toHaveTextContent("OFFLINE");
+  });
 });
