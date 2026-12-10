@@ -4,11 +4,11 @@ import { Modal, Switch, useToast } from "../../ui";
 import { isDemoMode } from "../../demo";
 import {
   getWinCoreClient,
-  stableIdempotencyKey,
   useConversation,
   useDesktopAppService,
   type Conversation,
 } from "../../service";
+import { createWinBridgeApi, type WinGroupSettings } from "../../service/app-service";
 import { serviceErrorCode } from "../../shell/conversation-actions";
 
 const NAV = [
@@ -22,7 +22,7 @@ const NAV = [
 
 /** 真实态未接入写操作的统一说明（禁用控件 + 可见文案，不允许纯本地开关假装生效）。 */
 const UNIMPLEMENTED_NOTE =
-  "当前版本未接入（未实现）：外观、字体、语言、翻译与文件偏好等写操作尚未接入群设置，对应控件已禁用；置顶、免打扰、群名称与群成员已接真实桥。";
+  "当前版本未接入（未实现）：外观、字体、语言、翻译与文件偏好等写操作尚未接入群设置，对应控件已禁用；置顶、免打扰、群公告、入群审批、全员禁言、我的备注与添加成员已接真实桥，群改名与群二维码因服务端缺接口已禁用。";
 
 const DISABLED_TITLE = "当前版本未接入";
 
@@ -31,10 +31,10 @@ const DISABLED_TITLE = "当前版本未接入";
  *
  *  双模式纪律：
  *  - 演示态（?demo=1）：保留 Wave 1 纯本地 state + demo toast 基线，行为不变；
- *  - 真实态：只接 win/service 已暴露或桥已核实存在的 action
- *    （conversation.setPinned / setMuted、relations.group.settings.set、
- *    relations.group.members 经聊天页成员面板）；桥没有的写操作一律 disabled +
- *    “当前版本未接入”，绝不本地假装生效。 */
+ *  - 真实态：只接桥已核实存在的 action（conversation.setPinned/setMuted、
+ *    relations.group.settings.get/set、announcement.get/set、remark.set、member.add、
+ *    relations.group.members 经聊天页成员面板）；服务端缺接口的群改名/群二维码一律
+ *    disabled + 原因，绝不本地假装生效。 */
 export function GroupSettingsModal({
   open,
   onClose,
@@ -63,21 +63,52 @@ export function GroupSettingsModal({
     ? convState.items.find((row) => row.conv_id === chatId)
     : undefined;
 
-  // 真实态：群名称编辑（relations.group.settings.set 桥已实现，
-  // 见 ui/src-tauri/src/core_bridge/relations.inc act_relations_group_settings_set，
-  // 参数 { group_id, name }，fixture core 同样实现）。
-  const [renameName, setRenameName] = useState("");
-  const [renameBusy, setRenameBusy] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
+  // 真实态群设置：群公告 / 入群审批 / 全员禁言 / 我的备注 / 添加成员。
+  // 群改名服务端无路由（PUT /api/groups/{id} 未挂载），UI 禁用并说明，不发假请求。
+  const [groupSettings, setGroupSettings] = useState<WinGroupSettings | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [announcementText, setAnnouncementText] = useState("");
+  const [announcementBusy, setAnnouncementBusy] = useState(false);
+  const [announcementError, setAnnouncementError] = useState<string | null>(null);
+  const [remarkText, setRemarkText] = useState("");
+  const [remarkBusy, setRemarkBusy] = useState(false);
+  const [remarkError, setRemarkError] = useState<string | null>(null);
+  const [joinApproval, setJoinApproval] = useState(false);
+  const [allMuted, setAllMuted] = useState(false);
+  const [settingBusy, setSettingBusy] = useState(false);
+  const [addMemberId, setAddMemberId] = useState("");
+  const [addMemberBusy, setAddMemberBusy] = useState(false);
+  const [addMemberError, setAddMemberError] = useState<string | null>(null);
+  const [addMemberOk, setAddMemberOk] = useState<string | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
   const [muteBusy, setMuteBusy] = useState(false);
 
+  // 打开群设置时聚合读取（群信息 + 公告 + 全员禁言）；失败只在面板内提示，不阻断置顶/免打扰。
   useEffect(() => {
-    if (open) {
-      setRenameName(conv?.title ?? "");
-      setRenameError(null);
-    }
-  }, [open, conv?.title]);
+    if (!open || !chatId || conv?.kind !== "group") return;
+    let cancelled = false;
+    setSettingsLoading(true);
+    setSettingsError(null);
+    createWinBridgeApi(getWinCoreClient())
+      .groupSettingsGet(chatId)
+      .then((s) => {
+        if (cancelled) return;
+        setGroupSettings(s);
+        setAnnouncementText(s.announcement?.text ?? "");
+        setJoinApproval(Boolean(s.join_approval));
+        setAllMuted(Boolean(s.all_muted));
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setSettingsError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setSettingsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, chatId, conv?.kind]);
 
   const onTogglePin = async (value: boolean) => {
     if (!chatId || pinBusy) return;
@@ -104,40 +135,80 @@ export function GroupSettingsModal({
     }
   };
 
-  const onSaveGroupName = async () => {
-    const name = renameName.trim();
-    if (!chatId || !conv || renameBusy) return;
-    if (!name) {
-      setRenameError("群名称不能为空");
-      return;
-    }
-    if (name === conv.title) return;
-    setRenameBusy(true);
-    setRenameError(null);
+  const onToggleGroupSetting = async (key: "join_approval" | "all_muted", value: boolean) => {
+    if (!chatId || settingBusy) return;
+    const prev = key === "join_approval" ? joinApproval : allMuted;
+    if (key === "join_approval") setJoinApproval(value);
+    else setAllMuted(value);
+    setSettingBusy(true);
     try {
-      // 群改名未被 win/service 域门面包装，按 members.tsx 先例直接走 typed core client；
-      // 幂等键由本层按逻辑操作生成，重试复用。
-      const client = getWinCoreClient();
-      await client.call<{ group_id: string; name: string }>(
-        "relations.group.settings.set",
-        { group_id: chatId, name },
-        { idempotencyKey: stableIdempotencyKey("relations.group.settings.set", chatId, name) },
-      );
-      toast("群名称已更新");
-      // 刷新会话列表投影，让聊天页头部标题同步。
-      void svc.conversation.list().catch(() => {
-        /* 列表刷新失败不影响改名已成功的事实；下次进入会话会重新拉取。 */
-      });
+      await createWinBridgeApi(getWinCoreClient()).groupSettingsSet(chatId, { [key]: value });
+      toast("群设置已保存");
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setRenameError(message);
-      toast(`群名称修改失败：${message}`);
+      // 失败回滚开关到旧值，不假装生效。
+      if (key === "join_approval") setJoinApproval(prev);
+      else setAllMuted(prev);
+      toast(`群设置保存失败（${serviceErrorCode(e)}）`);
     } finally {
-      setRenameBusy(false);
+      setSettingBusy(false);
     }
   };
 
-  const renameUnchanged = !renameName.trim() || (conv != null && renameName.trim() === conv.title);
+  const onSaveAnnouncement = async () => {
+    if (!chatId || announcementBusy) return;
+    const text = announcementText.trim();
+    if (!text) {
+      setAnnouncementError("群公告内容不能为空");
+      return;
+    }
+    setAnnouncementBusy(true);
+    setAnnouncementError(null);
+    try {
+      await createWinBridgeApi(getWinCoreClient()).groupAnnouncementSet(chatId, text);
+      toast("群公告已保存");
+    } catch (e) {
+      setAnnouncementError(e instanceof Error ? e.message : String(e));
+      toast(`群公告保存失败（${serviceErrorCode(e)}）`);
+    } finally {
+      setAnnouncementBusy(false);
+    }
+  };
+
+  const onSaveRemark = async () => {
+    if (!chatId || remarkBusy) return;
+    setRemarkBusy(true);
+    setRemarkError(null);
+    try {
+      await createWinBridgeApi(getWinCoreClient()).groupRemarkSet(chatId, remarkText.trim());
+      toast("我的群备注已保存");
+    } catch (e) {
+      setRemarkError(e instanceof Error ? e.message : String(e));
+      toast(`群备注保存失败（${serviceErrorCode(e)}）`);
+    } finally {
+      setRemarkBusy(false);
+    }
+  };
+
+  const onAddMember = async () => {
+    if (!chatId || addMemberBusy) return;
+    const uid = addMemberId.trim();
+    if (!uid) {
+      setAddMemberError("请输入要添加的用户 ID");
+      return;
+    }
+    setAddMemberBusy(true);
+    setAddMemberError(null);
+    setAddMemberOk(null);
+    try {
+      const res = await createWinBridgeApi(getWinCoreClient()).groupMemberAdd(chatId, [uid]);
+      setAddMemberOk(`已添加 ${res.added} 名成员`);
+      setAddMemberId("");
+    } catch (e) {
+      setAddMemberError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAddMemberBusy(false);
+    }
+  };
 
   return (
     <Modal
@@ -312,25 +383,128 @@ export function GroupSettingsModal({
 
               {conv?.kind === "group" && (
                 <>
+                  <div className="wx-c2-set-title wx-c2-set-title--gap">群资料与成员</div>
+
+                  {/* 群名：服务端无改名路由（PUT /api/groups/{id} 未挂载），禁用 + 原因，不发假请求 */}
                   <div className="wx-c2-setrow">
                     <div className="wx-c2-setrow__label">
                       <div className="wx-c2-setrow__name">群聊名称</div>
                       <div className="wx-c2-setrow__desc">
-                        经 relations.group.settings.set 写真实群资料。
+                        {"服务端未提供群改名接口（PUT /api/groups/{id} 未挂载），当前版本不可修改群名称。"}
                       </div>
+                    </div>
+                    <input
+                      className="wx-c2-set-input"
+                      value={conv?.title ?? ""}
+                      aria-label="群聊名称"
+                      disabled
+                      title="服务端未提供群改名接口，当前版本不可修改"
+                      style={{
+                        width: 220,
+                        height: 30,
+                        padding: "0 10px",
+                        borderRadius: 6,
+                        border: "1px solid var(--wx-border-strong)",
+                        background: "var(--wx-bg-input-plain)",
+                        color: "var(--wx-text-primary)",
+                        fontSize: 13,
+                      }}
+                    />
+                  </div>
+
+                  {/* 群公告：relations.group.announcement.get/set（管理员权限由服务端鉴权） */}
+                  <div
+                    className="wx-c2-setrow"
+                    style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}
+                  >
+                    <div className="wx-c2-setrow__label">
+                      <div className="wx-c2-setrow__name">群公告</div>
+                      <div className="wx-c2-setrow__desc">
+                        管理员可编辑（relations.group.announcement.set）；无公告时显示为空。
+                      </div>
+                    </div>
+                    <textarea
+                      className="wx-c2-set-input"
+                      value={announcementText}
+                      aria-label="群公告"
+                      placeholder="输入群公告内容"
+                      disabled={!chatId || announcementBusy}
+                      onChange={(e) => setAnnouncementText(e.target.value)}
+                      style={{
+                        width: "100%",
+                        minHeight: 64,
+                        padding: "8px 10px",
+                        borderRadius: 6,
+                        border: "1px solid var(--wx-border-strong)",
+                        background: "var(--wx-bg-input-plain)",
+                        color: "var(--wx-text-primary)",
+                        fontSize: 13,
+                        resize: "vertical",
+                      }}
+                    />
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="wx-c2-select"
+                        disabled={!chatId || announcementBusy || !announcementText.trim()}
+                        onClick={() => void onSaveAnnouncement()}
+                      >
+                        {announcementBusy ? "保存中…" : "保存公告"}
+                      </button>
+                      {announcementError ? (
+                        <span className="wx-c2-inline-error" role="alert">
+                          {announcementError}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* 入群审批 / 全员禁言：relations.group.settings.set 真实字段 */}
+                  <div className="wx-c2-setrow">
+                    <div className="wx-c2-setrow__label">
+                      <div className="wx-c2-setrow__name">入群审批</div>
+                      <div className="wx-c2-setrow__desc">
+                        开启后新成员加入需管理员审批（approval）。
+                      </div>
+                    </div>
+                    <Switch
+                      checked={joinApproval}
+                      onChange={(v) => void onToggleGroupSetting("join_approval", v)}
+                      label="入群审批"
+                      disabled={!chatId || settingBusy || !groupSettings?.writable?.join_approval}
+                    />
+                  </div>
+                  <div className="wx-c2-setrow">
+                    <div className="wx-c2-setrow__label">
+                      <div className="wx-c2-setrow__name">全员禁言</div>
+                      <div className="wx-c2-setrow__desc">
+                        开启后仅管理员可发言（mute-all）。
+                      </div>
+                    </div>
+                    <Switch
+                      checked={allMuted}
+                      onChange={(v) => void onToggleGroupSetting("all_muted", v)}
+                      label="全员禁言"
+                      disabled={!chatId || settingBusy || !groupSettings?.writable?.all_muted}
+                    />
+                  </div>
+
+                  {/* 我的群备注：relations.group.remark.set（空串=清空） */}
+                  <div className="wx-c2-setrow">
+                    <div className="wx-c2-setrow__label">
+                      <div className="wx-c2-setrow__name">我的群备注</div>
+                      <div className="wx-c2-setrow__desc">仅自己可见；留空保存即清空。</div>
                     </div>
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       <input
                         className="wx-c2-set-input"
-                        value={renameName}
-                        aria-label="群聊名称"
-                        disabled={!chatId || renameBusy}
-                        onChange={(e) => setRenameName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void onSaveGroupName();
-                        }}
+                        value={remarkText}
+                        aria-label="我的群备注"
+                        placeholder="本群中我的备注"
+                        disabled={!chatId || remarkBusy}
+                        onChange={(e) => setRemarkText(e.target.value)}
                         style={{
-                          width: 220,
+                          width: 200,
                           height: 30,
                           padding: "0 10px",
                           borderRadius: 6,
@@ -343,19 +517,93 @@ export function GroupSettingsModal({
                       <button
                         type="button"
                         className="wx-c2-select"
-                        disabled={!chatId || renameBusy || renameUnchanged}
-                        onClick={() => void onSaveGroupName()}
+                        disabled={!chatId || remarkBusy}
+                        onClick={() => void onSaveRemark()}
                       >
-                        {renameBusy ? "保存中…" : "保存"}
+                        {remarkBusy ? "保存中…" : "保存备注"}
                       </button>
                     </div>
                   </div>
-                  {renameError && (
+                  {remarkError ? (
                     <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
-                      <span>群名称保存失败：{renameError}</span>
+                      <span>群备注保存失败：{remarkError}</span>
                     </div>
-                  )}
+                  ) : null}
 
+                  {/* 添加成员：最小可用输入（用户 ID），完整选择器待通讯录选择器接入 */}
+                  <div className="wx-c2-setrow">
+                    <div className="wx-c2-setrow__label">
+                      <div className="wx-c2-setrow__name">添加成员</div>
+                      <div className="wx-c2-setrow__desc">
+                        输入用户 ID 拉人入群（relations.group.member.add）；完整选择器待通讯录选择器接入。
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <input
+                        className="wx-c2-set-input"
+                        value={addMemberId}
+                        aria-label="添加成员用户 ID"
+                        placeholder="用户 ID"
+                        disabled={!chatId || addMemberBusy}
+                        onChange={(e) => setAddMemberId(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void onAddMember();
+                        }}
+                        style={{
+                          width: 180,
+                          height: 30,
+                          padding: "0 10px",
+                          borderRadius: 6,
+                          border: "1px solid var(--wx-border-strong)",
+                          background: "var(--wx-bg-input-plain)",
+                          color: "var(--wx-text-primary)",
+                          fontSize: 13,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="wx-c2-select"
+                        disabled={!chatId || addMemberBusy || !addMemberId.trim()}
+                        onClick={() => void onAddMember()}
+                      >
+                        {addMemberBusy ? "添加中…" : "添加"}
+                      </button>
+                    </div>
+                  </div>
+                  {addMemberError ? (
+                    <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
+                      <span>添加成员失败：{addMemberError}</span>
+                    </div>
+                  ) : null}
+                  {addMemberOk ? (
+                    <div
+                      className="wx-c2-inline-error wx-c2-inline-error--block"
+                      style={{ color: "var(--wx-brand)" }}
+                      role="status"
+                    >
+                      <span>{addMemberOk}</span>
+                    </div>
+                  ) : null}
+
+                  {/* 群二维码：服务端无来源，禁用 + 原因（桥 action 为 NOT_IMPLEMENTED） */}
+                  <div className="wx-c2-setrow">
+                    <div className="wx-c2-setrow__label">
+                      <div className="wx-c2-setrow__name">群二维码</div>
+                      <div className="wx-c2-setrow__desc">
+                        服务端暂无群二维码/载荷接口（仅有管理员邀请 token 接口），当前版本不可用。
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="wx-c2-select"
+                      disabled
+                      title="服务端未提供群二维码接口，桥返回 NOT_IMPLEMENTED"
+                    >
+                      二维码不可用
+                    </button>
+                  </div>
+
+                  {/* 群成员面板入口 */}
                   <div className="wx-c2-setrow">
                     <div className="wx-c2-setrow__label">
                       <div className="wx-c2-setrow__name">群成员</div>
@@ -373,6 +621,19 @@ export function GroupSettingsModal({
                       查看群成员
                     </button>
                   </div>
+
+                  {settingsLoading ? (
+                    <div className="wx-c2-setrow">
+                      <div className="wx-c2-setrow__label">
+                        <div className="wx-c2-setrow__desc">正在加载群设置…</div>
+                      </div>
+                    </div>
+                  ) : null}
+                  {settingsError ? (
+                    <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
+                      <span>群设置读取失败：{settingsError}</span>
+                    </div>
+                  ) : null}
                 </>
               )}
 

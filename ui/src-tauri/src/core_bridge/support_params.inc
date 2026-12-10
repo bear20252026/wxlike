@@ -110,4 +110,26 @@ fn param_path_id(value: &Value, field: &str) -> Result<String, BridgeError> {
     )))
 }
 
+/// 调用方请求里的字符串数组参数（如 `user_ids: string[]`）：
+/// 缺/不是数组/含非字符串或空白元素一律 VALIDATION，且在发 HTTP 之前拦掉。
+/// 空数组本身合法（由调用方按业务决定是否拒绝，例如拉人入群至少要一个 id）。
+fn string_array_param(value: &Value, field: &str) -> Result<Vec<String>, BridgeError> {
+    let raw = value.get(field).ok_or_else(|| missing_param(field))?;
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| BridgeError::Validation(format!("{field} 必须是字符串数组")))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| BridgeError::Validation(format!("{field} 每个元素都必须是字符串")))?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err(BridgeError::Validation(format!("{field} 不能包含空 id")));
+        }
+        out.push(trimmed.to_string());
+    }
+    Ok(out)
+}
+
 

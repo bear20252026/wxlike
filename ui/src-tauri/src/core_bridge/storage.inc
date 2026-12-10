@@ -76,38 +76,191 @@ fn act_secrets_migrate<R: tauri::Runtime>(
     Ok(json!({ "migrated": true, "os_backed": false }))
 }
 
+/// 解析应用真实数据目录：`WXLIKE_DATA_DIR` 覆盖 > 已打开本地库所在目录 > Tauri app_data_dir。
+/// 与 platform.inc 的 secrets_data_dir 同口径，但额外参考本地库父目录，
+/// 保证 storage.status/location 与 messages.db 实际位置一致。
+fn resolve_storage_data_dir<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+) -> Option<std::path::PathBuf> {
+    if let Ok(dir) = std::env::var("WXLIKE_DATA_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return Some(std::path::PathBuf::from(dir));
+        }
+    }
+    if let Ok(db_path) = with_local(state, |s| Ok(s.path().to_path_buf())) {
+        if let Some(parent) = db_path.parent() {
+            return Some(parent.to_path_buf());
+        }
+    }
+    app.path().app_data_dir().ok()
+}
+
+/// 递归统计目录占用字节；不可读条目跳过（不把权限错误伪装成失败，也不虚构 0 之外的数）。
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// 清空缓存目录内容（保留目录本身），返回 (释放字节, 被清掉的条目名)。
+/// 只删 `<data_dir>/cache` 下的东西；messages.db / outbox / drafts / secrets / keys 不碰。
+fn clear_cache_dir_contents(path: &std::path::Path) -> (u64, Vec<String>) {
+    let mut freed = 0u64;
+    let mut cleared = Vec::new();
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return (0, cleared);
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let size = if p.is_dir() {
+            dir_size_bytes(&p)
+        } else {
+            entry.metadata().map(|m| m.len()).unwrap_or(0)
+        };
+        let removed = if p.is_dir() {
+            std::fs::remove_dir_all(&p).is_ok()
+        } else {
+            std::fs::remove_file(&p).is_ok()
+        };
+        if removed {
+            freed = freed.saturating_add(size);
+            cleared.push(name);
+        }
+    }
+    (freed, cleared)
+}
+
+/// 探测目录是否可写：存在且能创建/删除一个临时探针文件。不存在返回 false（不主动建目录）。
+fn probe_dir_writable(path: &std::path::Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    let probe = path.join(format!(".wxlike-write-probe-{}", std::process::id()));
+    match std::fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn storage_cache_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("cache")
+}
+
+fn storage_media_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("media")
+}
+
+fn storage_db_path(state: &AppState) -> Option<std::path::PathBuf> {
+    with_local(state, |s| Ok(s.path().to_path_buf())).ok()
+}
+
 fn act_storage_status<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let bytes = with_local(state, |s| {
-        Ok(std::fs::metadata(s.path()).map(|m| m.len()).unwrap_or(0))
-    })
-    .unwrap_or(0);
-    // 契约第四轮「data.storage 同口径」：本仓冻结 action 目录里没有独立的
-    // `data.storage` action（前端数据存储状态走 `storage.status`，见
-    // core-contract.ts storageStatus），因此把凭据后端四态挂在 storage.status
-    // 响应的 `storage` 字段，与 secrets.status.storage 同源：
+    let db_path = storage_db_path(state);
+    let message_bytes = db_path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let data_dir = resolve_storage_data_dir(app, state);
+    let cache_dir = data_dir.as_ref().map(|p| storage_cache_dir(p));
+    let media_dir = data_dir.as_ref().map(|p| storage_media_dir(p));
+    let cache_bytes = cache_dir.as_ref().map(|p| dir_size_bytes(p)).unwrap_or(0);
+    let media_bytes = media_dir.as_ref().map(|p| dir_size_bytes(p)).unwrap_or(0);
+    let total_bytes = data_dir.as_ref().map(|p| dir_size_bytes(p)).unwrap_or(0);
+    let writable = data_dir.as_ref().map(|p| probe_dir_writable(p)).unwrap_or(false);
+    // 凭据后端四态挂在 storage.status 的 `storage` 字段，与 secrets.status.storage 同源：
     // os_keychain / file / unknown（首次成功读写前不乐观报 file）/ none。
     let backend = secrets_backend_status(app, core);
     Ok(json!({
-        "cache_bytes": 0,
-        "message_bytes": bytes,
-        "media_bytes": 0,
+        "data_dir": data_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "cache_dir": cache_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "db_path": db_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "cache_bytes": cache_bytes,
+        "media_bytes": media_bytes,
+        "message_bytes": message_bytes,
+        "total_bytes": total_bytes,
+        "writable": writable,
         "storage": backend.as_str(),
+    }))
+}
+
+/// `storage.location`：返回真实数据目录绝对路径、是否存在/可写、缓存目录与本地库路径。
+fn act_storage_location<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    _core: &CoreState,
+    _req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let db_path = storage_db_path(state);
+    let data_dir = resolve_storage_data_dir(app, state);
+    let exists = data_dir.as_ref().map(|p| p.is_dir()).unwrap_or(false);
+    let writable = data_dir.as_ref().map(|p| probe_dir_writable(p)).unwrap_or(false);
+    let cache_dir = data_dir.as_ref().map(|p| storage_cache_dir(p));
+    let message_bytes = db_path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    Ok(json!({
+        "path": data_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "exists": exists,
+        "writable": writable,
+        "cache_dir": cache_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "db_path": db_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "message_bytes": message_bytes,
     }))
 }
 
 fn act_storage_cache_clear<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    _state: &AppState,
+    state: &AppState,
     core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    Ok(json!({ "freed_bytes": 0, "kept": ["未发送 outbox", "草稿", "密钥"] }))
+    let _ = core;
+    let data_dir = resolve_storage_data_dir(app, state).ok_or_else(|| {
+        BridgeError::Other("无法解析应用数据目录，拒绝在未知路径上清理缓存".into())
+    })?;
+    let cache_dir = storage_cache_dir(&data_dir);
+    let (freed_bytes, cleared) = clear_cache_dir_contents(&cache_dir);
+    Ok(json!({
+        "freed_bytes": freed_bytes,
+        "cleared": cleared,
+        "cache_dir": cache_dir.to_string_lossy().to_string(),
+        "kept": [
+            "messages.db 本地消息库",
+            "outbox 未发送队列",
+            "drafts 草稿",
+            "secrets-file.json 凭据",
+            "keys/ 主密钥",
+        ],
+        "note": if cache_dir.is_dir() {
+            "已清空 cache/ 目录内容；消息库、未发送队列、草稿与凭据不受影响"
+        } else {
+            "cache/ 目录尚不存在，未删除任何文件"
+        },
+    }))
 }
 
 const BACKUP_FORMAT: &str = "wxlike-backup-v2";
@@ -599,16 +752,15 @@ fn act_backup_import<R: tauri::Runtime>(
     }))
 }
 
-fn act_app_info<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    _state: &AppState,
-    core: &CoreState,
-    _req: &CoreRequest,
-) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    Ok(json!({
+/// app.info 载荷：版本号直接来自编译期 `CARGO_PKG_VERSION`（Cargo.toml 包版本），
+/// 不硬编码；platform/arch/profile 来自编译目标与 debug 断言。
+fn app_info_payload() -> Value {
+    json!({
         "name": "wxlike",
         "version": env!("CARGO_PKG_VERSION"),
+        "platform": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
         "commit": option_env!("WXLIKE_GIT_SHA").unwrap_or("unknown"),
         "built_at": iso_ms(option_env!("WXLIKE_BUILD_TIME").and_then(|t| t.parse().ok()).unwrap_or(0)),
         "licenses": [
@@ -616,7 +768,82 @@ fn act_app_info<R: tauri::Runtime>(
             { "name": "tauri", "license": "MIT/Apache-2.0" },
             { "name": "quinn (QUIC)", "license": "MIT/Apache-2.0" },
         ],
+    })
+}
+
+fn act_app_info<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    _state: &AppState,
+    core: &CoreState,
+    _req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = (app, core);
+    Ok(app_info_payload())
+}
+
+/// `app.update.check`：当前没有桌面发布源，也没有 tauri-plugin-updater，
+/// 诚实返回 NOT_IMPLEMENTED（结构化错误码），不伪造 latest/available，不做静默下载安装。
+fn act_app_update_check<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = (app, state, core, req);
+    // 本仓没有配置任何发布清单 URL（无 server 侧 /api/releases、无 updater 插件），
+    // 因此 manifest 恒为 None；保留纯函数决策入口，未来接入发布源时只需传入清单。
+    update_check_manifest_decision(env!("CARGO_PKG_VERSION"), None)
+}
+
+/// 发布清单决策（纯函数，便于 tests.inc 覆盖"有清单/无清单"两条路径）。
+/// `manifest = None` 表示没有发布源：NOT_IMPLEMENTED 并写明缺什么；
+/// 有清单时比对版本，返回 `{current, latest, available, download_url}`。
+fn update_check_manifest_decision(
+    current: &str,
+    manifest: Option<&Value>,
+) -> Result<Value, BridgeError> {
+    let Some(manifest) = manifest else {
+        return Err(BridgeError::NotImpl(
+            "应用内更新不可用：1) 未集成 tauri-plugin-updater（Cargo.toml/Cargo.lock 均无此依赖，离线环境不允许新增 crate），无法做签名校验与静默下载安装；2) 服务端未提供桌面版本发布源（无 /api/releases 或版本清单接口）。需要集成 tauri-plugin-updater、配置更新签名公钥与发布清单端点后才能接真；当前不做任何下载或安装。".into(),
+        ));
+    };
+    let latest = manifest["latest"].as_str().unwrap_or_default();
+    let download_url = manifest["download_url"].as_str().unwrap_or_default();
+    if latest.is_empty() {
+        return Err(BridgeError::Other("发布清单缺少 latest 版本字段".into()));
+    }
+    let available = compare_semver(current, latest) == std::cmp::Ordering::Less;
+    Ok(json!({
+        "current": current,
+        "latest": latest,
+        "available": available,
+        "download_url": if available { download_url } else { "" },
     }))
+}
+
+/// 极简 semver 比较：按 `.`/`-`/`+` 分段取前导数字比较，非数字段按 0 处理（无新依赖）。
+fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(v: &str) -> Vec<u64> {
+        v.split(['.', '-', '+'])
+            .filter_map(|seg| {
+                seg.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse()
+                    .ok()
+            })
+            .collect()
+    }
+    let pa = parts(a);
+    let pb = parts(b);
+    for i in 0..pa.len().max(pb.len()) {
+        let x = pa.get(i).copied().unwrap_or(0);
+        let y = pb.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x.cmp(&y);
+        }
+    }
+    std::cmp::Ordering::Equal
 }
 
 // ---------------------------------------------------------------------------
