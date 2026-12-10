@@ -637,3 +637,97 @@ async fn http_forward_binds_msg_id_to_from_conv() {
         .unwrap();
     assert_eq!(page["messages"].as_array().unwrap().len(), 0, "{page}");
 }
+
+/// 同 `(conv, key)` 的 HTTP 重放：返回同一 `msg_id`、只落一条，且**实时 QUIC
+/// 扇出也不重复**（收件人连接上不会收到第二帧）。
+///
+/// `http_send_reuses_the_hub_path_and_is_idempotent` 已断言未读=1、history=1
+/// （信箱镜像层不重复）；这里补"在线扇出/通知层不重复"：重放在 handler 预提交
+/// 重放检查处直接返回（`server/src/history/handlers.rs:265-267`），根本不进
+/// `hub.submit`，因此不会二次 fanout。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_idempotent_replay_fans_out_exactly_once() {
+    let stack = start_stack(opts("idem-fanout")).await.expect("stack");
+    let base = format!("http://{}", stack.http_addr);
+    let (alice, ta) = register(&base, "alice");
+    let (bob, tb) = register(&base, "bob");
+    befriend(&base, &ta, &bob, &tb);
+    let conv = format!("d-{alice}~{bob}");
+
+    let bob_c = Client::connect(stack.quic_addr, "localhost", &tb)
+        .await
+        .expect("bob connect");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let send = |key: &str, text: &str| -> Value {
+        ureq::post(&format!("{base}/api/conv/{conv}/send"))
+            .header("Authorization", &format!("Bearer {ta}"))
+            .send_json(serde_json::json!({"text": text, "idempotency_key": key}))
+            .expect("send")
+            .body_mut()
+            .read_json()
+            .unwrap()
+    };
+
+    let first = send("k-fan", "once");
+    let first_id = first["msg_id"].as_str().unwrap().to_string();
+
+    // 等 bob 收到首条实时文本帧。
+    let mut got_first = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !got_first && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(500), bob_c.next_envelope()).await {
+            Ok(Ok(env))
+                if env.conv_id == conv
+                    && matches!(&env.body, wxlike_core::MsgBody::Text(_)) =>
+            {
+                got_first = true;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => panic!("读帧失败"),
+            Err(_) => {}
+        }
+    }
+    assert!(got_first, "bob 应收到首条扇出帧");
+
+    // 先把首条发送可能迟到的其它帧排空，避免污染重放后的观察窗口。
+    let drain_deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    while tokio::time::Instant::now() < drain_deadline {
+        match tokio::time::timeout(Duration::from_millis(120), bob_c.next_envelope()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => break,
+        }
+    }
+
+    // 同 key 同内容重放：必须返回同一 msg_id。
+    let again = send("k-fan", "once");
+    assert_eq!(again["msg_id"], first_id, "重放必须返回同一 msg_id");
+
+    // 重放后观察 1s：bob 不得再收到该会话的文本帧（不重复扇出/通知）。
+    let mut duplicate = false;
+    let settle = tokio::time::Instant::now() + Duration::from_millis(1000);
+    while tokio::time::Instant::now() < settle {
+        match tokio::time::timeout(Duration::from_millis(200), bob_c.next_envelope()).await {
+            Ok(Ok(env))
+                if env.conv_id == conv
+                    && matches!(&env.body, wxlike_core::MsgBody::Text(_)) =>
+            {
+                duplicate = true;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => break,
+            Err(_) => {}
+        }
+    }
+    assert!(!duplicate, "同 key 重放不得二次扇出到在线收件人");
+
+    assert_eq!(wait_unread(&base, &conv, &tb, 1)["unread"], 1);
+    let page: Value = ureq::get(&format!("{base}/api/history/{conv}?limit=10"))
+        .header("Authorization", &format!("Bearer {tb}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1, "{page}");
+}
