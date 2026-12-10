@@ -120,14 +120,22 @@ def select_skips_job(name: str, select: dict) -> bool:
     flags = JOB_SELECT_FLAGS.get(domain)
     if not flags:
         return False
-    # `full_tier` is an AND gate: PRs run the quick tier even when a path flag
-    # (rust/ui/ci) is true. Every other select flag in these conditions is ORed.
+    # `full_tier` is a global AND gate shared by every deep job. An explicit
+    # "false" closes the job regardless of domain flags (quick tier / docs-only).
     if "full_tier" in flags and select.get("full_tier") == "false":
         return True
-    for flag in flags:
+    # When full_tier is open ("true") or absent it does NOT by itself satisfy the
+    # job's domain OR group: the remaining flags are ORed, mirroring
+    # `(rust || ci) && full_tier`. This matters for the coarse PR gate, where
+    # full_tier=true but e.g. desktop/ui may still be false for a rust-only PR.
+    domain_flags = [flag for flag in flags if flag != "full_tier"]
+    if not domain_flags:
+        # Pure tier gate (no domain OR group): an open full_tier means run.
+        return select.get("full_tier") != "true"
+    for flag in domain_flags:
         value = select.get(flag)
         if isinstance(value, str) and value.lower() == "true":
-            return False  # 任一标志为 true → 作业本应运行，不是路径跳过
+            return False  # 任一域标志为 true → 作业本应运行，不是路径跳过
     return True
 
 

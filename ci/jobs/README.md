@@ -75,19 +75,25 @@ same module proof must be:
 
 | Event | Tier | Rust test/native matrix | Integration / E2E / packaging |
 | --- | --- | --- | --- |
-| `pull_request` | quick | `ubuntu-latest` only | skipped |
-| push to `main` | quick | `ubuntu-latest` only | skipped |
+| `pull_request` | `full`（粗粒度，`full_tier=true`） | `ubuntu-latest` + `windows-latest`（`test`/`native` 为 `fromJSON(platforms)`） | 经既有 `full_tier` AND 门打开（域标志满足时）；`desktop-package` 为静态三腿（含 macOS） |
+| push to `main` | quick | `ubuntu-latest` only | skipped（full-trigger 路径升级 full） |
 | tag, manual `workflow_dispatch`, release `workflow_call` | full | Ubuntu + Windows + macOS | runs |
 
 `select_targets.py --event-name` emits `full_tier` and the JSON `platforms`
-list; the matrix jobs consume it through `fromJSON`. Routine pushes and PRs
-prove the changed packages once on Linux; the release workflow is the
-cross-platform proof. This avoids paying for a full matrix on every merge.
+list; the matrix jobs consume it through `fromJSON`. **PR 目前走粗粒度 full**
+（r42/ci）：本机 token 无 `workflow` scope、不能改 `.github/workflows/**`，故 PR
+直接输出 `full_tier=true` 复用基线 workflow 的 full 门；`platforms` 只收窄
+`test`/`native` 两个动态矩阵。`push` 仍为 quick（PR 已验证同一棵树，合并后只做
+Linux 复验）。更精细的 `pr_tier` + 动态 `desktop_matrix` 方案（PR 仅 linux+windows
+打包、不含 macOS）存档于 `docs/patches/ci-pr-tier-proper.patch`，待 workflow scope
+到位后应用；取舍、逐 job 清单与代价见 `docs/ci-triggers.md`。
 
 Slow jobs gated to the full tier: `native`, `doc`, `wasm`, `wasm-browser`,
 `desktop`, `desktop-package`, `pg-migration`, `image`, `ingest-image`, `e2e`,
-`performance`, and `coverage`. `fmt`, `clippy`, `test`, `contract`, `audit`,
-`unwrap`, `ui`, `web-v2`, and `gate` remain on the quick path.
+`performance`, and `coverage`. Under the coarse PR gate these open whenever
+their domain flags (`rust`/`ci`/`ui`/`desktop`/`contract`) are true; `fmt`,
+`clippy`, `test`, `contract`, `audit`, `unwrap`, `ui`, `web-v2`, and `gate`
+run on their own domain conditions.
 
 `concurrency.cancel-in-progress: true` is set on `ci`, `security`, and
 `audit`: a superseded push is cancelled instead of burning a full pipeline.
