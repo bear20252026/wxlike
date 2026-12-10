@@ -5,6 +5,7 @@ import { ThemeProvider, useBreakpoint } from "./theme";
 import { ToastProvider } from "./ui";
 import { go, segments, useRoute } from "./router";
 import { invokeHost, isMac, onHostEvent, PLATFORM } from "./platform";
+import { useAuthWindowSync } from "./use-auth-window-sync";
 import { AppShell, ChatRows, ChatsListHead, ListColumn } from "./shell";
 import { ChatContent } from "./pages/chat";
 import { ContactsContent, ContactsList } from "./pages/contacts";
@@ -157,6 +158,7 @@ function Shell() {
   useEventStream();
   useAuthGate();
   useLockShortcut();
+  useAuthWindowSync();
   const auth = useAuth();
   const seg = segments(route.path);
   const top = seg[0] ?? "chats";

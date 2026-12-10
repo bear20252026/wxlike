@@ -18,7 +18,16 @@ async function invokeCmd<T = unknown>(cmd: string, args?: Record<string, unknown
   }
 }
 
-export type WinAction = "pin" | "minimize" | "maximize" | "close" | "fullscreen" | "center";
+export type WinAction =
+  | "pin"
+  | "minimize"
+  | "maximize"
+  | "close"
+  | "fullscreen"
+  | "center"
+  | "resize"
+  | "show"
+  | "restore";
 
 export async function winControl(action: WinAction, on = true): Promise<boolean> {
   if (!isTauri()) {
@@ -35,6 +44,37 @@ export async function winControl(action: WinAction, on = true): Promise<boolean>
 
 export async function winState(): Promise<{ pinned: boolean; maximized: boolean; fullscreen: boolean } | null> {
   return invokeCmd("win_state");
+}
+
+/** resize/show/restore 的回包（与 Rust win_size::apply_resize 对齐）。 */
+export interface WinResizeResult {
+  ok: boolean;
+  rejected?: boolean;
+  reason?: string;
+  changed?: boolean;
+  logical?: { width: number; height: number };
+  physical?: { width: number; height: number };
+  scale_factor?: number;
+  pinned?: boolean;
+  maximized?: boolean;
+  fullscreen?: boolean;
+  restored_from?: string | null;
+}
+
+/** 逻辑尺寸 resize（非物理像素；Rust 侧按 scale_factor 换算）。 */
+export async function winResize(width: number, height: number): Promise<WinResizeResult | null> {
+  return invokeCmd<WinResizeResult>("win_control", { action: "resize", width, height });
+}
+
+/** 显示主窗（幂等；调用方必须先完成 resize 再 show，避免先闪大窗）。 */
+export async function winShow(): Promise<boolean> {
+  const res = await invokeCmd<{ ok: boolean }>("win_control", { action: "show" });
+  return Boolean(res?.ok);
+}
+
+/** 已登录冷启动恢复：Rust 尊重上次主窗尺寸，紧凑存档回落默认主窗。 */
+export async function winRestoreStartup(): Promise<WinResizeResult | null> {
+  return invokeCmd<WinResizeResult>("win_control", { action: "restore" });
 }
 
 /**
