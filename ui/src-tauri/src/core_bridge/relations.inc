@@ -291,6 +291,8 @@ fn act_relations_group_members<R: tauri::Runtime>(
                     "user_id": m["user_id"].as_str().filter(|s| !s.is_empty()).or_else(|| m["member_id"].as_str()).unwrap_or_default().to_string(),
                     "name": m["name"].as_str().filter(|s| !s.is_empty()).or_else(|| m["member_id"].as_str()).unwrap_or_default().to_string(),
                     "role": m["role"].as_str().map(|r| json!(r)).unwrap_or_else(|| json!("member")),
+                    // 我在本群的备注（服务端 MemberRow.my_remark，groups.rs list_members）。
+                    "my_remark": m["my_remark"].as_str().unwrap_or_default().to_string(),
                     "joined_at_ms": iso_ms(m["joined_at"].as_i64().unwrap_or_default()),
                 }));
     }
@@ -310,6 +312,8 @@ fn act_relations_group_members<R: tauri::Runtime>(
     Ok(json!({
         "group_id": group_id,
         "name": info["name"].clone(),
+        "owner_uid": info["owner_uid"].clone(),
+        "visibility": info["visibility"].clone(),
         "my_role": my_role,
         "members": members,
     }))
@@ -359,39 +363,340 @@ fn act_relations_group_kick<R: tauri::Runtime>(
     Ok(json!({ "group_id": group_id, "removed": user_id }))
 }
 
+/// 一条已规划好的群设置写：字段名 + 实际打到服务端的方法/路径/请求体。
+/// 规划与执行分开，便于在 tests.inc 里对"哪些字段真支持"做纯函数单测。
+#[derive(Debug, PartialEq, Eq)]
+struct PlannedGroupWrite {
+    field: &'static str,
+    method: &'static str,
+    path: String,
+    body: Value,
+}
+
+/// 把 `relations.group.settings.set` 的入参规划成服务端真实路由的写序列。
+///
+/// 服务端 `crates/platform/src/groups.rs` 只挂了 `GET /api/groups/{id}`（读群信息），
+/// **没有** `PUT /api/groups/{id}` 改名路由；真支持的写入口在 `groups_admin.rs`：
+/// - 入群审批 `PUT /api/groups/{id}/approval` `{on}`
+/// - 全员禁言 `PUT /api/groups/{id}/mute-all` `{on}`
+/// - 群可见性 `PUT /api/groups/{id}/visibility` `{visibility}`（仅 public/private）
+/// 群名、公告、我的备注各有独立 action（announcement.set / remark.set）。
+/// 出现 `name` 时整体拒绝（不做部分写入），明确返回 NOT_IMPLEMENTED 而不是打到 405。
+fn plan_group_settings_writes(
+    group_id: &str,
+    params: &Value,
+) -> Result<Vec<PlannedGroupWrite>, BridgeError> {
+    if params.get("name").is_some() {
+        return Err(BridgeError::NotImpl(
+            "群名称修改未接入：服务端未提供群改名接口（PUT /api/groups/{group_id} 未挂载），当前版本不能修改群名".into(),
+        ));
+    }
+    let mut writes = Vec::new();
+    if let Some(v) = params.get("join_approval") {
+        let on = v
+            .as_bool()
+            .ok_or_else(|| BridgeError::Validation("join_approval 必须是布尔值".into()))?;
+        writes.push(PlannedGroupWrite {
+            field: "join_approval",
+            method: "PUT",
+            path: format!("/api/groups/{group_id}/approval"),
+            body: json!({ "on": on }),
+        });
+    }
+    if let Some(v) = params.get("all_muted") {
+        let on = v
+            .as_bool()
+            .ok_or_else(|| BridgeError::Validation("all_muted 必须是布尔值".into()))?;
+        writes.push(PlannedGroupWrite {
+            field: "all_muted",
+            method: "PUT",
+            path: format!("/api/groups/{group_id}/mute-all"),
+            body: json!({ "on": on }),
+        });
+    }
+    if let Some(v) = params.get("visibility") {
+        let vis = v
+            .as_str()
+            .ok_or_else(|| BridgeError::Validation("visibility 必须是字符串".into()))?;
+        if !matches!(vis, "public" | "private") {
+            return Err(BridgeError::Validation(
+                "visibility 只支持 public / private（服务端 set_group_visibility 口径）".into(),
+            ));
+        }
+        writes.push(PlannedGroupWrite {
+            field: "visibility",
+            method: "PUT",
+            path: format!("/api/groups/{group_id}/visibility"),
+            body: json!({ "visibility": vis }),
+        });
+    }
+    if writes.is_empty() {
+        return Err(BridgeError::Validation(
+            "没有可写的群设置字段：支持 join_approval / all_muted / visibility；群名服务端未开放修改，公告与我的备注请走独立 action".into(),
+        ));
+    }
+    Ok(writes)
+}
+
 fn act_relations_group_settings_set<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let group_id = str_param("group_id");
-    let name = str_param("name");
-    if name.is_empty() {
-        return Err(BridgeError::Validation("群名称不能为空".into()));
+    let _ = core;
+    let group_id = param_path_id(&req.params, "group_id")?;
+    let writes = plan_group_settings_writes(&group_id, &req.params)?;
+    let mut updated = Vec::new();
+    for w in &writes {
+        state
+            .http()
+            .expect_empty(w.method, &w.path, Some(&w.body))?;
+        updated.push(w.field);
     }
-    // 服务端只有公告路由有写入口；改名路由未挂载时如实报错。
-    state.http().expect_json(
+    emit_core(
+        app,
+        "group.updated",
+        &group_id,
+        json!({ "group_id": group_id, "updated": updated }),
+    );
+    Ok(json!({ "group_id": group_id, "updated": updated }))
+}
+
+/// 拉人入群：`POST /api/groups/{id}/members` `{user_ids: string[]}`（groups.rs add_members）。
+fn act_relations_group_member_add<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = (app, core);
+    let group_id = param_path_id(&req.params, "group_id")?;
+    let user_ids = string_array_param(&req.params, "user_ids")?;
+    if user_ids.is_empty() {
+        return Err(BridgeError::Validation("user_ids 至少需要一个用户 id".into()));
+    }
+    let reply = state.http().expect_json(
+        "POST",
+        &format!("/api/groups/{group_id}/members"),
+        Some(&group_member_add_body(&user_ids)),
+    )?;
+    let added = reply["added"].as_i64().unwrap_or(0);
+    emit_core(
+        app,
+        "group.members.updated",
+        &group_id,
+        json!({ "group_id": group_id, "added": added }),
+    );
+    Ok(json!({ "group_id": group_id, "added": added }))
+}
+
+fn group_member_add_body(user_ids: &[String]) -> Value {
+    json!({ "user_ids": user_ids })
+}
+
+/// 移除群成员：`DELETE /api/groups/{id}/members/{user_id}`（groups.rs remove_member）。
+/// 与 `relations.group.kick` 是同一条服务端路由的两个 action 名；处理器各自独立
+/// （catalog_drift 的共享处理器白名单只登记一个 fn 服务多条臂的情况）。
+fn act_relations_group_member_remove<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = core;
+    let group_id = param_path_id(&req.params, "group_id")?;
+    let user_id = param_path_id(&req.params, "user_id")?;
+    state.http().expect_empty(
+        "DELETE",
+        &format!("/api/groups/{group_id}/members/{user_id}"),
+        None,
+    )?;
+    emit_core(
+        app,
+        "group.members.updated",
+        &group_id,
+        json!({ "group_id": group_id, "removed": user_id }),
+    );
+    Ok(json!({ "group_id": group_id, "removed": user_id }))
+}
+
+/// 读群公告：`GET /api/groups/{id}/announcement`；服务端无公告时回 404，
+/// 这里投影成 `exists:false` 的空公告而不是报错（UI 据此显示空编辑框）。
+fn act_relations_group_announcement_get<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = (app, core);
+    let group_id = param_path_id(&req.params, "group_id")?;
+    let (status, value) = state
+        .http()
+        .json("GET", &format!("/api/groups/{group_id}/announcement"), None)?;
+    if status == 404 {
+        return Ok(group_announcement_payload(&group_id, None));
+    }
+    if status >= 400 {
+        return Err(BridgeError::Other(format!(
+            "读取群公告失败（HTTP {status}）"
+        )));
+    }
+    Ok(group_announcement_payload(&group_id, Some(&value)))
+}
+
+fn group_announcement_payload(group_id: &str, value: Option<&Value>) -> Value {
+    match value {
+        None => json!({
+            "group_id": group_id,
+            "exists": false,
+            "text": null,
+            "media_id": null,
+            "updated_at_ms": null,
+        }),
+        Some(v) => json!({
+            "group_id": group_id,
+            "exists": true,
+            "text": v["text"].as_str().unwrap_or_default(),
+            "media_id": v["media_id"].as_str().unwrap_or_default(),
+            "updated_at_ms": iso_ms(v["updated_at"].as_i64().unwrap_or_default()),
+        }),
+    }
+}
+
+/// 写群公告：`PUT /api/groups/{id}/announcement` `{text, media_id}`（管理员权限，服务端鉴权）。
+fn act_relations_group_announcement_set<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = core;
+    let group_id = param_path_id(&req.params, "group_id")?;
+    let text = param_str(&req.params, "text")?;
+    let media_id = opt_str(&req.params, "media_id")?;
+    state.http().expect_empty(
         "PUT",
-        &format!("/api/groups/{group_id}"),
-        Some(&json!({ "name": name })),
+        &format!("/api/groups/{group_id}/announcement"),
+        Some(&json!({ "text": text, "media_id": media_id })),
     )?;
     emit_core(
         app,
         "group.updated",
         &group_id,
-        json!({ "group_id": group_id, "name": name }),
+        json!({ "group_id": group_id, "announcement": true }),
     );
-    Ok(json!({ "group_id": group_id, "name": name }))
+    Ok(json!({ "group_id": group_id, "text": text, "updated": true }))
+}
+
+/// 我在本群的备注：`PUT /api/groups/{id}/remark-mine` `{remark}`（groups.rs remark_mine）。
+/// 允许空串（清空备注），故用 opt_str 而非 param_str。
+fn act_relations_group_remark_set<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = (app, core);
+    let group_id = param_path_id(&req.params, "group_id")?;
+    let remark = opt_str(&req.params, "remark")?;
+    state.http().expect_empty(
+        "PUT",
+        &format!("/api/groups/{group_id}/remark-mine"),
+        Some(&json!({ "remark": remark })),
+    )?;
+    Ok(json!({ "group_id": group_id, "remark": remark }))
+}
+
+/// 群二维码：服务端没有二维码/二维码载荷接口（只有管理员可用的邀请 token 接口
+/// `POST /api/groups/{id}/invites`，返回 token/过期时间，不含图片），如实 NOT_IMPLEMENTED。
+fn act_relations_group_qr_get<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = (app, state, core, req);
+    Err(group_qr_not_implemented())
+}
+
+fn group_qr_not_implemented() -> BridgeError {
+    BridgeError::NotImpl(
+        "群二维码暂不可用：服务端没有群二维码/二维码载荷接口（仅有管理员可用的 POST /api/groups/{group_id}/invites 邀请 token 接口，且不返回二维码图片）；需要服务端补二维码内容接口，或由前端基于邀请 token 生成二维码后再接入".into(),
+    )
+}
+
+/// 群设置聚合读：群信息（GET /api/groups/{id}）+ 公告（404 容忍）+ 全员禁言（GET mute-all）。
+/// 入群审批服务端只有 PUT 没有 GET，`join_approval` 如实给 null，不臆造当前值。
+fn act_relations_group_settings_get<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let _ = (app, core);
+    let group_id = param_path_id(&req.params, "group_id")?;
+    let info = state
+        .http()
+        .expect_json("GET", &format!("/api/groups/{group_id}"), None)?;
+    let announcement = match state
+        .http()
+        .json("GET", &format!("/api/groups/{group_id}/announcement"), None)
+    {
+        Ok((200, v)) => Some(group_announcement_payload(&group_id, Some(&v))),
+        Ok((404, _)) => None,
+        // 其余状态（4xx/5xx/意外 2xx/3xx）一律按读取失败处理，不臆造空公告。
+        Ok((status, _)) => {
+            return Err(BridgeError::Other(format!("读取群公告失败（HTTP {status}）")))
+        }
+        Err(e) => return Err(BridgeError::Other(e)),
+    };
+    let all_muted = match state
+        .http()
+        .json("GET", &format!("/api/groups/{group_id}/mute-all"), None)
+    {
+        Ok((200, v)) => Some(v["all_muted"].as_bool().unwrap_or(false)),
+        Ok((404, _)) => None,
+        Ok((status, _)) => {
+            return Err(BridgeError::Other(format!("读取全员禁言状态失败（HTTP {status}）")))
+        }
+        Err(e) => return Err(BridgeError::Other(e)),
+    };
+    Ok(group_settings_get_payload(
+        &group_id,
+        &info,
+        announcement,
+        all_muted,
+    ))
+}
+
+fn group_settings_get_payload(
+    group_id: &str,
+    info: &Value,
+    announcement: Option<Value>,
+    all_muted: Option<bool>,
+) -> Value {
+    json!({
+        "group_id": group_id,
+        "name": info["name"].as_str().unwrap_or_default(),
+        "owner_uid": info["owner_uid"].as_str().unwrap_or_default(),
+        "my_role": info["my_role"].as_str().unwrap_or("member"),
+        "visibility": info["visibility"].as_str().unwrap_or(""),
+        "dissolved": info["dissolved"].as_bool().unwrap_or(false),
+        "announcement": announcement,
+        "all_muted": all_muted,
+        // 服务端无 GET approval 读接口（只有 PUT），null + readable=false 明示不可读。
+        "join_approval": Value::Null,
+        "join_approval_readable": false,
+        "writable": {
+            "announcement": true,
+            "join_approval": true,
+            "all_muted": true,
+            "visibility": true,
+            "remark": true,
+            "name": false,
+        },
+    })
 }
 
 fn remark_of(state: &AppState, user_id: &str) -> Option<String> {
