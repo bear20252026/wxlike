@@ -19,8 +19,10 @@ import { FavIcon } from "./favorites-icons";
 import {
   addFavoriteNote,
   filterFavoritesByCategory,
+  getFavorite,
   listFavorites,
   removeFavorite,
+  updateFavoriteLabel,
   type FavoriteRecord,
 } from "./favorites-api";
 import { InlineError, SecondaryEmpty, SecondaryError, SecondaryLoading } from "../discover/secondary-ui";
@@ -101,7 +103,12 @@ function useFavoriteList() {
     [items],
   );
 
-  return { items, loading, error, removingId, load, remove };
+  /** 编辑保存成功后就地更新列表卡片（标题/摘要），不重新拉全量。 */
+  const updateItem = useCallback((id: string, patch: Partial<FavoriteRecord>) => {
+    setItems((cur) => cur.map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  }, []);
+
+  return { items, loading, error, removingId, load, remove, updateItem };
 }
 
 /* ---------------- 收藏卡片 ---------------- */
@@ -164,6 +171,193 @@ function RealFavCard({
   );
 }
 
+/* ---------------- 收藏详情（favorite.one 真实详情 + favorite.update 编辑） ---------------- */
+
+function FavoriteDetailModal({
+  item,
+  onClose,
+  onUpdated,
+}: {
+  item: FavoriteRecord;
+  onClose: () => void;
+  onUpdated: (next: FavoriteRecord) => void;
+}) {
+  const toast = useToast();
+  const svc = useDesktopAppService();
+  const [detail, setDetail] = useState<FavoriteRecord | null>(item);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<ServiceError | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [labelDraft, setLabelDraft] = useState(item.title);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<ServiceError | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const d = await getFavorite(item.id);
+      setDetail(d);
+      setLabelDraft(d.title);
+    } catch (e) {
+      setLoadError(toServiceError(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [item.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const startEdit = () => {
+    setLabelDraft(detail?.title ?? item.title);
+    setSaveError(null);
+    setEditing(true);
+  };
+
+  const saveLabel = async () => {
+    const label = labelDraft.trim();
+    if (!label) {
+      setSaveError(
+        new ServiceError({ code: "VALIDATION", message: "收藏名称不能为空", actionId: "favorite.update", requestId: "local" }),
+      );
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await updateFavoriteLabel(item.id, label);
+      setDetail(updated);
+      setEditing(false);
+      onUpdated(updated);
+      toast("收藏已更新");
+    } catch (e) {
+      const se = toServiceError(e);
+      setSaveError(se);
+      toast(`保存失败：${se.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openConversation = () => {
+    const convId = detail?.sourceConv || item.convId;
+    if (!convId) {
+      toast("该收藏未关联可跳转的会话");
+      return;
+    }
+    svc.conversation.select(convId);
+    go(`/chats/${convId}`);
+  };
+
+  const shown = detail ?? item;
+  const canOpenConv = Boolean(detail?.sourceConv || item.convId);
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="收藏详情"
+      width={500}
+      footer={
+        <>
+          <Btn onClick={onClose} disabled={saving}>
+            关闭
+          </Btn>
+          {editing ? (
+            <Btn variant="primary" onClick={() => void saveLabel()} disabled={saving}>
+              {saving ? "保存中…" : "保存"}
+            </Btn>
+          ) : (
+            <Btn variant="primary" onClick={startEdit}>
+              编辑名称/备注
+            </Btn>
+          )}
+        </>
+      }
+    >
+      {loading ? (
+        <SecondaryLoading text="正在加载收藏详情…" />
+      ) : loadError ? (
+        <SecondaryError error={loadError} onRetry={() => void load()} />
+      ) : (
+        <div className="fav-detail">
+          {shown.revoked ? (
+            <div className="fav-detail__revoked" role="status">
+              该收藏的源内容已被删除或撤权，正文不可见。
+            </div>
+          ) : null}
+
+          {editing ? (
+            <div className="fav-detail__edit">
+              <label className="fav-detail__label" htmlFor="fav-label-input">
+                收藏名称 / 备注
+              </label>
+              <input
+                id="fav-label-input"
+                className="wx-input"
+                value={labelDraft}
+                maxLength={120}
+                onChange={(e) => setLabelDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void saveLabel();
+                }}
+              />
+              {saveError ? (
+                <div className="fav-detail__error" role="alert">
+                  保存失败：{saveError.message}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="fav-detail__title">{shown.title}</div>
+          )}
+
+          <div className="fav-detail__meta">
+            {shown.sourceKind ? <span>{shown.sourceKind}</span> : null}
+            {shown.sender ? <span>来自：{shown.sender}</span> : null}
+            <span>{shown.time}</span>
+          </div>
+
+          {shown.text ? (
+            <div className="fav-detail__text">{shown.text}</div>
+          ) : !shown.revoked ? (
+            <div className="fav-detail__text fav-detail__text--empty">（该收藏没有文本快照）</div>
+          ) : null}
+
+          {shown.url ? (
+            <div className="fav-detail__url">
+              <span className="fav-detail__url-text">{shown.url}</span>
+              <button
+                type="button"
+                className="wx-btn wx-btn--sm"
+                disabled
+                title="当前桌面版本暂不支持直接打开外部链接"
+              >
+                外部链接暂不支持打开
+              </button>
+            </div>
+          ) : null}
+
+          <div className="fav-detail__actions">
+            <button
+              type="button"
+              className="wx-btn wx-btn--sm"
+              onClick={openConversation}
+              disabled={!canOpenConv}
+              title={canOpenConv ? "打开关联会话" : "该收藏未关联会话"}
+            >
+              <Icon name="chat" size={14} />
+              打开关联会话
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 /* ---------------- 右侧分类内容（真实态） ---------------- */
 export function RealFavoritesCategory({ id }: { id?: string }) {
   const { bp } = useBreakpoint();
@@ -171,28 +365,16 @@ export function RealFavoritesCategory({ id }: { id?: string }) {
   const active = id ?? "all";
   const title = FAV_CATEGORY_TITLE[active] ?? "收藏";
   const toast = useToast();
-  const svc = useDesktopAppService();
-  const { items, loading, error, removingId, load, remove } = useFavoriteList();
+  const { items, loading, error, removingId, load, remove, updateItem } = useFavoriteList();
   const [mutationError, setMutationError] = useState<ServiceError | null>(null);
+  const [activeItem, setActiveItem] = useState<FavoriteRecord | null>(null);
 
   const visible = filterFavoritesByCategory(items, active);
 
-  const openItem = useCallback(
-    (item: FavoriteRecord) => {
-      if (item.convId) {
-        // 有会话 id：先选中会话（本地 UI 态），再跳转对应会话/消息。
-        svc.conversation.select(item.convId);
-        go(`/chats/${item.convId}`);
-        return;
-      }
-      if (item.url) {
-        toast("该收藏为外部链接，当前桌面版本暂不支持直接打开");
-        return;
-      }
-      toast("该收藏暂未关联可跳转的会话或消息");
-    },
-    [svc, toast],
-  );
+  // 点收藏项一律打开 favorite.one 真实详情；会话跳转放在详情弹窗内。
+  const openItem = useCallback((item: FavoriteRecord) => {
+    setActiveItem(item);
+  }, []);
 
   const onRemove = useCallback(
     async (item: FavoriteRecord) => {
@@ -242,6 +424,17 @@ export function RealFavoritesCategory({ id }: { id?: string }) {
         )}
         <InlineError error={mutationError} />
       </div>
+
+      {activeItem ? (
+        <FavoriteDetailModal
+          item={activeItem}
+          onClose={() => setActiveItem(null)}
+          onUpdated={(next) => {
+            updateItem(next.id, next);
+            setActiveItem(next);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
