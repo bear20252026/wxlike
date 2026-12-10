@@ -48,7 +48,8 @@ export function LockScreen({ account }: { account: AuthState["account"] }) {
 
   return (
     <div className="wx-lgr-lock" role="dialog" aria-modal="true" aria-label="会话已锁定">
-      <div className="wx-lgr-lock__card">
+      <div className="wx-lgr-drag" data-tauri-drag-region aria-hidden="true" />
+      <div className="wx-lgr-lock__card" data-tauri-drag-region="false">
         <Avatar name={account?.name ?? "用户"} size={56} round />
         <div className="wx-lgr-lock__name" title={account?.name}>
           {account?.name ?? "已锁定"}

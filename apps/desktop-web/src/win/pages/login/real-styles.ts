@@ -4,7 +4,10 @@
  * 本文件的 class 一律 `wx-lgr-` 前缀，避免污染演示基线。
  */
 export const REAL_LOGIN_CSS = `
-.wx-lgr-root{height:100vh;display:flex;align-items:center;justify-content:center;background:var(--wx-bg-app);padding:24px;box-sizing:border-box;}
+.wx-lgr-root{position:relative;height:100vh;display:flex;align-items:center;justify-content:center;background:var(--wx-bg-app);padding:24px;box-sizing:border-box;}
+/* 紧凑登录窗顶部可拖拽条（Windows decorations:false 无原生标题栏）；macOS 加高避让 traffic lights。 */
+.wx-lgr-drag{position:absolute;top:0;left:0;right:0;height:34px;z-index:1;}
+:root[data-wx-platform="macos"] .wx-lgr-drag{height:44px;}
 .wx-lgr-card{position:relative;width:380px;max-width:100%;background:var(--wx-bg-card);border:1px solid var(--wx-border-divider);border-radius:12px;box-shadow:var(--wx-shadow-modal);padding:26px 28px 22px;display:flex;flex-direction:column;align-items:center;box-sizing:border-box;}
 .wx-lgr-title{font-size:20px;font-weight:600;margin:16px 0 6px;color:var(--wx-text-primary);}
 .wx-lgr-title--brand{color:var(--wx-brand);}
