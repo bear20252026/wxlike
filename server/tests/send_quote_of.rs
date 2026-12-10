@@ -620,8 +620,8 @@ async fn same_key_with_different_quote_of_is_409() {
     );
     // 稳定冲突文案：客户端据此区分"同键异参"与普通 409，不能只靠状态码。
     assert!(
-        body.as_str().map_or(false, |m| m
-            .contains("idempotency key reused with different parameters")),
+        body.as_str()
+            .is_some_and(|m| m.contains("idempotency key reused with different parameters")),
         "冲突响应必须复用稳定文案 idempotency key reused with different parameters：{body}"
     );
 

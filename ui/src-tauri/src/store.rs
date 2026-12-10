@@ -89,6 +89,10 @@ impl LocalStore {
                 sent_at_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (conv_id, seq, msg_id)
             );
+            -- 同一 (conv_id, msg_id) 的去重查找索引：主键含 seq，无法按 msg_id 高效判重。
+            -- 用非唯一索引：老库若已存在历史重复行，CREATE INDEX 不会失败（去重在 append 内做）。
+            CREATE INDEX IF NOT EXISTS idx_local_messages_conv_msg
+                ON local_messages(conv_id, msg_id);
             -- 会话 TTL 与开关：重启后离线也能继续按期限清理
             CREATE TABLE IF NOT EXISTS secret_ttls (
                 conv_id TEXT PRIMARY KEY,
@@ -485,7 +489,24 @@ impl LocalStore {
         let quote_of = payload["quote_of"].as_str().map(str::to_string);
         let payload_json = payload.get("payload").map(|p| p.to_string());
         let sent_at_ms = payload["sent_at_ms"].as_i64().unwrap_or(0);
-        self.lock().execute(
+        let conn = self.lock();
+        // 写入侧按 (conv_id, msg_id) 去重：HTTP 发送成功先写本地回显（seq 取本地
+        // next_seq），随后 messages.page 的 merge_server_history 又把同一条服务端
+        // 历史行 append 进来（seq 是服务端序号）；旧主键 (conv_id, seq, msg_id)
+        // 因 seq 不同挡不住，会落成两行同 msg_id。同一把锁内先查后插，已存在即跳过
+        // （保留先到的本地回显）。SQL 里 `msg_id <> ''` 让空 msg_id（旧库/纯本地
+        // 乐观行）不参与判重，避免在 Rust 侧再叠一个分支。
+        let already = conn
+            .query_row(
+                "SELECT 1 FROM local_messages WHERE conv_id = ?1 AND msg_id = ?2 AND msg_id <> '' LIMIT 1",
+                rusqlite::params![conv_id, msg_id],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if already {
+            return Ok(());
+        }
+        conn.execute(
             "INSERT OR IGNORE INTO local_messages
              (conv_id, seq, msg_id, sender, kind, text, media_id, payload, quote_of, sent_at_ms)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
