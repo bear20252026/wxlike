@@ -279,6 +279,10 @@ async fn send_without_quote_of_is_unchanged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "quote_of=\"\" 该当没带：{empty}");
+    assert_ne!(
+        first["msg_id"], empty["msg_id"],
+        "不同 idempotency_key 必须派生不同 msg_id（防止过度去重）"
+    );
 
     let (status, again) = post_send(
         &app,
@@ -613,6 +617,12 @@ async fn same_key_with_different_quote_of_is_409() {
         status,
         StatusCode::CONFLICT,
         "同键换引用必须 409，不是静默吞掉：{body}"
+    );
+    // 稳定冲突文案：客户端据此区分"同键异参"与普通 409，不能只靠状态码。
+    assert!(
+        body.as_str()
+            .map_or(false, |m| m.contains("idempotency key reused with different parameters")),
+        "冲突响应必须复用稳定文案 idempotency key reused with different parameters：{body}"
     );
 
     // 同键 + 换正文（引用不变）→ 同样 409
