@@ -678,8 +678,7 @@ async fn http_idempotent_replay_fans_out_exactly_once() {
     while !got_first && tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_millis(500), bob_c.next_envelope()).await {
             Ok(Ok(env))
-                if env.conv_id == conv
-                    && matches!(&env.body, wxlike_core::MsgBody::Text(_)) =>
+                if env.conv_id == conv && matches!(&env.body, wxlike_core::MsgBody::Text(_)) =>
             {
                 got_first = true;
             }
@@ -709,8 +708,7 @@ async fn http_idempotent_replay_fans_out_exactly_once() {
     while tokio::time::Instant::now() < settle {
         match tokio::time::timeout(Duration::from_millis(200), bob_c.next_envelope()).await {
             Ok(Ok(env))
-                if env.conv_id == conv
-                    && matches!(&env.body, wxlike_core::MsgBody::Text(_)) =>
+                if env.conv_id == conv && matches!(&env.body, wxlike_core::MsgBody::Text(_)) =>
             {
                 duplicate = true;
             }
