@@ -1,7 +1,7 @@
 # WxLike 桌面端 0.4.2 变更与阻塞说明（r42/docs）
 
-> 面向主控 / 验收 / 后续合并者。本文只陈述当前工作树（`r42/docs`，起点 `4c61355`）可复核的事实；
-> **未 push、未合并 main**。凡标注 `TBD` 的 SHA 由合并者在合并后回填。
+> 面向主控 / 验收 / 后续合并者。本文陈述 `r42/docs`（起点 `4c61355`）的变更，已随 PR **#477** squash 合并进 main
+> （squash commit `5721162ee9ac082f437ca0528868ae3e70f47ac0`，tag `v0.4.2` → `5721162`）；`legacy-ui-final`（→`7e0ec8f`）也已推送 origin。
 > 本文不写"已全部完成"：未做、被阻塞、代码自相矛盾之处均在第 6、9 节如实列出。
 
 ## 1. 版本与提交概览
@@ -11,11 +11,11 @@
 | 发布版本 | **0.4.2**（四源一致，见下） |
 | 基线 main | `7e0ec8f`（0.4.1） |
 | 集成分支 `r42/int` 起点 | `4c61355`（合并 r42/ui + r42/ci + r42/idem + r42/a1 + r42/a2 + r42/a3 + r42/a4，`7e0ec8f..4c61355` 共 25 个提交） |
-| 本分支 | `r42/docs`（未 push） |
+| 本分支 | `r42/docs`（已随 PR #477 squash 合并进 main；本地分支由主控推送并开 PR） |
 | 版本 bump 提交 | `b51af66` `chore(release): bump version to 0.4.2`（已落本地） |
-| 矩阵重盘提交 | `TBD`（`docs/win-action-matrix.md` + `docs/win-real-demo-inventory.md`） |
-| 本发布说明提交 | `TBD`（`docs/release-0.4.2.md`） |
-| 合并回 main 的最终 merge SHA | `TBD`（合并后回填） |
+| 矩阵重盘提交 | `7dc2682`（`docs/win-action-matrix.md` + `docs/win-real-demo-inventory.md`） |
+| 发布说明提交 | `22287e1`（`docs/release-0.4.2.md`） |
+| 合并回 main 的 squash commit | `5721162`（完整 `5721162ee9ac082f437ca0528868ae3e70f47ac0`，PR #477；tag `v0.4.2` → `5721162`） |
 
 **版本四源（已全部改为 0.4.2，守卫 `ci/jobs/tests/test_release_version.py` 通过）**：
 
@@ -151,6 +151,16 @@ git checkout legacy-ui-final -- apps/desktop-web/src/app.tsx apps/desktop-web/sr
   - `docs/patches/ci-pr-tier-proper.patch`：精细 PR tier（PR 只跑 linux+windows 打包、不跑 macos）的正规方案。
 - **权威说明**：`docs/ci-triggers.md`。
 
+### 5.1 门禁第一轮抓到的三个真问题（PR #477，run `48473668748`）
+
+第一轮 PR gate（run `48473668748`）红了 3 项，均在合并前修复，**未改测试断言**：
+
+1. **`audit`（quality metrics）**：`app_state/messaging.rs` 410→473 行、超 +55 容差。修复提交 `48d958e`：把 HTTP 发送体拆到 `messaging_http.rs`，控制单文件体量。
+2. **`clippy`**：`send_quote_of.rs` 中 `map_or(false, ..)` 写法触发 lint。修复提交 `63e12df`：改为 `is_some_and(..)`。
+3. **`desktop`（E2E 真 bug）**：`idempotent_resend_of_send_produces_exactly_one_message` 抓到同一 `msg_id` 出现双行（写入侧判重缺失）。修复提交 `b7733a8`：写入侧按 `(conv_id, msg_id)` 判重并补 `next_seq()` 序号；**未改该 E2E 测试断言**，由实现修复使断言通过。
+
+修复后 PR gate run `48528526275` **一次全绿**：30 success / 0 failed（`android`、`flutter`、`ios` 按设计 skipped）；`desktop-package` 三腿 `linux` / `windows` / `macos-aarch64` 全部 success，并安装了 0.4.2 产物。合并后 main full gate run `48533244623` 在回填时仍在跑（结果以该 run 为准，本文不预设其结论）。
+
 ## 6. 外部阻塞（非本分支代码可独立解决）
 
 1. **Apple 证书 / 公证**：macOS 签名证书与 notarization 凭据缺失，无法产出可分发的签名 .app。
@@ -192,7 +202,14 @@ git checkout legacy-ui-final -- apps/desktop-web/src/app.tsx apps/desktop-web/sr
 
 - **按任务要求未跑** `vitest` 全量、**未跑 cargo**（机器上另有集成验证在跑，全机只允许一个 cargo）。
 - `npm run build` 产生的 `dist/` 与生成的 `lock-policy.ts` 均被 gitignore，未进入提交；所有改动只留在本 worktree。
-- 未 `git push`。
+- 该文档-only 验证会话的提交当时仅落在本地（后续由主控推送并经 PR #477 合并）。
+
+**合并前最终集成验证（PR #477 主控侧，回填时汇总；与上面文档-only worktree 会话互补）**：
+
+- 整 crate `cargo test`：22 个测试域 **151 passed / 0 failed / 1 ignored**；`cargo test --lib` 47 passed。
+- 服务端：`mailbox_mirror` 14 passed、`send_quote_of` 9 passed。
+- 前端 vitest：26 个文件 / 264 用例通过；`tsc` / `build` / `check:host` / `eslint`（0 error）全绿。
+- CI Python：218 OK（skipped=2）；quality-gate 通过。
 
 ## 9. 发现但本轮未改的矛盾点（如实列出）
 
@@ -207,5 +224,5 @@ git checkout legacy-ui-final -- apps/desktop-web/src/app.tsx apps/desktop-web/sr
 
 ---
 
-> 合并后待办（不在本分支范围）：回填第 1 节 `TBD` SHA；在有 workflow scope 后应用 `docs/patches/` 两个补丁；
-> 补齐第 6 节外部证书/运行环境与服务端 official/群改名/二维码/更新源；决定是否统一 `Cargo.toml` 版本口径。
+> 合并后待办：第 1 节占位 SHA 已随 PR #477 合并回填（见上）；剩余仅在有 workflow scope 后应用 `docs/patches/` 两个补丁。
+> 第 6 节外部证书/运行环境与服务端 official/群改名/二维码/更新源、第 9 节 `Cargo.toml` 版本口径等仍为已知遗留，不在本次回填范围。
