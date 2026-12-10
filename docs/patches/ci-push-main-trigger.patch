@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index bd85de8..5198cb0 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -3,6 +3,8 @@ name: ci
+ # 需要复验 main 时用 workflow_dispatch。
+ 'on':
+   pull_request: null
++  push:
++    branches: [main]
+   workflow_dispatch: null
+   workflow_call: null
+ permissions:

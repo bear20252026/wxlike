@@ -67,10 +67,20 @@ class PathSelectionTest(unittest.TestCase):
                 path,
             )
 
-    def test_pr_tier_is_linux_only(self):
+    def test_pr_tier_is_coarse_full_with_two_platforms(self):
+        # 粗粒度 PR 门禁（r42/ci）：本机 token 无 workflow scope，不能改
+        # .github/workflows/**，故 PR 直接 full_tier=true 复用基线 full 门；
+        # platforms 收窄到 ubuntu+windows（test/native 是 fromJSON 动态矩阵）。
         tier, platforms = select_targets.tier_for("pull_request")
-        self.assertEqual(tier, "quick")
-        self.assertEqual(platforms, ["ubuntu-latest"])
+        self.assertEqual(tier, "full")
+        self.assertEqual(platforms, ["ubuntu-latest", "windows-latest"])
+        result = select_targets.apply_tier(
+            select_targets.classify(["crates/features/media/src/lib.rs"], self.policy),
+            "pull_request",
+        )
+        self.assertEqual(result["tier"], "full")
+        self.assertEqual(str(result["tier"] == "full").lower(), "true")
+        self.assertEqual(result["platforms"], ["ubuntu-latest", "windows-latest"])
 
     def test_main_push_is_quick_but_release_is_full(self):
         tier, platforms = select_targets.tier_for("push")
@@ -93,13 +103,14 @@ class PathSelectionTest(unittest.TestCase):
             ["ubuntu-latest", "windows-latest", "macos-latest"],
         )
 
-    def test_leaf_change_keeps_pr_on_quick_tier(self):
+    def test_leaf_change_pr_uses_coarse_full_tier(self):
         result = select_targets.classify(
             ["crates/features/media/src/lib.rs"], self.policy
         )
         result = select_targets.apply_tier(result, "pull_request")
-        self.assertEqual(result["tier"], "quick")
-        self.assertEqual(result["platforms"], ["ubuntu-latest"])
+        # 粗粒度方案下 PR 不再是 quick：full_tier=true 打开既有 full 门。
+        self.assertEqual(result["tier"], "full")
+        self.assertEqual(result["platforms"], ["ubuntu-latest", "windows-latest"])
 
     def test_contract_change_forces_full_matrix(self):
         result = select_targets.classify(["contracts/proto/seed.csv"], self.policy)
@@ -223,7 +234,7 @@ class WorkspaceImpactTest(unittest.TestCase):
         new = old.replace('checksum = "aaaa"', 'checksum = "bbbb"')
         self.assertFalse(workspace_impact.only_local_lock_packages_changed(old, new))
 
-    def test_local_workspace_change_keeps_pr_quick(self):
+    def test_local_workspace_change_pr_uses_coarse_full_tier(self):
         result = select_targets.classify(
             [
                 "Cargo.toml",
@@ -238,7 +249,10 @@ class WorkspaceImpactTest(unittest.TestCase):
         result = select_targets.apply_tier(result, "pull_request")
         self.assertFalse(result["full"])
         self.assertFalse(result["workspace_full"])
-        self.assertEqual(result["tier"], "quick")
+        # 分类仍是 local workspace-only（不触发 full-trigger 升级），但 PR 事件
+        # 默认走 coarse full（full_tier=true），platforms 收窄到 ubuntu+windows。
+        self.assertEqual(result["tier"], "full")
+        self.assertEqual(result["platforms"], ["ubuntu-latest", "windows-latest"])
         self.assertEqual(
             result["packages"],
             ["crates/net/Cargo.toml", "crates/wire/Cargo.toml"],
@@ -338,6 +352,68 @@ class CiWorkflowTriggerTest(unittest.TestCase):
             self.assertIn(event, on)
         self.assertNotIn("push", on, "ci.yml must not rerun on the post-merge tree")
         self.assertNotIn("schedule", on)
+
+
+class PrCoarseWorkflowFieldRegressionTest(unittest.TestCase):
+    """粗粒度 PR 方案只改 select_targets.py，不得依赖 workflow 新字段。
+
+    本机 token 无 ``workflow`` scope，``.github/workflows/**`` 推不上去；PR 门禁靠
+    既有 ``full_tier`` 输出复用基线 workflow 的 ``if``。本测试解析 live workflow
+    的 job ``if``，断言引用的 select 输出都在基线输出集合内，且不含 ``pr_tier`` /
+    ``desktop_matrix`` 这类“必须改 workflow 才能消费”的新标志，防止以后有人悄悄
+    往 workflow 加字段却没在 select_targets 输出（那样分支同样推不上去）。
+    """
+
+    BASELINE_SELECT_OUTPUTS = {
+        "rust",
+        "contract",
+        "ui",
+        "mobile",
+        "desktop",
+        "ci",
+        "full",
+        "full_tier",
+        "platforms",
+        "packages",
+        "workspace_full",
+        "reason",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = yaml.safe_load(
+            (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        )
+
+    def test_live_workflow_ifs_only_reference_existing_select_outputs(self):
+        referenced = set()
+        for job in self.workflow.get("jobs", {}).values():
+            expr = job.get("if")
+            if isinstance(expr, str):
+                referenced.update(re.findall(r"needs\.select\.outputs\.(\w+)", expr))
+        self.assertTrue(referenced, "baseline ci.yml should reference select outputs")
+        extra = referenced - self.BASELINE_SELECT_OUTPUTS
+        self.assertFalse(
+            extra,
+            f"workflow if references outputs select_targets does not emit: {sorted(extra)}",
+        )
+        self.assertNotIn("pr_tier", referenced)
+        self.assertNotIn("desktop_matrix", referenced)
+
+    def test_pr_coarse_path_emits_only_existing_outputs(self):
+        policy = json.loads((JOBS / "policy" / "paths.json").read_text(encoding="utf-8"))
+        tier, platforms = select_targets.tier_for("pull_request")
+        self.assertEqual(tier, "full")
+        self.assertEqual(platforms, ["ubuntu-latest", "windows-latest"])
+        result = select_targets.apply_tier(
+            select_targets.classify(["crates/features/media/src/lib.rs"], policy),
+            "pull_request",
+        )
+        self.assertEqual(result["tier"], "full")
+        self.assertEqual(str(result["tier"] == "full").lower(), "true")
+        # 粗粒度方案不产生精细方案（pr_tier + 动态 desktop_matrix）才有的新输出。
+        self.assertNotIn("pr_tier", result)
+        self.assertNotIn("desktop_matrix", result)
 
 
 class AuditWorkflowCoverageTest(unittest.TestCase):
@@ -448,6 +524,36 @@ class GateTest(unittest.TestCase):
     def test_deep_job_skipped_on_full_tier_is_unexplained(self):
         result = self.run_gate(
             self.needs({"image": "skipped"}),
+            select={"rust": "true", "ci": "true", "full_tier": "true"},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexplained skips", result.stderr)
+
+    def test_deep_job_skipped_on_pr_full_tier_without_domain_is_path_selected(self):
+        # 粗粒度 PR：full_tier=true 但 desktop/ui 域标志为 false（如 rust-only /
+        # ci-only PR）。desktop/desktop-package/web-v2 的 workflow if 因域 AND
+        # 不满足而 skip，gate 必须判为路径跳过（绿），不能把 full_tier=true 误当成
+        # “所有 job 都该跑”。
+        result = self.run_gate(
+            self.needs(
+                {"desktop": "skipped", "desktop-package": "skipped", "web-v2": "skipped"}
+            ),
+            select={
+                "rust": "true",
+                "ci": "true",
+                "ui": "false",
+                "desktop": "false",
+                "full_tier": "true",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("path-selected skips", result.stdout)
+
+    def test_e2e_skipped_on_pr_full_tier_with_rust_is_unexplained(self):
+        # 对照：e2e 条件是 (rust || ci) && full_tier；rust=true + full_tier=true
+        # 时本应运行，若被 skip（runner 取消 / 依赖失败）必须红，不能被粗粒度放行。
+        result = self.run_gate(
+            self.needs({"e2e": "skipped"}),
             select={"rust": "true", "ci": "true", "full_tier": "true"},
         )
         self.assertEqual(result.returncode, 1)
