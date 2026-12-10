@@ -4,6 +4,7 @@ import { Avatar, Search, useToast } from "../../ui";
 import { GROUP_INFO, GROUP_MEMBERS } from "../../data";
 import { isDemoMode } from "../../demo";
 import { useConversation, getWinCoreClient } from "../../service";
+import { createWinBridgeApi } from "../../service/app-service";
 import { useChatConvId } from "./use-chat-route";
 import { describeError } from "./media-api";
 
@@ -106,8 +107,10 @@ function DemoMembersPanel({ onClose }: { onClose?: () => void }) {
 }
 
 /* ========================================================================== */
-/* 真实态：relations.group.members（桥已核实存在，dispatch.inc 285 行）。      */
-/* 添加成员桥无 action（relations.group.member.add 不存在）→ 显式未实现。       */
+/* 真实态：relations.group.members（dispatch.inc 288 行）。                    */
+/* 添加成员走 relations.group.member.add（dispatch.inc 289 行，已接真），      */
+/* 交互口径与 group-settings.tsx 的“添加成员”一致：输入用户 ID、成功刷新列表、 */
+/* 失败展示服务端/VALIDATION 真实原因；不做假按钮。                            */
 /* ========================================================================== */
 
 interface GroupMember {
@@ -138,6 +141,12 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<GroupMembersReply | null>(null);
+  // 添加成员内联编辑器：与 group-settings.tsx 同一套 state/文案口径。
+  const [addOpen, setAddOpen] = useState(false);
+  const [addMemberId, setAddMemberId] = useState("");
+  const [addMemberBusy, setAddMemberBusy] = useState(false);
+  const [addMemberError, setAddMemberError] = useState<string | null>(null);
+  const [addMemberOk, setAddMemberOk] = useState<string | null>(null);
 
   const conv = convId ? convState.items.find((c) => c.conv_id === convId) : undefined;
 
@@ -161,6 +170,42 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 与 group-settings.tsx onAddMember 同一口径：trim 校验 → member.add(user_ids[])
+  // → 成功提示并重新拉取成员列表；失败原样展示桥/服务端错误（含 VALIDATION）。
+  const onAddMember = useCallback(async () => {
+    if (!convId || addMemberBusy) return;
+    const uid = addMemberId.trim();
+    if (!uid) {
+      setAddMemberError("请输入要添加的用户 ID");
+      return;
+    }
+    setAddMemberBusy(true);
+    setAddMemberError(null);
+    setAddMemberOk(null);
+    try {
+      const res = await createWinBridgeApi(getWinCoreClient()).groupMemberAdd(convId, [uid]);
+      setAddMemberOk(`已添加 ${res.added} 名成员`);
+      setAddMemberId("");
+      await load();
+    } catch (e) {
+      setAddMemberError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAddMemberBusy(false);
+    }
+  }, [convId, addMemberBusy, addMemberId, load]);
+
+  const onToggleAdd = useCallback(() => {
+    setAddOpen((open) => {
+      const next = !open;
+      if (!next) {
+        setAddMemberId("");
+        setAddMemberError(null);
+        setAddMemberOk(null);
+      }
+      return next;
+    });
+  }, []);
 
   const members = data?.members ?? [];
   const filtered = members.filter(
@@ -223,7 +268,10 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
             <button
               type="button"
               className="wx-c2-member wx-c2-member--add"
-              onClick={() => toast("添加成员暂未实现（桥无 relations.group.member.add）")}
+              aria-label="添加成员"
+              aria-expanded={addOpen}
+              aria-controls="wx-c2-addmember"
+              onClick={onToggleAdd}
             >
               <span className="wx-c2-member__addbox">
                 <Icon name="plus" size={20} />
@@ -231,6 +279,61 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
               <span className="wx-c2-member__name">添加</span>
             </button>
           </div>
+
+          {addOpen ? (
+            <div className="wx-c2-addmember" id="wx-c2-addmember" role="group" aria-label="添加成员">
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input
+                  className="wx-c2-set-input"
+                  value={addMemberId}
+                  aria-label="添加成员用户 ID"
+                  placeholder="用户 ID"
+                  disabled={!convId || addMemberBusy}
+                  onChange={(e) => setAddMemberId(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void onAddMember();
+                  }}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    height: 30,
+                    padding: "0 10px",
+                    borderRadius: 6,
+                    border: "1px solid var(--wx-border-strong)",
+                    background: "var(--wx-bg-input-plain)",
+                    color: "var(--wx-text-primary)",
+                    fontSize: 13,
+                  }}
+                />
+                <button
+                  type="button"
+                  className="wx-c2-select"
+                  aria-label="确认添加成员"
+                  disabled={!convId || addMemberBusy || !addMemberId.trim()}
+                  onClick={() => void onAddMember()}
+                >
+                  {addMemberBusy ? "添加中…" : "添加"}
+                </button>
+              </div>
+              <div className="wx-c2-addmember__hint">
+                输入用户 ID 拉人入群（relations.group.member.add）；完整选择器待通讯录选择器接入。
+              </div>
+              {addMemberError ? (
+                <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
+                  <span>添加成员失败：{addMemberError}</span>
+                </div>
+              ) : null}
+              {addMemberOk ? (
+                <div
+                  className="wx-c2-inline-error wx-c2-inline-error--block"
+                  style={{ color: "var(--wx-brand)" }}
+                  role="status"
+                >
+                  <span>{addMemberOk}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <button
             type="button"
