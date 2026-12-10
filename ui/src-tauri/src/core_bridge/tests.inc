@@ -679,5 +679,203 @@ mod tests {
             "超过租约的残留 marker 必须可被接管"
         );
     }
+
+    // ==================== r42/a1：群能力 + 桌面平台能力 ====================
+
+    #[test]
+    fn group_member_add_body_and_array_validation() {
+        let body = group_member_add_body(&["u1".to_string(), "u2".to_string()]);
+        assert_eq!(body["user_ids"], serde_json::json!(["u1", "u2"]));
+
+        let ok = string_array_param(&serde_json::json!({"user_ids": ["a", " b "]}), "user_ids").unwrap();
+        assert_eq!(ok, vec!["a", "b"]);
+
+        assert!(string_array_param(&serde_json::json!({}), "user_ids").is_err());
+        assert!(string_array_param(&serde_json::json!({"user_ids": "x"}), "user_ids").is_err());
+        assert!(string_array_param(&serde_json::json!({"user_ids": [1]}), "user_ids").is_err());
+        assert!(string_array_param(&serde_json::json!({"user_ids": [""]}), "user_ids").is_err());
+    }
+
+    #[test]
+    fn group_member_remove_rejects_empty_ids_before_http() {
+        // 失败路径：空 group_id / user_id 必须在发请求前被 VALIDATION 拦下。
+        let err = param_path_id(&serde_json::json!({"group_id": "", "user_id": "u1"}), "group_id").unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+        let err = param_path_id(&serde_json::json!({"group_id": "g1", "user_id": "bad/id"}), "user_id").unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+    }
+
+    #[test]
+    fn group_settings_plan_routes_real_server_fields() {
+        let params = serde_json::json!({
+            "join_approval": true,
+            "all_muted": false,
+            "visibility": "private"
+        });
+        let writes = plan_group_settings_writes("g-1", &params).unwrap();
+        assert_eq!(writes.len(), 3);
+        assert_eq!(writes[0].field, "join_approval");
+        assert_eq!(writes[0].path, "/api/groups/g-1/approval");
+        assert_eq!(writes[0].body["on"], true);
+        assert_eq!(writes[1].field, "all_muted");
+        assert_eq!(writes[1].path, "/api/groups/g-1/mute-all");
+        assert_eq!(writes[1].body["on"], false);
+        assert_eq!(writes[2].field, "visibility");
+        assert_eq!(writes[2].path, "/api/groups/g-1/visibility");
+        assert_eq!(writes[2].body["visibility"], "private");
+    }
+
+    #[test]
+    fn group_settings_plan_rejects_rename_and_bad_inputs() {
+        // 群名服务端无 PUT 路由：明确 NOT_IMPLEMENTED，不打到 405 假装成功。
+        let err = plan_group_settings_writes("g-1", &serde_json::json!({"name": "新群名"})).unwrap_err();
+        assert_eq!(err.code(), "NOT_IMPLEMENTED");
+        assert!(err.message().contains("群名称"));
+
+        // 非法 visibility / 错误类型 / 空 patch 都是 VALIDATION。
+        let err = plan_group_settings_writes("g-1", &serde_json::json!({"visibility": "weird"})).unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+        let err = plan_group_settings_writes("g-1", &serde_json::json!({"join_approval": "yes"})).unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+        let err = plan_group_settings_writes("g-1", &serde_json::json!({})).unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+    }
+
+    #[test]
+    fn group_announcement_payload_handles_404_and_200() {
+        let empty = group_announcement_payload("g-1", None);
+        assert_eq!(empty["exists"], false);
+        assert!(empty["text"].is_null());
+
+        let full = group_announcement_payload(
+            "g-1",
+            Some(&serde_json::json!({"text": "公告", "media_id": "m1", "updated_at": 1792886400000i64})),
+        );
+        assert_eq!(full["exists"], true);
+        assert_eq!(full["text"], "公告");
+        assert_eq!(full["media_id"], "m1");
+        assert_eq!(full["updated_at_ms"], "2026-10-25T00:00:00.000Z");
+    }
+
+    #[test]
+    fn group_settings_get_payload_marks_unreadable_approval() {
+        let info = serde_json::json!({
+            "name": "群", "owner_uid": "o1", "my_role": "owner",
+            "visibility": "public", "dissolved": false
+        });
+        let ann = group_announcement_payload("g-1", None);
+        let payload = group_settings_get_payload("g-1", &info, Some(ann), Some(true));
+        assert_eq!(payload["name"], "群");
+        assert_eq!(payload["all_muted"], true);
+        assert!(payload["join_approval"].is_null());
+        assert_eq!(payload["join_approval_readable"], false);
+        assert_eq!(payload["writable"]["name"], false);
+        assert_eq!(payload["writable"]["announcement"], true);
+        assert_eq!(payload["writable"]["remark"], true);
+    }
+
+    #[test]
+    fn group_qr_get_returns_structured_not_implemented() {
+        let err = group_qr_not_implemented();
+        assert_eq!(err.code(), "NOT_IMPLEMENTED");
+        assert!(err.message().contains("二维码"));
+        assert!(err.message().contains("invites"));
+    }
+
+    #[test]
+    fn group_remark_set_allows_empty_and_announcement_requires_text() {
+        // 备注允许空串（清空）；公告 text 缺失必须 VALIDATION。
+        let remark = opt_str(&serde_json::json!({"remark": ""}), "remark").unwrap();
+        assert_eq!(remark, "");
+        assert!(param_str(&serde_json::json!({}), "text").is_err());
+        assert!(param_str(&serde_json::json!({"text": "  "}), "text").is_err());
+    }
+
+    #[test]
+    fn storage_dir_size_and_cache_clear_keep_db() {
+        let dir = TempDedupeDir::new("storage-cache");
+        let data = dir.path();
+        std::fs::create_dir_all(data.join("cache/sub")).unwrap();
+        std::fs::write(data.join("cache/a.txt"), b"aaaa").unwrap(); // 4
+        std::fs::write(data.join("cache/sub/b.bin"), b"bbbbbb").unwrap(); // 6
+        std::fs::write(data.join("messages.db"), b"db").unwrap(); // 2，绝不能被清
+
+        assert_eq!(dir_size_bytes(&data.join("cache")), 10);
+        let (freed, cleared) = clear_cache_dir_contents(&data.join("cache"));
+        assert_eq!(freed, 10);
+        assert_eq!(cleared.len(), 2);
+        assert!(data.join("cache").is_dir()); // 目录本身保留
+        assert!(data.join("messages.db").exists()); // 消息库保留
+        assert_eq!(dir_size_bytes(&data.join("cache")), 0);
+
+        // 不存在的缓存目录：0 字节、空清单，不报错。
+        let (freed2, cleared2) = clear_cache_dir_contents(&data.join("no-cache"));
+        assert_eq!(freed2, 0);
+        assert!(cleared2.is_empty());
+    }
+
+    #[test]
+    fn storage_probe_writable_detects_temp_dir_and_missing() {
+        let dir = TempDedupeDir::new("storage-probe");
+        assert!(probe_dir_writable(dir.path()));
+        assert!(!probe_dir_writable(&dir.path().join("does-not-exist")));
+    }
+
+    #[test]
+    fn autostart_artifact_paths_and_mechanism_are_real() {
+        let home = std::path::Path::new("/tmp/fake-home");
+        assert_eq!(
+            autostart_launch_agent_path(home),
+            std::path::PathBuf::from("/tmp/fake-home/Library/LaunchAgents/com.wxlike.desktop.plist")
+        );
+        assert_eq!(
+            autostart_windows_run_key(),
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+        );
+        let (mechanism, artifact) = autostart_mechanism_info();
+        assert!(mechanism.contains("autostart"));
+        assert!(!artifact.is_empty());
+    }
+
+    #[test]
+    fn app_update_check_no_source_is_not_implemented() {
+        let err = update_check_manifest_decision("1.0.0", None).unwrap_err();
+        assert_eq!(err.code(), "NOT_IMPLEMENTED");
+        assert!(err.message().contains("tauri-plugin-updater"));
+        assert!(err.message().contains("发布源"));
+    }
+
+    #[test]
+    fn app_update_check_manifest_compares_versions() {
+        let newer = serde_json::json!({"latest": "2.0.0", "download_url": "https://example.com/wxlike-2.0.0.exe"});
+        let available = update_check_manifest_decision("1.0.0", Some(&newer)).unwrap();
+        assert_eq!(available["available"], true);
+        assert_eq!(available["latest"], "2.0.0");
+        assert_eq!(available["download_url"], "https://example.com/wxlike-2.0.0.exe");
+
+        let same = serde_json::json!({"latest": "1.0.0", "download_url": "https://example.com/x"});
+        let up_to_date = update_check_manifest_decision("1.0.0", Some(&same)).unwrap();
+        assert_eq!(up_to_date["available"], false);
+        assert_eq!(up_to_date["download_url"], "");
+
+        let bad = serde_json::json!({"download_url": "https://example.com/x"});
+        assert!(update_check_manifest_decision("1.0.0", Some(&bad)).is_err());
+    }
+
+    #[test]
+    fn app_info_payload_uses_real_package_version_and_platform() {
+        let info = app_info_payload();
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(info["platform"], std::env::consts::OS);
+        assert_eq!(info["arch"], std::env::consts::ARCH);
+        assert!(matches!(info["build_profile"].as_str(), Some("debug") | Some("release")));
+    }
+
+    #[test]
+    fn not_implemented_error_uses_structured_code() {
+        let err = BridgeError::NotImpl("缺依赖".into());
+        assert_eq!(err.code(), "NOT_IMPLEMENTED");
+        assert_eq!(err.message(), "缺依赖");
+    }
 }
 
