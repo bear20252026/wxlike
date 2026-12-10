@@ -1,5 +1,11 @@
 # wxlike desktop-web（G10：React 桌面与网页核心界面）
 
+> **旧 Web UI 已退役（2026-12-10，`r42/ui`）**：本应用唯一前端入口为新 UI `win.html` → `src/win/main.tsx`
+> （Tauri 主窗口 `url: win.html`，Vite 唯一 build input 同为 `win.html`）。旧壳
+> `index.html → src/main.tsx → src/app.tsx → src/features/**` 已删除；退役前快照见 tag
+> `legacy-ui-final`（指向 `7e0ec8f`），恢复方式与删除清单见 `docs/old-ui-retirement.md` 第 12 节。
+> 下文「职责组 G10 卡片与实现位置」表为历史记录，其中 `src/features/**` 路径已不存在。
+
 wxlike 的桌面端与网页端共用这一套 React 应用。它只通过两条边界与 Rust 核心对话：
 
 - `CoreHandle.dispatch(request) / subscribe(cursor, handler)` — 信封契约 v1（`ActionRequest` / `ActionResponse` / `EventEnvelope`），见 `src/shell/core-contract.ts`；

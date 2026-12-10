@@ -15,8 +15,8 @@
 //!
 //! 注册协议（desktop-bridge-contract.md 第七节）：本 crate 是 G09 独占写权限内的新 crate，
 //! 尚未加入根 `Cargo.toml` workspace members；由 R1 在波次结束时登记。桥侧碎片见
-//! `ui/src-tauri/src/core_bridge/domains/calls.inc`，前端见
-//! `apps/desktop-web/src/features/calls/`。
+//! `ui/src-tauri/src/core_bridge/domains/calls.inc`。旧 Web UI 前端参考实现已随
+//! `legacy-ui-final` tag 退役（见 docs/old-ui-retirement.md），新 UI 前端在 `apps/desktop-web/src/win/`。
 
 pub mod call_state;
 pub mod engine;

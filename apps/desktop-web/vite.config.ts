@@ -52,6 +52,30 @@ const CSP_DEV =
   "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-src 'self' https:; " +
   `connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:8099 ws://127.0.0.1:8099 ${DEV_ORIGIN} ws://localhost:5183 http://127.0.0.1:5183 ws://127.0.0.1:5183`;
 
+/**
+ * 旧壳退役后根路径 / 不再有应用入口：dev server 把 `/` 与 `/index.html`
+ * 302 到 `/win.html`，保证 `vite dev` 访问根路径不会渲染旧壳（旧壳已删）。
+ * 生产构建的根路径跳转由 `public/index.html`（meta refresh，无 app 脚本）承担，
+ * 它被原样拷进 dist，不参与 rollup input。
+ */
+function rootRedirect(): Plugin {
+  return {
+    name: "wxlike-root-redirect",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? "").split("?")[0];
+        if (pathname === "/" || pathname === "/index.html") {
+          res.statusCode = 302;
+          res.setHeader("Location", "/win.html");
+          res.end();
+          return;
+        }
+        next();
+      });
+    },
+  };
+}
+
 /** Injects the CSP <meta> via transformIndexHtml: strict on build, lenient on
  *  serve — a static meta in index.html could not be both. */
 function cspMeta(): Plugin {
@@ -75,7 +99,7 @@ export default defineConfig(({ mode }) => {
   // 标记为 external 让 index.html 仍能产出，动态 import 在宿主内不会被走到。
   const winBuild = process.env.WX_WIN_BUILD === "1";
   return {
-    plugins: [react(), tailwindcss(), cspMeta()],
+    plugins: [react(), tailwindcss(), cspMeta(), rootRedirect()],
     resolve: {
       alias: { "@": path.resolve(here, "src") },
     },
@@ -91,9 +115,11 @@ export default defineConfig(({ mode }) => {
       target: "es2022",
       rollupOptions: {
         external: winBuild ? ["wxlike-core"] : [],
+        // 旧 Web 壳（index.html → src/main.tsx → src/app.tsx → src/features/**）已退役：
+        // 唯一 build input 是新 UI win.html（Tauri 主窗口 url 同为 win.html）。
+        // 根路径 / 的生产跳转由 public/index.html 静态文件承担（无 module script，
+        // 不会被当成第二个 app entry）；dev 兜底见 rootRedirect()。
         input: {
-          index: path.resolve(here, "index.html"),
-          // Windows/Tauri 入口（v5 设计基线）；index.html 保留旧 Web 壳不动。
           win: path.resolve(here, "win.html"),
         },
       },

@@ -9,8 +9,10 @@
 //! [`SessionVerifier`] backed by the platform `sessions` table — the same one
 //! `Authed` reads. This crate never trusts a user id from the request body.
 //!
-//! Shape projection: the wire contract (`apps/desktop-web/src/features/discover`)
-//! differs from the internal model in a few places, mapped here once:
+//! Shape projection: the wire contract of the desktop discover UI (the old Web
+//! shell discover page was retired with the `legacy-ui-final` tag; the new UI
+//! lives under `apps/desktop-web/src/win/`) differs from the internal model in a
+//! few places, mapped here once:
 //!   * `ServiceCard` → `ServiceEntry` (target kind by service type);
 //!   * `Quote.amount_minor` → `price_minor`, `expires_at_ms` → `expires_at`;
 //!   * `Order` → `ServiceOrder` with the state vocabulary aligned
