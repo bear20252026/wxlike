@@ -432,3 +432,60 @@ PY
 
    结论与第 10 节一致：打包宿主唯一加载 `win.html`，但 Vite 双入口与 `check:host` 对 `dist/index.html`
    的强制要求仍未收敛（见第 2、7 节）；本轮只做文档收尾，未删除旧入口。
+
+---
+
+## 12. 退役执行记录（`r42/ui` 分支，2026-12-10 落地）
+
+> 本节是第 1–11 节「退役前台账」的**执行结果**。旧 Web UI
+> （`index.html → src/main.tsx → src/app.tsx → src/features/**`）已在本分支彻底删除，
+> 产品唯一前端入口为新 UI `win.html → src/win/main.tsx`。
+
+### 12.1 退役决定
+
+- **决定**：旧 Web 壳（demo/旧壳那一套）正式退役，不再维护、不再作为打包入口；
+  Tauri 主窗口与 Vite 唯一 build input 均为 `win.html`。
+- **执行分支**：`r42/ui`（基线 `7e0ec8f` = `origin/main`）；按主控要求**不 squash、不 push、不开 PR**。
+- **退役前最后快照**：annotated tag **`legacy-ui-final`** 指向基线 commit **`7e0ec8f`**
+  （`git rev-parse legacy-ui-final` = `c5deac5a4376655326a3f6326c81b24b1ce7d255` 为 tag 对象 SHA；
+  `git rev-parse legacy-ui-final^{commit}` = `7e0ec8f`）。删除前的全部旧代码都可从该 tag 恢复。
+
+### 12.2 删除清单与 commit
+
+- `src/features/**` 完整 **117** 个文件清单（含目录内 `DEPRECATED.md`）：
+  [`docs/legacy-ui-manifest.txt`](./legacy-ui-manifest.txt)（一行一个，仓库根相对路径）。
+- 删除 commit（`src/features/**` + `src/app.tsx` + `src/main.tsx` + 经引用核查确认无保留方的旧 shell/lib/test 文件）：
+  **`__DELETE_COMMIT_SHA__`**（提交后回填）。
+- 本次删除文件总数：**`__TOTAL_DELETED_COUNT__`**（含 features 117 个；以 `git show --stat` 为准）。
+- 配置收敛与守卫修正：Vite 收敛为 `win.html` 单入口、根 `index.html` 改为 `public/index.html` 静态跳转、
+  `scripts/check-tauri-host.mjs` 改为断言 `dist/win.html` 与 Tauri `url=win.html`、`dist/index.html` 不得含旧壳 bundle 痕迹。
+
+### 12.3 恢复命令
+
+只恢复旧 UI 业务代码到工作区（不切分支、不影响当前新 UI 运行）：
+
+```bash
+git checkout legacy-ui-final -- apps/desktop-web/src/features \
+  apps/desktop-web/src/app.tsx apps/desktop-web/src/main.tsx
+```
+
+如需恢复整个旧 Web 壳（含旧 `index.html`、旧 shell/lib 与旧测试；注意这会同时把
+`apps/desktop-web` 下被本分支修改过的配置文件回退到 tag 版本）：
+
+```bash
+git checkout legacy-ui-final -- apps/desktop-web
+```
+
+恢复后的旧壳仅作历史参考：本分支已移除旧 Vite 双入口与 `check:host` 旧断言，
+直接 `npm run build` 不会再构建旧壳；要重新跑通旧壳构建，需同时回退本分支的配置/守卫 commit。
+
+### 12.4 保留的旧层文件（因仍被新 UI 或保留守卫引用，未删）
+
+> 原则：`src/win/**` 传递 import 闭包内的共享模块、以及被保留脚本/测试作为数据源引用的模块一律保留；
+> 逐文件证据见 commit 3 回填的清单。
+
+`__RETAINED_LIST__`
+
+### 12.5 验证结果（真实命令输出摘要）
+
+`__GATE_RESULTS__`
