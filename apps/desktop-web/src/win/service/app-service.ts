@@ -145,6 +145,22 @@ export interface FriendRequest {
   created_at_ms: string;
 }
 
+/** 联系人资料（relations.profile 桥投影；签名服务端暂未下发时为空串，UI 如实显示未设置）。 */
+export interface ContactProfile {
+  user_id: string;
+  name: string;
+  avatar: string;
+  signature: string;
+  note: string;
+  common_groups: CommonGroup[];
+}
+
+/** 共同群（relations.common_groups 桥投影；group_id 同时是群会话 conv_id）。 */
+export interface CommonGroup {
+  group_id: string;
+  name: string;
+}
+
 export interface ContactState {
   items: Contact[];
   requests: FriendRequest[];
@@ -390,6 +406,27 @@ function normalizeFriendRequest(raw: unknown): FriendRequest {
   };
 }
 
+function normalizeCommonGroup(raw: unknown): CommonGroup {
+  const r = asRecord(raw);
+  return {
+    group_id: asString(r.group_id, asString(r.groupId, asString(r.id))),
+    name: asString(r.name, asString(r.group_name, "群聊")),
+  };
+}
+
+function normalizeContactProfile(raw: unknown, fallbackUserId: string): ContactProfile {
+  const r = asRecord(raw);
+  const groups = Array.isArray(r.common_groups) ? r.common_groups.map(normalizeCommonGroup).filter((g) => g.group_id) : [];
+  return {
+    user_id: asString(r.user_id, fallbackUserId),
+    name: asString(r.name, fallbackUserId),
+    avatar: asString(r.avatar),
+    signature: asString(r.signature),
+    note: asString(r.note),
+    common_groups: groups,
+  };
+}
+
 function normalizePreferences(raw: unknown): Preferences {
   return asRecord(raw) as Preferences;
 }
@@ -482,6 +519,10 @@ export class DesktopAppService {
       acceptRequest: (requestId) => this.acceptFriendRequest(requestId),
       declineRequest: (requestId) => this.declineFriendRequest(requestId),
       block: (userId) => this.blockContact(userId),
+      setStar: (userId, star) => this.setContactStar(userId, star),
+      getProfile: (userId) => this.getContactProfile(userId),
+      setNote: (userId, note) => this.setContactNote(userId, note),
+      commonGroups: (userId) => this.listCommonGroups(userId),
     });
     this.settings = this.bindDomain<SettingsState, SettingsActions>(this.settingsStore, {
       getPreferences: () => this.getPreferences(),
@@ -1104,6 +1145,96 @@ export class DesktopAppService {
     }));
   }
 
+  /**
+   * 星标/取消星标（relations.star.set）。桥把 star 写进本地 contact_meta 并回传
+   * 该联系人投影；这里先乐观改快照，失败精确回滚到旧 star，绝不假成功。
+   */
+  async setContactStar(userId: string, star: boolean): Promise<Contact> {
+    const gen = this.generation;
+    const prev = this.contactStore.getSnapshot().items.find((c) => c.user_id === userId);
+    this.contactStore.set((p) => ({
+      ...p,
+      items: p.items.map((c) => (c.user_id === userId ? { ...c, star } : c)),
+    }));
+    const key = stableIdempotencyKey(ACTIONS.relationStar, userId, star);
+    try {
+      const data = await this.client.call<unknown>(
+        ACTIONS.relationStar,
+        { user_id: userId, star },
+        { idempotencyKey: key },
+      );
+      if (this.isStale(gen)) {
+        return prev ?? { user_id: userId, name: userId, tags: [], star, online: false, blocked: false };
+      }
+      const updated = normalizeContact(data);
+      this.contactStore.set((p) => ({
+        ...p,
+        items: p.items.some((c) => c.user_id === userId)
+          ? p.items.map((c) => (c.user_id === userId ? { ...c, ...updated } : c))
+          : [...p.items, updated],
+      }));
+      return updated;
+    } catch (error) {
+      if (this.isStale(gen)) throw error;
+      this.contactStore.set((p) => ({
+        ...p,
+        items: p.items.map((c) =>
+          c.user_id === userId ? { ...c, star: prev?.star ?? !star } : c,
+        ),
+      }));
+      throw error;
+    }
+  }
+
+  /** 联系人资料（relations.profile）：昵称/头像/签名/备注；签名服务端未下发时为空串。 */
+  async getContactProfile(userId: string): Promise<ContactProfile> {
+    const gen = this.generation;
+    const data = await this.client.call<unknown>(ACTIONS.relationProfile, { user_id: userId });
+    if (this.isStale(gen)) {
+      return { user_id: userId, name: userId, avatar: "", signature: "", note: "", common_groups: [] };
+    }
+    return normalizeContactProfile(data, userId);
+  }
+
+  /**
+   * 备注编辑（relations.note.set → PUT /api/friends/{id}/remark）。
+   * 桥成功回 {user_id, note}；列表 name 投影来自 remark，故乐观同步列表名，
+   * 失败回滚旧名。详情页备注本地态由组件在成功后更新。
+   */
+  async setContactNote(userId: string, note: string): Promise<void> {
+    const gen = this.generation;
+    const prev = this.contactStore.getSnapshot().items.find((c) => c.user_id === userId);
+    const optimisticName = note.trim() || userId;
+    this.contactStore.set((p) => ({
+      ...p,
+      items: p.items.map((c) => (c.user_id === userId ? { ...c, name: optimisticName } : c)),
+    }));
+    const key = stableIdempotencyKey(ACTIONS.relationNote, userId);
+    try {
+      await this.client.call<unknown>(
+        ACTIONS.relationNote,
+        { user_id: userId, note },
+        { idempotencyKey: key },
+      );
+      if (this.isStale(gen)) return;
+    } catch (error) {
+      if (this.isStale(gen)) throw error;
+      this.contactStore.set((p) => ({
+        ...p,
+        items: p.items.map((c) => (c.user_id === userId ? { ...c, name: prev?.name ?? userId } : c)),
+      }));
+      throw error;
+    }
+  }
+
+  /** 共同群（relations.common_groups）：桥遍历我的群并核对成员，返回 [{group_id,name}]。 */
+  async listCommonGroups(userId: string): Promise<CommonGroup[]> {
+    const gen = this.generation;
+    const data = await this.client.call<unknown>(ACTIONS.commonGroups, { user_id: userId });
+    if (this.isStale(gen)) return [];
+    return Array.isArray(data) ? data.map(normalizeCommonGroup).filter((g) => g.group_id) : [];
+  }
+
   /* ---------------- settings 域 ---------------- */
 
   async getPreferences(): Promise<Preferences> {
@@ -1352,6 +1483,14 @@ export interface ContactActions {
   acceptRequest(requestId: string): Promise<void>;
   declineRequest(requestId: string): Promise<void>;
   block(userId: string): Promise<void>;
+  /** 星标/取消星标（relations.star.set）；失败回滚快照并抛错。 */
+  setStar(userId: string, star: boolean): Promise<Contact>;
+  /** 联系人资料（relations.profile）。 */
+  getProfile(userId: string): Promise<ContactProfile>;
+  /** 编辑备注（relations.note.set）；失败回滚列表名并抛错。 */
+  setNote(userId: string, note: string): Promise<void>;
+  /** 共同群列表（relations.common_groups）。 */
+  commonGroups(userId: string): Promise<CommonGroup[]>;
 }
 
 export interface SettingsActions {

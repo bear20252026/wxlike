@@ -26,6 +26,8 @@ export {
   type ContactState,
   type ContactActions,
   type Contact,
+  type ContactProfile,
+  type CommonGroup,
   type FriendRequest,
   type SettingsState,
   type SettingsActions,
