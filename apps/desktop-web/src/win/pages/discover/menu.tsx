@@ -31,14 +31,14 @@ function EntryThumb() {
 
 /**
  * 静态入口的真实能力判定：
- * - 动态(moments) / 小程序(mini) 有对应桥域与页面，可点跳转；
- * - 短视频 / 游戏 / 发现搜索面板在本桌面壳本轮没有可执行 action + 结果投影，
+ * - 动态(moments) / 搜索(search) / 小程序(mini) 有对应桥域与页面，可点跳转；
+ * - 短视频 / 游戏在本桌面壳本轮没有可执行 action + 结果投影，
  *   渲染为禁用并在点击时给出统一「当前版本未实现」说明，不做假交互。
+ * 搜索面板 R42-A4 已接 search.query（见 search-panel.tsx），不再禁用。
  */
 const ENTRY_BLOCKED_NOTE: Record<string, string> = {
   channels: "短视频播放与视频号内容在当前桌面版本尚未接入。",
   games: "小游戏中心在当前桌面版本尚未接入。",
-  search: "发现页搜索结果面板在当前桌面版本尚未接入。",
 };
 
 function DiscoverMenuRowsReal({ selected, showThumb = true }: { selected?: string; showThumb?: boolean }) {

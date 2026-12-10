@@ -506,3 +506,179 @@
   .wx-ar-src { width: 58px; }
   .wx-dc-page__head { padding: 16px 18px 10px; }
 }
+
+/* ---------- R42-A4：发现搜索面板（search.query 真实结果） ---------- */
+.wx-search-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 18px 20px 24px;
+  box-sizing: border-box;
+  overflow: auto;
+}
+.wx-search-panel__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--wx-border-divider);
+  border-radius: 8px;
+  background: var(--wx-bg-card);
+}
+.wx-search-panel__bar:focus-within { border-color: var(--wx-brand); }
+.wx-search-panel__icon { display: inline-flex; color: var(--wx-text-tertiary); }
+.wx-search-panel__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  color: var(--wx-text-primary);
+}
+.wx-search-panel__input::placeholder { color: var(--wx-text-tertiary); }
+.wx-search-panel__clear {
+  border: none;
+  background: none;
+  color: var(--wx-text-tertiary);
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+}
+.wx-search-panel__tabs {
+  display: flex;
+  gap: 6px;
+  margin: 14px 0 6px;
+}
+.wx-search-tab {
+  border: 1px solid var(--wx-border-divider);
+  background: var(--wx-bg-card);
+  color: var(--wx-text-secondary);
+  border-radius: 14px;
+  font-size: 12px;
+  padding: 4px 14px;
+  cursor: pointer;
+}
+.wx-search-tab.is-active {
+  background: var(--wx-brand);
+  border-color: var(--wx-brand);
+  color: #fff;
+}
+.wx-search-panel__body { flex: 1; min-height: 0; }
+.wx-search-section { margin-top: 14px; }
+.wx-search-section__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wx-text-secondary);
+  padding: 0 4px 8px;
+}
+.wx-search-section__count {
+  font-size: 11px;
+  color: var(--wx-text-tertiary);
+  font-weight: 400;
+}
+.wx-search-section__list { display: flex; flex-direction: column; gap: 2px; }
+.wx-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--wx-text-primary);
+}
+.wx-search-row:hover { background: var(--wx-bg-hover); }
+.wx-search-row.is-static { cursor: default; }
+.wx-search-row.is-static:hover { background: transparent; }
+.wx-search-row__icon {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wx-bg-hover);
+  color: var(--wx-text-link);
+}
+.wx-search-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wx-search-row__title { font-size: 13px; font-weight: 500; color: var(--wx-text-primary); }
+.wx-search-row__subtitle { font-size: 12px; color: var(--wx-text-tertiary); }
+.wx-search-row__snippet {
+  font-size: 12px;
+  color: var(--wx-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wx-search-row__arrow { flex: 0 0 auto; color: var(--wx-text-tertiary); }
+@media (max-width: 759px) {
+  .wx-search-panel { padding: 14px 14px 20px; }
+}
+
+/* ---------- R42-A4：小程序详情弹窗 + 真实卸载 ---------- */
+.wx-ma-app__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+.wx-ma-detail-btn {
+  border: none;
+  background: none;
+  color: var(--wx-text-link);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+.wx-ma-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 16px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--wx-bg-hover);
+  color: var(--wx-text-secondary);
+  font-size: 12px;
+}
+.wx-ma-notice__close {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  padding: 0;
+}
+.wx-ma-detail { display: flex; flex-direction: column; gap: 12px; }
+.wx-ma-detail__head { display: flex; gap: 12px; align-items: center; }
+.wx-ma-detail__meta { display: flex; flex-direction: column; gap: 2px; }
+.wx-ma-detail__name { font-size: 15px; font-weight: 600; color: var(--wx-text-primary); }
+.wx-ma-detail__ver { font-size: 12px; color: var(--wx-text-tertiary); }
+.wx-ma-detail__desc { margin: 0; font-size: 13px; line-height: 19px; color: var(--wx-text-secondary); }
+.wx-ma-detail__reason {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--wx-bg-hover);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--wx-text-secondary);
+}
+.wx-ma-detail__error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--wx-bg-card);
+  border: 1px solid var(--wx-danger);
+  color: var(--wx-danger);
+  font-size: 12px;
+}
