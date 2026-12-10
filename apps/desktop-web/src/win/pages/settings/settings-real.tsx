@@ -4,17 +4,25 @@
  * 数据唯一来源：win/service barrel（useSettings/useAuth/useDesktopAppService）。
  * - 开关/下拉/滑杆受控于 settings.preferences；写失败由 service 回滚快照，控件自动回退，
  *   页面 catch 后 toast 暴露 ServiceError。
- * - 桥里没有 / service 未暴露的能力（存储迁移、开机自启、检查更新、资料编辑等）
+ * - 已接真：存储状态/路径/清缓存（storage.*）、开机自启（platform.autostart.*）、
+ *   系统通知自测（platform.notification.show）。
+ * - 桥里没有 / service 未暴露的能力（存储位置迁移、应用内更新、资料编辑等）
  *   一律渲染「当前版本未实现」禁用态 + 一行说明，点击给明确提示，不静默、不造假成功。
  * - 服务器配置保存后只提示「需重新连接」，不假装已重连。
  *
  * 视觉骨架与演示态一致（复用 wx-setting / wx-scrow / wx-plugin-row 等既有 class），
  * 仅在真实态追加少量状态/说明样式（见 settings.css 末尾）。
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../../icons";
 import { Avatar, Btn, SectionTitle, SettingRow, Switch, useToast } from "../../ui";
-import { useAuth, useDesktopAppService, useSettings } from "../../service";
+import { getWinCoreClient, useAuth, useDesktopAppService, useSettings } from "../../service";
+import {
+  createWinBridgeApi,
+  type WinAutostartStatus,
+  type WinStorageLocation,
+  type WinStorageStatus,
+} from "../../service/app-service";
 import { isMac } from "../../platform";
 import {
   AppearanceControl,
@@ -26,6 +34,14 @@ import {
   errMessage,
 } from "./settings-shared";
 import { usePreferences } from "./use-preferences";
+
+/** 字节数人性化展示（存储状态真实占用，不做 mock 四舍五入）。 */
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
 
 /* ============================== 通用 ============================== */
 
@@ -407,6 +423,143 @@ function ServerConfigSection() {
   );
 }
 
+/** 存储空间：storage.status + storage.location 真实目录占用/路径；清理只删 cache/。 */
+function StorageSection() {
+  const toast = useToast();
+  const [status, setStatus] = useState<WinStorageStatus | null>(null);
+  const [location, setLocation] = useState<WinStorageLocation | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const api = createWinBridgeApi(getWinCoreClient());
+      const [s, l] = await Promise.all([api.storageStatus(), api.storageLocation()]);
+      setStatus(s);
+      setLocation(l);
+    } catch (e) {
+      setError(errMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const clearCache = async () => {
+    if (clearing) return;
+    setClearing(true);
+    try {
+      const res = await createWinBridgeApi(getWinCoreClient()).storageCacheClear();
+      toast(`已清理 ${formatBytes(res.freed_bytes)} 缓存`);
+      await refresh();
+    } catch (e) {
+      toast(`清理缓存失败：${errMessage(e)}`);
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const dataDir = location?.path || status?.data_dir || "";
+  const cacheBytes = status?.cache_bytes ?? 0;
+
+  return (
+    <div>
+      <SectionTitle>存储空间</SectionTitle>
+      {loading ? (
+        <div className="wx-tiny">正在读取真实存储占用…</div>
+      ) : error ? (
+        <div className="wx-set-error" role="alert">
+          <span>存储状态读取失败：{error}</span>
+          <Btn size="sm" onClick={() => void refresh()}>
+            重试
+          </Btn>
+        </div>
+      ) : (
+        <>
+          <div className="wx-storage-meta">
+            <div>数据目录：{dataDir || "未解析到"}</div>
+            <div className="wx-tiny">
+              {location?.exists ? (location.writable ? "目录可写" : "目录不可写") : "目录尚不存在"}
+              {status?.db_path ? ` · 本地库 ${formatBytes(status.message_bytes ?? 0)}` : ""}
+            </div>
+            <div className="wx-tiny">
+              总占用 {formatBytes(status?.total_bytes ?? 0)} · 缓存 {formatBytes(cacheBytes)} · 媒体{" "}
+              {formatBytes(status?.media_bytes ?? 0)}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+            <Btn size="sm" variant="primary" disabled={clearing || cacheBytes <= 0} onClick={() => void clearCache()}>
+              {clearing ? "清理中…" : `清理缓存${cacheBytes > 0 ? `（${formatBytes(cacheBytes)}）` : ""}`}
+            </Btn>
+            {/* 存储位置迁移 action 不存在（storage.location.set 未实现），保持禁用 + 原因。 */}
+            <UnavailableButton label="更改存储位置" reason="桥无存储位置迁移 action（storage.location.set 缺失），当前仅支持查看真实路径与清理 cache/" />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** 开机自启：platform.autostart.get/set 走 tauri-plugin-autostart 真插件。 */
+function AutostartSection() {
+  const toast = useToast();
+  const [status, setStatus] = useState<WinAutostartStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    createWinBridgeApi(getWinCoreClient())
+      .autostartGet()
+      .then(setStatus)
+      .catch((e: unknown) => setError(errMessage(e)));
+  }, []);
+
+  const toggle = async (value: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await createWinBridgeApi(getWinCoreClient()).autostartSet(value);
+      setStatus((s) => (s ? { ...s, enabled: value } : s));
+      toast(value ? "已开启开机自启" : "已关闭开机自启");
+    } catch (e) {
+      toast(`开机自启设置失败：${errMessage(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <SectionTitle>开机启动</SectionTitle>
+      {error ? (
+        <UnavailableNote reason={`开机自启不可用：${error}`} />
+      ) : (
+        <>
+          <SettingRow
+            name="开机自动启动"
+            desc={status?.mechanism ?? "tauri-plugin-autostart（macOS LaunchAgent / Windows 注册表 Run）"}
+            control={
+              <Switch
+                checked={Boolean(status?.enabled)}
+                onChange={(v) => void toggle(v)}
+                disabled={busy || !status?.supported}
+                label="开机自动启动"
+              />
+            }
+          />
+          {status?.artifact ? <div className="wx-tiny">系统工件：{status.artifact}</div> : null}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function AccountPaneReal() {
   const auth = useAuth();
   const settings = useSettings();
@@ -459,32 +612,42 @@ export function AccountPaneReal() {
 
       <ServerConfigSection />
 
-      <SectionTitle>存储空间</SectionTitle>
       {settings.error ? (
         <div className="wx-set-error" role="alert">
-          <span>服务器/存储配置读取失败：{settings.error.message}</span>
+          <span>服务器配置读取失败：{settings.error.message}</span>
         </div>
       ) : null}
-      <div className="wx-unavailable-block">
-        <UnavailableNote reason="存储状态读取（storage.status）未在桌面 service 暴露，不展示虚构用量" />
-        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <UnavailableButton label="清理缓存" reason="缓存清理（storage.cache.clear）未在桌面 service 暴露" />
-          <UnavailableButton label="更改存储位置" reason="桥无存储位置迁移 action（storage.location.set 缺失）" />
-        </div>
-      </div>
 
-      <SectionTitle>开机启动</SectionTitle>
-      <div className="wx-unavailable-block">
-        <UnavailableNote reason="开机自启设置（platform.autostart.set）桥返回 NOT_IMPLEMENTED，当前版本未接入" />
-        <div style={{ marginTop: 10 }}>
-          <UnavailableButton label="开机自启" reason="platform.autostart.set 当前版本未实现" />
-        </div>
-      </div>
+      <StorageSection />
+      <AutostartSection />
     </div>
   );
 }
 
 /* ============================== 通知 tab ============================== */
+
+/** 系统通知自测：platform.notification.show 走 tauri-plugin-notification 真插件。 */
+function NotifyTestButton() {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await createWinBridgeApi(getWinCoreClient()).notificationShow("WxLike 测试通知", "系统通知通道正常");
+      toast("已发送测试通知");
+    } catch (e) {
+      toast(`通知发送失败：${errMessage(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Btn size="sm" variant="primary" disabled={busy} onClick={() => void send()}>
+      {busy ? "发送中…" : "发送测试通知"}
+    </Btn>
+  );
+}
 
 export function NotifyPaneReal() {
   const { prefs } = usePreferences();
@@ -492,6 +655,7 @@ export function NotifyPaneReal() {
   return (
     <div>
       <SectionTitle>消息通知</SectionTitle>
+      <SettingRow name="系统通知自测" desc="经 tauri-plugin-notification 发送一条本地系统通知。" control={<NotifyTestButton />} />
       <SettingRow
         name="新消息通知"
         desc="接收聊天与群聊的新消息提醒"
@@ -610,7 +774,10 @@ export function AboutPaneReal() {
         设置经 DesktopAppService 读写；服务器切换后需重新连接
       </div>
       <div style={{ marginTop: 18 }}>
-        <UnavailableButton label="检查更新" reason="应用内更新检查（app.info / 更新 action）未接入" />
+        <UnavailableButton
+          label="检查更新"
+          reason="应用内更新当前不可用：未集成 tauri-plugin-updater（无签名校验与静默安装通道，离线环境不能新增 crate），且服务端未提供桌面发布源；桥 app.update.check 结构化返回 NOT_IMPLEMENTED，不做下载安装"
+        />
       </div>
     </div>
   );

@@ -236,6 +236,15 @@ export const ACTIONS = {
   groupMembers: "relations.group.members",
   groupKick: "relations.group.kick",
   groupSettings: "relations.group.settings.set",
+  // r42/a1 群能力补全：成员增删 / 公告读写 / 我的备注 / 设置聚合读。
+  // groupQrGet 服务端无二维码来源，桥结构化返回 NOT_IMPLEMENTED（见 support_state STUBBED）。
+  groupSettingsGet: "relations.group.settings.get",
+  groupMemberAdd: "relations.group.member.add",
+  groupMemberRemove: "relations.group.member.remove",
+  groupAnnouncementGet: "relations.group.announcement.get",
+  groupAnnouncementSet: "relations.group.announcement.set",
+  groupRemarkSet: "relations.group.remark.set",
+  groupQrGet: "relations.group.qr.get",
 
   // 钱包域（#293 提供者 / #294 消费）。名单与 `core_bridge.rs` 的 `wallet_router`
   // 逐条对齐；`scripts/check-core-transport.mjs` 会把这里与 `lib/domain-registry.ts`
@@ -368,11 +377,14 @@ export const ACTIONS = {
   secretsLock: "secrets.lock",
   secretsMigrate: "secrets.migrate",
   storageStatus: "storage.status",
+  storageLocation: "storage.location",
   cacheClear: "storage.cache.clear",
   backupCreate: "backup.create",
   backupVerify: "backup.verify",
   backupImport: "backup.import",
   appInfo: "app.info",
+  // r42/a1：app.update.check 无 updater 插件/发布源时桥回 NOT_IMPLEMENTED。
+  appUpdateCheck: "app.update.check",
 } as const;
 
 export function isErrorCode(value: string): value is ErrorCode {

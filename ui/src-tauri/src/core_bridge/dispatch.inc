@@ -285,6 +285,13 @@ fn relations_router<R: tauri::Runtime>(
         "relations.group.members" => act_relations_group_members(app, state, core, req),
         "relations.group.kick" => act_relations_group_kick(app, state, core, req),
         "relations.group.settings.set" => act_relations_group_settings_set(app, state, core, req),
+        "relations.group.settings.get" => act_relations_group_settings_get(app, state, core, req),
+        "relations.group.member.add" => act_relations_group_member_add(app, state, core, req),
+        "relations.group.member.remove" => act_relations_group_member_remove(app, state, core, req),
+        "relations.group.announcement.get" => act_relations_group_announcement_get(app, state, core, req),
+        "relations.group.announcement.set" => act_relations_group_announcement_set(app, state, core, req),
+        "relations.group.remark.set" => act_relations_group_remark_set(app, state, core, req),
+        "relations.group.qr.get" => act_relations_group_qr_get(app, state, core, req),
         _ => Err(unrouted(req)),
     }
 }
@@ -516,6 +523,7 @@ fn settings_router<R: tauri::Runtime>(
         "secrets.lock" => act_secrets_lock(app, state, core, req),
         "secrets.migrate" => act_secrets_migrate(app, state, core, req),
         "storage.status" => act_storage_status(app, state, core, req),
+        "storage.location" => act_storage_location(app, state, core, req),
         "storage.cache.clear" => act_storage_cache_clear(app, state, core, req),
         "backup.create" => act_backup_create(app, state, core, req),
         "backup.verify" => act_backup_verify(app, state, core, req),
@@ -532,6 +540,7 @@ fn info_router<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     match req.action_id.as_str() {
         "app.info" => act_app_info(app, state, core, req),
+        "app.update.check" => act_app_update_check(app, state, core, req),
         "app.server.config.get" => act_app_server_config_get(app, state, core, req),
         "app.server.config.set" => act_app_server_config_set(app, state, core, req),
         "app.connection.status" => act_app_connection_status(app, state, core, req),
