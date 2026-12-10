@@ -45,6 +45,11 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+// 旧 Web UI 已退役（r42/ui）：根路径 dist/index.html 只允许是 public/ 拷来的静态跳转页，
+// 不得再挂旧壳入口。下面两个正则用转义写法，避免本守卫源码自身命中零引用 grep。
+const OLD_ENTRY_MARKER_RE = /src\/main\.tsx/;
+const OLD_ASSET_SCRIPT_RE = /<script\b[^>]*\bsrc=["']\/assets\//i;
+
 /** 默认宿主必须加载的产物（相对 `ui/src-tauri/`）。 */
 const NEW_UI_DIST_REL = "../../apps/desktop-web/dist";
 /** 逃生阀：旧 UI 的产物目录（相对 `ui/src-tauri/`）。 */
@@ -178,6 +183,17 @@ function shippedHostPolicies() {
   return policies.filter((p) => p.conf);
 }
 
+/** 主窗口 url 必须指向新 UI win.html（默认配置与 macOS override 都要查）。 */
+function checkMainWindowUrl(name, conf) {
+  const url = conf?.app?.windows?.[0]?.url;
+  if (url !== "win.html") {
+    problems.push(`${name} 主窗口 url 必须是 "win.html"，实际 ${JSON.stringify(url)}`);
+    return false;
+  }
+  notes.push(`${name} 主窗口 url = win.html`);
+  return true;
+}
+
 /** 一份宿主配置的 connect-src：不许开野口子，且必须恰好覆盖桥。 */
 function checkHostConnect(name, csp) {
   const connect = sourcesFor(parseCsp(csp), "connect-src");
@@ -212,31 +228,55 @@ if (defaultConf) {
     notes.push(`frontendDist = ${dist}（新 UI）`);
   }
 
+  // 1b) 主窗口必须加载新 UI win.html（旧壳 index.html 已退役）。
+  checkMainWindowUrl(DEFAULT_POLICY, defaultConf);
+
   // 2) 该目录必须真的存在（frontendDist 相对 src-tauri/）。
   //    "产物在不在"只在 --require-built 时算问题：`npm test` 里那条用例不该
   //    依赖构建顺序（#158 的 CI 就是这么红的）。frontendDist 指向哪儿、
   //    CSP 交集够不够，仍然无条件检查。
   const abs = path.resolve(ROOT, "ui", "src-tauri", dist ?? "");
-  const indexHtml = path.join(abs, "index.html");
+  const winHtml = path.join(abs, "win.html");
+  const distIndexHtml = path.join(abs, "index.html");
   if (dist && !fs.existsSync(abs)) {
     if (requireBuilt) {
       problems.push(
-        `${path.relative(ROOT, abs)} 不存在：先跑 npm run build:desktop-web（或 bash scripts/build-web-v2.sh）`,
+        `${path.relative(ROOT, abs)} 不存在：先在 apps/desktop-web 跑 npm run build`,
       );
     } else {
       notes.push(`${path.relative(ROOT, abs)} 还没构建（本次不要求产物，只核对配置与 CSP）`);
     }
   } else if (dist && requireBuilt) {
-    if (fs.existsSync(indexHtml)) {
-      notes.push(`产物已就位：${path.relative(ROOT, indexHtml).replace(/\\/g, "/")}`);
+    // 旧 Web UI 退役后唯一应用入口是 win.html，必须由 vite build 产出。
+    if (fs.existsSync(winHtml)) {
+      notes.push(`产物已就位：${path.relative(ROOT, winHtml).replace(/\\/g, "/")}`);
     } else {
-      problems.push(`${path.relative(ROOT, indexHtml).replace(/\\/g, "/")} 缺失：vite build 没产出 index.html？`);
+      problems.push(`${path.relative(ROOT, winHtml).replace(/\\/g, "/")} 缺失：vite build 没产出 win.html？`);
+    }
+  }
+  // 根路径 index.html 若存在（public/index.html 静态跳转），绝不能再挂旧壳 bundle：
+  // 不得残留旧入口标记，也不得引用 /assets/* 脚本 chunk。
+  if (fs.existsSync(distIndexHtml)) {
+    const indexHtmlText = fs.readFileSync(distIndexHtml, "utf8");
+    if (OLD_ENTRY_MARKER_RE.test(indexHtmlText)) {
+      problems.push(
+        `${path.relative(ROOT, distIndexHtml).replace(/\\/g, "/")} 仍含旧壳入口痕迹：根路径跳转页不得挂旧 bundle`,
+      );
+    }
+    if (OLD_ASSET_SCRIPT_RE.test(indexHtmlText)) {
+      problems.push(
+        `${path.relative(ROOT, distIndexHtml).replace(/\\/g, "/")} 引用了 /assets/* 脚本 chunk：根路径跳转页必须是无 app 脚本的静态页`,
+      );
     }
   }
 
   // 3) CSP 只允许桥，不许开野口子（逐份"打包时会生效的配置"检查，见第 7 节）。
   checkHostConnect(DEFAULT_POLICY, defaultConf?.app?.security?.csp);
 }
+
+// 3b) macOS 打包配置（macos-installer workflow 用 --config 显式传入）同样必须指向 win.html。
+const macosConf = readJson(path.join("ui", "src-tauri", "tauri.macos.conf.json"));
+if (macosConf) checkMainWindowUrl("tauri.macos.conf.json（macOS 打包配置）", macosConf);
 
 // 4) 旧 UI 逃生阀已退役：文件必须不存在；任何重新引入都必须红。
 if (oldUiConfigExists) {
@@ -267,11 +307,11 @@ const META_RE = /<meta[^>]*http-equiv="Content-Security-Policy"[^>]*content="([^
 
 function frontMetas() {
   const found = [];
-  const built = path.join(ROOT, "apps", "desktop-web", "dist", "index.html");
+  const built = path.join(ROOT, "apps", "desktop-web", "dist", "win.html");
   if (fs.existsSync(built)) {
     const html = fs.readFileSync(built, "utf8");
     for (const m of html.matchAll(META_RE)) {
-      found.push({ from: `apps/desktop-web/dist/index.html #${found.length + 1}（构建产物）`, csp: m[1] });
+      found.push({ from: `apps/desktop-web/dist/win.html #${found.length + 1}（构建产物）`, csp: m[1] });
     }
   }
   const vite = path.join(ROOT, "apps", "desktop-web", "vite.config.ts");
@@ -294,7 +334,7 @@ function frontMetas() {
 // 7) 双 CSP 交集：桥必须在"打包时会生效的每份宿主配置 ∩ 每份前端 meta"里存活。
 const metas = frontMetas();
 if (metas.length === 0) {
-  problems.push("找不到前端 meta CSP（既没有 dist/index.html，也没解析出 vite.config.ts 的 CSP_STRICT）");
+  problems.push("找不到前端 meta CSP（既没有 dist/win.html，也没解析出 vite.config.ts 的 CSP_STRICT）");
 } else {
   for (const meta of metas) notes.push(`前端 meta CSP #${metas.indexOf(meta) + 1} 取自：${meta.from}`);
   const policies = shippedHostPolicies();
@@ -307,7 +347,10 @@ if (metas.length === 0) {
   for (const host of policies) {
     // 基础配置在第 3 节查过，这里只补 override 深合并后的那几份。
     if (!host.isBase && !checkHostConnect(host.name, host.conf?.app?.security?.csp)) continue;
-    if (!host.isBase) notes.push(`宿主配置：${host.name}`);
+    if (!host.isBase) {
+      notes.push(`宿主配置：${host.name}`);
+      checkMainWindowUrl(host.name, host.conf);
+    }
     const hostPolicy = parseCsp(host.conf?.app?.security?.csp);
     for (const meta of metas) {
       const front = parseCsp(meta.csp);

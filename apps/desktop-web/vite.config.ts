@@ -96,7 +96,7 @@ export default defineConfig(({ mode }) => {
   const production = mode === "production";
   // Windows 安装包构建：只关心 Tauri 宿主（走 Rust 桥），浏览器 WASM 核心
   // （packages/wasm-client，需要 wasm-pack 产物）在 CI 里没有预构建，
-  // 标记为 external 让 index.html 仍能产出，动态 import 在宿主内不会被走到。
+  // 标记为 external 让 win.html 仍能产出，动态 import 在宿主内不会被走到。
   const winBuild = process.env.WX_WIN_BUILD === "1";
   return {
     plugins: [react(), tailwindcss(), cspMeta(), rootRedirect()],
@@ -115,7 +115,7 @@ export default defineConfig(({ mode }) => {
       target: "es2022",
       rollupOptions: {
         external: winBuild ? ["wxlike-core"] : [],
-        // 旧 Web 壳（index.html → src/main.tsx → src/app.tsx → src/features/**）已退役：
+        // 旧 Web 壳（旧根 index.html → 旧入口 main/app → 旧 features 业务树）已退役：
         // 唯一 build input 是新 UI win.html（Tauri 主窗口 url 同为 win.html）。
         // 根路径 / 的生产跳转由 public/index.html 静态文件承担（无 module script，
         // 不会被当成第二个 app entry）；dev 兜底见 rootRedirect()。

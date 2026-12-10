@@ -455,8 +455,9 @@ PY
 - `src/features/**` 完整 **117** 个文件清单（含目录内 `DEPRECATED.md`）：
   [`docs/legacy-ui-manifest.txt`](./legacy-ui-manifest.txt)（一行一个，仓库根相对路径）。
 - 删除 commit（`src/features/**` + `src/app.tsx` + `src/main.tsx` + 经引用核查确认无保留方的旧 shell/lib/test 文件）：
-  **`__DELETE_COMMIT_SHA__`**（提交后回填）。
-- 本次删除文件总数：**`__TOTAL_DELETED_COUNT__`**（含 features 117 个；以 `git show --stat` 为准）。
+  **`9b388db`**（`refactor(desktop-web): 退役旧 Web UI，Vite 收敛为 win.html 单入口`）。
+- 本次删除文件总数：**151**（features 117 个 + 旧入口/样式/旧 shell/lib/test 34 个；以 `git show --stat 9b388db` 为准：160 files changed, 151 deletions, 8 modifications, 1 addition）。
+- 守卫与测试修正、文档回填在后续 commit（`check-tauri-host.mjs` 断言更新、`core-transport.test.ts` 注入探针去旧路径化）。
 - 配置收敛与守卫修正：Vite 收敛为 `win.html` 单入口、根 `index.html` 改为 `public/index.html` 静态跳转、
   `scripts/check-tauri-host.mjs` 改为断言 `dist/win.html` 与 Tauri `url=win.html`、`dist/index.html` 不得含旧壳 bundle 痕迹。
 
@@ -482,10 +483,57 @@ git checkout legacy-ui-final -- apps/desktop-web
 ### 12.4 保留的旧层文件（因仍被新 UI 或保留守卫引用，未删）
 
 > 原则：`src/win/**` 传递 import 闭包内的共享模块、以及被保留脚本/测试作为数据源引用的模块一律保留；
-> 逐文件证据见 commit 3 回填的清单。
+> 逐文件引用证据如下（Grep 实测，非一刀切删除）。
 
-`__RETAINED_LIST__`
+- **新 UI 运行时传递依赖（`src/win/**` import 闭包，必须保留）**：
+  - `src/shell/core-contract.ts`（win 直接引用，零依赖契约层）；
+  - `src/shell/cursor-store.ts` + `cursor-store.test.ts`（win 会话游标存储）；
+  - `src/shell/models.ts`（被 `adapters/fixture/fixture-core.ts`、`fixture-data.ts` 引用）；
+  - `src/shell/platform/port.ts`（`adapters/tauri-core.ts` 的平台桥端口）；
+  - `src/shell/adapters/**`（`index.ts`、`tauri-core.ts`、`wasm-core.ts`、`unavailable-core.ts`、
+    `fixture/fixture-core.ts`、`fixture-data.ts` 及 `index/tauri-core/wasm-core` 三个测试；
+    `win/service/core-client.ts` 经 `../../shell/adapters/index` 引用）。
+- **被保留守卫/测试作为数据源引用（非 win 运行时，但删除会让保留门禁变红）**：
+  - `src/lib/http.ts`、`src/lib/core-transport.ts`、`src/lib/domain-registry.ts` 及
+    `core-transport.test.ts`（78 用例）：`scripts/check-core-transport.mjs`（#294 遗留出口守卫）
+    的解析数据源与注入证明测试；
+  - `src/shell/platform/web-platform.ts`：被 `src/lib/core-transport.ts` import `clearBrowserSecretCache`；
+  - `src/shell/lock-policy.ts` + `lock-policy.test.ts`：代码生成管线 `scripts/gen-lock-policy-ts.mjs`
+    生成 `src/generated/lock-policy.ts` 并由其消费，属自包含策略模块（新 UI 暂未直接引用；
+    保留以避免拆代码生成契约，后续 win 若不采用可单独退役）。
+- **测试/类型基础设施**：`src/test/setup.ts`（vitest `setupFiles`）、`src/host-config.test.ts`
+  （`check:host` 守卫的 vitest 用例）、`src/vite-env.d.ts`、`src/wxlike-core.d.ts`；
+  `src/generated/lock-policy.ts` 为生成产物（gitignore，不入库）。
 
-### 12.5 验证结果（真实命令输出摘要）
+### 12.5 验证结果（真实命令输出摘要，2026-12-10）
 
-`__GATE_RESULTS__`
+| 命令（`apps/desktop-web` 下按序） | 退出码 | 结果 |
+| --- | --- | --- |
+| `node ../../scripts/gen-lock-policy-ts.mjs` | 0 | 生成 `src/generated/lock-policy.ts`（allow=23 deny=9 deny_prefixes=2） |
+| `WX_WIN_BUILD=1 npx tsc --noEmit` | 0 | 无类型错误 |
+| `npm run build` | 0 | 仅产出 `dist/win.html` + `dist/assets/*`（win 入口）；`dist/index.html` 为 public 静态跳转 |
+| `npm run check:host` | 0 | `OK: 默认桌面宿主 = 新 UI，桥在双 CSP 交集下存活，产物已就位`；3 份宿主配置 × 2 份前端 meta |
+| `npx vitest run --maxWorkers=1` | 0 | **21 文件 / 219 用例全部通过**（397.94s）；基线 55 文件 / 476 用例，减少的 34 个测试文件全部属于被删旧 UI（features 23 + 旧 shell 8 + 旧 lib 2 + domain-gate 1），`src/win/**` 测试 14→14 未删 |
+| `npx eslint .` | 0 | 0 error；4 warning 均在未改动的 `src/win/**` 文件（react-hooks/exhaustive-deps 既有告警） |
+
+CI 自身脚本单测：`PATH=/home/user/.cargo/bin:$PATH python3 -m unittest discover -s ci/jobs/tests`
+→ **Ran 214 tests, OK (skipped=2)，退出码 0**；本轮未修改任何 Python 断言（该套件不断言 `dist/index.html`）。
+
+`npm run build` 后 `dist/` 清单：
+
+```
+dist/index.html
+dist/win.html
+dist/assets/core-BUhCcD2K.js
+dist/assets/event-Cs6lN1fb.js
+dist/assets/wasm-core-Bm4ApxU8.js
+dist/assets/win-Bm88HHRY.css
+dist/assets/win-D9AhevAq.js
+dist/assets/wxlike-core-BUhCcD2K.js
+dist/assets/wxlike-core_bg-BLJh8w-A.wasm
+```
+
+Tauri 自洽：`ui/src-tauri/tauri.conf.json` 与 `tauri.macos.conf.json` 主窗口 `url` 均为 `win.html`
+（`check-tauri-host.mjs` 新增断言），`frontendDist=../../apps/desktop-web/dist` 下 `win.html` 与跳转
+`index.html` 均存在；`beforeBuildCommand` 未改（CI 在打包前于 `apps/desktop-web` 显式
+`npm run build` + `npm run check:host`）。`ui/src-tauri/` 无需改动。

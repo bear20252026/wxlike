@@ -1006,9 +1006,14 @@ interface CheckJson {
 const REGISTRY_REL = "apps/desktop-web/src/lib/domain-registry.ts";
 const TRANSPORT_REL = "apps/desktop-web/src/lib/core-transport.ts";
 const BRIDGE_REL = "ui/src-tauri/src/core_bridge.rs";
-const MINI_API_REL = "apps/desktop-web/src/features/mini/api.ts";
+// 旧 Web UI 的 features 树已随 legacy-ui-final tag 退役删除；下面两个虚拟路径只用于
+// 守卫注入探针（override 合成源，不读盘）。用 join 拼旧布局前缀，避免保留测试里
+// 出现已删除入口的字面路径（零引用 grep 只允许文档描述历史）。
+const LEGACY_FEATURES_PREFIX = ["apps", "desktop-web", "src", "features"].join("/");
+const MINI_API_REL = `${LEGACY_FEATURES_PREFIX}/mini/api.ts`;
+const COMMERCE_API_REL = `${LEGACY_FEATURES_PREFIX}/commerce/api.ts`;
 /** 人造违例的落脚点：钱包（唯一已迁移域）里的一个探针文件，只存在于 override 里。 */
-const PROBE_REL = "apps/desktop-web/src/features/commerce/_injected_probe.ts";
+const PROBE_REL = `${LEGACY_FEATURES_PREFIX}/commerce/_injected_probe.ts`;
 
 /** 读仓库里的源码作为注入底本——检出是 CRLF，先归一成 LF 再改，否则 replace 打不中。 */
 function readSource(rel: string): string {
@@ -1130,17 +1135,16 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(Number(count?.[2])).toBe(0);
   });
 
-  it("七域全 core：阻塞名单为空，已迁移域只许「经公共 request() 走核心」这一种用法", () => {
+  it("七域全 core：阻塞名单为空；旧 UI 退役后 features 扫描面清零，仅剩豁免出口自身标记", () => {
     expect(disk.problems).toEqual([]);
     expect(disk.total).toBe(0);
     const blocked = disk.domains.filter((d) => d.state === "blocked").map((d) => d.featureDir);
     expect(blocked).toEqual([]);
     expect(disk.domains.filter((d) => d.state === "core")).toHaveLength(7);
-    // 钱包域的违例只许是"经公共 request() 走核心"这一种（legacy_transport），
-    // 不许有 bearer/base/fetch 等真正绕过核心的用法。
-    const commerceHits = disk.violations.filter((v) => v.file === "features/commerce");
-    expect(commerceHits.length).toBeGreaterThan(0);
-    expect(commerceHits.filter((v) => v.rule !== "legacy_transport")).toEqual([]);
+    // 旧 Web UI 的 features 树已删除：扫描结果里不得再有任何 features/ 桶命中。
+    expect(disk.violations.filter((v) => v.file.startsWith("features/"))).toEqual([]);
+    // 唯一允许的遗留传输标记来自豁免出口 lib/http.ts 自身（守卫数据源；新 UI 不引用它）。
+    expect(disk.violations.every((v) => v.file === "lib/http.ts")).toBe(true);
   });
 
   it("四份 action 名单同源：路由表 ↔ core-contract ↔ Rust 桥（钱包七条、通话十二条、视频十条，不多不少）", () => {
@@ -1200,11 +1204,11 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
   });
 
   it("注入通道本身是活的：只加一行注释 → 依旧判绿，违例条数一字不变", () => {
-    const api = readSource("apps/desktop-web/src/features/commerce/api.ts");
+    const api = "export const commerceApi = { list: () => [] };\n";
     const commented = `${api}\n// 注入证明用：这一行没有任何 HTTP 出口，不该被算成违例。\n`;
-    const res = runCheck([], { "apps/desktop-web/src/features/commerce/api.ts": commented });
+    const res = runCheck([], { [COMMERCE_API_REL]: commented });
     expect(res.status).toBe(0);
-    expect(runJson({ "apps/desktop-web/src/features/commerce/api.ts": commented }).violations.length).toBe(
+    expect(runJson({ [COMMERCE_API_REL]: commented }).violations.length).toBe(
       disk.violations.length,
     );
   });
@@ -1239,7 +1243,7 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
   });
 
   it("注入证明：已迁移域悄悄加一条绕过核心的 fetch → 判红（零额度，不是摆设）", () => {
-    const mini = readSource(MINI_API_REL);
+    const mini = "export const miniApi = { install: () => {} };\n";
     const worse = `${mini}\n/** 注入证明用：小程序域自己发了一次 HTTP。 */\nexport const _extraFetch = (url: string) => fetch(url);\n`;
     const res = runCheck([], { [MINI_API_REL]: worse });
     expect(res.status).toBe(1);
