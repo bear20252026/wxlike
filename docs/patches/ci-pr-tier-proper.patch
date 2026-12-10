@@ -1,0 +1,683 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index ead1723..bd85de8 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -32,7 +32,9 @@ jobs:
+       ci: ${{ steps.select.outputs.ci }}
+       full: ${{ steps.select.outputs.full }}
+       full_tier: ${{ steps.select.outputs.full_tier }}
++      pr_tier: ${{ steps.select.outputs.pr_tier }}
+       platforms: ${{ steps.select.outputs.platforms }}
++      desktop_matrix: ${{ steps.select.outputs.desktop_matrix }}
+       packages: ${{ steps.select.outputs.packages }}
+       workspace_full: ${{ steps.select.outputs.workspace_full }}
+       reason: ${{ steps.select.outputs.reason }}
+@@ -379,7 +381,7 @@ jobs:
+     name: web-v2
+     needs:
+     - select
+-    if: needs.select.outputs.ui == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     steps:
+     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+@@ -943,7 +945,7 @@ jobs:
+     name: desktop
+     needs:
+     - select
+-    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+@@ -1002,20 +1004,11 @@ jobs:
+     needs:
+     - select
+     - desktop
+-    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     strategy:
+       fail-fast: false
+       matrix:
+-        include:
+-        - os: ubuntu-latest
+-          platform: linux
+-          bundles: deb,appimage
+-        - os: windows-latest
+-          platform: windows
+-          bundles: nsis,msi
+-        - os: macos-latest
+-          platform: macos-aarch64
+-          bundles: app,dmg
++        include: ${{ fromJSON(needs.select.outputs.desktop_matrix) }}
+     runs-on: ${{ matrix.os }}
+     permissions:
+       contents: read
+@@ -1097,7 +1090,7 @@ jobs:
+     name: e2e
+     needs:
+     - select
+-    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+diff --git a/ci/jobs/README.md b/ci/jobs/README.md
+index c7d846d..2b55139 100644
+--- a/ci/jobs/README.md
++++ b/ci/jobs/README.md
+@@ -73,21 +73,28 @@ the quick tier skips the workspace suite; the release tier runs it.
+ Path selection decides *which modules* run. The event decides *how wide* the
+ same module proof must be:
+ 
+-| Event | Tier | Rust test/native matrix | Integration / E2E / packaging |
++| Event | Tier | Rust test matrix | Desktop / E2E / web |
+ | --- | --- | --- | --- |
+-| `pull_request` | quick | `ubuntu-latest` only | skipped |
+-| push to `main` | quick | `ubuntu-latest` only | skipped |
+-| tag, manual `workflow_dispatch`, release `workflow_call` | full | Ubuntu + Windows + macOS | runs |
+-
+-`select_targets.py --event-name` emits `full_tier` and the JSON `platforms`
+-list; the matrix jobs consume it through `fromJSON`. Routine pushes and PRs
+-prove the changed packages once on Linux; the release workflow is the
+-cross-platform proof. This avoids paying for a full matrix on every merge.
+-
+-Slow jobs gated to the full tier: `native`, `doc`, `wasm`, `wasm-browser`,
+-`desktop`, `desktop-package`, `pg-migration`, `image`, `ingest-image`, `e2e`,
+-`performance`, and `coverage`. `fmt`, `clippy`, `test`, `contract`, `audit`,
+-`unwrap`, `ui`, `web-v2`, and `gate` remain on the quick path.
++| `pull_request` | `pr` | `ubuntu-latest` + `windows-latest` | `desktop`、`desktop-package`(linux+windows)、`e2e`、`web-v2` 在有代码域标志时运行；macOS 不进 PR |
++| push to `main` | `quick` | `ubuntu-latest` only | 深作业关闭（PR 已验证同一棵树）；full-trigger 路径升级到 `full` |
++| manual `workflow_dispatch`, release `workflow_call`, schedule | `full` | Ubuntu + Windows + macOS | 全部运行 |
++
++`select_targets.py --event-name` emits `full_tier`, `pr_tier`, the JSON
++`platforms` list and `desktop_matrix`; matrix jobs consume them through
++`fromJSON`. The PR tier (`pr`) is the desktop/E2E floor: `desktop`
++(`ui/src-tauri` Rust unit tests + `win_shell_e2e`), the linux+windows legs of
++`desktop-package`, `e2e`, and `web-v2` run when a code domain flag
++(`rust`/`ci`/`ui`/`desktop`) is set; a docs-only PR still path-skips them.
++macOS packaging and `test(macos)` stay on the full tier (scarce runners and a
++prior system-cancelled macos leg); the trade-off is documented in
++`docs/ci-triggers.md`.
++
++Jobs still gated to the full tier: `native`, `doc`, `wasm`, `wasm-browser`,
++`pg-migration`, `image`, `ingest-image`, `performance`, `coverage`, and the
++macOS leg of `desktop-package`. `fmt`, `clippy`, `test`, `contract`, `audit`,
++`unwrap`, `ui`, and `gate` run on their path flags; `desktop`,
++`desktop-package`, `e2e`, and `web-v2` are opened by
++`full_tier == 'true' || pr_tier == 'true'`.
+ 
+ `concurrency.cancel-in-progress: true` is set on `ci`, `security`, and
+ `audit`: a superseded push is cancelled instead of burning a full pipeline.
+diff --git a/ci/jobs/build/gate.py b/ci/jobs/build/gate.py
+index 652a9aa..ee8fb1e 100644
+--- a/ci/jobs/build/gate.py
++++ b/ci/jobs/build/gate.py
+@@ -57,12 +57,12 @@ _FALLBACK_SELECT_FLAGS = {
+     "audit": ["rust", "ci"],
+     "contract": ["contract", "rust"],
+     "ui": ["ui", "desktop"],
+-    "web-v2": ["ui"],
+-    "desktop": ["desktop", "ui", "full_tier"],
+-    "desktop-package": ["desktop", "ui", "full_tier"],
++    "web-v2": ["rust", "ci", "ui", "desktop", "full_tier", "pr_tier"],
++    "desktop": ["rust", "ci", "ui", "desktop", "full_tier", "pr_tier"],
++    "desktop-package": ["rust", "ci", "ui", "desktop", "full_tier", "pr_tier"],
+     "image": ["rust", "ci", "full_tier"],
+     "ingest-image": ["rust", "ci", "full_tier"],
+-    "e2e": ["rust", "ci", "full_tier"],
++    "e2e": ["rust", "ci", "ui", "desktop", "full_tier", "pr_tier"],
+     "pg-migration": ["rust", "full_tier"],
+     "performance": ["rust", "ci", "full_tier"],
+     "ios": ["mobile", "contract"],
+@@ -109,25 +109,44 @@ def job_select_flags() -> dict[str, list[str]]:
+ JOB_SELECT_FLAGS = job_select_flags()
+ 
+ 
++# Tier outputs are AND gates in the workflow `if:` (the job runs only when the
++# tier is open). `full_tier` covers manual/release/full-trigger; `pr_tier`
++# covers the PR desktop/E2E floor. Every other select flag is an ORed domain
++# flag.
++TIER_FLAGS = {"full_tier", "pr_tier"}
++
++
+ def select_skips_job(name: str, select: dict) -> bool:
+     """Whether C0 path-selection deselects this job.
+ 
+-    A job is path-skipped only if **all** its driving select flags are explicitly
+-    false (mirrors the `if: a == 'true' || b == 'true'` condition). Unknown jobs
+-    are NOT assumed path-skipped, so an unexplained skip stays red.
++    A job is path-skipped only if the workflow ``if:`` evaluates false given
++    the select outputs: the tier AND-gate is closed (every referenced tier
++    output explicitly ``false``) or every ORed domain flag is false. Unknown
++    jobs are NOT assumed path-skipped, so an unexplained skip stays red. A
++    missing tier output is fail-closed: it does not explain a skip.
+     """
+     domain = name.split(" ")[0].split("(")[0].strip()
+     flags = JOB_SELECT_FLAGS.get(domain)
+     if not flags:
+         return False
+-    # `full_tier` is an AND gate: PRs run the quick tier even when a path flag
+-    # (rust/ui/ci) is true. Every other select flag in these conditions is ORed.
+-    if "full_tier" in flags and select.get("full_tier") == "false":
++    tier_flags = [flag for flag in flags if flag in TIER_FLAGS]
++    domain_flags = [flag for flag in flags if flag not in TIER_FLAGS]
++
++    def is_true(flag: str) -> bool:
++        return str(select.get(flag, "")).lower() == "true"
++
++    def is_false(flag: str) -> bool:
++        return str(select.get(flag, "")).lower() == "false"
++
++    # Tier AND-gate: the workflow ORs the tier flags (full || pr). Closed only
++    # when every referenced tier output is explicitly "false"; an absent
++    # output leaves the gate fail-closed (a skipped job stays unexplained).
++    if tier_flags and all(is_false(flag) for flag in tier_flags):
+         return True
+-    for flag in flags:
+-        value = select.get(flag)
+-        if isinstance(value, str) and value.lower() == "true":
+-            return False  # 任一标志为 true → 作业本应运行，不是路径跳过
++    # Domain OR-gate: any driving flag true => the job should run.
++    if any(is_true(flag) for flag in domain_flags):
++        return False
++    # No domain signal => path-selected skip.
+     return True
+ 
+ 
+diff --git a/ci/jobs/build/job.yml b/ci/jobs/build/job.yml
+index 2351d08..378886c 100644
+--- a/ci/jobs/build/job.yml
++++ b/ci/jobs/build/job.yml
+@@ -13,7 +13,9 @@ jobs:
+       ci: ${{ steps.select.outputs.ci }}
+       full: ${{ steps.select.outputs.full }}
+       full_tier: ${{ steps.select.outputs.full_tier }}
++      pr_tier: ${{ steps.select.outputs.pr_tier }}
+       platforms: ${{ steps.select.outputs.platforms }}
++      desktop_matrix: ${{ steps.select.outputs.desktop_matrix }}
+       packages: ${{ steps.select.outputs.packages }}
+       workspace_full: ${{ steps.select.outputs.workspace_full }}
+       reason: ${{ steps.select.outputs.reason }}
+@@ -97,10 +99,9 @@ jobs:
+     strategy:
+       fail-fast: false
+       matrix:
+-        # Routine pushes and PRs prove the changed packages on Linux; the
+-        # release workflow expands the same matrix to Windows and macOS.
+-        # The list lives in select_targets.py so tests can prove the tiers
+-        # cannot drift.
++        # PR 层（pr tier）在 Linux+Windows 上跑变更包测试；full tier
++        # （manual/release/full-trigger）扩到三平台并跑全 workspace。
++        # 列表由 select_targets.py 发出，测试钉住 tier 不能漂移。
+         os: ${{ fromJSON(needs.select.outputs.platforms) }}
+     runs-on: ${{ matrix.os }}
+     steps:
+diff --git a/ci/jobs/build/select_targets.py b/ci/jobs/build/select_targets.py
+index 93c602d..a0d6b52 100644
+--- a/ci/jobs/build/select_targets.py
++++ b/ci/jobs/build/select_targets.py
+@@ -21,24 +21,56 @@ ROOT = HERE.parents[2]
+ POLICY = HERE.parent / "policy" / "paths.json"
+ TARGETS = ("rust", "contract", "ui", "mobile", "desktop", "ci")
+ QUICK_PLATFORMS = ["ubuntu-latest"]
++# PR 桌面/E2E 门禁：Linux + Windows 两平台的 Rust 测试与安装包；macOS 不进 PR。
++# 取舍理由见 docs/ci-triggers.md「macOS 为何不纳入 PR」。
++PR_PLATFORMS = ["ubuntu-latest", "windows-latest"]
+ FULL_PLATFORMS = ["ubuntu-latest", "windows-latest", "macos-latest"]
++# desktop-package 的矩阵腿：PR 至少覆盖 linux+windows，full 再加 macOS。
++PR_DESKTOP_MATRIX = [
++    {"os": "ubuntu-latest", "platform": "linux", "bundles": "deb,appimage"},
++    {"os": "windows-latest", "platform": "windows", "bundles": "nsis,msi"},
++]
++FULL_DESKTOP_MATRIX = PR_DESKTOP_MATRIX + [
++    {"os": "macos-latest", "platform": "macos-aarch64", "bundles": "app,dmg"},
++]
+ PACKAGE_ROOTS = ("crates/", "server/")
+ WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
+ WORKSPACE_DIRS = (".cargo/",)
+ 
+ 
++def desktop_matrix_for(tier: str) -> list[dict]:
++    """desktop-package matrix legs for the active tier.
++
++    PR runs linux+windows (the desktop packaging floor); full adds macOS; the
++    push/quick tier closes the packaging job through its tier gate, so it emits
++    an empty matrix.
++    """
++    if tier == "full":
++        return [dict(entry) for entry in FULL_DESKTOP_MATRIX]
++    if tier == "pr":
++        return [dict(entry) for entry in PR_DESKTOP_MATRIX]
++    return []
++
++
+ def tier_for(event_name: str | None) -> tuple[str, list[str]]:
+-    """Routine pushes and PRs use the fast Linux tier; releases use the matrix.
+-
+-    The old split made every merge to main pay for Windows and macOS even when
+-    the PR had already proved the same tree on Linux. The full platform matrix
+-    is now reserved for ``workflow_call`` (release), schedule, explicit manual
+-    runs, and full-trigger paths (dependency-affecting manifests / contracts /
+-    unclassified). A plain push or PR without those paths stays on the quick
+-    tier.
++    """Event-driven runner tier.
++
++    - ``pull_request`` → ``pr``: the PR gate no longer stops at the Linux-only
++      quick tier. It opens the desktop Rust tests, linux+windows packaging,
++      E2E and web-v2 jobs (see the workflow ``if:`` gates and
++      ``docs/ci-triggers.md``). macOS is deliberately excluded from PR (runner
++      scarcity and a prior system-cancelled macos leg) and stays on full.
++    - ``push`` → ``quick``: the PR already proved the same tree; the post-merge
++      run is a cheap Linux sanity. Full-trigger paths (dependency manifests /
++      contracts / unclassified) still upgrade to ``full`` in :func:`apply_tier`.
++    - ``workflow_dispatch`` / ``workflow_call`` / ``schedule`` / unknown →
++      ``full``; the release/manual matrix semantics are unchanged.
+     """
+-    deep = event_name not in ("pull_request", "push")
+-    return ("full", FULL_PLATFORMS) if deep else ("quick", QUICK_PLATFORMS)
++    if event_name == "pull_request":
++        return "pr", list(PR_PLATFORMS)
++    if event_name == "push":
++        return "quick", list(QUICK_PLATFORMS)
++    return "full", list(FULL_PLATFORMS)
+ 
+ 
+ def package_manifests(files: list[str], root: Path = ROOT) -> list[str]:
+@@ -133,12 +165,14 @@ def classify(
+ 
+ 
+ def apply_tier(result: dict, event_name: str | None) -> dict:
+-    """Attach the runner tier; full-trigger paths override the quick tier."""
++    """Attach the runner tier; full-trigger paths override the PR/quick tier."""
+     result["tier"], result["platforms"] = tier_for(event_name)
+     if result["full"]:
+         # Contract/type/import changes and real dependency-graph changes cannot
+         # be covered by a changed-package pass; keep the full matrix.
+-        result["tier"], result["platforms"] = "full", FULL_PLATFORMS
++        result["tier"], result["platforms"] = "full", list(FULL_PLATFORMS)
++    result["pr_tier"] = result["tier"] == "pr"
++    result["desktop_matrix"] = desktop_matrix_for(result["tier"])
+     return result
+ 
+ 
+@@ -171,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
+     parser.add_argument(
+         "--event-name",
+         default=os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch"),
+-        help="GitHub event name; pull_request selects the quick Linux-only tier",
++        help="GitHub event name; pull_request selects the PR desktop/E2E tier",
+     )
+     args = parser.parse_args(argv)
+ 
+@@ -200,7 +234,9 @@ def main(argv: list[str] | None = None) -> int:
+         lines = [f"{name}={str(result['targets'][name]).lower()}" for name in TARGETS]
+         lines.append(f"full={str(result['full']).lower()}")
+         lines.append(f"full_tier={str(result['tier'] == 'full').lower()}")
++        lines.append(f"pr_tier={str(result['pr_tier']).lower()}")
+         lines.append(f"platforms={json.dumps(result['platforms'])}")
++        lines.append(f"desktop_matrix={json.dumps(result['desktop_matrix'])}")
+         lines.append(f"packages={json.dumps(result['packages'])}")
+         lines.append(f"workspace_full={str(result['workspace_full']).lower()}")
+         lines.append(f"reason={result['reason']}")
+diff --git a/ci/jobs/build/web_v2.job.yml b/ci/jobs/build/web_v2.job.yml
+index 3c1ad01..3913472 100644
+--- a/ci/jobs/build/web_v2.job.yml
++++ b/ci/jobs/build/web_v2.job.yml
+@@ -2,7 +2,7 @@ jobs:
+   web-v2:
+     name: web-v2
+     needs: [select]
+-    if: needs.select.outputs.ui == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+diff --git a/ci/jobs/desktop/job.yml b/ci/jobs/desktop/job.yml
+index 7e4ea8b..b75344c 100644
+--- a/ci/jobs/desktop/job.yml
++++ b/ci/jobs/desktop/job.yml
+@@ -2,7 +2,7 @@ jobs:
+   desktop:
+     name: desktop
+     needs: [select]
+-    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+@@ -52,20 +52,13 @@ jobs:
+   desktop-package:
+     name: desktop-package (${{ matrix.platform }})
+     needs: [select, desktop]
+-    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     strategy:
+       fail-fast: false
+       matrix:
+-        include:
+-          - os: ubuntu-latest
+-            platform: linux
+-            bundles: deb,appimage
+-          - os: windows-latest
+-            platform: windows
+-            bundles: nsis,msi
+-          - os: macos-latest
+-            platform: macos-aarch64
+-            bundles: app,dmg
++        # PR tier → linux+windows；full tier → 再加 macos-aarch64。
++        # 矩阵腿由 select_targets.py 的 desktop_matrix 输出决定，单测钉住。
++        include: ${{ fromJSON(needs.select.outputs.desktop_matrix) }}
+     runs-on: ${{ matrix.os }}
+     permissions:
+       contents: read
+diff --git a/ci/jobs/e2e/job.yml b/ci/jobs/e2e/job.yml
+index 604b034..25ac836 100644
+--- a/ci/jobs/e2e/job.yml
++++ b/ci/jobs/e2e/job.yml
+@@ -2,7 +2,7 @@ jobs:
+   e2e:
+     name: e2e
+     needs: [select]
+-    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+diff --git a/ci/jobs/generated/SHA256SUMS b/ci/jobs/generated/SHA256SUMS
+index 037e679..52be2c6 100644
+--- a/ci/jobs/generated/SHA256SUMS
++++ b/ci/jobs/generated/SHA256SUMS
+@@ -1,2 +1,2 @@
+-47708dfe0c669a83950855447a791fe72ee967dc95707a05e232ff01c3f96d13  ci.yml
++d02a8eb91185f104a5443064eebd9cc2a079d805da741230d2d6b9f1791059f8  ci.yml
+ f53ef48d6499bae3c99e4f67eb2e7d9a4a9dd67620fddaf946b82cf987b2a064  release.yml
+diff --git a/ci/jobs/generated/ci.yml b/ci/jobs/generated/ci.yml
+index ead1723..bd85de8 100644
+--- a/ci/jobs/generated/ci.yml
++++ b/ci/jobs/generated/ci.yml
+@@ -32,7 +32,9 @@ jobs:
+       ci: ${{ steps.select.outputs.ci }}
+       full: ${{ steps.select.outputs.full }}
+       full_tier: ${{ steps.select.outputs.full_tier }}
++      pr_tier: ${{ steps.select.outputs.pr_tier }}
+       platforms: ${{ steps.select.outputs.platforms }}
++      desktop_matrix: ${{ steps.select.outputs.desktop_matrix }}
+       packages: ${{ steps.select.outputs.packages }}
+       workspace_full: ${{ steps.select.outputs.workspace_full }}
+       reason: ${{ steps.select.outputs.reason }}
+@@ -379,7 +381,7 @@ jobs:
+     name: web-v2
+     needs:
+     - select
+-    if: needs.select.outputs.ui == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     steps:
+     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+@@ -943,7 +945,7 @@ jobs:
+     name: desktop
+     needs:
+     - select
+-    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+@@ -1002,20 +1004,11 @@ jobs:
+     needs:
+     - select
+     - desktop
+-    if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     strategy:
+       fail-fast: false
+       matrix:
+-        include:
+-        - os: ubuntu-latest
+-          platform: linux
+-          bundles: deb,appimage
+-        - os: windows-latest
+-          platform: windows
+-          bundles: nsis,msi
+-        - os: macos-latest
+-          platform: macos-aarch64
+-          bundles: app,dmg
++        include: ${{ fromJSON(needs.select.outputs.desktop_matrix) }}
+     runs-on: ${{ matrix.os }}
+     permissions:
+       contents: read
+@@ -1097,7 +1090,7 @@ jobs:
+     name: e2e
+     needs:
+     - select
+-    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
++    if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true' || needs.select.outputs.ui == 'true' || needs.select.outputs.desktop == 'true') && (needs.select.outputs.full_tier == 'true' || needs.select.outputs.pr_tier == 'true')
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+diff --git a/ci/jobs/tests/test_ci.py b/ci/jobs/tests/test_ci.py
+index f92fd18..f856608 100644
+--- a/ci/jobs/tests/test_ci.py
++++ b/ci/jobs/tests/test_ci.py
+@@ -67,16 +67,29 @@ class PathSelectionTest(unittest.TestCase):
+                 path,
+             )
+ 
+-    def test_pr_tier_is_linux_only(self):
++    def test_pr_tier_covers_desktop_e2e_and_packaging(self):
++        # PR 不再是 Linux-only 快集：pr tier 带 linux+windows，desktop 打包矩阵
++        # 至少两平台，pr_tier 输出为 true（workflow 用它打开 desktop/e2e 深作业门）。
+         tier, platforms = select_targets.tier_for("pull_request")
+-        self.assertEqual(tier, "quick")
+-        self.assertEqual(platforms, ["ubuntu-latest"])
+-
+-    def test_main_push_is_quick_but_release_is_full(self):
++        self.assertEqual(tier, "pr")
++        self.assertEqual(platforms, ["ubuntu-latest", "windows-latest"])
++        result = select_targets.apply_tier(
++            select_targets.classify(["ci/jobs/build/select_targets.py"], self.policy),
++            "pull_request",
++        )
++        self.assertEqual(result["tier"], "pr")
++        self.assertTrue(result["pr_tier"])
++        matrix = {entry["platform"] for entry in result["desktop_matrix"]}
++        self.assertEqual(matrix, {"linux", "windows"})
++        self.assertNotIn("macos-aarch64", matrix)
++
++    def test_push_stays_quick_but_dispatch_is_full(self):
++        # push 到 main 保持 Linux 快集：PR 已在同一棵树上跑过桌面/E2E，合并后只做
++        # 廉价复验；full-trigger 路径仍会升级（见 test_push_full_trigger_upgrades）。
+         tier, platforms = select_targets.tier_for("push")
+         self.assertEqual(tier, "quick")
+         self.assertEqual(platforms, ["ubuntu-latest"])
+-        for event in ("workflow_dispatch", "workflow_call", None):
++        for event in ("workflow_dispatch", "workflow_call", "schedule", None):
+             tier, platforms = select_targets.tier_for(event)
+             self.assertEqual(tier, "full")
+             self.assertEqual(
+@@ -88,18 +101,106 @@ class PathSelectionTest(unittest.TestCase):
+         result = select_targets.classify(["Cargo.lock"], self.policy)
+         result = select_targets.apply_tier(result, "pull_request")
+         self.assertEqual(result["tier"], "full")
++        self.assertFalse(result["pr_tier"])
+         self.assertEqual(
+             result["platforms"],
+             ["ubuntu-latest", "windows-latest", "macos-latest"],
+         )
++        self.assertEqual(
++            {entry["platform"] for entry in result["desktop_matrix"]},
++            {"linux", "windows", "macos-aarch64"},
++        )
+ 
+-    def test_leaf_change_keeps_pr_on_quick_tier(self):
++    def test_leaf_change_keeps_pr_on_desktop_tier(self):
++        # 路径过滤（leaf crate）不得把 PR 降级回 quick：事件 tier 与路径分类正交，
++        # PR 始终保留桌面/E2E 门禁，只有 full-trigger 路径才升级到 full。
+         result = select_targets.classify(
+             ["crates/features/media/src/lib.rs"], self.policy
+         )
+         result = select_targets.apply_tier(result, "pull_request")
++        self.assertEqual(result["tier"], "pr")
++        self.assertTrue(result["pr_tier"])
++        self.assertEqual(result["platforms"], ["ubuntu-latest", "windows-latest"])
++        self.assertEqual(
++            {entry["platform"] for entry in result["desktop_matrix"]},
++            {"linux", "windows"},
++        )
++
++    def test_pr_tier_not_downgraded_by_path_filter(self):
++        # 多种典型 PR 路径（leaf Rust / server / CI 脚本 / 桌面壳 / web 前端）都必须
++        # 停在 pr tier，不能因为"只改一个包"或"只改 CI 元数据"被路径选择意外降级。
++        for path in (
++            "crates/features/media/src/lib.rs",
++            "server/src/main.rs",
++            "ci/jobs/build/select_targets.py",
++            "ui/src-tauri/src/lib.rs",
++            "apps/desktop-web/src/main.tsx",
++        ):
++            result = select_targets.apply_tier(
++                select_targets.classify([path], self.policy), "pull_request"
++            )
++            self.assertEqual(result["tier"], "pr", path)
++            self.assertTrue(result["pr_tier"], path)
++            self.assertIn("windows-latest", result["platforms"], path)
++
++    def test_pr_code_change_opens_deep_jobs_in_gate(self):
++        # 端到端选路：PR 上一个代码改动（ci 目标）经 apply_tier 后，gate 不得把
++        # desktop / desktop-package / e2e / web-v2 的跳过解释为"路径跳过"。
++        result = select_targets.apply_tier(
++            select_targets.classify(["ci/jobs/build/select_targets.py"], self.policy),
++            "pull_request",
++        )
++        select = {
++            **{name: str(on).lower() for name, on in result["targets"].items()},
++            "full_tier": "false",
++            "pr_tier": "true",
++        }
++        for job in ("desktop", "desktop-package", "e2e", "web-v2"):
++            self.assertFalse(
++                gate.select_skips_job(job, select),
++                f"{job} must run on a PR code change; gate wrongly explains its skip",
++            )
++
++    def test_pr_docs_only_keeps_deep_jobs_path_skipped(self):
++        # 纯文档 PR 没有任何代码域标志：pr tier 虽开，但 domain OR 全 false，
++        # desktop/e2e/web-v2 仍属合法路径跳过（不强迫文档 PR 跑打包）。
++        result = select_targets.apply_tier(
++            select_targets.classify(["docs/guide.md"], self.policy), "pull_request"
++        )
++        select = {
++            **{name: str(on).lower() for name, on in result["targets"].items()},
++            "full_tier": "false",
++            "pr_tier": "true",
++        }
++        for job in ("desktop", "desktop-package", "e2e", "web-v2"):
++            self.assertTrue(gate.select_skips_job(job, select), job)
++
++    def test_push_quick_tier_closes_deep_jobs(self):
++        # push（main 合并后）保持 quick：full_tier/pr_tier 均 false，深作业跳过被解释。
++        result = select_targets.apply_tier(
++            select_targets.classify(["ci/jobs/build/select_targets.py"], self.policy),
++            "push",
++        )
+         self.assertEqual(result["tier"], "quick")
+-        self.assertEqual(result["platforms"], ["ubuntu-latest"])
++        self.assertFalse(result["pr_tier"])
++        select = {
++            **{name: str(on).lower() for name, on in result["targets"].items()},
++            "full_tier": "false",
++            "pr_tier": "false",
++        }
++        for job in ("desktop", "desktop-package", "e2e", "web-v2"):
++            self.assertTrue(gate.select_skips_job(job, select), job)
++
++    def test_push_full_trigger_upgrades_to_full(self):
++        result = select_targets.apply_tier(
++            select_targets.classify(["Cargo.lock"], self.policy), "push"
++        )
++        self.assertEqual(result["tier"], "full")
++        self.assertFalse(result["pr_tier"])
++        self.assertEqual(
++            {entry["platform"] for entry in result["desktop_matrix"]},
++            {"linux", "windows", "macos-aarch64"},
++        )
+ 
+     def test_contract_change_forces_full_matrix(self):
+         result = select_targets.classify(["contracts/proto/seed.csv"], self.policy)
+@@ -223,7 +324,7 @@ class WorkspaceImpactTest(unittest.TestCase):
+         new = old.replace('checksum = "aaaa"', 'checksum = "bbbb"')
+         self.assertFalse(workspace_impact.only_local_lock_packages_changed(old, new))
+ 
+-    def test_local_workspace_change_keeps_pr_quick(self):
++    def test_local_workspace_change_keeps_pr_on_pr_tier(self):
+         result = select_targets.classify(
+             [
+                 "Cargo.toml",
+@@ -238,7 +339,9 @@ class WorkspaceImpactTest(unittest.TestCase):
+         result = select_targets.apply_tier(result, "pull_request")
+         self.assertFalse(result["full"])
+         self.assertFalse(result["workspace_full"])
+-        self.assertEqual(result["tier"], "quick")
++        # 本地 workspace-only 改动不升级 full，但 PR 仍在 pr 桌面/E2E 层（不回 quick）。
++        self.assertEqual(result["tier"], "pr")
++        self.assertTrue(result["pr_tier"])
+         self.assertEqual(
+             result["packages"],
+             ["crates/net/Cargo.toml", "crates/wire/Cargo.toml"],
+@@ -430,8 +533,8 @@ class GateTest(unittest.TestCase):
+         self.assertEqual(result.returncode, 0, result.stderr)
+ 
+     def test_deep_job_skipped_on_quick_tier_passes(self):
+-        # PR 快层不跑镜像/E2E/打包：路径标志为 true，但 full_tier=false。
+-        # gate 必须把 full_tier 当 AND 门，而不是误报“未解释跳过”。
++        # push 快层不跑镜像/E2E/打包：路径标志为 true，但 full_tier/pr_tier 均 false。
++        # gate 必须把 tier 当 AND 门，而不是误报“未解释跳过”。
+         result = self.run_gate(
+             self.needs({"image": "skipped", "e2e": "skipped", "desktop-package": "skipped"}),
+             select={
+@@ -440,11 +543,44 @@ class GateTest(unittest.TestCase):
+                 "ui": "true",
+                 "desktop": "true",
+                 "full_tier": "false",
++                "pr_tier": "false",
+             },
+         )
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.assertIn("path-selected skips", result.stdout)
+ 
++    def test_deep_job_skipped_on_pr_tier_is_unexplained(self):
++        # PR tier 打开了 desktop/e2e/web-v2 深作业：pr_tier=true 且域标志为 true 时，
++        # 这些作业若被跳过必须判红（不能再像旧 quick 层那样被放行）。
++        result = self.run_gate(
++            self.needs(
++                {
++                    "e2e": "skipped",
++                    "desktop": "skipped",
++                    "desktop-package": "skipped",
++                    "web-v2": "skipped",
++                }
++            ),
++            select={
++                "rust": "true",
++                "ci": "true",
++                "ui": "true",
++                "desktop": "true",
++                "full_tier": "false",
++                "pr_tier": "true",
++            },
++        )
++        self.assertEqual(result.returncode, 1)
++        self.assertIn("unexplained skips", result.stderr)
++
++    def test_deep_job_skipped_on_pr_tier_without_domain_is_path_selected(self):
++        # pr_tier 开但无代码域信号（纯文档 PR）→ 合法路径跳过，gate 绿。
++        result = self.run_gate(
++            self.needs({"e2e": "skipped", "desktop": "skipped"}),
++            select={"full_tier": "false", "pr_tier": "true"},
++        )
++        self.assertEqual(result.returncode, 0, result.stderr)
++
+     def test_deep_job_skipped_on_full_tier_is_unexplained(self):
+         result = self.run_gate(
+             self.needs({"image": "skipped"}),

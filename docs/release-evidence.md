@@ -52,6 +52,8 @@
    - 解锁动作：用有 `workflow` scope 的凭据（有 workflow scope 的 Windows 机器当前离线）应用并推送
      `deliverable-0.4.1/docs/patches/windows-smoke-install.patch` 与 `macos-signing.patch`；
      应用命令与预期行为见 `deliverable-0.4.1/docs/patches/README.md`。
+   - `push: main` 触发的同类阻塞另见仓库内 `docs/ci-triggers.md` 与
+     `docs/patches/ci-push-main-trigger.patch`（r42/ci 产出，仅改 `ci.yml` 的 `on:`）。
 
 3. **无 Windows / macOS 运行环境（本机 Linux）**
    - 本机无法执行 `codesign`、`xcrun notarytool/stapler`、`signtool`、PowerShell 与桌面 GUI；

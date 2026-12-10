@@ -1,0 +1,304 @@
+# CI 触发与 PR 桌面/E2E 门禁（r42/ci，粗粒度桥接方案）
+
+本文件说明 `ci.yml` 的事件分层、PR 门禁覆盖范围、`push: main` 触发的外部阻塞与
+等价保护。控制面代码在 `ci/jobs/build/select_targets.py`，工作流由
+`ci/jobs/compose.py` 从 `ci/jobs/workflows/ci.workflow.yml` + `ci/jobs/*/job.yml`
+生成到 `ci/jobs/generated/ci.yml`，再同步到 `.github/workflows/ci.yml`。
+
+> **当前落地形态（硬约束）**：本机 token 只有 `gist, read:org, repo`，**没有
+> `workflow` scope**，任何对 `.github/workflows/**` 的 `git push` 都会被远端整体
+> 拒绝（见第 4 节原文）。因此 r42/ci 的 PR 门禁**只改 Python 控制面**
+> （`ci/jobs/build/select_targets.py`、`ci/jobs/build/gate.py`、
+> `ci/jobs/tests/test_ci.py`），**不改动** `.github/workflows/ci.yml`、
+> `ci/jobs/generated/**` 与各 fragment（它们与基线 `7e0ec8f` 字节一致，
+> `python3 ci/jobs/compose.py --check --check-live` 通过）。PR 通过输出
+> `full_tier=true` **复用基线 workflow 既有的 `full_tier` AND 门**让深作业运行。
+>
+> 原先更精细的 `pr_tier` + 动态 `desktop_matrix` + workflow `if` 改法
+> （PR 只跑 linux+windows 打包、不跑 macOS）已完整存档为
+> [`docs/patches/ci-pr-tier-proper.patch`](patches/ci-pr-tier-proper.patch)，
+> 待 `workflow` scope 到位后应用（见第 3 节）。
+
+## 1. 事件 → tier 语义（当前落地）
+
+| 事件 | tier | `full_tier` | `platforms`（test/native 动态矩阵） | 深作业 |
+| --- | --- | --- | --- | --- |
+| `pull_request` | `full`（粗粒度） | `true` | `ubuntu-latest` + `windows-latest` | 经既有 `full_tier` AND 门打开（域标志满足时） |
+| `push` | `quick` | `false` | `ubuntu-latest` | 深作业关闭；full-trigger 路径（`Cargo.lock`/`contracts/**` 等）升级 `full` |
+| `workflow_dispatch` / `workflow_call` / `schedule` / 未知 | `full` | `true` | Ubuntu + Windows + macOS | 全部运行 |
+
+- **PR 不再和 `push` 共用 Linux-only 的 `quick` 层**：`tier_for("pull_request")`
+  现在返回 `("full", PR_PLATFORMS)`，`select` job 写出 `full_tier=true`。基线
+  workflow 里 `desktop`/`desktop-package`/`e2e`/`native`/`doc`/`wasm`/
+  `wasm-browser`/`pg-migration`/`coverage`/`image`/`ingest-image`/`performance`
+  的 `if` 都含 `full_tier == 'true'`，因此会在 PR 上被打开（具体还受各自域标志
+  AND 约束，见第 2 节）。
+- **`platforms` 只收窄 `test`/`native`**：这两个 job 的矩阵是
+  `os: ${{ fromJSON(needs.select.outputs.platforms) }}`（已核对基线 workflow），
+  所以 PR 给 `[ubuntu-latest, windows-latest]` 会让 `test`/`native` 只跑两腿。
+  `desktop-package` 的矩阵在基线 workflow 里是**静态三腿 `include`**
+  （ubuntu / windows / macos），**不受 `platforms` 控制**，粗粒度方案无法在不改
+  workflow 的前提下去掉 macOS 腿（见 2.6）。
+- **`push` 保持 `quick` 是有意取舍**：PR 已在同一棵树（merge SHA）上跑过桌面/E2E，
+  合并后的 push run 只做廉价 Linux 复验；依赖清单/契约等 full-trigger 路径仍会
+  经 `apply_tier` 升级 `full`。
+- `workflow_dispatch` / `workflow_call` / `schedule` 的 `full` 语义未改动；
+  full-trigger paths 的升级逻辑（`apply_tier` 里 `result["full"]` → `full` +
+  `FULL_PLATFORMS`）保留。
+- **`gate.py` 的最小修正（必要）**：基线 `select_skips_job` 把 `full_tier` 也放进
+  OR 循环，依赖“`full_tier=true` ⇒ 所有域标志都为 true”的旧不变量（基线 full 层
+  命中 full-trigger 时 `classify` 会把所有 target 置 true）。粗粒度 PR 是
+  `full_tier=true` 但域标志按路径选取（例如 CI-only PR 的 `desktop=false`），
+  旧逻辑会把 `desktop` 的合法域跳过误判成“未解释跳过”而让 gate 变红。修正后
+  `full_tier` 被当作纯 AND 门（显式 `"false"` 关闭；为 `"true"`/缺失时不单独满足
+  域 OR 组），其余域标志仍按 OR 镜像 `(rust || ci) && full_tier`。兜底标志表与
+  `GateMappingParityTest` 同源对账保持通过。
+
+## 2. PR 现在会跑哪些 job（逐个列，基于基线 workflow 真实 `if`）
+
+下列 `if` 均取自基线 `7e0ec8f` 的 `.github/workflows/ci.yml`（未改动）：
+
+| job | 基线 `if`（`needs.select.outputs.*`） |
+| --- | --- |
+| `fmt` / `clippy` / `test` | `rust == 'true'`（`test` 矩阵 `fromJSON(platforms)`） |
+| `native` / `doc` / `wasm` / `wasm-browser` / `pg-migration` | `rust == 'true' && full_tier == 'true'`（`native` 矩阵 `fromJSON(platforms)`） |
+| `ui` | `ui == 'true' \|\| desktop == 'true'` |
+| `web-v2` | `ui == 'true'`（**不含 `full_tier`**） |
+| `contract` | `contract == 'true' \|\| rust == 'true'` |
+| `audit` | `rust == 'true' \|\| ci == 'true'` |
+| `coverage` | `(rust == 'true' \|\| contract == 'true') && full_tier == 'true'` |
+| `unwrap` | `rust == 'true' \|\| contract == 'true'` |
+| `desktop` | `(desktop == 'true' \|\| ui == 'true') && full_tier == 'true'` |
+| `desktop-package` | `(desktop == 'true' \|\| ui == 'true') && full_tier == 'true'`；**静态三腿矩阵** |
+| `e2e` / `image` / `ingest-image` / `performance` | `(rust == 'true' \|\| ci == 'true') && full_tier == 'true'` |
+| `flutter` / `android` / `ios` | `if: false`（已在 `disabled-jobs.json` 登记退役） |
+| `mobile-android` / `mobile-ios` | 无 job 级 `if`（步骤内自检，非 macOS/缺工具链时步骤跳过），行为与基线一致 |
+| `gate` | `if: always()` |
+
+### 2.1 Rust 代码 PR（`rust=true`，`ui/desktop/ci/contract=false`）
+
+**会跑**：`fmt`、`clippy`、`test`（ubuntu+windows 两腿，`full_tier=true` 时走
+`cargo test --workspace --locked` 全量工作区测试）、`native`（ubuntu+windows 两腿）、
+`doc`、`wasm`、`wasm-browser`、`contract`、`audit`、`coverage`、`unwrap`、
+`image`、`ingest-image`、`e2e`、`performance`、`mobile-android`、`mobile-ios`、`gate`。
+
+**会跳过**：`ui`、`web-v2`（`ui=false`）、`desktop`、`desktop-package`
+（`desktop||ui=false`），以及退役的 `flutter/android/ios`。
+
+> 注意：**纯 Rust PR 在粗粒度方案下不会跑 `desktop`/`desktop-package`**，因为这两个
+> job 的 `if` 额外 AND 了 `desktop||ui` 域标志。这是“不改 workflow”的硬限制，
+> 精细补丁（第 3 节）才会让 PR 无条件覆盖桌面家族。
+
+### 2.2 UI / 桌面 PR（`ui=true` 或 `desktop=true`）
+
+在 2.1 的基础上（若同时有 `rust/ci`），额外打开：`ui`、`web-v2`、`desktop`
+（`ui/src-tauri` Rust 单测 + `win_shell_e2e`）、`desktop-package`（**静态三腿**：
+ubuntu/deb-appimage、windows/nsis-msi、macos-aarch64）。若 `rust/ci` 也为 true，
+2.1 的重作业（`e2e`/`performance`/`image`/`pg-migration`/`coverage`/`native`/
+`wasm` 等）同样打开。
+
+### 2.3 CI-only PR（`ci=true`，`rust/ui/desktop=false`，例如 #474）
+
+**会跑**：`audit`、`e2e`、`performance`、`image`、`ingest-image`
+（`(rust||ci) && full_tier`）。
+
+**会跳过**：`test`/`native`/`doc`/`wasm`/`wasm-browser`/`pg-migration`/`coverage`
+（无 `rust/contract`），以及 `desktop`/`desktop-package`/`web-v2`（无 `ui/desktop`）。
+
+> 即粗粒度方案在 CI-only PR 上会拉起 docker/负载类重作业，却**不会**拉起桌面打包
+> （域 AND 不满足）。这同样是不改 workflow 的限制；精细补丁把 `pr_tier` 接进
+> desktop/e2e 的 `if` 后才修正。
+
+### 2.4 代价：`full_tier=true` 会连带打开的重作业
+
+`full_tier` 是所有深作业共享的全局 AND 门。对 `rust`/`ci` PR，下列基线 full 层
+重作业会被一并拉进 PR：
+
+- `performance`（服务构建 + 负载预算）
+- `pg-migration`（Postgres service + 迁移/恢复演练）
+- `image` / `ingest-image`（docker buildx 两镜像 + 冒烟 + trivy）
+- `coverage`（`cargo llvm-cov` 工作区覆盖率 + 增量门禁）
+- `native`（ubuntu+windows 工作区构建）
+- `doc`、`wasm`、`wasm-browser`（文档 / wasm-pack / 浏览器测试）
+
+也就是说，粗粒度 PR 门禁在代码 PR 上**接近一次完整 release/full gate**，而不是
+“桌面 + E2E 下限”。
+
+**墙钟估算（非实测）**：基线 Linux quick PR 约 8 分钟量级（任务背景给出；本机无法
+跑真实 GitHub runner）。粗粒度 PR 新增上述 PG/docker/覆盖率/wasm/负载 + 桌面打包
+（含 macOS 腿）等并行作业，关键路径大概率是 `desktop-package` 的 Windows/macOS
+打包、`image`/`ingest-image` 的 buildx、`pg-migration` 与 runner 排队，估算
+**约 35–70 分钟**（取决于 runner 容量、rust/npm/docker 缓存命中与排队），不是各
+job 时长简单相加。这是用户明确要求的“不能只靠 Linux quick tier”，故照实施；
+真实数字以首次 PR run 的 timing 为准，可用 `gh run view <run-id>` 复核并回填本节。
+
+### 2.5 能否只用既有字段把范围压到“desktop 家族 + e2e”？（已核对：不能）
+
+逐个核对基线 `if` 的 AND/OR 形状：
+
+- `e2e`、`performance`、`image`、`ingest-image` 的条件**完全同形**：
+  `(rust || ci) && full_tier`。**没有任何既有输出能把 e2e 与 performance/image/
+  ingest-image 区分开**——它们共享 `rust/ci` 域标志与同一个 `full_tier` 门。
+- `pg-migration`/`native`/`doc`/`wasm`/`wasm-browser` 是 `rust && full_tier`；
+  `coverage` 是 `(rust||contract) && full_tier`。
+- `desktop`/`desktop-package` 是 `(desktop || ui) && full_tier`；`web-v2` 只看 `ui`。
+- `platforms` 只喂 `test`/`native` 的 `fromJSON` 矩阵，**不参与任何 job 的 `if`**，
+  无法用来开关作业。
+- 既有 select 输出仅 `rust/contract/ui/mobile/desktop/ci/full/full_tier/platforms/
+  packages/workspace_full/reason`。唯一的全局 tier 杠杆是 `full_tier`：置 `false`
+  会把 desktop/e2e 一起关掉；置 `true` 会把所有域标志满足的重作业一起打开。
+
+结论：**在不改 workflow 的前提下，无法用既有字段只选 desktop 家族 + e2e 而关闭
+performance/pg/image/coverage/native/wasm**。要做这种精细收窄，必须改 workflow
+`if`（引入 `pr_tier` 等新标志），即第 3 节存档的补丁——而那需要 `workflow` scope。
+
+### 2.6 `desktop-package (macos-aarch64)` 被取消的如实风险
+
+- 基线 `desktop-package` 矩阵是**静态三腿**（ubuntu / windows / **macos-latest**）。
+  粗粒度 PR 在 `ui/desktop=true` 时会让 **macOS 腿也跑**。
+- 上一轮真实发生过 `desktop-package (macos-aarch64)` 因 runner 争用被系统取消
+  （见仓库外 `deliverable-0.4.1/docs/D-main-gate-trigger-blocker.md` 与历史 run）。
+- `gate.py` 把矩阵腿被取消上报的 `abandoned` 视为非绿（`test_abandoned_matrix_leg_blocks`
+  固化了该行为）：**一条被系统取消的 macOS 腿会让 `gate` 变红、阻塞 PR**，即使
+  linux/windows 两腿都成功。这**不是“偶发、忽略即可”**——它是真实的合并阻塞/抖动源。
+- 不改 workflow 就无法把 macOS 腿从 PR 静态矩阵里摘掉。当前可做的缓解：
+  1. 对被取消的腿/整个 workflow 做 re-run（`gh run rerun <run-id> --failed`）；
+  2. 应用第 3 节精细补丁（`desktop_matrix` 动态下发，PR 仅 linux+windows），从根上
+     把 macOS 移出 PR 矩阵（需 `workflow` scope）；
+  3. macOS 打包的发布覆盖仍由 `workflow_dispatch` full gate / release
+     `workflow_call` 承担；
+  4. `main` 保护 `enforce_admins=true` + 必需 `gate` context，PR 必须绿才能合并。
+- 如实交代：粗粒度桥接方案在 UI/桌面 PR 上**包含一条易被 runner 争用取消的 macOS
+  打包腿**，这是“不改 workflow 也能落地”的已知代价，并非宣称 PR 已干净覆盖 macOS。
+
+## 3. 精细升级方案（`workflow` scope 到位后）：`ci-pr-tier-proper.patch`
+
+- 补丁：[`docs/patches/ci-pr-tier-proper.patch`](patches/ci-pr-tier-proper.patch)
+  （683 行，`git diff 7e0ec8f f5044b6` 导出；已在干净基线 `7e0ec8f` 上
+  `git apply --check -p1` 通过）。
+- 内容（上一版完整设计，已从当前分支历史中替换为粗粒度方案，仅以补丁存档）：
+  - `select_targets.py`：`pull_request` → 新 tier `pr`、`pr_tier=true`、
+    `platforms=[ubuntu,windows]`、新增 `desktop_matrix=[linux,windows]` 输出与
+    `desktop_matrix_for()`；`push` 保持 `quick`；dispatch/call/schedule 仍 `full`。
+  - workflow/fragment：`desktop`/`desktop-package`/`e2e`/`web-v2` 的 `if` 接入
+    `full_tier || pr_tier`；`desktop-package` 矩阵改为 `fromJSON(desktop_matrix)`
+    （PR = linux+windows，full = 再加 macos-aarch64）。
+  - `gate.py`：tier AND 门泛化到 `full_tier`/`pr_tier`，兜底标志表同步。
+  - `ci/jobs/tests/test_ci.py`：PR→`pr`/desktop/e2e/desktop-package 断言、
+    push/dispatch 断言、路径过滤不降级回归、gate 场景；`ci/jobs/README.md` 同步。
+- 目标态：PR 真跑 `desktop`、`desktop-package`（**仅 linux+windows**）、`e2e`、
+  `web-v2` 与 `test(ubuntu+windows)`，**不跑** macOS 打包腿，也不把
+  performance/pg-migration/image/coverage/native/wasm 整体塞进 PR。
+- 应用步骤（拿到有 `workflow` scope 的凭据后；补丁基于基线 `7e0ec8f`，若已合入
+  粗粒度方案，`select_targets.py`/`gate.py`/`test_ci.py` 可能需要 rebase 冲突解决）：
+
+  ```bash
+  git apply --check -p1 docs/patches/ci-pr-tier-proper.patch   # 干净基线可直接 check
+  git apply -p1 docs/patches/ci-pr-tier-proper.patch
+  python3 ci/jobs/compose.py --output-dir ci/jobs/generated      # 重新生成
+  cp ci/jobs/generated/ci.yml .github/workflows/ci.yml           # 同步 live
+  python3 ci/jobs/compose.py --check --check-live
+  PATH=/home/user/.cargo/bin:$PATH python3 -m unittest discover -s ci/jobs/tests
+  ```
+
+  注意该补丁会改 `.github/workflows/ci.yml` 与 `ci/jobs/generated/**`，**推送时同样
+  需要 `workflow` scope**（与第 4 节同一阻塞）。
+
+## 4. `push: main` 触发：外部阻塞与可应用补丁
+
+### 现状
+
+`.github/workflows/ci.yml` 的 `on:` 只有 `pull_request` / `workflow_dispatch` /
+`workflow_call`，顶部注释写明“main 只接受 PR 合并，合并后不再重复跑”。`concurrency`
+已存在：`group: ci-${{ github.workflow }}-${{ github.ref }}` + `cancel-in-progress: true`。
+
+### 实测拒绝证据（本机 token 无 `workflow` scope）
+
+本机 GitHub 凭据是 OAuth App token，scope 仅 `gist, read:org, repo`，**没有 `workflow`**。
+上一轮实测任何对 `.github/workflows/**` 的 `git push` 都被远端拒绝（原文）：
+
+```
+! [remote rejected] HEAD -> tmp/wfscope-probe
+  (refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)
+```
+
+因此本轮**不尝试 push workflow 改动、不反复重试、不请求/猜测凭据、不用 admin API 绕过**；
+`push: main` 触发以可直接 `git apply` 的补丁交付：
+
+- 补丁：[`docs/patches/ci-push-main-trigger.patch`](patches/ci-push-main-trigger.patch)
+  （仅给 `.github/workflows/ci.yml` 的 `on:` 增加 `push: branches: [main]`，不动
+  `concurrency`；在 `7e0ec8f` 与当前 r42/ci HEAD 上 `git apply --check -p1` 均通过）。
+- 仓库外一致文档：`deliverable-0.4.1/docs/D-main-gate-trigger-blocker.md`
+  （含同一 diff、`enforce_admins` 现状与回滚命令）。
+
+### 应用命令（拿到有 `workflow` scope 的凭据后）
+
+```bash
+# 1) dry-run 检查（不写盘）
+git apply --check -p1 docs/patches/ci-push-main-trigger.patch
+
+# 2) 正式应用
+git apply -p1 docs/patches/ci-push-main-trigger.patch
+
+# 3) YAML 解析自检
+python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print('yaml ok')"
+```
+
+### 应用后会发生什么
+
+- 每次 push 到 `main` 都会触发 `ci.yml`；与现有 `concurrency` 叠加后，同一 ref 的连续
+  push 会自动取消旧 run，不会堆积。
+- `push` 事件当前 tier 是 `quick`（见第 1 节）：push run 默认跑 Linux 快集；若该次
+  push 命中 full-trigger 路径（`Cargo.lock`/`contracts/**`/`crates/types/**` 等），
+  `apply_tier` 会升级到 `full`。若 owner 要求 push:main 也跑桌面/E2E 下限，把
+  `tier_for("push")` 改为 `full`（或引入 `pr` 层）并同步 `ci/jobs/tests/test_ci.py`。
+- **两个必须同步的后续**（否则 `compose --check-live` 与 CI 单测会红）：
+  1. `ci.yml` 是生成产物。把同一个 `push:` 块镜像到源 base
+     `ci/jobs/workflows/ci.workflow.yml` 的 `on:`，然后
+     `python3 ci/jobs/compose.py --output-dir ci/jobs/generated` 并把
+     `ci/jobs/generated/ci.yml` 同步到 `.github/workflows/ci.yml`，使
+     `python3 ci/jobs/compose.py --check --check-live` 通过。
+  2. `ci/jobs/tests/test_ci.py` 的 `CiWorkflowTriggerTest` 目前断言 `push` 不存在；
+     应用补丁后把该断言改为期望 `push.branches == ["main"]`（并更新类 docstring），
+     否则 `python3 -m unittest discover -s ci/jobs/tests` 会失败。
+
+### scope 到位前的等价保护（不需要 `workflow` scope）
+
+1. **`enforce_admins=true`（已核实当前为 true）**：`main` 分支保护要求
+   `required_status_checks = { strict: true, contexts: ["gate"] }` 且 `enforce_admins=true`
+   （只读 `gh api repos/bear20252026/wxlike/branches/main/protection` 复核：
+   `enforce_admins=True`、contexts=`['gate']`、strict=True）。连 owner 也必须让新 SHA
+   有绿的 `gate` 才能进入 main，即“main 只能通过带 gate 的 PR 前进”，不依赖记得点
+   `workflow_dispatch`。复核/设置命令：
+
+   ```bash
+   gh api repos/bear20252026/wxlike/branches/main/protection
+   gh api -X PUT repos/bear20252026/wxlike/branches/main/protection/enforce_admins \
+     -f enabled=true
+   # 回滚：
+   gh api -X DELETE repos/bear20252026/wxlike/branches/main/protection/enforce_admins
+   ```
+
+2. **手动 full gate**：合并后如需复验 main，用 `workflow_dispatch` 跑 `ci.yml`
+   （`tier=full`，三平台全矩阵）：
+
+   ```bash
+   gh workflow run ci.yml --ref main
+   ```
+
+3. **PR 门禁本身已覆盖桌面/E2E（粗粒度，见第 2 节）**：在域标志满足时
+   `desktop`、`desktop-package`、`e2e`、`web-v2` 会在 PR 上真实运行；纯 Rust/CI-only
+   PR 的桌面家族覆盖缺口与 macOS 腿风险见 2.1/2.3/2.6，精细补丁（第 3 节）补齐。
+
+## 5. 相关文件
+
+- 控制面（本轮改动）：`ci/jobs/build/select_targets.py`（`tier_for` / `apply_tier`）、
+  `ci/jobs/build/gate.py`（`full_tier` AND 门与兜底标志表）、
+  `ci/jobs/tests/test_ci.py`（PR 粗粒度断言、gate 场景、workflow 字段依赖回归）。
+- 工作流（**本轮未改，与基线一致**）：`.github/workflows/ci.yml`、
+  `ci/jobs/generated/ci.yml`、`ci/jobs/workflows/ci.workflow.yml`、
+  `ci/jobs/*/job.yml`、`ci/jobs/build/web_v2.job.yml`。
+- 补丁：`docs/patches/ci-pr-tier-proper.patch`（精细升级，需 workflow scope）、
+  `docs/patches/ci-push-main-trigger.patch`（push:main 触发，需 workflow scope）。
+- 仓库外：`deliverable-0.4.1/docs/D-main-gate-trigger-blocker.md`、
+  `deliverable-0.4.1/docs/patches/README.md`。
