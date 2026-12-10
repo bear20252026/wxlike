@@ -27,9 +27,9 @@ impl AppState {
         wire: &serde_json::Value,
     ) -> Result<Option<serde_json::Value>, String> {
         let path = format!("/api/conv/{conv_id}/send");
-        let (status, reply) = match self.http().json("POST", &path, Some(wire)) {
-            Ok(pair) => pair,
-            Err(_transport) => return Ok(None),
+        // 传输层失败（连不上/超时/响应解析失败）→ Ok(None)，调用方回退 QUIC 保投递。
+        let Ok((status, reply)) = self.http().json("POST", &path, Some(wire)) else {
+            return Ok(None);
         };
         if !(200..300).contains(&status) {
             return Err(Self::http_reject_reason(&reply, status));
@@ -60,7 +60,10 @@ impl AppState {
         let Ok(me) = self.user_id() else {
             return;
         };
-        let mut env = Self::http_echo_envelope(conv_id, &me, to, wire);
+        // 本地回显 seq 取单调递增的 next_seq（与 QUIC 发送路径一致），
+        // 不能写 0：否则刚发出的消息在本地页按 seq DESC 排序会沉到旧消息下面。
+        let seq = self.next_seq();
+        let mut env = Self::http_echo_envelope(conv_id, &me, to, wire, seq);
         let msg_id = reply.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
         if let Some(id) = decode_msg_id(msg_id) {
             env.msg_id = id;
@@ -74,6 +77,7 @@ impl AppState {
         me: &str,
         to: Vec<String>,
         wire: &serde_json::Value,
+        seq: u64,
     ) -> Envelope {
         let kind = wire.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
         if kind == "image" {
@@ -82,12 +86,12 @@ impl AppState {
                 conv_id,
                 me,
                 to,
-                0,
+                seq,
                 MsgBody::Bytes(media_id.as_bytes().to_vec()),
             )
         } else {
             let text = wire.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            Envelope::with_body(conv_id, me, to, 0, MsgBody::Text(text.to_string()))
+            Envelope::with_body(conv_id, me, to, seq, MsgBody::Text(text.to_string()))
         }
     }
 }
