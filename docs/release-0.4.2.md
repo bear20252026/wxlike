@@ -24,8 +24,8 @@
 - `apps/desktop-web/package.json:3`
 - `apps/desktop-web/package-lock.json` 根 `version`（line 3）与 `packages[""].version`（line 9）
 
-> 已知版本口径矛盾（**本轮未改**，见第 9 节 #1）：`ui/src-tauri/Cargo.toml:3` 包版本仍为 `0.1.0`，
-> `app.info` 取 `env!("CARGO_PKG_VERSION")` 故报 0.1.0，而 UI About 用 `import.meta.env.VITE_APP_VERSION` 显示 0.4.2。
+> 版本口径曾存在矛盾（原见第 9 节 #1）：`ui/src-tauri/Cargo.toml` 包版本曾为 `0.1.0`、`app.info` 取 `env!("CARGO_PKG_VERSION")` 故报 0.1.0，而 UI About 用 `import.meta.env.VITE_APP_VERSION` 显示 0.4.2。
+> **已在本轮修复（`43acfbc`，随 PR #477 合入 main）**：`ui/src-tauri/Cargo.toml:3` 与 `ui/src-tauri/Cargo.lock` 的 `wxlike-ui` 条目均为 `0.4.2`，`app.info` 运行时上报 0.4.2；证据见第 9 节 #1。
 
 ## 2. 旧 UI 退役（r42/ui）
 
@@ -115,7 +115,7 @@ git checkout legacy-ui-final -- apps/desktop-web/src/app.tsx apps/desktop-web/sr
 - **【已接真】** 存储状态 `storage.status` + 只读位置（`settings-real.tsx:427-453`）；**清缓存 `storage.cache.clear` 本轮真删 `<data_dir>/cache/`**（`storage.inc:235-258`，UI `:454-466`）——旧实现恒返回 0 是**假实现**，本轮点名修复。
 - **【已接真】** 开机自启 `platform.autostart.get/set`（`settings-real.tsx:510-560`；桥 `platform.inc:174-208`，真插件 `tauri-plugin-autostart`，`lib.rs:74-77` init）。
 - **【已接真】** 通知自测 `platform.notification.show`（`settings-real.tsx:630-650`；桥 `platform.inc:151-169`，`capabilities/default.json:9` 授权 `notification:default`）。
-- **【已接真】** `app.info`（`storage.inc:757-772`，但版本取 `CARGO_PKG_VERSION`，见第 9 节 #1）；服务器配置 get/set；退出登录两个入口（设置→账号 `:571-610`、发现弹窗）。
+- **【已接真】** `app.info`（`storage.inc:755-760`，版本取 `CARGO_PKG_VERSION`；`43acfbc` 后包版本为 0.4.2，见第 9 节 #1）；服务器配置 get/set；退出登录两个入口（设置→账号 `:571-610`、发现弹窗）。
 - **【仍缺】** 应用内更新 `app.update.check`：桥恒 NOT_IMPLEMENTED（`storage.inc:786-799`），UI 禁用（`:777-780`）。**缺层：`tauri-plugin-updater` 依赖 + 服务端发布清单/包体。**
 - **【仍缺】** 存储位置迁移：仅有只读 `storage.location`（`storage.inc:209-234`），无写入/搬移 action，"更改存储位置"禁用（`settings-real.tsx:500-501`）。**缺层：搬移 db/outbox/drafts 并切换数据目录的写入 action。**
 - **【仍缺】** 全局快捷键：桥 `platform.shortcut.register` 已真（`platform.inc:211-228`）但 WinBridgeApi 未封装、win 页面零调用（`settings-real.tsx:211-339` 仅偏好持久化）。**缺层：service 封装 + 页面注册入口。**
@@ -160,6 +160,11 @@ git checkout legacy-ui-final -- apps/desktop-web/src/app.tsx apps/desktop-web/sr
 3. **`desktop`（E2E 真 bug）**：`idempotent_resend_of_send_produces_exactly_one_message` 抓到同一 `msg_id` 出现双行（写入侧判重缺失）。修复提交 `b7733a8`：写入侧按 `(conv_id, msg_id)` 判重并补 `next_seq()` 序号；**未改该 E2E 测试断言**，由实现修复使断言通过。
 
 修复后 PR gate run `48528526275` **一次全绿**：30 success / 0 failed（`android`、`flutter`、`ios` 按设计 skipped）；`desktop-package` 三腿 `linux` / `windows` / `macos-aarch64` 全部 success，并安装了 0.4.2 产物。合并后 main full gate run `48533244623` 在回填时仍在跑（结果以该 run 为准，本文不预设其结论）。
+
+### 5.2 打包产物与工具链事实（回填时复核，仅记录、不下结论）
+
+- **macOS `.app.tar.gz` 实际是 ZIP 容器**：`.github/workflows/macos-installer.yml:224-227` 用 `ditto -c -k --sequesterRsrc --keepParent "$APP" "$APP_TGZ"` 打包，`-k` 产出的是 ZIP 容器却沿用 `.app.tar.gz` 后缀；回填核对 `unzip -l` 可正常列出内容、SHA256 与 CI 产物一致，并非损坏。0.4.1 同名产物同样如此。本轮未改 CI，仅记录该容器格式与后缀命名的差异。
+- **installer 作业未钉 rustc 版本**：`.github/workflows/macos-installer.yml:43-46` 的 Setup Rust 使用 `dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca`（action 本身按 commit SHA 钉版），但未传 `toolchain` 输入、默认走 `stable`；该作业日志 `rustc --version` 为 stable `1.100.1`。主 CI `.github/workflows/ci.yml:15` 全局设置 `RUSTUP_TOOLCHAIN: 1.97.1` 并在各作业安装该版本；installer workflow 未钉工具链版本这一事实仅作记录。
 
 ## 6. 外部阻塞（非本分支代码可独立解决）
 
@@ -211,18 +216,22 @@ git checkout legacy-ui-final -- apps/desktop-web/src/app.tsx apps/desktop-web/sr
 - 前端 vitest：26 个文件 / 264 用例通过；`tsc` / `build` / `check:host` / `eslint`（0 error）全绿。
 - CI Python：218 OK（skipped=2）；quality-gate 通过。
 
-## 9. 发现但本轮未改的矛盾点（如实列出）
+## 9. 矛盾点复核与遗留（含本轮已解决项，如实列出）
 
-1. **版本口径**：`ui/src-tauri/Cargo.toml:3` 仍 `0.1.0`，`app.info`（`storage.inc:757-772`）报 0.1.0，与 UI About 的 0.4.2（`settings-real.tsx:763`）不同源；任务未要求改 Cargo.toml 且禁跑 cargo，未改。
-2. **成员面板"+"按钮自相矛盾**：`chat/members.tsx:226` 仍 toast"桥无 member.add"，但桥 `dispatch.inc:289` 与群设置弹窗 `group-settings.tsx:192-211` 已支持加人；同文件 `members.tsx:109-110` 注释也过期。
+1. **版本口径（已解决，本轮 `43acfbc`，随 PR #477 合入 main）**：曾记录 `ui/src-tauri/Cargo.toml:3` 仍 `0.1.0`、`app.info`（`storage.inc:755-760`）取 `env!("CARGO_PKG_VERSION")` 报 0.1.0，与 UI About 的 0.4.2（`settings-real.tsx:762`）不同源。本轮 `43acfbc`（`fix(bridge): wxlike-ui 包版本 0.1.0→0.4.2，同步 ui 独立 Cargo.lock`）已修复，main@`5721162` 复核证据：
+   - `ui/src-tauri/Cargo.toml:3` = `0.4.2`；`ui/src-tauri/Cargo.lock:9120-9121` 的 `wxlike-ui` 条目同步为 `0.4.2`。注意根 `Cargo.lock` 不含 `wxlike-ui`（根 workspace `exclude = ["ui"]`），权威锁是 `ui/src-tauri/Cargo.lock`。
+   - `app.info` 仍取 `env!("CARGO_PKG_VERSION")`，因此运行时上报 `0.4.2`；单测 `app_info_payload_uses_real_package_version_and_platform`（`ui/src-tauri/src/core_bridge/tests.inc:1010`）断言 `info["version"] == env!("CARGO_PKG_VERSION")` 通过。
+   - macOS 0.4.2 二进制 `strings` 中 `0.1.0` 出现次数为 0（主控侧核对）。
+   - 历史价值：此处曾被当作"本轮未改的矛盾"记录，后由 `43acfbc` 真正修掉，保留条目以追溯"先记为矛盾、后修复"的过程。
+2. **成员面板"+"按钮自相矛盾（已解决，`f2905a5`，随 PR #477 合入 main）**：曾记录 `chat/members.tsx:226` 仍 toast"桥无 member.add"，但桥 `dispatch.inc:289` 与群设置弹窗 `group-settings.tsx:192-211` 已支持加人，同文件 `members.tsx:109-110` 注释也过期。`f2905a5`（`fix(desktop-web): 成员面板“+”接真 relations.group.member.add，去掉假 toast`）已修复：真实态 `RealMembersPanel`（`members.tsx:136` 起）经 `relations.group.members` 拉取列表，"+"按钮（`members.tsx:268-280`）展开内联输入，确认后调用 `groupMemberAdd`（`members.tsx:187`），成功提示并刷新列表、失败原样展示桥/服务端错误；旧"桥无 member.add"假 toast 与过期注释均已移除（`members.tsx:109-113` 注释现为准确口径）。演示态 `DemoMembersPanel` 的"添加成员（演示态）"toast（`members.tsx:47`）属于 demo 基线，不是真实态矛盾。
 3. **"编辑资料"理由混淆**：`settings-real.tsx:596` 禁用理由称 `relations.profile/note.set` 未暴露，但它们已接联系人域（`app-service.ts:1190,1204`）；真正缺的是"自己账号资料"编辑。
 4. **旧 mac 菜单残留**：`main.tsx:122-126` 旧 `new_chat` 仍 `go("/chats")` 并广播无监听的 `wx:new-chat`，与 `macos/integration.tsx:72-77,149-153` 跳 `/contacts` 并存（旧文档 §4#15 已记，仍在）。
 5. **发现设置弹窗半成品**：退出已真，但管理存储/改位置/清空记录仍本地占位，头像/wxid 硬编码（`discover/settings-modal.tsx:79,82,102,109,135`）。
 6. **收藏独立笔记可能 400**：`favorite.add` 缺 `source_conv/source_msg_id` 时服务端 400（既有问题，本轮未改）。
-7. **桥真但无 UI**：`visibility`（`relations.inc:417-431`）、`group.member.remove`（`relations.inc:501-522`）、`platform.shortcut.register`（`platform.inc:211-228`）均有桥/service，但 win 页面无控件/封装。
+7. **桥真但无 UI**：`visibility`（`relations.inc:417-431`）、`group.member.remove`（`relations.inc:501-522`）、`platform.shortcut.register`（`platform.inc:211-228`）均有桥/service，但 win 页面无控件/封装（`groupMemberRemove` 仅在 `app-service.ts:1655` 定义、无页面调用）。注意：加人 `member.add` 已在第 2 条由 `f2905a5` 接真，本条的 `member.remove` 仍无成员行移除入口。
 8. **注释里的旧版本号**：`scripts/win-sign.ps1:26` 帮助注释示例文件名含 `0.4.1`，非版本源，按"只改版本源"保留未改。
 
 ---
 
 > 合并后待办：第 1 节占位 SHA 已随 PR #477 合并回填（见上）；剩余仅在有 workflow scope 后应用 `docs/patches/` 两个补丁。
-> 第 6 节外部证书/运行环境与服务端 official/群改名/二维码/更新源、第 9 节 `Cargo.toml` 版本口径等仍为已知遗留，不在本次回填范围。
+> 第 6 节外部证书/运行环境与服务端 official/群改名/二维码/更新源、第 9 节 #3–#8（编辑资料理由混淆、旧 mac 菜单残留、发现弹窗占位、收藏笔记 400 风险、桥真无 UI、签名脚本示例版本号）等仍为已知遗留，不在本次回填范围；第 9 节 #1 版本口径与 #2 成员面板加人已分别由 `43acfbc`、`f2905a5` 解决。
