@@ -169,69 +169,6 @@ impl AppState {
         Ok(accepted)
     }
 
-    /// 桌面桥 `messaging.send` 的**服务端幂等发送**：`POST /api/conv/{conv}/send`。
-    ///
-    /// `idempotency_key` 放在 **JSON body** 里——服务端 `SendBody` 只从 body 读键
-    /// （`server/src/history/model.rs:124`、`server/src/history/handlers.rs:257-262`），
-    /// 不消费 `Idempotency-Key` 请求头。同 `(user, conv, key)` 重放由服务端派生同一
-    /// `msg_id` 并返回原消息；同键异参回 409（见 `server/src/history/handlers.rs:144-163`）。
-    ///
-    /// 返回值三态，供桥层决定是否回退：
-    /// * `Ok(Some(reply))`：服务端 2xx 接受（含同键重放），已按返回的 `msg_id` 写本地回显；
-    /// * `Ok(None)`：**传输层**失败（连不上/超时/响应解析失败），调用方回退既有 QUIC
-    ///   发送路径保投递（QUIC 侧仍有 outbox/msg_id 重试去重）；
-    /// * `Err(msg)`：服务端有 HTTP 响应但拒绝（4xx/5xx，含同键异参 409），调用方**不得**
-    ///   回退 QUIC——否则会绕过服务端幂等，把冲突静默变成第二条消息。
-    pub(crate) fn send_message_http(
-        &self,
-        conv_id: &str,
-        to: Vec<String>,
-        wire: &serde_json::Value,
-    ) -> Result<Option<serde_json::Value>, String> {
-        let path = format!("/api/conv/{conv_id}/send");
-        let (status, reply) = match self.http().json("POST", &path, Some(wire)) {
-            Ok(pair) => pair,
-            Err(_transport) => return Ok(None),
-        };
-        if !(200..300).contains(&status) {
-            let reason = reply
-                .get("error")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("send rejected");
-            return Err(format!("{reason} ({status})"));
-        }
-        // 本地回显：用服务端返回的 msg_id 构造 envelope 写本地库，
-        // `notify_sent_message` 才能立即上屏并带上服务端 msg_id。
-        // 取不到身份 / 本地库未开时跳过：服务端已接受，UI 可经 history 同步补齐。
-        if let Ok(me) = self.user_id() {
-            let kind = wire.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
-            let mut env = if kind == "image" {
-                let media_id = wire
-                    .get("media_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                Envelope::with_body(
-                    conv_id,
-                    me,
-                    to,
-                    0,
-                    MsgBody::Bytes(media_id.as_bytes().to_vec()),
-                )
-            } else {
-                let text = wire.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                Envelope::with_body(conv_id, me, to, 0, MsgBody::Text(text.to_string()))
-            };
-            if let Some(id) = decode_msg_id(
-                reply.get("msg_id").and_then(|v| v.as_str()).unwrap_or(""),
-            ) {
-                env.msg_id = id;
-            }
-            self.append_own_echo(&env, None);
-        }
-        Ok(Some(reply))
-    }
-
     pub(crate) fn send_image_status(
         &self,
         conv_id: &str,

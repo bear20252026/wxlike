@@ -174,8 +174,9 @@ HTTP 发送**，服务端按 `(user, conv, key)` 去重（见第 4 节），重�
    JSON：`kind` / `text` 或 `media_id` / `idempotency_key`；无键或空白键不插入该字段，
    绝不替调用方编键；file/voice/sticker 返回 `None`。
 3. text/image 带键时调用 `AppState::send_message_http`
-   （`ui/src-tauri/src/app_state/messaging.rs:185`），`POST /api/conv/{conv}/send`，
-   键在 body；成功后按返回的服务端 `msg_id` 写本地回显。
+   （`ui/src-tauri/src/app_state/messaging_http.rs:23`，由 `app_state/mod.rs`
+   `mod messaging_http;` 挂载，与 `messaging.rs` 同属一个 `impl AppState`），
+   `POST /api/conv/{conv}/send`，键在 body；成功后按返回的服务端 `msg_id` 写本地回显。
 4. **三态返回**：`Ok(Some(reply))` 服务端 2xx（含同键重放）；`Ok(None)` 传输层失败
    （连不上/超时）→ 回退既有 QUIC 路径保投递；`Err(msg)` 服务端明确拒绝（4xx/5xx，
    含同键异参 409）→ 直接报错，**不回退 QUIC**，以免绕过服务端幂等把冲突变成第二条。
