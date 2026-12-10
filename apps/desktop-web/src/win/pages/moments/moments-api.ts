@@ -1,12 +1,19 @@
 /**
- * 朋友圈（动态）域页面级数据访问（Wave 1 二级页 D 路）。
+ * 朋友圈（动态）域页面级数据访问（Wave 1 二级页 D 路 / R42-A4 补完）。
  *
- * 仅经 win/service barrel 的 CoreClient；参数以桥 content.inc 为准：
+ * 仅经 win/service barrel 的 CoreClient；参数以桥实际实现为准（开工前 Read 核实）：
  * - moment.feed    { since?, limit? } → { moments, next_cursor, has_more }
- * - moment.publish  { text, media_ids, visibility } → { moment_id }
- * - moment.like    { moment_id } / moment.unlike { moment_id }
- * - moment.comment { moment_id, text, reply_to_comment_id? }
- * 桥无朋友圈删除/媒体上传之外的额外能力；本文件不臆造 id。
+ *   （桥 content.inc::act_moment_feed 把 since 作为 i64 游标透传 GET /api/moments/feed）
+ * - moment.publish { text, media_ids, visibility } → { moment_id }
+ * - moment.like / moment.unlike / moment.comment / moment.comment.remove
+ * - media.upload.begin/part/complete 三步分片上传（media.inc），complete 回 media_id 别名
+ * - notification.list { before_seq?, limit? } → { items, next_cursor, has_more, unread_count }
+ *   （dispatch.inc 把 notification.* 路由到 g05_content_router →
+ *    POST /api/v1/content/actions/notification.list，服务端 content_mount 已装配）
+ * - notification.read { up_to_seq? } → { updated, unread_count }
+ * - moment.media_url { media_id } → { url, expires_at }（朋友圈图片签名读链接）
+ *
+ * 桥无朋友圈删除之外的额外能力；本文件不臆造 id、不造假通知。
  */
 import { getWinCoreClient, stableIdempotencyKey } from "../../service";
 
@@ -21,10 +28,38 @@ export interface MomentPost {
   avatarName: string;
   text: string;
   imageCount: number;
+  /** 服务端 media_ids（上传完成后由 moment.publish 关联）；用于真实图片渲染。 */
+  mediaIds: string[];
   time: string;
   likes: string[];
   liked: boolean;
   comments: MomentComment[];
+}
+
+export interface MomentFeedPage {
+  posts: MomentPost[];
+  /** 下一页游标（服务端 seq）；hasMore=false 时为 null。 */
+  nextCursor: number | null;
+  hasMore: boolean;
+}
+
+export interface MomentNotification {
+  id: string;
+  seq: number;
+  kind: string;
+  actorId: string;
+  targetKind: string;
+  targetId: string;
+  text: string;
+  read: boolean;
+  createdAt: number;
+}
+
+export interface NotificationPage {
+  items: MomentNotification[];
+  nextCursor: number | null;
+  hasMore: boolean;
+  unreadCount: number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -61,9 +96,16 @@ function normalizeComment(raw: unknown): MomentComment {
 export function normalizeMoment(raw: unknown): MomentPost {
   const r = asRecord(raw);
   const id = asString(r.moment_id, asString(r.id));
-  const author = asString(r.author, asString(r.nickname, asString(r.user_name, "未知用户")));
+  const author = asString(
+    r.author_name,
+    asString(r.author, asString(r.nickname, asString(r.user_name, "未知用户"))),
+  );
   const text = asString(r.text, asString(r.content));
-  const media = Array.isArray(r.media_ids) ? r.media_ids : Array.isArray(r.images) ? r.images : [];
+  const media = Array.isArray(r.media_ids)
+    ? r.media_ids.map((m) => (typeof m === "string" ? m : asString(asRecord(m).media_id))).filter(Boolean)
+    : Array.isArray(r.images)
+      ? r.images.map((m) => (typeof m === "string" ? m : asString(asRecord(m).media_id))).filter(Boolean)
+      : [];
   const imageCount = asNumber(r.image_count, media.length);
   const time = formatTime(r.created_at_ms ?? r.created_at ?? r.time);
 
@@ -80,22 +122,126 @@ export function normalizeMoment(raw: unknown): MomentPost {
   const rawComments = Array.isArray(r.comments) ? r.comments : [];
   const comments = rawComments.map(normalizeComment).filter((c) => c.text);
 
-  return { id, author, avatarName: author.slice(0, 1), text, imageCount, time, likes, liked, comments };
+  return { id, author, avatarName: author.slice(0, 1), text, imageCount, mediaIds: media, time, likes, liked, comments };
 }
 
-export async function listMoments(limit = 20): Promise<MomentPost[]> {
-  const data = await getWinCoreClient().call<{ moments?: unknown[]; items?: unknown[] }>("moment.feed", { limit });
+function normalizeNotification(raw: unknown): MomentNotification {
+  const r = asRecord(raw);
+  return {
+    id: asString(r.id),
+    seq: asNumber(r.seq),
+    kind: asString(r.kind, "notification"),
+    actorId: asString(r.actor_id),
+    targetKind: asString(r.target_kind),
+    targetId: asString(r.target_id),
+    text: asString(r.text),
+    read: Boolean(r.read_at),
+    createdAt: asNumber(r.created_at),
+  };
+}
+
+/** 时间线第一页/下一页：cursor 为上一页 next_cursor（服务端 seq），首页传 null。 */
+export async function listMomentsPage(cursor?: number | null, limit = 20): Promise<MomentFeedPage> {
+  const params: Record<string, unknown> = { limit };
+  if (typeof cursor === "number" && Number.isFinite(cursor) && cursor > 0) {
+    params.since = cursor;
+  }
+  const data = await getWinCoreClient().call<{
+    moments?: unknown[];
+    items?: unknown[];
+    next_cursor?: unknown;
+    has_more?: unknown;
+  }>("moment.feed", params);
   const rows = Array.isArray(data?.moments) ? data.moments : Array.isArray(data?.items) ? data.items : [];
-  return rows.map(normalizeMoment).filter((m) => m.id);
+  const posts = rows.map(normalizeMoment).filter((m) => m.id);
+  const nextCursor = typeof data?.next_cursor === "number" && Number.isFinite(data.next_cursor) ? data.next_cursor : null;
+  // has_more 是权威信号：服务端在末页也可能回 last.seq 作为 next_cursor，不能只看游标非空。
+  const hasMore = Boolean(data?.has_more) && nextCursor !== null;
+  return { posts, nextCursor: hasMore ? nextCursor : null, hasMore };
 }
 
-export async function publishMoment(text: string): Promise<string> {
+/** 兼容旧调用：只取第一页。 */
+export async function listMoments(limit = 20): Promise<MomentPost[]> {
+  return (await listMomentsPage(null, limit)).posts;
+}
+
+export async function publishMoment(text: string, mediaIds: string[] = []): Promise<string> {
   const data = await getWinCoreClient().call<{ moment_id?: string; id?: string }>(
     "moment.publish",
-    { text, media_ids: [], visibility: "public" },
-    { idempotencyKey: stableIdempotencyKey("moment.publish", text) },
+    { text, media_ids: mediaIds, visibility: "public" },
+    { idempotencyKey: stableIdempotencyKey("moment.publish", text, mediaIds.join(",")) },
   );
   return asString(data?.moment_id, asString(data?.id));
+}
+
+/* ---------------- 图片上传（media.upload 三步分片，镜像聊天域已验证闭环） ---------------- */
+
+const UPLOAD_CHUNK_SIZE = 512 * 1024;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  // 分块拼接，避免 String.fromCharCode(...大数组) 触发参数上限。
+  let binary = "";
+  const block = 0x8000;
+  for (let i = 0; i < bytes.length; i += block) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + block));
+  }
+  return btoa(binary);
+}
+
+/**
+ * 上传单张朋友圈图片，返回可传给 moment.publish 的 media_id。
+ * 任一步失败都抛错（ServiceError/Error），调用方不得在上传失败时发布或乐观插帖。
+ */
+export async function uploadMomentImage(
+  file: File,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<string> {
+  const client = getWinCoreClient();
+  const begin = await client.call<{ upload_id?: string; chunk_size?: number }>(
+    "media.upload.begin",
+    {
+      name: file.name,
+      mime: file.type || "application/octet-stream",
+      size: file.size,
+      purpose: "attachment",
+    },
+  );
+  const uploadId = begin.upload_id;
+  if (!uploadId) {
+    throw new Error("上传初始化失败：桥未返回 upload_id");
+  }
+
+  const chunkSize = begin.chunk_size && begin.chunk_size > 0 ? begin.chunk_size : UPLOAD_CHUNK_SIZE;
+  const buffer = new Uint8Array(await file.arrayBuffer());
+
+  let offset = 0;
+  while (offset < buffer.length) {
+    const end = Math.min(offset + chunkSize, buffer.length);
+    const part = buffer.subarray(offset, end);
+    await client.call("media.upload.part", {
+      upload_id: uploadId,
+      offset,
+      data_base64: bytesToBase64(part),
+      length: part.length,
+    });
+    offset = end;
+    onProgress?.(offset, file.size);
+  }
+
+  const done = await client.call<{ media_id?: string; object_id?: string }>("media.upload.complete", {
+    upload_id: uploadId,
+  });
+  const mediaId = done.media_id || done.object_id;
+  if (!mediaId) {
+    throw new Error("上传完成但桥未返回 media_id");
+  }
+  return mediaId;
+}
+
+/** 朋友圈图片签名读链接（<img src> 依赖）；失败由调用方回退占位。 */
+export async function resolveMomentImageUrl(mediaId: string): Promise<string> {
+  const data = await getWinCoreClient().call<{ url?: string }>("moment.media_url", { media_id: mediaId });
+  return asString(data?.url);
 }
 
 export async function likeMoment(momentId: string): Promise<void> {
@@ -120,4 +266,37 @@ export async function commentMoment(momentId: string, text: string): Promise<voi
     { moment_id: momentId, text },
     { idempotencyKey: stableIdempotencyKey("moment.comment", momentId, text) },
   );
+}
+
+/* ---------------- 通知中心（notification.list/read，G05 动作面） ---------------- */
+
+export async function listNotifications(beforeSeq?: number | null, limit = 30): Promise<NotificationPage> {
+  const params: Record<string, unknown> = { limit };
+  if (typeof beforeSeq === "number" && Number.isFinite(beforeSeq) && beforeSeq > 0) {
+    params.before_seq = beforeSeq;
+  }
+  const data = await getWinCoreClient().call<{
+    items?: unknown[];
+    next_cursor?: unknown;
+    has_more?: unknown;
+    unread_count?: unknown;
+  }>("notification.list", params);
+  const items = Array.isArray(data?.items) ? data.items.map(normalizeNotification).filter((n) => n.id) : [];
+  const nextCursor = typeof data?.next_cursor === "number" && Number.isFinite(data.next_cursor) ? data.next_cursor : null;
+  const hasMore = Boolean(data?.has_more) && nextCursor !== null;
+  const unreadCount =
+    typeof data?.unread_count === "number"
+      ? data.unread_count
+      : items.filter((n) => !n.read).length;
+  return { items, nextCursor: hasMore ? nextCursor : null, hasMore, unreadCount };
+}
+
+/** 全部已读：up_to_seq 含该序号及之前的通知；无序号时桥会 400，故调用方必须给最新 seq。 */
+export async function markNotificationsRead(upToSeq: number): Promise<number> {
+  const data = await getWinCoreClient().call<{ updated?: number }>(
+    "notification.read",
+    { up_to_seq: upToSeq },
+    { idempotencyKey: stableIdempotencyKey("notification.read", String(upToSeq)) },
+  );
+  return asNumber(data?.updated, 0);
 }
