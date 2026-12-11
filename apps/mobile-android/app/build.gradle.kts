@@ -24,8 +24,8 @@ android {
         applicationId = "com.wxlike.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-native"
+        versionCode = 4
+        versionName = "0.2.2-ui"
 
         // 与 scripts/build-rust.sh 产出的 ABI 对齐。
         ndk {
@@ -132,4 +132,7 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // 首页三态（loading/empty/error）等纯逻辑回归测试：JVM 单测，不需要仪器/模拟器。
+    testImplementation("junit:junit:4.13.2")
 }
