@@ -212,6 +212,8 @@
 
 ## 5. 安全专节
 
+> 索引：两份「13 条」——① **Dependabot 13 条 npm 告警**（GitHub 安全页面口径，2 high/10 moderate/1 low，全部在 `apps/admin/package-lock.json`，状态 `修复中·依赖升级（PR 另出）`）；② **代码级 13 条漏洞**（Q-20…Q-27、S-01、S-04、S-05、S-06、C-11，逐条来源/证据 file:line/影响/修复/回归/状态）；另含 OSV 9 条 Rust 依赖卫生口径差异，见 [`../security/findings-13.md`](../security/findings-13.md)（基线 `b0d1985`，2026-12-11 复核；GitHub 安全页面 / OSV API / 审计 IR 三套口径不可相加）。
+
 ### 5.1 Capability 最小权限
 
 - **[已具备]** 桌面 Tauri capabilities 最小授权：`ui/src-tauri/capabilities/default.json:6-10` 仅 `core:default`、`core:event:default`、`notification:default`，**不授** fs/shell/http/opener；描述明确"前端一切业务走 invoke 命令，由 Rust 侧执行"。
