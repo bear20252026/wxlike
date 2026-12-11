@@ -79,4 +79,5 @@ crate::domain::repo_modules! {
     video_feed,
     video_refs,
     wallet,
+    wallet_idem,
 }

@@ -54,6 +54,7 @@ pub mod users;
 pub mod video_feed;
 pub mod video_refs;
 pub mod wallet;
+pub mod wallet_idem;
 
 /// 仓储子模块清单只维护这一份：`repo` 的每个模块都必须有同名域模块，
 /// 两份手写 `pub mod` 列表一旦漂移就会在 `repo::x` 路径上编译失败。

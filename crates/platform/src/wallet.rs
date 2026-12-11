@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::domain::wallet::{
-    ensure_conv_postable, idem_key, replay_or_proceed, request_hash, wallet_message,
+    ensure_conv_postable, idem_key, request_hash, wallet_message, WalletIdemOutcome,
     LEDGER_DEFAULT_LIMIT,
 };
 
@@ -76,20 +76,24 @@ async fn transfer(
     let actor_for_task = actor.clone();
     let to_uid_for_task = to_uid.clone();
     let memo_for_task = memo.clone();
-    let (hit, ref_id) = offload_api(&platform, move |p| {
-        if let Some(hit) =
-            replay_or_proceed(p, &actor_for_task, Some(idem_key.as_str()), &hash_for_task)?
-        {
-            return Ok((Some(hit), None));
-        }
-        let ref_id = p.transfer(&actor_for_task, &to_uid_for_task, amount, &memo_for_task)?;
-        Ok((None, Some(ref_id)))
+    // 幂等占位与扣款在**同一事务**内：Fresh 才扣款并在同事务回写 done；
+    // Replay 原样返回首次响应；Conflict/InFlight 由域层返回 409，且不动钱。
+    let outcome = offload_api(&platform, move |p| {
+        let outcome = p.transfer_idem(
+            &actor_for_task,
+            &to_uid_for_task,
+            amount,
+            &memo_for_task,
+            &idem_key,
+            &hash_for_task,
+        )?;
+        Ok(outcome)
     })
     .await?;
-    if let Some(hit) = hit {
-        return Ok(Json(hit));
-    }
-    let ref_id = ref_or_500(ref_id, "transfer result vanished")?;
+    let ref_id = match outcome {
+        WalletIdemOutcome::Replay(hit) => return Ok(Json(hit)),
+        WalletIdemOutcome::Done(id) => id,
+    };
     platform
         .emit(wallet_message(
             &crate::direct_conv_id(&actor, &to_uid),
@@ -105,9 +109,7 @@ async fn transfer(
             }),
         ))
         .await;
-    let response = serde_json::json!({ "transfer_id": ref_id });
-    store_idem(&platform, &actor, Some(key), &hash, &response).await?;
-    Ok(Json(response))
+    Ok(Json(serde_json::json!({ "transfer_id": ref_id })))
 }
 
 async fn create_redpacket(
@@ -134,57 +136,38 @@ async fn create_redpacket(
     let actor_for_task = actor.clone();
     let memo_for_task = memo.clone();
     let conv_id_for_task = conv_id.clone();
-    let (hit, id) = offload_api(&platform, move |p| {
-        if let Some(hit) =
-            replay_or_proceed(p, &actor_for_task, idem_key.as_deref(), &hash_for_task)?
-        {
-            return Ok((Some(hit), None));
-        }
+    // 带键：占位与冻结扣款同一事务；不带键：走无幂等的旧入口（红包键可选）。
+    let outcome = offload_api(&platform, move |p| {
         ensure_conv_postable(p, &actor_for_task, conv_id_for_task.as_deref())?;
-        let id = p.create_redpacket(
-            &actor_for_task,
-            amount,
-            count,
-            &memo_for_task,
-            conv_id_for_task.as_deref(),
-        )?;
-        Ok((None, Some(id)))
+        let outcome = match idem_key.as_deref() {
+            Some(key) => p.create_redpacket_idem(
+                &actor_for_task,
+                amount,
+                count,
+                &memo_for_task,
+                conv_id_for_task.as_deref(),
+                key,
+                &hash_for_task,
+            )?,
+            None => p
+                .create_redpacket(
+                    &actor_for_task,
+                    amount,
+                    count,
+                    &memo_for_task,
+                    conv_id_for_task.as_deref(),
+                )
+                .map(WalletIdemOutcome::Done)?,
+        };
+        Ok(outcome)
     })
     .await?;
-    if let Some(hit) = hit {
-        return Ok(Json(hit));
-    }
-    let id = ref_or_500(id, "redpacket result vanished")?;
-    announce_redpacket(&platform, &actor, &id, amount, count, &memo).await?;
-    let response = serde_json::json!({ "redpacket_id": id });
-    store_idem(&platform, &actor, key, &hash, &response).await?;
-    Ok(Json(response))
-}
-
-/// 幂等命中的旧响应优先返回；否则内部任务必须交出业务 id。
-fn ref_or_500<T>(value: Option<T>, what: &'static str) -> std::result::Result<T, ApiError> {
-    value.ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, what))
-}
-
-/// 带幂等键时把响应记账，供同一键重放。
-async fn store_idem(
-    platform: &PlatformState,
-    actor: &str,
-    key: Option<String>,
-    hash: &str,
-    response: &serde_json::Value,
-) -> std::result::Result<(), ApiError> {
-    let Some(key) = key else {
-        return Ok(());
+    let id = match outcome {
+        WalletIdemOutcome::Replay(hit) => return Ok(Json(hit)),
+        WalletIdemOutcome::Done(id) => id,
     };
-    let actor = actor.to_string();
-    let hash = hash.to_string();
-    let response = response.clone();
-    offload(platform, move |p| {
-        p.wallet_idem_store(&actor, &key, &hash, &response)
-    })
-    .await
-    .map_err(ApiError::from)
+    announce_redpacket(&platform, &actor, &id, amount, count, &memo).await?;
+    Ok(Json(serde_json::json!({ "redpacket_id": id })))
 }
 
 /// `GET /api/wallet/redpacket/{id}`：红包本体行。发红包的人或该会话成员

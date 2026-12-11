@@ -123,7 +123,7 @@ pub use crate::domain::trust::{QueuedItem, SendVerdict};
 pub use crate::domain::users::{Credentials, Profile, ProfilePatch, PublicProfile};
 pub use crate::domain::video_refs::VideoRefView;
 pub use crate::domain::wallet::RedpacketRow;
-pub use crate::domain::wallet::{kind as wallet_kind, REDPACKET_TTL_MS};
+pub use crate::domain::wallet::{kind as wallet_kind, WalletIdemOutcome, REDPACKET_TTL_MS};
 pub use crate::error::{ApiError, PlatformError, Result};
 pub use crate::facade::{
     AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AuditTrail,
@@ -316,6 +316,9 @@ pub struct Platform {
     moderation: std::sync::Mutex<wxlike_moderation::Pipeline>,
     /// P4/P5 通话房间注册表（进程内，重启即散）。
     calls: CallRegistry,
+    /// 测试专用故障注入：钱包事务"扣款后、提交前"返回 Err，模拟崩溃回滚。
+    /// 默认关闭；生产路径不读取它以外的任何测试开关。
+    fault_after_debit: std::sync::atomic::AtomicBool,
 }
 
 /// 把"未配置"的选项归一化成可安全使用的值。
@@ -367,6 +370,7 @@ impl Platform {
                 moderation_mode,
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
+            fault_after_debit: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -419,6 +423,7 @@ impl Platform {
                 moderation_mode,
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
+            fault_after_debit: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -428,6 +433,16 @@ impl Platform {
 
     pub fn db(&self) -> &Db {
         &self.db
+    }
+
+    /// 测试专用：打开/关闭"扣款后、提交前"故障注入。
+    ///
+    /// 打开后，带幂等键的转账/红包事务在扣款成功后返回错误并整体回滚，
+    /// 用于确定性地复现"进程在 commit 前崩溃"。默认 `false`，生产路径零影响。
+    #[doc(hidden)]
+    pub fn fault_inject_after_debit(&self, on: bool) {
+        self.fault_after_debit
+            .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn options(&self) -> &PlatformOptions {

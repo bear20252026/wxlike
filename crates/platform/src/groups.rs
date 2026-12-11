@@ -63,13 +63,23 @@ async fn create_group(
     headers: axum::http::HeaderMap,
     ApiJson(body): ApiJson<CreateGroup>,
 ) -> std::result::Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    // agent 会重试：带同一个 Idempotency-Key 时返回第一次的结果，不新建群
-    let idem = idempotency_key(&headers);
+    let actor = authed.user_id.clone();
+    // agent 会重试：带同一个 Idempotency-Key 时返回第一次的结果，不新建群。
+    // S-04：存储键加 actor 前缀，裸键不再跨用户/跨操作碰撞；user_id 另存列。
+    let raw_key = idempotency_key(&headers);
+    let idem = raw_key.map(|k| format!("group.create:{actor}:{k}"));
+    // 参数指纹：群名 + 排序后的成员集合（成员顺序不影响建群结果）。
+    let mut members_for_hash = body.member_ids.clone();
+    members_for_hash.sort();
+    let hash =
+        crate::domain::wallet::request_hash(&[&actor, &body.name, &members_for_hash.join(",")]);
     // ADR-28 样板 ③「群管理写」：每一次同步 SQL（幂等重放 / 建群 + 成员行 /
     // 审计与幂等回执）都整段进阻塞池，handler 只在两次之间 `await` 扇出。
     let replay_key = idem.clone();
+    let replay_actor = actor.clone();
+    let replay_hash = hash.clone();
     if let Some(prev) = offload(&platform, move |p| match &replay_key {
-        Some(key) => p.replay_idempotent(key),
+        Some(key) => p.replay_idempotent(&replay_actor, key, &replay_hash),
         None => Ok(None),
     })
     .await?
@@ -77,7 +87,7 @@ async fn create_group(
         return Ok((StatusCode::OK, Json(prev)));
     }
 
-    let owner = authed.user_id.clone();
+    let owner = actor;
     let name = body.name.clone();
     let member_ids = body.member_ids.clone();
     let group_name = name.clone();
@@ -99,7 +109,12 @@ async fn create_group(
     let reply = serde_json::json!({ "group_id": id, "members": others.len() + 1 });
     if let Some(key) = idem {
         let stored = reply.clone();
-        offload(&platform, move |p| p.remember_idempotent(&key, &stored)).await?;
+        let remember_actor = authed.user_id.clone();
+        let remember_hash = hash.clone();
+        offload(&platform, move |p| {
+            p.remember_idempotent(&remember_actor, &key, &remember_hash, &stored)
+        })
+        .await?;
     }
     Ok((StatusCode::OK, Json(reply)))
 }
@@ -117,11 +132,20 @@ async fn add_members(
     // 的结果。存储键带操作/群/操作者前缀：`idempotency` 是全域一张表，
     // 裸键会和建群、转账的键撞车。重放在权限校验之前（与建群同形状），
     // 只是把当时的回执再给一遍，不再发通知。
-    let idem = idempotency_key(&headers)
-        .map(|k| format!("group.add_members:{group_id}:{}:{k}", authed.user_id));
+    let actor = authed.user_id.clone();
+    // 存储键带操作/群/操作者前缀（S-04/S-17）：`idempotency` 是 (user_id,key)
+    // 复合主键，前缀继续保证跨群/跨操作不串话；user_id 列另存鉴权身份。
+    let idem =
+        idempotency_key(&headers).map(|k| format!("group.add_members:{group_id}:{actor}:{k}"));
+    // 参数指纹：群 id + 排序后的被加成员集合。
+    let mut users_for_hash = body.user_ids.clone();
+    users_for_hash.sort();
+    let hash = crate::domain::wallet::request_hash(&[&actor, &group_id, &users_for_hash.join(",")]);
     let replay_key = idem.clone();
+    let replay_actor = actor.clone();
+    let replay_hash = hash.clone();
     if let Some(prev) = offload(&platform, move |p| match &replay_key {
-        Some(key) => p.replay_idempotent(key),
+        Some(key) => p.replay_idempotent(&replay_actor, key, &replay_hash),
         None => Ok(None),
     })
     .await?
@@ -131,7 +155,6 @@ async fn add_members(
 
     // ADR-28 样板 ③「群管理写」：权限 → 人数上限 → 逐行 INSERT → 缓存失效 +
     // 信箱成员快照，全链在一个阻塞任务里跑完（顺序与改前一致）。
-    let actor = authed.user_id.clone();
     let user_ids = body.user_ids.clone();
     let conv = group_id.clone();
     let (added, members, name) = offload(&platform, move |p| {
@@ -160,7 +183,12 @@ async fn add_members(
     let reply = serde_json::json!({ "added": added });
     if let Some(key) = idem {
         let stored = reply.clone();
-        offload(&platform, move |p| p.remember_idempotent(&key, &stored)).await?;
+        let remember_actor = authed.user_id.clone();
+        let remember_hash = hash.clone();
+        offload(&platform, move |p| {
+            p.remember_idempotent(&remember_actor, &key, &remember_hash, &stored)
+        })
+        .await?;
     }
     Ok(Json(reply))
 }

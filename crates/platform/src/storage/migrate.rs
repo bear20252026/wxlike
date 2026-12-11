@@ -98,6 +98,16 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         name: "governance_columns",
         apply: migrate_governance_columns,
     },
+    Migration {
+        version: 14,
+        name: "wallet_idem_state_lease",
+        apply: migrate_wallet_idem_state,
+    },
+    Migration {
+        version: 15,
+        name: "generic_idempotency_user_hash",
+        apply: migrate_generic_idempotency_user_hash,
+    },
 ];
 
 /// 版本化 + 原子化的迁移执行器（M-01）。
@@ -109,7 +119,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
 ///   回滚——不会留下"表建了一半、版本却记上了"的库。
 ///
 /// 老库（版本表还不存在的库）走同一条路径：所有步骤都是幂等的，整链跑完后
-/// 一次性记满 13 条，等价于一次基线，不需要猜它停在旧链的哪一步。
+/// 一次性记满 15 条，等价于一次基线，不需要猜它停在旧链的哪一步。
 fn apply_migrations(c: &mut Connection, migrations: &[Migration]) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -154,10 +164,7 @@ fn apply_migrations(c: &mut Connection, migrations: &[Migration]) -> Result<()> 
 ///
 /// 原地补列（与 `migrate_security_columns` 同一手法）：老行 `NULL` = 未注销。
 fn migrate_account(c: &Connection) -> Result<()> {
-    if !has_column(c, "users", "deleted_at")? {
-        c.execute_batch("ALTER TABLE users ADD COLUMN deleted_at INTEGER;")?;
-    }
-    Ok(())
+    add_columns(c, &[("users", "deleted_at", "INTEGER")])
 }
 
 /// G02-09 治理镜像列（schema/proposals/G02/governance.sql，集成请求
@@ -165,22 +172,77 @@ fn migrate_account(c: &Connection) -> Result<()> {
 /// 平台登录/会话路径可读。域自有表（identity_user_governance 等）已随
 /// `wxlike_identity::migrate` 幂等落地；这三个补列是**镜像**，权威在域表。
 fn migrate_governance_columns(c: &Connection) -> Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = c.prepare("PRAGMA table_info(users)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
+    add_columns(
+        c,
+        &[
+            ("users", "suspended", "INTEGER NOT NULL DEFAULT 0"),
+            ("users", "disabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("users", "suspended_until_ms", "INTEGER"),
+        ],
+    )
+}
+
+/// P0 资金幂等：`wallet_idem` 从"事后落库的纯回执表"升级为"事务内占位表"。
+///
+/// 旧形状（v11）：`response TEXT NOT NULL`、无状态、无租约，业务提交后才
+/// 插一行，崩溃窗口内重试会双扣。新形状：
+/// * `state`：`in_progress`（占位中）/ `done`（同事务回写响应）；
+/// * `lease_until_ms`：`in_progress` 租约，过期允许条件接管；
+/// * `response` 可空：占位阶段还没有响应，`done` 时同事务回写。
+///
+/// SQLite 不能 `ALTER COLUMN` 改可空，用"建新表 → 拷数据 → DROP 旧表 →
+/// RENAME"重建；旧行都是业务成功后才写入的，统一回填 `state='done'`，
+/// **不丢任何用户数据**。新库走 v11 建旧表、本步重建，结果一致。
+fn migrate_wallet_idem_state(c: &Connection) -> Result<()> {
+    if !has_column(c, "wallet_idem", "state")? {
+        c.execute_batch(
+            "CREATE TABLE wallet_idem_new (
+                user_id        TEXT NOT NULL,
+                key            TEXT NOT NULL,
+                request_hash   TEXT NOT NULL,
+                response       TEXT,
+                state          TEXT NOT NULL DEFAULT 'done',
+                lease_until_ms INTEGER NOT NULL DEFAULT 0,
+                created_at     INTEGER NOT NULL,
+                PRIMARY KEY (user_id, key)
+            );
+            INSERT INTO wallet_idem_new(user_id, key, request_hash, response, state, lease_until_ms, created_at)
+                SELECT user_id, key, request_hash, response, 'done', 0, created_at
+                FROM wallet_idem;
+            DROP TABLE wallet_idem;
+            ALTER TABLE wallet_idem_new RENAME TO wallet_idem;",
+        )?;
     }
-    for (col, ddl) in [
-        ("suspended", "INTEGER NOT NULL DEFAULT 0"),
-        ("disabled", "INTEGER NOT NULL DEFAULT 0"),
-        ("suspended_until_ms", "INTEGER"),
-    ] {
-        if !have.iter().any(|name| name == col) {
-            c.execute_batch(&format!("ALTER TABLE users ADD COLUMN {col} {ddl};"))?;
-        }
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_wallet_idem_state
+         ON wallet_idem(state, lease_until_ms);",
+    )?;
+    Ok(())
+}
+
+/// S-04/S-17：通用 `idempotency` 表从"裸 `key` 主键、无 user 维度、无参数
+/// 指纹"升级为 `(user_id, key)` 复合主键 + `request_hash`。
+///
+/// 旧行无法还原归属用户，`user_id`/`request_hash` 回填默认空串（升级后旧键
+/// 的重放历史不保证命中，属可接受的一次性边界；新请求全部带 actor 前缀与
+/// 指纹）。SQLite 不能改主键，用"建新表 → 拷数据 → DROP → RENAME"重建，
+/// 不丢旧回执。
+fn migrate_generic_idempotency_user_hash(c: &Connection) -> Result<()> {
+    if !has_column(c, "idempotency", "user_id")? {
+        c.execute_batch(
+            "CREATE TABLE idempotency_new (
+                user_id      TEXT NOT NULL DEFAULT '',
+                key          TEXT NOT NULL,
+                request_hash TEXT NOT NULL DEFAULT '',
+                response     TEXT NOT NULL,
+                created_at   INTEGER NOT NULL,
+                PRIMARY KEY (user_id, key)
+            );
+            INSERT INTO idempotency_new(user_id, key, request_hash, response, created_at)
+                SELECT '', key, '', response, created_at FROM idempotency;
+            DROP TABLE idempotency;
+            ALTER TABLE idempotency_new RENAME TO idempotency;",
+        )?;
     }
     Ok(())
 }
@@ -234,22 +296,21 @@ fn migrate_identity(c: &Connection) -> Result<()> {
 /// 的库时按显式列名查询，不受影响。删除本迁移的代码**不会**回收列，也不需要。
 fn migrate_g05(c: &Connection) -> Result<()> {
     c.execute_batch(SCHEMA_G05)?;
-    for (table, col, ddl) in [
-        ("moments", "audience_group", "TEXT NOT NULL DEFAULT ''"),
-        (
-            "favorites",
-            "source_kind",
-            "TEXT NOT NULL DEFAULT 'message'",
-        ),
-        ("favorites", "source_id", "TEXT NOT NULL DEFAULT ''"),
-        ("favorites", "snapshot_label", "TEXT NOT NULL DEFAULT ''"),
-        ("favorites", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
-        ("favorites", "revoked", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        if !has_column(c, table, col)? {
-            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl};"))?;
-        }
-    }
+    add_columns(
+        c,
+        &[
+            ("moments", "audience_group", "TEXT NOT NULL DEFAULT ''"),
+            (
+                "favorites",
+                "source_kind",
+                "TEXT NOT NULL DEFAULT 'message'",
+            ),
+            ("favorites", "source_id", "TEXT NOT NULL DEFAULT ''"),
+            ("favorites", "snapshot_label", "TEXT NOT NULL DEFAULT ''"),
+            ("favorites", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
+            ("favorites", "revoked", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )?;
     // 必须在增量列之后建：旧库的 favorites 先补 source_kind/source_id 才能
     // 建这个部分唯一索引。
     c.execute_batch(
@@ -270,21 +331,24 @@ fn has_column(c: &Connection, table: &str, col: &str) -> Result<bool> {
     Ok(false)
 }
 
-fn migrate_prekey_signature(c: &Connection) -> Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = c.prepare("PRAGMA table_info(prekey_bundles)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
+/// 老库原地补列的统一手法：逐列 `has_column` 判定后执行
+/// `ALTER TABLE ... ADD COLUMN`。表名/列名/DDL 全部来自迁移代码里的编译期
+/// 常量，不接受外部输入；语义与各迁移里手写的 `PRAGMA table_info` 快照 +
+/// 条件 `ALTER` 完全一致（列名互不相同，快照新旧不影响判定）。
+fn add_columns(c: &Connection, columns: &[(&str, &str, &str)]) -> Result<()> {
+    for (table, col, ddl) in columns {
+        if !has_column(c, table, col)? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl};"))?;
         }
     }
-    if !have.iter().any(|name| name == "signature") {
-        c.execute_batch(
-            "ALTER TABLE prekey_bundles ADD COLUMN signature TEXT NOT NULL DEFAULT '';",
-        )?;
-    }
     Ok(())
+}
+
+fn migrate_prekey_signature(c: &Connection) -> Result<()> {
+    add_columns(
+        c,
+        &[("prekey_bundles", "signature", "TEXT NOT NULL DEFAULT ''")],
+    )
 }
 
 /// P4 表：人机校验、恢复码、对账、举报工单、秘密聊天设置、审核挂起队列，
@@ -294,43 +358,25 @@ fn migrate_p4(c: &Connection) -> Result<()> {
     c.execute_batch(SCHEMA_P4)?;
 
     // 会话表补设备列（设备管理页：按设备下线、最近活跃）
-    let mut have = Vec::new();
-    {
-        let mut stmt = c.prepare("PRAGMA table_info(sessions)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
-    }
-    for (col, ddl) in [
-        ("sid", "TEXT"),
-        ("device_id", "TEXT NOT NULL DEFAULT ''"),
-        ("device_name", "TEXT NOT NULL DEFAULT ''"),
-        ("ip", "TEXT NOT NULL DEFAULT ''"),
-        ("last_seen", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        if !have.iter().any(|name| name == col) {
-            c.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {col} {ddl};"))?;
-        }
-    }
+    add_columns(
+        c,
+        &[
+            ("sessions", "sid", "TEXT"),
+            ("sessions", "device_id", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "device_name", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "ip", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )?;
     // media 补 conv_id（issue #14）：老库里的媒体没有归属会话，
     // 只能由上传者自己取——宁可严一点，也不要默认公开。
-    {
-        let mut have = Vec::new();
-        {
-            let mut stmt = c.prepare("PRAGMA table_info(media)")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for name in rows {
-                have.push(name?);
-            }
-        }
-        if !have.iter().any(|name| name == "conv_id") {
-            c.execute_batch("ALTER TABLE media ADD COLUMN conv_id TEXT NOT NULL DEFAULT '';")?;
-        }
-        if !have.iter().any(|name| name == "public") {
-            c.execute_batch("ALTER TABLE media ADD COLUMN public INTEGER NOT NULL DEFAULT 0;")?;
-        }
-    }
+    add_columns(
+        c,
+        &[
+            ("media", "conv_id", "TEXT NOT NULL DEFAULT ''"),
+            ("media", "public", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )?;
 
     // 老会话没有 sid：补一个（12 hex），保证设备页能寻址
     let missing: Vec<String> = {
@@ -373,21 +419,7 @@ fn migrate_communities(c: &Connection) -> Result<()> {
             "#,
     )?;
 
-    let mut have = Vec::new();
-    {
-        let mut stmt = c.prepare("PRAGMA table_info(thread_subs)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
-    }
-    // 目前只有一个待补列。单元素 `for` 会被 clippy 拦（single_element_loop），
-    // 直接展开；将来要补第二列时再改成 `vec![...]` 遍历。
-    let (col, ddl) = ("muted", "INTEGER NOT NULL DEFAULT 0");
-    if !have.iter().any(|name| name == col) {
-        c.execute_batch(&format!("ALTER TABLE thread_subs ADD COLUMN {col} {ddl};"))?;
-    }
-    Ok(())
+    add_columns(c, &[("thread_subs", "muted", "INTEGER NOT NULL DEFAULT 0")])
 }
 
 fn migrate(c: &Connection) -> Result<()> {
@@ -397,68 +429,38 @@ fn migrate(c: &Connection) -> Result<()> {
 
 /// P4 安全列（pw_algo/totp_*）：老库原地补列。
 fn migrate_security_columns(c: &Connection) -> Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = c.prepare("PRAGMA table_info(users)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
-    }
-    for (col, ddl) in [
-        ("pw_algo", "TEXT NOT NULL DEFAULT 'pbkdf2'"),
-        ("totp_secret", "TEXT"),
-        ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        if !have.iter().any(|name| name == col) {
-            c.execute_batch(&format!("ALTER TABLE users ADD COLUMN {col} {ddl};"))?;
-        }
-    }
-    Ok(())
+    add_columns(
+        c,
+        &[
+            ("users", "pw_algo", "TEXT NOT NULL DEFAULT 'pbkdf2'"),
+            ("users", "totp_secret", "TEXT"),
+            ("users", "totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
 }
 
 /// P3 群管理列（公告/审批开关/全员禁言）：老库原地补列。
 fn migrate_groups_admin(c: &Connection) -> Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = c.prepare("PRAGMA table_info(groups)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
-    }
-    for (col, ddl) in [
-        ("announcement", "TEXT NOT NULL DEFAULT ''"),
-        ("approval", "INTEGER NOT NULL DEFAULT 0"),
-        ("all_muted", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        if !have.iter().any(|name| name == col) {
-            c.execute_batch(&format!("ALTER TABLE groups ADD COLUMN {col} {ddl};"))?;
-        }
-    }
-    Ok(())
+    add_columns(
+        c,
+        &[
+            ("groups", "announcement", "TEXT NOT NULL DEFAULT ''"),
+            ("groups", "approval", "INTEGER NOT NULL DEFAULT 0"),
+            ("groups", "all_muted", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
 }
 
 /// P3 关系元数据列（星标/标签/分组）：老库原地补列，无重写。
 fn migrate_friends_meta(c: &Connection) -> Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = c.prepare("PRAGMA table_info(friends)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
-    }
-    for (col, ddl) in [
-        ("starred", "INTEGER NOT NULL DEFAULT 0"),
-        ("tags", "TEXT NOT NULL DEFAULT '[]'"),
-        ("friend_group", "TEXT NOT NULL DEFAULT ''"),
-    ] {
-        if !have.iter().any(|name| name == col) {
-            c.execute_batch(&format!("ALTER TABLE friends ADD COLUMN {col} {ddl};"))?;
-        }
-    }
-    Ok(())
+    add_columns(
+        c,
+        &[
+            ("friends", "starred", "INTEGER NOT NULL DEFAULT 0"),
+            ("friends", "tags", "TEXT NOT NULL DEFAULT '[]'"),
+            ("friends", "friend_group", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -484,7 +486,7 @@ mod tests {
         let versions = applied_versions(&c);
         assert_eq!(versions.len(), MIGRATIONS.len());
         assert_eq!(versions.first(), Some(&1));
-        assert_eq!(versions.last(), Some(&13));
+        assert_eq!(versions.last(), Some(&15));
         // 版本记上了，表也要真的建出来——不能只写台账不干活
         let users: i64 = c
             .query_row(
@@ -548,7 +550,7 @@ mod tests {
             handle.join().expect("join").expect("concurrent migrate");
         }
         let c = Connection::open(&path).expect("reopen");
-        assert_eq!(applied_versions(&c).len(), 13, "四条链只能记一份版本");
+        assert_eq!(applied_versions(&c).len(), 15, "四条链只能记一份版本");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
@@ -587,7 +589,7 @@ mod tests {
             c.execute_batch("PRAGMA foreign_keys = ON;")
                 .expect("pragmas");
             apply_migrations(&mut c, MIGRATIONS).expect("upgrade legacy db");
-            let versions: Vec<u32> = (1..=13).collect();
+            let versions: Vec<u32> = (1..=15).collect();
             assert_eq!(applied_versions(&c), versions, "整链记满，等价于一次基线");
             assert!(
                 has_column(&c, "users", "deleted_at").expect("table_info"),

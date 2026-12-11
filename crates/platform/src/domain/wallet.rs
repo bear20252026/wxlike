@@ -26,12 +26,17 @@ use rand::Rng as _;
 use serde::Serialize;
 
 use super::repo::wallet::{
-    credit, debit_if_sufficient, ensure_wallet, expired_packets, idem_gc, idem_insert, idem_lookup,
-    insert_redpacket, ledger_head as repo_ledger_head, ledger_of as repo_ledger_of, log_ledger,
-    mark_expired, open_escrow, record_claim, redpacket as repo_redpacket, redpacket_state,
-    total_wallets, update_claim, user_exists, wallet_balance as repo_wallet_balance,
-    RedpacketState,
+    credit, debit_if_sufficient, ensure_wallet, expired_packets, insert_redpacket,
+    ledger_head as repo_ledger_head, ledger_of as repo_ledger_of, log_ledger, mark_expired,
+    open_escrow, record_claim, redpacket as repo_redpacket, redpacket_state, total_wallets,
+    update_claim, user_exists, wallet_balance as repo_wallet_balance, RedpacketState,
 };
+use super::repo::wallet_idem::idem_complete;
+use super::wallet_idem::{idem_guard, IdemCtx};
+
+// 幂等结果类型留在 wallet_idem 模块，这里 re-export 保持
+// `crate::domain::wallet::WalletIdemOutcome` 既有路径（facade/lib/handler 在用）。
+pub use super::wallet_idem::WalletIdemOutcome;
 
 /// Ledger kinds (contract names them explicitly).
 pub mod kind {
@@ -45,9 +50,6 @@ pub mod kind {
 
 /// Red packets expire after 24 h (contract).
 pub const REDPACKET_TTL_MS: u64 = 24 * 60 * 60 * 1000;
-
-/// `Idempotency-Key` 的有效期：同键同参在这段时间内重放同一结果。
-pub const IDEMPOTENCY_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// 幂等键长度上限（`Idempotency-Key` 头）。
 const IDEM_KEY_MAX: usize = 128;
@@ -143,7 +145,40 @@ impl Platform {
     /// Moves `amount` from `from` to `to` in **one transaction**: both balance
     /// updates plus both ledger rows, committed together or not at all.
     /// Returns the transfer id used as the ledger `ref_id`.
+    ///
+    /// 无幂等键的内部/测试入口；HTTP 转账走 [`Self::transfer_idem`]，幂等占位
+    /// 与扣款在同一事务内。
     pub(crate) fn transfer(&self, from: &str, to: &str, amount: i64, memo: &str) -> Result<String> {
+        match self.transfer_with_idem(from, to, amount, memo, None)? {
+            WalletIdemOutcome::Done(id) => Ok(id),
+            WalletIdemOutcome::Replay(_) => {
+                unreachable!("无幂等键的转账不可能产生 Replay")
+            }
+        }
+    }
+
+    /// 带 `Idempotency-Key` 的转账：占位（Fresh/Replay/Conflict/InFlight）、
+    /// 扣款、记账、`done` 回写全部在**同一个事务**里提交或回滚。
+    pub(crate) fn transfer_idem(
+        &self,
+        from: &str,
+        to: &str,
+        amount: i64,
+        memo: &str,
+        key: &str,
+        request_hash: &str,
+    ) -> Result<WalletIdemOutcome> {
+        self.transfer_with_idem(from, to, amount, memo, Some(IdemCtx { key, request_hash }))
+    }
+
+    fn transfer_with_idem(
+        &self,
+        from: &str,
+        to: &str,
+        amount: i64,
+        memo: &str,
+        idem: Option<IdemCtx<'_>>,
+    ) -> Result<WalletIdemOutcome> {
         let from = validate::id(from)?.to_string();
         let to = validate::id(to)?.to_string();
         let memo = validate::note(memo)?.to_string();
@@ -151,10 +186,15 @@ impl Platform {
         if from == to {
             return Err(PlatformError::BadInput("cannot transfer to yourself"));
         }
+        let key = idem.as_ref().map(|c| c.key.to_string());
 
         let ref_id = crate::auth::random_hex(8);
-        self.db().with_tx(|port| -> Result<()> {
+        self.db().with_tx(|port| -> Result<WalletIdemOutcome> {
             let now = wxlike_core::types::now_ms() as i64;
+            if let Some(replay) = idem_guard(port, &from, idem.as_ref(), now)? {
+                return Ok(replay);
+            }
+
             for user in [&from, &to] {
                 if !user_exists(port, user)? {
                     return Err(PlatformError::NotFound);
@@ -167,8 +207,19 @@ impl Platform {
             // backstop if this guard were ever removed.
             let updated = debit_if_sufficient(port, &from, amount)?;
             if updated == 0 {
-                // roll the whole transaction back, including the ensure_wallet rows
+                // roll the whole transaction back, including the ensure_wallet
+                // rows and the idempotency placeholder
                 return Err(PlatformError::BadInput("insufficient balance"));
+            }
+            // 测试故障点：扣款后、提交前注入失败。事务回滚 → 余额/占位/账本
+            // 全部回到扣款前，模拟进程在 commit 前崩溃。
+            if self
+                .fault_after_debit
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(PlatformError::Internal(
+                    "fault injection: crash after debit before commit".into(),
+                ));
             }
             credit(port, &to, amount)?;
             log_ledger(
@@ -191,9 +242,12 @@ impl Platform {
                 &memo,
                 now,
             )?;
-            Ok(())
-        })?;
-        Ok(ref_id)
+            if let Some(key) = &key {
+                let response = serde_json::json!({ "transfer_id": ref_id });
+                idem_complete(port, &from, key, &response.to_string())?;
+            }
+            Ok(WalletIdemOutcome::Done(ref_id))
+        })
     }
 
     /// Ledger rows, oldest first: `since` is the last id already seen, so the
@@ -213,40 +267,6 @@ impl Platform {
         let c = self.db().acquire();
         repo_ledger_head(&c, user_id)
     }
-    // ---- 写接口幂等（Idempotency-Key，审计第 5 轮）-----------------------
-    //
-    // `wallet_idem(user_id, key) -> (request_hash, response)`。同键同参 →
-    // 重放存储的结果（不再动账、不再发卡片）；同键异参 → 409。记录在操作
-    // 成功之后落库（best-effort）：写账与记幂等不在一个事务里，进程恰好
-    // 在两者之间死掉时，重试会真的再转一次——这是当前形状下可接受的最小
-    // 实现，把幂等行并进转账事务需要给 `transfer` 加可选参数，改动面大。
-
-    /// 查一条幂等记录：`(request_hash, response_json)`。
-    pub(crate) fn wallet_idem_lookup(
-        &self,
-        user_id: &str,
-        key: &str,
-    ) -> Result<Option<(String, String)>> {
-        let c = self.db().acquire();
-        idem_lookup(&c, user_id, key)
-    }
-
-    /// 记一条幂等记录；顺手清掉过期行（24h）。
-    pub(crate) fn wallet_idem_store(
-        &self,
-        user_id: &str,
-        key: &str,
-        request_hash: &str,
-        response: &serde_json::Value,
-    ) -> Result<()> {
-        let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|port| -> Result<()> {
-            idem_gc(port, now - IDEMPOTENCY_TTL_MS)?;
-            idem_insert(port, user_id, key, request_hash, &response.to_string(), now)?;
-            Ok(())
-        })
-    }
-
     /// Creates a red packet: the full total leaves the sender's balance here,
     /// so the money is frozen before anybody can claim it.
     ///
@@ -261,16 +281,69 @@ impl Platform {
         memo: &str,
         conv_id: Option<&str>,
     ) -> Result<String> {
+        match self.create_redpacket_with_idem(from, amount, count, memo, conv_id, None)? {
+            WalletIdemOutcome::Done(id) => Ok(id),
+            WalletIdemOutcome::Replay(_) => {
+                unreachable!("无幂等键的红包创建不可能产生 Replay")
+            }
+        }
+    }
+
+    /// 带 `Idempotency-Key` 的红包创建：占位、冻结扣款、建红包、记账、
+    /// `done` 回写在**同一事务**内提交或回滚。
+    pub(crate) fn create_redpacket_idem(
+        &self,
+        from: &str,
+        amount: i64,
+        count: i64,
+        memo: &str,
+        conv_id: Option<&str>,
+        key: &str,
+        request_hash: &str,
+    ) -> Result<WalletIdemOutcome> {
+        self.create_redpacket_with_idem(
+            from,
+            amount,
+            count,
+            memo,
+            conv_id,
+            Some(IdemCtx { key, request_hash }),
+        )
+    }
+
+    fn create_redpacket_with_idem(
+        &self,
+        from: &str,
+        amount: i64,
+        count: i64,
+        memo: &str,
+        conv_id: Option<&str>,
+        idem: Option<IdemCtx<'_>>,
+    ) -> Result<WalletIdemOutcome> {
         let (from, memo, id, conv_id, now, expire_at) =
             validate_redpacket_input(from, amount, count, memo, conv_id)?;
+        let key = idem.as_ref().map(|c| c.key.to_string());
 
-        self.db().with_tx(|port| -> Result<()> {
+        self.db().with_tx(|port| -> Result<WalletIdemOutcome> {
+            if let Some(replay) = idem_guard(port, &from, idem.as_ref(), now)? {
+                return Ok(replay);
+            }
+
             if !user_exists(port, &from)? {
                 return Err(PlatformError::NotFound);
             }
             ensure_wallet(port, &from)?;
             if debit_if_sufficient(port, &from, amount)? == 0 {
                 return Err(PlatformError::BadInput("insufficient balance"));
+            }
+            // 测试故障点：冻结扣款后、提交前注入失败，整笔事务回滚。
+            if self
+                .fault_after_debit
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(PlatformError::Internal(
+                    "fault injection: crash after debit before commit".into(),
+                ));
             }
             insert_redpacket(
                 port, &id, &from, &conv_id, amount, count, &memo, now, expire_at,
@@ -285,9 +358,12 @@ impl Platform {
                 &memo,
                 now,
             )?;
-            Ok(())
-        })?;
-        Ok(id)
+            if let Some(key) = &key {
+                let response = serde_json::json!({ "redpacket_id": id });
+                idem_complete(port, &from, key, &response.to_string())?;
+            }
+            Ok(WalletIdemOutcome::Done(id))
+        })
     }
 
     pub(crate) fn redpacket(&self, id: &str) -> Result<Option<RedpacketRow>> {
@@ -567,40 +643,6 @@ pub(crate) fn request_hash(parts: &[&str]) -> String {
         hasher.update([0]);
     }
     hex::encode(hasher.finalize())
-}
-
-/// 幂等前置检查：`Ok(None)` = 没带键或没记录，继续执行；
-/// `Ok(Some(json))` = 命中，直接重放；`Err(409)` = 同键异参。
-pub(crate) fn replay_or_proceed(
-    platform: &Platform,
-    user_id: &str,
-    key: Option<&str>,
-    hash: &str,
-) -> Result<Option<serde_json::Value>> {
-    let Some(key) = key else {
-        return Ok(None);
-    };
-    let Some((stored_hash, response)) = platform.wallet_idem_lookup(user_id, key)? else {
-        return Ok(None);
-    };
-    if stored_hash != hash {
-        return Err(PlatformError::Conflict(
-            "idempotency key reused with different parameters".into(),
-        ));
-    }
-    replay_stored_response(user_id, &response)
-}
-
-/// 命中记录的回放；行坏了当没记录——宁可重放失败也不把坏 JSON 发给客户端。
-fn replay_stored_response(user_id: &str, response: &str) -> Result<Option<serde_json::Value>> {
-    tracing::info!(user = user_id, "wallet idempotency replay");
-    match serde_json::from_str(response) {
-        Ok(value) => Ok(Some(value)),
-        Err(err) => {
-            tracing::error!(error = %err, "wallet idem row is corrupt");
-            Ok(None)
-        }
-    }
 }
 
 /// 红包入参校验 + 标识生成：`(from, memo, id, conv_id, now, expire_at)`。

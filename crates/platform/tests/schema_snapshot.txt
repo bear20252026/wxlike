@@ -225,7 +225,9 @@ groups.created_at INTEGER notnull=1 pk=0
 groups.announcement TEXT notnull=1 pk=0
 groups.approval INTEGER notnull=1 pk=0
 groups.all_muted INTEGER notnull=1 pk=0
-idempotency.key TEXT notnull=0 pk=1
+idempotency.user_id TEXT notnull=1 pk=1
+idempotency.key TEXT notnull=1 pk=2
+idempotency.request_hash TEXT notnull=1 pk=0
 idempotency.response TEXT notnull=1 pk=0
 idempotency.created_at INTEGER notnull=1 pk=0
 identity_challenge.id TEXT notnull=0 pk=1
@@ -736,7 +738,9 @@ video_refs.updated_at_ms INTEGER notnull=1 pk=0
 wallet_idem.user_id TEXT notnull=1 pk=1
 wallet_idem.key TEXT notnull=1 pk=2
 wallet_idem.request_hash TEXT notnull=1 pk=0
-wallet_idem.response TEXT notnull=1 pk=0
+wallet_idem.response TEXT notnull=0 pk=0
+wallet_idem.state TEXT notnull=1 pk=0
+wallet_idem.lease_until_ms INTEGER notnull=1 pk=0
 wallet_idem.created_at INTEGER notnull=1 pk=0
 wallets.user_id TEXT notnull=0 pk=1
 wallets.balance INTEGER notnull=1 pk=0

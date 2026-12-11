@@ -1,8 +1,9 @@
 //! **仓储层**（`wallet`）：只干 SQL。可见性 `pub(in crate::domain)`——
 //! handler 层在编译期看不到这里，绕不过去。
 //!
-//! 金额校验、份额分配、幂等语义和红包状态机留在
-//! [`crate::domain::wallet`]；本文件只负责余额、账本、幂等记录与红包行的读写。
+//! 金额校验、份额分配与红包状态机留在 [`crate::domain::wallet`]；幂等占位
+//! 状态机在 [`crate::domain::wallet_idem`]，其 SQL 在
+//! [`crate::domain::repo::wallet_idem`]；本文件只负责余额、账本与红包行读写。
 
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
@@ -131,45 +132,6 @@ pub(in crate::domain) fn ledger_head(conn: &StorageConnection<'_>, user_id: &str
         |r| r.get::<_, i64>(0),
     )?;
     Ok(head)
-}
-
-pub(in crate::domain) fn idem_lookup(
-    conn: &StorageConnection<'_>,
-    user_id: &str,
-    key: &str,
-) -> Result<Option<(String, String)>> {
-    let row = conn
-        .query_row(
-            "SELECT request_hash, response FROM wallet_idem WHERE user_id = ?1 AND key = ?2",
-            params![user_id, key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(row)
-}
-
-pub(in crate::domain) fn idem_gc(conn: &StorageConnection<'_>, cutoff: i64) -> Result<()> {
-    conn.execute(
-        "DELETE FROM wallet_idem WHERE created_at < ?1",
-        params![cutoff],
-    )?;
-    Ok(())
-}
-
-pub(in crate::domain) fn idem_insert(
-    conn: &StorageConnection<'_>,
-    user_id: &str,
-    key: &str,
-    request_hash: &str,
-    response_json: &str,
-    now: i64,
-) -> Result<()> {
-    conn.execute(
-        "INSERT INTO wallet_idem(user_id, key, request_hash, response, created_at) \
-         VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(user_id, key) DO NOTHING",
-        params![user_id, key, request_hash, response_json, now],
-    )?;
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
