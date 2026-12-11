@@ -1,0 +1,42 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index ead1723..8f44663 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -668,10 +668,10 @@ jobs:
+         severity: CRITICAL,HIGH
+         ignore-unfixed: false
+         vuln-type: os,library
+-        exit-code: '0'
++        exit-code: '1'
+     - name: C9 summarize image scan
+       if: always()
+-      run: python ci/jobs/server/summarize_image_scan.py trivy-server-image.json --fail-on none
++      run: python ci/jobs/server/summarize_image_scan.py trivy-server-image.json --fail-on critical-high
+     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+       with:
+         name: server-image-evidence
+diff --git a/ci/jobs/generated/SHA256SUMS b/ci/jobs/generated/SHA256SUMS
+index 037e679..33309eb 100644
+--- a/ci/jobs/generated/SHA256SUMS
++++ b/ci/jobs/generated/SHA256SUMS
+@@ -1,2 +1,2 @@
+-47708dfe0c669a83950855447a791fe72ee967dc95707a05e232ff01c3f96d13  ci.yml
++c3066b83b290b5e38135348a98d0f7ba76d642a0888386f9522ef72d94a9356e  ci.yml
+ f53ef48d6499bae3c99e4f67eb2e7d9a4a9dd67620fddaf946b82cf987b2a064  release.yml
+diff --git a/ci/jobs/server/job.yml b/ci/jobs/server/job.yml
+index da8c60b..a06f9c8 100644
+--- a/ci/jobs/server/job.yml
++++ b/ci/jobs/server/job.yml
+@@ -64,10 +64,10 @@ jobs:
+           severity: CRITICAL,HIGH
+           ignore-unfixed: false
+           vuln-type: os,library
+-          exit-code: "0"
++          exit-code: "1"
+       - name: C9 summarize image scan
+         if: always()
+-        run: python ci/jobs/server/summarize_image_scan.py trivy-server-image.json --fail-on none
++        run: python ci/jobs/server/summarize_image_scan.py trivy-server-image.json --fail-on critical-high
+       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
+         with:
+           name: server-image-evidence
