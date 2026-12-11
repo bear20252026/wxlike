@@ -32,8 +32,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Extension, Path, Query, Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -80,6 +81,138 @@ impl AudiencePort for PlatformAudience {
     // 索引，只能全表扫 `store.list_conversations()`（server 侧已有
     // `MAX_DIRECT_CONV_SCAN` 挂账）。空集的含义是"文件中心不投影别人的共享文件"
     // ——宁可少显示，不泄露。等 G03 给出按用户的会话查询再接上。
+}
+
+// ---------------------------------------------------------------------------
+// Q-24 / IR-074：media mount 鉴权收口到**单一闸门**（默认拒绝）。
+//
+// 旧实现里鉴权分散在三处：media crate 各 handler 的 `Principal` 提取器、
+// 本文件 parts 适配 handler 里手写的 `actor_of`、download handler 的手工
+// 验签。Q-24 要求 mount 下每个入口都过同一条鉴权路径，禁止"默认放行 +
+// 个别 handler 补判断"。这里在组合根加一层 mount 级闸门：
+//
+// 1. 带有效平台会话（`actor_of`，读 sessions 表）→ 放行，并把 actor 注入
+//    `Extension<String>`，parts 适配 handler 直接取用，不再各自查会话；
+// 2. 命中显式登记的**等价鉴权白名单**（能力 URL：HMAC 短期签名 / 分享 token，
+//    由 media crate 的 download handler 内部校验）→ 放行；
+// 3. 其余一律 401 `UNAUTHORIZED`。
+//
+// 新增 mount 入口必须在 [`MEDIA_MOUNT_ROUTES`] 登记鉴权来源；覆盖测试
+// `registry_covers_every_media_crate_registration_point` 会遍历 media crate 的
+// `.route(...)` 注册点，漏登记即红。
+// ---------------------------------------------------------------------------
+
+/// mount 路由的鉴权类别（Q-24 单一实现点：运行时闸门与覆盖测试共用同一张表）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MountAuth {
+    /// 必须带有效平台会话：由 [`media_session_gate`] 经 `actor_of` 校验。
+    Session,
+    /// 不要求会话 Bearer，但 handler 内部用能力凭据完成等价鉴权
+    /// （短期 HMAC 签名 URL / 分享 token）；无能力凭据由 handler 回 401。
+    EquivalentCapability,
+}
+
+/// mount 路由 × 鉴权来源 对照表（Q-24 单一登记点）。
+///
+/// 这张表同时是：
+/// 1. [`media_session_gate`] 的运行时判定依据（默认拒绝：未登记 / 方法不匹配
+///    的请求一律 401，不存在"默认放行 + 个别补判断"分支）；
+/// 2. 覆盖测试 `registry_covers_every_media_crate_registration_point` 的扫描基准。
+///
+/// [`MountAuth::Session`] = 经闸门的平台会话（media crate 内另有 `Principal`
+/// 提取器做纵深防御，读同一张 sessions 表）；
+/// [`MountAuth::EquivalentCapability`] = 能力凭据，由 download handler 内部等价鉴权。
+const MEDIA_MOUNT_ROUTES: &[MountRouteSpec] = &[
+    // ---- media crate：crates/features/media/src/http.rs MediaApp::router ----
+    MountRouteSpec { method: "GET", path: "/api/v1/media/capabilities", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/uploads", auth: MountAuth::Session },
+    MountRouteSpec { method: "GET", path: "/api/v1/uploads/{id}", auth: MountAuth::Session },
+    MountRouteSpec { method: "PUT", path: "/api/v1/uploads/{id}/chunks", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/uploads/{id}/complete", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/uploads/{id}/cancel", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/objects/{id}/access", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/objects/{id}/revoke", auth: MountAuth::Session },
+    MountRouteSpec { method: "GET", path: "/api/v1/objects/{id}", auth: MountAuth::EquivalentCapability },
+    MountRouteSpec { method: "GET", path: "/api/v1/files", auth: MountAuth::Session },
+    MountRouteSpec { method: "PATCH", path: "/api/v1/files/{id}", auth: MountAuth::Session },
+    MountRouteSpec { method: "DELETE", path: "/api/v1/files/{id}", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/files/{id}/restore", auth: MountAuth::Session },
+    MountRouteSpec { method: "DELETE", path: "/api/v1/files/{id}/purge", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/files/{id}/shares", auth: MountAuth::Session },
+    MountRouteSpec { method: "DELETE", path: "/api/v1/shares/{id}", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/jobs", auth: MountAuth::Session },
+    MountRouteSpec { method: "GET", path: "/api/v1/jobs/{id}", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/jobs/{id}/cancel", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/backups/plan", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/backups", auth: MountAuth::Session },
+    MountRouteSpec { method: "GET", path: "/api/v1/backups/{id}/package", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/backups/verify", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/backups/import", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/backups/{id}/rollback", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/backups/{id}/keys", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/cache/plan", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/cache/execute", auth: MountAuth::Session },
+    MountRouteSpec { method: "GET", path: "/api/v1/platform/capabilities", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/platform/requests", auth: MountAuth::Session },
+    MountRouteSpec { method: "GET", path: "/api/v1/platform/audio/indicator", auth: MountAuth::Session },
+    // ---- server 薄适配：本文件 parts_router（G05 手机分片上传）----
+    MountRouteSpec { method: "POST", path: "/api/v1/uploads/{upload_id}/parts", auth: MountAuth::Session },
+    MountRouteSpec { method: "POST", path: "/api/v1/uploads/{upload_id}/parts/complete", auth: MountAuth::Session },
+];
+
+struct MountRouteSpec {
+    method: &'static str,
+    path: &'static str,
+    auth: MountAuth,
+}
+
+/// mount 级唯一鉴权闸门（默认拒绝 + 登记表显式声明的等价能力路由）。
+///
+/// 判定只认 [`MEDIA_MOUNT_ROUTES`]：
+/// * 命中 [`MountAuth::Session`] → 必须有有效平台会话，actor 注入 `Extension`
+///   供 parts 适配 handler 复用；
+/// * 命中 [`MountAuth::EquivalentCapability`] → 放行到 handler，由其内部
+///   HMAC/share 能力凭据完成等价鉴权；
+/// * 未登记 / 方法不匹配 → 一律 401，不存在"默认放行 + 个别 handler 补判断"分支。
+async fn media_session_gate(
+    State(platform): State<PlatformState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().as_str();
+    let path = req.uri().path();
+    let Some(spec) = MEDIA_MOUNT_ROUTES
+        .iter()
+        .find(|s| s.method == method && pattern_matches(s.path, path))
+    else {
+        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    };
+    match spec.auth {
+        MountAuth::Session => {
+            let Some(actor) = actor_of(&platform, req.headers()) else {
+                return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+            };
+            // 注入 actor 供 parts 适配 handler 复用，避免各 handler 再查一次会话。
+            req.extensions_mut().insert(actor);
+            next.run(req).await
+        }
+        MountAuth::EquivalentCapability => {
+            // 能力 URL：放行到 media download handler，由其内部 HMAC/share 校验。
+            next.run(req).await
+        }
+    }
+}
+
+/// 路径模式匹配：字面量段相等，`{param}` 匹配任意单段。
+fn pattern_matches(pattern: &str, path: &str) -> bool {
+    let p: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let q: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if p.len() != q.len() {
+        return false;
+    }
+    p.iter().zip(q.iter()).all(|(seg, got)| {
+        (seg.starts_with('{') && seg.ends_with('}')) || seg == got
+    })
 }
 
 /// 装配 media 域路由。返回值由 `build_app` 直接 `merge`。
@@ -141,7 +274,10 @@ pub fn assemble(
         Arc::new(PlatformSessions::new(platform.clone())),
     )
     .router()
-    .merge(parts_router);
+    .merge(parts_router)
+    // Q-24：mount 级统一鉴权闸门（默认拒绝 + 显式等价白名单），包住 media crate
+    // 路由与本文件 parts 适配路由；匿名会话请求在进入任何 handler 前被 401。
+    .layer(from_fn_with_state(platform.clone(), media_session_gate));
     Ok((router, service))
 }
 
@@ -201,16 +337,16 @@ struct PartQuery {
 }
 
 /// `POST /api/v1/uploads/{upload_id}/parts`（会话鉴权）。
+///
+/// actor 由 [`media_session_gate`] 校验会话后通过 `Extension<String>` 注入；
+/// 匿名请求在闸门即被 401，到不了本 handler（Q-24 单一鉴权实现点）。
 async fn upload_part(
     State(state): State<PartsState>,
+    Extension(actor): Extension<String>,
     Path(upload_id): Path<String>,
     Query(q): Query<PartQuery>,
-    headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
-    };
     let part_no = match q.part_no {
         Some(n) if n >= 1 => n,
         _ => match q.part_index {
@@ -328,13 +464,10 @@ fn upload_part_blocking(
 /// 不齐时 media 服务返回 Conflict，这里映射为稳定码 `UPLOAD_INCOMPLETE`（409）。
 async fn complete_parts(
     State(state): State<PartsState>,
+    Extension(actor): Extension<String>,
     Path(upload_id): Path<String>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
-    };
     let digest = parse_json(&body)
         .and_then(|v| v.get("digest").and_then(|d| d.as_str()).map(str::to_string));
     let media = state.media.clone();
@@ -537,5 +670,206 @@ mod tests {
             MIN_SECRET_BYTES * 2
         );
         assert!(assemble(&empty, None).is_ok());
+    }
+
+    /// 登记表里的等价能力路由只有对象下载 URL：同前缀的 access/revoke 管理动作、
+    /// 其它方法、其它路径都必须仍是会话态（闸门按登记表判定，无默认放行）。
+    #[test]
+    fn equivalent_capability_is_only_the_download_url() {
+        // 每条登记都必须写明方法/路径，且鉴权类别合法。
+        for spec in MEDIA_MOUNT_ROUTES {
+            assert!(!spec.method.is_empty(), "登记项必须写明方法");
+            assert!(!spec.path.is_empty(), "登记项必须写明路径");
+            assert!(
+                matches!(spec.auth, MountAuth::Session | MountAuth::EquivalentCapability),
+                "鉴权类别必须是 Session/EquivalentCapability"
+            );
+        }
+        let download = MEDIA_MOUNT_ROUTES
+            .iter()
+            .find(|s| s.path == "/api/v1/objects/{id}")
+            .expect("下载路由必须登记");
+        assert_eq!(download.method, "GET");
+        assert!(matches!(download.auth, MountAuth::EquivalentCapability));
+
+        // 同前缀管理动作是会话态，不能被当成等价能力 URL。
+        for p in [
+            "/api/v1/objects/abc123/access",
+            "/api/v1/objects/abc123/revoke",
+        ] {
+            let matched = MEDIA_MOUNT_ROUTES
+                .iter()
+                .find(|s| s.method == "POST" && pattern_matches(s.path, p));
+            assert!(
+                matched.is_some_and(|s| matches!(s.auth, MountAuth::Session)),
+                "{p} 必须是会话态管理动作"
+            );
+        }
+        // 段数不同的占位符不会误匹配。
+        assert!(pattern_matches("/api/v1/objects/{id}", "/api/v1/objects/abc123"));
+        assert!(!pattern_matches("/api/v1/objects/{id}", "/api/v1/objects/abc/extra"));
+    }
+
+    /// Q-24 覆盖率锁定：遍历 media crate 的 `.route(...)` 注册点，逐条要求在
+    /// [`MEDIA_MOUNT_ROUTES`] 登记鉴权来源；反向也要求登记项在源码真实存在，
+    /// 防止登记漂移/拼写错误。server 薄适配的两条 parts 路由在本文件注册。
+    #[test]
+    fn registry_covers_every_media_crate_registration_point() {
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        let http_rs = std::fs::read_to_string(format!(
+            "{manifest}/../crates/features/media/src/http.rs"
+        ))
+        .expect("read crates/features/media/src/http.rs");
+        let registered = scan_route_registrations(&http_rs);
+
+        // 登记无重复。
+        let mut seen = std::collections::BTreeSet::new();
+        for spec in MEDIA_MOUNT_ROUTES {
+            let key = (spec.method, spec.path);
+            assert!(seen.insert(key), "MEDIA_MOUNT_ROUTES 重复登记 {key:?}");
+            assert!(
+                matches!(spec.auth, MountAuth::Session | MountAuth::EquivalentCapability),
+                "登记项鉴权类别非法：{} {}",
+                spec.method,
+                spec.path
+            );
+        }
+
+        let registry: std::collections::BTreeSet<(String, String)> = MEDIA_MOUNT_ROUTES
+            .iter()
+            .map(|r| (r.method.to_string(), r.path.to_string()))
+            .collect();
+
+        // 正向：media crate 每个注册点都被登记（漏登记即红）。
+        for (method, path) in &registered {
+            assert!(
+                registry.contains(&(method.clone(), path.clone())),
+                "media crate 注册点 {method} {path} 未在 MEDIA_MOUNT_ROUTES 登记鉴权来源"
+            );
+        }
+
+        // 反向：登记的 media crate 路由必须真实存在（parts 两条是 server 薄适配）。
+        for spec in MEDIA_MOUNT_ROUTES.iter().filter(|r| !r.path.contains("{upload_id}")) {
+            assert!(
+                registered.contains(&(spec.method.to_string(), spec.path.to_string())),
+                "登记的 {} {} 在 media crate 注册点不存在（拼写/漂移）",
+                spec.method,
+                spec.path
+            );
+        }
+
+        // server 薄适配两条 parts 路由确实在本文件注册。
+        let own = std::fs::read_to_string(format!("{manifest}/src/media_mount.rs"))
+            .expect("read server/src/media_mount.rs");
+        assert!(own.contains(".route(\"/api/v1/uploads/{upload_id}/parts\""));
+        assert!(own.contains("/api/v1/uploads/{upload_id}/parts/complete"));
+    }
+
+    /// 运行时负向探测：匿名打每条 mount 路由——session 路由必须被闸门 401
+    /// （稳定错误形状 `{"error":"UNAUTHORIZED"}`）；唯一等价白名单的下载路由
+    /// 在无能力凭据时也不得成功（handler 内部 HMAC/share 校验兜底）。
+    #[tokio::test]
+    async fn every_mount_route_rejects_anonymous_unless_equivalent_capability() {
+        let platform = platform();
+        let (app, _service) = assemble(&platform, None).unwrap();
+
+        for spec in MEDIA_MOUNT_ROUTES {
+            let uri = concretize_path(spec.path);
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(spec.method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if matches!(spec.auth, MountAuth::Session) {
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "匿名 {} {} 必须被 mount 闸门拒绝",
+                    spec.method,
+                    spec.path
+                );
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    value["error"], "UNAUTHORIZED",
+                    "{} {} 闸门错误形状",
+                    spec.method, spec.path
+                );
+            } else {
+                assert!(
+                    !resp.status().is_success(),
+                    "等价鉴权路由 {} {} 匿名无能力凭据不得成功",
+                    spec.method,
+                    spec.path
+                );
+            }
+        }
+    }
+
+    /// 把路由模式里的 `{param}` 替换成具体段，供 oneshot 探测。
+    fn concretize_path(pattern: &str) -> String {
+        let mut out = String::with_capacity(pattern.len());
+        let mut in_param = false;
+        for c in pattern.chars() {
+            match c {
+                '{' => in_param = true,
+                '}' => {
+                    in_param = false;
+                    out.push_str("0000000000000000");
+                }
+                _ if !in_param => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// 扫描 media crate `http.rs` 里所有 `.route("path", get/post/...)` 注册点，
+    /// 返回 `(方法大写, 路径)`。支持链式多方法（`patch(x).delete(y)`）与多行写法。
+    fn scan_route_registrations(src: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let needle = ".route(";
+        let mut search_from = 0;
+        while let Some(rel) = src[search_from..].find(needle) {
+            let marker = search_from + rel;
+            let after_marker = marker + needle.len();
+            let Some(q1) = src[after_marker..].find('"') else {
+                search_from = after_marker;
+                continue;
+            };
+            let path_start = after_marker + q1 + 1;
+            let Some(q2) = src[path_start..].find('"') else {
+                search_from = after_marker;
+                continue;
+            };
+            let path = src[path_start..path_start + q2].to_string();
+            let seg_start = path_start + q2 + 1;
+            // 深度计数找到与 `.route(` 配对的右括号。
+            let mut depth = 1i32;
+            let mut seg_end = seg_start;
+            let bytes = src.as_bytes();
+            while seg_end < src.len() && depth > 0 {
+                match bytes[seg_end] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                seg_end += 1;
+            }
+            let segment = &src[seg_start..seg_end];
+            for method in ["get", "post", "put", "patch", "delete"] {
+                if segment.contains(&format!("{method}(")) {
+                    out.push((method.to_uppercase(), path.clone()));
+                }
+            }
+            search_from = seg_end;
+        }
+        out
     }
 }

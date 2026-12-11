@@ -1,7 +1,7 @@
 //! **handler 层**（`users`）：路由 + 提取器 + 响应组装。
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
-use crate::auth::Authed;
+use crate::auth::{Authed, OptionalAuthed};
 use crate::db::{offload, offload_api};
 use crate::error::ApiError;
 use crate::extract::{ApiJson, PeerAddr};
@@ -13,8 +13,9 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 
+use crate::domain::profile_visibility::ProfileView;
 use crate::domain::users::{
-    auth_reply, client_key, AuthReply, Credentials, Profile, ProfilePatch, PublicProfile,
+    auth_reply, client_key, AuthReply, Credentials, Profile, ProfilePatch,
 };
 
 pub fn routes() -> Router<PlatformState> {
@@ -282,19 +283,25 @@ async fn update_profile(
     Ok(Json(profile))
 }
 
+/// `GET /api/profile/{user_id}`（S-01/IR-071）。
+///
+/// 鉴权与字段可见性**不在 handler 里判断**：可选会话提取器只负责取出
+/// `Option<actor>`，真正的访问决策（匿名统一 401、关系角色、字段投影）全部在
+/// [`crate::Platform::profile_view`] 这一个权限判定点。匿名请求在查库前即被
+/// 拒绝，existing/nonexistent 目标响应一致，不泄露存在性。
 async fn public_profile(
     State(platform): State<PlatformState>,
+    OptionalAuthed(authed): OptionalAuthed,
     Path(user_id): Path<String>,
-) -> std::result::Result<Json<PublicProfile>, ApiError> {
+) -> std::result::Result<Json<ProfileView>, ApiError> {
     let user_id = validate::id(&user_id)?.to_string();
-    let p = offload(&platform, move |p| p.profile_of(&user_id))
-        .await
-        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "no such user"))?;
-    Ok(Json(PublicProfile {
-        user_id: p.user_id,
-        name: p.name,
-        avatar: p.avatar,
-    }))
+    let viewer = authed.map(|a| a.user_id);
+    let view = offload_api(&platform, move |p| {
+        p.profile_view(viewer.as_deref(), &user_id)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(Json(view))
 }
 
 async fn logout(

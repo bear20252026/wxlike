@@ -38,6 +38,7 @@ pub mod moments;
 pub mod notes;
 pub mod notification;
 pub mod perms;
+pub mod profile_visibility;
 pub mod qr_login;
 pub mod read;
 pub mod reconcile;

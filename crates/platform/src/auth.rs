@@ -129,6 +129,38 @@ impl FromRequestParts<std::sync::Arc<Platform>> for Authed {
     }
 }
 
+/// 可选会话提取器：带有效 Bearer → `Some(Authed)`；缺失 / 过期 / 非法 → `None`
+/// （**不**拒绝请求）。
+///
+/// 用于"权限判定层决定匿名可见性"的端点（S-01/IR-071 的 profile 读面）：
+/// 匿名不被提取器挡在门外，而是进入域层 [`crate::Platform::profile_view`]
+/// 拿到统一的 401/最小投影，避免 handler 里散落 `if let Some(authed)`。
+/// 与强制 [`Authed`] 的区别：写端点和 `/api/me` 仍用 `Authed`（缺凭据即 401）。
+pub struct OptionalAuthed(pub Option<Authed>);
+
+impl FromRequestParts<std::sync::Arc<Platform>> for OptionalAuthed {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &std::sync::Arc<Platform>,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let Some(token) = Authed::bearer_from(&parts.headers) else {
+            return Ok(OptionalAuthed(None));
+        };
+        let token = token.to_string();
+        // 闭包按 move 捕获一份用于查会话；外层 `token` 还要用于构造 Authed。
+        let token_for_lookup = token.clone();
+        let found =
+            crate::db::offload(state, move |p| p.lookup_token(&token_for_lookup)).await;
+        let actor = found
+            .ok()
+            .flatten()
+            .map(|user_id| Authed { user_id, token });
+        Ok(OptionalAuthed(actor))
+    }
+}
+
 /// #245: admin-surface authentication as an extractor, not a line in
 /// the handler body. Axum runs extractors in parameter order, so
 /// putting `AdminAuth` before any `ApiJson` body extractor makes the
