@@ -212,6 +212,8 @@
 
 ## 5. 安全专节
 
+> 索引：13 条代码级安全漏洞（Q-20…Q-27、S-01、S-04、S-05、S-06、C-11）的逐条清单（来源/证据 file:line/影响/修复/回归/状态）与 OSV 9 条依赖漏洞的口径差异，见 [`../security/findings-13.md`](../security/findings-13.md)（基线 `b0d1985`，2026-12-11 复核；代码级与依赖卫生不可相加）。
+
 ### 5.1 Capability 最小权限
 
 - **[已具备]** 桌面 Tauri capabilities 最小授权：`ui/src-tauri/capabilities/default.json:6-10` 仅 `core:default`、`core:event:default`、`notification:default`，**不授** fs/shell/http/opener；描述明确"前端一切业务走 invoke 命令，由 Rust 侧执行"。
