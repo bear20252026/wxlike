@@ -151,8 +151,7 @@ impl FromRequestParts<std::sync::Arc<Platform>> for OptionalAuthed {
         let token = token.to_string();
         // 闭包按 move 捕获一份用于查会话；外层 `token` 还要用于构造 Authed。
         let token_for_lookup = token.clone();
-        let found =
-            crate::db::offload(state, move |p| p.lookup_token(&token_for_lookup)).await;
+        let found = crate::db::offload(state, move |p| p.lookup_token(&token_for_lookup)).await;
         let actor = found
             .ok()
             .flatten()

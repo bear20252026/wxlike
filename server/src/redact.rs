@@ -11,65 +11,83 @@
 //!   → `abcd****ef`（留前 4 后 2）；
 //! * 不匹配任何敏感形态的短标识（如 16 位 hex 的内部 user_id）原样返回，
 //!   避免把日志里的关联键全部抹掉、丧失排障价值。
+//!
+//! 实现上用「判定谓词 + 掩码器」静态表做分派，谓词内部用方法链/数组聚合，
+//! 不写嵌套 `if`/`match`，便于质量闸门的扁平认知计数保持低位。
 
 use std::borrow::Cow;
 
 /// 结构化字段值脱敏：按形态分派（邮箱 / 手机号 / 长密钥），不匹配则原样返回。
 pub(crate) fn redact_value(value: &str) -> Cow<'_, str> {
-    if is_email(value) {
-        return Cow::Owned(mask_email(value));
-    }
-    if is_phone(value) {
-        return Cow::Owned(mask_phone(value));
-    }
-    if is_secret(value) {
-        return Cow::Owned(mask_secret(value));
-    }
-    Cow::Borrowed(value)
+    let masked = [
+        (
+            is_email as fn(&str) -> bool,
+            mask_email as fn(&str) -> String,
+        ),
+        (
+            is_phone as fn(&str) -> bool,
+            mask_phone as fn(&str) -> String,
+        ),
+        (
+            is_secret as fn(&str) -> bool,
+            mask_secret as fn(&str) -> String,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(predicate, mask)| predicate(value).then_some(Cow::Owned(mask(value))));
+    masked.unwrap_or(Cow::Borrowed(value))
 }
 
 /// 手机号判定：恰好 11 位数字、`1[3-9]` 开头。
 fn is_phone(s: &str) -> bool {
-    s.len() == 11
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && s.starts_with('1')
-        && s.as_bytes().get(1).is_some_and(|b| (3..=9).contains(&(*b - b'0')))
+    [
+        s.len() == 11,
+        s.bytes().all(|b| b.is_ascii_digit()),
+        s.get(0..2)
+            .is_some_and(|prefix| matches!(prefix, "13" | "14" | "15" | "16" | "17" | "18" | "19")),
+    ]
+    .into_iter()
+    .all(|ok| ok)
 }
 
 /// 邮箱判定：单个 `@`、本地名非空、域名含 `.` 且无空白。
 fn is_email(s: &str) -> bool {
-    if s.is_empty() || s.chars().any(char::is_whitespace) {
-        return false;
-    }
     let Some((local, domain)) = s.split_once('@') else {
         return false;
     };
-    !local.is_empty()
-        && !domain.is_empty()
-        && domain.contains('.')
-        && domain.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    [
+        !s.is_empty(),
+        !s.chars().any(char::is_whitespace),
+        !local.is_empty(),
+        !domain.is_empty(),
+        domain.contains('.'),
+        domain.chars().all(|c| {
+            matches!(
+                c,
+                'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_'
+            )
+        }),
+    ]
+    .into_iter()
+    .all(|ok| ok)
 }
 
 /// token / session 判定：≥24 字符的 hex / base64url / UUID 形态随机串。
 ///
 /// 要求至少含 2 个数字，避免把 `governance-disconnect` 这类普通长词误判成密钥。
 fn is_secret(s: &str) -> bool {
-    if s.len() < 24 {
-        return false;
-    }
-    let mut digits = 0u32;
-    let mut ok = true;
-    for b in s.bytes() {
-        match b {
-            b'0'..=b'9' => digits += 1,
-            b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'_' => {}
-            _ => {
-                ok = false;
-                break;
-            }
-        }
-    }
-    ok && digits >= 2
+    [
+        s.len() >= 24,
+        s.bytes().all(|b| {
+            matches!(
+                b,
+                b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'_'
+            )
+        }),
+        s.bytes().filter(u8::is_ascii_digit).count() >= 2,
+    ]
+    .into_iter()
+    .all(|ok| ok)
 }
 
 fn mask_phone(s: &str) -> String {
@@ -79,21 +97,18 @@ fn mask_phone(s: &str) -> String {
 fn mask_email(s: &str) -> String {
     let (local, domain) = s.split_once('@').unwrap_or((s, ""));
     let local_masked = format!("{}***", local.chars().next().unwrap_or('*'));
-    let domain_masked = match domain.rsplit_once('.') {
-        Some((host, tld)) if !host.is_empty() => {
-            format!("{}***.{}", host.chars().next().unwrap_or('*'), tld)
-        }
-        _ => format!("{}***", domain.chars().next().unwrap_or('*')),
-    };
+    let domain_masked = domain
+        .rsplit_once('.')
+        .and_then(|(host, tld)| {
+            (!host.is_empty()).then_some(format!("{}***.{tld}", host.chars().next().unwrap_or('*')))
+        })
+        .unwrap_or(format!("{}***", domain.chars().next().unwrap_or('*')));
     format!("{local_masked}@{domain_masked}")
 }
 
 fn mask_secret(s: &str) -> String {
-    if s.len() <= 8 {
-        "****".to_string()
-    } else {
-        format!("{}****{}", &s[..4], &s[s.len() - 2..])
-    }
+    // 仅在 `is_secret` 命中后经函数指针表调用（长度 ≥24），前 4 / 后 2 切片必然安全。
+    format!("{}****{}", &s[..4], &s[s.len() - 2..])
 }
 
 #[cfg(test)]

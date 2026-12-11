@@ -181,7 +181,7 @@ async fn faucet_fund(
     // The fund ledger row itself is the audit trail; the log line gives
     // operators a real-time view.
     tracing::warn!(
-        user = %crate::redact::redact_value(&user_id),
+        user = %crate::redact::redact_value(user_id),
         amount,
         "dev faucet fund (admin-authenticated)"
     );

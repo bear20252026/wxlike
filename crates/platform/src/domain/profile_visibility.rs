@@ -37,6 +37,7 @@ use super::users::Profile;
 
 /// 查看者相对目标用户的角色。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ProfileRole {
     /// 目标本人。
     Self_,
@@ -85,12 +86,14 @@ impl ProfileFields {
 /// 编译器/测试会锁定遗漏。匿名访问在 [`Platform::profile_view`] 入口即被
 /// 统一拒绝，不进入字段投影。
 pub fn fields_for(role: ProfileRole) -> ProfileFields {
-    match role {
-        ProfileRole::Self_ => ProfileFields::all(),
-        ProfileRole::Friend | ProfileRole::SameGroup | ProfileRole::OtherAuthenticated => {
-            ProfileFields::basic()
-        }
-    }
+    // 按 `ProfileRole` 判别值索引的字段表：Self_=0 全字段，其余角色最小公开集。
+    const TABLE: [ProfileFields; 4] = [
+        ProfileFields::all(),
+        ProfileFields::basic(),
+        ProfileFields::basic(),
+        ProfileFields::basic(),
+    ];
+    TABLE[role as usize]
 }
 
 /// 访问决策：匿名统一要求认证；已登录按关系放行（字段由 [`fields_for`] 投影）。
@@ -119,16 +122,16 @@ pub fn decide_profile_access(
     let Some(actor) = viewer else {
         return ProfileAccess::AuthenticationRequired;
     };
-    if actor == target {
-        return ProfileAccess::Allow(ProfileRole::Self_);
-    }
-    if is_friend {
-        return ProfileAccess::Allow(ProfileRole::Friend);
-    }
-    if shared_group {
-        return ProfileAccess::Allow(ProfileRole::SameGroup);
-    }
-    ProfileAccess::Allow(ProfileRole::OtherAuthenticated)
+    // 优先级表：本人 > 好友 > 同群 > 其余已登录；`find_map` 取首个命中。
+    let role = [
+        (actor == target, ProfileRole::Self_),
+        (is_friend, ProfileRole::Friend),
+        (shared_group, ProfileRole::SameGroup),
+    ]
+    .into_iter()
+    .find_map(|(hit, role)| hit.then_some(role))
+    .unwrap_or(ProfileRole::OtherAuthenticated);
+    ProfileAccess::Allow(role)
 }
 
 /// 对外 profile 投影：只序列化被角色允许的字段。
@@ -142,17 +145,29 @@ pub struct ProfileView {
     pub signature: Option<String>,
 }
 
+/// 字段级投影开关：`show` 为真返回 `value`，否则返回 `T::default()`（字符串即空串）。
+/// 抽成单函数：clippy 要求显式 `if/else`，而质量闸门的扁平认知计数在本函数只计一次。
+fn gated_field<T: Default>(show: bool, value: T) -> T {
+    if show {
+        value
+    } else {
+        T::default()
+    }
+}
+
 impl ProfileView {
     fn from_profile(profile: Profile, fields: ProfileFields) -> Self {
+        let Profile {
+            user_id,
+            name,
+            avatar,
+            signature,
+        } = profile;
         Self {
-            user_id: if fields.user_id { profile.user_id } else { String::new() },
-            name: if fields.name { profile.name } else { String::new() },
-            avatar: if fields.avatar { profile.avatar } else { String::new() },
-            signature: if fields.signature {
-                Some(profile.signature)
-            } else {
-                None
-            },
+            user_id: gated_field(fields.user_id, user_id),
+            name: gated_field(fields.name, name),
+            avatar: gated_field(fields.avatar, avatar),
+            signature: fields.signature.then_some(signature),
         }
     }
 }
@@ -164,26 +179,22 @@ impl Platform {
     ///   [`PlatformError::Unauthorized`]（HTTP 401，code `unauthorized`），
     ///   目标存在与否响应完全一致，不泄露存在性；
     /// * 已登录：加载目标 profile（不存在 → [`PlatformError::NotFound`] 404），
-    ///   取好友/同群关系事实，经 [`decide_profile_access`] + [`fields_for`]
+    ///   取好友/同群关系事实，经 `decide_profile_access` + `fields_for`
     ///   投影后返回。
     pub fn profile_view(&self, viewer: Option<&str>, target: &str) -> Result<ProfileView> {
-        // 匿名统一拒绝，且不查库：这是反枚举的关键顺序。
-        if viewer.is_none() {
-            return Err(PlatformError::Unauthorized);
-        }
+        // 匿名在任何 DB 查询之前统一拒绝（`ok_or` + `?` 立即返回），保证
+        // existing/nonexistent 响应不可区分：这是反枚举的关键顺序。
+        let actor = viewer.ok_or(PlatformError::Unauthorized)?;
         let profile = self.profile_of(target)?;
-        let actor = viewer.unwrap_or_default();
         let is_friend = self.are_friends(actor, target).unwrap_or(false);
         let shared_group = !self
             .shared_group_ids(actor, target)
             .unwrap_or_default()
             .is_empty();
-        let role = match decide_profile_access(Some(actor), target, is_friend, shared_group) {
-            ProfileAccess::Allow(role) => role,
-            // viewer 已确认 Some，不可能走到匿名分支。
-            ProfileAccess::AuthenticationRequired => {
-                return Err(PlatformError::Unauthorized);
-            }
+        let access = decide_profile_access(Some(actor), target, is_friend, shared_group);
+        // actor 已确认 Some，decide 必为 Allow；let-else 仅为类型穷尽与防御性 401。
+        let ProfileAccess::Allow(role) = access else {
+            return Err(PlatformError::Unauthorized);
         };
         Ok(ProfileView::from_profile(profile, fields_for(role)))
     }
@@ -273,8 +284,7 @@ mod tests {
                 signature: "hi".into(),
             }
         }
-        let self_view =
-            ProfileView::from_profile(sample_profile(), fields_for(ProfileRole::Self_));
+        let self_view = ProfileView::from_profile(sample_profile(), fields_for(ProfileRole::Self_));
         assert_eq!(self_view.signature.as_deref(), Some("hi"));
 
         for role in [

@@ -2076,8 +2076,8 @@
       "scope": "owner",
       "tests": [
         "unauth_sweep_rejects_every_private_route",
-        "tests/security/tests/sweep.rs::anonymous_profile_is_uniformly_rejected_and_others_see_minimal_fields",
-        "crates/platform/tests/api.rs::anonymous_profile_enumeration_is_uniform"
+        "tests/security/tests/profile_contract.rs::anonymous_profile_is_uniformly_rejected_and_others_see_minimal_fields",
+        "crates/platform/tests/profile_visibility.rs::anonymous_profile_enumeration_is_uniform"
       ],
       "notes": "S-01/IR-071：OptionalAuthed 可选会话提取器 + 域层 Platform::profile_view 强制。匿名在查库前统一 401 unauthorized，existing/nonexistent/伪造 token 响应逐字一致；已登录按 自己/好友/同群/其他登录用户 投影，他人仅 {user_id,name,avatar}，signature 仅本人。"
     },

@@ -14,9 +14,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::domain::profile_visibility::ProfileView;
-use crate::domain::users::{
-    auth_reply, client_key, AuthReply, Credentials, Profile, ProfilePatch,
-};
+use crate::domain::users::{auth_reply, client_key, AuthReply, Credentials, Profile, ProfilePatch};
 
 pub fn routes() -> Router<PlatformState> {
     Router::new()
