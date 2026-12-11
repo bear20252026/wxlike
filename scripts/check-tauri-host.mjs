@@ -194,6 +194,38 @@ function checkMainWindowUrl(name, conf) {
   return true;
 }
 
+/**
+ * Q-22 宿主安全基线：
+ *  - `withGlobalTauri` 必须显式关闭（前端一律 `@tauri-apps/api` import，
+ *    不允许 `window.__TAURI__` 全局面）；
+ *  - CSP 必须显式补齐 `script-src 'self'` / `object-src 'none'` /
+ *    `base-uri 'self'` / `frame-ancestors 'none'` 四条硬指令。
+ * 每份"打包时会生效"的配置（base、深合并后的 override、macOS 覆盖）都要过。
+ */
+function checkHostSecurityBaseline(name, conf) {
+  if (conf?.app?.withGlobalTauri !== false) {
+    problems.push(
+      `${name} 的 app.withGlobalTauri 必须为 false（Q-22：前端走 @tauri-apps/api import，不暴露 window.__TAURI__），实际 ${JSON.stringify(conf?.app?.withGlobalTauri)}`,
+    );
+  }
+  const csp = parseCsp(conf?.app?.security?.csp);
+  const required = [
+    ["script-src", new Set(["'self'"])],
+    ["object-src", new Set(["'none'"])],
+    ["base-uri", new Set(["'self'"])],
+    ["frame-ancestors", new Set(["'none'"])],
+  ];
+  for (const [directive, want] of required) {
+    const have = csp.get(directive);
+    const ok = have && [...want].every((source) => have.has(source));
+    if (!ok) {
+      problems.push(
+        `${name} 的 CSP 必须显式含 ${directive} ${[...want].join(" ")}（Q-22），实际 ${have ? [...have].join(" ") : "缺失"}`,
+      );
+    }
+  }
+}
+
 /** 一份宿主配置的 connect-src：不许开野口子，且必须恰好覆盖桥。 */
 function checkHostConnect(name, csp) {
   const connect = sourcesFor(parseCsp(csp), "connect-src");
@@ -272,11 +304,17 @@ if (defaultConf) {
 
   // 3) CSP 只允许桥，不许开野口子（逐份"打包时会生效的配置"检查，见第 7 节）。
   checkHostConnect(DEFAULT_POLICY, defaultConf?.app?.security?.csp);
+  // Q-22：默认/dev 配置自身也要过 withGlobalTauri 与四条 CSP 硬指令基线。
+  checkHostSecurityBaseline(DEFAULT_POLICY, defaultConf);
 }
 
 // 3b) macOS 打包配置（macos-installer workflow 用 --config 显式传入）同样必须指向 win.html。
 const macosConf = readJson(path.join("ui", "src-tauri", "tauri.macos.conf.json"));
-if (macosConf) checkMainWindowUrl("tauri.macos.conf.json（macOS 打包配置）", macosConf);
+if (macosConf) {
+  checkMainWindowUrl("tauri.macos.conf.json（macOS 打包配置）", macosConf);
+  // macOS 打包经 --config 深合并，app.security.csp 会整条替换 base，必须单独核对。
+  checkHostSecurityBaseline("tauri.macos.conf.json（macOS 打包配置）", macosConf);
+}
 
 // 4) 旧 UI 逃生阀已退役：文件必须不存在；任何重新引入都必须红。
 if (oldUiConfigExists) {
@@ -348,6 +386,7 @@ if (metas.length === 0) {
     // 基础配置在第 3 节查过，这里只补 override 深合并后的那几份。
     if (!host.isBase && !checkHostConnect(host.name, host.conf?.app?.security?.csp)) continue;
     if (!host.isBase) {
+      checkHostSecurityBaseline(host.name, host.conf);
       notes.push(`宿主配置：${host.name}`);
       checkMainWindowUrl(host.name, host.conf);
     }

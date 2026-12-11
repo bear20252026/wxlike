@@ -72,9 +72,26 @@ impl From<String> for BridgeError {
 }
 
 impl CoreReply {
-    fn ok(data: Value) -> Self {
+    pub(crate) fn ok(data: Value) -> Self {
         CoreReply::Ok { ok: true, data }
     }
+
+    /// 构造统一错误信封（与 `core_dispatch` 同一 [`CoreReply`]/[`CoreError`] 形状）。
+    /// `code` 必须是契约错误码（`FORBIDDEN`/`VALIDATION`/`INTERNAL` 等）；
+    /// 第二命令面（如 `win_control`）的拒绝/失败必须走这里，不再返回裸 `Err(String)`。
+    pub(crate) fn error(code: &'static str, message: String, request_id: &str) -> Self {
+        CoreReply::Err {
+            ok: false,
+            error: CoreError {
+                code,
+                message,
+                retryable: false,
+                retry_after_ms: None,
+                request_id: request_id.to_string(),
+            },
+        }
+    }
+
     fn from_result(result: Result<Value, BridgeError>, request_id: &str) -> Self {
         match result {
             Ok(data) => CoreReply::ok(data),
@@ -600,8 +617,17 @@ impl CoreState {
             .filter(|id| !id.trim().is_empty())
     }
 
-    fn is_locked(&self) -> bool {
+    /// 应用锁当前是否锁定。锁真值的唯一来源是 [`CoreState::lock`]；
+    /// `core_dispatch` 与 `win_control` 等命令面都必须复用本方法，不得另造一份锁状态。
+    pub(crate) fn is_locked(&self) -> bool {
         self.lock_state().locked
+    }
+
+    /// 仅单元测试：直接置锁态。生产锁迁移走 `security.lock`/`security.unlock`
+    /// action（那里还会同步会话投影与口令摘要），不要在生产代码调用本方法。
+    #[cfg(test)]
+    pub(crate) fn set_locked_for_test(&self, locked: bool) {
+        self.lock_state().locked = locked;
     }
 
     /// 丢掉内存里的账号投影（换服务端/会话边界用）。

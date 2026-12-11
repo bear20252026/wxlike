@@ -64,6 +64,23 @@ describe("桌面宿主默认配置（issue #158）", () => {
     expect(existsSync(OLD_UI_CONFIG)).toBe(false);
   });
 
+  it("Q-22：withGlobalTauri 关闭，CSP 显式含 script-src/object-src/base-uri/frame-ancestors", () => {
+    const conf = JSON.parse(readFileSync(CONFIG, "utf8")) as {
+      app?: { withGlobalTauri?: boolean; security?: { csp?: string } };
+    };
+    // 前端一律走 @tauri-apps/api import，不允许 window.__TAURI__ 全局面。
+    expect(conf.app?.withGlobalTauri).toBe(false);
+    const csp = conf.app?.security?.csp ?? "";
+    for (const directive of [
+      "script-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'",
+    ]) {
+      expect(csp).toContain(directive);
+    }
+  });
+
   it("守卫脚本判定宿主/前端双 CSP 交集仍允许 Rust 桥", () => {
     expect(runCheck()).toContain("OK:");
   });
