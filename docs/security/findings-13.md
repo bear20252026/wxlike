@@ -48,11 +48,11 @@
 | 2 | **Q-21** | IR-072（R-05） | P2（任务书标 P1，待确认） | `win_control` 第二命令面绕过锁策略/统一信封 | `ui/src-tauri/src/win.rs:127-188`；`contracts/lock-policy.json:12-15` | **修复中·PR-5** |
 | 3 | **Q-22** | IR-073（R-20） | P2（任务书标 P1，待确认） | CSP 缺项 + `withGlobalTauri:true` 暴露全局 Tauri | `ui/src-tauri/tauri.conf.json:10,33`；`ci/jobs/desktop/tauri.release.override.json:5` | **修复中·PR-5** |
 | 4 | **Q-23** | IR-028（A-12） | **P1** | Android/Rust token 明文落 `secrets.tsv` / client.db meta | `crates/ffi/src/core_handle.rs:598-614,616`；`crates/ffi/src/client/mod.rs:1178-1184` | **待修·已排期** |
-| 5 | **Q-24** | IR-074（S-11/S-29，**未验证**） | P2 | 服务端 mount 鉴权覆盖不全（共享 `authed_json` 仅 3 mount） | `server/src/mount_common.rs:13-21,36-56`；`server/src/media_mount.rs:67-78,381-389` | **待修·已排期** |
+| 5 | **Q-24** | IR-074（S-11/S-29，**未验证**） | P2 | 服务端 mount 鉴权覆盖不全（共享 `authed_json` 仅 3 mount） | `server/src/mount_common.rs:13-21,36-56`；`server/src/media_mount.rs:67-78,381-389` | **已修复·PR #488**：media mount 组合根默认拒绝闸门 `media_session_gate` + 33 条 `MEDIA_MOUNT_ROUTES` 登记表（运行时判定与覆盖测试共用），静态双向扫描 + 运行时 oneshot 负向探测锁定 100% 覆盖 |
 | 6 | **Q-25** | IR-002（同 Q-20 根因） | **P0/P1** | 附件路径：服务端 owner 校验正面，桌面读文件无沙箱（同 Q-20） | `server/src/media_mount.rs:204-261,329-377`；`ui/src-tauri/src/core_bridge/platform.inc:865-890` | **修复中·PR-4** |
 | 7 | **Q-26** | IR-100 | P3 | `app.state::<CoreState>()` 状态缺失即 panic（当前 `lib.rs:82` 无条件 manage，实际不可触发） | `ui/src-tauri/src/lib.rs:82`；`ui/src-tauri/src/core_bridge/platform.inc:385,433,451,707,782,801` | **待修·已排期** |
-| 8 | **Q-27** | IR-090（S-22） | P3 | 日志打印 user_id/device_id 与 secrets 错误链 | `server/src/routes/dev.rs:65`；`server/src/stack/hub.rs:81-83`；`ui/src-tauri/src/core_bridge/platform.inc:399,439,463,596` | **待修·已排期** |
-| 9 | **S-01** | IR-071 | P2 | 匿名可枚举 `GET /api/profile/{id}` | `crates/platform/src/users.rs:29`；`crates/platform/src/users.rs:285-298` | **待修·已排期** |
+| 8 | **Q-27** | IR-090（S-22） | P3 | 日志打印 user_id/device_id 与 secrets 错误链 | `server/src/routes/dev.rs:65`；`server/src/stack/hub.rs:81-83`；`ui/src-tauri/src/core_bridge/platform.inc:399,439,463,596` | **已修复·PR #488（server 半）**：统一 `server/src/redact.rs::redact_value` 替换 dev.rs/hub.rs 裸打印；桌面桥 `platform.inc` 归另一 PR，本 PR 未动 |
+| 9 | **S-01** | IR-071 | P2 | 匿名可枚举 `GET /api/profile/{id}` | `crates/platform/src/users.rs:29`；`crates/platform/src/users.rs:285-298` | **已修复·PR #488**：`OptionalAuthed` + 域层 `Platform::profile_view` 强制会话与字段投影；authz-matrix/sweep/source-audit 契约已同步 |
 | 10 | **S-04** | IR-019（S-17） | **P1** | 建群幂等裸 key 无 user 维度，跨用户碰撞/重放 | `crates/platform/src/db/schema.rs:13-17`；`crates/platform/src/domain/groups.rs:76-94,123-157`；`crates/platform/src/groups.rs:60-105` | **待修·已排期** |
 | 11 | **S-05** | IR-001（与 S-06 合并） | **P0** | 钱包幂等行在业务事务后落库，崩溃窗口可重复扣款 | `crates/platform/src/domain/wallet.rs:243-248,267-289`；`crates/platform/src/wallet.rs:137-161`；注释自认 `:218-222` | **修复中·PR-3** |
 | 12 | **S-06** | IR-001（与 S-05 合并） | **P0** | 红包并发双请求无事务内互斥，可双发/双扣 | `crates/platform/src/wallet.rs:137-161`；`crates/platform/src/domain/wallet.rs:267-289` | **修复中·PR-3** |
@@ -160,7 +160,7 @@
 | 影响 | user_id/device_id 等标识符与 secrets 错误细节进入结构化日志/崩溃上报，聚合侧存在隐私与信息泄露风险；密钥值本身未发现落日志。 |
 | 修复方案 | 日志字段分级与 PII redact（user_id 哈希/脱敏、device_id 分级）；secrets 错误不回传底层绝对路径；统一 redact 中间件 + 日志字段白名单静态扫描。 |
 | 回归测试 | 日志 redact 单测：user/device 标识符脱敏、secrets 错误不含绝对路径与密钥值；`tracing::info!` 字段白名单扫描；断言日志中无 token/phone/请求体明文。 |
-| 当前状态 | **待修·已排期**（IR-090，P3）。 |
+| 当前状态 | **已修复·PR #488**（IR-090，P3，server 半）：新增 `server/src/redact.rs` 单一脱敏实现 `redact_value`（手机号/邮箱/长 token·session 掩码，短 opaque id 透传），替换 `server/src/routes/dev.rs`（TURN/faucet）与 `server/src/stack/hub.rs`（User/Device）裸打印；`ui/src-tauri/src/core_bridge/platform.inc` 桌面桥归另一 PR，本 PR 未改动。 |
 
 ### 2.9 S-01 · 匿名可枚举 profile（P2）
 
@@ -171,8 +171,8 @@
 | 证据（实测） | `crates/platform/src/users.rs:29`：`.route("/api/profile/{user_id}", get(public_profile))`，路由无 `Authed` 提取器；`crates/platform/src/users.rs:285-298`：`async fn public_profile(State(platform), Path(user_id))` 仅校验 id 格式后返回 `PublicProfile { user_id, name, avatar }`（`:293-297`），无登录态/字段白名单/限流。 |
 | 影响 | 任意匿名者可遍历 user_id 枚举用户 name/avatar（当前仅公开字段，风险有限，P2）；缺速率限制与枚举防护。 |
 | 修复方案 | 强制登录（加 `Authed`）或匿名仅返回公开字段白名单；加速率限制与枚举防护；返回字段最小化。 |
-| 回归测试 | 新增 `server/tests/` profile 枚举测试：匿名访问行为符合预期（401 或仅白名单字段）、遍历触发限流、登录态不返回私密字段。 |
-| 当前状态 | **待修·已排期**（IR-071）。 |
+| 回归测试 | `crates/platform/tests/api.rs::anonymous_profile_enumeration_is_uniform`（existing/missing/伪造 token 三者 401 且 body 逐字相等、code=unauthorized）、`profile_write_then_read`（自己含 signature / 他人最小集 / 匿名 401）、`public_profile_unknown_id_is_404`；`tests/security/tests/sweep.rs::anonymous_profile_is_uniformly_rejected_and_others_see_minimal_fields`（security workspace 端到端）；域单测 `domain/profile_visibility.rs` 4 项。 |
+| 当前状态 | **已修复·PR #488**（IR-071）：权限判定收敛到 `crates/platform/src/domain/profile_visibility.rs` 单一实现点，handler 仅声明 `OptionalAuthed` 并调 `Platform::profile_view`；匿名在查库前统一 401，已登录按 自己/好友/同群/其他登录用户 投影（他人仅 `{user_id,name,avatar}`，`signature` 仅本人）。契约派生产物已同步：`security/threat-model/authz-matrix.json`（`auth=optional` + 测试标识）、`tools/source-audit/sourceaudit/authz.py`（识别 OptionalAuthed 第三语义并强制函数体走权限层，否则 `AUTHZ-OPTIONAL-NO-PERMISSION`）。历史发布清单（`docs/win-*.md`、`docs/release-0.4.2.md` 等）中 `PublicProfile` 的"公开 200/404"为 0.4.2 时点记录，未大面积改写，留待后续文档轮次统一。 |
 
 ### 2.10 S-04 · 建群幂等裸 key 跨用户碰撞（P1）
 

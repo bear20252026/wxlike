@@ -102,7 +102,7 @@ POST /api/register   {name, password}              -> 200 {user_id, token} | 409
 POST /api/login      {name, password}              -> 200 {user_id, token} | 401
 GET  /api/me         Authorization: Bearer <token> -> 200 {user_id, name, avatar, signature}
 PUT  /api/profile    Bearer + {avatar?, signature?, name?} -> 200
-GET  /api/profile/{user_id}                        -> 200 公开字段 | 404
+GET  /api/profile/{user_id}  (Bearer 可选，域层强制) -> 匿名统一 401（existing/nonexistent 响应一致，不泄露存在性）；登录 200 最小字段 {user_id,name,avatar}（signature 仅本人）；登录后未知 id 404
 POST /api/logout     Bearer                        -> 204
 ```
 

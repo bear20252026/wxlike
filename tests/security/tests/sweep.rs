@@ -100,18 +100,20 @@ async fn unauth_sweep_rejects_every_private_route() {
     );
 }
 
-/// 反面对照：公开端点不要求 `Authorization` 头。
+/// 反面对照：真正的公开端点不要求 `Authorization` 头。
 ///
 /// `POST /api/login` 用错密码当然返回 401——那是**凭据错误**，不是"缺少会话"。
 /// 所以分开断言：登录只看错误语义，其余公开面看"不是 401"。
+///
+/// 注意：`GET /api/profile/{user_id}` 自 S-01/IR-071 起**不再是公开端点**
+/// （`OptionalAuthed` + 域层 `profile_view` 强制会话），其匿名契约由
+/// [`anonymous_profile_is_uniformly_rejected_and_others_see_minimal_fields`] 锁定，
+/// 通用 sweep 也会对矩阵里的 `optional` 行打匿名 401。
 #[tokio::test]
 async fn public_routes_do_not_demand_a_session() {
     let app = common::app(common::platform());
 
-    for (method, path, body) in [
-        ("GET", "/api/profile/id0", None),
-        ("POST", "/api/captcha", Some(json!({"purpose": "login"}))),
-    ] {
+    for (method, path, body) in [("POST", "/api/captcha", Some(json!({"purpose": "login"})))] {
         let (status, resp) = common::call(&app, common::req(method, path, body, None)).await;
         assert_ne!(
             status,
@@ -139,5 +141,67 @@ async fn public_routes_do_not_demand_a_session() {
     assert!(
         text.contains("credentials") || text.contains("密码") || text.contains("账号"),
         "登录失败的错误语义应当指向凭据而不是「未登录」：{resp}"
+    );
+}
+
+/// S-01/IR-071 契约：匿名访问 profile 必须 401，且"存在的 id / 不存在的 id /
+/// 伪造 token"三者响应逐字一致（不可区分，不泄露存在性）；已登录访问他人 profile
+/// 只能拿到 `{user_id,name,avatar}`、拿不到 `signature`；本人则含 `signature`。
+#[tokio::test]
+async fn anonymous_profile_is_uniformly_rejected_and_others_see_minimal_fields() {
+    let app = common::app(common::platform());
+
+    let (alice_id, _alice_token) = common::signup(&app, "alice").await;
+    let (bob_id, bob_token) = common::signup(&app, "bob").await;
+    let existing = format!("/api/profile/{alice_id}");
+    let missing = "/api/profile/ffffffffffffffff";
+
+    // 匿名：存在 / 不存在 / 伪造 token 必须都是 401 且响应体逐字一致。
+    let (s1, b1) = common::call(&app, common::req("GET", &existing, None, None)).await;
+    let (s2, b2) = common::call(&app, common::req("GET", missing, None, None)).await;
+    let (s3, b3) = common::call(&app, common::req("GET", &existing, None, Some("deadbeef"))).await;
+    assert_eq!(s1, StatusCode::UNAUTHORIZED, "匿名访问存在的 profile 必须 401：{b1}");
+    assert_eq!(s2, StatusCode::UNAUTHORIZED, "匿名访问不存在的 profile 必须 401：{b2}");
+    assert_eq!(s3, StatusCode::UNAUTHORIZED, "伪造 token 必须按匿名处理：{b3}");
+    assert_eq!(b1, b2, "匿名对存在/不存在 id 的响应必须不可区分");
+    assert_eq!(b1, b3, "伪造 token 必须与匿名拿到同一响应");
+    assert_eq!(b1["code"].as_str(), Some("unauthorized"));
+    assert!(b1.get("name").is_none() && b1.get("avatar").is_none(), "匿名响应不得携带资料字段：{b1}");
+
+    // 已登录的他人（bob 与 alice 无好友/同群关系）：仅最小公开集，无 signature。
+    let (status, body) = common::call(
+        &app,
+        common::req("GET", &existing, None, Some(&bob_token)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "登录用户应能读到最小资料：{body}");
+    assert_eq!(body["user_id"].as_str(), Some(alice_id.as_str()));
+    assert!(body["name"].as_str().is_some(), "name 应在最小公开集内：{body}");
+    assert!(body["avatar"].as_str().is_some(), "avatar 应在最小公开集内：{body}");
+    assert!(body.get("signature").is_none(), "他人 profile 不得返回 signature：{body}");
+    let keys: std::collections::BTreeSet<&str> = body
+        .as_object()
+        .expect("profile 响应必须是 JSON 对象")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        ["avatar", "name", "user_id"]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        "他人 profile 只能有 user_id/name/avatar 三个字段：{body}"
+    );
+
+    // 本人：signature 字段存在（仅本人可见），作为"他人无 signature"的正向对照。
+    let (self_status, self_body) = common::call(
+        &app,
+        common::req("GET", &format!("/api/profile/{bob_id}"), None, Some(&bob_token)),
+    )
+    .await;
+    assert_eq!(self_status, StatusCode::OK, "本人读自己 profile 应 200：{self_body}");
+    assert!(
+        self_body.get("signature").is_some(),
+        "本人 profile 应包含 signature 字段：{self_body}"
     );
 }
