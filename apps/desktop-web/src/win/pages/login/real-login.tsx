@@ -234,6 +234,11 @@ export function RealLoginContent({ state }: { state?: string }) {
   const [bootAttempt, setBootAttempt] = useState(0);
   const tabRef = useRef(tab);
   tabRef.current = tab;
+  // useQrLogin 每次渲染返回新的控制器对象字面量（其方法本身经 useCallback 稳定）；
+  // 用 ref 持有最新控制器，全局键盘监听只需挂载时注册一次，事件触发时读最新 ui/cancel，
+  // 既避免把不稳定的 qr 整体放进依赖导致每次渲染重订阅，也杜绝闭包读到旧 qr。
+  const qrRef = useRef(qr);
+  qrRef.current = qr;
 
   // 认证成功 → 进入主界面（唯一跳转依据是 restore/投影后的 auth.phase）。
   useEffect(() => {
@@ -291,21 +296,23 @@ export function RealLoginContent({ state }: { state?: string }) {
   }, [svc, bootAttempt, qr.start]);
 
   // Esc 取消扫码；macOS 下 ⌘. 同样取消（键名语义取自 platform.ts，不手写展示键名）。
+  // 监听只在挂载时注册：处理函数经 qrRef 读最新控制器，qr.ui 变化无需重订阅。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const cancelable = qr.ui === "waiting" || qr.ui === "confirm";
+      const current = qrRef.current;
+      const cancelable = current.ui === "waiting" || current.ui === "confirm";
       if (!cancelable) return;
       if (e.key === "Escape") {
         e.preventDefault();
-        void qr.cancel();
+        void current.cancel();
       } else if (isMac && (e.metaKey || e.ctrlKey) && e.key === ".") {
         e.preventDefault();
-        void qr.cancel();
+        void current.cancel();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [qr.ui, qr.cancel]);
+  }, []);
 
   // 锁屏优先：只显示遮罩 + 账号名，不渲染任何上个账号的列表数据。
   if (auth.phase === "locked") {
