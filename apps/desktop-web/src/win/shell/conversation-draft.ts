@@ -58,6 +58,9 @@ export function useConversationDraftLifecycle(convId: string | undefined): void 
   useEffect(() => {
     // 演示态：只渲染 fixture，不发任何真实 action（任务 §2.7）。
     if (!convId || isDemoMode()) return;
+    // 复制 ref 当前持有的草稿记录引用：cleanup 运行时 textRef.current 可能已变化，
+    // 规则要求 cleanup 不直接读 ref.current；本 hook 只原地变更该记录对象，副本与之一致。
+    const textByConv = textRef.current;
     const cancelled = false;
 
     // 进入会话：拉草稿并 best-effort 回填到输入框。
@@ -78,7 +81,7 @@ export function useConversationDraftLifecycle(convId: string | undefined): void 
     // 离开 / 切会话：保存当前输入；失败只提示，不清空。
     return () => {
       const live = document.querySelector<HTMLTextAreaElement>(".wx-chat .wx-textarea")?.value;
-      const text = live != null ? live : textRef.current[convId];
+      const text = live != null ? live : textByConv[convId];
       if (text && text.trim()) {
         void svc.conversation.saveDraft(convId, text).catch((e: unknown) => {
           toast(`草稿保存失败（${serviceErrorCode(e)}），输入内容已保留`);

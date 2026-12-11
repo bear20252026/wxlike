@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -215,6 +216,9 @@ function useMarkRead(convId: string | undefined) {
   }, [convId, svc]);
 }
 
+/** 未选会话 / 该会话尚无消息时的稳定空数组：避免每次渲染新建 [] 让依赖 messages 的 effect 抖动。 */
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
 function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
   const convId = useChatConvId();
   const svc = useDesktopAppService();
@@ -250,7 +254,13 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
     return () => window.removeEventListener("wx:forward-message", onForwardRequest);
   }, [convId]);
 
-  const messages = convId ? msgState.byConv[convId] ?? [] : [];
+  // 条件表达式（?? [] 与三元 else 分支）每次渲染都会产生新数组引用，会让下方依赖
+  // messages 的 useEffect/useLayoutEffect 每次渲染都重跑；用 useMemo 固定引用，
+  // 缺失时回退到模块级稳定空数组，只有 convId 或 byConv 快照变化才重新派生。
+  const messages = useMemo(
+    () => (convId ? msgState.byConv[convId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES),
+    [convId, msgState.byConv],
+  );
   const hasMore = convId ? Boolean(msgState.hasMore[convId]) : false;
   const nextCursor = convId ? msgState.nextCursor[convId] ?? null : null;
   const conv = convId ? convState.items.find((c) => c.conv_id === convId) : undefined;
