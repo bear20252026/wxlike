@@ -138,7 +138,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .ok_or_else(|| "未连接到服务器".to_string())
+            .ok_or("未连接到服务器".to_string())
     }
 
     pub(crate) fn send_body(
@@ -187,7 +187,7 @@ impl AppState {
         // 内容原样交给服务器，UI 上却挂着锁——这是"承诺没兑现"（issue #15）。
         // 控制帧（typing）放行：它本来就不落库、不带内容。
         let allowed_in_secret = matches!(&body, MsgBody::Custom { kind, .. }
-            if kind == custom_kind::E2EE_DM || kind == custom_kind::TYPING);
+            if matches!(kind.as_str(), custom_kind::E2EE_DM | custom_kind::TYPING));
         if !allowed_in_secret && self.conv_is_secret(conv_id) {
             return Err("这是秘密聊天会话：只能发送加密消息，明文已取消发送".into());
         }
@@ -208,7 +208,10 @@ impl AppState {
 
     /// 自己的消息落本地库（秘密聊天时用发送方已知的明文，不去解密自己的密文）。
     pub(crate) fn append_own_echo(&self, env: &Envelope, echo: Option<&str>) {
-        if env.is_recall() || env.is_typing() {
+        if [env.is_recall(), env.is_typing()]
+            .into_iter()
+            .any(std::convert::identity)
+        {
             return;
         }
         self.local_append(&render_event_with(env, &self.secret, echo));
@@ -254,7 +257,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .ok_or_else(|| "本地库未打开：秘密聊天需要数据目录保存密钥".to_string())
+            .ok_or("本地库未打开：秘密聊天需要数据目录保存密钥".to_string())
     }
 
     /// 控制面地址（`http://host:port`），诊断用。

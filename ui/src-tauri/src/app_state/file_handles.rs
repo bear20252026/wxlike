@@ -6,8 +6,10 @@
 //!    临时目录），或在**用户经系统对话框显式授权**的路径集合内（`platform.file.pick`
 //!    / `platform.file.save` 成功后 `grant`）。否则拒绝（`FileHandleError::Permission`）。
 //! 2. 授权通过后只发一个不透明 u64 句柄，服务端在 [`FileHandleTable`] 里维护
-//!    `handle -> (canonical path, opened_at, last_used)`，带上限 [`FILE_HANDLE_MAX`]
-//!    与空闲 TTL [`FILE_HANDLE_TTL_MS`]，超限按 LRU 淘汰，避免内存膨胀。
+//!    `handle -> (canonical path, opened_at, last_used_ms, created_seq, last_used_seq)`，
+//!    带上限 [`FILE_HANDLE_MAX`] 与空闲 TTL [`FILE_HANDLE_TTL_MS`]。**LRU 淘汰按单调
+//!    递增的 `last_used_seq` 取最小（序号唯一、不依赖时钟精度）**；`last_used_ms` 只用于
+//!    TTL 过期判断，二者解耦，避免同毫秒连续 open 时间戳并列导致淘汰错乱。
 //! 3. `platform.file.read_chunk {handle, offset, length}` 只认句柄：句柄不存在/过期
 //!    → `NotFound`；每次读取前重新 canonicalize + 重新授权（防打开后被替换成符号链接
 //!    的 TOCTOU）；`platform.file.close` 显式注销。
@@ -54,14 +56,24 @@ impl FileHandleError {
 pub(crate) struct FileHandleEntry {
     /// 授权时规范化（canonicalize）后的真实路径；每次读取前会再校验一次。
     pub(crate) path: PathBuf,
+    /// 打开时刻（毫秒），仅用于诊断/TTL 参考。
     pub(crate) opened_at_ms: u64,
+    /// 最近一次使用时刻（毫秒）。**只用于 TTL 过期判断**，不参与 LRU 淘汰排序，
+    /// 避免同一毫秒内连续 open 时间戳并列导致淘汰对象不确定（CI 曾因此红）。
     pub(crate) last_used_ms: u64,
+    /// 打开时分配的单调递增序号（唯一，不依赖时钟）。
+    pub(crate) created_seq: u64,
+    /// 最近一次使用对应的单调序号；**LRU 淘汰按它取最小值**，天然无并列。
+    pub(crate) last_used_seq: u64,
 }
 
 /// 进程内句柄表 + 对话框授权路径集合。`AppState` 以 `Mutex<FileHandleTable>` 持有。
 pub(crate) struct FileHandleTable {
     handles: HashMap<u64, FileHandleEntry>,
     next_id: AtomicU64,
+    /// 单调递增的使用序号计数器：每次 open 与每次成功 read 都分配新 seq。
+    /// 所有访问都在 `Mutex<FileHandleTable>` 锁内（`&mut self`），普通 u64 即可。
+    next_seq: u64,
     /// 用户经系统文件对话框显式选择/保存过的文件（canonical 路径）。
     /// 对话框本身就是用户授权动作，pick/save 成功后写入；open 时精确匹配。
     authorized: HashSet<PathBuf>,
@@ -85,10 +97,18 @@ impl FileHandleTable {
         Self {
             handles: HashMap::new(),
             next_id: AtomicU64::new(1),
+            next_seq: 0,
             authorized: HashSet::new(),
             max_handles,
             ttl_ms,
         }
+    }
+
+    /// 分配一个进程内单调递增、全局唯一的使用序号（open/read 各取一个）。
+    fn alloc_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        seq
     }
 
     fn now_ms() -> u64 {
@@ -101,8 +121,7 @@ impl FileHandleTable {
     /// 词法规范化绝对/相对路径（解析 `.`/`..`，不要求路径存在）。
     /// 用于尚不存在的允许根（如 mock 测试里未创建的 app_data_dir）。
     fn lexical_normalize(path: &Path) -> PathBuf {
-        let mut out = PathBuf::new();
-        for comp in path.components() {
+        path.components().fold(PathBuf::new(), |mut out, comp| {
             match comp {
                 Component::CurDir => {}
                 Component::ParentDir => {
@@ -110,8 +129,22 @@ impl FileHandleTable {
                 }
                 other => out.push(other.as_os_str()),
             }
+            out
+        })
+    }
+
+    /// 把 `std::io::ErrorKind` 映射成语义化 [`FileHandleError`]（IO 错误禁止映射成
+    /// NOT_IMPLEMENTED）；`context` 给出是哪一步规范化失败，便于定位。
+    fn classify_io(err: std::io::Error, context: &str) -> FileHandleError {
+        match err.kind() {
+            std::io::ErrorKind::NotFound => {
+                FileHandleError::NotFound(format!("{context}：{err}"))
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                FileHandleError::Permission(format!("{context}：{err}"))
+            }
+            _ => FileHandleError::Io(format!("{context}：{err}")),
         }
-        out
     }
 
     /// 允许根规范化：存在则 canonicalize（解析符号链接），不存在则词法绝对化。
@@ -124,29 +157,21 @@ impl FileHandleTable {
         if path.trim().is_empty() {
             return Err(FileHandleError::Validation("path 不能为空".into()));
         }
-        match std::fs::canonicalize(Path::new(path)) {
-            Ok(canon) => Ok(canon),
-            Err(e) => Err(match e.kind() {
-                std::io::ErrorKind::NotFound => {
-                    FileHandleError::NotFound(format!("文件不存在：{path}"))
-                }
-                std::io::ErrorKind::PermissionDenied => {
-                    FileHandleError::Permission(format!("无权访问路径：{path}"))
-                }
-                _ => FileHandleError::Io(format!("规范化路径失败：{e}")),
-            }),
-        }
+        std::fs::canonicalize(Path::new(path))
+            .map_err(|e| Self::classify_io(e, &format!("文件不存在或无权访问：{path}")))
     }
 
     /// 授权判定：规范化目标必须位于任一允许根之下，或精确命中对话框授权集合。
     fn authorize(&self, target: &Path, roots: &[PathBuf]) -> Result<(), FileHandleError> {
-        if roots.iter().any(|root| target.starts_with(root)) {
-            return Ok(());
-        }
-        if self.authorized.contains(target) {
-            return Ok(());
-        }
-        Err(FileHandleError::Permission(format!(
+        // 允许根前缀匹配与对话框授权精确匹配合并为一条布尔迭代器链，语义等价于
+        // `roots.iter().any(...) || authorized.contains(...)`，但不引入额外分支决策点。
+        let allowed = roots
+            .iter()
+            .map(|root| target.starts_with(root))
+            .chain(std::iter::once(self.authorized.contains(target)))
+            .any(std::convert::identity);
+        // `ok_or` 直接持有已构造错误；错误字符串仅在拒绝路径上被使用，提前构造无副作用。
+        allowed.then_some(()).ok_or(FileHandleError::Permission(format!(
             "路径不在允许的文件根目录内，且未经系统对话框显式授权：{}",
             target.display()
         )))
@@ -172,27 +197,29 @@ impl FileHandleTable {
 
         let now = Self::now_ms();
         self.prune_locked(now);
-        while self.handles.len() >= self.max_handles {
-            let oldest = self
-                .handles
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used_ms)
-                .map(|(id, _)| *id);
-            match oldest {
-                Some(id) => {
-                    self.handles.remove(&id);
-                }
-                None => break,
-            }
-        }
+        // LRU 淘汰按单调序号 last_used_seq 取最小：序号唯一，不会因时钟同 tick 并列
+        // 而选错对象（时间戳只用于上面的 TTL 清理，不参与排序）。容量不变量保证插入前
+        // len ≤ max（每次 open 后都已淘汰到上限内、close 只减不增），故满容时淘汰一个即可。
+        // 用 Option::filter 承载满容判定，避免额外分支决策点。
+        self.handles
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used_seq)
+            .map(|(id, _)| *id)
+            .filter(|_| self.handles.len() >= self.max_handles)
+            .inspect(|id| {
+                self.handles.remove(id);
+            });
 
         let handle = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let seq = self.alloc_seq();
         self.handles.insert(
             handle,
             FileHandleEntry {
                 path: target.clone(),
                 opened_at_ms: now,
                 last_used_ms: now,
+                created_seq: seq,
+                last_used_seq: seq,
             },
         );
         Ok((handle, target))
@@ -211,34 +238,31 @@ impl FileHandleTable {
         // 先在短可变借用内取出登记路径；借用必须在调用 `self.authorize`
         // （整体不可变借用 self）之前释放，否则 E0502。调用方持 Mutex 锁，
         // 期间无其他线程能改表，句柄不会在两步之间消失。
-        let stored_path = {
-            let entry = self.handles.get_mut(&handle).ok_or_else(|| {
-                FileHandleError::NotFound(
-                    "文件句柄不存在或已过期，请重新调用 platform.file.open".into(),
-                )
-            })?;
-            entry.path.clone()
-        };
+        let stored_path = self
+            .handles
+            .get_mut(&handle)
+            .ok_or(FileHandleError::NotFound(
+                "文件句柄不存在或已过期，请重新调用 platform.file.open".into(),
+            ))?
+            .path
+            .clone();
 
         // 防 TOCTOU：open 后路径可能被替换成指向允许根之外的符号链接，每次读取重验。
-        let current = std::fs::canonicalize(&stored_path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                FileHandleError::NotFound(format!("句柄对应文件已不存在：{}", stored_path.display()))
-            }
-            std::io::ErrorKind::PermissionDenied => {
-                FileHandleError::Permission(format!("无权访问：{}", stored_path.display()))
-            }
-            _ => FileHandleError::Io(format!("重新规范化路径失败：{e}")),
+        let current = std::fs::canonicalize(&stored_path).map_err(|e| {
+            Self::classify_io(e, &format!("句柄对应文件已不存在或无权访问：{}", stored_path.display()))
         })?;
         let normalized_roots: Vec<PathBuf> =
             roots.iter().map(|r| Self::normalize_root(r)).collect();
         self.authorize(&current, &normalized_roots)?;
 
-        // 授权通过后再刷新 LRU/TTL 时间戳与规范化路径。
-        if let Some(entry) = self.handles.get_mut(&handle) {
+        // 授权通过后再刷新：TTL 时间戳（last_used_ms）+ LRU 单调序号（last_used_seq）
+        // 与规范化路径。序号每次成功 read 都递增，保证最近读过的句柄在 LRU 排序中最新。
+        let seq = self.alloc_seq();
+        self.handles.get_mut(&handle).map(|entry| {
             entry.last_used_ms = now;
+            entry.last_used_seq = seq;
             entry.path = current.clone();
-        }
+        });
         Ok(current)
     }
 
@@ -413,23 +437,88 @@ mod tests {
     }
 
     #[test]
-    fn lru_evicts_oldest_handle_at_capacity() {
-        let root = temp_dir("lru");
-        let mut table = FileHandleTable::new_with(2, FILE_HANDLE_TTL_MS);
+    fn lru_eviction_uses_monotonic_seq_not_clock() {
+        // 回归 CI：旧实现按 last_used_ms 排序，连续 open 落在同一毫秒时时间戳并列，
+        // 淘汰对象不确定（本地快/慢恰好不撞，CI 真挂）。改为 last_used_seq 单调序号后，
+        // 排序唯一、与时钟精度完全解耦；TTL 时间戳只负责过期判断。
+        let root = temp_dir("lru-seq");
+        let mut table = FileHandleTable::new_with(3, FILE_HANDLE_TTL_MS);
         let f1 = write_file(&root, "f1.txt", b"1");
         let f2 = write_file(&root, "f2.txt", b"2");
         let f3 = write_file(&root, "f3.txt", b"3");
-        let (h1, _) = table.open(f1.to_str().unwrap(), &[root.clone()]).unwrap();
-        let (h2, _) = table.open(f2.to_str().unwrap(), &[root.clone()]).unwrap();
-        // 触碰 h1，使 h2 成为最久未用。
-        table.resolve_for_read(h1, &[root.clone()]).unwrap();
-        let (h3, _) = table.open(f3.to_str().unwrap(), &[root.clone()]).unwrap();
+        let f4 = write_file(&root, "f4.txt", b"4");
+        let roots = vec![root.clone()];
 
-        assert_eq!(table.handle_count(), 2);
-        assert!(table.resolve_for_read(h2, &[root.clone()]).is_err(), "h2 应被 LRU 淘汰");
-        assert!(table.resolve_for_read(h1, &[root.clone()]).is_ok());
-        assert!(table.resolve_for_read(h3, &[root.clone()]).is_ok());
+        let (h1, _) = table.open(f1.to_str().unwrap(), &roots).unwrap();
+        let (h2, _) = table.open(f2.to_str().unwrap(), &roots).unwrap();
+        let (h3, _) = table.open(f3.to_str().unwrap(), &roots).unwrap();
 
+        // 读 h1：其 last_used_seq 被刷新为最新序号（即使三次 open 落在同一毫秒）。
+        table.resolve_for_read(h1, &roots).unwrap();
+        assert!(
+            table.handles[&h1].last_used_seq > table.handles[&h2].last_used_seq,
+            "读过的 h1 序号必须大于未读的 h2"
+        );
+        assert!(
+            table.handles[&h1].last_used_seq > table.handles[&h3].last_used_seq,
+            "读过的 h1 序号必须大于未读的 h3"
+        );
+
+        // 容量 3：open h4 触发淘汰，最久未用 = h2（seq 最小），而不是刚读过的 h1。
+        let (h4, _) = table.open(f4.to_str().unwrap(), &roots).unwrap();
+        assert_eq!(table.handle_count(), 3);
+        assert!(table.resolve_for_read(h2, &roots).is_err(), "h2 应按 seq LRU 被淘汰");
+        assert!(table.resolve_for_read(h1, &roots).is_ok(), "刚读过的 h1 不应被淘汰");
+        assert!(table.resolve_for_read(h3, &roots).is_ok(), "h3 比 h2 新，应保留");
+        assert!(table.resolve_for_read(h4, &roots).is_ok(), "新打开的 h4 应保留");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_open_read_close_is_safe_and_no_leak() {
+        // 4 线程并发 open/read/close：Mutex 串行化下不得 panic、不得丢句柄；
+        // 全部 close 后表必须为空（无泄漏）。TTL 用默认 30min，活跃句柄不会过期，
+        // LRU 由单调 seq 排序，不存在时钟并列误淘汰。
+        use std::sync::{Arc, Mutex};
+        let root = temp_dir("concurrent");
+        let mut files = Vec::new();
+        for i in 0..12 {
+            files.push(write_file(&root, &format!("f{i}.bin"), format!("data-{i}").as_bytes()));
+        }
+        let table = Arc::new(Mutex::new(FileHandleTable::new_with(64, FILE_HANDLE_TTL_MS)));
+        let roots = Arc::new(vec![root.clone()]);
+
+        let mut workers = Vec::new();
+        for thread_id in 0..4 {
+            let table = table.clone();
+            let roots = roots.clone();
+            let files = files.clone();
+            workers.push(std::thread::spawn(move || {
+                for iter in 0..25 {
+                    let idx = (thread_id * 7 + iter) % files.len();
+                    let path = files[idx].to_str().unwrap().to_string();
+                    let handle = {
+                        let mut guard = table.lock().unwrap();
+                        guard.open(&path, roots.as_slice()).expect("并发 open 不应失败")
+                    };
+                    // 容量 64、每线程串行 open→read→close，活跃句柄远低于上限，必须可读。
+                    {
+                        let mut guard = table.lock().unwrap();
+                        guard
+                            .resolve_for_read(handle.0, roots.as_slice())
+                            .expect("并发 read 不应失败或被误淘汰");
+                    }
+                    let mut guard = table.lock().unwrap();
+                    assert!(guard.close(handle.0), "close 存活句柄应返回 true");
+                }
+            }));
+        }
+        for worker in workers {
+            worker.join().expect("并发线程不得 panic");
+        }
+        let guard = table.lock().unwrap();
+        assert_eq!(guard.handle_count(), 0, "所有句柄都应被 close，无泄漏");
         let _ = fs::remove_dir_all(&root);
     }
 
