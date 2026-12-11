@@ -131,15 +131,25 @@ pub fn win_state(window: WebviewWindow) -> WinState {
     }
 }
 
-/// Q-21：锁定态窗口控制的**唯一**动作策略。
+/// Q-21：锁定态窗口控制的**唯一**动作策略（fail-closed 白名单）。
 ///
 /// 锁真值复用 [`CoreState::is_locked`]（与 `core_dispatch` 同一份锁状态，本命令
-/// 不另造真值）；本函数只回答"锁定时该窗口动作是否必须拒绝"：除只读 `state`
-/// （锁屏需要查询窗口状态以渲染自身）外，所有会改变窗口可见性/尺寸/层级/位置
-/// 的变更类 action（`resize`/`show`/`restore`/`max`/`fullscreen`/`minimize`/
-/// `close`/`center`/`pin` 等，含未知 action）一律拒绝（fail-closed）。
+/// 不另造真值）；本函数只回答"锁定时该窗口动作是否必须拒绝"。
+///
+/// 锁定态**放行**（锁屏自身显示 / 只读查询所需，均不触及"篡改会话状态或退出锁"）：
+/// - `state`：只读窗口快照，锁屏渲染自身需要；
+/// - `show`：冷启动主窗 `visible:false`，带口令锁定时锁屏必须 `show` 才可见；
+/// - `resize`：锁定态档位为 compact，前端编排 `syncWindowToAuth` 的 startup compact
+///   分支严格"先 `resize(440×620)` 再 `show`"（见 `apps/desktop-web/src/win/window-size.ts`），
+///   不 resize 会以主窗尺寸闪现/错排。窗口尺寸不是安全敏感操作——越权方本就可经
+///   OS 拖拽改大小；锁的目标是阻止篡改应用状态与退出锁，而非禁止改窗口几何；
+/// - `center`：仅改变窗口位置，不改变可见性/层级/最大化状态，锁屏居中显示需要。
+///
+/// 锁定态**拒绝**：`pin`/`minimize`/`maximize`/`zoom`/`fullscreen`/`close`/
+/// `restore` 等会改变层级/可见性/最大化状态或恢复主窗存档的动作；未知 action
+/// 一律拒绝（fail-closed）。
 pub(crate) fn lock_denies(action: &str) -> bool {
-    !matches!(action, "state")
+    !matches!(action, "state" | "show" | "resize" | "center")
 }
 
 /// 锁定态闸门：返回 `Err(CoreReply)` 表示必须直接拒绝（与 `core_dispatch` 同一
@@ -311,24 +321,27 @@ mod tests {
     }
 
     #[test]
-    fn lock_denies_is_fail_closed_except_readonly_state() {
-        // 锁定态：所有变更类 action（含未知 action）都拒绝。
+    fn lock_denies_allowlist_is_fail_closed() {
+        // 锁定态放行：锁屏显示与只读所需的 state/show/resize/center。
+        for action in ["state", "show", "resize", "center"] {
+            assert!(!lock_denies(action), "锁定态应放行锁屏显示所需 action: {action}");
+        }
+        // 锁定态拒绝：改变层级/可见性/最大化/存档恢复的动作，以及未知 action（fail-closed）。
         for action in [
-            "resize", "show", "restore", "max", "maximize", "zoom", "fullscreen",
-            "minimize", "close", "center", "pin", "unknown-xyz",
+            "pin", "minimize", "maximize", "zoom", "fullscreen", "close", "restore",
+            "max", "unknown-xyz",
         ] {
             assert!(lock_denies(action), "锁定态必须拒绝变更类 action: {action}");
         }
-        // 只读 state 查询放行（锁屏自身需要读窗口状态）。
-        assert!(!lock_denies("state"));
     }
 
     #[test]
-    fn locked_resize_gate_returns_stable_forbidden_envelope() {
+    fn locked_close_gate_returns_stable_forbidden_envelope() {
         let core = CoreState::new();
         core.set_locked_for_test(true);
 
-        let reply = win_control_gate(&core, "resize").expect_err("锁定态 resize 必须被拒");
+        // close 会隐藏/关闭窗口，锁定态必须拒绝并走稳定 CoreReply 信封。
+        let reply = win_control_gate(&core, "close").expect_err("锁定态 close 必须被拒");
         let v = reply_json(&reply);
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"]["code"], "FORBIDDEN");
@@ -337,6 +350,42 @@ mod tests {
             v["error"]["message"].as_str().unwrap_or("").contains("锁定"),
             "拒绝消息应说明锁定原因: {v}"
         );
+    }
+
+    #[test]
+    fn locked_show_resize_center_pass_gate_and_inner() {
+        let core = CoreState::new();
+        core.set_locked_for_test(true);
+
+        // 锁屏自身显示所需动作在闸门层放行（含只读 state）。
+        for action in ["show", "resize", "center", "state"] {
+            assert!(win_control_gate(&core, action).is_ok(), "锁定态应放行 {action}");
+        }
+
+        // mock runtime 覆盖放行后的真实窗口操作（无 GUI）。
+        let app = mock_app();
+        let handle = app.handle().clone();
+        let window = build_mock_window(&handle);
+
+        let show = win_control_inner::<MockRuntime>(&handle, &window, "show", None, None, None)
+            .expect("锁定态 show 内层应成功");
+        assert!(show.get("maximized").is_some());
+
+        // 冷启动带口令：锁定 compact 档先 resize(440×620) 再 show，resize 必须可用。
+        let resize = win_control_inner::<MockRuntime>(
+            &handle,
+            &window,
+            "resize",
+            None,
+            Some(440.0),
+            Some(620.0),
+        )
+        .expect("锁定态 compact resize 内层应成功");
+        assert_eq!(resize["ok"], true);
+
+        let center = win_control_inner::<MockRuntime>(&handle, &window, "center", None, None, None)
+            .expect("锁定态 center 内层应成功");
+        assert!(center.get("w").is_some());
     }
 
     #[test]
