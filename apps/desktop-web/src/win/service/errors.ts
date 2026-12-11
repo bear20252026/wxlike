@@ -19,6 +19,7 @@ export type ServiceErrorCode =
   | "NOT_IMPLEMENTED"
   | "UNAUTHENTICATED"
   | "FORBIDDEN"
+  | "NOT_FOUND"
   | "CONFLICT"
   | "TIMEOUT"
   | "UNKNOWN"
@@ -26,7 +27,8 @@ export type ServiceErrorCode =
   | "RATE_LIMITED"
   | "OFFLINE"
   | "CANCELLED"
-  | "INTERNAL";
+  | "INTERNAL"
+  | "IO_ERROR";
 
 /** 可重试码集合：页面据此显示"重试"而不是"请检查输入"。 */
 const RETRYABLE_CODES: ReadonlySet<ServiceErrorCode> = new Set<ServiceErrorCode>([
@@ -44,6 +46,8 @@ export function mapDomainCode(code: ErrorCode | string | undefined): ServiceErro
       return "UNAUTHENTICATED";
     case "FORBIDDEN":
       return "FORBIDDEN";
+    case "NOT_FOUND":
+      return "NOT_FOUND";
     case "CONFLICT":
       return "CONFLICT";
     case "VALIDATION":
@@ -60,6 +64,9 @@ export function mapDomainCode(code: ErrorCode | string | undefined): ServiceErro
       return "CANCELLED";
     case "INTERNAL":
       return "INTERNAL";
+    // 本地文件系统 IO 失败（打开/读/写）：保留独立码，不折成 NOT_IMPLEMENTED。
+    case "IO_ERROR":
+      return "IO_ERROR";
     default:
       // 桥返回了目录外的新码：不假装认识，归 UNKNOWN 并保留原始码在 message/cause 里。
       return "UNKNOWN";

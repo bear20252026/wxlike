@@ -93,7 +93,7 @@ const SECRETS_AAD: &[u8] = b"wxlike-desktop-secrets-v1";
 
 pub(crate) fn platform_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    _state: &AppState,
+    state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<serde_json::Value, BridgeError> {
@@ -260,7 +260,7 @@ pub(crate) fn platform_router<R: tauri::Runtime>(
             platform_secret_delete(app, &key)
         }
 
-        // ---- 文件 ----
+        // ---- 文件（P0 安全修复：open 句柄令牌 + 允许根白名单，read_chunk 只认句柄）----
         "platform.file.pick" => {
             let accept = req
                 .params
@@ -272,10 +272,28 @@ pub(crate) fn platform_router<R: tauri::Runtime>(
                 .get("multiple")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            platform_file_pick(app, accept.as_deref(), multiple)
+            platform_file_pick(app, state, accept.as_deref(), multiple)
+        }
+        "platform.file.open" => {
+            let path = required_str(&req.params, "path")?;
+            platform_file_open(app, state, &path)
         }
         "platform.file.read_chunk" => {
-            let path = required_str(&req.params, "path")?;
+            // 破坏性契约变更（breaking）：旧入参 {path,offset,length} 不再接受。
+            // 调用方必须先 platform.file.open 拿 handle，再 {handle,offset,length}。
+            // 仍传 path 时显式 VALIDATION，避免静默按旧语义读任意路径。
+            if req.params.get("path").is_some() {
+                return Err(BridgeError::Validation(
+                    "path 字段不再接受：请先调用 platform.file.open 获取 handle，再用 handle 分块读取".into(),
+                ));
+            }
+            let handle = req
+                .params
+                .get("handle")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    BridgeError::Validation("缺少 handle（u64）：请先调用 platform.file.open".into())
+                })?;
             let offset = req
                 .params
                 .get("offset")
@@ -286,7 +304,15 @@ pub(crate) fn platform_router<R: tauri::Runtime>(
                 .get("length")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(PLATFORM_BLOB_MAX as u64) as usize;
-            platform_file_read_chunk(&path, offset, length)
+            platform_file_read_chunk(app, state, handle, offset, length)
+        }
+        "platform.file.close" => {
+            let handle = req
+                .params
+                .get("handle")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| BridgeError::Validation("缺少 handle（u64）".into()))?;
+            platform_file_close(state, handle)
         }
         "platform.file.save" => {
             let suggested_name = required_str(&req.params, "suggested_name")?;
@@ -296,7 +322,7 @@ pub(crate) fn platform_router<R: tauri::Runtime>(
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string);
             let base64 = required_str(&req.params, "base64")?;
-            platform_file_save(app, &suggested_name, mime.as_deref(), &base64)
+            platform_file_save(app, state, &suggested_name, mime.as_deref(), &base64)
         }
 
         // ---- 剪贴板 ----
@@ -813,6 +839,7 @@ fn secrets_file_delete<R: tauri::Runtime>(
 
 fn platform_file_pick<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
+    state: &AppState,
     accept: Option<&str>,
     multiple: bool,
 ) -> Result<serde_json::Value, BridgeError> {
@@ -858,29 +885,115 @@ fn platform_file_pick<R: tauri::Runtime>(
             "last_modified": last_modified,
             "path": path,
         }));
+        // 用户经系统对话框显式选择 = 授权该文件：登记 canonical 路径，
+        // 之后 platform.file.open 才能在允许根之外合法打开它。
+        state.file_handles().grant(&path);
     }
     Ok(serde_json::json!({"files": files}))
 }
 
-fn platform_file_read_chunk(
+/// `platform.file.open` 的允许根：app data / app cache / 系统临时目录。
+/// 全部 best-effort：某个目录解析失败（平台差异/未初始化）只跳过，不阻断其余根。
+/// 用户经系统对话框显式选择的文件走 `FileHandleTable.authorized` 集合，不在此列。
+fn platform_file_allowed_roots<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Vec<std::path::PathBuf> {
+    let resolver = app.path();
+    let mut roots = Vec::new();
+    for resolved in [
+        resolver.app_data_dir(),
+        resolver.app_cache_dir(),
+        resolver.temp_dir(),
+    ] {
+        if let Ok(dir) = resolved {
+            roots.push(dir);
+        }
+    }
+    roots
+}
+
+/// `platform.file.open {path}`：规范化 + 允许根/对话框授权校验，通过后发不透明句柄。
+/// 安全边界在 Rust 侧：前端拦不住直接打 core_dispatch 的调用方。
+fn platform_file_open<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
     path: &str,
+) -> Result<serde_json::Value, BridgeError> {
+    let roots = platform_file_allowed_roots(app);
+    let (handle, canonical) = state
+        .file_handles()
+        .open(path, &roots)
+        .map_err(file_handle_err)?;
+    let size = std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+    Ok(serde_json::json!({
+        "handle": handle,
+        "path": canonical.to_string_lossy(),
+        "size": size,
+    }))
+}
+
+/// `platform.file.read_chunk {handle, offset, length}`：只认句柄，不再接受 path。
+fn platform_file_read_chunk<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    handle: u64,
+    offset: usize,
+    length: usize,
+) -> Result<serde_json::Value, BridgeError> {
+    let roots = platform_file_allowed_roots(app);
+    // 锁内只做句柄解析（含重新 canonicalize/授权），拿到路径后释放锁再做文件 IO。
+    let path = state
+        .file_handles()
+        .resolve_for_read(handle, &roots)
+        .map_err(file_handle_err)?;
+    read_chunk_from_disk(&path, offset, length)
+}
+
+/// `platform.file.close {handle}`：注销句柄；未知句柄幂等返回 closed:false。
+fn platform_file_close(state: &AppState, handle: u64) -> Result<serde_json::Value, BridgeError> {
+    let closed = state.file_handles().close(handle);
+    Ok(serde_json::json!({"handle": handle, "closed": closed}))
+}
+
+/// 句柄表语义错误 → 桥契约错误码（Permission→FORBIDDEN，禁 NotImpl）。
+fn file_handle_err(e: crate::app_state::FileHandleError) -> BridgeError {
+    use crate::app_state::FileHandleError;
+    match e {
+        FileHandleError::Permission(m) => BridgeError::Permission(m),
+        FileHandleError::NotFound(m) => BridgeError::NotFound(m),
+        FileHandleError::Validation(m) => BridgeError::Validation(m),
+        FileHandleError::Io(m) => BridgeError::Io(m),
+    }
+}
+
+/// 本地文件 IO 错误 → 语义化桥错误：NotFound/Permission/Io，**禁止 NotImpl**。
+fn io_err_to_bridge(e: std::io::Error) -> BridgeError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => BridgeError::NotFound(format!("文件不存在：{e}")),
+        std::io::ErrorKind::PermissionDenied => {
+            BridgeError::Permission(format!("没有文件访问权限：{e}"))
+        }
+        _ => BridgeError::Io(format!("文件 IO 失败：{e}")),
+    }
+}
+
+/// 按偏移/长度从磁盘读一块并 base64 编码；offset 越界 → VALIDATION。
+fn read_chunk_from_disk(
+    path: &std::path::Path,
     offset: usize,
     length: usize,
 ) -> Result<serde_json::Value, BridgeError> {
     use std::io::{Read, Seek};
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| BridgeError::NotImpl(format!("打开文件失败：{e}")))?;
-    let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut file = std::fs::File::open(path).map_err(io_err_to_bridge)?;
+    let total = file.metadata().map(|m| m.len()).map_err(io_err_to_bridge)?;
     if offset as u64 > total {
         return Err(BridgeError::Validation("offset 超出文件大小".into()));
     }
     file.seek(std::io::SeekFrom::Start(offset as u64))
-        .map_err(|e| BridgeError::NotImpl(format!("定位文件失败：{e}")))?;
+        .map_err(io_err_to_bridge)?;
     let cap = length.min(PLATFORM_BLOB_MAX);
     let mut buf = vec![0u8; cap];
-    let n = file
-        .read(&mut buf)
-        .map_err(|e| BridgeError::NotImpl(format!("读取文件失败：{e}")))?;
+    let n = file.read(&mut buf).map_err(io_err_to_bridge)?;
     buf.truncate(n);
     let eof = (offset + n) as u64 >= total;
     Ok(serde_json::json!({
@@ -891,6 +1004,7 @@ fn platform_file_read_chunk(
 
 fn platform_file_save<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
+    state: &AppState,
     suggested_name: &str,
     mime: Option<&str>,
     base64_text: &str,
@@ -908,8 +1022,9 @@ fn platform_file_save<R: tauri::Runtime>(
         return Err(BridgeError::Cancelled("用户取消了保存".into()));
     };
     let path = file_path_to_string(&fp);
-    std::fs::write(&path, &bytes)
-        .map_err(|e| BridgeError::NotImpl(format!("写入文件失败：{e}")))?;
+    std::fs::write(&path, &bytes).map_err(io_err_to_bridge)?;
+    // 用户经保存对话框显式选择了写入位置 = 授权该文件，之后可经 open 句柄读回。
+    state.file_handles().grant(&path);
     Ok(serde_json::json!({"path": path}))
 }
 

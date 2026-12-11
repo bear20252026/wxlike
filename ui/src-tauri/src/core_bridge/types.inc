@@ -49,6 +49,9 @@ enum BridgeError {
     /// 401 要重新登录，403 重新登录也没用（`core-contract.ts` 的 `ErrorCode`
     /// 本来就有 `FORBIDDEN` 这一档，桥一直没用过它）。
     Forbidden(String),
+    /// 本地安全授权拒绝（如文件路径不在允许根/未授权）。线协议复用 `FORBIDDEN`
+    /// 契约码（403 权限类），Rust 侧单独成变体以便与业务 Forbidden 区分、测试断言。
+    Permission(String),
     Validation(String),
     Conflict(String),
     Confirmation(String),
@@ -57,6 +60,11 @@ enum BridgeError {
     NotImpl(String),
     Dependency(String),
     Offline(String),
+    /// 本地资源不存在（如文件句柄过期/伪造、目标文件缺失）。线协议 `NOT_FOUND`。
+    NotFound(String),
+    /// 本地文件系统 IO 失败（打开/定位/读取/写入）。线协议 `IO_ERROR`；
+    /// 禁止把 IO 错误映射成 `NOT_IMPLEMENTED`（那会把"读失败"谎报成"没实现"）。
+    Io(String),
     /// 用户在原生对话框里取消（文件选择/保存）。契约错误码 CANCELLED。
     Cancelled(String),
     Other(String),

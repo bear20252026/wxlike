@@ -1141,6 +1141,10 @@ export function toApiError(error: DomainError, path: string): ApiError {
     NOT_IMPLEMENTED: { status: 501, code: "blocked" },
     OFFLINE: { status: 0, code: "network" },
     CANCELLED: { status: 0, code: "cancelled" },
+    // 本地文件句柄/资源不存在（过期、伪造、文件缺失）→ 404。
+    NOT_FOUND: { status: 404, code: "not_found" },
+    // 本地文件系统 IO 失败（打开/读/写）→ 500 类，绝不折成 NOT_IMPLEMENTED。
+    IO_ERROR: { status: 500, code: "server" },
     INTERNAL: { status: 0, code: "server" },
   };
   const mapped = table[error.code] ?? { status: 0, code: "server" as ApiErrorCode };

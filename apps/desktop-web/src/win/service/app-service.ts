@@ -20,6 +20,15 @@ import { ACTIONS, type EventEnvelope } from "../../shell/core-contract";
 import { CoreClient } from "./core-client";
 import { ServiceError, stableIdempotencyKey } from "./errors";
 import { ResumeCoordinator, type ResumeGapContext } from "./cursor";
+import {
+  closeFile,
+  openFile,
+  readFileChunk,
+  readFileChunked,
+  type ReadFileChunkedOptions,
+  type WinFileChunk,
+  type WinOpenFileResult,
+} from "./file-chunk";
 
 /**
  * `identity.qr_login.poll` 桥已实现（identity.inc 委托 G02），但 shell/core-contract.ts
@@ -1756,6 +1765,31 @@ export class WinBridgeApi {
 
   notificationShow(title: string, body = ""): Promise<{ shown: boolean }> {
     return this.call(ACTIONS.platformNotificationShow, { title, body });
+  }
+
+  // ---- 本地文件（P0：句柄令牌 open→read_chunk→close；Rust 侧授权，前端不拦路径）----
+
+  /** 打开允许根内/对话框授权的文件，返回不透明句柄。 */
+  fileOpen(path: string): Promise<WinOpenFileResult> {
+    return openFile(this.client, path);
+  }
+
+  /** 按句柄分块读取（不再接受 path）。 */
+  fileReadChunk(handle: number, offset: number, length: number): Promise<WinFileChunk> {
+    return readFileChunk(this.client, handle, offset, length);
+  }
+
+  /** 关闭句柄（幂等）。 */
+  fileClose(handle: number): Promise<{ handle: number; closed: boolean }> {
+    return closeFile(this.client, handle);
+  }
+
+  /**
+   * 分块读完整个本地文件：内部 open → 循环 read_chunk → close（finally 保证释放）。
+   * 调用方不要再直接拼 `platform.file.read_chunk` 的 path 入参。
+   */
+  readFileChunked(path: string, options?: ReadFileChunkedOptions): Promise<Uint8Array> {
+    return readFileChunked(this.client, path, options);
   }
 }
 

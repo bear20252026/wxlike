@@ -51,12 +51,17 @@ pub struct AppState {
     pub(super) conn: Mutex<ConnStatus>,
     /// hub 连接是否存活：connect_hub 成功置 true，收包泵断流/切服务器置 false。
     pub(super) hub_alive: AtomicBool,
+    /// `platform.file` 句柄令牌表（open→read_chunk→close）+ 对话框授权路径集合。
+    /// P0 安全修复：文件读不再接受任意路径字符串，只认句柄 + 允许根白名单。
+    pub(super) file_handles: Mutex<FileHandleTable>,
 }
 
 mod auth;
 mod connection;
 use connection::*;
 mod events;
+mod file_handles;
+pub(crate) use file_handles::{FileHandleError, FileHandleTable};
 mod hub;
 mod local_store;
 mod media;
@@ -94,6 +99,7 @@ impl AppState {
             server_source: Mutex::new("default".to_string()),
             conn: Mutex::new(ConnStatus::default()),
             hub_alive: AtomicBool::new(false),
+            file_handles: Mutex::new(FileHandleTable::new()),
         }
     }
 
@@ -114,6 +120,13 @@ impl AppState {
 
     pub(crate) fn http(&self) -> MutexGuard<'_, Http> {
         self.http.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `platform.file` 句柄表（open/read/close/grant 都经这把锁）。
+    pub(crate) fn file_handles(&self) -> MutexGuard<'_, FileHandleTable> {
+        self.file_handles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn next_seq(&self) -> u64 {
