@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use wxlike_core::MsgBody;
 
-use wxlike_platform::{Platform, PlatformOptions, PlatformState, WalletLedger};
+use wxlike_platform::{Platform, PlatformOptions, PlatformState, WalletIdemOutcome, WalletLedger};
 
 fn state() -> PlatformState {
     let opts = PlatformOptions {
@@ -120,6 +120,7 @@ async fn post_with_header(
     (status, value)
 }
 
+mod idem_tx;
 mod idempotency;
 mod ledger_auth;
 mod redpacket;

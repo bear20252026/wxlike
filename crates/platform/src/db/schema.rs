@@ -8,12 +8,16 @@
 /// 表结构是**数据**，不是逻辑：放在函数外面，评审时能整块看 diff，
 /// 也不用在 300 行的函数里找"这次改的是哪张表"。
 pub(crate) const SCHEMA: &str = r#"
-            -- 幂等重放：agent 会重试，同一个 key 必须返回第一次的结果。
-            -- 只存"写操作"的结果，读操作不需要。
+            -- 幂等重放：agent 会重试，同一个 (user_id, key) 必须返回第一次的结果。
+            -- 只存"写操作"的结果，读操作不需要。request_hash 钉住参数指纹，
+            -- 同键异参返回 409 而不是静默重放。老库（裸 key 主键）由迁移 v15 重建。
             CREATE TABLE IF NOT EXISTS idempotency (
-                key        TEXT PRIMARY KEY,
-                response   TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                user_id      TEXT NOT NULL DEFAULT '',
+                key          TEXT NOT NULL,
+                request_hash TEXT NOT NULL DEFAULT '',
+                response     TEXT NOT NULL,
+                created_at   INTEGER NOT NULL,
+                PRIMARY KEY (user_id, key)
             );
             CREATE TABLE IF NOT EXISTS conv_owner (
                 conv_id    TEXT PRIMARY KEY,

@@ -69,27 +69,47 @@ pub struct GroupSummary {
 }
 
 impl Platform {
-    /// 幂等重放：同一个 key 已经执行过就返回**当时**的结果。
+    /// 幂等重放：同一个 `(user_id, key)` 已经执行过就返回**当时**的结果。
     ///
     /// 为什么放在平台层而不是命令层：重试可能来自 CLI、MCP、UI 任意一个入口，
-    /// 只有服务端记住才有效。键由调用方给（`Idempotency-Key` 头）。
-    pub fn replay_idempotent(&self, key: &str) -> Result<Option<serde_json::Value>> {
+    /// 只有服务端记住才有效。键由调用方给（`Idempotency-Key` 头），`user_id`
+    /// 来自鉴权身份（S-04：裸 key 不再跨用户共享）。同键异参（`request_hash`
+    /// 不同）返回 [`PlatformError::Conflict`]（HTTP 409），不静默重放。
+    pub fn replay_idempotent(
+        &self,
+        user_id: &str,
+        key: &str,
+        request_hash: &str,
+    ) -> Result<Option<serde_json::Value>> {
         let c = self.db().acquire();
-        let row = idempotent_response(&c, key)?;
+        let row = idempotent_response(&c, user_id, key)?;
         drop(c);
         match row {
-            Some(text) => Ok(Some(
-                serde_json::from_str(&text).map_err(PlatformError::Codec)?,
-            )),
+            Some((text, stored_hash)) => {
+                if stored_hash != request_hash {
+                    return Err(PlatformError::Conflict(
+                        "idempotency key reused with different parameters".into(),
+                    ));
+                }
+                Ok(Some(
+                    serde_json::from_str(&text).map_err(PlatformError::Codec)?,
+                ))
+            }
             None => Ok(None),
         }
     }
 
-    pub fn remember_idempotent(&self, key: &str, response: &serde_json::Value) -> Result<()> {
+    pub fn remember_idempotent(
+        &self,
+        user_id: &str,
+        key: &str,
+        request_hash: &str,
+        response: &serde_json::Value,
+    ) -> Result<()> {
         let body = serde_json::to_string(response).map_err(PlatformError::Codec)?;
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        repo_remember_idempotent(&c, key, &body, now)?;
+        repo_remember_idempotent(&c, user_id, key, request_hash, &body, now)?;
         Ok(())
     }
 

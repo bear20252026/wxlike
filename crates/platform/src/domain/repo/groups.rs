@@ -9,29 +9,35 @@ use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
 
+/// 读一条幂等回执：`(response_json, request_hash)`。
+/// 复合主键 `(user_id, key)` 让不同用户的同键互不干扰（S-04）。
 pub(in crate::domain) fn idempotent_response(
     conn: &StorageConnection<'_>,
+    user_id: &str,
     key: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, String)>> {
     conn
         .query_row(
-            "SELECT response FROM idempotency WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
+            "SELECT response, request_hash FROM idempotency WHERE user_id = ?1 AND key = ?2",
+            params![user_id, key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
 }
 
 pub(in crate::domain) fn remember_idempotent(
     conn: &StorageConnection<'_>,
+    user_id: &str,
     key: &str,
+    request_hash: &str,
     response_json: &str,
     now: i64,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3)
-         ON CONFLICT(key) DO NOTHING",
-        params![key, response_json, now],
+        "INSERT INTO idempotency(user_id, key, request_hash, response, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(user_id, key) DO NOTHING",
+        params![user_id, key, request_hash, response_json, now],
     )?;
     Ok(())
 }
