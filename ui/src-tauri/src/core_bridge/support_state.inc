@@ -8,6 +8,7 @@ impl BridgeError {
         match self {
             BridgeError::Unauth(_) => "UNAUTHENTICATED",
             BridgeError::Forbidden(_) => "FORBIDDEN",
+            BridgeError::Permission(_) => "FORBIDDEN",
             BridgeError::Validation(_) => "VALIDATION",
             BridgeError::Conflict(_) => "CONFLICT",
             BridgeError::Confirmation(_) => "REQUIRES_CONFIRMATION",
@@ -15,6 +16,8 @@ impl BridgeError {
             BridgeError::NotImpl(_) => "NOT_IMPLEMENTED",
             BridgeError::Dependency(_) => "DEPENDENCY_UNAVAILABLE",
             BridgeError::Offline(_) => "OFFLINE",
+            BridgeError::NotFound(_) => "NOT_FOUND",
+            BridgeError::Io(_) => "IO_ERROR",
             BridgeError::Cancelled(_) => "CANCELLED",
             BridgeError::Other(_) => "INTERNAL",
         }
@@ -23,6 +26,7 @@ impl BridgeError {
         match self {
             BridgeError::Unauth(m)
             | BridgeError::Forbidden(m)
+            | BridgeError::Permission(m)
             | BridgeError::Validation(m)
             | BridgeError::Conflict(m)
             | BridgeError::Confirmation(m)
@@ -30,6 +34,8 @@ impl BridgeError {
             | BridgeError::NotImpl(m)
             | BridgeError::Dependency(m)
             | BridgeError::Offline(m)
+            | BridgeError::NotFound(m)
+            | BridgeError::Io(m)
             | BridgeError::Cancelled(m)
             | BridgeError::Other(m) => m,
         }
@@ -881,7 +887,9 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
     "platform.secrets.set",
     "platform.secrets.delete",
     "platform.file.pick",
+    "platform.file.open",
     "platform.file.read_chunk",
+    "platform.file.close",
     "platform.file.save",
     "platform.clipboard.write",
     // ---- media 域：按 id 分片读媒体字节 ----

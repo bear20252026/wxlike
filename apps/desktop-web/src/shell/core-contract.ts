@@ -28,6 +28,8 @@ export type ErrorCode =
   | "NOT_IMPLEMENTED"
   | "OFFLINE"
   | "CANCELLED"
+  | "NOT_FOUND"
+  | "IO_ERROR"
   | "INTERNAL";
 
 export interface DomainError {
@@ -355,7 +357,15 @@ export const ACTIONS = {
   platformSecretSet: "platform.secrets.set",
   platformSecretDelete: "platform.secrets.delete",
   platformFilePick: "platform.file.pick",
+  /**
+   * P0 安全修复（breaking）：文件读改为句柄令牌。
+   * open {path} → {handle,path,size}；read_chunk 只接受 {handle,offset,length}，
+   * 仍传 path 会被桥以 VALIDATION 拒绝；close {handle} 释放。
+   * 前端统一走 `win/service/file-chunk.ts` 的 readFileChunked(path)，不要直接拼 path。
+   */
+  platformFileOpen: "platform.file.open",
   platformFileReadChunk: "platform.file.read_chunk",
+  platformFileClose: "platform.file.close",
   platformFileSave: "platform.file.save",
   platformClipboardWrite: "platform.clipboard.write",
 
@@ -399,6 +409,8 @@ export function isErrorCode(value: string): value is ErrorCode {
     "NOT_IMPLEMENTED",
     "OFFLINE",
     "CANCELLED",
+    "NOT_FOUND",
+    "IO_ERROR",
     "INTERNAL",
   ].includes(value);
 }
@@ -462,6 +474,10 @@ export function describeError(error: DomainError): string {
       return "网络已断开";
     case "CANCELLED":
       return "操作已取消";
+    case "NOT_FOUND":
+      return "文件不存在或句柄已失效，请重新打开";
+    case "IO_ERROR":
+      return "文件读写失败，请重试";
     case "INTERNAL":
       return "内部错误，请稍后重试";
   }

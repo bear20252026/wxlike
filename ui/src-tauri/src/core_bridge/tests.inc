@@ -1021,5 +1021,83 @@ mod tests {
         assert_eq!(err.code(), "NOT_IMPLEMENTED");
         assert_eq!(err.message(), "缺依赖");
     }
+
+    // ==================== P0：platform.file 句柄令牌 + 允许根白名单 ====================
+
+    #[test]
+    fn file_handle_error_maps_to_semantic_bridge_codes() {
+        use crate::app_state::FileHandleError;
+        assert_eq!(
+            file_handle_err(FileHandleError::Permission("x".into())).code(),
+            "FORBIDDEN"
+        );
+        assert_eq!(
+            file_handle_err(FileHandleError::NotFound("x".into())).code(),
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            file_handle_err(FileHandleError::Validation("x".into())).code(),
+            "VALIDATION"
+        );
+        assert_eq!(
+            file_handle_err(FileHandleError::Io("x".into())).code(),
+            "IO_ERROR"
+        );
+    }
+
+    #[test]
+    fn io_errors_never_map_to_not_implemented() {
+        let not_found = io_err_to_bridge(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"));
+        assert_eq!(not_found.code(), "NOT_FOUND");
+        let denied = io_err_to_bridge(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ));
+        assert_eq!(denied.code(), "FORBIDDEN");
+        let other = io_err_to_bridge(std::io::Error::new(std::io::ErrorKind::Other, "boom"));
+        assert_eq!(other.code(), "IO_ERROR");
+        for code in [not_found.code(), denied.code(), other.code()] {
+            assert_ne!(code, "NOT_IMPLEMENTED", "IO 错误禁止映射成 NotImpl");
+        }
+    }
+
+    #[test]
+    fn read_chunk_from_disk_roundtrips_base64_and_eof() {
+        let dir = TempDedupeDir::new("file-chunk");
+        let path = dir.path().join("data.bin");
+        std::fs::write(&path, b"hello-file-handle").unwrap();
+
+        let first = read_chunk_from_disk(&path, 0, 5).unwrap();
+        assert_eq!(first["eof"], false);
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(first["base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(decoded, b"hello");
+
+        let rest = read_chunk_from_disk(&path, 5, 1024).unwrap();
+        assert_eq!(rest["eof"], true);
+        let decoded_rest = base64::engine::general_purpose::STANDARD
+            .decode(rest["base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(decoded_rest, b"-file-handle");
+
+        // offset 越界 → VALIDATION（不是 NotImpl）。
+        let err = read_chunk_from_disk(&path, 999_999, 16).unwrap_err();
+        assert_eq!(err.code(), "VALIDATION");
+        // 不存在文件 → NOT_FOUND（不是 NotImpl）。
+        let err = read_chunk_from_disk(&dir.path().join("missing.bin"), 0, 16).unwrap_err();
+        assert_eq!(err.code(), "NOT_FOUND");
+    }
+
+    #[test]
+    fn allowed_roots_always_include_temp_dir_in_mock_runtime() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let roots = platform_file_allowed_roots(&handle);
+        assert!(
+            roots.iter().any(|r| r == &std::env::temp_dir()),
+            "系统临时目录必须是允许根之一：{roots:?}"
+        );
+    }
 }
 

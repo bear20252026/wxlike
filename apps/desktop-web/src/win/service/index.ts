@@ -5,6 +5,15 @@
 export { ServiceError, mapDomainCode, stableIdempotencyKey, type ServiceErrorCode } from "./errors";
 export { createCoreClient, type CoreClient, type CreateCoreClientDeps } from "./core-client";
 export {
+  readFileChunked,
+  openFile,
+  readFileChunk,
+  closeFile,
+  type ReadFileChunkedOptions,
+  type WinFileChunk,
+  type WinOpenFileResult,
+} from "./file-chunk";
+export {
   ResumeCoordinator,
   type ResumeCoordinatorSnapshot,
   type ResumeGapContext,
