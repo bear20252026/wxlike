@@ -1,26 +1,46 @@
-# 13 条代码级安全漏洞清单（Phase 1 审计 · 复核版）
+# 两份「13 条」：Dependabot 13 条告警 + 代码级 13 条漏洞（复核版）
+
+> 本文件同时承载两个**恰好都是 13 条**、但口径完全不同的集合：**A. Dependabot 13 条 npm 依赖告警**（GitHub 安全页面口径，见 §3）与 **B. 代码级 13 条漏洞**（Phase 1 人工审计，`Q-*`/`S-*`/`C-11`，见 §1/§2）。二者不可相加、不可互相替代；另有的 **OSV 9 条**（§4）是第三套依赖卫生口径。详见 §0.1。
 
 > **基线**：`main @ b0d1985`（PR #481，Android v2 全量平移入库）；本文件在分支 `p2/findings` 上撰写，工作树干净。
 > **复核日期**：2026-12-11。所有 `file:line` 均在该工作树用 `grep -n` / `Read` 逐条实测，行号基于 `b0d1985`。
-> **编号口径**：`Q-20…Q-27`（8 条）+ `S-01 / S-04 / S-05 / S-06`（4 条）+ `C-11`（1 条）= **13 条代码级问题**。这是 Phase 1 人工代码审计的**代码级漏洞集合**，不是扫描器输出；与 OSV 扫出的 **9 条依赖漏洞**（见 §3）口径不同，**不可相加、也不互相替代**。
+> **代码级编号口径（B 套）**：`Q-20…Q-27`（8 条）+ `S-01 / S-04 / S-05 / S-06`（4 条）+ `C-11`（1 条）= **代码级 13 条**。这是 Phase 1 人工代码审计的**源码/配置/CI 缺陷集合**，不是扫描器输出；与 Dependabot 13 条（A 套，§3）、OSV 9 条（§4）口径不同，**三套不可相加、也不互相替代**。
 > **IR 对齐**：编号沿用 `docs/architecture/06-qa-security-debt.md`（Q/S/C 原始编号）与 `docs/architecture/07-issue-register.md`（IR 统一登记号），不另造编号。映射见 §1 总览表。
 > **纪律**：本文件只写文档，不改任何源码；不 push。
 
 ---
 
-## 0. 阅读须知（状态与诚实声明）
+## 0. 口径与阅读须知（两份「13 条」 + 状态诚实声明）
 
-1. **"修复中"不等于"已修复"**。本分支 HEAD `b0d1985` 工作树干净，下文 13 条证据行**全部仍在**（已逐条复核）。"修复中·PR-x"指 Phase 2 已在本地工作树/计划中的修复方向；截至 2026-12-11，`gh pr list --head <branch>` 对相关分支**均无对应 GitHub PR**，修复**未合入 main、本分支不含修复**。PR 编号（PR-3/4/5）是 Phase 2 序列/工作树代号，合入后必须回写本表状态与 commit。
+### 0.1 两份「13 条」：数字相同，口径完全不同（先读）
+
+本文件同时涉及两个**恰好都是 13 条**的集合，**不得合并计数、不得互相替代**：
+
+| 集合 | 口径 / 来源 | 对象 | 修复路径 | 章节 |
+|---|---|---|---|---|
+| **A. Dependabot 13 条告警** | GitHub 安全页面：`gh api repos/bear20252026/wxlike/dependabot/alerts?state=open`（2026-12-11 实测 **2 high / 10 moderate / 1 low**） | 全部为 **npm** 依赖，且**全部落在 `apps/admin/package-lock.json`**（react-router 4 条、vite 8 条、esbuild 1 条） | 依赖升级（vite→7、react-router-dom→7.18.3、esbuild→0.25+ 方向；**PR 另出**） | **§3** |
+| **B. 代码级 13 条漏洞** | Phase 1 人工代码审计：`Q-20…Q-27` + `S-01/S-04/S-05/S-06` + `C-11`，对齐 IR 登记 | 本仓**源码/配置/CI** 中的越权、幂等、日志、门禁问题 | 改本仓代码/配置/测试（PR-3/4/5 等） | **§1、§2** |
+
+- **两套都要闭合**：A 套靠依赖升级、合并到默认分支后由 GitHub 重算告警状态；B 套靠源码修复 + 回归测试。两者数字同为 13 是**巧合**，不代表同一批问题。
+- **`Q-20` 与 Dependabot `#79` 是完全无关的两件事**：`Q-20` 是本仓 Tauri IPC `platform.file.read_chunk` 任意路径读（源码缺陷，审计 P0）；`#79` 是 `apps/admin` 的 `react-router` npm 公告（依赖卫生，high）。不得因编号/数字相近而混为一谈。
+- 另有 **OSV 9 条**（§4）是第三套口径：Rust 锁定依赖的 `unmaintained` 公告（无 CVE、无 fixed 版本），与 A/B 两套均不可相加。
+- **方法论（强制）**：漏洞数字必须绑定口径与来源（**GitHub 安全页面 / OSV API / 审计 IR**），不同口径不可相加；本文件中裸写"13 条"时默认指 **B 套代码级 13 条**，A 套一律显式标注"Dependabot 13 条"。
+
+### 0.2 状态诚实声明（B 套代码级 13 条）
+
+1. **"修复中"不等于"已修复"**。本分支 HEAD `b0d1985` 工作树干净，下文代码级 13 条证据行**全部仍在**（已逐条复核）。"修复中·PR-x"指 Phase 2 已在本地工作树/计划中的修复方向；截至 2026-12-11，`gh pr list --head <branch>` 对 PR-3/4/5 对应分支（`p2/wallet-idem`、`p2/file-handle`、`p2/sec-desktop`）**均无对应 GitHub PR**，修复**未合入 main、本分支不含修复**。PR 编号（PR-3/4/5）是 Phase 2 序列/工作树代号，合入后必须回写本表状态与 commit。
 2. **状态三档**（与 `docs/architecture/11-external-blockers.md` 口径一致）：
    - `修复中·PR-x`：本地有对应 WIP 工作树/分支，方向已确定，尚未合入；
    - `待修·已排期`：审计确认存在、已进 Phase 2 排期，但当前无 WIP/未开工；
    - `外部阻塞·需 workflow scope`：修复被外部权限/凭据卡住（C-11 对应 `11-external-blockers.md` B1）。
-3. **不得把未修写成已修**。任何一条在合入并补回归测试前，状态都不得标"已修复"。
-4. **严重度以已合并审计文档为准**：`06` §4/§5 与 `07` 主表的定级是 `b0d1985` 文档口径。任务书口头将 Q-21/Q-22 标为 P1，但合并文档（`06:188-189`、`07` IR-072/IR-073）定级为 **P2**；本清单保留审计定级并在 §6 偏差清单中显式标注，待主控确认是否改级。
+3. **不得把未修写成已修**。任何一条在合入并补回归测试前，状态都不得标"已修复"。A 套 Dependabot 告警同理：**合并到默认分支前一律写 `修复中·依赖升级（PR 另出）`，不得写"已关闭"**（GitHub 仅在合并后重算）。
+4. **严重度以已合并审计文档为准**：`06` §4/§5 与 `07` 主表的定级是 `b0d1985` 文档口径。任务书口头将 Q-21/Q-22 标为 P1，但合并文档（`06:188-189`、`07` IR-072/IR-073）定级为 **P2**；本清单保留审计定级并在 §7 偏差清单中显式标注，待主控确认是否改级。
 
 ---
 
-## 1. 总览表（13 条）
+> **方法论**：下表是 **B 套代码级 13 条**（审计 IR 口径）；A 套 Dependabot 13 条见 §3，OSV 9 条见 §4。三套数字绑定各自来源，不可相加。
+
+## 1. 总览表（代码级 13 条 · B 套）
 
 | # | 编号 | IR | 审计定级 | 标题 | 关键证据（`b0d1985` 实测） | 当前状态 |
 |---|---|---|---|---|---|---|
@@ -38,11 +58,11 @@
 | 12 | **S-06** | IR-001（与 S-05 合并） | **P0** | 红包并发双请求无事务内互斥，可双发/双扣 | `crates/platform/src/wallet.rs:137-161`；`crates/platform/src/domain/wallet.rs:267-289` | **修复中·PR-3** |
 | 13 | **C-11** | IR-038 | **P1** | Trivy 假门禁：`exit-code:'0'` + `--fail-on none` | `ci/jobs/generated/ci.yml:607,671,674`；源片段 `ci/jobs/server/job.yml:67,70` | **外部阻塞·需 workflow scope** |
 
-> 合计 **13 条**：P0 级 4 条（Q-20、Q-25 桌面读面、S-05、S-06；Q-25 服务端附件面为 P1 风险低），P1 级 4 条（Q-23、S-04、C-11，及任务书口径下的 Q-21/Q-22 待确认），P2 级 4 条（Q-21、Q-22、Q-24、S-01），P3 级 2 条（Q-26、Q-27）。定级以 `06`/`07` 为准，计数仅作速览。
+> 合计 **代码级 13 条（B 套）**：P0 级 4 条（Q-20、Q-25 桌面读面、S-05、S-06；Q-25 服务端附件面为 P1 风险低），P1 级 4 条（Q-23、S-04、C-11，及任务书口径下的 Q-21/Q-22 待确认），P2 级 4 条（Q-21、Q-22、Q-24、S-01），P3 级 2 条（Q-26、Q-27）。定级以 `06`/`07` 为准，计数仅作速览。**此 13 条与 §3 Dependabot 13 条（A 套）数字相同但无关。**
 
 ---
 
-## 2. 逐条清单（13 条）
+## 2. 代码级 13 条逐条清单（B 套）
 
 > 每条以字段表给出：来源 / 证据（实测 file:line）/ 影响 / 修复方案 / 回归测试 / 当前状态。回归测试标注的是**建议落点**（现有测试文件已在 `b0d1985` 存在；标注"新增"者当前不存在）。
 
@@ -62,7 +82,7 @@
 
 | 字段 | 内容 |
 |---|---|
-| 编号 / IR / 级别 | **Q-21** / IR-072（R-05）/ 审计 **P2**（任务书口头标 P1，见 §6） |
+| 编号 / IR / 级别 | **Q-21** / IR-072（R-05）/ 审计 **P2**（任务书口头标 P1，见 §7） |
 | 来源 | `06:188`（Q 表）、`:219`（§5.1）；`07:173`（IR-072） |
 | 证据（实测） | `ui/src-tauri/src/win.rs:127-188`：`#[tauri::command] pub fn win_control(...)`，match `action` 直接 `window.set_always_on_top/minimize/maximize/close/fullscreen/resize/show/restore/center`，**无锁检查、无 catalog 校验、无统一错误信封**（错误 `map_err(|e| e.to_string())`）；命令注册在 `ui/src-tauri/src/lib.rs:175`。`contracts/lock-policy.json:12-15` 的 allow 仅覆盖 core action `platform.window.minimize/toggle_maximize/close/fullscreen`；core_dispatch 的锁三态执行在 `ui/src-tauri/src/core_bridge/dispatch.inc:21-34`，`win_control` 不经此路径。 |
 | 影响 | 应用锁屏态前端仍可 invoke `win_control show/restore/resize/pin/minimize/maximize/close/fullscreen`，绕过锁策略；与 `platform.window.*` 形成两套命令面与两套错误形状，存在漂移与越权窗口操作风险。 |
@@ -74,7 +94,7 @@
 
 | 字段 | 内容 |
 |---|---|
-| 编号 / IR / 级别 | **Q-22** / IR-073（R-20）/ 审计 **P2**（任务书口头标 P1，见 §6） |
+| 编号 / IR / 级别 | **Q-22** / IR-073（R-20）/ 审计 **P2**（任务书口头标 P1，见 §7） |
 | 来源 | `06:189`（Q 表）、`:225`（§5.2）、`:228`（updater 矛盾）；`07:174`（IR-073） |
 | 证据（实测） | `ui/src-tauri/tauri.conf.json:10`：`"withGlobalTauri": true`（向任意页面脚本暴露 `__TAURI__`）；`:33` CSP 为 `default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost`，**缺显式 `script-src`（回退 default-src）、`object-src 'none'`、`base-uri 'self'`、`frame-ancestors 'none'`**，且 `style-src 'unsafe-inline'`。`ci/jobs/desktop/tauri.release.override.json:5`：`"createUpdaterArtifacts": true`，但 `Cargo.toml` 无 `tauri-plugin-updater`、`app.update.check` 恒 `NOT_IMPLEMENTED`（`06:228`），产出无法使用的 updater 工件。 |
 | 影响 | 内联样式与全局 Tauri 暴露扩大 XSS 攻击面；缺 object/base/frame 防护；updater 工件与签名/插件支撑矛盾，给人"已具备更新校验"的假象。 |
@@ -136,7 +156,7 @@
 |---|---|
 | 编号 / IR / 级别 | **Q-27** / IR-090（S-22）/ **P3** |
 | 来源 | `06:194`（Q 表）、`:249-250`（§5.5）；`07:191`（IR-090） |
-| 证据（实测） | `server/src/routes/dev.rs:65`：`tracing::info!(user = %user_id, "issued TURN rest credentials");`（任务书给定 `:66` 偏移 1，见 §6）；`server/src/stack/hub.rs:81-83`：Device 分支 `tracing::info!(%user_id, %device_id, dropped, ...)`，日志语句实在 `:83`；`ui/src-tauri/src/core_bridge/platform.inc:399,439,463,596`：secrets keyring 降级 `eprintln!` 带 `{e}` 错误链（`:399` 读取失败、`:439` 写入失败、`:463` 删除失败、`:596` Windows ACL 收紧失败），可能含底层路径。未发现 token/phone/body 明文落日志（`06:250` 正面）。 |
+| 证据（实测） | `server/src/routes/dev.rs:65`：`tracing::info!(user = %user_id, "issued TURN rest credentials");`（任务书给定 `:66` 偏移 1，见 §7）；`server/src/stack/hub.rs:81-83`：Device 分支 `tracing::info!(%user_id, %device_id, dropped, ...)`，日志语句实在 `:83`；`ui/src-tauri/src/core_bridge/platform.inc:399,439,463,596`：secrets keyring 降级 `eprintln!` 带 `{e}` 错误链（`:399` 读取失败、`:439` 写入失败、`:463` 删除失败、`:596` Windows ACL 收紧失败），可能含底层路径。未发现 token/phone/body 明文落日志（`06:250` 正面）。 |
 | 影响 | user_id/device_id 等标识符与 secrets 错误细节进入结构化日志/崩溃上报，聚合侧存在隐私与信息泄露风险；密钥值本身未发现落日志。 |
 | 修复方案 | 日志字段分级与 PII redact（user_id 哈希/脱敏、device_id 分级）；secrets 错误不回传底层绝对路径；统一 redact 中间件 + 日志字段白名单静态扫描。 |
 | 回归测试 | 日志 redact 单测：user/device 标识符脱敏、secrets 错误不含绝对路径与密钥值；`tracing::info!` 字段白名单扫描；断言日志中无 token/phone/请求体明文。 |
@@ -204,25 +224,72 @@
 
 ---
 
-## 3. 与 OSV 9 条依赖漏洞的口径差异（不可相加）
+## 3. Dependabot 13 条告警（A 套 · GitHub 安全页面口径）
 
-### 3.1 两类清单的本质区别
+> **来源与复现**：GitHub 仓库安全页面 / Dependabot API。2026-12-11 实测 `gh api repos/bear20252026/wxlike/dependabot/alerts?state=open&per_page=100` 返回 **13 条 open**（**2 high / 10 moderate / 1 low**），**全部为 npm 生态、全部归属 `apps/admin/package-lock.json`**。这是用户所说"13 条漏洞全修"最可能的直接所指（默认分支安全页恰好 13 条）；它与 §2 代码级 13 条（B 套）是巧合同数，**不是同一批问题**。
 
-| 维度 | 13 条代码级问题（本文件 §2） | 9 条 OSV 依赖命中（§3.2） |
+### 3.1 告警明细表（13 条，按告警号排序）
+
+| 告警 | 严重度 | 包 | 受影响版本范围 | 公告修复版本（first_patched） | 归属文件 | GHSA |
+|---|---|---|---|---|---|---|
+| #67 | medium | `esbuild` | `<= 0.24.2` | `0.25.0` | `apps/admin/package-lock.json` | GHSA-67mh-4wv8-2f99 |
+| #68 | medium | `vite` | `<= 6.4.1` | `6.4.2` | `apps/admin/package-lock.json` | GHSA-4w7w-66w2-5vf9 |
+| #69 | medium | `vite` | `<= 6.4.2` | `6.4.3` | `apps/admin/package-lock.json` | GHSA-fx2h-pf6j-xcff |
+| #70 | medium | `vite` | `<= 6.4.2` | `6.4.3` | `apps/admin/package-lock.json` | GHSA-v6wh-96g9-6wx3 |
+| #71 | medium | `react-router` | `>= 6.4.0, < 7.18.0` | `7.18.0` | `apps/admin/package-lock.json` | GHSA-337j-9hxr-rhxg |
+| #72 | medium | `react-router` | `>= 6.0.0, < 7.18.0` | `7.18.0` | `apps/admin/package-lock.json` | GHSA-wrjc-x8rr-h8h6 |
+| #73 | medium | `vite` | `<= 6.4.3` | `6.4.4` | `apps/admin/package-lock.json` | GHSA-698v-4r3x-3vcv |
+| #74 | **high** | `vite` | `<= 6.4.3` | `6.4.4` | `apps/admin/package-lock.json` | GHSA-587h-7wmj-h5pm |
+| #75 | medium | `vite` | `<= 6.4.3` | `6.4.4` | `apps/admin/package-lock.json` | GHSA-r825-w8mm-5pxw |
+| #76 | medium | `vite` | `<= 6.4.3` | `6.4.4` | `apps/admin/package-lock.json` | GHSA-rq7h-c2jc-7f22 |
+| #77 | low | `vite` | `<= 6.4.3` | `6.4.4` | `apps/admin/package-lock.json` | GHSA-9jrq-w75r-8gcw |
+| #78 | medium | `react-router` | `>= 6.4.0, < 7.18.3` | `7.18.3` | `apps/admin/package-lock.json` | GHSA-7m2v-44vx-v55w |
+| #79 | **high** | `react-router` | `>= 6.0.0, < 7.18.3` | `7.18.3` | `apps/admin/package-lock.json` | GHSA-x8j4-g9rr-8j87 |
+
+> 注：API 中包名为 `react-router`（`apps/admin/package.json` 直接依赖 `react-router-dom ^6.26.2`，lock 中 `react-router` 与 `react-router-dom` 均为 6.30.6，前者是后者的依赖）；`first_patched_version` 是该公告的最低修复版本，实际升级 PR 可能直接跨大版本（见 §3.3）。告警页：`https://github.com/bear20252026/wxlike/security/dependabot/<告警号>`。
+
+### 3.2 为什么 OSV 那 9 条没扫到这 13 条（扫描输入范围差异，非漏报）
+
+- §4 的 OSV 脚本（`osv_scan.py`）npm 输入**只包含 `apps/desktop-web/package-lock.json`（388 个 packages）与根 `package-lock.json`（`b0d1985` 下不存在）**；**`apps/admin/package-lock.json` 不在扫描目标清单内**（脚本第 41 行 `for rel in ["apps/desktop-web/package-lock.json", "package-lock.json"]`，第 42 行 `parse_npm`；`apps/admin/package-lock.json` 虽存在于工作树但未被列入）。
+- 因此 `apps/admin` 的 13 条 npm 告警从未进入 OSV 批量查询；§4 的 9 条命中**全部是 crates.io（Rust）**，与这 13 条 npm 告警无交集。这是**扫描输入范围缺口**，不是 OSV 查询失败，也不代表 `apps/admin` 无漏洞。
+- 补充：OSV 脚本本身具备 npm 解析能力（`parse_npm`），只是未把 `apps/admin` 纳入；后续若要统一扫描，应把 `apps/admin/package-lock.json`（以及其他存在的 lockfile）加入目标列表后重跑，并与 GitHub Dependabot 结果对账。
+- 两套依赖扫描口径不同：Dependabot 是 GitHub 对默认分支 lockfile 的告警（含 GHSA、修复版本、严重度）；OSV 脚本是对锁定依赖批量查 OSV API（本次仅 Rust `unmaintained` 公告）。二者结果不可直接相加。
+
+### 3.3 修复状态：`修复中·依赖升级（PR 另出）`，不得写"已关闭"
+
+- **当前状态：`修复中·依赖升级（PR 另出）`**。截至 2026-12-11，`gh pr list --repo bear20252026/wxlike --state all` 可见两个 OPEN 的 dependabot 升级 PR 涉及 `apps/admin`：**#475**（分支 `dependabot/npm_and_yarn/apps/admin/npm_and_yarn-920cf31cdd`，npm_and_yarn group 2 updates）与 **#476**（分支 `dependabot/npm_and_yarn/apps/admin/multi-706bed34dc`，bump esbuild and vite）；二者**均未合并**。
+- GitHub 仅在升级 PR **合并到默认分支 `main` 后**重新计算并关闭对应告警；合并前安全页面与 API 仍返回 open，**本文件不得标注"已修复/已关闭"**。
+- 升级方向（任务口径；具体解析版本与 `npm audit` 实测结论由依赖升级另一条线产出，本文件不代笔）：`vite → 7`、`react-router-dom → 7.18.3`（公告最低修复为 7.18.0 / 7.18.3）、`esbuild → 0.25+`。其中 vite 5→7、react-router-dom 6→7 为跨大版本升级，需在 `apps/admin` 跑构建/回归并以 `npm audit` 复核。
+- 合并后回填：PR 号、merge commit、`gh api .../dependabot/alerts?state=open` 复扫结果（归零或剩余告警号 + 豁免台账），并把本表状态改为"已关闭·<merge commit>"。
+
+### 3.4 与代码级 13 条（B 套）的关系
+
+- 无代码同源关系：例如 **`Q-20`（本仓 Tauri IPC 任意路径读，审计 P0）与 Dependabot `#79`（`apps/admin` 的 react-router high 公告）是完全无关的两件事**，仅数字同为 13。
+- 闭合标准不同：A 套以"依赖升级合并 + Dependabot 告警关闭"为完成；B 套以"源码修复 + 回归测试 + 合入 main"为完成（见 §2、§6）。两套都要闭合，不得因数字相同而合并计数或互相替代。
+
+---
+
+## 4. 与 OSV 9 条依赖漏洞的口径差异（第三套口径 · 不可相加）
+
+### 4.1 三类清单的本质区别
+
+| 维度 | 代码级 13 条（B 套，本文件 §1/§2） | OSV 9 条依赖命中（§4.2） |
 |---|---|---|
 | 来源 | Phase 1 人工代码审计（Q/S/C 编号 + IR 登记） | OSV API 对锁定依赖的批量查询（`osv_scan.py`） |
-| 对象 | 本仓**源码/配置/CI** 中的缺陷（IPC、鉴权、幂等、日志、门禁） | 第三方 crate 的**维护状态/公告**（锁文件条目） |
+| 对象 | 本仓**源码/配置/CI** 中的缺陷（IPC、鉴权、幂等、日志、门禁） | 第三方 Rust crate 的**维护状态/公告**（Cargo.lock 条目） |
 | 证据形态 | `file:line` 源码证据 + 影响链 + 修复/回归方案 | 包名/版本 + RUSTSEC ID + OSV 公告 |
 | 可利用性 | 多数有明确代码路径与影响（P0/P1） | 全部为 `unmaintained` 类，**无 CVE、无 fixed 版本**，未证明可利用链 |
 | 修复方式 | 改本仓代码/配置/测试（PR-3/4/5 等） | 升级/替换依赖（多数无上游修复版本，需换库或接受风险+台账） |
-| 计数关系 | **13** | **9** |
+| 计数关系 | **13（代码级）** | **9（Rust 依赖卫生）** |
 
-**结论：13 与 9 是两个不同口径的集合，不能相加为"22 条漏洞"，也不能互相替代。** 修依赖不解决 Q-20 任意路径读；修代码也不消除 `unmaintained` 依赖的卫生债。若未来重新扫描得到多于/少于 13 条代码级问题，**以实际扫描/复核结果为准**并更新本文件，不得为凑数硬凑。
+> A 套 Dependabot 13 条（§3）是第三套口径（npm / GitHub 安全页面），不在本表两列内；**三套数字不可相加**。
 
-### 3.2 OSV 扫描结果（1325 个锁定依赖，命中 9 条）
+**结论：代码级 13 条（B）、Dependabot 13 条（A）、OSV 9 条是三个不同口径的集合，不能相加为"35 条漏洞"，也不能互相替代。** 修依赖不解决 Q-20 任意路径读；修代码也不消除 `unmaintained` 依赖的卫生债；OSV 9 条与 Dependabot 13 条分属 Rust/npm 两个生态、扫描输入不同。若未来重新扫描得到多于/少于 13 条代码级问题，**以实际扫描/复核结果为准**并更新本文件，不得为凑数硬凑。
 
-- 扫描口径：解析根 `Cargo.lock` 与 `ui/src-tauri/Cargo.lock`（跳过无 `source` 的本地 path crate）+ `apps/desktop-web/package-lock.json`、根 `package-lock.json`，按 `(ecosystem,name,version)` 去重，POST `https://api.osv.dev/v1/querybatch`（900/批）。
-- 结果：**`deps_scanned = 1325`，`raw_hits = 9`**；9 条**全部是 `unmaintained`/`no longer maintained` 公告，affected 区间均为 `introduced: 0.0.0-0` 且无 `fixed` 事件（无修复版本）**。
+### 4.2 OSV 扫描结果（1325 个锁定依赖，命中 9 条）
+
+- 扫描口径：解析根 `Cargo.lock` 与 `ui/src-tauri/Cargo.lock`（跳过无 `source` 的本地 path crate）+ `apps/desktop-web/package-lock.json`（388 个 packages）与根 `package-lock.json`（`b0d1985` 下不存在，解析为空），按 `(ecosystem,name,version)` 去重，POST `https://api.osv.dev/v1/querybatch`（900/批）。**注意：`apps/admin/package-lock.json` 不在输入清单内**（见 §3.2），故 A 套 13 条 npm 告警不在本结果中。
+- 结果：**`deps_scanned = 1325`，`raw_hits = 9`**；9 条**全部是 crates.io（Rust）的 `unmaintained`/`no longer maintained` 公告，affected 区间均为 `introduced: 0.0.0-0` 且无 `fixed` 事件（无修复版本）**。
 
 | # | 包 | 版本 | OSV/RUSTSEC ID | 性质（OSV summary 实测） | 去重后归属 lock |
 |---|---|---|---|---|---|
@@ -238,7 +305,7 @@
 
 **分布与去重说明**：脚本按 `(eco,name,ver)` 去重、后解析的 lock 覆盖 `file` 字段，故记录为 **ui lock 8 条 + 根 lock 1 条（basic-toml）**。物理上 `paste/fxhash/bincode/audiopus_sys/chrono` 在两个 `Cargo.lock` 中都有同版本条目（已 `grep` 核实），`zvariant/zbus_names/zvariant_derive` 仅 ui lock，`basic-toml` 仅根 lock。
 
-### 3.3 反向依赖（从两个 Cargo.lock 实算，跨 target 合并）
+### 4.3 反向依赖（从两个 Cargo.lock 实算，跨 target 合并）
 
 > 本机**无 `cargo` 二进制**（`which cargo` 为空，见 `11-external-blockers.md` B9），以下为直接解析 lock 依赖边得到的**全 target 反向边**；未做 `cargo tree --target` 过滤。
 
@@ -248,21 +315,21 @@
 - `paste 1.0.15` ← `boa_string`、`nokhwa`；`chrono 0.4.45` ← `rmcp`、`schemars`、`serde_with`；`basic-toml 0.1.10` ← `askama_derive`；`audiopus_sys 0.2.2` ← `opus`。
 - 任务书称 `paste/chrono/basic-toml/audiopus_sys` 在 x86_64-linux target 下 `cargo tree` 打不出来（属其他 target 的锁条目）；本轮因无 cargo **未复跑 target 过滤**，仅提供 lock 全量反向边，该 target 归属结论待有 cargo 环境时复核。
 
-### 3.4 处置建议（依赖卫生，非本文件 13 条代码漏洞）
+### 4.4 处置建议（依赖卫生，非代码级 13 条）
 
 - 9 条均无 fixed 版本，**不能靠 `cargo update` 升级消除**；应按反向依赖评估替换（如 `paste→pastey`、`fxhash→rustc-hash`、`chrono→jiff/time`、`basic-toml` 换 `toml`、`zvariant/zbus` 系随 `tauri-plugin-notification` 升级）或在 `ci/jobs/policy/known-gaps.json` 登记**带 owner/过期时间的风险接受台账**。
 - `bincode` 为自有 `wxlike-core/net/wire` 直接依赖，替换需评估序列化兼容（旧数据/跨端），优先级高于纯传递依赖。
-- 依赖扫描应与代码级安全审计**分章、分口径**跟踪；OSV 命中数不参与"13 条代码漏洞"的完成度统计。
+- 依赖扫描应与代码级安全审计**分章、分口径**跟踪；OSV 命中数不参与"代码级 13 条"的完成度统计，也不替代 Dependabot 13 条（§3）的升级闭合。
 
-### 3.5 未交叉验证声明
+### 4.5 未交叉验证声明
 
 本机**无 `cargo-audit`、`trivy`、`osv-scanner`**（`which` 均为空），因此 9 条结果**仅由 OSV HTTP API（`api.osv.dev`）批量查询得到，未用官方扫描器交叉验证**；公告 summary/affected 区间已抽样经 `api.osv.dev/v1/vulns/<ID>` 复核（9 条均无 `fixed` 事件）。CI 中的 Trivy 镜像扫描是另一套口径（见 C-11），与本依赖锁文件扫描不共用结果。
 
 ---
 
-## 4. 扫描口径与可复现命令
+## 5. 扫描口径与可复现命令
 
-### 4.1 基线与工作树
+### 5.1 基线与工作树
 
 ```bash
 cd /home/user/Doubao/chats/38455306599034882/wt/findings
@@ -271,7 +338,7 @@ git branch --show-current  # p2/findings
 git status --short          # 撰写前干净；提交后仅本文件与 06 文档索引行
 ```
 
-### 4.2 13 条证据行号复核（`grep -n` / `sed -n`）
+### 5.2 代码级 13 条证据行号复核（`grep -n` / `sed -n`）
 
 ```bash
 # Q-20
@@ -314,11 +381,11 @@ sed -n '607p;671p;674p' ci/jobs/generated/ci.yml
 sed -n '67p;70p' ci/jobs/server/job.yml
 ```
 
-### 4.3 OSV 依赖扫描复现
+### 5.3 OSV 依赖扫描复现（Rust + desktop-web npm；不含 apps/admin）
 
 原始扫描脚本与结果（agent 工作区，仓库外）：
 
-- 脚本：`/home/user/.doubao/agent_mode/workspace/osv_scan.py`（`ROOT` 硬编码为 `.../wt/p2`，解析 2 个 Cargo.lock + 2 个 package-lock.json，去重后批量查 OSV）。
+- 脚本：`/home/user/.doubao/agent_mode/workspace/osv_scan.py`（`ROOT` 硬编码为 `.../wt/p2`；解析 2 个 Cargo.lock + npm 输入 `apps/desktop-web/package-lock.json`、根 `package-lock.json`（后者在 `b0d1985` 缺失），去重后批量查 OSV；**npm 输入不含 `apps/admin/package-lock.json`**）。
 - 原始结果：`/home/user/.doubao/agent_mode/workspace/osv_result.json`（`deps_scanned=1325, raw_hits=9`）。
 
 对本工作树（`wt/findings` @ `b0d1985`）复跑（只读，不写仓库）：
@@ -333,7 +400,7 @@ python3 -c "import json;d=json.load(open('/tmp/osv_findings_rerun.json'));print(
 
 > 说明：原始扫描在 `wt/p2`（@`9fe3a6d`）执行；已 `diff -q` 确认其两个 `Cargo.lock` 与 `wt/findings`（@`b0d1985`）**逐字节一致**，且 2026-12-11 对 `wt/findings` 复跑得到相同的 1325/9 与相同 9 个 ID。
 
-### 4.4 官方工具交叉验证（本机缺失，待补）
+### 5.4 官方工具交叉验证（本机缺失，待补）
 
 ```bash
 which cargo-audit trivy osv-scanner   # 本机均为空 → 未交叉验证
@@ -345,7 +412,15 @@ which cargo-audit trivy osv-scanner   # 本机均为空 → 未交叉验证
 
 ---
 
-## 5. 状态台账（跟进用）
+## 6. 状态台账（跟进用）
+
+### 6.1 A 套 · Dependabot 13 条（npm / GitHub 安全页面口径）
+
+| 状态 | 条目 | 依据 / 下一步 |
+|---|---|---|
+| 修复中·依赖升级（PR 另出） | Dependabot **#67–#79 共 13 条**（react-router 4 / vite 8 / esbuild 1，全部在 `apps/admin/package-lock.json`） | 在途 OPEN PR **#475**、**#476**（均未合并）；升级方向 vite→7、react-router-dom→7.18.3、esbuild→0.25+。**合并到 main 前 GitHub 仍报 open，不得写"已关闭/已修复"**；合并后用 `gh api repos/bear20252026/wxlike/dependabot/alerts?state=open` 复扫并回填 merge commit。明细见 §3。 |
+
+### 6.2 B 套 · 代码级 13 条（审计 IR 口径）
 
 | 状态 | 条目 | 依据 / 下一步 |
 |---|---|---|
@@ -355,11 +430,11 @@ which cargo-audit trivy osv-scanner   # 本机均为空 → 未交叉验证
 | 待修·已排期 | Q-23、Q-24、Q-26、Q-27、S-01、S-04 | 按 `10-migration-roadmap.md` RC-6/RC-5 排期；Q-24 先完成全覆盖核实，S-04 注意 PR-3 WIP 是否顺带覆盖 |
 | 外部阻塞·需 workflow scope | C-11 | `11-external-blockers.md` B1；先改 `ci/jobs/**` + `generated/` 并跑 `ci/jobs/tests`，live workflow diff 走 patch 交付 |
 
-> 状态更新规则：PR 合入 main 并补齐对应回归测试后，把本表与 §2 各条状态改为"已修复·<merge commit>"，并附 CI run id；**禁止在合入前预支"已修"**。
+> 状态更新规则：B 套 PR 合入 main 并补齐对应回归测试后，把本表与 §2 各条状态改为"已修复·<merge commit>"，并附 CI run id；A 套在升级 PR 合并、Dependabot 复扫关闭后改为"已关闭·<merge commit>"。**禁止在合入前预支"已修/已关闭"**。
 
 ---
 
-## 6. 复核偏差清单（与任务给定行号/口径不一致处）
+## 7. 复核偏差清单（与任务给定行号/口径不一致处）
 
 以下为 2026-12-11 在 `b0d1985` 实测与任务书给定值的差异，**以实测为准**：
 
@@ -376,12 +451,14 @@ which cargo-audit trivy osv-scanner   # 本机均为空 → 未交叉验证
 | Q-21 / Q-22 严重度 | 任务书标 **P1** | 合并审计 `06:188-189` 与 `07` IR-072/IR-073 定级为 **P2** | 本文件保留审计定级并在 §1/§2 标注"任务书标 P1 待确认"，请主控确认是否改级；未擅自改级。 |
 | 反向依赖 bincode | 任务书 shorthand "wxlike-core/message/net/rtc" | lock 实算为 `wxlike-core / wxlike-net / wxlike-wire / wxlike-client-web / wxlike-dpage` | 实际 crate 名与 shorthand 不完全一致，以 lock 解析为准。 |
 | 反向依赖 tauri-plugin-notification→zbus | 任务书链 `zvariant/zbus_names←zbus←tauri-plugin-notification` | 已核实：`tauri-plugin-notification 2.8.1` 依赖串 `"zbus 5.19.0"`，`zbus 5.19.0` 依赖 `zvariant/zbus_names` | 链成立；注意 lock 依赖串可能带版本后缀，精确字符串匹配会漏。 |
+| **两份"13 条"口径更正（第二轮）** | 第一轮按任务书把"13 条"理解为代码级 `Q/S/C` 集合 | 第二轮 `gh api .../dependabot/alerts?state=open` 实测默认分支恰有 **13 条 open 告警（2 high/10 moderate/1 low，全在 `apps/admin/package-lock.json`，npm）**；判定用户"13 条漏洞全修"更可能指 A 套 Dependabot，代码级 13 条为巧合 | 已在 §0.1、§3 明确区分 A/B 两套，**不合并计数**；`Q-20` 与 `#79` 无关。代码级 13 条证据与状态维持第一轮复核结果。 |
+| **OSV 的 npm 扫描范围（第一轮表述过宽）** | 第一轮 §3 曾笼统暗示 OSV 脚本"只扫两个 Cargo.lock、未扫 npm" | 实测脚本第 41-42 行 npm 输入为 `apps/desktop-web/package-lock.json`（388 packages）+ 根 `package-lock.json`（`b0d1985` 缺失）；**`apps/admin/package-lock.json` 不在清单内**；9 条命中全部为 crates.io | 已在 §3.2、§4.2、§5.3 修正为"apps/admin 未纳入扫描输入"，属输入范围缺口而非脚本无 npm 能力；勿误读为漏扫或 OSV 失败。 |
 
 **未发现偏差的条目**（给定行号精确命中）：Q-20（`default.json:6-10`、`platform.inc:865-890`）、Q-21（`win.rs:127-188`、`lock-policy.json:12-15`）、Q-22（`tauri.conf.json:10,33`、`tauri.release.override.json:5`）、Q-23（`client/mod.rs:1178-1184`）、Q-24（`media_mount.rs:67-76,381-389`）、Q-27（`platform.inc:399,439,463,596`）、S-01（`users.rs:29,285-298`）、S-05/S-06（`domain/wallet.rs:243-248,267-289`、`wallet.rs:137-161`）、C-11（`ci.yml:607,671,674`）。
 
 ---
 
-## 7. 参考文档（仓库内）
+## 8. 参考文档（仓库内）
 
 - `docs/architecture/06-qa-security-debt.md`：Q-01…Q-34 横切审计（Q-20…Q-27 见 §4 表与 §5 安全专节）。
 - `docs/architecture/07-issue-register.md`：IR-001/002/019/028/038/071/072/073/074/090/100 统一登记与 165→IR 映射。

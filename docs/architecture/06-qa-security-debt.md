@@ -212,7 +212,7 @@
 
 ## 5. 安全专节
 
-> 索引：13 条代码级安全漏洞（Q-20…Q-27、S-01、S-04、S-05、S-06、C-11）的逐条清单（来源/证据 file:line/影响/修复/回归/状态）与 OSV 9 条依赖漏洞的口径差异，见 [`../security/findings-13.md`](../security/findings-13.md)（基线 `b0d1985`，2026-12-11 复核；代码级与依赖卫生不可相加）。
+> 索引：两份「13 条」——① **Dependabot 13 条 npm 告警**（GitHub 安全页面口径，2 high/10 moderate/1 low，全部在 `apps/admin/package-lock.json`，状态 `修复中·依赖升级（PR 另出）`）；② **代码级 13 条漏洞**（Q-20…Q-27、S-01、S-04、S-05、S-06、C-11，逐条来源/证据 file:line/影响/修复/回归/状态）；另含 OSV 9 条 Rust 依赖卫生口径差异，见 [`../security/findings-13.md`](../security/findings-13.md)（基线 `b0d1985`，2026-12-11 复核；GitHub 安全页面 / OSV API / 审计 IR 三套口径不可相加）。
 
 ### 5.1 Capability 最小权限
 
