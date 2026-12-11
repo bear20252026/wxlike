@@ -100,18 +100,20 @@ async fn unauth_sweep_rejects_every_private_route() {
     );
 }
 
-/// 反面对照：公开端点不要求 `Authorization` 头。
+/// 反面对照：真正的公开端点不要求 `Authorization` 头。
 ///
 /// `POST /api/login` 用错密码当然返回 401——那是**凭据错误**，不是"缺少会话"。
 /// 所以分开断言：登录只看错误语义，其余公开面看"不是 401"。
+///
+/// 注意：`GET /api/profile/{user_id}` 自 S-01/IR-071 起**不再是公开端点**
+/// （`OptionalAuthed` + 域层 `profile_view` 强制会话），其匿名契约由
+/// `tests/security/tests/profile_contract.rs::anonymous_profile_is_uniformly_rejected_and_others_see_minimal_fields`
+/// 锁定，通用 sweep 也会对矩阵里的 `optional` 行打匿名 401。
 #[tokio::test]
 async fn public_routes_do_not_demand_a_session() {
     let app = common::app(common::platform());
 
-    for (method, path, body) in [
-        ("GET", "/api/profile/id0", None),
-        ("POST", "/api/captcha", Some(json!({"purpose": "login"}))),
-    ] {
+    for (method, path, body) in [("POST", "/api/captcha", Some(json!({"purpose": "login"})))] {
         let (status, resp) = common::call(&app, common::req(method, path, body, None)).await;
         assert_ne!(
             status,

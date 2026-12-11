@@ -2071,11 +2071,15 @@
       "path": "/api/profile/{user_id}",
       "handler": "public_profile",
       "module": "crates/platform/src/users.rs",
-      "auth": "public",
+      "auth": "optional",
       "object": "user",
       "scope": "owner",
-      "tests": [],
-      "public_reason": "公开资料页（昵称/头像），不返回手机号、会话、好友列表等私有字段"
+      "tests": [
+        "unauth_sweep_rejects_every_private_route",
+        "tests/security/tests/profile_contract.rs::anonymous_profile_is_uniformly_rejected_and_others_see_minimal_fields",
+        "crates/platform/tests/profile_visibility.rs::anonymous_profile_enumeration_is_uniform"
+      ],
+      "notes": "S-01/IR-071：OptionalAuthed 可选会话提取器 + 域层 Platform::profile_view 强制。匿名在查库前统一 401 unauthorized，existing/nonexistent/伪造 token 响应逐字一致；已登录按 自己/好友/同群/其他登录用户 投影，他人仅 {user_id,name,avatar}，signature 仅本人。"
     },
     {
       "method": "GET",

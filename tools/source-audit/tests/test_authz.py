@@ -71,6 +71,43 @@ async fn unauth_sweep_rejects_every_private_route() {}
 async fn friends_are_owner_scoped() {}
 """
 
+# OptionalAuthed 第三种语义：签名是可选会话提取器，函数体必须走域权限层。
+OPTIONAL_ENFORCED_RS = '''
+use axum::routing::get;
+
+pub fn routes() -> Router<PlatformState> {
+    Router::new().route("/api/profile/{user_id}", get(public_profile))
+}
+
+async fn public_profile(
+    State(p): State<PlatformState>,
+    OptionalAuthed(authed): OptionalAuthed,
+    Path(user_id): Path<String>,
+) -> Result<Json<ProfileView>, ApiError> {
+    let viewer = authed.map(|a| a.user_id);
+    let view = p.profile_view(viewer.as_deref(), &user_id)?;
+    Ok(Json(view))
+}
+'''
+
+# 反例：挂了 OptionalAuthed 但函数体不做任何权限层调用 = 可选会话下的公开端点。
+OPTIONAL_LOOSE_RS = '''
+use axum::routing::get;
+
+pub fn routes() -> Router<PlatformState> {
+    Router::new().route("/api/profile/{user_id}", get(public_profile))
+}
+
+async fn public_profile(
+    State(p): State<PlatformState>,
+    OptionalAuthed(authed): OptionalAuthed,
+    Path(user_id): Path<String>,
+) -> &'static str {
+    let _ = authed;
+    "ok"
+}
+'''
+
 
 class AuthzTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -256,6 +293,54 @@ delete_endpoint!(remove, remove_favorite);
                 row["tests"] = ["this_test_does_not_exist"]
         self.repo.write_json("security/threat-model/authz-matrix.json", matrix)
         self.assertIn("AUTHZ-GHOST-TEST", [f.code for f in authz.check(self.repo.root).blocking])
+
+    # ---- OptionalAuthed 第三语义（可选会话 + 域层强制） -------------------
+    def test_optional_authed_classified_and_enforced(self) -> None:
+        """OptionalAuthed 必须分类为 optional；函数体调用权限层即三方对齐通过。"""
+        (self.repo.root / "crates/platform/src/routes.rs").write_text(
+            OPTIONAL_ENFORCED_RS, encoding="utf-8"
+        )
+        routes = {(r.method, r.path): r.auth for r in authz.scan_routes(self.repo.root)}
+        self.assertEqual(routes[("GET", "/api/profile/{user_id}")], "optional")
+
+        authz.sync(self.repo.root, write=True)
+        report = authz.check(self.repo.root)
+        codes = [f.code for f in report.blocking]
+        self.assertNotIn("AUTHZ-AUTH-DRIFT", codes)
+        self.assertNotIn("AUTHZ-OPTIONAL-NO-PERMISSION", codes)
+
+    def test_optional_authed_without_permission_layer_blocks(self) -> None:
+        """挂了 OptionalAuthed 却不在函数体走权限层：必须报 AUTHZ-OPTIONAL-NO-PERMISSION。"""
+        (self.repo.root / "crates/platform/src/routes.rs").write_text(
+            OPTIONAL_LOOSE_RS, encoding="utf-8"
+        )
+        authz.sync(self.repo.root, write=True)
+        report = authz.check(self.repo.root)
+        self.assertIn(
+            "AUTHZ-OPTIONAL-NO-PERMISSION", [f.code for f in report.blocking]
+        )
+
+    def test_qualified_cross_workspace_test_identifier_resolves(self) -> None:
+        """矩阵引用 crates/platform/tests 下的限定用例名不能被判 AUTHZ-GHOST-TEST。"""
+        (self.repo.root / "crates/platform/src/routes.rs").write_text(
+            OPTIONAL_ENFORCED_RS, encoding="utf-8"
+        )
+        api_tests = self.repo.root / "crates/platform/tests"
+        api_tests.mkdir(parents=True)
+        (api_tests / "api.rs").write_text(
+            '#[tokio::test]\nasync fn anonymous_profile_enumeration_is_uniform() {}\n',
+            encoding="utf-8",
+        )
+        authz.sync(self.repo.root, write=True)
+        matrix = self.repo.load_json("security/threat-model/authz-matrix.json")
+        for row in matrix["routes"]:
+            if row["path"] == "/api/profile/{user_id}":
+                row["tests"] = [
+                    "crates/platform/tests/api.rs::anonymous_profile_enumeration_is_uniform"
+                ]
+        self.repo.write_json("security/threat-model/authz-matrix.json", matrix)
+        report = authz.check(self.repo.root)
+        self.assertNotIn("AUTHZ-GHOST-TEST", [f.code for f in report.blocking])
 
     def test_bad_schema_is_data_error(self) -> None:
         self.repo.write_json("security/threat-model/authz-matrix.json", {"schema": "wrong", "routes": []})

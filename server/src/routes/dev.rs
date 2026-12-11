@@ -62,7 +62,8 @@ async fn turn_credentials(
     };
     let now = wxlike_core::types::now_ms() / 1000;
     let (username, password) = turn_rest_credentials(&secret, &user_id, now, TURN_CRED_TTL_SECS);
-    tracing::info!(user = %user_id, "issued TURN rest credentials");
+    // Q-27/IR-090：用户标识进日志前过统一脱敏（手机号/邮箱/token 形态掩码）。
+    tracing::info!(user = %crate::redact::redact_value(&user_id), "issued TURN rest credentials");
     (
         StatusCode::OK,
         axum::Json(serde_json::json!({
@@ -180,7 +181,7 @@ async fn faucet_fund(
     // The fund ledger row itself is the audit trail; the log line gives
     // operators a real-time view.
     tracing::warn!(
-        user = user_id,
+        user = %crate::redact::redact_value(user_id),
         amount,
         "dev faucet fund (admin-authenticated)"
     );

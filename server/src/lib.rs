@@ -46,6 +46,8 @@ mod mount_common;
 mod platform_sessions;
 /// G07：生活服务供应商动作面（缴费/公益/出行/酒店/电影/医疗/购物/游戏/应用，无凭据 501）。
 pub mod providers_mount;
+/// Q-27/IR-090：服务端日志脱敏唯一实现点（手机号/邮箱/token/session 掩码）。
+mod redact;
 /// G05：搜索域组合根装配（`SearchService` + `TrendsSource`，热搜无源 `available:false`）。
 pub mod search_mount;
 /// A2：`/app` 静态托管（`WXLIKE_WEB_DIR`）。

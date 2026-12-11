@@ -33,6 +33,30 @@ _ROUTE_RE = re.compile(r"\.route\s*\(")
 _LITERAL_RE = re.compile(r'"([^"]+)"')
 _HANDLER_MARKERS = ("State(", "Authed", "AdminAuth", "ApiPath(", "ApiJson(", "Query(", "HeaderMap")
 
+# 提取器 → 鉴权语义的**显式映射表**。不能用 `"Authed" in signature` 子串判定：
+# `OptionalAuthed` 也含 "Authed"，会被误判成强制会话。顺序上 OptionalAuthed 必须
+# 先于 Authed 匹配。
+#   admin      管理面（x-admin-token / require_admin）
+#   optional   可选会话提取器：缺失/过期不拒绝，但 handler 必须在函数体调用域权限层强制
+#   user       强制会话提取器：缺凭据即 401
+EXTRACTOR_AUTH = (
+    ("AdminAuth", "admin"),
+    ("OptionalAuthed", "optional"),
+    ("Authed", "user"),
+)
+
+# `optional` 语义的落地证据：OptionalAuthed 只负责"取不取得到会话"，真正的访问决策
+# 必须在域权限层（如 `Platform::profile_view`）。handler 函数体里一个都不出现，
+# 就是"挂了可选提取器却不鉴权"的漂移，check 必须报 AUTHZ-OPTIONAL-NO-PERMISSION。
+PERMISSION_LAYER_CALLS = (
+    "profile_view",
+    "decide_profile_access",
+    "fields_for",
+    "require_permission",
+    "check_access",
+    "authorize",
+)
+
 # 路径参数 → 对象类型（授权矩阵里的 `object` 列）
 OBJECT_OF = {
     "gid": "group",
@@ -130,6 +154,8 @@ def _methods_of(
             continue
         if "admin_ok(" in segment or "x-admin-token" in segment:
             auth = "admin"
+        elif "OptionalAuthed" in segment:
+            auth = "optional"
         elif "Authed" in segment:
             auth = "user"
         else:
@@ -164,9 +190,46 @@ def _handler_auth(
         return "admin"
     if "require_admin(" in body or "admin_ok(" in body or "x-admin-token" in body:
         return "admin"
-    if "Authed" in signature:
-        return "user"
+    extractor = _extractor_auth(signature)
+    if extractor is not None:
+        return extractor
     return "public"
+
+
+def _extractor_auth(signature: str) -> str | None:
+    """按显式映射表把 handler 签名里的提取器映射成鉴权语义；无提取器返回 None。"""
+    for marker, auth in EXTRACTOR_AUTH:
+        if marker in signature:
+            return auth
+    return None
+
+
+def _optional_body_uses_permission_layer(body: str) -> bool:
+    """OptionalAuthed 处理器的函数体必须调用域权限层（profile_view 之类）。
+
+    只在签名里放 OptionalAuthed 而函数体不做任何访问决策，等于"可选会话 + 不鉴权"，
+    必须被 check 抓到，而不是被当成公开端点悄悄放过。
+    """
+    return any(
+        re.search(r"\b" + re.escape(name) + r"\s*\(", body) for name in PERMISSION_LAYER_CALLS
+    )
+
+
+def _named_handler_body(root: Path, module: str, handler: str) -> str | None:
+    """按模块文件 + 处理器名取回函数体；同名业务方法陷阱与 `_handler_auth` 一致处理。"""
+    path = root / module
+    if not path.is_file():
+        return None
+    file_text = read_text(path)
+    candidates = list(re.finditer(r"\basync fn " + re.escape(handler) + r"\s*\(", file_text))
+    if not candidates:
+        return None
+    signatures = [_signature_at(file_text, m.end()) for m in candidates]
+    handler_shaped = [
+        item for item in signatures if any(marker in item[0] for marker in _HANDLER_MARKERS)
+    ]
+    signature, end = (handler_shaped or signatures)[0]
+    return file_text[end : _next_fn(file_text, end)]
 
 
 def _signature_at(text: str, start: int) -> tuple[str, int]:
@@ -296,6 +359,18 @@ def check(root: Path | None = None) -> Report:
                 f"矩阵写 auth={row.get('auth')!r}，源码是 {route.auth!r}（handler={route.handler}）",
                 Severity.CRITICAL,
             )
+        # optional = 可选会话提取器 + 域层强制：签名只证明"取到了可选 token"，
+        # 函数体必须真的调用权限层，否则就是挂着 OptionalAuthed 的公开端点。
+        if route.auth == "optional" and route.handler != "<inline>":
+            body = _named_handler_body(root, route.module, route.handler)
+            if body is None or not _optional_body_uses_permission_layer(body):
+                report.fail(
+                    "AUTHZ-OPTIONAL-NO-PERMISSION",
+                    f"{route.method} {route.path}",
+                    "OptionalAuthed 是可选会话提取器，handler 必须在函数体调用域权限层"
+                    f"（如 profile_view）完成强制；未发现 {PERMISSION_LAYER_CALLS} 调用",
+                    Severity.CRITICAL,
+                )
     for key in by_key:
         if key not in source_keys:
             report.fail("AUTHZ-STALE", f"{key[0]} {key[1]}", "矩阵里有、源码里没有：矩阵过期", Severity.MEDIUM)
@@ -328,18 +403,33 @@ def check(root: Path | None = None) -> Report:
         report.ok(
             "AUTHZ-COVER",
             "routes",
-            f"{kinds.get('user', 0)} 用户态 / {kinds.get('admin', 0)} 管理 / {kinds.get('public', 0)} 公开，全部有证据",
+            f"{kinds.get('user', 0)} 用户态 / {kinds.get('optional', 0)} 可选会话+域层强制 / "
+            f"{kinds.get('admin', 0)} 管理 / {kinds.get('public', 0)} 公开，全部有证据",
         )
     return report
 
 
 def _test_names(root: Path) -> set[str]:
+    """矩阵 `tests` 字段可引用 tests/security 与各 crate 集成测试里的用例。
+
+    同时登记裸函数名（兼容既有矩阵引用）与 `相对路径::函数名` 限定标识，
+    这样 `crates/platform/tests/api.rs::anonymous_profile_enumeration_is_uniform`
+    这类跨 workspace 证据引用不会被误判成 AUTHZ-GHOST-TEST。
+    """
     names: set[str] = set()
-    base = root / "tests/security/tests"
-    if not base.is_dir():
-        return names
-    for path in base.rglob("*.rs"):
-        names.update(re.findall(r"\bfn\s+([a-z0-9_]+)\s*\(", read_text(path)))
+    test_roots = (
+        root / "tests/security/tests",
+        root / "crates/platform/tests",
+        root / "server/tests",
+    )
+    for base in test_roots:
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*.rs"):
+            rel = path.relative_to(root).as_posix()
+            for fn in re.findall(r"\bfn\s+([a-z0-9_]+)\s*\(", read_text(path)):
+                names.add(fn)
+                names.add(f"{rel}::{fn}")
     return names
 
 def _macro_handler_auth(

@@ -76,11 +76,21 @@ pub(crate) async fn drain_governance_disconnects(
         match cmd {
             wxlike_platform::GovernanceDisconnect::User(user_id) => {
                 let dropped = hub.disconnect_user(&user_id).await;
-                tracing::info!(%user_id, dropped, "governance closed local hub connections");
+                // Q-27/IR-090：user/device 标识进日志前过统一脱敏。
+                tracing::info!(
+                    user = %crate::redact::redact_value(&user_id),
+                    dropped,
+                    "governance closed local hub connections"
+                );
             }
             wxlike_platform::GovernanceDisconnect::Device { user_id, device_id } => {
                 let dropped = hub.disconnect_device(&user_id, &device_id).await;
-                tracing::info!(%user_id, %device_id, dropped, "governance closed local device connection");
+                tracing::info!(
+                    user = %crate::redact::redact_value(&user_id),
+                    device = %crate::redact::redact_value(&device_id),
+                    dropped,
+                    "governance closed local device connection"
+                );
             }
         }
     }

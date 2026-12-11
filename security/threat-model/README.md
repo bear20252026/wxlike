@@ -49,7 +49,8 @@ python -m sourceaudit authz check     # 三方核对：源码 ↔ 矩阵 ↔ 用
 
 | 值 | 判定依据 |
 |---|---|
-| `user` | handler 签名里有 `Authed` 提取器 |
+| `user` | handler 签名里有 `Authed` 提取器（强制会话，缺凭据即 401） |
+| `optional` | handler 签名里有 `OptionalAuthed` 提取器（可选会话）；**必须**在函数体调用域权限层（如 `profile_view`）完成强制，否则 `AUTHZ-OPTIONAL-NO-PERMISSION` |
 | `admin` | handler 体里调用 `require_admin(` / `admin_ok(`（或读 `x-admin-token`） |
 | `public` | 两者都不是 —— **必须在矩阵里写 `public_reason`**，否则 `authz check` 直接红 |
 
@@ -58,8 +59,9 @@ python -m sourceaudit authz check     # 三方核对：源码 ↔ 矩阵 ↔ 用
 - 源码新增端点未登记 → `AUTHZ-UNREGISTERED`
 - 矩阵残留已删端点 → `AUTHZ-STALE`
 - 矩阵的 `auth` 与源码不一致 → `AUTHZ-AUTH-DRIFT`（想改鉴权先改代码）
+- `OptionalAuthed` handler 函数体没走域权限层 → `AUTHZ-OPTIONAL-NO-PERMISSION`（可选会话不等于不鉴权）
 - 私有端点没有用例 → `AUTHZ-NO-TEST`
-- 引用了不存在的用例函数 → `AUTHZ-GHOST-TEST`
+- 引用了不存在的用例函数 → `AUTHZ-GHOST-TEST`（支持 `tests/security/...` 与 `crates/platform/tests/...` 限定标识）
 
 ## 4. STRIDE 对照（本层）
 
