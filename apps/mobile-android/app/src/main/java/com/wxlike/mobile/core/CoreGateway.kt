@@ -27,8 +27,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 分工（见 contracts/mobile/ffi-binding.md §6）：
  *  - 登录/短信/QR、会话与消息、媒体、outbox 等**类型化动作走 [WxlikeCore]**（WxlikeClient）；
  *  - 本类只负责 CoreHandle 的 `dispatch` 通用 ActionRequest 通道、`subscribe` 事件流、
- *    `poll/cancel/pending/dispose`。CoreHandle **不携带 token**（open 只读 base_url/data_dir），
- *    不要在这里假设它能登录或注入账号。
+ *    `poll/cancel/pending/dispose`。CoreHandle **不携带 token**（open_with_secrets 只读
+ *    base_url/data_dir 与注入的 cache-key），不要在这里假设它能登录或注入账号。
  *
  * 线程模型（契约 §4.1/§4.3）：
  *  - `EventSink.onEvent` 运行在 Rust 专用 `wxlike-sink` 线程（非 worker、非主线程）；
@@ -198,18 +198,34 @@ class CoreGateway private constructor(private val handle: CoreHandle) : AutoClos
         const val DEFAULT_TIMEOUT_MS = 30_000L
 
         /**
-         * 打开核心。config JSON 对齐 `CoreHandle::open`：**只有** base_url 与 data_dir
+         * 打开核心（Q-23：**注入路径**，不再调用明文构造器 `CoreHandle.open`）。
+         *
+         * config JSON 对齐 `CoreHandle::open_with_secrets`：**只有** base_url 与 data_dir
          * 两个字段被读取（契约 core-config.md §2）；账号/device_id/token/timeout 写了也被忽略。
+         * cache-key 由 [cacheKeyProvider] 提供（生产为 AndroidKeyStore 包裹实现），经
+         * [SecretsInjection] 以 hex 注入 `open_with_secrets`，FFI 走内存 `MemSecrets`，
+         * Android 生产路径不产生明文 `secrets.tsv`。
+         *
+         * 本壳**不保留**无注入的 `open(baseUrl, dataDir)` 重载：非 debug 构建也不允许
+         * 回退到明文构造器——"只打警告"不算修复，必须在壳侧根因切断。
          */
-        fun open(baseUrl: String, dataDir: String): CoreGateway {
+        fun open(
+            baseUrl: String,
+            dataDir: String,
+            cacheKeyProvider: KeyStoreProvider,
+        ): CoreGateway {
             val config = JSONObject()
                 .put("base_url", baseUrl)
                 .put("data_dir", dataDir)
                 .toString()
             val handle = try {
-                CoreHandle.open(config)
+                SecretsInjection.openWithInjectedSecrets(config, cacheKeyProvider) { cfg, secrets ->
+                    CoreHandle.openWithSecrets(cfg, secrets)
+                }
             } catch (e: WxlikeException) {
                 throw CoreFailure.from(e)
+            } catch (e: IllegalArgumentException) {
+                throw CoreFailure.Invalid(e.message ?: "cache-key 非法")
             }
             return CoreGateway(handle)
         }

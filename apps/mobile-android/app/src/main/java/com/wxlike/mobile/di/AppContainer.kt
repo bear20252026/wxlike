@@ -1,6 +1,7 @@
 package com.wxlike.mobile.di
 
 import android.content.Context
+import com.wxlike.mobile.core.AndroidKeyStoreCacheKeyProvider
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
@@ -66,7 +67,15 @@ class AppContainer(context: Context) {
                 wxlike = client
 
                 // 2) 事件/通用通道层（可选；失败不阻断动作层）。
-                val gw = runCatching { CoreGateway.open(config.baseUrl, config.dataDir) }.getOrNull()
+                // Q-23：必须经 AndroidKeyStore 包裹的 cache-key 注入 open_with_secrets，
+                // 生产路径不落明文 secrets.tsv；provider 构造失败时 gateway 为 null。
+                val gw = runCatching {
+                    CoreGateway.open(
+                        config.baseUrl,
+                        config.dataDir,
+                        AndroidKeyStoreCacheKeyProvider(appContext),
+                    )
+                }.getOrNull()
                 gateway = gw
 
                 repository = CoreRepository(client, gw, config, appContext)

@@ -377,10 +377,15 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
    本轮按约束未改动。本契约只固化已在 Linux 验证的生成步骤、命名与命令；Kotlin/Swift
    编译与真机联调需在对应平台 runner 上复验。
 7. **密钥注入已补齐（Round2），文件后端仅回退**：`CoreHandle.open_with_secrets` 已导出
-   （§2.1、`core-config.md` §3），内存 `MemSecrets` 不落盘；`open` 仍走 `secrets.tsv`
-   明文文件后端并在 stderr 警告"仅开发"。**Keystore/Keychain 存取与首次生成 `cache-key`
-   的壳侧实现不在本仓库 FFI 域内**，需 Android/iOS 壳落地；`cache-key` 必须持久化并在
-   每次启动注入，否则加密缓存重启后不可解密。
+   （§2.1、`core-config.md` §3），内存 `MemSecrets` 不落盘；FFI 层 `open` 仍保留明文文件
+   后端并在 stderr 警告"仅开发"，但 **Android 壳（Q-23）已在 `CoreGateway.open` 强制走
+   注入路径**：`AndroidKeyStoreCacheKeyProvider` 用 AndroidKeyStore AES-256/GCM 主密钥包裹
+   32 字节 cache-key 并持久化，hex 注入 `openWithSecrets`；壳侧不再保留无注入的 `open`
+   重载，Android 生产路径不产生明文 `secrets.tsv`。注入编排由纯 JVM 可测的
+   `SecretsInjection` + `KeyStoreProvider` 端口覆盖（生成/读取替身、hex、secrets_json、
+   调用参数）；AndroidKeyStore 真机路径在 Linux 云主机标 **NOT_IMPLEMENTED**，需真机或
+   androidTest 复验。iOS Keychain 壳侧仍未落地。`cache-key` 必须持久化并在每次启动注入，
+   否则加密缓存重启后不可解密。
 8. **`media.upload.part` 经通用 dispatch，无 CoreHandle 类型化方法**：核心路由不读
    本地文件系统，`file` 参数会被拒绝并提示改用 `data_base64`（`core-config.md` §7）；
    类型化分片 API 在独立的 `WxlikeClient.mediaUploadPart`（§2.3）。

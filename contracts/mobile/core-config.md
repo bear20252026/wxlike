@@ -117,6 +117,15 @@ FFI 层把每个值放入内存 `MemSecrets`（`Mutex<HashMap<String, Vec<u8>>>`
   3. 不要把它写进 `data_dir` 下的明文文件。
 - 注入的 `cache-key` 必须与历史加密缓存所用密钥一致；换密钥会使旧 `s:*` 缓存解密失败
   （核心按 `SecretError` 上抛，壳可选择清空加密缓存后重建）。
+- **壳侧落地状态（Q-23，Android）**：`apps/mobile-android` 已在
+  `CoreGateway.open(baseUrl, dataDir, KeyStoreProvider)` 强制走 `open_with_secrets`：
+  `AndroidKeyStoreCacheKeyProvider` 用 AndroidKeyStore 内不可导出的 AES-256/GCM 主密钥包裹
+  32 字节 cache-key（`iv || 密文` Base64 存入私有 SharedPreferences），`SecretsInjection`
+  负责长度校验 / hex 编码 / `secrets_json` 组装并调用 `CoreHandle.openWithSecrets`；壳侧不再
+  保留无注入的 `open` 重载，Android 生产路径不产生明文 `secrets.tsv`。注入编排由 JVM 单测
+  `SecretsInjectionTest`（内存 `KeyStoreProvider` 替身）覆盖生成/读取、hex、JSON 与调用参数；
+  **AndroidKeyStore 真机/仪器验证 NOT_IMPLEMENTED**（Linux 云主机无模拟器/设备），需在真机
+  复验首次生成落盘、二次读取一致、篡改密文被拒、Keystore 失效行为。iOS Keychain 壳侧仍未落地。
 
 ### 3.3 文件后端回退（`open`，明文仅开发）
 
