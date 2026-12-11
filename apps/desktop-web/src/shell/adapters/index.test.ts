@@ -7,23 +7,25 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  */
 const mocks = vi.hoisted(() => ({
   createWasmCore: vi.fn(),
-  bridge: null as null | { core: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } },
+  invoke: vi.fn(),
 }));
 
 vi.mock("./wasm-core", () => ({
   createWasmCore: mocks.createWasmCore,
 }));
 
-vi.mock("../platform/port", () => ({
-  tauriBridge: () => mocks.bridge,
+// withGlobalTauri:false 后 invoke 来自 @tauri-apps/api/core 的 import。
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
 }));
 
 import { selectCore } from "./index";
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   mocks.createWasmCore.mockReset();
-  mocks.bridge = null;
+  mocks.invoke.mockReset();
 });
 
 describe("selectCore", () => {
@@ -63,15 +65,18 @@ describe("selectCore", () => {
     expect(mocks.createWasmCore).not.toHaveBeenCalled();
   });
 
-  it("Tauri 宿主在且未强制 fixture 时走 tauri", async () => {
+  it("Tauri 宿主在且未强制 fixture 时走 tauri（invoke 走 @tauri-apps/api import）", async () => {
     vi.stubEnv("DEV", false);
     vi.stubEnv("VITE_CORE_FIXTURE", undefined);
-    mocks.bridge = { core: { invoke: vi.fn(async () => ({ ok: true, data: null })) } };
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    mocks.invoke.mockResolvedValue({ ok: true, data: null });
 
     const selection = await selectCore();
 
     expect(selection.source).toBe("tauri");
     expect(mocks.createWasmCore).not.toHaveBeenCalled();
+    // 选适配器时只建 core，不提前 invoke；dispatch 时才调用。
+    expect(mocks.invoke).toHaveBeenCalledTimes(0);
   });
 
   it("wasm 加载失败回退 unavailable，note 带可诊断原因", async () => {

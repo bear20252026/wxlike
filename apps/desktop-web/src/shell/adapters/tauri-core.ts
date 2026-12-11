@@ -14,8 +14,6 @@ import {
   type SubscribeOptions,
   type Unsubscribe,
 } from "../core-contract";
-import { tauriBridge } from "../platform/port";
-
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 interface RawResponse {
@@ -67,13 +65,17 @@ export function createTauriCore(invoke: Invoke): CoreHandle {
     ): Unsubscribe {
       let disposed = false;
       let unlisten: Unsubscribe | null = null;
-      const listen = tauriBridge()?.event?.listen;
-      if (listen) {
-        listen("core://event", (event) => {
-          const envelope = event.payload as EventEnvelope | undefined;
-          if (!envelope || typeof envelope.event_type !== "string") return;
-          handler(envelope);
-        })
+      // withGlobalTauri:false：事件监听走 @tauri-apps/api/event；非宿主环境
+      // （vitest / 纯 Web）没有 __TAURI_INTERNALS__，直接跳过，绝不调空桥。
+      if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+        void import("@tauri-apps/api/event")
+          .then(({ listen }) =>
+            listen("core://event", (event) => {
+              const envelope = event.payload as EventEnvelope | undefined;
+              if (!envelope || typeof envelope.event_type !== "string") return;
+              handler(envelope);
+            }),
+          )
           .then((fn) => {
             if (disposed) fn();
             else unlisten = fn;

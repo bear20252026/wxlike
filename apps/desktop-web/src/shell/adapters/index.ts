@@ -1,7 +1,6 @@
 import { createTauriCore } from "./tauri-core";
 import { createFixtureCore, type FixtureCore } from "./fixture/fixture-core";
 import { createUnavailableCore } from "./unavailable-core";
-import { tauriBridge } from "../platform/port";
 import type { CoreHandle } from "../core-contract";
 
 export type CoreSource = "tauri" | "fixture" | "wasm" | "unavailable";
@@ -24,9 +23,14 @@ export interface CoreSelection {
  * `UnavailableCore` 并把真实原因放进 `note`——不伪造离线能力。
  */
 export async function selectCore(): Promise<CoreSelection> {
-  const bridge = tauriBridge();
-  if (bridge?.core?.invoke && import.meta.env.VITE_CORE_FIXTURE !== "1") {
-    return { core: createTauriCore(bridge.core.invoke), fixture: null, source: "tauri" };
+  // withGlobalTauri:false 后不存在 window.__TAURI__ 全局面；宿主判定走 Tauri
+  // 内部标记 __TAURI_INTERNALS__，invoke 经 @tauri-apps/api/core 动态 import
+  // （纯 Web / vitest 环境不加载该包，失败自然落到 fixture/wasm/unavailable）。
+  const isTauriHost =
+    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  if (isTauriHost && import.meta.env.VITE_CORE_FIXTURE !== "1") {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return { core: createTauriCore(invoke), fixture: null, source: "tauri" };
   }
   if (import.meta.env.DEV || import.meta.env.VITE_CORE_FIXTURE === "1") {
     const fixture = createFixtureCore({ latencyMs: 90 });

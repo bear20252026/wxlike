@@ -105,18 +105,11 @@ export function unsupported<T>(what: string, replacement: string): PlatformResul
   return platformFailure("UNSUPPORTED", `${what} 在当前平台不可用；${replacement}`);
 }
 
-/** Tauri exposes `window.__TAURI__.core.invoke` (withGlobalTauri). */
-export interface TauriBridge {
-  core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-  event?: {
-    listen?: (event: string, handler: (e: { payload: unknown }) => void) => Promise<() => void>;
-  };
-}
-
-export function tauriBridge(): TauriBridge | null {
-  const bridge = (globalThis as { __TAURI__?: TauriBridge }).__TAURI__;
-  return bridge?.core?.invoke ? bridge : null;
-}
+/**
+ * Tauri 宿主能力一律经 `@tauri-apps/api`（`invoke` / `listen`）import 调用；
+ * `withGlobalTauri: false` 后不存在 `window.__TAURI__` 全局面，禁止再读它。
+ * 宿主判定统一用 `__TAURI_INTERNALS__` 标记（见 win/platform.ts 的 isHost）。
+ */
 
 /** Normalises invoke errors without treating an unknown command as success. */
 export function invokeFailure(error: unknown): PlatformFailure {

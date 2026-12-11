@@ -15,7 +15,7 @@
 //! 写法表达分支；确需分支时保持最少。
 
 use serde_json::{json, Value};
-use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow};
 
 /// 未认证（登录页 / 锁屏）紧凑档：约 440×620 逻辑像素。
 pub const COMPACT_W: f64 = 440.0;
@@ -106,7 +106,10 @@ pub fn startup_restore_plan(w: Option<u32>, h: Option<u32>) -> StartupRestore {
 }
 
 /// 已登录冷启动恢复：主窗级存档恢复物理尺寸/位置，否则落默认主窗并居中。
-pub fn apply_startup_restore(win: &WebviewWindow, w: u32, h: u32, x: i32, y: i32) {
+///
+/// 泛型 `R: Runtime`：生产用 Wry，`cargo test --lib` 下可用 mock runtime 建窗
+/// 跑真实窗口操作路径（无 GUI 也能覆盖）。
+pub fn apply_startup_restore<R: Runtime>(win: &WebviewWindow<R>, w: u32, h: u32, x: i32, y: i32) {
     if startup_restore_plan(Some(w), Some(h)) == StartupRestore::SavedBounds {
         let _ = win.set_size(PhysicalSize::new(w, h));
         let _ = win.set_position(PhysicalPosition::new(x, y));
@@ -118,7 +121,9 @@ pub fn apply_startup_restore(win: &WebviewWindow, w: u32, h: u32, x: i32, y: i32
 
 /// 执行一次逻辑尺寸 resize：先过策略（pin 拒绝 / 最大化全屏先还原），
 /// 再 `set_size`，回读实际逻辑 / 物理尺寸与是否发生变化。
-pub fn apply_resize(window: &WebviewWindow, width: f64, height: f64) -> Result<Value, String> {
+///
+/// 泛型 `R: Runtime` 同 [`apply_startup_restore`]，便于 mock runtime 单测。
+pub fn apply_resize<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> Result<Value, String> {
     let scale = window.scale_factor().unwrap_or(1.0);
     let pinned = window.is_always_on_top().unwrap_or(false);
     let maximized = window.is_maximized().unwrap_or(false);

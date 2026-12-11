@@ -3,14 +3,23 @@
 //!
 //! 为什么放在宿主层：前端只能 `invoke("win_control")`；真正的 window API 在
 //! Rust 侧，WebView 不需要 `core:window:*` 权限，capabilities 保持最小面。
+//!
+//! Q-21：`win_control` 是独立第二命令面，必须与 `core_dispatch` 共用同一份锁
+//! 真值（[`crate::core_bridge::CoreState::is_locked`]）与同一个 [`CoreReply`]
+//! 错误信封。锁动作策略见 [`lock_policy`]，命令编排 / 信封 / 内层执行见 [`gate`]；
+//! 本文件只保留窗口持久化与 `win_control` 命令注册薄壳。
 
 use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager as _, WebviewWindow};
+use tauri::{AppHandle, Manager as _, Runtime, WebviewWindow};
 
+use crate::core_bridge::{CoreReply, CoreState};
 use crate::win_size;
+
+mod gate;
+mod lock_policy;
 
 const FILE: &str = "window-state.json";
 
@@ -32,11 +41,11 @@ pub struct WinState {
     pub height: u32,
 }
 
-fn state_path(app: &AppHandle) -> Option<PathBuf> {
+fn state_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|d| d.join(FILE))
 }
 
-pub fn load(app: &AppHandle) -> Option<Bounds> {
+pub fn load<R: Runtime>(app: &AppHandle<R>) -> Option<Bounds> {
     let p = state_path(app)?;
     let raw = fs::read_to_string(p).ok()?;
     let b: Bounds = serde_json::from_str(&raw).ok()?;
@@ -47,7 +56,7 @@ pub fn load(app: &AppHandle) -> Option<Bounds> {
     })
 }
 
-pub fn save(app: &AppHandle) {
+pub fn save<R: Runtime>(app: &AppHandle<R>) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
@@ -96,7 +105,7 @@ pub fn save(app: &AppHandle) {
 /// 尺寸（440×620，低于主窗阈值）→ 落到默认主窗 1180×760 并居中。这样登录态
 /// 窗口绝不会被"上次保存的紧凑尺寸"恢复成小窗，也不会把未登录时的 1180×760
 /// 大窗存档在登录前闪出来（未登录走 compact resize，不调用本函数）。
-pub fn restore(app: &AppHandle) {
+pub fn restore<R: Runtime>(app: &AppHandle<R>) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
@@ -123,66 +132,16 @@ pub fn win_state(window: WebviewWindow) -> WinState {
     }
 }
 
+/// Q-21 命令注册入口（薄壳）：锁闸门、校验、执行与信封均在 [`gate::dispatch`]。
 #[tauri::command]
 pub fn win_control(
     app: AppHandle,
     window: WebviewWindow,
+    core: tauri::State<'_, CoreState>,
     action: String,
     #[allow(non_snake_case)] on: Option<bool>,
     width: Option<f64>,
     height: Option<f64>,
-) -> Result<serde_json::Value, String> {
-    let on = on.unwrap_or(true);
-    match action.as_str() {
-        "pin" => {
-            // macOS 标题栏由系统 traffic lights 接管，无置顶按钮语义：静默成功。
-            #[cfg(target_os = "macos")]
-            {
-                let _ = on;
-            }
-            #[cfg(not(target_os = "macos"))]
-            window.set_always_on_top(on).map_err(|e| e.to_string())?;
-        }
-        "minimize" => window.minimize().map_err(|e| e.to_string())?,
-        // macOS：maximize 与 zoom 都走原生 zoom（tao 在 macOS 把 maximize/unmaximize
-        // 映射到 NSWindow zoom:）；Windows 保持最大化/还原切换。
-        "maximize" | "zoom" => {
-            if window.is_maximized().unwrap_or(false) {
-                window.unmaximize().map_err(|e| e.to_string())?
-            } else {
-                window.maximize().map_err(|e| e.to_string())?
-            }
-        }
-        "close" => {
-            save(&app);
-            window.close().map_err(|e| e.to_string())?
-        }
-        "fullscreen" => {
-            let target = !window.is_fullscreen().unwrap_or(false);
-            window.set_fullscreen(target).map_err(|e| e.to_string())?
-        }
-        // 逻辑尺寸 resize（注意 DPI scale_factor，换算与策略见 win_size）；
-        // pin 时返回 ok:false/rejected，绝不偷偷改置顶窗口。
-        "resize" => {
-            let (Some(w), Some(h)) = (width, height) else {
-                return Err("resize 缺少 width/height（逻辑像素）".to_string());
-            };
-            return win_size::apply_resize(&window, w, h);
-        }
-        "show" => {
-            let _ = window.show();
-        }
-        // 已登录启动恢复：尊重上次主窗尺寸；未登录由前端走 resize 紧凑档。
-        "restore" => restore(&app),
-        "center" => window.center().map_err(|e| e.to_string())?,
-        other => return Err(format!("unknown window action: {other}")),
-    }
-    let size = window.inner_size().unwrap_or_default();
-    Ok(serde_json::json!({
-        "ok": true,
-        "pinned": window.is_always_on_top().unwrap_or(false),
-        "maximized": window.is_maximized().unwrap_or(false),
-        "w": size.width,
-        "h": size.height,
-    }))
+) -> CoreReply {
+    gate::dispatch(&core, &app, &window, &action, on, width, height)
 }
