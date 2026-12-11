@@ -19,6 +19,7 @@ impl BridgeError {
             BridgeError::NotFound(_) => "NOT_FOUND",
             BridgeError::Io(_) => "IO_ERROR",
             BridgeError::Cancelled(_) => "CANCELLED",
+            BridgeError::NotReady(_) => "NOT_READY",
             BridgeError::Other(_) => "INTERNAL",
         }
     }
@@ -37,6 +38,7 @@ impl BridgeError {
             | BridgeError::NotFound(m)
             | BridgeError::Io(m)
             | BridgeError::Cancelled(m)
+            | BridgeError::NotReady(m)
             | BridgeError::Other(m) => m,
         }
     }
@@ -77,6 +79,38 @@ impl From<String> for BridgeError {
     }
 }
 
+/// Q-26：桥层读取 Tauri 托管状态的**唯一入口**（trait 扩展方法）。
+///
+/// 所有 `app.state::<T>()` 都收口到 `app.bridge_state::<T>()`：Tauri v2 的
+/// `AppHandle::state` 在状态缺失时会 **panic**（早期启动路径/装配遗漏时直接中断
+/// 进程）；本方法改用 `try_state`，缺失时返回 [`BridgeError::NotReady`]（线协议
+/// `NOT_READY`），由调用方转成错误信封或让后台线程退出，绝不 abort。
+///
+/// 运行时 `R` 由接收者 `AppHandle<R>` 固定，方法只显式暴露状态类型 `T`，与 Tauri
+/// 自带的 `state::<T>()` 调用形态一致，避免自由函数双泛型的 turbofish 歧义。
+///
+/// 注册（`.manage(...)`）只允许出现在组合根 `lib.rs::run`；本访问器**不做**
+/// 惰性 `manage` 兜底——那会把装配遗漏伪装成"已就绪"，属 admin bypass。
+pub(crate) trait BridgeStateExt {
+    fn bridge_state<'a, T>(&'a self) -> Result<tauri::State<'a, T>, BridgeError>
+    where
+        T: Send + Sync + 'static;
+}
+
+impl<R: tauri::Runtime> BridgeStateExt for tauri::AppHandle<R> {
+    fn bridge_state<'a, T>(&'a self) -> Result<tauri::State<'a, T>, BridgeError>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.try_state::<T>().ok_or_else(|| {
+            BridgeError::NotReady(format!(
+                "核心状态尚未就绪（{} 未注册），请稍后重试",
+                std::any::type_name::<T>()
+            ))
+        })
+    }
+}
+
 impl CoreReply {
     pub(crate) fn ok(data: Value) -> Self {
         CoreReply::Ok { ok: true, data }
@@ -96,6 +130,30 @@ impl CoreReply {
                 request_id: request_id.to_string(),
             },
         }
+    }
+
+    /// 把桥内 [`BridgeError`] 转成统一错误信封（供 `core_subscribe` 等非
+    /// `core_dispatch` 命令面复用，保证 NOT_READY 等新码形状一致）。
+    pub(crate) fn from_bridge_error(err: &BridgeError, request_id: &str) -> Self {
+        Self::error(err.code(), err.message().to_string(), request_id)
+    }
+
+    /// 把桥内 [`BridgeError`] 直接序列化为命令面裸 `Value` 错误信封（供
+    /// `core_subscribe` 等返回 `serde_json::Value` 的命令复用）。序列化本身失败时
+    /// 用等价 `json!` 兜底（保留 code/message/request_id），保证绝不 panic/abort。
+    pub(crate) fn bridge_error_to_value(err: &BridgeError, request_id: &str) -> Value {
+        let reply = Self::from_bridge_error(err, request_id);
+        serde_json::to_value(reply).unwrap_or_else(|_| {
+            serde_json::json!({
+                "ok": false,
+                "error": {
+                    "code": err.code(),
+                    "message": err.message(),
+                    "retryable": false,
+                    "request_id": request_id,
+                }
+            })
+        })
     }
 
     fn from_result(result: Result<Value, BridgeError>, request_id: &str) -> Self {

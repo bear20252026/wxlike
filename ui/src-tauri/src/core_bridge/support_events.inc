@@ -25,7 +25,10 @@ fn emit_core<R: tauri::Runtime>(
     payload: Value,
 ) {
     use tauri::Emitter as _;
-    let core = app.state::<CoreState>();
+    // Q-26：事件发射是 fire-and-forget；CoreState 缺失时放弃本条事件，绝不 panic。
+    let Ok(core) = app.bridge_state::<CoreState>() else {
+        return;
+    };
     let seq = core.event_seq.fetch_add(1, Ordering::Relaxed);
     let now = wxlike_core::types::now_ms();
     let envelope = json!({

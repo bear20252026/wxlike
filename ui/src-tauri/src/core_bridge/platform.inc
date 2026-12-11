@@ -408,7 +408,7 @@ fn platform_secret_get<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     key: &str,
 ) -> Result<serde_json::Value, BridgeError> {
-    let core = app.state::<CoreState>();
+    let core = app.bridge_state::<CoreState>()?;
     let mut os_reachable = false;
     if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
         match entry.get_password() {
@@ -422,7 +422,12 @@ fn platform_secret_get<R: tauri::Runtime>(
             }
             Err(e) => {
                 // 后端不可用（如 Linux 无 Secret Service / 凭据库锁定）：降级 AEAD 文件。
-                eprintln!("[platform.secrets] keyring 读取失败，降级加密文件存储：{e}");
+                // Q-27：keyring 错误 Display 可能内嵌 key（手机号/邮箱/token），先脱敏再落日志。
+                eprintln!(
+                    "[platform.secrets] keyring 读取失败，降级加密文件存储 key={} err={}",
+                    redact_log_value(key),
+                    redact_log_text(&e.to_string())
+                );
             }
         }
     }
@@ -456,13 +461,22 @@ fn platform_secret_set<R: tauri::Runtime>(
     key: &str,
     value: &str,
 ) -> Result<serde_json::Value, BridgeError> {
-    let core = app.state::<CoreState>();
+    let core = app.bridge_state::<CoreState>()?;
     if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
-        if entry.set_password(value).is_ok() {
-            core.record_secrets_backend(SecretsBackend::OsKeychain);
-            return Ok(serde_json::json!({"stored": true, "storage": "os_keychain"}));
+        match entry.set_password(value) {
+            Ok(()) => {
+                core.record_secrets_backend(SecretsBackend::OsKeychain);
+                return Ok(serde_json::json!({"stored": true, "storage": "os_keychain"}));
+            }
+            Err(e) => {
+                // Q-27：只记录脱敏后的 key 与错误；绝不能把 value（密钥原文）写进日志。
+                eprintln!(
+                    "[platform.secrets] keyring 写入失败，降级 AEAD 加密文件存储 key={} err={}",
+                    redact_log_value(key),
+                    redact_log_text(&e.to_string())
+                );
+            }
         }
-        eprintln!("[platform.secrets] keyring 写入失败，降级 AEAD 加密文件存储");
     }
     // 无 keyring 时走加密文件；密钥文件建不出来会在这里硬失败（NOT_IMPLEMENTED），
     // 绝不退回明文。secrets_file_set 成功后会记账 EncryptedFile。
@@ -474,7 +488,7 @@ fn platform_secret_delete<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     key: &str,
 ) -> Result<serde_json::Value, BridgeError> {
-    let core = app.state::<CoreState>();
+    let core = app.bridge_state::<CoreState>()?;
     let mut os_deleted = false;
     if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
         match entry.delete_credential() {
@@ -486,7 +500,12 @@ fn platform_secret_delete<R: tauri::Runtime>(
                 os_deleted = true; // 本来就不存在，视为已删；继续清文件兜底。
             }
             Err(e) => {
-                eprintln!("[platform.secrets] keyring 删除失败，继续清文件存储：{e}");
+                // Q-27：删除失败错误可能内嵌 key，脱敏后再记录（短 opaque id 保留关联）。
+                eprintln!(
+                    "[platform.secrets] keyring 删除失败，继续清文件存储 key={} err={}",
+                    redact_log_value(key),
+                    redact_log_text(&e.to_string())
+                );
             }
         }
     }
@@ -619,9 +638,14 @@ fn harden_key_file(path: &std::path::Path, core: Option<&CoreState>) {
                 }
             }
             Err(e) => {
-                eprintln!("[secrets] Windows 密钥文件 ACL 收紧失败（不假装生效）：{e}");
+                // Q-27：icacls/IO 错误可能内嵌用户名/路径，日志与能力状态都先脱敏。
+                let safe_error = redact_log_text(&e);
+                eprintln!("[secrets] Windows 密钥文件 ACL 收紧失败（不假装生效）：{safe_error}");
                 if let Some(c) = core {
-                    c.record_secrets_acl(SecretsAclStatus { ok: false, error: e });
+                    c.record_secrets_acl(SecretsAclStatus {
+                        ok: false,
+                        error: safe_error,
+                    });
                 }
             }
         }
@@ -730,7 +754,7 @@ fn secrets_file_load<R: tauri::Runtime>(
     data_path: &std::path::Path,
     key_path: &std::path::Path,
 ) -> Result<serde_json::Map<String, serde_json::Value>, BridgeError> {
-    let core = app.state::<CoreState>();
+    let core = app.bridge_state::<CoreState>()?;
     let bytes = match std::fs::read(data_path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::Map::new()),
@@ -805,7 +829,7 @@ fn secrets_file_set<R: tauri::Runtime>(
             "系统钥匙串不可用且应用数据目录不可用，无法安全持久化密钥".into(),
         ));
     };
-    let core = app.state::<CoreState>();
+    let core = app.bridge_state::<CoreState>()?;
     let mut map = secrets_file_load(app, &data_path, &key_path)?;
     map.insert(key.to_string(), serde_json::Value::String(value.to_string()));
     let master = secrets_master_key(&key_path, true, Some(&core))?;
@@ -824,7 +848,7 @@ fn secrets_file_delete<R: tauri::Runtime>(
     else {
         return Ok(false);
     };
-    let core = app.state::<CoreState>();
+    let core = app.bridge_state::<CoreState>()?;
     let mut map = secrets_file_load(app, &data_path, &key_path)?;
     let existed = map.remove(key).is_some();
     if existed {

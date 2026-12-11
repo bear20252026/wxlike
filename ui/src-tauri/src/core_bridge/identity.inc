@@ -399,7 +399,7 @@ fn spawn_qr_poll<R: tauri::Runtime>(
         emit_core(&app, "qr.state", &ticket_for_poll, challenge);
         poll_qr_ticket(&app, &ticket_for_poll, generation);
     });
-    // state 参数为对称签名保留（轮询线程内经 app.state() 取用）。
+    // state 参数为对称签名保留（轮询线程内经 bridge_state 取用，缺失即退出）。
     let _ = state;
 }
 
@@ -407,15 +407,16 @@ fn poll_qr_ticket<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ticket: &str, ge
     let mut last = String::new();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(QR_POLL_INTERVAL_MS));
-        if app
-            .state::<CoreState>()
-            .qr_poll_generation
-            .load(Ordering::SeqCst)
-            != generation
-        {
+        // Q-26：状态缺失（早期启动/装配遗漏）时退出轮询线程，绝不 panic/abort。
+        let Ok(core) = app.bridge_state::<CoreState>() else {
+            break;
+        };
+        if core.qr_poll_generation.load(Ordering::SeqCst) != generation {
             break;
         }
-        let state = app.state::<AppState>();
+        let Ok(state) = app.bridge_state::<AppState>() else {
+            break;
+        };
         let Ok(reply) = state
             .http()
             .expect_json("GET", &format!("/api/qr/tickets/{ticket}"), None)
