@@ -285,7 +285,7 @@ async fn update_profile(
 ///
 /// 鉴权与字段可见性**不在 handler 里判断**：可选会话提取器只负责取出
 /// `Option<actor>`，真正的访问决策（匿名统一 401、关系角色、字段投影）全部在
-/// [`crate::Platform::profile_view`] 这一个权限判定点。匿名请求在查库前即被
+/// `crate::Platform::profile_view` 这一个权限判定点。匿名请求在查库前即被
 /// 拒绝，existing/nonexistent 目标响应一致，不泄露存在性。
 async fn public_profile(
     State(platform): State<PlatformState>,

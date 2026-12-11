@@ -23,7 +23,7 @@
 //! （`user_id/name/avatar`），与同群/好友一致——这是聊天头像、好友申请等
 //! 既有流程依赖的基线；`signature` 沿用"仅本人可见"的既有契约。
 //!
-//! 匿名（无有效会话）在 [`Platform::profile_view`] 查库之前即被统一拒绝
+//! 匿名（无有效会话）在 `Platform::profile_view` 查库之前即被统一拒绝
 //! （401 `unauthorized`），existing/nonexistent 响应逐字一致、不泄露存在性，
 //! 因此匿名不投影任何字段。若未来改走"统一不可区分响应 + 最小公开只读"策略，
 //! 应在本模块新增匿名投影角色并由 [`fields_for`] 登记字段取舍。
@@ -83,7 +83,7 @@ impl ProfileFields {
 /// 字段 × 角色 可见性规则（单一实现点）。
 ///
 /// 见模块文档的规则表。新增 profile 字段时必须在此登记每个角色的取舍，
-/// 编译器/测试会锁定遗漏。匿名访问在 [`Platform::profile_view`] 入口即被
+/// 编译器/测试会锁定遗漏。匿名访问在 `Platform::profile_view` 入口即被
 /// 统一拒绝，不进入字段投影。
 pub fn fields_for(role: ProfileRole) -> ProfileFields {
     // 按 `ProfileRole` 判别值索引的字段表：Self_=0 全字段，其余角色最小公开集。
@@ -181,7 +181,7 @@ impl Platform {
     /// * 已登录：加载目标 profile（不存在 → [`PlatformError::NotFound`] 404），
     ///   取好友/同群关系事实，经 `decide_profile_access` + `fields_for`
     ///   投影后返回。
-    pub fn profile_view(&self, viewer: Option<&str>, target: &str) -> Result<ProfileView> {
+    pub(crate) fn profile_view(&self, viewer: Option<&str>, target: &str) -> Result<ProfileView> {
         // 匿名在任何 DB 查询之前统一拒绝（`ok_or` + `?` 立即返回），保证
         // existing/nonexistent 响应不可区分：这是反枚举的关键顺序。
         let actor = viewer.ok_or(PlatformError::Unauthorized)?;

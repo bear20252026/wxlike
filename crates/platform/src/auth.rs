@@ -133,7 +133,7 @@ impl FromRequestParts<std::sync::Arc<Platform>> for Authed {
 /// （**不**拒绝请求）。
 ///
 /// 用于"权限判定层决定匿名可见性"的端点（S-01/IR-071 的 profile 读面）：
-/// 匿名不被提取器挡在门外，而是进入域层 [`crate::Platform::profile_view`]
+/// 匿名不被提取器挡在门外，而是进入域层 `crate::Platform::profile_view`
 /// 拿到统一的 401/最小投影，避免 handler 里散落 `if let Some(authed)`。
 /// 与强制 [`Authed`] 的区别：写端点和 `/api/me` 仍用 `Authed`（缺凭据即 401）。
 pub struct OptionalAuthed(pub Option<Authed>);
