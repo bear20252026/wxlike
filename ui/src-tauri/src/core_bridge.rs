@@ -19,6 +19,7 @@
 //! 入口都能完成真实操作"的验收口径，宁可明确说没有，也不伪造成功。
 
 include!("core_bridge/types.inc");
+include!("core_bridge/redact.inc");
 include!("core_bridge/support.inc");
 include!("core_bridge/dispatch.inc");
 include!("core_bridge/identity.inc");

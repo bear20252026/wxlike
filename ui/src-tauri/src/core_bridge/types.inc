@@ -43,7 +43,7 @@ pub struct CoreError {
 /// 桥内错误：显式带契约错误码；AppState 的 `String` 错误经
 /// [`BridgeError::from_string`] 分类（分类表由 e2e 测试兜底防漂移）。
 #[derive(Debug)]
-enum BridgeError {
+pub(crate) enum BridgeError {
     Unauth(String),
     /// 服务端认得这个人，但这件事他不许做（403）。与 401 分开是契约要求的：
     /// 401 要重新登录，403 重新登录也没用（`core-contract.ts` 的 `ErrorCode`
@@ -67,6 +67,10 @@ enum BridgeError {
     Io(String),
     /// 用户在原生对话框里取消（文件选择/保存）。契约错误码 CANCELLED。
     Cancelled(String),
+    /// 桥托管状态尚未注册/就绪（早期启动路径、装配遗漏）。线协议 `NOT_READY`；
+    /// 与 panic 不同：统一访问器 [`bridge_state`] 返回本错误，由命令面转
+    /// 错误信封或后台线程退出，绝不 abort 进程（Q-26）。
+    NotReady(String),
     Other(String),
 }
 

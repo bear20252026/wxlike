@@ -1099,5 +1099,105 @@ mod tests {
             "系统临时目录必须是允许根之一：{roots:?}"
         );
     }
+
+    // ---- Q-26：app.state panic 面收口到 bridge_state（缺失回 NOT_READY，不 abort）----
+
+    #[derive(Default, Debug)]
+    struct ProbeBridgeState;
+
+    #[test]
+    fn bridge_state_missing_returns_not_ready_instead_of_panic() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+
+        // 未注册 CoreState / AppState：访问器必须返回 Err(NOT_READY)，而不是 panic。
+        // 不用 unwrap_err：State<CoreState> 未实现 Debug，改用 err() 取错误。
+        let core_err = handle
+            .bridge_state::<CoreState>()
+            .err()
+            .expect("CoreState 未注册时必须返回 Err(NOT_READY)");
+        assert_eq!(core_err.code(), "NOT_READY");
+        assert!(
+            core_err.message().contains("CoreState"),
+            "错误消息应带类型名便于定位：{}",
+            core_err.message()
+        );
+
+        let app_err = handle
+            .bridge_state::<crate::AppState>()
+            .err()
+            .expect("AppState 未注册时必须返回 Err(NOT_READY)");
+        assert_eq!(app_err.code(), "NOT_READY");
+        assert!(!app_err.retryable(), "状态未注册属装配问题，不应提示自动重试");
+    }
+
+    #[test]
+    fn bridge_state_managed_returns_state() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        app.manage(ProbeBridgeState::default());
+        let state = handle.bridge_state::<ProbeBridgeState>();
+        assert!(state.is_ok(), "已注册状态必须可取回：{state:?}");
+    }
+
+    #[test]
+    fn core_subscribe_not_ready_envelope_shape() {
+        // commands::core_subscribe（裸 Value 返回面）在状态缺失时经
+        // bridge_error_to_value 构造错误信封；这里锁定信封形状：
+        // NOT_READY / retryable=false / request_id 透传 / 消息带类型名，绝不 panic/abort。
+        let err = BridgeError::NotReady("核心状态尚未就绪（CoreState 未注册）".into());
+        let value = CoreReply::bridge_error_to_value(&err, "req-1");
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"]["code"], "NOT_READY");
+        assert_eq!(value["error"]["retryable"], false);
+        assert_eq!(value["error"]["request_id"], "req-1");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("CoreState"),
+            "错误消息应带类型名便于定位：{value}"
+        );
+    }
+
+    #[test]
+    fn emit_core_missing_core_does_not_panic() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        // fire-and-forget 事件出口在状态缺失时静默放弃本条事件，不得 abort。
+        emit_core(&handle, "test.event", "agg-1", json!({ "x": 1 }));
+    }
+
+    #[test]
+    fn platform_secret_get_missing_core_returns_not_ready() {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        // platform.inc 六个收口点之一：首行即访问器，缺失直接 NOT_READY，不触达 keyring。
+        let err = platform_secret_get(&handle, "q26-probe-key").unwrap_err();
+        assert_eq!(err.code(), "NOT_READY");
+    }
+
+    #[test]
+    fn all_app_state_access_sites_go_through_bridge_state() {
+        // 静态收口扫描：Q-26 清单里的五个文件不得再出现裸 app.state::<T>()，
+        // 且每个文件都必须经 bridge_state 取状态（防回归，覆盖全部收口点）。
+        let files = [
+            include_str!("../commands.rs"),
+            include_str!("platform.inc"),
+            include_str!("identity.inc"),
+            include_str!("server.inc"),
+            include_str!("support_events.inc"),
+        ];
+        for src in files {
+            assert!(
+                !src.contains(".state::<"),
+                "仍存在裸 app.state::<T>() 调用，必须收口到 bridge_state：\n{src}"
+            );
+            assert!(
+                src.contains("bridge_state"),
+                "该收口点文件必须使用 bridge_state：\n{src}"
+            );
+        }
+    }
 }
 

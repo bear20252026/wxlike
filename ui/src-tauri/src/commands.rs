@@ -3,6 +3,7 @@
 //! `crate::commands` 路径不变，外部调用方零改动。
 
 use super::*;
+use crate::core_bridge::BridgeStateExt as _;
 
 // -- G01-02：新 UI（apps/desktop-web，契约 v1）的三个宿主入口 ----------------
 //
@@ -36,8 +37,11 @@ pub async fn core_subscribe(
     app: tauri::AppHandle,
     cursor: Option<serde_json::Value>,
 ) -> serde_json::Value {
-    use tauri::Manager as _;
-    let core = app.state::<crate::core_bridge::CoreState>();
+    // Q-26：状态缺失时回 NOT_READY 错误信封（本命令返回裸 Value，不能 panic/abort）。
+    let core = match app.bridge_state::<crate::core_bridge::CoreState>() {
+        Ok(core) => core,
+        Err(err) => return crate::core_bridge::CoreReply::bridge_error_to_value(&err, ""),
+    };
     crate::core_bridge::subscribe(&app, &core, cursor)
 }
 

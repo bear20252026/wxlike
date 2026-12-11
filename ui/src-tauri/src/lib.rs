@@ -65,6 +65,18 @@ pub(crate) use render::*;
 pub(crate) use store::*;
 pub(crate) use util::*;
 
+/// Q-26：Tauri 托管状态的**唯一注册点**（组合根）。
+///
+/// 读取侧统一走 [`core_bridge::bridge_state`]（缺失回 `NOT_READY`，不 panic）；
+/// 这里每个类型恰好注册一次。命令面/桥层禁止再 `.manage` 兜底——那会把装配遗漏
+/// 伪装成"已就绪"，属 admin bypass。Tauri 的 `manage` 一次只接收一个状态，故
+/// 三个不同类型各占一行，集中在本函数内。
+fn register_managed_states(app: &tauri::App, state: AppState) {
+    app.manage(core_bridge::CoreState::new());
+    app.manage(callrtc::CallEngine::default());
+    app.manage(state);
+}
+
 /// Runs the app. Kept in the library so `main.rs` stays a two-liner and the
 /// command registry is testable next to the code it calls.
 pub fn run() -> Result<(), tauri::Error> {
@@ -79,8 +91,10 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(core_bridge::CoreState::new())
-        .manage(callrtc::CallEngine::default())
+        // Q-26：CoreState/CallEngine/AppState 统一在 build 之后由
+        // [`register_managed_states`] 注册（组合根唯一注册点）；读取侧只走
+        // `BridgeStateExt::bridge_state`（`app.bridge_state::<T>()`），缺失回
+        // NOT_READY，不做惰性 manage 兜底。
         .invoke_handler(handlers())
         .setup(|app| {
             // 主窗在 tauri.conf.json 中声明为 create:false，这里用 from_config
@@ -118,7 +132,7 @@ pub fn run() -> Result<(), tauri::Error> {
     // > AppState::DEFAULT_BASE_URL（唯一默认常量，不再在装配处写死）。
     let data_dir = app.path().app_data_dir().ok();
     let (state, _server_source) = AppState::bootstrap(data_dir.as_deref());
-    app.manage(state);
+    register_managed_states(&app, state);
     // messaging.send 客户端幂等的跨进程/重启持久层（WXLIKE_DATA_DIR 覆盖，与
     // messages.db 同源；失败降级纯内存，不阻断发送）。
     core_bridge::install_send_dedupe_store(&app);

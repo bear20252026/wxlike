@@ -96,7 +96,11 @@ pub(crate) fn act_app_connection_reconnect<R: tauri::Runtime>(
 
     let app2 = app.clone();
     std::thread::spawn(move || {
-        let state = app2.state::<AppState>();
+        // Q-26：后台重连线程拿不到 AppState 时直接退出（NOT_READY），不 panic。
+        let Ok(state) = app2.bridge_state::<AppState>() else {
+            eprintln!("[app.connection] 重连线程启动时 AppState 未就绪，放弃本次重连（NOT_READY）");
+            return;
+        };
         let data_dir = match std::env::var("WXLIKE_DATA_DIR") {
             Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
             _ => app2
