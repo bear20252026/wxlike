@@ -19,6 +19,8 @@ use std::borrow::Cow;
 
 /// 结构化字段值脱敏：按形态分派（邮箱 / 手机号 / 长密钥），不匹配则原样返回。
 pub(crate) fn redact_value(value: &str) -> Cow<'_, str> {
+    // `then_some` 的掩码实参会被提前求值，故三个 mask_* 均为全输入安全的纯函数；
+    // 只有谓词命中的表项经 `then_some` 保留，其余提前算出的结果被丢弃。
     let masked = [
         (
             is_email as fn(&str) -> bool,
@@ -91,7 +93,10 @@ fn is_secret(s: &str) -> bool {
 }
 
 fn mask_phone(s: &str) -> String {
-    format!("{}****{}", &s[..3], &s[7..])
+    // 全输入安全：表分派会提前求值本函数（见 `redact_value`），短串用 `get` 兜底。
+    let head = s.get(..3).unwrap_or("");
+    let tail = s.get(7..).unwrap_or("");
+    format!("{head}****{tail}")
 }
 
 fn mask_email(s: &str) -> String {
@@ -107,8 +112,12 @@ fn mask_email(s: &str) -> String {
 }
 
 fn mask_secret(s: &str) -> String {
-    // 仅在 `is_secret` 命中后经函数指针表调用（长度 ≥24），前 4 / 后 2 切片必然安全。
-    format!("{}****{}", &s[..4], &s[s.len() - 2..])
+    // 全输入安全：表分派会提前求值本函数（见 `redact_value`）；合法密钥长度 ≥24，
+    // 前 4 / 后 2 切片正常命中，短串经 `get` / `saturating_sub` 兜底而不 panic。
+    let head = s.get(..4).unwrap_or("");
+    let tail_start = s.len().saturating_sub(2);
+    let tail = s.get(tail_start..).unwrap_or("");
+    format!("{head}****{tail}")
 }
 
 #[cfg(test)]
