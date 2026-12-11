@@ -100,7 +100,10 @@ async fn crash_after_debit_rolls_back_and_retry_debits_once() {
     // 打开故障点：扣款成功后返回 Err，事务回滚。
     st.fault_inject_after_debit(true);
     let crashed = st.transfer_idem(&alice, &bob, 100, "rent", "crash-key", "crash-hash");
-    assert!(crashed.is_err(), "fault injection must abort the transaction");
+    assert!(
+        crashed.is_err(),
+        "fault injection must abort the transaction"
+    );
     st.fault_inject_after_debit(false);
 
     // 回滚断言：余额未变、占位行消失、无 transfer_out 账本。
@@ -343,15 +346,8 @@ async fn same_key_different_hash_conflicts_without_moving_money() {
         .create_redpacket_idem(&alice, 100, 1, "包", Some(&conv), "rp-drift-key", "hash-1")
         .unwrap();
     assert!(matches!(rp_first, WalletIdemOutcome::Done(_)));
-    let rp_drift = st.create_redpacket_idem(
-        &alice,
-        200,
-        1,
-        "包",
-        Some(&conv),
-        "rp-drift-key",
-        "hash-2",
-    );
+    let rp_drift =
+        st.create_redpacket_idem(&alice, 200, 1, "包", Some(&conv), "rp-drift-key", "hash-2");
     assert!(
         matches!(rp_drift, Err(wxlike_platform::PlatformError::Conflict(_))),
         "redpacket param drift must be Conflict: {rp_drift:?}"
@@ -389,5 +385,9 @@ async fn redpacket_param_drift_over_http_returns_409() {
     )
     .await;
     assert_eq!(s2, StatusCode::CONFLICT, "{b2}");
-    assert_eq!(st.wallet_balance(&alice).unwrap(), 900, "drift must not freeze money");
+    assert_eq!(
+        st.wallet_balance(&alice).unwrap(),
+        900,
+        "drift must not freeze money"
+    );
 }

@@ -1,7 +1,7 @@
 //! 记账、转账、红包与总量核对（WalletLedger）。
 
-use crate::error::Result;
 use crate::domain::wallet::WalletIdemOutcome;
+use crate::error::Result;
 use crate::Platform;
 
 /// Wallet 门面：记账、转账、红包与总量核对。
@@ -94,9 +94,7 @@ impl WalletLedger for Platform {
         key: &str,
         request_hash: &str,
     ) -> Result<WalletIdemOutcome> {
-        Platform::create_redpacket_idem(
-            self, from, amount, count, memo, conv_id, key, request_hash,
-        )
+        Platform::create_redpacket_idem(self, from, amount, count, memo, conv_id, key, request_hash)
     }
 
     fn redpacket(&self, id: &str) -> Result<Option<crate::RedpacketRow>> {

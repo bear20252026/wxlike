@@ -26,12 +26,17 @@ use rand::Rng as _;
 use serde::Serialize;
 
 use super::repo::wallet::{
-    credit, debit_if_sufficient, ensure_wallet, expired_packets, idem_claim_insert, idem_complete,
-    idem_fetch, idem_gc, idem_takeover, insert_redpacket, ledger_head as repo_ledger_head,
-    ledger_of as repo_ledger_of, log_ledger, mark_expired, open_escrow, record_claim,
-    redpacket as repo_redpacket, redpacket_state, total_wallets, update_claim, user_exists,
-    wallet_balance as repo_wallet_balance, RedpacketState,
+    credit, debit_if_sufficient, ensure_wallet, expired_packets, insert_redpacket,
+    ledger_head as repo_ledger_head, ledger_of as repo_ledger_of, log_ledger, mark_expired,
+    open_escrow, record_claim, redpacket as repo_redpacket, redpacket_state, total_wallets,
+    update_claim, user_exists, wallet_balance as repo_wallet_balance, RedpacketState,
 };
+use super::repo::wallet_idem::idem_complete;
+use super::wallet_idem::{idem_guard, IdemCtx};
+
+// 幂等结果类型留在 wallet_idem 模块，这里 re-export 保持
+// `crate::domain::wallet::WalletIdemOutcome` 既有路径（facade/lib/handler 在用）。
+pub use super::wallet_idem::WalletIdemOutcome;
 
 /// Ledger kinds (contract names them explicitly).
 pub mod kind {
@@ -45,9 +50,6 @@ pub mod kind {
 
 /// Red packets expire after 24 h (contract).
 pub const REDPACKET_TTL_MS: u64 = 24 * 60 * 60 * 1000;
-
-/// `Idempotency-Key` 的有效期：同键同参在这段时间内重放同一结果。
-pub const IDEMPOTENCY_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// 幂等键长度上限（`Idempotency-Key` 头）。
 const IDEM_KEY_MAX: usize = 128;
@@ -166,13 +168,7 @@ impl Platform {
         key: &str,
         request_hash: &str,
     ) -> Result<WalletIdemOutcome> {
-        self.transfer_with_idem(
-            from,
-            to,
-            amount,
-            memo,
-            Some(IdemCtx { key, request_hash }),
-        )
+        self.transfer_with_idem(from, to, amount, memo, Some(IdemCtx { key, request_hash }))
     }
 
     fn transfer_with_idem(
@@ -191,32 +187,12 @@ impl Platform {
             return Err(PlatformError::BadInput("cannot transfer to yourself"));
         }
         let key = idem.as_ref().map(|c| c.key.to_string());
-        let request_hash = idem.as_ref().map(|c| c.request_hash.to_string());
 
         let ref_id = crate::auth::random_hex(8);
         self.db().with_tx(|port| -> Result<WalletIdemOutcome> {
             let now = wxlike_core::types::now_ms() as i64;
-            if let (Some(key), Some(hash)) = (&key, &request_hash) {
-                match idem_claim(port, &from, key, hash, now)? {
-                    Claim::Fresh => {}
-                    Claim::Replay(response) => {
-                        let value = serde_json::from_str(&response)
-                            .unwrap_or_else(|_| serde_json::json!({}));
-                        return Ok(WalletIdemOutcome::Replay(value));
-                    }
-                    Claim::Conflict => {
-                        return Err(PlatformError::Conflict(
-                            "idempotency key reused with different parameters".into(),
-                        ));
-                    }
-                    Claim::InFlight { retry_after_ms } => {
-                        // ApiError 暂无响应头通道，先把建议等待时间放进消息体；
-                        // 未来支持 Retry-After 头时直接用该值。
-                        return Err(PlatformError::Conflict(format!(
-                            "idempotency key request is still in progress; retry after {retry_after_ms}ms"
-                        )));
-                    }
-                }
+            if let Some(replay) = idem_guard(port, &from, idem.as_ref(), now)? {
+                return Ok(replay);
             }
 
             for user in [&from, &to] {
@@ -237,7 +213,10 @@ impl Platform {
             }
             // 测试故障点：扣款后、提交前注入失败。事务回滚 → 余额/占位/账本
             // 全部回到扣款前，模拟进程在 commit 前崩溃。
-            if self.fault_after_debit.load(std::sync::atomic::Ordering::SeqCst) {
+            if self
+                .fault_after_debit
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 return Err(PlatformError::Internal(
                     "fault injection: crash after debit before commit".into(),
                 ));
@@ -344,30 +323,10 @@ impl Platform {
         let (from, memo, id, conv_id, now, expire_at) =
             validate_redpacket_input(from, amount, count, memo, conv_id)?;
         let key = idem.as_ref().map(|c| c.key.to_string());
-        let request_hash = idem.as_ref().map(|c| c.request_hash.to_string());
 
         self.db().with_tx(|port| -> Result<WalletIdemOutcome> {
-            if let (Some(key), Some(hash)) = (&key, &request_hash) {
-                match idem_claim(port, &from, key, hash, now)? {
-                    Claim::Fresh => {}
-                    Claim::Replay(response) => {
-                        let value = serde_json::from_str(&response)
-                            .unwrap_or_else(|_| serde_json::json!({}));
-                        return Ok(WalletIdemOutcome::Replay(value));
-                    }
-                    Claim::Conflict => {
-                        return Err(PlatformError::Conflict(
-                            "idempotency key reused with different parameters".into(),
-                        ));
-                    }
-                    Claim::InFlight { retry_after_ms } => {
-                        // ApiError 暂无响应头通道，先把建议等待时间放进消息体；
-                        // 未来支持 Retry-After 头时直接用该值。
-                        return Err(PlatformError::Conflict(format!(
-                            "idempotency key request is still in progress; retry after {retry_after_ms}ms"
-                        )));
-                    }
-                }
+            if let Some(replay) = idem_guard(port, &from, idem.as_ref(), now)? {
+                return Ok(replay);
             }
 
             if !user_exists(port, &from)? {
@@ -378,7 +337,10 @@ impl Platform {
                 return Err(PlatformError::BadInput("insufficient balance"));
             }
             // 测试故障点：冻结扣款后、提交前注入失败，整笔事务回滚。
-            if self.fault_after_debit.load(std::sync::atomic::Ordering::SeqCst) {
+            if self
+                .fault_after_debit
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 return Err(PlatformError::Internal(
                     "fault injection: crash after debit before commit".into(),
                 ));
@@ -683,84 +645,6 @@ pub(crate) fn request_hash(parts: &[&str]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// 带幂等键的钱包写操作结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WalletIdemOutcome {
-    /// 本次请求真正执行，`String` 是新业务 id（`transfer_id` / `redpacket_id`）。
-    Done(String),
-    /// 命中同键同参的已完成请求，`serde_json::Value` 是首次响应的原样回放。
-    Replay(serde_json::Value),
-}
-
-/// 幂等键上下文：客户端 `Idempotency-Key` + 影响结果的参数指纹。
-struct IdemCtx<'a> {
-    key: &'a str,
-    request_hash: &'a str,
-}
-
-/// 事务内幂等占位的判定结果。
-pub(crate) enum Claim {
-    /// 本次插入占位成功，继续执行业务写。
-    Fresh,
-    /// 同键同参且已完成：原样回放首次响应（不再动钱）。
-    Replay(String),
-    /// 同键异参：409，不得动钱。
-    Conflict,
-    /// 同键同参但上一笔仍在进行（租约未过期）：409，客户端稍后重试。
-    InFlight { retry_after_ms: u64 },
-}
-
-/// 占位租约：`in_progress` 行超过该时长未完成，允许后来者条件接管。
-///
-/// 单事务提交模型下 SQLite 不会留下持久 `in_progress`（事务回滚占位即消失）；
-/// 租约主要服务 PG 连接丢失/进程崩溃后的接管与并发防御。
-const IDEM_LEASE_MS: i64 = 30_000;
-
-/// 在**业务事务内、业务写之前**执行幂等占位。
-///
-/// 插入成功 → [`Claim::Fresh`]；冲突则读已有行按 `request_hash`/`state`/租约
-/// 分类。调用方在同一事务内完成业务写后必须调 [`idem_complete`] 把行置为
-/// `done`；事务回滚时占位行一并回滚，不会留下半提交状态。
-pub(crate) fn idem_claim(
-    port: &crate::storage::StorageConnection<'_>,
-    user_id: &str,
-    key: &str,
-    request_hash: &str,
-    now: i64,
-) -> Result<Claim> {
-    let lease_until = now + IDEM_LEASE_MS;
-    if idem_claim_insert(port, user_id, key, request_hash, now, lease_until)? {
-        // 顺手清理过期 done 行（与占位同事务，失败一起回滚）。
-        idem_gc(port, now - IDEMPOTENCY_TTL_MS)?;
-        return Ok(Claim::Fresh);
-    }
-    let Some(row) = idem_fetch(port, user_id, key)? else {
-        // 插入冲突却读不到：并发删除/存储异常，保守让客户端稍后重试。
-        return Ok(Claim::InFlight { retry_after_ms: 1_000 });
-    };
-    if row.request_hash != request_hash {
-        return Ok(Claim::Conflict);
-    }
-    match row.state.as_str() {
-        "done" => Ok(Claim::Replay(row.response.unwrap_or_default())),
-        "in_progress" => {
-            if row.lease_until_ms > now {
-                return Ok(Claim::InFlight {
-                    retry_after_ms: (row.lease_until_ms - now).max(0) as u64,
-                });
-            }
-            // 租约过期：条件 UPDATE 接管；输掉并发则退化为 InFlight。
-            if idem_takeover(port, user_id, key, request_hash, now, lease_until)? {
-                Ok(Claim::Fresh)
-            } else {
-                Ok(Claim::InFlight { retry_after_ms: 1_000 })
-            }
-        }
-        // 未知状态保守 409，避免把坏行当成功重放。
-        _ => Ok(Claim::Conflict),
-    }
-}
-
 /// 红包入参校验 + 标识生成：`(from, memo, id, conv_id, now, expire_at)`。
 /// 直聊会话 id 含 `~`，必须走 conv 校验（id 校验会拒真会话——存量 bug）。
 fn validate_redpacket_input(
@@ -818,53 +702,6 @@ pub(crate) const LEDGER_DEFAULT_LIMIT: i64 = 50;
 fn status_now_finished(claimed_before: i64, count: i64) -> bool {
     claimed_before + 1 >= count
 }
-#[cfg(test)]
-mod idem_claim_tests {
-    use super::*;
-
-    fn claim(platform: &Platform, user: &str, key: &str, hash: &str, now: i64) -> Claim {
-        platform
-            .db()
-            .with_tx(|port| idem_claim(port, user, key, hash, now))
-            .expect("claim tx")
-    }
-
-    /// 状态机：Fresh → InFlight（租约内）→ Conflict（异参）→ 租约过期接管
-    /// → done 后 Replay；`(user_id,key)` 维度隔离。
-    #[test]
-    fn claim_state_machine_fresh_inflight_conflict_takeover_replay() {
-        let p = Platform::in_memory().unwrap();
-        let now = 1_000_000i64;
-
-        assert!(matches!(claim(&p, "u", "k", "h", now), Claim::Fresh));
-        // 同键同参、租约未过期 → InFlight（不重复执行）。
-        assert!(matches!(
-            claim(&p, "u", "k", "h", now + 1_000),
-            Claim::InFlight { .. }
-        ));
-        // 同键异参 → Conflict，即使租约有效也不得动钱。
-        assert!(matches!(
-            claim(&p, "u", "k", "h2", now + 1_000),
-            Claim::Conflict
-        ));
-        // 租约过期 → 条件接管 Fresh。
-        assert!(matches!(
-            claim(&p, "u", "k", "h", now + IDEM_LEASE_MS + 1),
-            Claim::Fresh
-        ));
-        // 业务成功同事务置 done 后 → Replay 首次响应。
-        p.db()
-            .with_tx(|port| idem_complete(port, "u", "k", "{\"transfer_id\":\"x\"}"))
-            .unwrap();
-        assert!(matches!(
-            claim(&p, "u", "k", "h", now + IDEM_LEASE_MS + 2),
-            Claim::Replay(_)
-        ));
-        // 不同 user 维度的同 key 互不影响。
-        assert!(matches!(claim(&p, "u2", "k", "h", now), Claim::Fresh));
-    }
-}
-
 #[cfg(test)]
 mod ephemeral_tests {
     use crate::domain::repo::wallet::update_claim;

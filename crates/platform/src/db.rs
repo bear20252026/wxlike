@@ -535,7 +535,7 @@ mod pg_profile_tests {
         db.with_tx(|port| {
             port.execute(
                 "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3) \
-                 ON CONFLICT(key) DO UPDATE SET response = excluded.response",
+                 ON CONFLICT(user_id, key) DO UPDATE SET response = excluded.response",
                 crate::storage::params!["tx_commit", "ok", 1_i64],
             )?;
             Ok(())

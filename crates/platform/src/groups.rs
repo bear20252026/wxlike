@@ -71,11 +71,8 @@ async fn create_group(
     // 参数指纹：群名 + 排序后的成员集合（成员顺序不影响建群结果）。
     let mut members_for_hash = body.member_ids.clone();
     members_for_hash.sort();
-    let hash = crate::domain::wallet::request_hash(&[
-        &actor,
-        &body.name,
-        &members_for_hash.join(","),
-    ]);
+    let hash =
+        crate::domain::wallet::request_hash(&[&actor, &body.name, &members_for_hash.join(",")]);
     // ADR-28 样板 ③「群管理写」：每一次同步 SQL（幂等重放 / 建群 + 成员行 /
     // 审计与幂等回执）都整段进阻塞池，handler 只在两次之间 `await` 扇出。
     let replay_key = idem.clone();
@@ -138,16 +135,12 @@ async fn add_members(
     let actor = authed.user_id.clone();
     // 存储键带操作/群/操作者前缀（S-04/S-17）：`idempotency` 是 (user_id,key)
     // 复合主键，前缀继续保证跨群/跨操作不串话；user_id 列另存鉴权身份。
-    let idem = idempotency_key(&headers)
-        .map(|k| format!("group.add_members:{group_id}:{actor}:{k}"));
+    let idem =
+        idempotency_key(&headers).map(|k| format!("group.add_members:{group_id}:{actor}:{k}"));
     // 参数指纹：群 id + 排序后的被加成员集合。
     let mut users_for_hash = body.user_ids.clone();
     users_for_hash.sort();
-    let hash = crate::domain::wallet::request_hash(&[
-        &actor,
-        &group_id,
-        &users_for_hash.join(","),
-    ]);
+    let hash = crate::domain::wallet::request_hash(&[&actor, &group_id, &users_for_hash.join(",")]);
     let replay_key = idem.clone();
     let replay_actor = actor.clone();
     let replay_hash = hash.clone();

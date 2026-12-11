@@ -271,6 +271,23 @@ ALTER TABLE moments   ADD COLUMN IF NOT EXISTS audience_group TEXT  NOT NULL DEF
 ALTER TABLE thread_subs ADD COLUMN IF NOT EXISTS muted      BIGINT  NOT NULL DEFAULT 0;
 ALTER TABLE prekey_bundles ADD COLUMN IF NOT EXISTS signature TEXT NOT NULL DEFAULT '';
 
+-- P0 资金幂等（与 SQLite v14/v15 对齐，全部可重跑）：
+-- wallet_idem 从“事后回执表”升级为事务内占位表：state/lease_until_ms 支撑
+-- in_progress 租约与过期接管；占位阶段 response 为 NULL，故放开 NOT NULL。
+ALTER TABLE wallet_idem ADD COLUMN IF NOT EXISTS state          TEXT   NOT NULL DEFAULT 'done';
+ALTER TABLE wallet_idem ADD COLUMN IF NOT EXISTS lease_until_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE wallet_idem ALTER COLUMN response DROP NOT NULL;
+
+-- 通用 idempotency 表从裸 key 主键升级为 (user_id, key) 复合主键，并补
+-- request_hash 参数指纹列。旧行无法还原归属用户，user_id/request_hash 回填空串。
+-- 主键改名顺序：先 DROP 旧约束（内联 PRIMARY KEY 自动命名为 idempotency_pkey），
+-- 再 ADD 复合主键；重复执行时 DROP IF EXISTS 删掉上一轮的复合主键后重新 ADD，
+-- 结果幂等。
+ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS user_id      TEXT NOT NULL DEFAULT '';
+ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS request_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE idempotency DROP CONSTRAINT IF EXISTS idempotency_pkey;
+ALTER TABLE idempotency ADD PRIMARY KEY (user_id, key);
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_favorites_object
     ON favorites(user_id, source_kind, source_id) WHERE source_id <> '';
 
