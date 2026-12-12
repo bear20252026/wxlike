@@ -251,6 +251,7 @@ function ConversationRow({
     <div
       className={"wx-row" + (active ? " wx-row--brand" : "")}
       aria-selected={active}
+      data-conv-id={conv.conv_id}
       role="button"
       tabIndex={0}
       onClick={onSelect}

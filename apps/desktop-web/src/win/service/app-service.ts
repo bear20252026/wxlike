@@ -497,6 +497,9 @@ export class DesktopAppService {
       lock: () => this.lock(),
       unlock: (p) => this.unlock(p),
       logout: () => this.logout(),
+      // 注册（用户未提交 WIP 已把 register 加进 AuthActions，这里补上领域绑定，
+      // 否则 tsc 报 TS2345：缺 register）。实现复用 660 行既有 register()。
+      register: (u, p) => this.register(u, p),
     });
     this.conversation = this.bindDomain<ConversationState, ConversationActions>(this.conversationStore, {
       list: (filter, query) => this.listConversations(filter, query),
@@ -652,6 +655,26 @@ export class DesktopAppService {
     } catch (error) {
       if (this.isStale(gen)) return;
       const se = error instanceof ServiceError ? error : new ServiceError({ code: "UNKNOWN", message: String(error), actionId: ACTIONS.login, requestId: "local" });
+      this.authStore.set((p) => ({ ...p, busy: false, phase: "error", error: se }));
+      throw se;
+    }
+  }
+
+  async register(username: string, password: string): Promise<void> {
+    const gen = this.generation;
+    this.authStore.set((p) => ({ ...p, busy: true, error: null }));
+    const key = stableIdempotencyKey(ACTIONS.register, username);
+    try {
+      const data = await this.client.call<unknown>(
+        ACTIONS.register,
+        { username, password },
+        { idempotencyKey: key },
+      );
+      if (this.isStale(gen)) return;
+      this.applyProjection(data);
+    } catch (error) {
+      if (this.isStale(gen)) return;
+      const se = error instanceof ServiceError ? error : new ServiceError({ code: "UNKNOWN", message: String(error), actionId: ACTIONS.register, requestId: "local" });
       this.authStore.set((p) => ({ ...p, busy: false, phase: "error", error: se }));
       throw se;
     }
@@ -1452,6 +1475,7 @@ export interface AuthActions {
   restore(): Promise<void>;
   refreshProjection(): Promise<void>;
   login(username: string, password: string): Promise<void>;
+  register(username: string, password: string): Promise<void>;
   startQrLogin(): Promise<QrChallenge>;
   pollQr(challengeId?: string): Promise<QrChallenge | null>;
   cancelQrLogin(challengeId?: string): Promise<void>;
@@ -1765,6 +1789,28 @@ export class WinBridgeApi {
 
   notificationShow(title: string, body = ""): Promise<{ shown: boolean }> {
     return this.call(ACTIONS.platformNotificationShow, { title, body });
+  }
+
+  /**
+   * 注册系统级全局快捷键（tauri-plugin-global-shortcut）。
+   * accelerator 形如 "CmdOrCtrl+Shift+K"；冲突/非法时桥返回错误（ServiceError），
+   * 调用方必须回显错误，不得在失败时把 UI 标成“已注册”。
+   */
+  shortcutRegister(accelerator: string): Promise<{ registered: boolean }> {
+    return this.call(
+      ACTIONS.platformShortcutRegister,
+      { accelerator },
+      `shortcut-register:${accelerator}`,
+    );
+  }
+
+  /** 注销系统级全局快捷键；未注册时桥可能返回错误，调用方按失败回显。 */
+  shortcutUnregister(accelerator: string): Promise<{ registered: boolean }> {
+    return this.call(
+      ACTIONS.platformShortcutUnregister,
+      { accelerator },
+      `shortcut-unregister:${accelerator}`,
+    );
   }
 
   // ---- 本地文件（P0：句柄令牌 open→read_chunk→close；Rust 侧授权，前端不拦路径）----

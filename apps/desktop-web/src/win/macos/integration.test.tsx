@@ -1,12 +1,13 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { render, waitFor } from "@testing-library/react";
 import { __setDemoModeForTest } from "../demo";
-import { hostFocusWindow, hostSetBadge, onMacMenu, onNotificationClick } from "./host";
+import { hostCloseWindow, hostFocusWindow, hostSetBadge, onMacMenu, onNotificationClick } from "./host";
 import {
   MacIntegration,
   NEW_CHAT_ROUTE,
   demoFixtureUnread,
   extractNotificationConvId,
+  macMenuExtraAction,
   macMenuRoute,
   selectDockUnread,
 } from "./integration";
@@ -24,6 +25,7 @@ const hoisted = vi.hoisted(() => {
     list: vi.fn(async () => {}),
     hostSetBadge: vi.fn(async () => undefined),
     hostFocusWindow: vi.fn(async () => undefined),
+    hostCloseWindow: vi.fn(async () => undefined),
     onNotificationClick: vi.fn(),
     onMacMenu: vi.fn(),
     go: vi.fn(),
@@ -49,6 +51,7 @@ vi.mock("../service", async (importOriginal) => {
 vi.mock("./host", () => ({
   hostFocusWindow: hoisted.hostFocusWindow,
   hostSetBadge: hoisted.hostSetBadge,
+  hostCloseWindow: hoisted.hostCloseWindow,
   onDragDrop: vi.fn(() => () => {}),
   onMacMenu: hoisted.onMacMenu,
   onNotificationClick: hoisted.onNotificationClick,
@@ -65,6 +68,7 @@ beforeEach(() => {
   hoisted.state.unreadTotal = 12;
   hoisted.hostSetBadge.mockClear();
   hoisted.hostFocusWindow.mockClear();
+  hoisted.hostCloseWindow.mockClear();
   hoisted.go.mockClear();
   hoisted.list.mockClear();
   hoisted.onNotificationClick.mockImplementation((cb: (payload: unknown) => void) => {
@@ -103,6 +107,14 @@ describe("纯函数：通知 id 提取 / 菜单路由 / 角标选择", () => {
     expect(macMenuRoute("preferences")).toBe("/settings");
     expect(macMenuRoute("find")).toBe("/chats");
     expect(macMenuRoute("unknown")).toBeNull();
+  });
+
+  it("macMenuExtraAction：find 聚焦搜索、close_window 关窗，其余无副作用", () => {
+    expect(macMenuExtraAction("find")).toBe("focus-search");
+    expect(macMenuExtraAction("close_window")).toBe("close-window");
+    expect(macMenuExtraAction("new_chat")).toBeNull();
+    expect(macMenuExtraAction("preferences")).toBeNull();
+    expect(macMenuExtraAction("unknown")).toBeNull();
   });
 
   it("selectDockUnread：真实态取服务层 unreadTotal，演示态取 fixture 求和", () => {
@@ -151,6 +163,33 @@ describe("MacIntegration 组件接线", () => {
     hoisted.go.mockClear();
     hoisted.menuCb?.("find");
     expect(hoisted.go).toHaveBeenCalledWith("/chats");
+  });
+
+  it("find 广播 wx:focus-search；close_window 走宿主关窗；new_chat 不再广播悬空 wx:new-chat", async () => {
+    render(<MacIntegration />);
+    await waitFor(() => expect(onMacMenu).toHaveBeenCalled());
+
+    const focusEvents: Event[] = [];
+    const onFocus = (e: Event) => focusEvents.push(e);
+    const newChatEvents: Event[] = [];
+    const onNewChat = (e: Event) => newChatEvents.push(e);
+    window.addEventListener("wx:focus-search", onFocus);
+    window.addEventListener("wx:new-chat", onNewChat);
+
+    hoisted.menuCb?.("find");
+    expect(focusEvents).toHaveLength(1);
+    expect(hoisted.go).toHaveBeenCalledWith("/chats");
+
+    hoisted.menuCb?.("close_window");
+    expect(hostCloseWindow).toHaveBeenCalled();
+
+    hoisted.menuCb?.("new_chat");
+    expect(hoisted.go).toHaveBeenCalledWith("/contacts");
+    // 旧 main.tsx 路径会广播无人监听的 wx:new-chat；收敛后必须为 0。
+    expect(newChatEvents).toHaveLength(0);
+
+    window.removeEventListener("wx:focus-search", onFocus);
+    window.removeEventListener("wx:new-chat", onNewChat);
   });
 
   it("演示态角标保留 fixture 求和（7），不读真实 unreadTotal", async () => {

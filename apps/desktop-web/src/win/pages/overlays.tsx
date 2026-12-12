@@ -9,7 +9,9 @@ import { isMac } from "../platform";
 import { hostNotify } from "../macos/host";
 import { MacSheet } from "../macos/MacSheet";
 import { isDemoMode } from "../demo";
-import { useConversation, useDesktopAppService } from "../service";
+import { getWinCoreClient, useConversation, useDesktopAppService } from "../service";
+import { createWinBridgeApi } from "../service/app-service";
+import { IncomingMessageNotifier, type NotifyCard } from "./notification-pipeline";
 import { SecondaryEmpty, SecondaryError, SecondaryLoading } from "./discover/secondary-ui";
 // 副作用挂载 macOS 全局集成（右键菜单/滑动返回/Dock badge/拖拽/通知点击）。
 import "../macos/integration";
@@ -32,6 +34,7 @@ const OVERLAY_CSS = `
 export function NotificationLayer({ open }: { open?: boolean }) {
   const [visible, setVisible] = useState(false);
   const demo = isDemoMode();
+  const { cards, dismissCard, openConv } = useIncomingNotifications();
 
   useEffect(() => {
     if (!open) {
@@ -46,62 +49,26 @@ export function NotificationLayer({ open }: { open?: boolean }) {
     return () => window.clearTimeout(timer);
   }, [open, demo]);
 
-  if (!visible) return null;
-
-  // 真实态：显式空态/未接入，绝不渲染 fixture 会话或假通知文案。
+  // 真实态：入站消息管线卡片（数据来自 svc.message 事件流投影）；无消息时不渲染任何占位/假条目。
   if (!demo) {
+    if (cards.length === 0) return null;
     return (
       <div
-        role="status"
-        aria-live="polite"
-        data-testid="notification-empty"
+        data-testid="notify-stack"
         style={{
-          position: "fixed", right: 16, bottom: 16, width: 340, maxWidth: "calc(100vw - 32px)",
-          zIndex: 120, background: "var(--wx-bg-card)", border: "1px solid var(--wx-border-divider)",
-          borderRadius: 10, boxShadow: "var(--wx-shadow-modal)", padding: "12px 12px 12px 14px",
-          display: "flex", gap: 10,
+          position: "fixed", right: 16, bottom: 16, zIndex: 120,
+          display: "flex", flexDirection: "column", gap: 8,
+          width: 340, maxWidth: "calc(100vw - 32px)",
         }}
       >
-        <span
-          style={{
-            width: 36, height: 36, borderRadius: 8, flex: "0 0 auto",
-            background: "var(--wx-brand)", color: "#fff", display: "grid", placeItems: "center",
-          }}
-        >
-          <Icon name="bell" size={19} />
-        </span>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wx-text-primary)" }}>WxLike</span>
-            <span style={{ fontSize: 11, color: "var(--wx-text-tertiary)" }}>现在</span>
-            <span style={{ flex: 1 }} />
-            <button
-              type="button"
-              className="wx-notify-close"
-              aria-label="关闭通知"
-              onClick={() => setVisible(false)}
-              style={{
-                width: 22, height: 22, border: 0, borderRadius: 4, background: "transparent",
-                color: "var(--wx-text-tertiary)", display: "grid", placeItems: "center", cursor: "default",
-              }}
-            >
-              <Icon name="close" size={13} />
-            </button>
-          </div>
-          <div style={{ fontSize: 13, fontWeight: 500, color: "var(--wx-text-primary)", marginTop: 3 }}>
-            通知中心当前版本未接入
-          </div>
-          <div
-            style={{
-              fontSize: 12, color: "var(--wx-text-secondary)", marginTop: 2, lineHeight: "17px",
-            }}
-          >
-            桌面通知暂无真实数据源，未伪造通知条目。
-          </div>
-        </div>
+        {cards.map((card) => (
+          <RealNotifyCard key={card.key} card={card} onDismiss={dismissCard} onOpen={openConv} />
+        ))}
       </div>
     );
   }
+
+  if (!visible) return null;
 
   return (
     <div
@@ -158,6 +125,112 @@ export function NotificationLayer({ open }: { open?: boolean }) {
         >
           你有一条新的会话消息，点击查看（演示通知）。
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 真实态入站消息通知管线（缺口8） ---------------- */
+
+/**
+ * 订阅 svc.message / svc.conversation 事件流，经 IncomingMessageNotifier 决策后
+ * 产出应用内通知卡。演示态不挂载（避免把 fixture 当真实消息）。
+ */
+function useIncomingNotifications() {
+  const svc = useDesktopAppService();
+  const [cards, setCards] = useState<NotifyCard[]>([]);
+
+  useEffect(() => {
+    if (isDemoMode()) return;
+    const notifier = new IncomingMessageNotifier({
+      messageStore: svc.message,
+      conversationStore: svc.conversation,
+      notifySystem: (title, body) =>
+        createWinBridgeApi(getWinCoreClient()).notificationShow(title, body),
+      isFocused: () => (typeof document !== "undefined" ? document.hasFocus() : true),
+      onCard: (card) => setCards((prev) => [...prev.slice(-2), card]),
+    });
+    notifier.start();
+    return () => notifier.stop();
+  }, [svc]);
+
+  const dismissCard = (key: string) => setCards((prev) => prev.filter((c) => c.key !== key));
+  const openConv = (convId: string) => {
+    setCards((prev) => prev.filter((c) => c.convId !== convId));
+    go(`/chats/${convId}`);
+  };
+  return { cards, dismissCard, openConv };
+}
+
+function RealNotifyCard({
+  card,
+  onDismiss,
+  onOpen,
+}: {
+  card: NotifyCard;
+  onDismiss: (key: string) => void;
+  onOpen: (convId: string) => void;
+}) {
+  useEffect(() => {
+    const timer = window.setTimeout(() => onDismiss(card.key), 8000);
+    return () => window.clearTimeout(timer);
+  }, [card.key, onDismiss]);
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="notify-card"
+      data-conv-id={card.convId}
+      onClick={() => onOpen(card.convId)}
+      style={{
+        background: "var(--wx-bg-card)", border: "1px solid var(--wx-border-divider)",
+        borderRadius: 10, boxShadow: "var(--wx-shadow-modal)", padding: "12px 12px 12px 14px",
+        display: "flex", gap: 10, cursor: "pointer",
+      }}
+    >
+      <span
+        style={{
+          width: 36, height: 36, borderRadius: 8, flex: "0 0 auto",
+          background: "var(--wx-brand)", color: "#fff", display: "grid", placeItems: "center",
+        }}
+      >
+        <Icon name="chat" size={19} />
+      </span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--wx-text-primary)" }}>{card.title}</span>
+          <span style={{ fontSize: 11, color: "var(--wx-text-tertiary)" }}>现在</span>
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="wx-notify-close"
+            aria-label="关闭通知"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDismiss(card.key);
+            }}
+            style={{
+              width: 22, height: 22, border: 0, borderRadius: 4, background: "transparent",
+              color: "var(--wx-text-tertiary)", display: "grid", placeItems: "center", cursor: "default",
+            }}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+        <div
+          style={{
+            fontSize: 13, fontWeight: 500, color: "var(--wx-text-primary)", marginTop: 3,
+            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+          }}
+        >
+          {card.body}
+        </div>
+        {!card.systemDelivered && (
+          <div data-testid="notify-system-failed" style={{ fontSize: 11, color: "var(--wx-text-warning, #b7791f)", marginTop: 3 }}>
+            系统通知未送达，仅应用内提醒{card.systemError ? `：${card.systemError}` : ""}
+          </div>
+        )}
       </div>
     </div>
   );

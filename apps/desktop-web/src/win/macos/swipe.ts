@@ -43,6 +43,9 @@ export function installSwipeBack(): void {
       return;
     }
     // 横向滚动条/缩略图条等内部横滑区域不触发返回。
+    // 注意：紧凑档左侧 .wx-rail 导航栏【不得】加入此排除列表——本监听挂在 window 上，
+    // Rail 是普通 flex 子项、不拦截 wheel 冒泡；若把 .wx-rail 加进来会导致在导航栏上
+    // 双指横滑无法返回（P0 回归防护，见 rail-compact.test.tsx）。
     const target = e.target as HTMLElement | null;
     if (typeof target?.closest === "function" && target.closest(".wx-c2-preview-strip, .wx-mac-menu, .wx-mac-attach-bar")) {
       return;

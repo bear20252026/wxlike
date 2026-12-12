@@ -4,7 +4,7 @@ import "./win.css";
 import { ThemeProvider, useBreakpoint } from "./theme";
 import { ToastProvider } from "./ui";
 import { go, segments, useRoute } from "./router";
-import { invokeHost, isMac, onHostEvent, PLATFORM } from "./platform";
+import { PLATFORM } from "./platform";
 import { useAuthWindowSync } from "./use-auth-window-sync";
 import { AppShell, ChatRows, ChatsListHead, ListColumn } from "./shell";
 import { ChatContent } from "./pages/chat";
@@ -104,57 +104,13 @@ function useGlobalKeys() {
   }, []);
 }
 
-/**
- * macOS 原生菜单事件消费（Rust src/mac.rs 点击后 emit("mac:menu", {id})）。
- * 仅 isMac 时订阅；Windows/Web 无此事件，onHostEvent 优雅返回空解绑。
- */
-function useMacMenu() {
-  useEffect(() => {
-    if (!isMac) return;
-    let unsub: (() => void) | undefined;
-    void onHostEvent("mac:menu", (payload) => {
-      const id = (payload as { id?: string } | null)?.id;
-      if (!id) return;
-      switch (id) {
-        case "preferences":
-          // Cmd+, 打开设置
-          go("/settings");
-          break;
-        case "new_chat":
-          // Cmd+N 新建会话：先到达聊天列表，再广播给页面层（M2）执行新建。
-          go("/chats");
-          window.dispatchEvent(new CustomEvent("wx:new-chat"));
-          break;
-        case "find":
-          // Cmd+F 聚焦搜索框
-          go("/chats");
-          window.dispatchEvent(new CustomEvent("wx:focus-search"));
-          window.setTimeout(() => {
-            document.querySelector<HTMLInputElement>(".wx-search input")?.focus();
-          }, 120);
-          break;
-        case "close_window":
-          // Cmd+W 关窗不退出：Rust 菜单侧已 hide；这里再走 win_control close，
-          // 经 CloseRequested 拦截为隐藏，双保险且不结束进程。
-          void invokeHost("win_control", { action: "close" });
-          break;
-        default:
-          break;
-      }
-    }).then((u) => {
-      unsub = u;
-    });
-    return () => {
-      unsub?.();
-    };
-  }, []);
-}
+// macOS 原生菜单（mac:menu）的唯一处理路径在 macos/integration.tsx（MacIntegration），
+// 由 overlays.tsx 副作用挂载；main.tsx 不再重复订阅，避免 new_chat 等动作双路径冲突。
 
 function Shell() {
   const route = useRoute();
   const { bp } = useBreakpoint();
   useGlobalKeys();
-  useMacMenu();
   useEventStream();
   useAuthGate();
   useLockShortcut();

@@ -1,6 +1,6 @@
 {
   "name": "wxlike-desktop-web",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "description": "wxlike desktop and web core UI (G10). React + Vite, talks to Rust only through CoreHandle/PlatformPort.",

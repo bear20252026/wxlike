@@ -59,6 +59,14 @@ export async function hostFocusWindow(): Promise<void> {
   await invokeHost("mac_focus_window");
 }
 
+/**
+ * Cmd+W 关窗不退出：走 win_control close，经 CloseRequested 拦截为隐藏（双保险）。
+ * 宿主不可用 / 命令缺失时 invokeHost 返回 null，静默降级，不伪造关闭成功。
+ */
+export async function hostCloseWindow(): Promise<void> {
+  await invokeHost("win_control", { action: "close" });
+}
+
 /** 拖拽附件事件（tauri://drag-drop），返回解绑函数。 */
 export function onDragDrop(cb: (payload: DragDropPayload) => void): () => void {
   let un: (() => void) | undefined;

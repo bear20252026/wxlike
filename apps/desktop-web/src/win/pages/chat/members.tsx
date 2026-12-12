@@ -3,7 +3,7 @@ import { Icon } from "../../icons";
 import { Avatar, Search, useToast } from "../../ui";
 import { GROUP_INFO, GROUP_MEMBERS } from "../../data";
 import { isDemoMode } from "../../demo";
-import { useConversation, getWinCoreClient } from "../../service";
+import { useConversation, useAuth, getWinCoreClient } from "../../service";
 import { createWinBridgeApi } from "../../service/app-service";
 import { useChatConvId } from "./use-chat-route";
 import { describeError } from "./media-api";
@@ -136,6 +136,7 @@ function roleLabel(role: string): string {
 function RealMembersPanel({ onClose }: { onClose?: () => void }) {
   const convId = useChatConvId();
   const convState = useConversation();
+  const auth = useAuth();
   const toast = useToast();
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -147,8 +148,24 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
   const [addMemberBusy, setAddMemberBusy] = useState(false);
   const [addMemberError, setAddMemberError] = useState<string | null>(null);
   const [addMemberOk, setAddMemberOk] = useState<string | null>(null);
+  // 移除成员：二次确认目标 + 在途/错误态；成功后以服务端列表为准，失败回滚乐观移除。
+  const [removeTarget, setRemoveTarget] = useState<GroupMember | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
 
   const conv = convId ? convState.items.find((c) => c.conv_id === convId) : undefined;
+
+  // 仅群主/管理员可看到移除入口；群主本人与自己不提供移除按钮（服务端仍会鉴权）。
+  const canRemoveMember = useCallback(
+    (m: GroupMember): boolean => {
+      const myRole = data?.my_role ?? "member";
+      if (myRole !== "owner" && myRole !== "admin") return false;
+      if (m.role === "owner") return false;
+      if (auth.account?.user_id && m.user_id === auth.account.user_id) return false;
+      return true;
+    },
+    [data?.my_role, auth.account?.user_id],
+  );
 
   const load = useCallback(async () => {
     if (!convId) return;
@@ -207,6 +224,36 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
     });
   }, []);
 
+  // 移除成员：先乐观从本地列表摘除，调 relations.group.member.remove；
+  // 失败把快照原样还原并展示真实错误（含 FORBIDDEN/VALIDATION），绝不假成功。
+  const onConfirmRemove = useCallback(async () => {
+    if (!convId || !removeTarget || removeBusy) return;
+    const target = removeTarget;
+    const prevMembers = data?.members ?? [];
+    setRemoveBusy(true);
+    setRemoveError(null);
+    setData((d) =>
+      d ? { ...d, members: (d.members ?? []).filter((m) => m.user_id !== target.user_id) } : d,
+    );
+    try {
+      await createWinBridgeApi(getWinCoreClient()).groupMemberRemove(convId, target.user_id);
+      setRemoveTarget(null);
+      await load();
+    } catch (e) {
+      // 失败回滚乐观移除，恢复被删成员行。
+      setData((d) => (d ? { ...d, members: prevMembers } : d));
+      setRemoveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemoveBusy(false);
+    }
+  }, [convId, removeTarget, removeBusy, data?.members, load]);
+
+  const onCancelRemove = useCallback(() => {
+    if (removeBusy) return;
+    setRemoveTarget(null);
+    setRemoveError(null);
+  }, [removeBusy]);
+
   const members = data?.members ?? [];
   const filtered = members.filter(
     (m) => !query.trim() || m.name.includes(query.trim()) || m.user_id.includes(query.trim()),
@@ -248,13 +295,55 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
         <>
           <div className="wx-c2-members">
             {filtered.map((m) => (
-              <button
+              <div
                 key={m.user_id || m.name}
-                type="button"
                 className="wx-c2-member"
+                role="button"
+                tabIndex={0}
                 onClick={() => toast(`${m.name}（${roleLabel(m.role)}）`)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toast(`${m.name}（${roleLabel(m.role)}）`);
+                  }
+                }}
               >
-                <Avatar name={m.name || m.user_id || "?"} size={40} radius={4} />
+                <div style={{ position: "relative", display: "inline-flex" }}>
+                  <Avatar name={m.name || m.user_id || "?"} size={40} radius={4} />
+                  {canRemoveMember(m) ? (
+                    <button
+                      type="button"
+                      className="wx-c2-member__remove"
+                      aria-label={`移除成员 ${m.name || m.user_id}`}
+                      title="移出群聊"
+                      disabled={removeBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRemoveError(null);
+                        setRemoveTarget(m);
+                      }}
+                      style={{
+                        position: "absolute",
+                        top: -4,
+                        right: -4,
+                        width: 16,
+                        height: 16,
+                        borderRadius: "50%",
+                        border: "none",
+                        padding: 0,
+                        display: "grid",
+                        placeItems: "center",
+                        background: "var(--wx-danger, #e5484d)",
+                        color: "#fff",
+                        fontSize: 11,
+                        lineHeight: 1,
+                        cursor: "pointer",
+                      }}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </div>
                 <span className="wx-c2-member__name">
                   {m.name || m.user_id}
                   {m.role === "owner" || m.role === "admin" ? (
@@ -263,7 +352,7 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
                     </span>
                   ) : null}
                 </span>
-              </button>
+              </div>
             ))}
             <button
               type="button"
@@ -330,6 +419,44 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
                   role="status"
                 >
                   <span>{addMemberOk}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {removeTarget ? (
+            <div
+              className="wx-c2-addmember"
+              id="wx-c2-removemember"
+              role="alertdialog"
+              aria-label="移除群成员确认"
+            >
+              <div style={{ fontSize: 13, color: "var(--wx-text-primary)" }}>
+                确认将「{removeTarget.name || removeTarget.user_id}」移出群聊？
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="wx-c2-select"
+                  aria-label="确认移除成员"
+                  disabled={removeBusy}
+                  onClick={() => void onConfirmRemove()}
+                >
+                  {removeBusy ? "移除中…" : "确认移除"}
+                </button>
+                <button
+                  type="button"
+                  className="wx-c2-select"
+                  aria-label="取消移除"
+                  disabled={removeBusy}
+                  onClick={onCancelRemove}
+                >
+                  取消
+                </button>
+              </div>
+              {removeError ? (
+                <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
+                  <span>移除成员失败：{removeError}</span>
                 </div>
               ) : null}
             </div>

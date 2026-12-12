@@ -76,6 +76,10 @@ export function GroupSettingsModal({
   const [remarkError, setRemarkError] = useState<string | null>(null);
   const [joinApproval, setJoinApproval] = useState(false);
   const [allMuted, setAllMuted] = useState(false);
+  // 群可见性 public/private（relations.group.settings.get 读、settings.set 写）。
+  const [visibility, setVisibility] = useState<string>("");
+  const [visibilityBusy, setVisibilityBusy] = useState(false);
+  const [visibilityError, setVisibilityError] = useState<string | null>(null);
   const [settingBusy, setSettingBusy] = useState(false);
   const [addMemberId, setAddMemberId] = useState("");
   const [addMemberBusy, setAddMemberBusy] = useState(false);
@@ -98,6 +102,7 @@ export function GroupSettingsModal({
         setAnnouncementText(s.announcement?.text ?? "");
         setJoinApproval(Boolean(s.join_approval));
         setAllMuted(Boolean(s.all_muted));
+        setVisibility(s.visibility === "public" || s.visibility === "private" ? s.visibility : "");
       })
       .catch((e: unknown) => {
         if (!cancelled) setSettingsError(e instanceof Error ? e.message : String(e));
@@ -151,6 +156,28 @@ export function GroupSettingsModal({
       toast(`群设置保存失败（${serviceErrorCode(e)}）`);
     } finally {
       setSettingBusy(false);
+    }
+  };
+
+  /**
+   * 群可见性写：relations.group.settings.set { visibility: "public"|"private" }。
+   * 乐观切换 + 失败回滚到旧值；服务端/VALIDATION 错误原样上屏，不假装生效。
+   */
+  const onToggleVisibility = async (next: "public" | "private") => {
+    if (!chatId || visibilityBusy || next === visibility) return;
+    const prev = visibility;
+    setVisibility(next);
+    setVisibilityBusy(true);
+    setVisibilityError(null);
+    try {
+      await createWinBridgeApi(getWinCoreClient()).groupSettingsSet(chatId, { visibility: next });
+      toast("群可见性已保存");
+    } catch (e) {
+      setVisibility(prev);
+      setVisibilityError(e instanceof Error ? e.message : String(e));
+      toast(`群可见性保存失败（${serviceErrorCode(e)}）`);
+    } finally {
+      setVisibilityBusy(false);
     }
   };
 
@@ -411,6 +438,58 @@ export function GroupSettingsModal({
                       }}
                     />
                   </div>
+
+                  {/* 群可见性：relations.group.settings.get/set 的 visibility 字段（public/private）。
+                      读不到时不臆造默认值；writable.visibility=false 时禁用，不发假请求。 */}
+                  <div className="wx-c2-setrow">
+                    <div className="wx-c2-setrow__label">
+                      <div className="wx-c2-setrow__name">群可见性</div>
+                      <div className="wx-c2-setrow__desc">
+                        public / private 由服务端 set_group_visibility 定义；切换经 relations.group.settings.set。
+                      </div>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="群可见性"
+                      style={{ display: "flex", gap: 8, alignItems: "center" }}
+                    >
+                      {(["public", "private"] as const).map((v) => {
+                        const label = v === "public" ? "公开" : "私密";
+                        const active = visibility === v;
+                        const disabled =
+                          !chatId || visibilityBusy || !groupSettings?.writable?.visibility;
+                        return (
+                          <button
+                            key={v}
+                            type="button"
+                            className="wx-c2-select"
+                            aria-pressed={active}
+                            aria-label={`群可见性 ${label}`}
+                            disabled={disabled}
+                            title={
+                              groupSettings?.writable?.visibility === false
+                                ? "当前账号无权修改群可见性（writable.visibility=false）"
+                                : undefined
+                            }
+                            onClick={() => void onToggleVisibility(v)}
+                            style={
+                              active
+                                ? { borderColor: "var(--wx-brand)", color: "var(--wx-brand)", fontWeight: 600 }
+                                : undefined
+                            }
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                      {visibilityBusy ? <span className="wx-tiny">保存中…</span> : null}
+                    </div>
+                  </div>
+                  {visibilityError ? (
+                    <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
+                      <span>群可见性保存失败：{visibilityError}</span>
+                    </div>
+                  ) : null}
 
                   {/* 群公告：relations.group.announcement.get/set（管理员权限由服务端鉴权） */}
                   <div

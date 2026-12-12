@@ -156,6 +156,101 @@ describe("MembersPanel 真实态添加成员", () => {
   });
 });
 
+describe("MembersPanel 真实态移除成员", () => {
+  it("群主点移除→二次确认→relations.group.member.remove，成功后刷新列表", async () => {
+    let removed = false;
+    const { fake, service } = makeService((req) => {
+      if (req.action_id === "messaging.conversations.list") {
+        return ok({ items: [{ conv_id: "g1", kind: "group", title: "真实群名" }] });
+      }
+      if (req.action_id === "relations.group.members") {
+        return ok({
+          group_id: "g1",
+          name: "真实群名",
+          my_role: "owner",
+          members: removed
+            ? []
+            : [{ user_id: "u-1", name: "张三", role: "member" }],
+        });
+      }
+      if (req.action_id === "relations.group.member.remove") {
+        removed = true;
+        return ok({ group_id: "g1", removed: "u-1" });
+      }
+      return ok({});
+    });
+    await service.conversation.list();
+
+    renderPanel(service, <MembersPanel onClose={() => {}} />);
+    expect(await screen.findByText("张三")).toBeInTheDocument();
+
+    // 群主可见移除入口；点击后先出二次确认，不直接发请求。
+    const removeBtn = await screen.findByRole("button", { name: "移除成员 张三" });
+    fireEvent.click(removeBtn);
+    const confirmBtn = await screen.findByRole("button", { name: "确认移除成员" });
+    expect(fake.calls.filter((c) => c.action_id === "relations.group.member.remove").length).toBe(0);
+
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      const call = fake.calls.find((c) => c.action_id === "relations.group.member.remove");
+      expect(call).toBeTruthy();
+      expect(call?.params).toMatchObject({ group_id: "g1", user_id: "u-1" });
+    });
+    // 成功后重新拉取成员列表（removed=true → 空列表）。
+    await waitFor(() => {
+      expect(fake.calls.filter((c) => c.action_id === "relations.group.members").length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("member.remove 失败时回滚乐观移除并展示真实错误，不显示成功", async () => {
+    const { fake, service } = makeService((req) => {
+      if (req.action_id === "messaging.conversations.list") {
+        return ok({ items: [{ conv_id: "g1", kind: "group", title: "真实群名" }] });
+      }
+      if (req.action_id === "relations.group.members") return groupMembersReply();
+      if (req.action_id === "relations.group.member.remove") {
+        return fail(domainError("FORBIDDEN", "仅群主或管理员可移除成员"));
+      }
+      return ok({});
+    });
+    await service.conversation.list();
+
+    renderPanel(service, <MembersPanel onClose={() => {}} />);
+    expect(await screen.findByText("张三")).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "移除成员 张三" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认移除成员" }));
+
+    expect(await screen.findByText(/移除成员失败：.*仅群主或管理员可移除成员/)).toBeInTheDocument();
+    // 失败回滚：成员行仍在（乐观摘除被还原）。
+    expect(screen.getByText("张三")).toBeInTheDocument();
+    expect(screen.queryByText(/已移除|移除成功/)).toBeNull();
+    expect(fake.calls.filter((c) => c.action_id === "relations.group.member.remove").length).toBe(1);
+  });
+
+  it("普通成员（my_role=member）不渲染移除入口", async () => {
+    const { service } = makeService((req) => {
+      if (req.action_id === "messaging.conversations.list") {
+        return ok({ items: [{ conv_id: "g1", kind: "group", title: "真实群名" }] });
+      }
+      if (req.action_id === "relations.group.members") {
+        return ok({
+          group_id: "g1",
+          name: "真实群名",
+          my_role: "member",
+          members: [{ user_id: "u-1", name: "张三", role: "member" }],
+        });
+      }
+      return ok({});
+    });
+    await service.conversation.list();
+
+    renderPanel(service, <MembersPanel onClose={() => {}} />);
+    expect(await screen.findByText("张三")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /移除成员/ })).toBeNull();
+  });
+});
+
 describe("MembersPanel 演示态基线", () => {
   it("演示态“添加”只弹本地 toast，不调用 relations.group.member.add", async () => {
     __setDemoModeForTest(true);

@@ -486,6 +486,8 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
                   className="wx-msg__bubble"
                   data-msg-id={m.msg_id || m.client_msg_id || ""}
                   data-conv-id={convId}
+                  data-direction={m.direction}
+                  data-state={m.state}
                   onContextMenu={(e) => openForwardMenu(e, m)}
                 >
                   {m.body.kind === "image" && m.body.media_id ? (

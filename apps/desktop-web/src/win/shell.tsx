@@ -6,8 +6,9 @@ import { isTauri, winControl, winState } from "./bridge";
 import { invokeHost, isMac } from "./platform";
 import { CHATS } from "./data";
 import { isDemoMode } from "./demo";
-import { useConversation } from "./service";
+import { useAuth, useConversation } from "./service";
 import { RealChatRows, RealChatsListHead } from "./shell/conversation-list";
+import type { AccountInfo } from "./service/app-service";
 
 /* ---------------- title bar ---------------- */
 export function TitleBar({ title }: { title?: string }) {
@@ -77,15 +78,46 @@ const RAIL = [
   { id: "discover", icon: "compass", label: "发现", dot: true },
 ];
 
+/**
+ * 真实态 Rail 头像：优先 auth.account.avatar 图片；缺头像或图片加载失败时
+ * 回退到昵称首字母占位（Avatar 自带首字符 + 底色，不是灰块假图）。
+ * 不使用任何硬编码演示昵称。
+ */
+function RailAccountAvatar({ account }: { account: AccountInfo | null }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const name = account?.name || account?.user_id || "我";
+  const src = account?.avatar;
+  if (src && !imgFailed) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        title={name}
+        width={40}
+        height={40}
+        onError={() => setImgFailed(true)}
+        style={{ width: 40, height: 40, borderRadius: 4, objectFit: "cover", display: "block" }}
+      />
+    );
+  }
+  return <Avatar name={name} size={40} radius={4} />;
+}
+
 export function Rail({ active }: { active: string }) {
   const route = useRoute();
   const [, setTick] = useState(0);
   const conv = useConversation();
+  const auth = useAuth();
   const demo = isDemoMode();
   return (
     <nav className="wx-rail" aria-label="主导航">
       <div className="wx-rail__avatar">
-        <Avatar name="Bear" size={40} radius={4} />
+        {demo ? (
+          // 演示态保留既有视觉基线（硬编码 Bear）；真实态必须走 auth.account。
+          <Avatar name="Bear" size={40} radius={4} />
+        ) : (
+          <RailAccountAvatar account={auth.account} />
+        )}
       </div>
       {RAIL.map((r) => {
         // 演示态保持 fixture 徽标（基线像素一致）；真实态聊天徽标取未读总数，为 0 时隐藏。

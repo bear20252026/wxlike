@@ -21,7 +21,7 @@ import {
   type CoreClient,
   type DesktopAppService,
 } from "../../service";
-import { createFakeCore, ok, type FakeCore } from "../../service/test-utils";
+import { createFakeCore, ok, fail, domainError, type FakeCore } from "../../service/test-utils";
 import { __setDemoModeForTest } from "../../demo";
 import { ToastProvider } from "../../ui";
 import { GroupSettingsModal } from "./group-settings";
@@ -258,6 +258,89 @@ describe("GroupSettingsModal 真实态接真", () => {
     expect(await screen.findByRole("switch", { name: "置顶聊天" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "群聊名称" })).toBeNull();
     expect(screen.queryByRole("button", { name: "查看群成员" })).toBeNull();
+  });
+});
+
+describe("GroupSettingsModal 群可见性 visibility", () => {
+  function visibilityRoute(overrides: {
+    visibility?: string;
+    writable?: boolean;
+    setFail?: boolean;
+  }) {
+    const conv = serverConv({ conv_id: "g1", kind: "group", title: "真实群名" });
+    return (req: RouteReq) => {
+      if (req.action_id === "messaging.conversations.list") return ok({ items: [conv] });
+      if (req.action_id === "relations.group.settings.get") {
+        return ok({
+          group_id: "g1",
+          visibility: overrides.visibility ?? "private",
+          writable: { visibility: overrides.writable ?? true },
+        });
+      }
+      if (req.action_id === "relations.group.settings.set") {
+        if (overrides.setFail) return fail(domainError("FORBIDDEN", "无权修改群可见性"));
+        return ok({ group_id: "g1", updated: ["visibility"] });
+      }
+      return defaultRoute(req);
+    };
+  }
+
+  it("读取 visibility=private 并在切换公开时调 settings.set，成功后回显", async () => {
+    const { fake, service } = makeService(visibilityRoute({ visibility: "private" }));
+    await service.conversation.list();
+
+    renderModal(service, <GroupSettingsModal open onClose={() => {}} chatId="g1" />);
+
+    const publicBtn = await screen.findByRole("button", { name: "群可见性 公开" });
+    const privateBtn = screen.getByRole("button", { name: "群可见性 私密" });
+    // 等待 settings.get 落盘：私密选中且按钮可点，避免在禁用态点击被吞。
+    await waitFor(() => expect(privateBtn).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() => expect(publicBtn).toBeEnabled());
+    expect(publicBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(publicBtn);
+    await waitFor(() => {
+      const call = fake.calls.find((c) => c.action_id === "relations.group.settings.set");
+      expect(call).toBeTruthy();
+      expect(call?.params).toMatchObject({ group_id: "g1", visibility: "public" });
+    });
+    expect(publicBtn).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("settings.set 失败时回滚到旧 visibility 并展示真实错误", async () => {
+    const { fake, service } = makeService(visibilityRoute({ visibility: "private", setFail: true }));
+    await service.conversation.list();
+
+    renderModal(service, <GroupSettingsModal open onClose={() => {}} chatId="g1" />);
+
+    const publicBtn = await screen.findByRole("button", { name: "群可见性 公开" });
+    const privateBtn = screen.getByRole("button", { name: "群可见性 私密" });
+    await waitFor(() => expect(privateBtn).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() => expect(publicBtn).toBeEnabled());
+    fireEvent.click(publicBtn);
+
+    expect(await screen.findByText(/群可见性保存失败：.*无权修改群可见性/)).toBeInTheDocument();
+    // 失败回滚：私密重新选中，公开不保持乐观态。
+    await waitFor(() => expect(privateBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(publicBtn).toHaveAttribute("aria-pressed", "false");
+    expect(fake.calls.filter((c) => c.action_id === "relations.group.settings.set").length).toBe(1);
+  });
+
+  it("writable.visibility=false 时两个选项禁用，不发写请求", async () => {
+    const { fake, service } = makeService(visibilityRoute({ visibility: "public", writable: false }));
+    await service.conversation.list();
+
+    renderModal(service, <GroupSettingsModal open onClose={() => {}} chatId="g1" />);
+
+    const publicBtn = await screen.findByRole("button", { name: "群可见性 公开" });
+    const privateBtn = screen.getByRole("button", { name: "群可见性 私密" });
+    await waitFor(() =>
+      expect(fake.calls.some((c) => c.action_id === "relations.group.settings.get")).toBe(true),
+    );
+    expect(publicBtn).toBeDisabled();
+    expect(privateBtn).toBeDisabled();
+    fireEvent.click(publicBtn);
+    expect(fake.calls.filter((c) => c.action_id === "relations.group.settings.set").length).toBe(0);
   });
 });
 
