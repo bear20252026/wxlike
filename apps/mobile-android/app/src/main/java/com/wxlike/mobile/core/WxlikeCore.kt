@@ -1,6 +1,9 @@
 package com.wxlike.mobile.core
 
+import uniffi.wxlike_ffi.FfiFriend
+import uniffi.wxlike_ffi.FfiFriendRequest
 import uniffi.wxlike_ffi.FfiMediaBlob
+import uniffi.wxlike_ffi.FfiProfile
 import uniffi.wxlike_ffi.FfiMediaUploadResult
 import uniffi.wxlike_ffi.FfiMediaUploadSession
 import uniffi.wxlike_ffi.FfiMediaUploadStatus
@@ -82,6 +85,31 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
         _liveState.value = info.state
         info
     }
+
+    // ------------------------------------------------------------ 好友 / 资料
+
+    suspend fun friends(): List<FfiFriend> = run { client.friends() }
+
+    suspend fun friendRequestsIncoming(): List<FfiFriendRequest> = run { client.friendRequestsIncoming() }
+
+    suspend fun friendRequestsOutgoing(): List<FfiFriendRequest> = run { client.friendRequestsOutgoing() }
+
+    suspend fun friendRequestCreate(toUserId: String, message: String): FfiFriendRequest =
+        run { client.friendRequestCreate(toUserId, message) }
+
+    suspend fun friendRequestAccept(reqId: String) = run { client.friendRequestAccept(reqId) }
+
+    suspend fun friendRequestDecline(reqId: String) = run { client.friendRequestDecline(reqId) }
+
+    suspend fun profile(userId: String): FfiProfile = run { client.profile(userId) }
+
+    suspend fun me(): FfiProfile = run { client.me() }
+
+    suspend fun updateProfile(
+        name: String?, avatar: String?, signature: String?,
+    ): FfiProfile = run { client.updateProfile(name, avatar, signature) }
+
+    fun directConvId(otherUserId: String): String = client.directConvId(otherUserId)
 
     // ------------------------------------------------------------ 会话 / 消息读
 
