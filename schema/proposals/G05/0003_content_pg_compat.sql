@@ -288,6 +288,13 @@ ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS request_hash TEXT NOT NULL DEFA
 ALTER TABLE idempotency DROP CONSTRAINT IF EXISTS idempotency_pkey;
 ALTER TABLE idempotency ADD PRIMARY KEY (user_id, key);
 
+-- S-04：通用 idempotency 对齐 wallet_idem 的事务内占位形状（state/lease），
+-- response 占位阶段为 NULL（done 时同事务回写）；与 SQLite v16 对齐，全部可重跑。
+ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS state          TEXT   NOT NULL DEFAULT 'done';
+ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS lease_until_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE idempotency ALTER COLUMN response DROP NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_idempotency_state ON idempotency(state, lease_until_ms);
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_favorites_object
     ON favorites(user_id, source_kind, source_id) WHERE source_id <> '';
 

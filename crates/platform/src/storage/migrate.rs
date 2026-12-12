@@ -108,6 +108,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         name: "generic_idempotency_user_hash",
         apply: migrate_generic_idempotency_user_hash,
     },
+    Migration {
+        version: 16,
+        name: "generic_idempotency_state_lease",
+        apply: migrate_generic_idempotency_state,
+    },
 ];
 
 /// 版本化 + 原子化的迁移执行器（M-01）。
@@ -119,7 +124,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
 ///   回滚——不会留下"表建了一半、版本却记上了"的库。
 ///
 /// 老库（版本表还不存在的库）走同一条路径：所有步骤都是幂等的，整链跑完后
-/// 一次性记满 15 条，等价于一次基线，不需要猜它停在旧链的哪一步。
+/// 一次性记满 16 条，等价于一次基线，不需要猜它停在旧链的哪一步。
 fn apply_migrations(c: &mut Connection, migrations: &[Migration]) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -182,21 +187,15 @@ fn migrate_governance_columns(c: &Connection) -> Result<()> {
     )
 }
 
-/// P0 资金幂等：`wallet_idem` 从"事后落库的纯回执表"升级为"事务内占位表"。
-///
-/// 旧形状（v11）：`response TEXT NOT NULL`、无状态、无租约，业务提交后才
-/// 插一行，崩溃窗口内重试会双扣。新形状：
-/// * `state`：`in_progress`（占位中）/ `done`（同事务回写响应）；
-/// * `lease_until_ms`：`in_progress` 租约，过期允许条件接管；
-/// * `response` 可空：占位阶段还没有响应，`done` 时同事务回写。
-///
-/// SQLite 不能 `ALTER COLUMN` 改可空，用"建新表 → 拷数据 → DROP 旧表 →
-/// RENAME"重建；旧行都是业务成功后才写入的，统一回填 `state='done'`，
-/// **不丢任何用户数据**。新库走 v11 建旧表、本步重建，结果一致。
-fn migrate_wallet_idem_state(c: &Connection) -> Result<()> {
-    if !has_column(c, "wallet_idem", "state")? {
-        c.execute_batch(
-            "CREATE TABLE wallet_idem_new (
+/// `wallet_idem` 与通用 `idempotency` 共用的"建新表 → 拷数据 → DROP →
+/// RENAME"重建 + 状态索引。两张表列形状一致（`state` / `lease_until_ms` /
+/// 可空 `response`），仅表名与索引名不同；旧行统一回填 `state='done'`、
+/// `lease_until_ms=0`，不丢任何用户数据。表名/索引名只来自迁移常量，不接受
+/// 外部输入，可安全内插进 DDL。
+fn rebuild_idem_table(c: &Connection, table: &str, index: &str) -> Result<()> {
+    if !has_column(c, table, "state")? {
+        c.execute_batch(&format!(
+            "CREATE TABLE {table}_new (
                 user_id        TEXT NOT NULL,
                 key            TEXT NOT NULL,
                 request_hash   TEXT NOT NULL,
@@ -206,18 +205,27 @@ fn migrate_wallet_idem_state(c: &Connection) -> Result<()> {
                 created_at     INTEGER NOT NULL,
                 PRIMARY KEY (user_id, key)
             );
-            INSERT INTO wallet_idem_new(user_id, key, request_hash, response, state, lease_until_ms, created_at)
+            INSERT INTO {table}_new(user_id, key, request_hash, response, state, lease_until_ms, created_at)
                 SELECT user_id, key, request_hash, response, 'done', 0, created_at
-                FROM wallet_idem;
-            DROP TABLE wallet_idem;
-            ALTER TABLE wallet_idem_new RENAME TO wallet_idem;",
-        )?;
+                FROM {table};
+            DROP TABLE {table};
+            ALTER TABLE {table}_new RENAME TO {table};",
+        ))?;
     }
-    c.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_wallet_idem_state
-         ON wallet_idem(state, lease_until_ms);",
-    )?;
+    c.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS {index} ON {table}(state, lease_until_ms);"
+    ))?;
     Ok(())
+}
+
+/// P0 资金幂等：`wallet_idem` 从"事后落库的纯回执表"升级为"事务内占位表"。
+///
+/// 旧形状（v11）：`response TEXT NOT NULL`、无状态、无租约，业务提交后才
+/// 插一行，崩溃窗口内重试会双扣。新形状：`state`（`in_progress`/`done`）、
+/// `lease_until_ms`（租约过期可接管）、可空 `response`（`done` 时同事务回写），
+/// 由 [`rebuild_idem_table`] 完成重建，旧行回填 `done`，不丢数据。
+fn migrate_wallet_idem_state(c: &Connection) -> Result<()> {
+    rebuild_idem_table(c, "wallet_idem", "idx_wallet_idem_state")
 }
 
 /// S-04/S-17：通用 `idempotency` 表从"裸 `key` 主键、无 user 维度、无参数
@@ -245,6 +253,17 @@ fn migrate_generic_idempotency_user_hash(c: &Connection) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// S-04：通用 `idempotency` 表对齐 `wallet_idem` 的事务内占位形状——
+/// `state`（`in_progress`/`done`）+ `lease_until_ms`（租约过期接管），
+/// `response` 放开 NOT NULL（占位阶段为 NULL，`done` 时同事务回写）。
+///
+/// SQLite 不能 `ALTER COLUMN` 改可空，沿用 v14/v15 的"建新表 → 拷数据 →
+/// DROP → RENAME"重建；旧回执统一回填 `state='done'`、`lease_until_ms=0`，
+/// 不丢任何用户数据。新库走 v1 建表（已是新形状），本步探测到 `state` 列即跳过。
+fn migrate_generic_idempotency_state(c: &Connection) -> Result<()> {
+    rebuild_idem_table(c, "idempotency", "idx_idempotency_state")
 }
 
 /// 审计第 5 轮：两个小表——
@@ -486,7 +505,7 @@ mod tests {
         let versions = applied_versions(&c);
         assert_eq!(versions.len(), MIGRATIONS.len());
         assert_eq!(versions.first(), Some(&1));
-        assert_eq!(versions.last(), Some(&15));
+        assert_eq!(versions.last(), Some(&16));
         // 版本记上了，表也要真的建出来——不能只写台账不干活
         let users: i64 = c
             .query_row(
@@ -550,7 +569,7 @@ mod tests {
             handle.join().expect("join").expect("concurrent migrate");
         }
         let c = Connection::open(&path).expect("reopen");
-        assert_eq!(applied_versions(&c).len(), 15, "四条链只能记一份版本");
+        assert_eq!(applied_versions(&c).len(), 16, "四条链只能记一份版本");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
@@ -589,7 +608,7 @@ mod tests {
             c.execute_batch("PRAGMA foreign_keys = ON;")
                 .expect("pragmas");
             apply_migrations(&mut c, MIGRATIONS).expect("upgrade legacy db");
-            let versions: Vec<u32> = (1..=15).collect();
+            let versions: Vec<u32> = (1..=16).collect();
             assert_eq!(applied_versions(&c), versions, "整链记满，等价于一次基线");
             assert!(
                 has_column(&c, "users", "deleted_at").expect("table_info"),

@@ -12,7 +12,9 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 
-use crate::domain::groups::{group_notice, idempotency_key, GroupInfo, GroupSummary, MemberRow};
+use crate::domain::groups::{
+    group_notice, idempotency_key, GroupCreateOutcome, GroupInfo, GroupSummary, MemberRow,
+};
 
 pub fn routes() -> Router<PlatformState> {
     Router::new()
@@ -67,54 +69,42 @@ async fn create_group(
     // agent 会重试：带同一个 Idempotency-Key 时返回第一次的结果，不新建群。
     // S-04：存储键加 actor 前缀，裸键不再跨用户/跨操作碰撞；user_id 另存列。
     let raw_key = idempotency_key(&headers);
-    let idem = raw_key.map(|k| format!("group.create:{actor}:{k}"));
+    let idem_key = raw_key.map(|k| format!("group.create:{actor}:{k}"));
     // 参数指纹：群名 + 排序后的成员集合（成员顺序不影响建群结果）。
     let mut members_for_hash = body.member_ids.clone();
     members_for_hash.sort();
     let hash =
         crate::domain::wallet::request_hash(&[&actor, &body.name, &members_for_hash.join(",")]);
-    // ADR-28 样板 ③「群管理写」：每一次同步 SQL（幂等重放 / 建群 + 成员行 /
-    // 审计与幂等回执）都整段进阻塞池，handler 只在两次之间 `await` 扇出。
-    let replay_key = idem.clone();
-    let replay_actor = actor.clone();
-    let replay_hash = hash.clone();
-    if let Some(prev) = offload(&platform, move |p| match &replay_key {
-        Some(key) => p.replay_idempotent(&replay_actor, key, &replay_hash),
-        None => Ok(None),
-    })
-    .await?
-    {
-        return Ok((StatusCode::OK, Json(prev)));
-    }
-
-    let owner = actor;
     let name = body.name.clone();
     let member_ids = body.member_ids.clone();
-    let group_name = name.clone();
-    let (id, creator_name) = offload(&platform, move |p| {
-        let id = p.create_group(&owner, &group_name, &member_ids)?;
-        Ok((id, p.profile_of(&owner).map(|x| x.name).unwrap_or_default()))
+    // 幂等占位 → 建群+成员 → 回执在域层同一事务内完成（S-04）；
+    // handler 只负责把同步调用扇出到阻塞池，以及提交后的系统通知。
+    let idem_owned = idem_key.zip(Some(hash));
+    let name_for_task = name.clone();
+    let members_for_task = member_ids.clone();
+    let outcome = offload(&platform, move |p| {
+        let ctx = idem_owned
+            .as_ref()
+            .map(|(key, request_hash)| crate::domain::idem::IdemCtx { key, request_hash });
+        p.create_group_with_idem(&actor, &name_for_task, &members_for_task, ctx)
     })
     .await?;
-    let others: Vec<String> = body.member_ids;
-    if !others.is_empty() {
+    let (id, creator_name, reply) = match outcome {
+        GroupCreateOutcome::Replay(value) => return Ok((StatusCode::OK, Json(value))),
+        GroupCreateOutcome::Done {
+            group_id,
+            creator_name,
+            reply,
+        } => (group_id, creator_name, reply),
+    };
+    if !member_ids.is_empty() {
         let env = group_notice(
             &id,
             &authed.user_id,
-            &others,
+            &member_ids,
             &format!("{creator_name} 创建了群聊「{}」", name),
         );
         platform.emit(env).await;
-    }
-    let reply = serde_json::json!({ "group_id": id, "members": others.len() + 1 });
-    if let Some(key) = idem {
-        let stored = reply.clone();
-        let remember_actor = authed.user_id.clone();
-        let remember_hash = hash.clone();
-        offload(&platform, move |p| {
-            p.remember_idempotent(&remember_actor, &key, &remember_hash, &stored)
-        })
-        .await?;
     }
     Ok((StatusCode::OK, Json(reply)))
 }

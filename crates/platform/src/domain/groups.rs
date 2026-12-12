@@ -25,11 +25,14 @@ use serde::Serialize;
 
 use super::repo::groups::{
     delete_member, group_exists as repo_group_exists, group_header as repo_group_header,
-    groups_of_user as repo_groups_of_user, has_member, idempotent_response, insert_group,
-    insert_member, mark_dissolved, member_count, member_ids, members as repo_members, members_page,
-    meta_of, owner_of, remember_idempotent as repo_remember_idempotent, role_of as repo_role_of,
+    groups_of_user as repo_groups_of_user, has_member, idempotent_response, insert_member,
+    mark_dissolved, member_count, member_ids, members as repo_members, members_page, meta_of,
+    owner_of, remember_idempotent as repo_remember_idempotent, role_of as repo_role_of,
     set_my_remark as repo_set_my_remark, set_visibility, summary, user_exists,
 };
+
+// 建群命令面（单事务幂等）拆在 `groups_create`；handler 仍从 `domain::groups` 取类型。
+pub(crate) use super::groups_create::GroupCreateOutcome;
 
 /// Task book A4: adding more members than this is refused.
 pub const MAX_GROUP_MEMBERS: usize = 1_000;
@@ -138,42 +141,6 @@ impl Platform {
     fn group_member_ids(&self, group_id: &str) -> Result<Vec<String>> {
         let c = self.db().acquire();
         member_ids(&c, group_id)
-    }
-
-    pub fn create_group(&self, owner: &str, name: &str, member_ids: &[String]) -> Result<String> {
-        let name = validate::name(name)?;
-        let owner = validate::id(owner)?.to_string();
-        let id = crate::auth::random_hex(8);
-        let now = wxlike_core::types::now_ms() as i64;
-
-        // de-duplicate requested members, keep caller order for the log
-        let mut requested: Vec<String> = Vec::with_capacity(member_ids.len());
-        for m in member_ids {
-            let m = validate::id(m)?.to_string();
-            if m != owner && !requested.contains(&m) {
-                requested.push(m);
-            }
-        }
-        if requested.len() + 1 > MAX_GROUP_MEMBERS {
-            return Err(PlatformError::BadInput("group member limit exceeded"));
-        }
-
-        let c = self.db().acquire();
-        for m in &requested {
-            if !user_exists(&c, m)? {
-                return Err(PlatformError::NotFound);
-            }
-        }
-        insert_group(&c, &id, name, &owner, now)?;
-        insert_member(&c, &id, &owner, ROLE_OWNER, now)?;
-        for m in &requested {
-            insert_member(&c, &id, m, ROLE_MEMBER, now)?;
-        }
-        drop(c);
-        self.invalidate_group(&id);
-        self.set_owner_kind(&id, wxlike_message::OwnerType::Group)?;
-        self.sync_mailbox_members(&id);
-        Ok(id)
     }
 
     /// Header row of a group: `(id, name, owner_uid, created_at)`.

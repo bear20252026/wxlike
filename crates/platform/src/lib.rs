@@ -319,6 +319,8 @@ pub struct Platform {
     /// 测试专用故障注入：钱包事务"扣款后、提交前"返回 Err，模拟崩溃回滚。
     /// 默认关闭；生产路径不读取它以外的任何测试开关。
     fault_after_debit: std::sync::atomic::AtomicBool,
+    /// 测试专用故障注入：建群事务"群行写入后、提交前"返回 Err（S-04 崩溃重试）。
+    fault_after_group_create: std::sync::atomic::AtomicBool,
 }
 
 /// 把"未配置"的选项归一化成可安全使用的值。
@@ -371,6 +373,7 @@ impl Platform {
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
             fault_after_debit: std::sync::atomic::AtomicBool::new(false),
+            fault_after_group_create: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -424,6 +427,7 @@ impl Platform {
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
             fault_after_debit: std::sync::atomic::AtomicBool::new(false),
+            fault_after_group_create: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -442,6 +446,16 @@ impl Platform {
     #[doc(hidden)]
     pub fn fault_inject_after_debit(&self, on: bool) {
         self.fault_after_debit
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 测试专用：打开/关闭建群事务"提交前"故障注入（S-04 崩溃/中断重试回归）。
+    ///
+    /// 打开后，带幂等键的建群在群行与成员行写入后、幂等回执与提交前返回
+    /// 错误并整体回滚，确定性复现"进程在 commit 前崩溃"。默认 `false`。
+    #[doc(hidden)]
+    pub fn fault_inject_group_create(&self, on: bool) {
+        self.fault_after_group_create
             .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
