@@ -20,13 +20,19 @@ class ServerConfig(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** 服务端根地址，去掉尾部斜杠；缺省取 BuildConfig（模拟器 10.0.2.2:8099）。 */
+    /** 服务端根地址，去掉尾部斜杠；缺省取 BuildConfig 的预填公网地址。 */
     var baseUrl: String
-        get() = prefs.getString(KEY_BASE_URL, null)
-            ?.takeIf { it.isNotBlank() }
-            ?.trim()
-            ?.trimEnd('/')
-            ?: BuildConfig.DEFAULT_SERVER_URL
+        get() {
+            val saved = prefs.getString(KEY_BASE_URL, null)
+                ?.trim()
+                ?.trimEnd('/')
+            // 0.5.0 及更早版本可能把模拟器/本机默认值写进 SharedPreferences；
+            // 这类旧默认值不能覆盖 0.5.1 预填的公网地址。用户自填的其他地址保留。
+            if (saved.isNullOrBlank() || isLegacyLoopback(saved)) {
+                return BuildConfig.DEFAULT_SERVER_URL
+            }
+            return saved
+        }
         set(value) {
             prefs.edit().putString(KEY_BASE_URL, value.trim().trimEnd('/')).apply()
         }
@@ -52,5 +58,11 @@ class ServerConfig(context: Context) {
         private const val PREFS_NAME = "wxlike_config"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_DEVICE_ID = "device_id"
+
+        private fun isLegacyLoopback(base: String): Boolean = base.lowercase() in setOf(
+            "http://127.0.0.1:8099",
+            "http://localhost:8099",
+            "http://10.0.2.2:8099",
+        )
     }
 }

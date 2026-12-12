@@ -95,7 +95,7 @@ fun LoginScreen(
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    label = { Text("Base URL（http://10.0.2.2:8099 或局域网 IP）") },
+                    label = { Text("Base URL（已预填公网服务器，可修改）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
