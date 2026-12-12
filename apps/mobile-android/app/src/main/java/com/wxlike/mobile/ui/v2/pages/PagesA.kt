@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -80,13 +81,14 @@ import com.wxlike.mobile.ui.v2.components.WxTabBar
 import com.wxlike.mobile.ui.v2.components.WxTextField
 import com.wxlike.mobile.ui.v2.data.WxMe
 import com.wxlike.mobile.ui.v2.data.WxMessage
-import com.wxlike.mobile.ui.v2.data.wxContactIndex
-import com.wxlike.mobile.ui.v2.data.wxFriendRequests
 import com.wxlike.mobile.ui.v2.data.wxMessages
 import com.wxlike.mobile.ui.v2.data.wxPerson
 import com.wxlike.mobile.ui.v2.data.wxChats
 import com.wxlike.mobile.ui.v2.data.wxChatTools
 import uniffi.wxlike_ffi.ChatMessage
+import uniffi.wxlike_ffi.FfiFriend
+import uniffi.wxlike_ffi.FfiFriendRequest
+import uniffi.wxlike_ffi.FfiProfile
 import uniffi.wxlike_ffi.OutboxState
 import kotlinx.coroutines.launch
 
@@ -186,7 +188,8 @@ fun ChatPage(nav: WxNav, conv: String?) {
             val members = if (realMembers > 0) realMembers else (demoChat?.members ?: 0)
             if (members > 0) "$base($members)" else base
         }
-        else -> realTitle?.takeIf { it.isNotBlank() && it != chatId } ?: wxPerson(chatId).name
+        else -> realTitle?.takeIf { it.isNotBlank() && it != chatId }
+            ?: if (repo != null) chatId.orEmpty() else wxPerson(chatId).name
     }
     val groupUnread: String? = when {
         debugGroup -> GROUP_DEMO_UNREAD
@@ -1119,14 +1122,32 @@ private fun ChatEmojiPanel(onPick: (String) -> Unit) {
 /**
  * 通讯录（02 通讯录 1:1 还原）。
  * 功能块（新的朋友 / 仅聊天的朋友 / 群聊 / 标签 / 订阅号 / 服务通知）+
- * 企业联系人分组 + 星标朋友分组 + 字母分组（wxContactIndex 演示数据）；
- * 右侧 WxAlphaIndexRail 点击给 Toast 反馈；行点击保留原有跳转（PROFILE / NEWFRIENDS / OFFICIAL）。
+ * 真实好友从 CoreRepository 读取；未实现的入口明确 toast，不渲染演示联系人。
  */
 @Composable
 fun ContactsPage(nav: WxNav) {
+    val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
-    val starContact = remember {
-        wxContactIndex.flatMap { it.second }.firstOrNull { it.star }
+
+    var contacts by remember { mutableStateOf<List<Pair<FfiFriend, FfiProfile?>>?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableStateOf(0) }
+
+    LaunchedEffect(repo, refreshKey) {
+        val r = repo ?: return@LaunchedEffect
+        loadError = null
+        runCatching {
+            r.friends().map { friend ->
+                val profile = try {
+                    r.profile(friend.friendId)
+                } catch (_: Throwable) {
+                    // 资料读失败不伪造姓名；至少保留 friend_id 与备注，单独标记。
+                    null
+                }
+                friend to profile
+            }
+        }.onSuccess { contacts = it }
+            .onFailure { loadError = it.message ?: it.toString() }
     }
 
     WxScreen {
@@ -1147,90 +1168,85 @@ fun ContactsPage(nav: WxNav) {
             },
         )
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(Modifier.fillMaxSize()) {
-                // 功能块：6 行 33dp 彩色方块 + 17sp 文案；PNG 实测无 chevron，右侧仅字母索引条；分割线与文案左缘对齐（54dp）。
-                item {
-                    Column(Modifier.fillMaxWidth().background(WxColor.card)) {
-                        ContactFunctionRow("新的朋友", WxIcons.Contacts.NewFriend, WxColor.orange) {
-                            nav.push(WxPage.NEWFRIENDS)
-                        }
-                        WxDivider(insetStart = 54.dp)
-                        ContactFunctionRow("仅聊天的朋友", WxIcons.Contacts.ChatOnlyFriend, WxColor.orange) {
-                            toast("仅聊天的朋友 · 演示入口")
-                        }
-                        WxDivider(insetStart = 54.dp)
-                        ContactFunctionRow("群聊", WxIcons.Contacts.GroupChat, WxColor.green) {
-                            toast("演示模式，未接入后端（CE-1）")
-                        }
-                        WxDivider(insetStart = 54.dp)
-                        ContactFunctionRow("标签", WxIcons.Contacts.Tag, WxColor.blue) {
-                            toast("演示模式，未接入后端（CE-1）")
-                        }
-                        WxDivider(insetStart = 54.dp)
-                        ContactFunctionRow("订阅号", WxIcons.Contacts.Subscription, WxColor.blue) {
-                            nav.push(WxPage.OFFICIAL)
-                        }
-                        WxDivider(insetStart = 54.dp)
-                        ContactFunctionRow("服务通知", WxIcons.Contacts.ServiceNotify, WxColor.blueNotify) {
-                            toast("服务通知 · 演示入口")
+        when {
+            repo == null -> WxEmpty(
+                title = "核心未就绪",
+                desc = "没有打开本地核心，通讯录不显示任何演示联系人。",
+            )
+            loadError != null -> Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                WxEmpty(title = "通讯录加载失败", desc = loadError)
+                WxButtons.WxGreenButton(
+                    text = "重试",
+                    onClick = { refreshKey += 1 },
+                    modifier = Modifier.padding(horizontal = 32.dp).fillMaxWidth(),
+                )
+            }
+            contacts == null -> Box(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = WxColor.green)
+            }
+            else -> {
+                val all = contacts.orEmpty()
+                val starred = all.filter { it.first.starred }
+                val regular = all.filterNot { it.first.starred }
+                LazyColumn(Modifier.weight(1f).fillMaxSize()) {
+                    item {
+                        Column(Modifier.fillMaxWidth().background(WxColor.card)) {
+                            ContactFunctionRow("新的朋友", WxIcons.Contacts.NewFriend, WxColor.orange) {
+                                nav.push(WxPage.NEWFRIENDS)
+                            }
+                            WxDivider(insetStart = 54.dp)
+                            ContactFunctionRow("仅聊天的朋友", WxIcons.Contacts.ChatOnlyFriend, WxColor.orange) {
+                                toast("未实现：服务端没有仅聊天好友投影")
+                            }
+                            WxDivider(insetStart = 54.dp)
+                            ContactFunctionRow("群聊", WxIcons.Contacts.GroupChat, WxColor.green) {
+                                toast("未实现：群聊列表尚未接真实数据")
+                            }
+                            WxDivider(insetStart = 54.dp)
+                            ContactFunctionRow("标签", WxIcons.Contacts.Tag, WxColor.blue) {
+                                toast("未实现：联系人标签写接口未接")
+                            }
+                            WxDivider(insetStart = 54.dp)
+                            ContactFunctionRow("订阅号", WxIcons.Contacts.Subscription, WxColor.blue) {
+                                toast("未实现：公众号域服务端没有路由")
+                            }
+                            WxDivider(insetStart = 54.dp)
+                            ContactFunctionRow("服务通知", WxIcons.Contacts.ServiceNotify, WxColor.blueNotify) {
+                                toast("未实现：服务通知没有真实来源")
+                            }
                         }
                     }
-                }
 
-                // 企业联系人
-                item { WxButtons.WxSectionBandV3("我的企业及企业联系人") }
-                item {
-                    WxCell(
-                        label = "企业联系人",
-                        icon = { WxIconSquare(WxIcons.Contacts.Enterprise, WxColor.blue, size = 36.5.dp) },
-                        showChevron = false,
-                        border = false,
-                        onClick = { toast("企业联系人 · 演示入口") },
-                    )
-                }
-
-                // 星标朋友
-                item { WxButtons.WxSectionBandV3("星标朋友") }
-                item {
-                    WxCell(
-                        label = starContact?.name ?: "星标联系人",
-                        icon = { WxAvatar(size = WxDimen.avatar, radius = WxDimen.radiusSm) },
-                        titleStyle = WxType.chatName,
-                        showChevron = false,
-                        border = false,
-                        onClick = {
-                            val p = starContact
-                            if (p != null) nav.push(WxPage.PROFILE, p.id) else toast("星标联系人 · 演示入口")
-                        },
-                    )
-                }
-
-                // 字母分组（A 带 27dp，其余字母带同规格）
-                wxContactIndex.forEach { (letter, people) ->
-                    item(key = "band-$letter") {
-                        WxButtons.WxSectionBandV3(letter, height = 27.dp)
+                    if (all.isEmpty()) {
+                        item {
+                            WxEmpty(
+                                title = "还没有好友",
+                                desc = "点右上角 + 输入对方用户 ID 发起好友申请。",
+                            )
+                        }
                     }
-                    items(people, key = { "contact-${it.id}" }) { p ->
-                        WxCell(
-                            label = p.name,
-                            icon = { WxAvatar(size = WxDimen.avatar, radius = WxDimen.radiusSm) },
-                            showChevron = false,
-                            border = false,
-                            onClick = { nav.push(WxPage.PROFILE, p.id) },
-                        )
-                        WxDivider(insetStart = 68.dp)
+
+                    if (starred.isNotEmpty()) {
+                        item { WxButtons.WxSectionBandV3("星标朋友") }
+                        items(starred, key = { "star-${it.first.friendId}" }) { row ->
+                            ContactRow(row = row, onClick = { nav.push(WxPage.PROFILE, row.first.friendId) })
+                        }
+                    }
+
+                    if (regular.isNotEmpty()) {
+                        item { WxButtons.WxSectionBandV3("全部好友") }
+                        items(regular, key = { "contact-${it.first.friendId}" }) { row ->
+                            ContactRow(row = row, onClick = { nav.push(WxPage.PROFILE, row.first.friendId) })
+                        }
                     }
                 }
             }
-
-            // 右侧字母索引：↑ ☆ A–Z，10sp ink3，右 6dp；点击 Toast 反馈。
-            WxBrandIcons.WxAlphaIndexRail(
-                onLetter = { letter -> toast("索引：$letter") },
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 6.dp),
-            )
         }
 
         WxTabBar(
@@ -1239,6 +1255,26 @@ fun ContactsPage(nav: WxNav) {
             discoverDot = false,
         )
     }
+}
+
+@Composable
+private fun ContactRow(
+    row: Pair<FfiFriend, FfiProfile?>,
+    onClick: () -> Unit,
+) {
+    val (friend, profile) = row
+    val displayName = profile?.name?.takeIf { it.isNotBlank() }
+        ?: friend.remark.takeIf { it.isNotBlank() }
+        ?: friend.friendId
+    WxCell(
+        label = displayName,
+        sublabel = if (profile == null) "资料读取失败 · ${friend.friendId}" else null,
+        icon = { WxAvatar(size = WxDimen.avatar, radius = WxDimen.radiusSm) },
+        showChevron = false,
+        border = false,
+        onClick = onClick,
+    )
+    WxDivider(insetStart = 68.dp)
 }
 
 /** 02 功能行：33dp 彩色圆角方块 + 白色字形 + 17sp 文案；PNG 实测无 chevron。 */
@@ -1264,13 +1300,28 @@ private fun ContactFunctionRow(
 /* ================================================================== 好友资料 */
 
 /**
- * 好友资料（PROFILE，PARTIAL：EE/CE/DE 缺，SE 读端点 /api/profile 未进 cmd catalog）。
- * 演示数据只读；发消息/通话为导航跳转；备注、权限等写操作禁用并提示。
+ * 好友资料（PROFILE）：真实 `GET /api/profile/{id}`。
+ *
+ * 服务端公开投影只有 user_id/name/avatar；签名仅本人可见。因此这里不显示
+ * 性别/地区/手机号/共同群/动态照片等没有服务端字段的内容，避免用 UI 占位
+ * 冒充资料。头像加载器尚未接入，头像仍是中性占位块。
  */
 @Composable
 fun ProfilePage(nav: WxNav, id: String?) {
+    val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
-    val person = wxPerson(id)
+    var profile by remember { mutableStateOf<FfiProfile?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableStateOf(0) }
+
+    LaunchedEffect(repo, id, refreshKey) {
+        val r = repo ?: return@LaunchedEffect
+        val uid = id?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        error = null
+        runCatching { r.profile(uid) }
+            .onSuccess { profile = it }
+            .onFailure { error = it.message ?: it.toString() }
+    }
 
     WxScreen {
         WxHomeTopBar(
@@ -1284,143 +1335,116 @@ fun ProfilePage(nav: WxNav, id: String?) {
             },
             actions = {
                 WxButtons.WxNavIconButton(
-                    onClick = { toast("演示模式，未接入后端") },
+                    onClick = { toast("未实现：联系人更多操作") },
                     icon = WxIcons.Nav.More,
                     contentDescription = "更多",
                 )
             },
         )
 
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
-        ) {
-            item {
-                Column(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(WxColor.card)
-                        .padding(16.dp),
+        when {
+            repo == null -> WxEmpty(title = "核心未就绪", desc = "没有打开本地核心，不显示演示资料。")
+            id.isNullOrBlank() -> WxEmpty(title = "联系人不存在", desc = "没有传入 user_id。")
+            error != null -> Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                WxEmpty(title = "资料加载失败", desc = error)
+                WxButtons.WxGreenButton(
+                    text = "重试",
+                    onClick = { refreshKey += 1 },
+                    modifier = Modifier.padding(horizontal = 32.dp).fillMaxWidth(),
+                )
+            }
+            profile == null -> Box(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = WxColor.green)
+            }
+            else -> {
+                val p = profile!!
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        WxAvatar(person.name, size = 57.dp, radius = 8.dp, online = person.online)
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(person.name, style = WxType.bigTitle)
-                            Text(
-                                "${WxBrand.accountLabel}：${person.id}",
-                                style = WxType.idText,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                            if (person.region.isNotBlank()) {
-                                Text(
-                                    "地区：${person.region}",
-                                    style = WxType.bodySm.copy(color = WxColor.ink2),
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
+                    item {
+                        Column(
+                            Modifier
+                                .padding(horizontal = 8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WxColor.card)
+                                .padding(16.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                WxAvatar(p.name, size = 57.dp, radius = 8.dp)
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        p.name.takeIf { it.isNotBlank() } ?: p.userId,
+                                        style = WxType.bigTitle,
+                                    )
+                                    Text(
+                                        "用户 ID：${p.userId}",
+                                        style = WxType.idText,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                    if (p.signature.isNotBlank()) {
+                                        Text(
+                                            p.signature,
+                                            style = WxType.bodySm.copy(color = WxColor.ink2),
+                                            modifier = Modifier.padding(top = 6.dp),
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    WxButtons.WxGreenButton(
-                        text = "发消息",
-                        onClick = { nav.push(WxPage.CHAT, person.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 44.dp,
-                        radius = 8.dp,
-                    )
-                }
-            }
-
-            item { Spacer(Modifier.height(8.dp)) }
-
-            item {
-                Column(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(WxColor.card),
-                ) {
-                    WxCell(
-                        label = "备注和标签",
-                        sublabel = person.note.ifBlank { "未设置" },
-                        showChevron = false,
-                        onClick = { toast("演示模式，未接入后端（CE-1）") },
-                    )
-                    WxCell(
-                        label = "朋友权限",
-                        sublabel = "聊天、动态",
-                        showChevron = false,
-                        onClick = { toast("演示模式，未接入后端（CE-1）") },
-                    )
-                    WxCell(
-                        label = "标签",
-                        sublabel = "朋友、设计",
-                        showChevron = false,
-                        onClick = { toast("演示模式，未接入后端（CE-1）") },
-                    )
-                }
-            }
-
-            item { Spacer(Modifier.height(8.dp)) }
-
-            item {
-                Column(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(WxColor.card)
-                        .padding(14.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("动态", style = WxType.rowTitleSm, modifier = Modifier.weight(1f))
-                        Text(
-                            "全部 24 张",
-                            style = WxType.caption.copy(color = WxColor.link),
-                            modifier = Modifier.clickable { toast("演示模式，未接入后端") },
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth()) {
-                        repeat(3) { i ->
-                            WxPhoto(
-                                seed = person.id.hashCode() + i * 7,
-                                modifier = Modifier.weight(1f).height(84.dp)
-                                    .padding(end = if (i < 2) 6.dp else 0.dp),
-                                corner = 6.dp,
+                            Spacer(Modifier.height(12.dp))
+                            WxButtons.WxGreenButton(
+                                text = "发消息",
+                                onClick = {
+                                    val conv = repo?.directConvId(p.userId)
+                                    if (conv.isNullOrBlank()) {
+                                        toast("无法建立会话：核心未就绪")
+                                    } else {
+                                        nav.push(WxPage.CHAT, conv)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 44.dp,
+                                radius = 8.dp,
                             )
                         }
                     }
-                }
-            }
 
-            item { Spacer(Modifier.height(8.dp)) }
+                    item { Spacer(Modifier.height(8.dp)) }
 
-            item {
-                Column(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(WxColor.card),
-                ) {
-                    WxCell(
-                        label = "来源",
-                        sublabel = "通过群聊添加（演示）",
-                        showChevron = false,
-                        onClick = { toast("演示模式，未接入后端（CE-1）") },
-                    )
-                    WxCell(
-                        label = "共同群聊",
-                        sublabel = "3 个（演示）",
-                        showChevron = false,
-                        onClick = { toast("演示模式，未接入后端（CE-1）") },
-                    )
-                    WxCell(
-                        label = "音视频通话",
-                        showChevron = false,
-                        onClick = { nav.push(WxPage.CALL) },
-                    )
+                    item {
+                        Column(
+                            Modifier
+                                .padding(horizontal = 8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WxColor.card),
+                        ) {
+                            WxCell(
+                                label = "备注和标签",
+                                sublabel = "未实现：备注写接口未接",
+                                showChevron = false,
+                                onClick = { toast("未实现：备注写接口未接") },
+                            )
+                            WxCell(
+                                label = "朋友权限",
+                                sublabel = "未实现：权限接口未接",
+                                showChevron = false,
+                                onClick = { toast("未实现：权限接口未接") },
+                            )
+                            WxCell(
+                                label = "音视频通话",
+                                sublabel = "未实现：通话媒体面未接",
+                                showChevron = false,
+                                onClick = { toast("未实现：通话媒体面未接") },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1430,19 +1454,114 @@ fun ProfilePage(nav: WxNav, id: String?) {
 /* ================================================================== 新的朋友 */
 
 /**
- * 新的朋友（NEWFRIENDS，PARTIAL(CE-1)）。
- * friend.requests.* 未在 CoreRepository 封装；接受按钮只改本地 state 并 toast，
- * 绝不写“已通过验证/已发送申请成功”。
+ * 新的朋友（NEWFRIENDS）。
+ *
+ * 真实数据：`friend.requests.incoming/outgoing` + `friend.request.accept/decline/create`。
+ * 服务端没有“按 WxLike 号/手机号搜人”的公开路由，所以添加朋友只接受对方 user_id；
+ * 输入登录名不会在前端猜成 id，也不会伪造“已发送”。
  */
 @Composable
 fun NewFriendsPage(nav: WxNav) {
+    val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
-    val accepted = remember { mutableStateMapOf<String, Boolean>() }
+    val scope = rememberCoroutineScope()
+
+    var incoming by remember { mutableStateOf<List<Pair<FfiFriendRequest, FfiProfile?>>?>(null) }
+    var outgoing by remember { mutableStateOf<List<Pair<FfiFriendRequest, FfiProfile?>>?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableStateOf(0) }
+    var myId by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
-    val visible = wxFriendRequests.filter {
-        query.isBlank() ||
-            it.name.contains(query.trim(), ignoreCase = true) ||
-            it.source.contains(query.trim(), ignoreCase = true)
+
+    var showAdd by remember { mutableStateOf(false) }
+    var targetId by remember { mutableStateOf("") }
+    var requestMessage by remember { mutableStateOf("") }
+    var addError by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var actingId by remember { mutableStateOf<String?>(null) }
+
+    suspend fun loadProfile(uid: String): FfiProfile? = try {
+        repo?.profile(uid)
+    } catch (_: Throwable) {
+        null
+    }
+
+    LaunchedEffect(repo, refreshKey) {
+        val r = repo ?: return@LaunchedEffect
+        loadError = null
+        runCatching {
+            myId = r.session().userId
+            val inc = r.friendRequestsIncoming().map { it to loadProfile(it.fromUid) }
+            val out = r.friendRequestsOutgoing().map { it to loadProfile(it.toUid) }
+            inc to out
+        }.onSuccess { (inc, out) ->
+            incoming = inc
+            outgoing = out
+        }.onFailure { loadError = it.message ?: it.toString() }
+    }
+
+    fun refresh() { refreshKey += 1 }
+
+    fun accept(req: FfiFriendRequest) {
+        val r = repo ?: return
+        if (actingId != null) return
+        actingId = req.id
+        scope.launch {
+            runCatching { r.acceptFriendRequest(req.id) }
+                .onSuccess {
+                    toast("已添加好友")
+                    refresh()
+                }
+                .onFailure { toast("接受失败：${it.message ?: it}") }
+            actingId = null
+        }
+    }
+
+    fun decline(req: FfiFriendRequest) {
+        val r = repo ?: return
+        if (actingId != null) return
+        actingId = req.id
+        scope.launch {
+            runCatching { r.declineFriendRequest(req.id) }
+                .onSuccess {
+                    toast("已拒绝")
+                    refresh()
+                }
+                .onFailure { toast("拒绝失败：${it.message ?: it}") }
+            actingId = null
+        }
+    }
+
+    fun submitRequest() {
+        val r = repo ?: return
+        val uid = targetId.trim()
+        if (uid.isEmpty()) {
+            addError = "请输入对方 user_id"
+            return
+        }
+        if (adding) return
+        adding = true
+        addError = null
+        scope.launch {
+            runCatching { r.createFriendRequest(uid, requestMessage.trim()) }
+                .onSuccess {
+                    showAdd = false
+                    targetId = ""
+                    requestMessage = ""
+                    toast("好友申请已发送")
+                    refresh()
+                }
+                .onFailure { addError = "发送失败：${it.message ?: it}" }
+            adding = false
+        }
+    }
+
+    fun matches(req: FfiFriendRequest, profile: FfiProfile?): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        return req.fromUid.contains(q, true) ||
+            req.toUid.contains(q, true) ||
+            (profile?.name?.contains(q, true) == true)
     }
 
     WxScreen {
@@ -1457,111 +1576,172 @@ fun NewFriendsPage(nav: WxNav) {
             },
             actions = {
                 WxButtons.WxNavIconButton(
-                    onClick = { toast("演示模式，未接入后端（CE-1）") },
+                    onClick = { showAdd = true },
                     icon = WxIcons.Nav.PlusCircle,
                     contentDescription = "添加朋友",
                 )
             },
         )
 
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
-        ) {
-            item {
-                WxButtons.WxSearchFieldV3(
-                    value = query,
-                    onValueChange = { query = it },
-                    hint = "搜索 WxLike 号 / 手机号",
-                    height = 32.dp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        when {
+            repo == null -> WxEmpty(
+                title = "核心未就绪",
+                desc = "没有打开本地核心，新的朋友不显示任何演示申请。",
+            )
+            loadError != null -> Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                WxEmpty(title = "好友申请加载失败", desc = loadError)
+                WxButtons.WxGreenButton(
+                    text = "重试",
+                    onClick = { refresh() },
+                    modifier = Modifier.padding(horizontal = 32.dp).fillMaxWidth(),
                 )
             }
-
-            item {
-                Column(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(WxColor.card),
-                ) {
-                    WxCell(
-                        label = "添加朋友",
-                        sublabel = "搜索 WxLike 号、手机号",
-                        icon = { WxIconSquare(WxIcons.Contacts.NewFriend, WxColor.green, 33.dp) },
-                        showChevron = false,
-                        onClick = { toast("演示模式，未接入后端（CE-1）") },
-                    )
-                }
+            incoming == null || outgoing == null -> Box(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = WxColor.green)
             }
-
-            item { Spacer(Modifier.height(8.dp)) }
-
-            item { WxButtons.WxSectionBandV3(text = "新的朋友 · ${visible.size}") }
-
-            item {
-                Column(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(WxColor.card),
+            else -> {
+                val inc = incoming.orEmpty().filter { matches(it.first, it.second) }
+                val out = outgoing.orEmpty().filter { matches(it.first, it.second) }
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
                 ) {
-                    visible.forEach { req ->
-                        val isAccepted = accepted[req.id] ?: (req.state == "已添加")
-                        WxCell(
-                            label = req.name,
-                            sublabel = req.source,
-                            icon = { WxAvatar(req.name, size = 33.dp, radius = 8.dp) },
-                            showChevron = false,
-                            onClick = {
-                                if (!isAccepted) {
-                                    accepted[req.id] = true
-                                    toast("演示模式，未接入后端")
-                                }
-                            },
-                            trailing = {
-                                if (isAccepted) {
-                                    WxButtons.WxAddButton(onClick = {}, text = "已添加", enabled = false)
-                                } else {
-                                    WxButtons.WxAddButton(
-                                        onClick = {
-                                            accepted[req.id] = true
-                                            toast("演示模式，未接入后端")
-                                        },
-                                        text = "接受",
-                                    )
-                                }
-                            },
+                    item {
+                        WxButtons.WxSearchFieldV3(
+                            value = query,
+                            onValueChange = { query = it },
+                            hint = "搜索姓名 / 用户 ID",
+                            height = 32.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                    item {
+                        Column(
+                            Modifier
+                                .padding(horizontal = 8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WxColor.card),
+                        ) {
+                            WxCell(
+                                label = "添加朋友",
+                                sublabel = "输入对方 user_id 发起申请",
+                                icon = { WxIconSquare(WxIcons.Contacts.NewFriend, WxColor.green, 33.dp) },
+                                showChevron = false,
+                                onClick = { showAdd = true },
+                            )
+                        }
+                    }
+
+                    item { Spacer(Modifier.height(8.dp)) }
+                    item { WxButtons.WxSectionBandV3(text = "收到的申请 · ${inc.size}") }
+                    if (inc.isEmpty()) {
+                        item {
+                            WxEmpty(title = "没有待处理申请", desc = "对方发起申请后会出现在这里。")
+                        }
+                    } else {
+                        items(inc, key = { "in-${it.first.id}" }) { row ->
+                            val (req, profile) = row
+                            val name = profile?.name?.takeIf { it.isNotBlank() } ?: req.fromUid
+                            WxCell(
+                                label = name,
+                                sublabel = req.message.ifBlank { "请求添加你为好友" },
+                                icon = { WxAvatar(name, size = 33.dp, radius = 8.dp) },
+                                showChevron = false,
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        WxButtons.WxAddButton(
+                                            onClick = { decline(req) },
+                                            text = "拒绝",
+                                            enabled = actingId == null,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        WxButtons.WxAddButton(
+                                            onClick = { accept(req) },
+                                            text = if (actingId == req.id) "处理中" else "接受",
+                                            enabled = actingId == null,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    item { Spacer(Modifier.height(8.dp)) }
+                    item { WxButtons.WxSectionBandV3(text = "我发出的申请 · ${out.size}") }
+                    if (out.isEmpty()) {
+                        item {
+                            WxEmpty(title = "还没有发出申请", desc = "点“添加朋友”输入对方 user_id。")
+                        }
+                    } else {
+                        items(out, key = { "out-${it.first.id}" }) { row ->
+                            val (req, profile) = row
+                            val name = profile?.name?.takeIf { it.isNotBlank() } ?: req.toUid
+                            WxCell(
+                                label = name,
+                                sublabel = when (req.status) {
+                                    "pending" -> "等待对方通过"
+                                    "accepted" -> "已通过"
+                                    "declined" -> "已拒绝"
+                                    else -> req.status
+                                },
+                                icon = { WxAvatar(name, size = 33.dp, radius = 8.dp) },
+                                showChevron = false,
+                            )
+                        }
+                    }
+
+                    item {
+                        Text(
+                            "当前账号 user_id：$myId",
+                            style = WxType.caption,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         )
                     }
                 }
             }
+        }
 
-            item {
-                Text(
-                    "当对方通过你的朋友验证后，即可开始聊天。",
-                    style = WxType.caption,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        WxSheet(visible = showAdd, onDismiss = { if (!adding) showAdd = false }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Text("添加朋友", style = WxType.bigTitle)
+                Spacer(Modifier.height(12.dp))
+                WxButtons.WxSearchFieldV3(
+                    value = targetId,
+                    onValueChange = { targetId = it.trim() },
+                    hint = "对方 user_id（16 位十六进制）",
+                    height = 42.dp,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            }
-
-            item { Spacer(Modifier.height(8.dp)) }
-
-            item {
-                Column(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(WxColor.card),
-                ) {
-                    WxCell(
-                        label = "我的 WxLike 号",
-                        sublabel = WxMe.account,
-                        icon = { WxIconSquare(WxIcons.Me.QrCode, WxColor.green, 33.dp) },
-                        showChevron = false,
-                        onClick = { nav.push(WxPage.MYCODE) },
+                Spacer(Modifier.height(10.dp))
+                WxButtons.WxSearchFieldV3(
+                    value = requestMessage,
+                    onValueChange = { requestMessage = it },
+                    hint = "验证消息（可选）",
+                    height = 42.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (addError != null) {
+                    Text(
+                        addError.orEmpty(),
+                        style = WxType.caption.copy(color = WxColor.red),
+                        modifier = Modifier.padding(top = 8.dp),
                     )
                 }
+                Spacer(Modifier.height(14.dp))
+                WxButtons.WxGreenButton(
+                    text = if (adding) "发送中…" else "发送申请",
+                    onClick = { submitRequest() },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !adding,
+                )
+                Spacer(Modifier.height(8.dp))
+                WxCell(label = "取消", showChevron = false, onClick = { if (!adding) showAdd = false })
             }
         }
     }

@@ -318,3 +318,38 @@ pub struct FfiQrExchangeResult {
     pub sid: String,
     pub raw_json: String,
 }
+
+// ---------------------------------------------------------------- 好友 / 资料（P0 真实数据）
+
+/// 通讯录一行。服务端 `FriendRow` 只给关系元数据；展示名由 UI 再查
+/// `profile(user_id)`，这里不把 `friend_id` 冒充昵称。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiFriend {
+    pub friend_id: String,
+    pub remark: String,
+    pub source: String,
+    pub starred: bool,
+    pub tags: Vec<String>,
+    pub friend_group: String,
+    pub created_at: i64,
+}
+
+/// 好友申请一行。`status` 原样透传服务端 `pending/accepted/declined`。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiFriendRequest {
+    pub id: String,
+    pub from_uid: String,
+    pub to_uid: String,
+    pub message: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+/// 资料投影。`signature` 只在本人资料里出现；他人资料由服务端省略。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiProfile {
+    pub user_id: String,
+    pub name: String,
+    pub avatar: String,
+    pub signature: String,
+}

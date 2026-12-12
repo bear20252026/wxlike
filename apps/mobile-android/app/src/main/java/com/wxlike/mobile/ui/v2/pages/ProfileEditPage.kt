@@ -6,154 +6,233 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
+import com.wxlike.mobile.ui.v2.WxType
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
-import com.wxlike.mobile.ui.v2.components.WxIconsV4
+import com.wxlike.mobile.ui.v2.components.WxButtons
+import com.wxlike.mobile.ui.v2.components.WxEmpty
 import com.wxlike.mobile.ui.v2.components.WxNavBar
 import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxSettingsGroup
 import com.wxlike.mobile.ui.v2.components.WxSettingsRow
+import com.wxlike.mobile.ui.v2.components.WxSheet
+import kotlinx.coroutines.launch
+import uniffi.wxlike_ffi.FfiProfile
 
 /**
- * v4 个人资料（设计稿 16-个人资料.png，400×890dp 画布，dp=px/3）。
+ * 个人资料（PROFILE_EDIT）。
  *
- * 稿面实测（measure_v4.py）：
- * - 首组白卡顶 y94.7dp（紧贴导航栏，gapTop=0）；行高 55.6→56dp；组间 8dp。
- * - 组一 9 行：头像 / 名字(Bear) / 性别(男) / 地区(爱沙尼亚) / 手机号(159******25) /
- *   WxLike 号(wxlike_ 前缀，品牌中性化) / 我的二维码(QR 22dp) / 拍一拍 / 签名(未填写)。
- * - 组二：来电铃声(背景声音)；组三：我的地址 / 我的发票抬头。
- * - 组四：稿面末行文字被裁切仅露一个「豆」字，按语义补中性行「更多资料」（稿面不可见、语义补）。
- * - 头像尾槽 32×32dp、圆角 6dp 中性灰块；右侧值 17sp #999999，chevron 8×14dp。
- *
- * 交互：头像行 / 名字行 toast「演示模式」（不弹系统选图）；其余行同样仅 toast，不伪造成功。
+ * 真实数据只来自 `GET /api/me`，可写字段只有服务端支持的 name / avatar / signature。
+ * 性别、地区、手机号没有服务端字段，页面不再展示；头像上传没有真正的媒体上传
+ * 入口，仍保持中性占位并明确提示。保存失败原样显示错误，不做假成功。
  */
 @Composable
 fun ProfileEditPage(nav: WxNav) {
+    val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
+    val scope = rememberCoroutineScope()
+
+    var profile by remember { mutableStateOf<FfiProfile?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableStateOf(0) }
+
+    var editName by remember { mutableStateOf(false) }
+    var editSignature by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(repo, refreshKey) {
+        val r = repo ?: return@LaunchedEffect
+        loadError = null
+        runCatching { r.me() }
+            .onSuccess { profile = it }
+            .onFailure { loadError = it.message ?: it.toString() }
+    }
+
+    fun openEditor(name: Boolean) {
+        val p = profile ?: return
+        draft = if (name) p.name else p.signature
+        saveError = null
+        if (name) editName = true else editSignature = true
+    }
+
+    fun save(name: Boolean) {
+        val r = repo ?: return
+        if (saving) return
+        saving = true
+        saveError = null
+        scope.launch {
+            runCatching {
+                if (name) r.updateProfile(name = draft.trim()) else r.updateProfile(signature = draft)
+            }.onSuccess {
+                profile = it
+                editName = false
+                editSignature = false
+                toast("已保存")
+            }.onFailure {
+                saveError = it.message ?: it.toString()
+            }
+            saving = false
+        }
+    }
 
     WxScreen(bg = WxColor.pageBg) {
         WxNavBar("个人资料", onBack = { nav.pop() })
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+        when {
+            repo == null -> WxEmpty(title = "核心未就绪", desc = "没有打开本地核心，不显示演示资料。")
+            loadError != null -> Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                WxEmpty(title = "资料加载失败", desc = loadError)
+                WxButtons.WxGreenButton(
+                    text = "重试",
+                    onClick = { refreshKey += 1 },
+                    modifier = Modifier.padding(horizontal = 32.dp).fillMaxWidth(),
+                )
+            }
+            profile == null -> Box(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = WxColor.green)
+            }
+            else -> {
+                val p = profile!!
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    WxSettingsGroup(gapTop = 0.dp) {
+                        WxSettingsRow(
+                            label = "头像",
+                            onClick = { toast("未实现：头像上传/加载器未接") },
+                            trailing = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(WxColor.placeholder),
+                                )
+                            },
+                        )
+                        WxSettingsRow(
+                            label = "名字",
+                            value = p.name.ifBlank { "未设置" },
+                            onClick = { openEditor(name = true) },
+                        )
+                        WxSettingsRow(
+                            label = "用户 ID",
+                            value = p.userId,
+                            onClick = { toast("用户 ID 不可修改") },
+                        )
+                        WxSettingsRow(
+                            label = "签名",
+                            value = p.signature.ifBlank { "未填写" },
+                            onClick = { openEditor(name = false) },
+                        )
+                        WxSettingsRow(
+                            label = "性别",
+                            value = "服务端未提供",
+                            onClick = { toast("未实现：服务端 profile 没有性别字段") },
+                        )
+                        WxSettingsRow(
+                            label = "地区",
+                            value = "服务端未提供",
+                            onClick = { toast("未实现：服务端 profile 没有地区字段") },
+                        )
+                        WxSettingsRow(
+                            label = "手机号",
+                            value = "服务端未提供",
+                            onClick = { toast("未实现：服务端 profile 没有手机号字段") },
+                            showDivider = false,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    WxSettingsGroup {
+                        WxSettingsRow(
+                            label = "我的二维码",
+                            value = "未实现",
+                            onClick = { toast("未实现：个人名片二维码") },
+                        )
+                        WxSettingsRow(
+                            label = "来电铃声",
+                            value = "未实现",
+                            onClick = { toast("未实现：铃声设置") },
+                        )
+                        WxSettingsRow(
+                            label = "我的地址",
+                            value = "未实现",
+                            onClick = { toast("未实现：地址簿") },
+                            showDivider = false,
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+
+        WxSheet(
+            visible = editName || editSignature,
+            onDismiss = { if (!saving) { editName = false; editSignature = false } },
         ) {
-            // 组一：头像 / 名字 / 性别 / 地区 / 手机号 / WxLike 号 / 我的二维码 / 拍一拍 / 签名
-            WxSettingsGroup(gapTop = 0.dp) {
-                WxSettingsRow(
-                    label = "头像",
-                    onClick = { toast("演示模式") },
-                    trailing = {
-                        // 稿面头像右侧 32dp、圆角 6dp 中性占位块（不加载真实图片）
-                        Box(
-                            modifier = Modifier
-                                .size(PROFILE_AVATAR_SIZE)
-                                .clip(RoundedCornerShape(PROFILE_AVATAR_RADIUS))
-                                .background(WxColor.placeholder),
-                        )
-                    },
+            val isName = editName
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Text(if (isName) "修改名字" else "修改签名", style = WxType.bigTitle)
+                Spacer(Modifier.height(12.dp))
+                WxButtons.WxSearchFieldV3(
+                    value = draft,
+                    onValueChange = { draft = if (isName) it.take(32) else it.take(120) },
+                    hint = if (isName) "名字" else "签名",
+                    height = 44.dp,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                WxSettingsRow(
-                    label = "名字",
-                    value = "Bear",
-                    onClick = { toast("演示模式") },
+                if (saveError != null) {
+                    Text(
+                        saveError.orEmpty(),
+                        style = WxType.caption.copy(color = WxColor.red),
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                WxButtons.WxGreenButton(
+                    text = if (saving) "保存中…" else "保存",
+                    onClick = { save(isName) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !saving,
                 )
-                WxSettingsRow(
-                    label = "性别",
-                    value = "男",
-                    onClick = { toast("演示模式") },
-                )
-                WxSettingsRow(
-                    label = "地区",
-                    value = "爱沙尼亚",
-                    onClick = { toast("演示模式") },
-                )
-                WxSettingsRow(
-                    label = "手机号",
-                    value = "159******25",
-                    onClick = { toast("演示模式") },
-                )
-                WxSettingsRow(
-                    label = "WxLike 号",
-                    value = "wxlike_bear",
-                    onClick = { toast("演示模式") },
-                )
-                WxSettingsRow(
-                    label = "我的二维码",
-                    onClick = { toast("演示模式") },
-                    trailing = {
-                        Icon(
-                            imageVector = WxIconsV4.Nav.QrCode,
-                            contentDescription = null,
-                            tint = WxColor.value,
-                            modifier = Modifier.size(PROFILE_QR_ICON_SIZE),
-                        )
-                    },
-                )
-                WxSettingsRow(
-                    label = "拍一拍",
-                    onClick = { toast("演示模式") },
-                )
-                WxSettingsRow(
-                    label = "签名",
-                    value = "未填写",
-                    onClick = { toast("演示模式") },
-                    showDivider = false,
-                )
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.material3.TextButton(
+                    onClick = { if (!saving) { editName = false; editSignature = false } },
+                ) { Text("取消") }
             }
-
-            // 组二：来电铃声（稿面 606.7–662.3dp，独立成组）
-            WxSettingsGroup {
-                WxSettingsRow(
-                    label = "来电铃声",
-                    value = "背景声音",
-                    onClick = { toast("演示模式") },
-                    showDivider = false,
-                )
-            }
-
-            // 组三：我的地址 / 我的发票抬头（稿面 670.7–782.3dp）
-            WxSettingsGroup {
-                WxSettingsRow(
-                    label = "我的地址",
-                    onClick = { toast("演示模式") },
-                )
-                WxSettingsRow(
-                    label = "我的发票抬头",
-                    onClick = { toast("演示模式") },
-                    showDivider = false,
-                )
-            }
-
-            // 组四：稿面该行文字被裁切仅露一个「豆」字（y790.7–846.3dp），
-            // 按语义补中性行「更多资料」；登记为「稿面不可见、语义补」。
-            WxSettingsGroup {
-                WxSettingsRow(
-                    label = "更多资料",
-                    onClick = { toast("演示模式") },
-                    showDivider = false,
-                )
-            }
-
-            Spacer(Modifier.height(PROFILE_BOTTOM_SPACE))
         }
     }
 }
-
-/* 页面私有尺寸常量（稿面实测 dp；行高/分组/字号/chevron 走 WxSettings 组件） */
-private val PROFILE_AVATAR_SIZE = 32.dp
-private val PROFILE_AVATAR_RADIUS = 6.dp
-private val PROFILE_QR_ICON_SIZE = 22.dp
-private val PROFILE_BOTTOM_SPACE = 16.dp

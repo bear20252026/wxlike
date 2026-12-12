@@ -200,6 +200,131 @@ impl WxlikeClient {
         Ok(())
     }
 
+    // ---------------------------------------------------------------- 好友 / 资料
+
+    /// 和某个 user_id 的直聊会话 id。协议算法在 `wxlike_client`，移动端不要自己拼。
+    pub fn direct_conv_id(&self, other_user_id: String) -> String {
+        wxlike_client::direct_conv_id(&self.my_id(), &other_user_id)
+    }
+
+    /// 真实通讯录。服务端只返回关系元数据；昵称/头像由调用方再查 `profile`。
+    pub fn friends(&self) -> Result<Vec<FfiFriend>, WxlikeError> {
+        let rows = self
+            .executor()
+            .run("friend.list", &json!({}))
+            .map_err(|err| classify(&err))?;
+        Ok(rows
+            .as_array()
+            .map(|items| items.iter().map(friend_from_json).collect())
+            .unwrap_or_default())
+    }
+
+    /// 待处理的好友申请（收件箱）。服务端按当前 token 的 user_id 取数。
+    pub fn friend_requests_incoming(&self) -> Result<Vec<FfiFriendRequest>, WxlikeError> {
+        let rows = self
+            .executor()
+            .run("friend.requests.incoming", &json!({}))
+            .map_err(|err| classify(&err))?;
+        Ok(rows
+            .as_array()
+            .map(|items| items.iter().map(request_from_json).collect())
+            .unwrap_or_default())
+    }
+
+    /// 我发出的申请（服务端保留 accepted/declined，便于看到结果）。
+    pub fn friend_requests_outgoing(&self) -> Result<Vec<FfiFriendRequest>, WxlikeError> {
+        let rows = self
+            .executor()
+            .run("friend.requests.outgoing", &json!({}))
+            .map_err(|err| classify(&err))?;
+        Ok(rows
+            .as_array()
+            .map(|items| items.iter().map(request_from_json).collect())
+            .unwrap_or_default())
+    }
+
+    /// 发起好友申请。`to_user_id` 必须是服务端的 user_id（16 位十六进制），
+    /// 不是登录名；服务端没有“按 WxLike 号搜人”的公开路由，客户端不得猜。
+    pub fn friend_request_create(
+        &self,
+        to_user_id: String,
+        message: String,
+    ) -> Result<FfiFriendRequest, WxlikeError> {
+        let body = if message.is_empty() {
+            json!({ "to_user_id": to_user_id })
+        } else {
+            json!({ "to_user_id": to_user_id, "message": message })
+        };
+        let row = self
+            .executor()
+            .run("friend.request.create", &body)
+            .map_err(|err| classify(&err))?;
+        Ok(request_from_json(&row))
+    }
+
+    /// 接受好友申请。只有申请接收方能成功；失败原样上抛，不伪造“已添加”。
+    pub fn friend_request_accept(&self, req_id: String) -> Result<(), WxlikeError> {
+        self.executor()
+            .run("friend.request.accept", &json!({ "req_id": req_id }))
+            .map(|_| ())
+            .map_err(|err| classify(&err))
+    }
+
+    /// 拒绝好友申请。失败原样上抛，列表不本地删除。
+    pub fn friend_request_decline(&self, req_id: String) -> Result<(), WxlikeError> {
+        self.executor()
+            .run("friend.request.decline", &json!({ "req_id": req_id }))
+            .map(|_| ())
+            .map_err(|err| classify(&err))
+    }
+
+    /// 查资料。`/api/profile/{id}` 是平台 S-01 的唯一可见性入口；
+    /// 未登录会 401，陌生用户只返回 user_id/name/avatar，签名不回。
+    pub fn profile(&self, user_id: String) -> Result<FfiProfile, WxlikeError> {
+        let reply = self
+            .http()
+            .expect_json("GET", &format!("/api/profile/{user_id}"), None)
+            .map_err(|err| classify(&err))?;
+        Ok(profile_from_json(&reply))
+    }
+
+    /// 我的资料（`GET /api/me`，含签名）。
+    pub fn me(&self) -> Result<FfiProfile, WxlikeError> {
+        let reply = self
+            .executor()
+            .run("me.info", &json!({}))
+            .map_err(|err| classify(&err))?;
+        Ok(profile_from_json(&reply))
+    }
+
+    /// 更新自己的资料。服务端只支持 name/avatar/signature；三者都没给会被
+    /// 服务端 422 拒绝，这里也不制造“空更新成功”。
+    pub fn update_profile(
+        &self,
+        name: Option<String>,
+        avatar: Option<String>,
+        signature: Option<String>,
+    ) -> Result<FfiProfile, WxlikeError> {
+        let mut body = serde_json::Map::new();
+        if let Some(value) = name {
+            body.insert("name".into(), Value::String(value));
+        }
+        if let Some(value) = avatar {
+            body.insert("avatar".into(), Value::String(value));
+        }
+        if let Some(value) = signature {
+            body.insert("signature".into(), Value::String(value));
+        }
+        if body.is_empty() {
+            return Err(WxlikeError::invalid("profile.update 至少需要一个字段"));
+        }
+        let reply = self
+            .http()
+            .expect_json("PUT", "/api/profile", Some(&Value::Object(body)))
+            .map_err(|err| classify(&err))?;
+        Ok(profile_from_json(&reply))
+    }
+
     // ---------------------------------------------------------------- 连接
 
     /// 验证 token、确认"我是谁"、开始补发离线期间攒下的消息。
@@ -1313,5 +1438,46 @@ fn normalize_media_purpose(raw: &str) -> String {
         }
         // 未知：不伪造，交给服务端校验并返回明确错误
         other => other.to_string(),
+    }
+}
+
+
+fn friend_from_json(row: &Value) -> FfiFriend {
+    FfiFriend {
+        friend_id: row["friend_id"].as_str().unwrap_or_default().to_string(),
+        remark: row["remark"].as_str().unwrap_or_default().to_string(),
+        source: row["source"].as_str().unwrap_or_default().to_string(),
+        starred: row["starred"].as_bool().unwrap_or(false),
+        tags: row["tags"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        friend_group: row["friend_group"].as_str().unwrap_or_default().to_string(),
+        created_at: row["created_at"].as_i64().unwrap_or_default(),
+    }
+}
+
+fn request_from_json(row: &Value) -> FfiFriendRequest {
+    FfiFriendRequest {
+        id: row["id"].as_str().unwrap_or_default().to_string(),
+        from_uid: row["from_uid"].as_str().unwrap_or_default().to_string(),
+        to_uid: row["to_uid"].as_str().unwrap_or_default().to_string(),
+        message: row["message"].as_str().unwrap_or_default().to_string(),
+        status: row["status"].as_str().unwrap_or_default().to_string(),
+        created_at: row["created_at"].as_i64().unwrap_or_default(),
+    }
+}
+
+fn profile_from_json(row: &Value) -> FfiProfile {
+    FfiProfile {
+        user_id: row["user_id"].as_str().unwrap_or_default().to_string(),
+        name: row["name"].as_str().unwrap_or_default().to_string(),
+        avatar: row["avatar"].as_str().unwrap_or_default().to_string(),
+        signature: row["signature"].as_str().unwrap_or_default().to_string(),
     }
 }

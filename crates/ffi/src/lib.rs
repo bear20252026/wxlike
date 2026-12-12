@@ -38,9 +38,11 @@ pub use client::{direct_conv_id, WxlikeClient};
 pub use core_handle::{CoreHandle, EventSink};
 pub use error::{classify, WxlikeError};
 pub use types::{
-    ChatMessage, ConversationList, ConversationRow, FfiMediaBlob, FfiMediaUploadResult,
+    ChatMessage, ConversationList, ConversationRow, FfiFriend, FfiFriendRequest, FfiMediaBlob,
+    FfiMediaUploadResult,
     FfiMediaUploadSession, FfiMediaUploadStatus, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
-    FfiQrScanResult, FfiQrTicket, FfiSmsChallenge, FfiUploadPartAck, FlushReport, LiveInfo,
+    FfiProfile, FfiQrScanResult, FfiQrTicket, FfiSmsChallenge, FfiUploadPartAck, FlushReport,
+    LiveInfo,
     LiveState, MessagePage, OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo,
     UnreadState,
 };

@@ -7,7 +7,10 @@ import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
 import uniffi.wxlike_ffi.ConversationList
+import uniffi.wxlike_ffi.FfiFriend
+import uniffi.wxlike_ffi.FfiFriendRequest
 import uniffi.wxlike_ffi.FfiMediaBlob
+import uniffi.wxlike_ffi.FfiProfile
 import uniffi.wxlike_ffi.FfiQrExchangeResult
 import uniffi.wxlike_ffi.FfiQrPoll
 import uniffi.wxlike_ffi.FfiQrTicket
@@ -119,6 +122,36 @@ class CoreRepository(
 
     suspend fun mediaBlob(mediaId: String, thumb: Boolean = false): FfiMediaBlob =
         wxlike.mediaBlobGet(mediaId, thumb)
+
+    // ---------------------------------------------------------------- 好友 / 资料
+
+    fun directConvId(otherUserId: String): String = wxlike.directConvId(otherUserId)
+
+    suspend fun friends(): List<FfiFriend> = wxlike.friends()
+
+    suspend fun friendRequestsIncoming(): List<FfiFriendRequest> =
+        wxlike.friendRequestsIncoming()
+
+    suspend fun friendRequestsOutgoing(): List<FfiFriendRequest> =
+        wxlike.friendRequestsOutgoing()
+
+    /** `toUserId` 是服务端 user_id（16 位十六进制），不是登录名。失败原样抛出。 */
+    suspend fun createFriendRequest(toUserId: String, message: String = ""): FfiFriendRequest =
+        wxlike.friendRequestCreate(toUserId, message)
+
+    suspend fun acceptFriendRequest(reqId: String) = wxlike.friendRequestAccept(reqId)
+
+    suspend fun declineFriendRequest(reqId: String) = wxlike.friendRequestDecline(reqId)
+
+    suspend fun profile(userId: String): FfiProfile = wxlike.profile(userId)
+
+    suspend fun me(): FfiProfile = wxlike.me()
+
+    suspend fun updateProfile(
+        name: String? = null,
+        avatar: String? = null,
+        signature: String? = null,
+    ): FfiProfile = wxlike.updateProfile(name, avatar, signature)
 
     // ---------------------------------------------------------------- 连接
 

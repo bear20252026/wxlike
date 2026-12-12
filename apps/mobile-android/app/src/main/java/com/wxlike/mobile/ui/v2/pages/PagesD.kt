@@ -407,19 +407,10 @@ fun LoginPage(nav: WxNav) {
                 )
             }
 
-            // 演示模式次级入口
-            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "先逛逛（演示模式）",
-                    style = WxType.smallButton.copy(color = WxColor.link),
-                    modifier = Modifier.clickable { nav.reset(WxPage.CHATS) },
-                )
-            }
-
             if (repo == null) {
                 Text(
-                    "本地核心未就绪，可先进入演示界面",
-                    style = WxType.tab.copy(color = WxColor.ink4),
+                    "本地核心未就绪：无法登录。请重启应用或检查安装包。",
+                    style = WxType.tab.copy(color = WxColor.red),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
