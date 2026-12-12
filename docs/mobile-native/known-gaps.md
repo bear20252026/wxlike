@@ -118,3 +118,42 @@
 - `node scripts/mobile/verify-bindings.mjs --check-exports` RC=0：Round2 关键导出（`set_token/clear_token/open_with_secrets/outbox_*/media_upload_part/OutboxSummary`）在 Kotlin/Swift 绑定中均存在；`--self-test` 7 项断言通过。
 - `docs/ai-command-surface.md` 计数同步为 51 条命令 + 4 个元工具 = 55 个 MCP tools（补 `media.upload.part` 与 §十七清单），`ci.jobs.tests.test_docs_truth` 绿。
 - 两壳源码目录只读扫描，未被本轮修改；未 commit/push/reset。
+
+---
+
+## 附：2026-12-12 批次状态（QA 验证代理追加，HEAD `570f949`，分支 `build/prefill-server`）
+
+> 本节由 QA 验证代理在**只读仓库**前提下追加，**不修改上文历史结论**；状态只依据本轮可复跑命令、
+> 仓库文件与任务给定的 CI run。未在本机编译/真机运行的一律标 BLOCKED/PARTIAL 并写明原因，
+> 不把「代码已写」算成 REAL。本轮复跑原始输出见 `artifacts/agent-reports/qa-report.md`
+> 与 `scripts/qa/verify-all.sh`（可重复执行）。
+
+| ID | 2026-12-12 状态 | 本轮可核实证据（命令 / 文件 / run） | 与 2026-12-07 基线的差异 / 备注 |
+|---|---|---|---|
+| G1 | BLOCKED（本机工具链仍缺） | 本机无 `ANDROID_HOME`/`cargo-ndk`；`scripts/qa/verify-all.sh` S54 实测 `jniLibs` 下 `*.so` 数量为 0；CI run `48955763519` 产出 debug APK（见 G7）属 CI 侧证据，不等于本机可复现三 ABI 交叉编译 | 无本质变化；本机仍不能 `build-android-so.sh` 产出 `.so` |
+| G2 | UNTOUCHED | S53 实测 `apps/mobile-android/` 下 `gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar` 均 ABSENT（仅 `gradle/wrapper/gradle-wrapper.properties`） | 与基线一致，wrapper 仍未提交 |
+| G3 | BLOCKED（非 macOS + 无工程） | S56 实测 `apps/mobile-ios` 下 `*.xcodeproj`=0、`Package.swift`=0、`*.xcframework`=0；本机 Linux 无 `xcodebuild` | `apps/mobile-ios/` 已有 `project.yml` 与 `WxlikeMobile/` 源码，但无 Xcode 工程与产物 |
+| G4 | PARTIAL（有测试源码，未编译运行） | `apps/mobile-android/app/src/test/java/.../SecretsInjectionTest.kt`、`ChatsPageStateTest.kt` 两个文件存在（S55）；iOS `*Tests*.swift`=0（S56） | 基线称「无 src/test」，本轮 Android 已有 2 个 `.kt`；但无 wrapper/SDK，**未在本机编译执行**，仍 unverified |
+| G5 | BLOCKED（无真机/模拟器） | `ci/jobs/policy/known-gaps.json` `MOBILE-DEVICE-EVIDENCE` 仍 `status: open`（"No licensed device runner or signing secrets"） | 无变化；设备矩阵与冷启动/收发/后台/推送证据均缺 |
+| G6 | BLOCKED（无签名密钥） | 无 Android keystore / Apple 证书与 provisioning；`ci/jobs/policy/required-checks.json:36-37` 仅登记 `mobile-release` environment，secret 未在仓库 | 仅有 debug 签名 APK（G7），release 签名链未接 |
+| G7 | PARTIAL（仅 debug APK，无 release 产物） | CI run `48955763519` 产物 `deliverable-0.5.2-real-contacts/android/app-debug.apk`（任务给定 35,300,384 bytes；主项目目录只读核对 SHA256 前缀 `c96f82e9347e63194f5a`，debug 签名、0.5.2）；本 worktree 内未检出该文件；release APK/AAB/IPA/xcframework 仍无 | 较基线「无任何 APK」多了 CI debug 出包证据，但**不构成 release 交付**，也未证明对应 HEAD `570f949` |
+| G8 | PARTIAL（Rust 回环测试在，真机缺） | `crates/ffi/tests/event_sink.rs` 存在；`cargo test -p wxlike-ffi` 本轮结果以 qa-report 为准；Android `CoreGateway.kt`/iOS `CoreGateway.swift` 回调代码静态存在 | 真机回调线程/扇出/销毁/背压仍未验证（G5） |
+| G9 | UNTOUCHED | 本轮未改壳；基线 grep 结论「壳侧无 `registerPushToken` 调用」仍成立；无 FCM/APNs 配置 | 推送仍未接入 |
+| G10 | BLOCKED（服务端短信凭据缺） | `server/src/identity_mount.rs:8` 注释与 `:247-250` 仍返回 `sms_configured:false` / `SMS_CHANNEL_NOT_CONFIGURED`；`:298-320` 投递失败处理 | 壳侧诚实展示未变；需 C-05 供应商凭据 + 真机闭环 |
+| G11 | BLOCKED（生活服务 provider 凭据缺） | `server/src/providers_mount.rs:68` 仍 `StatusCode::NOT_IMPLEMENTED`（`PROVIDER_NOT_CONFIGURED`） | 需 C 域供应商配置，非壳缺陷 |
+| G12 | PARTIAL（FFI 面已备，双栈未收敛） | `CoreHandle` 的 `set_token/clear_token/outbox_*/open_with_secrets` 导出见 `crates/ffi/src/core_handle.rs`；`node scripts/mobile/verify-bindings.mjs --check-exports` 本轮因 kotlin 生成绑定缺失而 SKIP（见 qa-report S21）；壳仍走 `WxlikeClient`（基线 grep 无 `setToken/outboxFlush` 等壳侧调用） | 双栈收敛或 ADR-30 正式接受仍未决策 |
+| G13 | PARTIAL（注入缝在，OS 后端缺） | `crates/ffi/src/core_handle.rs` `open_with_secrets` 内存注入；`known-gaps.json` `SECRETS-OS-BACKED` 仍 open（"no OS-backed Secrets backend is wired"）；Android Keystore/iOS Keychain 壳侧实现未见 | 壳侧 OS 密钥后端与重启可解密真机验证仍缺 |
+| G14 | PARTIAL（路由/回环在，真机全链路缺） | `media.upload.part` 经 `CoreHandle.dispatch` 路由，`crates/ffi/tests/round2_gaps.rs` 回环测试；两壳已调类型化 `mediaUploadPart`；真机选图→分片→落库→回读渲染未做 | 与基线一致，缺端到端证据 |
+| G15 | BLOCKED（连接生命周期未真机证实） | 静态有 iOS `ConnectionStore.swift`、Android `ConnectionStatusBar.kt`/`OutboxPanel.kt`；无 QUIC/WS 长连接，实时性依赖 EventSink/poll + 推送（G9）；自动重连/补发未在真机验证 | 无变化 |
+| G16 | PARTIAL（新原生 job 仍非阻断；旧 job id 需区分） | 新原生作业 `mobile-android`（`ci/jobs/mobile-android/job.yml:21`）、`mobile-ios`（`ci/jobs/mobile-ios/job.yml:26`）头注释明确「不加入 required-checks.json、gate.py 不评估」，缺 SDK/wrapper 走 step 级 skip + `GITHUB_STEP_SUMMARY`；`ci/jobs/policy/required-checks.json:21-22` 的 `android`/`ios` 是**旧 Flutter 作业 id**（`ci/jobs/mobile/job.yml:2,164`），不是新原生壳 | 2026-12-07 文档「未加入 required-checks」对新 job 仍成立，但需避免把旧 `android/ios` 上下文误读为新壳已进门禁 |
+| G17 | UNTOUCHED | `ci/jobs/policy/paths.json` 的 `mobile` 目标仅 `apps/mobile/**` 与 `crates/ffi/**`，**未登记** `apps/mobile-android`、`apps/mobile-ios`；改动两目录走 fail-safe full tier；本轮**未修改** `paths.json` | 与基线一致；登记需由 CI owner 走 `test_ci.py` 选路测试覆盖 |
+| G18 | UNTOUCHED（文档时间差仍在） | `docs/mobile-support.md` 仍被 `ci/jobs/tests/test_mobile_support.py` 钉死；`ci/jobs/policy/known-gaps.json` `MOBILE-NATIVE-SHELLS` 证据文案仍写 "`apps/mobile-ios` does not exist"，而工作树已有 `apps/mobile-ios/` 与 `apps/mobile-android/` 源码 | 台账/旧支持文档滞后于并行源码；按任务约束本轮不改该文档与测试，事实以本目录与 `release-manifest.md` 为准（源码在，但仍 unsupported、无 release 产物） |
+
+### 本轮口径说明
+
+- 上表「状态」只反映 **2026-12-12 本轮只读验证**；`PARTIAL` 表示有代码/测试/CI 产物等部分证据，
+  但**缺少构建通过 + 端到端可用**的完整闭环，不得读作 REAL。
+- 本轮 `scripts/qa/verify-all.sh` 会复跑 Rust、绑定、desktop-web、CI 测试与 Android/iOS 静态盘点；
+  其 PASS/FAIL/SKIP 原始输出与日志目录见 `artifacts/agent-reports/qa-report.md`。
+- 并行批次若在本附录之后继续改壳，上层合并时应在 `docs/full-platform-delivery/completion-matrix-2026-12-12.md`
+  的「本轮并行批次结果」列回填，而不是直接改写本表历史结论。

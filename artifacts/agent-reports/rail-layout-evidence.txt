@@ -1,0 +1,24 @@
+=== 440x620 pane=content mini(<=559,headless ===
+RAIL_LAYOUT {"viewport":{"w":500,"h":533},"pane":"content","rail":{"display":"flex","width":52,"overflowY":"auto","scrollHeight":501,"clientHeight":501,"internallyScrollable":false},"documentElement":{"scrollWidth":500,"clientWidth":500,"horizontalOverflow":false},"body":{"scrollWidth":500,"clientWidth":500},"content":{"display":"flex","width":448},"list":{"display":"none","width":0}}
+RAIL_LAYOUT " + JSON.stringify(out);
+
+=== 600x700 pane=content compact(560-759) ===
+RAIL_LAYOUT {"viewport":{"w":600,"h":613},"pane":"content","rail":{"display":"flex","width":56,"overflowY":"auto","scrollHeight":577,"clientHeight":577,"internallyScrollable":false},"documentElement":{"scrollWidth":600,"clientWidth":600,"horizontalOverflow":false},"body":{"scrollWidth":600,"clientWidth":600},"content":{"display":"flex","width":544},"list":{"display":"none","width":0}}
+RAIL_LAYOUT " + JSON.stringify(out);
+
+=== 360x640 pane=content mini(<=559,headless ===
+RAIL_LAYOUT {"viewport":{"w":500,"h":553},"pane":"content","rail":{"display":"flex","width":52,"overflowY":"auto","scrollHeight":521,"clientHeight":521,"internallyScrollable":false},"documentElement":{"scrollWidth":500,"clientWidth":500,"horizontalOverflow":false},"body":{"scrollWidth":500,"clientWidth":500},"content":{"display":"flex","width":448},"list":{"display":"none","width":0}}
+RAIL_LAYOUT " + JSON.stringify(out);
+
+=== 440x620 pane=list list-pane ===
+RAIL_LAYOUT {"viewport":{"w":500,"h":533},"pane":"list","rail":{"display":"flex","width":52,"overflowY":"auto","scrollHeight":501,"clientHeight":501,"internallyScrollable":false},"documentElement":{"scrollWidth":500,"clientWidth":500,"horizontalOverflow":false},"body":{"scrollWidth":500,"clientWidth":500},"content":{"display":"none","width":0},"list":{"display":"flex","width":448}}
+RAIL_LAYOUT " + JSON.stringify(out);
+
+=== 440x300 pane=content short-height-scroll ===
+RAIL_LAYOUT {"viewport":{"w":500,"h":213},"pane":"content","rail":{"display":"flex","width":52,"overflowY":"auto","scrollHeight":336,"clientHeight":181,"internallyScrollable":true},"documentElement":{"scrollWidth":500,"clientWidth":500,"horizontalOverflow":false},"body":{"scrollWidth":500,"clientWidth":500},"content":{"display":"flex","width":448},"list":{"display":"none","width":0}}
+RAIL_LAYOUT " + JSON.stringify(out);
+
+=== 1180x760 pane=content wide-no-regression ===
+RAIL_LAYOUT {"viewport":{"w":1180,"h":673},"pane":"content","rail":{"display":"flex","width":64,"overflowY":"visible","scrollHeight":633,"clientHeight":633,"internallyScrollable":false},"documentElement":{"scrollWidth":1180,"clientWidth":1180,"horizontalOverflow":false},"body":{"scrollWidth":1180,"clientWidth":1180},"content":{"display":"flex","width":852},"list":{"display":"flex","width":264}}
+RAIL_LAYOUT " + JSON.stringify(out);
+

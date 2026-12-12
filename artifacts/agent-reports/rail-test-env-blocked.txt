@@ -1,0 +1,41 @@
+vitest worker 池环境阻塞记录（本轮 Linux 云主机 vm，非代码失败）
+================================================================
+
+时间：2026-12-12 17:45 起至 18:48 复跑仍复现。
+现象：任意测试文件（含与本轮无关的 src/.../cursor-store.test.ts）在 vitest 启动 worker 时
+恰好 60.03s 报：
+
+  Error: [vitest-pool]: Failed to start forks worker for test files ...
+  Caused by: Error: [vitest-pool-runner]: Timeout waiting for worker to respond
+      at Timeout.<anonymous> (node_modules/vitest/dist/chunks/index.*.js)
+  Test Files  no tests / Errors 1 error / Duration 60.02s
+
+已排除/已尝试（均无效，勿重复试池参数）：
+- --pool=forks / --pool=threads / --pool=vmForks 均超时；
+  --poolOptions.threads.singleThread=true 被 CLI 拒绝（CACError，CLI 不接受该点号参数）；
+- 清 node_modules/.vite、前台/后台、管道/重定向、--no-cache 均无效；
+- 无残留 node 进程；ulimit -u=unlimited、ulimit -n=20480、ps -e 仅 83 进程、内存约 6.9G 可用；
+- 基础 child_process.fork IPC 与 worker 入口模块加载此前验证正常。
+判断：该云主机 vitest 5.0.5 worker 启动握手在本轮环境确定性超时（环境级），不是本轮断言失败。
+
+本轮已取得的测试/验证证据（按可信度分层，不得互相替代）：
+1. 基线（本轮改动前，/tmp/baseline-test.log）：npm run test = 281 passed，27/28 文件通过；
+   唯一失败 src/shell/adapters/wasm-core.test.ts，缺 wxlike-core 包（环境性，与本轮无关）。
+2. 缺口1 成员移除：members.test.tsx 6 用例于 17:39 实测全部通过（当时 worker 池尚未劣化）。
+3. typecheck：npx tsc --noEmit 仅剩 1 个【预存】错误
+   src/win/service/app-service.ts(490,73) TS2345：用户未提交的 register() 方法已加入
+   AuthActions 接口，但 490 行 bindDomain 对象字面量尚未绑定 register；本轮未触碰该绑定，
+   也未 revert/清理用户未提交改动。其余本轮新增/修改文件 tsc 全部通过（/tmp/tc-rail2.log）。
+4. 替代取证（本机可实跑，非 vitest，不能替代 vitest 结果）：
+   - node artifacts/agent-reports/rail-css-contract.mjs → 16/16 PASS（见 rail-css-contract.txt）；
+   - Linux Chromium headless 对真实共享 win.css 的布局/点击测量（见 rail-layout-evidence.txt、
+     rail-click-evidence.txt、rail-evidence-*.png）。这是浏览器 CSS 布局验证，不是 Tauri 运行产物。
+5. 已写好但因 worker 池未能在本轮复跑的 vitest 用例（文件与用例名见 windows-report.md RAIL-RELEASE）：
+   rail-compact.test.tsx(7)、swipe-rail.test.ts(2)、shell/rail.test.tsx(3)、
+   context-menu.test.ts(10)、favorites-storage.test.tsx(1)、notification-pipeline.test.ts(15)、
+   以及 group-settings/settings/integration/overlays 新增用例。
+   这些用例 tsc 类型检查通过；待 worker 池恢复或在 CI 复跑，命令：
+     cd apps/desktop-web && npx vitest run src/win/shell/rail-compact.test.tsx \
+       src/win/macos/swipe-rail.test.ts src/win/shell/rail.test.tsx \
+       src/win/macos/context-menu.test.ts src/win/pages/favorites/favorites-storage.test.tsx \
+       src/win/pages/notification-pipeline.test.ts
