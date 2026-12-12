@@ -868,7 +868,8 @@ export function PluginsPaneReal() {
  *  - 前端构建常量：apps/desktop-web/package.json 的 `version`，由 vite.config.ts
  *    注入为 import.meta.env.VITE_APP_VERSION；仅在桥不可用（web/预览/旧壳）时回退。
  *  - ui/src-tauri/tauri.conf.json 的 `version` 需与上述两处保持一致（Tauri 打包元数据）。
- *  三处当前均为 0.5.1；发版时必须同步修改 Cargo.toml / package.json / tauri.conf.json。
+ *  当前桌面 coherent 版本为 0.6.0；发版时必须同步修改 package.json(+package-lock 根与 packages[""])、
+ *  ui/src-tauri/Cargo.toml(+Cargo.lock wxlike-ui)、tauri.conf.json，勿与 Android 0.5.2 混版。
  */
 const FALLBACK_BUILD_VERSION = import.meta.env.VITE_APP_VERSION ?? "0.0.0";
 

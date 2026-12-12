@@ -112,9 +112,23 @@ function getService(): ContextMenuService | null {
   }
 }
 
+/**
+ * 保证每个菜单项都带显式 `disabled: boolean`（分隔符除外）。
+ * 启用项若省略该字段，读取 `.disabled` 会得到 undefined，既不利于单测断言，
+ * 也容易让渲染层 `disabled={it.disabled}` 与样式判定产生歧义；这里统一归一化。
+ */
+function withExplicitDisabled<A extends unknown[]>(
+  build: (...args: A) => MacMenuItem[],
+): (...args: A) => MacMenuItem[] {
+  return (...args: A) =>
+    build(...args).map((it) =>
+      it.separator ? it : { ...it, disabled: Boolean(it.disabled) },
+    );
+}
+
 /* ---------------- 各类目标的菜单项（纯构建函数，便于单测） ---------------- */
 
-export function buildChatRowMenu(row: HTMLElement, deps: ContextMenuService | null): MacMenuItem[] {
+function buildChatRowMenuRaw(row: HTMLElement, deps: ContextMenuService | null): MacMenuItem[] {
   const id = row.getAttribute("data-conv-id") ?? "";
   const name = row.querySelector(".wx-row__name")?.textContent?.trim() || "会话";
 
@@ -169,7 +183,7 @@ export function buildChatRowMenu(row: HTMLElement, deps: ContextMenuService | nu
   ];
 }
 
-export function buildContactMenu(row: HTMLElement, deps: ContextMenuService | null): MacMenuItem[] {
+function buildContactMenuRaw(row: HTMLElement, deps: ContextMenuService | null): MacMenuItem[] {
   const id = row.getAttribute("data-user-id") ?? "";
   const name = row.querySelector(".wx-row__name")?.textContent?.trim() || "联系人";
 
@@ -203,7 +217,7 @@ export function buildContactMenu(row: HTMLElement, deps: ContextMenuService | nu
   ];
 }
 
-export function buildFavMenu(card: HTMLElement): MacMenuItem[] {
+function buildFavMenuRaw(card: HTMLElement): MacMenuItem[] {
   const id = card.getAttribute("data-fav-id") ?? "";
   const title = card.querySelector(".fav-card__title")?.textContent?.trim() || "收藏";
 
@@ -234,7 +248,7 @@ export function buildFavMenu(card: HTMLElement): MacMenuItem[] {
   ];
 }
 
-export function buildMessageMenu(bubble: HTMLElement, deps: ContextMenuService | null): MacMenuItem[] {
+function buildMessageMenuRaw(bubble: HTMLElement, deps: ContextMenuService | null): MacMenuItem[] {
   const text = bubble.textContent?.trim() || "";
   // 真实态消息气泡由 chat/messages.tsx 写入 data-msg-id/data-conv-id/data-direction/data-state；
   // 演示态 fixture 气泡没有这些属性，转发/撤回/收藏项禁用并通过 title 给出原因。
@@ -286,6 +300,12 @@ export function buildMessageMenu(bubble: HTMLElement, deps: ContextMenuService |
     },
   ];
 }
+
+// 对外导出统一归一化后的构建函数：所有菜单项都带显式 disabled 布尔。
+export const buildChatRowMenu = withExplicitDisabled(buildChatRowMenuRaw);
+export const buildContactMenu = withExplicitDisabled(buildContactMenuRaw);
+export const buildFavMenu = withExplicitDisabled(buildFavMenuRaw);
+export const buildMessageMenu = withExplicitDisabled(buildMessageMenuRaw);
 
 /* ---------------- 全局事件委托 ---------------- */
 

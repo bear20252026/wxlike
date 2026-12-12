@@ -21,6 +21,9 @@ import { ToastProvider } from "../../ui";
 import { ThemeProvider, __setThemeServiceForTest } from "../../theme";
 import { SettingsContent } from "../settings";
 import { __setDemoModeForTest } from "../../demo";
+// 期望值直接读 package.json（与 vite/vitest define 注入的 VITE_APP_VERSION 同源），
+// 不在测试里硬编码版本号，避免发版升版本后断言漂移。
+import pkg from "../../../../package.json";
 
 // 账号页的 StorageSection/AutostartSection 直接用 getWinCoreClient() 单例，
 // 测试必须把 fake client 注入该单例（与 group-settings.test.tsx 同款），
@@ -253,8 +256,10 @@ describe("设置 · 关于版本口径", () => {
     });
     renderSettings(svc, "about");
 
-    // vitest 经 vite.config define 注入 package.json version=0.5.1。
-    expect(await screen.findByText(/v0\.5\.1-/)).toBeInTheDocument();
+    // vitest 经 vitest.config.ts 的 define 注入 package.json version（与 vite.config.ts 同源）；
+    // 期望值从 package.json 派生，不硬编码具体版本，发版升版无需改本断言。
+    const expectedVersion = pkg.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(await screen.findByText(new RegExp(`v${expectedVersion}-`))).toBeInTheDocument();
     expect(screen.getByText(/构建常量 VITE_APP_VERSION/)).toBeInTheDocument();
   });
 });

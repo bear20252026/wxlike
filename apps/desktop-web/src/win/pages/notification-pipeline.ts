@@ -85,7 +85,9 @@ export function decideIncomingNotification(input: IncomingNotifyInput): NotifyDe
   // 免打扰会话不弹。
   if (input.muted) return { notify: false, reason: "muted" };
   // 同一会话短时间内的多条入站消息合并为一条。
-  if (input.now - input.lastNotifyAt < input.dedupMs) {
+  // 注意：lastNotifyAt<=0 是“从未通知”的哨兵，不能当成近期时间戳；否则确定性小时钟
+  // （如测试 now=1000、lastNotifyAt=0）会把首条消息误判为 deduped，导致通知根本不发。
+  if (input.lastNotifyAt > 0 && input.now - input.lastNotifyAt < input.dedupMs) {
     return { notify: false, reason: "deduped" };
   }
   return { notify: true, reason: "ok" };
