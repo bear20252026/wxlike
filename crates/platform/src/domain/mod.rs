@@ -29,6 +29,8 @@ pub mod friends;
 pub(crate) mod governance;
 pub mod groups;
 pub mod groups_admin;
+pub mod groups_create;
+pub mod idem;
 pub mod identity_admin;
 pub mod inbox;
 pub mod keys;

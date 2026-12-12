@@ -2,8 +2,8 @@
 //! handler 层在编译期看不到这里，绕不过去。
 //!
 //! 金额校验、份额分配与红包状态机留在 [`crate::domain::wallet`]；幂等占位
-//! 状态机在 [`crate::domain::wallet_idem`]，其 SQL 在
-//! [`crate::domain::repo::wallet_idem`]；本文件只负责余额、账本与红包行读写。
+//! 状态机在 [`crate::domain::idem`]（钱包侧薄封装 [`crate::domain::wallet_idem`]），
+//! 其 SQL 在 [`crate::domain::repo::wallet_idem`]；本文件只负责余额、账本与红包行读写。
 
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 

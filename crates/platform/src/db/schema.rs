@@ -10,15 +10,21 @@
 pub(crate) const SCHEMA: &str = r#"
             -- 幂等重放：agent 会重试，同一个 (user_id, key) 必须返回第一次的结果。
             -- 只存"写操作"的结果，读操作不需要。request_hash 钉住参数指纹，
-            -- 同键异参返回 409 而不是静默重放。老库（裸 key 主键）由迁移 v15 重建。
+            -- 同键异参返回 409 而不是静默重放。state/lease_until_ms 支撑事务内
+            -- 占位（in_progress/done）与租约接管；response 占位阶段可为 NULL。
+            -- 老库（裸 key 主键 / 无 state）由迁移 v15/v16 重建。
             CREATE TABLE IF NOT EXISTS idempotency (
-                user_id      TEXT NOT NULL DEFAULT '',
-                key          TEXT NOT NULL,
-                request_hash TEXT NOT NULL DEFAULT '',
-                response     TEXT NOT NULL,
-                created_at   INTEGER NOT NULL,
+                user_id        TEXT NOT NULL DEFAULT '',
+                key            TEXT NOT NULL,
+                request_hash   TEXT NOT NULL DEFAULT '',
+                response       TEXT,
+                state          TEXT NOT NULL DEFAULT 'done',
+                lease_until_ms INTEGER NOT NULL DEFAULT 0,
+                created_at     INTEGER NOT NULL,
                 PRIMARY KEY (user_id, key)
             );
+            CREATE INDEX IF NOT EXISTS idx_idempotency_state
+                ON idempotency(state, lease_until_ms);
             CREATE TABLE IF NOT EXISTS conv_owner (
                 conv_id    TEXT PRIMARY KEY,
                 owner_type TEXT NOT NULL

@@ -228,7 +228,9 @@ groups.all_muted INTEGER notnull=1 pk=0
 idempotency.user_id TEXT notnull=1 pk=1
 idempotency.key TEXT notnull=1 pk=2
 idempotency.request_hash TEXT notnull=1 pk=0
-idempotency.response TEXT notnull=1 pk=0
+idempotency.response TEXT notnull=0 pk=0
+idempotency.state TEXT notnull=1 pk=0
+idempotency.lease_until_ms INTEGER notnull=1 pk=0
 idempotency.created_at INTEGER notnull=1 pk=0
 identity_challenge.id TEXT notnull=0 pk=1
 identity_challenge.phone_e164 TEXT notnull=1 pk=0

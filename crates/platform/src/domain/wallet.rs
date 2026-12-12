@@ -25,15 +25,13 @@ use axum::http::HeaderMap;
 use rand::Rng as _;
 use serde::Serialize;
 
+use super::idem::{idem_complete, idem_guard, IdemCtx, IDEM_TABLE_WALLET};
 use super::repo::wallet::{
     credit, debit_if_sufficient, ensure_wallet, expired_packets, insert_redpacket,
     ledger_head as repo_ledger_head, ledger_of as repo_ledger_of, log_ledger, mark_expired,
     open_escrow, record_claim, redpacket as repo_redpacket, redpacket_state, total_wallets,
     update_claim, user_exists, wallet_balance as repo_wallet_balance, RedpacketState,
 };
-use super::repo::wallet_idem::idem_complete;
-use super::wallet_idem::{idem_guard, IdemCtx};
-
 // 幂等结果类型留在 wallet_idem 模块，这里 re-export 保持
 // `crate::domain::wallet::WalletIdemOutcome` 既有路径（facade/lib/handler 在用）。
 pub use super::wallet_idem::WalletIdemOutcome;
@@ -191,8 +189,8 @@ impl Platform {
         let ref_id = crate::auth::random_hex(8);
         self.db().with_tx(|port| -> Result<WalletIdemOutcome> {
             let now = wxlike_core::types::now_ms() as i64;
-            if let Some(replay) = idem_guard(port, &from, idem.as_ref(), now)? {
-                return Ok(replay);
+            if let Some(replay) = idem_guard(port, IDEM_TABLE_WALLET, &from, idem.as_ref(), now)? {
+                return Ok(WalletIdemOutcome::Replay(replay));
             }
 
             for user in [&from, &to] {
@@ -244,7 +242,7 @@ impl Platform {
             )?;
             if let Some(key) = &key {
                 let response = serde_json::json!({ "transfer_id": ref_id });
-                idem_complete(port, &from, key, &response.to_string())?;
+                idem_complete(port, IDEM_TABLE_WALLET, &from, key, &response.to_string())?;
             }
             Ok(WalletIdemOutcome::Done(ref_id))
         })
@@ -325,8 +323,8 @@ impl Platform {
         let key = idem.as_ref().map(|c| c.key.to_string());
 
         self.db().with_tx(|port| -> Result<WalletIdemOutcome> {
-            if let Some(replay) = idem_guard(port, &from, idem.as_ref(), now)? {
-                return Ok(replay);
+            if let Some(replay) = idem_guard(port, IDEM_TABLE_WALLET, &from, idem.as_ref(), now)? {
+                return Ok(WalletIdemOutcome::Replay(replay));
             }
 
             if !user_exists(port, &from)? {
@@ -360,7 +358,7 @@ impl Platform {
             )?;
             if let Some(key) = &key {
                 let response = serde_json::json!({ "redpacket_id": id });
-                idem_complete(port, &from, key, &response.to_string())?;
+                idem_complete(port, IDEM_TABLE_WALLET, &from, key, &response.to_string())?;
             }
             Ok(WalletIdemOutcome::Done(id))
         })
