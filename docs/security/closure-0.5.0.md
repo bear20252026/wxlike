@@ -4,14 +4,14 @@
 > **版本**：`0.5.0`（`ui/src-tauri/tauri.conf.json:4`，PR #489 `904cdab` bump）。
 > **撰写日期**：2026-12-12（UTC+8）。**工作树**：`/home/user/Doubao/chats/38455306599034882/wt/closure`，分支 `p2/closure`，从 `origin/main`（`d797718`）切出，撰写前干净。
 > **口径底稿**：`docs/security/findings-13.md`（469 行，基线 `b0d1985`）。本报告**沿用其编号、三套口径与"不可相加"声明**，只把状态从 2026-12-11 早些时候的"修复中/待修"更新为 `d797718` 上的**最终闭合态**；`findings-13.md` §1/§2/§3/§6 中未被 #488 回写的旧状态文字（修复中/待修/PR 另出）**以本报告为准**。
-> **纪律**：只写文档，不改任何源码 / `ci/jobs/**` / `.github/workflows/**`；不 push、不 merge；所有结论均在 `d797718` 工作树用 `grep -n` / `sed -n` / `gh api` 逐条实测，行号基于 `d797718`。**不伪造成功；不使用 admin bypass**（#484–#490 均经 `gate` 全绿后 squash 进 main，`gh pr view` 实测 state=MERGED）。
+> **纪律**：只写文档，不改任何源码 / `ci/jobs/**` / `.github/workflows/**`；首轮仅本地 commit，本轮（2026-12-12 复核回改）按授权以 `--force-with-lease` 推送 `p2/closure` 更新 PR #491，**仍不 merge、不动 main**；所有结论均在 `d797718` 工作树用 `grep -n` / `sed -n` / `gh api` 逐条实测，行号基于 `d797718`。**不伪造成功；不使用 admin bypass**（#484–#490 均经 `gate` 全绿后 squash 进 main，`gh pr view` 实测 state=MERGED）。
 
 ---
 
 ## 0. 一句话总结（三套口径，不可相加）
 
 **A 套 Dependabot 13 条：13 条已闭合 / 0 部分 / 0 阻塞**（`gh api .../dependabot/alerts?state=open` 返回 `0`，#67–#79 全部 `state=fixed`，随 PR #485 `890548b` 合并后于 2026-12-11T10:59:05/06Z 关闭）。
-**B 套代码级 13 条：10 条完全闭合 / 2 条部分修复（Q-23、S-04）/ 1 条外部阻塞（C-11）**；其中 Q-23 的 **Android 壳侧生产注入主路径已由 PR #490 修复并带 JVM 回归**，但 `findings-13.md` §2.4 列明的 client.db token 加密、iOS Keychain、真机验证仍未完成，按"不伪造成功"原则计为**部分**（若仅按 PR 交付的 Android 壳侧主缺陷路径口径，则为 11 条主路径闭合，差异见 §2 Q-23 行）。
+**B 套代码级 13 条：11 条已闭合 / 1 条部分修复（S-04）/ 1 条外部阻塞（C-11）**。Q-23 的**原始缺陷**（Android 生产态写明文 `secrets.tsv`）已由 PR #490 闭合：Android 壳强制走 `open_with_secrets` 内存后端 + AndroidKeyStore 注入 + JVM 回归；会话恢复/token 持久化尚未实现、iOS Keychain 未接、AndroidKeyStore 真机未验证，属**另一性质的功能缺口/未验证项**（见 §2.2），不计入本套闭合度，也不据此把 Q-23 判为"部分修复"。
 **OSV 9 条：0 条闭合 / 0 条部分 / 9 条未闭合（上游 `unmaintained`、无 CVE、无 fixed 版本，属依赖卫生外部债，不是本仓代码漏洞，不计入 B 套完成度）**。
 
 > **三套数字不可相加为"35 条漏洞"**：A 套是 GitHub 安全页面的 npm 依赖告警（`apps/admin/package-lock.json`），B 套是 Phase 1 人工代码审计的源码/配置/CI 缺陷（`Q-*`/`S-*`/`C-11`），OSV 9 条是 Rust 锁定依赖的维护状态公告；来源、对象、修复路径均不同（详见 `findings-13.md` §0.1、§4.1）。`Q-20`（本仓 Tauri IPC 任意路径读，P0）与 Dependabot `#79`（react-router npm 公告，high）是完全无关的两件事。
@@ -19,7 +19,7 @@
 | 集合 | 口径 | 已闭合 | 部分修复 | 外部阻塞 / 未闭合 | 合计 |
 |---|---|---:|---:|---:|---:|
 | A 套 | Dependabot npm 告警（GitHub 安全页面） | 13 | 0 | 0 | 13 |
-| B 套 | 代码级审计（Q/S/C，IR 口径） | 10 | 2（Q-23、S-04） | 1（C-11） | 13 |
+| B 套 | 代码级审计（Q/S/C，IR 口径） | 11 | 1（S-04） | 1（C-11） | 13 |
 | OSV | Rust 锁定依赖 `unmaintained` 公告 | 0 | 0 | 9（上游无 fixed） | 9 |
 
 ---
@@ -73,7 +73,7 @@ grep -c 'node_modules/esbuild' apps/admin/package-lock.json      # => 0（esbuil
 | **Q-20** / IR-002 / **P0** | **已闭合** | #487 `9dd7630` | 自定义 `#[tauri::command]` 不受 capabilities ACL 约束；改为 `platform.file.open` 先 `canonicalize` + 允许根（app data/cache/temp）/系统对话框授权，签发不透明句柄；`read_chunk` 只认 `handle`，每次读取前重新 canonicalize/授权，旧 `path` 入参显式 `VALIDATION`；IO 错误映射语义码（NotFound/Permission/Io），禁 `NotImpl` | `ui/src-tauri/tests/bridge_file_handle_auth.rs`：`arbitrary_absolute_path_is_denied`(:82)、`dotdot_escape_is_denied`(:94)、`symlink_escape_is_denied`(:118)、`forged_handle_is_rejected`(:136)、`legacy_path_parameter_is_rejected_with_validation`(:148)、`open_missing_file_returns_not_found`(:161)、`open_read_close_roundtrip_inside_allowed_root`(:175)、`file_handle_actions_are_advertised_in_catalog`(:261)；前端 `apps/desktop-web/src/win/service/file-chunk.test.ts` 5 例（:36/:63/:70/:95/:106） | `ui/src-tauri/src/core_bridge/platform.inc:281`（read_chunk 臂）、`:283-296`（拒旧 path）、`:307`（调 handle 版）、`:939-956`（open）、`:960-975`（read_chunk）；`ui/src-tauri/src/app_state/file_handles.rs:71`（句柄表）、`:155-160`（canonicalize）、`:228`（resolve_for_read）；`ui/src-tauri/capabilities/default.json:6-10`（仍不授 fs/shell/http/opener） |
 | **Q-21** / IR-072 / P2（任务书曾标 P1，审计定级 P2，沿用 `findings-13.md` §7） | **已闭合** | #486 `c823375` | `win_control` 第二命令面绕过锁策略；改为 `win.rs` 薄壳委托 `win::gate::dispatch`，锁真值复用 `CoreState::is_locked`（与 `core_dispatch` 同一份），`win/lock_policy.rs` fail-closed 白名单（仅 `state/show/resize/center`），统一 `CoreReply` 的 `FORBIDDEN` 信封 | `ui/src-tauri/src/win/gate.rs` 内联单测：`locked_close_gate_returns_stable_forbidden_envelope`(:193)、`locked_show_resize_center_pass_gate_and_inner`(:210)、`locked_state_is_readable_and_unlocked_gate_passes`(:246)、`locked_unknown_action_fails_closed`(:260)、`unlocked_state_and_resize_succeed_through_inner`(:268)、`locked_state_inner_returns_snapshot_when_gate_allows`(:292)；`ui/src-tauri/src/win/lock_policy.rs::lock_denies_allowlist_is_fail_closed`(:35) | `ui/src-tauri/src/win.rs:137-146`（薄壳）；`ui/src-tauri/src/win/gate.rs:39-42`（`win_control_gate`）；`ui/src-tauri/src/win/lock_policy.rs:26-28`（`lock_denies`） |
 | **Q-22** / IR-073 / P2（同上，任务书曾标 P1） | **已闭合（主缺陷）** | #486 `c823375` | `withGlobalTauri:true` 暴露全局 Tauri + CSP 缺 `script-src/object-src/base-uri/frame-ancestors`；改为 `withGlobalTauri:false`，CSP 补四项显式指令（`style-src 'unsafe-inline'` 保留，属可接受残留） | `apps/desktop-web/src/host-config.test.ts::Q-22：withGlobalTauri 关闭，CSP 显式含 script-src/object-src/base-uri/frame-ancestors`(:67) | `ui/src-tauri/tauri.conf.json:9`（`false`）、`:11`（CSP 含四项）；`ui/src-tauri/tauri.conf.new-ui.json:10`、`ui/src-tauri/tauri.macos.conf.json:10` 同步关闭。**残留观察**：`ci/jobs/desktop/tauri.release.override.json:6` 仍 `createUpdaterArtifacts: true`，而 `ui/src-tauri/Cargo.toml` 无 `tauri-plugin-updater`（updater 工件与插件/签名矛盾未在 #486 处理，属发布卫生项，不影响 CSP/全局 Tauri 主缺陷闭合） |
-| **Q-23** / IR-028 / **P1** | **部分修复（Android 壳侧主路径已修；残留未闭合，见下）** | #490 `07cbdb2` | **已交付**：Android 壳 `CoreGateway.open` 强制走 `open_with_secrets` 内存后端（不落 `secrets.tsv`）；`AndroidKeyStoreCacheKeyProvider` 用 AndroidKeyStore 内不可导出 AES-256/GCM 主密钥包裹 32B cache-key；`SecretsInjection` 负责长度校验/hex/`secrets_json`/调用参数；删除壳侧无注入明文重载。**未完成（残留）**：① client.db 的 access/refresh token 仍明文落 SQLite meta；② iOS Keychain 未落地；③ AndroidKeyStore 真机/androidTest 验证 `NOT_IMPLEMENTED`（Linux 云主机无设备）；④ FFI `CoreHandle::open` 明文 `secrets.tsv` 后端保留为开发后端（带 stderr 告警） | `apps/mobile-android/app/src/test/java/com/wxlike/mobile/core/SecretsInjectionTest.kt` 8 例，关键：`productionShell_neverCallsPlaintextOpen_andWiresKeystoreProvider`(:135)、`openWithInjectedSecrets_generatesOnceAndReusesOnSecondCall`(:80)、`openWithInjectedSecrets_rejectsWrongLengthWithoutCallingOpener`(:108)、`openWithInjectedSecrets_passesConfigAndSecrets_andReturnsOpenerResult`(:58)、`injectedHex_isLowercase64Chars`(:125) | 已修：`apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/AndroidKeyStoreCacheKeyProvider.kt:37`（类）、`:56`（`KeyStore.getInstance("AndroidKeyStore")`）；`.../core/SecretsInjection.kt:14`（object）、`:53`（`openWithInjectedSecrets`）。**残留证据**：`crates/ffi/src/client/mod.rs:1182`（`set_meta("token", &access_token)`）、`:1184`（refresh_token）；`crates/ffi/src/cache.rs:213-222`（`set_meta` 裸 INSERT，无加密；`Cache::open` 在 `:30-31` 为普通 `Connection::open`，全仓无 SQLCipher/`PRAGMA key`）；`crates/ffi/src/core_handle.rs:606-614`（明文 `open` 开发后端 + 告警）、`:626`（`open_with_secrets`）；`contracts/mobile/ffi-binding.md` §6、`contracts/mobile/core-config.md` §3.2 明示 iOS 未做、真机 NOT_IMPLEMENTED |
+| **Q-23** / IR-028 / **P1** | **已闭合** | #490 `07cbdb2` | 原始缺陷为 Android 生产态写明文 `secrets.tsv`；Android 壳 `CoreGateway.open` 强制走 `SecretsInjection.openWithInjectedSecrets` → `CoreHandle.openWithSecrets`（内存 `MemSecrets`，不落盘），`AndroidKeyStoreCacheKeyProvider` 用 AndroidKeyStore 内不可导出 AES-256/GCM 主密钥包裹 32B cache-key，壳侧删除无注入的 `CoreHandle.open(` 重载（"只打警告不算修复"）。会话恢复/token 持久化、iOS Keychain、真机验证属另一性质的功能缺口/未验证项，见 §2.2，不计入本套闭合度 | `apps/mobile-android/app/src/test/java/com/wxlike/mobile/core/SecretsInjectionTest.kt` 8 例：`productionShell_neverCallsPlaintextOpen_andWiresKeystoreProvider`(:135，静态断言 CoreGateway 含 `openWithSecrets`、不含 `CoreHandle.open(`，且 AppContainer 接 Keystore provider)、`openWithInjectedSecrets_passesConfigAndSecrets_andReturnsOpenerResult`(:58)、`openWithInjectedSecrets_generatesOnceAndReusesOnSecondCall`(:80)、`openWithInjectedSecrets_rejectsWrongLengthWithoutCallingOpener`(:108)、`injectedHex_isLowercase64Chars`(:125) 等 | `apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/AndroidKeyStoreCacheKeyProvider.kt:37`（类）、`:56`（`KeyStore.getInstance(ANDROID_KEYSTORE)`，常量值 `"AndroidKeyStore"`）；`.../core/SecretsInjection.kt:14`（object）、`:53`（`openWithInjectedSecrets`）；`.../core/CoreGateway.kt:212`（`open`）、`:223`（`CoreHandle.openWithSecrets`）；`.../di/AppContainer.kt:76`（注入 provider）；静态回归 `SecretsInjectionTest.kt:135-153` |
 | **Q-24** / IR-074 / P2（原审计标"未验证全覆盖"） | **已闭合** | #488 `d797718` | media mount 鉴权覆盖不全；新增组合根**默认拒绝闸门** `media_session_gate` + `MEDIA_MOUNT_ROUTES` 登记表（`d797718` 实测 **33 条** `method/path/auth` 条目，含 1 条等价能力下载路由），运行时判定与静态双向覆盖测试共用同一张表；未登记/方法不匹配即拒绝 | `server/src/media_mount.rs` 内联：`verifier_follows_the_platform_session_table`(:455)、`mounted_router_gates_anonymous_and_serves_the_session_owner`(:479)、`equivalent_capability_is_only_the_download_url`(:554)、`registry_covers_every_media_crate_registration_point`(:602)（静态反向扫描）、`every_mount_route_rejects_anonymous_unless_equivalent_capability`(:662)（运行时逐条负向探测）；`server/tests/media_mount.rs::anonymous_media_requests_are_rejected`(:88)、`authenticated_request_reaches_the_media_handler`(:112)、`upload_and_signed_download_round_trip_through_the_mount`(:144) | `server/src/media_mount/gate.rs:49`（33 条表）、`:226`（`route_for` 未登记返回 None）、`:241`（`media_session_gate`）；`server/src/media_mount.rs:155`（`.layer(... media_session_gate)` 挂载） |
 | **Q-25** / IR-002 / **P0/P1**（桌面读面 P0；服务端附件面 P1 风险低） | **已闭合** | #487 `9dd7630`（桌面读面，同 Q-20）；服务端 owner/形状校验为既有正面实现 | 桌面侧与 Q-20 同根因，随句柄令牌统一治理；服务端 `upload_id` 经 `ensure_token` 字符集/长度校验，非法值落 `invalid` 文件名不拼接路径，owner 查库（`media_upload_owner`） | 桌面复用 `bridge_file_handle_auth.rs` 8 例（同 Q-20）；服务端 `crates/features/media/src/store.rs::path_building_rejects_non_content_ids`(:237)；`server/tests/media_mount.rs::upload_and_signed_download_round_trip_through_the_mount`(:144)、`anonymous_media_requests_are_rejected`(:88) | 桌面：`ui/src-tauri/src/core_bridge/platform.inc:960-975`（同 Q-20）。服务端：`server/src/media_mount.rs:214`（upload_part）、`:337`（complete）、`:389`（`media_upload_owner`）；`crates/features/media/src/store.rs:103-113`（`ensure_token`）、`:185-188`（`upload_path` 非法→`invalid`）。**说明**：服务端附件面原审计即评 P1 风险低（owner 正面），本轮未新增专门的 upload_id 穿越 HTTP 负向测试，路径消毒由 store 层单测覆盖 |
 | **Q-26** / IR-100 / P3 | **已闭合** | #490 `07cbdb2` | `app.state::<CoreState>()` 状态缺失即 panic；新增 `BridgeStateExt::bridge_state`（内部 `try_state`，缺失返回 `BridgeError::NotReady` → 线协议 `NOT_READY`，不做惰性 manage 兜底）；11 个生产读点全部收口，`CoreState/CallEngine/AppState` 的 manage 集中到组合根 | `ui/src-tauri/src/core_bridge/tests.inc`：`bridge_state_missing_returns_not_ready_instead_of_panic`(:1109)、`bridge_state_managed_returns_state`(:1135)、`core_subscribe_not_ready_envelope_shape`(:1144)、`emit_core_missing_core_does_not_panic`(:1164)、`platform_secret_get_missing_core_returns_not_ready`(:1172)、`all_app_state_access_sites_go_through_bridge_state`(:1181) | `ui/src-tauri/src/core_bridge/support_state.inc:95`（`bridge_state`）、`:105-106`（`try_state`/`NotReady`）；`grep -rn 'app.state::<CoreState>' ui/src-tauri/src/` 结果为 **0**（全部收口） |
@@ -89,7 +89,7 @@ grep -c 'node_modules/esbuild' apps/admin/package-lock.json      # => 0（esbuil
 - **Q-20**：`platform.inc:281/283-296/307/960-975` + `file_handles.rs:71/155-160/228`；测试 `bridge_file_handle_auth.rs` 8 个 `fn`（:82/:94/:118/:136/:148/:161/:175/:261）。
 - **Q-21**：`win.rs:137-146` → `win/gate.rs:39-42` + `win/lock_policy.rs:26-28`；测试 `gate.rs` 6 个内联 `fn`（:193/:210/:246/:260/:268/:292）+ `lock_policy.rs:35`。
 - **Q-22**：`tauri.conf.json:9,11`（另两份 conf :10）；测试 `host-config.test.ts:67`；残留 `tauri.release.override.json:6`。
-- **Q-23（部分）**：已修 `AndroidKeyStoreCacheKeyProvider.kt:37,56` + `SecretsInjection.kt:14,53`；测试 `SecretsInjectionTest.kt:135` 等 8 例；残留 `client/mod.rs:1182,1184` + `cache.rs:213-222,30-31`、iOS 未做、真机 NOT_IMPLEMENTED。
+- **Q-23（已闭合）**：`AndroidKeyStoreCacheKeyProvider.kt:37,56` + `SecretsInjection.kt:14,53` + `CoreGateway.kt:212,223`（强制注入、无 `CoreHandle.open(`）+ `AppContainer.kt:76`；测试 `SecretsInjectionTest.kt` 8 例（含 `:135` 静态断言）。会话恢复/token 持久化等功能缺口见 §2.2，不计入闭合度。
 - **Q-24**：`media_mount/gate.rs:49,226,241` + `media_mount.rs:155`；测试 `media_mount.rs:455/479/554/602/662` + `server/tests/media_mount.rs:88/112/144`。
 - **Q-25**：桌面同 Q-20；服务端 `media_mount.rs:214/337/389` + `store.rs:103-113,185-188`；测试 `store.rs:237` + `media_mount.rs:144/88`。
 - **Q-26**：`support_state.inc:95,105-106`；测试 `tests.inc:1109/1135/1144/1164/1172/1181`；`app.state::<CoreState>` 残留 grep = 0。
@@ -99,6 +99,15 @@ grep -c 'node_modules/esbuild' apps/admin/package-lock.json      # => 0（esbuil
 - **S-05**：`wallet_idem.rs:54,88` + `domain/wallet.rs:192-194,208` + `repo/wallet_idem.rs:25,107` + `migrate.rs:101-103`；测试 `idem_tx.rs:18,93,326`。
 - **S-06**：`domain/wallet.rs:327-336` + `wallet.rs:143`；测试 `idem_tx.rs:162,245,361`。
 - **C-11（阻塞）**：live `.github/workflows/ci.yml:671,674` 仍假门禁；补丁 `docs/patches/C-11-trivy-real-gate/fix.patch`（`git apply --check` 通过）；阻塞台账 `11-external-blockers.md:12,26`。
+
+### 2.2 Q-23 之外的已知功能缺口（不计入本套闭合度）
+
+Q-23 的**原始缺陷**是"Android 生产态写明文 `secrets.tsv`"，已由 #490 闭合（见 §2 Q-23 行）。以下是**另一性质**的功能缺口/未验证项，**不是**明文泄露面的未闭合，故不计入 B 套 13 条的闭合度：
+
+1. **会话恢复 / token 持久化：NOT_IMPLEMENTED（功能缺口，非明文落盘）**。Android 壳 `CoreGateway.open`（`CoreGateway.kt:212`）只注入 cache-key、**不携带 token**（`CoreGateway.kt:30-31` 类注释"CoreHandle 不携带 token"；`:203-204` companion 注释"只有 base_url 与 data_dir 两个字段被读取，账号/device_id/token/timeout 写了也被忽略"）；`apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/ActionIds.kt:57-59` 明确：`open(config)` 目前只读 base_url/data_dir，**没有 set_token、也无会话恢复**，"登录后 token 写入与重启恢复"未实现（NativeCore 已有 `set_token` 但未导出到 Kotlin）。
+2. **当前 token 仅在内存，无落盘路径**：`crates/client/src/lib.rs:192` `store_token` 只写 `live_token` 槽与 `self.token` 字段；`crates/client-native/src/core.rs:183` `set_token` → `crates/client-native/src/transport.rs:48`，同为纯内存。`crates/client-native/src/store.rs` 持久层仅 `outbox`(:33)/`events`(:44)/`meta`(:53)/`cache`(:58) 四表：`meta` 的既有写入点是 event cursor（`cursor_key` :143、`put_cursor` :326、`cursor` :352、`INSERT INTO meta` :342）；`cache` 表由 `put_cache`(:384) 写入，敏感项走 `cache_cipher` AEAD（`crates/client-native/src/secrets.rs:4-6` 头部："密钥只进这里……token、缓存加密密钥都走 [`Secrets`]，不写进 SQLite 的明文列"；`:8-10` 敏感缓存落盘前走 AEAD 加密）。
+3. **约束（给下一阶段）**：**因为当前没有任何 token 持久化路径，所以当前不存在"明文 token 落盘"面；一旦实现会话恢复/token 持久化，必须走 Android Keystore / iOS Keychain 并带加密落盘（敏感缓存 AEAD 或等价方案），不得把 token 明文写入 SQLite/SharedPreferences。**
+4. **另两项局限**：iOS Keychain 壳侧未接（`contracts/mobile/ffi-binding.md` §7 已知缺口 `:387`"iOS Keychain 壳侧仍未落地"）；AndroidKeyStore 真机/androidTest 验证为 NOT_IMPLEMENTED（Linux 云主机无模拟器/设备，#490 提交说明），需真机复验首次生成落盘、二次读取一致、篡改密文被拒、Keystore 失效行为。
 
 ---
 
@@ -129,9 +138,9 @@ grep -c 'node_modules/esbuild' apps/admin/package-lock.json      # => 0（esbuil
 3. **状态更新而非重写口径**：`findings-13.md` 写于 `b0d1985`（2026-12-11 早些时候），其"修复中/待修/PR 另出"状态已被 `d797718` 最终态取代；本报告只更新状态、证据行号（随修复漂移，已全部重新 `grep -n`）与 PR/测试名，不改变编号与定级。Q-21/Q-22 审计定级仍为 **P2**（任务书口头标 P1，沿用 `findings-13.md` §7 待主控确认项，未擅自改级）。
 4. **数量以实测为准，不硬凑**：
    - A 套 open 告警实测 **0**，#67–#79 共 13 条全部 fixed（与底稿一致）。
-   - Q-24 `MEDIA_MOUNT_ROUTES` 在 `d797718` 实测 **33 条**（`method/path/auth` 各 33；`grep "MountRouteSpec {"` 为 34 是因含结构体定义行 `gate.rs:219`），与 `findings-13.md` §1 所记 33 一致；任务提示中"33/33"与代码相符。
+   - Q-24 `MEDIA_MOUNT_ROUTES` 在 `d797718` 实测 **33 条**（`method/path/auth` 各 33；`grep "MountRouteSpec {"` 为 34 是因含结构体定义行 `server/src/media_mount/gate.rs:219`），与 `findings-13.md` §1 所记 33 一致；任务提示中"33/33"与代码相符。
    - OSV 复跑 **1325 扫描 / 9 命中**，与底稿一致；9 个包版本在 `d797718` 未变。
-   - B 套仍为 13 条（无新增/缺失）；其中 Q-23、S-04 按完整修复口径计为**部分**，C-11 为**外部阻塞**，未把任何未完成项写成已修复。
+   - B 套仍为 13 条（无新增/缺失）；其中 S-04 为**部分修复**、C-11 为**外部阻塞**；Q-23 原始缺陷（生产明文 `secrets.tsv`）已闭合，会话恢复/token 持久化属功能缺口（§2.2），不计入本套闭合度。未把任何未完成项写成已修复。
 5. **不伪造成功 / 无 admin bypass**：#484–#490 均经 `gate` 全绿后 squash 合入 main（`gh pr view` 实测 state=MERGED、merge commit 见 §1/§2）；本报告不声称任何未合入、未应用、未真机验证的事项已完成。
 6. **签名/公证**：桌面安装包当前**无代码签名证书、无公证**，`ui/src-tauri/tauri.conf.json:14-15` 明确标注 `WxLike internal build (unsigned)` / `internal test build, unsigned`；本报告如实标 **unsigned**，不虚构签名/公证状态。
 
@@ -150,7 +159,21 @@ for pr in 484 485 486 487 488 489 490; do gh pr view $pr --json number,state,mer
 
 - **S-04（部分，P1）**：把建群幂等接入与 S-05/S-06 同款的事务内 `idem_claim`（占位/租约/异参 409/并发串行化），并为通用 `idempotency` 表补 TTL 清理（S-17）；补跨用户同 key、并发同键、崩溃窗口、TTL 专项回归测试。
 - **C-11（外部阻塞，P1）**：由具备 `workflow` scope 的账号/机器人执行 `git apply docs/patches/C-11-trivy-real-gate/fix.patch` → `python3 ci/jobs/compose.py --check-live` → 开 PR；应用前先跑 image job 建 CRITICAL/HIGH baseline 与豁免台账，禁止放水变绿。
-- **Q-23（部分，P1）**：client.db access/refresh token 加密存储与旧明文迁移；iOS Keychain 壳侧落地；AndroidKeyStore 真机/androidTest 验证（当前 NOT_IMPLEMENTED）；明确 FFI 明文 `open` 开发后端的生产构建拒绝/告警策略。
+- **Q-23 功能缺口（不计入 B 套闭合度，见 §2.2）**：会话恢复/token 持久化尚未实现（`ActionIds.kt:57-59`）；一旦实现必须走 Keystore/Keychain 加密落盘；iOS Keychain 壳侧落地；AndroidKeyStore 真机/androidTest 验证（当前 NOT_IMPLEMENTED）。
 - **Q-22 残留**：决定 `createUpdaterArtifacts` 是接 `tauri-plugin-updater` + 签名/哈希一致，还是从 release override 移除，消除"有 updater 工件却无插件/签名"的假象。
 - **OSV 9 条（依赖卫生）**：按 `findings-13.md` §4.4 评估替换（`paste→pastey`、`fxhash→rustc-hash`、`chrono→jiff/time`、`basic-toml→toml`、`zvariant/zbus` 系随 `tauri-plugin-notification` 升级、`bincode` 序列化兼容评估）或在 `known-gaps.json` 登记带 owner/过期时间的风险接受台账。
 - **签名/公证**：取得代码签名证书与公证凭据前，桌面产物持续标 `unsigned`；不得在文档中宣称已签名/已公证。
+
+---
+
+## 7. 修订记录（2026-12-12 复核回改，PR #491）
+
+| 位置 | 改前（错误 / 不严谨） | 改后（`d797718` 实测证据） |
+|---|---|---|
+| §0 总结 + 计数表 | B 套 10 闭合 / 2 部分（Q-23、S-04）/ 1 阻塞 | B 套 **11 闭合 / 1 部分（S-04）/ 1 阻塞（C-11）**；Q-23 原始缺陷已闭合 |
+| §2 Q-23 行 | 标"部分修复"，残留含 `crates/ffi/src/client/mod.rs:1182,1184`、`crates/ffi/src/cache.rs:213-222` 的"client.db token 明文"推断 | 标**已闭合**；证据仅保留 `AndroidKeyStoreCacheKeyProvider.kt:37,56`、`SecretsInjection.kt:14,53`、`CoreGateway.kt:212,223`、`AppContainer.kt:76`、`SecretsInjectionTest.kt` 8 例（含 `:135` 静态断言）；删除无法支撑 Android 生产链路的 client.db / ffi cache 推断 |
+| §2.1 Q-23 索引 | 标"部分"并引用 `cache.rs:213-222` | 改为"已闭合"，功能缺口指向新增 §2.2 |
+| 新增 §2.2 | （无） | 会话恢复/token 持久化 NOT_IMPLEMENTED（`ActionIds.kt:57-59`）、token 纯内存（`crates/client/src/lib.rs:192`、`crates/client-native/src/core.rs:183`、`crates/client-native/src/transport.rs:48`）、持久层无 token 明文列（`crates/client-native/src/store.rs:33,44,53,58,143,326,342,352,384`、`crates/client-native/src/secrets.rs:1-13`）、iOS/真机局限与"实现恢复必须加密落盘"约束 |
+| §4 偏差说明 | Q-23 计为部分；`gate.rs:219` basename 歧义 | 改为 S-04 部分 / C-11 阻塞；`gate.rs:219` 限定为 `server/src/media_mount/gate.rs:219` |
+| §6 未决项 | Q-23 列 client.db 加密迁移等 | 改为"Q-23 功能缺口（不计入闭合度）"，指向 §2.2 |
+| S-04 自查 | — | 逐条 `grep -n` 复核通过：groups 路径无 `idem_claim`（`grep -rn idem_claim crates/platform/src/domain/groups.rs crates/platform/src/groups.rs` = NONE）；通用 `idempotency` 表无 TTL DELETE（`grep -rnE "DELETE[[:space:]]+FROM[[:space:]]+idempotency([[:space:]]|$)" crates/platform/src/` = NONE；`crates/platform/src/domain/repo/wallet_idem.rs:107` 的 DELETE 仅作用于 `wallet_idem` 表）；测试 `cache_idempotency_paging.rs:40,80` 仅同用户重放；所引行号均命中 |
