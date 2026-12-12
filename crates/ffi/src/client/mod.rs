@@ -21,7 +21,8 @@ use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 use crate::cache::Cache;
 use crate::error::{classify, WxlikeError};
 use crate::types::{
-    ChatMessage, ConversationList, ConversationRow, FfiMediaBlob, FfiMediaUploadResult,
+    ChatMessage, ConversationList, ConversationRow, FfiFriend, FfiFriendRequest, FfiMediaBlob,
+    FfiMediaUploadResult, FfiProfile,
     FfiMediaUploadSession, FfiMediaUploadStatus, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
     FfiQrScanResult, FfiQrTicket, FfiSmsChallenge, FfiUploadPartAck, FlushReport, LiveInfo,
     LiveState, MessagePage, OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo,
