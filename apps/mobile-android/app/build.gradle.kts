@@ -24,17 +24,16 @@ android {
         applicationId = "com.wxlike.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.5.1"
 
         // 与 scripts/build-rust.sh 产出的 ABI 对齐。
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
 
-        // 模拟器访问宿主机回环用 10.0.2.2；真机请在登录页改成开发机局域网 IP。
-        // 运行时优先读 SharedPreferences（登录页可改），这里只是缺省值。
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://10.0.2.2:8099\"")
+        // 内部验收包预填公网服务器；登录页仍可改，SharedPreferences 优先。
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://175.178.227.196:8099\"")
         buildConfigField("String", "DEFAULT_DEVICE_ID", "\"android-native-dev\"")
         buildConfigField("String", "FFI_LIBRARY_NAME", "\"wxlike_ffi\"")
     }
