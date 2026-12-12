@@ -34,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,18 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.ui.v2.LocalWxRepository
-import com.wxlike.mobile.ui.v2.WxBrand
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxDimen
 import com.wxlike.mobile.ui.v2.WxNav
@@ -67,8 +61,6 @@ import com.wxlike.mobile.ui.v2.components.WxCell
 import com.wxlike.mobile.ui.v2.components.WxDivider
 import com.wxlike.mobile.ui.v2.components.WxEmpty
 import com.wxlike.mobile.ui.v2.components.WxHomeTopBar
-import com.wxlike.mobile.ui.v2.components.WxPhoto
-import com.wxlike.mobile.ui.v2.components.WxBrandIcons
 import com.wxlike.mobile.ui.v2.components.WxButtons
 import com.wxlike.mobile.ui.v2.components.WxIconSquare
 import com.wxlike.mobile.ui.v2.components.WxIcons
@@ -78,13 +70,6 @@ import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxChatInputBar
 import com.wxlike.mobile.ui.v2.components.WxSheet
 import com.wxlike.mobile.ui.v2.components.WxTabBar
-import com.wxlike.mobile.ui.v2.components.WxTextField
-import com.wxlike.mobile.ui.v2.data.WxMe
-import com.wxlike.mobile.ui.v2.data.WxMessage
-import com.wxlike.mobile.ui.v2.data.wxMessages
-import com.wxlike.mobile.ui.v2.data.wxPerson
-import com.wxlike.mobile.ui.v2.data.wxChats
-import com.wxlike.mobile.ui.v2.data.wxChatTools
 import uniffi.wxlike_ffi.ChatMessage
 import uniffi.wxlike_ffi.FfiFriend
 import uniffi.wxlike_ffi.FfiFriendRequest
@@ -97,14 +82,13 @@ import kotlinx.coroutines.launch
 /* ================================================================== 聊天详情 */
 
 /**
- * 聊天详情（CHAT，v4 四态承载：01 聊天空态 / 02 聊天附件面板 / 04 群聊详情；03 群聊信息见 GroupInfoPage）。
+ * 聊天详情（CHAT）。
  *
- * 数据来源（真实能力不回退假数据）：
+ * 数据来源（仅真实通道，不回退演示数据）：
  *  - repo != null：CoreRepository.history(conv,0,30) 拉历史、markRead、sendText 持久 outbox、
  *    图片选择发送、失败重试；会话标题/群属性来自 conversations()。
- *  - repo == null：截图/演示态。arg == null 为「新会话」空态（01）；__group__ 为仅截图台使用的
- *    群聊演示态（04，固定系统消息流）；__attach__ 为仅截图台使用的附件面板展开态（02）。
- *    两个魔法 arg 仅截图台传入，正常导航（真实 arg 或 null）均不命中，不影响真实行为。
+ *  - repo == null 或 conv == null：只读/空态，不渲染任何伪造消息或群系统流。
+ *  - 附件面板中无 FFI/服务端通道的动作（拍摄/名片/文件/音乐等）点击只给具体缺失层原因。
  */
 @Composable
 fun ChatPage(nav: WxNav, conv: String?) {
@@ -112,13 +96,11 @@ fun ChatPage(nav: WxNav, conv: String?) {
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
 
-    // —— 仅截图台使用的调试开关（shoot-all.sh 传入）；正常导航不会出现这两个值。 ——
-    val debugAttach = conv == DEBUG_ARG_ATTACH
-    val debugGroup = conv == DEBUG_ARG_GROUP
-    val debugMode = debugAttach || debugGroup
-    val chatId: String? = conv?.takeIf { it.isNotBlank() && !debugMode }
+    // 会话 id 来自真实会话列表 / 好友资料页；null 表示未选择会话的空态。
+    val chatId: String? = conv?.takeIf { it.isNotBlank() }
 
     var userId by remember { mutableStateOf<String?>(null) }
+    var myName by remember { mutableStateOf("") }
     var realTitle by remember { mutableStateOf<String?>(null) }
     var realMessages by remember { mutableStateOf<List<ChatMessage>?>(null) }
     var realGroup by remember { mutableStateOf(false) }
@@ -135,7 +117,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
     val localBubbles = remember { mutableStateListOf<LocalSentBubble>() }
     var localSeq by remember { mutableStateOf(0) }
 
-    var showAttach by remember { mutableStateOf(debugAttach) }
+    var showAttach by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     // 进入会话：读登录态、真实标题/群属性、上报已读、拉历史。
@@ -145,6 +127,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
         loading = true
         historyError = null
         runCatching { r.session() }.onSuccess { userId = it.userId }
+        runCatching { r.me() }.onSuccess { myName = it.name }
         runCatching { r.conversations() }.onSuccess { page ->
             val c = page.conversations.firstOrNull { it.conv == id }
             realTitle = c?.title
@@ -163,14 +146,8 @@ fun ChatPage(nav: WxNav, conv: String?) {
         loading = false
     }
 
-    val demoChat = remember(chatId) { chatId?.let { id -> wxChats.firstOrNull { it.id == id } } }
-    val demoMessages = remember(chatId) { if (chatId != null) wxMessages[chatId].orEmpty() else emptyList() }
     val bubbles: List<ChatBubble> = buildList {
-        if (repo != null && chatId != null) {
-            realMessages?.forEach { add(it.toChatBubble(userId)) }
-        } else if (chatId != null) {
-            demoMessages.forEach { add(it.toChatBubble()) }
-        }
+        realMessages?.forEach { add(it.toChatBubble(userId)) }
         localBubbles.forEach { add(it.toChatBubble()) }
     }
 
@@ -178,28 +155,16 @@ fun ChatPage(nav: WxNav, conv: String?) {
         if (bubbles.isNotEmpty()) listState.scrollToItem(bubbles.lastIndex)
     }
 
-    val isGroup = debugGroup || realGroup || (repo == null && demoChat?.isGroup == true)
+    val isGroup = realGroup
     val groupTitle: String = when {
-        debugGroup -> GROUP_DEMO_TITLE
         isGroup -> {
-            val base = realTitle?.takeIf { it.isNotBlank() && it != chatId }
-                ?: demoChat?.name
-                ?: chatId.orEmpty()
-            val members = if (realMembers > 0) realMembers else (demoChat?.members ?: 0)
-            if (members > 0) "$base($members)" else base
+            val base = realTitle?.takeIf { it.isNotBlank() && it != chatId } ?: chatId.orEmpty()
+            if (realMembers > 0) "$base($realMembers)" else base
         }
-        else -> realTitle?.takeIf { it.isNotBlank() && it != chatId }
-            ?: if (repo != null) chatId.orEmpty() else wxPerson(chatId).name
+        else -> realTitle?.takeIf { it.isNotBlank() && it != chatId } ?: chatId.orEmpty()
     }
-    val groupUnread: String? = when {
-        debugGroup -> GROUP_DEMO_UNREAD
-        isGroup -> {
-            val n = if (realUnread > 0) realUnread else (demoChat?.unread ?: 0)
-            if (n > 0) n.toString() else null
-        }
-        else -> null
-    }
-    val groupMuted = debugGroup || realMuted || (repo == null && demoChat?.muted == true)
+    val groupUnread: String? = if (isGroup && realUnread > 0) realUnread.toString() else null
+    val groupMuted = realMuted
 
     fun sendText() {
         val id = chatId ?: return
@@ -345,12 +310,29 @@ fun ChatPage(nav: WxNav, conv: String?) {
         null
     }
 
-    // 01 空态 / 04 群聊：只读提示态；02 附件面板：稿面输入框为空（可编辑态，右侧麦克风由组件缺失，见汇报）。
-    val readOnlyBar = debugGroup || (repo == null && !debugAttach)
+    // 附件面板动作：相册走真实图片分片发送；其余域无 FFI/服务端通道，点击只给原因，不做假成功。
+    fun onAttachPick(label: String) {
+        showAttach = false
+        when (label) {
+            "相册" -> imagePicker?.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+            "拍摄" -> toast("拍摄发送未接入：暂无相机采集入口，可先用「相册」选择图片发送")
+            "位置" -> nav.push(WxPage.LOCATION)
+            "收藏" -> nav.push(WxPage.FAVORITES)
+            "个人名片" -> toast("个人名片未接入：FFI 无名片/联系人卡片方法，服务端无路由")
+            "文件" -> toast("文件发送未接入：当前仅支持图片分片上传，无通用文件平面")
+            "音乐" -> toast("音乐分享未接入：无音乐媒体平面与服务端路由")
+            else -> toast("$label 未接入")
+        }
+    }
+
+    // 核心未就绪或未选择会话时输入栏只读，避免静默丢弃输入。
+    val readOnlyBar = repo == null || chatId == null
 
     WxScreen(bg = WxColor.pageBg) {
         when {
-            debugGroup || (isGroup && chatId != null) -> ChatGroupNavBar(
+            isGroup && chatId != null -> ChatGroupNavBar(
                 title = groupTitle,
                 unread = groupUnread,
                 muted = groupMuted,
@@ -384,8 +366,11 @@ fun ChatPage(nav: WxNav, conv: String?) {
                 .background(WxColor.pageBg),
         ) {
             when {
-                debugGroup -> GroupSystemStream()
-                chatId == null -> Unit // 01 空态：#EFEFEF 全屏空白，无任何占位字
+                chatId == null -> Unit // 未选择会话的空态：#EFEFEF 全屏空白，无任何占位字
+                historyError != null && realMessages == null -> ChatHistoryErrorPane(
+                    message = historyError.orEmpty(),
+                    onRetry = { refreshKey += 1 },
+                )
                 else -> LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -398,7 +383,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    if (repo != null && loading) "正在加载历史消息…" else "暂无消息",
+                                    if (loading) "正在加载历史消息…" else "暂无消息",
                                     style = WxType.caption.copy(color = WxColor.value),
                                 )
                             }
@@ -408,6 +393,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
                         ChatBubbleRow(
                             b = b,
                             chatTitle = groupTitle,
+                            myName = myName,
                             onRetry = { cb -> localBubbles.firstOrNull { it.key == cb.key }?.let { retryLocal(it) } },
                         )
                     }
@@ -428,8 +414,8 @@ fun ChatPage(nav: WxNav, conv: String?) {
             value = input,
             onValueChange = { input = it },
             readOnlyHint = readOnlyBar,
-            onVoice = { toast("语音输入暂未接入（DE-2）") },
-            onEmoji = { toast("表情面板演示") },
+            onVoice = { toast("语音输入未接入：FFI 无语音转写/录音方法，服务端无媒体平面") },
+            onEmoji = { toast("表情面板未接入：FFI 无 sticker/emoji 方法，服务端无表情资源路由") },
             onPlus = { showAttach = !showAttach },
             onSend = { sendText() },
             trailingIcon = if (showAttach) WxIconsV4.Chat.Mic else null,
@@ -439,7 +425,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
             // 02 附件面板：流式置于输入栏之下，保证输入栏始终在面板之上。
             ChatAttachPanelV4(
                 onDismiss = { showAttach = false },
-                onPick = { toast("演示模式") },
+                onPick = { label -> onAttachPick(label) },
             )
         } else if (readOnlyBar) {
             ChatHomeSafeArea()
@@ -447,12 +433,38 @@ fun ChatPage(nav: WxNav, conv: String?) {
     }
 }
 
-/* ---------------- v4 聊天页私有控件（组件库未覆盖的稿面布局；颜色一律走 WxColor 令牌） ---------------- */
+/** 聊天历史加载失败：展示真实错误原因（含 FFI 错误码/服务端 message）与重试。 */
+@Composable
+private fun ChatHistoryErrorPane(message: String, onRetry: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(WxColor.pageBg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "聊天记录加载失败",
+                style = WxType.rowTitleSm.copy(fontWeight = FontWeight.Medium, color = WxColor.red),
+            )
+            Text(
+                message.ifBlank { "未知错误" },
+                style = WxType.caption.copy(color = WxColor.ink2, lineHeight = 16.sp),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+            Spacer(Modifier.height(20.dp))
+            WxButtons.WxGreenButton(
+                text = "重试",
+                onClick = onRetry,
+                modifier = Modifier.width(140.dp),
+            )
+        }
+    }
+}
 
-private const val DEBUG_ARG_ATTACH = "__attach__" // 仅截图台：02 附件面板默认展开
-private const val DEBUG_ARG_GROUP = "__group__"   // 仅截图台：04 群聊详情演示态
-private const val GROUP_DEMO_TITLE = "PPT夜校培训班(376)"
-private const val GROUP_DEMO_UNREAD = "865"
+/* ---------------- v4 聊天页私有控件（组件库未覆盖的稿面布局；颜色一律走 WxColor 令牌） ---------------- */
 
 private val CHAT_NAV_H = 48.dp
 private val CHAT_NAV_SIDE = 16.dp
@@ -733,124 +745,6 @@ private fun AttachTileV4(label: String, icon: ImageVector, onClick: () -> Unit) 
     }
 }
 
-/* ---------------- 04 群聊系统消息流（无气泡；时间戳 12sp #B2B2B2，系统文案 15sp，人名/引号内 #576B95） ---------------- */
-
-private val GROUP_STREAM_TOP = 18.dp
-private val GROUP_STREAM_BOTTOM = 20.dp
-private val GROUP_TS_V = 10.dp
-private val GROUP_MSG_H = 40.dp
-private val GROUP_MSG_V = 13.3.dp
-private val GROUP_PRIVACY_H = 40.dp
-private val GROUP_PRIVACY_V = 10.dp
-
-private data class GroupSysLine(
-    val time: String? = null,
-    val text: AnnotatedString? = null,
-    val privacy: Boolean = false,
-)
-
-@Composable
-private fun GroupSystemStream() {
-    val lines = remember { buildGroupSysLines() }
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(WxColor.pageBg),
-        contentPadding = PaddingValues(top = GROUP_STREAM_TOP, bottom = GROUP_STREAM_BOTTOM),
-    ) {
-        items(lines, key = { it.hashCode() }) { line ->
-            when {
-                line.time != null -> Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = GROUP_TS_V),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = line.time,
-                        fontSize = 12.sp,
-                        color = WxColor.ink3,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                line.privacy -> Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = GROUP_PRIVACY_H, vertical = GROUP_PRIVACY_V),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = line.text!!,
-                        fontSize = 13.sp,
-                        color = WxColor.value,
-                        textAlign = TextAlign.Center,
-                        lineHeight = 19.5.sp,
-                    )
-                }
-                else -> Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = GROUP_MSG_H, vertical = GROUP_MSG_V),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = line.text!!,
-                        fontSize = 15.sp,
-                        color = WxColor.value,
-                        textAlign = TextAlign.Center,
-                        lineHeight = 21.sp,
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun buildGroupSysLines(): List<GroupSysLine> = listOf(
-    GroupSysLine(time = "12月1日 17:54"),
-    GroupSysLine(text = groupInviteText("半岛茶", "🐟")),
-    GroupSysLine(time = "12月1日 18:16"),
-    GroupSysLine(text = groupInviteText("半岛茶", "他山攻错")),
-    GroupSysLine(time = "昨天 15:01"),
-    GroupSysLine(text = groupInviteText("半岛茶", "MOA")),
-    GroupSysLine(time = "昨天 15:15"),
-    GroupSysLine(text = groupInviteText("半岛茶", "冬令时")),
-    GroupSysLine(
-        privacy = true,
-        text = buildAnnotatedString {
-            append("\"冬令时\"与群里其他人都不是朋友关系，请注意隐私安全")
-        },
-    ),
-    GroupSysLine(time = "昨天 15:33"),
-    GroupSysLine(text = groupInviteText("半岛茶", "达不溜")),
-    GroupSysLine(time = "昨天 15:43"),
-    GroupSysLine(text = groupInviteText("半岛茶", "Sauran")),
-    GroupSysLine(time = "昨天 20:57"),
-    GroupSysLine(text = groupInviteText("半岛茶", "墨染画卷2008")),
-)
-
-/** 「"邀请人"邀请"被邀请人"加入了群聊」：邀请人/被邀请人蓝色 #576B95，其余灰色。 */
-private fun groupInviteText(inviter: String, invitee: String): AnnotatedString = buildAnnotatedString {
-    append("\"")
-    withStyle(SpanStyle(color = WxColor.link)) { append(inviter) }
-    append("\"邀请\"")
-    withStyle(SpanStyle(color = WxColor.link)) { append(invitee) }
-    append("\"加入了群聊")
-}
-
-/* 聊天工具面板图标映射：库内无专属语音/视频/位置/红包矢量，暂用最接近的 WxIcons，形状问题统一上报。 */
-private fun chatToolIcon(label: String): Pair<ImageVector, Color> = when (label) {
-    "相册" -> WxIcons.Nav.Camera to WxColor.tileBlue
-    "拍摄" -> WxIcons.Nav.Camera to WxColor.tileGreen
-    "视频通话" -> WxIcons.Discover.Live to WxColor.tileGreen
-    "位置" -> WxIcons.Discover.Nearby to WxColor.tileBlue
-    "红包" -> WxIcons.Wallet.Gift to WxColor.tileRed
-    "转账" -> WxIcons.Wallet.CreditCard to WxColor.tileOrange
-    "语音输入" -> WxIcons.Discover.Listen to WxColor.tileTeal
-    "收藏" -> WxIcons.Me.Favorites to WxColor.tileOrange
-    else -> WxIcons.Nav.Plus to WxColor.tileGray
-}
-
 /* ------------------------------------------------------------ 聊天消息模型 */
 
 private data class ChatBubble(
@@ -863,7 +757,6 @@ private data class ChatBubble(
     val cardTitle: String?,
     val withdrawn: Boolean,
     val sender: String?,
-    val demo: Boolean = false,
     val localStatus: Int = -1, // -1 非本地；0 发送中；1 已入队；2 失败
     val error: String = "",
     val taskId: String = "",
@@ -890,19 +783,6 @@ private fun ChatMessage.toChatBubble(userId: String?): ChatBubble = ChatBubble(
     sender = sender.ifBlank { null },
 )
 
-private fun WxMessage.toChatBubble(): ChatBubble = ChatBubble(
-    key = "demo-$id",
-    fromMe = fromMe,
-    kind = kind.name.lowercase(),
-    text = text,
-    seed = photoSeed,
-    voiceSeconds = voiceSeconds,
-    cardTitle = cardTitle,
-    withdrawn = false,
-    sender = sender,
-    demo = true,
-)
-
 private fun LocalSentBubble.toChatBubble(): ChatBubble = ChatBubble(
     key = key,
     fromMe = true,
@@ -919,7 +799,7 @@ private fun LocalSentBubble.toChatBubble(): ChatBubble = ChatBubble(
 )
 
 @Composable
-private fun ChatBubbleRow(b: ChatBubble, chatTitle: String, onRetry: (ChatBubble) -> Unit) {
+private fun ChatBubbleRow(b: ChatBubble, chatTitle: String, myName: String, onRetry: (ChatBubble) -> Unit) {
     if (b.kind == "system" || b.kind == "recall") {
         val label = if (b.withdrawn) "对方撤回了一条消息" else b.text.ifBlank { "系统消息" }
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
@@ -937,7 +817,7 @@ private fun ChatBubbleRow(b: ChatBubble, chatTitle: String, onRetry: (ChatBubble
                 BubbleContent(b, onRetry)
             }
             Spacer(Modifier.width(9.dp))
-            WxAvatar(WxMe.name, size = 40.dp, radius = 6.dp)
+            WxAvatar(myName.ifBlank { "我" }, size = 40.dp, radius = 6.dp)
         } else {
             WxAvatar(b.sender ?: chatTitle, size = 40.dp, radius = 6.dp)
             Spacer(Modifier.width(9.dp))
@@ -962,10 +842,9 @@ private fun BubbleContent(b: ChatBubble, onRetry: (ChatBubble) -> Unit) {
         "text" -> TextBubble(b.text, bubbleBg)
         "image" -> ImageBubble(b)
         "voice" -> VoiceBubble(b, bubbleBg)
-        "transfer" -> TransferBubble(b)
-        "redpacket" -> RedPacketBubble(b)
         "file", "card" -> FileBubble(b, bubbleBg)
         "link" -> LinkBubble(b, bubbleBg)
+        // 转账/红包等资金消息在 FFI 与服务端均无通道，不渲染伪造金额卡片。
         else -> TextBubble("暂不支持的消息类型（${b.kind}）", bubbleBg)
     }
     when (b.localStatus) {
@@ -1000,9 +879,24 @@ private fun TextBubble(text: String, bg: Color) {
 @Composable
 private fun ImageBubble(b: ChatBubble) {
     Column(Modifier.widthIn(max = 150.dp)) {
-        WxPhoto(seed = b.seed, modifier = Modifier.size(120.dp), corner = 6.dp)
+        // 真实图片需经 mediaBlobGet 下载并解码；当前聊天页尚未接入图片渲染，
+        // 只给中性占位与明确说明，不用种子图冒充真实图片。
+        Box(
+            Modifier
+                .size(120.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(WxColor.placeholder),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                WxIcons.Nav.Camera,
+                contentDescription = null,
+                tint = WxColor.white,
+                modifier = Modifier.size(28.dp),
+            )
+        }
         Text(
-            if (b.demo) "图片消息 · 演示占位" else "图片消息（media_id 未渲染，契约缺 DE）",
+            "图片消息（媒体下载渲染未接入）",
             style = WxType.caption.copy(fontSize = 9.sp),
             modifier = Modifier.padding(top = 3.dp),
         )
@@ -1019,38 +913,6 @@ private fun VoiceBubble(b: ChatBubble, bg: Color) {
         Text("语音", style = WxType.bodySm)
         Spacer(Modifier.weight(1f))
         Text("${b.voiceSeconds.coerceAtLeast(1)}\"", style = WxType.bodySm.copy(fontWeight = FontWeight.Medium))
-    }
-}
-
-@Composable
-private fun TransferBubble(b: ChatBubble) {
-    Column(
-        Modifier.width(190.dp).clip(RoundedCornerShape(8.dp))
-            .background(WxColor.orange.copy(alpha = 0.14f)).padding(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("转账", style = WxType.caption)
-            Spacer(Modifier.weight(1f))
-            Text(b.cardTitle ?: "¥0.00", style = WxType.rowTitleSm.copy(fontWeight = FontWeight.SemiBold))
-        }
-        Spacer(Modifier.height(6.dp))
-        Text("WxLike 支付", style = WxType.caption.copy(fontSize = 9.sp))
-    }
-}
-
-@Composable
-private fun RedPacketBubble(b: ChatBubble) {
-    Column(
-        Modifier.width(190.dp).clip(RoundedCornerShape(8.dp)).background(WxColor.red).padding(12.dp),
-    ) {
-        Text("红包", color = WxColor.white.copy(alpha = 0.85f), fontSize = 10.sp)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            b.cardTitle ?: "恭喜发财，大吉大利",
-            color = WxColor.white,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
     }
 }
 
@@ -1092,28 +954,6 @@ private fun LinkBubble(b: ChatBubble, bg: Color) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-private fun ChatEmojiPanel(onPick: (String) -> Unit) {
-    val emojis = listOf(
-        "😀", "😄", "😂", "😍", "🤔", "👍", "🙏", "🎉",
-        "❤️", "🔥", "😊", "😴", "😭", "😎", "👏", "🌹",
-    )
-    Column(Modifier.fillMaxWidth().background(WxColor.card).padding(horizontal = 10.dp, vertical = 8.dp)) {
-        emojis.chunked(8).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                row.forEach { e ->
-                    Box(
-                        Modifier.weight(1f).clickable { onPick(e) }.padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(e, fontSize = 20.sp)
-                    }
-                }
-            }
-        }
     }
 }
 
