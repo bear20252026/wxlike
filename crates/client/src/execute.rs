@@ -238,11 +238,11 @@ mod tests {
         assert!(err.contains("MEDIA_ID_REQUIRED"), "{err}");
     }
 
-    /// 服务端当前只支持 text/image：file/voice/video/location/card 本地明确拒绝，
-    /// 不造一个服务端会 400 的 kind 发出去。
+    /// 服务端当前支持 text/image/voice：file/video/location/card/sticker 本地明确拒绝，
+    /// 不造一个服务端会 400 的 kind 发出去。voice 的合法构造由 handlers 内单测覆盖。
     #[test]
     fn msg_send_unsupported_kinds_are_rejected_locally() {
-        for kind in ["file", "voice", "video", "location", "card", "sticker"] {
+        for kind in ["file", "video", "location", "card", "sticker"] {
             let err = handlers::build_send_body(&json!({
                 "kind": kind, "media_id": "m-1", "idempotency_key": "k",
             }))

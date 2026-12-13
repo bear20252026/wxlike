@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use super::{Executor, Http};
 
+mod send_body;
+
 type Handler = fn(&Executor, &Http, &Value) -> Result<Value, String>;
 
 pub(super) const HANDLERS: &[(&str, Handler)] = &[
@@ -552,126 +554,9 @@ pub(super) fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, Str
 ///
 /// 纯函数、不碰网络：单测逐字段断言 body，避免"字段被白名单丢掉"再次发生。
 pub(super) fn build_send_body(params: &Value) -> Result<Value, String> {
-    let key = str_param(params, "idempotency_key")?;
-    let kind = params
-        .get("kind")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("text");
-    let text = params
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let media_id = params
-        .get("media_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let mut body = serde_json::Map::new();
-    body.insert("idempotency_key".to_string(), json!(key));
-
-    match kind {
-        "text" => {
-            if text.is_empty() {
-                return Err(
-                    "msg.send: kind=text 必须提供非空 text（服务端对空文本回 422 text required）"
-                        .to_string(),
-                );
-            }
-            body.insert("text".to_string(), json!(text));
-            // text 是服务端默认值：不显式发 kind，保持老调用方的线体逐字不变。
-        }
-        "image" => {
-            // 缺 media_id 直接拒绝：绝不把图片静默降级成一条空文本。
-            let mid = media_id.ok_or_else(|| {
-                "MEDIA_ID_REQUIRED: kind=image 的消息必须携带非空 media_id（先完成 \
-                 media.upload.complete 取得 media_id），不得静默退化为文本"
-                    .to_string()
-            })?;
-            body.insert("kind".to_string(), json!("image"));
-            body.insert("media_id".to_string(), json!(mid));
-            // 图片说明文字可选；服务端 image 分支当前不持久化它，但 SendBody.text
-            // 是合法字段，带上不报错。空串则不发该键（serde default 等价）。
-            if !text.is_empty() {
-                body.insert("text".to_string(), json!(text));
-            }
-        }
-        "voice" => {
-            // 语音消息：media_id（先完成 voice 上传）+ duration_ms + waveform。
-            // 本地先按服务端同一口径校验，避免把非法体发到网络再被 400 打回；
-            // 权威校验仍在服务端 history handler（非 owner / 非 audio / 越界等）。
-            let mid = media_id.ok_or_else(|| {
-                "MEDIA_ID_REQUIRED: kind=voice 的消息必须携带非空 media_id（先完成 \
-                 purpose=voice 的 media.upload.complete），不得静默退化为文本"
-                    .to_string()
-            })?;
-            let duration = params
-                .get("duration_ms")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    "VOICE_DURATION_REQUIRED: kind=voice 必须带 duration_ms".to_string()
-                })?;
-            if !(1..=60_000).contains(&duration) {
-                return Err(format!(
-                    "VOICE_DURATION_OUT_OF_RANGE: duration_ms 必须在 1..=60000，实际 {duration}"
-                ));
-            }
-            let waveform = params
-                .get("waveform")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    "VOICE_WAVEFORM_REQUIRED: kind=voice 必须带 waveform（40 格 0..100）"
-                        .to_string()
-                })?;
-            if waveform.len() != 40 {
-                return Err(format!(
-                    "VOICE_WAVEFORM_LENGTH: waveform 必须恰好 40 格，实际 {}",
-                    waveform.len()
-                ));
-            }
-            if let Some(bad) = waveform
-                .iter()
-                .find(|v| v.as_u64().map_or(true, |n| n > 100))
-            {
-                return Err(format!(
-                    "VOICE_WAVEFORM_VALUE: 波形每格必须是 0..=100 的整数，发现 {bad}"
-                ));
-            }
-            body.insert("kind".to_string(), json!("voice"));
-            body.insert("media_id".to_string(), json!(mid));
-            body.insert("duration_ms".to_string(), json!(duration));
-            body.insert("waveform".to_string(), json!(waveform));
-        }
-        other => {
-            return Err(format!(
-                "UNSUPPORTED_MESSAGE_KIND: 客户端当前仅支持 text/image/voice，收到 kind={other:?}；\
-                 file/video/location/card 需服务端 SendBody 扩展对应枚举与落库后再开放 \
-                 （见 artifacts/agent-reports/media-msg-report.md BLOCKED）"
-            ));
-        }
-    }
-
-    // 引用回复：显式 quote_of 优先；命令面 reply_to 是 #331 的旧名，翻译一次。
-    let quote = params
-        .get("quote_of")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            params
-                .get("reply_to")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    if let Some(q) = quote {
-        body.insert("quote_of".to_string(), json!(q));
-    }
-
-    Ok(Value::Object(body))
+    // 按 text/image/voice/quote 分域构造，见 `handlers/send_body/`；
+    // 这里保留 `pub(super)` 入口与既有单测调用面不变。
+    send_body::build_send_body(params)
 }
 
 /// 路径段允许的最大字符数——与服务端 `validate::id`（`crates/platform/src/validate.rs:21`
