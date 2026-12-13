@@ -22,6 +22,7 @@ import {
   type Conversation,
 } from "../service";
 import { formatChatTime } from "./conversation-format";
+import { sanitizeEmojiTokens } from "../pages/chat/emoji-token";
 import {
   markAllConversationsRead,
   toggleConversationMuted,
@@ -279,7 +280,8 @@ function ConversationRow({
         {(conv.last_preview || draftText) && (
           <div className="wx-row__sub">
             {draftText && <span style={{ color: "var(--wx-danger)" }}>[草稿]</span>}
-            {conv.last_preview}
+            {/* 会话列表预览是纯文本行：[emoji:0xx] 降级为 [表情]，不内联图片。 */}
+            {sanitizeEmojiTokens(conv.last_preview)}
           </div>
         )}
       </div>

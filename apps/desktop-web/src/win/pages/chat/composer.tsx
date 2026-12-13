@@ -15,6 +15,7 @@ import { isDemoMode } from "../../demo";
 import { useDesktopAppService } from "../../service";
 import { useChatConvId } from "./use-chat-route";
 import { describeError, uploadAttachment, type UploadProgress } from "./media-api";
+import { buildSendBody, sendKindBlockedReason } from "./message-kind";
 
 /* ========================================================================== */
 /* 演示态：保留 Wave 1 基线 DOM/class（含 macOS 附件条）。                      */
@@ -151,8 +152,10 @@ function RealComposer() {
     if (!canSend || sending) return;
     setSending(true);
     try {
-      // service 先追加 PENDING，成功替换 SENT；失败落 FAILED 并抛错。
-      await svc.message.send(convId, { kind: "text", text: text.trim() });
+      // 发送前按服务端 SendBody 契约校验（kind/text）；service 先追加 PENDING，
+      // 成功替换 SENT，失败落 FAILED 并抛错。
+      const body = buildSendBody({ kind: "text", text: text.trim() });
+      await svc.message.send(convId, body);
       setText("");
       // 发送成功后清除该会话草稿（messaging.draft.clear）；清草稿失败不影响已发送消息，
       // 只提示，避免把“消息已发出”误报成失败。
@@ -181,6 +184,13 @@ function RealComposer() {
     }
     const picked = Array.from(files);
     for (const file of picked) {
+      const isImage = file.type.startsWith("image/");
+      // 服务端 msg.send 当前仅支持 text/image：非图片文件（kind=file）在发送前
+      // 明确禁用并说明缺失层，**不先上传再发一个必被 400 的 kind**，也不伪装成功。
+      if (!isImage) {
+        toast(sendKindBlockedReason("file") ?? "文件消息暂不支持");
+        continue;
+      }
       const id = `up-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       setUploads((list) => [
         ...list,
@@ -191,17 +201,18 @@ function RealComposer() {
         const media = await uploadAttachment(file, (p: UploadProgress) => {
           patchUpload(id, { progress: p.total > 0 ? p.loaded / p.total : 0 });
         });
-        const isImage = file.type.startsWith("image/");
-        await svc.message.send(
-          convId,
-          isImage
-            ? { kind: "image", media_id: media.media_id, name: media.name, size: media.size, mime: media.mime }
-            : { kind: "file", media_id: media.media_id, name: media.name, size: media.size, mime: media.mime },
-        );
+        // 发送前校验 image body（kind/media_id），并保留 name/size/mime 供乐观气泡渲染。
+        const body = buildSendBody({ kind: "image", media_id: media.media_id });
+        await svc.message.send(convId, {
+          ...body,
+          name: media.name,
+          size: media.size,
+          mime: media.mime,
+        });
         patchUpload(id, { status: "done", progress: 1 });
       } catch (e) {
         patchUpload(id, { status: "error", error: describeError(e) });
-        toast(`附件上传失败：${describeError(e)}`);
+        toast(`图片发送失败：${describeError(e)}`);
       }
     }
   };
@@ -257,7 +268,8 @@ function RealComposer() {
           <IconButton icon="emoji" label="表情" onClick={() => toast("表情面板（暂未接入）")} />
           <IconButton
             icon="folder"
-            label="发送文件"
+            label="发送图片"
+            title="发送图片（文件消息 kind=file 服务端暂未支持）"
             onClick={() => fileInputRef.current?.click()}
           />
           <input
@@ -265,7 +277,7 @@ function RealComposer() {
             type="file"
             multiple
             hidden
-            accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.7z,.txt,.md"
+            accept="image/*"
             onChange={(e) => {
               void handleFiles(e.target.files);
               e.target.value = "";
@@ -280,14 +292,20 @@ function RealComposer() {
               onClick={() => toast("截图选项（暂未接入）")}
             />
           </span>
-          <IconButton icon="mic" label="语音输入" onClick={() => toast("语音输入（暂未接入）")} />
+          <IconButton
+            icon="mic"
+            label="语音消息（暂未支持）"
+            title={sendKindBlockedReason("voice") ?? "语音消息暂未支持"}
+            onClick={() => toast(sendKindBlockedReason("voice") ?? "语音消息暂未支持")}
+          />
           <div className="wx-c2-composer__right">
             <button
               type="button"
               className="wx-c2-voice"
-              aria-label="按住说话"
-              title="按住说话"
-              onClick={() => toast("按住说话（暂未接入）")}
+              aria-label="按住说话（暂未支持）"
+              title={sendKindBlockedReason("voice") ?? "语音消息暂未支持"}
+              aria-disabled="true"
+              onClick={() => toast(sendKindBlockedReason("voice") ?? "语音消息暂未支持")}
             >
               <Icon name="hand" size={17} />
             </button>

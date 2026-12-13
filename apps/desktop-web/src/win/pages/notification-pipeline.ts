@@ -12,6 +12,8 @@
  *  - 本文件不依赖 React，便于 vitest 直接对控制器做失败路径/去重用例。
  */
 
+import { sanitizeEmojiTokens } from "./chat/emoji-token";
+
 export const NOTIFY_DEDUP_MS = 3000;
 
 export interface NotifyMessageLike {
@@ -96,7 +98,8 @@ export function decideIncomingNotification(input: IncomingNotifyInput): NotifyDe
 /** 从消息体提取通知预览文本；无文本时按类型给中性占位，不编造内容。 */
 export function previewText(m: NotifyMessageLike): string {
   const text = m.body?.text?.trim();
-  if (text) return text;
+  // 通知文案是纯文本：[emoji:0xx] 统一降级为 [表情]，避免 token 泄漏到系统通知。
+  if (text) return sanitizeEmojiTokens(text);
   switch (m.body?.kind) {
     case "image":
       return "[图片]";

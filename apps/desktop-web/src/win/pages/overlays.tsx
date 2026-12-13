@@ -12,6 +12,7 @@ import { isDemoMode } from "../demo";
 import { getWinCoreClient, useConversation, useDesktopAppService } from "../service";
 import { createWinBridgeApi } from "../service/app-service";
 import { IncomingMessageNotifier, type NotifyCard } from "./notification-pipeline";
+import { sanitizeEmojiTokens } from "./chat/emoji-token";
 import { SecondaryEmpty, SecondaryError, SecondaryLoading } from "./discover/secondary-ui";
 // 副作用挂载 macOS 全局集成（右键菜单/滑动返回/Dock badge/拖拽/通知点击）。
 import "../macos/integration";
@@ -408,7 +409,7 @@ function FloatingWindowDemo() {
                     overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                   }}
                 >
-                  {c.preview || "暂无消息"}
+                  {sanitizeEmojiTokens(c.preview) || "暂无消息"}
                 </div>
               </div>
               {c.unread != null && <span className="wx-badge">{c.unread}</span>}

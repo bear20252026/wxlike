@@ -35,6 +35,7 @@ import {
   errMessage,
 } from "./settings-shared";
 import { usePreferences } from "./use-preferences";
+import { TranslateDirectSettings } from "./translate-direct-settings";
 
 /** 字节数人性化展示（存储状态真实占用，不做 mock 四舍五入）。 */
 function formatBytes(bytes: number): string {
@@ -168,6 +169,8 @@ export function GeneralPaneReal() {
           />
         }
       />
+      {/* 第二轮：客户端直连混元模式开关 + 本地 consent（独占组件，最小挂载） */}
+      <TranslateDirectSettings />
 
       <SectionTitle>功能</SectionTitle>
       <SettingRow

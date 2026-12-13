@@ -46,6 +46,7 @@ pub mod core_bridge;
 pub mod realtime;
 mod render;
 mod store;
+pub mod translate_local;
 mod util;
 pub mod win;
 mod win_size;
@@ -75,6 +76,8 @@ fn register_managed_states(app: &tauri::App, state: AppState) {
     app.manage(core_bridge::CoreState::new());
     app.manage(callrtc::CallEngine::default());
     app.manage(state);
+    // 客户端直连混元翻译（第二轮）：进程内 Rust 客户端，默认 local_direct。
+    app.manage(translate_local::TranslationState::new());
 }
 
 /// Runs the app. Kept in the library so `main.rs` stays a two-liner and the
@@ -197,6 +200,14 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         mac::mac_set_badge,
         #[cfg(target_os = "macos")]
         mac::mac_focus_window,
+        // 客户端直连混元翻译（第二轮）：Rust command 内 spawn_blocking 调同步内核，JS 不碰 token
+        translate_local::translate_local,
+        translate_local::translate_consent_status,
+        translate_local::translate_consent_grant,
+        translate_local::translate_consent_revoke,
+        translate_local::translate_get_mode,
+        translate_local::translate_set_mode,
+        translate_local::translate_cancel,
     ]
 }
 
