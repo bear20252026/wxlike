@@ -1,5 +1,41 @@
 //! **handler 层**（`wallet`）：路由 + 提取器 + 响应组装。
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
+//!
+//! # 基线审计（2026-12-13，包3）：本模块**仍有真实调用链，保留，不得删除**
+//!
+//! 路由在 `crates/platform/src/lib.rs:503` 经 `wallet::routes()` 挂进 `Platform::router`，
+//! 后者由 `server/src/feature_apps.rs:83` 合并进运行中的 server。逐条链路：
+//!
+//! * `GET  /api/wallet/balance`  → [`balance`]（本文件 :239）→ `Platform::wallet_balance`
+//!   （`domain/wallet.rs:112`）→ `repo_wallet_balance`（`domain/repo/wallet.rs:35`，表 `wallets`）。
+//! * `GET  /api/wallet/ledger`   → [`ledger`]（:250）→ `ledger_of`/`ledger_head`
+//!   （`domain/wallet.rs:254`/`:264`）→ `repo_ledger_of`/`repo_ledger_head`
+//!   （`domain/repo/wallet.rs:103`/`:128`，表 `ledger`）。
+//! * `POST /api/wallet/transfer` → [`transfer`]（:57）→ `transfer_idem`（`domain/wallet.rs:160`）
+//!   → `transfer_with_idem`（:172）→ `debit_if_sufficient`/`credit`/`log_ledger`
+//!   （`domain/repo/wallet.rs:60`/`:72`/`:85`）。
+//! * `POST /api/wallet/redpacket`、`GET /api/wallet/redpacket/{id}`、
+//!   `POST /api/wallet/redpacket/{id}/claim` → [`create_redpacket`]/[`redpacket_get`]/[`claim`]
+//!   （:115/:175/:206）→ `create_redpacket_idem`/`redpacket`/`claim_redpacket`
+//!   （`domain/wallet.rs:292`/`:367`/`:375`）→ `insert_redpacket`/`repo_redpacket`/
+//!   `claim_redpacket_tx`（`domain/repo/wallet.rs:138`/`:157`/`domain/wallet.rs:417`）。
+//!
+//! 外部真实调用方：桌面 Tauri 桥 `ui/src-tauri/src/core_bridge/wallet.inc:7,50,87,118,156,170`
+//! 与 `ui/src-tauri/src/app_state/wallet.rs:9,24,37,49`；端到端 `tests/e2e/run.py:176-511`；
+//! 鉴权测试 `tests/security/tests/authorization.rs:26,339-359`；平台集成测试
+//! `crates/platform/tests/wallet/*` 与 `tests/p4_ops.rs:62-116`。后台过期退款由
+//! `spawn_redpacket_sweeper`（`lib.rs:143`，server 于 `server/src/stack/mod.rs:124` 启动）
+//! 调 `sweep_expired_redpackets`（`domain/wallet.rs:561`）。`fund` 生产入口是 dev 水龙头
+//! `server/src/routes/dev.rs:188`（`/api/dev/fund`，admin-token 门控，仅开发）。
+//! `total_money`/`money_supply`（`domain/wallet.rs:590`/`:599`）是守恒审计读数，经
+//! `facade/commerce.rs:47-48,112-118` 暴露并由 `tests/wallet/*` 断言，保留。
+//!
+//! 与新资金域的关系：本 `/api/wallet/*` 是**旧版单式账本栈**（`wallets`/`ledger`/`redpackets`
+//! 表）；新版权威资金域是 `crates/features/commerce` 的 `/api/v1/commerce/actions/*`
+//! （`server/src/commerce_mount.rs`，复式分录 `wxlike-ledger`）。两套目前并存且都在 server
+//! 挂载，退役/合并需独立决策，**本次审计不删任何代码、不改行为**。注意：旧栈红包领取在
+//! `domain/wallet.rs:483-487`（`claimable`）本就拒绝发送方自领，与新 commerce 栈
+//! `crates/features/commerce/src/redpackets.rs` 的服务端拦截口径一致。
 
 use crate::auth::Authed;
 use crate::db::{offload, offload_api};

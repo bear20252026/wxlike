@@ -1,0 +1,5 @@
+# 认知复杂度探针（门禁同口径 docs/bench/quality_probe.py，只读，未改 quality-gate.py）
+# 命令: python3 docs/bench/quality_probe.py --files /tmp/p3-files.txt  (importlib 复用 module.fns)
+# 时间: 2026-12-14T00:29:51+08:00
+GATE_KEY=crates/features/commerce/src/redpackets.rs::claim_red_packet
+REC= {'file': 'crates/features/commerce/src/redpackets.rs', 'name': 'claim_red_packet', 'len': 18, 'nest': 1, 'cognitive': 7}

@@ -3,61 +3,48 @@
 //! `redpackets.rs::claim_red_packet` 键与 origin/main 对齐）。
 mod core;
 
-use rusqlite::{params, TransactionBehavior};
-use wxlike_ledger::Money;
+use rusqlite::TransactionBehavior;
 
 use crate::error::{CommerceError, Result};
 use crate::store;
 use crate::Commerce;
 
-use core::{expire_locked, grab_share, load, load_claim};
+use core::load;
 
 pub use core::*;
 
 impl Commerce {
+    /// 领取红包。
+    ///
+    /// # 权威规则（服务端硬拦截，不是客户端提示）
+    ///
+    /// **发送方不能领取自己发出的红包**：命中 `packet.sender_id == user` 时直接返回
+    /// [`CommerceError::Forbidden`]，绝不静默成功。客户端即便保留同类判断，也只作
+    /// UX 提示（提前置灰/文案），真正的拒绝以本函数经 `redpacket.claim` 动作面返回
+    /// 的领域错误为准。`sender_id` 落库后没有任何 UPDATE 路径（不可变），因此事务外
+    /// 的首次读即可作为权威判定；事务内的状态/份额校验在 [`core::Commerce::claim_in_tx`]
+    /// 中完成。
+    ///
+    /// # Errors
+    ///
+    /// id 非法、红包不存在、非会话成员、发送方自领、重复领取幂等命中之外的
+    /// 状态冲突/过期/份额抢空，或存储/记账失败。
     pub fn claim_red_packet(&self, user: &str, packet_id: &str) -> Result<RedPacketClaim> {
         store::validate_id("user", user)?;
         let packet = {
             let conn = self.lock();
             load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?
         };
+        // 发送方权威拦截（guard clause，早返回）：规则唯一落点在服务端。
+        if packet.sender_id == user {
+            return Err(CommerceError::Forbidden);
+        }
         if !self.is_conversation_member(&packet.conversation_id, user)? {
             return Err(CommerceError::Forbidden);
         }
         let now = self.now();
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = load_claim(&tx, packet_id, user)? {
-            return Ok(existing);
-        }
-        let packet = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
-        if packet.status == RedPacketStatus::Expired {
-            return Err(CommerceError::Expired);
-        }
-        if packet.status == RedPacketStatus::Depleted {
-            return Err(CommerceError::Conflict("red packet is empty".into()));
-        }
-        if now >= packet.expires_at {
-            expire_locked(&tx, &packet, now)?;
-            tx.commit()?;
-            return Err(CommerceError::Expired);
-        }
-        let Some((_slot, amount)) = grab_share(&tx, packet_id, user, now)? else {
-            // 空红包的 depleted 标记也要落库，再以业务冲突告终。
-            tx.commit()?;
-            return Err(CommerceError::Conflict("red packet is empty".into()));
-        };
-        tx.execute(
-            "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at) VALUES(?1, ?2, ?3, ?4)",
-            params![packet_id, user, amount, now],
-        )?;
-        self.post_claim(&tx, packet_id, user, amount, packet.total.currency(), now)?;
-        tx.commit()?;
-        Ok(RedPacketClaim {
-            packet_id: packet_id.to_string(),
-            user_id: user.to_string(),
-            amount: Money::from_minor(amount, packet.total.currency()),
-            claimed_at: now,
-        })
+        self.claim_in_tx(tx, packet_id, user, now)
     }
 }

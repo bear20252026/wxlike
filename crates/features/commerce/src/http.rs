@@ -591,6 +591,7 @@ fn redpacket_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result
     )?;
     Ok(json!({
         "packet_id": packet.id,
+        "sender_id": packet.sender_id,
         "total": money_json(packet.total),
         "count": packet.count,
         "status": packet.status.as_str(),
@@ -620,6 +621,7 @@ fn redpacket_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Va
     let view = commerce.red_packet(actor, text(payload, "packet_id")?)?;
     Ok(json!({
         "packet_id": view.packet.id,
+        "sender_id": view.packet.sender_id,
         "total": money_json(view.packet.total),
         "count": view.packet.count,
         "status": view.packet.status.as_str(),

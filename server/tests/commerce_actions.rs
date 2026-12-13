@@ -770,7 +770,23 @@ async fn redpacket_create_forbidden_for_non_member() {
 
 #[tokio::test]
 async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_party() {
-    let stack = boot().await;
+    // 规则变更连带修正（发送方自领 200 → 403）：本用例改用文件库栈，便于用第二个
+    // 裸连接对 commerce_redpacket_claims / shares / redpackets 做落盘零副作用取证，
+    // 与本文件 file_backed_payment_posts_exactly_one_journal（:1188）同一范式。
+    let dir = std::env::temp_dir().join(format!(
+        "wxlike-commerce-actions-dm-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("stack.db");
+    let opts = StackOptions {
+        db_path: Some(db.to_str().unwrap().to_string()),
+        ..StackOptions::default()
+    };
+    let stack = start_stack(opts).await.unwrap();
+    let commerce_db = dir.join("commerce").join("commerce.db");
+    let commerce_db_str = commerce_db.to_str().unwrap();
     let (alice_id, alice_tok) = register(&stack.app, "rp-dm-alice").await;
     let (bob_id, bob_tok) = register(&stack.app, "rp-dm-bob").await;
     let (carol_id, carol_tok) = register(&stack.app, "rp-dm-carol").await;
@@ -849,8 +865,11 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
     assert_eq!(status, StatusCode::OK, "重试应幂等: {again}");
     assert_eq!(again["amount"]["minor"], first_amount, "同一用户只能领一次");
 
-    // alice（发送方/另一方）也可领取剩余份额：单聊红包双方均可领，与群红包
-    // 「发送者也是会话成员」的既有语义一致；count=2 恰好两份。
+    // 【规则变更的连带修正，不是放宽测试】发送方 alice 不能领取自己发出的红包：
+    // 服务端 claim_red_packet 权威返回 CommerceError::Forbidden → HTTP 403 FORBIDDEN。
+    // 旧断言「单聊双方均可领、alice 领第二份返回 200、最终 claims=2」已随领域规则
+    // 作废；这里改为断言 403，并在 HTTP 投影与独立裸连接 SQL 两层证明发送方这笔
+    // 领取零扣减、零领取记录。规则本身没有被放宽（bob 作为另一方仍可正常领取）。
     let (status, alice_claim) = send(
         &stack.app,
         action_request(
@@ -862,10 +881,13 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
     .await;
     assert_eq!(
         status,
-        StatusCode::OK,
-        "alice 作为另一方应可领取: {alice_claim}"
+        StatusCode::FORBIDDEN,
+        "发送方自领必须被服务端拒绝（403）: {alice_claim}"
     );
+    assert_eq!(alice_claim["error"], "FORBIDDEN");
 
+    // HTTP 层投影：alice 被拒后红包仍 active（bob 只领走 1/2 份，未领完），
+    // claims 只有 bob 一条，且不存在 alice 的领取记录。
     let (status, view) = send(
         &stack.app,
         action_request(
@@ -877,11 +899,59 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
     .await;
     assert_eq!(status, StatusCode::OK, "{view}");
     assert_eq!(
-        view["claims"].as_array().unwrap().len(),
-        2,
-        "两份份额均被领取"
+        view["status"], "active",
+        "发送方被拒后红包不应被领完/置为 depleted"
     );
+    let claims = view["claims"].as_array().unwrap();
+    assert_eq!(claims.len(), 1, "只有另一方 bob 成功领取一份");
+    assert_eq!(claims[0]["user_id"], bob_id, "唯一领取人是 bob");
+    assert!(
+        claims.iter().all(|c| c["user_id"] != alice_id),
+        "claims 中不得出现发送方 alice"
+    );
+
+    // 独立裸连接 SQL 取证（ADR-28：第二连接证明效果真的落盘，不是域内自报）。
+    // bob 已合法领取一份，故 shares 表存在 bob 的一条 claimed_by；这里按发送方
+    // alice 维度断言其 claims/shares 均为 0，红包主表仍为 active。
+    let conn = wxlike_ledger::open_connection(Some(commerce_db_str)).expect("read conn");
+    let alice_claims: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM commerce_redpacket_claims
+             WHERE packet_id = ?1 AND user_id = ?2",
+            rusqlite::params![packet_id, alice_id],
+            |r| r.get(0),
+        )
+        .expect("count alice claims");
+    assert_eq!(alice_claims, 0, "发送方不得写入 claims 行");
+    let alice_shares: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM commerce_redpacket_shares
+             WHERE packet_id = ?1 AND claimed_by = ?2",
+            rusqlite::params![packet_id, alice_id],
+            |r| r.get(0),
+        )
+        .expect("count alice shares");
+    assert_eq!(alice_shares, 0, "发送方不得领取任何份额");
+    let total_claims: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM commerce_redpacket_claims WHERE packet_id = ?1",
+            rusqlite::params![packet_id],
+            |r| r.get(0),
+        )
+        .expect("count total claims");
+    assert_eq!(total_claims, 1, "全红包仅 bob 一条领取记录");
+    let packet_status: String = conn
+        .query_row(
+            "SELECT status FROM commerce_redpackets WHERE id = ?1",
+            rusqlite::params![packet_id],
+            |r| r.get(0),
+        )
+        .expect("packet status");
+    assert_eq!(packet_status, "active", "红包主表仍为 active");
+
     let _ = carol_id;
+    drop(stack);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

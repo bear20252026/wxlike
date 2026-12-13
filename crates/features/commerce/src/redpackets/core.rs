@@ -366,6 +366,54 @@ impl Commerce {
         self.is_member(conversation, user)
     }
 
+    /// `claim_red_packet` 的事务体：幂等命中直接返回；否则在同一 `IMMEDIATE`
+    /// 事务内复核状态、处理过期/抢空、抢占份额、写领取记录并入账，最后提交。
+    ///
+    /// 过期与"抢空"会先把状态落库再以领域错误返回（与历史行为一致）；发送方
+    /// 拦截在进入本事务前由 `claim_red_packet` 完成（`sender_id` 不可变）。
+    pub(super) fn claim_in_tx(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        packet_id: &str,
+        user: &str,
+        now: i64,
+    ) -> Result<RedPacketClaim> {
+        if let Some(existing) = load_claim(&tx, packet_id, user)? {
+            return Ok(existing);
+        }
+        let packet = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
+        // 状态表驱动：过期/领完直接拒绝，active 才继续走时间与份额校验。
+        match packet.status {
+            RedPacketStatus::Expired => return Err(CommerceError::Expired),
+            RedPacketStatus::Depleted => {
+                return Err(CommerceError::Conflict("red packet is empty".into()));
+            }
+            RedPacketStatus::Active => {}
+        }
+        if now >= packet.expires_at {
+            expire_locked(&tx, &packet, now)?;
+            tx.commit()?;
+            return Err(CommerceError::Expired);
+        }
+        let Some((_slot, amount)) = grab_share(&tx, packet_id, user, now)? else {
+            // 空红包的 depleted 标记也要落库，再以业务冲突告终。
+            tx.commit()?;
+            return Err(CommerceError::Conflict("red packet is empty".into()));
+        };
+        tx.execute(
+            "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at) VALUES(?1, ?2, ?3, ?4)",
+            params![packet_id, user, amount, now],
+        )?;
+        self.post_claim(&tx, packet_id, user, amount, packet.total.currency(), now)?;
+        tx.commit()?;
+        Ok(RedPacketClaim {
+            packet_id: packet_id.to_string(),
+            user_id: user.to_string(),
+            amount: Money::from_minor(amount, packet.total.currency()),
+            claimed_at: now,
+        })
+    }
+
     /// 领取入账：escrow → 钱包，随后把最后一次领取标成 depleted 并发事件。
     pub(super) fn post_claim(
         &self,
