@@ -21,7 +21,14 @@ pub(in crate::domain) fn insert(
 ) -> Result<()> {
     let sql = match dialect {
         StorageDialect::Sqlite => {
-            "INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(id) DO UPDATE SET size = excluded.size, -- 一旦公开就不回收：头像被别的用户引用着 public = MAX(media.public, excluded.public), -- 同一份字节可能被不同会话引用：保留第一次的归属， -- 空归属则补上（内容寻址下，归属是引用关系而不是字节属性） conv_id = CASE WHEN media.conv_id = '' THEN excluded.conv_id ELSE media.conv_id END"
+            // 注意：SQL 里不能塞 `--` 行注释。若把 `--` 注释与后续赋值放在同一个
+            // SQL 字符串里，第一个 `--` 会把其后全部 SQL 注释掉，`SET size = ... ,`
+            // 以尾逗号结束，SQLite prepare 报 "incomplete input"（extended_code=1），
+            // 上传接口统一 500。语义说明写在 Rust 注释里，SQL 保持单条可读串。
+            //
+            // upsert 语义：`public` 一旦公开就不回收（头像会被别的用户引用）；
+            // `conv_id` 保留第一次归属、空归属补上（内容寻址下归属是引用关系而非字节属性）。
+            "INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(id) DO UPDATE SET size = excluded.size, public = MAX(media.public, excluded.public), conv_id = CASE WHEN media.conv_id = '' THEN excluded.conv_id ELSE media.conv_id END"
         }
         StorageDialect::Postgres => {
             "INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at) VALUES($1, $2, $3, $4, $5, $6, $7, $8)"
