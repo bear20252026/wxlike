@@ -40,7 +40,8 @@ import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxLineIcon
 import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxTabBar
-import uniffi.wxlike_ffi.FfiProfile
+import com.wxlike.mobile.ui.v2.data.me.MeRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.me.MeProfile
 import com.wxlike.mobile.ui.v2.components.WxAvatar
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 
@@ -109,11 +110,13 @@ fun MePage(nav: WxNav) {
 private fun MeHeader(nav: WxNav) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
-    var me by remember { mutableStateOf<FfiProfile?>(null) }
+    // 「我」页走 me domain 接口（A-2）：UI 不直接碰 FFI；adapter 由 CoreRepository 派生。
+    val meRepo = remember(repo) { repo?.let { MeRepositoryAdapter(it) } }
+    var me by remember { mutableStateOf<MeProfile?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(repo) {
-        val r = repo ?: return@LaunchedEffect
+    LaunchedEffect(meRepo) {
+        val r = meRepo ?: return@LaunchedEffect
         runCatching { r.me() }
             .onSuccess { me = it }
             .onFailure { error = it.message ?: it.toString() }
@@ -138,7 +141,7 @@ private fun MeHeader(nav: WxNav) {
             Column(Modifier.weight(1f)) {
                 Text(
                     me?.name?.takeIf { it.isNotBlank() }
-                        ?: if (repo == null) "核心未就绪" else if (error != null) "资料加载失败" else "加载中…",
+                        ?: if (meRepo == null) "核心未就绪" else if (error != null) "资料加载失败" else "加载中…",
                     style = WxType.bigTitle,
                 )
                 // me 是 by remember 委托属性，无法 smart cast；拷到局部 val 后再判空取 userId。
@@ -147,7 +150,7 @@ private fun MeHeader(nav: WxNav) {
                     when {
                         meProfile != null -> "ID：${meProfile.userId}"
                         error != null -> "资料加载失败：$error"
-                        repo == null -> "核心未就绪"
+                        meRepo == null -> "核心未就绪"
                         else -> "ID：—"
                     },
                     style = WxType.idText,

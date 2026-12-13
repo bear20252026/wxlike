@@ -36,7 +36,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
-import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
@@ -45,10 +44,13 @@ import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxIconsV4
 import com.wxlike.mobile.ui.v2.components.WxEmpty
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
-import uniffi.wxlike_ffi.FfiFriend
-import uniffi.wxlike_ffi.FfiTransfer
-import uniffi.wxlike_ffi.FfiTransferDraft
-import uniffi.wxlike_ffi.FfiWalletBalance
+import com.wxlike.mobile.ui.v2.data.money.MoneyRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.money.MoneyAmounts
+import com.wxlike.mobile.ui.v2.domain.money.MoneyFriend
+import com.wxlike.mobile.ui.v2.domain.money.MoneyRepository
+import com.wxlike.mobile.ui.v2.domain.money.MoneyTransfer
+import com.wxlike.mobile.ui.v2.domain.money.MoneyTransferDraft
+import com.wxlike.mobile.ui.v2.domain.money.MoneyWalletBalance
 
 private enum class TransferStage { PICK_PAYEE, ENTRY, CONFIRM, RESULT }
 
@@ -59,12 +61,15 @@ private enum class TransferStage { PICK_PAYEE, ENTRY, CONFIRM, RESULT }
  * create（幂等键复用、按钮锁）→ 结果页（已发送，等待对方收款）。
  *
  * 失败态全部来自服务端错误码（余额不足/自己转自己/非收款人/重复），不兜底假成功。
+ * A-3：本页只依赖 [MoneyRepository] 与 `ui.v2.domain.money.*`，不 import uniffi；
+ * FFI↔domain 映射在 data/money，适配在 ui/v2/data/money。
  */
 @Composable
 fun TransferFlowPage(nav: WxNav, initialPayeeId: String?) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
+    val money = remember(repo) { repo?.let { MoneyRepositoryAdapter(it) } }
 
     var stage by remember {
         mutableStateOf(if (initialPayeeId.isNullOrBlank()) TransferStage.PICK_PAYEE else TransferStage.ENTRY)
@@ -80,28 +85,28 @@ fun TransferFlowPage(nav: WxNav, initialPayeeId: String?) {
     var note by remember { mutableStateOf("") }
     var showNoteSheet by remember { mutableStateOf(false) }
 
-    var balance by remember { mutableStateOf<FfiWalletBalance?>(null) }
+    var balance by remember { mutableStateOf<MoneyWalletBalance?>(null) }
     var entryError by remember { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf(false) }
 
     // 确认页 / 创建。
-    var draft by remember { mutableStateOf<FfiTransferDraft?>(null) }
+    var draft by remember { mutableStateOf<MoneyTransferDraft?>(null) }
     var confirmToken by remember { mutableStateOf("") }
     var idemKey by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
-    var created by remember { mutableStateOf<FfiTransfer?>(null) }
+    var created by remember { mutableStateOf<MoneyTransfer?>(null) }
 
     // 收款人资料 + 本人 id。
     LaunchedEffect(repo, payeeId) {
-        val r = repo ?: return@LaunchedEffect
-        runCatching { r.session() }.onSuccess { myId = it.userId }
+        val m = money ?: return@LaunchedEffect
+        runCatching { m.session() }.onSuccess { myId = it.userId }
         if (payeeId.isNotBlank()) {
-            runCatching { r.profile(payeeId) }.onSuccess { p ->
+            runCatching { m.profile(payeeId) }.onSuccess { p ->
                 payeeName = p.name.ifBlank { payeeId }
                 payeeWxid = p.userId
             }
-            runCatching { r.friends() }.onSuccess { friends ->
+            runCatching { m.friends() }.onSuccess { friends ->
                 friends.firstOrNull { it.friendId == payeeId }?.let { f ->
                     payeeRemark = f.remark
                     if (payeeName.isBlank()) payeeName = f.nickname.ifBlank { f.friendId }
@@ -112,8 +117,8 @@ fun TransferFlowPage(nav: WxNav, initialPayeeId: String?) {
 
     // 金额页加载真实余额（失败不阻塞输入，prepare 时服务端仍会裁定余额）。
     LaunchedEffect(repo, stage, payeeId) {
-        if (stage == TransferStage.ENTRY && repo != null) {
-            runCatching { repo.walletBalance() }.onSuccess { balance = it }
+        if (stage == TransferStage.ENTRY && money != null) {
+            runCatching { money.walletBalance() }.onSuccess { balance = it }
         }
     }
 
@@ -121,10 +126,11 @@ fun TransferFlowPage(nav: WxNav, initialPayeeId: String?) {
         WxScreen { WxEmpty(title = "核心未就绪", desc = "本地核心未连接，无法发起真实转账。") }
         return
     }
+    val moneyRepo = money ?: return
 
     when (stage) {
         TransferStage.PICK_PAYEE -> PayeePicker(
-            repo = repo,
+            money = moneyRepo,
             onPick = { id, name, remark ->
                 payeeId = id
                 payeeName = name
@@ -154,8 +160,8 @@ fun TransferFlowPage(nav: WxNav, initialPayeeId: String?) {
             },
             onOpenNote = { showNoteSheet = true },
             onTransfer = {
-                val cents = MoneyFormat.yuanInputToCents(yuanInput)
-                if (!MoneyFormat.isPositiveCents(cents)) {
+                val cents = MoneyAmounts.yuanInputToCents(yuanInput)
+                if (!MoneyAmounts.isPositiveCents(cents)) {
                     entryError = "请输入正确的转账金额（大于 0，最多两位小数）"
                     return@EntryScreen
                 }
@@ -171,16 +177,16 @@ fun TransferFlowPage(nav: WxNav, initialPayeeId: String?) {
                 entryError = null
                 scope.launch {
                     try {
-                        val d = repo.transferPrepare(payeeId, cents!!, note.trim())
+                        val d = moneyRepo.transferPrepare(payeeId, cents!!, note.trim())
                         draft = d
                         confirmToken = d.confirmationToken
-                        idemKey = MoneyFormat.newIdempotencyKey("transfer")
+                        idemKey = MoneyAmounts.newIdempotencyKey("transfer")
                         createError = null
                         stage = TransferStage.CONFIRM
                     } catch (e: Throwable) {
                         entryError = MoneyFormat.commerceErrorText(e)
                         // 余额不足时刷新真实余额，供“真实余额 + 充值占位”展示。
-                        runCatching { repo.walletBalance() }.onSuccess { balance = it }
+                        runCatching { moneyRepo.walletBalance() }.onSuccess { balance = it }
                     } finally {
                         preparing = false
                     }
@@ -207,7 +213,7 @@ fun TransferFlowPage(nav: WxNav, initialPayeeId: String?) {
                         createError = null
                         scope.launch {
                             try {
-                                val t = repo.transferCreate(d, confirmToken, idemKey)
+                                val t = moneyRepo.transferCreate(d, confirmToken, idemKey)
                                 created = t
                                 stage = TransferStage.RESULT
                                 toast("已发送")
@@ -278,11 +284,11 @@ private fun maskPayeeName(name: String): String {
 
 @Composable
 private fun PayeePicker(
-    repo: com.wxlike.mobile.data.CoreRepository,
+    money: MoneyRepository,
     onPick: (String, String, String) -> Unit,
     onBack: () -> Unit,
 ) {
-    var friends by remember { mutableStateOf<List<FfiFriend>>(emptyList()) }
+    var friends by remember { mutableStateOf<List<MoneyFriend>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var manualId by remember { mutableStateOf("") }
@@ -291,7 +297,7 @@ private fun PayeePicker(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        runCatching { repo.friends() }
+        runCatching { money.friends() }
             .onSuccess { friends = it }
             .onFailure { }
         loading = false
@@ -343,7 +349,7 @@ private fun PayeePicker(
                             manualError = null
                             scope.launch {
                                 try {
-                                    val p = repo.profile(id)
+                                    val p = money.profile(id)
                                     onPick(p.userId, p.name.ifBlank { p.userId }, "")
                                 } catch (e: Throwable) {
                                     manualError = MoneyFormat.commerceErrorText(e)
@@ -405,7 +411,7 @@ private fun EntryScreen(
     myId: String,
     yuanInput: String,
     note: String,
-    balance: FfiWalletBalance?,
+    balance: MoneyWalletBalance?,
     preparing: Boolean,
     error: String?,
     onBack: () -> Unit,
@@ -413,9 +419,9 @@ private fun EntryScreen(
     onOpenNote: () -> Unit,
     onTransfer: () -> Unit,
 ) {
-    val cents = MoneyFormat.yuanInputToCents(yuanInput)
-    val amountValid = MoneyFormat.isPositiveCents(cents) && payeeId != myId
-    val displayParts = MoneyFormat.centsToYuanParts(cents)
+    val cents = MoneyAmounts.yuanInputToCents(yuanInput)
+    val amountValid = MoneyAmounts.isPositiveCents(cents) && payeeId != myId
+    val displayParts = MoneyAmounts.centsToYuanParts(cents)
     val isSelf = payeeId.isNotBlank() && payeeId == myId
 
     WxScreen(bg = WxColor.pageBg) {
@@ -484,7 +490,7 @@ private fun EntryScreen(
             // 真实余额（服务端账本，非假余额）。
             if (balance != null) {
                 Text(
-                    "可用余额 ¥${MoneyFormat.centsToYuan(balance.availableCents)}（冻结 ¥${MoneyFormat.centsToYuan(balance.lockedCents)}）",
+                    "可用余额 ¥${MoneyAmounts.centsToYuan(balance.availableCents)}（冻结 ¥${MoneyAmounts.centsToYuan(balance.lockedCents)}）",
                     style = WxType.caption.copy(fontSize = 12.sp, color = WxColor.ink3),
                     modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp),
                 )
@@ -568,7 +574,7 @@ private fun NoteSheet(note: String, onNoteChange: (String) -> Unit, onCancel: ()
 
 @Composable
 private fun ConfirmScreen(
-    draft: FfiTransferDraft,
+    draft: MoneyTransferDraft,
     payeeName: String,
     payeeRemark: String,
     payeeWxid: String,
@@ -592,7 +598,7 @@ private fun ConfirmScreen(
                 )
                 Text("号：${payeeWxid.ifBlank { draft.payeeId }}", style = WxType.caption, modifier = Modifier.padding(top = 2.dp))
                 Spacer(Modifier.height(16.dp))
-                Text("¥${MoneyFormat.centsToYuan(draft.amountCents)}", fontSize = 34.sp, fontWeight = FontWeight.Medium, color = WxColor.ink)
+                Text("¥${MoneyAmounts.centsToYuan(draft.amountCents)}", fontSize = 34.sp, fontWeight = FontWeight.Medium, color = WxColor.ink)
                 if (draft.memo.isNotBlank()) {
                     Text("说明：${draft.memo}", style = WxType.caption.copy(color = WxColor.ink2), modifier = Modifier.padding(top = 8.dp))
                 }
@@ -629,7 +635,7 @@ private fun ConfirmScreen(
 /* ------------------------------------------------------------------ 结果页 */
 
 @Composable
-private fun ResultScreen(transfer: FfiTransfer?, payeeName: String, onDone: () -> Unit) {
+private fun ResultScreen(transfer: MoneyTransfer?, payeeName: String, onDone: () -> Unit) {
     WxScreen(bg = WxColor.pageBg) {
         TransferHeader(title = "转账结果", onBack = onDone)
         Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -651,7 +657,7 @@ private fun ResultScreen(transfer: FfiTransfer?, payeeName: String, onDone: () -
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(WxColor.white).padding(16.dp),
                 ) {
                     ResultRow("转账单号", transfer.transferId)
-                    ResultRow("金额", "¥${MoneyFormat.centsToYuan(transfer.amountCents)}")
+                    ResultRow("金额", "¥${MoneyAmounts.centsToYuan(transfer.amountCents)}")
                     ResultRow("状态", transfer.status)
                     ResultRow("说明", transfer.memo.ifBlank { "—" })
                 }

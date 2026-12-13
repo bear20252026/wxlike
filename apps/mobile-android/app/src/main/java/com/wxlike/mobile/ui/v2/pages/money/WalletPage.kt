@@ -43,22 +43,29 @@ import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxIconsV4
 import com.wxlike.mobile.ui.v2.components.WxEmpty
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
-import uniffi.wxlike_ffi.FfiStatementEntry
-import uniffi.wxlike_ffi.FfiWalletBalance
+import com.wxlike.mobile.ui.v2.data.money.MoneyRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.money.MoneyAmounts
+import com.wxlike.mobile.ui.v2.domain.money.MoneyRepository
+import com.wxlike.mobile.ui.v2.domain.money.MoneyStatementEntry
+import com.wxlike.mobile.ui.v2.domain.money.MoneyWalletBalance
 
 /**
  * 钱包基础页：真实余额 + 流水分页 + 充值/提现 BLOCKED 标注。
  * 不提供假余额；余额/流水全部来自 commerce balance.get / statement.page。
+ *
+ * A-3：本页只依赖 [MoneyRepository] 与 `ui.v2.domain.money.*`，不 import uniffi；
+ * 金额在 domain 层统一为整数分 [Long]，展示经 [MoneyAmounts] 整数换算，无浮点。
  */
 @Composable
 fun WalletPage(nav: WxNav) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
+    val money = remember(repo) { repo?.let { MoneyRepositoryAdapter(it) } }
 
-    var balance by remember { mutableStateOf<FfiWalletBalance?>(null) }
+    var balance by remember { mutableStateOf<MoneyWalletBalance?>(null) }
     var balanceError by remember { mutableStateOf<String?>(null) }
-    var entries by remember { mutableStateOf<List<FfiStatementEntry>>(emptyList()) }
+    var entries by remember { mutableStateOf<List<MoneyStatementEntry>>(emptyList()) }
     var nextCursor by remember { mutableStateOf("") }
     var hasMore by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
@@ -66,15 +73,15 @@ fun WalletPage(nav: WxNav) {
     var statementError by remember { mutableStateOf<String?>(null) }
 
     fun loadInitial() {
-        val r = repo ?: return
+        val m = money ?: return
         initialLoading = true
         balanceError = null
         statementError = null
         scope.launch {
-            runCatching { r.walletBalance() }
+            runCatching { m.walletBalance() }
                 .onSuccess { balance = it }
                 .onFailure { balanceError = MoneyFormat.commerceErrorText(it) }
-            runCatching { r.walletStatement("", 20L) }
+            runCatching { m.walletStatement("", 20L) }
                 .onSuccess { page ->
                     entries = page.items
                     nextCursor = page.nextCursor
@@ -88,11 +95,11 @@ fun WalletPage(nav: WxNav) {
     LaunchedEffect(repo) { loadInitial() }
 
     fun loadMore() {
-        val r = repo ?: return
+        val m = money ?: return
         if (loadingMore || !hasMore || nextCursor.isBlank()) return
         loadingMore = true
         scope.launch {
-            runCatching { r.walletStatement(nextCursor, 20L) }
+            runCatching { m.walletStatement(nextCursor, 20L) }
                 .onSuccess { page ->
                     entries = entries + page.items
                     nextCursor = page.nextCursor
@@ -122,12 +129,12 @@ fun WalletPage(nav: WxNav) {
             val balanceValue = balance
             if (balanceValue != null) {
                 Text(
-                    MoneyFormat.centsToYuan(balanceValue.availableCents),
+                    MoneyAmounts.centsToYuan(balanceValue.availableCents),
                     color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 6.dp),
                 )
                 Text(
-                    "总额 ¥${MoneyFormat.centsToYuan(balanceValue.totalCents)} · 冻结 ¥${MoneyFormat.centsToYuan(balanceValue.lockedCents)} · ${balanceValue.currency}",
+                    "总额 ¥${MoneyAmounts.centsToYuan(balanceValue.totalCents)} · 冻结 ¥${MoneyAmounts.centsToYuan(balanceValue.lockedCents)} · ${balanceValue.currency}",
                     color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
                 )
             } else if (balanceError != null) {
@@ -195,8 +202,9 @@ private fun WalletActionButton(label: String, modifier: Modifier, onClick: () ->
 }
 
 @Composable
-private fun StatementRow(e: FfiStatementEntry) {
-    val positive = e.amountCents.toLongOrNull()?.let { it >= 0 } ?: true
+private fun StatementRow(e: MoneyStatementEntry) {
+    // domain 层金额已是带符号 Long 分，直接判正负（旧实现对 FFI 字符串 toLongOrNull 的兜底语义保留为 >=0）。
+    val positive = e.amountCents >= 0L
     Row(
         Modifier.fillMaxWidth().background(WxColor.white).padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -206,7 +214,7 @@ private fun StatementRow(e: FfiStatementEntry) {
             Text("${e.createdAt} · ${e.entryId}", style = WxType.caption.copy(fontSize = 11.sp), maxLines = 1)
         }
         Text(
-            (if (positive) "+" else "-") + "¥${MoneyFormat.centsToYuan(e.amountCents)}",
+            (if (positive) "+" else "-") + "¥${MoneyAmounts.centsToYuan(e.amountCents)}",
             style = WxType.body.copy(fontSize = 15.sp, color = if (positive) WxColor.switchOn else WxColor.ink),
         )
     }

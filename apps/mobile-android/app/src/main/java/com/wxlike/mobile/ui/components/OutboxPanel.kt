@@ -26,9 +26,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.data.CoreRepository
+import com.wxlike.mobile.ui.v2.data.outbox.OutboxRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.outbox.OutboxEntry
+import com.wxlike.mobile.ui.v2.domain.outbox.OutboxEntryState
+import com.wxlike.mobile.ui.v2.domain.outbox.OutboxSummary
+import com.wxlike.mobile.ui.v2.domain.outbox.canRetry
+import com.wxlike.mobile.ui.v2.domain.outbox.displayLabel
+import com.wxlike.mobile.ui.v2.domain.outbox.summaryText
 import kotlinx.coroutines.launch
-import uniffi.wxlike_ffi.OutboxState
-import uniffi.wxlike_ffi.OutboxSummary
 
 /**
  * 本地缓存 / outbox 面板：直接读 WxlikeClient 的持久 outbox（Rust SQLite），
@@ -38,6 +43,9 @@ import uniffi.wxlike_ffi.OutboxSummary
 @Composable
 fun OutboxPanel(repository: CoreRepository, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
+    // 发件箱走 outbox domain 接口（A-2）：保留 CoreRepository 外部签名（ui/conversations
+    // 的 ConversationListScreen 具名传参，C-3 并行代理在改、不能动调用方），组件内部派生 adapter。
+    val outbox = remember(repository) { OutboxRepositoryAdapter(repository) }
     var summary by remember { mutableStateOf<OutboxSummary?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -48,7 +56,7 @@ fun OutboxPanel(repository: CoreRepository, modifier: Modifier = Modifier) {
             loading = true
             error = null
             try {
-                summary = repository.outboxStatus()
+                summary = outbox.status()
             } catch (e: CoreFailure) {
                 error = e.message ?: e.toString()
             } catch (t: Throwable) {
@@ -71,8 +79,8 @@ fun OutboxPanel(repository: CoreRepository, modifier: Modifier = Modifier) {
                 Button(onClick = {
                     scope.launch {
                         try {
-                            val report = repository.flushOutbox()
-                            actionMsg = "补发完成：发送 ${report.sent}，重试 ${report.retrying}，失败 ${report.failed}"
+                            val report = outbox.flush()
+                            actionMsg = report.summaryText()
                             refresh()
                         } catch (e: CoreFailure) {
                             error = e.message
@@ -84,7 +92,7 @@ fun OutboxPanel(repository: CoreRepository, modifier: Modifier = Modifier) {
             val s = summary
             if (s != null) {
                 Text(
-                    "待发送 ${s.pending} · 失败 ${s.failed} · CoreHandle 工作队列 ${repository.coreHandlePendingJobs()}",
+                    "待发送 ${s.pending} · 失败 ${s.failed} · CoreHandle 工作队列 ${outbox.coreHandlePendingJobs()}",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (s.entries.isEmpty()) {
@@ -97,7 +105,7 @@ fun OutboxPanel(repository: CoreRepository, modifier: Modifier = Modifier) {
                                 onRetry = {
                                     scope.launch {
                                         try {
-                                            summary = repository.retryOutbox(entry.taskId)
+                                            summary = outbox.retry(entry.taskId)
                                             actionMsg = "已重试 ${entry.taskId}"
                                         } catch (e: CoreFailure) {
                                             error = e.message
@@ -107,7 +115,7 @@ fun OutboxPanel(repository: CoreRepository, modifier: Modifier = Modifier) {
                                 onDrop = {
                                     scope.launch {
                                         try {
-                                            repository.dropOutbox(entry.taskId)
+                                            outbox.drop(entry.taskId)
                                             actionMsg = "已丢弃 ${entry.taskId}"
                                             refresh()
                                         } catch (e: CoreFailure) {
@@ -129,7 +137,7 @@ fun OutboxPanel(repository: CoreRepository, modifier: Modifier = Modifier) {
 
 @Composable
 private fun OutboxEntryRow(
-    entry: uniffi.wxlike_ffi.OutboxEntry,
+    entry: OutboxEntry,
     onRetry: () -> Unit,
     onDrop: () -> Unit,
 ) {
@@ -137,16 +145,12 @@ private fun OutboxEntryRow(
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    when (entry.state) {
-                        OutboxState.PENDING -> "待发送"
-                        OutboxState.SENT -> "已发送"
-                        OutboxState.FAILED -> "失败"
-                    },
+                    entry.state.displayLabel(),
                     style = MaterialTheme.typography.labelMedium,
                     color = when (entry.state) {
-                        OutboxState.FAILED -> MaterialTheme.colorScheme.error
-                        OutboxState.SENT -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurface
+                        OutboxEntryState.FAILED -> MaterialTheme.colorScheme.error
+                        OutboxEntryState.SENT -> MaterialTheme.colorScheme.primary
+                        OutboxEntryState.PENDING -> MaterialTheme.colorScheme.onSurface
                     },
                 )
                 Text(entry.kind, style = MaterialTheme.typography.labelSmall)
@@ -158,7 +162,7 @@ private fun OutboxEntryRow(
                 Text("错误：${entry.lastError}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (entry.state == OutboxState.FAILED || entry.state == OutboxState.PENDING) {
+                if (entry.state.canRetry()) {
                     OutlinedButton(onClick = onRetry) { Text("重试") }
                 }
                 OutlinedButton(onClick = onDrop) { Text("丢弃") }

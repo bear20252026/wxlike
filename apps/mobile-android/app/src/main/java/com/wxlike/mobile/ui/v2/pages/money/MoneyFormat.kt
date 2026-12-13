@@ -1,57 +1,34 @@
 package com.wxlike.mobile.ui.v2.pages.money
 
 import com.wxlike.mobile.core.CoreFailure
+import com.wxlike.mobile.ui.v2.domain.money.MoneyAmounts
 
 /**
- * 资金域纯函数工具：金额字符串最小单位（分）↔ 元输入。
+ * 资金域 UI 兼容门面（A-3 后金额纯逻辑已下沉到 [MoneyAmounts]）。
  *
- * 硬约束：**全程不使用 Double/Float**。元输入只允许“整数元 + 最多两位角分”的
- * 数字字符串，解析为 Long 分；展示时用整数除法/取模拼回，避免浮点误差。
+ * 本对象保留旧签名（分字符串）供尚未迁移的调用方（如 PagesA 的 peerUserIdFromConv）使用，
+ * 金额解析/格式化一律委托 domain 层的整数分 [Long] 实现，**全程不使用 Double/Float**。
+ * 新代码请直接使用 `ui.v2.domain.money.MoneyAmounts` 与 `MoneyRepository`。
  */
 object MoneyFormat {
 
     /**
-     * 元输入字符串 → 分字符串。
-     * 接受 `12`、`12.3`、`12.34`、`.5`、`12.`；非法（含多个小数点、超过两位小数、
-     * 非数字、溢出）返回 null。不做四舍五入，超过两位小数直接判非法（键盘只允许两位）。
+     * 元输入字符串 → 分字符串（委托 [MoneyAmounts.yuanInputToCents]）。
+     * 接受 `12`、`12.3`、`12.34`、`.5`、`12.`；非法返回 null。不做四舍五入。
      */
-    fun yuanInputToCents(input: String): String? {
-        val t = input.trim()
-        if (t.isEmpty()) return null
-        if (!t.matches(Regex("\\d+(\\.\\d{1,2})?"))) return null
-        val parts = t.split(".")
-        val yuanPart = parts[0].ifEmpty { "0" }
-        val fenPart = when {
-            parts.size == 1 -> "00"
-            parts[1].length == 1 -> parts[1] + "0"
-            else -> parts[1].take(2)
-        }
-        val yuan = yuanPart.toLongOrNull() ?: return null
-        val fen = fenPart.toLongOrNull() ?: return null
-        val total = yuan * 100 + fen
-        if (total < 0L) return null
-        return total.toString()
-    }
+    fun yuanInputToCents(input: String): String? = MoneyAmounts.yuanInputToCents(input)?.toString()
 
     /** 分字符串 → 元展示字符串（`3000` → `30.00`）；非法按 0.00 处理（不伪造服务端值）。 */
-    fun centsToYuan(cents: String?): String {
-        val n = cents?.toLongOrNull() ?: return "0.00"
-        val abs = kotlin.math.abs(n)
-        return "${abs / 100}.${(abs % 100).toString().padStart(2, '0')}"
-    }
+    fun centsToYuan(cents: String?): String =
+        MoneyAmounts.centsToYuan(cents?.toLongOrNull() ?: 0L)
 
     /** 分字符串 → 元整数部分与小数部分（大字号金额卡分段渲染）。 */
-    fun centsToYuanParts(cents: String?): Pair<String, String> {
-        val n = cents?.toLongOrNull() ?: return "0" to "00"
-        val abs = kotlin.math.abs(n)
-        return (abs / 100).toString() to (abs % 100).toString().padStart(2, '0')
-    }
+    fun centsToYuanParts(cents: String?): Pair<String, String> =
+        MoneyAmounts.centsToYuanParts(cents?.toLongOrNull())
 
     /** 分字符串是否为正金额（UI 禁用 0/空金额按钮）。 */
-    fun isPositiveCents(cents: String?): Boolean {
-        val n = cents?.toLongOrNull() ?: return false
-        return n > 0L
-    }
+    fun isPositiveCents(cents: String?): Boolean =
+        MoneyAmounts.isPositiveCents(cents?.toLongOrNull())
 
     /**
      * 把 [CoreFailure]（尤其 [CoreFailure.Commerce] 的稳定 code）映射为真实中文提示。
@@ -94,6 +71,5 @@ object MoneyFormat {
     }
 
     /** 生成客户端幂等键（转账 create 重试复用；红包 create 由 FFI 内部生成）。 */
-    fun newIdempotencyKey(prefix: String): String =
-        "$prefix-${System.currentTimeMillis()}-${(0..999999).random()}"
+    fun newIdempotencyKey(prefix: String): String = MoneyAmounts.newIdempotencyKey(prefix)
 }

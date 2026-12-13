@@ -46,9 +46,13 @@ import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxIconsV4
 import com.wxlike.mobile.ui.v2.components.WxEmpty
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
-import uniffi.wxlike_ffi.FfiRedPacket
-import uniffi.wxlike_ffi.FfiRedPacketClaim
-import uniffi.wxlike_ffi.FfiRedPacketDetail
+import com.wxlike.mobile.ui.v2.data.money.MoneyRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.money.MoneyAmounts
+import com.wxlike.mobile.ui.v2.domain.money.MoneyRedPacket
+import com.wxlike.mobile.ui.v2.domain.money.MoneyRedPacketClaim
+import com.wxlike.mobile.ui.v2.domain.money.MoneyRedPacketDetail
+import com.wxlike.mobile.ui.v2.domain.money.MoneyRepository
+import com.wxlike.mobile.ui.v2.domain.money.RedPacketPolicy
 
 private enum class RpStage { SEND, RESULT }
 
@@ -57,24 +61,37 @@ private enum class RpStage { SEND, RESULT }
  * 结果卡 → 领取（金额只取 redpacket.claim 服务端返回）→ 已领完/已过期/已领取过三态 + 明细。
  *
  * 注意：服务端当前不存储封面（cover_id 仅透传），自定义封面为 BLOCKED（见封面页）。
+ *
+ * A-3：本页只依赖 [MoneyRepository] 与 `ui.v2.domain.money.*`，不 import uniffi。
+ * 发送方约束：本流程结果页的红包由本设备刚创建（locallyCreatedByMe=true），按
+ * [RedPacketPolicy] 客户端硬拦截“发送方领取自己发的红包”，不发起 claim、不伪造成功；
+ * 服务端权威拦截另单负责（当前服务端 claim 尚未显式拒绝发送方，见 A-3 报告风险）。
  */
 @Composable
 fun RedPacketFlowPage(nav: WxNav, convId: String?) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
+    val money = remember(repo) { repo?.let { MoneyRepositoryAdapter(it) } }
 
     var stage by remember { mutableStateOf(RpStage.SEND) }
     var amountYuan by remember { mutableStateOf("") }
     var blessing by remember { mutableStateOf("恭喜发财，大吉大利") }
     var creating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
-    var packet by remember { mutableStateOf<FfiRedPacket?>(null) }
+    var packet by remember { mutableStateOf<MoneyRedPacket?>(null) }
+    var myId by remember { mutableStateOf<String?>(null) }
 
     var claimBusy by remember { mutableStateOf(false) }
-    var claim by remember { mutableStateOf<FfiRedPacketClaim?>(null) }
+    var claim by remember { mutableStateOf<MoneyRedPacketClaim?>(null) }
     var claimError by remember { mutableStateOf<String?>(null) }
-    var detail by remember { mutableStateOf<FfiRedPacketDetail?>(null) }
+    var detail by remember { mutableStateOf<MoneyRedPacketDetail?>(null) }
+
+    // 取当前登录用户，供发送方判定（失败不阻塞发红包；本地创建标记仍保证发送方拦截）。
+    LaunchedEffect(money) {
+        val m = money ?: return@LaunchedEffect
+        runCatching { m.session() }.onSuccess { myId = it.userId }
+    }
 
     if (repo == null) {
         WxScreen { WxEmpty(title = "核心未就绪", desc = "本地核心未连接，无法发送红包。") }
@@ -87,6 +104,7 @@ fun RedPacketFlowPage(nav: WxNav, convId: String?) {
         }
         return
     }
+    val moneyRepo = money ?: return
 
     when (stage) {
         RpStage.SEND -> SendScreen(
@@ -100,8 +118,8 @@ fun RedPacketFlowPage(nav: WxNav, convId: String?) {
             onBlessingChange = { if (it.length <= 60) blessing = it },
             onOpenCovers = { nav.push(WxPage.REDPACKET, "covers") },
             onSubmit = {
-                val cents = MoneyFormat.yuanInputToCents(amountYuan)
-                if (!MoneyFormat.isPositiveCents(cents)) {
+                val cents = MoneyAmounts.yuanInputToCents(amountYuan)
+                if (!MoneyAmounts.isPositiveCents(cents)) {
                     createError = "请输入正确的红包金额（大于 0，最多两位小数）"
                     return@SendScreen
                 }
@@ -109,7 +127,7 @@ fun RedPacketFlowPage(nav: WxNav, convId: String?) {
                 createError = null
                 scope.launch {
                     try {
-                        val rp = repo.redPacketCreate(
+                        val rp = moneyRepo.redPacketCreate(
                             convId = convId,
                             amountCents = cents!!,
                             count = 1L,
@@ -133,27 +151,37 @@ fun RedPacketFlowPage(nav: WxNav, convId: String?) {
             if (rp == null) {
                 LaunchedEffect(Unit) { stage = RpStage.SEND }
             } else {
+                // 本流程的红包由本设备刚发出：发送方视角，客户端硬拦截领取自己的红包。
+                val senderBlocked = RedPacketPolicy.claimDecision(
+                    packetStatus = rp.status,
+                    senderId = myId,
+                    currentUserId = myId,
+                    existingClaim = claim,
+                    locallyCreatedByMe = true,
+                ) == RedPacketPolicy.ClaimDecision.SENDER_BLOCKED
                 ResultScreen(
                     packet = rp,
                     claim = claim,
                     claimBusy = claimBusy,
                     claimError = claimError,
                     detail = detail,
+                    senderBlocked = senderBlocked,
                     onBack = { nav.pop() },
                     onClaim = {
-                        if (claimBusy || claim != null) return@ResultScreen
+                        // 双保险：即使 UI 按钮被绕过，发送方也不发起 claim。
+                        if (senderBlocked || claimBusy || claim != null) return@ResultScreen
                         claimBusy = true
                         claimError = null
                         scope.launch {
                             try {
-                                val c = repo.redPacketClaim(rp.packetId)
+                                val c = moneyRepo.redPacketClaim(rp.packetId)
                                 claim = c
                                 toast("已存入零钱")
                             } catch (e: Throwable) {
                                 val text = MoneyFormat.commerceErrorText(e)
                                 claimError = text
                                 // 已领完/已过期/已领取过：用 redpacket.get 取权威状态与明细。
-                                runCatching { repo.redPacketGet(rp.packetId) }
+                                runCatching { moneyRepo.redPacketGet(rp.packetId) }
                                     .onSuccess { detail = it }
                             } finally {
                                 claimBusy = false
@@ -162,7 +190,7 @@ fun RedPacketFlowPage(nav: WxNav, convId: String?) {
                     },
                     onLoadDetail = {
                         scope.launch {
-                            runCatching { repo.redPacketGet(rp.packetId) }
+                            runCatching { moneyRepo.redPacketGet(rp.packetId) }
                                 .onSuccess { detail = it }
                                 .onFailure { claimError = MoneyFormat.commerceErrorText(it) }
                         }
@@ -262,8 +290,8 @@ private fun SendScreen(
             }
 
             // 中央大金额。
-            val cents = MoneyFormat.yuanInputToCents(amountYuan)
-            val parts = MoneyFormat.centsToYuanParts(cents)
+            val cents = MoneyAmounts.yuanInputToCents(amountYuan)
+            val parts = MoneyAmounts.centsToYuanParts(cents)
             Row(
                 Modifier.fillMaxWidth().padding(top = 28.dp),
                 horizontalArrangement = Arrangement.Center,
@@ -304,11 +332,12 @@ private fun SendScreen(
 
 @Composable
 private fun ResultScreen(
-    packet: FfiRedPacket,
-    claim: FfiRedPacketClaim?,
+    packet: MoneyRedPacket,
+    claim: MoneyRedPacketClaim?,
     claimBusy: Boolean,
     claimError: String?,
-    detail: FfiRedPacketDetail?,
+    detail: MoneyRedPacketDetail?,
+    senderBlocked: Boolean,
     onBack: () -> Unit,
     onClaim: () -> Unit,
     onLoadDetail: () -> Unit,
@@ -325,26 +354,39 @@ private fun ResultScreen(
             ) {
                 Text("恭喜发财，大吉大利", color = Color.White.copy(alpha = 0.92f), fontSize = 15.sp)
                 Spacer(Modifier.height(14.dp))
-                Text("¥${MoneyFormat.centsToYuan(packet.totalCents)}", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold)
+                Text("¥${MoneyAmounts.centsToYuan(packet.totalCents)}", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold)
                 Text("共 ${packet.count} 个 · ${packet.status}", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 Spacer(Modifier.height(16.dp))
-                if (claim != null) {
-                    Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.16f)).padding(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text("已存入零钱", color = Color.White, fontSize = 14.sp)
-                        Text("¥${MoneyFormat.centsToYuan(claim.amountCents)}", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-                        Text("领取时间 ${claim.claimedAt}", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
+                when {
+                    claim != null -> {
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.16f)).padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("已存入零钱", color = Color.White, fontSize = 14.sp)
+                            Text("¥${MoneyAmounts.centsToYuan(claim.amountCents)}", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                            Text("领取时间 ${claim.claimedAt}", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
+                        }
                     }
-                } else {
-                    Box(
-                        Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(22.dp))
-                            .background(Color.White).clickable(enabled = !claimBusy, onClick = onClaim),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (claimBusy) CircularProgressIndicator(Modifier.size(20.dp), color = WxColor.red, strokeWidth = 2.dp)
-                        else Text("领取红包", color = WxColor.red, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    senderBlocked -> {
+                        // 发送方不能领取自己发的红包：客户端硬约束，不展示可点领取按钮、不发 claim。
+                        Box(
+                            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(22.dp))
+                                .background(Color.White.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("这是你发出的红包，等待好友领取", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    else -> {
+                        Box(
+                            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(22.dp))
+                                .background(Color.White).clickable(enabled = !claimBusy, onClick = onClaim),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (claimBusy) CircularProgressIndicator(Modifier.size(20.dp), color = WxColor.red, strokeWidth = 2.dp)
+                            else Text("领取红包", color = WxColor.red, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }
@@ -364,7 +406,7 @@ private fun ResultScreen(
                     detail.claims.forEach { c ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(c.userId, style = WxType.caption, modifier = Modifier.weight(1f), maxLines = 1)
-                            Text("¥${MoneyFormat.centsToYuan(c.amountCents)}", style = WxType.body.copy(fontSize = 14.sp))
+                            Text("¥${MoneyAmounts.centsToYuan(c.amountCents)}", style = WxType.body.copy(fontSize = 14.sp))
                         }
                     }
                     if (detail.claims.isEmpty()) {

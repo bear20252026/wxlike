@@ -36,8 +36,10 @@ import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxSettingsGroup
 import com.wxlike.mobile.ui.v2.components.WxSettingsRow
 import com.wxlike.mobile.ui.v2.components.WxSheet
+import com.wxlike.mobile.ui.v2.data.me.MeRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.me.MeProfile
+import com.wxlike.mobile.ui.v2.domain.me.MeProfileDraft
 import kotlinx.coroutines.launch
-import uniffi.wxlike_ffi.FfiProfile
 
 /**
  * 个人资料（PROFILE_EDIT）。
@@ -51,8 +53,10 @@ fun ProfileEditPage(nav: WxNav) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
+    // 资料编辑走 me domain 接口（A-2）：UI 不直接碰 FFI；adapter 由 CoreRepository 派生。
+    val meRepo = remember(repo) { repo?.let { MeRepositoryAdapter(it) } }
 
-    var profile by remember { mutableStateOf<FfiProfile?>(null) }
+    var profile by remember { mutableStateOf<MeProfile?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
 
@@ -62,8 +66,8 @@ fun ProfileEditPage(nav: WxNav) {
     var saveError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
 
-    LaunchedEffect(repo, refreshKey) {
-        val r = repo ?: return@LaunchedEffect
+    LaunchedEffect(meRepo, refreshKey) {
+        val r = meRepo ?: return@LaunchedEffect
         loadError = null
         runCatching { r.me() }
             .onSuccess { profile = it }
@@ -78,13 +82,18 @@ fun ProfileEditPage(nav: WxNav) {
     }
 
     fun save(name: Boolean) {
-        val r = repo ?: return
+        val r = meRepo ?: return
         if (saving) return
         saving = true
         saveError = null
         scope.launch {
             runCatching {
-                if (name) r.updateProfile(name = draft.trim()) else r.updateProfile(signature = draft)
+                // 名字保存前 trim，签名原样提交（与旧实现一致）；长度上限在输入时已截断。
+                if (name) {
+                    r.updateProfile(name = MeProfileDraft.normalizeForSave(true, draft))
+                } else {
+                    r.updateProfile(signature = MeProfileDraft.normalizeForSave(false, draft))
+                }
             }.onSuccess {
                 profile = it
                 editName = false
@@ -209,7 +218,7 @@ fun ProfileEditPage(nav: WxNav) {
                 Spacer(Modifier.height(12.dp))
                 WxButtons.WxSearchFieldV3(
                     value = draft,
-                    onValueChange = { draft = if (isName) it.take(32) else it.take(120) },
+                    onValueChange = { draft = MeProfileDraft.limitInput(isName, it) },
                     hint = if (isName) "名字" else "签名",
                     height = 44.dp,
                     modifier = Modifier.fillMaxWidth(),

@@ -10,6 +10,20 @@ import com.wxlike.mobile.data.chat.toChatConversation
 import com.wxlike.mobile.data.chat.toChatHistoryPage
 import com.wxlike.mobile.data.chat.toChatSendResult
 import com.wxlike.mobile.data.chat.toDomain
+import com.wxlike.mobile.data.me.toMeDomainProfile
+import com.wxlike.mobile.data.outbox.toOutboxFlushReport
+import com.wxlike.mobile.data.outbox.toOutboxSummary
+import com.wxlike.mobile.data.money.toFfiTransferDraft
+import com.wxlike.mobile.data.money.toMoneyFriend
+import com.wxlike.mobile.data.money.toMoneyProfile
+import com.wxlike.mobile.data.money.toMoneyRedPacket
+import com.wxlike.mobile.data.money.toMoneyRedPacketClaim
+import com.wxlike.mobile.data.money.toMoneyRedPacketDetail
+import com.wxlike.mobile.data.money.toMoneySession
+import com.wxlike.mobile.data.money.toMoneyStatementPage
+import com.wxlike.mobile.data.money.toMoneyTransfer
+import com.wxlike.mobile.data.money.toMoneyTransferDraft
+import com.wxlike.mobile.data.money.toMoneyWalletBalance
 import com.wxlike.mobile.data.mapper.toContactFriend
 import com.wxlike.mobile.data.mapper.toContactFriendRequest
 import com.wxlike.mobile.data.mapper.toContactGroupConversation
@@ -21,6 +35,10 @@ import com.wxlike.mobile.ui.v2.domain.chat.ChatConversation
 import com.wxlike.mobile.ui.v2.domain.chat.ChatHistoryPage
 import com.wxlike.mobile.ui.v2.domain.chat.ChatMessage as ChatMessageDomain
 import com.wxlike.mobile.ui.v2.domain.chat.ChatSendResult
+import com.wxlike.mobile.ui.v2.domain.me.MeProfile
+import com.wxlike.mobile.ui.v2.domain.outbox.OutboxFlushReport
+// 与既有 FFI `uniffi.wxlike_ffi.OutboxSummary` 同名，domain 投影用别名，避免污染既有方法签名。
+import com.wxlike.mobile.ui.v2.domain.outbox.OutboxSummary as OutboxDomainSummary
 import uniffi.wxlike_ffi.ChatMessage
 import uniffi.wxlike_ffi.ConversationList
 import uniffi.wxlike_ffi.FfiFavoriteResult
@@ -609,6 +627,93 @@ class CoreRepository(
 
     suspend fun redPacketClaim(id: String): FfiRedPacketClaim = wxlike.redPacketClaim(id)
 
+    // region: money-domain-projections (A-3)
+    // 钱包/转账/红包线 domain 投影：TransferFlowPage / RedPacketFlowPage / WalletPage /
+    // MoneyCards 经 `ui.v2.domain.money.MoneyRepository` 接口消费，不直接碰 FFI。
+    // 既有 walletBalance/walletStatement/transferPrepare/transferCreate/transferGet/
+    // transferAccept/transferReject/redPacketCreate/redPacketGet/redPacketClaim 方法签名保持不变，
+    // 供尚未迁移的调用方继续使用；本 region 仅追加 A-3 投影，不修改任何既有方法。
+    // 后续 money 域投影一律追加在本 region 内，避免与 A-2/B-2/C-3 其他域冲突。
+    // 说明：domain 模型在本 region 内用全限定名引用；mapper 扩展函数在文件顶部增量 import
+    // （com.wxlike.mobile.data.money.*），FFI↔domain 映射集中在 data/money/MoneyMappers.kt。
+
+    /** 当前会话 domain 投影（session() → MoneySession，供发送方客户端判定）。 */
+    suspend fun moneySession(): com.wxlike.mobile.ui.v2.domain.money.MoneySession =
+        session().toMoneySession()
+
+    /** 好友列表 domain 投影（friends() → List<MoneyFriend>，仅收款人选择器所需字段）。 */
+    suspend fun moneyFriends(): List<com.wxlike.mobile.ui.v2.domain.money.MoneyFriend> =
+        friends().map { it.toMoneyFriend() }
+
+    /** 收款人资料 domain 投影（profile() → MoneyProfile）。 */
+    suspend fun moneyProfile(userId: String): com.wxlike.mobile.ui.v2.domain.money.MoneyProfile =
+        profile(userId).toMoneyProfile()
+
+    /** 钱包余额 domain 投影（walletBalance() → MoneyWalletBalance，金额解析为 Long 分）。 */
+    suspend fun moneyWalletBalance(): com.wxlike.mobile.ui.v2.domain.money.MoneyWalletBalance =
+        walletBalance().toMoneyWalletBalance()
+
+    /** 账单流水分页 domain 投影（walletStatement() → MoneyStatementPage）。 */
+    suspend fun moneyWalletStatement(
+        before: String,
+        limit: Long = 20L,
+    ): com.wxlike.mobile.ui.v2.domain.money.MoneyStatementPage =
+        walletStatement(before, limit).toMoneyStatementPage()
+
+    /** 转账准备 domain 投影（金额 Long 分 → FFI 字符串分；返回带确认令牌的草稿）。 */
+    suspend fun moneyTransferPrepare(
+        toUserId: String,
+        amountCents: Long,
+        note: String,
+    ): com.wxlike.mobile.ui.v2.domain.money.MoneyTransferDraft =
+        transferPrepare(toUserId, amountCents.toString(), note).toMoneyTransferDraft()
+
+    /**
+     * 转账创建 domain 投影：把 domain 草稿全字段重建为 FFI 草稿原样回传（确认令牌 HMAC 绑定
+     * sender/payee/amount/memo/nonce/expires_at），回执投影为 MoneyTransfer；失败原样抛出，不造假成功。
+     */
+    suspend fun moneyTransferCreate(
+        draft: com.wxlike.mobile.ui.v2.domain.money.MoneyTransferDraft,
+        confirmationToken: String,
+        idempotencyKey: String,
+    ): com.wxlike.mobile.ui.v2.domain.money.MoneyTransfer =
+        transferCreate(
+            draft.toFfiTransferDraft(),
+            confirmationToken,
+            idempotencyKey,
+        ).toMoneyTransfer()
+
+    /** 转账单查询 domain 投影。 */
+    suspend fun moneyTransferGet(transferId: String): com.wxlike.mobile.ui.v2.domain.money.MoneyTransfer =
+        transferGet(transferId).toMoneyTransfer()
+
+    /** 收款人确认收款 domain 投影（服务端权威鉴权；仅 pending 态由 UI 暴露入口）。 */
+    suspend fun moneyTransferAccept(transferId: String): com.wxlike.mobile.ui.v2.domain.money.MoneyTransfer =
+        transferAccept(transferId).toMoneyTransfer()
+
+    /** 收款人拒绝转账 domain 投影。 */
+    suspend fun moneyTransferReject(transferId: String): com.wxlike.mobile.ui.v2.domain.money.MoneyTransfer =
+        transferReject(transferId).toMoneyTransfer()
+
+    /** 发红包 domain 投影（金额 Long 分 → FFI 字符串分；count 固定 1；coverId 仅透传）。 */
+    suspend fun moneyRedPacketCreate(
+        convId: String,
+        amountCents: Long,
+        count: Long,
+        blessing: String,
+        coverId: String,
+    ): com.wxlike.mobile.ui.v2.domain.money.MoneyRedPacket =
+        redPacketCreate(convId, amountCents.toString(), count, blessing, coverId).toMoneyRedPacket()
+
+    /** 红包详情 domain 投影（红包单 + 领取明细）。 */
+    suspend fun moneyRedPacketGet(packetId: String): com.wxlike.mobile.ui.v2.domain.money.MoneyRedPacketDetail =
+        redPacketGet(packetId).toMoneyRedPacketDetail()
+
+    /** 领取红包 domain 投影（领取金额只取服务端回执，客户端不预算）。 */
+    suspend fun moneyRedPacketClaim(packetId: String): com.wxlike.mobile.ui.v2.domain.money.MoneyRedPacketClaim =
+        redPacketClaim(packetId).toMoneyRedPacketClaim()
+    // endregion
+
     /** 把 WxlikeClient 的权威 LiveState 映射成 UI 连接枚举。 */
     fun mapLiveState(state: LiveState?): ConnectionState = when (state) {
         LiveState.SIGNED_OUT -> ConnectionState.Unauthorized
@@ -616,4 +721,46 @@ class CoreRepository(
         LiveState.ONLINE -> ConnectionState.Online
         null -> ConnectionState.Unknown
     }
+
+    // region: me-projections (A-2)
+    // 「我」页 / 资料编辑域 domain 投影：MePage / ProfileEditPage 经
+    // `ui.v2.domain.me.MeRepository` 接口消费，不直接碰 FFI。
+    // 既有 me()/meProfile()/updateProfile() 签名保持不变（ui/v2/pages/profile/MeHomeScreen
+    // 等仍在使用 data.model.MeProfileUiModel）；本 region 仅追加 A-2 投影，不修改任何既有方法。
+    // 后续 me 域投影一律追加在本 region 内，避免与 A-3/B-2/C-3 其他域冲突。
+
+    /** 「我」页/资料编辑：当前登录资料 domain 投影（me() → MeProfile）。 */
+    suspend fun meDomainProfile(): MeProfile = me().toMeDomainProfile()
+
+    /**
+     * 资料编辑保存 domain 投影（仅 name/signature；头像上传未接，avatar 显式传 null 不提交）。
+     * 复用既有 [updateProfile] 的 FFI 编排，仅把回执 FfiProfile 投影为 [MeProfile]。
+     */
+    suspend fun meUpdateProfile(name: String? = null, signature: String? = null): MeProfile =
+        updateProfile(name = name, avatar = null, signature = signature).toMeDomainProfile()
+    // endregion
+
+    // region: outbox-projections (A-2)
+    // 发件箱面板 domain 投影：ui/components/OutboxPanel 经
+    // `ui.v2.domain.outbox.OutboxRepository` 接口消费，不直接碰 FFI。
+    // 既有 outboxStatus/flushOutbox/retryOutbox/dropOutbox/coreHandlePendingJobs 签名保持不变，
+    // 供尚未迁移的 ui/conversations（C-3）等调用方继续使用；本 region 仅追加 A-2 投影。
+    // 后续 outbox 域投影一律追加在本 region 内。
+
+    /** 发件箱状态 domain 投影（outboxStatus() → domain OutboxSummary）。 */
+    suspend fun outboxDomainStatus(): OutboxDomainSummary = outboxStatus().toOutboxSummary()
+
+    /** 立即补发 domain 投影（flushOutbox() → OutboxFlushReport）。 */
+    suspend fun outboxDomainFlush(): OutboxFlushReport = flushOutbox().toOutboxFlushReport()
+
+    /** 重试单条持久 outbox 任务，返回最新汇总 domain 投影（复用同一 task_id=幂等键）。 */
+    suspend fun outboxDomainRetry(taskId: String): OutboxDomainSummary =
+        retryOutbox(taskId).toOutboxSummary()
+
+    /** 丢弃单条持久 outbox 任务（FFI 回执 Boolean 原样返回）。 */
+    suspend fun outboxDomainDrop(taskId: String): Boolean = dropOutbox(taskId)
+
+    /** CoreHandle 工作队列长度（诊断用，非持久 outbox 条数）；与既有 coreHandlePendingJobs 同源。 */
+    fun outboxDomainCoreHandlePendingJobs(): Long = coreHandlePendingJobs()
+    // endregion
 }
