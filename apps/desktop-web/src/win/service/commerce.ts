@@ -177,7 +177,7 @@ export function yuanToMinor(input: string): string {
   const [intPart, fracPart = ""] = raw.split(".");
   const intCents = BigInt(intPart || "0") * 100n;
   // 小数补齐/截断到 2 位；第 3 位起做四舍五入（仅在有第 3 位时）。
-  let frac = fracPart;
+  const frac = fracPart;
   let rounded = 0n;
   if (frac.length >= 2) {
     const head = frac.slice(0, 2).padEnd(2, "0");

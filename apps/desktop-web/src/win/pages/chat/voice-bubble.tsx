@@ -56,9 +56,11 @@ export function VoiceMessageBubble({ msg }: { msg: ChatMessage }) {
     typeof msg.body.duration_ms === "number" && Number.isFinite(msg.body.duration_ms)
       ? msg.body.duration_ms
       : readTopLevelNumber(msg, "duration_ms") ?? 0;
+  // msg 已在依赖数组中，msg.body.waveform 是其嵌套属性，被 eslint 判为冗余依赖；
+  // 工厂内对 msg.body.waveform 与顶层 waveform 的读取都由 msg 覆盖，故只保留 [msg]。
   const waveform = useMemo(
     () => normalizeWaveform(msg.body.waveform ?? readTopLevelValue(msg, "waveform")),
-    [msg.body.waveform, msg],
+    [msg],
   );
 
   const audioRef = useRef<HTMLAudioElement | null>(null);

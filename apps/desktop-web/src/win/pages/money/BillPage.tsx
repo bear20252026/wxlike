@@ -168,7 +168,7 @@ export function BillPage({ client: clientProp, onBack, onOpenStats }: BillPagePr
             >
               <span style={{ fontWeight: 600 }}>{g.monthKey.replace("-", "年")}月</span>
               <span style={{ fontSize: 12, color: moneyColors.ink2, fontVariantNumeric: "tabular-nums" }}>
-                支出 ¥{minorToYuan(g.expense)}　收入 ¥{minorToYuan(g.income)}
+                支出 ¥{minorToYuan(g.expense)} 收入 ¥{minorToYuan(g.income)}
               </span>
             </div>
             <div style={{ background: moneyColors.white }}>

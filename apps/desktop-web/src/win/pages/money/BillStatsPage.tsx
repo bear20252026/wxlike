@@ -83,8 +83,16 @@ export function BillStatsPage({ client: clientProp, onBack }: BillStatsPageProps
     setPeriod("");
   }
 
-  const periodFilter = mode === "month" ? { monthKey: period } : { yearKey: period };
-  const stats = useMemo(() => aggregateRows(rows, { ...periodFilter, direction: dir }), [rows, period, mode, dir]);
+  // periodFilter 每次 render 都是新对象字面量，直接放进 stats 依赖会让 useMemo 每次
+  // render 都失效；先用 useMemo 按 [mode, period] 固定引用，stats 再依赖它。
+  const periodFilter = useMemo(
+    () => (mode === "month" ? { monthKey: period } : { yearKey: period }),
+    [mode, period],
+  );
+  const stats = useMemo(
+    () => aggregateRows(rows, { ...periodFilter, direction: dir }),
+    [rows, periodFilter, dir],
+  );
   const periodTotal = dir === "income" ? stats.incomeMinor : dir === "expense" ? stats.expenseMinor : stats.expenseMinor;
 
   // 柱图：月模式取近 6 个真实月份；年模式不画月柱（参考年账单为构成列表）。

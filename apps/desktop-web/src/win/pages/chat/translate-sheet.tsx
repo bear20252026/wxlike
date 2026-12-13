@@ -207,7 +207,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
       setErrorMessage(readErrorMessage(e, code));
       setPhase("error");
     }
-  }, [text, source, targetLang]);
+  }, [text, source, targetLang, core]);
 
   const agreeAndTranslate = useCallback(async () => {
     try {
@@ -220,7 +220,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
       setErrorMessage(readErrorMessage(e, code));
       setPhase("error");
     }
-  }, [runTranslate]);
+  }, [runTranslate, core]);
 
   const cancelTranslate = useCallback(async () => {
     try {
@@ -229,7 +229,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
       /* 取消信号尽力而为；进行中的请求由 Rust 超时兜底 */
     }
     setPhase("idle");
-  }, []);
+  }, [core]);
 
   if (!open) return null;
 
