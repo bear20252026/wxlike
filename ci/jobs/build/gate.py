@@ -55,6 +55,9 @@ _FALLBACK_SELECT_FLAGS = {
     "unwrap": ["rust", "contract"],
     "coverage": ["rust", "contract", "full_tier"],
     "audit": ["rust", "ci"],
+    # dev-only 快速反馈 job（continue-on-error、不进 gate.needs）；仅为选路兜底表
+    # 与 generated/ci.yml 的 if: 同源对账，不参与 required 合并门判定。
+    "quality-gate-fast": ["rust", "ci"],
     "contract": ["contract", "rust"],
     "ui": ["ui", "desktop"],
     "web-v2": ["ui"],

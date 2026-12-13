@@ -39,3 +39,32 @@ jobs:
         run: cargo audit --file ui/src-tauri/Cargo.lock
       - name: audit independent security-test lock
         run: cargo audit --file tests/security/Cargo.lock
+
+  # 全量质量门独立通道（唯一验收口径 = origin/main 全量 diff；命令与 ci.yml audit job
+  # 的 C10 阻断步一致：python scripts/quality-gate.py --diff --slack 5）。
+  # - 触发：workflow_dispatch 手动跑；或被 release.yml 的 audit-gate 以 workflow_call 调用。
+  #   它本身不挂在 PR 的 ci.yml 上（PR 合并门由 ci.yml audit job 的 C10 阻断步承担）。
+  # - 不设 continue-on-error：红灯原样可见；被 release audit-gate 调用时会让该 gate 失败。
+  # - 与 release.yml 既有的 quality-gate job（无 --diff 的全量模式）互补，不替代它。
+  # - 8f2fe96 的增量快速反馈只存在于 ci.yml 的 quality-gate-fast（dev-only、可失败），
+  #   绝不能冒充本全量口径。详见 docs/architecture/14-quality-gate-two-tier.md。
+  full-quality-audit:
+    name: quality gate full diff (origin/main, acceptance)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 确保 origin/main 基线可用（质量门对齐 origin/main）
+        shell: bash
+        run: |
+          git fetch origin main:main || true
+          git rev-parse --verify origin/main
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: quality gate full diff (acceptance, CI_BASE_SHA=origin/main)
+        env:
+          # 显式钉到 origin/main（当前 b821c9e）；脚本也会在未设置时回退 origin/main。
+          CI_BASE_SHA: origin/main
+        run: python scripts/quality-gate.py --diff --slack 5

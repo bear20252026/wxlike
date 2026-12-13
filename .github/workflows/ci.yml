@@ -334,9 +334,9 @@ jobs:
       run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import.sql
     - name: M024 全量导入兼容形状/identity 断言
       run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import_compat.sql
-    - name: 110 表全量导入 catalog 普查
+    - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
       run: bash ci/jobs/build/pg_data_import_census.sh
-    - name: 110 表全量导入（空快照真实跑通 DELETE/COPY/回读/序列）
+    - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，108 表）
       run: bash ci/jobs/build/pg_data_import_full_shape.sh
     - name: M023 数据导入全链路（导出/装载/摘要/续跑）
       run: bash ci/jobs/build/pg_data_import_smoke.sh
@@ -503,6 +503,24 @@ jobs:
       run: python ci/jobs/compose.py --check --check-live
     - name: C10 CI-of-CI unit tests
       run: python -m unittest discover -s ci/jobs/tests
+  quality-gate-fast:
+    name: quality-gate-fast (dev-only, NOT acceptance)
+    needs:
+    - select
+    if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.12'
+    - name: C10 quality metrics FAST (dev-only incremental, CI_BASE_SHA=8f2fe96)
+      env:
+        CI_BASE_SHA: 8f2fe9661bdf4e740291ecef3b4df733c5d240dd
+      run: python scripts/quality-gate.py --diff --slack 5
   coverage:
     name: coverage
     needs:

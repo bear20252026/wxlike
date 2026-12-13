@@ -1,0 +1,143 @@
+# quality-gate 全量红灯清单（origin/main = b821c9e，`--diff --slack 5`）
+
+- 生成时间：2026-12-13（Asia/Shanghai）
+- 复现命令：`python3 scripts/quality-gate.py --diff --slack 5`（**不设** `CI_BASE_SHA`；`resolve_diff_base()` 回退 `origin/main` = `b821c9e41f3c3ffdfed02c2b5bcf9c083386ec4c`）
+- 运行分支 / HEAD：`build/prefill-server` / `8de24e680ce7814acf04c0e41cdc06d7a29a0265`
+- 真实退出码：**EXIT=1（全量红）**。本单只做 CI 接线与文档口径，不做 Rust 重构；EXIT=0 是下一单 Rust 重构的完成标准，本文件即其逐项消账台账。
+- 勾选方式：把 `- [ ]` 改成 `- [x]`。消账后请重跑同一命令确认。
+- 口径：**唯一验收口径 = origin/main 全量 diff**（`ci.yml` 的 `audit` job 中 C10 阻断步，无 `CI_BASE_SHA`，阻断合并）。`CI_BASE_SHA=8f2fe96` 仅为 dev-only 快速反馈（`quality-gate-fast` job，`continue-on-error`，不进 gate），**不是交付/合并证据**，不在本清单内。
+- 允许值规则：标量允许值 = 基线 + slack(5)；文件净增长容差 +55 行；800/1200 行为硬线（硬线无 slack）。
+- 归属说明：标量是**跨文件求和**，没有单一 `file:line`，归属列指向主要贡献名单/文件；函数级红灯给精确定义行；文件体量项给整文件行区间 `path:1-N`。
+
+## 一、标量指标（5 项超容错；允许值 = 基线 + 5）
+
+- [ ] **函数 >60 行（count_len_gt60）**：基线 12 → 当前 **20**，允许 **17**，超出 +8。归属：跨文件求和（无单一 file:line）；主要贡献见第二节 3 个 >100 行函数与第三节文件增长项。
+- [ ] **魔法数字总数（magic_total）**：基线 29 → 当前 **55**，允许 **34**，超出 +26。归属：跨文件求和（无单一 file:line）；需在新增/改动 Rust 文件中把两位以上非常见值提为 const/static。
+- [ ] **认知复杂度总量（cognitive_total）**：基线 2182 → 当前 **2794**，允许 **2187**，超出 +612。归属：跨文件求和（决策点总数）；**纯拆文件不会下降**，必须真实降复杂度，热点见第二节 2 个认知热点函数。
+- [ ] **顶层 impl 块总数（impl_blocks_total）**：基线 64 → 当前 **106**，允许 **69**，超出 +42。归属：跨文件求和（impl 块总数）；**纯拆文件不会下降**，必须合并 impl / 收敛职责。
+- [ ] **单文件 impl 块峰值（impl_blocks_max）**：基线 6 → 当前 **14**，允许 **11**，超出 +8。归属：跨文件峰值；重点看第三节中 impl 密集的 `crates/platform/src/domain/groups*.rs`、`crates/ffi/src/client/mod.rs` 等。
+
+> 未超容错的标量（仅供参考，不需在本单消账）：函数>100 行 3→5（允许 8）、嵌套>3 层 5→7（允许 10）、跨文件重复窗口 0→0、单函数认知峰值 28→32（允许 33）、认知>20 函数 5→7（允许 10）、impl>8 文件数 0→2（允许 7）、生产文件>800 行计数 3→6（允许 8，但逐文件硬线见第三节 3.2）、生产文件>1200 行 1→1、测试文件>800/>1200 均为 0。
+
+## 二、新增函数级名单红灯（5 项；`file:line` 为当前定义行）
+
+- [ ] **新增长函数（>100 行）**：`crates/client/src/execute/handlers.rs:554` — `build_send_body`
+- [ ] **新增长函数（>100 行）**：`server/src/history/conv_search.rs:68` — `search`
+- [ ] **新增长函数（>100 行）**：`server/src/history/handlers.rs:185` — `send_message`
+- [ ] **新增认知热点函数（>20 决策点）**：`crates/features/commerce/src/redpackets.rs:98` — `create_red_packet`
+- [ ] **新增认知热点函数（>20 决策点）**：`crates/features/media/src/uploads.rs:173` — `upload_start`
+
+## 三、文件体量红灯（21 项）
+
+### 3.1 生产文件净增长超过 +55 行容差（16 项；允许值 = 基线 + 55）
+
+- [ ] `crates/client/src/execute/handlers.rs:1-768`：605 → 768（+163，允许 660）
+- [ ] `crates/ffi/src/client/mod.rs:1-1959`：1317 → 1959（+642，允许 1372）
+- [ ] `crates/ffi/src/types.rs:1-542`：320 → 542（+222，允许 375）
+- [ ] `crates/platform/src/domain/devices.rs:1-177`：54 → 177（+123，允许 109）
+- [ ] `crates/platform/src/domain/friends.rs:1-345`：232 → 345（+113，允许 287）
+- [ ] `crates/platform/src/domain/groups.rs:1-624`：432 → 624（+192，允许 487）
+- [ ] `crates/platform/src/domain/groups_admin.rs:1-463`：324 → 463（+139，允许 379）
+- [ ] `crates/platform/src/domain/repo/groups_admin.rs:1-320`：258 → 320（+62，允许 313）
+- [ ] `crates/platform/src/domain/repo/users.rs:1-677`：580 → 677（+97，允许 635）
+- [ ] `crates/platform/src/domain/users.rs:1-409`：308 → 409（+101，允许 363）
+- [ ] `crates/platform/src/groups_admin.rs:1-387`：274 → 387（+113，允许 329）
+- [ ] `crates/platform/src/storage/migrate.rs:1-560`：484 → 560（+76，允许 539）
+- [ ] `crates/platform/src/validate.rs:1-202`：141 → 202（+61，允许 196）
+- [ ] `server/src/ai_mount.rs:1-505`：432 → 505（+73，允许 487）
+- [ ] `server/src/history/handlers.rs:1-600`：538 → 600（+62，允许 593）
+- [ ] `server/src/history/model.rs:1-256`：185 → 256（+71，允许 240）
+
+### 3.2 生产文件越过 800 行硬线（3 项；硬线 ≤800，无 slack）
+
+- [ ] `crates/translation/src/direct.rs:1-854`：新增 → 854（硬线 800）
+- [ ] `crates/translation/src/hunyuan.rs:1-896`：新增 → 896（硬线 800）
+- [ ] `server/src/discovery_mount.rs:1-864`：671 → 864（硬线 800；同时净增 +193）
+
+### 3.3 测试文件净增长超过 +55 行容差（2 项；允许值 = 基线 + 55）
+
+- [ ] `crates/platform/tests/groups/roles_permissions.rs:1-279`：201 → 279（+78，允许 256）
+- [ ] `crates/platform/tests/groups_admin.rs:1-740`：445 → 740（+295，允许 500）
+
+## 四、消账顺序建议（供重构代理参考，非本单范围）
+
+1. 先处理 3.2 三个越 800 行硬线的新文件（`translation/direct.rs`、`translation/hunyuan.rs`、`discovery_mount.rs`），它们是硬阻断。
+2. 再处理第二节 5 个函数级名单（真实降复杂度/拆函数，注意 `cognitive_total`、`impl_blocks_total` 是跨文件求和，拆文件不降总量）。
+3. 然后收敛 3.1/3.3 文件净增长与第一节标量（魔法数字、impl 峰值）。
+4. 每消一批重跑 `python3 scripts/quality-gate.py --diff --slack 5`，直到 EXIT=0；不得改阈值、不得加 allowlist、不得用 `CI_BASE_SHA=8f2fe96` 的增量绿冒充全量绿。
+
+---
+
+## 五、原始输出（quality-gate stdout+stderr，原样存档，未改写）
+
+```
+增量模式：只检查 586 个 diff 文件（与 base 同文件集比较）
+  .gitignore
+  Cargo.lock
+  README.md
+  VERSION
+  apps/desktop-web/package-lock.json
+  apps/desktop-web/package.json
+  apps/desktop-web/public/builtin-emoji/emoji_builtin_001.webp
+  apps/desktop-web/public/builtin-emoji/emoji_builtin_002.webp
+  apps/desktop-web/public/builtin-emoji/emoji_builtin_003.webp
+  apps/desktop-web/public/builtin-emoji/emoji_builtin_004.webp
+  ... 等共 586 个
+
+指标                              基线      当前      容错      变化
+函数 >60 行                        12      20      +5      +8 ✗
+函数 >100 行                        3       5      +5      +2  
+嵌套 >3 层                          5       7      +5      +2  
+跨文件重复窗口                          0       0      +5      +0  
+魔法数字总数                          29      55      +5     +26 ✗
+认知复杂度总量                       2182    2794      +5    +612 ✗
+单函数认知峰值                         28      32      +5      +4  
+认知复杂度>20 函数                      5       7      +5      +2  
+顶层 impl 块总数                     64     106      +5     +42 ✗
+单文件 impl 块峰值                     6      14      +5      +8 ✗
+impl>8 的文件数                      0       2      +5      +2  
+生产文件 >800 行                      3       6      +5      +3  
+生产文件 >1200 行                     1       1      +5      +0  
+测试文件 >800 行                      0       0      +5      +0  
+测试文件 >1200 行                     0       0      +5      +0  
+  ✓ 已消除：server/src/identity_mount.rs::qr_create
+生产文件体量：>800 行 6 个、>1200 行 1 个（单文件净增长容差 +55 行；800/1200 为硬线）
+测试文件体量：>800 行 0 个、>1200 行 0 个（物理行数；单文件净增长容差 +55 行；800/1200 为硬线）
+
+质量闸门未通过：
+  ✗ 函数 >60 行：12 → 20（+8，容错 +5）
+  ✗ 魔法数字总数：29 → 55（+26，容错 +5）
+  ✗ 认知复杂度总量：2182 → 2794（+612，容错 +5）
+  ✗ 顶层 impl 块总数：64 → 106（+42，容错 +5）
+  ✗ 单文件 impl 块峰值：6 → 14（+8，容错 +5）
+  ✗ 新增长函数（>100 行）：crates/client/src/execute/handlers.rs::build_send_body
+  ✗ 新增长函数（>100 行）：server/src/history/conv_search.rs::search
+  ✗ 新增长函数（>100 行）：server/src/history/handlers.rs::send_message
+  ✗ 新增认知热点函数（>20 决策点）：crates/features/commerce/src/redpackets.rs::create_red_packet
+  ✗ 新增认知热点函数（>20 决策点）：crates/features/media/src/uploads.rs::upload_start
+  ✗ 生产文件变大：crates/client/src/execute/handlers.rs（605 → 768，+163，容差 +55）
+  ✗ 生产文件变大：crates/ffi/src/client/mod.rs（1317 → 1959，+642，容差 +55）
+  ✗ 生产文件变大：crates/ffi/src/types.rs（320 → 542，+222，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/domain/devices.rs（54 → 177，+123，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/domain/friends.rs（232 → 345，+113，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/domain/groups.rs（432 → 624，+192，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/domain/groups_admin.rs（324 → 463，+139，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/domain/repo/groups_admin.rs（258 → 320，+62，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/domain/repo/users.rs（580 → 677，+97，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/domain/users.rs（308 → 409，+101，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/groups_admin.rs（274 → 387，+113，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/storage/migrate.rs（484 → 560，+76，容差 +55）
+  ✗ 生产文件变大：crates/platform/src/validate.rs（141 → 202，+61，容差 +55）
+  ✗ 生产文件超过 800 行阈值：crates/translation/src/direct.rs（新增 → 854）
+  ✗ 生产文件超过 800 行阈值：crates/translation/src/hunyuan.rs（新增 → 896）
+  ✗ 生产文件变大：server/src/ai_mount.rs（432 → 505，+73，容差 +55）
+  ✗ 生产文件超过 800 行阈值：server/src/discovery_mount.rs（671 → 864）
+  ✗ 生产文件变大：server/src/history/handlers.rs（538 → 600，+62，容差 +55）
+  ✗ 生产文件变大：server/src/history/model.rs（185 → 256，+71，容差 +55）
+  ✗ 测试文件变大：crates/platform/tests/groups/roles_permissions.rs（201 → 279，+78，容差 +55）
+  ✗ 测试文件变大：crates/platform/tests/groups_admin.rs（445 → 740，+295，容差 +55）
+
+容错率 +5 已用尽。
+要么把改动改小，要么按 docs/code-quality-audit.md 的修法拆开。
+确实无法避免时，在 docs/bench/quality-allowlist.json 登记豁免并写明理由。
+```

@@ -61,6 +61,32 @@ jobs:
       - name: C10 CI-of-CI unit tests
         run: python -m unittest discover -s ci/jobs/tests
 
+  quality-gate-fast:
+    # DEV-ONLY 快速反馈，不是验收口径：显式钉在开发基线 8f2fe96，只看该基线之后的
+    # 增量，供开发时快速自检。唯一验收口径是上面 audit job 的 C10 步骤（不设
+    # CI_BASE_SHA，回退 origin/main，阻断合并）。本 job 故意 continue-on-error，
+    # 且不进 gate.needs / required-checks：任何“增量绿”都不得出现在合并/发布门位置。
+    # 本阶段开发基线 8f2fe96，随阶段推进可更新；退场条件见
+    # docs/architecture/14-quality-gate-two-tier.md「怎么跑、怎么升级基线、怎么退场」。
+    name: quality-gate-fast (dev-only, NOT acceptance)
+    needs: [select]
+    if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
+    runs-on: ubuntu-latest
+    # 非验收：允许失败且不拖垮 ci.yml 总体结论；红灯仍在 job 列表里可见。
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: C10 quality metrics FAST (dev-only incremental, CI_BASE_SHA=8f2fe96)
+        env:
+          # 仅 dev-only fast feedback，不作为交付/合并证据；验收看 origin/main 全量。
+          CI_BASE_SHA: 8f2fe9661bdf4e740291ecef3b4df733c5d240dd
+        run: python scripts/quality-gate.py --diff --slack 5
+
   coverage:
     name: coverage
     needs: [select]
