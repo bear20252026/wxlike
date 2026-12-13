@@ -90,6 +90,27 @@ fn fund_wallet_into_escrow(
     Ok(())
 }
 
+/// 幂等摘要：把发红包的全部业务入参（含币种、份数、备注、封面）归一化后哈希，
+/// 同一 `business_key` 重放时据此判定是否为同一笔请求。
+fn red_packet_digest(
+    sender: &str,
+    conversation: &str,
+    total: Money,
+    count: u32,
+    memo: &str,
+    cover_id: &str,
+) -> String {
+    store::digest_hex(&[
+        sender,
+        conversation,
+        &total.minor().to_string(),
+        total.currency().as_str(),
+        &count.to_string(),
+        memo,
+        cover_id,
+    ])
+}
+
 impl Commerce {
     /// 发红包：先扣款进托管账户，再预分配份额。
     ///
@@ -105,6 +126,51 @@ impl Commerce {
         cover_id: &str,
         business_key: &str,
     ) -> Result<RedPacket> {
+        self.validate_create_inputs(
+            sender,
+            conversation,
+            business_key,
+            total,
+            count,
+            memo,
+            cover_id,
+        )?;
+        let digest = red_packet_digest(sender, conversation, total, count, memo, cover_id);
+        let scoped_key = format!("redpacket:{business_key}");
+        let now = self.now();
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = match store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
+            Some(existing) => existing.id,
+            None => self.fund_escrow(
+                &tx,
+                sender,
+                conversation,
+                total,
+                count,
+                memo,
+                cover_id,
+                &scoped_key,
+                now,
+            )?,
+        };
+        let packet = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+        tx.commit()?;
+        Ok(packet)
+    }
+
+    /// 发红包前的全部入参/权限校验：id、幂等键、备注、金额上限、份数、
+    /// 封面白名单与群成员身份。任一不通过即返回对应 [`CommerceError`]。
+    fn validate_create_inputs(
+        &self,
+        sender: &str,
+        conversation: &str,
+        business_key: &str,
+        total: Money,
+        count: u32,
+        memo: &str,
+        cover_id: &str,
+    ) -> Result<()> {
         store::validate_id("sender", sender)?;
         store::validate_id("conversation", conversation)?;
         store::validate_key(business_key)?;
@@ -134,40 +200,10 @@ impl Commerce {
         if !self.is_conversation_member(conversation, sender)? {
             return Err(CommerceError::Forbidden);
         }
-        let digest = store::digest_hex(&[
-            sender,
-            conversation,
-            &total.minor().to_string(),
-            total.currency().as_str(),
-            &count.to_string(),
-            memo,
-            cover_id,
-        ]);
-        let scoped_key = format!("redpacket:{business_key}");
-        let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = match store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
-            Some(existing) => existing.id,
-            None => self.fund_escrow(
-                &tx,
-                sender,
-                conversation,
-                total,
-                count,
-                memo,
-                cover_id,
-                &scoped_key,
-                now,
-            )?,
-        };
-        let packet = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(packet)
+        Ok(())
     }
 
     /// 建托管、预拆份额、落红包单并记账（钱包 → escrow）。
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     fn fund_escrow(
         &self,

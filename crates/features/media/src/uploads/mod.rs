@@ -169,6 +169,18 @@ fn session_of(row: UploadRow) -> UploadSession {
     }
 }
 
+/// 上传体积两道闸：先过该用途的硬上限（`PayloadTooLarge`），再过用户总配额
+/// （`QuotaExceeded`）。顺序与历史行为一致。
+fn validate_start_size(size: u64, purpose_cap: u64, user_cap: u64) -> Result<()> {
+    if size == 0 || size > purpose_cap {
+        return Err(MediaError::PayloadTooLarge);
+    }
+    if size > user_cap {
+        return Err(MediaError::QuotaExceeded);
+    }
+    Ok(())
+}
+
 impl MediaService {
     pub fn upload_start(&self, owner_id: &str, req: UploadStart) -> Result<UploadSession> {
         let name = ids::validate_name(&req.name)?;
@@ -176,41 +188,64 @@ impl MediaService {
         ids::validate_declared_digest(&req.digest)?;
         validate_voice_upload_meta(req.purpose, req.duration_ms, req.waveform.as_deref())?;
         let cap = purpose_cap(req.purpose, self.config.max_object_bytes);
-        if req.size == 0 || req.size > cap {
-            return Err(MediaError::PayloadTooLarge);
-        }
-        if req.size > self.config.max_user_bytes {
-            return Err(MediaError::QuotaExceeded);
-        }
+        validate_start_size(req.size, cap, self.config.max_user_bytes)?;
         self.check_upload_quota(owner_id, req.size)?;
         let now = now_ms();
         let upload_id = ids::opaque_id("up");
         let chunk_size = self.config.max_chunk_bytes.max(1);
         let expires_at = now + self.config.session_ttl_ms;
         let declared = req.digest.to_ascii_lowercase();
-        {
-            let c = self.db.lock();
-            c.execute(
-                "INSERT INTO media_upload
-                 (upload_id, owner, purpose, name, mime, declared_size, declared_digest,
-                  offset, chunk_size, status, object_id, expires_at, created_at, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",
-                params![
-                    upload_id,
-                    owner_id,
-                    req.purpose.as_str(),
-                    name,
-                    mime,
-                    req.size as i64,
-                    req.digest.to_ascii_lowercase(),
-                    chunk_size as i64,
-                    expires_at,
-                    now
-                ],
-            )?;
-        }
+        self.insert_upload_row(
+            owner_id,
+            &upload_id,
+            req.purpose.as_str(),
+            &name,
+            &mime,
+            req.size,
+            &declared,
+            chunk_size,
+            expires_at,
+            now,
+        )?;
         self.attach_if_instant(owner_id, &upload_id, &declared, req.size)?;
         self.upload_status(owner_id, &upload_id)
+    }
+
+    /// 落一条 `open` 状态的上传会话行；`offset` 初始为 0、`object_id` 为 NULL。
+    #[allow(clippy::too_many_arguments)]
+    fn insert_upload_row(
+        &self,
+        owner_id: &str,
+        upload_id: &str,
+        purpose: &str,
+        name: &str,
+        mime: &str,
+        size: u64,
+        declared_digest: &str,
+        chunk_size: u64,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<()> {
+        let c = self.db.lock();
+        c.execute(
+            "INSERT INTO media_upload
+             (upload_id, owner, purpose, name, mime, declared_size, declared_digest,
+              offset, chunk_size, status, object_id, expires_at, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",
+            params![
+                upload_id,
+                owner_id,
+                purpose,
+                name,
+                mime,
+                size as i64,
+                declared_digest,
+                chunk_size as i64,
+                expires_at,
+                now
+            ],
+        )?;
+        Ok(())
     }
 
     /// 秒传：摘要对应的对象已经就绪、字节确实还在媒体仓里，就把这次会话直接落成
