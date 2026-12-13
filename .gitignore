@@ -12,6 +12,8 @@ alice.log
 node_modules/
 # Python 字节码（ci/jobs/**/__pycache__ 等）
 __pycache__/
+# Kotlin 编译器本地缓存（每个 Android 工作区重建，不入库）
+**/.kotlin/
 ui/src-tauri/target
 ui/src-tauri/gen
 ui/src-tauri/data/
