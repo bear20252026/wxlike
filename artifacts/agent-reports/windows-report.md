@@ -304,3 +304,43 @@ chromium --headless --no-sandbox --disable-gpu --window-size=440,620 --dump-dom 
 3. Windows `.msi/NSIS` 与 macOS `.app/.dmg` 均走 CI（内部 unsigned），由另一代理跑构建；macOS 需补真实红绿灯/手势/四页截图，Windows 需补 WebView2 四宽度四页截图。
 4. 提交时严格按 §9 目录认领，勿混入 mobile/crates/server/docs/根 Cargo.lock 等并行改动。
 5. 本报告所有“已验证”均区分了：vitest 实测（仅基线 + 缺口1）、tsc/eslint 实测、node 契约实测、Chromium 浏览器布局实测；**未把未执行的 vitest 写成通过，未伪造 Tauri/macOS/Windows 截图或产物，未声称签名发布**。
+
+---
+
+# QA 全量复跑修复（9 个真实失败归零，发布阻塞解除）
+
+> 触发：QA 用 threads 池顺序跑 34 文件 330 用例，321 passed / 9 failed。本轮在云主机 vm 复跑时 threads/forks 池因宿主机高负载（load≈10.8/4 核）命中 vitest 硬编码 `START_TIMEOUT=60s`（`node_modules/vitest/dist/chunks/index.*.js:5143`）worker 握手超时；改用 `--pool=vmThreads`（另一套 90s 启动超时）可稳定跑通。QA 机 threads 池不受影响。**未 skip 任何用例、未放宽断言。**
+
+## A. 9 个失败的根因与改动
+
+| # | 失败用例（QA 行号） | 根因判定 | 改动 file:line | 修复 |
+|---|---|---|---|---|
+| 1–7 | `notification-pipeline.test.ts` 纯决策 2 条（约 `:101`、`:116`）+ 控制器 5 条（约 `:157/:173/:189/:209/:221`） | **实现缺陷（非断言错）**：`decideIncomingNotification` 把哨兵 `lastNotifyAt=0`（从未通知）当成近期时间戳，确定性小时钟 `now=1000` 时 `1000-0<3000` 误判 `deduped`，首条消息不 emit，控制器 `notifySystem/onCard` 0 次调用（5 条连锁）。生产 `Date.now()` 巨大值掩盖了首条，但函数契约对 `lastNotifyAt=0` 错误，且小时钟/相对时钟下会真实漏发。 | `apps/desktop-web/src/win/pages/notification-pipeline.ts:88-93`（条件改为 `input.lastNotifyAt > 0 && input.now - input.lastNotifyAt < input.dedupMs`，并加注释说明哨兵语义） | 修实现，未改测试断言；`lastNotifyAt=200,now=1000` 仍正确 deduped，`lastNotifyAt=0` 首条放行 |
+| 8 | `settings.test.tsx:257` 期望 `/v0\.5\.1-/` 实得 `v0.0.0` | **配置缺口 + 断言过期双重**：① vitest 加载 `vitest.config.ts`（非 `vite.config.ts`），后者 `:107-112` 的 `import.meta.env.VITE_APP_VERSION` define 未在 vitest 配置中，导致 `settings-real.tsx:873` 回退 `0.0.0`；② 断言硬编码旧版 `0.5.1`，版本已升 0.6.0。 | `apps/desktop-web/vitest.config.ts:9-19`（补 `readFileSync` 读 package.json + `define["import.meta.env.VITE_APP_VERSION"]`，与 vite.config 同源）；`settings.test.tsx:26`（`import pkg from "../../../../package.json"`）、`:261-262`（期望值由 `pkg.version` 派生并转义正则，不再硬编码）；`settings-real.tsx:871` 注释版本口径更新为 0.6.0 | 测试环境注入真实构建常量（非伪造），断言与真实来源一致且发版不漂移 |
+| 9 | `context-menu.test.ts:117` `findItem(...,"取消星标").disabled` 期望 `false` 实得 `undefined` | **实现缺陷（菜单项省略字段）**：`buildContactMenu` 启用分支的星标项未写 `disabled`，读取为 `undefined`；星标接线本身正确（`setStar(id,!starred)`，`context-menu.tsx` 原 `:197-201`）。 | `apps/desktop-web/src/win/macos/context-menu.tsx:120-128`（新增 `withExplicitDisabled` 归一化 HOF，非分隔符项统一 `disabled: Boolean(it.disabled)`）；`:131/:186/:220/:251` 四个构建函数改 `*Raw`；`:305-308` 导出归一化包装 | 所有菜单项始终带显式布尔 `disabled`；星标可用分支确认接 `contact.setStar`（测试点击断言 `setStar("u1",false)`） |
+
+## B. 复跑原始结果（vmThreads 池，云主机 vm）
+
+目标三文件（`./node_modules/.bin/vitest run --pool=vmThreads <files>`）：
+- `src/win/pages/notification-pipeline.test.ts`：**15 passed (15)**，Duration 136.19s（环境慢，测试本体 120ms）。
+- `src/win/macos/context-menu.test.ts`：**9 passed (9)**，Duration 59.21s。
+- `src/win/pages/settings/settings.test.tsx`：**9 passed (9)**，Duration 78.59s（仅既有的 React `act(...)` 异步 state 警告，非失败）。
+
+全量（`./node_modules/.bin/vitest run --pool=vmThreads`，日志归档 `artifacts/agent-reports/qa-fix-full-vmthreads.log`）：
+- **Test Files：34 passed | 1 failed (35)**；**Tests：341 passed (341)**；Duration 89.60s；0 个 worker 超时 / 0 个 Unhandled Error。
+- 唯一 failed suite：`src/shell/adapters/wasm-core.test.ts` —— `Failed to resolve import "wxlike-core"`（缺预构建 wasm 包）。**属本地环境差异，按 QA 要求未修**。CI 已确认具备：`.github/workflows/ci.yml:391-407` 桌面作业在 `npm ci` 前执行 `bash scripts/ci-prepare-wasm-client.sh`（wxlike-core 为 `file:` 依赖），随后 `npm run typecheck/lint/build/test`；`windows-installer.yml:20` 与 `macos-installer.yml:29` 均设 `WX_WIN_BUILD=1`（让 vite 把 wxlike-core 设为 external，见 `macos-installer.yml:25-26` 注释）。
+
+## C. 静态检查
+
+- `./node_modules/.bin/tsc --noEmit`：**exit 0**（本轮全部改动后复跑；此前 `app-service.ts:490` 预存 register 错误已不在，属属主侧修复，本轮未触碰该绑定）。
+- `./node_modules/.bin/eslint vitest.config.ts src/win/pages/notification-pipeline.ts src/win/pages/settings/settings.test.tsx src/win/pages/settings/settings-real.tsx src/win/macos/context-menu.tsx --max-warnings 0`：**exit 0，无告警**。
+
+## D. 本轮改动文件（仅 `apps/desktop-web/**`）
+
+- `apps/desktop-web/vitest.config.ts`
+- `apps/desktop-web/src/win/pages/notification-pipeline.ts`
+- `apps/desktop-web/src/win/pages/settings/settings.test.tsx`
+- `apps/desktop-web/src/win/pages/settings/settings-real.tsx`（仅注释）
+- `apps/desktop-web/src/win/macos/context-menu.tsx`
+
+未改 `crates/**`、`server/**`、`apps/mobile-android/**`、`docs/**`，未做 git 提交。

@@ -135,19 +135,151 @@ pending ──scan(secret, 手机 Bearer)──▶ scanned ──approve(scanned
 
 ### 4.2 `cargo test -p wxlike-identity`
 
-<!-- IDENTITY_TEST_OUTPUT -->
+命令：`cargo test -p wxlike-identity`（worktree 根执行；`OPENSSL_NO_VENDOR=1` 仅为规避共享 VM 根分区 `/tmp` 被并行 agent 的 `/tmp/wxlike-target` 占满而导致的 vendored openssl C 编译写临时文件失败，identity crate 本身不依赖 openssl）。完整日志：`artifacts/agent-reports/logs/identity-test.log`，**退出码 `IDENTITY_EXIT=0`**。
+
+本阶段新增的 5 个测试全部 `ok`（原样摘录）：
+
+```text
+test preferences::tests::same_key_update_advances_seq_and_replaces_value ... ok
+test preferences::tests::sync_cursor_is_exclusive_ascending_replayable_and_pageable ... ok
+test qr_login::tests::consume_exchange_rejects_non_approved_states ... ok
+test qr_login::tests::duplicate_scan_and_decide_are_explicit_conflicts ... ok
+test qr_login::tests::qr_content_is_the_single_unified_wire ... ok
+```
+
+测试结果汇总（`test result` 行原样摘录，含 lib 与全部集成/doctest 目标）：
+
+```text
+     Running unittests src/lib.rs (target/debug/build/wxlike-identity/dac4594559dcab91/out/wxlike_identity-dac4594559dcab91)
+test result: ok. 112 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.86s
+     Running tests/corrupt_identity_rows.rs (...)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/governance.rs (...)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/identity_concurrency.rs (...)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
+     Running tests/m017_backfill.rs (...)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+     Running tests/port_parity.rs (...)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/preferences_jobs.rs (...)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/qr_challenge_consent/main.rs (...)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/session_device_lifecycle.rs (...)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/session_meta_cleanup.rs (...)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+IDENTITY_EXIT=0
+```
+
+> 说明：lib 单测 112 passed（含本阶段新增 5 个）；其余为既有集成测试与 doctest，全部通过。
 
 ### 4.3 `cargo test -p wxlike-server`
 
-<!-- SERVER_TEST_OUTPUT -->
+> 共享 4 核 VM 上同时有多个并行 agent 构建（默认 target 锁、独立 `CARGO_TARGET_DIR` 并存），且并行 agent 正在编辑 `crates/platform/**`（server 依赖 platform）。本节按**真实运行次序**记录，不把未跑完的全量命令写成通过。
+
+**(a) 全量 `cargo test -p wxlike-server`（task-23，日志 `logs/server-test.log`，`SERVER_TEST_EXIT=101`）——环境磁盘失败，未到达 server crate：**
+
+```text
+crypto/evp/kdf_lib.c:320:1: fatal error: error writing to /tmp/ccH87hik.s: No space left on device
+...
+Error building OpenSSL: 'make' reported failure with exit status: 2
+SERVER_TEST_EXIT=101
+```
+
+根因是根分区 `/`（9.8G overlay，含 `/tmp`）被并行 agent 的 `/tmp/wxlike-target`（约 9.6G，他人活跃构建目录，本阶段未删除）占满至 100%，vendored openssl-sys 的 C 编译临时汇编无法写入 `/tmp`；**与本阶段 Rust 改动无关**。后续命令统一加 `OPENSSL_NO_VENDOR=1`（使用系统 OpenSSL 3.0.2 开发库）并把 `TMPDIR` 重定向到 `/home/user` 大盘。
+
+**(b) `cargo test -p wxlike-server --lib`（覆盖 `server/src/identity_mount.rs`、`server/src/discovery_mount.rs` 内联单测与编译）——真实编译/运行迭代：**
+
+1. 首次编译捕获到本人新增生产代码的一个宏错误（`server/src/discovery_mount.rs:575` 误用裸 `json!`，该文件顶部仅 `use serde_json::Value`）：
+
+```text
+error: cannot find macro `json` in this scope
+   --> server/src/discovery_mount.rs:575:14
+error: could not compile `wxlike-server` (lib test) due to 1 previous error
+```
+
+已改为全限定 `serde_json::json!`（identity_mount.rs 顶部本就 `use serde_json::{json, Value}`，无此问题）。
+
+2. 修复后于 21:18 成功编译并运行 server lib 测试，**24 passed / 1 failed**；唯一失败是本人新增测试对域内 serde tag 的假设错误（非生产逻辑缺陷）：
+
+```text
+test discovery_mount::tests::parse_qr_target_distinguishes_unknown_and_invalid ... FAILED
+thread 'discovery_mount::tests::parse_qr_target_distinguishes_unknown_and_invalid' panicked at server/src/discovery_mount.rs:887:10:
+called `Result::unwrap()` on an `Err` value: Invalid
+test result: FAILED. 24 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+```
+
+根因：`wxlike_discovery::qr::QrTarget` 派生 `#[serde(tag="kind", rename_all="snake_case")]`，`MiniApp` 的 serde tag 是 **`mini_app`**，而测试/`parse_qr_target` 初版按对外语义写成 `miniapp`，导致 `serde_json::from_value` 失败。已在 server 边界 `parse_qr_target` 同时接受 `miniapp` 与 `mini_app` 并归一化到域内 tag（discovery crate 非本阶段独占，不能加 `#[serde(alias)]`），并在测试中补了 canonical `mini_app` 断言。其余 24 个 lib 测试全部通过，含 `identity_mount` 的 2 个内联测试与 `discovery_mount` 的另外 3 个内联测试（群权限纯函数、scan pending/白名单、二维码 wire/PNG 编码）。
+
+3. **修复后的最终复跑在收尾窗口被共享环境阻塞（未伪造通过）**：并行 agent 的 `crates/platform` 处于临时编译破损状态——未跟踪新文件 `crates/platform/src/domain/conversations.rs:50` 把元组变体 `wxlike_message::MailError::BadOwner` 当单元变体使用（`E0532`），另有 `domain/repo/devices.rs` 字段不匹配（后被并行 agent 修复，错误数 2→1）。server 依赖 `wxlike-platform`，故 `cargo test -p wxlike-server --lib` 与 `--test discovery_mount` 均在编译 platform 阶段退出 101（快照 `logs/server-lib-test.blocked-by-platform.log`、`logs/server-discovery-test.blocked-by-platform.log`）。同时默认 target 锁被并行 `cargo check -p wxlike-platform` / `cargo test -p wxlike-translation|client` 等长时间占用。
+
+   为在环境恢复后自动补跑，已启动 detached 重试守护 `logs/run-stage1-retry.sh`（最多 30 轮，每轮先 `cargo test -p wxlike-server --lib`，成功后依次跑 `--test discovery_mount`、`wxlike-platform --test friends`、`--test account_surfaces`），实时输出写入 `logs/server-lib-test.log`、`logs/server-discovery-test.log`、`logs/platform-friends-test.log`、`logs/platform-prefs-test.log`，成功写 `logs/WATCH_DONE.marker`（`WATCH_ALL_DONE`），放弃写 `WATCH_GIVEUP`；守护运行轨迹见 `logs/retry-watch.log`。**若交付时 `WATCH_DONE.marker` 为 `WATCH_ALL_DONE`，以各日志末尾 `test result` 与 `*_EXIT=0` 为最终绿证；若仍为 `WATCH_GIVEUP`/无 marker，则 4.3 以本节 (a)(b) 的真实输出为准，server 全量/最终复跑未在本阶段环境内完成，如实标注。**
+
+**(c) 既有 HTTP 集成测试** `server/tests/discovery_mount.rs`（本阶段未改）覆盖 `/api/v1/scan` 往返与 `/api/v1/qr` 的 friend 签发（`kind:"friend"`）；其运行同样依赖 platform 编译，收尾窗口被同一外部破损阻塞（见 (b)3）。
 
 ### 4.4 `cargo test -p wxlike-platform`（friends / preferences 在线端点旁证，只读）
 
-<!-- PLATFORM_TEST_OUTPUT -->
+本阶段对 `wxlike-platform` **只读运行测试取证，未改其任何文件**。收尾窗口内 platform lib 被并行 agent 的 WIP 编译错误阻塞（见 4.3(b)3，`crates/platform/src/domain/conversations.rs` 未跟踪新文件 `E0532 MailError::BadOwner`），以下两个与同步端点直接相关的集成测试目标均在编译 platform 阶段退出 101（日志快照 `logs/platform-friends-test.blocked-by-platform.log`、`logs/platform-prefs-test.blocked-by-platform.log`；守护恢复后会重跑并覆盖 `logs/platform-friends-test.log`、`logs/platform-prefs-test.log`）：
+
+```text
+$ cargo test -p wxlike-platform --test friends
+error[E0532]: expected unit struct, unit variant or constant, found tuple variant `wxlike_message::MailError::BadOwner`
+   --> crates/platform/src/domain/conversations.rs:50:17
+error: could not compile `wxlike-platform` (lib) due to 1 previous error
+FRIENDS_EXIT=101
+
+$ cargo test -p wxlike-platform --test account_surfaces
+error[E0532]: ... (同一 platform lib 编译错误)
+PREFS_EXIT=101
+```
+
+> 说明：`account_surfaces` 是 preferences 测试所在 target（`crates/platform/tests/account_surfaces/main.rs` 内 `mod preferences;`）。这两个退出码是**共享 worktree 中他人未完成 WIP 导致的编译阻塞**，不是 friends/preferences 断言失败；本阶段不越界修改 `crates/platform/**`。
+
+**只读源码调研取得的既有测试事实（非本阶段运行结果，供阶段二复核）：**
+
+- friends 增量游标既有测试：`crates/platform/tests/friends.rs::changes_cursor_returns_only_the_delta`（约 562 行），覆盖 `GET /api/friends/changes?since=` 的增量、游标与按用户隔离；在线实现位于禁改的 `crates/platform/src/friends.rs:257`（固定 `LIMIT 200`，响应 `cursor=head`，截断翻页缺陷见第 3.1 节）。
+- preferences 同步既有 HTTP 测试：`crates/platform/tests/account_surfaces/preferences.rs::preferences_sync_returns_the_increment_not_a_full_snapshot`（约 146 行），另有 `preferences_round_trip_is_per_user_and_the_policy_layer_decides`、`preferences_refuse_unknown_keys_without_writing_anything`。在线实现 `crates/platform/src/account.rs:122` 与仓储 `crates/platform/src/domain/repo/preferences.rs` 委托 identity 端口 `since_with/head_seq_with/patch_with/get_with`；**该端口的严格排他/升序/重放/分页/更新测试已在 4.2 全绿**（`sync_cursor_is_exclusive_ascending_replayable_and_pageable`、`same_key_update_advances_seq_and_replaces_value`），可作为 preferences 游标语义的域内旁证。
+
+若守护 `WATCH_DONE.marker=WATCH_ALL_DONE`，以 `logs/platform-friends-test.log`、`logs/platform-prefs-test.log` 末尾 `test result: ok` 与 `FRIENDS_EXIT=0/PREFS_EXIT=0` 作为在线端点最终绿证；否则本节保持上述"环境阻塞 + 域内绿证 + 源码调研"的诚实口径。
 
 ### 4.5 `cargo fmt --check`
 
-<!-- FMT_OUTPUT -->
+**本人独占文件 / crate 全部干净**（日志 `artifacts/agent-reports/logs/fmt-identity-check.log`、`fmt-own-check.log`）：
+
+- `cargo fmt -p wxlike-identity --check` → `IDENTITY_FMT_EXIT=0`。
+- `cargo fmt -p wxlike-server`（写入式，仅作用于本 crate；执行前 `cargo fmt -p wxlike-server --check` 已干净，故实际只可能动到本人的 `server/src/discovery_mount.rs`）后，`cargo fmt -p wxlike-identity -p wxlike-server --check` 的差异列表中**不含** `server/src/identity_mount.rs`、`server/src/discovery_mount.rs`、`crates/features/identity/**`（已用 `grep` 复核 `NONE of my 4 files in fmt diff`）。
+
+**根工作区 `cargo fmt --check` 退出码 1，但差异全部来自并行 agent 的 WIP，非本阶段文件**（日志 `artifacts/agent-reports/logs/fmt-check.log`，`ROOT_FMT_EXIT=1`）。当前差异文件清单（原样）：
+
+```text
+crates/ffi/src/client/mod.rs:21
+crates/ffi/src/client/mod.rs:1106
+crates/ffi/src/client/mod.rs:1145
+crates/ffi/src/lib.rs:42
+crates/platform/src/conversations.rs:10
+crates/platform/src/conversations.rs:32
+crates/platform/src/domain/conversations.rs:9
+crates/platform/tests/conversations_archive.rs:14
+crates/platform/tests/devices_revoke.rs:39
+crates/platform/tests/devices_revoke.rs:66
+crates/platform/tests/devices_revoke.rs:78
+crates/platform/tests/devices_revoke.rs:96
+crates/platform/tests/devices_revoke.rs:155
+crates/platform/tests/devices_revoke.rs:166
+crates/platform/tests/read_monotonic.rs:20
+crates/platform/tests/read_monotonic.rs:33
+crates/platform/tests/read_monotonic.rs:40
+server/tests/conv_search_api.rs:40
+server/tests/conv_search_api.rs:171
+server/tests/conversations_archive_api.rs:40
+server/tests/conversations_archive_api.rs:138
+server/tests/conversations_archive_api.rs:148
+```
+
+> 这些文件分属 `crates/ffi/**`、`crates/platform/**`、`server/tests/**`，均在本阶段独占范围之外（并行 agent 正在编辑，且 `crates/platform/src/domain/conversations.rs` 还是未跟踪新文件）。为遵守零文件冲突，**本阶段未对它们执行 `cargo fmt` 写入**；根检查的非零退出不代表本人改动不符合格式。分 crate 校验已证明本人 4 个源文件格式干净。
 
 ---
 
@@ -191,7 +323,10 @@ pending ──scan(secret, 手机 Bearer)──▶ scanned ──approve(scanned
 - 改动文件（均在独占范围内）：
   - `server/src/identity_mount.rs`：新增 `qr_create_response`/`qr_refresh_response`（`qr_content` + `ticket` 别名），create/refresh 接入；新增 2 个内联单测。
   - `server/src/discovery_mount.rs`：新增 `parse_qr_target`、`group_qr_authorize`/`group_qr_facts`、`is_signed_action_confirm`/`signed_action_not_configured`；`qr_encode` 接入目标解析与群权限；`scan_confirm` 接入签名动作 fail-closed；新增 4 个内联单测。
-  - `crates/features/identity/src/qr_login.rs`：新增 `login_qr_content`/`Ticket::qr_content`；新增 4 个状态机/契约测试。
+  - `crates/features/identity/src/qr_login.rs`：新增 `login_qr_content`/`Ticket::qr_content`；新增 3 个状态机/契约测试（`qr_content_is_the_single_unified_wire`、`consume_exchange_rejects_non_approved_states`、`duplicate_scan_and_decide_are_explicit_conflicts`）。
   - `crates/features/identity/src/preferences.rs`：新增 2 个同步游标测试。
-- 自检：`cargo test -p wxlike-identity` 通过；`cargo test -p wxlike-server` 结果见 4.3；`cargo fmt` 仅作用于上述文件（他人文件未改）。
-- 未做任何 git 提交（按要求只允许只读 git，提交由上层统一做）。
+- 自检（真实状态，详见第 4 节）：
+  - `cargo test -p wxlike-identity` **全绿**（lib 112 passed + 全部集成/doctest，`IDENTITY_EXIT=0`，日志 `logs/identity-test.log`）。
+  - `cargo fmt -p wxlike-identity --check` 干净；本人 4 个源文件在 `cargo fmt -p wxlike-identity -p wxlike-server --check` 中零差异。根 `cargo fmt --check` 与 server 包级检查的非零退出均来自并行 agent 的 `crates/ffi/**`、`crates/platform/**`、`server/tests/**` WIP，未越界格式化。
+  - `cargo test -p wxlike-server --lib` 在 21:18 真实编译并运行（24 passed / 1 failed，唯一失败为本人 miniapp serde tag 测试假设，已修复为兼容 `miniapp`/`mini_app` 并补断言）；修复后的最终复跑与 `--test discovery_mount`、`wxlike-platform` 在线测试在收尾窗口被**共享 VM 磁盘满 + 并行 agent 的 platform 临时编译破损 + 默认 target 锁争抢**阻塞，未伪造通过；detached 守护 `logs/run-stage1-retry.sh` 会在环境恢复后自动补跑并写 `logs/WATCH_DONE.marker`，最终以各日志 `test result`/`*_EXIT` 为准（见 4.3/4.4）。
+- 未做任何 git 提交（按要求只允许只读 git，提交由上层统一做）；`git status` 中大量 `crates/ffi`、`crates/platform`、`apps/**`、`server/tests/**` 改动均为并行 agent 既有工作，本阶段仅新增/修改上述 4 个源文件与 `artifacts/agent-reports/**`（报告与日志）。

@@ -1,0 +1,34 @@
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+   Compiling wxlike-platform v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 31m 32s
+     Running tests/account_surfaces/main.rs (target/debug/build/wxlike-platform/06684a20d7546582/out/account_surfaces-06684a20d7546582)
+
+running 16 tests
+test delete::delete_purge_refuses_a_non_empty_wallet_and_rolls_back ... ok
+test delete::delete_refuses_without_confirm_or_step_up_and_changes_nothing ... ok
+test delete::delete_purge_makes_the_data_unreachable_for_everyone ... ok
+test delete::delete_revokes_sessions_and_closes_the_account ... ok
+test export::a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export ... ok
+test export_failures::export_fails_closed_when_the_media_store_is_unreachable ... ok
+test export::export_payload_actually_contains_the_users_data ... ok
+test jobs_profile::empty_results_are_reported_as_empty_not_fabricated ... ok
+test export_failures::logs_and_audit_never_carry_personal_values_or_credentials ... ok
+test jobs_profile::profile_update_is_audited_atomic_and_refuses_a_dead_account ... ok
+test export_failures::cancel_stops_a_queued_export_and_never_undoes_a_deletion ... ok
+test preferences::preferences_refuse_unknown_keys_without_writing_anything ... ok
+test preferences::preferences_sync_returns_the_increment_not_a_full_snapshot ... ok
+test jobs_profile::jobs_are_listed_for_the_owner_only ... ok
+test preferences::preferences_round_trip_is_per_user_and_the_policy_layer_decides ... ok
+test export_failures::step_up_ticket_is_single_use_and_never_mints_without_verification ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.68s
+
+PREFS_EXIT=0

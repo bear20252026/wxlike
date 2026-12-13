@@ -1,0 +1,39 @@
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+   Compiling wxlike-platform v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/platform)
+error[E0532]: expected unit struct, unit variant or constant, found tuple variant `wxlike_message::MailError::BadOwner`
+   --> crates/platform/src/domain/conversations.rs:50:17
+    |
+ 50 |                 wxlike_message::MailError::BadOwner => PlatformError::NotFound,
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use the tuple variant pattern syntax instead: `wxlike_message::MailError::BadOwner(_)`
+    |
+   ::: crates/message/src/model.rs:104:5
+    |
+104 |     BadOwner(String),
+    |     -------- `wxlike_message::MailError::BadOwner` defined here
+
+warning: unused import: `std::sync::Arc`
+ --> crates/platform/src/conversations.rs:4:5
+  |
+4 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Result`
+  --> crates/platform/src/conversations.rs:13:30
+   |
+13 | use crate::error::{ApiError, Result};
+   |                              ^^^^^^
+
+For more information about this error, try `rustc --explain E0532`.
+warning: `wxlike-platform` (lib) generated 2 warnings
+error: could not compile `wxlike-platform` (lib) due to 1 previous error; 2 warnings emitted
+DISCOVERY_EXIT=101

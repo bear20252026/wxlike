@@ -1,0 +1,41 @@
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+   Compiling openssl-sys v0.9.117
+   Compiling wxlike-client v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/client)
+   Compiling openssl v0.10.81
+   Compiling str0m v0.9.0
+   Compiling wxlike-rtc v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/rtc)
+   Compiling wxlike-platform v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7m 55s
+     Running tests/friends.rs (target/debug/build/wxlike-platform/2f23cceb15de8865/out/friends-2f23cceb15de8865)
+
+running 18 tests
+test accept_unknown_request_is_404 ... ok
+test cannot_add_yourself ... ok
+test accept_makes_the_friendship_mutual ... ok
+test accept_by_someone_else_is_403_and_double_accept_is_409 ... ok
+test decline_keeps_them_strangers ... ok
+test domain_api_directly_persists_without_a_sink ... ok
+test changes_cursor_returns_only_the_delta ... ok
+test friend_endpoints_require_auth ... ok
+test duplicate_request_is_409 ... ok
+test outgoing_inbox_lists_are_correct ... ok
+test forged_from_uid_is_ignored ... ok
+test re_request_after_decline_is_allowed_again ... ok
+test removal_is_mutual_and_logged ... ok
+test remark_is_per_side_and_requires_friendship ... ok
+test removing_a_non_friend_is_404 ... ok
+test request_to_unknown_user_is_404 ... ok
+test request_lands_in_the_recipients_inbox ... ok
+test concurrent_declines_write_one_log_pair ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.27s
+
+FRIENDS_EXIT=0
