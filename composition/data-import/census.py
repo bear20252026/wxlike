@@ -1,8 +1,10 @@
 """Catalog-only census: every source table must have a writable target shape.
 
 This is intentionally cheaper and safer than a row import. It answers the
-question that blocked the first full-snapshot attempt: do all 110 SQLite tables
-have a PostgreSQL landing object with compatible columns before any COPY runs?
+question that blocked the first full-snapshot attempt: do all planned SQLite
+tables (the committed snapshot is the full catalog inventory; the import plan
+is derived by ``build_plan`` with explicit, reason-bearing skips) have a
+PostgreSQL landing object with compatible columns before any COPY runs?
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from pathlib import Path
 
 from wximport.model import ImportPlan
 from wximport.pg import PlanError, Psql, apply_catalog
-from wximport.plan import build_plan
+from wximport.plan import DERIVED_PROJECTION_TABLES, RUNTIME_STATE_TABLES, build_plan
 from wximport.snapshot import build_snapshot_database
 
 
@@ -41,7 +43,17 @@ def census_payload(plan: ImportPlan, catalog) -> dict:
         "source_sha256": plan.source_sha256,
         "source_data_version": plan.source_data_version,
         "tables": len(plan.tables),
+        "planned_tables": [table.source for table in plan.tables],
         "skipped": [{"table": table, "reason": reason} for table, reason in plan.skipped],
+        # 显式"非导入源"清单：kind 区分服务端运行期状态与派生投影，reason 必填，
+        # 供 shell 断言精确集合，避免散落字符串或"只查非空"的弱断言。
+        "non_import_source": [
+            {"table": table, "kind": "runtime_state", "reason": reason}
+            for table, reason in RUNTIME_STATE_TABLES.items()
+        ] + [
+            {"table": table, "kind": "derived_projection", "reason": reason}
+            for table, reason in DERIVED_PROJECTION_TABLES.items()
+        ],
         "verified": len(plan.tables) - len(failures),
         "failures": failures,
         "warnings": warnings,

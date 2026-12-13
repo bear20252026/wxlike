@@ -1,11 +1,14 @@
 """Build a shape-only SQLite database from the platform schema snapshot.
 
 The platform's `schema_snapshot.txt` is the reviewed inventory of every SQLite
-table and column. It contains no foreign keys, so a database built from it is a
-catalog fixture, not a data fixture: it exists to prove that all 110 business
-tables have a PostgreSQL landing shape before anyone points the importer at a
-production snapshot. The SQLite migration ledger (`schema_migrations`, M-01) is
-engine bookkeeping and is deliberately not imported.
+table and column (the full catalog inventory; currently 119 tables). It contains
+no foreign keys, so a database built from it is a catalog fixture, not a data
+fixture: it exists to prove that every planned table has a PostgreSQL landing
+shape before anyone points the importer at a production snapshot. The import
+plan count is derived by `wximport.plan.build_plan` (snapshot minus the engine
+ledger minus explicit skips), not by the snapshot table count itself. The SQLite
+migration ledger (`schema_migrations`, M-01) is engine bookkeeping and is
+deliberately not imported.
 """
 
 from __future__ import annotations
@@ -110,7 +113,7 @@ def parse_snapshot(text: str) -> tuple[SnapshotTable, ...]:
 
 
 def build_snapshot_database(snapshot_path: Path, sqlite_path: Path) -> tuple[SnapshotTable, ...]:
-    """Create or replace `sqlite_path` with the empty 110-business-table shape.
+    """Create or replace `sqlite_path` with the empty snapshot table shape.
 
     The destination is removed first so a stale database cannot silently make a
     census look better than the snapshot. No rows are inserted.

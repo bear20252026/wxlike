@@ -43,6 +43,51 @@ DEFAULT_SKIP = {
     "identity_qr_create_counter": "ephemeral QR rate-limit buckets, expired rows are GC'd",
 }
 
+# 服务端**运行期状态表**（runtime state）：一通电话的实时信令状态机
+# （ringing→accepted→declined/hangup/...），由信令域在通话动作时 INSERT/条件
+# UPDATE，终态后没有列表/历史读 API；PG 侧没有同名落点（PG 通话历史是异名异构
+# 的 G09 `calls` 表，由 RTC 侧 CallRecordSink 写）。它不是割接行拷贝源：PG 侧
+# 信令状态从空开始、新呼叫写 PG，丢失后进行中通话 404、主叫重新发起即自愈。
+# 与 DEVICE_LOCAL_TABLES（设备本机态）语义不同，单独登记为服务端运行期清单；
+# 三处消费者必须给同一答案：本文件、`crates/platform/src/storage.rs`
+# （SERVER_RUNTIME_TABLES）与 `crates/platform/tests/pg_schema_parity.rs`。
+# A1 裁决：build_plan 合并本清单；group_mentions 见 DERIVED_PROJECTION_TABLES。
+RUNTIME_STATE_TABLES: dict[str, str] = {
+    "call_session": (
+        "server-side 1v1 call signaling state machine (ringing/accepted/ended); "
+        "runtime state for one call with no list/history read API and no PG "
+        "same-name landing (PG call history is the separate G09 calls table written "
+        "by RTC CallRecordSink); PG signaling starts empty and new calls write PG; "
+        "not a plain row-copy source"
+    ),
+}
+
+# 派生投影/台账（derived projection）：由客户端补写或内部扇出产生的索引，不是
+# 裸行拷贝意义上的独立真值。**A1 裁决：group_mentions 保留在导入计划内**——
+# PG 同名表已存在（schema/proposals/G05/0003_content_pg_compat.sql），而历史 @
+# 提及台账无法从 mailbox 完整重建（普通群消息服务端不解析正文 @），剔除即数据
+# 损失。本常量只登记裁决与理由，供 census payload / 单测断言；A1 下 build_plan
+# **不**合并它。若未来产品确认不迁历史 @（A2），再把它并入 skip 并同步精确清单。
+DERIVED_PROJECTION_TABLES: dict[str, str] = {
+    "group_mentions": (
+        "derived @-mention ledger written after message submit / mention-all; "
+        "kept in the import plan under A1 because the PG landing exists "
+        "(G05/0003) and historical mentions cannot be rebuilt from mailbox"
+    ),
+}
+
+
+def _validate_reason_map(table_reasons: dict[str, str], label: str) -> None:
+    for table, reason in table_reasons.items():
+        if not isinstance(table, str) or not table:
+            raise ValueError(f"{label}: table name must be a non-empty string")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{label}[{table!r}] needs a non-empty reason")
+
+
+_validate_reason_map(RUNTIME_STATE_TABLES, "RUNTIME_STATE_TABLES")
+_validate_reason_map(DERIVED_PROJECTION_TABLES, "DERIVED_PROJECTION_TABLES")
+
 
 def load_mapping(path: Path | None) -> dict:
     if path is None:
@@ -119,6 +164,8 @@ def build_plan(
             warnings=list(warnings),
         )
         skip = dict(DEFAULT_SKIP)
+        # A1：服务端运行期状态表（call_session）不参与裸行拷贝，理由见常量。
+        skip.update(RUNTIME_STATE_TABLES)
         skip.update(mapping["skip"])
         targets = mapping["targets"]
         seen_targets: dict[str, str] = {}

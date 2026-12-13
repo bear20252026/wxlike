@@ -10,10 +10,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// 记账表与"本机态"表的唯一真相源在 `wxlike_platform::storage`：启动期 schema
-/// 守卫用同一份常量决定"PG 里必须有哪些对象"，本守卫是它的离线版本——两处
-/// 各写一份清单就一定会漂移。
-use wxlike_platform::storage::{DEVICE_LOCAL_TABLES, ENGINE_BOOKKEEPING_TABLES};
+/// 记账表、"本机态"表与"服务端运行期状态"表的唯一真相源在
+/// `wxlike_platform::storage`：启动期 schema 守卫用同一份常量决定"PG 里必须有
+/// 哪些对象"，本守卫是它的离线版本——两处各写一份清单就一定会漂移。
+use wxlike_platform::storage::{
+    DEVICE_LOCAL_TABLES, ENGINE_BOOKKEEPING_TABLES, SERVER_RUNTIME_TABLES,
+};
 
 const SQLITE_SNAPSHOT: &str = include_str!("schema_snapshot.txt");
 
@@ -113,6 +115,7 @@ fn sqlite_tables() -> BTreeSet<String> {
         .filter(|table| !table.is_empty())
         .filter(|table| !ENGINE_BOOKKEEPING_TABLES.contains(&table.as_str()))
         .filter(|table| !DEVICE_LOCAL_TABLES.contains(&table.as_str()))
+        .filter(|table| !SERVER_RUNTIME_TABLES.contains(&table.as_str()))
         .collect()
 }
 
@@ -141,7 +144,11 @@ fn every_sqlite_table_or_view_has_a_pg_object() {
 /// 豁免项必须真的还在快照里：表被删掉后忘了删豁免，比漏写 PG 迁移更难发现。
 #[test]
 fn bookkeeping_exemptions_still_exist_in_the_snapshot() {
-    for table in ENGINE_BOOKKEEPING_TABLES.iter().chain(DEVICE_LOCAL_TABLES) {
+    for table in ENGINE_BOOKKEEPING_TABLES
+        .iter()
+        .chain(DEVICE_LOCAL_TABLES)
+        .chain(SERVER_RUNTIME_TABLES)
+    {
         let prefix = format!("{table}.");
         assert!(
             SQLITE_SNAPSHOT

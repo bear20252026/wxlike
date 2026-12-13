@@ -1,4 +1,4 @@
--- M024 assertions: the 110-table SQLite snapshot must have a PG landing
+-- M024 assertions: the reviewed SQLite snapshot must have a PG landing
 -- shape for channel_role, friend_tag, group_governance_audit, relations_audit.
 \set ON_ERROR_STOP on
 

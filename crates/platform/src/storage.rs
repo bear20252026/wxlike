@@ -648,8 +648,8 @@ pub const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
 ///   删除（`crates/features/identity/src/qr_rate.rs`），属操作态而非用户数据。
 ///
 /// 三处消费者必须给同一答案：启动期 schema 守卫（本文件）、
-/// `tests/pg_schema_parity.rs`、以及导入器的 `DEFAULT_SKIP`
-/// （`composition/data-import/wximport/plan.py`）。前两者共用本常量。
+/// `tests/pg_schema_parity.rs`、以及导入器的显式 skip 清单
+/// （`composition/data-import/wximport/plan.py` 的 `DEFAULT_SKIP`）。前两者共用本常量。
 pub const DEVICE_LOCAL_TABLES: &[&str] = &[
     "identity_qr_create_counter",
     "local_history_cursor",
@@ -659,9 +659,19 @@ pub const DEVICE_LOCAL_TABLES: &[&str] = &[
     "session_unread_flag",
 ];
 
+/// **服务端运行期状态表**：服务端信令域的实时状态机（一通电话一行
+/// `ringing→accepted→ended/...`），生命周期等于单次通话，终态后没有列表/历史
+/// 读 API；PG 侧没有同名对象（PG 通话历史是异名异构的 G09 `calls` 表，由 RTC
+/// `CallRecordSink` 写）。它不是割接行拷贝源，PG profile 启动守卫与
+/// `pg_schema_parity` 都必须豁免。与 [`DEVICE_LOCAL_TABLES`]（设备本机态）语义
+/// 不同，单独成单；导入器侧对应 `RUNTIME_STATE_TABLES`（A1 裁决）。
+pub const SERVER_RUNTIME_TABLES: &[&str] = &["call_session"];
+
 /// 该对象是否需要在 PG 侧存在同名表/视图。
 fn needs_pg_counterpart(table: &str) -> bool {
-    !ENGINE_BOOKKEEPING_TABLES.contains(&table) && !DEVICE_LOCAL_TABLES.contains(&table)
+    !ENGINE_BOOKKEEPING_TABLES.contains(&table)
+        && !DEVICE_LOCAL_TABLES.contains(&table)
+        && !SERVER_RUNTIME_TABLES.contains(&table)
 }
 
 fn required_pg_objects() -> Vec<String> {
@@ -957,6 +967,19 @@ mod tests {
             .iter()
             .any(|c| c.starts_with("schema_migrations.")));
         assert!(required_pg_objects().contains(&"users".to_string()));
+    }
+
+    #[test]
+    fn server_runtime_tables_are_not_required_from_postgres() {
+        // call_session 是服务端通话信令运行期状态机（A1），PG 侧无同名落点，
+        // 启动守卫与 pg_schema_parity 都必须豁免；group_mentions 有 PG 落点，
+        // 不得加入豁免。
+        assert!(!required_pg_objects().contains(&"call_session".to_string()));
+        assert!(!required_pg_columns()
+            .iter()
+            .any(|c| c.starts_with("call_session.")));
+        assert!(required_pg_objects().contains(&"group_mentions".to_string()));
+        assert!(SERVER_RUNTIME_TABLES.contains(&"call_session"));
     }
 
     #[test]

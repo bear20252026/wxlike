@@ -67,10 +67,13 @@ def preflight_payload(
     if journal_mode.lower() == "wal" and wal_path.exists():
         warnings.append(f"WAL file present ({wal_path.stat().st_size} bytes); checkpoint before the stop-write window")
 
-    if len(tables) != 117:
-        warnings.append(f"source has {len(tables)} tables; the reviewed platform snapshot has 117")
-    if plan.skipped and len(plan.tables) != 107:
-        warnings.append(f"plan has {len(plan.tables)} tables, expected 107")
+    # 与 crates/platform/tests/schema_snapshot.txt 当前基线（119 张表）及
+    # wximport.plan 的显式 skip（9 张 DEFAULT_SKIP + call_session 运行期 = 10）
+    # 对齐；A1 计划数 = 119 - 1 引擎账本 - 10 skip = 108。仅告警，不阻断。
+    if len(tables) != 119:
+        warnings.append(f"source has {len(tables)} tables; the reviewed platform snapshot has 119")
+    if plan.skipped and len(plan.tables) != 108:
+        warnings.append(f"plan has {len(plan.tables)} tables, expected 108 under A1")
 
     version_text = psql.run("SHOW server_version_num").strip()
     try:

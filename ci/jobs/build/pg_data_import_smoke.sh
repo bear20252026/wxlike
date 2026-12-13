@@ -227,8 +227,8 @@ SQL
 echo "G00-04 data import smoke: OK"
 
 # The baseline workflow only calls this script. Keep the newer gates here too,
-# so M024, the 110-table census and the empty full-shape import cannot rot
-# while the workflow wiring is being reviewed.
+# so M024, the snapshot census (A1: 108 planned tables) and the empty full-shape
+# import cannot rot while the workflow wiring is being reviewed.
 echo "G00-04 extended import checks: M024 + census + full shape"
 for _ in 1 2; do
   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q \

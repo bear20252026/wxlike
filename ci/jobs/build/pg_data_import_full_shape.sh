@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # G00-04 S4 full-shape import: run the real resumable importer over the empty
-# 110-table snapshot. Zero-row COPY still exercises every target's DELETE,
-# COPY/INSERT, read-back and sequence-reset path, including the compatibility
-# views and PostgreSQL-only foreign keys.
+# schema snapshot (full SQLite catalog inventory, currently 119 tables). Zero-row
+# COPY still exercises every planned target's DELETE, COPY/INSERT, read-back and
+# sequence-reset path, including the compatibility views and PostgreSQL-only
+# foreign keys. The planned count (108 under A1) and the exact skipped set are
+# asserted offline before the import; the SQL block below asserts the imported
+# row count matches the plan.
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
@@ -15,12 +18,30 @@ PYTHONPATH=composition/data-import python3 - "$SQLITE_FILE" <<'PY'
 import sys
 from pathlib import Path
 
+from wximport.plan import build_plan
 from wximport.snapshot import build_snapshot_database
 
-tables = build_snapshot_database(
-    Path("crates/platform/tests/schema_snapshot.txt"), Path(sys.argv[1])
-)
+snapshot = Path("crates/platform/tests/schema_snapshot.txt")
+tables = build_snapshot_database(snapshot, Path(sys.argv[1]))
 print(f"shape source: {len(tables)} tables")
+
+# A1 离线复算：119 快照表 - 1 引擎账本 - 9 既有 skip - 1 运行期表 = 108。
+plan = build_plan(Path(sys.argv[1]))
+expected_skipped = {
+    "wallets", "ledger", "identity_session_token",
+    "local_history_cursor", "local_history_message", "local_history_retention",
+    "session_unread_flag", "session_local_delete", "identity_qr_create_counter",
+    "call_session",
+}
+skipped = {name for name, _ in plan.skipped}
+assert skipped == expected_skipped, (
+    "skipped set drift: extra=%r missing=%r"
+    % (sorted(skipped - expected_skipped), sorted(expected_skipped - skipped))
+)
+assert all(reason.strip() for _, reason in plan.skipped), "every skip needs a reason"
+assert len(plan.tables) == 108, len(plan.tables)
+assert "group_mentions" in [t.source for t in plan.tables], "A1 keeps group_mentions"
+print(f"shape plan: {len(plan.tables)} planned tables, {len(skipped)} exact skips")
 PY
 
 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q \
@@ -38,9 +59,12 @@ python3 composition/data-import/import_all.py \
 
 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q <<'SQL'
 DO $$
+DECLARE
+    actual integer;
 BEGIN
-    IF (SELECT count(*) FROM import_table WHERE run_id = 'ci-shape') <> 107 THEN
-        RAISE EXCEPTION 'full-shape: expected 107 planned tables';
+    SELECT count(*) INTO actual FROM import_table WHERE run_id = 'ci-shape';
+    IF actual <> 108 THEN
+        RAISE EXCEPTION 'full-shape: expected 108 planned tables, got %', actual;
     END IF;
     IF EXISTS (
         SELECT 1 FROM import_table WHERE run_id = 'ci-shape' AND status <> 'verified'

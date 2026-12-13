@@ -67,25 +67,66 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
+-- 1b. users / identity_user 的 gender/region/phone 三列形状（A1 普查前置）
+--     SQLite 快照 users 表有这三列（NOT NULL TEXT），census apply_catalog
+--     要求 PG 目标同名列齐全；基表与兼容视图都必须暴露。
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+    missing text;
+BEGIN
+    -- 基表 identity_user：text + NOT NULL（与 avatar/signature 同口径，DEFAULT ''）。
+    SELECT string_agg(wanted.col, ', ' ORDER BY wanted.col) INTO missing
+    FROM (VALUES
+        ('gender'), ('region'), ('phone')
+    ) AS wanted(col)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM information_schema.columns c
+        WHERE c.table_schema = 'public' AND c.table_name = 'identity_user'
+          AND c.column_name = wanted.col AND c.data_type = 'text'
+          AND c.is_nullable = 'NO'
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'M011: identity_user 缺 gender/region/phone 形状列: %', missing;
+    END IF;
+
+    -- 兼容视图 users：视图列在 information_schema 中通常可空，只断言存在+类型。
+    SELECT string_agg(wanted.col, ', ' ORDER BY wanted.col) INTO missing
+    FROM (VALUES
+        ('gender'), ('region'), ('phone')
+    ) AS wanted(col)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM information_schema.columns c
+        WHERE c.table_schema = 'public' AND c.table_name = 'users'
+          AND c.column_name = wanted.col AND c.data_type = 'text'
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'M011: users 视图缺 gender/region/phone 列: %', missing;
+    END IF;
+END $$;
+
+-- ---------------------------------------------------------------------------
 -- 2. users 兼容视图 -> identity_user
 -- ---------------------------------------------------------------------------
 DELETE FROM sessions WHERE user_id = 'ci-compat-u1';
 DELETE FROM users WHERE id = 'ci-compat-u1';
 
-INSERT INTO users(id, name, pw_hash, created_at)
-VALUES ('ci-compat-u1', 'ci-compat-alice', 'phc', 1);
+INSERT INTO users(id, name, pw_hash, created_at, gender, region, phone)
+VALUES ('ci-compat-u1', 'ci-compat-alice', 'phc', 1, 'female', 'CN', '13800000000');
 
 DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM identity_user
         WHERE user_id = 'ci-compat-u1' AND name = 'ci-compat-alice'
+          AND gender = 'female' AND region = 'CN' AND phone = '13800000000'
     ) THEN
-        RAISE EXCEPTION 'M011: users INSERT 未命中 identity_user';
+        RAISE EXCEPTION 'M011: users INSERT 未命中 identity_user（含 gender/region/phone）';
     END IF;
 END $$;
 
-UPDATE users SET name = 'ci-compat-alice2', signature = 'sig'
+UPDATE users SET name = 'ci-compat-alice2', signature = 'sig',
+                 gender = 'male', region = 'BJ', phone = '13900000000'
 WHERE id = 'ci-compat-u1';
 
 DO $$
@@ -94,8 +135,9 @@ BEGIN
         SELECT 1 FROM identity_user
         WHERE user_id = 'ci-compat-u1' AND name = 'ci-compat-alice2'
           AND signature = 'sig'
+          AND gender = 'male' AND region = 'BJ' AND phone = '13900000000'
     ) THEN
-        RAISE EXCEPTION 'M011: users UPDATE 未命中 identity_user';
+        RAISE EXCEPTION 'M011: users UPDATE 未命中 identity_user（含 gender/region/phone）';
     END IF;
 END $$;
 

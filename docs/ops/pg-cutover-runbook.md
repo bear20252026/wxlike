@@ -112,15 +112,21 @@ PYTHONPATH=composition/data-import \
   python3 composition/data-import/preflight.py --sqlite <snapshot.db> --output preflight.json
 ```
 
-验收口径（本地实测）：`census.tables=107`、`verified=107`、`failures=0`；`preflight.ok=true`、`server_version_num>=160000`、`import_control` 以 `import_run|` 开头且含 `import_table`。
+验收口径（A1，2026-12-13 起）：`census.tables=108`、`verified=108`、`failures=0`；`preflight.ok=true`、`server_version_num>=160000`、`import_control` 以 `import_run|` 开头且含 `import_table`。计数链：快照 119 表 − 1 引擎账本（`schema_migrations`）− 9 张既有 skip − 1 服务端运行期表（`call_session`）= **108**；`pg_data_import_census.sh` 断言 `tables==verified==108` 且 skipped 为精确集合（10 项、理由非空）。
 
-**跳过表（设计如此，非失败）**：
+**跳过表（设计如此，非失败；权威清单以 `composition/data-import/wximport/plan.py` 为准）**：
 
 | 源表 | 跳过原因 |
 |---|---|
 | `wallets` | M013 由不可变分录派生 `ledger_accounts`，不直接 COPY |
 | `ledger` | M013 重放为 journal/分录，不直接复制行 |
 | `identity_session_token` | M017 已迁移到 `identity_session_meta`，避免重复写同一 PG 表 |
+| `local_history_cursor` / `local_history_message` / `local_history_retention` | 设备本机离线副本/水位/保留策略，服务端真相是 `mailbox` |
+| `session_unread_flag` / `session_local_delete` | 设备本机未读基线与删除墓碑，不回写服务端 `read_cursor` |
+| `identity_qr_create_counter` | 扫码建票 60s 限流桶，过期行由 GC 删除 |
+| `call_session` | **A1 显式剔除的服务端运行期信令状态机**（一通电话一行，终态无读 API；PG 无同名落点，通话历史走异名 G09 `calls` 表）；PG 侧信令从空开始，新呼叫写 PG |
+
+> **A1/A2 裁决（2026-12-13）**：`group_mentions` 是客户端发消息后补写的派生 @提及台账，历史 @ 无法从 `mailbox` 完整重建。**A1（当前落地）保留在导入计划内**（PG 目标 `schema/proposals/G05/0003_content_pg_compat.sql` 已存在，census 形状校验把关），计划数 108；若产品书面确认割接不迁历史 @，再升级 A2（把 `group_mentions` 并入显式 skip，计划数 107，skipped 精确集合变为 11 项）。
 
 ---
 
@@ -158,7 +164,7 @@ JSON 证据字段：`window.start_iso/start_ms/end_iso/end_ms/duration_ms`、`bl
 
 ## 6. 阶段 C：全量导入与账本迁移
 
-### 6.1 通用表导入（107 表，可续跑）
+### 6.1 通用表导入（A1：108 表，可续跑）
 
 ```bash
 export WXLIKE_PG_URL="postgresql://postgres:postgres@<host>:5432/<target_db>"
@@ -169,7 +175,7 @@ PYTHONPATH=composition/data-import python3 composition/data-import/import_all.py
   --max-window-seconds 600
 ```
 
-- 报告 stdout JSON 与 `<work-dir>/window.json`：`status=verified`、`tables=107`、`failures=[]`、`window.quiescent=true`。
+- 报告 stdout JSON 与 `<work-dir>/window.json`：`status=verified`、`tables=108`（A1）、`failures=[]`、`window.quiescent=true`。
 - 控制台账：`import_run`（run 状态/quiescent/window_ms）与 `import_table`（每表 `source_rows/loaded_rows/status`）。
 - 中断续跑：同一 `--run-id` 加 `--resume`（已 verified 表跳过；源 sha256 必须一致，否则换新 run-id）。
 
@@ -202,7 +208,7 @@ python3 scripts/pg_rowcount_check.py --sqlite <snapshot.db> --run-id <run-id> \
 
 - 三方 minor 合计相等：SQLite `wallets` 合计 = PG `wallet_balances` 视图合计 = PG 钱包侧 `ledger_entries` 合计 = SQLite 带符号流水合计；**差额=0**。
 - 分录守恒：`SUM(ledger_entries.amount_minor)=0`；每笔 journal 借贷合计=0；`wallet_balances.balance = 钱包账户分录净额`；清算账户为钱包侧的反向镜像。
-- 行数：107 张计划表 SQLite count = PG count = `import_table.loaded_rows`，全部 `verified`。
+- 行数：108 张计划表（A1）SQLite count = PG count = `import_table.loaded_rows`，全部 `verified`。
 - 幂等：M013 重跑后 `ledger_entries/journals/migration_wallets` 计数与金额不变；通用导入 `--resume` 报告 `verified` 且无新增失败。
 
 ---
@@ -356,7 +362,7 @@ OUTPUT_JSON=/home/user/pg-drill/json/restore-drill.json \
 |---|---|---|
 | `scripts/pg_apply_migrations.sh` | 按 CI 顺序应用 M010–M024 迁移 | `logs/01-migrations.log` |
 | `scripts/pg_reconcile.py` | 三方对账 + 分录守恒 | `json/reconcile.json`、`logs/07-reconcile.log` |
-| `scripts/pg_rowcount_check.py` | 107 表独立行数交叉核对 | `json/rowcount-crosscheck.json` |
+| `scripts/pg_rowcount_check.py` | 108 表独立行数交叉核对（A1） | `json/rowcount-crosscheck.json` |
 | `scripts/pg_stop_write_window.sh` | 受控停写窗口（非生产） | `json/stop-window.json`、`logs/11-stop-window.log` |
 | `scripts/pg_sqlite_rollback.py` | SQLite 一致性快照回退 | `json/sqlite-rollback.json`、`logs/12-sqlite-rollback.log` |
 | `scripts/pg_pitr_drill.sh` | PG19 PITR 时间点恢复 | `json/pitr.json`、`logs/13-pitr*.log`、`pitr/logs/` |
