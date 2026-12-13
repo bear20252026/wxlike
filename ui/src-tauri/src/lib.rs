@@ -200,14 +200,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         mac::mac_set_badge,
         #[cfg(target_os = "macos")]
         mac::mac_focus_window,
-        // 客户端直连混元翻译（第二轮）：Rust command 内 spawn_blocking 调同步内核，JS 不碰 token
-        translate_local::translate_local,
-        translate_local::translate_consent_status,
-        translate_local::translate_consent_grant,
-        translate_local::translate_consent_revoke,
-        translate_local::translate_get_mode,
-        translate_local::translate_set_mode,
-        translate_local::translate_cancel,
+        // 本地直连翻译的 7 个能力已收进 core_dispatch 的 translate.local.* action
+        // （见 core_bridge/translate_local.inc），不再注册 raw IPC command。
     ]
 }
 

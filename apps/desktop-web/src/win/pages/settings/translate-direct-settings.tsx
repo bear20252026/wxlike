@@ -1,18 +1,18 @@
 /**
  * 设置页「翻译链路（客户端直连）」面板（第二轮新增，独占文件）。
  *
- * 只通过 Tauri command 操作 Rust 侧 `DirectTranslationClient`：
- * - `translate_get_mode` / `translate_set_mode`：local_direct（默认）/ server_proxy / off；
- * - `translate_consent_status` / `translate_consent_grant` / `translate_consent_revoke`：
- *   本地 consent（10 分钟 TTL，仅内存；token 不落盘）。
+ * 只经 core_dispatch 的 translate.local.* action 操作 Rust 侧 `DirectTranslationClient`：
+ * - translate.local.mode.get / mode.set：local_direct（默认）/ server_proxy / off；
+ * - translate.local.consent.status / grant / revoke：本地 consent（10 分钟 TTL，仅内存；token 不落盘）。
  *
  * 纯浏览器预览（非 Tauri 宿主）渲染禁用说明，不伪造已连接状态。
  * 挂载点：settings-real.tsx 的 GeneralPaneReal（翻译目标/自动翻译之后）。
  */
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Btn, SectionTitle, SettingRow } from "../../ui";
 import { isHost } from "../../platform";
+import { getWinCoreClient } from "../../service";
+import { ACTIONS } from "../../../shell/core-contract";
 import { MiniSelect } from "./settings-shared";
 
 type DirectMode = "local_direct" | "server_proxy" | "off";
@@ -42,17 +42,22 @@ export function TranslateDirectSettings() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
+  // 走 core_dispatch 的 translate.local.* action（单例 client，失败抛 ServiceError）。
+  const core = getWinCoreClient();
+
   useEffect(() => {
     if (!isHost) return;
     let alive = true;
-    invoke<string>("translate_get_mode")
+    core
+      .call<string>(ACTIONS.translateLocalModeGet)
       .then((m) => {
         if (alive && (m === "local_direct" || m === "server_proxy" || m === "off")) setMode(m);
       })
       .catch(() => {
-        /* 命令缺失（旧宿主）时保持默认展示，不报错刷屏 */
+        /* 桥未挂载/旧宿主时保持默认展示，不报错刷屏 */
       });
-    invoke<ConsentStatusDto>("translate_consent_status")
+    core
+      .call<ConsentStatusDto>(ACTIONS.translateLocalConsentStatus)
       .then((s) => {
         if (alive) setConsent(s);
       })
@@ -60,10 +65,10 @@ export function TranslateDirectSettings() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [core]);
 
   const refreshConsent = async () => {
-    const s = await invoke<ConsentStatusDto>("translate_consent_status");
+    const s = await core.call<ConsentStatusDto>(ACTIONS.translateLocalConsentStatus);
     setConsent(s);
   };
 
@@ -72,7 +77,7 @@ export function TranslateDirectSettings() {
     setBusy(true);
     setNote(null);
     try {
-      await invoke("translate_set_mode", { mode: next });
+      await core.call(ACTIONS.translateLocalModeSet, { mode: next });
       setMode(next as DirectMode);
       setNote("翻译模式已切换，新请求立即生效。");
     } catch (e) {
@@ -87,7 +92,7 @@ export function TranslateDirectSettings() {
     setBusy(true);
     setNote(null);
     try {
-      await invoke("translate_consent_grant", { ttlMs: 10 * 60 * 1000 });
+      await core.call(ACTIONS.translateLocalConsentGrant, { ttlMs: 10 * 60 * 1000 });
       await refreshConsent();
       setNote("已授予本地翻译授权（10 分钟有效，仅存于本机内存）。");
     } catch (e) {
@@ -102,7 +107,7 @@ export function TranslateDirectSettings() {
     setBusy(true);
     setNote(null);
     try {
-      await invoke("translate_consent_revoke");
+      await core.call(ACTIONS.translateLocalConsentRevoke);
       await refreshConsent();
       setNote("已撤回本地翻译授权。");
     } catch (e) {

@@ -2,9 +2,9 @@
  * 聊天消息翻译底部弹层（桌面 Tauri，第二轮：客户端直连腾讯混元）。
  *
  * 架构口径：
- * - 本组件**不直接发 HTTP、不接触 token**；只通过 `invoke("translate_local", ...)`
- *   调 Rust command（`ui/src-tauri/src/translate_local.rs`），Rust 侧经
- *   `wxlike-translation::DirectTranslationClient`（默认 local_direct）进程内直连混元。
+ * - 本组件**不直接发 HTTP、不接触 token**；只经 `core_dispatch` 的
+ *   `translate.local.*` action（`ui/src-tauri/src/core_bridge/translate_local.inc`），
+ *   Rust 侧复用 `wxlike-translation::DirectTranslationClient`（默认 local_direct）进程内直连混元。
  * - 错误码来自 Rust 稳定契约（TRANSLATION_NO_NETWORK / TIMEOUT / UPSTREAM_RATE_LIMITED /
  *   UPSTREAM_UNAVAILABLE / CONSENT_REQUIRED / CANCELLED 等），这里只做展示与重试，
  *   **绝不使用样例译文或空串冒充成功**。
@@ -14,9 +14,10 @@
  * 末尾“待挂载一行 diff”；本轮按任务书不修改 composer.tsx / ChatScreen。
  */
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Btn } from "../../ui";
 import { isHost } from "../../platform";
+import { getWinCoreClient } from "../../service";
+import { ACTIONS } from "../../../shell/core-contract";
 
 export interface TranslateSheetProps {
   open: boolean;
@@ -40,6 +41,8 @@ interface TranslateResultDto {
 
 interface TranslateErrorDto {
   code?: string;
+  /** ServiceError.rawCode：桥原样透传的 TRANSLATION_* 域码（code 可能被映射成 UNKNOWN）。 */
+  rawCode?: string;
   message?: string;
 }
 
@@ -81,8 +84,11 @@ function fallbackMessage(code: string): string {
 }
 
 function readErrorCode(e: unknown): string {
-  if (e && typeof e === "object" && "code" in e) {
-    return String((e as TranslateErrorDto).code ?? "");
+  if (e && typeof e === "object") {
+    const err = e as TranslateErrorDto;
+    // 优先取桥原始域码（TRANSLATION_*）；ServiceError.code 对未知域码会归 UNKNOWN。
+    if (typeof err.rawCode === "string" && err.rawCode) return err.rawCode;
+    if (typeof err.code === "string" && err.code) return err.code;
   }
   return "";
 }
@@ -126,6 +132,9 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
   const [targetLang, setTargetLang] = useState<string>(target);
   const [consentGranted, setConsentGranted] = useState<boolean>(false);
 
+  // 走 core_dispatch 的 translate.local.* action（单例 client，失败抛 ServiceError）。
+  const core = getWinCoreClient();
+
   // 每次打开：重置状态并探测 consent；已授权则自动发起翻译。
   useEffect(() => {
     if (!open) return;
@@ -141,7 +150,8 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
       return;
     }
     let alive = true;
-    invoke<{ granted: boolean; expiresAtMs: number }>("translate_consent_status")
+    core
+      .call<{ granted: boolean; expiresAtMs: number }>(ACTIONS.translateLocalConsentStatus)
       .then((status) => {
         if (!alive) return;
         setConsentGranted(Boolean(status.granted));
@@ -173,7 +183,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
     setErrorCode("");
     setErrorMessage("");
     try {
-      const res = await invoke<TranslateResultDto>("translate_local", {
+      const res = await core.call<TranslateResultDto>(ACTIONS.translateLocalText, {
         text,
         source: source ?? null,
         target: targetLang,
@@ -189,7 +199,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
       setPhase("result");
     } catch (e) {
       const code = readErrorCode(e);
-      if (code === "TRANSLATION_CANCELLED") {
+      if (code === "TRANSLATION_CANCELLED" || code === "CANCELLED") {
         setPhase("idle");
         return;
       }
@@ -201,7 +211,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
 
   const agreeAndTranslate = useCallback(async () => {
     try {
-      await invoke("translate_consent_grant", { ttlMs: 10 * 60 * 1000 });
+      await core.call(ACTIONS.translateLocalConsentGrant, { ttlMs: 10 * 60 * 1000 });
       setConsentGranted(true);
       await runTranslate();
     } catch (e) {
@@ -214,7 +224,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
 
   const cancelTranslate = useCallback(async () => {
     try {
-      await invoke("translate_cancel");
+      await core.call(ACTIONS.translateLocalCancel);
     } catch {
       /* 取消信号尽力而为；进行中的请求由 Rust 超时兜底 */
     }

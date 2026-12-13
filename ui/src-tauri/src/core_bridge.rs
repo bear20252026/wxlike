@@ -49,4 +49,7 @@ include!("core_bridge/domains/content.inc");
 // 第四轮：G03 chat 碎片 owner 已修复 4 处（OnceLock 惰性初始化、e.code()/e.message()、conv_id 先 to_string），
 // 重新接入：secret 头直连 + messaging.history/session 兜底 + IMPLEMENTED 27 条。
 include!("core_bridge/domains/chat.inc");
+// 桌面本地直连翻译（translate.local.*）：7 个 raw IPC 收进 core_dispatch，
+// 由 g07_discover_domain_router 末尾兜底委托到本碎片（与 translate.* 服务端代理臂区分）。
+include!("core_bridge/translate_local.inc");
 include!("core_bridge/tests.inc");

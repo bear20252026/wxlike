@@ -71,6 +71,9 @@ fn bridge_source() -> &'static str {
         s.push_str(include_str!("../src/core_bridge/domains/discover.inc"));
         s.push_str(include_str!("../src/core_bridge/domains/identity.inc"));
         s.push_str(include_str!("../src/core_bridge/domains/mini.inc"));
+        // 桌面本地直连翻译碎片（translate.local.* router + 7 个 handler），
+        // 新增 .inc 必须纳入静态对账源码集合，否则路由臂/目录对账看不到它。
+        s.push_str(include_str!("../src/core_bridge/translate_local.inc"));
         s
     })
 }

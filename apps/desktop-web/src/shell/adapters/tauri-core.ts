@@ -213,5 +213,11 @@ function normaliseCode(code: string | undefined): ErrorCode {
     "CANCELLED",
     "INTERNAL",
   ] as const;
-  return (allowed as readonly string[]).includes(code ?? "") ? (code as (typeof allowed)[number]) : "INTERNAL";
+  const raw = code ?? "";
+  // 业务域码（如 TRANSLATION_*）由 Rust BridgeError::Domain 原样透传，
+  // 不许在 Tauri 适配层被白名单塌缩成 INTERNAL；ServiceError.rawCode 保留原值。
+  if ((allowed as readonly string[]).includes(raw) || raw.startsWith("TRANSLATION_")) {
+    return raw as ErrorCode;
+  }
+  return "INTERNAL";
 }

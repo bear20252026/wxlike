@@ -30,7 +30,21 @@ export type ErrorCode =
   | "CANCELLED"
   | "NOT_FOUND"
   | "IO_ERROR"
-  | "INTERNAL";
+  | "INTERNAL"
+  // 桌面本地直连翻译域码（Rust BridgeError::Domain 原样透传，不许在适配层塌成 INTERNAL）。
+  | "TRANSLATION_CONSENT_REQUIRED"
+  | "TRANSLATION_RATE_LIMITED"
+  | "TRANSLATION_INVALID_ARGUMENT"
+  | "TRANSLATION_TIMEOUT"
+  | "TRANSLATION_CANCELLED"
+  | "TRANSLATION_NO_NETWORK"
+  | "TRANSLATION_UPSTREAM_RATE_LIMITED"
+  | "TRANSLATION_UPSTREAM_UNAVAILABLE"
+  | "TRANSLATION_UNAUTHORIZED"
+  | "TRANSLATION_BAD_RESPONSE"
+  | "TRANSLATION_DISABLED"
+  | "TRANSLATION_SERVER_PROXY_UNCONFIGURED"
+  | "TRANSLATION_INTERNAL";
 
 export interface DomainError {
   code: ErrorCode;
@@ -395,6 +409,17 @@ export const ACTIONS = {
   appInfo: "app.info",
   // r42/a1：app.update.check 无 updater 插件/发布源时桥回 NOT_IMPLEMENTED。
   appUpdateCheck: "app.update.check",
+
+  // 桌面本地直连翻译（进程内混元）：7 个原 raw IPC command 收进 core_dispatch，
+  // 由 Rust translate_local.inc 承接，复用托管的 DirectTranslationClient；
+  // 与发现域的服务端代理翻译臂是两条数据面。错误码走 TRANSLATION_* 域码原样透传。
+  translateLocalText: "translate.local.text",
+  translateLocalConsentStatus: "translate.local.consent.status",
+  translateLocalConsentGrant: "translate.local.consent.grant",
+  translateLocalConsentRevoke: "translate.local.consent.revoke",
+  translateLocalModeGet: "translate.local.mode.get",
+  translateLocalModeSet: "translate.local.mode.set",
+  translateLocalCancel: "translate.local.cancel",
 } as const;
 
 export function isErrorCode(value: string): value is ErrorCode {
@@ -412,7 +437,7 @@ export function isErrorCode(value: string): value is ErrorCode {
     "NOT_FOUND",
     "IO_ERROR",
     "INTERNAL",
-  ].includes(value);
+  ].includes(value) || value.startsWith("TRANSLATION_");
 }
 
 export function domainError(
@@ -480,5 +505,9 @@ export function describeError(error: DomainError): string {
       return "文件读写失败，请重试";
     case "INTERNAL":
       return "内部错误，请稍后重试";
+    default:
+      // 业务域码（如 TRANSLATION_*）的静态中文文案由桥 error.message 提供；
+      // 未知码兜底也不回显内部细节。
+      return error.message || "操作失败，请稍后重试";
   }
 }

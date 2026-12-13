@@ -21,6 +21,8 @@ impl BridgeError {
             BridgeError::Cancelled(_) => "CANCELLED",
             BridgeError::NotReady(_) => "NOT_READY",
             BridgeError::Other(_) => "INTERNAL",
+            // 业务域码（如 TRANSLATION_*）原样透传，不许在桥边界退化成 INTERNAL。
+            BridgeError::Domain { code, .. } => code,
         }
     }
     fn message(&self) -> &str {
@@ -39,11 +41,17 @@ impl BridgeError {
             | BridgeError::Io(m)
             | BridgeError::Cancelled(m)
             | BridgeError::NotReady(m)
-            | BridgeError::Other(m) => m,
+            | BridgeError::Other(m)
+            | BridgeError::Domain { message: m, .. } => m,
         }
     }
     fn retryable(&self) -> bool {
-        matches!(self, BridgeError::Offline(_) | BridgeError::RateLimited(_))
+        match self {
+            BridgeError::Offline(_) | BridgeError::RateLimited(_) => true,
+            // 域错误的可重试性由适配层按内核错误分类显式给出。
+            BridgeError::Domain { retryable, .. } => *retryable,
+            _ => false,
+        }
     }
 }
 
@@ -974,6 +982,17 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
     "translate.consent.grant",
     "translate.consent.revoke",
     "translate.data.delete",
+    // 桌面本地直连翻译（进程内混元，translate.local.*）：与上方 translate.*
+    // 服务端代理臂（authed_json 打我方 /api/v1/translation*）是两条数据面，
+    // 由 translate_local.inc 的 translate_local_router 承接，复用托管的
+    // Arc<DirectTranslationClient>，不经过服务端会话。
+    "translate.local.text",
+    "translate.local.consent.status",
+    "translate.local.consent.grant",
+    "translate.local.consent.revoke",
+    "translate.local.mode.get",
+    "translate.local.mode.set",
+    "translate.local.cancel",
     "location.geo.opt_in",
     "location.geo.publish",
     "location.geo.revoke",
