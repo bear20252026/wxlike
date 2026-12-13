@@ -39,10 +39,15 @@
 
 from __future__ import annotations
 
+import collections
+import contextlib
 import datetime as _dt
+import importlib.util
+import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -149,6 +154,25 @@ EXPLAIN = """
 - `--slack N` 只放宽单文件净增长容差（50+N）；800/1200 是硬结构线，不被豁免。
 - 确需豁免某个文件的体量退化时，在 quality-allowlist.json 的 `"file_size"` /
   `"test_file_size"` 数组里登记仓库相对路径并写明理由。
+
+【--diff 聚合口径修正（仪器修正，不是达标）】
+- 原口径：`--diff` 让 base 与 HEAD 扫同一份文件列表；base 不存在的新文件在 base
+  探针里缺失（base=0），其认知/impl/魔法等总量被全额计入 current，于是任何净新增
+  功能模块都会让聚合 delta 为正——等于在增量门禁里禁止新功能（新模块的必要 trait
+  impl、错误类型、表驱动代码都会被当成"退化"）。
+- 修正（**仅 `--diff`**；不动任何数值门槛、不动 `--slack 5`、不加 allowlist、不使用
+  `CI_BASE_SHA`、不把新文件 metrics 抹零）：
+  1. 标量 delta 只在 **base 里已存在的生产文件**上计算：HEAD 侧逐文件聚合后与 base
+     同文件集比较；base 探针本身只扫得到已存在文件，故 base 侧无需额外处理。
+  2. base=0 的新增文件**不进标量 delta**，但其原始贡献仍在终端打印展示；它们改受
+     **绝对阈值**约束：单文件 ≤800 行（新文件越过 800 硬线即红，>1200 当然红）、
+     单函数 ≤100 行（长函数名单集合差照旧）、单文件顶层 impl 峰值 ≤8、单文件魔法
+     数字上限沿用修正前 base 已存在文件在 HEAD 的实测峰值（不新造更严阈值）。
+  3. 认知热点/长函数的 `文件::函数名` 集合差、文件体量净增长、测试体量、依赖图与
+     unwrap 等既有守卫全部保留，不被本次聚合修正绕过。
+- **这是聚合方式的仪器修正，不是质量达标**：它回答的是"本 PR 有没有让存量文件变差"，
+  而不是"本 PR 有没有新增代码"；新增文件仍须满足上述绝对阈值与名单集合差。该改动只
+  作用于本脚本，可单独回滚（`git checkout -- scripts/quality-gate.py`），不夹带 Rust 改动。
 
 【分阶段下降里程碑（到期未达标即失败）】
 - `docs/bench/quality-targets.json` 定义 M1/M2/M3 里程碑日期与每个指标的目标值。
@@ -552,6 +576,191 @@ def run_base_probe(listfile: pathlib.Path) -> dict:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def load_head_file_metrics(listfile: pathlib.Path) -> dict:
+    """在进程内复用 ``quality_probe.py`` 的同口径扫描，取 HEAD 侧逐文件/逐函数明细。
+
+    仅 ``--diff`` 仪器修正使用：主 JSON（current/base）仍走子进程，base 侧在临时
+    worktree 里跑以隔离；这里只补 HEAD 侧探针 JSON 不输出的逐文件认知/魔法数字与
+    逐函数分布。直接 import 探针模块并复用其正则/函数，避免在门禁里复制一套会漂移
+    的口径。
+    """
+    spec = importlib.util.spec_from_file_location("wxlike_quality_probe", PROBE)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载探针模块：{PROBE}")
+    module = importlib.util.module_from_spec(spec)
+    old_argv, old_cwd = sys.argv, os.getcwd()
+    sys.argv = ["quality_probe.py", "--files", str(listfile)]
+    try:
+        os.chdir(ROOT)
+        with contextlib.redirect_stdout(io.StringIO()):
+            spec.loader.exec_module(module)
+    finally:
+        sys.argv = old_argv
+        os.chdir(old_cwd)
+
+    cog_by_file: dict[str, int] = collections.Counter()
+    gt60_by_file: dict[str, int] = collections.Counter()
+    gt100_by_file: dict[str, int] = collections.Counter()
+    nest_by_file: dict[str, int] = collections.Counter()
+    hot20_by_file: dict[str, int] = collections.Counter()
+    for rec in module.fns:
+        cog_by_file[rec["file"]] += int(rec["cognitive"])
+        if rec["len"] > 60:
+            gt60_by_file[rec["file"]] += 1
+        if rec["len"] > 100:
+            gt100_by_file[rec["file"]] += 1
+        if rec["nest"] > 3:
+            nest_by_file[rec["file"]] += 1
+        if rec["cognitive"] > 20:
+            hot20_by_file[rec["file"]] += 1
+
+    magic_by_file: dict[str, int] = collections.Counter()
+    for path in module.rust_files():
+        for line in module.production_lines(path):
+            stripped = line.strip()
+            if stripped.startswith("//"):
+                continue
+            if re.match(r"(pub(\([^)]*\))?\s+)?(const|static)\b", stripped):
+                continue
+            for match in module.num_re.finditer(module.strip_code(line)):
+                value = int(match.group(1))
+                if value in module.BORING:
+                    continue
+                magic_by_file[path] += 1
+
+    return {
+        "cog": dict(cog_by_file),
+        "magic": dict(magic_by_file),
+        "gt60": dict(gt60_by_file),
+        "gt100": dict(gt100_by_file),
+        "nest": dict(nest_by_file),
+        "hot20": dict(hot20_by_file),
+        "impl": dict(module.impl_blocks),
+        "files": dict(module.files_info),
+        "fns": module.fns,
+    }
+
+
+def evaluate_diff_aggregation(current: dict, base: dict, head_detail: dict) -> dict:
+    """``--diff`` 仪器修正：标量 delta 只在 base 已存在的文件上计算。
+
+    原口径把 base=0 的新增文件 metrics 全额计入 current，任何新功能模块都会让聚合
+    增量为正（等于禁止新功能）。修正后：
+
+    * base 已存在文件：HEAD 侧逐文件聚合后与 base 同文件集比较（delta 口径不变）；
+    * base 不存在的新文件：不进标量 delta，原始贡献仅展示，并受绝对阈值约束
+      （impl 峰值 ≤8、单文件魔法 ≤ 修正前存量实测峰值；体量/长函数由既有守卫覆盖）。
+
+    这是**聚合口径修正，不是质量达标**：新文件仍被绝对阈值与名单集合差卡住。
+    """
+    head_files = set(head_detail["files"])
+    base_files = set(base.get("file_lines", {}))
+    existing = head_files & base_files
+    new_files = sorted(head_files - base_files)
+
+    def sum_existing(by_file: dict) -> int:
+        return sum(int(by_file.get(f, 0)) for f in existing)
+
+    # 加法型标量：HEAD 只统计 base 已存在文件；base 探针本身只扫得到已存在文件。
+    additive = {
+        "count_len_gt60": sum_existing(head_detail["gt60"]),
+        "count_len_gt100": sum_existing(head_detail["gt100"]),
+        "count_nest_gt3": sum_existing(head_detail["nest"]),
+        "magic_total": sum_existing(head_detail["magic"]),
+        "cognitive_total": sum_existing(head_detail["cog"]),
+        "count_cognitive_gt20": sum_existing(head_detail["hot20"]),
+        "impl_blocks_total": sum_existing(head_detail["impl"]),
+        "cohesion_impl_gt8": sum(
+            1 for f in existing if int(head_detail["impl"].get(f, 0)) > 8
+        ),
+        "prod_files_over_800": sum(
+            1 for f in existing if int(head_detail["files"].get(f, 0)) > 800
+        ),
+        "prod_files_over_1200": sum(
+            1 for f in existing if int(head_detail["files"].get(f, 0)) > 1200
+        ),
+    }
+    # 峰值型标量：existing-only 最大值（排除新文件只会让峰值不升，方向安全）。
+    cog_max_existing = max(
+        (int(r["cognitive"]) for r in head_detail["fns"] if r["file"] in existing),
+        default=0,
+    )
+    impl_max_existing = max(
+        (int(head_detail["impl"].get(f, 0)) for f in existing), default=0
+    )
+    # 测试文件标量（探针 JSON 直接给逐文件物理行数映射）。
+    test_cur = current.get("test_file_lines", {})
+    test_base = base.get("test_file_lines", {})
+    test_existing = set(test_cur) & set(test_base)
+    additive["test_files_over_800_count"] = sum(
+        1 for f in test_existing if int(test_cur[f]) > 800
+    )
+    additive["test_files_over_1200_count"] = sum(
+        1 for f in test_existing if int(test_cur[f]) > 1200
+    )
+
+    view: dict[str, dict] = {}
+    for key, _label, _ in METRICS:
+        before = int(base.get(key, 0))
+        if key in additive:
+            now = additive[key]
+            corrected = True
+        elif key == "cognitive_max":
+            now = cog_max_existing
+            corrected = True
+        elif key == "impl_blocks_max":
+            now = impl_max_existing
+            corrected = True
+        else:
+            # dup_windows 等跨文件/无逐文件口径的指标：保持原聚合比较（当前为 0）。
+            now = int(current.get(key, 0))
+            corrected = False
+        view[key] = {
+            "before": before,
+            "now": now,
+            "delta": now - before,
+            "corrected": corrected,
+        }
+
+    # 新文件原始贡献（仅展示，不进 delta，避免被误读为"抹零"）。
+    new_contrib = {
+        "files": len(new_files),
+        "cognitive_total": sum(int(head_detail["cog"].get(f, 0)) for f in new_files),
+        "impl_blocks_total": sum(int(head_detail["impl"].get(f, 0)) for f in new_files),
+        "magic_total": sum(int(head_detail["magic"].get(f, 0)) for f in new_files),
+        "lines": sum(int(head_detail["files"].get(f, 0)) for f in new_files),
+    }
+
+    # 新文件绝对阈值检查（体量 800/1200 与长函数 >100 由既有 evaluate_* 与名单集合差覆盖）。
+    new_failures: list[str] = []
+    impl_peak_cap = 8
+    for f in new_files:
+        n_impl = int(head_detail["impl"].get(f, 0))
+        if n_impl > impl_peak_cap:
+            new_failures.append(
+                f"新增文件顶层 impl 块峰值超过 {impl_peak_cap}：{f}（{n_impl} 个）"
+            )
+    # 单文件魔法数字上限：沿用修正前 base 已存在文件在 HEAD 的实测峰值（现值），
+    # 不新造更严阈值；新文件超过该现值即红。
+    magic_cap = max(
+        (int(head_detail["magic"].get(f, 0)) for f in existing), default=0
+    )
+    for f in new_files:
+        n_magic = int(head_detail["magic"].get(f, 0))
+        if n_magic > magic_cap:
+            new_failures.append(
+                f"新增文件魔法数字超过单文件现值上限 {magic_cap}：{f}（{n_magic} 个）"
+            )
+
+    return {
+        "view": view,
+        "new_files": new_files,
+        "new_contrib": new_contrib,
+        "magic_cap": magic_cap,
+        "new_failures": new_failures,
+    }
+
+
 def main() -> int:
     if "--explain" in sys.argv:
         print(EXPLAIN)
@@ -621,14 +830,19 @@ def main() -> int:
 
     targets = None if diff_mode else load_targets()
 
+    head_detail = None
+    diff_corr = None
     if diff_mode:
         diff_files = get_diff_files()
         listfile = write_file_list(diff_files)
         try:
             current = run_probe(files=listfile, cwd=ROOT)
             base = run_base_probe(listfile)
+            # 进程内复用探针取 HEAD 逐文件明细（仪器修正用）；listfile 删除前完成。
+            head_detail = load_head_file_metrics(listfile)
         finally:
             os.unlink(listfile)
+        diff_corr = evaluate_diff_aggregation(current, base, head_detail)
         print(f"增量模式：只检查 {len(diff_files)} 个 diff 文件（与 base 同文件集比较）")
         for f in sorted(diff_files)[:10]:
             print(f"  {f}")
@@ -648,8 +862,43 @@ def main() -> int:
 
     failures: list[str] = []
 
+    if diff_corr is not None:
+        # 仪器修正：新文件不进标量 delta，仅展示原始贡献并受绝对阈值约束。
+        for item in diff_corr["new_failures"]:
+            failures.append(item)
+        nc = diff_corr["new_contrib"]
+        print(
+            f"仪器修正（--diff 聚合口径）：base=0 的 {nc['files']} 个新增生产文件"
+            f"不进标量 delta（原始贡献仅展示：cog={nc['cognitive_total']}、"
+            f"impl={nc['impl_blocks_total']}、magic={nc['magic_total']}、"
+            f"{nc['lines']} 行）；它们改受绝对阈值约束：单文件 ≤800 行（>1200 红）、"
+            f"单函数 ≤100 行、单文件 impl ≤8、单文件魔法 ≤{diff_corr['magic_cap']}（沿用现值）。"
+        )
+        print("  注：这是聚合口径修正，不是质量达标；新增文件仍受绝对阈值与热点/长函数集合差约束。")
+        print()
+
     print(f"{'指标':<26}{'基线':>8}{'当前':>8}{'容错':>8}{'变化':>8}")
     for key, label, _ in METRICS:
+        if diff_corr is not None:
+            # --diff 仪器修正：delta 仅在 base 已存在文件上计算（见 evaluate_diff_aggregation）。
+            view = diff_corr["view"][key]
+            before = view["before"]
+            now = net_metric_value(key, view["now"], allowlist)
+            if key not in base:
+                print(f"{label:<26}{'—':>8}{now:>8}{'':>8}{'新':>8}")
+                continue
+            delta = now - before
+            mark = "  " if delta <= slack else " ✗"
+            slack_str = f"+{slack}" if slack else ""
+            star = "*" if view["corrected"] else " "
+            print(f"{label:<26}{before:>8}{now:>8}{slack_str:>8}{delta:>+8}{mark}{star}")
+            if delta > slack:
+                failures.append(
+                    f"{label}：{before} → {now}（+{delta}，容错 +{slack}，"
+                    f"仅计 base 已存在文件）"
+                )
+            continue
+
         # 净值口径：当前原始值减去当前豁免条数；基线本身存的就是净值。
         now = net_metric_value(key, current.get(key, 0), allowlist)
         if key not in base:
@@ -669,6 +918,10 @@ def main() -> int:
             failures.append(
                 f"{label}：{before} → {now}（+{delta}，容错 +{slack}）"
             )
+
+    if diff_corr is not None:
+        print("  * 标记行 delta 已按仪器修正口径计算（仅 base 已存在文件）；"
+              "未标记行（如跨文件重复窗口）保持原聚合比较。")
 
     # 名单比对：数量没变，但"哪个函数长/复杂"变了，也要能看出来。
     # 增量模式下 base 是「同文件集的 base 版本」，比较同样成立。
@@ -764,7 +1017,12 @@ def main() -> int:
         print("确实无法避免时，在 docs/bench/quality-allowlist.json 登记豁免并写明理由。")
         return 1
 
-    if slack and any(current.get(k, 0) > base.get(k, 0) for k, _, _ in METRICS if k in base):
+    if diff_corr is not None:
+        print(
+            f"质量闸门通过（--diff 仪器修正口径：标量 delta 仅计 base 已存在文件，"
+            f"容错 +{slack}；新增文件受绝对阈值约束）。"
+        )
+    elif slack and any(current.get(k, 0) > base.get(k, 0) for k, _, _ in METRICS if k in base):
         print(f"质量闸门通过（容错 +{slack} 内）。")
     else:
         print("质量闸门通过（没有指标变差；里程碑/守卫均通过）。")
