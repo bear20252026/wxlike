@@ -38,7 +38,15 @@ const BASELINE: &str = include_str!("snapshots/tools_list.json");
 /// media-upload-complete 之前插入 media-upload-part（media.upload.part 的
 /// MCP 工具，参数 upload_id/offset/sha256?/data_base64?/file?），原 54 项
 /// 逐字保留；工具总数 54→55（51 条命令 + 4 个元工具）。
-const BASELINE_SHA256: &str = "102bb7a5b74a4bdef9263967d243d15f213ebdbcc0d682856aa6a7a450d9a1dd";
+/// 2026-12-13 契约参数补齐翻新（仅参数面，工具总数仍 55）：msg.send 补
+/// kind/media_id/duration_ms/waveform/quote_of（命令面 reply_to 由客户端
+/// 翻译为服务端 quote_of，见 crates/client/src/execute/handlers/send_body/quote.rs）；
+/// friend.request.create 的 to_user_id 改可选并补 to_handle/to_phone（服务端
+/// crates/platform/src/domain/friends/core.rs resolve_friend_target 有「恰好一个」守卫）；
+/// media.upload.start/complete 各补 duration_ms/waveform（服务端
+/// crates/features/media/src/uploads/core.rs validate_voice_upload_meta 读取校验）。
+/// 基线由 `wxlike-mcp --print-tools` 官方诊断入口重新生成，diff 仅含上述 4 条命令。
+const BASELINE_SHA256: &str = "9df52b75067fa6c7c307ca203a9c5444f47cb2bff0f63e8a2113d758cb086c90";
 
 fn server() -> Server {
     let policy = Policy::none();

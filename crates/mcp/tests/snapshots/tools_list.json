@@ -759,7 +759,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "发一条文本消息（必须带 idempotency_key，重试不会重复发）｜参数：{conv: string, text: string, reply_to?: string, idempotency_key: string}",
+      "description": "发一条文本消息（必须带 idempotency_key，重试不会重复发）｜参数：{conv: string, text: string, reply_to?: string, idempotency_key: string, kind?: string, media_id?: string, duration_ms?: number, waveform?: string, quote_of?: string}",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -767,8 +767,25 @@
             "description": "会话 id",
             "type": "string"
           },
+          "duration_ms": {
+            "description": "语音时长（毫秒，可选）",
+            "minimum": 0,
+            "type": "integer"
+          },
           "idempotency_key": {
             "description": "幂等键",
+            "type": "string"
+          },
+          "kind": {
+            "description": "消息类型：text / image / voice（缺省按文本）",
+            "type": "string"
+          },
+          "media_id": {
+            "description": "图片/语音媒体 id（kind=image/voice 时）",
+            "type": "string"
+          },
+          "quote_of": {
+            "description": "引用消息 msg_id（优先于 reply_to；服务端校验归属且未撤回）",
             "type": "string"
           },
           "reply_to": {
@@ -777,6 +794,10 @@
           },
           "text": {
             "description": "消息正文",
+            "type": "string"
+          },
+          "waveform": {
+            "description": "语音波形摘要（可选）",
             "type": "string"
           }
         },
@@ -1079,7 +1100,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "发起好友申请（同一对象重复提交回 409，不会排第二队）｜参数：{to_user_id: string, message?: string}",
+      "description": "发起好友申请（同一对象重复提交回 409，不会排第二队）｜参数：{to_user_id?: string, to_handle?: string, to_phone?: string, message?: string}",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1087,14 +1108,20 @@
             "description": "申请附言；不给=只发空附言，服务端限长",
             "type": "string"
           },
+          "to_handle": {
+            "description": "目标用户 handle（与 to_user_id/to_phone 三选一）",
+            "type": "string"
+          },
+          "to_phone": {
+            "description": "目标用户手机号（与 to_user_id/to_handle 三选一）",
+            "type": "string"
+          },
           "to_user_id": {
             "description": "要添加的那个人 user_id",
             "type": "string"
           }
         },
-        "required": [
-          "to_user_id"
-        ],
+        "required": [],
         "type": "object"
       },
       "name": "friend-request-create",
@@ -1779,13 +1806,18 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "开一个上传会话（声明 digest 命中已有对象时秒传完成）｜参数：{purpose: string, name: string, size: number, mime: string, digest?: string}",
+      "description": "开一个上传会话（声明 digest 命中已有对象时秒传完成）｜参数：{purpose: string, name: string, size: number, mime: string, digest?: string, duration_ms?: number, waveform?: string}",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "digest": {
             "description": "内容 SHA-256（hex）：填了才有秒传快路径，服务端会核对",
             "type": "string"
+          },
+          "duration_ms": {
+            "description": "语音/视频时长（毫秒，可选）：purpose=voice/video 时随 UploadStart 一并提交",
+            "minimum": 0,
+            "type": "integer"
           },
           "mime": {
             "description": "MIME 类型",
@@ -1803,6 +1835,10 @@
             "description": "声明大小（字节）",
             "minimum": 0,
             "type": "integer"
+          },
+          "waveform": {
+            "description": "语音波形采样（服务端只存摘要，用于气泡占位宽度；可选）",
+            "type": "string"
           }
         },
         "required": [
@@ -1889,7 +1925,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "确认上传完成（分片传齐后落对象；未完成前对象不可引用）｜参数：{upload_id: string, digest?: string}",
+      "description": "确认上传完成（分片传齐后落对象；未完成前对象不可引用）｜参数：{upload_id: string, digest?: string, duration_ms?: number, waveform?: string}",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1897,8 +1933,17 @@
             "description": "期望的内容 SHA-256（hex，可选，服务端核对）",
             "type": "string"
           },
+          "duration_ms": {
+            "description": "语音/视频时长（毫秒，可选）：与 start 一致时随完成请求复核",
+            "minimum": 0,
+            "type": "integer"
+          },
           "upload_id": {
             "description": "上传会话 id（up_ 前缀）",
+            "type": "string"
+          },
+          "waveform": {
+            "description": "语音波形采样（可选）：与 start 一致时随完成请求复核",
             "type": "string"
           }
         },
