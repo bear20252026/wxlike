@@ -45,7 +45,7 @@ async fn connect(stack: &TestStack, user_id: &str) -> Client {
         .unwrap()
 }
 
-async fn befriend(stack: &TestStack, a: &str, a_tok: &str, b: &str, b_tok: &str) {
+async fn befriend(stack: &TestStack, _a: &str, a_tok: &str, b: &str, b_tok: &str) {
     ureq::post(&format!("{}/api/friends/requests", stack.http))
         .header("Authorization", &format!("Bearer {a_tok}"))
         .send_json(serde_json::json!({"to_user_id": b, "message": ""}))

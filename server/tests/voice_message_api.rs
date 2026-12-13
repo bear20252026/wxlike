@@ -322,12 +322,12 @@ async fn voice_send_round_trips_through_history() {
     let wf = v["waveform"].as_array().expect("waveform 数组");
     assert_eq!(wf.len(), 40, "波形必须正好 40 格");
     assert!(
-        wf.iter().all(|b| b.as_u64().map_or(false, |n| n <= 100)),
+        wf.iter().all(|b| b.as_u64().is_some_and(|n| n <= 100)),
         "每格 0..=100：{wf:?}"
     );
     assert!(
         v.get("text")
-            .map_or(true, |t| t.as_str().unwrap_or("").is_empty()),
+            .is_none_or(|t| t.as_str().unwrap_or("").is_empty()),
         "voice 不应带可渲染文本：{v}"
     );
 

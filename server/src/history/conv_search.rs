@@ -65,18 +65,12 @@ fn clip_snippet(text: &str) -> String {
     }
 }
 
-pub(crate) async fn search(
-    State(deps): State<Arc<HistoryDeps>>,
-    authed: HistoryAuth,
-    Path(conv_id): Path<String>,
-    Query(q): Query<ConvSearchQuery>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    // 成员校验：与 /api/history 同口径，非成员 403，不泄露会话是否存在。
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
-        return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
-    }
-
-    let needle = q.q.unwrap_or_default().trim().to_string();
+/// 校验并归一化搜索查询：非空、长度上限、limit 收敛到 `1..=50`、游标非负。
+/// 返回 `(原始 needle, 本次上限, 起始排他游标)`。
+fn validate_search_query(
+    q: &ConvSearchQuery,
+) -> Result<(String, usize, i64), (StatusCode, String)> {
+    let needle = q.q.as_deref().unwrap_or_default().trim().to_string();
     if needle.is_empty() {
         // 空 q 明确 400（区别于全局搜索的 422，本端点契约要求 400）。
         return Err((StatusCode::BAD_REQUEST, "q is required".into()));
@@ -87,25 +81,31 @@ pub(crate) async fn search(
             format!("q too long (max {MAX_Q_CHARS} chars)"),
         ));
     }
-
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let mut before = q.before_seq.unwrap_or(0).max(0);
-    let needle_lc = needle.to_lowercase();
-    let ttl_ms = deps
-        .platform
-        .secret_state(&conv_id)
-        .map(|s| s.ttl_ms)
-        .unwrap_or(0);
+    let before = q.before_seq.unwrap_or(0).max(0);
+    Ok((needle, limit, before))
+}
 
+/// 按 seq 倒序分页扫描归档，做大小写不敏感子串匹配；返回命中项与下一页游标。
+///
+/// 游标是"本次实际扫描到的最旧消息 seq"（排他），中途达到 limit 也保留，
+/// 保证客户端翻页不重不漏；扫描页数到顶时同样保留游标以便续翻。
+fn scan_conv_messages(
+    deps: &HistoryDeps,
+    conv_id: &str,
+    needle_lc: &str,
+    ttl_ms: u64,
+    limit: usize,
+    mut before: i64,
+) -> Result<(Vec<ConvSearchItem>, Option<i64>), (StatusCode, String)> {
     let mut items: Vec<ConvSearchItem> = Vec::new();
-    // 下一页游标：本次实际扫描到的最旧消息 seq（排他）。
     let mut cursor: Option<i64> = None;
     let mut pages = 0usize;
 
     loop {
         let (rows, next_before) = deps
             .store
-            .page_messages(&conv_id, before, PAGE_SIZE as usize)
+            .page_messages(conv_id, before, PAGE_SIZE as usize)
             .map_err(|e| {
                 tracing::error!(error = %e, "conv search page failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
@@ -128,10 +128,10 @@ pub(crate) async fn search(
                 continue;
             }
             let preview = row.envelope.body.preview_text();
-            if preview.to_lowercase().contains(&needle_lc) {
+            if preview.to_lowercase().contains(needle_lc) {
                 items.push(ConvSearchItem {
                     seq: row.seq,
-                    msg_id: hex::encode(&row.envelope.msg_id),
+                    msg_id: hex::encode(row.envelope.msg_id),
                     sender: row.envelope.sender.clone(),
                     snippet: clip_snippet(&preview),
                     sent_at_ms: row.envelope.sent_at_ms,
@@ -159,7 +159,29 @@ pub(crate) async fn search(
             }
         }
     }
+    Ok((items, cursor))
+}
 
+pub(crate) async fn search(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(conv_id): Path<String>,
+    Query(q): Query<ConvSearchQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    // 成员校验：与 /api/history 同口径，非成员 403，不泄露会话是否存在。
+    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
+    }
+
+    let (needle, limit, before) = validate_search_query(&q)?;
+    let needle_lc = needle.to_lowercase();
+    let ttl_ms = deps
+        .platform
+        .secret_state(&conv_id)
+        .map(|s| s.ttl_ms)
+        .unwrap_or(0);
+
+    let (items, cursor) = scan_conv_messages(&deps, &conv_id, &needle_lc, ttl_ms, limit, before)?;
     let has_more = cursor.is_some();
     Ok(Json(serde_json::json!({
         "conv_id": conv_id,
