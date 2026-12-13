@@ -291,6 +291,48 @@ fn reads_in(toks: &[Tok], binding: &str) -> BTreeSet<String> {
     out
 }
 
+/// 与接收者名字无关的输入读取抽取：`send_body/**` 各函数的参数名不统一
+/// （`params` / `p`），这里只认三种**读取**形态：`<r>.get("k")`、
+/// `str_param(<r>, "k")`、`<r>["k"]`。`body.insert("k", ..)` 是输出写入，
+/// 不会命中这些形态，因此不会把构造出的 body 字段误当成入参读取。
+fn collect_read_keys(toks: &[Tok], out: &mut BTreeSet<String>) {
+    for i in 0..toks.len() {
+        if is_punct(toks, i + 1, '.')
+            && tok_ident(toks, i + 2) == Some("get")
+            && is_punct(toks, i + 3, '(')
+        {
+            if let Some(k) = tok_str(toks, i + 4) {
+                out.insert(k.to_string());
+            }
+        }
+        if tok_ident(toks, i) == Some("str_param")
+            && is_punct(toks, i + 1, '(')
+            && is_punct(toks, i + 3, ',')
+        {
+            if let Some(k) = tok_str(toks, i + 4) {
+                out.insert(k.to_string());
+            }
+        }
+        if is_punct(toks, i + 1, '[') {
+            if let Some(k) = tok_str(toks, i + 2) {
+                out.insert(k.to_string());
+            }
+        }
+    }
+}
+
+/// `msg.send` 闭包把正文/引用构造抽到 `execute/handlers/send_body/**`，
+/// 闭包体内只剩 `build_send_body(..)` / `send_body::` 调用。把这些子模块里的
+/// 输入读取键并入调用命令的 `reads`，让比对模型跟随委派重构，而不是加豁免。
+fn delegated_send_body_reads() -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for rel in EXECUTOR_SOURCES.iter().filter(|r| r.contains("send_body/")) {
+        let toks = tokenize(&read_executor_source(rel));
+        collect_read_keys(&toks, &mut out);
+    }
+    out
+}
+
 /// 扫执行器源码，抽出 `("id", |ex, http, p| { … })` 形态的分派表条目。
 fn collect_entries(rel: &str) -> Vec<HandlerEntry> {
     let src = read_executor_source(rel);
@@ -308,7 +350,15 @@ fn collect_entries(rel: &str) -> Vec<HandlerEntry> {
             continue;
         };
         let end = matching_close(&toks, i);
-        let reads = reads_in(&toks[bar + 1..end], &binding);
+        let closure = &toks[bar + 1..end];
+        let mut reads = reads_in(closure, &binding);
+        // 闭包委派给 send_body/**（msg.send）时，把子模块的读取键并入本命令。
+        let delegates_to_send_body = closure
+            .iter()
+            .any(|t| matches!(t, Tok::Ident(s) if s == "build_send_body" || s == "send_body"));
+        if delegates_to_send_body {
+            reads.extend(delegated_send_body_reads());
+        }
         let declared = CATALOG
             .iter()
             .find(|s| s.id == id)

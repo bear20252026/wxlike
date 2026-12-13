@@ -508,5 +508,16 @@ fn contract_v1_generated_surface_digest_is_frozen() {
 /// 同步的冻结常量（非摘要）：命令 50→51、entries 81→82、automated 50→51、
 /// media 域命令 7→8 / 入口 15→16、工具面 54→55、`BASELINE_IDS` 按 catalog
 /// 顺序插入 `media.upload.part`；blocked 26 / host_only 5 / 域数 8 不变。
+///
+/// **本次翻新（`media.upload.start/complete` 补语音字段，逐条理由）**
+/// ——`0ba65fbc…` → `0ba03446…`。表面变化只有一处：两条上传命令各新增两个
+/// **可选**参数的声明 `duration_ms?: number`、`waveform?: string`。
+/// 不是新需求，而是**声明追平实现**：`UploadStart` DTO 自 `f54a6a3`
+/// （「sync UploadStart construction sites with duration_ms/waveform」）起
+/// 就带这两个字段，执行器一直透传，catalog 没声明 → `param_dto_parity`
+/// 的 `handler_reads_are_declared_in_the_catalog` 长期红（CI `test ×3` 同源）。
+/// 补声明后 MCP 工具定义 / JSON Schema / CLI 帮助各多两行可选参数，
+/// 命令数、命令 id、已有参数的名字与类型**一个都没动**；
+/// 覆盖表条目总数与 automated/blocked 计数不变。
 const GENERATED_SURFACE_SHA256: &str =
-    "0ba65fbc14e527a3182b60212569a9413d418cd8d9ebd58bf7090a661ebf7720";
+    "0ba03446e4ef21f04d88ddb4585f177a71be1275385521890b93c296c4bd61c1";

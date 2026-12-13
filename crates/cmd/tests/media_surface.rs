@@ -313,9 +313,9 @@ fn dtos_are_pinned_to_the_server_shapes() {
     let handlers = workspace_file("crates/client/src/execute/handlers.rs");
     let seg = handler_segment(&handlers, "media.upload.start");
     const UPLOAD_START_KEYS: &str = "purpose name size mime digest duration_ms waveform";
-    assert_keys_present(&seg, UPLOAD_START_KEYS, "upload.start");
+    assert_keys_present(seg, UPLOAD_START_KEYS, "upload.start");
     let seg = handler_segment(&handlers, "media.files.list");
-    assert_keys_present(&seg, "category folder sort cursor limit", "files.list");
+    assert_keys_present(seg, "category folder sort cursor limit", "files.list");
     assert!(
         !seg.contains("\"conv\""),
         "files.list 不许把 conv 当放行维度（#319）"

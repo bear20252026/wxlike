@@ -65,7 +65,7 @@ pub(super) const MSG_GET: CommandSpec = spec(
 pub(super) const MSG_SEND: CommandSpec = spec(
     "msg.send",
     "发一条文本消息（必须带 idempotency_key，重试不会重复发）",
-    "{conv: string, text: string, reply_to?: string, idempotency_key: string}",
+    "{conv: string, text: string, reply_to?: string, idempotency_key: string, kind?: string, media_id?: string, duration_ms?: number, waveform?: string, quote_of?: string}",
     Capability::Write,
     true,
     ScopeClass::Conversation,
@@ -80,6 +80,15 @@ pub(super) const MSG_SEND: CommandSpec = spec(
             "引用回复：被引消息的 msg_id（hex）；服务端会校验它属于本会话且未撤回",
         ),
         Param::req("idempotency_key", ParamType::Str, "幂等键"),
+        Param::opt("kind", ParamType::Str, "消息类型：text / image / voice（缺省按文本）"),
+        Param::opt("media_id", ParamType::Str, "图片/语音媒体 id（kind=image/voice 时）"),
+        Param::opt("duration_ms", ParamType::NonNegativeInt, "语音时长（毫秒，可选）"),
+        Param::opt("waveform", ParamType::Str, "语音波形摘要（可选）"),
+        Param::opt(
+            "quote_of",
+            ParamType::Str,
+            "引用消息 msg_id（优先于 reply_to；服务端校验归属且未撤回）",
+        ),
     ],
 );
 

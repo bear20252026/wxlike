@@ -283,12 +283,15 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         // 这里只把非空键原样透传，不在客户端猜测格式。
         let mut body = serde_json::Map::new();
         let mut target_count = 0u32;
-        for key in ["to_user_id", "to_handle", "to_phone"] {
-            if let Some(v) = p.get(key).and_then(Value::as_str) {
-                if !v.is_empty() {
-                    body.insert(key.to_string(), json!(v));
-                    target_count += 1;
-                }
+        // 三次显式字面读取（变量键循环无法被参数比对模型识别）；语义同互斥三选一。
+        for (key, value) in [
+            ("to_user_id", p.get("to_user_id").and_then(Value::as_str)),
+            ("to_handle", p.get("to_handle").and_then(Value::as_str)),
+            ("to_phone", p.get("to_phone").and_then(Value::as_str)),
+        ] {
+            if let Some(v) = value.filter(|v| !v.is_empty()) {
+                body.insert(key.to_string(), json!(v));
+                target_count += 1;
             }
         }
         if target_count != 1 {
