@@ -65,6 +65,10 @@ pub struct LocalDirStore {
     root: PathBuf,
 }
 
+/// 进程内单调序号，用来给"唯一临时文件名"排队：`pid + seq` 保证同一进程的并发
+/// 写者不会共用同一个 `.part` 文件。
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl LocalDirStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -105,10 +109,28 @@ impl MediaStore for LocalDirStore {
         if path.exists() {
             return Ok(());
         }
-        let tmp = path.with_extension("part");
+        // 临时文件名必须每写者唯一：内容寻址下同一份字节会被并发上传（两个用户
+        // 传同一张图、或同一用户的并发重试）。以前用固定的 `<sha>.part`，两个写者
+        // 会互相覆盖同一个临时文件，先 rename 成功、后 rename 撞 ENOENT，接口直接
+        // 500 "storage failure"。
+        let tmp = path.with_extension(format!(
+            "part.{}.{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => Ok(()),
+            // 并发写者已经把同一份字节搬到最终位置：内容寻址保证内容相同，视作成功。
+            Err(_) if path.exists() => {
+                let _ = std::fs::remove_file(&tmp);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(err.into())
+            }
+        }
     }
 
     async fn get(&self, sha_hex: &str, start: u64, end: u64) -> Result<Option<Vec<u8>>> {
@@ -152,8 +174,25 @@ impl MediaStore for LocalDirStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, png)?;
-        Ok(())
+        // 缩略图同样按内容寻址、同样会被并发写：走同一套"唯一临时名 + 原子 rename"，
+        // 避免两个写者互踩半截 PNG。
+        let tmp = path.with_extension(format!(
+            "thumb.part.{}.{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&tmp, png)?;
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => Ok(()),
+            Err(_) if path.exists() => {
+                let _ = std::fs::remove_file(&tmp);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(err.into())
+            }
+        }
     }
 
     async fn get_thumb(&self, sha_hex: &str) -> Result<Option<Vec<u8>>> {
@@ -511,4 +550,49 @@ pub struct DownloadQuery {
     /// `hex(HMAC-SHA256(key, "<media_id>:<exp>"))`
     #[serde(default)]
     pub(crate) sig: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// 同一份字节被并发上传（两个用户传同一张图、或客户端并发重试）时，
+    /// `put` 不能让任何一个写者失败：临时文件必须每写者唯一，rename 撞到
+    /// 已存在的最终对象时按"内容寻址、字节相同"视作成功。
+    ///
+    /// 回归的是 CI coverage 里 `friends_list_is_enriched_and_never_includes_phone`
+    /// 的 `storage failure`：多个测试进程共用 `data/media` 且写同一 sha，
+    /// 固定 `<sha>.part` 会被互相截断，先 rename 成功、后 rename ENOENT。
+    #[tokio::test]
+    async fn concurrent_put_of_the_same_bytes_never_fails() {
+        let dir = std::env::temp_dir().join(format!("wxlike-media-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(LocalDirStore::new(&dir));
+        let bytes = vec![0xAB_u8; 4096];
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let sha = format!("{:x}", hasher.finalize());
+
+        let mut tasks = Vec::new();
+        for _ in 0..16 {
+            let store = Arc::clone(&store);
+            let sha = sha.clone();
+            let bytes = bytes.clone();
+            tasks.push(tokio::spawn(async move { store.put(&sha, &bytes).await }));
+        }
+        for task in tasks {
+            task.await
+                .expect("join")
+                .expect("concurrent put of identical bytes must not fail");
+        }
+
+        let read = store
+            .get(&sha, 0, u64::MAX)
+            .await
+            .expect("get")
+            .expect("object must exist");
+        assert_eq!(read, bytes, "最终对象必须是完整字节，不能是被截断的半截");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
