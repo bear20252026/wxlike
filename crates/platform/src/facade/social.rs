@@ -229,14 +229,33 @@ impl SocialRelations for Platform {
     }
 }
 
-/// Social 门面的群成员切片：给媒体面做"我属于哪些群"的事实查询。
+/// Social 门面的群成员切片：给媒体面做"我属于哪些群"的事实查询，
+/// 以及二维码/邀请入群的权威判定（集成测试与扫码侧经此公开面调用）。
 pub trait GroupMembership {
     fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>>;
+    fn group_qr_joinability(
+        &self,
+        group_id: &str,
+        user_id: &str,
+    ) -> Result<crate::GroupQrJoinability>;
+    fn may_join_by_qr(&self, group_id: &str, user_id: &str) -> Result<bool>;
 }
 
 impl GroupMembership for Platform {
     fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
         Platform::groups_of_user(self, user_id)
+    }
+
+    fn group_qr_joinability(
+        &self,
+        group_id: &str,
+        user_id: &str,
+    ) -> Result<crate::GroupQrJoinability> {
+        Platform::group_qr_joinability(self, group_id, user_id)
+    }
+
+    fn may_join_by_qr(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        Platform::may_join_by_qr(self, group_id, user_id)
     }
 }
 

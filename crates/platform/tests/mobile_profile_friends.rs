@@ -25,21 +25,6 @@ async fn signup_named(app: &axum::Router, name: &str) -> (String, String) {
     signup(app, name).await
 }
 
-async fn login(app: &axum::Router, name: &str) -> String {
-    let (status, body) = call(
-        app,
-        req(
-            "POST",
-            "/api/login",
-            Some(json!({"name": name, "password": "pw"})),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "login {name}: {body}");
-    body["token"].as_str().unwrap().to_string()
-}
-
 /// alice 向 bob 发申请并由 bob 接受，建立双向好友关系。
 async fn be_friends(app: &axum::Router, alice: &str, at: &str, bob: &str, bt: &str) {
     let (status, created) = call(

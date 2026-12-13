@@ -63,8 +63,8 @@ pub(in crate::domain) fn delete(
     user_id: &str,
     platform: &str,
 ) -> Result<usize> {
-    Ok(conn.execute(
+    conn.execute(
         "DELETE FROM devices WHERE user_id = ?1 AND platform = ?2",
         params![user_id, platform],
-    )?)
+    )
 }

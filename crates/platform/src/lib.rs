@@ -106,6 +106,7 @@ pub use crate::domain::devices::{DeviceReg, DeviceRow};
 pub use crate::domain::favorites::{Favorite, FavoriteInput, MAX_FAVORITE_PAGE};
 pub use crate::domain::friends::RequestRow;
 pub use crate::domain::friends::{ChangeRow, FriendRow};
+pub use crate::domain::groups::GroupQrJoinability;
 pub use crate::domain::groups_admin::GroupInvite;
 pub use crate::domain::live::{LiveSession, LiveState};
 pub use crate::domain::media::{

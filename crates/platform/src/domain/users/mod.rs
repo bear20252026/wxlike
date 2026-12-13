@@ -98,7 +98,7 @@ pub struct Profile {
     /// 地区展示字段（默认空串）。
     pub region: String,
     /// 手机号：**仅本人 `/api/me` 与本人 profile 序列化**。公开 profile 与
-    /// 好友列表走 [`super::profile_visibility::ProfileView`]，不投影该字段。
+    /// 好友列表走 `super::profile_visibility::ProfileView`，不投影该字段。
     pub phone: String,
 }
 

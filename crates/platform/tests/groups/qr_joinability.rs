@@ -5,6 +5,7 @@
 //! 修改范围，这里只保证群侧权威判定可被复用。
 
 use super::*;
+use wxlike_platform::GroupMembership;
 
 #[tokio::test]
 async fn qr_joinability_matrix() {

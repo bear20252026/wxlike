@@ -202,7 +202,7 @@ impl Platform {
     /// 群改名（`PUT /api/groups/{id}`）：仅 owner/admin。
     ///
     /// 存在性与成员身份先于角色判定：非成员与"群不存在"统一 404，
-    /// 不向陌生人确认群是否存在；普通成员 403。名称走 [`validate::name`]
+    /// 不向陌生人确认群是否存在；普通成员 403。名称走 `validate::name`
     /// （空白/长度/注入字符与建群同一套风格）；与现名相同 = 幂等成功，
     /// 不写库、不写审计。
     pub fn rename_group(&self, actor: &str, group_id: &str, name: &str) -> Result<GroupInfo> {
@@ -569,7 +569,7 @@ impl Platform {
     /// 回答四件事：群是否存在、是否已解散、可见性（public/private）、
     /// 调用者是否已是成员、入群是否需要审批。`joinable` = 存在且未解散且
     /// 尚非成员——审批开时 `join_by_token` 会落 pending，审批关时直接入群。
-    pub fn group_qr_joinability(
+    pub(crate) fn group_qr_joinability(
         &self,
         group_id: &str,
         user_id: &str,
@@ -602,7 +602,7 @@ impl Platform {
 
     /// 便捷判定：该用户能否凭有效邀请/二维码发起入群（存在、未解散、非成员）。
     /// 审批开关不影响 `joinable`——审批开时走 pending，由管理员批准后成为成员。
-    pub fn may_join_by_qr(&self, group_id: &str, user_id: &str) -> Result<bool> {
+    pub(crate) fn may_join_by_qr(&self, group_id: &str, user_id: &str) -> Result<bool> {
         Ok(self.group_qr_joinability(group_id, user_id)?.joinable)
     }
 }

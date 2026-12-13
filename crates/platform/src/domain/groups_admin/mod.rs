@@ -298,7 +298,7 @@ impl Platform {
             // 重新批准，但用户自行凭 token 入群仍被 join_by_token 拒绝。
             self.add_member_direct(group, user)?;
             update_join_request_status(&self.db().acquire(), group, user, "approved")?;
-            self.audit(actor, "group.join_approve", &user, &group);
+            self.audit(actor, "group.join_approve", user, group);
             Ok(())
         } else {
             // 重复 reject 幂等。
@@ -312,7 +312,7 @@ impl Platform {
                 ));
             }
             update_join_request_status(&self.db().acquire(), group, user, "rejected")?;
-            self.audit(actor, "group.join_reject", &user, &group);
+            self.audit(actor, "group.join_reject", user, group);
             Ok(())
         }
     }
@@ -399,7 +399,7 @@ impl Platform {
     /// 严格校验：群存在、发送者是成员、每个被提及者都是当前群成员（非成员
     /// 直接 422，不静默丢弃）；同一 `(message_id, mentioned_user_id)` 幂等。
     /// 审计只记操作者/被操作群/消息 id，不记消息正文。返回实际新增行数。
-    pub fn record_group_mentions(
+    pub(crate) fn record_group_mentions(
         &self,
         group: &str,
         actor: &str,
@@ -441,7 +441,7 @@ impl Platform {
 
     /// 增量拉取"发给我的 @提及"（`GET /api/groups/{id}/mentions`）。
     /// 仅群成员可拉；`since_ms` 为上次游标（严格大于），`limit` 夹紧到 1..=200。
-    pub fn group_mentions_pull(
+    pub(crate) fn group_mentions_pull(
         &self,
         group: &str,
         actor: &str,

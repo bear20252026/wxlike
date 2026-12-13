@@ -85,9 +85,9 @@ pub(in crate::domain) fn advance_state(
     next: &str,
     ended_at: i64,
 ) -> Result<usize> {
-    Ok(conn.execute(
+    conn.execute(
         "UPDATE call_session SET state = ?1, ended_at = ?2
          WHERE id = ?3 AND state = ?4",
         params![next, ended_at, id, expected],
-    )?)
+    )
 }
