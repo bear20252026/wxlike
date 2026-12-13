@@ -259,57 +259,6 @@ impl Commerce {
         Ok(id)
     }
 
-    /// 领取一个份额；同一用户重试返回第一次的结果。
-    ///
-    /// # Errors
-    /// 非群成员、红包为空/过期或存储失败。
-    pub fn claim_red_packet(&self, user: &str, packet_id: &str) -> Result<RedPacketClaim> {
-        store::validate_id("user", user)?;
-        let packet = {
-            let conn = self.lock();
-            load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?
-        };
-        if !self.is_conversation_member(&packet.conversation_id, user)? {
-            return Err(CommerceError::Forbidden);
-        }
-        let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = load_claim(&tx, packet_id, user)? {
-            return Ok(existing);
-        }
-        let packet = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
-        if packet.status == RedPacketStatus::Expired {
-            return Err(CommerceError::Expired);
-        }
-        if packet.status == RedPacketStatus::Depleted {
-            return Err(CommerceError::Conflict("red packet is empty".into()));
-        }
-        if now >= packet.expires_at {
-            expire_locked(&tx, &packet, now)?;
-            tx.commit()?;
-            return Err(CommerceError::Expired);
-        }
-        let Some((_slot, amount)) = grab_share(&tx, packet_id, user, now)? else {
-            // 空红包的 depleted 标记也要落库，再以业务冲突告终。
-            tx.commit()?;
-            return Err(CommerceError::Conflict("red packet is empty".into()));
-        };
-        tx.execute(
-            "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at)
-             VALUES(?1, ?2, ?3, ?4)",
-            params![packet_id, user, amount, now],
-        )?;
-        self.post_claim(&tx, packet_id, user, amount, packet.total.currency(), now)?;
-        tx.commit()?;
-        Ok(RedPacketClaim {
-            packet_id: packet_id.to_string(),
-            user_id: user.to_string(),
-            amount: Money::from_minor(amount, packet.total.currency()),
-            claimed_at: now,
-        })
-    }
-
     /// 过期未领份额退回发送者。
     ///
     /// # Errors
@@ -411,7 +360,7 @@ impl Commerce {
     ///
     /// 直聊形态但 user 不是双方之一时直接返回 `false`（不回退群端口），避免
     /// 把 `d-` 前缀的会话 id 误当群 id 去查群表而给出错误的"成员"结论。
-    fn is_conversation_member(&self, conversation: &str, user: &str) -> Result<bool> {
+    pub(super) fn is_conversation_member(&self, conversation: &str, user: &str) -> Result<bool> {
         if let Some(direct) = direct_participant(conversation, user) {
             return Ok(direct);
         }
@@ -419,7 +368,7 @@ impl Commerce {
     }
 
     /// 领取入账：escrow → 钱包，随后把最后一次领取标成 depleted 并发事件。
-    fn post_claim(
+    pub(super) fn post_claim(
         &self,
         tx: &rusqlite::Transaction<'_>,
         packet_id: &str,
@@ -517,7 +466,7 @@ fn insert_packet_and_shares(
 }
 
 /// 原子抢占一个空份额：并发撞车时以冲突回滚，份额被抢光时标 depleted。
-fn grab_share(
+pub(super) fn grab_share(
     tx: &Connection,
     packet_id: &str,
     user: &str,
@@ -575,7 +524,7 @@ fn split_shares(total: i64, count: u32, entropy: &dyn crate::Entropy) -> Vec<i64
     shares
 }
 
-fn expire_locked(conn: &Connection, packet: &RedPacket, now: i64) -> Result<()> {
+pub(super) fn expire_locked(conn: &Connection, packet: &RedPacket, now: i64) -> Result<()> {
     let unclaimed: i64 = conn.query_row(
         "SELECT COALESCE(SUM(amount_minor), 0) FROM commerce_redpacket_shares
          WHERE packet_id = ?1 AND claimed_by IS NULL",
@@ -605,7 +554,7 @@ fn expire_locked(conn: &Connection, packet: &RedPacket, now: i64) -> Result<()> 
     Ok(())
 }
 
-fn load(conn: &Connection, id: &str) -> Result<Option<RedPacket>> {
+pub(super) fn load(conn: &Connection, id: &str) -> Result<Option<RedPacket>> {
     let raw = conn
         .query_row(
             "SELECT id, sender_id, conv_id, total_minor, count, currency, status, memo,
@@ -703,7 +652,11 @@ fn direct_participant(conv: &str, user: &str) -> Option<bool> {
     Some(a == user || b == user)
 }
 
-fn load_claim(conn: &Connection, packet_id: &str, user: &str) -> Result<Option<RedPacketClaim>> {
+pub(super) fn load_claim(
+    conn: &Connection,
+    packet_id: &str,
+    user: &str,
+) -> Result<Option<RedPacketClaim>> {
     let raw = conn
         .query_row(
             "SELECT amount_minor, claimed_at FROM commerce_redpacket_claims

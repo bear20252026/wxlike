@@ -53,7 +53,7 @@ pub(super) const MEDIA_UPLOAD_GET: CommandSpec = spec(
 pub(super) const MEDIA_UPLOAD_START: CommandSpec = spec(
     "media.upload.start",
     "开一个上传会话（声明 digest 命中已有对象时秒传完成）",
-    "{purpose: string, name: string, size: number, mime: string, digest?: string}",
+    "{purpose: string, name: string, size: number, mime: string, digest?: string, duration_ms?: number, waveform?: string}",
     Capability::Write,
     false,
     ScopeClass::Media,
@@ -69,6 +69,16 @@ pub(super) const MEDIA_UPLOAD_START: CommandSpec = spec(
     Param::req("size", ParamType::NonNegativeInt, "声明大小（字节）"),
     Param::req("mime", ParamType::Str, "MIME 类型"),
     Param::opt("digest", ParamType::Str, "内容 SHA-256（hex）：填了才有秒传快路径，服务端会核对"),
+    Param::opt(
+        "duration_ms",
+        ParamType::NonNegativeInt,
+        "语音/视频时长（毫秒，可选）：purpose=voice/video 时随 UploadStart 一并提交",
+    ),
+    Param::opt(
+        "waveform",
+        ParamType::Str,
+        "语音波形采样（服务端只存摘要，用于气泡占位宽度；可选）",
+    ),
     ],
 );
 
@@ -134,7 +144,7 @@ pub(super) const MEDIA_UPLOAD_PART: CommandSpec = spec(
 pub(super) const MEDIA_UPLOAD_COMPLETE: CommandSpec = spec(
     "media.upload.complete",
     "确认上传完成（分片传齐后落对象；未完成前对象不可引用）",
-    "{upload_id: string, digest?: string}",
+    "{upload_id: string, digest?: string, duration_ms?: number, waveform?: string}",
     Capability::Write,
     false,
     ScopeClass::Media,
@@ -146,6 +156,16 @@ pub(super) const MEDIA_UPLOAD_COMPLETE: CommandSpec = spec(
             "digest",
             ParamType::Str,
             "期望的内容 SHA-256（hex，可选，服务端核对）",
+        ),
+        Param::opt(
+            "duration_ms",
+            ParamType::NonNegativeInt,
+            "语音/视频时长（毫秒，可选）：与 start 一致时随完成请求复核",
+        ),
+        Param::opt(
+            "waveform",
+            ParamType::Str,
+            "语音波形采样（可选）：与 start 一致时随完成请求复核",
         ),
     ],
 );

@@ -35,10 +35,18 @@ use std::path::{Path, PathBuf};
 use wxlike_cmd::CATALOG;
 
 /// 执行器侧的源文件（本卡只读不改）。历史上分派表在 `execute.rs`，
-/// 现在在 `execute/handlers.rs`——两处都扫，搬家不会把比对扫空。
-const EXECUTOR_SOURCES: [&str; 2] = [
+/// 现在在 `execute/handlers.rs`；`msg.send` 的正文/引用编排又进一步
+/// 抽到了 `execute/handlers/send_body/**`——**全部扫**，搬家不会把比对扫空。
+/// （只扫描、不改动：抽取到哪一层，读取点就必须跟到哪一层，否则
+/// `declared_params_reach_the_handler_or_are_waived` 会把"真读取"误报成"没接线"。）
+const EXECUTOR_SOURCES: [&str; 7] = [
     "crates/client/src/execute.rs",
     "crates/client/src/execute/handlers.rs",
+    "crates/client/src/execute/handlers/send_body/mod.rs",
+    "crates/client/src/execute/handlers/send_body/text.rs",
+    "crates/client/src/execute/handlers/send_body/image.rs",
+    "crates/client/src/execute/handlers/send_body/voice.rs",
+    "crates/client/src/execute/handlers/send_body/quote.rs",
 ];
 
 /// 声明了、但**由确认层而非 handler 消费**的参数。

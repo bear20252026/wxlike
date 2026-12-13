@@ -8,14 +8,14 @@
 
 use std::io::{Seek as _, SeekFrom, Write as _};
 
-use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
+use rusqlite::{params, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
 
-use crate::access::{add_ref_conn, object_by_id_conn, RefSpec};
+use crate::access::object_by_id_conn;
 use crate::db::now_ms;
 use crate::error::{MediaError, Result};
 use crate::ids;
-use crate::model::{category_for, Audience, Purpose, RefType, UploadStatus};
+use crate::model::{Purpose, UploadStatus};
 use crate::store::stream_digest_file;
 use crate::MediaService;
 
@@ -109,12 +109,12 @@ pub struct CompletedUpload {
 }
 
 #[derive(Clone, Debug)]
-struct UploadRow {
-    upload_id: String,
-    owner: String,
-    purpose: Purpose,
-    name: String,
-    mime: String,
+pub(crate) struct UploadRow {
+    pub(crate) upload_id: String,
+    pub(crate) owner: String,
+    pub(crate) purpose: Purpose,
+    pub(crate) name: String,
+    pub(crate) mime: String,
     declared_size: u64,
     declared_digest: String,
     offset: u64,
@@ -557,67 +557,6 @@ impl MediaService {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.finish_upload_locked(row, object_id, size)
-    }
-
-    /// Caller holds [`MediaService::object_lifecycle`]. The guard is what makes
-    /// the blob-existence check and the `deleted -> ready` revival one atomic
-    /// decision with respect to `gc_object`/`restore_file`.
-    fn finish_upload_locked(&self, row: &UploadRow, object_id: &str, size: u64) -> Result<String> {
-        let existing = object_by_id_conn(&self.db.lock(), object_id)?;
-        if existing.as_ref().is_some_and(|object| !object.ready())
-            && self.store.size(object_id)?.is_none()
-        {
-            return Err(MediaError::Gone(
-                "the object bytes are no longer available".into(),
-            ));
-        }
-        let now = now_ms();
-        let file_id = format!("file_{}", row.upload_id);
-        let category = category_for(row.purpose, &row.mime);
-        let mut c = self.db.lock();
-        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO media_object
-                (object_id, owner, size, digest, mime, status, access_epoch, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, 'ready', 0, ?6)
-             ON CONFLICT(object_id) DO UPDATE
-                 SET owner = excluded.owner, size = excluded.size, mime = excluded.mime,
-                     status = 'ready', deleted_at = NULL
-                 WHERE media_object.status = 'deleted'",
-            params![object_id, row.owner, size as i64, object_id, row.mime, now],
-        )?;
-        let audience = Audience::User {
-            id: row.owner.clone(),
-        };
-        let spec = RefSpec {
-            ref_type: RefType::File,
-            ext_id: &file_id,
-            owner: &row.owner,
-            audience: &audience,
-            purpose: row.purpose,
-        };
-        add_ref_conn(&tx, object_id, &spec, now)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO media_file
-                (file_id, object_id, owner, name, folder, category, size, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?7)",
-            params![
-                file_id,
-                object_id,
-                row.owner,
-                row.name,
-                category,
-                size as i64,
-                now
-            ],
-        )?;
-        tx.execute(
-            "UPDATE media_upload SET status = 'completed', object_id = ?1, updated_at = ?2
-             WHERE upload_id = ?3",
-            params![object_id, now, row.upload_id],
-        )?;
-        tx.commit()?;
-        Ok(file_id)
     }
 
     fn completed_upload(&self, row: &UploadRow) -> Result<CompletedUpload> {
