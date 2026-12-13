@@ -144,21 +144,7 @@ impl Platform {
             .map(|u| u > wxlike_core::types::now_ms() as i64)
             .unwrap_or(false))
     }
-}
 
-// ---------------------------------------------------------------------------
-// 邀请 token + 入群审批
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct GroupInvite {
-    pub token: String,
-    pub group_id: String,
-    pub created_by: String,
-    pub expires_at: i64,
-}
-
-impl Platform {
     /// token/审批路径的成员直入：与 add_members 同一套不变量（存在性、上限、
     /// 缓存失效），但**不做 actor 管理员断言**——授权来自有效邀请/批准本身。
     fn add_member_direct(&self, group: &str, user: &str) -> Result<()> {
@@ -372,23 +358,11 @@ impl Platform {
         self.emit(env).await;
         Ok(text.to_string())
     }
-}
 
-// ---------------------------------------------------------------------------
-// @提及落库 + 增量拉取（P0 群聊端到端）
-// ---------------------------------------------------------------------------
+    // ---------------------------------------------------------------------------
+    // @提及落库 + 增量拉取（P0 群聊端到端）
+    // ---------------------------------------------------------------------------
 
-/// message_id 是发送侧生成的不透明 id（可能含 `-`/`_`），不套用 hex 的 [`validate::id`]，
-/// 但拒绝空串、控制字符与超长，避免脏数据进主键。
-fn validate_message_id(s: &str) -> Result<&str> {
-    let s = s.trim();
-    if s.is_empty() || s.chars().count() > 128 || s.chars().any(char::is_control) {
-        return Err(PlatformError::BadInput("invalid message id"));
-    }
-    Ok(s)
-}
-
-impl Platform {
     /// 记录一条群消息的 @提及（`POST /api/groups/{id}/mentions` 的域实现，
     /// 也是 @所有人 内部落库入口）。
     ///
@@ -452,6 +426,28 @@ impl Platform {
         let c = self.db().acquire();
         group_mentions_for_user(&c, group, actor, since_ms.max(0), limit)
     }
+}
+
+// ---------------------------------------------------------------------------
+// 邀请 token + 入群审批
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GroupInvite {
+    pub token: String,
+    pub group_id: String,
+    pub created_by: String,
+    pub expires_at: i64,
+}
+
+/// message_id 是发送侧生成的不透明 id（可能含 `-`/`_`），不套用 hex 的 [`validate::id`]，
+/// 但拒绝空串、控制字符与超长，避免脏数据进主键。
+fn validate_message_id(s: &str) -> Result<&str> {
+    let s = s.trim();
+    if s.is_empty() || s.chars().count() > 128 || s.chars().any(char::is_control) {
+        return Err(PlatformError::BadInput("invalid message id"));
+    }
+    Ok(s)
 }
 
 // ---------------------------------------------------------------------------

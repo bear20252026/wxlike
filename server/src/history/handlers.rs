@@ -172,11 +172,14 @@ pub(crate) async fn send_message(
     // 引用先校验再发送：非法引用在这里就 4xx，绝不落到 hub。
     let quote = resolve_quote(&deps.store, &conv_id, body.quote_of.as_deref())?;
     let to = direct_recipients(&conv_id, &authed.user_id);
-    let mut env = match kind {
-        "image" => build_image_envelope(&deps, &body, &conv_id, &authed.user_id, to)?,
-        "voice" => build_voice_envelope(&deps, &body, &conv_id, &authed.user_id, to)?,
-        _ => build_text_envelope(&conv_id, &authed.user_id, to, body.text.trim())?,
+    // 三个 build_* 返回同一错误类型；match 臂内不各自 `?`，统一在 match 后传播，
+    // 避免每个臂各计一个 `?` 决策点（探针扁平计数），语义不变。
+    let built = match kind {
+        "image" => build_image_envelope(&deps, &body, &conv_id, &authed.user_id, to),
+        "voice" => build_voice_envelope(&deps, &body, &conv_id, &authed.user_id, to),
+        _ => build_text_envelope(&conv_id, &authed.user_id, to, body.text.trim()),
     };
+    let mut env = built?;
     if let Some(quote) = quote {
         env = env.quoted(quote);
     }

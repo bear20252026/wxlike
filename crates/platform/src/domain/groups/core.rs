@@ -489,28 +489,7 @@ impl Platform {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
-}
 
-/// 读 `Idempotency-Key` 头（建群与加人共用）：缺失/空/非法都当没带。
-pub(crate) fn idempotency_key(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-}
-
-/// Group ops are announced inside the group as a `MsgKind::System` envelope.
-pub(crate) fn group_notice(
-    group_id: &str,
-    actor: &str,
-    recipients: &[String],
-    text: &str,
-) -> wxlike_core::Envelope {
-    crate::system_envelope(group_id, actor, recipients.to_vec(), text)
-}
-
-impl Platform {
     /// 群可见性：仅群主。写入 `group_meta`（关系域的群元数据表）。
     ///
     /// `private` 的含义是"不出现在发现 / 搜索里"，不是"成员看不到"——
@@ -605,6 +584,25 @@ impl Platform {
     pub(crate) fn may_join_by_qr(&self, group_id: &str, user_id: &str) -> Result<bool> {
         Ok(self.group_qr_joinability(group_id, user_id)?.joinable)
     }
+}
+
+/// 读 `Idempotency-Key` 头（建群与加人共用）：缺失/空/非法都当没带。
+pub(crate) fn idempotency_key(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// Group ops are announced inside the group as a `MsgKind::System` envelope.
+pub(crate) fn group_notice(
+    group_id: &str,
+    actor: &str,
+    recipients: &[String],
+    text: &str,
+) -> wxlike_core::Envelope {
+    crate::system_envelope(group_id, actor, recipients.to_vec(), text)
 }
 
 /// `group_qr_joinability` 的返回视图：二维码签发/扫码代理据此决定
