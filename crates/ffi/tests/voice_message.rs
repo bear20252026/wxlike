@@ -17,7 +17,7 @@ mod support;
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -198,7 +198,7 @@ fn db_path(tag: &str) -> PathBuf {
     p
 }
 
-fn client(url: &str, db: &PathBuf) -> Arc<WxlikeClient> {
+fn client(url: &str, db: &Path) -> Arc<WxlikeClient> {
     WxlikeClient::new(url.to_string(), db.display().to_string()).expect("create client")
 }
 
