@@ -847,10 +847,7 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
     )
     .await;
     assert_eq!(status, StatusCode::OK, "重试应幂等: {again}");
-    assert_eq!(
-        again["amount"]["minor"], first_amount,
-        "同一用户只能领一次"
-    );
+    assert_eq!(again["amount"]["minor"], first_amount, "同一用户只能领一次");
 
     // alice（发送方/另一方）也可领取剩余份额：单聊红包双方均可领，与群红包
     // 「发送者也是会话成员」的既有语义一致；count=2 恰好两份。
@@ -863,7 +860,11 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "alice 作为另一方应可领取: {alice_claim}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "alice 作为另一方应可领取: {alice_claim}"
+    );
 
     let (status, view) = send(
         &stack.app,
@@ -955,7 +956,11 @@ async fn redpacket_cover_id_is_whitelisted_and_arbitrary_urls_are_rejected() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "无 cover_id 时应正常创建: {created}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "无 cover_id 时应正常创建: {created}"
+    );
     assert_eq!(created["cover_id"], "");
 }
 
@@ -1317,13 +1322,20 @@ async fn transfer_create_same_idempotency_key_replays_and_freezes_once() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "首次 create: {first}");
-    let transfer_id = first["transfer"]["transfer_id"].as_str().unwrap().to_string();
+    let transfer_id = first["transfer"]["transfer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let bal_after_first = stack
         .commerce
         .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
         .expect("balance");
     assert_eq!(bal_after_first.locked(), cny(3_000), "首次创建冻结 3000");
-    assert_eq!(bal_after_first.available(), cny(97_000), "可用 = 100000-3000");
+    assert_eq!(
+        bal_after_first.available(),
+        cny(97_000),
+        "可用 = 100000-3000"
+    );
 
     // 同键同参重放：返回同一 transfer_id，不二次冻结。
     let (status, replay) = send(
@@ -1342,7 +1354,11 @@ async fn transfer_create_same_idempotency_key_replays_and_freezes_once() {
         .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
         .expect("balance");
     assert_eq!(bal_after_replay.locked(), cny(3_000), "重放不得二次冻结");
-    assert_eq!(bal_after_replay.available(), cny(97_000), "重放不得二次扣款");
+    assert_eq!(
+        bal_after_replay.available(),
+        cny(97_000),
+        "重放不得二次扣款"
+    );
 }
 
 #[tokio::test]
@@ -1417,12 +1433,19 @@ async fn transfer_accept_by_non_payee_403_and_keeps_pending() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
-    let transfer_id = created["transfer"]["transfer_id"].as_str().unwrap().to_string();
+    let transfer_id = created["transfer"]["transfer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // 外人（非收款人）accept → 403 FORBIDDEN。
     let (status, body) = send(
         &stack.app,
-        action_request("transfer.accept", Some(&outsider_tok), json!({"transfer_id": transfer_id})),
+        action_request(
+            "transfer.accept",
+            Some(&outsider_tok),
+            json!({"transfer_id": transfer_id}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "非收款人应 403: {body}");
@@ -1431,11 +1454,18 @@ async fn transfer_accept_by_non_payee_403_and_keeps_pending() {
     // 收款人查询：状态仍为 pending，未被外人推进。
     let (status, view) = send(
         &stack.app,
-        action_request("transfer.get", Some(&payee_tok), json!({"transfer_id": transfer_id})),
+        action_request(
+            "transfer.get",
+            Some(&payee_tok),
+            json!({"transfer_id": transfer_id}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{view}");
-    assert_eq!(view["transfer"]["status"], "pending", "外人 accept 不得改变状态");
+    assert_eq!(
+        view["transfer"]["status"], "pending",
+        "外人 accept 不得改变状态"
+    );
 }
 
 #[tokio::test]
@@ -1448,7 +1478,12 @@ async fn redpacket_claim_after_depleted_by_second_member_returns_409() {
         .commerce
         .sandbox_credit(&owner_id, cny(100_000), "fund:dep-owner")
         .expect("fund owner");
-    let group = create_group(&stack.app, &owner_tok, &[member_a_id.clone(), member_b_id.clone()]).await;
+    let group = create_group(
+        &stack.app,
+        &owner_tok,
+        &[member_a_id.clone(), member_b_id.clone()],
+    )
+    .await;
 
     // count=1：唯一一份。
     let (status, created) = send(
@@ -1466,7 +1501,11 @@ async fn redpacket_claim_after_depleted_by_second_member_returns_409() {
     // 成员 A 领走唯一一份。
     let (status, claimed_a) = send(
         &stack.app,
-        action_request("redpacket.claim", Some(&member_a_tok), json!({"packet_id": packet_id})),
+        action_request(
+            "redpacket.claim",
+            Some(&member_a_tok),
+            json!({"packet_id": packet_id}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "A 领取: {claimed_a}");
@@ -1474,7 +1513,11 @@ async fn redpacket_claim_after_depleted_by_second_member_returns_409() {
     // 成员 B（合法群成员）再领 → 409 CONFLICT（已领完），不是 403（成员身份合法）。
     let (status, body) = send(
         &stack.app,
-        action_request("redpacket.claim", Some(&member_b_tok), json!({"packet_id": packet_id})),
+        action_request(
+            "redpacket.claim",
+            Some(&member_b_tok),
+            json!({"packet_id": packet_id}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "领完再领应 409: {body}");
@@ -1483,7 +1526,11 @@ async fn redpacket_claim_after_depleted_by_second_member_returns_409() {
     // 详情状态为 depleted，claims 只有 A 一份。
     let (status, view) = send(
         &stack.app,
-        action_request("redpacket.get", Some(&owner_tok), json!({"packet_id": packet_id})),
+        action_request(
+            "redpacket.get",
+            Some(&owner_tok),
+            json!({"packet_id": packet_id}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{view}");

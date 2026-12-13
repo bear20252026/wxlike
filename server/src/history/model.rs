@@ -130,7 +130,9 @@ pub(crate) fn validate_voice_send(
     if !(VOICE_MIN_MS..=VOICE_MAX_MS).contains(&duration) {
         return Err((
             StatusCode::BAD_REQUEST,
-            format!("VOICE_DURATION_OUT_OF_RANGE: duration_ms 必须在 {VOICE_MIN_MS}..={VOICE_MAX_MS}"),
+            format!(
+                "VOICE_DURATION_OUT_OF_RANGE: duration_ms 必须在 {VOICE_MIN_MS}..={VOICE_MAX_MS}"
+            ),
         ));
     }
     let waveform = waveform.ok_or((
@@ -140,7 +142,10 @@ pub(crate) fn validate_voice_send(
     if waveform.len() != WAVEFORM_BARS {
         return Err((
             StatusCode::BAD_REQUEST,
-            format!("VOICE_WAVEFORM_LENGTH: waveform 必须恰好 {WAVEFORM_BARS} 格，实际 {}", waveform.len()),
+            format!(
+                "VOICE_WAVEFORM_LENGTH: waveform 必须恰好 {WAVEFORM_BARS} 格，实际 {}",
+                waveform.len()
+            ),
         ));
     }
     if let Some(bad) = waveform.iter().find(|b| **b > WAVEFORM_MAX) {

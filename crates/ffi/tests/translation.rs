@@ -64,7 +64,11 @@ fn server_proxy_without_url_is_honest_config_error() {
     let client = FfiTranslationClient::new("server_proxy".to_string(), None).unwrap();
     client.grant_consent(Some(600_000)).unwrap();
     let err = client
-        .translate("hello".to_string(), Some("en".to_string()), "zh".to_string())
+        .translate(
+            "hello".to_string(),
+            Some("en".to_string()),
+            "zh".to_string(),
+        )
         .unwrap_err();
     assert_eq!(code(err), "TRANSLATION_SERVER_PROXY_UNCONFIGURED");
 }
@@ -75,8 +79,6 @@ fn set_server_url_accepts_https() {
     client
         .set_server_url("https://api.example.com".to_string())
         .expect("https url accepted");
-    let err = client
-        .set_server_url("ftp://bad".to_string())
-        .unwrap_err();
+    let err = client.set_server_url("ftp://bad".to_string()).unwrap_err();
     assert_eq!(code(err), "TRANSLATION_INVALID_ARGUMENT");
 }

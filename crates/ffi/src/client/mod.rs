@@ -21,10 +21,10 @@ use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 use crate::cache::Cache;
 use crate::error::{classify, WxlikeError};
 use crate::types::{
-    ChatMessage, ConversationList, ConversationRow, FfiFavoriteResult, FfiForwardResult,
-    FfiFriend, FfiFriendRequest, FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult,
-    FfiMediaUploadSession, FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult,
-    FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiSmsChallenge, FfiUploadPartAck,
+    ChatMessage, ConversationList, ConversationRow, FfiFavoriteResult, FfiForwardResult, FfiFriend,
+    FfiFriendRequest, FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult, FfiMediaUploadSession,
+    FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
+    FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiSmsChallenge, FfiUploadPartAck,
     FfiUploadProgress, FlushReport, LiveInfo, LiveState, MessagePage, OutboxEntry, OutboxState,
     OutboxSummary, SendOutcome, SessionInfo, UnreadState,
 };
@@ -1292,9 +1292,7 @@ impl WxlikeClient {
         let source_conv = source_conv.trim().to_string();
         let source_msg_id = source_msg_id.trim().to_string();
         if source_conv.is_empty() || source_msg_id.is_empty() {
-            return Err(WxlikeError::invalid(
-                "source_conv / source_msg_id 不能为空",
-            ));
+            return Err(WxlikeError::invalid("source_conv / source_msg_id 不能为空"));
         }
         let body = json!({
             "source_conv": source_conv,
@@ -1331,11 +1329,7 @@ impl WxlikeClient {
     /// 服务端在**当前用户可见的全部会话**里检索，不接受 conv 范围参数；
     /// Android「会话内搜索」在拿到结果后按 `ChatMessage.conv_id` 客户端过滤。
     /// 服务端对空 q 返回 422，这里本地先拒。
-    pub fn search_messages(
-        &self,
-        q: String,
-        limit: i64,
-    ) -> Result<Vec<ChatMessage>, WxlikeError> {
+    pub fn search_messages(&self, q: String, limit: i64) -> Result<Vec<ChatMessage>, WxlikeError> {
         let q = q.trim().to_string();
         if q.is_empty() {
             return Err(WxlikeError::invalid("搜索关键词不能为空"));

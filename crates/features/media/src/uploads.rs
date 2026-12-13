@@ -70,9 +70,7 @@ pub fn validate_voice_upload_meta(
         if bars.len() != wxlike_core::msgmeta::limits::WAVEFORM_BARS
             || bars.iter().any(|b| *b > 100)
         {
-            return Err(MediaError::bad(
-                "voice waveform must be 40 bars in 0..=100",
-            ));
+            return Err(MediaError::bad("voice waveform must be 40 bars in 0..=100"));
         }
     }
     Ok(())

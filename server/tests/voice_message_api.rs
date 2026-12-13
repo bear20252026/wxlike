@@ -32,7 +32,12 @@ async fn boot() -> wxlike_server::Stack {
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let response = app.clone().oneshot(request).await.expect("router");
     let status = response.status();
-    let bytes = response.into_body().collect().await.expect("body").to_bytes();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
     let body = if bytes.is_empty() {
         Value::Null
     } else {
@@ -185,7 +190,10 @@ async fn upload_voice_object(
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "start voice upload: {started}");
-    let upload_id = started["upload_id"].as_str().expect("upload_id").to_string();
+    let upload_id = started["upload_id"]
+        .as_str()
+        .expect("upload_id")
+        .to_string();
 
     let chunk = Request::builder()
         .method("PUT")
@@ -235,7 +243,10 @@ async fn upload_file_object(app: &Router, token: &str, bytes: &[u8]) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "start file upload: {started}");
-    let upload_id = started["upload_id"].as_str().expect("upload_id").to_string();
+    let upload_id = started["upload_id"]
+        .as_str()
+        .expect("upload_id")
+        .to_string();
     let chunk = Request::builder()
         .method("PUT")
         .uri(format!("/api/v1/uploads/{upload_id}/chunks?offset=0"))
@@ -314,8 +325,11 @@ async fn voice_send_round_trips_through_history() {
         wf.iter().all(|b| b.as_u64().map_or(false, |n| n <= 100)),
         "每格 0..=100：{wf:?}"
     );
-    assert!(v.get("text").map_or(true, |t| t.as_str().unwrap_or("").is_empty()),
-        "voice 不应带可渲染文本：{v}");
+    assert!(
+        v.get("text")
+            .map_or(true, |t| t.as_str().unwrap_or("").is_empty()),
+        "voice 不应带可渲染文本：{v}"
+    );
 
     // 单条读接口走同一个 message_json。
     let (status, one) = send(
@@ -431,7 +445,11 @@ async fn voice_denies_non_owner_media() {
         }),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "非 owner 媒体必须 403：{body}");
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "非 owner 媒体必须 403：{body}"
+    );
     assert!(
         body["error"]
             .as_str()
@@ -474,7 +492,10 @@ async fn voice_rejects_bad_duration() {
     // 缺失 duration_ms
     let (status, body) = post_send(&app, &ta, &conv, base).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "缺时长：{body}");
-    assert!(body.to_string().contains("VOICE_DURATION_REQUIRED"), "{body}");
+    assert!(
+        body.to_string().contains("VOICE_DURATION_REQUIRED"),
+        "{body}"
+    );
 
     for (key, dur, marker) in [
         ("voice-dur-zero", 0u32, "VOICE_DURATION_OUT_OF_RANGE"),
@@ -496,7 +517,10 @@ async fn voice_rejects_bad_duration() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "dur={dur}：{body}");
         assert!(body.to_string().contains(marker), "{body}");
     }
-    assert!(history(&app, &tb, &conv).await.is_empty(), "非法时长不得落库");
+    assert!(
+        history(&app, &tb, &conv).await.is_empty(),
+        "非法时长不得落库"
+    );
 
     stack.shutdown(std::time::Duration::from_secs(2)).await;
 }
@@ -535,7 +559,10 @@ async fn voice_rejects_bad_waveform() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "缺波形：{body}");
-    assert!(body.to_string().contains("VOICE_WAVEFORM_REQUIRED"), "{body}");
+    assert!(
+        body.to_string().contains("VOICE_WAVEFORM_REQUIRED"),
+        "{body}"
+    );
 
     // 长度 39
     let (status, body) = post_send(
@@ -573,7 +600,10 @@ async fn voice_rejects_bad_waveform() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "取值 101：{body}");
     assert!(body.to_string().contains("VOICE_WAVEFORM_VALUE"), "{body}");
 
-    assert!(history(&app, &tb, &conv).await.is_empty(), "非法波形不得落库");
+    assert!(
+        history(&app, &tb, &conv).await.is_empty(),
+        "非法波形不得落库"
+    );
 
     stack.shutdown(std::time::Duration::from_secs(2)).await;
 }

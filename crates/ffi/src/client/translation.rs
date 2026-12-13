@@ -158,12 +158,11 @@ impl FfiTranslationClient {
 
     /// 切换模式（显式、可读）。未知模式返回 `TRANSLATION_INVALID_ARGUMENT`。
     pub fn set_mode(&self, mode: String) -> Result<(), FfiTranslationError> {
-        let parsed = TranslationMode::parse(&mode).ok_or_else(|| {
-            FfiTranslationError::Translation {
+        let parsed =
+            TranslationMode::parse(&mode).ok_or_else(|| FfiTranslationError::Translation {
                 code: "TRANSLATION_INVALID_ARGUMENT".to_string(),
                 detail: "未知翻译模式，仅支持 local_direct / server_proxy / off".to_string(),
-            }
-        })?;
+            })?;
         self.inner.set_mode(parsed);
         Ok(())
     }

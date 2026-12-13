@@ -59,14 +59,18 @@ impl WxlikeClient {
     ///
     /// `before` 是上一页返回的 `next_cursor`（字符串）；首页传空串。
     /// 服务端请求体 cursor 走 `as_i64`（JSON 数字），这里把字符串转回数字发送。
-    pub fn wallet_statement(&self, before: String, limit: i64) -> Result<FfiStatementPage, WxlikeError> {
+    pub fn wallet_statement(
+        &self,
+        before: String,
+        limit: i64,
+    ) -> Result<FfiStatementPage, WxlikeError> {
         let limit = limit.clamp(1, 100);
         let mut payload = json!({ "limit": limit });
         let before = before.trim();
         if !before.is_empty() {
-            let cursor: i64 = before
-                .parse()
-                .map_err(|_| WxlikeError::invalid(format!("statement cursor 必须是整数，收到 {before:?}")))?;
+            let cursor: i64 = before.parse().map_err(|_| {
+                WxlikeError::invalid(format!("statement cursor 必须是整数，收到 {before:?}"))
+            })?;
             payload["cursor"] = json!(cursor);
         }
         let reply = self.commerce_action("statement.page", &payload)?;
@@ -115,9 +119,9 @@ impl WxlikeClient {
             "memo": note,
         });
         let reply = self.commerce_action("transfer.prepare", &payload)?;
-        let draft = reply.get("draft").ok_or_else(|| {
-            WxlikeError::unexpected("transfer.prepare 回包缺少 draft 字段")
-        })?;
+        let draft = reply
+            .get("draft")
+            .ok_or_else(|| WxlikeError::unexpected("transfer.prepare 回包缺少 draft 字段"))?;
         Ok(FfiTransferDraft {
             sender_id: str_field(draft, "sender_id"),
             payee_id: str_field(draft, "payee_id"),
@@ -310,7 +314,10 @@ fn money_minor(v: &Value) -> String {
 }
 
 fn str_field(v: &Value, key: &str) -> String {
-    v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// 构造服务端最小单位金额对象（**绝不发裸字符串**，避免被按元解析差百倍）。
@@ -414,7 +421,8 @@ mod tests {
 
     #[test]
     fn transport_failure_stays_network_for_retry() {
-        let err = commerce_error("POST /api/v1/commerce/actions/transfer.create: Connection refused");
+        let err =
+            commerce_error("POST /api/v1/commerce/actions/transfer.create: Connection refused");
         assert!(matches!(err, WxlikeError::Network { .. }), "{err:?}");
         assert!(err.retryable());
     }
@@ -492,7 +500,9 @@ mod tests {
         assert_eq!(detail.claims[1].amount_cents, "2000");
 
         // 缺 claims 时为空列表，不报错。
-        let no_claims = red_packet_detail_from(&json!({"packet_id": "r10", "total": {"minor": "1", "currency": "CNY"}, "count": 1, "status": "open"}));
+        let no_claims = red_packet_detail_from(
+            &json!({"packet_id": "r10", "total": {"minor": "1", "currency": "CNY"}, "count": 1, "status": "open"}),
+        );
         assert!(no_claims.claims.is_empty());
         assert_eq!(no_claims.packet.packet_id, "r10");
     }

@@ -54,7 +54,9 @@ impl FakeServer {
                     break;
                 }
                 let Ok(mut stream) = stream else { continue };
-                let Ok(hit) = read_request(&mut stream) else { continue };
+                let Ok(hit) = read_request(&mut stream) else {
+                    continue;
+                };
                 th.lock().expect("lock").push(hit.clone());
                 let (status, body) = respond(&hit);
                 let _ = write_response(&mut stream, status, &body);
@@ -179,13 +181,19 @@ fn respond(hit: &Hit) -> (u16, String) {
                 "next_before_seq": null
             }))
         }
-        _ => (404, json!({ "error": format!("no route {path}") }).to_string()),
+        _ => (
+            404,
+            json!({ "error": format!("no route {path}") }).to_string(),
+        ),
     }
 }
 
 fn db_path(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
-    p.push(format!("wxlike-ffi-voice-{}-{tag}.sqlite", std::process::id()));
+    p.push(format!(
+        "wxlike-ffi-voice-{}-{tag}.sqlite",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&p);
     p
 }
@@ -249,9 +257,15 @@ fn send_voice_rejects_invalid_arguments_before_network() {
             .send_voice("c".into(), "m".into(), 1000, w, "k".into())
             .is_err());
     }
-    assert!(c.send_voice(String::new(), "m".into(), 1000, valid_wave(), "k".into()).is_err());
-    assert!(c.send_voice("c".into(), String::new(), 1000, valid_wave(), "k".into()).is_err());
-    assert!(c.send_voice("c".into(), "m".into(), 1000, valid_wave(), String::new()).is_err());
+    assert!(c
+        .send_voice(String::new(), "m".into(), 1000, valid_wave(), "k".into())
+        .is_err());
+    assert!(c
+        .send_voice("c".into(), String::new(), 1000, valid_wave(), "k".into())
+        .is_err());
+    assert!(c
+        .send_voice("c".into(), "m".into(), 1000, valid_wave(), String::new())
+        .is_err());
 
     assert_eq!(server.send_count(), 0, "本地校验失败不得发请求");
 }
@@ -312,12 +326,7 @@ fn media_upload_complete_voice_passes_meta() {
     let c = client(&fake.url(), &db);
 
     let result = c
-        .media_upload_complete_voice(
-            "up-voice-1".into(),
-            "digest-abc".into(),
-            4000,
-            valid_wave(),
-        )
+        .media_upload_complete_voice("up-voice-1".into(), "digest-abc".into(), 4000, valid_wave())
         .expect("complete_voice");
     assert_eq!(result.media_id, "media-voice-2");
 
@@ -335,10 +344,24 @@ fn media_upload_voice_rejects_bad_meta_before_http() {
     let c = client(&fake.url(), &db);
 
     assert!(c
-        .media_upload_begin_voice("v.m4a".into(), 10, "audio/mp4".into(), "".into(), 0, valid_wave())
+        .media_upload_begin_voice(
+            "v.m4a".into(),
+            10,
+            "audio/mp4".into(),
+            "".into(),
+            0,
+            valid_wave()
+        )
         .is_err());
     assert!(c
-        .media_upload_begin_voice("v.m4a".into(), 10, "audio/mp4".into(), "".into(), 1000, vec![0; 39])
+        .media_upload_begin_voice(
+            "v.m4a".into(),
+            10,
+            "audio/mp4".into(),
+            "".into(),
+            1000,
+            vec![0; 39]
+        )
         .is_err());
     assert!(c
         .media_upload_complete_voice("up-x".into(), "".into(), 60_001, valid_wave())

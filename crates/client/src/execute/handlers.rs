@@ -611,7 +611,9 @@ pub(super) fn build_send_body(params: &Value) -> Result<Value, String> {
             let duration = params
                 .get("duration_ms")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "VOICE_DURATION_REQUIRED: kind=voice 必须带 duration_ms".to_string())?;
+                .ok_or_else(|| {
+                    "VOICE_DURATION_REQUIRED: kind=voice 必须带 duration_ms".to_string()
+                })?;
             if !(1..=60_000).contains(&duration) {
                 return Err(format!(
                     "VOICE_DURATION_OUT_OF_RANGE: duration_ms 必须在 1..=60000，实际 {duration}"
@@ -620,7 +622,10 @@ pub(super) fn build_send_body(params: &Value) -> Result<Value, String> {
             let waveform = params
                 .get("waveform")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "VOICE_WAVEFORM_REQUIRED: kind=voice 必须带 waveform（40 格 0..100）".to_string())?;
+                .ok_or_else(|| {
+                    "VOICE_WAVEFORM_REQUIRED: kind=voice 必须带 waveform（40 格 0..100）"
+                        .to_string()
+                })?;
             if waveform.len() != 40 {
                 return Err(format!(
                     "VOICE_WAVEFORM_LENGTH: waveform 必须恰好 40 格，实际 {}",
@@ -810,7 +815,10 @@ mod voice_send_body_tests {
                 "waveform": waveform(40, 1),
             }))
             .unwrap_err();
-            assert!(err.contains("VOICE_DURATION_OUT_OF_RANGE"), "bad={bad}: {err}");
+            assert!(
+                err.contains("VOICE_DURATION_OUT_OF_RANGE"),
+                "bad={bad}: {err}"
+            );
         }
     }
 
@@ -834,7 +842,10 @@ mod voice_send_body_tests {
             "waveform": waveform(40, 101),
         }))
         .unwrap_err();
-        assert!(out_of_range.contains("VOICE_WAVEFORM_VALUE"), "{out_of_range}");
+        assert!(
+            out_of_range.contains("VOICE_WAVEFORM_VALUE"),
+            "{out_of_range}"
+        );
     }
 
     #[test]

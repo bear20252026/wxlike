@@ -38,18 +38,18 @@ mod error;
 mod types;
 
 pub use cache::Cache;
-pub use client::{direct_conv_id, WxlikeClient};
 pub use client::translation::{
     translation_default_mode, FfiConsentStatus, FfiTranslationClient, FfiTranslationError,
     FfiTranslationResult,
 };
+pub use client::{direct_conv_id, WxlikeClient};
 pub use core_handle::{CoreHandle, EventSink};
 pub use error::{classify, WxlikeError};
 pub use types::{
-    ChatMessage, ConversationList, ConversationRow, FfiFavoriteResult, FfiForwardResult,
-    FfiFriend, FfiFriendRequest, FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult,
-    FfiMediaUploadSession, FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult,
-    FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiRedPacket, FfiRedPacketClaim,
+    ChatMessage, ConversationList, ConversationRow, FfiFavoriteResult, FfiForwardResult, FfiFriend,
+    FfiFriendRequest, FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult, FfiMediaUploadSession,
+    FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
+    FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiRedPacket, FfiRedPacketClaim,
     FfiRedPacketClaimView, FfiRedPacketDetail, FfiSmsChallenge, FfiStatementEntry,
     FfiStatementPage, FfiTransfer, FfiTransferDraft, FfiUploadPartAck, FfiUploadProgress,
     FfiWalletBalance, FlushReport, LiveInfo, LiveState, MessagePage, OutboxEntry, OutboxState,
