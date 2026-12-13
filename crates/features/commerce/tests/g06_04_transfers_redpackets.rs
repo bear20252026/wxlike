@@ -285,8 +285,7 @@ fn red_packet_claims_are_idempotent_and_split_the_total() {
 
 #[test]
 fn red_packet_sender_cannot_claim_own_packet_server_side_on_file_db() {
-    // 真实文件 SQLite 路径（FileHarness，非内存 mock、不 mock 规则）：
-    // 发送方自领必须被服务端领域错误拒绝，且零副作用；正常成员仍可领取。
+    // 真实文件 SQLite 路径（FileHarness，不 mock 规则）：发送方自领被拒且零副作用。
     let h = FileHarness::new("sender-self-claim");
     credit(&h.commerce, "alice", 10_000, "fund:alice:10000");
     h.membership.add("group-sender", "alice");
