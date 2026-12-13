@@ -4,6 +4,18 @@
 
 use super::*;
 
+/// 仅当字符串 trim 后非空时，把它作为 JSON 字符串字段写入 body；空串/纯空白跳过。
+/// 集中各登录/扫码方法里重复的 `if !x.trim().is_empty() { body["k"] = ... }`，
+/// 避免每个可选字段都在方法体内贡献一个分支计数。
+fn put_optional_str(body: &mut Value, key: &str, value: &str) {
+    if let Some(obj) = body.as_object_mut() {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            obj.insert(key.to_string(), json!(trimmed));
+        }
+    }
+}
+
 #[uniffi::export]
 impl WxlikeClient {
     /// 验证 token、确认"我是谁"、开始补发离线期间攒下的消息。
@@ -126,12 +138,8 @@ impl WxlikeClient {
             ));
         }
         let mut body = json!({ "phone": phone, "purpose": purpose });
-        if !device_id.trim().is_empty() {
-            body["device_id"] = json!(device_id.trim());
-        }
-        if !default_cc.trim().is_empty() {
-            body["default_cc"] = json!(default_cc.trim());
-        }
+        put_optional_str(&mut body, "device_id", &device_id);
+        put_optional_str(&mut body, "default_cc", &default_cc);
         let reply = self
             .http()
             .expect_json("POST", IDENTITY_CHALLENGE_PATH, Some(&body))
@@ -166,9 +174,7 @@ impl WxlikeClient {
                 .map_err(|e| WxlikeError::invalid(format!("consents_json 不是合法 JSON: {e}")))?;
             body["consents"] = consents;
         }
-        if !idempotency_key.trim().is_empty() {
-            body["idempotency_key"] = json!(idempotency_key.trim());
-        }
+        put_optional_str(&mut body, "idempotency_key", &idempotency_key);
         let reply = self
             .http()
             .expect_json("POST", IDENTITY_VERIFY_PATH, Some(&body))
@@ -224,15 +230,9 @@ impl WxlikeClient {
             purpose.trim().to_string()
         };
         let mut body = json!({ "challenge_id": challenge_id, "purpose": purpose });
-        if !phone.trim().is_empty() {
-            body["phone"] = json!(phone.trim());
-        }
-        if !device_id.trim().is_empty() {
-            body["device_id"] = json!(device_id.trim());
-        }
-        if !default_cc.trim().is_empty() {
-            body["default_cc"] = json!(default_cc.trim());
-        }
+        put_optional_str(&mut body, "phone", &phone);
+        put_optional_str(&mut body, "device_id", &device_id);
+        put_optional_str(&mut body, "default_cc", &default_cc);
         let reply = self
             .http()
             .expect_json("POST", IDENTITY_RESEND_PATH, Some(&body))
@@ -260,15 +260,9 @@ impl WxlikeClient {
         let device_id = device_id.trim();
         let platform = platform.trim();
         let label = label.trim();
-        if !device_id.is_empty() {
-            body["device_id"] = json!(device_id);
-        }
-        if !platform.is_empty() {
-            body["platform"] = json!(platform);
-        }
-        if !label.is_empty() {
-            body["label"] = json!(label);
-        }
+        put_optional_str(&mut body, "device_id", device_id);
+        put_optional_str(&mut body, "platform", platform);
+        put_optional_str(&mut body, "label", label);
         let reply = self
             .http()
             .expect_json("POST", QR_LOGIN_CREATE_PATH, Some(&body))
@@ -344,10 +338,7 @@ impl WxlikeClient {
             "device_id": device_id.trim(),
             "platform": platform.trim(),
         });
-        let label = label.trim();
-        if !label.is_empty() {
-            body["label"] = json!(label);
-        }
+        put_optional_str(&mut body, "label", &label);
         let path = format!("{QR_LOGIN_PREFIX}/{id}/bind");
         let reply = self
             .http()
@@ -466,18 +457,9 @@ impl WxlikeClient {
             ));
         }
         let mut body = json!({ "verifier": verifier.trim() });
-        let device_id = device_id.trim();
-        let platform = platform.trim();
-        let user_agent = user_agent.trim();
-        if !device_id.is_empty() {
-            body["device_id"] = json!(device_id);
-        }
-        if !platform.is_empty() {
-            body["platform"] = json!(platform);
-        }
-        if !user_agent.is_empty() {
-            body["user_agent"] = json!(user_agent);
-        }
+        put_optional_str(&mut body, "device_id", &device_id);
+        put_optional_str(&mut body, "platform", &platform);
+        put_optional_str(&mut body, "user_agent", &user_agent);
         let path = format!("{QR_LOGIN_PREFIX}/{id}/exchange");
         let reply = self
             .http()

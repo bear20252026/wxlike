@@ -77,16 +77,7 @@ impl Cache {
 
     fn upsert(&self, m: &ChatMessage) -> rusqlite::Result<usize> {
         self.c().execute(
-            "INSERT INTO messages(conv_id, msg_id, seq, sender, kind, text, media_id, sent_at_ms, withdrawn)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(conv_id, msg_id) DO UPDATE SET
-               seq = excluded.seq,
-               sender = excluded.sender,
-               kind = excluded.kind,
-               text = excluded.text,
-               media_id = excluded.media_id,
-               sent_at_ms = excluded.sent_at_ms,
-               withdrawn = excluded.withdrawn",
+            "INSERT INTO messages(conv_id, msg_id, seq, sender, kind, text, media_id, sent_at_ms, withdrawn) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(conv_id, msg_id) DO UPDATE SET seq = excluded.seq, sender = excluded.sender, kind = excluded.kind, text = excluded.text, media_id = excluded.media_id, sent_at_ms = excluded.sent_at_ms, withdrawn = excluded.withdrawn",
             params![
                 m.conv,
                 m.msg_id,
@@ -138,9 +129,7 @@ impl Cache {
     ) -> rusqlite::Result<Vec<ChatMessage>> {
         let c = self.c();
         let mut stmt = c.prepare(
-            "SELECT conv_id, msg_id, seq, sender, kind, text, media_id, sent_at_ms, withdrawn
-             FROM messages WHERE conv_id = ?1 AND seq < ?2
-             ORDER BY seq DESC LIMIT ?3",
+            "SELECT conv_id, msg_id, seq, sender, kind, text, media_id, sent_at_ms, withdrawn FROM messages WHERE conv_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
         )?;
         let limit = limit.clamp(1, 200);
         let rows = stmt.query_map(params![conv, before_seq, limit], |r| {
@@ -180,12 +169,7 @@ impl Cache {
         let now = wxlike_core::types::now_ms() as i64;
         for row in rows {
             c.execute(
-                "INSERT INTO conversations(conv_id, kind, title, members, unread, updated_at_ms)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(conv_id) DO UPDATE SET
-                   kind = excluded.kind, title = excluded.title,
-                   members = excluded.members, unread = excluded.unread,
-                   updated_at_ms = excluded.updated_at_ms",
+                "INSERT INTO conversations(conv_id, kind, title, members, unread, updated_at_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(conv_id) DO UPDATE SET kind = excluded.kind, title = excluded.title, members = excluded.members, unread = excluded.unread, updated_at_ms = excluded.updated_at_ms",
                 params![row.conv, row.kind, row.title, row.members, row.unread, now],
             )?;
         }
@@ -195,8 +179,7 @@ impl Cache {
     pub fn conversations(&self, my_id: &str) -> rusqlite::Result<Vec<ConversationRow>> {
         let c = self.c();
         let mut stmt = c.prepare(
-            "SELECT conv_id, kind, title, members, unread FROM conversations
-             ORDER BY updated_at_ms DESC",
+            "SELECT conv_id, kind, title, members, unread FROM conversations ORDER BY updated_at_ms DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(ConversationRow {
@@ -218,8 +201,7 @@ impl Cache {
 
     pub fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.c().execute(
-            "INSERT INTO meta(key, value) VALUES(?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
         Ok(())

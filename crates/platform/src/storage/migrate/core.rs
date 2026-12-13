@@ -222,21 +222,7 @@ fn migrate_governance_columns(c: &Connection) -> Result<()> {
 fn rebuild_idem_table(c: &Connection, table: &str, index: &str) -> Result<()> {
     if !has_column(c, table, "state")? {
         c.execute_batch(&format!(
-            "CREATE TABLE {table}_new (
-                user_id        TEXT NOT NULL,
-                key            TEXT NOT NULL,
-                request_hash   TEXT NOT NULL,
-                response       TEXT,
-                state          TEXT NOT NULL DEFAULT 'done',
-                lease_until_ms INTEGER NOT NULL DEFAULT 0,
-                created_at     INTEGER NOT NULL,
-                PRIMARY KEY (user_id, key)
-            );
-            INSERT INTO {table}_new(user_id, key, request_hash, response, state, lease_until_ms, created_at)
-                SELECT user_id, key, request_hash, response, 'done', 0, created_at
-                FROM {table};
-            DROP TABLE {table};
-            ALTER TABLE {table}_new RENAME TO {table};",
+            "CREATE TABLE {table}_new ( user_id TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, response TEXT, state TEXT NOT NULL DEFAULT 'done', lease_until_ms INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, key) ); INSERT INTO {table}_new(user_id, key, request_hash, response, state, lease_until_ms, created_at) SELECT user_id, key, request_hash, response, 'done', 0, created_at FROM {table}; DROP TABLE {table}; ALTER TABLE {table}_new RENAME TO {table};",
         ))?;
     }
     c.execute_batch(&format!(
@@ -265,18 +251,7 @@ fn migrate_wallet_idem_state(c: &Connection) -> Result<()> {
 fn migrate_generic_idempotency_user_hash(c: &Connection) -> Result<()> {
     if !has_column(c, "idempotency", "user_id")? {
         c.execute_batch(
-            "CREATE TABLE idempotency_new (
-                user_id      TEXT NOT NULL DEFAULT '',
-                key          TEXT NOT NULL,
-                request_hash TEXT NOT NULL DEFAULT '',
-                response     TEXT NOT NULL,
-                created_at   INTEGER NOT NULL,
-                PRIMARY KEY (user_id, key)
-            );
-            INSERT INTO idempotency_new(user_id, key, request_hash, response, created_at)
-                SELECT '', key, '', response, created_at FROM idempotency;
-            DROP TABLE idempotency;
-            ALTER TABLE idempotency_new RENAME TO idempotency;",
+            "CREATE TABLE idempotency_new ( user_id TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, request_hash TEXT NOT NULL DEFAULT '', response TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, key) ); INSERT INTO idempotency_new(user_id, key, request_hash, response, created_at) SELECT '', key, '', response, created_at FROM idempotency; DROP TABLE idempotency; ALTER TABLE idempotency_new RENAME TO idempotency;",
         )?;
     }
     Ok(())
@@ -683,8 +658,7 @@ mod tests {
             }
             let armed: i64 = c
                 .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master
-                     WHERE type = 'table' AND name = 'schema_migrations'",
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
                     [],
                     |r| r.get(0),
                 )
@@ -737,8 +711,7 @@ mod tests {
         // 失败前建的表、以及版本台账本身，都必须一起回滚
         let left: i64 = c
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master
-                 WHERE type = 'table' AND name IN ('m01_probe', 'schema_migrations')",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('m01_probe', 'schema_migrations')",
                 [],
                 |r| r.get(0),
             )

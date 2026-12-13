@@ -24,8 +24,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     init_entitlement_tables(conn)?;
     init_order_tables(conn)?;
     conn.execute(
-        "INSERT INTO commerce_meta(key, value) VALUES('schema_version', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        "INSERT INTO commerce_meta(key, value) VALUES('schema_version', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![SCHEMA_VERSION.to_string()],
     )?;
     Ok(())

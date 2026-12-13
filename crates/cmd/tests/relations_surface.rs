@@ -351,7 +351,10 @@ fn friend_command_arguments_are_validated_before_anything_is_sent() {
     // 执行器必须在真正发请求前守住"恰好一个目标"，且守卫位于 HTTP 调用之前。
     let handlers = workspace_file("crates/client/src/execute/handlers.rs");
     let seg = handler_segment(&handlers, "friend.request.create");
-    assert!(seg.contains("target_count != 1"), "执行器缺恰好一个目标的守卫");
+    assert!(
+        seg.contains("target_count != 1"),
+        "执行器缺恰好一个目标的守卫"
+    );
     assert!(seg.contains("expect_json"), "守卫通过后才发请求");
 }
 
@@ -607,11 +610,7 @@ fn friend_params_are_the_declared_types() {
     assert_eq!(to.ty, ParamType::Str);
     assert!(!to.required, "to_user_id 三选一，catalog 层可选");
     for name in ["to_handle", "to_phone"] {
-        let alt = spec
-            .args
-            .iter()
-            .find(|p| p.name == name)
-            .expect("声明了");
+        let alt = spec.args.iter().find(|p| p.name == name).expect("声明了");
         assert_eq!(alt.ty, ParamType::Str);
         assert!(!alt.required, "{name} 三选一，catalog 层可选");
     }

@@ -253,8 +253,7 @@ fn load_with<E: QrExec + ?Sized>(exec: &E, id: &str, now: i64) -> Result<QrRow> 
         )
     {
         exec.exec(
-            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN \
-             ('pending','scanned','approved')",
+            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
             &[QrParam::Text(id.to_string())],
         )?;
         return Err(IdError::Expired);
@@ -290,8 +289,7 @@ pub fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> R
     let secret = random_hex(CHALLENGE_BYTES);
     let expires_at = now.saturating_add(ttl);
     exec.exec(
-        "INSERT INTO identity_qr(id, secret_hash, state, created_at, expires_at) \
-         VALUES(?1, ?2, 'pending', ?3, ?4)",
+        "INSERT INTO identity_qr(id, secret_hash, state, created_at, expires_at) VALUES(?1, ?2, 'pending', ?3, ?4)",
         &[
             QrParam::Text(id.clone()),
             QrParam::Text(digest(&secret)),
@@ -329,8 +327,7 @@ pub fn bind_with<E: QrExec + ?Sized>(
     }
     let label = crate::check_label(label, "label")?;
     let n = exec.exec(
-        "UPDATE identity_qr SET pkce_hash = ?2, device_id = ?3, platform = ?4, label = ?5, \
-         ip_hint = ?6 WHERE id = ?1 AND state = 'pending' AND pkce_hash = ''",
+        "UPDATE identity_qr SET pkce_hash = ?2, device_id = ?3, platform = ?4, label = ?5, ip_hint = ?6 WHERE id = ?1 AND state = 'pending' AND pkce_hash = ''",
         &[
             QrParam::Text(id.to_string()),
             QrParam::Text(digest(verifier)),
@@ -462,8 +459,7 @@ pub fn bind_with_secret_with<E: QrExec + ?Sized>(
         )
     {
         let _ = exec.exec(
-            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN \
-             ('pending','scanned','approved')",
+            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
             &[QrParam::Text(id.to_string())],
         );
         return Err(QrBindError::Expired);
@@ -490,8 +486,7 @@ pub fn bind_with_secret_with<E: QrExec + ?Sized>(
     let label = crate::check_label(label, "label").map_err(|_| QrBindError::BadInput("label"))?;
     let n = exec
         .exec(
-            "UPDATE identity_qr SET pkce_hash = ?2, device_id = ?3, platform = ?4, label = ?5, \
-             ip_hint = ?6 WHERE id = ?1 AND state = 'pending' AND pkce_hash = ''",
+            "UPDATE identity_qr SET pkce_hash = ?2, device_id = ?3, platform = ?4, label = ?5, ip_hint = ?6 WHERE id = ?1 AND state = 'pending' AND pkce_hash = ''",
             &[
                 QrParam::Text(id.to_string()),
                 QrParam::Text(digest(verifier)),
@@ -537,8 +532,7 @@ pub fn scan_with<E: QrExec + ?Sized>(
         return Err(IdError::Conflict("challenge not scannable"));
     }
     let n = exec.exec(
-        "UPDATE identity_qr SET state = 'scanned', scanned_by = ?2, scanned_at = ?3 \
-         WHERE id = ?1 AND state = 'pending'",
+        "UPDATE identity_qr SET state = 'scanned', scanned_by = ?2, scanned_at = ?3 WHERE id = ?1 AND state = 'pending'",
         &[
             QrParam::Text(row.id.clone()),
             QrParam::Text(scanner_user.to_string()),
@@ -591,8 +585,7 @@ fn decide_with<E: QrExec + ?Sized>(
         return Err(IdError::Forbidden("not the scanning account"));
     }
     let n = exec.exec(
-        "UPDATE identity_qr SET state = ?3, decided_at = ?4 \
-         WHERE id = ?1 AND state = 'scanned' AND scanned_by = ?2",
+        "UPDATE identity_qr SET state = ?3, decided_at = ?4 WHERE id = ?1 AND state = 'scanned' AND scanned_by = ?2",
         &[
             QrParam::Text(id.to_string()),
             QrParam::Text(scanner_user.to_string()),
@@ -687,8 +680,7 @@ pub fn exchange_with<E: QrExec + ?Sized>(
         return Err(IdError::Conflict("challenge not approved"));
     }
     let n = exec.exec(
-        "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 \
-         WHERE id = ?1 AND state = 'approved'",
+        "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 WHERE id = ?1 AND state = 'approved'",
         &[QrParam::Text(id.to_string()), QrParam::Int(now)],
     )?;
     if n != 1 {
@@ -733,9 +725,7 @@ pub fn refresh_with<E: QrExec + ?Sized>(
     let secret = random_hex(CHALLENGE_BYTES);
     let expires_at = now.saturating_add(QR_TTL_MS);
     exec.exec(
-        "INSERT INTO identity_qr(id, secret_hash, state, pkce_hash, device_id, platform, label, \
-         ip_hint, created_at, expires_at) \
-         VALUES(?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO identity_qr(id, secret_hash, state, pkce_hash, device_id, platform, label, ip_hint, created_at, expires_at) VALUES(?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         &[
             QrParam::Text(id.clone()),
             QrParam::Text(digest(&secret)),
@@ -923,8 +913,7 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
     if row.expires_at <= now {
         // 惰性把仍在活动态的票标过期；已消费/已拒绝不动。
         let _ = exec.exec(
-            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN \
-             ('pending','scanned','approved')",
+            "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
             &[QrParam::Text(id.to_string())],
         );
         return Err(QrExchangeConsumeError::Expired);
@@ -939,8 +928,7 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
     // 原子抢占：只有 approved 且未消费的行能被更新（数据库条件更新，不靠内存）。
     let n = exec
         .exec(
-            "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 \
-             WHERE id = ?1 AND state = 'approved' AND consumed_at IS NULL",
+            "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 WHERE id = ?1 AND state = 'approved' AND consumed_at IS NULL",
             &[QrParam::Text(id.to_string()), QrParam::Int(now)],
         )
         .map_err(QrExchangeConsumeError::from)?;
