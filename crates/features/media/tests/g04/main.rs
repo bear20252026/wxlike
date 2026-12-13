@@ -96,6 +96,8 @@ fn upload(
                 size: bytes.len() as u64,
                 mime: mime.into(),
                 digest: ids::sha256_hex(bytes),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();

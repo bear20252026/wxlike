@@ -181,6 +181,8 @@ async fn http_directed_share_requires_the_audience() {
                 size: 8,
                 mime: "text/plain".into(),
                 digest: ids::sha256_hex(b"directed"),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();
@@ -230,6 +232,8 @@ async fn http_denies_foreign_and_forged_objects() {
                 size: 1,
                 mime: "text/plain".into(),
                 digest: ids::sha256_hex(b"a"),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();
@@ -278,6 +282,8 @@ async fn http_file_center_and_platform_contracts() {
                 size: 3,
                 mime: "text/plain".into(),
                 digest: ids::sha256_hex(b"doc"),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();
@@ -363,6 +369,8 @@ async fn http_backup_plan_and_rollback_contract() {
                 size: payload.len() as u64,
                 mime: "text/plain".into(),
                 digest: ids::sha256_hex(payload),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();
@@ -462,6 +470,8 @@ async fn http_backup_plan_and_rollback_contract() {
                 size: package.len() as u64,
                 mime: "application/octet-stream".into(),
                 digest: ids::sha256_hex(&package),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();
