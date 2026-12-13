@@ -44,7 +44,7 @@ import com.wxlike.mobile.ui.v2.components.WxIcons
 import kotlinx.coroutines.delay
 
 /**
- * 语音录音覆盖层（独立 feature 文件，D7；不进 PagesA 合集）：按住录音、上滑取消、松开发送；
+ * 语音录音覆盖层（独立 feature 文件，D7；不进聊天页合集文件）：按住录音、上滑取消、松开发送；
  * 最短 1s、60s 自动停。状态与动作全部在 [VoiceRecordStateHolder]，本 Composable 只渲染/转发事件。
  *
  * 安全/中断分支：

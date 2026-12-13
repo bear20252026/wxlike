@@ -8,7 +8,7 @@ import com.wxlike.mobile.data.CoreRepository
 
 /**
  * 录音弹层的页面级控制器（架构 D7）：把“是否展示录音覆盖层 + 只读/无仓库/无会话守卫”
- * 从 PagesA.kt 收进 voice feature 包，PagesA 只保留一行回调与一行挂载（最小接线，R5）。
+ * 从旧聊天合集收进 voice feature 包，聊天页只保留一行回调与一行挂载（最小接线，R5）。
  *
  * 不持有任何 FFI 类型（D6）；守卫失败经 [onBlocked] 回调交回页面弹 toast，
  * 控制器自身不做假成功、不绕过只读限制。
@@ -35,7 +35,7 @@ class VoiceRecorderController {
     }
 }
 
-/** 挂载录音覆盖层；conv 为空时不渲染（与原 PagesA 守卫一致）。 */
+/** 挂载录音覆盖层；conv 为空时不渲染（与原聊天页守卫一致）。 */
 @Composable
 fun VoiceRecorderHost(
     controller: VoiceRecorderController,

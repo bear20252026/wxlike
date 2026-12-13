@@ -13,7 +13,7 @@
 - 44 个路由页面全部处理并在 `IntegrationMatrix.kt` 落表：**REAL 5 · PARTIAL 4 · BLOCKED 35**；另列 3 个二维码交接入口子项，矩阵共 **47 条**（BLOCKED 合计 38 条 = 35 页面 + 3 入口子项）。
 - 能接真实后端的页面（会话/聊天/通讯录/好友资料/新的朋友）走 `CoreRepository` → `WxlikeCore` 的 45 个类型化 FFI 方法，具备加载/空/错误三态，错误透出真实 message，**无假成功**。
 - 接不了的域统一渲染诚实阻塞组件 `WxBlockedScreen`（写明缺失层，写操作入口只提示原因、不写状态、不 toast 成功）。
-- 旧 `PagesD.kt` 自述状态表（原 REAL/PARTIAL/DEMO 混报）已重写为 `IntegrationMatrix`（REAL/PARTIAL/BLOCKED + `文件:行号` 证据），并由设置页「版本与接入状态」Sheet 打开（`PagesD.kt:1087`）。
+- 旧 `旧D合集.kt` 自述状态表（原 REAL/PARTIAL/DEMO 混报）已重写为 `IntegrationMatrix`（REAL/PARTIAL/BLOCKED + `文件:行号` 证据），并由设置页「版本与接入状态」Sheet 打开（`旧D合集.kt:1087`）。
 - **扫码/同步代理接管项本轮一律未改实现，矩阵与本报告单列 BLOCKED**（见第 7 节），未删除任何二维码/扫码入口，避免回归。
 
 ---
@@ -52,7 +52,7 @@
 | `pages/PagesA.kt` | `ChatPage` 删 debug 参数、demo 消息回退、伪造群系统流/红包/转账气泡、`WxMessage.toChatBubble`、种子假图；新增 `myName`、`ChatHistoryErrorPane`（真实错误+重试）、相册走真实 `PickVisualMedia`，其余附件给具体缺失层 toast；通讯录/好友资料/新的朋友（P0）保持 |
 | `pages/PagesB.kt` | `DiscoverPage` 保留导航枢纽视觉（PARTIAL），入口全部改真实路由或具体缺失层 toast；`MomentsPage/ChannelsPage/OfficialPage` 改 `WxBlockedScreen` |
 | `pages/PagesC.kt` | `Mini/Search/Reading/Location` 改阻塞态；**`ScanPage` 按交接从 HEAD 逐字恢复，未改** |
-| `pages/PagesD.kt` | 登录页 4 处「可先进入演示界面」误导文案改为核心未就绪提示；`StatusPage` 改阻塞；**`MyCodePage` 二维码灰块与保存入口按交接保留**（仅昵称/ID 改真实 `me()`）；收藏/卡包/表情改阻塞；`SettingsPage` 重写为 PARTIAL（服务器地址只读、`liveState`、`outboxStatus/flushOutbox`、`logout` 仅成功才 `reset(LOGIN)`、错误透出、打开矩阵 Sheet） |
+| `pages/旧D合集.kt` | 登录页 4 处「可先进入演示界面」误导文案改为核心未就绪提示；`StatusPage` 改阻塞；**`MyCodePage` 二维码灰块与保存入口按交接保留**（仅昵称/ID 改真实 `me()`）；收藏/卡包/表情改阻塞；`SettingsPage` 重写为 PARTIAL（服务器地址只读、`liveState`、`outboxStatus/flushOutbox`、`logout` 仅成功才 `reset(LOGIN)`、错误透出、打开矩阵 Sheet） |
 | `pages/PagesE.kt` | 钱包/收付款/转账/红包/通话 5 页整体 `WxBlockedScreen` |
 | `pages/PagesF.kt` | 朋友圈主页/小店卡包/贴图作品 3 页整体 `WxBlockedScreen` |
 | `pages/MePage.kt` | 服务→`WxPage.WALLET`；收藏/动态/作品/小店/表情→对应路由；状态胶囊→`STATUS`；头部错误行透出真实 error；**右上角「我的二维码」入口按交接原样保留（`MePage.kt:183`）** |
@@ -91,14 +91,14 @@
 | --- | --- | --- |
 | 发现 `DiscoverPage` | `PagesB.kt:51` | 纯导航枢纽，入口跳真实路由；目的地多为 BLOCKED，故不记 REAL |
 | 我 `MePage` | `MePage.kt:54`；`me()` `MePage.kt:117`；二维码入口 `MePage.kt:183` | 头部昵称/ID 来自 `me()` 并透出错误；服务/收藏/动态/作品/小店/表情跳 BLOCKED 页；右上角二维码入口交接保留 |
-| 设置 `SettingsPage` | `PagesD.kt:921`；`liveState` `PagesD.kt:930`；`outboxStatus` `PagesD.kt:951`；`flushOutbox` `PagesD.kt:966`；`logout` `PagesD.kt:984`；矩阵 Sheet `PagesD.kt:1087` | 登出、服务器地址只读、连接态、发件箱状态/补发为真实动作；其余二级设置页 BLOCKED |
+| 设置 `SettingsPage` | `旧D合集.kt:921`；`liveState` `旧D合集.kt:930`；`outboxStatus` `旧D合集.kt:951`；`flushOutbox` `旧D合集.kt:966`；`logout` `旧D合集.kt:984`；矩阵 Sheet `旧D合集.kt:1087` | 登出、服务器地址只读、连接态、发件箱状态/补发为真实动作；其余二级设置页 BLOCKED |
 | 个人资料编辑 `ProfileEditPage` | `ProfileEditPage.kt:50`；`me()` `ProfileEditPage.kt:68`；`updateProfile` `ProfileEditPage.kt:87`；二维码行 `ProfileEditPage.kt:180` | 名字/签名真实保存并显示错误；头像/性别/地区/手机号/铃声/地址无通道；二维码行交接保留 |
 
 ### 3.4 BLOCKED（35 个路由页面）
 
 | 页面 | 证据 | 缺失层 / 说明 |
 | --- | --- | --- |
-| 登录（扫码登录二维码与扫码登录流程） | `PagesD.kt:91`；QR 调用 `PagesD.kt:546`；`wxQrMatrix` `PagesD.kt:694`；`WxQrPlaceholder` `PagesD.kt:726`；`qrCreate` `PagesD.kt:235` | **交接**：见第 7 节。短信/账号链路已接 FFI（`PagesD.kt:183,215,259`），但本页含交接的扫码登录流程，按交接口径整页 BLOCKED |
+| 登录（扫码登录二维码与扫码登录流程） | `旧D合集.kt:91`；QR 调用 `旧D合集.kt:546`；`wxQrMatrix` `旧D合集.kt:694`；`WxQrPlaceholder` `旧D合集.kt:726`；`qrCreate` `旧D合集.kt:235` | **交接**：见第 7 节。短信/账号链路已接 FFI（`旧D合集.kt:183,215,259`），但本页含交接的扫码登录流程，按交接口径整页 BLOCKED |
 | 朋友圈 `MomentsPage` | `PagesB.kt:232` | 无 `moment.*` FFI、服务端无路由、无媒体平面；不渲染伪造动态 |
 | 视频号 `ChannelsPage` | `PagesB.kt:253` | 无 `video.feed/channels.*`、无视频媒体/播放管线 |
 | 订阅号 `OfficialPage` | `PagesB.kt:273` | 无 `official/article.*`、无图文媒体平面 |
@@ -107,11 +107,11 @@
 | 扫一扫 `ScanPage` | `PagesC.kt:78`；`ScanFrame` `PagesC.kt:139`；`ScanAction` `PagesC.kt:162` | **交接**：见第 7 节，按 HEAD 原样恢复 |
 | 文章阅读 `ReadingPage` | `PagesC.kt:179` | 无 `article.*`、无图文媒体平面 |
 | 位置共享 `LocationPage` | `PagesC.kt:194` | 无 `discovery.location.*`、无定位/实时位置平面 |
-| 我的状态 `StatusPage` | `PagesD.kt:759` | 无 `status.*`、无媒体平面 |
-| 我的二维码（名片码）`MyCodePage` | `PagesD.kt:781`；`me()` `PagesD.kt:789`；灰块 `PagesD.kt:813` | **交接**：见第 7 节；仅昵称/ID 改真实 `me()`，二维码灰块与保存入口保留 |
-| 收藏 `FavoritesPage` | `PagesD.kt:858` | 无 `favorite.*`、无收藏媒体平面 |
-| 卡包 `CardsPage` | `PagesD.kt:878` | 无 `card.*`、无卡券/核销平面 |
-| 表情 `StickersPage` | `PagesD.kt:898` | 无 `sticker.*`、无表情资源平面 |
+| 我的状态 `StatusPage` | `旧D合集.kt:759` | 无 `status.*`、无媒体平面 |
+| 我的二维码（名片码）`MyCodePage` | `旧D合集.kt:781`；`me()` `旧D合集.kt:789`；灰块 `旧D合集.kt:813` | **交接**：见第 7 节；仅昵称/ID 改真实 `me()`，二维码灰块与保存入口保留 |
+| 收藏 `FavoritesPage` | `旧D合集.kt:858` | 无 `favorite.*`、无收藏媒体平面 |
+| 卡包 `CardsPage` | `旧D合集.kt:878` | 无 `card.*`、无卡券/核销平面 |
+| 表情 `StickersPage` | `旧D合集.kt:898` | 无 `sticker.*`、无表情资源平面 |
 | 服务（钱包）`WalletPage` | `PagesE.kt:14` | 无 `commerce/wallet.*`、无支付清算平面；不渲染伪造余额 |
 | 收付款 `PayPage` | `PagesE.kt:31` | 无 `pay.*`、无扫码与清算平面 |
 | 转账 `TransferPage` | `PagesE.kt:47` | 无 `transfer.*`、无资金转账平面 |
@@ -150,8 +150,8 @@
   - `internal data class IntegrationRow(title, status, evidence, detail, handoff)`
   - `internal val integrationMatrix: List<IntegrationRow>`（47 条；REAL 5 / PARTIAL 4 / BLOCKED 38）
   - `internal const val HANDOFF_REASON`：交接固定原因原文（见第 7 节），6 个交接行均以 `"【交接】" + HANDOFF_REASON + ...` 引用，避免文案漂移。
-  - `IntegrationStatusSheet(onDismiss)`：设置页「版本与接入状态」打开（`PagesD.kt:1087`），含计数徽标与逐行 `文件:行号` 证据。
-- 旧 `PagesD.kt` 内原 `routeStatusTable / RouteStatus / StatusBadge / AboutDemoSheet` 等自述表已随设置页重写移除；状态表统一收敛到 `IntegrationMatrix.kt`，避免两处口径不一致。
+  - `IntegrationStatusSheet(onDismiss)`：设置页「版本与接入状态」打开（`旧D合集.kt:1087`），含计数徽标与逐行 `文件:行号` 证据。
+- 旧 `旧D合集.kt` 内原 `routeStatusTable / RouteStatus / StatusBadge / AboutDemoSheet` 等自述表已随设置页重写移除；状态表统一收敛到 `IntegrationMatrix.kt`，避免两处口径不一致。
 
 ---
 
@@ -164,15 +164,15 @@
    → 仅 `WxNav.kt:184` 一条注释提到「WxChat 控件」（非已删类型引用）；无代码引用。
 
 2. **`wx[A-Z]` 演示标识符残留**
-   `grep -rnoE "wx[A-Z][A-Za-z0-9_]*" ui/v2/pages/PagesD.kt`
-   → 仅 3 处，全部属于扫码登录二维码交接保护：`PagesD.kt:694 wxQrMatrix`（定义）、`:733`（调用）、`:774 wxCodeStyles`（历史注释）。非演示 fixture。
+   `grep -rnoE "wx[A-Z][A-Za-z0-9_]*" ui/v2/pages/旧D合集.kt`
+   → 仅 3 处，全部属于扫码登录二维码交接保护：`旧D合集.kt:694 wxQrMatrix`（定义）、`:733`（调用）、`:774 wxCodeStyles`（历史注释）。非演示 fixture。
 
 3. **路由与页面函数交叉校验（Python 静态脚本）**
    - `WxPage` 枚举 46 项；页面内全部 `WxPage.*` 引用 **NONE 越界**。
    - `WxNav.kt` 穷举 `when` 分发 44 个目标，**缺失函数 NONE**；`pages/*.kt` 声明 44 个 `*Page` 函数，**未被分发 NONE**。
 
 4. **未使用 import 检查（Python 按简单名在非 import 行出现次数）**
-   → 清理后除 `getValue/setValue`（`by remember{}` 委托必需，属误报）外**无未使用 import**；本轮从 `PagesA/PagesB/PagesD/IntegrationMatrix` 移除了真实未使用导入。
+   → 清理后除 `getValue/setValue`（`by remember{}` 委托必需，属误报）外**无未使用 import**；本轮从 `PagesA/PagesB/旧D合集/IntegrationMatrix` 移除了真实未使用导入。
 
 5. **括号平衡（剥离字符串/注释后统计 `()/{}/[]`）**
    → 24 个 `pages/*.kt` 全部 `{'()': 0, '{}': 0, '[]': 0}`，无拼接断档。
@@ -217,9 +217,9 @@
 
 本轮对以下实现**保持现状原样**，仅在矩阵/本报告标 BLOCKED，未删除入口、未改逻辑、未补假实现：
 
-1. **登录页二维码生成与扫码登录流程**（`PagesD.kt`）
-   - `WxQrPlaceholder`（`PagesD.kt:726`）、`wxQrMatrix`（`PagesD.kt:694`）、登录表单内调用（`PagesD.kt:546`）与 `QrLoginForm`/`qrCreate/qrPoll/qrExchange` 流程；登录页头注释已加 BLOCKED 交接标注（`PagesD.kt:81` 起，仅注释）。
-   - 短信/账号密码登录链路（`PagesD.kt:183,215,259`）为本轮既有真实接线，未改动其流程；因页面含交接的扫码登录流程，矩阵整页按交接口径标 BLOCKED，不记 REAL/PARTIAL。
+1. **登录页二维码生成与扫码登录流程**（`旧D合集.kt`）
+   - `WxQrPlaceholder`（`旧D合集.kt:726`）、`wxQrMatrix`（`旧D合集.kt:694`）、登录表单内调用（`旧D合集.kt:546`）与 `QrLoginForm`/`qrCreate/qrPoll/qrExchange` 流程；登录页头注释已加 BLOCKED 交接标注（`旧D合集.kt:81` 起，仅注释）。
+   - 短信/账号密码登录链路（`旧D合集.kt:183,215,259`）为本轮既有真实接线，未改动其流程；因页面含交接的扫码登录流程，矩阵整页按交接口径标 BLOCKED，不记 REAL/PARTIAL。
 2. **扫一扫 `ScanPage`**（`PagesC.kt:78`，含 `ScanFrame` `:139`、`ScanAction` `:162`）
    - 本轮曾整体重写为阻塞态，收到交接指令后已从 `git show HEAD:...PagesC.kt` **逐字恢复**原实现（取景框/手电筒/相册扫码 toast），未改一行逻辑。
 3. **「我的二维码」入口（我页）**：`MePage.kt:183` 的 `WxIconBtn(WxIcons.Me.QrCode, "我的二维码")` 与点击 toast 原样保留。
@@ -227,7 +227,7 @@
 5. **群二维码入口**：`GroupInfoPage.kt:19` 在重写后的 `blockedRows` 中保留「群二维码」只读行（点击仅提示交接原因），未删除。
 6. **账号同步/游标逻辑**：本轮**未新增、未修改**任何同步/游标/`scanText/scanImageBase64/scanConfirm/qrEncode` 相关实现；`CoreRepository`/`WxlikeCore` 未改动，页面未调用 `qrScan/qrApprove/qrReject/qrBind`。
 
-> 说明：`PagesC.kt:123,131`（ScanPage 内「相册扫码未接入」「手电筒本地演示」toast）与 `PagesD.kt:841`（MyCodePage「保存图片未接入」toast）为 **HEAD 既有交接保留文案**，非本轮新增的演示冒充；其能力本身待扫码/同步代理落地。
+> 说明：`PagesC.kt:123,131`（ScanPage 内「相册扫码未接入」「手电筒本地演示」toast）与 `旧D合集.kt:841`（MyCodePage「保存图片未接入」toast）为 **HEAD 既有交接保留文案**，非本轮新增的演示冒充；其能力本身待扫码/同步代理落地。
 
 ---
 
@@ -245,4 +245,4 @@
 
 - 页面声明行：`grep -rn "^fun [A-Za-z0-9_]*Page(" apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/v2/pages/`
 - 关键接线行：对 `conversations/history/sendText/outboxStatus/flushOutbox/logout/me/updateProfile/liveState` 等符号在对应文件 `grep -n`。
-- 矩阵行号在每次 `PagesD.kt` 注释增删后已重新采集并脚本校验（全部 `文件:行号` 在文件行数范围内）。
+- 矩阵行号在每次 `旧D合集.kt` 注释增删后已重新采集并脚本校验（全部 `文件:行号` 在文件行数范围内）。

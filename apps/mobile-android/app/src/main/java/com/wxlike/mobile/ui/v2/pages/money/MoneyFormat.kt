@@ -6,7 +6,7 @@ import com.wxlike.mobile.ui.v2.domain.money.MoneyAmounts
 /**
  * 资金域 UI 兼容门面（A-3 后金额纯逻辑已下沉到 [MoneyAmounts]）。
  *
- * 本对象保留旧签名（分字符串）供尚未迁移的调用方（如 PagesA 的 peerUserIdFromConv）使用，
+ * 本对象保留旧签名（分字符串）供尚未迁移的调用方（如 chat/ChatPageActions 的 peerUserIdFromConv）使用，
  * 金额解析/格式化一律委托 domain 层的整数分 [Long] 实现，**全程不使用 Double/Float**。
  * 新代码请直接使用 `ui.v2.domain.money.MoneyAmounts` 与 `MoneyRepository`。
  */

@@ -141,7 +141,7 @@ com.wxlike.mobile
 | `ui/share/*` | 系统分享入口 | 新功能，独立 Activity，可保留 |
 | `ui/v2/WxNav.kt` | 手写页面栈 + 46 路由 `when` | 路由集中但类型弱，新增页面要改三处 |
 | `ui/v2/pages/PagesA.kt` | ChatPage、ContactsPage、ProfilePage、NewFriendsPage | 2191 行，ChatPage 单页 30+ 个 `remember` |
-| `ui/v2/pages/PagesD.kt` | 设置/钱包/表情等页面 | 1219 行，多页面混居 |
+| `ui/v2/pages/旧D合集.kt` | 设置/钱包/表情等页面 | 1219 行，多页面混居 |
 | `ui/v2/pages/money/*` | 钱包/转账/红包 | 半成品与真实流程混在一起，尚未编译通过 |
 | `ui/v2/components/*` | 主题、按钮、图标、聊天控件 | 组件多，图标分三套，设计值散落 |
 | `ui/v2/pages/IntegrationMatrix.kt` | 能力矩阵 | 适合保留为验收台账，不应承载运行时逻辑 |
@@ -149,7 +149,7 @@ com.wxlike.mobile
 当前量化快照：
 
 - Android Kotlin 约 **19,345 行**。
-- `PagesA.kt` **2,191 行**；`PagesD.kt` **1,219 行**；`WxComponents.kt` **1,008 行**；`WxIcons.kt` **1,195 行**。
+- `PagesA.kt` **2,191 行**；`旧D合集.kt` **1,219 行**；`WxComponents.kt` **1,008 行**；`WxIcons.kt` **1,195 行**。
 - `WxPage` **46 个路由**。
 - **15 个 UI 文件**直接 `import uniffi.wxlike_ffi.*`。
 - v2 **没有 ViewModel**；已引入 `lifecycle-viewmodel-compose` 但未使用。
@@ -164,7 +164,7 @@ com.wxlike.mobile
 
 ### 4.1 上帝页面
 
-`PagesA.kt` 同时承载聊天、通讯录、详细资料、新的朋友；`PagesD.kt` 同时承载多个设置/钱包/表情页。
+`PagesA.kt` 同时承载聊天、通讯录、详细资料、新的朋友；`旧D合集.kt` 同时承载多个设置/钱包/表情页。
 
 后果：
 
@@ -236,8 +236,8 @@ UI 直接使用 `FfiFriend`、`ChatMessage`、`FfiTransfer` 等生成类型。
 | `PagesA.kt` 的 `ContactsPage` | `feature/contacts` | 拆 `ContactsScreen`、`ContactSection`、`AlphabetIndex` |
 | `PagesA.kt` 的 `ProfilePage` | `feature/contacts` | 拆 `FriendProfileScreen`、`ProfileHeader`、`ProfileActions` |
 | `PagesA.kt` 的 `NewFriendsPage` | `feature/contacts` | 独立文件 + `NewFriendsStateHolder` |
-| `PagesD.kt` 的设置页 | `feature/settings` | 一页一文件 |
-| `PagesD.kt` 的表情页 | `feature/chat` 或 `feature/stickers` | 独立文件 |
+| `旧D合集.kt` 的设置页 | `feature/settings` | 一页一文件 |
+| `旧D合集.kt` 的表情页 | `feature/chat` 或 `feature/stickers` | 独立文件 |
 | `ui/chat/voice/*` | `feature/voice` | 整体迁移，更新 v2 引用 |
 | `ui/share/*` | `feature/share` | 保留独立 Activity，归入 feature |
 | `ui/AppNav`、旧 `ChatScreen`、旧 `ConversationListScreen`、旧 `LoginScreen` | 删除 | 先确认无引用，再删 |
@@ -249,7 +249,7 @@ UI 直接使用 `FfiFriend`、`ChatMessage`、`FfiTransfer` 等生成类型。
 
 ### Phase 0 · 冻结与止血（当前）
 
-- 冻结向 `PagesA.kt` / `PagesD.kt` 新增页面。
+- 冻结向 `PagesA.kt` / `旧D合集.kt` 新增页面。
 - 修复 FFI 生成文件，恢复可重复的 `compileDebugKotlin`。
 - 把当前工作树按“语音 / 分享 / 钱包 / 表情 / 通讯录 / 发现”拆成可独立审查的提交。
 - 本文档入库，作为新代理的必读边界。
@@ -268,10 +268,10 @@ UI 直接使用 `FfiFriend`、`ChatMessage`、`FfiTransfer` 等生成类型。
 ### Phase 2 · 拆上帝文件
 
 - 先把 `PagesA.kt` 按 `Chat / Contacts / Profile / NewFriends` 拆成四个文件，保持行为不变。
-- 再把 `PagesD.kt` 按设置、钱包、表情拆分。
+- 再把 `旧D合集.kt` 按设置、钱包、表情拆分。
 - 每拆一个文件，补一个最小快照/状态测试。
 
-验收：`PagesA.kt` 和 `PagesD.kt` 消失；单文件 ≤800 行；无行为变化。
+验收：`PagesA.kt` 和 `旧D合集.kt` 消失；单文件 ≤800 行；无行为变化。
 
 ### Phase 3 · Chat 状态机
 
@@ -318,7 +318,7 @@ UI 直接使用 `FfiFriend`、`ChatMessage`、`FfiTransfer` 等生成类型。
 
 ## 9. 禁止事项
 
-- 禁止为了赶页面把新逻辑继续塞进 `PagesA.kt` / `PagesD.kt`。
+- 禁止为了赶页面把新逻辑继续塞进 `PagesA.kt` / `旧D合集.kt`。
 - 禁止在 `ui` 新增 `import uniffi.wxlike_ffi.*`。
 - 禁止新增第三套图标注册表。
 - 禁止用 `String?` 传所有路由参数。

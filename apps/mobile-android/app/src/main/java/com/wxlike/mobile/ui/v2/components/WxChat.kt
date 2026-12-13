@@ -205,7 +205,7 @@ fun WxChatInputBar(
             )
             Spacer(Modifier.width(EMOJI_PLUS_GAP))
             // 发送按钮态：输入文字非空或表情草稿非空时，加号位切换为绿底白字「发送」；
-            // 否则保持加号。点击统一走 onSend（PagesA.sendText 合并草稿 tokens 为一条消息）。
+            // 否则保持加号。点击统一走 onSend（ChatPageActions.sendText 合并草稿 tokens 为一条消息）。
             if (value.isNotBlank() || canSend) {
                 Box(
                     modifier = Modifier

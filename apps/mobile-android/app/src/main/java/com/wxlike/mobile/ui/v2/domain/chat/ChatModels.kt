@@ -5,7 +5,7 @@ package com.wxlike.mobile.ui.v2.domain.chat
  *
  * 本包只放 Kotlin 值类型与纯逻辑，**禁止 import uniffi**：FFI 记录（ChatMessage /
  * ConversationRow / SendOutcome / OutboxState …）只允许出现在 `com.wxlike.mobile.data`
- * 数据层，由 `data/chat/ChatMappers.kt` 投影成本文件的稳定模型。UI（PagesA / ChatsPage /
+ * 数据层，由 `data/chat/ChatMappers.kt` 投影成本文件的稳定模型。UI（chat/ChatPageScreen / ChatsPage /
  * 旧 ChatScreen）只依赖这里的类型与 [ChatRepository] 接口，FFI 字段改名只影响 mapper。
  *
  * 命名与 FFI 简单名刻意保持一致（如 [ChatMessage]），降低 UI 迁移 diff；包不同，不冲突。

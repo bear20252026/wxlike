@@ -28,7 +28,8 @@ import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxSheet
 
 /**
- * 页面级真实度矩阵（任务要求重写 PagesD 旧 REAL/PARTIAL/DEMO 自述表）。
+ * 页面级真实度矩阵（任务要求重写旧合集 REAL/PARTIAL/DEMO 自述表；B-2 已把旧合集拆到
+ * auth/settings/status/favorites/cards/stickers/profile 各域，本文件仅保留矩阵与状态 Sheet）。
  *
  * 分类口径（与 artifacts/agent-reports/android-report.md 一致）：
  * - REAL：主数据/写操作经 CoreRepository 的 45 个类型化 FFI 方法接通，且具备加载/空/错误三态，错误透出真实 code/message。
@@ -59,7 +60,7 @@ internal val integrationMatrix: List<IntegrationRow> = listOf(
     ),
     IntegrationRow(
         "聊天详情", "REAL",
-        "PagesA.kt:94；markRead PagesA.kt:138、history PagesA.kt:139；sendText PagesA.kt:188；sendImage PagesA.kt:243；错误态 PagesA.kt:370,438",
+        "聊天详情 chat/ChatPageScreen.kt（B-1 拆分：ChatPageScreen/ChatLogic/ChatBubbles/ChatOverlays/ChatDialogs/ChatBars/ChatActions）；markRead/history/sendText/sendImage/错误态见 chat/ChatActions.kt 与 ChatPageScreen.kt",
         "历史消息、已读、文本/图片发送、outbox 重试均走 FFI；历史加载失败显示真实错误与重试；无演示消息/伪造群系统流。",
     ),
     IntegrationRow(
@@ -124,7 +125,7 @@ internal val integrationMatrix: List<IntegrationRow> = listOf(
     ),
     IntegrationRow(
         "设置", "PARTIAL",
-        "PagesD.kt:921；liveState PagesD.kt:930；outboxStatus PagesD.kt:951；flushOutbox PagesD.kt:966；logout PagesD.kt:984；状态 Sheet PagesD.kt:1087",
+        "settings/SettingsPageScreen.kt（连接态/发件箱/补发/登出编排）；settings/SettingsPageLogic.kt（副文案派生）；状态 Sheet IntegrationMatrix.kt",
         "登出、服务器地址只读、连接态、发件箱状态与手动补发为真实动作；其余二级设置页均 BLOCKED。",
     ),
     IntegrationRow(
@@ -137,9 +138,9 @@ internal val integrationMatrix: List<IntegrationRow> = listOf(
     // —— BLOCKED：扫码/同步代理交接项（登录/二维码等仍为交接；扫一扫已由发现线 discover/ 承接）——
     IntegrationRow(
         "登录（扫码登录二维码与扫码登录流程）", "BLOCKED",
-        "PagesD.kt:91；二维码调用 PagesD.kt:546；wxQrMatrix PagesD.kt:694；WxQrPlaceholder PagesD.kt:726；qrCreate PagesD.kt:235",
+        "auth/LoginPageScreen.kt（登录编排）；auth/LoginPageWidgets.kt（二维码表单/WxQrPlaceholder）；auth/LoginPageLogic.kt（wxQrMatrix/qrStatusText/PKCE）",
         "【交接】" + HANDOFF_REASON + "。本轮保持 WxQrPlaceholder 生成与扫码登录流程原样，未改登录流程；" +
-            "短信/账号密码链路虽已接 CoreRepository（loginSmsChallenge PagesD.kt:183、loginSmsVerify PagesD.kt:215、login PagesD.kt:259），" +
+            "短信/账号密码链路虽已接 AuthRepository 三层（sendSmsChallenge/verifySms/login，见 auth/LoginPageScreen.kt），" +
             "但本页含交接的扫码登录流程，按交接口径整页标 BLOCKED，不记 REAL/PARTIAL。",
         handoff = true,
     ),
@@ -151,7 +152,7 @@ internal val integrationMatrix: List<IntegrationRow> = listOf(
     ),
     IntegrationRow(
         "我的二维码（名片码）", "BLOCKED",
-        "PagesD.kt:781；me() PagesD.kt:789；二维码灰块 PagesD.kt:813",
+        "profile/MyCodePageScreen.kt（me() 经 MeRepository）；profile/MyCodePageWidgets.kt（二维码灰块）",
         "【交接】" + HANDOFF_REASON + "；本轮仅把昵称/ID 从已删除演示对象改为真实 me()，二维码灰块与“保存图片”入口保持原样。",
         handoff = true,
     ),
@@ -246,21 +247,21 @@ internal val integrationMatrix: List<IntegrationRow> = listOf(
         "FFI 无 discovery.location.*；服务端无位置/地图路由；无定位与实时位置平面。",
     ),
     IntegrationRow(
-        "我的状态", "BLOCKED", "PagesD.kt:759",
+        "我的状态", "BLOCKED", "status/StatusPageScreen.kt",
         "FFI 无 status.*；服务端无状态路由；无图片/视频媒体平面。",
     ),
     IntegrationRow(
-        "收藏", "BLOCKED", "PagesD.kt:858；我页入口 ui/v2/pages/profile/MeFavoritesScreen.kt:28（Unavailable）",
+        "收藏", "BLOCKED", "favorites/FavoritesPageScreen.kt；我页入口 ui/v2/pages/profile/MeFavoritesScreen.kt:28（Unavailable）",
         "FFI 无 favorite.* 列表读取（仅有 favoriteMessage 写快照）；服务端无收藏路由；无收藏媒体平面。" +
             "我页「收藏」行进入 MeFavoritesScreen 显式 Unavailable 空态并写明缺失层，不复制设计图示例条目。",
     ),
     IntegrationRow(
-        "卡包", "BLOCKED", "PagesD.kt:878；我页入口 ui/v2/pages/profile/MeShopCardsScreen.kt:28（Unavailable）",
+        "卡包", "BLOCKED", "cards/CardsPageScreen.kt；我页入口 ui/v2/pages/profile/MeShopCardsScreen.kt:28（Unavailable）",
         "FFI 无 card.*；服务端无卡券/核销路由；无卡券媒体平面。我页「小店与卡包」行进入 MeShopCardsScreen 显式 Unavailable；" +
             "walletBalance 仅为钱包余额，不等同卡包/小店。",
     ),
     IntegrationRow(
-        "表情", "PARTIAL", "PagesD.kt:910；面板 ui/v2/components/BuiltInEmojiPanel.kt；我页入口 WxDestination.MeStickers→WxPage.STICKERS（WxDestination.kt:146）",
+        "表情", "PARTIAL", "stickers/StickersPageScreen.kt；面板 ui/v2/components/BuiltInEmojiPanel.kt；我页入口 WxDestination.MeStickers→WxPage.STICKERS（WxDestination.kt:146）",
         "本地内置 86 个表情已进 APK；聊天面板含全部/最近/节庆三栏，最近使用 SharedPreferences 持久化（≤24、去重、最近优先，EmojiRecentRepositoryTest 5 例 OK）；" +
             "草稿 tokens 经 EmojiTokenLogic.composePayload 合并为单条 text，EmojiTokenLogicTest 9 例断言 3 表情=1 次发送调用且解析出 3 个 emoji 段；" +
             "气泡经 InlineEmojiText 内联渲染，历史消息 token 原样落库（server/src/history/model.rs:167-171，server/src 无 emoji 转换）；" +

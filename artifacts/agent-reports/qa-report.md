@@ -17,7 +17,7 @@
    - **S30 `tsc --noEmit` rc=2**：4 条类型错误（`group-settings.tsx:82/166` 未用变量、`members.tsx:236` 可能 undefined、`app-service.ts:490` `AuthActions` 缺 `register`）。
    - **S31 `vitest run` rc=137（被 Killed）**：`group-settings.test.tsx` 12 个用例中 1 个失败（`settings.set 失败时回滚到旧 visibility 并展示真实错误`），随后 worker 超时被 SIGKILL，无最终 Test Files 汇总；属运行中资源/在途代码问题，需在稳定树复跑。
 3. **Rust 与绑定、desktop-web lint、CI 作业测试、静态盘点均真实通过**（见 §3）。其中 S11 `wxlike-ffi` 56 tests passed；S40 因本机无 pytest 回退 `unittest`，218 tests OK（skipped=2）。
-4. **静态盘点的工作树瞬时值 ≠ HEAD 基线**：qa-run-2 运行期间并行代理仍在改 `apps/mobile-android/**`（`WxMock.kt` 在 S50 时已被删除、`PagesD.kt` 被改），故 S50/S51/S52 是**时点中间态测量**（ABSENT / 3 引用 / 0 状态行）。HEAD `570f949` 基线已用 `git show HEAD:` 另行只读复核：**WxMock 17 个顶层演示 val、PagesD REAL 3/PARTIAL 23/DEMO 4、pages 内 `wx[A-Z]` 引用 59、Android `.kt` 56 个**（见 §4）。矩阵以 HEAD 为基线，并行改动只进「本轮并行批次结果」回填列。
+4. **静态盘点的工作树瞬时值 ≠ HEAD 基线**：qa-run-2 运行期间并行代理仍在改 `apps/mobile-android/**`（`WxMock.kt` 在 S50 时已被删除、`旧D合集.kt` 被改），故 S50/S51/S52 是**时点中间态测量**（ABSENT / 3 引用 / 0 状态行）。HEAD `570f949` 基线已用 `git show HEAD:` 另行只读复核：**WxMock 17 个顶层演示 val、旧D合集 REAL 3/PARTIAL 23/DEMO 4、pages 内 `wx[A-Z]` 引用 59、Android `.kt` 56 个**（见 §4）。矩阵以 HEAD 为基线，并行改动只进「本轮并行批次结果」回填列。
 5. **C 域（服务端/基础设施）11 项全部 BLOCKED**：未连接 `175.178.227.196`（不 curl/ssh/探测），逐项待用户批准，清单见 `docs/full-platform-delivery/pending-server-approval-2026-12-12.md`，无密码/密钥、无可直接执行的破坏性一键脚本。
 6. **D 域 G1–G18 与 A/B/E 域**已在完成矩阵逐行标注状态与证据；无「未标注状态」行（共 81 个条目行：A13/B25/C12/D18/E13）。
 
@@ -81,7 +81,7 @@ bash scripts/qa/verify-all.sh --help
 | S40 | PASS / 0 | `python3 -m pytest ci/jobs/tests -q`（本机无 pytest，回退 `python3 -m unittest discover -s ci/jobs/tests`） | `Ran 218 tests in 139.493s` / `OK (skipped=2)`。注：首次后台跑未 export cargo PATH 时曾有 1 个环境性失败（dep guard 子进程找不到 cargo），脚本内导出 `$HOME/.cargo/bin` 后 qa-run-2 通过 |
 | S50 | PASS / 0（测量） | `grep -cE '^val wx[A-Z]' WxMock.kt` | 工作树瞬时：`ABSENT: WxMock.kt 不存在`（复跑中被并行代理删除，未提交）。**HEAD 基线=17，见 §4** |
 | S51 | PASS / 0（测量） | `grep -rEo 'wx[A-Z][A-Za-z0-9_]*' …/ui/v2/pages` | 工作树瞬时：`wx[A-Z] 标识符出现总次数: 3`（`wxQrMatrix`×2、`wxCodeStyles`×1）。**HEAD 基线=59，见 §4** |
-| S52 | PASS / 0（测量） | `grep -oE 'RouteStatus\(WxPage\.[A-Z_]+, "(REAL|PARTIAL|DEMO)"' PagesD.kt` | 工作树瞬时：REAL/PARTIAL/DEMO 均 0（文件被改/状态表格式变动）。**HEAD 基线 3/23/4，见 §4** |
+| S52 | PASS / 0（测量） | `grep -oE 'RouteStatus\(WxPage\.[A-Z_]+, "(REAL|PARTIAL|DEMO)"' 旧D合集.kt` | 工作树瞬时：REAL/PARTIAL/DEMO 均 0（文件被改/状态表格式变动）。**HEAD 基线 3/23/4，见 §4** |
 | S53 | PASS / 0（测量） | `test -e gradlew / gradle-wrapper.jar` | `ABSENT gradlew`、`ABSENT gradlew.bat`、`ABSENT gradle/wrapper/gradle-wrapper.jar`、`PRESENT gradle/wrapper/gradle-wrapper.properties`（G2） |
 | S54 | PASS / 0（测量） | `find apps/mobile-android/app/src/main/jniLibs -name '*.so'` | `*.so 数量: 0`；目录仅 `.gitkeep`（G1） |
 | S55 | PASS / 0（测量） | `find apps/mobile-android/app/src/test -type f` | 2 个测试源：`SecretsInjectionTest.kt`、`ChatsPageStateTest.kt`；本机无 wrapper/SDK，**未编译运行**（G4） |
@@ -104,7 +104,7 @@ bash scripts/qa/verify-all.sh --help
 | 测量 | 命令（只读） | HEAD 结果 |
 |---|---|---|
 | Android 顶层演示 val | `git show HEAD:…/ui/v2/data/WxMock.kt \| grep -cE '^val wx[A-Z]'` | **17** |
-| PagesD 状态表 | `git show HEAD:…/ui/v2/pages/PagesD.kt \| grep -oE 'RouteStatus\(WxPage\.[A-Z_]+, "(REAL\|PARTIAL\|DEMO)"'` | **REAL=3 / PARTIAL=23 / DEMO=4** |
+| 旧D合集 状态表 | `git show HEAD:…/ui/v2/pages/旧D合集.kt \| grep -oE 'RouteStatus\(WxPage\.[A-Z_]+, "(REAL\|PARTIAL\|DEMO)"'` | **REAL=3 / PARTIAL=23 / DEMO=4** |
 | pages 内 `wx[A-Z]` 引用 | 遍历 `git ls-tree -r HEAD …/ui/v2/pages` 各 `.kt` 后 `grep -oE 'wx[A-Z][A-Za-z0-9_]*' \| wc -l` | **59** |
 | Android `.kt` 文件数 | `git ls-tree -r --name-only HEAD apps/mobile-android \| grep -c '\.kt$'` | **56** |
 | Gradle wrapper | `git ls-tree -r --name-only HEAD apps/mobile-android \| grep -E 'gradlew\|gradle-wrapper.jar'` | **0**（仅 `gradle-wrapper.properties`） |

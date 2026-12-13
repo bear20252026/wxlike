@@ -350,7 +350,7 @@ class CoreRepository(
         wxlike.mediaBlobGet(mediaId, false).bytes
 
     // region: chat-domain-projections (A-1)
-    // 聊天线 domain 投影：UI（PagesA / ChatsPage / 旧 ChatScreen）经
+    // 聊天线 domain 投影：UI（chat/ChatPageScreen / ChatsPage / 旧 ChatScreen）经
     // `ui.v2.domain.chat.ChatRepository` 接口消费，不直接碰 FFI。
     // 既有 FFI 方法（conversations/history/sendText/...）签名保持不变，供尚未迁移的
     // ui/chat、ui/conversations、ui/share 等调用方继续使用；A-2/A-3 迁移完成后再收敛旧方法。
@@ -491,14 +491,14 @@ class CoreRepository(
         profile(userId).toContactProfile()
 
     // region: contacts-pagesa-projections (A-1)
-    // PagesA.kt 内遗留的旧通讯录 / 好友资料 / 新的朋友页（不在 ui/v2/pages/contacts/** 内）
+    // 旧聊天合集内遗留的通讯录 / 好友资料 / 新的朋友页已在 B-1 删除（活路由在 ui/v2/pages/contacts/**）
     // 仍直接使用 FfiFriend/FfiFriendRequest/FfiProfile；本 region 仅新增投影把它们收敛到
     // data.model.*，不动既有 contactFriends/contactFriendRequests/contactProfile 签名。
     // A-2 通讯录域迁移时可把这些方法并入正式 contacts region。
 
     /**
      * 旧通讯录页：好友列表 + 逐个 profile 富化（best-effort）。
-     * profile 读取失败时为 null，UI 据此显示「资料读取失败 · friendId」，与旧 PagesA 行为一致。
+     * profile 读取失败时为 null，UI 据此显示「资料读取失败 · friendId」，与旧通讯录页行为一致。
      */
     suspend fun contactFriendsWithProfiles(): List<ContactFriendWithProfile> =
         friends().map { friend ->

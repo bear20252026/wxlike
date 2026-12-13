@@ -14,7 +14,7 @@ import uniffi.wxlike_ffi.FfiProfile
  * UI 层只消费 `data.model.*`，FFI 字段改名只影响本文件。
  */
 
-/** 备注 > 昵称 > user_id；与旧 PagesA 展示优先级保持一致，但收口到 data 层。 */
+/** 备注 > 昵称 > user_id；与旧通讯录页展示优先级保持一致，但收口到 data 层。 */
 fun FfiFriend.toContactFriend(): ContactFriend {
     val display = remark.takeIf { it.isNotBlank() }
         ?: nickname.takeIf { it.isNotBlank() }

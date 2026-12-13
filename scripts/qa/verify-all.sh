@@ -301,13 +301,13 @@ step_android_wxrefs() {
 }
 
 step_android_pagesd() {
-  local f="apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/v2/pages/PagesD.kt"
+  local f="apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/v2/pages/旧D合集.kt"
   echo "文件: $f"
-  if [ ! -f "$f" ]; then echo "ABSENT: PagesD.kt 不存在"; return 0; fi
+  if [ ! -f "$f" ]; then echo "ABSENT: 旧D合集.kt 不存在"; return 0; fi
   local s n
   for s in REAL PARTIAL DEMO; do
     n="$(grep -oE "RouteStatus\(WxPage\.[A-Z_]+, \"$s\"" "$f" | wc -l | tr -d ' ')"
-    echo "PagesD 状态表 RouteStatus $s 行数: $n"
+    echo "旧D合集 状态表 RouteStatus $s 行数: $n"
   done
   echo "说明: 状态表为源码内自报分类；REAL 仍需构建+端到端证据，见完成矩阵 A 域。"
 }
@@ -421,7 +421,7 @@ fi
 # Android / iOS 静态盘点（只读测量，始终执行；不依赖 SDK）
 run_fn S50 "Android 静态: WxMock.kt 顶层演示 val 计数" step_android_wxmock "grep -cE '^val wx[A-Z]' WxMock.kt"
 run_fn S51 "Android 静态: ui/v2/pages 内 wx[A-Z] 引用计数" step_android_wxrefs "grep -rEo 'wx[A-Z][A-Za-z0-9_]*' .../ui/v2/pages"
-run_fn S52 "Android 静态: PagesD.kt RouteStatus 计数" step_android_pagesd "grep -oE 'RouteStatus\\(WxPage\\.[A-Z_]+, \"(REAL|PARTIAL|DEMO)\"' PagesD.kt"
+run_fn S52 "Android 静态: 旧D合集.kt RouteStatus 计数" step_android_pagesd "grep -oE 'RouteStatus\\(WxPage\\.[A-Z_]+, \"(REAL|PARTIAL|DEMO)\"' 旧D合集.kt"
 run_fn S53 "Android 静态: Gradle wrapper 是否存在" step_android_wrapper "test -e gradlew / gradle-wrapper.jar"
 run_fn S54 "Android 静态: jniLibs .so 计数" step_android_jnilibs "find jniLibs -name '*.so'"
 run_fn S55 "Android 静态: src/test 测试文件清单" step_android_tests "find apps/mobile-android/app/src/test -type f"

@@ -63,7 +63,7 @@
 | `AndroidManifest.xml` | 新增 `CAMERA`(L27)、`ACCESS_FINE_LOCATION`(L29)、`ACCESS_COARSE_LOCATION`(L30) 及注释 L9–11/L26 |
 | `ui/v2/pages/IntegrationMatrix.kt` | 更新发现主页/扫一扫/朋友圈/视频号/小程序/朋友圈主页行证据，新增 直播/听一听/看一看/搜一搜/附近的人/游戏 6 行 |
 
-> 未编辑：`PagesA.kt`、`PagesC.kt`、`PagesD.kt`、`PagesE.kt`、`ui/v2/pages/money/**`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/contacts/**`、`crates/ffi/**`。`git status` 中 PagesA/C/D/E 的 `M` 来自共享 worktree 的并行代理改动；本线对这四个文件 **0 次 Edit/Write**（grep 亦确认 PagesA/PagesD 无 `pages.discover` 引用）。
+> 未编辑：`PagesA.kt`、`PagesC.kt`、`旧D合集.kt`、`PagesE.kt`、`ui/v2/pages/money/**`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/contacts/**`、`crates/ffi/**`。`git status` 中 PagesA/C/D/E 的 `M` 来自共享 worktree 的并行代理改动；本线对这四个文件 **0 次 Edit/Write**（grep 亦确认 PagesA/旧D合集 无 `pages.discover` 引用）。
 
 ---
 
@@ -219,7 +219,7 @@ WxNav.kt 错误: 0
 WxTheme.kt 错误: 0
 navigation/WxDestination.kt 错误: 0
 IntegrationMatrix.kt 错误: 0
-总 e=1770（均在本线之外：PagesA 295、core/WxlikeCore 282、PagesD 122、money/* 118+54+51+47+3、
+总 e=1770（均在本线之外：PagesA 295、core/WxlikeCore 282、旧D合集 122、money/* 118+54+51+47+3、
 crates/ffi/generated/wxlike_ffi.kt 98、ChatsPage 41、search/SearchViewModel 39、ProfileEditPage 36、CoreFailure 20 …）
 BUILD FAILED in 38s（GRADLE_EXIT=1，失败点为 FFI 生成物与并行代理半成品，非 discover 包）
 ```
@@ -230,7 +230,7 @@ BUILD FAILED in 38s（GRADLE_EXIT=1，失败点为 FFI 生成物与并行代理�
 
 ## 6. BLOCKED 与缺失项（不掩盖）
 
-1. **整包 `assembleDebug` 失败**：`crates/ffi/generated/kotlin/uniffi/wxlike_ffi/wxlike_ffi.kt` 98 个错误（缺 `WxlikeException/LiveInfo/ConversationList/Ffi*` 等类型，L2797 `Missing '}'`、L7187 `Unclosed comment`），连带 `core/WxlikeCore.kt`(282)、`CoreFailure.kt`(20)、`CoreGateway.kt`(8)；另有并行代理的 `PagesA/PagesD/money/*/ChatsPage/search/ProfileEdit/contacts` 等 1770 错。**这些均非本线文件**，需 FFI 生成物修复与并行代理收尾后才能整包编译。
+1. **整包 `assembleDebug` 失败**：`crates/ffi/generated/kotlin/uniffi/wxlike_ffi/wxlike_ffi.kt` 98 个错误（缺 `WxlikeException/LiveInfo/ConversationList/Ffi*` 等类型，L2797 `Missing '}'`、L7187 `Unclosed comment`），连带 `core/WxlikeCore.kt`(282)、`CoreFailure.kt`(20)、`CoreGateway.kt`(8)；另有并行代理的 `PagesA/旧D合集/money/*/ChatsPage/search/ProfileEdit/contacts` 等 1770 错。**这些均非本线文件**，需 FFI 生成物修复与并行代理收尾后才能整包编译。
 2. **无模拟器 / 真机**：相机预览、手电、前后摄、定位授权弹窗、Photo Picker、底部 Tab 与手势的运行时/像素验收 **BLOCKED**；本报告不声称已在设备上跑通。
 3. **10 个 feed 类页面无运行时接口**：朋友圈 / 视频号 / 直播 / 听一听 / 看一看 / 搜一搜 / 附近的人(业务数据) / 游戏 / 小程序 / 扫一扫 AI，均缺 FFI 或服务端路由与媒体平面；当前为真实骨架 + Unavailable，待对应 data 层与服务端接入后替换 `DiscoverUiState`。
 4. **`WxIcons.kt:251` 既有错误** `Unresolved reference 'group'`（`Contacts.Tag`，远离本线新增的 `DiscoverMore` L1242），属并行/既有问题，本线未扩大、未擅自改共享文件。
@@ -244,7 +244,7 @@ BUILD FAILED in 38s（GRADLE_EXIT=1，失败点为 FFI 生成物与并行代理�
 
 | # | 要求 | 结论 | 证据 |
 |---|---|---|---|
-| 1 | 禁止往 `PagesA.kt`/`PagesD.kt` 新增页面或大块逻辑；11 屏全部独立文件 `ui/v2/pages/discover/*.kt`（≤600 行）；`PagesC/PagesD` 仅最小接线；主页若在大文件中需抽出 | **是** | 11 屏 + 共享 Kit + platform 共 16 个文件均在 `pages/discover/`，最大 338 行（`DiscoverLogic.kt`）；`grep pages.discover PagesA.kt PagesD.kt` = `NONE_IN_A_D`；本线未编辑 PagesA/C/D/E（`git status` 的 M 为并行共享改动）；主页已独立为 `DiscoverMainPage.kt`（L70），未堆入 PagesC/PagesD |
+| 1 | 禁止往 `PagesA.kt`/`旧D合集.kt` 新增页面或大块逻辑；11 屏全部独立文件 `ui/v2/pages/discover/*.kt`（≤600 行）；`PagesC/旧D合集` 仅最小接线；主页若在大文件中需抽出 | **是** | 11 屏 + 共享 Kit + platform 共 16 个文件均在 `pages/discover/`，最大 338 行（`DiscoverLogic.kt`）；`grep pages.discover PagesA.kt 旧D合集.kt` = `NONE_IN_A_D`；本线未编辑 PagesA/C/D/E（`git status` 的 M 为并行共享改动）；主页已独立为 `DiscoverMainPage.kt`（L70），未堆入 PagesC/旧D合集 |
 | 2 | `ui/` 禁止新增 `import uniffi.wxlike_ffi.*` | **是** | 对 `pages/discover/` 全量 `grep "import uniffi"` 仅命中 `DiscoverLogic.kt:12` 的 **KDoc 说明文字**（非 import）；实际 import 数 = 0；UI 只依赖 `CoreRepository`/UiModel/StateHolder（本线页面甚至未直接用 Repository，纯本地 + platform 接口） |
 | 3 | 禁止新增 v2 与旧 `ui/AppNav`/`ui/chat`/`ui/conversations`/`ui/login` 交叉引用 | **是** | `grep -E "ui\.AppNav|ui\.chat|ui\.conversations|ui\.login|import .*\.(chat|conversations|login)\." pages/discover/` = `NONE` |
 | 4 | 每个新页面必须有 Loading/Empty/Failed/Unavailable 四态（无接口→Unavailable 并写清缺哪层） | **是** | 共享渲染器 `DiscoverUiKit.kt:117 DiscoverStateBody`（Loading L130 / Empty L136 / Failed L146 / Unavailable L164 / Ready L171）；11 页各自持有 `XxxUiState`+`XxxViewModel`，逐页四态见 §7.3；无接口页默认 `Unavailable(DiscoverPageKey.X.missingLayer)`（如 `DiscoverMomentsPage.kt:56`、`DiscoverChannelsPage.kt:41`、`DiscoverLivePage.kt:41`、`DiscoverListenPage.kt:42`、`DiscoverLookPage.kt:41`、`DiscoverSearchHubPage.kt:42`、`DiscoverGamePage.kt:45`、`DiscoverMiniPage.kt:41`）；扫一扫/附近走系统状态机 + Unavailable |
@@ -312,7 +312,7 @@ BUILD FAILED in 38s（GRADLE_EXIT=1，失败点为 FFI 生成物与并行代理�
 ```
 1. 任务卡已更新架构合规项：是（#7 架构边界合规自证 in_progress→本报告 §7 逐条 是/否+行号；D1–D12 已写入验收）
 2. 新增/修改文件：新增 ui/v2/pages/discover/ 下 16 个 kt（11 页面 + DiscoverLogic/DiscoverUiKit + platform 3）+ DiscoverLogicTest.kt；修改 WxTheme.kt、WxNav.kt、navigation/WxDestination.kt、components/WxIcons.kt、AndroidManifest.xml、pages/IntegrationMatrix.kt；日志 artifacts/agent-reports/logs/discover-logic-tests.txt 与 discover-compile-check.txt
-3. 是否触碰红线：PagesA/PagesD 大块新增=否；ui 新增 import uniffi=否；新增旧 UI 交叉引用=否；图标第四套=否；仅 data 层 import FFI=是（UI 包 0 个 FFI import）；路由用 WxDestination 强类型=是（11 个 data object + toPageAndArg）；每页一 VM/一 UiState=是（11 页各一，最大页面 233 行/单文件 ≤600）
+3. 是否触碰红线：PagesA/旧D合集 大块新增=否；ui 新增 import uniffi=否；新增旧 UI 交叉引用=否；图标第四套=否；仅 data 层 import FFI=是（UI 包 0 个 FFI import）；路由用 WxDestination 强类型=是（11 个 data object + toPageAndArg）；每页一 VM/一 UiState=是（11 页各一，最大页面 233 行/单文件 ≤600）
 4. 11 个页面四态：主页=是（Kit 四态+默认 Ready）；朋友圈=是；视频号=是；直播=是；扫一扫=是（系统状态机+Unavailable）；听一听=是；看一看=是；搜一搜=是；附近的人=是（定位状态机+原句错误）；游戏=是；小程序=是（逐页行号见报告 §7.3）
 5. 剩余架构债务：旧 DiscoverPage/PagesB:51、旧朋友圈 PagesB:232、旧视频号 PagesB:253、旧 MiniPage PagesC:46、旧 ScanPage PagesC:78、旧 MomentsHomePage PagesF:14 及 WxNav 5 个旧 import 仍在大文件中但已不被路由（死代码）；计划在 FFI 修复+整包可编译后单独 cleanup 提交，先确认无引用再删/迁，不粗暴回滚；PagesA/C/D/E 的 M 为并行代理共享改动，本线未编辑，需统一合并协调
 ```

@@ -53,7 +53,7 @@ import org.json.JSONObject
  * 绝不前端本地伪造一条已发送消息。
  *
  * A-3：本文件不 import uniffi；内部经 [MoneyRepositoryAdapter] 走 domain 接口。
- * 公开签名仍接收 [CoreRepository]（ChatScreen / PagesA 调用方不变），CoreRepository 本身
+ * 公开签名仍接收 [CoreRepository]（ChatScreen / chat/ChatPageScreen 调用方不变），CoreRepository 本身
  * 不是 FFI 类型；FFI 依赖只存在于 data 层。
  */
 @Composable

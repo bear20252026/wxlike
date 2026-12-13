@@ -273,7 +273,7 @@ JAVA_HOME=/home/user/toolchains/jdk17 ANDROID_HOME=/home/user/toolchains/android
 
 ## 12. 并入验证：内置表情包（用户已直接落盘，本轮只验证/合并，未重做资源、未回退）
 
-> 说明：86 张 WebP、`builtin_emoji.xml`、`BuiltInEmoji.kt`、`BuiltInEmojiPanel.kt`、Manifest FileProvider、`file_paths.xml`、PagesA/PagesD/IntegrationMatrix 改动均由用户/对应工作流落盘。本轮**未修改其中任何文件**，仅做静态核对、脚本比对与链路一致性确认；PagesA/PagesD 以工作树现状为基础合并，未回退任何改动。语音按钮（`onVoice`）按要求**未动**（仍为 toast BLOCKED，由另一代理端到端实现）。
+> 说明：86 张 WebP、`builtin_emoji.xml`、`BuiltInEmoji.kt`、`BuiltInEmojiPanel.kt`、Manifest FileProvider、`file_paths.xml`、PagesA/旧D合集/IntegrationMatrix 改动均由用户/对应工作流落盘。本轮**未修改其中任何文件**，仅做静态核对、脚本比对与链路一致性确认；PagesA/旧D合集 以工作树现状为基础合并，未回退任何改动。语音按钮（`onVoice`）按要求**未动**（仍为 toast BLOCKED，由另一代理端到端实现）。
 
 ### 12.1 资源一一对应（脚本真实输出）
 
@@ -348,17 +348,17 @@ XML 内重复引用: 无
 
 - `BuiltInEmojiPanel.kt` 仅用 `painterResource(resId)` 渲染本地 drawable，数据来自 `BuiltInEmoji.items(context)`（`obtainTypedArray(R.array.builtin_emoji_drawables)`）；`BuiltInEmoji.kt` 只做资源读取、cache 复制与 FileProvider URI 生成。
 - 对两文件排除 `package/import` 行后精确检索 `OkHttp|HttpURLConnection|Retrofit|HttpClient|sendImage|CoreRepository|mediaUpload|/api/|URL(`：**代码中无任何网络/上传调用**，仅两条 KDoc 注释文字提到“走现有 sendImage 链路”。
-- `PagesD.kt::StickersPage`（904–971 行）同为本地 6 列网格（`painterResource` + `BuiltInEmoji.items`），底部提示“这些图片不依赖网络下载”，是浏览页，不发起请求。
+- `旧D合集.kt::StickersPage`（904–971 行）同为本地 6 列网格（`painterResource` + `BuiltInEmoji.items`），底部提示“这些图片不依赖网络下载”，是浏览页，不发起请求。
 
 ### 12.5 页面合并现状（未回退用户改动）
 
 - `PagesA.kt`：表情按钮改为开关 `BuiltInEmojiPanel`（`showEmoji` 状态，约 138、672–696 行），与本轮分享入口**无文件重叠**（分享 UI 在独立 `ui/share/` 包，未改 PagesA）。
-- `PagesD.kt`：`StickersPage` 改为本地内置表情网格（904–971 行）。
+- `旧D合集.kt`：`StickersPage` 改为本地内置表情网格（904–971 行）。
 - `IntegrationMatrix.kt`：表情行已为 `PARTIAL`（187–188 行），detail 注明“本地内置 86 个表情已进 APK，可从聊天输入栏点选并走 image 发送；sticker.* 商店/下载/添加仍缺服务端资源平面”，并在 220 行记录“FFI 无 sticker.*；服务端无表情资源路由”。
 - 语音按钮 `onVoice`（PagesA 672 行）仍为 toast“语音消息暂不可发：服务端 SendBody 尚无 voice 枚举与 duration_ms 落库（BLOCKED）”，本轮**未改动**。
 
 ### 12.6 表情包部分的验证限制（与 §8 一致，不伪造）
 
-- 已做：86 资源脚本一一对应、XML well-formed、FileProvider 路径/authority 静态比对、发送链路与离线 grep 证据、PagesA/PagesD/Matrix 现状核对。
+- 已做：86 资源脚本一一对应、XML well-formed、FileProvider 路径/authority 静态比对、发送链路与离线 grep 证据、PagesA/旧D合集/Matrix 现状核对。
 - 未做（BLOCKED）：本机 `app/build.gradle.kts` 脚本编译问题（§8.2）导致未跑 `assembleDebug`，**未做 AAPT 资源链接、未编译 Compose、未装 APK、未在真机点选表情发送**；FileProvider 授权、`content://` 读取、WebP 分片上传与气泡渲染需 CI/真机验证。
 - 后续若服务端要支持 sticker 商店/下载/添加，属于独立资源平面（`sticker.*`），不在本轮“内置本地表情 + image 发送”范围内。

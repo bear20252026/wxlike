@@ -24,12 +24,12 @@
 
 ---
 
-## A. Android 全量真实化（任务基线：44 页，41 页未接真实三态；`WxMock.kt` 17 个演示 val；`PagesD.kt` 自报 REAL 3 / PARTIAL 23 / DEMO 4）
+## A. Android 全量真实化（任务基线：44 页，41 页未接真实三态；`WxMock.kt` 17 个演示 val；`旧D合集.kt` 自报 REAL 3 / PARTIAL 23 / DEMO 4）
 
 | ID | 条目 | 状态 | 证据（commit / file:line / run / 产物） | 阻塞原因 | 下一步 | 本轮并行批次结果（上层回填） |
 |---|---|---|---|---|---|---|
-| A-01 | 44 页 UI 骨架与路由覆盖 | PARTIAL | HEAD `apps/mobile-android` 共 56 个 `.kt`（`git ls-tree`）；`ui/v2/pages/PagesA–F.kt` + 22 个页面文件；任务基线 44 路由；`PagesD.kt:1501-1530` 状态表 | 仅静态源码，无 Gradle 编译（缺 wrapper/SDK，见 A-04/A-05），页面是否可编译未验证 | 提交 wrapper 后 `assembleDebug` 编译通过，再逐页核对路由数 | 待回填 |
-| A-02 | 页面真实三态接入（基线 41/44 未接真实） | PARTIAL | HEAD `PagesD.kt` RouteStatus 实测 REAL=3（CHATS/CHAT/LOGIN）、PARTIAL=23、DEMO=4（`git show HEAD:…/PagesD.kt` 计数）；源码自报 REAL 仍缺编译+真机，按口径最高 PARTIAL | 多数页面 EE/CE/DE 缺、FFI 仅通用通道；无真机端到端 | 按 `docs/mobile-native/acceptance-map.md` 逐页接 CoreHandle/typed client 并留真机证据 | 待回填 |
+| A-01 | 44 页 UI 骨架与路由覆盖 | PARTIAL | HEAD `apps/mobile-android` 共 56 个 `.kt`（`git ls-tree`）；`ui/v2/pages/PagesA–F.kt` + 22 个页面文件；任务基线 44 路由；`旧D合集.kt:1501-1530` 状态表 | 仅静态源码，无 Gradle 编译（缺 wrapper/SDK，见 A-04/A-05），页面是否可编译未验证 | 提交 wrapper 后 `assembleDebug` 编译通过，再逐页核对路由数 | 待回填 |
+| A-02 | 页面真实三态接入（基线 41/44 未接真实） | PARTIAL | HEAD `旧D合集.kt` RouteStatus 实测 REAL=3（CHATS/CHAT/LOGIN）、PARTIAL=23、DEMO=4（`git show HEAD:…/旧D合集.kt` 计数）；源码自报 REAL 仍缺编译+真机，按口径最高 PARTIAL | 多数页面 EE/CE/DE 缺、FFI 仅通用通道；无真机端到端 | 按 `docs/mobile-native/acceptance-map.md` 逐页接 CoreHandle/typed client 并留真机证据 | 待回填 |
 | A-03 | 演示数据 `WxMock.kt` 清理 | UNTOUCHED（HEAD 基线） | HEAD `WxMock.kt` 顶层 `^val wx[A-Z]` 演示声明 = **17**（`git show HEAD` 实测）；工作树 qa-run-2 期间该文件被并行代理删除（未提交，`git status` 显示 `D`），不计入基线 | 基线仍有 17 个演示 val；工作树删除属未提交在途改动，不能算完成 | 合并后确认删除/替换为真实数据源，复跑 S50 计数并在矩阵回填 | 待回填（工作树显示 WxMock.kt 已被删，未提交，需上层核实） |
 | A-04 | 干净 runner 可复现 `./gradlew assembleDebug` | BLOCKED | `apps/mobile-android/` 无 `gradlew`/`gradlew.bat`/`gradle-wrapper.jar`（S53 ABSENT，仅 `gradle-wrapper.properties`）；G2 | 缺可复现 Gradle wrapper；本机无 Android SDK/NDK/JDK（G1） | 提交含 jar 的 wrapper，干净 runner 跑通 assembleDebug（G2 关闭条件） | 待回填 |
 | A-05 | 三 ABI `libwxlike_ffi.so` 打包进 APK | BLOCKED | `app/src/main/jniLibs/` 仅 `.gitkeep`，`*.so` 计数 0（S54）；本机无 cargo-ndk/Android target（G1） | 无 NDK 交叉编译产物；无 wrapper 打包链路 | `build-android-so.sh` 三 ABI 产出并被 gradle 打包，APK 内含 `.so` | 待回填 |
@@ -130,7 +130,7 @@
 | E-06 | desktop-web 单元测试 | BLOCKED（当前被 kill） | qa-run-2 S31 `npm run test` rc=137（vitest worker 超时后 Killed，无最终 Test Files 汇总；部分套件已 ✓） | 运行中资源/worker 挂起或 OOM；需在稳定树复跑 | 合并后单独复跑 `npm run test --prefix apps/desktop-web` | 待回填 |
 | E-07 | desktop-web lint | REAL（验证类） | `npm run lint --prefix apps/desktop-web`（eslint `--max-warnings 0`）rc=0（S32） | 仅 lint，不覆盖类型/测试 | 合并后复跑 | 待回填 |
 | E-08 | CI 作业测试（ci/jobs/tests） | REAL（验证类） | qa-run-2 S40：pytest 缺失，回退 `python3 -m unittest discover -s ci/jobs/tests`，**218 tests OK / skipped=2**（rc=0，日志 S40.log）；首次未带 cargo PATH 时曾有 1 个环境性失败（dep guard 找不到 cargo），脚本已导出 PATH 后通过 | 本机无 pytest；CI 以 pytest 为准时需在装 pytest 环境复跑 | 装 pytest 后跑 `python3 -m pytest ci/jobs/tests -q` | 待回填 |
-| E-09 | Android/iOS 静态盘点脚本 | REAL（验证类） | S50–S56 全部 rc=0：WxMock 计数、wx 引用、PagesD 状态、wrapper、jniLibs、src/test、iOS 工程盘点；脚本 `scripts/qa/verify-all.sh` 可重复执行 | 脚本本身未提交（上层统一提交）；测量值随工作树变动 | 上层提交脚本并在合并后复跑 | 待回填 |
+| E-09 | Android/iOS 静态盘点脚本 | REAL（验证类） | S50–S56 全部 rc=0：WxMock 计数、wx 引用、旧D合集 状态、wrapper、jniLibs、src/test、iOS 工程盘点；脚本 `scripts/qa/verify-all.sh` 可重复执行 | 脚本本身未提交（上层统一提交）；测量值随工作树变动 | 上层提交脚本并在合并后复跑 | 待回填 |
 | E-10 | 完成矩阵 + 服务器批准清单 + 文档追加 | PARTIAL | 本文件、`pending-server-approval-2026-12-12.md`、`known-gaps.md` 附录、`win-real-demo-inventory.md` §7、`artifacts/agent-reports/qa-report.md` 均已落盘 | 未提交；需上层评审与统一提交 | 上层 review 后提交 | 待回填 |
 | E-11 | 最近 Android debug APK 出包证据 | PARTIAL | CI run `48955763519`；`deliverable-0.5.2-real-contacts/android/app-debug.apk` 35,300,384 bytes，SHA256 前缀 `c96f82e9347e63194f5a`（主项目目录只读核对，worktree 内未检出）；debug 签名、0.5.2 | debug 签名、非 release、未证明对应 HEAD `570f949`、无真机证据 | 对应提交的 release/签名构建 + 真机证据 | 待回填 |
 | E-12 | 生产部署与上线 | BLOCKED | 依赖 C-01～C-12；`deploy/production/README.md` 上线检查清单未满足 | 无域名/TLS/ICP/签名/凭据/逐项批准 | 全部 C 项批准并留证后按 release runbook 发布 | 待回填 |

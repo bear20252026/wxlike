@@ -3,7 +3,7 @@ package com.wxlike.mobile.ui.v2.domain.chat
 /**
  * 聊天线领域仓库接口（A-1 试点模板）。
  *
- * UI（PagesA / ChatsPage / 旧 ChatScreen）只依赖本接口与 [ChatModels] 中的值类型，
+ * UI（chat/ChatPageScreen / ChatsPage / 旧 ChatScreen）只依赖本接口与 [ChatModels] 中的值类型，
  * 不 import 任何 `uniffi` 类型。实现位于 `ui/v2/data/chat/ChatRepositoryAdapter`
  * （FFI-free 适配层），它委托 `com.wxlike.mobile.data.CoreRepository` 的 chat 投影方法；
  * FFI ↔ domain 映射在 `com.wxlike.mobile.data.chat.ChatMappers`（data 层允许 import FFI）。

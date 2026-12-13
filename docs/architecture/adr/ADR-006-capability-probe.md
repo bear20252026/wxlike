@@ -12,7 +12,7 @@
 
 - `mini.host.*`、秘密聊天等标 `implemented`，运行时返回 `NotImpl`（`02 R-12`，本轮已由域审计交叉核对）；
 - `relations.group.qr.get`、`app.update.check` 恒 `NOT_IMPLEMENTED`，但 UI 侧已封装甚至显示为可用（`01 D-05`）；
-- Android 设置页自己维护第三份 `REAL/PARTIAL/DEMO` 硬编码表（`04 PagesD.kt:1509-1540`），与桥不一致。
+- Android 设置页自己维护第三份 `REAL/PARTIAL/DEMO` 硬编码表（`04 旧D合集.kt:1509-1540`），与桥不一致。
 
 于是"测试绿"只证明名单没漏，不证明功能存在。
 

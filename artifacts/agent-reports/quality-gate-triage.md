@@ -20,7 +20,7 @@
    最后一个 rustfmt 提交本身不红；**红灯来自整分支相对 `origin/main` 的累计新增/膨胀**。
    本报告以 CI 真实口径（`origin/main`）为主，同时保留 8f2fe96 对照，供确认评审范围。
 3. **本门只扫 Rust，不扫 Kotlin**。探针 `docs/bench/quality_probe.py:36` 的 `ROOTS=["crates","server/src","ui/src-tauri/src"]`，
-   `rust_files()` 只收 `*.rs`。任务提示里的 `ui/v2/pages/PagesA.kt`（2189 行）、`PagesD.kt`（1219 行）
+   `rust_files()` 只收 `*.rs`。任务提示里的 `ui/v2/pages/PagesA.kt`（2189 行）、`旧D合集.kt`（1219 行）
    **不在 quality-gate.py 度量范围内**，不是本门热点（证据见 §7）。
 4. **红灯构成（`--slack 5` 下）**：
    - 5 个标量指标超容错：函数>60 行、魔法数字、认知复杂度总量、顶层 impl 块总数、单文件 impl 峰值；
@@ -590,18 +590,18 @@ policy（`signing_key/deeplink_policy/geo_config/classify/discovery_reply/join_r
 
 ### 4.9 红线核查：是否触碰“禁止新增 PagesX 合集页”
 
-- **quality-gate.py 不扫描 Kotlin**（§0.3、§6.1），上述全部是 Rust 拆分，**不涉及 `PagesA.kt/PagesD.kt`，不触碰该红线**。
+- **quality-gate.py 不扫描 Kotlin**（§0.3、§6.1），上述全部是 Rust 拆分，**不涉及 `PagesA.kt/旧D合集.kt`，不触碰该红线**。
 - 若后续单独处理 Kotlin 合集页（**不在本门、本任务不改**），必须遵守：**拆出来的每个文件是单页单文件**，
   禁止把 `PagesA.kt` 换名成 `PagesA2.kt`/`PagesContacts.kt` 继续做合集。按现有 `ui/v2/pages/{contacts,profile,discover,money}/`
   单页目录范式，建议目标（仅作后续参考，非本次交付）：
   - `PagesA.kt`（2189 行，含 `ChatPage`@119、`ContactsPage`@1550、`ProfilePage`@1732、`NewFriendsPage`@1905）
     → `chat/ChatPage.kt`、`contacts/ContactsHomeScreen.kt`（已存在 `contacts/ContactsHomeScreen.kt`，应复用而非新建）、
     `profile/MeHomeScreen.kt`（已存在）、`contacts/NewFriendsScreen.kt`（已存在）；
-  - `PagesD.kt`（1219 行，含 `LoginPage`@104、`StatusPage`@772、`MyCodePage`@794、`FavoritesPage`@871、
+  - `旧D合集.kt`（1219 行，含 `LoginPage`@104、`StatusPage`@772、`MyCodePage`@794、`FavoritesPage`@871、
     `CardsPage`@891、`StickersPage`@913、`SettingsPage`@1040）→ `login/LoginPage.kt`、`status/StatusPage.kt`、
     `profile/MyCodeScreen.kt`、`favorites/FavoritesScreen.kt`、`cards/CardsScreen.kt`、`stickers/StickersScreen.kt`、
     `settings/SettingsPage.kt`。
-  - 路由接线在 `apps/mobile-android/.../ui/v2/WxNav.kt`（`import ...PagesA.ChatPage`@26、`PagesD.LoginPage`@57、
+  - 路由接线在 `apps/mobile-android/.../ui/v2/WxNav.kt`（`import ...PagesA.ChatPage`@26、`旧D合集.LoginPage`@57、
     `SettingsPage`@88；分发 `WxPage.CHAT -> ChatPage`@179、`SETTINGS`@215、`LOGIN`@216、二级页 @229-243）。
     拆分后需更新 import 与 `WxPage` 映射；`WxDestination.kt` 已存在路由枚举。**这属于 Kotlin UI 质量门，不是本次 quality-gate 红灯。**
 
@@ -670,7 +670,7 @@ policy（`signing_key/deeplink_policy/geo_config/classify/discovery_reply/join_r
 
 - quality-gate 探针只扫描 Rust（`quality_probe.py:36` ROOTS、`:143-158` 仅 `*.rs`），**不扫描 Kotlin**；
   本报告全部拆分方案均为 Rust，**不新增/修改任何 PagesX 合集页**。
-- Kotlin 侧 141 个 `.kt` 在 diff 中（含 `apps/mobile-android/.../ui/v2/pages/PagesA.kt` 2189 行、`PagesD.kt` 1219 行），
+- Kotlin 侧 141 个 `.kt` 在 diff 中（含 `apps/mobile-android/.../ui/v2/pages/PagesA.kt` 2189 行、`旧D合集.kt` 1219 行），
   但它们不进入本门指标。若后续拆 Kotlin，必须单页单文件（§4.9），不得换名继续做合集。
 
 ### 6.2 不许调阈值 / 不许加 allowlist

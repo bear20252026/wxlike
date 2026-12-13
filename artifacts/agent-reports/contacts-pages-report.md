@@ -59,7 +59,7 @@
 | `.../ui/v2/components/WxIcons.kt` | 在 `object Contacts`（:187）内**原地重画** 7 个 glyph（:192/:214/:230/:250/:267/:298/:312），保留旧 val 名兼容 PagesA 旧引用；新增别名 `OfficialAccount=Subscription`（:293）、`ServiceAccount=ServiceNotify`（:306）。未新建第四套图标。 |
 | `.../ui/v2/pages/IntegrationMatrix.kt` | 通讯录/好友资料/新的朋友 3 行证据更新到新文件（:66/:71/:76）；新增仅聊天/群聊/标签/服务号/企业 5 行（:81/:86/:91/:96/:101）；「订阅号」行改名「公众号」并指向新屏（:221）。 |
 
-> 说明：`git status` 中 `PagesA.kt/PagesC.kt/PagesD.kt/PagesE.kt/ChatsPage.kt/ChatScreen.kt` 等显示 M，来自**并行代理 / 分支既有改动**；本任务未对 `PagesA/PagesB/PagesC/PagesD/PagesE` 做任何 Edit/Write。本任务对 `PagesX` 系列零写入。
+> 说明：`git status` 中 `PagesA.kt/PagesC.kt/旧D合集.kt/PagesE.kt/ChatsPage.kt/ChatScreen.kt` 等显示 M，来自**并行代理 / 分支既有改动**；本任务未对 `PagesA/PagesB/PagesC/旧D合集/PagesE` 做任何 Edit/Write。本任务对 `PagesX` 系列零写入。
 
 ---
 
@@ -193,7 +193,7 @@ OK (13 tests)
 
 | # | 要求 | 结论 | 证据 |
 |---|---|---|---|
-| 1 | 禁止往 `PagesA.kt`/`PagesD.kt` 新增页面或大块逻辑；10 个二级页全部独立文件（`contacts/*.kt`，≤600 行）；PagesD/B/C 仅最小接线 | **是** | 新页面全部在 `ui/v2/pages/contacts/`（12 个文件，最大 `ContactsHomeScreen.kt` 275 行、`ContactsWidgets.kt` 276 行，均 ≤600）；本任务对 `PagesA/B/C/D/E` **零写入**；接线只在路由 `WxNav.kt`（:109/:164-172），未改 PagesB/C/D。 |
+| 1 | 禁止往 `PagesA.kt`/`旧D合集.kt` 新增页面或大块逻辑；10 个二级页全部独立文件（`contacts/*.kt`，≤600 行）；旧D合集/B/C 仅最小接线 | **是** | 新页面全部在 `ui/v2/pages/contacts/`（12 个文件，最大 `ContactsHomeScreen.kt` 275 行、`ContactsWidgets.kt` 276 行，均 ≤600）；本任务对 `PagesA/B/C/D/E` **零写入**；接线只在路由 `WxNav.kt`（:109/:164-172），未改 PagesB/C/D。 |
 | 2 | `ui/` 禁止新增 `import uniffi.wxlike_ffi.*`；页面只依赖 CoreRepository/UiModel/StateHolder | **是** | `grep -rn "import uniffi" ui/v2/pages/contacts ui/v2/navigation` = **NONE**；UI 仅经 `LocalWxRepository.current`（`ContactsHomeScreen.kt:134` 等）→ `CoreRepository` 投影方法与 `data/model` UiModel；FFI import 仅存在于 data 层 `ContactsMappers.kt`（:8-10 等）。 |
 | 3 | 禁止新增 v2 与旧 `ui/AppNav`/`ui/chat`/`ui/conversations`/`ui/login` 交叉引用 | **是** | `grep -rnE "ui\.AppNav|ui\.chat|ui\.conversations|ui\.login|import ...ui\.(chat|conversations|login)" ui/v2/pages/contacts` = **NONE**。 |
 | 4 | 每个新页面有 Loading/Empty/Failed/Unavailable 四态；无接口归 Unavailable 并写清缺哪层 | **是** | 共享 `ContactsStatus{LOADING,READY,EMPTY,FAILED,UNAVAILABLE}`（`ContactsWidgets.kt:42`）+ `ContactsStateBody`（:59，LOADING 转圈/FAILED 重试/UNAVAILABLE 文案/READY·EMPTY 内容）；8 个 Screen 调用容器：Home:165、NewFriends:124、GroupChats:84、Tags:82、Profile:98、Official:61、Service:61、Enterprise:42。列表页 Empty：主页 :180、新的朋友 :131、群聊 :92、标签 :91；无通道页 Unavailable 并写明缺失层：公众号/服务号 `ContactsLogic.kt:40`、企业 :45；仅聊天为确定性无通道页，按截图定制 UNAVAILABLE 布局（`OnlyChatScreen.kt:55-84`，原因 :72，底部操作禁用），终态即 UNAVAILABLE（新规第 4 条允许无接口归 Unavailable）。 |
@@ -241,7 +241,7 @@ OK (13 tests)
 2. 新增/修改文件：
    新增：ui/v2/pages/contacts/{ContactsLogic,ContactsWidgets,ContactsHomeScreen,NewFriendsScreen,OnlyChatScreen,GroupChatsScreen,ContactsTagsScreen,OfficialAccountsScreen,ServiceAccountsScreen,EnterpriseContactsScreen,FriendProfileScreen,AccountsShared}.kt；ui/v2/navigation/WxDestination.kt；data/model/ContactsUiModels.kt；data/mapper/ContactsMappers.kt；src/test/.../contacts/ContactsLogicTest.kt
    修改：data/CoreRepository.kt（+4 投影方法 :350/:357/:370/:374）；ui/v2/WxNav.kt（push(WxDestination) :109 + 分支 :164-172）；ui/v2/WxTheme.kt（OFFICIAL 改名 :279 + 5 枚举 :281-285）；ui/v2/components/WxIcons.kt（Contacts 7 glyph 原地重画 :187-312）；ui/v2/pages/IntegrationMatrix.kt（通讯录行更新 +5 新行 + 公众号改名 :66-101/:221）
-3. 是否触碰红线：PagesA/PagesD 大块新增=否（本任务零写入 PagesA/B/C/D/E）；ui 新增 import uniffi=否；新增旧 UI 交叉引用=否；图标第四套=否；仅 data 层 import FFI=是（ContactsMappers/CoreRepository）；路由用 WxDestination 强类型=是（新增入口，旧 WxDest 栈保留待 Phase4）；每页一 VM/一 UiState=是（9 个 StateHolder + 9 个 UiState；为轻量 StateFlow Holder，非 androidx ViewModel，D4 字面迁移见 §9）
+3. 是否触碰红线：PagesA/旧D合集 大块新增=否（本任务零写入 PagesA/B/C/D/E）；ui 新增 import uniffi=否；新增旧 UI 交叉引用=否；图标第四套=否；仅 data 层 import FFI=是（ContactsMappers/CoreRepository）；路由用 WxDestination 强类型=是（新增入口，旧 WxDest 栈保留待 Phase4）；每页一 VM/一 UiState=是（9 个 StateHolder + 9 个 UiState；为轻量 StateFlow Holder，非 androidx ViewModel，D4 字面迁移见 §9）
 4. 10 个二级页四态：新的朋友=齐(Loading/Empty:131/Failed/Unavailable，容器:124)；仅聊天=确定性 UNAVAILABLE 终态(OnlyChatScreen:55-84，原因:72，无 only_chat 层、操作禁用；四态枚举/基类在共享层具备)；群聊=齐(Empty:92，容器:84)；通讯录标签=齐(Empty:91，容器:82，写缺失 toast)；公众号=Loading/Failed/Unavailable(容器:61，Unavailable:65，无 official 层)；服务号=同(容器:61/Unavailable:65)；企业联系人=Loading/Failed/Unavailable(容器:42/Unavailable:46)；好友资料 Helen=Loading/Failed/Unavailable(容器:98，资料不存在归 Unavailable:102)；好友资料 AOO凯=同文件参数化同上；（主页 ContactsHomeScreen 亦四态齐，容器:165、Empty:180）
 5. 剩余架构债务：
    a. PagesA.kt 仍含旧 ContactsPage/NewFriendsPage/ProfilePage（禁改、已不被 WxNav 路由），按 Phase 2 拆删；

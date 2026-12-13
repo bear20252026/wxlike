@@ -13,7 +13,7 @@ import com.wxlike.mobile.ui.v2.domain.chat.ChatSendResult
  *
  * 本类位于 `ui/v2/data/chat`，**不 import uniffi**：它只把 domain 接口调用委托给
  * [CoreRepository] 的 chat 投影方法（`chat*`），FFI ↔ domain 映射全部在 data 层
- * `com.wxlike.mobile.data.chat.ChatMappers` 完成。UI（PagesA / ChatsPage / 旧 ChatScreen）
+ * `com.wxlike.mobile.data.chat.ChatMappers` 完成。UI（chat/ChatPageScreen / ChatsPage / 旧 ChatScreen）
  * 只依赖 [ChatRepository] 接口与 `ui.v2.domain.chat.*` 模型。
  *
  * 构造方式：UI 已持有 `CoreRepository`（LocalWxRepository / 导航参数），用

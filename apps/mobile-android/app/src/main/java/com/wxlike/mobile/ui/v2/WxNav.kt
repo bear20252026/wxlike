@@ -20,10 +20,10 @@ import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.di.CoreState
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxToastHost
-import com.wxlike.mobile.ui.v2.pages.CardsPage
+import com.wxlike.mobile.ui.v2.pages.cards.CardsPage
 import com.wxlike.mobile.ui.v2.pages.CallPage
 import com.wxlike.mobile.ui.v2.pages.ChannelsPage
-import com.wxlike.mobile.ui.v2.pages.ChatPage
+import com.wxlike.mobile.ui.v2.pages.chat.ChatPage
 import com.wxlike.mobile.ui.v2.pages.ChatsPage
 import com.wxlike.mobile.ui.v2.pages.DiscoverPage
 import com.wxlike.mobile.ui.v2.pages.discover.DiscoverChannelsPage
@@ -52,9 +52,9 @@ import com.wxlike.mobile.ui.v2.feature.call.CallKind
 import com.wxlike.mobile.ui.v2.feature.call.CallScreen
 import com.wxlike.mobile.ui.v2.feature.favorites.FavoritesSendScreen
 import com.wxlike.mobile.ui.v2.feature.media.MediaPickerScreen
-import com.wxlike.mobile.ui.v2.pages.FavoritesPage
+import com.wxlike.mobile.ui.v2.pages.favorites.FavoritesPage
 import com.wxlike.mobile.ui.v2.pages.LocationPage
-import com.wxlike.mobile.ui.v2.pages.LoginPage
+import com.wxlike.mobile.ui.v2.pages.auth.LoginPage
 import com.wxlike.mobile.ui.v2.pages.profile.MeFavoritesScreen
 import com.wxlike.mobile.ui.v2.pages.profile.MeHomeScreen
 import com.wxlike.mobile.ui.v2.pages.profile.MeServicesScreen
@@ -63,7 +63,7 @@ import com.wxlike.mobile.ui.v2.pages.profile.MeWorksScreen
 import com.wxlike.mobile.ui.v2.pages.MiniPage
 import com.wxlike.mobile.ui.v2.pages.MomentsHomePage
 import com.wxlike.mobile.ui.v2.pages.MomentsPage
-import com.wxlike.mobile.ui.v2.pages.MyCodePage
+import com.wxlike.mobile.ui.v2.pages.profile.MyCodePage
 import com.wxlike.mobile.ui.v2.pages.ShopCardsPage
 import com.wxlike.mobile.ui.v2.pages.StickerWorkPage
 import com.wxlike.mobile.ui.v2.pages.AccountSecurityPage
@@ -85,9 +85,9 @@ import com.wxlike.mobile.ui.v2.pages.ReadingPage
 import com.wxlike.mobile.ui.v2.pages.RedPacketPage
 import com.wxlike.mobile.ui.v2.pages.ScanPage
 import com.wxlike.mobile.ui.v2.pages.SearchPage
-import com.wxlike.mobile.ui.v2.pages.SettingsPage
-import com.wxlike.mobile.ui.v2.pages.StatusPage
-import com.wxlike.mobile.ui.v2.pages.StickersPage
+import com.wxlike.mobile.ui.v2.pages.settings.SettingsPage
+import com.wxlike.mobile.ui.v2.pages.status.StatusPage
+import com.wxlike.mobile.ui.v2.pages.stickers.StickersPage
 import com.wxlike.mobile.ui.v2.pages.TransferPage
 import com.wxlike.mobile.ui.v2.pages.WalletPage
 import kotlinx.coroutines.delay

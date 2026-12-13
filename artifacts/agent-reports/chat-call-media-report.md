@@ -213,7 +213,7 @@
 - **D9 图标只走 `WxIcons`**：新增 `object Call`/`object Media` 到 `WxIcons.kt:1336/1432`，沿用现有 DSL；页面无第三方图标库。
 - **D10 能力走 `platform.api`**：相机/定位/相册复用 `discover/platform` 的 `rememberDiscoverPlatform()`（`CameraCaptureScreen.kt:32-33`、`LocationPickerSheet.kt:34`、`MediaPickerScreen.kt`），页面无散落 `ActivityResult`/`checkSelfPermission`；通话信令走 feature 层 HTTP 网关（D10 通话走 platform/api 风格）。
 - **D12 简单读取不加 UseCase**：收藏/通话 HTTP 网关直接置于 feature 层。
-- **禁改清单**：未编辑 `PagesA.kt`、`PagesD.kt`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/contacts/**`、`ui/v2/pages/discover/**`（仅**只读复用** `platform/` 三文件）、`crates/ffi/**`；`ui/v2/pages/money/**` 仅 2 处样式/展示（§1.4），未改业务逻辑与后端调用；无任何 git 写操作。
+- **禁改清单**：未编辑 `PagesA.kt`、`旧D合集.kt`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/contacts/**`、`ui/v2/pages/discover/**`（仅**只读复用** `platform/` 三文件）、`crates/ffi/**`；`ui/v2/pages/money/**` 仅 2 处样式/展示（§1.4），未改业务逻辑与后端调用；无任何 git 写操作。
 
 ---
 
@@ -286,6 +286,6 @@ grep -E "navigation/WxDestination.kt|ui/v2/WxNav.kt|ui/v2/WxTheme.kt|components/
 ## 9. 未触碰确认
 
 - `ui/v2/pages/PagesA.kt`：本轮 0 次编辑（其 `M` 状态为并行语音代理改动）。
-- `ui/v2/pages/PagesD.kt`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/contacts/**`、`ui/v2/pages/discover/**`（仅只读复用 `platform/`）、`crates/ffi/**`：均未修改。
+- `ui/v2/pages/旧D合集.kt`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/contacts/**`、`ui/v2/pages/discover/**`（仅只读复用 `platform/`）、`crates/ffi/**`：均未修改。
 - 无 git 写操作（未 add/commit/stash/reset）。
 - 无硬编码联系人/微信号/收藏内容/金额/照片；无假接通、假计时、假发送成功。

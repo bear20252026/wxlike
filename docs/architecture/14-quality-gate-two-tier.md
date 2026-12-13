@@ -21,7 +21,7 @@
    纯拆文件不会让它们下降（决策点总数、`impl` 块总数不变）。这两项要过，只能靠
    真实降复杂度/合并 `impl`，不能靠拆文件假装。
 4. **`audit` 只扫 Rust**（`crates/**`、`server/src/**`、`ui/src-tauri/src/**` 下的 `.rs`）。
-   `apps/mobile-android/**/*.kt` 不在本门范围内；`PagesA.kt` 2189 行、`PagesD.kt` 1219 行
+   `apps/mobile-android/**/*.kt` 不在本门范围内；`PagesA.kt` 2189 行、`旧D合集.kt` 1219 行
    属于 **Android 架构债（D7）**，由拆页任务单独跟踪，不许混进 `audit` 的解释里。
 
 ## 2. 本阶段红灯的真实构成（`--slack 5`，相对 `origin/main`）

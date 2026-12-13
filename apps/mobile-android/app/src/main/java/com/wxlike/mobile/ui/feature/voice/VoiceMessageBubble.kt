@@ -45,7 +45,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 语音消息气泡（接收/发送同格式）——架构 D7：独立 feature 文件，不进 PagesA 合集。
+ * 语音消息气泡（接收/发送同格式）——架构 D7：独立 feature 文件，不进聊天页合集文件。
  *
  * 首次播放时经 [CoreRepository.voiceMediaBytes]（data 层已把 FFI 类型投影成 ByteArray，
  * UI 不 import uniffi，D6）下载媒体字节到缓存临时文件，再由 [VoicePlayer] 播放；

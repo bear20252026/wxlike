@@ -36,7 +36,7 @@
 
 ### 1.3 明确未碰（按约束）
 
-`PagesA.kt`、`PagesD.kt`、`PagesE.kt`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/money/**`、`ui/v2/pages/contacts/**`、`ui/v2/pages/discover/**`、`crates/ffi/**`；语音按钮（当前 toast/disabled）**未动**。`git status` 复核本轮改动仅落在上表文件。
+`PagesA.kt`、`旧D合集.kt`、`PagesE.kt`、`ui/share/**`、`BuiltInEmoji*`、`ui/v2/pages/money/**`、`ui/v2/pages/contacts/**`、`ui/v2/pages/discover/**`、`crates/ffi/**`；语音按钮（当前 toast/disabled）**未动**。`git status` 复核本轮改动仅落在上表文件。
 
 ---
 
@@ -123,7 +123,7 @@
    SearchUiState.kt、RecentSearchStore.kt、SearchLogic.kt、HomePlusMenuLogicTest.kt、SearchLogicTest.kt；
    修改 ChatsPage.kt、PagesC.kt、IntegrationMatrix.kt、WxIcons.kt（仅追加 HistoryClock 公共矢量）。
 3. 是否触碰红线：
-   PagesA/PagesD 大块新增=否；
+   PagesA/旧D合集 大块新增=否；
    ui 新增 import uniffi=否（新文件严格 grep ^import uniffi 为 NONE；ChatsPage.kt:58 既有 import 非本轮新增）；
    新增旧 UI 交叉引用=否（grep ui.AppNav/ui.chat/ui.conversations/ui.login 为 NONE）；
    图标第四套=否（新文件仅引用 WxIcons；复用 WxIcons.Voice.Mic，仅向 WxIcons 公共入口追加 1 个 HistoryClock）；
@@ -163,7 +163,7 @@
 
 ### 5.3 边界新规①–⑤
 
-1. **禁止往 PagesA/PagesD 新增大块逻辑**：是。搜索页独立 `pages/search/SearchPageV2.kt`，`PagesC.kt` 仅 1 行委托（`PagesC.kt:62-64`）；“+”菜单独立 `components/HomePlusMenu.kt`，`ChatsPage.kt` 仅改 actions 回调（`ChatsPage.kt:107-121`）。
+1. **禁止往 PagesA/旧D合集 新增大块逻辑**：是。搜索页独立 `pages/search/SearchPageV2.kt`，`PagesC.kt` 仅 1 行委托（`PagesC.kt:62-64`）；“+”菜单独立 `components/HomePlusMenu.kt`，`ChatsPage.kt` 仅改 actions 回调（`ChatsPage.kt:107-121`）。
 2. **ui/ 禁止新增 `import uniffi.wxlike_ffi.*`**：是。新文件严格 grep 为 NONE；`ChatsPage.kt:58` 的 FFI import 为**既有**（非本轮新增），按“已有违规不得扩大”保留。
 3. **禁止新增 v2 与旧 `ui/AppNav`/`ui/chat`/`ui/conversations`/`ui/login` 交叉引用**：是。grep 为 NONE；本轮未动 `ui/share/**`。
 4. **搜索页 Loading/Empty/Failed/Unavailable 四态**：是（见 §3.4 行号）。
@@ -232,6 +232,6 @@ SearchResultFilter.class
 
 ## 9. 交付自检
 
-- 只改允许文件；未碰 PagesA/PagesD/PagesE、share、BuiltInEmoji、money/contacts/discover、ffi；未动语音按钮。
+- 只改允许文件；未碰 PagesA/旧D合集/PagesE、share、BuiltInEmoji、money/contacts/discover、ffi；未动语音按钮。
 - 未回退用户/其他代理已落盘改动（表情、通讯录 WxDestination、语音 WxIcons.Voice 等均保留并复用）。
 - 所有“通过”均有真实命令输出；编译/真机做不到的部分已在 §7 如实标 BLOCKED，无伪造。
