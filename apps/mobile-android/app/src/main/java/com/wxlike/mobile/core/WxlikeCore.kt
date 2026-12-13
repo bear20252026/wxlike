@@ -1,9 +1,20 @@
 package com.wxlike.mobile.core
 
+import uniffi.wxlike_ffi.ChatMessage
+import uniffi.wxlike_ffi.FfiFavoriteResult
+import uniffi.wxlike_ffi.FfiForwardResult
 import uniffi.wxlike_ffi.FfiFriend
 import uniffi.wxlike_ffi.FfiFriendRequest
+import uniffi.wxlike_ffi.FfiFriendTarget
 import uniffi.wxlike_ffi.FfiMediaBlob
 import uniffi.wxlike_ffi.FfiProfile
+import uniffi.wxlike_ffi.FfiRedPacket
+import uniffi.wxlike_ffi.FfiRedPacketClaim
+import uniffi.wxlike_ffi.FfiRedPacketDetail
+import uniffi.wxlike_ffi.FfiStatementPage
+import uniffi.wxlike_ffi.FfiTransfer
+import uniffi.wxlike_ffi.FfiTransferDraft
+import uniffi.wxlike_ffi.FfiWalletBalance
 import uniffi.wxlike_ffi.FfiMediaUploadResult
 import uniffi.wxlike_ffi.FfiMediaUploadSession
 import uniffi.wxlike_ffi.FfiMediaUploadStatus
@@ -12,8 +23,10 @@ import uniffi.wxlike_ffi.FfiQrExchangeResult
 import uniffi.wxlike_ffi.FfiQrPoll
 import uniffi.wxlike_ffi.FfiQrScanResult
 import uniffi.wxlike_ffi.FfiQrTicket
+import uniffi.wxlike_ffi.FfiRecallResult
 import uniffi.wxlike_ffi.FfiSmsChallenge
 import uniffi.wxlike_ffi.FfiUploadPartAck
+import uniffi.wxlike_ffi.FfiUploadProgress
 import uniffi.wxlike_ffi.FlushReport
 import uniffi.wxlike_ffi.LiveInfo
 import uniffi.wxlike_ffi.LiveState
@@ -94,8 +107,13 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
 
     suspend fun friendRequestsOutgoing(): List<FfiFriendRequest> = run { client.friendRequestsOutgoing() }
 
+    /**
+     * 发起好友请求。[toUserId] 为服务端 16 位 hex user_id（旧语义），映射到 FFI 新枚举
+     * [FfiFriendTarget.UserId]（Rust 侧对应 `to_user_id`）；FFI 另支持 Handle/Phone 变体，
+     * 本封装当前只暴露 user_id 通道（与 CoreRepository.createFriendRequest 约定一致）。
+     */
     suspend fun friendRequestCreate(toUserId: String, message: String): FfiFriendRequest =
-        run { client.friendRequestCreate(toUserId, message) }
+        run { client.friendRequestCreate(FfiFriendTarget.UserId(toUserId), message) }
 
     suspend fun friendRequestAccept(reqId: String) = run { client.friendRequestAccept(reqId) }
 
@@ -105,9 +123,18 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
 
     suspend fun me(): FfiProfile = run { client.me() }
 
+    /**
+     * 更新本人资料。gender/region/phone 为 FFI 新增字段（Rust `update_profile`）：
+     * 传 `null` 表示本次不修改该字段（Rust `None`，请求体省略该键）；传 `""` 表示显式清空。
+     * 当前 UI（ProfileEditPage）只编辑 name/signature，故这三项默认 null（不提交），
+     * 不伪造性别/地区/手机号；phone 非空时服务端做归一化与格式校验（非法返回 422）。
+     */
     suspend fun updateProfile(
         name: String?, avatar: String?, signature: String?,
-    ): FfiProfile = run { client.updateProfile(name, avatar, signature) }
+        gender: String? = null, region: String? = null, phone: String? = null,
+    ): FfiProfile = run {
+        client.updateProfile(name, avatar, signature, gender, region, phone)
+    }
 
     fun directConvId(otherUserId: String): String = client.directConvId(otherUserId)
 
@@ -131,6 +158,60 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     suspend fun sendImage(conv: String, mediaId: String, text: String, idempotencyKey: String): SendOutcome =
         run { client.sendImage(conv, mediaId, text, idempotencyKey) }
 
+    /**
+     * 发送语音消息：mediaId 来自 purpose=voice 上传完成；durationMs 1..=60000；
+     * waveform 恰好 40 个 0..=100。与图片/文本共用 Rust 持久 outbox 与幂等键。
+     */
+    suspend fun sendVoice(
+        conv: String,
+        mediaId: String,
+        durationMs: Long,
+        waveform: List<Long>,
+        idempotencyKey: String,
+    ): SendOutcome = run {
+        client.sendVoice(conv, mediaId, durationMs, waveform, idempotencyKey)
+    }
+
+    /** 回复消息：quoteOf 为被引消息 hex id；幂等键由调用方生成，重试复用。 */
+    suspend fun sendTextReply(
+        conv: String,
+        text: String,
+        quoteOf: String,
+        idempotencyKey: String,
+    ): SendOutcome = run { client.sendTextReply(conv, text, quoteOf, idempotencyKey) }
+
+    /** 转发消息到目标会话（服务端在目标会话落一条转发消息）。 */
+    suspend fun forwardMessage(
+        fromConv: String,
+        toConv: String,
+        msgId: String,
+        idempotencyKey: String,
+    ): FfiForwardResult = run { client.forwardMessage(fromConv, toConv, msgId, idempotencyKey) }
+
+    /** 撤回本人消息（UI 须先弹确认；服务端强制作者鉴权与时间窗）。 */
+    suspend fun recallMessage(conv: String, msgId: String): FfiRecallResult =
+        run { client.recallMessage(conv, msgId) }
+
+    /** 收藏一条聊天消息（收藏域 /api/v1/favorites/actions/favorite.message.add）。 */
+    suspend fun favoriteMessage(
+        sourceConv: String,
+        sourceMsgId: String,
+        kind: String,
+        text: String,
+        mediaId: String,
+        sender: String,
+        sentAtMs: Long,
+        snapshotLabel: String,
+    ): FfiFavoriteResult = run {
+        client.favoriteMessage(
+            sourceConv, sourceMsgId, kind, text, mediaId, sender, sentAtMs, snapshotLabel,
+        )
+    }
+
+    /** 全局消息搜索；会话内过滤由 Repository/UI 按 convId 做。 */
+    suspend fun searchMessages(q: String, limit: Long): List<ChatMessage> =
+        run { client.searchMessages(q, limit) }
+
     suspend fun outboxStatus(): OutboxSummary = run { client.outboxStatus() }
 
     suspend fun flushOutbox(): FlushReport = run { client.flushOutbox() }
@@ -152,8 +233,34 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     suspend fun mediaUploadComplete(uploadId: String, digest: String): FfiMediaUploadResult =
         run { client.mediaUploadComplete(uploadId, digest) }
 
+    /** 发起语音上传会话（purpose=voice，随附时长/波形，服务端按 voice 规则校验）。 */
+    suspend fun mediaUploadBeginVoice(
+        name: String,
+        size: Long,
+        mime: String,
+        digest: String,
+        durationMs: Long,
+        waveform: List<Long>,
+    ): FfiMediaUploadSession = run {
+        client.mediaUploadBeginVoice(name, size, mime, digest, durationMs, waveform)
+    }
+
+    /** 完成语音上传（随附时长/波形复核），返回真实 media_id。 */
+    suspend fun mediaUploadCompleteVoice(
+        uploadId: String,
+        digest: String,
+        durationMs: Long,
+        waveform: List<Long>,
+    ): FfiMediaUploadResult = run {
+        client.mediaUploadCompleteVoice(uploadId, digest, durationMs, waveform)
+    }
+
     suspend fun mediaUploadStatus(uploadId: String): FfiMediaUploadStatus =
         run { client.mediaUploadStatus(uploadId) }
+
+    /** 真实分片上传进度（服务端确认偏移 / 声明大小），不做本地估算。 */
+    suspend fun mediaUploadProgress(uploadId: String): FfiUploadProgress =
+        run { client.mediaUploadProgress(uploadId) }
 
     suspend fun mediaBlobGet(mediaId: String, thumb: Boolean): FfiMediaBlob =
         run { client.mediaBlobGet(mediaId, thumb) }
@@ -202,6 +309,42 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     ): FfiQrExchangeResult = run {
         client.qrLoginExchange(qrId, verifier, deviceId, platform, userAgent)
     }
+
+    // ------------------------------------------------------------ 资金（commerce actions）
+    // 金额一律字符串最小单位（分）；错误统一为 CoreFailure.Commerce（code 可分支）。
+
+    /** 钱包余额（total/available/locked，字符串分）。 */
+    suspend fun walletBalance(): FfiWalletBalance = run { client.walletBalance() }
+
+    /** 流水分页；before 为上一页 nextCursor，首页传空串。 */
+    suspend fun walletStatement(before: String, limit: Long): FfiStatementPage =
+        run { client.walletStatement(before, limit) }
+
+    /** 转账预演：返回带确认令牌的草稿（无副作用）。 */
+    suspend fun transferPrepare(
+        toUserId: String, amountCents: String, note: String,
+    ): FfiTransferDraft = run { client.transferPrepare(toUserId, amountCents, note) }
+
+    /** 确认页创建转账；draft 必须是 prepare 原草稿，幂等键重试复用。 */
+    suspend fun transferCreate(
+        draft: FfiTransferDraft, confirmationToken: String, idempotencyKey: String,
+    ): FfiTransfer = run { client.transferCreate(draft, confirmationToken, idempotencyKey) }
+
+    suspend fun transferAccept(id: String): FfiTransfer = run { client.transferAccept(id) }
+
+    suspend fun transferReject(id: String): FfiTransfer = run { client.transferReject(id) }
+
+    suspend fun transferGet(id: String): FfiTransfer = run { client.transferGet(id) }
+
+    /** 发红包（总金额分、个数、祝福语、封面 id；封面当前服务端不存储）。 */
+    suspend fun redPacketCreate(
+        convId: String, amountCents: String, count: Long, blessing: String, coverId: String,
+    ): FfiRedPacket = run { client.redPacketCreate(convId, amountCents, count, blessing, coverId) }
+
+    suspend fun redPacketGet(id: String): FfiRedPacketDetail = run { client.redPacketGet(id) }
+
+    /** 领取红包；领取金额只取服务端返回。 */
+    suspend fun redPacketClaim(id: String): FfiRedPacketClaim = run { client.redPacketClaim(id) }
 
     override fun close() {
         runCatching { client.close() }

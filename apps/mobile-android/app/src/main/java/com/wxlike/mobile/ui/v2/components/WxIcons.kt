@@ -185,75 +185,138 @@ object WxIcons {
 
     /* ============================================================ Contacts 通讯录彩色方块白字形 */
     object Contacts {
-        /** 新的朋友：人 + 加号。IC-02-01 */
+        /**
+         * 新的朋友（实心重画）：实心半身人 + 右下白色圆形徽标，徽标内加号用 EvenOdd 镂空，
+         * 透出底板橙色形成「白徽标 + 橙加号」。平涂、无描边。
+         */
         val NewFriend = wxVector("Contacts.NewFriend") {
-            vStroke(1.7f) {
-                circle(9f, 8.5f, 2.7f)
-                moveTo(4.6f, 18.5f); curveTo(4.9f, 15.9f, 6.8f, 14.4f, 9f, 14.4f)
-                curveTo(11.2f, 14.4f, 13.1f, 15.9f, 13.4f, 18.5f)
-                circle(16.6f, 16.4f, 3.1f)
-                moveTo(16.6f, 14.9f); lineTo(16.6f, 17.9f); moveTo(15.1f, 16.4f); lineTo(18.1f, 16.4f)
+            vFill {
+                circle(9.2f, 8.0f, 3.1f)
+                moveTo(4.3f, 19.4f)
+                curveTo(4.7f, 15.8f, 6.7f, 14.2f, 9.2f, 14.2f)
+                curveTo(11.7f, 14.2f, 13.7f, 15.8f, 14.1f, 19.4f)
+                close()
+            }
+            vFill(fillType = PathFillType.EvenOdd) {
+                circle(17.0f, 16.8f, 3.7f)
+                moveTo(16.55f, 15.1f); lineTo(17.45f, 15.1f); lineTo(17.45f, 16.35f)
+                lineTo(18.7f, 16.35f); lineTo(18.7f, 17.25f); lineTo(17.45f, 17.25f)
+                lineTo(17.45f, 18.5f); lineTo(16.55f, 18.5f); lineTo(16.55f, 17.25f)
+                lineTo(15.3f, 17.25f); lineTo(15.3f, 16.35f); lineTo(16.55f, 16.35f)
+                close()
             }
         }
 
-        /** 仅聊天的朋友：气泡内人。IC-02-02 */
+        /**
+         * 仅聊天的朋友（实心重画）：整块白色气泡（圆角矩形 + 左下小尾巴，仅共边不重叠），
+         * 气泡内实心人用 EvenOdd 镂空，透出底板橙色。
+         */
         val ChatOnlyFriend = wxVector("Contacts.ChatOnlyFriend") {
-            vStroke(1.7f) {
-                roundRect(3.5f, 4f, 15f, 12f, 4f)
-                moveTo(7.5f, 16f); lineTo(6.2f, 19.5f); lineTo(10.5f, 16f)
-                circle(11f, 9.6f, 2f)
-                moveTo(7.8f, 14.2f); curveTo(8.1f, 12.6f, 9.4f, 11.8f, 11f, 11.8f)
-                curveTo(12.6f, 11.8f, 13.9f, 12.6f, 14.2f, 14.2f)
+            vFill(fillType = PathFillType.EvenOdd) {
+                roundRect(3.2f, 4.2f, 17.6f, 12.4f, 4.2f)
+                moveTo(7.6f, 16.6f); lineTo(6.6f, 19.8f); lineTo(11.4f, 16.6f); close()
+                circle(12.0f, 9.6f, 2.0f)
+                moveTo(8.7f, 14.6f)
+                curveTo(9.0f, 12.9f, 10.3f, 12.0f, 12.0f, 12.0f)
+                curveTo(13.7f, 12.0f, 15.0f, 12.9f, 15.3f, 14.6f)
+                close()
             }
         }
 
-        /** 群聊：双人。IC-02-03 */
+        /**
+         * 群聊（实心重画）：前方一个较大的实心人（头 + 肩身），后方右上只露一个头与小肩，
+         * 不是三个等权头；后层先画、前层后画形成遮挡层次。
+         */
         val GroupChat = wxVector("Contacts.GroupChat") {
-            vStroke(1.7f) {
-                circle(9f, 8.5f, 2.8f)
-                moveTo(4.4f, 18.5f); curveTo(4.8f, 15.8f, 6.7f, 14.3f, 9f, 14.3f)
-                curveTo(11.3f, 14.3f, 13.2f, 15.8f, 13.6f, 18.5f)
-                circle(15.6f, 9.5f, 2.3f)
-                moveTo(14.6f, 14.6f); curveTo(16.8f, 14.8f, 18.6f, 16.2f, 19f, 18.4f)
+            vFill {
+                circle(15.7f, 8.7f, 2.4f)
+                moveTo(13.6f, 15.6f)
+                curveTo(15.8f, 15.7f, 17.6f, 16.9f, 18.0f, 18.8f)
+                lineTo(18.0f, 19.4f); lineTo(13.0f, 19.4f); close()
+            }
+            vFill {
+                circle(8.8f, 8.3f, 3.1f)
+                moveTo(3.8f, 19.4f)
+                curveTo(4.2f, 15.9f, 6.2f, 14.3f, 8.8f, 14.3f)
+                curveTo(11.4f, 14.3f, 13.4f, 15.9f, 13.8f, 19.4f)
+                close()
             }
         }
 
-        /** 标签。IC-02-04 */
+        /**
+         * 标签（实心重画）：实心吊牌，尖端朝左下、孔在右上。
+         * 先画朝右的标准吊牌（孔在左），再整体旋转 +135°，使尖端指向 SW、孔指向 NE。
+         */
         val Tag = wxVector("Contacts.Tag") {
-            vStroke(1.7f) {
-                moveTo(4f, 4f); lineTo(13f, 4f); lineTo(20f, 11f); lineTo(12f, 19f); lineTo(4f, 11f); close()
-                circle(8.2f, 8.2f, 1.4f)
+            // 朝右实心吊牌（孔在左）；24×24 viewport，调用处 .size 缩放，颜色由 tint 决定。
+            vFill(fillType = PathFillType.EvenOdd) {
+                moveTo(4.6f, 7.6f); lineTo(12.6f, 7.6f); lineTo(20.4f, 12f)
+                lineTo(12.6f, 16.4f); lineTo(4.6f, 16.4f)
+                curveTo(4.0f, 16.4f, 3.6f, 16.0f, 3.6f, 15.4f)
+                lineTo(3.6f, 8.6f); curveTo(3.6f, 8.0f, 4.0f, 7.6f, 4.6f, 7.6f)
+                close()
+                circle(7.6f, 12f, 1.7f)
             }
         }
 
-        /** 订阅号：打开的书。IC-02-05 */
+        /**
+         * 公众号（原「订阅号」，实心重画）：白色实心打开的书（左右两页 + 书脊），
+         * 上方一条页面外弧。
+         */
         val Subscription = wxVector("Contacts.Subscription") {
-            vStroke(1.7f) {
-                moveTo(12f, 7.2f); curveTo(9.8f, 5.8f, 7.2f, 5.4f, 4.2f, 5.9f)
-                lineTo(4.2f, 18.2f); curveTo(7.2f, 17.7f, 9.8f, 18.1f, 12f, 19.5f)
-                curveTo(14.2f, 18.1f, 16.8f, 17.7f, 19.8f, 18.2f)
-                lineTo(19.8f, 5.9f); curveTo(16.8f, 5.4f, 14.2f, 5.8f, 12f, 7.2f); close()
-                moveTo(12f, 7.2f); lineTo(12f, 19.5f)
+            // 页面外弧（书上方的弧形页边）
+            vStroke(1.5f) {
+                moveTo(6.2f, 6.0f)
+                curveTo(8.2f, 4.4f, 10.2f, 4.0f, 12f, 4.5f)
+                curveTo(13.8f, 4.0f, 15.8f, 4.4f, 17.8f, 6.0f)
+            }
+            // 左页
+            vFill {
+                moveTo(12f, 8.6f)
+                curveTo(9.9f, 7.3f, 7.3f, 7.0f, 4.7f, 7.5f)
+                lineTo(4.7f, 17.4f)
+                curveTo(7.3f, 16.9f, 9.9f, 17.2f, 12f, 18.5f)
+                close()
+            }
+            // 右页
+            vFill {
+                moveTo(12f, 8.6f)
+                curveTo(14.1f, 7.3f, 16.7f, 7.0f, 19.3f, 7.5f)
+                lineTo(19.3f, 17.4f)
+                curveTo(16.7f, 16.9f, 14.1f, 17.2f, 12f, 18.5f)
+                close()
             }
         }
 
-        /** 服务通知：双菱形。IC-02-06 */
+        /** 公众号语义别名（文案已由「订阅号」改为「公众号」）。 */
+        val OfficialAccount: ImageVector = Subscription
+
+        /**
+         * 服务号（原「服务通知」，实心重画）：两个实心菱形左右相接（在中线轻微重叠成连体）。
+         */
         val ServiceNotify = wxVector("Contacts.ServiceNotify") {
-            vStroke(1.7f) {
-                moveTo(9f, 5f); lineTo(14f, 12f); lineTo(9f, 19f); lineTo(4f, 12f); close()
-                moveTo(15f, 5f); lineTo(20f, 12f); lineTo(15f, 19f); lineTo(10f, 12f); close()
+            vFill {
+                moveTo(8.7f, 6.4f); lineTo(13.2f, 12f); lineTo(8.7f, 17.6f); lineTo(4.2f, 12f); close()
+                moveTo(15.3f, 6.4f); lineTo(19.8f, 12f); lineTo(15.3f, 17.6f); lineTo(10.8f, 12f); close()
             }
         }
 
-        /** 企业联系人：人 + 对话框。IC-02-07 */
+        /** 服务号语义别名（文案已由「服务通知」改为「服务号」）。 */
+        val ServiceAccount: ImageVector = ServiceNotify
+
+        /**
+         * 企业联系人（实心重画）：白色气泡内实心人（人用 EvenOdd 镂空透出底板蓝），
+         * 气泡带左下小尾巴。
+         */
         val Enterprise = wxVector("Contacts.Enterprise") {
-            vStroke(1.7f) {
-                circle(8.4f, 9f, 2.6f)
-                moveTo(4f, 17.5f); curveTo(4.4f, 15.2f, 6.2f, 13.9f, 8.4f, 13.9f)
-                curveTo(10.2f, 13.9f, 11.8f, 14.8f, 12.6f, 16.2f)
-                roundRect(12.5f, 12.5f, 8.5f, 6.8f, 2.5f)
-                moveTo(14.5f, 19.3f); lineTo(13.6f, 21.2f); lineTo(16.4f, 19.3f)
-                moveTo(15f, 15.2f); lineTo(18.5f, 15.2f)
+            vFill(fillType = PathFillType.EvenOdd) {
+                roundRect(3.4f, 4.4f, 17.2f, 11.8f, 4.0f)
+                moveTo(7.4f, 16.2f); lineTo(6.4f, 19.6f); lineTo(11.0f, 16.2f); close()
+                circle(12.0f, 9.7f, 2.0f)
+                moveTo(8.8f, 14.4f)
+                curveTo(9.1f, 12.8f, 10.4f, 12.0f, 12.0f, 12.0f)
+                curveTo(13.6f, 12.0f, 14.9f, 12.8f, 15.2f, 14.4f)
+                close()
             }
         }
     }
@@ -461,6 +524,143 @@ object WxIcons {
                 curveTo(19.4f, 16.087f, 16.087f, 19.4f, 12f, 19.4f)
                 curveTo(7.913f, 19.4f, 4.6f, 16.087f, 4.6f, 12f)
                 curveTo(4.6f, 7.913f, 7.913f, 4.6f, 12f, 4.6f)
+            }
+        }
+
+        /* ============================================================
+         * 我页 D9 细线描边系列（A 版设计图 local-1200x1246.png，24vp，圆头/圆角）。
+         * 与上方旧版实心/单色 Me.* 并存：旧 MePage/PagesD/DiscoverScan 仍引用旧 val，勿删；
+         * 新 profile/ 我页只引用本组 *Line。全部 vStroke 描边（眼睛等细节也用描边圆，不使用 vFill），
+         * 颜色由调用处 Icon(tint = WxColor.*) 统一着色，矢量内不写死品牌色。
+         * ============================================================ */
+
+        /** 服务（A 版）：绿色描边对话气泡 + 粗描边对勾（气泡左下小尾巴）。 */
+        val ServiceLine = wxVector("Me.ServiceLine") {
+            vStroke(1.8f) {
+                moveTo(12f, 3.4f)
+                curveTo(16.7f, 3.4f, 20.4f, 6.9f, 20.4f, 11.1f)
+                curveTo(20.4f, 15.3f, 16.9f, 18.4f, 12.2f, 18.4f)
+                curveTo(10.7f, 18.4f, 9.3f, 18.1f, 8.0f, 17.5f)
+                lineTo(5.4f, 19.0f)
+                lineTo(6.0f, 16.4f)
+                curveTo(4.4f, 15.1f, 3.6f, 13.2f, 3.6f, 11.1f)
+                curveTo(3.6f, 6.9f, 7.3f, 3.4f, 12f, 3.4f)
+                close()
+            }
+            vStroke(2.3f) {
+                moveTo(8.3f, 11.9f); lineTo(10.9f, 14.4f); lineTo(16.3f, 9.2f)
+            }
+        }
+
+        /** 收藏（A 版）：等轴测立方体线框（顶菱 + 左右面 + 中棱），单色主题描边。 */
+        val FavoriteCubeLine = wxVector("Me.FavoriteCubeLine") {
+            vStroke(1.7f) {
+                moveTo(12f, 3.2f); lineTo(20f, 7.3f); lineTo(20f, 16.4f)
+                lineTo(12f, 20.6f); lineTo(4f, 16.4f); lineTo(4f, 7.3f); close()
+                moveTo(4f, 7.3f); lineTo(12f, 11.4f); lineTo(20f, 7.3f)
+                moveTo(12f, 3.2f); lineTo(12f, 11.4f)
+                moveTo(12f, 11.4f); lineTo(12f, 20.6f)
+            }
+        }
+
+        /** 朋友圈（A 版）：圆角图片框 + 双峰折线（A 版无太阳圆点）。 */
+        val MomentsLine = wxVector("Me.MomentsLine") {
+            vStroke(1.7f) {
+                roundRect(3.2f, 5.2f, 17.6f, 13.6f, 2.2f)
+                moveTo(5.4f, 16.6f); lineTo(9.7f, 11.7f); lineTo(12.5f, 14.5f)
+                lineTo(14.5f, 12.5f); lineTo(18.6f, 16.6f)
+            }
+        }
+
+        /** 作品（A 版）：三层错位圆角方块，前层完整、后两层只露顶/右边。 */
+        val WorksLine = wxVector("Me.WorksLine") {
+            vStroke(1.7f) {
+                moveTo(9.8f, 4.0f); lineTo(17.4f, 4.0f)
+                curveTo(18.6f, 4.0f, 19.2f, 4.7f, 19.2f, 5.9f)
+                lineTo(19.2f, 14.6f)
+                moveTo(7.5f, 6.6f); lineTo(15.1f, 6.6f)
+                curveTo(16.3f, 6.6f, 16.9f, 7.3f, 16.9f, 8.5f)
+                lineTo(16.9f, 17.2f)
+                roundRect(3.4f, 9.2f, 11.2f, 11.2f, 1.8f)
+            }
+        }
+
+        /** 小店与卡包（A 版）：波浪遮阳棚（三瓣下摆）+ 下方微笑弧。 */
+        val ShopAwningLine = wxVector("Me.ShopAwningLine") {
+            vStroke(1.7f) {
+                moveTo(6.4f, 7.0f); lineTo(17.6f, 7.0f)
+                curveTo(17.9f, 7.0f, 18.2f, 7.3f, 18.5f, 8.2f)
+                lineTo(19.4f, 11.4f)
+                curveTo(19.4f, 13.5f, 14.47f, 13.5f, 14.47f, 11.4f)
+                curveTo(14.47f, 13.5f, 9.53f, 13.5f, 9.53f, 11.4f)
+                curveTo(9.53f, 13.5f, 4.6f, 13.5f, 4.6f, 11.4f)
+                lineTo(5.5f, 8.2f)
+                curveTo(5.8f, 7.3f, 6.1f, 7.0f, 6.4f, 7.0f)
+                close()
+                moveTo(7.6f, 16.2f)
+                curveTo(8.8f, 19.0f, 15.2f, 19.0f, 16.4f, 16.2f)
+            }
+        }
+
+        /** 表情（A 版）：圆脸 + 描边双眼 + 开口笑（直上沿 + U 形下弧）。 */
+        val EmojiGrinLine = wxVector("Me.EmojiGrinLine") {
+            vStroke(1.7f) {
+                circle(12f, 12f, 8.8f)
+                circle(9.0f, 9.7f, 1.15f)
+                circle(15.0f, 9.7f, 1.15f)
+                moveTo(8.1f, 13.7f); lineTo(15.9f, 13.7f)
+                curveTo(15.5f, 16.5f, 13.9f, 17.7f, 12f, 17.7f)
+                curveTo(10.1f, 17.7f, 8.5f, 16.5f, 8.1f, 13.7f)
+            }
+        }
+
+        /** 设置（A 版）：八齿齿轮轮廓 + 中心圆孔（极坐标生成，圆头圆角）。 */
+        val SettingsGearLine = wxVector("Me.SettingsGearLine") {
+            vStroke(1.7f) {
+                val cx = 12f
+                val cy = 12f
+                val ro = 9.4f
+                val ri = 7.2f
+                val teeth = 8
+                val step = 2.0 * kotlin.math.PI / teeth
+                val w = 0.17
+                val g = 0.10
+                var first = true
+                for (i in 0 until teeth) {
+                    val th = -kotlin.math.PI / 2.0 + i * step
+                    val pts = arrayOf(
+                        th - w to ro,
+                        th + w to ro,
+                        th + w + g to ri,
+                        th + step - w - g to ri,
+                    )
+                    pts.forEach { (a, r) ->
+                        val x = cx + (r * kotlin.math.cos(a)).toFloat()
+                        val y = cy + (r * kotlin.math.sin(a)).toFloat()
+                        if (first) {
+                            moveTo(x, y); first = false
+                        } else {
+                            lineTo(x, y)
+                        }
+                    }
+                }
+                close()
+                circle(12f, 12f, 2.7f)
+            }
+        }
+
+        /** 头部二维码（A 版描边化）：三个圆角定位角 + 描边模块点，纯 stroke。 */
+        val ProfileQrLine = wxVector("Me.ProfileQrLine") {
+            vStroke(1.6f) {
+                roundRect(3.4f, 3.4f, 5.6f, 5.6f, 1.2f)
+                roundRect(15.0f, 3.4f, 5.6f, 5.6f, 1.2f)
+                roundRect(3.4f, 15.0f, 5.6f, 5.6f, 1.2f)
+                circle(6.2f, 6.2f, 1.0f)
+                circle(17.8f, 6.2f, 1.0f)
+                circle(6.2f, 17.8f, 1.0f)
+                moveTo(15.2f, 15.2f); lineTo(15.2f, 17.4f)
+                moveTo(17.4f, 15.2f); lineTo(19.4f, 15.2f)
+                circle(17.9f, 17.9f, 0.9f)
             }
         }
     }
@@ -1131,6 +1331,297 @@ object WxIcons {
                 curveTo(15.6f, 3.3f, 18.4f, 6.1f, 18.4f, 9.7f)
                 curveTo(18.4f, 14.7f, 12f, 21f, 12f, 21f)
                 circle(12f, 9.7f, 2.3f)
+            }
+        }
+
+        /** 最近搜索时钟（搜索页；D9 统一提升到公共入口 WxIcons，与 WxIconsV4.Common.HistoryClock 同形）。 */
+        val HistoryClock = wxVector("Common.HistoryClock") {
+            vStroke(1.7f) {
+                circle(12.2f, 13.4f, 7.4f)
+                moveTo(12.2f, 13.4f); lineTo(12.2f, 9.8f)
+                moveTo(12.2f, 13.4f); lineTo(14.7f, 14.8f)
+                moveTo(13.6f, 5.0f); curveTo(9.4f, 4.4f, 5.8f, 7.2f, 5.3f, 11.2f)
+                moveTo(3.7f, 10.0f); lineTo(5.3f, 11.4f); lineTo(6.9f, 10.1f)
+            }
+        }
+    }
+
+    /** 语音消息 / 录音弹层专用图标（D9：新代码只允许引用公共入口 WxIcons，不再引 Material 图标）。 */
+    object Voice {
+        /** 麦克风（录音按住钮；与 WxIconsV4.Chat.Mic 同形，提升到公共入口）。 */
+        val Mic = wxVector("Voice.Mic") {
+            vFill { roundRect(10.2f, 3.4f, 3.6f, 8.6f, 1.8f) }
+            vStroke(1.6f) {
+                moveTo(7.6f, 11.4f)
+                curveTo(7.6f, 15.4f, 9.9f, 17.4f, 12f, 17.4f)
+                curveTo(14.1f, 17.4f, 16.4f, 15.4f, 16.4f, 11.4f)
+                moveTo(12f, 17.4f); lineTo(12f, 20.4f)
+                moveTo(9.4f, 20.4f); lineTo(14.6f, 20.4f)
+            }
+        }
+
+        /** 播放（语音气泡播放钮，实心三角）。 */
+        val Play = wxVector("Voice.Play") {
+            vFill { moveTo(8.5f, 5.2f); lineTo(19f, 12f); lineTo(8.5f, 18.8f); close() }
+        }
+
+        /** 暂停（语音气泡暂停钮，双竖条）。 */
+        val Pause = wxVector("Voice.Pause") {
+            vFill {
+                roundRect(7.2f, 5.2f, 3.4f, 13.6f, 1.2f)
+                roundRect(13.4f, 5.2f, 3.4f, 13.6f, 1.2f)
+            }
+        }
+    }
+
+    /* ============================================================ DiscoverMore 发现线二级页补图（细线描边，D9 统一挂 WxIcons 公共入口） */
+    object DiscoverMore {
+        /** 点赞（拇指描边）。 */
+        val ThumbUp = wxVector("DiscoverMore.ThumbUp") {
+            vStroke(1.7f) {
+                moveTo(7f, 10.5f); lineTo(10.5f, 10.5f); lineTo(12.6f, 5.6f)
+                curveTo(13.1f, 4.5f, 14.6f, 4.9f, 14.6f, 6.1f); lineTo(14.6f, 10.5f)
+                lineTo(19f, 10.5f); curveTo(20.2f, 10.5f, 20.9f, 11.5f, 20.6f, 12.6f)
+                lineTo(19.4f, 17.6f); curveTo(19.2f, 18.5f, 18.4f, 19.1f, 17.5f, 19.1f)
+                lineTo(7f, 19.1f); close()
+                moveTo(7f, 10.5f); lineTo(7f, 19.1f)
+            }
+        }
+
+        /** 分享（三点连线）。 */
+        val Share = wxVector("DiscoverMore.Share") {
+            vStroke(1.7f) {
+                circle(18f, 5f, 2.4f)
+                circle(6f, 12f, 2.4f)
+                circle(18f, 19f, 2.4f)
+                moveTo(8.2f, 10.8f); lineTo(15.8f, 6.2f)
+                moveTo(8.2f, 13.2f); lineTo(15.8f, 17.8f)
+            }
+        }
+
+        /** 换一批/刷新（环形箭头）。 */
+        val Refresh = wxVector("DiscoverMore.Refresh") {
+            vStroke(1.8f) {
+                moveTo(19.5f, 12f); curveTo(19.5f, 7.9f, 16.2f, 4.6f, 12.1f, 4.6f)
+                curveTo(9.4f, 4.6f, 7f, 6.1f, 5.8f, 8.4f)
+                moveTo(4.5f, 5.4f); lineTo(5.8f, 8.6f); lineTo(9f, 7.4f)
+                moveTo(4.5f, 12f); curveTo(4.5f, 16.1f, 7.8f, 19.4f, 11.9f, 19.4f)
+                curveTo(14.6f, 19.4f, 17f, 17.9f, 18.2f, 15.6f)
+                moveTo(19.5f, 18.6f); lineTo(18.2f, 15.4f); lineTo(15f, 16.6f)
+            }
+        }
+
+        /** 问一问（圆圈问号）。 */
+        val Help = wxVector("DiscoverMore.Help") {
+            vStroke(1.7f) {
+                circle(12f, 12f, 9f)
+                moveTo(9.4f, 9.4f); curveTo(9.4f, 7.9f, 10.6f, 7f, 12f, 7f)
+                curveTo(13.5f, 7f, 14.6f, 8f, 14.6f, 9.3f)
+                curveTo(14.6f, 10.6f, 13.4f, 11.1f, 12.4f, 11.8f)
+                curveTo(11.7f, 12.3f, 11.6f, 12.9f, 11.6f, 13.6f)
+                moveTo(12f, 16.6f); lineTo(12f, 16.7f)
+            }
+        }
+
+        /** 翻转镜头（相机 + 环形箭头）。 */
+        val FlipCamera = wxVector("DiscoverMore.FlipCamera") {
+            vStroke(1.7f) {
+                roundRect(3f, 7f, 13f, 11f, 2.2f)
+                moveTo(8f, 7f); lineTo(9.2f, 5.2f); lineTo(12.4f, 5.2f); lineTo(13.6f, 7f)
+                circle(9.5f, 12.5f, 2.6f)
+                moveTo(17.5f, 9.5f); curveTo(19.2f, 10.6f, 20f, 12.4f, 19.6f, 14.2f)
+                moveTo(19.6f, 14.2f); lineTo(19.4f, 11.8f); lineTo(17.2f, 12.6f)
+            }
+        }
+
+        /** 音符（听一听迷你播放器）。 */
+        val MusicNote = wxVector("DiscoverMore.MusicNote") {
+            vStroke(1.7f) {
+                moveTo(9f, 18f); lineTo(9f, 6.5f); lineTo(19f, 4.5f); lineTo(19f, 16f)
+            }
+            vFill { circle(7.2f, 18f, 2.4f); circle(17.2f, 16f, 2.4f) }
+        }
+
+        /** 小窗（视频号顶部小窗）。 */
+        val Pip = wxVector("DiscoverMore.Pip") {
+            vStroke(1.7f) {
+                roundRect(3f, 5f, 18f, 14f, 2.2f)
+                roundRect(12f, 11f, 6.5f, 5.5f, 1.2f)
+            }
+        }
+
+        /** 四宫格（更多圈子）。 */
+        val Grid = wxVector("DiscoverMore.Grid") {
+            vStroke(1.7f) {
+                roundRect(4f, 4f, 6.5f, 6.5f, 1.4f)
+                roundRect(13.5f, 4f, 6.5f, 6.5f, 1.4f)
+                roundRect(4f, 13.5f, 6.5f, 6.5f, 1.4f)
+                roundRect(13.5f, 13.5f, 6.5f, 6.5f, 1.4f)
+            }
+        }
+
+        /** 视频（直播/视频骨架备用）。 */
+        val Video = wxVector("DiscoverMore.Video") {
+            vStroke(1.7f) {
+                roundRect(3f, 6f, 18f, 12f, 2.2f)
+                moveTo(10f, 9.8f); lineTo(15f, 12f); lineTo(10f, 14.2f); close()
+            }
+        }
+    }
+
+    /* ============================================================ 单聊通话（feature/call，Phase 1） */
+    object Call {
+        /** 麦克风关闭（麦克风 + 斜杠）。 */
+        val MicOff = wxVector("Call.MicOff") {
+            vStroke(1.7f) {
+                roundRect(9f, 3f, 6f, 11f, 3f)
+                moveTo(6f, 11f); curveTo(6f, 15f, 8.6f, 17f, 12f, 17f)
+                curveTo(15.4f, 17f, 18f, 15f, 18f, 11f)
+                moveTo(12f, 17f); lineTo(12f, 21f)
+                moveTo(9f, 21f); lineTo(15f, 21f)
+                moveTo(4f, 4f); lineTo(20f, 20f)
+            }
+        }
+
+        /** 扬声器开启。 */
+        val Speaker = wxVector("Call.Speaker") {
+            vStroke(1.7f) {
+                moveTo(4f, 9f); lineTo(8f, 9f); lineTo(13f, 5f); lineTo(13f, 19f)
+                lineTo(8f, 15f); lineTo(4f, 15f); close()
+                moveTo(16f, 9f); curveTo(17.6f, 10.6f, 17.6f, 13.4f, 16f, 15f)
+                moveTo(18.4f, 6.8f); curveTo(21f, 9.4f, 21f, 14.6f, 18.4f, 17.2f)
+            }
+        }
+
+        /** 扬声器关闭。 */
+        val SpeakerOff = wxVector("Call.SpeakerOff") {
+            vStroke(1.7f) {
+                moveTo(4f, 9f); lineTo(8f, 9f); lineTo(13f, 5f); lineTo(13f, 19f)
+                lineTo(8f, 15f); lineTo(4f, 15f); close()
+                moveTo(16.5f, 9.5f); lineTo(21f, 14.5f)
+                moveTo(21f, 9.5f); lineTo(16.5f, 14.5f)
+            }
+        }
+
+        /** 摄像头关闭（摄像机 + 斜杠）。 */
+        val VideoOff = wxVector("Call.VideoOff") {
+            vStroke(1.7f) {
+                roundRect(3f, 7f, 12f, 10f, 2f)
+                moveTo(15f, 10f); lineTo(21f, 7f); lineTo(21f, 17f); lineTo(15f, 14f); close()
+                moveTo(3.5f, 3.5f); lineTo(20.5f, 20.5f)
+            }
+        }
+
+        /** 挂断（红色圆底内的白色听筒，UI 层负责红圆背景）。 */
+        val Hangup = wxVector("Call.Hangup") {
+            vStroke(1.9f) {
+                moveTo(5f, 10f); curveTo(6f, 6.2f, 18f, 6.2f, 19f, 10f)
+                roundRect(3.2f, 9.4f, 3.6f, 3.4f, 1.3f)
+                roundRect(17.2f, 9.4f, 3.6f, 3.4f, 1.3f)
+            }
+        }
+
+        /** 加人（人形 + 加号）。 */
+        val AddPerson = wxVector("Call.AddPerson") {
+            vStroke(1.7f) {
+                circle(9.5f, 8f, 3f)
+                moveTo(3.5f, 20f); curveTo(3.8f, 16.4f, 6.2f, 14.6f, 9.5f, 14.6f)
+                curveTo(12.4f, 14.6f, 14.6f, 16.1f, 15.6f, 18.4f)
+                moveTo(18.2f, 13.6f); lineTo(18.2f, 18.4f)
+                moveTo(15.8f, 16f); lineTo(20.6f, 16f)
+            }
+        }
+
+        /** 解锁（锁定布局切换回通话中）。 */
+        val Unlock = wxVector("Call.Unlock") {
+            vStroke(1.7f) {
+                roundRect(5f, 10.5f, 14f, 10f, 2f)
+                moveTo(8f, 10.5f); lineTo(8f, 7.6f)
+                curveTo(8f, 4.8f, 10.1f, 3.2f, 12.3f, 3.2f)
+                curveTo(14.1f, 3.2f, 15.5f, 4.3f, 16.1f, 5.9f)
+            }
+        }
+
+        /** 切语音（听筒）。 */
+        val SwitchVoice = wxVector("Call.SwitchVoice") {
+            vStroke(1.7f) {
+                moveTo(5.2f, 4.6f); lineTo(8.1f, 4.2f); lineTo(9.6f, 7.6f); lineTo(7.6f, 9.2f)
+                curveTo(8.7f, 11.4f, 10.6f, 13.3f, 12.8f, 14.4f)
+                lineTo(14.4f, 12.4f); lineTo(17.8f, 13.9f); lineTo(17.4f, 16.8f)
+                curveTo(17.2f, 17.9f, 16.1f, 18.5f, 15.1f, 18.2f)
+                curveTo(9.9f, 17.1f, 6.1f, 13.1f, 5.1f, 7.9f)
+                curveTo(4.9f, 6.7f, 4.9f, 5.5f, 5.2f, 4.6f); close()
+            }
+        }
+
+        /** 模糊背景（水滴/虚化）。 */
+        val Blur = wxVector("Call.Blur") {
+            vStroke(1.7f) {
+                moveTo(12f, 4f); curveTo(12f, 4f, 7f, 10.2f, 7f, 14.2f)
+                curveTo(7f, 17.1f, 9.2f, 19f, 12f, 19f)
+                curveTo(14.8f, 19f, 17f, 17.1f, 17f, 14.2f)
+                curveTo(17f, 10.2f, 12f, 4f, 12f, 4f); close()
+            }
+        }
+    }
+
+    /* ============================================================ 媒体选择 / 拍摄（feature/media，Phase 1） */
+    object Media {
+        /** 单张图片。 */
+        val Image = wxVector("Media.Image") {
+            vStroke(1.7f) {
+                roundRect(3f, 4f, 18f, 16f, 2f)
+                circle(8.6f, 9.2f, 1.5f)
+                moveTo(4f, 17f); lineTo(9.2f, 12.2f); lineTo(13f, 15.6f); lineTo(15f, 14f); lineTo(20f, 18.2f)
+            }
+        }
+
+        /** 多张图片（重叠双框）。 */
+        val Images = wxVector("Media.Images") {
+            vStroke(1.7f) {
+                roundRect(7.5f, 3.5f, 13.5f, 13.5f, 2f)
+                roundRect(3f, 7f, 13.5f, 13.5f, 2f)
+            }
+        }
+
+        /** 原图（图片 + 对勾）。 */
+        val Original = wxVector("Media.Original") {
+            vStroke(1.7f) {
+                roundRect(3f, 5f, 18f, 14f, 2f)
+                moveTo(7.2f, 12.2f); lineTo(10.6f, 15.4f); lineTo(16.8f, 8.6f)
+            }
+        }
+
+        /** 发送（纸飞机）。 */
+        val Send = wxVector("Media.Send") {
+            vStroke(1.7f) {
+                moveTo(3f, 11f); lineTo(21f, 3f); lineTo(14f, 21f); lineTo(11f, 13f); close()
+                moveTo(11f, 13f); lineTo(21f, 3f)
+            }
+        }
+
+        /** 选中圆圈（圆圈 + 对勾）。 */
+        val CheckCircle = wxVector("Media.CheckCircle") {
+            vStroke(1.7f) {
+                circle(12f, 12f, 9f)
+                moveTo(8f, 12.3f); lineTo(10.8f, 15.1f); lineTo(16.2f, 9.4f)
+            }
+        }
+
+        /** 快门（外环 + 实心内圆）。 */
+        val Shutter = wxVector("Media.Shutter") {
+            vStroke(1.8f) { circle(12f, 12f, 8f) }
+            vFill { circle(12f, 12f, 4.2f) }
+        }
+
+        /** 链接（收藏 tab：链接）。 */
+        val Link = wxVector("Media.Link") {
+            vStroke(1.7f) {
+                moveTo(9.2f, 14.8f); lineTo(14.8f, 9.2f)
+                moveTo(8.6f, 15.4f); curveTo(6.8f, 17.2f, 4.2f, 16.8f, 3.8f, 14.7f)
+                curveTo(3.4f, 12.7f, 4.9f, 10.8f, 6.9f, 10.4f); lineTo(9.4f, 7.9f)
+                moveTo(15.4f, 8.6f); curveTo(17.2f, 6.8f, 19.8f, 7.2f, 20.2f, 9.3f)
+                curveTo(20.6f, 11.3f, 19.1f, 13.2f, 17.1f, 13.6f); lineTo(14.6f, 16.1f)
             }
         }
     }

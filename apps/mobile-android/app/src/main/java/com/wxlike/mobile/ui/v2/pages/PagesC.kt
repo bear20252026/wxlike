@@ -34,6 +34,7 @@ import com.wxlike.mobile.ui.v2.components.WxDarkScreen
 import com.wxlike.mobile.ui.v2.components.WxIconBtn
 import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxLineIcon
+import com.wxlike.mobile.ui.v2.pages.search.SearchPageV2
 
 // C 组：小程序 / 搜索 / 扫一扫 / 文章 / 位置共享
 //
@@ -56,20 +57,10 @@ fun MiniPage(nav: WxNav) {
     )
 }
 
-/** 搜索（WxPage.SEARCH 路由）：BLOCKED。 */
+/** 搜索（WxPage.SEARCH 路由）：独立实现见 ui/v2/pages/search/SearchPageV2.kt（D7 一页一文件，本文件仅最小接线）。 */
 @Composable
 fun SearchPage(nav: WxNav) {
-    WxBlockedScreen(
-        title = "搜索",
-        onBack = { nav.pop() },
-        missingLayer = "FFI 无 search.* 全局搜索方法；服务端无搜索路由。friends()/conversations() 仅能拉全量列表，不构成全局搜索契约。",
-        detail = "当前版本不渲染伪造的联系人/聊天记录/文章搜索结果。",
-        blockedRows = listOf(
-            "搜索联系人" to "无统一搜索 FFI/服务端路由，当前不可用",
-            "搜索聊天记录" to "无消息全文检索 FFI/服务端路由，当前不可用",
-            "搜索文章/公众号" to "无 article/official 搜索通道，当前不可用",
-        ),
-    )
+    SearchPageV2(nav)
 }
 
 /* ================================================================== 扫一扫（扫码/同步代理接管，本轮保持原样） */

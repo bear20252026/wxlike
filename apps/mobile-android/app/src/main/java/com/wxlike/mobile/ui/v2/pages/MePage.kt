@@ -141,9 +141,11 @@ private fun MeHeader(nav: WxNav) {
                         ?: if (repo == null) "核心未就绪" else if (error != null) "资料加载失败" else "加载中…",
                     style = WxType.bigTitle,
                 )
+                // me 是 by remember 委托属性，无法 smart cast；拷到局部 val 后再判空取 userId。
+                val meProfile = me
                 Text(
                     when {
-                        me != null -> "ID：${me.userId}"
+                        meProfile != null -> "ID：${meProfile.userId}"
                         error != null -> "资料加载失败：$error"
                         repo == null -> "核心未就绪"
                         else -> "ID：—"

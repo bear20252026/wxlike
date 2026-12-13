@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  内置表情资源清单（本地包，不依赖服务端 sticker.*）。
+  新增图片时：把 WebP/PNG 放进 res/drawable-nodpi/，命名 emoji_builtin_###，
+  并在这里追加一行；保持顺序就是面板顺序。
+-->
+<resources>
+    <array name="builtin_emoji_drawables">
+        <item>@drawable/emoji_builtin_001</item>
+        <item>@drawable/emoji_builtin_002</item>
+        <item>@drawable/emoji_builtin_003</item>
+        <item>@drawable/emoji_builtin_004</item>
+        <item>@drawable/emoji_builtin_005</item>
+        <item>@drawable/emoji_builtin_006</item>
+        <item>@drawable/emoji_builtin_007</item>
+        <item>@drawable/emoji_builtin_008</item>
+        <item>@drawable/emoji_builtin_009</item>
+        <item>@drawable/emoji_builtin_010</item>
+        <item>@drawable/emoji_builtin_011</item>
+        <item>@drawable/emoji_builtin_012</item>
+        <item>@drawable/emoji_builtin_013</item>
+        <item>@drawable/emoji_builtin_014</item>
+        <item>@drawable/emoji_builtin_015</item>
+        <item>@drawable/emoji_builtin_016</item>
+        <item>@drawable/emoji_builtin_017</item>
+        <item>@drawable/emoji_builtin_018</item>
+        <item>@drawable/emoji_builtin_019</item>
+        <item>@drawable/emoji_builtin_020</item>
+        <item>@drawable/emoji_builtin_021</item>
+        <item>@drawable/emoji_builtin_022</item>
+        <item>@drawable/emoji_builtin_023</item>
+        <item>@drawable/emoji_builtin_024</item>
+        <item>@drawable/emoji_builtin_025</item>
+        <item>@drawable/emoji_builtin_026</item>
+        <item>@drawable/emoji_builtin_027</item>
+        <item>@drawable/emoji_builtin_028</item>
+        <item>@drawable/emoji_builtin_029</item>
+        <item>@drawable/emoji_builtin_030</item>
+        <item>@drawable/emoji_builtin_031</item>
+        <item>@drawable/emoji_builtin_032</item>
+        <item>@drawable/emoji_builtin_033</item>
+        <item>@drawable/emoji_builtin_034</item>
+        <item>@drawable/emoji_builtin_035</item>
+        <item>@drawable/emoji_builtin_036</item>
+        <item>@drawable/emoji_builtin_037</item>
+        <item>@drawable/emoji_builtin_038</item>
+        <item>@drawable/emoji_builtin_039</item>
+        <item>@drawable/emoji_builtin_040</item>
+        <item>@drawable/emoji_builtin_041</item>
+        <item>@drawable/emoji_builtin_042</item>
+        <item>@drawable/emoji_builtin_043</item>
+        <item>@drawable/emoji_builtin_044</item>
+        <item>@drawable/emoji_builtin_045</item>
+        <item>@drawable/emoji_builtin_046</item>
+        <item>@drawable/emoji_builtin_047</item>
+        <item>@drawable/emoji_builtin_048</item>
+        <item>@drawable/emoji_builtin_049</item>
+        <item>@drawable/emoji_builtin_050</item>
+        <item>@drawable/emoji_builtin_051</item>
+        <item>@drawable/emoji_builtin_052</item>
+        <item>@drawable/emoji_builtin_053</item>
+        <item>@drawable/emoji_builtin_054</item>
+        <item>@drawable/emoji_builtin_055</item>
+        <item>@drawable/emoji_builtin_056</item>
+        <item>@drawable/emoji_builtin_057</item>
+        <item>@drawable/emoji_builtin_058</item>
+        <item>@drawable/emoji_builtin_059</item>
+        <item>@drawable/emoji_builtin_060</item>
+        <item>@drawable/emoji_builtin_061</item>
+        <item>@drawable/emoji_builtin_062</item>
+        <item>@drawable/emoji_builtin_063</item>
+        <item>@drawable/emoji_builtin_064</item>
+        <item>@drawable/emoji_builtin_065</item>
+        <item>@drawable/emoji_builtin_066</item>
+        <item>@drawable/emoji_builtin_067</item>
+        <item>@drawable/emoji_builtin_068</item>
+        <item>@drawable/emoji_builtin_069</item>
+        <item>@drawable/emoji_builtin_070</item>
+        <item>@drawable/emoji_builtin_071</item>
+        <item>@drawable/emoji_builtin_072</item>
+        <item>@drawable/emoji_builtin_073</item>
+        <item>@drawable/emoji_builtin_074</item>
+        <item>@drawable/emoji_builtin_075</item>
+        <item>@drawable/emoji_builtin_076</item>
+        <item>@drawable/emoji_builtin_077</item>
+        <item>@drawable/emoji_builtin_078</item>
+        <item>@drawable/emoji_builtin_079</item>
+        <item>@drawable/emoji_builtin_080</item>
+        <item>@drawable/emoji_builtin_081</item>
+        <item>@drawable/emoji_builtin_082</item>
+        <item>@drawable/emoji_builtin_083</item>
+        <item>@drawable/emoji_builtin_084</item>
+        <item>@drawable/emoji_builtin_085</item>
+        <item>@drawable/emoji_builtin_086</item>
+    </array>
+</resources>

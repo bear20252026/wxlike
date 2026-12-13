@@ -25,6 +25,14 @@ sealed class CoreFailure(
     /** 409 / 状态冲突（如 QR_ALREADY_CONSUMED、分片 offset 错位）。 */
     class Conflict(detail: String) : CoreFailure(detail)
 
+    /**
+     * 资金域服务端错误（commerce actions）。[code] 是归一化稳定码：
+     * INSUFFICIENT_FUNDS / NOT_PAYEE / INVALID_AMOUNT / DUPLICATE / NOT_FOUND /
+     * NOT_CONFIGURED / EXPIRED / MEMBERSHIP_UNAVAILABLE / UNAUTHORIZED / ...
+     * UI 必须按 code 分支展示真实失败态，不得兜底假装成功。
+     */
+    class Commerce(val code: String, detail: String) : CoreFailure(detail)
+
     /** 该能力在当前 CoreHandle FFI 面没有导出：明确缺口，不是服务端 5xx。 */
     class NotImplemented(val missingExport: String, detail: String) :
         CoreFailure("$missingExport：$detail")
@@ -51,6 +59,7 @@ sealed class CoreFailure(
             is WxlikeException.Disposed -> Disposed(ex.detail)
             is WxlikeException.NotImplemented -> NotImplemented("CoreHandle", ex.detail)
             is WxlikeException.Unexpected -> Unexpected(ex.detail)
+            is WxlikeException.Commerce -> Commerce(ex.code, ex.detail)
         }
 
         /**

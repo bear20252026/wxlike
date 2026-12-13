@@ -1,35 +1,53 @@
 package com.wxlike.mobile.ui.chat
 
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContactPage
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,12 +61,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.data.CoreRepository
+import com.wxlike.mobile.ui.v2.pages.money.MoneyChatCard
 import com.wxlike.mobile.ui.components.ConnectionStatusBar
 import kotlinx.coroutines.launch
 import uniffi.wxlike_ffi.ChatMessage
+import uniffi.wxlike_ffi.ConversationRow
 import uniffi.wxlike_ffi.OutboxState
 
 /** 仅本会话内存的发送中/失败气泡（不是第二套队列；真相在 Rust outbox）。 */
@@ -60,7 +81,25 @@ private data class PendingBubble(
     val error: String,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** 附件面板磁贴：enabled=false 表示服务端发送链路尚未支持，点击只给诚实原因。 */
+private data class AttachTile(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val enabled: Boolean,
+    val blockedReason: String?,
+)
+
+/** 与服务端 SendBody 对齐的禁用原因（服务端当前仅 text/image，见 media-msg-report）。 */
+private fun blockedReason(kind: String): String = when (kind) {
+    "file" -> "文件消息暂不可发：服务端 msg.send 仅支持 text/image，文件落库待扩展"
+    "voice" -> "语音消息暂不可发：服务端尚无 voice/duration_ms 落库，录音已禁用"
+    "video" -> "视频消息暂不可发：服务端尚无 video/duration_ms 落库，视频已禁用"
+    "location" -> "位置消息暂不可发：服务端尚无 location 枚举与经纬度字段"
+    "card" -> "名片消息暂不可发：服务端尚无 card 枚举与 userId 字段"
+    else -> "kind=$kind 暂不支持"
+}
+
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     repository: CoreRepository,
@@ -69,6 +108,7 @@ fun ChatScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var bubbles by remember { mutableStateOf<List<PendingBubble>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -79,7 +119,26 @@ fun ChatScreen(
     var sending by remember { mutableStateOf(false) }
     var sendError by remember { mutableStateOf<String?>(null) }
 
+    // 附件面板 / 上传真实进度 / 回复引用
+    var showAttachPanel by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableStateOf<Float?>(null) }
+    var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
+
+    // 消息操作：转发目标选择 / 撤回确认 / 会话内搜索
+    var forwardTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var convs by remember { mutableStateOf<List<ConversationRow>>(emptyList()) }
+    var forwardBusy by remember { mutableStateOf(false) }
+    var recallTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var searchLoading by remember { mutableStateOf(false) }
+
     val listState = rememberLazyListState()
+
+    fun toast(msg: String) {
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
 
     fun loadLatest() {
         scope.launch {
@@ -130,8 +189,12 @@ fun ChatScreen(
             scope.launch {
                 sending = true
                 sendError = null
+                uploadProgress = 0f
                 try {
-                    val outcome = repository.sendImage(conv, uri)
+                    // 真实分片上传：进度来自服务端分片回执偏移；成功后 sendImage 入 outbox。
+                    val outcome = repository.sendImage(conv, uri, text = "", onProgress = { u, t ->
+                        uploadProgress = if (t > 0L) (u.toFloat() / t) else 0f
+                    })
                     if (outcome.state != OutboxState.SENT) {
                         bubbles = bubbles + PendingBubble(
                             outcome.taskId, "", outcome.msgId.ifEmpty { "image" }, outcome.state, outcome.error,
@@ -140,8 +203,10 @@ fun ChatScreen(
                     loadLatest()
                 } catch (e: CoreFailure) {
                     sendError = e.message ?: e.toString()
+                    toast("图片发送失败：${e.message ?: e}")
                 } finally {
                     sending = false
+                    uploadProgress = null
                 }
             }
         }
@@ -150,12 +215,22 @@ fun ChatScreen(
     fun sendText() {
         val text = input.trim()
         if (text.isEmpty() || sending) return
+        val quote = replyTo
         scope.launch {
             sending = true
             sendError = null
             try {
-                val outcome = repository.sendText(conv, text)
-                input = ""
+                // 回复走 sendTextReply（quote_of）；普通文本走 sendText。
+                val outcome = if (quote != null) {
+                    repository.sendTextReply(conv, text, quote.msgId)
+                } else {
+                    repository.sendText(conv, text)
+                }
+                // 只有非失败（SENT 或已持久化排队 PENDING）才清输入；FAILED 保留草稿。
+                if (outcome.state != OutboxState.FAILED) {
+                    input = ""
+                    replyTo = null
+                }
                 if (outcome.state != OutboxState.SENT) {
                     bubbles = bubbles + PendingBubble(
                         outcome.taskId, text, "", outcome.state, outcome.error,
@@ -170,6 +245,97 @@ fun ChatScreen(
         }
     }
 
+    fun openForward(msg: ChatMessage) {
+        forwardTarget = msg
+        forwardBusy = true
+        scope.launch {
+            try {
+                convs = repository.conversations().conversations
+            } catch (e: CoreFailure) {
+                toast("加载会话失败：${e.message ?: e}")
+            } finally {
+                forwardBusy = false
+            }
+        }
+    }
+
+    fun doForward(targetConv: ConversationRow) {
+        val msg = forwardTarget ?: return
+        scope.launch {
+            forwardBusy = true
+            try {
+                val result = repository.forwardMessage(conv, targetConv.conv, msg.msgId)
+                toast("已转发到「${targetConv.title.ifEmpty { targetConv.conv }}」")
+                forwardTarget = null
+                loadLatest()
+            } catch (e: CoreFailure) {
+                toast("转发失败：${e.message ?: e}")
+            } finally {
+                forwardBusy = false
+            }
+        }
+    }
+
+    fun doRecall() {
+        val msg = recallTarget ?: return
+        scope.launch {
+            try {
+                repository.recallMessage(conv, msg.msgId)
+                toast("已撤回")
+                recallTarget = null
+                loadLatest()
+            } catch (e: CoreFailure) {
+                toast("撤回失败：${e.message ?: e}")
+            }
+        }
+    }
+
+    fun doFavorite(msg: ChatMessage) {
+        scope.launch {
+            try {
+                repository.favoriteMessage(
+                    sourceConv = msg.conv.ifEmpty { conv },
+                    sourceMsgId = msg.msgId,
+                    kind = msg.kind,
+                    text = msg.text,
+                    mediaId = msg.mediaId,
+                    sender = msg.sender,
+                    sentAtMs = msg.sentAtMs,
+                    snapshotLabel = msg.text.take(40),
+                )
+                toast("已收藏")
+            } catch (e: CoreFailure) {
+                toast("收藏失败：${e.message ?: e}")
+            }
+        }
+    }
+
+    fun runSearch() {
+        val q = searchQuery.trim()
+        if (q.isEmpty() || searchLoading) return
+        scope.launch {
+            searchLoading = true
+            try {
+                // 服务端全局搜索；会话内过滤在客户端按 conv 做（服务端不接受 conv 范围参数）。
+                val all = repository.searchMessages(q, 50L)
+                searchResults = all.filter { it.conv == conv }
+            } catch (e: CoreFailure) {
+                toast("搜索失败：${e.message ?: e}")
+            } finally {
+                searchLoading = false
+            }
+        }
+    }
+
+    val attachTiles = listOf(
+        AttachTile("图片", Icons.Default.Image, true, null),
+        AttachTile("文件", Icons.Default.Folder, false, blockedReason("file")),
+        AttachTile("语音", Icons.Default.Mic, false, blockedReason("voice")),
+        AttachTile("视频", Icons.Default.Videocam, false, blockedReason("video")),
+        AttachTile("位置", Icons.Default.LocationOn, false, blockedReason("location")),
+        AttachTile("名片", Icons.Default.ContactPage, false, blockedReason("card")),
+    )
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -179,16 +345,98 @@ fun ChatScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
+                actions = {
+                    IconButton(onClick = {
+                        searchOpen = true
+                        searchQuery = ""
+                        searchResults = emptyList()
+                    }) { Icon(Icons.Default.Search, contentDescription = "会话内搜索") }
+                },
             )
         },
         bottomBar = {
             Column {
                 ConnectionStatusBar(repository)
+                // 附件面板：图片真实可用；其余磁贴禁用并说明缺失层（不造假发送）。
+                if (showAttachPanel) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        attachTiles.forEach { tile ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .combinedClickable(
+                                        enabled = true,
+                                        onClick = {
+                                            if (tile.enabled && tile.label == "图片") {
+                                                imagePicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                )
+                                            } else if (!tile.enabled) {
+                                                toast(tile.blockedReason ?: "暂不支持")
+                                            }
+                                        },
+                                    )
+                                    .padding(6.dp),
+                            ) {
+                                Icon(
+                                    tile.icon,
+                                    contentDescription = tile.label,
+                                    tint = if (tile.enabled) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                )
+                                Text(
+                                    tile.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (tile.enabled) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                )
+                            }
+                        }
+                    }
+                }
+                // 回复引用条
+                replyTo?.let { quote ->
+                    Row(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("回复 ${quote.sender}", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                if (quote.kind == "image") "[图片]" else quote.text.ifEmpty { "[消息]" },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                            )
+                        }
+                        IconButton(onClick = { replyTo = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "取消回复")
+                        }
+                    }
+                }
+                // 真实上传进度（服务端分片偏移）
+                uploadProgress?.let { p ->
+                    LinearProgressIndicator(
+                        progress = { p },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                    )
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    IconButton(onClick = { showAttachPanel = !showAttachPanel }) {
+                        Icon(Icons.Default.Add, contentDescription = "更多附件")
+                    }
                     IconButton(onClick = {
                         imagePicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -198,7 +446,7 @@ fun ChatScreen(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("输入消息…") },
+                        placeholder = { Text(if (replyTo != null) "回复…" else "输入消息…") },
                         singleLine = true,
                     )
                     IconButton(onClick = { sendText() }, enabled = !sending) {
@@ -244,7 +492,18 @@ fun ChatScreen(
                         }
                     }
                     items(messages, key = { it.msgId.ifEmpty { "seq-${it.seq}" } }) { msg ->
-                        MessageBubble(msg, repository)
+                        MessageBubble(
+                            msg = msg,
+                            repository = repository,
+                            onAction = { action, m ->
+                                when (action) {
+                                    "reply" -> replyTo = m
+                                    "forward" -> openForward(m)
+                                    "recall" -> recallTarget = m
+                                    "favorite" -> doFavorite(m)
+                                }
+                            },
+                        )
                     }
                     if (loadingMore) {
                         item { Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
@@ -255,10 +514,99 @@ fun ChatScreen(
             }
         }
     }
+
+    // 转发目标会话选择
+    if (forwardTarget != null) {
+        AlertDialog(
+            onDismissRequest = { forwardTarget = null },
+            title = { Text("转发到会话") },
+            text = {
+                if (forwardBusy) {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    LazyColumn(Modifier.height(360.dp)) {
+                        items(convs, key = { it.conv }) { c ->
+                            TextButton(onClick = { doForward(c) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(c.title.ifEmpty { c.conv })
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 撤回确认
+    recallTarget?.let { m ->
+        AlertDialog(
+            onDismissRequest = { recallTarget = null },
+            title = { Text("撤回这条消息？") },
+            text = { Text("撤回后双方都将看到「该消息已撤回」。仅能撤回本人发送且在服务端时间窗内的消息。") },
+            confirmButton = {
+                TextButton(onClick = { doRecall() }) { Text("撤回") }
+            },
+            dismissButton = {
+                TextButton(onClick = { recallTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 会话内搜索（服务端全局搜索 + 客户端按当前 conv 过滤）
+    if (searchOpen) {
+        AlertDialog(
+            onDismissRequest = { searchOpen = false },
+            title = { Text("会话内搜索") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("搜索本会话消息") },
+                        singleLine = true,
+                    )
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { runSearch() }, enabled = !searchLoading) { Text("搜索") }
+                    }
+                    if (searchLoading) {
+                        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                        }
+                    } else {
+                        LazyColumn(Modifier.height(320.dp)) {
+                            items(searchResults, key = { it.msgId.ifEmpty { "s-${it.seq}" } }) { m ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                    Text(m.sender, style = MaterialTheme.typography.labelSmall)
+                                    Text(
+                                        if (m.kind == "image") "[图片]" else m.text.ifEmpty { "[${m.kind}]" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { searchOpen = false }) { Text("关闭") }
+            },
+        )
+    }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(msg: ChatMessage, repository: CoreRepository) {
+private fun MessageBubble(
+    msg: ChatMessage,
+    repository: CoreRepository,
+    onAction: (String, ChatMessage) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
     val alignment = if (msg.mine) Alignment.CenterEnd else Alignment.CenterStart
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (msg.mine) Arrangement.End else Arrangement.Start) {
         Column(
@@ -269,10 +617,14 @@ private fun MessageBubble(msg: ChatMessage, repository: CoreRepository) {
                     if (msg.mine) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceVariant,
                 )
+                .combinedClickable(onClick = {}, onLongClick = { menuOpen = true })
                 .padding(10.dp),
         ) {
             if (msg.kind == "image" && msg.mediaId.isNotEmpty()) {
                 ImageMessage(msg.mediaId, repository)
+            } else if (msg.kind == "transfer" || msg.kind == "redpacket" || msg.kind == "red_packet") {
+                // 旧聊天链路（非活动 v2 导航）同样前向兼容渲染资金卡；无 id 时只展示原文。
+                MoneyChatCard(msg.kind, msg.text, repository)
             } else {
                 Text(
                     if (msg.withdrawn) "（已撤回）" else msg.text,
@@ -284,6 +636,26 @@ private fun MessageBubble(msg: ChatMessage, repository: CoreRepository) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("回复") },
+                    onClick = { menuOpen = false; onAction("reply", msg) },
+                )
+                DropdownMenuItem(
+                    text = { Text("转发") },
+                    onClick = { menuOpen = false; onAction("forward", msg) },
+                )
+                if (msg.mine && !msg.withdrawn && msg.msgId.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("撤回") },
+                        onClick = { menuOpen = false; onAction("recall", msg) },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("收藏") },
+                    onClick = { menuOpen = false; onAction("favorite", msg) },
+                )
+            }
         }
     }
 }
@@ -294,6 +666,7 @@ private fun ImageMessage(mediaId: String, repository: CoreRepository) {
     var loadError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(mediaId) {
         try {
+            // 真实媒体字节：mediaBlobGet 读 /api/media/{id}?thumb=1，不使用灰块占位。
             val blob = repository.mediaBlob(mediaId, thumb = true)
             bitmap = BitmapFactory.decodeByteArray(blob.bytes, 0, blob.bytes.size)
         } catch (e: CoreFailure) {

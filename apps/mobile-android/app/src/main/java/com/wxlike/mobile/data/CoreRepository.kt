@@ -6,19 +6,37 @@ import com.wxlike.mobile.core.ConnectionState
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
+import com.wxlike.mobile.data.mapper.toContactFriend
+import com.wxlike.mobile.data.mapper.toContactFriendRequest
+import com.wxlike.mobile.data.mapper.toContactGroupConversation
+import com.wxlike.mobile.data.mapper.toContactProfile
+import com.wxlike.mobile.data.mapper.toMeProfile
+import uniffi.wxlike_ffi.ChatMessage
 import uniffi.wxlike_ffi.ConversationList
+import uniffi.wxlike_ffi.FfiFavoriteResult
+import uniffi.wxlike_ffi.FfiForwardResult
 import uniffi.wxlike_ffi.FfiFriend
 import uniffi.wxlike_ffi.FfiFriendRequest
 import uniffi.wxlike_ffi.FfiMediaBlob
 import uniffi.wxlike_ffi.FfiProfile
+import uniffi.wxlike_ffi.FfiRedPacket
+import uniffi.wxlike_ffi.FfiRedPacketClaim
+import uniffi.wxlike_ffi.FfiRedPacketDetail
+import uniffi.wxlike_ffi.FfiStatementPage
+import uniffi.wxlike_ffi.FfiTransfer
+import uniffi.wxlike_ffi.FfiTransferDraft
+import uniffi.wxlike_ffi.FfiWalletBalance
 import uniffi.wxlike_ffi.FfiQrExchangeResult
 import uniffi.wxlike_ffi.FfiQrPoll
 import uniffi.wxlike_ffi.FfiQrTicket
+import uniffi.wxlike_ffi.FfiRecallResult
 import uniffi.wxlike_ffi.FfiSmsChallenge
+import uniffi.wxlike_ffi.FfiUploadProgress
 import uniffi.wxlike_ffi.FlushReport
 import uniffi.wxlike_ffi.LiveInfo
 import uniffi.wxlike_ffi.LiveState
 import uniffi.wxlike_ffi.MessagePage
+import uniffi.wxlike_ffi.OutboxState
 import uniffi.wxlike_ffi.OutboxSummary
 import uniffi.wxlike_ffi.SendOutcome
 import uniffi.wxlike_ffi.SessionInfo
@@ -26,6 +44,19 @@ import uniffi.wxlike_ffi.UnreadState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
+
+/**
+ * 语音发送的 UI 安全结果。
+ *
+ * data 层把 FFI [SendOutcome] 投影成不依赖 `uniffi` 的普通模型（架构 D6：只有 data 层
+ * 允许 import FFI）；UI 只读取 [success]/[msgId]/[error]，不直接碰 `OutboxState`。
+ * 失败不返回假成功：[success]=false 时 [error] 为可展示原因，调用方应停在失败态可重试。
+ */
+data class VoiceSendResult(
+    val success: Boolean,
+    val msgId: String,
+    val error: String,
+)
 
 /**
  * 面向 UI 的数据仓库。
@@ -72,28 +103,51 @@ class CoreRepository(
      * mediaUploadPart（原始字节 + 片摘要）→ mediaUploadComplete 取真实 media_id
      * → sendImage 把 media_id 并入与文本同一条持久 outbox。
      *
-     * 任一步失败都抛 [CoreFailure]（WxlikeException 已分类），不返回假 media_id/假回执。
+     * [onProgress] 只回传**服务端分片回执确认过**的 `(uploaded,total)` 字节偏移，
+     * 不做本地估算；UI 进度条据此渲染。任一步失败都抛 [CoreFailure]（WxlikeException
+     * 已分类），不返回假 media_id/假回执。
+     *
+     * 幂等键在"上传成功、即将入队发送"时生成一次；发送失败由 outbox 持久化任务，
+     * UI 点重试走 [retryOutbox]（复用同一 task_id=幂等键），不会产生第二条消息。
+     * 注意：上传阶段（分片）失败时尚无 outbox 任务，需用户重新选图，这是上传层重试，
+     * 与发送层幂等重试是两件事。
      */
-    suspend fun sendImage(conv: String, uri: Uri, text: String = ""): SendOutcome {
+    suspend fun sendImage(
+        conv: String,
+        uri: Uri,
+        text: String = "",
+        onProgress: (uploaded: Long, total: Long) -> Unit = { _, _ -> },
+        /** 显式 MIME（分享 cache 文件可由 ShareImagePreparer 传入）；缺省按 URI 查询。 */
+        mime: String? = null,
+        /**
+         * 显式幂等键（分享多图重试时复用同一键，避免重复消息）；缺省每次生成 UUID。
+         * 该键同时作为 outbox task_id，失败重试由持久队列复用。
+         */
+        idempotencyKey: String? = null,
+    ): SendOutcome {
         val size = ImageHasher.querySize(appContext, uri)
         if (size <= 0L) {
             throw CoreFailure.Invalid("无法从 content:// 读取图片大小，无法声明 media.upload.begin.size")
         }
-        val mime = ImageHasher.queryMime(appContext, uri) ?: "image/jpeg"
+        val resolvedMime = mime ?: ImageHasher.queryMime(appContext, uri) ?: "image/jpeg"
         val name = ImageHasher.queryDisplayName(appContext, uri)
         val digest = ImageHasher.sha256(appContext, uri)
 
         val session = wxlike.mediaUploadBegin(
-            purpose = "image", name = name, size = size, mime = mime, digest = digest,
+            purpose = "image", name = name, size = size, mime = resolvedMime, digest = digest,
         )
         if (session.uploadId.isEmpty()) {
             throw CoreFailure.Unexpected("media.upload.begin 未返回 upload_id")
         }
         val partSize = ImageHasher.clampChunkSize(session.partSize)
+        onProgress(0L, size)
 
         ImageHasher.readChunks(appContext, uri, partSize) { offset, bytes, chunkSha ->
             // 真实分片上传：WxlikeClient 内部走 PUT /api/v1/uploads/{id}/chunks。
-            wxlike.mediaUploadPart(session.uploadId, offset, bytes, chunkSha)
+            val ack = wxlike.mediaUploadPart(session.uploadId, offset, bytes, chunkSha)
+            // 以服务端确认偏移为准；回执缺字段时退回本地 offset+bytes.size。
+            val uploaded = if (ack.offset > 0L) ack.offset else offset + bytes.size
+            onProgress(uploaded.coerceAtMost(size), size)
         }
 
         val completed = wxlike.mediaUploadComplete(session.uploadId, digest)
@@ -101,9 +155,146 @@ class CoreRepository(
             // 契约明确：不能拿 upload_id 冒充 media_id。
             throw CoreFailure.Unexpected("media.upload.complete 未返回 media_id，拒绝发送图片消息")
         }
-        val idempotencyKey = UUID.randomUUID().toString()
-        return wxlike.sendImage(conv, completed.mediaId, text, idempotencyKey)
+        onProgress(size, size)
+        val finalKey = idempotencyKey ?: UUID.randomUUID().toString()
+        return wxlike.sendImage(conv, completed.mediaId, text, finalKey)
     }
+
+    /**
+     * 语音发送编排（录音产物为本地 M4A/AAC 文件）：
+     * 文件 SHA-256 → [WxlikeCore.mediaUploadBeginVoice]（purpose=voice + 时长/波形）
+     * → 按服务端 partSize 分片 [WxlikeCore.mediaUploadPart] →
+     * [WxlikeCore.mediaUploadCompleteVoice] 取真实 media_id →
+     * [WxlikeCore.sendVoice] 并入与文本/图片同一条持久 outbox（复用幂等键）。
+     *
+     * 不新造发送队列；上传阶段失败尚无 outbox 任务，需用户重录/重试上传，
+     * 发送阶段失败由 Rust outbox 持久化并由 pump 退避重试。任一步失败都抛
+     * [CoreFailure]，不返回假 media_id/假成功。
+     */
+    suspend fun sendVoiceFile(
+        conv: String,
+        audioFile: java.io.File,
+        durationMs: Long,
+        waveform: List<Int>,
+        onProgress: (uploaded: Long, total: Long) -> Unit = { _, _ -> },
+        idempotencyKey: String? = null,
+    ): VoiceSendResult {
+        val size = audioFile.length()
+        if (size <= 0L) {
+            throw CoreFailure.Invalid("录音文件为空，无法上传语音")
+        }
+        if (durationMs !in 1..60_000L) {
+            throw CoreFailure.Invalid("语音时长必须在 1..60000ms，实际 $durationMs")
+        }
+        if (waveform.size != 40 || waveform.any { it !in 0..100 }) {
+            throw CoreFailure.Invalid("波形必须恰好 40 格 0..100")
+        }
+        val waveformLong = waveform.map { it.toLong() }
+        val digest = sha256Hex(audioFile)
+        val mime = "audio/mp4"
+        val name = audioFile.name.ifBlank { "voice-${System.currentTimeMillis()}.m4a" }
+
+        val session = wxlike.mediaUploadBeginVoice(
+            name = name,
+            size = size,
+            mime = mime,
+            digest = digest,
+            durationMs = durationMs,
+            waveform = waveformLong,
+        )
+        if (session.uploadId.isEmpty()) {
+            throw CoreFailure.Unexpected("media.upload.begin(voice) 未返回 upload_id")
+        }
+        val partSize = ImageHasher.clampChunkSize(session.partSize).coerceAtLeast(64 * 1024)
+        onProgress(0L, size)
+
+        java.io.FileInputStream(audioFile).use { input ->
+            val buf = ByteArray(partSize)
+            var offset = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                val chunk = if (n == buf.size) buf else buf.copyOf(n)
+                val chunkSha = sha256Hex(chunk)
+                val ack = wxlike.mediaUploadPart(session.uploadId, offset, chunk, chunkSha)
+                val uploaded = if (ack.offset > 0L) ack.offset else offset + n
+                onProgress(uploaded.coerceAtMost(size), size)
+                offset += n.toLong()
+            }
+        }
+
+        val completed = wxlike.mediaUploadCompleteVoice(
+            session.uploadId, digest, durationMs, waveformLong,
+        )
+        if (completed.mediaId.isEmpty()) {
+            throw CoreFailure.Unexpected("media.upload.complete(voice) 未返回 media_id，拒绝发送语音")
+        }
+        onProgress(size, size)
+        val finalKey = idempotencyKey ?: UUID.randomUUID().toString()
+        val outcome = wxlike.sendVoice(conv, completed.mediaId, durationMs, waveformLong, finalKey)
+        // data 层投影 FFI 状态为 UI 安全结果；FAILED 是真失败（不再自动重试），不得伪装成功。
+        return VoiceSendResult(
+            success = outcome.state != OutboxState.FAILED,
+            msgId = outcome.msgId,
+            error = outcome.error,
+        )
+    }
+
+    /** 文件 SHA-256（hex 小写），用于上传会话声明摘要与分片摘要。 */
+    private fun sha256Hex(file: java.io.File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        java.io.FileInputStream(file).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** 字节数组 SHA-256（hex 小写），用于单片摘要。 */
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    /** 回复文本消息（quoteOf 为被引消息 id）；幂等键每次发送生成，outbox 重试复用。 */
+    suspend fun sendTextReply(conv: String, text: String, quoteOf: String): SendOutcome =
+        wxlike.sendTextReply(conv, text, quoteOf, UUID.randomUUID().toString())
+
+    /** 转发消息到目标会话。 */
+    suspend fun forwardMessage(
+        fromConv: String,
+        toConv: String,
+        msgId: String,
+    ): FfiForwardResult = wxlike.forwardMessage(fromConv, toConv, msgId, UUID.randomUUID().toString())
+
+    /** 撤回本人消息（UI 先确认）。 */
+    suspend fun recallMessage(conv: String, msgId: String): FfiRecallResult =
+        wxlike.recallMessage(conv, msgId)
+
+    /** 收藏消息快照。 */
+    suspend fun favoriteMessage(
+        sourceConv: String,
+        sourceMsgId: String,
+        kind: String,
+        text: String,
+        mediaId: String,
+        sender: String,
+        sentAtMs: Long,
+        snapshotLabel: String,
+    ): FfiFavoriteResult = wxlike.favoriteMessage(
+        sourceConv, sourceMsgId, kind, text, mediaId, sender, sentAtMs, snapshotLabel,
+    )
+
+    /** 全局搜索；会话内过滤由 UI 按 [ChatMessage.conv] 做（服务端不接受 conv 范围参数）。 */
+    suspend fun searchMessages(q: String, limit: Long = 50L): List<ChatMessage> =
+        wxlike.searchMessages(q, limit)
+
+    /** 分片上传真实进度（复用 mediaUploadStatus）。 */
+    suspend fun mediaUploadProgress(uploadId: String): FfiUploadProgress =
+        wxlike.mediaUploadProgress(uploadId)
 
     // ---------------------------------------------------------------- outbox（Rust 持久队列）
 
@@ -122,6 +313,13 @@ class CoreRepository(
 
     suspend fun mediaBlob(mediaId: String, thumb: Boolean = false): FfiMediaBlob =
         wxlike.mediaBlobGet(mediaId, thumb)
+
+    /**
+     * 语音气泡专用：只回字节数组，不把 [FfiMediaBlob] 类型泄漏给 UI（架构 D6）。
+     * 播放侧把字节写入 cacheDir 后交给 [com.wxlike.mobile.ui.feature.voice.VoicePlayer]。
+     */
+    suspend fun voiceMediaBytes(mediaId: String): ByteArray =
+        wxlike.mediaBlobGet(mediaId, false).bytes
 
     // ---------------------------------------------------------------- 好友 / 资料
 
@@ -146,6 +344,43 @@ class CoreRepository(
     suspend fun profile(userId: String): FfiProfile = wxlike.profile(userId)
 
     suspend fun me(): FfiProfile = wxlike.me()
+
+    /**
+     * 「我」页头部投影（D6：UI 不直接碰 FFI）：me() → [com.wxlike.mobile.data.model.MeProfileUiModel]。
+     * FfiProfile 无 wxId，投影 wxId 恒空，UI 不伪造微信号；失败原样抛出由页面落 Failed 态。
+     */
+    suspend fun meProfile(): com.wxlike.mobile.data.model.MeProfileUiModel =
+        me().toMeProfile()
+
+    // ---------------------------------------------------------------- 通讯录 UiModel 投影（D6：UI 不直接碰 FFI）
+
+    /** 通讯录好友列表（friends() 已 JOIN 昵称/头像/性别/地区），映射为 UiModel。 */
+    suspend fun contactFriends(): List<com.wxlike.mobile.data.model.ContactFriend> =
+        friends().map { it.toContactFriend() }
+
+    /**
+     * 新的朋友时间线：合并 incoming/outgoing，并用 profile 富化对方展示名（best-effort）。
+     * 资料读取失败不伪造姓名，回退对方 user_id。
+     */
+    suspend fun contactFriendRequests(): List<com.wxlike.mobile.data.model.ContactFriendRequest> {
+        suspend fun nameOf(uid: String): String =
+            runCatching { profile(uid).name }.getOrNull()?.takeIf { it.isNotBlank() }.orEmpty()
+        val incoming = friendRequestsIncoming().map { req ->
+            req.toContactFriendRequest(incoming = true, displayName = nameOf(req.fromUid))
+        }
+        val outgoing = friendRequestsOutgoing().map { req ->
+            req.toContactFriendRequest(incoming = false, displayName = nameOf(req.toUid))
+        }
+        return incoming + outgoing
+    }
+
+    /** 会话列表投影为群聊候选；群判定（kind/members）在纯逻辑层完成。 */
+    suspend fun contactGroupConversations(): List<com.wxlike.mobile.data.model.ContactGroupConversation> =
+        conversations().conversations.map { it.toContactGroupConversation() }
+
+    /** 好友资料投影（profile()）；FfiProfile 无 wxId，UI 不展示伪造的微信号。 */
+    suspend fun contactProfile(userId: String): com.wxlike.mobile.data.model.ContactProfile =
+        profile(userId).toContactProfile()
 
     suspend fun updateProfile(
         name: String? = null,
@@ -204,6 +439,36 @@ class CoreRepository(
         wxlike.qrLoginBind(qrId, secret, verifier, config.deviceId, "android", "WxLike Android")
     suspend fun qrApprove(qrId: String) = wxlike.qrLoginApprove(qrId)
     suspend fun qrReject(qrId: String) = wxlike.qrLoginReject(qrId)
+
+    // ---------------------------------------------------------------- 资金（commerce）
+    // 金额全程字符串最小单位（分）；失败抛 CoreFailure.Commerce（code 可分支）。
+
+    suspend fun walletBalance(): FfiWalletBalance = wxlike.walletBalance()
+
+    suspend fun walletStatement(before: String, limit: Long = 20L): FfiStatementPage =
+        wxlike.walletStatement(before, limit)
+
+    suspend fun transferPrepare(
+        toUserId: String, amountCents: String, note: String,
+    ): FfiTransferDraft = wxlike.transferPrepare(toUserId, amountCents, note)
+
+    suspend fun transferCreate(
+        draft: FfiTransferDraft, confirmationToken: String, idempotencyKey: String,
+    ): FfiTransfer = wxlike.transferCreate(draft, confirmationToken, idempotencyKey)
+
+    suspend fun transferAccept(id: String): FfiTransfer = wxlike.transferAccept(id)
+
+    suspend fun transferReject(id: String): FfiTransfer = wxlike.transferReject(id)
+
+    suspend fun transferGet(id: String): FfiTransfer = wxlike.transferGet(id)
+
+    suspend fun redPacketCreate(
+        convId: String, amountCents: String, count: Long, blessing: String, coverId: String,
+    ): FfiRedPacket = wxlike.redPacketCreate(convId, amountCents, count, blessing, coverId)
+
+    suspend fun redPacketGet(id: String): FfiRedPacketDetail = wxlike.redPacketGet(id)
+
+    suspend fun redPacketClaim(id: String): FfiRedPacketClaim = wxlike.redPacketClaim(id)
 
     /** 把 WxlikeClient 的权威 LiveState 映射成 UI 连接枚举。 */
     fun mapLiveState(state: LiveState?): ConnectionState = when (state) {

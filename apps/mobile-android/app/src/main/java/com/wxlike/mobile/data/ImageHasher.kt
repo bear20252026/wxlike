@@ -3,6 +3,7 @@ package com.wxlike.mobile.data
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.io.File
 import java.security.MessageDigest
 
 /**
@@ -75,6 +76,12 @@ object ImageHasher {
                 if (cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getLong(0)
             }
         }
+        // 分享入口会把图片复制到 cache 后以 file:// 上传；file scheme 无 ContentProvider，
+        // OpenableColumns 查不到，这里用本地文件长度兜底，避免被误判为“大小为 0”。
+        if (uri.scheme == "file") {
+            runCatching { uri.path?.let { File(it).length() }?.takeIf { it > 0L } }
+                .getOrNull()?.let { return it }
+        }
         return -1L
     }
 
@@ -90,6 +97,10 @@ object ImageHasher {
             )?.use { cursor ->
                 if (cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0)
             }
+        }
+        // file:// cache 文件：直接用路径末段作为上传文件名（保留扩展名）。
+        if (uri.scheme == "file") {
+            uri.lastPathSegment?.takeIf { it.isNotBlank() }?.let { return it }
         }
         return "image-${System.currentTimeMillis()}.jpg"
     }

@@ -25,12 +25,41 @@ import com.wxlike.mobile.ui.v2.pages.CallPage
 import com.wxlike.mobile.ui.v2.pages.ChannelsPage
 import com.wxlike.mobile.ui.v2.pages.ChatPage
 import com.wxlike.mobile.ui.v2.pages.ChatsPage
-import com.wxlike.mobile.ui.v2.pages.ContactsPage
 import com.wxlike.mobile.ui.v2.pages.DiscoverPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverChannelsPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverGamePage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverListenPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverLivePage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverLookPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverMainPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverMiniPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverMomentsPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverNearbyPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverScanPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverSearchHubPage
+import com.wxlike.mobile.ui.v2.pages.contacts.ContactsHomeScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.ContactsTagsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.EnterpriseContactsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.FriendProfileScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.GroupChatsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.NewFriendsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.OfficialAccountsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.OnlyChatScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.ServiceAccountsScreen
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
+import com.wxlike.mobile.ui.v2.navigation.toPageAndArg
+import com.wxlike.mobile.ui.v2.feature.call.CallKind
+import com.wxlike.mobile.ui.v2.feature.call.CallScreen
+import com.wxlike.mobile.ui.v2.feature.favorites.FavoritesSendScreen
+import com.wxlike.mobile.ui.v2.feature.media.MediaPickerScreen
 import com.wxlike.mobile.ui.v2.pages.FavoritesPage
 import com.wxlike.mobile.ui.v2.pages.LocationPage
 import com.wxlike.mobile.ui.v2.pages.LoginPage
-import com.wxlike.mobile.ui.v2.pages.MePage
+import com.wxlike.mobile.ui.v2.pages.profile.MeFavoritesScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeHomeScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeServicesScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeShopCardsScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeWorksScreen
 import com.wxlike.mobile.ui.v2.pages.MiniPage
 import com.wxlike.mobile.ui.v2.pages.MomentsHomePage
 import com.wxlike.mobile.ui.v2.pages.MomentsPage
@@ -51,10 +80,7 @@ import com.wxlike.mobile.ui.v2.pages.PrivacyPermissionsPage
 import com.wxlike.mobile.ui.v2.pages.ProfileEditPage
 import com.wxlike.mobile.ui.v2.pages.SettingsOtherPage
 import com.wxlike.mobile.ui.v2.pages.StoragePage
-import com.wxlike.mobile.ui.v2.pages.NewFriendsPage
-import com.wxlike.mobile.ui.v2.pages.OfficialPage
 import com.wxlike.mobile.ui.v2.pages.PayPage
-import com.wxlike.mobile.ui.v2.pages.ProfilePage
 import com.wxlike.mobile.ui.v2.pages.ReadingPage
 import com.wxlike.mobile.ui.v2.pages.RedPacketPage
 import com.wxlike.mobile.ui.v2.pages.ScanPage
@@ -72,8 +98,16 @@ import kotlinx.coroutines.delay
  */
 val LocalWxRepository = androidx.compose.runtime.compositionLocalOf<CoreRepository?> { null }
 
-/** 一个导航目的地：页面 + 可选参数（会话 id / 联系人 id / 文章 id）。 */
-data class WxDest(val page: WxPage, val arg: String? = null)
+/**
+ * 一个导航目的地：页面 + 可选参数（会话 id / 联系人 id / 文章 id）。
+ * [destination] 为 D8 强类型目的地（新线 Call/MediaPicker/FavoritesSend），
+ * 旧栈 page/arg 仅作适配；新页面优先从 [destination] 取结构化参数，禁止裸 String? 混塞。
+ */
+data class WxDest(
+    val page: WxPage,
+    val arg: String? = null,
+    val destination: WxDestination? = null,
+)
 
 /** 手写页面栈（不引入 navigation-compose 依赖，返回键行为可控）。 */
 class WxNav(initial: WxPage = WxPage.LOGIN) {
@@ -85,6 +119,12 @@ class WxNav(initial: WxPage = WxPage.LOGIN) {
 
     fun push(page: WxPage, arg: String? = null) {
         stack.add(WxDest(page, arg))
+    }
+
+    /** 强类型目的地入口（D8）：适配到旧 WxPage 栈并保留 [WxDestination]，返回栈行为不变。 */
+    fun push(dest: WxDestination) {
+        val (page, arg) = dest.toPageAndArg()
+        stack.add(WxDest(page, arg, dest))
     }
 
     fun replace(page: WxPage, arg: String? = null) {
@@ -137,19 +177,36 @@ fun WxApp(
             when (nav.current.page) {
                 WxPage.CHATS -> ChatsPage(nav)
                 WxPage.CHAT -> ChatPage(nav, nav.current.arg)
-                WxPage.CONTACTS -> ContactsPage(nav)
-                WxPage.PROFILE -> ProfilePage(nav, nav.current.arg)
-                WxPage.NEWFRIENDS -> NewFriendsPage(nav)
-                WxPage.OFFICIAL -> OfficialPage(nav)
-                WxPage.DISCOVER -> DiscoverPage(nav)
+                WxPage.CONTACTS -> ContactsHomeScreen(nav)
+                WxPage.PROFILE -> FriendProfileScreen(nav, nav.current.arg ?: "")
+                WxPage.NEWFRIENDS -> NewFriendsScreen(nav)
+                WxPage.OFFICIAL -> OfficialAccountsScreen(nav)
+                WxPage.ONLY_CHAT -> OnlyChatScreen(nav)
+                WxPage.GROUP_CHAT -> GroupChatsScreen(nav)
+                WxPage.CONTACTS_TAGS -> ContactsTagsScreen(nav)
+                WxPage.SERVICE_ACCOUNT -> ServiceAccountsScreen(nav)
+                WxPage.ENTERPRISE_CONTACTS -> EnterpriseContactsScreen(nav)
+                WxPage.DISCOVER -> DiscoverMainPage(nav)
                 WxPage.MOMENTS -> MomentsPage(nav)
-                WxPage.CHANNELS -> ChannelsPage(nav)
-                WxPage.MINI -> MiniPage(nav)
+                WxPage.CHANNELS -> DiscoverChannelsPage(nav)
+                WxPage.MINI -> DiscoverMiniPage(nav)
                 WxPage.SEARCH -> SearchPage(nav)
-                WxPage.SCAN -> ScanPage(nav)
+                WxPage.SCAN -> DiscoverScanPage(nav)
+                /* ---- 发现线改版新增路由（discover/ 独立文件，D7/D8） ---- */
+                WxPage.LIVE -> DiscoverLivePage(nav)
+                WxPage.LISTEN -> DiscoverListenPage(nav)
+                WxPage.LOOK -> DiscoverLookPage(nav)
+                WxPage.SEARCH_HUB -> DiscoverSearchHubPage(nav)
+                WxPage.NEARBY -> DiscoverNearbyPage(nav)
+                WxPage.GAME -> DiscoverGamePage(nav)
                 WxPage.READING -> ReadingPage(nav, nav.current.arg)
                 WxPage.LOCATION -> LocationPage(nav)
-                WxPage.ME -> MePage(nav)
+                /* ---- 我线改版（ui/v2/pages/profile/，D7/D8）：ME Tab 指向新主页，4 个缺后端入口进 Unavailable 屏 ---- */
+                WxPage.ME -> MeHomeScreen(nav)
+                WxPage.ME_SERVICES -> MeServicesScreen(nav)
+                WxPage.ME_FAVORITES -> MeFavoritesScreen(nav)
+                WxPage.ME_WORKS -> MeWorksScreen(nav)
+                WxPage.ME_SHOP_CARDS -> MeShopCardsScreen(nav)
                 WxPage.STATUS -> StatusPage(nav)
                 WxPage.MYCODE -> MyCodePage(nav)
                 WxPage.FAVORITES -> FavoritesPage(nav)
@@ -159,10 +216,10 @@ fun WxApp(
                 WxPage.LOGIN -> LoginPage(nav)
                 WxPage.WALLET -> WalletPage(nav)
                 WxPage.PAY -> PayPage(nav)
-                WxPage.TRANSFER -> TransferPage(nav)
-                WxPage.REDPACKET -> RedPacketPage(nav)
+                WxPage.TRANSFER -> TransferPage(nav, nav.current.arg)
+                WxPage.REDPACKET -> RedPacketPage(nav, nav.current.arg)
                 WxPage.CALL -> CallPage(nav)
-                WxPage.MOMENTS_HOME -> MomentsHomePage(nav)
+                WxPage.MOMENTS_HOME -> DiscoverMomentsPage(nav)
                 WxPage.SHOP_CARDS -> ShopCardsPage(nav)
                 WxPage.STICKER_WORK -> StickerWorkPage(nav)
                 /* ---- v4 二级页（14 个新页面；2 个聊天组件态暂复用 ChatPage） ---- */
@@ -184,6 +241,30 @@ fun WxApp(
                 // 后续由聊天页内部面板与 WxChat 控件承接。
                 WxPage.CHAT_EMPTY_STATE -> ChatPage(nav, nav.current.arg)
                 WxPage.CHAT_ATTACHMENT_SHEET -> ChatPage(nav, nav.current.arg)
+                /* ---- Phase 1：单聊通话 / 媒体选择 / 发送收藏（feature/ 独立文件，D7/D8） ---- */
+                WxPage.CALL_V2 -> {
+                    val d = nav.current.destination as? WxDestination.Call
+                    if (d != null) {
+                        CallScreen(
+                            nav = nav,
+                            conversationId = d.conversationId.value,
+                            peerId = d.peerId,
+                            peerName = d.peerName,
+                            peerWxid = d.peerWxid,
+                            kind = d.kind,
+                            isCaller = d.isCaller,
+                        )
+                    } else {
+                        // 旧栈裸 WxPage.CALL_V2 无强类型参数时的明确兜底（不伪造联系人）。
+                        CallScreen(nav, "", "", "未知联系人", kind = CallKind.AUDIO, isCaller = true)
+                    }
+                }
+                WxPage.MEDIA_PICKER -> MediaPickerScreen(nav)
+                WxPage.FAVORITES_SEND -> {
+                    val convId = (nav.current.destination as? WxDestination.FavoritesSend)
+                        ?.conversationId?.value.orEmpty()
+                    FavoritesSendScreen(nav, convId)
+                }
             }
             WxToastHost(toast)
         }

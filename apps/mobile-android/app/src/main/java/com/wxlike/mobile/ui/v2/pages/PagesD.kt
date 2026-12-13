@@ -2,13 +2,17 @@ package com.wxlike.mobile.ui.v2.pages
 
 import android.util.Base64
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,9 +46,13 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wxlike.mobile.data.BuiltInEmoji
 import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxBrand
 import com.wxlike.mobile.ui.v2.WxColor
@@ -891,21 +904,127 @@ fun CardsPage(nav: WxNav) {
 /* ================================================================== 表情 */
 
 /**
- * 表情（BLOCKED）：sticker.* 无 FFI 方法、服务端无表情资源路由、无表情资源平面。
- * 不渲染任何伪造表情/表情包，添加/下载等写操作禁用并说明原因。
+ * 表情：本地内置表情包（不依赖 sticker.* / 服务端资源路由）。
+ *
+ * 图片在 res/drawable-nodpi，清单在 res/values/builtin_emoji.xml；APK 安装后即可离线显示。
+ * 聊天页点选后进入草稿，多个表情合并为同一条 text 消息发送；这里展示最近使用与全部表情。
  */
 @Composable
 fun StickersPage(nav: WxNav) {
-    WxBlockedScreen(
-        title = "表情",
-        onBack = { nav.pop() },
-        missingLayer = "FFI 无 sticker.* 方法（表情商店/下载/添加均未导出）；服务端无表情资源路由；无表情资源平面。",
-        detail = "当前版本不渲染任何演示表情，也不提供添加、下载等写操作。",
-        blockedRows = listOf(
-            "添加表情" to "添加缺 FFI sticker.add 与资源平面，当前不可用",
-            "表情商店" to "商店缺 FFI sticker.store 与服务端路由，当前不可用",
-        ),
-    )
+    val context = LocalContext.current
+    val emojiIds = remember(context) { BuiltInEmoji.items(context) }
+    val recent = remember(context) { BuiltInEmoji.recent(context) }
+
+    WxScreen(bg = WxColor.pageBg) {
+        WxTopBar("表情", onBack = { nav.pop() })
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "表情",
+                style = WxType.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                color = WxColor.ink,
+            )
+            Text(
+                text = " · ${emojiIds.size} 个 · 已随安装包内置",
+                style = WxType.caption.copy(color = WxColor.ink3),
+                modifier = Modifier.padding(start = 2.dp),
+            )
+        }
+
+        Text(
+            text = "最近使用",
+            style = WxType.caption.copy(color = WxColor.ink2),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        if (recent.isEmpty()) {
+            Text(
+                text = "在聊天里点选表情后会出现在这里",
+                style = WxType.caption.copy(fontSize = 10.sp, color = WxColor.ink3),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowItems(recent, key = { it }) { resId ->
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(WxColor.white)
+                            .padding(5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(resId),
+                            contentDescription = BuiltInEmoji.label(context, resId),
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "所有表情",
+                style = WxType.caption.copy(color = WxColor.ink2),
+            )
+            Text(
+                text = " · ${emojiIds.size} 个",
+                style = WxType.caption.copy(fontSize = 10.sp, color = WxColor.ink3),
+            )
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(6),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(emojiIds, key = { it }) { resId ->
+                Box(
+                    modifier = Modifier
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(WxColor.white)
+                        .padding(7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(resId),
+                        contentDescription = BuiltInEmoji.label(context, resId),
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "在聊天输入栏点表情按钮，可连续选择多个；发送时合并为一条表情消息，不依赖网络下载。",
+            style = WxType.caption.copy(color = WxColor.ink3),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+    }
 }
 
 /* ================================================================== 设置 */

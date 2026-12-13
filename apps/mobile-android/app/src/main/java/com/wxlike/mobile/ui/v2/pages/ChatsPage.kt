@@ -52,8 +52,10 @@ import com.wxlike.mobile.ui.v2.components.WxEmpty
 import com.wxlike.mobile.ui.v2.components.WxHomeTopBar
 import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxScreen
-import com.wxlike.mobile.ui.v2.components.WxSheet
 import com.wxlike.mobile.ui.v2.components.WxTabBar
+import com.wxlike.mobile.ui.v2.components.HomeMenuOutcome
+import com.wxlike.mobile.ui.v2.components.HomePlusMenu
+import com.wxlike.mobile.ui.v2.components.HomePlusMenuLogic
 import uniffi.wxlike_ffi.ConversationRow
 
 /**
@@ -70,7 +72,6 @@ fun ChatsPage(nav: WxNav) {
     val toast = LocalWxToast.current
     val context = LocalContext.current
 
-    var sheet by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
     // 真实仓库三态数据源：null=尚未拿到结果（首帧/重试中），空列表=请求成功但 0 条，realError=失败原因。
     var realItems by remember { mutableStateOf<List<ChatItem>?>(null) }
@@ -96,15 +97,6 @@ fun ChatsPage(nav: WxNav) {
     WxScreen {
         WxHomeTopBar(
             title = "${WxBrand.appName}($unreadTotal)",
-            leading = {
-                // 01 稿面顶左为两点（bbox 20×6px ≈ 12×3.6dp，点径≈1.7dp）→ WxIcons.Nav.MoreTwo。
-                WxButtons.WxNavIconButton(
-                    onClick = { sheet = true },
-                    icon = WxIcons.Nav.MoreTwo,
-                    iconSize = 12.dp,
-                    contentDescription = "更多",
-                )
-            },
             actions = {
                 WxButtons.WxNavIconButton(
                     onClick = { nav.push(WxPage.SEARCH) },
@@ -113,10 +105,19 @@ fun ChatsPage(nav: WxNav) {
                 )
                 // 36dp 热区 + 8dp 间隔 => 两枚 24dp 图标视觉间距 20dp。
                 Spacer(Modifier.width(8.dp))
-                WxButtons.WxNavIconButton(
-                    onClick = { sheet = true },
-                    icon = WxIcons.Nav.PlusCircle,
-                    contentDescription = "发起",
+                // 右上角“+”锚定深色菜单（开合状态内聚在 HomePlusMenu；外部点击收起、无全屏遮罩）。
+                HomePlusMenu(
+                    onAction = { action ->
+                        when (val outcome = HomePlusMenuLogic.resolve(action)) {
+                            is HomeMenuOutcome.Navigate -> when (outcome.route) {
+                                "NEWFRIENDS" -> nav.push(WxPage.NEWFRIENDS)
+                                "SCAN" -> nav.push(WxPage.SCAN)
+                                "PAY" -> nav.push(WxPage.PAY)
+                                else -> toast("暂不支持：${outcome.route}")
+                            }
+                            is HomeMenuOutcome.Blocked -> toast(outcome.reason)
+                        }
+                    },
                 )
             },
         )
@@ -134,12 +135,12 @@ fun ChatsPage(nav: WxNav) {
                 nav = nav,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            is ChatsUiState.Failed -> ChatsErrorPane(
+            state is ChatsUiState.Failed -> ChatsErrorPane(
                 message = state.message,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 onRetry = { refreshKey += 1 },
             )
-            is ChatsUiState.Ready -> ChatsListPane(
+            state is ChatsUiState.Ready -> ChatsListPane(
                 items = state.items,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 onOpenChat = { nav.push(WxPage.CHAT, it) },
@@ -153,45 +154,6 @@ fun ChatsPage(nav: WxNav) {
             discoverDot = false,
         )
 
-        WxSheet(visible = sheet, onDismiss = { sheet = false }) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 22.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                homeQuickActions.forEachIndexed { index, (label, glyph) ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                sheet = false
-                                when (label) {
-                                    "添加朋友" -> nav.push(WxPage.NEWFRIENDS)
-                                    "扫一扫" -> nav.push(WxPage.SCAN)
-                                    "收付款" -> nav.push(WxPage.PAY)
-                                    "发起群聊" -> toast("发起群聊未接入：FFI 无 group.* 方法，服务端无群路由")
-                                    else -> toast("$label 未接入")
-                                }
-                            },
-                    ) {
-                        Box(
-                            Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(WxColor.card),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(glyph, fontSize = 18.sp, color = WxColor.ink, fontWeight = FontWeight.Medium)
-                        }
-                        Text(label, style = WxType.caption, modifier = Modifier.padding(top = 8.dp))
-                    }
-                }
-            }
-            WxDivider()
-            WxCell(label = "取消", showChevron = false, onClick = { sheet = false })
-        }
     }
 }
 
@@ -494,11 +456,3 @@ private fun ChatRowItem(item: ChatItem, showDivider: Boolean, onClick: () -> Uni
         }
     }
 }
-
-/** 首页「+」面板快捷动作：仅静态入口描述（非数据集），点击按真实可达性接线或给出阻塞原因。 */
-private val homeQuickActions: List<Pair<String, String>> = listOf(
-    "发起群聊" to "群",
-    "添加朋友" to "加",
-    "扫一扫" to "扫",
-    "收付款" to "付",
-)

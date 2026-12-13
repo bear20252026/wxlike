@@ -1,13 +1,17 @@
 package com.wxlike.mobile.ui.v2.pages
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,11 +29,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,19 +53,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wxlike.mobile.data.BuiltInEmoji
 import com.wxlike.mobile.data.CoreRepository
+import com.wxlike.mobile.data.EmojiTokenLogic
+import com.wxlike.mobile.ui.feature.voice.VoiceMessageBubble
+import com.wxlike.mobile.ui.feature.voice.VoiceRecorderController
+import com.wxlike.mobile.ui.feature.voice.VoiceRecorderHost
 import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxDimen
 import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.WxPage
 import com.wxlike.mobile.ui.v2.WxType
+import com.wxlike.mobile.ui.v2.components.BuiltInEmojiPanel
+import com.wxlike.mobile.ui.v2.components.InlineEmojiText
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxAvatar
 import com.wxlike.mobile.ui.v2.components.WxCell
@@ -66,11 +88,14 @@ import com.wxlike.mobile.ui.v2.components.WxIconSquare
 import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxIconsV4
 import com.wxlike.mobile.ui.v2.components.WxNavBar
+import com.wxlike.mobile.ui.v2.pages.money.MoneyChatCard
+import com.wxlike.mobile.ui.v2.pages.money.MoneyFormat
 import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxChatInputBar
 import com.wxlike.mobile.ui.v2.components.WxSheet
 import com.wxlike.mobile.ui.v2.components.WxTabBar
 import uniffi.wxlike_ffi.ChatMessage
+import uniffi.wxlike_ffi.ConversationRow
 import uniffi.wxlike_ffi.FfiFriend
 import uniffi.wxlike_ffi.FfiFriendRequest
 import uniffi.wxlike_ffi.FfiProfile
@@ -95,6 +120,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     // 会话 id 来自真实会话列表 / 好友资料页；null 表示未选择会话的空态。
     val chatId: String? = conv?.takeIf { it.isNotBlank() }
@@ -112,13 +138,32 @@ fun ChatPage(nav: WxNav, conv: String?) {
     var refreshKey by remember { mutableStateOf(0) }
 
     var input by remember { mutableStateOf("") }
+    // 表情草稿：点选只入草稿，发送时和文字合并成同一条 text 消息。
+    var draftEmoji by remember { mutableStateOf<List<Int>>(emptyList()) }
     var sending by remember { mutableStateOf(false) }
     var sendError by remember { mutableStateOf<String?>(null) }
     val localBubbles = remember { mutableStateListOf<LocalSentBubble>() }
     var localSeq by remember { mutableStateOf(0) }
 
     var showAttach by remember { mutableStateOf(false) }
+    var showEmoji by remember { mutableStateOf(false) }
+    // 语音录音弹层控制器（显隐/只读守卫收在 voice feature，PagesA 仅持有与接线）。
+    val voiceRecorder = remember { VoiceRecorderController() }
     val listState = rememberLazyListState()
+
+    // 消息操作：回复 / 转发 / 撤回 / 收藏 / 会话内搜索 / 图片分片上传进度。
+    var replyTo by remember { mutableStateOf<ChatBubble?>(null) }
+    var forwardTarget by remember { mutableStateOf<ChatBubble?>(null) }
+    var forwardConvs by remember { mutableStateOf<List<ConversationRow>>(emptyList()) }
+    var forwardBusy by remember { mutableStateOf(false) }
+    var recallTarget by remember { mutableStateOf<ChatBubble?>(null) }
+    var favoriteTarget by remember { mutableStateOf<ChatBubble?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableStateOf<Long?>(null) }
+    var uploadTotal by remember { mutableStateOf(0L) }
 
     // 进入会话：读登录态、真实标题/群属性、上报已读、拉历史。
     LaunchedEffect(repo, chatId, refreshKey) {
@@ -169,15 +214,22 @@ fun ChatPage(nav: WxNav, conv: String?) {
     fun sendText() {
         val id = chatId ?: return
         val text = input.trim()
+        // 草稿表情先转 token，再由纯逻辑层拼成单条 text（连续 token + 文字）；
+        // 与 EmojiTokenLogicTest 同一链路：3 个表情只产生一次 sendText / 一个气泡。
+        val emojiTokens = draftEmoji.mapNotNull { resId ->
+            BuiltInEmoji.token(context, resId).takeIf { it.isNotBlank() }
+        }
+        val payload = EmojiTokenLogic.composePayload(emojiTokens, text)
         val r = repo ?: run { toast("未连接本地核心，无法发送"); return }
-        if (text.isEmpty() || sending) return
+        if (payload.isEmpty() || sending) return
+        val quote = replyTo
         sending = true
         sendError = null
         val newId = localSeq++
         val bubble = LocalSentBubble(
             id = newId,
             key = "local-$newId",
-            text = text,
+            text = if (quote != null) "回复：$payload" else payload,
             status = 0,
             error = "",
             taskId = "",
@@ -185,7 +237,12 @@ fun ChatPage(nav: WxNav, conv: String?) {
         localBubbles.add(bubble)
         scope.launch {
             try {
-                val outcome = r.sendText(id, text)
+                // 回复走 sendTextReply（quote_of）；普通文本走 sendText。
+                val outcome = if (quote != null && quote.msgId.isNotBlank()) {
+                    r.sendTextReply(id, payload, quote.msgId)
+                } else {
+                    r.sendText(id, payload)
+                }
                 val idx = localBubbles.indexOfFirst { it.id == bubble.id }
                 if (outcome.state == OutboxState.FAILED) {
                     if (idx >= 0) {
@@ -199,6 +256,8 @@ fun ChatPage(nav: WxNav, conv: String?) {
                 } else {
                     if (idx >= 0) localBubbles[idx] = bubble.copy(status = 1, taskId = outcome.taskId)
                     input = ""
+                    draftEmoji = emptyList()
+                    replyTo = null
                     // 持久 outbox：入队不等于服务端已送达，不能写“发送成功”。
                     toast("已加入发送队列")
                     refreshKey += 1
@@ -239,8 +298,14 @@ fun ChatPage(nav: WxNav, conv: String?) {
         scope.launch {
             sending = true
             sendError = null
+            uploadProgress = 0L
+            uploadTotal = 0L
             try {
-                val outcome = r.sendImage(id, uri)
+                // onProgress 只回传服务端分片回执确认过的字节偏移，不做本地估算。
+                val outcome = r.sendImage(id, uri, onProgress = { uploaded, total ->
+                    uploadProgress = uploaded
+                    uploadTotal = total
+                })
                 val newId = localSeq++
                 if (outcome.state == OutboxState.FAILED) {
                     localBubbles.add(
@@ -273,6 +338,8 @@ fun ChatPage(nav: WxNav, conv: String?) {
                 toast("图片发送失败：${e.message}")
             } finally {
                 sending = false
+                uploadProgress = null
+                uploadTotal = 0L
             }
         }
     }
@@ -301,6 +368,127 @@ fun ChatPage(nav: WxNav, conv: String?) {
         }
     }
 
+    // 长按菜单分发：回复 / 转发 / 撤回 / 收藏。
+    fun onMessageAction(action: String, b: ChatBubble) {
+        when (action) {
+            "reply" -> replyTo = b
+            "forward" -> {
+                if (b.msgId.isBlank()) {
+                    toast("该消息缺少服务端 msg_id，无法转发")
+                    return
+                }
+                forwardTarget = b
+                forwardBusy = true
+                scope.launch {
+                    val r = repo
+                    if (r == null) {
+                        toast("未连接本地核心，无法转发")
+                        forwardBusy = false
+                        return@launch
+                    }
+                    runCatching { r.conversations().conversations }
+                        .onSuccess { forwardConvs = it }
+                        .onFailure { toast("加载会话失败：${it.message ?: it}") }
+                    forwardBusy = false
+                }
+            }
+            "recall" -> {
+                if (b.msgId.isBlank()) {
+                    toast("该消息缺少服务端 msg_id，无法撤回")
+                    return
+                }
+                recallTarget = b
+            }
+            "favorite" -> {
+                if (b.msgId.isBlank()) {
+                    toast("该消息缺少服务端 msg_id，无法收藏")
+                    return
+                }
+                favoriteTarget = b
+            }
+        }
+    }
+
+    fun doForward(targetConv: ConversationRow) {
+        val msg = forwardTarget ?: return
+        val id = chatId ?: return
+        val r = repo ?: run { toast("未连接本地核心"); return }
+        scope.launch {
+            forwardBusy = true
+            try {
+                val result = r.forwardMessage(id, targetConv.conv, msg.msgId)
+                toast("已转发到「${targetConv.title.ifBlank { targetConv.conv }}」")
+                forwardTarget = null
+                refreshKey += 1
+            } catch (e: Exception) {
+                toast("转发失败：${e.message ?: e}")
+            } finally {
+                forwardBusy = false
+            }
+        }
+    }
+
+    fun doRecall() {
+        val msg = recallTarget ?: return
+        val id = chatId ?: return
+        val r = repo ?: run { toast("未连接本地核心"); return }
+        scope.launch {
+            try {
+                r.recallMessage(id, msg.msgId)
+                toast("已撤回")
+                recallTarget = null
+                refreshKey += 1
+            } catch (e: Exception) {
+                toast("撤回失败：${e.message ?: e}")
+            }
+        }
+    }
+
+    fun doFavorite() {
+        val msg = favoriteTarget ?: return
+        val id = chatId ?: return
+        val r = repo ?: run { toast("未连接本地核心"); return }
+        scope.launch {
+            try {
+                r.favoriteMessage(
+                    sourceConv = id,
+                    sourceMsgId = msg.msgId,
+                    kind = msg.kind,
+                    text = msg.text,
+                    mediaId = msg.mediaId,
+                    sender = msg.sender.orEmpty(),
+                    sentAtMs = msg.sentAtMs,
+                    // 收藏列表标签是纯文本：先降级 token 再截断，避免 take(40) 切断 [emoji:0xx] 留下残片。
+                    snapshotLabel = BuiltInEmoji.sanitizeTokens(msg.text).take(40),
+                )
+                toast("已收藏")
+                favoriteTarget = null
+            } catch (e: Exception) {
+                toast("收藏失败：${e.message ?: e}")
+            }
+        }
+    }
+
+    fun runSearch() {
+        val q = searchQuery.trim()
+        val id = chatId ?: return
+        val r = repo ?: run { toast("未连接本地核心"); return }
+        if (q.isEmpty() || searchLoading) return
+        scope.launch {
+            searchLoading = true
+            try {
+                // 服务端 /api/search/messages 为全局跨会话搜索，不接受 conv 范围参数；
+                // 会话内过滤在客户端按 ChatMessage.conv 做。
+                val all = r.searchMessages(q, 50L)
+                searchResults = all.filter { it.conv == id }
+            } catch (e: Exception) {
+                toast("搜索失败：${e.message ?: e}")
+            } finally {
+                searchLoading = false
+            }
+        }
+    }
+
     // Paparazzi 快照环境无 ActivityResultRegistryOwner，此时不创建选图器；真机正常创建。
     val imagePicker = if (LocalActivityResultRegistryOwner.current != null) {
         rememberLauncherForActivityResult(
@@ -318,11 +506,35 @@ fun ChatPage(nav: WxNav, conv: String?) {
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
             )
             "拍摄" -> toast("拍摄发送未接入：暂无相机采集入口，可先用「相册」选择图片发送")
-            "位置" -> nav.push(WxPage.LOCATION)
+            // 服务端 msg.send 的 kind 仅 text|image，无 location 枚举与经纬度字段；
+            // 不再跳转到位置页假装可发送，明确禁用并说明缺失层。
+            "位置" -> toast("位置消息暂不可发：服务端 SendBody 尚无 location 枚举与经纬度字段（BLOCKED）")
             "收藏" -> nav.push(WxPage.FAVORITES)
-            "个人名片" -> toast("个人名片未接入：FFI 无名片/联系人卡片方法，服务端无路由")
-            "文件" -> toast("文件发送未接入：当前仅支持图片分片上传，无通用文件平面")
-            "音乐" -> toast("音乐分享未接入：无音乐媒体平面与服务端路由")
+            "个人名片" -> toast("名片消息暂不可发：服务端尚无 card 枚举与 userId 字段，FFI 无名片发送方法（BLOCKED）")
+            "文件" -> toast("文件消息暂不可发：服务端 msg.send 仅支持 text/image，文件落库与气泡渲染待服务端扩展（BLOCKED）")
+            "音乐" -> toast("音乐分享暂不可发：无音乐媒体平面与服务端路由（BLOCKED）")
+            // 转账：仅单聊可解析 peer；群聊转账/群收款服务端 transfer 只认 payee_id，明确不支持。
+            "转账" -> {
+                if (isGroup) {
+                    toast("群聊转账暂不支持：当前转账面向单聊收款人，群收款/群转账待服务端扩展（BLOCKED）")
+                } else {
+                    val peer = MoneyFormat.peerUserIdFromConv(chatId, userId)
+                    if (peer.isNullOrBlank()) {
+                        toast("无法从当前会话解析收款人，请从好友资料页点「转账」发起")
+                    } else {
+                        nav.push(WxPage.TRANSFER, peer)
+                    }
+                }
+            }
+            // 红包：绑定当前会话 id 进入发红包流程（群成员校验由服务端执行）。
+            "红包" -> {
+                val cid = chatId
+                if (cid.isNullOrBlank()) {
+                    toast("请先进入具体会话再发红包")
+                } else {
+                    nav.push(WxPage.REDPACKET, cid)
+                }
+            }
             else -> toast("$label 未接入")
         }
     }
@@ -348,12 +560,23 @@ fun ChatPage(nav: WxNav, conv: String?) {
                 title = groupTitle,
                 onBack = { nav.pop() },
                 right = {
-                    Icon(
-                        WxIconsV4.Nav.More,
-                        contentDescription = "更多",
-                        tint = WxColor.ink,
-                        modifier = Modifier.size(CHAT_NAV_RIGHT_ICON),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            WxIconsV4.Nav.Search,
+                            contentDescription = "会话内搜索",
+                            tint = WxColor.ink,
+                            modifier = Modifier
+                                .size(CHAT_NAV_RIGHT_ICON)
+                                .clickable { showSearch = true },
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Icon(
+                            WxIconsV4.Nav.More,
+                            contentDescription = "更多",
+                            tint = WxColor.ink,
+                            modifier = Modifier.size(CHAT_NAV_RIGHT_ICON),
+                        )
+                    }
                 },
             )
         }
@@ -394,7 +617,9 @@ fun ChatPage(nav: WxNav, conv: String?) {
                             b = b,
                             chatTitle = groupTitle,
                             myName = myName,
+                            repository = repo,
                             onRetry = { cb -> localBubbles.firstOrNull { it.key == cb.key }?.let { retryLocal(it) } },
+                            onAction = { action, cb -> onMessageAction(action, cb) },
                         )
                     }
                 }
@@ -409,19 +634,148 @@ fun ChatPage(nav: WxNav, conv: String?) {
             }
         }
 
+        // 回复条：长按「回复」后显示，发送走 quote_of；取消则清空。
+        val quote = replyTo
+        if (quote != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WxColor.chatBar)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "回复：${BuiltInEmoji.displayText(context, quote.text).ifBlank { if (quote.kind == "image") "[图片]" else quote.kind }}",
+                    style = WxType.caption.copy(color = WxColor.ink3),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "取消",
+                    style = WxType.caption.copy(color = WxColor.link),
+                    modifier = Modifier.clickable { replyTo = null },
+                )
+            }
+        }
+
+        // 图片分片上传真实进度：比例来自服务端分片回执偏移，非本地估算。
+        val upDone = uploadProgress
+        if (upDone != null && uploadTotal > 0L) {
+            val fraction = (upDone.toFloat() / uploadTotal.toFloat()).coerceIn(0f, 1f)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WxColor.chatBar)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(WxColor.switchOff),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(fraction)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(WxColor.tileBlue),
+                    )
+                }
+                Text(
+                    "图片上传中 ${upDone * 100 / uploadTotal}%（$upDone/$uploadTotal 字节）",
+                    style = WxType.caption.copy(fontSize = 10.sp, color = WxColor.ink3),
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+        }
+
+        // 表情草稿条：点选多个表情后先留在这里，发送时与文字合并成同一条消息。
+        if (draftEmoji.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WxColor.chatBar)
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "表情 ${draftEmoji.size}",
+                    fontSize = 11.sp,
+                    color = WxColor.ink2,
+                )
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    draftEmoji.take(6).forEach { resId ->
+                        Image(
+                            painter = painterResource(resId),
+                            contentDescription = BuiltInEmoji.label(context, resId),
+                            modifier = Modifier.size(24.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    if (draftEmoji.size > 6) {
+                        Text("+${draftEmoji.size - 6}", fontSize = 10.sp, color = WxColor.ink3)
+                    }
+                }
+                Text(
+                    text = "清空",
+                    fontSize = 11.sp,
+                    color = WxColor.link,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { draftEmoji = emptyList() }
+                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                )
+            }
+        }
+
         // 底部输入栏（v4 组件：52dp、#F8F8F8、顶 1px #E5E5E5）
         WxChatInputBar(
             value = input,
             onValueChange = { input = it },
             readOnlyHint = readOnlyBar,
-            onVoice = { toast("语音输入未接入：FFI 无语音转写/录音方法，服务端无媒体平面") },
-            onEmoji = { toast("表情面板未接入：FFI 无 sticker/emoji 方法，服务端无表情资源路由") },
-            onPlus = { showAttach = !showAttach },
+            onVoice = {
+                showAttach = false
+                showEmoji = false
+                voiceRecorder.open(repo, chatId, readOnlyBar) { toast(it) }
+            },
+            onEmoji = {
+                if (readOnlyBar || repo == null || chatId == null) {
+                    toast("当前会话为只读，无法发送表情")
+                } else {
+                    showAttach = false
+                    showEmoji = !showEmoji
+                }
+            },
+            onPlus = {
+                showEmoji = false
+                showAttach = !showAttach
+            },
             onSend = { sendText() },
+            // 表情草稿非空时输入栏也显示绿色发送钮（纯表情草稿无需先输入文字）。
+            canSend = draftEmoji.isNotEmpty(),
             trailingIcon = if (showAttach) WxIconsV4.Chat.Mic else null,
         )
 
-        if (showAttach) {
+        if (showEmoji) {
+            BuiltInEmojiPanel(
+                onPick = { resId ->
+                    if (draftEmoji.size >= 30) {
+                        toast("一条消息最多添加 30 个表情")
+                    } else {
+                        draftEmoji = draftEmoji + resId
+                    }
+                },
+                onDismiss = { showEmoji = false },
+            )
+        } else if (showAttach) {
             // 02 附件面板：流式置于输入栏之下，保证输入栏始终在面板之上。
             ChatAttachPanelV4(
                 onDismiss = { showAttach = false },
@@ -431,6 +785,140 @@ fun ChatPage(nav: WxNav, conv: String?) {
             ChatHomeSafeArea()
         }
     }
+
+    // 转发目标选择（仅单条转发；服务端无合并转发路由，合并转发在报告中记 BLOCKED）。
+    if (forwardTarget != null) {
+        AlertDialog(
+            onDismissRequest = { if (!forwardBusy) forwardTarget = null },
+            title = { Text("转发到") },
+            text = {
+                if (forwardBusy) {
+                    Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    }
+                } else if (forwardConvs.isEmpty()) {
+                    Text("暂无可选会话")
+                } else {
+                    Column(
+                        Modifier.height(280.dp).verticalScroll(rememberScrollState()),
+                    ) {
+                        forwardConvs.forEach { c ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { doForward(c) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    c.title.ifBlank { c.conv },
+                                    style = WxType.body,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 撤回确认：服务端强制作者身份与时间窗，失败由 doRecall 弹真实错误。
+    if (recallTarget != null) {
+        AlertDialog(
+            onDismissRequest = { recallTarget = null },
+            title = { Text("撤回消息") },
+            text = { Text("确定撤回这条消息吗？撤回后对方将看到撤回提示。") },
+            confirmButton = {
+                TextButton(onClick = { doRecall() }) { Text("撤回") }
+            },
+            dismissButton = {
+                TextButton(onClick = { recallTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 收藏确认：写入服务端 favorites 快照（favorite.message.add）。
+    if (favoriteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { favoriteTarget = null },
+            title = { Text("收藏消息") },
+            text = { Text("将该消息快照收藏到「我的收藏」？") },
+            confirmButton = {
+                TextButton(onClick = { doFavorite() }) { Text("收藏") }
+            },
+            dismissButton = {
+                TextButton(onClick = { favoriteTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 会话内搜索：服务端全局搜索后按 conv 过滤；无 conv 范围参数。
+    if (showSearch) {
+        AlertDialog(
+            onDismissRequest = { showSearch = false; searchResults = emptyList(); searchQuery = "" },
+            title = { Text("搜索本会话消息") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("关键词") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (searchLoading) {
+                        Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                        }
+                    } else if (searchResults.isEmpty()) {
+                        Text("输入关键词后点击搜索；仅展示当前会话内结果。", style = WxType.caption)
+                    } else {
+                        Column(
+                            Modifier.height(240.dp).verticalScroll(rememberScrollState()),
+                        ) {
+                            searchResults.forEach { m ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                    Text(
+                                        BuiltInEmoji.displayText(context, m.text).ifBlank { "[${m.kind}]" },
+                                        style = WxType.bodySm,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        m.sender.ifBlank { m.msgId },
+                                        style = WxType.caption.copy(fontSize = 10.sp, color = WxColor.ink3),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { runSearch() }) { Text("搜索") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSearch = false; searchResults = emptyList(); searchQuery = "" }) {
+                    Text("关闭")
+                }
+            },
+        )
+    }
+
+    // 语音录音弹层（独立 feature 文件 + StateHolder）；发送成功（进入持久 outbox）后刷新历史。
+    VoiceRecorderHost(
+        controller = voiceRecorder,
+        conv = chatId,
+        repository = repo,
+        onSent = { refreshKey += 1 },
+    )
 }
 
 /** 聊天历史加载失败：展示真实错误原因（含 FFI 错误码/服务端 message）与重试。 */
@@ -483,7 +971,8 @@ private val CHAT_LIST_V_PAD = 8.dp
 private val CHAT_EMPTY_V_PAD = 40.dp
 
 // 02 附件面板稿面实测：面板总高 319dp、左 padding 33、磁贴 57×57 圆角 16、水平节距 92、行节距 106.7、顶留白 41。
-private val ATTACH_PANEL_H = 319.dp
+// 原 7 项两行 319dp；追加“转账/红包”后 9 项三行，面板加高以容纳第三行。
+private val ATTACH_PANEL_H = 366.dp
 private val ATTACH_PAD_START = 33.dp
 private val ATTACH_PAD_TOP = 41.dp
 private val ATTACH_TILE = 57.dp
@@ -501,6 +990,9 @@ private val ATTACH_ITEMS_V4: List<Pair<String, ImageVector>> = listOf(
     "个人名片" to WxIconsV4.Attach.ContactCard,
     "文件" to WxIconsV4.Attach.File,
     "音乐" to WxIconsV4.Attach.Music,
+    // 资金入口（真实 commerce FFI）：转账面向单聊收款人；红包绑定当前会话。
+    "转账" to WxIcons.Wallet.Wallet,
+    "红包" to WxIcons.Wallet.Gift,
 )
 
 /** 01 空态导航栏：仅左侧返回 + 右侧「…」，无标题、无返回胶囊；48dp 行（状态栏由 WxScreen 提供）。 */
@@ -696,16 +1188,13 @@ private fun ChatAttachPanelV4(onDismiss: () -> Unit, onPick: (String) -> Unit) {
                 .fillMaxWidth()
                 .padding(start = ATTACH_PAD_START, top = ATTACH_PAD_TOP),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(ATTACH_GAP_X)) {
-                ATTACH_ITEMS_V4.take(4).forEach { (label, icon) ->
-                    AttachTileV4(label, icon) { onPick(label) }
+            ATTACH_ITEMS_V4.chunked(4).forEach { rowItems ->
+                Row(horizontalArrangement = Arrangement.spacedBy(ATTACH_GAP_X)) {
+                    rowItems.forEach { (label, icon) ->
+                        AttachTileV4(label, icon) { onPick(label) }
+                    }
                 }
-            }
-            Spacer(Modifier.height(ATTACH_GAP_Y))
-            Row(horizontalArrangement = Arrangement.spacedBy(ATTACH_GAP_X)) {
-                ATTACH_ITEMS_V4.drop(4).forEach { (label, icon) ->
-                    AttachTileV4(label, icon) { onPick(label) }
-                }
+                Spacer(Modifier.height(ATTACH_GAP_Y))
             }
         }
         // 02 稿面：面板底部仍显示 home indicator（叠在 #F8F8F8 面板上）。
@@ -760,6 +1249,14 @@ private data class ChatBubble(
     val localStatus: Int = -1, // -1 非本地；0 发送中；1 已入队；2 失败
     val error: String = "",
     val taskId: String = "",
+    // 服务端权威字段：长按操作（回复/转发/撤回/收藏）与真实图片渲染依赖它们。
+    val msgId: String = "",
+    val mediaId: String = "",
+    val quoteOf: String = "",
+    val sentAtMs: Long = 0L,
+    // 语音消息权威字段（history 读回）：时长毫秒 + 40 格波形 0..100。
+    val durationMs: Int = 0,
+    val waveform: List<Int> = emptyList(),
 )
 
 private data class LocalSentBubble(
@@ -781,6 +1278,12 @@ private fun ChatMessage.toChatBubble(userId: String?): ChatBubble = ChatBubble(
     cardTitle = null,
     withdrawn = withdrawn,
     sender = sender.ifBlank { null },
+    msgId = msgId,
+    mediaId = mediaId,
+    quoteOf = quoteOf,
+    sentAtMs = sentAtMs,
+    durationMs = durationMs.toInt(),
+    waveform = waveform.map { it.toInt() },
 )
 
 private fun LocalSentBubble.toChatBubble(): ChatBubble = ChatBubble(
@@ -799,9 +1302,17 @@ private fun LocalSentBubble.toChatBubble(): ChatBubble = ChatBubble(
 )
 
 @Composable
-private fun ChatBubbleRow(b: ChatBubble, chatTitle: String, myName: String, onRetry: (ChatBubble) -> Unit) {
+private fun ChatBubbleRow(
+    b: ChatBubble,
+    chatTitle: String,
+    myName: String,
+    repository: CoreRepository?,
+    onRetry: (ChatBubble) -> Unit,
+    onAction: (String, ChatBubble) -> Unit,
+) {
     if (b.kind == "system" || b.kind == "recall") {
-        val label = if (b.withdrawn) "对方撤回了一条消息" else b.text.ifBlank { "系统消息" }
+        // 系统/撤回居中条为纯文本：token 降级为可读占位，不内联图片。
+        val label = if (b.withdrawn) "对方撤回了一条消息" else BuiltInEmoji.sanitizeTokens(b.text).ifBlank { "系统消息" }
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
             Text(
                 label,
@@ -814,7 +1325,7 @@ private fun ChatBubbleRow(b: ChatBubble, chatTitle: String, myName: String, onRe
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.Top) {
         if (b.fromMe) {
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                BubbleContent(b, onRetry)
+                BubbleMenuBox(b, onAction) { BubbleContent(b, onRetry, repository) }
             }
             Spacer(Modifier.width(9.dp))
             WxAvatar(myName.ifBlank { "我" }, size = 40.dp, radius = 6.dp)
@@ -829,22 +1340,71 @@ private fun ChatBubbleRow(b: ChatBubble, chatTitle: String, myName: String, onRe
                         modifier = Modifier.padding(start = 2.dp, bottom = 3.dp),
                     )
                 }
-                BubbleContent(b, onRetry)
+                BubbleMenuBox(b, onAction) { BubbleContent(b, onRetry, repository) }
             }
         }
     }
 }
 
+/** 气泡长按菜单：回复 / 转发 / 撤回（仅本人且有 msg_id）/ 收藏。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BubbleContent(b: ChatBubble, onRetry: (ChatBubble) -> Unit) {
+private fun BubbleMenuBox(
+    b: ChatBubble,
+    onAction: (String, ChatBubble) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.combinedClickable(
+                onClick = {},
+                onLongClick = { menuOpen = true },
+            ),
+        ) {
+            content()
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("回复") },
+                onClick = { menuOpen = false; onAction("reply", b) },
+            )
+            DropdownMenuItem(
+                text = { Text("转发") },
+                onClick = { menuOpen = false; onAction("forward", b) },
+            )
+            if (b.fromMe && b.msgId.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text("撤回") },
+                    onClick = { menuOpen = false; onAction("recall", b) },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("收藏") },
+                onClick = { menuOpen = false; onAction("favorite", b) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun BubbleContent(b: ChatBubble, onRetry: (ChatBubble) -> Unit, repository: CoreRepository?) {
     val bubbleBg = if (b.fromMe) WxColor.bubble else WxColor.card
     when (b.kind) {
         "text" -> TextBubble(b.text, bubbleBg)
-        "image" -> ImageBubble(b)
-        "voice" -> VoiceBubble(b, bubbleBg)
+        "image" -> ImageBubble(b, repository)
+        "voice" -> VoiceMessageBubble(
+            mediaId = b.mediaId,
+            durationMs = b.durationMs,
+            waveform = b.waveform,
+            fromMe = b.fromMe,
+            repository = repository,
+        )
         "file", "card" -> FileBubble(b, bubbleBg)
         "link" -> LinkBubble(b, bubbleBg)
-        // 转账/红包等资金消息在 FFI 与服务端均无通道，不渲染伪造金额卡片。
+        // 资金消息前向兼容：服务端一旦落库 kind=transfer/redpacket 卡片消息即渲染真实卡；
+        // 无 id 时 MoneyChatCard 只展示原文，不前端伪造已发送资金消息。
+        "transfer", "redpacket", "red_packet" -> MoneyChatCard(b.kind, b.text, repository)
         else -> TextBubble("暂不支持的消息类型（${b.kind}）", bubbleBg)
     }
     when (b.localStatus) {
@@ -872,15 +1432,18 @@ private fun TextBubble(text: String, bg: Color) {
         Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(8.dp)).background(bg)
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        Text(text, style = WxType.body.copy(fontSize = 15.sp, color = WxColor.ink))
+        InlineEmojiText(
+            text = text,
+            style = WxType.body.copy(fontSize = 15.sp, color = WxColor.ink, lineHeight = 22.sp),
+            emojiSize = 24.dp,
+        )
     }
 }
 
 @Composable
-private fun ImageBubble(b: ChatBubble) {
-    Column(Modifier.widthIn(max = 150.dp)) {
-        // 真实图片需经 mediaBlobGet 下载并解码；当前聊天页尚未接入图片渲染，
-        // 只给中性占位与明确说明，不用种子图冒充真实图片。
+private fun ImageBubble(b: ChatBubble, repository: CoreRepository?) {
+    // 本地待发送图片气泡尚无服务端 media_id：显示真实发送态，不用灰块冒充已下载图片。
+    if (b.mediaId.isBlank()) {
         Box(
             Modifier
                 .size(120.dp)
@@ -888,31 +1451,50 @@ private fun ImageBubble(b: ChatBubble) {
                 .background(WxColor.placeholder),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                WxIcons.Nav.Camera,
-                contentDescription = null,
-                tint = WxColor.white,
-                modifier = Modifier.size(28.dp),
+            Text("图片发送中…", style = WxType.caption.copy(fontSize = 10.sp, color = WxColor.white))
+        }
+        return
+    }
+    var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(b.mediaId) {
+        val r = repository
+        if (r == null) {
+            loadError = "核心未连接"
+            return@LaunchedEffect
+        }
+        try {
+            // 真实媒体字节：mediaBlobGet 读 /api/media/{media_id}?thumb=1，不使用灰块占位。
+            val blob = r.mediaBlob(b.mediaId, thumb = true)
+            bitmap = BitmapFactory.decodeByteArray(blob.bytes, 0, blob.bytes.size)
+        } catch (t: Throwable) {
+            loadError = t.message ?: t.toString()
+        }
+    }
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "图片 ${b.mediaId}",
+            modifier = Modifier
+                .widthIn(max = 150.dp)
+                .clip(RoundedCornerShape(6.dp)),
+        )
+    } else {
+        Box(
+            Modifier
+                .size(120.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(WxColor.placeholder),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                loadError ?: "图片加载中…",
+                style = WxType.caption.copy(fontSize = 9.sp, color = WxColor.white),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(6.dp),
             )
         }
-        Text(
-            "图片消息（媒体下载渲染未接入）",
-            style = WxType.caption.copy(fontSize = 9.sp),
-            modifier = Modifier.padding(top = 3.dp),
-        )
-    }
-}
-
-@Composable
-private fun VoiceBubble(b: ChatBubble, bg: Color) {
-    Row(
-        Modifier.widthIn(min = 96.dp, max = 180.dp).clip(RoundedCornerShape(6.dp)).background(bg)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("语音", style = WxType.bodySm)
-        Spacer(Modifier.weight(1f))
-        Text("${b.voiceSeconds.coerceAtLeast(1)}\"", style = WxType.bodySm.copy(fontWeight = FontWeight.Medium))
     }
 }
 
@@ -931,7 +1513,7 @@ private fun FileBubble(b: ChatBubble, bg: Color) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                b.text.ifBlank { "文件消息" },
+                BuiltInEmoji.sanitizeTokens(b.text).ifBlank { "文件消息" },
                 style = WxType.bodySm,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -949,7 +1531,7 @@ private fun LinkBubble(b: ChatBubble, bg: Color) {
         Text("链接", style = WxType.caption.copy(fontSize = 9.sp))
         Spacer(Modifier.height(3.dp))
         Text(
-            b.text.ifBlank { "链接消息" },
+            BuiltInEmoji.sanitizeTokens(b.text).ifBlank { "链接消息" },
             style = WxType.bodySm.copy(color = WxColor.link),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -1239,20 +1821,39 @@ fun ProfilePage(nav: WxNav, id: String?) {
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
-                            WxButtons.WxGreenButton(
-                                text = "发消息",
-                                onClick = {
-                                    val conv = repo?.directConvId(p.userId)
-                                    if (conv.isNullOrBlank()) {
-                                        toast("无法建立会话：核心未就绪")
-                                    } else {
-                                        nav.push(WxPage.CHAT, conv)
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                height = 44.dp,
-                                radius = 8.dp,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                WxButtons.WxGreenButton(
+                                    text = "发消息",
+                                    onClick = {
+                                        val conv = repo?.directConvId(p.userId)
+                                        if (conv.isNullOrBlank()) {
+                                            toast("无法建立会话：核心未就绪")
+                                        } else {
+                                            nav.push(WxPage.CHAT, conv)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    height = 44.dp,
+                                    radius = 8.dp,
+                                )
+                                // 转账：把该好友 userId 作为初始收款人带入转账流程（prepare 由服务端校验）。
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.dp, WxColor.switchOn, RoundedCornerShape(8.dp))
+                                        .clickable { nav.push(WxPage.TRANSFER, p.userId) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "转账",
+                                        color = WxColor.switchOn,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
                         }
                     }
 
