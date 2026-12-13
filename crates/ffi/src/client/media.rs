@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// 语音波形采样格数（服务端校验恰好 40 格、每格 0..=100）。
+const WAVEFORM_SAMPLES: usize = 40;
+
 #[uniffi::export]
 impl WxlikeClient {
     /// `media.upload.begin`：发起一次 v1 分片上传会话（底层走已有的
@@ -179,7 +182,7 @@ impl WxlikeClient {
         if !(1..=60_000).contains(&duration_ms) {
             return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
         }
-        if waveform.len() != 40 || waveform.iter().any(|n| !(0..=100).contains(n)) {
+        if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n)) {
             return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
         }
         let mut params = json!({
@@ -238,7 +241,7 @@ impl WxlikeClient {
         if !(1..=60_000).contains(&duration_ms) {
             return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
         }
-        if waveform.len() != 40 || waveform.iter().any(|n| !(0..=100).contains(n)) {
+        if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n)) {
             return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
         }
         let mut params = json!({
@@ -413,7 +416,7 @@ impl WxlikeClient {
                 "duration_ms 必须在 1..=60000（毫秒，最长 60 秒）",
             ));
         }
-        if waveform.len() != 40 || waveform.iter().any(|n| !(0..=100).contains(n)) {
+        if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n)) {
             return Err(WxlikeError::invalid(
                 "waveform 必须恰好 40 个 0..=100 的整数（真实振幅采样）",
             ));

@@ -32,9 +32,7 @@ pub(in crate::domain) fn remember_idempotent(
     now: i64,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO idempotency(user_id, key, request_hash, response, created_at)
-         VALUES(?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(user_id, key) DO NOTHING",
+        "INSERT INTO idempotency(user_id, key, request_hash, response, created_at) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(user_id, key) DO NOTHING",
         params![user_id, key, request_hash, response_json, now],
     )?;
     Ok(())
@@ -76,9 +74,7 @@ pub(in crate::domain) fn insert_member(
     now: i64,
 ) -> Result<usize> {
     conn.execute(
-        "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at)
-         VALUES(?1, ?2, ?3, '', ?4)
-         ON CONFLICT(group_id, user_id) DO NOTHING",
+        "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) VALUES(?1, ?2, ?3, '', ?4) ON CONFLICT(group_id, user_id) DO NOTHING",
         params![group_id, user_id, role, now],
     )
 }
@@ -134,8 +130,7 @@ pub(in crate::domain) fn members(
     group_id: &str,
 ) -> Result<Vec<MemberRow>> {
     let stmt = conn.prepare(
-        "SELECT user_id, role, my_remark, joined_at FROM group_members
-         WHERE group_id = ?1 ORDER BY joined_at, user_id",
+        "SELECT user_id, role, my_remark, joined_at FROM group_members WHERE group_id = ?1 ORDER BY joined_at, user_id",
     )?;
     let rows = stmt.query_map(params![group_id], map_member)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -151,8 +146,7 @@ pub(in crate::domain) fn members_page(
         Some(after) => {
             let joined: Option<i64> = conn
                 .query_row(
-                    "SELECT joined_at FROM group_members
-                     WHERE group_id = ?1 AND user_id = ?2",
+                    "SELECT joined_at FROM group_members WHERE group_id = ?1 AND user_id = ?2",
                     params![group_id, after],
                     |r| r.get(0),
                 )
@@ -161,18 +155,14 @@ pub(in crate::domain) fn members_page(
                 return Ok(Vec::new());
             };
             let stmt = conn.prepare(
-                "SELECT user_id, role, my_remark, joined_at FROM group_members
-                 WHERE group_id = ?1
-                   AND (joined_at > ?2 OR (joined_at = ?2 AND user_id > ?3))
-                 ORDER BY joined_at, user_id LIMIT ?4",
+                "SELECT user_id, role, my_remark, joined_at FROM group_members WHERE group_id = ?1 AND (joined_at > ?2 OR (joined_at = ?2 AND user_id > ?3)) ORDER BY joined_at, user_id LIMIT ?4",
             )?;
             let mapped = stmt.query_map(params![group_id, joined, after, limit], map_member)?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         }
         None => {
             let stmt = conn.prepare(
-                "SELECT user_id, role, my_remark, joined_at FROM group_members
-                 WHERE group_id = ?1 ORDER BY joined_at, user_id LIMIT ?2",
+                "SELECT user_id, role, my_remark, joined_at FROM group_members WHERE group_id = ?1 ORDER BY joined_at, user_id LIMIT ?2",
             )?;
             let mapped = stmt.query_map(params![group_id, limit], map_member)?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
@@ -195,10 +185,7 @@ pub(in crate::domain) fn summary(
     me: &str,
 ) -> Result<Vec<GroupSummary>> {
     let stmt = conn.prepare(
-        "SELECT g.id, g.name, g.owner_uid, m.role,
-                (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.id)
-         FROM groups g JOIN group_members m ON m.group_id = g.id
-         WHERE m.user_id = ?1 ORDER BY g.created_at DESC",
+        "SELECT g.id, g.name, g.owner_uid, m.role, (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.id) FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ?1 ORDER BY g.created_at DESC",
     )?;
     let rows = stmt.query_map(params![me], |r| {
         Ok(GroupSummary {
@@ -320,8 +307,7 @@ pub(in crate::domain) fn set_visibility(
     visibility: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO group_meta(group_id, visibility) VALUES(?1, ?2) \
-         ON CONFLICT(group_id) DO UPDATE SET visibility = excluded.visibility",
+        "INSERT INTO group_meta(group_id, visibility) VALUES(?1, ?2) ON CONFLICT(group_id) DO UPDATE SET visibility = excluded.visibility",
         params![group_id, visibility],
     )?;
     Ok(())
@@ -334,10 +320,7 @@ pub(in crate::domain) fn mark_dissolved(
     actor: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO group_meta(group_id, visibility, dissolved_at, dissolved_by) \
-         VALUES(?1, 'public', ?2, ?3) \
-         ON CONFLICT(group_id) DO UPDATE SET dissolved_at = excluded.dissolved_at, \
-           dissolved_by = excluded.dissolved_by",
+        "INSERT INTO group_meta(group_id, visibility, dissolved_at, dissolved_by) VALUES(?1, 'public', ?2, ?3) ON CONFLICT(group_id) DO UPDATE SET dissolved_at = excluded.dissolved_at, dissolved_by = excluded.dissolved_by",
         params![group_id, now, actor],
     )?;
     Ok(())

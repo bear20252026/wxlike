@@ -33,11 +33,7 @@ pub(in crate::domain) fn upsert_announcement(
     now: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO group_announcement(group_id, text, media_id, pinned_by, updated_at)
-         VALUES(?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(group_id) DO UPDATE SET
-           text = excluded.text, media_id = excluded.media_id,
-           pinned_by = excluded.pinned_by, updated_at = excluded.updated_at",
+        "INSERT INTO group_announcement(group_id, text, media_id, pinned_by, updated_at) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(group_id) DO UPDATE SET text = excluded.text, media_id = excluded.media_id, pinned_by = excluded.pinned_by, updated_at = excluded.updated_at",
         params![group, text, media_id, pinned_by, now],
     )?;
     Ok(())
@@ -49,8 +45,7 @@ pub(in crate::domain) fn announcement(
 ) -> Result<Option<AnnouncementRecord>> {
     let row = c
         .query_row(
-            "SELECT text, media_id, pinned_by, updated_at FROM group_announcement
-             WHERE group_id = ?1",
+            "SELECT text, media_id, pinned_by, updated_at FROM group_announcement WHERE group_id = ?1",
             params![group],
             |r| {
                 Ok(AnnouncementRecord {
@@ -72,8 +67,7 @@ pub(in crate::domain) fn upsert_member_mute(
     until_ms: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO group_mutes(group_id, user_id, until_ms) VALUES(?1, ?2, ?3)
-         ON CONFLICT(group_id, user_id) DO UPDATE SET until_ms = excluded.until_ms",
+        "INSERT INTO group_mutes(group_id, user_id, until_ms) VALUES(?1, ?2, ?3) ON CONFLICT(group_id, user_id) DO UPDATE SET until_ms = excluded.until_ms",
         params![group, target, until_ms],
     )?;
     Ok(())
@@ -146,9 +140,7 @@ pub(in crate::domain) fn insert_member_direct(
     now: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at)
-         VALUES(?1, ?2, ?3, '', ?4)
-         ON CONFLICT(group_id, user_id) DO NOTHING",
+        "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) VALUES(?1, ?2, ?3, '', ?4) ON CONFLICT(group_id, user_id) DO NOTHING",
         params![group, user, role, now],
     )?;
     Ok(())
@@ -174,8 +166,7 @@ pub(in crate::domain) fn insert_invite(
     expires_at: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO group_invites(token, group_id, created_by, expires_at)
-         VALUES(?1, ?2, ?3, ?4)",
+        "INSERT INTO group_invites(token, group_id, created_by, expires_at) VALUES(?1, ?2, ?3, ?4)",
         params![token, group, created_by, expires_at],
     )?;
     Ok(())
@@ -216,10 +207,7 @@ pub(in crate::domain) fn upsert_join_request(
     now: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO group_join_requests(group_id, user_id, status, requested_at)
-         VALUES(?1, ?2, 'pending', ?3)
-         ON CONFLICT(group_id, user_id) DO UPDATE SET status = 'pending',
-           requested_at = excluded.requested_at",
+        "INSERT INTO group_join_requests(group_id, user_id, status, requested_at) VALUES(?1, ?2, 'pending', ?3) ON CONFLICT(group_id, user_id) DO UPDATE SET status = 'pending', requested_at = excluded.requested_at",
         params![group, user, now],
     )?;
     Ok(())
@@ -230,8 +218,7 @@ pub(in crate::domain) fn join_requests(
     group: &str,
 ) -> Result<Vec<JoinRequestRecord>> {
     let stmt = c.prepare(
-        "SELECT user_id, requested_at FROM group_join_requests
-         WHERE group_id = ?1 AND status = 'pending' ORDER BY requested_at",
+        "SELECT user_id, requested_at FROM group_join_requests WHERE group_id = ?1 AND status = 'pending' ORDER BY requested_at",
     )?;
     let rows = stmt.query_map(params![group], |r| {
         Ok(JoinRequestRecord {
@@ -282,9 +269,7 @@ pub(in crate::domain) fn insert_group_mention(
     created_at: i64,
 ) -> Result<usize> {
     c.execute(
-        "INSERT INTO group_mentions(group_id, message_id, sender_id, mentioned_user_id, created_at)
-         VALUES(?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(group_id, message_id, mentioned_user_id) DO NOTHING",
+        "INSERT INTO group_mentions(group_id, message_id, sender_id, mentioned_user_id, created_at) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(group_id, message_id, mentioned_user_id) DO NOTHING",
         params![
             group_id,
             message_id,
@@ -304,9 +289,7 @@ pub(in crate::domain) fn group_mentions_for_user(
     limit: i64,
 ) -> Result<Vec<crate::domain::groups_admin::GroupMention>> {
     let stmt = c.prepare(
-        "SELECT message_id, group_id, sender_id, created_at FROM group_mentions
-         WHERE group_id = ?1 AND mentioned_user_id = ?2 AND created_at > ?3
-         ORDER BY created_at ASC, message_id ASC LIMIT ?4",
+        "SELECT message_id, group_id, sender_id, created_at FROM group_mentions WHERE group_id = ?1 AND mentioned_user_id = ?2 AND created_at > ?3 ORDER BY created_at ASC, message_id ASC LIMIT ?4",
     )?;
     let rows = stmt.query_map(params![group_id, user_id, since_ms, limit], |r| {
         Ok(crate::domain::groups_admin::GroupMention {

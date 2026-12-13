@@ -291,10 +291,8 @@ fn reads_in(toks: &[Tok], binding: &str) -> BTreeSet<String> {
     out
 }
 
-/// 与接收者名字无关的输入读取抽取：`send_body/**` 各函数的参数名不统一
-/// （`params` / `p`），这里只认三种**读取**形态：`<r>.get("k")`、
-/// `str_param(<r>, "k")`、`<r>["k"]`。`body.insert("k", ..)` 是输出写入，
-/// 不会命中这些形态，因此不会把构造出的 body 字段误当成入参读取。
+/// 与接收者名无关的输入读取抽取（send_body 各函数参数名不统一）：只认
+/// `<r>.get("k")`、`str_param(<r>,"k")`、`<r>["k"]`；`body.insert` 是输出，不命中。
 fn collect_read_keys(toks: &[Tok], out: &mut BTreeSet<String>) {
     for i in 0..toks.len() {
         if is_punct(toks, i + 1, '.')
@@ -321,9 +319,8 @@ fn collect_read_keys(toks: &[Tok], out: &mut BTreeSet<String>) {
     }
 }
 
-/// `msg.send` 闭包把正文/引用构造抽到 `execute/handlers/send_body/**`，
-/// 闭包体内只剩 `build_send_body(..)` / `send_body::` 调用。把这些子模块里的
-/// 输入读取键并入调用命令的 `reads`，让比对模型跟随委派重构，而不是加豁免。
+/// `msg.send` 闭包委派给 `send_body/**`（体内只剩 `build_send_body`/`send_body`），
+/// 把子模块的输入读取键并入该命令 `reads`，让模型跟随委派而非加豁免。
 fn delegated_send_body_reads() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for rel in EXECUTOR_SOURCES.iter().filter(|r| r.contains("send_body/")) {

@@ -50,7 +50,7 @@ async fn admin_may_rename() {
     let (state, app, _rec) = mk_app().await;
     let (_, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
     promote(&state, &id, &bob, "admin").await;
 
     let (status, body) = call(

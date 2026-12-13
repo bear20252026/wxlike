@@ -67,8 +67,7 @@ pub(in crate::domain) fn insert_request(
     now: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO friend_requests(id, from_uid, to_uid, message, status, created_at)
-         VALUES(?1, ?2, ?3, ?4, 'pending', ?5)",
+        "INSERT INTO friend_requests(id, from_uid, to_uid, message, status, created_at) VALUES(?1, ?2, ?3, ?4, 'pending', ?5)",
         params![id, from_uid, to_uid, message, now],
     )?;
     Ok(())
@@ -125,9 +124,7 @@ pub(in crate::domain) fn ensure_friend(
     now: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO friends(user_id, friend_id, remark, source, created_at)
-         VALUES(?1, ?2, '', ?3, ?4)
-         ON CONFLICT(user_id, friend_id) DO NOTHING",
+        "INSERT INTO friends(user_id, friend_id, remark, source, created_at) VALUES(?1, ?2, '', ?3, ?4) ON CONFLICT(user_id, friend_id) DO NOTHING",
         params![user_id, friend_id, source, now],
     )?;
     Ok(())
@@ -138,9 +135,7 @@ pub(in crate::domain) fn incoming_requests(
     me: &str,
 ) -> Result<Vec<RequestRecord>> {
     let stmt = c.prepare(
-        "SELECT id, from_uid, to_uid, message, status, created_at
-         FROM friend_requests WHERE to_uid = ?1 AND status = 'pending'
-         ORDER BY created_at DESC",
+        "SELECT id, from_uid, to_uid, message, status, created_at FROM friend_requests WHERE to_uid = ?1 AND status = 'pending' ORDER BY created_at DESC",
     )?;
     let rows = stmt.query_map(params![me], request_record)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -151,8 +146,7 @@ pub(in crate::domain) fn outgoing_requests(
     me: &str,
 ) -> Result<Vec<RequestRecord>> {
     let stmt = c.prepare(
-        "SELECT id, from_uid, to_uid, message, status, created_at
-         FROM friend_requests WHERE from_uid = ?1 ORDER BY created_at DESC",
+        "SELECT id, from_uid, to_uid, message, status, created_at FROM friend_requests WHERE from_uid = ?1 ORDER BY created_at DESC",
     )?;
     let rows = stmt.query_map(params![me], request_record)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -170,11 +164,7 @@ pub(in crate::domain) fn friends(c: &StorageConnection<'_>, me: &str) -> Result<
         StorageDialect::Postgres => ("identity_user", "user_id"),
     };
     let sql = format!(
-        "SELECT f.friend_id, f.remark, f.source, f.created_at, f.starred, f.tags, f.friend_group,
-                u.name, u.avatar, u.signature, u.gender, u.region
-         FROM friends f
-         LEFT JOIN {users_table} u ON u.{users_id_col} = f.friend_id
-         WHERE f.user_id = ?1 ORDER BY f.created_at"
+        "SELECT f.friend_id, f.remark, f.source, f.created_at, f.starred, f.tags, f.friend_group, u.name, u.avatar, u.signature, u.gender, u.region FROM friends f LEFT JOIN {users_table} u ON u.{users_id_col} = f.friend_id WHERE f.user_id = ?1 ORDER BY f.created_at"
     );
     let stmt = c.prepare(&sql)?;
     let rows = stmt.query_map(params![me], |r| {
@@ -239,8 +229,7 @@ pub(in crate::domain) fn changes(
     limit: i64,
 ) -> Result<Vec<ChangeRecord>> {
     let stmt = c.prepare(
-        "SELECT seq, subject_id, kind, changed_at FROM contact_log
-         WHERE user_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+        "SELECT seq, subject_id, kind, changed_at FROM contact_log WHERE user_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
     )?;
     let rows = stmt.query_map(params![me, since, limit], |r| {
         Ok(ChangeRecord {

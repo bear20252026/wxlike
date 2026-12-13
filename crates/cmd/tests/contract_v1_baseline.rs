@@ -519,5 +519,16 @@ fn contract_v1_generated_surface_digest_is_frozen() {
 /// 补声明后 MCP 工具定义 / JSON Schema / CLI 帮助各多两行可选参数，
 /// 命令数、命令 id、已有参数的名字与类型**一个都没动**；
 /// 覆盖表条目总数与 automated/blocked 计数不变。
+///
+/// **本次翻新（`friend.request.create` 的 `to_user_id` 由必填改可选，逐条理由）**
+/// ——`0ba03446…` → `be8d868a…`。表面变化只有一处：`to_user_id` 的 required
+/// 标记由 true 变 false（MCP 工具定义 / JSON Schema / CLI 帮助同步）。
+/// 不新增、不删除参数，参数名与类型不变：该命令支持 `to_user_id` / `to_handle`
+/// / `to_phone` 三选一，执行器 `crates/client/src/execute/handlers.rs` 对三个目标
+/// 做互斥校验（`target_count != 1` 即报错），服务端 `resolve_friend_target` 终验。
+/// catalog 层若把 `to_user_id` 钉成必填，会与手写 params 串 `to_user_id?` 及
+/// 三选一语义矛盾，导致 `relations_surface::params_string_and_args_agree_both_ways`
+/// 红（coverage C11）。改为 `Param::opt` 后，catalog 声明、params 串、执行器读取
+/// 三者一致；命令数、参数集合、其余参数 required 标记与覆盖表计数均不变。
 const GENERATED_SURFACE_SHA256: &str =
-    "0ba03446e4ef21f04d88ddb4585f177a71be1275385521890b93c296c4bd61c1";
+    "be8d868a676f8d32358f52a83ef4f616e6342cfe75dadf1814df68c833b391f3";

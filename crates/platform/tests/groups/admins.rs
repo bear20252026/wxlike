@@ -36,7 +36,7 @@ async fn owner_grants_and_revokes_admin() {
     let (state, app, _rec) = mk_app().await;
     let (_, at) = signup(&app, "alice").await;
     let (bob, _) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     // 设为 admin
     let (status, body) = call(
@@ -147,7 +147,7 @@ async fn non_member_actor_and_target_are_404() {
     let (_, at) = signup(&app, "alice").await;
     let (bob, _) = signup(&app, "bob").await;
     let (_stranger, st) = signup(&app, "carol").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     // 非成员操作者 → 404（不泄露群存在）
     let (status, _) = call(
@@ -181,7 +181,7 @@ async fn cannot_change_owner_role_and_bad_role_is_400() {
     let (_state, app, _rec) = mk_app().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, _) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     // 不能改 owner 行
     let (status, body) = call(

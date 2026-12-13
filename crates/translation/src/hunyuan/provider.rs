@@ -17,6 +17,10 @@ use super::transport::{
 };
 use super::{HunyuanProvider, DEFAULT_BASE_URL, MAX_CHARS, PROVIDER_ID, SCENE_AUTO};
 
+// HTTP 状态码区间上界（下界 200/500 为常见值，仅把非常见上界提为常量）。
+const HTTP_OK_MAX: u16 = 299;
+const HTTP_SERVER_ERROR_MAX: u16 = 599;
+
 impl HunyuanProvider<UreqTransport> {
     /// 生产默认构造：官方基址 + ureq 传输 + 60s 超时。
     pub fn new() -> Self {
@@ -156,8 +160,10 @@ impl<T: HttpTransport> HunyuanProvider<T> {
                 }
                 401 | 403 => return Err(HunyuanError::auth_failed()),
                 429 => return Err(HunyuanError::rate_limited()),
-                500..=599 => return Err(HunyuanError::upstream_bad_gateway(response.status)),
-                200..=299 => return self.parse_response(&response, &source_norm, target),
+                500..=HTTP_SERVER_ERROR_MAX => {
+                    return Err(HunyuanError::upstream_bad_gateway(response.status))
+                }
+                200..=HTTP_OK_MAX => return self.parse_response(&response, &source_norm, target),
                 other => return Err(HunyuanError::bad_status(other)),
             }
         }
@@ -252,8 +258,11 @@ fn new_device_id() -> String {
         u16::from_be_bytes([bytes[4], bytes[5]]),
         u16::from_be_bytes([bytes[6], bytes[7]]),
         u16::from_be_bytes([bytes[8], bytes[9]]),
-        u64::from_be_bytes([
-            0, 0, bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
-        ])
+        {
+            // 末 6 字节（10..16）放到 u64 的低 6 位，高 2 字节补 0；避免逐下标魔法数字。
+            let mut tail = [0u8; 8];
+            tail[2..].copy_from_slice(&bytes[10..16]);
+            u64::from_be_bytes(tail)
+        }
     )
 }

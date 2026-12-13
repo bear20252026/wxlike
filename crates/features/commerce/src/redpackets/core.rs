@@ -300,8 +300,7 @@ impl Commerce {
         let packet = load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?;
         let mut claims = Vec::new();
         let mut stmt = conn.prepare(
-            "SELECT user_id, amount_minor, claimed_at FROM commerce_redpacket_claims
-             WHERE packet_id = ?1 ORDER BY claimed_at ASC, user_id ASC",
+            "SELECT user_id, amount_minor, claimed_at FROM commerce_redpacket_claims WHERE packet_id = ?1 ORDER BY claimed_at ASC, user_id ASC",
         )?;
         let rows = stmt.query_map(params![packet_id], |r| {
             Ok((
@@ -391,15 +390,13 @@ impl Commerce {
         .with_memo("red packet claim");
         wxlike_ledger::post_in(tx, &posting, now)?;
         let remaining: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM commerce_redpacket_shares
-             WHERE packet_id = ?1 AND claimed_by IS NULL",
+            "SELECT COUNT(*) FROM commerce_redpacket_shares WHERE packet_id = ?1 AND claimed_by IS NULL",
             params![packet_id],
             |r| r.get(0),
         )?;
         if remaining == 0 {
             tx.execute(
-                "UPDATE commerce_redpackets SET status = 'depleted'
-                 WHERE id = ?1 AND status = 'active'",
+                "UPDATE commerce_redpackets SET status = 'depleted' WHERE id = ?1 AND status = 'active'",
                 params![packet_id],
             )?;
         }
@@ -436,11 +433,7 @@ fn insert_packet_and_shares(
     now: i64,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO commerce_redpackets
-            (id, business_key, sender_id, conv_id, total_minor, count, currency, status,
-             memo, cover_id, created_at, expires_at)
-         VALUES(:id, :business_key, :sender_id, :conv_id, :total_minor, :count,
-                :currency, 'active', :memo, :cover_id, :now, :expires_at)",
+        "INSERT INTO commerce_redpackets (id, business_key, sender_id, conv_id, total_minor, count, currency, status, memo, cover_id, created_at, expires_at) VALUES(:id, :business_key, :sender_id, :conv_id, :total_minor, :count, :currency, 'active', :memo, :cover_id, :now, :expires_at)",
         named_params! {
             ":id": id,
             ":business_key": scoped_key,
@@ -457,8 +450,7 @@ fn insert_packet_and_shares(
     )?;
     for (slot, amount) in shares.iter().enumerate() {
         tx.execute(
-            "INSERT INTO commerce_redpacket_shares(packet_id, slot, amount_minor)
-             VALUES(?1, ?2, ?3)",
+            "INSERT INTO commerce_redpacket_shares(packet_id, slot, amount_minor) VALUES(?1, ?2, ?3)",
             params![id, slot as i64, amount],
         )?;
     }
@@ -474,25 +466,20 @@ pub(super) fn grab_share(
 ) -> Result<Option<(i64, i64)>> {
     let slot: Option<(i64, i64)> = tx
         .query_row(
-            "SELECT slot, amount_minor FROM commerce_redpacket_shares
-             WHERE packet_id = ?1 AND claimed_by IS NULL
-             ORDER BY slot ASC LIMIT 1",
+            "SELECT slot, amount_minor FROM commerce_redpacket_shares WHERE packet_id = ?1 AND claimed_by IS NULL ORDER BY slot ASC LIMIT 1",
             params![packet_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     let Some((slot, amount)) = slot else {
         tx.execute(
-            "UPDATE commerce_redpackets SET status = 'depleted'
-             WHERE id = ?1 AND status = 'active'",
+            "UPDATE commerce_redpackets SET status = 'depleted' WHERE id = ?1 AND status = 'active'",
             params![packet_id],
         )?;
         return Ok(None);
     };
     let changed = tx.execute(
-        "UPDATE commerce_redpacket_shares
-         SET claimed_by = ?1, claimed_at = ?2
-         WHERE packet_id = ?3 AND slot = ?4 AND claimed_by IS NULL",
+        "UPDATE commerce_redpacket_shares SET claimed_by = ?1, claimed_at = ?2 WHERE packet_id = ?3 AND slot = ?4 AND claimed_by IS NULL",
         params![user, now, packet_id, slot],
     )?;
     if changed != 1 {
@@ -526,8 +513,7 @@ fn split_shares(total: i64, count: u32, entropy: &dyn crate::Entropy) -> Vec<i64
 
 pub(super) fn expire_locked(conn: &Connection, packet: &RedPacket, now: i64) -> Result<()> {
     let unclaimed: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(amount_minor), 0) FROM commerce_redpacket_shares
-         WHERE packet_id = ?1 AND claimed_by IS NULL",
+        "SELECT COALESCE(SUM(amount_minor), 0) FROM commerce_redpacket_shares WHERE packet_id = ?1 AND claimed_by IS NULL",
         params![packet.id],
         |r| r.get(0),
     )?;
@@ -547,8 +533,7 @@ pub(super) fn expire_locked(conn: &Connection, packet: &RedPacket, now: i64) -> 
         wxlike_ledger::post_in(conn, &posting, now).map_err(store::map_ledger)?;
     }
     conn.execute(
-        "UPDATE commerce_redpackets SET status = 'expired'
-         WHERE id = ?1 AND status = 'active'",
+        "UPDATE commerce_redpackets SET status = 'expired' WHERE id = ?1 AND status = 'active'",
         params![packet.id],
     )?;
     Ok(())
@@ -557,9 +542,7 @@ pub(super) fn expire_locked(conn: &Connection, packet: &RedPacket, now: i64) -> 
 pub(super) fn load(conn: &Connection, id: &str) -> Result<Option<RedPacket>> {
     let raw = conn
         .query_row(
-            "SELECT id, sender_id, conv_id, total_minor, count, currency, status, memo,
-                    cover_id, created_at, expires_at
-             FROM commerce_redpackets WHERE id = ?1",
+            "SELECT id, sender_id, conv_id, total_minor, count, currency, status, memo, cover_id, created_at, expires_at FROM commerce_redpackets WHERE id = ?1",
             params![id],
             scan,
         )
@@ -570,9 +553,7 @@ pub(super) fn load(conn: &Connection, id: &str) -> Result<Option<RedPacket>> {
 fn load_by_key(conn: &Connection, key: &str) -> Result<Option<(String, RedPacket)>> {
     let raw = conn
         .query_row(
-            "SELECT id, sender_id, conv_id, total_minor, count, currency, status, memo,
-                    cover_id, created_at, expires_at
-             FROM commerce_redpackets WHERE business_key = ?1",
+            "SELECT id, sender_id, conv_id, total_minor, count, currency, status, memo, cover_id, created_at, expires_at FROM commerce_redpackets WHERE business_key = ?1",
             params![key],
             scan,
         )
@@ -659,8 +640,7 @@ pub(super) fn load_claim(
 ) -> Result<Option<RedPacketClaim>> {
     let raw = conn
         .query_row(
-            "SELECT amount_minor, claimed_at FROM commerce_redpacket_claims
-             WHERE packet_id = ?1 AND user_id = ?2",
+            "SELECT amount_minor, claimed_at FROM commerce_redpacket_claims WHERE packet_id = ?1 AND user_id = ?2",
             params![packet_id, user],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )

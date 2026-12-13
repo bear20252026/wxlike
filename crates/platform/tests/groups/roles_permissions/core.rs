@@ -140,7 +140,7 @@ async fn self_remove_uses_leave_semantics() {
     let (_state, app, _rec) = mk_app().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     let (status, _) = call(
         &app,

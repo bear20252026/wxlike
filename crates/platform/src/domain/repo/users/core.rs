@@ -79,8 +79,7 @@ impl UsersRepo for SqliteUsersRepo<'_> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, pw_salt, pw_hash, pw_rounds, pw_algo
-                 FROM users WHERE name = ?1 AND deleted_at IS NULL",
+                "SELECT id, pw_salt, pw_hash, pw_rounds, pw_algo FROM users WHERE name = ?1 AND deleted_at IS NULL",
                 params![name],
                 |r| {
                     Ok(UserCredentials {
@@ -160,8 +159,7 @@ impl UsersRepo for SqliteUsersRepo<'_> {
 
     fn insert(&self, user: &NewUser<'_>) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, pw_algo, avatar, signature, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, pw_algo, avatar, signature, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 user.id,
                 user.name,
@@ -207,8 +205,7 @@ impl UsersRepo for SqliteUsersRepo<'_> {
 
     fn update_password_hash(&self, user_id: &str, phc: &str) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE users SET pw_algo = 'argon2id', pw_salt = '', pw_hash = ?2, pw_rounds = 0
-             WHERE id = ?1",
+            "UPDATE users SET pw_algo = 'argon2id', pw_salt = '', pw_hash = ?2, pw_rounds = 0 WHERE id = ?1",
             params![user_id, phc],
         )?)
     }
@@ -308,8 +305,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn load_credentials(&self, name: &str) -> Result<Option<UserCredentials>> {
         let row = self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "SELECT user_id, pw_salt, pw_hash, pw_rounds, pw_algo
-                         FROM identity_user WHERE name = $1 AND deleted_at IS NULL",
+                        "SELECT user_id, pw_salt, pw_hash, pw_rounds, pw_algo FROM identity_user WHERE name = $1 AND deleted_at IS NULL",
                     )
                     .bind(name)
                     .fetch_optional(conn)))
@@ -326,12 +322,17 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     }
 
     fn load_profile(&self, user_id: &str) -> Result<Option<UserProfileRow>> {
-        let row = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+        let row = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "SELECT name, avatar, signature FROM identity_user WHERE user_id = $1",
                     )
                     .bind(user_id)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(row.map(|r| UserProfileRow {
             name: r.get("name"),
@@ -341,12 +342,17 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     }
 
     fn active_exists(&self, user_id: &str) -> Result<bool> {
-        let row = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, i32>(
+        let row = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query_scalar::<_, i32>(
                         "SELECT 1 FROM identity_user WHERE user_id = $1 AND deleted_at IS NULL",
                     )
                     .bind(user_id)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(row.is_some())
     }
@@ -404,10 +410,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn insert(&self, user: &NewUser<'_>) -> Result<()> {
         self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "INSERT INTO identity_user(
-                             user_id, name, pw_salt, pw_hash, pw_rounds, pw_algo,
-                             avatar, signature, created_at
-                         ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                        "INSERT INTO identity_user( user_id, name, pw_salt, pw_hash, pw_rounds, pw_algo, avatar, signature, created_at ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                     )
                     .bind(user.id)
                     .bind(user.name)
@@ -424,33 +427,46 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     }
 
     fn update_name(&self, user_id: &str, name: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(
-                sqlx::query("UPDATE identity_user SET name = $1 WHERE user_id = $2")
-                    .bind(name)
-                    .bind(user_id)
-                    .execute(conn),
-            ))
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query("UPDATE identity_user SET name = $1 WHERE user_id = $2")
+                        .bind(name)
+                        .bind(user_id)
+                        .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn update_avatar(&self, user_id: &str, avatar: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query("UPDATE identity_user SET avatar = $1 WHERE user_id = $2")
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query("UPDATE identity_user SET avatar = $1 WHERE user_id = $2")
                         .bind(avatar)
                         .bind(user_id)
-                        .execute(conn)))
+                        .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn update_signature(&self, user_id: &str, signature: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query("UPDATE identity_user SET signature = $1 WHERE user_id = $2")
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query("UPDATE identity_user SET signature = $1 WHERE user_id = $2")
                         .bind(signature)
                         .bind(user_id)
-                        .execute(conn)))
+                        .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
@@ -458,8 +474,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn mark_deleted(&self, user_id: &str, deleted_at: i64) -> Result<usize> {
         let result = self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "UPDATE identity_user SET deleted_at = $2
-                         WHERE user_id = $1 AND deleted_at IS NULL",
+                        "UPDATE identity_user SET deleted_at = $2 WHERE user_id = $1 AND deleted_at IS NULL",
                     )
                     .bind(user_id)
                     .bind(deleted_at)
@@ -471,9 +486,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn update_password_hash(&self, user_id: &str, phc: &str) -> Result<usize> {
         let result = self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "UPDATE identity_user
-                         SET pw_algo = 'argon2id', pw_salt = '', pw_hash = $2, pw_rounds = 0
-                         WHERE user_id = $1",
+                        "UPDATE identity_user SET pw_algo = 'argon2id', pw_salt = '', pw_hash = $2, pw_rounds = 0 WHERE user_id = $1",
                     )
                     .bind(user_id)
                     .bind(phc)
@@ -483,23 +496,33 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     }
 
     fn totp_secret(&self, user_id: &str) -> Result<Option<String>> {
-        let secret: Option<Option<String>> = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, Option<String>>(
+        let secret: Option<Option<String>> = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query_scalar::<_, Option<String>>(
                         "SELECT totp_secret FROM identity_user WHERE user_id = $1",
                     )
                     .bind(user_id)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(secret.flatten())
     }
 
     fn totp_enabled(&self, user_id: &str) -> Result<bool> {
-        let enabled: Option<i32> = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, i32>(
+        let enabled: Option<i32> = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query_scalar::<_, i32>(
                         "SELECT totp_enabled FROM identity_user WHERE user_id = $1",
                     )
                     .bind(user_id)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(enabled.map(|v| v != 0).unwrap_or(false))
     }
@@ -507,8 +530,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn set_totp_secret(&self, user_id: &str, secret: &str) -> Result<usize> {
         let result = self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "UPDATE identity_user SET totp_secret = $2, totp_enabled = 0
-                         WHERE user_id = $1",
+                        "UPDATE identity_user SET totp_secret = $2, totp_enabled = 0 WHERE user_id = $1",
                     )
                     .bind(user_id)
                     .bind(secret)
@@ -518,10 +540,15 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     }
 
     fn enable_totp(&self, user_id: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query("UPDATE identity_user SET totp_enabled = 1 WHERE user_id = $1")
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query("UPDATE identity_user SET totp_enabled = 1 WHERE user_id = $1")
                         .bind(user_id)
-                        .execute(conn)))
+                        .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
@@ -529,8 +556,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn disable_totp(&self, user_id: &str) -> Result<usize> {
         let result = self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "UPDATE identity_user SET totp_enabled = 0, totp_secret = NULL
-                         WHERE user_id = $1",
+                        "UPDATE identity_user SET totp_enabled = 0, totp_secret = NULL WHERE user_id = $1",
                     )
                     .bind(user_id)
                     .execute(conn)))
@@ -632,17 +658,13 @@ pub(in crate::domain) fn update_profile_ext(
     match c.dialect() {
         StorageDialect::Sqlite => {
             c.execute(
-                "UPDATE users SET gender = COALESCE(?1, gender), \
-                 region = COALESCE(?2, region), phone = COALESCE(?3, phone) \
-                 WHERE id = ?4",
+                "UPDATE users SET gender = COALESCE(?1, gender), region = COALESCE(?2, region), phone = COALESCE(?3, phone) WHERE id = ?4",
                 crate::storage::params![gender, region, phone, user_id],
             )?;
         }
         StorageDialect::Postgres => {
             c.execute(
-                "UPDATE identity_user SET gender = COALESCE(?1, gender), \
-                 region = COALESCE(?2, region), phone = COALESCE(?3, phone) \
-                 WHERE user_id = ?4",
+                "UPDATE identity_user SET gender = COALESCE(?1, gender), region = COALESCE(?2, region), phone = COALESCE(?3, phone) WHERE user_id = ?4",
                 crate::storage::params![gender, region, phone, user_id],
             )?;
         }

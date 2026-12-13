@@ -228,10 +228,7 @@ impl MediaService {
     ) -> Result<()> {
         let c = self.db.lock();
         c.execute(
-            "INSERT INTO media_upload
-             (upload_id, owner, purpose, name, mime, declared_size, declared_digest,
-              offset, chunk_size, status, object_id, expires_at, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",
+            "INSERT INTO media_upload (upload_id, owner, purpose, name, mime, declared_size, declared_digest, offset, chunk_size, status, object_id, expires_at, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",
             params![
                 upload_id,
                 owner_id,
@@ -281,11 +278,7 @@ impl MediaService {
         let used: i64 = {
             let c = self.db.lock();
             c.query_row(
-                "SELECT
-                   (SELECT COALESCE(SUM(size), 0) FROM media_object
-                    WHERE owner = ?1 AND status = 'ready')
-                 + (SELECT COALESCE(SUM(declared_size), 0) FROM media_upload
-                    WHERE owner = ?1 AND status = 'open')",
+                "SELECT (SELECT COALESCE(SUM(size), 0) FROM media_object WHERE owner = ?1 AND status = 'ready') + (SELECT COALESCE(SUM(declared_size), 0) FROM media_upload WHERE owner = ?1 AND status = 'open')",
                 params![owner_id],
                 |row| row.get(0),
             )?
@@ -301,9 +294,7 @@ impl MediaService {
         let row = {
             let c = self.db.lock();
             c.query_row(
-                "SELECT upload_id, owner, purpose, name, mime, declared_size, declared_digest,
-                        offset, chunk_size, status, object_id, expires_at
-                 FROM media_upload WHERE upload_id = ?1",
+                "SELECT upload_id, owner, purpose, name, mime, declared_size, declared_digest, offset, chunk_size, status, object_id, expires_at FROM media_upload WHERE upload_id = ?1",
                 params![upload_id],
                 row_from_sql,
             )
@@ -388,8 +379,7 @@ impl MediaService {
         let existing: Option<(i64, String)> = {
             let c = self.db.lock();
             c.query_row(
-                "SELECT len, digest FROM media_upload_chunk
-                 WHERE upload_id = ?1 AND chunk_off = ?2",
+                "SELECT len, digest FROM media_upload_chunk WHERE upload_id = ?1 AND chunk_off = ?2",
                 params![row.upload_id, offset as i64],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -462,8 +452,7 @@ impl MediaService {
             return Err(MediaError::conflict("chunk already recorded"));
         }
         let moved = c.execute(
-            "UPDATE media_upload SET offset = ?1, updated_at = ?2
-             WHERE upload_id = ?3 AND offset = ?4 AND status = 'open'",
+            "UPDATE media_upload SET offset = ?1, updated_at = ?2 WHERE upload_id = ?3 AND offset = ?4 AND status = 'open'",
             params![(offset + len) as i64, now, row.upload_id, row.offset as i64],
         )?;
         if moved == 0 {
@@ -581,8 +570,7 @@ impl MediaService {
         let ids: Vec<String> = {
             let c = self.db.lock();
             let mut stmt = c.prepare(
-                "SELECT upload_id FROM media_upload
-                 WHERE status = 'open' AND expires_at < ?1",
+                "SELECT upload_id FROM media_upload WHERE status = 'open' AND expires_at < ?1",
             )?;
             let rows = stmt.query_map(params![now], |r| r.get(0))?;
             rows.collect::<std::result::Result<_, _>>()?

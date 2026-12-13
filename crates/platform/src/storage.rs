@@ -238,9 +238,7 @@ impl PostgresPool {
         let missing: String = self
             .block_on(
                 sqlx::query_scalar::<_, String>(
-                    "SELECT COALESCE(json_agg(name ORDER BY name), '[]')::text
-                     FROM unnest($1::text[]) AS name
-                     WHERE to_regclass('public.' || name) IS NULL",
+                    "SELECT COALESCE(json_agg(name ORDER BY name), '[]')::text FROM unnest($1::text[]) AS name WHERE to_regclass('public.' || name) IS NULL",
                 )
                 .bind(names.to_vec())
                 .fetch_one(&self.pool),
@@ -267,14 +265,7 @@ impl PostgresPool {
         let missing: String = self
             .block_on(
                 sqlx::query_scalar::<_, String>(
-                    "SELECT COALESCE(json_agg(pair ORDER BY pair), '[]')::text
-                     FROM unnest($1::text[]) AS pair
-                     WHERE NOT EXISTS (
-                         SELECT 1
-                         FROM information_schema.columns c
-                         WHERE c.table_schema = 'public'
-                           AND (c.table_name || '.' || c.column_name) = pair
-                     )",
+                    "SELECT COALESCE(json_agg(pair ORDER BY pair), '[]')::text FROM unnest($1::text[]) AS pair WHERE NOT EXISTS ( SELECT 1 FROM information_schema.columns c WHERE c.table_schema = 'public' AND (c.table_name || '.' || c.column_name) = pair )",
                 )
                 .bind(required.to_vec())
                 .fetch_one(&self.pool),

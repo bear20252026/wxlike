@@ -16,6 +16,16 @@ use super::super::SqliteStorage;
 use crate::error::Result;
 use rusqlite::{params, Connection, TransactionBehavior};
 
+// 迁移链版本号（MIGRATIONS 按版本升序；10/16 为常见值，其余提常量消除魔法数字）。
+const V11: u32 = 11;
+const V12: u32 = 12;
+const V13: u32 = 13;
+const V14: u32 = 14;
+const V15: u32 = 15;
+const V17: u32 = 17;
+const V18: u32 = 18;
+const V19: u32 = 19;
+
 impl SqliteStorage {
     /// 跑迁移链。版本表决定"还差哪几步"，整条链在一个事务里（M-01）。
     // 拆分后本文件位于 `storage::migrate::core`，`pub(super)` 只到 `migrate`
@@ -86,27 +96,27 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         apply: migrate_g05,
     },
     Migration {
-        version: 11,
+        version: V11,
         name: "round5",
         apply: migrate_round5,
     },
     Migration {
-        version: 12,
+        version: V12,
         name: "account_deleted_at",
         apply: migrate_account,
     },
     Migration {
-        version: 13,
+        version: V13,
         name: "governance_columns",
         apply: migrate_governance_columns,
     },
     Migration {
-        version: 14,
+        version: V14,
         name: "wallet_idem_state_lease",
         apply: migrate_wallet_idem_state,
     },
     Migration {
-        version: 15,
+        version: V15,
         name: "generic_idempotency_user_hash",
         apply: migrate_generic_idempotency_user_hash,
     },
@@ -116,17 +126,17 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         apply: migrate_generic_idempotency_state,
     },
     Migration {
-        version: 17,
+        version: V17,
         name: "mobile_profile_friends",
         apply: migrate_mobile_profile_friends,
     },
     Migration {
-        version: 18,
+        version: V18,
         name: "group_mentions",
         apply: migrate_group_mentions,
     },
     Migration {
-        version: 19,
+        version: V19,
         name: "call_session_signaling",
         apply: migrate_call_session,
     },

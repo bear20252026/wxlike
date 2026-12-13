@@ -264,7 +264,13 @@ fn request_body_fields() -> Vec<String> {
             }
         }
     }
-    assert_eq!(out, vec!["to_user_id", "message"], "RequestBody 字段变了");
+    // friend.request.create 现支持 to_user_id / to_handle / to_phone 三选一，
+    // 服务端 RequestBody 因此扩成四个 Option 字段；这里仍是精确集合断言（非弱化）。
+    assert_eq!(
+        out,
+        vec!["to_user_id", "to_handle", "to_phone", "message"],
+        "RequestBody 字段变了"
+    );
     out
 }
 
@@ -321,10 +327,16 @@ fn friend_command_arguments_are_validated_before_anything_is_sent() {
     );
 
     let create = catalog::get("friend.request.create").expect("在 catalog 里");
-    assert_eq!(
-        catalog::validate_args(create, &serde_json::json!({"message": "hi"}))
-            .expect_err("缺 to_user_id 必须报错"),
-        catalog::ArgError::Missing("to_user_id")
+    // 三选一互斥（to_user_id / to_handle / to_phone）不在 catalog 必填层：
+    // 三个目标参数都声明为可选，"恰好一个"由执行器在发 HTTP 前校验（见本文件
+    // 对 handlers.rs 的源码钉查）。因此只给附言、甚至不给目标，catalog 层都放行。
+    assert!(
+        catalog::validate_args(create, &serde_json::json!({"message": "hi"})).is_ok(),
+        "三选一目标均可选：只给附言应通过 catalog 校验"
+    );
+    assert!(
+        catalog::validate_args(create, &serde_json::json!({})).is_ok(),
+        "三个目标都缺也不在 catalog 层报错（互斥在执行器）"
     );
     // 附言可选，但给了就得是字符串
     assert!(
@@ -336,6 +348,11 @@ fn friend_command_arguments_are_validated_before_anything_is_sent() {
         &serde_json::json!({"to_user_id": "u2", "message": 3})
     )
     .is_err());
+    // 执行器必须在真正发请求前守住"恰好一个目标"，且守卫位于 HTTP 调用之前。
+    let handlers = workspace_file("crates/client/src/execute/handlers.rs");
+    let seg = handler_segment(&handlers, "friend.request.create");
+    assert!(seg.contains("target_count != 1"), "执行器缺恰好一个目标的守卫");
+    assert!(seg.contains("expect_json"), "守卫通过后才发请求");
 }
 
 /// **读命令递不出别人的身份**：三条读命令参数为空，传 `user_id` 只会得到
@@ -525,7 +542,12 @@ fn cli_help_generates_the_friend_domain() {
             "{verb} 不在帮助里：\n{text}"
         );
     }
-    assert!(text.contains("--param to_user_id=<string> 必填"), "{text}");
+    // 三选一目标在 catalog 层均可选，帮助里不再给 to_user_id 标"必填"，
+    // 但三个目标参数都要列出来。
+    assert!(text.contains("--param to_user_id=<string>\t"), "{text}");
+    assert!(text.contains("--param to_handle=<string>\t"), "{text}");
+    assert!(text.contains("--param to_phone=<string>\t"), "{text}");
+    assert!(!text.contains("--param to_user_id=<string> 必填"), "{text}");
     assert!(text.contains("--param message=<string>\t"), "{text}");
     let overview = catalog::cli_help(None);
     assert!(catalog::domains().contains(&"friend"));
@@ -568,8 +590,8 @@ fn mcp_tool_definitions_carry_the_right_annotations() {
             .pointer("/inputSchema/required")
             .and_then(|v| v.as_array())
             .map(|a| a.len()),
-        Some(1),
-        "只有 to_user_id 是必填"
+        Some(0),
+        "三选一目标均可选：catalog 层 required 为空（互斥在执行器）"
     );
 }
 
@@ -583,7 +605,16 @@ fn friend_params_are_the_declared_types() {
         .find(|p| p.name == "to_user_id")
         .expect("声明了");
     assert_eq!(to.ty, ParamType::Str);
-    assert!(to.required);
+    assert!(!to.required, "to_user_id 三选一，catalog 层可选");
+    for name in ["to_handle", "to_phone"] {
+        let alt = spec
+            .args
+            .iter()
+            .find(|p| p.name == name)
+            .expect("声明了");
+        assert_eq!(alt.ty, ParamType::Str);
+        assert!(!alt.required, "{name} 三选一，catalog 层可选");
+    }
     let msg = spec
         .args
         .iter()

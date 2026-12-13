@@ -233,10 +233,8 @@ impl WxlikeClient {
             Err(failure) => self.complete_failure(task, failure),
         }
     }
-}
 
-/// `conversations` 的内部辅助，放在普通 impl 里避免被 uniffi 导出。
-impl WxlikeClient {
+    /// `conversations` 的内部辅助，放在普通 impl 里避免被 uniffi 导出。
     pub(super) fn conversations_from_remote(
         &self,
         value: &Value,

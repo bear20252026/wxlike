@@ -10,7 +10,7 @@ async fn mention_is_persisted_and_pulled_incrementally() {
     let (state, app, _rec) = mk_app().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     // alice 发送消息后落库一条 @bob
     let (status, body) = call(
@@ -87,7 +87,7 @@ async fn duplicate_mention_is_idempotent() {
     let (_state, app, _rec) = mk_app().await;
     let (_, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     for _ in 0..2 {
         let (status, body) = call(
@@ -124,7 +124,7 @@ async fn non_member_and_unknown_target_are_rejected() {
     let (_, at) = signup(&app, "alice").await;
     let (bob, _) = signup(&app, "bob").await;
     let (stranger, st) = signup(&app, "carol").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     // 非成员写 → 404（不泄露群存在）
     let (status, _) = call(
@@ -184,7 +184,7 @@ async fn mention_all_persists_for_every_member() {
     let (_state, app, _rec) = mk_app().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     let (status, body) = call(
         &app,

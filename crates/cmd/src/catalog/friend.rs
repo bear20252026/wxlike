@@ -37,7 +37,8 @@ pub(super) const FRIEND_REQUEST_CREATE: CommandSpec = spec(
     Confirmation::None,
     Idempotency::None,
     &[
-        Param::req("to_user_id", ParamType::Str, "要添加的那个人 user_id"),
+        // 三选一互斥：catalog 层不单独必填 to_user_id，由执行器校验恰好一个目标。
+        Param::opt("to_user_id", ParamType::Str, "要添加的那个人 user_id"),
         Param::opt(
             "to_handle",
             ParamType::Str,

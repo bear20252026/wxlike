@@ -24,17 +24,19 @@ use super::WxlikeClient;
 
 const ACTIONS_PATH: &str = "/api/v1/commerce/actions";
 
-/// 私有辅助块（不导出）：只做 HTTP 调用与错误归一，参数含 serde_json::Value，
-/// 不能放进 `#[uniffi::export]` 块，否则 UniFFI 会尝试为 Value 生成 FFI 绑定。
-impl WxlikeClient {
-    /// 调一个 commerce action，成功返回 `data` JSON，失败统一映射为
-    /// [`WxlikeError::Commerce`]（传输层错误仍归 `Network` 以便重试）。
-    fn commerce_action(&self, action: &str, payload: &Value) -> Result<Value, WxlikeError> {
-        let path = format!("{ACTIONS_PATH}/{action}");
-        self.http()
-            .expect_json("POST", &path, Some(payload))
-            .map_err(|raw| commerce_error(&raw))
-    }
+/// 私有 HTTP 调用（不导出）：只做调用与错误归一。参数含 serde_json::Value，
+/// 不能放进 `#[uniffi::export]` 的 impl 块，否则 UniFFI 会尝试为 Value 生成
+/// FFI 绑定；因此作为模块内自由函数，由导出方法以 `commerce_action(self, ..)` 调用。
+fn commerce_action(
+    client: &WxlikeClient,
+    action: &str,
+    payload: &Value,
+) -> Result<Value, WxlikeError> {
+    let path = format!("{ACTIONS_PATH}/{action}");
+    client
+        .http()
+        .expect_json("POST", &path, Some(payload))
+        .map_err(|raw| commerce_error(&raw))
 }
 
 #[uniffi::export]
@@ -43,7 +45,7 @@ impl WxlikeClient {
 
     /// `balance.get`：本人钱包余额（total/available/locked，字符串分）。
     pub fn wallet_balance(&self) -> Result<FfiWalletBalance, WxlikeError> {
-        let reply = self.commerce_action("balance.get", &json!({}))?;
+        let reply = commerce_action(self, "balance.get", &json!({}))?;
         let total = reply.get("total").unwrap_or(&Value::Null);
         let available = reply.get("available").unwrap_or(&Value::Null);
         let locked = reply.get("locked").unwrap_or(&Value::Null);
@@ -73,7 +75,7 @@ impl WxlikeClient {
             })?;
             payload["cursor"] = json!(cursor);
         }
-        let reply = self.commerce_action("statement.page", &payload)?;
+        let reply = commerce_action(self, "statement.page", &payload)?;
         let items = reply
             .get("items")
             .and_then(Value::as_array)
@@ -118,7 +120,7 @@ impl WxlikeClient {
             "amount": money_object(&amount_cents),
             "memo": note,
         });
-        let reply = self.commerce_action("transfer.prepare", &payload)?;
+        let reply = commerce_action(self, "transfer.prepare", &payload)?;
         let draft = reply
             .get("draft")
             .ok_or_else(|| WxlikeError::unexpected("transfer.prepare 回包缺少 draft 字段"))?;
@@ -166,7 +168,7 @@ impl WxlikeClient {
             "confirmation_token": confirmation_token,
             "idempotency_key": idempotency_key,
         });
-        let reply = self.commerce_action("transfer.create", &payload)?;
+        let reply = commerce_action(self, "transfer.create", &payload)?;
         Ok(transfer_from(&reply["transfer"]))
     }
 
@@ -189,7 +191,7 @@ impl WxlikeClient {
         if id.trim().is_empty() {
             return Err(WxlikeError::invalid("transfer_id 为空"));
         }
-        let reply = self.commerce_action(action, &json!({ "transfer_id": id }))?;
+        let reply = commerce_action(self, action, &json!({ "transfer_id": id }))?;
         Ok(transfer_from(&reply["transfer"]))
     }
 
@@ -225,7 +227,7 @@ impl WxlikeClient {
             "cover_id": cover_id,
             "idempotency_key": new_idempotency_key("rp"),
         });
-        let reply = self.commerce_action("redpacket.create", &payload)?;
+        let reply = commerce_action(self, "redpacket.create", &payload)?;
         Ok(red_packet_from(&reply))
     }
 
@@ -234,7 +236,7 @@ impl WxlikeClient {
         if id.trim().is_empty() {
             return Err(WxlikeError::invalid("packet_id 为空"));
         }
-        let reply = self.commerce_action("redpacket.get", &json!({ "packet_id": id }))?;
+        let reply = commerce_action(self, "redpacket.get", &json!({ "packet_id": id }))?;
         // 服务端 redpacket.get 响应是**扁平**结构（packet_id/total/count/status/claims
         // 都在顶层，没有嵌套 packet 对象），与 redpacket.create 同形，仅多 claims。
         Ok(red_packet_detail_from(&reply))
@@ -246,7 +248,7 @@ impl WxlikeClient {
         if id.trim().is_empty() {
             return Err(WxlikeError::invalid("packet_id 为空"));
         }
-        let reply = self.commerce_action("redpacket.claim", &json!({ "packet_id": id }))?;
+        let reply = commerce_action(self, "redpacket.claim", &json!({ "packet_id": id }))?;
         Ok(FfiRedPacketClaim {
             packet_id: str_field(&reply, "packet_id"),
             amount_cents: money_minor(&reply["amount"]),

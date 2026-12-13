@@ -28,11 +28,7 @@ pub(in crate::domain) fn register(
 ) -> Result<Option<String>> {
     let existing = token(conn, user_id, platform)?;
     conn.execute(
-        "INSERT INTO devices(user_id, platform, device_token, last_seen)
-         VALUES(?1, ?2, ?3, ?4)
-         ON CONFLICT(user_id, platform) DO UPDATE SET
-           device_token = excluded.device_token,
-           last_seen = excluded.last_seen",
+        "INSERT INTO devices(user_id, platform, device_token, last_seen) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(user_id, platform) DO UPDATE SET device_token = excluded.device_token, last_seen = excluded.last_seen",
         params![user_id, platform, device_token, now],
     )?;
     Ok(existing)
@@ -43,8 +39,7 @@ pub(in crate::domain) fn list(
     user_id: &str,
 ) -> Result<Vec<DeviceRow>> {
     let stmt = conn.prepare(
-        "SELECT platform, device_token, last_seen FROM devices
-          WHERE user_id = ?1 ORDER BY last_seen DESC",
+        "SELECT platform, device_token, last_seen FROM devices WHERE user_id = ?1 ORDER BY last_seen DESC",
     )?;
     let rows = stmt.query_map(params![user_id], |r| {
         Ok(DeviceRow {

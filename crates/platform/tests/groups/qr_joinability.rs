@@ -13,7 +13,7 @@ async fn qr_joinability_matrix() {
     let (alice, at) = signup(&app, "alice").await;
     let (bob, _) = signup(&app, "bob").await;
     let (stranger, _) = signup(&app, "carol").await;
-    let id = create(&app, &at, "g", &[bob.clone()]).await;
+    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     // 陌生人：群存在、未解散、public、非成员、审批关 → 可凭邀请加入
     let j = state.group_qr_joinability(&id, &stranger).unwrap();
