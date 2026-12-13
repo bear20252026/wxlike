@@ -1,0 +1,146 @@
+{
+  "$comment": "WxLike 版本单一真源映射表。VERSION 文件是桌面主轨权威；android 为有意分轨的独立版本线；ios 为未构建脚手架。version-lint.sh 读本表校验各源；set-version.sh 按本表回写。expected 取值：\"VERSION\"（根 VERSION）或 \"platform:<platformId>.<field>\"（本表内字段）。enforce=false 的平台只盘点/告警，不令 lint 失败。",
+  "primary": "desktop",
+  "versionFile": "VERSION",
+  "platforms": {
+    "desktop": {
+      "track": "desktop",
+      "enforce": true,
+      "versionRef": "VERSION",
+      "note": "桌面主发布轨（Windows/macOS）。五处源：package.json、tauri.conf.json、tauri.macos.conf.json、ui/src-tauri/Cargo.toml、关于页运行时机制（不硬编码版本，由 package.json 经 vite/vitest 注入 VITE_APP_VERSION，运行时再以 app.info/Cargo.toml 为权威）。",
+      "sources": [
+        {
+          "id": "desktop-package-json",
+          "type": "regex",
+          "file": "apps/desktop-web/package.json",
+          "pattern": "\"version\"\\s*:\\s*\"([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\"",
+          "expected": "VERSION",
+          "note": "前端包版本，vite/vitest 同源注入关于页。"
+        },
+        {
+          "id": "desktop-tauri-conf",
+          "type": "regex",
+          "file": "ui/src-tauri/tauri.conf.json",
+          "pattern": "\"version\"\\s*:\\s*\"([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\"",
+          "expected": "VERSION",
+          "note": "Tauri Windows/通用打包元数据。"
+        },
+        {
+          "id": "desktop-tauri-macos-conf",
+          "type": "regex",
+          "file": "ui/src-tauri/tauri.macos.conf.json",
+          "pattern": "\"version\"\\s*:\\s*\"([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\"",
+          "expected": "VERSION",
+          "note": "Tauri macOS 覆盖配置；曾在 7d03948 误留 0.5.1，44fb971 修复为 0.6.0。"
+        },
+        {
+          "id": "desktop-tauri-cargo",
+          "type": "regex",
+          "file": "ui/src-tauri/Cargo.toml",
+          "pattern": "^version\\s*=\\s*\"([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\"",
+          "expected": "VERSION",
+          "note": "桌面 Rust 壳包 wxlike-ui 版本，运行时 app.info / CARGO_PKG_VERSION 权威。"
+        },
+        {
+          "id": "desktop-about-mechanism",
+          "type": "contains",
+          "file": "apps/desktop-web/src/win/pages/settings/settings-real.tsx",
+          "pattern": "VITE_APP_VERSION",
+          "expected": "present",
+          "note": "关于页不写死版本号：读 import.meta.env.VITE_APP_VERSION（vite.config.ts/vitest.config.ts 从 package.json 注入），桥可用时优先 app.info（Cargo.toml）。此处只校验机制存在，防止被改成硬编码旧版本。"
+        },
+        {
+          "id": "desktop-tauri-cargo-lock",
+          "type": "regex",
+          "file": "ui/src-tauri/Cargo.lock",
+          "pattern": "name = \"wxlike-ui\"\\nversion = \"([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\"",
+          "expected": "VERSION",
+          "optional": true,
+          "note": "生成文件（cargo 维护）。set-version.sh 不直接改写；若不一致，在 ui/src-tauri 下执行 cargo update -p wxlike-ui 后提交。"
+        }
+      ]
+    },
+    "android": {
+      "track": "android",
+      "enforce": true,
+      "versionRef": "platform:android.version",
+      "version": "0.5.2",
+      "versionCode": 7,
+      "note": "有意分轨：Android 原生壳（apps/mobile-android，namespace com.wxlike.mobile）独立版本线，不跟随桌面 0.6.0。每次发版必须同时升 versionName 与 versionCode（versionCode 只增不减）。当前 0.5.2/7 为 debug 验收包；release 签名接线见 apps/mobile-android/app/build.gradle.kts 与 docs/release/workflow-patch-android-release.md。",
+      "sources": [
+        {
+          "id": "android-version-name",
+          "type": "regex",
+          "file": "apps/mobile-android/app/build.gradle.kts",
+          "pattern": "versionName\\s*=\\s*\"([^\"]+)\"",
+          "expected": "platform:android.version",
+          "note": "Android 用户可见版本名。"
+        },
+        {
+          "id": "android-version-code",
+          "type": "regex",
+          "file": "apps/mobile-android/app/build.gradle.kts",
+          "pattern": "versionCode\\s*=\\s*(\\d+)",
+          "expected": "platform:android.versionCode",
+          "note": "Android 整数版本号，Play/侧载升级依据，必须单调递增。"
+        }
+      ]
+    },
+    "ios": {
+      "track": "ios",
+      "enforce": false,
+      "versionRef": "platform:ios.version",
+      "version": "0.1.0",
+      "build": "1",
+      "note": "脚手架状态（enforce=false，仅盘点告警）：apps/mobile-ios 只有 Swift 源码 + project.yml（XcodeGen），无 macOS/Xcode 生成的 .xcodeproj，从未编译/签名/出 IPA（见 apps/mobile-ios/NOT_BUILT.md）。待 iOS 工程在 macOS 落地并可构建后，把 enforce 改为 true 并接入 set-version。",
+      "sources": [
+        {
+          "id": "ios-info-plist-version",
+          "type": "regex",
+          "file": "apps/mobile-ios/WxlikeMobile/Resources/Info.plist",
+          "pattern": "CFBundleShortVersionString</key>\\s*<string>([^<]+)</string>",
+          "expected": "platform:ios.version",
+          "note": "iOS 营销版本号（脚手架占位 0.1.0）。"
+        },
+        {
+          "id": "ios-info-plist-build",
+          "type": "regex",
+          "file": "apps/mobile-ios/WxlikeMobile/Resources/Info.plist",
+          "pattern": "CFBundleVersion</key>\\s*<string>([^<]+)</string>",
+          "expected": "platform:ios.build",
+          "note": "iOS build 号（脚手架占位 1）。"
+        }
+      ]
+    }
+  },
+  "exempt": [
+    {
+      "file": "Cargo.toml",
+      "reason": "Rust workspace 根 package version=0.1.0 是内部 crate 工作区版本，非用户可见产品版本；CHANGELOG 已声明保持不变。"
+    },
+    {
+      "file": "apps/admin/package.json",
+      "reason": "内部管理端包 0.1.0，不随桌面发布轨。"
+    },
+    {
+      "file": "packages/mini-sdk/package.json",
+      "reason": "内部小程序 SDK 包 0.1.0，不随桌面发布轨。"
+    },
+    {
+      "file": "crates/**/Cargo.toml",
+      "reason": "Rust workspace 内部 crate 版本（统一 0.1.0，个别依赖版本如 crates/rtc 的 0.15/0.3/0.10 是依赖声明而非本 crate 版本），非产品发布版本。"
+    },
+    {
+      "file": "apps/mobile/ios/Runner/Info.plist",
+      "reason": "已退役 Flutter 壳 apps/mobile 的占位 Info.plist，版本由 $(FLUTTER_BUILD_NAME) 注入；现行 iOS 壳为 apps/mobile-ios（见 ios 平台）。"
+    },
+    {
+      "file": "README.md",
+      "reason": "根 README 不含硬编码产品版本号（版本以 VERSION/platforms.json 为准），无需校验。"
+    },
+    {
+      "file": "docs/full-platform-delivery/**",
+      "reason": "历史交付证据文档（含 0.6.0 记录），由他人维护，属于归档事实而非版本源，不参与 lint。"
+    }
+  ]
+}

@@ -39,10 +39,13 @@ wxlike/
 ├─ ui/             # Tauri2 桌面端（独立构建，见下）
 ├─ apps/
 │  ├─ desktop-web/ # ★ 新版桌面/Web 核心 UI（G10）：React 19 + Vite，与 Rust 只经 CoreHandle/PlatformPort 交互；CI 走 web-v2 任务
-│  └─ mobile/      # Flutter 移动端（apps/mobile，UniFFI 绑定 crates/ffi）
+│  ├─ mobile/      # 旧 Flutter 壳（退役过渡，不再作为主移动端）
+│  └─ mobile-android/ # ★ 原生 Android Compose（v2 入口 WxV2Root）；UniFFI 绑定 crates/ffi
 └─ packages/
    └─ mini-sdk/    # 小程序 guest 侧 SDK（mini-host.v1 类型化桥；契约一致性测试同在 web-v2 任务里跑）
 ```
+
+当前工作树的分层、依赖规则与迁移顺序，见 [docs/architecture/12-code-map-and-boundaries.md](docs/architecture/12-code-map-and-boundaries.md)。
 
 ## 平台 API（WP-01：账户 / 会话 / 资料）
 

@@ -2,6 +2,8 @@
 
 本目录为 Phase 1 只读架构审计与目标设计文档集，基线 `origin/main @ 9fe3a6d`（0.4.3）：12 份审计/设计文档 + 8 份 ADR；工单结论以 `07-issue-register.md` 为准。
 
+> **当前工作树（2026-12-13）的代码地图、目标分层与迁移顺序，见 [12-code-map-and-boundaries.md](12-code-map-and-boundaries.md)。** 00–11 是旧基线审计，读现状时以 12 为准。
+
 ## 审计与设计文档（12）
 
 - **[00-summary.md](00-summary.md)**：总报告——8 个架构根因、111 条去重 IR 与一页结论。
