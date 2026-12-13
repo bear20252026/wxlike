@@ -136,52 +136,30 @@ impl WxlikeClient {
             .get("conv")
             .and_then(Value::as_str)
             .unwrap_or(&task.conv_id);
-        let text = task
-            .payload
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         if conv.is_empty() {
             return Err(SendFailure::permanent("队列里的这条没有目标会话"));
         }
-        // 图片消息与文本共用同一条 outbox 状态机。`msg.send` 执行器不转发
-        // kind/media_id（crates/client 只读约束），故 image 分支在 ffi 层用带
-        // Idempotency-Key 头的 HTTP 直发完整 body；task_id 即幂等键，重试（含
-        // pump 补发与重启恢复）复用同一个，服务端据此去重。
-        if task.kind == "image" {
-            let media_id = task
-                .payload
-                .get("media_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if media_id.is_empty() {
-                return Err(SendFailure::permanent(
-                    "图片队列任务缺少 media_id，无法发送（请先完成媒体上传）",
-                ));
-            }
-            let body = json!({
-                "text": text,
-                "kind": "image",
-                "media_id": media_id,
-                "idempotency_key": task.task_id,
-            });
-            return match self.http().post_idempotent(
-                &format!("/api/conv/{conv}/send"),
-                &body,
-                &task.task_id,
-            ) {
-                Ok(reply) => Ok(reply["msg_id"].as_str().unwrap_or_default().to_string()),
-                Err(err) => Err(if classify(&err).retryable() {
-                    SendFailure::retryable(err)
-                } else {
-                    SendFailure::permanent(err)
-                }),
-            };
+        // 文本/图片/回复统一走 `msg.send` 执行器：`crates/client` 修复后的
+        // `build_send_body` 严格按服务端 `SendBody` 白名单构造 body
+        // （text/kind/media_id/quote_of/idempotency_key），缺 media_id 的图片
+        // 会在执行器本地被 `MEDIA_ID_REQUIRED` 判永久失败，不会静默降级成文本。
+        //
+        // task_id 即幂等键：payload 自带 key（图片/回复，调用方键=task_id）时沿用，
+        // 文本入队时没带 key，这里补上 task_id；重试（含 pump 补发与重启恢复）
+        // 始终复用同一个，服务端据此派生 msg_id 去重，不产生第二条消息。
+        let mut params = task.payload.clone();
+        if params.get("conv").is_none() {
+            params["conv"] = json!(conv);
         }
-        match self.executor().run(
-            "msg.send",
-            &json!({ "conv": conv, "text": text, "idempotency_key": task.task_id }),
-        ) {
+        let key_missing = params
+            .get("idempotency_key")
+            .and_then(Value::as_str)
+            .map(str::is_empty)
+            .unwrap_or(true);
+        if key_missing {
+            params["idempotency_key"] = json!(task.task_id);
+        }
+        match self.executor().run("msg.send", &params) {
             Ok(reply) => Ok(reply["msg_id"].as_str().unwrap_or_default().to_string()),
             // 用构造器而不是字面量：`SendFailure` 以后再加字段（比如 `throttled`），
             // 这里不会再因为少一个字段而编译不过。

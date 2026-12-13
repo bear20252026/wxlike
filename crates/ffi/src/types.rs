@@ -56,11 +56,19 @@ pub struct ChatMessage {
     pub text: String,
     /// `kind` 为 `image` 等带媒体时的 media_id；没有则空串。
     pub media_id: String,
+    /// 被引用消息的 msg_id（hex）；非回复消息为空串。服务端历史行 `quote_of`。
+    pub quote_of: String,
     pub sent_at_ms: i64,
     /// 作者撤回过（本地库里的占位行）。
     pub withdrawn: bool,
     /// 发送者是不是当前登录用户。判断在 Rust：三端不能各比一次。
     pub mine: bool,
+    /// 语音消息时长（毫秒）；非 voice 消息为 0。来自服务端 history/sync 的
+    /// `duration_ms`，离线缓存未持久化时为 0（以服务端历史为准）。
+    pub duration_ms: i64,
+    /// 语音波形：恰好 40 个 0..=100 整数；非 voice 消息为空数组。
+    /// 客户端据此画波形条，不得把 voice 当文本渲染。
+    pub waveform: Vec<i64>,
 }
 
 /// 一页历史。`from_cache` 为真表示这一页来自本地库（当前是离线兜底）。
@@ -236,6 +244,39 @@ pub struct FfiMediaBlob {
     pub bytes: Vec<u8>,
 }
 
+/// 分片上传的真实进度（由 `media_upload_status` 的 `offset/declared_size` 映射）。
+///
+/// `uploaded` = 服务端已确认落盘的字节偏移，`total` = 声明大小；
+/// `complete=true` 表示会话已完成（可直接取 object_id 当 media_id）。
+/// 不做本地估算，进度条只反映服务端确认过的分片状态。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiUploadProgress {
+    pub uploaded: i64,
+    pub total: i64,
+    pub complete: bool,
+}
+
+/// `msg.forward` 成功回执（服务端 `forward_ok`）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiForwardResult {
+    pub conv_id: String,
+    pub msg_id: String,
+}
+
+/// `msg.recall` 成功回执（服务端 `recall_message`）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiRecallResult {
+    pub msg_id: String,
+}
+
+/// `favorite.message.add` 成功回执。`favorite_id` 是收藏域分配的稳定 id；
+/// `raw_json` 保留服务端整条 FavoriteRecord，供壳侧展示快照。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiFavoriteResult {
+    pub favorite_id: String,
+    pub raw_json: String,
+}
+
 // ---------------------------------------------------------------- 短信验证码
 
 /// `identity.login.challenge` / `identity.login.resend` 的挑战视图。
@@ -321,8 +362,13 @@ pub struct FfiQrExchangeResult {
 
 // ---------------------------------------------------------------- 好友 / 资料（P0 真实数据）
 
-/// 通讯录一行。服务端 `FriendRow` 只给关系元数据；展示名由 UI 再查
-/// `profile(user_id)`，这里不把 `friend_id` 冒充昵称。
+/// 通讯录一行。
+///
+/// 移动端真实化（2026-12）：服务端 `GET /api/friends` 已一次性 JOIN 带出
+/// `nickname/avatar/signature/gender/region`，客户端一次请求即可渲染通讯录，
+/// 不再逐行调 `profile(friend_id)`（消除 N+1）。这些字段对旧服务端缺省为空串，
+/// 旧客户端忽略新增字段也不崩。**手机号不在此结构中**——手机号只在本人
+/// `FfiProfile.phone` 返回。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiFriend {
     pub friend_id: String,
@@ -332,6 +378,16 @@ pub struct FfiFriend {
     pub tags: Vec<String>,
     pub friend_group: String,
     pub created_at: i64,
+    /// 对方昵称（服务端 users.name）；旧服务端/账号缺失时为空串。
+    pub nickname: String,
+    /// 对方头像 media_id 或 URL；为空串表示未设置。
+    pub avatar: String,
+    /// 对方签名（好友关系作用域内的通讯录展示字段）。
+    pub signature: String,
+    /// 对方性别展示字段；为空串表示未设置/不可见。
+    pub gender: String,
+    /// 对方地区展示字段；为空串表示未设置/不可见。
+    pub region: String,
 }
 
 /// 好友申请一行。`status` 原样透传服务端 `pending/accepted/declined`。
@@ -345,11 +401,142 @@ pub struct FfiFriendRequest {
     pub created_at: i64,
 }
 
-/// 资料投影。`signature` 只在本人资料里出现；他人资料由服务端省略。
+/// 加好友目标：三种互斥解析方式，Rust 内部统一解析为 user_id 后再发申请。
+///
+/// - `UserId`：16 位十六进制 user_id（旧 `to_user_id` 语义）；
+/// - `Handle`：WxLike 号（登录名）；
+/// - `Phone`：手机号（服务端鉴权 + per-user 限流，防枚举）。
+///
+/// 解析失败由服务端返回明确错误码（`FRIEND_TARGET_NOT_FOUND` /
+/// `FRIEND_TARGET_INVALID` / `FRIEND_LOOKUP_RATE_LIMITED` 等），FFI 透传为
+/// `WxlikeError::Unexpected`（detail 含 HTTP 状态码与服务端 code/message）。
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum FfiFriendTarget {
+    UserId(String),
+    Handle(String),
+    Phone(String),
+}
+
+/// 资料投影。
+///
+/// `signature` 只在本人资料里出现；他人资料由服务端按角色省略。
+/// `gender/region` 为展示字段（好友可见、陌生人缺省空串）；`phone` 是敏感
+/// 字段，**仅本人 `/api/me` 与本人 profile 返回**，他人 profile 与好友列表
+/// 都不投影。旧服务端不返回这些键时统一映射为空串，保证向后兼容。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiProfile {
     pub user_id: String,
     pub name: String,
     pub avatar: String,
     pub signature: String,
+    pub gender: String,
+    pub region: String,
+    /// 仅本人资料有值；他人/旧服务端为空串。
+    pub phone: String,
+}
+
+// ---------------------------------------------------------------- 资金域（commerce actions）
+//
+// 所有金额一律是**字符串最小单位（分）**，FFI 不做任何浮点解析：
+// 服务端 `POST /api/v1/commerce/actions/{action}` 的金额对象为
+// `{"minor":"3000","currency":"CNY"}`；字符串裸值会被服务端按“元”小数解析
+// （"3000" → 3000.00 元，差百倍），所以客户端必须走 minor 对象形态。
+
+/// `balance.get` 的钱包余额视图。`*_cents` 均为字符串最小单位。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiWalletBalance {
+    pub currency: String,
+    /// 账本总额（含冻结）。
+    pub total_cents: String,
+    /// 可用余额（可发起转账/红包）。
+    pub available_cents: String,
+    /// 冻结金额（转账创建后待收款人确认）。
+    pub locked_cents: String,
+}
+
+/// `statement.page` 的一条流水。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiStatementEntry {
+    pub entry_id: String,
+    pub journal_id: String,
+    pub amount_cents: String,
+    pub currency: String,
+    pub memo: String,
+    pub created_at: i64,
+}
+
+/// `statement.page` 一页。`next_cursor` 为空串表示没有更多；
+/// 服务端回包 cursor 是字符串，请求时 FFI 内部转回 JSON 数字（服务端 as_i64）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiStatementPage {
+    pub items: Vec<FfiStatementEntry>,
+    pub next_cursor: String,
+    pub has_more: bool,
+}
+
+/// `transfer.prepare` 返回的转账草稿（无副作用，带一次性确认令牌）。
+///
+/// `transfer.create` 必须把这份草稿**原样回传**（服务端无草稿存储，
+/// 确认令牌 HMAC 绑定 sender/payee/amount/memo/nonce/expires_at），
+/// 客户端不得自行改写金额或收款人。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiTransferDraft {
+    pub sender_id: String,
+    pub payee_id: String,
+    pub amount_cents: String,
+    pub currency: String,
+    pub memo: String,
+    pub nonce: String,
+    pub expires_at: i64,
+    pub confirmation_token: String,
+}
+
+/// 转账单视图（prepare/create/accept/reject/get 共用）。
+/// `status` 原样透传：`pending` / `accepted` / `rejected` / `expired`。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiTransfer {
+    pub transfer_id: String,
+    pub sender_id: String,
+    pub payee_id: String,
+    pub amount_cents: String,
+    pub currency: String,
+    pub memo: String,
+    pub status: String,
+    pub expires_at: i64,
+}
+
+/// `redpacket.create` 返回的红包单视图。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiRedPacket {
+    pub packet_id: String,
+    pub total_cents: String,
+    pub currency: String,
+    pub count: i64,
+    pub status: String,
+    pub expires_at: i64,
+}
+
+/// `redpacket.claim` 成功回执。**领取金额只取服务端返回**，客户端不预算、不拆分。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiRedPacketClaim {
+    pub packet_id: String,
+    pub amount_cents: String,
+    pub currency: String,
+    pub claimed_at: i64,
+}
+
+/// 红包领取明细一行（`redpacket.get` 的 claims）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiRedPacketClaimView {
+    pub user_id: String,
+    pub amount_cents: String,
+    pub currency: String,
+    pub claimed_at: i64,
+}
+
+/// `redpacket.get` 详情：红包单 + 已领取明细。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiRedPacketDetail {
+    pub packet: FfiRedPacket,
+    pub claims: Vec<FfiRedPacketClaimView>,
 }

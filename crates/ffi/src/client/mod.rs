@@ -21,17 +21,21 @@ use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 use crate::cache::Cache;
 use crate::error::{classify, WxlikeError};
 use crate::types::{
-    ChatMessage, ConversationList, ConversationRow, FfiFriend, FfiFriendRequest, FfiMediaBlob,
-    FfiMediaUploadResult, FfiProfile,
-    FfiMediaUploadSession, FfiMediaUploadStatus, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
-    FfiQrScanResult, FfiQrTicket, FfiSmsChallenge, FfiUploadPartAck, FlushReport, LiveInfo,
-    LiveState, MessagePage, OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo,
-    UnreadState,
+    ChatMessage, ConversationList, ConversationRow, FfiFavoriteResult, FfiForwardResult,
+    FfiFriend, FfiFriendRequest, FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult,
+    FfiMediaUploadSession, FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult,
+    FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiSmsChallenge, FfiUploadPartAck,
+    FfiUploadProgress, FlushReport, LiveInfo, LiveState, MessagePage, OutboxEntry, OutboxState,
+    OutboxSummary, SendOutcome, SessionInfo, UnreadState,
 };
 
+mod commerce;
 mod internal;
 mod mappers;
 mod pump;
+// 客户端直连混元翻译（第二轮）：薄封装 wxlike-translation，不碰 client/commerce.rs。
+// pub(crate) 以便 crate 根 lib.rs 经 `pub use client::translation::*` 再导出给集成测试/Kotlin。
+pub(crate) mod translation;
 
 use mappers::*;
 use pump::*;
@@ -208,7 +212,8 @@ impl WxlikeClient {
         wxlike_client::direct_conv_id(&self.my_id(), &other_user_id)
     }
 
-    /// 真实通讯录。服务端只返回关系元数据；昵称/头像由调用方再查 `profile`。
+    /// 真实通讯录。服务端一次请求即带出 nickname/avatar/signature/gender/region
+    /// （JOIN users，消除逐行 profile 的 N+1）；旧服务端缺这些字段时为空串。
     pub fn friends(&self) -> Result<Vec<FfiFriend>, WxlikeError> {
         let rows = self
             .executor()
@@ -244,21 +249,35 @@ impl WxlikeClient {
             .unwrap_or_default())
     }
 
-    /// 发起好友申请。`to_user_id` 必须是服务端的 user_id（16 位十六进制），
-    /// 不是登录名；服务端没有“按 WxLike 号搜人”的公开路由，客户端不得猜。
+    /// 发起好友申请。`target` 支持三种互斥目标，Rust 按变体构造请求体，
+    /// 服务端内部解析为 user_id：
+    ///
+    /// * [`FfiFriendTarget::UserId`]：16 位十六进制 user_id（旧语义）；
+    /// * [`FfiFriendTarget::Handle`]：WxLike 号（登录名）；
+    /// * [`FfiFriendTarget::Phone`]：手机号（服务端鉴权 + per-user 限流防枚举）。
+    ///
+    /// 解析失败时服务端返回明确错误码，FFI 透传为 `WxlikeError::Unexpected`
+    /// （detail 含状态码与 code）：`FRIEND_TARGET_REQUIRED` /
+    /// `FRIEND_TARGET_INVALID` / `FRIEND_TARGET_NOT_FOUND` /
+    /// `FRIEND_LOOKUP_RATE_LIMITED`。不会静默成功或返回空对象。
     pub fn friend_request_create(
         &self,
-        to_user_id: String,
+        target: FfiFriendTarget,
         message: String,
     ) -> Result<FfiFriendRequest, WxlikeError> {
-        let body = if message.is_empty() {
-            json!({ "to_user_id": to_user_id })
-        } else {
-            json!({ "to_user_id": to_user_id, "message": message })
+        let mut body = serde_json::Map::new();
+        let (key, value) = match target {
+            FfiFriendTarget::UserId(value) => ("to_user_id", value),
+            FfiFriendTarget::Handle(value) => ("to_handle", value),
+            FfiFriendTarget::Phone(value) => ("to_phone", value),
         };
+        body.insert(key.to_string(), Value::String(value));
+        if !message.is_empty() {
+            body.insert("message".to_string(), Value::String(message));
+        }
         let row = self
             .executor()
-            .run("friend.request.create", &body)
+            .run("friend.request.create", &Value::Object(body))
             .map_err(|err| classify(&err))?;
         Ok(request_from_json(&row))
     }
@@ -298,13 +317,21 @@ impl WxlikeClient {
         Ok(profile_from_json(&reply))
     }
 
-    /// 更新自己的资料。服务端只支持 name/avatar/signature；三者都没给会被
-    /// 服务端 422 拒绝，这里也不制造“空更新成功”。
+    /// 更新自己的资料。支持 name/avatar/signature/gender/region/phone；
+    /// 全部字段都没给会被服务端 422 拒绝，这里也不制造“空更新成功”。
+    ///
+    /// 语义：`None` = 本次不修改该字段；`Some("")` = 清空该字段（phone 清空
+    /// 同样合法）。phone 非空时服务端做归一化与格式校验，非法格式返回 **422**
+    /// （`PUT /api/profile` 的 `BadInput` 默认映射；注意与加好友目标解析的
+    /// 400 `FRIEND_TARGET_INVALID` 区分）。
     pub fn update_profile(
         &self,
         name: Option<String>,
         avatar: Option<String>,
         signature: Option<String>,
+        gender: Option<String>,
+        region: Option<String>,
+        phone: Option<String>,
     ) -> Result<FfiProfile, WxlikeError> {
         let mut body = serde_json::Map::new();
         if let Some(value) = name {
@@ -316,12 +343,39 @@ impl WxlikeClient {
         if let Some(value) = signature {
             body.insert("signature".into(), Value::String(value));
         }
+        if let Some(value) = gender {
+            body.insert("gender".into(), Value::String(value));
+        }
+        if let Some(value) = region {
+            body.insert("region".into(), Value::String(value));
+        }
+        if let Some(value) = phone {
+            body.insert("phone".into(), Value::String(value));
+        }
         if body.is_empty() {
             return Err(WxlikeError::invalid("profile.update 至少需要一个字段"));
         }
         let reply = self
             .http()
             .expect_json("PUT", "/api/profile", Some(&Value::Object(body)))
+            .map_err(|err| classify(&err))?;
+        Ok(profile_from_json(&reply))
+    }
+
+    /// 把本人已上传完成的图片媒体设为头像（`POST /api/profile/avatar`）。
+    ///
+    /// `media_id` 来自媒体上传完成回执（`media_upload_complete` 的 `media_id`）。
+    /// 服务端校验：媒体存在、属主是本人、content-type 为图片类型（`image/` 前缀）；失败分别
+    /// 返回 `MEDIA_NOT_FOUND` / `MEDIA_NOT_OWNER` / `MEDIA_TYPE_NOT_ALLOWED`，
+    /// FFI 透传为 `WxlikeError::Unexpected`，不会伪造成功。成功返回更新后的资料。
+    pub fn set_avatar(&self, media_id: String) -> Result<FfiProfile, WxlikeError> {
+        let reply = self
+            .http()
+            .expect_json(
+                "POST",
+                "/api/profile/avatar",
+                Some(&json!({ "media_id": media_id })),
+            )
             .map_err(|err| classify(&err))?;
         Ok(profile_from_json(&reply))
     }
@@ -755,6 +809,114 @@ impl WxlikeClient {
         })
     }
 
+    /// 发起**语音**上传会话：强制 `purpose=voice`，并把时长/波形随 start 带给
+    /// 服务端 media crate（`validate_voice_upload_meta` 复用既有 40 格/0..100 常量）。
+    /// 其余分片/完成链路与 `media_upload_begin` 完全相同，不另造上传栈。
+    pub fn media_upload_begin_voice(
+        &self,
+        name: String,
+        size: i64,
+        mime: String,
+        digest: String,
+        duration_ms: i64,
+        waveform: Vec<i64>,
+    ) -> Result<FfiMediaUploadSession, WxlikeError> {
+        if size <= 0 {
+            return Err(WxlikeError::invalid("size 必须为正整数（声明字节数）"));
+        }
+        if name.trim().is_empty() || mime.trim().is_empty() {
+            return Err(WxlikeError::invalid("name / mime 均不能为空"));
+        }
+        if !(1..=60_000).contains(&duration_ms) {
+            return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
+        }
+        if waveform.len() != 40 || waveform.iter().any(|n| !(0..=100).contains(n)) {
+            return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
+        }
+        let mut params = json!({
+            "purpose": "voice",
+            "name": name,
+            "size": size,
+            "mime": mime,
+            "duration_ms": duration_ms,
+            "waveform": waveform,
+        });
+        if !digest.trim().is_empty() {
+            params["digest"] = json!(digest.trim());
+        }
+        let reply = self
+            .executor()
+            .run("media.upload.start", &params)
+            .map_err(|err| classify(&err))?;
+        let upload_id = reply["upload_id"]
+            .as_str()
+            .or_else(|| reply["id"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        if upload_id.is_empty() {
+            return Err(WxlikeError::unexpected(format!(
+                "media.upload.start(voice) 成功但未返回 upload_id：{reply}"
+            )));
+        }
+        let part_size = reply["chunk_size"]
+            .as_i64()
+            .or_else(|| reply["part_size"].as_i64())
+            .or_else(|| reply["part_size_bytes"].as_i64())
+            .unwrap_or(0);
+        Ok(FfiMediaUploadSession {
+            upload_id,
+            purpose: "voice".to_string(),
+            name,
+            size,
+            mime,
+            part_size,
+            raw_json: reply.to_string(),
+        })
+    }
+
+    /// 完成**语音**上传：把时长/波形随 complete 一并带给服务端复核；成功回包的
+    /// `media_id` 交给 `send_voice`。空 `media_id` 时调用方必须拒绝发送。
+    pub fn media_upload_complete_voice(
+        &self,
+        upload_id: String,
+        digest: String,
+        duration_ms: i64,
+        waveform: Vec<i64>,
+    ) -> Result<FfiMediaUploadResult, WxlikeError> {
+        if upload_id.trim().is_empty() {
+            return Err(WxlikeError::invalid("upload_id 为空"));
+        }
+        if !(1..=60_000).contains(&duration_ms) {
+            return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
+        }
+        if waveform.len() != 40 || waveform.iter().any(|n| !(0..=100).contains(n)) {
+            return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
+        }
+        let mut params = json!({
+            "upload_id": upload_id,
+            "duration_ms": duration_ms,
+            "waveform": waveform,
+        });
+        if !digest.trim().is_empty() {
+            params["digest"] = json!(digest.trim());
+        }
+        let reply = self
+            .executor()
+            .run("media.upload.complete", &params)
+            .map_err(|err| classify(&err))?;
+        let media_id = reply["media_id"]
+            .as_str()
+            .or_else(|| reply["object_id"].as_str())
+            .or_else(|| reply["id"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        Ok(FfiMediaUploadResult {
+            upload_id,
+            media_id,
+            raw_json: reply.to_string(),
+        })
+    }
+
     /// `media.upload.status`：真查 `GET /api/v1/uploads/{upload_id}`，用于跨次续传。
     ///
     /// 服务端 `UploadSession`（`crates/features/media/src/uploads.rs`）字段：
@@ -810,10 +972,11 @@ impl WxlikeClient {
     ///
     /// 重试期间 `task_id`（= 线上 `Idempotency-Key`）始终复用同一个，服务端去重。
     ///
-    /// 诚实口径：`crates/client` 的 `msg.send` 执行器不转发 `kind/media_id`
-    /// （`crates/client/src/execute/handlers.rs`），故 `try_send` 的 image 分支仍在
-    /// ffi 层用 `Http::post_idempotent` 发完整 body；服务端图片 ingress 未就绪时会
-    /// 如实收到 4xx 并进入失败/终态，**不伪造 msg_id、不假装发送成功**。
+    /// 入队 payload 显式带 `kind:"image"` + `media_id`；`try_send` 统一走
+    /// `msg.send` 执行器（`crates/client` 已修复 body 白名单，逐字段透传
+    /// `kind/media_id`，缺 media_id 会在执行器本地被 `MEDIA_ID_REQUIRED` 拒绝）。
+    /// 服务端图片 ingress 未就绪时如实收到 4xx 并进入失败/终态，**不伪造 msg_id、
+    /// 不假装发送成功**。
     pub fn send_image(
         &self,
         conv: String,
@@ -835,6 +998,7 @@ impl WxlikeClient {
         let params = json!({
             "conv": conv,
             "text": text,
+            "kind": "image",
             "media_id": media_id,
             "idempotency_key": idempotency_key,
         });
@@ -854,6 +1018,80 @@ impl WxlikeClient {
             task_id: idempotency_key.clone(),
             conv_id: conv,
             kind: "image".to_string(),
+            payload: params,
+            attempts: 0,
+            next_retry_at: Self::now_ms(),
+            last_error: None,
+        };
+        Ok(self.send_now(&task))
+    }
+
+    /// 发送一条语音消息（录音→`media_upload_begin_voice`/分片/complete 拿到
+    /// `media_id` 之后调用）。
+    ///
+    /// 与 `send_image` 共用**同一条持久 outbox 与幂等状态机**：`idempotency_key`
+    /// 同时是 outbox `task_id` 与线上 `Idempotency-Key`，重试（含 pump/重启）复用
+    /// 同一键，服务端去重。入队 payload 带 `kind:"voice"` + `media_id` +
+    /// `duration_ms` + `waveform`，`try_send` 统一走 `msg.send` 执行器，
+    /// `build_send_body` 逐字段透传，服务端 history 落 `msg.voice` 帧并在
+    /// history/sync 原样读回。
+    ///
+    /// 本地先按服务端同一口径校验（时长 1..=60000ms、波形恰好 40 格 0..=100），
+    /// 非法直接 `Err`，**不入队、不发 HTTP**；服务端权威校验（非 owner、非
+    /// audio/purpose=voice、非成员等）仍在 history handler，失败进入 outbox 终态，
+    /// 不伪造 msg_id、不假装发送成功。
+    pub fn send_voice(
+        &self,
+        conv: String,
+        media_id: String,
+        duration_ms: i64,
+        waveform: Vec<i64>,
+        idempotency_key: String,
+    ) -> Result<SendOutcome, WxlikeError> {
+        if conv.trim().is_empty() {
+            return Err(WxlikeError::invalid("conv 为空"));
+        }
+        if media_id.trim().is_empty() {
+            return Err(WxlikeError::invalid(
+                "media_id 为空：语音尚未上传成功，不能发送语音消息",
+            ));
+        }
+        if idempotency_key.trim().is_empty() {
+            return Err(WxlikeError::invalid("idempotency_key 为空"));
+        }
+        if !(1..=60_000).contains(&duration_ms) {
+            return Err(WxlikeError::invalid(
+                "duration_ms 必须在 1..=60000（毫秒，最长 60 秒）",
+            ));
+        }
+        if waveform.len() != 40 || waveform.iter().any(|n| !(0..=100).contains(n)) {
+            return Err(WxlikeError::invalid(
+                "waveform 必须恰好 40 个 0..=100 的整数（真实振幅采样）",
+            ));
+        }
+        let params = json!({
+            "conv": conv,
+            "kind": "voice",
+            "media_id": media_id,
+            "duration_ms": duration_ms,
+            "waveform": waveform,
+            "idempotency_key": idempotency_key,
+        });
+        self.policy
+            .authorize("msg.send", &params)
+            .map_err(|deny| classify(&deny.to_string()))?;
+        let _sending = self
+            .send_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // 复用现有 outbox：不新造发送队列。
+        self.outbox
+            .enqueue_with_id(&idempotency_key, &conv, "voice", &params, Self::now_ms())
+            .map_err(|e| WxlikeError::unexpected(format!("enqueue voice: {e}")))?;
+        let task = OutboxTask {
+            task_id: idempotency_key.clone(),
+            conv_id: conv,
+            kind: "voice".to_string(),
             payload: params,
             attempts: 0,
             next_retry_at: Self::now_ms(),
@@ -887,6 +1125,237 @@ impl WxlikeClient {
             size,
             bytes,
         })
+    }
+
+    /// 分片上传的真实进度：复用 `media_upload_status` 的服务端确认偏移，
+    /// 映射成 `FfiUploadProgress{uploaded,total,complete}`。不做本地字节估算，
+    /// 进度条只反映服务端已确认的分片状态。
+    pub fn media_upload_progress(
+        &self,
+        upload_id: String,
+    ) -> Result<FfiUploadProgress, WxlikeError> {
+        let st = self.media_upload_status(upload_id)?;
+        Ok(FfiUploadProgress {
+            uploaded: st.offset,
+            total: st.declared_size,
+            complete: st.complete,
+        })
+    }
+
+    /// 回复一条消息（`quote_of` = 被引消息的 hex msg_id）。
+    ///
+    /// 与 `send_text` 共用持久 outbox 与幂等状态机；调用方传入的
+    /// `idempotency_key` 同时作为 outbox `task_id`，失败重试（含 pump/重启）
+    /// 复用同一键，服务端去重。`quote_of` 经 `msg.send` 执行器透传到
+    /// `SendBody.quote_of`，服务端落库前校验被引消息（不存在/跨会话/已撤回 → 4xx）。
+    pub fn send_text_reply(
+        &self,
+        conv: String,
+        text: String,
+        quote_of: String,
+        idempotency_key: String,
+    ) -> Result<SendOutcome, WxlikeError> {
+        let conv = conv.trim().to_string();
+        let text = text.trim().to_string();
+        let quote_of = quote_of.trim().to_string();
+        let key = idempotency_key.trim().to_string();
+        if conv.is_empty() {
+            return Err(WxlikeError::invalid("conv 为空"));
+        }
+        if text.is_empty() {
+            return Err(WxlikeError::invalid("回复文本不能为空"));
+        }
+        if quote_of.is_empty() {
+            return Err(WxlikeError::invalid(
+                "quote_of 为空：回复必须携带被引消息 id",
+            ));
+        }
+        if key.is_empty() {
+            return Err(WxlikeError::invalid("idempotency_key 为空"));
+        }
+        let params = json!({
+            "conv": conv,
+            "text": text,
+            "quote_of": quote_of,
+            "idempotency_key": key,
+        });
+        self.policy
+            .authorize("msg.send", &params)
+            .map_err(|deny| classify(&deny.to_string()))?;
+        let _sending = self
+            .send_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.outbox
+            .enqueue_with_id(&key, &conv, "text", &params, Self::now_ms())
+            .map_err(|e| WxlikeError::unexpected(format!("enqueue reply: {e}")))?;
+        let task = OutboxTask {
+            task_id: key,
+            conv_id: conv,
+            kind: "text".to_string(),
+            payload: params,
+            attempts: 0,
+            next_retry_at: Self::now_ms(),
+            last_error: None,
+        };
+        Ok(self.send_now(&task))
+    }
+
+    /// 转发一条消息到目标会话（`msg.forward`，服务端在目标会话落一条转发消息）。
+    ///
+    /// 走执行器（Write 能力，移动端策略放行）；`idempotency_key` 由调用方生成，
+    /// 重试复用同一键。返回服务端 `{conv_id,msg_id}`。
+    pub fn forward_message(
+        &self,
+        from_conv: String,
+        to_conv: String,
+        msg_id: String,
+        idempotency_key: String,
+    ) -> Result<FfiForwardResult, WxlikeError> {
+        let from_conv = from_conv.trim().to_string();
+        let to_conv = to_conv.trim().to_string();
+        let msg_id = msg_id.trim().to_string();
+        let key = idempotency_key.trim().to_string();
+        if from_conv.is_empty() || to_conv.is_empty() {
+            return Err(WxlikeError::invalid("来源/目标会话不能为空"));
+        }
+        if msg_id.is_empty() {
+            return Err(WxlikeError::invalid("msg_id 为空"));
+        }
+        if key.is_empty() {
+            return Err(WxlikeError::invalid("idempotency_key 为空"));
+        }
+        let reply = self
+            .executor()
+            .run(
+                "msg.forward",
+                &json!({
+                    "from_conv": from_conv,
+                    "to_conv": to_conv,
+                    "msg_id": msg_id,
+                    "idempotency_key": key,
+                }),
+            )
+            .map_err(|err| classify(&err))?;
+        Ok(FfiForwardResult {
+            conv_id: reply["conv_id"].as_str().unwrap_or(&to_conv).to_string(),
+            msg_id: reply["msg_id"].as_str().unwrap_or_default().to_string(),
+        })
+    }
+
+    /// 撤回一条**本人**消息（`POST /api/conv/{conv}/recall`）。
+    ///
+    /// 注意：移动端通用执行器策略刻意关闭破坏性命令（`Policy::new(["*"], true, false)`，
+    /// 见 `new()`），`msg.recall` 走 executor 会被策略拒；因此这里提供**专用类型化
+    /// 方法**直接发 HTTP，由 Android UI 在调用前弹确认框（服务端仍强制作者鉴权与
+    /// 时间窗，非本人/超时返回真实 4xx）。它**不**翻转全局 destructive 策略，
+    /// `group.kick` 等其它破坏性命令在移动端依旧不可达。
+    pub fn recall_message(
+        &self,
+        conv: String,
+        msg_id: String,
+    ) -> Result<FfiRecallResult, WxlikeError> {
+        let conv = conv.trim().to_string();
+        let msg_id = msg_id.trim().to_string();
+        if conv.is_empty() || msg_id.is_empty() {
+            return Err(WxlikeError::invalid("conv / msg_id 不能为空"));
+        }
+        let reply = self
+            .http()
+            .expect_json(
+                "POST",
+                &format!("/api/conv/{conv}/recall"),
+                Some(&json!({ "msg_id": msg_id })),
+            )
+            .map_err(|err| classify(&err))?;
+        Ok(FfiRecallResult {
+            msg_id: reply["msg_id"].as_str().unwrap_or(&msg_id).to_string(),
+        })
+    }
+
+    /// 收藏一条聊天消息（`POST /api/v1/favorites/actions/favorite.message.add`）。
+    ///
+    /// 收藏域是独立挂载的 `/api/v1/favorites`（与 history 不同路由），入参为消息快照
+    /// （服务端不回查源消息）。`sent_at_ms` 传消息时间戳（毫秒），没有则传 0。
+    /// 重复收藏同一 `(source_conv,source_msg_id)` 服务端幂等返回同一行。
+    pub fn favorite_message(
+        &self,
+        source_conv: String,
+        source_msg_id: String,
+        kind: String,
+        text: String,
+        media_id: String,
+        sender: String,
+        sent_at_ms: i64,
+        snapshot_label: String,
+    ) -> Result<FfiFavoriteResult, WxlikeError> {
+        let source_conv = source_conv.trim().to_string();
+        let source_msg_id = source_msg_id.trim().to_string();
+        if source_conv.is_empty() || source_msg_id.is_empty() {
+            return Err(WxlikeError::invalid(
+                "source_conv / source_msg_id 不能为空",
+            ));
+        }
+        let body = json!({
+            "source_conv": source_conv,
+            "source_msg_id": source_msg_id,
+            "kind": kind,
+            "text": text,
+            "media_id": media_id,
+            "sender": sender,
+            "sent_at_ms": sent_at_ms,
+            "snapshot_label": snapshot_label,
+        });
+        let reply = self
+            .http()
+            .expect_json(
+                "POST",
+                "/api/v1/favorites/actions/favorite.message.add",
+                Some(&body),
+            )
+            .map_err(|err| classify(&err))?;
+        let favorite_id = reply["id"].as_str().unwrap_or_default().to_string();
+        if favorite_id.is_empty() {
+            return Err(WxlikeError::unexpected(
+                "收藏接口未返回 favorite id（响应缺少 id 字段）",
+            ));
+        }
+        Ok(FfiFavoriteResult {
+            favorite_id,
+            raw_json: reply.to_string(),
+        })
+    }
+
+    /// 全局消息搜索（`msg.search` → `GET /api/search/messages?q=&limit=`）。
+    ///
+    /// 服务端在**当前用户可见的全部会话**里检索，不接受 conv 范围参数；
+    /// Android「会话内搜索」在拿到结果后按 `ChatMessage.conv_id` 客户端过滤。
+    /// 服务端对空 q 返回 422，这里本地先拒。
+    pub fn search_messages(
+        &self,
+        q: String,
+        limit: i64,
+    ) -> Result<Vec<ChatMessage>, WxlikeError> {
+        let q = q.trim().to_string();
+        if q.is_empty() {
+            return Err(WxlikeError::invalid("搜索关键词不能为空"));
+        }
+        let limit = limit.clamp(1, 100);
+        let reply = self
+            .executor()
+            .run("msg.search", &json!({ "q": q, "limit": limit }))
+            .map_err(|err| classify(&err))?;
+        let my_id = self.my_id();
+        Ok(reply
+            .get("results")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|row| row_to_message(row, "", &my_id))
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     // ---------------------------------------------------------------- 短信验证码
@@ -1422,7 +1891,7 @@ fn map_sms_challenge(data: &Value, fallback_id: &str) -> Result<FfiSmsChallenge,
 ///
 /// 服务端（`crates/features/media/src/model.rs` 的 `Purpose::parse`）只接受：
 /// `attachment / avatar / sticker / voice / video / file / backup / derived`。
-/// 聊天图片在服务端用途上归为 `attachment`（`category_for` 再按 `image/*` MIME 分 image 类）。
+/// 聊天图片在服务端用途上归为 `attachment`（`category_for` 再按 `image/` MIME 前缀分 image 类）。
 /// 未知值不臆造：原样返回，让服务端 400 明确拒绝，避免客户端静默改写语义。
 fn normalize_media_purpose(raw: &str) -> String {
     let p = raw.trim().to_ascii_lowercase();
@@ -1442,7 +1911,6 @@ fn normalize_media_purpose(raw: &str) -> String {
     }
 }
 
-
 fn friend_from_json(row: &Value) -> FfiFriend {
     FfiFriend {
         friend_id: row["friend_id"].as_str().unwrap_or_default().to_string(),
@@ -1460,6 +1928,13 @@ fn friend_from_json(row: &Value) -> FfiFriend {
             .unwrap_or_default(),
         friend_group: row["friend_group"].as_str().unwrap_or_default().to_string(),
         created_at: row["created_at"].as_i64().unwrap_or_default(),
+        // 服务端好友列表一次性 JOIN 带出的展示字段；旧服务端缺键时为空串，
+        // 不报错、不伪造。手机号刻意不在此映射（服务端不返回）。
+        nickname: row["nickname"].as_str().unwrap_or_default().to_string(),
+        avatar: row["avatar"].as_str().unwrap_or_default().to_string(),
+        signature: row["signature"].as_str().unwrap_or_default().to_string(),
+        gender: row["gender"].as_str().unwrap_or_default().to_string(),
+        region: row["region"].as_str().unwrap_or_default().to_string(),
     }
 }
 
@@ -1480,5 +1955,11 @@ fn profile_from_json(row: &Value) -> FfiProfile {
         name: row["name"].as_str().unwrap_or_default().to_string(),
         avatar: row["avatar"].as_str().unwrap_or_default().to_string(),
         signature: row["signature"].as_str().unwrap_or_default().to_string(),
+        // 旧服务端不返回这三个键时统一为空串：旧客户端/旧服务端组合不崩。
+        gender: row["gender"].as_str().unwrap_or_default().to_string(),
+        region: row["region"].as_str().unwrap_or_default().to_string(),
+        // phone 仅本人 /api/me 与本人 profile 会有值；他人 profile 与好友列表
+        // 服务端不投影，这里自然落到空串。
+        phone: row["phone"].as_str().unwrap_or_default().to_string(),
     }
 }

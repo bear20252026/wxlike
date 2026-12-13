@@ -107,7 +107,7 @@ Kotlin：`uniffi.wxlike_ffi.CoreHandle`（`open class CoreHandle : Disposable, A
 壳侧实现该接口并传给 `subscribe`。回调参数是 **JSON 字符串**，形状与 `poll`
 数组元素完全一致（见 §4）。
 
-### 2.3 `WxlikeClient`（类型化 MVP 能力，34 个实例方法 + 构造器）
+### 2.3 `WxlikeClient`（类型化 MVP 能力，45 个公开方法 + 构造器；2026-12 移动端真实化后实测）
 
 构造器（Rust `#[uniffi::constructor] fn new` 映射为 Kotlin 主构造器 / Swift convenience init）：
 
@@ -128,19 +128,32 @@ Kotlin：`uniffi.wxlike_ffi.CoreHandle`（`open class CoreHandle : Disposable, A
 | 短信登录 | `identityLoginChallenge(phone,purpose,deviceId,defaultCc)`、`identityLoginVerify(challengeId,code,consentsJson,idempotencyKey)`、`identityLoginResend(challengeId,phone,purpose,deviceId,defaultCc)` |
 | 扫码登录 | `qrLoginCreate(deviceId,platform,label)`、`qrLoginBind(qrId,secret,verifier,deviceId,platform,label)`、`qrLoginScan(secret)`、`qrLoginApprove(qrId)`、`qrLoginReject(qrId)`、`qrLoginPoll(qrId,verifier)`、`qrLoginExchange(qrId,verifier,deviceId,platform,userAgent)`；另生成底层辅助 `qrLoginDecide(qrId, approve)`（approve/reject 的共用实现，壳一般直接用 approve/reject） |
 | 设备 | `registerPushToken(platform,token)` |
+| 好友/资料（2026-12 真实化，详见 §2.6） | `friends()`、`friendRequestsIncoming()`、`friendRequestsOutgoing()`、`friendRequestCreate(target,message)`、`friendRequestAccept(reqId)`、`friendRequestDecline(reqId)`、`profile(userId)`、`me()`、`updateProfile(name,avatar,signature,gender,region,phone)`、`setAvatar(mediaId)` |
 
 顶层函数：`directConvId(a,b): String`（Kotlin/Swift 均生成）。
 
-### 2.4 数据类型（22 个 record，双端同名）
+### 2.4 数据类型（record 双端同名；2026-12 起含好友/资料类型）
 
 `SessionInfo`、`ConversationRow`、`ConversationList`、`ChatMessage`、`MessagePage`、
 `UnreadState`、`OutboxEntry`、`OutboxSummary`、`FlushReport`、`SendOutcome`、
 `LiveInfo`、`FfiMediaUploadSession`、`FfiUploadPartAck`、`FfiMediaUploadResult`、
 `FfiMediaUploadStatus`、`FfiMediaBlob`、`FfiSmsChallenge`、`FfiQrTicket`、
-`FfiQrScanResult`、`FfiQrDecision`、`FfiQrPoll`、`FfiQrExchangeResult`。
+`FfiQrScanResult`、`FfiQrDecision`、`FfiQrPoll`、`FfiQrExchangeResult`、
+`FfiFriend`、`FfiFriendRequest`、`FfiProfile`。
 
-枚举（2 个，uniffi 生成）：`OutboxState { Pending, Sent, Failed }`、
-`LiveState { SignedOut, Offline, Online }`。
+枚举（3 个，uniffi 生成）：`OutboxState { Pending, Sent, Failed }`、
+`LiveState { SignedOut, Offline, Online }`、
+`FfiFriendTarget { UserId(String), Handle(String), Phone(String) }`
+（加好友三选一目标，见 §2.6；Kotlin 生成为 `sealed class FfiFriendTarget`，
+Swift 为 `enum FfiFriendTarget` 带关联值）。
+
+**2026-12 移动端真实化字段扩展（均为新增、旧服务端缺键回落空串，向后兼容）：**
+
+- `FfiFriend` 新增 `nickname`、`avatar`、`signature`、`gender`、`region`（均 `String`）。
+  服务端 `GET /api/friends` 已一次性 JOIN 带出，壳无需再逐行 `profile(friendId)`；
+  **该结构不含 `phone`**（手机号只在本人 `FfiProfile.phone` 返回）。
+- `FfiProfile` 新增 `gender`、`region`、`phone`（均 `String`）。`phone` 仅本人
+  `/api/me` 与本人 `profile(userId)` 有值；他人 profile 与好友列表由服务端裁剪为空。
 
 错误类型：`WxlikeError`（Rust `#[derive(uniffi::Error)]`）→
 Kotlin `sealed class WxlikeException : Exception`（7 个子类）/
@@ -171,6 +184,83 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
 > `WxlikeClient`（§2.3）另有一套类型化 `mediaUploadPart(uploadId,offset,bytes,digest)`
 > 与 `outboxStatus(): OutboxSummary`，那是独立对象的 Rust 执行器 API；`CoreHandle` 通道
 > 用 JSON `dispatch` + 字符串返回，二者不要混用。
+
+### 2.6 好友 / 资料真实化（2026-12，四项）
+
+本轮把移动端真实化所缺的 FFI 与服务端 API 补齐。**只新增/修改下列 FFI 方法**，
+不涉及翻译（`crates/translation`、`server/src/ai_mount.rs`）与扫码/同步游标
+（`server/src/identity_mount.rs`、`server/src/discovery_mount.rs`、`crates/features/identity`）。
+
+#### 2.6.1 资料扩展 gender / region / phone
+
+- FFI：`updateProfile(name, avatar, signature, gender, region, phone)`（6 个 `Option<String>`，
+  `None`=不改、`Some("")`=清空）；`me()` / `profile(userId)` 返回的 `FfiProfile` 新增
+  `gender`/`region`/`phone`。
+- 服务端：`PUT /api/profile` 接受三字段；`GET /api/me` 与本人 `GET /api/profile/{id}`
+  全量返回；他人 profile 按可见性矩阵裁剪（见下）。
+- 状态码：phone 非空但格式非法时 `PUT /api/profile` 返回 **422**（`BadInput` 默认映射，
+  集成测试 `invalid_phone_is_rejected_with_422` 锁定）；空 patch（六字段全缺）同样 422。
+  注意这与加好友目标解析的 400 `FRIEND_TARGET_INVALID`（§2.6.3）是两条路径，壳不要混用。
+- 兼容：旧服务端不返回新键时 FFI 映射为空串；旧客户端只发旧三字段仍被接受。
+
+#### 2.6.2 好友列表一次富化（消除 N+1）
+
+- FFI：`friends() -> Vec<FfiFriend>`，每行直接带 `nickname/avatar/signature/gender/region`，
+  壳一次渲染通讯录，**不要再逐行 `profile(friendId)`**。
+- 服务端：`GET /api/friends` 由 `friends f LEFT JOIN users u` 一次 SELECT 带出展示字段；
+  **响应不含 `phone`**。
+
+#### 2.6.3 加好友支持 handle / phone / user_id
+
+- FFI 签名（**破坏性变更**：旧 `friendRequestCreate(toUserId, message)` 改为目标枚举）：
+
+  ```rust
+  friend_request_create(target: FfiFriendTarget, message: String) -> Result<FfiFriendRequest, WxlikeError>
+  // FfiFriendTarget::UserId(String) | Handle(String) | Phone(String)
+  ```
+
+  Kotlin：`friendRequestCreate(target: FfiFriendTarget, message: String)`，
+  目标用 `FfiFriendTarget.UserId("...")` / `.Handle("...")` / `.Phone("...")`；
+  Swift：`friendRequestCreate(target: FfiFriendTarget, message: String)`，
+  目标用 `.userId("...")` / `.handle("...")` / `.phone("...")`。
+- 服务端 `POST /api/friends/requests` body 三选一：`to_user_id`（旧）/`to_handle`/`to_phone`，
+  恰好一个；`to_handle`=登录名（活跃账号），`to_phone` 先归一化（去空格/分隔符、保留唯一前导 `+`、
+  7–15 位数字）再解析。手机号查找走风控 `FriendRequest` 动作 + 专用 per-user 键
+  `phone-lookup:{me}` 限流；命中与未命中都计数，未命中统一 404 防枚举。
+- 稳定错误码（服务端 body `code`，经 FFI `WxlikeError.detail` 透传，见 §5.1）：
+
+  | code | HTTP | FFI 归类 | 含义 / 壳建议 |
+  |---|---|---|---|
+  | `FRIEND_TARGET_REQUIRED` | 400 | `Unexpected` | 三个目标一个都没给或给了多个；调用方 bug，不重试 |
+  | `FRIEND_TARGET_INVALID` | 400 | `Unexpected` | user_id/handle/phone 格式非法；提示修正输入 |
+  | `FRIEND_TARGET_NOT_FOUND` | 404 | `Unexpected` | 目标不存在（handle/phone/user_id 统一码，防枚举）；提示未找到 |
+  | `FRIEND_LOOKUP_RATE_LIMITED` | 429 | `Unexpected` | 手机号查找过频；读 `retry_after_ms` 退避，不重试轰炸 |
+
+#### 2.6.4 头像上传闭环
+
+- FFI：`setAvatar(mediaId: String) -> Result<FfiProfile, WxlikeError>`，
+  `POST /api/profile/avatar` body `{"media_id": "..."}`；`mediaId` 来自媒体上传完成回执。
+- 服务端校验链：媒体存在 → 属主是本人 → `content-type` 为 `image/*` → 置公开并更新
+  `users.avatar`，返回更新后的 `FfiProfile`。
+
+  | code | HTTP | FFI 归类 | 含义 |
+  |---|---|---|---|
+  | `MEDIA_NOT_FOUND` | 404 | `Unexpected` | media_id 不存在 |
+  | `MEDIA_NOT_OWNER` | 403 | `Permission` | 媒体不属于当前用户（`detail` 含 code 与 403） |
+  | `MEDIA_TYPE_NOT_ALLOWED` | 400 | `Unexpected` | 媒体不是 `image/*` |
+
+> 头像链路当前接的是 platform 自有 `media` 表（`POST /api/media` 上传、按字节嗅探类型）。
+> v1 分片媒体 `/api/v1/uploads`（wxlike-media 独立库 `ObjectRecord`）与 platform `media` 表
+> 不互通；把 v1 `object_id` 接入头像需服务端同时访问 MediaService 或在 complete 时回写
+> platform `media` 表，列为后续 BLOCKED 项（见 `artifacts/agent-reports/ffi-server-report.md`）。
+
+#### 2.6.5 公开 profile 可见性矩阵（服务端强制，FFI 只接收裁剪结果）
+
+| 查看者 | user_id/name/avatar | gender/region | signature | phone |
+|---|---|---|---|---|
+| 本人（Self） | 是 | 是 | 是 | 是 |
+| 好友（Friend） | 是 | 是 | 否 | 否 |
+| 同群/陌生人 | 仅最小公开集 | 否 | 否 | 否 |
 
 ---
 
@@ -332,6 +422,12 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
 - `CoreHandle.dispatch` 只在「请求 JSON 非法」「句柄已销毁」时抛 `Invalid`/`Disposed`；
   **业务/网络失败不抛异常**，而是经 `poll`/`EventSink` 的 `result(status=failed)`
   或 `error` 帧返回（见 §4.2）。
+- **2026-12 好友/头像业务码**（`FRIEND_TARGET_REQUIRED/INVALID/NOT_FOUND/
+  LOOKUP_RATE_LIMITED`、`MEDIA_NOT_FOUND/NOT_OWNER/TYPE_NOT_ALLOWED`，见 §2.6）由服务端
+  放在响应体 `code` 字段；FFI 不为它们新建枚举变体，统一经 `classify` 归类：
+  **403 → `Permission`**（如 `MEDIA_NOT_OWNER`），其余 400/404/429 → `Unexpected`，
+  `detail` 字符串含服务端原文与末尾 `[status]`，壳用 `detail.contains("FRIEND_TARGET_...")`
+  等匹配稳定码做 UI 分流；这些都不是网络错误，`retryable()` 为 `false`。
 
 ### 5.2 `CoreHandle` 帧内 `DomainError.code`
 
@@ -430,3 +526,41 @@ Round2 新增定向测试（`crates/ffi/tests/round2_gaps.rs`，真实 core + �
 
 Round1 测试（仍全部通过）：`core_handle.rs` 7 个、`event_sink.rs` 5 个；
 辅助 `crates/ffi/tests/support/mod.rs`（回环假 HTTP，记录方法/头/原始 body）。
+
+## 9. 验证记录（2026-12-12 移动端真实化四项，Linux x86_64，cargo 1.100.0）
+
+统一环境：`CARGO_TARGET_DIR=/tmp/wxlike-target OPENSSL_NO_VENDOR=1`（系统 OpenSSL 3.0.2）。
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| FFI 全量测试 | `cargo test -p wxlike-ffi` | **exit 0，62 passed / 0 failed**（lib 21 + client 16 + core_handle 7 + event_sink 5 + `mobile_real` 6 + round2_gaps 7） |
+| client 回归 | `cargo test -p wxlike-client` | **exit 0，30 passed**（19 + 9 + 2） |
+| platform lib 单测 | `cargo test -p wxlike-platform --lib` | **exit 0，111 passed / 0 failed** |
+| 移动端集成测试 | `cargo test -p wxlike-platform --test mobile_profile_friends` | **exit 0，7 passed**（profile 往返/非法手机、可见性矩阵、好友列表富化无 phone、handle/phone 加好友、稳定错误码、头像闭环） |
+| schema 快照重生成 | `WXLIKE_UPDATE_SCHEMA=1 cargo test -p wxlike-platform --test schema_snapshot` | **exit 0，1 passed**；随后普通 `cargo test --test schema_snapshot` **exit 0，1 passed** |
+| 绑定再生成 | `bash crates/ffi/regenerate.sh debug` | **exit 0**；Kotlin `wxlike_ffi.kt` 6148 行、Swift `wxlike_ffi.swift` 5234 行、`wxlike_ffiFFI.h` 1230 行（ktlint/swift-format 缺失仅格式化警告） |
+| 导出普查 | `node scripts/mobile/verify-bindings.mjs --check-exports` | **exit 0，PASS 24 项**（12 符号 × Kotlin/Swift） |
+| 格式 | `cargo fmt --check -p wxlike-ffi -p wxlike-client -p wxlike-platform` | 本代理改动文件全部 clean；剩余 diff 仅并发群功能文件（`domain/groups_admin.rs`、`groups_admin.rs`、`tests/groups/*`），不归本代理 |
+| Clippy | `cargo clippy -p wxlike-ffi -p wxlike-client --all-targets`；`cargo clippy -p wxlike-platform --lib` | 均 **exit 0**；ffi/client 仅 workspace 既有 `x25519-dalek` 警告；platform 5 条警告全在并发 `groups_admin` 文件，本代理文件零警告 |
+
+本轮新增/修改 FFI 面（双端生成已核对，Kotlin/Swift 各 2 处=接口声明+实现）：
+
+- 新增 `WxlikeClient.setAvatar(mediaId: String): FfiProfile`（`POST /api/profile/avatar`）。
+- 修改 `WxlikeClient.friendRequestCreate(target: FfiFriendTarget, message: String)`：
+  旧签名 `(toUserId: String, message: String)` 为**破坏性变更**，新签名用枚举
+  `FfiFriendTarget { UserId(String), Handle(String), Phone(String) }`（Kotlin sealed class
+  `FfiFriendTarget.UserId/Handle/Phone`，Swift `enum FfiFriendTarget` 三 case）。
+- 修改 `WxlikeClient.updateProfile(name, avatar, signature, gender, region, phone)`：
+  后三参 `Option<String>`（`None`=不改，`Some("")`=清空），前三个既有参数同为 Option。
+- 类型增量：`FfiFriend` +`nickname/avatar/signature/gender/region`（**不含 phone**）；
+  `FfiProfile` +`gender/region/phone`；新增 `FfiFriendTarget`。
+- 同域未改签名：`friends()`、`me()`、`profile(user_id)`、`friend_requests_incoming/outgoing()`、
+  `friend_request_accept/decline(req_id)`。
+
+错误码透传：`crates/client/src/lib.rs::expect_json` 非 2xx 时在错误串中保留服务端 body 的
+`code`（格式 `"{error} [{code}] ({status})"`，状态码仍在末尾供 FFI `classify` 识别），
+FFI `WxlikeError.detail` 可被壳用 `contains("FRIEND_TARGET_NOT_FOUND")` 等匹配；403 归
+`Permission`，其余 4xx/429/5xx 归 `Unexpected`。
+
+> 备注：`crates/ffi/generated/` 被 `.gitignore` 忽略，上层统一提交需 `git add -f`；
+> 本轮按约束未执行任何 git 写操作。

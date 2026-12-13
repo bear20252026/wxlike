@@ -152,10 +152,16 @@ impl Cache {
                 kind: r.get(4)?,
                 text: r.get(5)?,
                 media_id: r.get(6)?,
+                // 本地渲染缓存不持久化 quote_of（表结构无该列）；回复引用以服务端
+                // 历史 `quote_of` 为准，离线缓存里给空串，不影响发送侧透传。
+                quote_of: String::new(),
                 sent_at_ms: r.get(7)?,
                 withdrawn: r.get::<_, i64>(8)? != 0,
                 // `mine` 不落库：换账号登录时它必须按新的我重算
                 mine: false,
+                // 语音时长/波形不落本地缓存（表结构无该列）；离线占位以服务端历史为准。
+                duration_ms: 0,
+                waveform: Vec::new(),
             })
         })?;
         let mut out: Vec<ChatMessage> = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -265,9 +271,12 @@ mod tests {
             kind: "text".to_string(),
             text: text.to_string(),
             media_id: String::new(),
+            quote_of: String::new(),
             sent_at_ms: 1_700_000_000_000,
             withdrawn: false,
             mine: false,
+            duration_ms: 0,
+            waveform: Vec::new(),
         }
     }
 
