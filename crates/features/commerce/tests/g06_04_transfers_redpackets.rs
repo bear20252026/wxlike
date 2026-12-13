@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{credit, cny, fund, harness, FileHarness};
+use common::{cny, credit, fund, harness, FileHarness};
 use wxlike_commerce::redpackets::RedPacketStatus;
 use wxlike_commerce::transfers::TransferStatus;
 use wxlike_commerce::CommerceError;
@@ -293,7 +293,15 @@ fn red_packet_sender_cannot_claim_own_packet_server_side_on_file_db() {
     h.membership.add("group-sender", "bob");
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-sender", cny(3_000), 2, "new year", "", "rp-sender-self")
+        .create_red_packet(
+            "alice",
+            "group-sender",
+            cny(3_000),
+            2,
+            "new year",
+            "",
+            "rp-sender-self",
+        )
         .expect("packet");
 
     let err = h

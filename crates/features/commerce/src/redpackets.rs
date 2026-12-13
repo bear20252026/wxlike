@@ -22,7 +22,7 @@ impl Commerce {
     /// [`CommerceError::Forbidden`]，绝不静默成功。客户端即便保留同类判断，也只作
     /// UX 提示（提前置灰/文案），真正的拒绝以本函数经 `redpacket.claim` 动作面返回
     /// 的领域错误为准。`sender_id` 落库后没有任何 UPDATE 路径（不可变），因此事务外
-    /// 的首次读即可作为权威判定；事务内的状态/份额校验在 [`core::Commerce::claim_in_tx`]
+    /// 的首次读即可作为权威判定；事务内的状态/份额校验在 `Commerce::claim_in_tx`
     /// 中完成。
     ///
     /// # Errors

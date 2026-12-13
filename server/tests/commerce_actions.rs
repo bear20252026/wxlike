@@ -773,10 +773,8 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
     // 规则变更连带修正（发送方自领 200 → 403）：本用例改用文件库栈，便于用第二个
     // 裸连接对 commerce_redpacket_claims / shares / redpackets 做落盘零副作用取证，
     // 与本文件 file_backed_payment_posts_exactly_one_journal（:1188）同一范式。
-    let dir = std::env::temp_dir().join(format!(
-        "wxlike-commerce-actions-dm-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("wxlike-commerce-actions-dm-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("stack.db");

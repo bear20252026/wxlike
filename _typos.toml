@@ -11,7 +11,15 @@
 # RFC 4648 的 base64 示例向量：`b64url_encode(b"fo") == "Zm8"` 是标准原文里的
 # 输入，不是 "of" 的错字。这里只豁免这一处写法，不把 `fo` 整个词从检查里拿掉
 # ——`extend-words` 是仓库级的长期白名单，随手加等于把工具关掉。
-extend-ignore-re = ['b64url_encode\(b"fo"\)']
+extend-ignore-re = [
+    'b64url_encode\(b"fo"\)',
+    # gcc 的 include 参数 `-Iinclude`：typos 会把 `-I` 前缀与 `include` 拼成一个
+    # 词 "Iinclude" 判错。这是被捕获的编译器原始输出里的字面，不是错字。
+    '-Iinclude',
+    # vefaas 沙箱的内核版本号 `6.6.95.bck.4-rc5`（`uname -a` 原始输出）；
+    # `bck` 是厂商后缀，不是 "back" 的误拼。
+    'bck\.4-rc5',
+]
 
 [default.extend-words]
 # owner type / owner id：`MessageStore::owner_pair` 的返回值，全仓库都这么叫

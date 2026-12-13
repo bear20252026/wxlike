@@ -492,3 +492,43 @@ warning: workspace (manifest) generated 1 warning
    Compiling dirs v6.0.0
    Compiling wxlike-container v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/container)
    Compiling wxlike-media v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/media)
+   Compiling wxlike-service-catalog v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/service-catalog)
+   Compiling wxlike-miniapps v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/miniapps)
+   Compiling wxlike-video v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/video)
+   Compiling utf-8 v0.7.6
+   Compiling tungstenite v0.24.0
+   Compiling wxlike-server v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/server)
+   Compiling tokio-tungstenite v0.24.0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11m 35s
+     Running tests/commerce_actions.rs (/tmp/qa-p3-overlay/debug/build/wxlike-server/8789dd3f0923b802/out/commerce_actions-8789dd3f0923b802)
+
+running 25 tests
+test action_with_bad_token_is_401 ... ok
+test action_without_token_is_401_not_404 ... ok
+test balance_and_statement_are_self_scoped_reads ... ok
+test actor_comes_from_token_not_payload ... ok
+test file_backed_payment_posts_exactly_one_journal ... ok
+test order_cancel_paid_is_illegal_transition ... ok
+test backstage_audience_gate_reconcile_and_entitlement ... ok
+test order_create_pay_fulfil_flow_and_idempotency ... ok
+test payment_create_is_idempotent_and_conflict_on_changed_params ... ok
+test provider_timeout_maps_to_504_and_leaves_state_unknown ... ok
+test payment_error_classification ... ok
+test payment_refresh_pending_changes_nothing_and_is_read_safe ... ok
+test payment_refresh_forbidden_for_outsider ... ok
+test redpacket_cover_id_is_whitelisted_and_arbitrary_urls_are_rejected ... ok
+test redpacket_claim_after_depleted_by_second_member_returns_409 ... ok
+test redpacket_create_forbidden_for_non_member ... ok
+test redpacket_direct_conversation_allows_both_parties_and_rejects_third_party ... ok
+test redpacket_requires_real_group_membership ... ok
+test transfer_create_insufficient_funds_does_not_freeze ... ok
+test transfer_accept_by_non_payee_403_and_keeps_pending ... ok
+test transfer_accept_forbidden_for_non_payee ... ok
+test transfer_create_same_idempotency_key_replays_and_freezes_once ... ok
+test transfer_insufficient_funds_is_conflict ... ok
+test unknown_action_is_bad_input ... ok
+test transfer_prepare_create_accept_is_idempotent ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.05s
+
+SERVER_OVERLAY_EXIT=0
