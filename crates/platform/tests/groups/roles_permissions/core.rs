@@ -1,7 +1,7 @@
 //! roles_permissions：由 crates/platform/tests/groups.rs 机械拆分而来的测试子模块（只搬代码，未改断言）。
 //! 分组主题：邀请/移除权限与领域层权限。
 
-use super::*;
+use super::super::*;
 
 #[tokio::test]
 async fn plain_member_may_not_invite() {

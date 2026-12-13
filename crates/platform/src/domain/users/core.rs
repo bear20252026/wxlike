@@ -16,7 +16,7 @@ use wxlike_persistence::{NewUser, UsersRepo};
 
 impl Credentials {
     pub(crate) fn captcha(&self) -> Option<(&str, &str)> {
-        super::captcha_pair(self.captcha_id.as_deref(), self.captcha_answer.as_deref())
+        super::super::captcha_pair(self.captcha_id.as_deref(), self.captcha_answer.as_deref())
     }
 }
 
@@ -98,7 +98,7 @@ pub struct Profile {
     /// 地区展示字段（默认空串）。
     pub region: String,
     /// 手机号：**仅本人 `/api/me` 与本人 profile 序列化**。公开 profile 与
-    /// 好友列表走 `super::profile_visibility::ProfileView`，不投影该字段。
+    /// 好友列表走 `super::super::profile_visibility::ProfileView`，不投影该字段。
     pub phone: String,
 }
 
@@ -130,7 +130,7 @@ impl Platform {
     pub fn register(&self, name: &str, password: &str) -> Result<String> {
         let name = validate::name(name)?;
         validate::password(password)?;
-        let phc = super::security::hash_argon2id(password)?;
+        let phc = super::super::security::hash_argon2id(password)?;
         let user_id = auth::random_hex(8);
         let now = wxlike_core::types::now_ms();
         {
@@ -179,7 +179,7 @@ impl Platform {
         // 401 invalid credentials——既不泄露“这个号注销过”，也不给任何凭据
         // 换回会话的机会（#114）。
         let ok = match creds.pw_algo.as_str() {
-            "argon2id" => super::security::verify_argon2id(password, &creds.pw_hash),
+            "argon2id" => super::super::security::verify_argon2id(password, &creds.pw_hash),
             _ => {
                 let rounds = if creds.pw_rounds <= 0 {
                     auth::DEFAULT_ROUNDS

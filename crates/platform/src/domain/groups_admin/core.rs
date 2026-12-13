@@ -12,10 +12,10 @@ use crate::validate;
 use crate::Platform;
 use serde::{Deserialize, Serialize};
 
-use super::repo::groups::{
+use super::super::repo::groups::{
     group_exists as repo_group_exists, members as repo_members, role_of as repo_role_of,
 };
-use super::repo::groups_admin::{
+use super::super::repo::groups_admin::{
     all_muted, announcement, delete_member_mute, group_mentions_for_user, insert_group_mention,
     insert_invite, insert_member_direct, invite, join_approval, join_request_status, join_requests,
     member_count, mute_until, set_all_muted, set_join_approval, update_join_request_status,

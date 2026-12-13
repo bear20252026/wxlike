@@ -9,12 +9,12 @@ use wxlike_core::{Envelope, MsgBody, MsgId, Store};
 use wxlike_platform::extract::ApiJson;
 use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
-use super::model::{
+use super::super::model::{
     allowed_convs, authorize_conv, hex, idempotent_msg_id, message_json, message_json_with_seq,
     parse_msg_id_hex, secret_ttl_expired, validate_voice_send, ForwardBody, HistoryQuery,
     RecallBody, SearchQuery, SendBody,
 };
-use super::{HistoryAuth, HistoryDeps};
+use super::super::{HistoryAuth, HistoryDeps};
 use crate::history_archive;
 
 /// 5xx 的统一出口：底层错误（SQLite/邮箱/hub）的原文可能带文件路径、

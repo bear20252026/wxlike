@@ -37,7 +37,8 @@ const BATCH_IDS: [&str; 4] = [
 
 /// 抽 `groups_admin.rs` 的 `routes()`（含跨行写法，手法同 317 文件）。
 fn admin_routes() -> Vec<(String, String)> {
-    let src = workspace_file("crates/platform/src/groups_admin.rs");
+    // 薄入口后实现位于 `groups_admin/core.rs`（入口仅 `mod core; pub use core::*`）。
+    let src = workspace_file("crates/platform/src/groups_admin/core.rs");
     let start = src
         .find("pub fn routes() -> Router<PlatformState>")
         .expect("groups_admin 的 routes() 搬了家或改了签名：同步更新本测试");
@@ -202,7 +203,8 @@ fn matcher_has_teeth_and_scope_stays_put() {
 /// `AllMuteBody{on}`。命令面发出的键必须都在里面。
 #[test]
 fn write_bodies_send_only_fields_the_server_accepts() {
-    let src = workspace_file("crates/platform/src/groups_admin.rs");
+    // 薄入口后实现位于 `groups_admin/core.rs`（入口仅 `mod core; pub use core::*`）。
+    let src = workspace_file("crates/platform/src/groups_admin/core.rs");
     for (marker, want) in [
         ("struct AnnouncementBody {", vec!["text", "media_id"]),
         ("struct AllMuteBody {", vec!["on"]),

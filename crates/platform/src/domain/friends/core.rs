@@ -18,12 +18,12 @@ use serde::Serialize;
 // `BackendUsersRepo` 实现了它，但 trait 必须在作用域内才能调用。
 use wxlike_persistence::UsersRepo;
 
-use super::repo::friends::{
+use super::super::repo::friends::{
     accept_request, are_friends, changes, changes_head, decline_request, delete_friend,
     ensure_friend, friends, incoming_requests, insert_request, log, outgoing_requests,
     reopen_request, request_by_id, request_by_pair, set_remark, user_exists,
 };
-use super::repo::users::{self as users_repo, BackendUsersRepo};
+use super::super::repo::users::{self as users_repo, BackendUsersRepo};
 
 /// 好友申请行；状态机在领域层，仓储层只负责存取。
 ///

@@ -72,7 +72,7 @@ async fn plain_member_rename_forbidden() {
     let (_state, app, _rec) = mk_app().await;
     let (_, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
-    let id = create(&app, &at, "原群名", &[bob.clone()]).await;
+    let id = create(&app, &at, "原群名", &[bob]).await;
 
     let (status, _) = call(
         &app,

@@ -23,7 +23,7 @@ use crate::validate;
 use crate::Platform;
 use serde::Serialize;
 
-use super::repo::groups::{
+use super::super::repo::groups::{
     count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,
     group_header as repo_group_header, groups_of_user as repo_groups_of_user, has_member,
     idempotent_response, insert_member, mark_dissolved, member_count, member_ids,
@@ -34,7 +34,7 @@ use super::repo::groups::{
 };
 
 // 建群命令面（单事务幂等）拆在 `groups_create`；handler 仍从 `domain::groups` 取类型。
-pub(crate) use super::groups_create::GroupCreateOutcome;
+pub(crate) use super::super::groups_create::GroupCreateOutcome;
 
 /// Task book A4: adding more members than this is refused.
 pub const MAX_GROUP_MEMBERS: usize = 1_000;
