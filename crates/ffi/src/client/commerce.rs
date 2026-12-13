@@ -276,6 +276,8 @@ fn transfer_from(v: &Value) -> FfiTransfer {
 fn red_packet_from(v: &Value) -> FfiRedPacket {
     FfiRedPacket {
         packet_id: str_field(v, "packet_id"),
+        // 兼容包3 新增的 FfiRedPacket.sender_id（服务端权威下发）；缺失时 str_field 回落空串。
+        sender_id: str_field(v, "sender_id"),
         total_cents: money_minor(&v["total"]),
         currency: str_field(&v["total"], "currency"),
         count: v["count"].as_i64().unwrap_or(0),

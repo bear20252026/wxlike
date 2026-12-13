@@ -509,6 +509,10 @@ pub struct FfiTransfer {
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiRedPacket {
     pub packet_id: String,
+    /// 发送方用户 id（服务端 `sender_id` 权威下发）。客户端据此做"我是发送方"
+    /// 的 UX 提示（如置灰领取按钮）；**能否领取的权威判定在服务端**
+    /// `claim_red_packet`（发送方自领返回 `FORBIDDEN`），客户端提示不能替代服务端拦截。
+    pub sender_id: String,
     pub total_cents: String,
     pub currency: String,
     pub count: i64,
