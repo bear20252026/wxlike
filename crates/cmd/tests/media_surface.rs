@@ -13,13 +13,29 @@ use wxlike_cmd::catalog::{
 };
 use wxlike_cmd::domains::{entries, EntryState};
 
-fn workspace_file(rel: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn workspace_root() -> &'static std::path::Path {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
         .expect("crates/cmd 的上两级必须是 workspace 根")
-        .join(rel);
+}
+
+fn workspace_file(rel: &str) -> String {
+    let path = workspace_root().join(rel);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()))
+}
+
+/// 同一逻辑文件可能被目录化（如 `uploads.rs` → `uploads/mod.rs`），
+/// 按候选顺序读第一个存在的；全部缺失时把候选与根目录一起报出来。
+fn workspace_file_first(rels: &[&str]) -> String {
+    let root = workspace_root();
+    for rel in rels {
+        let path = root.join(rel);
+        if let Ok(src) = std::fs::read_to_string(&path) {
+            return src;
+        }
+    }
+    panic!("以下候选路径都读不到：{rels:?}（workspace 根：{}）", root.display());
 }
 
 /// #319 这批命令的 id，按 catalog 顺序。
@@ -199,50 +215,121 @@ fn matcher_has_teeth_and_scope_stays_put() {
 
 // ---------------------------------------------------------------- 请求/查询形状
 
-/// 服务端 DTO 字段钉死：`UploadStart{purpose,name,size,mime,digest}`、
-/// `CompleteBody{digest}`、`FileListQuery{category,folder,sort,cursor,limit}`。
+/// 从 `pub struct X { ... }` 源码片段抽出 `(字段名, 类型原文)`。
+/// 只认字段声明行（`[pub] name: Type,`），跳过 `#[...]` 属性、注释与空行。
+fn parse_struct_fields(src: &str, marker: &str) -> Vec<(String, String)> {
+    let start = src.find(marker).unwrap_or_else(|| panic!("找不到 {marker}"));
+    let after = &src[start + marker.len()..];
+    let body = &after[..after.find('}').expect("结构体找不到尾")];
+    let mut out = Vec::new();
+    for raw in body.lines() {
+        let line = raw.trim().trim_end_matches(',');
+        let line = line
+            .strip_prefix("pub(crate) ")
+            .or_else(|| line.strip_prefix("pub "))
+            .unwrap_or(line);
+        let Some((name, ty)) = line.split_once(':') else {
+            continue; // 属性、注释、空行
+        };
+        let name = name.trim();
+        let ty = ty.trim();
+        if !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !ty.is_empty()
+        {
+            out.push((name.to_string(), ty.to_string()));
+        }
+    }
+    out
+}
+
+/// 按「必备字段 + 类型子串」校验 DTO 契约。
+/// 不钉死字段总数：允许后续 additive 字段演进，但必备字段缺失或类型漂移会红。
+fn assert_struct_contract(src: &str, marker: &str, required: &[(&str, &str)]) {
+    let fields = parse_struct_fields(src, marker);
+    for (name, type_substr) in required {
+        let actual = fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{marker} 缺少字段 {name}；实际字段：{fields:?}"));
+        assert!(
+            actual.1.contains(type_substr),
+            "{marker} 字段 {name} 类型应含 `{type_substr}`，实际为 `{}`；全部字段：{fields:?}",
+            actual.1
+        );
+    }
+}
+
+/// 服务端 DTO 契约：`UploadStart`（核心 5 字段 + 可选语音 `duration_ms`/`waveform`）、
+/// `CompleteBody`（digest + 可选语音元数据）、`FileListQuery`（5 个查询维度）。
+/// 不硬编码字段个数，改为「必备字段 + 类型子串」校验；命令面实际发出的键另做存在性断言。
 #[test]
 fn dtos_are_pinned_to_the_server_shapes() {
     let http = workspace_file("crates/features/media/src/http.rs");
-    let uploads = workspace_file("crates/features/media/src/uploads.rs");
+    // uploads 已目录化为 uploads/mod.rs；兼容旧扁平路径，避免再次搬家即红。
+    let uploads = workspace_file_first(&[
+        "crates/features/media/src/uploads/mod.rs",
+        "crates/features/media/src/uploads.rs",
+    ]);
     let files = workspace_file("crates/features/media/src/files.rs");
-    for (src, marker, want) in [
-        (
-            &uploads,
-            "pub struct UploadStart {",
-            vec!["purpose", "name", "size", "mime", "digest"],
-        ),
-        (&http, "struct CompleteBody {", vec!["digest"]),
-        (
-            &files,
-            "pub struct FileListQuery {",
-            vec!["category", "folder", "sort", "cursor", "limit"],
-        ),
-    ] {
-        let start = src
-            .find(marker)
-            .unwrap_or_else(|| panic!("找不到 {marker}"));
-        let after = &src[start + marker.len()..];
-        let body = &after[..after.find('}').expect("结构体找不到尾")];
-        let mut fields = Vec::new();
-        for line in body.lines() {
-            let t = line
-                .trim()
-                .trim_start_matches("pub ")
-                .trim_start_matches("pub(crate) ");
-            if let Some(f) = t.split(':').next() {
-                let f = f.trim();
-                if !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    fields.push(f.to_string());
-                }
-            }
-        }
-        assert_eq!(fields, want, "{marker} 字段变了");
-    }
-    // 命令面发出的键不许超出 DTO：start 的五个键、complete 的 digest。
+
+    // UploadStart：purpose/name/size/mime/digest 为核心契约，
+    // duration_ms/waveform 为可选语音元数据（Option，缺省=会话不携带）。
+    assert_struct_contract(
+        &uploads,
+        "pub struct UploadStart {",
+        &[
+            ("purpose", "Purpose"),
+            ("name", "String"),
+            ("size", "u64"),
+            ("mime", "String"),
+            ("digest", "String"),
+            ("duration_ms", "Option<u32>"),
+            ("waveform", "Option<Vec<u8>>"),
+        ],
+    );
+    // 语音波形语义：40 格、每格 0..=100（与消息层一致），防止契约被悄悄放宽。
+    assert!(
+        uploads.contains("WAVEFORM_BARS") && uploads.contains("*b > 100"),
+        "UploadStart 语音波形校验（40 格 / 0..=100）丢失"
+    );
+
+    // CompleteBody：完成确认体携带可选语音时长/波形（与 start 同一套校验）。
+    assert_struct_contract(
+        &http,
+        "struct CompleteBody {",
+        &[
+            ("digest", "Option<String>"),
+            ("duration_ms", "Option<u32>"),
+            ("waveform", "Option<Vec<u8>>"),
+        ],
+    );
+
+    // FileListQuery：文件中心查询维度（均为可选）。
+    assert_struct_contract(
+        &files,
+        "pub struct FileListQuery {",
+        &[
+            ("category", "Option<String>"),
+            ("folder", "Option<String>"),
+            ("sort", "Option<FileSort>"),
+            ("cursor", "Option<String>"),
+            ("limit", "Option<u32>"),
+        ],
+    );
+
+    // 命令面发出的键必须覆盖 DTO：start 的核心 5 键 + 语音两键（条件转发）。
     let handlers = workspace_file("crates/client/src/execute/handlers.rs");
     let seg = handler_segment(&handlers, "media.upload.start");
-    for key in ["purpose", "name", "size", "mime", "digest"] {
+    for key in [
+        "purpose",
+        "name",
+        "size",
+        "mime",
+        "digest",
+        "duration_ms",
+        "waveform",
+    ] {
         assert!(
             seg.contains(&format!("\"{key}\"")),
             "upload.start 没发 {key}"
