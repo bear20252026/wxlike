@@ -48,8 +48,9 @@ import com.wxlike.mobile.di.AppContainer
 import com.wxlike.mobile.di.CoreState
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxType
-import uniffi.wxlike_ffi.ConversationRow
-import uniffi.wxlike_ffi.OutboxState
+import com.wxlike.mobile.ui.v2.data.chat.ChatRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.chat.ChatConversation
+import com.wxlike.mobile.ui.v2.domain.chat.ChatOutboxState
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -82,14 +83,16 @@ fun ShareTargetScreen(
     val context = LocalContext.current
     val coreState by container.coreState.collectAsStateWithLifecycle()
     val repository: CoreRepository? = if (coreState is CoreState.Ready) container.repository else null
+    // 分享屏只依赖 chat domain 模型与 FFI-free 适配层；FFI 类型不进入 ui/ 树。
+    val chatRepo = remember(repository) { repository?.let { ChatRepositoryAdapter(it) } }
     val parsed = remember(input) { ShareIntentParser.parse(input) }
     val scope = rememberCoroutineScope()
 
-    var convs by remember { mutableStateOf<List<ConversationRow>?>(null) }
+    var convs by remember { mutableStateOf<List<ChatConversation>?>(null) }
     var convError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(repository) {
-        val r = repository ?: return@LaunchedEffect
-        runCatching { r.conversations().conversations }
+        val repo = chatRepo ?: return@LaunchedEffect
+        runCatching { repo.conversations() }
             .onSuccess { convs = it }
             .onFailure { convError = it.message ?: it.toString() }
     }
@@ -106,9 +109,9 @@ fun ShareTargetScreen(
         preparing = false
     }
 
-    var selected by remember { mutableStateOf<ConversationRow?>(null) }
+    var selected by remember { mutableStateOf<ChatConversation?>(null) }
     // 确认发送后 selected 会清空；重试失败项仍需目标会话，故单独保留 lastConv。
-    var lastConv by remember { mutableStateOf<ConversationRow?>(null) }
+    var lastConv by remember { mutableStateOf<ChatConversation?>(null) }
     var sending by remember { mutableStateOf(false) }
     var sendError by remember { mutableStateOf<String?>(null) }
     var textDone by remember { mutableStateOf<Boolean?>(null) }
@@ -120,16 +123,16 @@ fun ShareTargetScreen(
     }
 
     fun sendText(conv: String) {
-        val r = repository ?: return
+        val repo = chatRepo ?: return
         val text = (parsed as? ShareParseResult.TextContent)?.text ?: return
         scope.launch {
             sending = true
             sendError = null
             textDone = null
             try {
-                val outcome = r.sendText(conv, text)
-                textDone = outcome.state != OutboxState.FAILED
-                if (outcome.state == OutboxState.FAILED) {
+                val outcome = repo.sendText(conv, text)
+                textDone = outcome.state != ChatOutboxState.FAILED
+                if (outcome.state == ChatOutboxState.FAILED) {
                     sendError = outcome.error.ifBlank { "发送失败" }
                 }
                 showResult = true
@@ -144,7 +147,7 @@ fun ShareTargetScreen(
     }
 
     fun sendImages(conv: String, retryOnlyFailed: Boolean) {
-        val r = repository ?: return
+        val repo = chatRepo ?: return
         val ok = prepared.filterIsInstance<ShareImagePreparer.Result.Ok>()
         if (ok.isEmpty()) return
         val targets = if (retryOnlyFailed) {
@@ -178,9 +181,9 @@ fun ShareTargetScreen(
                 val state = imageStates[idx]
                 updateImageState(idx) { it.copy(status = ImgStatus.UPLOADING, progress = 0, error = "") }
                 try {
-                    val outcome = r.sendImage(
+                    val outcome = repo.sendImage(
                         conv = conv,
-                        uri = Uri.fromFile(file),
+                        uri = Uri.fromFile(file).toString(),
                         text = "",
                         onProgress = { uploaded, total ->
                             val pct = if (total > 0L) (uploaded * 100L / total).toInt() else 0
@@ -189,7 +192,7 @@ fun ShareTargetScreen(
                         mime = state.mime,
                         idempotencyKey = state.key,
                     )
-                    if (outcome.state == OutboxState.FAILED) {
+                    if (outcome.state == ChatOutboxState.FAILED) {
                         updateImageState(idx) {
                             it.copy(status = ImgStatus.FAILED, error = outcome.error.ifBlank { "发送失败" }, taskId = outcome.taskId)
                         }
@@ -498,7 +501,7 @@ private fun decodeSampled(file: File, reqPx: Int): android.graphics.Bitmap? {
 }
 
 @Composable
-private fun ConversationRowItem(c: ConversationRow, onClick: () -> Unit) {
+private fun ConversationRowItem(c: ChatConversation, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -47,7 +47,6 @@ import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.WxType
 import com.wxlike.mobile.ui.v2.navigation.ConversationId
 import com.wxlike.mobile.ui.v2.navigation.WxDestination
-import com.wxlike.mobile.ui.v2.navigation.toPageAndArg
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxIconBtn
 import com.wxlike.mobile.ui.v2.components.WxIcons
@@ -166,12 +165,11 @@ fun SearchPageV2(nav: WxNav) {
 }
 
 /**
- * 搜索结果进入会话：走 D8 强类型 [WxDestination.OpenChat]（[ConversationId]），
- * 经 [toPageAndArg] 适配到既有 WxPage.CHAT + 单一 convId，不在页面里用裸 String? 混塞多种 id。
+ * 搜索结果进入会话：走 C-1 强类型 [WxDestination.OpenChat]（[ConversationId]），
+ * 由 WxNav.push 经 toPageAndArg 适配到既有 WxPage.CHAT + 单一 convId，调用点不拼路由字符串。
  */
 private fun openChat(nav: WxNav, conversationId: String) {
-    val (page, arg) = WxDestination.OpenChat(ConversationId(conversationId)).toPageAndArg()
-    nav.push(page, arg)
+    nav.push(WxDestination.OpenChat(ConversationId(conversationId)))
 }
 
 /* ============================================================ 顶部搜索栏 */

@@ -52,7 +52,8 @@ import com.wxlike.mobile.ui.v2.WxDimen
  *
  * 全部纯矢量 / Canvas 绘制，无网络图片、无第三方 logo 位图。
  */
-object WxBrandIcons {
+// C-2：品牌/多层图标集合仅模块内可见（internal）；对外唯一图标入口是 public 的 [WxIcons]。
+internal object WxBrandIcons {
 
     /**
      * 底部 Tab 第一项品牌双气泡（IC-01-09 / IC-02-11 / IC-03-14 / IC-04-13）。

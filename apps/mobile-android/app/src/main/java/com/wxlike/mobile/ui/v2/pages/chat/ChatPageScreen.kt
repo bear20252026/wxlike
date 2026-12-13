@@ -37,7 +37,7 @@ import com.wxlike.mobile.ui.feature.voice.VoiceRecorderHost
 import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
-import com.wxlike.mobile.ui.v2.WxPage
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.WxType
 import com.wxlike.mobile.ui.v2.components.BuiltInEmojiPanel
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
@@ -147,12 +147,12 @@ fun ChatPage(nav: WxNav, conv: String?) {
                 unread = groupUnread,
                 muted = groupMuted,
                 onBack = { nav.pop() },
-                onTitle = { nav.push(WxPage.GROUP_INFO) },
-                onMore = { nav.push(WxPage.CHAT_SETTINGS) },
+                onTitle = { nav.push(WxDestination.GroupInfo) },
+                onMore = { nav.push(WxDestination.ChatSettings) },
             )
             chatId == null -> ChatEmptyNavBar(
                 onBack = { nav.pop() },
-                onMore = { nav.push(WxPage.CHAT_SETTINGS) },
+                onMore = { nav.push(WxDestination.ChatSettings) },
             )
             else -> WxNavBar(
                 title = groupTitle,

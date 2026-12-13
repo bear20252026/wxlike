@@ -3,7 +3,7 @@ package com.wxlike.mobile.ui.v2.domain.outbox
 /**
  * 发件箱域仓库接口（A-2，照抄 A-1 ChatRepository 三层范式）。
  *
- * UI（ui/components/OutboxPanel）只依赖本接口与 [OutboxSummary] 等值类型，不 import 任何
+ * UI 只依赖本接口与 [OutboxSummary] 等值类型，不 import 任何
  * `uniffi` 类型。实现位于 `ui/v2/data/outbox/OutboxRepositoryAdapter`（FFI-free 适配层），
  * 它委托 `com.wxlike.mobile.data.CoreRepository` 的 outbox 投影方法（`outboxDomain*`）；
  * FFI ↔ domain 映射在 `com.wxlike.mobile.data.outbox.OutboxMappers`（data 层允许 import FFI）。

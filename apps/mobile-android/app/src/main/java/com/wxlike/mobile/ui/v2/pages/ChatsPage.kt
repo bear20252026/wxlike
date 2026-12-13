@@ -42,6 +42,8 @@ import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxDimen
 import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.WxPage
+import com.wxlike.mobile.ui.v2.navigation.ConversationId
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.WxType
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxAvatar
@@ -102,7 +104,7 @@ fun ChatsPage(nav: WxNav) {
             title = "${WxBrand.appName}($unreadTotal)",
             actions = {
                 WxButtons.WxNavIconButton(
-                    onClick = { nav.push(WxPage.SEARCH) },
+                    onClick = { nav.push(WxDestination.Search) },
                     icon = WxIcons.Nav.Search,
                     contentDescription = "搜索",
                 )
@@ -113,9 +115,9 @@ fun ChatsPage(nav: WxNav) {
                     onAction = { action ->
                         when (val outcome = HomePlusMenuLogic.resolve(action)) {
                             is HomeMenuOutcome.Navigate -> when (outcome.route) {
-                                "NEWFRIENDS" -> nav.push(WxPage.NEWFRIENDS)
-                                "SCAN" -> nav.push(WxPage.SCAN)
-                                "PAY" -> nav.push(WxPage.PAY)
+                                "NEWFRIENDS" -> nav.push(WxDestination.NewFriends)
+                                "SCAN" -> nav.push(WxDestination.DiscoverScan)
+                                "PAY" -> nav.push(WxDestination.Pay)
                                 else -> toast("暂不支持：${outcome.route}")
                             }
                             is HomeMenuOutcome.Blocked -> toast(outcome.reason)
@@ -146,7 +148,7 @@ fun ChatsPage(nav: WxNav) {
             state is ChatsUiState.Ready -> ChatsListPane(
                 items = state.items,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                onOpenChat = { nav.push(WxPage.CHAT, it) },
+                onOpenChat = { nav.push(WxDestination.OpenChat(ConversationId(it))) },
             )
         }
 
@@ -304,7 +306,7 @@ private fun ChatsEmptyPane(nav: WxNav, modifier: Modifier = Modifier) {
                 )
                 WxButtons.WxPillButton(
                     text = "发起会话",
-                    onClick = { nav.push(WxPage.NEWFRIENDS) },
+                    onClick = { nav.push(WxDestination.NewFriends) },
                     modifier = Modifier.width(140.dp),
                 )
             }

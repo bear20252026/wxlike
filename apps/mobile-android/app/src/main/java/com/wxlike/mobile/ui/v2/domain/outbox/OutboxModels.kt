@@ -5,7 +5,7 @@ package com.wxlike.mobile.ui.v2.domain.outbox
  *
  * 本包只放 Kotlin 值类型与纯逻辑，**禁止 import uniffi**：FFI `OutboxState / OutboxSummary /
  * OutboxEntry / FlushReport` 只允许出现在 `com.wxlike.mobile.data.outbox.OutboxMappers`，
- * 由它投影成本文件的稳定模型。UI（ui/components/OutboxPanel）只依赖这里的类型与
+ * 由它投影成本文件的稳定模型。UI 只依赖这里的类型与
  * [OutboxRepository] 接口。
  *
  * 发件箱真相在 Rust 持久 outbox（SQLite），本域不维护第二套发送队列；这里只做展示投影与

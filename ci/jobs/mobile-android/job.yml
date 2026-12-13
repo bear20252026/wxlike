@@ -33,6 +33,13 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
         with:
           node-version: "22"
+      # C-4：Android 架构守卫（纯静态、无需 SDK/NDK），在重工具链之前快速失败。
+      # 脚本：scripts/qa/android-arch-guard.sh（uniffi=0 / pages≤600 / 裸路由=0 /
+      # 图标单入口 / versionName=0.5.2）。本 job 整体当前不进门禁（见文件头注释），
+      # 故该 step 在 job 内为普通阻断步，但对合并门禁仍非阻断，提权需用户决定。
+      - name: Android architecture guard (C-1..C-4 static gates)
+        shell: bash
+        run: bash scripts/qa/android-arch-guard.sh
       - name: Rust toolchain + Android targets
         shell: bash
         run: |

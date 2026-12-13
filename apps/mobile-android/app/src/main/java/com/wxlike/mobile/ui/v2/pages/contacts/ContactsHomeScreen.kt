@@ -37,6 +37,7 @@ import com.wxlike.mobile.ui.v2.components.WxAvatar
 import com.wxlike.mobile.ui.v2.components.WxSheet
 import com.wxlike.mobile.ui.v2.navigation.ContactId
 import com.wxlike.mobile.ui.v2.navigation.WxDestination
+import com.wxlike.mobile.ui.v2.navigation.toTabDestinationOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -200,7 +201,7 @@ fun ContactsHomeScreen(nav: WxNav) {
                 )
             }
         }
-        WxTabBar(active = WxPage.CONTACTS, onSelect = { page -> nav.push(page) })
+        WxTabBar(active = WxPage.CONTACTS, onSelect = { page -> page.toTabDestinationOrNull()?.let { nav.push(it) } })
     }
 
     WxSheet(visible = state.addSheetVisible, onDismiss = { holder.showAddSheet(false) }) {

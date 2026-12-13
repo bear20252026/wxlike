@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.WxPage
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxBrandIcons
 import com.wxlike.mobile.ui.v2.components.WxButtons
@@ -55,7 +56,7 @@ fun DiscoverPage(nav: WxNav) {
             title = "发现",
             actions = {
                 WxButtons.WxNavIconButton(
-                    onClick = { nav.push(WxPage.SEARCH) },
+                    onClick = { nav.push(WxDestination.Search) },
                     icon = WxIcons.Nav.Search,
                     iconTint = WxColor.ink,
                     iconSize = 24.dp,
@@ -83,14 +84,14 @@ fun DiscoverPage(nav: WxNav) {
                 DiscoverRow(
                     label = "动态",
                     icon = { WxBrandIcons.WxDiscoverMomentsIcon(iconSize = 18.dp) },
-                    onClick = { nav.push(WxPage.MOMENTS_HOME) },
+                    onClick = { nav.push(WxDestination.MeMoments) },
                     divider = true,
                 )
                 DiscoverRow(
                     label = "短视频",
                     icon = { WxLineIcon(WxIcons.Discover.ShortVideo, tint = WxColor.orange, size = 18.dp) },
                     trailing = { DiscoverVideoBars() },
-                    onClick = { nav.push(WxPage.CHANNELS) },
+                    onClick = { nav.push(WxDestination.DiscoverChannels) },
                     divider = true,
                 )
                 DiscoverRow(
@@ -108,7 +109,7 @@ fun DiscoverPage(nav: WxNav) {
                 DiscoverRow(
                     label = "扫一扫",
                     icon = { WxLineIcon(WxIcons.Discover.Scan, tint = WxColor.blue, size = 18.dp) },
-                    onClick = { nav.push(WxPage.SCAN) },
+                    onClick = { nav.push(WxDestination.DiscoverScan) },
                     divider = true,
                 )
                 DiscoverRow(
@@ -132,7 +133,7 @@ fun DiscoverPage(nav: WxNav) {
                 DiscoverRow(
                     label = "搜索",
                     icon = { WxLineIcon(WxIcons.Discover.Search, tint = WxColor.red, size = 18.dp) },
-                    onClick = { nav.push(WxPage.SEARCH) },
+                    onClick = { nav.push(WxDestination.Search) },
                     divider = false,
                 )
             }
@@ -156,7 +157,7 @@ fun DiscoverPage(nav: WxNav) {
                 DiscoverRow(
                     label = "小程序",
                     icon = { WxLineIcon(WxIcons.Discover.MiniProgram, tint = WxColor.purpleMini, size = 18.dp) },
-                    onClick = { nav.push(WxPage.MINI) },
+                    onClick = { nav.push(WxDestination.DiscoverMini) },
                     divider = false,
                 )
             }

@@ -13,6 +13,10 @@ import androidx.compose.ui.unit.dp
 /**
  * WxLike v3 自定义图标库（1:1 复刻设计稿，禁止 Material 默认图标近似）。
  *
+ * C-2 架构边界：本对象是 app 模块**唯一 public 图标门面**；[WxIconsV4] 与 [WxBrandIcons]
+ * 已降为 `internal`，仅在本模块内被既有页面复用，对外不可见。新增图标一律收敛到本对象，
+ * 不得再导出新的 public 图标集合（由 scripts/qa/android-arch-guard.sh 第 4 条守卫）。
+ *
  * 约定：
  * - 所有图标 viewport = 24×24，**尺寸在调用处用 `.size(dp)` 决定**（令牌：WxDimen.icon=18dp、
  *   WxDimen.iconSm=16dp、WxDimen.chevron=16dp、顶栏 24dp、05 网格 28dp）。

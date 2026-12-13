@@ -30,6 +30,7 @@ import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxDimen
 import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.WxPage
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.WxType
 import com.wxlike.mobile.ui.v2.components.WxBrandIcons
 import com.wxlike.mobile.ui.v2.components.WxButtons
@@ -70,7 +71,7 @@ fun MePage(nav: WxNav) {
             WxCell(
                 label = "服务",
                 icon = { WxLineIcon(WxIcons.Me.Service, tint = WxColor.green, size = 24.dp) },
-                onClick = { nav.push(WxPage.WALLET) },
+                onClick = { nav.push(WxDestination.Wallet) },
                 border = false,
             )
 
@@ -78,11 +79,11 @@ fun MePage(nav: WxNav) {
 
             // 分组二：收藏 / 动态 / 作品 / 小店与卡包 / 表情
             Column(Modifier.fillMaxWidth().background(WxColor.card)) {
-                MeRow("收藏", { WxBrandIcons.WxMeFavoritesCube(iconSize = 24.dp) }, { nav.push(WxPage.FAVORITES) }, divider = true)
-                MeRow("动态", { WxLineIcon(WxIcons.Me.Moments, tint = WxColor.blue, size = 24.dp) }, { nav.push(WxPage.MOMENTS_HOME) }, divider = true)
-                MeRow("作品", { WxLineIcon(WxIcons.Me.Works, tint = WxColor.blue, size = 24.dp) }, { nav.push(WxPage.STICKER_WORK) }, divider = true)
-                MeRow("小店与卡包", { WxLineIcon(WxIcons.Me.ShopBag, tint = WxColor.red, size = 24.dp) }, { nav.push(WxPage.SHOP_CARDS) }, divider = true)
-                MeRow("表情", { WxLineIcon(WxIcons.Me.Emoji, tint = WxColor.yellowEmoji, size = 24.dp) }, { nav.push(WxPage.STICKERS) }, divider = false)
+                MeRow("收藏", { WxBrandIcons.WxMeFavoritesCube(iconSize = 24.dp) }, { nav.push(WxDestination.Favorites) }, divider = true)
+                MeRow("动态", { WxLineIcon(WxIcons.Me.Moments, tint = WxColor.blue, size = 24.dp) }, { nav.push(WxDestination.MeMoments) }, divider = true)
+                MeRow("作品", { WxLineIcon(WxIcons.Me.Works, tint = WxColor.blue, size = 24.dp) }, { nav.push(WxDestination.StickerWork) }, divider = true)
+                MeRow("小店与卡包", { WxLineIcon(WxIcons.Me.ShopBag, tint = WxColor.red, size = 24.dp) }, { nav.push(WxDestination.ShopCards) }, divider = true)
+                MeRow("表情", { WxLineIcon(WxIcons.Me.Emoji, tint = WxColor.yellowEmoji, size = 24.dp) }, { nav.push(WxDestination.MeStickers) }, divider = false)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -91,7 +92,7 @@ fun MePage(nav: WxNav) {
             WxCell(
                 label = "设置",
                 icon = { WxLineIcon(WxIcons.Me.Settings, tint = WxColor.blueGray, size = 24.dp) },
-                onClick = { nav.push(WxPage.SETTINGS) },
+                onClick = { nav.push(WxDestination.MeSettings) },
                 border = false,
             )
 
@@ -133,7 +134,7 @@ private fun MeHeader(nav: WxNav) {
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .padding(start = 22.dp, end = WxDimen.pagePad)
-                .clickable { nav.push(WxPage.PROFILE_EDIT) },
+                .clickable { nav.push(WxDestination.MeProfileEdit) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             WxAvatar(size = WxDimen.avatarLg, radius = WxDimen.cardRadius)
@@ -162,13 +163,13 @@ private fun MeHeader(nav: WxNav) {
                 ) {
                     WxButtons.WxPillButton(
                         text = "＋ 状态",
-                        onClick = { nav.push(WxPage.STATUS) },
+                        onClick = { nav.push(WxDestination.Status) },
                         fontSize = 13.sp,
                     )
                     Spacer(Modifier.width(10.dp))
                     WxButtons.WxPillButton(
                         text = "",
-                        onClick = { nav.push(WxPage.STATUS) },
+                        onClick = { nav.push(WxDestination.Status) },
                         round = true,
                         height = 22.dp,
                         textColor = WxColor.ink2,

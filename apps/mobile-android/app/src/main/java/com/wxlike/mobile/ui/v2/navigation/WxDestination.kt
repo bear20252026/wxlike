@@ -4,10 +4,11 @@ import com.wxlike.mobile.ui.v2.WxPage
 import com.wxlike.mobile.ui.v2.feature.call.CallKind
 
 /**
- * 通讯录线强类型目的地（架构边界 D8：新路由不再用裸 `String?` 混塞多种 id）。
+ * 全 App 强类型目的地（架构边界 D8 / C-1：路由唯一入口 = [WxDestination]）。
  *
- * 旧栈 `WxNav.push(WxPage, String?)` 仍承载既有 46 个路由（Phase 4 再整体迁移）；
- * 通讯录新增页面一律走 [WxDestination]，由 [toPageAndArg] 适配到旧枚举栈，返回栈行为不变。
+ * 所有页面跳转（push）都走本密封接口；[toPageAndArg] 适配到既有 [WxPage] 枚举栈，
+ * 同一个页面仍落在同一处、arg 原样透传，返回栈行为不变。通讯录 / 发现 / 我线及旧栈二级页
+ * 均已收口到本文件，禁止在调用点手写 `navigate("route/{id}")` 或拼接路由字符串。
  */
 @JvmInline
 value class ContactId(val value: String)
@@ -103,6 +104,62 @@ sealed interface WxDestination {
     data object MeProfileEdit : WxDestination
     /** 头部二维码 → 既有我的二维码页（交接 BLOCKED 目标，真实存在）。 */
     data object MeMyCode : WxDestination
+
+    /* ---- C-1：旧 WxPage 栈全部 push 路由补全为强类型目的地（toPageAndArg 映射保持原页面/原 arg） ---- */
+
+    /** 聊天 Tab 主页（WxPage.CHATS）。 */
+    data object ChatsHome : WxDestination
+
+    /** 收藏列表（WxPage.FAVORITES；区别于我线 [MeFavorites] → ME_FAVORITES）。 */
+    data object Favorites : WxDestination
+
+    /** 转账（参数为收款人/会话 id，原样透传到 WxPage.TRANSFER 的 arg）。 */
+    data class Transfer(val peerId: String) : WxDestination
+
+    /**
+     * 红包（WxPage.REDPACKET）。
+     * @param conversationId 会话 id（聊天内发红包）；@param openCovers true=打开红包封面选择（旧 arg="covers"）。
+     */
+    data class RedPacket(val conversationId: String = "", val openCovers: Boolean = false) : WxDestination
+
+    /** 聊天信息（WxPage.GROUP_INFO）。 */
+    data object GroupInfo : WxDestination
+    /** 聊天设置（WxPage.CHAT_SETTINGS）。 */
+    data object ChatSettings : WxDestination
+    /** 全局搜索（WxPage.SEARCH）。 */
+    data object Search : WxDestination
+    /** 收付款（WxPage.PAY）。 */
+    data object Pay : WxDestination
+    /** 我的状态（WxPage.STATUS）。 */
+    data object Status : WxDestination
+    /** 服务/钱包（WxPage.WALLET）。 */
+    data object Wallet : WxDestination
+    /** 贴图作品页（WxPage.STICKER_WORK）。 */
+    data object StickerWork : WxDestination
+    /** 小店与卡包（WxPage.SHOP_CARDS；区别于我线 [MeShopCards] → ME_SHOP_CARDS）。 */
+    data object ShopCards : WxDestination
+    /** 账号安全（WxPage.ACCOUNT_SECURITY）。 */
+    data object AccountSecurity : WxDestination
+    /** 个人信息与权限（WxPage.PRIVACY_PERMISSIONS）。 */
+    data object PrivacyPermissions : WxDestination
+    /** 通知设置（WxPage.NOTIFICATION_SETTINGS）。 */
+    data object NotificationSettings : WxDestination
+    /** 界面与显示（WxPage.DISPLAY_SETTINGS）。 */
+    data object DisplaySettings : WxDestination
+    /** 朋友权限（WxPage.FRIEND_PERMISSIONS）。 */
+    data object FriendPermissions : WxDestination
+    /** 存储空间（WxPage.STORAGE）。 */
+    data object Storage : WxDestination
+    /** 更多设置（WxPage.MORE_SETTINGS）。 */
+    data object MoreSettings : WxDestination
+    /** 其他功能（WxPage.SETTINGS_OTHER）。 */
+    data object SettingsOther : WxDestination
+    /** 音视频通话设置（WxPage.AV_CALL_SETTINGS）。 */
+    data object AvCallSettings : WxDestination
+    /** 聊天记录管理（WxPage.CHAT_HISTORY）。 */
+    data object ChatHistory : WxDestination
+    /** 支付消息（WxPage.PAY_CHAT）。 */
+    data object PayChat : WxDestination
 }
 
 /** 适配到既有 WxPage 枚举 + 单 arg（仅 PROFILE/CHAT 需要 id，且各自只有一种 id 类型）。 */
@@ -147,4 +204,42 @@ fun WxDestination.toPageAndArg(): Pair<WxPage, String?> = when (this) {
     WxDestination.MeSettings -> WxPage.SETTINGS to null
     WxDestination.MeProfileEdit -> WxPage.PROFILE_EDIT to null
     WxDestination.MeMyCode -> WxPage.MYCODE to null
+
+    /* ---- C-1 补全：旧栈 push 路由 → 同一 WxPage + 同一 arg，语义与返回栈不变 ---- */
+    WxDestination.ChatsHome -> WxPage.CHATS to null
+    WxDestination.Favorites -> WxPage.FAVORITES to null
+    is WxDestination.Transfer -> WxPage.TRANSFER to peerId
+    is WxDestination.RedPacket -> WxPage.REDPACKET to if (openCovers) "covers" else conversationId
+    WxDestination.GroupInfo -> WxPage.GROUP_INFO to null
+    WxDestination.ChatSettings -> WxPage.CHAT_SETTINGS to null
+    WxDestination.Search -> WxPage.SEARCH to null
+    WxDestination.Pay -> WxPage.PAY to null
+    WxDestination.Status -> WxPage.STATUS to null
+    WxDestination.Wallet -> WxPage.WALLET to null
+    WxDestination.StickerWork -> WxPage.STICKER_WORK to null
+    WxDestination.ShopCards -> WxPage.SHOP_CARDS to null
+    WxDestination.AccountSecurity -> WxPage.ACCOUNT_SECURITY to null
+    WxDestination.PrivacyPermissions -> WxPage.PRIVACY_PERMISSIONS to null
+    WxDestination.NotificationSettings -> WxPage.NOTIFICATION_SETTINGS to null
+    WxDestination.DisplaySettings -> WxPage.DISPLAY_SETTINGS to null
+    WxDestination.FriendPermissions -> WxPage.FRIEND_PERMISSIONS to null
+    WxDestination.Storage -> WxPage.STORAGE to null
+    WxDestination.MoreSettings -> WxPage.MORE_SETTINGS to null
+    WxDestination.SettingsOther -> WxPage.SETTINGS_OTHER to null
+    WxDestination.AvCallSettings -> WxPage.AV_CALL_SETTINGS to null
+    WxDestination.ChatHistory -> WxPage.CHAT_HISTORY to null
+    WxDestination.PayChat -> WxPage.PAY_CHAT to null
+}
+
+/**
+ * 底部 Tab 栏（WxTabBar 只发 CHATS / CONTACTS / DISCOVER / ME）→ 强类型目的地。
+ * 仅用于把 Tab 选择适配到 [WxDestination] 单入口；非 Tab 页返回 null，由调用方忽略。
+ * 注意：Tab 点击在既有交互里走 push（保留原行为），不在这里改成 switchTab。
+ */
+fun WxPage.toTabDestinationOrNull(): WxDestination? = when (this) {
+    WxPage.CHATS -> WxDestination.ChatsHome
+    WxPage.CONTACTS -> WxDestination.ContactsHome
+    WxPage.DISCOVER -> WxDestination.DiscoverMain
+    WxPage.ME -> WxDestination.MeHome
+    else -> null
 }

@@ -1,3 +1,16 @@
+/**
+ * WxNav —— 手写页面栈与 v2 导航宿主（不引入 navigation-compose）。
+ *
+ * C-1 架构边界：**路由唯一入口 = [com.wxlike.mobile.ui.v2.navigation.WxDestination]**。
+ * - 页面跳转（push）的唯一公开入口是 `WxNav.push(WxDestination)`；参数化路由（会话 id、
+ *   联系人 id、转账收款人、红包模式等）必须封装为 WxDestination 子类，禁止在调用点手写
+ *   navigate 字符串字面量路由（例如 route/{id} 形式的手工拼接）。
+ * - `WxDestination.toPageAndArg()` 把强类型目的地适配到既有 [WxPage] 枚举栈，同一页面仍落在
+ *   同一处、arg 原样透传，返回栈行为不变；[WxPage] 枚举保持不动。
+ * - `switchTab` / `reset` / `replace` 是栈级 Tab 切换 / 重置 / 替换原语（操作栈底或当前项），
+ *   不承载参数化路由，仍以 [WxPage] 枚举表达。
+ * - 架构守卫 `scripts/qa/android-arch-guard.sh` 第 3 条禁止本文件出现裸 navigate 字符串字面量调用。
+ */
 package com.wxlike.mobile.ui.v2
 
 import androidx.activity.compose.BackHandler
@@ -117,11 +130,10 @@ class WxNav(initial: WxPage = WxPage.LOGIN) {
     val depth: Int get() = stack.size
     val canGoBack: Boolean get() = stack.size > 1
 
-    fun push(page: WxPage, arg: String? = null) {
-        stack.add(WxDest(page, arg))
-    }
-
-    /** 强类型目的地入口（D8）：适配到旧 WxPage 栈并保留 [WxDestination]，返回栈行为不变。 */
+    /**
+     * 路由唯一入口（C-1）：强类型 [WxDestination] 适配到既有 WxPage 栈并保留 destination，
+     * 返回栈行为不变。旧的「枚举 + 字符串参数」裸重载已移除，调用点一律走本方法。
+     */
     fun push(dest: WxDestination) {
         val (page, arg) = dest.toPageAndArg()
         stack.add(WxDest(page, arg, dest))

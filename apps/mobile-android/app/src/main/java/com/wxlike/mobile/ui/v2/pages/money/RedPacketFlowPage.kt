@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
-import com.wxlike.mobile.ui.v2.WxPage
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.WxType
 import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxIconsV4
@@ -116,7 +116,7 @@ fun RedPacketFlowPage(nav: WxNav, convId: String?) {
             onBack = { nav.pop() },
             onAmountChange = { amountYuan = filterYuanInput(it) },
             onBlessingChange = { if (it.length <= 60) blessing = it },
-            onOpenCovers = { nav.push(WxPage.REDPACKET, "covers") },
+            onOpenCovers = { nav.push(WxDestination.RedPacket(openCovers = true)) },
             onSubmit = {
                 val cents = MoneyAmounts.yuanInputToCents(amountYuan)
                 if (!MoneyAmounts.isPositiveCents(cents)) {

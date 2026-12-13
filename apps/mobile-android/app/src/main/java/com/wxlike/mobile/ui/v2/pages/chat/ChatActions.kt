@@ -8,7 +8,7 @@ import com.wxlike.mobile.data.BuiltInEmoji
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.data.EmojiTokenLogic
 import com.wxlike.mobile.ui.v2.WxNav
-import com.wxlike.mobile.ui.v2.WxPage
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.data.chat.ChatRepositoryAdapter
 import com.wxlike.mobile.ui.v2.domain.chat.ChatConversation
 import com.wxlike.mobile.ui.v2.domain.chat.ChatOutboxState
@@ -316,7 +316,7 @@ internal class ChatPageActions(
             "相册" -> launchAlbum()
             "拍摄", "位置", "个人名片", "文件", "音乐" ->
                 attachUnavailableReason(label)?.let { toast(it) }
-            "收藏" -> nav.push(WxPage.FAVORITES)
+            "收藏" -> nav.push(WxDestination.Favorites)
             "转账" -> {
                 if (ui.realGroup) {
                     toast(groupTransferBlockedReason())
@@ -325,7 +325,7 @@ internal class ChatPageActions(
                     if (peer.isNullOrBlank()) {
                         toast("无法从当前会话解析收款人，请从好友资料页点「转账」发起")
                     } else {
-                        nav.push(WxPage.TRANSFER, peer)
+                        nav.push(WxDestination.Transfer(peer))
                     }
                 }
             }
@@ -335,7 +335,7 @@ internal class ChatPageActions(
                 if (cid.isNullOrBlank()) {
                     toast("请先进入具体会话再发红包")
                 } else {
-                    nav.push(WxPage.REDPACKET, cid)
+                    nav.push(WxDestination.RedPacket(conversationId = cid))
                 }
             }
             else -> toast("$label 未接入")
