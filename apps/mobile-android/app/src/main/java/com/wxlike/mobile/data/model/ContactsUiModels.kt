@@ -56,3 +56,29 @@ data class ContactProfile(
     val region: String = "",
     val phone: String = "",
 )
+
+/**
+ * 旧 PagesA 通讯录页好友行：好友投影 + 逐个 profile 富化（A-1 收敛 PagesA FFI 用）。
+ * [profile] 为 null 表示资料读取失败（旧 PagesA 行为：行副文案显示「资料读取失败 · friendId」），
+ * 与 `contactFriends()`（不逐人拉 profile）区分，避免改变旧页 UI 行为。
+ */
+data class ContactFriendWithProfile(
+    val friend: ContactFriend,
+    val profile: ContactProfile?,
+)
+
+/**
+ * 旧 PagesA「新的朋友」申请行：申请投影 + 对方 profile 富化（A-1 收敛 PagesA FFI 用）。
+ * 保留 [fromUid]/[toUid] 双侧，供客户端搜索同时匹配收发双方；[profile] 为 best-effort 富化，
+ * 读取失败为 null，UI 回退对方 uid 作为展示名。
+ */
+data class ContactFriendRequestDetail(
+    val id: String,
+    val fromUid: String,
+    val toUid: String,
+    val message: String,
+    val status: String,
+    val createdAtMs: Long,
+    val incoming: Boolean,
+    val profile: ContactProfile?,
+)

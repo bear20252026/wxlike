@@ -66,6 +66,9 @@ import androidx.compose.ui.unit.sp
 import com.wxlike.mobile.data.BuiltInEmoji
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.data.EmojiTokenLogic
+import com.wxlike.mobile.data.model.ContactFriendRequestDetail
+import com.wxlike.mobile.data.model.ContactFriendWithProfile
+import com.wxlike.mobile.data.model.ContactProfile
 import com.wxlike.mobile.ui.feature.voice.VoiceMessageBubble
 import com.wxlike.mobile.ui.feature.voice.VoiceRecorderController
 import com.wxlike.mobile.ui.feature.voice.VoiceRecorderHost
@@ -94,12 +97,10 @@ import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxChatInputBar
 import com.wxlike.mobile.ui.v2.components.WxSheet
 import com.wxlike.mobile.ui.v2.components.WxTabBar
-import uniffi.wxlike_ffi.ChatMessage
-import uniffi.wxlike_ffi.ConversationRow
-import uniffi.wxlike_ffi.FfiFriend
-import uniffi.wxlike_ffi.FfiFriendRequest
-import uniffi.wxlike_ffi.FfiProfile
-import uniffi.wxlike_ffi.OutboxState
+import com.wxlike.mobile.ui.v2.data.chat.ChatRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.chat.ChatConversation
+import com.wxlike.mobile.ui.v2.domain.chat.ChatMessage
+import com.wxlike.mobile.ui.v2.domain.chat.ChatOutboxState
 import kotlinx.coroutines.launch
 
 // A 组：聊天详情 / 通讯录 / 好友资料 / 新的朋友（负责人：子代理 A）
@@ -121,6 +122,8 @@ fun ChatPage(nav: WxNav, conv: String?) {
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // 聊天线走 domain 接口（A-1）：UI 不直接碰 FFI；adapter 由 CoreRepository 派生。
+    val chatRepo = remember(repo) { repo?.let { ChatRepositoryAdapter(it) } }
 
     // 会话 id 来自真实会话列表 / 好友资料页；null 表示未选择会话的空态。
     val chatId: String? = conv?.takeIf { it.isNotBlank() }
@@ -154,7 +157,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
     // 消息操作：回复 / 转发 / 撤回 / 收藏 / 会话内搜索 / 图片分片上传进度。
     var replyTo by remember { mutableStateOf<ChatBubble?>(null) }
     var forwardTarget by remember { mutableStateOf<ChatBubble?>(null) }
-    var forwardConvs by remember { mutableStateOf<List<ConversationRow>>(emptyList()) }
+    var forwardConvs by remember { mutableStateOf<List<ChatConversation>>(emptyList()) }
     var forwardBusy by remember { mutableStateOf(false) }
     var recallTarget by remember { mutableStateOf<ChatBubble?>(null) }
     var favoriteTarget by remember { mutableStateOf<ChatBubble?>(null) }
@@ -168,20 +171,21 @@ fun ChatPage(nav: WxNav, conv: String?) {
     // 进入会话：读登录态、真实标题/群属性、上报已读、拉历史。
     LaunchedEffect(repo, chatId, refreshKey) {
         val r: CoreRepository = repo ?: return@LaunchedEffect
+        val chat = chatRepo ?: return@LaunchedEffect
         val id = chatId ?: return@LaunchedEffect
         loading = true
         historyError = null
         runCatching { r.session() }.onSuccess { userId = it.userId }
         runCatching { r.me() }.onSuccess { myName = it.name }
-        runCatching { r.conversations() }.onSuccess { page ->
-            val c = page.conversations.firstOrNull { it.conv == id }
+        runCatching { chat.conversations() }.onSuccess { rows ->
+            val c = rows.firstOrNull { it.conv == id }
             realTitle = c?.title
             realGroup = c?.kind?.contains("group", ignoreCase = true) == true || (c?.members ?: 0) > 2
             realMembers = c?.members?.toInt() ?: 0
             realUnread = c?.unread?.toInt() ?: 0
         }
-        runCatching { r.markRead(id) }
-        runCatching { r.history(id, 0L, 30L) }
+        runCatching { chat.markRead(id) }
+        runCatching { chat.history(id, 0L, 30L) }
             .onSuccess { page ->
                 realMessages = page.messages
                 // 历史权威返回后，清掉仅处于排队中的本地气泡（失败气泡保留以便重试）。
@@ -220,7 +224,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
             BuiltInEmoji.token(context, resId).takeIf { it.isNotBlank() }
         }
         val payload = EmojiTokenLogic.composePayload(emojiTokens, text)
-        val r = repo ?: run { toast("未连接本地核心，无法发送"); return }
+        val chat = chatRepo ?: run { toast("未连接本地核心，无法发送"); return }
         if (payload.isEmpty() || sending) return
         val quote = replyTo
         sending = true
@@ -239,12 +243,12 @@ fun ChatPage(nav: WxNav, conv: String?) {
             try {
                 // 回复走 sendTextReply（quote_of）；普通文本走 sendText。
                 val outcome = if (quote != null && quote.msgId.isNotBlank()) {
-                    r.sendTextReply(id, payload, quote.msgId)
+                    chat.sendTextReply(id, payload, quote.msgId)
                 } else {
-                    r.sendText(id, payload)
+                    chat.sendText(id, payload)
                 }
                 val idx = localBubbles.indexOfFirst { it.id == bubble.id }
-                if (outcome.state == OutboxState.FAILED) {
+                if (outcome.state == ChatOutboxState.FAILED) {
                     if (idx >= 0) {
                         localBubbles[idx] = bubble.copy(
                             status = 2,
@@ -275,11 +279,11 @@ fun ChatPage(nav: WxNav, conv: String?) {
     }
 
     fun retryLocal(b: LocalSentBubble) {
-        val r = repo ?: return
+        val chat = chatRepo ?: return
         val id = chatId ?: return
         scope.launch {
             try {
-                if (b.taskId.isNotBlank()) r.retryOutbox(b.taskId) else r.sendText(id, b.text)
+                if (b.taskId.isNotBlank()) chat.retryOutbox(b.taskId) else chat.sendText(id, b.text)
                 localBubbles.removeAll { it.id == b.id }
                 toast("已重新加入发送队列")
                 refreshKey += 1
@@ -294,7 +298,7 @@ fun ChatPage(nav: WxNav, conv: String?) {
 
     fun sendImageUri(uri: Uri) {
         val id = chatId ?: return
-        val r = repo ?: run { toast("未连接本地核心，无法发送图片"); return }
+        val chat = chatRepo ?: run { toast("未连接本地核心，无法发送图片"); return }
         scope.launch {
             sending = true
             sendError = null
@@ -302,12 +306,12 @@ fun ChatPage(nav: WxNav, conv: String?) {
             uploadTotal = 0L
             try {
                 // onProgress 只回传服务端分片回执确认过的字节偏移，不做本地估算。
-                val outcome = r.sendImage(id, uri, onProgress = { uploaded, total ->
+                val outcome = chat.sendImage(id, uri.toString(), onProgress = { uploaded, total ->
                     uploadProgress = uploaded
                     uploadTotal = total
                 })
                 val newId = localSeq++
-                if (outcome.state == OutboxState.FAILED) {
+                if (outcome.state == ChatOutboxState.FAILED) {
                     localBubbles.add(
                         LocalSentBubble(
                             id = newId,
@@ -380,13 +384,13 @@ fun ChatPage(nav: WxNav, conv: String?) {
                 forwardTarget = b
                 forwardBusy = true
                 scope.launch {
-                    val r = repo
-                    if (r == null) {
+                    val chat = chatRepo
+                    if (chat == null) {
                         toast("未连接本地核心，无法转发")
                         forwardBusy = false
                         return@launch
                     }
-                    runCatching { r.conversations().conversations }
+                    runCatching { chat.conversations() }
                         .onSuccess { forwardConvs = it }
                         .onFailure { toast("加载会话失败：${it.message ?: it}") }
                     forwardBusy = false
@@ -409,14 +413,14 @@ fun ChatPage(nav: WxNav, conv: String?) {
         }
     }
 
-    fun doForward(targetConv: ConversationRow) {
+    fun doForward(targetConv: ChatConversation) {
         val msg = forwardTarget ?: return
         val id = chatId ?: return
-        val r = repo ?: run { toast("未连接本地核心"); return }
+        val chat = chatRepo ?: run { toast("未连接本地核心"); return }
         scope.launch {
             forwardBusy = true
             try {
-                val result = r.forwardMessage(id, targetConv.conv, msg.msgId)
+                chat.forwardMessage(id, targetConv.conv, msg.msgId)
                 toast("已转发到「${targetConv.title.ifBlank { targetConv.conv }}」")
                 forwardTarget = null
                 refreshKey += 1
@@ -431,10 +435,10 @@ fun ChatPage(nav: WxNav, conv: String?) {
     fun doRecall() {
         val msg = recallTarget ?: return
         val id = chatId ?: return
-        val r = repo ?: run { toast("未连接本地核心"); return }
+        val chat = chatRepo ?: run { toast("未连接本地核心"); return }
         scope.launch {
             try {
-                r.recallMessage(id, msg.msgId)
+                chat.recallMessage(id, msg.msgId)
                 toast("已撤回")
                 recallTarget = null
                 refreshKey += 1
@@ -447,10 +451,10 @@ fun ChatPage(nav: WxNav, conv: String?) {
     fun doFavorite() {
         val msg = favoriteTarget ?: return
         val id = chatId ?: return
-        val r = repo ?: run { toast("未连接本地核心"); return }
+        val chat = chatRepo ?: run { toast("未连接本地核心"); return }
         scope.launch {
             try {
-                r.favoriteMessage(
+                chat.favoriteMessage(
                     sourceConv = id,
                     sourceMsgId = msg.msgId,
                     kind = msg.kind,
@@ -472,14 +476,14 @@ fun ChatPage(nav: WxNav, conv: String?) {
     fun runSearch() {
         val q = searchQuery.trim()
         val id = chatId ?: return
-        val r = repo ?: run { toast("未连接本地核心"); return }
+        val chat = chatRepo ?: run { toast("未连接本地核心"); return }
         if (q.isEmpty() || searchLoading) return
         scope.launch {
             searchLoading = true
             try {
                 // 服务端 /api/search/messages 为全局跨会话搜索，不接受 conv 范围参数；
                 // 会话内过滤在客户端按 ChatMessage.conv 做。
-                val all = r.searchMessages(q, 50L)
+                val all = chat.searchMessages(q, 50L)
                 searchResults = all.filter { it.conv == id }
             } catch (e: Exception) {
                 toast("搜索失败：${e.message ?: e}")
@@ -1457,16 +1461,17 @@ private fun ImageBubble(b: ChatBubble, repository: CoreRepository?) {
     }
     var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    val chat = remember(repository) { repository?.let { ChatRepositoryAdapter(it) } }
     LaunchedEffect(b.mediaId) {
-        val r = repository
-        if (r == null) {
+        val chatRepo = chat
+        if (chatRepo == null) {
             loadError = "核心未连接"
             return@LaunchedEffect
         }
         try {
             // 真实媒体字节：mediaBlobGet 读 /api/media/{media_id}?thumb=1，不使用灰块占位。
-            val blob = r.mediaBlob(b.mediaId, thumb = true)
-            bitmap = BitmapFactory.decodeByteArray(blob.bytes, 0, blob.bytes.size)
+            val bytes = chatRepo.mediaBytes(b.mediaId, thumb = true)
+            bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (t: Throwable) {
             loadError = t.message ?: t.toString()
         }
@@ -1551,24 +1556,16 @@ fun ContactsPage(nav: WxNav) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
 
-    var contacts by remember { mutableStateOf<List<Pair<FfiFriend, FfiProfile?>>?>(null) }
+    var contacts by remember { mutableStateOf<List<ContactFriendWithProfile>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
 
     LaunchedEffect(repo, refreshKey) {
         val r = repo ?: return@LaunchedEffect
         loadError = null
-        runCatching {
-            r.friends().map { friend ->
-                val profile = try {
-                    r.profile(friend.friendId)
-                } catch (_: Throwable) {
-                    // 资料读失败不伪造姓名；至少保留 friend_id 与备注，单独标记。
-                    null
-                }
-                friend to profile
-            }
-        }.onSuccess { contacts = it }
+        // 好友 + 逐个 profile 富化收敛到 data 层投影（A-1）；profile 失败为 null，UI 单独标记。
+        runCatching { r.contactFriendsWithProfiles() }
+            .onSuccess { contacts = it }
             .onFailure { loadError = it.message ?: it.toString() }
     }
 
@@ -1614,8 +1611,8 @@ fun ContactsPage(nav: WxNav) {
             }
             else -> {
                 val all = contacts.orEmpty()
-                val starred = all.filter { it.first.starred }
-                val regular = all.filterNot { it.first.starred }
+                val starred = all.filter { it.friend.starred }
+                val regular = all.filterNot { it.friend.starred }
                 LazyColumn(Modifier.weight(1f).fillMaxSize()) {
                     item {
                         Column(Modifier.fillMaxWidth().background(WxColor.card)) {
@@ -1656,15 +1653,15 @@ fun ContactsPage(nav: WxNav) {
 
                     if (starred.isNotEmpty()) {
                         item { WxButtons.WxSectionBandV3("星标朋友") }
-                        items(starred, key = { "star-${it.first.friendId}" }) { row ->
-                            ContactRow(row = row, onClick = { nav.push(WxPage.PROFILE, row.first.friendId) })
+                        items(starred, key = { "star-${it.friend.friendId}" }) { row ->
+                            ContactRow(row = row, onClick = { nav.push(WxPage.PROFILE, row.friend.friendId) })
                         }
                     }
 
                     if (regular.isNotEmpty()) {
                         item { WxButtons.WxSectionBandV3("全部好友") }
-                        items(regular, key = { "contact-${it.first.friendId}" }) { row ->
-                            ContactRow(row = row, onClick = { nav.push(WxPage.PROFILE, row.first.friendId) })
+                        items(regular, key = { "contact-${it.friend.friendId}" }) { row ->
+                            ContactRow(row = row, onClick = { nav.push(WxPage.PROFILE, row.friend.friendId) })
                         }
                     }
                 }
@@ -1681,10 +1678,11 @@ fun ContactsPage(nav: WxNav) {
 
 @Composable
 private fun ContactRow(
-    row: Pair<FfiFriend, FfiProfile?>,
+    row: ContactFriendWithProfile,
     onClick: () -> Unit,
 ) {
-    val (friend, profile) = row
+    val friend = row.friend
+    val profile = row.profile
     val displayName = profile?.name?.takeIf { it.isNotBlank() }
         ?: friend.remark.takeIf { it.isNotBlank() }
         ?: friend.friendId
@@ -1732,7 +1730,7 @@ private fun ContactFunctionRow(
 fun ProfilePage(nav: WxNav, id: String?) {
     val repo = LocalWxRepository.current
     val toast = LocalWxToast.current
-    var profile by remember { mutableStateOf<FfiProfile?>(null) }
+    var profile by remember { mutableStateOf<ContactProfile?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
 
@@ -1740,7 +1738,7 @@ fun ProfilePage(nav: WxNav, id: String?) {
         val r = repo ?: return@LaunchedEffect
         val uid = id?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         error = null
-        runCatching { r.profile(uid) }
+        runCatching { r.contactProfile(uid) }
             .onSuccess { profile = it }
             .onFailure { error = it.message ?: it.toString() }
     }
@@ -1907,8 +1905,8 @@ fun NewFriendsPage(nav: WxNav) {
     val toast = LocalWxToast.current
     val scope = rememberCoroutineScope()
 
-    var incoming by remember { mutableStateOf<List<Pair<FfiFriendRequest, FfiProfile?>>?>(null) }
-    var outgoing by remember { mutableStateOf<List<Pair<FfiFriendRequest, FfiProfile?>>?>(null) }
+    var incoming by remember { mutableStateOf<List<ContactFriendRequestDetail>?>(null) }
+    var outgoing by remember { mutableStateOf<List<ContactFriendRequestDetail>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
     var myId by remember { mutableStateOf("") }
@@ -1921,19 +1919,14 @@ fun NewFriendsPage(nav: WxNav) {
     var adding by remember { mutableStateOf(false) }
     var actingId by remember { mutableStateOf<String?>(null) }
 
-    suspend fun loadProfile(uid: String): FfiProfile? = try {
-        repo?.profile(uid)
-    } catch (_: Throwable) {
-        null
-    }
-
     LaunchedEffect(repo, refreshKey) {
         val r = repo ?: return@LaunchedEffect
         loadError = null
+        // 申请 + 对方 profile 富化收敛到 data 层投影（A-1）；profile 失败为 null，UI 回退 uid。
         runCatching {
             myId = r.session().userId
-            val inc = r.friendRequestsIncoming().map { it to loadProfile(it.fromUid) }
-            val out = r.friendRequestsOutgoing().map { it to loadProfile(it.toUid) }
+            val inc = r.contactIncomingRequestsWithProfiles()
+            val out = r.contactOutgoingRequestsWithProfiles()
             inc to out
         }.onSuccess { (inc, out) ->
             incoming = inc
@@ -1943,7 +1936,7 @@ fun NewFriendsPage(nav: WxNav) {
 
     fun refresh() { refreshKey += 1 }
 
-    fun accept(req: FfiFriendRequest) {
+    fun accept(req: ContactFriendRequestDetail) {
         val r = repo ?: return
         if (actingId != null) return
         actingId = req.id
@@ -1958,7 +1951,7 @@ fun NewFriendsPage(nav: WxNav) {
         }
     }
 
-    fun decline(req: FfiFriendRequest) {
+    fun decline(req: ContactFriendRequestDetail) {
         val r = repo ?: return
         if (actingId != null) return
         actingId = req.id
@@ -1997,12 +1990,12 @@ fun NewFriendsPage(nav: WxNav) {
         }
     }
 
-    fun matches(req: FfiFriendRequest, profile: FfiProfile?): Boolean {
+    fun matches(req: ContactFriendRequestDetail): Boolean {
         val q = query.trim()
         if (q.isEmpty()) return true
         return req.fromUid.contains(q, true) ||
             req.toUid.contains(q, true) ||
-            (profile?.name?.contains(q, true) == true)
+            (req.profile?.name?.contains(q, true) == true)
     }
 
     WxScreen {
@@ -2047,8 +2040,8 @@ fun NewFriendsPage(nav: WxNav) {
                 CircularProgressIndicator(color = WxColor.green)
             }
             else -> {
-                val inc = incoming.orEmpty().filter { matches(it.first, it.second) }
-                val out = outgoing.orEmpty().filter { matches(it.first, it.second) }
+                val inc = incoming.orEmpty().filter { matches(it) }
+                val out = outgoing.orEmpty().filter { matches(it) }
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
@@ -2086,9 +2079,8 @@ fun NewFriendsPage(nav: WxNav) {
                             WxEmpty(title = "没有待处理申请", desc = "对方发起申请后会出现在这里。")
                         }
                     } else {
-                        items(inc, key = { "in-${it.first.id}" }) { row ->
-                            val (req, profile) = row
-                            val name = profile?.name?.takeIf { it.isNotBlank() } ?: req.fromUid
+                        items(inc, key = { "in-${it.id}" }) { req ->
+                            val name = req.profile?.name?.takeIf { it.isNotBlank() } ?: req.fromUid
                             WxCell(
                                 label = name,
                                 sublabel = req.message.ifBlank { "请求添加你为好友" },
@@ -2120,9 +2112,8 @@ fun NewFriendsPage(nav: WxNav) {
                             WxEmpty(title = "还没有发出申请", desc = "点“添加朋友”输入对方 user_id。")
                         }
                     } else {
-                        items(out, key = { "out-${it.first.id}" }) { row ->
-                            val (req, profile) = row
-                            val name = profile?.name?.takeIf { it.isNotBlank() } ?: req.toUid
+                        items(out, key = { "out-${it.id}" }) { req ->
+                            val name = req.profile?.name?.takeIf { it.isNotBlank() } ?: req.toUid
                             WxCell(
                                 label = name,
                                 sublabel = when (req.status) {

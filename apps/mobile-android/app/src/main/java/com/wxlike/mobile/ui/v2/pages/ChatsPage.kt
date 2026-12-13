@@ -34,9 +34,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wxlike.mobile.WxlikeApp
-import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxBrand
+import com.wxlike.mobile.ui.v2.data.chat.ChatRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.chat.ChatConversation
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxDimen
 import com.wxlike.mobile.ui.v2.WxNav
@@ -56,7 +57,6 @@ import com.wxlike.mobile.ui.v2.components.WxTabBar
 import com.wxlike.mobile.ui.v2.components.HomeMenuOutcome
 import com.wxlike.mobile.ui.v2.components.HomePlusMenu
 import com.wxlike.mobile.ui.v2.components.HomePlusMenuLogic
-import uniffi.wxlike_ffi.ConversationRow
 
 /**
  * 聊天列表（01 聊天列表 1:1 还原）。
@@ -77,13 +77,16 @@ fun ChatsPage(nav: WxNav) {
     var realItems by remember { mutableStateOf<List<ChatItem>?>(null) }
     var realError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(repo, refreshKey) {
-        val r: CoreRepository = repo ?: return@LaunchedEffect
+    // 聊天线走 domain 接口（A-1）：UI 不直接碰 FFI；adapter 由 CoreRepository 派生。
+    val chatRepo = remember(repo) { repo?.let { ChatRepositoryAdapter(it) } }
+
+    LaunchedEffect(chatRepo, refreshKey) {
+        val chat = chatRepo ?: return@LaunchedEffect
         // 重试/重进时先清错；首载失败时 realItems 仍为 null → 回到 Loading；
         // 若已有旧列表后刷新失败，保留旧列表（stale-while-revalidate），不把内容区清空。
         realError = null
-        runCatching { r.conversations() }
-            .onSuccess { page -> realItems = page.conversations.map { it.toChatItem() } }
+        runCatching { chat.conversations() }
+            .onSuccess { rows -> realItems = rows.map { it.toChatItem() } }
             .onFailure { realError = normalizeChatsErrorMessage(it) }
     }
 
@@ -370,17 +373,12 @@ internal data class ChatItem(
  * 真实行：conv.list 只返回 conv/kind/title/members/unread/pending。
  * 没有 last_text / updated_at，所以预览位用会话类型与待发条数，绝不编造消息内容。
  */
-private fun ConversationRow.toChatItem(): ChatItem {
-    val group = kind.contains("group", ignoreCase = true) || members > 2
-    val preview = when {
-        pending > 0 -> "发送队列 $pending 条待发"
-        group -> "群聊 · $members 人"
-        else -> "单聊"
-    }
+private fun ChatConversation.toChatItem(): ChatItem {
+    val group = isGroup
     return ChatItem(
         id = conv,
         title = title.ifBlank { conv },
-        preview = preview,
+        preview = previewText(),
         time = "",
         unread = unread.coerceAtLeast(0).toInt(),
         pinned = false,

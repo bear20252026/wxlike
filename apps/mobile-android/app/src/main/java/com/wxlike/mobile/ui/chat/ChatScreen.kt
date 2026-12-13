@@ -65,19 +65,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.data.CoreRepository
+import com.wxlike.mobile.ui.v2.data.chat.ChatRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.chat.ChatConversation
+import com.wxlike.mobile.ui.v2.domain.chat.ChatMessage
+import com.wxlike.mobile.ui.v2.domain.chat.ChatOutboxState
 import com.wxlike.mobile.ui.v2.pages.money.MoneyChatCard
 import com.wxlike.mobile.ui.components.ConnectionStatusBar
 import kotlinx.coroutines.launch
-import uniffi.wxlike_ffi.ChatMessage
-import uniffi.wxlike_ffi.ConversationRow
-import uniffi.wxlike_ffi.OutboxState
 
 /** 仅本会话内存的发送中/失败气泡（不是第二套队列；真相在 Rust outbox）。 */
 private data class PendingBubble(
     val taskId: String,
     val text: String,
     val mediaId: String,
-    val state: OutboxState,
+    val state: ChatOutboxState,
     val error: String,
 )
 
@@ -126,7 +127,7 @@ fun ChatScreen(
 
     // 消息操作：转发目标选择 / 撤回确认 / 会话内搜索
     var forwardTarget by remember { mutableStateOf<ChatMessage?>(null) }
-    var convs by remember { mutableStateOf<List<ConversationRow>>(emptyList()) }
+    var convs by remember { mutableStateOf<List<ChatConversation>>(emptyList()) }
     var forwardBusy by remember { mutableStateOf(false) }
     var recallTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -135,6 +136,9 @@ fun ChatScreen(
     var searchLoading by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
+
+    // 聊天线走 domain 接口（A-1）；repository 仍传给 ConnectionStatusBar / MoneyChatCard。
+    val chat = remember(repository) { ChatRepositoryAdapter(repository) }
 
     fun toast(msg: String) {
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -145,7 +149,7 @@ fun ChatScreen(
             loading = true
             error = null
             try {
-                val page = repository.history(conv, beforeSeq = 0L, limit = 30L)
+                val page = chat.history(conv, beforeSeq = 0L, limit = 30L)
                 messages = page.messages
                 nextBeforeSeq = page.nextBeforeSeq
             } catch (e: CoreFailure) {
@@ -161,7 +165,7 @@ fun ChatScreen(
         scope.launch {
             loadingMore = true
             try {
-                val page = repository.history(conv, nextBeforeSeq, 30L)
+                val page = chat.history(conv, nextBeforeSeq, 30L)
                 messages = page.messages + messages
                 nextBeforeSeq = page.nextBeforeSeq
             } catch (_: CoreFailure) {
@@ -192,10 +196,10 @@ fun ChatScreen(
                 uploadProgress = 0f
                 try {
                     // 真实分片上传：进度来自服务端分片回执偏移；成功后 sendImage 入 outbox。
-                    val outcome = repository.sendImage(conv, uri, text = "", onProgress = { u, t ->
+                    val outcome = chat.sendImage(conv, uri.toString(), text = "", onProgress = { u, t ->
                         uploadProgress = if (t > 0L) (u.toFloat() / t) else 0f
                     })
-                    if (outcome.state != OutboxState.SENT) {
+                    if (outcome.state != ChatOutboxState.SENT) {
                         bubbles = bubbles + PendingBubble(
                             outcome.taskId, "", outcome.msgId.ifEmpty { "image" }, outcome.state, outcome.error,
                         )
@@ -222,16 +226,16 @@ fun ChatScreen(
             try {
                 // 回复走 sendTextReply（quote_of）；普通文本走 sendText。
                 val outcome = if (quote != null) {
-                    repository.sendTextReply(conv, text, quote.msgId)
+                    chat.sendTextReply(conv, text, quote.msgId)
                 } else {
-                    repository.sendText(conv, text)
+                    chat.sendText(conv, text)
                 }
                 // 只有非失败（SENT 或已持久化排队 PENDING）才清输入；FAILED 保留草稿。
-                if (outcome.state != OutboxState.FAILED) {
+                if (outcome.state != ChatOutboxState.FAILED) {
                     input = ""
                     replyTo = null
                 }
-                if (outcome.state != OutboxState.SENT) {
+                if (outcome.state != ChatOutboxState.SENT) {
                     bubbles = bubbles + PendingBubble(
                         outcome.taskId, text, "", outcome.state, outcome.error,
                     )
@@ -250,7 +254,7 @@ fun ChatScreen(
         forwardBusy = true
         scope.launch {
             try {
-                convs = repository.conversations().conversations
+                convs = chat.conversations()
             } catch (e: CoreFailure) {
                 toast("加载会话失败：${e.message ?: e}")
             } finally {
@@ -259,12 +263,12 @@ fun ChatScreen(
         }
     }
 
-    fun doForward(targetConv: ConversationRow) {
+    fun doForward(targetConv: ChatConversation) {
         val msg = forwardTarget ?: return
         scope.launch {
             forwardBusy = true
             try {
-                val result = repository.forwardMessage(conv, targetConv.conv, msg.msgId)
+                chat.forwardMessage(conv, targetConv.conv, msg.msgId)
                 toast("已转发到「${targetConv.title.ifEmpty { targetConv.conv }}」")
                 forwardTarget = null
                 loadLatest()
@@ -280,7 +284,7 @@ fun ChatScreen(
         val msg = recallTarget ?: return
         scope.launch {
             try {
-                repository.recallMessage(conv, msg.msgId)
+                chat.recallMessage(conv, msg.msgId)
                 toast("已撤回")
                 recallTarget = null
                 loadLatest()
@@ -293,7 +297,7 @@ fun ChatScreen(
     fun doFavorite(msg: ChatMessage) {
         scope.launch {
             try {
-                repository.favoriteMessage(
+                chat.favoriteMessage(
                     sourceConv = msg.conv.ifEmpty { conv },
                     sourceMsgId = msg.msgId,
                     kind = msg.kind,
@@ -317,7 +321,7 @@ fun ChatScreen(
             searchLoading = true
             try {
                 // 服务端全局搜索；会话内过滤在客户端按 conv 做（服务端不接受 conv 范围参数）。
-                val all = repository.searchMessages(q, 50L)
+                val all = chat.searchMessages(q, 50L)
                 searchResults = all.filter { it.conv == conv }
             } catch (e: CoreFailure) {
                 toast("搜索失败：${e.message ?: e}")
@@ -482,7 +486,7 @@ fun ChatScreen(
                         PendingBubbleRow(bubble) {
                             scope.launch {
                                 try {
-                                    repository.retryOutbox(bubble.taskId)
+                                    chat.retryOutbox(bubble.taskId)
                                     bubbles = bubbles.filterNot { it.taskId == bubble.taskId }
                                     loadLatest()
                                 } catch (e: CoreFailure) {
@@ -664,11 +668,12 @@ private fun MessageBubble(
 private fun ImageMessage(mediaId: String, repository: CoreRepository) {
     var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    val chat = remember(repository) { ChatRepositoryAdapter(repository) }
     LaunchedEffect(mediaId) {
         try {
             // 真实媒体字节：mediaBlobGet 读 /api/media/{id}?thumb=1，不使用灰块占位。
-            val blob = repository.mediaBlob(mediaId, thumb = true)
-            bitmap = BitmapFactory.decodeByteArray(blob.bytes, 0, blob.bytes.size)
+            val bytes = chat.mediaBytes(mediaId, thumb = true)
+            bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (e: CoreFailure) {
             loadError = e.message
         } catch (t: Throwable) {
@@ -705,14 +710,14 @@ private fun PendingBubbleRow(bubble: PendingBubble, onRetry: () -> Unit) {
             Text(bubble.text.ifEmpty { "[图片 ${bubble.mediaId}]" }, style = MaterialTheme.typography.bodyMedium)
             Text(
                 when (bubble.state) {
-                    OutboxState.PENDING -> "待发送（core outbox 重试中）"
-                    OutboxState.FAILED -> "发送失败：${bubble.error}"
-                    OutboxState.SENT -> "已发送"
+                    ChatOutboxState.PENDING -> "待发送（core outbox 重试中）"
+                    ChatOutboxState.FAILED -> "发送失败：${bubble.error}"
+                    ChatOutboxState.SENT -> "已发送"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error,
             )
-            if (bubble.state == OutboxState.FAILED) {
+            if (bubble.state == ChatOutboxState.FAILED) {
                 IconButton(onClick = onRetry) { Text("重试") }
             }
         }

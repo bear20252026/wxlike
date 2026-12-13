@@ -6,11 +6,21 @@ import com.wxlike.mobile.core.ConnectionState
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
+import com.wxlike.mobile.data.chat.toChatConversation
+import com.wxlike.mobile.data.chat.toChatHistoryPage
+import com.wxlike.mobile.data.chat.toChatSendResult
+import com.wxlike.mobile.data.chat.toDomain
 import com.wxlike.mobile.data.mapper.toContactFriend
 import com.wxlike.mobile.data.mapper.toContactFriendRequest
 import com.wxlike.mobile.data.mapper.toContactGroupConversation
 import com.wxlike.mobile.data.mapper.toContactProfile
 import com.wxlike.mobile.data.mapper.toMeProfile
+import com.wxlike.mobile.data.model.ContactFriendRequestDetail
+import com.wxlike.mobile.data.model.ContactFriendWithProfile
+import com.wxlike.mobile.ui.v2.domain.chat.ChatConversation
+import com.wxlike.mobile.ui.v2.domain.chat.ChatHistoryPage
+import com.wxlike.mobile.ui.v2.domain.chat.ChatMessage as ChatMessageDomain
+import com.wxlike.mobile.ui.v2.domain.chat.ChatSendResult
 import uniffi.wxlike_ffi.ChatMessage
 import uniffi.wxlike_ffi.ConversationList
 import uniffi.wxlike_ffi.FfiFavoriteResult
@@ -321,6 +331,86 @@ class CoreRepository(
     suspend fun voiceMediaBytes(mediaId: String): ByteArray =
         wxlike.mediaBlobGet(mediaId, false).bytes
 
+    // region: chat-domain-projections (A-1)
+    // 聊天线 domain 投影：UI（PagesA / ChatsPage / 旧 ChatScreen）经
+    // `ui.v2.domain.chat.ChatRepository` 接口消费，不直接碰 FFI。
+    // 既有 FFI 方法（conversations/history/sendText/...）签名保持不变，供尚未迁移的
+    // ui/chat、ui/conversations、ui/share 等调用方继续使用；A-2/A-3 迁移完成后再收敛旧方法。
+    // 后续聊天相关投影一律追加在本 region 内，避免与 A-2/A-3 其他域冲突。
+
+    /** 会话列表 domain 投影（conversations() → List<ChatConversation>）。 */
+    suspend fun chatConversations(): List<ChatConversation> =
+        conversations().conversations.map { it.toChatConversation() }
+
+    /** 历史消息 domain 投影（history() → ChatHistoryPage）。 */
+    suspend fun chatHistory(conv: String, beforeSeq: Long, limit: Long = 30L): ChatHistoryPage =
+        history(conv, beforeSeq, limit).toChatHistoryPage()
+
+    /** 上报已读（丢弃 FFI UnreadState 回执；UI 不读）。 */
+    suspend fun chatMarkRead(conv: String, uptoSeq: Long = 0L) {
+        markRead(conv, uptoSeq)
+    }
+
+    /** 发送文本 domain 投影。 */
+    suspend fun chatSendText(conv: String, text: String): ChatSendResult =
+        sendText(conv, text).toChatSendResult()
+
+    /** 回复文本 domain 投影。 */
+    suspend fun chatSendTextReply(conv: String, text: String, quoteOf: String): ChatSendResult =
+        sendTextReply(conv, text, quoteOf).toChatSendResult()
+
+    /**
+     * 图片发送 domain 投影：复用既有 [sendImage] 的完整分片编排（SHA-256 / 分片 / 幂等键），
+     * 仅把 FFI SendOutcome 投影为 [ChatSendResult]；上传阶段失败仍抛 CoreFailure，不造假回执。
+     */
+    suspend fun chatSendImage(
+        conv: String,
+        uri: Uri,
+        text: String = "",
+        onProgress: (uploaded: Long, total: Long) -> Unit = { _, _ -> },
+        mime: String? = null,
+        idempotencyKey: String? = null,
+    ): ChatSendResult =
+        sendImage(conv, uri, text, onProgress, mime, idempotencyKey).toChatSendResult()
+
+    /** 转发消息（FFI 回执 UI 不读，返回 Unit）。 */
+    suspend fun chatForwardMessage(fromConv: String, toConv: String, msgId: String) {
+        forwardMessage(fromConv, toConv, msgId)
+    }
+
+    /** 撤回消息（FFI 回执 UI 不读，返回 Unit）。 */
+    suspend fun chatRecallMessage(conv: String, msgId: String) {
+        recallMessage(conv, msgId)
+    }
+
+    /** 收藏消息快照（FFI 回执 UI 不读，返回 Unit）。 */
+    suspend fun chatFavoriteMessage(
+        sourceConv: String,
+        sourceMsgId: String,
+        kind: String,
+        text: String,
+        mediaId: String,
+        sender: String,
+        sentAtMs: Long,
+        snapshotLabel: String,
+    ) {
+        favoriteMessage(sourceConv, sourceMsgId, kind, text, mediaId, sender, sentAtMs, snapshotLabel)
+    }
+
+    /** 全局消息搜索 domain 投影（会话内过滤由 UI 按 conv 做，服务端不接受 conv 范围参数）。 */
+    suspend fun chatSearchMessages(q: String, limit: Long = 50L): List<ChatMessageDomain> =
+        searchMessages(q, limit).map { it.toDomain() }
+
+    /** 重试持久 outbox 任务（复用同一 task_id=幂等键；回执 UI 不读，返回 Unit）。 */
+    suspend fun chatRetryOutbox(taskId: String) {
+        retryOutbox(taskId)
+    }
+
+    /** 媒体字节（图片气泡等）；[thumb]=true 取缩略图。 */
+    suspend fun chatMediaBytes(mediaId: String, thumb: Boolean = false): ByteArray =
+        mediaBlob(mediaId, thumb).bytes
+    // endregion
+
     // ---------------------------------------------------------------- 好友 / 资料
 
     fun directConvId(otherUserId: String): String = wxlike.directConvId(otherUserId)
@@ -381,6 +471,55 @@ class CoreRepository(
     /** 好友资料投影（profile()）；FfiProfile 无 wxId，UI 不展示伪造的微信号。 */
     suspend fun contactProfile(userId: String): com.wxlike.mobile.data.model.ContactProfile =
         profile(userId).toContactProfile()
+
+    // region: contacts-pagesa-projections (A-1)
+    // PagesA.kt 内遗留的旧通讯录 / 好友资料 / 新的朋友页（不在 ui/v2/pages/contacts/** 内）
+    // 仍直接使用 FfiFriend/FfiFriendRequest/FfiProfile；本 region 仅新增投影把它们收敛到
+    // data.model.*，不动既有 contactFriends/contactFriendRequests/contactProfile 签名。
+    // A-2 通讯录域迁移时可把这些方法并入正式 contacts region。
+
+    /**
+     * 旧通讯录页：好友列表 + 逐个 profile 富化（best-effort）。
+     * profile 读取失败时为 null，UI 据此显示「资料读取失败 · friendId」，与旧 PagesA 行为一致。
+     */
+    suspend fun contactFriendsWithProfiles(): List<ContactFriendWithProfile> =
+        friends().map { friend ->
+            val profile = runCatching { profile(friend.friendId).toContactProfile() }.getOrNull()
+            ContactFriendWithProfile(friend.toContactFriend(), profile)
+        }
+
+    /** 旧「新的朋友」收到的申请 + 对方 profile 富化（保留 fromUid/toUid 供搜索匹配）。 */
+    suspend fun contactIncomingRequestsWithProfiles(): List<ContactFriendRequestDetail> =
+        friendRequestsIncoming().map { req ->
+            val profile = runCatching { profile(req.fromUid).toContactProfile() }.getOrNull()
+            ContactFriendRequestDetail(
+                id = req.id,
+                fromUid = req.fromUid,
+                toUid = req.toUid,
+                message = req.message,
+                status = req.status,
+                createdAtMs = req.createdAt,
+                incoming = true,
+                profile = profile,
+            )
+        }
+
+    /** 旧「新的朋友」我发出的申请 + 对方 profile 富化。 */
+    suspend fun contactOutgoingRequestsWithProfiles(): List<ContactFriendRequestDetail> =
+        friendRequestsOutgoing().map { req ->
+            val profile = runCatching { profile(req.toUid).toContactProfile() }.getOrNull()
+            ContactFriendRequestDetail(
+                id = req.id,
+                fromUid = req.fromUid,
+                toUid = req.toUid,
+                message = req.message,
+                status = req.status,
+                createdAtMs = req.createdAt,
+                incoming = false,
+                profile = profile,
+            )
+        }
+    // endregion
 
     suspend fun updateProfile(
         name: String? = null,
