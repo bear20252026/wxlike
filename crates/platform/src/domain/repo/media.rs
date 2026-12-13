@@ -90,3 +90,17 @@ pub(in crate::domain) fn meta(
         )
         .optional()
 }
+
+/// 置公开/私有（头像闭环：本人把图片设为头像时置 public，好友才能下载）。
+/// SQLite 直接更新 `media` 表；PG 侧 `media` 是兼容视图，若部署了
+/// INSTEAD OF UPDATE 触发器则同样生效，否则需在 PG 迁移补触发器（见报告）。
+pub(in crate::domain) fn set_public(
+    conn: &StorageConnection<'_>,
+    media_id: &str,
+    public: bool,
+) -> Result<usize> {
+    conn.execute(
+        "UPDATE media SET public = ?1 WHERE id = ?2",
+        params![public as i64, media_id],
+    )
+}

@@ -20,6 +20,14 @@ pub const MAX_SIGNATURE_CHARS: usize = 200;
 pub const MAX_AVATAR_CHARS: usize = 512;
 pub const MAX_ID_CHARS: usize = 64;
 pub const MAX_REMARK_CHARS: usize = 64;
+/// 性别是展示字段：短文本（male/female/other/保密 或客户端自定义），
+/// 不做枚举硬限制，只卡长度与控制字符。
+pub const MAX_GENDER_CHARS: usize = 16;
+/// 地区是展示字段（省/市），短文本。
+pub const MAX_REGION_CHARS: usize = 64;
+/// 手机号归一化后最多 15 位数字（E.164 上限），最少 7 位（兼容短号/区号）。
+pub const MAX_PHONE_DIGITS: usize = 15;
+pub const MIN_PHONE_DIGITS: usize = 7;
 
 const METACHARS: [char; 5] = ['\'', '"', ';', '\\', '%'];
 
@@ -83,6 +91,59 @@ pub fn signature(s: &str) -> Result<&str> {
 pub fn avatar(s: &str) -> Result<&str> {
     check_shape("avatar", s, MAX_AVATAR_CHARS)?;
     Ok(s)
+}
+
+/// 性别展示字段：允许空串（清空），只做长度/控制字符约束。
+pub fn gender(s: &str) -> Result<&str> {
+    check_shape("gender", s, MAX_GENDER_CHARS)?;
+    Ok(s.trim())
+}
+
+/// 地区展示字段：允许空串（清空），只做长度/控制字符约束。
+pub fn region(s: &str) -> Result<&str> {
+    check_shape("region", s, MAX_REGION_CHARS)?;
+    Ok(s.trim())
+}
+
+/// 手机号归一化与形状校验。
+///
+/// 接受 `+86 138 0000 0000`、`138-0000-0000`、`(010)12345678` 等常见写法：
+/// 去掉空白、`-`、`(`、`)`，保留唯一前导 `+`，其余必须全是数字，
+/// 数字位数在 [`MIN_PHONE_DIGITS`]..=[`MAX_PHONE_DIGITS`]。
+///
+/// 空串合法（表示"清空手机号"），返回空 `String`。
+/// 非法输入返回 [`PlatformError::BadInput`]，**不**静默截断或猜测。
+pub fn normalize_phone(s: &str) -> Result<String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let mut digits = String::with_capacity(trimmed.len());
+    let mut plus = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '0'..='9' => digits.push(ch),
+            '+' if !plus && digits.is_empty() => {
+                plus = true;
+            }
+            ' ' | '-' | '(' | ')' | '\t' => {}
+            _ => {
+                return Err(PlatformError::BadInput("phone contains invalid characters"));
+            }
+        }
+    }
+    let n = digits.chars().count();
+    if !(MIN_PHONE_DIGITS..=MAX_PHONE_DIGITS).contains(&n) {
+        return Err(PlatformError::BadInput("phone length invalid"));
+    }
+    Ok(if plus { format!("+{digits}") } else { digits })
+}
+
+/// WxLike 号（登录名）查找入参：复用登录名的形状规则（非空、长度、
+/// 拒绝引号/注释元字符）。它不是 user_id（16 位十六进制），解析在
+/// `Platform::resolve_friend_target` 内完成。
+pub fn handle(s: &str) -> Result<&str> {
+    name(s)
 }
 
 /// Friend remarks: short free text, empty allowed (clearing a remark is a
@@ -165,5 +226,36 @@ mod tests {
         assert!(id("../../etc/passwd").is_err());
         assert!(id(&"a".repeat(65)).is_err());
         assert!(remark("").is_ok(), "clearing a remark is legal");
+    }
+
+    #[test]
+    fn phone_normalization_accepts_common_formats_and_rejects_garbage() {
+        assert_eq!(normalize_phone("").unwrap(), "");
+        assert_eq!(normalize_phone("  ").unwrap(), "");
+        assert_eq!(normalize_phone("138 0000 0000").unwrap(), "13800000000");
+        assert_eq!(
+            normalize_phone("+86 138-0000-0000").unwrap(),
+            "+8613800000000"
+        );
+        assert_eq!(normalize_phone("(010)12345678").unwrap(), "01012345678");
+        // 非法字符 / 位数不足 / 超长 / 前导 + 后还有 + 都拒绝，不静默截断
+        assert!(normalize_phone("138abc").is_err());
+        assert!(normalize_phone("12345").is_err());
+        assert!(normalize_phone(&"1".repeat(16)).is_err());
+        assert!(normalize_phone("+86+13800000000").is_err());
+        assert!(
+            normalize_phone("138\n00000000").is_err(),
+            "内嵌控制字符拒绝"
+        );
+    }
+
+    #[test]
+    fn gender_and_region_are_bounded_free_text() {
+        assert_eq!(gender(" 女 ").unwrap(), "女");
+        assert!(gender(&"x".repeat(17)).is_err());
+        assert_eq!(region("湖北 十堰").unwrap(), "湖北 十堰");
+        assert!(region(&"x".repeat(65)).is_err());
+        assert!(gender("").is_ok(), "empty gender clears the field");
+        assert!(region("").is_ok(), "empty region clears the field");
     }
 }

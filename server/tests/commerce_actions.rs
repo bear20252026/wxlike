@@ -768,6 +768,197 @@ async fn redpacket_create_forbidden_for_non_member() {
     let _ = owner_id;
 }
 
+#[tokio::test]
+async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_party() {
+    let stack = boot().await;
+    let (alice_id, alice_tok) = register(&stack.app, "rp-dm-alice").await;
+    let (bob_id, bob_tok) = register(&stack.app, "rp-dm-bob").await;
+    let (carol_id, carol_tok) = register(&stack.app, "rp-dm-carol").await;
+    stack
+        .commerce
+        .sandbox_credit(&alice_id, cny(100_000), "fund:rp-dm-alice")
+        .expect("fund alice");
+
+    // 规范直聊 id：d-<小>~<大>（与 wxlike-types::conv::direct_conv_id 同算法，
+    // 不依赖平台群成员表；commerce 域内按双方 id 判定）。
+    let (left, right) = if alice_id < bob_id {
+        (alice_id.clone(), bob_id.clone())
+    } else {
+        (bob_id.clone(), alice_id.clone())
+    };
+    let dm = format!("d-{left}~{right}");
+
+    // 第三方不能在该单聊里发红包。
+    let (status, body) = send(
+        &stack.app,
+        action_request(
+            "redpacket.create",
+            Some(&carol_tok),
+            json!({"conversation_id": dm, "amount": "5.00", "count": 1, "idempotency_key": "rp-dm-outsider"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "第三方发红包应 403: {body}");
+
+    // 双方之一（alice）在单聊里发红包成功。
+    let (status, created) = send(
+        &stack.app,
+        action_request(
+            "redpacket.create",
+            Some(&alice_tok),
+            json!({"conversation_id": dm, "amount": "8.00", "count": 2, "idempotency_key": "rp-dm-once"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "单聊发红包应成功: {created}");
+    let packet_id = created["packet_id"].as_str().unwrap().to_string();
+
+    // 第三方领取 → 403（成员校验先于份额/状态，不泄漏红包是否存在）。
+    let (status, body) = send(
+        &stack.app,
+        action_request(
+            "redpacket.claim",
+            Some(&carol_tok),
+            json!({"packet_id": packet_id}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "第三方领取应 403: {body}");
+
+    // bob（另一方）领取成功；同一用户重试幂等返回同一份额，不重复入账。
+    let (status, claimed) = send(
+        &stack.app,
+        action_request(
+            "redpacket.claim",
+            Some(&bob_tok),
+            json!({"packet_id": packet_id}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "bob 领取应成功: {claimed}");
+    let first_amount = claimed["amount"]["minor"].as_str().unwrap().to_string();
+    let (status, again) = send(
+        &stack.app,
+        action_request(
+            "redpacket.claim",
+            Some(&bob_tok),
+            json!({"packet_id": packet_id}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "重试应幂等: {again}");
+    assert_eq!(
+        again["amount"]["minor"], first_amount,
+        "同一用户只能领一次"
+    );
+
+    // alice（发送方/另一方）也可领取剩余份额：单聊红包双方均可领，与群红包
+    // 「发送者也是会话成员」的既有语义一致；count=2 恰好两份。
+    let (status, alice_claim) = send(
+        &stack.app,
+        action_request(
+            "redpacket.claim",
+            Some(&alice_tok),
+            json!({"packet_id": packet_id}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "alice 作为另一方应可领取: {alice_claim}");
+
+    let (status, view) = send(
+        &stack.app,
+        action_request(
+            "redpacket.get",
+            Some(&alice_tok),
+            json!({"packet_id": packet_id}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["claims"].as_array().unwrap().len(),
+        2,
+        "两份份额均被领取"
+    );
+    let _ = carol_id;
+}
+
+#[tokio::test]
+async fn redpacket_cover_id_is_whitelisted_and_arbitrary_urls_are_rejected() {
+    let stack = boot().await;
+    let (alice_id, alice_tok) = register(&stack.app, "rp-cover-alice").await;
+    let (bob_id, _bob_tok) = register(&stack.app, "rp-cover-bob").await;
+    stack
+        .commerce
+        .sandbox_credit(&alice_id, cny(100_000), "fund:rp-cover-alice")
+        .expect("fund alice");
+    let group = create_group(&stack.app, &alice_tok, std::slice::from_ref(&bob_id)).await;
+
+    // 白名单内封面 id 被接受并在创建/详情响应中回显。
+    let (status, created) = send(
+        &stack.app,
+        action_request(
+            "redpacket.create",
+            Some(&alice_tok),
+            json!({"conversation_id": group, "amount": "6.00", "count": 1,
+                   "cover_id": "default", "idempotency_key": "rp-cover-ok"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "白名单封面应成功: {created}");
+    assert_eq!(created["cover_id"], "default");
+    let packet_id = created["packet_id"].as_str().unwrap().to_string();
+    let (status, view) = send(
+        &stack.app,
+        action_request(
+            "redpacket.get",
+            Some(&alice_tok),
+            json!({"packet_id": packet_id}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["cover_id"], "default");
+
+    // 任意图片 URL / 未知封面 id / 带扩展名的外链形态一律 400，不入库。
+    for (idx, bad) in [
+        "https://evil.example.com/cover.png",
+        "custom-cover",
+        "default.png",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, body) = send(
+            &stack.app,
+            action_request(
+                "redpacket.create",
+                Some(&alice_tok),
+                json!({"conversation_id": group, "amount": "6.00", "count": 1,
+                       "cover_id": bad, "idempotency_key": format!("rp-cover-bad-{idx}")}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "封面 {bad} 应被拒: {body}");
+        assert_eq!(body["error"], "BAD_INPUT");
+    }
+
+    // 只传 cover_url（任意用户图片地址）不会被读取或存储：创建成功且 cover_id 为空。
+    let (status, created) = send(
+        &stack.app,
+        action_request(
+            "redpacket.create",
+            Some(&alice_tok),
+            json!({"conversation_id": group, "amount": "6.00", "count": 1,
+                   "cover_url": "https://evil.example.com/x.png",
+                   "idempotency_key": "rp-cover-url-ignored"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "无 cover_id 时应正常创建: {created}");
+    assert_eq!(created["cover_id"], "");
+}
+
 // ---------------------------------------------------------------------------
 // 4. audience 闸门（G06-03 reconcile / G06-05 权益发行）
 // ---------------------------------------------------------------------------
@@ -1086,6 +1277,219 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
+}
+
+// ---------------------------------------------------------------------------
+// 追加收口用例（只追加，不改既有）：转账同键幂等只扣一次 / 余额不足不冻结 /
+// 非收款人 accept 403 且状态不变 / 红包领完后第二个成员再领 409。
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn transfer_create_same_idempotency_key_replays_and_freezes_once() {
+    let stack = boot().await;
+    let (sender_id, sender_tok) = register(&stack.app, "idem-sender").await;
+    let (payee_id, _payee_tok) = register(&stack.app, "idem-payee").await;
+    stack
+        .commerce
+        .sandbox_credit(&sender_id, cny(100_000), "fund:idem-sender")
+        .expect("fund sender");
+
+    let (status, prepared) = send(
+        &stack.app,
+        action_request(
+            "transfer.prepare",
+            Some(&sender_tok),
+            json!({"payee_id": payee_id, "amount": "30.00", "memo": "幂等"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{prepared}");
+    let draft = prepared["draft"].clone();
+    let token = draft["confirmation_token"].as_str().unwrap().to_string();
+    let payload = json!({
+        "draft": draft, "confirmation_token": token, "idempotency_key": "transfer-replay-once",
+    });
+
+    // 首次 create：冻结 3000 分。
+    let (status, first) = send(
+        &stack.app,
+        action_request("transfer.create", Some(&sender_tok), payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "首次 create: {first}");
+    let transfer_id = first["transfer"]["transfer_id"].as_str().unwrap().to_string();
+    let bal_after_first = stack
+        .commerce
+        .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
+        .expect("balance");
+    assert_eq!(bal_after_first.locked(), cny(3_000), "首次创建冻结 3000");
+    assert_eq!(bal_after_first.available(), cny(97_000), "可用 = 100000-3000");
+
+    // 同键同参重放：返回同一 transfer_id，不二次冻结。
+    let (status, replay) = send(
+        &stack.app,
+        action_request("transfer.create", Some(&sender_tok), payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "幂等重放: {replay}");
+    assert_eq!(
+        replay["transfer"]["transfer_id"].as_str().unwrap(),
+        transfer_id,
+        "同键重放必须返回同一转账单"
+    );
+    let bal_after_replay = stack
+        .commerce
+        .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
+        .expect("balance");
+    assert_eq!(bal_after_replay.locked(), cny(3_000), "重放不得二次冻结");
+    assert_eq!(bal_after_replay.available(), cny(97_000), "重放不得二次扣款");
+}
+
+#[tokio::test]
+async fn transfer_create_insufficient_funds_does_not_freeze() {
+    let stack = boot().await;
+    let (sender_id, sender_tok) = register(&stack.app, "poor-sender").await;
+    let (payee_id, _payee_tok) = register(&stack.app, "poor-payee").await;
+    // 不注资：余额 0。
+    let (status, prepared) = send(
+        &stack.app,
+        action_request(
+            "transfer.prepare",
+            Some(&sender_tok),
+            json!({"payee_id": payee_id, "amount": "50.00", "memo": ""}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{prepared}");
+    let draft = prepared["draft"].clone();
+    let token = draft["confirmation_token"].as_str().unwrap().to_string();
+
+    let (status, body) = send(
+        &stack.app,
+        action_request(
+            "transfer.create",
+            Some(&sender_tok),
+            json!({"draft": draft, "confirmation_token": token, "idempotency_key": "poor-create-key"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "余额不足应 409: {body}");
+    assert_eq!(body["error"], "INSUFFICIENT_FUNDS");
+
+    let bal = stack
+        .commerce
+        .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
+        .expect("balance");
+    assert_eq!(bal.total(), cny(0), "失败不得扣款");
+    assert_eq!(bal.locked(), cny(0), "失败不得冻结");
+}
+
+#[tokio::test]
+async fn transfer_accept_by_non_payee_403_and_keeps_pending() {
+    let stack = boot().await;
+    let (sender_id, sender_tok) = register(&stack.app, "np-sender").await;
+    let (payee_id, payee_tok) = register(&stack.app, "np-payee").await;
+    let (_outsider_id, outsider_tok) = register(&stack.app, "np-outsider").await;
+    stack
+        .commerce
+        .sandbox_credit(&sender_id, cny(100_000), "fund:np-sender")
+        .expect("fund");
+
+    let (status, prepared) = send(
+        &stack.app,
+        action_request(
+            "transfer.prepare",
+            Some(&sender_tok),
+            json!({"payee_id": payee_id, "amount": "8.00", "memo": ""}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{prepared}");
+    let draft = prepared["draft"].clone();
+    let token = draft["confirmation_token"].as_str().unwrap().to_string();
+    let (status, created) = send(
+        &stack.app,
+        action_request(
+            "transfer.create",
+            Some(&sender_tok),
+            json!({"draft": draft, "confirmation_token": token, "idempotency_key": "np-create"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let transfer_id = created["transfer"]["transfer_id"].as_str().unwrap().to_string();
+
+    // 外人（非收款人）accept → 403 FORBIDDEN。
+    let (status, body) = send(
+        &stack.app,
+        action_request("transfer.accept", Some(&outsider_tok), json!({"transfer_id": transfer_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "非收款人应 403: {body}");
+    assert_eq!(body["error"], "FORBIDDEN");
+
+    // 收款人查询：状态仍为 pending，未被外人推进。
+    let (status, view) = send(
+        &stack.app,
+        action_request("transfer.get", Some(&payee_tok), json!({"transfer_id": transfer_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["transfer"]["status"], "pending", "外人 accept 不得改变状态");
+}
+
+#[tokio::test]
+async fn redpacket_claim_after_depleted_by_second_member_returns_409() {
+    let stack = boot().await;
+    let (owner_id, owner_tok) = register(&stack.app, "dep-owner").await;
+    let (member_a_id, member_a_tok) = register(&stack.app, "dep-a").await;
+    let (member_b_id, member_b_tok) = register(&stack.app, "dep-b").await;
+    stack
+        .commerce
+        .sandbox_credit(&owner_id, cny(100_000), "fund:dep-owner")
+        .expect("fund owner");
+    let group = create_group(&stack.app, &owner_tok, &[member_a_id.clone(), member_b_id.clone()]).await;
+
+    // count=1：唯一一份。
+    let (status, created) = send(
+        &stack.app,
+        action_request(
+            "redpacket.create",
+            Some(&owner_tok),
+            json!({"conversation_id": group, "amount": "10.00", "count": 1, "idempotency_key": "dep-rp"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let packet_id = created["packet_id"].as_str().unwrap().to_string();
+
+    // 成员 A 领走唯一一份。
+    let (status, claimed_a) = send(
+        &stack.app,
+        action_request("redpacket.claim", Some(&member_a_tok), json!({"packet_id": packet_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "A 领取: {claimed_a}");
+
+    // 成员 B（合法群成员）再领 → 409 CONFLICT（已领完），不是 403（成员身份合法）。
+    let (status, body) = send(
+        &stack.app,
+        action_request("redpacket.claim", Some(&member_b_tok), json!({"packet_id": packet_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "领完再领应 409: {body}");
+    assert_eq!(body["error"], "CONFLICT");
+
+    // 详情状态为 depleted，claims 只有 A 一份。
+    let (status, view) = send(
+        &stack.app,
+        action_request("redpacket.get", Some(&owner_tok), json!({"packet_id": packet_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["status"], "depleted");
+    assert_eq!(view["claims"].as_array().unwrap().len(), 1);
+    let _ = member_a_id;
 }
 
 // 让未使用的导入在 no-op 情况下也不报警（Ports/CommerceConfig 供后续扩展）。

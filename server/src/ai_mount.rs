@@ -6,12 +6,16 @@
 //!
 //! 1. **鉴权只有一条路**。`Authorization: Bearer` → `Platform::lookup_token`；
 //!    actor 一律来自令牌，不信请求体自报。
-//! 2. **没有供应商凭据就诚实拒绝**。仓内没有 vision/translation 的沙箱或
-//!    fixture provider 实现（域测试里的 Stub 只在 crate 测试内），生产环境也
-//!    没有 `WXLIKE_VISION_PROVIDER_CREDENTIAL` / `WXLIKE_TRANSLATION_PROVIDER_CREDENTIAL`
-//!    对应的真实供应商适配器。因此装配 `provider: None`：请求经 consent/限流
-//!    校验后由**域服务**如实报 `DEPENDENCY_UNAVAILABLE`（→ HTTP 503），
-//!    绝不返回样例识别结果或样例译文。真实供应商适配器落地后只需在这里注入。
+//! 2. **供应商面诚实、可注入**。
+//!    * 视觉（识物/OCR/转写）目前没有真实适配器，装配 `None`：请求经
+//!      consent/限流校验后由域服务如实报 `DEPENDENCY_UNAVAILABLE`（→ 503），
+//!      绝不返回样例识别结果。
+//!    * 文本翻译已接入腾讯混元匿名翻译内核（`wxlike_translation::HunyuanProvider`，
+//!      匿名登录无需静态凭据）。默认启用；`WXLIKE_TRANSLATION_PROVIDER=off`
+//!      显式关闭后回到诚实 503 面。测试经 [`assemble_with_translation`] 注入
+//!      mock/unconfigured provider，全程离线、不打外网。
+//!    * 任何上游失败都由 provider 映射成 `ProviderError`，编排层统一对外报
+//!      `DEPENDENCY_UNAVAILABLE`（503），绝不返回样例译文或空串成功。
 //! 3. **用户内容不落盘不落日志**。图片/音频/原文只在内存中过一遍；审计摘要
 //!    只有 actor/kind/字节数（域内 `audit_summary`）。结果有 TTL 与删除入口。
 //!
@@ -30,7 +34,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use wxlike_platform::PlatformState;
 use wxlike_translation::{
-    TranslationConfig, TranslationProvider, TranslationRequest, TranslationService,
+    HunyuanProvider, Translation, TranslationConfig, TranslationProvider, TranslationRequest,
+    TranslationService,
 };
 use wxlike_vision::ports::{AudioInput, ImageInput};
 use wxlike_vision::service::VisionInput;
@@ -41,8 +46,13 @@ use wxlike_vision::{
 /// 真实视觉供应商凭据（登记于 integration-requests/G07/G07-02.yaml）。
 /// 当前没有对应的供应商适配器：配置了也不会伪造结果，服务保持诚实拒绝。
 pub const VISION_CREDENTIAL_ENV: &str = "WXLIKE_VISION_PROVIDER_CREDENTIAL";
-/// 真实翻译供应商凭据。同上。
+/// 翻译供应商旧凭据环境变量（保留兼容）。混元走匿名登录，**不需要**静态凭据；
+/// 真实开关是 [`TRANSLATION_PROVIDER_ENV`]。
 pub const TRANSLATION_CREDENTIAL_ENV: &str = "WXLIKE_TRANSLATION_PROVIDER_CREDENTIAL";
+/// 翻译供应商开关：未设置或 `hunyuan` = 默认启用混元；`off` = 显式关闭（诚实 503）。
+pub const TRANSLATION_PROVIDER_ENV: &str = "WXLIKE_TRANSLATION_PROVIDER";
+/// 翻译上游超时：与混元脚本 60s 对齐（域服务外层超时同值，避免先被 10s 截断）。
+const TRANSLATION_TIMEOUT_MS: u64 = 60_000;
 /// 识物/OCR/转写请求体上限：域内单图/单音频 20 MiB，base64 膨胀 4/3 再留 JSON 余量。
 const RECOGNITION_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
@@ -90,11 +100,38 @@ impl TranslationProvider for UnconfiguredTranslationProvider {
     }
 }
 
+/// 翻译供应商的 trait-object 包装：让组合根能在同一个
+/// `TranslationService<DynTranslationProvider>` 类型下装配真实混元、
+/// 未配置占位或测试 mock，而不必让 [`AiMount`] 泛型化。
+pub struct DynTranslationProvider {
+    inner: Box<dyn TranslationProvider + Send + Sync>,
+}
+
+impl DynTranslationProvider {
+    pub fn new<P: TranslationProvider + 'static>(provider: P) -> Self {
+        Self {
+            inner: Box::new(provider),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TranslationProvider for DynTranslationProvider {
+    async fn translate(
+        &self,
+        text: &str,
+        source: Option<&str>,
+        target: &str,
+    ) -> std::result::Result<Translation, wxlike_translation::ProviderError> {
+        self.inner.translate(text, source, target).await
+    }
+}
+
 /// 挂载句柄：路由进 `build_app`；域句柄供后台清理与测试取证。
 pub struct AiMount {
     pub router: Router,
     pub vision: Arc<VisionService<UnconfiguredVisionProvider>>,
-    pub translation: Arc<TranslationService<UnconfiguredTranslationProvider>>,
+    pub translation: Arc<TranslationService<DynTranslationProvider>>,
 }
 
 impl AiMount {
@@ -110,24 +147,60 @@ impl AiMount {
     }
 }
 
-/// 装配视觉/翻译路由。生产默认：两个域都不配置供应商（诚实拒绝面）。
+/// 装配视觉/翻译路由。
+///
+/// 视觉域目前无真实适配器（诚实 503）；翻译域默认启用腾讯混元匿名供应商，
+/// `WXLIKE_TRANSLATION_PROVIDER=off` 时显式关闭回到 503。测试用
+/// [`assemble_with_translation`] 注入 mock/unconfigured，全程离线。
 pub fn assemble(platform: &PlatformState) -> AiMount {
-    if crate::non_empty_env(VISION_CREDENTIAL_ENV).is_some()
-        || crate::non_empty_env(TRANSLATION_CREDENTIAL_ENV).is_some()
-    {
-        // 凭据存在但没有真实供应商适配器：不假装能用，如实留警告。
+    if crate::non_empty_env(VISION_CREDENTIAL_ENV).is_some() {
+        // 视觉凭据存在但尚无适配器：不假装能用，如实留警告。
         tracing::warn!(
-            "检测到 vision/translation 供应商凭据，但组合根尚无真实供应商适配器；\
-             识别/翻译面保持 DEPENDENCY_UNAVAILABLE（绝不返回样例结果）"
+            "检测到 vision 供应商凭据，但组合根尚无真实视觉适配器；\
+             识别面保持 DEPENDENCY_UNAVAILABLE（绝不返回样例结果）"
         );
     }
+    let translation_provider = match std::env::var(TRANSLATION_PROVIDER_ENV) {
+        Ok(value) if value.trim().eq_ignore_ascii_case("off") => {
+            tracing::info!(
+                "{}=off：文本翻译面显式关闭，请求经 consent/限流后返回 DEPENDENCY_UNAVAILABLE",
+                TRANSLATION_PROVIDER_ENV
+            );
+            None
+        }
+        _ => Some(DynTranslationProvider::new(HunyuanProvider::new())),
+    };
+    build(platform, translation_provider)
+}
+
+/// 用指定翻译供应商装配路由（测试/私有部署注入入口）。
+///
+/// 传入 [`UnconfiguredTranslationProvider`] 可复现“未配置 → 503”；传入 mock
+/// provider 可离线验证成功路径。视觉域仍为诚实拒绝面。
+pub fn assemble_with_translation<P: TranslationProvider + 'static>(
+    platform: &PlatformState,
+    translation_provider: P,
+) -> AiMount {
+    build(
+        platform,
+        Some(DynTranslationProvider::new(translation_provider)),
+    )
+}
+
+fn build(
+    platform: &PlatformState,
+    translation_provider: Option<DynTranslationProvider>,
+) -> AiMount {
     let vision = Arc::new(VisionService::new(
         VisionConfig::default(),
         None::<UnconfiguredVisionProvider>,
     ));
     let translation = Arc::new(TranslationService::new(
-        TranslationConfig::default(),
-        None::<UnconfiguredTranslationProvider>,
+        TranslationConfig {
+            timeout_ms: TRANSLATION_TIMEOUT_MS,
+            ..TranslationConfig::default()
+        },
+        translation_provider,
     ));
     let state = AiState {
         platform: platform.clone(),
@@ -166,7 +239,7 @@ fn routes() -> Router<AiState> {
 struct AiState {
     platform: PlatformState,
     vision: Arc<VisionService<UnconfiguredVisionProvider>>,
-    translation: Arc<TranslationService<UnconfiguredTranslationProvider>>,
+    translation: Arc<TranslationService<DynTranslationProvider>>,
 }
 
 use crate::mount_common::{actor_of, authed_json, err_response};

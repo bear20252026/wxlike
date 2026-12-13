@@ -148,6 +148,25 @@ impl MediaService {
         object_by_id_conn(&self.db.lock(), object_id)?.ok_or(MediaError::NotFound)
     }
 
+    /// 该对象在任意未删除引用上登记的用途（取第一条）。语音发送用它做
+    /// "purpose=voice 或 MIME=audio/*" 的二选一归属校验；没有引用时返回 `None`。
+    /// 只读，不做鉴权——调用方已先通过 [`MediaService::object`] 拿到 owner。
+    pub fn object_purpose(&self, object_id: &str) -> Result<Option<Purpose>> {
+        let c = self.db.lock();
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT purpose FROM media_ref
+                 WHERE object_id = ?1 AND deleted_at IS NULL LIMIT 1",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(value) => Ok(Some(Purpose::parse(&value)?)),
+            None => Ok(None),
+        }
+    }
+
     /// Authorize one read. A missing object, a foreign object and a revoked
     /// reference all surface as `NotFound`/`Forbidden` without leaking which.
     pub fn authorize_read(&self, user_id: &str, object_id: &str) -> Result<AccessGrant> {

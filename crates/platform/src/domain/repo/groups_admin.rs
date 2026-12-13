@@ -4,7 +4,6 @@
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-
 /// 群公告行；业务上限与管理员断言留在 domain。
 pub(in crate::domain) struct AnnouncementRecord {
     pub text: String,
@@ -243,16 +242,79 @@ pub(in crate::domain) fn join_requests(
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
-pub(in crate::domain) fn set_join_request_status(
+/// 读某用户在某群的入群申请状态（`pending`/`approved`/`rejected`）；无行 = None。
+pub(in crate::domain) fn join_request_status(
+    c: &StorageConnection<'_>,
+    group: &str,
+    user: &str,
+) -> Result<Option<String>> {
+    let status = c
+        .query_row(
+            "SELECT status FROM group_join_requests WHERE group_id = ?1 AND user_id = ?2",
+            params![group, user],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(status)
+}
+
+/// 无条件更新申请状态（管理员显式批准/驳回，允许从 rejected 重新批准）。
+pub(in crate::domain) fn update_join_request_status(
     c: &StorageConnection<'_>,
     group: &str,
     user: &str,
     status: &str,
-) -> Result<bool> {
-    let changed = c.execute(
-        "UPDATE group_join_requests SET status = ?1
-         WHERE group_id = ?2 AND user_id = ?3 AND status = 'pending'",
+) -> Result<()> {
+    c.execute(
+        "UPDATE group_join_requests SET status = ?1 WHERE group_id = ?2 AND user_id = ?3",
         params![status, group, user],
     )?;
-    Ok(changed == 1)
+    Ok(())
+}
+
+/// 落一条 @提及（同一消息对同一被提及者幂等，靠主键 ON CONFLICT DO NOTHING）。
+pub(in crate::domain) fn insert_group_mention(
+    c: &StorageConnection<'_>,
+    group_id: &str,
+    message_id: &str,
+    sender_id: &str,
+    mentioned_user_id: &str,
+    created_at: i64,
+) -> Result<usize> {
+    c.execute(
+        "INSERT INTO group_mentions(group_id, message_id, sender_id, mentioned_user_id, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(group_id, message_id, mentioned_user_id) DO NOTHING",
+        params![
+            group_id,
+            message_id,
+            sender_id,
+            mentioned_user_id,
+            created_at
+        ],
+    )
+}
+
+/// 增量拉取"发给我的 @提及"：`created_at > since_ms`，按时间升序，limit 夹紧。
+pub(in crate::domain) fn group_mentions_for_user(
+    c: &StorageConnection<'_>,
+    group_id: &str,
+    user_id: &str,
+    since_ms: i64,
+    limit: i64,
+) -> Result<Vec<crate::domain::groups_admin::GroupMention>> {
+    let stmt = c.prepare(
+        "SELECT message_id, group_id, sender_id, created_at FROM group_mentions
+         WHERE group_id = ?1 AND mentioned_user_id = ?2 AND created_at > ?3
+         ORDER BY created_at ASC, message_id ASC LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(params![group_id, user_id, since_ms, limit], |r| {
+        Ok(crate::domain::groups_admin::GroupMention {
+            message_id: r.get::<_, String>(0)?,
+            group_id: r.get::<_, String>(1)?,
+            sender_id: r.get::<_, String>(2)?,
+            created_at: r.get::<_, i64>(3)?,
+        })
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
 }

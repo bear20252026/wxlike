@@ -88,11 +88,68 @@ pub fn message_json_with_seq(row: &StoredMessage, seq: i64) -> serde_json::Value
             v["target"] = hex(*target).into();
         }
         MsgBody::Custom { kind, payload } => {
-            v["kind"] = kind.as_str().into();
-            v["payload"] = payload.clone();
+            if kind == wxlike_core::msgmeta::rich_kind::VOICE {
+                // 语音消息：存储形态是 Custom{kind:"msg.voice", payload:VoicePayload}，
+                // 但对客户端的线格式必须是顶层 `kind:"voice"` + media_id/duration_ms/
+                // waveform，不能把整条 payload 嵌在 `payload` 里让移动端当未知自定义
+                // 类型渲染成 "[msg.voice]" 文本。
+                v["kind"] = "voice".into();
+                if let Some(media_id) = payload.get("media_id") {
+                    v["media_id"] = media_id.clone();
+                }
+                if let Some(duration_ms) = payload.get("duration_ms") {
+                    v["duration_ms"] = duration_ms.clone();
+                }
+                if let Some(waveform) = payload.get("waveform") {
+                    v["waveform"] = waveform.clone();
+                }
+            } else {
+                v["kind"] = kind.as_str().into();
+                v["payload"] = payload.clone();
+            }
         }
     }
     v
+}
+
+/// 语音发送的服务端边界：时长 1..=60_000ms（与 Android 录音上限一致），
+/// 波形恰好 40 格、每格 0..=100。纯函数，handler 与集成测试共用同一份口径。
+pub(crate) fn validate_voice_send(
+    duration_ms: Option<u32>,
+    waveform: Option<&[u8]>,
+) -> Result<(u32, Vec<u8>), (StatusCode, String)> {
+    const VOICE_MIN_MS: u32 = 1;
+    const VOICE_MAX_MS: u32 = 60_000;
+    const WAVEFORM_BARS: usize = 40;
+    const WAVEFORM_MAX: u8 = 100;
+
+    let duration = duration_ms.ok_or((
+        StatusCode::BAD_REQUEST,
+        "VOICE_DURATION_REQUIRED: kind=voice 必须带 duration_ms".to_string(),
+    ))?;
+    if !(VOICE_MIN_MS..=VOICE_MAX_MS).contains(&duration) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("VOICE_DURATION_OUT_OF_RANGE: duration_ms 必须在 {VOICE_MIN_MS}..={VOICE_MAX_MS}"),
+        ));
+    }
+    let waveform = waveform.ok_or((
+        StatusCode::BAD_REQUEST,
+        "VOICE_WAVEFORM_REQUIRED: kind=voice 必须带 waveform（40 格 0..100）".to_string(),
+    ))?;
+    if waveform.len() != WAVEFORM_BARS {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("VOICE_WAVEFORM_LENGTH: waveform 必须恰好 {WAVEFORM_BARS} 格，实际 {}", waveform.len()),
+        ));
+    }
+    if let Some(bad) = waveform.iter().find(|b| **b > WAVEFORM_MAX) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("VOICE_WAVEFORM_VALUE: 波形每格必须在 0..={WAVEFORM_MAX}，发现 {bad}"),
+        ));
+    }
+    Ok((duration, waveform.to_vec()))
 }
 
 pub(crate) fn hex(id: MsgId) -> String {
@@ -119,6 +176,15 @@ pub(crate) struct SendBody {
     /// `GET /api/history/{conv_id}` 原样读回为 `kind:"image", media_id`。
     #[serde(default)]
     pub(crate) media_id: Option<String>,
+    /// 语音消息时长（毫秒）。`kind=="voice"` 时必填，服务端限定 1..=60_000。
+    /// 落库进 `MsgBody::Custom{kind:"msg.voice", payload:VoicePayload}`，
+    /// history/sync 读回时平铺为顶层 `duration_ms`。
+    #[serde(default)]
+    pub(crate) duration_ms: Option<u32>,
+    /// 语音波形：恰好 40 个 `0..=100` 整数（相对响度）。`kind=="voice"` 时必填。
+    /// 与 `duration_ms` 一起进 voice payload，读回时原样平铺，客户端不得当文本渲染。
+    #[serde(default)]
+    pub(crate) waveform: Option<Vec<u8>>,
     /// 幂等键：同一个键重试会落在**同一条消息**上（msg_id 由它派生）。
     #[serde(default)]
     pub(crate) idempotency_key: Option<String>,

@@ -443,3 +443,298 @@ async fn mention_all_is_manager_only_and_emits_to_members() {
         other => panic!("expected mention custom frame, got {other:?}"),
     }
 }
+
+// ---------------------------------------------------------------------------
+// P0 入群审批：GET 读接口 + 严格状态机（pending≠member、approve 幂等、
+// rejected 不能自行入群、approved 不能直接 reject）。
+// 本 target 使用 common 夹具（platform()/app()/signup()），与 groups/ 子目录
+// 下的 mk_app/create 夹具相互独立。
+// ---------------------------------------------------------------------------
+
+async fn make_invite(app: &axum::Router, token: &str, gid: &str) -> String {
+    let (status, body) = call(
+        app,
+        req(
+            "POST",
+            &format!("/api/groups/{gid}/invites"),
+            Some(json!({"ttl_ms": 3_600_000})),
+            Some(token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["token"].as_str().unwrap().to_string()
+}
+
+async fn join_with_invite(
+    app: &axum::Router,
+    token: &str,
+    invite: &str,
+) -> (StatusCode, serde_json::Value) {
+    call(
+        app,
+        req(
+            "POST",
+            &format!("/api/groups/join/{invite}"),
+            None,
+            Some(token),
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn join_approval_get_is_member_readable() {
+    let (gid, at, mt, _member, _p, app) = group_with_member().await;
+    let (_stranger, st) = signup(&app, "carol").await;
+
+    // 成员可读默认关闭状态
+    let (status, body) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/groups/{gid}/join-approval"),
+            None,
+            Some(&mt),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["approval"], json!(false));
+    assert_eq!(body["required"], json!(false));
+
+    // 非成员 403
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/groups/{gid}/join-approval"),
+            None,
+            Some(&st),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // owner 开启后成员回读为 true
+    let (status, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{gid}/approval"),
+            Some(json!({"on": true})),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/groups/{gid}/join-approval"),
+            None,
+            Some(&mt),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["approval"], json!(true));
+    assert_eq!(body["required"], json!(true));
+}
+
+#[tokio::test]
+async fn approve_is_idempotent() {
+    let (gid, at, _mt, _member, p, app) = group_with_member().await;
+    let (carol, ct) = signup(&app, "carol").await;
+
+    call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{gid}/approval"),
+            Some(json!({"on": true})),
+            Some(&at),
+        ),
+    )
+    .await;
+    let inv = make_invite(&app, &at, &gid).await;
+    let (st, _) = join_with_invite(&app, &ct, &inv).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!p.is_member(&gid, &carol).unwrap());
+
+    for _ in 0..2 {
+        let (status, body) = call(
+            &app,
+            req(
+                "POST",
+                &format!("/api/groups/{gid}/join-requests/{carol}/approve"),
+                None,
+                Some(&at),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    assert!(p.is_member(&gid, &carol).unwrap());
+}
+
+#[tokio::test]
+async fn rejected_user_cannot_self_join_even_when_approval_off() {
+    let (gid, at, _mt, _member, p, app) = group_with_member().await;
+    let (carol, ct) = signup(&app, "carol").await;
+
+    call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{gid}/approval"),
+            Some(json!({"on": true})),
+            Some(&at),
+        ),
+    )
+    .await;
+    let inv = make_invite(&app, &at, &gid).await;
+    let (st, _) = join_with_invite(&app, &ct, &inv).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 管理员拒绝（重复拒绝幂等）
+    for _ in 0..2 {
+        let (status, body) = call(
+            &app,
+            req(
+                "POST",
+                &format!("/api/groups/{gid}/join-requests/{carol}/reject"),
+                None,
+                Some(&at),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    // 被拒后凭同一 token 再次自行入群 → 403
+    let (status, _) = join_with_invite(&app, &ct, &inv).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 即使管理员把审批开关关掉，rejected 状态仍阻止自行入群
+    let (status, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{gid}/approval"),
+            Some(json!({"on": false})),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = join_with_invite(&app, &ct, &inv).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!p.is_member(&gid, &carol).unwrap());
+
+    // 管理员显式重新批准 → 入群（管理员动作不受 rejected 自入限制）
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/groups/{gid}/join-requests/{carol}/approve"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(p.is_member(&gid, &carol).unwrap());
+}
+
+#[tokio::test]
+async fn pending_request_does_not_grant_membership() {
+    let (gid, at, _mt, _member, p, app) = group_with_member().await;
+    let (carol, ct) = signup(&app, "carol").await;
+
+    call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{gid}/approval"),
+            Some(json!({"on": true})),
+            Some(&at),
+        ),
+    )
+    .await;
+    let inv = make_invite(&app, &at, &gid).await;
+
+    let (st, body) = join_with_invite(&app, &ct, &inv).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], json!("pending"));
+    assert!(!p.is_member(&gid, &carol).unwrap());
+
+    // 重复提交仍为 pending，不会直接成为成员
+    let (st, body) = join_with_invite(&app, &ct, &inv).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["state"], json!("pending"));
+    assert!(!p.is_member(&gid, &carol).unwrap());
+}
+
+#[tokio::test]
+async fn cannot_reject_an_approved_request() {
+    let (gid, at, _mt, _member, p, app) = group_with_member().await;
+    let (carol, ct) = signup(&app, "carol").await;
+
+    call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{gid}/approval"),
+            Some(json!({"on": true})),
+            Some(&at),
+        ),
+    )
+    .await;
+    let inv = make_invite(&app, &at, &gid).await;
+    join_with_invite(&app, &ct, &inv).await;
+    let (status, _) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/groups/{gid}/join-requests/{carol}/approve"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // 已批准入群后不能直接 reject（必须先移除成员）→ 409
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/groups/{gid}/join-requests/{carol}/reject"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(p.is_member(&gid, &carol).unwrap());
+}
+
+#[tokio::test]
+async fn decide_unknown_join_request_is_404() {
+    let (gid, at, _mt, _member, _p, app) = group_with_member().await;
+    let (bob, _) = signup(&app, "bob").await;
+
+    let (status, _) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/groups/{gid}/join-requests/{bob}/approve"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

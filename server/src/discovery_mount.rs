@@ -31,6 +31,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use serde_json::Value;
 use wxlike_discovery::clock::SystemClock;
 use wxlike_discovery::crypto::MemoryNonceStore;
 use wxlike_discovery::geo::{
@@ -320,6 +321,12 @@ async fn scan_confirm(
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    // 签名业务动作（好友/群/小程序）：scan 只产出 pending action，confirm 执行面尚未
+    // 装配，这里显式 501 fail-closed，绝不自动加好友/入群/打开小程序。外部链接与支付
+    // 仍走下方真实 confirm 分支（白名单 + 一次性支付令牌）。
+    if is_signed_action_confirm(&payload) {
+        return signed_action_not_configured(&payload);
+    }
     let scanner = Arc::clone(&state.scanner);
     let now_ms = wxlike_core::types::now_ms() as i64;
     let ran =
@@ -355,20 +362,62 @@ fn confirm_dispatch(
 
 /// `POST /api/v1/qr`：给会话用户签发业务二维码（好友/群/支付/小程序分型）。
 /// 请求体 `{"target": {...}, "ttl_ms": 可选, "png": 可选 bool}`；nonce 服务端生成。
+///
+/// 错误码：
+/// * 缺/未知 `target.kind` → 400 `QR_TARGET_UNKNOWN`；已知 kind 但字段非法 →
+///   400 `QR_TARGET_INVALID`；
+/// * `group` 目标签发前校验群存在与成员身份：不存在 404 `QR_GROUP_NOT_FOUND`、
+///   非成员 403 `QR_GROUP_FORBIDDEN`、解散 410 `QR_GROUP_DISSOLVED`、
+///   private 群非管理员 403 `QR_GROUP_MANAGER_ONLY`（后两者待 platform 公开门面）。
 async fn qr_encode(
     State(state): State<DiscoveryState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if actor_of(&state.platform, &headers).is_none() {
+    let Some(actor) = actor_of(&state.platform, &headers) else {
         return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
-    }
+    };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    let Ok(target) = serde_json::from_value::<QrTarget>(payload["target"].clone()) else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    let target = match parse_qr_target(payload.get("target")) {
+        Ok(target) => target,
+        Err(QrTargetParse::Unknown) => {
+            return err_response(StatusCode::BAD_REQUEST, "QR_TARGET_UNKNOWN");
+        }
+        Err(QrTargetParse::Invalid) => {
+            return err_response(StatusCode::BAD_REQUEST, "QR_TARGET_INVALID");
+        }
     };
+    if target.validate().is_err() {
+        return err_response(StatusCode::BAD_REQUEST, "QR_TARGET_INVALID");
+    }
+    // 群码：签发前做只读的存在性/成员权限校验，不写任何成员关系。
+    if let QrTarget::Group { group_id } = &target {
+        let platform = state.platform.clone();
+        let group_id = group_id.clone();
+        let actor = actor.clone();
+        let guard =
+            tokio::task::spawn_blocking(move || group_qr_facts(&platform, &group_id, &actor)).await;
+        match guard {
+            Ok(Ok(())) => {}
+            Ok(Err(GroupQrDeny::NotFound)) => {
+                return err_response(StatusCode::NOT_FOUND, "QR_GROUP_NOT_FOUND");
+            }
+            Ok(Err(GroupQrDeny::Forbidden)) => {
+                return err_response(StatusCode::FORBIDDEN, "QR_GROUP_FORBIDDEN");
+            }
+            Ok(Err(GroupQrDeny::Dissolved)) => {
+                return err_response(StatusCode::GONE, "QR_GROUP_DISSOLVED");
+            }
+            Ok(Err(GroupQrDeny::PrivateManagerOnly)) => {
+                return err_response(StatusCode::FORBIDDEN, "QR_GROUP_MANAGER_ONLY");
+            }
+            Ok(Err(GroupQrDeny::Storage)) | Err(_) => {
+                return err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL");
+            }
+        }
+    }
     let expires_at_ms = payload["ttl_ms"]
         .as_i64()
         .map(|ttl| wxlike_core::types::now_ms() as i64 + ttl.max(1));
@@ -398,6 +447,149 @@ fn encode_qr(
             serde_json::json!(base64::engine::general_purpose::STANDARD.encode(png));
     }
     Ok(value)
+}
+
+/// 目标解析错误：未知/缺失 `kind` 与"已知 kind 但字段形状非法"分开，
+/// 让客户端能区分"不支持的码类型"与"请求体坏了"。
+#[derive(Debug, PartialEq, Eq)]
+enum QrTargetParse {
+    Unknown,
+    Invalid,
+}
+
+/// 解析 `POST /api/v1/qr` 的 `target` 字段。
+///
+/// 支持且仅支持 `friend` / `group` / `payment` / `miniapp` 四种（与域内
+/// [`QrTarget`] 的 `#[serde(tag = "kind")]` 一致）；未知 kind 或缺失 kind
+/// 返回 [`QrTargetParse::Unknown`]，已知 kind 但反序列化失败返回
+/// [`QrTargetParse::Invalid`]。
+fn parse_qr_target(value: Option<&Value>) -> Result<QrTarget, QrTargetParse> {
+    let Some(value) = value else {
+        return Err(QrTargetParse::Unknown);
+    };
+    let obj = value.as_object().ok_or(QrTargetParse::Invalid)?;
+    let kind = obj
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or(QrTargetParse::Unknown)?;
+    // 域内 `QrTarget` 的 serde tag 由 `rename_all = "snake_case"` 生成，
+    // `MiniApp` 对应 `mini_app`；而对外扫码/编码与 scan action 语义常用 `miniapp`。
+    // discovery crate 非本阶段独占、不能加 `#[serde(alias)]`，故在 server 边界
+    // 同时接受两种拼写并归一化到域内 tag，避免客户端按 `miniapp` 提交时被误判 Invalid。
+    let mut normalized = value.clone();
+    if kind == "miniapp" {
+        if let Some(object) = normalized.as_object_mut() {
+            object.insert("kind".to_string(), Value::String("mini_app".to_string()));
+        }
+    }
+    match kind {
+        "friend" | "group" | "payment" | "miniapp" | "mini_app" => {
+            serde_json::from_value(normalized).map_err(|_| QrTargetParse::Invalid)
+        }
+        _ => Err(QrTargetParse::Unknown),
+    }
+}
+
+/// 群码签发权限判定（纯函数，便于单测）。
+///
+/// 规则：群必须存在且未解散；签发者必须是群成员；`private` 群仅 owner/admin
+/// 可分享群码。`visibility`/`dissolved` 为 `None` 表示当前 platform 尚未公开该
+/// 只读事实（阶段二由 platform 代理补门面），此时只强制"存在 + 成员"基线，
+/// 不臆造可见性、也不放宽成员校验。
+#[derive(Debug, PartialEq, Eq)]
+enum GroupQrDeny {
+    NotFound,
+    Forbidden,
+    Dissolved,
+    PrivateManagerOnly,
+    Storage,
+}
+
+fn group_qr_authorize(
+    exists: bool,
+    is_member: bool,
+    role: Option<&str>,
+    visibility: Option<&str>,
+    dissolved: Option<bool>,
+) -> Result<(), GroupQrDeny> {
+    if !exists {
+        return Err(GroupQrDeny::NotFound);
+    }
+    if dissolved == Some(true) {
+        return Err(GroupQrDeny::Dissolved);
+    }
+    if !is_member {
+        return Err(GroupQrDeny::Forbidden);
+    }
+    if visibility == Some("private") && !matches!(role, Some("owner" | "admin")) {
+        return Err(GroupQrDeny::PrivateManagerOnly);
+    }
+    Ok(())
+}
+
+/// 从 platform 公开门面读取群事实并判定。`role_of` 对非成员返回 Forbidden，
+/// 这里先读 `is_member`，避免把"非成员"误判成存储错误。
+///
+/// 注意：`group_meta_of(visibility, dissolved)` 当前是 `pub(crate)`，server 无法
+/// 调用；阶段二需 platform 代理暴露公开只读门面后，把 `None` 换成真实值，
+/// 启用 private 群管理员限制与解散群 410（见报告 BLOCKED）。
+fn group_qr_facts(
+    platform: &PlatformState,
+    group_id: &str,
+    actor: &str,
+) -> Result<(), GroupQrDeny> {
+    let exists = platform
+        .group_exists(group_id)
+        .map_err(|_| GroupQrDeny::Storage)?;
+    let is_member = platform
+        .is_member(group_id, actor)
+        .map_err(|_| GroupQrDeny::Storage)?;
+    let role = platform.role_of(group_id, actor).ok();
+    group_qr_authorize(exists, is_member, role.as_deref(), None, None)
+}
+
+/// 判断 `/api/v1/scan/confirm` 是否在确认一个**签名业务动作**（好友/群/小程序）。
+/// 这类动作的确认执行面尚未装配，必须显式 fail-closed，不能静默 no-op 或自动执行。
+fn is_signed_action_confirm(payload: &Value) -> bool {
+    if payload
+        .get("target")
+        .map(|t| t.is_object())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    payload
+        .get("action")
+        .and_then(|a| a.get("type"))
+        .and_then(Value::as_str)
+        .map(|t| t == "signed")
+        .unwrap_or(false)
+}
+
+/// 签名业务动作 confirm 的诚实拒绝：`executed:false`，不写任何关系/跳转。
+fn signed_action_not_configured(payload: &Value) -> Response {
+    let kind = payload
+        .get("target")
+        .and_then(|t| t.get("kind"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .get("action")
+                .and_then(|a| a.get("target"))
+                .and_then(|t| t.get("kind"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("unknown");
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(serde_json::json!({
+            "error": "SCAN_SIGNED_ACTION_NOT_CONFIGURED",
+            "target_kind": kind,
+            "executed": false,
+            "message": "好友/群/小程序扫码动作的确认执行面尚未装配；scan 仅返回 pending action，未自动执行"
+        })),
+    )
+        .into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -668,4 +860,121 @@ async fn shake_confirm(
             "state": "matched", "match_id": record.id, "users": record.users, "matched_at_ms": record.matched_at_ms,
         }),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_qr_target_distinguishes_unknown_and_invalid() {
+        assert_eq!(parse_qr_target(None), Err(QrTargetParse::Unknown));
+        assert_eq!(
+            parse_qr_target(Some(&json!({}))),
+            Err(QrTargetParse::Unknown)
+        );
+        assert_eq!(
+            parse_qr_target(Some(&json!({"kind": "bogus"}))),
+            Err(QrTargetParse::Unknown)
+        );
+        // 已知 kind 但缺必填字段 → Invalid（不是 Unknown）。
+        assert_eq!(
+            parse_qr_target(Some(&json!({"kind": "friend"}))),
+            Err(QrTargetParse::Invalid)
+        );
+        let group = parse_qr_target(Some(&json!({"kind": "group", "group_id": "g1"}))).unwrap();
+        assert!(matches!(group, QrTarget::Group { group_id } if group_id == "g1"));
+        let payment = parse_qr_target(Some(&json!({
+            "kind": "payment", "intent_id": "i1", "amount_minor": 100,
+            "currency": "CNY", "payee_id": "p1"
+        })))
+        .unwrap();
+        assert!(matches!(payment, QrTarget::Payment { .. }));
+        let miniapp = parse_qr_target(Some(&json!({
+            "kind": "miniapp", "app_id": "wx1", "path": "pages/index"
+        })))
+        .unwrap();
+        assert!(matches!(miniapp, QrTarget::MiniApp { .. }));
+        // 域内 serde canonical tag `mini_app` 同样可解析。
+        let mini_app_canonical = parse_qr_target(Some(&json!({
+            "kind": "mini_app", "app_id": "wx1", "path": "pages/index"
+        })))
+        .unwrap();
+        assert!(matches!(mini_app_canonical, QrTarget::MiniApp { .. }));
+    }
+
+    #[test]
+    fn group_qr_authorize_enforces_existence_membership_and_private_manager() {
+        assert_eq!(
+            group_qr_authorize(false, false, None, None, None),
+            Err(GroupQrDeny::NotFound)
+        );
+        assert_eq!(
+            group_qr_authorize(true, false, None, None, None),
+            Err(GroupQrDeny::Forbidden)
+        );
+        // 公开群：成员即可分享。
+        assert_eq!(
+            group_qr_authorize(true, true, Some("member"), None, None),
+            Ok(())
+        );
+        // private 群：owner/admin 可分享，普通成员拒绝。
+        assert_eq!(
+            group_qr_authorize(true, true, Some("owner"), Some("private"), None),
+            Ok(())
+        );
+        assert_eq!(
+            group_qr_authorize(true, true, Some("admin"), Some("private"), None),
+            Ok(())
+        );
+        assert_eq!(
+            group_qr_authorize(true, true, Some("member"), Some("private"), None),
+            Err(GroupQrDeny::PrivateManagerOnly)
+        );
+        // 解散群一律拒绝。
+        assert_eq!(
+            group_qr_authorize(true, true, Some("owner"), None, Some(true)),
+            Err(GroupQrDeny::Dissolved)
+        );
+    }
+
+    #[test]
+    fn scan_returns_pending_external_and_confirm_enforces_whitelist() {
+        let scanner = QrScanner::new(
+            QrCodec::new(vec![1u8; 32]),
+            vec![2u8; 32],
+            DeeplinkPolicy::strict(),
+            Arc::new(MemoryNonceStore::default()),
+        );
+        // scan 只产出 pending action，绝不自动执行/跳转。
+        let result = scanner
+            .scan_text("u1", "https://example.com/x", 1_000)
+            .unwrap();
+        assert!(matches!(result.action, ScanAction::External { .. }));
+        assert!(result.requires_confirmation);
+        // 严格策略（未配白名单）：confirm 也不放行。
+        assert!(scanner.execute_external("https://example.com/x").is_err());
+        // 非 https 与歧义 authority 拒绝。
+        assert!(scanner.execute_external("http://example.com/x").is_err());
+        assert!(scanner
+            .execute_external("https://example.com.evil.com/x")
+            .is_err());
+    }
+
+    #[test]
+    fn encode_qr_emits_wire_and_optional_png() {
+        let codec = QrCodec::new(vec![9u8; 32]);
+        let target = QrTarget::Friend {
+            user_id: "u1".to_string(),
+        };
+        let with_png = encode_qr(&codec, &target, "n1", Some(2_000), true).unwrap();
+        assert!(with_png["wire"]
+            .as_str()
+            .unwrap()
+            .starts_with("wxlike://v1/friend"));
+        assert!(with_png["png_base64"].as_str().is_some());
+        let no_png = encode_qr(&codec, &target, "n2", None, false).unwrap();
+        assert!(no_png["png_base64"].is_null());
+    }
 }

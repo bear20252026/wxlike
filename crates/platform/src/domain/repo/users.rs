@@ -17,7 +17,7 @@ use sqlx::Row;
 use wxlike_persistence::{NewUser, UserCredentials, UserProfileRow, UsersRepo};
 
 use crate::error::{PlatformError, Result};
-use crate::storage::{OptionalExt as _, PgRef, StorageConnection};
+use crate::storage::{OptionalExt as _, PgRef, StorageConnection, StorageDialect};
 
 /// `users` 表的跨 crate 端口定义在 `wxlike-persistence`，SQLite 实现留在
 /// 本 crate。这样身份 feature 后续接 PostgreSQL 时复用同一份 trait，不需要
@@ -575,6 +575,103 @@ impl UsersRepo for BackendUsersRepo<'_> {
         fn set_totp_secret(user_id: &str, secret: &str) -> usize;
         fn enable_totp(user_id: &str) -> usize;
         fn disable_totp(user_id: &str) -> usize;
+    }
+}
+
+/// 移动端资料扩展列（gender/region/phone）。
+///
+/// 这三列不在 `wxlike-persistence` 的 `UsersRepo` 端口上（端口属于跨 crate
+/// 契约，本轮不允许改 `crates/persistence`），因此由 platform 仓储层直接走
+/// `StorageConnection` 双后端 SQL；SQLite 物理表是 `users`，PG 物理表是
+/// `identity_user`（主键列名分别是 `id` / `user_id`）。
+pub(in crate::domain) struct ProfileExtRow {
+    pub gender: String,
+    pub region: String,
+    pub phone: String,
+}
+
+/// 读本人扩展资料。行不存在时返回 `None`（调用方按 NotFound 处理）。
+pub(in crate::domain) fn load_profile_ext(
+    c: &StorageConnection<'_>,
+    user_id: &str,
+) -> Result<Option<ProfileExtRow>> {
+    let map = |r: &crate::storage::StorageRow<'_>| {
+        Ok(ProfileExtRow {
+            gender: r.get(0)?,
+            region: r.get(1)?,
+            phone: r.get(2)?,
+        })
+    };
+    match c.dialect() {
+        StorageDialect::Sqlite => c
+            .query_row(
+                "SELECT gender, region, phone FROM users WHERE id = ?1",
+                crate::storage::params![user_id],
+                map,
+            )
+            .optional(),
+        StorageDialect::Postgres => c
+            .query_row(
+                "SELECT gender, region, phone FROM identity_user WHERE user_id = ?1",
+                crate::storage::params![user_id],
+                map,
+            )
+            .optional(),
+    }
+}
+
+/// 写扩展资料。`None` = 本次补丁不含该字段（保持原值）；`Some("")` = 清空。
+/// 用 `COALESCE(?N, 列)` 把"不更新"与"更新成空串"区分开，一条语句完成。
+pub(in crate::domain) fn update_profile_ext(
+    c: &StorageConnection<'_>,
+    user_id: &str,
+    gender: Option<&str>,
+    region: Option<&str>,
+    phone: Option<&str>,
+) -> Result<()> {
+    match c.dialect() {
+        StorageDialect::Sqlite => {
+            c.execute(
+                "UPDATE users SET gender = COALESCE(?1, gender), \
+                 region = COALESCE(?2, region), phone = COALESCE(?3, phone) \
+                 WHERE id = ?4",
+                crate::storage::params![gender, region, phone, user_id],
+            )?;
+        }
+        StorageDialect::Postgres => {
+            c.execute(
+                "UPDATE identity_user SET gender = COALESCE(?1, gender), \
+                 region = COALESCE(?2, region), phone = COALESCE(?3, phone) \
+                 WHERE user_id = ?4",
+                crate::storage::params![gender, region, phone, user_id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 按归一化手机号查活跃用户 id（手机号加好友解析入口）。
+///
+/// 只查 `deleted_at IS NULL` 的账号；注销账号不参与好友查找。
+pub(in crate::domain) fn find_id_by_phone(
+    c: &StorageConnection<'_>,
+    phone: &str,
+) -> Result<Option<String>> {
+    match c.dialect() {
+        StorageDialect::Sqlite => c
+            .query_row(
+                "SELECT id FROM users WHERE phone = ?1 AND deleted_at IS NULL",
+                crate::storage::params![phone],
+                |r| r.get::<_, String>(0),
+            )
+            .optional(),
+        StorageDialect::Postgres => c
+            .query_row(
+                "SELECT user_id FROM identity_user WHERE phone = ?1 AND deleted_at IS NULL",
+                crate::storage::params![phone],
+                |r| r.get::<_, String>(0),
+            )
+            .optional(),
     }
 }
 

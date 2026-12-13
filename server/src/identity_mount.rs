@@ -509,6 +509,40 @@ fn qr_state_json(state: PollState) -> Value {
     json!({ "state": s })
 }
 
+/// `POST /api/qr/login` 成功响应的唯一组装点。
+///
+/// * `qr_content` 是桌面端扫码用的统一串（`wxlike://login?qr_id=...&secret=...`），
+///   桌面端不再自行拼接；
+/// * `secret` 一次性，只在本次 create 响应返回，poll/scan/approve/exchange 不回传；
+/// * 保留 `qr_id`/`ticket`/`expires_at`/`poll_interval_ms` 等既有字段兼容旧客户端
+///   （`ticket` 与 `qr_id` 同值，是旧桥字段别名）。
+fn qr_create_response(t: &qr_login::Ticket) -> Value {
+    json!({
+        "qr_id": t.id,
+        "ticket": t.id,
+        "secret": t.secret,
+        "qr_content": qr_login::login_qr_content(&t.id, &t.secret),
+        "expires_at": t.expires_at,
+        "poll_interval_ms": t.poll_interval_ms,
+        "verifier_required": true,
+        "bind_endpoint": format!("/api/qr/login/{}/bind", t.id),
+    })
+}
+
+/// `POST /api/qr/login/{id}/refresh` 成功响应：刷新产生**新票**，新 secret 与
+/// `qr_content` 同样只在本次响应返回一次；旧票已被域内作废旧。
+fn qr_refresh_response(t: &qr_login::Ticket) -> Value {
+    json!({
+        "challenge_id": t.id,
+        "qr_id": t.id,
+        "ticket": t.id,
+        "secret": t.secret,
+        "qr_content": qr_login::login_qr_content(&t.id, &t.secret),
+        "expires_at": t.expires_at,
+        "poll_interval_ms": t.poll_interval_ms,
+    })
+}
+
 /// `POST /api/qr/login`（公开）：PKCE 扫码流建票入口。
 ///
 /// 建票落 `identity_qr`（pending，只存 secret 摘要），返回一次性扫码 secret 与
@@ -599,14 +633,7 @@ async fn qr_create(
     let ticket = match db_value(&s.platform, move |conn| {
         let exec = SqliteExec(conn);
         qr_login::create_with_ttl(&exec, now, ttl_ms)
-            .map(|t| {
-                json!({
-                    "qr_id": t.id,
-                    "secret": t.secret,
-                    "expires_at": t.expires_at,
-                    "poll_interval_ms": t.poll_interval_ms,
-                })
-            })
+            .map(|t| qr_create_response(&t))
             .map_err(|e| id_error_response(&e))
     })
     .await
@@ -614,18 +641,7 @@ async fn qr_create(
         Ok(v) => v,
         Err(r) => return r,
     };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "qr_id": ticket["qr_id"],
-            "secret": ticket["secret"],
-            "expires_at": ticket["expires_at"],
-            "poll_interval_ms": ticket["poll_interval_ms"],
-            "verifier_required": true,
-            "bind_endpoint": format!("/api/qr/login/{}/bind", ticket["qr_id"].as_str().unwrap_or("")),
-        })),
-    )
-        .into_response()
+    (StatusCode::OK, Json(ticket)).into_response()
 }
 
 /// `POST /api/qr/login/scan`（公开，二维码 secret 即能力凭据；若带会话则记录扫描者）。
@@ -831,12 +847,7 @@ async fn qr_refresh_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response
     let result = db_value(&s.platform, move |conn| {
         let exec = SqliteExec(conn);
         match qr_login::refresh_with(&exec, &id, &verifier, now_ms()) {
-            Ok(ticket) => Ok(json!({
-                "challenge_id": ticket.id,
-                "secret": ticket.secret,
-                "expires_at": ticket.expires_at,
-                "poll_interval_ms": ticket.poll_interval_ms
-            })),
+            Ok(ticket) => Ok(qr_refresh_response(&ticket)),
             Err(e) => Err(id_error_response(&e)),
         }
     })
@@ -1120,4 +1131,51 @@ async fn privacy_evaluate(
         }
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket() -> qr_login::Ticket {
+        qr_login::Ticket {
+            id: "qid123".to_string(),
+            secret: "sec456".to_string(),
+            expires_at: 1_700_000_000_000,
+            poll_interval_ms: 2_000,
+        }
+    }
+
+    #[test]
+    fn create_response_carries_unified_qr_content_and_legacy_aliases() {
+        let v = qr_create_response(&ticket());
+        assert_eq!(
+            v["qr_content"].as_str(),
+            Some("wxlike://login?qr_id=qid123&secret=sec456")
+        );
+        assert_eq!(v["qr_id"].as_str(), Some("qid123"));
+        // 旧桥按 ticket 取 id：与 qr_id 同值别名，不破坏旧客户端。
+        assert_eq!(v["ticket"].as_str(), Some("qid123"));
+        assert_eq!(v["secret"].as_str(), Some("sec456"));
+        assert_eq!(v["expires_at"].as_i64(), Some(1_700_000_000_000));
+        assert_eq!(v["poll_interval_ms"].as_i64(), Some(2_000));
+        assert_eq!(v["verifier_required"].as_bool(), Some(true));
+        assert_eq!(
+            v["bind_endpoint"].as_str(),
+            Some("/api/qr/login/qid123/bind")
+        );
+    }
+
+    #[test]
+    fn refresh_response_carries_qr_content_and_aliases() {
+        let v = qr_refresh_response(&ticket());
+        assert_eq!(
+            v["qr_content"].as_str(),
+            Some("wxlike://login?qr_id=qid123&secret=sec456")
+        );
+        assert_eq!(v["challenge_id"].as_str(), Some("qid123"));
+        assert_eq!(v["qr_id"].as_str(), Some("qid123"));
+        assert_eq!(v["ticket"].as_str(), Some("qid123"));
+        assert_eq!(v["secret"].as_str(), Some("sec456"));
+    }
 }

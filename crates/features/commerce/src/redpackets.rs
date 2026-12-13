@@ -45,6 +45,8 @@ pub struct RedPacket {
     pub count: u32,
     pub status: RedPacketStatus,
     pub memo: String,
+    /// 服务端白名单内的封面 id；空串表示默认无封面。绝不存任意图片 URL。
+    pub cover_id: String,
     pub created_at: i64,
     pub expires_at: i64,
 }
@@ -100,6 +102,7 @@ impl Commerce {
         total: Money,
         count: u32,
         memo: &str,
+        cover_id: &str,
         business_key: &str,
     ) -> Result<RedPacket> {
         store::validate_id("sender", sender)?;
@@ -117,7 +120,18 @@ impl Commerce {
                 "total must cover at least one minor unit per share".into(),
             ));
         }
-        if !self.is_member(conversation, sender)? {
+        // 封面只接受服务端白名单 id；空串=默认封面。任意 URL/外链一律拒绝，
+        // 避免用户上传图片地址被直接跨端展示（素材托管/审核是独立能力）。
+        if !cover_id.is_empty()
+            && (cover_id.len() > 64
+                || !cover_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                || !self.config.redpacket_cover_allowed(cover_id))
+        {
+            return Err(CommerceError::BadInput("unknown red packet cover".into()));
+        }
+        if !self.is_conversation_member(conversation, sender)? {
             return Err(CommerceError::Forbidden);
         }
         let digest = store::digest_hex(&[
@@ -127,6 +141,7 @@ impl Commerce {
             total.currency().as_str(),
             &count.to_string(),
             memo,
+            cover_id,
         ]);
         let scoped_key = format!("redpacket:{business_key}");
         let now = self.now();
@@ -141,6 +156,7 @@ impl Commerce {
                 total,
                 count,
                 memo,
+                cover_id,
                 &scoped_key,
                 now,
             )?,
@@ -152,6 +168,7 @@ impl Commerce {
 
     /// 建托管、预拆份额、落红包单并记账（钱包 → escrow）。
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn fund_escrow(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -160,6 +177,7 @@ impl Commerce {
         total: Money,
         count: u32,
         memo: &str,
+        cover_id: &str,
         scoped_key: &str,
         now: i64,
     ) -> Result<String> {
@@ -185,6 +203,7 @@ impl Commerce {
             total,
             count,
             memo,
+            cover_id,
             shares,
             expires_at,
             now,
@@ -214,7 +233,7 @@ impl Commerce {
             let conn = self.lock();
             load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?
         };
-        if !self.is_member(&packet.conversation_id, user)? {
+        if !self.is_conversation_member(&packet.conversation_id, user)? {
             return Err(CommerceError::Forbidden);
         }
         let now = self.now();
@@ -351,6 +370,18 @@ impl Commerce {
             .map_err(|_| CommerceError::MembershipUnavailable)
     }
 
+    /// 会话参与者校验：1v1 直聊（`d-<a>~<b>`）按双方 id 判定，不查群成员表；
+    /// 其余会话（群/频道）走注入的成员端口（生产=平台 `group_members`）。
+    ///
+    /// 直聊形态但 user 不是双方之一时直接返回 `false`（不回退群端口），避免
+    /// 把 `d-` 前缀的会话 id 误当群 id 去查群表而给出错误的"成员"结论。
+    fn is_conversation_member(&self, conversation: &str, user: &str) -> Result<bool> {
+        if let Some(direct) = direct_participant(conversation, user) {
+            return Ok(direct);
+        }
+        self.is_member(conversation, user)
+    }
+
     /// 领取入账：escrow → 钱包，随后把最后一次领取标成 depleted 并发事件。
     fn post_claim(
         &self,
@@ -414,6 +445,7 @@ fn insert_packet_and_shares(
     total: Money,
     count: u32,
     memo: &str,
+    cover_id: &str,
     shares: Vec<i64>,
     expires_at: i64,
     now: i64,
@@ -421,9 +453,9 @@ fn insert_packet_and_shares(
     tx.execute(
         "INSERT INTO commerce_redpackets
             (id, business_key, sender_id, conv_id, total_minor, count, currency, status,
-             memo, created_at, expires_at)
+             memo, cover_id, created_at, expires_at)
          VALUES(:id, :business_key, :sender_id, :conv_id, :total_minor, :count,
-                :currency, 'active', :memo, :now, :expires_at)",
+                :currency, 'active', :memo, :cover_id, :now, :expires_at)",
         named_params! {
             ":id": id,
             ":business_key": scoped_key,
@@ -433,6 +465,7 @@ fn insert_packet_and_shares(
             ":count": i64::from(count),
             ":currency": total.currency().as_str(),
             ":memo": memo,
+            ":cover_id": cover_id,
             ":now": now,
             ":expires_at": expires_at,
         },
@@ -540,7 +573,7 @@ fn load(conn: &Connection, id: &str) -> Result<Option<RedPacket>> {
     let raw = conn
         .query_row(
             "SELECT id, sender_id, conv_id, total_minor, count, currency, status, memo,
-                    created_at, expires_at
+                    cover_id, created_at, expires_at
              FROM commerce_redpackets WHERE id = ?1",
             params![id],
             scan,
@@ -553,7 +586,7 @@ fn load_by_key(conn: &Connection, key: &str) -> Result<Option<(String, RedPacket
     let raw = conn
         .query_row(
             "SELECT id, sender_id, conv_id, total_minor, count, currency, status, memo,
-                    created_at, expires_at
+                    cover_id, created_at, expires_at
              FROM commerce_redpackets WHERE business_key = ?1",
             params![key],
             scan,
@@ -567,6 +600,7 @@ fn load_by_key(conn: &Connection, key: &str) -> Result<Option<(String, RedPacket
             &raw.currency,
             &raw.count.to_string(),
             &raw.memo,
+            &raw.cover_id,
         ]);
         Ok((digest, build(raw)?))
     })
@@ -582,6 +616,7 @@ struct RawPacket {
     currency: String,
     status: String,
     memo: String,
+    cover_id: String,
     created_at: i64,
     expires_at: i64,
 }
@@ -596,8 +631,9 @@ fn scan(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawPacket> {
         currency: r.get(5)?,
         status: r.get(6)?,
         memo: r.get(7)?,
-        created_at: r.get(8)?,
-        expires_at: r.get(9)?,
+        cover_id: r.get(8)?,
+        created_at: r.get(9)?,
+        expires_at: r.get(10)?,
     })
 }
 
@@ -610,9 +646,25 @@ fn build(raw: RawPacket) -> Result<RedPacket> {
         count: raw.count as u32,
         status: RedPacketStatus::parse(&raw.status)?,
         memo: raw.memo,
+        cover_id: raw.cover_id,
         created_at: raw.created_at,
         expires_at: raw.expires_at,
     })
+}
+
+/// 解析 1v1 直聊会话 id（`d-<uidA>~<uidB>`，与 `wxlike-types::conv`、平台
+/// `conv_member_allowed` 同一约定）。
+///
+/// 返回 `Some(true/false)` 表示这是形态合法的直聊且 `user` 是否为双方之一；
+/// `None` 表示不是直聊形态（无 `d-` 前缀、缺分隔符或多个 `~`），调用方应
+/// 回退到群成员端口。
+fn direct_participant(conv: &str, user: &str) -> Option<bool> {
+    let rest = conv.strip_prefix("d-")?;
+    let (a, b) = rest.split_once('~')?;
+    if a.is_empty() || b.is_empty() || b.contains('~') {
+        return None;
+    }
+    Some(a == user || b == user)
 }
 
 fn load_claim(conn: &Connection, packet_id: &str, user: &str) -> Result<Option<RedPacketClaim>> {
@@ -634,4 +686,25 @@ fn load_claim(conn: &Connection, packet_id: &str, user: &str) -> Result<Option<R
         amount: Money::from_minor(amount, packet.total.currency()),
         claimed_at,
     }))
+}
+
+#[cfg(test)]
+mod direct_conv_tests {
+    use super::direct_participant;
+
+    #[test]
+    fn direct_conv_matches_both_parties_and_rejects_third_party() {
+        assert_eq!(direct_participant("d-alice~bob", "alice"), Some(true));
+        assert_eq!(direct_participant("d-alice~bob", "bob"), Some(true));
+        assert_eq!(direct_participant("d-alice~bob", "carol"), Some(false));
+    }
+
+    #[test]
+    fn non_direct_or_malformed_ids_fall_back_to_group_port() {
+        // 群 id（裸 hex）、缺分隔符、多个 ~ 都不是直聊形态 → None（走群成员端口）。
+        assert_eq!(direct_participant("0c0ffee01", "alice"), None);
+        assert_eq!(direct_participant("d-nope", "alice"), None);
+        assert_eq!(direct_participant("d-a~b~c", "a"), None);
+        assert_eq!(direct_participant("d-~b", "b"), None);
+    }
 }

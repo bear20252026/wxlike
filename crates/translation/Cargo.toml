@@ -6,9 +6,13 @@ license.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
+# 腾讯混元翻译的匿名 HTTP 传输：与 crates/admin、crates/video 同一个 ureq 3
+# 大版本（阻塞 IO 跑 spawn_blocking）。测试通过注入 HttpTransport fake 离线覆盖。
+ureq = { version = "3", features = ["json"] }
 wxlike-vision = { path = "../vision" }

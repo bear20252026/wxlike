@@ -2,7 +2,7 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::offload;
+use crate::db::{offload, offload_api};
 use crate::error::ApiError;
 use crate::extract::ApiJson;
 use crate::validate;
@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 
-use crate::domain::friends::{display_name, FriendRow, RequestRow};
+use crate::domain::friends::{display_name, FriendRow, FriendTargetError, RequestRow};
 
 pub fn routes() -> Router<PlatformState> {
     Router::new()
@@ -27,11 +27,54 @@ pub fn routes() -> Router<PlatformState> {
         .route("/api/friends/{user_id}", delete(remove_friend))
 }
 
+/// 加好友请求体。三种目标互斥（服务端在领域层校验恰好一个）：
+/// * `to_user_id`：旧客户端字段，16 位十六进制 user_id；
+/// * `to_handle`：WxLike 号（登录名），服务端解析为 user_id；
+/// * `to_phone`：手机号（归一化后查找），鉴权 + per-user 限流防枚举。
+///
+/// 向后兼容：旧客户端只发 `to_user_id`，三个字段全部 `Option` + `#[serde(default)]`，
+/// 缺省不报错；新客户端可发 handle/phone。
 #[derive(serde::Deserialize)]
 pub struct RequestBody {
-    pub to_user_id: String,
+    #[serde(default)]
+    pub to_user_id: Option<String>,
+    #[serde(default)]
+    pub to_handle: Option<String>,
+    #[serde(default)]
+    pub to_phone: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
+}
+
+/// 把目标解析失败映射成稳定的 HTTP 状态码 + 机器可读 `code`。
+/// 失败路径必须是明确错误码，而不是 200 空对象。
+fn map_target_error(err: FriendTargetError) -> ApiError {
+    match err {
+        FriendTargetError::Required => ApiError::with_code(
+            StatusCode::BAD_REQUEST,
+            "必须提供 to_user_id / to_handle / to_phone 之一",
+            "FRIEND_TARGET_REQUIRED",
+        ),
+        FriendTargetError::BadFormat(field) => ApiError::with_code(
+            StatusCode::BAD_REQUEST,
+            format!("{field} 格式不合法"),
+            "FRIEND_TARGET_INVALID",
+        ),
+        // handle 与 phone 的未命中统一码，不区分"号不存在/未注册"，防枚举。
+        FriendTargetError::NotFound => ApiError::with_code(
+            StatusCode::NOT_FOUND,
+            "目标用户不存在",
+            "FRIEND_TARGET_NOT_FOUND",
+        ),
+        FriendTargetError::RateLimited { retry_after_ms } => ApiError::with_code(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("手机号查找过于频繁，请 {retry_after_ms}ms 后再试"),
+            "FRIEND_LOOKUP_RATE_LIMITED",
+        ),
+        FriendTargetError::Internal => {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "好友目标解析失败")
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -57,11 +100,23 @@ async fn create_request(
     // 现在：整段（拉黑闸门 → 目标存在 → 复用/插入 → 双向 contact_log）作为一个
     // 整体进 `spawn_blocking`——事务边界一点没动，动的只是它跑在哪根线程上。
     let message = body.message.clone().unwrap_or_default();
-    let to = body.to_user_id.clone();
     let me = authed.user_id.clone();
     let note_text = message.clone();
-    let (req_id, to_uid, from_name) = offload(&platform, move |p| {
-        let (req_id, to_uid) = p.send_friend_request(&me, &to, &note_text)?;
+    let to_user_id = body.to_user_id.clone();
+    let to_handle = body.to_handle.clone();
+    let to_phone = body.to_phone.clone();
+    // 目标解析（user_id/handle/phone → user_id）与申请落库在同一个阻塞闭包里，
+    // 解析失败经 map_target_error 变成带稳定 code 的 ApiError（400/404/429）。
+    let (req_id, to_uid, from_name) = offload_api(&platform, move |p| {
+        let target = p
+            .resolve_friend_target(
+                &me,
+                to_user_id.as_deref(),
+                to_handle.as_deref(),
+                to_phone.as_deref(),
+            )
+            .map_err(map_target_error)?;
+        let (req_id, to_uid) = p.send_friend_request(&me, &target, &note_text)?;
         Ok((req_id, to_uid, display_name(p, &me)))
     })
     .await?;

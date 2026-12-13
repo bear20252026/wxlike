@@ -43,8 +43,10 @@ mod articles;
 mod audit_mw;
 mod auth;
 mod call;
+mod call_signaling;
 mod communities;
 mod content_index;
+mod conversations;
 mod db;
 mod devices;
 mod domain;
@@ -511,10 +513,12 @@ impl Platform {
             .merge(secret::routes())
             .merge(trust::routes())
             .merge(read::routes())
+            .merge(conversations::routes())
             .merge(report::routes())
             .merge(reconcile::routes())
             .merge(live::routes())
             .merge(call::routes())
+            .merge(call_signaling::routes())
             .merge(perms::routes())
             .merge(video_refs::routes())
             .merge(articles::routes())

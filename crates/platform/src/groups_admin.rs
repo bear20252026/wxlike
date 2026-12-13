@@ -6,7 +6,7 @@ use crate::db::offload;
 use crate::error::ApiError;
 use crate::extract::ApiJson;
 use crate::PlatformState;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -23,6 +23,11 @@ pub fn routes() -> Router<PlatformState> {
         .route("/api/groups/{group_id}/mute-all", put(set_all_mute))
         .route("/api/groups/{group_id}/mute-all", get(get_all_mute))
         .route("/api/groups/{group_id}/approval", put(set_approval))
+        // 入群审批开关读接口：此前只有 PUT，桌面设置页无法回显当前状态。
+        .route(
+            "/api/groups/{group_id}/join-approval",
+            get(get_join_approval),
+        )
         .route("/api/groups/{group_id}/invites", post(create_invite))
         .route("/api/groups/join/{token}", post(join_by_token))
         .route(
@@ -37,6 +42,11 @@ pub fn routes() -> Router<PlatformState> {
             "/api/groups/{group_id}/join-requests/{uid}/reject",
             post(reject_join),
         )
+        // 管理员任免：仅 owner（域层强校验）。
+        .route("/api/groups/{group_id}/admins/{uid}", put(set_admin))
+        // @提及落库与增量拉取（服务端台账，非前端本地高亮）。
+        .route("/api/groups/{group_id}/mentions", post(record_mentions))
+        .route("/api/groups/{group_id}/mentions", get(list_mentions))
         .route("/api/groups/{group_id}/mention-all", post(mention_all))
 }
 
@@ -271,4 +281,107 @@ async fn mention_all(
         .mention_all(&group, &authed.user_id, &body.text)
         .await?;
     Ok(Json(serde_json::json!({ "text": text, "all": true })))
+}
+
+/// `GET /api/groups/{group_id}/join-approval`：审批开关当前状态（成员可读）。
+async fn get_join_approval(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    Path(group): Path<String>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let actor = authed.user_id.clone();
+    let approval = offload(&platform, move |p| {
+        if !p.is_member(&group, &actor)? {
+            return Ok(None);
+        }
+        Ok(Some(p.join_approval_enabled(&group)?))
+    })
+    .await?;
+    match approval {
+        Some(on) => Ok(Json(serde_json::json!({ "approval": on, "required": on }))),
+        None => Err(ApiError::new(StatusCode::FORBIDDEN, "members only")),
+    }
+}
+
+#[derive(Deserialize)]
+struct AdminRoleBody {
+    /// `admin` 设为管理员；`member` 撤销管理员。
+    role: String,
+}
+
+/// `PUT /api/groups/{group_id}/admins/{uid}`：仅 owner 可设/撤管理员。
+async fn set_admin(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    Path((group, uid)): Path<(String, String)>,
+    ApiJson(body): ApiJson<AdminRoleBody>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let grant = match body.role.as_str() {
+        "admin" => true,
+        "member" => false,
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "role must be admin or member",
+            ))
+        }
+    };
+    let actor = authed.user_id.clone();
+    let uid_for_task = uid.clone();
+    let role = offload(&platform, move |p| {
+        p.set_group_admin(&actor, &group, &uid_for_task, grant)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "user_id": uid, "role": role })))
+}
+
+#[derive(Deserialize)]
+struct MentionRecordBody {
+    /// 被提及消息的 id（发送成功后由发送侧回填）。
+    message_id: String,
+    #[serde(default)]
+    user_ids: Vec<String>,
+}
+
+/// `POST /api/groups/{group_id}/mentions`：@提及落库（发送侧在消息提交成功后调用）。
+async fn record_mentions(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    Path(group): Path<String>,
+    ApiJson(body): ApiJson<MentionRecordBody>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let actor = authed.user_id.clone();
+    let message_id = body.message_id.clone();
+    let user_ids = body.user_ids.clone();
+    let inserted = offload(&platform, move |p| {
+        p.record_group_mentions(&group, &actor, &message_id, &user_ids)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "inserted": inserted })))
+}
+
+#[derive(Deserialize)]
+struct MentionQuery {
+    /// 增量游标：只返回 created_at > since_ms 的记录；缺省 0 = 全量。
+    #[serde(default)]
+    since_ms: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// `GET /api/groups/{group_id}/mentions`：拉取发给当前调用者的 @提及（增量）。
+async fn list_mentions(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    Path(group): Path<String>,
+    Query(q): Query<MentionQuery>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let actor = authed.user_id.clone();
+    let since_ms = q.since_ms.unwrap_or(0);
+    let limit = q.limit.unwrap_or(50);
+    let items = offload(&platform, move |p| {
+        p.group_mentions_pull(&group, &actor, since_ms, limit)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({ "items": items })))
 }

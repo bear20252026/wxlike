@@ -219,18 +219,18 @@ fn red_packet_requires_membership_and_valid_shape() {
     fund(&h, "alice", 10_000);
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-1", cny(1_000), 2, "hi", "rp-denied"),
+            .create_red_packet("alice", "group-1", cny(1_000), 2, "hi", "", "rp-denied"),
         Err(CommerceError::Forbidden)
     ));
     h.membership.add("group-1", "alice");
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-1", cny(1_000), 0, "hi", "rp-zero"),
+            .create_red_packet("alice", "group-1", cny(1_000), 0, "hi", "", "rp-zero"),
         Err(CommerceError::BadInput(_))
     ));
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-1", cny(2), 3, "hi", "rp-short"),
+            .create_red_packet("alice", "group-1", cny(2), 3, "hi", "", "rp-short"),
         Err(CommerceError::BadInput(_))
     ));
 }
@@ -244,7 +244,7 @@ fn red_packet_claims_are_idempotent_and_split_the_total() {
     }
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-2", cny(3_000), 3, "new year", "rp-1")
+        .create_red_packet("alice", "group-2", cny(3_000), 3, "new year", "", "rp-1")
         .expect("packet");
     let first = h
         .commerce
@@ -294,7 +294,7 @@ fn red_packet_last_share_goes_to_exactly_one_claimant() {
     }
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-3", cny(1), 1, "race", "rp-race")
+        .create_red_packet("alice", "group-3", cny(1), 1, "race", "", "rp-race")
         .expect("packet");
     let id = packet.id.clone();
     let commerce = h.commerce.clone();
@@ -328,7 +328,7 @@ fn expired_red_packet_refunds_only_the_unclaimed_part() {
     }
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-4", cny(5_000), 2, "lucky", "rp-exp")
+        .create_red_packet("alice", "group-4", cny(5_000), 2, "lucky", "", "rp-exp")
         .expect("packet");
     let claimed = h
         .commerce

@@ -24,10 +24,12 @@ use crate::Platform;
 use serde::Serialize;
 
 use super::repo::groups::{
-    delete_member, group_exists as repo_group_exists, group_header as repo_group_header,
-    groups_of_user as repo_groups_of_user, has_member, idempotent_response, insert_member,
-    mark_dissolved, member_count, member_ids, members as repo_members, members_page, meta_of,
-    owner_of, remember_idempotent as repo_remember_idempotent, role_of as repo_role_of,
+    count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,
+    group_header as repo_group_header, groups_of_user as repo_groups_of_user, has_member,
+    idempotent_response, insert_member, mark_dissolved, member_count, member_ids,
+    members as repo_members, members_page, meta_of, owner_of,
+    remember_idempotent as repo_remember_idempotent, rename_group as repo_rename_group,
+    role_of as repo_role_of, set_member_role as repo_set_member_role,
     set_my_remark as repo_set_my_remark, set_visibility, summary, user_exists,
 };
 
@@ -177,6 +179,107 @@ impl Platform {
         }
     }
 
+    /// 组装群详情视图（`GET /api/groups/{id}` 与改名回执共用，避免两处拼装漂移）。
+    /// 非成员走 [`Platform::role_of`] 的 403；群不存在走 404。
+    pub fn group_info_view(&self, actor: &str, group_id: &str) -> Result<GroupInfo> {
+        let (id, name, owner_uid, created_at) = self
+            .group_header(group_id)?
+            .ok_or(PlatformError::NotFound)?;
+        let my_role = self.role_of(group_id, actor)?;
+        let (visibility, dissolved) = self.group_meta_of(group_id)?;
+        Ok(GroupInfo {
+            id,
+            name,
+            owner_uid,
+            created_at,
+            my_role,
+            visibility,
+            dissolved,
+            members: self.group_members(group_id)?,
+        })
+    }
+
+    /// 群改名（`PUT /api/groups/{id}`）：仅 owner/admin。
+    ///
+    /// 存在性与成员身份先于角色判定：非成员与"群不存在"统一 404，
+    /// 不向陌生人确认群是否存在；普通成员 403。名称走 [`validate::name`]
+    /// （空白/长度/注入字符与建群同一套风格）；与现名相同 = 幂等成功，
+    /// 不写库、不写审计。
+    pub fn rename_group(&self, actor: &str, group_id: &str, name: &str) -> Result<GroupInfo> {
+        let group_id = validate::id(group_id)?.to_string();
+        let header = self
+            .group_header(&group_id)?
+            .ok_or(PlatformError::NotFound)?;
+        // 非成员（含已被移除者）一律 404，避免存在性侧信道。
+        let actor_role = self
+            .role_of_row(&group_id, actor)?
+            .ok_or(PlatformError::NotFound)?;
+        if actor_role != ROLE_OWNER && actor_role != ROLE_ADMIN {
+            return Err(PlatformError::Forbidden);
+        }
+        let trimmed = validate::name(name)?.to_string();
+        if header.1 != trimmed {
+            let c = self.db().acquire();
+            let changed = repo_rename_group(&c, &group_id, &trimmed)?;
+            drop(c);
+            crate::db::ensure_updated(changed)?;
+            // 审计只记操作者与被操作群，不记消息正文；群名是元数据，detail 留空。
+            self.audit(actor, "group.rename", &group_id, "");
+        }
+        self.group_info_view(actor, &group_id)
+    }
+
+    /// 管理员任免（`PUT /api/groups/{id}/admins/{uid}`）：**仅 owner**。
+    ///
+    /// `grant=true` 设为 admin，`false` 撤为普通成员；目标已是目标角色时
+    /// 幂等返回。不能改 owner 行；非成员目标 404；非 owner 操作者 403。
+    /// 返回任免后的角色。
+    pub fn set_group_admin(
+        &self,
+        actor: &str,
+        group_id: &str,
+        target: &str,
+        grant: bool,
+    ) -> Result<String> {
+        let group_id = validate::id(group_id)?.to_string();
+        let target = validate::id(target)?.to_string();
+        if !self.group_exists(&group_id)? {
+            return Err(PlatformError::NotFound);
+        }
+        let actor_role = self
+            .role_of_row(&group_id, actor)?
+            .ok_or(PlatformError::NotFound)?;
+        if actor_role != ROLE_OWNER {
+            return Err(PlatformError::Forbidden);
+        }
+        let target_role = self
+            .role_of_row(&group_id, &target)?
+            .ok_or(PlatformError::NotFound)?;
+        if target_role == ROLE_OWNER {
+            return Err(PlatformError::BadInput("cannot change the owner role"));
+        }
+        let new_role = if grant { ROLE_ADMIN } else { ROLE_MEMBER };
+        if target_role == new_role {
+            return Ok(new_role.to_string());
+        }
+        let c = self.db().acquire();
+        let changed = repo_set_member_role(&c, &group_id, &target, new_role)?;
+        drop(c);
+        crate::db::ensure_updated(changed)?;
+        self.invalidate_group(&group_id);
+        self.audit(
+            actor,
+            if grant {
+                "group.admin_grant"
+            } else {
+                "group.admin_revoke"
+            },
+            &target,
+            &group_id,
+        );
+        Ok(new_role.to_string())
+    }
+
     pub fn group_members(&self, group_id: &str) -> Result<Vec<MemberRow>> {
         let c = self.db().acquire();
         repo_members(&c, group_id)
@@ -253,34 +356,63 @@ impl Platform {
         Ok(added)
     }
 
-    /// Owner only, per the contract. Removing the owner is refused: the group
-    /// would otherwise lose its authority row.
+    /// 移除成员（`DELETE /api/groups/{id}/members/{uid}`）。
+    ///
+    /// 权限矩阵（服务端强校验，前端隐藏不算数）：
+    /// * owner：可移除普通成员与 admin，但不能移除 owner 行、不能移除最后一名 admin；
+    /// * admin：只能移除普通成员；移除 admin 仅 owner 可做（403）；
+    /// * 普通成员：403；非成员/目标不存在：404（不泄露存在性）。
+    ///
+    /// 移除自己（`target == actor`）复用 [`Platform::leave_group`] 的唯一实现，
+    /// 不造第二套退群语义；owner 退群仍被 leave_group 拒绝（须先转让）。
+    ///
+    /// 被移除者的登录会话不做全局吊销：群成员身份不是会话凭据，踢人只影响
+    /// 群投递（成员缓存失效 + 信箱快照重置，见下）；重新加入后恢复投递。
     pub fn remove_member(&self, group_id: &str, actor: &str, target: &str) -> Result<()> {
         let group_id = validate::id(group_id)?.to_string();
         let target = validate::id(target)?.to_string();
-        self.assert_owner(&group_id, actor)?;
-        let target_role = self.role_of_row(&group_id, &target)?;
-        match target_role.as_deref() {
-            None => return Err(PlatformError::NotFound),
-            Some(ROLE_OWNER) => {
-                return Err(PlatformError::BadInput("cannot remove the group owner"))
+        if !self.group_exists(&group_id)? {
+            return Err(PlatformError::NotFound);
+        }
+        let actor_role = self
+            .role_of_row(&group_id, actor)?
+            .ok_or(PlatformError::NotFound)?;
+        let target_role = self
+            .role_of_row(&group_id, &target)?
+            .ok_or(PlatformError::NotFound)?;
+
+        // 移除自己 = 退群：走 leave_group，避免两套删除/通知逻辑。
+        if target == actor {
+            return self.leave_group(&group_id, actor);
+        }
+        // 普通成员无权移除任何人（含 owner）：先判权限，再判目标特殊角色，
+        // 这样成员移除 owner 得到 403 而不是 422。
+        if actor_role != ROLE_OWNER && actor_role != ROLE_ADMIN {
+            return Err(PlatformError::Forbidden);
+        }
+        if target_role == ROLE_OWNER {
+            return Err(PlatformError::BadInput("cannot remove the group owner"));
+        }
+        // admin 之间的任免仅 owner；admin 不能踢另一个 admin。
+        if target_role == ROLE_ADMIN && actor_role != ROLE_OWNER {
+            return Err(PlatformError::Forbidden);
+        }
+        // 不能移除最后一名管理员（owner 是独立角色，不计入 admin 数）。
+        if target_role == ROLE_ADMIN {
+            let c = self.db().acquire();
+            let admins = repo_count_admins(&c, &group_id)?;
+            drop(c);
+            if admins <= 1 {
+                return Err(PlatformError::BadInput("cannot remove the last admin"));
             }
-            _ => {}
         }
         let c = self.db().acquire();
         delete_member(&c, &group_id, &target)?;
         drop(c);
         self.invalidate_group(&group_id);
         self.sync_mailbox_members(&group_id);
+        self.audit(actor, "group.remove_member", &target, &group_id);
         Ok(())
-    }
-
-    fn assert_owner(&self, group_id: &str, actor: &str) -> Result<()> {
-        if self.role_of(group_id, actor)? == ROLE_OWNER {
-            Ok(())
-        } else {
-            Err(PlatformError::Forbidden)
-        }
     }
 
     /// Self-service exit. The owner cannot simply leave: ownership must move
@@ -298,6 +430,7 @@ impl Platform {
         drop(c);
         self.invalidate_group(&group_id);
         self.sync_mailbox_members(&group_id);
+        self.audit(actor, "group.leave", &group_id, "");
         Ok(())
     }
 
@@ -429,4 +562,63 @@ impl Platform {
             None => ("public".to_string(), false),
         })
     }
+
+    /// 群二维码 / 邀请加入判定（供 `POST /api/v1/qr` 的 group target 复用；
+    /// discovery_mount 由扫码/同步代理维护，本方法只提供权威群侧事实）。
+    ///
+    /// 回答四件事：群是否存在、是否已解散、可见性（public/private）、
+    /// 调用者是否已是成员、入群是否需要审批。`joinable` = 存在且未解散且
+    /// 尚非成员——审批开时 `join_by_token` 会落 pending，审批关时直接入群。
+    pub fn group_qr_joinability(
+        &self,
+        group_id: &str,
+        user_id: &str,
+    ) -> Result<GroupQrJoinability> {
+        let group_id = validate::id(group_id)?.to_string();
+        if !self.group_exists(&group_id)? {
+            return Ok(GroupQrJoinability {
+                group_id,
+                exists: false,
+                dissolved: false,
+                visibility: String::new(),
+                already_member: false,
+                approval_required: false,
+                joinable: false,
+            });
+        }
+        let (visibility, dissolved) = self.group_meta_of(&group_id)?;
+        let already_member = self.is_member(&group_id, user_id)?;
+        let approval_required = self.join_approval_enabled(&group_id)?;
+        Ok(GroupQrJoinability {
+            joinable: !dissolved && !already_member,
+            group_id,
+            exists: true,
+            dissolved,
+            visibility,
+            already_member,
+            approval_required,
+        })
+    }
+
+    /// 便捷判定：该用户能否凭有效邀请/二维码发起入群（存在、未解散、非成员）。
+    /// 审批开关不影响 `joinable`——审批开时走 pending，由管理员批准后成为成员。
+    pub fn may_join_by_qr(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        Ok(self.group_qr_joinability(group_id, user_id)?.joinable)
+    }
+}
+
+/// `group_qr_joinability` 的返回视图：二维码签发/扫码代理据此决定
+/// 直接入群、转审批还是拒绝，并可向客户端回显 public/private 与解散状态。
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct GroupQrJoinability {
+    pub group_id: String,
+    pub exists: bool,
+    pub dissolved: bool,
+    /// `public` / `private`；群不存在时为空串。
+    pub visibility: String,
+    pub already_member: bool,
+    /// 群是否开启入群审批（开启时 token 入群转 pending）。
+    pub approval_required: bool,
+    /// 存在 + 未解散 + 非成员。
+    pub joinable: bool,
 }

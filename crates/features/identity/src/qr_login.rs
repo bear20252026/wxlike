@@ -91,6 +91,30 @@ pub struct Ticket {
     pub poll_interval_ms: i64,
 }
 
+impl Ticket {
+    /// 统一二维码串（`wxlike://login?qr_id=...&secret=...`）。
+    ///
+    /// 桌面端**不再自行拼接** scheme/参数，避免各端拼出不一致的内容；
+    /// 等价于 [`login_qr_content`]。
+    pub fn qr_content(&self) -> String {
+        login_qr_content(&self.id, &self.secret)
+    }
+}
+
+/// `/api/qr/login` create/refresh 响应里 `qr_content` 的**唯一**构造点。
+///
+/// 契约：`wxlike://login?qr_id=<id>&secret=<one-time-secret>`。
+///
+/// 安全口径：
+/// * `secret` 是一次性扫码凭据，只在票据**签发**（create / refresh 产生新票）时
+///   随响应返回一次；poll / scan / approve / exchange 响应绝不回传 secret；
+/// * 本函数是纯字符串拼装，**不写日志、不落盘**；调用方不得把返回值或
+///   `secret` 字段打进 tracing / 审计 / 错误消息；
+/// * `qr_id`/`secret` 均为 [`random_hex`] 产出的 ASCII hex，URL 安全，无需转义。
+pub fn login_qr_content(qr_id: &str, secret: &str) -> String {
+    format!("wxlike://login?qr_id={qr_id}&secret={secret}")
+}
+
 /// 手机扫码后看到的线索：让用户确认"这确实是我面前这台电脑"。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanView {
@@ -1394,5 +1418,117 @@ mod tests {
             ),
             Err(QrBindError::AlreadyConsumed)
         ));
+    }
+
+    #[test]
+    fn qr_content_is_the_single_unified_wire() {
+        let content = login_qr_content("abc123", "secretXYZ");
+        assert_eq!(content, "wxlike://login?qr_id=abc123&secret=secretXYZ");
+        let ticket = Ticket {
+            id: "q".to_string(),
+            secret: "s".to_string(),
+            expires_at: 1,
+            poll_interval_ms: 2,
+        };
+        assert_eq!(ticket.qr_content(), "wxlike://login?qr_id=q&secret=s");
+        // secret 在串里只出现一次（query 参数），不附带 verifier 等其它凭据。
+        assert_eq!(content.matches("secretXYZ").count(), 1);
+        assert!(!content.contains("verifier"));
+    }
+
+    /// 服务端 HTTP exchange 走的是 [`consume_exchange_with_device`]（不是
+    /// identity 会话版 [`exchange_with`]）。这里把冻结契约的不可兑换状态逐一钉死：
+    /// scanned / rejected 一律 `NotConfirmed`，expired `Expired`，已消费 `AlreadyConsumed`。
+    #[test]
+    fn consume_exchange_rejects_non_approved_states() {
+        let conn = db();
+        let exec = SqliteExec(&conn);
+
+        // scanned：手机只扫了一眼，尚未批准 → 绝不能兑换。
+        let (scanned, v_scanned) = desktop(&conn, 1_000);
+        scan_with(&exec, &scanned.secret, "u1", 1_100).unwrap();
+        assert!(
+            matches!(
+                consume_exchange_with_device(&exec, &scanned.id, &v_scanned, 1_200, None),
+                Err(QrExchangeConsumeError::NotConfirmed)
+            ),
+            "scanned 不等于 approved，必须 NotConfirmed"
+        );
+
+        // rejected：用户明确拒绝 → NotConfirmed（409 QR_NOT_CONFIRMED）。
+        let (rejected, v_rejected) = desktop(&conn, 2_000);
+        scan_with(&exec, &rejected.secret, "u1", 2_100).unwrap();
+        reject_with(&exec, &rejected.id, "u1", 2_200).unwrap();
+        assert!(matches!(
+            consume_exchange_with_device(&exec, &rejected.id, &v_rejected, 2_300, None),
+            Err(QrExchangeConsumeError::NotConfirmed)
+        ));
+
+        // expired：超过 TTL → Expired（410 QR_EXPIRED），不进入批准判定。
+        let stale = create_with_ttl(&exec, 3_000, 100).unwrap();
+        bind_with(
+            &exec,
+            &stale.id,
+            VERIFIER,
+            "dev-desk0001",
+            "desktop",
+            "MBP",
+            "",
+            3_000,
+        )
+        .unwrap();
+        scan_with(&exec, &stale.secret, "u1", 3_050).unwrap();
+        approve_with(&exec, &stale.id, "u1", 3_080).unwrap();
+        assert!(matches!(
+            consume_exchange_with_device(&exec, &stale.id, VERIFIER, 3_200, None),
+            Err(QrExchangeConsumeError::Expired)
+        ));
+
+        // consumed：一次性票据第二次兑换 → AlreadyConsumed（409 QR_ALREADY_CONSUMED）。
+        let (consumed, v_consumed) = desktop(&conn, 4_000);
+        scan_with(&exec, &consumed.secret, "u1", 4_100).unwrap();
+        approve_with(&exec, &consumed.id, "u1", 4_200).unwrap();
+        consume_exchange_with_device(&exec, &consumed.id, &v_consumed, 4_300, None).unwrap();
+        assert!(matches!(
+            consume_exchange_with_device(&exec, &consumed.id, &v_consumed, 4_400, None),
+            Err(QrExchangeConsumeError::AlreadyConsumed)
+        ));
+    }
+
+    /// 重复 scan / approve / reject 必须是明确错误（409 语义），不能静默成功或
+    /// 把状态回退；客户端可据此做幂等重试或提示。
+    #[test]
+    fn duplicate_scan_and_decide_are_explicit_conflicts() {
+        let conn = db();
+        let exec = SqliteExec(&conn);
+
+        let (ticket, _v) = desktop(&conn, 5_000);
+        scan_with(&exec, &ticket.secret, "u1", 5_100).unwrap();
+        assert!(
+            matches!(
+                scan_with(&exec, &ticket.secret, "u1", 5_150),
+                Err(IdError::Conflict(_))
+            ),
+            "重复 scan 必须明确冲突"
+        );
+        approve_with(&exec, &ticket.id, "u1", 5_200).unwrap();
+        assert!(
+            matches!(
+                approve_with(&exec, &ticket.id, "u1", 5_250),
+                Err(IdError::Conflict(_))
+            ),
+            "重复 approve 必须明确冲突"
+        );
+
+        let (other, _v2) = desktop(&conn, 6_000);
+        scan_with(&exec, &other.secret, "u1", 6_100).unwrap();
+        reject_with(&exec, &other.id, "u1", 6_200).unwrap();
+        assert!(
+            matches!(
+                reject_with(&exec, &other.id, "u1", 6_250),
+                Err(IdError::Conflict(_))
+            ),
+            "重复 reject 必须明确冲突"
+        );
     }
 }

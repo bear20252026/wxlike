@@ -235,17 +235,48 @@ async fn recognition_without_provider_fails_honestly() {
     stack.shutdown(std::time::Duration::from_secs(2)).await;
 }
 
-/// 翻译：consent 闸门真实生效；无供应商 → 503，绝无样例译文。
+/// 离线 mock 翻译供应商：只在本集成测试内使用，绝不进生产装配。
+struct MockTranslationProvider;
+
+#[async_trait::async_trait]
+impl wxlike_translation::TranslationProvider for MockTranslationProvider {
+    async fn translate(
+        &self,
+        text: &str,
+        source: Option<&str>,
+        target: &str,
+    ) -> Result<wxlike_translation::Translation, wxlike_translation::ProviderError> {
+        Ok(wxlike_translation::Translation {
+            text: format!("mock:{text}"),
+            source_language: source.unwrap_or("en").to_string(),
+            target_language: target.to_string(),
+            confidence: 0.9,
+            provider: "mock-translation".to_string(),
+        })
+    }
+}
+
+/// 翻译路由组合根契约（全程离线，注入 mock / unconfigured provider）：
+/// 1. 未 consent → 403 CONSENT_REQUIRED（闸门先于供应商）；
+/// 2. 注入 mock provider：consent 后 POST → 200 且返回 provider 译文；
+/// 3. 注入 unconfigured provider：consent 后 → 503 DEPENDENCY_UNAVAILABLE，无译文字段；
+/// 4. 同语言参数错误 → 400；撤回 consent → 回到 403；一键删除可用。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn translation_without_provider_fails_honestly() {
+async fn translation_injected_provider_contract() {
     let stack = boot().await;
-    let app = stack.app.clone();
-    let (_user_id, token) = register(&app, "g07-translation-user").await;
+    let (_user_id, token) = register(&stack.app, "g07-translation-inject").await;
     let ask = json!({"text": "hello world", "target": "zh-CN"});
+
+    // ---- mock provider 挂载：成功路径 ----
+    let mock_mount = wxlike_server::ai_mount::assemble_with_translation(
+        &stack.platform,
+        MockTranslationProvider,
+    );
+    let mock_app = mock_mount.router.clone();
 
     // 未 consent → 403。
     let (status, body) = send(
-        &app,
+        &mock_app,
         request(
             "POST",
             "/api/v1/translation",
@@ -257,16 +288,18 @@ async fn translation_without_provider_fails_honestly() {
     assert_eq!(status, StatusCode::FORBIDDEN, "未授权应拒: {body}");
     assert_eq!(body["error"], "CONSENT_REQUIRED");
 
+    // consent。
     let (status, body) = send(
-        &app,
+        &mock_app,
         request("POST", "/api/v1/translation/consent", Some(&token), None),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "consent: {body}");
+    assert!(body["expires_at_ms"].as_i64().unwrap() > 0);
 
-    // 无供应商 → 503；响应只有错误分类，没有译文。
+    // mock provider 成功返回译文（不再是“永远 503”）。
     let (status, body) = send(
-        &app,
+        &mock_app,
         request(
             "POST",
             "/api/v1/translation",
@@ -275,17 +308,14 @@ async fn translation_without_provider_fails_honestly() {
         ),
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "无供应商应 503: {body}"
-    );
-    assert_eq!(body["error"], "DEPENDENCY_UNAVAILABLE");
-    assert!(body.get("text").is_none(), "诚实拒绝面不得携带译文: {body}");
+    assert_eq!(status, StatusCode::OK, "mock 注入应成功: {body}");
+    assert_eq!(body["text"], "mock:hello world");
+    assert_eq!(body["target_language"], "zh-CN");
+    assert_eq!(body["provider"], "mock-translation");
 
-    // 参数错误先于供应商缺失：源/目标语言相同 → 400。
+    // 参数错误先于供应商：源/目标语言相同 → 400。
     let (status, body) = send(
-        &app,
+        &mock_app,
         request(
             "POST",
             "/api/v1/translation",
@@ -299,14 +329,19 @@ async fn translation_without_provider_fails_honestly() {
 
     // 撤回授权后再跑 → 回到 CONSENT_REQUIRED（授权真的被删了）。
     let (status, body) = send(
-        &app,
+        &mock_app,
         request("DELETE", "/api/v1/translation/consent", Some(&token), None),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = send(
-        &app,
-        request("POST", "/api/v1/translation", Some(&token), Some(ask)),
+        &mock_app,
+        request(
+            "POST",
+            "/api/v1/translation",
+            Some(&token),
+            Some(ask.clone()),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "撤回应回到授权闸门: {body}");
@@ -314,10 +349,51 @@ async fn translation_without_provider_fails_honestly() {
 
     // 一键删除入口可用。
     let (status, body) = send(
-        &app,
+        &mock_app,
         request("DELETE", "/api/v1/translation/data", Some(&token), None),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+
+    // ---- unconfigured provider 挂载：consent 后仍诚实 503，且无译文字段 ----
+    let off_mount = wxlike_server::ai_mount::assemble_with_translation(
+        &stack.platform,
+        wxlike_server::ai_mount::UnconfiguredTranslationProvider,
+    );
+    let off_app = off_mount.router.clone();
+
+    // 闸门先于供应商：未 consent 仍是 403（不是直接 503）。
+    let (status, body) = send(
+        &off_app,
+        request(
+            "POST",
+            "/api/v1/translation",
+            Some(&token),
+            Some(ask.clone()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "未 consent 应先 403: {body}");
+
+    let (status, body) = send(
+        &off_app,
+        request("POST", "/api/v1/translation/consent", Some(&token), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "consent: {body}");
+
+    let (status, body) = send(
+        &off_app,
+        request("POST", "/api/v1/translation", Some(&token), Some(ask)),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "未配置供应商应 503: {body}"
+    );
+    assert_eq!(body["error"], "DEPENDENCY_UNAVAILABLE");
+    assert!(body.get("text").is_none(), "诚实拒绝面不得携带译文: {body}");
+
     stack.shutdown(std::time::Duration::from_secs(2)).await;
 }

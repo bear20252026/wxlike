@@ -11,8 +11,8 @@ use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
 use super::model::{
     allowed_convs, authorize_conv, hex, idempotent_msg_id, message_json, message_json_with_seq,
-    parse_msg_id_hex, secret_ttl_expired, ForwardBody, HistoryQuery, RecallBody, SearchQuery,
-    SendBody,
+    parse_msg_id_hex, secret_ttl_expired, validate_voice_send, ForwardBody, HistoryQuery,
+    RecallBody, SearchQuery, SendBody,
 };
 use super::{HistoryAuth, HistoryDeps};
 use crate::history_archive;
@@ -191,9 +191,9 @@ pub(crate) async fn send_message(
     if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
-    // kind 只接受 text（默认）/ image；其它值 400，不静默当文本发。
+    // kind 只接受 text（默认）/ image / voice；其它值 400，不静默当文本发。
     let kind = body.kind.as_deref().unwrap_or("text").trim();
-    if !matches!(kind, "text" | "image") {
+    if !matches!(kind, "text" | "image" | "voice") {
         return Err((StatusCode::BAD_REQUEST, "unsupported message kind".into()));
     }
     // 引用先校验再发送：非法引用在这里就 4xx，绝不落到 hub
@@ -243,6 +243,68 @@ pub(crate) async fn send_message(
             to,
             0,
             MsgBody::Bytes(media_id.as_bytes().to_vec()),
+        )
+    } else if kind == "voice" {
+        // 语音 ingress（mobile send_voice）：
+        // 1) media_id 必填；2) media 存在且 owner 是发送者（成员资格已由上面
+        //    authorize_conv 守住）；3) 媒体用途为 voice 或 MIME 为 audio/*；
+        // 4) duration_ms 1..=60s、waveform 恰好 40 格 0..=100。
+        // 全部通过后用既有 MsgBody::Custom{kind:"msg.voice", payload:VoicePayload}
+        // 落库——hub/信箱/扇出与其它内容帧同路径，history 经 message_json 平铺读回。
+        let media_id = body
+            .media_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or((StatusCode::BAD_REQUEST, "MEDIA_ID_REQUIRED".to_string()))?;
+        let media = deps.media.as_ref().ok_or((
+            StatusCode::NOT_IMPLEMENTED,
+            "MEDIA_PLANE_NOT_CONFIGURED".to_string(),
+        ))?;
+        let record = media.object(media_id).map_err(|err| match err {
+            wxlike_media::MediaError::NotFound => {
+                (StatusCode::NOT_FOUND, "MEDIA_NOT_FOUND".to_string())
+            }
+            wxlike_media::MediaError::Forbidden => {
+                (StatusCode::FORBIDDEN, "MEDIA_FORBIDDEN".to_string())
+            }
+            _ => (StatusCode::FORBIDDEN, "MEDIA_NOT_ACCESSIBLE".to_string()),
+        })?;
+        if record.owner != authed.user_id {
+            return Err((StatusCode::FORBIDDEN, "MEDIA_NOT_OWNED".to_string()));
+        }
+        let audio_mime = record.mime.starts_with("audio/");
+        let voice_purpose = matches!(
+            media.object_purpose(media_id),
+            Ok(Some(wxlike_media::Purpose::Voice))
+        );
+        if !audio_mime && !voice_purpose {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "MEDIA_NOT_VOICE: 语音消息只能引用 audio/* 或 purpose=voice 的媒体".to_string(),
+            ));
+        }
+        let (duration_ms, waveform) =
+            validate_voice_send(body.duration_ms, body.waveform.as_deref())?;
+        let voice = wxlike_core::msgmeta::VoicePayload {
+            media_id: media_id.to_string(),
+            duration_ms,
+            waveform,
+            asr: None,
+        };
+        voice
+            .validate()
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("VOICE_INVALID: {e}")))?;
+        let payload = serde_json::to_value(&voice).map_err(internal)?;
+        Envelope::with_body(
+            &conv_id,
+            authed.user_id.clone(),
+            to,
+            0,
+            MsgBody::Custom {
+                kind: wxlike_core::msgmeta::rich_kind::VOICE.to_string(),
+                payload,
+            },
         )
     } else {
         let text = body.text.trim();

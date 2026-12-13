@@ -16,10 +16,10 @@ use super::repo::groups::{
     group_exists as repo_group_exists, members as repo_members, role_of as repo_role_of,
 };
 use super::repo::groups_admin::{
-    all_muted, announcement, delete_member_mute, insert_invite, insert_member_direct, invite,
-    join_approval, join_requests, member_count, mute_until, set_all_muted, set_join_approval,
-    set_join_request_status, upsert_announcement, upsert_join_request, upsert_member_mute,
-    user_exists,
+    all_muted, announcement, delete_member_mute, group_mentions_for_user, insert_group_mention,
+    insert_invite, insert_member_direct, invite, join_approval, join_request_status, join_requests,
+    member_count, mute_until, set_all_muted, set_join_approval, update_join_request_status,
+    upsert_announcement, upsert_join_request, upsert_member_mute, user_exists,
 };
 
 // ---------------------------------------------------------------------------
@@ -32,6 +32,16 @@ pub struct GroupAnnouncement {
     pub media_id: String,
     pub pinned_by: String,
     pub updated_at: i64,
+}
+
+/// 一条"@ 我的提及"增量记录（`GET /api/groups/{id}/mentions` 返回）。
+/// 只含消息 id 与发送者，不含消息正文——拉取方再按消息 id 取正文。
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct GroupMention {
+    pub message_id: String,
+    pub group_id: String,
+    pub sender_id: String,
+    pub created_at: i64,
 }
 
 impl Platform {
@@ -179,6 +189,12 @@ impl Platform {
         set_join_approval(&self.db().acquire(), group, on)
     }
 
+    /// 审批开关当前状态（成员可读，供桌面/客户端设置页回显；非成员 403）。
+    pub(crate) fn join_approval_enabled(&self, group: &str) -> Result<bool> {
+        let group = validate::id(group)?;
+        Ok(join_approval(&self.db().acquire(), group)? != 0)
+    }
+
     pub(crate) fn create_invite(
         &self,
         group: &str,
@@ -218,6 +234,23 @@ impl Platform {
         if self.is_member(&group, user)? {
             return Ok("already_member");
         }
+        let (_, dissolved) = self.group_meta_of(&group)?;
+        if dissolved {
+            return Err(PlatformError::Blocked("group dissolved"));
+        }
+        // 历史申请状态优先于审批开关：被拒用户不能凭 token 自行入群（即使审批
+        // 后来被关掉）；pending 重复提交幂等返回 pending；approved 但成员行缺失
+        // （历史数据/异常中断）时补建成员行。
+        let prior = join_request_status(&self.db().acquire(), &group, user)?;
+        match prior.as_deref() {
+            Some("rejected") => return Err(PlatformError::Forbidden),
+            Some("pending") => return Ok("pending"),
+            Some("approved") => {
+                self.add_member_direct(&group, user)?;
+                return Ok("joined");
+            }
+            _ => {}
+        }
         let approval = join_approval(&self.db().acquire(), &group)?;
         if approval == 0 {
             self.add_member_direct(&group, user)?;
@@ -251,14 +284,37 @@ impl Platform {
     ) -> Result<()> {
         let (group, user) = (validate::id(group)?, validate::id(user)?);
         self.assert_manager(group, actor)?;
-        if approve {
-            self.add_member_direct(group, user)?;
-        }
-        let status = if approve { "approved" } else { "rejected" };
-        if !set_join_request_status(&self.db().acquire(), group, user, status)? {
+        let status = join_request_status(&self.db().acquire(), group, user)?;
+        let Some(status) = status else {
             return Err(PlatformError::NotFound);
+        };
+        if approve {
+            // 重复 approve 幂等：已 approved 时确保成员行存在后直接成功。
+            if status == "approved" {
+                self.add_member_direct(group, user)?;
+                return Ok(());
+            }
+            // pending / rejected：管理员显式批准 → 成为成员。rejected 可由管理员
+            // 重新批准，但用户自行凭 token 入群仍被 join_by_token 拒绝。
+            self.add_member_direct(group, user)?;
+            update_join_request_status(&self.db().acquire(), group, user, "approved")?;
+            self.audit(actor, "group.join_approve", &user, &group);
+            Ok(())
+        } else {
+            // 重复 reject 幂等。
+            if status == "rejected" {
+                return Ok(());
+            }
+            // 已批准入群的不能直接驳回：先移除成员，避免"申请 rejected 但人在群里"。
+            if status == "approved" {
+                return Err(PlatformError::Blocked(
+                    "join request already approved; remove the member first",
+                ));
+            }
+            update_join_request_status(&self.db().acquire(), group, user, "rejected")?;
+            self.audit(actor, "group.join_reject", &user, &group);
+            Ok(())
         }
-        Ok(())
     }
 }
 
@@ -314,8 +370,91 @@ impl Platform {
             kind: "mention".into(),
             payload: serde_json::json!({ "text": text, "all": true, "user_ids": members }),
         };
+        // 先落库再扇出：落库失败则不发实时帧、不返回成功，避免"只在前端高亮"。
+        let msg_id = hex::encode(env.msg_id);
+        self.record_group_mentions(&group, actor, &msg_id, &members)?;
         self.emit(env).await;
         Ok(text.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// @提及落库 + 增量拉取（P0 群聊端到端）
+// ---------------------------------------------------------------------------
+
+/// message_id 是发送侧生成的不透明 id（可能含 `-`/`_`），不套用 hex 的 [`validate::id`]，
+/// 但拒绝空串、控制字符与超长，避免脏数据进主键。
+fn validate_message_id(s: &str) -> Result<&str> {
+    let s = s.trim();
+    if s.is_empty() || s.chars().count() > 128 || s.chars().any(char::is_control) {
+        return Err(PlatformError::BadInput("invalid message id"));
+    }
+    Ok(s)
+}
+
+impl Platform {
+    /// 记录一条群消息的 @提及（`POST /api/groups/{id}/mentions` 的域实现，
+    /// 也是 @所有人 内部落库入口）。
+    ///
+    /// 严格校验：群存在、发送者是成员、每个被提及者都是当前群成员（非成员
+    /// 直接 422，不静默丢弃）；同一 `(message_id, mentioned_user_id)` 幂等。
+    /// 审计只记操作者/被操作群/消息 id，不记消息正文。返回实际新增行数。
+    pub fn record_group_mentions(
+        &self,
+        group: &str,
+        actor: &str,
+        message_id: &str,
+        mentioned: &[String],
+    ) -> Result<usize> {
+        let group = validate::id(group)?;
+        let actor = validate::id(actor)?;
+        let message_id = validate_message_id(message_id)?;
+        if !self.group_exists(group)? {
+            return Err(PlatformError::NotFound);
+        }
+        if !self.is_member(group, actor)? {
+            return Err(PlatformError::NotFound);
+        }
+        let mut targets: Vec<String> = Vec::with_capacity(mentioned.len());
+        for raw in mentioned {
+            let uid = validate::id(raw)?;
+            if targets.iter().any(|t| t == uid) {
+                continue;
+            }
+            if !self.is_member(group, uid)? {
+                return Err(PlatformError::BadInput(
+                    "mentioned user is not a group member",
+                ));
+            }
+            targets.push(uid.to_string());
+        }
+        let now = wxlike_core::types::now_ms() as i64;
+        let c = self.db().acquire();
+        let mut inserted = 0usize;
+        for uid in &targets {
+            inserted += insert_group_mention(&c, group, message_id, actor, uid, now)?;
+        }
+        drop(c);
+        self.audit(actor, "group.mention", group, message_id);
+        Ok(inserted)
+    }
+
+    /// 增量拉取"发给我的 @提及"（`GET /api/groups/{id}/mentions`）。
+    /// 仅群成员可拉；`since_ms` 为上次游标（严格大于），`limit` 夹紧到 1..=200。
+    pub fn group_mentions_pull(
+        &self,
+        group: &str,
+        actor: &str,
+        since_ms: i64,
+        limit: i64,
+    ) -> Result<Vec<GroupMention>> {
+        let group = validate::id(group)?;
+        if !self.is_member(group, actor)? {
+            return Err(PlatformError::Forbidden);
+        }
+        let limit = limit.clamp(1, 200);
+        let c = self.db().acquire();
+        group_mentions_for_user(&c, group, actor, since_ms.max(0), limit)
     }
 }
 

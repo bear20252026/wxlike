@@ -3,7 +3,7 @@
 
 use crate::auth::{Authed, OptionalAuthed};
 use crate::db::{offload, offload_api};
-use crate::error::ApiError;
+use crate::error::{ApiError, PlatformError};
 use crate::extract::{ApiJson, PeerAddr};
 use crate::validate;
 use crate::PlatformState;
@@ -25,6 +25,7 @@ pub fn routes() -> Router<PlatformState> {
         .route("/api/2fa/disable", post(totp_disable))
         .route("/api/me", get(me))
         .route("/api/profile", put(update_profile))
+        .route("/api/profile/avatar", post(set_avatar))
         .route("/api/profile/{user_id}", get(public_profile))
         .route("/api/logout", post(logout))
 }
@@ -263,7 +264,8 @@ async fn update_profile(
 ) -> std::result::Result<Json<Profile>, ApiError> {
     let changed = patch.changed_fields();
     if changed.is_empty() {
-        // 三个字段都没给：更可能是客户端漏了字段，而不是"故意什么都不改"。
+        // 六个字段（name/avatar/signature/gender/region/phone）都没给：
+        // 更可能是客户端漏了字段，而不是"故意什么都不改"。
         // 回一个 200 + 原样资料会把这次调用记成一次成功的 profile.update。
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -276,6 +278,49 @@ async fn update_profile(
         // 审计记**改了哪些字段**，不记改成什么：昵称/签名/头像路径都是个人数据。
         p.audit(&actor, "profile.update", "profile", &changed.join(","));
         Ok(profile)
+    })
+    .await?;
+    Ok(Json(profile))
+}
+
+#[derive(Deserialize)]
+struct AvatarBody {
+    /// 本人已上传完成的媒体 id（platform `/api/media` 链路，media 表主键）。
+    media_id: String,
+}
+
+/// `POST /api/profile/avatar`：把本人上传完成的图片媒体设为头像。
+///
+/// 服务端校验（领域层 [`crate::Platform::set_avatar`]）：媒体存在、属主是本人、
+/// content-type 为 `image/*`；失败分别返回明确 code（`MEDIA_NOT_FOUND` /
+/// `MEDIA_NOT_OWNER` / `MEDIA_TYPE_NOT_ALLOWED`），而不是 200 空对象。
+/// 成功返回更新后的本人 profile（含 gender/region/phone）。
+async fn set_avatar(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    ApiJson(body): ApiJson<AvatarBody>,
+) -> std::result::Result<Json<Profile>, ApiError> {
+    let actor = authed.user_id.clone();
+    let media_id = body.media_id;
+    let profile = offload_api(&platform, move |p| {
+        p.set_avatar(&actor, &media_id).map_err(|e| match e {
+            PlatformError::NotFound => ApiError::with_code(
+                StatusCode::NOT_FOUND,
+                "媒体不存在或已被删除",
+                "MEDIA_NOT_FOUND",
+            ),
+            PlatformError::Forbidden => ApiError::with_code(
+                StatusCode::FORBIDDEN,
+                "只能使用本人上传的媒体作为头像",
+                "MEDIA_NOT_OWNER",
+            ),
+            PlatformError::BadInput(_) => ApiError::with_code(
+                StatusCode::BAD_REQUEST,
+                "仅支持 image/* 类型的媒体作为头像",
+                "MEDIA_TYPE_NOT_ALLOWED",
+            ),
+            other => ApiError::from(other),
+        })
     })
     .await?;
     Ok(Json(profile))

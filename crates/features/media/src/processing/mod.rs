@@ -360,6 +360,8 @@ mod tests {
                     size: bytes.len() as u64,
                     mime: "image/png".into(),
                     digest: ids::sha256_hex(&bytes),
+                    duration_ms: None,
+                    waveform: None,
                 },
             )
             .unwrap();

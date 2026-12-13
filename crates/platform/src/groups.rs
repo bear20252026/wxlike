@@ -21,6 +21,8 @@ pub fn routes() -> Router<PlatformState> {
         .route("/api/groups", post(create_group))
         .route("/api/groups/mine", get(my_groups))
         .route("/api/groups/{group_id}", get(group_info))
+        // 群改名：仅 owner/admin（域层强校验）；同名幂等。
+        .route("/api/groups/{group_id}", put(rename_group))
         .route("/api/groups/{group_id}/members", post(add_members))
         // 读成员列表：P3 命令面（`group.members`）与客户端成员页都要它
         .route("/api/groups/{group_id}/members", get(list_members))
@@ -192,6 +194,8 @@ async fn remove_member(
     let actor = authed.user_id.clone();
     let conv = group_id.clone();
     let target = user_id.clone();
+    // 移除自己在域层复用退群语义；通知文案也按退群发，避免"把自己移出群聊"。
+    let self_leave = target == actor;
     let (members, name) = offload(&platform, move |p| {
         p.remove_member(&conv, &actor, &target)?;
         let members = p.group_members(&conv)?;
@@ -203,12 +207,12 @@ async fn remove_member(
     .await?;
     let recipients: Vec<String> = members.iter().map(|m| m.user_id.clone()).collect();
     if !recipients.is_empty() {
-        let env = group_notice(
-            &group_id,
-            &authed.user_id,
-            &recipients,
-            &format!("{name} 将用户移出群聊"),
-        );
+        let text = if self_leave {
+            format!("{name} 退出了群聊")
+        } else {
+            format!("{name} 将用户移出群聊")
+        };
+        let env = group_notice(&group_id, &authed.user_id, &recipients, &text);
         platform.emit(env).await;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -318,6 +322,38 @@ async fn dissolve(
     Ok(Json(
         serde_json::json!({ "dissolved": true, "notified": members.len() }),
     ))
+}
+
+#[derive(serde::Deserialize)]
+pub struct RenameGroup {
+    pub name: String,
+}
+
+/// `PUT /api/groups/{id}`：群改名。仅 owner/admin（域层强校验）。
+///
+/// 非成员与群不存在统一 404（不向陌生人确认群存在）；普通成员 403。
+/// 空/纯空白名是请求体级错误 → 400；超长/非法字符由 `validate::name` 按
+/// 全局约定回 422。与现名相同幂等成功，不写库。
+async fn rename_group(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    Path(group_id): Path<String>,
+    ApiJson(body): ApiJson<RenameGroup>,
+) -> std::result::Result<Json<GroupInfo>, ApiError> {
+    let group_id = validate::id(&group_id).map_err(ApiError::from)?.to_string();
+    if body.name.trim().is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "name must not be empty",
+        ));
+    }
+    let actor = authed.user_id.clone();
+    let info = offload_api(&platform, move |p| {
+        p.rename_group(&actor, &group_id, &body.name)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(Json(info))
 }
 
 // 群管理的三个读接口（group_info / list_members / my_groups）统一走

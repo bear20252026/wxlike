@@ -250,6 +250,7 @@ fn init_redpacket_tables(conn: &Connection) -> Result<()> {
             currency      TEXT NOT NULL,
             status        TEXT NOT NULL,
             memo          TEXT NOT NULL,
+            cover_id      TEXT NOT NULL DEFAULT '',
             created_at    INTEGER NOT NULL,
             expires_at    INTEGER NOT NULL
         );
@@ -276,7 +277,27 @@ fn init_redpacket_tables(conn: &Connection) -> Result<()> {
             PRIMARY KEY (packet_id, user_id)
         );
         "#,
-    )
+    )?;
+    // 老库原地补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列。
+    ensure_column(
+        conn,
+        "commerce_redpackets",
+        "cover_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    Ok(())
+}
+
+/// 幂等补列：表/列名只来自本 crate 的编译期常量，不接受用户输入。
+fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if !names.iter().any(|name| name == column) {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+    }
+    Ok(())
 }
 
 /// 权益规则、权益实例与核销。

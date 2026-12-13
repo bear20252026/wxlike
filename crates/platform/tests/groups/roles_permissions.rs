@@ -52,15 +52,19 @@ async fn admin_may_invite() {
 }
 
 #[tokio::test]
-async fn only_the_owner_may_remove() {
+async fn admin_may_remove_plain_members_but_not_admins() {
+    // 新契约（P0 群聊端到端）：owner/admin 可移除普通成员；admin 不能移除
+    // 另一个 admin（任免仅 owner）；owner 不能移除最后一名 admin。
     let (state, app, _rec) = mk_app().await;
-    let (_, at) = signup(&app, "alice").await;
+    let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
     let (carol, _) = signup(&app, "carol").await;
-    let id = create(&app, &at, "g", &[bob.clone(), carol.clone()]).await;
+    let (dave, _) = signup(&app, "dave").await;
+    let id = create(&app, &at, "g", &[bob.clone(), carol.clone(), dave.clone()]).await;
     promote(&state, &id, &bob, "admin").await;
+    promote(&state, &id, &dave, "admin").await;
 
-    // an admin can invite but not kick (contract: DELETE is owner-only)
+    // admin 可以移除普通成员 carol
     let (status, _) = call(
         &app,
         req(
@@ -71,26 +75,100 @@ async fn only_the_owner_may_remove() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(roster(&app, &at, &id).await.len(), 3);
 
+    // admin 不能移除另一个 admin（dave）
     let (status, _) = call(
         &app,
         req(
             "DELETE",
-            &format!("/api/groups/{id}/members/{carol}"),
+            &format!("/api/groups/{id}/members/{dave}"),
+            None,
+            Some(&bt),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(roster(&app, &at, &id).await.len(), 3);
+
+    // owner 可以移除 admin dave（此时还有 bob 这名 admin，不是最后一名）
+    let (status, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/groups/{id}/members/{dave}"),
             None,
             Some(&at),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let after: Vec<String> = roster(&app, &at, &id)
-        .await
-        .into_iter()
-        .map(|(u, _)| u)
-        .collect();
-    assert!(!after.contains(&carol), "removed");
+    assert_eq!(roster(&app, &at, &id).await.len(), 2);
+
+    // owner 不能移除最后一名 admin bob
+    let (status, body) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/groups/{id}/members/{bob}"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(roster(&app, &at, &id).await.len(), 2);
+
+    // admin 不能移除 owner（owner 行受保护）
+    let (status, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/groups/{id}/members/{alice}"),
+            None,
+            Some(&bt),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn self_remove_uses_leave_semantics() {
+    // 移除自己 = 退群：非 owner 走 leave，204 且名单消失；owner 仍被拒绝。
+    let (_state, app, _rec) = mk_app().await;
+    let (alice, at) = signup(&app, "alice").await;
+    let (bob, bt) = signup(&app, "bob").await;
+    let id = create(&app, &at, "g", &[bob.clone()]).await;
+
+    let (status, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/groups/{id}/members/{bob}"),
+            None,
+            Some(&bt),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let after = roster(&app, &at, &id).await;
+    assert_eq!(after.len(), 1);
+    assert!(!after.iter().any(|(u, _)| u == &bob));
+
+    // owner 移除自己 → 422（须先转让），与 POST /leave 同语义
+    let (status, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/groups/{id}/members/{alice}"),
+            None,
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

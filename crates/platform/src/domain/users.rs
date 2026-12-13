@@ -8,7 +8,7 @@
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::users`]。
 
 use crate::auth::{self};
-use crate::domain::repo::users::BackendUsersRepo;
+use crate::domain::repo::users::{self as users_repo, BackendUsersRepo};
 use crate::error::{PlatformError, Result};
 use crate::validate;
 use crate::Platform;
@@ -74,6 +74,15 @@ impl ProfilePatch {
         if self.signature.is_some() {
             fields.push("signature");
         }
+        if self.gender.is_some() {
+            fields.push("gender");
+        }
+        if self.region.is_some() {
+            fields.push("region");
+        }
+        if self.phone.is_some() {
+            fields.push("phone");
+        }
         fields
     }
 }
@@ -84,6 +93,13 @@ pub struct Profile {
     pub name: String,
     pub avatar: String,
     pub signature: String,
+    /// 性别展示字段（默认空串；老客户端忽略未知字段）。
+    pub gender: String,
+    /// 地区展示字段（默认空串）。
+    pub region: String,
+    /// 手机号：**仅本人 `/api/me` 与本人 profile 序列化**。公开 profile 与
+    /// 好友列表走 [`super::profile_visibility::ProfileView`]，不投影该字段。
+    pub phone: String,
 }
 
 #[derive(serde::Serialize)]
@@ -186,16 +202,29 @@ impl Platform {
     }
 
     pub fn profile_of(&self, user_id: &str) -> Result<Profile> {
-        let row = {
+        let (row, ext) = {
             let c = self.db().acquire();
-            BackendUsersRepo::new(&c)?.load_profile(user_id)?
+            let repo = BackendUsersRepo::new(&c)?;
+            let row = repo.load_profile(user_id)?;
+            let ext = users_repo::load_profile_ext(&c, user_id)?;
+            (row, ext)
         };
         let row = row.ok_or(PlatformError::NotFound)?;
+        // 老库（迁移 v17 之前）理论上不会出现：迁移已补列且默认空串；
+        // 这里再兜底一次，缺扩展行时按空字段返回，不把 500 抛给客户端。
+        let ext = ext.unwrap_or_else(|| users_repo::ProfileExtRow {
+            gender: String::new(),
+            region: String::new(),
+            phone: String::new(),
+        });
         Ok(Profile {
             user_id: user_id.to_string(),
             name: row.name,
             avatar: row.avatar,
             signature: row.signature,
+            gender: ext.gender,
+            region: ext.region,
+            phone: ext.phone,
         })
     }
 
@@ -226,6 +255,24 @@ impl Platform {
                 .as_ref()
                 .map(|v| validate::signature(v))
                 .transpose()?;
+            // 扩展三字段同样先全部校验，再落库：gender/region 走长度与控制
+            // 字符约束；phone 归一化（去空格/分隔符、保留唯一前导 +），非法
+            // 格式经 BadInput 映射为 422，不静默截断。空串 = 清空。
+            let gender = patch
+                .gender
+                .as_ref()
+                .map(|v| validate::gender(v))
+                .transpose()?;
+            let region = patch
+                .region
+                .as_ref()
+                .map(|v| validate::region(v))
+                .transpose()?;
+            let phone = patch
+                .phone
+                .as_ref()
+                .map(|v| validate::normalize_phone(v))
+                .transpose()?;
             if let Some(name) = name {
                 if repo.find_id_by_name(name, false, Some(user_id))?.is_some() {
                     return Err(PlatformError::Conflict("name".into()));
@@ -234,7 +281,52 @@ impl Platform {
             // 先验完再写：仓储层用一个事务写三条 UPDATE，避免畸形 signature
             // 留下已经改掉的 name。
             repo.update_profile(user_id, name, avatar, signature)?;
+            // 扩展列走 platform 自有仓储（UsersRepo 端口不含这三列）。
+            users_repo::update_profile_ext(&c, user_id, gender, region, phone.as_deref())?;
         }
+        self.profile_of(user_id)
+    }
+
+    /// 把本人已上传完成的图片媒体设为头像（`POST /api/profile/avatar`）。
+    ///
+    /// 安全约束（移动端真实化任务 #4）：
+    /// * media 必须存在，否则 [`PlatformError::NotFound`]（handler 映射为
+    ///   `MEDIA_NOT_FOUND`，不区分"不存在"与"无权"以外的探测）；
+    /// * 属主必须是本人（`media.uploader == user_id`），否则
+    ///   [`PlatformError::Forbidden`]（`MEDIA_NOT_OWNER`）——不能拿别人的
+    ///   media_id 冒充头像；
+    /// * `content_type` 必须是 `image/*` 白名单，否则
+    ///   [`PlatformError::BadInput`]（`MEDIA_TYPE_NOT_ALLOWED`），拒绝把
+    ///   视频/任意文件设为头像；
+    /// * 校验通过后把媒体置为 `public=1`：`may_read_media` 对 public 媒体
+    ///   放行所有登录用户，好友才能经 `GET /api/media/{id}` 下载头像。
+    ///
+    /// 注意：本接口只接受旧 `/api/media` 上传链路上的 media_id（platform
+    /// `media` 表，含 uploader/content_type）。新 v1 分片上传
+    /// （`/api/v1/uploads`，wxlike-media 独立库）的 object_id 暂不在此
+    /// 校验范围，见报告 BLOCKED/后续项。
+    pub fn set_avatar(&self, user_id: &str, media_id: &str) -> Result<Profile> {
+        validate::id(media_id)?;
+        let c = self.db().acquire();
+        let Some((uploader, _conv_id, _public)) = crate::domain::repo::media::owner(&c, media_id)?
+        else {
+            return Err(PlatformError::NotFound);
+        };
+        if uploader != user_id {
+            return Err(PlatformError::Forbidden);
+        }
+        let Some((_size, content_type, _has_thumb)) =
+            crate::domain::repo::media::meta(&c, media_id)?
+        else {
+            return Err(PlatformError::NotFound);
+        };
+        if !content_type.starts_with("image/") {
+            return Err(PlatformError::BadInput("media content type not allowed"));
+        }
+        // 头像要对好友可见：置 public（已 public 时幂等）。
+        crate::domain::repo::media::set_public(&c, media_id, true)?;
+        BackendUsersRepo::new(&c)?.update_avatar(user_id, media_id)?;
+        drop(c);
         self.profile_of(user_id)
     }
 }
@@ -305,6 +397,15 @@ pub struct ProfilePatch {
     pub avatar: Option<String>,
     #[serde(default)]
     pub signature: Option<String>,
+    /// 性别（可选；缺省 = 不修改，空串 = 清空）。
+    #[serde(default)]
+    pub gender: Option<String>,
+    /// 地区（可选；缺省 = 不修改，空串 = 清空）。
+    #[serde(default)]
+    pub region: Option<String>,
+    /// 手机号（可选；缺省 = 不修改，空串 = 清空；非空时归一化校验）。
+    #[serde(default)]
+    pub phone: Option<String>,
 }
 #[cfg(test)]
 mod client_key_tests {

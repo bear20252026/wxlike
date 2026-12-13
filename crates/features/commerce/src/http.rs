@@ -574,12 +574,19 @@ fn redpacket_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result
     let total = money(payload, commerce.config().max_transfer_minor)?;
     let count = number(payload, "count")?;
     let memo = payload.get("memo").and_then(Value::as_str).unwrap_or("");
+    // 只接受白名单封面 id；未知值由域层拒绝（400 BAD_INPUT）。不读取任何
+    // cover_url/image_url 字段——用户图片 URL 不允许直接跨端展示。
+    let cover_id = payload
+        .get("cover_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let packet = commerce.create_red_packet(
         actor,
         text(payload, "conversation_id")?,
         total,
         count,
         memo,
+        cover_id,
         key(payload)?,
     )?;
     Ok(json!({
@@ -587,6 +594,7 @@ fn redpacket_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result
         "total": money_json(packet.total),
         "count": packet.count,
         "status": packet.status.as_str(),
+        "cover_id": packet.cover_id,
         "expires_at": packet.expires_at,
     }))
 }
@@ -615,6 +623,7 @@ fn redpacket_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Va
         "total": money_json(view.packet.total),
         "count": view.packet.count,
         "status": view.packet.status.as_str(),
+        "cover_id": view.packet.cover_id,
         "claims": view.claims.iter().map(|claim| json!({
             "user_id": claim.user_id,
             "amount": money_json(claim.amount),

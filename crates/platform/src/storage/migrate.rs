@@ -113,6 +113,21 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         name: "generic_idempotency_state_lease",
         apply: migrate_generic_idempotency_state,
     },
+    Migration {
+        version: 17,
+        name: "mobile_profile_friends",
+        apply: migrate_mobile_profile_friends,
+    },
+    Migration {
+        version: 18,
+        name: "group_mentions",
+        apply: migrate_group_mentions,
+    },
+    Migration {
+        version: 19,
+        name: "call_session_signaling",
+        apply: migrate_call_session,
+    },
 ];
 
 /// 版本化 + 原子化的迁移执行器（M-01）。
@@ -124,7 +139,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
 ///   回滚——不会留下"表建了一半、版本却记上了"的库。
 ///
 /// 老库（版本表还不存在的库）走同一条路径：所有步骤都是幂等的，整链跑完后
-/// 一次性记满 16 条，等价于一次基线，不需要猜它停在旧链的哪一步。
+/// 一次性记满全部版本，等价于一次基线，不需要猜它停在旧链的哪一步。
 fn apply_migrations(c: &mut Connection, migrations: &[Migration]) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -470,6 +485,47 @@ fn migrate_groups_admin(c: &Connection) -> Result<()> {
     )
 }
 
+/// P0 群聊端到端：@提及服务端台账（新表，老库幂等创建）。
+/// SQLite 与 PG 双兼容：DDL 只用 TEXT/INTEGER 与 `IF NOT EXISTS`，
+/// PG 对应提案见 `schema/proposals/G05/0003_content_pg_compat.sql`。
+fn migrate_group_mentions(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS group_mentions (
+            group_id          TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+            message_id        TEXT NOT NULL,
+            sender_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            mentioned_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at        INTEGER NOT NULL,
+            PRIMARY KEY (group_id, message_id, mentioned_user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_gm_mention_user
+            ON group_mentions(mentioned_user_id, created_at);",
+    )?;
+    Ok(())
+}
+
+/// P2 通话信令：1v1 通话会话表（服务端权威状态机，持久化）。
+/// 媒体面不在此表：SFU/DTLS-SRTP 与 TURN 凭据由独立媒体平面承接（见报告）。
+fn migrate_call_session(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS call_session (
+            id         TEXT PRIMARY KEY,
+            conv_id    TEXT NOT NULL DEFAULT '',
+            caller_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            callee_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL DEFAULT 'audio' CHECK (kind IN ('audio','video')),
+            state      TEXT NOT NULL DEFAULT 'ringing',
+            created_at INTEGER NOT NULL,
+            ended_at   INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_call_session_callee
+            ON call_session(callee_id, state);
+        CREATE INDEX IF NOT EXISTS idx_call_session_conv
+            ON call_session(conv_id);",
+    )?;
+    Ok(())
+}
+
 /// P3 关系元数据列（星标/标签/分组）：老库原地补列，无重写。
 fn migrate_friends_meta(c: &Connection) -> Result<()> {
     add_columns(
@@ -478,6 +534,26 @@ fn migrate_friends_meta(c: &Connection) -> Result<()> {
             ("friends", "starred", "INTEGER NOT NULL DEFAULT 0"),
             ("friends", "tags", "TEXT NOT NULL DEFAULT '[]'"),
             ("friends", "friend_group", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
+}
+
+/// 移动端真实化（2026-12）：users 补 gender/region/phone 三列。
+///
+/// * gender/region 是可公开的展示字段（好友列表/好友 profile 可见）；
+/// * phone 是本人敏感字段，只在 `/api/me` 与本人 profile 投影，好友列表与
+///   公开 profile 不返回。手机号查找的限流复用 wxlike-risk 的
+///   `FriendRequest` 动作 + 专用 per-user 键（`phone-lookup:{uid}`），
+///   不新增表，因此这里也没有新表需要 PG proposals 对齐。
+///
+/// 老库原地补列，默认空串，旧客户端读到缺省值不崩。
+fn migrate_mobile_profile_friends(c: &Connection) -> Result<()> {
+    add_columns(
+        c,
+        &[
+            ("users", "gender", "TEXT NOT NULL DEFAULT ''"),
+            ("users", "region", "TEXT NOT NULL DEFAULT ''"),
+            ("users", "phone", "TEXT NOT NULL DEFAULT ''"),
         ],
     )
 }
@@ -505,7 +581,7 @@ mod tests {
         let versions = applied_versions(&c);
         assert_eq!(versions.len(), MIGRATIONS.len());
         assert_eq!(versions.first(), Some(&1));
-        assert_eq!(versions.last(), Some(&16));
+        assert_eq!(versions.last(), Some(&19));
         // 版本记上了，表也要真的建出来——不能只写台账不干活
         let users: i64 = c
             .query_row(
@@ -569,7 +645,7 @@ mod tests {
             handle.join().expect("join").expect("concurrent migrate");
         }
         let c = Connection::open(&path).expect("reopen");
-        assert_eq!(applied_versions(&c).len(), 16, "四条链只能记一份版本");
+        assert_eq!(applied_versions(&c).len(), 19, "四条链只能记一份版本");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
@@ -608,7 +684,7 @@ mod tests {
             c.execute_batch("PRAGMA foreign_keys = ON;")
                 .expect("pragmas");
             apply_migrations(&mut c, MIGRATIONS).expect("upgrade legacy db");
-            let versions: Vec<u32> = (1..=16).collect();
+            let versions: Vec<u32> = (1..=19).collect();
             assert_eq!(applied_versions(&c), versions, "整链记满，等价于一次基线");
             assert!(
                 has_column(&c, "users", "deleted_at").expect("table_info"),

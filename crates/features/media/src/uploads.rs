@@ -41,6 +41,41 @@ pub struct UploadStart {
     pub mime: String,
     #[serde(default)]
     pub digest: String,
+    /// 语音时长（毫秒）。仅 `purpose=voice` 时校验；缺省/0 表示上传会话不携带，
+    /// 权威时长仍以消息层 `msg.send` 的 `duration_ms` 为准（媒体 blob 本身不存元数据）。
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
+    /// 语音波形（40 格 0..=100）。仅 `purpose=voice` 时校验，规则与消息层一致。
+    #[serde(default)]
+    pub waveform: Option<Vec<u8>>,
+}
+
+/// 语音上传会话的元数据校验：复用既有常量（`VOICE_MAX_MS` 与 core 的 40 格）。
+/// 非 voice 用途直接放行；voice 用途下字段若提供则必须合法（不强制，避免打断
+/// 既有 file/attachment 上传与秒传路径）。
+pub fn validate_voice_upload_meta(
+    purpose: Purpose,
+    duration_ms: Option<u32>,
+    waveform: Option<&[u8]>,
+) -> Result<()> {
+    if purpose != Purpose::Voice {
+        return Ok(());
+    }
+    if let Some(duration) = duration_ms {
+        if duration == 0 || duration > crate::model::VOICE_MAX_MS {
+            return Err(MediaError::bad("voice duration is out of range"));
+        }
+    }
+    if let Some(bars) = waveform {
+        if bars.len() != wxlike_core::msgmeta::limits::WAVEFORM_BARS
+            || bars.iter().any(|b| *b > 100)
+        {
+            return Err(MediaError::bad(
+                "voice waveform must be 40 bars in 0..=100",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -141,6 +176,7 @@ impl MediaService {
         let name = ids::validate_name(&req.name)?;
         let mime = ids::validate_mime(&req.mime)?;
         ids::validate_declared_digest(&req.digest)?;
+        validate_voice_upload_meta(req.purpose, req.duration_ms, req.waveform.as_deref())?;
         let cap = purpose_cap(req.purpose, self.config.max_object_bytes);
         if req.size == 0 || req.size > cap {
             return Err(MediaError::PayloadTooLarge);

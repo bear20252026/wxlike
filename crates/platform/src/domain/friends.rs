@@ -14,12 +14,16 @@ use crate::error::{PlatformError, Result};
 use crate::validate;
 use crate::Platform;
 use serde::Serialize;
+// `find_id_by_name` 是 wxlike-persistence `UsersRepo` trait 的方法；
+// `BackendUsersRepo` 实现了它，但 trait 必须在作用域内才能调用。
+use wxlike_persistence::UsersRepo;
 
 use super::repo::friends::{
     accept_request, are_friends, changes, changes_head, decline_request, delete_friend,
     ensure_friend, friends, incoming_requests, insert_request, log, outgoing_requests,
     reopen_request, request_by_id, request_by_pair, set_remark, user_exists,
 };
+use super::repo::users::{self as users_repo, BackendUsersRepo};
 
 /// 好友申请行；状态机在领域层，仓储层只负责存取。
 ///
@@ -39,6 +43,15 @@ pub struct RequestRecord {
 pub type RequestRow = RequestRecord;
 
 /// 通讯录行；`tags` 已从 JSON 解成数组，`starred` 已从 0/1 解成布尔。
+///
+/// 移动端真实化（2026-12）：`nickname/avatar/signature/gender/region` 由仓储
+/// 层一次性 JOIN `users` 带出，客户端一次 `GET /api/friends` 即可渲染通讯录，
+/// 不再对每个好友串行 `GET /api/profile/{id}`（消除 N+1）。
+///
+/// 隐私边界：这里**不包含 phone**。手机号只在本人 `/api/me` 与本人 profile
+/// 返回；好友列表是"已建立好友关系"作用域内的批量投影，signature/gender/region
+/// 作为通讯录展示字段对好友可见（与单用户公开 profile 的严格矩阵不同，差异见
+/// `profile_visibility.rs` 模块文档）。
 #[derive(Serialize)]
 pub struct FriendRecord {
     pub friend_id: String,
@@ -49,9 +62,36 @@ pub struct FriendRecord {
     pub starred: bool,
     pub tags: serde_json::Value,
     pub friend_group: String,
+    /// 对方昵称（users.name）；账号缺失时为空串。
+    pub nickname: String,
+    /// 对方头像 media_id/URL。
+    pub avatar: String,
+    /// 对方签名（好友关系作用域内的通讯录展示字段）。
+    pub signature: String,
+    /// 对方性别展示字段。
+    pub gender: String,
+    /// 对方地区展示字段。
+    pub region: String,
 }
 
 pub type FriendRow = FriendRecord;
+
+/// 加好友目标解析失败的语义分类；handler 据此映射成稳定错误码，
+/// 而不是返回 200 空对象或把"未命中"与"格式错"混为一谈。
+#[derive(Debug)]
+pub(crate) enum FriendTargetError {
+    /// 三种目标（user_id/handle/phone）一个都没给，或给了多个。
+    Required,
+    /// 目标格式不合法（如手机号位数不对、user_id 非 hex）。
+    BadFormat(&'static str),
+    /// 解析后不存在/已注销。handle 与 phone 的未命中统一成这一个码，
+    /// 不向调用方区分"号不存在"与"手机号未注册"，避免枚举。
+    NotFound,
+    /// 手机号查找触发 per-user 限流；`retry_after_ms` 供 429 响应。
+    RateLimited { retry_after_ms: u64 },
+    /// 存储层故障（区别于"目标不存在"，handler 映射 500 而非 404）。
+    Internal,
+}
 
 #[derive(Serialize)]
 pub struct ChangeRow {
@@ -107,6 +147,78 @@ impl Platform {
         log(&c, &to_uid, &from_uid, "request", now)?;
         log(&c, &from_uid, &to_uid, "request", now)?;
         Ok((id, to_uid))
+    }
+
+    /// 把加好友请求里的三种目标（`user_id` / WxLike 号 `handle` / 手机号
+    /// `phone`）统一解析成 `user_id`。
+    ///
+    /// 安全与反枚举（移动端真实化任务 #3）：
+    /// * 三种目标**互斥且至少一个**，否则 [`FriendTargetError::Required`]；
+    /// * `user_id` 走 [`validate::id`] + 存在性校验，保持旧 `to_user_id` 语义；
+    /// * `handle` 即登录名 `users.name`，只查活跃账号（`deleted_at IS NULL`）；
+    /// * `phone` 先归一化校验，再走**鉴权 + per-user 限流**：复用 wxlike-risk
+    ///   的 `FriendRequest` 动作（1h 窗口，默认 30 次节流 / 100 次拒绝），专用
+    ///   键 `phone-lookup:{me}` 与端点级中间件桶（键=user_id）隔离；命中与未命中
+    ///   都计数，防止"只在未命中时计数"被绕过。未命中统一返回
+    ///   [`FriendTargetError::NotFound`]，不向调用方区分"号不存在"与"手机号未注册"。
+    ///
+    /// 本方法只做解析；真正的申请落库仍由 [`Self::send_friend_request`] 完成，
+    /// 后者会再做拉黑/自己/重复申请等校验。
+    pub(crate) fn resolve_friend_target(
+        &self,
+        me: &str,
+        user_id: Option<&str>,
+        handle: Option<&str>,
+        phone: Option<&str>,
+    ) -> std::result::Result<String, FriendTargetError> {
+        let provided = [user_id.is_some(), handle.is_some(), phone.is_some()]
+            .into_iter()
+            .filter(|present| *present)
+            .count();
+        if provided != 1 {
+            return Err(FriendTargetError::Required);
+        }
+        if let Some(uid) = user_id {
+            let uid = validate::id(uid).map_err(|_| FriendTargetError::BadFormat("user_id"))?;
+            let c = self.db().acquire();
+            let exists = user_exists(&c, uid).map_err(|_| FriendTargetError::Internal)?;
+            if !exists {
+                return Err(FriendTargetError::NotFound);
+            }
+            return Ok(uid.to_string());
+        }
+        if let Some(h) = handle {
+            let h = validate::handle(h).map_err(|_| FriendTargetError::BadFormat("handle"))?;
+            let c = self.db().acquire();
+            let repo = BackendUsersRepo::new(&c).map_err(|_| FriendTargetError::Internal)?;
+            let found = repo
+                .find_id_by_name(h, false, None)
+                .map_err(|_| FriendTargetError::Internal)?;
+            return found.ok_or(FriendTargetError::NotFound);
+        }
+        // 仅剩 phone 分支。
+        let raw = phone.unwrap_or_default();
+        let normalized =
+            validate::normalize_phone(raw).map_err(|_| FriendTargetError::BadFormat("phone"))?;
+        if normalized.is_empty() {
+            return Err(FriendTargetError::Required);
+        }
+        // 限流闸门在查库之前：Throttle/Deny（FriendRequest 动作不发 captcha
+        // 挑战）统一翻译成 429 退避，明确拒绝枚举。
+        let key = format!("phone-lookup:{me}");
+        if let Err(err) = self.risk_gate(wxlike_risk::Action::FriendRequest, &key, None) {
+            let retry_after_ms = match err {
+                PlatformError::RateLimited { retry_after_ms } => retry_after_ms,
+                _ => 60_000,
+            };
+            return Err(FriendTargetError::RateLimited { retry_after_ms });
+        }
+        let c = self.db().acquire();
+        let found = users_repo::find_id_by_phone(&c, &normalized)
+            .map_err(|_| FriendTargetError::Internal)?;
+        // 命中/未命中都记一次：枚举者无法通过"只刷未命中"规避计数。
+        let _ = self.risk_record(wxlike_risk::Action::FriendRequest, &key);
+        found.ok_or(FriendTargetError::NotFound)
     }
 
     pub(crate) fn load_request(&self, req_id: &str) -> Result<RequestRow> {
@@ -228,5 +340,52 @@ impl Platform {
     /// Highest log sequence, for the client to store as its next cursor.
     pub(crate) fn changes_head(&self, me: &str) -> Result<i64> {
         changes_head(&self.db().acquire(), me)
+    }
+}
+
+#[cfg(test)]
+mod mobile_target_tests {
+    use super::*;
+
+    /// 手机号查找走专用 per-user 键 `phone-lookup:{me}`，命中与未命中都计数；
+    /// 连刷超过风控阈值后必须返回 `RateLimited`（handler 映射 429
+    /// FRIEND_LOOKUP_RATE_LIMITED），而不是继续查库或把未命中统一成 404。
+    ///
+    /// 放在领域层直调，避开 HTTP 中间件按 user_id 键的另一道桶，只验证
+    /// 手机号专用限流本身。
+    #[test]
+    fn phone_lookup_is_throttled_on_the_dedicated_user_key() {
+        let p = Platform::in_memory().expect("in-memory platform");
+        // 阈值取运行配置，避免硬编码。未注册手机号每次都返回统一 NotFound
+        // （防枚举），但 gate 在查库前、record 在未命中后都计数；连刷到阈值后
+        // 必须在查库前转成 RateLimited，而不是继续返回 NotFound。
+        let threshold = p.risk().config().friend_request_throttle_at;
+        let mut limited = false;
+        for _ in 0..(threshold + 5) {
+            match p.resolve_friend_target("alice", None, None, Some("13900000000")) {
+                Ok(_) => {}
+                Err(FriendTargetError::NotFound) => {}
+                Err(FriendTargetError::RateLimited { .. }) => {
+                    limited = true;
+                    break;
+                }
+                Err(other) => panic!("期望限流，实际 {other:?}"),
+            }
+        }
+        assert!(limited, "手机号查找必须在阈值后返回 RateLimited");
+    }
+
+    /// 三种目标互斥：一个都不给 / 给多个都归 Required（handler 映射 400）。
+    #[test]
+    fn target_must_be_exactly_one() {
+        let p = Platform::in_memory().expect("in-memory platform");
+        assert!(matches!(
+            p.resolve_friend_target("alice", None, None, None),
+            Err(FriendTargetError::Required)
+        ));
+        assert!(matches!(
+            p.resolve_friend_target("alice", Some("u"), Some("h"), None),
+            Err(FriendTargetError::Required)
+        ));
     }
 }

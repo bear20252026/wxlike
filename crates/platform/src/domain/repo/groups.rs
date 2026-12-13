@@ -8,7 +8,6 @@ use crate::domain::groups::{GroupSummary, MemberRow};
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-
 /// 读一条幂等回执：`(response_json, request_hash)`。
 /// 复合主键 `(user_id, key)` 让不同用户的同键互不干扰（S-04）。
 pub(in crate::domain) fn idempotent_response(
@@ -16,13 +15,12 @@ pub(in crate::domain) fn idempotent_response(
     user_id: &str,
     key: &str,
 ) -> Result<Option<(String, String)>> {
-    conn
-        .query_row(
-            "SELECT response, request_hash FROM idempotency WHERE user_id = ?1 AND key = ?2",
-            params![user_id, key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT response, request_hash FROM idempotency WHERE user_id = ?1 AND key = ?2",
+        params![user_id, key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn remember_idempotent(
@@ -89,20 +87,19 @@ pub(in crate::domain) fn group_header(
     conn: &StorageConnection<'_>,
     group_id: &str,
 ) -> Result<Option<(String, String, String, i64)>> {
-    conn
-        .query_row(
-            "SELECT id, name, owner_uid, created_at FROM groups WHERE id = ?1",
-            params![group_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()
+    conn.query_row(
+        "SELECT id, name, owner_uid, created_at FROM groups WHERE id = ?1",
+        params![group_id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        },
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn group_exists(
@@ -124,13 +121,12 @@ pub(in crate::domain) fn role_of(
     group_id: &str,
     user_id: &str,
 ) -> Result<Option<String>> {
-    conn
-        .query_row(
-            "SELECT role FROM group_members WHERE group_id = ?1 AND user_id = ?2",
-            params![group_id, user_id],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT role FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+        params![group_id, user_id],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn members(
@@ -276,13 +272,46 @@ pub(in crate::domain) fn owner_of(
     conn: &StorageConnection<'_>,
     group_id: &str,
 ) -> Result<Option<String>> {
-    conn
-        .query_row(
-            "SELECT owner_uid FROM groups WHERE id = ?1",
-            params![group_id],
-            |r| r.get(0),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT owner_uid FROM groups WHERE id = ?1",
+        params![group_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// 群改名：只更新 `groups.name`；调用方负责权限与名称校验。
+pub(in crate::domain) fn rename_group(
+    conn: &StorageConnection<'_>,
+    group_id: &str,
+    name: &str,
+) -> Result<usize> {
+    conn.execute(
+        "UPDATE groups SET name = ?1 WHERE id = ?2",
+        params![name, group_id],
+    )
+}
+
+/// 角色任免（owner/admin/member）；调用方负责"谁能改谁"的规则。
+pub(in crate::domain) fn set_member_role(
+    conn: &StorageConnection<'_>,
+    group_id: &str,
+    user_id: &str,
+    role: &str,
+) -> Result<usize> {
+    conn.execute(
+        "UPDATE group_members SET role = ?1 WHERE group_id = ?2 AND user_id = ?3",
+        params![role, group_id, user_id],
+    )
+}
+
+/// 群内管理员数量（不含 owner——owner 是独立角色，不占 admin 名额）。
+pub(in crate::domain) fn count_admins(conn: &StorageConnection<'_>, group_id: &str) -> Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND role = 'admin'",
+        params![group_id],
+        |r| r.get(0),
+    )
 }
 
 pub(in crate::domain) fn set_visibility(
@@ -318,11 +347,10 @@ pub(in crate::domain) fn meta_of(
     conn: &StorageConnection<'_>,
     group_id: &str,
 ) -> Result<Option<(String, Option<i64>)>> {
-    conn
-        .query_row(
-            "SELECT visibility, dissolved_at FROM group_meta WHERE group_id = ?1",
-            params![group_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT visibility, dissolved_at FROM group_meta WHERE group_id = ?1",
+        params![group_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
