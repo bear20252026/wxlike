@@ -99,8 +99,11 @@ fn http_429_maps_to_rate_limited_retryable_not_internal() {
     let (_app, handle) = boot(&base);
     handle.state::<AppState>().set_auth_token("test-token");
 
-    // wallet.balance 是薄 authed_json GET：429 经 status_error → RateLimited。
-    let reply = call(&handle, "wallet.balance", json!({}));
+    // 教训：状态码映射测试必须选「能真正发出 HTTP 的已实现 action」。早先误用
+    // wallet.balance——它未在 cmd catalog 登记，dispatch 直接回 NOT_IMPLEMENTED，
+    // 假服务端根本没被请求，测的是 action 注册而非状态码分类。relations.profile 是薄
+    // authed_json GET（/api/profile/{id}），CI 已证明能拿到 429。
+    let reply = call(&handle, "relations.profile", json!({"user_id": "u-1"}));
     let v = serde_json::to_value(reply).expect("信封序列化");
 
     assert_eq!(v["ok"], json!(false), "429 必须是失败信封，不许伪装成功：{v}");
