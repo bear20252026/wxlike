@@ -9,6 +9,7 @@
     "actions/checkout@v4": "11d5960a326750d5838078e36cf38b85af677262",
     "actions/download-artifact@v7": "37930b1c2abaa49bbe596cd826c3c89aef350131",
     "actions/github-script@v9": "373c709c69115d41ff229c7e5df9f8788daa9553",
+    "actions/setup-java@v6": "d1374f8ac74474200d16ef8ecee22c7ae7a51880",
     "actions/setup-node@v7": "949feb2413d6458794dcd2491c4babbbce0c15c1",
     "actions/setup-node@v4": "49933ea5288caeca8642d1e84afbd3f7d6820020",
     "actions/setup-python@v7": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
