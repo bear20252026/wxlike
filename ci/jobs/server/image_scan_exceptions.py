@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -47,6 +48,11 @@ def purl(package: dict, where: str) -> str:
         raise ValueError(f"{where}: package without name")
     if not isinstance(version, str) or not version:
         raise ValueError(f"{where}: package {name} without installed_version")
+    # Debian epoch (``1:2.41.5-...``) never lives in the purl version segment: Trivy
+    # normalises it into the ``epoch`` qualifier, so keeping ``1:`` here makes the
+    # waiver silently miss every epoch-carrying package (verified against
+    # trivy 0.70.0: bsdutils/login findings stayed unfiltered until stripped).
+    version = re.sub(r"^\d+:", "", version)
     return f"pkg:deb/debian/{name}@{version}"
 
 
