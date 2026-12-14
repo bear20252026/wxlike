@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// 版本化迁移（user_version 1→2：历史重复行去重 + 部分唯一索引 + 迁移前备份）。
+mod store_migrate;
+// 备份校验/导入（core_bridge/storage.inc）经 `crate::store::check_backup_schema_version`
+// 使用迁移版本区间判定；SCHEMA_VERSION/MIN_IMPORT_SCHEMA_VERSION 由 store_migrate 内部使用。
+pub(crate) use store_migrate::check_backup_schema_version;
+
 /// P2 local message library: the client's own SQLite mirror of the
 /// conversations it has seen. "打开即渲染" — the chat list paints from here
 /// before the network answers; the server history only contributes *older*
@@ -12,8 +18,14 @@ use super::*;
 ///
 /// Rows are the same JSON event payloads the webview renders, so the
 /// frontend merges hub-live, local, and server pages with one function.
-/// 本地库结构版本。备份 envelope 与导入都按它拒绝跨版本文件。
-pub(crate) const LOCAL_SCHEMA_VERSION: i64 = 1;
+///
+/// 备份版本语义（见 `core_bridge/storage.inc`）：
+/// - 加密信封格式由 `BACKUP_FORMAT`/`BACKUP_VERSION` 标识（外层 JSON + ChaCha20-Poly1305）；
+/// - 信封里的 `schema_version` 记录**导出时源库的 `PRAGMA user_version`**（DB 结构版本，
+///   当前为 [`store_migrate::SCHEMA_VERSION`]），不是独立的备份文件格式号；
+/// - 导入/校验接受 `[store_migrate::MIN_IMPORT_SCHEMA_VERSION, store_migrate::SCHEMA_VERSION]`：
+///   v1 旧备份导入后由 `LocalStore::open` 自动迁移到 v2；高于 `store_migrate::SCHEMA_VERSION`
+///   的未来备份明确拒绝。
 
 pub struct LocalStore {
     conn: Mutex<rusqlite::Connection>,
@@ -67,7 +79,7 @@ impl LocalStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let conn = rusqlite::Connection::open(path)?;
+        let mut conn = rusqlite::Connection::open(path)?;
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -89,10 +101,9 @@ impl LocalStore {
                 sent_at_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (conv_id, seq, msg_id)
             );
-            -- 同一 (conv_id, msg_id) 的去重查找索引：主键含 seq，无法按 msg_id 高效判重。
-            -- 用非唯一索引：老库若已存在历史重复行，CREATE INDEX 不会失败（去重在 append 内做）。
-            CREATE INDEX IF NOT EXISTS idx_local_messages_conv_msg
-                ON local_messages(conv_id, msg_id);
+            -- (conv_id, msg_id) 的去重索引由版本化迁移在 user_version 1→2 时建立：
+            -- 先确定性去重历史重复行，再建部分唯一索引（WHERE msg_id <> ''）。
+            -- 新建库与老库升级走同一条迁移路径，见 store_migrate.rs。
             -- 会话 TTL 与开关：重启后离线也能继续按期限清理
             CREATE TABLE IF NOT EXISTS secret_ttls (
                 conv_id TEXT PRIMARY KEY,
@@ -133,15 +144,8 @@ impl LocalStore {
             );
             "#,
         )?;
-        let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if current > LOCAL_SCHEMA_VERSION {
-            anyhow::bail!(
-                "本地库结构版本 {current} 高于本程序支持的 {LOCAL_SCHEMA_VERSION}，请升级客户端"
-            );
-        }
-        if current < LOCAL_SCHEMA_VERSION {
-            conn.execute_batch(&format!("PRAGMA user_version = {LOCAL_SCHEMA_VERSION};"))?;
-        }
+        // 版本化迁移：老库升级与新建库同一路径（去重 → 部分唯一索引 → user_version）。
+        store_migrate::run_local_migrations(&mut conn, path)?;
         Ok(Self {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
