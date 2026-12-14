@@ -126,22 +126,33 @@ pub(super) fn resolve_quote(
     Ok(Some(id))
 }
 
-/// 发送类 HTTP 回执错误：稳定 `accepted:false` JSON 体；节流时附 `Retry-After`。
+/// 发送类 HTTP 回执错误的响应体形状。
+///
+/// - [`SendBody::Json`]：仅用于 hub 入站闸门的**类型化拒绝**（[`InboundRejected`]），
+///   回 `accepted:false` + 顶层稳定 `code`，节流时附 `retry_after_ms`；
+/// - [`SendBody::Text`]：保持基线纯字符串契约（409 幂等冲突稳定文案、既有
+///   `(StatusCode, String)` 早退、500 固定文案），不把它们塞进 JSON 信封。
+enum SendBody {
+    Json(serde_json::Value),
+    Text(String),
+}
+
+/// 发送类 HTTP 回执错误。
 ///
 /// 只用于 send/forward 两个走 hub 入站闸门的处理器；其余 history 处理器仍用
 /// `(StatusCode, String)`，经 [`From`] 转换进来。绝不允许闸门拒绝后仍回
 /// `200 accepted:true` 却不落库。
 pub(crate) struct SendHttpError {
     status: StatusCode,
-    body: serde_json::Value,
+    body: SendBody,
     retry_after_ms: Option<u64>,
 }
 
 impl SendHttpError {
-    /// 统一错误体：`accepted:false` 加顶层稳定 `code`（客户端契约码表优先读它），
-    /// 以及字符串 `error`（对齐服务端 `{"error":"..."}` 惯例，也供 client-core 取提示）；
-    /// 节流时额外带顶层 `retry_after_ms` 与 `Retry-After` 头。
-    fn new(
+    /// 闸门类型化拒绝的 JSON 错误体：`accepted:false` 加顶层稳定 `code`
+    /// （客户端契约码表优先读它）与字符串 `error`；节流时额外带顶层
+    /// `retry_after_ms` 与 `Retry-After` 头。
+    fn json(
         status: StatusCode,
         code: &str,
         message: impl Into<String>,
@@ -157,15 +168,25 @@ impl SendHttpError {
         }
         Self {
             status,
-            body,
+            body: SendBody::Json(body),
             retry_after_ms,
+        }
+    }
+
+    /// 基线纯字符串错误体（409 稳定文案 / 既有 tuple 早退 / 500 固定文案）。
+    fn text(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: SendBody::Text(message.into()),
+            retry_after_ms: None,
         }
     }
 }
 
 impl From<(StatusCode, String)> for SendHttpError {
     fn from((status, message): (StatusCode, String)) -> Self {
-        Self::new(status, "request_rejected", message, None)
+        // 既有处理器早退一直是纯字符串体，保持契约不变；JSON 信封只给闸门拒绝。
+        Self::text(status, message)
     }
 }
 
@@ -178,7 +199,10 @@ impl IntoResponse for SendHttpError {
                 headers.insert(header::RETRY_AFTER, value);
             }
         }
-        (self.status, headers, Json(self.body)).into_response()
+        match self.body {
+            SendBody::Json(value) => (self.status, headers, Json(value)).into_response(),
+            SendBody::Text(text) => (self.status, headers, text).into_response(),
+        }
     }
 }
 
@@ -187,25 +211,25 @@ impl SendHttpError {
         use wxlike_net::mq_hub::{InboundRejected, RejectKind};
         if let Some(rej) = error.downcast_ref::<InboundRejected>() {
             return match rej.kind {
-                RejectKind::RateLimited { retry_after_ms } => Self::new(
+                RejectKind::RateLimited { retry_after_ms } => Self::json(
                     StatusCode::TOO_MANY_REQUESTS,
                     "send_rate_limited",
                     rej.detail.clone(),
                     Some(retry_after_ms),
                 ),
-                RejectKind::Moderation => Self::new(
+                RejectKind::Moderation => Self::json(
                     StatusCode::FORBIDDEN,
                     "send_rejected",
                     rej.detail.clone(),
                     None,
                 ),
-                RejectKind::PolicyDenied => Self::new(
+                RejectKind::PolicyDenied => Self::json(
                     StatusCode::FORBIDDEN,
                     "send_policy_denied",
                     rej.detail.clone(),
                     None,
                 ),
-                RejectKind::NotMember => Self::new(
+                RejectKind::NotMember => Self::json(
                     StatusCode::FORBIDDEN,
                     "not_group_member",
                     rej.detail.clone(),
@@ -213,26 +237,19 @@ impl SendHttpError {
                 ),
             };
         }
+        // 幂等冲突保持基线**纯字符串** 409：既有客户端靠响应体子串
+        // "idempotency key reused with different parameters" 区分同键异参，
+        // 不能改成 JSON 对象（send_quote_of.rs 锁了 body.as_str()）。
         if error.is::<wxlike_net::mq_hub::QuoteReplayConflict>() {
-            return Self::new(
-                StatusCode::CONFLICT,
-                "idempotency_conflict",
-                error.to_string(),
-                None,
-            );
+            return Self::text(StatusCode::CONFLICT, error.to_string());
         }
         tracing::error!(error = %error, "send handler failed");
-        Self::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "internal error",
-            None,
-        )
+        Self::text(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
     }
 }
 
-/// send/forward 共用的错误映射：hub 闸门拒绝 → 429/403 诚实回执；
-/// 幂等冲突 → 409；其余 → 500（不泄漏内部细节）。
+/// send/forward 共用的错误映射：hub 闸门拒绝 → 429/403 JSON 诚实回执；
+/// 幂等冲突 → 409 纯字符串（基线契约）；其余 → 500 固定文案（不泄漏内部细节）。
 pub(super) fn send_error(error: anyhow::Error) -> SendHttpError {
     SendHttpError::hub(error)
 }

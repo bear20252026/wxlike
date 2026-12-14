@@ -7,6 +7,7 @@ use wxlike_core::{Envelope, Store};
 
 use crate::policy::DeliveryPolicy;
 
+use super::reject::{InboundRejected, RejectKind};
 use super::state::HubState;
 
 /// 用户能合法发出的控制帧：回执（`receipt`）、撤回（`Recall` body）、typing。
@@ -158,55 +159,8 @@ pub(super) fn broadcast_shape_ok(env: &Envelope, members: &Option<Vec<String>>) 
     }
     true
 }
-/// 入站帧被**显式拒绝**的类别（类型化，供 HTTP 控制面映射状态码）。
-///
-/// 与"帧被静默丢弃 / 真正 no-op"区分：风控节流、审核拒绝、关系策略拒绝、
-/// 非群成员都是可向发送方解释的失败，不能再折叠成 `Ok(None)` 让 HTTP 回
-/// `200 accepted:true` 却不落库。`detail` 只用于日志/响应消息，分支判定只看
-/// 本枚举，不许用字符串旁路。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RejectKind {
-    /// 发送节流（Send 窗口超限）：可退避重试，HTTP 429。
-    RateLimited { retry_after_ms: u64 },
-    /// 内容审核 / 风控硬拒绝：HTTP 403。
-    Moderation,
-    /// 关系或群策略拒绝（禁言、拉黑、陌生人门）：HTTP 403。
-    PolicyDenied,
-    /// 非群成员：HTTP 403（HTTP 入口已先鉴权，这里是纵深防御）。
-    NotMember,
-}
-
-/// 一帧在 hub 入站路径被明确拒绝；经 `anyhow::Error` 传播到
-/// `HubHandle::submit`，HTTP 层用 `downcast_ref` 取回类别。
-#[derive(Debug, Clone)]
-pub struct InboundRejected {
-    pub kind: RejectKind,
-    pub detail: String,
-}
-
-impl InboundRejected {
-    fn new(kind: RejectKind, detail: impl Into<String>) -> Self {
-        Self {
-            kind,
-            detail: detail.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for InboundRejected {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.kind {
-            RejectKind::RateLimited { retry_after_ms } => {
-                write!(f, "send rate limited, retry after {retry_after_ms}ms")
-            }
-            RejectKind::Moderation => write!(f, "send rejected: {}", self.detail),
-            RejectKind::PolicyDenied => write!(f, "send policy denied: {}", self.detail),
-            RejectKind::NotMember => write!(f, "not a group member: {}", self.detail),
-        }
-    }
-}
-
-impl std::error::Error for InboundRejected {}
+// 类型化拒绝面（RejectKind / InboundRejected）在 `reject.rs`，
+// 经 `super::reject` 导入；本文件只保留闸门调用与投递裁决。
 
 /// 2.5 P3 投递策略：send gate → 关系裁决 → 群成员复核。
 ///
