@@ -1,3 +1,9 @@
+# [p3-s1] 单一源关系（Task 1 / p3-s1-contract-errors）：
+# action 的 id / domain / status(implemented|stubbed|unavailable|not_implemented) /
+# unavailable_reason 以 contracts/actions/registry.yaml 为唯一真值，由
+# scripts/gen-contract.py 生成 TS ActionId 与 Rust action_ids.inc / 能力表；
+# 本文件只承载该域 action 的参数/结果语义契约（params/result/transport），
+# 不另立 id/status 清单，避免两套源。registry 条目可用 contract_ref 引用本文件。
 # G07 discovery 域 action 契约草案（待 G00-03 冻结为 contract-v1）。
 # 字段与 crates/features/discovery、crates/vision、crates/translation 的公开类型一一对应；
 # 不在此文件声明的字段，服务端不得擅自返回。
