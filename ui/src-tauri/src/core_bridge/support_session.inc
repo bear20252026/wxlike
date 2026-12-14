@@ -91,7 +91,7 @@ fn connect_hub_best_effort<R: tauri::Runtime>(
         .connect_hub(&quic, &state.auth_token().unwrap_or_default(), &pins)
         .is_ok()
     {
-        state.start_outbox_pump(app.clone());
+        state.start_outbox_pump();
         // 收包泵自带代次守卫：重复登录/重连不会叠出双泵。
         let _ = state.start_recv_pump(app.clone());
     }

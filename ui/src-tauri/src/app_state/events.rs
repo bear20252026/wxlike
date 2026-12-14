@@ -25,7 +25,8 @@ impl AppState {
         Ok(Some(payload))
     }
 
-    /// The receiver pump: forwards hub envelopes to the webview as `im-in`.
+    /// The receiver pump: forwards hub envelopes to the webview through the
+    /// single `core://event` bridge (`forward_inbound`).
     pub fn start_recv_pump<R: tauri::Runtime>(
         &self,
         app: tauri::AppHandle<R>,
@@ -39,8 +40,8 @@ impl AppState {
             return Err("未连接到服务器".into());
         };
         // 代次守卫：新泵起跑即宣告旧泵退场。旧泵在当前 await 返回后自检
-        // 退出；它的 Client 已被替换，流本来也会断——不再重复发 `im-in`，
-        // 断开误报（`im-down`）也只由当前代发。
+        // 退出；它的 Client 已被替换，流本来也会断——入站只走 core://event
+        // 单通道，断流状态只由当前代经 record_hub_disconnected 记账。
         let pump_generation = self.pump_generation.clone();
         let generation = pump_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let secret = self.secret.clone();
@@ -55,15 +56,16 @@ impl AppState {
     }
 }
 
-/// 入站事件的两条 UI 通道：`im-in` 与契约 v1 的信封桥。
+/// 入站事件的唯一 UI 通道：契约 v1 的 `core://event` 信封桥。
+///
+/// 旧 `im-in` 原始事件在 0.6.0 双轨清理中删除：前端零订阅（只听
+/// `core://event`），`forward_inbound` 已覆盖同一份 payload 的下发。
 fn emit_inbound_event<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     env: &Envelope,
     payload: &serde_json::Value,
     me: Option<&str>,
 ) {
-    use tauri::Emitter as _;
-    let _ = app.emit("im-in", payload);
     crate::core_bridge::forward_inbound(app, env, payload, me);
 }
 
@@ -72,7 +74,7 @@ fn pump_generation_is_current(generation: &AtomicU64, mine: u64) -> bool {
     generation.load(Ordering::SeqCst) == mine
 }
 
-/// 拉下一条信封；只有当前代才报 `im-down`，返回 `None` 表示泵该退出。
+/// 拉下一条信封；断流时只有当前代做离线状态记账，返回 `None` 表示泵该退出。
 async fn next_envelope_or_notify<R: tauri::Runtime>(
     client: &Client,
     app: &tauri::AppHandle<R>,
@@ -88,24 +90,23 @@ async fn next_envelope_or_notify<R: tauri::Runtime>(
     }
 }
 
-/// 断流时只由当前代报 `im-down`（旧泵已经退场，不该再打扰 UI）。
+/// 断流时只由当前代做离线状态记账（旧泵已经退场，不该再打扰 UI）。
 fn notify_disconnected<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     pump_generation: &AtomicU64,
     generation: u64,
 ) {
-    use tauri::Emitter as _;
     if !pump_generation_is_current(pump_generation, generation) {
         return;
     }
-    // 真实断流记账：app.connection.status 据此报 offline，而不是只发旧通道事件。
+    // 真实断流记账：app.connection.status 据此报 offline。
+    // 旧 `im-down` 旁路事件零订阅，0.6.0 双轨清理删除，离线态只走状态快照。
     if let Some(state) = app.try_state::<AppState>() {
         state.record_hub_disconnected("收包泵读到 hub 断流（next_envelope 失败）");
     }
-    let _ = app.emit("im-down", serde_json::json!({"reason": "hub 连接断开"}));
 }
 
-/// 收包泵主体：拉一条信封 → 渲染 → 落本地库 → 发 UI；断流时只由当前代报 `im-down`。
+/// 收包泵主体：拉一条信封 → 渲染 → 落本地库 → 经 core://event 发 UI。
 async fn recv_pump_loop<R: tauri::Runtime>(
     client: Client,
     app: tauri::AppHandle<R>,

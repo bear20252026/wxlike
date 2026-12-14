@@ -349,7 +349,7 @@ pub fn connect_hub(
         .unwrap_or_else(|_| std::env::temp_dir().join("wxlike-tofu-pins.json"));
     let out = state.connect_hub(&addr, &token, &pins)?;
     // 连上才起泵：没连接时它只会每秒空转一次，无害但没必要
-    state.start_outbox_pump(app.clone());
+    state.start_outbox_pump();
     Ok(out)
 }
 

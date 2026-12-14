@@ -62,7 +62,7 @@ impl AppState {
     /// 用**独立 OS 线程**而不是 async 任务：`wait()` 在 async 上下文里要走
     /// `block_in_place`，而这里本来就是阻塞式的发送调用，放线程里更直白，
     /// 也不会和收包泵抢同一个 runtime 的工作线程。
-    pub fn start_outbox_pump<R: tauri::Runtime>(&self, app: tauri::AppHandle<R>) {
+    pub fn start_outbox_pump(&self) {
         let Some(outbox) = self.outbox() else {
             return;
         };
@@ -77,7 +77,7 @@ impl AppState {
         let secret = self.secret.clone();
         let avalanche = self.avalanche.clone();
         std::thread::spawn(move || {
-            run_outbox_pump(outbox, client_slot, local, secret, avalanche, app);
+            run_outbox_pump(outbox, client_slot, local, secret, avalanche);
         });
     }
 }
@@ -146,15 +146,13 @@ pub(super) fn append_local_event(
 }
 
 /// 重发泵线程主体：每秒读一次连接槽，按自适应心跳采样，再冲一轮队列。
-fn run_outbox_pump<R: tauri::Runtime>(
+fn run_outbox_pump(
     outbox: Arc<wxlike_core::outbox::Outbox>,
     client_slot: Arc<Mutex<Option<Client>>>,
     local: Arc<Mutex<Option<LocalStore>>>,
     secret: Arc<Mutex<Option<SecretStore>>>,
     avalanche: Arc<wxlike_net::avalanche::Avalanche>,
-    app: tauri::AppHandle<R>,
 ) {
-    use tauri::Emitter as _;
     let mut next_sample = std::time::Instant::now();
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -173,24 +171,11 @@ fn run_outbox_pump<R: tauri::Runtime>(
             next_sample = std::time::Instant::now() + interval;
         }
         let now = wxlike_core::types::now_ms() as i64;
-        let report = outbox.flush_with(now, 20, |task| {
+        // outbox 刷盘是真实发送动作，必须保留；旧 `im-outbox` 旁路事件零订阅
+        // （前端入站只听 core://event），0.6.0 双轨清理移除该孤儿发射，
+        // 发送统计不再经无订阅的原始事件外发。
+        let _ = outbox.flush_with(now, 20, |task| {
             flush_outbox_task(&client, &secret, &local, &avalanche, task, now)
         });
-        let Ok(report) = report else {
-            continue;
-        };
-        if report.sent > 0 || report.failed > 0 || report.throttled > 0 {
-            let pending = outbox.pending_count().unwrap_or(0);
-            let _ = app.emit(
-                "im-outbox",
-                serde_json::json!({
-                    "sent": report.sent,
-                    "retrying": report.retrying,
-                    "failed": report.failed,
-                    "throttled": report.throttled,
-                    "pending": pending,
-                }),
-            );
-        }
     }
 }

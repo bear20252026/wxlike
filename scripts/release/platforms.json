@@ -111,6 +111,23 @@
           "note": "iOS build 号（脚手架占位 1）。"
         }
       ]
+    },
+    "flutter-legacy": {
+      "track": "flutter-legacy",
+      "enforce": false,
+      "versionRef": "platform:flutter-legacy.version",
+      "version": "1.0.0+1",
+      "note": "已退役 Flutter 旧移动树 apps/mobile（154 文件，pubspec version 1.0.0+1）。注意：下方 exempt 仅豁免其 iOS Info.plist，但 .github/workflows/ci.yml 仍在构建并签名该树 APK（ci.yml 约 259/757-778 行、release.yml 约 72 行），与『已退役』声明矛盾；0.6.0 不删（删树需同步改 CI，AI 禁改 .github/ci/jobs），此处 enforce=false 仅盘点告警，去留由主代理拍板（见 Task6 回执双轨清单）。现行 Android 原生轨为 mobile-android（见 android 平台）。",
+      "sources": [
+        {
+          "id": "flutter-legacy-pubspec-version",
+          "type": "regex",
+          "file": "apps/mobile/pubspec.yaml",
+          "pattern": "^version:\\s*\"?([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\"?",
+          "expected": "platform:flutter-legacy.version",
+          "note": "Flutter 旧树 pubspec 版本（versionName+build）；enforce=false 只盘点，不与桌面/Android 轨对齐。"
+        }
+      ]
     }
   },
   "exempt": [
