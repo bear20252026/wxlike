@@ -3,10 +3,26 @@ import { Icon } from "../icons";
 import { Btn, IconButton, Modal, useToast } from "../ui";
 import { ServiceError } from "../service";
 import { isDemoMode } from "../demo";
-import { MINI_GAMES, MINI_GOV, MINI_MINE, MINI_RECENT, type MiniAppItem, type MiniGameItem } from "./discover/fixtures";
 import { listMiniApps, uninstallMiniApp, type MiniAppRecord } from "./discover/discover-api";
 import { NotImplemented, SecondaryEmpty, SecondaryError, SecondaryLoading } from "./discover/secondary-ui";
 import "./discover/discover.css";
+
+/* 演示种子仅在显式 demo 模式下动态加载（独立 chunk，不进生产静态依赖图）。 */
+type DemoFixtures = typeof import("../demo/discover-fixtures");
+
+function useDemoFixtures(): DemoFixtures | null {
+  const [fx, setFx] = useState<DemoFixtures | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void import("../demo/discover-fixtures").then((m) => {
+      if (alive) setFx(m);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return fx;
+}
 
 /**
  * 小程序页（基线 13 深色宽 / 29 浅色窄）：
@@ -31,7 +47,7 @@ function MaCard({ title, more, onMore, children }: { title: string; more?: strin
   );
 }
 
-function MaApp({ item }: { item: MiniAppItem }) {
+function MaApp({ item }: { item: DemoFixtures["MINI_RECENT"][number] }) {
   const toast = useToast();
   return (
     <button type="button" className="wx-ma-app" onClick={() => toast(`「${item.name}」小程序由容器组承接（本地演示态）`)}>
@@ -43,7 +59,7 @@ function MaApp({ item }: { item: MiniAppItem }) {
   );
 }
 
-function MaGame({ game }: { game: MiniGameItem }) {
+function MaGame({ game }: { game: DemoFixtures["MINI_GAMES"][number] }) {
   const toast = useToast();
   return (
     <button type="button" className="wx-ma-game" onClick={() => toast(`「${game.name}」小游戏由容器组承接（本地演示态）`)}>
@@ -65,6 +81,16 @@ export function MiniAppsContent() {
 
 function MiniAppsContentDemo() {
   const toast = useToast();
+  const fx = useDemoFixtures();
+  if (!fx) {
+    return (
+      <div className="wx-content wx-ma-content">
+        <div className="wx-ma-scroll">
+          <SecondaryLoading text="演示数据加载中…" />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="wx-content wx-ma-content">
       <div className="wx-header">
@@ -77,7 +103,7 @@ function MiniAppsContentDemo() {
       <div className="wx-ma-scroll">
         <MaCard title="最近使用" more="更多" onMore={() => toast("演示态：全部最近使用")}>
           <div className="wx-ma-grid">
-            {MINI_RECENT.map((a) => (
+            {fx.MINI_RECENT.map((a) => (
               <MaApp key={a.name} item={a} />
             ))}
           </div>
@@ -85,7 +111,7 @@ function MiniAppsContentDemo() {
 
         <MaCard title="我的常用" more="我的小程序" onMore={() => toast("演示态：我的小程序")}>
           <div className="wx-ma-grid">
-            {MINI_MINE.map((a) => (
+            {fx.MINI_MINE.map((a) => (
               <MaApp key={a.name} item={a} />
             ))}
           </div>
@@ -97,7 +123,7 @@ function MiniAppsContentDemo() {
             游戏权益
           </div>
           <div className="wx-ma-games">
-            {MINI_GAMES.map((g) => (
+            {fx.MINI_GAMES.map((g) => (
               <MaGame key={g.name} game={g} />
             ))}
           </div>
@@ -105,7 +131,7 @@ function MiniAppsContentDemo() {
 
         <MaCard title="政务民生" more="更多" onMore={() => toast("演示态：政务民生")}>
           <div className="wx-ma-grid">
-            {MINI_GOV.map((a) => (
+            {fx.MINI_GOV.map((a) => (
               <MaApp key={a.name} item={a} />
             ))}
           </div>

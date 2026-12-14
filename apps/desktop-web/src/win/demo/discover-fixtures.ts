@@ -1,25 +1,12 @@
-/* 发现 / 小程序 / 内容号 页面组本地演示数据（中性化，无真实品牌名）。
-   data.ts 为禁改文件，本组页面专用 fixture 放在 discover/ 目录。 */
-
-export type Tone = "brand" | "warning" | "danger" | "link";
-
-export interface DiscoverEntry {
-  id: string;
-  name: string;
-  icon: string;
-  tone: Tone;
-  to?: string;
-  thumb?: boolean;
-}
-
-/* 发现九宫格入口（基线 10/11/30：动态 / 短视频 / 搜索 / 游戏 / 小程序） */
-export const DISCOVER_ENTRIES: DiscoverEntry[] = [
-  { id: "moments", name: "动态", icon: "image", tone: "brand", to: "/discover/moments", thumb: true },
-  { id: "channels", name: "短视频", icon: "video", tone: "warning" },
-  { id: "search", name: "搜索", icon: "search", tone: "danger", to: "/discover/search" },
-  { id: "games", name: "游戏", icon: "play", tone: "link" },
-  { id: "mini", name: "小程序", icon: "grid", tone: "link", to: "/discover/mini" },
-];
+/**
+ * 发现 / 小程序 / 内容号页面组的**演示态种子数据**（中性化，无真实品牌名）。
+ *
+ * P3-S2 Task4：从 `win/pages/discover/fixtures.ts` 迁入 `win/demo/`。
+ * 生产页面（win/pages）禁止静态 import 本文件；仅在显式 `isDemoMode()` 分支内
+ * 经 `await import("../../demo/discover-fixtures")` 动态加载，独立 chunk，不进生产主包静态图。
+ * 生产真实分支一律走 service / 显式 unavailable，不读这些假数据。
+ */
+import type { Tone } from "../pages/discover/discover-config";
 
 export interface MiniAppItem {
   name: string;
@@ -187,14 +174,4 @@ export const ARTICLE_LIST_ROWS: ArticleListRow[] = [
   { id: "al7", name: "临时连接", initial: "O", sub: "孤星：有些是临时连接，不需…", time: "昨天 23:20" },
   { id: "al8", name: "Seven @北京飞…", initial: "S", sub: "老师，其实很多人不是不想用…", time: "昨天 22:51", badge: 2 },
   { id: "al9", name: "妈妈", initial: "妈", sub: "你那衣服太薄了", time: "昨天 17:40" },
-];
-
-/* 发现设置弹窗 · 左侧导航（基线 12） */
-export const SETTINGS_NAV = [
-  { id: "account", name: "账号与存储", icon: "account" },
-  { id: "general", name: "通用", icon: "gear" },
-  { id: "shortcut", name: "快捷键", icon: "keyboard" },
-  { id: "notify", name: "通知", icon: "bell" },
-  { id: "plugin", name: "插件", icon: "plugin" },
-  { id: "about", name: "关于", icon: "info" },
 ];

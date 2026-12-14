@@ -72,7 +72,24 @@ export {
   type SessionBoundaryReport,
   type CreateAppServiceDeps,
 } from "./app-service";
-export { getDesktopAppService, getWinCoreClient, __resetDesktopAppServiceForTests } from "./singleton";
+export {
+  getDesktopAppService,
+  getWinCoreClient,
+  getWinBridgeApi,
+  getCommerceClient,
+  __resetDesktopAppServiceForTests,
+} from "./singleton";
+export { WinBridgeApi, createWinBridgeApi } from "./win-bridge";
+export type {
+  WinGroupMember,
+  WinGroupAnnouncement,
+  WinGroupSettings,
+  WinStorageStatus,
+  WinStorageLocation,
+  WinAppInfo,
+  WinUpdateCheck,
+  WinAutostartStatus,
+} from "./win-bridge";
 export {
   DesktopAppServiceProvider,
   useDesktopAppService,

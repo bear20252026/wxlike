@@ -33,6 +33,9 @@ vi.mock("../../service", async (importOriginal) => {
   return {
     ...actual,
     getWinCoreClient: () => mockWinClient.current ?? actual.getWinCoreClient(),
+    // 页面统一经 getWinBridgeApi() 取桥能力；测试把它接到同一个 fake core，保持调用断言不变。
+    getWinBridgeApi: () =>
+      actual.createWinBridgeApi(mockWinClient.current ?? actual.getWinCoreClient()),
   };
 });
 

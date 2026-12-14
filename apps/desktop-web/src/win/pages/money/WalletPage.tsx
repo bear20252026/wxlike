@@ -26,13 +26,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  createCommerceClient,
   commerceErrorText,
   formatMoney,
   type CommerceClient,
   type WalletBalance,
 } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { getCommerceClient } from "../../service";
 import { moneyColors, moneyStyles } from "./money-theme";
 
 export interface WalletPageProps {
@@ -57,7 +56,7 @@ interface WalletRow {
 }
 
 export function WalletPage({ client: clientProp, onBack, onOpenBill, onTransfer, onRedPacket }: WalletPageProps) {
-  const client = useMemo(() => clientProp ?? createCommerceClient(getWinCoreClient()), [clientProp]);
+  const client = useMemo(() => clientProp ?? getCommerceClient(), [clientProp]);
   const [balance, setBalance] = useState<WalletBalance | null>(null);
   const [error, setError] = useState<string | null>(null);
 

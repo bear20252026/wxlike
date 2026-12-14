@@ -15,7 +15,7 @@
  *
  * 桥无朋友圈删除之外的额外能力；本文件不臆造 id、不造假通知。
  */
-import { getWinCoreClient, stableIdempotencyKey } from "../../service";
+import { getWinBridgeApi, stableIdempotencyKey } from "../../service";
 
 export interface MomentComment {
   who: string;
@@ -146,7 +146,7 @@ export async function listMomentsPage(cursor?: number | null, limit = 20): Promi
   if (typeof cursor === "number" && Number.isFinite(cursor) && cursor > 0) {
     params.since = cursor;
   }
-  const data = await getWinCoreClient().call<{
+  const data = await getWinBridgeApi().callAction<{
     moments?: unknown[];
     items?: unknown[];
     next_cursor?: unknown;
@@ -166,7 +166,7 @@ export async function listMoments(limit = 20): Promise<MomentPost[]> {
 }
 
 export async function publishMoment(text: string, mediaIds: string[] = []): Promise<string> {
-  const data = await getWinCoreClient().call<{ moment_id?: string; id?: string }>(
+  const data = await getWinBridgeApi().callAction<{ moment_id?: string; id?: string }>(
     "moment.publish",
     { text, media_ids: mediaIds, visibility: "public" },
     { idempotencyKey: stableIdempotencyKey("moment.publish", text, mediaIds.join(",")) },
@@ -196,8 +196,8 @@ export async function uploadMomentImage(
   file: File,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<string> {
-  const client = getWinCoreClient();
-  const begin = await client.call<{ upload_id?: string; chunk_size?: number }>(
+  const client = getWinBridgeApi();
+  const begin = await client.callAction<{ upload_id?: string; chunk_size?: number }>(
     "media.upload.begin",
     {
       name: file.name,
@@ -218,7 +218,7 @@ export async function uploadMomentImage(
   while (offset < buffer.length) {
     const end = Math.min(offset + chunkSize, buffer.length);
     const part = buffer.subarray(offset, end);
-    await client.call("media.upload.part", {
+    await client.callAction("media.upload.part", {
       upload_id: uploadId,
       offset,
       data_base64: bytesToBase64(part),
@@ -228,7 +228,7 @@ export async function uploadMomentImage(
     onProgress?.(offset, file.size);
   }
 
-  const done = await client.call<{ media_id?: string; object_id?: string }>("media.upload.complete", {
+  const done = await client.callAction<{ media_id?: string; object_id?: string }>("media.upload.complete", {
     upload_id: uploadId,
   });
   const mediaId = done.media_id || done.object_id;
@@ -240,12 +240,12 @@ export async function uploadMomentImage(
 
 /** 朋友圈图片签名读链接（<img src> 依赖）；失败由调用方回退占位。 */
 export async function resolveMomentImageUrl(mediaId: string): Promise<string> {
-  const data = await getWinCoreClient().call<{ url?: string }>("moment.media_url", { media_id: mediaId });
+  const data = await getWinBridgeApi().callAction<{ url?: string }>("moment.media_url", { media_id: mediaId });
   return asString(data?.url);
 }
 
 export async function likeMoment(momentId: string): Promise<void> {
-  await getWinCoreClient().call(
+  await getWinBridgeApi().callAction(
     "moment.like",
     { moment_id: momentId },
     { idempotencyKey: stableIdempotencyKey("moment.like", momentId) },
@@ -253,7 +253,7 @@ export async function likeMoment(momentId: string): Promise<void> {
 }
 
 export async function unlikeMoment(momentId: string): Promise<void> {
-  await getWinCoreClient().call(
+  await getWinBridgeApi().callAction(
     "moment.unlike",
     { moment_id: momentId },
     { idempotencyKey: stableIdempotencyKey("moment.unlike", momentId) },
@@ -261,7 +261,7 @@ export async function unlikeMoment(momentId: string): Promise<void> {
 }
 
 export async function commentMoment(momentId: string, text: string): Promise<void> {
-  await getWinCoreClient().call(
+  await getWinBridgeApi().callAction(
     "moment.comment",
     { moment_id: momentId, text },
     { idempotencyKey: stableIdempotencyKey("moment.comment", momentId, text) },
@@ -275,7 +275,7 @@ export async function listNotifications(beforeSeq?: number | null, limit = 30): 
   if (typeof beforeSeq === "number" && Number.isFinite(beforeSeq) && beforeSeq > 0) {
     params.before_seq = beforeSeq;
   }
-  const data = await getWinCoreClient().call<{
+  const data = await getWinBridgeApi().callAction<{
     items?: unknown[];
     next_cursor?: unknown;
     has_more?: unknown;
@@ -293,7 +293,7 @@ export async function listNotifications(beforeSeq?: number | null, limit = 30): 
 
 /** 全部已读：up_to_seq 含该序号及之前的通知；无序号时桥会 400，故调用方必须给最新 seq。 */
 export async function markNotificationsRead(upToSeq: number): Promise<number> {
-  const data = await getWinCoreClient().call<{ updated?: number }>(
+  const data = await getWinBridgeApi().callAction<{ updated?: number }>(
     "notification.read",
     { up_to_seq: upToSeq },
     { idempotencyKey: stableIdempotencyKey("notification.read", String(upToSeq)) },

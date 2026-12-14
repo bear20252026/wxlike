@@ -35,6 +35,9 @@ vi.mock("../../service", async (importOriginal) => {
   return {
     ...actual,
     getWinCoreClient: () => mockWinClient.current ?? actual.getWinCoreClient(),
+    // 存储/自启/快捷键等统一经 getWinBridgeApi()；测试接到同一个 fake core。
+    getWinBridgeApi: () =>
+      actual.createWinBridgeApi(mockWinClient.current ?? actual.getWinCoreClient()),
   };
 });
 

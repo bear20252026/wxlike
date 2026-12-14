@@ -9,8 +9,7 @@ import { isMac } from "../platform";
 import { hostNotify } from "../macos/host";
 import { MacSheet } from "../macos/MacSheet";
 import { isDemoMode } from "../demo";
-import { getWinCoreClient, useConversation, useDesktopAppService } from "../service";
-import { createWinBridgeApi } from "../service/app-service";
+import { getWinBridgeApi, useConversation, useDesktopAppService } from "../service";
 import { IncomingMessageNotifier, type NotifyCard } from "./notification-pipeline";
 import { sanitizeEmojiTokens } from "./chat/emoji-token";
 import { SecondaryEmpty, SecondaryError, SecondaryLoading } from "./discover/secondary-ui";
@@ -147,7 +146,7 @@ function useIncomingNotifications() {
       messageStore: svc.message,
       conversationStore: svc.conversation,
       notifySystem: (title, body) =>
-        createWinBridgeApi(getWinCoreClient()).notificationShow(title, body),
+        getWinBridgeApi().notificationShow(title, body),
       isFocused: () => (typeof document !== "undefined" ? document.hasFocus() : true),
       onCard: (card) => setCards((prev) => [...prev.slice(-2), card]),
     });

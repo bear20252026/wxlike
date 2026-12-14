@@ -13,7 +13,7 @@
  *
  * 未实现（见报告）：断点续传、秒传 digest、>8MiB blob 分页下载、语音/视频分片。
  */
-import { getWinCoreClient, ServiceError } from "../../service";
+import { getWinBridgeApi, ServiceError } from "../../service";
 
 export interface UploadedMedia {
   media_id: string;
@@ -44,9 +44,9 @@ export async function uploadAttachment(
   file: File,
   onProgress?: (progress: UploadProgress) => void,
 ): Promise<UploadedMedia> {
-  const client = getWinCoreClient();
+  const client = getWinBridgeApi();
 
-  const begin = await client.call<{ upload_id?: string; chunk_size?: number }>(
+  const begin = await client.callAction<{ upload_id?: string; chunk_size?: number }>(
     "media.upload.begin",
     {
       name: file.name,
@@ -67,7 +67,7 @@ export async function uploadAttachment(
   while (offset < buffer.length) {
     const end = Math.min(offset + chunkSize, buffer.length);
     const part = buffer.subarray(offset, end);
-    await client.call("media.upload.part", {
+    await client.callAction("media.upload.part", {
       upload_id: uploadId,
       offset,
       data_base64: bytesToBase64(part),
@@ -77,7 +77,7 @@ export async function uploadAttachment(
     onProgress?.({ loaded: offset, total: file.size });
   }
 
-  const done = await client.call<{ media_id?: string; object_id?: string }>(
+  const done = await client.callAction<{ media_id?: string; object_id?: string }>(
     "media.upload.complete",
     { upload_id: uploadId },
   );
@@ -102,8 +102,8 @@ export interface MediaBlob {
 
 /** 读取媒体字节并生成可用于 <img>/下载的 ObjectURL（单次 ≤8MiB，桥上限）。 */
 export async function fetchMediaBlob(mediaId: string): Promise<MediaBlob> {
-  const client = getWinCoreClient();
-  const res = await client.call<{ base64?: string; mime?: string; size?: number }>(
+  const client = getWinBridgeApi();
+  const res = await client.callAction<{ base64?: string; mime?: string; size?: number }>(
     "media.blob.get",
     { media_id: mediaId },
   );

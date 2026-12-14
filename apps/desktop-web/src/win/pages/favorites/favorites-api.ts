@@ -3,7 +3,7 @@
  *
  * service 层 Wave 0 只冻结了五域（auth/conversation/message/contact/settings），
  * favorite.* 仅有 typed CoreClient 出口；本文件在「页面目录内」做薄投影，
- * 只允许从 win/service barrel 取 getWinCoreClient / stableIdempotencyKey，
+ * 只允许从 win/service barrel 取 getWinBridgeApi / stableIdempotencyKey，
  * 不直接 invoke、不 import shell/core-contract。
  *
  * 桥参数（ui/src-tauri/src/core_bridge/content.inc，以桥为准）：
@@ -13,7 +13,7 @@
  * - favorite.update { id, snapshot_label }
  * - favorite.one   { id }
  */
-import { getWinCoreClient, stableIdempotencyKey } from "../../service";
+import { getWinBridgeApi, stableIdempotencyKey } from "../../service";
 
 export interface FavoriteRecord {
   id: string;
@@ -107,7 +107,7 @@ export function normalizeFavorite(raw: unknown): FavoriteRecord {
 
 /** favorite.one：打开真实详情（GET /api/favorites/{id}），不使用列表快照拼假数据。 */
 export async function getFavorite(id: string): Promise<FavoriteRecord> {
-  const data = await getWinCoreClient().call<unknown>("favorite.one", { id });
+  const data = await getWinBridgeApi().callAction<unknown>("favorite.one", { id });
   const record = normalizeFavorite(data);
   if (!record.id) throw new Error("收藏详情返回缺少 id");
   return record;
@@ -119,7 +119,7 @@ export async function getFavorite(id: string): Promise<FavoriteRecord> {
  */
 export async function updateFavoriteLabel(id: string, label: string): Promise<FavoriteRecord> {
   const trimmed = label.trim();
-  const data = await getWinCoreClient().call<unknown>(
+  const data = await getWinBridgeApi().callAction<unknown>(
     "favorite.update",
     { id, snapshot_label: trimmed },
     { idempotencyKey: stableIdempotencyKey("favorite.update", id, trimmed) },
@@ -129,14 +129,14 @@ export async function updateFavoriteLabel(id: string, label: string): Promise<Fa
 
 /** favorite.list：桥无分类参数，返回全量收藏；分类过滤在页面侧做。 */
 export async function listFavorites(): Promise<FavoriteRecord[]> {
-  const data = await getWinCoreClient().call<{ favorites?: unknown[]; items?: unknown[] }>("favorite.list", {});
+  const data = await getWinBridgeApi().callAction<{ favorites?: unknown[]; items?: unknown[] }>("favorite.list", {});
   const rows = Array.isArray(data?.favorites) ? data.favorites : Array.isArray(data?.items) ? data.items : [];
   return rows.map(normalizeFavorite).filter((f) => f.id);
 }
 
 /** favorite.remove：写操作带确定性幂等键；失败由调用方回滚本地乐观态。 */
 export async function removeFavorite(id: string): Promise<void> {
-  await getWinCoreClient().call(
+  await getWinBridgeApi().callAction(
     "favorite.remove",
     { id },
     { idempotencyKey: stableIdempotencyKey("favorite.remove", id) },
@@ -147,7 +147,7 @@ export async function removeFavorite(id: string): Promise<void> {
 export async function addFavoriteNote(input: { title: string; content: string }): Promise<void> {
   const title = input.title.trim();
   const content = input.content.trim();
-  await getWinCoreClient().call(
+  await getWinBridgeApi().callAction(
     "favorite.add",
     {
       body: {

@@ -9,7 +9,7 @@
  *
  * 本文件只做防御性投影与分组，不臆造结果；空 query 不发请求。
  */
-import { getWinCoreClient } from "../../service";
+import { getWinBridgeApi } from "../../service";
 
 export type SearchHitKind = "contact" | "group" | "content";
 
@@ -47,7 +47,7 @@ export async function searchQuery(query: string, category = "all"): Promise<Sear
   const trimmed = query.trim();
   if (!trimmed) return emptyGroups();
 
-  const data = await getWinCoreClient().call<{ hits?: unknown[] }>("search.query", {
+  const data = await getWinBridgeApi().callAction<{ hits?: unknown[] }>("search.query", {
     query: trimmed,
     category,
   });

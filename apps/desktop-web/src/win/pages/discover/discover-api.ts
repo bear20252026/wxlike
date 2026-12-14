@@ -11,7 +11,7 @@
  *   （安装包二进制下载 + sha256 校验通道缺失）。缺的是「桥 action + 包体下载/校验提供者」这一层，
  *   不是页面入口；UI 不得造 action。
  */
-import { getWinCoreClient, stableIdempotencyKey } from "../../service";
+import { getWinBridgeApi, stableIdempotencyKey } from "../../service";
 
 export interface DiscoverServiceEntry {
   id: string;
@@ -38,7 +38,7 @@ function asString(value: unknown, fallback = ""): string {
 
 /** discover.services → 服务目录投影（防御性，不臆造字段）。 */
 export async function listDiscoverServices(): Promise<DiscoverServiceEntry[]> {
-  const data = await getWinCoreClient().call<{ items?: unknown[] }>("discover.services", {});
+  const data = await getWinBridgeApi().callAction<{ items?: unknown[] }>("discover.services", {});
   const rows = Array.isArray(data?.items) ? data.items : [];
   return rows
     .map((raw) => {
@@ -56,7 +56,7 @@ export async function listDiscoverServices(): Promise<DiscoverServiceEntry[]> {
 
 /** mini.list → 小程序目录投影。 */
 export async function listMiniApps(): Promise<MiniAppRecord[]> {
-  const data = await getWinCoreClient().call<{ items?: unknown[] }>("mini.list", {});
+  const data = await getWinBridgeApi().callAction<{ items?: unknown[] }>("mini.list", {});
   const rows = Array.isArray(data?.items) ? data.items : [];
   return rows
     .map((raw) => {
@@ -79,7 +79,7 @@ export async function listMiniApps(): Promise<MiniAppRecord[]> {
  * 仅对 mini.list 中带 installedVersion 的应用开放；失败由调用方如实展示，不做本地假移除。
  */
 export async function uninstallMiniApp(appId: string): Promise<void> {
-  await getWinCoreClient().call(
+  await getWinBridgeApi().callAction(
     "mini.uninstall",
     { app_id: appId },
     { idempotencyKey: stableIdempotencyKey("mini.uninstall", appId) },

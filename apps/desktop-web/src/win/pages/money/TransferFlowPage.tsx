@@ -12,7 +12,6 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import {
-  createCommerceClient,
   commerceErrorText,
   formatMoney,
   isPositiveMinor,
@@ -24,7 +23,7 @@ import {
   type TransferDraft,
   type WalletBalance,
 } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { getCommerceClient } from "../../service";
 import { moneyColors, moneyStyles, sanitizeAmountInput } from "./money-theme";
 
 export interface MoneyPayee {
@@ -34,7 +33,7 @@ export interface MoneyPayee {
 }
 
 export interface TransferFlowPageProps {
-  /** 测试注入；生产缺省用 getWinCoreClient() 构造。 */
+  /** 测试注入；生产缺省用 getCommerceClient() 构造。 */
   client?: CommerceClient;
   /** 通讯录/会话侧提供的收款人候选；为空时允许手动输入 userId。 */
   payees?: MoneyPayee[];
@@ -66,7 +65,7 @@ export function TransferFlowPage({
   onDone,
 }: TransferFlowPageProps) {
   const client = useMemo(
-    () => clientProp ?? createCommerceClient(getWinCoreClient()),
+    () => clientProp ?? getCommerceClient(),
     [clientProp],
   );
 

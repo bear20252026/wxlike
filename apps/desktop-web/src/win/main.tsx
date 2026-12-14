@@ -20,6 +20,7 @@ import { FloatingWindow, ImagePreview, NotificationLayer } from "./pages/overlay
 import { DesktopAppServiceProvider, useAuth, useDesktopAppService } from "./service";
 import { isDemoMode } from "./demo";
 import { LockScreen } from "./pages/login/lock-screen";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 
 /**
  * 事件流接线：`core_subscribe` + `ResumeCoordinator`（游标补发/去重/gap 重拉）
@@ -185,13 +186,16 @@ document.documentElement.dataset.wxPlatform = PLATFORM;
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeProvider>
-      <ToastProvider>
-        {/* Wave 0：唯一领域服务层 Provider；本轮页面尚未全部迁移，先完成接线与单例冻结。 */}
-        <DesktopAppServiceProvider>
-          <Shell />
-        </DesktopAppServiceProvider>
-      </ToastProvider>
-    </ThemeProvider>
+    {/* 最外层渲染兜底：任何子树异常落到 error-fatal 态，不白屏。 */}
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          {/* Wave 0：唯一领域服务层 Provider；本轮页面尚未全部迁移，先完成接线与单例冻结。 */}
+          <DesktopAppServiceProvider>
+            <Shell />
+          </DesktopAppServiceProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

@@ -16,9 +16,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../../icons";
 import { Avatar, Btn, SectionTitle, SettingRow, Switch, useToast } from "../../ui";
-import { getWinCoreClient, useAuth, useDesktopAppService, useSettings } from "../../service";
+import { getWinBridgeApi, useAuth, useDesktopAppService, useSettings } from "../../service";
 import {
-  createWinBridgeApi,
   type WinAppInfo,
   type WinAutostartStatus,
   type WinStorageLocation,
@@ -36,6 +35,7 @@ import {
 } from "./settings-shared";
 import { usePreferences } from "./use-preferences";
 import { TranslateDirectSettings } from "./translate-direct-settings";
+import { AsyncView } from "../../components/AsyncView";
 
 /** 字节数人性化展示（存储状态真实占用，不做 mock 四舍五入）。 */
 function formatBytes(bytes: number): string {
@@ -90,16 +90,18 @@ export function GeneralPaneReal() {
   const { prefs, loading, error, reload } = usePreferences();
   const save = usePrefAction();
 
-  if (error && Object.keys(prefs).length === 0) {
+  // 首屏偏好加载/失败统一走 AsyncView（loading / error-retryable），错误码与文案真实上屏。
+  if ((loading || error) && Object.keys(prefs).length === 0) {
     return (
-      <div>
-        <SectionTitle>界面与显示</SectionTitle>
-        <PreferenceError message={error.message} onRetry={() => void reload()} />
-      </div>
+      <AsyncView
+        state={loading ? "loading" : "error-retryable"}
+        loadingText="正在加载偏好设置…"
+        error={error}
+        errorTitle="偏好设置读取失败"
+        onRetry={() => void reload()}
+        testId="prefs-async"
+      />
     );
-  }
-  if (loading && Object.keys(prefs).length === 0) {
-    return <div className="wx-setpane__lead">正在加载偏好设置…</div>;
   }
 
   const fontPct = typeof prefs.font_size === "number" ? prefs.font_size : 34;
@@ -234,7 +236,7 @@ function GlobalShortcutManager() {
     setError(null);
     setNotice(null);
     try {
-      const res = await createWinBridgeApi(getWinCoreClient()).shortcutRegister(acc);
+      const res = await getWinBridgeApi().shortcutRegister(acc);
       if (!res?.registered) {
         // 桥未抛错但也未确认：不假装成功。
         throw new Error("桥未确认注册（registered=false）");
@@ -257,7 +259,7 @@ function GlobalShortcutManager() {
     setError(null);
     setNotice(null);
     try {
-      await createWinBridgeApi(getWinCoreClient()).shortcutUnregister(acc);
+      await getWinBridgeApi().shortcutUnregister(acc);
       setRegisteredAcc(null);
       setNotice(`已注销全局快捷键：${acc}`);
     } catch (e) {
@@ -534,19 +536,20 @@ function StorageSection() {
   const [status, setStatus] = useState<WinStorageStatus | null>(null);
   const [location, setLocation] = useState<WinStorageLocation | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [clearing, setClearing] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const api = createWinBridgeApi(getWinCoreClient());
+      const api = getWinBridgeApi();
       const [s, l] = await Promise.all([api.storageStatus(), api.storageLocation()]);
       setStatus(s);
       setLocation(l);
     } catch (e) {
-      setError(errMessage(e));
+      // 保留原始 ServiceError/Error，交给 AsyncView 展示真实错误码。
+      setError(e);
     } finally {
       setLoading(false);
     }
@@ -560,7 +563,7 @@ function StorageSection() {
     if (clearing) return;
     setClearing(true);
     try {
-      const res = await createWinBridgeApi(getWinCoreClient()).storageCacheClear();
+      const res = await getWinBridgeApi().storageCacheClear();
       toast(`已清理 ${formatBytes(res.freed_bytes)} 缓存`);
       await refresh();
     } catch (e) {
@@ -576,17 +579,14 @@ function StorageSection() {
   return (
     <div>
       <SectionTitle>存储空间</SectionTitle>
-      {loading ? (
-        <div className="wx-tiny">正在读取真实存储占用…</div>
-      ) : error ? (
-        <div className="wx-set-error" role="alert">
-          <span>存储状态读取失败：{error}</span>
-          <Btn size="sm" onClick={() => void refresh()}>
-            重试
-          </Btn>
-        </div>
-      ) : (
-        <>
+      <AsyncView
+        state={loading ? "loading" : error ? "error-retryable" : "ready"}
+        loadingText="正在读取真实存储占用…"
+        error={error}
+        errorTitle="存储状态读取失败"
+        onRetry={() => void refresh()}
+        testId="storage-async"
+      >
           <div className="wx-storage-meta">
             <div>数据目录：{dataDir || "未解析到"}</div>
             <div className="wx-tiny">
@@ -605,8 +605,7 @@ function StorageSection() {
             {/* 存储位置迁移 action 不存在（storage.location.set 未实现），保持禁用 + 原因。 */}
             <UnavailableButton label="更改存储位置" reason="桥无存储位置迁移 action（storage.location.set 缺失），当前仅支持查看真实路径与清理 cache/" />
           </div>
-        </>
-      )}
+      </AsyncView>
     </div>
   );
 }
@@ -619,7 +618,7 @@ function AutostartSection() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    createWinBridgeApi(getWinCoreClient())
+    getWinBridgeApi()
       .autostartGet()
       .then(setStatus)
       .catch((e: unknown) => setError(errMessage(e)));
@@ -629,7 +628,7 @@ function AutostartSection() {
     if (busy) return;
     setBusy(true);
     try {
-      await createWinBridgeApi(getWinCoreClient()).autostartSet(value);
+      await getWinBridgeApi().autostartSet(value);
       setStatus((s) => (s ? { ...s, enabled: value } : s));
       toast(value ? "已开启开机自启" : "已关闭开机自启");
     } catch (e) {
@@ -739,7 +738,7 @@ function NotifyTestButton() {
     if (busy) return;
     setBusy(true);
     try {
-      await createWinBridgeApi(getWinCoreClient()).notificationShow("WxLike 测试通知", "系统通知通道正常");
+      await getWinBridgeApi().notificationShow("WxLike 测试通知", "系统通知通道正常");
       toast("已发送测试通知");
     } catch (e) {
       toast(`通知发送失败：${errMessage(e)}`);
@@ -882,7 +881,7 @@ export function AboutPaneReal() {
 
   useEffect(() => {
     let cancelled = false;
-    createWinBridgeApi(getWinCoreClient())
+    getWinBridgeApi()
       .appInfo()
       .then((info) => {
         // 只有桥确实返回非空 version 才采用；否则保持构建常量回退，不伪造 app.info。

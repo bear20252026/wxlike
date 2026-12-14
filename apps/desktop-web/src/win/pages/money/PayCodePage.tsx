@@ -17,12 +17,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { QrCode, RefreshCw, ShieldAlert, Wallet } from "lucide-react";
 import {
-  createCommerceClient,
   commerceErrorText,
   minorToYuan,
   type CommerceClient,
 } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { getCommerceClient } from "../../service";
 import { moneyColors, moneyStyles } from "./money-theme";
 
 export interface PayCodePageProps {
@@ -31,7 +30,7 @@ export interface PayCodePageProps {
 }
 
 export function PayCodePage({ client: clientProp, onBack }: PayCodePageProps) {
-  const client = useMemo(() => clientProp ?? createCommerceClient(getWinCoreClient()), [clientProp]);
+  const client = useMemo(() => clientProp ?? getCommerceClient(), [clientProp]);
   const [available, setAvailable] = useState<string | null>(null);
   const [balanceError, setBalanceError] = useState<string | null>(null);
 

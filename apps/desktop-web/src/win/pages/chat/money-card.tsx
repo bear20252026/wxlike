@@ -23,7 +23,6 @@ import { useMemo, useState } from "react";
 import {
   asMoney,
   commerceErrorText,
-  createCommerceClient,
   formatMoney,
   redpacketStatusText,
   transferStatusText,
@@ -31,7 +30,7 @@ import {
   type RedPacketClaim,
   type Transfer,
 } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { getCommerceClient } from "../../service";
 import { moneyColors } from "../money/money-theme";
 
 export interface MoneyChatCardProps {
@@ -66,7 +65,7 @@ function readId(p: Record<string, unknown>, ...keys: string[]): string {
 }
 
 export function MoneyChatCard({ kind, body, text, myUserId, client: clientProp }: MoneyChatCardProps) {
-  const client = useMemo(() => clientProp ?? createCommerceClient(getWinCoreClient()), [clientProp]);
+  const client = useMemo(() => clientProp ?? getCommerceClient(), [clientProp]);
   const payload = useMemo(() => extractPayload(body, text), [body, text]);
 
   const [transfer, setTransfer] = useState<Transfer | null>(null);

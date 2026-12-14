@@ -4,7 +4,7 @@ import { Badge, Row, useToast } from "../../ui";
 import { go } from "../../router";
 import { isDemoMode } from "../../demo";
 import { ServiceError } from "../../service";
-import { DISCOVER_ENTRIES, type DiscoverEntry } from "./fixtures";
+import { DISCOVER_ENTRIES, type DiscoverEntry } from "./discover-config";
 import { listDiscoverServices, type DiscoverServiceEntry } from "./discover-api";
 import { NotImplemented, SecondaryError, SecondaryLoading } from "./secondary-ui";
 

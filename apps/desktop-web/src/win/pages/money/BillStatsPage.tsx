@@ -11,8 +11,8 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { Gift, ArrowLeftRight, ShoppingBag, CircleDollarSign, Undo2, MoreHorizontal, type LucideIcon } from "lucide-react";
-import { createCommerceClient, commerceErrorText, minorToYuan, type CommerceClient } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { commerceErrorText, minorToYuan, type CommerceClient } from "../../service/commerce";
+import { getCommerceClient } from "../../service";
 import {
   fetchAllStatement,
   aggregateRows,
@@ -42,7 +42,7 @@ function catIcon(category: string, direction: BillDirection): { icon: LucideIcon
 }
 
 export function BillStatsPage({ client: clientProp, onBack }: BillStatsPageProps) {
-  const client = useMemo(() => clientProp ?? createCommerceClient(getWinCoreClient()), [clientProp]);
+  const client = useMemo(() => clientProp ?? getCommerceClient(), [clientProp]);
   const [rows, setRows] = useState<BillRow[]>([]);
   const [scope, setScope] = useState<FetchScope | null>(null);
   const [loading, setLoading] = useState(true);
