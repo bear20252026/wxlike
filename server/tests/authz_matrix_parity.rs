@@ -60,7 +60,9 @@ fn methods_in(inner: &str) -> Vec<String> {
     for method in METHODS {
         let mut from = 0;
         while from + method.len() <= inner.len() {
-            let Some(rel) = inner[from..].find(method) else { break };
+            let Some(rel) = inner[from..].find(method) else {
+                break;
+            };
             let start = from + rel;
             let before_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
             let after = start + method.len();

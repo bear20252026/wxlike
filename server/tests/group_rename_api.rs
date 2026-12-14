@@ -19,7 +19,8 @@ fn test_agent() -> ureq::Agent {
 }
 
 fn boot_opts(name: &str) -> (StackOptions, String) {
-    let dir = std::env::temp_dir().join(format!("wxlike-group-rename-{}-{name}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("wxlike-group-rename-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("wxlike.db");
@@ -94,7 +95,13 @@ fn register(agent: &ureq::Agent, base: &str, name: &str) -> (String, String) {
     )
 }
 
-fn create_group(agent: &ureq::Agent, base: &str, token: &str, name: &str, members: &[&str]) -> String {
+fn create_group(
+    agent: &ureq::Agent,
+    base: &str,
+    token: &str,
+    name: &str,
+    members: &[&str],
+) -> String {
     let (status, body) = call(
         agent,
         "POST",
@@ -111,7 +118,13 @@ fn create_group(agent: &ureq::Agent, base: &str, token: &str, name: &str, member
 }
 
 fn group_name(agent: &ureq::Agent, base: &str, token: &str, gid: &str) -> String {
-    let (status, body) = call(agent, "GET", &format!("{base}/api/groups/{gid}"), Some(token), None);
+    let (status, body) = call(
+        agent,
+        "GET",
+        &format!("{base}/api/groups/{gid}"),
+        Some(token),
+        None,
+    );
     assert_eq!(status, 200, "读群失败：{body}");
     body["name"].as_str().expect("name").to_string()
 }
@@ -137,21 +150,35 @@ async fn group_rename_owner_success_and_audit() {
     let gid = create_group(&agent, &base, &ta, "old-name", &[&bob]);
 
     let (status, body) = call(
-        &agent, "PUT", &format!("{base}/api/groups/{gid}"), Some(&ta),
+        &agent,
+        "PUT",
+        &format!("{base}/api/groups/{gid}"),
+        Some(&ta),
         Some(json!({"name": "new-name"})),
     );
     assert_eq!(status, 200, "群主改名应成功：{body}");
     assert_eq!(body["name"].as_str(), Some("new-name"));
     assert_eq!(group_name(&agent, &base, &ta, &gid), "new-name");
-    assert_eq!(audit_count(&db_path, &alice, "group.rename", &gid), 1, "改名成功必须落一条审计");
+    assert_eq!(
+        audit_count(&db_path, &alice, "group.rename", &gid),
+        1,
+        "改名成功必须落一条审计"
+    );
 
     // 同名幂等：200 且不新增审计（域层同名不写库、不写审计）。
     let (status, _) = call(
-        &agent, "PUT", &format!("{base}/api/groups/{gid}"), Some(&ta),
+        &agent,
+        "PUT",
+        &format!("{base}/api/groups/{gid}"),
+        Some(&ta),
         Some(json!({"name": "new-name"})),
     );
     assert_eq!(status, 200);
-    assert_eq!(audit_count(&db_path, &alice, "group.rename", &gid), 1, "同名幂等不得重复写审计");
+    assert_eq!(
+        audit_count(&db_path, &alice, "group.rename", &gid),
+        1,
+        "同名幂等不得重复写审计"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -165,12 +192,19 @@ async fn group_rename_member_forbidden() {
     let gid = create_group(&agent, &base, &ta, "keep-name", &[&bob]);
 
     let (status, body) = call(
-        &agent, "PUT", &format!("{base}/api/groups/{gid}"), Some(&tb),
+        &agent,
+        "PUT",
+        &format!("{base}/api/groups/{gid}"),
+        Some(&tb),
         Some(json!({"name": "hack-name"})),
     );
     assert_eq!(status, 403, "普通成员改名必须 403：{body}");
     assert_eq!(body["code"].as_str(), Some("forbidden"));
-    assert_eq!(audit_count(&db_path, &bob, "group.rename", &gid), 0, "被拒操作不得写审计");
+    assert_eq!(
+        audit_count(&db_path, &bob, "group.rename", &gid),
+        0,
+        "被拒操作不得写审计"
+    );
     assert_eq!(group_name(&agent, &base, &ta, &gid), "keep-name");
 }
 
@@ -186,7 +220,10 @@ async fn group_rename_outsider_and_missing_are_404() {
 
     // 非成员：统一 404，不向陌生人确认群是否存在。
     let (status, body) = call(
-        &agent, "PUT", &format!("{base}/api/groups/{gid}"), Some(&tc),
+        &agent,
+        "PUT",
+        &format!("{base}/api/groups/{gid}"),
+        Some(&tc),
         Some(json!({"name": "x"})),
     );
     assert_eq!(status, 404, "非成员改名应 404（防存在性侧信道）：{body}");
@@ -195,7 +232,10 @@ async fn group_rename_outsider_and_missing_are_404() {
     // 群不存在但 id 格式合法（validate::id 仅允许字母数字）→ 404 而非 400。
     let missing = "nonexistentgroup0001";
     let (status, body) = call(
-        &agent, "PUT", &format!("{base}/api/groups/{missing}"), Some(&ta),
+        &agent,
+        "PUT",
+        &format!("{base}/api/groups/{missing}"),
+        Some(&ta),
         Some(json!({"name": "x"})),
     );
     assert_eq!(status, 404, "不存在的群应 404：{body}");
@@ -215,22 +255,35 @@ async fn group_rename_invalid_name_rejected() {
     // 空名 / 纯空白：handler 请求体级 400。
     for empty in ["", "   "] {
         let (status, body) = call(
-            &agent, "PUT", &format!("{base}/api/groups/{gid}"), Some(&ta),
+            &agent,
+            "PUT",
+            &format!("{base}/api/groups/{gid}"),
+            Some(&ta),
             Some(json!({"name": empty})),
         );
         assert_eq!(status, 400, "空名必须 400：{body}");
-        assert!(body["error"].as_str().unwrap_or("").contains("empty"), "{body}");
+        assert!(
+            body["error"].as_str().unwrap_or("").contains("empty"),
+            "{body}"
+        );
     }
 
     // 超长名（65 > MAX_NAME_CHARS=64）：全局 validate::name → 422 稳定码。
     let long = "a".repeat(65);
     let (status, body) = call(
-        &agent, "PUT", &format!("{base}/api/groups/{gid}"), Some(&ta),
+        &agent,
+        "PUT",
+        &format!("{base}/api/groups/{gid}"),
+        Some(&ta),
         Some(json!({"name": long})),
     );
     assert_eq!(status, 422, "超长名应 422：{body}");
     assert_eq!(body["code"].as_str(), Some("invalid_argument"));
 
-    assert_eq!(group_name(&agent, &base, &ta, &gid), "keep-name", "非法改名不得落库");
+    assert_eq!(
+        group_name(&agent, &base, &ta, &gid),
+        "keep-name",
+        "非法改名不得落库"
+    );
     assert_eq!(audit_count(&db_path, &alice, "group.rename", &gid), 0);
 }
