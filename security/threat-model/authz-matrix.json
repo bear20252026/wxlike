@@ -1300,6 +1300,21 @@
       ]
     },
     {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}",
+      "handler": "rename_group",
+      "module": "crates/platform/src/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "manager",
+      "tests": [
+        "group_rename_owner_success_and_audit",
+        "group_rename_member_forbidden",
+        "group_rename_outsider_and_missing_are_404",
+        "group_rename_invalid_name_rejected"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/api/groups/{group_id}/announcement",
       "handler": "get_announcement",

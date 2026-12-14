@@ -460,9 +460,9 @@ pub(super) async fn handle_inbound(
     if !direct_shape_ok(env) || !broadcast_shape_ok(env, &members) {
         return Ok(());
     }
-    let Some(mut env) = gate_content(state, env.clone(), &members).await? else {
-        return Ok(());
-    };
+    // 闸门/策略/成员拒绝以 `Err(InboundRejected)` 传播：WS 泵记录后继续读帧，
+    // HTTP `HubHandle::submit` 据此回 429/403，而不是静默 `Ok(())` 假成功。
+    let mut env = gate_content(state, env.clone(), &members).await?;
 
     // Transient signals (typing indicators) are the transitional form of the
     // P3 `high_priority` channel: routed to whoever is online right now,

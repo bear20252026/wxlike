@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::IntoResponse;
 use axum::Json;
 use wxlike_core::{Envelope, MsgId, Store};
 use wxlike_platform::extract::ApiJson;
@@ -125,12 +126,132 @@ pub(super) fn resolve_quote(
     Ok(Some(id))
 }
 
-pub(super) fn send_error(error: anyhow::Error) -> (StatusCode, String) {
-    if error.is::<wxlike_net::mq_hub::QuoteReplayConflict>() {
-        (StatusCode::CONFLICT, error.to_string())
-    } else {
-        internal(error)
+/// 发送类 HTTP 回执错误的响应体形状。
+///
+/// - [`SendBody::Json`]：仅用于 hub 入站闸门的**类型化拒绝**（[`InboundRejected`]），
+///   回 `accepted:false` + 顶层稳定 `code`，节流时附 `retry_after_ms`；
+/// - [`SendBody::Text`]：保持基线纯字符串契约（409 幂等冲突稳定文案、既有
+///   `(StatusCode, String)` 早退、500 固定文案），不把它们塞进 JSON 信封。
+enum SendBody {
+    Json(serde_json::Value),
+    Text(String),
+}
+
+/// 发送类 HTTP 回执错误。
+///
+/// 只用于 send/forward 两个走 hub 入站闸门的处理器；其余 history 处理器仍用
+/// `(StatusCode, String)`，经 [`From`] 转换进来。绝不允许闸门拒绝后仍回
+/// `200 accepted:true` 却不落库。
+pub(crate) struct SendHttpError {
+    status: StatusCode,
+    body: SendBody,
+    retry_after_ms: Option<u64>,
+}
+
+impl SendHttpError {
+    /// 闸门类型化拒绝的 JSON 错误体：`accepted:false` 加顶层稳定 `code`
+    /// （客户端契约码表优先读它）与字符串 `error`；节流时额外带顶层
+    /// `retry_after_ms` 与 `Retry-After` 头。
+    fn json(
+        status: StatusCode,
+        code: &str,
+        message: impl Into<String>,
+        retry_after_ms: Option<u64>,
+    ) -> Self {
+        let mut body = serde_json::json!({
+            "accepted": false,
+            "code": code,
+            "error": message.into(),
+        });
+        if let Some(ms) = retry_after_ms {
+            body["retry_after_ms"] = serde_json::json!(ms);
+        }
+        Self {
+            status,
+            body: SendBody::Json(body),
+            retry_after_ms,
+        }
     }
+
+    /// 基线纯字符串错误体（409 稳定文案 / 既有 tuple 早退 / 500 固定文案）。
+    fn text(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: SendBody::Text(message.into()),
+            retry_after_ms: None,
+        }
+    }
+}
+
+impl From<(StatusCode, String)> for SendHttpError {
+    fn from((status, message): (StatusCode, String)) -> Self {
+        // 既有处理器早退一直是纯字符串体，保持契约不变；JSON 信封只给闸门拒绝。
+        Self::text(status, message)
+    }
+}
+
+impl IntoResponse for SendHttpError {
+    fn into_response(self) -> axum::response::Response {
+        let mut headers = HeaderMap::new();
+        if let Some(ms) = self.retry_after_ms {
+            let secs = ms.div_ceil(1000);
+            if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+                headers.insert(header::RETRY_AFTER, value);
+            }
+        }
+        match self.body {
+            SendBody::Json(value) => (self.status, headers, Json(value)).into_response(),
+            SendBody::Text(text) => (self.status, headers, text).into_response(),
+        }
+    }
+}
+
+impl SendHttpError {
+    fn hub(error: anyhow::Error) -> Self {
+        use wxlike_net::mq_hub::{InboundRejected, RejectKind};
+        if let Some(rej) = error.downcast_ref::<InboundRejected>() {
+            return match rej.kind {
+                RejectKind::RateLimited { retry_after_ms } => Self::json(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "send_rate_limited",
+                    rej.detail.clone(),
+                    Some(retry_after_ms),
+                ),
+                RejectKind::Moderation => Self::json(
+                    StatusCode::FORBIDDEN,
+                    "send_rejected",
+                    rej.detail.clone(),
+                    None,
+                ),
+                RejectKind::PolicyDenied => Self::json(
+                    StatusCode::FORBIDDEN,
+                    "send_policy_denied",
+                    rej.detail.clone(),
+                    None,
+                ),
+                RejectKind::NotMember => Self::json(
+                    StatusCode::FORBIDDEN,
+                    "not_group_member",
+                    rej.detail.clone(),
+                    None,
+                ),
+            };
+        }
+        // 幂等冲突保持基线**纯字符串** 409：既有客户端靠响应体子串
+        // "idempotency key reused with different parameters" 区分同键异参，
+        // 不能改成 JSON 对象（send_quote_of.rs 锁了 body.as_str()）。
+        if error.is::<wxlike_net::mq_hub::QuoteReplayConflict>() {
+            return Self::text(StatusCode::CONFLICT, error.to_string());
+        }
+        tracing::error!(error = %error, "send handler failed");
+        Self::text(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    }
+}
+
+/// send/forward 共用的错误映射：hub 闸门拒绝 → 429/403 JSON 诚实回执；
+/// 幂等冲突 → 409 纯字符串（基线契约）；其余 → 500 固定文案（不泄漏内部细节）。
+pub(super) fn send_error(error: anyhow::Error) -> SendHttpError {
+    SendHttpError::hub(error)
 }
 
 /// HTTP 发送的幂等重放：同一个 key 的第二次请求不能再生成新的
@@ -227,10 +348,10 @@ pub(crate) async fn forward_message(
     authed: HistoryAuth,
     Path(to_conv): Path<String>,
     ApiJson(body): ApiJson<ForwardBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, SendHttpError> {
     // 路径与 body 都带目标会话：不一致说明调用方拼错了，宁可 400 也别猜
     if body.to_conv != to_conv {
-        return Err((StatusCode::BAD_REQUEST, "to_conv 与路径不一致".to_string()));
+        return Err((StatusCode::BAD_REQUEST, "to_conv 与路径不一致".to_string()).into());
     }
     check_forward_access(&deps, &authed.user_id, &body.from_conv, &to_conv)?;
     let env = build_forward(

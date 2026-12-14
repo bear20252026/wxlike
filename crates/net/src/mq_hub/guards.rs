@@ -7,6 +7,7 @@ use wxlike_core::{Envelope, Store};
 
 use crate::policy::DeliveryPolicy;
 
+use super::reject::{InboundRejected, RejectKind};
 use super::state::HubState;
 
 /// 用户能合法发出的控制帧：回执（`receipt`）、撤回（`Recall` body）、typing。
@@ -158,13 +159,18 @@ pub(super) fn broadcast_shape_ok(env: &Envelope, members: &Option<Vec<String>>) 
     }
     true
 }
+// 类型化拒绝面（RejectKind / InboundRejected）在 `reject.rs`，
+// 经 `super::reject` 导入；本文件只保留闸门调用与投递裁决。
+
 /// 2.5 P3 投递策略：send gate → 关系裁决 → 群成员复核。
-/// 返回 `None` 表示丢弃（不落库、不暂存、不扇出）。
+///
+/// 成功返回投递后的 envelope；风控/审核/策略/成员拒绝走 `Err(InboundRejected)`
+/// （可被 HTTP 层映射为 429/403）；真正的内部错误走 `anyhow`。
 pub(super) async fn gate_content(
     state: &Arc<HubState>,
     env: Envelope,
     members: &Option<Vec<String>>,
-) -> anyhow::Result<Option<Envelope>> {
+) -> anyhow::Result<Envelope> {
     let owned = if let Some(policy) = &state.policy {
         if env.is_recall()
             || env.receipt.is_some()
@@ -172,12 +178,16 @@ pub(super) async fn gate_content(
         {
             env
         } else {
-            if !run_send_gate(state, policy.as_ref(), &env).await {
-                return Ok(None);
-            }
+            run_send_gate(state, policy.as_ref(), &env).await?;
             match apply_delivery_policy(state, policy.as_ref(), &env, members).await? {
                 PolicyOutcome::Deliver(owned) => owned,
-                PolicyOutcome::Drop => return Ok(None),
+                PolicyOutcome::Drop => {
+                    return Err(InboundRejected::new(
+                        RejectKind::PolicyDenied,
+                        "delivery policy dropped frame",
+                    )
+                    .into());
+                }
             }
         }
     } else {
@@ -186,41 +196,66 @@ pub(super) async fn gate_content(
     if let Some(members) = members {
         if !members.iter().any(|m| m == &owned.sender) {
             eprintln!(
-                "[mq-hub] {} is not a member of group {}; frame dropped",
+                "[mq-hub] {} is not a member of group {}; frame rejected",
                 owned.sender, owned.conv_id
             );
-            return Ok(None);
+            return Err(InboundRejected::new(
+                RejectKind::NotMember,
+                format!("{} not in group {}", owned.sender, owned.conv_id),
+            )
+            .into());
         }
     }
-    Ok(Some(owned))
+    Ok(owned)
 }
 /// P4 发送闸门（风控 + 内容审核）：先看"这个人此刻能不能发、这条内容能不能投"。
-async fn run_send_gate(state: &Arc<HubState>, policy: &dyn DeliveryPolicy, env: &Envelope) -> bool {
+///
+/// `Allow`/可接受的 `Sleep` 返回 `Ok(())`；`Throttle`/`Reject`/超上限 Sleep
+/// 返回带类别的 [`InboundRejected`]，由调用方决定 WS 日志或 HTTP 状态码。
+async fn run_send_gate(
+    state: &Arc<HubState>,
+    policy: &dyn DeliveryPolicy,
+    env: &Envelope,
+) -> Result<(), InboundRejected> {
     let text = match &env.body {
         wxlike_core::MsgBody::Text(t) => t.as_str(),
         _ => "",
     };
     let limiter = policy.rate_limiter_name();
     match policy.send_gate(&env.sender, &env.conv_id, text).await {
-        crate::SendGate::Allow => true,
+        crate::SendGate::Allow => Ok(()),
         // Synapse `should_sleep` 同型：先退避再继续投递。上限存在的
         // 理由是无上限 sleep 会把连接读循环交给策略方任意挂起。
         crate::SendGate::Sleep { delay_ms } if delay_ms <= crate::MAX_SEND_GATE_SLEEP_MS => {
             state.metrics.rate_limit_sleep(limiter);
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            true
+            Ok(())
         }
-        other => {
+        gate => {
             state.metrics.rate_limit_reject(limiter);
             tracing::info!(
                 hub = %state.hub_id,
                 from = %env.sender,
                 conv = %env.conv_id,
-                gate = ?other,
+                gate = ?gate,
                 limiter,
-                "send gate dropped frame"
+                "send gate rejected frame"
             );
-            false
+            let rejected = match gate {
+                crate::SendGate::Throttle { retry_after_ms } => InboundRejected::new(
+                    RejectKind::RateLimited { retry_after_ms },
+                    format!("send throttled, retry after {retry_after_ms}ms"),
+                ),
+                crate::SendGate::Reject { reason } => {
+                    InboundRejected::new(RejectKind::Moderation, reason)
+                }
+                // Sleep 超过上限落入此臂：按拒绝处理（与旧 bool 语义一致）。
+                other => InboundRejected::new(
+                    RejectKind::Moderation,
+                    format!("send gate rejected: {other:?}"),
+                ),
+            };
+            Err(rejected)
         }
     }
 }
