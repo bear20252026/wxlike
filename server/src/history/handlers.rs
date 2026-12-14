@@ -14,7 +14,7 @@ use wxlike_platform::extract::ApiJson;
 use super::model::{authorize_conv, idempotent_msg_id, validate_voice_send, SendBody};
 use super::{HistoryAuth, HistoryDeps};
 
-use core::{http_send_replay, internal, resolve_quote, send_error, send_ok};
+use core::{http_send_replay, internal, resolve_quote, send_error, send_ok, SendHttpError};
 
 pub(crate) use core::*;
 
@@ -160,14 +160,14 @@ pub(crate) async fn send_message(
     authed: HistoryAuth,
     Path(conv_id): Path<String>,
     ApiJson(body): ApiJson<SendBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, SendHttpError> {
     if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
-        return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
     }
     // kind 只接受 text（默认）/ image / voice；其它值 400，不静默当文本发。
     let kind = body.kind.as_deref().unwrap_or("text").trim();
     if !matches!(kind, "text" | "image" | "voice") {
-        return Err((StatusCode::BAD_REQUEST, "unsupported message kind".into()));
+        return Err((StatusCode::BAD_REQUEST, "unsupported message kind".into()).into());
     }
     // 引用先校验再发送：非法引用在这里就 4xx，绝不落到 hub。
     let quote = resolve_quote(&deps.store, &conv_id, body.quote_of.as_deref())?;

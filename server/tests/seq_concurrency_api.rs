@@ -32,6 +32,20 @@ const TOTAL: usize = SENDERS * PER_SENDER;
 /// 额外的只收不发观察者（WS 收件人 + 历史/未读权威口径）。
 const WATCHERS: usize = 1;
 
+/// 单发送者突发规模（真实客户端在 10s 窗口内的并发突发）。
+const SINGLE_SENDER_BURST: usize = 50;
+/// Send 风控名义阈值（`crates/limits` `send_throttle_at`，10s 窗口）。
+const SEND_THROTTLE_AT: usize = 20;
+/// 当前 `MemoryStore` 串行突发下**实际放行**的条数。
+///
+/// 名义阈值是 20，但 `MemoryStore::check` 以 `extra=1` 把本次尝试计入裁决
+/// （`crates/risk/src/store.rs` 中 check 调 `decide(.., 1)`，`n = events.len()+1`，
+/// `n >= throttle_at` 即 Throttle）：已记录 19 条时第 20 次 check 即 Throttle，
+/// 故串行突发实际放行 19 条。这里锁**真实契约**而非名义 20；把放行数修正为 20
+/// 需要改 `crates/risk`（不在本 PR 授权改动面），另开 follow-up 拍板。
+const SINGLE_SENDER_ACCEPTED: usize = 19;
+const SINGLE_SENDER_REJECTED: usize = SINGLE_SENDER_BURST - SINGLE_SENDER_ACCEPTED;
+
 fn test_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -231,17 +245,18 @@ struct SendOutcome {
     body: Value,
 }
 
-/// 50 路真实并发 HTTP 发送（spawn_blocking 跑阻塞 ureq，服务端并发处理）。
-/// 发送者在 [`SENDERS`] 个成员间轮转，保证每个发送者的在途/窗口量低于风控阈值。
+/// `total` 路真实并发 HTTP 发送（spawn_blocking 跑阻塞 ureq，服务端并发处理）。
+/// 发送者在 `sender_tokens` 间轮转；单发送者时所有路共用同一 token（用于节流用例）。
 async fn launch_concurrent_sends(
     agent: &ureq::Agent,
     base: &str,
     gid: &str,
     sender_tokens: &[String],
+    total: usize,
 ) -> Vec<SendOutcome> {
     let sender_count = sender_tokens.len();
     let mut tasks = Vec::new();
-    for idx in 0..TOTAL {
+    for idx in 0..total {
         let agent = agent.clone();
         let base = base.to_string();
         let gid = gid.to_string();
@@ -284,12 +299,12 @@ fn assert_all_accepted(outcomes: &[SendOutcome]) {
     );
 }
 
-/// 断言 seq 集合恰好是长度 [`TOTAL`] 的连续区间（无重复、无空洞），返回排序后的序列。
-fn assert_contiguous(mut seqs: Vec<i64>, label: &str) -> Vec<i64> {
+/// 断言 seq 集合恰好是长度 `want` 的连续区间（无重复、无空洞），返回排序后的序列。
+fn assert_contiguous(mut seqs: Vec<i64>, want: usize, label: &str) -> Vec<i64> {
     seqs.sort_unstable();
-    assert_eq!(seqs.len(), TOTAL, "{label} 应恰好返回 {TOTAL} 条批次消息");
+    assert_eq!(seqs.len(), want, "{label} 应恰好返回 {want} 条批次消息");
     let first = seqs[0];
-    let expected: Vec<i64> = (first..first + TOTAL as i64).collect();
+    let expected: Vec<i64> = (first..first + want as i64).collect();
     assert_eq!(
         seqs, expected,
         "{label} seq 必须连续无重无洞（起点={first}）"
@@ -320,7 +335,7 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     drain_ws(&watcher).await;
 
-    let outcomes = launch_concurrent_sends(&agent, &base, &gid, &sender_tokens).await;
+    let outcomes = launch_concurrent_sends(&agent, &base, &gid, &sender_tokens, TOTAL).await;
     assert_all_accepted(&outcomes);
 
     wait_head_seq(&agent, &base, &gid, &watcher_token, TOTAL as u64).await;
@@ -330,10 +345,106 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push() {
     let ws_seqs = collect_ws_text_seqs(&watcher, &gid, TOTAL).await;
     assert_eq!(ws_seqs.len(), TOTAL, "WS 应收到 {TOTAL} 条群消息帧");
 
-    let http_sorted = assert_contiguous(http_seqs, "HTTP 历史");
-    let ws_sorted = assert_contiguous(ws_seqs, "WS 推送");
+    let http_sorted = assert_contiguous(http_seqs, TOTAL, "HTTP 历史");
+    let ws_sorted = assert_contiguous(ws_seqs, TOTAL, "WS 推送");
     assert_eq!(
         http_sorted, ws_sorted,
         "HTTP 拉取与 WS/QUIC 推送看到的 seq 必须一致"
+    );
+}
+
+/// 单发送者 50 路并发突发：风控必须**诚实拒绝**超限帧（429 + 稳定错误码 +
+/// `retry_after_ms`），而不是回 `200 accepted:true` 却在 hub 闸门静默丢消息。
+///
+/// 这是本轮「假成功」修复的回归测试：旧实现里超阈值帧在闸门被折叠成 `Ok(None)`，
+/// HTTP 控制面仍回 200，CI 上 50 路只落 19 条（`head_seq=19`、`unread=19`）。现在：
+/// - 恰好 [`SINGLE_SENDER_ACCEPTED`] 路 `200 accepted:true`（串行窗口的真实放行数）；
+/// - 其余 [`SINGLE_SENDER_REJECTED`] 路全部 `429 accepted:false`，带
+///   顶层 `code="send_rate_limited"` 与正的 `retry_after_ms`；
+/// - HTTP 历史里批次消息恰好等于被接受的那 [`SINGLE_SENDER_ACCEPTED`] 条，
+///   连续、无重、无洞；被拒帧绝不落库；
+/// - watcher 的 WS/QUIC 推送集合与 HTTP 历史完全一致。
+///
+/// 用 `current_thread` 运行时：`send_gate` 内 check→record 之间无 `.await`，
+/// 单线程下风控计数串行，放行数确定为 19，不依赖跨线程调度竞态。
+#[tokio::test(flavor = "current_thread")]
+async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches() {
+    let stack = start_stack(boot_opts("throttle")).await.expect("stack");
+    let base = format!("http://{}", stack.http_addr);
+    let agent = test_agent();
+
+    let (_owner, owner_token) = register(&agent, &base, "throttle-owner");
+    let members = register_members(&agent, &base, 1 + WATCHERS);
+    let member_ids: Vec<&str> = members.iter().map(|(id, _)| id.as_str()).collect();
+    let gid = create_group(&agent, &base, &owner_token, "throttle-group", &member_ids);
+
+    let sender_token = members[0].1.clone();
+    let watcher_token = members[1].1.clone();
+    let watcher = Client::connect(stack.quic_addr, "localhost", &watcher_token)
+        .await
+        .expect("watcher WS 连接");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drain_ws(&watcher).await;
+
+    let outcomes =
+        launch_concurrent_sends(&agent, &base, &gid, &[sender_token], SINGLE_SENDER_BURST).await;
+
+    // 严格分类：每一路都必须是「接受」或「明确拒绝」之一，杜绝 200+accepted:false
+    // 或 5xx 等含糊/静默结果。
+    let mut accepted = 0usize;
+    let mut rejected = 0usize;
+    let mut histogram: BTreeMap<(u16, Option<bool>, Option<String>), u32> = BTreeMap::new();
+    for outcome in &outcomes {
+        let code = outcome.body["code"].as_str().map(str::to_string);
+        *histogram
+            .entry((outcome.status, outcome.accepted, code.clone()))
+            .or_insert(0) += 1;
+        if outcome.status == 200 && outcome.accepted == Some(true) {
+            accepted += 1;
+        } else if outcome.status == 429
+            && outcome.accepted == Some(false)
+            && code.as_deref() == Some("send_rate_limited")
+        {
+            let retry = outcome.body["retry_after_ms"]
+                .as_u64()
+                .expect("429 必须带 retry_after_ms");
+            assert!(retry > 0, "retry_after_ms 必须为正：{}", outcome.body);
+            rejected += 1;
+        } else {
+            panic!(
+                "发送结果既非 200/accepted:true 也非 429/send_rate_limited：#{} status={} accepted={:?} body={}",
+                outcome.idx, outcome.status, outcome.accepted, outcome.body
+            );
+        }
+    }
+    assert_eq!(
+        accepted + rejected,
+        SINGLE_SENDER_BURST,
+        "50 路必须全部被明确归类；分布={histogram:?}"
+    );
+    assert_eq!(
+        accepted,
+        SINGLE_SENDER_ACCEPTED,
+        "串行突发应恰好放行 {SINGLE_SENDER_ACCEPTED} 条（check extra=1 真实契约）；分布={histogram:?}"
+    );
+    assert_eq!(
+        rejected, SINGLE_SENDER_REJECTED,
+        "其余必须被明确 429 拒绝；分布={histogram:?}"
+    );
+    // 容量上限不放宽：放行数不得超过名义 Send 阈值 20。
+    assert!(accepted <= SEND_THROTTLE_AT, "放行数超过名义 Send 阈值 20");
+
+    // 以 /api/history 的 seq 集合为权威口径（不依赖 head_seq 的 owner 视角）。
+    let http_seqs =
+        wait_history_seqs(&agent, &base, &gid, &watcher_token, SINGLE_SENDER_ACCEPTED).await;
+    let ws_seqs = collect_ws_text_seqs(&watcher, &gid, SINGLE_SENDER_ACCEPTED).await;
+
+    // 被拒的 31 条绝不能落库：HTTP 历史批次条数恰为接受数，且连续无重无洞。
+    let http_sorted = assert_contiguous(http_seqs, SINGLE_SENDER_ACCEPTED, "HTTP 历史");
+    let ws_sorted = assert_contiguous(ws_seqs, SINGLE_SENDER_ACCEPTED, "WS 推送");
+    assert_eq!(http_sorted.len(), accepted, "历史条数必须等于被接受条数");
+    assert_eq!(
+        http_sorted, ws_sorted,
+        "HTTP 历史与 WS/QUIC 推送的 seq 集合必须一致"
     );
 }
