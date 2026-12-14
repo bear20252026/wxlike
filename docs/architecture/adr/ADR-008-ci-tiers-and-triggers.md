@@ -4,6 +4,8 @@
 - **日期**：2026-12-11
 - **相关**：`05`、`10 S7`、`11 B1/B8`、`06 RC-8`
 
+> **2026-12-14 修订（分支 `ci/security-daily-schedule`，PR 目标 `build/prefill-server`）**：下文「workflow 触发……没有 schedule」是 2026-12-11 基线实测。`security.yml` 现已新增每日 `schedule: - cron: "0 18 * * *"`（UTC 18:00 = 北京时间次日 02:00，避开发版窗口）；`online` 作业在 `workflow_dispatch` 与 `schedule` 下执行，`release-review` 仍仅在显式 `workflow_dispatch && inputs.release_review == true` 时运行，`workflow_dispatch`/`workflow_call` 两处 `release_review` 均显式默认 `false`。`ci.yml`/`audit.yml`/`release.yml` 仍无 schedule，本 ADR 第 1 条触发模型对它们依然成立。注意 GitHub 只从默认分支注册 schedule：`security.yml` 合入 `build/prefill-server` 后，还需随集成分支进入默认分支 `main` 才会真正触发。
+
 ## 背景（本轮实测，非转述）
 
 主控复核 `ci/jobs/generated/ci.yml`：

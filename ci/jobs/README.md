@@ -98,12 +98,18 @@ run on their own domain conditions.
 `concurrency.cancel-in-progress: true` is set on `ci`, `security`, and
 `audit`: a superseded push is cancelled instead of burning a full pipeline.
 
-`security.yml` and `audit.yml` no longer run on every PR/push. `security`
-runs only on explicit manual dispatch and release `workflow_call`; `audit`
-runs only on explicit manual dispatch and release `workflow_call`. There is no
-schedule: nightly scans wait for an explicit instruction. This keeps the PR
-fast lane to formatting, lint, changed package tests, and the UI check, while
-release still gets the full security gate.
+`security.yml` and `audit.yml` no longer run on every PR/push. The core
+`security` chain (`classify`/`static`/`regression`/`gate`) runs on explicit
+manual dispatch, release `workflow_call`, and a daily `schedule`
+(`0 18 * * *` UTC = Beijing 02:00, off the release window); the `online`
+advisory scan runs on dispatch + schedule (not on the release `workflow_call`,
+which keeps release network-independent), and `release-review` stays
+explicit-dispatch-only with `release_review` defaulting to `false`. `audit`
+runs only on explicit manual dispatch and release `workflow_call`, with no
+schedule. This keeps the PR fast lane to formatting, lint, changed package
+tests, and the UI check, while release still gets the full security gate and
+the daily schedule keeps offline/online scans and the long fuzz running
+without a human.
 
 ## Caching and supply chain
 

@@ -49,7 +49,7 @@
 - **main 上没有自动 tier**：`ci.yml` 无 `push` 触发（`ci.yml:4-7`），`select_targets.py:56-57` 的 `push → quick` 分支当前**不可达**（死代码，C-02/C-17）。观察到的 main full gate（`48591986318`、`48533244623`）都是 `workflow_dispatch` 手动触发（`gh api` 实测 `event=workflow_dispatch`）。
 - **"PR 不跑、合并后才炸"的真实风险点**：
   1. `desktop-package (macos-aarch64)` 在 PR 上**会跑**（静态三腿），所以 macOS 打包编译问题理论上 PR 可见；但 PR 上它是被 runner 容量取消的高发腿（见 C-04，`docs/ci-triggers.md:155-172` 自认）。
-  2. `security.yml`/`audit.yml` 只在 release 跑，PR 阶段不跑——安全公告/鉴权回归的"合并后才炸"窗口存在，但 release 有 `security-gate`/`audit-gate` 阻断（`release.yml:288-298,310`）。
+  2. `security.yml`/`audit.yml` 不在 PR 阶段跑（无 `pull_request`/`push` 触发）——安全公告/鉴权回归的"合并后才炸"窗口存在，但 release 有 `security-gate`/`audit-gate` 阻断（`release.yml:288-298,310`）。**2026-12-14 更新（`ci/security-daily-schedule`）**：`security.yml` 新增每日 `schedule`（`0 18 * * *` UTC = 北京次日 02:00，避开发版窗口），`online` 公告扫描与 regression 长 fuzz 在定时路径执行；`audit.yml` 仍仅 release/手动。注意 GitHub 只从默认分支注册 schedule，security.yml 合入 `build/prefill-server` 后还需随集成分支进入 `main` 才会真正触发。
   3. `push: main` 自动复验缺失，合并后 main 树若与 PR merge SHA 有差异（如合并冲突解决、squash 重写），没有自动 CI 兜底；当前靠手动 `workflow_dispatch`（`48591986318` 即 0.4.3 发版前手动 full gate）。
 
 ---
@@ -123,7 +123,7 @@ flowchart TD
 
 ## 2. gate 覆盖矩阵（核心表，宁全勿漏）
 
-> 列含义：**PR** = pull_request 事件；**main-dispatch** = 在 main 上 workflow_dispatch（实测 main full gate 的真实触发方式）；**tag** = tag 事件（全仓无，标 —）；**schedule** = 定时（全仓无，标 —）；**进 gate** = 是否在 `gate.needs`（`ci.yml:565-588`）且在 `required-checks.json`；**判定** = 真门禁 / 条件真门禁 / 盲区或假门禁。
+> 列含义：**PR** = pull_request 事件；**main-dispatch** = 在 main 上 workflow_dispatch（实测 main full gate 的真实触发方式）；**tag** = tag 事件（全仓无，标 —）；**schedule** = 定时（本表 ci.yml 无，标 —；`security.yml` 另有每日 schedule，见 §3.3）；**进 gate** = 是否在 `gate.needs`（`ci.yml:565-588`）且在 `required-checks.json`；**判定** = 真门禁 / 条件真门禁 / 盲区或假门禁。
 > 证据行号均为 `.github/workflows/ci.yml`（生成产物，与 `ci/jobs/generated/ci.yml` 字节一致，`diff -q` 实测 IDENTICAL）；源片段在 `ci/jobs/<fragment>/job.yml`。
 
 | Job | ci.yml 行 | PR | main-dispatch | tag | schedule | 进 gate | skip 条件（`if` / 机制） | 判定 | 证据 |
@@ -200,8 +200,8 @@ flowchart TD
 | Workflow | job | skip 条件 | 分类 |
 |---|---|---|---|
 | release.yml | android-release, ios-release | `if: false`（release.yml:28,110） | 设计退役（台账登记；但 release job 仍保留 mobile 证据步骤，C-20） |
-| security.yml | online | 非 workflow_dispatch 时 `if` 假（security.yml:107） | 设计（手动在线扫描） |
-| security.yml | release-review | 非 dispatch 或 `release_review!=true`（:158） | 设计（手动发布评审） |
+| security.yml | online | `if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'`（security.yml:123）；`workflow_call`（release 无参调用）不跑 | 设计（手动 + 每日定时在线扫描；release 调用保持网络无关） |
+| security.yml | release-review | 仅 `workflow_dispatch && inputs.release_review == true`（security.yml:188）；schedule/workflow_call 下 `&&` 短路不求值 inputs，两处输入默认 `false` | 设计（显式手动发布评审，定时不触发阻塞复核） |
 | security.yml | static, regression | `classify.docs_only=='true'`（:57,79） | 设计（文档-only 跳过重安全作业；gate 对 docs-only 直接放行 :140-143） |
 | ci.yml | 全部域 job | 域标志 false 或 `full_tier=false` | 设计（路径/tier 选路） |
 | ci.yml | （无） | 未发现"条件写成恒真导致永久 skip"的 job；`if: false` 仅 3 个且全部在退役台账 | **无永久假门禁 skip**（这是本域相对早期版本的改进，[已修复]） |
@@ -234,7 +234,7 @@ flowchart TD
 | C-14 | 发布证据 run 追溯不完整：manifest 只记 release 自身 run id，不关联验证该 commit 的 ci-gate run | make_release_manifest.py:220-223 默认 `ci_run_id=GITHUB_RUN_ID`（release run）；release.yml:423 未显式传 ci-gate run id；release.yml:269-273 调用 ci.yml 但未把其 run id 写入 manifest；`security/release-reviews/evidence/*.json` 为人工提交的评审证据 | 从 release-manifest 无法自动回溯"哪个 PR/main gate run 验证了该 commit"；证据链靠人工整理 | P2 | ci/jobs/release/make_release_manifest.py:220-223,242-245,329；release.yml:269-273,418-423；security/release-reviews/evidence/ | 否 | release job 捕获 ci-gate/security-gate/audit-gate 的 run id（`needs.*.outputs` 或 API 查询）写入 manifest；把人工评审证据与 CI run id 做 schema 绑定并校验 |
 | C-15 | quality-gate `--diff --slack 5` 容差与"拆文件不改结构"博弈面 | ci.yml:471 调用 `--diff --slack 5`；slack 把单文件净增容差 50→55（quality-gate.py:86,367,384）；800/1200 硬线不豁免（:82-83,318-319）；`count_len_gt60` 基线 0（docs/bench/quality-baseline.json）但 slack 对标量净增生效；dup_windows 跨文件重复窗口指标存在（:65,94-101）但同样受 slack 放宽；`--diff` 跳过日期里程碑（:14-16,158） | 拆文件可降低单文件行数/每文件 impl 数，但 `count_len_gt60`/`cognitive_total` 按函数聚合不受拆文件影响（:62-68），故"纯拆文件"无法消函数级指标；真正风险是 slack 允许 +5 退化与 allowlist 机制 | P3 | ci.yml:471；scripts/quality-gate.py:62-86,318-319,367,384,555-565；docs/bench/quality-baseline.json | 否 | 对 `count_len_gt60`/`cognitive_total`/`dup_windows` 等结构指标在 `--diff` 下采用"零净增"而非 slack 放宽（slack 仅给文件行数）；新增重复代码检测结果在 PR 摘要中强制展示 |
 | C-16 | 独立 windows/macos installer workflow 与 release 主链脱节，两套构建/哈希/签名逻辑重复 | windows-installer.yml、macos-installer.yml 仅 dispatch（:5-6/:11-12），release.yml 用自己的 desktop-release 矩阵（:178-264），不消费前者产物；macos-installer 产出 ad-hoc 包且文件名含 universal | 维护两套 Tauri 构建参数与 SHA256SUMS 逻辑；手动 workflow 产物可能被误当发布候选；签名/哈希修复需改两处 | P2 | windows-installer.yml:5-6,66-81；macos-installer.yml:11-12,113,133-232；release.yml:178-264 | 否 | 统一为 release 链的一个矩阵 + 可选手动重跑入口；或在独立 workflow 顶部与 artifact 名显式标注 `internal-unsigned` 并禁止上传 Release |
-| C-17 | 不可达触发分支残留：select_targets push quick、security.yml schedule fuzz 分支 | ci.yml 无 push/schedule；security.yml:83 `github.event_name=='schedule'` 分支无 schedule 触发器；audit.yml:7 注释确认 schedule 已关 | 死代码/死分支误导读者以为存在定时/push 层 | P3 | select_targets.py:56-57；security.yml:83；audit.yml:7 | 否 | 删除不可达分支或在注释中标注"保留给未来触发器" |
+| C-17 | 不可达触发分支残留：select_targets push quick、security.yml schedule fuzz 分支 | ci.yml 无 push/schedule；security.yml:83 `github.event_name=='schedule'` 分支原无 schedule 触发器；audit.yml:7 注释确认 schedule 已关 | 死代码/死分支误导读者以为存在定时/push 层 | P3 | select_targets.py:56-57；security.yml:83；audit.yml:7 | 否 | **2026-12-14 已部分收敛（`ci/security-daily-schedule`）**：security.yml 已启用每日 `schedule`（`0 18 * * *`），`:95` schedule fuzz 分支转为可达（定时跑 200000 次）；select_targets.py push quick 分支仍不可达（ci.yml 无 push），保留待 C-02 决策 |
 | C-18 | 本机复跑 CI-of-CI 测试依赖 cargo 在 PATH，缺工具链时 1 个失败 | `test_dep_graph_guard.RealRepoWiringTest.test_guard_passes_on_real_repo` 子进程调 cargo；审计机非登录 shell 无 cargo | 本地只读审计/新贡献者复跑时出现环境性红，易误判为代码回归 | P3 | 本地实测：无 PATH 时 1 failure（`'cargo'` not found）；`PATH=$HOME/.cargo/bin` 后 218 OK skipped=2 | 否 | 测试在 cargo 缺失时 skip 并给出安装提示，或文档写明 `export PATH="$HOME/.cargo/bin:$PATH"` |
 | C-19 | mobile-android/mobile-ios 每 PR 跑但非门禁，消耗 runner 容量 | 两 job 无 `if`（ci.yml:831-891），不在 gate.needs；mobile-support.json `supported=false` | 每个 PR 占用 ubuntu runner（实测 48586128415 各约 1.5-2.5min），在容量紧张时加剧排队（与 C-04 相关） | P3 | ci.yml:831-891；mobile-support.json；run 48586128415 jobs | 否 | 改为 `if: mobile=='true'` 或仅 dispatch/手动，或显式保留为"非阻断冒烟"并在 README 说明容量成本 |
 | C-20 | release.yml 保留已退役 android/ios 死路径 | android-release/ios-release `if:false`（release.yml:28,110）但 release job 仍有 mobile 证据步骤（:359-365）与 manifest 可选 mobile 证据（:423）；required-checks environments 仍声明 mobile-release（required-checks.json） | 死代码与环境配置残留，维护者误判 mobile 仍在发布链 | P3 | release.yml:28,110,359-365,423；required-checks.json environments；mobile-support.json | 否 | 确认 mobile 永久退役后删除 release.yml mobile 步骤/环境声明与 manifest 分支，或在台账标注"保留证据 schema" |
@@ -341,7 +341,7 @@ flowchart TD
 | 性能/容量 | performance job（ci.yml:1131-1155）；`tests/perf/run.py` + `ci/jobs/performance/budgets.json` | 真实 server、16 并发/400 请求，p95 预算（health 300ms、send 1500ms、history 800ms、错误率 0、≥20 rps） | 否（真实进程，debug build + SQLite + 共享 ubuntu runner） | 预算基于共享 runner/debug，容量波动可能误报；无趋势历史存储（evidence artifact 14 天） |
 | 迁移测试 | pg-migration job（ci.yml:266-376） | postgres:19 服务容器，M010-M024 DDL 两次幂等、110 表普查、空库全量导入、SQLite→COPY→摘要→续跑、pg_restore 演练、`#[ignore]` PG repo 测试 | 否（真实 PG 容器） | 只证 DDL/导入/恢复在稳定 PG 成立，不代表 51 个旧 SQLite repo 已切 PG（README:27 自认） |
 | 容器镜像/冒烟 | image job（ci.yml:603-685）；`containers/server/verify-image.sh`、`smoke.sh`、adminx 同套；ingest-image job（:686-705） | 非 root/只读/secret 检查、起真实 server 登录→发消息→重启恢复、adminx 读写门、SBOM、Trivy | 否（真实 docker build/run） | Trivy `exit-code:0` + `--fail-on none` 不阻断（C-11）；ingest-image 不进 gate（C-01） |
-| 安全回归 | security.yml regression（:76-103）；`tests/security/Cargo.toml`（abuse/authorization/fuzz/sandbox/sweep/web） | 鉴权矩阵、滥用、解码、fuzz（默认 2000 次，schedule 分支 200000 不可达）、沙箱、web 安全 | 否（真实 Rust 测试 + fuzz） | **仅 release/manual 触发，PR 不跑**（C-12）；fuzz 无 schedule 定时（C-17） |
+| 安全回归 | security.yml regression（:88-115）；`tests/security/Cargo.toml`（abuse/authorization/fuzz/sandbox/sweep/web） | 鉴权矩阵、滥用、解码、fuzz（默认 2000 次；schedule 事件 200000 次，2026-12-14 起随每日 schedule 可达）、沙箱、web 安全 | 否（真实 Rust 测试 + fuzz） | **PR 不跑**（无 pull_request 触发，C-12）；release/manual + 每日 schedule 触发（C-17 已由 `ci/security-daily-schedule` 收敛） |
 | 依赖公告 | audit.yml cargo-audit（:24-41，3 个 lockfile）；ci.yml audit job 内 cargo deny/audit（ci.yml:488-493） | RustSec 公告、cargo deny advisories/bans/sources（许可证闸已删除，audit.yml:10） | 否 | audit.yml 仅 release/manual；ci audit job 仅 rust/ci（C-10） |
 | 桌面打包/更新签名 | desktop job（ci.yml:942-998）；desktop-package job（:1000-1094）；`check_updater.py --self-test`（:997） | Tauri 命令测试、三平台打包、updater 签名负例、per-platform manifest + 哈希 | 部分（打包在 runner 真实执行；签名负例用 minisign 真实验签） | OS 级签名/公证缺失（C-05/C-06）；release 主链与手动 installer 链重复（C-16） |
 | 前端单测 | web-v2 job（ci.yml:378-415）；`apps/desktop-web/src/**/*.test.{ts,tsx}`（27 个测试文件，12 个含 `vi.mock/jest.mock/mock(`） | React/Vite 组件、窗口尺寸、mini-sdk 契约对等 | **部分 mock**：约 12/27 测试文件含 mock 调用（grep 实测）；Tauri `invoke` 等边界通常 mock，未逐断言核实 mock 覆盖率 | 前端测试在 PR 仅 ui 变更时跑（web-v2 条件 ui，ci.yml:382）；无浏览器 E2E（wasm-browser 仅覆盖 client-web wasm） |
@@ -543,7 +543,7 @@ jobs:
 9. **可靠性配置**：为 ci.yml 各 job 补 `timeout-minutes`（改片段）、调整 matrix 与并发组、引入取消自动重试（新增 workflow/脚本，需 workflow scope）；macOS 容量方案需 runner/基础设施侧配合（C-04/C-13）。
 10. **证据链自动化**：release job 捕获上游 gate run id 并扩展 `ci/jobs/release/make_release_manifest.py` schema（:220-223,329）；`security/release-reviews/evidence` 评审证据与 manifest 绑定（C-14）。
 11. **quality-gate 规则**：`--diff --slack 5`（ci.yml:471）的 slack 作用域若要收窄到文件行数，需改 `scripts/quality-gate.py` 标量 ratchet 逻辑（:62-77,306-384,555-565）并补测试；新增重复代码检测已存在（dup_windows，:65），需在 PR 摘要展示（C-15）。
-12. **死代码/注释清理**：删除或标注 select_targets.py:56-57 push 分支、security.yml:83 schedule 分支、release.yml mobile 退役路径（:28,110,359-365,423）、更新 security.yml:118-125 注释（C-12/C-17/C-20）。
+12. **死代码/注释清理**：删除或标注 select_targets.py:56-57 push 分支、security.yml:83 schedule 分支、release.yml mobile 退役路径（:28,110,359-365,423）、更新 security.yml:118-125 注释（C-12/C-17/C-20）。**2026-12-14 进展（`ci/security-daily-schedule`）**：security.yml 已启用每日 schedule，原 :83 schedule fuzz 分支转为可达；security.yml gate 注释（原 :118-125）已按新触发模型重写；select_targets push 分支与 release mobile 退役路径仍待处理。
 
 ---
 
