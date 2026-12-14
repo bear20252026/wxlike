@@ -139,6 +139,7 @@ export async function createWasmCore(options: WasmCoreOptions = {}): Promise<Cor
 
   // M-17：跨 tab 租约必须由页面持续续约，否则 15 秒后别的 tab 会认为本页已崩。
   // 续约返回 false = 租约已被另一个 tab 接手：停止心跳，由核心侧降级（不再写）。
+  let leaseRenewFailures = 0;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   const stopHeartbeat = () => {
     if (heartbeat !== null) {
@@ -150,8 +151,16 @@ export async function createWasmCore(options: WasmCoreOptions = {}): Promise<Cor
     heartbeat = setInterval(() => {
       try {
         if (!instance.renew_lease?.()) stopHeartbeat();
-      } catch {
-        // 一次续约异常不代表失去租约；下一轮再试。
+      } catch (err) {
+        // 一次续约异常不代表失去租约；下一轮再试。但不许空体吞错：
+        // 首次与每 20 次连续失败留一条可观测告警，避免静默丢租约。
+        leaseRenewFailures += 1;
+        if (leaseRenewFailures === 1 || leaseRenewFailures % 20 === 0) {
+          console.warn(
+            `[wasm-core] renew_lease 失败（连续 ${leaseRenewFailures} 次），下一轮重试：`,
+            err,
+          );
+        }
       }
     }, LEASE_RENEW_MS);
     if (typeof window !== "undefined") {

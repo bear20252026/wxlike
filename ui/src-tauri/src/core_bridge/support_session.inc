@@ -209,7 +209,9 @@ fn revoke_session_on_server(state: &AppState, token: &str) -> Result<(), BridgeE
     if let Err(err) = state.raw_json("POST", "/api/logout", None) {
         // 401 = 服务端早就不认这张票了，等同已撤销（否则人会被锁在退不出的会话里）。
         if !err.contains("(401)") {
-            return Err(BridgeError::from(format!("服务端登出失败：{err}")));
+            // 显式构造 Internal 变体：上游 String 错误原文保留在 message 里，
+            // 不再用 From<String> 子串猜测错误类型（统一错误模型，见 error-codes.json）。
+            return Err(BridgeError::Other(format!("服务端登出失败：{err}")));
         }
     }
     if session_is_live(state, token) {

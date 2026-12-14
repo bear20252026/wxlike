@@ -1463,8 +1463,10 @@ export class DesktopAppService {
           // 未登记事件类型：忽略但不报错（前向兼容桥新增事件）。
           break;
       }
-    } catch {
-      // 单条畸形事件不得中断事件流；真实问题由测试与 E2E 覆盖。
+    } catch (err) {
+      // 单条畸形事件不得中断事件流（保留事件循环存活），但不许空体吞错：
+      // 留一条带事件类型与根因的可观测告警，真实问题由测试与 E2E 覆盖。
+      console.warn(`[app-service] 处理 core 事件失败，跳过该条（${event.event_type}）：`, err);
     }
   }
 }

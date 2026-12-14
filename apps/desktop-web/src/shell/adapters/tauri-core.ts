@@ -106,7 +106,9 @@ export function createTauriCore(invoke: Invoke): CoreHandle {
           // 平台能力段原样透传；缺失时平台层按“尚未探测”处理，不乐观默认。
           platform: raw?.platform,
         };
-      } catch {
+      } catch (err) {
+        // 降级为"全部能力未知"，但必须保留原始失败根因，不许把原因丢掉。
+        const reason = err instanceof Error ? err.message : String(err);
         return {
           contract_version: null,
           transport: "tauri",
@@ -114,7 +116,7 @@ export function createTauriCore(invoke: Invoke): CoreHandle {
           qr_login: false,
           secrets_os_backed: false,
           sync_range: false,
-          notes: ["core_capabilities 未挂载，按全部能力未知处理"],
+          notes: [`core_capabilities 调用失败，按全部能力未知处理：${reason}`],
         };
       }
     },

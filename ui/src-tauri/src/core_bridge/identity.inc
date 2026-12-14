@@ -364,7 +364,8 @@ fn qr_create<R: tauri::Runtime>(
             if e.contains("404") {
                 BridgeError::NotImpl("服务端未挂载 QR 登录路由（等待 G14 集成）".into())
             } else {
-                BridgeError::from(e)
+                // 其余上游错误显式归为 Internal，原文保留；不再经 From<String> 猜测。
+                BridgeError::Other(e)
             }
         })?;
     let ticket = reply["ticket_id"].as_str().unwrap_or_default().to_string();

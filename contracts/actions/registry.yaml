@@ -1,0 +1,3553 @@
+# wxlike 动作契约单一源（Task 1）。
+# 唯一真值：Rust 能力表 / TS ActionId / dispatch 常量都由本文件生成。
+# status: implemented | stubbed | unavailable | not_implemented；
+# 非 implemented 时 unavailable_reason.message_key 必填（用户可见文案键）。
+# 域参数细节可在 params_schema 内联或用 contract_ref 引用 contracts/domains/*/actions.yaml。
+schema_version: 1
+actions:
+- id: app.connection.reconnect
+  domain: app
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: app.connection.status
+  domain: app
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: app.connection.watermark.clear
+  domain: app
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: app.info
+  domain: app
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: app.server.config.get
+  domain: app
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: app.server.config.set
+  domain: app
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: app.update.check
+  domain: app
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.app.update
+    user_message: 应用内更新暂未配置发布源，当前版本不支持在线更新
+- id: backup.create
+  domain: backup
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: backup.import
+  domain: backup
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: backup.verify
+  domain: backup
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.accept
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.camera
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.cancel
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.end
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.hand
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.invite
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.join
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.kick
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.leave
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.live.leave
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.live.stop
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.live.watch
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.lock
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.mute
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.mute_all
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.record
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.records.list
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.reject
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.session.state
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.signal.post
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.signal.take
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.start
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.state
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.track.list
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.track.mute
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: call.track.switch
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.create
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.render
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.request_friend
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.resolve
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.revoke_all
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.rotate
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.save
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: card.share
+  domain: card
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.comment
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.delete
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.detail
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.feed
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.follow
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.like
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.play
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.publish
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.unfollow
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.unlike
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.balance.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.card.bind
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.card.list
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.card.unbind
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.entitlement.barcode
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.entitlement.claim
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.entitlement.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.entitlement.issue
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.entitlement.redeem
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.entitlement.rule.publish
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.entitlement.token
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.order.cancel
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.order.create
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.order.fulfil
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.order.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.order.pay
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.order.payment
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.payment.create
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.payment.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.payment.pay
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.payment.qr.pay
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.payment.refresh
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.reconcile.list
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.reconcile.resolve
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.reconcile.run
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.redpacket.claim
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.redpacket.create
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.redpacket.expire
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.redpacket.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.refund.create
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.refund.refresh
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.statement.page
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.topup.confirm
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.topup.create
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.topup.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.transfer.accept
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.transfer.create
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.transfer.expire
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.transfer.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.transfer.prepare
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.transfer.reject
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.withdrawal.create
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.withdrawal.get
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: commerce.withdrawal.refresh
+  domain: commerce
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: device.list
+  domain: device
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: device.revoke
+  domain: device
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: device.verify
+  domain: device
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: discover.order_create
+  domain: discover
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: discover.order_get
+  domain: discover
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: discover.order_refund
+  domain: discover
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: discover.orders
+  domain: discover
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: discover.quote
+  domain: discover
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: discover.services
+  domain: discover
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.add
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.delete
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.get
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.list
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.message.add
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.object.add
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.one
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.remove
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.reorder
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.search
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: favorite.update
+  domain: favorite
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: file.list
+  domain: file
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: file.remove
+  domain: file
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: file.rename
+  domain: file
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: file.share
+  domain: file
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.account.delete
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.account.job.cancel
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.account.jobs
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.device.list
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.device.revoke
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.export.request
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.export.status
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.login
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.login.challenge
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.login.methods
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.login.verify
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.logout
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.preferences.patch
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.approve
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.bind
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.cancel
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.create
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.exchange
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.poll
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.refresh
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.reject
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.scan
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.qr_login.switch_account
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.refresh
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.session.list
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.session.login
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.session.logout
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.session.projection
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.session.register
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.session.restore
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: identity.session.revoke
+  domain: identity
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: live.danmaku
+  domain: live
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: live.join
+  domain: live
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: live.leave
+  domain: live
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: live.start
+  domain: live
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: live.state
+  domain: live
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: live.stop
+  domain: live
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: live.watch
+  domain: live
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.geo.block
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.geo.nearby
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.geo.opt_in
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.geo.publish
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.geo.report
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.geo.revoke
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.match.cancel
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.match.confirm
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.match.join
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.match.start
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.navigate
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.poi.search
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.share.join
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.share.latest
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.share.leave
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.share.start
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.share.stop
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: location.share.update
+  domain: location
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: media.blob.get
+  domain: media
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: media.upload.begin
+  domain: media
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: media.upload.cancel
+  domain: media
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: media.upload.complete
+  domain: media
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: media.upload.part
+  domain: media
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.conversation.ensure
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.conversation.mute
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.conversation.pin
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.conversation.read_all
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.conversations.list
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.draft.clear
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.draft.get
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.draft.save
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.forward
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.clear
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.jump
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.page
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.purge
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.retention.get
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.retention.set
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.search
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.history.stats
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.messages.page
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.read
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.recall
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.retry
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.send
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.archive
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.batch
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.delete_everywhere
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.delete_local
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.list
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.mark_read
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.mark_unread
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.mute
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.pin
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.recover_window
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: messaging.session.restore
+  domain: messaging
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.catalog.favorite
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.catalog.install
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.catalog.recent
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.catalog.recommend
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.catalog.search
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.catalog.uninstall
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.catalog.upgrade
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.grant
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.grants
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.host.launch
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.host.launch
+    user_message: 小程序运行时启动尚未接入桌面端，当前版本暂不可用
+- id: mini.host.pause
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.host.pause
+    user_message: 小程序宿主会话控制尚未接入桌面端，当前版本暂不可用
+- id: mini.host.request
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.host.request
+    user_message: 小程序宿主运行时尚未接入桌面端（wxlike-container Broker 未集成），当前版本暂不可用
+- id: mini.host.resume
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.host.resume
+    user_message: 小程序宿主会话控制尚未接入桌面端，当前版本暂不可用
+- id: mini.host.status
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.host.status
+    user_message: 小程序宿主运行态快照尚未接入桌面端，当前版本暂不可用
+- id: mini.host.terminate
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.host.terminate
+    user_message: 小程序宿主终止控制尚未接入桌面端，当前版本暂不可用
+- id: mini.list
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.release.install
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.release.install
+    user_message: 小程序包体安装事务尚未接入桌面端，当前版本暂不可用
+- id: mini.release.rollback
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.release.rollback
+    user_message: 小程序版本回滚尚未接入桌面端，当前版本暂不可用
+- id: mini.release.update
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.release.update
+    user_message: 小程序升级事务尚未接入桌面端，当前版本暂不可用
+- id: mini.release.verify
+  domain: mini
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.mini.release.verify
+    user_message: 小程序发布验签未配置信任根，当前版本显式不可用，禁止默认放行
+- id: mini.releases
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.revoke
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: mini.uninstall
+  domain: mini
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.album
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.comment
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.comment.delete
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.comment.remove
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.delete
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.detail
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.draft.delete
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.draft.list
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.draft.save
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.feed
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.like
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.media_url
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.publish
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.remove
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.report
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: moment.unlike
+  domain: moment
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: note.autosave
+  domain: note
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: note.create
+  domain: note
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: note.delete
+  domain: note
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: note.get
+  domain: note
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: note.list
+  domain: note
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: note.update
+  domain: note
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: note.versions
+  domain: note
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: notification.list
+  domain: notification
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: notification.read
+  domain: notification
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: ocr.speech.transcribe
+  domain: ocr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: ocr.vision.consent.grant
+  domain: ocr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: ocr.vision.consent.revoke
+  domain: ocr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: ocr.vision.data.delete
+  domain: ocr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: ocr.vision.identify
+  domain: ocr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: ocr.vision.ocr
+  domain: ocr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.article.create
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.article.delete
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.article.get
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.article.react
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.article.read
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.article.update
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.publisher.articles
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.publisher.create
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.publisher.follow
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.publisher.get
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.publisher.list
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.publisher.unfollow
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: official.publisher.unread
+  domain: official
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.autostart.get
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.autostart.set
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.clipboard.write
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.file.close
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.file.open
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.file.pick
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.file.read_chunk
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.file.save
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.notification.permission
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.notification.request
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.notification.show
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.secrets.delete
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.secrets.get
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.secrets.set
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.shortcut.register
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.shortcut.unregister
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.tray.set_badge
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.window.close
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.window.fullscreen
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.window.minimize
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.window.toggle_maximize
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: preferences.get
+  domain: preferences
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: preferences.set
+  domain: preferences
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: qr.render
+  domain: qr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: qr.scan.approve_payment
+  domain: qr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: qr.scan.confirm_external
+  domain: qr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: qr.scan.decode
+  domain: qr
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.block
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.common_groups
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.announcement.get
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.announcement.set
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.kick
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.member.add
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.member.remove
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.members
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.qr.get
+  domain: relations
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.relations.group_qr
+    user_message: 群二维码暂未开放：当前仅支持管理员邀请链接，暂无群二维码来源
+- id: relations.group.remark.set
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.settings.get
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.group.settings.set
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.list
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.note.set
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.profile
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.request.accept
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.request.decline
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.request.send
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.requests.incoming
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.star.set
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: relations.tag.set
+  domain: relations
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: report.create
+  domain: report
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.device.list
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.device.select
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.e2ee.key.rotate
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.e2ee.status
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.recording.consent
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.recording.request
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.recording.stop
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: rtc.turn.credentials
+  domain: rtc
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: search.content
+  domain: search
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: search.query
+  domain: search
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: search.trends
+  domain: search
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.message.burn
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.message.tick
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.policy.get
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.session.agree
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.session.disable
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.session.enable
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.session.exit_clear
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secret.session.status
+  domain: secret
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secrets.lock
+  domain: secrets
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secrets.migrate
+  domain: secrets
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: secrets.status
+  domain: secrets
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.device.verify
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.keys.claim
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.keys.list
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.keys.publish
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.keys.rotate
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.lock
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.privacy.evaluate
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: security.unlock
+  domain: security
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.catalog.get
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.catalog.list
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.games.external_link
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.games.launch
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.games.list
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.games.purchase
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.games.save.delete
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.games.save.read
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.games.save.write
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.order.cancel
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.order.create
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.order.fulfill
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.order.get
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.order.list
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.order.query
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.order.refund
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.quote.create
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.quote.get
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.reservations.cancel
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.reservations.confirm
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.reservations.hold
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.reservations.profile.delete
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.reservations.profile.open
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.reservations.profile.seal
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.reservations.search
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.retail.cart.add
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.retail.cart.remove
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.retail.checkout
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.retail.search
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.utilities.bill_lookup
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.utilities.donate
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: services.utilities.pay_bill
+  domain: services
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.background.get
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.background.save
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.clear
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.detail
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.list
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.react
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.set
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: status.sweep
+  domain: status
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.delete
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.install
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.list
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.order
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.pack.create
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.pack.delete
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.pack.get
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.pack.list
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.packs
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.send
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sticker.uninstall
+  domain: sticker
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: storage.cache.clear
+  domain: storage
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: storage.location
+  domain: storage
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: storage.status
+  domain: storage
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sync.range.get
+  domain: sync
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: sync.range.set
+  domain: sync
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.consent.grant
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.consent.revoke
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.data.delete
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.local.cancel
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.local.consent.grant
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.local.consent.revoke
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.local.consent.status
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.local.mode.get
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.local.mode.set
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.local.text
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: translate.text
+  domain: translate
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: video.feed
+  domain: video
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: video.meta
+  domain: video
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: video.stats
+  domain: video
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: video.view
+  domain: video
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: wallet.balance.get
+  domain: wallet
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: wallet.ledger.page
+  domain: wallet
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: wallet.redpacket.claim
+  domain: wallet
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: wallet.redpacket.create
+  domain: wallet
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: wallet.redpacket.get
+  domain: wallet
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: wallet.redpacket.list
+  domain: wallet
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.wallet.redpacket_list
+    user_message: 红包列表暂未开放：服务端暂无红包列表接口，当前版本不展示该列表
+- id: wallet.transfer
+  domain: wallet
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null

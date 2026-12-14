@@ -314,7 +314,9 @@ fn act_media_blob_get<R: tauri::Runtime>(
         if e.contains("media not found") {
             BridgeError::Validation(format!("媒体不存在：{media_id}"))
         } else {
-            BridgeError::from(e)
+            // 未类型化的 HTTP 客户端错误显式归为 Internal，原文保留；
+            // 不再经 From<String> 子串猜测 401/超时（统一错误模型，见 error-codes.json）。
+            BridgeError::Other(e)
         }
     })?;
     let size = bytes.len();
