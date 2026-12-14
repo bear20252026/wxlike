@@ -7,6 +7,9 @@ use super::*;
 
 /// 版本化迁移（user_version 1→2：历史重复行去重 + 部分唯一索引 + 迁移前备份）。
 mod store_migrate;
+// 备份校验/导入（core_bridge/storage.inc）经 `crate::store::check_backup_schema_version`
+// 使用迁移版本区间判定；SCHEMA_VERSION/MIN_IMPORT_SCHEMA_VERSION 由 store_migrate 内部使用。
+pub(crate) use store_migrate::check_backup_schema_version;
 
 /// P2 local message library: the client's own SQLite mirror of the
 /// conversations it has seen. "打开即渲染" — the chat list paints from here
@@ -15,13 +18,14 @@ mod store_migrate;
 ///
 /// Rows are the same JSON event payloads the webview renders, so the
 /// frontend merges hub-live, local, and server pages with one function.
-/// 备份 envelope 的结构版本（`backup.create` 写入、`backup.import` 校验）。
 ///
-/// 注意它与 SQLite `PRAGMA user_version` 是两个维度：后者是本地库表结构迁移版本，
-/// 目标值在 [`store_migrate::SCHEMA_VERSION`]（0.6.0 为 2：去重 + 部分唯一索引）。
-/// 备份文件格式未变，故 envelope 版本保持 1；导入时整库替换后经 `LocalStore::open`
-/// 自动跑 user_version 迁移，旧备份里的 v1 库也能升到 v2。
-pub(crate) const LOCAL_SCHEMA_VERSION: i64 = 1;
+/// 备份版本语义（见 `core_bridge/storage.inc`）：
+/// - 加密信封格式由 `BACKUP_FORMAT`/`BACKUP_VERSION` 标识（外层 JSON + ChaCha20-Poly1305）；
+/// - 信封里的 `schema_version` 记录**导出时源库的 `PRAGMA user_version`**（DB 结构版本，
+///   当前为 [`store_migrate::SCHEMA_VERSION`]），不是独立的备份文件格式号；
+/// - 导入/校验接受 `[store_migrate::MIN_IMPORT_SCHEMA_VERSION, store_migrate::SCHEMA_VERSION]`：
+///   v1 旧备份导入后由 `LocalStore::open` 自动迁移到 v2；高于 `store_migrate::SCHEMA_VERSION`
+///   的未来备份明确拒绝。
 
 pub struct LocalStore {
     conn: Mutex<rusqlite::Connection>,

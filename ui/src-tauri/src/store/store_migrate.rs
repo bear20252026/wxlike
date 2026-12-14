@@ -20,9 +20,37 @@ use rusqlite::Connection;
 
 /// 当前本地库表结构版本（写入 `PRAGMA user_version`）。
 ///
-/// 注意与 `store.rs::LOCAL_SCHEMA_VERSION` 区分：后者是**备份 envelope 格式版本**，
-/// 备份文件格式未变故保持 1；本常量才是 SQLite 表结构迁移目标（0.6.0 = 2）。
+/// 备份信封的 `schema_version` 字段记录的就是导出时源库的这个版本
+/// （见 `core_bridge/storage.inc` 的 `act_backup_create`）；它与加密信封格式
+/// `BACKUP_FORMAT`/`BACKUP_VERSION`（外层 JSON + ChaCha20-Poly1305）是两个独立维度。
 pub(crate) const SCHEMA_VERSION: i64 = 2;
+
+/// 可导入/校验的最早 DB 结构版本：1 = 0.6.0 版本化迁移之前的旧备份。
+/// v1 备份导入后由 `LocalStore::open` → [`run_local_migrations`] 自动升到
+/// [`SCHEMA_VERSION`]（确定性去重 + 部分唯一索引）。
+pub(crate) const MIN_IMPORT_SCHEMA_VERSION: i64 = 1;
+
+/// 备份信封头 / 解密后 DB 的结构版本是否可被当前客户端校验或导入。
+///
+/// 接受闭区间 `[MIN_IMPORT_SCHEMA_VERSION, SCHEMA_VERSION]`：
+/// - `1`：迁移前旧备份，接受并在导入时跑迁移；
+/// - `2`：当前版本；
+/// - `> SCHEMA_VERSION`：未来版本，明确拒绝（不静默当成功）；
+/// - `< MIN_IMPORT_SCHEMA_VERSION`：过旧/非法，拒绝。
+pub(crate) fn check_backup_schema_version(version: i64) -> Result<(), String> {
+    if (MIN_IMPORT_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&version) {
+        return Ok(());
+    }
+    if version > SCHEMA_VERSION {
+        Err(format!(
+            "备份结构版本 {version} 高于当前支持的 {SCHEMA_VERSION}，请升级客户端后再恢复"
+        ))
+    } else {
+        Err(format!(
+            "备份结构版本 {version} 过旧或无法识别（当前最早支持 {MIN_IMPORT_SCHEMA_VERSION}）"
+        ))
+    }
+}
 
 /// 迁移前库文件备份后缀（仅在确实升级且备份不存在时创建，绝不覆盖旧备份）。
 const PRE_V2_BACKUP_SUFFIX: &str = ".bak-pre-v2";
