@@ -99,6 +99,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - name: toolchain
@@ -509,6 +510,7 @@ jobs:
     - select
     if: (needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:

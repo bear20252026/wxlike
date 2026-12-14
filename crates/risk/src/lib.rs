@@ -315,6 +315,14 @@ impl RiskEngine {
         Ok(map_verdict(&self.cfg, action, stored))
     }
 
+    /// 原子「裁决 + 记录」：发送闸门专用。同一后端调用内完成 check 与放行落账，
+    /// 避免多线程并发下 check→record 的 TOCTOU 穿透限流（50 路并发突发确定性 19/31）。
+    pub fn check_and_record(&self, action: Action, key: &str, now_ms: u64) -> Result<Verdict> {
+        let rule = rule_for(&self.cfg, action);
+        let stored = self.store.check_and_record(action, key, now_ms, &rule)?;
+        Ok(map_verdict(&self.cfg, action, stored))
+    }
+
     /// 一次成功动作清空失败计数（登录成功即解除 Challenge）。
     pub fn clear(&self, action: Action, key: &str) -> Result<()> {
         self.store.clear(action, key)

@@ -17,16 +17,17 @@
 //! 只收不发的 watcher 作为 WS/HTTP 权威收件人，避免发送者自身回显造成计数歧义。
 //! 核心不变量（同一 conv 的 seq 连续、无重、无洞、HTTP==WS）不做任何放宽。
 //!
-//! 【CI 死锁教训 / 2026-12】曾把单发送者节流用例改成 `current_thread` 运行时，
+//! 【CI 死锁教训 / 2026-12】37769148 曾把单发送者节流用例改成 `current_thread` 运行时，
 //! 想用「单线程下 send_gate 的 check→record 之间无 `.await` 故计数串行」锁定放行数 19，
-//! 但该用例用 50 路 `spawn_blocking` 阻塞 HTTP 请求打**同一 runtime** 上的 server：
-//! `current_thread` 唯一工作线程被 server axum/hub 任务与测试任务争用，叠加阻塞池洪峰
-//! 与 SQLite/锁调度，会永久 hang（run 49286307783 三平台 test + coverage 卡约 2h）。
-//! 现改为：① 运行时统一 `multi_thread(worker_threads=4)`，不再用 `current_thread`；
-//! ② 节流确定性改由**顺序串行发送**保证（for 循环每次一路 `spawn_blocking` 并 `await`，
-//! check→record 严格串行，放行数确定为 19），并发层由保留的 5×10 用例承担；
-//! ③ 所有测试体包 `tokio::time::timeout`（节流 60s、5×10 并发 120s），卡死必须在
-//! 1~2 分钟内变成一条明确失败，绝不允许再占着 runner 跑 2 小时。
+//! 但该用例在 async 测试线程上直接发阻塞式 ureq（首个 `register`），而 `start_stack`
+//! 不另建 runtime、axum/hub 任务经 `tokio::spawn` 跑在**同一 current_thread** 上：唯一
+//! 工作线程被 `ureq::recv` 占死，server 任务永远得不到 poll，ureq 又无超时，于是永久
+//! hang（run 49286307783 三平台 test + coverage 卡约 2h；gdb 全线程栈见 HANG-ROOTCAUSE.md）。
+//! 最终修复：① 运行时统一 `multi_thread(worker_threads=4)`，不再用 `current_thread`；
+//! ② 恢复 50 路真实并发（`launch_concurrent_sends`），放行确定性改由服务端原子
+//! `RiskStore::check_and_record`（同一把锁内裁决+预留）保证，而非把并发降到 1；
+//! ③ `test_agent()` 加 connect/global 硬超时，测试体再包 `tokio::time::timeout`
+//! （节流 60s、5×10 并发 120s），卡死必须在 1~2 分钟内变成明确失败，绝不占 runner 数小时。
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -47,19 +48,23 @@ const WATCHERS: usize = 1;
 const SINGLE_SENDER_BURST: usize = 50;
 /// Send 风控名义阈值（`crates/limits` `send_throttle_at`，10s 窗口）。
 const SEND_THROTTLE_AT: usize = 20;
-/// 当前 `MemoryStore` 串行突发下**实际放行**的条数。
+/// 当前 `MemoryStore` 并发突发下**实际放行**的条数。
 ///
-/// 名义阈值是 20，但 `MemoryStore::check` 以 `extra=1` 把本次尝试计入裁决
-/// （`crates/risk/src/store.rs` 中 check 调 `decide(.., 1)`，`n = events.len()+1`，
-/// `n >= throttle_at` 即 Throttle）：已记录 19 条时第 20 次 check 即 Throttle，
-/// 故串行突发实际放行 19 条。这里锁**真实契约**而非名义 20；把放行数修正为 20
-/// 需要改 `crates/risk`（不在本 PR 授权改动面），另开 follow-up 拍板。
+/// 名义阈值是 20，但 `MemoryStore::check_and_record`/`check` 以 `extra=1` 把本次尝试
+/// 计入裁决（`decide(.., 1)`，`n = events.len()+1`，`n >= throttle_at` 即 Throttle）：
+/// 已记录 19 条时第 20 次裁决即 Throttle，故突发实际放行 19 条。这里锁**真实契约**
+/// 而非名义 20；原子预留保证 50 路并发下该计数确定性成立（见 `crates/risk`）。
 const SINGLE_SENDER_ACCEPTED: usize = 19;
 const SINGLE_SENDER_REJECTED: usize = SINGLE_SENDER_BURST - SINGLE_SENDER_ACCEPTED;
 
 fn test_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
+        // 测试客户端必须自带硬超时：曾因 current_thread runtime 饥饿叠加 ureq 默认
+        // 无全局超时，首个 register 永久阻塞在 recv（run 49286307783）。connect 5s、
+        // 单次请求全局 60s，卡死立即变成明确失败，而不是占着 runner 数小时。
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(60)))
         .build()
         .into()
 }
@@ -288,43 +293,6 @@ async fn launch_concurrent_sends(
         .collect()
 }
 
-/// 顺序串行发送：每次只起一路 `spawn_blocking` 并 `await` 其结果，再发下一路。
-///
-/// 节流用例用它替代 50 路并发：`send_gate` 的 check→record 之间无 `.await`，
-/// 顺序请求下风控计数严格串行，放行数确定（19）；同时避免 `current_thread` +
-/// 50 路阻塞请求与同 runtime 的 server 争用唯一工作线程而死锁。
-async fn launch_sequential_sends(
-    agent: &ureq::Agent,
-    base: &str,
-    gid: &str,
-    sender_tokens: &[String],
-    total: usize,
-) -> Vec<SendOutcome> {
-    let sender_count = sender_tokens.len();
-    let mut outcomes = Vec::with_capacity(total);
-    for idx in 0..total {
-        let agent = agent.clone();
-        let base = base.to_string();
-        let gid = gid.to_string();
-        let sender = idx % sender_count;
-        let token = sender_tokens[sender].clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let (status, body) = call(
-                &agent,
-                "POST",
-                &format!("{base}/api/conv/{gid}/send"),
-                Some(&token),
-                Some(json!({"text": format!("seqconc-{idx}"), "idempotency_key": format!("seq-conc-{idx}")})),
-            );
-            SendOutcome { idx, sender, status, accepted: body["accepted"].as_bool(), body }
-        })
-        .await
-        .expect("顺序发送任务不应 panic");
-        outcomes.push(outcome);
-    }
-    outcomes
-}
-
 /// 断言 50 路发送全部 HTTP 200 且 `accepted:true`；否则打印状态分布与每条失败响应体。
 fn assert_all_accepted(outcomes: &[SendOutcome]) {
     let mut histogram: BTreeMap<(u16, Option<bool>), u32> = BTreeMap::new();
@@ -416,18 +384,17 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner() {
 ///
 /// 这是本轮「假成功」修复的回归测试：旧实现里超阈值帧在闸门被折叠成 `Ok(None)`，
 /// HTTP 控制面仍回 200，CI 上 50 路只落 19 条（`head_seq=19`、`unread=19`）。现在：
-/// - 恰好 [`SINGLE_SENDER_ACCEPTED`] 路 `200 accepted:true`（串行窗口的真实放行数）；
+/// - 恰好 [`SINGLE_SENDER_ACCEPTED`] 路 `200 accepted:true`（并发突发下原子预留的真实放行数）；
 /// - 其余 [`SINGLE_SENDER_REJECTED`] 路全部 `429 accepted:false`，带
 ///   顶层 `code="send_rate_limited"` 与正的 `retry_after_ms`；
 /// - HTTP 历史里批次消息恰好等于被接受的那 [`SINGLE_SENDER_ACCEPTED`] 条，
 ///   连续、无重、无洞；被拒帧绝不落库；
 /// - watcher 的 WS/QUIC 推送集合与 HTTP 历史完全一致。
 ///
-/// 运行时统一 `multi_thread(worker_threads=4)`（曾用 `current_thread` + 50 路
-/// `spawn_blocking` 打同一 runtime 的 server，导致 CI 三平台 + coverage 死锁 2h，
-/// 见文件顶部教训）。确定性改由**顺序串行发送**保证：`send_gate` check→record
-/// 之间无 `.await`，for 循环每次一路 `spawn_blocking` 并 `await`，计数严格串行，
-/// 放行数确定为 19；并发层由 `concurrent_group_sends_...` 的 5×10 用例承担。
+/// 运行时统一 `multi_thread(worker_threads=4)`（曾用 `current_thread` + 在 async
+/// 线程上直接阻塞 ureq 打同一 runtime 的 server，导致 CI 三平台 + coverage 死锁 2h，
+/// 见文件顶部教训与 HANG-ROOTCAUSE.md）。恢复 50 路真实并发；放行数确定性由服务端
+/// 原子 `RiskStore::check_and_record`（裁决+预留同一临界区）保证为 19，而非串行降级。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches() {
     // 60s 总超时兜底：任何死锁/长等待都在 1~2 分钟内变成明确失败。
@@ -457,9 +424,10 @@ async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches_in
     tokio::time::sleep(Duration::from_millis(200)).await;
     drain_ws(&watcher).await;
 
-    // 顺序串行发送（非 50 路并发）：严格串行下 check→record 计数确定，放行 19、其余 429。
+    // 恢复 50 路真实并发：服务端 send_gate 用原子 check_and_record 预留计数，
+    // 并发突发下放行数确定性为 19、其余 31 路 429（不再用串行降级规避竞态）。
     let outcomes =
-        launch_sequential_sends(&agent, &base, &gid, &[sender_token], SINGLE_SENDER_BURST).await;
+        launch_concurrent_sends(&agent, &base, &gid, &[sender_token], SINGLE_SENDER_BURST).await;
 
     // 严格分类：每一路都必须是「接受」或「明确拒绝」之一，杜绝 200+accepted:false
     // 或 5xx 等含糊/静默结果。
@@ -497,7 +465,7 @@ async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches_in
     assert_eq!(
         accepted,
         SINGLE_SENDER_ACCEPTED,
-        "串行突发应恰好放行 {SINGLE_SENDER_ACCEPTED} 条（check extra=1 真实契约）；分布={histogram:?}"
+        "50 路并发突发应恰好放行 {SINGLE_SENDER_ACCEPTED} 条（原子 check_and_record + check extra=1 契约）；分布={histogram:?}"
     );
     assert_eq!(
         rejected, SINGLE_SENDER_REJECTED,

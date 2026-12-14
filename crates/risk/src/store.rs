@@ -36,6 +36,25 @@ pub enum StoreVerdict {
 pub trait RiskStore: Send + Sync {
     fn check(&self, action: Action, key: &str, now_ms: u64, rule: &Rule) -> Result<StoreVerdict>;
     fn record(&self, action: Action, key: &str, now_ms: u64, rule: &Rule) -> Result<StoreVerdict>;
+    /// 原子「裁决 + 预留/记录」：在同一临界区内完成 check 与（放行时的）record，
+    /// 消除 `check` 与 `record` 两次独立加锁之间的 TOCTOU 竞态。
+    ///
+    /// 语义与发送闸门一致：把本次尝试计入裁决（`extra=1`），仅在裁决为 `Allow`
+    /// 时把事件落账；`Throttle`/`Deny` 不推进计数（被拒尝试不惩罚自己）。
+    /// 默认实现是 check+record 的组合（非原子），具体后端应覆盖为原子实现。
+    fn check_and_record(
+        &self,
+        action: Action,
+        key: &str,
+        now_ms: u64,
+        rule: &Rule,
+    ) -> Result<StoreVerdict> {
+        let verdict = self.check(action, key, now_ms, rule)?;
+        if matches!(verdict, StoreVerdict::Allow) {
+            self.record(action, key, now_ms, rule)?;
+        }
+        Ok(verdict)
+    }
     fn clear(&self, action: Action, key: &str) -> Result<()>;
     fn count(&self, action: Action, key: &str, now_ms: u64, rule: &Rule) -> Result<usize>;
 }
@@ -83,6 +102,26 @@ impl RiskStore for MemoryStore {
         evict(events, now_ms, rule.window_ms);
         events.push_back(now_ms);
         Ok(decide(events, now_ms, rule, 0))
+    }
+
+    fn check_and_record(
+        &self,
+        action: Action,
+        key: &str,
+        now_ms: u64,
+        rule: &Rule,
+    ) -> Result<StoreVerdict> {
+        let mut guard = self.lock()?;
+        let events = guard.entry((action, key.to_string())).or_default();
+        evict(events, now_ms, rule.window_ms);
+        // 同一把锁内先按「本次尝试计入」裁决（extra=1），放行才落账：
+        // 50 路并发下前 throttle_at-1 路放行、其后全部限流，确定性 19/31，
+        // 不会出现 check 全部 Allow 后再 record 的 TOCTOU 穿透。
+        let verdict = decide(events, now_ms, rule, 1);
+        if matches!(verdict, StoreVerdict::Allow) {
+            events.push_back(now_ms);
+        }
+        Ok(verdict)
     }
 
     fn clear(&self, action: Action, key: &str) -> Result<()> {
@@ -169,6 +208,102 @@ mod tests {
             s.record(Action::Send, "u", 0, &r).unwrap(),
             StoreVerdict::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn check_and_record_is_atomic_under_burst() {
+        let s = MemoryStore::new();
+        // 与线上 Send 同形：throttle_at=20、deny_at 更高；extra=1 契约下实际放行 19。
+        let r = Rule {
+            window_ms: 1_000,
+            throttle_at: 20,
+            deny_at: 40,
+        };
+        let mut allowed = 0usize;
+        let mut throttled = 0usize;
+        for _ in 0..50 {
+            match s.check_and_record(Action::Send, "u", 0, &r).unwrap() {
+                StoreVerdict::Allow => allowed += 1,
+                StoreVerdict::Throttle { .. } => throttled += 1,
+                StoreVerdict::Deny { .. } => panic!("突发应被限流而非拒绝"),
+            }
+        }
+        assert_eq!(allowed, 19);
+        assert_eq!(throttled, 31);
+        // 被限流的 31 次不落账，窗口内恰好 19 条。
+        assert_eq!(s.count(Action::Send, "u", 0, &r).unwrap(), 19);
+    }
+
+    /// 不覆盖 `check_and_record` 的最小后端，用于执行 trait 默认实现
+    /// （`check` 后仅在 Allow 时 `record`），覆盖默认组合路径。
+    struct DefaultOnlyStore {
+        recorded: std::sync::Mutex<usize>,
+        allow: bool,
+    }
+
+    impl DefaultOnlyStore {
+        fn new(allow: bool) -> Self {
+            Self {
+                recorded: std::sync::Mutex::new(0),
+                allow,
+            }
+        }
+    }
+
+    impl RiskStore for DefaultOnlyStore {
+        fn check(
+            &self,
+            _action: Action,
+            _key: &str,
+            _now_ms: u64,
+            _rule: &Rule,
+        ) -> Result<StoreVerdict> {
+            if self.allow {
+                Ok(StoreVerdict::Allow)
+            } else {
+                Ok(StoreVerdict::Throttle { retry_after_ms: 10 })
+            }
+        }
+
+        fn record(
+            &self,
+            _action: Action,
+            _key: &str,
+            _now_ms: u64,
+            _rule: &Rule,
+        ) -> Result<StoreVerdict> {
+            *self.recorded.lock().unwrap() += 1;
+            Ok(StoreVerdict::Allow)
+        }
+
+        fn clear(&self, _action: Action, _key: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn count(&self, _action: Action, _key: &str, _now_ms: u64, _rule: &Rule) -> Result<usize> {
+            Ok(*self.recorded.lock().unwrap())
+        }
+    }
+
+    #[test]
+    fn trait_default_check_and_record_composes_check_and_record() {
+        let r = rule();
+        // Allow：默认实现 check=Allow 后调用一次 record。
+        let allow_store = DefaultOnlyStore::new(true);
+        let verdict = allow_store
+            .check_and_record(Action::Send, "u", 0, &r)
+            .unwrap();
+        assert_eq!(verdict, StoreVerdict::Allow);
+        assert_eq!(allow_store.count(Action::Send, "u", 0, &r).unwrap(), 1);
+
+        // 非 Allow（Throttle）：默认实现不调用 record（被拒尝试不自我惩罚）。
+        let throttle_store = DefaultOnlyStore::new(false);
+        let verdict = throttle_store
+            .check_and_record(Action::Send, "u", 0, &r)
+            .unwrap();
+        assert!(matches!(verdict, StoreVerdict::Throttle { .. }));
+        assert_eq!(throttle_store.count(Action::Send, "u", 0, &r).unwrap(), 0);
+        throttle_store.clear(Action::Send, "u").unwrap();
     }
 
     #[test]
