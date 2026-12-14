@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,8 @@ fun ContactsStateBody(
     onRetry: () -> Unit,
     unavailableTitle: String,
     unavailableReason: String,
+    errorCode: String? = null,
+    errorMessage: String? = null,
     content: @Composable () -> Unit,
 ) {
     when (status) {
@@ -72,7 +75,18 @@ fun ContactsStateBody(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            WxEmpty(title = "加载失败", desc = "请确认核心连接正常后重试。")
+            WxEmpty(
+                title = "加载失败",
+                desc = errorMessage?.takeIf { it.isNotBlank() } ?: "请确认核心连接正常后重试。",
+            )
+            if (!errorCode.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "错误码：$errorCode",
+                    style = WxType.caption,
+                    color = WxColor.red,
+                )
+            }
             Spacer(Modifier.height(12.dp))
             WxPrimaryButton(text = "重试", onClick = onRetry, modifier = Modifier.fillMaxWidth(0.6f))
         }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createCoreClient } from "./core-client";
 import { ServiceError, stableIdempotencyKey } from "./errors";
 import { createFakeCore, domainError, fail, ok } from "./test-utils";
-import type { DomainError, EventEnvelope } from "../../shell/core-contract";
+import type { ActionId, DomainError, EventEnvelope } from "../../shell/core-contract";
 
 describe("CoreClient.call 协议形状", () => {
   it("用 newRequest 生成 {action_id,request_id,schema_version,idempotency_key,params} 并解包 data", async () => {
@@ -68,7 +68,8 @@ describe("CoreClient 错误归一（不吞错、不返回 null）", () => {
     );
     const client = createCoreClient({ core: fake.handle });
 
-    await expect(client.call("x.y.z")).rejects.toMatchObject({ code: "UNKNOWN", rawCode: "SOME_NEW_CODE" });
+    // 故意用不在契约内的 action 串验证未知错误码透传；测试边界显式断言为 ActionId。
+    await expect(client.call("x.y.z" as ActionId)).rejects.toMatchObject({ code: "UNKNOWN", rawCode: "SOME_NEW_CODE" });
   });
 
   it("invoke 直接 reject（超时/网络）→ TIMEOUT，可重试", async () => {
@@ -92,7 +93,7 @@ describe("CoreClient 错误归一（不吞错、不返回 null）", () => {
     });
     const client = createCoreClient({ core: fake.handle });
 
-    const err = (await client.call("a.b").catch((e) => e)) as ServiceError;
+    const err = (await client.call("a.b" as ActionId).catch((e) => e)) as ServiceError;
     expect(err.code).toBe("UNKNOWN");
   });
 });

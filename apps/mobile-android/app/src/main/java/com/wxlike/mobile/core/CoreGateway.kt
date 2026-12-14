@@ -26,9 +26,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * 分工（见 contracts/mobile/ffi-binding.md §6）：
  *  - 登录/短信/QR、会话与消息、媒体、outbox 等**类型化动作走 [WxlikeCore]**（WxlikeClient）；
- *  - 本类只负责 CoreHandle 的 `dispatch` 通用 ActionRequest 通道、`subscribe` 事件流、
- *    `poll/cancel/pending/dispose`。CoreHandle **不携带 token**（open_with_secrets 只读
- *    base_url/data_dir 与注入的 cache-key），不要在这里假设它能登录或注入账号。
+ *  - 本类负责 CoreHandle 的 `dispatch` 通用 ActionRequest 通道、`subscribe` 事件流、
+ *    `poll/cancel/pending/dispose`，以及会话恢复后的 **token 注入**（[setToken]）。
+ *
+ * token 注入时机（0.6.0 Task 5）：`open_with_secrets` 只读 base_url/data_dir 与注入的
+ * cache-key，**不读登录 token**；冷启动从 AndroidKeyStore 解密出会话后，由
+ * `SessionRestoreCoordinator` 在 [open] 成功之后调用 [setToken]（底层 `CoreHandle.set_token`
+ * 已导出，见 crates/ffi/src/core_handle.rs）；退出登录调用 [clearToken]。
  *
  * 线程模型（契约 §4.1/§4.3）：
  *  - `EventSink.onEvent` 运行在 Rust 专用 `wxlike-sink` 线程（非 worker、非主线程）；
@@ -175,6 +179,32 @@ class CoreGateway private constructor(private val handle: CoreHandle) : AutoClos
     /** 取消一条在飞请求（CoreHandle.cancel）。 */
     fun cancel(requestId: String) {
         runCatching { handle.cancel(requestId) }
+    }
+
+    /**
+     * 会话恢复后把登录 token 注入 CoreHandle（底层 `CoreHandle.set_token`，FFI 已导出）。
+     *
+     * 必须在 [open] 成功之后调用；token 来自 AndroidKeyStore 解密的壳侧会话，不来自
+     * 明文 SharedPreferences。失败抛 [CoreFailure]，由恢复编排显式降级，不静默吞错。
+     */
+    fun setToken(token: String) {
+        if (closed.get()) throw CoreFailure.Disposed("CoreGateway 已关闭，不能注入 token")
+        try {
+            handle.setToken(token)
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
+    /**
+     * 退出登录 / 拒绝恢复时清除 CoreHandle 内存 token（底层 `CoreHandle.clear_token`）。
+     *
+     * 异常直接上抛，由 [SessionRestoreCoordinator.logout]/restore 的清理 `runCatching`
+     * 兜底；本方法不静默吞错。核心已关闭时为幂等 no-op。
+     */
+    fun clearToken() {
+        if (closed.get()) return
+        handle.clearToken()
     }
 
     /** FFI 工作线程队列长度（角标/诊断用；**不是**持久 outbox 条数，outbox 走 WxlikeCore）。 */

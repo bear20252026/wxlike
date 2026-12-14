@@ -40,8 +40,8 @@ pub struct CoreError {
     pub request_id: String,
 }
 
-/// 桥内错误：显式带契约错误码；AppState 的 `String` 错误经
-/// [`BridgeError::from_string`] 分类（分类表由 e2e 测试兜底防漂移）。
+/// 桥内错误：显式带契约错误码；调用方直接构造对应变体（已移除 `From<String>`
+/// 子串启发式），线协议码由 `contracts/error-codes.json` 经生成器产出的 `code()` 映射。
 #[derive(Debug)]
 pub(crate) enum BridgeError {
     Unauth(String),

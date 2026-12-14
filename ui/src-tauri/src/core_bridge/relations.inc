@@ -122,13 +122,21 @@ fn act_relations_block<R: tauri::Runtime>(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if blocked {
-        state
-            .http()
-            .expect_json("POST", "/api/blocks", Some(&json!({ "user_id": user_id })))?;
+        authed_json(
+            state,
+            "POST",
+            "/api/blocks",
+            Some(&json!({ "user_id": user_id })),
+            None,
+        )?;
     } else {
-        state
-            .http()
-            .expect_empty("DELETE", &format!("/api/blocks/{user_id}"), None)?;
+        authed_json(
+            state,
+            "DELETE",
+            &format!("/api/blocks/{user_id}"),
+            None,
+            None,
+        )?;
     }
     Ok(json!({ "user_id": user_id, "blocked": blocked }))
 }
@@ -150,10 +158,12 @@ fn act_relations_note_set<R: tauri::Runtime>(
     };
     let user_id = str_param("user_id");
     let note = str_param("note");
-    state.http().expect_json(
+    authed_json(
+        state,
         "PUT",
         &format!("/api/friends/{user_id}/remark"),
         Some(&json!({ "remark": note })),
+        None,
     )?;
     Ok(json!({ "user_id": user_id, "note": note }))
 }
@@ -213,9 +223,13 @@ fn act_relations_profile<R: tauri::Runtime>(
             .to_string()
     };
     let user_id = str_param("user_id");
-    let profile = state
-        .http()
-        .expect_json("GET", &format!("/api/profile/{user_id}"), None)?;
+    let profile = authed_json(
+        state,
+        "GET",
+        &format!("/api/profile/{user_id}"),
+        None,
+        None,
+    )?;
     let mut value = json!({
         "user_id": profile["user_id"].clone(),
         "name": profile["name"].clone(),
@@ -284,7 +298,7 @@ fn act_relations_group_members<R: tauri::Runtime>(
     };
     let group_id = str_param("group_id");
     let info = state.group_info(&group_id)?;
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let mut members = Vec::new();
     for m in info["members"].as_array().cloned().unwrap_or_default() {
         members.push(json!({
@@ -346,10 +360,12 @@ fn act_relations_group_kick<R: tauri::Runtime>(
     // `.route("/api/groups/{group_id}/members/{user_id}", delete(remove_member))`
     // ——owner-only、拒绝移除群主，与 CLI `group.kick`
     // （crates/client/src/execute/handlers.rs:208）走同一条，不另起一套业务逻辑。
-    // 该端点成功时 204：必须 expect_empty（into_json 会把空 body 当解码错误）。
-    state.http().expect_empty(
+    // 该端点成功时 204 空体：authed_json 走 reply_json，空体归为 {}，不会解码报错。
+    authed_json(
+        state,
         "DELETE",
         &format!("/api/groups/{group_id}/members/{user_id}"),
+        None,
         None,
     )?;
     // UI 的 kick() 自己会 group.reload()；这条事件是给"没点踢人但开着群页"的
@@ -449,9 +465,7 @@ fn act_relations_group_settings_set<R: tauri::Runtime>(
     let writes = plan_group_settings_writes(&group_id, &req.params)?;
     let mut updated = Vec::new();
     for w in &writes {
-        state
-            .http()
-            .expect_empty(w.method, &w.path, Some(&w.body))?;
+        authed_json(state, w.method, &w.path, Some(&w.body), None)?;
         updated.push(w.field);
     }
     emit_core(
@@ -476,10 +490,12 @@ fn act_relations_group_member_add<R: tauri::Runtime>(
     if user_ids.is_empty() {
         return Err(BridgeError::Validation("user_ids 至少需要一个用户 id".into()));
     }
-    let reply = state.http().expect_json(
+    let reply = authed_json(
+        state,
         "POST",
         &format!("/api/groups/{group_id}/members"),
         Some(&group_member_add_body(&user_ids)),
+        None,
     )?;
     let added = reply["added"].as_i64().unwrap_or(0);
     emit_core(
@@ -507,9 +523,11 @@ fn act_relations_group_member_remove<R: tauri::Runtime>(
     let _ = core;
     let group_id = param_path_id(&req.params, "group_id")?;
     let user_id = param_path_id(&req.params, "user_id")?;
-    state.http().expect_empty(
+    authed_json(
+        state,
         "DELETE",
         &format!("/api/groups/{group_id}/members/{user_id}"),
+        None,
         None,
     )?;
     emit_core(
@@ -531,16 +549,22 @@ fn act_relations_group_announcement_get<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let group_id = param_path_id(&req.params, "group_id")?;
-    let (status, value) = state
-        .http()
-        .json("GET", &format!("/api/groups/{group_id}/announcement"), None)?;
-    if status == 404 {
+    let (status, value) = call_platform(
+        state,
+        "GET",
+        &format!("/api/groups/{group_id}/announcement"),
+        None,
+        None,
+    )?;
+    if status.as_u16() == 404 {
         return Ok(group_announcement_payload(&group_id, None));
     }
-    if status >= 400 {
-        return Err(BridgeError::Other(format!(
-            "读取群公告失败（HTTP {status}）"
-        )));
+    if status.as_u16() >= 400 {
+        return Err(status_error(
+            status,
+            value,
+            &format!("/api/groups/{group_id}/announcement"),
+        ));
     }
     Ok(group_announcement_payload(&group_id, Some(&value)))
 }
@@ -575,10 +599,12 @@ fn act_relations_group_announcement_set<R: tauri::Runtime>(
     let group_id = param_path_id(&req.params, "group_id")?;
     let text = param_str(&req.params, "text")?;
     let media_id = opt_str(&req.params, "media_id")?;
-    state.http().expect_empty(
+    authed_json(
+        state,
         "PUT",
         &format!("/api/groups/{group_id}/announcement"),
         Some(&json!({ "text": text, "media_id": media_id })),
+        None,
     )?;
     emit_core(
         app,
@@ -600,10 +626,12 @@ fn act_relations_group_remark_set<R: tauri::Runtime>(
     let _ = (app, core);
     let group_id = param_path_id(&req.params, "group_id")?;
     let remark = opt_str(&req.params, "remark")?;
-    state.http().expect_empty(
+    authed_json(
+        state,
         "PUT",
         &format!("/api/groups/{group_id}/remark-mine"),
         Some(&json!({ "remark": remark })),
+        None,
     )?;
     Ok(json!({ "group_id": group_id, "remark": remark }))
 }
@@ -636,31 +664,53 @@ fn act_relations_group_settings_get<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let group_id = param_path_id(&req.params, "group_id")?;
-    let info = state
-        .http()
-        .expect_json("GET", &format!("/api/groups/{group_id}"), None)?;
-    let announcement = match state
-        .http()
-        .json("GET", &format!("/api/groups/{group_id}/announcement"), None)
-    {
-        Ok((200, v)) => Some(group_announcement_payload(&group_id, Some(&v))),
-        Ok((404, _)) => None,
-        // 其余状态（4xx/5xx/意外 2xx/3xx）一律按读取失败处理，不臆造空公告。
-        Ok((status, _)) => {
-            return Err(BridgeError::Other(format!("读取群公告失败（HTTP {status}）")))
+    let info = authed_json(
+        state,
+        "GET",
+        &format!("/api/groups/{group_id}"),
+        None,
+        None,
+    )?;
+    let announcement = match call_platform(
+        state,
+        "GET",
+        &format!("/api/groups/{group_id}/announcement"),
+        None,
+        None,
+    ) {
+        Ok((status, v)) if status.as_u16() == 200 => {
+            Some(group_announcement_payload(&group_id, Some(&v)))
         }
-        Err(e) => return Err(BridgeError::Other(e)),
+        Ok((status, _)) if status.as_u16() == 404 => None,
+        // 其余状态（401/403/429/5xx/意外 2xx/3xx）走统一状态码分类，不臆造空公告。
+        Ok((status, v)) => {
+            return Err(status_error(
+                status,
+                v,
+                &format!("/api/groups/{group_id}/announcement"),
+            ))
+        }
+        Err(e) => return Err(e),
     };
-    let all_muted = match state
-        .http()
-        .json("GET", &format!("/api/groups/{group_id}/mute-all"), None)
-    {
-        Ok((200, v)) => Some(v["all_muted"].as_bool().unwrap_or(false)),
-        Ok((404, _)) => None,
-        Ok((status, _)) => {
-            return Err(BridgeError::Other(format!("读取全员禁言状态失败（HTTP {status}）")))
+    let all_muted = match call_platform(
+        state,
+        "GET",
+        &format!("/api/groups/{group_id}/mute-all"),
+        None,
+        None,
+    ) {
+        Ok((status, v)) if status.as_u16() == 200 => {
+            Some(v["all_muted"].as_bool().unwrap_or(false))
         }
-        Err(e) => return Err(BridgeError::Other(e)),
+        Ok((status, _)) if status.as_u16() == 404 => None,
+        Ok((status, v)) => {
+            return Err(status_error(
+                status,
+                v,
+                &format!("/api/groups/{group_id}/mute-all"),
+            ))
+        }
+        Err(e) => return Err(e),
     };
     Ok(group_settings_get_payload(
         &group_id,

@@ -39,17 +39,29 @@ mod tests {
     }
 
     #[test]
-    fn bridge_error_codes() {
+    fn bridge_error_codes_are_explicit_variants() {
+        // 错误码由 contracts/error-codes.json 生成的 code() match 保证；
+        // 这里钉住核心路径的显式变体映射，禁止回退到 From<String> 子串猜测。
+        assert_eq!(BridgeError::Unauth("x".into()).code(), "UNAUTHENTICATED");
+        assert_eq!(BridgeError::Forbidden("x".into()).code(), "FORBIDDEN");
+        assert_eq!(BridgeError::Validation("x".into()).code(), "VALIDATION");
+        assert_eq!(BridgeError::NotImpl("x".into()).code(), "NOT_IMPLEMENTED");
         assert_eq!(
-            BridgeError::from("401 unauthorized".to_string()).code(),
-            "UNAUTHENTICATED"
+            BridgeError::Dependency("x".into()).code(),
+            "DEPENDENCY_UNAVAILABLE"
         );
+        assert_eq!(BridgeError::Other("x".into()).code(), "INTERNAL");
         assert_eq!(
-            BridgeError::from("未连接到服务器".to_string()).code(),
-            "OFFLINE"
+            BridgeError::Domain {
+                code: "TRANSLATION_TIMEOUT",
+                message: "m".into(),
+                retryable: true
+            }
+            .code(),
+            "TRANSLATION_TIMEOUT"
         );
-        assert_eq!(BridgeError::from("boom".to_string()).code(), "INTERNAL");
         assert!(!BridgeError::NotImpl("x".into()).retryable());
+        assert!(BridgeError::Offline("x".into()).retryable());
     }
 
     #[test]

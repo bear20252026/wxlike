@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "description": "wxlike 桥错误码单一源。Rust BridgeError::code() 与前端 TS ErrorCode 均由 scripts/gen-contract.py 从本文件生成；rust_variants 声明该线协议码由哪些 BridgeError 变体产生（Domain 变体的 code 运行时透传，不在此列）。retriable/http_status/message_key 供前端重试与 i18n 文案使用。",
+  "codes": [
+    { "code": "UNAUTHENTICATED", "retriable": false, "http_status": 401, "message_key": "error.unauthenticated", "rust_variants": ["Unauth"] },
+    { "code": "FORBIDDEN", "retriable": false, "http_status": 403, "message_key": "error.forbidden", "rust_variants": ["Forbidden", "Permission"] },
+    { "code": "VALIDATION", "retriable": false, "http_status": 400, "message_key": "error.validation", "rust_variants": ["Validation"] },
+    { "code": "CONFLICT", "retriable": false, "http_status": 409, "message_key": "error.conflict", "rust_variants": ["Conflict"] },
+    { "code": "REQUIRES_CONFIRMATION", "retriable": false, "http_status": 409, "message_key": "error.requires_confirmation", "rust_variants": ["Confirmation"] },
+    { "code": "RATE_LIMITED", "retriable": true, "http_status": 429, "message_key": "error.rate_limited", "rust_variants": ["RateLimited"] },
+    { "code": "DEPENDENCY_UNAVAILABLE", "retriable": true, "http_status": 503, "message_key": "error.dependency_unavailable", "rust_variants": ["Dependency"] },
+    { "code": "NOT_IMPLEMENTED", "retriable": false, "http_status": 501, "message_key": "error.not_implemented", "rust_variants": ["NotImpl"] },
+    { "code": "OFFLINE", "retriable": true, "http_status": 503, "message_key": "error.offline", "rust_variants": ["Offline"] },
+    { "code": "NOT_FOUND", "retriable": false, "http_status": 404, "message_key": "error.not_found", "rust_variants": ["NotFound"] },
+    { "code": "IO_ERROR", "retriable": false, "http_status": 500, "message_key": "error.io_error", "rust_variants": ["Io"] },
+    { "code": "CANCELLED", "retriable": false, "http_status": 499, "message_key": "error.cancelled", "rust_variants": ["Cancelled"] },
+    { "code": "NOT_READY", "retriable": false, "http_status": 503, "message_key": "error.not_ready", "rust_variants": ["NotReady"] },
+    { "code": "INTERNAL", "retriable": false, "http_status": 500, "message_key": "error.internal", "rust_variants": ["Other"] },
+
+    { "code": "TRANSLATION_CONSENT_REQUIRED", "retriable": false, "http_status": 403, "message_key": "error.translation.consent_required", "rust_variants": [] },
+    { "code": "TRANSLATION_RATE_LIMITED", "retriable": true, "http_status": 429, "message_key": "error.translation.rate_limited", "rust_variants": [] },
+    { "code": "TRANSLATION_INVALID_ARGUMENT", "retriable": false, "http_status": 400, "message_key": "error.translation.invalid_argument", "rust_variants": [] },
+    { "code": "TRANSLATION_TIMEOUT", "retriable": true, "http_status": 504, "message_key": "error.translation.timeout", "rust_variants": [] },
+    { "code": "TRANSLATION_CANCELLED", "retriable": false, "http_status": 499, "message_key": "error.translation.cancelled", "rust_variants": [] },
+    { "code": "TRANSLATION_NO_NETWORK", "retriable": true, "http_status": 503, "message_key": "error.translation.no_network", "rust_variants": [] },
+    { "code": "TRANSLATION_UPSTREAM_RATE_LIMITED", "retriable": true, "http_status": 429, "message_key": "error.translation.upstream_rate_limited", "rust_variants": [] },
+    { "code": "TRANSLATION_UPSTREAM_UNAVAILABLE", "retriable": true, "http_status": 503, "message_key": "error.translation.upstream_unavailable", "rust_variants": [] },
+    { "code": "TRANSLATION_UNAUTHORIZED", "retriable": false, "http_status": 401, "message_key": "error.translation.unauthorized", "rust_variants": [] },
+    { "code": "TRANSLATION_BAD_RESPONSE", "retriable": false, "http_status": 502, "message_key": "error.translation.bad_response", "rust_variants": [] },
+    { "code": "TRANSLATION_DISABLED", "retriable": false, "http_status": 503, "message_key": "error.translation.disabled", "rust_variants": [] },
+    { "code": "TRANSLATION_SERVER_PROXY_UNCONFIGURED", "retriable": false, "http_status": 503, "message_key": "error.translation.server_proxy_unconfigured", "rust_variants": [] },
+    { "code": "TRANSLATION_INTERNAL", "retriable": false, "http_status": 500, "message_key": "error.translation.internal", "rust_variants": [] }
+  ]
+}

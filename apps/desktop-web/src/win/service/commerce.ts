@@ -132,17 +132,19 @@ export interface CommerceClient {
 /* actionId 常量（后端 commerce action 标签，见 http.rs 分发）            */
 /* ------------------------------------------------------------------ */
 
+// 动作 id 必须与 contracts/actions/registry.yaml 单一源一致（ActionId 联合类型）。
+// 这里只做字面量规范化（补 commerce. 域前缀），不改调用参数/返回映射等业务逻辑。
 export const COMMERCE_ACTION = {
-  balanceGet: "balance.get",
-  statementPage: "statement.page",
-  transferPrepare: "transfer.prepare",
-  transferCreate: "transfer.create",
-  transferAccept: "transfer.accept",
-  transferReject: "transfer.reject",
-  transferGet: "transfer.get",
-  redpacketCreate: "redpacket.create",
-  redpacketGet: "redpacket.get",
-  redpacketClaim: "redpacket.claim",
+  balanceGet: "commerce.balance.get",
+  statementPage: "commerce.statement.page",
+  transferPrepare: "commerce.transfer.prepare",
+  transferCreate: "commerce.transfer.create",
+  transferAccept: "commerce.transfer.accept",
+  transferReject: "commerce.transfer.reject",
+  transferGet: "commerce.transfer.get",
+  redpacketCreate: "commerce.redpacket.create",
+  redpacketGet: "commerce.redpacket.get",
+  redpacketClaim: "commerce.redpacket.claim",
 } as const;
 
 /* ------------------------------------------------------------------ */

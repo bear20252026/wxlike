@@ -28,7 +28,7 @@ import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxSheet
 
 /**
- * 页面级真实度矩阵（任务要求重写旧合集 REAL/PARTIAL/DEMO 自述表；B-2 已把旧合集拆到
+ * 页面级真实度矩阵（任务要求重写旧合集 REAL/PARTIAL/演示 自述表；B-2 已把旧合集拆到
  * auth/settings/status/favorites/cards/stickers/profile 各域，本文件仅保留矩阵与状态 Sheet）。
  *
  * 分类口径（与 artifacts/agent-reports/android-report.md 一致）：

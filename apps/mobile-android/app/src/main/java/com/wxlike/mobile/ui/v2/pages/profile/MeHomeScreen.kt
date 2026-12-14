@@ -35,6 +35,8 @@ import kotlinx.coroutines.launch
 data class MeHomeUiState(
     val status: ContactsStatus = ContactsStatus.LOADING,
     val profile: MeProfileUiModel? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
 )
 
 /** 我页主页 StateHolder：仅头部资料需要加载；7 个入口为稳定导航描述，不造假数据。 */
@@ -49,11 +51,20 @@ class MeHomeStateHolder(
             update { copy(status = ContactsStatus.UNAVAILABLE) }
             return
         }
-        update { copy(status = ContactsStatus.LOADING) }
+        update { copy(status = ContactsStatus.LOADING, errorCode = null, errorMessage = null) }
         scope.launch {
             runCatching { repository.meProfile() }
                 .onSuccess { profile -> update { copy(status = ContactsStatus.READY, profile = profile) } }
-                .onFailure { update { copy(status = ContactsStatus.FAILED) } }
+                .onFailure { t ->
+                    val failure = t as? com.wxlike.mobile.core.CoreFailure
+                    update {
+                        copy(
+                            status = ContactsStatus.FAILED,
+                            errorCode = failure?.stableCode() ?: "UNKNOWN",
+                            errorMessage = t.message ?: t.javaClass.simpleName,
+                        )
+                    }
+                }
         }
     }
 }
@@ -110,6 +121,8 @@ fun MeHomeScreen(nav: WxNav) {
                 onRetry = holder::load,
                 onHeaderClick = { nav.push(WxDestination.MeProfileEdit) },
                 onQrClick = { nav.push(WxDestination.MeMyCode) },
+                errorCode = state.errorCode,
+                errorMessage = state.errorMessage,
             )
             MeGroupGap()
             groups.forEach { group ->

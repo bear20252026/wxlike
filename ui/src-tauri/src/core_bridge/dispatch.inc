@@ -1,3 +1,7 @@
+// 生成的 action 常量/映射（scripts/gen-contract.py 从 contracts/actions/registry.yaml 生成）。
+// 仅 include 常量；本文件既有 match 臂语义不变（臂字面量后续可逐步替换为 ACTION_* 常量）。
+include!("action_ids.inc");
+
 pub fn dispatch<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,

@@ -1,5 +1,6 @@
 import {
   ACTIONS,
+  type ActionId,
   domainError,
   fail,
   newIdempotencyKey,
@@ -1350,7 +1351,8 @@ export function createFixtureCore(options: FixtureOptions = {}): FixtureCore {
         // Derived from the switch's explicit IMPLEMENTED_ACTIONS list (with a
         // DEV assertion that the two stay in sync) — advertising every action
         // id in the contract would promise unimplemented ones.
-        actions: [...IMPLEMENTED_ACTIONS],
+        // fixture 内部清单是宽松 string[]（含 dev 守卫）；进入能力契约边界时收窄。
+        actions: [...IMPLEMENTED_ACTIONS] as ActionId[],
         qr_login: true,
         secrets_os_backed: false,
         sync_range: true,

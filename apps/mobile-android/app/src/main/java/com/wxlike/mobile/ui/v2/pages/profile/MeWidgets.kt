@@ -111,6 +111,8 @@ fun MeProfileHeader(
     onRetry: () -> Unit,
     onHeaderClick: () -> Unit,
     onQrClick: () -> Unit,
+    errorCode: String? = null,
+    errorMessage: String? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -142,12 +144,21 @@ fun MeProfileHeader(
             )
             Spacer(Modifier.height(6.dp))
             when (status) {
-                ContactsStatus.FAILED -> Text(
-                    text = "资料加载失败，点按重试",
-                    style = WxType.idText,
-                    color = WxColor.warmFg,
-                    modifier = Modifier.clickable(onClick = onRetry),
-                )
+                ContactsStatus.FAILED -> Column {
+                    Text(
+                        text = errorMessage?.takeIf { it.isNotBlank() } ?: "资料加载失败，点按重试",
+                        style = WxType.idText,
+                        color = WxColor.warmFg,
+                        modifier = Modifier.clickable(onClick = onRetry),
+                    )
+                    if (!errorCode.isNullOrBlank()) {
+                        Text(
+                            text = "错误码：$errorCode（点按重试）",
+                            style = WxType.caption,
+                            color = WxColor.red,
+                        )
+                    }
+                }
                 ContactsStatus.UNAVAILABLE -> Text(
                     text = "核心连接未就绪，无法读取资料",
                     style = WxType.idText,
