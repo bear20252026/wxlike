@@ -1,0 +1,471 @@
+{
+  "schema": "wxlike-image-vuln-exceptions/v1",
+  "generated_at": "2026-12-14T07:00:00Z",
+  "scanner": "aquasec/trivy:0.70.0 (CI trivy-action@v0.36.0 bundled v0.70.0)",
+  "trivy_db": {
+    "schema_version": 2,
+    "updated_at": "2026-12-14T01:16:37.704744553Z",
+    "downloaded_at": "2026-12-14T06:48:14.588481114Z",
+    "repository": "ghcr.m.daocloud.io/aquasecurity/trivy-db:2"
+  },
+  "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+  "scan_report_sha256": {
+    "repro-trixie.json": "3f1abeee31ef73040bec2306344993c6dc413a5421af89beba87b5f6049be4eb"
+  },
+  "counts": {
+    "critical": 0,
+    "high_total": 56,
+    "high_unfixed": 53,
+    "exception_cves": 13,
+    "exception_package_rows": 53
+  },
+  "note": "本台账是例外登记载体（审计），在门禁补丁落地前不被 summarize_image_scan.py 读取；禁止把它当作永久 allowlist。所有条目 expires_at=2027-01-14，到期失败关闭。",
+  "exceptions": [
+    {
+      "cve": "CVE-2025-69720",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libtinfo6",
+          "installed_version": "6.5+20250216-2"
+        },
+        {
+          "name": "ncurses-base",
+          "installed_version": "6.5+20250216-2"
+        },
+        {
+          "name": "ncurses-bin",
+          "installed_version": "6.5+20250216-2"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "ncurses/libtinfo6 缓冲区溢出，潜在任意代码执行；运行时被 curl/基础工具间接依赖。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-119373",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "installed_version": "3.46.1-7+deb13u2"
+        },
+        {
+          "name": "sqlite3",
+          "installed_version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "sqlite3/libsqlite3 SQL 解析/内存安全缺陷；服务端 sqlite3 CLI 与 libsqlite3-0 存在。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-119374",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "installed_version": "3.46.1-7+deb13u2"
+        },
+        {
+          "name": "sqlite3",
+          "installed_version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "libsqlite3 SQLite 内存安全缺陷。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-119379",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "installed_version": "3.46.1-7+deb13u2"
+        },
+        {
+          "name": "sqlite3",
+          "installed_version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "sqlite3/libsqlite3 SQLite 内存安全缺陷。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-12064",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "curl",
+          "installed_version": "8.14.1-2+deb13u7"
+        },
+        {
+          "name": "libcurl4t64",
+          "installed_version": "8.14.1-2+deb13u7"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "curl/libcurl4t64 协议处理内存问题（Debian fix_deferred）；健康检查与出站 HTTP 依赖 curl。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-16742",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libsystemd0",
+          "installed_version": "257.13-1~deb13u1"
+        },
+        {
+          "name": "libudev1",
+          "installed_version": "257.13-1~deb13u1"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "systemd/libsystemd0/libudev1 systemd-homed 缺少 home-record 签名校验的本地提权（fix_deferred）；容器内不运行 systemd-homed，攻击面受限但库被安装。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-54369",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libacl1",
+          "installed_version": "2.3.2-2+b1"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "libacl1 符号链接穿越导致权限提升；被基础工具链间接依赖。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-76642",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "bsdutils",
+          "installed_version": "1:2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libblkid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "liblastlog2-2",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libmount1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libsmartcols1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libuuid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "login",
+          "installed_version": "1:4.16.0-2+really2.41.5-0+deb13u1"
+        },
+        {
+          "name": "mount",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "util-linux",
+          "installed_version": "2.41.5-0+deb13u1"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "util-linux 系列受限挂载源未固定，本地挂载绕过/提权面；容器以非 root(10001) 运行且不挂载宿主块设备，攻击面受限。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-78408",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "bsdutils",
+          "installed_version": "1:2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libblkid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "liblastlog2-2",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libmount1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libsmartcols1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libuuid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "login",
+          "installed_version": "1:4.16.0-2+really2.41.5-0+deb13u1"
+        },
+        {
+          "name": "mount",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "util-linux",
+          "installed_version": "2.41.5-0+deb13u1"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "util-linux 系列 bind mount 源未固定导致 X-mount.* 选项篡改。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-78409",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "bsdutils",
+          "installed_version": "1:2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libblkid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "liblastlog2-2",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libmount1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libsmartcols1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libuuid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "login",
+          "installed_version": "1:4.16.0-2+really2.41.5-0+deb13u1"
+        },
+        {
+          "name": "mount",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "util-linux",
+          "installed_version": "2.41.5-0+deb13u1"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "util-linux 系列受限 bind mount 未固定源。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-78410",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "bsdutils",
+          "installed_version": "1:2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libblkid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "liblastlog2-2",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libmount1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libsmartcols1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "libuuid1",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "login",
+          "installed_version": "1:4.16.0-2+really2.41.5-0+deb13u1"
+        },
+        {
+          "name": "mount",
+          "installed_version": "2.41.5-0+deb13u1"
+        },
+        {
+          "name": "util-linux",
+          "installed_version": "2.41.5-0+deb13u1"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "util-linux 系列 restricted bind mounts 未 pin source，允许 X-mount.owner/group/mode 篡改。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-8458",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "curl",
+          "installed_version": "8.14.1-2+deb13u7"
+        },
+        {
+          "name": "libcurl4t64",
+          "installed_version": "8.14.1-2+deb13u7"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "curl/libcurl4t64 协议处理缺陷（affected，暂无修复版本）。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    },
+    {
+      "cve": "CVE-2026-9538",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "perl-base",
+          "installed_version": "5.40.1-6+deb13u1"
+        }
+      ],
+      "trivy_status": "fix_deferred",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "repro-trixie.json (aquasec/trivy:0.70.0, 2026-12-14T06:53:54Z)",
+      "impact": "perl-base Archive-Tar 构造超大 entry 头导致拒绝服务（fix_deferred）；perl-base 为 apt 依赖带入，容器内不运行 perl 业务进程。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在扫描时点无 FixedVersion（affected/fix_deferred）；该等包为运行时显式安装(curl/sqlite3/tini/ca-certificates)或其传递依赖，换 distroless 等基础镜像仍需重新带入同名共享库且无包管理器定点修复，当前无可用修复版本。",
+      "registered_at": "2026-12-14",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "待主代理在 ci/jobs 增加过期强制机制（trivy --ignore-policy Rego 或 summarize 读取本台账并仅扣除未过期且版本匹配项）；本分支按纪律不改 ci/jobs/** 与 .github/**。当前 summarize_image_scan.py 无 allowlist，故在机制落地前 HIGH 仍会使 image job 变红。"
+    }
+  ]
+}

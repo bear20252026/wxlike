@@ -33,7 +33,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p wxlike-server --features redis && \
     cp target/release/wxlike-server /usr/local/bin/wxlike-server
 
-FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+# 运行阶段基础镜像：trixie-slim（2026-12-14 服务器 Trivy 取证）。
+# 旧 bookworm-slim@99c0b25c 上 sqlite3 CVE-2025-7458（affected，无 FixedVersion）
+# 与 zlib CVE-2023-45853（will_not_fix）在 bookworm 内无法消除；trixie 下 CRITICAL=0。
+# 完整证据、兼容性评估与 HIGH 例外台账见 docs/security/image-vuln-triage.md。
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ARG GIT_REVISION=unknown
 ARG WXLIKE_VERSION=0.1.0
