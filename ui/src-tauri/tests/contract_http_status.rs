@@ -10,7 +10,9 @@
 //!   2. 凭据失效后 `messaging.conversations.list` 走 `/api/me` 的 401 → `UNAUTHENTICATED`
 //!      且 `retryable=false`（离线复现第三轮 CI 红测，不依赖 win_shell_e2e 真服务端）；
 //!   3. 关系类 `relations.profile`（GET /api/profile/{id}）的 401/429 同样在产生层分型，
-//!      覆盖 relations.inc 从 String 出口迁到 `authed_json` 的回归（第四轮）。
+//!      覆盖 relations.inc 从 String 出口迁到 `authed_json` 的回归（第四轮）；
+//!   4. 第五轮收口 relations.inc 剩余写/读出口：DELETE 空体写 401→UNAUTHENTICATED、
+//!      群公告 GET 429→RATE_LIMITED（call_platform + status_error，保留 404→None）。
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -170,4 +172,53 @@ fn relations_profile_401_and_429_are_typed_not_internal() {
     );
     assert_eq!(v429["error"]["retryable"], json!(true), "429 必须可重试：{v429}");
     assert_ne!(v429["error"]["code"], json!("INTERNAL"), "429 不许落 INTERNAL：{v429}");
+}
+
+#[test]
+fn relations_block_unblock_delete_401_is_unauthenticated_not_internal() {
+    // DELETE 空体写路径（relations.block blocked=false → DELETE /api/blocks/{id}）：
+    // 401 必须在产生层映射 UNAUTHENTICATED / 不可重试，而不是被 String 兜底成 INTERNAL。
+    let base = spawn_status_server(401, "Unauthorized", r#"{"error":"invalid or expired token"}"#);
+    let (_app, handle) = boot(&base);
+    handle.state::<AppState>().set_auth_token("revoked-token");
+
+    let v = call(
+        &handle,
+        "relations.block",
+        json!({"user_id": "u-1", "blocked": false}),
+    );
+
+    assert_eq!(v["ok"], json!(false), "DELETE 401 必须是失败信封：{v}");
+    assert_eq!(
+        v["error"]["code"],
+        json!("UNAUTHENTICATED"),
+        "unblock DELETE 401 必须 UNAUTHENTICATED：{v}"
+    );
+    assert_eq!(v["error"]["retryable"], json!(false), "UNAUTHENTICATED 不可重试：{v}");
+    assert_ne!(v["error"]["code"], json!("INTERNAL"), "DELETE 401 不许落 INTERNAL：{v}");
+}
+
+#[test]
+fn relations_group_announcement_get_429_is_rate_limited_retryable() {
+    // 群公告 GET（relations.group.announcement.get → GET /api/groups/{id}/announcement）：
+    // 429 必须经 status_error 映射 RATE_LIMITED / 可重试，而不是成功或 INTERNAL；
+    // 404→空公告的既有语义由 call_platform 保留（本测试只覆盖 429）。
+    let base = spawn_status_server(429, "Too Many Requests", r#"{"error":"rate limited"}"#);
+    let (_app, handle) = boot(&base);
+    handle.state::<AppState>().set_auth_token("test-token");
+
+    let v = call(
+        &handle,
+        "relations.group.announcement.get",
+        json!({"group_id": "g-1"}),
+    );
+
+    assert_eq!(v["ok"], json!(false), "公告 GET 429 必须是失败信封：{v}");
+    assert_eq!(
+        v["error"]["code"],
+        json!("RATE_LIMITED"),
+        "公告 GET 429 必须 RATE_LIMITED：{v}"
+    );
+    assert_eq!(v["error"]["retryable"], json!(true), "429 必须可重试：{v}");
+    assert_ne!(v["error"]["code"], json!("INTERNAL"), "公告 GET 429 不许落 INTERNAL：{v}");
 }
