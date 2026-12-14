@@ -1,6 +1,6 @@
 {
   "schema": "wxlike.provenance.v1",
-  "updated_at": "2026-12-03",
+  "updated_at": "2026-12-15",
   "note": "三段式登记：upstreams（仓级）→ files（片段级）→ 本地文件 sha256。ported/adapted 必须能在本地复现，且点名出现在 THIRD-PARTY-NOTICES.md。commit 是完整 SHA；每条的永久链接由 `sourceaudit provenance check` 打印。",
   "upstreams": [
     {
@@ -239,9 +239,11 @@
       "commit": "9502a1a15fe63f6342fb1e2d8068346a82f278d8",
       "decision": "adapted",
       "license_spdx": "Apache-2.0",
-      "local_sha256": "128f6a8dd64d1dd9548b2094f3a7a4e682ccd5fd8175ce6af3e99519a49a6e13",
+      "local_sha256": "957604bc7d2c2e2ab6d9cd4dc20e50eaf2eb3beea001a1117c6fab12ec3d0f8e",
       "patchlog": "third_party/reviews/patches/UP-OPENIM-unified.md",
-      "used_by": "SearchService::search_in / Provider::candidates（G02 消息 provider 与 G05 内容 provider 的统一编排入口）"
+      "used_by": "SearchService::search_in / Provider::candidates（G02 消息 provider 与 G05 内容 provider 的统一编排入口）",
+      "updated_at": "2026-12-15",
+      "notes": "adapted 自 UP-OPENIM（openimsdk/open-im-server @ 9502a1a1）pkg/common/storage/database/mgo/msg.go 的时间窗双道过滤与候选/投影分段行为；本文件是本项目自有 Rust 编排实现（SearchService/Provider），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自仓内演进：f79cbe55（2026-12-09，已在 origin/main）仅把 rustdoc intra-doc 链接 [Self::select] 改为 `Self::select` 并对 self.providers.push 做 rustfmt 折行，未改检索语义；按当前文件字节同步 local_sha256。"
     },
     {
       "path": "crates/search/src/trends.rs",
@@ -445,9 +447,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "3fe23e903c36d0dfc7c06dab07f93eff73506ec322acfab8c8d1f5ad6c6757a4",
+      "local_sha256": "18ff13d9e2f11cfd702058a38b67c00d9ae30b7e1182a526a6bb0969d770cf52",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-credential-retry.md",
-      "used_by": "验证码校验顺序与重试语义、成功连坐同凭据其它挑战、过期行清扫"
+      "used_by": "验证码校验顺序与重试语义、成功连坐同凭据其它挑战、过期行清扫",
+      "updated_at": "2026-12-15",
+      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/validate/email/validate.go 的校验顺序与失败计数语义；本文件是本项目自有 Rust 验证码挑战实现（HMAC-SHA256 摘要、条件 UPDATE 消费、两级重试预算），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 f79cbe55（2026-12-09，origin/main）：仅把 rustdoc 链接 [consume_challenge_with] 改为 `consume_challenge_with`（注释文本），未改任何校验/计数逻辑；按当前文件字节同步 local_sha256。"
     },
     {
       "path": "crates/features/identity/src/lib.rs",
@@ -456,10 +460,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "d4163b5771d3446cf5f4d4e0be6d60fb91c4831750325396de07162dd9b2294e",
+      "local_sha256": "93da66fd7b3a6dc64f81f65f7e38fe9473db76ac3bcb7018a4f1fc5a011e18f4",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-schema.md",
       "used_by": "identity_session_token / identity_token_serial / identity_retry 三张表的列形状",
-      "updated_at": "2026-12-01"
+      "updated_at": "2026-12-15",
+      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/store/types/types.go 的凭据/会话/令牌列语义；本文件是本项目自有 identity 域模块（SCHEMA 常量与 migrate 幂等建表），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 59babb44（2026-12-07，origin/main）：新增 pub mod sms_channel、pub mod qr_rate 声明并在 migrate 中接线 qr_rate::migrate(conn)（+3 行），属本项目自有功能演进；按当前文件字节同步 local_sha256 与 updated_at。"
     }
   ]
 }
