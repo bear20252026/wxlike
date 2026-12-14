@@ -16,6 +16,17 @@
 //! 全部落到同一个 group conv，由同一 `(Group, gid)` owner 串行分配 seq；另设 1 个
 //! 只收不发的 watcher 作为 WS/HTTP 权威收件人，避免发送者自身回显造成计数歧义。
 //! 核心不变量（同一 conv 的 seq 连续、无重、无洞、HTTP==WS）不做任何放宽。
+//!
+//! 【CI 死锁教训 / 2026-12】曾把单发送者节流用例改成 `current_thread` 运行时，
+//! 想用「单线程下 send_gate 的 check→record 之间无 `.await` 故计数串行」锁定放行数 19，
+//! 但该用例用 50 路 `spawn_blocking` 阻塞 HTTP 请求打**同一 runtime** 上的 server：
+//! `current_thread` 唯一工作线程被 server axum/hub 任务与测试任务争用，叠加阻塞池洪峰
+//! 与 SQLite/锁调度，会永久 hang（run 49286307783 三平台 test + coverage 卡约 2h）。
+//! 现改为：① 运行时统一 `multi_thread(worker_threads=4)`，不再用 `current_thread`；
+//! ② 节流确定性改由**顺序串行发送**保证（for 循环每次一路 `spawn_blocking` 并 `await`，
+//! check→record 严格串行，放行数确定为 19），并发层由保留的 5×10 用例承担；
+//! ③ 所有测试体包 `tokio::time::timeout`（节流 60s、5×10 并发 120s），卡死必须在
+//! 1~2 分钟内变成一条明确失败，绝不允许再占着 runner 跑 2 小时。
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -277,6 +288,43 @@ async fn launch_concurrent_sends(
         .collect()
 }
 
+/// 顺序串行发送：每次只起一路 `spawn_blocking` 并 `await` 其结果，再发下一路。
+///
+/// 节流用例用它替代 50 路并发：`send_gate` 的 check→record 之间无 `.await`，
+/// 顺序请求下风控计数严格串行，放行数确定（19）；同时避免 `current_thread` +
+/// 50 路阻塞请求与同 runtime 的 server 争用唯一工作线程而死锁。
+async fn launch_sequential_sends(
+    agent: &ureq::Agent,
+    base: &str,
+    gid: &str,
+    sender_tokens: &[String],
+    total: usize,
+) -> Vec<SendOutcome> {
+    let sender_count = sender_tokens.len();
+    let mut outcomes = Vec::with_capacity(total);
+    for idx in 0..total {
+        let agent = agent.clone();
+        let base = base.to_string();
+        let gid = gid.to_string();
+        let sender = idx % sender_count;
+        let token = sender_tokens[sender].clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let (status, body) = call(
+                &agent,
+                "POST",
+                &format!("{base}/api/conv/{gid}/send"),
+                Some(&token),
+                Some(json!({"text": format!("seqconc-{idx}"), "idempotency_key": format!("seq-conc-{idx}")})),
+            );
+            SendOutcome { idx, sender, status, accepted: body["accepted"].as_bool(), body }
+        })
+        .await
+        .expect("顺序发送任务不应 panic");
+        outcomes.push(outcome);
+    }
+    outcomes
+}
+
 /// 断言 50 路发送全部 HTTP 200 且 `accepted:true`；否则打印状态分布与每条失败响应体。
 fn assert_all_accepted(outcomes: &[SendOutcome]) {
     let mut histogram: BTreeMap<(u16, Option<bool>), u32> = BTreeMap::new();
@@ -314,6 +362,16 @@ fn assert_contiguous(mut seqs: Vec<i64>, want: usize, label: &str) -> Vec<i64> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push() {
+    // 5×10 并发层：120s 总超时兜底，任何卡死都变成明确失败而非占 runner 2h。
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner(),
+    )
+    .await
+    .expect("5×10 并发 seq 测试超时（疑似死锁）");
+}
+
+async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner() {
     let stack = start_stack(boot_opts("conc")).await.expect("stack");
     let base = format!("http://{}", stack.http_addr);
     let agent = test_agent();
@@ -365,10 +423,23 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push() {
 ///   连续、无重、无洞；被拒帧绝不落库；
 /// - watcher 的 WS/QUIC 推送集合与 HTTP 历史完全一致。
 ///
-/// 用 `current_thread` 运行时：`send_gate` 内 check→record 之间无 `.await`，
-/// 单线程下风控计数串行，放行数确定为 19，不依赖跨线程调度竞态。
-#[tokio::test(flavor = "current_thread")]
+/// 运行时统一 `multi_thread(worker_threads=4)`（曾用 `current_thread` + 50 路
+/// `spawn_blocking` 打同一 runtime 的 server，导致 CI 三平台 + coverage 死锁 2h，
+/// 见文件顶部教训）。确定性改由**顺序串行发送**保证：`send_gate` check→record
+/// 之间无 `.await`，for 循环每次一路 `spawn_blocking` 并 `await`，计数严格串行，
+/// 放行数确定为 19；并发层由 `concurrent_group_sends_...` 的 5×10 用例承担。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches() {
+    // 60s 总超时兜底：任何死锁/长等待都在 1~2 分钟内变成明确失败。
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        single_sender_burst_is_throttled_with_honest_429_and_history_matches_inner(),
+    )
+    .await
+    .expect("单发送者节流测试超时（疑似死锁）");
+}
+
+async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches_inner() {
     let stack = start_stack(boot_opts("throttle")).await.expect("stack");
     let base = format!("http://{}", stack.http_addr);
     let agent = test_agent();
@@ -386,8 +457,9 @@ async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches() 
     tokio::time::sleep(Duration::from_millis(200)).await;
     drain_ws(&watcher).await;
 
+    // 顺序串行发送（非 50 路并发）：严格串行下 check→record 计数确定，放行 19、其余 429。
     let outcomes =
-        launch_concurrent_sends(&agent, &base, &gid, &[sender_token], SINGLE_SENDER_BURST).await;
+        launch_sequential_sends(&agent, &base, &gid, &[sender_token], SINGLE_SENDER_BURST).await;
 
     // 严格分类：每一路都必须是「接受」或「明确拒绝」之一，杜绝 200+accepted:false
     // 或 5xx 等含糊/静默结果。

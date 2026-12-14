@@ -8,6 +8,8 @@
 //!
 //! 真实起栈（内存/文件库 + 真 HTTP），不 mock 路由层。
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use wxlike_server::{start_stack, StackOptions};
 
@@ -141,6 +143,15 @@ fn audit_count(db_path: &str, actor: &str, action: &str, target: &str) -> i64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn group_rename_owner_success_and_audit() {
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        group_rename_owner_success_and_audit_inner(),
+    )
+    .await
+    .expect("group_rename_owner_success_and_audit 超时（疑似死锁）");
+}
+
+async fn group_rename_owner_success_and_audit_inner() {
     let (opts, db_path) = boot_opts("owner");
     let stack = start_stack(opts).await.expect("stack");
     let base = format!("http://{}", stack.http_addr);
@@ -183,6 +194,15 @@ async fn group_rename_owner_success_and_audit() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn group_rename_member_forbidden() {
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        group_rename_member_forbidden_inner(),
+    )
+    .await
+    .expect("group_rename_member_forbidden 超时（疑似死锁）");
+}
+
+async fn group_rename_member_forbidden_inner() {
     let (opts, db_path) = boot_opts("member");
     let stack = start_stack(opts).await.expect("stack");
     let base = format!("http://{}", stack.http_addr);
@@ -210,6 +230,15 @@ async fn group_rename_member_forbidden() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn group_rename_outsider_and_missing_are_404() {
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        group_rename_outsider_and_missing_are_404_inner(),
+    )
+    .await
+    .expect("group_rename_outsider_and_missing_are_404 超时（疑似死锁）");
+}
+
+async fn group_rename_outsider_and_missing_are_404_inner() {
     let (opts, db_path) = boot_opts("missing");
     let stack = start_stack(opts).await.expect("stack");
     let base = format!("http://{}", stack.http_addr);
@@ -245,6 +274,15 @@ async fn group_rename_outsider_and_missing_are_404() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn group_rename_invalid_name_rejected() {
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        group_rename_invalid_name_rejected_inner(),
+    )
+    .await
+    .expect("group_rename_invalid_name_rejected 超时（疑似死锁）");
+}
+
+async fn group_rename_invalid_name_rejected_inner() {
     let (opts, db_path) = boot_opts("badname");
     let stack = start_stack(opts).await.expect("stack");
     let base = format!("http://{}", stack.http_addr);
