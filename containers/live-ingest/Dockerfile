@@ -24,7 +24,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p wxlike-video --bin wxlike-live-ingest && \
     cp target/release/wxlike-live-ingest /usr/local/bin/wxlike-live-ingest
 
-FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+# 运行阶段基础镜像：trixie-slim（2026-12-14 服务器 Trivy 取证）。
+# 旧 bookworm-slim@99c0b25c 上 sqlite3 CVE-2025-7458（affected，无 FixedVersion）
+# 与 zlib CVE-2023-45853（will_not_fix）在 bookworm 内无法消除；trixie 下 CRITICAL=0。
+# ffmpeg 版本在 trixie 下由构建期记录到 /opt/wxlike/ffmpeg-version.txt（provenance expected_version 为空）。
+# 完整证据、兼容性评估与 HIGH 例外台账见 docs/security/image-vuln-triage.md。
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ARG GIT_REVISION=unknown
 ARG FFMPEG_EXPECTED_VERSION=""
@@ -35,8 +40,12 @@ LABEL org.opencontainers.image.title="wxlike-live-ingest" \
       org.opencontainers.image.revision="${GIT_REVISION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND LGPL-2.1-or-later"
 
+# 运行依赖定向升级：trixie 上 CVE-2026-136270（libc6/libc-bin→deb13u6）与
+# CVE-2026-124851（libzstd1→deb13u1）已有 FixedVersion，只用 --only-upgrade 抬这 3 个包，
+# 其余台账包的版本不动（例外台账按 CVE+包+版本精确匹配，不能顺手 bump）。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg tini \
+    && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin libzstd1 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 wxlike \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin wxlike \
