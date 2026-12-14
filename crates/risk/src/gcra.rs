@@ -119,6 +119,18 @@ impl RiskStore for GcraStore {
         Ok(verdict(raw))
     }
 
+    fn check_and_record(
+        &self,
+        action: Action,
+        key: &str,
+        now_ms: u64,
+        rule: &Rule,
+    ) -> Result<StoreVerdict> {
+        // GCRA Lua mode=1 已在 Redis 端原子完成「裁决 + 条件推进 TAT」，
+        // 直接复用，避免 check 与 record 两次往返之间的竞态。
+        self.record(action, key, now_ms, rule)
+    }
+
     fn clear(&self, action: Action, key: &str) -> Result<()> {
         let mut conn = self.conn.lock().map_err(|_| RiskError::Poisoned)?;
         redis::cmd("DEL")

@@ -103,6 +103,10 @@ jobs:
         # cannot drift.
         os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
+    # 硬上限：绿色基线 test 三平台约 13~20min（ubuntu 790s / windows 1182s /
+    # macos 971s），30min 留足缓存与调度余量；曾因测试 runtime 自死锁卡 ~126min，
+    # 超时必须快速失败，而不是占着 runner 数小时。
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
       - name: toolchain
