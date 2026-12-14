@@ -145,7 +145,7 @@ fn act_messaging_forward<R: tauri::Runtime>(
     if source_conv.is_empty() || msg_ids.is_empty() || targets.is_empty() {
         return Err(BridgeError::Validation("转发参数不合法".into()));
     }
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let mut created = 0usize;
     for target in &targets {
         let to = recipients_of(target, &me);
@@ -277,7 +277,7 @@ fn act_messaging_conversation_ensure<R: tauri::Runtime>(
             .to_string()
     };
     let peer = str_param("user_id");
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let conv_id = wxlike_client::direct_conv_id(&me, &peer);
     let mut conv = conversation_summary(state, &conv_id)?;
     conv["peer_user_id"] = json!(peer);
@@ -421,7 +421,7 @@ fn conversations_list(state: &AppState, params: &Value) -> Result<Value, BridgeE
         .clamp(1, MAX_PAGE_SIZE) as usize;
     let offset = cursor_usize(params);
 
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let mut rows = Vec::new();
     for (conv, max_seq, max_at) in with_local(state, |s| s.conversations())? {
         rows.push(conversation_summary_parts(
@@ -467,7 +467,7 @@ fn conversation_matches_query(conversation: &Value, query: &str) -> bool {
 
 /// 单个会话卡片（含最新一条消息的预览）。
 fn conversation_summary(state: &AppState, conv_id: &str) -> Result<Value, BridgeError> {
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let last = with_local(state, |s| {
         Ok(s.page(conv_id, 0, 1)
             .map(|mut rows| rows.pop())
@@ -607,7 +607,7 @@ fn messages_page(state: &AppState, params: &Value) -> Result<Value, BridgeError>
         .clamp(1, MAX_PAGE_SIZE) as i64;
     let before = cursor_i64(params);
     merge_server_history(state, conv_id, before, limit);
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let page = state.local_history(conv_id, before, limit as usize)?;
     let rows = page["messages"].as_array().cloned().unwrap_or_default();
     let items: Vec<Value> = rows.iter().map(|r| row_to_message(r, &me)).collect();
@@ -681,7 +681,7 @@ fn message_send_once<R: tauri::Runtime>(
     if conv_id.is_empty() || !body.is_object() {
         return Err(BridgeError::Validation("消息参数不合法".into()));
     }
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let accepted = send_body_by_kind(state, conv_id, &me, &body, idempotency_key)?;
     if !accepted {
         // 只落本地 outbox：绝不伪造 `message.created`，也不报 SERVER_ACCEPTED。

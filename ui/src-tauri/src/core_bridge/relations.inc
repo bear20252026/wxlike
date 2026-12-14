@@ -284,7 +284,7 @@ fn act_relations_group_members<R: tauri::Runtime>(
     };
     let group_id = str_param("group_id");
     let info = state.group_info(&group_id)?;
-    let me = state.user_id()?;
+    let me = current_user_id(state)?;
     let mut members = Vec::new();
     for m in info["members"].as_array().cloned().unwrap_or_default() {
         members.push(json!({
