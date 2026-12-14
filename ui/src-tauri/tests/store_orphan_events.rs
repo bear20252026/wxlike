@@ -9,9 +9,9 @@
 //! 3. 硬断言冻结面：`call://` 命名空间零发射、`callrtc/` 模块零原始事件发射、
 //!    且 `call://rtc` 字面量在 `src/` 下不再作为 emit 出现。
 //!
-//! 范围说明（非 allowlist）：`im-in`/`im-down` 是 `app_state/events.rs` 中记载的
-//! 旧双通道 R-15 残留（该文件不在本 PR 允许改动清单内），本守卫只对本次冻结的
-//! `call://` 通话面做硬失败；全仓孤儿清单会在测试输出中打印，供后续 Task 清理。
+//! 范围说明：`call://` 通话面在 0.6.0 冻结（媒体延后、服务端 501）；
+//! Task6 双轨清理已删除旧 `im-in`/`im-down`/`im-outbox` 零订阅旁路事件，
+//! 入站统一走 `core://event`（`forward_inbound`）。本守卫对两类孤儿发射都硬失败。
 
 use std::collections::HashSet;
 use std::fs;
@@ -167,7 +167,7 @@ fn no_orphan_emit_in_frozen_call_namespace() {
         }
     }
 
-    // 全仓孤儿清单仅打印（im-in/im-down 属越界的旧 R-15 通道，见模块注释）。
+    // 全仓孤儿清单打印（im-* 旧通道已由 no_orphan_legacy_im_channel_events 硬断言）。
     let orphan_inventory: Vec<&EmitSite> = all_emits
         .iter()
         .filter(|s| !listeners.contains(&s.event))
@@ -211,5 +211,69 @@ fn no_orphan_emit_in_frozen_call_namespace() {
     assert!(
         !all_emits.iter().any(|s| s.event == "call://rtc"),
         "call://rtc 死事件必须已删除/显式降级，不得重新发射"
+    );
+}
+
+/// Task6 双轨清理守卫：旧 `im-in`/`im-down`/`im-outbox` 旁路事件必须零发射、
+/// 零订阅；入站唯一通道是 `core_bridge::forward_inbound`（`core://event`），
+/// 断流离线状态记账与 outbox 真实刷盘必须保留（不能把状态/发送路径一起删掉）。
+#[test]
+fn no_orphan_legacy_im_channel_events() {
+    let root = repo_root();
+    let src = backend_src();
+
+    let mut rs_files = Vec::new();
+    collect_files(&src, &["rs"], &mut rs_files);
+    let mut frontend_files = Vec::new();
+    collect_files(
+        &root.join("apps/desktop-web/src"),
+        &["ts", "tsx", "js", "jsx", "vue"],
+        &mut frontend_files,
+    );
+
+    let mut listeners = HashSet::new();
+    for f in &rs_files {
+        listeners.extend(extract_listeners(&read_utf8(f)));
+    }
+    for f in &frontend_files {
+        listeners.extend(extract_listeners(&read_utf8(f)));
+    }
+
+    const LEGACY: [&str; 3] = ["im-in", "im-down", "im-outbox"];
+    for f in &rs_files {
+        let content = read_utf8(f);
+        for (line, event) in extract_emits(&content) {
+            assert!(
+                !LEGACY.iter().any(|name| event == *name),
+                "legacy orphan event `{event}` emitted at {}:{line}; route inbound via core://event",
+                f.display()
+            );
+        }
+    }
+    for name in LEGACY {
+        assert!(
+            !listeners.contains(name),
+            "legacy event `{name}` must have zero subscribers after Task6 cleanup"
+        );
+    }
+
+    let events_rs = read_utf8(&src.join("app_state/events.rs"));
+    assert!(
+        events_rs.contains("forward_inbound("),
+        "recv pump must forward inbound envelopes through forward_inbound"
+    );
+    assert!(
+        !events_rs.contains("emit(\"im-in\""),
+        "im-in raw emit must be removed from events.rs"
+    );
+    assert!(
+        events_rs.contains("record_hub_disconnected("),
+        "disconnect state accounting must survive im-down removal"
+    );
+
+    let hub_rs = read_utf8(&src.join("app_state/hub.rs"));
+    assert!(
+        hub_rs.contains("flush_with("),
+        "outbox flush (real send path) must survive im-outbox emit removal"
     );
 }
