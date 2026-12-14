@@ -40,8 +40,12 @@ LABEL org.opencontainers.image.title="wxlike-live-ingest" \
       org.opencontainers.image.revision="${GIT_REVISION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND LGPL-2.1-or-later"
 
+# 运行依赖定向升级：trixie 上 CVE-2026-136270（libc6/libc-bin→deb13u6）与
+# CVE-2026-124851（libzstd1→deb13u1）已有 FixedVersion，只用 --only-upgrade 抬这 3 个包，
+# 其余台账包的版本不动（例外台账按 CVE+包+版本精确匹配，不能顺手 bump）。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg tini \
+    && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin libzstd1 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 wxlike \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin wxlike \

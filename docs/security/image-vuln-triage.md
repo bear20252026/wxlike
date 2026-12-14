@@ -427,3 +427,43 @@ git apply -R docs/patches/p3-s7-image-vuln-if-always/fix.patch
 - `containers/server/Dockerfile`、`containers/admin/Dockerfile`、`containers/live-ingest/Dockerfile`（运行阶段切 trixie digest）。
 
 **新增自动化测试**：无。本任务为取证扫描、文档台账、Dockerfile 基线与补丁；回归证据为服务器 Trivy 复扫命令与上述原始计数/关键行（§10.1），未新增 Rust/单元测试（硬纪律要求生产代码 unwrap/expect 保持 0，本任务未改生产代码）。
+
+## 13. PR #494 配套：Trivy ignore 机制服务器实跑复核（2026-12-14 晚）
+
+> 背景：集成基线在 CI 生成链落地「台账 → `.trivyignore.yaml`」过期强制机制
+> （`ci/jobs/server/image_scan_exceptions.py` + C9 `trivyignores`）。本节为服务器
+> `175.178.227.196` 上 `aquasec/trivy:0.70.0` 对 `wxlike-repro-trixie:scan`
+> （trixie `8aa5a7bf` + 与 `containers/server/Dockerfile` 相同 apt 层）的实跑结论。
+
+### 13.1 机制有效性（已实证，非推演）
+- `.trivyignore.yaml` 的 `purls:` 字段按 **包名 + 版本精确匹配**：把某条 purl 版本改成
+  `9.9.9` 或包名改成不存在值，对应 finding 立即回升（11→14）。
+- `expired_at` 由 Trivy 原生解析：把条目改为 `2020-01-01` 后该条不再豁免、finding 回升，
+  与生成器自身的到期 `::error::` 退出形成双重失败关闭。
+- CLI 标志为 `--ignorefile`（不存在 `--trivyignore`）；CI 侧由 trivy-action 的
+  `trivyignores` 输入映射到该标志。
+
+### 13.2 缺陷：Debian epoch 导致 8 条 purl 失配（生成器已修）
+生成器原用 `InstalledVersion` 原样拼 `pkg:deb/debian/<pkg>@<version>`，对带 epoch 的包
+（`bsdutils`、`login`，版本段含 `1:`）与 Trivy 归一化 PURL（epoch 进入 `?epoch=1` 查询参数）
+不一致，导致 CVE-2026-76642/78408/78409/78410 在这两个包上共 8 行未被豁免。
+**修复**：`purl()` 拼版本前剥掉 `^\\d+:` 前缀（实测剥除后残留 11→3），并补 4 条单测
+（epoch 剥离 / 过期失败关闭 / 有修复版本拒绝豁免 / 台账缺失不放行）。
+
+### 13.3 残余 3 条 fixed HIGH 改为升级镜像（不能豁免）
+ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账按设计不收：
+`CVE-2026-136270` libc-bin/libc6 `2.41-12+deb13u5 → 2.41-12+deb13u6`、
+`CVE-2026-124851` libzstd1 `1.5.7+dfsg-1 → 1.5.7+dfsg-1+deb13u1`。
+处理：三处 Dockerfile 运行阶段在安装段之后追加
+`apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin libzstd1`，
+只抬这 3 个包，其余台账包版本不动（台账按 CVE+包+版本精确匹配，全量 `upgrade` 会让其余条目失配）。
+
+### 13.4 端到端转绿证据（服务器复现）
+构建 `wxlike-repro-trixie-upgraded:scan`（定向升级上述 3 包）：
+- 裸扫 **HIGH=53**（3 条 fixed 消失，53 条 unfixed 版本未变）；
+- 叠加 epoch 修正版 ignore：`remaining={} total=0` → **CRITICAL=0 / HIGH=0**。
+
+### 13.5 证据 sha256（服务器 `/opt/wxlike-build/image-vuln-p3s7/`）
+`ignore-exact.json` `dd421e9a…cbe8`（11 条）、`ignore-epochfix.json` `48a82336…125`（3 条）、
+`upgraded-baseline.json` `060967ed…551`（53 条）、`upgraded-ignored.json` `28fb6595…02c48`（0 条）、
+`ti-expired.json` `0679469a…f923`、`ti-badpurl.json` `364e4bb3…4707`、`ti-badname.json` `8ce8d000…253b`。
