@@ -56,7 +56,14 @@ class GroupLinkStateMachineTest {
         val reason = GroupManagePolicy.unavailableReason(GroupManagePolicy.GroupManageAction.CREATE_GROUP)
         assertEquals("NOT_IMPLEMENTED", reason.code)
         assertEquals("创建群聊", reason.feature)
-        assertTrue(reason.reason.contains("group.create") || reason.reason.contains("FFI"))
+        // 断言强度不降：reason 必须非空、含功能关键词，且指向真实缺口（FFI/延后/通道）。
+        assertTrue(
+            "建群 reason 必须指向真实缺口：${reason.reason}",
+            reason.reason.contains("建群") &&
+                (reason.reason.contains("FFI") ||
+                    reason.reason.contains("延后") ||
+                    reason.reason.contains("通道")),
+        )
     }
 
     @Test
@@ -65,6 +72,13 @@ class GroupLinkStateMachineTest {
         val reason = GroupManagePolicy.unavailableReason(GroupManagePolicy.GroupManageAction.RENAME_GROUP)
         assertEquals("NOT_IMPLEMENTED", reason.code)
         assertEquals("修改群名称", reason.feature)
-        assertTrue(reason.reason.contains("group.rename") || reason.reason.contains("FFI"))
+        // 断言强度不降：reason 必须非空、含功能关键词，且指向真实缺口（FFI/延后/通道）。
+        assertTrue(
+            "群改名 reason 必须指向真实缺口：${reason.reason}",
+            reason.reason.contains("群改名") &&
+                (reason.reason.contains("FFI") ||
+                    reason.reason.contains("延后") ||
+                    reason.reason.contains("通道")),
+        )
     }
 }
