@@ -10,6 +10,17 @@ mod support;
 
 use crate::support::stack;
 
+/// 进程级全局 `WXLIKE_DATA_DIR` 互斥锁（同一测试二进制内多个测试并行跑时必须串行化）。
+///
+/// `std::env::set_var` 改的是整个测试进程的环境变量；`cargo test` 默认在同一测试
+/// 二进制内并行执行多个 `#[tokio::test]`，若两个测试各自把 `WXLIKE_DATA_DIR` 指到
+/// 不同临时目录，`backup.create` 会读到被对方覆盖的值，把 `backup-device.key` 写进
+/// 别人的目录，本测试再按自己的 `dir` 读取就会 NotFound（CI run 49259351048 竞态）。
+/// 凡改动 `WXLIKE_DATA_DIR` 的测试都必须在开头持有本锁直到测试结束；跨 `.await`
+/// 持有是刻意的，与 `shared_handlers.rs`/`core_bridge_e2e.rs`/`win_shell_e2e.rs`
+/// 里的文件级 `SERIAL` 同一模式（`call()` 内部 spawn+join 不获取本锁，不会死锁）。
+static DATA_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn call(app: &tauri::AppHandle<tauri::test::MockRuntime>, action: &str, params: Value) -> Value {
     let handle = app.clone();
     let req = CoreRequest {
@@ -49,6 +60,10 @@ fn decode_b64(raw: &str) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_is_encrypted_and_import_is_account_schema_size_checked() {
+    // 持有到测试结束：本测试会 set 进程级 WXLIKE_DATA_DIR，必须与同文件另一测试互斥。
+    let _data_dir_guard = DATA_DIR_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (http, _quic, _platform) = stack().await;
     let name = format!(
         "backup_{}_{}",
@@ -92,6 +107,13 @@ async fn backup_is_encrypted_and_import_is_account_schema_size_checked() {
 
     let created = call(&handle, "backup.create", json!({}));
     let data = ok_data(&created, "创建备份");
+    let key_path = dir.join("backup-device.key");
+    assert!(
+        key_path.is_file(),
+        "backup.create 后本机备份密钥应落在测试数据目录 {}；当前 WXLIKE_DATA_DIR={:?}",
+        dir.display(),
+        std::env::var("WXLIKE_DATA_DIR")
+    );
     let outer = data["base64"].as_str().unwrap();
     let envelope_bytes = decode_b64(outer);
     let envelope_text = String::from_utf8(envelope_bytes.clone()).unwrap();
@@ -303,6 +325,10 @@ fn build_legacy_v1_db(account_id: &str) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_accepts_legacy_schema_and_rejects_future_version() {
+    // 持有到测试结束：本测试会 set 进程级 WXLIKE_DATA_DIR，必须与同文件另一测试互斥。
+    let _data_dir_guard = DATA_DIR_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (http, _quic, _platform) = stack().await;
     let name = format!(
         "backup_ver_{}_{}",
@@ -337,6 +363,13 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
         .as_str()
         .unwrap()
         .to_string();
+    let key_path = dir.join("backup-device.key");
+    assert!(
+        key_path.is_file(),
+        "backup.create 后本机备份密钥应落在测试数据目录 {}；当前 WXLIKE_DATA_DIR={:?}",
+        dir.display(),
+        std::env::var("WXLIKE_DATA_DIR")
+    );
     let key = read_backup_key(&dir);
     let outer_env: Value =
         serde_json::from_str(&String::from_utf8(decode_b64(&outer)).unwrap()).unwrap();
