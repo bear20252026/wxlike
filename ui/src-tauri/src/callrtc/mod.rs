@@ -96,9 +96,12 @@ impl CallEngine {
     }
 
     /// 发起通话：每个对端一条媒体会话，返回各自的本地 call_id。
+    ///
+    /// 0.6.0 范围冻结：WebRTC 媒体面延后，`app` 不再用于发射 `call://rtc` 死事件
+    /// （前端无订阅方）；保留参数以维持命令层调用签名，媒体面解冻时再恢复事件发射。
     pub fn start(
         &self,
-        app: AppHandle,
+        _app: AppHandle,
         cfg: RelayCfg,
         me: String,
         conv: String,
@@ -136,7 +139,7 @@ impl CallEngine {
         let handle = std::thread::Builder::new()
             .name("wxlike-call".into())
             .spawn(move || {
-                run(app, cfg, host, transport, rx, stop, status, effects);
+                run(cfg, host, transport, rx, stop, status, effects);
             })
             .map_err(|e| format!("启动通话线程失败: {e}"))?;
         *lock_or_recover(&self.join) = Some(handle);

@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// 版本化迁移（user_version 1→2：历史重复行去重 + 部分唯一索引 + 迁移前备份）。
+mod store_migrate;
+
 /// P2 local message library: the client's own SQLite mirror of the
 /// conversations it has seen. "打开即渲染" — the chat list paints from here
 /// before the network answers; the server history only contributes *older*
@@ -12,7 +15,12 @@ use super::*;
 ///
 /// Rows are the same JSON event payloads the webview renders, so the
 /// frontend merges hub-live, local, and server pages with one function.
-/// 本地库结构版本。备份 envelope 与导入都按它拒绝跨版本文件。
+/// 备份 envelope 的结构版本（`backup.create` 写入、`backup.import` 校验）。
+///
+/// 注意它与 SQLite `PRAGMA user_version` 是两个维度：后者是本地库表结构迁移版本，
+/// 目标值在 [`store_migrate::SCHEMA_VERSION`]（0.6.0 为 2：去重 + 部分唯一索引）。
+/// 备份文件格式未变，故 envelope 版本保持 1；导入时整库替换后经 `LocalStore::open`
+/// 自动跑 user_version 迁移，旧备份里的 v1 库也能升到 v2。
 pub(crate) const LOCAL_SCHEMA_VERSION: i64 = 1;
 
 pub struct LocalStore {
@@ -67,7 +75,7 @@ impl LocalStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let conn = rusqlite::Connection::open(path)?;
+        let mut conn = rusqlite::Connection::open(path)?;
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -89,10 +97,9 @@ impl LocalStore {
                 sent_at_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (conv_id, seq, msg_id)
             );
-            -- 同一 (conv_id, msg_id) 的去重查找索引：主键含 seq，无法按 msg_id 高效判重。
-            -- 用非唯一索引：老库若已存在历史重复行，CREATE INDEX 不会失败（去重在 append 内做）。
-            CREATE INDEX IF NOT EXISTS idx_local_messages_conv_msg
-                ON local_messages(conv_id, msg_id);
+            -- (conv_id, msg_id) 的去重索引由版本化迁移在 user_version 1→2 时建立：
+            -- 先确定性去重历史重复行，再建部分唯一索引（WHERE msg_id <> ''）。
+            -- 新建库与老库升级走同一条迁移路径，见 store_migrate.rs。
             -- 会话 TTL 与开关：重启后离线也能继续按期限清理
             CREATE TABLE IF NOT EXISTS secret_ttls (
                 conv_id TEXT PRIMARY KEY,
@@ -133,15 +140,8 @@ impl LocalStore {
             );
             "#,
         )?;
-        let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if current > LOCAL_SCHEMA_VERSION {
-            anyhow::bail!(
-                "本地库结构版本 {current} 高于本程序支持的 {LOCAL_SCHEMA_VERSION}，请升级客户端"
-            );
-        }
-        if current < LOCAL_SCHEMA_VERSION {
-            conn.execute_batch(&format!("PRAGMA user_version = {LOCAL_SCHEMA_VERSION};"))?;
-        }
+        // 版本化迁移：老库升级与新建库同一路径（去重 → 部分唯一索引 → user_version）。
+        store_migrate::run_local_migrations(&mut conn, path)?;
         Ok(Self {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
