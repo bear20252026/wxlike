@@ -20,12 +20,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  createCommerceClient,
   commerceErrorText,
   minorToYuan,
   type CommerceClient,
 } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { getCommerceClient } from "../../service";
 import {
   fetchAllStatement,
   aggregateRows,
@@ -55,7 +54,7 @@ function categoryIcon(category: string, direction: BillDirection): { icon: Lucid
 }
 
 export function BillPage({ client: clientProp, onBack, onOpenStats }: BillPageProps) {
-  const client = useMemo(() => clientProp ?? createCommerceClient(getWinCoreClient()), [clientProp]);
+  const client = useMemo(() => clientProp ?? getCommerceClient(), [clientProp]);
   const [rows, setRows] = useState<BillRow[]>([]);
   const [scope, setScope] = useState<FetchScope | null>(null);
   const [loading, setLoading] = useState(true);

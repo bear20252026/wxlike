@@ -15,7 +15,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   commerceErrorText,
-  createCommerceClient,
   formatMoney,
   isPositiveMinor,
   yuanToMinor,
@@ -24,7 +23,7 @@ import {
   type RedPacketClaim,
   type RedPacketDetail,
 } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { getCommerceClient } from "../../service";
 import { moneyColors, moneyStyles, sanitizeAmountInput } from "./money-theme";
 
 export interface RedPacketFlowPageProps {
@@ -51,7 +50,7 @@ export function RedPacketFlowPage({
   onDone,
 }: RedPacketFlowPageProps) {
   const client = useMemo(
-    () => clientProp ?? createCommerceClient(getWinCoreClient()),
+    () => clientProp ?? getCommerceClient(),
     [clientProp],
   );
   const claimMode = Boolean(packetId);

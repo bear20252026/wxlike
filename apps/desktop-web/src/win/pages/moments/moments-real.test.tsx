@@ -27,7 +27,12 @@ vi.mock("../../service", async (importOriginal) => {
     subscribe: vi.fn(() => () => {}),
     capabilities: vi.fn(async () => ({})),
   };
-  return { ...actual, getWinCoreClient: () => fakeClient };
+  return {
+    ...actual,
+    getWinCoreClient: () => fakeClient,
+    // moments-api 统一经 getWinBridgeApi().callAction；测试接到同一个 fake client。
+    getWinBridgeApi: () => actual.createWinBridgeApi(fakeClient as never),
+  };
 });
 
 import { createAppService, DesktopAppServiceProvider, getWinCoreClient, ServiceError } from "../../service";

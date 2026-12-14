@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { Btn } from "../../ui";
 import { isHost } from "../../platform";
-import { getWinCoreClient } from "../../service";
+import { getWinBridgeApi } from "../../service";
 import { ACTIONS } from "../../../shell/core-contract";
 
 export interface TranslateSheetProps {
@@ -133,7 +133,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
   const [consentGranted, setConsentGranted] = useState<boolean>(false);
 
   // 走 core_dispatch 的 translate.local.* action（单例 client，失败抛 ServiceError）。
-  const core = getWinCoreClient();
+  const core = getWinBridgeApi();
 
   // 每次打开：重置状态并探测 consent；已授权则自动发起翻译。
   useEffect(() => {
@@ -151,7 +151,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
     }
     let alive = true;
     core
-      .call<{ granted: boolean; expiresAtMs: number }>(ACTIONS.translateLocalConsentStatus)
+      .callAction<{ granted: boolean; expiresAtMs: number }>(ACTIONS.translateLocalConsentStatus)
       .then((status) => {
         if (!alive) return;
         setConsentGranted(Boolean(status.granted));
@@ -183,7 +183,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
     setErrorCode("");
     setErrorMessage("");
     try {
-      const res = await core.call<TranslateResultDto>(ACTIONS.translateLocalText, {
+      const res = await core.callAction<TranslateResultDto>(ACTIONS.translateLocalText, {
         text,
         source: source ?? null,
         target: targetLang,
@@ -211,7 +211,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
 
   const agreeAndTranslate = useCallback(async () => {
     try {
-      await core.call(ACTIONS.translateLocalConsentGrant, { ttlMs: 10 * 60 * 1000 });
+      await core.callAction(ACTIONS.translateLocalConsentGrant, { ttlMs: 10 * 60 * 1000 });
       setConsentGranted(true);
       await runTranslate();
     } catch (e) {
@@ -224,7 +224,7 @@ export function TranslateSheet({ open, text, source, target = "zh-CN", onClose }
 
   const cancelTranslate = useCallback(async () => {
     try {
-      await core.call(ACTIONS.translateLocalCancel);
+      await core.callAction(ACTIONS.translateLocalCancel);
     } catch {
       /* 取消信号尽力而为；进行中的请求由 Rust 超时兜底 */
     }

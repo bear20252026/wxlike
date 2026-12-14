@@ -11,7 +11,7 @@
 import { useEffect, useState } from "react";
 import { Btn, SectionTitle, SettingRow } from "../../ui";
 import { isHost } from "../../platform";
-import { getWinCoreClient } from "../../service";
+import { getWinBridgeApi } from "../../service";
 import { ACTIONS } from "../../../shell/core-contract";
 import { MiniSelect } from "./settings-shared";
 
@@ -43,13 +43,13 @@ export function TranslateDirectSettings() {
   const [note, setNote] = useState<string | null>(null);
 
   // 走 core_dispatch 的 translate.local.* action（单例 client，失败抛 ServiceError）。
-  const core = getWinCoreClient();
+  const core = getWinBridgeApi();
 
   useEffect(() => {
     if (!isHost) return;
     let alive = true;
     core
-      .call<string>(ACTIONS.translateLocalModeGet)
+      .callAction<string>(ACTIONS.translateLocalModeGet)
       .then((m) => {
         if (alive && (m === "local_direct" || m === "server_proxy" || m === "off")) setMode(m);
       })
@@ -57,7 +57,7 @@ export function TranslateDirectSettings() {
         /* 桥未挂载/旧宿主时保持默认展示，不报错刷屏 */
       });
     core
-      .call<ConsentStatusDto>(ACTIONS.translateLocalConsentStatus)
+      .callAction<ConsentStatusDto>(ACTIONS.translateLocalConsentStatus)
       .then((s) => {
         if (alive) setConsent(s);
       })
@@ -68,7 +68,7 @@ export function TranslateDirectSettings() {
   }, [core]);
 
   const refreshConsent = async () => {
-    const s = await core.call<ConsentStatusDto>(ACTIONS.translateLocalConsentStatus);
+    const s = await core.callAction<ConsentStatusDto>(ACTIONS.translateLocalConsentStatus);
     setConsent(s);
   };
 
@@ -77,7 +77,7 @@ export function TranslateDirectSettings() {
     setBusy(true);
     setNote(null);
     try {
-      await core.call(ACTIONS.translateLocalModeSet, { mode: next });
+      await core.callAction(ACTIONS.translateLocalModeSet, { mode: next });
       setMode(next as DirectMode);
       setNote("翻译模式已切换，新请求立即生效。");
     } catch (e) {
@@ -92,7 +92,7 @@ export function TranslateDirectSettings() {
     setBusy(true);
     setNote(null);
     try {
-      await core.call(ACTIONS.translateLocalConsentGrant, { ttlMs: 10 * 60 * 1000 });
+      await core.callAction(ACTIONS.translateLocalConsentGrant, { ttlMs: 10 * 60 * 1000 });
       await refreshConsent();
       setNote("已授予本地翻译授权（10 分钟有效，仅存于本机内存）。");
     } catch (e) {
@@ -107,7 +107,7 @@ export function TranslateDirectSettings() {
     setBusy(true);
     setNote(null);
     try {
-      await core.call(ACTIONS.translateLocalConsentRevoke);
+      await core.callAction(ACTIONS.translateLocalConsentRevoke);
       await refreshConsent();
       setNote("已撤回本地翻译授权。");
     } catch (e) {

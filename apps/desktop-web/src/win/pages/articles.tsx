@@ -1,9 +1,26 @@
+import { useEffect, useState } from "react";
 import { Icon } from "../icons";
 import { Avatar, IconButton, Row, Search, useToast } from "../ui";
 import { isDemoMode } from "../demo";
-import { ARTICLE_LIST_ROWS, ARTICLE_SOURCES, ARTICLES } from "./discover/fixtures";
-import { NotImplemented } from "./discover/secondary-ui";
+import { NotImplemented, SecondaryLoading } from "./discover/secondary-ui";
 import "./discover/discover.css";
+
+/* 演示种子数据仅在显式 demo 模式下动态加载（独立 chunk，不进生产静态依赖图）。 */
+type DemoFixtures = typeof import("../demo/discover-fixtures");
+
+function useDemoFixtures(): DemoFixtures | null {
+  const [fx, setFx] = useState<DemoFixtures | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void import("../demo/discover-fixtures").then((m) => {
+      if (alive) setFx(m);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return fx;
+}
 
 /**
  * 内容号（原公众号）页组：
@@ -34,6 +51,16 @@ function ArticlesListColumnReal() {
 
 function ArticlesListColumnDemo() {
   const toast = useToast();
+  const fx = useDemoFixtures();
+  if (!fx) {
+    return (
+      <section className="wx-list" aria-label="内容号列表">
+        <div className="wx-list__body">
+          <SecondaryLoading text="演示数据加载中…" />
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="wx-list" aria-label="内容号列表">
       <div className="wx-list__head wx-ar-list-head">
@@ -41,7 +68,7 @@ function ArticlesListColumnDemo() {
         <IconButton icon="plus" label="添加" lg onClick={() => toast("演示态：新建内容号会话")} />
       </div>
       <div className="wx-list__body">
-        {ARTICLE_LIST_ROWS.map((r) => (
+        {fx.ARTICLE_LIST_ROWS.map((r) => (
           <Row
             key={r.id}
             brand={r.selected}
@@ -59,13 +86,13 @@ function ArticlesListColumnDemo() {
   );
 }
 
-function SourceRow() {
+function SourceRow({ sources }: { sources: DemoFixtures["ARTICLE_SOURCES"] }) {
   const toast = useToast();
   return (
     <div className="wx-ar-sources">
       <div className="wx-ar-sources__label">常看的号</div>
       <div className="wx-ar-sources__row">
-        {ARTICLE_SOURCES.map((s) => (
+        {sources.map((s) => (
           <button
             key={s.name}
             type="button"
@@ -84,7 +111,7 @@ function SourceRow() {
   );
 }
 
-function ArticleCard({ a }: { a: (typeof ARTICLES)[number] }) {
+function ArticleCard({ a }: { a: DemoFixtures["ARTICLES"][number] }) {
   const toast = useToast();
   return (
     <article className="wx-ar-card">
@@ -151,6 +178,16 @@ function ArticlesContentReal() {
 
 function ArticlesContentDemo() {
   const toast = useToast();
+  const fx = useDemoFixtures();
+  if (!fx) {
+    return (
+      <div className="wx-content wx-ar-content">
+        <div className="wx-ar-scroll">
+          <SecondaryLoading text="演示数据加载中…" />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="wx-content wx-ar-content">
       <div className="wx-header">
@@ -163,8 +200,8 @@ function ArticlesContentDemo() {
         </div>
       </div>
       <div className="wx-ar-scroll">
-        <SourceRow />
-        {ARTICLES.map((a) => (
+        <SourceRow sources={fx.ARTICLE_SOURCES} />
+        {fx.ARTICLES.map((a) => (
           <ArticleCard key={a.id} a={a} />
         ))}
       </div>

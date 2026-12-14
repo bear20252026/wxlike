@@ -30,13 +30,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  createCommerceClient,
   commerceErrorText,
   formatMoney,
   type CommerceClient,
   type WalletBalance,
 } from "../../service/commerce";
-import { getWinCoreClient } from "../../service/singleton";
+import { getCommerceClient } from "../../service";
 import { moneyColors, moneyRadius, moneyStyles } from "./money-theme";
 
 export interface ServicePageProps {
@@ -100,7 +99,7 @@ const GROUPS: ServiceGroup[] = [
 ];
 
 export function ServicePage({ client: clientProp, onBack, onOpenWallet, onOpenTransfer, onOpenRedPacket }: ServicePageProps) {
-  const client = useMemo(() => clientProp ?? createCommerceClient(getWinCoreClient()), [clientProp]);
+  const client = useMemo(() => clientProp ?? getCommerceClient(), [clientProp]);
   const [balance, setBalance] = useState<WalletBalance | null>(null);
   const [balanceError, setBalanceError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);

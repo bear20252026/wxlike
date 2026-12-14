@@ -3,12 +3,12 @@ import { Icon } from "../../icons";
 import { Modal, Switch, useToast } from "../../ui";
 import { isDemoMode } from "../../demo";
 import {
-  getWinCoreClient,
+  getWinBridgeApi,
   useConversation,
   useDesktopAppService,
   type Conversation,
 } from "../../service";
-import { createWinBridgeApi, type WinGroupSettings } from "../../service/app-service";
+import { type WinGroupSettings } from "../../service/app-service";
 import { serviceErrorCode } from "../../shell/conversation-actions";
 
 const NAV = [
@@ -94,7 +94,7 @@ export function GroupSettingsModal({
     let cancelled = false;
     setSettingsLoading(true);
     setSettingsError(null);
-    createWinBridgeApi(getWinCoreClient())
+    getWinBridgeApi()
       .groupSettingsGet(chatId)
       .then((s) => {
         if (cancelled) return;
@@ -147,7 +147,7 @@ export function GroupSettingsModal({
     else setAllMuted(value);
     setSettingBusy(true);
     try {
-      await createWinBridgeApi(getWinCoreClient()).groupSettingsSet(chatId, { [key]: value });
+      await getWinBridgeApi().groupSettingsSet(chatId, { [key]: value });
       toast("群设置已保存");
     } catch (e) {
       // 失败回滚开关到旧值，不假装生效。
@@ -170,7 +170,7 @@ export function GroupSettingsModal({
     setVisibilityBusy(true);
     setVisibilityError(null);
     try {
-      await createWinBridgeApi(getWinCoreClient()).groupSettingsSet(chatId, { visibility: next });
+      await getWinBridgeApi().groupSettingsSet(chatId, { visibility: next });
       toast("群可见性已保存");
     } catch (e) {
       setVisibility(prev);
@@ -191,7 +191,7 @@ export function GroupSettingsModal({
     setAnnouncementBusy(true);
     setAnnouncementError(null);
     try {
-      await createWinBridgeApi(getWinCoreClient()).groupAnnouncementSet(chatId, text);
+      await getWinBridgeApi().groupAnnouncementSet(chatId, text);
       toast("群公告已保存");
     } catch (e) {
       setAnnouncementError(e instanceof Error ? e.message : String(e));
@@ -206,7 +206,7 @@ export function GroupSettingsModal({
     setRemarkBusy(true);
     setRemarkError(null);
     try {
-      await createWinBridgeApi(getWinCoreClient()).groupRemarkSet(chatId, remarkText.trim());
+      await getWinBridgeApi().groupRemarkSet(chatId, remarkText.trim());
       toast("我的群备注已保存");
     } catch (e) {
       setRemarkError(e instanceof Error ? e.message : String(e));
@@ -227,7 +227,7 @@ export function GroupSettingsModal({
     setAddMemberError(null);
     setAddMemberOk(null);
     try {
-      const res = await createWinBridgeApi(getWinCoreClient()).groupMemberAdd(chatId, [uid]);
+      const res = await getWinBridgeApi().groupMemberAdd(chatId, [uid]);
       setAddMemberOk(`已添加 ${res.added} 名成员`);
       setAddMemberId("");
     } catch (e) {

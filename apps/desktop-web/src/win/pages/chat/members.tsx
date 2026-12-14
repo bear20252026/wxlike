@@ -1,110 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Icon } from "../../icons";
 import { Avatar, Search, useToast } from "../../ui";
-import { GROUP_INFO, GROUP_MEMBERS } from "../../data";
 import { isDemoMode } from "../../demo";
-import { useConversation, useAuth, getWinCoreClient } from "../../service";
-import { createWinBridgeApi } from "../../service/app-service";
+import { useConversation, useAuth, getWinBridgeApi } from "../../service";
 import { useChatConvId } from "./use-chat-route";
-import { describeError } from "./media-api";
+import { AsyncView } from "../../components/AsyncView";
 
-/* ========================================================================== */
-/* 演示态：保留 Wave 1 基线 DOM/class（reference 17 右侧成员栏）。            */
-/* ========================================================================== */
-
-function DemoMembersPanel({ onClose }: { onClose?: () => void }) {
-  const toast = useToast();
-  return (
-    <aside className="wx-rightpanel" data-drawer="true" aria-label="群成员">
-      <div className="wx-c2-members-head">
-        <Search placeholder="搜索群成员" />
-        <button
-          type="button"
-          className="wx-iconbtn wx-c2-drawer-close"
-          aria-label="关闭成员栏"
-          title="关闭成员栏"
-          onClick={onClose}
-        >
-          <Icon name="close" size={16} />
-        </button>
-      </div>
-
-      <div className="wx-c2-members">
-        {GROUP_MEMBERS.map((name, i) => (
-          <button
-            key={`${name}-${i}`}
-            type="button"
-            className="wx-c2-member"
-            onClick={() => toast(`查看成员 ${name}（演示态）`)}
-          >
-            <Avatar name={name} size={40} radius={4} />
-            <span className="wx-c2-member__name">{name}</span>
-          </button>
-        ))}
-        <button
-          type="button"
-          className="wx-c2-member wx-c2-member--add"
-          onClick={() => toast("添加成员（演示态）")}
-        >
-          <span className="wx-c2-member__addbox">
-            <Icon name="plus" size={20} />
-          </span>
-          <span className="wx-c2-member__name">添加</span>
-        </button>
-      </div>
-
-      <button type="button" className="wx-c2-more" onClick={() => toast("查看更多成员（演示态）")}>
-        查看更多
-        <Icon name="chevronDown" size={13} />
-      </button>
-
-      <div className="wx-c2-info">
-        <div className="wx-c2-infoblock">
-          <div className="wx-c2-infolabel">群聊名称</div>
-          <div className="wx-c2-infovalue wx-c2-infovalue--single">{GROUP_INFO.name}</div>
-        </div>
-
-        <div className="wx-c2-infoblock">
-          <div className="wx-c2-infolabel">群公告</div>
-          <button
-            type="button"
-            className="wx-c2-info-row"
-            onClick={() => toast("群公告（演示态）")}
-          >
-            <Icon name="mute" size={15} style={{ color: "var(--wx-warning)" }} />
-            <span className="wx-c2-info-row__text">
-              <span className="wx-c2-info-row__link">{GROUP_INFO.announcement}</span>
-              <span className="wx-c2-info-row__sub">欢迎加入本群交流！</span>
-            </span>
-            <Icon name="chevronRight" size={14} />
-          </button>
-        </div>
-
-        <div className="wx-c2-infoblock">
-          <div className="wx-c2-infolabel">备注</div>
-          <div className="wx-c2-infovalue wx-c2-infovalue--muted">{GROUP_INFO.remark}</div>
-        </div>
-
-        <div className="wx-c2-infoblock">
-          <div className="wx-c2-infolabel">我在本群的昵称</div>
-          <div className="wx-c2-infovalue">{GROUP_INFO.myNick}</div>
-        </div>
-
-        <button
-          type="button"
-          className="wx-c2-infoblock wx-c2-info-row"
-          onClick={() => toast("群二维码（演示态）")}
-        >
-          <span className="wx-c2-infolabel" style={{ margin: 0, flex: 1 }}>
-            群二维码
-          </span>
-          <Icon name="qr" size={16} />
-          <Icon name="chevronRight" size={14} />
-        </button>
-      </div>
-    </aside>
-  );
-}
+/* 演示态成员面板仅在显式 demo 模式下动态加载（独立 chunk，不进生产静态依赖图）。 */
+const DemoMembersPanel = lazy(() =>
+  import("../../demo/members-demo").then((m) => ({ default: m.DemoMembersPanel })),
+);
 
 /* ========================================================================== */
 /* 真实态：relations.group.members（dispatch.inc 288 行）。                    */
@@ -140,7 +45,7 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
   const toast = useToast();
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [data, setData] = useState<GroupMembersReply | null>(null);
   // 添加成员内联编辑器：与 group-settings.tsx 同一套 state/文案口径。
   const [addOpen, setAddOpen] = useState(false);
@@ -172,13 +77,14 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
     setLoading(true);
     setError(null);
     try {
-      const client = getWinCoreClient();
-      const res = await client.call<GroupMembersReply>("relations.group.members", {
+      const client = getWinBridgeApi();
+      const res = await client.callAction<GroupMembersReply>("relations.group.members", {
         group_id: convId,
       });
       setData(res);
     } catch (e) {
-      setError(describeError(e));
+      // 原样保留 ServiceError/Error，交给 AsyncView 展示真实错误码与可读文案，不吞错。
+      setError(e);
     } finally {
       setLoading(false);
     }
@@ -201,7 +107,7 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
     setAddMemberError(null);
     setAddMemberOk(null);
     try {
-      const res = await createWinBridgeApi(getWinCoreClient()).groupMemberAdd(convId, [uid]);
+      const res = await getWinBridgeApi().groupMemberAdd(convId, [uid]);
       setAddMemberOk(`已添加 ${res.added} 名成员`);
       setAddMemberId("");
       await load();
@@ -236,7 +142,7 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
       d ? { ...d, members: (d.members ?? []).filter((m) => m.user_id !== target.user_id) } : d,
     );
     try {
-      await createWinBridgeApi(getWinCoreClient()).groupMemberRemove(convId, target.user_id);
+      await getWinBridgeApi().groupMemberRemove(convId, target.user_id);
       setRemoveTarget(null);
       await load();
     } catch (e) {
@@ -275,23 +181,14 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
         </button>
       </div>
 
-      {loading && (
-        <div className="wx-c2-members-state" aria-label="群成员加载中">
-          <span className="wx-c2-skeleton__line" />
-          <span className="wx-c2-skeleton__line" />
-        </div>
-      )}
-
-      {!loading && error && (
-        <div className="wx-c2-inline-error wx-c2-inline-error--block" role="alert">
-          <span>群成员加载失败：{error}</span>
-          <button type="button" className="wx-c2-inline-error__retry" onClick={() => void load()}>
-            重试
-          </button>
-        </div>
-      )}
-
-      {!loading && !error && (
+      <AsyncView
+        state={loading ? "loading" : error ? "error-retryable" : "ready"}
+        error={error}
+        errorTitle="群成员加载失败"
+        loadingText="群成员加载中…"
+        onRetry={() => void load()}
+        testId="members-async"
+      >
         <>
           <div className="wx-c2-members">
             {filtered.map((m) => (
@@ -510,7 +407,7 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
             </button>
           </div>
         </>
-      )}
+      </AsyncView>
     </aside>
   );
 }
@@ -519,7 +416,20 @@ function RealMembersPanel({ onClose }: { onClose?: () => void }) {
  *  Wide: 260px inline column. <=1079px: win.css turns .wx-rightpanel into a drawer. */
 export function MembersPanel({ onClose }: { onClose?: () => void }) {
   if (isDemoMode()) {
-    return <DemoMembersPanel onClose={onClose} />;
+    return (
+      <Suspense
+        fallback={
+          <aside className="wx-rightpanel" data-drawer="true" aria-label="群成员">
+            <div className="wx-c2-members-state" aria-label="群成员加载中">
+              <span className="wx-c2-skeleton__line" />
+              <span className="wx-c2-skeleton__line" />
+            </div>
+          </aside>
+        }
+      >
+        <DemoMembersPanel onClose={onClose} />
+      </Suspense>
+    );
   }
   return <RealMembersPanel onClose={onClose} />;
 }
