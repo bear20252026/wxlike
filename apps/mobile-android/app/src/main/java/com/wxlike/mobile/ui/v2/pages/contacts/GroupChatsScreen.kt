@@ -33,6 +33,8 @@ data class GroupChatsUiState(
     val groups: List<ContactGroupConversation> = emptyList(),
     val query: String = "",
     val searchVisible: Boolean = false,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
 )
 
 class GroupChatsStateHolder(
@@ -42,13 +44,22 @@ class GroupChatsStateHolder(
 
     fun load() {
         val repository = repo ?: run { update { copy(status = ContactsStatus.UNAVAILABLE) }; return }
-        update { copy(status = ContactsStatus.LOADING) }
+        update { copy(status = ContactsStatus.LOADING, errorCode = null, errorMessage = null) }
         scope.launch {
             runCatching { repository.contactGroupConversations() }
                 .onSuccess { rows ->
                     update { copy(status = ContactsStatus.READY, groups = filterGroupConversations(rows)) }
                 }
-                .onFailure { update { copy(status = ContactsStatus.FAILED) } }
+                .onFailure { t ->
+                    val failure = t as? com.wxlike.mobile.core.CoreFailure
+                    update {
+                        copy(
+                            status = ContactsStatus.FAILED,
+                            errorCode = failure?.stableCode() ?: "UNKNOWN",
+                            errorMessage = t.message ?: t.javaClass.simpleName,
+                        )
+                    }
+                }
         }
     }
 
@@ -86,6 +97,8 @@ fun GroupChatsScreen(nav: WxNav) {
             onRetry = holder::load,
             unavailableTitle = "核心未就绪",
             unavailableReason = "群聊列表需要核心连接（CoreRepository.contactGroupConversations → conversations()）。",
+            errorCode = state.errorCode,
+            errorMessage = state.errorMessage,
         ) {
             if (filtered.isEmpty()) {
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {

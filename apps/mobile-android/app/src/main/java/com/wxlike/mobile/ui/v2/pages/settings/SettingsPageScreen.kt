@@ -92,13 +92,16 @@ fun SettingsPage(nav: WxNav) {
     }
 
     fun doLogout() {
-        val r = session ?: run {
-            holder.mutate { copy(logoutError = "核心未就绪，无法登出") }
+        // 0.6.0 Task 5：退出登录必须同时清 Keystore 密文、内存副本、CoreHandle token
+        // 与类型化核心凭据（container.logoutSession 统一收口），不能只清其中一层。
+        val container = (context.applicationContext as? WxlikeApp)?.container
+        if (container == null) {
+            holder.mutate { copy(logoutError = "核心容器未就绪，无法登出") }
             return
         }
         scope.launch {
             holder.mutate { copy(loggingOut = true, logoutError = null) }
-            runCatching { r.logout() }
+            runCatching { container.logoutSession() }
                 .onSuccess { nav.reset(WxPage.LOGIN) }
                 .onFailure { holder.mutate { copy(logoutError = it.message ?: it.toString()) } }
             holder.mutate { copy(loggingOut = false) }

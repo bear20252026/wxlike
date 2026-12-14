@@ -41,7 +41,9 @@ object CoreActions {
  * `CoreFailure.NotImplemented`。这里保留清单的目的是：
  *  1. 记录"若未来要让这些能力也走 CoreHandle 通用 JSON 通道"需要在 `crates/ffi`
  *     （或 client-core Session 路由）补什么；本轮约束不改 `crates`，只在此点名。
- *  2. 明确 CoreHandle 与 WxlikeClient 是两个独立对象、两套存储，不要假设前者能吃 token。
+ *  2. 明确 CoreHandle 与 WxlikeClient 是两个独立对象、两套存储；CoreHandle 经
+ *     set_token/clear_token 接收壳侧恢复的 token（0.6.0 Task 5 已接通），但登录/凭据
+ *     生命周期仍以 WxlikeClient 类型化层为准。
  *
  * 真正在 WxlikeClient 层也缺失的能力，会在 README「未验证/缺口」单独列出，不在这里冒充已覆盖。
  */
@@ -54,9 +56,16 @@ object CoreCapabilities {
     const val MISSING_QR_LOGIN =
         "CoreHandle.qrLoginCreate/Bind/Scan/Approve/Reject/Poll/Exchange（或路由 qr.login.*）"
 
-    /** 登录态/token 注入：open(config) 目前只读 base_url/data_dir，没有 set_token，也无会话恢复。 */
+    /**
+     * 登录态/token 注入（0.6.0 Task 5 已接通，非缺失项）：
+     * CoreHandle.set_token/clear_token 已在 crates/ffi/src/core_handle.rs 导出（#[uniffi::export] impl CoreHandle）。
+     * 真实注入点 = [com.wxlike.mobile.core.CoreGateway.setToken]（core/CoreGateway.kt），
+     * 由 com.wxlike.mobile.core.session.SessionRestoreCoordinator 在冷启动从 AndroidKeyStore
+     * 解密会话后调用；退出登录走 CoreGateway.clearToken。注意 open_with_secrets 仍只读
+     * base_url/data_dir 与 cache-key，**不读登录 token**，token 必须在 open 成功后单独注入。
+     */
     const val MISSING_TOKEN_INJECTION =
-        "CoreHandle.setToken / 登录后 token 写入与重启恢复（NativeCore 已有 set_token，但未导出）"
+        "RESOLVED 0.6.0 Task 5：CoreHandle.set_token/clear_token 已导出；注入点 CoreGateway.setToken ← SessionRestoreCoordinator（AndroidKeyStore AES-GCM 加密会话恢复）"
 
     /** 持久 outbox 查询/重试/删除：CoreHandle 仅有 pending():UInt（FFI 工作队列长度）。 */
     const val MISSING_OUTBOX_QUERY =
