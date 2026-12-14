@@ -1,0 +1,86 @@
+{
+  "suite": "smoke-0.6.0",
+  "base_url": "http://127.0.0.1:59653",
+  "finished_at": "2026-12-14T13:28:16Z",
+  "ok": true,
+  "cases": [
+    {
+      "name": "01 health",
+      "status": "pass",
+      "detail": "version=0.1.0",
+      "duration_ms": 0
+    },
+    {
+      "name": "02 register + empty conversations",
+      "status": "pass",
+      "detail": "alice=2c44b2b7f69617c8 bob=f7e8d30646098447; conversations=0",
+      "duration_ms": 958
+    },
+    {
+      "name": "03 login second device",
+      "status": "pass",
+      "detail": "second-device login token works on /api/me",
+      "duration_ms": 463
+    },
+    {
+      "name": "04 friend request/accept",
+      "status": "pass",
+      "detail": "friends=1 conv=d-2c44b2b7f69617c8~f7e8d30646098447",
+      "duration_ms": 141
+    },
+    {
+      "name": "05 send text + idempotent replay",
+      "status": "pass",
+      "detail": "msg_id=bebb855bb4ab08cbd6f8e6e54e47a5bb replay identical, exactly 1 stored row",
+      "duration_ms": 89
+    },
+    {
+      "name": "06 history seq contiguous/unique",
+      "status": "pass",
+      "detail": "6 messages, seq 1..6 contiguous, msg_id unique",
+      "duration_ms": 270
+    },
+    {
+      "name": "07 conversations list shows direct conv",
+      "status": "pass",
+      "detail": "conv listed, last_seq=6, preview='seq-batch-4'",
+      "duration_ms": 11
+    },
+    {
+      "name": "08 WS realtime push same msg",
+      "status": "pass",
+      "detail": "WS HelloAck uid=f7e8d30646098447; pushed msg_id=e78bd71539ff6135c27c0ef0a79605ad over real socket",
+      "duration_ms": 104
+    },
+    {
+      "name": "09 WS reconnect parked + history consistent",
+      "status": "pass",
+      "detail": "reconnected WS flushed 2 parked frames; bob history 9 rows matches local 9 sent ids",
+      "duration_ms": 1169
+    },
+    {
+      "name": "10 rate-limit behavior probe (baseline)",
+      "status": "pass",
+      "detail": "[BASELINE-CHARACTERIZATION] 25 sends -> 200x25, stored=19, accepted-but-not-stored=6; baseline may silently drop throttled frames. \u5f85 Task3 #495 \u5408\u5165\u540e\u6536\u7d27\uff1a\u88ab\u98ce\u63a7\u62d2\u7edd\u5fc5\u987b\u663e\u5f0f 429 code=send_rate_limited + retry_after_ms + Retry-After \u5934\uff0c\u4e0d\u5f97\u518d\u51fa\u73b0 HTTP 200 accepted:true \u4f46\u6d88\u606f\u672a\u843d\u5e93\u7684\u5047\u6210\u529f\u3002",
+      "duration_ms": 3522
+    },
+    {
+      "name": "11 logout invalidates token",
+      "status": "pass",
+      "detail": "logout -> 204; conversations/me -> 401; body.code=None. \u5f85 Task1 #497 \u5408\u5165\u540e\u6536\u7d27\uff1a401 \u54cd\u5e94\u4f53\u5fc5\u987b\u5e26\u786e\u5b9a\u6027 code=UNAUTHENTICATED\u3002",
+      "duration_ms": 454
+    }
+  ],
+  "extra": {
+    "started_server": {
+      "tmp_dir": "/home/user/.cache/p3t6-tmp/wxlike-smoke-060-dnwin988",
+      "server_log": "/home/user/.cache/p3t6-tmp/wxlike-smoke-060-dnwin988/server.log",
+      "http_port": 59653
+    },
+    "pending": {
+      "task3_rate_limit_429": "\u5f85 Task3 #495 \u5408\u5165\u540e\u6536\u7d27\uff1a\u88ab\u98ce\u63a7\u62d2\u7edd\u5fc5\u987b\u663e\u5f0f 429 code=send_rate_limited + retry_after_ms + Retry-After \u5934\uff0c\u4e0d\u5f97\u518d\u51fa\u73b0 HTTP 200 accepted:true \u4f46\u6d88\u606f\u672a\u843d\u5e93\u7684\u5047\u6210\u529f\u3002",
+      "task1_unauthenticated_code": "\u5f85 Task1 #497 \u5408\u5165\u540e\u6536\u7d27\uff1a401 \u54cd\u5e94\u4f53\u5fc5\u987b\u5e26\u786e\u5b9a\u6027 code=UNAUTHENTICATED\u3002"
+    },
+    "note": "case 10 is a baseline characterization probe until Task3 #495 merges; case 11 asserts 401 status now, code=UNAUTHENTICATED after Task1 #497."
+  }
+}
