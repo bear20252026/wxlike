@@ -79,10 +79,32 @@ fn call_platform(
     } else {
         platform_write(&guard, method, path, body, idem)
     };
-    let mut resp =
-        got.map_err(|err| BridgeError::Offline(format!("{method} {path}: 传输失败：{err}")))?;
+    let mut resp = got.map_err(|err| bridge_transport_error(&err, method, path))?;
     let status = resp.status();
     Ok((status, reply_json(&mut resp)))
+}
+
+/// 类型化传输错误 → `OFFLINE`（可重试）。
+///
+/// 只在仍持有 `ureq::Error` 的出口调用（`state.http().req(..).call()` /
+/// `req_write(..).send_*()`）。client 已把 4xx/5xx 配成 `Ok(Response)`
+/// （`http_status_as_error(false)`），所以 `Err` 基本只来自传输层：连接被拒、
+/// DNS、超时、TLS、重置。这里按 **`ureq::Error` 变体**分类，不做字符串子串猜测；
+/// 未知变体保守归 `Other`（INTERNAL），不把没把握的错误伪装成离线。
+///
+/// 面向界面的 message 用稳定文案，只保留路径级定位（`METHOD path`，不含
+/// host/端口），不把 OS 原始错误/完整 URL 透给 webview；排障细节由调用方在
+/// 服务端日志留存。
+fn bridge_transport_error(err: &ureq::Error, method: &str, path: &str) -> BridgeError {
+    match err {
+        ureq::Error::Timeout(_)
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::Io(_) => BridgeError::Offline(format!(
+            "{method} {path}: 传输失败：服务端当前不可达，请检查网络后重试"
+        )),
+        other => BridgeError::Other(format!("{method} {path}: 请求失败：{other}")),
+    }
 }
 
 /// 写请求（POST/PUT）：带幂等键（有的话），body 缺省时发空体——

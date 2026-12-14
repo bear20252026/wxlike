@@ -345,6 +345,19 @@ async fn an_unreachable_logout_reports_offline_and_keeps_the_session() {
     let reply = call(&handle, "identity.session.logout", json!({}));
     let err = error(&reply, "登不出去的服务端", "OFFLINE");
     assert!(err["retryable"].as_bool().unwrap_or(false), "{reply}");
+    // 传输层拒绝的用户可见信封不许泄漏内网地址/端口、完整 URL 或 OS 原始错误串
+    // （分类发生在类型化 ureq::Error 层，message 只给稳定中文原因）。
+    let text = reply.to_string();
+    for leaked in [
+        "127.0.0.1:1",
+        "http://",
+        "https://",
+        "os error",
+        "Connection Failed",
+        "Connect error",
+    ] {
+        assert!(!text.contains(leaked), "OFFLINE 信封不得泄漏 {leaked}：{reply}");
+    }
     assert_eq!(
         handle.state::<AppState>().auth_token().as_deref(),
         Some("tk-dead-port"),
