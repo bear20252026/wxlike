@@ -8,7 +8,9 @@
 //! 本文件用一个离线 `std::net` 假服务端（不起真服务端、不依赖 axum）钉住：
 //!   1. 429 → `RATE_LIMITED` 且 `retryable=true`，绝不是成功或 INTERNAL（Task3 风控退避）；
 //!   2. 凭据失效后 `messaging.conversations.list` 走 `/api/me` 的 401 → `UNAUTHENTICATED`
-//!      且 `retryable=false`（离线复现第三轮 CI 红测，不依赖 win_shell_e2e 真服务端）。
+//!      且 `retryable=false`（离线复现第三轮 CI 红测，不依赖 win_shell_e2e 真服务端）；
+//!   3. 关系类 `relations.profile`（GET /api/profile/{id}）的 401/429 同样在产生层分型，
+//!      覆盖 relations.inc 从 String 出口迁到 `authed_json` 的回归（第四轮）。
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -134,4 +136,38 @@ fn http_401_on_me_maps_conversations_list_to_unauthenticated() {
         json!(false),
         "UNAUTHENTICATED 不可重试（要引导重新登录，不是退避）：{v}"
     );
+}
+
+#[test]
+fn relations_profile_401_and_429_are_typed_not_internal() {
+    // 关系类动作 relations.profile 走 GET /api/profile/{user_id}：
+    // 401 → UNAUTHENTICATED / 不可重试（引导重新登录），不是 INTERNAL；
+    // 429 → RATE_LIMITED / 可重试（退避），不是成功或 INTERNAL。
+    let base401 = spawn_status_server(401, "Unauthorized", r#"{"error":"invalid or expired token"}"#);
+    let (_app401, handle401) = boot(&base401);
+    handle401.state::<AppState>().set_auth_token("revoked-token");
+    let v401 = serde_json::to_value(call(&handle401, "relations.profile", json!({"user_id": "u-1"})))
+        .expect("信封序列化");
+    assert_eq!(v401["ok"], json!(false), "401 必须是失败信封：{v401}");
+    assert_eq!(
+        v401["error"]["code"],
+        json!("UNAUTHENTICATED"),
+        "relations.profile 401 必须 UNAUTHENTICATED：{v401}"
+    );
+    assert_eq!(v401["error"]["retryable"], json!(false), "UNAUTHENTICATED 不可重试：{v401}");
+    assert_ne!(v401["error"]["code"], json!("INTERNAL"), "401 不许落 INTERNAL：{v401}");
+
+    let base429 = spawn_status_server(429, "Too Many Requests", r#"{"error":"rate limited"}"#);
+    let (_app429, handle429) = boot(&base429);
+    handle429.state::<AppState>().set_auth_token("test-token");
+    let v429 = serde_json::to_value(call(&handle429, "relations.profile", json!({"user_id": "u-1"})))
+        .expect("信封序列化");
+    assert_eq!(v429["ok"], json!(false), "429 必须是失败信封：{v429}");
+    assert_eq!(
+        v429["error"]["code"],
+        json!("RATE_LIMITED"),
+        "relations.profile 429 必须 RATE_LIMITED：{v429}"
+    );
+    assert_eq!(v429["error"]["retryable"], json!(true), "429 必须可重试：{v429}");
+    assert_ne!(v429["error"]["code"], json!("INTERNAL"), "429 不许落 INTERNAL：{v429}");
 }

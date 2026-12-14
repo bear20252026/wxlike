@@ -122,9 +122,13 @@ fn act_relations_block<R: tauri::Runtime>(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if blocked {
-        state
-            .http()
-            .expect_json("POST", "/api/blocks", Some(&json!({ "user_id": user_id })))?;
+        authed_json(
+            state,
+            "POST",
+            "/api/blocks",
+            Some(&json!({ "user_id": user_id })),
+            None,
+        )?;
     } else {
         state
             .http()
@@ -150,10 +154,12 @@ fn act_relations_note_set<R: tauri::Runtime>(
     };
     let user_id = str_param("user_id");
     let note = str_param("note");
-    state.http().expect_json(
+    authed_json(
+        state,
         "PUT",
         &format!("/api/friends/{user_id}/remark"),
         Some(&json!({ "remark": note })),
+        None,
     )?;
     Ok(json!({ "user_id": user_id, "note": note }))
 }
@@ -213,9 +219,13 @@ fn act_relations_profile<R: tauri::Runtime>(
             .to_string()
     };
     let user_id = str_param("user_id");
-    let profile = state
-        .http()
-        .expect_json("GET", &format!("/api/profile/{user_id}"), None)?;
+    let profile = authed_json(
+        state,
+        "GET",
+        &format!("/api/profile/{user_id}"),
+        None,
+        None,
+    )?;
     let mut value = json!({
         "user_id": profile["user_id"].clone(),
         "name": profile["name"].clone(),
@@ -476,10 +486,12 @@ fn act_relations_group_member_add<R: tauri::Runtime>(
     if user_ids.is_empty() {
         return Err(BridgeError::Validation("user_ids 至少需要一个用户 id".into()));
     }
-    let reply = state.http().expect_json(
+    let reply = authed_json(
+        state,
         "POST",
         &format!("/api/groups/{group_id}/members"),
         Some(&group_member_add_body(&user_ids)),
+        None,
     )?;
     let added = reply["added"].as_i64().unwrap_or(0);
     emit_core(
@@ -636,9 +648,13 @@ fn act_relations_group_settings_get<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let group_id = param_path_id(&req.params, "group_id")?;
-    let info = state
-        .http()
-        .expect_json("GET", &format!("/api/groups/{group_id}"), None)?;
+    let info = authed_json(
+        state,
+        "GET",
+        &format!("/api/groups/{group_id}"),
+        None,
+        None,
+    )?;
     let announcement = match state
         .http()
         .json("GET", &format!("/api/groups/{group_id}/announcement"), None)
