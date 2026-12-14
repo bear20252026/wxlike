@@ -334,9 +334,9 @@ jobs:
       run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import.sql
     - name: M024 全量导入兼容形状/identity 断言
       run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import_compat.sql
-    - name: 110 表全量导入 catalog 普查
+    - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
       run: bash ci/jobs/build/pg_data_import_census.sh
-    - name: 110 表全量导入（空快照真实跑通 DELETE/COPY/回读/序列）
+    - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，108 表）
       run: bash ci/jobs/build/pg_data_import_full_shape.sh
     - name: M023 数据导入全链路（导出/装载/摘要/续跑）
       run: bash ci/jobs/build/pg_data_import_smoke.sh
@@ -586,6 +586,7 @@ jobs:
     - e2e
     - pg-migration
     - performance
+    - mobile-android
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -829,7 +830,7 @@ jobs:
 
         '
   mobile-android:
-    name: mobile-android (native Kotlin shell, non-blocking)
+    name: mobile-android (native Kotlin shell)
     needs:
     - select
     runs-on: ubuntu-latest
@@ -843,6 +844,9 @@ jobs:
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
       with:
         node-version: '22'
+    - name: Android architecture guard (C-1..C-4 static gates)
+      shell: bash
+      run: bash scripts/qa/android-arch-guard.sh
     - name: Rust toolchain + Android targets
       shell: bash
       run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal

@@ -1,17 +1,24 @@
 jobs:
-  # 原生 Android 壳（apps/mobile-android，Kotlin + Compose）的**非阻断**构建/契约作业。
+  # 原生 Android 壳（apps/mobile-android，Kotlin + Compose）的构建/契约作业。
   #
-  # 为什么现在不进门禁（required-checks.json / gate）：
-  #   1. 壳工程仍在并行创建：Gradle wrapper（gradlew/gradle-wrapper.jar）尚未提交，
-  #      `./gradlew assembleDebug` 目前无法在干净 runner 上真实跑通；
-  #   2. 尚未在真机/模拟器安装运行，EventSink 回调、JNA 加载、ABI 打包均未验证；
-  #   3. 未签名、未产出 APK/AAB（见 docs/mobile-native/release-manifest.md）。
-  # 因此本作业**不加入** ci/jobs/policy/required-checks.json，gate.py 不评估它；
-  # 它只做 Linux 上可诚实执行的部分（绑定生成、契约校验、cargo-ndk 交叉编译），
-  # 缺 SDK/NDK/wrapper 时走 step 级 skip + GITHUB_STEP_SUMMARY 原因记录，绝不标成
-  # “APK 构建成功”。
+  # 当前门禁状态（2026-12-14 起，B1 路径 A 提权）：
+  #   - 本作业已加入 ci/jobs/policy/required-checks.json 的 required 列表，并被 gate
+  #     作业 needs 聚合（ci/jobs/audit/job.yml 的 gate.needs）。main 分支保护只要求
+  #     `gate` 一个 context：本作业失败会经 gate.py 的 not_green 判定让 gate 变红，
+  #     从而阻断合并。
+  #   - 实际会跑且构成合并阻断的步骤：Android architecture guard（纯静态守卫）、
+  #     UniFFI Kotlin/Swift 绑定生成、verify-bindings 契约校验、NDK/SDK+Gradle
+  #     preflight，以及 so_ready=1 时的 cargo-ndk 三 ABI 交叉编译（step 级 if；
+  #     ubuntu runner 实测 success）。这些步骤失败即作业 failure → gate 红。
+  #   - 仍不被 required 强制的部分：`assembleDebug` APK 组装因 Gradle wrapper
+  #     （gradlew/gradle-wrapper.jar）尚未提交、gradle_ready=0，走 step 级 skip；
+  #     skipped step 不使作业失败，故当前不产出 APK/AAB，APK 组装不构成阻断。
+  #     末尾 skip 记录步骤只写 GITHUB_STEP_SUMMARY 原因并打 ::warning::，绝不标成
+  #     “APK 构建成功”。
   #
-  # 什么条件后进门禁（满足后再改 required-checks.json + gate.needs，并移除本注释）：
+  # 让 APK 组装也成为硬阻断的条件（满足后把对应 step 的 if-skip 改为 fail-closed，
+  # 并把 cargo-ndk 产物接入 Gradle jniLibs/sourceSets；本作业已在门禁内，无需再加
+  # required-checks.json / gate.needs）：
   #   - apps/mobile-android 提交可复现的 Gradle wrapper，`assembleDebug` 在 ubuntu
   #     runner 真实通过且产物含三 ABI libwxlike_ffi.so；
   #   - verify-bindings.mjs 在 CI 稳定 PASS；
@@ -19,7 +26,7 @@ jobs:
   #     docs/mobile-native/acceptance-map.md）；
   #   - release 签名链（keystore secret + apksigner 校验）接入，APK/AAB 进入 manifest。
   mobile-android:
-    name: mobile-android (native Kotlin shell, non-blocking)
+    name: mobile-android (native Kotlin shell)
     needs: [select]
     runs-on: ubuntu-latest
     permissions:
@@ -35,8 +42,8 @@ jobs:
           node-version: "22"
       # C-4：Android 架构守卫（纯静态、无需 SDK/NDK），在重工具链之前快速失败。
       # 脚本：scripts/qa/android-arch-guard.sh（uniffi=0 / pages≤600 / 裸路由=0 /
-      # 图标单入口 / versionName=0.5.2）。本 job 整体当前不进门禁（见文件头注释），
-      # 故该 step 在 job 内为普通阻断步，但对合并门禁仍非阻断，提权需用户决定。
+      # 图标单入口 / versionName=0.5.2）。本作业已进 required-checks.json + gate.needs，
+      # 该 step 失败会使 mobile-android 作业 failure，并经 gate.py 让 gate 变红阻断合并。
       - name: Android architecture guard (C-1..C-4 static gates)
         shell: bash
         run: bash scripts/qa/android-arch-guard.sh

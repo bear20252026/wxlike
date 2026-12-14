@@ -19,6 +19,7 @@
     "desktop-package",
     "image",
     "android",
+    "mobile-android",
     "ios",
     "e2e",
     "pg-migration",

@@ -157,6 +157,7 @@ jobs:
       - e2e
       - pg-migration
       - performance
+      - mobile-android
     if: always()
     runs-on: ubuntu-latest
     steps:

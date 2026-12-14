@@ -493,12 +493,15 @@ class GateTest(unittest.TestCase):
     def test_docs_only_skips_all_code_jobs_but_gate_passes(self):
         # The required `gate` context must stay green when every code job is
         # path-skipped; otherwise a docs-only PR waits forever at "Expected".
+        # mobile-android 是无 job 级 if 的纯静态架构守卫（见
+        # ci/jobs/mobile-android/job.yml），不参与 C0 路径选路：docs-only PR 上
+        # 它仍会运行并 success，不能被模拟成 skipped（否则 gate.py 判 unexplained）。
         result = self.run_gate(
             self.needs(
                 {
                     name: "skipped"
                     for name in self.needs({})
-                    if name != "select"
+                    if name not in ("select", "mobile-android")
                 }
             ),
             select={"full_tier": "false"},
