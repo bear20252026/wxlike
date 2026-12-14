@@ -49,6 +49,30 @@ sealed class CoreFailure(
     /** 其余未分类失败（5xx、解码失败、本地库错误）。 */
     class Unexpected(detail: String) : CoreFailure(detail)
 
+    /**
+     * 稳定错误码（供 UI 错误态展示真实 code 与埋点，不依赖易变的 message 文案）。
+     * 资金域直接复用服务端归一化 [Commerce.code]。
+     */
+    fun stableCode(): String = when (this) {
+        is Unauthorized -> "UNAUTHORIZED"
+        is Offline -> "OFFLINE"
+        is Permission -> "PERMISSION_DENIED"
+        is Conflict -> "CONFLICT"
+        is Commerce -> code
+        is NotImplemented -> "NOT_IMPLEMENTED"
+        is Invalid -> "INVALID_REQUEST"
+        is Disposed -> "CORE_DISPOSED"
+        is Timeout -> "TIMEOUT"
+        is Unexpected -> "UNEXPECTED"
+    }
+
+    /** 是否可重试：网络/超时类默认可重试，鉴权/权限/冲突/未实现类不自动重试。 */
+    fun isRetriable(): Boolean = when (this) {
+        is Offline -> retryable
+        is Timeout -> true
+        else -> false
+    }
+
     companion object {
         /** 映射 CoreHandle 直接抛出的 UniFFI 异常（open/dispatch/subscribe）。 */
         fun from(ex: WxlikeException): CoreFailure = when (ex) {

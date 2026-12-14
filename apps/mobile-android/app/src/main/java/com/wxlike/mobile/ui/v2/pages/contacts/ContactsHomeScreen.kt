@@ -51,6 +51,8 @@ data class ContactsHomeUiState(
     val addUid: String = "",
     val addMessage: String = "",
     val addResult: String? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
 )
 
 /** 通讯录主页 StateHolder（D7：列表 + 搜索 + 索引在同一 holder）。 */
@@ -65,14 +67,21 @@ class ContactsHomeStateHolder(
             update { copy(status = ContactsStatus.UNAVAILABLE) }
             return
         }
-        update { copy(status = ContactsStatus.LOADING) }
+        update { copy(status = ContactsStatus.LOADING, errorCode = null, errorMessage = null) }
         scope.launch {
             runCatching { repository.contactFriends() }
                 .onSuccess { friends ->
                     update { copy(status = ContactsStatus.READY, friends = friends) }
                 }
-                .onFailure {
-                    update { copy(status = ContactsStatus.FAILED) }
+                .onFailure { t ->
+                    val failure = t as? com.wxlike.mobile.core.CoreFailure
+                    update {
+                        copy(
+                            status = ContactsStatus.FAILED,
+                            errorCode = failure?.stableCode() ?: "UNKNOWN",
+                            errorMessage = t.message ?: t.javaClass.simpleName,
+                        )
+                    }
                 }
         }
     }
@@ -168,6 +177,8 @@ fun ContactsHomeScreen(nav: WxNav) {
                 onRetry = holder::load,
                 unavailableTitle = "核心未就绪",
                 unavailableReason = "通讯录数据需要核心连接（CoreRepository），当前仓库为空，无法加载好友。",
+                errorCode = state.errorCode,
+                errorMessage = state.errorMessage,
             ) {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     itemsIndexed(rows) { _, row ->

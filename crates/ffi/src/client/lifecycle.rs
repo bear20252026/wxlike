@@ -78,6 +78,15 @@ impl WxlikeClient {
         }
     }
 
+    /// 只读导出当前内存中的登录 token（不联网）；未登录返回 `None`。
+    ///
+    /// 0.6.0 Task 5 会话持久化：壳侧在登录成功后取该 token，经 AndroidKeyStore
+    /// AES-GCM 加密落盘；冷启动解密后由壳侧经 `CoreHandle.set_token` 注入通用通道。
+    /// 本方法不改变核心内部凭据生命周期，也不把 token 写入日志。
+    pub fn session_token(&self) -> Option<String> {
+        self.token()
+    }
+
     /// 退出登录：清凭据，**也清本地消息与队列**。
     pub fn logout(&self) -> Result<(), WxlikeError> {
         self.set_online(false);

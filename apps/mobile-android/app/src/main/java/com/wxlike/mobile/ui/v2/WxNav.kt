@@ -15,26 +15,34 @@ package com.wxlike.mobile.ui.v2
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxlike.mobile.WxlikeApp
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.di.CoreState
+import com.wxlike.mobile.di.SessionRestoreState
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxToastHost
 import com.wxlike.mobile.ui.v2.pages.cards.CardsPage
-import com.wxlike.mobile.ui.v2.pages.CallPage
 import com.wxlike.mobile.ui.v2.pages.ChannelsPage
 import com.wxlike.mobile.ui.v2.pages.chat.ChatPage
 import com.wxlike.mobile.ui.v2.pages.ChatsPage
@@ -61,8 +69,6 @@ import com.wxlike.mobile.ui.v2.pages.contacts.OnlyChatScreen
 import com.wxlike.mobile.ui.v2.pages.contacts.ServiceAccountsScreen
 import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.navigation.toPageAndArg
-import com.wxlike.mobile.ui.v2.feature.call.CallKind
-import com.wxlike.mobile.ui.v2.feature.call.CallScreen
 import com.wxlike.mobile.ui.v2.feature.favorites.FavoritesSendScreen
 import com.wxlike.mobile.ui.v2.feature.media.MediaPickerScreen
 import com.wxlike.mobile.ui.v2.pages.favorites.FavoritesPage
@@ -102,6 +108,7 @@ import com.wxlike.mobile.ui.v2.pages.settings.SettingsPage
 import com.wxlike.mobile.ui.v2.pages.status.StatusPage
 import com.wxlike.mobile.ui.v2.pages.stickers.StickersPage
 import com.wxlike.mobile.ui.v2.pages.TransferPage
+import com.wxlike.mobile.ui.v2.pages.UnavailableScreen
 import com.wxlike.mobile.ui.v2.pages.WalletPage
 import kotlinx.coroutines.delay
 
@@ -110,6 +117,12 @@ import kotlinx.coroutines.delay
  * 页面必须退化为"演示数据"并显式标注，不得伪造成功。
  */
 val LocalWxRepository = androidx.compose.runtime.compositionLocalOf<CoreRepository?> { null }
+
+/**
+ * 冷启动会话恢复被拒绝（密文篡改/密钥失效/Keystore 不可用）的原因。
+ * 登录页据此展示真实降级原因，而不是静默停在登录屏或假成功。null 表示无拒绝原因。
+ */
+val LocalSessionRejectedReason = compositionLocalOf<String?> { null }
 
 /**
  * 一个导航目的地：页面 + 可选参数（会话 id / 联系人 id / 文章 id）。
@@ -170,6 +183,7 @@ class WxNav(initial: WxPage = WxPage.LOGIN) {
 fun WxApp(
     nav: WxNav = remember { WxNav() },
     repository: CoreRepository? = null,
+    sessionRejectedReason: String? = null,
 ) {
     var toast by remember { mutableStateOf<String?>(null) }
     val showToast: (String) -> Unit = { toast = it }
@@ -184,6 +198,7 @@ fun WxApp(
     CompositionLocalProvider(
         LocalWxToast provides showToast,
         LocalWxRepository provides repository,
+        LocalSessionRejectedReason provides sessionRejectedReason,
     ) {
         Box(Modifier.fillMaxSize().background(WxColor.page)) {
             when (nav.current.page) {
@@ -230,7 +245,11 @@ fun WxApp(
                 WxPage.PAY -> PayPage(nav)
                 WxPage.TRANSFER -> TransferPage(nav, nav.current.arg)
                 WxPage.REDPACKET -> RedPacketPage(nav, nav.current.arg)
-                WxPage.CALL -> CallPage(nav)
+                WxPage.CALL -> UnavailableScreen(
+                    featureName = "音视频通话",
+                    deferredReason = "WebRTC 媒体面与 call/rtc.* FFI、服务端信令路由在 0.6.0 延后（501 Unavailable），不模拟通话计时/接通/挂断。",
+                    nav = nav,
+                )
                 WxPage.MOMENTS_HOME -> DiscoverMomentsPage(nav)
                 WxPage.SHOP_CARDS -> ShopCardsPage(nav)
                 WxPage.STICKER_WORK -> StickerWorkPage(nav)
@@ -254,23 +273,11 @@ fun WxApp(
                 WxPage.CHAT_EMPTY_STATE -> ChatPage(nav, nav.current.arg)
                 WxPage.CHAT_ATTACHMENT_SHEET -> ChatPage(nav, nav.current.arg)
                 /* ---- Phase 1：单聊通话 / 媒体选择 / 发送收藏（feature/ 独立文件，D7/D8） ---- */
-                WxPage.CALL_V2 -> {
-                    val d = nav.current.destination as? WxDestination.Call
-                    if (d != null) {
-                        CallScreen(
-                            nav = nav,
-                            conversationId = d.conversationId.value,
-                            peerId = d.peerId,
-                            peerName = d.peerName,
-                            peerWxid = d.peerWxid,
-                            kind = d.kind,
-                            isCaller = d.isCaller,
-                        )
-                    } else {
-                        // 旧栈裸 WxPage.CALL_V2 无强类型参数时的明确兜底（不伪造联系人）。
-                        CallScreen(nav, "", "", "未知联系人", kind = CallKind.AUDIO, isCaller = true)
-                    }
-                }
+                WxPage.CALL_V2 -> UnavailableScreen(
+                    featureName = "音视频通话",
+                    deferredReason = "WebRTC 媒体面在 0.6.0 延后（501 Unavailable）；信令/媒体 FFI 未导出，不渲染半成品通话界面。",
+                    nav = nav,
+                )
                 WxPage.MEDIA_PICKER -> MediaPickerScreen(nav)
                 WxPage.FAVORITES_SEND -> {
                     val convId = (nav.current.destination as? WxDestination.FavoritesSend)
@@ -287,15 +294,55 @@ fun WxApp(
 
 /**
  * v2 UI 入口：把真实核心（AppContainer.repository）注入 CompositionLocal。
- * 核心未就绪时 repository 为 null，页面自行退化到演示态。
+ *
+ * 冷启动会话门（0.6.0 Task 5）：核心打开 + Keystore 会话恢复完成前显示启动加载，
+ * 不闪登录屏；恢复成功直接 reset 到会话列表，无凭证/被拒绝则停在登录屏，拒绝原因
+ * 经 [LocalSessionRejectedReason] 传给登录页如实展示。核心未就绪时 repository 为 null，
+ * 页面自行退化到显式阻塞态。
  */
 @Composable
 fun WxV2Root() {
     val context = LocalContext.current
     val container = (context.applicationContext as WxlikeApp).container
     val coreState by container.coreState.collectAsStateWithLifecycle()
-    val repository = if (coreState is CoreState.Ready) container.repository else null
+    val sessionState by container.sessionRestoreState.collectAsStateWithLifecycle()
     val nav = remember { WxNav(WxPage.LOGIN) }
 
-    WxApp(nav = nav, repository = repository)
+    // 恢复终态到达后按登录态复位栈；只在状态变化时执行一次。
+    LaunchedEffect(sessionState) {
+        when (sessionState) {
+            is SessionRestoreState.Restored -> nav.reset(WxPage.CHATS)
+            SessionRestoreState.LoggedOut,
+            is SessionRestoreState.Rejected,
+            SessionRestoreState.Restoring -> Unit
+        }
+    }
+
+    if (coreState is CoreState.Loading || sessionState is SessionRestoreState.Restoring) {
+        SessionBootSplash()
+        return
+    }
+
+    val repository = if (coreState is CoreState.Ready) container.repository else null
+    val rejectedReason = (sessionState as? SessionRestoreState.Rejected)?.reason
+    WxApp(nav = nav, repository = repository, sessionRejectedReason = rejectedReason)
+}
+
+/** 启动恢复中的全屏加载（不展示任何假会话/假首屏数据）。 */
+@Composable
+private fun SessionBootSplash() {
+    Box(
+        modifier = Modifier.fillMaxSize().background(WxColor.page),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            CircularProgressIndicator(color = WxColor.green)
+            Text(
+                text = "正在恢复登录态…",
+                style = WxType.caption,
+                color = WxColor.value,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+    }
 }

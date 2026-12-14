@@ -29,8 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.wxlike.mobile.WxlikeApp
+import com.wxlike.mobile.core.session.SessionSaveResult
+import com.wxlike.mobile.ui.v2.LocalSessionRejectedReason
 import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxBrand
 import com.wxlike.mobile.ui.v2.WxColor
@@ -71,6 +75,32 @@ fun LoginPage(nav: WxNav) {
     val auth = remember(repo) { repo?.let { AuthRepositoryAdapter(it) } }
     val holder = remember { LoginPageStateHolder() }
     val state by holder.state.collectAsState()
+    val context = LocalContext.current
+    val rejectedReason = LocalSessionRejectedReason.current
+
+    /**
+     * 三条登录链路成功后的统一收口：把 token 经 AndroidKeyStore 加密落盘，再进会话列表。
+     * 加密失败不假装已持久化：如实 toast 原因（本次运行核心会话仍有效），但不阻断进入。
+     */
+    fun persistAndEnter() {
+        scope.launch {
+            val container = (context.applicationContext as? WxlikeApp)?.container
+            val outcome: SessionSaveResult? = if (container != null) {
+                runCatching { container.persistSessionAfterLogin() }.getOrNull()
+            } else {
+                null
+            }
+            when (outcome) {
+                is SessionSaveResult.Saved ->
+                    toast("已登录，登录态已加密保存")
+                is SessionSaveResult.Failed ->
+                    toast("登录成功，但本地加密保存失败：${outcome.reason}；重启后需重新登录")
+                null ->
+                    toast("登录成功，但会话持久化不可用；重启后需重新登录")
+            }
+            nav.reset(WxPage.CHATS)
+        }
+    }
 
     // 重发倒计时（本地计时，服务端 resendAfterMs 为准；缺省 60s）
     LaunchedEffect(state.challenge?.challengeId) {
@@ -99,10 +129,7 @@ fun LoginPage(nav: WxNav) {
                     "APPROVED" -> {
                         holder.mutate { copy(qrBusy = true) }
                         runCatching { r.exchangeQr(ticket.qrId, verifier) }
-                            .onSuccess {
-                                toast("已登录")
-                                nav.reset(WxPage.CHATS)
-                            }
+                            .onSuccess { persistAndEnter() }
                             .onFailure {
                                 holder.mutate { copy(qrError = it.message ?: it.toString(), qrBusy = false) }
                             }
@@ -171,10 +198,7 @@ fun LoginPage(nav: WxNav) {
         scope.launch {
             holder.mutate { copy(smsBusy = true) }
             runCatching { r.verifySms(cid, holder.state.value.code) }
-                .onSuccess {
-                    toast("已登录")
-                    nav.reset(WxPage.CHATS)
-                }
+                .onSuccess { persistAndEnter() }
                 .onFailure { holder.mutate { copy(smsError = it.message ?: it.toString()) } }
             holder.mutate { copy(smsBusy = false) }
         }
@@ -218,10 +242,7 @@ fun LoginPage(nav: WxNav) {
         scope.launch {
             holder.mutate { copy(pwdBusy = true) }
             runCatching { r.login(holder.state.value.account.trim(), holder.state.value.password) }
-                .onSuccess {
-                    toast("已登录")
-                    nav.reset(WxPage.CHATS)
-                }
+                .onSuccess { persistAndEnter() }
                 .onFailure { holder.mutate { copy(pwdError = it.message ?: it.toString()) } }
             holder.mutate { copy(pwdBusy = false) }
         }
@@ -268,6 +289,19 @@ fun LoginPage(nav: WxNav) {
             )
 
             Spacer(Modifier.height(20.dp))
+
+            // 冷启动会话恢复被拒绝（篡改/密钥失效/Keystore 不可用）：显式提示，不静默吞错。
+            if (!rejectedReason.isNullOrBlank()) {
+                Text(
+                    text = "本地登录态已失效：$rejectedReason 请重新登录。",
+                    style = WxType.tab.copy(color = WxColor.red),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
 
             // 表单区（白色页面，输入行底部 hairline）
             Column(

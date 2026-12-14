@@ -5,6 +5,17 @@ import com.wxlike.mobile.core.AndroidKeyStoreCacheKeyProvider
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
+import com.wxlike.mobile.core.session.AndroidKeyStoreSessionCipher
+import com.wxlike.mobile.core.session.EncryptedSessionStore
+import com.wxlike.mobile.core.session.SessionCredential
+import com.wxlike.mobile.core.session.SessionRestoreCoordinator
+import com.wxlike.mobile.core.session.SessionRestoreOutcome
+import com.wxlike.mobile.core.session.SessionSaveResult
+import com.wxlike.mobile.core.session.SessionStore
+import com.wxlike.mobile.core.session.SessionTokenHolder
+import com.wxlike.mobile.core.session.SessionTokenInjector
+import com.wxlike.mobile.core.session.SharedPreferencesSessionBlobStore
+import com.wxlike.mobile.core.session.UnavailableSessionStore
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.data.ServerConfig
 import kotlinx.coroutines.CoroutineScope
@@ -22,14 +33,28 @@ sealed interface CoreState {
     data class Failed(val error: Throwable) : CoreState
 }
 
+/** 冷启动会话恢复状态：UI 据此决定进登录屏还是会话列表，并在拒绝时展示原因。 */
+sealed interface SessionRestoreState {
+    /** 核心打开中 / 会话解密恢复中：显示启动加载，不闪登录屏。 */
+    data object Restoring : SessionRestoreState
+    data class Restored(val credential: SessionCredential) : SessionRestoreState
+    data object LoggedOut : SessionRestoreState
+
+    /** 密文篡改 / 密钥失效 / Keystore 不可用：已显式降级未登录，[reason] 必须展示上报。 */
+    data class Rejected(val reason: String) : SessionRestoreState
+}
+
 /**
  * 轻量手工 DI 容器（不引入 Hilt，保持工程可审）。
  *
  * 双对象分工（contracts/mobile/ffi-binding.md §6）：
  *  - [wxlike]：WxlikeClient，类型化动作层（登录/会话/消息/媒体/outbox），**必需**；
- *  - [gateway]：CoreHandle，通用 dispatch + EventSink 事件层，**可选**（打开失败不阻断动作层，
- *    连接态回退到 WxlikeClient.liveInfo）。
- * 两者独立存储（见 [ServerConfig]）。
+ *  - [gateway]：CoreHandle，通用 dispatch + EventSink 事件层 + token 注入，**可选**
+ *    （打开失败不阻断动作层，连接态回退到 WxlikeClient.liveInfo）。
+ *
+ * 会话持久化（0.6.0 Task 5）：[sessionStore] 用 AndroidKeyStore AES-GCM 加密 token 落盘，
+ * 冷启动经 [sessionCoordinator] 解密并注入 gateway（CoreHandle.set_token）；退出登录清密文、
+ * 内存副本与核心 token。两者独立存储（见 [ServerConfig]）。
  */
 class AppContainer(context: Context) {
 
@@ -41,6 +66,15 @@ class AppContainer(context: Context) {
 
     private val _coreState = MutableStateFlow<CoreState>(CoreState.Loading)
     val coreState: StateFlow<CoreState> = _coreState.asStateFlow()
+
+    private val _sessionRestoreState = MutableStateFlow<SessionRestoreState>(SessionRestoreState.Restoring)
+    val sessionRestoreState: StateFlow<SessionRestoreState> = _sessionRestoreState.asStateFlow()
+
+    /** 进程内会话副本（与加密密文配对，退出时一起清）。 */
+    val sessionHolder: SessionTokenHolder = SessionTokenHolder()
+
+    /** 加密会话存储；Keystore 不可用时降级为 [UnavailableSessionStore]（不崩溃）。 */
+    val sessionStore: SessionStore = buildSessionStore()
 
     @Volatile
     var wxlike: WxlikeCore? = null
@@ -54,6 +88,9 @@ class AppContainer(context: Context) {
     var repository: CoreRepository? = null
         private set
 
+    @Volatile
+    private var sessionCoordinator: SessionRestoreCoordinator? = null
+
     init {
         openCore()
     }
@@ -61,14 +98,13 @@ class AppContainer(context: Context) {
     fun openCore() {
         appScope.launch {
             _coreState.value = CoreState.Loading
+            _sessionRestoreState.value = SessionRestoreState.Restoring
             try {
-                // 1) 动作层（必需）。
                 val client = WxlikeCore.open(config.baseUrl, config.wxlikeDbPath)
                 wxlike = client
 
-                // 2) 事件/通用通道层（可选；失败不阻断动作层）。
-                // Q-23：必须经 AndroidKeyStore 包裹的 cache-key 注入 open_with_secrets，
-                // 生产路径不落明文 secrets.tsv；provider 构造失败时 gateway 为 null。
+                // Q-23：必须经 AndroidKeyStore 包裹的 cache-key 注入 open_with_secrets；
+                // provider 构造失败时 gateway 为 null（动作层仍可用）。
                 val gw = runCatching {
                     CoreGateway.open(
                         config.baseUrl,
@@ -79,6 +115,7 @@ class AppContainer(context: Context) {
                 gateway = gw
 
                 repository = CoreRepository(client, gw, config, appContext)
+                restoreSession(gw)
                 _coreState.value = CoreState.Ready
             } catch (t: Throwable) {
                 wxlike?.close()
@@ -86,9 +123,60 @@ class AppContainer(context: Context) {
                 wxlike = null
                 gateway = null
                 repository = null
+                sessionCoordinator = null
                 _coreState.value = CoreState.Failed(t)
+                _sessionRestoreState.value = SessionRestoreState.LoggedOut
             }
         }
+    }
+
+    /**
+     * 冷启动恢复：解密 Keystore 会话 → 写内存 → 注入 CoreHandle.set_token。
+     * 任何恢复异常都收敛为 [SessionRestoreState.Rejected]（降级未登录），不阻断核心就绪。
+     */
+    private fun restoreSession(gw: CoreGateway?) {
+        val injector = GatewayTokenInjector(gw)
+        val coordinator = SessionRestoreCoordinator(sessionStore, sessionHolder, injector)
+        sessionCoordinator = coordinator
+        val outcome = runCatching { coordinator.restore() }
+            .getOrElse { t -> SessionRestoreOutcome.Rejected(t.message ?: t.javaClass.simpleName) }
+        _sessionRestoreState.value = when (outcome) {
+            is SessionRestoreOutcome.Restored -> SessionRestoreState.Restored(outcome.credential)
+            SessionRestoreOutcome.LoggedOut -> SessionRestoreState.LoggedOut
+            is SessionRestoreOutcome.Rejected -> SessionRestoreState.Rejected(outcome.reason)
+        }
+    }
+
+    /**
+     * 登录成功后调用：从核心取 token + 身份字段，加密落盘并注入。
+     * 加密失败返回 [SessionSaveResult.Failed]，调用方必须如实提示（不得假称已持久化）。
+     */
+    suspend fun persistSessionAfterLogin(): SessionSaveResult {
+        val client = wxlike ?: return SessionSaveResult.Failed("核心未就绪，无法保存会话")
+        val coordinator = sessionCoordinator
+            ?: return SessionSaveResult.Failed("会话恢复器未就绪，无法保存会话")
+        val token = client.sessionToken()
+            ?: return SessionSaveResult.Failed("登录成功但核心未返回 token，无法加密落盘")
+        val info = client.session()
+        val credential = SessionCredential(
+            token = token,
+            userId = info.userId,
+            serverUrl = config.baseUrl,
+            displayName = "",
+            savedAtMs = System.currentTimeMillis(),
+        )
+        return coordinator.saveAfterLogin(credential)
+    }
+
+    /**
+     * 退出登录：清 Keystore 密文 + 内存副本 + CoreHandle token，再走类型化核心 logout
+     * （清 WxlikeClient 本地凭据/消息/队列）。成功后 UI 回登录屏。
+     */
+    suspend fun logoutSession() {
+        sessionCoordinator?.logout()
+        runCatching { repository?.logout() }
+        sessionHolder.clear()
+        _sessionRestoreState.value = SessionRestoreState.LoggedOut
     }
 
     fun close() {
@@ -97,7 +185,32 @@ class AppContainer(context: Context) {
         wxlike = null
         gateway = null
         repository = null
+        sessionCoordinator = null
         appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
+    private fun buildSessionStore(): SessionStore = try {
+        EncryptedSessionStore(
+            cipher = AndroidKeyStoreSessionCipher(),
+            blobStore = SharedPreferencesSessionBlobStore(appContext),
+        )
+    } catch (t: Throwable) {
+        UnavailableSessionStore(
+            "AndroidKeyStore 会话加密存储不可用：${t.message ?: t.javaClass.simpleName}",
+        )
+    }
+}
+
+/** CoreHandle token 注入适配器：gateway 可选（null 时为 no-op，动作层自管凭据）。 */
+private class GatewayTokenInjector(
+    private val gateway: CoreGateway?,
+) : SessionTokenInjector {
+    override fun injectToken(token: String) {
+        gateway?.setToken(token)
+    }
+
+    override fun clearToken() {
+        gateway?.clearToken()
     }
 }
 

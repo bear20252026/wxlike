@@ -72,6 +72,12 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
 
     suspend fun session(): SessionInfo = run { client.session() }
 
+    /**
+     * 只读读取核心内存中的登录 token（0.6.0 Task 5 会话持久化）。
+     * 登录成功后由 AppContainer 取此 token 经 AndroidKeyStore 加密落盘；未登录返回 null。
+     */
+    suspend fun sessionToken(): String? = run { client.sessionToken() }
+
     suspend fun login(name: String, password: String): SessionInfo =
         run { client.login(name, password) }
 
