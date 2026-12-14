@@ -291,12 +291,15 @@ class DocsOnlyClassifierTest(unittest.TestCase):
 
 
 class SecurityWorkflowCoverageTest(unittest.TestCase):
-    """Security runs on release and explicit manual dispatch, not on a timer.
+    """Security runs on the daily schedule, explicit manual dispatch and release call.
 
-    The heavy static/regression jobs are deliberately off the PR fast lane;
-    the release workflow calls this workflow through ``workflow_call`` so the
-    security gate still blocks publication. No workflow-level path filter is
-    allowed here: a skipped required context would leave release waiting.
+    The heavy static/regression jobs are deliberately off the PR fast lane (no
+    pull_request/push trigger); the release workflow calls this workflow through
+    ``workflow_call`` so the security gate still blocks publication. A daily
+    ``schedule`` (UTC 18:00 = Beijing 02:00, off the release window) keeps the
+    offline/online scans and long fuzz running without a human. No workflow-level
+    path filter is allowed here: a skipped required context would leave release
+    waiting.
     """
 
     @classmethod
@@ -312,9 +315,40 @@ class SecurityWorkflowCoverageTest(unittest.TestCase):
             node = on[event]
             if isinstance(node, dict):
                 self.assertNotIn("paths", node, f"security.yml {event} gained a paths filter")
-        self.assertNotIn("schedule", on, "security.yml must not run on a timer")
+        # 每日定时扫描必须存在，cron 固定 UTC 18:00（= 北京次日 02:00，避开发版窗口）。
+        self.assertIn("schedule", on, "security.yml must run on a daily schedule")
+        schedule = on["schedule"]
+        crons = [item.get("cron") for item in schedule] if isinstance(schedule, list) else []
+        self.assertIn("0 18 * * *", crons, "security.yml schedule cron must be 0 18 * * *")
         self.assertNotIn("pull_request", on)
         self.assertNotIn("push", on)
+
+    def test_schedule_path_has_safe_inputs_and_real_scan_jobs(self):
+        """Schedule events carry no ``inputs`` context: no job may error on a
+        missing input or silently skip the core scans. ``release_review``
+        defaults to false on both dispatch and call; ``online`` runs on
+        schedule; the blocking release-review stays dispatch-only; gate stays
+        fail-closed on the real scan results."""
+        on = self.workflow.get("on", self.workflow.get(True))
+        for event in ("workflow_dispatch", "workflow_call"):
+            node = on[event]
+            inputs = node.get("inputs", {}) if isinstance(node, dict) else {}
+            release_review = inputs.get("release_review")
+            self.assertIsNotNone(release_review, f"{event} must declare release_review input")
+            self.assertIs(release_review.get("default"), False, f"{event} release_review must default to false")
+        jobs = self.workflow["jobs"]
+        online_if = jobs["online"]["if"]
+        self.assertIn("schedule", online_if)
+        self.assertIn("workflow_dispatch", online_if)
+        release_if = jobs["release-review"]["if"]
+        self.assertIn("workflow_dispatch", release_if)
+        self.assertIn("inputs.release_review", release_if)
+        self.assertNotIn("schedule", release_if, "blocking release review must never run on schedule")
+        # gate needs the real scan jobs; the script treats any non-success result
+        # (including skipped) as failure, so "all skipped => gate green" is impossible.
+        self.assertEqual(jobs["gate"]["needs"], ["classify", "static", "regression"])
+        gate_script = "\n".join(step.get("run", "") for step in jobs["gate"]["steps"])
+        self.assertIn('!= "success"', gate_script)
 
     def test_docs_only_gate_still_reports(self):
         jobs = self.workflow["jobs"]
