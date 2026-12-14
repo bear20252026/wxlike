@@ -1554,6 +1554,80 @@ class OldUiRetirementTest(unittest.TestCase):
             sorted(core_bridge + list(self.NATIVE_PLATFORM_COMMANDS)),
         )
 
+image_scan_exceptions = load_optional(
+    "image_scan_exceptions", JOBS / "server" / "image_scan_exceptions.py"
+)
+
+
+class ImageScanExceptionPolicyTest(unittest.TestCase):
+    """The image gate may only waive CVE+package+version tuples, and only until expiry."""
+
+    def _ledger(self, tmp: Path, **overrides) -> Path:
+        entry = {
+            "cve": "CVE-2026-00001",
+            "severity": "HIGH",
+            "packages": [{"name": "bsdutils", "installed_version": "1:2.41.5-0+deb13u1"}],
+            "trivy_status": "affected",
+            "fixed_version": None,
+            "expires_at": "2027-01-14",
+            "owner": "G16",
+            "why_unfixable": "no upstream fix",
+        }
+        entry.update(overrides)
+        path = tmp / "ledger.json"
+        path.write_text(json.dumps({"exceptions": [entry]}), encoding="utf-8")
+        return path
+
+    def test_epoch_is_stripped_from_the_purl_version(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            out = tmp / "ignore.yaml"
+            rc = image_scan_exceptions.main(
+                [str(self._ledger(tmp)), "--out", str(out), "--today", "2026-12-14"]
+            )
+            self.assertEqual(rc, 0)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn('"pkg:deb/debian/bsdutils@2.41.5-0+deb13u1"', text)
+            self.assertNotIn("1:2.41.5", text)
+
+    def test_expired_entry_fails_closed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            rc = image_scan_exceptions.main(
+                [
+                    str(self._ledger(tmp, expires_at="2026-01-01")),
+                    "--out",
+                    str(tmp / "ignore.yaml"),
+                    "--today",
+                    "2026-12-14",
+                ]
+            )
+            self.assertEqual(rc, 1, "an expired waiver must not keep the gate green")
+
+    def test_entry_with_an_available_fix_is_rejected(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            rc = image_scan_exceptions.main(
+                [
+                    str(self._ledger(tmp, fixed_version="2.41.5-0+deb13u2")),
+                    "--out",
+                    str(tmp / "ignore.yaml"),
+                    "--today",
+                    "2026-12-14",
+                ]
+            )
+            self.assertEqual(rc, 1, "a patchable CVE must be fixed, not waived")
+
+    def test_missing_ledger_leaves_the_scan_blocking(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            out = tmp / "ignore.yaml"
+            rc = image_scan_exceptions.main(
+                [str(tmp / "absent.json"), "--out", str(out), "--today", "2026-12-14"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.read_text(encoding="utf-8").strip(), "vulnerabilities: []")
+
 
 if __name__ == "__main__":
     unittest.main()
