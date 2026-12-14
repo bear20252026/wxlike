@@ -273,12 +273,14 @@ actions:
   unavailable_reason: null
 - id: call.track.list
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.track_list
+    user_message: 通话本地轨道枚举尚未接入桌面端（原生媒体采集桥 G10/G12 未挂载），当前版本无法列出通话轨道，也不会返回伪造的空轨道列表；音视频通话属 0.6.0 延后范围。
 - id: call.track.mute
   domain: call
   status: implemented
@@ -1545,12 +1547,14 @@ actions:
   unavailable_reason: null
 - id: messaging.history.clear
   domain: messaging
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.messaging.history_clear
+    user_message: 清空本机聊天历史的清理原语尚未接通（待 R1 接入 wxlike-features-messaging 的 history_clear），当前版本不提供清空操作，也不做假清空；需要时可使用会话级删除。
 - id: messaging.history.jump
   domain: messaging
   status: implemented
@@ -1569,12 +1573,14 @@ actions:
   unavailable_reason: null
 - id: messaging.history.purge
   domain: messaging
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.messaging.history_purge
+    user_message: 按保留期或容量清理本地历史尚未接通（待 R1 接入 wxlike-features-messaging 的 history_purge），当前版本不执行自动清理。
 - id: messaging.history.retention.get
   domain: messaging
   status: implemented
@@ -1601,12 +1607,14 @@ actions:
   unavailable_reason: null
 - id: messaging.history.stats
   domain: messaging
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.messaging.history_stats
+    user_message: 本地历史占用统计尚未接通（待 R1 接入 wxlike-features-messaging 的 history_stats），当前版本不展示历史占用统计。
 - id: messaging.messages.page
   domain: messaging
   status: implemented
@@ -1665,12 +1673,14 @@ actions:
   unavailable_reason: null
 - id: messaging.session.delete_everywhere
   domain: messaging
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.messaging.session_delete_everywhere
+    user_message: 全端删除（服务端语义）路由尚未在服务端挂载，当前版本仅支持本机删除 messaging.session.delete_local（7 天内可恢复），不会把本地删除伪装成全端删除。
 - id: messaging.session.delete_local
   domain: messaging
   status: implemented
@@ -2687,12 +2697,14 @@ actions:
   unavailable_reason: null
 - id: rtc.device.list
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.rtc.device_list
+    user_message: 音视频设备枚举依赖原生采集桥（cpal/系统媒体 API，G10/G12），桌面端尚未挂载，当前版本不列出音视频设备，也不把空列表当作“无设备”；音视频通话属 0.6.0 延后范围。
 - id: rtc.device.select
   domain: rtc
   status: implemented
@@ -2711,12 +2723,14 @@ actions:
   unavailable_reason: null
 - id: rtc.e2ee.status
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.rtc.e2ee_status
+    user_message: 通话端到端加密状态依赖成员认证密钥分发通道（REQ-G00-key-distribution），该通道尚未合入，当前版本不展示通话 E2EE 状态，也不承诺端到端加密已开启。
 - id: rtc.recording.consent
   domain: rtc
   status: implemented
@@ -2799,12 +2813,14 @@ actions:
   unavailable_reason: null
 - id: secret.session.agree
   domain: secret
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.secret.session_agree
+    user_message: 秘密聊天的会话密钥协商通道（真实 E2EE 传输适配器）尚未接入，当前版本无法发起秘密会话协商，也不返回伪造的 proposal_id 或密钥；阅后即焚计时与策略标记仍可使用。
 - id: secret.session.disable
   domain: secret
   status: implemented
@@ -2815,12 +2831,14 @@ actions:
   unavailable_reason: null
 - id: secret.session.enable
   domain: secret
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.secret.session_enable
+    user_message: 秘密聊天启用需先接通会话密钥协商与 E2EE 传输，当前版本未接入，不会返回 enabled=true；可使用 secret.session.status 查看本机策略。
 - id: secret.session.exit_clear
   domain: secret
   status: implemented
@@ -2911,12 +2929,14 @@ actions:
   unavailable_reason: null
 - id: security.privacy.evaluate
   domain: security
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.security.privacy_evaluate
+    user_message: 隐私策略评估的本地规则通道尚未接入（桌面桥为 HTTP-only、未链接 features crate，服务端 /api/privacy/evaluate 也未挂载），当前版本不返回编造的可见性或通知判定。
 - id: security.unlock
   domain: security
   status: implemented

@@ -239,3 +239,63 @@ fn ten_fake_mini_capabilities_are_downgraded_to_stubbed_with_reasons() {
         );
     }
 }
+
+#[test]
+fn ten_deferred_capabilities_are_downgraded_to_stubbed_with_reasons() {
+    // 第二批假能力（catalog_drift 假能力探针第二轮抓到）：登记在 IMPLEMENTED，
+    // 处理器却无条件 Err(NotImpl)。0.6.0 明确延后音视频通话（rtc.*/call.track.*）、
+    // 秘密会话 E2EE 协商（secret.session.*），本地历史清理/统计与隐私评估通道也未接通，
+    // 统一降级 STUBBED 并带用户可见 reason，不许继续在 capabilities 里谎报可用。
+    let deferred = [
+        "call.track.list",
+        "messaging.history.clear",
+        "messaging.history.purge",
+        "messaging.history.stats",
+        "messaging.session.delete_everywhere",
+        "rtc.device.list",
+        "rtc.e2ee.status",
+        "secret.session.agree",
+        "secret.session.enable",
+        "security.privacy.evaluate",
+    ];
+
+    let yaml = read_repo("contracts/actions/registry.yaml");
+    let entries = parse_registry(&yaml);
+    let by_id: std::collections::BTreeMap<&str, &RegistryEntry> =
+        entries.iter().map(|e| (e.id.as_str(), e)).collect();
+
+    for id in deferred {
+        let entry = by_id
+            .get(id)
+            .unwrap_or_else(|| panic!("{id} 必须登记在 registry.yaml"));
+        assert_eq!(
+            entry.status, "stubbed",
+            "{id} 必须降级为 stubbed，实际 status={}",
+            entry.status
+        );
+        let key = entry
+            .message_key
+            .as_ref()
+            .unwrap_or_else(|| panic!("{id} 必须带 unavailable_reason.message_key"));
+        assert!(!key.trim().is_empty(), "{id} 的 message_key 为空");
+    }
+
+    let live_impl: BTreeSet<&str> = wxlike_ui_lib::core_bridge::IMPLEMENTED_ACTIONS
+        .iter()
+        .map(|s| s.as_ref())
+        .collect();
+    let live_stub: BTreeSet<&str> = wxlike_ui_lib::core_bridge::STUBBED_ACTIONS
+        .iter()
+        .map(|s| s.as_ref())
+        .collect();
+    for id in deferred {
+        assert!(
+            !live_impl.contains(id),
+            "{id} 不许继续出现在活符号 IMPLEMENTED_ACTIONS"
+        );
+        assert!(
+            live_stub.contains(id),
+            "{id} 必须出现在活符号 STUBBED_ACTIONS（降级后仍要有路由臂并如实拒绝）"
+        );
+    }
+}
