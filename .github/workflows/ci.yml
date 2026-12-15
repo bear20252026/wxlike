@@ -974,7 +974,7 @@ jobs:
     needs:
     - select
     if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:

@@ -227,7 +227,11 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
         val coordinator = sessionRefreshCoordinator
             ?: return SessionRefreshOutcome.Failed("会话恢复器未就绪，无法静默续期")
         return when (val outcome = coordinator.refreshAfterUnauthorized()) {
-            is SessionRefreshOutcome.Refreshed -> {
+            is SessionRefreshOutcome.Refreshed,
+            is SessionRefreshOutcome.RefreshedUnpersisted,
+            -> {
+                // Refreshed / RefreshedUnpersisted 都算续期成功：后者只是没写进加密存储，
+                // 本次进程内会话可用，绝不能因此把用户踢回登录页。
                 _sessionRestoreState.value = SessionRestoreState.Restored(outcome.credential)
                 outcome
             }

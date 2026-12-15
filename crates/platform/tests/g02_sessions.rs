@@ -100,7 +100,16 @@ async fn replayed_refresh_token_kills_the_whole_chain() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let second = body["refresh_token"].as_str().unwrap().to_string();
 
-    // 重放：旧令牌第二次出现 → 整条链作废
+    // 首次重放落在 2 分钟宽限内：补发一枚后继，不吊销（响应丢了能自愈）。
+    let (status, grace_body) = refresh(&app, &first).await;
+    assert_eq!(status, StatusCode::OK, "{grace_body}");
+    assert_ne!(
+        grace_body["refresh_token"].as_str().unwrap(),
+        second,
+        "补发必须是新令牌，不能复用已发出的后继"
+    );
+
+    // 第二次重放：宽限用尽 → 整条链作废
     let (status, _) = refresh(&app, &first).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
@@ -384,7 +393,17 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
         "新 admin access 必须可解析"
     );
 
-    // 旧 refresh 二次使用 → 专用 Replayed（不是泛化 Unauthorized），并吊销整链。
+    // 旧 refresh 首次重放落在宽限内 → 补发（响应死在回程的客户端靠这次自愈）。
+    let graced = state
+        .rotate_session_refresh_scoped(&refresh0, "admin")
+        .expect("宽限内重放应补发后继");
+    assert_eq!(graced.sid, sid0, "补发沿用同一 sid");
+    assert_ne!(
+        graced.refresh_token, pair1.refresh_token,
+        "补发必须是新令牌"
+    );
+
+    // 第二次重放：宽限已用尽 → 专用 Replayed（不是泛化 Unauthorized），并吊销整链。
     let err = state
         .rotate_session_refresh_scoped(&refresh0, "admin")
         .unwrap_err();
@@ -413,6 +432,10 @@ async fn replay_revokes_whole_sid_chain_and_admin_user_are_isolated() {
     let admin1 = state
         .rotate_session_refresh_scoped(&admin0.refresh_token, "admin")
         .unwrap();
+    let grace = state
+        .rotate_session_refresh_scoped(&admin0.refresh_token, "admin")
+        .expect("首次重放走宽限补发");
+    assert_ne!(grace.refresh_token, admin1.refresh_token);
     let err = state
         .rotate_session_refresh_scoped(&admin0.refresh_token, "admin")
         .unwrap_err();
@@ -491,13 +514,15 @@ async fn concurrent_rotations_of_one_refresh_only_one_succeeds() {
     });
 
     let ok = results.iter().filter(|r| r.is_ok()).count();
-    assert_eq!(
-        ok, 1,
-        "并发两次旋转同一 refresh 必须只有一个成功: {results:?}"
-    );
-    let loser = results.into_iter().find(|r| r.is_err()).unwrap();
+    // 宽限允许一次补发：并发抢同一枚令牌最多两个成功（正常轮换 + 补发）。
     assert!(
-        matches!(loser, Err(PlatformError::RefreshReplayed { .. })),
-        "输家应按重放处理（条件 UPDATE 只允许一个赢家）: {loser:?}"
+        (1..=2).contains(&ok),
+        "并发两次旋转同一 refresh 最多一次正常 + 一次补发: {results:?}"
     );
+    if let Some(loser) = results.into_iter().find(|r| r.is_err()) {
+        assert!(
+            matches!(loser, Err(PlatformError::RefreshReplayed { .. })),
+            "输家应按重放处理（条件 UPDATE 只允许一个赢家）: {loser:?}"
+        );
+    }
 }

@@ -3,7 +3,10 @@ jobs:
     name: desktop
     needs: [select]
     if: (needs.select.outputs.desktop == 'true' || needs.select.outputs.ui == 'true') && needs.select.outputs.full_tier == 'true'
-    runs-on: ubuntu-latest
+    # 钉 24.04：ubuntu-latest 已漂到 26.04，镜像里的 packages.microsoft.com 源
+    # 对 26.04（resolute）返 403，`apt-get update` 直接 exit 100，与本次改动无关。
+    # webkit2gtk-4.1 这条工具链只在 24.04 上验过，升级镜像另开 PR。
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:

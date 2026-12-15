@@ -30,6 +30,14 @@ sealed interface SessionRefreshResponse {
      * @param invalid true=服务端明确拒绝该 refresh（过期/已消费/重放/非 user audience，
      *   HTTP 401 `REFRESH_INVALID`），必须降级为未登录并清密文；false=网络/5xx 等瞬时失败，
      *   编排同样按失败收敛（本次不假装续期成功），但原因文案区分可重试与需重新登录。
+     * @param rotated true=**请求已到达服务端并返回了 2xx**，只是响应体没读全/没解析出来。
+     *   此时旧 refresh 已按一次性语义被消费，本地绝不能继续把它当有效凭据：
+     *   编排必须在服务端宽限窗口内立即重试一次（服务端会补发后继），
+     *   而不是把这次失败当成"什么都没发生"。
      */
-    data class Failure(val reason: String, val invalid: Boolean) : SessionRefreshResponse
+    data class Failure(
+        val reason: String,
+        val invalid: Boolean,
+        val rotated: Boolean = false,
+    ) : SessionRefreshResponse
 }

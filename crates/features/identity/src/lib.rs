@@ -26,6 +26,7 @@ pub mod qr_login;
 pub mod qr_rate;
 pub mod recovery;
 pub mod refresh;
+pub(crate) mod refresh_grace;
 pub mod session;
 pub mod step_up;
 pub mod throttle;
@@ -165,7 +166,8 @@ CREATE TABLE IF NOT EXISTS identity_refresh (
     created_at  INTEGER NOT NULL,
     expires_at  INTEGER NOT NULL,
     used_at     INTEGER,
-    revoked_at  INTEGER
+    revoked_at  INTEGER,
+    grace_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_identity_refresh_sid ON identity_refresh(sid);
 CREATE INDEX IF NOT EXISTS idx_identity_refresh_device
@@ -372,7 +374,29 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     qr_rate::migrate(conn)?;
     ensure_job_open_unique(conn)?;
     governance::migrate(conn)?;
-    ensure_sessions_audience(conn)
+    ensure_sessions_audience(conn)?;
+    ensure_refresh_grace(conn)
+}
+
+/// 老库补 `grace_at` 列（轮换宽限补发用）：存在才补，缺表就跳过。
+fn ensure_refresh_grace(conn: &rusqlite::Connection) -> Result<()> {
+    let mut have = Vec::new();
+    {
+        let Ok(mut stmt) = conn.prepare("PRAGMA table_info(identity_refresh)") else {
+            return Ok(());
+        };
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for name in rows {
+            have.push(name?);
+        }
+    }
+    if have.is_empty() {
+        return Ok(());
+    }
+    if !have.iter().any(|name| name == "grace_at") {
+        conn.execute_batch("ALTER TABLE identity_refresh ADD COLUMN grace_at INTEGER;")?;
+    }
+    Ok(())
 }
 
 /// M-47：收敛历史重复的开放作业，再建部分唯一索引。

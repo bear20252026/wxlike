@@ -50,8 +50,12 @@ class HttpSessionRefreshGateway(
                 )
             }
 
+            // responseCode 本身能拿到 = 请求已经到达服务端；此后读体失败**不代表服务端
+            // 没开销**。下面的 IOException 分支必须把 rotated 标成 true，否则调用方会
+            // 拿一枚已被消费的 refresh 继续重试，最终撞上服务端重放吊销。
+            var code = 0
             try {
-                val code = conn.responseCode
+                code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 when {
@@ -69,6 +73,8 @@ class HttpSessionRefreshGateway(
                 SessionRefreshResponse.Failure(
                     reason = "读取刷新响应时网络异常：${e.javaClass.simpleName}",
                     invalid = false,
+                    // 2xx 已回但体没读全：服务端很可能已经轮换，旧票已被消费。
+                    rotated = code in 200..299,
                 )
             } finally {
                 conn.disconnect()
@@ -79,12 +85,21 @@ class HttpSessionRefreshGateway(
         val obj = try {
             JSONObject(text)
         } catch (e: Exception) {
-            return SessionRefreshResponse.Failure("刷新响应不是合法 JSON，拒绝假装续期成功", invalid = false)
+            // 2xx 但体解析不出来：旧票已被服务端消费，必须让编排在宽限窗口内重试。
+            return SessionRefreshResponse.Failure(
+                "刷新响应不是合法 JSON，拒绝假装续期成功",
+                invalid = false,
+                rotated = true,
+            )
         }
         val access = obj.optString("access_token")
         val refresh = obj.optString("refresh_token")
         if (access.isBlank() || refresh.isBlank()) {
-            return SessionRefreshResponse.Failure("刷新成功但回执缺少 access/refresh token，拒绝假装续期成功", invalid = false)
+            return SessionRefreshResponse.Failure(
+                "刷新成功但回执缺少 access/refresh token，拒绝假装续期成功",
+                invalid = false,
+                rotated = true,
+            )
         }
         return SessionRefreshResponse.Success(
             accessToken = access,

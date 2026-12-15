@@ -2,6 +2,8 @@ package com.wxlike.mobile.core.session
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -235,6 +237,108 @@ class SessionRefreshCoordinatorTest {
     }
 
     // ------------------------------------------------------------------
+    // 场景 4：服务端已轮换、响应体没读全（rotated=true）→ 宽限内重试一次
+    // ------------------------------------------------------------------
+
+    @Test
+    fun rotatedButUnreadableResponse_retriesOnceAndRecovers() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(old) }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector()
+        // 第一次：2xx 但体没读全（旧票已被消费）；第二次：服务端宽限补发后继。
+        val gateway = SequencedGateway(
+            SessionRefreshResponse.Failure("读取刷新响应时网络异常：SocketTimeoutException", invalid = false, rotated = true),
+            SessionRefreshResponse.Success("recovered-access", "recovered-refresh", 5_000L, "user-16"),
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway, clock = { 2_000L })
+
+        val outcome = coordinator.refreshAfterUnauthorized()
+
+        assertTrue("重试拿到后继后必须算续期成功", outcome is SessionRefreshOutcome.Refreshed)
+        assertEquals("必须且只重试一次", 2, gateway.calls.get())
+        assertEquals("新令牌必须落盘", "recovered-refresh", store.savedCredentials.single().refreshToken)
+        assertEquals("内存回灌新 access", "recovered-access", holder.get()?.token)
+        assertEquals("这种失败绝不能清密文", 0, store.clearCalls)
+    }
+
+    @Test
+    fun rotatedAndStillFailing_staysLoggedInAsUnavailable() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(old) }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector()
+        val gateway = FakeRefreshGateway(
+            SessionRefreshResponse.Failure("读取刷新响应时网络异常：EOFException", invalid = false, rotated = true),
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val outcome = coordinator.refreshAfterUnauthorized()
+
+        assertTrue(
+            "重试仍失败也只能是 Unavailable（可重试），不能是 Failed（登出）",
+            outcome is SessionRefreshOutcome.Unavailable,
+        )
+        assertEquals("原始调用 + 一次重试", 2, gateway.calls.get())
+        assertEquals("绝不能清密文", 0, store.clearCalls)
+        assertEquals("绝不能清核心 token", 0, injector.clearCalls)
+    }
+
+    // ------------------------------------------------------------------
+    // 场景 5：轮换成功但加密落盘失败 → 不踢登录，清掉已死的旧密文
+    // ------------------------------------------------------------------
+
+    @Test
+    fun persistFailureAfterRotation_keepsSessionAndClearsDeadCiphertext() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply {
+            loadResult = SessionRestoreResult.Restored(old)
+            saveResult = SessionSaveResult.Failed("Keystore 写入失败")
+        }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector()
+        val gateway = FakeRefreshGateway(
+            SessionRefreshResponse.Success("fresh-access", "fresh-refresh", 9_000L, "user-16"),
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val outcome = coordinator.refreshAfterUnauthorized()
+
+        assertTrue(
+            "落盘失败不等于鉴权失败：必须是 RefreshedUnpersisted，不能是 Failed",
+            outcome is SessionRefreshOutcome.RefreshedUnpersisted,
+        )
+        assertEquals("保证尝试了两次落盘", 2, store.savedCredentials.size)
+        assertEquals("旧密文（已消费的 refresh）必须清掉，避免下次冷启动撞重放", 1, store.clearCalls)
+        assertEquals("本次会话照常可用", "fresh-access", holder.get()?.token)
+        assertEquals("核心也换成新 access", listOf("fresh-access"), injector.injectedTokens)
+        assertEquals("不得清核心 token", 0, injector.clearCalls)
+    }
+
+    // ------------------------------------------------------------------
+    // 场景 6：领跑协程被取消（用户切页）→ 不是登出
+    // ------------------------------------------------------------------
+
+    @Test
+    fun cancelledRefresh_isNotTreatedAsLogout() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(old) }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector()
+        val gateway = SuspendingGateway()
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { coordinator.refreshAfterUnauthorized() }
+        gateway.entered.await()
+        job.cancel()
+        job.join()
+
+        assertEquals("取消绝不能清密文（那等于登出）", 0, store.clearCalls)
+        assertEquals("取消绝不能清核心 token", 0, injector.clearCalls)
+        assertEquals("内存会话仍在", old, holder.get())
+    }
+
+    // ------------------------------------------------------------------
     // 测试替身
     // ------------------------------------------------------------------
 
@@ -292,6 +396,28 @@ class SessionRefreshCoordinatorTest {
         var wipeCalls: Int = 0
         fun wipe() {
             wipeCalls++
+        }
+    }
+
+    /** 按调用顺序返回不同响应的网关（模拟"第一次响应丢了、重试成功"）。 */
+    private class SequencedGateway(
+        private vararg val responses: SessionRefreshResponse,
+    ) : SessionRefreshGateway {
+        val calls = AtomicInteger(0)
+
+        override suspend fun refresh(refreshToken: String): SessionRefreshResponse {
+            val index = calls.getAndIncrement().coerceAtMost(responses.size - 1)
+            return responses[index]
+        }
+    }
+
+    /** 永远挂起的网关：用于验证"协程被取消"这条路径。 */
+    private class SuspendingGateway : SessionRefreshGateway {
+        val entered = CountDownLatch(1)
+
+        override suspend fun refresh(refreshToken: String): SessionRefreshResponse {
+            entered.countDown()
+            awaitCancellation()
         }
     }
 }

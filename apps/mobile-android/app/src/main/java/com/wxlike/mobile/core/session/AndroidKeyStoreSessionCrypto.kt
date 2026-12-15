@@ -110,11 +110,18 @@ class SharedPreferencesSessionBlobStore(context: Context) : SessionBlobStore {
 
     override fun writeBlob(blob: ByteArray) {
         val encoded = Base64.encodeToString(blob, Base64.NO_WRAP)
-        prefs.edit().putString(KEY_SESSION_BLOB, encoded).apply()
+        // 用 commit() 而不是 apply()：refresh 是一次性轮换，旧票在服务端已被消费。
+        // apply() 只保证写进内存、落盘异步；写完立刻被杀进程，磁盘上仍是旧密文，
+        // 下次冷启动就会拿一枚已死令牌去刷新，命中重放检测、整链吊销。
+        // 这条状态是安全相关且必须持久化的，宁可同步这几毫秒。
+        if (!prefs.edit().putString(KEY_SESSION_BLOB, encoded).commit()) {
+            throw SessionPersistException("会话密文写入失败（SharedPreferences.commit 返回 false）")
+        }
     }
 
     override fun clear() {
-        prefs.edit().remove(KEY_SESSION_BLOB).apply()
+        // 清除同样要落盘：漏清等于把旧密文留给下一次冷启动。
+        prefs.edit().remove(KEY_SESSION_BLOB).commit()
     }
 
     private companion object {

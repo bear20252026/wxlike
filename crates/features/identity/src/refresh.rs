@@ -1,14 +1,25 @@
 //! G02-01 刷新令牌链：轮换 + 重放检测。
 //!
 //! 每次刷新**作废旧令牌、签发新令牌**，形成一条 `generation` 递增的链。旧令牌
-//! 被再次使用只有两种解释：客户端重试竞态，或令牌已泄露。两者都按重放处理——
-//! 整条链立刻作废（含当前有效令牌），用户必须重新登录。宁可多一次登录，也不
-//! 让攻击者与被盗设备共享一条长期有效的链。
+//! 被再次使用通常只有两种解释：客户端重试竞态，或令牌已泄露。
+//!
+//! 这两者在**短窗口内无法区分**，而按重放一律吊销的代价是：服务端轮换成功、
+//! 响应在回程丢了（移动网络切基站、超时、进程被杀）这种必然事件，会把用户的
+//! 整条链废掉、强制重新登录。因此轮换带一个 `REFRESH_GRACE_MS` 宽限：
+//!
+//! * 旧令牌在 `used_at` 之后的宽限窗口内再次到达，且该行**尚未发放过宽限**：
+//!   就地补发一枚新后继（新值、新过期时间），不吊销任何东西；
+//! * 同一枚旧令牌只能用一次宽限（`grace_at` 标记）；第二次重试、或超出窗口，
+//!   仍按重放处理，整条链作废。
+//!
+//! 这样"响应丢了"能自愈，"令牌真被盗"依然在窗口外被连根拔起。
 //!
 //! 库里只存 `sha256(token)`：备份/快照泄露不产生可用凭据。
 
 use hmac::Mac as _;
 
+pub use crate::refresh_grace::REFRESH_GRACE_MS;
+use crate::refresh_grace::{mint_grace_successor_with, mint_successor_with, within_grace};
 use crate::session::Features;
 use crate::sqlport::{ColKind, SqlExec, SqlParam, SqlValue};
 use crate::{digest, random_hex, Audience, IdError, Result, REFRESH_TTL_MS, TOKEN_BYTES};
@@ -26,6 +37,8 @@ pub struct ChainRow {
     pub expires_at: i64,
     pub used_at: Option<i64>,
     pub revoked_at: Option<i64>,
+    /// 宽限补发的标记：非空表示这枚旧令牌已经用过唯一一次宽限。
+    pub grace_at: Option<i64>,
 }
 
 /// 轮换结果：新令牌 + 该链的归属信息（调用方据此重建访问令牌）。
@@ -66,9 +79,10 @@ struct RawChain {
     expires_at: i64,
     used_at: Option<i64>,
     revoked_at: Option<i64>,
+    grace_at: Option<i64>,
 }
 
-const RAW_KINDS: [ColKind; 10] = [
+const RAW_KINDS: [ColKind; 11] = [
     ColKind::Text,
     ColKind::Text,
     ColKind::Text,
@@ -77,6 +91,7 @@ const RAW_KINDS: [ColKind; 10] = [
     ColKind::Int,
     ColKind::Int,
     ColKind::Int,
+    ColKind::OptInt,
     ColKind::OptInt,
     ColKind::OptInt,
 ];
@@ -111,6 +126,7 @@ fn raw_values(values: Vec<SqlValue>) -> Result<RawChain> {
     let expires_at = chain_int(&mut it)?;
     let used_at = chain_opt_int(&mut it)?;
     let revoked_at = chain_opt_int(&mut it)?;
+    let grace_at = chain_opt_int(&mut it)?;
     Ok(RawChain {
         token_hash,
         sid,
@@ -122,6 +138,7 @@ fn raw_values(values: Vec<SqlValue>) -> Result<RawChain> {
         expires_at,
         used_at,
         revoked_at,
+        grace_at,
     })
 }
 
@@ -141,11 +158,12 @@ fn decode(raw: RawChain) -> Result<ChainRow> {
         expires_at: raw.expires_at,
         used_at: raw.used_at,
         revoked_at: raw.revoked_at,
+        grace_at: raw.grace_at,
     })
 }
 
 const SELECT_ROW: &str = "SELECT token_hash, sid, user_id, device_id, audience, generation, \
-     created_at, expires_at, used_at, revoked_at FROM identity_refresh";
+     created_at, expires_at, used_at, revoked_at, grace_at FROM identity_refresh";
 
 /// 端口版 `issue`。
 pub fn issue_with<E: SqlExec + ?Sized>(
@@ -207,6 +225,18 @@ pub fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<Chai
         .transpose()
 }
 
+/// 按摘要读行（并发输家重读同一行用）。
+fn find_by_hash_with<E: SqlExec + ?Sized>(exec: &E, token_hash: &str) -> Result<Option<ChainRow>> {
+    let sql = format!("{SELECT_ROW} WHERE token_hash = ?1");
+    exec.query(&sql, &[SqlParam::Text(token_hash.to_string())], &RAW_KINDS)?
+        .map(raw_values)
+        .transpose()?
+        .map(decode)
+        .transpose()
+}
+
+/// 轮换宽限窗口（毫秒）。
+///
 /// 轮换结果的二值形态：被拒绝也已“在事务内完成撤销”，提交后再转错误。
 #[derive(Clone, Debug)]
 pub enum RotateOutcome {
@@ -264,40 +294,105 @@ pub fn rotate_outcome_with<E: SqlExec + ?Sized>(
     if row.revoked_at.is_some() {
         return Ok(RotateOutcome::Rejected(RotateReject::Revoked));
     }
-    if row.used_at.is_some() {
-        revoke_sid_with(exec, &row.sid, now)?;
-        return Ok(RotateOutcome::Rejected(RotateReject::Replay {
-            sid: row.sid,
-        }));
+    if let Some(outcome) = replay_outcome(exec, &row, now)? {
+        return Ok(outcome);
     }
+    if let Some(reason) = dead_chain_reason(exec, &row, now)? {
+        return revoke_and_reject(exec, &row.sid, reason, now);
+    }
+    finish_rotation(exec, &row, now)
+}
+
+/// 旧令牌的收敛：宽限补发，或按重放吊销整链。
+///
+/// `used_at` 为空表示这枚令牌还没被用过，交给后续检查。
+fn replay_outcome<E: SqlExec + ?Sized>(
+    exec: &E,
+    row: &ChainRow,
+    now: i64,
+) -> Result<Option<RotateOutcome>> {
+    let Some(used_at) = row.used_at else {
+        return Ok(None);
+    };
+    // 宽限补发：服务端已轮换、响应没到客户端。窗口内且本行没发放过宽限时，
+    // 就地再发一枚后继——客户端拿到的仍是可用令牌，链路不受伤。
+    let in_window = row.expires_at > now && within_grace(used_at, now) && row.grace_at.is_none();
+    if in_window {
+        if let Some(rotated) = mint_grace_successor_with(exec, row, now)? {
+            return Ok(Some(RotateOutcome::Rotated(rotated)));
+        }
+    }
+    let rejected = revoke_and_reject(
+        exec,
+        &row.sid,
+        RotateReject::Replay {
+            sid: row.sid.clone(),
+        },
+        now,
+    )?;
+    Ok(Some(rejected))
+}
+
+/// 链已经不可用的原因：过期、访问会话消失、临时认证。
+///
+/// 三者都在返回前吊销整链；`None` 表示链仍可轮换。
+fn dead_chain_reason<E: SqlExec + ?Sized>(
+    exec: &E,
+    row: &ChainRow,
+    now: i64,
+) -> Result<Option<RotateReject>> {
     if row.expires_at <= now {
-        revoke_sid_with(exec, &row.sid, now)?;
-        return Ok(RotateOutcome::Rejected(RotateReject::Expired {
-            sid: row.sid,
+        return Ok(Some(RotateReject::Expired {
+            sid: row.sid.clone(),
         }));
     }
     if !access_alive_with(exec, &row.sid, now)? {
-        revoke_sid_with(exec, &row.sid, now)?;
-        return Ok(RotateOutcome::Rejected(RotateReject::SessionGone {
-            sid: row.sid,
+        return Ok(Some(RotateReject::SessionGone {
+            sid: row.sid.clone(),
         }));
     }
     if is_temp_auth_with(exec, &row.sid)? {
-        revoke_sid_with(exec, &row.sid, now)?;
-        return Ok(RotateOutcome::Rejected(RotateReject::TempAuth {
-            sid: row.sid,
+        return Ok(Some(RotateReject::TempAuth {
+            sid: row.sid.clone(),
         }));
     }
-    match mint_successor_with(exec, &row, now)? {
-        Some(rotated) => Ok(RotateOutcome::Rotated(rotated)),
-        None => {
-            // 并发轮换：另一个请求抢先用了这枚令牌，本次按重放处理。
-            revoke_sid_with(exec, &row.sid, now)?;
-            Ok(RotateOutcome::Rejected(RotateReject::Replay {
-                sid: row.sid,
-            }))
+    Ok(None)
+}
+
+/// 吊销整条链并给出拒绝结果（事务由调用方提交）。
+fn revoke_and_reject<E: SqlExec + ?Sized>(
+    exec: &E,
+    sid: &str,
+    reason: RotateReject,
+    now: i64,
+) -> Result<RotateOutcome> {
+    revoke_sid_with(exec, sid, now)?;
+    Ok(RotateOutcome::Rejected(reason))
+}
+
+/// 正常轮换的最后一跳：抢到 `used_at` 才能发后继，抢输按重放处理。
+fn finish_rotation<E: SqlExec + ?Sized>(
+    exec: &E,
+    row: &ChainRow,
+    now: i64,
+) -> Result<RotateOutcome> {
+    if let Some(rotated) = mint_successor_with(exec, row, now)? {
+        return Ok(RotateOutcome::Rotated(rotated));
+    }
+    // 输给并发：重读这一行，对手刚消费掉就走宽限补发；直接吊销会把赢家的新令牌一起废掉。
+    if let Some(fresh) = find_by_hash_with(exec, &row.token_hash)? {
+        if let Some(outcome) = replay_outcome(exec, &fresh, now)? {
+            return Ok(outcome);
         }
     }
+    revoke_and_reject(
+        exec,
+        &row.sid,
+        RotateReject::Replay {
+            sid: row.sid.clone(),
+        },
+        now,
+    )
 }
 
 /// `FeatureNoLogin`（`L`）：临时认证**不得**换出永久会话。
@@ -338,46 +433,6 @@ fn access_alive_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Resu
         })
         .transpose()?;
     Ok(matches!(expires_at, Some(at) if at > now))
-}
-
-/// 标记旧令牌已用 + 落新令牌；条件更新输给并发时返回 `None`。
-fn mint_successor_with<E: SqlExec + ?Sized>(
-    exec: &E,
-    row: &ChainRow,
-    now: i64,
-) -> Result<Option<Rotated>> {
-    let raw = random_hex(TOKEN_BYTES);
-    let n = exec.exec(
-        "UPDATE identity_refresh SET used_at = ?2 WHERE token_hash = ?1 AND used_at IS NULL",
-        &[SqlParam::Text(row.token_hash.clone()), SqlParam::Int(now)],
-    )?;
-    if n != 1 {
-        return Ok(None);
-    }
-    exec.exec(
-        "INSERT INTO identity_refresh(token_hash, sid, user_id, device_id, audience, \
-         generation, created_at, expires_at, used_at, revoked_at) \
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL)",
-        &[
-            SqlParam::Text(digest(&raw)),
-            SqlParam::Text(row.sid.clone()),
-            SqlParam::Text(row.user_id.clone()),
-            SqlParam::Text(row.device_id.clone()),
-            SqlParam::Text(row.audience.as_str().to_string()),
-            SqlParam::Int(row.generation + 1),
-            SqlParam::Int(now),
-            SqlParam::Int(row.expires_at),
-        ],
-    )?;
-    Ok(Some(Rotated {
-        sid: row.sid.clone(),
-        user_id: row.user_id.clone(),
-        device_id: row.device_id.clone(),
-        audience: row.audience,
-        generation: row.generation + 1,
-        refresh_token: raw,
-        expires_at: row.expires_at,
-    }))
 }
 
 /// 票据载荷（上游 `tokenLayout` 的等价字段集）。
@@ -707,8 +762,58 @@ mod tests {
         );
     }
 
+    /// 服务端已轮换、响应死在回程：宽限窗口内重试必须拿到可用后继，链不受损。
+    /// 这是"用几天突然要重新登录"的根因回归用例。
     #[test]
-    fn replay_kills_the_whole_chain() {
+    fn grace_reissues_after_lost_response() {
+        let conn = db();
+        session_row(&conn, "s1", 1_000);
+        let first = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
+        let _second = rotate(&conn, &first, 1_100).unwrap();
+        // 客户端没收到响应，120 秒内用旧令牌重试 → 补发一枚新后继。
+        let recovered = rotate(&conn, &first, 1_200).unwrap();
+        assert_eq!(recovered.generation, 3);
+        // 补发的令牌本身可用，链继续往下走。
+        let next = rotate(&conn, &recovered.refresh_token, 1_250).unwrap();
+        assert_eq!(next.generation, 4);
+    }
+
+    /// 宽限只给一次：同一枚旧令牌再来一次就是真重放，整链连根拔起。
+    #[test]
+    fn second_grace_replay_kills_the_chain() {
+        let conn = db();
+        session_row(&conn, "s1", 1_000);
+        let first = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
+        let _second = rotate(&conn, &first, 1_100).unwrap();
+        let recovered = rotate(&conn, &first, 1_200).unwrap();
+        let err = rotate(&conn, &first, 1_300).unwrap_err();
+        assert!(matches!(err, IdError::Unauthorized(m) if m.contains("replay")));
+        // 攻击者重放之后，合法客户端手里的新令牌也必须失效。
+        assert!(matches!(
+            rotate(&conn, &recovered.refresh_token, 1_400),
+            Err(IdError::Unauthorized(_))
+        ));
+    }
+
+    /// 超出宽限窗口：不存在"补发"这回事，直接按重放吊销。
+    #[test]
+    fn replay_after_grace_window_kills_the_chain() {
         let conn = db();
         session_row(&conn, "s1", 1_000);
         let first = issue_default_with(
@@ -721,13 +826,34 @@ mod tests {
         )
         .unwrap();
         let second = rotate(&conn, &first, 1_100).unwrap();
-        let err = rotate(&conn, &first, 1_200).unwrap_err();
+        let late = 1_100 + REFRESH_GRACE_MS + 1;
+        let err = rotate(&conn, &first, late).unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(m) if m.contains("replay")));
-        // 攻击者重放之后，合法客户端手里的新令牌也必须失效。
         assert!(matches!(
-            rotate(&conn, &second.refresh_token, 1_300),
+            rotate(&conn, &second.refresh_token, late + 1),
             Err(IdError::Unauthorized(_))
         ));
+    }
+
+    /// 滑动续期：后继令牌的过期时间是 `now + REFRESH_TTL`，不是继承旧行的绝对期限。
+    #[test]
+    fn successor_expiry_slides_forward() {
+        let conn = db();
+        session_row(&conn, "s1", 1_000);
+        let first = issue_default_with(
+            &crate::sqlport::SqliteExec(&conn),
+            "u1",
+            "s1",
+            "dev-aaaa1111",
+            Audience::User,
+            1_000,
+        )
+        .unwrap();
+        let later = 1_900;
+        let rotated = rotate(&conn, &first, later).unwrap();
+        assert_eq!(rotated.expires_at, later + REFRESH_TTL_MS);
+        // 旧行是 1_000 + 30 天；滑动后必须比它更晚，否则等于没续期。
+        assert!(rotated.expires_at > 1_000 + REFRESH_TTL_MS);
     }
 
     #[test]

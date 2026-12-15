@@ -27,3 +27,12 @@ class SessionDecryptException(
     message: String,
     cause: Throwable? = null,
 ) : Exception(message, cause)
+
+/**
+ * 落盘失败的显式异常：`SharedPreferences.commit()` 返回 false 等。
+ *
+ * 与 [SessionDecryptException] 分开：读失败意味着"密文不可信，删掉降级"，
+ * 写失败意味着"旧密文还在，得决定保留还是清除"——两者的处理策略相反，
+ * 合成一个异常会让调用方只能猜。
+ */
+class SessionPersistException(message: String, cause: Throwable? = null) : Exception(message, cause)
