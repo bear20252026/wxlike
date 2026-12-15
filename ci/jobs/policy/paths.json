@@ -31,7 +31,7 @@
       "crates/core/src/envelope.rs",
       "crates/core/src/proto.rs",
       "crates/client-web/src/wire.rs",
-      "apps/mobile/lib/src/rust/**",
+      "archive/flutter-mobile/**",
       "composition/**"
     ],
     "ui": [
@@ -45,7 +45,7 @@
       "ui/src-tauri/**"
     ],
     "mobile": [
-      "apps/mobile/**",
+      "archive/flutter-mobile/**",
       "crates/ffi/**"
     ],
     "ci": [

@@ -65,8 +65,9 @@ _FALLBACK_SELECT_FLAGS = {
     "e2e": ["rust", "ci", "full_tier"],
     "pg-migration": ["rust", "full_tier"],
     "performance": ["rust", "ci", "full_tier"],
-    "ios": ["mobile", "contract"],
-    # flutter / android 已退役（disabled-jobs.json），不走选路判定。
+    # P2-8：flutter / android / ios 三个 Flutter 出包作业已随 apps/mobile 归档到
+    # archive/flutter-mobile 而删除（含 disabled-jobs.json 台账条目），不再走选路判定。
+    # 原生移动端作业为 mobile-android（Kotlin，静态守卫）与 mobile-ios（Swift，非阻塞）。
 }
 
 _SELECT_FLAG_RE = None  # lazy compile

@@ -23,158 +23,6 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  android-release:
-    name: android-release
-    if: false
-    runs-on: ubuntu-latest
-    environment: mobile-release
-    permissions:
-      contents: read
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-    - name: toolchain
-      shell: bash
-      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-
-        rustup default "$RUSTUP_TOOLCHAIN"
-
-        # release APK/AAB 打三个 ABI，交叉编译就得有三个 android target
-
-        rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-
-        '
-    - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91
-      with:
-        tool: cargo-ndk
-    - name: C8 Android SDK components
-      shell: bash
-      run: "# `flutter.ndkVersion` 是 28.2.13676358（Flutter 3.47 默认）。runner 预装的\n# NDK 比它旧，AGP 会直接报 \"NDK not configured\"，所以显式装一次——\n# 版本写死在这里，别指望\"runner 上应该会有\"。\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\nif [ ! -x \"$SDKMANAGER\" ]; then\n  echo \"::error::sdkmanager 不在 $SDKMANAGER；runner 镜像可能变了，检查 ANDROID_HOME\" >&2\n  ls \"$ANDROID_HOME\" >&2 || true\n  exit 1\nfi\nyes | \"$SDKMANAGER\" --licenses > /dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"ndk;28.2.13676358\" \"platforms;android-36\" \"build-tools;36.0.0\" > /dev/null\n"
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
-      with:
-        add-rust-environment-hash-key: false
-        key: ${{ runner.os }}-android-release-${{ env.RUSTUP_TOOLCHAIN }}
-    - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
-      with:
-        flutter-version: 3.47.0
-        channel: stable
-        cache: false
-    - name: C8 require signing material
-      shell: bash
-      env:
-        KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
-      run: "missing=0\nfor name in KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD CERT_SHA256; do\n  if [ -z \"${!name:-}\" ]; then echo \"::error::secret $name is not configured in the mobile-release environment\"; missing=1; fi\ndone\n[ \"$missing\" = 0 ] || exit 1\necho \"$KEYSTORE\" | base64 -d > \"$RUNNER_TEMP/release.keystore\"\ncat > apps/mobile/android/key.properties <<EOF\nstoreFile=$RUNNER_TEMP/release.keystore\nstorePassword=$STORE_PASSWORD\nkeyAlias=$KEY_ALIAS\nkeyPassword=$KEY_PASSWORD\nEOF\nchmod 600 \"$RUNNER_TEMP/release.keystore\" apps/mobile/android/key.properties\n"
-    - name: C8 regenerate bindings and fetch packages
-      shell: bash
-      run: 'bash crates/ffi/regenerate.sh
-
-        cd apps/mobile
-
-        flutter pub get
-
-        '
-    - name: C8 cross-compile libwxlike_ffi.so
-      shell: bash
-      run: "# jniLibs 下的 .so 是 gitignore 的产物（.gitignore:26）。这一步没了，release\n# 包照样打得出来、照样签得好，但装上就是启动即崩：Dart FFI 找不到\n# libwxlike_ffi.so。CI job 里已经补过同一步，release 必须同口径。\ncargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \\\n  -o apps/mobile/android/app/src/main/jniLibs \\\n  build -p wxlike-ffi --release\n# release 产物带符号表，strip 掉能少一半，apk 体积直接受影响。\n# 坑：**不要加 `-type f`**——NDK 里的 llvm-strip 是指向 llvm-strip-18 的\n# 符号链接，`-type f` 会把它们全过滤掉，STRIP 变成空串 → exit 127。\nSTRIP=$(find \"$ANDROID_HOME/ndk\" -name 'llvm-strip' 2>/dev/null | sort | tail -1)\nif [ -n \"$STRIP\" ] && [ -x \"$STRIP\" ]; then\n  for abi in arm64-v8a armeabi-v7a x86_64; do\n    so=\"apps/mobile/android/app/src/main/jniLibs/$abi/libwxlike_ffi.so\"\n    if [ -f \"$so\" ]; then\n      \"$STRIP\" --strip-unneeded \"$so\"\n      ls -lh \"$so\"\n    fi\n  done\nelse\n  echo \"警告：找不到可执行的 llvm-strip，跳过 strip（apk 会大一些）\" >&2\nfi\n"
-    - name: C8 signed release APK + AAB
-      shell: bash
-      run: "flutter build apk --release \\\n  --target-platform android-arm,android-arm64,android-x64 \\\n  --split-debug-info=build/app/outputs/symbols \\\n  --obfuscate\n# ABI 清单写死，别用 flutter 的默认值：默认一变，AAB 里就会出现\n# 没有 libwxlike_ffi.so 的 ABI（下一步按同样的规则判红）。\nflutter build appbundle --release \\\n  --target-platform android-arm,android-arm64,android-x64 \\\n  --split-debug-info=build/app/outputs/symbols \\\n  --obfuscate\n"
-      working-directory: apps/mobile
-    - name: C8 verify release signature, native lib and symbols
-      shell: bash
-      env:
-        EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
-      run: "version=$(sed -n 's/^version: *\\([^+]*\\).*/\\1/p' apps/mobile/pubspec.yaml | head -1)\npython3 ci/jobs/mobile/check_apk.py \\\n  --apk apps/mobile/build/app/outputs/flutter-apk/app-release.apk \\\n  --aab apps/mobile/build/app/outputs/bundle/release/app-release.aab \\\n  --expected-version \"$version\" \\\n  --symbols-dir apps/mobile/build/app/outputs/symbols \\\n  --require-release-key \\\n  --expected-cert-sha256 \"$EXPECTED_CERT_SHA256\" \\\n  --require-native-lib libwxlike_ffi.so \\\n  --output mobile-evidence/android-release.json\n"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: android-release
-        path: 'apps/mobile/build/app/outputs/flutter-apk/app-release.apk
-
-          apps/mobile/build/app/outputs/bundle/release/app-release.aab
-
-          apps/mobile/build/app/outputs/symbols/**
-
-          mobile-evidence/android-release.json
-
-          '
-        if-no-files-found: error
-        retention-days: 30
-  ios-release:
-    name: ios-release
-    if: false
-    runs-on: macos-latest
-    environment: mobile-release
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-    - name: iOS project must exist
-      shell: bash
-      run: "if [ ! -d apps/mobile/ios ]; then\n  echo \"::error::apps/mobile/ios is absent; no IPA can be produced. G16-03 needs the mobile group to add the iOS runner project, then this gate signs and verifies it.\"\n  exit 1\nfi\n"
-    - name: toolchain
-      shell: bash
-      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-
-        rustup default "$RUSTUP_TOOLCHAIN"
-
-        '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
-      with:
-        add-rust-environment-hash-key: false
-        key: ${{ runner.os }}-ios-release-${{ env.RUSTUP_TOOLCHAIN }}
-    - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
-      with:
-        flutter-version: 3.47.0
-        channel: stable
-        cache: false
-    - name: C8 require signing material
-      shell: bash
-      env:
-        CERT_P12: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
-        CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
-        TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      run: "missing=0\nfor name in CERT_P12 CERT_PASSWORD PROFILE TEAM_ID; do\n  if [ -z \"${!name:-}\" ]; then echo \"::error::secret $name is not configured in the mobile-release environment\"; missing=1; fi\ndone\n[ \"$missing\" = 0 ] || exit 1\nkeychain=\"$RUNNER_TEMP/wxlike-signing.keychain-db\"\nsecurity create-keychain -p \"\" \"$keychain\"\nsecurity set-keychain-settings -lut 21600 \"$keychain\"\nsecurity unlock-keychain -p \"\" \"$keychain\"\necho \"$CERT_P12\" | base64 -d > \"$RUNNER_TEMP/cert.p12\"\nsecurity import \"$RUNNER_TEMP/cert.p12\" -k \"$keychain\" -P \"$CERT_PASSWORD\" -T /usr/bin/codesign\nsecurity set-key-partition-list -S apple-tool:,apple: -s -k \"\" \"$keychain\"\nsecurity list-keychains -d user -s \"$keychain\" $(security list-keychains -d user | tr -d '\"')\nmkdir -p \"$HOME/Library/MobileDevice/Provisioning Profiles\"\necho \"$PROFILE\" | base64 -d > \"$HOME/Library/MobileDevice/Provisioning Profiles/wxlike.mobileprovision\"\nrm -f \"$RUNNER_TEMP/cert.p12\"\nsed \"s/__TEAM_ID__/$TEAM_ID/g\" deploy/signing-docs/ExportOptions.plist > apps/mobile/ios/ExportOptions.plist\n"
-    - name: C8 regenerate bindings and fetch packages
-      shell: bash
-      run: 'bash crates/ffi/regenerate.sh
-
-        cd apps/mobile
-
-        flutter pub get
-
-        '
-    - name: C8 signed IPA
-      shell: bash
-      run: "flutter build ipa --release \\\n  --split-debug-info=build/app/outputs/symbols \\\n  --obfuscate \\\n  --export-options-plist=ios/ExportOptions.plist\n"
-      working-directory: apps/mobile
-    - name: C8 verify distribution signature and version
-      shell: bash
-      run: 'version=$(sed -n ''s/^version: *\([^+]*\).*/\1/p'' apps/mobile/pubspec.yaml | head -1)
-
-        ipa=$(find apps/mobile/build/ios/ipa -name ''*.ipa'' | head -1)
-
-        python3 ci/jobs/mobile/check_ipa.py --ipa "$ipa" --expected-version "$version" --output mobile-evidence/ios-release.json
-
-        '
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ios-release
-        path: 'apps/mobile/build/ios/ipa/*.ipa
-
-          apps/mobile/build/app/outputs/symbols/**
-
-          mobile-evidence/ios-release.json
-
-          '
-        if-no-files-found: error
-        retention-days: 30
   desktop-release:
     name: desktop-release (${{ matrix.platform }})
     strategy:
@@ -304,8 +152,6 @@ jobs:
     - quality-gate
     - security-gate
     - audit-gate
-    - android-release
-    - ios-release
     - desktop-release
     if: always() && needs.ci-gate.result == 'success' && needs.quality-gate.result == 'success' && needs.security-gate.result == 'success' && needs.audit-gate.result == 'success' && needs.desktop-release.result == 'success'
     runs-on: ubuntu-latest
@@ -331,18 +177,6 @@ jobs:
       run: python3 ci/jobs/release/release_meta.py
     - name: release gate - contract registry must be complete
       run: python3 ci/jobs/contract/check_contracts.py --require-registry
-    - name: download android artefacts
-      if: needs.android-release.result == 'success'
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-      with:
-        name: android-release
-        path: artifacts/android
-    - name: download ios artefacts
-      if: needs.ios-release.result == 'success'
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-      with:
-        name: ios-release
-        path: artifacts/ios
     - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
       with:
         pattern: desktop-*
@@ -353,10 +187,6 @@ jobs:
         UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         RELEASE_VERSION: ${{ steps.meta.outputs.version }}
       run: "set -euo pipefail\nsudo apt-get update\nsudo apt-get install -y --no-install-recommends minisign\necho \"pubkey is configured: $([ -n \"$UPDATER_PUBKEY\" ] && echo yes || echo no)\"\n[ -n \"$UPDATER_PUBKEY\" ] || { echo \"::error::TAURI_UPDATER_PUBKEY is not configured\"; exit 1; }\npython3 - \"$UPDATER_PUBKEY\" <<'PY'\nimport hashlib, json, os, subprocess, sys\nfrom pathlib import Path\npubkey = sys.argv[1]\nroot = Path(\"artifacts/desktop\")\nmanifests = sorted(root.rglob(\"manifest-*.json\"))\nif len(manifests) < 3:\n    sys.exit(f\"expected 3 desktop manifests, found {manifests}\")\nfor manifest in manifests:\n    data = json.loads(manifest.read_text(encoding=\"utf-8\"))\n    for platform, entry in data[\"platforms\"].items():\n        name = entry[\"url\"].rsplit(\"/\", 1)[-1]\n        matches = [p for p in root.rglob(name) if p.is_file()]\n        if not matches:\n            sys.exit(f\"artefact {name} for {platform} not downloaded\")\n        artifact = matches[0]\n        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()\n        if digest != entry[\"sha256\"]:\n            sys.exit(f\"sha256 mismatch for {artifact}: {digest} != {entry['sha256']}\")\n        signature = artifact.with_name(artifact.name + \".sig\")\n        if not signature.is_file():\n            sys.exit(f\"signature missing for {artifact}\")\n        result = subprocess.run(\n            [\"minisign\", \"-V\", \"-m\", str(artifact), \"-x\", str(signature), \"-P\", pubkey],\n            capture_output=True, text=True,\n        )\n        if result.returncode != 0:\n            sys.exit(f\"signature rejected for {artifact}: {result.stderr}\")\n        print(f\"verified {platform}: {name}\")\nPY\npython3 ci/jobs/desktop/make_update_manifest.py \\\n  --merge $(find artifacts/desktop -name 'manifest-*.json' | sort) \\\n  --require-signature \\\n  --output release-evidence/latest.json\npython3 - \"$RELEASE_VERSION\" <<'PY'\nimport json, sys\nfrom pathlib import Path\ndata = json.loads(Path(\"release-evidence/latest.json\").read_text(encoding=\"utf-8\"))\nif data.get(\"version\") != sys.argv[1]:\n    sys.exit(f\"desktop version {data.get('version')} != release {sys.argv[1]}\")\nPY\n"
-    - name: validate mobile and device evidence
-      if: needs.android-release.result == 'success' && needs.ios-release.result == 'success'
-      shell: bash
-      run: "set -euo pipefail\nandroid=$(find artifacts/android -name 'android-release.json' | head -1)\nios=$(find artifacts/ios -name 'ios-release.json' | head -1)\npython3 - \"$android\" \"$ios\" <<'PY'\nimport json, sys\nfrom pathlib import Path\nfor path, label in ((sys.argv[1], \"android\"), (sys.argv[2], \"ios\")):\n    data = json.loads(Path(path).read_text(encoding=\"utf-8\"))\n    if not data.get(\"sha256\"):\n        sys.exit(f\"{label} evidence has no artifact hash\")\n    print(f\"{label}: {data.get('artifact')} sha256={data['sha256']} signer={data.get('signer') or data.get('authority')}\")\nPY\nverified=0\nif [ -f deploy/signing-docs/device-evidence.json ]; then\n  python3 ci/jobs/mobile/check_device_evidence.py \\\n    --evidence deploy/signing-docs/device-evidence.json \\\n    --matrix deploy/signing-docs/device-matrix.json \\\n    --release-evidence \"$android\"\n  verified=1\nelse\n  echo \"::warning::no real-device evidence; publication will be blocked\"\nfi\necho \"DEVICE_VERIFIED=$verified\" >> \"$GITHUB_ENV\"\ncp \"$android\" release-evidence/android-release.json\ncp \"$ios\" release-evidence/ios-release.json\n"
     - name: record known gaps (release fails while any blocks_release gap is open)
       shell: bash
       run: python3 ci/jobs/build/check_gaps.py --release --json release-evidence/gaps.json
@@ -420,7 +250,7 @@ jobs:
       env:
         RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         PUBLISH: ${{ steps.meta.outputs.publish }}
-      run: "set -euo pipefail\nargs=(\n  --version \"$RELEASE_VERSION\"\n  --commit \"${{ github.sha }}\"\n  --image \"${{ steps.meta.outputs.image }}\"\n  --image-digest \"${{ steps.digest.outputs.digest }}\"\n  --gaps-json release-evidence/gaps.json\n  --desktop-manifest release-evidence/latest.json\n  --output release-evidence/release-manifest.json\n)\n[ -f release-evidence/server-sbom.spdx.json ] && args+=(--sbom release-evidence/server-sbom.spdx.json)\n[ -f release-evidence/android-release.json ] && args+=(--android-evidence release-evidence/android-release.json)\n[ -f release-evidence/ios-release.json ] && args+=(--ios-evidence release-evidence/ios-release.json)\n[ -f deploy/signing-docs/device-evidence.json ] && args+=(--device-evidence deploy/signing-docs/device-evidence.json)\n[ \"${DEVICE_VERIFIED:-0}\" = \"1\" ] && args+=(--device-evidence-verified)\n[ \"$PUBLISH\" = \"true\" ] && args+=(--published --require-clean)\npython3 ci/jobs/release/make_release_manifest.py \"${args[@]}\"\n"
+      run: "set -euo pipefail\nargs=(\n  --version \"$RELEASE_VERSION\"\n  --commit \"${{ github.sha }}\"\n  --image \"${{ steps.meta.outputs.image }}\"\n  --image-digest \"${{ steps.digest.outputs.digest }}\"\n  --gaps-json release-evidence/gaps.json\n  --desktop-manifest release-evidence/latest.json\n  --output release-evidence/release-manifest.json\n)\n[ -f release-evidence/server-sbom.spdx.json ] && args+=(--sbom release-evidence/server-sbom.spdx.json)\n[ -f deploy/signing-docs/device-evidence.json ] && args+=(--device-evidence deploy/signing-docs/device-evidence.json)\n[ \"${DEVICE_VERIFIED:-0}\" = \"1\" ] && args+=(--device-evidence-verified)\n[ \"$PUBLISH\" = \"true\" ] && args+=(--published --require-clean)\npython3 ci/jobs/release/make_release_manifest.py \"${args[@]}\"\n"
     - name: publish GitHub release
       if: steps.meta.outputs.publish == 'true'
       shell: bash

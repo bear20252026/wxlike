@@ -269,44 +269,10 @@ jobs:
       - name: host config guard
         run: node scripts/check-tauri-host.mjs
 
-  flutter:
-    name: flutter
-    needs: [select]
-    # ADR-29 D1「−Dart」退役过渡：D3 的 EventSink 回调不被第三方 uniffi-bindgen-dart
-    # 0.2.0 支持（生成的 Dart 编译即失败）。原生移动端走 Swift/Kotlin（官方后端），
-    # Flutter 旧壳暂停 CI 构建；gate.py 接受路径跳过的作业。完整移除排 P3。
-    if: false
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
-      - name: toolchain
-        shell: bash
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          rustup default "$RUSTUP_TOOLCHAIN"
-      # 不缓存 target：这条 entry 475 MB，而作业只有 ~2 min（UniFFI 绑定 + flutter test），
-      # 且与 test/coverage 并行——冷跑多花的几分钟被并行吸收。
-      # 理由见 ci/jobs/README.md「Caching and supply chain」。
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # subosito/flutter-action@v2
-        with:
-          flutter-version: 3.47.0
-          channel: stable
-          # 不缓存 SDK：一条 1.7 GB 的条目，而 runner 重新下载只要 ~5 s
-          # （实测 1499 MB / 约 5 s）。配额只有 10 GB，留着它就会把 Rust
-          # target 条目挤掉，被挤掉的重编要 ~5 min。
-          # 理由见 ci/jobs/README.md「Caching and supply chain」。
-          cache: false
-      - name: C8 regenerate UniFFI bindings (generated, never hand-edited)
-        run: bash crates/ffi/regenerate.sh
-      - name: C8 pub get
-        run: flutter pub get
-        working-directory: apps/mobile
-      - name: C8 analyze
-        run: flutter analyze
-        working-directory: apps/mobile
-      - name: C8 test
-        run: flutter test
-        working-directory: apps/mobile
+  # P2-8（2026-12-15）：原 `flutter` 作业已删除。Flutter 旧壳 apps/mobile 整体归档到
+  # archive/flutter-mobile（ADR-29「−Dart」：uniffi-bindgen-dart 0.2.0 不支持 EventSink
+  # 回调，生成代码编译即失败）。原生移动端由 mobile-android（Kotlin）/ mobile-ios（Swift）
+  # 作业承担；Android 签名发布走 .github/workflows/mobile-apk.yml。
 
   # G00-04 S1 的可验证子集：PG 迁移冒烟。提案 DDL 已自带 BEGIN/COMMIT 且可重入，
   # 所以直接连跑两次同一文件验证幂等，再用只读断言钉住表/触发器/函数与不可变性。

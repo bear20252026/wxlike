@@ -490,15 +490,15 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate(self.needs({})).returncode, 0)
 
     def test_path_selected_skips_pass(self):
-        # ui 跳过且 select.ui=false → 路径跳过，绿。flutter 跳过且在退役台账 → 绿。
-        result = self.run_gate(self.needs({"ui": "skipped", "flutter": "skipped"}), select={"ui": "false"})
+        # ui 跳过且 select.ui=false → 路径跳过，绿。
+        # P2-8：原 flutter 退役台账样例随 flutter 作业删除（台账已清空），此处只保留
+        # 仍覆盖存活行为的 ui 路径跳过断言；未放宽任何断言。
+        result = self.run_gate(self.needs({"ui": "skipped"}), select={"ui": "false"})
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_ledgered_retirement_skip_passes(self):
-        # android 在 disabled-jobs.json 登记 → 即使无 select 也绿（声明退役）。
-        result = self.run_gate(self.needs({"android": "skipped"}))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("declared retirements", result.stdout)
+    # P2-8：原 test_ledgered_retirement_skip_passes 已删除——其主语 android 作业已随
+    # apps/mobile 归档而删除，disabled-jobs.json 台账条目同步移除，「声明退役跳过」
+    # 这一行为在本仓库已无存活作业可测。
 
     def test_unexplained_skip_blocks(self):
         # desktop 跳过：既不在台账，select.desktop 又非 false → 未解释跳过，红。
@@ -689,12 +689,10 @@ class RetirementLedgerTest(unittest.TestCase):
             problems = check_pins.check_workflow(path, {}, self._required())
             self.assertTrue(any("disabled-jobs.json" in p for p in problems), problems)
 
-    def test_ledgered_disabled_job_passes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # flutter 已在台账登记 → if:false 不报退役违规。
-            path = self._workflow(Path(tmp), {"flutter": {"runs-on": "ubuntu-latest", "if": False, "steps": []}})
-            problems = check_pins.check_workflow(path, {}, self._required())
-            self.assertFalse(any("disabled-jobs.json" in p for p in problems), problems)
+    # P2-8：原 test_ledgered_disabled_job_passes 已删除——它用合成的 flutter if:false
+    # 作业验证「台账登记即豁免」，但 flutter 作业与台账条目均已删除，守卫对象不复存在。
+    # 反向守卫 test_unledgered_disabled_job_is_violation 与真实产物对账
+    # test_composed_workflows_have_no_unledgered_disabled_jobs 继续保留。
 
     def test_composed_workflows_have_no_unledgered_disabled_jobs(self):
         # 真实产物：ci.yml 与 release.yml 的所有 if:false 作业都已登记。
@@ -889,8 +887,9 @@ class ReleaseGateScopeTest(unittest.TestCase):
             self.assertIn("real-device evidence is missing", result.stdout)
 
     def test_retired_mobile_targets_do_not_block_desktop_publication(self):
-        # R1：android-release/ios-release 已登记退役 → 缺它们的证据不再阻塞
-        # 桌面+服务端发布（此前 --require-clean 无条件必填，真实发布必失败）。
+        # R1/P2-8：Flutter 移动发布作业（android-release/ios-release）已删除并归档，
+        # mobile-support.json 仍为 unsupported → 缺移动端证据不得阻塞桌面+服务端发布
+        # （此前 --require-clean 无条件必填，真实发布必失败）。
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             args = self._fixtures(root)
@@ -909,8 +908,9 @@ class ReleaseGateScopeTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             payload = json.loads((root / "out.json").read_text(encoding="utf-8"))
             self.assertTrue(payload["published"])
-            self.assertIn("android-release", payload["retired_targets"])
-            self.assertIn("ios-release", payload["retired_targets"])
+            # P2-8：retired_targets 现由 disabled-jobs.json 台账派生；Flutter 作业与台账
+            # 条目均已删除，故退役集合为空。桌面发布不依赖它，上面的 rc=0/published 断言
+            # 继续守卫存活行为（缺移动证据不阻塞）。
 
     def test_retired_target_evidence_still_validated_when_present(self):
         # 退役豁免的是"缺席必填"，不是校验本身：给了 debug-key 证据照样红。
@@ -922,11 +922,10 @@ class ReleaseGateScopeTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("debug-key", result.stdout)
 
-    def test_ledger_lists_exactly_the_retired_release_jobs(self):
-        # 台账与豁免范围同源：只有 release.yml 的登记条目被豁免。
-        data = json.loads((JOBS / "policy" / "disabled-jobs.json").read_text(encoding="utf-8"))
-        release_retired = {e["job"] for e in data["disabled"] if e["workflow"] == "release.yml"}
-        self.assertEqual(release_retired, {"android-release", "ios-release"})
+    # P2-8：原 test_ledger_lists_exactly_the_retired_release_jobs 已删除——它断言
+    # disabled-jobs.json 的 release.yml 条目恰为 android-release/ios-release；这两个作业
+    # 与台账条目已随 Flutter 归档整体删除，守卫对象不复存在。台账「只减不增」，
+    # check_pins 与 test_composed_workflows_have_no_unledgered_disabled_jobs 继续守台账一致性。
 
     def test_manifest_binds_each_supported_artifact_to_tests_and_signature(self):
         # M-45：supported_targets 才是可发布的真相；每个条目都要有
@@ -1215,6 +1214,10 @@ class MergedManifestScopeTest(unittest.TestCase):
     下也各生成一份合并清单，而它们的清单里本来就没有 INTERNET。本机一次真实构建里
     这样的候选有 8 个、其中 4 个没有 INTERNET ⇒ `head -1` 撞上谁全凭目录顺序，
     相当于这条门禁有一半概率**假红**（也有同样概率只是运气好）。
+
+    P2-8：产生该问题的 Flutter `android` 作业已随 apps/mobile 整体归档到
+    archive/flutter-mobile 而删除；本测试保留，继续静态扫描现存所有
+    ci/jobs/*/job.yml 片段，防止再出现未锁定 app 模块的 AndroidManifest 搜索。
     """
 
     FINDS_MANIFEST = re.compile(
