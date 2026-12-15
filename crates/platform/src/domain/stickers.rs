@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use super::repo::stickers::{
     delete_pack, delete_user_sticker, insert_pack, insert_sticker, install_sticker, installed_for,
-    media_info, pack_exists, pack_row, pack_stickers, packs_for, set_sticker_order,
-    StickerInsertInput, uninstall_pack,
+    media_info, pack_exists, pack_row, pack_stickers, packs_for, set_sticker_order, uninstall_pack,
+    StickerInsertInput,
 };
 
 pub const MAX_STICKER_BYTES: u64 = 5 * 1024 * 1024;

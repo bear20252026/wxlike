@@ -66,13 +66,16 @@ fn qr_expiry_and_refresh_rotate_the_challenge() {
     .unwrap();
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        &t.id,
-        VERIFIER,
-        DEV,
-        "desktop",
-        "本机",
-        "ip",
-        1_000,
+        &qr_login::QrBindInput {
+            id: &t.id,
+            secret: "",
+            verifier: VERIFIER,
+            device_id: DEV,
+            platform: "desktop",
+            label: "本机",
+            ip_hint: "ip",
+            now: 1_000,
+        },
     )
     .unwrap();
 
@@ -154,14 +157,16 @@ fn challenge_code_is_single_use_and_attempt_limited() {
     let conn = db();
     let issued = lc::issue_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        "13800000000",
-        "+86",
-        "login",
-        DEV,
-        "9.9.9.1",
-        PEPPER,
-        lc::DEFAULT_LIMITS,
-        1_000,
+        &lc::IssueChallengeInput {
+            phone_raw: "13800000000",
+            default_cc: "+86",
+            purpose: "login",
+            device_id: DEV,
+            ip: "9.9.9.1",
+            pepper: PEPPER,
+            limits: lc::DEFAULT_LIMITS,
+            now: 1_000,
+        },
     )
     .expect("issue");
     assert_eq!(issued.code.len(), lc::CODE_DIGITS as usize);
@@ -204,14 +209,16 @@ fn challenge_code_is_single_use_and_attempt_limited() {
     // 另一个号码的挑战不受影响。
     let other = lc::issue_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        "13900000001",
-        "+86",
-        "login",
-        DEV,
-        "9.9.9.2",
-        PEPPER,
-        lc::DEFAULT_LIMITS,
-        1_300,
+        &lc::IssueChallengeInput {
+            phone_raw: "13900000001",
+            default_cc: "+86",
+            purpose: "login",
+            device_id: DEV,
+            ip: "9.9.9.2",
+            pepper: PEPPER,
+            limits: lc::DEFAULT_LIMITS,
+            now: 1_300,
+        },
     )
     .expect("issue 2");
     let v = lc::verify_with(
@@ -263,14 +270,16 @@ fn challenge_phone_normalization_and_resend_window() {
     let conn = db();
     let issued = lc::issue_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        "13700000000",
-        "+86",
-        "login",
-        DEV,
-        "8.8.8.1",
-        PEPPER,
-        lc::DEFAULT_LIMITS,
-        2_000,
+        &lc::IssueChallengeInput {
+            phone_raw: "13700000000",
+            default_cc: "+86",
+            purpose: "login",
+            device_id: DEV,
+            ip: "8.8.8.1",
+            pepper: PEPPER,
+            limits: lc::DEFAULT_LIMITS,
+            now: 2_000,
+        },
     )
     .unwrap();
     // 重发窗口内：RateLimited，并且告诉客户端什么时候能再发。

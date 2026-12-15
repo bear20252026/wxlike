@@ -22,13 +22,16 @@ pub(in crate::domain) fn bind(
 ) -> Result<(), IdError> {
     qr_login::bind_with(
         &StorageSqlExec(conn),
-        id,
-        verifier,
-        &prefs.device_id,
-        &prefs.platform,
-        &prefs.label,
-        "",
-        now,
+        &qr_login::QrBindInput {
+            id,
+            secret: "",
+            verifier,
+            device_id: &prefs.device_id,
+            platform: &prefs.platform,
+            label: &prefs.label,
+            ip_hint: "",
+            now,
+        },
     )
 }
 

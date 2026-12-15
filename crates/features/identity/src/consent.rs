@@ -50,18 +50,31 @@ fn validate(doc: &str, purpose: &str, version: &str, locale: &str) -> Result<()>
     Ok(())
 }
 
+/// 记录一次协议同意所需的全部字段。
+pub struct ConsentRecordInput<'a> {
+    pub user_id: &'a str,
+    pub doc: &'a str,
+    pub version: &'a str,
+    pub purpose: &'a str,
+    pub locale: &'a str,
+    pub ip_hash: &'a str,
+    pub now: i64,
+}
+
 /// 端口版 `record`：`ON CONFLICT DO NOTHING` 在 SQLite / PG 上同一语义。
-#[allow(clippy::too_many_arguments)]
 pub fn record_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
-    user_id: &str,
-    doc: &str,
-    version: &str,
-    purpose: &str,
-    locale: &str,
-    ip_hash: &str,
-    now: i64,
+    input: &ConsentRecordInput<'_>,
 ) -> Result<ConsentReceipt> {
+    let ConsentRecordInput {
+        user_id,
+        doc,
+        version,
+        purpose,
+        locale,
+        ip_hash,
+        now,
+    } = *input;
     use crate::sqlport::SqlParam;
     validate(doc, purpose, version, locale)?;
     exec.exec(
@@ -228,24 +241,28 @@ mod tests {
         let conn = db();
         let a = record_with(
             &crate::sqlport::SqliteExec(&conn),
-            "u1",
-            "terms",
-            "1.0",
-            "signup",
-            "zh-CN",
-            "iphash",
-            1_000,
+            &ConsentRecordInput {
+                user_id: "u1",
+                doc: "terms",
+                version: "1.0",
+                purpose: "signup",
+                locale: "zh-CN",
+                ip_hash: "iphash",
+                now: 1_000,
+            },
         )
         .unwrap();
         let b = record_with(
             &crate::sqlport::SqliteExec(&conn),
-            "u1",
-            "terms",
-            "1.0",
-            "login",
-            "zh-CN",
-            "iphash",
-            2_000,
+            &ConsentRecordInput {
+                user_id: "u1",
+                doc: "terms",
+                version: "1.0",
+                purpose: "login",
+                locale: "zh-CN",
+                ip_hash: "iphash",
+                now: 2_000,
+            },
         )
         .unwrap();
         assert_eq!(a.id, b.id, "同一版本重复提交必须返回同一条");
@@ -264,13 +281,15 @@ mod tests {
         let conn = db();
         record_with(
             &crate::sqlport::SqliteExec(&conn),
-            "u1",
-            "privacy",
-            "1.0",
-            "signup",
-            "zh-CN",
-            "",
-            1_000,
+            &ConsentRecordInput {
+                user_id: "u1",
+                doc: "privacy",
+                version: "1.0",
+                purpose: "signup",
+                locale: "zh-CN",
+                ip_hash: "",
+                now: 1_000,
+            },
         )
         .unwrap();
         assert!(
@@ -281,13 +300,15 @@ mod tests {
         );
         record_with(
             &crate::sqlport::SqliteExec(&conn),
-            "u1",
-            "privacy",
-            "1.1",
-            "login",
-            "zh-CN",
-            "",
-            2_000,
+            &ConsentRecordInput {
+                user_id: "u1",
+                doc: "privacy",
+                version: "1.1",
+                purpose: "login",
+                locale: "zh-CN",
+                ip_hash: "",
+                now: 2_000,
+            },
         )
         .unwrap();
         assert!(
@@ -325,39 +346,45 @@ mod tests {
         assert!(matches!(
             record_with(
                 &crate::sqlport::SqliteExec(&conn),
-                "u1",
-                "eula",
-                "1.0",
-                "signup",
-                "",
-                "",
-                1
+                &ConsentRecordInput {
+                    user_id: "u1",
+                    doc: "eula",
+                    version: "1.0",
+                    purpose: "signup",
+                    locale: "",
+                    ip_hash: "",
+                    now: 1,
+                },
             ),
             Err(IdError::BadInput("doc"))
         ));
         assert!(matches!(
             record_with(
                 &crate::sqlport::SqliteExec(&conn),
-                "u1",
-                "terms",
-                "v1",
-                "signup",
-                "",
-                "",
-                1
+                &ConsentRecordInput {
+                    user_id: "u1",
+                    doc: "terms",
+                    version: "v1",
+                    purpose: "signup",
+                    locale: "",
+                    ip_hash: "",
+                    now: 1,
+                },
             ),
             Err(IdError::BadInput("version"))
         ));
         assert!(matches!(
             record_with(
                 &crate::sqlport::SqliteExec(&conn),
-                "u1",
-                "terms",
-                "1.0",
-                "browse",
-                "",
-                "",
-                1
+                &ConsentRecordInput {
+                    user_id: "u1",
+                    doc: "terms",
+                    version: "1.0",
+                    purpose: "browse",
+                    locale: "",
+                    ip_hash: "",
+                    now: 1,
+                },
             ),
             Err(IdError::BadInput("purpose"))
         ));

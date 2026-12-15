@@ -67,17 +67,17 @@ pub fn revoke_device_tx<E: SqlExec + ?Sized>(
 
     let seq = append_audit_with(
         exec,
-        &revoke_draft(
-            &device_id,
-            &actor,
-            &reason,
+        &revoke_draft(&RevokeDraftInput {
+            device_id: &device_id,
+            actor: &actor,
+            reason: &reason,
             cmd,
-            &before,
-            &after,
+            before: &before,
+            after: &after,
             sessions_revoked,
             already,
             now,
-        ),
+        }),
     )?;
 
     Ok(GovernEffect {
@@ -113,8 +113,8 @@ fn revoke_events(user_id: &str, device_id: &str, sessions_revoked: u64) -> Vec<G
     events
 }
 
-#[allow(clippy::too_many_arguments)]
-fn revoke_draft<'a>(
+/// 构造设备撤销审计回执所需的全部字段。
+struct RevokeDraftInput<'a> {
     device_id: &'a str,
     actor: &'a str,
     reason: &'a str,
@@ -124,7 +124,20 @@ fn revoke_draft<'a>(
     sessions_revoked: u64,
     already: bool,
     now: i64,
-) -> AuditDraft<'a> {
+}
+
+fn revoke_draft<'a>(input: &RevokeDraftInput<'a>) -> AuditDraft<'a> {
+    let RevokeDraftInput {
+        device_id,
+        actor,
+        reason,
+        cmd,
+        before,
+        after,
+        sessions_revoked,
+        already,
+        now,
+    } = *input;
     AuditDraft {
         action: "device.revoke",
         target: device_id,

@@ -31,13 +31,16 @@ fn to_approved(conn: &rusqlite::Connection, scanner: &str) -> (String, String) {
         qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(conn), 1_000).expect("create");
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(conn),
-        &t.id,
-        VERIFIER,
-        DEV,
-        "desktop",
-        "本机",
-        "1.2.3.4",
-        1_000,
+        &qr_login::QrBindInput {
+            id: &t.id,
+            secret: "",
+            verifier: VERIFIER,
+            device_id: DEV,
+            platform: "desktop",
+            label: "本机",
+            ip_hint: "1.2.3.4",
+            now: 1_000,
+        },
     )
     .expect("bind");
     qr_login::scan_with(

@@ -217,20 +217,34 @@ fn issued(prepared: Prepared) -> ChallengeIssued {
     }
 }
 
+/// 签发登录挑战所需的全部字段。
+pub struct IssueChallengeInput<'a> {
+    pub phone_raw: &'a str,
+    pub default_cc: &'a str,
+    pub purpose: &'a str,
+    pub device_id: &'a str,
+    pub ip: &'a str,
+    pub pepper: &'a [u8],
+    pub limits: Limits,
+    pub now: i64,
+}
+
 /// 端口版 `issue`。限速桶、过期清扫与挑战行写入都走同一个 `SqlExec`；
 /// 调用方负责把 `issue_with` 放进事务（需要和发短信的副作用一起回滚时）。
-#[allow(clippy::too_many_arguments)]
 pub fn issue_with<E: SqlExec + ?Sized>(
     exec: &E,
-    phone_raw: &str,
-    default_cc: &str,
-    purpose: &str,
-    device_id: &str,
-    ip: &str,
-    pepper: &[u8],
-    limits: Limits,
-    now: i64,
+    input: &IssueChallengeInput<'_>,
 ) -> Result<ChallengeIssued> {
+    let IssueChallengeInput {
+        phone_raw,
+        default_cc,
+        purpose,
+        device_id,
+        ip,
+        pepper,
+        limits,
+        now,
+    } = *input;
     if !PURPOSES.contains(&purpose) {
         return Err(IdError::BadInput("purpose"));
     }
@@ -597,14 +611,16 @@ mod tests {
     fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
         issue_with(
             &crate::sqlport::SqliteExec(conn),
-            "138 0000 0000",
-            "+86",
-            "login",
-            "dev-aaaa1111",
-            "10.0.0.1",
-            PEPPER,
-            DEFAULT_LIMITS,
-            now,
+            &IssueChallengeInput {
+                phone_raw: "138 0000 0000",
+                default_cc: "+86",
+                purpose: "login",
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.1",
+                pepper: PEPPER,
+                limits: DEFAULT_LIMITS,
+                now,
+            },
         )
         .unwrap()
     }
@@ -687,14 +703,16 @@ mod tests {
         // 用另一枚挑战测过期，避免被尝试次数影响。
         let stale = issue_with(
             &crate::sqlport::SqliteExec(&conn),
-            "+14155550100",
-            "+1",
-            "login",
-            "dev-aaaa1111",
-            "10.0.0.2",
-            PEPPER,
-            DEFAULT_LIMITS,
-            2_000,
+            &IssueChallengeInput {
+                phone_raw: "+14155550100",
+                default_cc: "+1",
+                purpose: "login",
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.2",
+                pepper: PEPPER,
+                limits: DEFAULT_LIMITS,
+                now: 2_000,
+            },
         )
         .unwrap();
         assert!(matches!(
@@ -709,14 +727,16 @@ mod tests {
         ));
         let capped = issue_with(
             &crate::sqlport::SqliteExec(&conn),
-            "+14155550101",
-            "+1",
-            "login",
-            "dev-aaaa1111",
-            "10.0.0.3",
-            PEPPER,
-            DEFAULT_LIMITS,
-            3_000,
+            &IssueChallengeInput {
+                phone_raw: "+14155550101",
+                default_cc: "+1",
+                purpose: "login",
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.3",
+                pepper: PEPPER,
+                limits: DEFAULT_LIMITS,
+                now: 3_000,
+            },
         )
         .unwrap();
         for _ in 0..DEFAULT_MAX_ATTEMPTS {
@@ -778,14 +798,16 @@ mod tests {
         for round in 0..3 {
             let c = issue_with(
                 &crate::sqlport::SqliteExec(&conn),
-                "138 0000 0000",
-                "+86",
-                "login",
-                "dev-aaaa1111",
-                "10.0.0.1",
-                PEPPER,
-                DEFAULT_LIMITS,
-                1_000 + round,
+                &IssueChallengeInput {
+                    phone_raw: "138 0000 0000",
+                    default_cc: "+86",
+                    purpose: "login",
+                    device_id: "dev-aaaa1111",
+                    ip: "10.0.0.1",
+                    pepper: PEPPER,
+                    limits: DEFAULT_LIMITS,
+                    now: 1_000 + round,
+                },
             )
             .unwrap();
             for _ in 0..5 {
@@ -807,14 +829,16 @@ mod tests {
         );
         let last = issue_with(
             &crate::sqlport::SqliteExec(&conn),
-            "138 0000 0000",
-            "+86",
-            "login",
-            "dev-aaaa1111",
-            "10.0.0.1",
-            PEPPER,
-            DEFAULT_LIMITS,
-            2_000,
+            &IssueChallengeInput {
+                phone_raw: "138 0000 0000",
+                default_cc: "+86",
+                purpose: "login",
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.1",
+                pepper: PEPPER,
+                limits: DEFAULT_LIMITS,
+                now: 2_000,
+            },
         )
         .unwrap();
         // 预算见底之后：**连码都不比**（顺序与上游一致），且正确的码也一样失败。
@@ -836,14 +860,16 @@ mod tests {
         let a = issue_one(&conn, 1_000);
         let b = issue_with(
             &crate::sqlport::SqliteExec(&conn),
-            "138 0000 0000",
-            "+86",
-            "login",
-            "dev-aaaa1111",
-            "10.0.0.2",
-            PEPPER,
-            DEFAULT_LIMITS,
-            1_001,
+            &IssueChallengeInput {
+                phone_raw: "138 0000 0000",
+                default_cc: "+86",
+                purpose: "login",
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.2",
+                pepper: PEPPER,
+                limits: DEFAULT_LIMITS,
+                now: 1_001,
+            },
         )
         .unwrap();
         verify_with(
@@ -878,14 +904,16 @@ mod tests {
         assert_eq!(before, 1);
         issue_with(
             &crate::sqlport::SqliteExec(&conn),
-            "139 0000 0001",
-            "+86",
-            "login",
-            "dev-bbbb2222",
-            "10.0.0.5",
-            PEPPER,
-            DEFAULT_LIMITS,
-            horizon,
+            &IssueChallengeInput {
+                phone_raw: "139 0000 0001",
+                default_cc: "+86",
+                purpose: "login",
+                device_id: "dev-bbbb2222",
+                ip: "10.0.0.5",
+                pepper: PEPPER,
+                limits: DEFAULT_LIMITS,
+                now: horizon,
+            },
         )
         .unwrap();
         let left: i64 = conn
@@ -905,14 +933,16 @@ mod tests {
         // 同一个码换设备：摘要输入不同，必须对不上。
         let other = issue_with(
             &crate::sqlport::SqliteExec(&conn),
-            "+8613900000000",
-            "+86",
-            "reset",
-            "dev-bbbb2222",
-            "10.0.0.9",
-            PEPPER,
-            DEFAULT_LIMITS,
-            1_000,
+            &IssueChallengeInput {
+                phone_raw: "+8613900000000",
+                default_cc: "+86",
+                purpose: "reset",
+                device_id: "dev-bbbb2222",
+                ip: "10.0.0.9",
+                pepper: PEPPER,
+                limits: DEFAULT_LIMITS,
+                now: 1_000,
+            },
         )
         .unwrap();
         assert!(verify_with(
@@ -969,14 +999,16 @@ mod tests {
         assert!(matches!(
             issue_with(
                 &crate::sqlport::SqliteExec(&conn),
-                "138 0000 0000",
-                "+86",
-                "login",
-                "dev-aaaa1111",
-                "10.0.0.1",
-                PEPPER,
-                DEFAULT_LIMITS,
-                2_000
+                &IssueChallengeInput {
+                    phone_raw: "138 0000 0000",
+                    default_cc: "+86",
+                    purpose: "login",
+                    device_id: "dev-aaaa1111",
+                    ip: "10.0.0.1",
+                    pepper: PEPPER,
+                    limits: DEFAULT_LIMITS,
+                    now: 2_000,
+                },
             ),
             Err(IdError::RateLimited { .. })
         ));
@@ -1005,14 +1037,16 @@ mod tests {
         assert!(matches!(
             issue_with(
                 &crate::sqlport::SqliteExec(&conn),
-                "13800000000",
-                "+86",
-                "admin_override",
-                "",
-                "10.0.0.1",
-                PEPPER,
-                DEFAULT_LIMITS,
-                1_000
+                &IssueChallengeInput {
+                    phone_raw: "13800000000",
+                    default_cc: "+86",
+                    purpose: "admin_override",
+                    device_id: "",
+                    ip: "10.0.0.1",
+                    pepper: PEPPER,
+                    limits: DEFAULT_LIMITS,
+                    now: 1_000,
+                },
             ),
             Err(IdError::BadInput("purpose"))
         ));

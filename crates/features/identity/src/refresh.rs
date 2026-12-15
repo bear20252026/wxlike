@@ -461,6 +461,17 @@ pub struct TicketSigner {
     lifetime_secs: i64,
 }
 
+/// 签发一枚票据所需的全部字段。
+pub struct TicketMintInput<'a> {
+    pub user_id: &'a str,
+    pub sid: &'a str,
+    pub generation: i64,
+    pub level: crate::session::AuthLevel,
+    pub features: crate::session::Features,
+    pub lifetime_secs: i64,
+    pub now_secs: i64,
+}
+
 impl TicketSigner {
     /// `Init`：把上游两条启动期检查原样搬过来。
     pub fn new(key: &[u8], serial: i64, lifetime_secs: i64) -> Result<Self> {
@@ -485,17 +496,16 @@ impl TicketSigner {
     ///
     /// `lifetime_secs` 走上游同一条三态：`0` = 用配置缺省，负数 = `Expired`
     /// （拒签一枚生下来就死的令牌），正数 = 自定义寿命。
-    #[allow(clippy::too_many_arguments)]
-    pub fn mint(
-        &self,
-        user_id: &str,
-        sid: &str,
-        generation: i64,
-        level: crate::session::AuthLevel,
-        features: crate::session::Features,
-        lifetime_secs: i64,
-        now_secs: i64,
-    ) -> Result<(String, i64)> {
+    pub fn mint(&self, input: &TicketMintInput<'_>) -> Result<(String, i64)> {
+        let TicketMintInput {
+            user_id,
+            sid,
+            generation,
+            level,
+            features,
+            lifetime_secs,
+            now_secs,
+        } = *input;
         let lifetime = match lifetime_secs {
             0 => self.lifetime_secs,
             n if n < 0 => return Err(IdError::Expired),
@@ -897,15 +907,16 @@ mod tests {
         let key = [9u8; MIN_TICKET_KEY_BYTES];
         let signer = TicketSigner::new(&key, 3, 120).unwrap();
         let (token, expires) = signer
-            .mint(
-                "u_alice",
-                "sid0123456789abcdef0123456",
-                7,
-                crate::session::AuthLevel::Auth,
-                crate::session::Features::empty().with(crate::session::Features::VALIDATED),
-                0,
-                1_000,
-            )
+            .mint(&TicketMintInput {
+                user_id: "u_alice",
+                sid: "sid0123456789abcdef0123456",
+                generation: 7,
+                level: crate::session::AuthLevel::Auth,
+                features: crate::session::Features::empty()
+                    .with(crate::session::Features::VALIDATED),
+                lifetime_secs: 0,
+                now_secs: 1_000,
+            })
             .unwrap();
         assert_eq!(expires, 1_120, "0 = 用配置缺省");
         let got = signer.verify(&token, 1_001).unwrap();
@@ -921,15 +932,15 @@ mod tests {
         let key = [11u8; MIN_TICKET_KEY_BYTES];
         let signer = TicketSigner::new(&key, 1, 60).unwrap();
         let (token, _) = signer
-            .mint(
-                "u_a",
-                "s",
-                1,
-                crate::session::AuthLevel::Auth,
-                crate::session::Features::empty(),
-                60,
-                1_000,
-            )
+            .mint(&TicketMintInput {
+                user_id: "u_a",
+                sid: "s",
+                generation: 1,
+                level: crate::session::AuthLevel::Auth,
+                features: crate::session::Features::empty(),
+                lifetime_secs: 60,
+                now_secs: 1_000,
+            })
             .unwrap();
         let other = TicketSigner::new(&[12u8; MIN_TICKET_KEY_BYTES], 1, 60).unwrap();
         let by_wrong_key = other.verify(&token, 1_001).unwrap_err();
@@ -954,15 +965,15 @@ mod tests {
         let key = [13u8; MIN_TICKET_KEY_BYTES];
         let signer = TicketSigner::new(&key, 1, 60).unwrap();
         let (token, expires) = signer
-            .mint(
-                "u_a",
-                "s",
-                1,
-                crate::session::AuthLevel::Auth,
-                crate::session::Features::empty(),
-                60,
-                1_000,
-            )
+            .mint(&TicketMintInput {
+                user_id: "u_a",
+                sid: "s",
+                generation: 1,
+                level: crate::session::AuthLevel::Auth,
+                features: crate::session::Features::empty(),
+                lifetime_secs: 60,
+                now_secs: 1_000,
+            })
             .unwrap();
         assert_eq!(expires, 1_060);
         // 还剩 1 秒 = 上游的 `expires.Before(now+1s)`：按已过期处理。
@@ -973,15 +984,15 @@ mod tests {
         assert!(signer.verify(&token, 1_058).is_ok());
         // 负寿命：上游 `rec.Lifetime < 0 → ErrExpired`，拒签。
         assert!(matches!(
-            signer.mint(
-                "u_a",
-                "s",
-                1,
-                crate::session::AuthLevel::Auth,
-                crate::session::Features::empty(),
-                -1,
-                1_000
-            ),
+            signer.mint(&TicketMintInput {
+                user_id: "u_a",
+                sid: "s",
+                generation: 1,
+                level: crate::session::AuthLevel::Auth,
+                features: crate::session::Features::empty(),
+                lifetime_secs: -1,
+                now_secs: 1_000,
+            }),
             Err(IdError::Expired)
         ));
     }

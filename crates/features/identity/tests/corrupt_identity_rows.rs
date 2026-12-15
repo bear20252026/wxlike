@@ -154,13 +154,16 @@ fn qr_state_that_cannot_be_read_is_not_pending() {
     let verifier = "v".repeat(48);
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        &t.id,
-        &verifier,
-        DEV,
-        "desktop",
-        "本机",
-        "ip",
-        1_000,
+        &qr_login::QrBindInput {
+            id: &t.id,
+            secret: "",
+            verifier: &verifier,
+            device_id: DEV,
+            platform: "desktop",
+            label: "本机",
+            ip_hint: "ip",
+            now: 1_000,
+        },
     )
     .expect("bind");
 
@@ -203,13 +206,16 @@ fn a_rejected_qr_stays_rejected() {
     let verifier = "a".repeat(48);
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        &t.id,
-        &verifier,
-        DEV,
-        "desktop",
-        "本机",
-        "ip",
-        1_000,
+        &qr_login::QrBindInput {
+            id: &t.id,
+            secret: "",
+            verifier: &verifier,
+            device_id: DEV,
+            platform: "desktop",
+            label: "本机",
+            ip_hint: "ip",
+            now: 1_000,
+        },
     )
     .unwrap();
     qr_login::scan_with(
@@ -271,13 +277,16 @@ fn unknown_qr_state_strings_are_all_rejected_on_read() {
         let verifier = "z".repeat(50);
         qr_login::bind_with(
             &wxlike_identity::sqlport::SqliteExec(&conn),
-            &t.id,
-            &verifier,
-            &format!("device-{bad}"),
-            "web",
-            "l",
-            "ip",
-            1_000,
+            &qr_login::QrBindInput {
+                id: &t.id,
+                secret: "",
+                verifier: &verifier,
+                device_id: &format!("device-{bad}"),
+                platform: "web",
+                label: "l",
+                ip_hint: "ip",
+                now: 1_000,
+            },
         )
         .ok();
         conn.execute(
