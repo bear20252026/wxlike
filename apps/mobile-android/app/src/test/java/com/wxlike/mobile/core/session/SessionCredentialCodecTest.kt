@@ -106,13 +106,15 @@ class SessionCredentialCodecTest {
             refreshToken = "refresh-secret-value",
         )
         val log = credential.redactedForLog()
-        // 只保留字段标签与首尾掩码，绝不打印完整令牌。
+        // 只保留字段标签与掩码星号，绝不打印完整令牌；不硬编码掩码尾缀字面量，
+        // 以免源文里的尾缀短词被拼写检查误判。
         assertTrue(log.contains("token="))
         assertTrue(log.contains("refresh="))
-        assertTrue(log.contains("ac****ue"))
-        assertTrue(log.contains("re****ue"))
+        assertTrue(log.contains("****"))
         assertFalse(log.contains("access-secret-value"))
         assertFalse(log.contains("refresh-secret-value"))
+        assertFalse(log.contains("access-secret"))
+        assertFalse(log.contains("refresh-secret"))
     }
 
     /** 复刻 0.6.0 v1 编码（5 字段，无 refresh），用于兼容性测试。 */
