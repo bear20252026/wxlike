@@ -57,15 +57,25 @@ object CoreCapabilities {
         "CoreHandle.qrLoginCreate/Bind/Scan/Approve/Reject/Poll/Exchange（或路由 qr.login.*）"
 
     /**
-     * 登录态/token 注入（0.6.0 Task 5 已接通，非缺失项）：
+     * 登录态/token 注入（0.6.0 Task 5 已接通，0.6.1 补齐静默续期与 gateway 就绪防线，非缺失项）：
      * CoreHandle.set_token/clear_token 已在 crates/ffi/src/core_handle.rs 导出（#[uniffi::export] impl CoreHandle）。
      * 真实注入点 = [com.wxlike.mobile.core.CoreGateway.setToken]（core/CoreGateway.kt），
      * 由 com.wxlike.mobile.core.session.SessionRestoreCoordinator 在冷启动从 AndroidKeyStore
      * 解密会话后调用；退出登录走 CoreGateway.clearToken。注意 open_with_secrets 仍只读
      * base_url/data_dir 与 cache-key，**不读登录 token**，token 必须在 open 成功后单独注入。
+     *
+     * 0.6.1 两项闭环：
+     *  1. 静默续期：access 过期（401/EXPIRED）由
+     *     com.wxlike.mobile.core.session.SessionRefreshCoordinator 用加密存储里的 refresh_token
+     *     调 POST /api/auth/refresh（单飞，并发 401 只刷一次），新 access 回灌内存与
+     *     CoreGateway.setToken，新 refresh 整体覆盖加密密文；刷新失败才清密文降级未登录，
+     *     **绝不把 401 直接当登出**。refresh_token 不写日志。
+     *  2. gateway 就绪防线：CoreGateway.open 失败被吞成 null 时注入是空操作，
+     *     SessionRestoreCoordinator 经 SessionTokenInjector.isReady() 判定后**不得报 Restored**，
+     *     落到 Rejected("核心网关未就绪…") 并由 UI 如实展示；AppContainer 启动时先有限重试打开。
      */
     const val MISSING_TOKEN_INJECTION =
-        "RESOLVED 0.6.0 Task 5：CoreHandle.set_token/clear_token 已导出；注入点 CoreGateway.setToken ← SessionRestoreCoordinator（AndroidKeyStore AES-GCM 加密会话恢复）"
+        "RESOLVED 0.6.0 Task 5：CoreHandle.set_token/clear_token 已导出；注入点 CoreGateway.setToken ← SessionRestoreCoordinator（AndroidKeyStore AES-GCM 加密会话恢复）；0.6.1 增 SessionRefreshCoordinator 单飞静默续期（/api/auth/refresh 轮换覆盖落盘）与 gateway=null 拒绝 Restored 防线"
 
     /** 持久 outbox 查询/重试/删除：CoreHandle 仅有 pending():UInt（FFI 工作队列长度）。 */
     const val MISSING_OUTBOX_QUERY =

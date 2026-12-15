@@ -79,7 +79,7 @@
 |---|---|---|---|
 | 4.1 | 后台 30 分钟对方发 3 条，回前台都在且顺序对 | 两壳均未见 Android WorkManager/前台服务或 iOS background modes/后台刷新的明确接线；事件靠 `EventSink`/`poll`，后台存活与推送（G9）未接 | `unverified(无真机后台)` |
 | 4.2 | 后台电量/发热记录 | 无功耗测量 | `unverified` |
-| 4.3 | 划掉应用再打开仍登录态 | Android 凭据/会话经 `WxlikeClient` 本地 SQLite + `ServerConfig`；iOS `Support/KeychainStore.swift` 存壳侧配置（非 Rust secrets，见 G13）；Rust core 密钥注入入口 `open_with_secrets` 已在 FFI 就绪但壳未接 | `static-present`；`unverified(真机冷启动)` |
+| 4.3 | 划掉应用再打开仍登录态 | Android 0.6.0 起壳侧 `EncryptedSessionStore`（AndroidKeyStore AES-GCM）加密落盘 access/refresh，`SessionRestoreCoordinator` 冷启动解密并 `CoreGateway.setToken` 注入；0.6.1 增 `SessionRefreshCoordinator` 单飞静默续期（`/api/auth/refresh` 轮换覆盖落盘）与 gateway=null 拒绝 Restored 防线，JVM 单测覆盖；另有 `WxlikeClient` 本地 SQLite + `ServerConfig`。iOS `Support/KeychainStore.swift` 存壳侧配置（非 Rust secrets，见 G13）；Rust core 密钥注入入口 `open_with_secrets` 已在 FFI 就绪 | `static-present`；JVM 单测通过；`unverified(真机冷启动/Keystore)` |
 | 4.4 | 划掉前未发消息重开仍在队列并补发 | outbox 由 Rust `WxlikeClient` 持久化（`outboxStatus`/`flushOutbox`/`retryOutbox`/`dropOutbox`）；壳 UI 见 OutboxPanel/OutboxView | `static-present`；`unverified(真机杀进程重开)` |
 
 ## 6. 旧 §5「弱网与离线」5.1–5.6 映射

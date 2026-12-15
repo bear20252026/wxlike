@@ -461,6 +461,18 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
 2. **token 注入已补齐（Round2）**：`CoreHandle.set_token/clear_token` 已导出（§2.1、
    `core-config.md` §4），内存共享槽、不持久化；进程重启需重新注入。token 不进
    `config_json`。
+   - **Android 壳侧 0.6.1 会话持久化与静默续期（`apps/mobile-android`）**：壳在
+     `core/session/` 用 AndroidKeyStore AES-GCM 加密落盘 `SessionCredential`（含
+     `access token` 与 `refresh_token`，codec v2 兼容 v1），冷启动由
+     `SessionRestoreCoordinator` 解密 → `SessionTokenHolder` → `CoreGateway.setToken`
+     注入。access 过期（401/EXPIRED）时 `SessionRefreshCoordinator` 经
+     `HttpSessionRefreshGateway` 调 user 侧 `POST /api/auth/refresh`（该端点是壳侧
+     纯 HTTP 调用，**不经过 FFI**），单飞（并发 401 只刷一次）、轮换后新 refresh
+     覆盖密文、新 access 回灌内存与核心；刷新失败才清密文降级，401 不直接登出。
+     `CoreGateway.open` 失败为 null 时 `SessionTokenInjector.isReady()=false`，恢复
+     状态机拒绝报 `Restored`，落到 `Rejected("gateway 未就绪")`。JVM 单测见
+     `app/src/test/java/com/wxlike/mobile/core/session/`。FFI 类型化层暂无全局 401
+     拦截器，壳侧编排入口在捕获 `CoreFailure.Unauthorized` 时触发续期。
 3. **事件帧仍为 JSON 字符串（有意保留）**：`CoreHandle` 事件为 JSON（§4.2），
    Round2 评估过附加类型化 `CoreEvent` tagged enum，但为不破坏已接完的 iOS/Android
    壳（旧 `kind` 帧）本轮**不引入**；后续若加，以"新增类型、旧帧保留"方式追加。
