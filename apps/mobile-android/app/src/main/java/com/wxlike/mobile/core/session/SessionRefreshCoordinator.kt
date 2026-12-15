@@ -14,9 +14,12 @@ import kotlinx.coroutines.sync.withLock
  *  2. 用本地 [SessionTokenHolder]（或加密存储兜底）里的 refresh_token 调 [SessionRefreshGateway]；
  *  3. 成功：新 access 回灌内存 [SessionTokenHolder] 与核心注入器 [SessionTokenInjector]，
  *     新 refresh **整体覆盖**加密密文（旧值不残留），返回 [SessionRefreshOutcome.Refreshed]；
- *  4. 失败（refresh 被拒/网络/缺 refresh）：**这才**降级为未登录——清会话密文 + 清内存 +
- *     清核心 token，并返回可展示原因；**绝不**因为收到 401 就直接登出（401 只是触发续期，
- *     续期成功时不清任何东西）。
+ *  4. 失败分两类（[SessionRefreshResponse.Failure.invalid]）：
+ *     - 服务端明确拒绝（401 REFRESH_INVALID / 一次性 refresh 重放吊销 / 缺 refresh）：
+ *       **这才**降级为未登录——清会话密文 + 清内存 + 清核心 token，返回 [SessionRefreshOutcome.Failed]；
+ *     - 网络/5xx 等瞬时失败（invalid=false）：**不清密文、不踢登录**，返回
+ *       [SessionRefreshOutcome.Unavailable]（凭证保留，等网络恢复后可再次续期）；
+ *     **绝不**因为收到 401 就直接登出（401 只是触发续期，续期成功时不清任何东西）。
  *
  * 安全：本类不打印 refresh_token；[SessionRefreshGateway] 实现也不得把它写进日志。
  *
@@ -78,7 +81,15 @@ class SessionRefreshCoordinator(
 
         return when (val response = gateway.refresh(refreshToken)) {
             is SessionRefreshResponse.Success -> persistRotated(current, response)
-            is SessionRefreshResponse.Failure -> degrade(response.reason)
+            is SessionRefreshResponse.Failure -> if (response.invalid) {
+                // 服务端明确拒绝（refresh 过期/已消费/重放吊销）：一次性钥匙已失效，
+                // 必须清密文降级未登录，否则会反复用同一把废钥匙撞 401。
+                degrade(response.reason)
+            } else {
+                // 网络/5xx 等瞬时失败：钥匙本身仍有效，绝不清密文、绝不踢回登录页；
+                // 保留内存/密文，返回可重试的临时不可用，等网络恢复后再次续期。
+                SessionRefreshOutcome.Unavailable(response.reason)
+            }
         }
     }
 
@@ -98,6 +109,7 @@ class SessionRefreshCoordinator(
             newAccessToken = response.accessToken,
             newRefreshToken = response.refreshToken,
             nowMs = clock(),
+            newExpiresAtMs = response.expiresAtMs,
         )
         return when (val save = store.save(updated)) {
             is SessionSaveResult.Saved -> {
@@ -133,8 +145,16 @@ class SessionRefreshCoordinator(
     )
 }
 
-/** 静默续期对外结果。[Failed] 已完成降级（清密文/内存/核心 token），[reason] 必须可展示。 */
+/**
+ * 静默续期对外结果。
+ *  - [Refreshed]：续期成功，新凭证已落盘/回灌；
+ *  - [Unavailable]：网络/5xx 等瞬时失败，**凭证与密文均保留**，调用方不得踢登录，
+ *    应如实提示「临时不可用」并允许稍后重试；
+ *  - [Failed]：服务端明确拒绝/缺 refresh/本地落盘失败，[reason] 必须可展示；
+ *    其中服务端拒绝与缺 refresh 已完成降级（清密文/内存/核心 token）。
+ */
 sealed interface SessionRefreshOutcome {
     data class Refreshed(val credential: SessionCredential) : SessionRefreshOutcome
+    data class Unavailable(val reason: String) : SessionRefreshOutcome
     data class Failed(val reason: String) : SessionRefreshOutcome
 }

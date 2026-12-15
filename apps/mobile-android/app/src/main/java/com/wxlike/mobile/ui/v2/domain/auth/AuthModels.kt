@@ -43,4 +43,9 @@ data class AuthQrPoll(
 data class AuthLoginResult(
     val refreshToken: String,
     val userId: String = "",
+    /**
+     * access token 服务端过期时间（毫秒时间戳）；0 表示服务端未回传（如密码登录），
+     * 此时冷启动不做预刷新，由运行期 401 兜底。QR 回执与短信 verify 会带真实值。
+     */
+    val expiresAtMs: Long = 0L,
 )

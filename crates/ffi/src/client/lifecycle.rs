@@ -98,6 +98,20 @@ impl WxlikeClient {
         self.cache.meta("refresh_token").ok().flatten()
     }
 
+    /// 只读导出登录首跳 access token 的过期时间（毫秒时间戳，不联网）；未登录/服务端未回传返回 `None`。
+    ///
+    /// 登录永久持久化 follow-up：短信 verify / QR 兑换回包带 `expires_at`（毫秒），Rust 捕获进
+    /// cache meta；壳侧登录成功后经本访问器取出并随凭证加密落盘，冷启动据此判断是否先静默刷新。
+    /// 密码 `/api/login` 的 auth_reply 当前不回 `expires_at`，故可能为 `None`（壳侧改由运行期 401 兜底）。
+    /// 本方法不改变核心凭据生命周期；刷新轮换后的新过期时间由壳侧刷新回包覆盖落盘。
+    pub fn session_expires_at(&self) -> Option<i64> {
+        self.cache
+            .meta("expires_at")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+    }
+
     /// 退出登录：清凭据，**也清本地消息与队列**。
     pub fn logout(&self) -> Result<(), WxlikeError> {
         self.set_online(false);

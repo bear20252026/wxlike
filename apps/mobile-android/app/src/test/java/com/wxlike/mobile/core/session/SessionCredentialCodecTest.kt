@@ -10,13 +10,15 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 
 /**
- * [SessionCredentialCodec] 单测：0.6.1 新增 refreshToken 字段（codec v2），
- * 必须与 0.6.0 的 v1 密文双向兼容，且损坏/未知版本一律返回 null（绝不抛异常）。
+ * [SessionCredentialCodec] 单测：
+ *  - 0.6.1 codec v2 新增 refreshToken；
+ *  - 登录永久持久化 follow-up codec v3 再新增 expiresAtMs（access 过期时间，毫秒）；
+ *  - 必须与 0.6.0 的 v1、0.6.1 的 v2 密文双向兼容，损坏/未知版本一律返回 null（绝不抛异常）。
  */
 class SessionCredentialCodecTest {
 
     @Test
-    fun v2Roundtrip_preservesAllFieldsIncludingRefreshToken() {
+    fun v3Roundtrip_preservesAllFieldsIncludingRefreshAndExpiry() {
         val credential = SessionCredential(
             token = "access-token-abc",
             userId = "user-16",
@@ -24,6 +26,7 @@ class SessionCredentialCodecTest {
             displayName = "昵称",
             savedAtMs = 1_700_000_000_000L,
             refreshToken = "refresh-token-xyz",
+            expiresAtMs = 1_700_000_360_000L,
         )
 
         val decoded = SessionCredentialCodec.decode(SessionCredentialCodec.encode(credential))
@@ -32,20 +35,21 @@ class SessionCredentialCodecTest {
         assertEquals(credential, decoded)
         assertEquals("refresh-token-xyz", decoded!!.refreshToken)
         assertEquals("access-token-abc", decoded.token)
+        assertEquals(1_700_000_360_000L, decoded.expiresAtMs)
     }
 
     @Test
-    fun encodedBytes_useVersion2() {
+    fun encodedBytes_useVersion3() {
         val bytes = SessionCredentialCodec.encode(
-            SessionCredential("t", "u", "https://s", savedAtMs = 1L, refreshToken = "r"),
+            SessionCredential("t", "u", "https://s", savedAtMs = 1L, refreshToken = "r", expiresAtMs = 2L),
         )
         // magic "WXS1" 占 4 字节，第 5 字节为版本号。
-        assertEquals(2, bytes[4].toInt() and 0xFF)
+        assertEquals(3, bytes[4].toInt() and 0xFF)
     }
 
     @Test
-    fun v1LegacyBytes_decodeWithEmptyRefreshToken_compatible() {
-        // 手工构造 0.6.0 codec v1 字节：magic + version=1 + 5 个字段（无 refresh）。
+    fun v1LegacyBytes_decodeWithEmptyRefreshAndExpiry_compatible() {
+        // 手工构造 0.6.0 codec v1 字节：magic + version=1 + 5 个字段（无 refresh/expires）。
         val v1Bytes = encodeV1(
             token = "legacy-access",
             userId = "legacy-user",
@@ -60,8 +64,30 @@ class SessionCredentialCodecTest {
         assertEquals("legacy-access", decoded!!.token)
         assertEquals("legacy-user", decoded.userId)
         assertEquals("https://legacy.example", decoded.serverUrl)
-        // v1 没有 refresh 字段：按空串兼容，不允许崩、不允许伪造一个 refresh。
+        // v1 没有 refresh/expires 字段：按空串/0 兼容，不允许崩、不允许伪造。
         assertEquals("", decoded.refreshToken)
+        assertEquals(0L, decoded.expiresAtMs)
+    }
+
+    @Test
+    fun v2LegacyBytes_decodeWithRefreshButZeroExpiry_compatible() {
+        // 手工构造 0.6.1 codec v2 字节：magic + version=2 + 6 个字段（有 refresh，无 expires）。
+        val v2Bytes = encodeV2(
+            token = "v2-access",
+            userId = "v2-user",
+            serverUrl = "https://v2.example",
+            displayName = "v2 昵称",
+            savedAtMs = 1_700_000_000_000L,
+            refreshToken = "v2-refresh",
+        )
+
+        val decoded = SessionCredentialCodec.decode(v2Bytes)
+
+        assertNotNull("v2 旧密文必须仍可解码", decoded)
+        assertEquals("v2-access", decoded!!.token)
+        assertEquals("v2-refresh", decoded.refreshToken)
+        // v2 没有 expiresAtMs：按 0（未知过期）兼容，冷启动不预刷新，运行期 401 兜底。
+        assertEquals(0L, decoded.expiresAtMs)
     }
 
     @Test
@@ -89,9 +115,9 @@ class SessionCredentialCodecTest {
     }
 
     @Test
-    fun v2Decode_rejectsTrailingBytes() {
+    fun v3Decode_rejectsTrailingBytes() {
         val valid = SessionCredentialCodec.encode(
-            SessionCredential("t", "u", "https://s", refreshToken = "r"),
+            SessionCredential("t", "u", "https://s", refreshToken = "r", expiresAtMs = 123L),
         )
         val withTrailing = valid + byteArrayOf(0x00, 0x01)
         assertNull("尾部多余字节视为损坏，拒绝半条凭证", SessionCredentialCodec.decode(withTrailing))
@@ -117,7 +143,7 @@ class SessionCredentialCodecTest {
         assertFalse(log.contains("refresh-secret"))
     }
 
-    /** 复刻 0.6.0 v1 编码（5 字段，无 refresh），用于兼容性测试。 */
+    /** 复刻 0.6.0 v1 编码（5 字段，无 refresh/expires），用于兼容性测试。 */
     private fun encodeV1(
         token: String,
         userId: String,
@@ -134,6 +160,29 @@ class SessionCredentialCodecTest {
             writeField(dos, serverUrl)
             writeField(dos, displayName)
             writeField(dos, savedAtMs.toString())
+        }
+        return out.toByteArray()
+    }
+
+    /** 复刻 0.6.1 v2 编码（6 字段，有 refresh、无 expires），用于兼容性测试。 */
+    private fun encodeV2(
+        token: String,
+        userId: String,
+        serverUrl: String,
+        displayName: String,
+        savedAtMs: Long,
+        refreshToken: String,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).use { dos ->
+            dos.writeBytes("WXS1")
+            dos.writeByte(2)
+            writeField(dos, token)
+            writeField(dos, userId)
+            writeField(dos, serverUrl)
+            writeField(dos, displayName)
+            writeField(dos, savedAtMs.toString())
+            writeField(dos, refreshToken)
         }
         return out.toByteArray()
     }

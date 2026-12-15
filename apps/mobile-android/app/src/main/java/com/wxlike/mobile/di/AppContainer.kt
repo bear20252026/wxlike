@@ -15,6 +15,7 @@ import com.wxlike.mobile.core.session.SessionRestoreCoordinator
 import com.wxlike.mobile.core.session.SessionRestoreOutcome
 import com.wxlike.mobile.core.session.SessionSaveResult
 import com.wxlike.mobile.core.session.SessionStore
+import com.wxlike.mobile.core.session.SessionRefreshTrigger
 import com.wxlike.mobile.core.session.SessionTokenHolder
 import com.wxlike.mobile.core.session.SessionTokenInjector
 import com.wxlike.mobile.core.session.SharedPreferencesSessionBlobStore
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 核心打开状态：UI 据此显示加载 / 失败重试 / 就绪，绝不假装核心可用。 */
 sealed interface CoreState {
@@ -44,8 +46,14 @@ sealed interface SessionRestoreState {
     data class Restored(val credential: SessionCredential) : SessionRestoreState
     data object LoggedOut : SessionRestoreState
 
-    /** 密文篡改 / 密钥失效 / Keystore 不可用：已显式降级未登录，[reason] 必须展示上报。 */
+    /** 密文篡改 / 密钥失效 / Keystore 不可用 / 服务端拒绝 refresh：已显式降级未登录，[reason] 必须展示上报。 */
     data class Rejected(val reason: String) : SessionRestoreState
+
+    /**
+     * 冷启动 access 过期但刷新因网络/5xx 瞬时失败：**凭证保留、未清密文、未踢登录**。
+     * UI 显示「临时不可用 + 重试」，网络恢复后可再次续期；绝不能当成 LoggedOut/Rejected。
+     */
+    data class Unavailable(val reason: String) : SessionRestoreState
 }
 
 /**
@@ -60,7 +68,7 @@ sealed interface SessionRestoreState {
  * 冷启动经 [sessionCoordinator] 解密并注入 gateway（CoreHandle.set_token）；退出登录清密文、
  * 内存副本与核心 token。两者独立存储（见 [ServerConfig]）。
  */
-class AppContainer(context: Context) {
+class AppContainer(context: Context) : SessionRefreshTrigger {
 
     private val appContext = context.applicationContext
 
@@ -124,6 +132,9 @@ class AppContainer(context: Context) {
                 gateway = gw
 
                 repository = CoreRepository(client, gw, config, appContext)
+                // 数据层运行期 401 经此触发器回调到本容器的单飞续期（修复 refreshSessionAfterUnauthorized 零调用方）。
+                // 注意：launch 接收者是 CoroutineScope，必须用 this@AppContainer 指向容器本身。
+                repository?.sessionRefreshTrigger = this@AppContainer
                 restoreSession(gw)
                 _coreState.value = CoreState.Ready
             } catch (t: Throwable) {
@@ -171,22 +182,40 @@ class AppContainer(context: Context) {
      * Restored，而是 Rejected("核心网关未就绪…")，UI 停在登录页并展示原因，绝不出现
      * 「显示已登录但所有请求 401」。
      */
-    private fun restoreSession(gw: CoreGateway?) {
-        val coordinator = SessionRestoreCoordinator(sessionStore, sessionHolder, gatewayInjector)
-        sessionCoordinator = coordinator
-        sessionRefreshCoordinator = SessionRefreshCoordinator(
+    private suspend fun restoreSession(gw: CoreGateway?) {
+        // 先建刷新协调器，再把它注入恢复协调器：冷启动 access 过期时先单飞刷新再注入新 access。
+        val refreshCoordinator = SessionRefreshCoordinator(
             store = sessionStore,
             holder = sessionHolder,
             injector = gatewayInjector,
             gateway = HttpSessionRefreshGateway(config.baseUrl),
         )
+        sessionRefreshCoordinator = refreshCoordinator
+        val coordinator = SessionRestoreCoordinator(
+            store = sessionStore,
+            holder = sessionHolder,
+            injector = gatewayInjector,
+            refresh = refreshCoordinator,
+        )
+        sessionCoordinator = coordinator
         val outcome = runCatching { coordinator.restore() }
             .getOrElse { t -> SessionRestoreOutcome.Rejected(t.message ?: t.javaClass.simpleName) }
         _sessionRestoreState.value = when (outcome) {
             is SessionRestoreOutcome.Restored -> SessionRestoreState.Restored(outcome.credential)
             SessionRestoreOutcome.LoggedOut -> SessionRestoreState.LoggedOut
             is SessionRestoreOutcome.Rejected -> SessionRestoreState.Rejected(outcome.reason)
+            is SessionRestoreOutcome.TemporarilyUnavailable ->
+                SessionRestoreState.Unavailable(outcome.reason)
         }
+    }
+
+    /**
+     * 冷启动「临时不可用」（网络/5xx 导致过期 access 未能刷新）后，UI 点重试时重新恢复：
+     * 复用同一套协调器与单飞，网络恢复后可再次续期；全程不清密文、不踢登录。
+     */
+    suspend fun retrySessionRestore() {
+        // UI 重试入口在主线程；解密 Keystore / 刷新网络都切到 IO，避免主线程做重活。
+        withContext(Dispatchers.IO) { restoreSession(gateway) }
     }
 
     /**
@@ -194,7 +223,7 @@ class AppContainer(context: Context) {
      * 成功：更新恢复状态为 Restored（新 access 已回灌内存/核心/加密存储）；
      * 失败：协调器已清密文/内存/核心 token，这里把状态落到 Rejected 让 UI 如实展示原因。
      */
-    suspend fun refreshSessionAfterUnauthorized(): SessionRefreshOutcome {
+    override suspend fun refreshSessionAfterUnauthorized(): SessionRefreshOutcome {
         val coordinator = sessionRefreshCoordinator
             ?: return SessionRefreshOutcome.Failed("会话恢复器未就绪，无法静默续期")
         return when (val outcome = coordinator.refreshAfterUnauthorized()) {
@@ -203,7 +232,14 @@ class AppContainer(context: Context) {
                 outcome
             }
 
+            is SessionRefreshOutcome.Unavailable -> {
+                // 网络/5xx 瞬时失败：协调器保留了密文与内存凭证，绝不能落到 Rejected 踢登录。
+                // 保持当前恢复态（运行期通常已是 Restored），把原因返回给数据层/UI 提示临时不可用。
+                outcome
+            }
+
             is SessionRefreshOutcome.Failed -> {
+                // 服务端明确拒绝/缺 refresh：协调器已清密文，落到 Rejected 让 UI 回登录页。
                 _sessionRestoreState.value = SessionRestoreState.Rejected(outcome.reason)
                 outcome
             }
@@ -218,7 +254,10 @@ class AppContainer(context: Context) {
      *   刷新轮换后的新 refresh 由 [SessionRefreshCoordinator] 整体覆盖落盘，不走本方法。
      * 加密失败返回 [SessionSaveResult.Failed]，调用方必须如实提示（不得假称已持久化）。
      */
-    suspend fun persistSessionAfterLogin(refreshToken: String? = null): SessionSaveResult {
+    suspend fun persistSessionAfterLogin(
+        refreshToken: String? = null,
+        expiresAtMs: Long = 0L,
+    ): SessionSaveResult {
         val client = wxlike ?: return SessionSaveResult.Failed("核心未就绪，无法保存会话")
         val coordinator = sessionCoordinator
             ?: return SessionSaveResult.Failed("会话恢复器未就绪，无法保存会话")
@@ -232,6 +271,7 @@ class AppContainer(context: Context) {
             serverUrl = config.baseUrl,
             displayName = "",
             savedAtMs = System.currentTimeMillis(),
+            expiresAtMs = expiresAtMs,
         )
         return coordinator.saveAfterLogin(credential)
     }

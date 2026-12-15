@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,12 +31,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.wxlike.mobile.WxlikeApp
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.di.CoreState
@@ -307,6 +310,7 @@ fun WxV2Root() {
     val coreState by container.coreState.collectAsStateWithLifecycle()
     val sessionState by container.sessionRestoreState.collectAsStateWithLifecycle()
     val nav = remember { WxNav(WxPage.LOGIN) }
+    val scope = rememberCoroutineScope()
 
     // 恢复终态到达后按登录态复位栈；只在状态变化时执行一次。
     LaunchedEffect(sessionState) {
@@ -314,6 +318,7 @@ fun WxV2Root() {
             is SessionRestoreState.Restored -> nav.reset(WxPage.CHATS)
             SessionRestoreState.LoggedOut,
             is SessionRestoreState.Rejected,
+            is SessionRestoreState.Unavailable,
             SessionRestoreState.Restoring -> Unit
         }
     }
@@ -323,9 +328,56 @@ fun WxV2Root() {
         return
     }
 
+    // 冷启动过期 access 刷新因网络/5xx 失败：凭证保留、未踢登录，给一个显式重试屏，
+    // 而不是落到登录页或「已登录但打不开」的卡死态。
+    val unavailable = sessionState as? SessionRestoreState.Unavailable
+    if (unavailable != null) {
+        SessionUnavailableScreen(
+            reason = unavailable.reason,
+            onRetry = { scope.launch { container.retrySessionRestore() } },
+        )
+        return
+    }
+
     val repository = if (coreState is CoreState.Ready) container.repository else null
     val rejectedReason = (sessionState as? SessionRestoreState.Rejected)?.reason
     WxApp(nav = nav, repository = repository, sessionRejectedReason = rejectedReason)
+}
+
+/** 冷启动「临时不可用」屏：保留登录凭证，仅提示网络/服务瞬时问题并提供重试，绝不回登录页。 */
+@Composable
+private fun SessionUnavailableScreen(reason: String, onRetry: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(WxColor.page),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(24.dp),
+        ) {
+            Text(
+                text = "登录态暂时无法恢复",
+                style = WxType.navTitle,
+                color = WxColor.value,
+            )
+            Text(
+                text = "网络或服务暂时不可用，已保留你的登录信息。请检查网络后重试，无需重新登录。",
+                style = WxType.caption,
+                color = WxColor.value,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+            Text(
+                text = reason,
+                style = WxType.caption,
+                color = WxColor.value,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Button(onClick = onRetry, modifier = Modifier.padding(top = 20.dp)) {
+                Text("重试")
+            }
+        }
+    }
 }
 
 /** 启动恢复中的全屏加载（不展示任何假会话/假首屏数据）。 */

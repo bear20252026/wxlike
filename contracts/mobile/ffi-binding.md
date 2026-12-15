@@ -463,24 +463,36 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
    `config_json`。
    - **Android 壳侧 0.6.1 会话持久化与静默续期（`apps/mobile-android`）**：壳在
      `core/session/` 用 AndroidKeyStore AES-GCM 加密落盘 `SessionCredential`（含
-     `access token` 与 `refresh_token`，codec v2 兼容 v1），冷启动由
+     `access token`、`refresh_token` 与 `expiresAtMs`，codec v3 兼容 v1/v2），冷启动由
      `SessionRestoreCoordinator` 解密 → `SessionTokenHolder` → `CoreGateway.setToken`
      注入。access 过期（401/EXPIRED）时 `SessionRefreshCoordinator` 经
      `HttpSessionRefreshGateway` 调 user 侧 `POST /api/auth/refresh`（该端点是壳侧
      纯 HTTP 调用，**不经过 FFI**），单飞（并发 401 只刷一次）、轮换后新 refresh
-     覆盖密文、新 access 回灌内存与核心；刷新失败才清密文降级，401 不直接登出。
+     覆盖密文、新 access 回灌内存与核心；服务端明确拒绝（401 `REFRESH_INVALID`/重放吊销，
+     `Failure.invalid=true`）才清密文降级，网络/5xx 瞬时失败（`invalid=false`）保留凭证、
+     返回 `Unavailable` 不踢登录，401 本身绝不直接登出。
      `CoreGateway.open` 失败为 null 时 `SessionTokenInjector.isReady()=false`，恢复
      状态机拒绝报 `Restored`，落到 `Rejected("gateway 未就绪")`。JVM 单测见
-     `app/src/test/java/com/wxlike/mobile/core/session/`。FFI 类型化层暂无全局 401
-     拦截器，壳侧编排入口在捕获 `CoreFailure.Unauthorized` 时触发续期。
-     - **登录首跳 refresh 采集（0.6.1 follow-up）**：短信 `identity_login_verify` 与
+     `app/src/test/java/com/wxlike/mobile/core/session/`。
+     - **触发线（登录永久持久化 follow-up）**：① 冷启动 `SessionRestoreCoordinator.restore()`
+       在凭证 `isExpired` 且有 refresh 时先 await 一次单飞刷新，**只注入刷新后的新 access**
+       （旧 access 不注入），轮换 refresh 覆盖落盘；未过期则调用次数 0 直接注入；网络失败落
+       `TemporarilyUnavailable`（不清密文、UI 给重试屏），服务端拒绝才 `Rejected` 清密文。
+       ② 运行期 `CoreRepository` 经纯编排 `SessionRequestRetry` 捕获 `CoreFailure.Unauthorized`，
+       调 `SessionRefreshTrigger`（`AppContainer` 实现，复用同一单飞协调器），成功后**重试原请求
+       一次**；并发多个 401 只刷一次；网络失败抛 `SessionRefreshUnavailableException` 保留凭证，
+       服务端拒绝按规则清密文。写请求不走重试包装以避免重复副作用。
+     - **登录首跳 refresh/expires 采集（0.6.1 follow-up）**：短信 `identity_login_verify` 与
        密码 `login`/`register`（FFI `credentials()` 走 `/api/login`、`/api/register`，
        服务端 `auth_reply` 本就签发 `refresh_token`）把回包 `refresh_token` 写入 Rust
-       cache meta，并经新增只读访问器 `WxlikeClient.session_refresh_token()` 类型化暴露；
-       QR 兑换直接用 `FfiQrExchangeResult.refreshToken`。壳侧 `AuthRepository` 三链路统一
-       返回 `AuthLoginResult`，`LoginPageScreen.persistAndEnter` 把 refresh 喂给
-       `AppContainer.persistSessionAfterLogin` 经 AndroidKeyStore 加密落盘；取不到时记可见
-       诊断但仍允许进入，绝不静默落一个空 refresh。
+       cache meta，并经只读访问器 `WxlikeClient.session_refresh_token()` 类型化暴露；
+       短信 verify 回包的 `expires_at`（毫秒）同样写入 meta，经
+       `WxlikeClient.session_expires_at(): Long?` 暴露（密码 `auth_reply` 当前不回 `expires_at`，
+       返回 `null`，壳侧按未知过期由运行期 401 兜底）；QR 兑换直接用
+       `FfiQrExchangeResult.refreshToken` / `expiresAt`。壳侧 `AuthRepository` 三链路统一
+       返回 `AuthLoginResult(refreshToken,userId,expiresAtMs)`，`LoginPageScreen.persistAndEnter`
+       把 refresh/expires 喂给 `AppContainer.persistSessionAfterLogin` 经 AndroidKeyStore 加密落盘；
+       取不到 refresh 时记可见诊断但仍允许进入，绝不静默落一个空 refresh。
 3. **事件帧仍为 JSON 字符串（有意保留）**：`CoreHandle` 事件为 JSON（§4.2），
    Round2 评估过附加类型化 `CoreEvent` tagged enum，但为不破坏已接完的 iOS/Android
    壳（旧 `kind` 帧）本轮**不引入**；后续若加，以"新增类型、旧帧保留"方式追加。

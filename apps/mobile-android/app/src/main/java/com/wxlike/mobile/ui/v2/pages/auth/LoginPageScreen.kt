@@ -87,6 +87,7 @@ fun LoginPage(nav: WxNav) {
         scope.launch {
             val container = (context.applicationContext as? WxlikeApp)?.container
             val refreshToken = result.refreshToken
+            val expiresAtMs = result.expiresAtMs
             // 拿不到 refresh 不得假装可静默续期：记一条可见诊断（仍允许进入会话列表），
             // 避免"登录成功但落盘 refresh 恒为空、30 天后直接掉登录"却无人察觉。
             if (refreshToken.isBlank()) {
@@ -97,7 +98,9 @@ fun LoginPage(nav: WxNav) {
                 toast("登录成功，但本次未取得刷新令牌，长期在线可能需要重新登录")
             }
             val outcome: SessionSaveResult? = if (container != null) {
-                runCatching { container.persistSessionAfterLogin(refreshToken) }.getOrNull()
+                runCatching {
+                    container.persistSessionAfterLogin(refreshToken, expiresAtMs)
+                }.getOrNull()
             } else {
                 null
             }

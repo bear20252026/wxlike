@@ -182,6 +182,36 @@ class SessionRefreshCoordinatorTest {
     }
 
     // ------------------------------------------------------------------
+    // 场景 3b：网络/5xx 瞬时失败（invalid=false）→ 不清密文、不踢登录，返回 Unavailable
+    // ------------------------------------------------------------------
+
+    @Test
+    fun refreshNetworkFailure_keepsCiphertextAndReturnsUnavailable() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(old) }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector()
+        // IOException / 5xx 被网关收敛为 invalid=false：钥匙本身仍有效，只是本次没连上。
+        val gateway = FakeRefreshGateway(
+            SessionRefreshResponse.Failure("网络不可达：connect timed out", invalid = false),
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val outcome = coordinator.refreshAfterUnauthorized()
+
+        assertTrue("网络瞬时失败必须返回 Unavailable（可重试、保留凭证）", outcome is SessionRefreshOutcome.Unavailable)
+        assertTrue(
+            "Unavailable 原因必须可展示且非空",
+            (outcome as SessionRefreshOutcome.Unavailable).reason.isNotBlank(),
+        )
+        assertEquals("网络失败绝不能清加密密文（clearCalls=0）", 0, store.clearCalls)
+        assertEquals("网络失败绝不能清核心 token", 0, injector.clearCalls)
+        assertTrue("网络失败不得注入任何 token", injector.injectedTokens.isEmpty())
+        assertEquals("内存会话副本必须保留，等网络恢复后可再次续期", old, holder.get())
+        assertEquals("刷新端点确实被尝试过一次", 1, gateway.calls.get())
+    }
+
+    // ------------------------------------------------------------------
     // 401 不直接当登出：刷新成功路径不得清密文/核心 token
     // ------------------------------------------------------------------
 

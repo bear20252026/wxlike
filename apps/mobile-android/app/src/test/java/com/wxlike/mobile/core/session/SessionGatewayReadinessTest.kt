@@ -1,5 +1,6 @@
 package com.wxlike.mobile.core.session
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -24,7 +25,7 @@ class SessionGatewayReadinessTest {
     )
 
     @Test
-    fun gatewayNull_restoreDoesNotReportRestored_andRejectsWithReason() {
+    fun gatewayNull_restoreDoesNotReportRestored_andRejectsWithReason() = runBlocking {
         val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(credential()) }
         val holder = SessionTokenHolder()
         val injector = FakeInjector(ready = false)
@@ -47,7 +48,7 @@ class SessionGatewayReadinessTest {
     }
 
     @Test
-    fun gatewayReady_restoreReportsRestored_andInjectsToken() {
+    fun gatewayReady_restoreReportsRestored_andInjectsToken() = runBlocking {
         val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(credential()) }
         val holder = SessionTokenHolder()
         val injector = FakeInjector(ready = true)
@@ -62,7 +63,7 @@ class SessionGatewayReadinessTest {
     }
 
     @Test
-    fun gatewayNull_restoreDoesNotInjectEvenWhenCredentialValid() {
+    fun gatewayNull_restoreDoesNotInjectEvenWhenCredentialValid() = runBlocking {
         // 即使密文可解密、凭证有效，注入通道未就绪也不能假装已登录。
         val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(credential()) }
         val holder = SessionTokenHolder()

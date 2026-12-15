@@ -84,6 +84,13 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
      */
     suspend fun sessionRefreshToken(): String? = run { client.sessionRefreshToken() }
 
+    /**
+     * 只读读取登录回执写入 Rust 本地 meta 的 access 过期时间（毫秒时间戳）。
+     * 短信 verify / QR 兑换会回传 expires_at；密码 auth_reply 当前不回传，返回 null。
+     * 登录成功后由 AppContainer 随凭证加密落盘，供冷启动过期判定。
+     */
+    suspend fun sessionExpiresAt(): Long? = run { client.sessionExpiresAt() }
+
     suspend fun login(name: String, password: String): SessionInfo =
         run { client.login(name, password) }
 
