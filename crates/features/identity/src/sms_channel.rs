@@ -123,16 +123,6 @@ pub enum SmsIssueError {
     },
 }
 
-/// 生成验证码挑战并通过 `sender` 投递。
-///
-/// 流程：
-/// 1. [`login_challenge::issue_with`] 做限速、生成随机码、哈希落库，返回明文码
-///    （仅在本函数内交给 sender，不进日志）；
-/// 2. 规范化手机号为 E.164 后调用 [`SmsSender::send_code`]；
-/// 3. 发送失败：[`login_challenge::burn_with`] 作废该挑战，返回
-///    [`SmsIssueError::Delivery`]，错误体里没有验证码；
-/// 4. 发送成功：返回 [`ChallengeIssued`]（`code` 仅用于平台侧发送/测试，
-///    HTTP 响应不得回显给客户端）。
 /// 生成挑战并经短信通道投递所需的全部字段。
 pub struct IssueAndDeliverInput<'a> {
     pub phone_raw: &'a str,
@@ -145,6 +135,16 @@ pub struct IssueAndDeliverInput<'a> {
     pub now: i64,
 }
 
+/// 生成验证码挑战并通过 `sender` 投递。
+///
+/// 流程：
+/// 1. [`login_challenge::issue_with`] 做限速、生成随机码、哈希落库，返回明文码
+///    （仅在本函数内交给 sender，不进日志）；
+/// 2. 规范化手机号为 E.164 后调用 [`SmsSender::send_code`]；
+/// 3. 发送失败：[`login_challenge::burn_with`] 作废该挑战，返回
+///    [`SmsIssueError::Delivery`]，错误体里没有验证码；
+/// 4. 发送成功：返回 [`ChallengeIssued`]（`code` 仅用于平台侧发送/测试，
+///    HTTP 响应不得回显给客户端）。
 pub fn issue_and_deliver_with<E, S>(
     exec: &E,
     sender: &S,
