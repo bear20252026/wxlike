@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::SigningKey;
 use wxlike_dpage::{pack_files, FileEntry, FileMap};
-use wxlike_miniapps::catalog::data::{DataWiper, MemoryData, MemoryInstallLedger};
+use wxlike_miniapps::catalog::data::{DataWiper, InstallLedger, MemoryData, MemoryInstallLedger};
 use wxlike_miniapps::catalog::recent::{MemoryRecents, SharedRecents, SyncError, SyncState};
 use wxlike_miniapps::catalog::source::{
     CatalogEntry, Category, ReviewedCatalog, SearchQuery, SourceError, SourceFailure,
