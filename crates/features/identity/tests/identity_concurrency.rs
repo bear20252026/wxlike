@@ -78,32 +78,57 @@ fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
     let (rt, sid) = (tokens.0, tokens.1);
 
     // 同一个刷新令牌并发刷两次：常见于弱网重试，两个请求都带着同一枚令牌。
+    // 宽限窗口内这一次重试会被当成"响应丢了"补发一枚后继，所以赢家可以是 1 个或 2 个
+    // ——但绝不会更多：`grace_at IS NULL` 的条件更新只放行一次补发。
     let mk = |at: i64| -> Action {
         let rt = rt.clone();
         Arc::new(move |c: &Connection| common::rotate_refresh(c, &rt, at).map(|_| ()))
     };
     let out = race(&db, vec![mk(2_000), mk(2_001)]);
     let ok = out.iter().filter(|r| r.is_ok()).count();
-    assert_eq!(ok, 1, "同一枚刷新令牌只能被消费一次: {out:?}");
-    let loser = if out[0].is_ok() { &out[1] } else { &out[0] };
     assert!(
-        matches!(loser, Err(IdError::Unauthorized(_))),
-        "第二次必须按重放拒绝: {loser:?}"
+        (1..=2).contains(&ok),
+        "最多一个正常轮换 + 一次宽限补发: {out:?}"
     );
+    if ok == 1 {
+        let loser = if out[0].is_ok() { &out[1] } else { &out[0] };
+        assert!(
+            matches!(loser, Err(IdError::Unauthorized(_))),
+            "第二次必须按重放拒绝: {loser:?}"
+        );
+    }
 
-    // 重放的后果是整条链作废——包括赢的那一次刚签出来的新令牌。
-    let revoked: i64 = setup(&db, {
+    // 补发只发一次：库里恰好一枚带 grace_at 的旧行，且没有任何行被吊销。
+    let (graced, revoked) = setup(&db, {
         let sid = sid.clone();
         move |c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM identity_refresh WHERE sid = ?1 AND revoked_at IS NOT NULL",
-                rusqlite::params![sid.clone()],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(IdError::Db)
+            let graced: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM identity_refresh WHERE sid = ?1 AND grace_at IS NOT NULL",
+                    rusqlite::params![sid.clone()],
+                    |r| r.get(0),
+                )
+                .map_err(IdError::Db)?;
+            let revoked: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM identity_refresh WHERE sid = ?1 AND revoked_at IS NOT NULL",
+                    rusqlite::params![sid.clone()],
+                    |r| r.get(0),
+                )
+                .map_err(IdError::Db)?;
+            Ok((graced, revoked))
         }
     });
-    assert!(revoked >= 1, "重放要作废整条链，实际作废 {revoked} 行");
+    assert!(graced <= 1, "宽限只能发一次，实际 {graced} 行");
+    assert_eq!(revoked, 0, "宽限内的重试不得吊销链");
+
+    // 超出窗口的重放仍然把整条链连根拔起——这才是"令牌被盗"的收敛路径。
+    let late = 2_001 + wxlike_identity::refresh::REFRESH_GRACE_MS + 1;
+    let late_out = race(&db, vec![mk(late)]);
+    assert!(
+        matches!(late_out[0], Err(IdError::Unauthorized(_))),
+        "超窗重放必须拒绝: {late_out:?}"
+    );
     let alive: i64 = setup(&db, move |c| {
         c.query_row(
             "SELECT COUNT(*) FROM identity_refresh WHERE sid = ?1 AND revoked_at IS NULL",
@@ -112,7 +137,7 @@ fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
         )
         .map_err(IdError::Db)
     });
-    assert_eq!(alive, 0, "链上不许留下任何可用令牌");
+    assert_eq!(alive, 0, "超窗重放后链上不许留下任何可用令牌");
 }
 
 #[test]
