@@ -339,6 +339,7 @@ identity_refresh.created_at INTEGER notnull=1 pk=0
 identity_refresh.expires_at INTEGER notnull=1 pk=0
 identity_refresh.used_at INTEGER notnull=0 pk=0
 identity_refresh.revoked_at INTEGER notnull=0 pk=0
+identity_refresh.grace_at INTEGER notnull=0 pk=0
 identity_reset_token.token_hash TEXT notnull=0 pk=1
 identity_reset_token.user_id TEXT notnull=1 pk=0
 identity_reset_token.created_at INTEGER notnull=1 pk=0
