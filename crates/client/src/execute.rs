@@ -186,6 +186,128 @@ mod tests {
         );
     }
 
+    /// **图片消息 body 逐字段对齐服务端 `SendBody`**：`kind=image` +
+    /// `media_id` 必须真的进 body（回归 handlers.rs:223 白名单丢字段的真 bug），
+    /// 可选说明文字与 `quote_of` 也在；`duration_ms/width/height` 服务端 DTO
+    /// 没有，刻意不发（见 build_send_body 文档）。
+    #[test]
+    fn msg_send_image_body_carries_kind_and_media_id() {
+        let body = handlers::build_send_body(&json!({
+            "conv": "g-1",
+            "text": "看图",
+            "kind": "image",
+            "media_id": "med-abc123",
+            "quote_of": "0123abcd",
+            "idempotency_key": "k-img-1",
+            "duration_ms": 0,
+            "width": 1080,
+            "height": 1920,
+        }))
+        .expect("图片 body");
+        assert_eq!(body["kind"], json!("image"));
+        assert_eq!(body["media_id"], json!("med-abc123"));
+        assert_eq!(body["text"], json!("看图"));
+        assert_eq!(body["quote_of"], json!("0123abcd"));
+        assert_eq!(body["idempotency_key"], json!("k-img-1"));
+        // 服务端 SendBody 未声明的字段不许混进线体（发了也被静默丢弃）。
+        assert!(body.get("duration_ms").is_none(), "{body}");
+        assert!(body.get("width").is_none(), "{body}");
+        assert!(body.get("height").is_none(), "{body}");
+    }
+
+    /// 图片缺 `media_id`：本地直接 `MEDIA_ID_REQUIRED` 拒绝，**不发 HTTP**，
+    /// 更不允许静默降级成一条文本消息。
+    #[test]
+    fn msg_send_image_without_media_id_is_rejected_before_network() {
+        let (base, rx) = recorder();
+        let exec = Executor::new(Http::new(base), Policy::new(["*"], true, true));
+        let err = exec
+            .run(
+                "msg.send",
+                &json!({"conv": "g-1", "text": "x", "kind": "image", "idempotency_key": "k-bad"}),
+            )
+            .unwrap_err();
+        assert!(err.contains("MEDIA_ID_REQUIRED"), "{err}");
+        assert_no_request(&rx);
+
+        // 纯函数层同样拒绝（不依赖网络）。
+        let err = handlers::build_send_body(&json!({
+            "kind": "image", "idempotency_key": "k-bad2",
+        }))
+        .unwrap_err();
+        assert!(err.contains("MEDIA_ID_REQUIRED"), "{err}");
+    }
+
+    /// 服务端当前支持 text/image/voice：file/video/location/card/sticker 本地明确拒绝，
+    /// 不造一个服务端会 400 的 kind 发出去。voice 的合法构造由 handlers 内单测覆盖。
+    #[test]
+    fn msg_send_unsupported_kinds_are_rejected_locally() {
+        for kind in ["file", "video", "location", "card", "sticker"] {
+            let err = handlers::build_send_body(&json!({
+                "kind": kind, "media_id": "m-1", "idempotency_key": "k",
+            }))
+            .unwrap_err();
+            assert!(err.contains("UNSUPPORTED_MESSAGE_KIND"), "{kind}: {err}");
+        }
+    }
+
+    /// 文本消息必须有非空正文（服务端对空文本回 422）；image 则允许空 text。
+    #[test]
+    fn msg_send_text_requires_non_empty_text_but_image_allows_empty() {
+        let err = handlers::build_send_body(&json!({
+            "kind": "text", "text": "  ", "idempotency_key": "k",
+        }))
+        .unwrap_err();
+        assert!(err.contains("text"), "{err}");
+
+        let body = handlers::build_send_body(&json!({
+            "kind": "image", "media_id": "m-1", "idempotency_key": "k",
+        }))
+        .expect("图片允许无说明文字");
+        assert_eq!(body["kind"], json!("image"));
+        assert!(body.get("text").is_none(), "空 text 不应进 body：{body}");
+    }
+
+    /// 显式 `quote_of` 优先；否则回退命令面 `reply_to`。
+    #[test]
+    fn msg_send_quote_of_prefers_explicit_then_reply_to() {
+        let explicit = handlers::build_send_body(&json!({
+            "text": "a", "quote_of": "q-explicit", "reply_to": "q-old", "idempotency_key": "k",
+        }))
+        .unwrap();
+        assert_eq!(explicit["quote_of"], json!("q-explicit"));
+
+        let fallback = handlers::build_send_body(&json!({
+            "text": "a", "reply_to": "q-old", "idempotency_key": "k",
+        }))
+        .unwrap();
+        assert_eq!(fallback["quote_of"], json!("q-old"));
+
+        let none = handlers::build_send_body(&json!({
+            "text": "a", "idempotency_key": "k",
+        }))
+        .unwrap();
+        assert!(none.get("quote_of").is_none());
+    }
+
+    /// 失败重试必须复用同一个幂等键：两次 `msg.send` 的 wire body 里
+    /// `idempotency_key` 逐字相同（服务端据此派生 msg_id 去重，不产生第二条）。
+    #[test]
+    fn msg_send_retry_reuses_the_same_idempotency_key() {
+        let (base, rx) = recorder();
+        let exec = Executor::new(Http::new(base), Policy::new(["*"], true, true));
+        let params = json!({"conv": "g-1", "text": "重试", "idempotency_key": "stable-key-1"});
+        exec.run("msg.send", &params).expect("第一次");
+        exec.run("msg.send", &params).expect("重试");
+        let first = next_request(&rx);
+        let second = next_request(&rx);
+        let b1: Value = serde_json::from_str(first.split_once('\n').expect("body").1).unwrap();
+        let b2: Value = serde_json::from_str(second.split_once('\n').expect("body").1).unwrap();
+        assert_eq!(b1["idempotency_key"], json!("stable-key-1"));
+        assert_eq!(b2["idempotency_key"], json!("stable-key-1"));
+        assert_eq!(b1, b2, "同一键重试的 body 必须完全一致：{b1} vs {b2}");
+    }
+
     #[test]
     fn urlencode_handles_query_metacharacters() {
         assert_eq!(urlencode("a b&c#d+e?f%g"), "a%20b%26c%23d%2Be%3Ff%25g");

@@ -62,7 +62,7 @@
 | 我/钱包 | STATUS、MYCODE、FAVORITES（06 收藏✅）、CARDS、STICKERS（09 精选表情✅）、SETTINGS（11 设置✅）、LOGIN、WALLET（05 服务✅）、PAY、TRANSFER、REDPACKET、CALL |
 | 朋友圈/卡包/表情 | MOMENTS_HOME（07 朋友圈主页✅）、SHOP_CARDS（08 小店与卡包✅）、STICKER_WORK（10 贴图作品✅） |
 
-> 注：v3 截图台按 8 个源文件组（ChatsPage/MePage/PagesA–F）渲染全部 30 路由（本轮实出 32 张，含 ChatPageAttach/ChatPageGroup 两个 v4 聊天变体在 v3 视口的额外渲染）；归档只取 11 张 v3 目标页。
+> 注：v3 截图台按 8 个源文件组（ChatsPage/MePage/ChatPageScreen–F）渲染全部 30 路由（本轮实出 32 张，含 ChatPageAttach/ChatPageGroup 两个 v4 聊天变体在 v3 视口的额外渲染）；归档只取 11 张 v3 目标页。
 
 ### 2.2 v4 新增 16 枚举（14 个新页面路由 + 2 个复用 CHAT 的组件态）
 
@@ -129,14 +129,14 @@
 **v3 三份审计（`icon-button-audit/`）经 0.2.1 精修轮次 + 第六轮页面层修复后：**
 
 - 图标库/组件层：01 顶左两点 `Nav.MoreTwo`（WxIcons.kt:124，ChatsPage.kt:97）；03 短视频 `ShortVideo`（:276）、推荐星花 `Recommend`（:309）；04 状态圆钮 C 弧 `StatusArc`（MePage.kt:143）；05 钱包 5 枚轮廓重画；07 实心相机/锁/气泡（WxIcons.kt:902/921/938）；08 卡包双色/双爱心/秒杀描边/满减日历 + 角标 `small`（WxBrandIcons.kt:135-150）。
-- 页面/参数层（第六轮）：06/09/11 搜索框居中只读（PagesD.kt:1056/1313/1444）；09 下划线 78dp（PagesD.kt:1296）；10 主按钮 168×42dp（PagesF.kt:575-580）；11 Cell 底色维持 #FFFFFF。
+- 页面/参数层（第六轮）：06/09/11 搜索框居中只读（原D合集.kt:1056/1313/1444）；09 下划线 78dp（原D合集.kt:1296）；10 主按钮 168×42dp（PagesF.kt:575-580）；11 Cell 底色维持 #FFFFFF。
 
 **本轮 v4 控件级修整（v4 定稿轮落地，逐项核验）：**
 
 | 控件 | 位置 | 修整 |
 |---|---|---|
-| 输入栏麦克风 | `pages/PagesA.kt:432` | 附件面板展开时 `trailingIcon` 切 `WxIconsV4.Chat.Mic` |
-| 七宫格实心图标 | `pages/PagesA.kt:664/702`、`components/WxIconsV4.kt:164-239` | `ChatAttachPanelV4` + `AttachTileV4`，白底 57dp 圆角磁贴 + `Attach.*` 七枚深色矢量 |
+| 输入栏麦克风 | `ui/v2/pages/chat/ChatPageScreen.kt:432` | 附件面板展开时 `trailingIcon` 切 `WxIconsV4.Chat.Mic` |
+| 七宫格实心图标 | `ui/v2/pages/chat/ChatPageScreen.kt:664/702`、`components/WxIconsV4.kt:164-239` | `ChatAttachPanelV4` + `AttachTileV4`，白底 57dp 圆角磁贴 + `Attach.*` 七枚深色矢量 |
 | 群成员更多行灰色 | `components/WxChat.kt:327/367` | `moreColor=#FF858585`（弃用旧蓝灰 #576B95） |
 | 清理按钮 52dp | `pages/StoragePage.kt:134/148/162` | 三枚 `WxActionButton` 统一 `width=52.dp` |
 | 聊天记录两枚图标 | `pages/ChatHistoryPage.kt:66/74`、`WxIconsV4.kt:96/106` | 补 `Common.Export` / `Common.HistoryClock` 24dp 线性矢量 |
@@ -162,26 +162,26 @@
 
 | # | 新路由 | 起点 | 点击位置（代码证据） | 目标页 | 渲染证据 |
 |---:|---|---|---|---|---|
-| 1 | GROUP_INFO | 群聊会话页（04） | 聊天顶栏标题 `onTitle` → `nav.push(GROUP_INFO)`（`pages/PagesA.kt:355`，`ChatGroupNavBar`） | 群聊信息 03 | `shots-v4/GroupInfoPage.png` |
-| 2 | SETTINGS_OTHER | 我 → 设置 | 「通用」组 →「其他功能」行（`pages/PagesD.kt:1467`） | 其他功能 05 | `SettingsOtherPage.png` |
-| 3 | CHAT_HISTORY | 我 → 设置 | 「功能」组 →「聊天记录管理」行（`pages/PagesD.kt:1475`） | 聊天记录管理 06 | `ChatHistoryPage.png` |
+| 1 | GROUP_INFO | 群聊会话页（04） | 聊天顶栏标题 `onTitle` → `nav.push(GROUP_INFO)`（`ui/v2/pages/chat/ChatPageScreen.kt:355`，`ChatGroupNavBar`） | 群聊信息 03 | `shots-v4/GroupInfoPage.png` |
+| 2 | SETTINGS_OTHER | 我 → 设置 | 「通用」组 →「其他功能」行（`pages/原D合集.kt:1467`） | 其他功能 05 | `SettingsOtherPage.png` |
+| 3 | CHAT_HISTORY | 我 → 设置 | 「功能」组 →「聊天记录管理」行（`pages/原D合集.kt:1475`） | 聊天记录管理 06 | `ChatHistoryPage.png` |
 | 3b | CHAT_HISTORY（第二入口） | 群聊信息 03 | 「查找聊天记录」行（`pages/GroupInfoPage.kt:113`，`WxSettingsRow` onClick） | 聊天记录管理 06 | `ChatHistoryPage.png` |
-| 4 | AV_CALL_SETTINGS | 我 → 设置 | 「功能」组 →「音视频通话」行（`pages/PagesD.kt:1474`） | 音视频通话 07 | `AvCallSettingsPage.png` |
-| 5 | CHAT_SETTINGS | 我 → 设置 | 「功能」组 →「聊天」行（`pages/PagesD.kt:1473`） | 聊天设置 08 | `ChatSettingsPage.png` |
-| 5b | CHAT_SETTINGS（第二入口） | 聊天页（01/04） | 顶栏右上「…」`onMore`（`pages/PagesA.kt:356` 群聊、`:360` 空态） | 聊天设置 08 | `ChatSettingsPage.png` |
-| 6 | MORE_SETTINGS | 我 → 设置 | 「通用」组 →「更多」行（`pages/PagesD.kt:1466`） | 更多 09 | `MoreSettingsPage.png` |
-| 7 | STORAGE | 我 → 设置 | 「通用」组 →「存储空间」行（`pages/PagesD.kt:1465`） | 存储空间 10 | `StoragePage.png` |
-| 8 | FRIEND_PERMISSIONS | 我 → 设置 | 「通用」组 →「朋友权限」行（`pages/PagesD.kt:1464`） | 朋友权限 11 | `FriendPermissionsPage.png` |
-| 9 | DISPLAY_SETTINGS | 我 → 设置 | 「通用」组 →「界面与显示」行（`pages/PagesD.kt:1463`） | 界面与显示 12 | `DisplaySettingsPage.png` |
-| 10 | NOTIFICATION_SETTINGS | 我 → 设置 | 「通用」组 →「通知」行（`pages/PagesD.kt:1462`） | 通知 13 | `NotificationSettingsPage.png` |
-| 11 | PRIVACY_PERMISSIONS | 我 → 设置 | 「账号」组 →「个人信息与权限」行（`pages/PagesD.kt:1456`） | 个人信息与权限 14 | `PrivacyPermissionsPage.png` |
-| 12 | ACCOUNT_SECURITY | 我 → 设置 | 「账号」组 →「账号安全」行（`pages/PagesD.kt:1455`） | 账号安全 15 | `AccountSecurityPage.png` |
-| 13 | PROFILE_EDIT | 我 → 设置 | 「账号」组 →「个人资料」行（`pages/PagesD.kt:1454`） | 个人资料 16 | `ProfileEditPage.png` |
+| 4 | AV_CALL_SETTINGS | 我 → 设置 | 「功能」组 →「音视频通话」行（`pages/原D合集.kt:1474`） | 音视频通话 07 | `AvCallSettingsPage.png` |
+| 5 | CHAT_SETTINGS | 我 → 设置 | 「功能」组 →「聊天」行（`pages/原D合集.kt:1473`） | 聊天设置 08 | `ChatSettingsPage.png` |
+| 5b | CHAT_SETTINGS（第二入口） | 聊天页（01/04） | 顶栏右上「…」`onMore`（`ui/v2/pages/chat/ChatPageScreen.kt:356` 群聊、`:360` 空态） | 聊天设置 08 | `ChatSettingsPage.png` |
+| 6 | MORE_SETTINGS | 我 → 设置 | 「通用」组 →「更多」行（`pages/原D合集.kt:1466`） | 更多 09 | `MoreSettingsPage.png` |
+| 7 | STORAGE | 我 → 设置 | 「通用」组 →「存储空间」行（`pages/原D合集.kt:1465`） | 存储空间 10 | `StoragePage.png` |
+| 8 | FRIEND_PERMISSIONS | 我 → 设置 | 「通用」组 →「朋友权限」行（`pages/原D合集.kt:1464`） | 朋友权限 11 | `FriendPermissionsPage.png` |
+| 9 | DISPLAY_SETTINGS | 我 → 设置 | 「通用」组 →「界面与显示」行（`pages/原D合集.kt:1463`） | 界面与显示 12 | `DisplaySettingsPage.png` |
+| 10 | NOTIFICATION_SETTINGS | 我 → 设置 | 「通用」组 →「通知」行（`pages/原D合集.kt:1462`） | 通知 13 | `NotificationSettingsPage.png` |
+| 11 | PRIVACY_PERMISSIONS | 我 → 设置 | 「账号」组 →「个人信息与权限」行（`pages/原D合集.kt:1456`） | 个人信息与权限 14 | `PrivacyPermissionsPage.png` |
+| 12 | ACCOUNT_SECURITY | 我 → 设置 | 「账号」组 →「账号安全」行（`pages/原D合集.kt:1455`） | 账号安全 15 | `AccountSecurityPage.png` |
+| 13 | PROFILE_EDIT | 我 → 设置 | 「账号」组 →「个人资料」行（`pages/原D合集.kt:1454`） | 个人资料 16 | `ProfileEditPage.png` |
 | 13b | PROFILE_EDIT（第二入口） | 我页（04） | 头像/昵称整行 `.clickable { nav.push(PROFILE_EDIT) }`（`pages/MePage.kt:111-113`） | 个人资料 16 | `ProfileEditPage.png` |
-| 14 | PAY_CHAT | 我 → 设置 | 「功能」组 →「支付消息」行（`pages/PagesD.kt:1476`） | 支付会话 17 | `PaymentChatPage.png` |
+| 14 | PAY_CHAT | 我 → 设置 | 「功能」组 →「支付消息」行（`pages/原D合集.kt:1476`） | 支付会话 17 | `PaymentChatPage.png` |
 | 14b | PAY_CHAT（第二入口） | 服务页（05 服务） | 「支付消息」cell `onClick`（`pages/PagesE.kt:100-111`） | 支付会话 17 | `PaymentChatPage.png` |
-| 15 | CHAT_EMPTY_STATE（组件态） | 聊天列表 → 无消息新会话 | 进入 `CHAT` 且 `chatId==null`：`ChatEmptyNavBar`（`pages/PagesA.kt:358-361`）+ 空正文分支（`:391`） | 01 聊天空态 | `ChatPage.png`（1200×2670） |
-| 16 | CHAT_ATTACHMENT_SHEET（组件态） | 聊天页输入栏 | 输入栏「+」`onPlus`（`pages/PagesA.kt:430`）置 `showAttach=true` → `ChatAttachPanelV4`（`:437`） | 02 附件面板 | `ChatPageAttach.png`（1200×2670） |
+| 15 | CHAT_EMPTY_STATE（组件态） | 聊天列表 → 无消息新会话 | 进入 `CHAT` 且 `chatId==null`：`ChatEmptyNavBar`（`ui/v2/pages/chat/ChatPageScreen.kt:358-361`）+ 空正文分支（`:391`） | 01 聊天空态 | `ChatPage.png`（1200×2670） |
+| 16 | CHAT_ATTACHMENT_SHEET（组件态） | 聊天页输入栏 | 输入栏「+」`onPlus`（`ui/v2/pages/chat/ChatPageScreen.kt:430`）置 `showAttach=true` → `ChatAttachPanelV4`（`:437`） | 02 附件面板 | `ChatPageAttach.png`（1200×2670） |
 
 **走查覆盖说明**：14 个新页面路由均有 ≥1 条真实 `nav.push` 入口（其中 CHAT_HISTORY/CHAT_SETTINGS/PROFILE_EDIT/PAY_CHAT 各有 2 条入口）；第 15、16 条为复用 CHAT 的组件态，无独立 push，由聊天页内状态承接，已在 §2.3 注明。设置页 13 行 v4 入口（账号 3 + 通用 6 + 功能 4）与任务提示一致；「插件功能」「关于与演示数据」为 toast/对话框，非路由。
 
@@ -193,8 +193,8 @@
 
 | 轮次 | 视口 | 命令要点 | 组/页 | 结果 |
 |---|---|---|---|---|
-| v3 首跑 | 600×1336 @267（360×800dp） | `ONLY_GROUPS="ChatsPage.kt,MePage.kt,PagesA.kt,PagesB.kt,PagesC.kt,PagesD.kt,PagesE.kt,PagesF.kt" bash shoot-all.sh` | 8 组 / 32 张 | **OK=32 FAILED=0**；11 目标页齐全且均 600×1336；已备份 `audit-final/shots-v3/`（32 PNG + `_status.tsv`） |
-| v4 首跑 | 1200×2670 @480（400×890dp） | `SHOT_W=1200 SHOT_H=2670 SHOT_DPI=480 ONLY_GROUPS="PagesA.kt,GroupInfoPage.kt,SettingsOtherPage.kt,ChatHistoryPage.kt,AvCallSettingsPage.kt,ChatSettingsPage.kt,MoreSettingsPage.kt,StoragePage.kt,FriendPermissionsPage.kt,DisplaySettingsPage.kt,NotificationSettingsPage.kt,PrivacyPermissionsPage.kt,AccountSecurityPage.kt,ProfileEditPage.kt,PaymentChatPage.kt" bash shoot-all.sh` | 15 组 / 20 张 | **OK=20 FAILED=0**；17 目标页齐全且均 1200×2670（含 01/02 ChatPage/ChatPageAttach）；已备份 `audit-final/shots-v4/`（17 PNG + `_status.tsv`） |
+| v3 首跑 | 600×1336 @267（360×800dp） | `ONLY_GROUPS="ChatsPage.kt,MePage.kt,ui/v2/pages/chat/ChatPageScreen.kt,PagesB.kt,PagesC.kt,原D合集.kt,PagesE.kt,PagesF.kt" bash shoot-all.sh` | 8 组 / 32 张 | **OK=32 FAILED=0**；11 目标页齐全且均 600×1336；已备份 `audit-final/shots-v3/`（32 PNG + `_status.tsv`） |
+| v4 首跑 | 1200×2670 @480（400×890dp） | `SHOT_W=1200 SHOT_H=2670 SHOT_DPI=480 ONLY_GROUPS="ui/v2/pages/chat/ChatPageScreen.kt,GroupInfoPage.kt,SettingsOtherPage.kt,ChatHistoryPage.kt,AvCallSettingsPage.kt,ChatSettingsPage.kt,MoreSettingsPage.kt,StoragePage.kt,FriendPermissionsPage.kt,DisplaySettingsPage.kt,NotificationSettingsPage.kt,PrivacyPermissionsPage.kt,AccountSecurityPage.kt,ProfileEditPage.kt,PaymentChatPage.kt" bash shoot-all.sh` | 15 组 / 20 张 | **OK=20 FAILED=0**；17 目标页齐全且均 1200×2670（含 01/02 ChatPage/ChatPageAttach）；已备份 `audit-final/shots-v4/`（17 PNG + `_status.tsv`） |
 | MePage 品牌修复重拍 | 600×1336 | `ONLY_GROUPS="MePage.kt" bash shoot-all.sh` | 1 组 / 1 张 | **OK=1 FAILED=0**；刷新 `shots-v3/MePage.png` |
 
 - 对照生成：v3 `python3 v3-snapshot/make_compare.py` → `compare=30, metrics=11, failed=0`；v4 `python3 v4-audit/make_compare_v4.py` → **17/17**、无缺图。

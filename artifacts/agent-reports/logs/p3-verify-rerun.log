@@ -1,0 +1,161 @@
+===== cargo test -p wxlike-commerce --locked -j2 (2026-12-14T00:20:33+08:00) =====
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.51s
+     Running unittests src/lib.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/30687123688ff328/out/wxlike_commerce-30687123688ff328)
+
+running 12 tests
+test config::tests::secret_debug_is_redacted ... ok
+test config::tests::sandbox_and_live_credentials_do_not_mix ... ok
+test config::tests::sandbox_must_not_use_real_funds ... ok
+test redpackets::core::direct_conv_tests::direct_conv_matches_both_parties_and_rejects_third_party ... ok
+test redpackets::core::direct_conv_tests::non_direct_or_malformed_ids_fall_back_to_group_port ... ok
+test store::tests::decimal_amount_parsing_is_strict ... ok
+test store::tests::note_is_bounded_in_characters_not_bytes ... ok
+test store::tests::hmac_rejects_tampering ... ok
+test store::tests::replay_legs_only_replays_when_every_leg_landed ... ok
+test store::tests::replay_requires_a_canonical_digest ... ok
+test cards::tests::raw_row_never_contains_pan_or_cvv ... ok
+test schema::tests::schema_applies_twice ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/g06_01_accounts.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/97e72e4e2a698532/out/g06_01_accounts-97e72e4e2a698532)
+
+running 5 tests
+test empty_wallet_and_statement_are_explicit ... ok
+test bad_owner_and_amount_are_rejected ... ok
+test balance_is_derived_and_grant_is_idempotent ... ok
+test grant_rejects_the_same_key_with_a_different_amount ... ok
+test statement_pages_use_a_monotonic_cursor ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/g06_02_payments.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/55d3b76c2e404758/out/g06_02_payments-55d3b76c2e404758)
+
+running 9 tests
+test forged_or_stale_webhooks_are_rejected ... ok
+test business_key_is_idempotent_and_rejects_parameter_changes ... ok
+test cards_store_only_tokens_and_masks ... ok
+test funded_payee_can_refund_but_strangers_cannot ... ok
+test qr_ticket_is_bound_to_intent_amount_currency_and_payee ... ok
+test lost_payment_response_recovers_via_webhook_without_double_posting ... ok
+test only_participants_can_read_a_payment_intent ... ok
+test payment_credits_the_payee_once ... ok
+test signed_webhook_settles_and_replays_have_no_side_effects ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/g06_03_settlement.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/bfe4a13f2b3faac7/out/g06_03_settlement-bfe4a13f2b3faac7)
+
+running 7 tests
+test reconciliation_flags_differences_and_requires_approval_to_adjust ... ok
+test sandbox_and_live_provider_modes_cannot_mix ... ok
+test rejected_withdrawal_releases_the_hold ... ok
+test payout_status_override_is_still_reported ... ok
+test partial_refunds_respect_the_cap_and_are_idempotent ... ok
+test topup_is_settled_by_the_payment_intent ... ok
+test withdrawal_timeout_keeps_funds_held_then_recovers_without_double_pay ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/g06_04_transfers_redpackets.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/2c7d035a6a9de3d7/out/g06_04_transfers_redpackets-2c7d035a6a9de3d7)
+
+running 10 tests
+test expired_transfer_refunds_the_sender_and_cannot_be_accepted ... ok
+test red_packet_claims_are_idempotent_and_split_the_total ... ok
+test accepting_a_transfer_moves_funds_once ... ok
+test expired_red_packet_refunds_only_the_unclaimed_part ... ok
+test red_packet_requires_membership_and_valid_shape ... ok
+test red_packet_last_share_goes_to_exactly_one_claimant ... ok
+test transfer_requires_funds_and_hides_from_strangers ... ok
+test rejecting_a_transfer_releases_the_hold ... ok
+test transfer_token_is_bound_and_the_nonce_cannot_be_replayed ... ok
+test red_packet_sender_cannot_claim_own_packet_server_side_on_file_db ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/g06_05_entitlements_orders.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/170b2d9d830e539f/out/g06_05_entitlements_orders-170b2d9d830e539f)
+
+running 8 tests
+test order_creation_is_idempotent_and_rejects_self_dealing ... ok
+test provider_timeout_leaves_the_order_unpaid_until_retry_succeeds ... ok
+test paying_an_order_does_not_fulfil_it ... ok
+test only_unpaid_orders_can_be_cancelled ... ok
+test ticket_barcode_exposes_no_owner_or_credentials ... ok
+test redemption_token_expires_and_offline_mode_is_refused ... ok
+test rules_are_versioned_and_issues_pin_the_latest_version ... ok
+test unowned_entitlement_is_claimed_once_then_redeemed_once ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/g06_06_provider_callback.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/337300d8b242166d/out/g06_06_provider_callback-337300d8b242166d)
+
+running 13 tests
+test aged_new_callback_is_refused_but_an_aged_replay_still_returns_the_result ... ok
+test callback_amount_mismatching_the_intent_is_refused ... ok
+test callback_with_operation_id_settles_once ... ok
+test callback_after_local_success_is_recorded_but_not_applied ... ok
+test forged_or_tampered_callback_leaves_no_trace ... ok
+test concurrent_identical_callbacks_have_exactly_one_effect ... ok
+test concurrent_operation_ids_for_one_event_stay_single_effect ... ok
+test crash_between_delivery_and_retry_does_not_double_post ... ok
+test http_callback_endpoint_shape_is_stable ... ok
+test same_event_under_a_new_operation_id_is_refused_by_event_dedup ... ok
+test identical_callback_replay_is_single_effect ... ok
+test replay_under_same_operation_id_with_changed_parameters_is_rejected ... ok
+test sandbox_channel_is_labelled_and_not_live_provider_evidence ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/g06_07_unknown_state_and_splits.rs (/home/user/qa-p3-target/debug/build/wxlike-commerce/11092e22b11af651/out/g06_07_unknown_state_and_splits-11092e22b11af651)
+
+running 8 tests
+test pending_query_changes_nothing_locally ... ok
+test amount_drift_in_the_query_result_is_refused ... ok
+test query_can_confirm_failure_without_creating_any_entry ... ok
+test concurrent_claims_of_a_full_packet_never_exceed_the_total ... ok
+test query_timeout_leaves_the_state_unknown_and_posts_nothing ... ok
+test red_packet_shape_is_immutable_and_rejects_uncovered_totals ... ok
+test query_resolves_a_lost_payment_response_to_exactly_one_journal ... ok
+test red_packet_split_is_positive_bounded_and_exhausts_the_total ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+   Doc-tests wxlike_commerce
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+COMMERCE_EXIT=0
+
+===== cargo check -p wxlike-ffi --all-targets --locked -j2 (2026-12-14T00:21:03+08:00) =====
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+    Checking wxlike-ffi v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/ffi)
+error[E0063]: missing field `sender_id` in initializer of `types::core::FfiRedPacket`
+   --> crates/ffi/src/client/commerce.rs:277:5
+    |
+277 |     FfiRedPacket {
+    |     ^^^^^^^^^^^^ missing `sender_id`
+
+For more information about this error, try `rustc --explain E0063`.
+error: could not compile `wxlike-ffi` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `wxlike-ffi` (lib test) due to 1 previous error
+FFI_EXIT=101

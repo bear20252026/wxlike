@@ -71,6 +71,12 @@ fn bridge_source() -> &'static str {
         s.push_str(include_str!("../src/core_bridge/domains/discover.inc"));
         s.push_str(include_str!("../src/core_bridge/domains/identity.inc"));
         s.push_str(include_str!("../src/core_bridge/domains/mini.inc"));
+        // 桌面本地直连翻译碎片（translate.local.* router + 7 个 handler），
+        // 新增 .inc 必须纳入静态对账源码集合，否则路由臂/目录对账看不到它。
+        s.push_str(include_str!("../src/core_bridge/translate_local.inc"));
+        // Task 1 生成的 action 常量（registry.yaml → action_ids.inc），纳入源码集合
+        // 以便探针/对账能读到生成段；它本身只含常量，不参与路由臂解析。
+        s.push_str(include_str!("../src/core_bridge/action_ids.inc"));
         s
     })
 }
@@ -985,5 +991,79 @@ fn the_wallet_vertical_slice_stays_registered() {
     assert!(
         stray.is_empty(),
         "wallet 域冒出了没在 #293 名单里的臂：{stray:?}（要改就改这份名单并说明理由）"
+    );
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Task 1（p3/s1-contract-errors）：假能力探针。
+// 既有对账只校验「登记集合 ↔ 路由臂集合」，读不到处理器返回体；曾有 10 个
+// mini.host/mini.release 动作登记在 IMPLEMENTED_ACTIONS，处理器却无条件
+// `Err(BridgeError::NotImpl)`（假能力）。本测试静态扫描：IMPLEMENTED 集合里的
+// action，其路由处理器体若在函数体顶层无条件返回 NotImpl 且无 `Ok(` 成功路径，
+// 即判失败，强制把它降级到 STUBBED_ACTIONS 并在 registry.yaml 带 unavailable_reason。
+// ────────────────────────────────────────────────────────────────────────────
+
+/// 路由表 action → 处理器名（同一 action 可能在多个表出现，取并集）。
+fn action_handler_map(tables: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (_, body) in tables {
+        for (action, handler) in routes(body) {
+            map.entry(action).or_default().push(handler);
+        }
+    }
+    map
+}
+
+/// 处理器体是否在函数体顶层（花括号深度 1，即不在 if/match/loop 块内）无条件
+/// 出现 `BridgeError::NotImpl`，且整个函数体没有任何 `Ok(` 成功返回路径。
+fn has_unconditional_notimpl(body: &str) -> bool {
+    if !body.contains("BridgeError::NotImpl") || body.contains("Ok(") {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    let bytes = body.as_bytes();
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+        } else if body[i..].starts_with("BridgeError::NotImpl") && depth <= 1 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[test]
+fn implemented_actions_must_not_have_unconditional_notimpl_handlers() {
+    let source = bridge_source();
+    let tables = routing_tables(&source);
+    let handlers = fn_bodies(&source);
+    let action_handlers = action_handler_map(&tables);
+    let implemented = catalog();
+
+    let mut lies: Vec<String> = Vec::new();
+    for action in &implemented {
+        let Some(targets) = action_handlers.get(action) else {
+            continue; // 无路由臂的 implemented 由既有 catalog_drift 测试负责
+        };
+        for handler in targets {
+            let Some(body) = handlers.get(handler) else {
+                continue; // 委托型 router（如 g08_mini_router）不在顶层 fn 表
+            };
+            if has_unconditional_notimpl(&strip_comments(body)) {
+                lies.push(format!("{action} -> {handler}"));
+            }
+        }
+    }
+
+    assert!(
+        lies.is_empty(),
+        "IMPLEMENTED 动作的处理器存在无条件 BridgeError::NotImpl（假能力）：{lies:?}\n\
+         修法：在 contracts/actions/registry.yaml 把该 action 置为 stubbed 并填 \
+         unavailable_reason，重新运行 scripts/gen-contract.py；或补真实实现。"
     );
 }

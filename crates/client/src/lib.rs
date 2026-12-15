@@ -317,10 +317,15 @@ impl Http {
         if (200..300).contains(&status) {
             Ok(value)
         } else {
-            Err(format!(
-                "{} ({status})",
-                value["error"].as_str().unwrap_or("request failed")
-            ))
+            // 保留服务端稳定业务码 `code`（如 FRIEND_TARGET_NOT_FOUND /
+            // MEDIA_NOT_OWNER），供 FFI `WxlikeError.detail` 透传给壳做分流；
+            // 状态码 `(status)` 必须放在字符串末尾，FFI `classify` 靠它识别
+            // 401/403/其余。没有 code 的旧响应保持逐字不变。
+            let error = value["error"].as_str().unwrap_or("request failed");
+            match value["code"].as_str() {
+                Some(code) if !code.is_empty() => Err(format!("{error} [{code}] ({status})")),
+                _ => Err(format!("{error} ({status})")),
+            }
         }
     }
 

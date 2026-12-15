@@ -28,6 +28,11 @@
 
 前端业务动作必须走 `core_dispatch` 的 action 面，不能直接加 raw IPC。
 
+桌面本地直连翻译的 7 个能力（translate.local.text、translate.local.consent.status、
+translate.local.consent.grant、translate.local.consent.revoke、translate.local.mode.get、
+translate.local.mode.set、translate.local.cancel）已收进 core_dispatch 的
+translate.local.* 命名空间，不再注册 raw IPC；新增业务动作同样走 action 面。
+
 **宿主层原生平台命令（显式、有界例外，需 owner 签字）**：
 
 以下命令需要 Tauri 注入的 WebviewWindow / 平台 State 句柄并直接调用原生窗口或系统

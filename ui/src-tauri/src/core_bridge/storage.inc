@@ -263,6 +263,8 @@ fn act_storage_cache_clear<R: tauri::Runtime>(
     }))
 }
 
+// 加密信封格式（外层 JSON + ChaCha20-Poly1305 AAD）版本，与 DB 结构版本
+// （信封 schema_version = 导出时 PRAGMA user_version，见 store_migrate::SCHEMA_VERSION）相互独立。
 const BACKUP_FORMAT: &str = "wxlike-backup-v2";
 const BACKUP_VERSION: i64 = 2;
 const BACKUP_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -273,6 +275,7 @@ const BACKUP_MAX_B64: usize = (BACKUP_MAX_BYTES / 3 + 1) * 4 + 16 * 1024;
 struct UnpackedBackup {
     bytes: Vec<u8>,
     account_id: String,
+    /// 信封头 schema_version：导出时源库的 PRAGMA user_version（DB 结构版本）。
     schema_version: i64,
     digest: String,
 }
@@ -365,6 +368,8 @@ fn sync_parent_dir(path: &std::path::Path) {
     let _ = path;
 }
 
+/// 加密打包备份信封。`schema_version` 是导出时源库的 `PRAGMA user_version`
+/// （DB 结构版本），并参与 AAD 绑定，防止信封头版本被篡改后仍能解密。
 fn pack_backup(
     db_path: &std::path::Path,
     account_id: &str,
@@ -480,6 +485,17 @@ fn unpack_backup(db_path: &std::path::Path, raw_b64: &str) -> Result<UnpackedBac
     })
 }
 
+/// 只读读取一个 SQLite 库文件的 `PRAGMA user_version`（DB 结构版本）。
+fn read_db_user_version(path: &std::path::Path) -> Result<i64, BridgeError> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| BridgeError::Validation(format!("读取备份库版本失败：{e}")))?;
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| BridgeError::Validation(format!("读取备份结构版本失败：{e}")))
+}
+
 fn validate_backup_db(path: &std::path::Path, expected_account: &str) -> Result<(), BridgeError> {
     let conn =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -492,14 +508,11 @@ fn validate_backup_db(path: &std::path::Path, expected_account: &str) -> Result<
             "备份完整性检查未通过：{check}"
         )));
     }
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(|e| BridgeError::Validation(format!("读取备份结构版本失败：{e}")))?;
-    if version != crate::store::LOCAL_SCHEMA_VERSION {
-        return Err(BridgeError::Validation(format!(
-            "备份结构版本 {version} 与当前 {} 不匹配",
-            crate::store::LOCAL_SCHEMA_VERSION
-        )));
+    let version = read_db_user_version(path)?;
+    // 解密后的备份库 user_version 必须落在可导入区间：v1 旧库接受（导入后由
+    // LocalStore::open 迁移到 v2），高于当前 SCHEMA_VERSION 的未来库明确拒绝。
+    if let Err(reason) = crate::store::check_backup_schema_version(version) {
+        return Err(BridgeError::Validation(reason));
     }
     let account_raw: String = conn
         .query_row("SELECT value FROM core_kv WHERE key = 'account'", [], |r| {
@@ -575,19 +588,17 @@ fn act_backup_create<R: tauri::Runtime>(
                 "备份超过内联上限（64MB），大库备份走文件导出（G02）".into(),
             ));
         }
-        let envelope = pack_backup(
-            &path,
-            &account_id,
-            crate::store::LOCAL_SCHEMA_VERSION,
-            &bytes,
-        )?;
+        // 信封 schema_version 记录导出快照的真实 DB user_version（当前为 2），
+        // 而不是独立的备份格式号；旧客户端导出的 v1 备份在导入侧按区间兼容。
+        let exported_version = read_db_user_version(&snapshot)?;
+        let envelope = pack_backup(&path, &account_id, exported_version, &bytes)?;
         let digest = hex::encode(Sha256::digest(&bytes));
         let info = json!({
             "file_name": format!("wxlike-backup-{}-{}.json", account_id, wxlike_core::types::now_ms()),
             "size": envelope.len(),
             "digest": digest,
             "account_id": account_id,
-            "schema_version": crate::store::LOCAL_SCHEMA_VERSION,
+            "schema_version": exported_version,
             "created_at_ms": iso_ms(wxlike_core::types::now_ms() as i64),
         });
         use base64::Engine as _;
@@ -635,10 +646,12 @@ fn act_backup_verify<R: tauri::Runtime>(
             "digest": unpacked.digest,
         }));
     }
-    if unpacked.schema_version != crate::store::LOCAL_SCHEMA_VERSION {
+    // 信封头 schema_version 即导出时的 DB user_version：接受 [1, 当前]，
+    // 高于当前版本明确判无效并给出可识别原因（不静默当成功）。
+    if let Err(reason) = crate::store::check_backup_schema_version(unpacked.schema_version) {
         return Ok(json!({
             "valid": false,
-            "reason": "备份结构版本不匹配",
+            "reason": reason,
             "digest": unpacked.digest,
         }));
     }
@@ -731,8 +744,8 @@ fn act_backup_import<R: tauri::Runtime>(
     if unpacked.account_id != account_id {
         return Err(BridgeError::Validation("备份属于其他账号".into()));
     }
-    if unpacked.schema_version != crate::store::LOCAL_SCHEMA_VERSION {
-        return Err(BridgeError::Validation("备份结构版本不匹配".into()));
+    if let Err(reason) = crate::store::check_backup_schema_version(unpacked.schema_version) {
+        return Err(BridgeError::Validation(reason));
     }
     let tmp = path.with_extension("import-tmp");
     remove_sqlite_sidecars(&tmp);

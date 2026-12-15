@@ -350,6 +350,8 @@ fn session_ttl_expiry_closes_the_upload() {
                 size: 4,
                 mime: "application/octet-stream".into(),
                 digest: String::new(),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();

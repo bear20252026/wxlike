@@ -15,8 +15,8 @@ import com.wxlike.mobile.ui.v2.WxV2Root
  *
  * 真实核心仍由 [WxlikeApp] 的 AppContainer 打开；v2 页面通过 LocalWxRepository
  * 拿到带有真实契约的 CoreRepository（会话/消息/登录/outbox），拿不到时退化为
- * 显式标注的演示态。旧的 AppRoot（登录/会话/聊天三页）保留在代码里未改动，
- * 便于后续与 v2 合并，不在本次入口链路上。
+ * 显式标注的演示态。旧的 AppRoot（登录/会话/聊天三页）遗留编译链已在 C-3 删除，
+ * 当前唯一入口为 [WxV2Root]。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

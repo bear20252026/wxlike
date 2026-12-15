@@ -16,9 +16,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../../icons";
 import { Avatar, Btn, SectionTitle, SettingRow, Switch, useToast } from "../../ui";
-import { getWinCoreClient, useAuth, useDesktopAppService, useSettings } from "../../service";
+import { getWinBridgeApi, useAuth, useDesktopAppService, useSettings } from "../../service";
 import {
-  createWinBridgeApi,
+  type WinAppInfo,
   type WinAutostartStatus,
   type WinStorageLocation,
   type WinStorageStatus,
@@ -34,6 +34,8 @@ import {
   errMessage,
 } from "./settings-shared";
 import { usePreferences } from "./use-preferences";
+import { TranslateDirectSettings } from "./translate-direct-settings";
+import { AsyncView } from "../../components/AsyncView";
 
 /** 字节数人性化展示（存储状态真实占用，不做 mock 四舍五入）。 */
 function formatBytes(bytes: number): string {
@@ -88,16 +90,18 @@ export function GeneralPaneReal() {
   const { prefs, loading, error, reload } = usePreferences();
   const save = usePrefAction();
 
-  if (error && Object.keys(prefs).length === 0) {
+  // 首屏偏好加载/失败统一走 AsyncView（loading / error-retryable），错误码与文案真实上屏。
+  if ((loading || error) && Object.keys(prefs).length === 0) {
     return (
-      <div>
-        <SectionTitle>界面与显示</SectionTitle>
-        <PreferenceError message={error.message} onRetry={() => void reload()} />
-      </div>
+      <AsyncView
+        state={loading ? "loading" : "error-retryable"}
+        loadingText="正在加载偏好设置…"
+        error={error}
+        errorTitle="偏好设置读取失败"
+        onRetry={() => void reload()}
+        testId="prefs-async"
+      />
     );
-  }
-  if (loading && Object.keys(prefs).length === 0) {
-    return <div className="wx-setpane__lead">正在加载偏好设置…</div>;
   }
 
   const fontPct = typeof prefs.font_size === "number" ? prefs.font_size : 34;
@@ -167,6 +171,8 @@ export function GeneralPaneReal() {
           />
         }
       />
+      {/* 第二轮：客户端直连混元模式开关 + 本地 consent（独占组件，最小挂载） */}
+      <TranslateDirectSettings />
 
       <SectionTitle>功能</SectionTitle>
       <SettingRow
@@ -208,6 +214,106 @@ const DEFAULT_SHORTCUTS: Record<string, string> = {
   toggle_window: "Ctrl+Alt+W",
 };
 
+/**
+ * 系统级全局快捷键（platform.shortcut.register/unregister，tauri-plugin-global-shortcut）。
+ * 与下方“应用内快捷键偏好”（preferences.shortcuts，仅本地键位展示）是两套东西：
+ * 这里真正注册到操作系统，冲突/非法组合由桥返回错误，必须原样回显，失败不得标记已注册。
+ * 注意：桥在按键按下时经 core 事件总线发 platform.shortcut（{accelerator}），
+ * 具体“显示/隐藏窗口”由宿主侧消费；本组件只负责注册/注销与错误反馈。
+ */
+function GlobalShortcutManager() {
+  const [accelerator, setAccelerator] = useState("CmdOrCtrl+Shift+K");
+  // 仅记录本会话内“桥确认注册成功”的组合；没有 GET 接口，不臆造系统当前注册态。
+  const [registeredAcc, setRegisteredAcc] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const onRegister = useCallback(async () => {
+    const acc = accelerator.trim();
+    if (!acc || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await getWinBridgeApi().shortcutRegister(acc);
+      if (!res?.registered) {
+        // 桥未抛错但也未确认：不假装成功。
+        throw new Error("桥未确认注册（registered=false）");
+      }
+      setRegisteredAcc(acc);
+      setNotice(`已注册全局快捷键：${acc}`);
+    } catch (e) {
+      // 冲突（已被占用）/非法组合/权限不足：回滚本地注册态并展示真实错误。
+      setRegisteredAcc(null);
+      setError(errMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [accelerator, busy]);
+
+  const onUnregister = useCallback(async () => {
+    if (!registeredAcc || busy) return;
+    const acc = registeredAcc;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await getWinBridgeApi().shortcutUnregister(acc);
+      setRegisteredAcc(null);
+      setNotice(`已注销全局快捷键：${acc}`);
+    } catch (e) {
+      setError(errMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [registeredAcc, busy]);
+
+  return (
+    <div className="wx-scrow" style={{ flexDirection: "column", alignItems: "stretch", gap: 8, padding: "10px 0" }}>
+      <div className="wx-scrow__label" style={{ fontWeight: 600 }}>
+        系统全局快捷键
+      </div>
+      <div className="wx-scrow__sub" style={{ margin: 0 }}>
+        注册到操作系统，应用在后台时也可触发；组合语法如 CmdOrCtrl+Shift+K，冲突时会提示。
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <input
+          type="text"
+          className="wx-input"
+          aria-label="全局快捷键组合"
+          value={accelerator}
+          disabled={busy}
+          onChange={(e) => setAccelerator(e.target.value)}
+          placeholder="CmdOrCtrl+Shift+K"
+          style={{ width: 220, height: 30, padding: "0 10px" }}
+        />
+        <Btn size="sm" onClick={() => void onRegister()} disabled={busy || !accelerator.trim()}>
+          {busy ? "处理中…" : "注册"}
+        </Btn>
+        <Btn size="sm" onClick={() => void onUnregister()} disabled={busy || !registeredAcc}>
+          注销
+        </Btn>
+        {registeredAcc ? (
+          <span className="wx-tiny" role="status">
+            本次会话已注册：{registeredAcc}
+          </span>
+        ) : null}
+      </div>
+      {notice ? (
+        <div className="wx-set-error" role="status" style={{ color: "var(--wx-success, #30a46c)" }}>
+          <span>{notice}</span>
+        </div>
+      ) : null}
+      {error ? (
+        <div className="wx-set-error" role="alert">
+          <span>全局快捷键操作失败：{error}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function ShortcutsPaneReal() {
   const toast = useToast();
   const { prefs, update } = usePreferences();
@@ -246,6 +352,7 @@ export function ShortcutsPaneReal() {
 
   return (
     <div>
+      <GlobalShortcutManager />
       <div className="wx-scrow">
         <div className="wx-scrow__label">发送消息</div>
         <div className="wx-scrow__ctrl">
@@ -429,19 +536,20 @@ function StorageSection() {
   const [status, setStatus] = useState<WinStorageStatus | null>(null);
   const [location, setLocation] = useState<WinStorageLocation | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [clearing, setClearing] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const api = createWinBridgeApi(getWinCoreClient());
+      const api = getWinBridgeApi();
       const [s, l] = await Promise.all([api.storageStatus(), api.storageLocation()]);
       setStatus(s);
       setLocation(l);
     } catch (e) {
-      setError(errMessage(e));
+      // 保留原始 ServiceError/Error，交给 AsyncView 展示真实错误码。
+      setError(e);
     } finally {
       setLoading(false);
     }
@@ -455,7 +563,7 @@ function StorageSection() {
     if (clearing) return;
     setClearing(true);
     try {
-      const res = await createWinBridgeApi(getWinCoreClient()).storageCacheClear();
+      const res = await getWinBridgeApi().storageCacheClear();
       toast(`已清理 ${formatBytes(res.freed_bytes)} 缓存`);
       await refresh();
     } catch (e) {
@@ -471,17 +579,14 @@ function StorageSection() {
   return (
     <div>
       <SectionTitle>存储空间</SectionTitle>
-      {loading ? (
-        <div className="wx-tiny">正在读取真实存储占用…</div>
-      ) : error ? (
-        <div className="wx-set-error" role="alert">
-          <span>存储状态读取失败：{error}</span>
-          <Btn size="sm" onClick={() => void refresh()}>
-            重试
-          </Btn>
-        </div>
-      ) : (
-        <>
+      <AsyncView
+        state={loading ? "loading" : error ? "error-retryable" : "ready"}
+        loadingText="正在读取真实存储占用…"
+        error={error}
+        errorTitle="存储状态读取失败"
+        onRetry={() => void refresh()}
+        testId="storage-async"
+      >
           <div className="wx-storage-meta">
             <div>数据目录：{dataDir || "未解析到"}</div>
             <div className="wx-tiny">
@@ -500,8 +605,7 @@ function StorageSection() {
             {/* 存储位置迁移 action 不存在（storage.location.set 未实现），保持禁用 + 原因。 */}
             <UnavailableButton label="更改存储位置" reason="桥无存储位置迁移 action（storage.location.set 缺失），当前仅支持查看真实路径与清理 cache/" />
           </div>
-        </>
-      )}
+      </AsyncView>
     </div>
   );
 }
@@ -514,7 +618,7 @@ function AutostartSection() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    createWinBridgeApi(getWinCoreClient())
+    getWinBridgeApi()
       .autostartGet()
       .then(setStatus)
       .catch((e: unknown) => setError(errMessage(e)));
@@ -524,7 +628,7 @@ function AutostartSection() {
     if (busy) return;
     setBusy(true);
     try {
-      await createWinBridgeApi(getWinCoreClient()).autostartSet(value);
+      await getWinBridgeApi().autostartSet(value);
       setStatus((s) => (s ? { ...s, enabled: value } : s));
       toast(value ? "已开启开机自启" : "已关闭开机自启");
     } catch (e) {
@@ -634,7 +738,7 @@ function NotifyTestButton() {
     if (busy) return;
     setBusy(true);
     try {
-      await createWinBridgeApi(getWinCoreClient()).notificationShow("WxLike 测试通知", "系统通知通道正常");
+      await getWinBridgeApi().notificationShow("WxLike 测试通知", "系统通知通道正常");
       toast("已发送测试通知");
     } catch (e) {
       toast(`通知发送失败：${errMessage(e)}`);
@@ -759,8 +863,42 @@ export function PluginsPaneReal() {
 
 /* ============================== 关于 tab ============================== */
 
+/**
+ * 版本口径（权威来源）：
+ *  - 运行时权威：ui/src-tauri/Cargo.toml 的 `version`，经 Rust `app.info`
+ *    （CARGO_PKG_VERSION）由桥返回；About 优先显示它。
+ *  - 前端构建常量：apps/desktop-web/package.json 的 `version`，由 vite.config.ts
+ *    注入为 import.meta.env.VITE_APP_VERSION；仅在桥不可用（web/预览/旧壳）时回退。
+ *  - ui/src-tauri/tauri.conf.json 的 `version` 需与上述两处保持一致（Tauri 打包元数据）。
+ *  当前桌面 coherent 版本为 0.6.0；发版时必须同步修改 package.json(+package-lock 根与 packages[""])、
+ *  ui/src-tauri/Cargo.toml(+Cargo.lock wxlike-ui)、tauri.conf.json，勿与 Android 0.5.2 混版。
+ */
+const FALLBACK_BUILD_VERSION = import.meta.env.VITE_APP_VERSION ?? "0.0.0";
+
 export function AboutPaneReal() {
-  const version = import.meta.env.VITE_APP_VERSION ?? "0.0.0";
+  const [appInfo, setAppInfo] = useState<WinAppInfo | null>(null);
+  const [versionSource, setVersionSource] = useState<"app.info" | "build-constant">("build-constant");
+
+  useEffect(() => {
+    let cancelled = false;
+    getWinBridgeApi()
+      .appInfo()
+      .then((info) => {
+        // 只有桥确实返回非空 version 才采用；否则保持构建常量回退，不伪造 app.info。
+        if (!cancelled && info && typeof info.version === "string" && info.version) {
+          setAppInfo(info);
+          setVersionSource("app.info");
+        }
+      })
+      .catch(() => {
+        // web/预览或旧壳无 app.info：静默回退到 VITE_APP_VERSION（真实构建常量）。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const version = appInfo?.version || FALLBACK_BUILD_VERSION;
   return (
     <div className="wx-about">
       <div className="wx-about__logo">
@@ -769,6 +907,12 @@ export function AboutPaneReal() {
       <div className="wx-about__name">WxLike {isMac ? "macOS" : "Windows"} 客户端</div>
       <div className="wx-about__ver">v{version}-{isMac ? "mac" : "win"} · 真实服务态</div>
       <div className="wx-about__meta">
+        版本来源：
+        {versionSource === "app.info"
+          ? "app.info（Cargo.toml version / CARGO_PKG_VERSION，运行时权威）"
+          : "构建常量 VITE_APP_VERSION（package.json version；桥不可用时回退）"}
+        {appInfo?.commit ? <><br />构建提交：{appInfo.commit}</> : null}
+        <br />
         React 19 + Vite + Tauri 2
         <br />
         设置经 DesktopAppService 读写；服务器切换后需重新连接

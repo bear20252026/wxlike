@@ -1,0 +1,18 @@
+[PASS] win.css 全文件不存在 .wx-rail{display:none}（旧 P0 根因不得复活）
+[PASS] win.css 存在 @media (max-width: 759px) 段
+[PASS] 759 档 .wx-rail width:56px
+[PASS] 759 档 .wx-rail flex:0 0 56px
+[PASS] 759 档 .wx-rail overflow-y:auto（高度不足内部滚动）
+[PASS] 759 档 .wx-rail 未 display:none
+[PASS] 759 档 .wx-list min-width:0（防横向溢出）
+[PASS] 759 档 .wx-content min-width:0
+[PASS] 759 档保留 data-pane 单栏切换
+[PASS] win.css 存在 @media (max-width: 559px) 段
+[PASS] 559 档 .wx-body flex-direction:row（Rail 保持左侧竖栏）
+[PASS] 559 档 .wx-rail width:52px
+[PASS] macos.css 存在 html[data-wx-platform="macos"] .wx-rail{display:flex} 可见性锁
+[PASS] swipe.ts 含 Rail 不得加入排除列表的注释锁
+[PASS] shell.tsx 保留 {rail !== false && <Rail .../>}
+[PASS] main.tsx 未向 AppShell 传 rail={false}（收藏页不得主动关 Rail）
+
+ALL CONTRACT CHECKS PASSED

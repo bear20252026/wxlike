@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -56,6 +57,10 @@ private val FIELD_END = 11.3.dp
 private val EMOJI_PLUS_GAP = 13.3.dp     // 表情与加号间距（x322.7 → x362.7）
 private val PLUS_END = 10.7.dp
 private val FIELD_RADIUS = 8.dp
+private val SEND_BTN_H = 32.dp           // 发送钮高（微信输入栏发送态）
+private val SEND_BTN_RADIUS = 6.dp
+private val SEND_BTN_PAD_H = 12.dp
+private val SEND_BTN_FONT = 14.sp
 
 private val SHEET_H = 319.dp             // 附件面板总高
 private val SHEET_PAD_START = 33.dp      // 七宫格左 padding
@@ -90,6 +95,8 @@ fun WxChatInputBar(
     onEmoji: () -> Unit = {},
     onPlus: () -> Unit = {},
     onSend: () -> Unit = {},
+    /** 表情草稿等无输入文字但可发送的状态；为 true 时加号位切换为发送钮。 */
+    canSend: Boolean = false,
     trailingIcon: ImageVector? = null,
     trailingIconSize: Dp = 18.dp,
 ) {
@@ -197,16 +204,38 @@ fun WxChatInputBar(
                     .clickable(onClick = onEmoji),
             )
             Spacer(Modifier.width(EMOJI_PLUS_GAP))
-            // 加号
-            Icon(
-                WxIconsV4.Chat.Plus,
-                contentDescription = "更多",
-                tint = WxColor.ink,
-                modifier = Modifier
-                    .padding(end = PLUS_END)
-                    .size(VOICE_BTN)
-                    .clickable(onClick = onPlus),
-            )
+            // 发送按钮态：输入文字非空或表情草稿非空时，加号位切换为绿底白字「发送」；
+            // 否则保持加号。点击统一走 onSend（ChatPageActions.sendText 合并草稿 tokens 为一条消息）。
+            if (value.isNotBlank() || canSend) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = PLUS_END)
+                        .height(SEND_BTN_H)
+                        .clip(RoundedCornerShape(SEND_BTN_RADIUS))
+                        .background(WxColor.bubble)
+                        .clickable(onClick = onSend)
+                        .padding(horizontal = SEND_BTN_PAD_H),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "发送",
+                        fontSize = SEND_BTN_FONT,
+                        fontWeight = FontWeight.Medium,
+                        color = WxColor.white,
+                    )
+                }
+            } else {
+                // 加号
+                Icon(
+                    WxIconsV4.Chat.Plus,
+                    contentDescription = "更多",
+                    tint = WxColor.ink,
+                    modifier = Modifier
+                        .padding(end = PLUS_END)
+                        .size(VOICE_BTN)
+                        .clickable(onClick = onPlus),
+                )
+            }
         }
     }
 }

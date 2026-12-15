@@ -5,6 +5,31 @@
 export { ServiceError, mapDomainCode, stableIdempotencyKey, type ServiceErrorCode } from "./errors";
 export { createCoreClient, type CoreClient, type CreateCoreClientDeps } from "./core-client";
 export {
+  createCommerceClient,
+  COMMERCE_ACTION,
+  asMoney,
+  yuanToMinor,
+  minorToYuan,
+  isPositiveMinor,
+  formatMoney,
+  newCommerceIdempotencyKey,
+  peerUserIdFromConv,
+  transferStatusText,
+  redpacketStatusText,
+  commerceErrorText,
+  type Money,
+  type WalletBalance,
+  type StatementEntry,
+  type StatementPage,
+  type TransferDraft,
+  type Transfer,
+  type RedPacket,
+  type RedPacketClaim,
+  type RedPacketClaimView,
+  type RedPacketDetail,
+  type CommerceClient,
+} from "./commerce";
+export {
   readFileChunked,
   openFile,
   readFileChunk,
@@ -47,7 +72,24 @@ export {
   type SessionBoundaryReport,
   type CreateAppServiceDeps,
 } from "./app-service";
-export { getDesktopAppService, getWinCoreClient, __resetDesktopAppServiceForTests } from "./singleton";
+export {
+  getDesktopAppService,
+  getWinCoreClient,
+  getWinBridgeApi,
+  getCommerceClient,
+  __resetDesktopAppServiceForTests,
+} from "./singleton";
+export { WinBridgeApi, createWinBridgeApi } from "./win-bridge";
+export type {
+  WinGroupMember,
+  WinGroupAnnouncement,
+  WinGroupSettings,
+  WinStorageStatus,
+  WinStorageLocation,
+  WinAppInfo,
+  WinUpdateCheck,
+  WinAutostartStatus,
+} from "./win-bridge";
 export {
   DesktopAppServiceProvider,
   useDesktopAppService,

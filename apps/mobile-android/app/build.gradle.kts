@@ -1,4 +1,6 @@
 import org.gradle.api.GradleException
+import java.io.File
+import java.util.Properties
 
 // WxLike 原生 Android 壳（ADR-29 D1）。
 //
@@ -12,9 +14,42 @@ plugins {
 }
 
 // 仓库根：rootProject=apps/mobile-android，上两级（mobile-android -> apps -> wxlike-audit）。
-val repoRoot: java.io.File = rootProject.projectDir.parentFile!!.parentFile!!
+val repoRoot: File = rootProject.projectDir.parentFile!!.parentFile!!
 // crates/ffi/regenerate.sh 的产物（gitignored，不提交）。
-val ffiGeneratedDir: java.io.File = repoRoot.resolve("crates/ffi/generated/kotlin")
+val ffiGeneratedDir: File = repoRoot.resolve("crates/ffi/generated/kotlin")
+
+// ---- Release 签名材料解析（密钥绝不入库）----
+// 来源优先级：环境变量 WXLIKE_KEYSTORE_* 覆盖 apps/mobile-android/keystore.properties。
+// keystore.properties 由 keystore.properties.example 复制填写，且应被 .gitignore 忽略
+// （.gitignore 一行补丁见 docs/release/gitignore-keystore.patch.txt）。
+// 缺材料时不影响 debug 构建；只有真正请求 release 打包任务时才在任务图阶段明确失败。
+val keystorePropertiesFile: File = rootProject.projectDir.resolve("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+fun releaseSecret(propertyKey: String, envName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propertyKey)?.takeIf { it.isNotBlank() }
+
+val releaseStorePath: String? = releaseSecret("storeFile", "WXLIKE_KEYSTORE_PATH")
+val releaseStorePassword: String? = releaseSecret("storePassword", "WXLIKE_STORE_PASSWORD")
+val releaseKeyAlias: String? = releaseSecret("keyAlias", "WXLIKE_KEY_ALIAS")
+val releaseKeyPassword: String? = releaseSecret("keyPassword", "WXLIKE_KEY_PASSWORD")
+
+val releaseSigningReady: Boolean =
+    !releaseStorePath.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
+// storeFile 相对路径相对 apps/mobile-android（rootProject.projectDir）解析；绝对路径原样使用。
+val releaseStoreFile: File? = releaseStorePath?.let { p ->
+    val f = File(p)
+    if (f.isAbsolute) f else rootProject.projectDir.resolve(p)
+}
 
 android {
     namespace = "com.wxlike.mobile"
@@ -24,32 +59,68 @@ android {
         applicationId = "com.wxlike.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 8
+        versionName = "0.6.0"
 
         // 与 scripts/build-rust.sh 产出的 ABI 对齐。
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
 
-        // 模拟器访问宿主机回环用 10.0.2.2；真机请在登录页改成开发机局域网 IP。
-        // 运行时优先读 SharedPreferences（登录页可改），这里只是缺省值。
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://10.0.2.2:8099\"")
+        // 内部验收包预填公网服务器；登录页仍可改，SharedPreferences 优先。
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://175.178.227.196:8099\"")
         buildConfigField("String", "DEFAULT_DEVICE_ID", "\"android-native-dev\"")
         buildConfigField("String", "FFI_LIBRARY_NAME", "\"wxlike_ffi\"")
     }
 
+    signingConfigs {
+        create("release") {
+            // 仅在四项材料齐备时填充；缺项时不写 null 字段（避免 AGP 含糊 NPE），
+            // 真正执行 release 打包时由文件末尾的 taskGraph.whenReady 给出可操作错误。
+            if (releaseSigningReady && releaseStoreFile?.isFile == true) {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // 本轮不产出签名 APK；release 仍开混淆，规则见 proguard-rules.pro。
+            // release 开混淆 + 资源压缩；规则见 proguard-rules.pro（保留 UniFFI/JNI/JNA）。
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // 材料齐备才绑定签名；缺失时 release 任务在 whenReady 阶段失败并提示，
+            // 不会静默产出未签名 release 包。
+            if (releaseSigningReady) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
+            // debug 用 AGP 自动生成的 debug keystore 签名，与 release 材料完全无关。
             isMinifyEnabled = false
+        }
+    }
+
+    // ABI 策略（二选一，当前选 universal 单 APK）：
+    //   false（当前）= 一个 APK 合入 arm64-v8a / armeabi-v7a / x86_64 三套 .so，
+    //                  内部侧载验收最简单、CI 产物与 verify-artifacts 命名简单；
+    //                  代价是包体较大（三套原生库）。
+    //   true         = 按 ABI 拆包（splits.abi），体积更小，适合上架 Google Play；
+    //                  启用时需同步 scripts/mobile/build-android-so.sh 与
+    //                  .github/workflows/android-release.yml 的上传/校验逻辑。
+    splits {
+        abi {
+            isEnable = false
+            // 启用 splits 时的模板（与 defaultConfig.ndk.abiFilters 对齐）：
+            // reset()
+            // include("arm64-v8a", "armeabi-v7a", "x86_64")
+            // isUniversalApk = true
         }
     }
 
@@ -135,4 +206,47 @@ dependencies {
 
     // 首页三态（loading/empty/error）等纯逻辑回归测试：JVM 单测，不需要仪器/模拟器。
     testImplementation("junit:junit:4.13.2")
+}
+
+// 仅当任务图确实包含 release 打包/签名任务时才校验签名材料；
+// assembleDebug / testDebugUnitTest / compileDebugKotlin 等 debug 任务不受影响。
+gradle.taskGraph.whenReady {
+    val wantsReleasePackaging = allTasks.any { task ->
+        val name = task.name.lowercase()
+        val packagingPrefix = name.startsWith("assemble") ||
+            name.startsWith("bundle") ||
+            name.startsWith("package") ||
+            name.startsWith("sign") ||
+            name.startsWith("install")
+        packagingPrefix && name.contains("release")
+    }
+    if (!wantsReleasePackaging) return@whenReady
+
+    if (!releaseSigningReady) {
+        val missing = buildList {
+            if (releaseStorePath.isNullOrBlank()) add("storeFile（环境变量 WXLIKE_KEYSTORE_PATH 或 keystore.properties: storeFile）")
+            if (releaseStorePassword.isNullOrBlank()) add("storePassword（WXLIKE_STORE_PASSWORD / storePassword）")
+            if (releaseKeyAlias.isNullOrBlank()) add("keyAlias（WXLIKE_KEY_ALIAS / keyAlias）")
+            if (releaseKeyPassword.isNullOrBlank()) add("keyPassword（WXLIKE_KEY_PASSWORD / keyPassword）")
+        }
+        throw GradleException(
+            "release 构建缺少签名材料：${missing.joinToString("、")}。\n" +
+                "请二选一提供（切勿把真实密钥提交进仓库）：\n" +
+                "  A. 复制 apps/mobile-android/keystore.properties.example 为 " +
+                "apps/mobile-android/keystore.properties 并填写（该文件不入库）；\n" +
+                "  B. 设置环境变量 WXLIKE_KEYSTORE_PATH / WXLIKE_STORE_PASSWORD / " +
+                "WXLIKE_KEY_ALIAS / WXLIKE_KEY_PASSWORD（CI 由 GitHub Secrets 注入）。\n" +
+                "生成 keystore 示例：\n" +
+                "  keytool -genkeypair -v -keystore wxlike-release.jks -keyalg RSA " +
+                "-keysize 2048 -validity 10000 -alias wxlike-release\n" +
+                "debug 构建（assembleDebug）使用 AGP 自动 debug key，不受此限制。",
+        )
+    }
+    if (releaseStoreFile?.isFile != true) {
+        throw GradleException(
+            "release 签名 storeFile 不存在：配置值=${releaseStorePath}，" +
+                "解析路径=${releaseStoreFile}。请检查 WXLIKE_KEYSTORE_PATH 或 " +
+                "keystore.properties 的 storeFile（相对路径相对 apps/mobile-android）。",
+        )
+    }
 }

@@ -25,6 +25,14 @@ sealed class CoreFailure(
     /** 409 / 状态冲突（如 QR_ALREADY_CONSUMED、分片 offset 错位）。 */
     class Conflict(detail: String) : CoreFailure(detail)
 
+    /**
+     * 资金域服务端错误（commerce actions）。[code] 是归一化稳定码：
+     * INSUFFICIENT_FUNDS / NOT_PAYEE / INVALID_AMOUNT / DUPLICATE / NOT_FOUND /
+     * NOT_CONFIGURED / EXPIRED / MEMBERSHIP_UNAVAILABLE / UNAUTHORIZED / ...
+     * UI 必须按 code 分支展示真实失败态，不得兜底假装成功。
+     */
+    class Commerce(val code: String, detail: String) : CoreFailure(detail)
+
     /** 该能力在当前 CoreHandle FFI 面没有导出：明确缺口，不是服务端 5xx。 */
     class NotImplemented(val missingExport: String, detail: String) :
         CoreFailure("$missingExport：$detail")
@@ -41,6 +49,30 @@ sealed class CoreFailure(
     /** 其余未分类失败（5xx、解码失败、本地库错误）。 */
     class Unexpected(detail: String) : CoreFailure(detail)
 
+    /**
+     * 稳定错误码（供 UI 错误态展示真实 code 与埋点，不依赖易变的 message 文案）。
+     * 资金域直接复用服务端归一化 [Commerce.code]。
+     */
+    fun stableCode(): String = when (this) {
+        is Unauthorized -> "UNAUTHORIZED"
+        is Offline -> "OFFLINE"
+        is Permission -> "PERMISSION_DENIED"
+        is Conflict -> "CONFLICT"
+        is Commerce -> code
+        is NotImplemented -> "NOT_IMPLEMENTED"
+        is Invalid -> "INVALID_REQUEST"
+        is Disposed -> "CORE_DISPOSED"
+        is Timeout -> "TIMEOUT"
+        is Unexpected -> "UNEXPECTED"
+    }
+
+    /** 是否可重试：网络/超时类默认可重试，鉴权/权限/冲突/未实现类不自动重试。 */
+    fun isRetriable(): Boolean = when (this) {
+        is Offline -> retryable
+        is Timeout -> true
+        else -> false
+    }
+
     companion object {
         /** 映射 CoreHandle 直接抛出的 UniFFI 异常（open/dispatch/subscribe）。 */
         fun from(ex: WxlikeException): CoreFailure = when (ex) {
@@ -51,6 +83,7 @@ sealed class CoreFailure(
             is WxlikeException.Disposed -> Disposed(ex.detail)
             is WxlikeException.NotImplemented -> NotImplemented("CoreHandle", ex.detail)
             is WxlikeException.Unexpected -> Unexpected(ex.detail)
+            is WxlikeException.Commerce -> Commerce(ex.code, ex.detail)
         }
 
         /**

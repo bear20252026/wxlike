@@ -308,15 +308,33 @@ fn act_media_blob_get<R: tauri::Runtime>(
         .and_then(Value::as_u64)
         .unwrap_or(MEDIA_BLOB_MAX as u64) as usize;
 
-    // 复用既有 HTTP 媒体读取面（GET /api/media/{id}）。404 时 client 层返回
-    // "media not found"，折成契约要求的 VALIDATION（media 不存在）。
-    let (bytes, mime) = state.http().download(&media_id, false).map_err(|e| {
-        if e.contains("media not found") {
-            BridgeError::Validation(format!("媒体不存在：{media_id}"))
-        } else {
-            BridgeError::from(e)
-        }
-    })?;
+    // 类型化媒体读取面（GET /api/media/{id}）：传输失败 → OFFLINE；404 →
+    // VALIDATION（media 不存在）；其余非 2xx 由 status_error 分流。
+    let path = format!("/api/media/{media_id}");
+    let guard = state.http();
+    let mut resp = match guard.req("GET", &path).call() {
+        Ok(resp) => resp,
+        Err(err) => return Err(bridge_transport_error(&err, "GET", &path)),
+    };
+    let status = resp.status();
+    if status == http::StatusCode::NOT_FOUND {
+        return Err(BridgeError::Validation(format!("媒体不存在：{media_id}")));
+    }
+    if !status.is_success() {
+        let value = reply_json(&mut resp);
+        return Err(status_error(status, value, &path));
+    }
+    let mime = resp
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    // ureq 3 的 Body 不直接实现 Read：与 `Http::download` 同一读法，
+    // `into_reader()` 后再 read_to_end（全限定，避免依赖 trait 导入作用域）。
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut resp.into_body().into_reader(), &mut bytes)
+        .map_err(|e| BridgeError::Io(format!("读取媒体字节失败：{e}")))?;
     let size = bytes.len();
     if offset > size {
         return Err(BridgeError::Validation(

@@ -33,12 +33,21 @@ CREATE TABLE IF NOT EXISTS identity_user (
     totp_enabled       INTEGER NOT NULL DEFAULT 0,
     avatar             TEXT NOT NULL DEFAULT '',
     signature          TEXT NOT NULL DEFAULT '',
+    gender             TEXT NOT NULL DEFAULT '',
+    region             TEXT NOT NULL DEFAULT '',
+    phone              TEXT NOT NULL DEFAULT '',
     created_at         BIGINT NOT NULL,
     deleted_at         BIGINT,
     suspended          INTEGER NOT NULL DEFAULT 0,
     disabled           INTEGER NOT NULL DEFAULT 0,
     suspended_until_ms BIGINT
 );
+
+-- expand-only 自愈：旧库已按旧版 DDL 建过 identity_user 时，CREATE TABLE IF NOT
+-- EXISTS 不会补列；这里对升级路径幂等 ADD COLUMN（新库已是最新定义，no-op）。
+ALTER TABLE identity_user ADD COLUMN IF NOT EXISTS gender TEXT NOT NULL DEFAULT '';
+ALTER TABLE identity_user ADD COLUMN IF NOT EXISTS region TEXT NOT NULL DEFAULT '';
+ALTER TABLE identity_user ADD COLUMN IF NOT EXISTS phone  TEXT NOT NULL DEFAULT '';
 
 -- 旧 `users.name` 是全表 UNIQUE（含已注销行）；保持一致，避免注销后重名
 -- 在 PG 上突然变成可注册。
@@ -135,6 +144,9 @@ CREATE INDEX IF NOT EXISTS idx_identity_refresh_expiry
 -- 4. 兼容视图：users
 -- ---------------------------------------------------------------------------
 
+-- 注意：CREATE OR REPLACE VIEW 要求既有列名/类型/顺序不变，新列只能追加到
+-- 末尾，因此 gender/region/phone 放在 SELECT 列表最后（按名访问，顺序不影响
+-- census 形状校验与触发器 NEW.* 取值）。
 CREATE OR REPLACE VIEW users AS
 SELECT
     user_id            AS id,
@@ -151,7 +163,10 @@ SELECT
     deleted_at,
     suspended,
     disabled,
-    suspended_until_ms
+    suspended_until_ms,
+    gender,
+    region,
+    phone
 FROM identity_user;
 
 -- 视图列默认值：旧表 `users` 上带 DEFAULT 的列，在视图上也要有，
@@ -161,6 +176,9 @@ ALTER VIEW users ALTER COLUMN pw_algo SET DEFAULT 'pbkdf2';
 ALTER VIEW users ALTER COLUMN totp_enabled SET DEFAULT 0;
 ALTER VIEW users ALTER COLUMN avatar SET DEFAULT '';
 ALTER VIEW users ALTER COLUMN signature SET DEFAULT '';
+ALTER VIEW users ALTER COLUMN gender SET DEFAULT '';
+ALTER VIEW users ALTER COLUMN region SET DEFAULT '';
+ALTER VIEW users ALTER COLUMN phone SET DEFAULT '';
 ALTER VIEW users ALTER COLUMN suspended SET DEFAULT 0;
 ALTER VIEW users ALTER COLUMN disabled SET DEFAULT 0;
 
@@ -172,14 +190,15 @@ AS $$
 BEGIN
     INSERT INTO identity_user (
         user_id, name, pw_salt, pw_hash, pw_rounds, pw_algo,
-        totp_secret, totp_enabled, avatar, signature, created_at,
-        deleted_at, suspended, disabled, suspended_until_ms
+        totp_secret, totp_enabled, avatar, signature, gender, region, phone,
+        created_at, deleted_at, suspended, disabled, suspended_until_ms
     ) VALUES (
         NEW.id, NEW.name, COALESCE(NEW.pw_salt, ''),
         NEW.pw_hash, COALESCE(NEW.pw_rounds, 0),
         COALESCE(NEW.pw_algo, 'pbkdf2'),
         NEW.totp_secret, COALESCE(NEW.totp_enabled, 0),
         COALESCE(NEW.avatar, ''), COALESCE(NEW.signature, ''),
+        COALESCE(NEW.gender, ''), COALESCE(NEW.region, ''), COALESCE(NEW.phone, ''),
         NEW.created_at,
         NEW.deleted_at, COALESCE(NEW.suspended, 0),
         COALESCE(NEW.disabled, 0), NEW.suspended_until_ms
@@ -209,6 +228,9 @@ BEGIN
         totp_enabled       = COALESCE(NEW.totp_enabled, 0),
         avatar             = COALESCE(NEW.avatar, ''),
         signature          = COALESCE(NEW.signature, ''),
+        gender             = COALESCE(NEW.gender, ''),
+        region             = COALESCE(NEW.region, ''),
+        phone              = COALESCE(NEW.phone, ''),
         created_at         = NEW.created_at,
         deleted_at         = NEW.deleted_at,
         suspended          = COALESCE(NEW.suspended, 0),

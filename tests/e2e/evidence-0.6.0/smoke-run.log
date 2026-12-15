@@ -1,0 +1,15 @@
+[smoke-0.6.0] real server started: http://127.0.0.1:37061 (db=/home/user/.cache/p3t6-tmp/wxlike-smoke-060-drguktzn/wxlike.db)
+  [pass] 01 health — version=0.1.0
+  [pass] 02 register + empty conversations — alice=fbf17f81976cd864 bob=e2a26f80988f09a4; conversations=0
+  [pass] 03 login second device — second-device login token works on /api/me
+  [pass] 04 friend request/accept — friends=1 conv=d-e2a26f80988f09a4~fbf17f81976cd864
+  [pass] 05 send text + idempotent replay — msg_id=57e0063ef60996e2b694ed3bc57899ee replay identical, exactly 1 stored row
+  [pass] 06 history seq contiguous/unique — 6 messages, seq 1..6 contiguous, msg_id unique
+  [pass] 07 conversations list shows direct conv — conv listed, last_seq=6, preview='seq-batch-4'
+  [pass] 08 WS realtime push same msg — WS HelloAck uid=e2a26f80988f09a4; pushed msg_id=e845b0e27f4fd5a3ca72cbe5ecc5b587 over real socket
+  [pass] 09 WS reconnect parked + history consistent — reconnected WS flushed 2 parked frames; bob history 9 rows matches local 9 sent ids
+  [pass] 10 rate-limit behavior probe (baseline) — [BASELINE-CHARACTERIZATION] 25 sends -> 200x25, stored=19, accepted-but-not-stored=6; baseline may silently drop throttled frames. 待 Task3 #495 合入后收紧：被风控拒绝必须显式 429 code=send_rate_limited + retry_after_ms + Retry-After 头，不得再出现 HTTP 200 accepted:true 但消息未落库的假成功。
+  [pass] 11 logout invalidates token — logout -> 204; conversations/me -> 401; body.code=None. 待 Task1 #497 合入后收紧：401 响应体必须带确定性 code=UNAUTHENTICATED。
+-> evidence: tests/e2e/evidence-0.6.0/smoke-0.6.0.json
+[smoke-0.6.0] server stopped; temp dir kept at /home/user/.cache/p3t6-tmp/wxlike-smoke-060-drguktzn
+[smoke-0.6.0] summary: 11 pass / 0 fail / 0 blocked

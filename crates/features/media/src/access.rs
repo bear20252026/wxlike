@@ -73,8 +73,7 @@ pub struct RefSpec<'a> {
 
 pub fn object_by_id_conn(c: &Connection, object_id: &str) -> Result<Option<ObjectRecord>> {
     Ok(c.query_row(
-        "SELECT object_id, owner, size, digest, mime, status, access_epoch, created_at
-         FROM media_object WHERE object_id = ?1",
+        "SELECT object_id, owner, size, digest, mime, status, access_epoch, created_at FROM media_object WHERE object_id = ?1",
         params![object_id],
         |row| {
             Ok(ObjectRecord {
@@ -122,8 +121,7 @@ pub fn remove_ref_conn(
     now: i64,
 ) -> Result<usize> {
     Ok(c.execute(
-        "UPDATE media_ref SET deleted_at = ?1
-         WHERE object_id = ?2 AND ref_type = ?3 AND ref_id_ext = ?4 AND deleted_at IS NULL",
+        "UPDATE media_ref SET deleted_at = ?1 WHERE object_id = ?2 AND ref_type = ?3 AND ref_id_ext = ?4 AND deleted_at IS NULL",
         params![now, object_id, ref_type.as_str(), ext_id],
     )?)
 }
@@ -148,6 +146,24 @@ impl MediaService {
         object_by_id_conn(&self.db.lock(), object_id)?.ok_or(MediaError::NotFound)
     }
 
+    /// 该对象在任意未删除引用上登记的用途（取第一条）。语音发送用它做
+    /// "purpose=voice 或 MIME=audio/*" 的二选一归属校验；没有引用时返回 `None`。
+    /// 只读，不做鉴权——调用方已先通过 [`MediaService::object`] 拿到 owner。
+    pub fn object_purpose(&self, object_id: &str) -> Result<Option<Purpose>> {
+        let c = self.db.lock();
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT purpose FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL LIMIT 1",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(value) => Ok(Some(Purpose::parse(&value)?)),
+            None => Ok(None),
+        }
+    }
+
     /// Authorize one read. A missing object, a foreign object and a revoked
     /// reference all surface as `NotFound`/`Forbidden` without leaking which.
     pub fn authorize_read(&self, user_id: &str, object_id: &str) -> Result<AccessGrant> {
@@ -168,8 +184,7 @@ impl MediaService {
         }
         let audiences: Vec<String> = {
             let mut stmt = c.prepare(
-                "SELECT audience FROM media_ref
-                 WHERE object_id = ?1 AND deleted_at IS NULL",
+                "SELECT audience FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
             )?;
             let rows = stmt.query_map(params![object_id], |row| row.get(0))?;
             rows.collect::<std::result::Result<_, _>>()?
@@ -225,8 +240,7 @@ impl MediaService {
     pub fn revoke_object_access(&self, owner_id: &str, object_id: &str) -> Result<i64> {
         let c = self.db.lock();
         let changed = c.execute(
-            "UPDATE media_object SET access_epoch = access_epoch + 1
-             WHERE object_id = ?1 AND owner = ?2 AND status = 'ready'",
+            "UPDATE media_object SET access_epoch = access_epoch + 1 WHERE object_id = ?1 AND owner = ?2 AND status = 'ready'",
             params![object_id, owner_id],
         )?;
         if changed == 0 {

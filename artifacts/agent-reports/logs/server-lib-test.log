@@ -1,0 +1,51 @@
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+    Blocking waiting for file lock on build directory
+   Compiling openssl-sys v0.9.117
+   Compiling openssl v0.10.81
+   Compiling wxlike-translation v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/translation)
+   Compiling wxlike-commerce v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/commerce)
+   Compiling str0m v0.9.0
+   Compiling wxlike-rtc v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/rtc)
+   Compiling wxlike-platform v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/platform)
+   Compiling wxlike-server v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 41m 26s
+     Running unittests src/lib.rs (target/debug/build/wxlike-server/76808da91c2fed02/out/wxlike_server-76808da91c2fed02)
+
+running 25 tests
+test discovery_mount::tests::group_qr_authorize_enforces_existence_membership_and_private_manager ... ok
+test discover_mount::tests::production_has_no_external_provider ... ok
+test env::mq_budget_tests::backlog_env_accepts_a_trimmed_number ... ok
+test env::mq_budget_tests::backlog_env_falls_back_to_the_default ... ok
+test discovery_mount::tests::scan_returns_pending_external_and_confirm_enforces_whitelist ... ok
+test identity_mount::tests::create_response_carries_unified_qr_content_and_legacy_aliases ... ok
+test identity_mount::tests::refresh_response_carries_qr_content_and_aliases ... ok
+test discovery_mount::tests::parse_qr_target_distinguishes_unknown_and_invalid ... ok
+test media_mount::tests::equivalent_capability_is_only_the_download_url ... ok
+test media_mount::tests::registry_covers_every_media_crate_registration_point ... ok
+test discovery_mount::tests::encode_qr_emits_wire_and_optional_png ... ok
+test media_mount::tests::every_mount_route_rejects_anonymous_unless_equivalent_capability ... ok
+test redact::tests::email_is_masked ... ok
+test redact::tests::long_token_and_session_are_masked ... ok
+test redact::tests::phone_is_masked_keep_prefix_and_suffix ... ok
+test redact::tests::short_opaque_ids_pass_through ... ok
+test routes::dev::turn_tests::turn_credentials_match_reference_hmac_vector ... ok
+test media_mount::tests::weak_or_absent_secret_refuses_to_assemble ... ok
+test routes::dev::turn_tests::turn_ttl_is_bounded ... ok
+test web_static::tests::cannot_walk_out_of_the_asset_dir ... ok
+test web_static::tests::hashed_assets_are_immutable ... ok
+test web_static::tests::unconfigured_answers_404_without_panicking ... ok
+test web_static::tests::shell_is_html_and_never_cached ... ok
+test media_mount::tests::verifier_follows_the_platform_session_table ... ok
+test media_mount::tests::mounted_router_gates_anonymous_and_serves_the_session_owner ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+
+SERVER_LIB_EXIT=0

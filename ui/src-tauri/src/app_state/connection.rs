@@ -173,6 +173,18 @@ impl AppState {
     }
 }
 
+/// 旧版客户端的本地默认地址。内部验收包把默认值改成公网地址后，这些值若
+/// 曾写进本地 kv，不能继续覆盖新默认值；只认精确的旧默认，不碰用户自填地址。
+fn is_legacy_loopback_base_url(base: &str) -> bool {
+    matches!(
+        base.to_ascii_lowercase().as_str(),
+        "http://127.0.0.1:8099"
+            | "http://localhost:8099"
+            | "http://[::1]:8099"
+            | "http://10.0.2.2:8099"
+    )
+}
+
 /// 启动时解析初始基址：本地 kv `server.base_url` > 环境变量 `WXLIKE_SERVER`
 /// > [`AppState::DEFAULT_BASE_URL`]。返回 `(base_url, source)`。
 pub(crate) fn resolve_initial_base_url(data_dir: Option<&std::path::Path>) -> (String, String) {
@@ -183,7 +195,9 @@ pub(crate) fn resolve_initial_base_url(data_dir: Option<&std::path::Path>) -> (S
             if let Ok(store) = LocalStore::open(&db) {
                 if let Some(saved) = store.kv_get("server.base_url") {
                     if let Ok(normalized) = AppState::normalize_base_url(&saved) {
-                        return (normalized, "saved".to_string());
+                        if !is_legacy_loopback_base_url(&normalized) {
+                            return (normalized, "saved".to_string());
+                        }
                     }
                 }
             }
@@ -202,4 +216,28 @@ pub(crate) fn resolve_initial_base_url(data_dir: Option<&std::path::Path>) -> (S
         AppState::DEFAULT_BASE_URL.to_string(),
         "default".to_string(),
     )
+}
+
+#[cfg(test)]
+mod prefill_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_loopback_defaults_do_not_override_public_default() {
+        for base in [
+            "http://127.0.0.1:8099",
+            "http://localhost:8099",
+            "http://[::1]:8099",
+            "http://10.0.2.2:8099",
+        ] {
+            assert!(is_legacy_loopback_base_url(base), "{base} 应视为旧默认");
+        }
+    }
+
+    #[test]
+    fn user_saved_server_is_preserved() {
+        assert!(!is_legacy_loopback_base_url("http://192.168.1.10:8099"));
+        assert!(!is_legacy_loopback_base_url("https://wxlike.example.com"));
+        assert!(!is_legacy_loopback_base_url("http://175.178.227.196:8099"));
+    }
 }

@@ -1,0 +1,28 @@
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:checkFfiBindings
+> Task :app:preBuild
+> Task :app:preDebugBuild
+> Task :app:generateDebugBuildConfig
+> Task :app:generateDebugResValues
+> Task :app:checkDebugAarMetadata
+> Task :app:mapDebugSourceSetPaths
+> Task :app:generateDebugResources
+> Task :app:packageDebugResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :app:parseDebugLocalResources
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
+> Task :app:mergeDebugResources
+> Task :app:processDebugResources
+> Task :app:compileDebugKotlin
+w: file:///home/user/Doubao/chats/38455306599034882/wt/prefill/apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/feature/voice/VoicePlayer.kt:112:16 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38455306599034882/wt/prefill/apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/feature/voice/VoicePlayer.kt:120:16 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38455306599034882/wt/prefill/apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/share/ShareTargetActivity.kt:59:35 'fun <T : Parcelable!> getParcelableExtra(p0: String!): T?' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38455306599034882/wt/prefill/apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/v2/pages/PagesA.kt:750:36 Condition is always 'false'.
+w: file:///home/user/Doubao/chats/38455306599034882/wt/prefill/apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/v2/pages/PagesA.kt:750:52 Condition is always 'false'.
+w: file:///home/user/Doubao/chats/38455306599034882/wt/prefill/apps/mobile-android/app/src/main/java/com/wxlike/mobile/ui/v2/pages/discover/platform/AndroidDiscoverPlatform.kt:207:20 'fun createCaptureSession(p0: (MutableList<Surface!>..List<Surface!>), p1: CameraCaptureSession.StateCallback, p2: Handler?): Unit' is deprecated. Deprecated in Java.
+
+BUILD SUCCESSFUL in 2m 41s
+16 actionable tasks: 16 executed

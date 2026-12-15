@@ -118,9 +118,17 @@ class CodegenEmittersTest(unittest.TestCase):
         member_ids = [p for p in create if p["name"] == "member_ids"][0]
         self.assertEqual(member_ids["type"], "StrList")
         self.assertFalse(member_ids["required"])
-        # 参数总数与目录同源（94 条 Param 声明；catalog 增加 media.upload.part 后从 89 涨到 94，
-        # 该断言仍是精确快照：目录再变时必须同步更新，漂移会被这里抓住）。
-        self.assertEqual(sum(len(a["params"]) for a in self.actions), 94)
+        # 参数总数与目录同源：self.actions 由 parse_catalog() 从 crates/cmd/src/catalog
+        # 实时解析，这里与显式基线做精确相等比对（保持 assertEqual，不许改成 >= / >0）。
+        # 基线 94→105（+11）：本轮 catalog 为四条命令补齐参数——
+        #   msg.send +5（kind/media_id/duration_ms/waveform/quote_of；命令面 reply_to
+        #               由客户端翻译为服务端 quote_of，见 send_body/quote.rs）；
+        #   friend.request.create +2（to_handle/to_phone；to_user_id 同时由必填改可选，
+        #               服务端 resolve_friend_target 做「恰好一个」守卫）；
+        #   media.upload.start +2（duration_ms/waveform，服务端 validate_voice_upload_meta 读取）；
+        #   media.upload.complete +2（duration_ms/waveform，同一套校验）。
+        # 该断言仍是精确快照：目录再变时必须同步更新基线并在注释写清来源，漂移会被这里抓住。
+        self.assertEqual(sum(len(a["params"]) for a in self.actions), 105)
 
     def test_param_notes_emitted_in_swift_kotlin_dart(self):
         # conv.history 的 conv 参数 note 是「会话 id」，三端都应带上。

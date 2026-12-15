@@ -19,7 +19,8 @@ import androidx.compose.ui.unit.dp
  *
  * 约定与 [WxIcons] 一致：viewport 24×24，尺寸在调用处用 `.size(dp)` 决定，颜色由调用处 tint。
  */
-object WxIconsV4 {
+// C-2：v4 二级页图标集合仅模块内可见（internal）；对外唯一图标入口是 public 的 [WxIcons]。
+internal object WxIconsV4 {
 
     object Nav {
         /** 返回左箭头（复用 WxIcons.Nav.Back）。 */

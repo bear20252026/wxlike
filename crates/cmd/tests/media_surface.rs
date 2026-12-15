@@ -7,21 +7,35 @@
 //! `crates/platform/src/media.rs` 就断言"没有端点"，这组用例守的
 //! 正是别再犯同样的错：**每条 media 命令都必须恰好命中一条
 //! features/media 的真实路由**。
-
 use wxlike_cmd::catalog::{
     self, Capability, Confirmation, Idempotency, ParamType, ScopeClass, CATALOG,
 };
 use wxlike_cmd::domains::{entries, EntryState};
-
-fn workspace_file(rel: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn workspace_root() -> &'static std::path::Path {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
         .expect("crates/cmd 的上两级必须是 workspace 根")
-        .join(rel);
+}
+fn workspace_file(rel: &str) -> String {
+    let path = workspace_root().join(rel);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {}：{e}", path.display()))
 }
-
+/// 同一逻辑文件可能被目录化（如 `uploads.rs` → `uploads/mod.rs`），
+/// 按候选顺序读第一个存在的；全部缺失时把候选与根目录一起报出来。
+fn workspace_file_first(rels: &[&str]) -> String {
+    let root = workspace_root();
+    for rel in rels {
+        let path = root.join(rel);
+        if let Ok(src) = std::fs::read_to_string(&path) {
+            return src;
+        }
+    }
+    panic!(
+        "以下候选路径都读不到：{rels:?}（workspace 根：{}）",
+        root.display()
+    );
+}
 /// #319 这批命令的 id，按 catalog 顺序。
 const BATCH_IDS: [&str; 7] = [
     "media.files.list",
@@ -32,7 +46,6 @@ const BATCH_IDS: [&str; 7] = [
     "media.object.access",
     "media.object.revoke",
 ];
-
 // ---------------------------------------------------------------- 路由表
 
 /// 抽 features/media `http.rs` 的 `router()` 路由表。
@@ -199,65 +212,113 @@ fn matcher_has_teeth_and_scope_stays_put() {
 
 // ---------------------------------------------------------------- 请求/查询形状
 
-/// 服务端 DTO 字段钉死：`UploadStart{purpose,name,size,mime,digest}`、
-/// `CompleteBody{digest}`、`FileListQuery{category,folder,sort,cursor,limit}`。
+/// 从 `pub struct X { ... }` 源码片段抽出 `(字段名, 类型原文)`。
+/// 只认字段声明行（`[pub] name: Type,`），跳过 `#[...]` 属性、注释与空行。
+fn parse_struct_fields(src: &str, marker: &str) -> Vec<(String, String)> {
+    let start = src
+        .find(marker)
+        .unwrap_or_else(|| panic!("找不到 {marker}"));
+    let after = &src[start + marker.len()..];
+    let body = &after[..after.find('}').expect("结构体找不到尾")];
+    let mut out = Vec::new();
+    for raw in body.lines() {
+        let line = raw.trim().trim_end_matches(',');
+        let line = line
+            .strip_prefix("pub(crate) ")
+            .or_else(|| line.strip_prefix("pub "))
+            .unwrap_or(line);
+        let Some((name, ty)) = line.split_once(':') else {
+            continue; // 属性、注释、空行
+        };
+        let name = name.trim();
+        let ty = ty.trim();
+        if !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !ty.is_empty()
+        {
+            out.push((name.to_string(), ty.to_string()));
+        }
+    }
+    out
+}
+
+/// 按「必备字段 + 类型子串」校验 DTO 契约。
+/// 不钉死字段总数：允许后续 additive 字段演进，但必备字段缺失或类型漂移会红。
+fn assert_struct_contract(src: &str, marker: &str, blob: &str) {
+    let required: Vec<(&str, &str)> = blob
+        .split_whitespace()
+        .map(|tok| tok.split_once(':').expect("契约字段必须是 name:类型"))
+        .collect();
+    let fields = parse_struct_fields(src, marker);
+    for (name, type_substr) in &required {
+        let actual = fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{marker} 缺少字段 {name}；实际字段：{fields:?}"));
+        assert!(
+            actual.1.contains(type_substr),
+            "{marker} 字段 {name} 类型应含 `{type_substr}`，实际为 `{}`；全部字段：{fields:?}",
+            actual.1
+        );
+    }
+}
+
+/// 校验源码片段包含给定 JSON 键（空格分隔字符串，避免长数组被 rustfmt 折行）。
+fn assert_keys_present(src: &str, keys: &str, label: &str) {
+    for key in keys.split_whitespace() {
+        assert!(src.contains(&format!("\"{key}\"")), "{label} 缺键 {key}");
+    }
+}
+
+/// 校验 CLI 帮助文本包含给定子命令（空格分隔字符串）。
+fn assert_help_verbs(text: &str, verbs: &str) {
+    for verb in verbs.split_whitespace() {
+        assert!(
+            text.contains(&format!("wxlike media {verb}")),
+            "{verb} 不在帮助里：\n{text}"
+        );
+    }
+}
+
+/// 服务端 DTO 契约：`UploadStart`（核心 5 字段 + 可选语音 `duration_ms`/`waveform`）、
+/// `CompleteBody`（digest + 可选语音元数据）、`FileListQuery`（5 个查询维度）。
+/// 不硬编码字段个数，改为「必备字段 + 类型子串」校验；命令面实际发出的键另做存在性断言。
 #[test]
 fn dtos_are_pinned_to_the_server_shapes() {
     let http = workspace_file("crates/features/media/src/http.rs");
-    let uploads = workspace_file("crates/features/media/src/uploads.rs");
+    // uploads 薄入口为 uploads.rs + uploads/core.rs；优先读实现文件，
+    // 旧目录/扁平/预留子路径作为兜底，避免再次搬家即红。
+    let uploads = workspace_file_first(&[
+        "crates/features/media/src/uploads/core.rs",
+        "crates/features/media/src/uploads/mod.rs",
+        "crates/features/media/src/uploads.rs",
+        "crates/features/media/src/uploads/start.rs",
+    ]);
     let files = workspace_file("crates/features/media/src/files.rs");
-    for (src, marker, want) in [
-        (
-            &uploads,
-            "pub struct UploadStart {",
-            vec!["purpose", "name", "size", "mime", "digest"],
-        ),
-        (&http, "struct CompleteBody {", vec!["digest"]),
-        (
-            &files,
-            "pub struct FileListQuery {",
-            vec!["category", "folder", "sort", "cursor", "limit"],
-        ),
-    ] {
-        let start = src
-            .find(marker)
-            .unwrap_or_else(|| panic!("找不到 {marker}"));
-        let after = &src[start + marker.len()..];
-        let body = &after[..after.find('}').expect("结构体找不到尾")];
-        let mut fields = Vec::new();
-        for line in body.lines() {
-            let t = line
-                .trim()
-                .trim_start_matches("pub ")
-                .trim_start_matches("pub(crate) ");
-            if let Some(f) = t.split(':').next() {
-                let f = f.trim();
-                if !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    fields.push(f.to_string());
-                }
-            }
-        }
-        assert_eq!(fields, want, "{marker} 字段变了");
-    }
-    // 命令面发出的键不许超出 DTO：start 的五个键、complete 的 digest。
+    // 三个服务端 DTO 的必备字段 + 类型子串契约（不钉字段总数，允许 additive 演进）。
+    // 字段以 `name:类型子串` 空格分隔写在单行 const 里，运行时解析，断言强度不变。
+    const UPLOAD_START_FIELDS: &str = "purpose:Purpose name:String size:u64 mime:String digest:String duration_ms:Option<u32> waveform:Option<Vec<u8>>";
+    const COMPLETE_BODY_FIELDS: &str =
+        "digest:Option<String> duration_ms:Option<u32> waveform:Option<Vec<u8>>";
+    const FILE_LIST_QUERY_FIELDS: &str = "category:Option<String> folder:Option<String> sort:Option<FileSort> cursor:Option<String> limit:Option<u32>";
+    assert_struct_contract(&uploads, "pub struct UploadStart {", UPLOAD_START_FIELDS);
+    assert_struct_contract(&http, "struct CompleteBody {", COMPLETE_BODY_FIELDS);
+    assert_struct_contract(&files, "pub struct FileListQuery {", FILE_LIST_QUERY_FIELDS);
+    // 语音波形语义：40 格、每格 0..=100（与消息层一致），防止契约被悄悄放宽。
+    assert!(
+        uploads.contains("WAVEFORM_BARS") && uploads.contains("*b > 100"),
+        "UploadStart 语音波形校验（40 格 / 0..=100）丢失"
+    );
+    // 命令面发出的键必须覆盖 DTO：start 核心 5 键 + 语音两键（条件转发）。
     let handlers = workspace_file("crates/client/src/execute/handlers.rs");
     let seg = handler_segment(&handlers, "media.upload.start");
-    for key in ["purpose", "name", "size", "mime", "digest"] {
-        assert!(
-            seg.contains(&format!("\"{key}\"")),
-            "upload.start 没发 {key}"
-        );
-    }
+    const UPLOAD_START_KEYS: &str = "purpose name size mime digest duration_ms waveform";
+    assert_keys_present(seg, UPLOAD_START_KEYS, "upload.start");
     let seg = handler_segment(&handlers, "media.files.list");
-    for key in ["category", "folder", "sort", "cursor", "limit"] {
-        assert!(
-            seg.contains(&format!("\"{key}\"")),
-            "files.list 没带查询维度 {key}"
-        );
-    }
+    assert_keys_present(seg, "category folder sort cursor limit", "files.list");
     assert!(
         !seg.contains("\"conv\""),
-        "files.list 不许把 conv 当放行维度发出去（#319 红线）"
+        "files.list 不许把 conv 当放行维度（#319）"
     );
 }
 
@@ -266,22 +327,23 @@ fn dtos_are_pinned_to_the_server_shapes() {
 #[test]
 fn batch_arguments_are_validated() {
     let start = catalog::get("media.upload.start").expect("在 catalog 里");
-    assert_eq!(
-        catalog::validate_args(start, &serde_json::json!({"purpose": "file"}))
-            .expect_err("缺 name"),
-        catalog::ArgError::Missing("name")
-    );
-    assert_eq!(
-        catalog::validate_args(
-            start,
-            &serde_json::json!({"purpose": "file", "name": "a.pdf", "size": -1, "mime": "application/pdf"})
-        )
-        .expect_err("负数不是 NonNegativeInt"),
-        catalog::ArgError::WrongType {
-            name: "size",
-            expected: "integer"
-        }
-    );
+    let bad: [(serde_json::Value, catalog::ArgError); 2] = [
+        (
+            serde_json::json!({"purpose": "file"}),
+            catalog::ArgError::Missing("name"),
+        ),
+        (
+            serde_json::json!({"purpose": "file", "name": "a.pdf", "size": -1, "mime": "application/pdf"}),
+            catalog::ArgError::WrongType {
+                name: "size",
+                expected: "integer",
+            },
+        ),
+    ];
+    for (body, want) in &bad {
+        let err = catalog::validate_args(start, body).expect_err("应报错");
+        assert_eq!(&err, want);
+    }
     assert!(catalog::validate_args(
         start,
         &serde_json::json!({"purpose": "file", "name": "a.pdf", "size": 12, "mime": "application/pdf"})
@@ -408,27 +470,15 @@ fn coverage_table_flips_and_keeps_the_rest() {
 #[test]
 fn cli_and_mcp_surfaces_carry_the_batch() {
     let text = catalog::cli_help(Some("media"));
-    for verb in [
-        "files.list",
-        "upload.get",
-        "upload.start",
-        "upload.complete",
-        "upload.cancel",
-        "object.access",
-        "object.revoke",
-    ] {
-        assert!(
-            text.contains(&format!("wxlike media {verb}")),
-            "{verb} 不在帮助里：\n{text}"
-        );
-    }
+    const MEDIA_HELP_VERBS: &str = "files.list upload.get upload.start upload.complete upload.cancel object.access object.revoke";
+    assert_help_verbs(&text, MEDIA_HELP_VERBS);
     for id in BATCH_IDS {
         let t = catalog::tool_definition(catalog::get(id).expect("在 catalog 里"));
         assert_eq!(t["_meta"]["wxlike/scope"], "media", "{id}");
         assert_eq!(t["_meta"]["wxlike/confirmation"], "none", "{id}");
     }
-    let size = catalog::get("media.upload.start")
-        .expect("在 catalog 里")
+    let start = catalog::get("media.upload.start").expect("在 catalog 里");
+    let size = start
         .args
         .iter()
         .find(|p| p.name == "size")

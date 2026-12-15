@@ -11,7 +11,9 @@ fn open_session<R: tauri::Runtime>(
     state: &AppState,
     core: &CoreState,
 ) -> Result<Value, BridgeError> {
-    let me = state.me()?;
+    // 走类型化 HTTP 出口：服务端不可达时在这一层就是 OFFLINE，而不是经 String
+    // 兜底落成 INTERNAL；非 2xx 由 status_error 按状态码分流。
+    let me = authed_json(state, "GET", "/api/me", None, None)?;
     let user_id = me["user_id"].as_str().unwrap_or_default().to_string();
     let name = me["name"].as_str().unwrap_or_default().to_string();
     let avatar = me["avatar"].as_str().map(str::to_string);
@@ -89,7 +91,7 @@ fn connect_hub_best_effort<R: tauri::Runtime>(
         .connect_hub(&quic, &state.auth_token().unwrap_or_default(), &pins)
         .is_ok()
     {
-        state.start_outbox_pump(app.clone());
+        state.start_outbox_pump();
         // 收包泵自带代次守卫：重复登录/重连不会叠出双泵。
         let _ = state.start_recv_pump(app.clone());
     }
@@ -187,14 +189,22 @@ fn required_str(params: &Value, key: &str) -> Result<String, BridgeError> {
     Ok(value.to_string())
 }
 
-/// 拿一张凭据真打一次需要鉴权的端点：`true` = 服务端仍然认它。
+/// 拿一张凭据真打一次需要鉴权的端点：`Ok(true)` = 服务端仍然认它；
+/// `Ok(false)` = 服务端已应答但凭据不被接受（401/403/…，按"不 live"处理，
+/// 保持旧 `is_ok()` 只认 2xx 的语义）；`Err(Offline)` = 链路不通，**不能**当成
+/// "已撤销"，否则会在没确认撤销时偷偷清掉本地会话。
 ///
 /// 这是"撤销到底生效没有"的唯一判据：`/api/logout` 回 2xx 只说明服务端收到了
 /// 请求，不说明那行会话真的删了。用独立的 `Http` 探，避免动当前会话的凭据槽。
-fn session_is_live(state: &AppState, token: &str) -> bool {
+fn session_is_live(state: &AppState, token: &str) -> Result<bool, BridgeError> {
     let mut probe = Http::new(state.http_base());
     probe.token = Some(token.to_string());
-    probe.expect_json("GET", "/api/me", None).is_ok()
+    // 类型化探测：传输失败在这一层就是 `ureq::Error`，直接归 OFFLINE。
+    let resp = match probe.req("GET", "/api/me").call() {
+        Ok(resp) => resp,
+        Err(err) => return Err(bridge_transport_error(&err, "GET", "/api/me")),
+    };
+    Ok(resp.status().is_success())
 }
 
 /// 服务端登出 + 回查确证：只有"服务端确实不再认这张凭据"才算成功。
@@ -202,17 +212,28 @@ fn session_is_live(state: &AppState, token: &str) -> bool {
 /// 撤销没生效时**不清本地**：把一张仍然生效的凭据从本地抹掉，等于让人
 /// 连重试撤销的机会都没有（只剩"以为退出了"的假象）。
 ///
-/// 这里走 `raw_json` 而不是 `AppState::logout()`：后者在 2xx 时顺手把本地
-/// token 清了，而"2xx"恰恰是本项目要怀疑的那一步（收了请求 ≠ 撤了会话）。
+/// 这里直接走类型化 `state.http()` 出口（而不是 `AppState::logout()`）：后者在
+/// 2xx 时顺手把本地 token 清了，而"2xx"恰恰是本项目要怀疑的那一步（收了请求
+/// ≠ 撤了会话）；类型化出口还能把传输失败在产生层归成 OFFLINE。
 /// 清本地由 [`sign_out_confirmed`] 在确证之后统一做。
 fn revoke_session_on_server(state: &AppState, token: &str) -> Result<(), BridgeError> {
-    if let Err(err) = state.raw_json("POST", "/api/logout", None) {
-        // 401 = 服务端早就不认这张票了，等同已撤销（否则人会被锁在退不出的会话里）。
-        if !err.contains("(401)") {
-            return Err(BridgeError::from(format!("服务端登出失败：{err}")));
-        }
+    // 走类型化 HTTP 出口：连接被拒/DNS/超时在这一层就是 `ureq::Error` 传输变体，
+    // 直接归 OFFLINE（可重试），不经过 String 兜底，也不做子串猜测。
+    let guard = state.http();
+    let logout = guard.req_write("POST", "/api/logout").send_empty();
+    let mut resp = match logout {
+        Ok(resp) => resp,
+        Err(err) => return Err(bridge_transport_error(&err, "POST", "/api/logout")),
+    };
+    let status = resp.status();
+    let value = reply_json(&mut resp);
+    // 401 = 服务端早就不认这张票了，等同已撤销（否则人会被锁在退不出的会话里）；
+    // 其余非 2xx 按状态码显式分流（403/404/5xx 等），不再一律折成 INTERNAL。
+    if status != http::StatusCode::UNAUTHORIZED && !status.is_success() {
+        return Err(status_error(status, value, "/api/logout"));
     }
-    if session_is_live(state, token) {
+    drop(guard);
+    if session_is_live(state, token)? {
         return Err(BridgeError::Dependency(
             "服务端登出没有生效：旧凭据仍能调 /api/me，本地会话保持不变".into(),
         ));

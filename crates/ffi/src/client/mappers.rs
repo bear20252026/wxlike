@@ -48,10 +48,37 @@ pub(super) fn message_of(task: &OutboxTask, my_id: &str) -> ChatMessage {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        // 回复消息把 quote_of 带进本地占位行；普通消息为空串。
+        quote_of: task
+            .payload
+            .get("quote_of")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         sent_at_ms: wxlike_core::types::now_ms() as i64,
         withdrawn: false,
         mine: true,
+        // 语音占位行把入队时的时长/波形带进本地气泡；服务端历史回来后按 msg_id 就地更新。
+        duration_ms: task
+            .payload
+            .get("duration_ms")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        waveform: waveform_from_value(task.payload.get("waveform")),
     }
+}
+
+/// 从 JSON 值取波形数组（40 格 0..=100）；缺失/非数组返回空 Vec。
+fn waveform_from_value(value: Option<&Value>) -> Vec<i64> {
+    value
+        .and_then(Value::as_array)
+        .map(|bars| {
+            bars.iter()
+                .filter_map(|b| b.as_i64())
+                .filter(|n| (0..=100).contains(n))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(super) fn view_to_unread(view: &Value) -> UnreadState {
@@ -69,7 +96,14 @@ pub(super) fn view_to_unread(view: &Value) -> UnreadState {
 /// "哪种 kind 该显示成什么"是业务规则，写在 Rust：桌面端、网页端、移动端必须
 /// 在同一条 recall 上给出同一句话。
 pub(super) fn row_to_message(row: &Value, my_id: &str, fallback_conv: &str) -> ChatMessage {
-    let kind = row["kind"].as_str().unwrap_or("text").to_string();
+    // 服务端 history 线格式是顶层 kind="voice"；实时/同步原始信封可能仍是存储态
+    // kind="msg.voice" + payload，这里统一归一化成客户端渲染用的 "voice"。
+    let raw_kind = row["kind"].as_str().unwrap_or("text");
+    let kind = if raw_kind == wxlike_core::msgmeta::rich_kind::VOICE {
+        "voice".to_string()
+    } else {
+        raw_kind.to_string()
+    };
     let sender = row["sender"].as_str().unwrap_or_default().to_string();
     let mine = !my_id.is_empty() && sender == my_id;
     let given = row["text"].as_str().unwrap_or_default().to_string();
@@ -82,10 +116,20 @@ pub(super) fn row_to_message(row: &Value, my_id: &str, fallback_conv: &str) -> C
                 "对方撤回了一条消息".to_string()
             }
         }
-        "image" => String::new(),
+        "image" | "voice" => String::new(),
         // 自定义类型（E2EE、红包…）在 v1 的移动端还没有渲染器：明说，不留空白
         other if given.is_empty() => format!("[{other}]"),
         _ => given,
+    };
+    // 语音元数据：history 平铺在顶层；原始同步信封可能嵌在 payload 里，两处都认。
+    let duration_ms = row["duration_ms"]
+        .as_i64()
+        .or_else(|| row["payload"]["duration_ms"].as_i64())
+        .unwrap_or(0);
+    let waveform = if row.get("waveform").is_some() {
+        waveform_from_value(row.get("waveform"))
+    } else {
+        waveform_from_value(row["payload"].get("waveform"))
     };
     ChatMessage {
         conv: row["conv_id"].as_str().unwrap_or(fallback_conv).to_string(),
@@ -94,10 +138,17 @@ pub(super) fn row_to_message(row: &Value, my_id: &str, fallback_conv: &str) -> C
         sender,
         kind,
         text,
-        media_id: row["media_id"].as_str().unwrap_or_default().to_string(),
+        media_id: row["media_id"]
+            .as_str()
+            .or_else(|| row["payload"]["media_id"].as_str())
+            .unwrap_or_default()
+            .to_string(),
+        quote_of: row["quote_of"].as_str().unwrap_or_default().to_string(),
         sent_at_ms: row["sent_at_ms"].as_i64().unwrap_or(0),
         withdrawn: row["withdrawn"].as_bool().unwrap_or(false),
         mine,
+        duration_ms,
+        waveform,
     }
 }
 

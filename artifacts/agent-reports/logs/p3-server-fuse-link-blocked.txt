@@ -1,0 +1,34 @@
+===== FUSE link-block diagnosis (2026-12-14T02:56:13+08:00) =====
+--- df /home/user (hpvs_fs) vs /tmp (overlay) ---
+Filesystem           Size  Used Avail Use% Mounted on
+fs-5ddf2b6112b3a34b   10T 1002G  9.1T  10% /home/user
+overlay              9.8G  8.5G  1.3G  88% /
+--- dmesg hpvs errors (last 8) ---
+[  458.192658] hpvs-3.5.7: fusedaemon don't support getxattr, dev=51
+[  627.203544] Modules linked in: hpvs_030507(OE) hpvs_proxy(OE) virtio_fmmap(OE) fmmap(OE)
+[ 8478.780268] hpvs-3.5.7: hpvs_err: fuse_simple_background get req failed, err=-4
+[11888.859577] hpvs-3.5.7: hpvs_err: fuse_simple_background get req failed, err=-4
+[11888.859661] hpvs-3.5.7: hpvs_err: fuse_simple_background get req failed, err=-4
+[11888.859933] hpvs-3.5.7: hpvs_err: fuse_simple_background get req failed, err=-4
+[12142.023193] hpvs-3.5.7: hpvs_err: fuse_simple_background get req failed, err=-4
+[12378.805844] hpvs-3.5.7: hpvs_err: fuse_simple_background get req failed, err=-4
+--- rust toolchain procs now ---
+25014 25013 Sl    0.5 00:00:01 cargo
+27950 27949 Sl    1.1 00:00:00 cargo
+28584 27950 Sl   76.6 00:00:02 rustc
+28626 27950 Sl   11.0 00:00:00 rustc
+28628 25014 Sl    4.0 00:00:00 rustc
+--- mandated FUSE-target run #1 tail (task-23, killed at link) ---
+   Compiling utf-8 v0.7.6
+   Compiling tungstenite v0.24.0
+   Compiling wxlike-server v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/server)
+   Compiling tokio-tungstenite v0.24.0
+--- mandated FUSE-target run #2 tail (task-27, killed at link) ---
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+   Compiling wxlike-server v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/server)
+--- overlay fallback real result ---
+running 25 tests
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.05s
+SERVER_OVERLAY_EXIT=0

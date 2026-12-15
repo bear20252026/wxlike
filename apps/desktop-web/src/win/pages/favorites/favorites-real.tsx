@@ -124,7 +124,7 @@ function RealFavCard({
   onRemove: (item: FavoriteRecord) => void;
 }) {
   return (
-    <article className="fav-card" role="button" tabIndex={0} onClick={() => onOpen(item)}>
+    <article className="fav-card" data-fav-id={item.id} role="button" tabIndex={0} onClick={() => onOpen(item)}>
       <div className="fav-card__main">
         <div className="fav-card__title">{item.title}</div>
         {item.desc && <div className="fav-card__desc">{item.desc}</div>}
@@ -391,6 +391,25 @@ export function RealFavoritesCategory({ id }: { id?: string }) {
     [remove, toast],
   );
 
+  // macOS 右键菜单（macos/context-menu.tsx）取消收藏：经全局事件进入本页乐观删除管线，
+  // 避免绕过 useFavoriteList 直接调桥导致列表不刷新。
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (!id) return;
+      setMutationError(null);
+      remove(id)
+        .then(() => toast("已删除收藏"))
+        .catch((err: unknown) => {
+          const se = err instanceof ServiceError ? err : toServiceError(err);
+          setMutationError(se);
+          toast(`删除失败：${se.message}`);
+        });
+    };
+    window.addEventListener("wx:remove-favorite", handler);
+    return () => window.removeEventListener("wx:remove-favorite", handler);
+  }, [remove, toast]);
+
   return (
     <div className="wx-content fav-content">
       <div className="wx-header">
@@ -517,7 +536,14 @@ export function FavoritesNavHeadReal() {
   );
 }
 
-/* ---------------- 左列底部存储条（真实态不伪造容量数字） ---------------- */
+/* ---------------- 左列底部存储条（真实态不伪造容量数字） ----------------
+ * 口径：favorite.* 桥只提供 list/add/remove/update/one，没有收藏容量/用量统计；
+ * storage.status 返回的 cache/media/message/total_bytes 是【本机缓存】字节，
+ * 不是收藏占用，故这里不展示任何 MB/GB 数字，也不把本地缓存冒充收藏用量。 */
 export function FavoritesStorageReal() {
-  return <div className="fav-storage">收藏内容保存在服务端</div>;
+  return (
+    <div className="fav-storage" data-testid="fav-storage-note" role="note">
+      收藏内容保存在服务端；当前桥未提供收藏容量/用量统计，故不展示占用数字。
+    </div>
+  );
 }

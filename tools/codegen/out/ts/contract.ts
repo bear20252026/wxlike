@@ -132,14 +132,14 @@ export interface ActionParams {
   "friend.list": Record<string, never>;
   "friend.requests.incoming": Record<string, never>;
   "friend.requests.outgoing": Record<string, never>;
-  "msg.send": { conv: string; text: string; reply_to?: string; idempotency_key: string };
+  "msg.send": { conv: string; text: string; reply_to?: string; idempotency_key: string; kind?: string; media_id?: string; duration_ms?: number; waveform?: string; quote_of?: string };
   "conv.ack": { conv: string; seq?: number };
   "msg.forward": { from_conv: string; to_conv: string; msg_id: string; idempotency_key: string };
   "group.create": { name: string; member_ids?: string[]; idempotency_key: string };
   "group.add_member": { conv: string; user_ids: string[] };
   "group.announcement.set": { conv: string; text: string; media_id?: string };
   "group.mute_all.set": { conv: string; on: boolean };
-  "friend.request.create": { to_user_id: string; message?: string };
+  "friend.request.create": { to_user_id?: string; to_handle?: string; to_phone?: string; message?: string };
   "friend.request.accept": { req_id: string };
   "friend.request.decline": { req_id: string };
   "friend.remark.set": { user_id: string; remark: string };
@@ -157,9 +157,9 @@ export interface ActionParams {
   "video.job.create": { path: string; callback_url?: string };
   "video.job.retry": { job_id: string };
   "video.view.report": { video_id: string; viewer: string; watched_ms: number; position_ms?: number; completed?: boolean; session_id?: string };
-  "media.upload.start": { purpose: string; name: string; size: number; mime: string; digest?: string };
+  "media.upload.start": { purpose: string; name: string; size: number; mime: string; digest?: string; duration_ms?: number; waveform?: string };
   "media.upload.part": { upload_id: string; offset: number; sha256?: string; data_base64?: string; file?: string };
-  "media.upload.complete": { upload_id: string; digest?: string };
+  "media.upload.complete": { upload_id: string; digest?: string; duration_ms?: number; waveform?: string };
   "media.upload.cancel": { upload_id: string };
   "media.object.access": { object_id: string };
   "media.object.revoke": { object_id: string };

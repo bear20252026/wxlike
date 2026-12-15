@@ -1,0 +1,173 @@
+--- a/ci/jobs/desktop/tauri.release.override.json
++++ b/ci/jobs/desktop/tauri.release.override.json
+@@ -2,7 +2,7 @@
+   "$schema": "https://schema.tauri.app/config/2",
+   "bundle": {
+     "active": true,
+-    "createUpdaterArtifacts": true,
++    "createUpdaterArtifacts": false,
+     "macOS": {
+       "minimumSystemVersion": "11.0"
+     },
+--- a/ci/jobs/desktop/job.yml
++++ b/ci/jobs/desktop/job.yml
+@@ -117,35 +117,24 @@
+           version=$(python3 -c "import json;print(json.load(open('ui/src-tauri/tauri.conf.json'))['version'])")
+           echo "version=$version" >> "$GITHUB_OUTPUT"
+           echo "packaged wxlike $version"
+-      - name: updater manifest (unsigned, never publishable until the release job signs it)
+-        shell: bash
+-        run: |
+-          python3 ci/jobs/desktop/make_update_manifest.py \
+-            --artifacts-dir ui/src-tauri/target/release/bundle \
+-            --platform "${{ matrix.platform }}" \
+-            --version "${{ steps.version.outputs.version }}" \
+-            --base-url "https://downloads.wxlike.dev/desktop/v${{ steps.version.outputs.version }}" \
+-            --output "desktop-artifacts/manifest-${{ matrix.platform }}.json"
+       - name: C9 packaging evidence
+         shell: bash
+         run: |
+           python3 - "$GITHUB_STEP_SUMMARY" <<'PY'
+-          import json, sys
++          import sys
+           from pathlib import Path
+-          manifest = next(Path("desktop-artifacts").glob("manifest-*.json"))
+-          data = json.loads(manifest.read_text(encoding="utf-8"))
++          root = Path("ui/src-tauri/target/release/bundle")
++          files = sorted(p for p in root.rglob("*") if p.is_file())
+           with open(sys.argv[1], "a", encoding="utf-8") as fh:
+               fh.write("### desktop package\n\n")
+-              for platform, entry in data["platforms"].items():
+-                  fh.write(f"- `{platform}`: {entry['size']} bytes, sha256 `{entry['sha256']}`\n")
+-              if not any("signature" in entry for entry in data["platforms"].values()):
+-                  fh.write("\nUnsigned CI artefact. The release job must sign and re-index it before publication.\n")
++              for path in files:
++                  fh.write(f"- `{path.relative_to(root)}`: {path.stat().st_size} bytes\n")
++              fh.write("\n0.6.0 ships no in-app updater: no updater manifest or signature is produced.\n")
+           PY
+       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
+         with:
+           name: desktop-${{ matrix.platform }}
+           path: |
+             ui/src-tauri/target/release/bundle/**
+-            desktop-artifacts/manifest-*.json
+           if-no-files-found: error
+           retention-days: 14
+--- a/ci/jobs/desktop-release/job.yml
++++ b/ci/jobs/desktop-release/job.yml
+@@ -20,18 +20,6 @@
+       contents: read
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+-      - name: require the updater signing key
+-        shell: bash
+-        env:
+-          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+-          PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+-          PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+-        run: |
+-          missing=0
+-          for name in KEY PASSWORD PUBKEY; do
+-            if [ -z "${!name:-}" ]; then echo "::error::$name is not configured in production-release"; missing=1; fi
+-          done
+-          [ "$missing" = 0 ] || exit 1
+       - name: toolchain
+         shell: bash
+         run: |
+@@ -65,63 +53,17 @@
+           npm run build
+           npm run check:host
+         working-directory: apps/desktop-web
+-      - name: signed bundle + updater artefacts
++      - name: build desktop bundles (no in-app updater in 0.6.0)
+         shell: bash
+-        env:
+-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+         run: |
+           npx --yes @tauri-apps/cli@2.9.0 build --ci \
+             --config "$GITHUB_WORKSPACE/ci/jobs/desktop/tauri.release.override.json" \
+             --bundles "${{ matrix.bundles }}"
+         working-directory: ui
+-      - name: updater manifest (signature required)
+-        shell: bash
+-        run: |
+-          version=$(python3 -c "import json;print(json.load(open('ui/src-tauri/tauri.conf.json'))['version'])")
+-          python3 ci/jobs/desktop/make_update_manifest.py \
+-            --artifacts-dir ui/src-tauri/target/release/bundle \
+-            --platform "${{ matrix.platform }}" \
+-            --version "$version" \
+-            --base-url "https://downloads.wxlike.dev/desktop/v$version" \
+-            --require-signature \
+-            --output "desktop-artifacts/manifest-${{ matrix.platform }}.json"
+-      - name: verify the signature on the exact artefact
+-        shell: bash
+-        run: |
+-          python3 - <<'PY'
+-          import json, os, subprocess, sys
+-          from pathlib import Path
+-          manifest = next(Path("desktop-artifacts").glob("manifest-*.json"))
+-          data = json.loads(manifest.read_text(encoding="utf-8"))
+-          entry = next(iter(data["platforms"].values()))
+-          name = entry["url"].rsplit("/", 1)[-1]
+-          root = Path("ui/src-tauri/target/release/bundle")
+-          artifact = next(p for p in root.rglob(name) if p.is_file())
+-          signature = artifact.with_name(artifact.name + ".sig")
+-          if not signature.is_file():
+-              sys.exit(f"signature missing for {artifact}")
+-          if os.name == "nt":
+-              print("signature verification deferred to the release job on Linux (minisign is unavailable on Windows):", artifact)
+-              sys.exit(0)
+-          tool = "minisign"
+-          if not subprocess.run(["bash", "-lc", f"command -v {tool}"], capture_output=True).returncode == 0:
+-              sys.exit("minisign not installed")
+-          env_key = os.environ.get("WXLIKE_UPDATER_PUBKEY", "")
+-          if not env_key:
+-              sys.exit("WXLIKE_UPDATER_PUBKEY is not set")
+-          result = subprocess.run([tool, "-V", "-m", str(artifact), "-x", str(signature), "-P", env_key], capture_output=True, text=True)
+-          if result.returncode != 0:
+-              sys.exit(result.stderr)
+-          print("signature verified", artifact)
+-          PY
+-        env:
+-          WXLIKE_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
+         with:
+           name: desktop-${{ matrix.platform }}
+           path: |
+             ui/src-tauri/target/release/bundle/**
+-            desktop-artifacts/manifest-*.json
+           if-no-files-found: error
+           retention-days: 30
+--- a/ci/jobs/release/job.yml
++++ b/ci/jobs/release/job.yml
+@@ -80,12 +80,6 @@
+       with:
+         pattern: desktop-*
+         path: artifacts/desktop
+-    - name: verify desktop signatures and merge manifests
+-      shell: bash
+-      env:
+-        UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+-        RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+-      run: "set -euo pipefail\nsudo apt-get update\nsudo apt-get install -y --no-install-recommends minisign\necho \"pubkey is configured: $([ -n \"$UPDATER_PUBKEY\" ] && echo yes || echo no)\"\n[ -n \"$UPDATER_PUBKEY\" ] || { echo \"::error::TAURI_UPDATER_PUBKEY is not configured\"; exit 1; }\npython3 - \"$UPDATER_PUBKEY\" <<'PY'\nimport hashlib, json, os, subprocess, sys\nfrom pathlib import Path\npubkey = sys.argv[1]\nroot = Path(\"artifacts/desktop\")\nmanifests = sorted(root.rglob(\"manifest-*.json\"))\nif len(manifests) < 3:\n    sys.exit(f\"expected 3 desktop manifests, found {manifests}\")\nfor manifest in manifests:\n    data = json.loads(manifest.read_text(encoding=\"utf-8\"))\n    for platform, entry in data[\"platforms\"].items():\n        name = entry[\"url\"].rsplit(\"/\", 1)[-1]\n        matches = [p for p in root.rglob(name) if p.is_file()]\n        if not matches:\n            sys.exit(f\"artefact {name} for {platform} not downloaded\")\n        artifact = matches[0]\n        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()\n        if digest != entry[\"sha256\"]:\n            sys.exit(f\"sha256 mismatch for {artifact}: {digest} != {entry['sha256']}\")\n        signature = artifact.with_name(artifact.name + \".sig\")\n        if not signature.is_file():\n            sys.exit(f\"signature missing for {artifact}\")\n        result = subprocess.run(\n            [\"minisign\", \"-V\", \"-m\", str(artifact), \"-x\", str(signature), \"-P\", pubkey],\n            capture_output=True, text=True,\n        )\n        if result.returncode != 0:\n            sys.exit(f\"signature rejected for {artifact}: {result.stderr}\")\n        print(f\"verified {platform}: {name}\")\nPY\npython3 ci/jobs/desktop/make_update_manifest.py \\\n  --merge $(find artifacts/desktop -name 'manifest-*.json' | sort) \\\n  --require-signature \\\n  --output release-evidence/latest.json\npython3 - \"$RELEASE_VERSION\" <<'PY'\nimport json, sys\nfrom pathlib import Path\ndata = json.loads(Path(\"release-evidence/latest.json\").read_text(encoding=\"utf-8\"))\nif data.get(\"version\") != sys.argv[1]:\n    sys.exit(f\"desktop version {data.get('version')} != release {sys.argv[1]}\")\nPY\n"
+     - name: validate mobile and device evidence
+       if: needs.android-release.result == 'success' && needs.ios-release.result == 'success'
+       shell: bash
+@@ -153,14 +147,14 @@
+       env:
+         RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+         PUBLISH: ${{ steps.meta.outputs.publish }}
+-      run: "set -euo pipefail\nargs=(\n  --version \"$RELEASE_VERSION\"\n  --commit \"${{ github.sha }}\"\n  --image \"${{ steps.meta.outputs.image }}\"\n  --image-digest \"${{ steps.digest.outputs.digest }}\"\n  --gaps-json release-evidence/gaps.json\n  --desktop-manifest release-evidence/latest.json\n  --output release-evidence/release-manifest.json\n)\n[ -f release-evidence/server-sbom.spdx.json ] && args+=(--sbom release-evidence/server-sbom.spdx.json)\n[ -f release-evidence/android-release.json ] && args+=(--android-evidence release-evidence/android-release.json)\n[ -f release-evidence/ios-release.json ] && args+=(--ios-evidence release-evidence/ios-release.json)\n[ -f deploy/signing-docs/device-evidence.json ] && args+=(--device-evidence deploy/signing-docs/device-evidence.json)\n[ \"${DEVICE_VERIFIED:-0}\" = \"1\" ] && args+=(--device-evidence-verified)\n[ \"$PUBLISH\" = \"true\" ] && args+=(--published --require-clean)\npython3 ci/jobs/release/make_release_manifest.py \"${args[@]}\"\n"
++      run: "set -euo pipefail\nargs=(\n  --version \"$RELEASE_VERSION\"\n  --commit \"${{ github.sha }}\"\n  --image \"${{ steps.meta.outputs.image }}\"\n  --image-digest \"${{ steps.digest.outputs.digest }}\"\n  --gaps-json release-evidence/gaps.json\n  --output release-evidence/release-manifest.json\n)\n[ -f release-evidence/server-sbom.spdx.json ] && args+=(--sbom release-evidence/server-sbom.spdx.json)\n[ -f release-evidence/android-release.json ] && args+=(--android-evidence release-evidence/android-release.json)\n[ -f release-evidence/ios-release.json ] && args+=(--ios-evidence release-evidence/ios-release.json)\n[ -f deploy/signing-docs/device-evidence.json ] && args+=(--device-evidence deploy/signing-docs/device-evidence.json)\n[ \"${DEVICE_VERIFIED:-0}\" = \"1\" ] && args+=(--device-evidence-verified)\n[ \"$PUBLISH\" = \"true\" ] && args+=(--published --require-clean)\npython3 ci/jobs/release/make_release_manifest.py \"${args[@]}\"\n"
+     - name: publish GitHub release
+       if: steps.meta.outputs.publish == 'true'
+       shell: bash
+       env:
+         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+         RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+-      run: "set -euo pipefail\ntag=\"v$RELEASE_VERSION\"\nmapfile -t assets < <(find artifacts release-evidence -type f \\( \\\n  -name '*.apk' -o -name '*.aab' -o -name '*.ipa' -o -name '*.deb' -o -name '*.AppImage' \\\n  -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.app.tar.gz' \\\n  -o -name 'release-manifest.json' -o -name 'server-sbom.spdx.json' -o -name 'latest.json' \\) | sort)\nif gh release view \"$tag\" >/dev/null 2>&1; then\n  gh release upload \"$tag\" \"${assets[@]}\" --clobber\nelse\n  gh release create \"$tag\" \"${assets[@]}\" --target \"$GITHUB_SHA\" --title \"wxlike $RELEASE_VERSION\" --generate-notes\nfi\n"
++      run: "set -euo pipefail\ntag=\"v$RELEASE_VERSION\"\nmapfile -t assets < <(find artifacts release-evidence -type f \\( \\\n  -name '*.apk' -o -name '*.aab' -o -name '*.ipa' -o -name '*.deb' -o -name '*.AppImage' \\\n  -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.app.tar.gz' \\\n  -o -name 'release-manifest.json' -o -name 'server-sbom.spdx.json' \\) | sort)\nif gh release view \"$tag\" >/dev/null 2>&1; then\n  gh release upload \"$tag\" \"${assets[@]}\" --clobber\nelse\n  gh release create \"$tag\" \"${assets[@]}\" --target \"$GITHUB_SHA\" --title \"wxlike $RELEASE_VERSION\" --generate-notes\nfi\n"
+     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+       if: always()
+       with:

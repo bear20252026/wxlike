@@ -1,40 +1,88 @@
+/**
+ * WxNav —— 手写页面栈与 v2 导航宿主（不引入 navigation-compose）。
+ *
+ * C-1 架构边界：**路由唯一入口 = [com.wxlike.mobile.ui.v2.navigation.WxDestination]**。
+ * - 页面跳转（push）的唯一公开入口是 `WxNav.push(WxDestination)`；参数化路由（会话 id、
+ *   联系人 id、转账收款人、红包模式等）必须封装为 WxDestination 子类，禁止在调用点手写
+ *   navigate 字符串字面量路由（例如 route/{id} 形式的手工拼接）。
+ * - `WxDestination.toPageAndArg()` 把强类型目的地适配到既有 [WxPage] 枚举栈，同一页面仍落在
+ *   同一处、arg 原样透传，返回栈行为不变；[WxPage] 枚举保持不动。
+ * - `switchTab` / `reset` / `replace` 是栈级 Tab 切换 / 重置 / 替换原语（操作栈底或当前项），
+ *   不承载参数化路由，仍以 [WxPage] 枚举表达。
+ * - 架构守卫 `scripts/qa/android-arch-guard.sh` 第 3 条禁止本文件出现裸 navigate 字符串字面量调用。
+ */
 package com.wxlike.mobile.ui.v2
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxlike.mobile.WxlikeApp
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.di.CoreState
+import com.wxlike.mobile.di.SessionRestoreState
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxToastHost
-import com.wxlike.mobile.ui.v2.pages.CardsPage
-import com.wxlike.mobile.ui.v2.pages.CallPage
+import com.wxlike.mobile.ui.v2.pages.cards.CardsPage
 import com.wxlike.mobile.ui.v2.pages.ChannelsPage
-import com.wxlike.mobile.ui.v2.pages.ChatPage
+import com.wxlike.mobile.ui.v2.pages.chat.ChatPage
 import com.wxlike.mobile.ui.v2.pages.ChatsPage
-import com.wxlike.mobile.ui.v2.pages.ContactsPage
 import com.wxlike.mobile.ui.v2.pages.DiscoverPage
-import com.wxlike.mobile.ui.v2.pages.FavoritesPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverChannelsPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverGamePage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverListenPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverLivePage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverLookPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverMainPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverMiniPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverMomentsPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverNearbyPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverScanPage
+import com.wxlike.mobile.ui.v2.pages.discover.DiscoverSearchHubPage
+import com.wxlike.mobile.ui.v2.pages.contacts.ContactsHomeScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.ContactsTagsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.EnterpriseContactsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.FriendProfileScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.GroupChatsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.NewFriendsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.OfficialAccountsScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.OnlyChatScreen
+import com.wxlike.mobile.ui.v2.pages.contacts.ServiceAccountsScreen
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
+import com.wxlike.mobile.ui.v2.navigation.toPageAndArg
+import com.wxlike.mobile.ui.v2.feature.favorites.FavoritesSendScreen
+import com.wxlike.mobile.ui.v2.feature.media.MediaPickerScreen
+import com.wxlike.mobile.ui.v2.pages.favorites.FavoritesPage
 import com.wxlike.mobile.ui.v2.pages.LocationPage
-import com.wxlike.mobile.ui.v2.pages.LoginPage
-import com.wxlike.mobile.ui.v2.pages.MePage
+import com.wxlike.mobile.ui.v2.pages.auth.LoginPage
+import com.wxlike.mobile.ui.v2.pages.profile.MeFavoritesScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeHomeScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeServicesScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeShopCardsScreen
+import com.wxlike.mobile.ui.v2.pages.profile.MeWorksScreen
 import com.wxlike.mobile.ui.v2.pages.MiniPage
 import com.wxlike.mobile.ui.v2.pages.MomentsHomePage
 import com.wxlike.mobile.ui.v2.pages.MomentsPage
-import com.wxlike.mobile.ui.v2.pages.MyCodePage
+import com.wxlike.mobile.ui.v2.pages.profile.MyCodePage
 import com.wxlike.mobile.ui.v2.pages.ShopCardsPage
 import com.wxlike.mobile.ui.v2.pages.StickerWorkPage
 import com.wxlike.mobile.ui.v2.pages.AccountSecurityPage
@@ -51,18 +99,16 @@ import com.wxlike.mobile.ui.v2.pages.PrivacyPermissionsPage
 import com.wxlike.mobile.ui.v2.pages.ProfileEditPage
 import com.wxlike.mobile.ui.v2.pages.SettingsOtherPage
 import com.wxlike.mobile.ui.v2.pages.StoragePage
-import com.wxlike.mobile.ui.v2.pages.NewFriendsPage
-import com.wxlike.mobile.ui.v2.pages.OfficialPage
 import com.wxlike.mobile.ui.v2.pages.PayPage
-import com.wxlike.mobile.ui.v2.pages.ProfilePage
 import com.wxlike.mobile.ui.v2.pages.ReadingPage
 import com.wxlike.mobile.ui.v2.pages.RedPacketPage
 import com.wxlike.mobile.ui.v2.pages.ScanPage
 import com.wxlike.mobile.ui.v2.pages.SearchPage
-import com.wxlike.mobile.ui.v2.pages.SettingsPage
-import com.wxlike.mobile.ui.v2.pages.StatusPage
-import com.wxlike.mobile.ui.v2.pages.StickersPage
+import com.wxlike.mobile.ui.v2.pages.settings.SettingsPage
+import com.wxlike.mobile.ui.v2.pages.status.StatusPage
+import com.wxlike.mobile.ui.v2.pages.stickers.StickersPage
 import com.wxlike.mobile.ui.v2.pages.TransferPage
+import com.wxlike.mobile.ui.v2.pages.UnavailableScreen
 import com.wxlike.mobile.ui.v2.pages.WalletPage
 import kotlinx.coroutines.delay
 
@@ -72,8 +118,22 @@ import kotlinx.coroutines.delay
  */
 val LocalWxRepository = androidx.compose.runtime.compositionLocalOf<CoreRepository?> { null }
 
-/** 一个导航目的地：页面 + 可选参数（会话 id / 联系人 id / 文章 id）。 */
-data class WxDest(val page: WxPage, val arg: String? = null)
+/**
+ * 冷启动会话恢复被拒绝（密文篡改/密钥失效/Keystore 不可用）的原因。
+ * 登录页据此展示真实降级原因，而不是静默停在登录屏或假成功。null 表示无拒绝原因。
+ */
+val LocalSessionRejectedReason = compositionLocalOf<String?> { null }
+
+/**
+ * 一个导航目的地：页面 + 可选参数（会话 id / 联系人 id / 文章 id）。
+ * [destination] 为 D8 强类型目的地（新线 Call/MediaPicker/FavoritesSend），
+ * 旧栈 page/arg 仅作适配；新页面优先从 [destination] 取结构化参数，禁止裸 String? 混塞。
+ */
+data class WxDest(
+    val page: WxPage,
+    val arg: String? = null,
+    val destination: WxDestination? = null,
+)
 
 /** 手写页面栈（不引入 navigation-compose 依赖，返回键行为可控）。 */
 class WxNav(initial: WxPage = WxPage.LOGIN) {
@@ -83,8 +143,13 @@ class WxNav(initial: WxPage = WxPage.LOGIN) {
     val depth: Int get() = stack.size
     val canGoBack: Boolean get() = stack.size > 1
 
-    fun push(page: WxPage, arg: String? = null) {
-        stack.add(WxDest(page, arg))
+    /**
+     * 路由唯一入口（C-1）：强类型 [WxDestination] 适配到既有 WxPage 栈并保留 destination，
+     * 返回栈行为不变。旧的「枚举 + 字符串参数」裸重载已移除，调用点一律走本方法。
+     */
+    fun push(dest: WxDestination) {
+        val (page, arg) = dest.toPageAndArg()
+        stack.add(WxDest(page, arg, dest))
     }
 
     fun replace(page: WxPage, arg: String? = null) {
@@ -118,6 +183,7 @@ class WxNav(initial: WxPage = WxPage.LOGIN) {
 fun WxApp(
     nav: WxNav = remember { WxNav() },
     repository: CoreRepository? = null,
+    sessionRejectedReason: String? = null,
 ) {
     var toast by remember { mutableStateOf<String?>(null) }
     val showToast: (String) -> Unit = { toast = it }
@@ -132,24 +198,42 @@ fun WxApp(
     CompositionLocalProvider(
         LocalWxToast provides showToast,
         LocalWxRepository provides repository,
+        LocalSessionRejectedReason provides sessionRejectedReason,
     ) {
         Box(Modifier.fillMaxSize().background(WxColor.page)) {
             when (nav.current.page) {
                 WxPage.CHATS -> ChatsPage(nav)
                 WxPage.CHAT -> ChatPage(nav, nav.current.arg)
-                WxPage.CONTACTS -> ContactsPage(nav)
-                WxPage.PROFILE -> ProfilePage(nav, nav.current.arg)
-                WxPage.NEWFRIENDS -> NewFriendsPage(nav)
-                WxPage.OFFICIAL -> OfficialPage(nav)
-                WxPage.DISCOVER -> DiscoverPage(nav)
+                WxPage.CONTACTS -> ContactsHomeScreen(nav)
+                WxPage.PROFILE -> FriendProfileScreen(nav, nav.current.arg ?: "")
+                WxPage.NEWFRIENDS -> NewFriendsScreen(nav)
+                WxPage.OFFICIAL -> OfficialAccountsScreen(nav)
+                WxPage.ONLY_CHAT -> OnlyChatScreen(nav)
+                WxPage.GROUP_CHAT -> GroupChatsScreen(nav)
+                WxPage.CONTACTS_TAGS -> ContactsTagsScreen(nav)
+                WxPage.SERVICE_ACCOUNT -> ServiceAccountsScreen(nav)
+                WxPage.ENTERPRISE_CONTACTS -> EnterpriseContactsScreen(nav)
+                WxPage.DISCOVER -> DiscoverMainPage(nav)
                 WxPage.MOMENTS -> MomentsPage(nav)
-                WxPage.CHANNELS -> ChannelsPage(nav)
-                WxPage.MINI -> MiniPage(nav)
+                WxPage.CHANNELS -> DiscoverChannelsPage(nav)
+                WxPage.MINI -> DiscoverMiniPage(nav)
                 WxPage.SEARCH -> SearchPage(nav)
-                WxPage.SCAN -> ScanPage(nav)
+                WxPage.SCAN -> DiscoverScanPage(nav)
+                /* ---- 发现线改版新增路由（discover/ 独立文件，D7/D8） ---- */
+                WxPage.LIVE -> DiscoverLivePage(nav)
+                WxPage.LISTEN -> DiscoverListenPage(nav)
+                WxPage.LOOK -> DiscoverLookPage(nav)
+                WxPage.SEARCH_HUB -> DiscoverSearchHubPage(nav)
+                WxPage.NEARBY -> DiscoverNearbyPage(nav)
+                WxPage.GAME -> DiscoverGamePage(nav)
                 WxPage.READING -> ReadingPage(nav, nav.current.arg)
                 WxPage.LOCATION -> LocationPage(nav)
-                WxPage.ME -> MePage(nav)
+                /* ---- 我线改版（ui/v2/pages/profile/，D7/D8）：ME Tab 指向新主页，4 个缺后端入口进 Unavailable 屏 ---- */
+                WxPage.ME -> MeHomeScreen(nav)
+                WxPage.ME_SERVICES -> MeServicesScreen(nav)
+                WxPage.ME_FAVORITES -> MeFavoritesScreen(nav)
+                WxPage.ME_WORKS -> MeWorksScreen(nav)
+                WxPage.ME_SHOP_CARDS -> MeShopCardsScreen(nav)
                 WxPage.STATUS -> StatusPage(nav)
                 WxPage.MYCODE -> MyCodePage(nav)
                 WxPage.FAVORITES -> FavoritesPage(nav)
@@ -159,10 +243,14 @@ fun WxApp(
                 WxPage.LOGIN -> LoginPage(nav)
                 WxPage.WALLET -> WalletPage(nav)
                 WxPage.PAY -> PayPage(nav)
-                WxPage.TRANSFER -> TransferPage(nav)
-                WxPage.REDPACKET -> RedPacketPage(nav)
-                WxPage.CALL -> CallPage(nav)
-                WxPage.MOMENTS_HOME -> MomentsHomePage(nav)
+                WxPage.TRANSFER -> TransferPage(nav, nav.current.arg)
+                WxPage.REDPACKET -> RedPacketPage(nav, nav.current.arg)
+                WxPage.CALL -> UnavailableScreen(
+                    featureName = "音视频通话",
+                    deferredReason = "WebRTC 媒体面与 call/rtc.* FFI、服务端信令路由在 0.6.0 延后（501 Unavailable），不模拟通话计时/接通/挂断。",
+                    nav = nav,
+                )
+                WxPage.MOMENTS_HOME -> DiscoverMomentsPage(nav)
                 WxPage.SHOP_CARDS -> ShopCardsPage(nav)
                 WxPage.STICKER_WORK -> StickerWorkPage(nav)
                 /* ---- v4 二级页（14 个新页面；2 个聊天组件态暂复用 ChatPage） ---- */
@@ -184,6 +272,18 @@ fun WxApp(
                 // 后续由聊天页内部面板与 WxChat 控件承接。
                 WxPage.CHAT_EMPTY_STATE -> ChatPage(nav, nav.current.arg)
                 WxPage.CHAT_ATTACHMENT_SHEET -> ChatPage(nav, nav.current.arg)
+                /* ---- Phase 1：单聊通话 / 媒体选择 / 发送收藏（feature/ 独立文件，D7/D8） ---- */
+                WxPage.CALL_V2 -> UnavailableScreen(
+                    featureName = "音视频通话",
+                    deferredReason = "WebRTC 媒体面在 0.6.0 延后（501 Unavailable）；信令/媒体 FFI 未导出，不渲染半成品通话界面。",
+                    nav = nav,
+                )
+                WxPage.MEDIA_PICKER -> MediaPickerScreen(nav)
+                WxPage.FAVORITES_SEND -> {
+                    val convId = (nav.current.destination as? WxDestination.FavoritesSend)
+                        ?.conversationId?.value.orEmpty()
+                    FavoritesSendScreen(nav, convId)
+                }
             }
             WxToastHost(toast)
         }
@@ -194,15 +294,55 @@ fun WxApp(
 
 /**
  * v2 UI 入口：把真实核心（AppContainer.repository）注入 CompositionLocal。
- * 核心未就绪时 repository 为 null，页面自行退化到演示态。
+ *
+ * 冷启动会话门（0.6.0 Task 5）：核心打开 + Keystore 会话恢复完成前显示启动加载，
+ * 不闪登录屏；恢复成功直接 reset 到会话列表，无凭证/被拒绝则停在登录屏，拒绝原因
+ * 经 [LocalSessionRejectedReason] 传给登录页如实展示。核心未就绪时 repository 为 null，
+ * 页面自行退化到显式阻塞态。
  */
 @Composable
 fun WxV2Root() {
     val context = LocalContext.current
     val container = (context.applicationContext as WxlikeApp).container
     val coreState by container.coreState.collectAsStateWithLifecycle()
-    val repository = if (coreState is CoreState.Ready) container.repository else null
+    val sessionState by container.sessionRestoreState.collectAsStateWithLifecycle()
     val nav = remember { WxNav(WxPage.LOGIN) }
 
-    WxApp(nav = nav, repository = repository)
+    // 恢复终态到达后按登录态复位栈；只在状态变化时执行一次。
+    LaunchedEffect(sessionState) {
+        when (sessionState) {
+            is SessionRestoreState.Restored -> nav.reset(WxPage.CHATS)
+            SessionRestoreState.LoggedOut,
+            is SessionRestoreState.Rejected,
+            SessionRestoreState.Restoring -> Unit
+        }
+    }
+
+    if (coreState is CoreState.Loading || sessionState is SessionRestoreState.Restoring) {
+        SessionBootSplash()
+        return
+    }
+
+    val repository = if (coreState is CoreState.Ready) container.repository else null
+    val rejectedReason = (sessionState as? SessionRestoreState.Rejected)?.reason
+    WxApp(nav = nav, repository = repository, sessionRejectedReason = rejectedReason)
+}
+
+/** 启动恢复中的全屏加载（不展示任何假会话/假首屏数据）。 */
+@Composable
+private fun SessionBootSplash() {
+    Box(
+        modifier = Modifier.fillMaxSize().background(WxColor.page),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            CircularProgressIndicator(color = WxColor.green)
+            Text(
+                text = "正在恢复登录态…",
+                style = WxType.caption,
+                color = WxColor.value,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+    }
 }

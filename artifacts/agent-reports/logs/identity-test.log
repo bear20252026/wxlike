@@ -1,0 +1,250 @@
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+   Compiling wxlike-identity v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/identity)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 54.38s
+     Running unittests src/lib.rs (target/debug/build/wxlike-identity/dac4594559dcab91/out/wxlike_identity-dac4594559dcab91)
+
+running 112 tests
+test consent::tests::dotted_compare_is_numeric_not_lexicographic ... ok
+test consent::tests::empty_and_bad_input ... ok
+test consent::tests::record_is_idempotent ... ok
+test consent::tests::version_upgrade_keeps_history_and_gates ... ok
+test device::tests::empty_list_and_limit ... ok
+test device::tests::register_is_idempotent_and_keeps_trust ... ok
+test device::tests::identity_key_change_needs_rotation ... ok
+test device::tests::register_cannot_claim_a_device_owned_by_another_account ... ok
+test device::tests::rejects_bad_input ... ok
+test device::tests::revoked_device_cannot_come_back ... ok
+test device::tests::revoke_is_scoped_to_owner ... ok
+test governance::tests::actor_is_required ... ok
+test governance::tests::reason_is_required_and_bounded ... ok
+test governance::tests::reference_links_audit_seq ... ok
+test governance::tests::target_shape_is_path_safe ... ok
+test governance::user::tests::effective_state_matrix ... ok
+test governance::device::tests::unknown_device_is_not_found ... ok
+test governance::device::tests::revoke_kills_sessions_and_is_idempotent ... ok
+test governance::device::tests::user_token_cannot_revoke_device ... ok
+test governance::view::tests::device_view_never_carries_the_identity_key ... ok
+test governance::user::tests::no_row_means_active ... ok
+test governance::view::tests::user_token_cannot_read_admin_view ... ok
+test governance::view::tests::view_never_carries_message_content ... ok
+test login_challenge::tests::attempts_are_counted_only_on_failure ... ok
+test login_challenge::tests::bad_purpose_rejected ... ok
+test governance::view::tests::view_serializes_exactly_the_whitelist ... ok
+test login_challenge::tests::code_is_bound_to_device_and_purpose ... ok
+test login_challenge::tests::happy_path_consumes_once ... ok
+test login_challenge::tests::normalizes_e164 ... ok
+test login_challenge::tests::budget_locks_the_credential_across_codes ... ok
+test login_challenge::tests::issuing_sweeps_expired_rows ... ok
+test login_challenge::tests::resend_invalidates_old_code ... ok
+test login_challenge::tests::per_phone_rate_limit_blocks_sixth_sms ... ok
+test login_challenge::tests::unknown_challenge_is_generic ... ok
+test login_challenge::tests::success_retires_sibling_codes_of_the_same_credential ... ok
+test preferences::tests::cancel_only_stops_a_queued_export ... ok
+test login_challenge::tests::wrong_code_expiry_and_attempt_cap ... ok
+test preferences::tests::delete_revokes_every_session_first ... ok
+test preferences::tests::cancel_refuses_a_delete_because_revocation_is_irreversible ... ok
+test preferences::tests::export_job_lifecycle_and_single_use_link ... ok
+test preferences::tests::fail_marks_reason ... ok
+test preferences::tests::link_is_scoped_to_owner ... ok
+test preferences::tests::local_prefs_never_touch_the_db ... ok
+test preferences::tests::patch_is_field_level_and_syncs_incrementally ... ok
+test qr_login::tests::bad_verifier_shape ... ok
+test preferences::tests::patch_is_idempotent_and_validated ... ok
+test preferences::tests::same_key_update_advances_seq_and_replaces_value ... ok
+test preferences::tests::sync_cursor_is_exclusive_ascending_replayable_and_pageable ... ok
+test qr_login::tests::consume_exchange_rejects_non_approved_states ... ok
+test qr_login::tests::duplicate_scan_and_decide_are_explicit_conflicts ... ok
+test qr_login::tests::qr_content_is_the_single_unified_wire ... ok
+test qr_login::tests::happy_path_grants_a_session ... ok
+test qr_login::tests::public_bind_rejects_expired_and_consumed ... ok
+test qr_login::tests::public_bind_requires_secret_and_is_idempotent ... ok
+test qr_login::tests::qr_copier_cannot_steal_the_session ... ok
+test qr_login::tests::refresh_kills_the_old_code ... ok
+test qr_login::tests::reject_and_expiry_are_terminal ... ok
+test qr_login::tests::scan_alone_is_not_approval ... ok
+test qr_login::tests::two_desktops_race_only_one_wins ... ok
+test qr_rate::tests::normalize_key_prefixes_dimensions ... ok
+test qr_login::tests::unbound_and_wrong_scanner_are_rejected ... ok
+test qr_rate::tests::sweep_deletes_only_expired_and_respects_limit ... ok
+test qr_rate::tests::new_bucket_resets_after_window ... ok
+test qr_rate::tests::ten_allowed_eleventh_rejected_with_retry_after ... ok
+test recovery::tests::consuming_one_token_kills_the_others ... ok
+test recovery::tests::response_is_identical_for_unknown_accounts ... ok
+test recovery::tests::throttled_still_looks_accepted ... ok
+test recovery::tests::token_is_single_use_and_short_lived ... ok
+test refresh::tests::device_revocation_kills_refresh ... ok
+test refresh::tests::deleting_the_session_kills_refresh ... ok
+test refresh::tests::forged_and_rotated_tickets_are_indistinguishable ... ok
+test refresh::tests::expired_and_unknown_are_rejected ... ok
+test refresh::tests::rotated_debug_output_redacts_refresh_token ... ok
+test refresh::tests::replay_kills_the_whole_chain ... ok
+test refresh::tests::signer_refuses_weak_key_and_bad_lifetime ... ok
+test refresh::tests::lifetime_zero_uses_default_and_negative_refuses_to_issue ... ok
+test refresh::tests::ticket_expiry_uses_the_one_second_skew ... ok
+test refresh::tests::ticket_round_trip_carries_every_layout_field ... ok
+test refresh::tests::rotation_advances_generation ... ok
+test refresh::tests::temp_auth_chain_is_killed_instead_of_rotated ... ok
+test session::tests::admin_audience_needs_root_level_and_is_not_reachable_with_user_token ... ok
+test session::tests::audience_is_not_interchangeable ... ok
+test session::tests::debug_output_redacts_tokens ... ok
+test session::tests::corrupt_sidecar_fields_fail_closed ... ok
+test session::tests::feature_flags_round_trip_and_reject_unknown_letters ... ok
+test session::tests::expired_token_is_rejected_and_purged ... ok
+test session::tests::lifetime_zero_falls_back_and_negative_is_refused ... ok
+test session::tests::logout_all_revokes_every_session ... ok
+test session::tests::missing_token_sidecar_fails_closed ... ok
+test session::tests::open_authenticate_logout_roundtrip ... ok
+test session::tests::revoked_device_loses_api_access ... ok
+test session::tests::serial_rotation_invalidates_every_issued_token ... ok
+test session::tests::temp_session_carries_no_login_flag_and_cannot_rotate ... ok
+test session::tests::token_sidecar_must_belong_to_the_same_user ... ok
+test session::tests::unknown_device_cannot_open ... ok
+test sms_channel::tests::default_sender_fails_closed_and_burns_challenge ... ok
+test sms_channel::tests::purpose_roundtrips ... ok
+test sms_channel::tests::provider_failure_burns_the_challenge ... ok
+test sms_channel::tests::successful_sender_delivers_and_code_verifies ... ok
+test step_up::tests::expired_and_wrong_scope_are_rejected ... ok
+test step_up::tests::grant_then_consume_once ... ok
+test step_up::tests::regrant_after_consume_works ... ok
+test step_up::tests::unknown_purpose_is_bad_input ... ok
+test throttle::tests::after_cap_gives_one_more_try_than_at_cap ... ok
+test throttle::tests::arm_clear_and_sweep ... ok
+test throttle::tests::blocks_after_threshold_and_recovers_after_window ... ok
+test throttle::tests::empty_bucket_is_open ... ok
+test throttle::tests::budget_locks_at_cap_and_does_not_roll_back_like_a_window ... ok
+test throttle::tests::new_window_starts_over ... ok
+test throttle::tests::success_clears_the_bucket ... ok
+test qr_rate::tests::concurrent_eleventh_rejected_at_database ... ok
+test session::tests::concurrent_serial_rotations_return_each_distinct_serial ... ok
+
+test result: ok. 112 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.86s
+
+     Running tests/corrupt_identity_rows.rs (target/debug/build/wxlike-identity/8641b6115c8e05cf/out/corrupt_identity_rows-8641b6115c8e05cf)
+
+running 6 tests
+test qr_state_that_cannot_be_read_is_not_pending ... ok
+test refresh_chain_corrupt_audience_cannot_be_demoted_to_user ... ok
+test a_rejected_qr_stays_rejected ... ok
+test session_list_refuses_to_label_an_unreadable_audience_as_user ... ok
+test unknown_qr_state_strings_are_all_rejected_on_read ... ok
+test well_known_audiences_still_round_trip ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/governance.rs (target/debug/build/wxlike-identity/36a347b0215bd5fd/out/governance-36a347b0215bd5fd)
+
+running 10 tests
+test device_revoke_via_governance_kills_device_sessions ... ok
+test admin_view_is_metadata_only_and_reflects_state ... ok
+test extending_suspension_is_a_new_action ... ok
+test disable_is_independent_of_suspension ... ok
+test repeated_suspend_is_idempotent ... ok
+test suspend_requires_future_until_and_reason ... ok
+test suspend_revokes_all_sessions_and_blocks_access ... ok
+test temporary_suspension_expires_lazily ... ok
+test user_token_cannot_suspend_and_effect_is_closed ... ok
+test unsuspend_restores_access_and_leaves_trail ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/identity_concurrency.rs (target/debug/build/wxlike-identity/e61b1eadaf1187e6/out/identity_concurrency-e61b1eadaf1187e6)
+
+running 6 tests
+test concurrent_verify_of_the_same_code_consumes_once ... ok
+test concurrent_rotation_lets_one_through_and_treats_the_other_as_replay ... ok
+test concurrent_exchange_produces_exactly_one_session ... ok
+test concurrent_step_up_consume_is_single_use ... ok
+test same_device_id_cannot_be_claimed_by_two_accounts ... ok
+test session_state_survives_reopening_the_database_file ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s
+
+     Running tests/m017_backfill.rs (target/debug/build/wxlike-identity/68d6549dd0043bc1/out/m017_backfill-68d6549dd0043bc1)
+
+running 1 test
+test m017_backfills_legacy_sidecar_rows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/port_parity.rs (target/debug/build/wxlike-identity/06941982083e4406/out/port_parity-06941982083e4406)
+
+running 5 tests
+test ensure_user_active_parity ... ok
+test qr_login_refresh_parity ... ok
+test refresh_rotate_parity ... ok
+test session_rotate_serial_parity ... ok
+test preferences_claim_cancel_list_parity ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/preferences_jobs.rs (target/debug/build/wxlike-identity/b30a0302910b0b9c/out/preferences_jobs-b30a0302910b0b9c)
+
+running 10 tests
+test migrate_prefers_a_running_job_over_a_newer_queued_duplicate ... ok
+test head_seq_reports_a_broken_database_instead_of_zero ... ok
+test migrate_dedupes_legacy_open_jobs_before_creating_the_unique_index ... ok
+test deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export ... ok
+test only_one_open_job_per_user_kind_is_enforced_by_the_database ... ok
+test same_key_update_advances_seq_and_reaches_another_device ... ok
+test patch_and_read_survive_a_head_seq_failure ... ok
+test unknown_kind_is_an_error_not_an_export ... ok
+test unknown_status_is_an_error_not_a_queue ... ok
+test well_known_values_still_round_trip ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/qr_challenge_consent/main.rs (target/debug/build/wxlike-identity/f64db097cb46f287/out/qr_challenge_consent-f64db097cb46f287)
+
+running 10 tests
+test challenge_lifecycle::challenge_phone_normalization_and_resend_window ... ok
+test challenge_lifecycle::challenge_code_is_single_use_and_attempt_limited ... ok
+test challenge_lifecycle::qr_expiry_and_refresh_rotate_the_challenge ... ok
+test challenge_lifecycle::qr_authorization_boundaries ... ok
+test consent_throttle::consent_is_versioned_and_purpose_scoped ... ok
+test consent_throttle::throttle_locks_the_bucket_then_recovers ... ok
+test exchange_session::another_accounts_device_id_is_not_hijacked ... ok
+test exchange_session::exchange_adopts_the_device_for_the_account_that_approved_it ... ok
+test exchange_session::qr_happy_path_issues_exactly_one_session ... ok
+test exchange_session::qr_intermediate_states_are_not_a_session ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/session_device_lifecycle.rs (target/debug/build/wxlike-identity/5c94cefe9a06c429/out/session_device_lifecycle-5c94cefe9a06c429)
+
+running 10 tests
+test device_input_validation_and_capacity ... ok
+test device_revoke_is_idempotent_and_scoped_to_the_owner ... ok
+test expired_session_is_rejected_and_row_removed ... ok
+test audience_is_a_hard_boundary_in_both_directions ... ok
+test logout_all_revokes_everything_for_the_account ... ok
+test purge_expired_leaves_live_sessions_alone ... ok
+test open_authenticate_and_logout_roundtrip_with_cache_events ... ok
+test registering_the_same_device_twice_updates_instead_of_multiplying ... ok
+test removing_a_device_kills_its_api_and_refresh_but_nothing_else ... ok
+test session_list_is_scoped_and_reports_last_seen ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/session_meta_cleanup.rs (target/debug/build/wxlike-identity/22c56bfedd7c6161/out/session_meta_cleanup-22c56bfedd7c6161)
+
+running 2 tests
+test a_shared_sid_keeps_the_sidecar_until_the_last_token_goes ... ok
+test deleting_the_last_session_token_removes_the_sidecar ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+   Doc-tests wxlike_identity
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+IDENTITY_EXIT=0

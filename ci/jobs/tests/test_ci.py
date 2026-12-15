@@ -291,12 +291,15 @@ class DocsOnlyClassifierTest(unittest.TestCase):
 
 
 class SecurityWorkflowCoverageTest(unittest.TestCase):
-    """Security runs on release and explicit manual dispatch, not on a timer.
+    """Security runs on the daily schedule, explicit manual dispatch and release call.
 
-    The heavy static/regression jobs are deliberately off the PR fast lane;
-    the release workflow calls this workflow through ``workflow_call`` so the
-    security gate still blocks publication. No workflow-level path filter is
-    allowed here: a skipped required context would leave release waiting.
+    The heavy static/regression jobs are deliberately off the PR fast lane (no
+    pull_request/push trigger); the release workflow calls this workflow through
+    ``workflow_call`` so the security gate still blocks publication. A daily
+    ``schedule`` (UTC 18:00 = Beijing 02:00, off the release window) keeps the
+    offline/online scans and long fuzz running without a human. No workflow-level
+    path filter is allowed here: a skipped required context would leave release
+    waiting.
     """
 
     @classmethod
@@ -312,9 +315,40 @@ class SecurityWorkflowCoverageTest(unittest.TestCase):
             node = on[event]
             if isinstance(node, dict):
                 self.assertNotIn("paths", node, f"security.yml {event} gained a paths filter")
-        self.assertNotIn("schedule", on, "security.yml must not run on a timer")
+        # 每日定时扫描必须存在，cron 固定 UTC 18:00（= 北京次日 02:00，避开发版窗口）。
+        self.assertIn("schedule", on, "security.yml must run on a daily schedule")
+        schedule = on["schedule"]
+        crons = [item.get("cron") for item in schedule] if isinstance(schedule, list) else []
+        self.assertIn("0 18 * * *", crons, "security.yml schedule cron must be 0 18 * * *")
         self.assertNotIn("pull_request", on)
         self.assertNotIn("push", on)
+
+    def test_schedule_path_has_safe_inputs_and_real_scan_jobs(self):
+        """Schedule events carry no ``inputs`` context: no job may error on a
+        missing input or silently skip the core scans. ``release_review``
+        defaults to false on both dispatch and call; ``online`` runs on
+        schedule; the blocking release-review stays dispatch-only; gate stays
+        fail-closed on the real scan results."""
+        on = self.workflow.get("on", self.workflow.get(True))
+        for event in ("workflow_dispatch", "workflow_call"):
+            node = on[event]
+            inputs = node.get("inputs", {}) if isinstance(node, dict) else {}
+            release_review = inputs.get("release_review")
+            self.assertIsNotNone(release_review, f"{event} must declare release_review input")
+            self.assertIs(release_review.get("default"), False, f"{event} release_review must default to false")
+        jobs = self.workflow["jobs"]
+        online_if = jobs["online"]["if"]
+        self.assertIn("schedule", online_if)
+        self.assertIn("workflow_dispatch", online_if)
+        release_if = jobs["release-review"]["if"]
+        self.assertIn("workflow_dispatch", release_if)
+        self.assertIn("inputs.release_review", release_if)
+        self.assertNotIn("schedule", release_if, "blocking release review must never run on schedule")
+        # gate needs the real scan jobs; the script treats any non-success result
+        # (including skipped) as failure, so "all skipped => gate green" is impossible.
+        self.assertEqual(jobs["gate"]["needs"], ["classify", "static", "regression"])
+        gate_script = "\n".join(step.get("run", "") for step in jobs["gate"]["steps"])
+        self.assertIn('!= "success"', gate_script)
 
     def test_docs_only_gate_still_reports(self):
         jobs = self.workflow["jobs"]
@@ -493,12 +527,15 @@ class GateTest(unittest.TestCase):
     def test_docs_only_skips_all_code_jobs_but_gate_passes(self):
         # The required `gate` context must stay green when every code job is
         # path-skipped; otherwise a docs-only PR waits forever at "Expected".
+        # mobile-android 是无 job 级 if 的纯静态架构守卫（见
+        # ci/jobs/mobile-android/job.yml），不参与 C0 路径选路：docs-only PR 上
+        # 它仍会运行并 success，不能被模拟成 skipped（否则 gate.py 判 unexplained）。
         result = self.run_gate(
             self.needs(
                 {
                     name: "skipped"
                     for name in self.needs({})
-                    if name != "select"
+                    if name not in ("select", "mobile-android")
                 }
             ),
             select={"full_tier": "false"},
@@ -1550,6 +1587,80 @@ class OldUiRetirementTest(unittest.TestCase):
             sorted(registered),
             sorted(core_bridge + list(self.NATIVE_PLATFORM_COMMANDS)),
         )
+
+image_scan_exceptions = load_optional(
+    "image_scan_exceptions", JOBS / "server" / "image_scan_exceptions.py"
+)
+
+
+class ImageScanExceptionPolicyTest(unittest.TestCase):
+    """The image gate may only waive CVE+package+version tuples, and only until expiry."""
+
+    def _ledger(self, tmp: Path, **overrides) -> Path:
+        entry = {
+            "cve": "CVE-2026-00001",
+            "severity": "HIGH",
+            "packages": [{"name": "bsdutils", "installed_version": "1:2.41.5-0+deb13u1"}],
+            "trivy_status": "affected",
+            "fixed_version": None,
+            "expires_at": "2027-01-14",
+            "owner": "G16",
+            "why_unfixable": "no upstream fix",
+        }
+        entry.update(overrides)
+        path = tmp / "ledger.json"
+        path.write_text(json.dumps({"exceptions": [entry]}), encoding="utf-8")
+        return path
+
+    def test_epoch_is_stripped_from_the_purl_version(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            out = tmp / "ignore.yaml"
+            rc = image_scan_exceptions.main(
+                [str(self._ledger(tmp)), "--out", str(out), "--today", "2026-12-14"]
+            )
+            self.assertEqual(rc, 0)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn('"pkg:deb/debian/bsdutils@2.41.5-0+deb13u1"', text)
+            self.assertNotIn("1:2.41.5", text)
+
+    def test_expired_entry_fails_closed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            rc = image_scan_exceptions.main(
+                [
+                    str(self._ledger(tmp, expires_at="2026-01-01")),
+                    "--out",
+                    str(tmp / "ignore.yaml"),
+                    "--today",
+                    "2026-12-14",
+                ]
+            )
+            self.assertEqual(rc, 1, "an expired waiver must not keep the gate green")
+
+    def test_entry_with_an_available_fix_is_rejected(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            rc = image_scan_exceptions.main(
+                [
+                    str(self._ledger(tmp, fixed_version="2.41.5-0+deb13u2")),
+                    "--out",
+                    str(tmp / "ignore.yaml"),
+                    "--today",
+                    "2026-12-14",
+                ]
+            )
+            self.assertEqual(rc, 1, "a patchable CVE must be fixed, not waived")
+
+    def test_missing_ledger_leaves_the_scan_blocking(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            out = tmp / "ignore.yaml"
+            rc = image_scan_exceptions.main(
+                [str(tmp / "absent.json"), "--out", str(out), "--today", "2026-12-14"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.read_text(encoding="utf-8").strip(), "vulnerabilities: []")
 
 
 if __name__ == "__main__":

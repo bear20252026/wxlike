@@ -198,8 +198,7 @@ pub fn patch_with<E: SqlExec + ?Sized>(
         // 行让数据库分配新 seq，再删临时行，把新 seq 显式写进目标行。
         let probe_key = format!("__seq_probe_{}", random_hex(8));
         let new_seq = exec.insert_returning(
-            "INSERT INTO identity_pref(user_id, key, value, updated_at, device_id) \
-             VALUES(?1, ?2, '', ?3, '')",
+            "INSERT INTO identity_pref(user_id, key, value, updated_at, device_id) VALUES(?1, ?2, '', ?3, '')",
             &[
                 SqlParam::Text(user_id.to_string()),
                 SqlParam::Text(probe_key.clone()),
@@ -214,11 +213,7 @@ pub fn patch_with<E: SqlExec + ?Sized>(
             ],
         )?;
         exec.exec(
-            "INSERT INTO identity_pref(seq, user_id, key, value, updated_at, device_id) \
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6) \
-             ON CONFLICT(user_id, key) DO UPDATE SET \
-                 seq = excluded.seq, value = excluded.value, \
-                 updated_at = excluded.updated_at, device_id = excluded.device_id",
+            "INSERT INTO identity_pref(seq, user_id, key, value, updated_at, device_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(user_id, key) DO UPDATE SET seq = excluded.seq, value = excluded.value, updated_at = excluded.updated_at, device_id = excluded.device_id",
             &[
                 SqlParam::Int(new_seq),
                 SqlParam::Text(user_id.to_string()),
@@ -247,8 +242,7 @@ pub fn since_with<E: SqlExec + ?Sized>(
         ColKind::Text,
     ];
     let rows = exec.query_many(
-        "SELECT seq, key, value, updated_at, device_id FROM identity_pref \
-         WHERE user_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+        "SELECT seq, key, value, updated_at, device_id FROM identity_pref WHERE user_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
         &[
             SqlParam::Text(user_id.to_string()),
             SqlParam::Int(since_seq),
@@ -460,9 +454,7 @@ fn find_open_with<E: SqlExec + ?Sized>(
     kind: JobKind,
 ) -> Result<Option<Job>> {
     let sql = format!(
-        "SELECT {JOB_COLS} FROM identity_job \
-         WHERE user_id = ?1 AND kind = ?2 AND status IN ('queued','running') \
-         ORDER BY requested_at DESC LIMIT 1"
+        "SELECT {JOB_COLS} FROM identity_job WHERE user_id = ?1 AND kind = ?2 AND status IN ('queued','running') ORDER BY requested_at DESC LIMIT 1"
     );
     exec.query(
         &sql,
@@ -507,8 +499,7 @@ fn enqueue_with<E: SqlExec + ?Sized>(
     // `idx_identity_job_one_open` 是最终裁决；冲突方不能把数据库错误
     // 直接甩给用户，而是回头取赢家已经写入的那条开放作业。
     exec.exec(
-        "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
-         VALUES(?1, ?2, ?3, 'queued', ?4, '', 0, '') ON CONFLICT DO NOTHING",
+        "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) VALUES(?1, ?2, ?3, 'queued', ?4, '', 0, '') ON CONFLICT DO NOTHING",
         &[
             SqlParam::Text(id),
             SqlParam::Text(user_id.to_string()),
@@ -539,8 +530,7 @@ pub fn claim_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Option<Job>
     loop {
         let kinds = [ColKind::Text, ColKind::Text, ColKind::Text];
         let rows = exec.query_many(
-            "SELECT id, kind, status FROM identity_job WHERE status = 'queued' \
-             ORDER BY requested_at ASC, id ASC LIMIT 1",
+            "SELECT id, kind, status FROM identity_job WHERE status = 'queued' ORDER BY requested_at ASC, id ASC LIMIT 1",
             &[],
             &kinds,
         )?;
@@ -558,8 +548,7 @@ pub fn claim_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Option<Job>
         };
         if let Some(reason) = bad {
             exec.exec(
-                "UPDATE identity_job SET status = 'failed', error = ?2, finished_at = ?3 \
-                 WHERE id = ?1 AND status = 'queued'",
+                "UPDATE identity_job SET status = 'failed', error = ?2, finished_at = ?3 WHERE id = ?1 AND status = 'queued'",
                 &[
                     SqlParam::Text(id),
                     SqlParam::Text(reason.to_string()),
@@ -570,8 +559,7 @@ pub fn claim_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Option<Job>
             continue;
         }
         let n = exec.exec(
-            "UPDATE identity_job SET status = 'running', started_at = ?2 \
-             WHERE id = ?1 AND status = 'queued'",
+            "UPDATE identity_job SET status = 'running', started_at = ?2 WHERE id = ?1 AND status = 'queued'",
             &[SqlParam::Text(id.clone()), SqlParam::Int(now)],
         )?;
         if n != 1 {
@@ -590,8 +578,7 @@ pub fn finish_with<E: SqlExec + ?Sized>(
     now: i64,
 ) -> Result<()> {
     let n = exec.exec(
-        "UPDATE identity_job SET status = 'done', artifact = ?2, bytes = ?3, finished_at = ?4 \
-         WHERE id = ?1 AND status = 'running'",
+        "UPDATE identity_job SET status = 'done', artifact = ?2, bytes = ?3, finished_at = ?4 WHERE id = ?1 AND status = 'running'",
         &[
             SqlParam::Text(id.to_string()),
             SqlParam::Text(artifact.to_string()),
@@ -640,8 +627,7 @@ pub fn cancel_with<E: SqlExec + ?Sized>(
         return Err(IdError::Conflict("job already left the queue"));
     }
     let n = exec.exec(
-        "UPDATE identity_job SET status = 'cancelled', finished_at = ?2 \
-         WHERE id = ?1 AND status = 'queued'",
+        "UPDATE identity_job SET status = 'cancelled', finished_at = ?2 WHERE id = ?1 AND status = 'queued'",
         &[SqlParam::Text(job_id.to_string()), SqlParam::Int(now)],
     )?;
     if n != 1 {
@@ -678,8 +664,7 @@ pub fn export_link_with<E: SqlExec + ?Sized>(
     }
     let raw = random_hex(crate::TOKEN_BYTES);
     exec.exec(
-        "INSERT INTO identity_export_link(token_hash, job_id, user_id, expires_at, used_at) \
-         VALUES(?1, ?2, ?3, ?4, NULL)",
+        "INSERT INTO identity_export_link(token_hash, job_id, user_id, expires_at, used_at) VALUES(?1, ?2, ?3, ?4, NULL)",
         &[
             SqlParam::Text(crate::digest(&raw)),
             SqlParam::Text(job_id.to_string()),
@@ -693,8 +678,7 @@ pub fn export_link_with<E: SqlExec + ?Sized>(
 /// 端口版 `redeem_link`：**调用方负责事务**（标记已用与读产物必须一起完成）。
 pub fn redeem_link_with<E: SqlExec + ?Sized>(exec: &E, raw: &str, now: i64) -> Result<String> {
     let n = exec.exec(
-        "UPDATE identity_export_link SET used_at = ?2 \
-         WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
+        "UPDATE identity_export_link SET used_at = ?2 WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
         &[SqlParam::Text(crate::digest(raw)), SqlParam::Int(now)],
     )?;
     if n != 1 {
@@ -702,8 +686,7 @@ pub fn redeem_link_with<E: SqlExec + ?Sized>(exec: &E, raw: &str, now: i64) -> R
     }
     let artifact = exec
         .query(
-            "SELECT j.artifact FROM identity_job j \
-             JOIN identity_export_link l ON l.job_id = j.id WHERE l.token_hash = ?1",
+            "SELECT j.artifact FROM identity_job j JOIN identity_export_link l ON l.job_id = j.id WHERE l.token_hash = ?1",
             &[SqlParam::Text(crate::digest(raw))],
             &[ColKind::Text],
         )?
@@ -996,6 +979,98 @@ mod tests {
             cancel_with(&crate::sqlport::SqliteExec(&conn), &exp.id, "u2", 1_800),
             Err(IdError::Conflict("job already left the queue"))
         ));
+    }
+
+    /// 同步游标语义（阶段二客户端同步引擎的域内依据）：
+    /// * `since` 严格大于（`seq > since`），升序返回，不含游标所在行；
+    /// * 同一 `since` 重放结果完全一致（只读、幂等）；
+    /// * 推进到 head 后返回空，客户端据此判断"已追平"；
+    /// * 分页时下一页游标取本页最后一条 `seq`，不能直接跳 head（否则漏页）。
+    #[test]
+    fn sync_cursor_is_exclusive_ascending_replayable_and_pageable() {
+        let conn = db();
+        let exec = crate::sqlport::SqliteExec(&conn);
+        patch(&conn, "u1", &patch_of(&[("notify.dm", "off")]), "d1", 1_000).unwrap();
+        patch(
+            &conn,
+            "u1",
+            &patch_of(&[("notify.group", "on")]),
+            "d1",
+            2_000,
+        )
+        .unwrap();
+        patch(
+            &conn,
+            "u1",
+            &patch_of(&[("notify.preview", "off")]),
+            "d2",
+            3_000,
+        )
+        .unwrap();
+
+        let all = since_with(&exec, "u1", 0, 100).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
+
+        // 严格排他：since=1 只返回 seq 2、3。
+        let after_one = since_with(&exec, "u1", 1, 100).unwrap();
+        assert_eq!(
+            after_one.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+
+        // 幂等重放：同一 since 再读一次，结果不变。
+        let replay = since_with(&exec, "u1", 1, 100).unwrap();
+        assert_eq!(replay.len(), 2);
+        assert_eq!(replay.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![2, 3]);
+
+        // 追平：head=3，since=3 → 空。
+        let head = head_seq_with(&exec, "u1").unwrap();
+        assert_eq!(head, 3);
+        assert!(since_with(&exec, "u1", head, 100).unwrap().is_empty());
+
+        // 分页：limit=2 取 seq1、2；下一页游标必须是最后一条 seq=2（不是 head=3）。
+        let page = since_with(&exec, "u1", 0, 2).unwrap();
+        assert_eq!(page.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![1, 2]);
+        let next_since = page.last().unwrap().seq;
+        assert_eq!(next_since, 2);
+        let next_page = since_with(&exec, "u1", next_since, 2).unwrap();
+        assert_eq!(next_page.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![3]);
+    }
+
+    /// 偏好是 upsert-only：同一 key 改成不同值会产生**新 seq** 并替换值，旧值不保留；
+    /// 相同值重复提交幂等不推进。本端口没有删除接口，"删除"在在线 HTTP 面的表达以
+    /// platform `/api/preferences/sync` 实现为准（见报告同步游标语义表），不臆造墓碑。
+    #[test]
+    fn same_key_update_advances_seq_and_replaces_value() {
+        let conn = db();
+        let exec = crate::sqlport::SqliteExec(&conn);
+        patch(&conn, "u1", &patch_of(&[("notify.dm", "off")]), "d1", 1_000).unwrap();
+        let first_head = head_seq_with(&exec, "u1").unwrap();
+        patch(&conn, "u1", &patch_of(&[("notify.dm", "on")]), "d2", 2_000).unwrap();
+        let second_head = head_seq_with(&exec, "u1").unwrap();
+        assert!(second_head > first_head, "值变更必须推进 seq");
+
+        let delta = since_with(&exec, "u1", first_head, 10).unwrap();
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0].key, "notify.dm");
+        assert_eq!(delta[0].value, "on");
+
+        let current = get_with(&exec, "u1").unwrap();
+        assert!(current.get_bool("notify.dm", false), "最新值应为 on/true");
+
+        // 相同值重复提交：合并后的全量结果一致（结果幂等，见
+        // `patch_is_idempotent_and_validated`）。注意本参考端口的 SQLite 适配层
+        // 对重复 patch 仍会重写一行并分配新 seq（值不变但产生一条变更流）；
+        // 在线 `/api/preferences/sync` 的权威游标/幂等口径以 platform 实现为准，
+        // 阶段二客户端不得把"重复提交产生的新 seq"误当成真实字段变更。
+        let repeated = patch(&conn, "u1", &patch_of(&[("notify.dm", "on")]), "d2", 3_000).unwrap();
+        let merged = get_with(&exec, "u1").unwrap();
+        assert_eq!(
+            repeated.values.get("notify.dm").map(String::as_str),
+            Some("on")
+        );
+        assert!(merged.get_bool("notify.dm", false));
     }
 
     fn job_by_id(conn: &Connection, id: &str) -> Job {

@@ -30,14 +30,25 @@ pub(super) const FRIEND_REQUESTS_OUTGOING: CommandSpec = read_no_args(
 pub(super) const FRIEND_REQUEST_CREATE: CommandSpec = spec(
     "friend.request.create",
     "发起好友申请（同一对象重复提交回 409，不会排第二队）",
-    "{to_user_id: string, message?: string}",
+    "{to_user_id?: string, to_handle?: string, to_phone?: string, message?: string}",
     Capability::Write,
     false,
     ScopeClass::Account,
     Confirmation::None,
     Idempotency::None,
     &[
-        Param::req("to_user_id", ParamType::Str, "要添加的那个人 user_id"),
+        // 三选一互斥：catalog 层不单独必填 to_user_id，由执行器校验恰好一个目标。
+        Param::opt("to_user_id", ParamType::Str, "要添加的那个人 user_id"),
+        Param::opt(
+            "to_handle",
+            ParamType::Str,
+            "目标用户 handle（与 to_user_id/to_phone 三选一）",
+        ),
+        Param::opt(
+            "to_phone",
+            ParamType::Str,
+            "目标用户手机号（与 to_user_id/to_handle 三选一）",
+        ),
         Param::opt(
             "message",
             ParamType::Str,

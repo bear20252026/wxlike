@@ -76,7 +76,7 @@ impl AppState {
     /// 控制面默认基址的**唯一**收敛点。lib.rs 装配处不再写死地址；启动优先级见
     /// [`AppState::bootstrap`]（本地 SQLite kv `server.base_url` > 环境变量
     /// `WXLIKE_SERVER` > 本常量）。
-    pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8099";
+    pub const DEFAULT_BASE_URL: &str = "http://175.178.227.196:8099";
 
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {

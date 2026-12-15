@@ -1,0 +1,12 @@
+# WxLike 主发布轨（桌面 Windows / macOS）权威版本号。
+#
+# 规则：
+#   - 本文件只放一个语义化版本（首行非注释即生效），桌面五处源由
+#     scripts/release/platforms.json 映射并由 version-lint.sh 校验一致。
+#   - Android 原生壳是【有意分轨】的独立版本线（当前 0.5.2），不跟随本文件，
+#     其权威值在 scripts/release/platforms.json 的 platforms.android.version，
+#     并同步到 apps/mobile-android/app/build.gradle.kts 的 versionName/versionCode。
+#   - iOS 壳目前仅源码脚手架（无 Xcode 工程、从未构建），见 platforms.json 的 ios。
+#
+# 改版本请用：bash scripts/release/set-version.sh <x.y.z> --platform desktop
+0.6.0

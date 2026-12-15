@@ -40,6 +40,12 @@ pub(crate) const SCHEMA: &str = r#"
                 totp_enabled INTEGER NOT NULL DEFAULT 0,
                 avatar       TEXT NOT NULL DEFAULT '',
                 signature    TEXT NOT NULL DEFAULT '',
+                -- 移动端真实化（2026-12）：性别/地区为展示字段，默认空串；
+                -- phone 为本人敏感字段，只在 /api/me 与本人 profile 返回，
+                -- 好友列表与公开 profile 一律不投影。老库由 migrate v17 补列。
+                gender       TEXT NOT NULL DEFAULT '',
+                region       TEXT NOT NULL DEFAULT '',
+                phone        TEXT NOT NULL DEFAULT '',
                 created_at   INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS sessions (
@@ -148,6 +154,19 @@ pub(crate) const SCHEMA: &str = r#"
                 requested_at INTEGER NOT NULL,
                 PRIMARY KEY (group_id, user_id)
             );
+
+            -- P0 群聊端到端：@提及服务端台账（消息发送成功后落库，增量拉取返回）。
+            -- 一行 = 一条消息对一个被提及者；主键去重，重复提交幂等。
+            CREATE TABLE IF NOT EXISTS group_mentions (
+                group_id          TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+                message_id        TEXT NOT NULL,
+                sender_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                mentioned_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at        INTEGER NOT NULL,
+                PRIMARY KEY (group_id, message_id, mentioned_user_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_gm_mention_user
+                ON group_mentions(mentioned_user_id, created_at);
 
             -- P3 支柱 C：社区/频道/话题（schema 形状借用 TangSengDaoDaoServer
             -- 的群/成员表：角色 0 成员 1 群主 2 管理员；tenant_id 预留列）
@@ -274,6 +293,24 @@ pub(crate) const SCHEMA: &str = r#"
                 created_at    INTEGER NOT NULL,
                 expire_at     INTEGER NOT NULL
             );
+
+            -- P2 资金与通话：1v1 通话信令会话（服务端权威状态机，持久化）。
+            -- 状态：ringing → accepted → ended；ringing → declined/canceled/missed。
+            -- 媒体面（SFU/DTLS-SRTP）不在本表范围，见报告 BLOCKED。
+            CREATE TABLE IF NOT EXISTS call_session (
+                id         TEXT PRIMARY KEY,
+                conv_id    TEXT NOT NULL DEFAULT '',
+                caller_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                callee_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind       TEXT NOT NULL DEFAULT 'audio' CHECK (kind IN ('audio','video')),
+                state      TEXT NOT NULL DEFAULT 'ringing',
+                created_at INTEGER NOT NULL,
+                ended_at   INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_call_session_callee
+                ON call_session(callee_id, state);
+            CREATE INDEX IF NOT EXISTS idx_call_session_conv
+                ON call_session(conv_id);
 
             -- WP-07 moments. `seq` is the paging cursor (monotonic, so equal
             -- timestamps cannot create duplicates or gaps); `id` is the public id.

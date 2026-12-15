@@ -94,6 +94,12 @@ pub struct CommerceConfig {
     pub redpacket_ttl_ms: i64,
     pub redemption_token_ttl_ms: i64,
     pub callback_skew_ms: i64,
+    /// 允许使用的红包封面 id 白名单。
+    ///
+    /// 服务端**只存封面 id**，不接受任意用户上传图片 URL 直接跨端展示：
+    /// 封面素材的托管、审核与归属是独立的媒体/运营能力（见报告 BLOCKED）。
+    /// 空列表表示不允许任何自定义封面（仅默认无封面）。
+    pub redpacket_cover_whitelist: Vec<String>,
 }
 
 impl CommerceConfig {
@@ -117,7 +123,17 @@ impl CommerceConfig {
             redpacket_ttl_ms: 24 * 60 * 60 * 1000,
             redemption_token_ttl_ms: 5 * 60 * 1000,
             callback_skew_ms: 5 * 60 * 1000,
+            // 沙箱默认只放行内置默认封面 id；真实封面素材上线前不得放开任意 URL。
+            redpacket_cover_whitelist: vec!["default".to_string()],
         }
+    }
+
+    /// 封面 id 是否在服务端白名单内（精确匹配，不做前缀/子串放宽）。
+    #[must_use]
+    pub fn redpacket_cover_allowed(&self, cover_id: &str) -> bool {
+        self.redpacket_cover_whitelist
+            .iter()
+            .any(|id| id == cover_id)
     }
 
     /// 真实通道配置。本 crate 不内置网络实现，构造后 vendor 端口由组合根注入。

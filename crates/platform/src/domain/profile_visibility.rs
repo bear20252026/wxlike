@@ -18,10 +18,23 @@
 //! | `name`     | 否                         | 是       | 是   | 是   |
 //! | `avatar`   | 否                         | 是       | 是   | 是   |
 //! | `signature`| 否                         | 否       | 否   | 是   |
+//! | `gender`   | 否                         | 否       | 是   | 是   |
+//! | `region`   | 否                         | 否       | 是   | 是   |
+//! | `phone`    | 否                         | 否       | 否   | 是   |
 //!
 //! 已登录但与目标无任何关系的用户（`OtherAuthenticated`）沿用最小公开集
-//! （`user_id/name/avatar`），与同群/好友一致——这是聊天头像、好友申请等
+//! （`user_id/name/avatar`），与同群一致——这是聊天头像、好友申请等
 //! 既有流程依赖的基线；`signature` 沿用"仅本人可见"的既有契约。
+//!
+//! 移动端真实化（2026-12）新增 `gender/region/phone`：
+//! * `gender/region` 是展示字段，**好友**可见（通讯录渲染需要），同群/陌生人
+//!   仍只给最小公开集；
+//! * `phone` 是敏感字段，**仅本人**可见；好友列表（`GET /api/friends`）与
+//!   本公开 profile 都不投影手机号，手机号查找走独立的鉴权 + 限流解析入口。
+//!
+//! 注意：好友列表的批量富化（`domain::friends::friends`）是"已建立好友关系"
+//! 作用域内的通讯录投影，会一次性带出 nickname/avatar/signature/gender/region；
+//! 它与本单用户 profile 端点的严格矩阵是两个入口，差异在 `friends.rs` 注释说明。
 //!
 //! 匿名（无有效会话）在 `Platform::profile_view` 查库之前即被统一拒绝
 //! （401 `unauthorized`），existing/nonexistent 响应逐字一致、不泄露存在性，
@@ -56,26 +69,49 @@ pub struct ProfileFields {
     pub name: bool,
     pub avatar: bool,
     pub signature: bool,
+    pub gender: bool,
+    pub region: bool,
+    pub phone: bool,
 }
 
 impl ProfileFields {
-    /// 本人：全部字段（含 signature）。
+    /// 本人：全部字段（含 signature/gender/region/phone）。
     const fn all() -> Self {
         Self {
             user_id: true,
             name: true,
             avatar: true,
             signature: true,
+            gender: true,
+            region: true,
+            phone: true,
         }
     }
 
-    /// 最小公开集：`user_id/name/avatar`，不含 signature。
+    /// 最小公开集：`user_id/name/avatar`，不含 signature 与扩展字段。
     const fn basic() -> Self {
         Self {
             user_id: true,
             name: true,
             avatar: true,
             signature: false,
+            gender: false,
+            region: false,
+            phone: false,
+        }
+    }
+
+    /// 好友：在最小公开集上开放 gender/region（通讯录展示字段），
+    /// 但 signature 沿用"仅本人"契约，phone 绝不外发。
+    const fn friend() -> Self {
+        Self {
+            user_id: true,
+            name: true,
+            avatar: true,
+            signature: false,
+            gender: true,
+            region: true,
+            phone: false,
         }
     }
 }
@@ -86,10 +122,11 @@ impl ProfileFields {
 /// 编译器/测试会锁定遗漏。匿名访问在 `Platform::profile_view` 入口即被
 /// 统一拒绝，不进入字段投影。
 pub fn fields_for(role: ProfileRole) -> ProfileFields {
-    // 按 `ProfileRole` 判别值索引的字段表：Self_=0 全字段，其余角色最小公开集。
+    // 按 `ProfileRole` 判别值索引的字段表：
+    // Self_=0 全字段；Friend=1 好友集；SameGroup=2 / Other=3 最小公开集。
     const TABLE: [ProfileFields; 4] = [
         ProfileFields::all(),
-        ProfileFields::basic(),
+        ProfileFields::friend(),
         ProfileFields::basic(),
         ProfileFields::basic(),
     ];
@@ -143,6 +180,15 @@ pub struct ProfileView {
     /// 仅本人可见；其余角色省略该字段（`skip_serializing_if`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// 好友/本人可见；其余角色省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gender: Option<String>,
+    /// 好友/本人可见；其余角色省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// 仅本人可见；任何非本人角色都省略（手机号不进公开 profile）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
 }
 
 /// 字段级投影开关：`show` 为真返回 `value`，否则返回 `T::default()`（字符串即空串）。
@@ -162,12 +208,18 @@ impl ProfileView {
             name,
             avatar,
             signature,
+            gender,
+            region,
+            phone,
         } = profile;
         Self {
             user_id: gated_field(fields.user_id, user_id),
             name: gated_field(fields.name, name),
             avatar: gated_field(fields.avatar, avatar),
             signature: fields.signature.then_some(signature),
+            gender: fields.gender.then_some(gender),
+            region: fields.region.then_some(region),
+            phone: fields.phone.then_some(phone),
         }
     }
 }
@@ -206,12 +258,8 @@ mod tests {
 
     #[test]
     fn field_matrix_matches_the_rule_table() {
-        // 同群 / 好友 / 其他登录用户：最小公开集，signature 不外露。
-        for role in [
-            ProfileRole::SameGroup,
-            ProfileRole::Friend,
-            ProfileRole::OtherAuthenticated,
-        ] {
+        // 同群 / 其他登录用户：最小公开集，signature/gender/region/phone 都不外露。
+        for role in [ProfileRole::SameGroup, ProfileRole::OtherAuthenticated] {
             assert_eq!(
                 fields_for(role),
                 ProfileFields {
@@ -219,11 +267,27 @@ mod tests {
                     name: true,
                     avatar: true,
                     signature: false,
+                    gender: false,
+                    region: false,
+                    phone: false,
                 },
                 "{role:?} 应只给最小公开集"
             );
         }
-        // 自己：全部字段。
+        // 好友：在最小公开集上开放 gender/region，但 signature/phone 仍不外露。
+        assert_eq!(
+            fields_for(ProfileRole::Friend),
+            ProfileFields {
+                user_id: true,
+                name: true,
+                avatar: true,
+                signature: false,
+                gender: true,
+                region: true,
+                phone: false,
+            }
+        );
+        // 自己：全部字段（含 phone）。
         assert_eq!(
             fields_for(ProfileRole::Self_),
             ProfileFields {
@@ -231,6 +295,9 @@ mod tests {
                 name: true,
                 avatar: true,
                 signature: true,
+                gender: true,
+                region: true,
+                phone: true,
             }
         );
     }
@@ -282,18 +349,38 @@ mod tests {
                 name: "Ada".into(),
                 avatar: "a.png".into(),
                 signature: "hi".into(),
+                gender: "女".into(),
+                region: "湖北".into(),
+                phone: "13800000000".into(),
             }
         }
         let self_view = ProfileView::from_profile(sample_profile(), fields_for(ProfileRole::Self_));
         assert_eq!(self_view.signature.as_deref(), Some("hi"));
+        assert_eq!(self_view.gender.as_deref(), Some("女"));
+        assert_eq!(self_view.region.as_deref(), Some("湖北"));
+        assert_eq!(
+            self_view.phone.as_deref(),
+            Some("13800000000"),
+            "本人可见手机号"
+        );
 
-        for role in [
-            ProfileRole::Friend,
-            ProfileRole::SameGroup,
-            ProfileRole::OtherAuthenticated,
-        ] {
+        // 好友：可见 gender/region，不可见 signature/phone。
+        let friend_view =
+            ProfileView::from_profile(sample_profile(), fields_for(ProfileRole::Friend));
+        assert_eq!(friend_view.signature, None);
+        assert_eq!(friend_view.gender.as_deref(), Some("女"));
+        assert_eq!(friend_view.region.as_deref(), Some("湖北"));
+        assert_eq!(friend_view.phone, None, "手机号绝不向好友投影");
+        assert_eq!(friend_view.name, "Ada");
+        assert_eq!(friend_view.avatar, "a.png");
+
+        // 同群/陌生人：扩展字段全部省略。
+        for role in [ProfileRole::SameGroup, ProfileRole::OtherAuthenticated] {
             let view = ProfileView::from_profile(sample_profile(), fields_for(role));
             assert_eq!(view.signature, None, "{role:?} 不应看到 signature");
+            assert_eq!(view.gender, None, "{role:?} 不应看到 gender");
+            assert_eq!(view.region, None, "{role:?} 不应看到 region");
+            assert_eq!(view.phone, None, "{role:?} 不应看到 phone");
             assert_eq!(view.name, "Ada");
             assert_eq!(view.avatar, "a.png");
         }

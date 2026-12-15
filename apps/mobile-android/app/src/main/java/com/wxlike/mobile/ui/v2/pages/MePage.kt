@@ -16,14 +16,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wxlike.mobile.ui.v2.LocalWxRepository
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxDimen
 import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.WxPage
+import com.wxlike.mobile.ui.v2.navigation.WxDestination
 import com.wxlike.mobile.ui.v2.WxType
 import com.wxlike.mobile.ui.v2.components.WxBrandIcons
 import com.wxlike.mobile.ui.v2.components.WxButtons
@@ -34,7 +41,10 @@ import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxLineIcon
 import com.wxlike.mobile.ui.v2.components.WxScreen
 import com.wxlike.mobile.ui.v2.components.WxTabBar
+import com.wxlike.mobile.ui.v2.data.me.MeRepositoryAdapter
+import com.wxlike.mobile.ui.v2.domain.me.MeProfile
 import com.wxlike.mobile.ui.v2.components.WxAvatar
+import com.wxlike.mobile.ui.v2.components.LocalWxToast
 
 /**
  * 「我」（04 我，v3 1:1 还原）。
@@ -44,6 +54,7 @@ import com.wxlike.mobile.ui.v2.components.WxAvatar
  */
 @Composable
 fun MePage(nav: WxNav) {
+    val toast = LocalWxToast.current
     WxScreen(bg = WxColor.card) {
         Column(
             Modifier
@@ -60,7 +71,7 @@ fun MePage(nav: WxNav) {
             WxCell(
                 label = "服务",
                 icon = { WxLineIcon(WxIcons.Me.Service, tint = WxColor.green, size = 24.dp) },
-                onClick = { nav.push(WxPage.WALLET) },
+                onClick = { nav.push(WxDestination.Wallet) },
                 border = false,
             )
 
@@ -68,11 +79,11 @@ fun MePage(nav: WxNav) {
 
             // 分组二：收藏 / 动态 / 作品 / 小店与卡包 / 表情
             Column(Modifier.fillMaxWidth().background(WxColor.card)) {
-                MeRow("收藏", { WxBrandIcons.WxMeFavoritesCube(iconSize = 24.dp) }, nav, WxPage.FAVORITES, divider = true)
-                MeRow("动态", { WxLineIcon(WxIcons.Me.Moments, tint = WxColor.blue, size = 24.dp) }, nav, WxPage.MOMENTS_HOME, divider = true)
-                MeRow("作品", { WxLineIcon(WxIcons.Me.Works, tint = WxColor.blue, size = 24.dp) }, nav, WxPage.STICKER_WORK, divider = true)
-                MeRow("小店与卡包", { WxLineIcon(WxIcons.Me.ShopBag, tint = WxColor.red, size = 24.dp) }, nav, WxPage.SHOP_CARDS, divider = true)
-                MeRow("表情", { WxLineIcon(WxIcons.Me.Emoji, tint = WxColor.yellowEmoji, size = 24.dp) }, nav, WxPage.STICKERS, divider = false)
+                MeRow("收藏", { WxBrandIcons.WxMeFavoritesCube(iconSize = 24.dp) }, { nav.push(WxDestination.Favorites) }, divider = true)
+                MeRow("动态", { WxLineIcon(WxIcons.Me.Moments, tint = WxColor.blue, size = 24.dp) }, { nav.push(WxDestination.MeMoments) }, divider = true)
+                MeRow("作品", { WxLineIcon(WxIcons.Me.Works, tint = WxColor.blue, size = 24.dp) }, { nav.push(WxDestination.StickerWork) }, divider = true)
+                MeRow("小店与卡包", { WxLineIcon(WxIcons.Me.ShopBag, tint = WxColor.red, size = 24.dp) }, { nav.push(WxDestination.ShopCards) }, divider = true)
+                MeRow("表情", { WxLineIcon(WxIcons.Me.Emoji, tint = WxColor.yellowEmoji, size = 24.dp) }, { nav.push(WxDestination.MeStickers) }, divider = false)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -81,7 +92,7 @@ fun MePage(nav: WxNav) {
             WxCell(
                 label = "设置",
                 icon = { WxLineIcon(WxIcons.Me.Settings, tint = WxColor.blueGray, size = 24.dp) },
-                onClick = { nav.push(WxPage.SETTINGS) },
+                onClick = { nav.push(WxDestination.MeSettings) },
                 border = false,
             )
 
@@ -98,6 +109,20 @@ fun MePage(nav: WxNav) {
  */
 @Composable
 private fun MeHeader(nav: WxNav) {
+    val repo = LocalWxRepository.current
+    val toast = LocalWxToast.current
+    // 「我」页走 me domain 接口（A-2）：UI 不直接碰 FFI；adapter 由 CoreRepository 派生。
+    val meRepo = remember(repo) { repo?.let { MeRepositoryAdapter(it) } }
+    var me by remember { mutableStateOf<MeProfile?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(meRepo) {
+        val r = meRepo ?: return@LaunchedEffect
+        runCatching { r.me() }
+            .onSuccess { me = it }
+            .onFailure { error = it.message ?: it.toString() }
+    }
+
     Box(
         Modifier
             .fillMaxWidth()
@@ -109,16 +134,26 @@ private fun MeHeader(nav: WxNav) {
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .padding(start = 22.dp, end = WxDimen.pagePad)
-                // v4 16 个人资料真实入口：我 → 头像/昵称区域 → PROFILE_EDIT（视觉不变）
-                .clickable { nav.push(WxPage.PROFILE_EDIT) },
+                .clickable { nav.push(WxDestination.MeProfileEdit) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             WxAvatar(size = WxDimen.avatarLg, radius = WxDimen.cardRadius)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("用户昵称", style = WxType.bigTitle)
                 Text(
-                    "ID：wxlike_00000000",
+                    me?.name?.takeIf { it.isNotBlank() }
+                        ?: if (meRepo == null) "核心未就绪" else if (error != null) "资料加载失败" else "加载中…",
+                    style = WxType.bigTitle,
+                )
+                // me 是 by remember 委托属性，无法 smart cast；拷到局部 val 后再判空取 userId。
+                val meProfile = me
+                Text(
+                    when {
+                        meProfile != null -> "ID：${meProfile.userId}"
+                        error != null -> "资料加载失败：$error"
+                        meRepo == null -> "核心未就绪"
+                        else -> "ID：—"
+                    },
                     style = WxType.idText,
                     modifier = Modifier.padding(top = 6.dp),
                 )
@@ -126,17 +161,15 @@ private fun MeHeader(nav: WxNav) {
                     Modifier.padding(top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 「＋ 状态」胶囊：高 21dp、圆角 10.5dp、1px #DCDCDC 描边、13sp（宽度随内容，实测约 64dp）
                     WxButtons.WxPillButton(
                         text = "＋ 状态",
-                        onClick = { nav.push(WxPage.STATUS) },
+                        onClick = { nav.push(WxDestination.Status) },
                         fontSize = 13.sp,
                     )
                     Spacer(Modifier.width(10.dp))
-                    // 圆形状态按钮：约 22dp；圆钮内 C 弧 IC-04-10（StatusArc），leadingIcon tint 跟随 textColor
                     WxButtons.WxPillButton(
                         text = "",
-                        onClick = { nav.push(WxPage.STATUS) },
+                        onClick = { nav.push(WxDestination.Status) },
                         round = true,
                         height = 22.dp,
                         textColor = WxColor.ink2,
@@ -152,14 +185,13 @@ private fun MeHeader(nav: WxNav) {
                 size = WxDimen.chevron,
             )
         }
-        // 右上二维码：16dp 图标，36dp 热区，与昵称行上沿对齐，图标右缘距屏约 16dp
         Box(Modifier.align(Alignment.TopEnd).padding(top = 46.dp, end = 6.dp)) {
             WxIconBtn(
                 WxIcons.Me.QrCode,
                 "我的二维码",
                 tint = WxColor.section,
                 size = WxDimen.iconSm,
-            ) { nav.push(WxPage.MYCODE) }
+            ) { toast("未实现：个人名片二维码") }
         }
     }
 }
@@ -169,14 +201,13 @@ private fun MeHeader(nav: WxNav) {
 private fun MeRow(
     label: String,
     icon: @Composable () -> Unit,
-    nav: WxNav,
-    page: WxPage,
+    onClick: () -> Unit,
     divider: Boolean,
 ) {
     WxCell(
         label = label,
         icon = icon,
-        onClick = { nav.push(page) },
+        onClick = onClick,
         border = false,
     )
     if (divider) {

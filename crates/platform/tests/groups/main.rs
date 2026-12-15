@@ -134,8 +134,12 @@ async fn seed_users(state: &PlatformState, prefix: &str, count: usize) -> Vec<St
     ids
 }
 
+mod admins;
 mod cache_idempotency_paging;
 mod create_membership;
 mod leave_remark;
+mod mentions;
+mod qr_joinability;
 mod query_auth;
+mod rename;
 mod roles_permissions;

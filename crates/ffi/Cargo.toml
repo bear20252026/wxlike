@@ -18,6 +18,8 @@ wxlike-core = { path = "../core" }
 wxlike-types = { path = "../types" }
 wxlike-client-core = { path = "../client-core" }
 wxlike-client-native = { path = "../client-native" }
+# 客户端直连混元翻译（local_direct）：FFI 薄封装复用 wxlike-translation 唯一实现
+wxlike-translation = { path = "../translation" }
 tokio = { workspace = true }
 # FFI 层 MemSecrets 实现 client-core 的 Secrets trait（async_trait 过程宏）
 async-trait = { workspace = true }

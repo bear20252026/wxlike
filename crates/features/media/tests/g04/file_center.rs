@@ -229,6 +229,8 @@ fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
                 size: 4,
                 mime: "text/plain".into(),
                 digest: ids::sha256_hex(b"race"),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();

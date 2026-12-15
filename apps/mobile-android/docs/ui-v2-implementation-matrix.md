@@ -11,10 +11,10 @@
 | # | 页面 | 实现位置 | 数据来源 | 后台能力 / 契约 | 状态 | 用户可见的状态提示 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 聊天列表 CHATS | `pages/ChatsPage.kt:72` | `CoreRepository.conversations()`；核心未就绪时用 `wxChats` | `conv.list`（COMPOSITE）→ `ConversationList(ConversationRow)` | **已接入** | 真接时提示「已接入本地核心 conv.list · 服务端未返回消息预览与时间戳」；降级时「演示数据 · 未连接本地核心」 |
-| 2 | 聊天详情 CHAT | `pages/PagesA.kt:116` | `history()/sendText()/markRead()/session()`；降级只读 `wxMessages` | `conv.history`、`msg.send`、`conv.ack`、`me.info` | **已接入**（文本） | 发送成功只提示「已加入发送队列」（outbox 语义）；失败显示 `SendOutcome.error` 并可重试；图片气泡标「media_id 未渲染（DE-2）」 |
-| 3 | 通讯录 CONTACTS | `pages/PagesA.kt:720` | `wxContactIndex` | `friend.list` 仅 CoreHandle 通用通道可达，`CoreRepository` 未封装（CE-1） | 演示数据 | 「演示数据 · friend.list 未在数据层封装（CE-1）」 |
-| 4 | 好友资料 PROFILE | `pages/PagesA.kt:875` | `wxPerson()` | `profile` 读取端点未进 cmd catalog（EE/SE/DE） | 演示数据 | banner 标注缺口；「发消息」仍可进真实 CHAT |
-| 5 | 新的朋友 NEWFRIENDS | `pages/PagesA.kt:1018` | `wxFriendRequests` | `friend.requests.*` 未封装（CE-1） | 演示数据 | 「接受」只改本地态 + toast「演示模式，未接入后端」 |
+| 2 | 聊天详情 CHAT | `ui/v2/pages/chat/ChatPageScreen.kt:116` | `history()/sendText()/markRead()/session()`；降级只读 `wxMessages` | `conv.history`、`msg.send`、`conv.ack`、`me.info` | **已接入**（文本） | 发送成功只提示「已加入发送队列」（outbox 语义）；失败显示 `SendOutcome.error` 并可重试；图片气泡标「media_id 未渲染（DE-2）」 |
+| 3 | 通讯录 CONTACTS | `ui/v2/pages/chat/ChatPageScreen.kt:720` | `wxContactIndex` | `friend.list` 仅 CoreHandle 通用通道可达，`CoreRepository` 未封装（CE-1） | 演示数据 | 「演示数据 · friend.list 未在数据层封装（CE-1）」 |
+| 4 | 好友资料 PROFILE | `ui/v2/pages/chat/ChatPageScreen.kt:875` | `wxPerson()` | `profile` 读取端点未进 cmd catalog（EE/SE/DE） | 演示数据 | banner 标注缺口；「发消息」仍可进真实 CHAT |
+| 5 | 新的朋友 NEWFRIENDS | `ui/v2/pages/chat/ChatPageScreen.kt:1018` | `wxFriendRequests` | `friend.requests.*` 未封装（CE-1） | 演示数据 | 「接受」只改本地态 + toast「演示模式，未接入后端」 |
 | 6 | 订阅号 OFFICIAL | `pages/PagesB.kt:911` | `wxArticles` | `article.*` 未进 cmd catalog/FFI（EE-2） | 演示数据 | 「演示数据 · article.* 未进 FFI 导出（EE-2）」 |
 | 7 | 发现 DISCOVER | `pages/PagesB.kt:110` | 无（纯导航枢纽） | 无后端契约需求（MISSING/DEMO-ONLY） | 演示数据 | 「演示数据 · 导航枢纽页，无后端契约需求」 |
 | 8 | 动态 MOMENTS | `pages/PagesB.kt:232` | `wxMoments` | `moment.*`（EE-2） | 演示数据 | 点赞为本地状态；发布 toast「演示模式，未接入后端」 |
@@ -25,13 +25,13 @@
 | 13 | 文章 READING | `pages/PagesC.kt:695` | `wxArticles` | `article.*`（EE-2） | 演示数据 | 点赞为本地状态；留言 toast |
 | 14 | 位置共享 LOCATION | `pages/PagesC.kt:844` | `wxPeople` | `discovery.location.*` 服务端未挂载（SE-1） | 演示数据 | 「发起位置共享」禁用；「演示数据 · 未挂载（SE-1）」 |
 | 15 | 我 ME | `pages/MePage.kt:60` | `session()` 真实登录态 + `wxMe` 展示 | `me.info` / `session`（已封装） | **部分接入** | 真接时「已接入本地核心 · 已登录 &lt;userId&gt;」；降级「演示数据 · 未连接本地核心」 |
-| 16 | 我的状态 STATUS | `pages/PagesD.kt:846` | 本地状态表 | `status.*`（EE-2/CE-5） | 演示数据 | 选择仅本地生效，不提示「已发布」 |
-| 17 | 我的二维码 MYCODE | `pages/PagesD.kt:984` | `WxMe.name` 哈希 + Canvas | 名片码（EE-5/SE-2）；登录票不能当名片码 | 演示数据 | 「保存到相册」toast「演示模式，未接入后端」 |
-| 18 | 收藏 FAVORITES | `pages/PagesD.kt:1113` | `wxFavorites` | `favorite.*`（EE-2/CE-5） | 演示数据 | 点击 toast；空态 `WxEmpty` |
-| 19 | 卡包 CARDS | `pages/PagesD.kt:1219` | `wxCards` | 卡证读取（EE-2/SE-4） | 演示数据 | 无领取/核销成功文案 |
-| 20 | 表情 STICKERS | `pages/PagesD.kt:1327` | `wxStickers` | `sticker.*`（EE-2） | 演示数据 | 「添加表情」toast「演示模式，未接入后端」 |
-| 21 | 设置 SETTINGS | `pages/PagesD.kt:1408` | `wxSettings` + 真实 `logout()` | 仅 `logout` 已封装；通知/隐私开关无契约（CE-4） | **部分接入** | 开关仅本地；退出登录真调 `repo.logout()` 后回 LOGIN |
-| 22 | 登录 LOGIN | `pages/PagesD.kt:115` | `loginSmsChallenge/Verify/Resend`、`qrCreate/Poll/Exchange`、`login` | `identity.login.*` + `qr.login.*`（REAL） | **已接入** | 挑战失败直出 `CoreFailure.message`，不伪造「验证码已发送」；扫码按 `FfiQrPoll.state` 显示待扫描/已确认/已过期 |
+| 16 | 我的状态 STATUS | `pages/原D合集.kt:846` | 本地状态表 | `status.*`（EE-2/CE-5） | 演示数据 | 选择仅本地生效，不提示「已发布」 |
+| 17 | 我的二维码 MYCODE | `pages/原D合集.kt:984` | `WxMe.name` 哈希 + Canvas | 名片码（EE-5/SE-2）；登录票不能当名片码 | 演示数据 | 「保存到相册」toast「演示模式，未接入后端」 |
+| 18 | 收藏 FAVORITES | `pages/原D合集.kt:1113` | `wxFavorites` | `favorite.*`（EE-2/CE-5） | 演示数据 | 点击 toast；空态 `WxEmpty` |
+| 19 | 卡包 CARDS | `pages/原D合集.kt:1219` | `wxCards` | 卡证读取（EE-2/SE-4） | 演示数据 | 无领取/核销成功文案 |
+| 20 | 表情 STICKERS | `pages/原D合集.kt:1327` | `wxStickers` | `sticker.*`（EE-2） | 演示数据 | 「添加表情」toast「演示模式，未接入后端」 |
+| 21 | 设置 SETTINGS | `pages/原D合集.kt:1408` | `wxSettings` + 真实 `logout()` | 仅 `logout` 已封装；通知/隐私开关无契约（CE-4） | **部分接入** | 开关仅本地；退出登录真调 `repo.logout()` 后回 LOGIN |
+| 22 | 登录 LOGIN | `pages/原D合集.kt:115` | `loginSmsChallenge/Verify/Resend`、`qrCreate/Poll/Exchange`、`login` | `identity.login.*` + `qr.login.*`（REAL） | **已接入** | 挑战失败直出 `CoreFailure.message`，不伪造「验证码已发送」；扫码按 `FfiQrPoll.state` 显示待扫描/已确认/已过期 |
 | 23 | 服务 WALLET | `pages/PagesE.kt:140` | `wxServicesGrid` + 私有演示余额 | `commerce/services`（EE-2） | 演示数据 | 「演示数据 · commerce.* 未进 FFI 导出（EE-2）」 |
 | 24 | 收付款 PAY | `pages/PagesE.kt:355` | Canvas 本地二维码 | `payment.*`（EE-2） | 演示数据 | 「演示页面，不产生真实交易」 |
 | 25 | 转账 TRANSFER | `pages/PagesE.kt:537` | 自定义键盘（只改输入串） | `transfer.*`（EE-2） | 演示数据 | 转账按钮 **disabled** + 红字「未接入支付域，转账不可用（EE-2）」 |

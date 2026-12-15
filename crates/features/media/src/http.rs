@@ -35,7 +35,8 @@ use crate::platform::{
     PlatformBroker, PlatformCapabilities, PlatformKind, PlatformRequest, PlatformResult,
 };
 use crate::uploads::{
-    CompletedUpload, MediaCapabilities, UploadProgress, UploadSession, UploadStart,
+    validate_voice_upload_meta, CompletedUpload, MediaCapabilities, UploadProgress, UploadSession,
+    UploadStart,
 };
 use crate::MediaService;
 
@@ -206,6 +207,11 @@ async fn upload_chunk(
 struct CompleteBody {
     #[serde(default)]
     digest: Option<String>,
+    /// 语音完成时随附的时长/波形（与 start 同一套校验）；权威持久化在消息层。
+    #[serde(default)]
+    duration_ms: Option<u32>,
+    #[serde(default)]
+    waveform: Option<Vec<u8>>,
 }
 
 async fn complete_upload(
@@ -214,6 +220,14 @@ async fn complete_upload(
     Path(id): Path<String>,
     body: Json<CompleteBody>,
 ) -> std::result::Result<Json<CompletedUpload>, wxlike_api::ApiError> {
+    // 先取会话用途，再按 voice 规则校验随附元数据；非 voice 会话忽略这两个字段。
+    let purpose = state
+        .service
+        .upload_status(&auth.0, &id)
+        .map_err(map_err)?
+        .purpose;
+    validate_voice_upload_meta(purpose, body.0.duration_ms, body.0.waveform.as_deref())
+        .map_err(map_err)?;
     map(state
         .service
         .upload_complete(&auth.0, &id, body.0.digest.as_deref()))

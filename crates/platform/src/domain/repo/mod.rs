@@ -47,6 +47,7 @@ crate::domain::repo_modules! {
     articles,
     audit,
     call,
+    call_signaling,
     communities,
     content_index,
     devices,

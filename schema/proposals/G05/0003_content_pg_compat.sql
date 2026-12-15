@@ -105,6 +105,10 @@ CREATE TABLE IF NOT EXISTS group_invites ( token TEXT PRIMARY KEY, group_id TEXT
 -- group_join_requests
 CREATE TABLE IF NOT EXISTS group_join_requests ( group_id TEXT NOT NULL, user_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', requested_at BIGINT NOT NULL, PRIMARY KEY (group_id, user_id) );
 
+-- group_mentions (P0 群聊端到端：@提及服务端台账；SQLite 权威 DDL 见 crates/platform/src/db/schema.rs)
+CREATE TABLE IF NOT EXISTS group_mentions ( group_id TEXT NOT NULL, message_id TEXT NOT NULL, sender_id TEXT NOT NULL, mentioned_user_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY (group_id, message_id, mentioned_user_id) );
+CREATE INDEX IF NOT EXISTS idx_gm_mention_user ON group_mentions (mentioned_user_id, created_at);
+
 -- communities
 CREATE TABLE IF NOT EXISTS communities ( id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_uid TEXT NOT NULL, member_limit BIGINT NOT NULL DEFAULT 10000, announcement TEXT NOT NULL DEFAULT '', tenant_id TEXT NOT NULL DEFAULT 'default', created_at BIGINT NOT NULL );
 

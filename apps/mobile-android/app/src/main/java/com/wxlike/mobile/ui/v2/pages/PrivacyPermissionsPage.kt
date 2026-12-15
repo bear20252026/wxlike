@@ -1,79 +1,23 @@
 package com.wxlike.mobile.ui.v2.pages
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
-import com.wxlike.mobile.ui.v2.components.LocalWxToast
-import com.wxlike.mobile.ui.v2.components.WxNavBar
-import com.wxlike.mobile.ui.v2.components.WxScreen
-import com.wxlike.mobile.ui.v2.components.WxSettingsGroup
-import com.wxlike.mobile.ui.v2.components.WxSettingsRow
 
 /**
- * v4 二级页：个人信息与权限（设计稿 14-个人信息与权限.png，400×890dp 画布）。
- * 三组纯 chevron 行：授权管理 / 个性化广告管理 / 个人信息浏览与导出；
- * 底部居中两枚蓝色协议链接（《隐私保护指引摘要》《隐私保护指引》）。
- * 点击仅 toast「演示模式」。
+ * 个人信息与权限（WxPage.PRIVACY_PERMISSIONS 路由）：BLOCKED。
+ * 隐私授权/个人信息导出/黑名单/授权管理无 FFI 方法与服务端路由。
  */
 @Composable
 fun PrivacyPermissionsPage(nav: WxNav) {
-    val toast = LocalWxToast.current
-    WxScreen(bg = WxColor.pageBg) {
-        WxNavBar("个人信息与权限", onBack = { nav.pop() })
-
-        WxSettingsGroup(gapTop = 0.dp) {
-            WxSettingsRow(
-                label = "授权管理",
-                onClick = { toast("演示模式") },
-            )
-        }
-
-        WxSettingsGroup {
-            WxSettingsRow(
-                label = "个性化广告管理",
-                onClick = { toast("演示模式") },
-            )
-        }
-
-        WxSettingsGroup {
-            WxSettingsRow(
-                label = "个人信息浏览与导出",
-                onClick = { toast("演示模式") },
-                showDivider = false,
-            )
-        }
-
-        Spacer(Modifier.weight(1f))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-        ) {
-            Text(
-                text = "《隐私保护指引摘要》",
-                fontSize = 13.sp,
-                color = WxColor.link,
-                modifier = Modifier.clickable { toast("演示模式") },
-            )
-            Text(
-                text = "《隐私保护指引》",
-                fontSize = 13.sp,
-                color = WxColor.link,
-                modifier = Modifier.clickable { toast("演示模式") },
-            )
-        }
-    }
+    WxBlockedScreen(
+        title = "个人信息与权限",
+        onBack = { nav.pop() },
+        missingLayer = "FFI 无 privacy.* 方法（授权管理/信息导出/黑名单均未导出）；服务端无隐私路由。",
+        detail = "当前版本不渲染伪造的授权列表，也不执行无通道的隐私写操作。",
+        blockedRows = listOf(
+            "授权管理" to "应用授权缺 FFI privacy.grants 与服务端路由，当前不可用",
+            "个人信息导出" to "导出缺 FFI privacy.export 与文件平面，当前不可用",
+            "黑名单" to "黑名单缺 FFI friend.block 与服务端路由，当前不可用",
+        ),
+    )
 }

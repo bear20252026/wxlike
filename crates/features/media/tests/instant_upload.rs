@@ -43,6 +43,8 @@ fn start(
                 size,
                 mime: "application/octet-stream".into(),
                 digest: ids::sha256_hex(bytes),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap()

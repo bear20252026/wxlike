@@ -86,10 +86,10 @@
       "id": "OPS-IMAGE-SCAN-GATE",
       "owner": "G16",
       "task": "#257 condition 4",
-      "status": "open",
+      "status": "closed",
       "blocks_release": false,
       "check": "image",
-      "evidence": "Trivy runs in the image job and publishes trivy-server-image.json + a job summary, but summarize_image_scan.py is called with --fail-on none: the base-image CVE baseline has never been read, and the image job is one of the 22 required contexts, so switching the gate on blind would red-line every PR touching Rust or CI.",
+      "evidence": "C-11 与 P3-S7 收口：trivy-action exit-code=1 + summarize --fail-on critical-high 已真拦（run 49221407146 首次据此拦下 3 CRITICAL）；运行基线切 trixie-slim 使 CRITICAL 归零；残余 unfixed HIGH 由 docs/security/image-vuln-exceptions.json 逐条 CVE+包+版本豁免，expired_at=2027-01-14 到期失败关闭（ci/jobs/server/image_scan_exceptions.py 过期即以 1 退出），禁止永久 allowlist；证据已随 server-image-evidence artifact 上传（if: always()）。",
       "close_when": "Read the first published report, fix or accept every CRITICAL/HIGH finding, then change --fail-on none to --fail-on critical-high in ci/jobs/server/job.yml and keep the image job green."
     },
     {

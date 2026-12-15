@@ -8,6 +8,14 @@ html[data-wx-platform="macos"] {
   --wx-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
 }
 
+/* Rail 可见性锁（P0 release blocker，Windows/macOS 共享 win.css）。
+   紧凑档（≤759/≤559）在 win.css 中保留 56/52px 图标窄栏；macOS 不得在此隐藏 Rail。
+   Rail 位于 .wx-titlebar 下方的 .wx-body 内（wx-app grid 第二行），不与左上角
+   traffic lights 重叠；标题栏左 inset 78px 仅作用于 titlebar 自身。 */
+html[data-wx-platform="macos"] .wx-rail {
+  display: flex;
+}
+
 /* ---------- 滚动条：overlay 自动隐藏、不占位；弹性滚动 ---------- */
 html[data-wx-platform="macos"] ::-webkit-scrollbar {
   width: 0;

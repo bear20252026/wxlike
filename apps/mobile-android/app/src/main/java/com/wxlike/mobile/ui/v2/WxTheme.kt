@@ -276,13 +276,26 @@ enum class WxPage(val title: String) {
     CONTACTS("通讯录"),
     PROFILE("详细资料"),
     NEWFRIENDS("新的朋友"),
-    OFFICIAL("订阅号"),
+    OFFICIAL("公众号"),
+    /* ---- 通讯录线二级页（contacts/ 独立文件，D7 一屏一文件） ---- */
+    ONLY_CHAT("仅聊天的朋友"),
+    GROUP_CHAT("群聊"),
+    CONTACTS_TAGS("通讯录标签"),
+    SERVICE_ACCOUNT("服务号"),
+    ENTERPRISE_CONTACTS("企业联系人"),
     DISCOVER("发现"),
-    MOMENTS("动态"),
-    CHANNELS("短视频"),
+    MOMENTS("朋友圈"),
+    CHANNELS("视频号"),
     MINI("小程序"),
     SEARCH("搜索"),
     SCAN("扫一扫"),
+    /* ---- 发现线改版新增路由（ui/v2/pages/discover/ 独立文件，D7 一屏一文件 / D8 强类型目的地） ---- */
+    LIVE("直播"),
+    LISTEN("听一听"),
+    LOOK("看一看"),
+    SEARCH_HUB("搜一搜"),
+    NEARBY("附近的人"),
+    GAME("游戏"),
     READING("文章"),
     LOCATION("位置共享"),
     ME("我"),
@@ -321,4 +334,13 @@ enum class WxPage(val title: String) {
     /* 聊天详情内的组件态（非独立路由，仅作注册表/分发占位；01/02/04 复用 CHAT） */
     CHAT_EMPTY_STATE("聊天空态"),
     CHAT_ATTACHMENT_SHEET("聊天附件面板"),
+    /* ---- Phase 1 单聊通话 / 媒体选择 / 发送收藏（feature/ 独立文件，D7/D8） ---- */
+    CALL_V2("单聊通话"),
+    MEDIA_PICKER("媒体选择"),
+    FAVORITES_SEND("发送收藏"),
+    /* ---- 我线改版新增路由（ui/v2/pages/profile/ 独立文件，D7 一屏一文件 / D8 强类型目的地） ---- */
+    ME_SERVICES("服务"),
+    ME_FAVORITES("收藏"),
+    ME_WORKS("作品"),
+    ME_SHOP_CARDS("小店与卡包"),
 }

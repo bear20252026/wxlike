@@ -279,6 +279,36 @@
           "note": "幂等键",
           "required": true,
           "type": "Str"
+        },
+        {
+          "name": "kind",
+          "note": "消息类型：text / image / voice（缺省按文本）",
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "media_id",
+          "note": "图片/语音媒体 id（kind=image/voice 时）",
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "duration_ms",
+          "note": "语音时长（毫秒，可选）",
+          "required": false,
+          "type": "NonNegativeInt"
+        },
+        {
+          "name": "waveform",
+          "note": "语音波形摘要（可选）",
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "quote_of",
+          "note": "引用消息 msg_id（优先于 reply_to；服务端校验归属且未撤回）",
+          "required": false,
+          "type": "Str"
         }
       ],
       "summary": "发一条文本消息（必须带 idempotency_key，重试不会重复发）"
@@ -428,7 +458,19 @@
         {
           "name": "to_user_id",
           "note": "要添加的那个人 user_id",
-          "required": true,
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "to_handle",
+          "note": "目标用户 handle（与 to_user_id/to_phone 三选一）",
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "to_phone",
+          "note": "目标用户手机号（与 to_user_id/to_handle 三选一）",
+          "required": false,
           "type": "Str"
         },
         {
@@ -764,6 +806,18 @@
           "note": "内容 SHA-256（hex）：填了才有秒传快路径，服务端会核对",
           "required": false,
           "type": "Str"
+        },
+        {
+          "name": "duration_ms",
+          "note": "语音/视频时长（毫秒，可选）：purpose=voice/video 时随 UploadStart 一并提交",
+          "required": false,
+          "type": "NonNegativeInt"
+        },
+        {
+          "name": "waveform",
+          "note": "语音波形采样（服务端只存摘要，用于气泡占位宽度；可选）",
+          "required": false,
+          "type": "Str"
         }
       ],
       "summary": "开一个上传会话（声明 digest 命中已有对象时秒传完成）"
@@ -818,6 +872,18 @@
         {
           "name": "digest",
           "note": "期望的内容 SHA-256（hex，可选，服务端核对）",
+          "required": false,
+          "type": "Str"
+        },
+        {
+          "name": "duration_ms",
+          "note": "语音/视频时长（毫秒，可选）：与 start 一致时随完成请求复核",
+          "required": false,
+          "type": "NonNegativeInt"
+        },
+        {
+          "name": "waveform",
+          "note": "语音波形采样（可选）：与 start 一致时随完成请求复核",
           "required": false,
           "type": "Str"
         }

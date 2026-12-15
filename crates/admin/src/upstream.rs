@@ -363,23 +363,111 @@ mod tests {
         assert!(err.to_string().contains("不支持的方法"), "{err}");
     }
 
+    /// 从 mock 连接里读完整请求：先读到请求头结束（`\r\n\r\n`），再按
+    /// `Content-Length` 补齐 body。对端半关 / 读超时则返回已读到的字节，
+    /// 不让 mock 任务因为探活连接（连上即断、不发字节）而 panic。
+    async fn read_mock_request(sock: &mut tokio::net::TcpStream) -> Vec<u8> {
+        use tokio::io::AsyncReadExt as _;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        while header_end.is_none() {
+            match tokio::time::timeout_at(deadline, sock.read(&mut chunk)).await {
+                Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+                Ok(Ok(n)) => {
+                    raw.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                    }
+                }
+            }
+        }
+        if let Some(end) = header_end {
+            let headers = String::from_utf8_lossy(&raw[..end]);
+            let content_length = headers.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            });
+            if let Some(len) = content_length {
+                let mut need = len.saturating_sub(raw.len().saturating_sub(end));
+                while need > 0 {
+                    match tokio::time::timeout_at(deadline, sock.read(&mut chunk)).await {
+                        Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+                        Ok(Ok(n)) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            need = need.saturating_sub(n);
+                        }
+                    }
+                }
+            }
+        }
+        raw
+    }
+
     #[tokio::test]
     async fn idempotency_key_is_forwarded() {
         use std::sync::{Arc as StdArc, Mutex as StdMutex};
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::io::AsyncWriteExt as _;
 
-        let seen = StdArc::new(StdMutex::new(String::new()));
+        // 收集所有连接收到的请求字节。探活连接不发字节，不会污染这份记录；
+        // 主请求的头/体都会被追加进来，断言仍验证“上游真的收到了键”。
+        let seen = StdArc::new(StdMutex::new(Vec::<u8>::new()));
         let seen_for_server = seen.clone();
+        // 端口：bind 到 0 由内核分配，再用 local_addr() 取真实端口，不写死常量。
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+
+        // mock 服务端：accept 放在循环里，每个连接都读一遍并回同样的 200。
+        // 探活连接（连上即断）也会被 accept 并在独立任务里处理，不会吃掉主请求
+        // 那一次 accept——旧写法只 accept() 一次，任何探活/多余连接都会让真请求
+        // 拿不到响应。
         tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
-            *seen_for_server.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
-            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"reference\":\"r1\"}";
-            sock.write_all(resp.as_bytes()).await.unwrap();
+            loop {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(_) => return,
+                };
+                let seen = seen_for_server.clone();
+                tokio::spawn(async move {
+                    let raw = read_mock_request(&mut sock).await;
+                    if !raw.is_empty() {
+                        seen.lock().unwrap().extend_from_slice(&raw);
+                    }
+                    let body = r#"{"reference":"r1"}"#;
+                    // Content-Length 必须按真实 body 长度生成；旧写法写死 20，
+                    // 而 body 只有 18 字节，响应帧本身就是错的。
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.flush().await;
+                });
+            }
         });
+
+        // 发请求前先探活：带 5s deadline 重试，连上即断开。等 mock 的 accept
+        // 循环真正就绪后再发主请求，消除“客户端先连、服务端还没开始 accept”的竞态。
+        let probe_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match tokio::net::TcpStream::connect(addr).await {
+                Ok(mut probe) => {
+                    let _ = probe.shutdown().await;
+                    break;
+                }
+                Err(_) if tokio::time::Instant::now() < probe_deadline => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("mock 服务端在 5s 内未就绪: {e}"),
+            }
+        }
 
         let u = Upstream::new(format!("http://{addr}"), "tok");
         u.call_with_idempotency(
@@ -391,7 +479,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let raw = seen.lock().unwrap().clone();
+
+        // 断言不削弱：所有被收集到的请求字节拼接后必须包含同一个幂等键。
+        let seen_bytes = seen.lock().unwrap();
+        let raw = String::from_utf8_lossy(&seen_bytes).to_string();
         assert!(
             raw.to_lowercase().contains("idempotency-key: refund:rf_1"),
             "上游必须收到同一幂等键: {raw}"
@@ -444,7 +535,13 @@ mod tests {
                 let _ =
                     tokio::time::timeout(std::time::Duration::from_secs(2), sock.read(&mut buf))
                         .await;
-                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+                // body 为空，Content-Length 必须按真实长度（0）生成，不能写死 2。
+                let body = "";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
                 let _ = sock.write_all(resp.as_bytes()).await;
                 let _ = sock.flush().await;
             }

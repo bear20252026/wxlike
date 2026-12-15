@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Rail compact layout harness (shared win.css)</title>
+<!-- 仅用于在 Linux Chromium 下对共享 win.css 做紧凑宽度布局测量；不是 Tauri 运行产物。
+     复跑：chromium --headless --no-sandbox --disable-gpu --window-size=440,620 \
+       --dump-dom "file://$PWD/rail-layout-harness.html?pane=content" -->
+<link rel="stylesheet" href="../../apps/desktop-web/src/win/win.css" />
+<style>
+  /* harness 仅补一个可见的测量输出块，不覆盖任何 .wx-* 布局规则 */
+  #out { position: fixed; left: 8px; bottom: 8px; z-index: 999; max-width: 90vw;
+         background: #000c; color: #7fff9a; font: 11px/1.5 monospace; padding: 8px; white-space: pre-wrap; }
+  .harness-wide-child { width: 600px; height: 40px; background: #eef; border: 1px dashed #88a; }
+  body.shot #out { display: none; }
+</style>
+</head>
+<body>
+<div class="wx-app" data-frameless="true">
+  <div class="wx-titlebar"><div class="wx-titlebar__drag"></div></div>
+  <div class="wx-body" data-pane="content">
+    <nav class="wx-rail" aria-label="主导航">
+      <div class="wx-rail__avatar"><span style="display:block;width:36px;height:36px;border-radius:4px;background:#c9c9cf"></span></div>
+      <button type="button" class="wx-rail__item" aria-label="聊天"><span style="width:20px;height:20px;background:#9aa;border-radius:4px;display:block"></span></button>
+      <button type="button" class="wx-rail__item" aria-label="通讯录"><span style="width:20px;height:20px;background:#9aa;border-radius:4px;display:block"></span></button>
+      <button type="button" class="wx-rail__item" aria-label="收藏"><span style="width:20px;height:20px;background:#31c27c;border-radius:4px;display:block"></span></button>
+      <button type="button" class="wx-rail__item" aria-label="发现"><span style="width:20px;height:20px;background:#9aa;border-radius:4px;display:block"></span></button>
+      <div class="wx-rail__spacer"></div>
+      <button type="button" class="wx-rail__item" aria-label="手机"><span style="width:20px;height:20px;background:#9aa;border-radius:4px;display:block"></span></button>
+      <button type="button" class="wx-rail__item" aria-label="更多"><span style="width:20px;height:20px;background:#9aa;border-radius:4px;display:block"></span></button>
+    </nav>
+    <section class="wx-list" aria-label="列表">
+      <div class="wx-list__head"><span style="font-size:13px">列表列</span></div>
+      <div class="wx-list__body">
+        <div class="wx-row" style="padding:10px"><span>会话行 1</span></div>
+        <div class="wx-row" style="padding:10px"><span>会话行 2</span></div>
+      </div>
+    </section>
+    <main class="wx-content">
+      <div style="padding:12px">
+        <div style="font-size:15px;font-weight:600">全部收藏（harness 内容区）</div>
+        <div class="harness-wide-child">宽子元素 600px（用于验证 min-width:0 不产生横向滚动）</div>
+      </div>
+    </main>
+  </div>
+</div>
+<pre id="out">measuring…</pre>
+<script>
+  (function () {
+    var params = new URLSearchParams(location.search);
+    var pane = params.get("pane") === "list" ? "list" : "content";
+    if (params.get("shot") === "1") document.body.classList.add("shot");
+    document.querySelector(".wx-body").setAttribute("data-pane", pane);
+    var rail = document.querySelector(".wx-rail");
+    var cs = getComputedStyle(rail);
+    var de = document.documentElement;
+    var content = document.querySelector(".wx-content");
+    var list = document.querySelector(".wx-list");
+    var out = {
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+      pane: pane,
+      rail: {
+        display: cs.display,
+        width: Math.round(rail.getBoundingClientRect().width),
+        overflowY: cs.overflowY,
+        scrollHeight: rail.scrollHeight,
+        clientHeight: rail.clientHeight,
+        internallyScrollable: rail.scrollHeight > rail.clientHeight
+      },
+      documentElement: { scrollWidth: de.scrollWidth, clientWidth: de.clientWidth, horizontalOverflow: de.scrollWidth > de.clientWidth },
+      body: { scrollWidth: document.body.scrollWidth, clientWidth: document.body.clientWidth },
+      content: { display: getComputedStyle(content).display, width: Math.round(content.getBoundingClientRect().width) },
+      list: { display: getComputedStyle(list).display, width: Math.round(list.getBoundingClientRect().width) }
+    };
+    document.getElementById("out").textContent = "RAIL_LAYOUT " + JSON.stringify(out);
+  })();
+</script>
+</body>
+</html>

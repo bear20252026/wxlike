@@ -43,8 +43,10 @@ mod articles;
 mod audit_mw;
 mod auth;
 mod call;
+mod call_signaling;
 mod communities;
 mod content_index;
+mod conversations;
 mod db;
 mod devices;
 mod domain;
@@ -104,6 +106,7 @@ pub use crate::domain::devices::{DeviceReg, DeviceRow};
 pub use crate::domain::favorites::{Favorite, FavoriteInput, MAX_FAVORITE_PAGE};
 pub use crate::domain::friends::RequestRow;
 pub use crate::domain::friends::{ChangeRow, FriendRow};
+pub use crate::domain::groups::GroupQrJoinability;
 pub use crate::domain::groups_admin::GroupInvite;
 pub use crate::domain::live::{LiveSession, LiveState};
 pub use crate::domain::media::{
@@ -308,8 +311,13 @@ pub struct Platform {
     governance: crate::domain::governance::GovernanceLinks,
     /// swappable object store behind `/api/media` (WP-05).
     media: std::sync::Mutex<Arc<dyn crate::domain::media::MediaStore>>,
-    /// P3 支柱 C 频道时间线的读扩散信箱（与主库同文件/同内存实例）。
-    message_store: Option<wxlike_message::MessageStore>,
+    /// P3 支柱 C 频道时间线的读扩散信箱。
+    ///
+    /// 必须是**同一个实例**：`MessageStore::open(None)` 每次都给一份独立的内存库，
+    /// 于是"归档/已读/未读"这类写在信箱里的状态，会在 platform 自开的那份里
+    /// 找不到投影（`POST /api/conv/{conv}/archive` 直接 404）。起栈时由
+    /// [`Platform::with_message_store`] 把 hub 用的那个实例注入进来。
+    message_store: Option<std::sync::Arc<wxlike_message::MessageStore>>,
     /// P4 风控前置层（ADR-20 第一层）：进程内滑动窗口，不落库。
     risk: wxlike_risk::RiskEngine,
     /// P4 审核能力层（ADR-20 第二层）：模式可热切换。
@@ -365,7 +373,9 @@ impl Platform {
             media: std::sync::Mutex::new(Arc::new(crate::domain::media::LocalDirStore::new(
                 temp_media_dir(),
             ))),
-            message_store: Some(wxlike_message::MessageStore::open(None)?),
+            message_store: Some(std::sync::Arc::new(wxlike_message::MessageStore::open(
+                None,
+            )?)),
             calls: CallRegistry::default(),
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
@@ -419,7 +429,9 @@ impl Platform {
             media: std::sync::Mutex::new(Arc::new(crate::domain::media::LocalDirStore::new(
                 crate::domain::media::default_media_dir(),
             ))),
-            message_store: Some(wxlike_message::MessageStore::open(path)?),
+            message_store: Some(std::sync::Arc::new(wxlike_message::MessageStore::open(
+                path,
+            )?)),
             calls: CallRegistry::default(),
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
@@ -429,6 +441,19 @@ impl Platform {
             fault_after_debit: std::sync::atomic::AtomicBool::new(false),
             fault_after_group_create: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// 注入起栈时**唯一**的信箱实例（hub / history / platform 共用一份）。
+    ///
+    /// 不注入时 platform 自开一份：文件库模式下两边指向同一文件、行为一致；
+    /// 内存模式（`MessageStore::open(None)`）下两份内存库互不可见，
+    /// 归档/已读这类写在信箱里的状态会查不到投影。起栈必须注入。
+    pub fn with_message_store(
+        mut self,
+        store: std::sync::Arc<wxlike_message::MessageStore>,
+    ) -> Self {
+        self.message_store = Some(store);
+        self
     }
 
     pub fn shared(self) -> PlatformState {
@@ -465,7 +490,7 @@ impl Platform {
 
     /// 读扩散信箱（频道时间线 / 弹幕不进时间线的断言面）。
     pub fn message_store(&self) -> Option<&wxlike_message::MessageStore> {
-        self.message_store.as_ref()
+        self.message_store.as_deref()
     }
 
     /// P4 风控引擎（server 的投递策略也会读它）。
@@ -511,10 +536,12 @@ impl Platform {
             .merge(secret::routes())
             .merge(trust::routes())
             .merge(read::routes())
+            .merge(conversations::routes())
             .merge(report::routes())
             .merge(reconcile::routes())
             .merge(live::routes())
             .merge(call::routes())
+            .merge(call_signaling::routes())
             .merge(perms::routes())
             .merge(video_refs::routes())
             .merge(articles::routes())

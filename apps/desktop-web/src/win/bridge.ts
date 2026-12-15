@@ -1,5 +1,6 @@
 /** Tauri host bridge (optional). Everything degrades honestly when not running in Tauri. */
 import { getWinCoreClient } from "./service/singleton";
+import type { ActionId } from "../shell/core-contract";
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -134,5 +135,6 @@ export async function coreDispatch(method: string, payload: unknown): Promise<un
     "[win/bridge] coreDispatch 已废弃（待删除），请改用 win/service 的 DesktopAppService/CoreClient.call；method=",
     method,
   );
-  return getWinCoreClient().call(method, (payload ?? {}) as Record<string, unknown>);
+  // 废弃壳的 method 是自由字符串；进入 CoreClient 边界时收窄为契约 ActionId。
+  return getWinCoreClient().call(method as ActionId, (payload ?? {}) as Record<string, unknown>);
 }

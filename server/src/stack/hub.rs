@@ -170,7 +170,13 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     /// 增强不能变成可用性单点（与 P3 投递策略同一约定）。
     async fn send_gate(&self, from: &str, conv: &str, text: &str) -> wxlike_net::SendGate {
         let now = wxlike_core::types::now_ms();
-        match self.0.risk().check(wxlike_risk::Action::Send, from, now) {
+        // 原子「裁决 + 预留」：check 与放行落账在风控存储的同一临界区完成，
+        // 50 路并发突发下不会因 check→record 两次加锁的 TOCTOU 穿透限流。
+        match self
+            .0
+            .risk()
+            .check_and_record(wxlike_risk::Action::Send, from, now)
+        {
             Ok(wxlike_risk::Verdict::Allow) => {}
             Ok(wxlike_risk::Verdict::Throttle { retry_after_ms }) => {
                 return wxlike_net::SendGate::Throttle { retry_after_ms };
@@ -184,10 +190,14 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
                     retry_after_ms: 1_000,
                 };
             }
-            Err(err) => tracing::warn!(from, "risk check failed (fail-open): {err}"),
-        }
-        if let Err(err) = self.0.risk().record(wxlike_risk::Action::Send, from, now) {
-            tracing::warn!(from, "risk record failed: {err}");
+            Err(err) => {
+                // 风控存储故障 fail-open：放行到内容审核；best-effort 补一次记录。
+                tracing::warn!(from, "risk check_and_record failed (fail-open): {err}");
+                let record_result = self.0.risk().record(wxlike_risk::Action::Send, from, now);
+                if let Err(record_err) = record_result {
+                    tracing::warn!(from, "risk record failed after check error: {record_err}");
+                }
+            }
         }
         match self.0.moderate_for_send(from, conv, text) {
             Ok(v) => match v.decision.outcome {

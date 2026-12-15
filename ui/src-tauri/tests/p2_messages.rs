@@ -127,17 +127,31 @@ async fn p2_voice_file_sticker_roundtrip() {
         .body_mut()
         .read_json()
         .unwrap();
-    let kinds: Vec<&str> = rows["messages"]
-        .as_array()
-        .unwrap()
+    let messages = rows["messages"].as_array().unwrap();
+    let kinds: Vec<&str> = messages
         .iter()
         .map(|m| m["kind"].as_str().unwrap())
         .collect();
+    // 历史线格式与实时 hub 事件不同：voice 在服务端 history 被平铺为顶层
+    // kind:"voice"（server/src/history/model.rs 的 voice 分支，把
+    // MsgBody::Custom{kind:"msg.voice"} 映射成客户端线格式）；而实时事件
+    // 仍是 "msg.voice"（本用例上方对 bob.next_event() 的断言）。
     assert!(
-        kinds.contains(&"msg.voice")
-            && kinds.contains(&"msg.file")
-            && kinds.contains(&"msg.sticker"),
+        kinds.contains(&"voice") && kinds.contains(&"msg.file") && kinds.contains(&"msg.sticker"),
         "all rich kinds persisted: {kinds:?}"
+    );
+    // 语音富字段必须随历史持久化并原样回读（media_id/duration_ms/waveform），
+    // 不能只落一个 kind 壳。
+    let voice_row = messages
+        .iter()
+        .find(|m| m["kind"] == "voice")
+        .expect("voice row in history");
+    assert_eq!(voice_row["media_id"].as_str(), Some(audio_id.as_str()));
+    assert_eq!(voice_row["duration_ms"].as_u64(), Some(3200));
+    assert_eq!(
+        voice_row["waveform"].as_array().unwrap().len(),
+        40,
+        "voice waveform bars persisted"
     );
 }
 

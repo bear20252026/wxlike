@@ -8,6 +8,33 @@ fn act_identity_session_projection<R: tauri::Runtime>(
     session_projection(state, core)
 }
 
+/// 桥内登录/注册：走类型化 HTTP 出口，传输失败直接 OFFLINE（可重试），
+/// 不经过 `AppState::login/register` 的 String 兜底。2xx 但缺 `token` 是服务端
+/// 契约违约（INTERNAL），绝不存空凭据；成功后原地写入当前会话 token。
+fn bridge_auth_post(
+    state: &AppState,
+    path: &str,
+    body: &Value,
+    what: &str,
+) -> Result<Value, BridgeError> {
+    let (status, value) = call_platform(state, "POST", path, Some(body), None)?;
+    if !status.is_success() {
+        return Err(status_error(status, value, path));
+    }
+    let token = value
+        .get("token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            BridgeError::Other(format!(
+                "{what}失败：服务端响应里没有 token（响应 2xx 但没有签发凭据，不是网络问题；已拒绝保存空凭据）"
+            ))
+        })?;
+    state.set_auth_token(token);
+    Ok(value)
+}
+
 fn act_identity_session_login<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -28,7 +55,8 @@ fn act_identity_session_login<R: tauri::Runtime>(
     if username.trim().is_empty() || password.is_empty() {
         return Err(BridgeError::Validation("账号或口令为空".into()));
     }
-    state.login(&username, &password)?;
+    let body = json!({ "name": username, "password": password });
+    bridge_auth_post(state, "/api/login", &body, "登录")?;
     open_session(app, state, core)
 }
 
@@ -59,7 +87,8 @@ fn act_identity_session_register<R: tauri::Runtime>(
             "账号不能为空，口令至少 6 位".into(),
         ));
     }
-    state.register(&username, &password)?;
+    let body = json!({ "name": username, "password": password });
+    bridge_auth_post(state, "/api/register", &body, "注册")?;
     if !display_name.is_empty() {
         let _ = state.update_profile(Some(&display_name), None, None);
     }
@@ -357,16 +386,23 @@ fn qr_create<R: tauri::Runtime>(
             }
         }
     }
-    let reply = state
-        .http()
-        .expect_json("POST", "/api/qr/tickets", Some(&json!({ "mode": "login" })))
-        .map_err(|e| {
-            if e.contains("404") {
-                BridgeError::NotImpl("服务端未挂载 QR 登录路由（等待 G14 集成）".into())
-            } else {
-                BridgeError::from(e)
-            }
-        })?;
+    // 类型化出口：传输失败 → OFFLINE；404 = 服务端未挂 QR 路由 → NOT_IMPLEMENTED；
+    // 其余非 2xx 由 status_error 按状态码分流，不再对 String 做子串猜测。
+    let (status, reply) = call_platform(
+        state,
+        "POST",
+        "/api/qr/tickets",
+        Some(&json!({ "mode": "login" })),
+        None,
+    )?;
+    if status == http::StatusCode::NOT_FOUND {
+        return Err(BridgeError::NotImpl(
+            "服务端未挂载 QR 登录路由（等待 G14 集成）".into(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(status_error(status, reply, "/api/qr/tickets"));
+    }
     let ticket = reply["ticket_id"].as_str().unwrap_or_default().to_string();
     if ticket.is_empty() {
         return Err(BridgeError::NotImpl(

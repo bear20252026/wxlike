@@ -1,0 +1,23 @@
+# discover 线 gradle :app:compileDebugKotlin --offline 证据（compile3）
+## discover 包错误数: 1770 总 e=1770
+discover/pages 错误: 0
+WxNav.kt 错误: 0
+WxTheme.kt 错误: 0
+navigation/WxDestination.kt 错误: 0
+IntegrationMatrix.kt 错误: 0
+## 上游错误按文件 Top:
+    295 ui/v2/pages/PagesA.kt
+    282 core/WxlikeCore.kt
+    122 ui/v2/pages/旧D合集.kt
+    118 ui/v2/pages/money/TransferFlowPage.kt
+     98 crates/ffi/generated/kotlin/uniffi/wxlike_ffi/wxlike_ffi.kt
+     54 ui/v2/pages/money/WalletPage.kt
+     51 ui/v2/pages/money/MoneyCards.kt
+     47 ui/v2/pages/money/RedPacketFlowPage.kt
+     41 ui/v2/pages/ChatsPage.kt
+     39 ui/v2/pages/search/SearchViewModel.kt
+     36 ui/v2/pages/ProfileEditPage.kt
+     20 core/CoreFailure.kt
+## 结果:
+BUILD FAILED in 38s
+GRADLE_EXIT=1

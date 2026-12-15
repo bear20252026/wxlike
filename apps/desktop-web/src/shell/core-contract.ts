@@ -7,7 +7,98 @@
  * must be ratified by G00-03 before integration acceptance.
  */
 
-export type ActionId = string;
+// @@gen:action-id BEGIN
+// 由 scripts/gen-contract.py 从单一源生成，勿手改；改单一源后重跑本脚本。
+export type ActionId =
+  "app.connection.reconnect" | "app.connection.status" | "app.connection.watermark.clear" | "app.info" | "app.server.config.get" |
+  "app.server.config.set" | "app.update.check" | "backup.create" | "backup.import" | "backup.verify" |
+  "call.accept" | "call.camera" | "call.cancel" | "call.end" | "call.hand" |
+  "call.invite" | "call.join" | "call.kick" | "call.leave" | "call.live.leave" |
+  "call.live.stop" | "call.live.watch" | "call.lock" | "call.mute" | "call.mute_all" |
+  "call.record" | "call.records.list" | "call.reject" | "call.session.state" | "call.signal.post" |
+  "call.signal.take" | "call.start" | "call.state" | "call.track.list" | "call.track.mute" |
+  "call.track.switch" | "card.create" | "card.render" | "card.request_friend" | "card.resolve" |
+  "card.revoke_all" | "card.rotate" | "card.save" | "card.share" | "channel.comment" |
+  "channel.delete" | "channel.detail" | "channel.feed" | "channel.follow" | "channel.like" |
+  "channel.play" | "channel.publish" | "channel.unfollow" | "channel.unlike" | "commerce.balance.get" |
+  "commerce.card.bind" | "commerce.card.list" | "commerce.card.unbind" | "commerce.entitlement.barcode" | "commerce.entitlement.claim" |
+  "commerce.entitlement.get" | "commerce.entitlement.issue" | "commerce.entitlement.redeem" | "commerce.entitlement.rule.publish" | "commerce.entitlement.token" |
+  "commerce.order.cancel" | "commerce.order.create" | "commerce.order.fulfil" | "commerce.order.get" | "commerce.order.pay" |
+  "commerce.order.payment" | "commerce.payment.create" | "commerce.payment.get" | "commerce.payment.pay" | "commerce.payment.qr.pay" |
+  "commerce.payment.refresh" | "commerce.reconcile.list" | "commerce.reconcile.resolve" | "commerce.reconcile.run" | "commerce.redpacket.claim" |
+  "commerce.redpacket.create" | "commerce.redpacket.expire" | "commerce.redpacket.get" | "commerce.refund.create" | "commerce.refund.refresh" |
+  "commerce.statement.page" | "commerce.topup.confirm" | "commerce.topup.create" | "commerce.topup.get" | "commerce.transfer.accept" |
+  "commerce.transfer.create" | "commerce.transfer.expire" | "commerce.transfer.get" | "commerce.transfer.prepare" | "commerce.transfer.reject" |
+  "commerce.withdrawal.create" | "commerce.withdrawal.get" | "commerce.withdrawal.refresh" | "device.list" | "device.revoke" |
+  "device.verify" | "discover.order_create" | "discover.order_get" | "discover.order_refund" | "discover.orders" |
+  "discover.quote" | "discover.services" | "favorite.add" | "favorite.delete" | "favorite.get" |
+  "favorite.list" | "favorite.message.add" | "favorite.object.add" | "favorite.one" | "favorite.remove" |
+  "favorite.reorder" | "favorite.search" | "favorite.update" | "file.list" | "file.remove" |
+  "file.rename" | "file.share" | "identity.account.delete" | "identity.account.job.cancel" | "identity.account.jobs" |
+  "identity.device.list" | "identity.device.revoke" | "identity.export.request" | "identity.export.status" | "identity.login" |
+  "identity.login.challenge" | "identity.login.methods" | "identity.login.verify" | "identity.logout" | "identity.preferences.patch" |
+  "identity.qr_login.approve" | "identity.qr_login.bind" | "identity.qr_login.cancel" | "identity.qr_login.create" | "identity.qr_login.exchange" |
+  "identity.qr_login.poll" | "identity.qr_login.refresh" | "identity.qr_login.reject" | "identity.qr_login.scan" | "identity.qr_login.switch_account" |
+  "identity.refresh" | "identity.session.list" | "identity.session.login" | "identity.session.logout" | "identity.session.projection" |
+  "identity.session.register" | "identity.session.restore" | "identity.session.revoke" | "live.danmaku" | "live.join" |
+  "live.leave" | "live.start" | "live.state" | "live.stop" | "live.watch" |
+  "location.geo.block" | "location.geo.nearby" | "location.geo.opt_in" | "location.geo.publish" | "location.geo.report" |
+  "location.geo.revoke" | "location.match.cancel" | "location.match.confirm" | "location.match.join" | "location.match.start" |
+  "location.navigate" | "location.poi.search" | "location.share.join" | "location.share.latest" | "location.share.leave" |
+  "location.share.start" | "location.share.stop" | "location.share.update" | "media.blob.get" | "media.upload.begin" |
+  "media.upload.cancel" | "media.upload.complete" | "media.upload.part" | "messaging.conversation.ensure" | "messaging.conversation.mute" |
+  "messaging.conversation.pin" | "messaging.conversation.read_all" | "messaging.conversations.list" | "messaging.draft.clear" | "messaging.draft.get" |
+  "messaging.draft.save" | "messaging.forward" | "messaging.history.clear" | "messaging.history.jump" | "messaging.history.page" |
+  "messaging.history.purge" | "messaging.history.retention.get" | "messaging.history.retention.set" | "messaging.history.search" | "messaging.history.stats" |
+  "messaging.messages.page" | "messaging.read" | "messaging.recall" | "messaging.retry" | "messaging.send" |
+  "messaging.session.archive" | "messaging.session.batch" | "messaging.session.delete_everywhere" | "messaging.session.delete_local" | "messaging.session.list" |
+  "messaging.session.mark_read" | "messaging.session.mark_unread" | "messaging.session.mute" | "messaging.session.pin" | "messaging.session.recover_window" |
+  "messaging.session.restore" | "mini.catalog.favorite" | "mini.catalog.install" | "mini.catalog.recent" | "mini.catalog.recommend" |
+  "mini.catalog.search" | "mini.catalog.uninstall" | "mini.catalog.upgrade" | "mini.grant" | "mini.grants" |
+  "mini.host.launch" | "mini.host.pause" | "mini.host.request" | "mini.host.resume" | "mini.host.status" |
+  "mini.host.terminate" | "mini.list" | "mini.release.install" | "mini.release.rollback" | "mini.release.update" |
+  "mini.release.verify" | "mini.releases" | "mini.revoke" | "mini.uninstall" | "moment.album" |
+  "moment.comment" | "moment.comment.delete" | "moment.comment.remove" | "moment.delete" | "moment.detail" |
+  "moment.draft.delete" | "moment.draft.list" | "moment.draft.save" | "moment.feed" | "moment.like" |
+  "moment.media_url" | "moment.publish" | "moment.remove" | "moment.report" | "moment.unlike" |
+  "note.autosave" | "note.create" | "note.delete" | "note.get" | "note.list" |
+  "note.update" | "note.versions" | "notification.list" | "notification.read" | "ocr.speech.transcribe" |
+  "ocr.vision.consent.grant" | "ocr.vision.consent.revoke" | "ocr.vision.data.delete" | "ocr.vision.identify" | "ocr.vision.ocr" |
+  "official.article.create" | "official.article.delete" | "official.article.get" | "official.article.react" | "official.article.read" |
+  "official.article.update" | "official.publisher.articles" | "official.publisher.create" | "official.publisher.follow" | "official.publisher.get" |
+  "official.publisher.list" | "official.publisher.unfollow" | "official.publisher.unread" | "platform.autostart.get" | "platform.autostart.set" |
+  "platform.clipboard.write" | "platform.file.close" | "platform.file.open" | "platform.file.pick" | "platform.file.read_chunk" |
+  "platform.file.save" | "platform.notification.permission" | "platform.notification.request" | "platform.notification.show" | "platform.secrets.delete" |
+  "platform.secrets.get" | "platform.secrets.set" | "platform.shortcut.register" | "platform.shortcut.unregister" | "platform.tray.set_badge" |
+  "platform.window.close" | "platform.window.fullscreen" | "platform.window.minimize" | "platform.window.toggle_maximize" | "preferences.get" |
+  "preferences.set" | "qr.render" | "qr.scan.approve_payment" | "qr.scan.confirm_external" | "qr.scan.decode" |
+  "relations.block" | "relations.common_groups" | "relations.group.announcement.get" | "relations.group.announcement.set" | "relations.group.kick" |
+  "relations.group.member.add" | "relations.group.member.remove" | "relations.group.members" | "relations.group.qr.get" | "relations.group.remark.set" |
+  "relations.group.settings.get" | "relations.group.settings.set" | "relations.list" | "relations.note.set" | "relations.profile" |
+  "relations.request.accept" | "relations.request.decline" | "relations.request.send" | "relations.requests.incoming" | "relations.star.set" |
+  "relations.tag.set" | "report.create" | "rtc.device.list" | "rtc.device.select" | "rtc.e2ee.key.rotate" |
+  "rtc.e2ee.status" | "rtc.recording.consent" | "rtc.recording.request" | "rtc.recording.stop" | "rtc.turn.credentials" |
+  "search.content" | "search.query" | "search.trends" | "secret.message.burn" | "secret.message.tick" |
+  "secret.policy.get" | "secret.session.agree" | "secret.session.disable" | "secret.session.enable" | "secret.session.exit_clear" |
+  "secret.session.status" | "secrets.lock" | "secrets.migrate" | "secrets.status" | "security.device.verify" |
+  "security.keys.claim" | "security.keys.list" | "security.keys.publish" | "security.keys.rotate" | "security.lock" |
+  "security.privacy.evaluate" | "security.unlock" | "services.catalog.get" | "services.catalog.list" | "services.games.external_link" |
+  "services.games.launch" | "services.games.list" | "services.games.purchase" | "services.games.save.delete" | "services.games.save.read" |
+  "services.games.save.write" | "services.order.cancel" | "services.order.create" | "services.order.fulfill" | "services.order.get" |
+  "services.order.list" | "services.order.query" | "services.order.refund" | "services.quote.create" | "services.quote.get" |
+  "services.reservations.cancel" | "services.reservations.confirm" | "services.reservations.hold" | "services.reservations.profile.delete" | "services.reservations.profile.open" |
+  "services.reservations.profile.seal" | "services.reservations.search" | "services.retail.cart.add" | "services.retail.cart.remove" | "services.retail.checkout" |
+  "services.retail.search" | "services.utilities.bill_lookup" | "services.utilities.donate" | "services.utilities.pay_bill" | "status.background.get" |
+  "status.background.save" | "status.clear" | "status.detail" | "status.list" | "status.react" |
+  "status.set" | "status.sweep" | "sticker.delete" | "sticker.install" | "sticker.list" |
+  "sticker.order" | "sticker.pack.create" | "sticker.pack.delete" | "sticker.pack.get" | "sticker.pack.list" |
+  "sticker.packs" | "sticker.send" | "sticker.uninstall" | "storage.cache.clear" | "storage.location" |
+  "storage.status" | "sync.range.get" | "sync.range.set" | "translate.consent.grant" | "translate.consent.revoke" |
+  "translate.data.delete" | "translate.local.cancel" | "translate.local.consent.grant" | "translate.local.consent.revoke" | "translate.local.consent.status" |
+  "translate.local.mode.get" | "translate.local.mode.set" | "translate.local.text" | "translate.text" | "video.feed" |
+  "video.meta" | "video.stats" | "video.view" | "wallet.balance.get" | "wallet.ledger.page" |
+  "wallet.redpacket.claim" | "wallet.redpacket.create" | "wallet.redpacket.get" | "wallet.redpacket.list" | "wallet.transfer";
+// @@gen:action-id END
 
 export interface ActionRequest<P = unknown> {
   action_id: ActionId;
@@ -17,20 +108,18 @@ export interface ActionRequest<P = unknown> {
   params: P;
 }
 
-export type ErrorCode =
-  | "UNAUTHENTICATED"
-  | "FORBIDDEN"
-  | "VALIDATION"
-  | "CONFLICT"
-  | "RATE_LIMITED"
-  | "REQUIRES_CONFIRMATION"
-  | "DEPENDENCY_UNAVAILABLE"
-  | "NOT_IMPLEMENTED"
-  | "OFFLINE"
-  | "CANCELLED"
-  | "NOT_FOUND"
-  | "IO_ERROR"
-  | "INTERNAL";
+// @@gen:error-code BEGIN
+// 由 scripts/gen-contract.py 从单一源生成，勿手改；改单一源后重跑本脚本。
+export const ERROR_CODES = [
+  "UNAUTHENTICATED", "FORBIDDEN", "VALIDATION", "CONFLICT", "REQUIRES_CONFIRMATION", "RATE_LIMITED",
+  "DEPENDENCY_UNAVAILABLE", "NOT_IMPLEMENTED", "OFFLINE", "NOT_FOUND", "IO_ERROR", "CANCELLED",
+  "NOT_READY", "INTERNAL", "TRANSLATION_CONSENT_REQUIRED", "TRANSLATION_RATE_LIMITED", "TRANSLATION_INVALID_ARGUMENT", "TRANSLATION_TIMEOUT",
+  "TRANSLATION_CANCELLED", "TRANSLATION_NO_NETWORK", "TRANSLATION_UPSTREAM_RATE_LIMITED", "TRANSLATION_UPSTREAM_UNAVAILABLE", "TRANSLATION_UNAUTHORIZED", "TRANSLATION_BAD_RESPONSE",
+  "TRANSLATION_DISABLED", "TRANSLATION_SERVER_PROXY_UNCONFIGURED", "TRANSLATION_INTERNAL",
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
+// @@gen:error-code END
 
 export interface DomainError {
   code: ErrorCode;
@@ -395,24 +484,22 @@ export const ACTIONS = {
   appInfo: "app.info",
   // r42/a1：app.update.check 无 updater 插件/发布源时桥回 NOT_IMPLEMENTED。
   appUpdateCheck: "app.update.check",
+
+  // 桌面本地直连翻译（进程内混元）：7 个原 raw IPC command 收进 core_dispatch，
+  // 由 Rust translate_local.inc 承接，复用托管的 DirectTranslationClient；
+  // 与发现域的服务端代理翻译臂是两条数据面。错误码走 TRANSLATION_* 域码原样透传。
+  translateLocalText: "translate.local.text",
+  translateLocalConsentStatus: "translate.local.consent.status",
+  translateLocalConsentGrant: "translate.local.consent.grant",
+  translateLocalConsentRevoke: "translate.local.consent.revoke",
+  translateLocalModeGet: "translate.local.mode.get",
+  translateLocalModeSet: "translate.local.mode.set",
+  translateLocalCancel: "translate.local.cancel",
 } as const;
 
 export function isErrorCode(value: string): value is ErrorCode {
-  return [
-    "UNAUTHENTICATED",
-    "FORBIDDEN",
-    "VALIDATION",
-    "CONFLICT",
-    "RATE_LIMITED",
-    "REQUIRES_CONFIRMATION",
-    "DEPENDENCY_UNAVAILABLE",
-    "NOT_IMPLEMENTED",
-    "OFFLINE",
-    "CANCELLED",
-    "NOT_FOUND",
-    "IO_ERROR",
-    "INTERNAL",
-  ].includes(value);
+  // 码表由 contracts/error-codes.json 生成（见文件顶部 @@gen:error-code），勿在此手抄。
+  return (ERROR_CODES as readonly string[]).includes(value);
 }
 
 export function domainError(
@@ -480,5 +567,9 @@ export function describeError(error: DomainError): string {
       return "文件读写失败，请重试";
     case "INTERNAL":
       return "内部错误，请稍后重试";
+    default:
+      // 业务域码（如 TRANSLATION_*）的静态中文文案由桥 error.message 提供；
+      // 未知码兜底也不回显内部细节。
+      return error.message || "操作失败，请稍后重试";
   }
 }

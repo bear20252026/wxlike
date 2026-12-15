@@ -109,9 +109,11 @@
   `created_at`，新增 `friend_tag`、`group_governance_audit`、`relations_audit`。
 - 全量形状普查：`composition/data-import/census.py` 可从
   `crates/platform/tests/schema_snapshot.txt` 生成空形状库，逐表校验目标
-  catalog；CI `pg_data_import_census.sh` 断言 107 个计划表全部通过，
-  `pg_data_import_full_shape.sh` 再对空 110 表快照执行真实清空/装载/回读，
-  107 张目标表全部 `verified`（`run_id=ci-shape`）。
+  catalog；CI `pg_data_import_census.sh` 断言 A1 计划 **108** 张表全部通过
+  （119 快照表 − 引擎账本 − 9 张既有 skip − `call_session` 运行期表；skipped
+  为精确集合且理由非空，`group_mentions` 保留在计划内），
+  `pg_data_import_full_shape.sh` 再对空快照执行真实清空/装载/回读，
+  108 张目标表全部 `verified`（`run_id=ci-shape`）。
 - 目标外键排序：catalog 读取 `pg_constraint`，父表先于子表；`identity_user`
   等兼容视图基表映射回 `users` 源表，`users` 身份根固定最先，避免推演顺序
   漏掉 PG-only 外键。

@@ -230,6 +230,7 @@ fn red_packet_split_is_positive_bounded_and_exhausts_the_total() {
                 cny(total_minor),
                 count,
                 "红包",
+                "",
                 &format!("split-{index}"),
             )
             .expect("packet");
@@ -284,13 +285,20 @@ fn red_packet_shape_is_immutable_and_rejects_uncovered_totals() {
     // 总额 < 份数：无法保证每份至少 1 分，直接拒绝。
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-x", cny(2), 3, "小气", "rp-tiny"),
+            .create_red_packet("alice", "group-x", cny(2), 3, "小气", "", "rp-tiny"),
         Err(CommerceError::BadInput(_))
     ));
     for count in [0_u32, 101] {
         assert!(matches!(
-            h.commerce
-                .create_red_packet("alice", "group-x", cny(1_000), count, "越界", "rp-count"),
+            h.commerce.create_red_packet(
+                "alice",
+                "group-x",
+                cny(1_000),
+                count,
+                "越界",
+                "",
+                "rp-count"
+            ),
             Err(CommerceError::BadInput(_))
         ));
     }
@@ -301,6 +309,7 @@ fn red_packet_shape_is_immutable_and_rejects_uncovered_totals() {
             cny(1_000),
             2,
             &"字".repeat(21),
+            "",
             "rp-note"
         ),
         Err(CommerceError::BadInput(_))
@@ -310,11 +319,11 @@ fn red_packet_shape_is_immutable_and_rejects_uncovered_totals() {
     // 同业务键重放：拿到同一个红包，托管记账只有一笔。
     let first = h
         .commerce
-        .create_red_packet("alice", "group-x", cny(1_000), 2, "红包", "rp-key")
+        .create_red_packet("alice", "group-x", cny(1_000), 2, "红包", "", "rp-key")
         .expect("packet");
     let again = h
         .commerce
-        .create_red_packet("alice", "group-x", cny(1_000), 2, "红包", "rp-key")
+        .create_red_packet("alice", "group-x", cny(1_000), 2, "红包", "", "rp-key")
         .expect("replay");
     assert_eq!(first.id, again.id);
     assert_eq!(first.total, again.total);
@@ -339,7 +348,7 @@ fn red_packet_shape_is_immutable_and_rejects_uncovered_totals() {
     // 换参数复用同一个键：拒绝，且不能悄悄改包体。
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-x", cny(2_000), 2, "红包", "rp-key"),
+            .create_red_packet("alice", "group-x", cny(2_000), 2, "红包", "", "rp-key"),
         Err(CommerceError::IdempotencyConflict)
     ));
     let view = h.commerce.red_packet("alice", &first.id).expect("view");
@@ -358,7 +367,7 @@ fn concurrent_claims_of_a_full_packet_never_exceed_the_total() {
     }
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-race", cny(100), 4, "抢", "rp-race")
+        .create_red_packet("alice", "group-race", cny(100), 4, "抢", "", "rp-race")
         .expect("packet");
     let id = packet.id.clone();
 

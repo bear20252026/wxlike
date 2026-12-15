@@ -383,6 +383,7 @@ export function RealContactsListBody({ query = "", onPick }: { query?: string; o
                   <div
                     key={c.user_id}
                     className="wx-row contacts-person"
+                    data-user-id={c.user_id}
                     role="button"
                     tabIndex={0}
                     onClick={() => pick(c.user_id)}

@@ -301,3 +301,71 @@
   - 桥：`core_bridge/dispatch.inc`（messaging :207-222、relations :280-295、favorite :412-415、mini :495、search :507、storage :526、app.update :543）；`messaging.inc:337-345,634-773`；`relations.inc:389-680`；`storage.inc:173-258,757-799`；`platform.inc:151-228`；`content.inc:145-187`；`search.inc:1-35`。
   - 服务端：`server/src/history/model.rs:156-166`、`history/handlers.rs:257-276`（幂等去重）；`server/src/content_mount.rs:115`（通知/内容 action 挂载）；`server/src/feature_apps.rs:89`、`calls_mount.rs:54`（mini 501）；`server/src/**` 无 official/publisher 路由、无 `PUT /api/groups/{id}`。
   - 版本源：`ui/src-tauri/tauri.conf.json:4`、`tauri.macos.conf.json:4`、`apps/desktop-web/package.json:3`、`package-lock.json` 根 `version`(line3)/`packages[""].version`(line9)；守卫 `ci/jobs/tests/test_release_version.py`。
+
+---
+
+## 7. 第四轮（并行批次）待合并变更（2026-12-12，QA 只读追加，未改历史结论）
+
+> 本节由 QA 验证代理在分支 `build/prefill-server`（HEAD `570f949`）上**只读**观察后追加，
+> 用于上层合并时核对；**不替并行代理断言「已完成」**。下列差异来自 `git diff --stat` 与
+> 只读代码阅读；是否通过 typecheck/test/lint 以 `scripts/qa/verify-all.sh` 与
+> `artifacts/agent-reports/qa-report.md` 的当轮真实输出为准。第三轮 §1–§6 的计数与结论
+> （基线 `4c61355`+`b51af66`，A 82=70/1/11、B 50=41/4/5、C 24）**不因本附录改写**；
+> 合并后应由文档 owner 用 §0 的可复跑计数脚本重新盘点并刷新。
+
+### 7.1 已提交差异（`git diff --stat 4c61355..HEAD`，整分支 192 文件、+32730/-2328）
+
+win 桌面域（`apps/desktop-web/src/win/**`）共 **18 文件、+1069/-21**：
+
+| 文件 | 增删（stat） | 本轮只读观察（不代表已验证完成） |
+|---|---|---|
+| `win/bridge.ts` | +84 | 桥接层有新增封装；具体 action 需合并后按 §0 口径复核 |
+| `win/main.tsx` | +2 | 宿主入口小改；§4#15 的旧 `wx:new-chat`/重复 `mac:menu` 订阅是否收敛需合并后核实 |
+| `win/pages/chat/members.test.tsx` | +170（新） | 新增成员面板测试；是否在 `npm run test` 通过以 qa-report 为准 |
+| `win/pages/chat/members.tsx` | +109 | 成员面板有改动；§3「成员移除无 UI」「"+"旧 toast 矛盾」是否消除需合并后复核 |
+| `win/pages/chat/messages.tsx` | +12 | 消息列表小改 |
+| `win/pages/login.tsx` | +10 | 登录页改动 |
+| `win/pages/login/lock-screen.tsx` | +3 | 锁屏小改 |
+| `win/pages/login/real-login.tsx` | +21 | 真实登录改动 |
+| `win/pages/login/real-styles.ts` | +5 | 样式改动 |
+| `win/service/app-service.ts` | +34（已提交部分） | service 层新增方法；**另有未提交 +21，见 7.2** |
+| `win/service/errors.ts` | +9 | 错误处理改动 |
+| `win/service/file-chunk.test.ts` | +123（新） | 分片文件测试 |
+| `win/service/file-chunk.ts` | +132（新） | 分片文件 service（疑似附件/文件分块能力，需合并后对照 §3 附件缺口） |
+| `win/service/index.ts` | +9 | barrel 导出 |
+| `win/shell/conversation-draft.ts` | +5 | 草稿生命周期小改 |
+| `win/use-auth-window-sync.ts` | +74（新） | 登录态窗口同步 hook |
+| `win/window-size.test.ts` | +170（新） | 窗口尺寸测试 |
+| `win/window-size.ts` | +118（新） | 窗口尺寸逻辑 |
+
+跨域相关（**不在本文 win 盘点口径内**，仅提示上层合并时注意，勿据此宣称 win 已完成）：
+`ui/src-tauri/src/core_bridge/` 下 `identity.inc`、`platform.inc`、`redact.inc`、`server.inc`、
+`support_events.inc`、`support_state.inc`、`tests.inc`、`types.inc` 有改动（合计数百行，
+含新增 `redact.inc` 与 `tests.inc`）；`server/src/media_mount.rs`（+248）、
+`server/src/media_mount/gate.rs`（+282，新）、`server/src/redact.rs`（+157，新）等服务端改动。
+这些属于桥/服务端域，应由对应 owner 按各自矩阵验收。
+
+### 7.2 未提交工作区改动（`git status --short` / `git diff`，并行代理在途）
+
+- `apps/desktop-web/src/win/service/app-service.ts` 工作区另有 **+21 行未提交**：
+  新增 `DesktopAppService.register(username, password)`（约 `:660-680`），内部用
+  `stableIdempotencyKey(ACTIONS.register, username)` 生成幂等键，`client.call(ACTIONS.register, …)`
+  成功后 `applyProjection(data)`，并带 `generation` 过期守卫与 `ServiceError` 投影；
+  同步在 `AuthActions` 接口（约 `:1475`）声明 `register`。
+- 只读核对：`ACTIONS.register` 定义于 `apps/desktop-web/src/shell/core-contract.ts:196`
+  （`"identity.session.register"`），常量存在；但**该未提交改动是否通过 typecheck/lint/test
+  以本轮 `verify-all.sh` S30–S32 真实结果为准**，QA 未修改该文件、未提交。
+- 该改动属于「注册」能力，是否对应 §1 登录域或新缺口，需合并后由文档 owner 按 §0 口径判定，
+  本附录不预先把它计入「真实」条目。
+
+### 7.3 合并前必须复核的点（沿用第三轮未决项，不因为有 diff 就视为关闭）
+
+1. §3 的 24 条缺口（小程序安装、公众号域、群改名、群二维码、存储迁移、音视频、快捷键、
+   应用更新、成员移除、visibility、入站通知、收藏用量、外观偏好、macOS 右键、Rail 头像、
+   `main.tsx` 旧广播、`app.info` 版本矛盾、收藏笔记 400、签名恒空、发现弹窗占位、成员面板矛盾等）
+   需在合并后用 §0 脚本重新计数并逐条核对代码。
+2. 新增测试文件（`members.test.tsx`、`file-chunk.test.ts`、`window-size.test.ts`）需在
+   `npm run test` 真实通过；测试存在 ≠ 功能端到端可用。
+3. 桥 `core_bridge` 与 `server/src` 的跨域改动需对应服务端/安全域证据（见
+   `docs/full-platform-delivery/completion-matrix-2026-12-12.md` C/E 域）。
+4. 本附录仅登记「观察到的变化」，不替代合并后的代码审查、构建与真机/服务端验证。

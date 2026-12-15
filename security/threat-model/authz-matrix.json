@@ -1300,6 +1300,21 @@
       ]
     },
     {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}",
+      "handler": "rename_group",
+      "module": "crates/platform/src/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "manager",
+      "tests": [
+        "group_rename_owner_success_and_audit",
+        "group_rename_member_forbidden",
+        "group_rename_outsider_and_missing_are_404",
+        "group_rename_invalid_name_rejected"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/api/groups/{group_id}/announcement",
       "handler": "get_announcement",
@@ -3035,6 +3050,165 @@
       "scope": "self",
       "tests": [
         "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/call/invite",
+      "handler": "invite",
+      "module": "crates/platform/src/call_signaling.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "invite_rejects_self_and_unknown_callee",
+        "invite_ringing_participants_can_read_third_party_404"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/call/{id}/accept",
+      "handler": "accept",
+      "module": "crates/platform/src/call_signaling.rs",
+      "auth": "user",
+      "object": "session",
+      "scope": "owner",
+      "tests": [
+        "accept_hangup_happy_path_and_illegal_transition_400",
+        "invite_ringing_participants_can_read_third_party_404"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/call/{id}/decline",
+      "handler": "decline",
+      "module": "crates/platform/src/call_signaling.rs",
+      "auth": "user",
+      "object": "session",
+      "scope": "owner",
+      "tests": [
+        "decline_cancel_and_ringing_hangup_paths"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/call/{id}/hangup",
+      "handler": "hangup",
+      "module": "crates/platform/src/call_signaling.rs",
+      "auth": "user",
+      "object": "session",
+      "scope": "owner",
+      "tests": [
+        "accept_hangup_happy_path_and_illegal_transition_400",
+        "decline_cancel_and_ringing_hangup_paths"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/call/ice",
+      "handler": "ice",
+      "module": "crates/platform/src/call_signaling.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "ice_requires_authentication",
+        "ice_returns_honest_disabled_body_without_turn"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/conv/{conv}/archive",
+      "handler": "set_archive",
+      "module": "crates/platform/src/conversations.rs",
+      "auth": "user",
+      "object": "conversation",
+      "scope": "owner",
+      "tests": [
+        "archive_requires_membership_and_auth",
+        "archive_toggle_is_per_user_and_isolated",
+        "archive_without_projection_returns_404"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/devices/{device_id}",
+      "handler": "remove",
+      "module": "crates/platform/src/devices.rs",
+      "auth": "user",
+      "object": "device",
+      "scope": "self",
+      "tests": [
+        "delete_requires_auth",
+        "list_is_sanitized_and_revoke_invalidates_token",
+        "push_only_registration_can_be_removed"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/join-approval",
+      "handler": "get_join_approval",
+      "module": "crates/platform/src/groups_admin/core.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "join_approval_get_is_member_readable"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/admins/{uid}",
+      "handler": "set_admin",
+      "module": "crates/platform/src/groups_admin/core.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "admin_and_member_cannot_manage_admins",
+        "owner_grants_and_revokes_admin",
+        "non_member_actor_and_target_are_404",
+        "cannot_change_owner_role_and_bad_role_is_400"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/mentions",
+      "handler": "record_mentions",
+      "module": "crates/platform/src/groups_admin/core.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "non_member_and_unknown_target_are_rejected",
+        "mention_is_persisted_and_pulled_incrementally",
+        "duplicate_mention_is_idempotent"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/mentions",
+      "handler": "list_mentions",
+      "module": "crates/platform/src/groups_admin/core.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "mention_is_persisted_and_pulled_incrementally",
+        "duplicate_mention_is_idempotent",
+        "mention_all_persists_for_every_member"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/profile/avatar",
+      "handler": "set_avatar",
+      "module": "crates/platform/src/users.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "avatar_closure_success_owner_type_and_missing"
       ]
     }
   ],

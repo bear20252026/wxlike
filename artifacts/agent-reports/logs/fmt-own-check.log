@@ -1,0 +1,58 @@
+Diff in /home/user/Doubao/chats/38455306599034882/wt/prefill/server/tests/conv_search_api.rs:40:
+ }
+ 
+ async fn connect(stack: &TestStack, user_id: &str) -> Client {
+-    Client::connect(stack.quic, "localhost", user_id).await.unwrap()
++    Client::connect(stack.quic, "localhost", user_id)
++        .await
++        .unwrap()
+ }
+ 
+ async fn befriend(stack: &TestStack, a: &str, a_tok: &str, b: &str, b_tok: &str) {
+Diff in /home/user/Doubao/chats/38455306599034882/wt/prefill/server/tests/conv_search_api.rs:171:
+     let mut pages = 0;
+     loop {
+         let path = match cursor {
+-            Some(c) => format!(
+-                "/api/conv/{conv_id}/search?q=pagekw&limit=2&before_seq={c}"
+-            ),
++            Some(c) => format!("/api/conv/{conv_id}/search?q=pagekw&limit=2&before_seq={c}"),
+             None => format!("/api/conv/{conv_id}/search?q=pagekw&limit=2"),
+         };
+         let (status, body) = get_json(&stack.http, &path, Some(&alice_tok));
+Diff in /home/user/Doubao/chats/38455306599034882/wt/prefill/server/tests/conversations_archive_api.rs:40:
+ }
+ 
+ async fn connect(stack: &TestStack, user_id: &str) -> Client {
+-    Client::connect(stack.quic, "localhost", user_id).await.unwrap()
++    Client::connect(stack.quic, "localhost", user_id)
++        .await
++        .unwrap()
+ }
+ 
+ async fn befriend(stack: &TestStack, a: &str, a_tok: &str, b: &str, b_tok: &str) {
+Diff in /home/user/Doubao/chats/38455306599034882/wt/prefill/server/tests/conversations_archive_api.rs:138:
+     // 默认列表不含。
+     let (status, body) = get_list(&stack.http, &alice_tok, "");
+     assert_eq!(status, 200, "{body}");
+-    assert!(!list_contains(&body, &conv_id), "默认列表必须排除已归档会话");
++    assert!(
++        !list_contains(&body, &conv_id),
++        "默认列表必须排除已归档会话"
++    );
+ 
+     // ?archived=1 只看归档。
+     let (status, body) = get_list(&stack.http, &alice_tok, "archived=1");
+Diff in /home/user/Doubao/chats/38455306599034882/wt/prefill/server/tests/conversations_archive_api.rs:148:
+     // ?include_archived=1 全量。
+     let (status, body) = get_list(&stack.http, &alice_tok, "include_archived=1");
+     assert_eq!(status, 200, "{body}");
+-    assert!(list_contains(&body, &conv_id), "include_archived=1 应全量返回");
++    assert!(
++        list_contains(&body, &conv_id),
++        "include_archived=1 应全量返回"
++    );
+ 
+     // 跨用户隔离：bob 的默认列表仍包含该会话（bob 未归档）。
+     let (status, body) = get_list(&stack.http, &bob_tok, "");
+OWN_FMT_EXIT=1

@@ -1,65 +1,23 @@
 package com.wxlike.mobile.ui.v2.pages
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
-import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
-import com.wxlike.mobile.ui.v2.components.LocalWxToast
-import com.wxlike.mobile.ui.v2.components.WxNavBar
-import com.wxlike.mobile.ui.v2.components.WxScreen
-import com.wxlike.mobile.ui.v2.components.WxSettingsGroup
-import com.wxlike.mobile.ui.v2.components.WxSettingsRow
-import com.wxlike.mobile.ui.v2.components.WxSwitch
 
 /**
- * v4 二级页：更多（设计稿 09-更多.png，400×890dp 画布）。
- *
- * 稿面实测：四组通栏白卡，组间 8dp；组1 未成年人模式/关怀模式，
- * 组2 声音清晰度增强，组3 自动保存图片/视频（双开开关，51×31dp 右缘 384dp），
- * 组4 系统权限/表情。稿面无存储/缓存行，故不接 STORAGE 路由；写操作仅 toast。
+ * 更多设置（WxPage.MORE_SETTINGS 路由）：BLOCKED。
+ * 通用设置（语言/字体/照片视频/聊天记录备份）无 settings 持久化 FFI 与服务端路由。
  */
 @Composable
 fun MoreSettingsPage(nav: WxNav) {
-    val toast = LocalWxToast.current
-    WxScreen(bg = WxColor.pageBg) {
-        WxNavBar(title = "更多", onBack = { nav.pop() })
-        WxSettingsGroup(gapTop = 0.dp) {
-            WxSettingsRow(
-                label = "未成年人模式",
-                onClick = { toast("演示模式") },
-            )
-            WxSettingsRow(
-                label = "关怀模式",
-                onClick = { toast("演示模式") },
-            )
-        }
-        WxSettingsGroup {
-            WxSettingsRow(
-                label = "声音清晰度增强",
-                onClick = { toast("演示模式") },
-            )
-        }
-        WxSettingsGroup {
-            WxSettingsRow(
-                label = "自动保存拍摄或编辑后的图片",
-                chevron = false,
-                trailing = { WxSwitch(checked = true, onCheckedChange = null) },
-            )
-            WxSettingsRow(
-                label = "自动保存拍摄或编辑后的视频",
-                chevron = false,
-                trailing = { WxSwitch(checked = true, onCheckedChange = null) },
-            )
-        }
-        WxSettingsGroup {
-            WxSettingsRow(
-                label = "系统权限",
-                onClick = { toast("演示模式") },
-            )
-            WxSettingsRow(
-                label = "表情",
-                onClick = { toast("演示模式") },
-            )
-        }
-    }
+    WxBlockedScreen(
+        title = "更多",
+        onBack = { nav.pop() },
+        missingLayer = "FFI 无 settings.* 持久化方法（语言/字体/照片视频/备份均未导出）；服务端无 settings 路由。",
+        detail = "当前版本不保存通用偏好，开关不会伪造为已生效。",
+        blockedRows = listOf(
+            "语言/字体" to "偏好无 settings FFI 持久化，当前不可用",
+            "照片/视频自动下载" to "媒体策略无 settings FFI 与媒体平面，当前不可用",
+            "聊天记录备份" to "备份缺 FFI/服务端路由与存储平面，当前不可用",
+        ),
+    )
 }

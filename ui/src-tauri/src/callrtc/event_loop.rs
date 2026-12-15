@@ -5,7 +5,6 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter};
 use wxlike_rtc::host::{CallHost, Effect};
 
 use super::audio::AudioSlot;
@@ -27,7 +26,6 @@ fn apply_effect(
     conn: &Connection,
     transport: &mut Transport,
     status: &Arc<Mutex<EngineStatus>>,
-    app: &AppHandle,
 ) -> Applied {
     match effect {
         Effect::Signal(sig) => {
@@ -48,7 +46,7 @@ fn apply_effect(
                 s.phase = "connected".into();
                 s.call_id = call_id;
             }
-            publish_status(status, app);
+            // 0.6.0 冻结：不再发射无订阅方的 call://rtc（见 finish_status 注释）。
         }
         Effect::Ended { call_id, .. } => {
             if let Ok(mut s) = status.lock() {
@@ -56,7 +54,6 @@ fn apply_effect(
                 s.phase = "ended".into();
                 s.call_id = call_id;
             }
-            publish_status(status, app);
             return Applied {
                 ended: true,
                 audio: None,
@@ -68,7 +65,6 @@ fn apply_effect(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
-    app: AppHandle,
     cfg: RelayCfg,
     mut host: CallHost,
     mut transport: Transport,
@@ -107,14 +103,13 @@ pub(super) fn run(
             &conn,
             &mut transport,
             &status,
-            &app,
             &mut audio,
             audio_frames,
         );
         audio_frames = played;
 
-        // 有新来电时把 call_id / ringing 同步给 UI
-        sync_status(&host, &status, &app, audio_frames, audio.sent());
+        // 有新来电时把 call_id / ringing 同步进引擎内部状态（0.6.0 不发射事件）。
+        sync_status(&host, &status, audio_frames, audio.sent());
 
         if ended {
             break;
@@ -122,7 +117,7 @@ pub(super) fn run(
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    finish_status(&status, &app);
+    finish_status(&status);
 }
 
 fn drain_commands(
@@ -144,11 +139,10 @@ fn apply_and_play(
     conn: &Connection,
     transport: &mut Transport,
     status: &Arc<Mutex<EngineStatus>>,
-    app: &AppHandle,
     audio: &mut AudioSlot,
     frames: u64,
 ) -> (bool, u64) {
-    let (ended, payloads) = apply_all(pending, conv, conn, transport, status, app);
+    let (ended, payloads) = apply_all(pending, conv, conn, transport, status);
     (ended, frames + audio.play_all(&payloads))
 }
 
@@ -160,24 +154,17 @@ fn apply_all(
     conn: &Connection,
     transport: &mut Transport,
     status: &Arc<Mutex<EngineStatus>>,
-    app: &AppHandle,
 ) -> (bool, Vec<Vec<u8>>) {
     let mut ended = false;
     let mut played = Vec::new();
     for effect in pending.drain(..) {
-        let applied = apply_effect(effect, conv, conn, transport, status, app);
+        let applied = apply_effect(effect, conv, conn, transport, status);
         if let Some(payload) = applied.audio {
             played.push(payload);
         }
         ended |= applied.ended;
     }
     (ended, played)
-}
-
-/// 把当前状态快照推给 UI。
-fn publish_status(status: &Arc<Mutex<EngineStatus>>, app: &AppHandle) {
-    let snapshot = status.lock().map(|s| s.clone()).unwrap_or_default();
-    let _ = app.emit("call://rtc", &snapshot);
 }
 
 /// 收一条 UI 命令，返回需要落地的副作用。
@@ -218,27 +205,31 @@ fn poll_signals(
     }
 }
 
-/// 收尾：把状态标成结束，并把最后一帧推给 UI。
-fn finish_status(status: &Arc<Mutex<EngineStatus>>, app: &AppHandle) {
+/// 收尾：把引擎内部状态标成结束。
+///
+/// 0.6.0 范围冻结：WebRTC 媒体面延后、服务端通话保持 501 `Unavailable`，
+/// `call://rtc` 在前端没有任何订阅方（死事件），因此这里**显式不再发射**。
+/// 内部状态仍供 `CallEngine::status()` 快照命令读取；媒体面解冻时必须先接好订阅端
+/// 再恢复发射（回归守卫见 `tests/store_orphan_events.rs`）。
+fn finish_status(status: &Arc<Mutex<EngineStatus>>) {
     if let Ok(mut s) = status.lock() {
         s.active = false;
         s.connected = false;
         s.phase = "ended".into();
     }
-    let snapshot = status.lock().map(|s| s.clone()).unwrap_or_default();
-    let _ = app.emit("call://rtc", &snapshot);
 }
 
-/// 把 host 里"有没有响铃中的来电"同步进状态，变化时才发事件。
+/// 把 host 里"有没有响铃中的来电"同步进引擎内部状态。
+///
+/// 0.6.0 冻结：不再向 webview 发射无订阅方的 `call://rtc`（见 [`finish_status`]）；
+/// 状态仅由 `CallEngine::status()` 快照命令读取。
 fn sync_status(
     host: &CallHost,
     status: &Arc<Mutex<EngineStatus>>,
-    app: &AppHandle,
     audio_frames: u64,
     mic_frames: u64,
 ) {
     let live = host.manager().live_calls();
-    let mut changed = false;
     if let Ok(mut s) = status.lock() {
         let ringing = live.iter().any(|id| host.manager().phase_of(id).is_some());
         let call_id = live.first().cloned().unwrap_or_default();
@@ -247,7 +238,6 @@ fn sync_status(
             if !call_id.is_empty() {
                 s.call_id = call_id;
             }
-            changed = true;
         }
         let connected_peers = host.connected_count();
         if s.audio_frames != audio_frames
@@ -257,11 +247,6 @@ fn sync_status(
             s.audio_frames = audio_frames;
             s.mic_frames = mic_frames;
             s.connected_peers = connected_peers;
-            changed = true;
         }
-    }
-    if changed {
-        let snapshot = status.lock().map(|s| s.clone()).unwrap_or_default();
-        let _ = app.emit("call://rtc", &snapshot);
     }
 }

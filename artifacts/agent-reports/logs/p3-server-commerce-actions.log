@@ -1,0 +1,11 @@
+===== cargo test -p wxlike-server --test commerce_actions --locked -j2 RERUN (2026-12-14T02:28:43+08:00) =====
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+   Compiling wxlike-server v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/server)

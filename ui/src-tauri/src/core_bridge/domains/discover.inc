@@ -314,7 +314,10 @@ fn g07_discover_domain_router<R: tauri::Runtime>(
         //     g07_post(state, &format!("/api/orders/{order_id}/refund"), req, None)
         // }
 
-        _ => Err(unrouted(req)),
+        // translate.local.* 是桌面进程内直连混元的数据面（非本碎片的服务端代理），
+        // 兜底委托给 translate_local_router；它只接 7 个 translate.local.* 臂，
+        // 其余 action 仍由该 router 诚实回 unrouted，行为与旧的 Err(unrouted) 一致。
+        _ => translate_local_router(app, state, core, req),
     }
 }
 

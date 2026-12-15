@@ -32,7 +32,14 @@ async fn register_and_list_own_devices() {
     let rows = body.as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["platform"], "android");
-    assert_eq!(rows[0]["device_token"], "tok-1");
+    // 安全视图：不含推送 token 明文；仅有推送注册、无存活会话时用 push:<platform> 占位。
+    assert_eq!(rows[0]["device_id"], "push:android");
+    assert_eq!(rows[0]["push_enabled"], true);
+    assert!(
+        rows[0].get("device_token").is_none(),
+        "GET /api/devices must not leak the push token: {body}"
+    );
+    assert!(rows[0]["last_seen"].is_number());
 }
 
 #[tokio::test]

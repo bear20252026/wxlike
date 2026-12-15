@@ -1,0 +1,534 @@
+===== FALLBACK OVERLAY BUILD cargo test -p wxlike-server --test commerce_actions --locked -j2 (2026-12-14T02:42:12+08:00) =====
+CARGO_TARGET_DIR=/tmp/qa-p3-overlay (local overlay, NOT hpvs_fs /home/user)
+overlay         9.8G  443M  9.3G   5% /
+warning: unused workspace dependency `x25519-dalek`
+  --> Cargo.toml:27:1
+   |
+27 | x25519-dalek = { version = "2", features = ["static_secrets"] }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `x25519-dalek`
+warning: workspace (manifest) generated 1 warning
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.190
+   Compiling syn v3.0.9
+   Compiling cfg-if v1.0.5
+   Compiling syn v2.0.119
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling typenum v1.20.1
+   Compiling getrandom v0.2.17
+   Compiling jobserver v0.1.35
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.14
+   Compiling cc v1.8.0
+   Compiling zeroize_derive v1.5.0
+   Compiling zeroize v1.9.1
+   Compiling rand_core v0.6.4
+   Compiling subtle v2.6.1
+   Compiling version_check v0.9.5
+   Compiling pkg-config v0.3.34
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.18
+   Compiling generic-array v0.14.7
+   Compiling smallvec v1.16.3
+   Compiling bytes v1.12.1
+   Compiling crypto-common v0.1.7
+   Compiling zerocopy v0.8.63
+   Compiling rand_core v0.10.1
+   Compiling once_cell v1.21.4
+   Compiling pin-project-lite v0.2.17
+   Compiling block-buffer v0.10.4
+   Compiling getrandom v0.4.3
+   Compiling thiserror v2.0.21
+   Compiling digest v0.10.7
+   Compiling hybrid-array v0.4.15
+   Compiling thiserror-impl v2.0.21
+   Compiling ppv-lite86 v0.2.21
+   Compiling bitflags v2.13.2
+   Compiling zmij v1.0.23
+   Compiling equivalent v1.0.3
+   Compiling foldhash v0.2.0
+   Compiling serde_json v1.0.157
+   Compiling stable_deref_trait v1.2.1
+   Compiling cpufeatures v0.2.17
+   Compiling log v0.4.34
+   Compiling crypto-common v0.2.2
+   Compiling scopeguard v1.2.0
+   Compiling parking_lot_core v0.9.12
+   Compiling synstructure v0.14.0
+   Compiling lock_api v0.4.14
+   Compiling hashbrown v0.17.1
+   Compiling block-buffer v0.12.1
+   Compiling futures-core v0.3.34
+   Compiling zerofrom-derive v0.1.8
+   Compiling rand_chacha v0.3.1
+   Compiling zerofrom v0.1.8
+   Compiling slab v0.4.12
+   Compiling parking_lot v0.12.5
+   Compiling rand v0.8.8
+   Compiling socket2 v0.6.5
+   Compiling errno v0.3.14
+   Compiling cpufeatures v0.3.1
+   Compiling cmov v0.5.4
+   Compiling signal-hook-registry v1.4.8
+   Compiling ctutils v0.4.5
+   Compiling tokio-macros v2.7.2
+   Compiling mio v1.2.4
+   Compiling autocfg v1.5.1
+   Compiling futures-sink v0.3.34
+   Compiling tokio v1.53.3
+   Compiling vcpkg v0.2.15
+   Compiling block-padding v0.4.2
+   Compiling futures-macro v0.3.34
+   Compiling displaydoc v0.2.7
+   Compiling hex v0.4.3
+   Compiling futures-task v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling futures-util v0.3.34
+   Compiling inout v0.2.3
+   Compiling tracing-core v0.1.36
+   Compiling rustversion v1.0.23
+   Compiling const-oid v0.10.2
+   Compiling digest v0.11.3
+   Compiling sha2 v0.10.9
+   Compiling tracing-attributes v0.1.31
+   Compiling getrandom v0.3.4
+   Compiling crossbeam-utils v0.8.23
+   Compiling winnow v1.0.4
+   Compiling semver v1.0.28
+   Compiling rustc_version v0.4.1
+   Compiling indexmap v2.14.2
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling tracing v0.1.44
+   Compiling cipher v0.5.2
+   Compiling num-traits v0.2.19
+   Compiling http v1.5.0
+   Compiling anyhow v1.0.104
+   Compiling toml_datetime v1.1.2+spec-1.1.0
+   Compiling toml_edit v0.25.17+spec-1.1.0
+   Compiling curve25519-dalek v5.1.0
+   Compiling cmake v0.1.58
+   Compiling fs_extra v1.3.0
+   Compiling dunce v1.0.5
+   Compiling aws-lc-sys v0.46.0
+   Compiling proc-macro-crate v3.5.0
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling httparse v1.10.1
+   Compiling rand_core v0.9.5
+   Compiling chacha20 v0.10.2
+   Compiling libsqlite3-sys v0.39.1
+   Compiling ring v0.17.14
+   Compiling rustls-pki-types v1.15.1
+   Compiling allocator-api2 v0.2.21
+   Compiling base16ct v1.0.0
+   Compiling percent-encoding v2.3.2
+   Compiling serdect v0.4.3
+   Compiling sha2 v0.11.1
+   Compiling yoke-derive v0.8.4
+   Compiling signature v3.0.0
+   Compiling aws-lc-rs v1.18.2
+   Compiling base64 v0.23.1
+   Compiling ed25519 v3.0.0
+   Compiling yoke v0.8.3
+   Compiling rand_chacha v0.9.0
+   Compiling universal-hash v0.6.1
+   Compiling hashlink v0.12.2
+   Compiling inout v0.1.4
+   Compiling either v1.19.0
+   Compiling foldhash v0.1.5
+   Compiling byteorder v1.5.0
+   Compiling base64 v0.22.1
+   Compiling fallible-iterator v0.3.0
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling untrusted v0.9.0
+   Compiling rusqlite v0.41.1
+   Compiling hashbrown v0.15.5
+   Compiling itertools v0.14.0
+   Compiling cipher v0.4.4
+   Compiling poly1305 v0.9.1
+   Compiling rand v0.9.5
+   Compiling ed25519-dalek v3.0.0
+   Compiling rand v0.10.3
+   Compiling hmac v0.13.0
+   Compiling aead v0.6.1
+   Compiling universal-hash v0.5.1
+   Compiling bincode v1.3.3
+   Compiling arrayvec v0.7.8
+   Compiling synstructure v0.13.2
+   Compiling zerovec-derive v0.11.6
+   Compiling opaque-debug v0.3.1
+   Compiling base64ct v1.8.3
+   Compiling poly1305 v0.8.0
+   Compiling zerovec v0.11.8
+   Compiling chacha20poly1305 v0.11.0
+   Compiling hkdf v0.13.0
+   Compiling chacha20 v0.9.1
+   Compiling prost-derive v0.14.4
+   Compiling form_urlencoded v1.2.3
+   Compiling x25519-dalek v3.0.0
+   Compiling matrix-pickle-derive v0.2.3
+   Compiling sha1 v0.10.7
+   Compiling hmac v0.12.1
+   Compiling aead v0.5.2
+   Compiling rustls v0.23.46
+   Compiling cpubits v0.1.1
+   Compiling wxlike-limits v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/limits)
+   Compiling aes v0.9.3
+   Compiling chacha20poly1305 v0.10.1
+   Compiling matrix-pickle v0.2.3
+   Compiling hpke v0.14.1
+   Compiling prost v0.14.4
+   Compiling password-hash v0.5.0
+   Compiling cbc v0.2.1
+   Compiling wxlike-types v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/types)
+   Compiling blake2 v0.10.6
+   Compiling serde_bytes v0.11.19
+   Compiling async-trait v0.1.92
+   Compiling utf8_iter v1.0.4
+   Compiling vodozemac v0.11.2
+   Compiling argon2 v0.5.3
+   Compiling http-body v1.1.0
+   Compiling futures-channel v0.3.34
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.9
+   Compiling siphasher v1.0.4
+   Compiling crc32fast v1.5.2
+   Compiling time-macros v0.2.32
+   Compiling wxlike-core v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/core)
+   Compiling tinystr v0.8.4
+   Compiling deranged v0.5.9
+   Compiling rustc-hash v2.1.3
+   Compiling mime v0.3.17
+   Compiling num_threads v0.1.7
+   Compiling powerfmt v0.2.1
+   Compiling litemap v0.8.3
+   Compiling simd-adler32 v0.3.10
+   Compiling data-encoding v2.11.1
+   Compiling tower-service v0.3.3
+   Compiling writeable v0.6.4
+   Compiling icu_locale_core v2.3.0
+   Compiling time v0.3.55
+   Compiling potential_utf v0.1.6
+   Compiling yoke-derive v0.7.5
+   Compiling zerotrie v0.2.5
+   Compiling encoding_rs v0.8.42
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling icu_properties_data v2.3.0
+   Compiling try-lock v0.2.5
+   Compiling tower-layer v0.3.3
+   Compiling adler2 v2.0.1
+   Compiling httpdate v1.0.3
+   Compiling icu_normalizer_data v2.3.0
+   Compiling want v0.3.2
+   Compiling icu_provider v2.3.1
+   Compiling yoke v0.7.5
+   Compiling icu_collections v2.3.0
+   Compiling http-body-util v0.1.5
+   Compiling multer v3.1.0
+   Compiling zerovec-derive v0.10.4
+   Compiling core_detect v1.0.0
+   Compiling multiversion_no_op v1.0.0
+   Compiling thiserror v1.0.69
+   Compiling sync_wrapper v1.0.2
+   Compiling crossbeam-epoch v0.9.21
+   Compiling tinyvec v1.13.3
+   Compiling simdutf8 v0.1.5
+   Compiling atomic-waker v1.1.2
+   Compiling hyper v1.12.0
+   Compiling zerovec v0.10.4
+   Compiling miniz_oxide v0.9.1
+   Compiling tungstenite v0.29.0
+   Compiling webpki-roots v1.0.10
+   Compiling thiserror-impl v1.0.69
+   Compiling zstd-safe v8.2.0
+   Compiling spin v0.9.9
+   Compiling ryu v1.0.23
+   Compiling crc-catalog v2.5.0
+   Compiling crc v3.4.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling tokio-tungstenite v0.29.0
+   Compiling flate2 v1.1.10
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling hyper-util v0.1.21
+   Compiling axum-core v0.5.6
+   Compiling tower v0.5.3
+   Compiling serde_path_to_error v0.1.20
+   Compiling axum-macros v0.5.1
+   Compiling paste v1.0.15
+   Compiling portable-atomic v1.15.0
+   Compiling matchit v0.8.4
+   Compiling regex-syntax v0.8.11
+   Compiling axum v0.8.9
+   Compiling idna_adapter v1.2.2
+   Compiling tinystr v0.7.6
+   Compiling phf_shared v0.11.3
+   Compiling openssl-src v300.6.1+3.6.3
+   Compiling bytemuck_derive v1.12.1
+   Compiling crunchy v0.2.4
+   Compiling writeable v0.5.5
+   Compiling litemap v0.7.5
+   Compiling cfg_aliases v0.2.2
+   Compiling icu_locid_transform_data v1.5.1
+   Compiling icu_locid v1.5.0
+   Compiling bytemuck v1.25.2
+   Compiling openssl-sys v0.9.117
+   Compiling phf_generator v0.11.3
+   Compiling idna v1.1.0
+   Compiling zstd v0.14.3
+   Compiling icu_provider_macros v1.5.0
+   Compiling libm v0.2.16
+   Compiling strsim v0.11.1
+   Compiling parking v2.2.1
+   Compiling icu_properties_data v1.5.1
+   Compiling fast-float2 v0.2.4
+   Compiling static_assertions v1.1.0
+   Compiling ident_case v1.0.1
+   Compiling sptr v0.3.2
+   Compiling boa_string v0.20.0
+   Compiling darling_core v0.24.1
+   Compiling event-listener v5.4.2
+   Compiling icu_provider v1.5.0
+   Compiling url v2.5.9
+   Compiling phf_macros v0.11.3
+   Compiling webpki-roots v0.26.11
+   Compiling unicode-normalization v0.1.26
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling hkdf v0.12.4
+   Compiling boa_macros v0.20.0
+   Compiling hashlink v0.10.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling tokio-stream v0.1.19
+   Compiling futures-intrusive v0.5.0
+   Compiling ownedbytes v0.9.0
+   Compiling md-5 v0.10.6
+   Compiling thin-vec v0.2.21
+   Compiling unicode-bidi v0.3.18
+   Compiling rustix v1.1.6
+   Compiling pxfm v0.1.30
+   Compiling crossbeam-deque v0.8.8
+   Compiling typeid v1.0.3
+   Compiling boa_profiler v0.20.0
+   Compiling unicode-properties v0.1.5
+   Compiling fastrand v2.5.0
+   Compiling openssl-probe v0.2.1
+   Compiling prettyplease v0.3.0
+   Compiling zune-core v0.5.3
+   Compiling zune-jpeg v0.5.15
+   Compiling rustls-native-certs v0.8.5
+   Compiling stringprep v0.1.5
+   Compiling boa_gc v0.20.0
+   Compiling moxcms v0.8.1
+   Compiling tantivy-common v0.27.0
+   Compiling png v0.18.1
+   Compiling icu_locid_transform v1.5.0
+   Compiling bitpacking v0.9.3
+   Compiling phf v0.11.3
+   Compiling darling_macro v0.24.1
+   Compiling quinn-udp v0.5.16
+   Compiling regex-automata v0.4.18
+   Compiling icu_collections v1.5.0
+   Compiling atoi v2.0.0
+   Compiling num-integer v0.1.47
+   Compiling rapidhash v4.5.1
+   Compiling memoffset v0.9.1
+   Compiling raw-cpuid v11.6.0
+   Compiling erased-serde v0.4.10
+   Compiling openssl v0.10.81
+   Compiling linux-raw-sys v0.12.1
+   Compiling rayon-core v1.13.0
+   Compiling utf8-ranges v1.0.5
+   Compiling home v0.5.12
+   Compiling whoami v1.6.1
+   Compiling byteorder-lite v0.1.0
+   Compiling foreign-types-shared v0.1.1
+   Compiling dotenvy v0.15.7
+   Compiling icu_normalizer_data v1.5.1
+   Compiling foreign-types v0.3.2
+   Compiling image v0.25.10
+   Compiling tantivy-fst v0.5.0
+   Compiling quanta v0.12.6
+   Compiling metrics v0.24.6
+   Compiling num-bigint v0.4.8
+   Compiling icu_properties v1.5.1
+   Compiling darling v0.24.1
+   Compiling fastbloom v0.17.0
+   Compiling boa_interner v0.20.0
+   Compiling tantivy-bitpacker v0.27.0
+   Compiling quinn v0.11.12
+   Compiling fxhash v0.2.1
+   Compiling hashbrown v0.16.1
+   Compiling rand_xoshiro v0.7.0
+   Compiling lru v0.18.5
+   Compiling rand_pcg v0.10.2
+   Compiling openssl-macros v0.1.1
+   Compiling sketches-ddsketch v0.3.1
+   Compiling g2poly v1.2.2
+   Compiling minimal-lexical v0.2.1
+   Compiling typetag v0.2.23
+   Compiling lru-slab v0.1.3
+   Compiling unicase v2.10.0
+   Compiling murmurhash32 v0.4.0
+   Compiling tantivy-stacker v0.27.0
+   Compiling mime_guess v2.0.5
+   Compiling nom v7.1.3
+   Compiling g2gen v1.2.2
+   Compiling metrics-util v0.19.1
+   Compiling regress v0.10.5
+   Compiling sctp-proto v0.3.0
+   Compiling tantivy-sstable v0.27.0
+   Compiling bon-macros v3.10.3
+   Compiling rustls-webpki v0.103.16
+   Compiling boa_ast v0.20.0
+   Compiling sqlx-core v0.8.6
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling quinn-proto v0.11.19
+   Compiling sqlx-postgres v0.8.6
+   Compiling sqlx v0.8.6
+   Compiling wxlike-api v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/api)
+   Compiling yasna v0.5.2
+   Compiling wxlike-message v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/message)
+   Compiling pem v3.0.6
+   Compiling ureq-proto v0.6.5
+   Compiling num_enum_derive v0.7.6
+   Compiling ordered-float v5.5.0
+   Compiling combine v4.6.9
+   Compiling wxlike-persistence v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/persistence)
+   Compiling typetag-impl v0.2.23
+   Compiling downcast-rs v2.0.2
+   Compiling fastdivide v0.4.2
+   Compiling fnv v1.0.7
+   Compiling inventory v0.3.25
+   Compiling utf16_iter v1.0.5
+   Compiling write16 v1.0.0
+   Compiling utf8-zero v0.8.1
+   Compiling hashbrown v0.14.5
+   Compiling dashmap v6.2.1
+   Compiling ureq v3.5.0
+   Compiling str0m v0.9.0
+   Compiling icu_normalizer v1.5.0
+   Compiling tantivy-query-grammar v0.27.0
+   Compiling tantivy-columnar v0.27.0
+   Compiling num_enum v0.7.6
+   Compiling rcgen v0.13.2
+   Compiling intrusive-collections v0.9.7
+   Compiling boa_parser v0.20.0
+   Compiling rayon v1.12.0
+   Compiling bon v3.10.3
+   Compiling metrics-exporter-prometheus v0.16.2
+   Compiling g2p v1.2.2
+   Compiling tempfile v3.27.0
+   Compiling fs4 v0.13.1
+   Compiling regex v1.13.1
+   Compiling wxlike-dpage v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/dpage)
+   Compiling wxlike-http-auth v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/http-auth)
+   Compiling wxlike-wire v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/wire)
+   Compiling wxlike-mq v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/mq)
+   Compiling itertools v0.13.0
+   Compiling wxlike-favorites v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/favorites)
+   Compiling crossbeam-channel v0.5.17
+   Compiling arc-swap v1.9.2
+   Compiling tokio-util v0.7.20
+   Compiling measure_time v0.9.0
+   Compiling uuid v1.28.0
+   Compiling aho-corasick v1.1.5
+   Compiling serde-tuple-vec-map v1.0.1
+   Compiling sketches-ddsketch v0.4.1
+   Compiling tantivy-tokenizer-api v0.7.0
+   Compiling memmap2 v0.9.11
+   Compiling oneshot v0.1.13
+   Compiling lz4_flex v0.14.0
+   Compiling levenshtein_automata v0.2.1
+   Compiling frostem v1.20260821.8
+   Compiling ryu-js v1.0.3
+   Compiling datasketches v0.5.0
+   Compiling option-ext v0.2.0
+   Compiling unwrap-infallible v1.0.0
+   Compiling htmlescape v0.3.1
+   Compiling base32 v0.5.1
+   Compiling constant_time_eq v0.3.1
+   Compiling tap v1.0.1
+   Compiling pollster v0.4.0
+   Compiling lazy_static v1.5.1
+   Compiling census v0.4.2
+   Compiling boa_engine v0.20.0
+   Compiling tantivy v0.27.0
+   Compiling sharded-slab v0.1.7
+   Compiling totp-rs v5.7.2
+   Compiling dirs-sys v0.5.0
+   Compiling wxlike-content v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/content)
+   Compiling wxlike-net v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/net)
+   Compiling rqrr v0.11.0
+   Compiling wxlike-rtc v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/rtc)
+   Compiling wxlike-ledger v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/ledger)
+   Compiling qrcode v0.14.1
+   Compiling matchers v0.2.0
+   Compiling wxlike-security v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/security)
+   Compiling wxlike-identity v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/identity)
+   Compiling wxlike-relations v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/relations)
+   Compiling wxlike-vision v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/vision)
+   Compiling wxlike-risk v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/risk)
+   Compiling pbkdf2 v0.12.2
+   Compiling tracing-log v0.2.0
+   Compiling wxlike-report v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/report)
+   Compiling wxlike-moderation v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/moderation)
+   Compiling thread_local v1.1.10
+   Compiling nu-ansi-term v0.50.3
+   Compiling http-range-header v0.4.2
+   Compiling tracing-subscriber v0.3.23
+   Compiling tower-http v0.7.1
+   Compiling wxlike-platform v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/platform)
+   Compiling wxlike-translation v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/translation)
+   Compiling wxlike-discovery v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/discovery)
+   Compiling wxlike-commerce v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/commerce)
+   Compiling wxlike-push v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/push)
+   Compiling wxlike-search v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/search)
+   Compiling dirs v6.0.0
+   Compiling wxlike-container v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/container)
+   Compiling wxlike-media v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/media)
+   Compiling wxlike-service-catalog v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/service-catalog)
+   Compiling wxlike-miniapps v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/features/miniapps)
+   Compiling wxlike-video v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/crates/video)
+   Compiling utf-8 v0.7.6
+   Compiling tungstenite v0.24.0
+   Compiling wxlike-server v0.1.0 (/home/user/Doubao/chats/38455306599034882/wt/prefill/server)
+   Compiling tokio-tungstenite v0.24.0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11m 35s
+     Running tests/commerce_actions.rs (/tmp/qa-p3-overlay/debug/build/wxlike-server/8789dd3f0923b802/out/commerce_actions-8789dd3f0923b802)
+
+running 25 tests
+test action_with_bad_token_is_401 ... ok
+test action_without_token_is_401_not_404 ... ok
+test balance_and_statement_are_self_scoped_reads ... ok
+test actor_comes_from_token_not_payload ... ok
+test file_backed_payment_posts_exactly_one_journal ... ok
+test order_cancel_paid_is_illegal_transition ... ok
+test backstage_audience_gate_reconcile_and_entitlement ... ok
+test order_create_pay_fulfil_flow_and_idempotency ... ok
+test payment_create_is_idempotent_and_conflict_on_changed_params ... ok
+test provider_timeout_maps_to_504_and_leaves_state_unknown ... ok
+test payment_error_classification ... ok
+test payment_refresh_pending_changes_nothing_and_is_read_safe ... ok
+test payment_refresh_forbidden_for_outsider ... ok
+test redpacket_cover_id_is_whitelisted_and_arbitrary_urls_are_rejected ... ok
+test redpacket_claim_after_depleted_by_second_member_returns_409 ... ok
+test redpacket_create_forbidden_for_non_member ... ok
+test redpacket_direct_conversation_allows_both_parties_and_rejects_third_party ... ok
+test redpacket_requires_real_group_membership ... ok
+test transfer_create_insufficient_funds_does_not_freeze ... ok
+test transfer_accept_by_non_payee_403_and_keeps_pending ... ok
+test transfer_accept_forbidden_for_non_payee ... ok
+test transfer_create_same_idempotency_key_replays_and_freezes_once ... ok
+test transfer_insufficient_funds_is_conflict ... ok
+test unknown_action_is_bad_input ... ok
+test transfer_prepare_create_accept_is_idempotent ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.05s
+
+SERVER_OVERLAY_EXIT=0

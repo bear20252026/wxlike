@@ -21,6 +21,9 @@ import { ToastProvider } from "../../ui";
 import { ThemeProvider, __setThemeServiceForTest } from "../../theme";
 import { SettingsContent } from "../settings";
 import { __setDemoModeForTest } from "../../demo";
+// 期望值直接读 package.json（与 vite/vitest define 注入的 VITE_APP_VERSION 同源），
+// 不在测试里硬编码版本号，避免发版升版本后断言漂移。
+import pkg from "../../../../package.json";
 
 // 账号页的 StorageSection/AutostartSection 直接用 getWinCoreClient() 单例，
 // 测试必须把 fake client 注入该单例（与 group-settings.test.tsx 同款），
@@ -32,6 +35,9 @@ vi.mock("../../service", async (importOriginal) => {
   return {
     ...actual,
     getWinCoreClient: () => mockWinClient.current ?? actual.getWinCoreClient(),
+    // 存储/自启/快捷键等统一经 getWinBridgeApi()；测试接到同一个 fake core。
+    getWinBridgeApi: () =>
+      actual.createWinBridgeApi(mockWinClient.current ?? actual.getWinCoreClient()),
   };
 });
 
@@ -171,6 +177,93 @@ describe("设置 · 真实态 preferences", () => {
       "aria-disabled",
       "true",
     );
+  });
+});
+
+describe("设置 · 系统全局快捷键（platform.shortcut）", () => {
+  it("注册成功后显示本次会话已注册，注销调用 platform.shortcut.unregister", async () => {
+    const { svc, fake } = makeService((req) => {
+      if (req.action_id === "preferences.get") return ok({});
+      if (req.action_id === "platform.shortcut.register") return ok({ registered: true });
+      if (req.action_id === "platform.shortcut.unregister") return ok({ registered: false });
+      return ok({});
+    });
+    renderSettings(svc, "shortcuts");
+
+    const input = await screen.findByRole("textbox", { name: "全局快捷键组合" });
+    expect(input).toHaveValue("CmdOrCtrl+Shift+K");
+
+    fireEvent.click(screen.getByRole("button", { name: "注册" }));
+    await waitFor(() => {
+      const call = fake.calls.find((c) => c.action_id === "platform.shortcut.register");
+      expect(call?.params).toMatchObject({ accelerator: "CmdOrCtrl+Shift+K" });
+    });
+    expect(await screen.findByText(/本次会话已注册：CmdOrCtrl\+Shift\+K/)).toBeInTheDocument();
+
+    const unregisterBtn = screen.getByRole("button", { name: "注销" });
+    expect(unregisterBtn).toBeEnabled();
+    fireEvent.click(unregisterBtn);
+    await waitFor(() => {
+      const call = fake.calls.find((c) => c.action_id === "platform.shortcut.unregister");
+      expect(call?.params).toMatchObject({ accelerator: "CmdOrCtrl+Shift+K" });
+    });
+  });
+
+  it("注册冲突/失败时回显真实错误，不标记已注册、不调注销", async () => {
+    const { svc, fake } = makeService((req) => {
+      if (req.action_id === "preferences.get") return ok({});
+      if (req.action_id === "platform.shortcut.register") {
+        return fail(domainError("CONFLICT", "快捷键已被其他应用占用"));
+      }
+      return ok({});
+    });
+    renderSettings(svc, "shortcuts");
+
+    await screen.findByRole("textbox", { name: "全局快捷键组合" });
+    fireEvent.click(screen.getByRole("button", { name: "注册" }));
+
+    expect(await screen.findByText(/全局快捷键操作失败：.*快捷键已被其他应用占用/)).toBeInTheDocument();
+    expect(screen.queryByText(/本次会话已注册/)).toBeNull();
+    expect(fake.calls.some((c) => c.action_id === "platform.shortcut.unregister")).toBe(false);
+  });
+});
+
+describe("设置 · 关于版本口径", () => {
+  it("app.info 返回 Cargo 版本时优先显示并标注来源为 app.info", async () => {
+    const { svc } = makeService((req) => {
+      if (req.action_id === "preferences.get") return ok({});
+      if (req.action_id === "app.info") {
+        return ok({
+          name: "wxlike-desktop",
+          version: "9.9.9",
+          platform: "windows",
+          arch: "x86_64",
+          build_profile: "release",
+          commit: "abc1234",
+          built_at: "2026-12-12",
+        });
+      }
+      return ok({});
+    });
+    renderSettings(svc, "about");
+
+    expect(await screen.findByText(/v9\.9\.9-/)).toBeInTheDocument();
+    expect(screen.getByText(/app\.info（Cargo\.toml version/)).toBeInTheDocument();
+  });
+
+  it("app.info 无有效版本时回退构建常量 VITE_APP_VERSION，不伪造", async () => {
+    const { svc } = makeService((req) => {
+      if (req.action_id === "preferences.get") return ok({});
+      if (req.action_id === "app.info") return ok({});
+      return ok({});
+    });
+    renderSettings(svc, "about");
+
+    // vitest 经 vitest.config.ts 的 define 注入 package.json version（与 vite.config.ts 同源）；
+    // 期望值从 package.json 派生，不硬编码具体版本，发版升版无需改本断言。
+    const expectedVersion = pkg.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(await screen.findByText(new RegExp(`v${expectedVersion}-`))).toBeInTheDocument();
+    expect(screen.getByText(/构建常量 VITE_APP_VERSION/)).toBeInTheDocument();
   });
 });
 

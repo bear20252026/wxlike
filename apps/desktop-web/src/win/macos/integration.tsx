@@ -24,6 +24,7 @@ import { installSwipeBack } from "./swipe";
 import { installSheetKeys } from "./sheet-keys";
 import { addAttachments } from "./dnd";
 import {
+  hostCloseWindow,
   hostFocusWindow,
   hostSetBadge,
   onDragDrop,
@@ -73,6 +74,28 @@ export function macMenuRoute(id: string): string | null {
   if (id === "preferences") return "/settings";
   if (id === "new_chat") return NEW_CHAT_ROUTE;
   if (id === "find") return "/chats";
+  return null;
+}
+
+/**
+ * find（Cmd+F）：先确保在聊天列表，再广播 wx:focus-search 让聊天页聚焦搜索框，
+ * 并在挂载后直接 focus 一次输入框（与历史 main.tsx 行为一致，收敛到 macOS 集成唯一路径）。
+ */
+export function focusChatSearchInput(): void {
+  window.dispatchEvent(new CustomEvent("wx:focus-search"));
+  window.setTimeout(() => {
+    document.querySelector<HTMLInputElement>(".wx-search input")?.focus();
+  }, 120);
+}
+
+/**
+ * 原生菜单 id 的非路由副作用（纯函数，便于单测）：
+ * find → 聚焦搜索；close_window → 宿主关窗；其余无副作用。
+ * 路由跳转统一由 macMenuRoute 负责，避免 main.tsx 与本模块重复订阅 mac:menu。
+ */
+export function macMenuExtraAction(id: string): "focus-search" | "close-window" | null {
+  if (id === "find") return "focus-search";
+  if (id === "close_window") return "close-window";
   return null;
 }
 
@@ -142,12 +165,18 @@ export function MacIntegration() {
     [],
   );
 
-  // 原生菜单（契约 §2.4）。
+  // 原生菜单（契约 §2.4）——macOS 菜单事件的唯一前端处理路径：
+  // 路由动作走 macMenuRoute；find 额外聚焦搜索；close_window 走宿主关窗。
+  // 历史上 main.tsx 也订阅 mac:menu 并对 new_chat 广播无人监听的 wx:new-chat，
+  // 已收敛删除，避免 /chats 与 /contacts 两条路径互相覆盖。
   useEffect(
     () =>
       onMacMenu((id) => {
         const target = macMenuRoute(id);
         if (target) go(target);
+        const extra = macMenuExtraAction(id);
+        if (extra === "focus-search") focusChatSearchInput();
+        else if (extra === "close-window") void hostCloseWindow();
       }),
     [],
   );

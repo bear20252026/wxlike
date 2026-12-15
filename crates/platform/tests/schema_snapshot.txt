@@ -31,6 +31,14 @@ audit_log.detail TEXT notnull=1 pk=0
 blocks.user_id TEXT notnull=1 pk=1
 blocks.blocked_id TEXT notnull=1 pk=2
 blocks.created_at INTEGER notnull=1 pk=0
+call_session.id TEXT notnull=0 pk=1
+call_session.conv_id TEXT notnull=1 pk=0
+call_session.caller_id TEXT notnull=1 pk=0
+call_session.callee_id TEXT notnull=1 pk=0
+call_session.kind TEXT notnull=1 pk=0
+call_session.state TEXT notnull=1 pk=0
+call_session.created_at INTEGER notnull=1 pk=0
+call_session.ended_at INTEGER notnull=1 pk=0
 captcha.id TEXT notnull=0 pk=1
 captcha.answer_hash TEXT notnull=1 pk=0
 captcha.created_at INTEGER notnull=1 pk=0
@@ -210,6 +218,11 @@ group_members.user_id TEXT notnull=1 pk=2
 group_members.role TEXT notnull=1 pk=0
 group_members.my_remark TEXT notnull=1 pk=0
 group_members.joined_at INTEGER notnull=1 pk=0
+group_mentions.group_id TEXT notnull=1 pk=1
+group_mentions.message_id TEXT notnull=1 pk=2
+group_mentions.sender_id TEXT notnull=1 pk=0
+group_mentions.mentioned_user_id TEXT notnull=1 pk=3
+group_mentions.created_at INTEGER notnull=1 pk=0
 group_meta.group_id TEXT notnull=0 pk=1
 group_meta.visibility TEXT notnull=1 pk=0
 group_meta.dissolved_at INTEGER notnull=0 pk=0
@@ -700,6 +713,9 @@ users.totp_secret TEXT notnull=0 pk=0
 users.totp_enabled INTEGER notnull=1 pk=0
 users.avatar TEXT notnull=1 pk=0
 users.signature TEXT notnull=1 pk=0
+users.gender TEXT notnull=1 pk=0
+users.region TEXT notnull=1 pk=0
+users.phone TEXT notnull=1 pk=0
 users.created_at INTEGER notnull=1 pk=0
 users.deleted_at INTEGER notnull=0 pk=0
 users.suspended INTEGER notnull=1 pk=0

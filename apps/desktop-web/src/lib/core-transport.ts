@@ -39,7 +39,7 @@ import {
   type Json,
   type Transport,
 } from "./http";
-import { newRequest, ACTIONS, type CoreHandle, type DomainError } from "../shell/core-contract";
+import { newRequest, ACTIONS, type ActionId, type CoreHandle, type DomainError } from "../shell/core-contract";
 import { clearBrowserSecretCache } from "../shell/platform/web-platform";
 
 /**
@@ -1146,6 +1146,24 @@ export function toApiError(error: DomainError, path: string): ApiError {
     // 本地文件系统 IO 失败（打开/读/写）→ 500 类，绝不折成 NOT_IMPLEMENTED。
     IO_ERROR: { status: 500, code: "server" },
     INTERNAL: { status: 0, code: "server" },
+    // 核心/桥尚未就绪（Rust NOT_READY，非可重试）：按 503 服务暂不可用映射。
+    NOT_READY: { status: 503, code: "server" },
+    // 桌面本地直连翻译域码（BridgeError::Domain 原样透传）。新翻译流程走 core.call
+    // + ServiceError.rawCode，不经过本遗留 HTTP 映射；这里仅为 Record 穷尽性补全，
+    // 按语义归到既有 ApiErrorCode，绝不折成空成功。
+    TRANSLATION_CONSENT_REQUIRED: { status: 409, code: "conflict" },
+    TRANSLATION_RATE_LIMITED: { status: 429, code: "rate_limited" },
+    TRANSLATION_INVALID_ARGUMENT: { status: 400, code: "bad_request" },
+    TRANSLATION_TIMEOUT: { status: 0, code: "timeout" },
+    TRANSLATION_CANCELLED: { status: 0, code: "cancelled" },
+    TRANSLATION_NO_NETWORK: { status: 0, code: "network" },
+    TRANSLATION_UPSTREAM_RATE_LIMITED: { status: 429, code: "rate_limited" },
+    TRANSLATION_UPSTREAM_UNAVAILABLE: { status: 503, code: "server" },
+    TRANSLATION_UNAUTHORIZED: { status: 401, code: "unauthorized" },
+    TRANSLATION_BAD_RESPONSE: { status: 502, code: "server" },
+    TRANSLATION_DISABLED: { status: 501, code: "blocked" },
+    TRANSLATION_SERVER_PROXY_UNCONFIGURED: { status: 501, code: "blocked" },
+    TRANSLATION_INTERNAL: { status: 500, code: "server" },
   };
   const mapped = table[error.code] ?? { status: 0, code: "server" as ApiErrorCode };
   return new ApiError(mapped.status, error.message || `核心返回 ${error.code}`, path, mapped.code);
@@ -1181,7 +1199,8 @@ function coreRoutingTransport(): Transport {
     }
     const { route, match } = hit;
     const body = (opts.body ?? {}) as Json;
-    const request = newRequest(route.action, route.toParams(match, body), opts.idempotencyKey);
+    // 遗留 HTTP 路由表的 action 字段是 string；进入核心边界时收窄为契约 ActionId。
+    const request = newRequest(route.action as ActionId, route.toParams(match, body), opts.idempotencyKey);
     const generation = session.generation;
     session.pending.add(request.request_id);
 

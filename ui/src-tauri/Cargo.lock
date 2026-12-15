@@ -8716,8 +8716,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -9102,8 +9100,10 @@ dependencies = [
  "hex",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "ureq",
  "wxlike-vision",
 ]
 
@@ -9118,7 +9118,7 @@ dependencies = [
 
 [[package]]
 name = "wxlike-ui"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -9152,6 +9152,7 @@ dependencies = [
  "wxlike-platform",
  "wxlike-rtc",
  "wxlike-server",
+ "wxlike-translation",
  "wxlike-types",
 ]
 

@@ -12,7 +12,7 @@
 |---|---|---|
 | Rust | `BridgeError` 有 `From<String>` 启发式分类；IO 错误被映射成 `NotImpl` | `support_state.inc:42-72`、`platform.inc:871-883` |
 | 桌面 | 传输层把失败吞成 `null`/`false` | `platform.ts:80-82`、`bridge.ts:16-18,41-43` |
-| Android | `runCatching{}.getOrNull()`，`onFailure` 常缺 | `PagesA.kt:145-154`、`PagesD.kt:1491` |
+| Android | `runCatching{}.getOrNull()`，`onFailure` 常缺 | `PagesA.kt:145-154`、`旧D合集.kt:1491` |
 | 服务端 | `mount_common.rs:31-37` 已统一标签（**正面范式**，应推广） | `03 §5` |
 
 后果：用户看到空白或假数据；日志里没有可聚合的错误码；重试逻辑靠猜。

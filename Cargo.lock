@@ -7036,7 +7036,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -7101,6 +7100,7 @@ dependencies = [
  "wxlike-client-native",
  "wxlike-cmd",
  "wxlike-core",
+ "wxlike-translation",
  "wxlike-types",
 ]
 
@@ -7532,8 +7532,10 @@ dependencies = [
  "hex",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "ureq",
  "wxlike-vision",
 ]
 

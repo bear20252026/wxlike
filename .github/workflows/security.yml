@@ -1,7 +1,19 @@
 name: security
 
 on:
-  workflow_call: null
+  # 每日定时安全扫描：cron "0 18 * * *" = UTC 18:00 = 北京时间次日 02:00。
+  # 选在凌晨低峰、避开白天发版窗口。注意 GitHub 只从默认分支注册 schedule：
+  # 本 PR 合入 build/prefill-server 后，还需随集成分支进入 main 才会真正触发。
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_call:
+    # release.yml 以无参方式调用本工作流；release_review 显式默认 false，
+    # 调用方不传参也不会触发阻塞式发版复核。
+    inputs:
+      release_review:
+        description: "Run the blocking release evidence review (requires online advisories)"
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       release_review:
@@ -104,7 +116,11 @@ jobs:
 
   online:
     name: security (online advisories)
-    if: github.event_name == 'workflow_dispatch'
+    # 手动 dispatch 与每日 schedule 都跑在线公告扫描，避免定时扫描静默跳过核心
+    # 在线检查。workflow_call（release.yml 无参调用）保持历史语义：不在 release
+    # 门禁里跑外部网络公告检查，避免发版被网络抖动阻塞；release 复核走显式
+    # workflow_dispatch + release_review=true。
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -116,13 +132,21 @@ jobs:
         run: python -m sourceaudit advisories check --root . --timeout 20
 
   # One context that can be made required: #277 exists because "the workflow goes
-  # red" and "the merge is blocked" are two different settings, and the two jobs
-  # that run on every PR were not named by any required context. Aggregate them
-  # into a single check so the admin only has to require one string.
+  # red" and "the merge is blocked" are two different settings. Aggregate the
+  # always-run security jobs into a single check so the admin only has to require
+  # one string.
   #
-  # Only jobs that run on every event may be needed here. `online` and
-  # `release-review` are dispatch-only: needing them would leave this
-  # job pending forever on a normal PR.
+  # Only jobs that run on every supported event may be needed here.
+  # classify/static/regression run on workflow_call, workflow_dispatch and
+  # schedule, so they are the gate's needs. `online` runs on dispatch+schedule
+  # but NOT workflow_call (release caller semantics), and `release-review` runs
+  # only on explicit dispatch with release_review=true; needing either would
+  # leave this job pending on the release workflow_call path.
+  #
+  # Fail-closed: any non-success result from static/regression (including
+  # `skipped`) fails the gate. The only intentional pass is the classify-reported
+  # docs-only branch; on schedule classify forces docs_only=false (no PR/base sha),
+  # so a schedule run can never take the "all heavy jobs skipped => green" path.
   gate:
     name: security (gate)
     needs: [classify, static, regression]
@@ -146,6 +170,8 @@ jobs:
             name="${pair%%=*}"
             result="${pair#*=}"
             echo "security $name -> $result"
+            # skipped / failure / cancelled all count as not-success -> fail closed;
+            # there is no "all skipped => gate green" path except docs-only early exit.
             if [ "$result" != "success" ]; then
               echo "::error::security job $name did not succeed (result=$result); security (gate) fails so it can block the merge"
               fail=1
@@ -155,7 +181,11 @@ jobs:
 
   release-review:
     name: security (release evidence)
-    if: github.event_name == 'workflow_dispatch' && inputs.release_review
+    # 仅显式 workflow_dispatch 且 release_review=true 才跑阻塞式发版复核。
+    # schedule / workflow_call 下 event_name 不匹配，&& 短路不会求值 inputs，
+    # 即使 schedule 事件 inputs 为空也不会报错或误触发；workflow_dispatch 与
+    # workflow_call 两处的 release_review 输入均显式默认 false。
+    if: github.event_name == 'workflow_dispatch' && inputs.release_review == true
     needs: [static, regression, online]
     runs-on: ubuntu-latest
     timeout-minutes: 10

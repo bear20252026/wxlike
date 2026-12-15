@@ -1,56 +1,23 @@
 package com.wxlike.mobile.ui.v2.pages
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
-import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
-import com.wxlike.mobile.ui.v2.components.LocalWxToast
-import com.wxlike.mobile.ui.v2.components.WxNavBar
-import com.wxlike.mobile.ui.v2.components.WxScreen
-import com.wxlike.mobile.ui.v2.components.WxSettingsGroup
-import com.wxlike.mobile.ui.v2.components.WxSettingsRow
-import com.wxlike.mobile.ui.v2.components.WxSwitch
 
 /**
- * v4 二级页：界面与显示（设计稿 12-界面与显示.png，400×890dp 画布）。
- * 组 1：深色模式（跟随系统）/ 支持横屏模式（关）；组 2：字体大小 / 多语言（跟随系统）/ 翻译。
- * 所有写操作仅 toast「演示模式」，不伪造状态。
+ * 界面与显示（WxPage.DISPLAY_SETTINGS 路由）：BLOCKED。
+ * 深色模式/字号/语言/字体等偏好无 settings 持久化 FFI 方法，服务端无 settings 路由。
  */
 @Composable
 fun DisplaySettingsPage(nav: WxNav) {
-    val toast = LocalWxToast.current
-    WxScreen(bg = WxColor.pageBg) {
-        WxNavBar("界面与显示", onBack = { nav.pop() })
-
-        WxSettingsGroup(gapTop = 0.dp) {
-            WxSettingsRow(
-                label = "深色模式",
-                value = "跟随系统",
-                onClick = { toast("演示模式") },
-            )
-            WxSettingsRow(
-                label = "支持横屏模式",
-                chevron = false,
-                trailing = { WxSwitch(checked = false) },
-                showDivider = false,
-            )
-        }
-
-        WxSettingsGroup {
-            WxSettingsRow(
-                label = "字体大小",
-                onClick = { toast("演示模式") },
-            )
-            WxSettingsRow(
-                label = "多语言",
-                value = "跟随系统",
-                onClick = { toast("演示模式") },
-            )
-            WxSettingsRow(
-                label = "翻译",
-                onClick = { toast("演示模式") },
-                showDivider = false,
-            )
-        }
-    }
+    WxBlockedScreen(
+        title = "界面与显示",
+        onBack = { nav.pop() },
+        missingLayer = "FFI 无 settings.* 持久化方法（深色模式/字号/语言/字体均未导出）；服务端无 settings 路由。",
+        detail = "当前版本不保存界面偏好，开关不会伪造为已生效。",
+        blockedRows = listOf(
+            "深色模式" to "主题偏好无 settings FFI 持久化，当前不可用",
+            "字体大小" to "字号偏好无 settings FFI 持久化，当前不可用",
+            "语言" to "语言偏好无 settings FFI 与多语言资源平面，当前不可用",
+        ),
+    )
 }

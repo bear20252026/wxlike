@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 内置表情发送前复制到 cache，再通过 FileProvider 交给现有图片上传链路。 -->
+    <cache-path name="builtin_emoji" path="builtin_emoji/" />
+</paths>

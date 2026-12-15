@@ -99,6 +99,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - name: toolchain
@@ -334,9 +335,9 @@ jobs:
       run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import.sql
     - name: M024 全量导入兼容形状/identity 断言
       run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import_compat.sql
-    - name: 110 表全量导入 catalog 普查
+    - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
       run: bash ci/jobs/build/pg_data_import_census.sh
-    - name: 110 表全量导入（空快照真实跑通 DELETE/COPY/回读/序列）
+    - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，108 表）
       run: bash ci/jobs/build/pg_data_import_full_shape.sh
     - name: M023 数据导入全链路（导出/装载/摘要/续跑）
       run: bash ci/jobs/build/pg_data_import_smoke.sh
@@ -509,6 +510,7 @@ jobs:
     - select
     if: (needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -586,6 +588,7 @@ jobs:
     - e2e
     - pg-migration
     - performance
+    - mobile-android
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -659,6 +662,8 @@ jobs:
         format: spdx-json
         output-file: wxlike-server.spdx.json
         upload-artifact: false
+    - name: C9 materialize vulnerability exceptions
+      run: python ci/jobs/server/image_scan_exceptions.py docs/security/image-vuln-exceptions.json --out .trivyignore.yaml
     - name: C9 image vulnerability scan
       uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
       with:
@@ -668,16 +673,20 @@ jobs:
         severity: CRITICAL,HIGH
         ignore-unfixed: false
         vuln-type: os,library
-        exit-code: '0'
+        trivyignores: .trivyignore.yaml
+        exit-code: '1'
     - name: C9 summarize image scan
       if: always()
-      run: python ci/jobs/server/summarize_image_scan.py trivy-server-image.json --fail-on none
+      run: python ci/jobs/server/summarize_image_scan.py trivy-server-image.json --fail-on critical-high
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
       with:
         name: server-image-evidence
         path: 'wxlike-server.spdx.json
 
           trivy-server-image.json
+
+          .trivyignore.yaml
 
           .smoke-evidence/
 
@@ -829,7 +838,7 @@ jobs:
 
         '
   mobile-android:
-    name: mobile-android (native Kotlin shell, non-blocking)
+    name: mobile-android (native Kotlin shell)
     needs:
     - select
     runs-on: ubuntu-latest
@@ -843,6 +852,14 @@ jobs:
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
       with:
         node-version: '22'
+    - name: Set up JDK 17 (Temurin) for AGP 8.7.3
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Android architecture guard (C-1..C-4 static gates)
+      shell: bash
+      run: bash scripts/qa/android-arch-guard.sh
     - name: Rust toolchain + Android targets
       shell: bash
       run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
@@ -865,23 +882,36 @@ jobs:
     - name: Verify shell↔core contract (actions / FFI types / core methods)
       shell: bash
       run: node scripts/mobile/verify-bindings.mjs --skip-build
-    - name: Android NDK/SDK + Gradle preflight
+    - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
+      shell: bash
+      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\"\n"
+    - name: Android NDK/SDK + Gradle preflight (diagnostic)
       id: preflight
       shell: bash
       run: "out=\"$(bash scripts/mobile/build-android-so.sh --preflight)\"\necho \"$out\"\nfor key in so_ready so_missing gradle_ready gradle_missing; do\n  value=\"$(printf '%s\\n' \"$out\" | sed -n \"s/^${key}=//p\")\"\n  echo \"${key}=${value}\" >> \"$GITHUB_OUTPUT\"\ndone\n"
     - name: Cross-compile libwxlike_ffi.so (arm64-v8a / armeabi-v7a / x86_64)
-      if: steps.preflight.outputs.so_ready == '1'
       shell: bash
-      run: bash scripts/mobile/build-android-so.sh
-    - name: Assemble debug APK via Gradle wrapper
-      if: steps.preflight.outputs.gradle_ready == '1'
+      run: "set -euo pipefail\nout=\"$(bash scripts/mobile/build-android-so.sh --preflight)\"\nso_ready=\"$(printf '%s\\n' \"$out\" | sed -n 's/^so_ready=//p')\"\nso_missing=\"$(printf '%s\\n' \"$out\" | sed -n 's/^so_missing=//p')\"\nif [ \"$so_ready\" != \"1\" ]; then\n  echo \"::error::so_ready=0; missing inputs: ${so_missing:-（见 --preflight）}\" >&2\n  echo \"FAIL_CLOSED: Android .so 交叉编译前置缺失，拒绝静默跳过。\" >&2\n  exit 1\nfi\nbash scripts/mobile/build-android-so.sh\n"
+    - name: Stage libwxlike_ffi.so into app/src/main/jniLibs (3 ABIs, non-empty)
+      shell: bash
+      run: "set -euo pipefail\nfor abi in arm64-v8a armeabi-v7a x86_64; do\n  src=\"target/mobile-native/android/jniLibs/$abi/libwxlike_ffi.so\"\n  if [ ! -s \"$src\" ]; then\n    echo \"::error::missing or empty native library: $src\" >&2\n    exit 1\n  fi\n  dest_dir=\"apps/mobile-android/app/src/main/jniLibs/$abi\"\n  mkdir -p \"$dest_dir\"\n  cp \"$src\" \"$dest_dir/libwxlike_ffi.so\"\n  if [ ! -s \"$dest_dir/libwxlike_ffi.so\" ]; then\n    echo \"::error::staged library missing/empty: $dest_dir/libwxlike_ffi.so\" >&2\n    exit 1\n  fi\n  echo \"staged $abi/libwxlike_ffi.so: $(stat -c%s \"$dest_dir/libwxlike_ffi.so\") bytes\"\ndone\n"
+    - name: Run JVM unit tests (testDebugUnitTest) and assert tests > 0
       shell: bash
       working-directory: apps/mobile-android
-      run: ./gradlew assembleDebug
-    - name: Record honest skip when Android build inputs are absent
-      if: steps.preflight.outputs.so_ready != '1' || steps.preflight.outputs.gradle_ready != '1'
+      run: "set -uo pipefail\n./gradlew --no-daemon testDebugUnitTest\ngradle_rc=$?\npython3 - <<'PY'\nimport glob\nimport sys\nimport xml.etree.ElementTree as ET\n\nfiles = sorted(glob.glob(\"app/build/test-results/testDebugUnitTest/*.xml\"))\nif not files:\n    print(\"::error::no testDebugUnitTest XML produced; tests did not really run\", file=sys.stderr)\n    sys.exit(1)\ntotals = {\"tests\": 0, \"failures\": 0, \"errors\": 0, \"skipped\": 0}\nfor path in files:\n    root = ET.parse(path).getroot()\n    for key in totals:\n        totals[key] += int(root.get(key, \"0\") or 0)\n    print(\n        f\"{path}: tests={root.get('tests')} failures={root.get('failures')} \"\n        f\"errors={root.get('errors')} skipped={root.get('skipped')}\"\n    )\nprint(\n    f\"TOTAL testDebugUnitTest: tests={totals['tests']} \"\n    f\"failures={totals['failures']} errors={totals['errors']} skipped={totals['skipped']}\"\n)\nif totals[\"tests\"] <= 0:\n    print(\"::error::testDebugUnitTest reported tests=0; the suite did not really execute\", file=sys.stderr)\n    sys.exit(1)\nif totals[\"failures\"] > 0 or totals[\"errors\"] > 0:\n    print(\"::error::testDebugUnitTest has failures/errors; fix the real tests or code\", file=sys.stderr)\n    sys.exit(1)\nPY\npy_rc=$?\nif [ \"$gradle_rc\" -ne 0 ]; then\n  echo \"::error::gradlew testDebugUnitTest failed with rc=$gradle_rc\" >&2\n  exit \"$gradle_rc\"\nfi\nexit \"$py_rc\"\n"
+    - name: Assemble debug APK via Gradle wrapper
       shell: bash
-      run: "{\n  echo \"### mobile-android: native build steps SKIPPED (not a success)\"\n  echo \"- cargo-ndk .so ready: ${{ steps.preflight.outputs.so_ready }}; missing: ${{ steps.preflight.outputs.so_missing }}\"\n  echo \"- gradle assembleDebug ready: ${{ steps.preflight.outputs.gradle_ready }}; missing: ${{ steps.preflight.outputs.gradle_missing }}\"\n  echo \"- A skipped step produces NO .so/APK/AAB; status is tracked in docs/mobile-native/release-manifest.md.\"\n  echo \"- Contract verification (verify-bindings) still ran above and is the Linux-runnable evidence.\"\n} >> \"$GITHUB_STEP_SUMMARY\"\necho \"::warning::mobile-android native packaging skipped (missing inputs); this is NOT a built APK.\"\n"
+      run: "set -euo pipefail\nout=\"$(bash scripts/mobile/build-android-so.sh --preflight)\"\ngradle_ready=\"$(printf '%s\\n' \"$out\" | sed -n 's/^gradle_ready=//p')\"\ngradle_missing=\"$(printf '%s\\n' \"$out\" | sed -n 's/^gradle_missing=//p')\"\nif [ \"$gradle_ready\" != \"1\" ]; then\n  echo \"::error::gradle_ready=0; missing inputs: ${gradle_missing:-（见 --preflight）}\" >&2\n  echo \"FAIL_CLOSED: Gradle/SDK 前置缺失，拒绝静默跳过 assembleDebug。\" >&2\n  exit 1\nfi\ncd apps/mobile-android\n./gradlew --no-daemon assembleDebug\n"
+    - name: Verify assembled debug APK (exists, non-empty, 3 ABI .so)
+      shell: bash
+      run: "set -euo pipefail\nAPK=\"apps/mobile-android/app/build/outputs/apk/debug/app-debug.apk\"\nif [ ! -f \"$APK\" ]; then\n  echo \"::error::APK missing: $APK\" >&2\n  exit 1\nfi\ntest -s \"$APK\"\nBYTES=\"$(stat -c%s \"$APK\")\"\nSHA=\"$(sha256sum \"$APK\" | awk '{print $1}')\"\necho \"APK=$APK\"\necho \"bytes=$BYTES\"\necho \"sha256=$SHA\"\necho \"--- unzip -l native libraries ---\"\nunzip -l \"$APK\" | tee /tmp/apk-unzip.txt | grep -E 'lib/(arm64-v8a|armeabi-v7a|x86_64)/libwxlike_ffi.so' || true\nfor abi in arm64-v8a armeabi-v7a x86_64; do\n  if ! grep -q \"lib/$abi/libwxlike_ffi.so\" /tmp/apk-unzip.txt; then\n    echo \"::error::APK missing $abi/libwxlike_ffi.so\" >&2\n    exit 1\n  fi\ndone\necho \"APK_VERIFIED bytes=$BYTES sha256=$SHA\"\n"
+    - name: Upload verified debug APK artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: wxlike-mobile-android-debug-apk-${{ github.sha }}
+        path: apps/mobile-android/app/build/outputs/apk/debug/app-debug.apk
+        if-no-files-found: error
+        retention-days: 14
   mobile-ios:
     name: mobile-ios (native Swift shell, non-blocking)
     needs:

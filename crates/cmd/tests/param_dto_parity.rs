@@ -35,10 +35,18 @@ use std::path::{Path, PathBuf};
 use wxlike_cmd::CATALOG;
 
 /// 执行器侧的源文件（本卡只读不改）。历史上分派表在 `execute.rs`，
-/// 现在在 `execute/handlers.rs`——两处都扫，搬家不会把比对扫空。
-const EXECUTOR_SOURCES: [&str; 2] = [
+/// 现在在 `execute/handlers.rs`；`msg.send` 的正文/引用编排又进一步
+/// 抽到了 `execute/handlers/send_body/**`——**全部扫**，搬家不会把比对扫空。
+/// （只扫描、不改动：抽取到哪一层，读取点就必须跟到哪一层，否则
+/// `declared_params_reach_the_handler_or_are_waived` 会把"真读取"误报成"没接线"。）
+const EXECUTOR_SOURCES: [&str; 7] = [
     "crates/client/src/execute.rs",
     "crates/client/src/execute/handlers.rs",
+    "crates/client/src/execute/handlers/send_body/mod.rs",
+    "crates/client/src/execute/handlers/send_body/text.rs",
+    "crates/client/src/execute/handlers/send_body/image.rs",
+    "crates/client/src/execute/handlers/send_body/voice.rs",
+    "crates/client/src/execute/handlers/send_body/quote.rs",
 ];
 
 /// 声明了、但**由确认层而非 handler 消费**的参数。
@@ -283,6 +291,45 @@ fn reads_in(toks: &[Tok], binding: &str) -> BTreeSet<String> {
     out
 }
 
+/// 与接收者名无关的输入读取抽取（send_body 各函数参数名不统一）：只认
+/// `<r>.get("k")`、`str_param(<r>,"k")`、`<r>["k"]`；`body.insert` 是输出，不命中。
+fn collect_read_keys(toks: &[Tok], out: &mut BTreeSet<String>) {
+    for i in 0..toks.len() {
+        if is_punct(toks, i + 1, '.')
+            && tok_ident(toks, i + 2) == Some("get")
+            && is_punct(toks, i + 3, '(')
+        {
+            if let Some(k) = tok_str(toks, i + 4) {
+                out.insert(k.to_string());
+            }
+        }
+        if tok_ident(toks, i) == Some("str_param")
+            && is_punct(toks, i + 1, '(')
+            && is_punct(toks, i + 3, ',')
+        {
+            if let Some(k) = tok_str(toks, i + 4) {
+                out.insert(k.to_string());
+            }
+        }
+        if is_punct(toks, i + 1, '[') {
+            if let Some(k) = tok_str(toks, i + 2) {
+                out.insert(k.to_string());
+            }
+        }
+    }
+}
+
+/// `msg.send` 闭包委派给 `send_body/**`（体内只剩 `build_send_body`/`send_body`），
+/// 把子模块的输入读取键并入该命令 `reads`，让模型跟随委派而非加豁免。
+fn delegated_send_body_reads() -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for rel in EXECUTOR_SOURCES.iter().filter(|r| r.contains("send_body/")) {
+        let toks = tokenize(&read_executor_source(rel));
+        collect_read_keys(&toks, &mut out);
+    }
+    out
+}
+
 /// 扫执行器源码，抽出 `("id", |ex, http, p| { … })` 形态的分派表条目。
 fn collect_entries(rel: &str) -> Vec<HandlerEntry> {
     let src = read_executor_source(rel);
@@ -300,7 +347,15 @@ fn collect_entries(rel: &str) -> Vec<HandlerEntry> {
             continue;
         };
         let end = matching_close(&toks, i);
-        let reads = reads_in(&toks[bar + 1..end], &binding);
+        let closure = &toks[bar + 1..end];
+        let mut reads = reads_in(closure, &binding);
+        // 闭包委派给 send_body/**（msg.send）时，把子模块的读取键并入本命令。
+        let delegates_to_send_body = closure
+            .iter()
+            .any(|t| matches!(t, Tok::Ident(s) if s == "build_send_body" || s == "send_body"));
+        if delegates_to_send_body {
+            reads.extend(delegated_send_body_reads());
+        }
         let declared = CATALOG
             .iter()
             .find(|s| s.id == id)

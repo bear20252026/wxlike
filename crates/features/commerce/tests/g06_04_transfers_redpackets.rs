@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{cny, fund, harness};
+use common::{cny, credit, fund, harness, FileHarness};
 use wxlike_commerce::redpackets::RedPacketStatus;
 use wxlike_commerce::transfers::TransferStatus;
 use wxlike_commerce::CommerceError;
@@ -219,18 +219,18 @@ fn red_packet_requires_membership_and_valid_shape() {
     fund(&h, "alice", 10_000);
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-1", cny(1_000), 2, "hi", "rp-denied"),
+            .create_red_packet("alice", "group-1", cny(1_000), 2, "hi", "", "rp-denied"),
         Err(CommerceError::Forbidden)
     ));
     h.membership.add("group-1", "alice");
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-1", cny(1_000), 0, "hi", "rp-zero"),
+            .create_red_packet("alice", "group-1", cny(1_000), 0, "hi", "", "rp-zero"),
         Err(CommerceError::BadInput(_))
     ));
     assert!(matches!(
         h.commerce
-            .create_red_packet("alice", "group-1", cny(2), 3, "hi", "rp-short"),
+            .create_red_packet("alice", "group-1", cny(2), 3, "hi", "", "rp-short"),
         Err(CommerceError::BadInput(_))
     ));
 }
@@ -242,9 +242,10 @@ fn red_packet_claims_are_idempotent_and_split_the_total() {
     for user in ["alice", "bob", "carol"] {
         h.membership.add("group-2", user);
     }
+    // count=2：发送方 alice 被服务端禁止自领，两份份额由 bob/carol 分完。
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-2", cny(3_000), 3, "new year", "rp-1")
+        .create_red_packet("alice", "group-2", cny(3_000), 2, "new year", "", "rp-1")
         .expect("packet");
     let first = h
         .commerce
@@ -259,20 +260,17 @@ fn red_packet_claims_are_idempotent_and_split_the_total() {
         .commerce
         .claim_red_packet("carol", &packet.id)
         .expect("claim");
-    let third = h
-        .commerce
-        .claim_red_packet("alice", &packet.id)
-        .expect("claim");
+    // 发送方 alice 领取自己的红包必须被服务端权威拒绝（Forbidden），不产生第三份。
+    assert!(matches!(
+        h.commerce.claim_red_packet("alice", &packet.id),
+        Err(CommerceError::Forbidden)
+    ));
     assert!(first.amount.minor() >= 1 && second.amount.minor() >= 1);
-    assert!(third.amount.minor() >= 1);
-    assert_eq!(
-        first.amount.minor() + second.amount.minor() + third.amount.minor(),
-        3_000
-    );
+    assert_eq!(first.amount.minor() + second.amount.minor(), 3_000);
 
     let view = h.commerce.red_packet("alice", &packet.id).expect("view");
     assert_eq!(view.packet.status, RedPacketStatus::Depleted);
-    assert_eq!(view.claims.len(), 3);
+    assert_eq!(view.claims.len(), 2);
     assert!(matches!(
         h.commerce.red_packet("dave", &packet.id),
         Err(CommerceError::Forbidden)
@@ -286,6 +284,63 @@ fn red_packet_claims_are_idempotent_and_split_the_total() {
 }
 
 #[test]
+fn red_packet_sender_cannot_claim_own_packet_server_side_on_file_db() {
+    // 真实文件 SQLite 路径（FileHarness，不 mock 规则）：发送方自领被拒且零副作用。
+    let h = FileHarness::new("sender-self-claim");
+    credit(&h.commerce, "alice", 10_000, "fund:alice:10000");
+    h.membership.add("group-sender", "alice");
+    h.membership.add("group-sender", "bob");
+    let packet = h
+        .commerce
+        .create_red_packet(
+            "alice",
+            "group-sender",
+            cny(3_000),
+            2,
+            "new year",
+            "",
+            "rp-sender-self",
+        )
+        .expect("packet");
+
+    let err = h
+        .commerce
+        .claim_red_packet("alice", &packet.id)
+        .expect_err("sender must be rejected by the server");
+    assert!(
+        matches!(err, CommerceError::Forbidden),
+        "expected CommerceError::Forbidden, got {err:?}"
+    );
+
+    // 拒绝发生在开写事务之前：claims 无记录、份额无领取人、红包仍 active。
+    assert_eq!(
+        h.count(
+            "SELECT COUNT(*) FROM commerce_redpacket_claims WHERE packet_id = ?1",
+            &packet.id
+        ),
+        0
+    );
+    assert_eq!(
+        h.count(
+            "SELECT COUNT(*) FROM commerce_redpacket_shares WHERE packet_id = ?1 AND claimed_by IS NOT NULL",
+            &packet.id
+        ),
+        0
+    );
+    let view = h.commerce.red_packet("alice", &packet.id).expect("view");
+    assert_eq!(view.packet.status, RedPacketStatus::Active);
+    assert_eq!(view.claims.len(), 0);
+
+    // 正常成员 bob 领取不受影响，证明规则只拦发送方、没有打挂领取链路。
+    let bob = h
+        .commerce
+        .claim_red_packet("bob", &packet.id)
+        .expect("bob claim");
+    assert!(bob.amount.minor() >= 1);
+    h.commerce.verify_books().expect("balanced");
+}
+
+#[test]
 fn red_packet_last_share_goes_to_exactly_one_claimant() {
     let h = harness();
     fund(&h, "alice", 100);
@@ -294,7 +349,7 @@ fn red_packet_last_share_goes_to_exactly_one_claimant() {
     }
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-3", cny(1), 1, "race", "rp-race")
+        .create_red_packet("alice", "group-3", cny(1), 1, "race", "", "rp-race")
         .expect("packet");
     let id = packet.id.clone();
     let commerce = h.commerce.clone();
@@ -328,7 +383,7 @@ fn expired_red_packet_refunds_only_the_unclaimed_part() {
     }
     let packet = h
         .commerce
-        .create_red_packet("alice", "group-4", cny(5_000), 2, "lucky", "rp-exp")
+        .create_red_packet("alice", "group-4", cny(5_000), 2, "lucky", "", "rp-exp")
         .expect("packet");
     let claimed = h
         .commerce

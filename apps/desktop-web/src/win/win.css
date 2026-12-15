@@ -382,11 +382,28 @@ button { font-family: inherit; }
   .wx-rightpanel { display: none; }
   .wx-rightpanel[data-drawer="true"] { display: flex; position: absolute; right: 0; top: 0; bottom: 0; z-index: 55; box-shadow: var(--wx-shadow-modal); }
 }
-/* Compact 560-759: list OR content */
+/* Compact 560-759: 保留 56px 图标 Rail + list/content 单栏切换（P0 release blocker 修复）。
+   历史上这里 .wx-rail{display:none} 导致 440~759 宽下主导航整条消失、无法切换页面；
+   Windows/macOS 共用本文件，禁止再在紧凑档隐藏 Rail。 */
 @media (max-width: 759px) {
   .wx-app { --wx-titlebar-h: 36px; }
-  .wx-rail { display: none; }
-  .wx-list { width: 100%; flex: 1 1 auto; border-right: 0; }
+  /* 56px 窄栏：头像/聊天/通讯录/收藏/发现/更多仍可点；高度不足时 Rail 内部纵向滚动。 */
+  .wx-rail {
+    width: 56px;
+    flex: 0 0 56px;
+    padding: 8px 0 6px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+    scrollbar-width: none;
+  }
+  .wx-rail::-webkit-scrollbar { width: 0; height: 0; }
+  .wx-rail__avatar { width: 36px; height: 36px; margin-bottom: 10px; flex: 0 0 auto; }
+  .wx-rail__item { width: 40px; height: 40px; flex: 0 0 auto; }
+  .wx-rail__spacer { flex: 1 1 auto; min-height: 8px; }
+  /* 列表/内容占 Rail 右侧剩余宽度；min-width:0 + flex 收缩，杜绝 flex 子项撑破产生横向滚动。 */
+  .wx-list { width: auto; flex: 1 1 0; min-width: 0; border-right: 0; }
+  .wx-content { flex: 1 1 0; min-width: 0; }
   .wx-body[data-pane="content"] .wx-list { display: none; }
   .wx-body[data-pane="list"] .wx-content { display: none; }
   .wx-rightpanel { display: none; }
@@ -395,10 +412,12 @@ button { font-family: inherit; }
   .wx-setmodal { width: 100%; height: 100%; border-radius: 0; }
   .wx-setnav { width: 150px; flex-basis: 150px; }
 }
-/* Mini 360-559: single column, minimal chrome */
+/* Mini 360-559: 单栏内容切换，但 Rail 仍固定在左侧（不改为纵向顶栏）。 */
 @media (max-width: 559px) {
   .wx-app { --wx-titlebar-h: 32px; --wx-header-h: 48px; }
-  .wx-body { flex-direction: column; }
+  /* 保持 row：Rail 是左侧 56px 竖栏；历史 column 会把 Rail 压成顶部横条，破坏导航。 */
+  .wx-body { flex-direction: row; }
+  .wx-rail { width: 52px; flex-basis: 52px; }
   .wx-list__head { padding: 10px 10px 8px; }
   .wx-modal { width: 100% !important; height: 100% !important; max-height: 100%; border-radius: 0; }
   .wx-setnav { display: none; }

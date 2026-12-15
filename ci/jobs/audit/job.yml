@@ -66,6 +66,8 @@ jobs:
     needs: [select]
     if: (needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
+    # 硬上限：绿色基线 coverage 约 10.7min（640s）；25min 留足余量，同时给挂起/死锁硬上限。
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
         with:
@@ -157,6 +159,7 @@ jobs:
       - e2e
       - pg-migration
       - performance
+      - mobile-android
     if: always()
     runs-on: ubuntu-latest
     steps:

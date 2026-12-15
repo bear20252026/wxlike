@@ -2,7 +2,7 @@
 //! handler 层在编译期看不到这里，绕不过去。
 
 use crate::error::Result;
-use crate::storage::{params, OptionalExt as _, StorageConnection};
+use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect};
 
 use crate::domain::friends::{FriendRecord, RequestRecord};
 
@@ -67,8 +67,7 @@ pub(in crate::domain) fn insert_request(
     now: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO friend_requests(id, from_uid, to_uid, message, status, created_at)
-         VALUES(?1, ?2, ?3, ?4, 'pending', ?5)",
+        "INSERT INTO friend_requests(id, from_uid, to_uid, message, status, created_at) VALUES(?1, ?2, ?3, ?4, 'pending', ?5)",
         params![id, from_uid, to_uid, message, now],
     )?;
     Ok(())
@@ -125,9 +124,7 @@ pub(in crate::domain) fn ensure_friend(
     now: i64,
 ) -> Result<()> {
     c.execute(
-        "INSERT INTO friends(user_id, friend_id, remark, source, created_at)
-         VALUES(?1, ?2, '', ?3, ?4)
-         ON CONFLICT(user_id, friend_id) DO NOTHING",
+        "INSERT INTO friends(user_id, friend_id, remark, source, created_at) VALUES(?1, ?2, '', ?3, ?4) ON CONFLICT(user_id, friend_id) DO NOTHING",
         params![user_id, friend_id, source, now],
     )?;
     Ok(())
@@ -138,9 +135,7 @@ pub(in crate::domain) fn incoming_requests(
     me: &str,
 ) -> Result<Vec<RequestRecord>> {
     let stmt = c.prepare(
-        "SELECT id, from_uid, to_uid, message, status, created_at
-         FROM friend_requests WHERE to_uid = ?1 AND status = 'pending'
-         ORDER BY created_at DESC",
+        "SELECT id, from_uid, to_uid, message, status, created_at FROM friend_requests WHERE to_uid = ?1 AND status = 'pending' ORDER BY created_at DESC",
     )?;
     let rows = stmt.query_map(params![me], request_record)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -151,18 +146,27 @@ pub(in crate::domain) fn outgoing_requests(
     me: &str,
 ) -> Result<Vec<RequestRecord>> {
     let stmt = c.prepare(
-        "SELECT id, from_uid, to_uid, message, status, created_at
-         FROM friend_requests WHERE from_uid = ?1 ORDER BY created_at DESC",
+        "SELECT id, from_uid, to_uid, message, status, created_at FROM friend_requests WHERE from_uid = ?1 ORDER BY created_at DESC",
     )?;
     let rows = stmt.query_map(params![me], request_record)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
 pub(in crate::domain) fn friends(c: &StorageConnection<'_>, me: &str) -> Result<Vec<FriendRecord>> {
-    let stmt = c.prepare(
-        "SELECT friend_id, remark, source, created_at, starred, tags, friend_group
-         FROM friends WHERE user_id = ?1 ORDER BY created_at",
-    )?;
+    // 一次 JOIN 带出对方昵称/头像/签名/性别/地区，客户端无需再逐行调
+    // GET /api/profile/{id}（消除 N+1）。LEFT JOIN 保证对方账号被注销时
+    // 好友关系行仍返回，资料字段退化为空串。
+    //
+    // 隐私：SELECT 列表刻意不含 phone——手机号只在本人 profile 返回。
+    // SQLite 物理表 users(id)，PG 物理表 identity_user(user_id)，按方言选表。
+    let (users_table, users_id_col) = match c.dialect() {
+        StorageDialect::Sqlite => ("users", "id"),
+        StorageDialect::Postgres => ("identity_user", "user_id"),
+    };
+    let sql = format!(
+        "SELECT f.friend_id, f.remark, f.source, f.created_at, f.starred, f.tags, f.friend_group, u.name, u.avatar, u.signature, u.gender, u.region FROM friends f LEFT JOIN {users_table} u ON u.{users_id_col} = f.friend_id WHERE f.user_id = ?1 ORDER BY f.created_at"
+    );
+    let stmt = c.prepare(&sql)?;
     let rows = stmt.query_map(params![me], |r| {
         Ok(FriendRecord {
             friend_id: r.get(0)?,
@@ -172,6 +176,11 @@ pub(in crate::domain) fn friends(c: &StorageConnection<'_>, me: &str) -> Result<
             starred: r.get::<_, i64>(4)? != 0,
             tags: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(serde_json::json!([])),
             friend_group: r.get(6)?,
+            nickname: r.get(7)?,
+            avatar: r.get(8)?,
+            signature: r.get(9)?,
+            gender: r.get(10)?,
+            region: r.get(11)?,
         })
     })?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -220,8 +229,7 @@ pub(in crate::domain) fn changes(
     limit: i64,
 ) -> Result<Vec<ChangeRecord>> {
     let stmt = c.prepare(
-        "SELECT seq, subject_id, kind, changed_at FROM contact_log
-         WHERE user_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+        "SELECT seq, subject_id, kind, changed_at FROM contact_log WHERE user_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
     )?;
     let rows = stmt.query_map(params![me, since, limit], |r| {
         Ok(ChangeRecord {

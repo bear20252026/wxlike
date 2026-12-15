@@ -1,25 +1,34 @@
 jobs:
-  # 原生 Android 壳（apps/mobile-android，Kotlin + Compose）的**非阻断**构建/契约作业。
+  # 原生 Android 壳（apps/mobile-android，Kotlin + Compose）的构建/契约作业。
   #
-  # 为什么现在不进门禁（required-checks.json / gate）：
-  #   1. 壳工程仍在并行创建：Gradle wrapper（gradlew/gradle-wrapper.jar）尚未提交，
-  #      `./gradlew assembleDebug` 目前无法在干净 runner 上真实跑通；
-  #   2. 尚未在真机/模拟器安装运行，EventSink 回调、JNA 加载、ABI 打包均未验证；
-  #   3. 未签名、未产出 APK/AAB（见 docs/mobile-native/release-manifest.md）。
-  # 因此本作业**不加入** ci/jobs/policy/required-checks.json，gate.py 不评估它；
-  # 它只做 Linux 上可诚实执行的部分（绑定生成、契约校验、cargo-ndk 交叉编译），
-  # 缺 SDK/NDK/wrapper 时走 step 级 skip + GITHUB_STEP_SUMMARY 原因记录，绝不标成
-  # “APK 构建成功”。
-  #
-  # 什么条件后进门禁（满足后再改 required-checks.json + gate.needs，并移除本注释）：
-  #   - apps/mobile-android 提交可复现的 Gradle wrapper，`assembleDebug` 在 ubuntu
-  #     runner 真实通过且产物含三 ABI libwxlike_ffi.so；
-  #   - verify-bindings.mjs 在 CI 稳定 PASS；
-  #   - 至少一台真机/模拟器完成登录、会话、消息收发与 EventSink 回调验证（证据入
-  #     docs/mobile-native/acceptance-map.md）；
-  #   - release 签名链（keystore secret + apksigner 校验）接入，APK/AAB 进入 manifest。
+  # 门禁状态（2026-12-14 起，APK 组装与 JVM 单测升级为硬阻断，不再静默 skip）：
+  #   - 本作业已加入 ci/jobs/policy/required-checks.json 的 required 列表，并被 gate
+  #     作业 needs 聚合（ci/jobs/audit/job.yml 的 gate.needs）。main 分支保护只要求
+  #     `gate` 一个 context：本作业失败会经 gate.py 的 not_green 判定让 gate 变红，
+  #     从而阻断合并。
+  #   - 全链路真实执行；任何一步失败即作业 failure（无 step 级 if-skip、无
+  #     continue-on-error、无 allowlist）：
+  #       1. Android architecture guard（纯静态守卫，versionName=0.6.0）；
+  #       2. UniFFI Kotlin 绑定生成 + verify-bindings 契约校验；
+  #       3. setup-java Temurin 17（AGP 8.7.3 要求 JDK 17）+ Android SDK
+  #          （platforms;android-35 / build-tools;35.0.0 / NDK）；
+  #       4. cargo-ndk 三 ABI 交叉编译 libwxlike_ffi.so（步骤内先断言 so_ready=1，
+  #          缺输入立即 exit 1 并打印 so_missing，绝不静默跳过）；
+  #       5. 三 ABI .so 拷入 app/src/main/jniLibs/ 并逐个断言存在且非空；
+  #       6. ./gradlew --no-daemon testDebugUnitTest，解析
+  #          app/build/test-results/testDebugUnitTest/*.xml 打印
+  #          tests/failures/errors 总数，并硬断言 tests>0（否则视为没真跑，失败）；
+  #       7. ./gradlew --no-daemon assembleDebug（步骤内先断言 gradle_ready=1）；
+  #       8. 硬断言 APK=app/build/outputs/apk/debug/app-debug.apk 存在且非空，
+  #          打印字节数、sha256、unzip -l 中三 ABI 的 libwxlike_ffi.so；
+  #       9. actions/upload-artifact 上传该校验过的 debug APK。
+  #   - 缺输入（so_ready/gradle_ready=0、单测 tests=0、APK 缺失/为空、缺任一 ABI
+  #     .so）一律 failure，不再写 “skipped” 摘要；skipped step 不可能再让作业假绿。
+  #   - 仍未覆盖（不影响本作业硬阻断）：真机/模拟器登录、会话、消息收发与 EventSink
+  #     回调验收；release 签名链（keystore secret + apksigner 校验）与 release manifest。
+  #     本作业产出的是 debug APK，仅作为 CI 可复现构建与单测证据，不构成发布证据。
   mobile-android:
-    name: mobile-android (native Kotlin shell, non-blocking)
+    name: mobile-android (native Kotlin shell)
     needs: [select]
     runs-on: ubuntu-latest
     permissions:
@@ -33,6 +42,19 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
         with:
           node-version: "22"
+      # AGP 8.7.3 要求 JDK 17；runner 默认 JDK 不可依赖，显式装 Temurin 17。
+      - name: Set up JDK 17 (Temurin) for AGP 8.7.3
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      # C-4：Android 架构守卫（纯静态、无需 SDK/NDK），在重工具链之前快速失败。
+      # 脚本：scripts/qa/android-arch-guard.sh（uniffi=0 / pages≤600 / 裸路由=0 /
+      # 图标单入口 / versionName=0.6.0）。本作业已进 required-checks.json + gate.needs，
+      # 该 step 失败会使 mobile-android 作业 failure，并经 gate.py 让 gate 变红阻断合并。
+      - name: Android architecture guard (C-1..C-4 static gates)
+        shell: bash
+        run: bash scripts/qa/android-arch-guard.sh
       - name: Rust toolchain + Android targets
         shell: bash
         run: |
@@ -54,7 +76,22 @@ jobs:
         # 绑定已由上一步生成，这里用 --skip-build 只做静态交叉校验；
         # 本地默认（不带 --skip-build）会先跑 cargo build + regenerate。
         run: node scripts/mobile/verify-bindings.mjs --skip-build
-      - name: Android NDK/SDK + Gradle preflight
+      # 显式安装 AGP 8.7.3 / compileSdk 35 所需平台与构建工具，并固定 NDK 版本，
+      # 不依赖 runner 镜像预装集合（与 .github/workflows/mobile-apk.yml 同一配方）。
+      - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018"
+      # preflight 仅作诊断输出（KEY=VALUE 写入 GITHUB_OUTPUT）；后续构建步骤不依赖
+      # step 级 if，而是在各自 run 内部重新断言 ready=1，缺输入立即 exit 1（fail-closed）。
+      - name: Android NDK/SDK + Gradle preflight (diagnostic)
         id: preflight
         shell: bash
         run: |
@@ -65,23 +102,121 @@ jobs:
             echo "${key}=${value}" >> "$GITHUB_OUTPUT"
           done
       - name: Cross-compile libwxlike_ffi.so (arm64-v8a / armeabi-v7a / x86_64)
-        if: steps.preflight.outputs.so_ready == '1'
-        shell: bash
-        run: bash scripts/mobile/build-android-so.sh
-      - name: Assemble debug APK via Gradle wrapper
-        if: steps.preflight.outputs.gradle_ready == '1'
-        shell: bash
-        working-directory: apps/mobile-android
-        run: ./gradlew assembleDebug
-      - name: Record honest skip when Android build inputs are absent
-        if: steps.preflight.outputs.so_ready != '1' || steps.preflight.outputs.gradle_ready != '1'
         shell: bash
         run: |
-          {
-            echo "### mobile-android: native build steps SKIPPED (not a success)"
-            echo "- cargo-ndk .so ready: ${{ steps.preflight.outputs.so_ready }}; missing: ${{ steps.preflight.outputs.so_missing }}"
-            echo "- gradle assembleDebug ready: ${{ steps.preflight.outputs.gradle_ready }}; missing: ${{ steps.preflight.outputs.gradle_missing }}"
-            echo "- A skipped step produces NO .so/APK/AAB; status is tracked in docs/mobile-native/release-manifest.md."
-            echo "- Contract verification (verify-bindings) still ran above and is the Linux-runnable evidence."
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::warning::mobile-android native packaging skipped (missing inputs); this is NOT a built APK."
+          set -euo pipefail
+          out="$(bash scripts/mobile/build-android-so.sh --preflight)"
+          so_ready="$(printf '%s\n' "$out" | sed -n 's/^so_ready=//p')"
+          so_missing="$(printf '%s\n' "$out" | sed -n 's/^so_missing=//p')"
+          if [ "$so_ready" != "1" ]; then
+            echo "::error::so_ready=0; missing inputs: ${so_missing:-（见 --preflight）}" >&2
+            echo "FAIL_CLOSED: Android .so 交叉编译前置缺失，拒绝静默跳过。" >&2
+            exit 1
+          fi
+          bash scripts/mobile/build-android-so.sh
+      - name: Stage libwxlike_ffi.so into app/src/main/jniLibs (3 ABIs, non-empty)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="target/mobile-native/android/jniLibs/$abi/libwxlike_ffi.so"
+            if [ ! -s "$src" ]; then
+              echo "::error::missing or empty native library: $src" >&2
+              exit 1
+            fi
+            dest_dir="apps/mobile-android/app/src/main/jniLibs/$abi"
+            mkdir -p "$dest_dir"
+            cp "$src" "$dest_dir/libwxlike_ffi.so"
+            if [ ! -s "$dest_dir/libwxlike_ffi.so" ]; then
+              echo "::error::staged library missing/empty: $dest_dir/libwxlike_ffi.so" >&2
+              exit 1
+            fi
+            echo "staged $abi/libwxlike_ffi.so: $(stat -c%s "$dest_dir/libwxlike_ffi.so") bytes"
+          done
+      - name: Run JVM unit tests (testDebugUnitTest) and assert tests > 0
+        shell: bash
+        working-directory: apps/mobile-android
+        run: |
+          set -uo pipefail
+          ./gradlew --no-daemon testDebugUnitTest
+          gradle_rc=$?
+          python3 - <<'PY'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml"))
+          if not files:
+              print("::error::no testDebugUnitTest XML produced; tests did not really run", file=sys.stderr)
+              sys.exit(1)
+          totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+          for path in files:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.get(key, "0") or 0)
+              print(
+                  f"{path}: tests={root.get('tests')} failures={root.get('failures')} "
+                  f"errors={root.get('errors')} skipped={root.get('skipped')}"
+              )
+          print(
+              f"TOTAL testDebugUnitTest: tests={totals['tests']} "
+              f"failures={totals['failures']} errors={totals['errors']} skipped={totals['skipped']}"
+          )
+          if totals["tests"] <= 0:
+              print("::error::testDebugUnitTest reported tests=0; the suite did not really execute", file=sys.stderr)
+              sys.exit(1)
+          if totals["failures"] > 0 or totals["errors"] > 0:
+              print("::error::testDebugUnitTest has failures/errors; fix the real tests or code", file=sys.stderr)
+              sys.exit(1)
+          PY
+          py_rc=$?
+          if [ "$gradle_rc" -ne 0 ]; then
+            echo "::error::gradlew testDebugUnitTest failed with rc=$gradle_rc" >&2
+            exit "$gradle_rc"
+          fi
+          exit "$py_rc"
+      - name: Assemble debug APK via Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(bash scripts/mobile/build-android-so.sh --preflight)"
+          gradle_ready="$(printf '%s\n' "$out" | sed -n 's/^gradle_ready=//p')"
+          gradle_missing="$(printf '%s\n' "$out" | sed -n 's/^gradle_missing=//p')"
+          if [ "$gradle_ready" != "1" ]; then
+            echo "::error::gradle_ready=0; missing inputs: ${gradle_missing:-（见 --preflight）}" >&2
+            echo "FAIL_CLOSED: Gradle/SDK 前置缺失，拒绝静默跳过 assembleDebug。" >&2
+            exit 1
+          fi
+          cd apps/mobile-android
+          ./gradlew --no-daemon assembleDebug
+      - name: Verify assembled debug APK (exists, non-empty, 3 ABI .so)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="apps/mobile-android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK missing: $APK" >&2
+            exit 1
+          fi
+          test -s "$APK"
+          BYTES="$(stat -c%s "$APK")"
+          SHA="$(sha256sum "$APK" | awk '{print $1}')"
+          echo "APK=$APK"
+          echo "bytes=$BYTES"
+          echo "sha256=$SHA"
+          echo "--- unzip -l native libraries ---"
+          unzip -l "$APK" | tee /tmp/apk-unzip.txt | grep -E 'lib/(arm64-v8a|armeabi-v7a|x86_64)/libwxlike_ffi.so' || true
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            if ! grep -q "lib/$abi/libwxlike_ffi.so" /tmp/apk-unzip.txt; then
+              echo "::error::APK missing $abi/libwxlike_ffi.so" >&2
+              exit 1
+            fi
+          done
+          echo "APK_VERIFIED bytes=$BYTES sha256=$SHA"
+      - name: Upload verified debug APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
+        with:
+          name: wxlike-mobile-android-debug-apk-${{ github.sha }}
+          path: apps/mobile-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

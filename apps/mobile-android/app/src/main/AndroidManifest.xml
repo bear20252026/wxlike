@@ -2,12 +2,14 @@
 <!--
   WxLike 原生 Android 壳（ADR-29 D1）。
 
-  权限口径（任务要求：相机/相册只声明真正需要的）：
+  权限口径（任务要求：相机/相册/定位只声明真正需要的）：
   * INTERNET：访问 Rust core 经 HTTP 调用的服务端（必需）。
   * ACCESS_NETWORK_STATE：连接状态条读取系统网络变化作为辅助信号；
     权威在线/离线状态仍以 CoreHandle 事件帧（result/error）为准，不用定时器假装。
-  * 不声明 CAMERA：本壳只用 Photo Picker（ActivityResultContracts.PickVisualMedia）
-    选图，不做拍照采集。
+  * CAMERA：发现线「扫一扫」真实相机预览/手电（Camera2，运行时动态申请）；
+    相册仍走 Photo Picker（ActivityResultContracts.PickVisualMedia），无需存储权限。
+  * ACCESS_FINE/COARSE_LOCATION：发现线「附近的人」真实定位（运行时动态申请）；
+    无 nearby 数据通道时不伪造附近用户。
   * 不声明 READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE：PickVisualMedia 通过
     content:// 临时授权读取，无需存储权限（Android 13+ 与经 Google Play 服务的
     旧版本均如此）。
@@ -16,6 +18,16 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 语音消息：录音（运行时动态申请）与扬声器/听筒音频路由切换。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <!-- 发现线「扫一扫」：真实相机预览/手电（运行时申请 CAMERA）。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 发现线「附近的人」：真实定位（运行时申请）；无 nearby 通道时落错误/空态。 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- 开发期允许 http://局域网/模拟器回环；正式发布必须改 https 并移除本开关。 -->
     <application
@@ -37,6 +49,50 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          系统分享入口（独立 Activity，隔离分享态，不打断 MainActivity 的登录/导航栈）。
+          只注册当前 msg.send 真正支持的三类：text/plain、image/*（单图）、image/*（多图）。
+          刻意不注册 application/* 与 */*：通用文件（PDF/zip 等）服务端尚无 file kind，
+          注册了就是假入口；这类内容在 ShareTargetActivity 内明确提示 BLOCKED。
+          不申请 READ_EXTERNAL_STORAGE：靠分享 intent 的 FLAG_GRANT_READ_URI_PERMISSION
+          经 ContentResolver 读取，并复制到应用 cache 后再走既有分片上传。
+        -->
+        <activity
+            android:name=".ui.share.ShareTargetActivity"
+            android:exported="true"
+            android:theme="@style/Theme.WxlikeMobile"
+            android:windowSoftInputMode="adjustResize">
+            <!-- 文本 / 链接 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- 单张图片 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <!-- 多张图片 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- 内置表情复制到 cache 后，以 content:// 交给现有图片分片上传链路。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

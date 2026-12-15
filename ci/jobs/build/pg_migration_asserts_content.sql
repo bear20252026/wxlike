@@ -139,3 +139,59 @@ BEGIN
         RAISE EXCEPTION 'M014 identity tables missing: %', missing;
     END IF;
 END $$;
+
+-- M014 group_mentions 形状断言（A1 保留在导入计划；对照
+-- schema/proposals/G05/0003_content_pg_compat.sql 的建表定义）：
+--   5 列（类型 + NOT NULL）、复合主键 (group_id, message_id, mentioned_user_id)、
+--   索引 idx_gm_mention_user(mentioned_user_id, created_at)。
+DO $$
+DECLARE
+    missing text;
+    pk_cols text[];
+BEGIN
+    IF to_regclass('public.group_mentions') IS NULL THEN
+        RAISE EXCEPTION 'M014 group_mentions table missing';
+    END IF;
+
+    -- 列：名称 / data_type / is_nullable 必须与 G05/0003 一致。
+    SELECT string_agg(wanted.col, ', ' ORDER BY wanted.col) INTO missing
+    FROM (VALUES
+        ('group_id',          'text',   'NO'),
+        ('message_id',        'text',   'NO'),
+        ('sender_id',         'text',   'NO'),
+        ('mentioned_user_id', 'text',   'NO'),
+        ('created_at',        'bigint', 'NO')
+    ) AS wanted(col, data_type, is_nullable)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM information_schema.columns c
+        WHERE c.table_schema = 'public' AND c.table_name = 'group_mentions'
+          AND c.column_name = wanted.col
+          AND c.data_type = wanted.data_type
+          AND c.is_nullable = wanted.is_nullable
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'M014 group_mentions columns mismatch: %', missing;
+    END IF;
+
+    -- 复合主键：列序也必须一致（group_id, message_id, mentioned_user_id）。
+    SELECT array_agg(a.attname ORDER BY u.ord) INTO pk_cols
+    FROM pg_constraint k
+    JOIN pg_class t ON t.oid = k.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    CROSS JOIN LATERAL unnest(k.conkey) WITH ORDINALITY AS u(attnum, ord)
+    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = u.attnum
+    WHERE n.nspname = 'public' AND t.relname = 'group_mentions' AND k.contype = 'p';
+    IF pk_cols IS DISTINCT FROM ARRAY['group_id', 'message_id', 'mentioned_user_id'] THEN
+        RAISE EXCEPTION 'M014 group_mentions primary key mismatch: %', pk_cols;
+    END IF;
+
+    -- @收件箱增量拉取索引。
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = 'group_mentions'
+          AND indexname = 'idx_gm_mention_user'
+          AND indexdef ILIKE '%(mentioned_user_id, created_at)%'
+    ) THEN
+        RAISE EXCEPTION 'M014 group_mentions index idx_gm_mention_user missing';
+    END IF;
+END $$;

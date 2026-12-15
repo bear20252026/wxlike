@@ -191,6 +191,8 @@ fn a_fresh_database_gets_all_media_tables() {
                 size: 3,
                 mime: "text/plain".into(),
                 digest: wxlike_media::ids::sha256_hex(b"doc"),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();

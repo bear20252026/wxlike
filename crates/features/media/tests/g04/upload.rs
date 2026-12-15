@@ -15,6 +15,8 @@ fn upload_is_resumable_and_idempotent() {
                 size: 10,
                 mime: "application/octet-stream".into(),
                 digest: String::new(),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();
@@ -71,6 +73,8 @@ fn cancel_removes_staged_chunks() {
                 size: 4,
                 mime: "application/octet-stream".into(),
                 digest: String::new(),
+                duration_ms: None,
+                waveform: None,
             },
         )
         .unwrap();

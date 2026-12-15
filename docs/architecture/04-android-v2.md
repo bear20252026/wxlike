@@ -31,8 +31,8 @@ flowchart TD
     F --> G["when(nav.current.page) 分发 46 个枚举分支<br/>WxNav.kt:137-187"]
     G --> H1["ChatsPage（唯一完整三态）<br/>ChatsPage.kt:71"]
     G --> H2["ChatPage（真实会话，部分接线）<br/>PagesA.kt:108"]
-    G --> H3["LoginPage（真实登录/短信/QR）<br/>PagesD.kt:108"]
-    G --> H4["SettingsPage（仅登出接 repo）<br/>PagesD.kt:1428"]
+    G --> H3["LoginPage（真实登录/短信/QR）<br/>旧D合集.kt:108"]
+    G --> H4["SettingsPage（仅登出接 repo）<br/>旧D合集.kt:1428"]
     G --> H5["其余 40 个页面：静态 UI / wx* demo 数据 / toast"]
     H1 -->|LocalWxRepository| R["CoreRepository<br/>CoreRepository.kt:35-182【main】"]
     H2 --> R
@@ -122,7 +122,7 @@ flowchart LR
 | 短视频 `ChannelsPage` | — | — | — | demo | ✓ `wxVideos`（`WxMock.kt:163`） | ✗ | ✗ | `pages/PagesB.kt:480`；`data/WxMock.kt:163` |
 | 订阅号 `OfficialPage` | — | — | — | demo/静态 | ✓ `wxArticles`（`WxMock.kt:237`，消费点见 §4） | ✗ | ✗ | `pages/PagesB.kt:611`；`data/WxMock.kt:237` |
 | 我 `MePage` | — | — | — | **硬编码假身份** | ✓ 昵称/ID 写死（A-06） | ✗ | ✗ | `pages/MePage.kt:46,119-121` |
-| 登录 `LoginPage` | △ 按钮 busy 态 | — | ✓ 短信/QR/密码错误文案 | ✓ 登录成功 `reset(CHATS)` | ✓ “先逛逛（演示模式）”入口常显（A-26）；QR 伪矩阵（A-18） | ✓ 表单内错误 | ✓ QR 轮询“重试轮询”`qrRetryKey` | `pages/PagesD.kt:108,139-190,336-369,410-417,563-586,720-776` |
+| 登录 `LoginPage` | △ 按钮 busy 态 | — | ✓ 短信/QR/密码错误文案 | ✓ 登录成功 `reset(CHATS)` | ✓ “先逛逛（演示模式）”入口常显（A-26）；QR 伪矩阵（A-18） | ✓ 表单内错误 | ✓ QR 轮询“重试轮询”`qrRetryKey` | `pages/旧D合集.kt:108,139-190,336-369,410-417,563-586,720-776` |
 
 ### 2.2 搜索 / 内容 / 工具
 
@@ -133,11 +133,11 @@ flowchart LR
 | 文章 `ReadingPage` | — | — | — | demo 正文 | ✓ `readingBodyDemo`（`PagesC.kt:458`）+ `wxArticles` | ✗ | ✗ | `pages/PagesC.kt:458,466` |
 | 位置共享 `LocationPage` | — | — | — | 静态 | 静态 UI | ✗ | ✗ | `pages/PagesC.kt:562` |
 | 小程序 `MiniPage` | — | △ 空态文案（demo 列表） | — | demo | ✓ `wxMiniApps`（`WxMock.kt:172`） | ✗ | ✗ | `pages/PagesC.kt:75-87`；`data/WxMock.kt:172` |
-| 我的状态 `StatusPage` | — | — | — | 静态/demo | 无 repo | ✗ | ✗ | `pages/PagesD.kt:808` |
-| 我的二维码 `MyCodePage` | — | — | — | 静态/demo | 无 repo（二维码为本地绘制，未接服务端） | ✗ | ✗ | `pages/PagesD.kt:916` |
-| 收藏 `FavoritesPage` | — | ✓ `WxEmpty`（demo 列表为空时） | — | demo | ✓ `wxFavorites`（`WxMock.kt:187`） | ✗ | ✗ | `pages/PagesD.kt:1026,1093-1094`；`data/WxMock.kt:187` |
-| 卡包 `CardsPage` | — | ✓ `WxEmpty` | — | demo | ✓ `wxCards`（`WxMock.kt:198`） | ✗ | ✗ | `pages/PagesD.kt:1181,1186-1196`；`data/WxMock.kt:198` |
-| 表情 `StickersPage` | — | △ 空文本 | — | demo | ✓ `wxStickers`（`WxMock.kt:205`） | ✗ | ✗ | `pages/PagesD.kt:1269`；`data/WxMock.kt:205` |
+| 我的状态 `StatusPage` | — | — | — | 静态/demo | 无 repo | ✗ | ✗ | `pages/旧D合集.kt:808` |
+| 我的二维码 `MyCodePage` | — | — | — | 静态/demo | 无 repo（二维码为本地绘制，未接服务端） | ✗ | ✗ | `pages/旧D合集.kt:916` |
+| 收藏 `FavoritesPage` | — | ✓ `WxEmpty`（demo 列表为空时） | — | demo | ✓ `wxFavorites`（`WxMock.kt:187`） | ✗ | ✗ | `pages/旧D合集.kt:1026,1093-1094`；`data/WxMock.kt:187` |
+| 卡包 `CardsPage` | — | ✓ `WxEmpty` | — | demo | ✓ `wxCards`（`WxMock.kt:198`） | ✗ | ✗ | `pages/旧D合集.kt:1181,1186-1196`；`data/WxMock.kt:198` |
+| 表情 `StickersPage` | — | △ 空文本 | — | demo | ✓ `wxStickers`（`WxMock.kt:205`） | ✗ | ✗ | `pages/旧D合集.kt:1269`；`data/WxMock.kt:205` |
 
 ### 2.3 服务 / 资金 / 通话
 
@@ -162,7 +162,7 @@ flowchart LR
 
 | 页面 | Loading | Empty | Failed | Ready | demo 兜底 | 错误渲染 | 重试 | 证据 |
 |---|---|---|---|---|---|---|---|---|
-| 设置 `SettingsPage` | — | — | — | 静态列表+**硬编码路由状态表**（REAL 3 / PARTIAL 23 / DEMO 4，`PagesD.kt:1509-1540`） | ✓ `wxSettings`（`WxMock.kt:247`）；登出接 repo 但吞错（A-10） | ✗（登出失败不可见） | ✗ | `pages/PagesD.kt:1428,1489-1494,1509-1540` |
+| 设置 `SettingsPage` | — | — | — | 静态列表+**硬编码路由状态表**（REAL 3 / PARTIAL 23 / DEMO 4，`旧D合集.kt:1509-1540`） | ✓ `wxSettings`（`WxMock.kt:247`）；登出接 repo 但吞错（A-10） | ✗（登出失败不可见） | ✗ | `pages/旧D合集.kt:1428,1489-1494,1509-1540` |
 | 聊天信息 `GroupInfoPage` | — | — | — | 静态成员网格 | 静态 `WxMemberGrid`，操作 toast | ✗ | ✗ | `pages/GroupInfoPage.kt:43` |
 | 其他功能 `SettingsOtherPage` | — | — | — | 静态 | toast | ✗ | ✗ | `pages/SettingsOtherPage.kt:23` |
 | 聊天记录管理 `ChatHistoryPage` | — | — | — | 静态卡片+确认弹窗 | “清空”仅 toast“未实际清空” | ✗ | ✗ | `pages/ChatHistoryPage.kt:57,97-105` |
@@ -177,7 +177,7 @@ flowchart LR
 | 账号安全 `AccountSecurityPage` | — | — | — | 静态 | toast | ✗ | ✗ | `pages/AccountSecurityPage.kt:38` |
 | 个人资料 `ProfileEditPage` | — | — | — | 静态表单 | 全部行 toast“演示模式”，不弹选图 | ✗ | ✗ | `pages/ProfileEditPage.kt:41,57-145` |
 
-> 矩阵结论：**44 个页面中仅 `ChatsPage` 具备完整 Loading/Empty/Failed/Ready 状态机；`ChatPage` 与 `LoginPage` 为局部接线；其余 41 个页面无任何异步三态建模**（无 `LaunchedEffect`/`rememberCoroutineScope`/`repo` 引用，全 v2 仅 `ChatsPage.kt`、`PagesA.kt`、`PagesD.kt` 三文件出现 `LocalWxRepository`/`repo`，见 §4）。
+> 矩阵结论：**44 个页面中仅 `ChatsPage` 具备完整 Loading/Empty/Failed/Ready 状态机；`ChatPage` 与 `LoginPage` 为局部接线；其余 41 个页面无任何异步三态建模**（无 `LaunchedEffect`/`rememberCoroutineScope`/`repo` 引用，全 v2 仅 `ChatsPage.kt`、`PagesA.kt`、`旧D合集.kt` 三文件出现 `LocalWxRepository`/`repo`，见 §4）。
 
 ### 2.6 对照：main 旧版三屏（`wt/audit-044`【main】，仍在同一 module 编译）
 
@@ -199,14 +199,14 @@ flowchart LR
 |---|---|---|---|---|---|---|---|
 | A-01 | v2 全量无 ViewModel、无 UI 状态层；44 个 Composable 直接 `remember` 状态并调 `CoreRepository`；`lifecycle-viewmodel-compose` 依赖已声明但零使用 | 没有 data/domain/ui 分层，页面即状态持有者 | 状态不可测、切页/重建即丢、业务逻辑与 Compose 耦合 | P1 | `ui/v2/**` 无 `viewModel` 引用（grep 零命中）；`app/build.gradle.kts:120`【v2未跟踪】 | 否（架构缺失） | 引入 `UiState<T>` + 每屏 ViewModel，见 §9 |
 | A-02 | 手写导航栈 `WxNav` 用 `remember { WxNav() }`，无 `rememberSaveable`/`SavedStateHandle`；进程重建、旋转、深色/字号变更后栈丢失并恒回登录页 | 导航状态只存于 Composition 内存；Manifest 未声明 `configChanges` | 用户导航位置/输入/滚动在配置变更或进程回收后丢失 | P1 | `ui/v2/WxNav.kt:79-115,119,205`；全 v2 与 main 模块 `rememberSaveable` 零命中；`AndroidManifest.xml:31-39`【main】 | 否 | 迁 Navigation-Compose 或自管可保存栈 + `SavedStateHandle`，见 §9 |
-| A-03 | 除 ChatsPage 外 43 个页面无 Loading/Empty/Failed/Ready 建模；Contacts/Me/NewFriends/朋友圈/收藏/卡包/设置等为静态或 demo | 视觉还原优先，数据层未铺开；缺统一 UI 状态契约 | 白屏/假数据/错误不可见的范式风险在其余页面系统性存在（本审计最重要结论） | P1 | 矩阵 §2；全 v2 仅 3 文件引用 repo：`ChatsPage.kt:72`、`pages/PagesA.kt:141`、`pages/PagesD.kt:109` | 是（demo 兜底掩盖未建模） | 统一 `UiState<T>` 与三态组件，逐页接入，见 §9 |
+| A-03 | 除 ChatsPage 外 43 个页面无 Loading/Empty/Failed/Ready 建模；Contacts/Me/NewFriends/朋友圈/收藏/卡包/设置等为静态或 demo | 视觉还原优先，数据层未铺开；缺统一 UI 状态契约 | 白屏/假数据/错误不可见的范式风险在其余页面系统性存在（本审计最重要结论） | P1 | 矩阵 §2；全 v2 仅 3 文件引用 repo：`ChatsPage.kt:72`、`pages/PagesA.kt:141`、`pages/旧D合集.kt:109` | 是（demo 兜底掩盖未建模） | 统一 `UiState<T>` 与三态组件，逐页接入，见 §9 |
 | A-04 | ChatPage 历史加载失败 `historyError` 只赋值、从不渲染；`session()/conversations()/markRead()` 的 `runCatching{}.onSuccess{}` 无 `onFailure`，异常被吞 | 只写了成功分支，失败分支未接 UI；无统一错误通道 | 历史失败时用户看到空白/旧 demo，且无重试；会话标题/已读状态失败无感知 | P1 | `pages/PagesA.kt:126,144,145-153,160`（`historyError` 全文仅 3 处赋值，无读取） | 是（空失败分支） | 失败并入 `UiState.Failed`，提供重试；禁止无 `onFailure` 的 `runCatching` |
 | A-05 | ChatPage 真实路径在会话标题缺失/`conversations()` 失败时回退 demo 人名 `wxPerson(chatId).name`，而 `wxPerson` 对未知 id 静默返回 `wxPeople.first()` | 用本地假数据兜底“标题没拿到”，未区分“加载中/失败/不存在” | 真实聊天页显示“Anna Chen”等假联系人，数据误导 | P1 | `pages/PagesA.kt:183-189`；`data/WxMock.kt:41` | 是（假数据兜底） | 标题只来自真实 `ConversationRow.title`；缺失时显示 `chatId` 或“未知会话”，失败走 Failed |
 | A-06 | 已登录用户进入“我”Tab 仍看到硬编码“用户昵称 / ID：wxlike_00000000” | MePage 未接 `session()`/repo，直接写死展示 | 真实账号身份被假身份覆盖，用户误以为登录的是演示号 | P1 | `pages/MePage.kt:46,119-121` | 是（写死占位） | 接 `CoreRepository.session()`，`UiState<SessionInfo>` 渲染 |
 | A-07 | 钱包/收付款/转账/红包全为演示态：`wxWalletDemoBalance="12,860.24"` 硬编码并展示，资金写操作仅 toast；`CoreRepository` 无任何 wallet 方法 | commerce.* 未进 FFI 导出（文件头自陈 EE-2），UI 先用假余额占位 | 用户看到虚构资产；资金功能不可用且无“未开通”明确态 | P1 | `pages/PagesE.kt:60-66,71,80,458`；`data/CoreRepository.kt:35-182`【main】（无 wallet）；服务端 `server/src/commerce_mount.rs:95-102`【main】 | 是（假余额） | FFI/action 导出 wallet.* 后接真实状态；未接入前显式“功能未开放”而非假余额 |
 | A-08 | 存储空间页展示硬编码容量（9.8GB/4.0GB/3.4GB/807.7MB/1.5GB/189.2MB），桌面端已有真实 `storageStatus/cacheClear` | Android 未接 storage action，UI 用设计稿数字填充 | 存储数据完全虚构；清理动作无效果 | P2 | `pages/StoragePage.kt:48,108-184`；桌面 `apps/desktop-web/src/win/service/app-service.ts:1714-1730`【main】 | 是（设计稿假数） | 接 `storage.*` action；未接前禁用并标注 |
 | A-09 | 401/Token 过期无会话级处理：`CoreFailure.Unauthorized` 已在 core 分类，但 v2 仅把异常转成字符串显示，无跳登录/刷新；Android 无 refresh token 调用 | 错误分类未接到导航/会话状态；`CoreRepository` 未暴露 refresh | token 过期后用户停留在失败页，无法自动恢复；服务端 `/api/auth/refresh` 已存在却未被 Android 使用 | P1 | `core/CoreFailure.kt:17,48,63-64`【main】；`pages/ChatsPage.kt:89,256-257`；`data/CoreRepository.kt:133-139`【main】；`server/src/identity_mount.rs:108`【main】 | 否（缺会话编排） | 拦截 `Unauthorized` → 清会话/跳登录；接入 refresh 或 FFI 自动刷新 |
-| A-10 | 登出失败被吞且无条件跳登录：`scope.launch { runCatching { repo?.logout() }; nav.reset(LOGIN) }`；`AppContainer.coreState` 不随登出迁移，`repository` 仍被注入，`WxlikeCore.liveState` 残留 | 登出被当成“导航动作”而非“会话状态迁移”；无失败分支 | 服务端会话可能未注销、本地凭据/内存状态残留，UI 却已回到登录页 | P1 | `pages/PagesD.kt:1489-1494`；`ui/v2/WxNav.kt:203-204`；`di/AppContainer.kt:41-54`【main】；`core/WxlikeCore.kt:43-45,65`【main】 | 是（runCatching 空结果） | 登出走 `UiState`/会话边界：成功后再 reset，失败提示并保留现场；同步 coreState |
+| A-10 | 登出失败被吞且无条件跳登录：`scope.launch { runCatching { repo?.logout() }; nav.reset(LOGIN) }`；`AppContainer.coreState` 不随登出迁移，`repository` 仍被注入，`WxlikeCore.liveState` 残留 | 登出被当成“导航动作”而非“会话状态迁移”；无失败分支 | 服务端会话可能未注销、本地凭据/内存状态残留，UI 却已回到登录页 | P1 | `pages/旧D合集.kt:1489-1494`；`ui/v2/WxNav.kt:203-204`；`di/AppContainer.kt:41-54`【main】；`core/WxlikeCore.kt:43-45,65`【main】 | 是（runCatching 空结果） | 登出走 `UiState`/会话边界：成功后再 reset，失败提示并保留现场；同步 coreState |
 | A-11 | v2 入口 `WxV2Root` 只判 `CoreState.Ready`；`Loading/Failed` 都退化为 `repository=null`，登录页直接出现“演示模式”入口，无核心加载/失败重试 UI | 核心状态机在 v2 入口被简化为二元（Ready/其他） | 核心打开失败时用户进入 demo 而非看到真实错误与重试 | P1 | `ui/v2/WxNav.kt:200-208`；`di/AppContainer.kt:18-22,60-83`【main】 | 是（忽略 Failed） | 入口渲染 `CoreState` 三态：Loading 进度、Failed 重试 `openCore()`、Ready 进 WxApp |
 | A-12 | Token 存储安全：Kotlin 侧无 EncryptedSharedPreferences/Keystore 封装（依赖清单无 security-crypto），`ServerConfig` 只存 URL/deviceId；Rust 侧 `secrets.tsv` 明文后端被源码自警“仅适合开发/调试”，token/refresh 另落 SQLite meta | 凭据持久化在 Rust core，Android 壳未做加密封装；`WxlikeClient` 走独立 dbPath | 本地凭据在 root/备份场景下可被读取；`allowBackup=false` 仅部分缓解 | P1 | `app/build.gradle.kts:112-138`【v2未跟踪】；`data/ServerConfig.kt:21,44-54`【main】；`crates/ffi/src/core_handle.rs:598-609`【main】；`crates/client-native/src/core.rs:58`【main】；`crates/ffi/src/client/mod.rs:1178-1184`【main】；`AndroidManifest.xml:23`【main】 | 否（跨域安全加固） | Android 侧 Keystore 加密包装或强制 Rust 内存后端 `open_with_secrets`；补安全测试 |
 | A-13 | FFI 契约 `unread=-1` 表示“未读未知”，Android 映射时 `coerceAtLeast(0)` 折叠成 0，UI 无法区分“0 未读”与“查询失败” | 字段语义在 UI mapper 被抹平 | 会话列表在未读查询失败时显示假绿“0”，误导用户 | P2 | `crates/ffi/src/types.rs:26-28`【main】；`crates/ffi/src/client/mappers.rs:111-112`【main】；`pages/ChatsPage.kt:426` | 是（coerce 兜底） | 保留 `-1`/可空语义，UI 显示“未读未知”或不显示角标 |
@@ -214,7 +214,7 @@ flowchart LR
 | A-15 | 切 Tab/返回即销毁页面组合：`switchTab` 先 `popToRoot()` 再替换栈底，`WxApp` 只组合当前页；无状态保存/缓存 | 手写导航无 backstack 状态保持 | 切走再回来列表重新 Loading、滚动位置/输入丢失，请求重复发起 | P2 | `ui/v2/WxNav.kt:105-108,137-187`；`pages/ChatsPage.kt:79-90` | 否 | 导航栈 + 页面状态保存（ViewModel/`rememberSaveable`），见 §9 |
 | A-16 | 配置变更与深色模式：Manifest Activity 无 `configChanges`；v2 无暗色主题（无 `isSystemInDarkTheme`/`MaterialTheme` 包装，颜色硬编码 `WxColor`） | 未声明配置处理、未做主题抽象 | 旋转/字号/深色切换重建 Activity 并丢状态；深色模式不可用 | P2 | `AndroidManifest.xml:31-39`【main】；`ui/v2/WxTheme.kt`（无 `fun WxTheme`/`MaterialTheme`）；`ui/v2/WxNav.kt:136` | 否 | 主题 token 化 + 配置变更状态保存；或声明 `configChanges` 并自行处理（不推荐作为唯一手段） |
 | A-17 | v2 不渲染连接状态条与 outbox 面板：旧版 `ConnectionStatusBar`/`OutboxPanel` 未被 `WxApp` 引用；ChatPage 仅用 toast 汇总 outbox | v2 视觉稿未包含状态条，能力未迁移 | 离线/重连/待发队列对用户不可见，发送失败仅靠气泡 | P2 | `ui/components/ConnectionStatusBar.kt:31-43`【main】；`ui/components/OutboxPanel.kt:39-62`【main】；`pages/PagesA.kt:314-334`；`ui/v2/WxNav.kt:132-135` | 是（toast 替代面板） | v2 接入连接态条 + outbox 面板或等价 VM 状态 |
-| A-18 | 扫码登录页用确定性伪随机矩阵 `WxQrPlaceholder` 冒充二维码视觉，不可被另一台设备扫描；真实建票/轮询/兑换同时存在 | 设计稿需要二维码视觉，但 Android 未接真实可编码载荷 | 用户误以为可扫码；发起端登录流程在“扫码”语义上不完整 | P2 | `pages/PagesD.kt:563-586,720-776`；真实轮询 `pages/PagesD.kt:152-183`；`data/CoreRepository.kt:160-167`；服务端 `server/src/discovery_mount.rs:109`【main】（`/api/v1/qr` 未被 Android 调用） | 是（视觉占位） | 用真实 qr 内容生成 QR 位图（或明确“请在已登录设备确认”并禁用伪矩阵） |
+| A-18 | 扫码登录页用确定性伪随机矩阵 `WxQrPlaceholder` 冒充二维码视觉，不可被另一台设备扫描；真实建票/轮询/兑换同时存在 | 设计稿需要二维码视觉，但 Android 未接真实可编码载荷 | 用户误以为可扫码；发起端登录流程在“扫码”语义上不完整 | P2 | `pages/旧D合集.kt:563-586,720-776`；真实轮询 `pages/旧D合集.kt:152-183`；`data/CoreRepository.kt:160-167`；服务端 `server/src/discovery_mount.rs:109`【main】（`/api/v1/qr` 未被 Android 调用） | 是（视觉占位） | 用真实 qr 内容生成 QR 位图（或明确“请在已登录设备确认”并禁用伪矩阵） |
 | A-19 | 搜索页仅过滤本地 demo 数据，结果点击 `nav.push(CHAT, demoId)` 进入真实 ChatPage，经 A-05 链显示假标题 | 搜索未接 `messaging.*`/`relations.*`，demo id 与真实会话 id 混用 | 用户从“搜索结果”进入不存在的真实会话，看到假人名/空历史 | P2 | `pages/PagesC.kt:156-190,247`；`pages/PagesA.kt:183-189` | 是（demo 结果可跳转真实页） | 搜索接真实 action；demo 结果不得进入真实路由 |
 | A-20 | 视频通话页为本地假计时（`LaunchedEffect(Unit)` 无限 `delay`）+ 硬编码 “Anna Chen”，自陈媒体面未接入；服务端与桌面已有通话能力 | `call.*` 未进 Android FFI（文件头自陈 SE-3/EE-2） | 用户进入“视频通话”看到假通话界面，无真实音视频 | P2 | `pages/PagesE.kt:60-66,682-725`；`server/src/calls_mount.rs:35-50`【main】；桌面 `apps/desktop-web/src/shell/core-contract.ts:264-272`【main】 | 是（假通话页） | 接 `call.*`/RTC 或在未接入前显示“功能未开放”，移除假计时 |
 | A-21 | ChatsPage 刷新成功但已有旧列表时，刷新失败被状态机丢弃：`resolveChatsUiState` 仅在 `items==null` 时给 Failed，Ready 分支不渲染 `realError` | 状态机把“首载失败”与“后台刷新失败”混为一个 error 槽 | 弱网下刷新失败无任何提示，用户以为列表是最新 | P2 | `pages/ChatsPage.kt:82-90,151-155,240-250` | 否 | 增加 `refreshError` 槽与顶部轻提示/重试 |
@@ -222,7 +222,7 @@ flowchart LR
 | A-23 | 构建工程化缺口：单 module、无分层 module、无版本目录/依赖锁、版本硬编码、无 lint/detekt/ktlint、仓库无 `gradlew` 脚本（仅 wrapper properties） | 原型阶段工程化未补齐 | 依赖漂移、静态质量门禁缺失、干净环境构建步骤繁琐 | P2 | `settings.gradle.kts:28`【main】；`build.gradle.kts:3-6`【main】；`app/build.gradle.kts:113-137`【v2未跟踪】；`gradle/wrapper/gradle-wrapper.properties`【main】（无 `gradlew`） | 否 | 版本目录 + 依赖锁 + lint/detekt + 提交 wrapper jar/gradlew |
 | A-24 | 测试覆盖近乎为零：main 9fe3a6d 的 Android 模块无任何测试依赖；唯一 8 例 `ChatsPageStateTest` 与 junit 依赖均为脏树未跟踪/未提交；无 androidTest/Compose UI 测试/Robolectric | 此前模块零测试；0.4.3 修复以纯 JVM 单测兜底但未入库 | 三态/契约/导航回归无自动化保护；测试产物（`build/test-results/...xml`，8/0/0，2026-12-10）未提交 | P2 | `app/build.gradle.kts`【main】（无 testImplementation）；`app/src/test/java/.../ChatsPageStateTest.kt:34-152`【v2未跟踪】；`app/build.gradle.kts:137`【v2未跟踪】 | 否 | 测试入库 + ViewModel/契约/UI 测试分层，见 §9.4 |
 | A-25 | 死代码/空组件：`WxStateBanner` 是空实现且零调用；`WxStubPage` 零调用且注释“不应出现在最终包内”；`wxDiscoverFeed`、`wxServicesGrid` 无消费者 | 原型迭代残留 | 误导后续开发者以为有状态条/占位页能力 | P3 | `components/WxComponents.kt:749-756,1003-1008`；`data/WxMock.kt:159,212` | 否 | 删除或补实现 |
-| A-26 | 登录页“先逛逛（演示模式）”入口在 core 已 Ready 时仍常显，文案误导；点击后 `CompositionLocal` 仍提供真实 repo，实际进入真实 ChatsPage | 演示入口未按 `repo==null` 条件收敛 | 用户以为进入离线 demo，实际发起真实请求 | P3 | `pages/PagesD.kt:410-417`；`ui/v2/WxNav.kt:132-135,204` | 是（常显入口） | 仅 `repo==null` 时显示并明确“演示数据” |
+| A-26 | 登录页“先逛逛（演示模式）”入口在 core 已 Ready 时仍常显，文案误导；点击后 `CompositionLocal` 仍提供真实 repo，实际进入真实 ChatsPage | 演示入口未按 `repo==null` 条件收敛 | 用户以为进入离线 demo，实际发起真实请求 | P3 | `pages/旧D合集.kt:410-417`；`ui/v2/WxNav.kt:132-135,204` | 是（常显入口） | 仅 `repo==null` 时显示并明确“演示数据” |
 | A-27 | 生命周期清理无 Android 调用方：`WxlikeApp` 无 `onTerminate`，`AppContainer.close()`、`WxlikeCore.close()`、`CoreGateway.close()` 均无调用 | Application 级单例随进程存活，未接生命周期 | 测试/重建/多进程场景下 FFI 句柄与协程作用域泄漏（正常进程死亡由系统回收，影响有限） | P3 | `WxlikeApp.kt:7-14`【main】；`di/AppContainer.kt:85-92`【main】；`core/WxlikeCore.kt:178-180`【main】；`core/CoreGateway.kt:186-195`【main】 | 否 | 接 `onTerminate`/测试关闭钩子；或明确进程级单例不关闭的契约 |
 | A-28 | **[已修复]** ChatsPage 白屏三件套（`realItems==null` 无条件回退 demo、成功 0 条渲染纯白、`realError` 只赋值不渲染）已在脏树 v2 修复为显式状态机；但**仅修了 ChatsPage 一个页面**，其余 43 页仍命中 A-03/A-04/A-05 等范式问题 | 单页补丁未沉淀为跨页范式 | 修复未推广，同类白屏/假数据在其他页面仍存在 | P1（残留） | `pages/ChatsPage.kt:82-94,213-250,303-376`；`app/src/test/.../ChatsPageStateTest.kt:49-152`【v2未跟踪】 | 是（单页补丁债） | 抽 `UiState<T>` 与通用三态组件，逐页迁移，见 §9 |
 
@@ -237,15 +237,15 @@ flowchart LR
 | `buildDemoChatItems()` | `pages/ChatsPage.kt:438-469`【v2未跟踪】 | 在 `wxChats` 上补“订阅号/服务通知”假行 | 仅 `ChatsPage.kt:93`，且 `repo==null` 才构造（`remember(repo)`） | **否（已正确隔离）**；`repo!=null` 时 `demoItems=emptyList()`（`ChatsPage.kt:93`） |
 | `wxPerson(id)` | `data/WxMock.kt:41`【v2未跟踪】 | 按 id 查 demo 联系人，**未知 id 静默 `?: wxPeople.first()`** | `pages/PagesA.kt:189`（ChatPage 标题回退）、`pages/PagesA.kt:1273`（ProfilePage） | **是（真实路径污染）**：ChatPage 在 `repo!=null` 但标题缺失/会话查询失败时调用（A-05） |
 | `readingBodyDemo` | `pages/PagesC.kt:458`【v2未跟踪】 | 文章正文假数据 | `ReadingPage`（`PagesC.kt:466`） | 否（ReadingPage 本就无 repo，纯演示页），但页面无“演示”标识 |
-| `wxQrMatrix(seed,n)` / `WxQrPlaceholder` | `pages/PagesD.kt:563-586,720-776`【v2未跟踪】 | 确定性伪随机二维码矩阵（非可扫描编码） | `LoginPage` QR 表单 `PagesD.kt:759` | **是（视觉污染）**：真实登录流程中也渲染该伪矩阵（A-18） |
+| `wxQrMatrix(seed,n)` / `WxQrPlaceholder` | `pages/旧D合集.kt:563-586,720-776`【v2未跟踪】 | 确定性伪随机二维码矩阵（非可扫描编码） | `LoginPage` QR 表单 `旧D合集.kt:759` | **是（视觉污染）**：真实登录流程中也渲染该伪矩阵（A-18） |
 | `wxWalletDemoBalance` | `pages/PagesE.kt:71`【v2未跟踪】 | 私有常量 `"12,860.24"` | `WalletPage` `PagesE.kt:458` | **是（展示层污染）**：WalletPage 不持有 repo，任何登录态都显示假余额（A-07） |
-| `AboutDemoSheet` | `pages/PagesD.kt:1584`【v2未跟踪】 | “关于/演示”底部弹层 | SettingsPage 演示入口 | 否（仅演示入口） |
+| `AboutDemoSheet` | `pages/旧D合集.kt:1584`【v2未跟踪】 | “关于/演示”底部弹层 | SettingsPage 演示入口 | 否（仅演示入口） |
 
 ### 4.2 `WxMock.kt` 顶层 demo 数据全量（19 个 val）
 
 | 符号 | 定义行 | 主要消费方（grep 排除定义文件） | 真实路径可达性 |
 |---|---|---|---|
-| `WxMe` | `data/WxMock.kt:18` | `pages/PagesA.kt`、`pages/PagesD.kt` | 否（MePage 另用硬编码，A-06） |
+| `WxMe` | `data/WxMock.kt:18` | `pages/PagesA.kt`、`pages/旧D合集.kt` | 否（MePage 另用硬编码，A-06） |
 | `wxPeople` | `data/WxMock.kt:26` | `PagesB`（Discover/Contacts 相关）、`PagesC`（Search）、`PagesA`（`wxPerson` 兜底） | **经 `wxPerson` 可达真实 ChatPage（A-05）** |
 | `wxChats` | `data/WxMock.kt:58` | `ChatsPage.kt:439`（仅 demo 分支）、`PagesA`（ChatPage demo）、`PagesC`（Search） | ChatsPage 已隔离；ChatPage/Search 为演示路径 |
 | `wxMessages` | `data/WxMock.kt:85` | `PagesA`（ChatPage demo 消息）、`PagesC`（Search） | `repo==null` 才进 ChatPage demo（`PagesA.kt:165-172`） |
@@ -254,12 +254,12 @@ flowchart LR
 | `wxDiscoverFeed` | `data/WxMock.kt:159` | **无消费者（死数据，A-25）** | 否 |
 | `wxVideos` | `data/WxMock.kt:163` | `PagesB.kt:480` ChannelsPage | 否 |
 | `wxMiniApps` | `data/WxMock.kt:172` | `PagesC.kt:75` MiniPage | 否 |
-| `wxFavorites` | `data/WxMock.kt:187` | `PagesD.kt:1026` FavoritesPage | 否 |
-| `wxCards` | `data/WxMock.kt:198` | `PagesD.kt:1181` CardsPage | 否 |
-| `wxStickers` | `data/WxMock.kt:205` | `PagesD.kt:1269` StickersPage | 否 |
+| `wxFavorites` | `data/WxMock.kt:187` | `旧D合集.kt:1026` FavoritesPage | 否 |
+| `wxCards` | `data/WxMock.kt:198` | `旧D合集.kt:1181` CardsPage | 否 |
+| `wxStickers` | `data/WxMock.kt:205` | `旧D合集.kt:1269` StickersPage | 否 |
 | `wxServicesGrid` | `data/WxMock.kt:212` | **无消费者（死数据，A-25）** | 否 |
 | `wxArticles` | `data/WxMock.kt:237` | `PagesB.kt:611` OfficialPage、`PagesC.kt:151` Search/Reading | 否（演示页） |
-| `wxSettings` | `data/WxMock.kt:247` | `PagesD.kt:1428` SettingsPage | 否（设置页静态） |
+| `wxSettings` | `data/WxMock.kt:247` | `旧D合集.kt:1428` SettingsPage | 否（设置页静态） |
 | `wxQuickActions` | `data/WxMock.kt:268` | `ChatsPage.kt:172`（“+”面板，**真实路径也渲染**） | 部分：仅静态入口配置，点击未映射项 toast（`ChatsPage.kt:179-184`），不产生假数据 |
 | `wxChatTools` | `data/WxMock.kt:275` | `PagesA.kt` ChatPage 输入工具栏 | 静态工具配置，真实发送走 repo |
 | `wxFriendRequests` | `data/WxMock.kt:283` | `PagesA.kt:1438` NewFriendsPage | 否 |
@@ -271,12 +271,12 @@ flowchart LR
 - `PagesE.kt:71,458`：演示余额（A-07）。
 - `PagesE.kt:712`：CallPage 硬编码 “Anna Chen”（A-20）。
 - `ChatHistoryPage.kt:97-105`：清空确认弹窗仅 toast“未实际清空”（无真实操作，属诚实占位但无功能）。
-- `PagesD.kt:1509-1540`：SettingsPage 内硬编码“REAL 3 / PARTIAL 23 / DEMO 4”路由状态表（用户自陈旁证，代码为准）。
+- `旧D合集.kt:1509-1540`：SettingsPage 内硬编码“REAL 3 / PARTIAL 23 / DEMO 4”路由状态表（用户自陈旁证，代码为准）。
 
 ### 4.4 污染判定总结
 
 - **已正确隔离**：`buildDemoChatItems()`（`ChatsPage.kt:93`）、ChatPage demo 消息（`PagesA.kt:165-172`，`repo==null` 门控）。
-- **会污染真实路径**：`wxPerson()` 标题回退（`PagesA.kt:189`）、MePage 假身份（`MePage.kt:119-121`）、Wallet 假余额（`PagesE.kt:458`）、QR 伪矩阵（`PagesD.kt:759`）、Search demo 结果跳入真实 ChatPage（`PagesC.kt:247`）、登录页常显“演示模式”（`PagesD.kt:410-417`）。
+- **会污染真实路径**：`wxPerson()` 标题回退（`PagesA.kt:189`）、MePage 假身份（`MePage.kt:119-121`）、Wallet 假余额（`PagesE.kt:458`）、QR 伪矩阵（`旧D合集.kt:759`）、Search demo 结果跳入真实 ChatPage（`PagesC.kt:247`）、登录页常显“演示模式”（`旧D合集.kt:410-417`）。
 - **纯演示页（不污染但无功能）**：Contacts、Discover、Moments、Channels、Official、Mini、Favorites、Cards、Stickers、Settings、Storage、Call、Pay/Transfer/RedPacket、PagesF 三页及 15 个设置页。
 
 ---
@@ -285,7 +285,7 @@ flowchart LR
 
 ### 5.1 协程作用域
 
-- **v2 页面内作用域**：仅 3 处 `rememberCoroutineScope()`——`pages/PagesA.kt:111`（ChatPage）、`pages/PagesD.kt:111`（LoginPage）、`pages/PagesD.kt:1431`（SettingsPage）。作用域绑定 Composition，页面离开组合时取消（结构化并发正确）。
+- **v2 页面内作用域**：仅 3 处 `rememberCoroutineScope()`——`pages/PagesA.kt:111`（ChatPage）、`pages/旧D合集.kt:111`（LoginPage）、`pages/旧D合集.kt:1431`（SettingsPage）。作用域绑定 Composition，页面离开组合时取消（结构化并发正确）。
 - **进程级作用域**：`AppContainer.appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)`（`di/AppContainer.kt:39`【main】），用于 `openCore()`（`AppContainer.kt:60-83`）；`CoreGateway.scope` 同样为 `SupervisorJob()+IO`（`core/CoreGateway.kt:41`【main】）。
 - **FFI 调用线程**：`WxlikeCore.run { withContext(Dispatchers.IO) }`（`core/WxlikeCore.kt:47-53`【main】），所有阻塞 FFI 调用切 IO。
 - **未发现 `GlobalScope`**（v2 grep 零命中）；`CoreGateway.close()` 会 `scope.cancel()`（`CoreGateway.kt:192`），但无 Android 生命周期调用方（A-27）。
@@ -306,8 +306,8 @@ flowchart LR
 | `pages/ChatsPage.kt:82` | `(repo, refreshKey)` | 首载/重试；`repo` 由 null→Ready 变化会重跑，正确 |
 | `pages/PagesA.kt:140` | `(repo, chatId, refreshKey)` | 会话首载/重试；`chatId` 变化重跑 |
 | `pages/PagesA.kt:175` | `(bubbles.size, chatId)` | 新消息自动滚底；以 size 为 key，同长度替换（如状态更新）不滚动，影响小 |
-| `pages/PagesD.kt:139` | `challenge?.challengeId` | 短信倒计时；challenge 丢失（配置变更）后倒计时消失 |
-| `pages/PagesD.kt:152` | `tab`（QR 轮询 effect） | 切到 QR Tab 启动 `while(true)+delay(2s)` 轮询，离开即取消；切回从头轮询（ticket 保留在 `remember`，但配置变更会丢） |
+| `pages/旧D合集.kt:139` | `challenge?.challengeId` | 短信倒计时；challenge 丢失（配置变更）后倒计时消失 |
+| `pages/旧D合集.kt:152` | `tab`（QR 轮询 effect） | 切到 QR Tab 启动 `while(true)+delay(2s)` 轮询，离开即取消；切回从头轮询（ticket 保留在 `remember`，但配置变更会丢） |
 | `pages/PagesE.kt:688` | `Unit` | **无限循环本地计时** `while(true){delay(1000);seconds+=1}`；组合存活期间常驻，离开取消；属假通话演示（A-20） |
 
 - 旧版对照（main）：`ConversationListScreen.kt:85` `LaunchedEffect(Unit)` 首载；`ChatScreen.kt:116` key `conv`、`:124` key `nearTop`（分页）、`:295` key `mediaId`（图片加载）；`OutboxPanel.kt:62` `Unit` 刷新。旧版同样无 ViewModel/无 saveable。
@@ -321,7 +321,7 @@ flowchart LR
 ### 5.5 异常处理范式
 
 - 正确范式：ChatsPage 用 `runCatching{}.onSuccess/.onFailure` 并把异常归一化为真实文案（`ChatsPage.kt:87-89,256-257`）；旧 ChatScreen 用 `try/catch (CoreFailure)` 并渲染（`ChatScreen.kt:88-96,221-226`【main】）。
-- 问题范式（吞错）：ChatPage `runCatching { r.session() }.onSuccess{}` 无 `onFailure`（`PagesA.kt:145`）、`conversations()`（`:146-152`）、`markRead()`（`:153`）；SettingsPage 登出 `runCatching { repo?.logout() }` 结果丢弃（`PagesD.kt:1489-1491`）；`AppContainer` 打开 gateway 用 `runCatching{}.getOrNull()` 吞掉（`AppContainer.kt:69`，注释说明可选，可接受但无日志）；`WxlikeCore.close()`/`CoreGateway.close()` 内 `runCatching` 吞关闭异常（`WxlikeCore.kt:179`、`CoreGateway.kt:194`）。
+- 问题范式（吞错）：ChatPage `runCatching { r.session() }.onSuccess{}` 无 `onFailure`（`PagesA.kt:145`）、`conversations()`（`:146-152`）、`markRead()`（`:153`）；SettingsPage 登出 `runCatching { repo?.logout() }` 结果丢弃（`旧D合集.kt:1489-1491`）；`AppContainer` 打开 gateway 用 `runCatching{}.getOrNull()` 吞掉（`AppContainer.kt:69`，注释说明可选，可接受但无日志）；`WxlikeCore.close()`/`CoreGateway.close()` 内 `runCatching` 吞关闭异常（`WxlikeCore.kt:179`、`CoreGateway.kt:194`）。
 - 桌面侧已明确把“`invokeCmd` try/catch 吞成 null 等于假成功”列为旧实现致命问题并废弃（`apps/desktop-web/src/win/bridge.ts:80-91`【main】），Android v2 仍在复制同类范式（A-23 关联）。
 
 ---
@@ -332,17 +332,17 @@ flowchart LR
 
 | # | 能力 | Android v2 现状（证据） | 桌面现状（证据） | 服务端现状（证据） | 不一致/缺口 |
 |---|---|---|---|---|---|
-| C-01 | 短信登录 | 完整封装 challenge/verify/resend（`data/CoreRepository.kt:145-157`【main】），LoginPage 真实接线（`PagesD.kt:139-245`） | ACTIONS 仅 `identity.session.login/register/restore` + QR，**无 sms action**（`shell/core-contract.ts:192-201`【main】） | `/api/v1/identity/login/challenge|verify|resend`（`server/src/identity_mount.rs:88-93`【main】） | Android 有、桌面无（需产品确认桌面是否有意只做密码+QR） |
+| C-01 | 短信登录 | 完整封装 challenge/verify/resend（`data/CoreRepository.kt:145-157`【main】），LoginPage 真实接线（`旧D合集.kt:139-245`） | ACTIONS 仅 `identity.session.login/register/restore` + QR，**无 sms action**（`shell/core-contract.ts:192-201`【main】） | `/api/v1/identity/login/challenge|verify|resend`（`server/src/identity_mount.rs:88-93`【main】） | Android 有、桌面无（需产品确认桌面是否有意只做密码+QR） |
 | C-02 | 联系人/好友/群 | v2 全 demo（`PagesA.kt:1126,1271,1438`；`GroupInfoPage.kt:43`）；`CoreRepository` 无 relations 方法（`CoreRepository.kt:35-182`） | `relations.*` 全套：列表/请求/接受/拉黑/备注/星标/群成员/群设置（`core-contract.ts:225-247`；`app-service.ts:1068-1231,1632-1710`） | 群 REST 路由（桌面注释 `app-service.ts:1645,1654,1679` 指向 `/api/groups/{id}/...`）；relations action 经通用 action 通道 | 桌面有、Android 无（功能级缺口，非字段冲突） |
 | C-03 | 钱包/支付 | 无 wallet 方法；WalletPage 假余额（`PagesE.kt:71,458`） | `wallet.balance.get/ledger.page/transfer/redpacket.*`（`core-contract.ts:253-259`）；`WinBridgeApi` 无钱包（仅存储/群/平台，`app-service.ts:1617-1760`） | `/api/v1/commerce/actions/{action}`、`/api/payment/callback`、`/api/withdrawals`（`commerce_mount.rs:95-102`；`withdrawal_mount.rs:37-39`） | 服务端+桌面有，Android 无；Android 假余额误导（A-07） |
 | C-04 | 音视频通话 | CallPage 本地假计时（`PagesE.kt:682-725`），无 call FFI | `call.state/start/join/leave/mute/...`（`core-contract.ts:264-272`） | `/api/calls/*`（invite/accept/reject/end/keys/recording，`calls_mount.rs:35-50`） | 三方中 Android 缺整条链路（A-20） |
 | C-05 | 存储管理 | StoragePage 硬编码容量（`StoragePage.kt:108-184`） | `storageStatus/storageLocation/storageCacheClear`（`app-service.ts:1714-1730`） | 经桥 action（`app-service.ts:1714-1730`） | 桌面真实、Android 假数据（A-08） |
 | C-06 | 会话列表字段 | FFI `ConversationRow` 仅 conv/kind/title/members/unread/pending（`crates/ffi/src/types.rs:21-31`【main】）；Android 合成 preview、`time=""`（`ChatsPage.kt:414-432`） | 桌面 `Conversation` 投影含更多字段（`app-service.ts:741,891`） | 服务端 `conv.list` 原始字段经 FFI mapper 裁剪（`crates/ffi/src/client/mappers.rs:105-116`【main】） | 同一服务端响应，两端字段解读/展示不一致（A-14） |
 | C-07 | 未读数语义 | `-1` 未知被 `coerceAtLeast(0)` 转 0（`ChatsPage.kt:426`） | 桌面投影是否区分未知**未验证**（需查 `app-service.ts:741` mapper） | FFI 注释明确 `-1=未读未知，不能显示 0`（`types.rs:26-28`） | Android 违背 FFI 契约语义（A-13）；桌面侧待核 |
-| C-08 | 扫码登录 | 真实建票/轮询/兑换（`CoreRepository.kt:160-167`）+ 不可扫描伪矩阵（`PagesD.kt:563-586`） | `startQrLogin/pollQr/cancelQrLogin`（`app-service.ts:651-694`），action `identity.qr_login.create/poll`（`core-contract.ts:199-201`） | `/api/qr/login*` 全套（`identity_mount.rs:97-106`）；另有 `/api/v1/qr` 编码（`discovery_mount.rs:109`） | Android 缺真实可扫描载荷；轮询字段桌面兼容 `challenge_id/ticket_id`（`app-service.ts:659`），Android FFI 字段名以生成绑定为准（未逐字段比对，标注未验证） |
-| C-09 | 登出/会话边界 | `logout()` 仅 FFI（`CoreRepository.kt:139`）；UI 吞错无条件 reset（`PagesD.kt:1489-1494`） | `identity.session.logout` + `DesktopAppService.logout` 会话边界（`core-contract.ts:195`；`app-service.ts:729-739`） | identity 路由（`identity_mount.rs`） | Android 无会话边界/失败处理（A-10） |
+| C-08 | 扫码登录 | 真实建票/轮询/兑换（`CoreRepository.kt:160-167`）+ 不可扫描伪矩阵（`旧D合集.kt:563-586`） | `startQrLogin/pollQr/cancelQrLogin`（`app-service.ts:651-694`），action `identity.qr_login.create/poll`（`core-contract.ts:199-201`） | `/api/qr/login*` 全套（`identity_mount.rs:97-106`）；另有 `/api/v1/qr` 编码（`discovery_mount.rs:109`） | Android 缺真实可扫描载荷；轮询字段桌面兼容 `challenge_id/ticket_id`（`app-service.ts:659`），Android FFI 字段名以生成绑定为准（未逐字段比对，标注未验证） |
+| C-09 | 登出/会话边界 | `logout()` 仅 FFI（`CoreRepository.kt:139`）；UI 吞错无条件 reset（`旧D合集.kt:1489-1494`） | `identity.session.logout` + `DesktopAppService.logout` 会话边界（`core-contract.ts:195`；`app-service.ts:729-739`） | identity 路由（`identity_mount.rs`） | Android 无会话边界/失败处理（A-10） |
 | C-10 | 媒体上传 | Kotlin 侧编排 SHA-256 + 分片 + complete（`CoreRepository.kt:74-103`），action 名 `media.upload.begin/part/complete`（`CoreRepository.kt:83-96`） | 同名 action 经 CoreClient 调用（`core-contract.ts:220-223`） | `/api/v1/uploads/{id}/parts`（`media_mount.rs:133`） | 动作名一致，但 Android 在 UI 仓库层重复编排分片；桌面编排位置需核实，存在双实现漂移风险 |
-| C-11 | 错误处理范式 | v2 多处 `runCatching{}.onSuccess{}` 无 `onFailure`（`PagesA.kt:145-153`；`PagesD.kt:1489`） | 旧 `coreDispatch` 吞错已废弃，新 `CoreClient.call` 失败抛 `ServiceError`（`bridge.ts:80-91`） | 错误帧 `{kind:error,code,message,retryable}`（`core/CoreGateway.kt:57-59`【main】） | 跨端错误处理范式不一致（A-04/A-10） |
+| C-11 | 错误处理范式 | v2 多处 `runCatching{}.onSuccess{}` 无 `onFailure`（`PagesA.kt:145-153`；`旧D合集.kt:1489`） | 旧 `coreDispatch` 吞错已废弃，新 `CoreClient.call` 失败抛 `ServiceError`（`bridge.ts:80-91`） | 错误帧 `{kind:error,code,message,retryable}`（`core/CoreGateway.kt:57-59`【main】） | 跨端错误处理范式不一致（A-04/A-10） |
 | C-12 | 连接状态/事件 | v2 不渲染状态条（旧 `ConnectionStatusBar` 未接入，A-17）；`CoreGateway.events` 无 UI 收集方（`CoreGateway.kt:43-44`） | `startEvents/stopEvents/refetch` 事件投影（`app-service.ts:1307-1358`） | CoreHandle 事件帧（`core/CoreGateway.kt:60-113`） | Android 事件通道已建但 UI 未消费，桌面已用 |
 
 > 说明：Android 走 **UniFFI 类型化 `WxlikeClient`**（`WxlikeCore.kt:41`），桌面走 **Tauri `invoke("core_dispatch")` 通用 action 通道**（`tauri-core.ts:36`）；两者最终都到同一 Rust core/服务端，但 Android 的 `CoreGateway`（CoreHandle 通用通道）在 UI 层基本未用（仅 `pendingJobCount()` 诊断，`CoreRepository.kt:116`），属于“双通道、UI 只用其一”的架构现状。
@@ -367,9 +367,9 @@ flowchart LR
 
 ### 7.3 登出清理
 
-- 调用链：SettingsPage → `CoreRepository.logout()` → `WxlikeCore.logout()` → FFI `client.logout()`（`PagesD.kt:1489-1491`；`CoreRepository.kt:139`；`WxlikeCore.kt:65`）。
+- 调用链：SettingsPage → `CoreRepository.logout()` → `WxlikeCore.logout()` → FFI `client.logout()`（`旧D合集.kt:1489-1491`；`CoreRepository.kt:139`；`WxlikeCore.kt:65`）。
 - **清理不彻底/不可见**：
-  1. UI 层 `runCatching { repo?.logout() }` 丢弃结果，无论成功失败都 `nav.reset(LOGIN)`（`PagesD.kt:1489-1494`，A-10）；
+  1. UI 层 `runCatching { repo?.logout() }` 丢弃结果，无论成功失败都 `nav.reset(LOGIN)`（`旧D合集.kt:1489-1494`，A-10）；
   2. `AppContainer.coreState` 保持 `Ready`，`repository` 继续被 `WxV2Root` 注入（`WxNav.kt:203-204`；`AppContainer.kt:41-54`），登录页 `LocalWxRepository` 非空；
   3. `WxlikeCore._liveState` 保留最后 `LiveState`（`WxlikeCore.kt:43-45`），无显式清空；
   4. Kotlin 侧 `CoreRepository` 无内存缓存字段（全部委托 FFI，`CoreRepository.kt:35-40`），故 Kotlin 无第二份缓存可清；**Rust 侧 token/缓存/outbox 的登出清理范围需跨域核实**（本域只读 Android，未验证 `client.logout()` 是否清 `client.db` meta 与 secrets）；
@@ -503,7 +503,7 @@ data class UiAction(val label: String, val onClick: () -> Unit)
 
 1. **会话列表字段补齐（服务端 + FFI）**：`conv.list`/FFI `ConversationRow` 目前无 `last_message`、`last_sent_at`，且 `unread=-1` 未知语义需在 Android 与桌面统一（`crates/ffi/src/types.rs:21-31`、`mappers.rs:105-116`【main】；Android `ChatsPage.kt:414-432`）。建议服务端显式返回 `unread_known` 或约定 `-1`，并补最后消息摘要/时间，避免各端自行合成。
 2. **Token 刷新与 401 会话事件（服务端 + FFI + Android）**：服务端 `/api/auth/refresh` 已存在（`server/src/identity_mount.rs:108`），但 Android `CoreRepository`/`WxlikeCore` 未暴露 refresh；需要 FFI 提供自动刷新/过期事件，Android 接入全局会话过期跳转（A-09）。
-3. **QR 登录可扫描载荷（服务端 + Android）**：Android 伪矩阵不可扫（`PagesD.kt:563-586`）；服务端已有 `/api/v1/qr` 编码路由（`server/src/discovery_mount.rs:109`），需在 QR 建票响应中返回可编码内容（或明确扫码端协议），Android 生成真实 QR 位图（A-18）。
+3. **QR 登录可扫描载荷（服务端 + Android）**：Android 伪矩阵不可扫（`旧D合集.kt:563-586`）；服务端已有 `/api/v1/qr` 编码路由（`server/src/discovery_mount.rs:109`），需在 QR 建票响应中返回可编码内容（或明确扫码端协议），Android 生成真实 QR 位图（A-18）。
 4. **relations / wallet / call / storage 能力对 Android FFI 导出（Rust FFI + 服务端）**：桌面已用 `relations.*`、`wallet.*`、`call.*`、storage 桥（`core-contract.ts:225-272`；`app-service.ts:1617-1730`），服务端路由已挂载（`commerce_mount.rs:95-102`、`calls_mount.rs:35-50`、`withdrawal_mount.rs:37-39`），但 Android `CoreRepository` 无对应方法；需 FFI 类型化导出或启用 `CoreGateway` 通用 action 通道（`CoreGateway.kt:123-159`）。
 5. **登出会话边界（桌面范式 → Android）**：桌面 `identity.session.logout` + `DesktopAppService.logout` 会话边界（`app-service.ts:729-739`）；Android 需同样的“先成功注销再清状态/导航”语义，并明确 Rust `client.logout()` 对 token/缓存/outbox 的清理范围（A-10，Rust 侧待核实）。
 6. **跨端 UI 状态契约（桌面 + Android 共同维护）**：建议抽一份跨端“页面三态/四态契约”（Loading/Empty/Failed/Ready + 重试语义 + 空态动作 + 错误码映射），桌面 `CoreClient.call` 失败抛 `ServiceError`（`bridge.ts:80-91`）与 Android `CoreFailure`（`CoreFailure.kt:11-82`）对齐错误码与 `retryable/needsReauth` 语义，避免一端吞错、一端显式渲染的范式分裂（C-11）。

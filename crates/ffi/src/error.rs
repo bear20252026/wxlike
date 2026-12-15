@@ -51,6 +51,17 @@ pub enum WxlikeError {
     /// 补在哪一层。
     #[error("not_implemented: {detail}")]
     NotImplemented { detail: String },
+    /// 资金域（commerce actions）服务端错误。
+    ///
+    /// `code` 是把服务端稳定标签归一化后的客户端可分支码：
+    /// `INSUFFICIENT_FUNDS`（余额不足）、`NOT_PAYEE`（非收款人/非群成员）、
+    /// `INVALID_AMOUNT`（非法金额/参数）、`DUPLICATE`（重复/幂等冲突）、
+    /// `NOT_FOUND`（转账单/红包不存在）、`NOT_CONFIGURED`（支付通道未配置），
+    /// 以及 `EXPIRED` / `MEMBERSHIP_UNAVAILABLE` / `UNAUTHORIZED` /
+    /// `PROVIDER_TIMEOUT` / `PROVIDER_UNAVAILABLE` / `COMMERCE_ERROR`。
+    /// `detail` 保留原始服务端错误串（含 HTTP 状态码），便于排查。
+    #[error("commerce {code}: {detail}")]
+    Commerce { code: String, detail: String },
 }
 
 impl WxlikeError {
@@ -154,7 +165,7 @@ fn looks_like_transport(message: &str) -> bool {
 
 /// `"... (401)"` → `Some(401)`。只看末尾那一段，别的括号（如
 /// `"(grant it with --allow-conv)"`）不是状态码，解析不出来就忽略。
-fn trailing_status(message: &str) -> Option<u16> {
+pub(crate) fn trailing_status(message: &str) -> Option<u16> {
     let body = message.trim_end().strip_suffix(')')?;
     let inner = &body[body.rfind('(')? + 1..];
     if inner.len() != 3 || !inner.bytes().all(|b| b.is_ascii_digit()) {

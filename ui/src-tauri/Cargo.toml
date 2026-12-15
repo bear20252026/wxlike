@@ -1,6 +1,6 @@
 [package]
 name = "wxlike-ui"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 
@@ -24,6 +24,8 @@ wxlike-net = { path = "../../crates/net" }
 # 客户端闭包（client-native）不许链接 net（含 axum），故事件源放宿主层。
 wxlike-client-core = { path = "../../crates/client-core" }
 wxlike-client-native = { path = "../../crates/client-native" }
+# 客户端直连混元翻译（local_direct）：Tauri command 复用 wxlike-translation 唯一实现
+wxlike-translation = { path = "../../crates/translation" }
 wxlike-types = { path = "../../crates/types" }
 async-trait = "0.1"
 # 通话引擎：CallHost + str0m 媒体（纯 Rust，无 libwebrtc）

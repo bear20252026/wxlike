@@ -20,7 +20,10 @@ import {
 } from "../../service";
 import { useChatConvId } from "./use-chat-route";
 import { describeError, fetchMediaBlob } from "./media-api";
+import { VoiceMessageBubble } from "./voice-bubble";
 import { ForwardPickerModal } from "./forward-picker";
+import { EmojiText } from "./EmojiText";
+import { sanitizeEmojiTokens } from "./emoji-token";
 
 /* ========================================================================== */
 /* 演示态：逐字保留 Wave 1 基线 DOM/class（13 张聊天/群聊/预览基线像素对照）。  */
@@ -34,7 +37,7 @@ function DemoMessageList({ msgs, isGroup }: { msgs: Msg[]; isGroup: boolean }) {
       {msgs.map((m) =>
         m.system ? (
           <div key={m.id} className="wx-msg__sys">
-            {m.text}
+            {sanitizeEmojiTokens(m.text ?? "")}
           </div>
         ) : (
           <div
@@ -52,7 +55,7 @@ function DemoMessageList({ msgs, isGroup }: { msgs: Msg[]; isGroup: boolean }) {
                 {m.text === "__IMG__" ? (
                   <span className="wx-c2-imgph" role="img" aria-label="图片消息占位" />
                 ) : (
-                  m.text
+                  <EmojiText text={m.text ?? ""} />
                 )}
               </div>
             </div>
@@ -486,14 +489,20 @@ function RealMessageList({ isGroup: propIsGroup }: { isGroup: boolean }) {
                   className="wx-msg__bubble"
                   data-msg-id={m.msg_id || m.client_msg_id || ""}
                   data-conv-id={convId}
+                  data-direction={m.direction}
+                  data-state={m.state}
                   onContextMenu={(e) => openForwardMenu(e, m)}
                 >
                   {m.body.kind === "image" && m.body.media_id ? (
                     <MediaImage mediaId={m.body.media_id} alt={m.body.name || "图片"} convId={convId} />
+                  ) : m.body.kind === "voice" && m.body.media_id ? (
+                    <VoiceMessageBubble msg={m} />
                   ) : m.body.kind === "file" && m.body.media_id ? (
                     <FileChip msg={m} />
                   ) : (
-                    <span className="wx-c2-msg__text">{m.body.text ?? ""}</span>
+                    <span className="wx-c2-msg__text">
+                      <EmojiText text={m.body.text ?? ""} />
+                    </span>
                   )}
                 </div>
 

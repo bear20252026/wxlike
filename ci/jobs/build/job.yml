@@ -103,6 +103,10 @@ jobs:
         # cannot drift.
         os: ${{ fromJSON(needs.select.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
+    # 硬上限：绿色基线 test 三平台约 13~20min（ubuntu 790s / windows 1182s /
+    # macos 971s），30min 留足缓存与调度余量；曾因测试 runtime 自死锁卡 ~126min，
+    # 超时必须快速失败，而不是占着 runner 数小时。
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
       - name: toolchain
@@ -432,9 +436,9 @@ jobs:
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import.sql
       - name: M024 全量导入兼容形状/identity 断言
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import_compat.sql
-      - name: 110 表全量导入 catalog 普查
+      - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
         run: bash ci/jobs/build/pg_data_import_census.sh
-      - name: 110 表全量导入（空快照真实跑通 DELETE/COPY/回读/序列）
+      - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，108 表）
         run: bash ci/jobs/build/pg_data_import_full_shape.sh
       - name: M023 数据导入全链路（导出/装载/摘要/续跑）
         run: bash ci/jobs/build/pg_data_import_smoke.sh

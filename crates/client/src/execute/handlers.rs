@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use super::{Executor, Http};
 
+mod send_body;
+
 type Handler = fn(&Executor, &Http, &Value) -> Result<Value, String>;
 
 pub(super) const HANDLERS: &[(&str, Handler)] = &[
@@ -222,20 +224,10 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
     // ---- 写 ----
     ("msg.send", |_ex, http, p| {
         let conv = str_param(p, "conv")?;
-        let text = str_param(p, "text")?;
         let key = str_param(p, "idempotency_key")?;
-        // #331 回接：命令面的 `reply_to`（被引消息的 hex msg_id）就是
-        // 服务端 `SendBody` 的 `quote_of`；不带引用时 body 里不出现这个键，
-        // 与 #334 之前逐字一致。服务端在落库前校验被引消息（不存在 404 /
-        // 跨会话 404 / 已撤回 409），执行器不预判。
-        let reply_to = p
-            .get("reply_to")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let mut body = json!({ "text": text, "idempotency_key": key });
-        if !reply_to.is_empty() {
-            body["quote_of"] = json!(reply_to);
-        }
+        // body 构造抽成纯函数 `build_send_body`：字段逐字段断言在单测里做，
+        // 这里只负责拼路径与幂等 POST。
+        let body = build_send_body(p)?;
         // 服务端把 key 派生成 msg_id：重试落在同一条消息上
         http.post_idempotent(&format!("/api/conv/{conv}/send"), &body, key)
     }),
@@ -284,16 +276,36 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
             Some(&json!({ "user_ids": ids })),
         )
     }),
-    // ---- 写：好友申请（#316）----
+    // ---- 写：好友申请（#316；移动端真实化：支持 handle/phone 目标）----
     ("friend.request.create", |_ex, http, p| {
-        let to = str_param(p, "to_user_id")?;
-        let mut body = json!({ "to_user_id": to });
-        // 附言不给就**不发这个键**：服务端 `RequestBody.message` 是
-        // `Option<String>` + `#[serde(default)]`（`crates/platform/src/friends.rs:38-43`），
-        // 缺席与空串在落库与系统消息文案上不是一个意思（`:429-433`）。
-        if let Some(msg) = p.get("message").and_then(Value::as_str) {
-            body["message"] = json!(msg);
+        // 三种目标互斥且恰好一个：to_user_id（旧）/ to_handle（WxLike 号）/
+        // to_phone（手机号）。服务端 `resolve_friend_target` 做最终校验与解析，
+        // 这里只把非空键原样透传，不在客户端猜测格式。
+        let mut body = serde_json::Map::new();
+        let mut target_count = 0u32;
+        // 三次显式字面读取（变量键循环无法被参数比对模型识别）；语义同互斥三选一。
+        for (key, value) in [
+            ("to_user_id", p.get("to_user_id").and_then(Value::as_str)),
+            ("to_handle", p.get("to_handle").and_then(Value::as_str)),
+            ("to_phone", p.get("to_phone").and_then(Value::as_str)),
+        ] {
+            if let Some(v) = value.filter(|v| !v.is_empty()) {
+                body.insert(key.to_string(), json!(v));
+                target_count += 1;
+            }
         }
+        if target_count != 1 {
+            return Err(
+                "friend.request.create 需要恰好一个 to_user_id/to_handle/to_phone".to_string(),
+            );
+        }
+        // 附言不给就**不发这个键**：服务端 `RequestBody.message` 是
+        // `Option<String>` + `#[serde(default)]`，缺席与空串在落库与系统消息
+        // 文案上不是一个意思。
+        if let Some(msg) = p.get("message").and_then(Value::as_str) {
+            body.insert("message".to_string(), json!(msg));
+        }
+        let body = Value::Object(body);
         // 走 `expect_json` 而不是 `post_idempotent`：服务端 `create_request`
         // 不读 `Idempotency-Key` 头，键发了也没人消费。重试由唯一键去重，
         // 依据写在 catalog 的 `friend.request.create` 注释里。
@@ -406,6 +418,13 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         if let Some(d) = p.get("digest").and_then(Value::as_str) {
             body["digest"] = json!(d);
         }
+        // 语音上传会话随附时长/波形（服务端 media crate 按 purpose=voice 校验）。
+        if let Some(duration) = p.get("duration_ms").and_then(Value::as_u64) {
+            body["duration_ms"] = json!(duration);
+        }
+        if let Some(waveform) = p.get("waveform").and_then(Value::as_array) {
+            body["waveform"] = json!(waveform);
+        }
         http.expect_json("POST", "/api/v1/uploads", Some(&body))
     }),
     // 分片上传（v1 可续传）：字节来源二选一——`data_base64`（JSON/CLI 传参）或
@@ -455,6 +474,13 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         let mut body = json!({});
         if let Some(d) = p.get("digest").and_then(Value::as_str) {
             body["digest"] = json!(d);
+        }
+        // 语音完成时把时长/波形一并带到 complete（服务端按会话 purpose 复核）。
+        if let Some(duration) = p.get("duration_ms").and_then(Value::as_u64) {
+            body["duration_ms"] = json!(duration);
+        }
+        if let Some(waveform) = p.get("waveform").and_then(Value::as_array) {
+            body["waveform"] = json!(waveform);
         }
         http.expect_json(
             "POST",
@@ -510,6 +536,30 @@ pub(super) fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, Str
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("缺少参数 {key}"))
+}
+
+/// 构造 `POST /api/conv/{conv}/send` 的请求体，字段**严格对齐**服务端
+/// `server/src/history/model.rs::SendBody`（只读核对，不改服务器）：
+///
+/// | 客户端参数 | 线字段 | 说明 |
+/// |---|---|---|
+/// | `text` | `text` | `kind=text` 必填非空；`kind=image` 可选（服务端图片分支不持久化说明文字） |
+/// | `kind` | `kind` | 服务端当前接受 `text`（默认）/ `image` / `voice`；其它值服务端 400，这里本地先拒 |
+/// | `media_id` | `media_id` | `kind=image`/`voice` 必填，缺失本地直接 `MEDIA_ID_REQUIRED`，不静默降级成文本 |
+/// | `duration_ms` | `duration_ms` | `kind=voice` 必填，1..=60000；与 `waveform` 一起透传服务端落库 |
+/// | `waveform` | `waveform` | `kind=voice` 必填，恰好 40 个 0..=100 整数 |
+/// | `quote_of` / `reply_to` | `quote_of` | 优先显式 `quote_of`，否则用命令面 `reply_to`（#331） |
+/// | `idempotency_key` | `idempotency_key` | 必填；同时作为 `Idempotency-Key` 头，重试复用同一键 |
+///
+/// 语音（`kind=voice`）已在服务端 `history` 落库并经 history/sync 读回，故这里
+/// 按真实 `SendBody` 序列化 `duration_ms`/`waveform`。视频/文件/位置/名片对应的
+/// `kind` 服务端尚未实现，仍在本地以 `UNSUPPORTED_MESSAGE_KIND` 明确拒绝。
+///
+/// 纯函数、不碰网络：单测逐字段断言 body，避免"字段被白名单丢掉"再次发生。
+pub(super) fn build_send_body(params: &Value) -> Result<Value, String> {
+    // 按 text/image/voice/quote 分域构造，见 `handlers/send_body/`；
+    // 这里保留 `pub(super)` 入口与既有单测调用面不变。
+    send_body::build_send_body(params)
 }
 
 /// 路径段允许的最大字符数——与服务端 `validate::id`（`crates/platform/src/validate.rs:21`
@@ -602,4 +652,98 @@ pub(super) fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod voice_send_body_tests {
+    use super::build_send_body;
+    use serde_json::json;
+
+    fn waveform(n: usize, value: u64) -> Vec<serde_json::Value> {
+        (0..n).map(|_| json!(value)).collect()
+    }
+
+    #[test]
+    fn voice_body_carries_duration_and_waveform() {
+        let body = build_send_body(&json!({
+            "idempotency_key": "idem-v-1",
+            "kind": "voice",
+            "media_id": "med-abc",
+            "duration_ms": 3200,
+            "waveform": waveform(40, 50),
+        }))
+        .expect("合法 voice body");
+        assert_eq!(body["kind"], "voice");
+        assert_eq!(body["media_id"], "med-abc");
+        assert_eq!(body["duration_ms"], 3200);
+        assert_eq!(body["waveform"].as_array().unwrap().len(), 40);
+        assert_eq!(body["idempotency_key"], "idem-v-1");
+    }
+
+    #[test]
+    fn voice_without_media_id_rejected_before_network() {
+        let err = build_send_body(&json!({
+            "idempotency_key": "idem-v-2",
+            "kind": "voice",
+            "duration_ms": 1000,
+            "waveform": waveform(40, 1),
+        }))
+        .unwrap_err();
+        assert!(err.contains("MEDIA_ID_REQUIRED"), "{err}");
+    }
+
+    #[test]
+    fn voice_duration_out_of_range_rejected() {
+        for bad in [0u64, 60_001] {
+            let err = build_send_body(&json!({
+                "idempotency_key": "idem-v-d",
+                "kind": "voice",
+                "media_id": "m",
+                "duration_ms": bad,
+                "waveform": waveform(40, 1),
+            }))
+            .unwrap_err();
+            assert!(
+                err.contains("VOICE_DURATION_OUT_OF_RANGE"),
+                "bad={bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn voice_waveform_length_and_range_rejected() {
+        let too_few = build_send_body(&json!({
+            "idempotency_key": "idem-v-w1",
+            "kind": "voice",
+            "media_id": "m",
+            "duration_ms": 1000,
+            "waveform": waveform(39, 1),
+        }))
+        .unwrap_err();
+        assert!(too_few.contains("VOICE_WAVEFORM_LENGTH"), "{too_few}");
+
+        let out_of_range = build_send_body(&json!({
+            "idempotency_key": "idem-v-w2",
+            "kind": "voice",
+            "media_id": "m",
+            "duration_ms": 1000,
+            "waveform": waveform(40, 101),
+        }))
+        .unwrap_err();
+        assert!(
+            out_of_range.contains("VOICE_WAVEFORM_VALUE"),
+            "{out_of_range}"
+        );
+    }
+
+    #[test]
+    fn unknown_kind_still_rejected() {
+        let err = build_send_body(&json!({
+            "idempotency_key": "idem-v-x",
+            "kind": "video",
+            "media_id": "m",
+        }))
+        .unwrap_err();
+        assert!(err.contains("UNSUPPORTED_MESSAGE_KIND"), "{err}");
+    }
 }

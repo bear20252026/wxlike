@@ -12,6 +12,8 @@ use wxlike_core::Store;
 use wxlike_net::HubHandle;
 use wxlike_platform::{AccountSessions, Authed, PlatformState};
 
+mod conv_search;
+mod conversations_list;
 mod handlers;
 mod model;
 
@@ -74,6 +76,10 @@ pub fn history_routes(deps: Arc<HistoryDeps>) -> Router {
         .route("/api/conv/{conv_id}/recall", post(recall_message))
         .route("/api/conv/{conv_id}/forward", post(forward_message))
         .route("/api/conv/{conv_id}/msg/{msg_id}", get(one_message))
+        // P0 会话内搜索（成员校验 + 服务端 keyset 分页）。
+        .route("/api/conv/{conv_id}/search", get(conv_search::search))
+        // P0 会话列表（服务端归档过滤：默认排除 / archived=1 / include_archived=1）。
+        .route("/api/conversations", get(conversations_list::list))
         .route("/api/search/messages", get(search_messages))
         .with_state(deps)
 }

@@ -63,6 +63,19 @@ fn authed_json(
     Err(status_error(status, value, path))
 }
 
+/// 桥内类型化的当前用户 id：走 [`authed_json`] 的 `GET /api/me` 出口，在**产生层**
+/// 按真实 HTTP 状态码分类（401 → `UNAUTHENTICATED`、403 → `FORBIDDEN`、
+/// 429 → `RATE_LIMITED`…）。
+///
+/// 不能用 `AppState::user_id()`：它内部走 `expect_json` 返回 `Result<_, String>`，
+/// 服务端 401 时状态码只被拼进消息尾巴 `"invalid or expired token (401)"`，再经
+/// 确定性 `From<String> → Other` 兜底成 `INTERNAL`，凭据失效/被踢下线时 UI 无法据此
+/// 引导重新登录（PR #497 第三轮红测 `conversations_list_unauthenticated_after_credential_revoked`）。
+fn current_user_id(state: &AppState) -> Result<String, BridgeError> {
+    let me = authed_json(state, "GET", "/api/me", None, None)?;
+    Ok(me["user_id"].as_str().unwrap_or_default().to_string())
+}
+
 /// 把请求发出去并把响应体读成 JSON。传输层失败（连不上/超时/DNS）折成
 /// `OFFLINE`；HTTP 状态码原样带回去，由 [`status_error`] 分流——那里不再
 /// 靠"错误文案里有没有 401 这几个字"猜状态。
@@ -79,10 +92,32 @@ fn call_platform(
     } else {
         platform_write(&guard, method, path, body, idem)
     };
-    let mut resp =
-        got.map_err(|err| BridgeError::Offline(format!("{method} {path}: 传输失败：{err}")))?;
+    let mut resp = got.map_err(|err| bridge_transport_error(&err, method, path))?;
     let status = resp.status();
     Ok((status, reply_json(&mut resp)))
+}
+
+/// 类型化传输错误 → `OFFLINE`（可重试）。
+///
+/// 只在仍持有 `ureq::Error` 的出口调用（`state.http().req(..).call()` /
+/// `req_write(..).send_*()`）。client 已把 4xx/5xx 配成 `Ok(Response)`
+/// （`http_status_as_error(false)`），所以 `Err` 基本只来自传输层：连接被拒、
+/// DNS、超时、TLS、重置。这里按 **`ureq::Error` 变体**分类，不做字符串子串猜测；
+/// 未知变体保守归 `Other`（INTERNAL），不把没把握的错误伪装成离线。
+///
+/// 面向界面的 message 用稳定文案，只保留路径级定位（`METHOD path`，不含
+/// host/端口），不把 OS 原始错误/完整 URL 透给 webview；排障细节由调用方在
+/// 服务端日志留存。
+fn bridge_transport_error(err: &ureq::Error, method: &str, path: &str) -> BridgeError {
+    match err {
+        ureq::Error::Timeout(_)
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::Io(_) => BridgeError::Offline(format!(
+            "{method} {path}: 传输失败：服务端当前不可达，请检查网络后重试"
+        )),
+        other => BridgeError::Other(format!("{method} {path}: 请求失败：{other}")),
+    }
 }
 
 /// 写请求（POST/PUT）：带幂等键（有的话），body 缺省时发空体——
@@ -116,12 +151,20 @@ fn reply_json(resp: &mut http::Response<ureq::Body>) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": text }))
 }
 
-/// 状态码 → 契约错误码：**这份表是桥里的唯一出处**。
+/// 状态码 → 契约错误码：**这份表是桥里 HTTP 状态分类的唯一出处**，只读
+/// `response.status()`，绝不解析消息体里的 `"(401)"` 文本（那是脆弱的子串启发式）。
 ///
-/// 401 与 403 必须是错误信封而不是 `{"data":null}`：前者要重新登录，后者重新登录
-/// 也没用（`core-contract.ts` 的 `ErrorCode` 本来就有 `FORBIDDEN`，桥此前没用过）。
-/// 404 归 `VALIDATION`——契约里没有 `NOT_FOUND` 这一档，服务端对无权读的红包也
-/// 一律回 404（不确认存在性），把它说成"内部错误"才是真误导。
+/// 401 与 403 必须是错误信封而不是 `{"data":null}`：前者要重新登录（`retryable=false`），
+/// 后者重新登录也没用（`FORBIDDEN`）。429 归 `RATE_LIMITED`（`retryable=true`，供 Task3
+/// 风控显式拒绝后退避重试，不能当成功或 INTERNAL）。5xx（除 501）归 `DEPENDENCY_UNAVAILABLE`
+/// （`retryable=true`，服务端暂时不可用）。
+///
+/// 404 归 `VALIDATION` 是桥内既有且被多组测试钉住的**隐私/存在性隐藏**语义：陌生人读
+/// 红包/文件/视频/小程序等一律 404，桥不确认资源是否存在（见 bridge_wallet_auth /
+/// bridge_files_auth / bridge_video_auth / bridge_mini_auth / bridge_discover_auth /
+/// bridge_no_fake_success）。单一源里的 `NOT_FOUND` 码目前只由本地文件句柄层
+/// （`BridgeError::NotFound`，platform.inc）产生；HTTP 层不翻成 `NOT_FOUND`，避免向
+/// 无权访问者泄漏存在性。
 fn status_error(status: http::StatusCode, value: Value, path: &str) -> BridgeError {
     let reason = value
         .get("error")
@@ -135,6 +178,7 @@ fn status_error(status: http::StatusCode, value: Value, path: &str) -> BridgeErr
         400 | 413 => BridgeError::Validation(message),
         401 => BridgeError::Unauth(message),
         403 => BridgeError::Forbidden(message),
+        // 404 见函数文档：HTTP 层刻意归 VALIDATION（存在性隐藏），不是 NOT_FOUND。
         404 => BridgeError::Validation(message),
         409 => BridgeError::Conflict(message),
         // 410 Gone：上传会话已取消/过期，再 complete 属于状态冲突（不是服务端故障）。
@@ -142,6 +186,10 @@ fn status_error(status: http::StatusCode, value: Value, path: &str) -> BridgeErr
         429 => BridgeError::RateLimited(message),
         // 501 是"服务端明确没实现"，透传 NOT_IMPLEMENTED，不要折成依赖不可用。
         501 => BridgeError::NotImpl(message),
+        // 其余未单列的 4xx（422/423/428…）都是客户端请求问题，归 VALIDATION，
+        // 不许落确定性兜底 Other(INTERNAL) 把客户端错误伪装成服务端内部故障。
+        _ if status.is_client_error() => BridgeError::Validation(message),
+        // 5xx（除 501 明确未实现外）：服务端暂时不可用，Dependency 可重试。
         _ if status.is_server_error() => BridgeError::Dependency(message),
         _ => BridgeError::Other(message),
     }

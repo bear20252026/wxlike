@@ -164,11 +164,15 @@ fn spawn_g07_workers(
 /// 每一步的细节都在下面几个 `build_*` 里，改一步不用在 200 行里找位置。
 pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     let router = build_mq_router(&opts.mq_mode).await?;
-    let platform =
-        Platform::open_with(opts.db_path.as_deref(), platform_options_from_env())?.shared();
+    // 信箱实例必须**先**开：platform 的归档/已读走的是同一张
+    // `conversation_projection`，而 `MessageStore::open(None)` 每次都是一份
+    // 独立的内存库——平台自开一份就会查不到投影（`/api/conv/{conv}/archive` 404）。
+    let mailbox = Arc::new(wxlike_message::MessageStore::open(opts.db_path.as_deref())?);
+    let platform = Platform::open_with(opts.db_path.as_deref(), platform_options_from_env())?
+        .with_message_store(Arc::clone(&mailbox))
+        .shared();
 
     let store = Arc::new(Store::open(opts.db_path.as_deref())?);
-    let mailbox = Arc::new(wxlike_message::MessageStore::open(opts.db_path.as_deref())?);
     let offline = wxlike_net::offline::SqliteOffline::open(opts.db_path.as_deref(), 5_000)?;
     let search = build_search(opts.db_path.as_deref(), &store)?;
     let video_state = build_video_state(opts.db_path.as_deref(), &platform);
