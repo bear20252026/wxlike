@@ -250,7 +250,26 @@ async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
     let new_refresh = rotated["refresh_token"].as_str().unwrap().to_string();
     let new_access = rotated["access_token"].as_str().unwrap().to_string();
 
-    // 旧 refresh 二次使用（重放）→ 401 REFRESH_REPLAYED。
+    // 第一次重放落在 2 分钟宽限内：补发一枚后继（响应死在回程的客户端靠这一步自愈），
+    // 不吊销任何东西。宽限只给一次，`grace_at` 是闸门。
+    let (grace, grace_body) = call(
+        &router,
+        req(
+            "POST",
+            "/api/admin/auth/refresh",
+            Some(json!({"refresh_token": old_refresh})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(grace, StatusCode::OK, "{grace_body}");
+    assert_ne!(
+        grace_body["refresh_token"].as_str().unwrap(),
+        new_refresh,
+        "补发必须是一枚新令牌，不能复用已发出的后继"
+    );
+
+    // 第二次重放：宽限已用尽 → 401 REFRESH_REPLAYED，整链吊销。
     let (status, body) = call(
         &router,
         req(
@@ -342,7 +361,12 @@ async fn refresh_concurrent_only_one_succeeds() {
             other => panic!("并发旋转不应出现 5xx/其它状态: {other} {body}"),
         }
     }
-    assert_eq!(ok, 1, "并发旋转只能有一个成功，实际状态: {statuses:?}");
+    // 宽限让"响应丢了"的客户端能补一次，因此并发抢同一枚令牌最多两个 200
+    // （正常轮换 + 一次宽限补发）；`grace_at IS NULL` 的条件更新把上限钉死在 2。
+    assert!(
+        (1..=2).contains(&ok),
+        "并发旋转最多一个正常 + 一次宽限补发，实际状态: {statuses:?}"
+    );
 }
 
 #[tokio::test]
