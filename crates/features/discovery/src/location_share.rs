@@ -179,6 +179,17 @@ pub struct LocationShareService<C: Clock, L: PlatformLocationPort> {
     positions: Mutex<HashMap<String, HashMap<String, PositionRecord>>>,
 }
 
+/// [`LocationShareService::start`] 的全部入参：发起人、会话、成员、TTL、
+/// 上报间隔与精度。
+pub struct LocationShareStartInput<'a> {
+    pub host: &'a str,
+    pub conversation_id: &'a str,
+    pub allowed_members: Vec<String>,
+    pub ttl_ms: Option<i64>,
+    pub interval_ms: Option<i64>,
+    pub precision: SharePrecision,
+}
+
 impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
     pub fn new(clock: C, platform: L) -> Self {
         Self {
@@ -189,16 +200,15 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn start(
-        &self,
-        host: &str,
-        conversation_id: &str,
-        mut allowed_members: Vec<String>,
-        ttl_ms: Option<i64>,
-        interval_ms: Option<i64>,
-        precision: SharePrecision,
-    ) -> Result<ShareSession> {
+    pub fn start(&self, input: &mut LocationShareStartInput<'_>) -> Result<ShareSession> {
+        let LocationShareStartInput {
+            host,
+            conversation_id,
+            mut allowed_members,
+            ttl_ms,
+            interval_ms,
+            precision,
+        } = *input;
         if host.is_empty() || conversation_id.is_empty() || allowed_members.is_empty() {
             return Err(DiscoveryError::InvalidArgument("share start"));
         }

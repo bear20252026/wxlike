@@ -4,6 +4,19 @@
 
 use super::*;
 
+/// [`WxlikeClient::favorite_message`] 的内部参数袋；仅用于私有实现，
+/// 不进入 UniFFI 导出面（对外签名保持标量参数不变）。
+struct FavoriteMessageInput {
+    source_conv: String,
+    source_msg_id: String,
+    kind: String,
+    text: String,
+    media_id: String,
+    sender: String,
+    sent_at_ms: i64,
+    snapshot_label: String,
+}
+
 #[uniffi::export]
 impl WxlikeClient {
     /// 发一条文本：**先入队再发**，所以进程在半路被系统杀掉，消息还在队列里。
@@ -176,8 +189,8 @@ impl WxlikeClient {
     /// 收藏域是独立挂载的 `/api/v1/favorites`（与 history 不同路由），入参为消息快照
     /// （服务端不回查源消息）。`sent_at_ms` 传消息时间戳（毫秒），没有则传 0。
     /// 重复收藏同一 `(source_conv,source_msg_id)` 服务端幂等返回同一行。
-    // UniFFI 导出面冻结：参数列表对应 HTTP 请求字段，不能合并为结构体，故局部允许。
-    #[allow(clippy::too_many_arguments)]
+    // UniFFI 导出面冻结：对外签名保持 8 个标量参数（对应 HTTP 请求字段），
+    // 参数袋只落在内部私有 `favorite_message_inner`，移动端绑定不受影响。
     pub fn favorite_message(
         &self,
         source_conv: String,
@@ -189,6 +202,32 @@ impl WxlikeClient {
         sent_at_ms: i64,
         snapshot_label: String,
     ) -> Result<FfiFavoriteResult, WxlikeError> {
+        self.favorite_message_inner(FavoriteMessageInput {
+            source_conv,
+            source_msg_id,
+            kind,
+            text,
+            media_id,
+            sender,
+            sent_at_ms,
+            snapshot_label,
+        })
+    }
+
+    fn favorite_message_inner(
+        &self,
+        input: FavoriteMessageInput,
+    ) -> Result<FfiFavoriteResult, WxlikeError> {
+        let FavoriteMessageInput {
+            source_conv,
+            source_msg_id,
+            kind,
+            text,
+            media_id,
+            sender,
+            sent_at_ms,
+            snapshot_label,
+        } = input;
         let source_conv = source_conv.trim().to_string();
         let source_msg_id = source_msg_id.trim().to_string();
         if source_conv.is_empty() || source_msg_id.is_empty() {

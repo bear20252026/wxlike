@@ -11,7 +11,7 @@ use wxlike_rtc::call_session::{
     RING_TIMEOUT_MS,
 };
 use wxlike_rtc::call_store::{CallRecordSink, MemoryCallRecords, SqliteCallRecords};
-use wxlike_rtc::token::{MediaScope, TokenSigner, MIN_SECRET_LEN};
+use wxlike_rtc::token::{MediaScope, MediaTokenInput, TokenSigner, MIN_SECRET_LEN};
 
 const T0: u64 = 1_000_000;
 
@@ -265,15 +265,15 @@ fn token_is_bound_to_the_winning_device() {
     // 同一签名器签出的令牌，只要 device 不是赢家，服务端就拒绝。
     let forged = s
         .signer()
-        .issue_for(
-            &call_id,
-            "bob",
-            "phone",
-            MediaScope::Call,
-            1,
-            T0 + 2,
-            60_000,
-        )
+        .issue_for(&MediaTokenInput {
+            call: &call_id,
+            user: "bob",
+            device: "phone",
+            scope: MediaScope::Call,
+            generation: 1,
+            now_ms: T0 + 2,
+            ttl_ms: 60_000,
+        })
         .unwrap();
     assert_eq!(
         s.verify_media_token(&forged, T0 + 3).unwrap_err(),

@@ -138,6 +138,37 @@ pub struct Catalog {
     audit: Vec<CatalogAudit>,
 }
 
+/// [`Catalog::install`] 的全部入参：安装器、账本、设备、包体、签名与时间。
+pub struct CatalogInstallInput<'a> {
+    pub installs: &'a mut Installer,
+    pub ledger: &'a mut dyn InstallLedger,
+    pub device_id: &'a str,
+    pub blob: &'a [u8],
+    pub sig: &'a PackageSignature,
+    pub now: u64,
+}
+
+/// [`Catalog::upgrade`] 的全部入参：在安装参数基础上追加用户升级决策。
+pub struct CatalogUpgradeInput<'a> {
+    pub installs: &'a mut Installer,
+    pub ledger: &'a mut dyn InstallLedger,
+    pub device_id: &'a str,
+    pub blob: &'a [u8],
+    pub sig: &'a PackageSignature,
+    pub now: u64,
+    pub decision: UserDecision,
+}
+
+/// [`Catalog::uninstall`] 的全部入参：安装器、账本、数据擦除器、设备、应用与决策。
+pub struct CatalogUninstallInput<'a> {
+    pub installs: &'a mut Installer,
+    pub ledger: &'a mut dyn InstallLedger,
+    pub data: &'a mut dyn DataWiper,
+    pub device_id: &'a str,
+    pub app_id: &'a str,
+    pub decision: UserDecision,
+}
+
 impl Catalog {
     pub fn new(source: Box<dyn CatalogSource>, recents: Box<dyn RecentStore>) -> Self {
         Self {
@@ -297,16 +328,18 @@ impl Catalog {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn install(
         &mut self,
-        installs: &mut Installer,
-        ledger: &mut dyn InstallLedger,
-        device_id: &str,
-        blob: &[u8],
-        sig: &PackageSignature,
-        now: u64,
+        input: &mut CatalogInstallInput<'_>,
     ) -> Result<InstallOutcome, CatalogError> {
+        let CatalogInstallInput {
+            installs,
+            ledger,
+            device_id,
+            blob,
+            sig,
+            now,
+        } = *input;
         validate_device(device_id)?;
         let verified = verify(blob, sig, installs.trust(), now, installs.host_version())?;
         self.ensure_reviewed(&verified)?;
@@ -317,17 +350,19 @@ impl Catalog {
         Ok(outcome)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn upgrade(
         &mut self,
-        installs: &mut Installer,
-        ledger: &mut dyn InstallLedger,
-        device_id: &str,
-        blob: &[u8],
-        sig: &PackageSignature,
-        now: u64,
-        decision: UserDecision,
+        input: &mut CatalogUpgradeInput<'_>,
     ) -> Result<UpgradeOutcome, CatalogError> {
+        let CatalogUpgradeInput {
+            installs,
+            ledger,
+            device_id,
+            blob,
+            sig,
+            now,
+            decision,
+        } = *input;
         validate_device(device_id)?;
         let verified = verify(blob, sig, installs.trust(), now, installs.host_version())?;
         let app_id = verified.manifest.app_id.clone();
@@ -384,16 +419,18 @@ impl Catalog {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn uninstall(
         &mut self,
-        installs: &mut Installer,
-        ledger: &mut dyn InstallLedger,
-        data: &mut dyn DataWiper,
-        device_id: &str,
-        app_id: &str,
-        decision: UserDecision,
+        input: &mut CatalogUninstallInput<'_>,
     ) -> Result<UninstallReport, CatalogError> {
+        let CatalogUninstallInput {
+            installs,
+            ledger,
+            data,
+            device_id,
+            app_id,
+            decision,
+        } = *input;
         validate_device(device_id)?;
         validate_app_id(app_id)?;
         let installed = installs

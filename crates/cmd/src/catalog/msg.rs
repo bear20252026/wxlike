@@ -6,49 +6,50 @@
 
 use super::{
     spec, Capability, CommandSpec, Confirmation, Idempotency, Param, ParamType, ScopeClass,
+    SpecInput,
 };
 
-pub(super) const MSG_LIST: CommandSpec = spec(
-    "msg.list",
-    "按 seq 区间取消息（不翻页，给脚本用）",
-    "{conv: string, from_seq: number, to_seq?: number}",
-    Capability::Read,
-    true,
-    ScopeClass::Conversation,
-    Confirmation::None,
-    Idempotency::None,
-    &[
+pub(super) const MSG_LIST: CommandSpec = spec(&SpecInput {
+    id: "msg.list",
+    summary: "按 seq 区间取消息（不翻页，给脚本用）",
+    params: "{conv: string, from_seq: number, to_seq?: number}",
+    capability: Capability::Read,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[
         Param::req("conv", ParamType::Str, "会话 id"),
         Param::req("from_seq", ParamType::NonNegativeInt, "起始 seq（含）"),
         Param::opt("to_seq", ParamType::NonNegativeInt, "结束 seq（含）"),
     ],
-);
+});
 
-pub(super) const MSG_SEARCH: CommandSpec = spec(
-    "msg.search",
-    "在可见会话内全文搜索",
-    "{q: string, limit?: number}",
-    Capability::Read,
-    false,
-    ScopeClass::Content,
-    Confirmation::None,
-    Idempotency::None,
-    &[
+pub(super) const MSG_SEARCH: CommandSpec = spec(&SpecInput {
+    id: "msg.search",
+    summary: "在可见会话内全文搜索",
+    params: "{q: string, limit?: number}",
+    capability: Capability::Read,
+    needs_conv: false,
+    scope: ScopeClass::Content,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[
         Param::req("q", ParamType::Str, "搜索词"),
         Param::opt("limit", ParamType::NonNegativeInt, "条数上限"),
     ],
-);
+});
 
-pub(super) const MSG_GET: CommandSpec = spec(
-    "msg.get",
-    "取单条消息（含撤回状态）",
-    "{conv: string, msg_id: string}",
-    Capability::Read,
-    true,
-    ScopeClass::Conversation,
-    Confirmation::None,
-    Idempotency::None,
-    &[
+pub(super) const MSG_GET: CommandSpec = spec(&SpecInput {
+    id: "msg.get",
+    summary: "取单条消息（含撤回状态）",
+    params: "{conv: string, msg_id: string}",
+    capability: Capability::Read,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[
         Param::req("conv", ParamType::Str, "会话 id"),
         Param::req("msg_id", ParamType::Str, "消息 id"),
         // #315 撤销声明：这里原本挂着 `confirmation_token?`，但本条是
@@ -60,18 +61,18 @@ pub(super) const MSG_GET: CommandSpec = spec(
         // 同一条不变式由 `crates/cmd/tests/idempotency_annotations.rs` 守着：
         // 声明 `confirmation_token` ⇔ `Confirmation::Required`。
     ],
-);
+});
 
-pub(super) const MSG_SEND: CommandSpec = spec(
-    "msg.send",
-    "发一条文本消息（必须带 idempotency_key，重试不会重复发）",
-    "{conv: string, text: string, reply_to?: string, idempotency_key: string, kind?: string, media_id?: string, duration_ms?: number, waveform?: string, quote_of?: string}",
-    Capability::Write,
-    true,
-    ScopeClass::Conversation,
-    Confirmation::None,
-    Idempotency::Required,
-    &[
+pub(super) const MSG_SEND: CommandSpec = spec(&SpecInput {
+    id: "msg.send",
+    summary: "发一条文本消息（必须带 idempotency_key，重试不会重复发）",
+    params: "{conv: string, text: string, reply_to?: string, idempotency_key: string, kind?: string, media_id?: string, duration_ms?: number, waveform?: string, quote_of?: string}",
+    capability: Capability::Write,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::Required,
+    args: &[
         Param::req("conv", ParamType::Str, "会话 id"),
         Param::req("text", ParamType::Str, "消息正文"),
         Param::opt(
@@ -90,35 +91,35 @@ pub(super) const MSG_SEND: CommandSpec = spec(
             "引用消息 msg_id（优先于 reply_to；服务端校验归属且未撤回）",
         ),
     ],
-);
+});
 
-pub(super) const MSG_FORWARD: CommandSpec = spec(
-    "msg.forward",
-    "转发一条消息到另一个会话",
-    "{from_conv: string, to_conv: string, msg_id: string, idempotency_key: string}",
-    Capability::Write,
-    true,
-    ScopeClass::Conversation,
-    Confirmation::None,
-    Idempotency::Required,
-    &[
+pub(super) const MSG_FORWARD: CommandSpec = spec(&SpecInput {
+    id: "msg.forward",
+    summary: "转发一条消息到另一个会话",
+    params: "{from_conv: string, to_conv: string, msg_id: string, idempotency_key: string}",
+    capability: Capability::Write,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::Required,
+    args: &[
         Param::req("from_conv", ParamType::Str, "来源会话"),
         Param::req("to_conv", ParamType::Str, "目标会话"),
         Param::req("msg_id", ParamType::Str, "消息 id"),
         Param::req("idempotency_key", ParamType::Str, "幂等键"),
     ],
-);
+});
 
-pub(super) const MSG_RECALL: CommandSpec = spec(
-    "msg.recall",
-    "撤回一条消息（他人消息需管理员）",
-    "{conv: string, msg_id: string, confirmation_token?: string}",
-    Capability::Destructive,
-    true,
-    ScopeClass::Conversation,
-    Confirmation::Required,
-    Idempotency::None,
-    &[
+pub(super) const MSG_RECALL: CommandSpec = spec(&SpecInput {
+    id: "msg.recall",
+    summary: "撤回一条消息（他人消息需管理员）",
+    params: "{conv: string, msg_id: string, confirmation_token?: string}",
+    capability: Capability::Destructive,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::Required,
+    idempotency: Idempotency::None,
+    args: &[
         Param::req("conv", ParamType::Str, "会话 id"),
         Param::req("msg_id", ParamType::Str, "消息 id"),
         Param::opt(
@@ -127,4 +128,4 @@ pub(super) const MSG_RECALL: CommandSpec = spec(
             "确认令牌：先 prepare，再把令牌带回来",
         ),
     ],
-);
+});

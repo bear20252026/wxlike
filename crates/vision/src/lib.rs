@@ -15,5 +15,5 @@ pub use ports::{
 };
 pub use service::{
     CancelToken, JobKind, JobResult, JobView, VisionConfig, VisionOutput, VisionRequest,
-    VisionService,
+    VisionRunInput, VisionService,
 };

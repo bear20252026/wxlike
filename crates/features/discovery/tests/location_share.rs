@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use wxlike_discovery::clock::ManualClock;
 use wxlike_discovery::location_share::{
-    BackgroundMode, Coord, CoordSystem, LocationShareService, MapProvider, NavigationPort,
-    NavigationTarget, PlatformLocationPort, Poi, PoiPort, SharePrecision,
+    BackgroundMode, Coord, CoordSystem, LocationShareService, LocationShareStartInput, MapProvider,
+    NavigationPort, NavigationTarget, PlatformLocationPort, Poi, PoiPort, SharePrecision,
 };
 use wxlike_discovery::DiscoveryError;
 
@@ -37,14 +37,14 @@ fn denied_background_permission_blocks_share() {
     let shares = service(clock, BackgroundMode::Denied);
     assert_eq!(
         shares
-            .start(
-                "alice",
-                "conv_1",
-                vec!["alice".into(), "bob".into()],
-                None,
-                None,
-                SharePrecision::Exact
-            )
+            .start(&mut LocationShareStartInput {
+                host: "alice",
+                conversation_id: "conv_1",
+                allowed_members: vec!["alice".into(), "bob".into()],
+                ttl_ms: None,
+                interval_ms: None,
+                precision: SharePrecision::Exact,
+            })
             .unwrap_err(),
         DiscoveryError::Unauthorized
     );
@@ -55,14 +55,14 @@ fn two_members_share_positions_with_seq_interval_and_leave_semantics() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
-        .start(
-            "alice",
-            "conv_1",
-            vec!["alice".into(), "bob".into(), "carol".into()],
-            Some(60_000),
-            Some(5_000),
-            SharePrecision::Exact,
-        )
+        .start(&mut LocationShareStartInput {
+            host: "alice",
+            conversation_id: "conv_1",
+            allowed_members: vec!["alice".into(), "bob".into(), "carol".into()],
+            ttl_ms: Some(60_000),
+            interval_ms: Some(5_000),
+            precision: SharePrecision::Exact,
+        })
         .unwrap();
     assert!(!session.background_limited);
     shares.join("bob", &session.id).unwrap();
@@ -113,14 +113,14 @@ fn revoked_member_and_stopped_session_cannot_read_new_positions() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::WhileInUse);
     let session = shares
-        .start(
-            "alice",
-            "conv_1",
-            vec!["alice".into(), "bob".into()],
-            None,
-            None,
-            SharePrecision::Exact,
-        )
+        .start(&mut LocationShareStartInput {
+            host: "alice",
+            conversation_id: "conv_1",
+            allowed_members: vec!["alice".into(), "bob".into()],
+            ttl_ms: None,
+            interval_ms: None,
+            precision: SharePrecision::Exact,
+        })
         .unwrap();
     assert!(session.background_limited);
     shares.join("bob", &session.id).unwrap();
@@ -154,14 +154,14 @@ fn offline_updates_are_rejected_and_stale_positions_are_marked() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
-        .start(
-            "alice",
-            "conv_1",
-            vec!["alice".into(), "bob".into()],
-            None,
-            Some(2_000),
-            SharePrecision::Exact,
-        )
+        .start(&mut LocationShareStartInput {
+            host: "alice",
+            conversation_id: "conv_1",
+            allowed_members: vec!["alice".into(), "bob".into()],
+            ttl_ms: None,
+            interval_ms: Some(2_000),
+            precision: SharePrecision::Exact,
+        })
         .unwrap();
     shares.join("bob", &session.id).unwrap();
     shares
@@ -184,14 +184,14 @@ fn approximate_precision_rounds_coordinates() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock, BackgroundMode::Always);
     let session = shares
-        .start(
-            "alice",
-            "conv_1",
-            vec!["alice".into(), "bob".into()],
-            None,
-            None,
-            SharePrecision::Approx100m,
-        )
+        .start(&mut LocationShareStartInput {
+            host: "alice",
+            conversation_id: "conv_1",
+            allowed_members: vec!["alice".into(), "bob".into()],
+            ttl_ms: None,
+            interval_ms: None,
+            precision: SharePrecision::Approx100m,
+        })
         .unwrap();
     shares.join("bob", &session.id).unwrap();
     let view = shares
@@ -278,14 +278,14 @@ fn session_ttl_expires() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
-        .start(
-            "alice",
-            "conv_1",
-            vec!["alice".into(), "bob".into()],
-            Some(1_000),
-            None,
-            SharePrecision::Exact,
-        )
+        .start(&mut LocationShareStartInput {
+            host: "alice",
+            conversation_id: "conv_1",
+            allowed_members: vec!["alice".into(), "bob".into()],
+            ttl_ms: Some(1_000),
+            interval_ms: None,
+            precision: SharePrecision::Exact,
+        })
         .unwrap();
     clock.advance(1_001);
     shares.join("bob", &session.id).unwrap_err();

@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::token::{MediaScope, TokenError, TokenSigner};
+use crate::token::{MediaScope, MediaTokenInput, TokenError, TokenSigner};
 
 mod lifecycle;
 mod tokens;
@@ -358,14 +358,14 @@ impl<S: LiveSideEffects> LiveServer<S> {
         generation: u64,
         now_ms: u64,
     ) -> Result<String, TokenError> {
-        self.signer.issue_for(
-            stream_id,
+        self.signer.issue_for(&MediaTokenInput {
+            call: stream_id,
             user,
             device,
             scope,
             generation,
             now_ms,
-            LIVE_TOKEN_TTL_MS,
-        )
+            ttl_ms: LIVE_TOKEN_TTL_MS,
+        })
     }
 }

@@ -144,6 +144,18 @@ const MIN_BATCH: usize = 32;
 /// 单页结果上限（与平台侧 `MAX_SEARCH_PAGE` 同量级，编排层再兜一道）。
 const MAX_LIMIT: usize = 100;
 
+/// [`SearchService::search_in`] 的全部入参：查看者、查询串、作用域、游标、
+/// 页大小与可选时间窗。
+#[derive(Debug, Clone, Copy)]
+pub struct SearchInInput<'a> {
+    pub viewer: &'a str,
+    pub input: &'a str,
+    pub scopes: &'a [String],
+    pub cursor: Option<&'a str>,
+    pub limit: usize,
+    pub range: Option<&'a TimeRange>,
+}
+
 impl SearchService {
     pub fn new(providers: Vec<Arc<dyn Provider>>) -> Self {
         Self { providers }
@@ -199,7 +211,14 @@ impl SearchService {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<Page, SearchError> {
-        self.search_in(viewer, input, scopes, cursor, limit, None)
+        self.search_in(&SearchInInput {
+            viewer,
+            input,
+            scopes,
+            cursor,
+            limit,
+            range: None,
+        })
     }
 
     /// 带时间窗的一页。`range` 是半开区间 `[start, end)`，`None` = 不加约束。
@@ -207,16 +226,15 @@ impl SearchService {
     /// 窗口只做**收窄**：它不会因为"传了个窗"就让原本不可见的行变可见，
     /// 也不会因为窗口解析失败而回退到无界（[`TimeRange::from_date`] 直接
     /// `Err`，这个 `Err` 会顺着 [`SearchError::Query`] 变成 4xx）。
-    #[allow(clippy::too_many_arguments)]
-    pub fn search_in(
-        &self,
-        viewer: &str,
-        input: &str,
-        scopes: &[String],
-        cursor: Option<&str>,
-        limit: usize,
-        range: Option<&TimeRange>,
-    ) -> Result<Page, SearchError> {
+    pub fn search_in(&self, input: &SearchInInput<'_>) -> Result<Page, SearchError> {
+        let SearchInInput {
+            viewer,
+            input,
+            scopes,
+            cursor,
+            limit,
+            range,
+        } = *input;
         let q = NormalizedQuery::parse(input)?;
         let selected = self.select(scopes)?;
         if selected.is_empty() {
@@ -609,7 +627,14 @@ mod tests {
         // 再 $filter 一次。这里 provider 故意按天粗筛，归并层必须补上精确闸。
         let window = TimeRange::between(DAY0, DAY0 + 100).unwrap();
         let page = day_service()
-            .search_in("u", "m0", &[], None, 10, Some(&window))
+            .search_in(&SearchInInput {
+                viewer: "u",
+                input: "m0",
+                scopes: &[],
+                cursor: None,
+                limit: 10,
+                range: Some(&window),
+            })
             .unwrap();
         assert_eq!(
             ids(&page),
@@ -633,7 +658,16 @@ mod tests {
         let arc = Arc::new(Fake::new("moment", &[(9, "m9", true), (8, "m8", true)]));
         let svc = SearchService::new(vec![Arc::clone(&arc) as Arc<dyn Provider>]);
         let far = TimeRange::between(100_000_000, 200_000_000).unwrap();
-        let page = svc.search_in("u", "m", &[], None, 10, Some(&far)).unwrap();
+        let page = svc
+            .search_in(&SearchInInput {
+                viewer: "u",
+                input: "m",
+                scopes: &[],
+                cursor: None,
+                limit: 10,
+                range: Some(&far),
+            })
+            .unwrap();
         assert!(page.items.is_empty(), "窗外就是窗外，不能退化成全量");
         assert!(!page.has_more);
         assert_eq!(page.next_cursor, "");
@@ -648,12 +682,26 @@ mod tests {
         let window = TimeRange::between(DAY0, DAY0 + 100).unwrap();
         let svc = day_service();
         let first = svc
-            .search_in("u", "m0", &[], None, 1, Some(&window))
+            .search_in(&SearchInInput {
+                viewer: "u",
+                input: "m0",
+                scopes: &[],
+                cursor: None,
+                limit: 1,
+                range: Some(&window),
+            })
             .unwrap();
         assert_eq!(ids(&first), ["m0090"]);
         assert!(first.has_more);
         let second = svc
-            .search_in("u", "m0", &[], Some(&first.next_cursor), 1, Some(&window))
+            .search_in(&SearchInInput {
+                viewer: "u",
+                input: "m0",
+                scopes: &[],
+                cursor: Some(&first.next_cursor),
+                limit: 1,
+                range: Some(&window),
+            })
             .unwrap();
         assert_eq!(ids(&second), ["m0010"]);
         assert!(!second.has_more, "窗外那条不该被当成还有下一页");
@@ -670,7 +718,16 @@ mod tests {
             "moment",
             &[(DAY_MS, "mnext", true), (DAY_MS - 1, "mprev", true)],
         ))]);
-        let page = svc.search_in("u", "m", &[], None, 10, Some(&day)).unwrap();
+        let page = svc
+            .search_in(&SearchInInput {
+                viewer: "u",
+                input: "m",
+                scopes: &[],
+                cursor: None,
+                limit: 10,
+                range: Some(&day),
+            })
+            .unwrap();
         assert_eq!(ids(&page), ["mprev"], "次日 00:00 属于下一天");
     }
 }

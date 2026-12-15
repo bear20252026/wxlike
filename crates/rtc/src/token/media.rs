@@ -124,6 +124,19 @@ impl std::fmt::Debug for TokenSigner {
     }
 }
 
+/// [`TokenSigner::issue_for`] 的全部入参：呼叫/用户/设备标识、用途、代次、
+/// 签发时间与有效期。
+#[derive(Debug, Clone, Copy)]
+pub struct MediaTokenInput<'a> {
+    pub call: &'a str,
+    pub user: &'a str,
+    pub device: &'a str,
+    pub scope: MediaScope,
+    pub generation: u64,
+    pub now_ms: u64,
+    pub ttl_ms: u64,
+}
+
 impl TokenSigner {
     pub fn new(secret: impl AsRef<[u8]>) -> Result<Self, TokenError> {
         let secret = secret.as_ref();
@@ -154,17 +167,16 @@ impl TokenSigner {
     }
 
     /// 便捷签发：`ttl_ms` 由调用方给出，过期时间用饱和加法。
-    #[allow(clippy::too_many_arguments)]
-    pub fn issue_for(
-        &self,
-        call: &str,
-        user: &str,
-        device: &str,
-        scope: MediaScope,
-        generation: u64,
-        now_ms: u64,
-        ttl_ms: u64,
-    ) -> Result<String, TokenError> {
+    pub fn issue_for(&self, input: &MediaTokenInput<'_>) -> Result<String, TokenError> {
+        let MediaTokenInput {
+            call,
+            user,
+            device,
+            scope,
+            generation,
+            now_ms,
+            ttl_ms,
+        } = *input;
         self.issue(MediaClaims {
             call: call.to_string(),
             user: user.to_string(),
@@ -247,15 +259,15 @@ mod tests {
     }
 
     fn issue(s: &TokenSigner) -> String {
-        s.issue_for(
-            "call-1",
-            "alice",
-            "phone",
-            MediaScope::Call,
-            3,
-            1_000,
-            60_000,
-        )
+        s.issue_for(&MediaTokenInput {
+            call: "call-1",
+            user: "alice",
+            device: "phone",
+            scope: MediaScope::Call,
+            generation: 3,
+            now_ms: 1_000,
+            ttl_ms: 60_000,
+        })
         .unwrap()
     }
 

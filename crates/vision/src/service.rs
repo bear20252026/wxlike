@@ -160,6 +160,14 @@ pub struct VisionService<P: VisionProvider> {
     request_log: Mutex<HashMap<String, VecDeque<i64>>>,
 }
 
+/// [`VisionService::run`] 的全部入参：调用方、视觉请求、取消令牌与当前时间。
+pub struct VisionRunInput<'a> {
+    pub actor: &'a str,
+    pub request: VisionRequest,
+    pub cancel: &'a CancelToken,
+    pub now_ms: i64,
+}
+
 impl<P: VisionProvider> VisionService<P> {
     pub fn new(config: VisionConfig, provider: Option<P>) -> Self {
         let permits = Semaphore::new(config.max_concurrency.max(1));
@@ -191,14 +199,13 @@ impl<P: VisionProvider> VisionService<P> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn run(
-        &self,
-        actor: &str,
-        request: VisionRequest,
-        cancel: &CancelToken,
-        now_ms: i64,
-    ) -> Result<JobResult> {
+    pub async fn run(&self, input: &mut VisionRunInput<'_>) -> Result<JobResult> {
+        let VisionRunInput {
+            actor,
+            request,
+            cancel,
+            now_ms,
+        } = *input;
         validate_actor(actor)?;
         self.validate_request(&request)?;
         self.require_consent(actor, now_ms)?;

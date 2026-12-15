@@ -6,19 +6,20 @@
 
 use super::{
     spec, Capability, CommandSpec, Confirmation, Idempotency, Param, ParamType, ScopeClass,
+    SpecInput,
 };
 
-pub(super) const COMMUNITY_THREADS: CommandSpec = spec(
-    "community.threads",
-    "社区里正在讨论的话题（跨频道汇总，带回复数与我的订阅状态）",
-    "{community: string, limit?: number}",
-    Capability::Read,
-    false,
-    ScopeClass::Content,
-    Confirmation::None,
-    Idempotency::None,
-    &[
+pub(super) const COMMUNITY_THREADS: CommandSpec = spec(&SpecInput {
+    id: "community.threads",
+    summary: "社区里正在讨论的话题（跨频道汇总，带回复数与我的订阅状态）",
+    params: "{community: string, limit?: number}",
+    capability: Capability::Read,
+    needs_conv: false,
+    scope: ScopeClass::Content,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[
         Param::req("community", ParamType::Str, "社区 id"),
         Param::opt("limit", ParamType::NonNegativeInt, "条数上限"),
     ],
-);
+});
