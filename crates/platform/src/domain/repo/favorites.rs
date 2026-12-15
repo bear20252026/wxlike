@@ -30,17 +30,22 @@ pub(in crate::domain) fn object_favorite_exists(
     .is_some())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 写入一条对象收藏所需的全部字段。
+pub(in crate::domain) struct ObjectFavoriteInput<'a> {
+    pub fav_id: &'a str,
+    pub user: &'a str,
+    pub kind: &'a str,
+    pub source_id: &'a str,
+    pub text: &'a str,
+    pub label: &'a str,
+    pub now: i64,
+}
+
 pub(in crate::domain) fn insert_object_favorite(
     c: &StorageConnection<'_>,
-    fav_id: &str,
-    user: &str,
-    kind: &str,
-    source_id: &str,
-    text: &str,
-    label: &str,
-    now: i64,
+    input: &ObjectFavoriteInput<'_>,
 ) -> Result<()> {
+    let ObjectFavoriteInput { fav_id, user, kind, source_id, text, label, now } = *input;
     c.execute(
         "INSERT INTO favorites(id, user_id, source_conv, source_msg_id, kind, text,
                                media_id, sender, sent_at_ms, created_at,
@@ -353,7 +358,7 @@ pub(in crate::domain) fn read_row(r: &crate::storage::StorageRow<'_>) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{insert_object_favorite, list_page, reorder};
+    use super::{insert_object_favorite, list_page, reorder, ObjectFavoriteInput};
     use crate::Platform;
 
     #[test]
@@ -362,8 +367,19 @@ mod tests {
         let user = platform.register("favreorder", "pw123456").expect("register");
         let c = platform.db().acquire();
         for (id, source) in [("f1", "s1"), ("f2", "s2"), ("f3", "s3")] {
-            insert_object_favorite(&c, id, &user, "moment", source, "t", "l", 1)
-                .expect("seed favorite");
+            insert_object_favorite(
+                &c,
+                &ObjectFavoriteInput {
+                    fav_id: id,
+                    user: &user,
+                    kind: "moment",
+                    source_id: source,
+                    text: "t",
+                    label: "l",
+                    now: 1,
+                },
+            )
+            .expect("seed favorite");
         }
         let ids = vec!["f3".to_string(), "f1".to_string(), "f2".to_string()];
         assert_eq!(reorder(&c, &user, &ids).expect("reorder"), 3);
