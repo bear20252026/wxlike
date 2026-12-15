@@ -330,7 +330,7 @@ impl Catalog {
 
     pub fn install(
         &mut self,
-        input: &mut CatalogInstallInput<'_>,
+        input: CatalogInstallInput<'_>,
     ) -> Result<InstallOutcome, CatalogError> {
         let CatalogInstallInput {
             installs,
@@ -339,7 +339,7 @@ impl Catalog {
             blob,
             sig,
             now,
-        } = *input;
+        } = input;
         validate_device(device_id)?;
         let verified = verify(blob, sig, installs.trust(), now, installs.host_version())?;
         self.ensure_reviewed(&verified)?;
@@ -352,7 +352,7 @@ impl Catalog {
 
     pub fn upgrade(
         &mut self,
-        input: &mut CatalogUpgradeInput<'_>,
+        input: CatalogUpgradeInput<'_>,
     ) -> Result<UpgradeOutcome, CatalogError> {
         let CatalogUpgradeInput {
             installs,
@@ -362,7 +362,7 @@ impl Catalog {
             sig,
             now,
             decision,
-        } = *input;
+        } = input;
         validate_device(device_id)?;
         let verified = verify(blob, sig, installs.trust(), now, installs.host_version())?;
         let app_id = verified.manifest.app_id.clone();
@@ -421,7 +421,7 @@ impl Catalog {
 
     pub fn uninstall(
         &mut self,
-        input: &mut CatalogUninstallInput<'_>,
+        input: CatalogUninstallInput<'_>,
     ) -> Result<UninstallReport, CatalogError> {
         let CatalogUninstallInput {
             installs,
@@ -430,7 +430,7 @@ impl Catalog {
             device_id,
             app_id,
             decision,
-        } = *input;
+        } = input;
         validate_device(device_id)?;
         validate_app_id(app_id)?;
         let installed = installs

@@ -200,7 +200,7 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
         }
     }
 
-    pub fn start(&self, input: &mut LocationShareStartInput<'_>) -> Result<ShareSession> {
+    pub fn start(&self, input: LocationShareStartInput<'_>) -> Result<ShareSession> {
         let LocationShareStartInput {
             host,
             conversation_id,
@@ -208,7 +208,7 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
             ttl_ms,
             interval_ms,
             precision,
-        } = *input;
+        } = input;
         if host.is_empty() || conversation_id.is_empty() || allowed_members.is_empty() {
             return Err(DiscoveryError::InvalidArgument("share start"));
         }

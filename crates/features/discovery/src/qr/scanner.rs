@@ -190,7 +190,7 @@ impl<N: NonceStore> QrScanner<N> {
                 amount_minor,
                 currency,
                 payee_id,
-            } => self.payment_action(&mut PaymentActionInput {
+            } => self.payment_action(PaymentActionInput {
                 actor,
                 intent_id,
                 amount_minor,
@@ -208,7 +208,7 @@ impl<N: NonceStore> QrScanner<N> {
         }
     }
 
-    fn payment_action(&self, input: &mut PaymentActionInput<'_>) -> Result<ScanResult> {
+    fn payment_action(&self, input: PaymentActionInput<'_>) -> Result<ScanResult> {
         let PaymentActionInput {
             actor,
             intent_id,
@@ -218,7 +218,7 @@ impl<N: NonceStore> QrScanner<N> {
             nonce,
             expires_at_ms,
             now_ms,
-        } = *input;
+        } = input;
         let expires_at_ms = expires_at_ms.unwrap_or(now_ms + PAYMENT_CONFIRM_TTL_MS);
         if !self.nonces.consume(nonce, expires_at_ms, now_ms) {
             return Err(DiscoveryError::Conflict("payment code replayed"));

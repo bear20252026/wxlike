@@ -199,13 +199,13 @@ impl<P: VisionProvider> VisionService<P> {
         }
     }
 
-    pub async fn run(&self, input: &mut VisionRunInput<'_>) -> Result<JobResult> {
+    pub async fn run(&self, input: VisionRunInput<'_>) -> Result<JobResult> {
         let VisionRunInput {
             actor,
             request,
             cancel,
             now_ms,
-        } = *input;
+        } = input;
         validate_actor(actor)?;
         self.validate_request(&request)?;
         self.require_consent(actor, now_ms)?;

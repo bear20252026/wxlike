@@ -37,7 +37,7 @@ fn denied_background_permission_blocks_share() {
     let shares = service(clock, BackgroundMode::Denied);
     assert_eq!(
         shares
-            .start(&mut LocationShareStartInput {
+            .start(LocationShareStartInput {
                 host: "alice",
                 conversation_id: "conv_1",
                 allowed_members: vec!["alice".into(), "bob".into()],
@@ -55,7 +55,7 @@ fn two_members_share_positions_with_seq_interval_and_leave_semantics() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
-        .start(&mut LocationShareStartInput {
+        .start(LocationShareStartInput {
             host: "alice",
             conversation_id: "conv_1",
             allowed_members: vec!["alice".into(), "bob".into(), "carol".into()],
@@ -113,7 +113,7 @@ fn revoked_member_and_stopped_session_cannot_read_new_positions() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::WhileInUse);
     let session = shares
-        .start(&mut LocationShareStartInput {
+        .start(LocationShareStartInput {
             host: "alice",
             conversation_id: "conv_1",
             allowed_members: vec!["alice".into(), "bob".into()],
@@ -154,7 +154,7 @@ fn offline_updates_are_rejected_and_stale_positions_are_marked() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
-        .start(&mut LocationShareStartInput {
+        .start(LocationShareStartInput {
             host: "alice",
             conversation_id: "conv_1",
             allowed_members: vec!["alice".into(), "bob".into()],
@@ -184,7 +184,7 @@ fn approximate_precision_rounds_coordinates() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock, BackgroundMode::Always);
     let session = shares
-        .start(&mut LocationShareStartInput {
+        .start(LocationShareStartInput {
             host: "alice",
             conversation_id: "conv_1",
             allowed_members: vec!["alice".into(), "bob".into()],
@@ -278,7 +278,7 @@ fn session_ttl_expires() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
-        .start(&mut LocationShareStartInput {
+        .start(LocationShareStartInput {
             host: "alice",
             conversation_id: "conv_1",
             allowed_members: vec!["alice".into(), "bob".into()],

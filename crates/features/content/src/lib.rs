@@ -83,7 +83,7 @@ pub struct ContentOpenInput<'a> {
 
 impl Content {
     /// 打开/创建内容库并装配端口。
-    pub fn open(input: &mut ContentOpenInput<'_>) -> Result<Self> {
+    pub fn open(input: ContentOpenInput<'_>) -> Result<Self> {
         let ContentOpenInput {
             path,
             relations,
@@ -92,7 +92,7 @@ impl Content {
             events,
             push,
             favorites,
-        } = *input;
+        } = input;
         Ok(Self {
             conn: Mutex::new(store::open_conn(path)?),
             relations,
@@ -106,7 +106,7 @@ impl Content {
 
     /// 内存库（测试/演示；端口用默认拒绝实现，需显式注入真实/测试端口）。
     pub fn in_memory() -> Result<Self> {
-        Self::open(&mut ContentOpenInput {
+        Self::open(ContentOpenInput {
             path: None,
             relations: Arc::new(DenyRelations),
             media: Arc::new(DenyMedia),
@@ -132,7 +132,7 @@ impl Content {
         media: Arc<dyn MediaGateTrait>,
         favorites: Arc<dyn FavoriteRevokePort>,
     ) -> Result<Self> {
-        Self::open(&mut ContentOpenInput {
+        Self::open(ContentOpenInput {
             path,
             relations,
             media,

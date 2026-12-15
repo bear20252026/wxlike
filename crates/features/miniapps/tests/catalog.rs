@@ -350,12 +350,12 @@ fn install_is_recorded_and_repeat_is_idempotent() {
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
 
     let first = catalog
-        .install(&mut env.install("device-a", &blob, &sig, NOW))
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap();
     assert_eq!(installed(first).version, "1.0.0");
 
     let second = catalog
-        .install(&mut env.install("device-a", &blob, &sig, NOW))
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap();
     assert!(matches!(second, InstallOutcome::AlreadyInstalled(_)));
     assert_eq!(
@@ -372,13 +372,13 @@ fn unpublished_version_and_unreviewed_capability_are_refused() {
 
     let (blob, sig) = signer.package(APP, "1.1.0", &["storage"]);
     let err = catalog
-        .install(&mut env.install("device-a", &blob, &sig, NOW))
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap_err();
     assert!(matches!(err, CatalogError::NotPublished(_, _)));
 
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage", "camera"]);
     let err = catalog
-        .install(&mut env.install("device-a", &blob, &sig, NOW))
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap_err();
     assert!(matches!(err, CatalogError::CapabilityNotReviewed(_, _)));
     assert!(env.installer.current(APP).is_err(), "nothing was activated");
@@ -396,10 +396,10 @@ fn another_device_shows_the_same_install_record() {
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
 
     catalog
-        .install(&mut env.install("device-a", &blob, &sig, NOW))
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap();
     catalog
-        .install(&mut env.install_on(&mut device_b, "device-b", &blob, &sig, NOW))
+        .install(env.install_on(&mut device_b, "device-b", &blob, &sig, NOW))
         .unwrap();
 
     assert_eq!(
@@ -428,11 +428,11 @@ fn upgrade_adding_location_and_payment_needs_confirmation() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage", "location", "payment"]);
     catalog
-        .install(&mut env.install("device-a", &v1, &sig1, NOW))
+        .install(env.install("device-a", &v1, &sig1, NOW))
         .unwrap();
 
     let cancelled = catalog
-        .upgrade(&mut env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Cancel))
+        .upgrade(env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Cancel))
         .unwrap_err();
     assert!(matches!(cancelled, CatalogError::Cancelled(_)));
     assert_eq!(
@@ -442,7 +442,7 @@ fn upgrade_adding_location_and_payment_needs_confirmation() {
     );
 
     let outcome = catalog
-        .upgrade(&mut env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Confirm))
+        .upgrade(env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Confirm))
         .unwrap();
     assert_eq!(outcome.installed.version, "2.0.0");
     assert_eq!(
@@ -471,11 +471,11 @@ fn upgrade_without_new_capabilities_does_not_prompt() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage"]);
     catalog
-        .install(&mut env.install("device-a", &v1, &sig1, NOW))
+        .install(env.install("device-a", &v1, &sig1, NOW))
         .unwrap();
 
     let outcome = catalog
-        .upgrade(&mut env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Cancel))
+        .upgrade(env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Cancel))
         .unwrap();
     assert!(!outcome.plan.requires_confirmation());
     assert_eq!(outcome.installed.version, "2.0.0");
@@ -497,7 +497,7 @@ fn takedown_revokes_runtime_and_blocks_launch_and_update() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let installed = installed(
         catalog
-            .install(&mut env.install("device-a", &v1, &sig1, NOW))
+            .install(env.install("device-a", &v1, &sig1, NOW))
             .unwrap(),
     );
     catalog.set_favorite(APP, true).unwrap();
@@ -527,7 +527,7 @@ fn takedown_revokes_runtime_and_blocks_launch_and_update() {
     ));
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage"]);
     assert!(matches!(
-        catalog.install(&mut env.install("device-a", &v2, &sig2, NOW)),
+        catalog.install(env.install("device-a", &v2, &sig2, NOW)),
         Err(CatalogError::Revoked(_))
     ));
     assert!(catalog.recents(10).unwrap().entries.is_empty());
@@ -550,7 +550,7 @@ fn version_scoped_takedown_leaves_other_versions_installable() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let installed = installed(
         catalog
-            .install(&mut env.install("device-a", &v1, &sig1, NOW))
+            .install(env.install("device-a", &v1, &sig1, NOW))
             .unwrap(),
     );
     let mut authority = RecordingAuthority::new();
@@ -571,7 +571,7 @@ fn version_scoped_takedown_leaves_other_versions_installable() {
     ));
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage"]);
     catalog
-        .install(&mut env.install("device-a", &v2, &sig2, NOW))
+        .install(env.install("device-a", &v2, &sig2, NOW))
         .unwrap();
     assert_eq!(env.installer.current(APP).unwrap().version, "2.0.0");
 }
@@ -584,7 +584,7 @@ fn clicking_a_recent_entry_restores_the_installed_app() {
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
     let app = installed(
         catalog
-            .install(&mut env.install("device-a", &blob, &sig, NOW))
+            .install(env.install("device-a", &blob, &sig, NOW))
             .unwrap(),
     );
     catalog.record_launch(&app, NOW).unwrap();
@@ -651,21 +651,21 @@ fn uninstall_requires_confirmation_and_wipes_only_that_app() {
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
     let app = installed(
         catalog
-            .install(&mut env.install("device-a", &blob, &sig, NOW))
+            .install(env.install("device-a", &blob, &sig, NOW))
             .unwrap(),
     );
     catalog.set_favorite(APP, true).unwrap();
     catalog.record_launch(&app, NOW).unwrap();
 
     let cancelled = catalog
-        .uninstall(&mut env.uninstall(&mut data, "device-a", APP, UserDecision::Cancel))
+        .uninstall(env.uninstall(&mut data, "device-a", APP, UserDecision::Cancel))
         .unwrap_err();
     assert!(matches!(cancelled, CatalogError::Cancelled(_)));
     assert!(env.installer.current(APP).is_ok());
     assert_eq!(data.keys(APP).len(), 2, "cancel must not wipe data");
 
     let report = catalog
-        .uninstall(&mut env.uninstall(&mut data, "device-a", APP, UserDecision::Confirm))
+        .uninstall(env.uninstall(&mut data, "device-a", APP, UserDecision::Confirm))
         .unwrap();
     assert_eq!(report.wiped.storage_keys, 2);
     assert_eq!(report.wiped.bytes, 15);
@@ -677,7 +677,7 @@ fn uninstall_requires_confirmation_and_wipes_only_that_app() {
     assert!(catalog.favorites().is_empty());
 
     let again = catalog
-        .uninstall(&mut env.uninstall(&mut data, "device-a", APP, UserDecision::Confirm))
+        .uninstall(env.uninstall(&mut data, "device-a", APP, UserDecision::Confirm))
         .unwrap_err();
     assert!(matches!(again, CatalogError::NotInstalled(_)));
 }

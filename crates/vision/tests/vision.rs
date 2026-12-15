@@ -137,7 +137,7 @@ async fn ocr_success_returns_provider_text_and_language() {
     let svc = service(Stub::ok());
     svc.grant_consent("u1", 1_000, None).unwrap();
     let result = svc
-        .run(&mut inp(
+        .run(inp(
             "u1",
             ocr_request("你好".as_bytes(), &["zh-CN"]),
             &tok(),
@@ -161,7 +161,7 @@ async fn identify_and_transcribe_use_matching_provider_calls() {
     let svc = service(Stub::ok());
     svc.grant_consent("u1", 0, None).unwrap();
     let identify = svc
-        .run(&mut inp(
+        .run(inp(
             "u1",
             VisionRequest {
                 kind: JobKind::Identify,
@@ -179,7 +179,7 @@ async fn identify_and_transcribe_use_matching_provider_calls() {
     assert_eq!(result.labels[0].name, "cat-3");
 
     let audio = svc
-        .run(&mut inp(
+        .run(inp(
             "u1",
             VisionRequest {
                 kind: JobKind::Transcribe,
@@ -204,7 +204,7 @@ async fn identify_and_transcribe_use_matching_provider_calls() {
 async fn upload_without_consent_is_rejected() {
     let svc = service(Stub::ok());
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::ConsentRequired);
@@ -215,7 +215,7 @@ async fn consent_expiry_and_revocation_block_upload() {
     let svc = service(Stub::ok());
     svc.grant_consent("u1", 1_000, Some(500)).unwrap();
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 1_600))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 1_600))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::ConsentRequired);
@@ -223,7 +223,7 @@ async fn consent_expiry_and_revocation_block_upload() {
     svc.grant_consent("u1", 1_600, None).unwrap();
     svc.revoke_consent("u1");
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 1_700))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 1_700))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::ConsentRequired);
@@ -235,7 +235,7 @@ async fn empty_or_oversized_payload_and_bad_language_are_invalid() {
     svc.grant_consent("u1", 0, None).unwrap();
 
     let empty = svc
-        .run(&mut inp("u1", ocr_request(b"", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(empty.code(), Code::InvalidArgument);
@@ -247,19 +247,19 @@ async fn empty_or_oversized_payload_and_bad_language_are_invalid() {
     let small = VisionService::new(config, Some(Stub::ok()));
     small.grant_consent("u1", 0, None).unwrap();
     let too_big = small
-        .run(&mut inp("u1", ocr_request(b"12345", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"12345", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(too_big.code(), Code::InvalidArgument);
 
     let bad_lang = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh CN!"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"x", &["zh CN!"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(bad_lang.code(), Code::InvalidArgument);
 
     let wrong_kind = svc
-        .run(&mut inp(
+        .run(inp(
             "u1",
             VisionRequest {
                 kind: JobKind::Transcribe,
@@ -278,7 +278,7 @@ async fn empty_or_oversized_payload_and_bad_language_are_invalid() {
 async fn invalid_actor_is_unauthorized() {
     let svc = service(Stub::ok());
     let err = svc
-        .run(&mut inp("", ocr_request(b"x", &["zh"]), &tok(), 0))
+        .run(inp("", ocr_request(b"x", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::Unauthorized);
@@ -289,7 +289,7 @@ async fn provider_unavailable_maps_to_dependency_unavailable() {
     let svc = VisionService::<Stub>::new(VisionConfig::default(), None);
     svc.grant_consent("u1", 0, None).unwrap();
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::DependencyUnavailable);
@@ -300,7 +300,7 @@ async fn provider_unavailable_maps_to_dependency_unavailable() {
     });
     failing.grant_consent("u1", 0, None).unwrap();
     let err = failing
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::DependencyUnavailable);
@@ -314,7 +314,7 @@ async fn invalid_provider_confidence_is_internal_error_not_a_sample_result() {
     });
     svc.grant_consent("u1", 0, None).unwrap();
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::Internal);
@@ -335,7 +335,7 @@ async fn provider_timeout_releases_and_reports_timeout() {
     );
     svc.grant_consent("u1", 0, None).unwrap();
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::Timeout);
@@ -363,7 +363,7 @@ async fn cancelled_run_returns_cancelled_and_releases_permit() {
         clone.cancel();
     });
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &token, 0))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &token, 0))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::Cancelled);
@@ -388,20 +388,20 @@ async fn concurrency_limit_is_enforced_and_recovers() {
     let first = {
         let svc = svc.clone();
         tokio::spawn(async move {
-            svc.run(&mut inp("u1", ocr_request(b"a", &["zh"]), &tok(), 0))
+            svc.run(inp("u1", ocr_request(b"a", &["zh"]), &tok(), 0))
                 .await
         })
     };
     tokio::time::sleep(Duration::from_millis(10)).await;
     let second = svc
-        .run(&mut inp("u1", ocr_request(b"b", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"b", &["zh"]), &tok(), 0))
         .await
         .unwrap_err();
     assert_eq!(second.code(), Code::RateLimited);
     assert!(first.await.unwrap().is_ok());
 
     let third = svc
-        .run(&mut inp("u1", ocr_request(b"c", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"c", &["zh"]), &tok(), 0))
         .await;
     assert!(third.is_ok());
 }
@@ -416,21 +416,21 @@ async fn rate_limit_counts_requests_per_actor() {
     svc.grant_consent("u1", 0, None).unwrap();
     svc.grant_consent("u2", 0, None).unwrap();
     for _ in 0..2 {
-        svc.run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 100))
+        svc.run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 100))
             .await
             .unwrap();
     }
     let err = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 100))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 100))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::RateLimited);
     assert!(svc
-        .run(&mut inp("u2", ocr_request(b"x", &["zh"]), &tok(), 100))
+        .run(inp("u2", ocr_request(b"x", &["zh"]), &tok(), 100))
         .await
         .is_ok());
     assert!(svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 60_100))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 60_100))
         .await
         .is_ok());
 }
@@ -444,7 +444,7 @@ async fn jobs_are_owner_scoped_expire_and_can_be_deleted() {
     let svc = VisionService::new(config, Some(Stub::ok()));
     svc.grant_consent("u1", 0, None).unwrap();
     let result = svc
-        .run(&mut inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"x", &["zh"]), &tok(), 0))
         .await
         .unwrap();
 
@@ -456,7 +456,7 @@ async fn jobs_are_owner_scoped_expire_and_can_be_deleted() {
     assert_eq!(expired.code(), Code::NotFound);
 
     let second = svc
-        .run(&mut inp("u1", ocr_request(b"y", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"y", &["zh"]), &tok(), 0))
         .await
         .unwrap();
     assert_eq!(svc.delete_actor_data("u1"), 2);
@@ -475,7 +475,7 @@ async fn purge_expired_removes_only_stale_jobs() {
     let svc = VisionService::new(config, Some(Stub::ok()));
     svc.grant_consent("u1", 0, None).unwrap();
     let stale = svc
-        .run(&mut inp("u1", ocr_request(b"a", &["zh"]), &tok(), 0))
+        .run(inp("u1", ocr_request(b"a", &["zh"]), &tok(), 0))
         .await
         .unwrap();
     assert_eq!(svc.purge_expired(60 * 60 * 1000), 1);
