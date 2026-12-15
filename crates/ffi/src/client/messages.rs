@@ -213,7 +213,12 @@ impl WxlikeClient {
             snapshot_label,
         })
     }
+}
 
+/// 私有实现块：参数袋仅用于导出层到内部实现的转封装，不进入 UniFFI 导出面
+/// （`#[uniffi::export]` 会处理同一 impl 块内的全部方法，故 inner 必须放在
+/// 不带导出宏的独立 impl 块中，避免私有袋类型被要求实现 `Lift`）。
+impl WxlikeClient {
     fn favorite_message_inner(
         &self,
         input: FavoriteMessageInput,
@@ -262,7 +267,10 @@ impl WxlikeClient {
             raw_json: reply.to_string(),
         })
     }
+}
 
+#[uniffi::export]
+impl WxlikeClient {
     /// 全局消息搜索（`msg.search` → `GET /api/search/messages?q=&limit=`）。
     ///
     /// 服务端在**当前用户可见的全部会话**里检索，不接受 conv 范围参数；
