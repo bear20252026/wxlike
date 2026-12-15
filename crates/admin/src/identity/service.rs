@@ -55,7 +55,9 @@ struct RecordDangerInput<'a> {
     target: &'a str,
     reason: &'a str,
     confirmed_current: &'a serde_json::Value,
-    outcome: &'a Result<Effect>,
+    // 原函数按值接收 outcome 并 move 进 offload 闭包；Result 非 Clone（AdminError
+    // 含不可 Clone 的底层错误），无法从借用克隆，故按值拥有、调用点直接 move 进来。
+    outcome: Result<Effect>,
 }
 
 impl IdentityService {
@@ -348,14 +350,14 @@ impl IdentityService {
 
         // 执行并留痕。失败也留痕（含上游 5xx / 传输失败）；留痕段整段进池。
         let outcome = run(cmd).await;
-        self.record_danger(&RecordDangerInput {
+        self.record_danger(RecordDangerInput {
             req: &req,
             op,
             object_kind,
             target: &target,
             reason: &reason,
             confirmed_current: &confirmed_current,
-            outcome: &outcome,
+            outcome,
         })
         .await
     }
@@ -380,7 +382,7 @@ impl IdentityService {
         offload(move || svc.danger_prepare(&req, &op, &kind, &target, &current)).await
     }
 
-    async fn record_danger(&self, input: &RecordDangerInput<'_>) -> Result<Dangerous> {
+    async fn record_danger(&self, input: RecordDangerInput<'_>) -> Result<Dangerous> {
         let RecordDangerInput {
             req,
             op,
@@ -389,7 +391,7 @@ impl IdentityService {
             reason,
             confirmed_current,
             outcome,
-        } = *input;
+        } = input;
         let svc = self.clone();
         let req = req.clone();
         let (op, kind) = (op.to_string(), object_kind.to_string());
@@ -397,7 +399,6 @@ impl IdentityService {
         let target = target.to_string();
         let reason = reason.to_string();
         let confirmed_current = confirmed_current.clone();
-        let outcome = outcome.clone();
         offload(move || {
             svc.record_effect(
                 &req,
