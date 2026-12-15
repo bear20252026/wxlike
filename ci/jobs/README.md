@@ -20,7 +20,7 @@ directly.
 | C6b | `wasm-browser` | yes | rust | 浏览器验收：`wasm-pack test --headless --chrome crates/client-web` —— `tests/browser.rs` 的 wasm-bindgen-test 在真实 headless Chrome 里跑（IndexedDB 事务时序 / WebCrypto / fetch AbortSignal / Web Locks 跨 tab 互斥）。编译绿不等于能跑，这条是 G01-03 的 close_when |
 | C7 | `ui` | yes | ui or desktop | 旧 UI 退役守卫：`OldUiRetirementTest` + `check-tauri-host.mjs`；新 UI 的 typecheck/test/build 由 C7b 覆盖 |
 | C7b | `web-v2` | yes | ui | `apps/desktop-web` (React + Vite, G10): `npm ci` → typecheck → lint → test → build, plus `packages/mini-sdk` contract-parity tests |
-| C8 | `flutter`, `android`, `ios` | yes\* | mobile, contract or rust | UniFFI bindings regenerate, `flutter analyze`, `flutter test`, release-mode APK with symbol/signature evidence. \*`ios` records `apps/mobile/ios` absence as a tracked gap; the release job fails closed |
+| C8 | `mobile-android`, `mobile-ios` | yes\* | mobile, contract or rust | 原生移动端静态守卫：`mobile-android`（Kotlin + Compose 壳 `apps/mobile-android`，校验 FFI 契约与 native lib；签名 release APK 由 `.github/workflows/mobile-apk.yml` 承担）；`mobile-ios`（Swift + XcodeGen，非阻塞，见其 job 头注释）。原 Flutter `flutter`/`android`/`ios` 作业已随 `apps/mobile` 归档到 `archive/flutter-mobile`（ADR-29「−Dart」：uniffi-bindgen-dart 0.2.0 不支持 EventSink 回调）并在 P2-8 删除。 \*`mobile-ios` 非 required；`mobile-android` 为 required 静态守卫 |
 | C9 | `desktop`, `desktop-package` | yes | desktop or ui | Tauri command tests; Windows/macOS/Linux installers; updater signature negative test; per-platform manifest with hashes |
 | C10 | `audit` | yes | rust or ci | typos, `cargo deny check advisories bans sources`（许可证不在闸内）, `cargo audit` (root and Tauri), both lockfiles `--locked`, action pins, workflow policy, composed-workflow freshness |
 | C11 | `coverage`, `unwrap`, `image`, `e2e`, `performance` | yes | rust, contract or ci | Incremental security-path coverage; no new `unwrap()/expect()`; container image constraints and smoke; HTTP e2e (success/empty/param/unauthorized/timeout/cancel/restart) and measured latency/throughput budgets |
@@ -115,8 +115,9 @@ without a human.
 
 - Rust caches are keyed by OS + toolchain version (`RUSTUP_TOOLCHAIN`) and
   separated per purpose (`clippy`, `test`, `native`, `doc`, `wasm`, `coverage`,
-  `desktop`, `android`, `ios`, `e2e`, `performance`). No cross-purpose
-  `restore-keys` exist.
+  `desktop`, `mobile-android`, `mobile-ios`, `e2e`, `performance`). No cross-purpose
+  `restore-keys` exist.（P2-8：原 Flutter 作业的 `android`/`ios` 缓存键随作业删除，
+  由原生 `mobile-android`/`mobile-ios` 键取代。）
 - **Rust cache keys carry no manifest hash at all.** Our `key:` omits
   `hashFiles('Cargo.lock')`, and `add-rust-environment-hash-key: false` turns
   off `Swatinem/rust-cache`'s own hash of every `Cargo.toml` / `Cargo.lock`
@@ -142,28 +143,25 @@ without a human.
   so its delta is rebuilt on every run. Bump `prefix-key` (`v0-rust` →
   `v0-rust-1`, …) in the same PR that changes dependencies; the next run
   re-populates the entry once and later runs are exact matches again.
-- **The Flutter SDK is deliberately not cached.** `subosito/flutter-action`
-  with `cache: true` stores the whole SDK as a single entry: measured
-  1.7 GB (`flutter-linux-stable-3.47.0-x64-…`), the largest entry in the
-  repository. A runner re-downloads it in ~5 s (1499 MB, measured
-  2026-11-13), because the tarball is already compressed and the runner
-  network is fast; restoring the cache costs a comparable download plus an
-  untar. Keeping it held the repository at 10.84 GB / 36 entries against
-  the 10 GB quota, so GitHub evicted Rust target entries, and an evicted
-  entry costs that job a ~5 min full dependency recompile. `cache: false`
-  trades about a minute of parallel SDK setup for removing the evictions.
-- **Seven jobs deliberately do not cache their target directory**: `perf`
-  (588 MB), `e2e` (588 MB), `wasm` (246 MB), `clippy` (445 MB), `doc` (445 MB),
-  `flutter` (475 MB) and `security-regression` (485 MB) — 3.2 GB. The first
+- **The retired Flutter SDK cache note (P2-8).** The `flutter` CI job and its
+  `subosito/flutter-action` step were deleted when `apps/mobile` was archived to
+  `archive/flutter-mobile` (ADR-29); CI no longer installs a Flutter SDK. The
+  historical lesson — a 1.7 GB SDK cache entry crowded out Rust target entries
+  under the 10 GB quota — is retained here so the cache policy is not re-litigated.
+  The surviving native mobile jobs (`mobile-android`, `mobile-ios`) use Rust
+  target caches only and do not cache a Flutter SDK.
+- **Six jobs deliberately do not cache their target directory**: `perf`
+  (588 MB), `e2e` (588 MB), `wasm` (246 MB), `clippy` (445 MB), `doc` (445 MB)
+  and `security-regression` (485 MB) — 2.8 GB. The first
   three measured a warm-vs-cold delta of ≈ 0 (run 43429818798 vs 43424145950);
-  the last four are short (< 3 min warm) and run in parallel with
+  the last three are short (< 3 min warm) and run in parallel with
   `test`/`coverage`, so the minutes a cold run adds do not extend the
   critical path, which is `test (windows)` at ~20 min. Keeping them held the
   repository at ~11.4 GB against the 10 GB quota, so GitHub kept evicting the
   entries that *do* pay off. `desktop` was in the first cut of this list and
   was reverted: removing its cache took that job from 163 s to 440 s. The jobs
   that keep their cache are exactly the long ones: `test` (x3 OS), `native`
-  (x3), `desktop` and `desktop-package` (x3), `coverage`, `android`.
+  (x3), `desktop` and `desktop-package` (x3), `coverage`, `mobile-android`.
 - **Image layer caches use `mode=min`, not `mode=max`.** `mode=max` caches
   every intermediate build stage, which accumulated 17 `buildkit-blob-*`
   entries / 0.78 GB; `mode=min` keeps only the final image layers.
@@ -194,9 +192,12 @@ that never start, and a matrix context renames itself on every matrix edit.
 `policy/required-checks.json` stays the source of truth for *what `gate`
 demands* - not for what GitHub's branch protection is configured with.
 
-The same file names the protected environments: `mobile-release` for
-`android-release`/`ios-release` and `production-release` for `desktop-release`
-and `release` in `release.yml`.
+The same file names the protected environments: `production-release` for
+`desktop-release` and `release` in `release.yml`. The former `mobile-release`
+environment for the deleted Flutter `android-release`/`ios-release` jobs was
+removed in P2-8; native Android signing is handled by
+`.github/workflows/mobile-apk.yml` (fixed release keystore, certificate
+assertions `CN=WxLike` / anti-assertion `CN=Android Debug`).
 
 ## Composition
 

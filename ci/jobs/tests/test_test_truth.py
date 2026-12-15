@@ -15,20 +15,20 @@ def _read(rel: str) -> str:
 
 class TestTruthTest(unittest.TestCase):
     def test_ffi_smoke_missing_library_is_blocking(self) -> None:
-        text = _read("apps/mobile/test/ffi_smoke_test.dart")
+        text = _read("archive/flutter-mobile/test/ffi_smoke_test.dart")
         self.assertIn("setUpAll", text)
         self.assertIn("这是阻断项，不再 skip", text)
         self.assertNotIn("skip: reason", text)
         self.assertIn("fail(", text)
 
     def test_timeline_flush_assertion_can_fail(self) -> None:
-        text = _read("apps/mobile/test/g12/timeline_test.dart")
+        text = _read("archive/flutter-mobile/test/g12/timeline_test.dart")
         self.assertNotIn("flushCalls, greaterThanOrEqualTo(0)", text)
         self.assertIn("flushCalls, 1", text)
         self.assertIn("onSignal(ChatSignal.resumed)", text)
 
     def test_qr_source_guard_strips_comments(self) -> None:
-        text = _read("apps/mobile/test/g12/qr_flow_test.dart")
+        text = _read("archive/flutter-mobile/test/g12/qr_flow_test.dart")
         self.assertIn("_withoutDartComments", text)
         self.assertIn("_withoutDartComments(root.readAsStringSync())", text)
 

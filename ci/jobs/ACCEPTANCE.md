@@ -7,7 +7,7 @@
 
 | 验收点 | 证据 | 状态 |
 |---|---|---|
-| C0–C11 全部由片段生成 | `ci/jobs/workflows/*.workflow.yml` + `compose.py` → `generated/ci.yml`（25 jobs）、`generated/release.yml`（7 jobs） | 已验证（`compose.py --check` 通过） |
+| C0–C11 全部由片段生成 | `ci/jobs/workflows/*.workflow.yml` + `compose.py` → `generated/ci.yml`（24 jobs）、`generated/release.yml`（6 jobs；P2-8 删除 Flutter 出包作业后） | 已验证（`compose.py --check --check-live` 通过） |
 | action 全部 40-hex 且与策略一致 | `policy/action-pins.json`；`check_pins.py` 反向索引校验 SHA | 已验证（0 violations） |
 | 合同变更强制全矩阵 | `tests/test_ci.py::test_contract_change_forces_full_matrix` | 已验证（4/4 path tests） |
 | 未知路径失败安全 | `test_unknown_path_forces_full_matrix` | 已验证 |
@@ -36,10 +36,10 @@
 
 | 验收点 | 证据 | 状态 |
 |---|---|---|
-| Android release 构建 + 符号 | `ci/jobs/mobile/job.yml`、`check_apk.py` | 未执行（本机无 Flutter/Android 构建条件） |
-| release APK **与 AAB** 必须打进 `libwxlike_ffi.so` | `mobile-release/job.yml` 的 `cargo ndk` + `check_apk.py --require-native-lib`/`--aab` | 门禁双向已验证（`test_ci.py::NativeLibGateTest`：缺库红、补齐放行）；真包待 CI |
-| 发布签名必须非 debug key | `mobile-release/job.yml --require-release-key` | 未执行（无 signing secret） |
-| IPA 必须分发签名 | `check_ipa.py` | 未执行：`apps/mobile/ios` 不存在，job 显式失败 |
+| Android release 构建 + 符号 | `.github/workflows/mobile-apk.yml`（native Kotlin 壳 `apps/mobile-android`）、`ci/jobs/mobile/check_apk.py` | 签名 release APK 由 mobile-apk.yml 出包（`workflow_dispatch` / push main）；`check_apk.py` 静态门禁单测已验证。原 Flutter `ci/jobs/mobile/job.yml` 的 `android` 作业于 P2-8 删除（`apps/mobile` 整体归档 `archive/flutter-mobile`） |
+| release APK 必须打进 `libwxlike_ffi.so` | `mobile-apk.yml` 交叉编译三 ABI 并 `unzip -l` 断言 native lib；`check_apk.py --require-native-lib` | 门禁双向已验证（`test_ci.py::NativeLibGateTest`：缺库红、补齐放行）；真包由 mobile-apk.yml CI 出 |
+| 发布签名必须非 debug key | `mobile-apk.yml` 固定发布密钥：硬断言证书 `CN=WxLike`、反断言 `CN=Android Debug` | 工作流内断言；原 Flutter `mobile-release/job.yml --require-release-key` 作业于 P2-8 删除 |
+| IPA 必须分发签名 | `ci/jobs/mobile-ios/job.yml`（非阻塞 Swift 壳 `apps/mobile-ios`）、`check_ipa.py` | 未执行：原生 iOS 壳尚无 `.xcodeproj`/XCFramework/签名，`mobile-ios` 在非 macOS 走 step 级 skip；Flutter `ios` 作业已随 P2-8 删除 |
 | 真机证据 schema + 校验 | `deploy/signing-docs/device-evidence.schema.json`、`check_device_evidence.py` | 校验器逻辑已验证（单测接受完整证据、拒绝 fail/占位） |
 | 真机结果 | — | **缺失**，`MOBILE-DEVICE-EVIDENCE` 保持 open |
 | 密钥清单 | `deploy/signing-docs/secret-inventory.md` | 静态检查 |
