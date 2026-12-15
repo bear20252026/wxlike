@@ -77,19 +77,34 @@ pub(in crate::domain) fn redpacket_rows(c: &StorageConnection<'_>) -> Result<Vec
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 一次对账运行落库所需的全部字段。
+pub(in crate::domain) struct ReconcileRunInput<'a> {
+    pub at_ms: i64,
+    pub users_checked: i64,
+    pub wallet_sum: i64,
+    pub escrow: i64,
+    pub supply: i64,
+    pub funded_total: i64,
+    pub mismatches: i64,
+    pub detail: &'a str,
+    pub ok: bool,
+}
+
 pub(in crate::domain) fn insert_run(
     c: &StorageConnection<'_>,
-    at_ms: i64,
-    users_checked: i64,
-    wallet_sum: i64,
-    escrow: i64,
-    supply: i64,
-    funded_total: i64,
-    mismatches: i64,
-    detail: &str,
-    ok: bool,
+    input: &ReconcileRunInput<'_>,
 ) -> Result<()> {
+    let ReconcileRunInput {
+        at_ms,
+        users_checked,
+        wallet_sum,
+        escrow,
+        supply,
+        funded_total,
+        mismatches,
+        detail,
+        ok,
+    } = *input;
     c.execute(
         "INSERT INTO reconcile_runs(at_ms, users_checked, wallet_sum, escrow, supply,
                                      funded_total, mismatches, detail, ok)

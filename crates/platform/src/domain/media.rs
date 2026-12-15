@@ -316,15 +316,17 @@ impl Platform {
             .offload_port(move |port| {
                 media_repo::insert(
                     port,
-                    port.dialect(),
-                    &sha_hex,
-                    size as i64,
-                    &content_type,
-                    &uploader,
-                    &conv_id,
-                    public,
-                    has_thumb,
-                    now,
+                    &media_repo::MediaInsertInput {
+                        dialect: port.dialect(),
+                        id: &sha_hex,
+                        size: size as i64,
+                        content_type: &content_type,
+                        uploader: &uploader,
+                        conv_id: &conv_id,
+                        public,
+                        has_thumb,
+                        now,
+                    },
                 )
             })
             .await?;

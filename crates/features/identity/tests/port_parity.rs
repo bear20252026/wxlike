@@ -425,13 +425,16 @@ fn qr_login_refresh_parity() {
     let ticket = qr_login::create_with(&SqliteExec(&conn), 1000).unwrap();
     qr_login::bind_with(
         &SqliteExec(&conn),
-        &ticket.id,
-        VERIFIER,
-        "dev1",
-        "desktop",
-        "MacBook Pro",
-        "127.0.0.1",
-        1000,
+        &qr_login::QrBindInput {
+            id: &ticket.id,
+            secret: "",
+            verifier: VERIFIER,
+            device_id: "dev1",
+            platform: "desktop",
+            label: "MacBook Pro",
+            ip_hint: "127.0.0.1",
+            now: 1000,
+        },
     )
     .unwrap();
     let refreshed = qr_login::refresh_with(&SqliteExec(&conn), &ticket.id, VERIFIER, 2000).unwrap();

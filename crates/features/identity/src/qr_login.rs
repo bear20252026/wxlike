@@ -305,18 +305,30 @@ pub fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> R
     })
 }
 
+/// 绑定扫码票据所需的全部字段（`secret` 仅公开版 `bind_with_secret_with` 使用）。
+pub struct QrBindInput<'a> {
+    pub id: &'a str,
+    pub secret: &'a str,
+    pub verifier: &'a str,
+    pub device_id: &'a str,
+    pub platform: &'a str,
+    pub label: &'a str,
+    pub ip_hint: &'a str,
+    pub now: i64,
+}
+
 /// 端口版 `bind`。
-#[allow(clippy::too_many_arguments)]
-pub fn bind_with<E: QrExec + ?Sized>(
-    exec: &E,
-    id: &str,
-    verifier: &str,
-    device_id: &str,
-    platform: &str,
-    label: &str,
-    ip_hint: &str,
-    now: i64,
-) -> Result<()> {
+pub fn bind_with<E: QrExec + ?Sized>(exec: &E, input: &QrBindInput<'_>) -> Result<()> {
+    let QrBindInput {
+        id,
+        verifier,
+        device_id,
+        platform,
+        label,
+        ip_hint,
+        now,
+        ..
+    } = *input;
     check_verifier(verifier)?;
     let row = load_with(exec, id, now)?;
     if row.state != QrState::Pending {
@@ -387,18 +399,20 @@ pub struct QrBindOutcome {
 ///   [`QrBindError::AlreadyBound`]（409），不覆盖既有绑定。
 ///
 /// 旧的 [`bind_with`]（不校验 secret，供域内状态机/测试使用）保持不变；HTTP 公开面走本函数。
-#[allow(clippy::too_many_arguments)]
 pub fn bind_with_secret_with<E: QrExec + ?Sized>(
     exec: &E,
-    id: &str,
-    secret: &str,
-    verifier: &str,
-    device_id: &str,
-    platform: &str,
-    label: &str,
-    ip_hint: &str,
-    now: i64,
+    input: &QrBindInput<'_>,
 ) -> std::result::Result<QrBindOutcome, QrBindError> {
+    let QrBindInput {
+        id,
+        secret,
+        verifier,
+        device_id,
+        platform,
+        label,
+        ip_hint,
+        now,
+    } = *input;
     if check_verifier(verifier).is_err() {
         return Err(QrBindError::BadVerifier);
     }
@@ -1011,13 +1025,16 @@ mod tests {
         let ticket = create_with(&crate::sqlport::SqliteExec(conn), now).unwrap();
         bind_with(
             &crate::sqlport::SqliteExec(conn),
-            &ticket.id,
-            VERIFIER,
-            "dev-desk0001",
-            "desktop",
-            "MacBook Pro",
-            "192.0.2.10",
-            now,
+            &QrBindInput {
+                id: &ticket.id,
+                secret: "",
+                verifier: VERIFIER,
+                device_id: "dev-desk0001",
+                platform: "desktop",
+                label: "MacBook Pro",
+                ip_hint: "192.0.2.10",
+                now,
+            },
         )
         .unwrap();
         (ticket, VERIFIER.to_string())
@@ -1295,42 +1312,48 @@ mod tests {
         assert!(matches!(
             bind_with_secret_with(
                 &exec,
-                &ticket.id,
-                "wrong-secret",
-                VERIFIER,
-                "dev-desk0001",
-                "desktop",
-                "MBP",
-                "",
-                1_000,
+                &QrBindInput {
+                    id: &ticket.id,
+                    secret: "wrong-secret",
+                    verifier: VERIFIER,
+                    device_id: "dev-desk0001",
+                    platform: "desktop",
+                    label: "MBP",
+                    ip_hint: "",
+                    now: 1_000,
+                },
             ),
             Err(QrBindError::BadSecret)
         ));
         // 正确 secret + verifier → 首次绑定。
         let first = bind_with_secret_with(
             &exec,
-            &ticket.id,
-            &ticket.secret,
-            VERIFIER,
-            "dev-desk0001",
-            "desktop",
-            "MBP",
-            "1.2.3.4",
-            1_000,
+            &QrBindInput {
+                id: &ticket.id,
+                secret: &ticket.secret,
+                verifier: VERIFIER,
+                device_id: "dev-desk0001",
+                platform: "desktop",
+                label: "MBP",
+                ip_hint: "1.2.3.4",
+                now: 1_000,
+            },
         )
         .unwrap();
         assert!(first.newly_bound);
         // 同 secret+verifier 重复 → 幂等成功（不覆盖、不报错）。
         let again = bind_with_secret_with(
             &exec,
-            &ticket.id,
-            &ticket.secret,
-            VERIFIER,
-            "dev-desk0001",
-            "desktop",
-            "MBP",
-            "1.2.3.4",
-            1_001,
+            &QrBindInput {
+                id: &ticket.id,
+                secret: &ticket.secret,
+                verifier: VERIFIER,
+                device_id: "dev-desk0001",
+                platform: "desktop",
+                label: "MBP",
+                ip_hint: "1.2.3.4",
+                now: 1_001,
+            },
         )
         .unwrap();
         assert!(!again.newly_bound);
@@ -1339,14 +1362,16 @@ mod tests {
         assert!(matches!(
             bind_with_secret_with(
                 &exec,
-                &ticket.id,
-                &ticket.secret,
-                other_v,
-                "dev-desk0001",
-                "desktop",
-                "MBP",
-                "",
-                1_002,
+                &QrBindInput {
+                    id: &ticket.id,
+                    secret: &ticket.secret,
+                    verifier: other_v,
+                    device_id: "dev-desk0001",
+                    platform: "desktop",
+                    label: "MBP",
+                    ip_hint: "",
+                    now: 1_002,
+                },
             ),
             Err(QrBindError::AlreadyBound)
         ));
@@ -1354,14 +1379,16 @@ mod tests {
         assert!(matches!(
             bind_with_secret_with(
                 &exec,
-                "no-such-id",
-                &ticket.secret,
-                VERIFIER,
-                "d",
-                "desktop",
-                "",
-                "",
-                1_000,
+                &QrBindInput {
+                    id: "no-such-id",
+                    secret: &ticket.secret,
+                    verifier: VERIFIER,
+                    device_id: "d",
+                    platform: "desktop",
+                    label: "",
+                    ip_hint: "",
+                    now: 1_000,
+                },
             ),
             Err(QrBindError::NotFound)
         ));
@@ -1376,14 +1403,16 @@ mod tests {
         assert!(matches!(
             bind_with_secret_with(
                 &exec,
-                &stale.id,
-                &stale.secret,
-                VERIFIER,
-                "d",
-                "desktop",
-                "",
-                "",
-                1_200,
+                &QrBindInput {
+                    id: &stale.id,
+                    secret: &stale.secret,
+                    verifier: VERIFIER,
+                    device_id: "d",
+                    platform: "desktop",
+                    label: "",
+                    ip_hint: "",
+                    now: 1_200,
+                },
             ),
             Err(QrBindError::Expired)
         ));
@@ -1395,14 +1424,16 @@ mod tests {
         assert!(matches!(
             bind_with_secret_with(
                 &exec,
-                &ticket.id,
-                &ticket.secret,
-                &verifier,
-                "d",
-                "desktop",
-                "",
-                "",
-                5_400,
+                &QrBindInput {
+                    id: &ticket.id,
+                    secret: &ticket.secret,
+                    verifier: &verifier,
+                    device_id: "d",
+                    platform: "desktop",
+                    label: "",
+                    ip_hint: "",
+                    now: 5_400,
+                },
             ),
             Err(QrBindError::AlreadyConsumed)
         ));
@@ -1456,13 +1487,16 @@ mod tests {
         let stale = create_with_ttl(&exec, 3_000, 100).unwrap();
         bind_with(
             &exec,
-            &stale.id,
-            VERIFIER,
-            "dev-desk0001",
-            "desktop",
-            "MBP",
-            "",
-            3_000,
+            &QrBindInput {
+                id: &stale.id,
+                secret: "",
+                verifier: VERIFIER,
+                device_id: "dev-desk0001",
+                platform: "desktop",
+                label: "MBP",
+                ip_hint: "",
+                now: 3_000,
+            },
         )
         .unwrap();
         scan_with(&exec, &stale.secret, "u1", 3_050).unwrap();

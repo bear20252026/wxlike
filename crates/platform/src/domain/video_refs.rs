@@ -25,7 +25,7 @@ use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use wxlike_core::secure::constant_time_eq;
 
-use super::repo::video_refs::{load, store};
+use super::repo::video_refs::{load, store, VideoRefStoreInput};
 
 /// 回调令牌的环境变量名（装配层读它，本模块不直接读 env——测试要能注入）。
 pub const CALLBACK_TOKEN_ENV: &str = "WXLIKE_VIDEO_CALLBACK_TOKEN";
@@ -151,12 +151,14 @@ pub(crate) fn store_callback(
         let c = platform.db().acquire();
         store(
             &c,
-            &result,
-            &body.job_id,
-            &body.state,
-            &renditions,
-            body.attempts as i64,
-            at,
+            &VideoRefStoreInput {
+                result: &result,
+                job_id: &body.job_id,
+                state: &body.state,
+                renditions: &renditions,
+                attempts: body.attempts as i64,
+                at,
+            },
         )?;
     }
     platform

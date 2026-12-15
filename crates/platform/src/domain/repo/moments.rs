@@ -93,14 +93,16 @@ pub(in crate::domain) fn fanout_new_moment(
     for recipient in &recipients {
         crate::domain::repo::inbox::notify(
             conn,
-            recipient,
-            "moment_published",
-            author,
-            "moment",
-            moment_id,
-            "好友发布了新动态",
-            &format!("moment_published:{moment_id}:{recipient}"),
-            now,
+            &crate::domain::repo::inbox::NotificationInput {
+                user_id: recipient,
+                kind: "moment_published",
+                actor: author,
+                target_kind: "moment",
+                target_id: moment_id,
+                text: "好友发布了新动态",
+                dedupe: &format!("moment_published:{moment_id}:{recipient}"),
+                now,
+            },
         )?;
     }
     Ok(recipients.len() as i64)
@@ -174,26 +176,30 @@ pub(in crate::domain) fn notify_comment_inbox(
     )?;
     crate::domain::repo::inbox::notify(
         conn,
-        &author,
-        "moment_comment",
-        by,
-        "moment",
-        moment_id,
-        "评论了你的朋友圈",
-        "",
-        now,
+        &crate::domain::repo::inbox::NotificationInput {
+            user_id: &author,
+            kind: "moment_comment",
+            actor: by,
+            target_kind: "moment",
+            target_id: moment_id,
+            text: "评论了你的朋友圈",
+            dedupe: "",
+            now,
+        },
     )?;
     if let Some(reply_author) = reply_author {
         crate::domain::repo::inbox::notify(
             conn,
-            &reply_author,
-            "moment_reply",
-            by,
-            "moment",
-            moment_id,
-            "回复了你的评论",
-            "",
-            now,
+            &crate::domain::repo::inbox::NotificationInput {
+                user_id: &reply_author,
+                kind: "moment_reply",
+                actor: by,
+                target_kind: "moment",
+                target_id: moment_id,
+                text: "回复了你的评论",
+                dedupe: "",
+                now,
+            },
         )?;
     }
     Ok(())

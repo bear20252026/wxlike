@@ -182,13 +182,16 @@ fn qr_intermediate_states_are_not_a_session() {
     ));
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        &t.id,
-        VERIFIER,
-        DEV,
-        "desktop",
-        "本机",
-        "ip",
-        1_000,
+        &qr_login::QrBindInput {
+            id: &t.id,
+            secret: "",
+            verifier: VERIFIER,
+            device_id: DEV,
+            platform: "desktop",
+            label: "本机",
+            ip_hint: "ip",
+            now: 1_000,
+        },
     )
     .unwrap();
 

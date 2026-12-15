@@ -6,17 +6,22 @@ use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
 
+/// 转码回调落库所需的全部字段。
+pub(in crate::domain) struct VideoRefStoreInput<'a> {
+    pub result: &'a CallbackResult,
+    pub job_id: &'a str,
+    pub state: &'a str,
+    pub renditions: &'a str,
+    pub attempts: i64,
+    pub at: i64,
+}
+
 /// 转码回调的幂等落库：`video_id` 是主键，后到的覆盖先到的。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::domain) fn store(
     conn: &StorageConnection<'_>,
-    result: &CallbackResult,
-    job_id: &str,
-    state: &str,
-    renditions: &str,
-    attempts: i64,
-    at: i64,
+    input: &VideoRefStoreInput<'_>,
 ) -> Result<()> {
+    let VideoRefStoreInput { result, job_id, state, renditions, attempts, at } = *input;
     conn.execute(
         r#"
         INSERT INTO video_refs (

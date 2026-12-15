@@ -216,13 +216,15 @@ pub fn open(
 ) -> Result<SessionGrant> {
     open_with(
         conn,
-        user_id,
-        device_id,
-        audience,
-        ttl_ms,
-        ip,
-        now,
-        Features::empty(),
+        &SessionOpenInput {
+            user_id,
+            device_id,
+            audience,
+            ttl_ms,
+            ip,
+            now,
+            features: Features::empty(),
+        },
     )
 }
 
@@ -344,6 +346,17 @@ fn parse_level(raw: &str) -> Result<AuthLevel> {
     }
 }
 
+/// 签发会话所需的全部字段（`open_with` / `open_tx_with` 共用）。
+pub struct SessionOpenInput<'a> {
+    pub user_id: &'a str,
+    pub device_id: &'a str,
+    pub audience: Audience,
+    pub ttl_ms: i64,
+    pub ip: &'a str,
+    pub now: i64,
+    pub features: Features,
+}
+
 /// 带特性位的签发入口（`Features::NO_LOGIN` 造"临时认证"会话，见 [`Features`]）。
 ///
 /// **SQLite 事务适配层（非端口双入口；注意命名）。** 名字虽带 `_with`，但本函数直接
@@ -351,28 +364,9 @@ fn parse_level(raw: &str) -> Result<AuthLevel> {
 /// 负责会话/侧车/刷新链多语句的事务边界，是 SQLite 装配适配，**不是**可注入 `SqlExec`
 /// 的端口核心。真正的端口面（`SqlExec`/内存实现可注入，事务由调用方持有）是
 /// `open_tx_with`；跨存储或生产装配应走 `open_tx_with`，本函数仅在 SQLite 适配处调用。
-#[allow(clippy::too_many_arguments)]
-pub fn open_with(
-    conn: &Connection,
-    user_id: &str,
-    device_id: &str,
-    audience: Audience,
-    ttl_ms: i64,
-    ip: &str,
-    now: i64,
-    features: Features,
-) -> Result<SessionGrant> {
+pub fn open_with(conn: &Connection, input: &SessionOpenInput<'_>) -> Result<SessionGrant> {
     let tx = conn.unchecked_transaction()?;
-    let grant = open_tx_with(
-        &SqliteExec(&tx),
-        user_id,
-        device_id,
-        audience,
-        ttl_ms,
-        ip,
-        now,
-        features,
-    )?;
+    let grant = open_tx_with(&SqliteExec(&tx), input)?;
     tx.commit()?;
     Ok(grant)
 }
@@ -380,24 +374,37 @@ pub fn open_with(
 /// 端口版 `open_with`：**调用方负责事务**。平台 `Db::with_tx` 把
 /// SQLite/PG 的 `sessions` 访问行与 `identity_session_meta` 侧车行放在
 /// 同一个事务里，任一失败整体回滚。
-#[allow(clippy::too_many_arguments)]
 pub fn open_tx_with<E: SqlExec + ?Sized>(
     exec: &E,
-    user_id: &str,
-    device_id: &str,
-    audience: Audience,
-    ttl_ms: i64,
-    ip: &str,
-    now: i64,
-    features: Features,
+    input: &SessionOpenInput<'_>,
 ) -> Result<SessionGrant> {
+    let SessionOpenInput {
+        user_id,
+        device_id,
+        audience,
+        ttl_ms,
+        ip,
+        now,
+        features,
+    } = *input;
     require_active_device_with(exec, user_id, device_id)?;
     let ttl_ms = normalize_ttl(ttl_ms)?;
     let sid = random_hex(SID_BYTES);
     let access = random_hex(TOKEN_BYTES);
     let expires_at = now.saturating_add(ttl_ms);
     write_session_rows_with(
-        exec, user_id, device_id, ip, now, expires_at, &sid, &access, audience, features,
+        exec,
+        &SessionRowsInput {
+            user_id,
+            device_id,
+            ip,
+            now,
+            expires_at,
+            sid: &sid,
+            access: &access,
+            audience,
+            features,
+        },
     )?;
     let refresh =
         crate::refresh::issue_default_with(exec, user_id, &sid, device_id, audience, now)?;
@@ -419,19 +426,34 @@ fn normalize_ttl(ttl_ms: i64) -> Result<i64> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 写入会话行与侧车行所需的全部字段。
+struct SessionRowsInput<'a> {
+    pub user_id: &'a str,
+    pub device_id: &'a str,
+    pub ip: &'a str,
+    pub now: i64,
+    pub expires_at: i64,
+    pub sid: &'a str,
+    pub access: &'a str,
+    pub audience: Audience,
+    pub features: Features,
+}
+
 fn write_session_rows_with<E: SqlExec + ?Sized>(
     exec: &E,
-    user_id: &str,
-    device_id: &str,
-    ip: &str,
-    now: i64,
-    expires_at: i64,
-    sid: &str,
-    access: &str,
-    audience: Audience,
-    features: Features,
+    input: &SessionRowsInput<'_>,
 ) -> Result<()> {
+    let SessionRowsInput {
+        user_id,
+        device_id,
+        ip,
+        now,
+        expires_at,
+        sid,
+        access,
+        audience,
+        features,
+    } = *input;
     exec.exec(
         "INSERT INTO sessions(token, user_id, created_at, expires_at, sid, device_id, \
          device_name, ip, last_seen, audience) \
@@ -508,13 +530,15 @@ pub fn open_temp_with<E: SqlExec + ?Sized>(
 ) -> Result<SessionGrant> {
     open_tx_with(
         exec,
-        user_id,
-        device_id,
-        audience,
-        ttl_ms,
-        ip,
-        now,
-        Features::empty().with(Features::NO_LOGIN),
+        &SessionOpenInput {
+            user_id,
+            device_id,
+            audience,
+            ttl_ms,
+            ip,
+            now,
+            features: Features::empty().with(Features::NO_LOGIN),
+        },
     )
 }
 
@@ -545,13 +569,15 @@ pub fn open_default_with<E: SqlExec + ?Sized>(
 ) -> Result<SessionGrant> {
     open_tx_with(
         exec,
-        user_id,
-        device_id,
-        audience,
-        ACCESS_TTL_MS,
-        ip,
-        now,
-        Features::empty(),
+        &SessionOpenInput {
+            user_id,
+            device_id,
+            audience,
+            ttl_ms: ACCESS_TTL_MS,
+            ip,
+            now,
+            features: Features::empty(),
+        },
     )
 }
 

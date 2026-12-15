@@ -226,20 +226,36 @@ fn revoke_all_sessions_with<E: SqlExec + ?Sized>(
 
 /// 治理处置的公共收尾：事件构造 + 平台镜像 + 回执。suspend/disable/enable
 /// 的事件形状完全一致（状态变更 + 会话撤销 + 缓存清理），只有 action 名不同。
-#[allow(clippy::too_many_arguments)]
-fn commit_of(
-    target: &str,
+/// 治理处置收尾（事件 + 镜像 + 回执）所需的全部字段。
+struct CommitOfInput<'a> {
+    target: &'a str,
     after_state: UserState,
     after_until: Option<i64>,
-    after_row: Option<&GovRow>,
+    after_row: Option<&'a GovRow>,
     now: i64,
-    action: &str,
+    action: &'a str,
     seq: i64,
     before: serde_json::Value,
     after: serde_json::Value,
     sessions_revoked: usize,
     already: bool,
-) -> GovernCommit {
+}
+
+fn commit_of(input: &CommitOfInput<'_>) -> GovernCommit {
+    let CommitOfInput {
+        target,
+        after_state,
+        after_until,
+        after_row,
+        now,
+        action,
+        seq,
+        sessions_revoked,
+        already,
+        ..
+    } = *input;
+    let before = input.before.clone();
+    let after = input.after.clone();
     let mut events = vec![GovernanceEvent::UserStateChanged {
         user_id: target.to_string(),
         state: after_state.as_str().to_string(),
@@ -425,19 +441,19 @@ pub fn suspend_tx<E: SqlExec + ?Sized>(
     let out = close_tx_with(exec, &prep, "suspend", cmd, sessions_revoked, already, now)?;
     // 镜像与事件**幂等命中也重放**：平台侧据此收敛（"后台封了、服务还通"
     // 的残留就是靠重放消掉的）。操作者上下文只用于鉴权，审计落 cmd.actor。
-    Ok(commit_of(
-        &prep.target,
-        out.after_state,
-        out.after_until,
-        out.after_row.as_ref(),
+    Ok(commit_of(&CommitOfInput {
+        target: &prep.target,
+        after_state: out.after_state,
+        after_until: out.after_until,
+        after_row: out.after_row.as_ref(),
         now,
-        "suspend",
-        out.seq,
-        out.before,
-        out.after,
+        action: "suspend",
+        seq: out.seq,
+        before: out.before,
+        after: out.after,
         sessions_revoked,
         already,
-    ))
+    }))
 }
 
 /// 解封（可逆且本身留痕）。永久/临时封禁都清；`disabled` 是独立处置，不受影响。
@@ -487,19 +503,19 @@ pub fn unsuspend_tx<E: SqlExec + ?Sized>(
         )?;
     }
     let out = close_tx_with(exec, &prep, "unsuspend", cmd, 0, already, now)?;
-    Ok(commit_of(
-        &prep.target,
-        out.after_state,
-        out.after_until,
-        out.after_row.as_ref(),
+    Ok(commit_of(&CommitOfInput {
+        target: &prep.target,
+        after_state: out.after_state,
+        after_until: out.after_until,
+        after_row: out.after_row.as_ref(),
         now,
-        "unsuspend",
-        out.seq,
-        out.before,
-        out.after,
-        0,
+        action: "unsuspend",
+        seq: out.seq,
+        before: out.before,
+        after: out.after,
+        sessions_revoked: 0,
         already,
-    ))
+    }))
 }
 
 /// 停用/启用（`disabled` 标志，独立于封禁）。停用同样即时撤销全部会话。
@@ -561,19 +577,19 @@ pub fn set_disabled_tx<E: SqlExec + ?Sized>(
     }
     let action = if disabled { "disable" } else { "enable" };
     let out = close_tx_with(exec, &prep, action, cmd, sessions_revoked, already, now)?;
-    Ok(commit_of(
-        &prep.target,
-        out.after_state,
-        out.after_until,
-        out.after_row.as_ref(),
+    Ok(commit_of(&CommitOfInput {
+        target: &prep.target,
+        after_state: out.after_state,
+        after_until: out.after_until,
+        after_row: out.after_row.as_ref(),
         now,
         action,
-        out.seq,
-        out.before,
-        out.after,
+        seq: out.seq,
+        before: out.before,
+        after: out.after,
         sessions_revoked,
         already,
-    ))
+    }))
 }
 
 /// 结算到期的临时封禁（平台定时作业调用；读路径的惰性判定不依赖它）。
@@ -610,19 +626,19 @@ pub fn settle_expired_tx<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Vec<
         let after_state = state_of(&after_row, now);
         let after_until = after_row.as_ref().and_then(|r| r.until_ms);
         let seq = audit_expiry_with(exec, &user_id, after_state, after_until, now)?;
-        commits.push(commit_of(
-            &user_id,
+        commits.push(commit_of(&CommitOfInput {
+            target: &user_id,
             after_state,
             after_until,
-            after_row.as_ref(),
+            after_row: after_row.as_ref(),
             now,
-            "suspend.expire",
+            action: "suspend.expire",
             seq,
-            summary(UserState::Suspended, None),
-            summary(after_state, after_until),
-            0,
-            false,
-        ));
+            before: summary(UserState::Suspended, None),
+            after: summary(after_state, after_until),
+            sessions_revoked: 0,
+            already: false,
+        }));
     }
     Ok(commits)
 }

@@ -82,16 +82,21 @@ pub(in crate::domain) fn insert_pack(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 写入一枚贴纸所需的全部字段。
+pub(in crate::domain) struct StickerInsertInput<'a> {
+    pub id: &'a str,
+    pub pack_id: &'a str,
+    pub media_id: &'a str,
+    pub name: &'a str,
+    pub sort_order: i64,
+    pub now: i64,
+}
+
 pub(in crate::domain) fn insert_sticker(
     c: &StorageConnection<'_>,
-    id: &str,
-    pack_id: &str,
-    media_id: &str,
-    name: &str,
-    sort_order: i64,
-    now: i64,
+    input: &StickerInsertInput<'_>,
 ) -> Result<()> {
+    let StickerInsertInput { id, pack_id, media_id, name, sort_order, now } = *input;
     c.execute(
         "INSERT INTO stickers(id, pack_id, media_id, name, sort_order, created_at)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6)",

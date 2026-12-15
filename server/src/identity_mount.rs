@@ -298,14 +298,16 @@ async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Respons
         let issued = sms_channel::issue_and_deliver_with(
             &exec,
             &UnconfiguredSmsSender,
-            &phone,
-            &default_cc,
-            purpose,
-            &device_id,
-            &ip,
-            &identity_pepper(),
-            DEFAULT_LIMITS,
-            now_ms(),
+            &sms_channel::IssueAndDeliverInput {
+                phone_raw: &phone,
+                default_cc: &default_cc,
+                purpose,
+                device_id: &device_id,
+                ip: &ip,
+                pepper: &identity_pepper(),
+                limits: DEFAULT_LIMITS,
+                now: now_ms(),
+            },
         );
         match issued {
             Ok(issued) => Ok(json!({
@@ -777,14 +779,16 @@ async fn qr_bind_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response {
         let exec = SqliteExec(conn);
         match qr_login::bind_with_secret_with(
             &exec,
-            &id,
-            &secret,
-            &verifier,
-            &device_id,
-            &platform,
-            &label,
-            &ip_hint,
-            now_ms(),
+            &qr_login::QrBindInput {
+                id: &id,
+                secret: &secret,
+                verifier: &verifier,
+                device_id: &device_id,
+                platform: &platform,
+                label: &label,
+                ip_hint: &ip_hint,
+                now: now_ms(),
+            },
         ) {
             Ok(outcome) => Ok(json!({
                 "bound": true,

@@ -191,14 +191,16 @@ impl Platform {
                 if let Some(owner) = status_owner(conn, id)? {
                     crate::domain::repo::inbox::notify(
                         conn,
-                        &owner,
-                        "status_reaction",
-                        user,
-                        "status",
-                        id,
-                        "回应了你的状态",
-                        &format!("heart:status:{id}:{user}"),
-                        now,
+                        &crate::domain::repo::inbox::NotificationInput {
+                            user_id: &owner,
+                            kind: "status_reaction",
+                            actor: user,
+                            target_kind: "status",
+                            target_id: id,
+                            text: "回应了你的状态",
+                            dedupe: &format!("heart:status:{id}:{user}"),
+                            now,
+                        },
                     )?;
                 }
             }

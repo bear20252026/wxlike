@@ -150,13 +150,16 @@ fn concurrent_exchange_produces_exactly_one_session() {
         let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(c), 1_000)?;
         qr_login::bind_with(
             &wxlike_identity::sqlport::SqliteExec(c),
-            &t.id,
-            VERIFIER,
-            DEV1,
-            "desktop",
-            "本机",
-            "ip",
-            1_000,
+            &qr_login::QrBindInput {
+                id: &t.id,
+                secret: "",
+                verifier: VERIFIER,
+                device_id: DEV1,
+                platform: "desktop",
+                label: "本机",
+                ip_hint: "ip",
+                now: 1_000,
+            },
         )?;
         qr_login::scan_with(
             &wxlike_identity::sqlport::SqliteExec(c),
@@ -261,14 +264,16 @@ fn concurrent_verify_of_the_same_code_consumes_once() {
     let (cid, code) = setup(&db, |c| {
         let issued = lc::issue_with(
             &wxlike_identity::sqlport::SqliteExec(c),
-            "13800001111",
-            "+86",
-            "login",
-            DEV1,
-            "7.7.7.1",
-            PEPPER,
-            lc::DEFAULT_LIMITS,
-            1_000,
+            &lc::IssueChallengeInput {
+                phone_raw: "13800001111",
+                default_cc: "+86",
+                purpose: "login",
+                device_id: DEV1,
+                ip: "7.7.7.1",
+                pepper: PEPPER,
+                limits: lc::DEFAULT_LIMITS,
+                now: 1_000,
+            },
         )?;
         Ok((issued.id, issued.code))
     });

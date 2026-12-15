@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::repo::reconcile::{
     escrow_sum, funded_total, history_rows, insert_run, last_run, redpacket_rows,
-    wallet_balance_sum, wallet_ledger_rows, PacketRow, WalletRow,
+    wallet_balance_sum, wallet_ledger_rows, PacketRow, ReconcileRunInput, WalletRow,
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -161,15 +161,17 @@ impl Platform {
         let c = self.db().acquire();
         insert_run(
             &c,
-            report.at_ms,
-            report.users_checked as i64,
-            report.wallet_sum,
-            report.escrow,
-            report.supply,
-            report.funded_total,
-            report.mismatches.len() as i64,
-            &detail,
-            report.ok,
+            &ReconcileRunInput {
+                at_ms: report.at_ms,
+                users_checked: report.users_checked as i64,
+                wallet_sum: report.wallet_sum,
+                escrow: report.escrow,
+                supply: report.supply,
+                funded_total: report.funded_total,
+                mismatches: report.mismatches.len() as i64,
+                detail: &detail,
+                ok: report.ok,
+            },
         )
     }
 

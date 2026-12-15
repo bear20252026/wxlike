@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::repo::stickers::{
     delete_pack, delete_user_sticker, insert_pack, insert_sticker, install_sticker, installed_for,
     media_info, pack_exists, pack_row, pack_stickers, packs_for, set_sticker_order, uninstall_pack,
+    StickerInsertInput,
 };
 
 pub const MAX_STICKER_BYTES: u64 = 5 * 1024 * 1024;
@@ -89,7 +90,17 @@ impl Platform {
             for (i, sticker) in body.stickers.iter().enumerate() {
                 let media_id = validate::id(&sticker.media_id)?;
                 let id = crate::auth::random_hex(8);
-                insert_sticker(conn, &id, &pack_id, media_id, &sticker.name, i as i64, now)?;
+                insert_sticker(
+                    conn,
+                    &StickerInsertInput {
+                        id: &id,
+                        pack_id: &pack_id,
+                        media_id,
+                        name: &sticker.name,
+                        sort_order: i as i64,
+                        now,
+                    },
+                )?;
             }
             pack_row(conn, &pack_id, owner)?.ok_or(PlatformError::NotFound)
         })

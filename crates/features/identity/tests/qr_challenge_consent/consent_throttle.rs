@@ -8,13 +8,15 @@ fn consent_is_versioned_and_purpose_scoped() {
     let conn = db();
     let r = consent::record_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        "u1",
-        "terms",
-        "1.0.0",
-        "signup",
-        "zh-CN",
-        "iphash",
-        1_000,
+        &consent::ConsentRecordInput {
+            user_id: "u1",
+            doc: "terms",
+            version: "1.0.0",
+            purpose: "signup",
+            locale: "zh-CN",
+            ip_hash: "iphash",
+            now: 1_000,
+        },
     )
     .expect("record");
     assert_eq!(r.version, "1.0.0");
@@ -64,13 +66,15 @@ fn consent_is_versioned_and_purpose_scoped() {
     // 重复提交同一版本不产生第二条回执（同意记录是法律凭证，要能对上）。
     let again = consent::record_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
-        "u1",
-        "terms",
-        "1.0.0",
-        "signup",
-        "zh-CN",
-        "iphash2",
-        2_000,
+        &consent::ConsentRecordInput {
+            user_id: "u1",
+            doc: "terms",
+            version: "1.0.0",
+            purpose: "signup",
+            locale: "zh-CN",
+            ip_hash: "iphash2",
+            now: 2_000,
+        },
     )
     .unwrap();
     assert_eq!(again.agreed_at, 1_000, "已存在的同意不许被改写时间");
@@ -90,13 +94,15 @@ fn consent_is_versioned_and_purpose_scoped() {
             matches!(
                 consent::record_with(
                     &wxlike_identity::sqlport::SqliteExec(&conn),
-                    "u1",
-                    doc,
-                    version,
-                    purpose,
-                    "zh-CN",
-                    "h",
-                    3_000
+                    &consent::ConsentRecordInput {
+                        user_id: "u1",
+                        doc,
+                        version,
+                        purpose,
+                        locale: "zh-CN",
+                        ip_hash: "h",
+                        now: 3_000,
+                    },
                 ),
                 Err(IdError::BadInput(_))
             ),
