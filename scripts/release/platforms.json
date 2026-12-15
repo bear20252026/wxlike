@@ -64,9 +64,9 @@
       "track": "android",
       "enforce": true,
       "versionRef": "platform:android.version",
-      "version": "0.6.0",
-      "versionCode": 8,
-      "note": "有意分轨：Android 原生壳（apps/mobile-android，namespace com.wxlike.mobile）独立版本线，不跟随桌面 0.6.0。每次发版必须同时升 versionName 与 versionCode（versionCode 只增不减）。当前 0.6.0/8 为 debug 验收包；release 签名接线见 apps/mobile-android/app/build.gradle.kts 与 docs/release/workflow-patch-android-release.md。",
+      "version": "0.6.1",
+      "versionCode": 9,
+      "note": "有意分轨：Android 原生壳（apps/mobile-android，namespace com.wxlike.mobile）独立版本线，不跟随桌面 0.6.0。每次发版必须同时升 versionName 与 versionCode（versionCode 只增不减）。当前 0.6.1/9 为 debug 验收包；release 签名接线见 apps/mobile-android/app/build.gradle.kts 与 docs/release/workflow-patch-android-release.md。",
       "sources": [
         {
           "id": "android-version-name",
