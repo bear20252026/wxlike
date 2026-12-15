@@ -116,14 +116,9 @@ mod media;
 mod msg;
 mod video;
 
-/// 命令声明的唯一模板（#329）：各域文件只给数据，字段的默认值
-/// 在这里收敛——`platforms` 恒为全平台，`host` 恒为无宿主能力，
-/// 唯一需要宿主的命令（`video.job.create` 的文件选择）走
-/// [`with_host`]。参数顺序刻意把 `args` 放最后：标注五元组夹在
-/// 唯一的参数说明与唯一的参数表之间，任何 8 行窗口都跨着唯一
-/// 内容，跨文件重复窗口不会因为拆文件而涨（#329 的验收口径）。
-#[allow(clippy::too_many_arguments)]
-const fn spec(
+/// [`spec`] 的全部入参：命令 id、摘要、参数说明、能力、会话/作用域/确认/幂等与参数表。
+#[derive(Clone, Copy)]
+struct SpecInput {
     id: &'static str,
     summary: &'static str,
     params: &'static str,
@@ -133,7 +128,26 @@ const fn spec(
     confirmation: Confirmation,
     idempotency: Idempotency,
     args: &'static [Param],
-) -> CommandSpec {
+}
+
+/// 命令声明的唯一模板（#329）：各域文件只给数据，字段的默认值
+/// 在这里收敛——`platforms` 恒为全平台，`host` 恒为无宿主能力，
+/// 唯一需要宿主的命令（`video.job.create` 的文件选择）走
+/// [`with_host`]。参数顺序刻意把 `args` 放最后：标注五元组夹在
+/// 唯一的参数说明与唯一的参数表之间，任何 8 行窗口都跨着唯一
+/// 内容，跨文件重复窗口不会因为拆文件而涨（#329 的验收口径）。
+const fn spec(input: &SpecInput) -> CommandSpec {
+    let SpecInput {
+        id,
+        summary,
+        params,
+        capability,
+        needs_conv,
+        scope,
+        confirmation,
+        idempotency,
+        args,
+    } = *input;
     CommandSpec {
         id,
         summary,
@@ -156,17 +170,17 @@ const fn spec(
 /// 这批命令上会排出逐字相同的 8 行尾巴，正是 #329 要压住的跨文件
 /// 重复窗口形状。
 const fn read_no_args(id: &'static str, summary: &'static str, scope: ScopeClass) -> CommandSpec {
-    spec(
+    spec(&SpecInput {
         id,
         summary,
-        "无",
-        Capability::Read,
-        false,
+        params: "无",
+        capability: Capability::Read,
+        needs_conv: false,
         scope,
-        Confirmation::None,
-        Idempotency::None,
-        &[],
-    )
+        confirmation: Confirmation::None,
+        idempotency: Idempotency::None,
+        args: &[],
+    })
 }
 
 /// 给一条已构造好的声明补上宿主能力（见 [`spec`] 的说明）。

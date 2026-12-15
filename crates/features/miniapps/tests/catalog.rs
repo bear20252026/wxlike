@@ -7,13 +7,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::SigningKey;
 use wxlike_dpage::{pack_files, FileEntry, FileMap};
-use wxlike_miniapps::catalog::data::{InstallLedger, MemoryData, MemoryInstallLedger};
+use wxlike_miniapps::catalog::data::{DataWiper, InstallLedger, MemoryData, MemoryInstallLedger};
 use wxlike_miniapps::catalog::recent::{MemoryRecents, SharedRecents, SyncError, SyncState};
 use wxlike_miniapps::catalog::source::{
     CatalogEntry, Category, ReviewedCatalog, SearchQuery, SourceError, SourceFailure,
 };
 use wxlike_miniapps::catalog::takedown::{RecordingAuthority, Takedown};
-use wxlike_miniapps::catalog::{Catalog, CatalogError, UserDecision};
+use wxlike_miniapps::catalog::{
+    Catalog, CatalogError, CatalogInstallInput, CatalogUninstallInput, CatalogUpgradeInput,
+    UserDecision,
+};
 use wxlike_miniapps::packages::install::Installer;
 use wxlike_miniapps::packages::manifest::digest_hex;
 use wxlike_miniapps::packages::{
@@ -27,6 +30,94 @@ const PUBLISHER: &str = "wxlike-labs";
 const KEY_ID: &str = "pub-1";
 const APP: &str = "com.wxlike.notes";
 const OTHER: &str = "com.wxlike.shop";
+
+/// 测试夹具：持有每个用例独立的安装器与账本，方法内部按原参数顺序构造输入袋，
+/// 使调用点保持紧凑（避免长参数嵌套调用被 rustfmt 垂直折行撑大测试文件）。
+struct Env {
+    installer: Installer,
+    ledger: MemoryInstallLedger,
+}
+
+impl Env {
+    fn new(signer: &Signer) -> Self {
+        Self {
+            installer: signer.installer(),
+            ledger: MemoryInstallLedger::new(),
+        }
+    }
+
+    fn install<'a>(
+        &'a mut self,
+        device_id: &'a str,
+        blob: &'a [u8],
+        sig: &'a PackageSignature,
+        now: u64,
+    ) -> CatalogInstallInput<'a> {
+        CatalogInstallInput {
+            installs: &mut self.installer,
+            ledger: &mut self.ledger,
+            device_id,
+            blob,
+            sig,
+            now,
+        }
+    }
+
+    /// 跨设备用例：在共享账本上用指定的另一台安装器安装。
+    fn install_on<'a>(
+        &'a mut self,
+        installs: &'a mut Installer,
+        device_id: &'a str,
+        blob: &'a [u8],
+        sig: &'a PackageSignature,
+        now: u64,
+    ) -> CatalogInstallInput<'a> {
+        CatalogInstallInput {
+            installs,
+            ledger: &mut self.ledger,
+            device_id,
+            blob,
+            sig,
+            now,
+        }
+    }
+
+    fn upgrade<'a>(
+        &'a mut self,
+        device_id: &'a str,
+        blob: &'a [u8],
+        sig: &'a PackageSignature,
+        now: u64,
+        decision: UserDecision,
+    ) -> CatalogUpgradeInput<'a> {
+        CatalogUpgradeInput {
+            installs: &mut self.installer,
+            ledger: &mut self.ledger,
+            device_id,
+            blob,
+            sig,
+            now,
+            decision,
+        }
+    }
+
+    fn uninstall<'a>(
+        &'a mut self,
+        data: &'a mut dyn DataWiper,
+        device_id: &'a str,
+        app_id: &'a str,
+        decision: UserDecision,
+    ) -> CatalogUninstallInput<'a> {
+        CatalogUninstallInput {
+            installs: &mut self.installer,
+            ledger: &mut self.ledger,
+            data,
+            device_id,
+            app_id,
+            decision,
+        }
+    }
+}
 
 struct Signer {
     base: PathBuf,
@@ -254,72 +345,77 @@ fn source_offline_timeout_and_unauthorized_are_distinct() {
 #[test]
 fn install_is_recorded_and_repeat_is_idempotent() {
     let signer = Signer::new("install");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![notes_entry()]);
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
 
     let first = catalog
-        .install(&mut installer, &mut ledger, "device-a", &blob, &sig, NOW)
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap();
     assert_eq!(installed(first).version, "1.0.0");
 
     let second = catalog
-        .install(&mut installer, &mut ledger, "device-a", &blob, &sig, NOW)
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap();
     assert!(matches!(second, InstallOutcome::AlreadyInstalled(_)));
-    assert_eq!(ledger.devices(APP).unwrap(), vec!["device-a".to_string()]);
+    assert_eq!(
+        env.ledger.devices(APP).unwrap(),
+        vec!["device-a".to_string()]
+    );
 }
 
 #[test]
 fn unpublished_version_and_unreviewed_capability_are_refused() {
     let signer = Signer::new("review");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![notes_entry()]);
 
     let (blob, sig) = signer.package(APP, "1.1.0", &["storage"]);
     let err = catalog
-        .install(&mut installer, &mut ledger, "device-a", &blob, &sig, NOW)
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap_err();
     assert!(matches!(err, CatalogError::NotPublished(_, _)));
 
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage", "camera"]);
     let err = catalog
-        .install(&mut installer, &mut ledger, "device-a", &blob, &sig, NOW)
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap_err();
     assert!(matches!(err, CatalogError::CapabilityNotReviewed(_, _)));
-    assert!(installer.current(APP).is_err(), "nothing was activated");
+    assert!(env.installer.current(APP).is_err(), "nothing was activated");
 }
 
 #[test]
 fn another_device_shows_the_same_install_record() {
     let signer = Signer::new("devices");
-    let mut device_a = signer.installer_at("device-a");
+    let mut env = Env {
+        installer: signer.installer_at("device-a"),
+        ledger: MemoryInstallLedger::new(),
+    };
     let mut device_b = signer.installer_at("device-b");
-    let mut ledger = MemoryInstallLedger::new();
     let mut catalog = untitled(vec![notes_entry()]);
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
 
     catalog
-        .install(&mut device_a, &mut ledger, "device-a", &blob, &sig, NOW)
+        .install(env.install("device-a", &blob, &sig, NOW))
         .unwrap();
     catalog
-        .install(&mut device_b, &mut ledger, "device-b", &blob, &sig, NOW)
+        .install(env.install_on(&mut device_b, "device-b", &blob, &sig, NOW))
         .unwrap();
 
     assert_eq!(
-        ledger.devices(APP).unwrap(),
+        env.ledger.devices(APP).unwrap(),
         vec!["device-a".to_string(), "device-b".to_string()]
     );
-    assert_eq!(ledger.version_on(APP, "device-b").as_deref(), Some("1.0.0"));
+    assert_eq!(
+        env.ledger.version_on(APP, "device-b").as_deref(),
+        Some("1.0.0")
+    );
 }
 
 #[test]
 fn upgrade_adding_location_and_payment_needs_confirmation() {
     let signer = Signer::new("upgrade");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![entry(
         APP,
         "笔记",
@@ -332,37 +428,21 @@ fn upgrade_adding_location_and_payment_needs_confirmation() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage", "location", "payment"]);
     catalog
-        .install(&mut installer, &mut ledger, "device-a", &v1, &sig1, NOW)
+        .install(env.install("device-a", &v1, &sig1, NOW))
         .unwrap();
 
     let cancelled = catalog
-        .upgrade(
-            &mut installer,
-            &mut ledger,
-            "device-a",
-            &v2,
-            &sig2,
-            NOW,
-            UserDecision::Cancel,
-        )
+        .upgrade(env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Cancel))
         .unwrap_err();
     assert!(matches!(cancelled, CatalogError::Cancelled(_)));
     assert_eq!(
-        installer.current(APP).unwrap().version,
+        env.installer.current(APP).unwrap().version,
         "1.0.0",
         "cancelled upgrade keeps the old version"
     );
 
     let outcome = catalog
-        .upgrade(
-            &mut installer,
-            &mut ledger,
-            "device-a",
-            &v2,
-            &sig2,
-            NOW,
-            UserDecision::Confirm,
-        )
+        .upgrade(env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Confirm))
         .unwrap();
     assert_eq!(outcome.installed.version, "2.0.0");
     assert_eq!(
@@ -378,8 +458,7 @@ fn upgrade_adding_location_and_payment_needs_confirmation() {
 #[test]
 fn upgrade_without_new_capabilities_does_not_prompt() {
     let signer = Signer::new("upgrade-plain");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![entry(
         APP,
         "笔记",
@@ -392,19 +471,11 @@ fn upgrade_without_new_capabilities_does_not_prompt() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage"]);
     catalog
-        .install(&mut installer, &mut ledger, "device-a", &v1, &sig1, NOW)
+        .install(env.install("device-a", &v1, &sig1, NOW))
         .unwrap();
 
     let outcome = catalog
-        .upgrade(
-            &mut installer,
-            &mut ledger,
-            "device-a",
-            &v2,
-            &sig2,
-            NOW,
-            UserDecision::Cancel,
-        )
+        .upgrade(env.upgrade("device-a", &v2, &sig2, NOW, UserDecision::Cancel))
         .unwrap();
     assert!(!outcome.plan.requires_confirmation());
     assert_eq!(outcome.installed.version, "2.0.0");
@@ -413,8 +484,7 @@ fn upgrade_without_new_capabilities_does_not_prompt() {
 #[test]
 fn takedown_revokes_runtime_and_blocks_launch_and_update() {
     let signer = Signer::new("takedown");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![entry(
         APP,
         "笔记",
@@ -427,7 +497,7 @@ fn takedown_revokes_runtime_and_blocks_launch_and_update() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let installed = installed(
         catalog
-            .install(&mut installer, &mut ledger, "device-a", &v1, &sig1, NOW)
+            .install(env.install("device-a", &v1, &sig1, NOW))
             .unwrap(),
     );
     catalog.set_favorite(APP, true).unwrap();
@@ -452,12 +522,12 @@ fn takedown_revokes_runtime_and_blocks_launch_and_update() {
         Err(CatalogError::Revoked(_))
     ));
     assert!(matches!(
-        catalog.restore(&installer, APP, NOW + 1),
+        catalog.restore(&env.installer, APP, NOW + 1),
         Err(CatalogError::Revoked(_))
     ));
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage"]);
     assert!(matches!(
-        catalog.install(&mut installer, &mut ledger, "device-a", &v2, &sig2, NOW),
+        catalog.install(env.install("device-a", &v2, &sig2, NOW)),
         Err(CatalogError::Revoked(_))
     ));
     assert!(catalog.recents(10).unwrap().entries.is_empty());
@@ -467,8 +537,7 @@ fn takedown_revokes_runtime_and_blocks_launch_and_update() {
 #[test]
 fn version_scoped_takedown_leaves_other_versions_installable() {
     let signer = Signer::new("takedown-version");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![entry(
         APP,
         "笔记",
@@ -481,7 +550,7 @@ fn version_scoped_takedown_leaves_other_versions_installable() {
     let (v1, sig1) = signer.package(APP, "1.0.0", &["storage"]);
     let installed = installed(
         catalog
-            .install(&mut installer, &mut ledger, "device-a", &v1, &sig1, NOW)
+            .install(env.install("device-a", &v1, &sig1, NOW))
             .unwrap(),
     );
     let mut authority = RecordingAuthority::new();
@@ -502,21 +571,20 @@ fn version_scoped_takedown_leaves_other_versions_installable() {
     ));
     let (v2, sig2) = signer.package(APP, "2.0.0", &["storage"]);
     catalog
-        .install(&mut installer, &mut ledger, "device-a", &v2, &sig2, NOW)
+        .install(env.install("device-a", &v2, &sig2, NOW))
         .unwrap();
-    assert_eq!(installer.current(APP).unwrap().version, "2.0.0");
+    assert_eq!(env.installer.current(APP).unwrap().version, "2.0.0");
 }
 
 #[test]
 fn clicking_a_recent_entry_restores_the_installed_app() {
     let signer = Signer::new("recent");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![notes_entry()]);
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
     let app = installed(
         catalog
-            .install(&mut installer, &mut ledger, "device-a", &blob, &sig, NOW)
+            .install(env.install("device-a", &blob, &sig, NOW))
             .unwrap(),
     );
     catalog.record_launch(&app, NOW).unwrap();
@@ -526,7 +594,7 @@ fn clicking_a_recent_entry_restores_the_installed_app() {
     assert_eq!(view.entries[0].app_id, APP);
     assert_eq!(view.entries[0].launches, 1);
 
-    let ticket = catalog.restore(&installer, APP, NOW + 5).unwrap();
+    let ticket = catalog.restore(&env.installer, APP, NOW + 5).unwrap();
     assert_eq!(ticket.version, "1.0.0");
     assert_eq!(ticket.digest, app.digest);
     assert_eq!(catalog.recents(10).unwrap().entries[0].launches, 2);
@@ -573,8 +641,7 @@ fn recents_sync_across_devices_and_degrade_offline() {
 #[test]
 fn uninstall_requires_confirmation_and_wipes_only_that_app() {
     let signer = Signer::new("uninstall");
-    let mut installer = signer.installer();
-    let mut ledger = MemoryInstallLedger::new();
+    let mut env = Env::new(&signer);
     let mut catalog = untitled(vec![notes_entry()]);
     let mut data = MemoryData::new();
     data.put(APP, "draft", 10);
@@ -584,54 +651,33 @@ fn uninstall_requires_confirmation_and_wipes_only_that_app() {
     let (blob, sig) = signer.package(APP, "1.0.0", &["storage"]);
     let app = installed(
         catalog
-            .install(&mut installer, &mut ledger, "device-a", &blob, &sig, NOW)
+            .install(env.install("device-a", &blob, &sig, NOW))
             .unwrap(),
     );
     catalog.set_favorite(APP, true).unwrap();
     catalog.record_launch(&app, NOW).unwrap();
 
     let cancelled = catalog
-        .uninstall(
-            &mut installer,
-            &mut ledger,
-            &mut data,
-            "device-a",
-            APP,
-            UserDecision::Cancel,
-        )
+        .uninstall(env.uninstall(&mut data, "device-a", APP, UserDecision::Cancel))
         .unwrap_err();
     assert!(matches!(cancelled, CatalogError::Cancelled(_)));
-    assert!(installer.current(APP).is_ok());
+    assert!(env.installer.current(APP).is_ok());
     assert_eq!(data.keys(APP).len(), 2, "cancel must not wipe data");
 
     let report = catalog
-        .uninstall(
-            &mut installer,
-            &mut ledger,
-            &mut data,
-            "device-a",
-            APP,
-            UserDecision::Confirm,
-        )
+        .uninstall(env.uninstall(&mut data, "device-a", APP, UserDecision::Confirm))
         .unwrap();
     assert_eq!(report.wiped.storage_keys, 2);
     assert_eq!(report.wiped.bytes, 15);
-    assert!(installer.current(APP).is_err());
+    assert!(env.installer.current(APP).is_err());
     assert!(data.keys(APP).is_empty());
     assert_eq!(data.keys(OTHER), vec!["cart".to_string()]);
-    assert!(ledger.devices(APP).unwrap().is_empty());
+    assert!(env.ledger.devices(APP).unwrap().is_empty());
     assert!(catalog.recents(10).unwrap().entries.is_empty());
     assert!(catalog.favorites().is_empty());
 
     let again = catalog
-        .uninstall(
-            &mut installer,
-            &mut ledger,
-            &mut data,
-            "device-a",
-            APP,
-            UserDecision::Confirm,
-        )
+        .uninstall(env.uninstall(&mut data, "device-a", APP, UserDecision::Confirm))
         .unwrap_err();
     assert!(matches!(again, CatalogError::NotInstalled(_)));
 }

@@ -6,16 +6,17 @@
 
 use super::{
     spec, Capability, CommandSpec, Confirmation, Idempotency, Param, ParamType, ScopeClass,
+    SpecInput,
 };
 
-pub(super) const CHANNEL_ROLES: CommandSpec = spec(
-    "channel.roles",
-    "频道角色名单：谁在这个频道里是 owner/moderator/member/guest，含继承标记",
-    "{conv: string}",
-    Capability::Read,
-    true,
-    ScopeClass::Conversation,
-    Confirmation::None,
-    Idempotency::None,
-    &[Param::req("conv", ParamType::Str, "频道 id")],
-);
+pub(super) const CHANNEL_ROLES: CommandSpec = spec(&SpecInput {
+    id: "channel.roles",
+    summary: "频道角色名单：谁在这个频道里是 owner/moderator/member/guest，含继承标记",
+    params: "{conv: string}",
+    capability: Capability::Read,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[Param::req("conv", ParamType::Str, "频道 id")],
+});

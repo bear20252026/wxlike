@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::call_store::CallRecordSink;
-use crate::token::{MediaClaims, MediaScope, TokenSigner};
+use crate::token::{MediaClaims, MediaScope, MediaTokenInput, TokenSigner};
 
 /// 服务端需要的成员资格来源（G02 的会话/成员表）。测试与并行开发可以用
 /// 真实集合实现；最终集成必须接平台成员表。
@@ -290,15 +290,15 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         generation: u64,
         now_ms: u64,
     ) -> Result<String, CallError> {
-        Ok(self.signer.issue_for(
-            call_id,
+        Ok(self.signer.issue_for(&MediaTokenInput {
+            call: call_id,
             user,
             device,
-            MediaScope::Call,
+            scope: MediaScope::Call,
             generation,
             now_ms,
-            MEDIA_TOKEN_TTL_MS,
-        )?)
+            ttl_ms: MEDIA_TOKEN_TTL_MS,
+        })?)
     }
 
     /// 通话若已结束：落一条记录、清忙线索引。幂等。

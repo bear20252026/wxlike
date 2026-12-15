@@ -70,18 +70,29 @@ pub struct Content {
     pub(crate) favorites: Arc<dyn crate::moments::FavoriteRevokePort>,
 }
 
+/// [`Content::open`] 的全部入参：数据库路径与关系/媒体/时钟/事件/推送/收藏端口。
+pub struct ContentOpenInput<'a> {
+    pub path: Option<&'a str>,
+    pub relations: Arc<dyn RelationGraphTrait>,
+    pub media: Arc<dyn MediaGateTrait>,
+    pub clock: Arc<dyn ClockTrait>,
+    pub events: Arc<dyn EventSinkTrait>,
+    pub push: Arc<dyn PushAdapter>,
+    pub favorites: Arc<dyn crate::moments::FavoriteRevokePort>,
+}
+
 impl Content {
     /// 打开/创建内容库并装配端口。
-    #[allow(clippy::too_many_arguments)]
-    pub fn open(
-        path: Option<&str>,
-        relations: Arc<dyn RelationGraphTrait>,
-        media: Arc<dyn MediaGateTrait>,
-        clock: Arc<dyn ClockTrait>,
-        events: Arc<dyn EventSinkTrait>,
-        push: Arc<dyn PushAdapter>,
-        favorites: Arc<dyn crate::moments::FavoriteRevokePort>,
-    ) -> Result<Self> {
+    pub fn open(input: ContentOpenInput<'_>) -> Result<Self> {
+        let ContentOpenInput {
+            path,
+            relations,
+            media,
+            clock,
+            events,
+            push,
+            favorites,
+        } = input;
         Ok(Self {
             conn: Mutex::new(store::open_conn(path)?),
             relations,
@@ -95,15 +106,15 @@ impl Content {
 
     /// 内存库（测试/演示；端口用默认拒绝实现，需显式注入真实/测试端口）。
     pub fn in_memory() -> Result<Self> {
-        Self::open(
-            None,
-            Arc::new(DenyRelations),
-            Arc::new(DenyMedia),
-            Arc::new(SystemClock),
-            Arc::new(NoopEvents),
-            Arc::new(NotImplementedPush),
-            Arc::new(crate::moments::NoopFavoriteRevoke),
-        )
+        Self::open(ContentOpenInput {
+            path: None,
+            relations: Arc::new(DenyRelations),
+            media: Arc::new(DenyMedia),
+            clock: Arc::new(SystemClock),
+            events: Arc::new(NoopEvents),
+            push: Arc::new(NotImplementedPush),
+            favorites: Arc::new(crate::moments::NoopFavoriteRevoke),
+        })
     }
 
     /// 持久化组合根（服务端挂载层首选入口）。
@@ -121,15 +132,15 @@ impl Content {
         media: Arc<dyn MediaGateTrait>,
         favorites: Arc<dyn FavoriteRevokePort>,
     ) -> Result<Self> {
-        Self::open(
+        Self::open(ContentOpenInput {
             path,
             relations,
             media,
-            Arc::new(SystemClock),
-            Arc::new(NoopEvents),
-            Arc::new(NotImplementedPush),
+            clock: Arc::new(SystemClock),
+            events: Arc::new(NoopEvents),
+            push: Arc::new(NotImplementedPush),
             favorites,
-        )
+        })
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {

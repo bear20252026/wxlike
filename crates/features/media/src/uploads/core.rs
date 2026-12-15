@@ -181,6 +181,21 @@ fn validate_start_size(size: u64, purpose_cap: u64, user_cap: u64) -> Result<()>
     Ok(())
 }
 
+/// [`MediaService::insert_upload_row`] 的全部入参：上传会话行的各列。
+#[derive(Debug, Clone, Copy)]
+struct InsertUploadRowInput<'a> {
+    owner_id: &'a str,
+    upload_id: &'a str,
+    purpose: &'a str,
+    name: &'a str,
+    mime: &'a str,
+    size: u64,
+    declared_digest: &'a str,
+    chunk_size: u64,
+    expires_at: i64,
+    now: i64,
+}
+
 impl MediaService {
     pub fn upload_start(&self, owner_id: &str, req: UploadStart) -> Result<UploadSession> {
         let name = ids::validate_name(&req.name)?;
@@ -195,37 +210,36 @@ impl MediaService {
         let chunk_size = self.config.max_chunk_bytes.max(1);
         let expires_at = now + self.config.session_ttl_ms;
         let declared = req.digest.to_ascii_lowercase();
-        self.insert_upload_row(
+        self.insert_upload_row(&InsertUploadRowInput {
             owner_id,
-            &upload_id,
-            req.purpose.as_str(),
-            &name,
-            &mime,
-            req.size,
-            &declared,
+            upload_id: &upload_id,
+            purpose: req.purpose.as_str(),
+            name: &name,
+            mime: &mime,
+            size: req.size,
+            declared_digest: &declared,
             chunk_size,
             expires_at,
             now,
-        )?;
+        })?;
         self.attach_if_instant(owner_id, &upload_id, &declared, req.size)?;
         self.upload_status(owner_id, &upload_id)
     }
 
     /// 落一条 `open` 状态的上传会话行；`offset` 初始为 0、`object_id` 为 NULL。
-    #[allow(clippy::too_many_arguments)]
-    fn insert_upload_row(
-        &self,
-        owner_id: &str,
-        upload_id: &str,
-        purpose: &str,
-        name: &str,
-        mime: &str,
-        size: u64,
-        declared_digest: &str,
-        chunk_size: u64,
-        expires_at: i64,
-        now: i64,
-    ) -> Result<()> {
+    fn insert_upload_row(&self, input: &InsertUploadRowInput<'_>) -> Result<()> {
+        let InsertUploadRowInput {
+            owner_id,
+            upload_id,
+            purpose,
+            name,
+            mime,
+            size,
+            declared_digest,
+            chunk_size,
+            expires_at,
+            now,
+        } = *input;
         let c = self.db.lock();
         c.execute(
             "INSERT INTO media_upload (upload_id, owner, purpose, name, mime, declared_size, declared_digest, offset, chunk_size, status, object_id, expires_at, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",

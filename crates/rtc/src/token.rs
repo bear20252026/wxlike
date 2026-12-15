@@ -47,5 +47,6 @@ pub use livekit::{
     LIVEKIT_DEFAULT_TTL_SECS, MAX_ACCESS_TTL_MS, MIN_API_SECRET_LEN,
 };
 pub use media::{
-    MediaClaims, MediaScope, TokenError, TokenSigner, CLOCK_SKEW_MS, MIN_SECRET_LEN, TOKEN_VERSION,
+    MediaClaims, MediaScope, MediaTokenInput, TokenError, TokenSigner, CLOCK_SKEW_MS,
+    MIN_SECRET_LEN, TOKEN_VERSION,
 };

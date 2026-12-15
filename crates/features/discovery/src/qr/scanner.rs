@@ -114,6 +114,19 @@ pub struct QrScanner<N: NonceStore> {
     limits: ScanLimits,
 }
 
+/// [`QrScanner::payment_action`] 的全部入参：付款方、意图、金额、币种、
+/// 收款方、nonce 与过期时间。
+struct PaymentActionInput<'a> {
+    actor: &'a str,
+    intent_id: String,
+    amount_minor: i64,
+    currency: String,
+    payee_id: String,
+    nonce: &'a str,
+    expires_at_ms: Option<i64>,
+    now_ms: i64,
+}
+
 impl<N: NonceStore> QrScanner<N> {
     pub fn new(
         codec: QrCodec,
@@ -177,16 +190,16 @@ impl<N: NonceStore> QrScanner<N> {
                 amount_minor,
                 currency,
                 payee_id,
-            } => self.payment_action(
+            } => self.payment_action(PaymentActionInput {
                 actor,
                 intent_id,
                 amount_minor,
                 currency,
                 payee_id,
-                &decoded.nonce,
-                decoded.expires_at_ms,
+                nonce: &decoded.nonce,
+                expires_at_ms: decoded.expires_at_ms,
                 now_ms,
-            ),
+            }),
             other => Ok(ScanResult {
                 action: ScanAction::Signed(other),
                 requires_confirmation: true,
@@ -195,18 +208,17 @@ impl<N: NonceStore> QrScanner<N> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn payment_action(
-        &self,
-        actor: &str,
-        intent_id: String,
-        amount_minor: i64,
-        currency: String,
-        payee_id: String,
-        nonce: &str,
-        expires_at_ms: Option<i64>,
-        now_ms: i64,
-    ) -> Result<ScanResult> {
+    fn payment_action(&self, input: PaymentActionInput<'_>) -> Result<ScanResult> {
+        let PaymentActionInput {
+            actor,
+            intent_id,
+            amount_minor,
+            currency,
+            payee_id,
+            nonce,
+            expires_at_ms,
+            now_ms,
+        } = input;
         let expires_at_ms = expires_at_ms.unwrap_or(now_ms + PAYMENT_CONFIRM_TTL_MS);
         if !self.nonces.consume(nonce, expires_at_ms, now_ms) {
             return Err(DiscoveryError::Conflict("payment code replayed"));
