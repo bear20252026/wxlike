@@ -1,86 +1,78 @@
 {
   "suite": "smoke-0.6.0",
-  "base_url": "http://127.0.0.1:37061",
-  "finished_at": "2026-12-14T13:29:07Z",
+  "base_url": "http://127.0.0.1:18099",
+  "finished_at": "2026-12-15T18:41:46Z",
   "ok": true,
   "cases": [
     {
       "name": "01 health",
       "status": "pass",
       "detail": "version=0.1.0",
-      "duration_ms": 1
+      "duration_ms": 2
     },
     {
       "name": "02 register + empty conversations",
       "status": "pass",
-      "detail": "alice=fbf17f81976cd864 bob=e2a26f80988f09a4; conversations=0",
-      "duration_ms": 943
+      "detail": "alice=1751a53751714cff bob=350fe194dad77f4f; conversations=0",
+      "duration_ms": 579
     },
     {
       "name": "03 login second device",
       "status": "pass",
       "detail": "second-device login token works on /api/me",
-      "duration_ms": 430
+      "duration_ms": 285
     },
     {
       "name": "04 friend request/accept",
       "status": "pass",
-      "detail": "friends=1 conv=d-e2a26f80988f09a4~fbf17f81976cd864",
-      "duration_ms": 90
+      "detail": "friends=1 conv=d-1751a53751714cff~350fe194dad77f4f",
+      "duration_ms": 9
     },
     {
       "name": "05 send text + idempotent replay",
       "status": "pass",
-      "detail": "msg_id=57e0063ef60996e2b694ed3bc57899ee replay identical, exactly 1 stored row",
-      "duration_ms": 73
+      "detail": "msg_id=c16bed32353b74a6de10a3ed1c683466 replay identical, exactly 1 stored row",
+      "duration_ms": 6
     },
     {
       "name": "06 history seq contiguous/unique",
       "status": "pass",
       "detail": "6 messages, seq 1..6 contiguous, msg_id unique",
-      "duration_ms": 256
+      "duration_ms": 25
     },
     {
       "name": "07 conversations list shows direct conv",
       "status": "pass",
       "detail": "conv listed, last_seq=6, preview='seq-batch-4'",
-      "duration_ms": 12
+      "duration_ms": 1
     },
     {
       "name": "08 WS realtime push same msg",
       "status": "pass",
-      "detail": "WS HelloAck uid=e2a26f80988f09a4; pushed msg_id=e845b0e27f4fd5a3ca72cbe5ecc5b587 over real socket",
-      "duration_ms": 108
+      "detail": "WS HelloAck uid=350fe194dad77f4f; pushed msg_id=3e7de2457548736b23a5640037fd0bc2 over real socket",
+      "duration_ms": 42
     },
     {
       "name": "09 WS reconnect parked + history consistent",
       "status": "pass",
       "detail": "reconnected WS flushed 2 parked frames; bob history 9 rows matches local 9 sent ids",
-      "duration_ms": 1209
+      "duration_ms": 1053
     },
     {
-      "name": "10 rate-limit behavior probe (baseline)",
+      "name": "10 rate-limit over-threshold returns 429 + retry_after_ms",
       "status": "pass",
-      "detail": "[BASELINE-CHARACTERIZATION] 25 sends -> 200x25, stored=19, accepted-but-not-stored=6; baseline may silently drop throttled frames. \u5f85 Task3 #495 \u5408\u5165\u540e\u6536\u7d27\uff1a\u88ab\u98ce\u63a7\u62d2\u7edd\u5fc5\u987b\u663e\u5f0f 429 code=send_rate_limited + retry_after_ms + Retry-After \u5934\uff0c\u4e0d\u5f97\u518d\u51fa\u73b0 HTTP 200 accepted:true \u4f46\u6d88\u606f\u672a\u843d\u5e93\u7684\u5047\u6210\u529f\u3002",
-      "duration_ms": 3521
+      "detail": "40 sends: accepted=19, 429=21, first retry_after_ms=9716, stored=19",
+      "duration_ms": 1607
     },
     {
-      "name": "11 logout invalidates token",
+      "name": "11 logout invalidates token (real 401 envelopes)",
       "status": "pass",
-      "detail": "logout -> 204; conversations/me -> 401; body.code=None. \u5f85 Task1 #497 \u5408\u5165\u540e\u6536\u7d27\uff1a401 \u54cd\u5e94\u4f53\u5fc5\u987b\u5e26\u786e\u5b9a\u6027 code=UNAUTHENTICATED\u3002",
-      "duration_ms": 467
+      "detail": "logout -> 204; conversations -> 401 text/plain 'invalid or expired token'; me -> 401 JSON error='invalid or expired token'",
+      "duration_ms": 292
     }
   ],
   "extra": {
-    "started_server": {
-      "tmp_dir": "/home/user/.cache/p3t6-tmp/wxlike-smoke-060-drguktzn",
-      "server_log": "/home/user/.cache/p3t6-tmp/wxlike-smoke-060-drguktzn/server.log",
-      "http_port": 37061
-    },
-    "pending": {
-      "task3_rate_limit_429": "\u5f85 Task3 #495 \u5408\u5165\u540e\u6536\u7d27\uff1a\u88ab\u98ce\u63a7\u62d2\u7edd\u5fc5\u987b\u663e\u5f0f 429 code=send_rate_limited + retry_after_ms + Retry-After \u5934\uff0c\u4e0d\u5f97\u518d\u51fa\u73b0 HTTP 200 accepted:true \u4f46\u6d88\u606f\u672a\u843d\u5e93\u7684\u5047\u6210\u529f\u3002",
-      "task1_unauthenticated_code": "\u5f85 Task1 #497 \u5408\u5165\u540e\u6536\u7d27\uff1a401 \u54cd\u5e94\u4f53\u5fc5\u987b\u5e26\u786e\u5b9a\u6027 code=UNAUTHENTICATED\u3002"
-    },
-    "note": "case 10 is a baseline characterization probe until Task3 #495 merges; case 11 asserts 401 status now, code=UNAUTHENTICATED after Task1 #497."
+    "started_server": {},
+    "note": "case 10 strictly asserts 429/send_rate_limited/retry_after_ms and no silent drop; case 11 asserts the real 401 envelopes: text/plain for /api/conversations and JSON {error} for /api/me."
   }
 }
