@@ -312,13 +312,15 @@ impl Platform {
                 let id = crate::auth::random_hex(8);
                 trust_repo::enqueue(
                     port,
-                    &id,
-                    &conv,
-                    &sender,
-                    &body,
-                    &labels,
-                    &decision_json,
-                    now,
+                    &trust_repo::ModerationEnqueueInput {
+                        id: &id,
+                        conv_id: &conv,
+                        sender: &sender,
+                        text: &body,
+                        labels: &labels,
+                        decision: &decision_json,
+                        now,
+                    },
                 )
             })
             .await

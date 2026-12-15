@@ -4,21 +4,27 @@
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect};
 
+/// 内容寻址媒体行写入所需的全部字段。
+pub(in crate::domain) struct MediaInsertInput<'a> {
+    pub dialect: StorageDialect,
+    pub id: &'a str,
+    pub size: i64,
+    pub content_type: &'a str,
+    pub uploader: &'a str,
+    pub conv_id: &'a str,
+    pub public: bool,
+    pub has_thumb: bool,
+    pub now: i64,
+}
+
 /// 内容寻址行的幂等写入。SQLite 用 `ON CONFLICT` 保留首次归属；PostgreSQL
 /// 兼容视图没有唯一约束，由 `media_insert_trg` 在 `media_object` 上做 upsert。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::domain) fn insert(
     conn: &StorageConnection<'_>,
-    dialect: StorageDialect,
-    id: &str,
-    size: i64,
-    content_type: &str,
-    uploader: &str,
-    conv_id: &str,
-    public: bool,
-    has_thumb: bool,
-    now: i64,
+    input: &MediaInsertInput<'_>,
 ) -> Result<()> {
+    let MediaInsertInput { dialect, id, size, content_type, uploader, conv_id, public, has_thumb, now } =
+        *input;
     let sql = match dialect {
         StorageDialect::Sqlite => {
             // 注意：SQL 里不能塞 `--` 行注释。若把 `--` 注释与后续赋值放在同一个

@@ -81,17 +81,22 @@ pub(in crate::domain) fn credit(
     Ok(updated)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 一条钱包流水写入所需的全部字段。
+pub(in crate::domain) struct LedgerEntryInput<'a> {
+    pub user_id: &'a str,
+    pub kind: &'a str,
+    pub amount: i64,
+    pub counterparty: &'a str,
+    pub ref_id: &'a str,
+    pub memo: &'a str,
+    pub now: i64,
+}
+
 pub(in crate::domain) fn log_ledger(
     conn: &StorageConnection<'_>,
-    user_id: &str,
-    kind: &str,
-    amount: i64,
-    counterparty: &str,
-    ref_id: &str,
-    memo: &str,
-    now: i64,
+    input: &LedgerEntryInput<'_>,
 ) -> Result<()> {
+    let LedgerEntryInput { user_id, kind, amount, counterparty, ref_id, memo, now } = *input;
     conn.execute(
         "INSERT INTO ledger(user_id, kind, amount, counterparty, ref_id, memo, created_at)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -134,18 +139,23 @@ pub(in crate::domain) fn ledger_head(conn: &StorageConnection<'_>, user_id: &str
     Ok(head)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 写入一个红包记录所需的全部字段。
+pub(in crate::domain) struct RedpacketInsertInput<'a> {
+    pub id: &'a str,
+    pub from: &'a str,
+    pub conv_id: &'a str,
+    pub total: i64,
+    pub count: i64,
+    pub memo: &'a str,
+    pub now: i64,
+    pub expire_at: i64,
+}
+
 pub(in crate::domain) fn insert_redpacket(
     conn: &StorageConnection<'_>,
-    id: &str,
-    from: &str,
-    conv_id: &str,
-    total: i64,
-    count: i64,
-    memo: &str,
-    now: i64,
-    expire_at: i64,
+    input: &RedpacketInsertInput<'_>,
 ) -> Result<()> {
+    let RedpacketInsertInput { id, from, conv_id, total, count, memo, now, expire_at } = *input;
     conn.execute(
         "INSERT INTO redpackets(id, from_uid, conv_id, total, count, claimed, claimed_total, claimers, memo, status, created_at, expire_at)
          VALUES(?1, ?2, ?3, ?4, ?5, 0, 0, '[]', ?6, 'open', ?7, ?8)",

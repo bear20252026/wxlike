@@ -6,19 +6,25 @@ use crate::error::Result;
 use crate::storage::StorageConnection;
 use crate::storage::params;
 
+/// 事务内插入一条通知所需的全部字段。
+pub(in crate::domain) struct NotificationInput<'a> {
+    pub user_id: &'a str,
+    pub kind: &'a str,
+    pub actor: &'a str,
+    pub target_kind: &'a str,
+    pub target_id: &'a str,
+    pub text: &'a str,
+    pub dedupe: &'a str,
+    pub now: i64,
+}
+
 /// 事务内插入一条通知。空 `dedupe` = 不参与去重（如每条评论各一条）。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::domain) fn notify(
     conn: &StorageConnection<'_>,
-    user_id: &str,
-    kind: &str,
-    actor: &str,
-    target_kind: &str,
-    target_id: &str,
-    text: &str,
-    dedupe: &str,
-    now: i64,
+    input: &NotificationInput<'_>,
 ) -> Result<()> {
+    let NotificationInput { user_id, kind, actor, target_kind, target_id, text, dedupe, now } =
+        *input;
     if user_id == actor {
         return Ok(());
     }
@@ -106,7 +112,7 @@ pub(in crate::domain) fn mark_id(
 
 #[cfg(test)]
 mod pg_tests {
-    use super::{mark_id, notify, page};
+    use super::{mark_id, notify, page, NotificationInput};
     use crate::storage::{PostgresPool, StorageConnection};
 
     #[test]
@@ -124,26 +130,30 @@ mod pg_tests {
         let conn = StorageConnection::Postgres(&pg);
         notify(
             &conn,
-            "pgbe-inbox",
-            "mention",
-            "pgbe-actor",
-            "thread",
-            "t1",
-            "hello",
-            "d1",
-            10,
+            &NotificationInput {
+                user_id: "pgbe-inbox",
+                kind: "mention",
+                actor: "pgbe-actor",
+                target_kind: "thread",
+                target_id: "t1",
+                text: "hello",
+                dedupe: "d1",
+                now: 10,
+            },
         )
         .expect("notify");
         notify(
             &conn,
-            "pgbe-inbox",
-            "mention",
-            "pgbe-actor",
-            "thread",
-            "t1",
-            "hello",
-            "d1",
-            11,
+            &NotificationInput {
+                user_id: "pgbe-inbox",
+                kind: "mention",
+                actor: "pgbe-actor",
+                target_kind: "thread",
+                target_id: "t1",
+                text: "hello",
+                dedupe: "d1",
+                now: 11,
+            },
         )
         .expect("dedupe");
         let rows = page(&conn, "pgbe-inbox", i64::MAX, 10).expect("page");

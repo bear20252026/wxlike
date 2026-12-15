@@ -184,14 +184,16 @@ impl Platform {
             }
             crate::domain::repo::inbox::notify(
                 port,
-                &author,
-                "video_review",
-                &format!("admin:{actor}"),
-                "video",
-                &id,
-                note,
-                &format!("video_review:{id}"),
-                now,
+                &crate::domain::repo::inbox::NotificationInput {
+                    user_id: &author,
+                    kind: "video_review",
+                    actor: &format!("admin:{actor}"),
+                    target_kind: "video",
+                    target_id: &id,
+                    text: note,
+                    dedupe: &format!("video_review:{id}"),
+                    now,
+                },
             )?;
             Ok(ReviewResult {
                 id: id.clone(),
@@ -279,14 +281,16 @@ impl Platform {
                 if let Some(author) = video_author(port, id)? {
                     crate::domain::repo::inbox::notify(
                         port,
-                        &author,
-                        "video_like",
-                        by,
-                        "video",
-                        id,
-                        "赞了你的视频",
-                        &format!("like:video:{id}:{by}"),
-                        now,
+                        &crate::domain::repo::inbox::NotificationInput {
+                            user_id: &author,
+                            kind: "video_like",
+                            actor: by,
+                            target_kind: "video",
+                            target_id: id,
+                            text: "赞了你的视频",
+                            dedupe: &format!("like:video:{id}:{by}"),
+                            now,
+                        },
                     )?;
                 }
             }
@@ -323,14 +327,16 @@ impl Platform {
             if let Some(author) = video_author(port, id)? {
                 crate::domain::repo::inbox::notify(
                     port,
-                    &author,
-                    "video_comment",
-                    by,
-                    "video",
-                    id,
-                    "评论了你的视频",
-                    "",
-                    now,
+                    &crate::domain::repo::inbox::NotificationInput {
+                        user_id: &author,
+                        kind: "video_comment",
+                        actor: by,
+                        target_kind: "video",
+                        target_id: id,
+                        text: "评论了你的视频",
+                        dedupe: "",
+                        now,
+                    },
                 )?;
             }
             Ok(())
