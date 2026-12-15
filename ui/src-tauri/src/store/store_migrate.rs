@@ -14,7 +14,7 @@
 //! 其余重复行删除。空 `msg_id`（本地草稿/占位行）不参与去重，也不进唯一索引——
 //! 否则多条空 id 草稿会互相冲突，部分唯一索引无法建立。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{Connection, Transaction};
 
@@ -165,6 +165,7 @@ fn backup_before_upgrade(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// 造一个 v1 老库：旧非唯一索引 + 同 `(conv_id, msg_id)` 重复行 + `user_version=1`。
     fn build_legacy_v1_db(path: &Path) {
