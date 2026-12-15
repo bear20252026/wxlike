@@ -300,7 +300,7 @@ impl AccountStore {
 
     /// 把平台签发的 access token 桥接成一条本地会话行：门内 `accounts.session()`
     /// 据此识别 Bearer，无需改动既有 gate。refresh token 只存带密钥摘要，不存明文。
-    pub fn bind_platform_session(&self, input: &BindPlatformSessionInput<'_>) -> Result<()> {
+    pub(crate) fn bind_platform_session(&self, input: &BindPlatformSessionInput<'_>) -> Result<()> {
         let BindPlatformSessionInput {
             account_id,
             mfa,

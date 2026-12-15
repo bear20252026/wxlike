@@ -45,7 +45,7 @@ impl CommerceService {
 
     /// 建退款申请。`idem` 幂等：重放返回同一张单。
     // 参数面镜像 g14.rs 的 POST body；随 #271 质量返工一并收敛为请求结构体。
-    pub fn request_refund(&self, input: &RequestRefundInput<'_>) -> Result<Refund> {
+    pub(crate) fn request_refund(&self, input: &RequestRefundInput<'_>) -> Result<Refund> {
         let RequestRefundInput {
             actor,
             role,

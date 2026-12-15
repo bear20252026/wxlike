@@ -12,7 +12,7 @@ use crate::store::Store;
 
 use super::helpers::csv_cell;
 use super::model::mask_payout;
-use super::service::ReserveRefundInput;
+use super::service::refund::ReserveRefundInput;
 use super::*;
 
 fn service() -> (CommerceService, Arc<FixtureMoneyPort>, Store) {
