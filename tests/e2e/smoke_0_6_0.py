@@ -11,9 +11,11 @@ msg_id 唯一 / WS 实际收到的帧 / 错误码与状态码 / 登出后 token 
   2. 单聊发文本 + 幂等键重发（同键不得产生第二条）
   3. 拉历史：seq 连续、无洞、无重、msg_id 唯一
   4. 实时推送：bob 的真实 WS 连接收到 alice 经 HTTP 发出的同一条消息
-  5. 风控拒绝行为探测（基线现状刻画；Task3 #495 合入后收紧为显式 429）
+  5. 风控超阈值必须诚实拒绝：显式 429 + 顶层 code=send_rate_limited + 正 retry_after_ms，
+     绝不允许 200 accepted:true 却静默丢消息（旧的基线宽容分支已删除）
   6. WS 断线重连 + 离线补发，重连后 HTTP 历史与脚本本地期望集合一致
-  7. 退出登录后 token 立即失效（再拉会话列表 = 401；code=UNAUTHENTICATED 待 Task1）
+  7. 退出登录后 token 立即失效：/api/conversations 回纯文本 401、/api/me 回 JSON 401，
+     均按服务端真实信封字段精确断言（不做子串宽松匹配）
 
 可复跑（在 worktree 根目录）：
     CARGO_TARGET_DIR=/home/user/.cache/p3t6-target \\
@@ -56,18 +58,6 @@ from ws_client import MiniWS
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BIN = ROOT / "target" / "debug" / "wxlike-server"
-
-# Task3 #495 未合入基线：风控诚实回执（429/code=send_rate_limited）尚未生效，
-# 限流用例先做**探测式刻画**，合入后把下面的 PENDING 断言收紧。
-PENDING_TASK3 = (
-    "待 Task3 #495 合入后收紧：被风控拒绝必须显式 429 "
-    "code=send_rate_limited + retry_after_ms + Retry-After 头，"
-    "不得再出现 HTTP 200 accepted:true 但消息未落库的假成功。"
-)
-PENDING_TASK1 = (
-    "待 Task1 #497 合入后收紧：401 响应体必须带确定性 code=UNAUTHENTICATED。"
-)
-
 
 # --------------------------------------------------------------------------- #
 # 进程 / 端口 / 临时目录
@@ -354,68 +344,111 @@ def case_ws_reconnect_history_consistent(
     )
 
 
-def case_rate_limit_probe(suite: Suite, client: Client, ctx: dict) -> None:
-    """探测式用例：基线（Task3 未合）刻画现状；显式 429 出现时按诚实回执断言。"""
+def case_rate_limit_enforced(suite: Suite, client: Client, ctx: dict) -> None:
+    """风控超阈值必须诚实拒绝：至少一次 429 + code=send_rate_limited + 正 retry_after_ms。
+
+    旧的「200 accepted:true 但消息静默未落库也算 PASS」宽容分支已删除：这里对每一次
+    发送做严格分类，只允许「200 accepted:true 且带 msg_id」或「429 accepted:false
+    code=send_rate_limited 且 retry_after_ms 为正整数」两种结果，其余一律失败；
+    被拒帧绝不落库，HTTP 历史条数必须恰好等于接受条数。
+    """
     dave = register_user(client, "smoke_d", "smoke-device-d")
     erin = register_user(client, "smoke_e", "smoke-device-e")
     befriend(client, dave, erin)
     conv = direct_conv_id(dave["user_id"], erin["user_id"])
+
+    # 默认 send_throttle_at=20 / 10s 窗口；连发 40 条确保越过阈值（本机/CI localhost 足够快）。
+    send_count = 40
     statuses: list[int] = []
     bodies: list[dict] = []
-    for i in range(25):
+    for i in range(send_count):
         result = client.request(
             "POST",
             f"/api/conv/{conv}/send",
-            body={"text": f"rate-probe-{i}", "idempotency_key": f"rate-{uuid.uuid4().hex}-{i}"},
+            body={"text": f"rate-enforced-{i}", "idempotency_key": f"rate-{uuid.uuid4().hex}-{i}"},
             token=dave["token"],
         )
         statuses.append(result.status)
         bodies.append(result.body if isinstance(result.body, dict) else {})
-        time.sleep(0.02)
-    time.sleep(1.0)
+        time.sleep(0.01)
+
+    accepted = 0
+    limited = 0
+    first_retry_after_ms: int | None = None
+    for status, body in zip(statuses, bodies):
+        if status == 200 and body.get("accepted") is True and body.get("msg_id"):
+            accepted += 1
+        elif (
+            status == 429
+            and body.get("accepted") is False
+            and body.get("code") == "send_rate_limited"
+        ):
+            retry_after_ms = body.get("retry_after_ms")
+            if not isinstance(retry_after_ms, int) or retry_after_ms <= 0:
+                raise CaseFailure(f"429 必须带正整数 retry_after_ms，实际: {body}")
+            limited += 1
+            if first_retry_after_ms is None:
+                first_retry_after_ms = retry_after_ms
+        else:
+            raise CaseFailure(
+                f"发送结果既非 200/accepted:true 也非 429/send_rate_limited: "
+                f"status={status} body={body}"
+            )
+
+    if limited == 0:
+        raise CaseFailure(
+            f"{send_count} 次发送未触发任何 429（statuses={statuses}）；"
+            "风控阈值未生效，不允许保留宽容分支"
+        )
+
+    time.sleep(0.5)
     stored = history_ids(client, dave["token"], conv, limit=200)
-    stored_ids = {m.get("msg_id") for m in stored}
-    accepted_but_missing = sum(
-        1
-        for status, body in zip(statuses, bodies)
-        if status == 200 and body.get("msg_id") and body["msg_id"] not in stored_ids
+    if len(stored) != accepted:
+        raise CaseFailure(
+            f"HTTP 历史落库 {len(stored)} 条 != 接受 {accepted} 条；"
+            "被风控拒绝的帧不得落库，也不得出现 accepted:true 但未落库的假成功"
+        )
+    return (
+        f"{send_count} sends: accepted={accepted}, 429={limited}, "
+        f"first retry_after_ms={first_retry_after_ms}, stored={len(stored)}"
     )
-    explicit_429 = [
-        (status, body)
-        for status, body in zip(statuses, bodies)
-        if status == 429 or body.get("code") == "send_rate_limited"
-    ]
-    if any(status >= 500 for status in statuses):
-        raise CaseFailure(f"rate probe triggered 5xx: {statuses}")
-    if explicit_429:
-        status, body = explicit_429[0]
-        if not (body.get("retry_after_ms") or body.get("retry_after")):
-            raise CaseFailure(f"429 without retry_after_ms: {body}")
-        return f"EXPLICIT 429 observed ({len(explicit_429)}x), code={body.get('code')} retry_after={body.get('retry_after_ms')}"
-    # 基线分支：Task3 未合，预期可能是 200 accepted:true 但静默未落库（假成功）。
-    if stored and len(stored) > 25:
-        raise CaseFailure(f"probe stored {len(stored)} rows for 25 sends")
-    detail = (
-        f"[BASELINE-CHARACTERIZATION] 25 sends -> 200x{statuses.count(200)}, "
-        f"stored={len(stored)}, accepted-but-not-stored={accepted_but_missing}; "
-        f"baseline may silently drop throttled frames. {PENDING_TASK3}"
-    )
-    return detail
 
 
 def case_logout_invalidates_token(suite: Suite, client: Client, ctx: dict) -> None:
     carol = register_user(client, "smoke_c", "smoke-device-c")
     logout = client.request("POST", "/api/logout", token=carol["token"])
-    if logout.status not in (200, 204):
-        raise CaseFailure(f"logout -> {logout.status}, wanted 200/204: {logout.text[:200]}")
+    if logout.status != 204:
+        raise CaseFailure(f"logout -> {logout.status}, wanted 204: {logout.text[:200]}")
+
+    # /api/conversations 走 history 面的 HistoryAuth，拒绝形状是纯文本
+    # (StatusCode::UNAUTHORIZED, "invalid or expired token")，不是 JSON 信封。
     listed = client.request("GET", "/api/conversations", token=carol["token"])
     if listed.status != 401:
         raise CaseFailure(f"token still valid after logout: /api/conversations -> {listed.status}")
+    if listed.body is not None:
+        raise CaseFailure(
+            f"/api/conversations 401 应为纯文本信封，却被解析成 JSON: {listed.body}"
+        )
+    if "text/plain" not in listed.headers.get("content-type", ""):
+        raise CaseFailure(f"/api/conversations 401 content-type 非 text/plain: {listed.headers}")
+    if listed.text.strip() != "invalid or expired token":
+        raise CaseFailure(f"/api/conversations 401 文本与服务端契约不符: {listed.text!r}")
+
+    # /api/me 走 platform 的 Authed 提取器，拒绝形状是 ApiError JSON：
+    # {"error": "invalid or expired token"}（Authed 用 ApiError::new，不带 code 键）。
     me = client.request("GET", "/api/me", token=carol["token"])
     if me.status != 401:
         raise CaseFailure(f"token still valid after logout: /api/me -> {me.status}")
-    code = (listed.body or {}).get("code") if isinstance(listed.body, dict) else None
-    return f"logout -> {logout.status}; conversations/me -> 401; body.code={code!r}. {PENDING_TASK1}"
+    me_body = me.body if isinstance(me.body, dict) else None
+    if me_body is None or me_body.get("error") != "invalid or expired token":
+        raise CaseFailure(f"/api/me 401 JSON 信封不符: status={me.status} body={me.text[:200]}")
+    if "application/json" not in me.headers.get("content-type", ""):
+        raise CaseFailure(f"/api/me 401 content-type 非 application/json: {me.headers}")
+
+    return (
+        "logout -> 204; conversations -> 401 text/plain 'invalid or expired token'; "
+        "me -> 401 JSON error='invalid or expired token'"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -479,15 +512,15 @@ def main() -> int:
     suite.case("07 conversations list shows direct conv", lambda: case_conversations_list(suite, client, ctx))
     suite.case("08 WS realtime push same msg", lambda: case_ws_realtime_push(suite, client, ctx, http_port))
     suite.case("09 WS reconnect parked + history consistent", lambda: case_ws_reconnect_history_consistent(suite, client, ctx, http_port))
-    suite.case("10 rate-limit behavior probe (baseline)", lambda: case_rate_limit_probe(suite, client, ctx))
-    suite.case("11 logout invalidates token", lambda: case_logout_invalidates_token(suite, client, ctx))
+    suite.case("10 rate-limit over-threshold returns 429 + retry_after_ms", lambda: case_rate_limit_enforced(suite, client, ctx))
+    suite.case("11 logout invalidates token (real 401 envelopes)", lambda: case_logout_invalidates_token(suite, client, ctx))
 
     evidence = suite.evidence(
         extra={
             "started_server": started,
-            "pending": {"task3_rate_limit_429": PENDING_TASK3, "task1_unauthenticated_code": PENDING_TASK1},
-            "note": "case 10 is a baseline characterization probe until Task3 #495 merges; "
-            "case 11 asserts 401 status now, code=UNAUTHENTICATED after Task1 #497.",
+            "note": "case 10 strictly asserts 429/send_rate_limited/retry_after_ms and no "
+            "silent drop; case 11 asserts the real 401 envelopes: text/plain for "
+            "/api/conversations and JSON {error} for /api/me.",
         }
     )
     evidence_path = args.evidence_dir / "smoke-0.6.0.json"

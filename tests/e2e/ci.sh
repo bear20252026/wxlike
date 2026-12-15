@@ -76,6 +76,14 @@ run_e2e() {
 echo "[e2e] starting native server on $BASE"
 start_server
 run_e2e all
+
+# 0.6.0 真实 HTTP/WS 冒烟（强化断言：风控超阈值必须 429 + 正 retry_after_ms；
+# 登出后 /api/conversations 纯文本 401、/api/me JSON 401）。附加到已运行的 server
+# （--base-url），不起新进程；证据写入 $EVIDENCE 供 CI 汇总与 artifact 上传。
+echo "[e2e] 0.6.0 real HTTP/WS smoke (strengthened 429/401 assertions)"
+"$PYTHON" "$ROOT/tests/e2e/smoke_0_6_0.py" \
+  --base-url "$BASE" --evidence-dir "$EVIDENCE"
+
 run_e2e restart-seed
 
 echo "[e2e] SIGTERM, restart on the same database"
