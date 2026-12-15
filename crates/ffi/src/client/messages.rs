@@ -190,7 +190,10 @@ impl WxlikeClient {
     /// （服务端不回查源消息）。`sent_at_ms` 传消息时间戳（毫秒），没有则传 0。
     /// 重复收藏同一 `(source_conv,source_msg_id)` 服务端幂等返回同一行。
     // UniFFI 导出面冻结：对外签名保持 8 个标量参数（对应 HTTP 请求字段），
-    // 参数袋只落在内部私有 `favorite_message_inner`，移动端绑定不受影响。
+    // 不能合并为结构体（否则改变 Kotlin/Swift 绑定）；参数袋落在内部私有
+    // `favorite_message_inner`。导出层含 `&self` 共 9 参、clippy 阈值为 8，
+    // 故这一处 `#[allow]` 作为 FFI 边界例外保留（见 PR 说明）。
+    #[allow(clippy::too_many_arguments)]
     pub fn favorite_message(
         &self,
         source_conv: String,
