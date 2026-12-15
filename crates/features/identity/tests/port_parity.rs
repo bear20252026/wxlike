@@ -315,7 +315,14 @@ fn refresh_rotate_parity() {
             rotated.generation,
             rotated.expires_at
         ),
-        ("sid1", "u1", "dev1", "user", 2, 99999)
+        (
+            "sid1",
+            "u1",
+            "dev1",
+            "user",
+            2,
+            2000 + wxlike_identity::REFRESH_TTL_MS
+        )
     );
     assert!(!rotated.refresh_token.is_empty());
 
@@ -331,12 +338,15 @@ fn refresh_rotate_parity() {
         int(99999),
         SqlValue::Null,
         SqlValue::Null,
+        SqlValue::Null,
     ];
     let fake = ScriptedExec::new(vec![
         Reply::Query(Some(chain)),
         Reply::Query(Some(vec![int(99999)])),
         Reply::Query(None),
         Reply::Exec(1),
+        // 后继代数取 MAX(generation)+1（宽限补发会与已发后继撞号，不能用 +1）。
+        Reply::Query(Some(vec![int(1)])),
         Reply::Exec(1),
     ]);
     let out = refresh::rotate_outcome_with(&fake, "raw", 2000).unwrap();
@@ -353,7 +363,14 @@ fn refresh_rotate_parity() {
             fr.generation,
             fr.expires_at
         ),
-        ("sid1", "u1", "dev1", "user", 2, 99999)
+        (
+            "sid1",
+            "u1",
+            "dev1",
+            "user",
+            2,
+            2000 + wxlike_identity::REFRESH_TTL_MS
+        )
     );
     assert!(!fr.refresh_token.is_empty());
     assert_eq!(fake.remaining(), 0);

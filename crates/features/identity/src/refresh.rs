@@ -225,6 +225,16 @@ pub fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<Chai
         .transpose()
 }
 
+/// 按摘要读行（并发输家重读同一行用）。
+fn find_by_hash_with<E: SqlExec + ?Sized>(exec: &E, token_hash: &str) -> Result<Option<ChainRow>> {
+    let sql = format!("{SELECT_ROW} WHERE token_hash = ?1");
+    exec.query(&sql, &[SqlParam::Text(token_hash.to_string())], &RAW_KINDS)?
+        .map(raw_values)
+        .transpose()?
+        .map(decode)
+        .transpose()
+}
+
 /// 轮换宽限窗口（毫秒）。
 ///
 /// 轮换结果的二值形态：被拒绝也已“在事务内完成撤销”，提交后再转错误。
@@ -366,17 +376,23 @@ fn finish_rotation<E: SqlExec + ?Sized>(
     row: &ChainRow,
     now: i64,
 ) -> Result<RotateOutcome> {
-    match mint_successor_with(exec, row, now)? {
-        Some(rotated) => Ok(RotateOutcome::Rotated(rotated)),
-        None => revoke_and_reject(
-            exec,
-            &row.sid,
-            RotateReject::Replay {
-                sid: row.sid.clone(),
-            },
-            now,
-        ),
+    if let Some(rotated) = mint_successor_with(exec, row, now)? {
+        return Ok(RotateOutcome::Rotated(rotated));
     }
+    // 输给并发：重读这一行，对手刚消费掉就走宽限补发；直接吊销会把赢家的新令牌一起废掉。
+    if let Some(fresh) = find_by_hash_with(exec, &row.token_hash)? {
+        if let Some(outcome) = replay_outcome(exec, &fresh, now)? {
+            return Ok(outcome);
+        }
+    }
+    revoke_and_reject(
+        exec,
+        &row.sid,
+        RotateReject::Replay {
+            sid: row.sid.clone(),
+        },
+        now,
+    )
 }
 
 /// `FeatureNoLogin`（`L`）：临时认证**不得**换出永久会话。
