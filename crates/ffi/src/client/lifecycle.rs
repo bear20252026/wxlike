@@ -87,6 +87,17 @@ impl WxlikeClient {
         self.token()
     }
 
+    /// 只读导出当前登录会话的 refresh_token（不联网）；未登录或服务端未签发时返回 `None`。
+    ///
+    /// 0.6.1 登录永久持久化：短信/密码登录成功后，壳侧经本访问器取 refresh_token，
+    /// 与 access token 一并经 AndroidKeyStore AES-GCM 加密落盘；access 过期（401/EXPIRED）
+    /// 时由壳侧 SessionRefreshCoordinator 用它调 `/api/auth/refresh` 静默续期。
+    /// 本方法不打印 token，也不改变核心凭据生命周期；轮换后的新 refresh 由服务端回包、
+    /// 壳侧整体覆盖落盘，Rust 侧 meta 仅保存登录首跳那份。
+    pub fn session_refresh_token(&self) -> Option<String> {
+        self.cache.meta("refresh_token").ok().flatten()
+    }
+
     /// 退出登录：清凭据，**也清本地消息与队列**。
     pub fn logout(&self) -> Result<(), WxlikeError> {
         self.set_online(false);

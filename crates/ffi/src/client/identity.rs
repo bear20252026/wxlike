@@ -189,6 +189,12 @@ impl WxlikeClient {
                 "identity.login.verify 成功但未返回 access_token；不伪造登录态",
             ));
         }
+        // 短信验证回包与 QR 兑换同口径携带 refresh_token（服务端 identity_mount 签发）。
+        // 捕获到本地 meta，供壳侧登录后加密落盘；缺失时按空串处理（壳侧如实诊断，不伪造续期）。
+        let refresh_token = data["refresh_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let user_id = data["user_id"]
             .as_str()
             .or_else(|| data["uid"].as_str())
@@ -199,6 +205,9 @@ impl WxlikeClient {
             self.set_my_id(&user_id)?;
         }
         self.cache.set_meta("token", token)?;
+        if !refresh_token.is_empty() {
+            self.cache.set_meta("refresh_token", &refresh_token)?;
+        }
         self.set_online(true);
         Ok(SessionInfo {
             user_id,

@@ -473,6 +473,14 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
      状态机拒绝报 `Restored`，落到 `Rejected("gateway 未就绪")`。JVM 单测见
      `app/src/test/java/com/wxlike/mobile/core/session/`。FFI 类型化层暂无全局 401
      拦截器，壳侧编排入口在捕获 `CoreFailure.Unauthorized` 时触发续期。
+     - **登录首跳 refresh 采集（0.6.1 follow-up）**：短信 `identity_login_verify` 与
+       密码 `login`/`register`（FFI `credentials()` 走 `/api/login`、`/api/register`，
+       服务端 `auth_reply` 本就签发 `refresh_token`）把回包 `refresh_token` 写入 Rust
+       cache meta，并经新增只读访问器 `WxlikeClient.session_refresh_token()` 类型化暴露；
+       QR 兑换直接用 `FfiQrExchangeResult.refreshToken`。壳侧 `AuthRepository` 三链路统一
+       返回 `AuthLoginResult`，`LoginPageScreen.persistAndEnter` 把 refresh 喂给
+       `AppContainer.persistSessionAfterLogin` 经 AndroidKeyStore 加密落盘；取不到时记可见
+       诊断但仍允许进入，绝不静默落一个空 refresh。
 3. **事件帧仍为 JSON 字符串（有意保留）**：`CoreHandle` 事件为 JSON（§4.2），
    Round2 评估过附加类型化 `CoreEvent` tagged enum，但为不破坏已接完的 iOS/Android
    壳（旧 `kind` 帧）本轮**不引入**；后续若加，以"新增类型、旧帧保留"方式追加。

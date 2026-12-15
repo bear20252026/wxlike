@@ -89,6 +89,12 @@ impl WxlikeClient {
             .map_err(|err| classify(&err))?;
         let user_id = reply["user_id"].as_str().unwrap_or_default();
         let token = reply["token"].as_str().unwrap_or_default();
+        // 密码登录 / 注册走平台 /api/login、/api/register，auth_reply 会签发 refresh_token
+        // （Option，签发失败时缺省）；这里与 QR/短信同范式捕获进本地 meta，避免壳侧拿不到钥匙。
+        let refresh_token = reply["refresh_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         if user_id.is_empty() || !usable_token(token) {
             return Err(WxlikeError::unexpected(format!(
                 "{path} 回来的凭据不完整或不可用（user_id / token 缺一个）"
@@ -97,6 +103,9 @@ impl WxlikeClient {
         self.set_token(Some(token.to_string()));
         self.set_my_id(user_id)?;
         self.cache.set_meta("token", token)?;
+        if !refresh_token.is_empty() {
+            self.cache.set_meta("refresh_token", &refresh_token)?;
+        }
         self.set_online(true);
         Ok(SessionInfo {
             user_id: user_id.to_string(),
