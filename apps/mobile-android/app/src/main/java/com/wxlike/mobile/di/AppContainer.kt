@@ -25,6 +25,7 @@ import com.wxlike.mobile.data.ServerConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,9 +65,10 @@ sealed interface SessionRestoreState {
  *  - [gateway]：CoreHandle，通用 dispatch + EventSink 事件层 + token 注入，**可选**
  *    （打开失败不阻断动作层，连接态回退到 WxlikeClient.liveInfo）。
  *
- * 会话持久化（0.6.0 Task 5）：[sessionStore] 用 AndroidKeyStore AES-GCM 加密 token 落盘，
- * 冷启动经 [sessionCoordinator] 解密并注入 gateway（CoreHandle.set_token）；退出登录清密文、
- * 内存副本与核心 token。两者独立存储（见 [ServerConfig]）。
+ * 会话持久化（0.6.0 Task 5；issue #514 P0-1 起双通道）：[sessionStore] 用 AndroidKeyStore
+ * AES-GCM 加密 token 落盘，冷启动经 [sessionCoordinator] 解密后由 [sessionTokenInjector] 同时
+ * 注入 WxlikeCore（业务请求主通道）与 gateway（辅助通道）；退出登录清密文、内存副本与两路 token。
+ * 两者独立存储（见 [ServerConfig]）。
  */
 class AppContainer(context: Context) : SessionRefreshTrigger {
 
@@ -107,10 +109,13 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     private var sessionRefreshCoordinator: SessionRefreshCoordinator? = null
 
     /**
-     * 稳定的核心 token 注入适配器：始终读当前 [gateway]（重试打开成功后自动生效）。
-     * gateway 为 null 时 [GatewayTokenInjector.isReady] = false，恢复编排据此拒绝报 Restored。
+     * 稳定的双通道 token 注入适配器（issue #514 P0-1）：始终读当前 [wxlike] 与 [gateway]。
+     * WxlikeCore（Rust WxlikeClient）是 CoreRepository 全部业务请求的真实通道，其为 null 时
+     * [DualChannelTokenInjector.isReady] = false，恢复编排据此拒绝报 Restored，杜绝
+     * 「界面显示已登录、业务请求却没带 token」的假恢复；gateway 为可选辅助通道，best-effort。
      */
-    private val gatewayInjector: SessionTokenInjector = GatewayTokenInjector { gateway }
+    private val sessionTokenInjector: SessionTokenInjector =
+        DualChannelTokenInjector(wxlikeProvider = { wxlike }, gatewayProvider = { gateway })
 
     init {
         openCore()
@@ -125,9 +130,9 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
                 wxlike = client
 
                 // Q-23：必须经 AndroidKeyStore 包裹的 cache-key 注入 open_with_secrets；
-                // provider 构造失败时 gateway 为 null（动作层仍可用）。
-                // 缺口 B：open 失败不能被 getOrNull() 静默吞掉后仍报 Restored——这里先做
-                // 有限次重试，最终仍为 null 时由 restoreSession 落到 Rejected("gateway 未就绪")。
+                // provider 构造失败时 gateway 为 null（动作层仍可用，仅辅助通道降级）。
+                // 假恢复防线（P0-1）：gateway 打开失败不影响 WxlikeCore 主通道；WxlikeCore 为 null
+                // 时 restoreSession 经注入器 isReady=false 落到 Rejected("WxlikeCore 未就绪")。
                 val gw = openGatewayWithRetry()
                 gateway = gw
 
@@ -175,26 +180,26 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     }
 
     /**
-     * 冷启动恢复：解密 Keystore 会话 → 写内存 → 注入 CoreHandle.set_token。
+     * 冷启动恢复：解密 Keystore 会话 → 写内存 → 双通道注入（WxlikeCore + CoreGateway）。
      * 任何恢复异常都收敛为 [SessionRestoreState.Rejected]（降级未登录），不阻断核心就绪。
      *
-     * 缺口 B 防线：[gateway] 为 null 时 [gatewayInjector] 未就绪，恢复协调器不会返回
-     * Restored，而是 Rejected("核心网关未就绪…")，UI 停在登录页并展示原因，绝不出现
-     * 「显示已登录但所有请求 401」。
+     * 假恢复防线（issue #514 P0-1）：[wxlike] 为 null 时 [sessionTokenInjector] 未就绪，
+     * 恢复协调器不会返回 Restored，而是 Rejected("业务核心 WxlikeCore 未就绪…")，UI 停在
+     * 登录页并展示原因，绝不出现「显示已登录但所有业务请求 401」。
      */
     private suspend fun restoreSession(gw: CoreGateway?) {
         // 先建刷新协调器，再把它注入恢复协调器：冷启动 access 过期时先单飞刷新再注入新 access。
         val refreshCoordinator = SessionRefreshCoordinator(
             store = sessionStore,
             holder = sessionHolder,
-            injector = gatewayInjector,
+            injector = sessionTokenInjector,
             gateway = HttpSessionRefreshGateway(config.baseUrl),
         )
         sessionRefreshCoordinator = refreshCoordinator
         val coordinator = SessionRestoreCoordinator(
             store = sessionStore,
             holder = sessionHolder,
-            injector = gatewayInjector,
+            injector = sessionTokenInjector,
             refresh = refreshCoordinator,
         )
         sessionCoordinator = coordinator
@@ -226,7 +231,16 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     override suspend fun refreshSessionAfterUnauthorized(): SessionRefreshOutcome {
         val coordinator = sessionRefreshCoordinator
             ?: return SessionRefreshOutcome.Failed("会话恢复器未就绪，无法静默续期")
-        return when (val outcome = coordinator.refreshAfterUnauthorized()) {
+        // issue #514 P1-1（核对结论：原实现未挂容器级 scope）：401 重试由
+        // CoreRepository.withSessionRetry 在调用方协程（页面 LaunchedEffect / rememberCoroutineScope）
+        // 里触发，coordinator 本身不启动独立 scope。页面退出会取消该作用域，若 /api/auth/refresh
+        // 已在服务端消费一次性 refresh_token 却被中断，轮换出的新票丢失、整条刷新链断掉。
+        // 这里把单次刷新放进容器级 appScope（SupervisorJob + IO，随进程存活）：调用方取消只中断
+        // 对 deferred.await() 的等待，不取消 appScope 里的刷新 Job；single-flight 仍由
+        // SessionRefreshCoordinator 的 Mutex + inFlight Deferred 保证。
+        val deferred = appScope.async { coordinator.refreshAfterUnauthorized() }
+        val outcome = deferred.await()
+        return when (outcome) {
             is SessionRefreshOutcome.Refreshed,
             is SessionRefreshOutcome.RefreshedUnpersisted,
             -> {
@@ -321,20 +335,34 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
 }
 
 /**
- * CoreHandle token 注入适配器：gateway 可选（null 时 inject/clear 为 no-op）。
- * [isReady] 反映 gateway 是否真正可用；为 false 时恢复编排必须拒绝报 Restored（缺口 B）。
+ * 双通道 token 注入适配器（issue #514 P0-1）。
+ *
+ * 旧实现只注入 Kotlin [CoreGateway]（`gatewayProvider()?.setToken`），但 CoreRepository 的
+ * 全部业务请求实际走 [WxlikeCore]（Rust `WxlikeClient`），导致 gateway 一路注入成功、
+ * 业务请求却不带 token 的断链。现在：
+ *  - 主通道 [WxlikeCore]：[isReady] 以它为准（未就绪时恢复编排不得报 Restored，杜绝假恢复）；
+ *    [injectToken] 同步写 Rust 内存槽，失败直接抛出让恢复收敛为 Rejected。
+ *  - 辅助通道 [CoreGateway]：可选事件/网关通道，best-effort 注入，失败不阻断主通道。
+ *  - [clearToken] 两路都清，且各自 best-effort（退出路径不能因一路异常而中断）。
  */
-private class GatewayTokenInjector(
+private class DualChannelTokenInjector(
+    private val wxlikeProvider: () -> WxlikeCore?,
     private val gatewayProvider: () -> CoreGateway?,
 ) : SessionTokenInjector {
-    override fun isReady(): Boolean = gatewayProvider() != null
+    override fun isReady(): Boolean = wxlikeProvider() != null
 
     override fun injectToken(token: String) {
-        gatewayProvider()?.setToken(token)
+        val core = wxlikeProvider()
+            ?: throw CoreFailure.Unexpected("WxlikeCore 未就绪，无法注入登录 token")
+        // 主通道：Rust WxlikeClient 内存槽，CoreRepository 业务请求实际带 Authorization。
+        core.setTokenSync(token)
+        // 辅助通道：Kotlin gateway，可选；注入失败不影响主通道恢复。
+        runCatching { gatewayProvider()?.setToken(token) }
     }
 
     override fun clearToken() {
-        gatewayProvider()?.clearToken()
+        runCatching { wxlikeProvider()?.clearTokenSync() }
+        runCatching { gatewayProvider()?.clearToken() }
     }
 }
 

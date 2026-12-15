@@ -29,8 +29,26 @@ impl WxlikeClient {
             .clone()
     }
 
-    pub(super) fn set_token(&self, token: Option<String>) {
+    /// 仅更新进程内 access token 槽（**不写盘**）。导出面的 `set_token`/`clear_token`
+    /// 与登录/登出流程都走这里；issue #514 P0-1/P0-2：token 只留内存。
+    pub(super) fn set_token_memory(&self, token: Option<String>) {
         *self.token.lock().unwrap_or_else(PoisonError::into_inner) = token;
+    }
+
+    /// 仅更新进程内 refresh_token 槽（**不写盘**，P0-2）。
+    pub(super) fn set_refresh_token_memory(&self, token: Option<String>) {
+        *self
+            .refresh_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = token;
+    }
+
+    /// 仅更新进程内 access 过期时间槽（**不写盘**，P0-2）。
+    pub(super) fn set_expires_at_memory(&self, expires_at_ms: Option<i64>) {
+        *self
+            .expires_at_ms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = expires_at_ms;
     }
 
     pub(super) fn token(&self) -> Option<String> {
@@ -90,7 +108,8 @@ impl WxlikeClient {
         let user_id = reply["user_id"].as_str().unwrap_or_default();
         let token = reply["token"].as_str().unwrap_or_default();
         // 密码登录 / 注册走平台 /api/login、/api/register，auth_reply 会签发 refresh_token
-        // （Option，签发失败时缺省）；这里与 QR/短信同范式捕获进本地 meta，避免壳侧拿不到钥匙。
+        // （Option，签发失败时缺省）；这里与 QR/短信同范式捕获进进程内存字段（P0-2 不落盘），
+        // 壳侧经 session_refresh_token() 取走并加密落 AndroidKeyStore。
         let refresh_token = reply["refresh_token"]
             .as_str()
             .unwrap_or_default()
@@ -100,17 +119,22 @@ impl WxlikeClient {
                 "{path} 回来的凭据不完整或不可用（user_id / token 缺一个）"
             )));
         }
-        self.set_token(Some(token.to_string()));
+        self.set_token_memory(Some(token.to_string()));
         self.set_my_id(user_id)?;
-        self.cache.set_meta("token", token)?;
-        if !refresh_token.is_empty() {
-            self.cache.set_meta("refresh_token", &refresh_token)?;
-        }
-        // 密码/注册 auth_reply 当前不回 expires_at；best-effort 捕获，缺失时壳侧按未知过期处理。
+        // issue #514 P0-2：token / refresh_token / expires_at 只留内存字段，
+        // 绝不写进未加密 SQLite；壳侧登录成功后经 session_* 访问器取走并加密落盘。
+        self.set_refresh_token_memory(if refresh_token.is_empty() {
+            None
+        } else {
+            Some(refresh_token)
+        });
+        // 密码/注册 auth_reply 当前不回 expires_at；best-effort 捕获进内存，缺失时壳侧按未知过期处理。
         let expires_at = reply["expires_at"].as_i64().unwrap_or(0);
-        if expires_at > 0 {
-            self.cache.set_meta("expires_at", &expires_at.to_string())?;
-        }
+        self.set_expires_at_memory(if expires_at > 0 {
+            Some(expires_at)
+        } else {
+            None
+        });
         self.set_online(true);
         Ok(SessionInfo {
             user_id: user_id.to_string(),

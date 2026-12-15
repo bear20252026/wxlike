@@ -70,13 +70,15 @@ object CoreCapabilities {
      *     调 POST /api/auth/refresh（单飞，并发 401 只刷一次），新 access 回灌内存与
      *     CoreGateway.setToken，新 refresh 整体覆盖加密密文；刷新失败才清密文降级未登录，
      *     **绝不把 401 直接当登出**。refresh_token 不写日志。
-     *  2. gateway 就绪防线：CoreGateway.open 失败被吞成 null 时注入是空操作，
+     *  2. 双通道就绪防线（issue #514 P0-1）：生产注入器以 WxlikeCore（业务请求真实通道）
+     *     就绪为准，CoreGateway 为可选辅助通道；WxlikeCore 为 null 时注入是空操作，
      *     SessionRestoreCoordinator 经 SessionTokenInjector.isReady() 判定后**不得报 Restored**，
-     *     落到 Rejected("核心网关未就绪…") 并由 UI 如实展示；AppContainer 启动时先有限重试打开。
-     *  3. 登录首跳 refresh 采集（0.6.1 follow-up）：短信 identity_login_verify 与密码
-     *     login/register（credentials）把服务端回包 refresh_token 写入 Rust cache meta，
-     *     经 WxlikeClient.session_refresh_token() 只读访问器暴露；QR 用 FfiQrExchangeResult.refreshToken；
-     *     壳侧三链路统一经 AuthLoginResult → AppContainer.persistSessionAfterLogin 加密落盘。
+     *     落到 Rejected("WxlikeCore 未就绪…") 并由 UI 如实展示；AppContainer 启动时先有限重试打开 gateway。
+     *  3. 登录首跳 refresh 采集（0.6.1 follow-up；issue #514 P0-2 起仅内存不落盘）：短信
+     *     identity_login_verify 与密码 login/register（credentials）把服务端回包 refresh_token
+     *     存进 WxlikeClient 进程内存字段，经 WxlikeClient.session_refresh_token() 只读访问器暴露；
+     *     QR 用 FfiQrExchangeResult.refreshToken；壳侧三链路统一经 AuthLoginResult →
+     *     AppContainer.persistSessionAfterLogin 加密落 AndroidKeyStore（Rust SQLite 不存凭证）。
      */
     const val MISSING_TOKEN_INJECTION =
         "RESOLVED 0.6.0 Task 5：CoreHandle.set_token/clear_token 已导出；注入点 CoreGateway.setToken ← SessionRestoreCoordinator（AndroidKeyStore AES-GCM 加密会话恢复）；0.6.1 增 SessionRefreshCoordinator 单飞静默续期（/api/auth/refresh 轮换覆盖落盘）与 gateway=null 拒绝 Restored 防线；0.6.1 follow-up 接通短信/密码登录 refresh 捕获与 session_refresh_token 访问器、三链路登录落盘"

@@ -312,15 +312,24 @@ fun WxV2Root() {
     val nav = remember { WxNav(WxPage.LOGIN) }
     val scope = rememberCoroutineScope()
 
-    // 恢复终态到达后按登录态复位栈；只在状态变化时执行一次。
+    // 导航决策抽到纯函数 decideSessionNavigation（JVM 可单测，issue #514 P0-3）；
+    // 这里只负责执行动作。记住上一次状态，区分「冷启动首次 Restored」与「运行期静默续期
+    // Restored(v1)→Restored(v2)」：后者用户可能正在聊天详情页，绝不能踢回会话列表；
+    // Rejected/LoggedOut 必须回登录页（旧实现这两条是 Unit，续期失败永远不回登录页）。
+    var previousSessionState by remember {
+        mutableStateOf<SessionRestoreState>(SessionRestoreState.Restoring)
+    }
     LaunchedEffect(sessionState) {
-        when (sessionState) {
-            is SessionRestoreState.Restored -> nav.reset(WxPage.CHATS)
-            SessionRestoreState.LoggedOut,
-            is SessionRestoreState.Rejected,
-            is SessionRestoreState.Unavailable,
-            SessionRestoreState.Restoring -> Unit
+        val action = decideSessionNavigation(
+            previous = previousSessionState,
+            current = sessionState,
+            currentPage = nav.current.page,
+        )
+        when (action) {
+            is SessionNavAction.ResetTo -> nav.reset(action.page)
+            SessionNavAction.Stay -> Unit
         }
+        previousSessionState = sessionState
     }
 
     if (coreState is CoreState.Loading || sessionState is SessionRestoreState.Restoring) {

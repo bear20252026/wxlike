@@ -190,7 +190,8 @@ impl WxlikeClient {
             ));
         }
         // 短信验证回包与 QR 兑换同口径携带 refresh_token（服务端 identity_mount 签发）。
-        // 捕获到本地 meta，供壳侧登录后加密落盘；缺失时按空串处理（壳侧如实诊断，不伪造续期）。
+        // 只捕获进进程内存字段（P0-2 不落 SQLite），壳侧登录后经 session_refresh_token
+        // 取走并加密落 AndroidKeyStore；缺失时按空串处理（壳侧如实诊断，不伪造续期）。
         let refresh_token = data["refresh_token"]
             .as_str()
             .unwrap_or_default()
@@ -200,19 +201,24 @@ impl WxlikeClient {
             .or_else(|| data["uid"].as_str())
             .unwrap_or_default()
             .to_string();
-        self.set_token(Some(token.to_string()));
+        self.set_token_memory(Some(token.to_string()));
         if !user_id.is_empty() {
             self.set_my_id(&user_id)?;
         }
-        self.cache.set_meta("token", token)?;
-        if !refresh_token.is_empty() {
-            self.cache.set_meta("refresh_token", &refresh_token)?;
-        }
-        // 短信 verify 回包带 expires_at（毫秒）；捕获进 meta 供壳侧冷启动过期判定（与 QR 同范式）。
+        // issue #514 P0-2：token / refresh_token / expires_at 只留进程内存字段，
+        // 绝不写未加密 SQLite meta；壳侧经 session_* 访问器取走并加密落 AndroidKeyStore。
+        self.set_refresh_token_memory(if refresh_token.is_empty() {
+            None
+        } else {
+            Some(refresh_token)
+        });
+        // 短信 verify 回包带 expires_at（毫秒）；捕获进内存供壳侧过期判定（与 QR 同范式）。
         let expires_at = data["expires_at"].as_i64().unwrap_or(0);
-        if expires_at > 0 {
-            self.cache.set_meta("expires_at", &expires_at.to_string())?;
-        }
+        self.set_expires_at_memory(if expires_at > 0 {
+            Some(expires_at)
+        } else {
+            None
+        });
         self.set_online(true);
         Ok(SessionInfo {
             user_id,
@@ -499,15 +505,23 @@ impl WxlikeClient {
             server: self.base.clone(),
             signed_in: true,
         };
-        // 与 identity_login_verify 完全同一条本地凭据存储：内存 token + cache meta。
-        self.set_token(Some(access_token.clone()));
+        // 与 identity_login_verify 完全同一条凭据处理：只留进程内存，不写 SQLite meta（P0-2）。
+        self.set_token_memory(Some(access_token.clone()));
         if !user_id.is_empty() {
             self.set_my_id(&user_id)?;
         }
-        self.cache.set_meta("token", &access_token)?;
-        if !refresh_token.is_empty() {
-            self.cache.set_meta("refresh_token", &refresh_token)?;
-        }
+        // 注意：下面 FfiQrExchangeResult 还要原样返回 refresh_token，这里必须 clone 进内存槽。
+        self.set_refresh_token_memory(if refresh_token.is_empty() {
+            None
+        } else {
+            Some(refresh_token.clone())
+        });
+        let expires_at = reply["expires_at"].as_i64().unwrap_or(0);
+        self.set_expires_at_memory(if expires_at > 0 {
+            Some(expires_at)
+        } else {
+            None
+        });
         self.set_online(true);
 
         Ok(FfiQrExchangeResult {

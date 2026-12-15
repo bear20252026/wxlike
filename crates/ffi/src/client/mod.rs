@@ -76,6 +76,12 @@ pub fn direct_conv_id(a: String, b: String) -> String {
 pub struct WxlikeClient {
     pub(super) base: String,
     pub(super) token: Mutex<Option<String>>,
+    /// 登录首跳 refresh_token 的**纯内存**副本（issue #514 P0-2：绝不写 SQLite）。
+    /// 壳侧登录成功后经 `session_refresh_token` 取走，加密落 AndroidKeyStore；
+    /// 运行期轮换由壳侧 SessionRefreshCoordinator 持有，不回写本字段。
+    pub(super) refresh_token: Mutex<Option<String>>,
+    /// 登录首跳 access 过期时间（毫秒时间戳，纯内存；P0-2 不落盘）。
+    pub(super) expires_at_ms: Mutex<Option<i64>>,
     pub(super) my_id: Mutex<String>,
     /// `connect()` 成功后为 true；网络错误时由 Rust 置回 false。
     pub(super) online: AtomicBool,
