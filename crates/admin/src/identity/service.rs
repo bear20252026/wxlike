@@ -47,6 +47,17 @@ pub struct DangerRequest {
     pub confirm: Option<String>,
 }
 
+/// 危险动作执行后留痕（`record_danger`）所需的全部字段。
+struct RecordDangerInput<'a> {
+    req: &'a DangerRequest,
+    op: &'a str,
+    object_kind: &'a str,
+    target: &'a str,
+    reason: &'a str,
+    confirmed_current: &'a serde_json::Value,
+    outcome: &'a Result<Effect>,
+}
+
 impl IdentityService {
     pub fn new(store: Store, audit: AuditLog, port: Arc<dyn PlatformPort>, stepup: StepUp) -> Self {
         Self {
@@ -337,15 +348,15 @@ impl IdentityService {
 
         // 执行并留痕。失败也留痕（含上游 5xx / 传输失败）；留痕段整段进池。
         let outcome = run(cmd).await;
-        self.record_danger(
-            &req,
+        self.record_danger(&RecordDangerInput {
+            req: &req,
             op,
             object_kind,
-            target,
-            reason,
-            confirmed_current,
-            outcome,
-        )
+            target: &target,
+            reason: &reason,
+            confirmed_current: &confirmed_current,
+            outcome: &outcome,
+        })
         .await
     }
 
@@ -369,20 +380,24 @@ impl IdentityService {
         offload(move || svc.danger_prepare(&req, &op, &kind, &target, &current)).await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn record_danger(
-        &self,
-        req: &DangerRequest,
-        op: &str,
-        object_kind: &str,
-        target: String,
-        reason: String,
-        confirmed_current: serde_json::Value,
-        outcome: Result<Effect>,
-    ) -> Result<Dangerous> {
+    async fn record_danger(&self, input: &RecordDangerInput<'_>) -> Result<Dangerous> {
+        let RecordDangerInput {
+            req,
+            op,
+            object_kind,
+            target,
+            reason,
+            confirmed_current,
+            outcome,
+        } = *input;
         let svc = self.clone();
         let req = req.clone();
         let (op, kind) = (op.to_string(), object_kind.to_string());
+        // offload 闭包要求 'static：把借用字段物化成拥有值，闭包体保持原样。
+        let target = target.to_string();
+        let reason = reason.to_string();
+        let confirmed_current = confirmed_current.clone();
+        let outcome = outcome.clone();
         offload(move || {
             svc.record_effect(
                 &req,

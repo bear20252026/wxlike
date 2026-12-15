@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{cny, harness, webhook_body};
+use common::{cny, harness, webhook_body, WebhookBodyInput};
 use wxlike_commerce::cards::CardInput;
 use wxlike_commerce::payments::{IntentDirection, IntentStatus};
 use wxlike_commerce::{Clock, CommerceError, ProviderError};
@@ -69,14 +69,14 @@ fn signed_webhook_settles_and_replays_have_no_side_effects() {
     let h = harness();
     let intent = order_intent(&h, "hook-1");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = webhook_body(
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = webhook_body(&WebhookBodyInput {
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let signature = h.commerce.webhook_signature(&body);
     let outcome = h
         .commerce
@@ -93,14 +93,14 @@ fn signed_webhook_settles_and_replays_have_no_side_effects() {
         .expect("balance");
     assert_eq!(seller.total(), cny(9_900));
 
-    let failed_body = webhook_body(
-        "evt-2",
-        &intent.id,
-        "payment.failed",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let failed_body = webhook_body(&WebhookBodyInput {
+        event_id: "evt-2",
+        intent_id: &intent.id,
+        kind: "payment.failed",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let signature = h.commerce.webhook_signature(&failed_body);
     let outcome = h
         .commerce
@@ -116,14 +116,14 @@ fn forged_or_stale_webhooks_are_rejected() {
     let h = harness();
     let intent = order_intent(&h, "hook-2");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = webhook_body(
-        "evt-forged",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = webhook_body(&WebhookBodyInput {
+        event_id: "evt-forged",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     assert!(matches!(
         h.commerce.handle_webhook(&body, "00"),
         Err(CommerceError::InvalidSignature)
@@ -137,14 +137,14 @@ fn forged_or_stale_webhooks_are_rejected() {
         Err(CommerceError::InvalidSignature)
     ));
 
-    let stale = webhook_body(
-        "evt-stale",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms() - 60 * 60 * 1000,
-    );
+    let stale = webhook_body(&WebhookBodyInput {
+        event_id: "evt-stale",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms() - 60 * 60 * 1000,
+    });
     let signature = h.commerce.webhook_signature(&stale);
     assert!(matches!(
         h.commerce.handle_webhook(&stale, &signature),
@@ -168,14 +168,14 @@ fn lost_payment_response_recovers_via_webhook_without_double_posting() {
         .expect("intent");
     assert_eq!(pending.status, IntentStatus::Pending);
 
-    let body = webhook_body(
-        "evt-recovered",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = webhook_body(&WebhookBodyInput {
+        event_id: "evt-recovered",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let signature = h.commerce.webhook_signature(&body);
     assert!(
         h.commerce

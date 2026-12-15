@@ -220,15 +220,17 @@ impl Commerce {
         insert_entitlement(
             &tx,
             self,
-            &id,
-            business_key,
-            issuer,
-            owner,
-            kind,
-            rule_version,
-            valid_to,
-            &payload_json,
-            now,
+            &InsertEntitlementInput {
+                id: &id,
+                business_key,
+                issuer,
+                owner,
+                kind,
+                rule_version,
+                valid_to,
+                payload_json: &payload_json,
+                now,
+            },
         )?;
         let entitlement = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
         tx.commit()?;
@@ -507,20 +509,34 @@ fn mark_redeemed(
 }
 
 /// 落权益实例并发发行事件（rule_issuer/rule_kind 与发行方同源）。
-#[allow(clippy::too_many_arguments)]
-fn insert_entitlement(
-    conn: &Connection,
-    commerce: &Commerce,
-    id: &str,
-    business_key: &str,
-    issuer: &str,
-    owner: Option<&str>,
+struct InsertEntitlementInput<'a> {
+    id: &'a str,
+    business_key: &'a str,
+    issuer: &'a str,
+    owner: Option<&'a str>,
     kind: EntitlementKind,
     rule_version: i64,
     valid_to: i64,
-    payload_json: &str,
+    payload_json: &'a str,
     now: i64,
+}
+
+fn insert_entitlement(
+    conn: &Connection,
+    commerce: &Commerce,
+    input: &InsertEntitlementInput<'_>,
 ) -> Result<()> {
+    let InsertEntitlementInput {
+        id,
+        business_key,
+        issuer,
+        owner,
+        kind,
+        rule_version,
+        valid_to,
+        payload_json,
+        now,
+    } = *input;
     conn.execute(
         "INSERT INTO commerce_entitlements
             (id, business_key, issuer_id, owner_id, kind, rule_issuer, rule_kind,

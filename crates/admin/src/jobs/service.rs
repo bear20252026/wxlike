@@ -14,6 +14,18 @@ use crate::store::Store;
 use super::model::{row_to_job, JOB_COLS, JOB_KINDS};
 use super::*;
 
+/// 批量任务逐条审计 + 回执写库所需的全部字段。
+struct AuditBatchItemInput<'a> {
+    actor: &'a str,
+    role: Role,
+    trace: &'a str,
+    reason: &'a str,
+    target: &'a str,
+    id: &'a str,
+    ok: bool,
+    receipt: &'a Receipt,
+}
+
 impl JobService {
     pub fn new(store: Store, audit: AuditLog, port: Arc<dyn PlatformPort>) -> Self {
         Self { store, audit, port }
@@ -223,8 +235,17 @@ impl JobService {
             receipt.record(target, &outcome);
             // **逐条**审计：批量不等于一条"批量"记录。每个目标都要能单独追责。
             let ok = outcome.is_ok();
-            self.audit_batch_item(actor, role, trace, reason, target, id, ok, receipt)
-                .await?;
+            self.audit_batch_item(&AuditBatchItemInput {
+                actor,
+                role,
+                trace,
+                reason,
+                target,
+                id,
+                ok,
+                receipt,
+            })
+            .await?;
         }
 
         Ok(())
@@ -244,18 +265,17 @@ impl JobService {
     }
 
     /// 留痕 + 回执写库整段进池；outcome 先折成布尔再进闭包。
-    #[allow(clippy::too_many_arguments)]
-    async fn audit_batch_item(
-        &self,
-        actor: &str,
-        role: Role,
-        trace: &str,
-        reason: &str,
-        target: &str,
-        id: &str,
-        ok: bool,
-        receipt: &Receipt,
-    ) -> Result<()> {
+    async fn audit_batch_item(&self, input: &AuditBatchItemInput<'_>) -> Result<()> {
+        let AuditBatchItemInput {
+            actor,
+            role,
+            trace,
+            reason,
+            target,
+            id,
+            ok,
+            receipt,
+        } = *input;
         let svc = self.clone();
         let (actor, trace, reason, id_owned, target) = (
             actor.to_string(),

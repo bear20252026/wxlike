@@ -1,6 +1,17 @@
 //! 发布审核服务的职责子模块（由 `publishing/service.rs` 按职责拆分；行为与公开 API 不变）。
 use super::*;
 
+/// 撤回发布的同步后段（UPDATE + 审计）所需字段。
+struct RevokeFinishInput<'a> {
+    actor: &'a str,
+    role: Role,
+    trace: &'a str,
+    release_id: &'a str,
+    reason: &'a str,
+    state: &'a ReleaseState,
+    reference: &'a str,
+}
+
 impl PublishingService {
     // -- 小程序 -------------------------------------------------------------
 
@@ -350,15 +361,15 @@ impl PublishingService {
         };
         let svc = self.clone();
         offload(move || {
-            svc.revoke_finish(
-                &actor,
+            svc.revoke_finish(&RevokeFinishInput {
+                actor: &actor,
                 role,
-                &trace,
-                &release_id,
-                &reason,
-                &state,
-                &reference,
-            )
+                trace: &trace,
+                release_id: &release_id,
+                reason: &reason,
+                state: &state,
+                reference: &reference,
+            })
         })
         .await
     }
@@ -387,17 +398,16 @@ impl PublishingService {
     }
 
     /// [`Self::revoke`] 的同步后段：UPDATE + 审计整段一个临界区。
-    #[allow(clippy::too_many_arguments)]
-    fn revoke_finish(
-        &self,
-        actor: &str,
-        role: Role,
-        trace: &str,
-        release_id: &str,
-        reason: &str,
-        state: &ReleaseState,
-        reference: &str,
-    ) -> Result<Release> {
+    fn revoke_finish(&self, input: &RevokeFinishInput<'_>) -> Result<Release> {
+        let RevokeFinishInput {
+            actor,
+            role,
+            trace,
+            release_id,
+            reason,
+            state,
+            reference,
+        } = *input;
         let now = now_ms();
         let updated_rows = self.store.lock().execute(
             "UPDATE g14_mini_release SET state = ?2, updated_at = ?3 \

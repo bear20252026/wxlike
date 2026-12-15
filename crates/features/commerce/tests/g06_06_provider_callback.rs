@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::{callback_body, cny, FileHarness};
+use common::{callback_body, cny, CallbackBodyInput, FileHarness};
 use rusqlite::params;
 use wxlike_commerce::payments::{IntentDirection, IntentStatus};
 use wxlike_commerce::{Clock, CommerceConfig, CommerceError, Money, ProviderMode};
@@ -65,15 +65,15 @@ fn callback_with_operation_id_settles_once() {
     let h = FileHarness::new("once");
     let intent = order_intent(&h, "cb-once");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     let outcome = h
         .commerce
@@ -114,15 +114,15 @@ fn identical_callback_replay_is_single_effect() {
     let h = FileHarness::new("replay");
     let intent = order_intent(&h, "cb-replay");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     let first = h
         .commerce
@@ -167,30 +167,30 @@ fn replay_under_same_operation_id_with_changed_parameters_is_rejected() {
     let h = FileHarness::new("conflict");
     let intent = order_intent(&h, "cb-conflict");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     h.commerce
         .handle_provider_callback(&body, &sig)
         .expect("first");
 
     // 同一操作号换事件号 / 换类别都属于异参：直接拒绝，绝不覆盖首次结果。
-    let changed_event = callback_body(
-        "op-1",
-        "evt-2",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let changed_event = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-2",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig2 = signed(&h, &changed_event);
     let error = h
         .commerce
@@ -201,15 +201,15 @@ fn replay_under_same_operation_id_with_changed_parameters_is_rejected() {
         "{error}"
     );
 
-    let changed_kind = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.failed",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let changed_kind = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.failed",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig3 = signed(&h, &changed_kind);
     assert!(matches!(
         h.commerce.handle_provider_callback(&changed_kind, &sig3),
@@ -239,30 +239,30 @@ fn same_event_under_a_new_operation_id_is_refused_by_event_dedup() {
     let h = FileHarness::new("cross-op");
     let intent = order_intent(&h, "cb-cross");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     h.commerce
         .handle_provider_callback(&body, &sig)
         .expect("first");
 
     // 供应商换个操作号再投同一个事件：事件表去重优先，拒绝且不写台账。
-    let renamed = callback_body(
-        "op-2",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let renamed = callback_body(&CallbackBodyInput {
+        operation_id: "op-2",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig2 = signed(&h, &renamed);
     assert!(matches!(
         h.commerce.handle_provider_callback(&renamed, &sig2),
@@ -279,15 +279,15 @@ fn forged_or_tampered_callback_leaves_no_trace() {
     let h = FileHarness::new("forged");
     let intent = order_intent(&h, "cb-forged");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
 
     assert!(matches!(
         h.commerce.handle_provider_callback(&body, "00"),
@@ -340,15 +340,15 @@ fn aged_new_callback_is_refused_but_an_aged_replay_still_returns_the_result() {
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
 
     // 迟到的新投递：超出时间窗 → 拒，且不产生任何效果。
-    let stale = callback_body(
-        "op-old",
-        "evt-old",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms() - 60 * 60 * 1000,
-    );
+    let stale = callback_body(&CallbackBodyInput {
+        operation_id: "op-old",
+        event_id: "evt-old",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms() - 60 * 60 * 1000,
+    });
     let stale_sig = signed(&h, &stale);
     assert!(matches!(
         h.commerce.handle_provider_callback(&stale, &stale_sig),
@@ -357,15 +357,15 @@ fn aged_new_callback_is_refused_but_an_aged_replay_still_returns_the_result() {
     assert_eq!(h.count_all("SELECT COUNT(*) FROM ledger_journals"), 0);
 
     // 正常投递。
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     h.commerce
         .handle_provider_callback(&body, &sig)
@@ -389,15 +389,15 @@ fn crash_between_delivery_and_retry_does_not_double_post() {
     let mut h = FileHarness::new("crash");
     let intent = order_intent(&h, "cb-crash");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     h.commerce
         .handle_provider_callback(&body, &sig)
@@ -437,15 +437,15 @@ fn concurrent_identical_callbacks_have_exactly_one_effect() {
     let h = FileHarness::new("conc-same");
     let intent = order_intent(&h, "cb-conc-same");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-1",
-        "evt-1",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-1",
+        event_id: "evt-1",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
 
     let outcomes = std::thread::scope(|scope| {
@@ -488,15 +488,15 @@ fn concurrent_operation_ids_for_one_event_stay_single_effect() {
         let mut handles = Vec::new();
         for index in 0..8 {
             let commerce = &h.commerce;
-            let body = callback_body(
-                &format!("op-{index}"),
-                "evt-1",
-                &intent.id,
-                "payment.succeeded",
-                &provider_ref,
-                9_900,
-                h.clock.now_ms(),
-            );
+            let body = callback_body(&CallbackBodyInput {
+                operation_id: &format!("op-{index}"),
+                event_id: "evt-1",
+                intent_id: &intent.id,
+                kind: "payment.succeeded",
+                provider_ref: &provider_ref,
+                amount_minor: 9_900,
+                timestamp_ms: h.clock.now_ms(),
+            });
             let sig = signed(&h, &body);
             handles
                 .push(scope.spawn(move || commerce.handle_provider_callback(&body, &sig).is_ok()));
@@ -535,15 +535,15 @@ fn callback_after_local_success_is_recorded_but_not_applied() {
     assert_eq!(journal_rows(&h, &intent.id), 1);
 
     // 迟到的成功回执：状态不前进、不二次入账，但操作台账要有据可查。
-    let body = callback_body(
-        "op-late",
-        "evt-late",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-late",
+        event_id: "evt-late",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     let outcome = h
         .commerce
@@ -567,15 +567,15 @@ fn callback_amount_mismatching_the_intent_is_refused() {
 
     // 收款人或金额被换掉的回调必须失效（验收：二维码换收款人或金额会失效）。
     for amount in [1_i64, 9_899, 9_901] {
-        let body = callback_body(
-            &format!("op-{amount}"),
-            &format!("evt-{amount}"),
-            &intent.id,
-            "payment.succeeded",
-            &provider_ref,
-            amount,
-            h.clock.now_ms(),
-        );
+        let body = callback_body(&CallbackBodyInput {
+            operation_id: &format!("op-{amount}"),
+            event_id: &format!("evt-{amount}"),
+            intent_id: &intent.id,
+            kind: "payment.succeeded",
+            provider_ref: &provider_ref,
+            amount_minor: amount,
+            timestamp_ms: h.clock.now_ms(),
+        });
         let sig = signed(&h, &body);
         assert!(
             matches!(
@@ -601,15 +601,15 @@ fn http_callback_endpoint_shape_is_stable() {
     let h = FileHarness::new("http");
     let intent = order_intent(&h, "cb-http");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-http",
-        "evt-http",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-http",
+        event_id: "evt-http",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
 
     let first: Value = http::provider_callback(&h.commerce, &body, &sig).expect("endpoint");
@@ -653,15 +653,15 @@ fn sandbox_channel_is_labelled_and_not_live_provider_evidence() {
 
     let intent = order_intent(&h, "cb-mode");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
-    let body = callback_body(
-        "op-mode",
-        "evt-mode",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-mode",
+        event_id: "evt-mode",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = signed(&h, &body);
     h.commerce
         .handle_provider_callback(&body, &sig)

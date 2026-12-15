@@ -95,13 +95,15 @@ impl Commerce {
         insert_order(
             &tx,
             self,
-            &id,
-            &scoped_key,
-            actor,
-            payee,
-            quote_ref,
-            amount,
-            now,
+            &InsertOrderInput {
+                id: &id,
+                scoped_key: &scoped_key,
+                actor,
+                payee,
+                quote_ref,
+                amount,
+                now,
+            },
         )?;
         let order = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
         tx.commit()?;
@@ -303,18 +305,30 @@ fn load_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Order)>> 
 }
 
 /// 落订单并发 created 事件；订单本身不动钱。
-#[allow(clippy::too_many_arguments)]
+struct InsertOrderInput<'a> {
+    id: &'a str,
+    scoped_key: &'a str,
+    actor: &'a str,
+    payee: &'a str,
+    quote_ref: &'a str,
+    amount: Money,
+    now: i64,
+}
+
 fn insert_order(
     conn: &Connection,
     commerce: &Commerce,
-    id: &str,
-    scoped_key: &str,
-    actor: &str,
-    payee: &str,
-    quote_ref: &str,
-    amount: Money,
-    now: i64,
+    input: &InsertOrderInput<'_>,
 ) -> Result<()> {
+    let InsertOrderInput {
+        id,
+        scoped_key,
+        actor,
+        payee,
+        quote_ref,
+        amount,
+        now,
+    } = *input;
     conn.execute(
         "INSERT INTO commerce_orders
             (id, business_key, actor_id, payee_id, quote_ref, amount_minor, currency,

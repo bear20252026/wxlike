@@ -88,6 +88,7 @@ mod journal;
 mod merchant;
 mod reconcile;
 mod refund;
+pub(crate) use refund::{RequestRefundInput, ReserveRefundInput};
 
 impl CommerceService {
     pub fn audit(&self) -> &AuditLog {

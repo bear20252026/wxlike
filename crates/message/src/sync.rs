@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use rusqlite::{params, OptionalExtension as _};
 
 use super::{
-    apply_projection_row_tx, BodyKind, MailError, MailMessage, MessageStore, OwnerType, Result,
-    ResumePlan, ResumePolicy,
+    apply_projection_row_tx, BodyKind, MailError, MailMessage, MessageStore, OwnerType,
+    ProjectionRowInput, Result, ResumePlan, ResumePolicy,
 };
 use wxlike_core::tx::ConnectionTx as _;
 
@@ -324,15 +324,17 @@ impl MessageStore {
             if let Some((seq, _msg_id, sender, type_id, payload, kind, withdrawn)) = latest {
                 apply_projection_row_tx(
                     tx,
-                    owner_type.as_str(),
-                    conv_id,
-                    seq as u64,
-                    &sender,
-                    &type_id,
-                    &payload,
-                    BodyKind::parse(&kind).unwrap_or(BodyKind::Plain),
-                    withdrawn != 0,
-                    now,
+                    &ProjectionRowInput {
+                        ot: owner_type.as_str(),
+                        oid: conv_id,
+                        seq: seq as u64,
+                        sender: &sender,
+                        type_id: &type_id,
+                        payload: &payload,
+                        body_kind: BodyKind::parse(&kind).unwrap_or(BodyKind::Plain),
+                        withdrawn: withdrawn != 0,
+                        now,
+                    },
                 )?;
             }
             Ok(())

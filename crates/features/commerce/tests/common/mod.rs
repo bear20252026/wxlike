@@ -61,31 +61,51 @@ pub fn credit(commerce: &Commerce, user: &str, minor: i64, key: &str) {
         .expect("sandbox credit");
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn webhook_body(
-    event_id: &str,
-    intent_id: &str,
-    kind: &str,
-    provider_ref: &str,
-    amount_minor: i64,
-    timestamp_ms: i64,
-) -> String {
+/// 支付 webhook 信封（`POST /api/payment/webhook` 的契约体）所需字段。
+pub struct WebhookBodyInput<'a> {
+    pub event_id: &'a str,
+    pub intent_id: &'a str,
+    pub kind: &'a str,
+    pub provider_ref: &'a str,
+    pub amount_minor: i64,
+    pub timestamp_ms: i64,
+}
+
+pub fn webhook_body(input: &WebhookBodyInput<'_>) -> String {
+    let WebhookBodyInput {
+        event_id,
+        intent_id,
+        kind,
+        provider_ref,
+        amount_minor,
+        timestamp_ms,
+    } = *input;
     format!(
         "{{\"event_id\":\"{event_id}\",\"intent_id\":\"{intent_id}\",\"kind\":\"{kind}\",\"provider_ref\":\"{provider_ref}\",\"amount_minor\":{amount_minor},\"currency\":\"CNY\",\"timestamp_ms\":{timestamp_ms}}}"
     )
 }
 
-/// 带 `operation_id` 的回调信封（`POST /api/payment/callback` 的契约体）。
-#[allow(clippy::too_many_arguments)]
-pub fn callback_body(
-    operation_id: &str,
-    event_id: &str,
-    intent_id: &str,
-    kind: &str,
-    provider_ref: &str,
-    amount_minor: i64,
-    timestamp_ms: i64,
-) -> String {
+/// 带 `operation_id` 的回调信封（`POST /api/payment/callback` 的契约体）所需字段。
+pub struct CallbackBodyInput<'a> {
+    pub operation_id: &'a str,
+    pub event_id: &'a str,
+    pub intent_id: &'a str,
+    pub kind: &'a str,
+    pub provider_ref: &'a str,
+    pub amount_minor: i64,
+    pub timestamp_ms: i64,
+}
+
+pub fn callback_body(input: &CallbackBodyInput<'_>) -> String {
+    let CallbackBodyInput {
+        operation_id,
+        event_id,
+        intent_id,
+        kind,
+        provider_ref,
+        amount_minor,
+        timestamp_ms,
+    } = *input;
     format!(
         "{{\"operation_id\":\"{operation_id}\",\"event_id\":\"{event_id}\",\"intent_id\":\"{intent_id}\",\"kind\":\"{kind}\",\"provider_ref\":\"{provider_ref}\",\"amount_minor\":{amount_minor},\"currency\":\"CNY\",\"timestamp_ms\":{timestamp_ms}}}"
     )

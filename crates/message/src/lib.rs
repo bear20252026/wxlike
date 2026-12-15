@@ -49,7 +49,9 @@ pub use secret_chat::{
     SecretResult, SecretSessionStatus, SessionKeyHandle,
 };
 pub use session_manage::{BatchOpResult, BatchReport, LocalDeleteState, DELETE_RECOVER_WINDOW_MS};
-pub use submit::{SubmitOutcome, SubmitRecipient, SubmitRequest, RECALL_WINDOW_MS};
+pub use submit::{
+    ForwardMessageInput, SubmitOutcome, SubmitRecipient, SubmitRequest, RECALL_WINDOW_MS,
+};
 pub use sync::{NoteOutcome, SyncSchedule, SyncScheduler, SyncStep, SyncTrigger};
 
 // ---- 以下为从原 lib.rs 内联实现拆出的模块（规格 target/refactor-split-spec.md）----
@@ -64,5 +66,6 @@ pub use model::{
 pub(crate) use store::tx::{
     apply_projection_row_tx, bump_change, insert_mailbox_tx, next_seq_tx,
     refresh_projection_after_recall_tx, row_to_mail, touch_projection_tx, MailInsert,
+    ProjectionRowInput,
 };
-pub use store::MessageStore;
+pub use store::{AppendWithMetaInput, MessageStore};

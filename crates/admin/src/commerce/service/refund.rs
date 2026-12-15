@@ -1,23 +1,61 @@
 //! 商户资金服务的职责子模块（由 `commerce/service.rs` 按职责拆分；行为与公开 API 不变）。
 use super::*;
 
+/// 建退款申请所需的全部字段。
+pub(crate) struct RequestRefundInput<'a> {
+    pub(crate) actor: &'a str,
+    pub(crate) role: Role,
+    pub(crate) trace: &'a str,
+    pub(crate) scope: &'a MerchantScope,
+    pub(crate) order_id: &'a str,
+    pub(crate) amount_cents: i64,
+    pub(crate) reason: &'a str,
+    pub(crate) idem: &'a str,
+}
+
+/// 退款审批后段（异步包装与同步落库共用）所需的全部字段。
+struct ApproveRefundInput<'a> {
+    actor: &'a str,
+    role: Role,
+    trace: &'a str,
+    refund_id: &'a str,
+    note: &'a str,
+    refund: &'a Refund,
+    first: &'a Option<String>,
+    second: &'a Option<String>,
+    needs_two: bool,
+    expected_state: &'a str,
+    state: &'a str,
+    reference: &'a str,
+}
+
+/// 退款审批预占（CAS 绑定旧 state / 旧审批人）所需的全部字段。
+pub(crate) struct ReserveRefundInput<'a> {
+    pub(crate) refund_id: &'a str,
+    pub(crate) expected_state: &'a str,
+    pub(crate) expected_first: Option<&'a str>,
+    pub(crate) expected_second: Option<&'a str>,
+    pub(crate) first: Option<&'a str>,
+    pub(crate) second: Option<&'a str>,
+    pub(crate) next_state: &'a str,
+}
+
 impl CommerceService {
     // -- 退款 ---------------------------------------------------------------
 
     /// 建退款申请。`idem` 幂等：重放返回同一张单。
     // 参数面镜像 g14.rs 的 POST body；随 #271 质量返工一并收敛为请求结构体。
-    #[allow(clippy::too_many_arguments)]
-    pub fn request_refund(
-        &self,
-        actor: &str,
-        role: Role,
-        trace: &str,
-        scope: &MerchantScope,
-        order_id: &str,
-        amount_cents: i64,
-        reason: &str,
-        idem: &str,
-    ) -> Result<Refund> {
+    pub fn request_refund(&self, input: &RequestRefundInput<'_>) -> Result<Refund> {
+        let RequestRefundInput {
+            actor,
+            role,
+            trace,
+            scope,
+            order_id,
+            amount_cents,
+            reason,
+            idem,
+        } = *input;
         auth::require(role, Resource::Order, Action::Write)?;
         let order = self.order(scope, order_id)?.ok_or(AdminError::NotFound)?;
         validate_refund_request(order.amount_cents, amount_cents, reason, idem)?;
@@ -103,20 +141,20 @@ impl CommerceService {
 
         let (state, reference) = self.apply_refund_decision(apply, actor, &refund).await?;
 
-        self.finish_approved_refund(
+        self.finish_approved_refund(&ApproveRefundInput {
             actor,
             role,
             trace,
             refund_id,
             note,
-            refund,
-            first,
-            second,
+            refund: &refund,
+            first: &first,
+            second: &second,
             needs_two,
-            reserve_state,
+            expected_state: reserve_state,
             state,
-            reference,
-        )
+            reference: &reference,
+        })
         .await
     }
 
@@ -180,35 +218,34 @@ impl CommerceService {
         let (ef, es) = (refund.approved_by.clone(), refund.second_approver.clone());
         let (nf, ns) = (first.clone(), second.clone());
         offload(move || {
-            svc.reserve_refund(
-                &rid,
-                &from_state,
-                ef.as_deref(),
-                es.as_deref(),
-                nf.as_deref(),
-                ns.as_deref(),
-                reserve_state,
-            )
+            svc.reserve_refund(&ReserveRefundInput {
+                refund_id: &rid,
+                expected_state: &from_state,
+                expected_first: ef.as_deref(),
+                expected_second: es.as_deref(),
+                first: nf.as_deref(),
+                second: ns.as_deref(),
+                next_state: reserve_state,
+            })
         })
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn finish_approved_refund(
-        &self,
-        actor: &str,
-        role: Role,
-        trace: &str,
-        refund_id: &str,
-        note: &str,
-        refund: Refund,
-        first: Option<String>,
-        second: Option<String>,
-        needs_two: bool,
-        reserve_state: &'static str,
-        state: &'static str,
-        reference: String,
-    ) -> Result<Refund> {
+    async fn finish_approved_refund(&self, input: &ApproveRefundInput<'_>) -> Result<Refund> {
+        let ApproveRefundInput {
+            actor,
+            role,
+            trace,
+            refund_id,
+            note,
+            refund,
+            first,
+            second,
+            needs_two,
+            expected_state: reserve_state,
+            state,
+            reference,
+        } = *input;
         let svc = self.clone();
         let (actor, trace, refund_id, note) = (
             actor.to_string(),
@@ -216,21 +253,28 @@ impl CommerceService {
             refund_id.to_string(),
             note.to_string(),
         );
+        // offload 闭包要求 'static：把借用字段物化成拥有值，闭包体保持原调用语义。
+        let refund = refund.clone();
+        let first = first.clone();
+        let second = second.clone();
+        let reserve_state = reserve_state.to_string();
+        let state = state.to_string();
+        let reference = reference.to_string();
         offload(move || {
-            svc.approve_refund_finish(
-                &actor,
+            svc.approve_refund_finish(&ApproveRefundInput {
+                actor: &actor,
                 role,
-                &trace,
-                &refund_id,
-                &note,
-                &refund,
-                first,
-                second,
+                trace: &trace,
+                refund_id: &refund_id,
+                note: &note,
+                refund: &refund,
+                first: &first,
+                second: &second,
                 needs_two,
-                reserve_state,
-                state,
-                &reference,
-            )
+                expected_state: &reserve_state,
+                state: &state,
+                reference: &reference,
+            })
         })
         .await
     }
@@ -267,17 +311,19 @@ impl CommerceService {
 
     /// H-10：审批预占。CAS 绑定旧 state / 旧审批人，只有一个并发审批能进入
     /// 域侧出账；失败方不碰钱。
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::commerce) fn reserve_refund(
         &self,
-        refund_id: &str,
-        expected_state: &str,
-        expected_first: Option<&str>,
-        expected_second: Option<&str>,
-        first: Option<&str>,
-        second: Option<&str>,
-        next_state: &str,
+        input: &ReserveRefundInput<'_>,
     ) -> Result<bool> {
+        let ReserveRefundInput {
+            refund_id,
+            expected_state,
+            expected_first,
+            expected_second,
+            first,
+            second,
+            next_state,
+        } = *input;
         let now = now_ms();
         let updated = self.store.lock().execute(
             "UPDATE g14_refund SET state = ?7, approved_by = ?5, second_approver = ?6, \
@@ -311,22 +357,21 @@ impl CommerceService {
     }
 
     /// [`Self::approve_refund`] 的同步后段：UPDATE + 审计整段一个临界区。
-    #[allow(clippy::too_many_arguments)]
-    fn approve_refund_finish(
-        &self,
-        actor: &str,
-        role: Role,
-        trace: &str,
-        refund_id: &str,
-        note: &str,
-        refund: &Refund,
-        first: Option<String>,
-        second: Option<String>,
-        needs_two: bool,
-        expected_state: &str,
-        state: &str,
-        reference: &str,
-    ) -> Result<Refund> {
+    fn approve_refund_finish(&self, input: &ApproveRefundInput<'_>) -> Result<Refund> {
+        let ApproveRefundInput {
+            actor,
+            role,
+            trace,
+            refund_id,
+            note,
+            refund,
+            first,
+            second,
+            needs_two,
+            expected_state,
+            state,
+            reference,
+        } = *input;
         let now = now_ms();
         let updated_rows = self.store.lock().execute(
             "UPDATE g14_refund SET state = ?2, approved_by = ?3, second_approver = ?4, \
