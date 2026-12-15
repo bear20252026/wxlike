@@ -36,4 +36,13 @@ interface SessionTokenInjector {
 
     /** 退出登录 / 拒绝恢复时清除核心内存 token（CoreHandle.clear_token）。 */
     fun clearToken()
+
+    /**
+     * 注入通道是否真正就绪（生产实现 = CoreGateway 非 null）。
+     *
+     * 关键防线（0.6.1 缺口 B）：gateway 打开失败被吞成 null 时，[injectToken] 会变成
+     * 空操作；此时恢复编排**不得**报 Restored，否则 UI 直接进会话列表却所有请求 401。
+     * 默认 true 保证既有测试替身与不依赖 gateway 的实现无需改动。
+     */
+    fun isReady(): Boolean = true
 }

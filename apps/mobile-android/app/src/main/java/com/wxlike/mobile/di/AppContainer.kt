@@ -7,7 +7,10 @@ import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
 import com.wxlike.mobile.core.session.AndroidKeyStoreSessionCipher
 import com.wxlike.mobile.core.session.EncryptedSessionStore
+import com.wxlike.mobile.core.session.HttpSessionRefreshGateway
 import com.wxlike.mobile.core.session.SessionCredential
+import com.wxlike.mobile.core.session.SessionRefreshCoordinator
+import com.wxlike.mobile.core.session.SessionRefreshOutcome
 import com.wxlike.mobile.core.session.SessionRestoreCoordinator
 import com.wxlike.mobile.core.session.SessionRestoreOutcome
 import com.wxlike.mobile.core.session.SessionSaveResult
@@ -21,6 +24,7 @@ import com.wxlike.mobile.data.ServerConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -91,6 +95,15 @@ class AppContainer(context: Context) {
     @Volatile
     private var sessionCoordinator: SessionRestoreCoordinator? = null
 
+    @Volatile
+    private var sessionRefreshCoordinator: SessionRefreshCoordinator? = null
+
+    /**
+     * 稳定的核心 token 注入适配器：始终读当前 [gateway]（重试打开成功后自动生效）。
+     * gateway 为 null 时 [GatewayTokenInjector.isReady] = false，恢复编排据此拒绝报 Restored。
+     */
+    private val gatewayInjector: SessionTokenInjector = GatewayTokenInjector { gateway }
+
     init {
         openCore()
     }
@@ -105,13 +118,9 @@ class AppContainer(context: Context) {
 
                 // Q-23：必须经 AndroidKeyStore 包裹的 cache-key 注入 open_with_secrets；
                 // provider 构造失败时 gateway 为 null（动作层仍可用）。
-                val gw = runCatching {
-                    CoreGateway.open(
-                        config.baseUrl,
-                        config.dataDir,
-                        AndroidKeyStoreCacheKeyProvider(appContext),
-                    )
-                }.getOrNull()
+                // 缺口 B：open 失败不能被 getOrNull() 静默吞掉后仍报 Restored——这里先做
+                // 有限次重试，最终仍为 null 时由 restoreSession 落到 Rejected("gateway 未就绪")。
+                val gw = openGatewayWithRetry()
                 gateway = gw
 
                 repository = CoreRepository(client, gw, config, appContext)
@@ -131,13 +140,46 @@ class AppContainer(context: Context) {
     }
 
     /**
+     * 打开 CoreGateway（Q-23 注入路径），失败做有限次重试，避免一次瞬时失败就让注入通道
+     * 永久为 null。重试耗尽返回 null；调用方必须在恢复编排里据此拒绝报 Restored。
+     */
+    private suspend fun openGatewayWithRetry(): CoreGateway? {
+        var lastError: Throwable? = null
+        repeat(GATEWAY_OPEN_ATTEMPTS) { attempt ->
+            val opened = runCatching {
+                CoreGateway.open(
+                    config.baseUrl,
+                    config.dataDir,
+                    AndroidKeyStoreCacheKeyProvider(appContext),
+                )
+            }.onFailure { lastError = it }.getOrNull()
+            if (opened != null) return opened
+            if (attempt < GATEWAY_OPEN_ATTEMPTS - 1) delay(GATEWAY_RETRY_DELAY_MS)
+        }
+        android.util.Log.w(
+            "WxlikeAppContainer",
+            "CoreGateway.open 重试 $GATEWAY_OPEN_ATTEMPTS 次仍失败，会话注入将降级：${lastError?.javaClass?.simpleName}",
+        )
+        return null
+    }
+
+    /**
      * 冷启动恢复：解密 Keystore 会话 → 写内存 → 注入 CoreHandle.set_token。
      * 任何恢复异常都收敛为 [SessionRestoreState.Rejected]（降级未登录），不阻断核心就绪。
+     *
+     * 缺口 B 防线：[gateway] 为 null 时 [gatewayInjector] 未就绪，恢复协调器不会返回
+     * Restored，而是 Rejected("核心网关未就绪…")，UI 停在登录页并展示原因，绝不出现
+     * 「显示已登录但所有请求 401」。
      */
     private fun restoreSession(gw: CoreGateway?) {
-        val injector = GatewayTokenInjector(gw)
-        val coordinator = SessionRestoreCoordinator(sessionStore, sessionHolder, injector)
+        val coordinator = SessionRestoreCoordinator(sessionStore, sessionHolder, gatewayInjector)
         sessionCoordinator = coordinator
+        sessionRefreshCoordinator = SessionRefreshCoordinator(
+            store = sessionStore,
+            holder = sessionHolder,
+            injector = gatewayInjector,
+            gateway = HttpSessionRefreshGateway(config.baseUrl),
+        )
         val outcome = runCatching { coordinator.restore() }
             .getOrElse { t -> SessionRestoreOutcome.Rejected(t.message ?: t.javaClass.simpleName) }
         _sessionRestoreState.value = when (outcome) {
@@ -148,10 +190,35 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * 登录成功后调用：从核心取 token + 身份字段，加密落盘并注入。
+     * 401/EXPIRED 后由数据层/UI 调用：用本地 refresh_token 静默续期（单飞，并发只刷一次）。
+     * 成功：更新恢复状态为 Restored（新 access 已回灌内存/核心/加密存储）；
+     * 失败：协调器已清密文/内存/核心 token，这里把状态落到 Rejected 让 UI 如实展示原因。
+     */
+    suspend fun refreshSessionAfterUnauthorized(): SessionRefreshOutcome {
+        val coordinator = sessionRefreshCoordinator
+            ?: return SessionRefreshOutcome.Failed("会话恢复器未就绪，无法静默续期")
+        return when (val outcome = coordinator.refreshAfterUnauthorized()) {
+            is SessionRefreshOutcome.Refreshed -> {
+                _sessionRestoreState.value = SessionRestoreState.Restored(outcome.credential)
+                outcome
+            }
+
+            is SessionRefreshOutcome.Failed -> {
+                _sessionRestoreState.value = SessionRestoreState.Rejected(outcome.reason)
+                outcome
+            }
+        }
+    }
+
+    /**
+     * 登录成功后调用：从核心取 access token + 身份字段，加密落盘并注入。
+     *
+     * @param refreshToken 登录回执里的 refresh_token（若 FFI/登录链路已暴露）；为空时
+     *   凭证仍可恢复 access，但 access 过期后无法静默续期，会在首次 401 时如实降级重登。
+     *   刷新轮换后的新 refresh 由 [SessionRefreshCoordinator] 整体覆盖落盘，不走本方法。
      * 加密失败返回 [SessionSaveResult.Failed]，调用方必须如实提示（不得假称已持久化）。
      */
-    suspend fun persistSessionAfterLogin(): SessionSaveResult {
+    suspend fun persistSessionAfterLogin(refreshToken: String? = null): SessionSaveResult {
         val client = wxlike ?: return SessionSaveResult.Failed("核心未就绪，无法保存会话")
         val coordinator = sessionCoordinator
             ?: return SessionSaveResult.Failed("会话恢复器未就绪，无法保存会话")
@@ -164,6 +231,7 @@ class AppContainer(context: Context) {
             serverUrl = config.baseUrl,
             displayName = "",
             savedAtMs = System.currentTimeMillis(),
+            refreshToken = refreshToken.orEmpty(),
         )
         return coordinator.saveAfterLogin(credential)
     }
@@ -186,6 +254,7 @@ class AppContainer(context: Context) {
         gateway = null
         repository = null
         sessionCoordinator = null
+        sessionRefreshCoordinator = null
         appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
 
@@ -199,18 +268,29 @@ class AppContainer(context: Context) {
             "AndroidKeyStore 会话加密存储不可用：${t.message ?: t.javaClass.simpleName}",
         )
     }
+
+    companion object {
+        /** CoreGateway.open 重试次数（含首次）与间隔；仅在启动冷路径使用。 */
+        private const val GATEWAY_OPEN_ATTEMPTS = 3
+        private const val GATEWAY_RETRY_DELAY_MS = 300L
+    }
 }
 
-/** CoreHandle token 注入适配器：gateway 可选（null 时为 no-op，动作层自管凭据）。 */
+/**
+ * CoreHandle token 注入适配器：gateway 可选（null 时 inject/clear 为 no-op）。
+ * [isReady] 反映 gateway 是否真正可用；为 false 时恢复编排必须拒绝报 Restored（缺口 B）。
+ */
 private class GatewayTokenInjector(
-    private val gateway: CoreGateway?,
+    private val gatewayProvider: () -> CoreGateway?,
 ) : SessionTokenInjector {
+    override fun isReady(): Boolean = gatewayProvider() != null
+
     override fun injectToken(token: String) {
-        gateway?.setToken(token)
+        gatewayProvider()?.setToken(token)
     }
 
     override fun clearToken() {
-        gateway?.clearToken()
+        gatewayProvider()?.clearToken()
     }
 }
 

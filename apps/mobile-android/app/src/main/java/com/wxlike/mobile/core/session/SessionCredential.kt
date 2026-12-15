@@ -4,7 +4,11 @@ package com.wxlike.mobile.core.session
  * 登录会话凭证（壳侧加密落盘的最小身份字段集）。
  *
  * 只承载**恢复登录态所必需**的字段：
- *  - [token]：服务端 bearer token，经 AndroidKeyStore AES-GCM 加密后落盘，绝不写明文；
+ *  - [token]：服务端 bearer access token，经 AndroidKeyStore AES-GCM 加密后落盘，绝不写明文；
+ *  - [refreshToken]：服务端不透明 refresh token（一次性轮换、重放吊销整链），同样加密落盘；
+ *    access 过期（401/EXPIRED）时由 [SessionRefreshCoordinator] 用它调 `/api/auth/refresh`
+ *    静默续期，轮换后的新 refresh 必须覆盖旧值；旧版本（codec v1）落盘的凭证没有该字段，
+ *    反序列化时按空串兼容，首次 401 无法静默续期时如实降级重新登录；
  *  - [userId]：服务端 16 位 user_id（登录回执 user_id），用于首屏身份展示与直聊 id；
  *  - [serverUrl]：登录时的服务端根地址，恢复时校验与当前配置一致，避免把 A 服务器的
  *    token 注入 B 服务器；
@@ -19,16 +23,36 @@ data class SessionCredential(
     val serverUrl: String,
     val displayName: String = "",
     val savedAtMs: Long = 0L,
+    val refreshToken: String = "",
 ) {
-    /** 恢复前的最小完整性校验：token/userId 非空白，serverUrl 非空白。 */
+    /** 恢复前的最小完整性校验：access token/userId 非空白，serverUrl 非空白。 */
     fun isValid(): Boolean =
         token.isNotBlank() && userId.isNotBlank() && serverUrl.isNotBlank()
 
-    /** 日志/诊断用脱敏副本：只保留 token 首尾各 2 字符，绝不打印完整令牌。 */
+    /** 是否持有可用于静默续期的 refresh token（v1 旧凭证可能为空）。 */
+    fun hasRefreshToken(): Boolean = refreshToken.isNotBlank()
+
+    /**
+     * 刷新成功后构造新凭证：access/refresh 整体替换为服务端轮换值，其余身份字段保留，
+     * 落盘时间戳更新为本次轮换时间。旧 refresh 不得残留（调用方整体覆盖写密文）。
+     */
+    fun withRefreshedTokens(
+        newAccessToken: String,
+        newRefreshToken: String,
+        nowMs: Long,
+    ): SessionCredential = copy(
+        token = newAccessToken,
+        refreshToken = newRefreshToken,
+        savedAtMs = nowMs,
+    )
+
+    /** 日志/诊断用脱敏副本：只保留 token/refresh 首尾各 2 字符，绝不打印完整令牌。 */
     fun redactedForLog(): String =
-        "SessionCredential(userId=$userId, server=$serverUrl, token=${maskToken(token)})"
+        "SessionCredential(userId=$userId, server=$serverUrl, " +
+            "token=${maskToken(token)}, refresh=${maskToken(refreshToken)})"
 
     private fun maskToken(value: String): String {
+        if (value.isBlank()) return "<none>"
         if (value.length <= 4) return "****"
         return value.take(2) + "****" + value.takeLast(2)
     }
