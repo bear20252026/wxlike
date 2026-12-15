@@ -557,6 +557,9 @@ class CoreRepository(
 
     suspend fun session(): SessionInfo = wxlike.session()
 
+    /** 登录首跳 refresh_token（Rust meta）；短信/密码登录成功后读取，供壳侧加密落盘。 */
+    suspend fun sessionRefreshToken(): String? = wxlike.sessionRefreshToken()
+
     suspend fun login(name: String, password: String): SessionInfo = wxlike.login(name, password)
 
     suspend fun register(name: String, password: String): SessionInfo = wxlike.register(name, password)

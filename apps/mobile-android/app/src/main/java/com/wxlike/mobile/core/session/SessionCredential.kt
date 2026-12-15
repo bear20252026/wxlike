@@ -56,4 +56,28 @@ data class SessionCredential(
         if (value.length <= 4) return "****"
         return value.take(2) + "****" + value.takeLast(2)
     }
+
+    companion object {
+        /**
+         * 登录成功落盘凭证的统一映射工厂：access/refresh/身份字段在此收口，
+         * AppContainer 生产路径与纯 JVM 单测共用同一套字段映射，避免测试自证与生产不一致。
+         * [refreshToken] 为登录回执里的刷新令牌（QR 回执字段或短信/密码经访问器取得）；
+         * 为空时凭证仍可恢复 access，但首次 401 无法静默续期，由协调器如实降级重登。
+         */
+        fun fromLogin(
+            accessToken: String,
+            refreshToken: String,
+            userId: String,
+            serverUrl: String,
+            displayName: String = "",
+            savedAtMs: Long,
+        ): SessionCredential = SessionCredential(
+            token = accessToken,
+            userId = userId,
+            serverUrl = serverUrl,
+            displayName = displayName,
+            savedAtMs = savedAtMs,
+            refreshToken = refreshToken,
+        )
+    }
 }

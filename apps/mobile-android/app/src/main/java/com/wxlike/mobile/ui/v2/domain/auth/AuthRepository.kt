@@ -22,11 +22,11 @@ interface AuthRepository {
     /** 重发短信验证码（复用既有 challengeId）。 */
     suspend fun resendSmsChallenge(challengeId: String, phone: String): AuthSmsChallenge
 
-    /** 校验短信验证码；成功返回会话（UI 不消费回执字段，故返回 Unit）。 */
-    suspend fun verifySms(challengeId: String, code: String)
+    /** 校验短信验证码；成功返回 [AuthLoginResult]（携带 refresh_token 供加密落盘）。 */
+    suspend fun verifySms(challengeId: String, code: String): AuthLoginResult
 
-    /** 账号密码登录；成功返回会话（UI 不消费回执字段，故返回 Unit）。 */
-    suspend fun login(account: String, password: String)
+    /** 账号密码登录；成功返回 [AuthLoginResult]（携带 refresh_token 供加密落盘）。 */
+    suspend fun login(account: String, password: String): AuthLoginResult
 
     /** 创建扫码登录票。 */
     suspend fun createQrTicket(): AuthQrTicket
@@ -34,6 +34,6 @@ interface AuthRepository {
     /** 轮询扫码状态（每 2s 一次由 UI 协程驱动）。 */
     suspend fun pollQr(qrId: String, verifier: String): AuthQrPoll
 
-    /** APPROVED 后一次性兑换会话；失败由 UI 透出真实错误。 */
-    suspend fun exchangeQr(qrId: String, verifier: String)
+    /** APPROVED 后一次性兑换会话；成功返回 [AuthLoginResult]（QR 回执自带 refresh_token）。 */
+    suspend fun exchangeQr(qrId: String, verifier: String): AuthLoginResult
 }

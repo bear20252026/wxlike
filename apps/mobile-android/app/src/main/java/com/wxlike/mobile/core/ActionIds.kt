@@ -73,9 +73,13 @@ object CoreCapabilities {
      *  2. gateway 就绪防线：CoreGateway.open 失败被吞成 null 时注入是空操作，
      *     SessionRestoreCoordinator 经 SessionTokenInjector.isReady() 判定后**不得报 Restored**，
      *     落到 Rejected("核心网关未就绪…") 并由 UI 如实展示；AppContainer 启动时先有限重试打开。
+     *  3. 登录首跳 refresh 采集（0.6.1 follow-up）：短信 identity_login_verify 与密码
+     *     login/register（credentials）把服务端回包 refresh_token 写入 Rust cache meta，
+     *     经 WxlikeClient.session_refresh_token() 只读访问器暴露；QR 用 FfiQrExchangeResult.refreshToken；
+     *     壳侧三链路统一经 AuthLoginResult → AppContainer.persistSessionAfterLogin 加密落盘。
      */
     const val MISSING_TOKEN_INJECTION =
-        "RESOLVED 0.6.0 Task 5：CoreHandle.set_token/clear_token 已导出；注入点 CoreGateway.setToken ← SessionRestoreCoordinator（AndroidKeyStore AES-GCM 加密会话恢复）；0.6.1 增 SessionRefreshCoordinator 单飞静默续期（/api/auth/refresh 轮换覆盖落盘）与 gateway=null 拒绝 Restored 防线"
+        "RESOLVED 0.6.0 Task 5：CoreHandle.set_token/clear_token 已导出；注入点 CoreGateway.setToken ← SessionRestoreCoordinator（AndroidKeyStore AES-GCM 加密会话恢复）；0.6.1 增 SessionRefreshCoordinator 单飞静默续期（/api/auth/refresh 轮换覆盖落盘）与 gateway=null 拒绝 Restored 防线；0.6.1 follow-up 接通短信/密码登录 refresh 捕获与 session_refresh_token 访问器、三链路登录落盘"
 
     /** 持久 outbox 查询/重试/删除：CoreHandle 仅有 pending():UInt（FFI 工作队列长度）。 */
     const val MISSING_OUTBOX_QUERY =

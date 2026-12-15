@@ -78,6 +78,12 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
      */
     suspend fun sessionToken(): String? = run { client.sessionToken() }
 
+    /**
+     * 只读读取登录回执写入 Rust 本地 meta 的 refresh_token（0.6.1 登录永久持久化）。
+     * 短信/密码登录成功后由 AppContainer 取它与 access 一并加密落盘；服务端未签发时返回 null。
+     */
+    suspend fun sessionRefreshToken(): String? = run { client.sessionRefreshToken() }
+
     suspend fun login(name: String, password: String): SessionInfo =
         run { client.login(name, password) }
 

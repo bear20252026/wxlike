@@ -45,6 +45,7 @@ import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxButtons
 import com.wxlike.mobile.ui.v2.components.WxIcons
 import com.wxlike.mobile.ui.v2.components.WxScreen
+import com.wxlike.mobile.ui.v2.domain.auth.AuthLoginResult
 import com.wxlike.mobile.ui.v2.data.auth.AuthRepositoryAdapter
 import com.wxlike.mobile.ui.v2.pages.contacts.ContactsStateHolder
 import kotlinx.coroutines.delay
@@ -82,11 +83,21 @@ fun LoginPage(nav: WxNav) {
      * 三条登录链路成功后的统一收口：把 token 经 AndroidKeyStore 加密落盘，再进会话列表。
      * 加密失败不假装已持久化：如实 toast 原因（本次运行核心会话仍有效），但不阻断进入。
      */
-    fun persistAndEnter() {
+    fun persistAndEnter(result: AuthLoginResult) {
         scope.launch {
             val container = (context.applicationContext as? WxlikeApp)?.container
+            val refreshToken = result.refreshToken
+            // 拿不到 refresh 不得假装可静默续期：记一条可见诊断（仍允许进入会话列表），
+            // 避免"登录成功但落盘 refresh 恒为空、30 天后直接掉登录"却无人察觉。
+            if (refreshToken.isBlank()) {
+                android.util.Log.w(
+                    "WxlikeLogin",
+                    "登录成功但未取得 refresh_token（userId=${result.userId}）；access 过期后需重新登录",
+                )
+                toast("登录成功，但本次未取得刷新令牌，长期在线可能需要重新登录")
+            }
             val outcome: SessionSaveResult? = if (container != null) {
-                runCatching { container.persistSessionAfterLogin() }.getOrNull()
+                runCatching { container.persistSessionAfterLogin(refreshToken) }.getOrNull()
             } else {
                 null
             }
@@ -129,7 +140,7 @@ fun LoginPage(nav: WxNav) {
                     "APPROVED" -> {
                         holder.mutate { copy(qrBusy = true) }
                         runCatching { r.exchangeQr(ticket.qrId, verifier) }
-                            .onSuccess { persistAndEnter() }
+                            .onSuccess { result -> persistAndEnter(result) }
                             .onFailure {
                                 holder.mutate { copy(qrError = it.message ?: it.toString(), qrBusy = false) }
                             }
@@ -198,7 +209,7 @@ fun LoginPage(nav: WxNav) {
         scope.launch {
             holder.mutate { copy(smsBusy = true) }
             runCatching { r.verifySms(cid, holder.state.value.code) }
-                .onSuccess { persistAndEnter() }
+                .onSuccess { result -> persistAndEnter(result) }
                 .onFailure { holder.mutate { copy(smsError = it.message ?: it.toString()) } }
             holder.mutate { copy(smsBusy = false) }
         }
@@ -242,7 +253,7 @@ fun LoginPage(nav: WxNav) {
         scope.launch {
             holder.mutate { copy(pwdBusy = true) }
             runCatching { r.login(holder.state.value.account.trim(), holder.state.value.password) }
-                .onSuccess { persistAndEnter() }
+                .onSuccess { result -> persistAndEnter(result) }
                 .onFailure { holder.mutate { copy(pwdError = it.message ?: it.toString()) } }
             holder.mutate { copy(pwdBusy = false) }
         }

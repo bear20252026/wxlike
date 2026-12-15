@@ -225,13 +225,13 @@ class AppContainer(context: Context) {
         val token = client.sessionToken()
             ?: return SessionSaveResult.Failed("登录成功但核心未返回 token，无法加密落盘")
         val info = client.session()
-        val credential = SessionCredential(
-            token = token,
+        val credential = SessionCredential.fromLogin(
+            accessToken = token,
+            refreshToken = refreshToken.orEmpty(),
             userId = info.userId,
             serverUrl = config.baseUrl,
             displayName = "",
             savedAtMs = System.currentTimeMillis(),
-            refreshToken = refreshToken.orEmpty(),
         )
         return coordinator.saveAfterLogin(credential)
     }

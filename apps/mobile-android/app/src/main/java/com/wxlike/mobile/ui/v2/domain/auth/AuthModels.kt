@@ -31,3 +31,16 @@ data class AuthQrTicket(
 data class AuthQrPoll(
     val state: String,
 )
+
+/**
+ * 登录成功回执（domain 层，FFI-free）。
+ *
+ * [refreshToken] 为服务端签发的不透明刷新令牌（一次性轮换、重放吊销整链），UI 据此喂给
+ * AppContainer 与 access 一并经 AndroidKeyStore 加密落盘；为空表示老服务端/签发失败，
+ * 此时仍允许进入会话列表，但必须向用户如实给出可见诊断（access 过期后需重新登录），
+ * 绝不允许"登录成功但落盘 refresh 恒为空"却无人察觉。
+ */
+data class AuthLoginResult(
+    val refreshToken: String,
+    val userId: String = "",
+)
