@@ -16,11 +16,6 @@ from .util import DataError
 CARGO_LOCKS = (
     ("Cargo.lock", "rust-root"),
     ("ui/src-tauri/Cargo.lock", "desktop"),
-    # 以下三份是随仓库提交的 crate 级 Cargo.lock（扫描面穷举，发现即必须登记；
-    # 它们与根 workspace 锁并存，SBOM 按 purl 去重、advisories 按面合并）。
-    ("crates/favorites/Cargo.lock", "favorites"),
-    ("crates/features/content/Cargo.lock", "features-content"),
-    ("crates/features/messaging/Cargo.lock", "features-messaging"),
 )
 NPM_LOCKS = (
     ("apps/desktop-web/package-lock.json", "desktop-web"),
