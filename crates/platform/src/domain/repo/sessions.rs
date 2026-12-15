@@ -744,7 +744,10 @@ pub(in crate::domain) fn delete_by_sid_except_token(
 
 #[cfg(test)]
 mod tests {
-    use super::{lookup_live, NewSession, PostgresSessionsRepo, SessionsRepo, SqliteSessionsRepo};
+    use super::{
+        lookup_live, BackendSessionsRepo, NewSession, PostgresSessionsRepo, SessionsRepo,
+        SqliteSessionsRepo,
+    };
     use crate::error::{PlatformError, Result};
     use crate::{storage::PostgresPool, Platform};
 
@@ -804,6 +807,241 @@ mod tests {
             .expect("count meta");
         assert_eq!(meta, 0, "revoke must clean the sidecar");
         assert_eq!(repo.count_for_user(&user_id).unwrap(), 0);
+    }
+
+    // ---- P2-10 补充：实现方契约（delete_expired_batch limit 边界 / 事务回滚 / 两层 Option）----
+
+    /// 每个用例独立的内存库 + 已注册用户，避免全局批量清理（无 user 过滤）互相污染。
+    fn fresh_sessions_platform() -> (Platform, String) {
+        let platform = Platform::in_memory().expect("in-memory platform");
+        let user_id = platform
+            .register("sessions-tester", "pw123456")
+            .expect("register");
+        (platform, user_id)
+    }
+
+    /// 经真实 `SqliteSessionsRepo::insert` 种一条会话，字段与生产写入一致。
+    fn seed_session(
+        repo: &SqliteSessionsRepo<'_>,
+        user_id: &str,
+        token: &str,
+        expires_at: i64,
+        device_id: &str,
+    ) {
+        repo.insert(&NewSession {
+            token,
+            user_id,
+            created_at: 1,
+            expires_at,
+            sid: Some(token),
+            device_id,
+            device_name: "phone",
+            ip: "127.0.0.1",
+            last_seen: 1,
+            audience: "user",
+        })
+        .expect("seed session");
+    }
+
+    fn count_all_sessions(db: &rusqlite::Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .expect("count all sessions")
+    }
+
+    fn count_expired_sessions(db: &rusqlite::Connection, now: i64) -> i64 {
+        db.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE expires_at <= ?1",
+            rusqlite::params![now],
+            |r| r.get(0),
+        )
+        .expect("count expired sessions")
+    }
+
+    #[test]
+    fn delete_expired_batch_limit_zero_deletes_nothing() {
+        let (platform, user_id) = fresh_sessions_platform();
+        let db = platform.db().lock().expect("db lock");
+        let repo = SqliteSessionsRepo::new(&db);
+        seed_session(&repo, &user_id, "z1", 10, "d1");
+        seed_session(&repo, &user_id, "z2", 20, "d2");
+        seed_session(&repo, &user_id, "z3", 30, "d3");
+        seed_session(&repo, &user_id, "live", 200, "d4");
+
+        // limit=0：SQLite `LIMIT 0` 必须删 0 行，且不影响任何行（含过期行）。
+        let deleted = repo.delete_expired_batch(100, 0).expect("limit 0");
+        assert_eq!(deleted, 0, "limit=0 不得删除任何过期行");
+        assert_eq!(count_all_sessions(&db), 4);
+        assert_eq!(count_expired_sessions(&db, 100), 3);
+    }
+
+    #[test]
+    fn delete_expired_batch_limit_one_caps_each_batch() {
+        let (platform, user_id) = fresh_sessions_platform();
+        let db = platform.db().lock().expect("db lock");
+        let repo = SqliteSessionsRepo::new(&db);
+        seed_session(&repo, &user_id, "e1", 10, "d1");
+        seed_session(&repo, &user_id, "e2", 20, "d2");
+        seed_session(&repo, &user_id, "e3", 30, "d3");
+
+        // limit=1：每批最多删 1 行；连续调用应逐批删完，而不是一次清空或卡住。
+        assert_eq!(repo.delete_expired_batch(100, 1).unwrap(), 1);
+        assert_eq!(count_expired_sessions(&db, 100), 2);
+        assert_eq!(repo.delete_expired_batch(100, 1).unwrap(), 1);
+        assert_eq!(count_expired_sessions(&db, 100), 1);
+        assert_eq!(repo.delete_expired_batch(100, 1).unwrap(), 1);
+        assert_eq!(count_expired_sessions(&db, 100), 0);
+        // 没有过期行后再调返回 0，不报错。
+        assert_eq!(repo.delete_expired_batch(100, 1).unwrap(), 0);
+    }
+
+    #[test]
+    fn delete_expired_batch_limit_above_count_deletes_all_expired_keeps_live() {
+        let (platform, user_id) = fresh_sessions_platform();
+        let db = platform.db().lock().expect("db lock");
+        let repo = SqliteSessionsRepo::new(&db);
+        seed_session(&repo, &user_id, "e1", 10, "d1");
+        seed_session(&repo, &user_id, "e2", 20, "d2");
+        seed_session(&repo, &user_id, "live", 200, "d3");
+
+        // limit 大于实际过期行数：一次性删完 2 条过期行，未过期行保留。
+        let deleted = repo.delete_expired_batch(100, 1000).expect("large limit");
+        assert_eq!(deleted, 2);
+        assert_eq!(count_expired_sessions(&db, 100), 0);
+        assert_eq!(count_all_sessions(&db), 1);
+        assert!(repo.find_by_token("live").unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_expired_batch_repeated_batches_drain_all_without_stuck_rows() {
+        let (platform, user_id) = fresh_sessions_platform();
+        let db = platform.db().lock().expect("db lock");
+        let repo = SqliteSessionsRepo::new(&db);
+        const EXPIRED: i64 = 20;
+        for i in 0..EXPIRED {
+            seed_session(&repo, &user_id, &format!("e{i:02}"), 10 + i, "d");
+        }
+        seed_session(&repo, &user_id, "live-a", 200, "d");
+        seed_session(&repo, &user_id, "live-b", 300, "d");
+
+        // 过期行数（20）远多于 limit=3：反复分批必须删完，不能有某几行永远删不到。
+        let mut total_deleted = 0usize;
+        let mut calls = 0u32;
+        loop {
+            let n = repo.delete_expired_batch(100, 3).expect("batch delete");
+            total_deleted += n;
+            calls += 1;
+            assert!(n <= 3, "每批删除数不得超过 limit=3");
+            if n == 0 {
+                break;
+            }
+            assert!(calls < 100, "分页必须在有限次调用内终止，不得有行永远删不到");
+        }
+        assert_eq!(total_deleted, EXPIRED as usize, "所有过期行都应被分批删完");
+        assert_eq!(count_expired_sessions(&db, 100), 0);
+        assert_eq!(count_all_sessions(&db), 2, "未过期会话必须原样保留");
+        assert!(repo.find_by_token("live-a").unwrap().is_some());
+        assert!(repo.find_by_token("live-b").unwrap().is_some());
+    }
+
+    #[test]
+    fn sqlite_sessions_repo_failed_transaction_rolls_back_without_half_row() {
+        let (platform, user_id) = fresh_sessions_platform();
+        let db = platform.db();
+
+        // 同一个 SQLite 事务内：先插入一条会话（事务内可见），再用重复主键制造
+        // 中途失败；闭包返回 Err 后 `Db::with_tx` 必须整体 ROLLBACK，第一条未提交
+        // 的插入也不能残留（不留"插了一半"的半成品行）。不重入 Platform，只走
+        // `db.with_tx` 拿到的同一连接，避免 std Mutex 重入死锁。
+        let outcome: Result<()> = db.with_tx(|port| {
+            let repo = BackendSessionsRepo::new(port)?;
+            let session = NewSession {
+                token: "tx-half-1",
+                user_id: &user_id,
+                created_at: 1,
+                expires_at: 100,
+                sid: Some("tx-sid"),
+                device_id: "d1",
+                device_name: "phone",
+                ip: "127.0.0.1",
+                last_seen: 1,
+                audience: "user",
+            };
+            repo.insert(&session)?;
+            // 同 token 再插一次 → PRIMARY KEY 唯一约束冲突（语句级失败）。
+            let duplicate = repo.insert(&session);
+            assert!(duplicate.is_err(), "重复 token 必须触发唯一约束错误");
+            // 闭包显式返回错误，驱动 with_tx 回滚整个事务。
+            Err(PlatformError::Storage(
+                "forced rollback after constraint failure".into(),
+            ))
+        });
+        assert!(outcome.is_err(), "with_tx 必须把事务失败传出");
+
+        // 回滚后用独立连接视图确认：表里没有任何半成品行。
+        let conn = db.lock().expect("db lock after rollback");
+        let leftover: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE token = 'tx-half-1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count leftover");
+        assert_eq!(leftover, 0, "失败事务回滚后不得残留半成品会话行");
+    }
+
+    #[test]
+    fn device_id_by_token_outer_none_when_token_row_absent() {
+        let (platform, _user_id) = fresh_sessions_platform();
+        let db = platform.db().lock().expect("db lock");
+        let repo = SqliteSessionsRepo::new(&db);
+
+        // 外层 None = 这条 token 记录不存在；必须与"记录存在但 device_id 为空"区分。
+        let got = repo.device_id_by_token("no-such-token").expect("query");
+        assert!(got.is_none(), "token 行不存在时返回外层 None");
+    }
+
+    #[test]
+    fn device_id_by_token_existing_empty_device_id_is_preserved_as_some_some_empty() {
+        let (platform, user_id) = fresh_sessions_platform();
+        let db = platform.db().lock().expect("db lock");
+        let repo = SqliteSessionsRepo::new(&db);
+        seed_session(&repo, &user_id, "empty-dev", 100, "");
+
+        // 行存在但 device_id 为空串：当前 SQLite 实现经 rusqlite `Option<String>`
+        // 把 NOT NULL 空串原样映射为 `Some(Some(""))`，并不折叠成内层 `None`。
+        // `Some(None)`（内层 None）只在 SQL NULL 时出现；sessions.device_id 为
+        // NOT NULL DEFAULT ''，SQLite 生产数据下该分支不可达。这里钉死当前实现
+        // 语义，并与外层 None（记录不存在）明确区分。
+        let got = repo.device_id_by_token("empty-dev").expect("query");
+        assert_eq!(
+            got,
+            Some(Some(String::new())),
+            "空串按当前实现原样保留为内层 Some(\"\")"
+        );
+        assert!(got.is_some(), "行存在时外层必须是 Some，不能与外层 None 混淆");
+    }
+
+    #[test]
+    fn free_device_id_by_token_distinguishes_absent_and_empty_row() {
+        let (platform, user_id) = fresh_sessions_platform();
+        let db = platform.db();
+
+        // 自由函数（patch_device 生产路径）：token 不存在 → 外层 None。
+        let absent = super::device_id_by_token(&db.acquire(), "missing-token").expect("query");
+        assert!(absent.is_none(), "token 行不存在时自由函数返回外层 None");
+
+        // 种一条 device_id='' 的会话（先在锁内写入并释放，再 acquire，避免同锁重入）。
+        {
+            let guard = db.lock().expect("db lock");
+            let repo = SqliteSessionsRepo::new(&guard);
+            seed_session(&repo, &user_id, "free-empty", 100, "");
+        }
+        let present = super::device_id_by_token(&db.acquire(), "free-empty").expect("query");
+        assert_eq!(
+            present,
+            Some(Some(String::new())),
+            "自由函数对空串同样保留为 Some(Some(\"\"))"
+        );
     }
 
     #[test]
