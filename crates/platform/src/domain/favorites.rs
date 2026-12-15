@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::repo::favorites::{
     delete_one, favorite_row, find_message_snapshot, insert_message_favorite,
     insert_object_favorite, list_page, object_favorite_exists, object_favorite_id, search_page,
-    snapshot_source, sorted_page, update_fields,
+    snapshot_source, sorted_page, update_fields, ObjectFavoriteInput,
 };
 
 /// Page cap; callers asking for more get this many.
@@ -120,7 +120,18 @@ impl Platform {
         let now = wxlike_core::types::now_ms() as i64;
         let fav_id = crate::auth::random_hex(8);
         let c = self.db().acquire();
-        insert_object_favorite(&c, &fav_id, user, kind, &id, &snapshot.0, &snapshot.1, now)?;
+        insert_object_favorite(
+            &c,
+            &ObjectFavoriteInput {
+                fav_id: &fav_id,
+                user,
+                kind,
+                source_id: &id,
+                text: &snapshot.0,
+                label: &snapshot.1,
+                now,
+            },
+        )?;
         drop(c);
         self.object_favorite(user, kind, &id)
     }

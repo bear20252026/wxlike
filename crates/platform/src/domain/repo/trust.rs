@@ -5,17 +5,22 @@ use crate::domain::trust::QueuedItem;
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-#[allow(clippy::too_many_arguments)]
+/// 入队一条审核项所需的全部字段。
+pub(in crate::domain) struct ModerationEnqueueInput<'a> {
+    pub id: &'a str,
+    pub conv_id: &'a str,
+    pub sender: &'a str,
+    pub text: &'a str,
+    pub labels: &'a str,
+    pub decision: &'a str,
+    pub now: i64,
+}
+
 pub(in crate::domain) fn enqueue(
     conn: &StorageConnection<'_>,
-    id: &str,
-    conv_id: &str,
-    sender: &str,
-    text: &str,
-    labels: &str,
-    decision: &str,
-    now: i64,
+    input: &ModerationEnqueueInput<'_>,
 ) -> Result<()> {
+    let ModerationEnqueueInput { id, conv_id, sender, text, labels, decision, now } = *input;
     conn.execute(
         "INSERT INTO moderation_queue(id, conv_id, sender, text, labels, decision, created_at)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",

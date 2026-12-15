@@ -62,13 +62,15 @@ impl Platform {
             let c = self.db().acquire();
             trust_repo::enqueue(
                 &c,
-                &id,
-                conv_id,
-                sender,
-                text,
-                &labels,
-                &decision_json,
-                wxlike_core::types::now_ms() as i64,
+                &trust_repo::ModerationEnqueueInput {
+                    id: &id,
+                    conv_id,
+                    sender,
+                    text,
+                    labels: &labels,
+                    decision: &decision_json,
+                    now: wxlike_core::types::now_ms() as i64,
+                },
             )?;
             queued_id = Some(id);
         }

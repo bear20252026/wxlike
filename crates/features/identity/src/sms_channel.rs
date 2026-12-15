@@ -123,6 +123,18 @@ pub enum SmsIssueError {
     },
 }
 
+/// 生成挑战并经短信通道投递所需的全部字段。
+pub struct IssueAndDeliverInput<'a> {
+    pub phone_raw: &'a str,
+    pub default_cc: &'a str,
+    pub purpose: SmsPurpose,
+    pub device_id: &'a str,
+    pub ip: &'a str,
+    pub pepper: &'a [u8],
+    pub limits: login_challenge::Limits,
+    pub now: i64,
+}
+
 /// 生成验证码挑战并通过 `sender` 投递。
 ///
 /// 流程：
@@ -133,33 +145,37 @@ pub enum SmsIssueError {
 ///    [`SmsIssueError::Delivery`]，错误体里没有验证码；
 /// 4. 发送成功：返回 [`ChallengeIssued`]（`code` 仅用于平台侧发送/测试，
 ///    HTTP 响应不得回显给客户端）。
-#[allow(clippy::too_many_arguments)]
 pub fn issue_and_deliver_with<E, S>(
     exec: &E,
     sender: &S,
-    phone_raw: &str,
-    default_cc: &str,
-    purpose: SmsPurpose,
-    device_id: &str,
-    ip: &str,
-    pepper: &[u8],
-    limits: login_challenge::Limits,
-    now: i64,
+    input: &IssueAndDeliverInput<'_>,
 ) -> std::result::Result<ChallengeIssued, SmsIssueError>
 where
     E: SqlExec + ?Sized,
     S: SmsSender + ?Sized,
 {
-    let issued = login_challenge::issue_with(
-        exec,
+    let IssueAndDeliverInput {
         phone_raw,
         default_cc,
-        purpose.as_str(),
+        purpose,
         device_id,
         ip,
         pepper,
         limits,
         now,
+    } = *input;
+    let issued = login_challenge::issue_with(
+        exec,
+        &login_challenge::IssueChallengeInput {
+            phone_raw,
+            default_cc,
+            purpose: purpose.as_str(),
+            device_id,
+            ip,
+            pepper,
+            limits,
+            now,
+        },
     )?;
     let phone_e164 = login_challenge::normalize_phone(phone_raw, default_cc)?;
     if let Err(source) = sender.send_code(&phone_e164, &issued.code, purpose) {
@@ -231,14 +247,16 @@ mod tests {
         let err = issue_and_deliver_with(
             &exec,
             &UnconfiguredSmsSender,
-            "13800000000",
-            "+86",
-            SmsPurpose::Login,
-            "dev-aaaa1111",
-            "10.0.0.1",
-            PEPPER,
-            login_challenge::DEFAULT_LIMITS,
-            1_000,
+            &IssueAndDeliverInput {
+                phone_raw: "13800000000",
+                default_cc: "+86",
+                purpose: SmsPurpose::Login,
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.1",
+                pepper: PEPPER,
+                limits: login_challenge::DEFAULT_LIMITS,
+                now: 1_000,
+            },
         )
         .expect_err("未配置通道必须失败");
 
@@ -264,14 +282,16 @@ mod tests {
         let issued = issue_and_deliver_with(
             &exec,
             &sender,
-            "138 0000 0000",
-            "+86",
-            SmsPurpose::Login,
-            "dev-aaaa1111",
-            "10.0.0.1",
-            PEPPER,
-            login_challenge::DEFAULT_LIMITS,
-            1_000,
+            &IssueAndDeliverInput {
+                phone_raw: "138 0000 0000",
+                default_cc: "+86",
+                purpose: SmsPurpose::Login,
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.1",
+                pepper: PEPPER,
+                limits: login_challenge::DEFAULT_LIMITS,
+                now: 1_000,
+            },
         )
         .expect("假 sender 投递成功");
 
@@ -295,14 +315,16 @@ mod tests {
         let err = issue_and_deliver_with(
             &exec,
             &sender,
-            "13800000000",
-            "+86",
-            SmsPurpose::BindPhone,
-            "dev-aaaa1111",
-            "10.0.0.1",
-            PEPPER,
-            login_challenge::DEFAULT_LIMITS,
-            1_000,
+            &IssueAndDeliverInput {
+                phone_raw: "13800000000",
+                default_cc: "+86",
+                purpose: SmsPurpose::BindPhone,
+                device_id: "dev-aaaa1111",
+                ip: "10.0.0.1",
+                pepper: PEPPER,
+                limits: login_challenge::DEFAULT_LIMITS,
+                now: 1_000,
+            },
         )
         .expect_err("供应商拒绝必须上抛");
         let challenge_id = match err {

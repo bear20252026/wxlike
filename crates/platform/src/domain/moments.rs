@@ -476,14 +476,16 @@ impl Platform {
                 if let Some(author) = moment_author_if_live(port, moment_id)? {
                     crate::domain::repo::inbox::notify(
                         port,
-                        &author,
-                        "moment_like",
-                        by,
-                        "moment",
-                        moment_id,
-                        "赞了你的朋友圈",
-                        &format!("like:moment:{moment_id}:{by}"),
-                        now,
+                        &crate::domain::repo::inbox::NotificationInput {
+                            user_id: &author,
+                            kind: "moment_like",
+                            actor: by,
+                            target_kind: "moment",
+                            target_id: moment_id,
+                            text: "赞了你的朋友圈",
+                            dedupe: &format!("like:moment:{moment_id}:{by}"),
+                            now,
+                        },
                     )?;
                 }
             }

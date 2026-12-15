@@ -30,7 +30,8 @@ use super::repo::wallet::{
     credit, debit_if_sufficient, ensure_wallet, expired_packets, insert_redpacket,
     ledger_head as repo_ledger_head, ledger_of as repo_ledger_of, log_ledger, mark_expired,
     open_escrow, record_claim, redpacket as repo_redpacket, redpacket_state, total_wallets,
-    update_claim, user_exists, wallet_balance as repo_wallet_balance, RedpacketState,
+    update_claim, user_exists, wallet_balance as repo_wallet_balance, LedgerEntryInput,
+    RedpacketInsertInput, RedpacketState,
 };
 // 幂等结果类型留在 wallet_idem 模块，这里 re-export 保持
 // `crate::domain::wallet::WalletIdemOutcome` 既有路径（facade/lib/handler 在用）。
@@ -128,13 +129,15 @@ impl Platform {
             credit(port, &user_id, amount)?;
             log_ledger(
                 port,
-                &user_id,
-                kind::FUND_IN,
-                amount,
-                "",
-                "",
-                memo,
-                wxlike_core::types::now_ms() as i64,
+                &LedgerEntryInput {
+                    user_id: &user_id,
+                    kind: kind::FUND_IN,
+                    amount,
+                    counterparty: "",
+                    ref_id: "",
+                    memo,
+                    now: wxlike_core::types::now_ms() as i64,
+                },
             )?;
             Ok(())
         })
@@ -222,23 +225,27 @@ impl Platform {
             credit(port, &to, amount)?;
             log_ledger(
                 port,
-                &from,
-                kind::TRANSFER_OUT,
-                amount,
-                &to,
-                &ref_id,
-                &memo,
-                now,
+                &LedgerEntryInput {
+                    user_id: &from,
+                    kind: kind::TRANSFER_OUT,
+                    amount,
+                    counterparty: &to,
+                    ref_id: &ref_id,
+                    memo: &memo,
+                    now,
+                },
             )?;
             log_ledger(
                 port,
-                &to,
-                kind::TRANSFER_IN,
-                amount,
-                &from,
-                &ref_id,
-                &memo,
-                now,
+                &LedgerEntryInput {
+                    user_id: &to,
+                    kind: kind::TRANSFER_IN,
+                    amount,
+                    counterparty: &from,
+                    ref_id: &ref_id,
+                    memo: &memo,
+                    now,
+                },
             )?;
             if let Some(key) = &key {
                 let response = serde_json::json!({ "transfer_id": ref_id });
@@ -344,17 +351,29 @@ impl Platform {
                 ));
             }
             insert_redpacket(
-                port, &id, &from, &conv_id, amount, count, &memo, now, expire_at,
+                port,
+                &RedpacketInsertInput {
+                    id: &id,
+                    from: &from,
+                    conv_id: &conv_id,
+                    total: amount,
+                    count,
+                    memo: &memo,
+                    now,
+                    expire_at,
+                },
             )?;
             log_ledger(
                 port,
-                &from,
-                kind::REDPACKET_OUT,
-                amount,
-                "",
-                &id,
-                &memo,
-                now,
+                &LedgerEntryInput {
+                    user_id: &from,
+                    kind: kind::REDPACKET_OUT,
+                    amount,
+                    counterparty: "",
+                    ref_id: &id,
+                    memo: &memo,
+                    now,
+                },
             )?;
             if let Some(key) = &key {
                 let response = serde_json::json!({ "redpacket_id": id });
@@ -519,13 +538,15 @@ impl Platform {
         }
         log_ledger(
             port,
-            by,
-            kind::REDPACKET_IN,
-            share,
-            "",
-            id,
-            "",
-            wxlike_core::types::now_ms() as i64,
+            &LedgerEntryInput {
+                user_id: by,
+                kind: kind::REDPACKET_IN,
+                amount: share,
+                counterparty: "",
+                ref_id: id,
+                memo: "",
+                now: wxlike_core::types::now_ms() as i64,
+            },
         )?;
         Ok(())
     }
@@ -569,13 +590,15 @@ impl Platform {
                     credit(port, &packet.from_uid, refund)?;
                     log_ledger(
                         port,
-                        &packet.from_uid,
-                        kind::REDPACKET_REFUND,
-                        refund,
-                        "",
-                        &packet.id,
-                        "",
-                        now,
+                        &LedgerEntryInput {
+                            user_id: &packet.from_uid,
+                            kind: kind::REDPACKET_REFUND,
+                            amount: refund,
+                            counterparty: "",
+                            ref_id: &packet.id,
+                            memo: "",
+                            now,
+                        },
                     )?;
                 }
                 mark_expired(port, &packet.id)?;

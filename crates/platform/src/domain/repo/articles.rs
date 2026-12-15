@@ -585,14 +585,16 @@ pub(in crate::domain) fn publish_side_effects(
     for follower in followers {
         crate::domain::repo::inbox::notify(
             tx,
-            &follower,
-            "article_published",
-            author,
-            "article",
-            id,
-            title,
-            &format!("article:{id}"),
-            now,
+            &crate::domain::repo::inbox::NotificationInput {
+                user_id: &follower,
+                kind: "article_published",
+                actor: author,
+                target_kind: "article",
+                target_id: id,
+                text: title,
+                dedupe: &format!("article:{id}"),
+                now,
+            },
         )?;
     }
     Ok(())
