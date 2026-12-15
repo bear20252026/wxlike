@@ -36,7 +36,7 @@ MAX_PAGE_LINES=600
 # 版本号冻结标记：随正式发版同步更新（0.5.2 → 0.6.0，见 PR「release(android): 0.6.0 安装包」）。
 # 目的是拦住「顺手改版本号」的顺带提交，不是禁止发版；发版时此常量与
 # scripts/release/platforms.json 的 android.version 必须一起改。
-EXPECTED_VERSION="0.6.0"
+EXPECTED_VERSION="0.6.1"
 
 errors=0
 
