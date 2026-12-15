@@ -1133,9 +1133,11 @@ mod refresh_pg_tests {
             .expect("rotate")
             .into_result()
             .expect("first rotate wins");
+        // 超出宽限窗口才叫重放：窗口内的"重复到达"属于响应丢失后的正常重试。
+        let late = 2_000 + super::refresh::REFRESH_GRACE_MS + 1;
         let replay = db
             .with_tx(|c| {
-                super::refresh::rotate_outcome_with(&super::StorageSqlExec(c), &first, 2_100)
+                super::refresh::rotate_outcome_with(&super::StorageSqlExec(c), &first, late)
                     .map_err(Into::into)
             })
             .expect("replay commits");
@@ -1148,7 +1150,7 @@ mod refresh_pg_tests {
         // 重放检测已撤销整条链：新令牌也不能再用。
         assert!(db
             .with_tx(|c| {
-                super::refresh::rotate_outcome_with(&super::StorageSqlExec(c), &rotated.refresh_token, 2_200)
+                super::refresh::rotate_outcome_with(&super::StorageSqlExec(c), &rotated.refresh_token, late + 1)
                     .map_err(Into::into)
             })
             .expect("second rotate commits")

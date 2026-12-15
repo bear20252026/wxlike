@@ -9,8 +9,8 @@ import com.wxlike.mobile.core.CoreFailure
  *  1. 数据层请求抛出 [CoreFailure.Unauthorized]（WxlikeCore 已把 FFI 401 映射为此类型）；
  *  2. 调 [refresh]（生产接 [SessionRefreshTrigger] → AppContainer → [SessionRefreshCoordinator]
  *     的单飞），并发多个 401 复用同一次刷新，绝不并发打出多个一次性 refresh；
- *  3. [SessionRefreshOutcome.Refreshed]：用新 access **重试原请求恰好一次**；第二次仍失败则
- *     直接上抛，不做无限重试；
+ *  3. [SessionRefreshOutcome.Refreshed] / [SessionRefreshOutcome.RefreshedUnpersisted]：
+ *     用新 access **重试原请求恰好一次**；第二次仍失败则直接上抛，不做无限重试；
  *  4. [SessionRefreshOutcome.Unavailable]（网络/5xx 瞬时失败）：**不把 401 当登出**，
  *     凭证由协调器保留，抛 [SessionRefreshUnavailableException] 让 UI 如实提示「临时不可用」，
  *     网络恢复后可再次触发续期；
@@ -31,7 +31,11 @@ class SessionRequestRetry(
         } catch (e: Throwable) {
             if (!isUnauthorized(e)) throw e
             when (val outcome = refresh()) {
-                is SessionRefreshOutcome.Refreshed -> block()
+                // 两种"已续期"都重试：Unpersisted 的落盘失败只影响下次冷启动，
+                // 本次内存与核心已经是新令牌。
+                is SessionRefreshOutcome.Refreshed,
+                is SessionRefreshOutcome.RefreshedUnpersisted,
+                -> block()
                 is SessionRefreshOutcome.Unavailable ->
                     throw SessionRefreshUnavailableException(outcome.reason, e)
                 is SessionRefreshOutcome.Failed -> throw e

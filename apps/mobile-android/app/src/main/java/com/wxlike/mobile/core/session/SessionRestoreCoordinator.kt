@@ -72,8 +72,11 @@ class SessionRestoreCoordinator(
         val expired = credential.isExpired(clock(), expirySkewMs)
         if (expired && credential.hasRefreshToken() && refresh != null) {
             return when (val outcome = refresh.refreshAfterUnauthorized()) {
-                is SessionRefreshOutcome.Refreshed -> {
+                is SessionRefreshOutcome.Refreshed,
+                is SessionRefreshOutcome.RefreshedUnpersisted,
+                -> {
                     // 只注入刷新后的新 access；旧 access 绝不能注入（否则首请求仍 401）。
+                    // Unpersisted 也走这里：本次进程内会话可用，落盘问题只影响下次冷启动。
                     val newCredential = outcome.credential
                     holder.set(newCredential)
                     injector.injectToken(newCredential.token)

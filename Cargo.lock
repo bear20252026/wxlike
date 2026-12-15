@@ -7064,24 +7064,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wxlike-features-calls"
-version = "0.1.0"
-dependencies = [
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "wxlike-features-messaging"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "wxlike-message",
-]
-
-[[package]]
 name = "wxlike-ffi"
 version = "0.1.0"
 dependencies = [

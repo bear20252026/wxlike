@@ -49,7 +49,6 @@
   "_file_size_usage": "生产文件体量豁免：在 file_size 数组里登记仓库相对路径（如 crates/rtc/src/room.rs），该文件的净增长与 800/1200 越线判定会被跳过；必须写明理由，且只用于拆分进行中的临时豁免，拆分落地后应移除。800/1200 绝对硬线不被 --slack 豁免，只能走这里显式登记。",
   "file_size": [
     "crates/favorites/src/service.rs",
-    "crates/features/calls/src/call_state.rs",
     "crates/features/content/src/articles.rs",
     "crates/features/content/src/http.rs",
     "crates/features/content/src/moments.rs",

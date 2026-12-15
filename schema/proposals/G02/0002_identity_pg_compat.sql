@@ -130,7 +130,8 @@ CREATE TABLE IF NOT EXISTS identity_refresh (
     created_at  BIGINT NOT NULL,
     expires_at  BIGINT NOT NULL,
     used_at     BIGINT,
-    revoked_at  BIGINT
+    revoked_at  BIGINT,
+    grace_at    BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_identity_refresh_sid
     ON identity_refresh(sid);
