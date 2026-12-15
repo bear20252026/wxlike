@@ -106,6 +106,11 @@ impl WxlikeClient {
         if !refresh_token.is_empty() {
             self.cache.set_meta("refresh_token", &refresh_token)?;
         }
+        // 密码/注册 auth_reply 当前不回 expires_at；best-effort 捕获，缺失时壳侧按未知过期处理。
+        let expires_at = reply["expires_at"].as_i64().unwrap_or(0);
+        if expires_at > 0 {
+            self.cache.set_meta("expires_at", &expires_at.to_string())?;
+        }
         self.set_online(true);
         Ok(SessionInfo {
             user_id: user_id.to_string(),

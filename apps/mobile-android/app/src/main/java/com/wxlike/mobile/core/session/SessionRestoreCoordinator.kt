@@ -10,6 +10,14 @@ package com.wxlike.mobile.core.session
  *    **注入通道未就绪（gateway 为 null，[SessionTokenInjector.isReady]=false）时绝不报
  *    Restored**：此时 inject 是空操作，报 Restored 会让 UI 进会话列表后全部 401，
  *    必须落到 [SessionRestoreOutcome.Rejected]("gateway 未就绪") 并如实展示。
+ *  - 冷启动 access 已过期（[SessionCredential.isExpired]）且持有 refresh：**先做一次单飞刷新**，
+ *    拿到新 access 后才注入并进会话列表（旧 access 绝不注入），轮换后的 refresh 由
+ *    [SessionRefreshCoordinator] 覆盖落盘；
+ *    - 刷新因网络/5xx 失败（[SessionRefreshOutcome.Unavailable]）：**不清密文、不踢登录**，
+ *      返回 [SessionRestoreOutcome.TemporarilyUnavailable]，保留凭证，网络恢复后可再次续期；
+ *    - 服务端明确拒绝（[SessionRefreshOutcome.Failed]，refresh 重放吊销/过期）：协调器已清
+ *      密文，这里落 [SessionRestoreOutcome.Rejected] 进登录页。
+ *  - access 仍在有效期（或过期时间未知 expiresAtMs=0）：**不触发刷新**，直接注入。
  *  - 登录成功 [saveAfterLogin]：加密落盘 → 成功才写内存并注入；失败返回 [SessionSaveResult.Failed]。
  *  - 退出 [logout]：清密文 + 清内存副本 + 清核心 token，三者缺一不可。
  */
@@ -17,10 +25,17 @@ class SessionRestoreCoordinator(
     private val store: SessionStore,
     private val holder: SessionTokenHolder,
     private val injector: SessionTokenInjector,
+    private val refresh: SessionRefreshCoordinator? = null,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val expirySkewMs: Long = SessionCredential.DEFAULT_EXPIRY_SKEW_MS,
 ) {
 
-    /** 冷启动恢复结果；[Rejected] 携带可上报/可展示的降级原因。 */
-    fun restore(): SessionRestoreOutcome {
+    /**
+     * 冷启动恢复结果（suspend：过期且有 refresh 时会先 await 一次单飞刷新）。
+     * [Rejected] 携带可上报/可展示的降级原因；[TemporarilyUnavailable] 表示凭证保留、
+     * 仅网络瞬时不可用，UI 不得把它当登出。
+     */
+    suspend fun restore(): SessionRestoreOutcome {
         return when (val result = store.load()) {
             is SessionRestoreResult.Restored -> {
                 if (!injector.isReady()) {
@@ -33,9 +48,7 @@ class SessionRestoreCoordinator(
                         "核心网关（gateway）未就绪，登录态暂无法注入，请重试或重新登录",
                     )
                 } else {
-                    holder.set(result.credential)
-                    injector.injectToken(result.credential.token)
-                    SessionRestoreOutcome.Restored(result.credential)
+                    restoreRestored(result.credential)
                 }
             }
 
@@ -52,6 +65,43 @@ class SessionRestoreCoordinator(
                 SessionRestoreOutcome.Rejected(result.reason)
             }
         }
+    }
+
+    /** 已解密且注入通道就绪后的恢复：按 access 有效期决定是否先刷新。 */
+    private suspend fun restoreRestored(credential: SessionCredential): SessionRestoreOutcome {
+        val expired = credential.isExpired(clock(), expirySkewMs)
+        if (expired && credential.hasRefreshToken() && refresh != null) {
+            return when (val outcome = refresh.refreshAfterUnauthorized()) {
+                is SessionRefreshOutcome.Refreshed -> {
+                    // 只注入刷新后的新 access；旧 access 绝不能注入（否则首请求仍 401）。
+                    val newCredential = outcome.credential
+                    holder.set(newCredential)
+                    injector.injectToken(newCredential.token)
+                    SessionRestoreOutcome.Restored(newCredential)
+                }
+
+                is SessionRefreshOutcome.Unavailable -> {
+                    // 网络/5xx 瞬时失败：refresh 协调器未清密文。保留内存凭证副本，但**不注入
+                    // 已过期的 access**（注入即 401）；UI 以「临时不可用」提示并提供重试，
+                    // 网络恢复后再次冷启动/重试即可续期，绝不踢回登录页。
+                    holder.set(credential)
+                    SessionRestoreOutcome.TemporarilyUnavailable(outcome.reason, credential)
+                }
+
+                is SessionRefreshOutcome.Failed -> {
+                    // 服务端明确拒绝/缺 refresh：刷新协调器在 degrade 时已清密文、内存与核心 token，
+                    // 这里仅兜底清内存副本（幂等），落 Rejected 进登录页；不重复 clearToken。
+                    holder.clear()
+                    SessionRestoreOutcome.Rejected(outcome.reason)
+                }
+            }
+        }
+
+        // access 仍有效，或过期时间未知（expiresAtMs=0，如 v1/v2 老密文/密码登录）：
+        // 不触发冷启动刷新，直接注入；未知过期的兜底由运行期 401（SessionRequestRetry）负责。
+        holder.set(credential)
+        injector.injectToken(credential.token)
+        return SessionRestoreOutcome.Restored(credential)
     }
 
     /** 登录成功后持久化；仅在加密落盘成功时更新内存与核心注入。 */
@@ -77,6 +127,15 @@ sealed interface SessionRestoreOutcome {
     data class Restored(val credential: SessionCredential) : SessionRestoreOutcome
     data object LoggedOut : SessionRestoreOutcome
 
-    /** 密文被篡改 / 密钥失效 / Keystore 不可用：已降级未登录，[reason] 必须上报/展示。 */
+    /** 密文被篡改 / 密钥失效 / Keystore 不可用 / 服务端拒绝 refresh：已降级未登录，[reason] 必须上报/展示。 */
     data class Rejected(val reason: String) : SessionRestoreOutcome
+
+    /**
+     * access 过期但刷新因网络/5xx 瞬时失败：**凭证保留、未清密文、未踢登录**。
+     * [credential] 为保留的本地凭证（含旧 refresh），UI 应提示「网络临时不可用，稍后重试」。
+     */
+    data class TemporarilyUnavailable(
+        val reason: String,
+        val credential: SessionCredential,
+    ) : SessionRestoreOutcome
 }

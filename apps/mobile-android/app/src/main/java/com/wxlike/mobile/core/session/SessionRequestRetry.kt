@@ -1,0 +1,59 @@
+package com.wxlike.mobile.core.session
+
+import com.wxlike.mobile.core.CoreFailure
+
+/**
+ * 运行期 401 → 静默续期 → **重试原请求一次** 的纯编排（不依赖 Android/native，JVM 可单测）。
+ *
+ * 触发线（修复「第 30 天 access 过期后所有请求 401、既不刷新也不降级、UI 卡死」）：
+ *  1. 数据层请求抛出 [CoreFailure.Unauthorized]（WxlikeCore 已把 FFI 401 映射为此类型）；
+ *  2. 调 [refresh]（生产接 [SessionRefreshTrigger] → AppContainer → [SessionRefreshCoordinator]
+ *     的单飞），并发多个 401 复用同一次刷新，绝不并发打出多个一次性 refresh；
+ *  3. [SessionRefreshOutcome.Refreshed]：用新 access **重试原请求恰好一次**；第二次仍失败则
+ *     直接上抛，不做无限重试；
+ *  4. [SessionRefreshOutcome.Unavailable]（网络/5xx 瞬时失败）：**不把 401 当登出**，
+ *     凭证由协调器保留，抛 [SessionRefreshUnavailableException] 让 UI 如实提示「临时不可用」，
+ *     网络恢复后可再次触发续期；
+ *  5. [SessionRefreshOutcome.Failed]（服务端明确拒绝/缺 refresh）：协调器已清密文降级，
+ *     这里把原始 401 异常原样上抛，由容器状态机切到登录页。
+ *
+ * 注意：本类只负责「捕获 + 续期 + 一次重试」，单飞与清密文规则都在 [SessionRefreshCoordinator]，
+ * 避免两套并发/降级逻辑漂移。
+ */
+class SessionRequestRetry(
+    private val refresh: suspend () -> SessionRefreshOutcome,
+    private val isUnauthorized: (Throwable) -> Boolean = { it is CoreFailure.Unauthorized },
+) {
+    /** 执行 [block]；仅在首次抛出 Unauthorized 且续期成功时重试一次。 */
+    suspend fun <T> execute(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: Throwable) {
+            if (!isUnauthorized(e)) throw e
+            when (val outcome = refresh()) {
+                is SessionRefreshOutcome.Refreshed -> block()
+                is SessionRefreshOutcome.Unavailable ->
+                    throw SessionRefreshUnavailableException(outcome.reason, e)
+                is SessionRefreshOutcome.Failed -> throw e
+            }
+        }
+    }
+}
+
+/**
+ * 续期因网络/5xx 瞬时失败而无法重试原请求：**凭证保留、未登出**，UI 应提示临时不可用并允许重试。
+ * 与「服务端拒绝 → 已清密文 → 回登录页」严格区分。
+ */
+class SessionRefreshUnavailableException(
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+/**
+ * 数据层 → 容器的续期触发端口（依赖倒置，避免 data 层直接 import di.AppContainer）。
+ * 生产由 [com.wxlike.mobile.di.AppContainer] 实现并在构造 [CoreRepository] 后注入。
+ */
+interface SessionRefreshTrigger {
+    /** 运行期 401 后调用；实现内部必须复用 [SessionRefreshCoordinator] 单飞。 */
+    suspend fun refreshSessionAfterUnauthorized(): SessionRefreshOutcome
+}

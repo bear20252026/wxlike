@@ -1,5 +1,6 @@
 package com.wxlike.mobile.core.session
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -8,6 +9,10 @@ import org.junit.Test
 /**
  * [SessionRestoreCoordinator] 编排单测：恢复注入、空态、拒绝不注入、登录持久化、退出三清。
  * 用内存假 Store / Injector / Holder，不依赖 Android 与 native。
+ *
+ * 注：冷启动恢复在 access 过期且有 refresh 时会 await 一次单飞刷新，故 [SessionRestoreCoordinator.restore]
+ * 为 suspend；本文件用 runBlocking 调用。过期刷新/网络失败/服务端拒绝的细分场景见
+ * [SessionColdStartRefreshTest]。
  */
 class SessionRestoreCoordinatorTest {
 
@@ -55,7 +60,7 @@ class SessionRestoreCoordinatorTest {
     }
 
     @Test
-    fun restore_restored_writesHolderAndInjectsToken() {
+    fun restore_restored_writesHolderAndInjectsToken() = runBlocking {
         val store = FakeStore().apply { loadResult = SessionRestoreResult.Restored(credential) }
         val holder = SessionTokenHolder()
         val injector = FakeInjector()
@@ -70,7 +75,7 @@ class SessionRestoreCoordinatorTest {
     }
 
     @Test
-    fun restore_empty_clearsHolderAndCoreToken() {
+    fun restore_empty_clearsHolderAndCoreToken() = runBlocking {
         val store = FakeStore()
         val holder = SessionTokenHolder().apply { set(credential) }
         val injector = FakeInjector()
@@ -85,7 +90,7 @@ class SessionRestoreCoordinatorTest {
     }
 
     @Test
-    fun restore_rejected_doesNotInject_andClearsMemoryAndCore() {
+    fun restore_rejected_doesNotInject_andClearsMemoryAndCore() = runBlocking {
         val store = FakeStore().apply {
             loadResult = SessionRestoreResult.Rejected("密文被篡改")
         }

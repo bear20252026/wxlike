@@ -6,6 +6,9 @@ import com.wxlike.mobile.core.ConnectionState
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
+import com.wxlike.mobile.core.session.SessionRefreshOutcome
+import com.wxlike.mobile.core.session.SessionRefreshTrigger
+import com.wxlike.mobile.core.session.SessionRequestRetry
 import com.wxlike.mobile.data.chat.toChatConversation
 import com.wxlike.mobile.data.chat.toChatHistoryPage
 import com.wxlike.mobile.data.chat.toChatSendResult
@@ -108,17 +111,46 @@ class CoreRepository(
     /** WxlikeClient 权威连接态（LiveState 枚举）。 */
     val liveState: StateFlow<LiveState?> = wxlike.liveState
 
+    /**
+     * 运行期 401 续期触发器（由 [com.wxlike.mobile.di.AppContainer] 在构造后注入）。
+     * 数据层不直接依赖 di 包；未注入时（理论上不会发生，AppContainer 总会注入）续期返回
+     * Failed，绝不假装刷新成功。
+     */
+    @Volatile
+    var sessionRefreshTrigger: SessionRefreshTrigger? = null
+
+    /**
+     * 运行期 401 → 单飞静默续期 → 重试原请求一次 的纯编排。refresh lambda 在调用时才读
+     * [sessionRefreshTrigger]，因此 AppContainer 在 repository 构造后注入也能生效。
+     */
+    private val requestRetry = SessionRequestRetry(
+        refresh = {
+            sessionRefreshTrigger?.refreshSessionAfterUnauthorized()
+                ?: SessionRefreshOutcome.Failed("会话续期触发器未就绪，无法静默续期")
+        },
+    )
+
+    /**
+     * 幂等读请求的 401 重试包装：首次 Unauthorized 时触发续期，成功后重试一次；
+     * 网络瞬时失败保留凭证并抛 [com.wxlike.mobile.core.session.SessionRefreshUnavailableException]，
+     * 服务端拒绝则由容器切登录页。写请求（发送/撤回/好友申请等）不走此包装，避免重试产生重复副作用。
+     */
+    private suspend fun <T> withSessionRetry(block: suspend () -> T): T =
+        requestRetry.execute(block)
+
     // ---------------------------------------------------------------- 会话 / 消息
 
-    suspend fun conversations(): ConversationList = wxlike.conversations()
+    suspend fun conversations(): ConversationList =
+        withSessionRetry { wxlike.conversations() }
 
     suspend fun history(conv: String, beforeSeq: Long, limit: Long = 30): MessagePage =
-        wxlike.history(conv, beforeSeq, limit)
+        withSessionRetry { wxlike.history(conv, beforeSeq, limit) }
 
     suspend fun markRead(conv: String, uptoSeq: Long = 0L): UnreadState =
         wxlike.markRead(conv, uptoSeq)
 
-    suspend fun unread(conv: String): UnreadState = wxlike.unread(conv)
+    suspend fun unread(conv: String): UnreadState =
+        withSessionRetry { wxlike.unread(conv) }
 
     // ---------------------------------------------------------------- 发送
 
@@ -318,7 +350,7 @@ class CoreRepository(
 
     /** 全局搜索；会话内过滤由 UI 按 [ChatMessage.conv] 做（服务端不接受 conv 范围参数）。 */
     suspend fun searchMessages(q: String, limit: Long = 50L): List<ChatMessage> =
-        wxlike.searchMessages(q, limit)
+        withSessionRetry { wxlike.searchMessages(q, limit) }
 
     /** 分片上传真实进度（复用 mediaUploadStatus）。 */
     suspend fun mediaUploadProgress(uploadId: String): FfiUploadProgress =
@@ -326,7 +358,8 @@ class CoreRepository(
 
     // ---------------------------------------------------------------- outbox（Rust 持久队列）
 
-    suspend fun outboxStatus(): OutboxSummary = wxlike.outboxStatus()
+    suspend fun outboxStatus(): OutboxSummary =
+        withSessionRetry { wxlike.outboxStatus() }
 
     suspend fun flushOutbox(): FlushReport = wxlike.flushOutbox()
 
@@ -340,14 +373,14 @@ class CoreRepository(
     // ---------------------------------------------------------------- 媒体字节
 
     suspend fun mediaBlob(mediaId: String, thumb: Boolean = false): FfiMediaBlob =
-        wxlike.mediaBlobGet(mediaId, thumb)
+        withSessionRetry { wxlike.mediaBlobGet(mediaId, thumb) }
 
     /**
      * 语音气泡专用：只回字节数组，不把 [FfiMediaBlob] 类型泄漏给 UI（架构 D6）。
      * 播放侧把字节写入 cacheDir 后交给 [com.wxlike.mobile.ui.feature.voice.VoicePlayer]。
      */
     suspend fun voiceMediaBytes(mediaId: String): ByteArray =
-        wxlike.mediaBlobGet(mediaId, false).bytes
+        withSessionRetry { wxlike.mediaBlobGet(mediaId, false).bytes }
 
     // region: chat-domain-projections (A-1)
     // 聊天线 domain 投影：UI（chat/ChatPageScreen / ChatsPage / 旧 ChatScreen）经
@@ -433,13 +466,14 @@ class CoreRepository(
 
     fun directConvId(otherUserId: String): String = wxlike.directConvId(otherUserId)
 
-    suspend fun friends(): List<FfiFriend> = wxlike.friends()
+    suspend fun friends(): List<FfiFriend> =
+        withSessionRetry { wxlike.friends() }
 
     suspend fun friendRequestsIncoming(): List<FfiFriendRequest> =
-        wxlike.friendRequestsIncoming()
+        withSessionRetry { wxlike.friendRequestsIncoming() }
 
     suspend fun friendRequestsOutgoing(): List<FfiFriendRequest> =
-        wxlike.friendRequestsOutgoing()
+        withSessionRetry { wxlike.friendRequestsOutgoing() }
 
     /** `toUserId` 是服务端 user_id（16 位十六进制），不是登录名。失败原样抛出。 */
     suspend fun createFriendRequest(toUserId: String, message: String = ""): FfiFriendRequest =
@@ -449,9 +483,10 @@ class CoreRepository(
 
     suspend fun declineFriendRequest(reqId: String) = wxlike.friendRequestDecline(reqId)
 
-    suspend fun profile(userId: String): FfiProfile = wxlike.profile(userId)
+    suspend fun profile(userId: String): FfiProfile =
+        withSessionRetry { wxlike.profile(userId) }
 
-    suspend fun me(): FfiProfile = wxlike.me()
+    suspend fun me(): FfiProfile = withSessionRetry { wxlike.me() }
 
     /**
      * 「我」页头部投影（D6：UI 不直接碰 FFI）：me() → [com.wxlike.mobile.data.model.MeProfileUiModel]。
@@ -551,14 +586,17 @@ class CoreRepository(
 
     suspend fun disconnect() = wxlike.disconnect()
 
-    suspend fun liveInfo(): LiveInfo = wxlike.liveInfo()
+    suspend fun liveInfo(): LiveInfo = withSessionRetry { wxlike.liveInfo() }
 
     // ---------------------------------------------------------------- 凭据 / 登录
 
-    suspend fun session(): SessionInfo = wxlike.session()
+    suspend fun session(): SessionInfo = withSessionRetry { wxlike.session() }
 
     /** 登录首跳 refresh_token（Rust meta）；短信/密码登录成功后读取，供壳侧加密落盘。 */
     suspend fun sessionRefreshToken(): String? = wxlike.sessionRefreshToken()
+
+    /** 登录首跳 access 过期时间（Rust meta `expires_at`，毫秒时间戳）；服务端未回传返回 null。 */
+    suspend fun sessionExpiresAt(): Long? = wxlike.sessionExpiresAt()
 
     suspend fun login(name: String, password: String): SessionInfo = wxlike.login(name, password)
 

@@ -208,6 +208,11 @@ impl WxlikeClient {
         if !refresh_token.is_empty() {
             self.cache.set_meta("refresh_token", &refresh_token)?;
         }
+        // 短信 verify 回包带 expires_at（毫秒）；捕获进 meta 供壳侧冷启动过期判定（与 QR 同范式）。
+        let expires_at = data["expires_at"].as_i64().unwrap_or(0);
+        if expires_at > 0 {
+            self.cache.set_meta("expires_at", &expires_at.to_string())?;
+        }
         self.set_online(true);
         Ok(SessionInfo {
             user_id,
