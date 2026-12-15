@@ -40,7 +40,8 @@ use wxlike_translation::{
 use wxlike_vision::ports::{AudioInput, ImageInput};
 use wxlike_vision::service::VisionInput;
 use wxlike_vision::{
-    CancelToken, JobKind, VisionConfig, VisionOutput, VisionProvider, VisionRequest, VisionService,
+    CancelToken, JobKind, VisionConfig, VisionOutput, VisionProvider, VisionRequest,
+    VisionRunInput, VisionService,
 };
 
 /// 真实视觉供应商凭据（登记于 integration-requests/G07/G07-02.yaml）。
@@ -317,7 +318,16 @@ async fn vision_run(State(state): State<AiState>, headers: HeaderMap, body: Byte
         "{}",
         wxlike_vision::service::audit_summary(&actor, request.kind, request.input.byte_len())
     );
-    match state.vision.run(&actor, request, &CancelToken::new(), now_ms()).await {
+    match state
+        .vision
+        .run(VisionRunInput {
+            actor: &actor,
+            request,
+            cancel: &CancelToken::new(),
+            now_ms: now_ms(),
+        })
+        .await
+    {
         Ok(result) => (StatusCode::OK, Json(serde_json::json!({
             "job_id": result.job_id, "kind": result.kind.as_str(), "output": output_json(&result.output),
         }))).into_response(),
