@@ -26,10 +26,6 @@ mod support;
 #[cfg(test)]
 mod tests;
 
-use auth::AUTH_ROUTES;
-use media::MEDIA_ROUTES;
-use messaging::MESSAGING_ROUTES;
-use relations::RELATIONS_ROUTES;
 use support::{host_only_error, percent_encode};
 
 /// 一条路由。
@@ -57,11 +53,9 @@ pub const COMPOSITE: &[(&str, &str)] = &[
     ),
 ];
 
-/// 全部已登记路由：按协议族汇总（auth / messaging / relations / media）。
-///
-/// 路由匹配只按 `id` 查找，族内拼接顺序不影响行为；公开类型与 `find` 语义与
-/// 拆分前的单一 `ROUTES` 常量完全一致。Rust 数组字面量不支持 `...` 展开，
-/// 故用 const fn 在编译期把四个族切片拷贝进一个定长数组，再以 `&[Route]` 暴露。
+// 全部已登记路由按协议族汇总（auth / messaging / relations / media）。
+// Rust 数组字面量不支持 `...` 展开，故用 const fn 在编译期把四个族切片拷贝进
+// 一个定长数组，再以 `&[Route]` 暴露。
 const ROUTES_LEN: usize = auth::AUTH_ROUTES.len()
     + messaging::MESSAGING_ROUTES.len()
     + relations::RELATIONS_ROUTES.len()
@@ -104,6 +98,10 @@ const fn build_routes() -> [Route; ROUTES_LEN] {
     out
 }
 
+/// 全部已登记路由：按协议族汇总（auth / messaging / relations / media）。
+///
+/// 路由匹配只按 `id` 查找，族内拼接顺序不影响行为；公开类型与 `find` 语义与
+/// 拆分前的单一 `ROUTES` 常量完全一致。
 pub const ROUTES: &[Route] = &build_routes();
 
 /// 分页命令的默认页大小。
@@ -338,8 +336,8 @@ pub fn is_composite(action: &ActionId) -> bool {
 
 /// 在核心内执行一条复合命令：一次 dispatch = 多个 [`Transport`] 请求。
 ///
-/// 具体编排（conv.list / conv.ack / media.upload.part）在 [`handlers`] 子模块；
-/// 未登记的 action 走 [`support::host_only_error`] 给出明确的宿主侧指引。
+/// 具体编排（conv.list / conv.ack / media.upload.part）在 `handlers` 子模块；
+/// 未登记的 action 走 `support::host_only_error` 给出明确的宿主侧指引。
 ///
 /// # Errors
 /// 命令不在 [`COMPOSITE`] 里、或底层请求失败。
