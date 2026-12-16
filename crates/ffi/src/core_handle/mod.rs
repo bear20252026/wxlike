@@ -51,12 +51,14 @@ mod state;
 mod tests;
 mod worker;
 
-pub(super) use events::*;
-pub(super) use frames::*;
-pub(super) use queue::*;
-pub(super) use secrets::*;
-pub(super) use state::*;
-pub(super) use worker::*;
+// 私有 glob：把各子模块的 `pub(super)` 条目引入 core_handle 作用域，供本文件 impl 与
+// 兄弟子模块经 `use super::*` 访问；不向 crate 根再导出（CoreHandle/EventSink 已在本文件 pub）。
+use events::*;
+use frames::*;
+use queue::*;
+use secrets::*;
+use state::*;
+use worker::*;
 
 /// 事件回调接口（D3 / ADR-29）：原生壳实现它来**接收推送**，而不是轮询。
 ///
