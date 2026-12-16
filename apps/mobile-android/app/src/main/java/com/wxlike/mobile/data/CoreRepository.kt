@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import com.wxlike.mobile.core.ConnectionState
 import com.wxlike.mobile.core.CoreFailure
-import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
 import com.wxlike.mobile.core.session.SessionRefreshOutcome
 import com.wxlike.mobile.core.session.SessionRefreshTrigger
@@ -72,7 +71,6 @@ import uniffi.wxlike_ffi.OutboxSummary
 import uniffi.wxlike_ffi.SendOutcome
 import uniffi.wxlike_ffi.SessionInfo
 import uniffi.wxlike_ffi.UnreadState
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
 
@@ -92,21 +90,17 @@ data class VoiceSendResult(
 /**
  * 面向 UI 的数据仓库。
  *
- * 动作全部走 [WxlikeCore]（WxlikeClient 类型化 FFI，真实 HTTP/outbox/缓存）；
- * [gateway]（CoreHandle）仅用于通用事件流与诊断（pending 工作队列长度），可为 null。
+ * 动作全部走 [WxlikeCore]（WxlikeClient 类型化 FFI，真实 HTTP/outbox/缓存），
+ * 它是 Android 壳唯一的 Rust 内核与 SQLite（issue #528 Batch C 单核收敛）；
+ * 不再持有 CoreHandle/CoreGateway 第二内核。
  * 不维护第二套发送队列：发送状态/outbox 真相都在 Rust WxlikeClient 的持久队列里，
  * 重启后由 Rust 恢复，Kotlin 侧只读取 [OutboxSummary]/[SendOutcome]。
  */
 class CoreRepository(
     private val wxlike: WxlikeCore,
-    private val gateway: CoreGateway?,
     private val config: ServerConfig,
     private val appContext: Context,
 ) {
-
-    /** CoreHandle 帧派生连接态（gateway 缺失时恒为 Unknown）。 */
-    val frameConnection: StateFlow<ConnectionState> =
-        gateway?.frameConnection ?: MutableStateFlow(ConnectionState.Unknown)
 
     /** WxlikeClient 权威连接态（LiveState 枚举）。 */
     val liveState: StateFlow<LiveState?> = wxlike.liveState
@@ -366,9 +360,6 @@ class CoreRepository(
     suspend fun retryOutbox(taskId: String): OutboxSummary = wxlike.retryOutbox(taskId)
 
     suspend fun dropOutbox(taskId: String): Boolean = wxlike.dropOutbox(taskId)
-
-    /** CoreHandle FFI 工作队列长度（诊断用，非持久 outbox 条数）。 */
-    fun coreHandlePendingJobs(): Long = gateway?.pendingJobCount() ?: 0L
 
     // ---------------------------------------------------------------- 媒体字节
 
@@ -784,7 +775,7 @@ class CoreRepository(
     // region: outbox-projections (A-2)
     // 发件箱面板 domain 投影：ui/components/OutboxPanel 经
     // `ui.v2.domain.outbox.OutboxRepository` 接口消费，不直接碰 FFI。
-    // 既有 outboxStatus/flushOutbox/retryOutbox/dropOutbox/coreHandlePendingJobs 签名保持不变，
+    // 既有 outboxStatus/flushOutbox/retryOutbox/dropOutbox 签名保持不变，
     // 供尚未迁移的 ui/conversations（C-3）等调用方继续使用；本 region 仅追加 A-2 投影。
     // 后续 outbox 域投影一律追加在本 region 内。
 
@@ -800,8 +791,5 @@ class CoreRepository(
 
     /** 丢弃单条持久 outbox 任务（FFI 回执 Boolean 原样返回）。 */
     suspend fun outboxDomainDrop(taskId: String): Boolean = dropOutbox(taskId)
-
-    /** CoreHandle 工作队列长度（诊断用，非持久 outbox 条数）；与既有 coreHandlePendingJobs 同源。 */
-    fun outboxDomainCoreHandlePendingJobs(): Long = coreHandlePendingJobs()
     // endregion
 }

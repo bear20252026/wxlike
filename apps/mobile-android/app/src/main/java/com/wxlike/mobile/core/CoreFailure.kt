@@ -33,7 +33,7 @@ sealed class CoreFailure(
      */
     class Commerce(val code: String, detail: String) : CoreFailure(detail)
 
-    /** 该能力在当前 CoreHandle FFI 面没有导出：明确缺口，不是服务端 5xx。 */
+    /** 该能力在当前 WxlikeClient FFI 面没有导出：明确缺口，不是服务端 5xx。 */
     class NotImplemented(val missingExport: String, detail: String) :
         CoreFailure("$missingExport：$detail")
 
@@ -74,14 +74,14 @@ sealed class CoreFailure(
     }
 
     companion object {
-        /** 映射 CoreHandle 直接抛出的 UniFFI 异常（open/dispatch/subscribe）。 */
+        /** 映射 WxlikeClient 直接抛出的 UniFFI 异常（类型化动作调用）。 */
         fun from(ex: WxlikeException): CoreFailure = when (ex) {
             is WxlikeException.Network -> Offline(ex.detail)
             is WxlikeException.Unauthorized -> Unauthorized(ex.detail)
             is WxlikeException.Permission -> Permission(ex.detail)
             is WxlikeException.Invalid -> Invalid(ex.detail)
             is WxlikeException.Disposed -> Disposed(ex.detail)
-            is WxlikeException.NotImplemented -> NotImplemented("CoreHandle", ex.detail)
+            is WxlikeException.NotImplemented -> NotImplemented("WxlikeClient", ex.detail)
             is WxlikeException.Unexpected -> Unexpected(ex.detail)
             is WxlikeException.Commerce -> Commerce(ex.code, ex.detail)
         }
