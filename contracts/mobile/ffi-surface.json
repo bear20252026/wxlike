@@ -1,0 +1,998 @@
+{
+  "schema_version": 1,
+  "generated_by": "scripts/check-ffi-surface.py",
+  "source": "crates/ffi/src/**/*.rs",
+  "records": [
+    {
+      "name": "ChatMessage",
+      "fields": [
+        "conv",
+        "seq",
+        "msg_id",
+        "sender",
+        "kind",
+        "text",
+        "media_id",
+        "quote_of",
+        "sent_at_ms",
+        "withdrawn",
+        "mine",
+        "duration_ms",
+        "waveform"
+      ]
+    },
+    {
+      "name": "ConversationList",
+      "fields": [
+        "conversations",
+        "from_cache"
+      ]
+    },
+    {
+      "name": "ConversationRow",
+      "fields": [
+        "conv",
+        "kind",
+        "title",
+        "members",
+        "unread",
+        "pending"
+      ]
+    },
+    {
+      "name": "FavoriteMessageArgs",
+      "fields": [
+        "source_conv",
+        "source_msg_id",
+        "kind",
+        "text",
+        "media_id",
+        "sender",
+        "sent_at_ms",
+        "snapshot_label"
+      ]
+    },
+    {
+      "name": "FfiConsentStatus",
+      "fields": [
+        "granted",
+        "expires_at_ms"
+      ]
+    },
+    {
+      "name": "FfiFavoriteResult",
+      "fields": [
+        "favorite_id",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiForwardResult",
+      "fields": [
+        "conv_id",
+        "msg_id"
+      ]
+    },
+    {
+      "name": "FfiFriend",
+      "fields": [
+        "friend_id",
+        "remark",
+        "source",
+        "starred",
+        "tags",
+        "friend_group",
+        "created_at",
+        "nickname",
+        "avatar",
+        "signature",
+        "gender",
+        "region"
+      ]
+    },
+    {
+      "name": "FfiFriendRequest",
+      "fields": [
+        "id",
+        "from_uid",
+        "to_uid",
+        "message",
+        "status",
+        "created_at"
+      ]
+    },
+    {
+      "name": "FfiMediaBlob",
+      "fields": [
+        "media_id",
+        "mime",
+        "size",
+        "bytes"
+      ]
+    },
+    {
+      "name": "FfiMediaUploadResult",
+      "fields": [
+        "upload_id",
+        "media_id",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiMediaUploadSession",
+      "fields": [
+        "upload_id",
+        "purpose",
+        "name",
+        "size",
+        "mime",
+        "part_size",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiMediaUploadStatus",
+      "fields": [
+        "upload_id",
+        "offset",
+        "declared_size",
+        "chunk_size",
+        "status",
+        "complete",
+        "object_id",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiProfile",
+      "fields": [
+        "user_id",
+        "name",
+        "avatar",
+        "signature",
+        "gender",
+        "region",
+        "phone"
+      ]
+    },
+    {
+      "name": "FfiQrDecision",
+      "fields": [
+        "ok",
+        "already_bound",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiQrExchangeResult",
+      "fields": [
+        "session",
+        "access_token",
+        "refresh_token",
+        "expires_at",
+        "audience",
+        "user_id",
+        "sid",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiQrPoll",
+      "fields": [
+        "state",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiQrScanResult",
+      "fields": [
+        "challenge_id",
+        "platform",
+        "label",
+        "ip_hint",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiQrTicket",
+      "fields": [
+        "qr_id",
+        "secret",
+        "expires_at",
+        "poll_interval_ms",
+        "verifier_required",
+        "bind_endpoint",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiRecallResult",
+      "fields": [
+        "msg_id"
+      ]
+    },
+    {
+      "name": "FfiRedPacket",
+      "fields": [
+        "packet_id",
+        "sender_id",
+        "total_cents",
+        "currency",
+        "count",
+        "status",
+        "expires_at"
+      ]
+    },
+    {
+      "name": "FfiRedPacketClaim",
+      "fields": [
+        "packet_id",
+        "amount_cents",
+        "currency",
+        "claimed_at"
+      ]
+    },
+    {
+      "name": "FfiRedPacketClaimView",
+      "fields": [
+        "user_id",
+        "amount_cents",
+        "currency",
+        "claimed_at"
+      ]
+    },
+    {
+      "name": "FfiRedPacketDetail",
+      "fields": [
+        "packet",
+        "claims"
+      ]
+    },
+    {
+      "name": "FfiSmsChallenge",
+      "fields": [
+        "challenge_id",
+        "masked_phone",
+        "delivery",
+        "expires_at_ms",
+        "resend_after_ms",
+        "attempts_left"
+      ]
+    },
+    {
+      "name": "FfiStatementEntry",
+      "fields": [
+        "entry_id",
+        "journal_id",
+        "amount_cents",
+        "currency",
+        "memo",
+        "created_at"
+      ]
+    },
+    {
+      "name": "FfiStatementPage",
+      "fields": [
+        "items",
+        "next_cursor",
+        "has_more"
+      ]
+    },
+    {
+      "name": "FfiTransfer",
+      "fields": [
+        "transfer_id",
+        "sender_id",
+        "payee_id",
+        "amount_cents",
+        "currency",
+        "memo",
+        "status",
+        "expires_at"
+      ]
+    },
+    {
+      "name": "FfiTransferDraft",
+      "fields": [
+        "sender_id",
+        "payee_id",
+        "amount_cents",
+        "currency",
+        "memo",
+        "nonce",
+        "expires_at",
+        "confirmation_token"
+      ]
+    },
+    {
+      "name": "FfiTranslationResult",
+      "fields": [
+        "text",
+        "source_language",
+        "target_language",
+        "confidence",
+        "provider",
+        "mode"
+      ]
+    },
+    {
+      "name": "FfiUploadPartAck",
+      "fields": [
+        "upload_id",
+        "offset",
+        "declared_size",
+        "complete",
+        "raw_json"
+      ]
+    },
+    {
+      "name": "FfiUploadProgress",
+      "fields": [
+        "uploaded",
+        "total",
+        "complete"
+      ]
+    },
+    {
+      "name": "FfiWalletBalance",
+      "fields": [
+        "currency",
+        "total_cents",
+        "available_cents",
+        "locked_cents"
+      ]
+    },
+    {
+      "name": "FlushReport",
+      "fields": [
+        "sent",
+        "retrying",
+        "failed"
+      ]
+    },
+    {
+      "name": "LiveInfo",
+      "fields": [
+        "state",
+        "user_id",
+        "server",
+        "pending",
+        "pump_error"
+      ]
+    },
+    {
+      "name": "MessagePage",
+      "fields": [
+        "messages",
+        "from_cache",
+        "next_before_seq"
+      ]
+    },
+    {
+      "name": "OutboxEntry",
+      "fields": [
+        "task_id",
+        "conv",
+        "kind",
+        "text",
+        "state",
+        "attempts",
+        "next_retry_at",
+        "last_error"
+      ]
+    },
+    {
+      "name": "OutboxSummary",
+      "fields": [
+        "pending",
+        "failed",
+        "entries"
+      ]
+    },
+    {
+      "name": "SendOutcome",
+      "fields": [
+        "task_id",
+        "state",
+        "msg_id",
+        "error"
+      ]
+    },
+    {
+      "name": "SessionInfo",
+      "fields": [
+        "user_id",
+        "server",
+        "signed_in"
+      ]
+    },
+    {
+      "name": "UnreadState",
+      "fields": [
+        "conv",
+        "owner",
+        "head_seq",
+        "read_seq",
+        "unread"
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "id": "CoreHandle.cancel",
+      "owner": "CoreHandle",
+      "name": "cancel",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.clear_token",
+      "owner": "CoreHandle",
+      "name": "clear_token",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.dispatch",
+      "owner": "CoreHandle",
+      "name": "dispatch",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.dispose",
+      "owner": "CoreHandle",
+      "name": "dispose",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.open",
+      "owner": "CoreHandle",
+      "name": "open",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.open_with_secrets",
+      "owner": "CoreHandle",
+      "name": "open_with_secrets",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.outbox_drop",
+      "owner": "CoreHandle",
+      "name": "outbox_drop",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.outbox_flush",
+      "owner": "CoreHandle",
+      "name": "outbox_flush",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.outbox_retry",
+      "owner": "CoreHandle",
+      "name": "outbox_retry",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.outbox_status",
+      "owner": "CoreHandle",
+      "name": "outbox_status",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.pending",
+      "owner": "CoreHandle",
+      "name": "pending",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.poll",
+      "owner": "CoreHandle",
+      "name": "poll",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.set_token",
+      "owner": "CoreHandle",
+      "name": "set_token",
+      "kind": "method"
+    },
+    {
+      "id": "CoreHandle.subscribe",
+      "owner": "CoreHandle",
+      "name": "subscribe",
+      "kind": "method"
+    },
+    {
+      "id": "EventSink.on_event",
+      "owner": "EventSink",
+      "name": "on_event",
+      "kind": "callback-method"
+    },
+    {
+      "id": "FfiTranslationClient.cancel",
+      "owner": "FfiTranslationClient",
+      "name": "cancel",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.consent_status",
+      "owner": "FfiTranslationClient",
+      "name": "consent_status",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.grant_consent",
+      "owner": "FfiTranslationClient",
+      "name": "grant_consent",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.mode",
+      "owner": "FfiTranslationClient",
+      "name": "mode",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.new",
+      "owner": "FfiTranslationClient",
+      "name": "new",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.reset_cancel",
+      "owner": "FfiTranslationClient",
+      "name": "reset_cancel",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.revoke_consent",
+      "owner": "FfiTranslationClient",
+      "name": "revoke_consent",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.set_mode",
+      "owner": "FfiTranslationClient",
+      "name": "set_mode",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.set_server_url",
+      "owner": "FfiTranslationClient",
+      "name": "set_server_url",
+      "kind": "method"
+    },
+    {
+      "id": "FfiTranslationClient.translate",
+      "owner": "FfiTranslationClient",
+      "name": "translate",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.clear_token",
+      "owner": "WxlikeClient",
+      "name": "clear_token",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.connect",
+      "owner": "WxlikeClient",
+      "name": "connect",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.conversations",
+      "owner": "WxlikeClient",
+      "name": "conversations",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.direct_conv_id",
+      "owner": "WxlikeClient",
+      "name": "direct_conv_id",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.disconnect",
+      "owner": "WxlikeClient",
+      "name": "disconnect",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.drop_outbox",
+      "owner": "WxlikeClient",
+      "name": "drop_outbox",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.favorite_message",
+      "owner": "WxlikeClient",
+      "name": "favorite_message",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.flush_outbox",
+      "owner": "WxlikeClient",
+      "name": "flush_outbox",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.forward_message",
+      "owner": "WxlikeClient",
+      "name": "forward_message",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.friend_request_accept",
+      "owner": "WxlikeClient",
+      "name": "friend_request_accept",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.friend_request_create",
+      "owner": "WxlikeClient",
+      "name": "friend_request_create",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.friend_request_decline",
+      "owner": "WxlikeClient",
+      "name": "friend_request_decline",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.friend_requests_incoming",
+      "owner": "WxlikeClient",
+      "name": "friend_requests_incoming",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.friend_requests_outgoing",
+      "owner": "WxlikeClient",
+      "name": "friend_requests_outgoing",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.friends",
+      "owner": "WxlikeClient",
+      "name": "friends",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.history",
+      "owner": "WxlikeClient",
+      "name": "history",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.identity_login_challenge",
+      "owner": "WxlikeClient",
+      "name": "identity_login_challenge",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.identity_login_resend",
+      "owner": "WxlikeClient",
+      "name": "identity_login_resend",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.identity_login_verify",
+      "owner": "WxlikeClient",
+      "name": "identity_login_verify",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.live_info",
+      "owner": "WxlikeClient",
+      "name": "live_info",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.login",
+      "owner": "WxlikeClient",
+      "name": "login",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.logout",
+      "owner": "WxlikeClient",
+      "name": "logout",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.mark_read",
+      "owner": "WxlikeClient",
+      "name": "mark_read",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.me",
+      "owner": "WxlikeClient",
+      "name": "me",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_blob_get",
+      "owner": "WxlikeClient",
+      "name": "media_blob_get",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_upload_begin",
+      "owner": "WxlikeClient",
+      "name": "media_upload_begin",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_upload_begin_voice",
+      "owner": "WxlikeClient",
+      "name": "media_upload_begin_voice",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_upload_complete",
+      "owner": "WxlikeClient",
+      "name": "media_upload_complete",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_upload_complete_voice",
+      "owner": "WxlikeClient",
+      "name": "media_upload_complete_voice",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_upload_part",
+      "owner": "WxlikeClient",
+      "name": "media_upload_part",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_upload_progress",
+      "owner": "WxlikeClient",
+      "name": "media_upload_progress",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.media_upload_status",
+      "owner": "WxlikeClient",
+      "name": "media_upload_status",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.new",
+      "owner": "WxlikeClient",
+      "name": "new",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.outbox_status",
+      "owner": "WxlikeClient",
+      "name": "outbox_status",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.profile",
+      "owner": "WxlikeClient",
+      "name": "profile",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.qr_login_approve",
+      "owner": "WxlikeClient",
+      "name": "qr_login_approve",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.qr_login_bind",
+      "owner": "WxlikeClient",
+      "name": "qr_login_bind",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.qr_login_create",
+      "owner": "WxlikeClient",
+      "name": "qr_login_create",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.qr_login_exchange",
+      "owner": "WxlikeClient",
+      "name": "qr_login_exchange",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.qr_login_poll",
+      "owner": "WxlikeClient",
+      "name": "qr_login_poll",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.qr_login_reject",
+      "owner": "WxlikeClient",
+      "name": "qr_login_reject",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.qr_login_scan",
+      "owner": "WxlikeClient",
+      "name": "qr_login_scan",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.recall_message",
+      "owner": "WxlikeClient",
+      "name": "recall_message",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.red_packet_claim",
+      "owner": "WxlikeClient",
+      "name": "red_packet_claim",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.red_packet_create",
+      "owner": "WxlikeClient",
+      "name": "red_packet_create",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.red_packet_get",
+      "owner": "WxlikeClient",
+      "name": "red_packet_get",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.register",
+      "owner": "WxlikeClient",
+      "name": "register",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.register_push_token",
+      "owner": "WxlikeClient",
+      "name": "register_push_token",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.retry_outbox",
+      "owner": "WxlikeClient",
+      "name": "retry_outbox",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.search_messages",
+      "owner": "WxlikeClient",
+      "name": "search_messages",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.send_image",
+      "owner": "WxlikeClient",
+      "name": "send_image",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.send_text",
+      "owner": "WxlikeClient",
+      "name": "send_text",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.send_text_reply",
+      "owner": "WxlikeClient",
+      "name": "send_text_reply",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.send_voice",
+      "owner": "WxlikeClient",
+      "name": "send_voice",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.session",
+      "owner": "WxlikeClient",
+      "name": "session",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.session_expires_at",
+      "owner": "WxlikeClient",
+      "name": "session_expires_at",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.session_refresh_token",
+      "owner": "WxlikeClient",
+      "name": "session_refresh_token",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.session_token",
+      "owner": "WxlikeClient",
+      "name": "session_token",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.set_avatar",
+      "owner": "WxlikeClient",
+      "name": "set_avatar",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.set_token",
+      "owner": "WxlikeClient",
+      "name": "set_token",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.transfer_accept",
+      "owner": "WxlikeClient",
+      "name": "transfer_accept",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.transfer_create",
+      "owner": "WxlikeClient",
+      "name": "transfer_create",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.transfer_get",
+      "owner": "WxlikeClient",
+      "name": "transfer_get",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.transfer_prepare",
+      "owner": "WxlikeClient",
+      "name": "transfer_prepare",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.transfer_reject",
+      "owner": "WxlikeClient",
+      "name": "transfer_reject",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.unread",
+      "owner": "WxlikeClient",
+      "name": "unread",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.update_profile",
+      "owner": "WxlikeClient",
+      "name": "update_profile",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.wallet_balance",
+      "owner": "WxlikeClient",
+      "name": "wallet_balance",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.wallet_statement",
+      "owner": "WxlikeClient",
+      "name": "wallet_statement",
+      "kind": "method"
+    },
+    {
+      "id": "direct_conv_id",
+      "owner": null,
+      "name": "direct_conv_id",
+      "kind": "function"
+    },
+    {
+      "id": "translation_default_mode",
+      "owner": null,
+      "name": "translation_default_mode",
+      "kind": "function"
+    }
+  ]
+}
