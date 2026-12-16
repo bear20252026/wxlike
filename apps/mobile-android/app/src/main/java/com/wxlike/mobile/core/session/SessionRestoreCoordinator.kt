@@ -5,7 +5,7 @@ package com.wxlike.mobile.core.session
  *
  * 闭环：
  *  - 冷启动 [restore]：[SessionStore.load] 解密 → 成功则写 [SessionTokenHolder] 并经
- *    [SessionTokenInjector] 调 CoreHandle.setToken 注入核心；无凭证 → 未登录；
+ *    [SessionTokenInjector] 调 WxlikeClient.set_token 注入唯一业务核心；无凭证 → 未登录；
  *    篡改/密钥失效/Keystore 不可用 → 拒绝恢复、清内存与核心 token、显式降级未登录并带原因；
  *    **注入通道未就绪（生产实现以 WxlikeCore 就绪为准，[SessionTokenInjector.isReady]=false）
  *    时绝不报 Restored**：此时 inject 是空操作，报 Restored 会让 UI 进会话列表后业务请求全部

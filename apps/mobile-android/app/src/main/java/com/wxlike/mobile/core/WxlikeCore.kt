@@ -52,8 +52,9 @@ import kotlinx.coroutines.withContext
  * 短信登录、扫码登录、推送 token。所有 FFI 方法都是同步阻塞（HTTP 全局 10s 超时），
  * 这里统一 `withContext(Dispatchers.IO)` 调用；[WxlikeException] 统一映射为 [CoreFailure]。
  *
- * 存储：`WxlikeClient(base, dbPath)` 的 dbPath 是**单个 SQLite 文件**（outbox+缓存同库不同表），
- * 与 CoreHandle 的 `data_dir/client.db` 目录形态相互独立，**不得指向同一文件/目录**。
+ * 存储：`WxlikeClient(base, dbPath)` 的 dbPath 是 Android 壳唯一的 **SQLite 文件**
+ * （消息/会话/outbox/缓存同库不同表）；issue #528 Batch C 单核收敛后不再启动第二内核，
+ * 也不存在第二份 client.db。token 不落该库（由 AndroidKeyStore 加密保存）。
  */
 class WxlikeCore private constructor(private val client: WxlikeClient) : AutoCloseable {
 
@@ -406,7 +407,7 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     }
 
     companion object {
-        /** 打开 WxlikeClient；dbPath 必须是独立 SQLite 文件路径（非 CoreHandle 的 data_dir）。 */
+        /** 打开 WxlikeClient；dbPath 是 Android 壳唯一的 SQLite 文件路径。 */
         fun open(baseUrl: String, dbPath: String): WxlikeCore = try {
             WxlikeClient(baseUrl, dbPath).let { WxlikeCore(it) }
         } catch (e: WxlikeException) {

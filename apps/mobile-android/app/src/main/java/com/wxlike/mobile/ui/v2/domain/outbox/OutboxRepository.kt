@@ -9,8 +9,7 @@ package com.wxlike.mobile.ui.v2.domain.outbox
  * FFI ↔ domain 映射在 `com.wxlike.mobile.data.outbox.OutboxMappers`（data 层允许 import FFI）。
  *
  * 约定：
- * - 读/写动作均为 suspend（底层 FFI 阻塞 IO，由 data 层切到 Dispatchers.IO）；
- *   [coreHandlePendingJobs] 是 CoreHandle 诊断计数，底层非 suspend，故接口也保持普通函数。
+ * - 读/写动作均为 suspend（底层 FFI 阻塞 IO，由 data 层切到 Dispatchers.IO）。
  * - 失败原样抛出 `com.wxlike.mobile.core.CoreFailure`（或异常），UI 落真实错误态。
  * - 发送状态真相在 Rust 持久 outbox；本接口不维护第二套发送队列。
  */
@@ -27,7 +26,4 @@ interface OutboxRepository {
 
     /** 丢弃单条任务；返回 FFI 回执 Boolean。 */
     suspend fun drop(taskId: String): Boolean
-
-    /** CoreHandle FFI 工作队列长度（诊断用，非持久 outbox 条数）。 */
-    fun coreHandlePendingJobs(): Long
 }

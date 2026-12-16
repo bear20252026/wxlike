@@ -28,6 +28,4 @@ class OutboxRepositoryAdapter(
     override suspend fun retry(taskId: String): OutboxSummary = core.outboxDomainRetry(taskId)
 
     override suspend fun drop(taskId: String): Boolean = core.outboxDomainDrop(taskId)
-
-    override fun coreHandlePendingJobs(): Long = core.outboxDomainCoreHandlePendingJobs()
 }

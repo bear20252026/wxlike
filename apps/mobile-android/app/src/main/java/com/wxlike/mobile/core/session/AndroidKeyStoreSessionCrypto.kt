@@ -14,7 +14,7 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * 会话凭证的 AndroidKeyStore 生产加密实现（AES-256-GCM，主密钥材料不可导出）。
  *
- * 与 cache-key 的 [com.wxlike.mobile.core.AndroidKeyStoreCacheKeyProvider] 同一安全模型：
+ * 安全模型：
  *  1. AndroidKeyStore 内生成不可导出的 AES-256/GCM 主密钥（别名 [MASTER_KEY_ALIAS]）；
  *  2. 每次加密用随机 12 字节 IV，输出 `iv || ciphertext+tag`；
  *  3. 密文经 [SharedPreferencesSessionBlobStore] 以 Base64 存入私有 SharedPreferences，

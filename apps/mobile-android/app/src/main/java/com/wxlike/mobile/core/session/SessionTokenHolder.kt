@@ -25,17 +25,17 @@ class SessionTokenHolder {
 }
 
 /**
- * 把恢复出的 token 注入核心的端口（生产实现 [com.wxlike.mobile.di.DualChannelTokenInjector]
- * 双通道：主通道 WxlikeCore → Rust WxlikeClient.set_token，辅助通道 CoreGateway）。
+ * 把恢复出的 token 注入核心的端口（生产实现 [com.wxlike.mobile.di.WxlikeTokenInjector]
+ * 单核：WxlikeCore → Rust WxlikeClient.set_token）。
  *
  * 抽象成接口是为了让 [SessionRestoreCoordinator] 可在 JVM 单测中用内存替身验证
  * 「恢复 → 注入」「退出 → 清除」，不依赖 native 句柄。
  */
 interface SessionTokenInjector {
-    /** 登录态恢复后把 token 注入核心（WxlikeClient.set_token / CoreHandle.set_token）。 */
+    /** 登录态恢复后把 token 注入 WxlikeClient 进程内内存槽（set_token）。 */
     fun injectToken(token: String)
 
-    /** 退出登录 / 拒绝恢复时清除核心内存 token（WxlikeClient.clear_token / CoreHandle.clear_token）。 */
+    /** 退出登录 / 拒绝恢复时清除 WxlikeClient 内存 token（clear_token）。 */
     fun clearToken()
 
     /**

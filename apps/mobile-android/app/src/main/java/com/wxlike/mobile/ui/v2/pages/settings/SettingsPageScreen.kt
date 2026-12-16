@@ -92,7 +92,7 @@ fun SettingsPage(nav: WxNav) {
     }
 
     fun doLogout() {
-        // 0.6.0 Task 5：退出登录必须同时清 Keystore 密文、内存副本、CoreHandle token
+        // 0.6.0 Task 5：退出登录必须同时清 Keystore 密文、内存副本、WxlikeClient 内存 token
         // 与类型化核心凭据（container.logoutSession 统一收口），不能只清其中一层。
         val container = (context.applicationContext as? WxlikeApp)?.container
         if (container == null) {

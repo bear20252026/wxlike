@@ -5,15 +5,14 @@ import com.wxlike.mobile.BuildConfig
 import java.io.File
 
 /**
- * 服务端地址 / 设备参数 / 两套独立存储路径。
+ * 服务端地址 / 设备参数 / 单一 SQLite 存储路径。
  *
  * 优先级：SharedPreferences（登录页可改）> BuildConfig 缺省值。
  *
- * 存储分工（contracts/mobile/core-config.md §5、ffi-binding.md §6）：
- *  - [dataDir]：CoreHandle.open 的**目录形态**，内含 client.db / client.lock / secrets.tsv；
- *  - [wxlikeDbPath]：WxlikeClient.new 的**单个 SQLite 文件**（outbox + 缓存同库不同表）。
- *  两者必须独立，不能把 dataDir 当 dbPath，也不能指向同一 SQLite 文件。
- *  均放在 context.filesDir（私有、不被系统清理），**不放 cacheDir**。
+ * 存储分工（issue #528 Batch C 单核收敛；contracts/mobile/core-config.md §5、ffi-binding.md §6）：
+ *  - [wxlikeDbPath]：WxlikeClient.new 的**单个 SQLite 文件**（消息/会话/outbox/缓存同库不同表），
+ *    是 Android 壳唯一的 Rust 内核存储；access/refresh token 不落该库（由 AndroidKeyStore 加密保存）。
+ *  放在 context.filesDir（私有、不被系统清理），**不放 cacheDir**。
  */
 class ServerConfig(context: Context) {
 
@@ -37,7 +36,7 @@ class ServerConfig(context: Context) {
             prefs.edit().putString(KEY_BASE_URL, value.trim().trimEnd('/')).apply()
         }
 
-    /** 设备标识：用于短信/QR 登录入参（不来自 CoreHandle 配置）。 */
+    /** 设备标识：用于短信/QR 登录入参（由本壳配置提供，不依赖第二内核）。 */
     var deviceId: String
         get() = prefs.getString(KEY_DEVICE_ID, null)
             ?.takeIf { it.isNotBlank() }
@@ -45,10 +44,6 @@ class ServerConfig(context: Context) {
         set(value) {
             prefs.edit().putString(KEY_DEVICE_ID, value.trim()).apply()
         }
-
-    /** CoreHandle data_dir（目录）：filesDir/wxlike-core。 */
-    val dataDir: String
-        get() = File(appContext.filesDir, "wxlike-core").absolutePath
 
     /** WxlikeClient dbPath（单文件）：filesDir/wxlike-client.db。 */
     val wxlikeDbPath: String

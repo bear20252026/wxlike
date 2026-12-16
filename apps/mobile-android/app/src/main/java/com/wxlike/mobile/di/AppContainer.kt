@@ -1,9 +1,7 @@
 package com.wxlike.mobile.di
 
 import android.content.Context
-import com.wxlike.mobile.core.AndroidKeyStoreCacheKeyProvider
 import com.wxlike.mobile.core.CoreFailure
-import com.wxlike.mobile.core.CoreGateway
 import com.wxlike.mobile.core.WxlikeCore
 import com.wxlike.mobile.core.session.AndroidKeyStoreSessionCipher
 import com.wxlike.mobile.core.session.EncryptedSessionStore
@@ -26,7 +24,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,15 +57,14 @@ sealed interface SessionRestoreState {
 /**
  * 轻量手工 DI 容器（不引入 Hilt，保持工程可审）。
  *
- * 双对象分工（contracts/mobile/ffi-binding.md §6）：
- *  - [wxlike]：WxlikeClient，类型化动作层（登录/会话/消息/媒体/outbox），**必需**；
- *  - [gateway]：CoreHandle，通用 dispatch + EventSink 事件层 + token 注入，**可选**
- *    （打开失败不阻断动作层，连接态回退到 WxlikeClient.liveInfo）。
+ * 单核分工（issue #528 Batch C；contracts/mobile/ffi-binding.md §6）：
+ *  - [wxlike]：WxlikeClient 类型化动作层（登录/会话/消息/媒体/outbox/连接态），
+ *    是 Android 壳唯一启动的 Rust 内核与唯一 SQLite（wxlike.db）；
+ *  - 不再启动 CoreHandle/CoreGateway 第二内核（client.db 与双通道 token 双写已移除）。
  *
- * 会话持久化（0.6.0 Task 5；issue #514 P0-1 起双通道）：[sessionStore] 用 AndroidKeyStore
- * AES-GCM 加密 token 落盘，冷启动经 [sessionCoordinator] 解密后由 [sessionTokenInjector] 同时
- * 注入 WxlikeCore（业务请求主通道）与 gateway（辅助通道）；退出登录清密文、内存副本与两路 token。
- * 两者独立存储（见 [ServerConfig]）。
+ * 会话持久化（issue #514）：[sessionStore] 用 AndroidKeyStore AES-GCM 加密 token 落盘，
+ * 冷启动经 [sessionCoordinator] 解密后由 [sessionTokenInjector] 注入 WxlikeCore 进程内内存槽；
+ * 退出登录清密文、内存副本与 WxlikeClient token。
  */
 class AppContainer(context: Context) : SessionRefreshTrigger {
 
@@ -95,10 +91,6 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
         private set
 
     @Volatile
-    var gateway: CoreGateway? = null
-        private set
-
-    @Volatile
     var repository: CoreRepository? = null
         private set
 
@@ -109,13 +101,13 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     private var sessionRefreshCoordinator: SessionRefreshCoordinator? = null
 
     /**
-     * 稳定的双通道 token 注入适配器（issue #514 P0-1）：始终读当前 [wxlike] 与 [gateway]。
+     * 单一 token 注入适配器（issue #514 P0-1；Batch C 单核收敛）：始终读当前 [wxlike]。
      * WxlikeCore（Rust WxlikeClient）是 CoreRepository 全部业务请求的真实通道，其为 null 时
-     * [DualChannelTokenInjector.isReady] = false，恢复编排据此拒绝报 Restored，杜绝
-     * 「界面显示已登录、业务请求却没带 token」的假恢复；gateway 为可选辅助通道，best-effort。
+     * [WxlikeTokenInjector.isReady] = false，恢复编排据此拒绝报 Restored，杜绝
+     * 「界面显示已登录、业务请求却没带 token」的假恢复。
      */
     private val sessionTokenInjector: SessionTokenInjector =
-        DualChannelTokenInjector(wxlikeProvider = { wxlike }, gatewayProvider = { gateway })
+        WxlikeTokenInjector(wxlikeProvider = { wxlike })
 
     init {
         openCore()
@@ -129,24 +121,17 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
                 val client = WxlikeCore.open(config.baseUrl, config.wxlikeDbPath)
                 wxlike = client
 
-                // Q-23：必须经 AndroidKeyStore 包裹的 cache-key 注入 open_with_secrets；
-                // provider 构造失败时 gateway 为 null（动作层仍可用，仅辅助通道降级）。
-                // 假恢复防线（P0-1）：gateway 打开失败不影响 WxlikeCore 主通道；WxlikeCore 为 null
-                // 时 restoreSession 经注入器 isReady=false 落到 Rejected("WxlikeCore 未就绪")。
-                val gw = openGatewayWithRetry()
-                gateway = gw
-
-                repository = CoreRepository(client, gw, config, appContext)
+                // 假恢复防线（issue #514 P0-1）：WxlikeCore 为 null 时 restoreSession 经注入器
+                // isReady=false 落到 Rejected("WxlikeCore 未就绪")，绝不假报 Restored。
+                repository = CoreRepository(client, config, appContext)
                 // 数据层运行期 401 经此触发器回调到本容器的单飞续期（修复 refreshSessionAfterUnauthorized 零调用方）。
                 // 注意：launch 接收者是 CoroutineScope，必须用 this@AppContainer 指向容器本身。
                 repository?.sessionRefreshTrigger = this@AppContainer
-                restoreSession(gw)
+                restoreSession()
                 _coreState.value = CoreState.Ready
             } catch (t: Throwable) {
                 wxlike?.close()
-                gateway?.close()
                 wxlike = null
-                gateway = null
                 repository = null
                 sessionCoordinator = null
                 _coreState.value = CoreState.Failed(t)
@@ -156,38 +141,14 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     }
 
     /**
-     * 打开 CoreGateway（Q-23 注入路径），失败做有限次重试，避免一次瞬时失败就让注入通道
-     * 永久为 null。重试耗尽返回 null；调用方必须在恢复编排里据此拒绝报 Restored。
-     */
-    private suspend fun openGatewayWithRetry(): CoreGateway? {
-        var lastError: Throwable? = null
-        repeat(GATEWAY_OPEN_ATTEMPTS) { attempt ->
-            val opened = runCatching {
-                CoreGateway.open(
-                    config.baseUrl,
-                    config.dataDir,
-                    AndroidKeyStoreCacheKeyProvider(appContext),
-                )
-            }.onFailure { lastError = it }.getOrNull()
-            if (opened != null) return opened
-            if (attempt < GATEWAY_OPEN_ATTEMPTS - 1) delay(GATEWAY_RETRY_DELAY_MS)
-        }
-        android.util.Log.w(
-            "WxlikeAppContainer",
-            "CoreGateway.open 重试 $GATEWAY_OPEN_ATTEMPTS 次仍失败，会话注入将降级：${lastError?.javaClass?.simpleName}",
-        )
-        return null
-    }
-
-    /**
-     * 冷启动恢复：解密 Keystore 会话 → 写内存 → 双通道注入（WxlikeCore + CoreGateway）。
+     * 冷启动恢复：解密 Keystore 会话 → 写内存 → 注入 WxlikeCore（单核）。
      * 任何恢复异常都收敛为 [SessionRestoreState.Rejected]（降级未登录），不阻断核心就绪。
      *
      * 假恢复防线（issue #514 P0-1）：[wxlike] 为 null 时 [sessionTokenInjector] 未就绪，
      * 恢复协调器不会返回 Restored，而是 Rejected("业务核心 WxlikeCore 未就绪…")，UI 停在
      * 登录页并展示原因，绝不出现「显示已登录但所有业务请求 401」。
      */
-    private suspend fun restoreSession(gw: CoreGateway?) {
+    private suspend fun restoreSession() {
         // 先建刷新协调器，再把它注入恢复协调器：冷启动 access 过期时先单飞刷新再注入新 access。
         val refreshCoordinator = SessionRefreshCoordinator(
             store = sessionStore,
@@ -220,7 +181,7 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
      */
     suspend fun retrySessionRestore() {
         // UI 重试入口在主线程；解密 Keystore / 刷新网络都切到 IO，避免主线程做重活。
-        withContext(Dispatchers.IO) { restoreSession(gateway) }
+        withContext(Dispatchers.IO) { restoreSession() }
     }
 
     /**
@@ -295,7 +256,7 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     }
 
     /**
-     * 退出登录：清 Keystore 密文 + 内存副本 + CoreHandle token，再走类型化核心 logout
+     * 退出登录：清 Keystore 密文 + 内存副本 + WxlikeClient token，再走类型化核心 logout
      * （清 WxlikeClient 本地凭据/消息/队列）。成功后 UI 回登录屏。
      */
     suspend fun logoutSession() {
@@ -307,9 +268,7 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
 
     fun close() {
         wxlike?.close()
-        gateway?.close()
         wxlike = null
-        gateway = null
         repository = null
         sessionCoordinator = null
         sessionRefreshCoordinator = null
@@ -326,28 +285,19 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
             "AndroidKeyStore 会话加密存储不可用：${t.message ?: t.javaClass.simpleName}",
         )
     }
-
-    companion object {
-        /** CoreGateway.open 重试次数（含首次）与间隔；仅在启动冷路径使用。 */
-        private const val GATEWAY_OPEN_ATTEMPTS = 3
-        private const val GATEWAY_RETRY_DELAY_MS = 300L
-    }
 }
 
 /**
- * 双通道 token 注入适配器（issue #514 P0-1）。
+ * 单一 token 注入适配器（issue #514 P0-1；Batch C 单核收敛）。
  *
- * 旧实现只注入 Kotlin [CoreGateway]（`gatewayProvider()?.setToken`），但 CoreRepository 的
- * 全部业务请求实际走 [WxlikeCore]（Rust `WxlikeClient`），导致 gateway 一路注入成功、
- * 业务请求却不带 token 的断链。现在：
- *  - 主通道 [WxlikeCore]：[isReady] 以它为准（未就绪时恢复编排不得报 Restored，杜绝假恢复）；
- *    [injectToken] 同步写 Rust 内存槽，失败直接抛出让恢复收敛为 Rejected。
- *  - 辅助通道 [CoreGateway]：可选事件/网关通道，best-effort 注入，失败不阻断主通道。
- *  - [clearToken] 两路都清，且各自 best-effort（退出路径不能因一路异常而中断）。
+ * Android 壳只启动 [WxlikeCore]（Rust WxlikeClient，单一 wxlike.db 与进程内 token 槽），
+ * 不再启动 CoreGateway/CoreHandle 第二内核。
+ *  - [isReady] 以 [WxlikeCore] 就绪为准：未就绪时恢复编排不得报 Restored，杜绝假恢复；
+ *  - [injectToken] 同步写 Rust 内存槽，失败直接抛出让恢复收敛为 Rejected；
+ *  - [clearToken] best-effort 清内存 token（退出路径不能因异常中断）。
  */
-private class DualChannelTokenInjector(
+private class WxlikeTokenInjector(
     private val wxlikeProvider: () -> WxlikeCore?,
-    private val gatewayProvider: () -> CoreGateway?,
 ) : SessionTokenInjector {
     override fun isReady(): Boolean = wxlikeProvider() != null
 
@@ -356,13 +306,10 @@ private class DualChannelTokenInjector(
             ?: throw CoreFailure.Unexpected("WxlikeCore 未就绪，无法注入登录 token")
         // 主通道：Rust WxlikeClient 内存槽，CoreRepository 业务请求实际带 Authorization。
         core.setTokenSync(token)
-        // 辅助通道：Kotlin gateway，可选；注入失败不影响主通道恢复。
-        runCatching { gatewayProvider()?.setToken(token) }
     }
 
     override fun clearToken() {
         runCatching { wxlikeProvider()?.clearTokenSync() }
-        runCatching { gatewayProvider()?.clearToken() }
     }
 }
 

@@ -1,9 +1,9 @@
-//! `wxlike-ffi`：把客户端协议层暴露给移动端（ADR-11：Flutter + UniFFI）。
+//! `wxlike-ffi`：把客户端协议层通过 UniFFI 暴露给原生移动端壳（Android Kotlin / iOS Swift）。
 //!
-//! 分工只有一条：**逻辑在 Rust，Dart 只画界面**。
-//! 所以这个 crate 导出的每一个方法都在 Rust 侧做完该做的判断（权限、重试、
-//! 离线兜底、消息怎么变成可渲染的行），再把结果交给绑定。Dart 拿到的
-//! 是"可以直接渲染的东西"，不是"需要再算一遍的原始数据"。
+//! 分工只有一条：**业务逻辑在 Rust，原生壳只画界面并接入平台能力**。
+//! 这个 crate 导出的每个方法都在 Rust 侧做完该做的判断（权限、重试、
+//! 离线兜底、消息怎么变成可渲染的行），再把结果交给绑定；壳侧拿到的是
+//! “可以直接渲染的东西”，不是“需要再算一遍的原始数据”。
 //!
 //! 三条边界：
 //!
@@ -18,11 +18,13 @@
 //!    不在 cmd catalog，要么被移动端保守的 destructive 策略挡住（撤回），
 //!    且都有对应的 UI 确认与服务端鉴权，不构成对通用命令策略的绕过。
 //! 3. **本地库只做渲染缓存**。未读、排序、序列号的真相在服务端信箱
-//!    （`crates/message`）；这里的 SQLite 只存"断网时还能显示什么"。
+//!    （`crates/message`）；这里的 SQLite 只存“断网时还能显示什么”。
 //!
-//! 会话凭据与消息正文存在应用私有目录的同一个 SQLite 文件里（与桌面端
-//! `LocalStore` 同口径：本地不做静态加密）。这是已知待加固项，见
-//! `docs/mobile-acceptance.md`。
+//! 凭据存储（issue #514）：access / refresh token 由原生壳经 Android Keystore /
+//! iOS Keychain 加密持久化，冷启动解密后注入 `WxlikeClient` 的进程内内存槽；
+//! Rust 侧 SQLite（`wxlike.db`）只缓存消息 / 会话 / outbox，**绝不写明文 token**。
+//! 消息正文缓存仍位于应用私有目录 SQLite，本地不做静态加密（已知待加固项，
+//! 见 `docs/mobile-acceptance.md`）。
 
 // MSVC 的 link.exe 在给 cdylib 生成导入库时会往 stdout 打一行
 // "正在创建库 … 和对象 …"。那是正常提示，但 rustc 1.9x 起把它算作

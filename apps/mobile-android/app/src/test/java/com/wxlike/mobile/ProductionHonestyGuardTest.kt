@@ -45,10 +45,17 @@ class ProductionHonestyGuardTest {
     @Test
     fun sessionPersistence_wiredEndToEnd() {
         val mainDir = locateMainJavaDir()
-        val coreGateway = read(mainDir, "core/CoreGateway.kt")
-        assertTrue("CoreGateway 必须暴露 setToken", coreGateway.contains("fun setToken("))
-        assertTrue("CoreGateway.setToken 必须真调 handle.setToken", coreGateway.contains("handle.setToken("))
-        assertTrue("CoreGateway 必须暴露 clearToken", coreGateway.contains("fun clearToken("))
+
+        // Batch C（issue #528）：Android 单核收敛——CoreHandle/CoreGateway 第二内核已移除，
+        // 唯一业务通道是 WxlikeCore（Rust WxlikeClient）。静态断言锁死，防止双核回潮。
+        assertFalse(
+            "CoreGateway.kt 必须已删除（Android 不再启动 CoreHandle 第二内核）",
+            File(mainDir, "com/wxlike/mobile/core/CoreGateway.kt").exists(),
+        )
+        assertFalse(
+            "ActionIds.kt（CoreHandle dispatch 缺口清单）随第二内核一并移除",
+            File(mainDir, "com/wxlike/mobile/core/ActionIds.kt").exists(),
+        )
 
         val container = read(mainDir, "di/AppContainer.kt")
         assertTrue("AppContainer 必须接 AndroidKeyStore 加密存储", container.contains("AndroidKeyStoreSessionCipher"))
@@ -56,16 +63,23 @@ class ProductionHonestyGuardTest {
         assertTrue("AppContainer 必须有登录后持久化入口", container.contains("persistSessionAfterLogin"))
         assertTrue("AppContainer 必须有退出清除入口", container.contains("logoutSession"))
         assertTrue("AppContainer 必须在启动时恢复会话", container.contains("restoreSession("))
+        assertTrue("AppContainer 必须使用单一 WxlikeTokenInjector", container.contains("WxlikeTokenInjector"))
+        assertTrue("WxlikeTokenInjector 必须真调 WxlikeCore.setTokenSync", container.contains("setTokenSync"))
+        assertTrue("WxlikeTokenInjector 必须清 WxlikeCore token", container.contains("clearTokenSync"))
+        // 双核回潮防线：不得再 import/启动第二内核或使用双通道注入器。
+        assertFalse(
+            "AppContainer 不得再 import CoreGateway",
+            container.contains("import com.wxlike.mobile.core.CoreGateway"),
+        )
+        assertFalse("AppContainer 不得再调用 CoreGateway.open", container.contains("CoreGateway.open"))
+        assertFalse("AppContainer 不得再使用 DualChannelTokenInjector", container.contains("DualChannelTokenInjector"))
+        assertFalse("AppContainer 不得再启动 openGatewayWithRetry", container.contains("openGatewayWithRetry"))
 
         val login = read(mainDir, "ui/v2/pages/auth/LoginPageScreen.kt")
         assertTrue("登录成功必须调用持久化收口", login.contains("persistSessionAfterLogin"))
 
         val settings = read(mainDir, "ui/v2/pages/settings/SettingsPageScreen.kt")
         assertTrue("退出登录必须走容器完整清除", settings.contains("logoutSession"))
-
-        val actionIds = read(mainDir, "core/ActionIds.kt")
-        assertTrue("ActionIds 注释必须反映 set_token 已导出", actionIds.contains("set_token/clear_token 已导出"))
-        assertTrue("ActionIds 必须写明真实注入点", actionIds.contains("CoreGateway.setToken"))
     }
 
     @Test
