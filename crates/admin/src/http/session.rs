@@ -13,7 +13,7 @@ use crate::error::{AdminError, Result};
 use crate::offload::offload;
 use crate::rbac::Role;
 use wxlike_platform::extract::{ApiJson, PeerAddr};
-use wxlike_platform::SessionDevice;
+use wxlike_platform::{SessionDevice, SessionPair};
 
 use super::Shared;
 
@@ -122,72 +122,88 @@ pub(super) async fn login(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     // 登录里有 argon2 校验 + 会话表写入 + 可能的平台签发：整段进阻塞池（ADR-28）。
-    let reply = offload(move || -> Result<LoginReply> {
-        // 1) 先走 adminx 本地账号体系：口令、TOTP、退避、停用、角色都在这一层判定。
-        let (local_session, legacy_token) = app.accounts.login(
-            &body.username,
-            &body.password,
-            body.totp.as_deref(),
-            app.cfg.session_ttl_ms,
-            &ip,
-        )?;
-        tracing::info!(
-            actor = %local_session.actor,
-            role = local_session.role.as_str(),
-            mfa = local_session.mfa,
-            "后台登录"
-        );
-
-        // 2) 未装配平台会话句柄（只读测试装配 / 平台库打开失败）：回退本地会话，
-        //    响应显式 platform:false，绝不伪装成平台会话对。
-        let Some(issuer) = app.session_issuer().cloned() else {
-            return Ok(LoginReply::local(legacy_token, local_session));
-        };
-
-        // 3) 已挂平台句柄但缺归属用户：明确 503，不伪造签发。
-        let Some(platform_user_id) = app.cfg.platform_admin_user_id.clone() else {
-            return Err(AdminError::PlatformUserMissing);
-        };
-
-        // 4) 经平台公开门面签发 admin audience 会话对（平台写 sessions.audience='admin'
-        //    与 identity_refresh.audience='admin'）。
-        let device = SessionDevice {
-            device_id: None,
-            device_name: user_agent,
-            ip: Some(ip.clone()),
-        };
-        let pair =
-            issuer.issue_admin_pair(&platform_user_id, app.cfg.session_ttl_ms, Some(&device))?;
-
-        // 5) 用平台 access token 桥接一条本地会话行，门内既有 accounts.session()
-        //    即可识别 Bearer；删掉第 1 步的临时本地令牌行，避免两枚有效会话。
-        let _ = app.accounts.logout(&legacy_token);
-        app.accounts
-            .bind_platform_session(&BindPlatformSessionInput {
-                account_id: &local_session.account_id,
-                mfa: local_session.mfa,
-                expires_at: pair.expires_at,
-                ip: &ip,
-                access_token: &pair.access_token,
-                sid: &pair.sid,
-                platform_user_id: &pair.user_id,
-                refresh_token: &pair.refresh_token,
-            })?;
-        let bridged = app
-            .accounts
-            .session(&pair.access_token)?
-            .unwrap_or(local_session);
-        Ok(LoginReply::platform(
-            pair.access_token,
-            pair.refresh_token,
-            pair.expires_at,
-            pair.audience,
-            pair.sid,
-            bridged,
-        ))
-    })
-    .await?;
+    let reply = offload(move || login_blocking(app, body, ip, user_agent)).await?;
     Ok(Json(reply))
+}
+
+/// 阻塞池内执行的登录主流程：先过 adminx 本地账号体系，再按需签发平台会话对。
+fn login_blocking(
+    app: Shared,
+    body: LoginBody,
+    ip: String,
+    user_agent: Option<String>,
+) -> Result<LoginReply> {
+    // 1) 先走 adminx 本地账号体系：口令、TOTP、退避、停用、角色都在这一层判定。
+    let (local_session, legacy_token) = app.accounts.login(
+        &body.username,
+        &body.password,
+        body.totp.as_deref(),
+        app.cfg.session_ttl_ms,
+        &ip,
+    )?;
+    tracing::info!(
+        actor = %local_session.actor,
+        role = local_session.role.as_str(),
+        mfa = local_session.mfa,
+        "后台登录"
+    );
+    issue_platform_login_reply(&app, local_session, &legacy_token, &ip, user_agent)
+}
+
+/// 平台句柄可用时签发 admin audience 会话对并桥接本地会话；未装配则回退本地会话。
+fn issue_platform_login_reply(
+    app: &Shared,
+    local_session: Session,
+    legacy_token: &str,
+    ip: &str,
+    user_agent: Option<String>,
+) -> Result<LoginReply> {
+    // 2) 未装配平台会话句柄（只读测试装配 / 平台库打开失败）：回退本地会话，
+    //    响应显式 platform:false，绝不伪装成平台会话对。
+    let Some(issuer) = app.session_issuer().cloned() else {
+        return Ok(LoginReply::local(legacy_token.to_string(), local_session));
+    };
+
+    // 3) 已挂平台句柄但缺归属用户：明确 503，不伪造签发。
+    let Some(platform_user_id) = app.cfg.platform_admin_user_id.clone() else {
+        return Err(AdminError::PlatformUserMissing);
+    };
+
+    // 4) 经平台公开门面签发 admin audience 会话对（平台写 sessions.audience='admin'
+    //    与 identity_refresh.audience='admin'）。
+    let device = SessionDevice {
+        device_id: None,
+        device_name: user_agent,
+        ip: Some(ip.to_string()),
+    };
+    let pair = issuer.issue_admin_pair(&platform_user_id, app.cfg.session_ttl_ms, Some(&device))?;
+
+    // 5) 用平台 access token 桥接一条本地会话行，门内既有 accounts.session()
+    //    即可识别 Bearer；删掉第 1 步的临时本地令牌行，避免两枚有效会话。
+    let _ = app.accounts.logout(legacy_token);
+    app.accounts
+        .bind_platform_session(&BindPlatformSessionInput {
+            account_id: &local_session.account_id,
+            mfa: local_session.mfa,
+            expires_at: pair.expires_at,
+            ip,
+            access_token: &pair.access_token,
+            sid: &pair.sid,
+            platform_user_id: &pair.user_id,
+            refresh_token: &pair.refresh_token,
+        })?;
+    let bridged = app
+        .accounts
+        .session(&pair.access_token)?
+        .unwrap_or(local_session);
+    Ok(LoginReply::platform(
+        pair.access_token,
+        pair.refresh_token,
+        pair.expires_at,
+        pair.audience,
+        pair.sid,
+        bridged,
+    ))
 }
 
 pub(super) async fn logout(State(app): State<Shared>, incoming: AdminAuth) -> Result<StatusCode> {
@@ -203,6 +219,60 @@ pub(super) async fn logout(State(app): State<Shared>, incoming: AdminAuth) -> Re
 #[derive(Deserialize)]
 pub(super) struct RefreshBody {
     refresh_token: String,
+}
+
+/// refresh 重放命中后，best-effort 同步删除 adminx 本地桥接会话、吊销平台 sid 链并记台账。
+///
+/// 平台已在事务内吊销整条 sid 链；这里的本地同步仅为让同 sid 旧 access 在门内立即失效，
+/// 任何一步失败都不改变 401 结论（调用方以 `let _ =` 丢弃结果）。
+fn sync_replayed_sid_blocking(app: Shared, sid: String) -> Result<()> {
+    if let Some(target) = app.accounts.session_by_sid(&sid)? {
+        app.accounts.delete_sessions_by_sid(&sid)?;
+        if let Some(uid) = target.platform_user_id.as_deref() {
+            if let Some(iss) = app.session_issuer() {
+                let _ = iss.revoke_sid_chain(uid, &sid);
+            }
+        }
+    }
+    app.accounts
+        .record_revoked_sid(&sid, "system:refresh-replay")?;
+    Ok(())
+}
+
+/// 旋转成功后把新 access/refresh 桥接到同一本地会话（同 sid），门内即可识别新 Bearer。
+fn bridge_rotated_session_blocking(app: Shared, pair: SessionPair, ip: String) -> Result<()> {
+    if let Some(existing) = app.accounts.session_by_sid(&pair.sid)? {
+        app.accounts.delete_sessions_by_sid(&pair.sid)?;
+        app.accounts
+            .bind_platform_session(&BindPlatformSessionInput {
+                account_id: &existing.account_id,
+                mfa: existing.mfa,
+                expires_at: pair.expires_at,
+                ip: &ip,
+                access_token: &pair.access_token,
+                sid: &pair.sid,
+                platform_user_id: &pair.user_id,
+                refresh_token: &pair.refresh_token,
+            })?;
+    } else {
+        tracing::warn!(
+            sid = %pair.sid,
+            "refresh 旋转成功但无本地桥接会话，仅返回平台会话对"
+        );
+    }
+    Ok(())
+}
+
+/// 构造 refresh 成功响应（`token` 与 `access_token` 同值，兼容旧前端）。
+fn refresh_reply(pair: &SessionPair) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "access_token": pair.access_token,
+        "refresh_token": pair.refresh_token,
+        "expires_at": pair.expires_at,
+        "audience": pair.audience,
+        "sid": pair.sid,
+        "token": pair.access_token,
+    }))
 }
 
 /// `POST /api/admin/auth/refresh`（公开：body 带 refresh_token，无 access bearer）。
@@ -256,21 +326,7 @@ pub(super) async fn refresh(
             // 保证同 sid 的旧 access 在门内也立即失效（best-effort，不改变 401 结论）。
             let sync_app = app.clone();
             let sync_sid = sid.clone();
-            let _ = offload(move || -> Result<()> {
-                if let Some(target) = sync_app.accounts.session_by_sid(&sync_sid)? {
-                    sync_app.accounts.delete_sessions_by_sid(&sync_sid)?;
-                    if let Some(uid) = target.platform_user_id.as_deref() {
-                        if let Some(iss) = sync_app.session_issuer() {
-                            let _ = iss.revoke_sid_chain(uid, &sync_sid);
-                        }
-                    }
-                }
-                sync_app
-                    .accounts
-                    .record_revoked_sid(&sync_sid, "system:refresh-replay")?;
-                Ok(())
-            })
-            .await;
+            let _ = offload(move || sync_replayed_sid_blocking(sync_app, sync_sid)).await;
             tracing::warn!(sid = %sid, "admin refresh 重放，已同步吊销本地桥接与台账");
             return Err(AdminError::RefreshReplayed(sid));
         }
@@ -281,41 +337,9 @@ pub(super) async fn refresh(
     let bridge_app = app.clone();
     let bridge_pair = pair.clone();
     let bridge_ip = ip.clone();
-    offload(move || -> Result<()> {
-        if let Some(existing) = bridge_app.accounts.session_by_sid(&bridge_pair.sid)? {
-            bridge_app
-                .accounts
-                .delete_sessions_by_sid(&bridge_pair.sid)?;
-            bridge_app
-                .accounts
-                .bind_platform_session(&BindPlatformSessionInput {
-                    account_id: &existing.account_id,
-                    mfa: existing.mfa,
-                    expires_at: bridge_pair.expires_at,
-                    ip: &bridge_ip,
-                    access_token: &bridge_pair.access_token,
-                    sid: &bridge_pair.sid,
-                    platform_user_id: &bridge_pair.user_id,
-                    refresh_token: &bridge_pair.refresh_token,
-                })?;
-        } else {
-            tracing::warn!(
-                sid = %bridge_pair.sid,
-                "refresh 旋转成功但无本地桥接会话，仅返回平台会话对"
-            );
-        }
-        Ok(())
-    })
-    .await?;
+    offload(move || bridge_rotated_session_blocking(bridge_app, bridge_pair, bridge_ip)).await?;
 
-    Ok(Json(serde_json::json!({
-        "access_token": pair.access_token,
-        "refresh_token": pair.refresh_token,
-        "expires_at": pair.expires_at,
-        "audience": pair.audience,
-        "sid": pair.sid,
-        "token": pair.access_token,
-    })))
+    Ok(refresh_reply(&pair))
 }
 
 #[derive(Deserialize, Default)]

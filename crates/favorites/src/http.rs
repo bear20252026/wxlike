@@ -42,8 +42,22 @@ fn limit(params: &Value, default: i64, max: i64) -> i64 {
 
 /// 动作分发。`viewer` 是已鉴权用户 id（挂载层从会话提取，不信任请求体）。
 pub fn dispatch(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> Result<Value> {
+    if action.starts_with("favorite.") {
+        dispatch_favorite(svc, action, params, viewer)
+    } else if action.starts_with("note.") {
+        dispatch_note(svc, action, params, viewer)
+    } else if action.starts_with("sticker.") {
+        dispatch_sticker(svc, action, params, viewer)
+    } else {
+        Err(FavError::NotImplemented(format!(
+            "未注册的收藏域动作: {action}"
+        )))
+    }
+}
+
+/// 收藏域动作（`favorite.*`）。
+fn dispatch_favorite(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> Result<Value> {
     let out = match action {
-        // ---- 收藏 ----
         "favorite.message.add" => {
             let input: MessageFavoriteInput = serde_json::from_value(params.clone())
                 .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
@@ -82,7 +96,18 @@ pub fn dispatch(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> 
             svc.reorder(viewer, &ids)?;
             json!({ "reordered": ids.len() })
         }
-        // ---- 笔记 ----
+        other => {
+            return Err(FavError::NotImplemented(format!(
+                "未注册的收藏域动作: {other}"
+            )));
+        }
+    };
+    Ok(out)
+}
+
+/// 笔记域动作（`note.*`）。
+fn dispatch_note(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> Result<Value> {
+    let out = match action {
         "note.create" => {
             let note = svc.note_create(
                 viewer,
@@ -121,7 +146,18 @@ pub fn dispatch(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> 
             svc.note_delete(viewer, s(params, "id")?)?;
             json!({ "deleted": true })
         }
-        // ---- 表情包 ----
+        other => {
+            return Err(FavError::NotImplemented(format!(
+                "未注册的收藏域动作: {other}"
+            )));
+        }
+    };
+    Ok(out)
+}
+
+/// 表情包域动作（`sticker.*`）。
+fn dispatch_sticker(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> Result<Value> {
+    let out = match action {
         "sticker.pack.create" => {
             let input: StickerPackInput = serde_json::from_value(params.clone())
                 .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
