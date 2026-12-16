@@ -1,0 +1,103 @@
+//! G02 身份域服务端挂载：登录挑战/校验/重发、登录方式、设备密钥轮换、
+//! 桌面扫码登录（bind/refresh/scan/approve/reject/poll）与隐私策略评估。
+//!
+//! 口径（与 `mount_common` / `commerce_mount` 一致）：
+//! * actor 只来自平台 sessions 表（`actor_of`），不信请求体自报；公开的登录/扫码
+//!   预认证面用域内 PKCE/验证码状态机做凭据，不绕过平台鉴权中间件。
+//! * 短信通道在本构建未接供应商：`UnconfiguredSmsSender` fail-closed，挑战/重发
+//!   一律 501 `SMS_CHANNEL_NOT_CONFIGURED`，**绝不回显/伪造验证码**。
+//! * 错误只回稳定分类码（`{"error":"CODE"}`），不回显内部细节。
+//! * 同步 rusqlite 段整段进 `spawn_blocking`（ADR-28），async handler 不持连接锁。
+//!
+//! 说明：`/api/keys/rotate` 的域实现（`wxlike_security::device_keys::rotate`）已存在，
+//! 但服务端尚未装配 `security_device_key` 迁移与 `PreKeyBundle` 反序列化/验签，
+//! 且轮换要求设备已有密钥行；在该装配补齐前，路由真实存在、先做鉴权与参数校验，
+//! 再诚实回 501 `KEY_ROTATION_NOT_CONFIGURED`，不伪造轮换成功。
+//!
+//! 子模块按子域拆分：`sms`（登录方式/挑战/校验/重发/密钥轮换）、`qr`（扫码
+//! 建票/扫描/批准/绑定/刷新/轮询/兑换）、`refresh`（刷新令牌旋转）、`session`
+//! （隐私策略评估），共享状态与阻塞辅助在 `support`。公开路由路径、错误码与
+//! 鉴权行为与拆分前单文件版本 100% 等价。
+
+// axum `Response` 本体超过 clippy `result_large_err` 的 128 字节阈值；本模块的
+// 阻塞 DB 辅助函数/闭包以 `Result<_, Response>` 为既有错误形状，错误只在鉴权/坏输入
+// 冷路径构造（与 `mount_common.rs` 装箱理由一致）。模块级定向豁免该 lint，不影响其它
+// clippy 规则，也不改运行时类型/行为。
+#![allow(clippy::result_large_err)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::routing::{get, post};
+use axum::Router;
+use wxlike_platform::PlatformState;
+
+use support::{spawn_qr_counter_sweeper, IdentityState};
+
+mod qr;
+mod refresh;
+mod session;
+mod sms;
+mod support;
+
+use qr::*;
+use refresh::*;
+use session::*;
+use sms::*;
+
+#[cfg(test)]
+mod tests;
+
+/// 装配 G02 身份路由。幂等：`wxlike_identity::migrate` 在平台库上建身份表
+/// （`identity_challenge`/`identity_qr`/`identity_job`/consent 等），`IF NOT EXISTS`。
+pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
+    // 启动时把身份域表打到平台同一个 SQLite 库（与 platform sessions 同库，
+    // 扫码兑换/会话审计可在同一连接内完成）。失败不阻断进程启动之外的语义：
+    // 这里直接返回错误，让组合根显式暴露迁移问题，而不是带着缺表跑。
+    {
+        let conn = platform
+            .db()
+            .lock()
+            .map_err(|e| anyhow::anyhow!("identity db lock: {e}"))?;
+        wxlike_identity::migrate(&conn).map_err(|e| anyhow::anyhow!("identity migrate: {e}"))?;
+    }
+
+    // 建票计数表后台低频清理（45s 一轮，限量删过期桶）；多实例各自运行也幂等安全。
+    spawn_qr_counter_sweeper(platform.clone());
+
+    let state = IdentityState {
+        platform: platform.clone(),
+        resend_cooldown: Arc::new(Mutex::new(HashMap::new())),
+    };
+    let router = Router::new()
+        // 登录方式清单（公开，供登录页渲染）。
+        .route("/api/login/methods", get(login_methods))
+        // 短信验证码挑战 / 校验 / 重发（公开预认证面）。
+        // 桌面桥历史路径 `/api/login/*` 与 mobile FFI 契约路径
+        // `/api/v1/identity/login/*` 共用同一 handler，不复制逻辑。
+        .route("/api/login/challenge", post(login_challenge))
+        .route("/api/v1/identity/login/challenge", post(login_challenge))
+        .route("/api/login/verify", post(login_verify))
+        .route("/api/v1/identity/login/verify", post(login_verify))
+        .route("/api/login/resend", post(login_resend))
+        .route("/api/v1/identity/login/resend", post(login_resend))
+        // 设备密钥轮换（会话鉴权）。
+        .route("/api/keys/rotate", post(keys_rotate))
+        // 桌面扫码登录：建票（PKCE 流入口）+ 桥碎片实际使用的带 challenge_id 路径。
+        .route("/api/qr/login", post(qr_create))
+        .route("/api/qr/login/scan", post(qr_scan))
+        .route("/api/qr/login/bind", post(qr_bind_shorthand))
+        .route("/api/qr/login/refresh", post(qr_refresh_shorthand))
+        .route("/api/qr/login/{challenge_id}/approve", post(qr_approve))
+        .route("/api/qr/login/{challenge_id}/reject", post(qr_reject))
+        .route("/api/qr/login/{challenge_id}/bind", post(qr_bind))
+        .route("/api/qr/login/{challenge_id}/refresh", post(qr_refresh))
+        .route("/api/qr/login/{challenge_id}/exchange", post(qr_exchange))
+        .route("/api/qr/login/{challenge_id}", get(qr_poll))
+        // 刷新令牌旋转（公开）：旧 refresh 一次性失效，签发新 access+refresh。
+        .route("/api/auth/refresh", post(auth_refresh))
+        // 隐私策略评估（会话鉴权，纯函数判定）。
+        .route("/api/privacy/evaluate", post(privacy_evaluate))
+        .with_state(state);
+    Ok(router)
+}

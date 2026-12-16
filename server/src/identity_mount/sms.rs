@@ -1,0 +1,288 @@
+//! 短信登录预认证面：登录方式清单、验证码挑战/校验/重发，以及设备密钥轮换占位。
+//!
+//! 公开路由路径、错误码与鉴权行为与拆分前 `identity_mount.rs` 完全一致。
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::json;
+use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
+use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
+use wxlike_identity::sqlport::SqliteExec;
+use wxlike_platform::AccountSessions;
+
+use crate::mount_common::{actor_of, err_response, parse_json};
+
+use super::support::{
+    db_value, id_error_response, identity_pepper, now_ms, platform_call, require_str,
+    valid_default_cc, IdentityState, RESEND_COOLDOWN_MS,
+};
+
+// ---------------------------------------------------------------------------
+// 登录方式
+// ---------------------------------------------------------------------------
+
+/// `GET /api/login/methods`：当前构建可用的登录方式。短信通道未配置时如实标
+/// `available:false`，不假装可发短信；密码登录走平台既有 `/api/login`。
+pub(super) async fn login_methods() -> Response {
+    Json(json!({
+        "methods": [
+            {"id": "password", "available": true, "label": "账号密码"},
+            {"id": "qr", "available": true, "label": "扫码登录"},
+            {"id": "sms", "available": false, "label": "短信验证码",
+             "reason": "SMS_CHANNEL_NOT_CONFIGURED"}
+        ],
+        "sms_configured": false,
+        "qr_configured": true
+    }))
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// 短信登录挑战 / 校验 / 重发
+// ---------------------------------------------------------------------------
+
+/// `POST /api/login/challenge`（公开）：校验手机号与用途后走域状态机；短信供应商
+/// 缺失时域内 fail-closed 返回投递失败，这里映射为 501，绝不回显验证码。
+pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Response {
+    let Some(payload) = parse_json(&body) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let Some(phone) = require_str(&payload, "phone") else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let purpose_raw = payload
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .unwrap_or("login");
+    let Some(purpose) = SmsPurpose::parse(purpose_raw) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    // 契约 challenge.default_cc：`+` 开头 1–3 位数字；缺省 +86。
+    let default_cc = payload
+        .get("default_cc")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("+86");
+    if !valid_default_cc(default_cc) {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    }
+    let device_id = payload
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let ip = payload.get("ip").and_then(|v| v.as_str()).unwrap_or("");
+    let phone = phone.to_string();
+    let default_cc = default_cc.to_string();
+    let device_id = device_id.to_string();
+    let ip = ip.to_string();
+
+    let result = db_value(&s.platform, move |conn| {
+        let exec = SqliteExec(conn);
+        let issued = sms_channel::issue_and_deliver_with(
+            &exec,
+            &UnconfiguredSmsSender,
+            &sms_channel::IssueAndDeliverInput {
+                phone_raw: &phone,
+                default_cc: &default_cc,
+                purpose,
+                device_id: &device_id,
+                ip: &ip,
+                pepper: &identity_pepper(),
+                limits: DEFAULT_LIMITS,
+                now: now_ms(),
+            },
+        );
+        match issued {
+            Ok(issued) => Ok(json!({
+                "challenge_id": issued.id,
+                "expires_at": issued.expires_at,
+                "expires_at_ms": issued.expires_at,
+                "resend_after_ms": issued.resend_after,
+                "default_cc": default_cc,
+                "delivery": "sms",
+                "delivered": true
+            })),
+            Err(sms_channel::SmsIssueError::Delivery { source, .. }) => match source {
+                sms_channel::SmsSendError::NotConfigured(_) => Err(err_response(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "SMS_CHANNEL_NOT_CONFIGURED",
+                )),
+                sms_channel::SmsSendError::RateLimited { .. } => Err(err_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "SMS_RATE_LIMITED",
+                )),
+                sms_channel::SmsSendError::Provider { .. } => {
+                    Err(err_response(StatusCode::BAD_GATEWAY, "SMS_PROVIDER_ERROR"))
+                }
+            },
+            Err(sms_channel::SmsIssueError::Challenge(e)) => Err(id_error_response(&e)),
+        }
+    })
+    .await;
+
+    match result {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// `POST /api/login/verify`（公开）：校验验证码状态机；通过后经平台会话门面签发
+/// 真实 Bearer token（不绕过鉴权中间件）。短信未配置时该路径在默认构建不可达。
+pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) -> Response {
+    let Some(payload) = parse_json(&body) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let Some(challenge_id) = require_str(&payload, "challenge_id") else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let Some(code) = require_str(&payload, "code") else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let challenge_id = challenge_id.to_string();
+    let code = code.to_string();
+
+    let verified = db_value(&s.platform, move |conn| {
+        let exec = SqliteExec(conn);
+        match login_challenge::verify_with(
+            &exec,
+            &challenge_id,
+            &code,
+            &identity_pepper(),
+            now_ms(),
+        ) {
+            Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
+            Err(e) => Err(id_error_response(&e)),
+        }
+    })
+    .await;
+
+    let phone = match verified {
+        Ok(v) => v["phone_e164"].as_str().unwrap_or_default().to_string(),
+        Err(r) => return r,
+    };
+    if phone.is_empty() {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL");
+    }
+    // 经公开门面签发平台 session pair：access 落平台 sessions 表，refresh 走
+    // identity_refresh 链（独立随机值，与 access 不同），同一 sid 归组。
+    let ttl_ms = s.platform.options().session_ttl_ms;
+    let pair = match platform_call(&s.platform, move |p| {
+        p.issue_session_pair(&phone, "user", ttl_ms)
+    })
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            tracing::warn!(%err, "login verify 签发平台会话失败");
+            return err_response(StatusCode::INTERNAL_SERVER_ERROR, "SESSION_ISSUANCE_FAILED");
+        }
+    };
+    if pair.access_token == pair.refresh_token {
+        tracing::error!("login verify 签发的 access/refresh 相同，拒绝返回");
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, "SESSION_ISSUANCE_FAILED");
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "sid": pair.sid,
+            "access_token": pair.access_token,
+            "refresh_token": pair.refresh_token,
+            "expires_at": pair.expires_at,
+            "audience": pair.audience,
+            "user_id": pair.user_id,
+            // 兼容桌面桥旧字段。
+            "token": pair.access_token,
+            "expires_in": ttl_ms / 1000
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /api/login/resend`（公开；mobile 契约路径 `/api/v1/identity/login/resend`
+/// 共用本 handler）：按同一 challenge 重发语义实现。
+///
+/// * 限流：同手机号（mobile 重发常不带 phone，则退化为按 challenge_id）60s 内只发
+///   一次，超出回 429 `SMS_RESEND_TOO_SOON`；
+/// * 短信供应商缺失：通过限流与参数校验后诚实回 501 `SMS_CHANNEL_NOT_CONFIGURED`，
+///   不生成/回显验证码。
+pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) -> Response {
+    let Some(payload) = parse_json(&body) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let Some(challenge_id) = require_str(&payload, "challenge_id") else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let purpose_raw = payload
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .unwrap_or("login");
+    if SmsPurpose::parse(purpose_raw).is_none() {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    }
+    let phone = payload
+        .get("phone")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    // 限流键：优先手机号；mobile 控制器重发时未保留 phone，按 challenge_id 关联。
+    let key = match phone {
+        Some(p) => format!("phone:{p}"),
+        None => format!("cid:{challenge_id}"),
+    };
+    let now = now_ms();
+    {
+        let mut cooldown = s
+            .resend_cooldown
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(last) = cooldown.get(&key) {
+            if now - last < RESEND_COOLDOWN_MS {
+                return err_response(StatusCode::TOO_MANY_REQUESTS, "SMS_RESEND_TOO_SOON");
+            }
+        }
+        cooldown.insert(key, now);
+    }
+    // 本构建未接短信供应商：fail-closed 501（与 challenge 同口径）。
+    err_response(StatusCode::NOT_IMPLEMENTED, "SMS_CHANNEL_NOT_CONFIGURED")
+}
+
+// ---------------------------------------------------------------------------
+// 设备密钥轮换
+// ---------------------------------------------------------------------------
+
+/// `POST /api/keys/rotate`（会话鉴权）：校验 actor 与请求形状；服务端密钥库装配
+/// 补齐前诚实 501，不伪造轮换代次。
+pub(super) async fn keys_rotate(
+    State(s): State<IdentityState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(actor) = actor_of(&s.platform, &headers) else {
+        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    };
+    let Some(payload) = parse_json(&body) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    if require_str(&payload, "device_id").is_none() || require_str(&payload, "reason").is_none() {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    }
+    let Some(bundle) = payload.get("bundle") else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    if !bundle.is_object() {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    }
+    let _ = actor;
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "error": "KEY_ROTATION_NOT_CONFIGURED",
+            "message": "服务端设备密钥轮换装配未就绪（security_device_key 迁移/PreKeyBundle 验签）；未执行任何轮换"
+        })),
+    )
+        .into_response()
+}
