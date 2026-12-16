@@ -1005,6 +1005,8 @@ interface CheckJson {
 
 const REGISTRY_REL = "apps/desktop-web/src/lib/domain-registry.ts";
 const TRANSPORT_REL = "apps/desktop-web/src/lib/core-transport.ts";
+// B3（issue #527）：WALLET_ROUTES 已拆到 transport/routes-wallet.ts，注入底本随之迁移。
+const WALLET_ROUTES_REL = "apps/desktop-web/src/lib/transport/routes-wallet.ts";
 const BRIDGE_REL = "ui/src-tauri/src/core_bridge.rs";
 // 旧 Web UI 的 features 树已随 legacy-ui-final tag 退役删除；下面两个虚拟路径只用于
 // 守卫注入探针（override 合成源，不读盘）。用 join 拼旧布局前缀，避免保留测试里
@@ -1256,10 +1258,11 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
   });
 
   it("注入证明：把一条已交付的路由从表里摘掉（声称迁完、其实出口少一条）→ 判红", () => {
-    const transport = readSource(TRANSPORT_REL);
+    // B3：WALLET_ROUTES 现住在 transport/routes-wallet.ts，注入底本与 override key 同步迁移。
+    const transport = readSource(WALLET_ROUTES_REL);
     const dropped = dropRoute(transport, "/api/wallet/balance");
     expect(dropped).not.toBe(transport);
-    const res = runCheck([], { [TRANSPORT_REL]: dropped });
+    const res = runCheck([], { [WALLET_ROUTES_REL]: dropped });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain("与 core-contract 的 ACTIONS.wallet* 不一致");
   });
@@ -1290,13 +1293,14 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(registryRun.status).toBe(1);
     expect(registryRun.stderr).toContain("解析出 0 个域");
 
-    const transport = readSource(TRANSPORT_REL);
+    // B3：WALLET_ROUTES 现住在 transport/routes-wallet.ts，清空注入改打该文件。
+    const transport = readSource(WALLET_ROUTES_REL);
     const noRoutes = transport.replace(
       /export const WALLET_ROUTES: readonly WalletRoute\[\] = \[[\s\S]*?\n\];/,
       "export const WALLET_ROUTES: readonly WalletRoute[] = [\n];",
     );
     expect(noRoutes).not.toBe(transport);
-    const routesRun = runCheck([], { [TRANSPORT_REL]: noRoutes });
+    const routesRun = runCheck([], { [WALLET_ROUTES_REL]: noRoutes });
     expect(routesRun.status).toBe(1);
     expect(routesRun.stderr).toContain("WALLET_ROUTES 解析出 0 条路由");
   });
@@ -1344,4 +1348,30 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(cleared).toBe(1);
   });
 
+});
+
+// ===========================================================================
+// B3（issue #527）：core-transport.ts 拆成薄壳 + transport/ 目录的形状守卫。
+// 硬验收：壳 ≤80 行；transport/*.ts 每个 ≤300 行；壳经 barrel re-export 保持旧 import 零破坏。
+// ===========================================================================
+describe("B3 拆分形状：薄壳 + transport/ 模块化", () => {
+  const transportDir = path.join(HERE, "transport");
+
+  it("core-transport.ts 是 ≤80 行的薄 re-export 壳", () => {
+    const shell = readSource(TRANSPORT_REL);
+    const lineCount = shell.split("\n").length;
+    expect(lineCount, `core-transport.ts 应 ≤80 行，实际 ${lineCount}`).toBeLessThanOrEqual(80);
+    expect(shell).toMatch(/export \* from "\.\/transport\/index"/);
+  });
+
+  it("transport/*.ts 每个 ≤300 行，且 index barrel 存在", () => {
+    const files = readdirSync(transportDir).filter((name) => name.endsWith(".ts"));
+    expect(files.length, "transport/ 目录应至少有一个模块").toBeGreaterThan(0);
+    for (const file of files) {
+      const text = readFileSync(path.join(transportDir, file), "utf8");
+      const lineCount = text.split("\n").length;
+      expect(lineCount, `transport/${file} 应 ≤300 行，实际 ${lineCount}`).toBeLessThanOrEqual(300);
+    }
+    expect(existsSync(path.join(transportDir, "index.ts"))).toBe(true);
+  });
 });

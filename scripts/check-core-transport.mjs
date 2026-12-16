@@ -21,8 +21,9 @@
  * ## 四份名单必须同源（漂移即红）
  *
  * `lib/domain-registry.ts`（域状态） ∩ `lib/http.ts` 的 `CORE_ONLY_PREFIXES`（遗留出口
- * 的拒绝面） ∩ `lib/core-transport.ts` 的 `WALLET_ROUTES`/`BLOCKED_WALLET_PREFIXES`
- * （路由与显式阻塞） ∩ `shell/core-contract.ts` 的 `ACTIONS.wallet*`（id 只此一份） ∩
+ * 的拒绝面） ∩ `lib/core-transport.ts` 薄壳 + `lib/transport/*.ts` 的 `WALLET_ROUTES`/
+ * `BLOCKED_WALLET_PREFIXES`（路由与显式阻塞；B3 起拆分到 transport 目录，守卫合并读取）
+ * ∩ `shell/core-contract.ts` 的 `ACTIONS.wallet*`（id 只此一份） ∩
  * `ui/src-tauri/src/core_bridge.rs` 的 `wallet_router`（桥真实注册的臂）。
  * 少一条、多一条、写错名字，全部红 —— "UI 声称接了但桥没有那条 action"正是
  * "页面能点 = 完成"这种假绿的形状。
@@ -477,7 +478,15 @@ export function runChecks(overrides = {}) {
     problems,
   );
   const contract = parseContractActions(sources.get("apps/desktop-web/src/shell/core-contract.ts") ?? "", problems);
-  const transportText = sources.get("apps/desktop-web/src/lib/core-transport.ts") ?? "";
+  // B3（issue #527）：路由表 / action 别名块 / BLOCKED 前缀已从 core-transport.ts
+  // 拆到 lib/transport/*.ts；守卫把壳文件与 transport 目录合并成一份虚拟源码再解析，
+  // 四份名单同源对账在拆分后保持不变。override 注入同样作用于这些 key（sources 已被覆盖）。
+  let transportText = sources.get("apps/desktop-web/src/lib/core-transport.ts") ?? "";
+  for (const [rel, text] of sources) {
+    if (rel.startsWith("apps/desktop-web/src/lib/transport/") && rel.endsWith(".ts")) {
+      transportText += `\n${text}`;
+    }
+  }
   const bridgeText = sources.get("ui/src-tauri/src/core_bridge.rs") ?? "";
   const blockedWalletPrefixes = parseArrayConstant(transportText, "BLOCKED_WALLET_PREFIXES", "core-transport.ts", problems);
   // 按域解析四份名单。钱包变量保留原名（JSON 输出与历史注入证明都按它断言）。
@@ -520,7 +529,13 @@ export function runChecks(overrides = {}) {
   /** (a) 遗留出口只许一份：src/lib 里除 http.ts 之外谁都不许直接 fetch。 */
   {
     const offenders = [...byDir.keys()].filter(
-      (dir) => !dir.startsWith("features/") && dir !== LEGACY_EGRESS && dir !== "lib/core-transport.ts",
+      // lib/core-transport.ts 与其拆分后的 lib/transport/ 目录是受控传输层本体
+      // （只经 fetchTransport/核心 dispatch，不直接 fetch），豁免"唯一遗留出口"检查。
+      (dir) =>
+        !dir.startsWith("features/") &&
+        dir !== LEGACY_EGRESS &&
+        dir !== "lib/core-transport.ts" &&
+        !dir.startsWith("lib/transport/"),
     );
     const extraFetches = offenders.flatMap((dir) => (byDir.get(dir) ?? []).filter((h) => h.rule === "direct_fetch"));
     if (extraFetches.length > 0) {
