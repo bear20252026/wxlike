@@ -471,6 +471,71 @@ def run_external_guard(name: str, cmd: list[str]) -> tuple[bool, str]:
     return proc.returncode == 0, output.strip()
 
 
+# ---------------------------------------------------------------------------
+# B4（issue #527）：源码 .inc 清零硬守卫。
+#
+# B1/B2 已把 ui/src-tauri/src/core_bridge 下的 .inc 全部转为标准 .rs 子模块，
+# 全仓 tracked *.inc 基线为 0。此后任何新增/残留的源码 .inc 都必须 FAIL，提示转
+# 标准 .rs 模块，不得回潮。当前不设豁免（INC_ALLOWLIST 为空）；若未来确有合法
+# 例外，必须在此显式登记「精确仓库相对路径」并写明理由——豁免按精确路径匹配，
+# 不按 basename/前缀放宽，避免同名文件被误豁免。
+# ---------------------------------------------------------------------------
+INC_ALLOWLIST: frozenset[str] = frozenset()
+# 构建产物 / 依赖目录里的第三方 .inc 不属于本仓库源码，扫描时剪枝。
+_INC_PRUNE_DIRS = {
+    ".git", "target", "node_modules", "dist", "build", ".venv", "venv",
+    "__pycache__", "coverage", ".gradle", ".m2",
+}
+
+
+def find_inc_source_files(
+    root: pathlib.Path,
+    allowlist: frozenset[str] | set[str] | None = None,
+) -> list[str]:
+    """递归查找 root 下的源码 ``*.inc``，返回排序后的仓库相对 POSIX 路径。
+
+    剪枝 ``.git``/``target``/``node_modules`` 等构建与依赖目录；``allowlist``
+    中的精确相对路径（非 basename、非前缀）视为合法例外并剔除。
+    """
+    if allowlist is None:
+        allowlist = INC_ALLOWLIST
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _INC_PRUNE_DIRS]
+        for name in filenames:
+            if not name.lower().endswith(".inc"):
+                continue
+            rel = pathlib.Path(dirpath, name).relative_to(root).as_posix()
+            if rel not in allowlist:
+                found.append(rel)
+    return sorted(found)
+
+
+def check_no_inc_sources(
+    root: pathlib.Path = ROOT,
+    allowlist: frozenset[str] | set[str] | None = None,
+) -> list[str]:
+    """硬守卫：仓库内不得存在源码 ``.inc``；返回可直接并入 failures 的问题列表。
+
+    无 ``.inc`` 时返回空列表（通过态）。命中时首条给出计数与清零背景，随后逐文件
+    列出路径，末条给出处置提示与显式豁免入口。
+    """
+    offenders = find_inc_source_files(root, allowlist)
+    if not offenders:
+        return []
+    problems = [
+        f"禁止新增源码 .inc：发现 {len(offenders)} 个 .inc 文件"
+        "（B1–B2 已将 ui/src-tauri/src/core_bridge 下 .inc 全部转为标准 .rs 模块，"
+        "全仓基线为 0，不得回潮）："
+    ]
+    problems.extend(f"  - {rel}" for rel in offenders)
+    problems.append(
+        "处理：把 .inc 内容转为标准 .rs 子模块（或删除该文件）；若确有合法例外，"
+        "在 scripts/quality-gate.py 的 INC_ALLOWLIST 显式登记精确仓库相对路径并写明理由。"
+    )
+    return problems
+
+
 def resolve_diff_base() -> str:
     """挑一个能代表"PR 基线"的 ref，别写死 `main...HEAD`。
 
@@ -861,6 +926,14 @@ def main() -> int:
         base = json.loads(BASELINE.read_text(encoding="utf-8"))
 
     failures: list[str] = []
+
+    # B4：源码 .inc 清零硬守卫（全量与 --diff 模式都跑；与指标 ratchet 无关，
+    # 是不可被 --slack 放宽的结构红线）。
+    inc_problems = check_no_inc_sources()
+    if inc_problems:
+        failures.extend(inc_problems)
+    else:
+        print("✓ .inc 清零硬守卫：全仓未发现源码 .inc（B1–B2 已清零，禁止回潮）")
 
     if diff_corr is not None:
         # 仪器修正：新文件不进标量 delta，仅展示原始贡献并受绝对阈值约束。
