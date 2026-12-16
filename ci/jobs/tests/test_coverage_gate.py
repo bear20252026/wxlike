@@ -52,7 +52,7 @@ class InstrumentableLinesTest(unittest.TestCase):
             2: "// 普通注释",
             3: "/// 文档注释",
             4: "#[allow(dead_code)]",
-            5: "#![allow(clippy::too_many_arguments)]",
+            5: "#![allow(clippy::needless_return)]",
             6: "use crate::domain::users::User;",
             7: "pub use crate::domain::users::{",
             8: "    User,",

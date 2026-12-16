@@ -277,6 +277,24 @@ pub struct FfiFavoriteResult {
     pub raw_json: String,
 }
 
+/// [`crate::client::WxlikeClient::favorite_message`] 的 UniFFI 入参记录。
+///
+/// 字段与收藏快照的 HTTP 请求字段一一对应（`sent_at_ms` 为毫秒时间戳，没有则传 0）。
+/// 导出签名由 `&self` + 8 个标量收敛为单个 Record，以满足 clippy
+/// `too_many_arguments` 阈值；移动端在 Kotlin 层组装本记录，对外的
+/// `WxlikeCore.favoriteMessage` 仍保持 8 标量签名不变。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FavoriteMessageArgs {
+    pub source_conv: String,
+    pub source_msg_id: String,
+    pub kind: String,
+    pub text: String,
+    pub media_id: String,
+    pub sender: String,
+    pub sent_at_ms: i64,
+    pub snapshot_label: String,
+}
+
 // ---------------------------------------------------------------- 短信验证码
 
 /// `identity.login.challenge` / `identity.login.resend` 的挑战视图。

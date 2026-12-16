@@ -63,7 +63,6 @@ fn apply_effect(
     Applied::default()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     cfg: RelayCfg,
     mut host: CallHost,
@@ -132,7 +131,6 @@ fn drain_commands(
 }
 
 /// 落地副作用并播放音频；返回（是否挂断，已播放帧数）。
-#[allow(clippy::too_many_arguments)]
 fn apply_and_play(
     pending: &mut Vec<Effect>,
     conv: &str,
@@ -147,7 +145,6 @@ fn apply_and_play(
 }
 
 /// 把这一轮攒下的副作用全部落地；返回是否挂断与要播放的音频帧。
-#[allow(clippy::too_many_arguments)]
 fn apply_all(
     pending: &mut Vec<Effect>,
     conv: &str,

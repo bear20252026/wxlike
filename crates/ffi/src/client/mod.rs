@@ -21,12 +21,12 @@ use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 use crate::cache::Cache;
 use crate::error::{classify, WxlikeError};
 use crate::types::{
-    ChatMessage, ConversationList, ConversationRow, FfiFavoriteResult, FfiForwardResult, FfiFriend,
-    FfiFriendRequest, FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult, FfiMediaUploadSession,
-    FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
-    FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiSmsChallenge, FfiUploadPartAck,
-    FfiUploadProgress, FlushReport, LiveInfo, LiveState, MessagePage, OutboxEntry, OutboxState,
-    OutboxSummary, SendOutcome, SessionInfo, UnreadState,
+    ChatMessage, ConversationList, ConversationRow, FavoriteMessageArgs, FfiFavoriteResult,
+    FfiForwardResult, FfiFriend, FfiFriendRequest, FfiFriendTarget, FfiMediaBlob,
+    FfiMediaUploadResult, FfiMediaUploadSession, FfiMediaUploadStatus, FfiProfile, FfiQrDecision,
+    FfiQrExchangeResult, FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiSmsChallenge,
+    FfiUploadPartAck, FfiUploadProgress, FlushReport, LiveInfo, LiveState, MessagePage,
+    OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo, UnreadState,
 };
 
 mod commerce;
