@@ -507,3 +507,18 @@ ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账
 - `impact`：sqlite3 CLI `.recover` 命令注入（CWE-77），`.recover` 输出可携带攻击者植入的 `.shell`/`.system` 行；运行期不运行 sqlite3 CLI 的 `.recover`、非 root 10001:10001、根文件系统只读，利用需已能写库并诱导把 `.recover` 输出管道给 sqlite3。
 - `why_unfixable`：Debian trixie 13.8 稳定源扫描时点无 FixedVersion（Status=affected）；`sqlite3 3.46.1-7+deb13u2` 为 trixie 源中可用最新版本，Dockerfile `--only-upgrade` 仅覆盖 libc6/libc-bin/libzstd1，无修复版本可升。
 - 到期复核同 §14 的 `review_policy`（2027-01-07 复扫；到期未续：生成器退出 1 + Trivy 不再豁免）。
+
+## 16. 2026-12-16 fixed HIGH 定向升级：CVE-2026-150246（login.defs / passwd 1:4.17.4-2 → 1:4.17.5-0+deb13u1）
+
+### 16.1 发现与定性
+- 2026-12-16 上午，PR #533/#534 的 `image` 作业在 `wxlike-server:ci`（debian 13.8，基础镜像 `debian:trixie-slim@sha256:8aa5a7bf…44a0`）上 Trivy 报 `CRITICAL=0 HIGH=2`，两条同属 `CVE-2026-150246`（shadow-utils LPE：AccountsService 与 shadow-utils 前缀符号链接竞争提权），分别落在 `login.defs` 与 `passwd` 包。
+- 两条均为 `Status: fixed`、`FixedVersion=1:4.17.5-0+deb13u1`（InstalledVersion `1:4.17.4-2`）。按 `ci/jobs/server/image_scan_exceptions.py` 的设计，带 `fixed_version` 的条目不得登记豁免（"patch the image instead of waiving it"），故走镜像定向升级正路，**不改动** `docs/security/image-vuln-exceptions.json`。
+
+### 16.2 原始字段（取自证据 JSON，非转述）
+- 证据报告 `/tmp/evd534/trivy-server-image.json`，sha256 `cf2e80f0f688b3067438faee11f83ef9dbb14fd7f6d0b9a7f1be711477bdd1b9`，`CreatedAt=2026-12-16T08:51:57.569476367Z`，`aquasec/trivy 0.70.0`，`ArtifactName=wxlike-server:ci`，ImageID `sha256:4b86209e…56c4`。
+- 报告共 2 条漏洞（即上述两条）：`login.defs` `1:4.17.4-2`、`passwd` `1:4.17.4-2`，`FixedVersion` 均为 `1:4.17.5-0+deb13u1`，`Severity=HIGH`，`Status=fixed`。
+
+### 16.3 处置（三处 Dockerfile 保持一致）
+- 在 `containers/server/Dockerfile`、`containers/admin/Dockerfile`、`containers/live-ingest/Dockerfile` 运行阶段的 `--only-upgrade` 列表追加 `login.defs passwd`，与既有 `libc6 libc-bin libzstd1` 一并定向升级（三者基础镜像同为 `debian:trixie-slim@sha256:8aa5a7bf…44a0`），并在注释补记 CVE-2026-150246（login.defs/passwd→deb13u1）已有 FixedVersion。
+- 只抬这 5 个包，其余台账包版本不动（例外台账按 CVE+包+版本精确匹配，全量 `upgrade` 会让其余条目失配）；不新增豁免、不放宽 `--fail-on` 阈值、不改 `.github/workflows/**` 与 `ci/jobs/**`。
+- 升级后由 CI `image` 作业重建镜像并重扫权威确认 `CRITICAL/HIGH` 计数；若仍有新 HIGH 或 login.defs/passwd 未升到 `1:4.17.5-0+deb13u1`，按 Trivy 表格行（PkgName/Installed/Fixed）上报，不自行改台账或放宽阈值。
