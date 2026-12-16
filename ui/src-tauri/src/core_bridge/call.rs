@@ -1,3 +1,5 @@
+use super::*;
+
 // ---------------------------------------------------------------------------
 // 通话域（D6 逐域退役）：call.* 全部经认证桥，UI 侧不再自己发 HTTP。
 //
@@ -12,11 +14,11 @@
 // ---------------------------------------------------------------------------
 
 /// 会话 id 进 URL 路径，先做安全校验（空串/`/`/`..` 一律拒）。
-fn call_conv(req: &CoreRequest) -> Result<String, BridgeError> {
+pub(crate) fn call_conv(req: &CoreRequest) -> Result<String, BridgeError> {
     param_path_id(&req.params, "conv")
 }
 
-fn act_call_state<R: tauri::Runtime>(
+pub(crate) fn act_call_state<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -28,7 +30,7 @@ fn act_call_state<R: tauri::Runtime>(
     authed_json(state, "GET", &format!("/api/call/{conv}"), None, None)
 }
 
-fn act_call_start<R: tauri::Runtime>(
+pub(crate) fn act_call_start<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -50,7 +52,7 @@ fn act_call_start<R: tauri::Runtime>(
 }
 
 /// join/leave 同形：无 body 的 POST，204 → {}。
-fn act_call_join<R: tauri::Runtime>(
+pub(crate) fn act_call_join<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -66,7 +68,7 @@ fn act_call_join<R: tauri::Runtime>(
     )
 }
 
-fn act_call_leave<R: tauri::Runtime>(
+pub(crate) fn act_call_leave<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -84,7 +86,7 @@ fn act_call_leave<R: tauri::Runtime>(
 
 /// mute：track/muted 必填；target 可选——**不兜默认**。旧前端单人静音不传
 /// target，服务端按 422 拒绝；桥保持同一行为（透传缺省），不在这里替它补一个。
-fn act_call_mute<R: tauri::Runtime>(
+pub(crate) fn act_call_mute<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -111,7 +113,7 @@ fn act_call_mute<R: tauri::Runtime>(
 }
 
 /// mute-all：全员静音，不需要 target；服务端回 {affected}。
-fn act_call_mute_all<R: tauri::Runtime>(
+pub(crate) fn act_call_mute_all<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -135,7 +137,7 @@ fn act_call_mute_all<R: tauri::Runtime>(
 }
 
 /// lock/record/hand 同形：{value: bool}，204 → {}。
-fn call_toggle_body(req: &CoreRequest) -> Result<Value, BridgeError> {
+pub(crate) fn call_toggle_body(req: &CoreRequest) -> Result<Value, BridgeError> {
     let value = req
         .params
         .get("value")
@@ -144,7 +146,7 @@ fn call_toggle_body(req: &CoreRequest) -> Result<Value, BridgeError> {
     Ok(json!({ "value": value }))
 }
 
-fn act_call_lock<R: tauri::Runtime>(
+pub(crate) fn act_call_lock<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -161,7 +163,7 @@ fn act_call_lock<R: tauri::Runtime>(
     )
 }
 
-fn act_call_record<R: tauri::Runtime>(
+pub(crate) fn act_call_record<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -178,7 +180,7 @@ fn act_call_record<R: tauri::Runtime>(
     )
 }
 
-fn act_call_hand<R: tauri::Runtime>(
+pub(crate) fn act_call_hand<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -195,7 +197,7 @@ fn act_call_hand<R: tauri::Runtime>(
     )
 }
 
-fn act_call_kick<R: tauri::Runtime>(
+pub(crate) fn act_call_kick<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -215,7 +217,7 @@ fn act_call_kick<R: tauri::Runtime>(
 
 /// 投递一条信令（offer/answer/ICE/bye）。信封是不透明的 wxlike_rtc::signal::Signal，
 /// 桥原样转发，绝不改写内容；`from` 由服务端改写，别信客户端。
-fn act_call_signal_post<R: tauri::Runtime>(
+pub(crate) fn act_call_signal_post<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -237,12 +239,18 @@ fn act_call_signal_post<R: tauri::Runtime>(
 }
 
 /// 取走发给我的信令（读即清，服务端队列有界）。回 {signals}。
-fn act_call_signal_take<R: tauri::Runtime>(
+pub(crate) fn act_call_signal_take<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let conv = call_conv(req)?;
-    authed_json(state, "GET", &format!("/api/call/{conv}/signal"), None, None)
+    authed_json(
+        state,
+        "GET",
+        &format!("/api/call/{conv}/signal"),
+        None,
+        None,
+    )
 }

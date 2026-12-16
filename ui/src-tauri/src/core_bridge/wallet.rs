@@ -1,4 +1,6 @@
-fn act_wallet_balance<R: tauri::Runtime>(
+use super::*;
+
+pub(crate) fn act_wallet_balance<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -20,7 +22,7 @@ fn act_wallet_balance<R: tauri::Runtime>(
 /// 桥**不**按 kind 给它补负号：那是在客户端另立一份服务端账本口径（`refund` 算进
 /// 还是算出只有服务端知道），两边各猜一套迟早分叉。`created_at_ms` 按桥的惯例
 /// 转成 ISO-8601（见 `shell/models.ts`）。
-fn ledger_entry(row: &Value) -> Result<Value, BridgeError> {
+pub(crate) fn ledger_entry(row: &Value) -> Result<Value, BridgeError> {
     Ok(json!({
         "entry_id": need_i64(row, "id")?,
         "kind": need_str(row, "kind")?,
@@ -32,7 +34,7 @@ fn ledger_entry(row: &Value) -> Result<Value, BridgeError> {
     }))
 }
 
-fn act_wallet_ledger_page<R: tauri::Runtime>(
+pub(crate) fn act_wallet_ledger_page<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -61,7 +63,7 @@ fn act_wallet_ledger_page<R: tauri::Runtime>(
     }))
 }
 
-fn act_wallet_transfer<R: tauri::Runtime>(
+pub(crate) fn act_wallet_transfer<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -91,7 +93,7 @@ fn act_wallet_transfer<R: tauri::Runtime>(
     Ok(json!({ "transfer_id": need_str(&reply, "transfer_id")? }))
 }
 
-fn act_wallet_redpacket_create<R: tauri::Runtime>(
+pub(crate) fn act_wallet_redpacket_create<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -124,7 +126,7 @@ fn act_wallet_redpacket_create<R: tauri::Runtime>(
 
 /// 红包本体 → UI 形状。`remaining` 是**算出来的**（count − claimed），
 /// 两个加数都来自服务端且都必需，缺任何一个就报错，不许猜 0。
-fn redpacket_record(reply: &Value) -> Result<Value, BridgeError> {
+pub(crate) fn redpacket_record(reply: &Value) -> Result<Value, BridgeError> {
     let count = need_i64(reply, "count")?;
     let claimed = need_i64(reply, "claimed")?;
     Ok(json!({
@@ -143,7 +145,7 @@ fn redpacket_record(reply: &Value) -> Result<Value, BridgeError> {
     }))
 }
 
-fn act_wallet_redpacket_get<R: tauri::Runtime>(
+pub(crate) fn act_wallet_redpacket_get<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -160,7 +162,7 @@ fn act_wallet_redpacket_get<R: tauri::Runtime>(
     redpacket_record(&reply)
 }
 
-fn act_wallet_redpacket_claim<R: tauri::Runtime>(
+pub(crate) fn act_wallet_redpacket_claim<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -183,7 +185,7 @@ fn act_wallet_redpacket_claim<R: tauri::Runtime>(
 /// 没有列表就没有可靠来源：拿本地消息镜像拼一份"我发过的包"会漏掉别人在群里发的、
 /// 还会让"领取"按钮点进一条不存在的路。登记在 [`STUBBED_ACTIONS`]（capabilities
 /// 不吹它），等服务端补 `GET /api/wallet/redpacket` 后接 [`authed_json`] 落实。
-fn act_wallet_redpacket_list<R: tauri::Runtime>(
+pub(crate) fn act_wallet_redpacket_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -193,4 +195,3 @@ fn act_wallet_redpacket_list<R: tauri::Runtime>(
         "服务端没有红包列表路由（GET /api/wallet/redpacket 未挂载）：见 core_bridge 的 STUBBED_ACTIONS".into(),
     ))
 }
-

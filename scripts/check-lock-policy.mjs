@@ -8,7 +8,7 @@
  * 本脚本是**额外守卫**（不是唯一防线，也不再自带一套形状/交集/空串规则）：
  * 1. 调用共享校验器 validate.mjs 做语义校验，并冻结条数 23/9/2；
  * 2. Rust codegen 已生效：build.rs 确实调用共享校验器、自身无第二份规则表、
- *    dispatch.inc 只 include 生成物、无运行时解析残留、lock_policy() 无硬编码 action、
+ *    dispatch.rs 只 include 生成物、无运行时解析残留、lock_policy() 无硬编码 action、
  *    全 Rust 源码不硬编码 deny 文案；
  * 3. TS gen 脚本 import 同一个 loadAndValidate、不自带第二份规则表；
  * 4. 前端 shell codegen（`apps/desktop-web/src/generated/`）由并行前端轮落地；
@@ -29,7 +29,7 @@ const POLICY_PATH = path.join(ROOT, "contracts", "lock-policy.json");
 const VALIDATOR_PATH = path.join(ROOT, "scripts", "lock-policy", "validate.mjs");
 const RUST_MANIFEST_DIR = path.join(ROOT, "ui", "src-tauri");
 const RUST_SRC = path.join(RUST_MANIFEST_DIR, "src");
-const DISPATCH_INC = path.join(RUST_SRC, "core_bridge", "dispatch.inc");
+const DISPATCH_INC = path.join(RUST_SRC, "core_bridge", "dispatch.rs");
 const BUILD_RS = path.join(RUST_MANIFEST_DIR, "build.rs");
 const CARGO_TOML = path.join(RUST_MANIFEST_DIR, "Cargo.toml");
 const FRONTEND_SHELL = path.join(ROOT, "apps", "desktop-web", "src", "shell");
@@ -82,10 +82,10 @@ function stripComments(src) {
     .replace(/\/\/[^\n]*/g, "");
 }
 
-// 2.1 dispatch.inc：必须 include 生成物，且无运行时解析残留。
+// 2.1 dispatch.rs：必须 include 生成物，且无运行时解析残留。
 const dispatchSrc = fs.existsSync(DISPATCH_INC) ? fs.readFileSync(DISPATCH_INC, "utf8") : "";
 if (!dispatchSrc) {
-  fail("找不到 ui/src-tauri/src/core_bridge/dispatch.inc");
+  fail("找不到 ui/src-tauri/src/core_bridge/dispatch.rs");
 } else {
   const dispatchCode = stripComments(dispatchSrc);
 
@@ -94,13 +94,13 @@ if (!dispatchSrc) {
       dispatchCode,
     );
   if (!hasGeneratedInclude) {
-    fail("dispatch.inc 必须 include!(concat!(env!(\"OUT_DIR\"), \"/lock_policy_generated.rs\"))");
+    fail("dispatch.rs 必须 include!(concat!(env!(\"OUT_DIR\"), \"/lock_policy_generated.rs\"))");
   }
   if (!/mod\s+lock_policy_generated\b/.test(dispatchCode)) {
-    fail("dispatch.inc 必须把生成物放进私有 mod lock_policy_generated 再 use");
+    fail("dispatch.rs 必须把生成物放进私有 mod lock_policy_generated 再 use");
   }
   if (!/use\s+lock_policy_generated::\s*\{[^}]*LOCK_ALLOW[^}]*LOCK_DENY[^}]*LOCK_DENY_PREFIXES/.test(dispatchCode)) {
-    fail("dispatch.inc 必须 use 生成物的 LOCK_ALLOW / LOCK_DENY / LOCK_DENY_PREFIXES");
+    fail("dispatch.rs 必须 use 生成物的 LOCK_ALLOW / LOCK_DENY / LOCK_DENY_PREFIXES");
   }
 
   // 运行时解析残留（第六轮已删除）：任一出现即说明 codegen 未收口。
@@ -116,7 +116,7 @@ if (!dispatchSrc) {
   ];
   for (const re of runtimeResidue) {
     if (re.test(dispatchCode)) {
-      fail(`dispatch.inc 仍有运行时锁策略解析残留：${re.source}（应改为编译期 include! 生成物）`);
+      fail(`dispatch.rs 仍有运行时锁策略解析残留：${re.source}（应改为编译期 include! 生成物）`);
     }
   }
 
@@ -307,7 +307,7 @@ if (STRICT_FRONTEND) {
 
 // ---------- 汇总 ----------
 console.log(`contracts/lock-policy.json：allow=${allow.length} deny=${deny.length} deny_prefixes=${prefixes.length}（共享校验器 validate.mjs 通过）`);
-console.log("Rust codegen：build.rs 先调共享校验器再生成 + dispatch.inc include! 生成物（无运行时解析残留）");
+console.log("Rust codegen：build.rs 先调共享校验器再生成 + dispatch.rs include! 生成物（无运行时解析残留）");
 console.log("TS codegen：gen-lock-policy-ts.mjs import 共享 loadAndValidate（无第二份规则表）");
 if (warnings.length) {
   console.warn("\n[WARN] " + warnings.join("\n[WARN] "));

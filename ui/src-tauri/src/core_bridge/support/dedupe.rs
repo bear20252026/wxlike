@@ -47,11 +47,7 @@ impl CoreState {
     /// 锁只在查/写缓存的短临界区内持有；`run`（网络发送 + emit）在锁外执行，
     /// 绝不跨阻塞发送持有锁。并发同 key：首个调用成为 Leader，其余在
     /// [`send_dedupe_wait`] 上等待同一次结果，不会各发一条。
-    pub fn send_dedupe<F>(
-        &self,
-        key: Option<&SendDedupeKey>,
-        run: F,
-    ) -> Result<Value, BridgeError>
+    pub fn send_dedupe<F>(&self, key: Option<&SendDedupeKey>, run: F) -> Result<Value, BridgeError>
     where
         F: FnOnce() -> Result<Value, BridgeError>,
     {
@@ -98,7 +94,10 @@ impl CoreState {
         let now = wxlike_core::types::now_ms();
         // 阶段 A：内存快路径 + 候选占位（原子）。
         let store = {
-            let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cache = self
+                .send_dedupe
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             match cache.entries.get(key).cloned() {
                 Some(SendDedupeEntry::Done { value, at_ms, .. }) => {
                     if now.saturating_sub(at_ms) <= SEND_DEDUPE_TTL_MS {
@@ -135,7 +134,10 @@ impl CoreState {
         // 阶段 B：锁外跨进程 claim（OS 锁仅在文件读写期间持有）。
         match store.claim(key, now) {
             Ok(SendDedupeClaim::Cached(value)) => {
-                let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut cache = self
+                    .send_dedupe
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 cache.entries.insert(
                     key.clone(),
                     SendDedupeEntry::Done {
@@ -172,7 +174,10 @@ impl CoreState {
         loop {
             // 1) 内存快查（短锁）。
             let store = {
-                let cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+                let cache = self
+                    .send_dedupe
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 match cache.entries.get(key) {
                     Some(SendDedupeEntry::Done { value, .. }) => return Some(value.clone()),
                     Some(SendDedupeEntry::InFlight { .. }) => cache.store.clone(),
@@ -185,8 +190,10 @@ impl CoreState {
                 let now = wxlike_core::types::now_ms();
                 match store.poll(key, now) {
                     Ok(Some(value)) => {
-                        let mut cache =
-                            self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut cache = self
+                            .send_dedupe
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
                         cache.entries.insert(
                             key.clone(),
                             SendDedupeEntry::Done {
@@ -208,7 +215,10 @@ impl CoreState {
                 return None;
             }
             let wait = remaining.min(std::time::Duration::from_millis(100));
-            let cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            let cache = self
+                .send_dedupe
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let (guard, _) = self
                 .send_dedupe_cv
                 .wait_timeout(cache, wait)
@@ -221,7 +231,10 @@ impl CoreState {
     pub(crate) fn send_dedupe_complete(&self, key: &SendDedupeKey, value: Value) {
         let now = wxlike_core::types::now_ms();
         let store = {
-            let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cache = self
+                .send_dedupe
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             cache.entries.insert(
                 key.clone(),
                 SendDedupeEntry::Done {
@@ -236,7 +249,9 @@ impl CoreState {
                     .entries
                     .iter()
                     .filter_map(|(k, e)| match e {
-                        SendDedupeEntry::Done { last_used_ms, .. } => Some((*last_used_ms, k.clone())),
+                        SendDedupeEntry::Done { last_used_ms, .. } => {
+                            Some((*last_used_ms, k.clone()))
+                        }
                         SendDedupeEntry::InFlight { .. } => None,
                     })
                     .min_by_key(|(ts, _)| *ts)
@@ -262,7 +277,10 @@ impl CoreState {
     /// 发送失败/未知结果时移除自己的 InFlight 占位并唤醒等待者（错误不缓存、不落盘）。
     pub(crate) fn send_dedupe_abort(&self, key: &SendDedupeKey) {
         let store = {
-            let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cache = self
+                .send_dedupe
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let was_inflight = matches!(
                 cache.entries.get(key),
                 Some(SendDedupeEntry::InFlight { .. })

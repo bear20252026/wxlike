@@ -1,3 +1,5 @@
+use super::super::*;
+
 // ---------------------------------------------------------------------------
 // G06 商业域桥碎片（commerce.*）—— 由 COMMERCE 代理独占新建，R1 串行注册。
 //
@@ -35,7 +37,7 @@
 ///
 /// 签名与 dispatch.inc 里其它 `act_*` 完全一致（四个参数），R1 可直接在
 /// `commerce_router` 的 match 臂里引用。
-fn act_commerce_action<R: tauri::Runtime>(
+pub(crate) fn act_commerce_action<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -49,7 +51,7 @@ fn act_commerce_action<R: tauri::Runtime>(
 }
 
 /// 域路由：`commerce.*` 全部臂。R1 在 route_for 加 `("commerce", _) => commerce_router::<R>`。
-fn commerce_router<R: tauri::Runtime>(
+pub(crate) fn commerce_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -110,16 +112,8 @@ fn commerce_router<R: tauri::Runtime>(
 }
 
 /// 组装动作面请求体：params 原样作为 JSON body；写动作的幂等键同时补进 body。
-fn commerce_params(req: &CoreRequest) -> Value {
-    let mut body = req.params.clone();
-    if let Some(key) = req.idempotency_key.as_deref().filter(|k| !k.trim().is_empty()) {
-        if let Some(obj) = body.as_object_mut() {
-            if !obj.contains_key("idempotency_key") {
-                obj.insert("idempotency_key".to_string(), Value::String(key.to_string()));
-            }
-        }
-    }
-    body
+pub(crate) fn commerce_params(req: &CoreRequest) -> Value {
+    action_surface_params(req)
 }
 
 /// 调通用动作面并做 commerce 专属错误翻译。
@@ -127,7 +121,11 @@ fn commerce_params(req: &CoreRequest) -> Value {
 /// 与 [`authed_json`] 的区别：这里要先看服务端稳定错误标签，把"供应商未配置/
 /// 不可达"显式翻成 NOT_IMPLEMENTED「未接入支付渠道」，其余状态码仍走
 /// [`status_error`] 的统一分类（401/403/404/409/429/5xx）。
-fn commerce_call(state: &AppState, action: &str, req: &CoreRequest) -> Result<Value, BridgeError> {
+pub(crate) fn commerce_call(
+    state: &AppState,
+    action: &str,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
     require_session(state)?;
     let path = format!("/api/v1/commerce/actions/{action}");
     let body = commerce_params(req);
@@ -157,7 +155,7 @@ fn commerce_call(state: &AppState, action: &str, req: &CoreRequest) -> Result<Va
 /// R1 注册到 support_state.inc::IMPLEMENTED_ACTIONS 的完整清单（44 个）。
 /// 仅作登记参考；support_state.inc 由 R1 独占修改，本文件不直接改它。
 #[allow(dead_code)]
-const COMMERCE_ACTIONS: &[&str] = &[
+pub(crate) const COMMERCE_ACTIONS: &[&str] = &[
     "commerce.balance.get",
     "commerce.statement.page",
     "commerce.payment.create",

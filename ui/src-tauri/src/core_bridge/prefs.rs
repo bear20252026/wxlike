@@ -1,4 +1,6 @@
-fn act_preferences_get<R: tauri::Runtime>(
+use super::*;
+
+pub(crate) fn act_preferences_get<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -8,7 +10,7 @@ fn act_preferences_get<R: tauri::Runtime>(
     Ok(preferences_read(state))
 }
 
-fn act_preferences_set<R: tauri::Runtime>(
+pub(crate) fn act_preferences_set<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -29,7 +31,7 @@ fn act_preferences_set<R: tauri::Runtime>(
     preferences_write(app, state, prefs)
 }
 
-fn default_preferences() -> Value {
+pub(crate) fn default_preferences() -> Value {
     json!({
         "theme": "system",
         "compact": false,
@@ -40,7 +42,7 @@ fn default_preferences() -> Value {
     })
 }
 
-fn preferences_read(state: &AppState) -> Value {
+pub(crate) fn preferences_read(state: &AppState) -> Value {
     with_local(state, |s| {
         Ok(s.kv_get("preferences")
             .and_then(|v| serde_json::from_str::<Value>(&v).ok())
@@ -49,7 +51,7 @@ fn preferences_read(state: &AppState) -> Value {
     .unwrap_or_else(|_| default_preferences())
 }
 
-fn preferences_write<R: tauri::Runtime>(
+pub(crate) fn preferences_write<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     prefs: Value,
@@ -61,7 +63,7 @@ fn preferences_write<R: tauri::Runtime>(
     Ok(prefs)
 }
 
-fn prefs_get_user(state: &AppState) -> Option<String> {
+pub(crate) fn prefs_get_user(state: &AppState) -> Option<String> {
     with_local(state, |s| {
         Ok(s.kv_get("account")
             .and_then(|v| serde_json::from_str::<Value>(&v).ok())
@@ -74,4 +76,3 @@ fn prefs_get_user(state: &AppState) -> Option<String> {
 // ---------------------------------------------------------------------------
 // QR 登录
 // ---------------------------------------------------------------------------
-

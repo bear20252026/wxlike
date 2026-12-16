@@ -1,3 +1,5 @@
+use super::*;
+
 // ---------------------------------------------------------------------------
 // 小程序域（D6 逐域退役）：目录/授权/卸载控制面经认证桥。
 //
@@ -16,12 +18,12 @@
 // 凭据口径与其余已迁移域相同：authed_json 是唯一认证出口，Bearer 不出 Rust。
 // ---------------------------------------------------------------------------
 
-fn mini_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
+pub(crate) fn mini_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
     param_path_id(&req.params, field)
 }
 
 /// 小程序目录：→ {items:[MiniAppRecord]}（含当前用户 installed_version）。
-fn act_mini_list<R: tauri::Runtime>(
+pub(crate) fn act_mini_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -31,18 +33,24 @@ fn act_mini_list<R: tauri::Runtime>(
 }
 
 /// 某应用的发布版本：app_id → {items:[MiniAppRelease]}。
-fn act_mini_releases<R: tauri::Runtime>(
+pub(crate) fn act_mini_releases<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = mini_id(req, "app_id")?;
-    authed_json(state, "GET", &format!("/api/miniapps/{id}/releases"), None, None)
+    authed_json(
+        state,
+        "GET",
+        &format!("/api/miniapps/{id}/releases"),
+        None,
+        None,
+    )
 }
 
 /// 当前用户的授权：app_id 可选 → {items:[MiniGrant]}。
-fn act_mini_grants<R: tauri::Runtime>(
+pub(crate) fn act_mini_grants<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -58,7 +66,7 @@ fn act_mini_grants<R: tauri::Runtime>(
 }
 
 /// 授予/更新授权：{app_id, scopes} → MiniGrant。
-fn act_mini_grant<R: tauri::Runtime>(
+pub(crate) fn act_mini_grant<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -69,29 +77,47 @@ fn act_mini_grant<R: tauri::Runtime>(
         "app_id": param_str(params, "app_id")?,
         "scopes": params.get("scopes").cloned().unwrap_or(json!([])),
     });
-    authed_json(state, "POST", "/api/mini-grants", Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        "/api/mini-grants",
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 撤回授权：app_id → 204 → {}。
-fn act_mini_revoke<R: tauri::Runtime>(
+pub(crate) fn act_mini_revoke<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = mini_id(req, "app_id")?;
-    authed_json(state, "DELETE", &format!("/api/mini-grants/{id}"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "DELETE",
+        &format!("/api/mini-grants/{id}"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 卸载：app_id → 204 → {}（同时撤权）。
-fn act_mini_uninstall<R: tauri::Runtime>(
+pub(crate) fn act_mini_uninstall<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = mini_id(req, "app_id")?;
-    authed_json(state, "DELETE", &format!("/api/mini-installs/{id}"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "DELETE",
+        &format!("/api/mini-installs/{id}"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
 // ===== 合并自 domains/mini.inc（B1 双套域碎片收口，符号不重叠）=====
@@ -143,7 +169,7 @@ fn act_mini_uninstall<R: tauri::Runtime>(
 // ---------------------------------------------------------------------------
 
 /// 可选字符串参数；缺失/空串返回 None（不替调用方编默认值）。
-fn g08_mini_opt_str(params: &Value, field: &str) -> Option<String> {
+pub(crate) fn g08_mini_opt_str(params: &Value, field: &str) -> Option<String> {
     params
         .get(field)
         .and_then(Value::as_str)
@@ -153,7 +179,7 @@ fn g08_mini_opt_str(params: &Value, field: &str) -> Option<String> {
 }
 
 /// 把可选 query 拼到路径上（只拼白名单字段，值由 serde_json 透传，不做字符串拼接注入）。
-fn g08_mini_with_query(mut path: String, params: &Value, fields: &[&str]) -> String {
+pub(crate) fn g08_mini_with_query(mut path: String, params: &Value, fields: &[&str]) -> String {
     let mut first = path.contains('?');
     for field in fields {
         if let Some(value) = params.get(*field) {
@@ -179,7 +205,7 @@ fn g08_mini_with_query(mut path: String, params: &Value, fields: &[&str]) -> Str
 
 /// 最小内置 query 转义：仅放行 unreserved 字符，其余按 UTF-8 字节百分号编码，
 /// 避免 `&`/`#`/空格注入 query。R1 注册时可替换为 ui crate 已有的 percent-encoding。
-fn g08_mini_percent_encode(raw: &str) -> String {
+pub(crate) fn g08_mini_percent_encode(raw: &str) -> String {
     raw.chars()
         .map(|c| match c {
             'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
@@ -191,7 +217,7 @@ fn g08_mini_percent_encode(raw: &str) -> String {
 // ===== G08-04 目录 / 最近使用 / 收藏 / 安装升级卸载 ===========================
 
 /// 目录搜索：GET /api/miniapps/catalog/search?query=&category=&limit=。
-fn act_g08_mini_catalog_search<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_catalog_search<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -206,7 +232,7 @@ fn act_g08_mini_catalog_search<R: tauri::Runtime>(
 }
 
 /// 推荐目录：GET /api/miniapps/catalog/recommend?limit=。
-fn act_g08_mini_catalog_recommend<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_catalog_recommend<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -221,7 +247,7 @@ fn act_g08_mini_catalog_recommend<R: tauri::Runtime>(
 }
 
 /// 最近使用：GET /api/miniapps/catalog/recent?limit=（{entries,sync}）。
-fn act_g08_mini_catalog_recent<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_catalog_recent<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -236,7 +262,7 @@ fn act_g08_mini_catalog_recent<R: tauri::Runtime>(
 }
 
 /// 收藏/取消收藏：POST /api/miniapps/catalog/favorite {app_id,favorite}。
-fn act_g08_mini_catalog_favorite<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_catalog_favorite<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -257,7 +283,7 @@ fn act_g08_mini_catalog_favorite<R: tauri::Runtime>(
 
 /// 目录安装：POST /api/miniapps/catalog/install {app_id,version,device_id}。
 /// 包体二进制下载/验签由 G08-01 供应链负责；服务端未挂载时如实 404/501。
-fn act_g08_mini_catalog_install<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_catalog_install<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -279,7 +305,7 @@ fn act_g08_mini_catalog_install<R: tauri::Runtime>(
 
 /// 升级（含敏感能力确认）：POST /api/miniapps/catalog/upgrade
 /// {app_id,version,device_id,decision:confirm|deny|cancel}。
-fn act_g08_mini_catalog_upgrade<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_catalog_upgrade<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -302,7 +328,7 @@ fn act_g08_mini_catalog_upgrade<R: tauri::Runtime>(
 
 /// 卸载并清数据（二次确认）：POST /api/miniapps/catalog/uninstall
 /// {app_id,device_id,decision} → {app_id,version,wiped:{storage_keys,bytes}}。
-fn act_g08_mini_catalog_uninstall<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_catalog_uninstall<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -327,7 +353,7 @@ fn act_g08_mini_catalog_uninstall<R: tauri::Runtime>(
 /// 访客能力调用：mini.host.request {app_id,session_id,request_id,method,scope,params,origin}。
 /// 目标：wxlike-container Broker 逐项裁决（缺权限 not_granted，不静默降级），
 /// 经 JS 能力收敛守卫与 cpu/内存/时长预算；ui crate 接入容器会话前显式 NotImpl。
-fn act_g08_mini_host_request<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_host_request<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -342,7 +368,7 @@ fn act_g08_mini_host_request<R: tauri::Runtime>(
 }
 
 /// 启动小程序运行时：mini.host.launch {app_id,device_id} → MiniRuntimeState。
-fn act_g08_mini_host_launch<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_host_launch<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -355,7 +381,7 @@ fn act_g08_mini_host_launch<R: tauri::Runtime>(
     )))
 }
 
-fn act_g08_mini_host_pause<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_host_pause<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -367,7 +393,7 @@ fn act_g08_mini_host_pause<R: tauri::Runtime>(
     )))
 }
 
-fn act_g08_mini_host_resume<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_host_resume<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -379,7 +405,7 @@ fn act_g08_mini_host_resume<R: tauri::Runtime>(
     )))
 }
 
-fn act_g08_mini_host_terminate<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_host_terminate<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -391,7 +417,7 @@ fn act_g08_mini_host_terminate<R: tauri::Runtime>(
     )))
 }
 
-fn act_g08_mini_host_status<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_host_status<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -408,7 +434,7 @@ fn act_g08_mini_host_status<R: tauri::Runtime>(
 /// 验签：mini.release.verify {app_id,version,manifest_digest,signature}。
 /// 本构建无发布信任根 → 必须 NOT_IMPLEMENTED「未配置发布信任根」，禁止默认放行；
 /// 接入 wxlike-miniapps::ReleaseService 后委托 verify()，无根时其内部即回该错误。
-fn act_g08_mini_release_verify<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_release_verify<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -422,7 +448,7 @@ fn act_g08_mini_release_verify<R: tauri::Runtime>(
 }
 
 /// 安装已验签包：mini.release.install（Installer 崩溃安全事务 + 原子激活）。
-fn act_g08_mini_release_install<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_release_install<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -435,7 +461,7 @@ fn act_g08_mini_release_install<R: tauri::Runtime>(
 }
 
 /// 升级：mini.release.update（单调水位线防降级，敏感能力增量走 catalog 确认）。
-fn act_g08_mini_release_update<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_release_update<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -448,7 +474,7 @@ fn act_g08_mini_release_update<R: tauri::Runtime>(
 }
 
 /// 回滚：mini.release.rollback {app_id}（仅选已安装完整旧版本写 pin，不降水位线）。
-fn act_g08_mini_release_rollback<R: tauri::Runtime>(
+pub(crate) fn act_g08_mini_release_rollback<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -462,7 +488,7 @@ fn act_g08_mini_release_rollback<R: tauri::Runtime>(
 
 /// G08 小程序新增动作总路由（仅含旧 mini_router 未覆盖的 17 个 id）。
 /// R1 可在 dispatch.inc::mini_router 末尾委托本函数，或把各臂直接并入 match。
-fn g08_mini_router<R: tauri::Runtime>(
+pub(crate) fn g08_mini_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -498,7 +524,7 @@ fn g08_mini_router<R: tauri::Runtime>(
 
 /// 待 R1 追加到 support_state.inc::IMPLEMENTED_ACTIONS 的 action_id 清单。
 /// 旧 6 个 mini.* 已在 dispatch.inc 注册，不在此重复。
-const G08_MINI_ACTIONS: &[&str] = &[
+pub(crate) const G08_MINI_ACTIONS: &[&str] = &[
     // G08-04 目录 / 最近 / 收藏 / 安装升级卸载
     "mini.catalog.search",
     "mini.catalog.recommend",

@@ -1,4 +1,9 @@
-fn act_media_upload_begin<R: tauri::Runtime>(
+use super::*;
+
+/// media_id 允许的最大 ASCII 长度（与服务端 validate::id 同口径）。
+const MEDIA_ID_MAX_LEN: usize = 128;
+
+pub(crate) fn act_media_upload_begin<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -72,7 +77,7 @@ fn act_media_upload_begin<R: tauri::Runtime>(
 
 /// upload_id 是服务端生成的 `up...` 不透明 id；拼进路径前过字符集，杜绝路径注入
 /// （与 `wxlike_client::Http::upload_chunk` 同一口径）。
-fn validate_upload_id(upload_id: &str) -> Result<(), BridgeError> {
+pub(crate) fn validate_upload_id(upload_id: &str) -> Result<(), BridgeError> {
     if upload_id.is_empty()
         || upload_id
             .bytes()
@@ -90,7 +95,7 @@ fn validate_upload_id(upload_id: &str) -> Result<(), BridgeError> {
 /// `Content-Type: application/octet-stream` + 可选 `x-chunk-sha256` 头。
 /// 与 [`authed_json`] 共用会话闸门、传输失败分类与 [`status_error`] 状态码分流；
 /// 非 2xx 一律报错，绝不返回假分片回执。
-fn media_upload_chunk_http(
+pub(crate) fn media_upload_chunk_http(
     state: &AppState,
     upload_id: &str,
     offset: u64,
@@ -122,7 +127,7 @@ fn media_upload_chunk_http(
     }
 }
 
-fn act_media_upload_part<R: tauri::Runtime>(
+pub(crate) fn act_media_upload_part<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -198,7 +203,7 @@ fn act_media_upload_part<R: tauri::Runtime>(
     Ok(reply)
 }
 
-fn act_media_upload_complete<R: tauri::Runtime>(
+pub(crate) fn act_media_upload_complete<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -249,7 +254,7 @@ fn act_media_upload_complete<R: tauri::Runtime>(
     Ok(reply)
 }
 
-fn act_media_upload_cancel<R: tauri::Runtime>(
+pub(crate) fn act_media_upload_cancel<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -281,7 +286,7 @@ fn act_media_upload_cancel<R: tauri::Runtime>(
 /// `Http::download`（`GET /api/media/{media_id}`，与上传/缩略图同一条读取面），
 /// 不另起下载逻辑。单次返回上限 8MiB，客户端用 offset/length 翻页；
 /// 服务端没有读取接口（404/无路由）时如实报错，绝不返回空 base64 冒充成功。
-fn act_media_blob_get<R: tauri::Runtime>(
+pub(crate) fn act_media_blob_get<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -292,7 +297,7 @@ fn act_media_blob_get<R: tauri::Runtime>(
     require_session(state)?;
     let media_id = required_str(&req.params, "media_id")?;
     // 与服务端 `validate::id` 同口径：ASCII 字母数字、长度受限，杜绝路径穿越。
-    if media_id.len() > 128 || !media_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if media_id.len() > MEDIA_ID_MAX_LEN || !media_id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(BridgeError::Validation(
             "media_id 非法（只允许 ASCII 字母数字，长度 ≤128）".into(),
         ));
@@ -355,5 +360,4 @@ fn act_media_blob_get<R: tauri::Runtime>(
 }
 
 /// media.blob.get 单次分片上限：8 MiB（契约 §media）。
-const MEDIA_BLOB_MAX: usize = 8 * 1024 * 1024;
-
+pub(crate) const MEDIA_BLOB_MAX: usize = 8 * 1024 * 1024;

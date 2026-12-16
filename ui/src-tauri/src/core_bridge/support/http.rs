@@ -201,4 +201,3 @@ pub fn status_error(status: ::http::StatusCode, value: Value, path: &str) -> Bri
         _ => BridgeError::Other(message),
     }
 }
-

@@ -28,52 +28,41 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wxlike_ui_lib::core_bridge::{capabilities, CoreState, IMPLEMENTED_ACTIONS};
 
-/// core_bridge 已按域物理拆分为 `core_bridge/*.inc`（include! 组装，语义不变）。
-/// 静态对账需要完整源码文本：入口 + 全部片段拼接（顺序不影响字符串扫描）。
+/// core_bridge 已按域物理拆分为标准 `.rs` 子模块（B2 起 `.inc` 清零，include! 组装退役）。
+/// 静态对账需要完整源码文本：运行时递归读取 `src/core_bridge/**/*.rs` 并按路径排序拼接
+/// （顺序不影响字符串扫描），避免每新增/拆分文件都要同步维护 include_str! 清单。
 fn bridge_source() -> &'static str {
     static SRC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SRC.get_or_init(|| {
-        let mut s = String::from(include_str!("../src/core_bridge/mod.rs"));
-        // Batch B1：types/redact/support 已转为标准 .rs 子模块。
-        s.push_str(include_str!("../src/core_bridge/types.rs"));
-        s.push_str(include_str!("../src/core_bridge/redact.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/mod.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/state.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/dedupe.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/dedupe_store.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/events.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/subscribe.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/persist.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/session.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/http.rs"));
-        s.push_str(include_str!("../src/core_bridge/support/params.rs"));
-        // 剩余业务域碎片（B2 转为标准 .rs 子模块）。
-        s.push_str(include_str!("../src/core_bridge/dispatch.inc"));
-        s.push_str(include_str!("../src/core_bridge/identity.inc"));
-        s.push_str(include_str!("../src/core_bridge/messaging.inc"));
-        s.push_str(include_str!("../src/core_bridge/media.inc"));
-        s.push_str(include_str!("../src/core_bridge/relations.inc"));
-        s.push_str(include_str!("../src/core_bridge/wallet.inc"));
-        s.push_str(include_str!("../src/core_bridge/call.inc"));
-        s.push_str(include_str!("../src/core_bridge/video.inc"));
-        s.push_str(include_str!("../src/core_bridge/content.inc"));
-        s.push_str(include_str!("../src/core_bridge/files.inc"));
-        s.push_str(include_str!("../src/core_bridge/discover.inc"));
-        s.push_str(include_str!("../src/core_bridge/mini.inc"));
-        s.push_str(include_str!("../src/core_bridge/search.inc"));
-        s.push_str(include_str!("../src/core_bridge/prefs.inc"));
-        s.push_str(include_str!("../src/core_bridge/storage.inc"));
-        s.push_str(include_str!("../src/core_bridge/platform.inc"));
-        s.push_str(include_str!("../src/core_bridge/server.inc"));
-        s.push_str(include_str!("../src/core_bridge/domains/calls.inc"));
-        s.push_str(include_str!("../src/core_bridge/domains/commerce.inc"));
-        s.push_str(include_str!("../src/core_bridge/translate_local.inc"));
-        s.push_str(include_str!("../src/core_bridge/tests.inc"));
-        s.push_str(include_str!("../src/core_bridge/action_ids.inc"));
-        s
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/core_bridge");
+        let mut files = Vec::new();
+        collect_rs(&root, &mut files);
+        files.sort();
+        let mut out = String::new();
+        for path in &files {
+            let text = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("读取 core_bridge 源码失败 {}: {e}", path.display()));
+            out.push_str(&text);
+            out.push('\n');
+        }
+        out
     })
 }
 
+/// 递归收集目录下全部 `.rs` 文件（含 `domains/`、`messaging/`、`tests/` 等子模块）。
+fn collect_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("读取目录失败 {}: {e}", dir.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("遍历目录失败 {}: {e}", dir.display()));
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().and_then(|x| x.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
 
 /// 已核实的共享处理器：一条 action 一个分支，副作用互不污染。
 /// 逐条证明在 `tests/shared_handlers.rs`（pin/mute、accept/decline、tag/star）。

@@ -53,7 +53,6 @@ pub fn emit_core<R: tauri::Runtime>(
     persist_event_async(app, seq, envelope.clone());
 }
 
-
 /// 收包泵的转发钩子：一条入站消息 → `message.created`/`message.updated` +
 /// `conversation.upsert`。`me` 用于判定方向；None 时全部按入站处理。
 ///
@@ -238,7 +237,8 @@ pub fn iso_ms(ms: i64) -> String {
     let z = days + DAYS_TO_CIVIL_EPOCH;
     let era = z.div_euclid(ERA_DAYS);
     let doe = z.rem_euclid(ERA_DAYS);
-    let yoe = (doe - doe / ERA_YEAR_DAYS + doe / CENTURY_DAYS - doe / ERA_CENTURY_SHIFT) / DAYS_PER_YEAR;
+    let yoe =
+        (doe - doe / ERA_YEAR_DAYS + doe / CENTURY_DAYS - doe / ERA_CENTURY_SHIFT) / DAYS_PER_YEAR;
     let y = yoe + era * YEARS_PER_ERA;
     let doy = doe - (DAYS_PER_YEAR * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / MONTHS_PER_ERA_DENOM;
@@ -263,4 +263,3 @@ pub fn cursor_i64(params: &Value) -> i64 {
         _ => 0,
     }
 }
-

@@ -1,4 +1,9 @@
-fn act_search_query<R: tauri::Runtime>(
+use super::*;
+
+/// 消息搜索默认返回条数（与服务端分页默认窗口对齐）。
+pub(crate) const DEFAULT_SEARCH_LIMIT: usize = 20;
+
+pub(crate) fn act_search_query<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -9,8 +14,8 @@ fn act_search_query<R: tauri::Runtime>(
     search_query(state, params)
 }
 
-fn message_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError> {
-    let reply = state.search_messages(query, 20)?;
+pub(crate) fn message_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError> {
+    let reply = state.search_messages(query, DEFAULT_SEARCH_LIMIT)?;
     let rows = reply["results"].as_array().cloned().unwrap_or_default();
     let mut hits = Vec::new();
     for row in rows {
@@ -27,7 +32,7 @@ fn message_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError
     Ok(hits)
 }
 
-fn contact_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError> {
+pub(crate) fn contact_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError> {
     let items = relations_list(state, &json!({ "query": query }))?["items"]
         .as_array()
         .cloned()
@@ -47,7 +52,7 @@ fn contact_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError
     Ok(hits)
 }
 
-fn group_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError> {
+pub(crate) fn group_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError> {
     let groups = state.groups_mine()?;
     let needle = query.to_lowercase();
     let mut hits = Vec::new();
@@ -67,7 +72,7 @@ fn group_hits(state: &AppState, query: &str) -> Result<Vec<Value>, BridgeError> 
     Ok(hits)
 }
 
-fn search_query(state: &AppState, params: &Value) -> Result<Value, BridgeError> {
+pub(crate) fn search_query(state: &AppState, params: &Value) -> Result<Value, BridgeError> {
     let query = params
         .get("query")
         .and_then(Value::as_str)
@@ -93,4 +98,3 @@ fn search_query(state: &AppState, params: &Value) -> Result<Value, BridgeError> 
     }
     Ok(json!({ "category": category, "hits": hits }))
 }
-

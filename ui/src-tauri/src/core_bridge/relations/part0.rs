@@ -1,4 +1,6 @@
-fn act_relations_list<R: tauri::Runtime>(
+use super::super::*;
+
+pub(crate) fn act_relations_list<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -9,7 +11,7 @@ fn act_relations_list<R: tauri::Runtime>(
     relations_list(state, params)
 }
 
-fn act_relations_requests_incoming<R: tauri::Runtime>(
+pub(crate) fn act_relations_requests_incoming<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -52,7 +54,7 @@ fn act_relations_requests_incoming<R: tauri::Runtime>(
     Ok(Value::Array(rows))
 }
 
-fn act_relations_request_send<R: tauri::Runtime>(
+pub(crate) fn act_relations_request_send<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -60,15 +62,8 @@ fn act_relations_request_send<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let target = str_param("user_id");
-    let message = str_param("message");
+    let target = param_str_or_empty(params, "user_id");
+    let message = param_str_or_empty(params, "message");
     if target.is_empty() {
         return Err(BridgeError::Validation("请选择联系人".into()));
     }
@@ -76,7 +71,7 @@ fn act_relations_request_send<R: tauri::Runtime>(
     Ok(json!({ "request_id": format!("out-{}", req.request_id), "status": "PENDING" }))
 }
 
-fn act_relations_request_accept<R: tauri::Runtime>(
+pub(crate) fn act_relations_request_accept<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -84,14 +79,7 @@ fn act_relations_request_accept<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let request_id = str_param("request_id");
+    let request_id = param_str_or_empty(params, "request_id");
     let accept = req.action_id.ends_with("accept");
     if accept {
         state.friend_accept(&request_id)?;
@@ -101,7 +89,7 @@ fn act_relations_request_accept<R: tauri::Runtime>(
     Ok(json!({ "status": if accept { "ACCEPTED" } else { "DECLINED" } }))
 }
 
-fn act_relations_block<R: tauri::Runtime>(
+pub(crate) fn act_relations_block<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -109,14 +97,7 @@ fn act_relations_block<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let user_id = str_param("user_id");
+    let user_id = param_str_or_empty(params, "user_id");
     let blocked = params
         .get("blocked")
         .and_then(Value::as_bool)
@@ -141,7 +122,7 @@ fn act_relations_block<R: tauri::Runtime>(
     Ok(json!({ "user_id": user_id, "blocked": blocked }))
 }
 
-fn act_relations_note_set<R: tauri::Runtime>(
+pub(crate) fn act_relations_note_set<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -149,15 +130,8 @@ fn act_relations_note_set<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let user_id = str_param("user_id");
-    let note = str_param("note");
+    let user_id = param_str_or_empty(params, "user_id");
+    let note = param_str_or_empty(params, "note");
     authed_json(
         state,
         "PUT",
@@ -168,7 +142,7 @@ fn act_relations_note_set<R: tauri::Runtime>(
     Ok(json!({ "user_id": user_id, "note": note }))
 }
 
-fn act_relations_tag_set<R: tauri::Runtime>(
+pub(crate) fn act_relations_tag_set<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -176,14 +150,7 @@ fn act_relations_tag_set<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let user_id = str_param("user_id");
+    let user_id = param_str_or_empty(params, "user_id");
     let key = format!("contact_meta:{user_id}");
     let mut meta = with_local(state, |s| {
         Ok(s.kv_get(&key)
@@ -207,7 +174,7 @@ fn act_relations_tag_set<R: tauri::Runtime>(
     Ok(contact)
 }
 
-fn act_relations_profile<R: tauri::Runtime>(
+pub(crate) fn act_relations_profile<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -215,21 +182,8 @@ fn act_relations_profile<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let user_id = str_param("user_id");
-    let profile = authed_json(
-        state,
-        "GET",
-        &format!("/api/profile/{user_id}"),
-        None,
-        None,
-    )?;
+    let user_id = param_str_or_empty(params, "user_id");
+    let profile = authed_json(state, "GET", &format!("/api/profile/{user_id}"), None, None)?;
     let mut value = json!({
         "user_id": profile["user_id"].clone(),
         "name": profile["name"].clone(),
@@ -245,7 +199,7 @@ fn act_relations_profile<R: tauri::Runtime>(
     Ok(value)
 }
 
-fn act_relations_common_groups<R: tauri::Runtime>(
+pub(crate) fn act_relations_common_groups<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -253,14 +207,7 @@ fn act_relations_common_groups<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let user_id = str_param("user_id");
+    let user_id = param_str_or_empty(params, "user_id");
     let groups = state.groups_mine()?;
     let mut out = Vec::new();
     for g in groups.as_array().cloned().unwrap_or_default() {
@@ -281,7 +228,7 @@ fn act_relations_common_groups<R: tauri::Runtime>(
     Ok(Value::Array(out))
 }
 
-fn act_relations_group_members<R: tauri::Runtime>(
+pub(crate) fn act_relations_group_members<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -289,14 +236,7 @@ fn act_relations_group_members<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let group_id = str_param("group_id");
+    let group_id = param_str_or_empty(params, "group_id");
     let info = state.group_info(&group_id)?;
     let me = current_user_id(state)?;
     let mut members = Vec::new();
@@ -333,7 +273,7 @@ fn act_relations_group_members<R: tauri::Runtime>(
     }))
 }
 
-fn act_relations_group_kick<R: tauri::Runtime>(
+pub(crate) fn act_relations_group_kick<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -341,15 +281,8 @@ fn act_relations_group_kick<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = core;
     let params = &req.params;
-    let str_param = |key: &str| -> String {
-        params
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let group_id = str_param("group_id");
-    let user_id = str_param("user_id");
+    let group_id = param_str_or_empty(params, "group_id");
+    let user_id = param_str_or_empty(params, "user_id");
     // 空 id 会拼出 `/api/groups//members/` 这种畸形路径，先拦掉。
     if group_id.is_empty() || user_id.is_empty() {
         return Err(BridgeError::Validation(
@@ -382,11 +315,11 @@ fn act_relations_group_kick<R: tauri::Runtime>(
 /// 一条已规划好的群设置写：字段名 + 实际打到服务端的方法/路径/请求体。
 /// 规划与执行分开，便于在 tests.inc 里对"哪些字段真支持"做纯函数单测。
 #[derive(Debug, PartialEq, Eq)]
-struct PlannedGroupWrite {
-    field: &'static str,
-    method: &'static str,
-    path: String,
-    body: Value,
+pub(crate) struct PlannedGroupWrite {
+    pub(crate) field: &'static str,
+    pub(crate) method: &'static str,
+    pub(crate) path: String,
+    pub(crate) body: Value,
 }
 
 /// 把 `relations.group.settings.set` 的入参规划成服务端真实路由的写序列。
@@ -398,7 +331,7 @@ struct PlannedGroupWrite {
 /// - 群可见性 `PUT /api/groups/{id}/visibility` `{visibility}`（仅 public/private）
 /// 群名、公告、我的备注各有独立 action（announcement.set / remark.set）。
 /// 出现 `name` 时整体拒绝（不做部分写入），明确返回 NOT_IMPLEMENTED 而不是打到 405。
-fn plan_group_settings_writes(
+pub(crate) fn plan_group_settings_writes(
     group_id: &str,
     params: &Value,
 ) -> Result<Vec<PlannedGroupWrite>, BridgeError> {
@@ -454,7 +387,7 @@ fn plan_group_settings_writes(
     Ok(writes)
 }
 
-fn act_relations_group_settings_set<R: tauri::Runtime>(
+pub(crate) fn act_relations_group_settings_set<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -478,7 +411,7 @@ fn act_relations_group_settings_set<R: tauri::Runtime>(
 }
 
 /// 拉人入群：`POST /api/groups/{id}/members` `{user_ids: string[]}`（groups.rs add_members）。
-fn act_relations_group_member_add<R: tauri::Runtime>(
+pub(crate) fn act_relations_group_member_add<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -488,7 +421,9 @@ fn act_relations_group_member_add<R: tauri::Runtime>(
     let group_id = param_path_id(&req.params, "group_id")?;
     let user_ids = string_array_param(&req.params, "user_ids")?;
     if user_ids.is_empty() {
-        return Err(BridgeError::Validation("user_ids 至少需要一个用户 id".into()));
+        return Err(BridgeError::Validation(
+            "user_ids 至少需要一个用户 id".into(),
+        ));
     }
     let reply = authed_json(
         state,
@@ -507,14 +442,14 @@ fn act_relations_group_member_add<R: tauri::Runtime>(
     Ok(json!({ "group_id": group_id, "added": added }))
 }
 
-fn group_member_add_body(user_ids: &[String]) -> Value {
+pub(crate) fn group_member_add_body(user_ids: &[String]) -> Value {
     json!({ "user_ids": user_ids })
 }
 
 /// 移除群成员：`DELETE /api/groups/{id}/members/{user_id}`（groups.rs remove_member）。
 /// 与 `relations.group.kick` 是同一条服务端路由的两个 action 名；处理器各自独立
 /// （catalog_drift 的共享处理器白名单只登记一个 fn 服务多条臂的情况）。
-fn act_relations_group_member_remove<R: tauri::Runtime>(
+pub(crate) fn act_relations_group_member_remove<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -541,7 +476,7 @@ fn act_relations_group_member_remove<R: tauri::Runtime>(
 
 /// 读群公告：`GET /api/groups/{id}/announcement`；服务端无公告时回 404，
 /// 这里投影成 `exists:false` 的空公告而不是报错（UI 据此显示空编辑框）。
-fn act_relations_group_announcement_get<R: tauri::Runtime>(
+pub(crate) fn act_relations_group_announcement_get<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -569,7 +504,7 @@ fn act_relations_group_announcement_get<R: tauri::Runtime>(
     Ok(group_announcement_payload(&group_id, Some(&value)))
 }
 
-fn group_announcement_payload(group_id: &str, value: Option<&Value>) -> Value {
+pub(crate) fn group_announcement_payload(group_id: &str, value: Option<&Value>) -> Value {
     match value {
         None => json!({
             "group_id": group_id,
@@ -589,7 +524,7 @@ fn group_announcement_payload(group_id: &str, value: Option<&Value>) -> Value {
 }
 
 /// 写群公告：`PUT /api/groups/{id}/announcement` `{text, media_id}`（管理员权限，服务端鉴权）。
-fn act_relations_group_announcement_set<R: tauri::Runtime>(
+pub(crate) fn act_relations_group_announcement_set<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -614,240 +549,3 @@ fn act_relations_group_announcement_set<R: tauri::Runtime>(
     );
     Ok(json!({ "group_id": group_id, "text": text, "updated": true }))
 }
-
-/// 我在本群的备注：`PUT /api/groups/{id}/remark-mine` `{remark}`（groups.rs remark_mine）。
-/// 允许空串（清空备注），故用 opt_str 而非 param_str。
-fn act_relations_group_remark_set<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &AppState,
-    core: &CoreState,
-    req: &CoreRequest,
-) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    let group_id = param_path_id(&req.params, "group_id")?;
-    let remark = opt_str(&req.params, "remark")?;
-    authed_json(
-        state,
-        "PUT",
-        &format!("/api/groups/{group_id}/remark-mine"),
-        Some(&json!({ "remark": remark })),
-        None,
-    )?;
-    Ok(json!({ "group_id": group_id, "remark": remark }))
-}
-
-/// 群二维码：服务端没有二维码/二维码载荷接口（只有管理员可用的邀请 token 接口
-/// `POST /api/groups/{id}/invites`，返回 token/过期时间，不含图片），如实 NOT_IMPLEMENTED。
-fn act_relations_group_qr_get<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &AppState,
-    core: &CoreState,
-    req: &CoreRequest,
-) -> Result<Value, BridgeError> {
-    let _ = (app, state, core, req);
-    Err(group_qr_not_implemented())
-}
-
-fn group_qr_not_implemented() -> BridgeError {
-    BridgeError::NotImpl(
-        "群二维码暂不可用：服务端没有群二维码/二维码载荷接口（仅有管理员可用的 POST /api/groups/{group_id}/invites 邀请 token 接口，且不返回二维码图片）；需要服务端补二维码内容接口，或由前端基于邀请 token 生成二维码后再接入".into(),
-    )
-}
-
-/// 群设置聚合读：群信息（GET /api/groups/{id}）+ 公告（404 容忍）+ 全员禁言（GET mute-all）。
-/// 入群审批服务端只有 PUT 没有 GET，`join_approval` 如实给 null，不臆造当前值。
-fn act_relations_group_settings_get<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &AppState,
-    core: &CoreState,
-    req: &CoreRequest,
-) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    let group_id = param_path_id(&req.params, "group_id")?;
-    let info = authed_json(
-        state,
-        "GET",
-        &format!("/api/groups/{group_id}"),
-        None,
-        None,
-    )?;
-    let announcement = match call_platform(
-        state,
-        "GET",
-        &format!("/api/groups/{group_id}/announcement"),
-        None,
-        None,
-    ) {
-        Ok((status, v)) if status.as_u16() == 200 => {
-            Some(group_announcement_payload(&group_id, Some(&v)))
-        }
-        Ok((status, _)) if status.as_u16() == 404 => None,
-        // 其余状态（401/403/429/5xx/意外 2xx/3xx）走统一状态码分类，不臆造空公告。
-        Ok((status, v)) => {
-            return Err(status_error(
-                status,
-                v,
-                &format!("/api/groups/{group_id}/announcement"),
-            ))
-        }
-        Err(e) => return Err(e),
-    };
-    let all_muted = match call_platform(
-        state,
-        "GET",
-        &format!("/api/groups/{group_id}/mute-all"),
-        None,
-        None,
-    ) {
-        Ok((status, v)) if status.as_u16() == 200 => {
-            Some(v["all_muted"].as_bool().unwrap_or(false))
-        }
-        Ok((status, _)) if status.as_u16() == 404 => None,
-        Ok((status, v)) => {
-            return Err(status_error(
-                status,
-                v,
-                &format!("/api/groups/{group_id}/mute-all"),
-            ))
-        }
-        Err(e) => return Err(e),
-    };
-    Ok(group_settings_get_payload(
-        &group_id,
-        &info,
-        announcement,
-        all_muted,
-    ))
-}
-
-fn group_settings_get_payload(
-    group_id: &str,
-    info: &Value,
-    announcement: Option<Value>,
-    all_muted: Option<bool>,
-) -> Value {
-    json!({
-        "group_id": group_id,
-        "name": info["name"].as_str().unwrap_or_default(),
-        "owner_uid": info["owner_uid"].as_str().unwrap_or_default(),
-        "my_role": info["my_role"].as_str().unwrap_or("member"),
-        "visibility": info["visibility"].as_str().unwrap_or(""),
-        "dissolved": info["dissolved"].as_bool().unwrap_or(false),
-        "announcement": announcement,
-        "all_muted": all_muted,
-        // 服务端无 GET approval 读接口（只有 PUT），null + readable=false 明示不可读。
-        "join_approval": Value::Null,
-        "join_approval_readable": false,
-        "writable": {
-            "announcement": true,
-            "join_approval": true,
-            "all_muted": true,
-            "visibility": true,
-            "remark": true,
-            "name": false,
-        },
-    })
-}
-
-fn remark_of(state: &AppState, user_id: &str) -> Option<String> {
-    state
-        .friends()
-        .ok()?
-        .as_array()?
-        .iter()
-        .find(|f| f["friend_id"] == json!(user_id))
-        .and_then(|f| f["remark"].as_str().map(str::to_string))
-        .filter(|r| !r.is_empty())
-}
-
-fn base_contact(state: &AppState, user_id: &str) -> Result<Value, BridgeError> {
-    let friends = state.friends()?;
-    let row = friends
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|f| f["friend_id"] == json!(user_id));
-    let meta = with_local(state, |s| {
-        Ok(s.kv_get(&format!("contact_meta:{user_id}"))
-            .and_then(|v| serde_json::from_str::<Value>(&v).ok())
-            .unwrap_or(json!({})))
-    })
-    .unwrap_or(json!({}));
-    let name = row
-        .as_ref()
-        .and_then(|r| {
-            r["remark"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| user_id.to_string());
-    Ok(json!({
-        "user_id": user_id,
-        "name": name,
-        "tags": if meta["tags"].is_array() { meta["tags"].clone() } else { json!([]) },
-        "star": meta["star"].as_bool().unwrap_or(false),
-        "online": false,
-        "blocked": false,
-    }))
-}
-
-fn relations_list(state: &AppState, params: &Value) -> Result<Value, BridgeError> {
-    let query = params
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
-    let star_only = params.get("star").and_then(Value::as_bool).unwrap_or(false);
-    let tag_filter = params
-        .get("tag")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let friends = state.friends()?;
-    let mut items = Vec::new();
-    let mut all_tags = Vec::new();
-    for f in friends.as_array().cloned().unwrap_or_default() {
-        let user_id = f["friend_id"].as_str().unwrap_or_default().to_string();
-        if user_id.is_empty() {
-            continue;
-        }
-        let contact = base_contact(state, &user_id)?;
-        for t in contact["tags"].as_array().cloned().unwrap_or_default() {
-            if let Some(s) = t.as_str() {
-                all_tags.push(s.to_string());
-            }
-        }
-        items.push(contact);
-    }
-    if !query.is_empty() {
-        items.retain(|c| {
-            c["name"]
-                .as_str()
-                .unwrap_or_default()
-                .to_lowercase()
-                .contains(&query)
-                || c["user_id"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .contains(&query)
-        });
-    }
-    if !tag_filter.is_empty() {
-        items.retain(|c| {
-            c["tags"]
-                .as_array()
-                .map(|a| a.iter().any(|t| t.as_str() == Some(tag_filter)))
-                .unwrap_or(false)
-        });
-    }
-    if star_only {
-        items.retain(|c| c["star"].as_bool().unwrap_or(false));
-    }
-    all_tags.sort();
-    all_tags.dedup();
-    Ok(json!({ "items": items, "tags": all_tags }))
-}
-

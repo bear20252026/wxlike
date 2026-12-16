@@ -1,3 +1,5 @@
+use super::*;
+
 // app 域：服务器地址配置与连接状态。
 //
 // - `app.server.config.get/set`：基址优先级 本地 SQLite kv `server.base_url`
@@ -29,8 +31,7 @@ pub(crate) fn act_app_server_config_set<R: tauri::Runtime>(
 ) -> Result<serde_json::Value, BridgeError> {
     let raw = required_str(&req.params, "base_url")?;
     // 校验：仅 http:// / https:// 前缀，去尾斜杠；非法 → VALIDATION。
-    let base_url = AppState::normalize_base_url(&raw)
-        .map_err(BridgeError::Validation)?;
+    let base_url = AppState::normalize_base_url(&raw).map_err(BridgeError::Validation)?;
 
     let data_dir = app.path().app_data_dir().ok();
     // 先记下旧基址：换服务器后要清掉旧服务器对应的持久事件水位（不同服务器事件流不混）。
@@ -72,7 +73,10 @@ pub(crate) fn act_app_connection_status<R: tauri::Runtime>(
 ) -> Result<serde_json::Value, BridgeError> {
     let mut snap = state.conn_snapshot();
     if let Some(obj) = snap.as_object_mut() {
-        obj.insert("base_url".to_string(), serde_json::Value::String(state.http_base()));
+        obj.insert(
+            "base_url".to_string(),
+            serde_json::Value::String(state.http_base()),
+        );
     }
     Ok(snap)
 }
@@ -143,7 +147,7 @@ pub(crate) fn act_app_connection_reconnect<R: tauri::Runtime>(
 /// 账号未知 → VALIDATION；server=null、account=<id>，scopes=真实 distinct 数）。
 /// 回执冻结为 `{cleared, scope, server, account, watermarks, events, scopes}`；
 /// 持久层不可用/写失败由 `clear_watermarks_for_request` 回 NOT_IMPLEMENTED。
-fn act_app_connection_watermark_clear<R: tauri::Runtime>(
+pub(crate) fn act_app_connection_watermark_clear<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,

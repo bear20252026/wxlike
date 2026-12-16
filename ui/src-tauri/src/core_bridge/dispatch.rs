@@ -1,6 +1,8 @@
+use super::*;
+
 // 生成的 action 常量/映射（scripts/gen-contract.py 从 contracts/actions/registry.yaml 生成）。
 // 仅 include 常量；本文件既有 match 臂语义不变（臂字面量后续可逐步替换为 ACTION_* 常量）。
-include!("action_ids.inc");
+include!("action_ids.rs");
 
 pub fn dispatch<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -16,7 +18,7 @@ pub fn dispatch<R: tauri::Runtime>(
 /// action 名单的唯一来源是各 `*_router` 的 match 臂。在总入口再抄一份正是 #296
 /// 的漂移来源（`relations.group.kick` 同时挂在两处，能力目录里却没有它），
 /// 所以 `tests/catalog_drift.rs` 把"总入口列举 action"直接判红。
-fn dispatch_inner<R: tauri::Runtime>(
+pub(crate) fn dispatch_inner<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -43,7 +45,7 @@ fn dispatch_inner<R: tauri::Runtime>(
 }
 
 /// 应用锁定时的三态策略（总入口统一执行，避免每个子路由各写一遍再漏一条）。
-enum LockPolicy {
+pub(crate) enum LockPolicy {
     /// 锁定时仍可用：解锁/会话恢复/应用信息，以及不含敏感数据的基础操作。
     Allow,
     /// 锁定时拒绝，但回 `FORBIDDEN` + 明确原因（不静默 `UNAUTHENTICATED`）。
@@ -58,7 +60,7 @@ enum LockPolicy {
 /// 编译失败），生成 `$OUT_DIR/lock_policy_generated.rs`（四个 `pub const`）。这里只
 /// `include!` 生成物，不再有 include_str!/serde/OnceLock 运行时解析，也没有"解析失败
 /// 全 Locked"的运行时兜底——形状错误在编译期就挂。
-mod lock_policy_generated {
+pub(crate) mod lock_policy_generated {
     include!(concat!(env!("OUT_DIR"), "/lock_policy_generated.rs"));
 }
 use lock_policy_generated::{LOCK_ALLOW, LOCK_DENY, LOCK_DENY_PREFIXES, LOCK_POLICY_VERSION};
@@ -69,7 +71,7 @@ use lock_policy_generated::{LOCK_ALLOW, LOCK_DENY, LOCK_DENY_PREFIXES, LOCK_POLI
 /// - Allow：锁定时仍可用（解锁/会话恢复/应用信息/基础操作）；
 /// - Deny(reason)：锁定时显式拒绝并带用户可见原因（FORBIDDEN，复用 BridgeError::Forbidden）；
 /// - Locked：其余业务 action 锁定 → UNAUTHENTICATED。
-fn lock_policy(action_id: &str) -> LockPolicy {
+pub(crate) fn lock_policy(action_id: &str) -> LockPolicy {
     use LockPolicy::{Allow, Deny, Locked};
     if LOCK_ALLOW.contains(&action_id) {
         return Allow;
@@ -91,7 +93,7 @@ fn lock_policy(action_id: &str) -> LockPolicy {
 ///
 /// 表里只有前缀，没有完整 action_id。`tests/catalog_drift.rs` 按这份表逐条验证
 /// "子路由的每条臂都能从这里走到、且走到的是它自己"，所以挂错域/漏一个域都会红。
-fn route_for<R: tauri::Runtime>(action_id: &str) -> Option<Route<R>> {
+pub(crate) fn route_for<R: tauri::Runtime>(action_id: &str) -> Option<Route<R>> {
     let mut segments = action_id.split('.');
     let head = segments.next().unwrap_or_default();
     let family = segments.next().unwrap_or_default();
@@ -145,14 +147,14 @@ fn route_for<R: tauri::Runtime>(action_id: &str) -> Option<Route<R>> {
 
 /// 两条"走不到处理器"的路共用同一句实话：总入口认不出这个域，
 /// 或域里没有这条臂。错误文案只有一份，不会两边各写一套再各自漂移。
-fn unrouted(req: &CoreRequest) -> BridgeError {
+pub(crate) fn unrouted(req: &CoreRequest) -> BridgeError {
     BridgeError::NotImpl(format!(
         "core 桥未实现 {}（action 需先在 cmd catalog 登记）",
         req.action_id
     ))
 }
 
-fn session_router<R: tauri::Runtime>(
+pub(crate) fn session_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -176,7 +178,7 @@ fn session_router<R: tauri::Runtime>(
 /// session_router 只服务 identity（非 qr_login）/security/sync 三个头。
 /// identity/security 的新 action（G02 碎片）兜底交给 g02_identity_router；
 /// 其余头（如 sync）保持旧的 unrouted 诚实报错，不把无关 action 误投给 G02。
-fn delegate_g02_identity_or_unrouted<R: tauri::Runtime>(
+pub(crate) fn delegate_g02_identity_or_unrouted<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -190,7 +192,7 @@ fn delegate_g02_identity_or_unrouted<R: tauri::Runtime>(
     }
 }
 
-fn qr_router<R: tauri::Runtime>(
+pub(crate) fn qr_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -208,7 +210,7 @@ fn qr_router<R: tauri::Runtime>(
     }
 }
 
-fn messaging_router<R: tauri::Runtime>(
+pub(crate) fn messaging_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -238,7 +240,7 @@ fn messaging_router<R: tauri::Runtime>(
 
 /// messaging_router 只服务 messaging 头；history/session 两个 family 交给 G03 chat_router，
 /// 其余 family（conversation/draft 等）保持旧的 unrouted 诚实报错。
-fn delegate_chat_or_unrouted<R: tauri::Runtime>(
+pub(crate) fn delegate_chat_or_unrouted<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -252,7 +254,7 @@ fn delegate_chat_or_unrouted<R: tauri::Runtime>(
     }
 }
 
-fn media_router<R: tauri::Runtime>(
+pub(crate) fn media_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -268,7 +270,7 @@ fn media_router<R: tauri::Runtime>(
     }
 }
 
-fn relations_router<R: tauri::Runtime>(
+pub(crate) fn relations_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -292,8 +294,12 @@ fn relations_router<R: tauri::Runtime>(
         "relations.group.settings.get" => act_relations_group_settings_get(app, state, core, req),
         "relations.group.member.add" => act_relations_group_member_add(app, state, core, req),
         "relations.group.member.remove" => act_relations_group_member_remove(app, state, core, req),
-        "relations.group.announcement.get" => act_relations_group_announcement_get(app, state, core, req),
-        "relations.group.announcement.set" => act_relations_group_announcement_set(app, state, core, req),
+        "relations.group.announcement.get" => {
+            act_relations_group_announcement_get(app, state, core, req)
+        }
+        "relations.group.announcement.set" => {
+            act_relations_group_announcement_set(app, state, core, req)
+        }
         "relations.group.remark.set" => act_relations_group_remark_set(app, state, core, req),
         "relations.group.qr.get" => act_relations_group_qr_get(app, state, core, req),
         _ => Err(unrouted(req)),
@@ -305,7 +311,7 @@ fn relations_router<R: tauri::Runtime>(
 /// 每条臂都走 [`authed_json`]——它是桥里唯一允许直连平台的出口，Bearer 由
 /// `wxlike-client` 的 `Http` 统一挂（凭据只在 Rust 侧，没有任何 action 会把
 /// token 回给 webview，见 `tests/bridge_wallet_auth.rs`）。
-fn wallet_router<R: tauri::Runtime>(
+pub(crate) fn wallet_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -328,7 +334,7 @@ fn wallet_router<R: tauri::Runtime>(
 ///
 /// 每条臂都走 [`authed_json`]（见 `call.inc`）。控制类端点服务端回 204，
 /// 桥读成 `{}` 如实上报成功；mute-all/signal 回各自的 JSON 形状，原样透传。
-fn call_router<R: tauri::Runtime>(
+pub(crate) fn call_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -356,7 +362,7 @@ fn call_router<R: tauri::Runtime>(
 ///
 /// 播放面（meta/清单/分片/mp4/缩略图）服务端按设计匿名（issue #7），不经过桥；
 /// 上传（multipart 二进制）在消费侧显式阻塞，无流式提供者。见 `video.inc`。
-fn video_router<R: tauri::Runtime>(
+pub(crate) fn video_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -380,7 +386,7 @@ fn video_router<R: tauri::Runtime>(
 
 /// video_router 同时服务 video/live 两个头；仅 live 头的未命中 id 交给 G09，
 /// video 头（播放面按设计匿名/阻塞）保持旧的 unrouted。
-fn delegate_g09_live_or_unrouted<R: tauri::Runtime>(
+pub(crate) fn delegate_g09_live_or_unrouted<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -396,7 +402,7 @@ fn delegate_g09_live_or_unrouted<R: tauri::Runtime>(
 
 /// 内容域（D6 逐域退役）：moments/favorites/report/stickers 控制面。
 /// G05 契约面里服务端未对齐的部分（articles/publishers）在消费侧显式阻塞。
-fn content_router<R: tauri::Runtime>(
+pub(crate) fn content_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -426,7 +432,7 @@ fn content_router<R: tauri::Runtime>(
 
 /// content_router 服务 moment/favorite/report/sticker 头；moment→G05 内容路由，
 /// favorite/sticker→G05 收藏路由；report 等无碎片的头保持旧 unrouted。
-fn delegate_g05_content_or_unrouted<R: tauri::Runtime>(
+pub(crate) fn delegate_g05_content_or_unrouted<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -443,7 +449,7 @@ fn delegate_g05_content_or_unrouted<R: tauri::Runtime>(
 /// 文件域（D6 逐域退役）：文件中心控制面（列表/改名/分享/删除）经认证桥打到
 /// G04 的 `/api/v1/files*`。二进制上传/下载与备份清理计划无 JSON 流式提供者，
 /// 在消费侧显式阻塞（同视频域上传口径），不在本桥伪造。
-fn files_router<R: tauri::Runtime>(
+pub(crate) fn files_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -462,7 +468,7 @@ fn files_router<R: tauri::Runtime>(
 /// 发现域（D6 逐域退役）：服务目录控制面（目录/报价/下单/查单/列举/退款）经
 /// 认证桥打到 G07 服务目录服务端。识图/翻译（multipart + 外部 AI）无核心提供者，
 /// 在消费侧显式阻塞，不在本桥伪造。无供应商凭据时服务端诚实回 501。
-fn discover_router<R: tauri::Runtime>(
+pub(crate) fn discover_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -483,7 +489,7 @@ fn discover_router<R: tauri::Runtime>(
 /// 小程序域（D6 逐域退役）：目录/授权/卸载控制面经认证桥打到 G08 服务端。
 /// install 与包体下载（二进制 + sha256 校验）无 JSON 流式提供者，在消费侧
 /// 显式阻塞，不在本桥伪造。
-fn mini_router<R: tauri::Runtime>(
+pub(crate) fn mini_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -501,7 +507,7 @@ fn mini_router<R: tauri::Runtime>(
         _ => g08_mini_router(app, state, core, req),
     }
 }
-fn search_router<R: tauri::Runtime>(
+pub(crate) fn search_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -514,7 +520,7 @@ fn search_router<R: tauri::Runtime>(
     }
 }
 
-fn settings_router<R: tauri::Runtime>(
+pub(crate) fn settings_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -536,7 +542,7 @@ fn settings_router<R: tauri::Runtime>(
     }
 }
 
-fn info_router<R: tauri::Runtime>(
+pub(crate) fn info_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
