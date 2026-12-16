@@ -64,6 +64,16 @@ pub struct Transfer {
     pub updated_at: i64,
 }
 
+/// 幂等落转账单所需的全部字段。
+struct InsertTransferInput<'a> {
+    scoped_key: &'a str,
+    digest: &'a str,
+    draft: &'a TransferDraft,
+    confirmation_hash: &'a str,
+    nonce_hash: &'a str,
+    now: i64,
+}
+
 impl Commerce {
     /// 准备转账，返回一次性确认令牌。此时不动账。
     ///
@@ -132,12 +142,14 @@ impl Commerce {
         let confirmation_hash = store::digest_hex(&["confirmation", confirmation_token]);
         let id = self.insert_transfer(
             &tx,
-            &scoped_key,
-            &digest,
-            draft,
-            &confirmation_hash,
-            &nonce_hash,
-            now,
+            &InsertTransferInput {
+                scoped_key: &scoped_key,
+                digest: &digest,
+                draft,
+                confirmation_hash: &confirmation_hash,
+                nonce_hash: &nonce_hash,
+                now,
+            },
         )?;
         let transfer = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
         tx.commit()?;
@@ -145,17 +157,19 @@ impl Commerce {
     }
 
     /// 幂等落转账单：nonce 防重放 → 冻结 → 插单 → 发事件。
-    #[allow(clippy::too_many_arguments)]
     fn insert_transfer(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        scoped_key: &str,
-        digest: &str,
-        draft: &TransferDraft,
-        confirmation_hash: &str,
-        nonce_hash: &str,
-        now: i64,
+        input: &InsertTransferInput<'_>,
     ) -> Result<String> {
+        let InsertTransferInput {
+            scoped_key,
+            digest,
+            draft,
+            confirmation_hash,
+            nonce_hash,
+            now,
+        } = *input;
         if let Some(existing) = store::replay(load_by_key(tx, scoped_key)?, digest)? {
             return Ok(existing.id);
         }

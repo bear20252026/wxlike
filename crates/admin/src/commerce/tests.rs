@@ -12,6 +12,7 @@ use crate::store::Store;
 
 use super::helpers::csv_cell;
 use super::model::mask_payout;
+use super::service::refund::ReserveRefundInput;
 use super::*;
 
 fn service() -> (CommerceService, Arc<FixtureMoneyPort>, Store) {
@@ -150,16 +151,16 @@ fn refund_requires_two_distinct_approvers_above_threshold() {
     open_step_up(&store, "fin_b");
 
     let refund = svc
-        .request_refund(
-            "fin_a",
-            Role::Finance,
-            "t1",
-            &MerchantScope::All,
-            "o1",
-            600_000,
-            "重复扣款",
-            "idem-r1",
-        )
+        .request_refund(&RequestRefundInput {
+            actor: "fin_a",
+            role: Role::Finance,
+            trace: "t1",
+            scope: &MerchantScope::All,
+            order_id: "o1",
+            amount_cents: 600_000,
+            reason: "重复扣款",
+            idem: "idem-r1",
+        })
         .unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -205,28 +206,28 @@ fn refund_idempotency_key_prevents_duplicate_requests() {
     let (svc, _p, _s) = service();
     seed(&svc, "m1", "o1", 10_000);
     let a = svc
-        .request_refund(
-            "fin_a",
-            Role::Finance,
-            "t1",
-            &MerchantScope::All,
-            "o1",
-            1_000,
-            "少发",
-            "k1",
-        )
+        .request_refund(&RequestRefundInput {
+            actor: "fin_a",
+            role: Role::Finance,
+            trace: "t1",
+            scope: &MerchantScope::All,
+            order_id: "o1",
+            amount_cents: 1_000,
+            reason: "少发",
+            idem: "k1",
+        })
         .unwrap();
     let b = svc
-        .request_refund(
-            "fin_a",
-            Role::Finance,
-            "t2",
-            &MerchantScope::All,
-            "o1",
-            1_000,
-            "少发",
-            "k1",
-        )
+        .request_refund(&RequestRefundInput {
+            actor: "fin_a",
+            role: Role::Finance,
+            trace: "t2",
+            scope: &MerchantScope::All,
+            order_id: "o1",
+            amount_cents: 1_000,
+            reason: "少发",
+            idem: "k1",
+        })
         .unwrap();
     assert_eq!(a.id, b.id);
     assert_eq!(svc.refunds().unwrap().len(), 1);
@@ -237,38 +238,38 @@ fn refund_reservation_is_a_compare_and_swap() {
     let (svc, _p, _s) = service();
     seed(&svc, "m1", "o1", 5_000);
     let refund = svc
-        .request_refund(
-            "fin_a",
-            Role::Finance,
-            "t1",
-            &MerchantScope::All,
-            "o1",
-            1_000,
-            "少发",
-            "cas-1",
-        )
+        .request_refund(&RequestRefundInput {
+            actor: "fin_a",
+            role: Role::Finance,
+            trace: "t1",
+            scope: &MerchantScope::All,
+            order_id: "o1",
+            amount_cents: 1_000,
+            reason: "少发",
+            idem: "cas-1",
+        })
         .unwrap();
     assert!(svc
-        .reserve_refund(
-            &refund.id,
-            "pending",
-            None,
-            None,
-            Some("fin_a"),
-            None,
-            "processing",
-        )
+        .reserve_refund(&ReserveRefundInput {
+            refund_id: &refund.id,
+            expected_state: "pending",
+            expected_first: None,
+            expected_second: None,
+            first: Some("fin_a"),
+            second: None,
+            next_state: "processing",
+        })
         .unwrap());
     assert!(
-        !svc.reserve_refund(
-            &refund.id,
-            "pending",
-            None,
-            None,
-            Some("fin_b"),
-            None,
-            "processing",
-        )
+        !svc.reserve_refund(&ReserveRefundInput {
+            refund_id: &refund.id,
+            expected_state: "pending",
+            expected_first: None,
+            expected_second: None,
+            first: Some("fin_b"),
+            second: None,
+            next_state: "processing",
+        })
         .unwrap(),
         "第二个并发审批必须 CAS 失败"
     );
@@ -279,43 +280,43 @@ fn refund_reservation_is_a_compare_and_swap() {
 fn cumulative_refunds_cannot_exceed_the_order() {
     let (svc, _p, _s) = service();
     seed(&svc, "m1", "o1", 10_000);
-    svc.request_refund(
-        "fin_a",
-        Role::Finance,
-        "t1",
-        &MerchantScope::All,
-        "o1",
-        8_000,
-        "第一笔",
-        "cum-1",
-    )
+    svc.request_refund(&RequestRefundInput {
+        actor: "fin_a",
+        role: Role::Finance,
+        trace: "t1",
+        scope: &MerchantScope::All,
+        order_id: "o1",
+        amount_cents: 8_000,
+        reason: "第一笔",
+        idem: "cum-1",
+    })
     .unwrap();
     let err = svc
-        .request_refund(
-            "fin_a",
-            Role::Finance,
-            "t2",
-            &MerchantScope::All,
-            "o1",
-            3_000,
-            "第二笔",
-            "cum-2",
-        )
+        .request_refund(&RequestRefundInput {
+            actor: "fin_a",
+            role: Role::Finance,
+            trace: "t2",
+            scope: &MerchantScope::All,
+            order_id: "o1",
+            amount_cents: 3_000,
+            reason: "第二笔",
+            idem: "cum-2",
+        })
         .unwrap_err();
     assert!(err.to_string().contains("累计退款"), "{err}");
     assert_eq!(svc.refunds().unwrap().len(), 1, "超额申请不能落行");
 
     let last = svc
-        .request_refund(
-            "fin_a",
-            Role::Finance,
-            "t3",
-            &MerchantScope::All,
-            "o1",
-            2_000,
-            "补足差额",
-            "cum-3",
-        )
+        .request_refund(&RequestRefundInput {
+            actor: "fin_a",
+            role: Role::Finance,
+            trace: "t3",
+            scope: &MerchantScope::All,
+            order_id: "o1",
+            amount_cents: 2_000,
+            reason: "补足差额",
+            idem: "cum-3",
+        })
         .unwrap();
     assert_eq!(last.amount_cents, 2_000);
 }
@@ -325,16 +326,16 @@ fn refund_amount_is_capped_by_the_order() {
     let (svc, _p, _s) = service();
     seed(&svc, "m1", "o1", 5_000);
     let err = svc
-        .request_refund(
-            "a",
-            Role::Finance,
-            "t",
-            &MerchantScope::All,
-            "o1",
-            5_001,
-            "超额",
-            "k",
-        )
+        .request_refund(&RequestRefundInput {
+            actor: "a",
+            role: Role::Finance,
+            trace: "t",
+            scope: &MerchantScope::All,
+            order_id: "o1",
+            amount_cents: 5_001,
+            reason: "超额",
+            idem: "k",
+        })
         .unwrap_err();
     assert!(err.to_string().contains("1..=5000"), "{err}");
 }

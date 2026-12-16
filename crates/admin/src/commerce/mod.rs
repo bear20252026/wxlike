@@ -27,6 +27,7 @@ pub use backend::CommerceBackend;
 pub use model::{
     CommerceService, FixtureMoneyPort, HttpMoneyPort, MerchantScope, MoneyPort, OrderFilter,
 };
+pub(crate) use service::RequestRefundInput;
 // 运营域 DTO 唯一来源是 persistence 端口层；admin 侧以旧名别名 re-export，
 // 保持 service/http 调用点与 JSON 字段名不变。
 pub use pg::{PgCommerceRepo, PG_G14_SCHEMA_SQL};

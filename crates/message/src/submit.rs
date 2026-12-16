@@ -9,7 +9,7 @@ use rusqlite::{params, OptionalExtension as _};
 
 use super::{
     bump_change, channel_class_of, insert_mailbox_tx, next_seq_tx, touch_projection_tx, BodyKind,
-    ChannelClass, MailError, MailInsert, MessageStore, OwnerType, Result,
+    ChannelClass, MailError, MailInsert, MessageStore, OwnerType, ProjectionRowInput, Result,
 };
 use wxlike_core::tx::ConnectionTx as _;
 
@@ -124,6 +124,17 @@ fn submit_fingerprint(
     format!("{hash:016x}")
 }
 
+/// 转发消息所需的全部字段。
+pub struct ForwardMessageInput<'a> {
+    pub owner: (OwnerType, &'a str),
+    pub source_msg_id: &'a str,
+    pub sender: &'a str,
+    pub sender_device: &'a str,
+    pub idempotency_key: &'a str,
+    pub msg_id: &'a str,
+    pub recipients: &'a [SubmitRecipient],
+}
+
 impl MessageStore {
     /// messaging.send — one transaction, idempotent by
     /// `(sender_device, idempotency_key)`.
@@ -224,17 +235,16 @@ impl MessageStore {
     /// records `forward_of`. Ciphertext sources are refused: the recipient may
     /// not hold a key for the original sender's seal, so forwarding sealed
     /// bodies is the client's re-encryption job, not the server's.
-    #[allow(clippy::too_many_arguments)]
-    pub fn forward_message(
-        &self,
-        owner: (OwnerType, &str),
-        source_msg_id: &str,
-        sender: &str,
-        sender_device: &str,
-        idempotency_key: &str,
-        msg_id: &str,
-        recipients: &[SubmitRecipient],
-    ) -> Result<SubmitOutcome> {
+    pub fn forward_message(&self, input: &ForwardMessageInput<'_>) -> Result<SubmitOutcome> {
+        let ForwardMessageInput {
+            owner,
+            source_msg_id,
+            sender,
+            sender_device,
+            idempotency_key,
+            msg_id,
+            recipients,
+        } = *input;
         let (ot, oid) = (owner.0.as_str(), owner.1);
         let (type_id, payload, withdrawn, kind) = {
             let c = self.c();
@@ -446,14 +456,17 @@ fn insert_submit(
     reset_hidden_for(tx, oid, seq, req.recipients, now)?;
     touch_projection_tx(
         tx,
-        ot,
-        oid,
-        seq,
-        req.sender,
-        req.type_id,
-        req.payload,
-        req.body_kind,
-        now,
+        &ProjectionRowInput {
+            ot,
+            oid,
+            seq,
+            sender: req.sender,
+            type_id: req.type_id,
+            payload: req.payload,
+            body_kind: req.body_kind,
+            withdrawn: false,
+            now,
+        },
     )?;
     Ok(SubmitOutcome::Created {
         msg_id: req.msg_id.to_string(),

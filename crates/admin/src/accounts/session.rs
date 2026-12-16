@@ -1,6 +1,18 @@
 //! 账号存储的职责子模块（由 `accounts.rs` 按职责拆分；行为与公开 API 不变）。
 use super::*;
 
+/// 把平台签发的 access token 桥接成一条本地会话行所需的全部字段。
+pub(crate) struct BindPlatformSessionInput<'a> {
+    pub account_id: &'a str,
+    pub mfa: bool,
+    pub expires_at: i64,
+    pub ip: &'a str,
+    pub access_token: &'a str,
+    pub sid: &'a str,
+    pub platform_user_id: &'a str,
+    pub refresh_token: &'a str,
+}
+
 impl AccountStore {
     // -----------------------------------------------------------------------
     // 登录与会话
@@ -288,18 +300,17 @@ impl AccountStore {
 
     /// 把平台签发的 access token 桥接成一条本地会话行：门内 `accounts.session()`
     /// 据此识别 Bearer，无需改动既有 gate。refresh token 只存带密钥摘要，不存明文。
-    #[allow(clippy::too_many_arguments)]
-    pub fn bind_platform_session(
-        &self,
-        account_id: &str,
-        mfa: bool,
-        expires_at: i64,
-        ip: &str,
-        access_token: &str,
-        sid: &str,
-        platform_user_id: &str,
-        refresh_token: &str,
-    ) -> Result<()> {
+    pub(crate) fn bind_platform_session(&self, input: &BindPlatformSessionInput<'_>) -> Result<()> {
+        let BindPlatformSessionInput {
+            account_id,
+            mfa,
+            expires_at,
+            ip,
+            access_token,
+            sid,
+            platform_user_id,
+            refresh_token,
+        } = *input;
         let access_hash = self.secrets.session_token_hash(access_token)?;
         let refresh_hash = self.secrets.session_token_hash(refresh_token)?;
         let now = crate::read::now_ms();

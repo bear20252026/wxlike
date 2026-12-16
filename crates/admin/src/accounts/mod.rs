@@ -259,6 +259,7 @@ mod oplog;
 mod session;
 mod totp;
 pub use oplog::{parse_action, parse_note, OpLogQuery, OpLogRow};
+pub(crate) use session::BindPlatformSessionInput;
 
 /// 旧库幂等补列：`admin_sessions` 第 4 轮新增 sid / platform_user_id /
 /// refresh_hash / platform。列已存在时跳过，不报错、不覆盖数据。

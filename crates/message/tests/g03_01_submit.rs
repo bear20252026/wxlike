@@ -6,8 +6,8 @@
 //! rather than wall clock.
 
 use wxlike_message::{
-    BodyKind, MailError, MessageStore, OwnerType, SubmitOutcome, SubmitRecipient, SubmitRequest,
-    RECALL_WINDOW_MS,
+    BodyKind, ForwardMessageInput, MailError, MessageStore, OwnerType, SubmitOutcome,
+    SubmitRecipient, SubmitRequest, RECALL_WINDOW_MS,
 };
 
 const GROUP: (OwnerType, &str) = (OwnerType::Group, "g-100");
@@ -430,7 +430,15 @@ fn forward_records_the_source_and_refuses_recalled_or_sealed_bodies() {
     s.recall_message(GROUP, "gone", "alice").unwrap();
 
     let out = s
-        .forward_message(GROUP, "plain", "carol", "dev-c", "f1", "fwd-1", &rcpts)
+        .forward_message(&ForwardMessageInput {
+            owner: GROUP,
+            source_msg_id: "plain",
+            sender: "carol",
+            sender_device: "dev-c",
+            idempotency_key: "f1",
+            msg_id: "fwd-1",
+            recipients: &rcpts,
+        })
         .unwrap();
     match out {
         SubmitOutcome::Created { seq, .. } => assert_eq!(seq, 4),
@@ -447,15 +455,15 @@ fn forward_records_the_source_and_refuses_recalled_or_sealed_bodies() {
         ("absent", "not found"),
     ] {
         let err = s
-            .forward_message(
-                GROUP,
-                source,
-                "carol",
-                "dev-c",
-                &format!("f-{source}"),
-                "m-x",
-                &rcpts,
-            )
+            .forward_message(&ForwardMessageInput {
+                owner: GROUP,
+                source_msg_id: source,
+                sender: "carol",
+                sender_device: "dev-c",
+                idempotency_key: &format!("f-{source}"),
+                msg_id: "m-x",
+                recipients: &rcpts,
+            })
             .unwrap_err();
         assert!(
             matches!(&err, MailError::ForwardRefused(m) if m.contains(why)),
@@ -464,7 +472,15 @@ fn forward_records_the_source_and_refuses_recalled_or_sealed_bodies() {
     }
     // a forward retried with the same key is the same message again
     let again = s
-        .forward_message(GROUP, "plain", "carol", "dev-c", "f1", "fwd-2", &rcpts)
+        .forward_message(&ForwardMessageInput {
+            owner: GROUP,
+            source_msg_id: "plain",
+            sender: "carol",
+            sender_device: "dev-c",
+            idempotency_key: "f1",
+            msg_id: "fwd-2",
+            recipients: &rcpts,
+        })
         .unwrap();
     assert!(matches!(again, SubmitOutcome::Duplicate { .. }));
 }

@@ -87,7 +87,8 @@ mod export;
 mod journal;
 mod merchant;
 mod reconcile;
-mod refund;
+pub(super) mod refund;
+pub(crate) use refund::RequestRefundInput;
 
 impl CommerceService {
     pub fn audit(&self) -> &AuditLog {

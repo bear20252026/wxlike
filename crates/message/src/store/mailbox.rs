@@ -7,13 +7,26 @@ use wxlike_core::tx::ConnectionTx as _;
 
 use super::tx::{
     bump_change, insert_mailbox_tx, next_seq_tx, refresh_projection_after_recall_tx, row_to_mail,
-    touch_projection_tx, MailInsert, MAIL_COLS,
+    touch_projection_tx, MailInsert, ProjectionRowInput, MAIL_COLS,
 };
 use super::MessageStore;
 use crate::model::{
     channel_class_of, BodyKind, CardUpdate, ChannelClass, MailChange, MailError, MailMessage,
     OwnerType, Result,
 };
+
+/// 完整 normal 通道追加（G03 submit 事务）所需的全部字段。
+pub struct AppendWithMetaInput<'a> {
+    pub owner: (OwnerType, &'a str),
+    pub sender: &'a str,
+    pub sender_device: &'a str,
+    pub type_id: &'a str,
+    pub msg_id: &'a str,
+    pub payload: &'a str,
+    pub body_kind: BodyKind,
+    pub edit_version: u32,
+    pub forward_of: Option<&'a str>,
+}
 
 impl MessageStore {
     /// **normal 通道**追加：注册表校验 → 原子分配序列号 → 写入时间线。
@@ -28,33 +41,32 @@ impl MessageStore {
         msg_id: &str,
         payload: &str,
     ) -> Result<Option<u64>> {
-        self.append_with_meta(
+        self.append_with_meta(&AppendWithMetaInput {
             owner,
             sender,
-            "",
+            sender_device: "",
             type_id,
             msg_id,
             payload,
-            BodyKind::Plain,
-            0,
-            None,
-        )
+            body_kind: BodyKind::Plain,
+            edit_version: 0,
+            forward_of: None,
+        })
     }
 
     /// Full normal-channel append used by the G03 submit transaction.
-    #[allow(clippy::too_many_arguments)]
-    pub fn append_with_meta(
-        &self,
-        owner: (OwnerType, &str),
-        sender: &str,
-        sender_device: &str,
-        type_id: &str,
-        msg_id: &str,
-        payload: &str,
-        body_kind: BodyKind,
-        edit_version: u32,
-        forward_of: Option<&str>,
-    ) -> Result<Option<u64>> {
+    pub fn append_with_meta(&self, input: &AppendWithMetaInput<'_>) -> Result<Option<u64>> {
+        let AppendWithMetaInput {
+            owner,
+            sender,
+            sender_device,
+            type_id,
+            msg_id,
+            payload,
+            body_kind,
+            edit_version,
+            forward_of,
+        } = *input;
         let (ot, oid) = self.owner_pair(owner)?;
         match channel_class_of(type_id) {
             Some(ChannelClass::Normal) => {}
@@ -92,7 +104,20 @@ impl MessageStore {
                 // 已经把 seq 加上去了，提交就等于为一条没有落库的消息烧掉一个序号。
                 return Ok(None);
             }
-            touch_projection_tx(tx, ot, oid, seq, sender, type_id, payload, body_kind, now)?;
+            touch_projection_tx(
+                tx,
+                &ProjectionRowInput {
+                    ot,
+                    oid,
+                    seq,
+                    sender,
+                    type_id,
+                    payload,
+                    body_kind,
+                    withdrawn: false,
+                    now,
+                },
+            )?;
             Ok(Some(seq))
         })
     }

@@ -111,6 +111,18 @@ fn red_packet_digest(
     ])
 }
 
+/// 建红包托管所需的全部字段。
+struct FundEscrowInput<'a> {
+    sender: &'a str,
+    conversation: &'a str,
+    total: Money,
+    count: u32,
+    memo: &'a str,
+    cover_id: &'a str,
+    scoped_key: &'a str,
+    now: i64,
+}
+
 impl Commerce {
     /// 发红包：先扣款进托管账户，再预分配份额。
     ///
@@ -144,14 +156,16 @@ impl Commerce {
             Some(existing) => existing.id,
             None => self.fund_escrow(
                 &tx,
-                sender,
-                conversation,
-                total,
-                count,
-                memo,
-                cover_id,
-                &scoped_key,
-                now,
+                &FundEscrowInput {
+                    sender,
+                    conversation,
+                    total,
+                    count,
+                    memo,
+                    cover_id,
+                    scoped_key: &scoped_key,
+                    now,
+                },
             )?,
         };
         let packet = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
@@ -204,19 +218,21 @@ impl Commerce {
     }
 
     /// 建托管、预拆份额、落红包单并记账（钱包 → escrow）。
-    #[allow(clippy::too_many_arguments)]
     fn fund_escrow(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        sender: &str,
-        conversation: &str,
-        total: Money,
-        count: u32,
-        memo: &str,
-        cover_id: &str,
-        scoped_key: &str,
-        now: i64,
+        input: &FundEscrowInput<'_>,
     ) -> Result<String> {
+        let FundEscrowInput {
+            sender,
+            conversation,
+            total,
+            count,
+            memo,
+            cover_id,
+            scoped_key,
+            now,
+        } = *input;
         let id = store::new_id(self.entropy());
         let wallet = self.ensure_wallet_conn(tx, sender, total.currency(), now)?;
         let escrow = store::ensure_escrow(
@@ -232,17 +248,19 @@ impl Commerce {
         let expires_at = now + self.config.redpacket_ttl_ms;
         insert_packet_and_shares(
             tx,
-            &id,
-            scoped_key,
-            sender,
-            conversation,
-            total,
-            count,
-            memo,
-            cover_id,
-            shares,
-            expires_at,
-            now,
+            &InsertPacketAndSharesInput {
+                id: &id,
+                scoped_key,
+                sender,
+                conversation,
+                total,
+                count,
+                memo,
+                cover_id,
+                shares: &shares,
+                expires_at,
+                now,
+            },
         )?;
         store::emit(
             tx,
@@ -465,21 +483,37 @@ impl Commerce {
 }
 
 /// 落红包单并预写全部份额（份额金额已由服务端拆好）。
-#[allow(clippy::too_many_arguments)]
-fn insert_packet_and_shares(
-    tx: &rusqlite::Transaction<'_>,
-    id: &str,
-    scoped_key: &str,
-    sender: &str,
-    conversation: &str,
+struct InsertPacketAndSharesInput<'a> {
+    id: &'a str,
+    scoped_key: &'a str,
+    sender: &'a str,
+    conversation: &'a str,
     total: Money,
     count: u32,
-    memo: &str,
-    cover_id: &str,
-    shares: Vec<i64>,
+    memo: &'a str,
+    cover_id: &'a str,
+    shares: &'a [i64],
     expires_at: i64,
     now: i64,
+}
+
+fn insert_packet_and_shares(
+    tx: &rusqlite::Transaction<'_>,
+    input: &InsertPacketAndSharesInput<'_>,
 ) -> Result<()> {
+    let InsertPacketAndSharesInput {
+        id,
+        scoped_key,
+        sender,
+        conversation,
+        total,
+        count,
+        memo,
+        cover_id,
+        shares,
+        expires_at,
+        now,
+    } = *input;
     tx.execute(
         "INSERT INTO commerce_redpackets (id, business_key, sender_id, conv_id, total_minor, count, currency, status, memo, cover_id, created_at, expires_at) VALUES(:id, :business_key, :sender_id, :conv_id, :total_minor, :count, :currency, 'active', :memo, :cover_id, :now, :expires_at)",
         named_params! {

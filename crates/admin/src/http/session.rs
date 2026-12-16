@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use crate::accounts::Session;
+use crate::accounts::{BindPlatformSessionInput, Session};
 use crate::auth::AdminAuth;
 use crate::config::Config;
 use crate::error::{AdminError, Result};
@@ -162,16 +162,17 @@ pub(super) async fn login(
         // 5) 用平台 access token 桥接一条本地会话行，门内既有 accounts.session()
         //    即可识别 Bearer；删掉第 1 步的临时本地令牌行，避免两枚有效会话。
         let _ = app.accounts.logout(&legacy_token);
-        app.accounts.bind_platform_session(
-            &local_session.account_id,
-            local_session.mfa,
-            pair.expires_at,
-            &ip,
-            &pair.access_token,
-            &pair.sid,
-            &pair.user_id,
-            &pair.refresh_token,
-        )?;
+        app.accounts
+            .bind_platform_session(&BindPlatformSessionInput {
+                account_id: &local_session.account_id,
+                mfa: local_session.mfa,
+                expires_at: pair.expires_at,
+                ip: &ip,
+                access_token: &pair.access_token,
+                sid: &pair.sid,
+                platform_user_id: &pair.user_id,
+                refresh_token: &pair.refresh_token,
+            })?;
         let bridged = app
             .accounts
             .session(&pair.access_token)?
@@ -285,16 +286,18 @@ pub(super) async fn refresh(
             bridge_app
                 .accounts
                 .delete_sessions_by_sid(&bridge_pair.sid)?;
-            bridge_app.accounts.bind_platform_session(
-                &existing.account_id,
-                existing.mfa,
-                bridge_pair.expires_at,
-                &bridge_ip,
-                &bridge_pair.access_token,
-                &bridge_pair.sid,
-                &bridge_pair.user_id,
-                &bridge_pair.refresh_token,
-            )?;
+            bridge_app
+                .accounts
+                .bind_platform_session(&BindPlatformSessionInput {
+                    account_id: &existing.account_id,
+                    mfa: existing.mfa,
+                    expires_at: bridge_pair.expires_at,
+                    ip: &bridge_ip,
+                    access_token: &bridge_pair.access_token,
+                    sid: &bridge_pair.sid,
+                    platform_user_id: &bridge_pair.user_id,
+                    refresh_token: &bridge_pair.refresh_token,
+                })?;
         } else {
             tracing::warn!(
                 sid = %bridge_pair.sid,

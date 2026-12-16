@@ -12,6 +12,8 @@ mod mailbox;
 mod members;
 pub(super) mod tx;
 
+pub use mailbox::AppendWithMetaInput;
+
 pub struct MessageStore {
     conn: Mutex<Connection>,
 }

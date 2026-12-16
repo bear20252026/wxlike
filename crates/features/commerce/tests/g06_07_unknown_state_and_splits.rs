@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{callback_body, cny, credit, FileHarness};
+use common::{callback_body, cny, credit, CallbackBodyInput, FileHarness};
 use wxlike_commerce::infrastructure::sandbox::SandboxHandle;
 use wxlike_commerce::payments::{IntentDirection, IntentStatus};
 use wxlike_commerce::redpackets::RedPacketStatus;
@@ -99,15 +99,15 @@ fn query_resolves_a_lost_payment_response_to_exactly_one_journal() {
     h.commerce.verify_books().expect("balanced");
 
     // 迟到的回执走同一条幂等链：不生效，但要有台账。
-    let body = callback_body(
-        "op-late",
-        "evt-late",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_900,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-late",
+        event_id: "evt-late",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_900,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = h.commerce.webhook_signature(&body);
     let outcome = h
         .commerce
@@ -178,15 +178,15 @@ fn amount_drift_in_the_query_result_is_refused() {
     let intent = order_intent(&h, "q-5");
     let provider_ref = intent.provider_ref.clone().expect("provider ref");
     // 供应商回执金额与本地冻结的意图不符：拒，且不入账。
-    let body = callback_body(
-        "op-drift",
-        "evt-drift",
-        &intent.id,
-        "payment.succeeded",
-        &provider_ref,
-        9_901,
-        h.clock.now_ms(),
-    );
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-drift",
+        event_id: "evt-drift",
+        intent_id: &intent.id,
+        kind: "payment.succeeded",
+        provider_ref: &provider_ref,
+        amount_minor: 9_901,
+        timestamp_ms: h.clock.now_ms(),
+    });
     let sig = h.commerce.webhook_signature(&body);
     assert!(matches!(
         h.commerce.handle_provider_callback(&body, &sig),

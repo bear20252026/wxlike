@@ -88,36 +88,48 @@ pub(crate) fn preview_of(payload: &str, body_kind: BodyKind) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 会话投影行写入所需的全部字段（`touch` 与 `apply` 共用）。
+#[derive(Clone, Copy)]
+pub(crate) struct ProjectionRowInput<'a> {
+    pub(crate) ot: &'a str,
+    pub(crate) oid: &'a str,
+    pub(crate) seq: u64,
+    pub(crate) sender: &'a str,
+    pub(crate) type_id: &'a str,
+    pub(crate) payload: &'a str,
+    pub(crate) body_kind: BodyKind,
+    pub(crate) withdrawn: bool,
+    pub(crate) now: u64,
+}
+
 pub(crate) fn touch_projection_tx(
     tx: &rusqlite::Transaction<'_>,
-    ot: &str,
-    oid: &str,
-    seq: u64,
-    sender: &str,
-    type_id: &str,
-    payload: &str,
-    body_kind: BodyKind,
-    now: u64,
+    input: &ProjectionRowInput<'_>,
 ) -> rusqlite::Result<()> {
     apply_projection_row_tx(
-        tx, ot, oid, seq, sender, type_id, payload, body_kind, false, now,
+        tx,
+        &ProjectionRowInput {
+            withdrawn: false,
+            ..*input
+        },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_projection_row_tx(
     tx: &rusqlite::Transaction<'_>,
-    ot: &str,
-    oid: &str,
-    seq: u64,
-    sender: &str,
-    type_id: &str,
-    payload: &str,
-    body_kind: BodyKind,
-    withdrawn: bool,
-    now: u64,
+    input: &ProjectionRowInput<'_>,
 ) -> rusqlite::Result<()> {
+    let ProjectionRowInput {
+        ot,
+        oid,
+        seq,
+        sender,
+        type_id,
+        payload,
+        body_kind,
+        withdrawn,
+        now,
+    } = *input;
     // A recalled head projects no body: the client renders the "message
     // recalled" placeholder from `last_withdrawn`, and the old text stops being
     // served from the list.
@@ -195,15 +207,17 @@ pub(crate) fn refresh_projection_after_recall_tx(
     }
     apply_projection_row_tx(
         tx,
-        ot,
-        oid,
-        seq,
-        &sender,
-        &type_id,
-        &payload,
-        BodyKind::parse(&kind).unwrap_or(BodyKind::Plain),
-        withdrawn,
-        now,
+        &ProjectionRowInput {
+            ot,
+            oid,
+            seq,
+            sender: &sender,
+            type_id: &type_id,
+            payload: &payload,
+            body_kind: BodyKind::parse(&kind).unwrap_or(BodyKind::Plain),
+            withdrawn,
+            now,
+        },
     )
 }
 

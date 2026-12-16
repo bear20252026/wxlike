@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::auth::{self, Action, Resource};
-use crate::commerce::{MerchantScope, OrderFilter};
+use crate::commerce::{MerchantScope, OrderFilter, RequestRefundInput};
 use crate::error::Result;
 use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
@@ -121,16 +121,16 @@ pub(super) async fn request_refund(
     let t = trace.clone();
     let refund = offload(move || {
         let caller = write_caller(&app, &incoming, Resource::Order, Action::Write, &t)?;
-        app.g14().commerce.request_refund(
-            &caller.session.actor,
-            caller.session.role,
-            &t,
-            &MerchantScope::All,
-            &id,
-            body.amount_cents,
-            &body.reason,
-            &body.idem,
-        )
+        app.g14().commerce.request_refund(&RequestRefundInput {
+            actor: &caller.session.actor,
+            role: caller.session.role,
+            trace: &t,
+            scope: &MerchantScope::All,
+            order_id: &id,
+            amount_cents: body.amount_cents,
+            reason: &body.reason,
+            idem: &body.idem,
+        })
     })
     .await?;
     Ok(Json(

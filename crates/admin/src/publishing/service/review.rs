@@ -1,6 +1,18 @@
 //! 发布审核服务的职责子模块（由 `publishing/service.rs` 按职责拆分；行为与公开 API 不变）。
 use super::*;
 
+/// 审核判定的同步后段（UPDATE + 审计）所需字段。
+struct DecideFinishInput<'a> {
+    actor: &'a str,
+    role: Role,
+    trace: &'a str,
+    id: &'a str,
+    decision: Decision,
+    reason: &'a str,
+    state: &'a ItemState,
+    next: ItemState,
+}
+
 impl PublishingService {
     /// 线上效果先做：域侧失败就不改库，否则"库里下架了、线上还在"。
     async fn apply_online(
@@ -85,7 +97,16 @@ impl PublishingService {
 
         let svc = self.clone();
         offload(move || {
-            svc.decide_finish(&actor, role, &trace, &id, decision, &reason, &state, next)
+            svc.decide_finish(&DecideFinishInput {
+                actor: &actor,
+                role,
+                trace: &trace,
+                id: &id,
+                decision,
+                reason: &reason,
+                state: &state,
+                next,
+            })
         })
         .await
     }
@@ -133,18 +154,17 @@ impl PublishingService {
     }
 
     /// [`Self::decide`] 的同步后段：UPDATE + 审计整段一个临界区。
-    #[allow(clippy::too_many_arguments)]
-    fn decide_finish(
-        &self,
-        actor: &str,
-        role: Role,
-        trace: &str,
-        id: &str,
-        decision: Decision,
-        reason: &str,
-        state: &ItemState,
-        next: ItemState,
-    ) -> Result<Item> {
+    fn decide_finish(&self, input: &DecideFinishInput<'_>) -> Result<Item> {
+        let DecideFinishInput {
+            actor,
+            role,
+            trace,
+            id,
+            decision,
+            reason,
+            state,
+            next,
+        } = *input;
         let now = now_ms();
         let updated_rows = self.store.lock().execute(
             "UPDATE g14_review_item SET state = ?2, decided_by = ?3, reason = ?4, decided_at = ?5 \
