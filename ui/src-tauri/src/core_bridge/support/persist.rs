@@ -212,9 +212,9 @@ pub fn clear_watermarks_for_request(
     };
     match scope_mode {
         "all" => {
-            let (watermarks, events, scopes) = store.core_all_scopes_clear().map_err(|e| {
-                BridgeError::NotImpl(format!("持久层写入失败，水位未清理：{e}"))
-            })?;
+            let (watermarks, events, scopes) = store
+                .core_all_scopes_clear()
+                .map_err(|e| BridgeError::NotImpl(format!("持久层写入失败，水位未清理：{e}")))?;
             Ok(json!({
                 "cleared": true,
                 "scope": "all",
@@ -232,10 +232,9 @@ pub fn clear_watermarks_for_request(
                     "scope=account 需要账号 id（params.account 缺失且当前未登录）".into(),
                 )
             })?;
-            let (watermarks, events, scopes) =
-                store.core_account_scopes_clear(account).map_err(|e| {
-                    BridgeError::NotImpl(format!("持久层写入失败，水位未清理：{e}"))
-                })?;
+            let (watermarks, events, scopes) = store
+                .core_account_scopes_clear(account)
+                .map_err(|e| BridgeError::NotImpl(format!("持久层写入失败，水位未清理：{e}")))?;
             Ok(json!({
                 "cleared": true,
                 "scope": "account",
@@ -249,9 +248,9 @@ pub fn clear_watermarks_for_request(
         "current" => {
             let server = state.http_base();
             let key = persist_scope_key(&server, account_user_id);
-            let (watermarks, events) = store.core_scope_clear(&key).map_err(|e| {
-                BridgeError::NotImpl(format!("持久层写入失败，水位未清理：{e}"))
-            })?;
+            let (watermarks, events) = store
+                .core_scope_clear(&key)
+                .map_err(|e| BridgeError::NotImpl(format!("持久层写入失败，水位未清理：{e}")))?;
             Ok(json!({
                 "cleared": true,
                 "scope": "current",
@@ -309,7 +308,8 @@ pub fn persisted_resume<R: tauri::Runtime>(
         return Replay::missing(persisted_head, "cursor_ahead");
     }
 
-    let rows = match store.core_events_since(scope, EVENT_STREAM_ID, seq, CORE_JOURNAL_KEEP_EVENTS) {
+    let rows = match store.core_events_since(scope, EVENT_STREAM_ID, seq, CORE_JOURNAL_KEEP_EVENTS)
+    {
         Ok(rows) => rows,
         Err(_) => return Replay::missing(persisted_head, "journal_lost"),
     };

@@ -1,3 +1,5 @@
+use super::*;
+
 // ---------------------------------------------------------------------------
 // 发现域（D6 逐域退役）：服务目录控制面经认证桥。
 //
@@ -17,12 +19,12 @@
 // 映射成 NOT_IMPLEMENTED，不伪造价格/订单。
 // ---------------------------------------------------------------------------
 
-fn discover_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
+pub(crate) fn discover_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
     param_path_id(&req.params, field)
 }
 
 /// 服务目录：→ {items:[ServiceEntry]}。空目录就是空数组（管理后台未配置）。
-fn act_discover_services<R: tauri::Runtime>(
+pub(crate) fn act_discover_services<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -32,7 +34,7 @@ fn act_discover_services<R: tauri::Runtime>(
 }
 
 /// 报价：service_id 必填 → Quote（price_minor/currency/expires_at）。
-fn act_discover_quote<R: tauri::Runtime>(
+pub(crate) fn act_discover_quote<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -44,7 +46,7 @@ fn act_discover_quote<R: tauri::Runtime>(
 }
 
 /// 下单：{service_id, quote_id} + 幂等键 → ServiceOrder。
-fn act_discover_order_create<R: tauri::Runtime>(
+pub(crate) fn act_discover_order_create<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -55,11 +57,17 @@ fn act_discover_order_create<R: tauri::Runtime>(
         "service_id": param_str(params, "service_id")?,
         "quote_id": param_str(params, "quote_id")?,
     });
-    authed_json(state, "POST", "/api/orders", Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        "/api/orders",
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 查单：order_id → ServiceOrder。
-fn act_discover_order_get<R: tauri::Runtime>(
+pub(crate) fn act_discover_order_get<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -70,7 +78,7 @@ fn act_discover_order_get<R: tauri::Runtime>(
 }
 
 /// 订单列举：→ {items:[ServiceOrder]}（只含当前用户自己的）。
-fn act_discover_orders<R: tauri::Runtime>(
+pub(crate) fn act_discover_orders<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -80,14 +88,20 @@ fn act_discover_orders<R: tauri::Runtime>(
 }
 
 /// 退款：order_id + 幂等键 → ServiceOrder。
-fn act_discover_order_refund<R: tauri::Runtime>(
+pub(crate) fn act_discover_order_refund<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = discover_id(req, "order_id")?;
-    authed_json(state, "POST", &format!("/api/orders/{id}/refund"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        &format!("/api/orders/{id}/refund"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
 // ===== 合并自 domains/discover.inc（B1 双套域碎片收口，符号不重叠）=====
@@ -143,7 +157,7 @@ fn act_discover_order_refund<R: tauri::Runtime>(
 // ---------------------------------------------------------------------------
 
 /// 统一的“域已实现但桥/服务端尚未接通”错误：明确缺口，不伪装成功。
-fn g07_not_impl(action: &str, why: &str) -> BridgeError {
+pub(crate) fn g07_not_impl(action: &str, why: &str) -> BridgeError {
     BridgeError::NotImpl(format!(
         "{action} 暂不可用：{why}。G07 域实现与测试已在 crates 内（真实 adapter trait、\
          状态机与幂等），待组合根装配 HTTP 动作面或供应商凭据；本桥不返回伪造结果。"
@@ -151,18 +165,18 @@ fn g07_not_impl(action: &str, why: &str) -> BridgeError {
 }
 
 /// GET 透传（无 body、无幂等键）。
-fn g07_get(state: &AppState, path: &str) -> Result<Value, BridgeError> {
+pub(crate) fn g07_get(state: &AppState, path: &str) -> Result<Value, BridgeError> {
     authed_json(state, "GET", path, None, None)
 }
 
 /// DELETE 透传（无 body）。
-fn g07_delete(state: &AppState, path: &str) -> Result<Value, BridgeError> {
+pub(crate) fn g07_delete(state: &AppState, path: &str) -> Result<Value, BridgeError> {
     authed_json(state, "DELETE", path, None, None)
 }
 
 /// POST 透传：params 原样作为 JSON body；`inject` 用于补服务端动作面需要的
 /// 固定字段（如 vision 的 kind）。写动作幂等键同时走信封头（authed_json 负责）。
-fn g07_post(
+pub(crate) fn g07_post(
     state: &AppState,
     path: &str,
     req: &CoreRequest,
@@ -186,14 +200,29 @@ fn g07_post(
 /// 域路由：qr/ocr/translate/location/services/card（及可选 discover）全部臂。
 /// 签名与 dispatch.inc 里其它 `act_*` 完全一致（四个参数），R1 可直接在
 /// `route_for` 的前缀臂里引用本函数。
-fn g07_discover_domain_router<R: tauri::Runtime>(
+pub(crate) fn g07_discover_domain_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    match req.action_id.as_str() {
+    if let Some(out) = g07_discover_group_0_router(state, req)? {
+        return Ok(out);
+    }
+    if let Some(out) = g07_discover_group_1_router(state, req)? {
+        return Ok(out);
+    }
+    if let Some(out) = g07_discover_group_2_router(state, req)? {
+        return Ok(out);
+    }
+    translate_local_router(app, state, core, req)
+}
+
+fn g07_discover_group_0_router(
+    state: &AppState,
+    req: &CoreRequest,
+) -> Result<Option<Value>, BridgeError> {
+    let outcome: Result<Value, BridgeError> = match req.action_id.as_str() {
         // ================= G07-01 二维码解码与安全深链 =================
         // 解码只返回“待确认动作”，不自动执行链接；支付码一次性 nonce 在服务端消费。
         "qr.scan.decode" => g07_post(state, "/api/v1/scan", req, None),
@@ -206,18 +235,25 @@ fn g07_discover_domain_router<R: tauri::Runtime>(
 
         // ================= G07-02 识物 / OCR / 语音 / 翻译 =================
         // 识物：无供应商时服务端 503 DEPENDENCY_UNAVAILABLE，绝不返回样例标签。
-        "ocr.vision.identify" => {
-            g07_post(state, "/api/v1/recognition/jobs", req, Some(("kind", json!("identify"))))
-        }
-        "ocr.vision.ocr" => {
-            g07_post(state, "/api/v1/recognition/jobs", req, Some(("kind", json!("ocr"))))
-        }
-        "ocr.speech.transcribe" => {
-            g07_post(state, "/api/v1/recognition/jobs", req, Some(("kind", json!("transcribe"))))
-        }
-        "ocr.vision.consent.grant" => {
-            g07_post(state, "/api/v1/recognition/consent", req, None)
-        }
+        "ocr.vision.identify" => g07_post(
+            state,
+            "/api/v1/recognition/jobs",
+            req,
+            Some(("kind", json!("identify"))),
+        ),
+        "ocr.vision.ocr" => g07_post(
+            state,
+            "/api/v1/recognition/jobs",
+            req,
+            Some(("kind", json!("ocr"))),
+        ),
+        "ocr.speech.transcribe" => g07_post(
+            state,
+            "/api/v1/recognition/jobs",
+            req,
+            Some(("kind", json!("transcribe"))),
+        ),
+        "ocr.vision.consent.grant" => g07_post(state, "/api/v1/recognition/consent", req, None),
         "ocr.vision.consent.revoke" => g07_delete(state, "/api/v1/recognition/consent"),
         "ocr.vision.data.delete" => g07_delete(state, "/api/v1/recognition/data"),
 
@@ -237,13 +273,18 @@ fn g07_discover_domain_router<R: tauri::Runtime>(
         "location.match.start" => g07_post(state, "/api/v1/shake/start", req, None),
         "location.match.join" => {
             let ticket_id = param_path_id(&req.params, "ticket_id")?;
-            g07_post(
-                state,
-                &format!("/api/v1/shake/{ticket_id}/join"),
-                req,
-                None,
-            )
+            g07_post(state, &format!("/api/v1/shake/{ticket_id}/join"), req, None)
         }
+        _ => return Ok(None),
+    };
+    Ok(Some(outcome?))
+}
+
+fn g07_discover_group_1_router(
+    state: &AppState,
+    req: &CoreRequest,
+) -> Result<Option<Value>, BridgeError> {
+    let outcome: Result<Value, BridgeError> = match req.action_id.as_str() {
         "location.match.confirm" => {
             let proposal_id = param_path_id(&req.params, "proposal_id")?;
             g07_post(
@@ -309,15 +350,25 @@ fn g07_discover_domain_router<R: tauri::Runtime>(
             let order_id = param_path_id(&req.params, "order_id")?;
             g07_post(state, &format!("/api/orders/{order_id}/refund"), req, None)
         }
+        _ => return Ok(None),
+    };
+    Ok(Some(outcome?))
+}
+
+fn g07_discover_group_2_router(
+    state: &AppState,
+    req: &CoreRequest,
+) -> Result<Option<Value>, BridgeError> {
+    let outcome: Result<Value, BridgeError> = match req.action_id.as_str() {
         // 履约/取消/查询恢复：OrderService 状态机域内已实现（下单/履约/取消/退款/
         // ORDER-01 查询恢复/幂等），HTTP 动作臂与 G06 支付端口待组合根装配。
-        "services.order.fulfill"
-        | "services.order.cancel"
-        | "services.order.query" => Err(g07_not_impl(
-            req.action_id.as_str(),
-            "订单状态机 HTTP 动作臂待 G00 装配（OrderService 已在 \
+        "services.order.fulfill" | "services.order.cancel" | "services.order.query" => {
+            Err(g07_not_impl(
+                req.action_id.as_str(),
+                "订单状态机 HTTP 动作臂待 G00 装配（OrderService 已在 \
              crates/service-catalog/src/order，支付只经 G06 PaymentPort）",
-        )),
+            ))
+        }
 
         // ================= G07-05 缴费 / 公益（utilities provider）=================
         // 账单 HMAC 验签、金额绑定、收款方一致、捐赠机构授权均在域内实现并有测试；
@@ -384,41 +435,15 @@ fn g07_discover_domain_router<R: tauri::Runtime>(
             "名片码 HTTP 动作面待 G00 装配（contact_qr.rs 域实现已就绪；好友申请走 \
              G02、相册保存/分享走 G04 MediaPort，二维码不授予读取全部资料权限）",
         )),
-
-        // ================= discover.*（旧控制面，已由顶层 discover.inc 注册）=================
-        // 仅在 R1 选择把 discover 头并入本碎片时启用；与顶层 discover.inc 的
-        // act_discover_* 打到同一组 /api/services* 端点，行为一致。
-        // 第八轮注册冲突处理：以下 6 条 discover.* 与顶层 discover.inc 的旧
-        // discover_router 臂同一 action id。按"保留旧实现"原则，旧 discover_router
-        // 仍由 route_for 的 ("discover", _) 命中；碎片内这 6 条重复臂注释停用，
-        // 避免同一 id 两边各定义一份（G07_DISCOVER_ACTIONS 清单里仍保留其名，仅作登记参考）。
-        // "discover.services" => g07_get(state, "/api/services"),
-        // "discover.quote" => {
-        //     let service_id = param_str(&req.params, "service_id")?;
-        //     g07_get(state, &format!("/api/quotes?service_id={service_id}"))
-        // }
-        // "discover.order_create" => g07_post(state, "/api/orders", req, None),
-        // "discover.order_get" => {
-        //     let order_id = param_path_id(&req.params, "order_id")?;
-        //     g07_get(state, &format!("/api/orders/{order_id}"))
-        // }
-        // "discover.orders" => g07_get(state, "/api/orders"),
-        // "discover.order_refund" => {
-        //     let order_id = param_path_id(&req.params, "order_id")?;
-        //     g07_post(state, &format!("/api/orders/{order_id}/refund"), req, None)
-        // }
-
-        // translate.local.* 是桌面进程内直连混元的数据面（非本碎片的服务端代理），
-        // 兜底委托给 translate_local_router；它只接 7 个 translate.local.* 臂，
-        // 其余 action 仍由该 router 诚实回 unrouted，行为与旧的 Err(unrouted) 一致。
-        _ => translate_local_router(app, state, core, req),
-    }
+        _ => return Ok(None),
+    };
+    Ok(Some(outcome?))
 }
 
 /// R1 注册到 support_state.inc::IMPLEMENTED_ACTIONS 的完整清单（78 个）。
 /// 仅作登记参考；support_state.inc 由 R1 独占修改，本文件不直接改它。
 #[allow(dead_code)]
-const G07_DISCOVER_ACTIONS: &[&str] = &[
+pub(crate) const G07_DISCOVER_ACTIONS: &[&str] = &[
     // G07-01
     "qr.scan.decode",
     "qr.scan.confirm_external",

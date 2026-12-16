@@ -2,7 +2,7 @@
 //!
 //! 单一真值是 `contracts/actions/registry.yaml`；`scripts/gen-contract.py` 从它生成：
 //!   1. `apps/desktop-web/src/shell/core-contract.ts` 的 `ActionId` 联合；
-//!   2. `ui/src-tauri/src/core_bridge/action_ids.inc` 的 `ALL_ACTION_IDS`；
+//!   2. `ui/src-tauri/src/core_bridge/action_ids.rs` 的 `ALL_ACTION_IDS`；
 //!   3. `support_state.inc` 的 `IMPLEMENTED_ACTIONS` / `STUBBED_ACTIONS`。
 //!
 //! 本测试在**编译后的活符号**与**磁盘生成段**两个层面比对 registry ↔ 三处产物，
@@ -18,8 +18,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn read_repo(rel: &str) -> String {
-    fs::read_to_string(repo_root().join(rel))
-        .unwrap_or_else(|e| panic!("读取 {rel} 失败：{e}"))
+    fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("读取 {rel} 失败：{e}"))
 }
 
 /// 取两个标记之间的文本（标记行本身不包含在内）。
@@ -113,18 +112,27 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
     // 1) registry 自身：id 唯一、status 合法、非 implemented 必带 reason 文案键。
     let mut seen = BTreeSet::new();
     for e in &entries {
-        assert!(seen.insert(e.id.clone()), "registry 出现重复 action id：{}", e.id);
         assert!(
-            matches!(e.status.as_str(), "implemented" | "stubbed" | "unavailable" | "not_implemented"),
+            seen.insert(e.id.clone()),
+            "registry 出现重复 action id：{}",
+            e.id
+        );
+        assert!(
+            matches!(
+                e.status.as_str(),
+                "implemented" | "stubbed" | "unavailable" | "not_implemented"
+            ),
             "{} 的 status 非法：{}",
             e.id,
             e.status
         );
         if e.status != "implemented" {
-            let key = e
-                .message_key
-                .as_ref()
-                .unwrap_or_else(|| panic!("{} 非 implemented 但缺 unavailable_reason.message_key", e.id));
+            let key = e.message_key.as_ref().unwrap_or_else(|| {
+                panic!(
+                    "{} 非 implemented 但缺 unavailable_reason.message_key",
+                    e.id
+                )
+            });
             assert!(!key.trim().is_empty(), "{} 的 message_key 为空", e.id);
         }
     }
@@ -141,16 +149,12 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
         .map(|e| e.id.clone())
         .collect();
 
-    // 2) 生成物①：action_ids.inc 的 ALL_ACTION_IDS。
-    let action_ids_inc = include_str!("../src/core_bridge/action_ids.inc");
-    let all_inc = quoted_tokens(&region(
-        action_ids_inc,
-        "pub const ALL_ACTION_IDS",
-        "];",
-    ));
+    // 2) 生成物①：action_ids.rs 的 ALL_ACTION_IDS。
+    let action_ids_inc = include_str!("../src/core_bridge/action_ids.rs");
+    let all_inc = quoted_tokens(&region(action_ids_inc, "pub const ALL_ACTION_IDS", "];"));
     assert_eq!(
         all_inc, all,
-        "action_ids.inc ALL_ACTION_IDS 与 registry 不一致；请运行 python3 scripts/gen-contract.py"
+        "action_ids.rs ALL_ACTION_IDS 与 registry 不一致；请运行 python3 scripts/gen-contract.py"
     );
 
     // 3) 生成物②：support_state.inc 的 IMPLEMENTED / STUBBED 两表。
@@ -165,8 +169,14 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
         "@@gen:stubbed-actions BEGIN",
         "@@gen:stubbed-actions END",
     ));
-    assert_eq!(impl_inc, implemented, "IMPLEMENTED_ACTIONS 与 registry implemented 不一致");
-    assert_eq!(stub_inc, stubbed, "STUBBED_ACTIONS 与 registry 非 implemented 不一致");
+    assert_eq!(
+        impl_inc, implemented,
+        "IMPLEMENTED_ACTIONS 与 registry implemented 不一致"
+    );
+    assert_eq!(
+        stub_inc, stubbed,
+        "STUBBED_ACTIONS 与 registry 非 implemented 不一致"
+    );
 
     // 4) 生成物③：TS ActionId 联合类型。
     let core_contract_ts = read_repo("apps/desktop-web/src/shell/core-contract.ts");
@@ -175,7 +185,10 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
         "@@gen:action-id BEGIN",
         "@@gen:action-id END",
     ));
-    assert_eq!(ts_ids, all, "TS ActionId 联合与 registry 不一致；请重跑生成器");
+    assert_eq!(
+        ts_ids, all,
+        "TS ActionId 联合与 registry 不一致；请重跑生成器"
+    );
 
     // 5) 编译进二进制的活符号（运行时最强对账，防止 include 链漏挂/旧常量残留）。
     let live_impl: BTreeSet<String> = wxlike_ui_lib::core_bridge::IMPLEMENTED_ACTIONS
@@ -186,8 +199,14 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    assert_eq!(live_impl, implemented, "活符号 IMPLEMENTED_ACTIONS 与 registry 不一致");
-    assert_eq!(live_stub, stubbed, "活符号 STUBBED_ACTIONS 与 registry 不一致");
+    assert_eq!(
+        live_impl, implemented,
+        "活符号 IMPLEMENTED_ACTIONS 与 registry 不一致"
+    );
+    assert_eq!(
+        live_stub, stubbed,
+        "活符号 STUBBED_ACTIONS 与 registry 不一致"
+    );
 }
 
 #[test]

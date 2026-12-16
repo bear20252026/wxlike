@@ -133,5 +133,3 @@ pub fn string_array_param(value: &Value, field: &str) -> Result<Vec<String>, Bri
     }
     Ok(out)
 }
-
-

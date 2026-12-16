@@ -1,3 +1,5 @@
+use super::super::*;
+
 // ---------------------------------------------------------------------------
 // G09 通话/直播域桥侧处理器碎片（desktop-bridge-contract.md 第七节注册协议）。
 //
@@ -32,33 +34,27 @@
 // ---------------------------------------------------------------------------
 
 /// call_id 进 URL 路径，先做安全校验（与 call.inc 的 call_conv 同口径）。
-fn g09_call_id(req: &CoreRequest) -> Result<String, BridgeError> {
+pub(crate) fn g09_call_id(req: &CoreRequest) -> Result<String, BridgeError> {
     param_path_id(&req.params, "call_id")
 }
 
-fn g09_stream_id(req: &CoreRequest) -> Result<String, BridgeError> {
+pub(crate) fn g09_stream_id(req: &CoreRequest) -> Result<String, BridgeError> {
     param_path_id(&req.params, "stream_id")
 }
 
-fn g09_recording_id(req: &CoreRequest) -> Result<String, BridgeError> {
+pub(crate) fn g09_recording_id(req: &CoreRequest) -> Result<String, BridgeError> {
     param_path_id(&req.params, "recording_id")
 }
 
 /// 可选布尔参数；缺省返回 None（不替调用方编默认值）。
-fn g09_opt_bool(params: &Value, field: &str) -> Result<Option<bool>, BridgeError> {
-    match params.get(field) {
-        Some(v) if !v.is_null() => v
-            .as_bool()
-            .map(Some)
-            .ok_or_else(|| BridgeError::Validation(format!("{field} 必须是布尔值"))),
-        _ => Ok(None),
-    }
+pub(crate) fn g09_opt_bool(params: &Value, field: &str) -> Result<Option<bool>, BridgeError> {
+    opt_bool_param(params, field)
 }
 
 // ===== G09-02 呼叫信令与成员状态机（calls-v1） ==============================
 
 /// 呼出/发起呼叫：POST /api/calls（服务端 G09-02 裁决，G00 接线挂载）。
-fn act_g09_call_invite<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_invite<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -74,7 +70,10 @@ fn act_g09_call_invite<R: tauri::Runtime>(
         .filter(|v| v.is_array())
         .cloned()
         .ok_or_else(|| missing_param("callee_devices"))?;
-    let video = params.get("video").and_then(Value::as_bool).unwrap_or(false);
+    let video = params
+        .get("video")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let body = json!({
         "call_id": call_id,
         "conv_id": conv_id,
@@ -93,7 +92,7 @@ fn act_g09_call_invite<R: tauri::Runtime>(
 }
 
 /// 被叫接听：POST /api/calls/{call_id}/accept。
-fn act_g09_call_accept<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_accept<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -112,7 +111,7 @@ fn act_g09_call_accept<R: tauri::Runtime>(
 }
 
 /// 被叫拒接：POST /api/calls/{call_id}/reject。
-fn act_g09_call_reject<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_reject<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -131,7 +130,7 @@ fn act_g09_call_reject<R: tauri::Runtime>(
 }
 
 /// 主叫撤回振铃：POST /api/calls/{call_id}/cancel。
-fn act_g09_call_cancel<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_cancel<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -148,7 +147,7 @@ fn act_g09_call_cancel<R: tauri::Runtime>(
 }
 
 /// 挂断/结束（幂等）：POST /api/calls/{call_id}/hangup。
-fn act_g09_call_end<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_end<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -165,7 +164,7 @@ fn act_g09_call_end<R: tauri::Runtime>(
 }
 
 /// 会话状态投影：GET /api/calls/{call_id}（服务端 G09-02 状态；G00 挂载）。
-fn act_g09_call_session_state<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_session_state<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -176,7 +175,7 @@ fn act_g09_call_session_state<R: tauri::Runtime>(
 }
 
 /// 通话记录（最近）：GET /api/calls/recent?limit=n。
-fn act_g09_call_records_list<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_records_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -194,7 +193,7 @@ fn act_g09_call_records_list<R: tauri::Runtime>(
 // ===== G09-03 媒体轨 / 设备 / TURN ==========================================
 
 /// 静音/取消静音：POST /api/calls/{call_id}/tracks/mute {kind,muted}。
-fn act_g09_call_track_mute<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_track_mute<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -218,7 +217,7 @@ fn act_g09_call_track_mute<R: tauri::Runtime>(
 }
 
 /// 切换媒体源（摄像头/麦克风）：POST /api/calls/{call_id}/tracks/switch。
-fn act_g09_call_track_switch<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_track_switch<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -240,7 +239,7 @@ fn act_g09_call_track_switch<R: tauri::Runtime>(
 }
 
 /// 摄像头开关：复用 tracks/mute（kind=video，muted=!enabled）；可带 source_id 切换。
-fn act_g09_call_camera<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_camera<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -267,7 +266,7 @@ fn act_g09_call_camera<R: tauri::Runtime>(
 
 /// 本地轨道枚举：桌面桥尚未接入原生媒体轨（G09-03 采集桥 G10/G12），
 /// 明确 NOT_IMPLEMENTED，不返回伪造的空轨道列表。
-fn act_g09_call_track_list<R: tauri::Runtime>(
+pub(crate) fn act_g09_call_track_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -281,7 +280,7 @@ fn act_g09_call_track_list<R: tauri::Runtime>(
 }
 
 /// 设备枚举（本地）：G10/G12 原生桥未挂载，明确 NOT_IMPLEMENTED。
-fn act_g09_rtc_device_list<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_device_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -295,7 +294,7 @@ fn act_g09_rtc_device_list<R: tauri::Runtime>(
 }
 
 /// 设备选择：POST /api/devices/select {kind, device_id}（G09-03 契约）。
-fn act_g09_rtc_device_select<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_device_select<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -315,7 +314,7 @@ fn act_g09_rtc_device_select<R: tauri::Runtime>(
 
 /// TURN 凭据注入：POST /api/turn/credentials {call_id, ttl_secs?}。
 /// 服务端未配置 TURN secret 时会如实报错；桥不伪造 ICE 服务器。
-fn act_g09_rtc_turn_credentials<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_turn_credentials<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -341,7 +340,7 @@ fn act_g09_rtc_turn_credentials<R: tauri::Runtime>(
 
 /// E2EE 状态（本地）：成员认证密钥分发通道 REQ-G00-key-distribution 未合入，
 /// 明确 NOT_IMPLEMENTED；UI 不得展示“端到端加密已开启”。
-fn act_g09_rtc_e2ee_status<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_e2ee_status<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     _state: &AppState,
     _core: &CoreState,
@@ -355,7 +354,7 @@ fn act_g09_rtc_e2ee_status<R: tauri::Runtime>(
 }
 
 /// E2EE 密钥轮换：POST /api/calls/{call_id}/keys/rotate {epoch?}。
-fn act_g09_rtc_e2ee_key_rotate<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_e2ee_key_rotate<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -376,7 +375,7 @@ fn act_g09_rtc_e2ee_key_rotate<R: tauri::Runtime>(
 }
 
 /// 发起录制（权限门 + 成员同意前置）：POST /api/calls/{call_id}/recording。
-fn act_g09_rtc_recording_request<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_recording_request<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -389,7 +388,11 @@ fn act_g09_rtc_recording_request<R: tauri::Runtime>(
         .filter(|v| v.is_array())
         .cloned()
         .ok_or_else(|| missing_param("participants"))?;
-    let e2ee = req.params.get("e2ee").and_then(Value::as_bool).unwrap_or(false);
+    let e2ee = req
+        .params
+        .get("e2ee")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let body = json!({ "participants": participants, "e2ee": e2ee });
     authed_json(
         state,
@@ -401,7 +404,7 @@ fn act_g09_rtc_recording_request<R: tauri::Runtime>(
 }
 
 /// 录制成员同意：POST /api/recordings/{recording_id}/consent {granted}。
-fn act_g09_rtc_recording_consent<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_recording_consent<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -424,7 +427,7 @@ fn act_g09_rtc_recording_consent<R: tauri::Runtime>(
 }
 
 /// 停止录制：POST /api/recordings/{recording_id}/stop。
-fn act_g09_rtc_recording_stop<R: tauri::Runtime>(
+pub(crate) fn act_g09_rtc_recording_stop<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -444,7 +447,7 @@ fn act_g09_rtc_recording_stop<R: tauri::Runtime>(
 
 /// 观众观看直播：POST /api/live/{stream_id}/watch {device, require_gesture?}。
 /// 媒体平面缺失时由服务端/桥返回真实错误；本处理器不伪造播放状态。
-fn act_g09_live_watch<R: tauri::Runtime>(
+pub(crate) fn act_g09_live_watch<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -464,7 +467,7 @@ fn act_g09_live_watch<R: tauri::Runtime>(
 }
 
 /// 观众离开直播：POST /api/live/{stream_id}/leave。
-fn act_g09_live_leave<R: tauri::Runtime>(
+pub(crate) fn act_g09_live_leave<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -483,7 +486,7 @@ fn act_g09_live_leave<R: tauri::Runtime>(
 }
 
 /// 停止直播（主播/管理员）：POST /api/live/{stream_id}/stop。
-fn act_g09_live_stop<R: tauri::Runtime>(
+pub(crate) fn act_g09_live_stop<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -502,7 +505,7 @@ fn act_g09_live_stop<R: tauri::Runtime>(
 /// G09 通话/直播/rtc 域总路由。R1 可在 `route_for` 增加
 /// `("rtc", _) => g09_calls_router::<R>`，并在 call_router/video_router 中
 /// 把对应臂委托到这里的 `act_g09_*`。
-fn g09_calls_router<R: tauri::Runtime>(
+pub(crate) fn g09_calls_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,

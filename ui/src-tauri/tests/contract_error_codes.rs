@@ -20,8 +20,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn read_repo(rel: &str) -> String {
-    fs::read_to_string(repo_root().join(rel))
-        .unwrap_or_else(|e| panic!("读取 {rel} 失败：{e}"))
+    fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("读取 {rel} 失败：{e}"))
 }
 
 fn region<'a>(src: &'a str, begin: &str, end: &str) -> &'a str {
@@ -77,13 +76,19 @@ fn error_codes_json_matches_ts_and_rust_generated_maps() {
     let mut json_codes = BTreeSet::new();
     let mut meta: Vec<(String, bool, u16)> = Vec::new();
     for entry in codes_arr {
-        let code = entry["code"].as_str().expect("每条错误码必须有 code").to_string();
+        let code = entry["code"]
+            .as_str()
+            .expect("每条错误码必须有 code")
+            .to_string();
         assert!(json_codes.insert(code.clone()), "错误码重复：{code}");
         let retriable = entry["retriable"].as_bool().expect("必须有 retriable");
         let http_status = entry["http_status"].as_u64().expect("必须有 http_status") as u16;
         let message_key = entry["message_key"].as_str().expect("必须有 message_key");
         assert!(!message_key.trim().is_empty(), "{code} 的 message_key 为空");
-        assert!((100..600).contains(&http_status), "{code} http_status 越界：{http_status}");
+        assert!(
+            (100..600).contains(&http_status),
+            "{code} http_status 越界：{http_status}"
+        );
         meta.push((code, retriable, http_status));
     }
     assert!(!json_codes.is_empty(), "错误码表不能为空");
@@ -95,7 +100,10 @@ fn error_codes_json_matches_ts_and_rust_generated_maps() {
         "@@gen:error-code BEGIN",
         "@@gen:error-code END",
     ));
-    assert_eq!(ts_codes, json_codes, "TS ErrorCode 与 error-codes.json 不一致；请重跑生成器");
+    assert_eq!(
+        ts_codes, json_codes,
+        "TS ErrorCode 与 error-codes.json 不一致；请重跑生成器"
+    );
 
     // ② Rust code() match 臂：声明了 rust_variants 的码必须有对应生成臂。
     let support_state = include_str!("../src/core_bridge/support/state.rs");
@@ -106,7 +114,9 @@ fn error_codes_json_matches_ts_and_rust_generated_maps() {
     );
     let arm_literals = quoted_tokens(code_region);
     for entry in codes_arr {
-        let variants = entry["rust_variants"].as_array().expect("必须有 rust_variants 数组");
+        let variants = entry["rust_variants"]
+            .as_array()
+            .expect("必须有 rust_variants 数组");
         if !variants.is_empty() {
             let code = entry["code"].as_str().unwrap();
             assert!(
@@ -124,16 +134,26 @@ fn error_codes_json_matches_ts_and_rust_generated_maps() {
     );
     let meta_src = quoted_tokens(meta_region);
     for (code, _, _) in &meta {
-        assert!(meta_src.contains(code), "BRIDGE_ERROR_CODE_META 生成段缺少 {code}");
+        assert!(
+            meta_src.contains(code),
+            "BRIDGE_ERROR_CODE_META 生成段缺少 {code}"
+        );
     }
 
     // ④ 编译进二进制的活符号 META 与 JSON 逐条一致（retriable/http_status）。
     let live = wxlike_ui_lib::core_bridge::BRIDGE_ERROR_CODE_META;
-    assert_eq!(live.len(), meta.len(), "活符号 META 条数与 error-codes.json 不符");
+    assert_eq!(
+        live.len(),
+        meta.len(),
+        "活符号 META 条数与 error-codes.json 不符"
+    );
     for (i, (code, retriable, http_status)) in meta.iter().enumerate() {
         let (live_code, live_retriable, live_http) = live[i];
         assert_eq!(live_code, code.as_str(), "META[{i}] code 不符");
-        assert_eq!(live_retriable, *retriable, "META[{i}] {code} retriable 不符");
+        assert_eq!(
+            live_retriable, *retriable,
+            "META[{i}] {code} retriable 不符"
+        );
         assert_eq!(live_http, *http_status, "META[{i}] {code} http_status 不符");
     }
 }
@@ -176,7 +196,14 @@ fn string_error_fallback_is_deterministic_other_without_substring_heuristic() {
         "From<String> 兜底不得再做子串启发式分类：{body}"
     );
     let body_lc = body.to_ascii_lowercase();
-    for banned in ["401", "403", "connect", "timeout", "unauthorized", "offline"] {
+    for banned in [
+        "401",
+        "403",
+        "connect",
+        "timeout",
+        "unauthorized",
+        "offline",
+    ] {
         assert!(
             !body_lc.contains(banned),
             "From<String> 兜底函数体不得含启发式子串 {banned}：{body}"
@@ -184,9 +211,9 @@ fn string_error_fallback_is_deterministic_other_without_substring_heuristic() {
     }
 
     // dispatch 总入口不得用 BridgeError::from(String) 隐式分类（臂语义保持显式）。
-    let dispatch = include_str!("../src/core_bridge/dispatch.inc");
+    let dispatch = include_str!("../src/core_bridge/dispatch.rs");
     assert!(
         !dispatch.contains("BridgeError::from("),
-        "dispatch.inc 不得用 BridgeError::from(String) 隐式分类"
+        "dispatch.rs 不得用 BridgeError::from(String) 隐式分类"
     );
 }

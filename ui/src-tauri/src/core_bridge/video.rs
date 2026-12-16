@@ -1,3 +1,5 @@
+use super::*;
+
 // ---------------------------------------------------------------------------
 // 视频/直播域（D6 逐域退役）：控制面经认证桥，播放面保持匿名。
 //
@@ -11,16 +13,16 @@
 // live.start 回的 ingest_token 是**推流凭据**（给推流端用），不是会话 Bearer。
 // ---------------------------------------------------------------------------
 
-fn video_id_param(req: &CoreRequest) -> Result<String, BridgeError> {
+pub(crate) fn video_id_param(req: &CoreRequest) -> Result<String, BridgeError> {
     param_path_id(&req.params, "video_id")
 }
 
-fn live_channel_param(req: &CoreRequest) -> Result<String, BridgeError> {
+pub(crate) fn live_channel_param(req: &CoreRequest) -> Result<String, BridgeError> {
     param_path_id(&req.params, "channel")
 }
 
 /// meta：服务端播放面匿名可读，形状原样透传（VideoMeta）。
-fn act_video_meta<R: tauri::Runtime>(
+pub(crate) fn act_video_meta<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -31,7 +33,7 @@ fn act_video_meta<R: tauri::Runtime>(
 }
 
 /// stats：{views, viewers, ...} 原样透传。
-fn act_video_stats<R: tauri::Runtime>(
+pub(crate) fn act_video_stats<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -43,7 +45,7 @@ fn act_video_stats<R: tauri::Runtime>(
 
 /// view：{viewer, watched_ms}。viewer 是客户端自报标识（服务端点播面不鉴权，
 /// 见 crates/video/src/stats.rs），桥只校验非空，不把它当可信身份。
-fn act_video_view<R: tauri::Runtime>(
+pub(crate) fn act_video_view<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -67,7 +69,7 @@ fn act_video_view<R: tauri::Runtime>(
 }
 
 /// feed：mode=hot|follow，cursor/limit 可选；信封 {items,next_cursor,has_more} 透传。
-fn act_video_feed<R: tauri::Runtime>(
+pub(crate) fn act_video_feed<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -89,7 +91,7 @@ fn act_video_feed<R: tauri::Runtime>(
 }
 
 /// live.state：LiveState 原样透传。
-fn act_live_state<R: tauri::Runtime>(
+pub(crate) fn act_live_state<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -100,7 +102,7 @@ fn act_live_state<R: tauri::Runtime>(
 }
 
 /// live.start：{recording} → {session, ingest_url, ingest_token}。
-fn act_live_start<R: tauri::Runtime>(
+pub(crate) fn act_live_start<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -123,7 +125,7 @@ fn act_live_start<R: tauri::Runtime>(
 }
 
 /// live.stop：204 → {}。
-fn act_live_stop<R: tauri::Runtime>(
+pub(crate) fn act_live_stop<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -140,7 +142,7 @@ fn act_live_stop<R: tauri::Runtime>(
 }
 
 /// live.join：{viewers}。
-fn act_live_join<R: tauri::Runtime>(
+pub(crate) fn act_live_join<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -157,7 +159,7 @@ fn act_live_join<R: tauri::Runtime>(
 }
 
 /// live.leave：{viewers}。
-fn act_live_leave<R: tauri::Runtime>(
+pub(crate) fn act_live_leave<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -174,7 +176,7 @@ fn act_live_leave<R: tauri::Runtime>(
 }
 
 /// live.danmaku：{text} → {delivered}。
-fn act_live_danmaku<R: tauri::Runtime>(
+pub(crate) fn act_live_danmaku<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,

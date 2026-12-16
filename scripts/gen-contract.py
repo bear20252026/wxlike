@@ -9,8 +9,8 @@
   - apps/desktop-web/src/shell/core-contract.ts
       * @@gen:action-id   → TS `ActionId` 联合类型
       * @@gen:error-code  → TS `ErrorCode` 联合 + `ERROR_CODES` 常量
-  - ui/src-tauri/src/core_bridge/action_ids.inc
-      * 每个 action 的 `pub const ACTION_*` 与 `ALL_ACTION_IDS`（被 dispatch.inc include）
+  - ui/src-tauri/src/core_bridge/action_ids.rs
+      * 每个 action 的 `pub const ACTION_*` 与 `ALL_ACTION_IDS`（被 dispatch.rs include）
   - ui/src-tauri/src/core_bridge/support/state.rs
       * @@gen:implemented-actions / @@gen:stubbed-actions → 两张能力表（status 驱动）
       * @@gen:bridge-error-code → `BridgeError::code()` 的显式 match（error-codes.json 驱动）
@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = ROOT / "contracts/actions/registry.yaml"
 ERROR_CODES_PATH = ROOT / "contracts/error-codes.json"
 CORE_CONTRACT_TS = ROOT / "apps/desktop-web/src/shell/core-contract.ts"
-ACTION_IDS_INC = ROOT / "ui/src-tauri/src/core_bridge/action_ids.inc"
+ACTION_IDS_INC = ROOT / "ui/src-tauri/src/core_bridge/action_ids.rs"
 SUPPORT_STATE_INC = ROOT / "ui/src-tauri/src/core_bridge/support/state.rs"
 
 GEN_BANNER = "由 scripts/gen-contract.py 从单一源生成，勿手改；改单一源后重跑本脚本。"
@@ -446,7 +446,7 @@ def cmd_generate(check: bool) -> int:
         ts_text = replace_region(ts_text, "error-code", ts_error)
         write_if_changed(CORE_CONTRACT_TS, ts_text, False, drift)
 
-    # 2) action_ids.inc 整文件
+    # 2) action_ids.rs 整文件
     action_inc = rust_action_ids(entries)
     write_if_changed(ACTION_IDS_INC, action_inc, check, drift)
 

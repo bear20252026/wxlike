@@ -1,3 +1,5 @@
+use super::*;
+
 // ---------------------------------------------------------------------------
 // 文件域（D6 逐域退役）：文件中心控制面经认证桥。
 //
@@ -15,14 +17,14 @@
 // 相同：authed_json 是唯一认证出口，Bearer 不出 Rust。
 // ---------------------------------------------------------------------------
 
-fn file_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
+pub(crate) fn file_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
     param_path_id(&req.params, field)
 }
 
 /// 文件列表：category/folder/sort/cursor/limit 可选 → FilePage
 /// {items, next_cursor, has_more, snapshot_version}。投影回 api.ts 的裸数组
 /// 由消费侧路由层负责（同钱包/内容口径）。
-fn act_file_list<R: tauri::Runtime>(
+pub(crate) fn act_file_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -50,7 +52,7 @@ fn act_file_list<R: tauri::Runtime>(
 
 /// 重命名：{name} → FileItem。服务端 PATCH 同时支持 name/folder，前端文件中心
 /// 只用改名；folder 移动留待后续契约面，这里不替调用方编一个 folder。
-fn act_file_rename<R: tauri::Runtime>(
+pub(crate) fn act_file_rename<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -59,12 +61,18 @@ fn act_file_rename<R: tauri::Runtime>(
     let id = file_id(req, "file_id")?;
     let name = param_str(&req.params, "name")?;
     let body = json!({ "name": name });
-    authed_json(state, "PATCH", &format!("/api/v1/files/{id}"), Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "PATCH",
+        &format!("/api/v1/files/{id}"),
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 分享：{ttl_ms?, audience?} → ShareGrant {share_id, token, url, expires_at}。
 /// ttl/audience 缺省由服务端按配置兜底（桥不编默认 TTL）。
-fn act_file_share<R: tauri::Runtime>(
+pub(crate) fn act_file_share<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -80,17 +88,29 @@ fn act_file_share<R: tauri::Runtime>(
         body.insert("audience".into(), audience.clone());
     }
     let body = Value::Object(body);
-    authed_json(state, "POST", &format!("/api/v1/files/{id}/shares"), Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        &format!("/api/v1/files/{id}/shares"),
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 删除（移入回收站）：DELETE → 204 → {}。服务端只摘文件引用，消息引用保留，
 /// 物理 GC 由引用计数另行决定（桥不替服务端做删除语义）。
-fn act_file_remove<R: tauri::Runtime>(
+pub(crate) fn act_file_remove<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = file_id(req, "file_id")?;
-    authed_json(state, "DELETE", &format!("/api/v1/files/{id}"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "DELETE",
+        &format!("/api/v1/files/{id}"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }

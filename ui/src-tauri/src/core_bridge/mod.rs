@@ -31,46 +31,72 @@ use tauri::Manager as _;
 
 use crate::{AppState, Http, LocalStore};
 
-mod types;
 mod redact;
 mod support;
+mod types;
 
 // 子模块项先以私有 glob 进入本模块命名空间，供下方仍以 include! 拼装的业务碎片使用。
-use types::*;
 use redact::*;
 use support::*;
+use types::*;
 
 // 对外公共 API 保持 core_bridge::* 路径不变（lib.rs / commands / 集成测试依赖）。
-pub use types::{CoreError, CoreReply, CoreRequest};
-pub(crate) use types::BridgeError;
 pub use support::{
-    BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID, IMPLEMENTED_ACTIONS, STUBBED_ACTIONS, CoreState,
-    forward_inbound, subscribe,
+    forward_inbound, subscribe, CoreState, BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID,
+    IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
-pub(crate) use support::{BridgeStateExt, install_send_dedupe_store, persist_scope_key};
+pub(crate) use support::{install_send_dedupe_store, persist_scope_key, BridgeStateExt};
+pub(crate) use types::BridgeError;
+pub use types::{CoreError, CoreReply, CoreRequest};
 
-// ===== 剩余业务域碎片（B2 全部转为标准 .rs 子模块并拆分大文件）=====
-include!("dispatch.inc");
-include!("identity.inc");
-include!("messaging.inc");
-include!("media.inc");
-include!("relations.inc");
-include!("wallet.inc");
-include!("call.inc");
-include!("video.inc");
-include!("content.inc");
-include!("files.inc");
-include!("discover.inc");
-include!("mini.inc");
-include!("search.inc");
-include!("prefs.inc");
-include!("storage.inc");
-include!("platform.inc");
-include!("server.inc");
-// 第九轮集成：domains/ 碎片（calls/commerce 无顶层对应，保留；identity/chat/content/discover/mini
-// 已在 B1 与顶层同名域碎片物理合并，避免双套碎片）。
-include!("domains/calls.inc");
-include!("domains/commerce.inc");
-// 桌面本地直连翻译（translate.local.* router + 7 个 handler）。
-include!("translate_local.inc");
-include!("tests.inc");
+// ===== Batch B2：业务域 .inc 全部转为标准 .rs 子模块 =====
+mod call;
+mod content;
+mod discover;
+mod dispatch;
+mod domains;
+mod files;
+mod identity;
+mod media;
+mod messaging;
+mod mini;
+mod platform;
+mod prefs;
+mod relations;
+mod search;
+mod server;
+mod storage;
+mod translate_local;
+mod video;
+mod wallet;
+
+use call::*;
+use content::*;
+use discover::*;
+use dispatch::*;
+use domains::*;
+use files::*;
+use identity::*;
+use media::*;
+use messaging::*;
+use mini::*;
+use platform::*;
+use prefs::*;
+use relations::*;
+use search::*;
+use server::*;
+use storage::*;
+use translate_local::*;
+use video::*;
+use wallet::*;
+
+// 对外公共 API（保持 core_bridge::* 路径不变，lib.rs / commands / 集成测试依赖）。
+pub use dispatch::{capabilities, dispatch};
+pub use messaging::{
+    decide_http_idem_replay, messaging_quic_fallback_msg_id, messaging_request_idempotency_key,
+    messaging_send_wire_body, HttpIdemReplayDecision,
+};
+pub(crate) use platform::ensure_platform_caps;
+
+#[cfg(test)]
+mod tests;

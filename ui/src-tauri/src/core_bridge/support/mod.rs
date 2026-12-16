@@ -5,22 +5,24 @@
 
 use super::*;
 
-mod state;
 mod dedupe;
 mod dedupe_store;
 mod events;
-mod subscribe;
-mod persist;
-mod session;
 mod http;
 mod params;
+mod params_surface;
+mod persist;
+mod session;
+mod state;
+mod subscribe;
 
-pub use state::*;
 pub use dedupe::*;
 pub use dedupe_store::*;
 pub use events::*;
-pub use subscribe::*;
-pub use persist::*;
-pub use session::*;
 pub use http::*;
 pub use params::*;
+pub use params_surface::*;
+pub use persist::*;
+pub use session::*;
+pub use state::*;
+pub use subscribe::*;

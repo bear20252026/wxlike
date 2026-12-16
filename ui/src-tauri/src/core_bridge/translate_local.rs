@@ -1,3 +1,5 @@
+use super::*;
+
 // ---------------------------------------------------------------------------
 // 桌面本地直连翻译（进程内腾讯混元）：7 个 raw IPC command 收进 core_dispatch
 // 的 translate.local.* action 命名空间（方案 A，old-UI retirement guard）。
@@ -17,12 +19,12 @@
 // ---------------------------------------------------------------------------
 
 use wxlike_translation::{
-    DirectErrorCode, DirectTranslationError, DirectTranslateRequest, TranslationMode,
+    DirectErrorCode, DirectTranslateRequest, DirectTranslationError, TranslationMode,
 };
 
 /// translate.local.* 域路由：只接本地直连翻译的 7 个 action；未命中诚实 unrouted。
 /// 签名与 dispatch.inc 的 `Route<R>` 一致，可被 g07_discover_domain_router 兜底委托。
-fn translate_local_router<R: tauri::Runtime>(
+pub(crate) fn translate_local_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -42,7 +44,7 @@ fn translate_local_router<R: tauri::Runtime>(
 }
 
 /// 取组合根唯一托管的翻译客户端状态（缺失回 NOT_READY，不 panic、不惰性 manage）。
-fn translate_client<R: tauri::Runtime>(
+pub(crate) fn translate_client<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<tauri::State<'_, crate::translate_local::TranslationState>, BridgeError> {
     app.bridge_state::<crate::translate_local::TranslationState>()
@@ -50,7 +52,7 @@ fn translate_client<R: tauri::Runtime>(
 
 /// 内核错误 → 桥域错误信封：稳定码与静态中文文案原样透传；
 /// 无网/超时/本地与上游限流/上游 5xx 标可重试，consent/取消/配置缺失/鉴权不可重试。
-fn translate_domain_error(error: DirectTranslationError) -> BridgeError {
+pub(crate) fn translate_domain_error(error: DirectTranslationError) -> BridgeError {
     let retryable = matches!(
         error.code_enum(),
         DirectErrorCode::NoNetwork
@@ -68,7 +70,7 @@ fn translate_domain_error(error: DirectTranslationError) -> BridgeError {
 
 /// translate.local.text：翻译主入口。入口先 reset 取消标志（修粘性），
 /// 再同步调内核（core_dispatch 是 async 命令，路由内阻塞 IO 与既有 wallet 臂同口径）。
-fn act_translate_local_text<R: tauri::Runtime>(
+pub(crate) fn act_translate_local_text<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
@@ -87,7 +89,11 @@ fn act_translate_local_text<R: tauri::Runtime>(
     };
     // 新一次翻译开始：清掉上一次的协作式取消标志，避免一次取消后永久 CANCELLED。
     ts.client.reset_cancel();
-    let outcome = ts.client.translate_now(DirectTranslateRequest { text, source, target });
+    let outcome = ts.client.translate_now(DirectTranslateRequest {
+        text,
+        source,
+        target,
+    });
     match outcome {
         Ok(out) => {
             let dto = crate::translate_local::TranslateLocalResultDto {
@@ -106,7 +112,7 @@ fn act_translate_local_text<R: tauri::Runtime>(
 }
 
 /// translate.local.consent.status：查询本地 consent（不联网）。
-fn act_translate_local_consent_status<R: tauri::Runtime>(
+pub(crate) fn act_translate_local_consent_status<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
@@ -121,7 +127,7 @@ fn act_translate_local_consent_status<R: tauri::Runtime>(
 }
 
 /// translate.local.consent.grant：授予 consent，返回到期时间戳（毫秒）。
-fn act_translate_local_consent_grant<R: tauri::Runtime>(
+pub(crate) fn act_translate_local_consent_grant<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
@@ -135,7 +141,7 @@ fn act_translate_local_consent_grant<R: tauri::Runtime>(
 }
 
 /// translate.local.consent.revoke：撤回 consent。
-fn act_translate_local_consent_revoke<R: tauri::Runtime>(
+pub(crate) fn act_translate_local_consent_revoke<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
@@ -145,7 +151,7 @@ fn act_translate_local_consent_revoke<R: tauri::Runtime>(
 }
 
 /// translate.local.mode.get：读取当前模式字符串（local_direct/server_proxy/off）。
-fn act_translate_local_mode_get<R: tauri::Runtime>(
+pub(crate) fn act_translate_local_mode_get<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
@@ -155,7 +161,7 @@ fn act_translate_local_mode_get<R: tauri::Runtime>(
 
 /// translate.local.mode.set：切换模式；未知值回 TRANSLATION_INVALID_ARGUMENT
 /// （对齐旧 translate_set_mode 的稳定域码与中文文案）。
-fn act_translate_local_mode_set<R: tauri::Runtime>(
+pub(crate) fn act_translate_local_mode_set<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
@@ -171,7 +177,7 @@ fn act_translate_local_mode_set<R: tauri::Runtime>(
 }
 
 /// translate.local.cancel：协作式取消（阶段边界生效；进行中的阻塞 HTTP 由 60s 超时兜底）。
-fn act_translate_local_cancel<R: tauri::Runtime>(
+pub(crate) fn act_translate_local_cancel<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {

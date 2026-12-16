@@ -177,9 +177,9 @@ impl SendDedupeStore {
         drop(f);
         std::fs::rename(&tmp, &self.data_path)?;
         #[cfg(unix)]
-        if let Ok(dir) = std::fs::File::open(
-            self.data_path.parent().unwrap_or_else(|| Path::new(".")),
-        ) {
+        if let Ok(dir) =
+            std::fs::File::open(self.data_path.parent().unwrap_or_else(|| Path::new(".")))
+        {
             let _ = dir.sync_all();
         }
         Ok(())
@@ -197,11 +197,7 @@ impl SendDedupeStore {
     /// 发送前的跨进程裁决（短事务）：
     /// 新鲜 Done → Cached（顺带刷新 last_used）；新鲜 marker → InFlight；
     /// 过期 marker 或无占位 → 写新 marker 并 Leader。
-    pub fn claim(
-        &self,
-        key: &SendDedupeKey,
-        now_ms: u64,
-    ) -> std::io::Result<SendDedupeClaim> {
+    pub fn claim(&self, key: &SendDedupeKey, now_ms: u64) -> std::io::Result<SendDedupeClaim> {
         let _g = self.lock()?;
         let mut file = self.read_locked();
         Self::purge_expired(&mut file, now_ms);
@@ -244,11 +240,7 @@ impl SendDedupeStore {
 
     /// 等待方轮询（短事务）：新鲜 Done → Some(value)；marker 在途或无占位 → None。
     /// 调用方负责按 120s 上限重试；marker 过期后的接管由 claim 完成。
-    pub fn poll(
-        &self,
-        key: &SendDedupeKey,
-        now_ms: u64,
-    ) -> std::io::Result<Option<Value>> {
+    pub fn poll(&self, key: &SendDedupeKey, now_ms: u64) -> std::io::Result<Option<Value>> {
         let _g = self.lock()?;
         let file = self.read_locked();
         if let Some(record) = file
@@ -264,12 +256,7 @@ impl SendDedupeStore {
     }
 
     /// 发送成功后落盘：删 marker、upsert record、清过期、按 CAP 淘汰最旧 LRU。
-    pub fn complete(
-        &self,
-        key: &SendDedupeKey,
-        value: &Value,
-        now_ms: u64,
-    ) -> std::io::Result<()> {
+    pub fn complete(&self, key: &SendDedupeKey, value: &Value, now_ms: u64) -> std::io::Result<()> {
         let _g = self.lock()?;
         let mut file = self.read_locked();
         file.markers

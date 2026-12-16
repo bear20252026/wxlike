@@ -1,3 +1,8 @@
+use super::*;
+
+/// HTTP 501 Not Implemented（服务端未接入该能力时的状态码）。
+const HTTP_STATUS_NOT_IMPLEMENTED: u16 = 501;
+
 // ---------------------------------------------------------------------------
 // 内容域（D6 逐域退役）：moments/favorites/report/stickers 控制面经认证桥。
 //
@@ -8,12 +13,12 @@
 // 凭据口径与钱包/通话/视频域相同：authed_json 是唯一认证出口，Bearer 不出 Rust。
 // ---------------------------------------------------------------------------
 
-fn content_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
+pub(crate) fn content_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
     param_path_id(&req.params, field)
 }
 
 /// 朋友圈发布：{text, media_ids, visibility} → {moment_id}。
-fn act_moment_publish<R: tauri::Runtime>(
+pub(crate) fn act_moment_publish<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -25,11 +30,17 @@ fn act_moment_publish<R: tauri::Runtime>(
         "media_ids": params.get("media_ids").cloned().unwrap_or(json!([])),
         "visibility": params.get("visibility").and_then(Value::as_str).unwrap_or("public"),
     });
-    authed_json(state, "POST", "/api/moments", Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        "/api/moments",
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 朋友圈 feed：since/limit 可选 → {moments, next_cursor, has_more}。
-fn act_moment_feed<R: tauri::Runtime>(
+pub(crate) fn act_moment_feed<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -48,7 +59,7 @@ fn act_moment_feed<R: tauri::Runtime>(
     authed_json(state, "GET", &path, None, None)
 }
 
-fn act_moment_detail<R: tauri::Runtime>(
+pub(crate) fn act_moment_detail<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -58,37 +69,55 @@ fn act_moment_detail<R: tauri::Runtime>(
     authed_json(state, "GET", &format!("/api/moments/{id}"), None, None)
 }
 
-fn act_moment_remove<R: tauri::Runtime>(
+pub(crate) fn act_moment_remove<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
-    authed_json(state, "DELETE", &format!("/api/moments/{id}"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "DELETE",
+        &format!("/api/moments/{id}"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
-fn act_moment_like<R: tauri::Runtime>(
+pub(crate) fn act_moment_like<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
-    authed_json(state, "POST", &format!("/api/moments/{id}/likes"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        &format!("/api/moments/{id}/likes"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
-fn act_moment_unlike<R: tauri::Runtime>(
+pub(crate) fn act_moment_unlike<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
-    authed_json(state, "DELETE", &format!("/api/moments/{id}/likes"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "DELETE",
+        &format!("/api/moments/{id}/likes"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
-fn act_moment_comment<R: tauri::Runtime>(
+pub(crate) fn act_moment_comment<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -101,10 +130,16 @@ fn act_moment_comment<R: tauri::Runtime>(
         "text": text,
         "reply_to_comment_id": params.get("reply_to_comment_id").cloned().unwrap_or(Value::Null),
     });
-    authed_json(state, "POST", &format!("/api/moments/{id}/comments"), Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        &format!("/api/moments/{id}/comments"),
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
-fn act_moment_comment_remove<R: tauri::Runtime>(
+pub(crate) fn act_moment_comment_remove<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -112,11 +147,17 @@ fn act_moment_comment_remove<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
     let cid = content_id(req, "comment_id")?;
-    authed_json(state, "DELETE", &format!("/api/moments/{id}/comments/{cid}"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "DELETE",
+        &format!("/api/moments/{id}/comments/{cid}"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 举报：{target_kind, target_id, reason, detail} → {ticket_id, state}。
-fn act_report<R: tauri::Runtime>(
+pub(crate) fn act_report<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -129,11 +170,17 @@ fn act_report<R: tauri::Runtime>(
         "reason": param_str(params, "reason")?,
         "detail": params.get("detail").and_then(Value::as_str).unwrap_or(""),
     });
-    authed_json(state, "POST", "/api/reports", Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "POST",
+        "/api/reports",
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 收藏列表：→ {favorites, next_cursor, has_more}。
-fn act_favorite_list<R: tauri::Runtime>(
+pub(crate) fn act_favorite_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -142,7 +189,7 @@ fn act_favorite_list<R: tauri::Runtime>(
     authed_json(state, "GET", "/api/favorites", None, None)
 }
 
-fn act_favorite_one<R: tauri::Runtime>(
+pub(crate) fn act_favorite_one<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -152,29 +199,45 @@ fn act_favorite_one<R: tauri::Runtime>(
     authed_json(state, "GET", &format!("/api/favorites/{id}"), None, None)
 }
 
-fn act_favorite_remove<R: tauri::Runtime>(
+pub(crate) fn act_favorite_remove<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "id")?;
-    authed_json(state, "DELETE", &format!("/api/favorites/{id}"), None, req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "DELETE",
+        &format!("/api/favorites/{id}"),
+        None,
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 收藏（服务端快照）：body 原样透传 → Favorite。
-fn act_favorite_add<R: tauri::Runtime>(
+pub(crate) fn act_favorite_add<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let body = req.params.get("body").filter(|v| v.is_object()).ok_or_else(|| missing_param("body"))?;
-    authed_json(state, "POST", "/api/favorites", Some(body), req.idempotency_key.as_deref())
+    let body = req
+        .params
+        .get("body")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| missing_param("body"))?;
+    authed_json(
+        state,
+        "POST",
+        "/api/favorites",
+        Some(body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 收藏备注编辑：服务端 inline PUT（snapshot_label）→ Favorite。
-fn act_favorite_update<R: tauri::Runtime>(
+pub(crate) fn act_favorite_update<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -183,11 +246,17 @@ fn act_favorite_update<R: tauri::Runtime>(
     let id = content_id(req, "id")?;
     let label = param_str(&req.params, "snapshot_label")?;
     let body = json!({ "snapshot_label": label });
-    authed_json(state, "PUT", &format!("/api/favorites/{id}"), Some(&body), req.idempotency_key.as_deref())
+    authed_json(
+        state,
+        "PUT",
+        &format!("/api/favorites/{id}"),
+        Some(&body),
+        req.idempotency_key.as_deref(),
+    )
 }
 
 /// 表情包列表：→ {packs}。
-fn act_sticker_packs<R: tauri::Runtime>(
+pub(crate) fn act_sticker_packs<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -198,7 +267,7 @@ fn act_sticker_packs<R: tauri::Runtime>(
 
 /// 媒体签名 URL（朋友圈图片 `<img src>` 依赖）：→ {url, expires_at}。
 /// 只迁这一条媒体**读**面（认证签链接）；files 域的上传/下载二进制仍无提供者。
-fn act_media_signed_url<R: tauri::Runtime>(
+pub(crate) fn act_media_signed_url<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -264,20 +333,12 @@ fn act_media_signed_url<R: tauri::Runtime>(
 // ---------------------------------------------------------------------------
 
 /// 组装动作面请求体：params 原样；幂等键补进 body（与 commerce 一致）。
-fn g05_params(req: &CoreRequest) -> Value {
-    let mut body = req.params.clone();
-    if let Some(key) = req.idempotency_key.as_deref().filter(|k| !k.trim().is_empty()) {
-        if let Some(obj) = body.as_object_mut() {
-            if !obj.contains_key("idempotency_key") {
-                obj.insert("idempotency_key".to_string(), Value::String(key.to_string()));
-            }
-        }
-    }
-    body
+pub(crate) fn g05_params(req: &CoreRequest) -> Value {
+    action_surface_params(req)
 }
 
 /// 通用动作面调用 + G05 专属 NOT_IMPLEMENTED 翻译。
-fn g05_action_call(
+pub(crate) fn g05_action_call(
     state: &AppState,
     surface: &str,
     full_action: &str,
@@ -296,8 +357,11 @@ fn g05_action_call(
     if status.is_success() {
         return Ok(value);
     }
-    let label = value.get("error").and_then(Value::as_str).unwrap_or_default();
-    if status.as_u16() == 501 || label == "not_implemented" {
+    let label = value
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if status.as_u16() == HTTP_STATUS_NOT_IMPLEMENTED || label == "not_implemented" {
         let message = value
             .get("message")
             .and_then(Value::as_str)
@@ -308,17 +372,22 @@ fn g05_action_call(
 }
 
 /// 校验 action 前缀属于允许集合，返回完整 action id。
-fn g05_ensure_prefix<'a>(action: &'a str, prefixes: &[&str]) -> Result<&'a str, BridgeError> {
+pub(crate) fn g05_ensure_prefix<'a>(
+    action: &'a str,
+    prefixes: &[&str],
+) -> Result<&'a str, BridgeError> {
     let head = action.split('.').next().unwrap_or("");
     if prefixes.contains(&head) {
         Ok(action)
     } else {
-        Err(BridgeError::Validation(format!("未知 G05 动作前缀: {action}")))
+        Err(BridgeError::Validation(format!(
+            "未知 G05 动作前缀: {action}"
+        )))
     }
 }
 
 /// 内容域路由：moment.* / official.* / channel.* / status.* / notification.*
-fn g05_content_router<R: tauri::Runtime>(
+pub(crate) fn g05_content_router<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -332,7 +401,7 @@ fn g05_content_router<R: tauri::Runtime>(
 }
 
 /// 收藏域路由：favorite.* / note.* / sticker.*
-fn g05_favorites_router<R: tauri::Runtime>(
+pub(crate) fn g05_favorites_router<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -343,7 +412,7 @@ fn g05_favorites_router<R: tauri::Runtime>(
 }
 
 /// 统一搜索路由：search.*（query/content/trends）。
-fn g05_search_router<R: tauri::Runtime>(
+pub(crate) fn g05_search_router<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
@@ -361,41 +430,94 @@ fn g05_search_router<R: tauri::Runtime>(
 #[allow(dead_code)]
 pub const G05_CONTENT_ACTIONS: &[&str] = &[
     // G05-01 朋友圈 / 相册 / 可见性
-    "moment.publish", "moment.draft.save", "moment.draft.list", "moment.draft.delete",
-    "moment.feed", "moment.detail", "moment.delete", "moment.like", "moment.unlike",
-    "moment.comment", "moment.comment.delete", "moment.album", "moment.report",
+    "moment.publish",
+    "moment.draft.save",
+    "moment.draft.list",
+    "moment.draft.delete",
+    "moment.feed",
+    "moment.detail",
+    "moment.delete",
+    "moment.like",
+    "moment.unlike",
+    "moment.comment",
+    "moment.comment.delete",
+    "moment.album",
+    "moment.report",
     // G05-02 公众号 / 文章
-    "official.publisher.create", "official.publisher.list", "official.publisher.get",
-    "official.publisher.follow", "official.publisher.unfollow", "official.publisher.articles",
-    "official.publisher.unread", "official.article.create", "official.article.update",
-    "official.article.get", "official.article.read", "official.article.react",
+    "official.publisher.create",
+    "official.publisher.list",
+    "official.publisher.get",
+    "official.publisher.follow",
+    "official.publisher.unfollow",
+    "official.publisher.articles",
+    "official.publisher.unread",
+    "official.article.create",
+    "official.article.update",
+    "official.article.get",
+    "official.article.read",
+    "official.article.react",
     "official.article.delete",
     // G05-04 视频号
-    "channel.publish", "channel.feed", "channel.detail", "channel.play", "channel.like",
-    "channel.unlike", "channel.comment", "channel.follow", "channel.unfollow", "channel.delete",
+    "channel.publish",
+    "channel.feed",
+    "channel.detail",
+    "channel.play",
+    "channel.like",
+    "channel.unlike",
+    "channel.comment",
+    "channel.follow",
+    "channel.unfollow",
+    "channel.delete",
     // G05-06 我的状态 / 好友状态 / 背景
-    "status.set", "status.list", "status.detail", "status.clear", "status.background.save",
-    "status.background.get", "status.react", "status.sweep",
+    "status.set",
+    "status.list",
+    "status.detail",
+    "status.clear",
+    "status.background.save",
+    "status.background.get",
+    "status.react",
+    "status.sweep",
     // G05-05 通知收件箱
-    "notification.list", "notification.read",
+    "notification.list",
+    "notification.read",
 ];
 
 #[allow(dead_code)]
 pub const G05_FAVORITES_ACTIONS: &[&str] = &[
     // G05-03 收藏
-    "favorite.message.add", "favorite.object.add", "favorite.list", "favorite.get",
-    "favorite.update", "favorite.delete", "favorite.search", "favorite.reorder",
+    "favorite.message.add",
+    "favorite.object.add",
+    "favorite.list",
+    "favorite.get",
+    "favorite.update",
+    "favorite.delete",
+    "favorite.search",
+    "favorite.reorder",
     // 笔记
-    "note.create", "note.list", "note.get", "note.update", "note.autosave",
-    "note.versions", "note.delete",
+    "note.create",
+    "note.list",
+    "note.get",
+    "note.update",
+    "note.autosave",
+    "note.versions",
+    "note.delete",
     // 表情包
-    "sticker.pack.create", "sticker.pack.list", "sticker.pack.get", "sticker.pack.delete",
-    "sticker.install", "sticker.uninstall", "sticker.list", "sticker.order",
-    "sticker.delete", "sticker.send",
+    "sticker.pack.create",
+    "sticker.pack.list",
+    "sticker.pack.get",
+    "sticker.pack.delete",
+    "sticker.install",
+    "sticker.uninstall",
+    "sticker.list",
+    "sticker.order",
+    "sticker.delete",
+    "sticker.send",
 ];
 
 #[allow(dead_code)]
 pub const G05_SEARCH_ACTIONS: &[&str] = &[
     // G05-05 统一授权搜索 / 热搜
-    "search.query", "search.content", "search.trends",
+    "search.query",
+    "search.content",
+    "search.trends",
 ];

@@ -290,4 +290,3 @@ pub fn subscribe_reply(core: &CoreState, head: u64, replay: Replay) -> Value {
         "journal_available_from": available_from,
     })
 }
-

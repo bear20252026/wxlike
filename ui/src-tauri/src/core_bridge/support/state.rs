@@ -367,7 +367,10 @@ impl CoreState {
 
     /// 缓存平台能力探测结果（同步探测先写一份；后台 keyring 探测再回填单字段）。
     pub fn set_platform_caps(&self, caps: PlatformCaps) {
-        *self.platform_caps.lock().unwrap_or_else(PoisonError::into_inner) = caps;
+        *self
+            .platform_caps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = caps;
     }
 
     /// 后台 keyring 探测完成后只回填 secrets_os_backed，不动其它已探测 flag。
@@ -404,7 +407,10 @@ impl CoreState {
 
     /// 记录 secrets 后端的运行时确认结果（首次成功读写后调用）。
     pub fn record_secrets_backend(&self, backend: SecretsBackend) {
-        *self.secrets_runtime.lock().unwrap_or_else(PoisonError::into_inner) = Some(backend);
+        *self
+            .secrets_runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(backend);
     }
 
     /// 读运行时已确认的 secrets 后端（未确认 = None，status 据此报 unknown）。
@@ -417,7 +423,10 @@ impl CoreState {
 
     /// 记录 Windows 密钥文件 ACL 收紧结果。
     pub fn record_secrets_acl(&self, status: SecretsAclStatus) {
-        *self.secrets_acl.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+        *self
+            .secrets_acl
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(status);
     }
 
     /// 读 Windows 密钥文件 ACL 状态（None = 非 Windows/未尝试）。
