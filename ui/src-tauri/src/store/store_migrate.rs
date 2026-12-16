@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 /// 当前本地库表结构版本（写入 `PRAGMA user_version`）。
 ///
@@ -94,21 +94,33 @@ pub(crate) fn run_local_migrations(conn: &mut Connection, path: &Path) -> anyhow
     if current >= SCHEMA_VERSION {
         return Ok(());
     }
-    if current < 2 {
-        migrate_to_v2(conn, path, current)?;
-    }
-    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    // current < SCHEMA_VERSION：v1→v2 的「去重 + 建唯一索引 + 版本推进」全部在
+    // migrate_to_v2 的**同一事务**内完成（见 apply_v2_steps）。版本号绝不能在事务外
+    // 单独推进，否则中途崩溃会留下「索引已建/版本未推」或「版本已推/数据没去重」的半成品。
+    migrate_to_v2(conn, path, current)?;
     Ok(())
 }
 
-/// v1 → v2：备份 → 确定性去重 → 下线旧非唯一索引 → 建部分唯一索引。
+/// v1 → v2：备份 → 确定性去重 → 下线旧非唯一索引 → 建部分唯一索引 → 推进版本（同事务提交）。
 fn migrate_to_v2(conn: &mut Connection, path: &Path, from_version: i64) -> anyhow::Result<()> {
     backup_before_upgrade(conn, path, from_version)?;
     let tx = conn.transaction()?;
+    apply_v2_steps(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// v1→v2 事务体：确定性去重 → 下线旧非唯一索引 → 建部分唯一索引 → 推进 `user_version`。
+///
+/// 四步必须在**同一个事务**内、且版本推进紧贴 `commit()` 之前执行，使「数据去重 +
+/// 索引 DDL + 版本号」同生共死：任一步失败或事务回滚，`user_version` 不前移、唯一索引
+/// 不建一半、去重 DELETE 也一并撤销。rusqlite 0.41（bundled SQLite）下 `PRAGMA user_version`
+/// 写的是库头页，属于事务内写操作，可随 `ROLLBACK` 回滚（由本模块单测钉死）。
+fn apply_v2_steps(tx: &Transaction<'_>) -> anyhow::Result<()> {
     tx.execute_batch(DEDUP_DUPLICATE_MESSAGES_SQL)?;
     tx.execute_batch(DROP_LEGACY_NON_UNIQUE_INDEX_SQL)?;
     tx.execute_batch(CREATE_UNIQUE_MSG_INDEX_SQL)?;
-    tx.commit()?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -148,4 +160,149 @@ fn backup_before_upgrade(
         anyhow::anyhow!("迁移前备份本地库失败（{}）：{e}", backup.display())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// 造一个 v1 老库：旧非唯一索引 + 同 `(conv_id, msg_id)` 重复行 + `user_version=1`。
+    fn build_legacy_v1_db(path: &Path) {
+        let conn = Connection::open(path).expect("open legacy db");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE local_messages (
+                conv_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                msg_id TEXT NOT NULL,
+                sender TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'text',
+                text TEXT,
+                media_id TEXT,
+                payload TEXT,
+                quote_of TEXT,
+                sent_at_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (conv_id, seq, msg_id)
+            );
+            CREATE INDEX idx_local_messages_conv_msg ON local_messages(conv_id, msg_id);
+            INSERT INTO local_messages (conv_id, seq, msg_id, sender, kind, text, sent_at_ms)
+                VALUES ('c1', 1, 'dup', 'me', 'text', 'a', 100),
+                       ('c1', 2, 'dup', 'me', 'text', 'b', 200);
+            PRAGMA user_version = 1;
+            "#,
+        )
+        .expect("build legacy v1 schema");
+    }
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-store-migrate-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("read user_version")
+    }
+
+    fn index_exists(conn: &Connection, name: &str) -> bool {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false)
+    }
+
+    fn dup_count(conn: &Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM local_messages WHERE conv_id = 'c1' AND msg_id = 'dup'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count duplicate rows")
+    }
+
+    /// 原子性核心回归：v2 迁移事务体（含 `PRAGMA user_version`）在 commit 前被回滚时，
+    /// 重开库必须看到 `user_version` 仍为 1、部分唯一索引未建立、旧索引与重复行都还在。
+    ///
+    /// 改前（版本推进在 `migrate_to_v2` 事务外、`tx.commit()` 之后单独执行）不满足该不变量：
+    /// 旧实现先提交「去重 + 建索引」事务，再在事务外推进版本，两者之间崩溃会留下
+    /// 「索引已建 / 版本未推」的半成品。改后版本号紧贴 `commit()` 写入同一事务，回滚即全撤。
+    #[test]
+    fn v2_steps_rollback_reverts_version_index_and_dedup() {
+        let dir = unique_dir("atomic-rollback");
+        let db = dir.join("messages.db");
+        build_legacy_v1_db(&db);
+
+        // 同一连接内执行完整迁移事务体（含版本推进），模拟中途失败：不 commit，直接 rollback。
+        let mut conn = Connection::open(&db).unwrap();
+        let tx = conn.transaction().unwrap();
+        apply_v2_steps(&tx).expect("apply v2 steps inside transaction");
+        // 事务内（未提交）版本推进已对本连接可见，证明 PRAGMA user_version 确实在事务内执行。
+        let in_tx_version: i64 = tx
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(in_tx_version, SCHEMA_VERSION, "版本推进必须在事务内生效");
+        tx.rollback().expect("rollback migration transaction");
+        drop(conn);
+
+        // 重开数据库：回滚必须把版本、索引 DDL、去重 DELETE 全部撤销。
+        let reopened = Connection::open(&db).unwrap();
+        assert_eq!(user_version(&reopened), 1, "回滚后 user_version 不得前移");
+        assert!(
+            !index_exists(&reopened, "idx_local_messages_conv_msg_uniq"),
+            "回滚后部分唯一索引不得建一半"
+        );
+        assert!(
+            index_exists(&reopened, "idx_local_messages_conv_msg"),
+            "旧非唯一索引应随事务回滚而保留（DROP 也被撤销）"
+        );
+        assert_eq!(
+            dup_count(&reopened),
+            2,
+            "去重 DELETE 必须随事务回滚，重复行仍在"
+        );
+        drop(reopened);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 提交路径：`apply_v2_steps` + `commit` 后版本=2、唯一索引存在、旧索引下线、重复行被去重。
+    #[test]
+    fn v2_steps_commit_advances_version_and_builds_index() {
+        let dir = unique_dir("atomic-commit");
+        let db = dir.join("messages.db");
+        build_legacy_v1_db(&db);
+
+        let mut conn = Connection::open(&db).unwrap();
+        let tx = conn.transaction().unwrap();
+        apply_v2_steps(&tx).expect("apply v2 steps");
+        tx.commit().expect("commit migration transaction");
+        drop(conn);
+
+        let reopened = Connection::open(&db).unwrap();
+        assert_eq!(user_version(&reopened), SCHEMA_VERSION);
+        assert!(
+            index_exists(&reopened, "idx_local_messages_conv_msg_uniq"),
+            "提交后必须建立部分唯一索引"
+        );
+        assert!(
+            !index_exists(&reopened, "idx_local_messages_conv_msg"),
+            "提交后旧非唯一索引必须下线"
+        );
+        assert_eq!(dup_count(&reopened), 1, "提交后重复行必须被确定性去重");
+        drop(reopened);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

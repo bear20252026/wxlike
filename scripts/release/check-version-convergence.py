@@ -44,14 +44,22 @@ def main() -> int:
     failures: list[str] = []
 
     # 1. version-lint 必须通过。
+    # 显式 UTF-8 + errors=replace：Windows 上 version-lint.sh 的 stderr 可能含非 UTF-8
+    # 字节（如 cp936/GBK 输出），默认 strict 解码会在取尾部时抛 UnicodeDecodeError。
     lint = subprocess.run(
         ["bash", str(ROOT / "scripts" / "release" / "version-lint.sh")],
         cwd=str(ROOT),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if lint.returncode != 0:
-        fail(f"version-lint.sh exit={lint.returncode}:\n{lint.stdout[-1500:]}\n{lint.stderr[-800:]}", failures)
+        # stderr/stdout 在极端情况下可能为 None，用 `or ""` 兜底，避免切片抛 TypeError。
+        fail(
+            f"version-lint.sh exit={lint.returncode}:\n"
+            f"{(lint.stdout or '')[-1500:]}\n{(lint.stderr or '')[-800:]}",
+            failures,
+        )
 
     doc = json.loads(PLATFORMS.read_text(encoding="utf-8"))
     platforms = doc.get("platforms", {})
