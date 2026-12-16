@@ -1,3 +1,5 @@
+use super::*;
+
 // support 碎片 4/6：会话流程与可判定撤销（open_session、ensure_local、
 // with_local、session_is_live、sign_out_confirmed）。由 support.inc 按序 include。
 
@@ -6,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 /// 打开完整会话：本地库 + TOFU + hub 连接 + 双泵。登录与恢复共用。
-fn open_session<R: tauri::Runtime>(
+pub fn open_session<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,
@@ -73,7 +75,7 @@ fn open_session<R: tauri::Runtime>(
 ///
 /// 死锁备忘：`state.http()` 的临时 MutexGuard 不能活在 if-let 条件里，
 /// 否则后面 `auth_token()` 再锁同一把锁就是自己跟自己死锁（审计 R5 实锤）。
-fn connect_hub_best_effort<R: tauri::Runtime>(
+pub fn connect_hub_best_effort<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     data_dir: &std::path::Path,
@@ -97,17 +99,17 @@ fn connect_hub_best_effort<R: tauri::Runtime>(
     }
 }
 
-fn short_hash(input: &str) -> String {
+pub fn short_hash(input: &str) -> String {
     let digest = Sha256::digest(input.as_bytes());
     hex::encode(&digest[..6])
 }
 
-fn short_hash_full(input: &str) -> String {
+pub fn short_hash_full(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
 }
 
 /// 应用锁口令：Argon2id + 随机盐，PHC 字符串（含参数/盐）直接落库。
-fn hash_passcode(passcode: &str) -> Result<String, BridgeError> {
+pub fn hash_passcode(passcode: &str) -> Result<String, BridgeError> {
     use argon2::password_hash::SaltString;
     use argon2::PasswordHasher as _;
     let salt = SaltString::generate(&mut rand::rngs::OsRng);
@@ -118,7 +120,7 @@ fn hash_passcode(passcode: &str) -> Result<String, BridgeError> {
 }
 
 /// 校验口令；兼容旧版本已经落库的裸 SHA-256（下次改口令会升级成 Argon2id）。
-fn verify_passcode(passcode: &str, stored: &str) -> bool {
+pub fn verify_passcode(passcode: &str, stored: &str) -> bool {
     if stored.starts_with("$argon2") {
         use argon2::PasswordVerifier as _;
         let Ok(parsed) = argon2::PasswordHash::new(stored) else {
@@ -133,7 +135,7 @@ fn verify_passcode(passcode: &str, stored: &str) -> bool {
 
 /// 确保本地库已打开（restore/凭据读取的前置条件；重启后第一个被调用的
 /// action 往往是 restore，此时还没人开过库）。
-fn ensure_local<R: tauri::Runtime>(
+pub fn ensure_local<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
 ) -> Result<(), BridgeError> {
@@ -155,7 +157,7 @@ fn ensure_local<R: tauri::Runtime>(
     Ok(())
 }
 
-fn with_local<T>(
+pub fn with_local<T>(
     state: &AppState,
     f: impl FnOnce(&LocalStore) -> anyhow::Result<T>,
 ) -> Result<T, BridgeError> {
@@ -177,7 +179,7 @@ fn with_local<T>(
 /// .unwrap_or_default()`：参数没给时拿到空串，`remove("")` 必然落空，
 /// 返回值却照样是 `cancelled: true`。缺参数是调用方的错，要如实拒绝，
 /// 不许造一个"看着像参数"的值往下传。
-fn required_str(params: &Value, key: &str) -> Result<String, BridgeError> {
+pub fn required_str(params: &Value, key: &str) -> Result<String, BridgeError> {
     let raw = params
         .get(key)
         .and_then(Value::as_str)
@@ -196,7 +198,7 @@ fn required_str(params: &Value, key: &str) -> Result<String, BridgeError> {
 ///
 /// 这是"撤销到底生效没有"的唯一判据：`/api/logout` 回 2xx 只说明服务端收到了
 /// 请求，不说明那行会话真的删了。用独立的 `Http` 探，避免动当前会话的凭据槽。
-fn session_is_live(state: &AppState, token: &str) -> Result<bool, BridgeError> {
+pub fn session_is_live(state: &AppState, token: &str) -> Result<bool, BridgeError> {
     let mut probe = Http::new(state.http_base());
     probe.token = Some(token.to_string());
     // 类型化探测：传输失败在这一层就是 `ureq::Error`，直接归 OFFLINE。
@@ -216,7 +218,7 @@ fn session_is_live(state: &AppState, token: &str) -> Result<bool, BridgeError> {
 /// 2xx 时顺手把本地 token 清了，而"2xx"恰恰是本项目要怀疑的那一步（收了请求
 /// ≠ 撤了会话）；类型化出口还能把传输失败在产生层归成 OFFLINE。
 /// 清本地由 [`sign_out_confirmed`] 在确证之后统一做。
-fn revoke_session_on_server(state: &AppState, token: &str) -> Result<(), BridgeError> {
+pub fn revoke_session_on_server(state: &AppState, token: &str) -> Result<(), BridgeError> {
     // 走类型化 HTTP 出口：连接被拒/DNS/超时在这一层就是 `ureq::Error` 传输变体，
     // 直接归 OFFLINE（可重试），不经过 String 兜底，也不做子串猜测。
     let guard = state.http();
@@ -242,7 +244,7 @@ fn revoke_session_on_server(state: &AppState, token: &str) -> Result<(), BridgeE
 }
 
 /// 当前会话凭据 + 服务端登出确证；没有凭据时如实报错（没什么可撤销）。
-fn sign_out_confirmed<R: tauri::Runtime>(
+pub fn sign_out_confirmed<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     core: &CoreState,

@@ -1,8 +1,10 @@
+use super::*;
+
 // support 碎片 3/6：游标解析与订阅补发（Resume/Replay、subscribe、
 // resume_at/take_replay）。由 support.inc 按序 include。
 
 /// 游标解析结果。
-enum Resume {
+pub enum Resume {
     /// 没带游标 = 冷订阅：只收此后的事件，不补发。
     Fresh,
     /// 带了一个当前不认识的形状（非本流 id、解析不出序号）。
@@ -16,7 +18,7 @@ enum Resume {
 }
 
 /// 游标只带了一个裸序号（`3` / `"3"`）：没有 epoch 可依，按"当前这条流"解释。
-fn at_head(core: &CoreState, seq: u64) -> Resume {
+pub fn at_head(core: &CoreState, seq: u64) -> Resume {
     Resume::At {
         epoch: core.epoch.clone(),
         seq,
@@ -25,17 +27,17 @@ fn at_head(core: &CoreState, seq: u64) -> Resume {
 }
 
 /// 裸序号写法：十进制字符串才认（负数、小数、非数字都是 None）。
-fn parse_seq(text: &str) -> Option<u64> {
+pub fn parse_seq(text: &str) -> Option<u64> {
     text.parse::<u64>().ok()
 }
 
 /// JSON 值里的裸序号：数字或十进制字符串。
-fn bare_seq(v: &Value) -> Option<u64> {
+pub fn bare_seq(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str().and_then(parse_seq))
 }
 
 /// `"<epoch>:<seq>"`；切不出 `:` 就当裸序号（`"3"`）。
-fn parse_text_cursor(core: &CoreState, text: &str) -> Resume {
+pub fn parse_text_cursor(core: &CoreState, text: &str) -> Resume {
     // epoch 里有 '-' 但没有 ':'，所以按最后一个 ':' 切。
     let Some((epoch, seq)) = text.rsplit_once(':') else {
         return parse_seq(text).map_or(Resume::Invalid, |seq| at_head(core, seq));
@@ -51,7 +53,7 @@ fn parse_text_cursor(core: &CoreState, text: &str) -> Resume {
 }
 
 /// 对象写法：契约的 `EventCursor`（`{stream_id, cursor}`）或 `{epoch, seq}`。
-fn parse_map_cursor(core: &CoreState, map: &serde_json::Map<String, Value>) -> Resume {
+pub fn parse_map_cursor(core: &CoreState, map: &serde_json::Map<String, Value>) -> Resume {
     // 不是本桥那条流的游标，补不了也不能假装补。
     if map
         .get("stream_id")
@@ -82,7 +84,7 @@ fn parse_map_cursor(core: &CoreState, map: &serde_json::Map<String, Value>) -> R
 /// `null` / `3` / `"3"` / `"<epoch>:<seq>"` /
 /// `{ "stream_id": "core", "cursor": "<epoch>:<seq>" }`（契约 `EventCursor`）/
 /// `{ "epoch": ..., "seq": ... }`。
-fn parse_cursor(core: &CoreState, raw: &Value) -> Resume {
+pub fn parse_cursor(core: &CoreState, raw: &Value) -> Resume {
     match raw {
         // 没带游标 = 冷订阅。
         Value::Null => Resume::Fresh,
@@ -141,18 +143,18 @@ pub fn subscribe<R: tauri::Runtime>(
 
 /// 一次续订的补发结果（喂给 [`subscribe_reply`]）。
 #[derive(Default)]
-struct Replay {
+pub struct Replay {
     /// 补不出的原因；None = 没有洞。
-    gap: Option<&'static str>,
+    pub gap: Option<&'static str>,
     /// 这次真的重发了几条。
-    count: u64,
+    pub count: u64,
     /// 补发窗口的左右边界（没补发时 = 基线 head）。
-    from: u64,
-    to: u64,
+    pub from: u64,
+    pub to: u64,
     /// 回执使用的权威 head（重启持久补发时为 SQLite 水位；其余 = 入参 head）。
-    head: u64,
+    pub head: u64,
     /// 本次补发/回执是否有持久层支撑（重启后从 SQLite 读到水位/事件为 true）。
-    persisted: bool,
+    pub persisted: bool,
 }
 
 impl Replay {
@@ -180,7 +182,7 @@ impl Replay {
 /// 游标合法（同一条流、没超前）时的补发。
 ///
 /// 缺口用 `&'static str` 而不是 bool——调用方要按原因决定重拉哪几份投影。
-fn resume_at<R: tauri::Runtime>(
+pub fn resume_at<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     core: &CoreState,
     epoch: &str,
@@ -218,7 +220,7 @@ fn resume_at<R: tauri::Runtime>(
 /// 这次续订该补发哪些事件：返回 `(待补发, 补发基线 seq, 缺口原因)`。
 ///
 /// 锁在返回前释放，`subscribe` 才能在持锁之外做 emit。
-fn take_replay(
+pub fn take_replay(
     core: &CoreState,
     seq: u64,
     token: &str,
@@ -243,7 +245,7 @@ fn take_replay(
 }
 
 /// 记下这次补发到的水位；表太长就整表清空（它是去重加速，不是真相源）。
-fn record_resumed(core: &CoreState, token: String, upto: u64) {
+pub fn record_resumed(core: &CoreState, token: String, upto: u64) {
     let mut journal = core.journal();
     if journal.resumed.len() >= RESUME_DEDUPE_CAP {
         journal.resumed.clear();
@@ -252,7 +254,7 @@ fn record_resumed(core: &CoreState, token: String, upto: u64) {
 }
 
 /// 续订回执。`replay.gap` 为真时带上要重拉的投影清单，绝不让调用方以为补全了。
-fn subscribe_reply(core: &CoreState, head: u64, replay: Replay) -> Value {
+pub fn subscribe_reply(core: &CoreState, head: u64, replay: Replay) -> Value {
     let available_from = core
         .journal()
         .entries

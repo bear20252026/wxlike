@@ -1,3 +1,5 @@
+use super::*;
+
 // send_dedupe_store.inc — messaging.send 客户端幂等的跨进程 / 重启持久层。
 //
 // 由 support.inc 在 support_state.inc 之后 include：CoreState 的内存去重表
@@ -28,52 +30,52 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// 去重结果数据文件名（位于应用数据目录；WXLIKE_DATA_DIR 可覆盖，见 install 函数）。
-const SEND_DEDUPE_FILE_NAME: &str = "send_dedupe.json";
+pub const SEND_DEDUPE_FILE_NAME: &str = "send_dedupe.json";
 /// 跨进程写事务锁文件名（独立于数据文件，避免原子 rename 换 inode 导致锁失效）。
-const SEND_DEDUPE_LOCK_FILE_NAME: &str = "send_dedupe.write.lock";
+pub const SEND_DEDUPE_LOCK_FILE_NAME: &str = "send_dedupe.write.lock";
 /// 落盘格式版本；未来不兼容变更时升级并在 read_locked 里迁移。
-const SEND_DEDUPE_STORE_VERSION: u32 = 1;
+pub const SEND_DEDUPE_STORE_VERSION: u32 = 1;
 /// 跨进程在途 marker 的租约（毫秒）：超过它认为持有者已崩溃/卡死，后来者可接管。
 /// 与同进程 Condvar 等待上限对齐（SEND_DEDUPE_WAIT_TIMEOUT_MS）。
-const SEND_DEDUPE_MARKER_LEASE_MS: u64 = SEND_DEDUPE_WAIT_TIMEOUT_MS;
+pub const SEND_DEDUPE_MARKER_LEASE_MS: u64 = SEND_DEDUPE_WAIT_TIMEOUT_MS;
 
 /// 一条已成功发送的持久化记录（value 为首次返回给前端的完整 JSON）。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub(crate) struct SendDedupeRecord {
-    pub(crate) conv_id: String,
-    pub(crate) token: String,
+pub struct SendDedupeRecord {
+    pub conv_id: String,
+    pub token: String,
     /// 首次发送的完整返回值（含 msg_id / state / client_msg_id），重发时原样返回。
-    pub(crate) value: Value,
+    pub value: Value,
     /// 冗余状态字段，便于不解析 value 直接审计（SERVER_ACCEPTED / LOCAL_QUEUED）。
-    pub(crate) state: String,
+    pub state: String,
     /// 冗余 msg_id（LOCAL_QUEUED 可能为 None）。
-    pub(crate) msg_id: Option<String>,
+    pub msg_id: Option<String>,
     /// 首次完成时间（毫秒），TTL 判定基准。
-    pub(crate) at_ms: u64,
+    pub at_ms: u64,
     /// 最近取用时间（毫秒），CAP LRU 淘汰基准。
-    pub(crate) last_used_ms: u64,
+    pub last_used_ms: u64,
 }
 
 /// 跨进程"发送进行中"占位（租约）。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub(crate) struct SendDedupeMarker {
-    pub(crate) conv_id: String,
-    pub(crate) token: String,
-    pub(crate) started_at_ms: u64,
-    pub(crate) pid: u32,
+pub struct SendDedupeMarker {
+    pub conv_id: String,
+    pub token: String,
+    pub started_at_ms: u64,
+    pub pid: u32,
 }
 
 /// 磁盘文件根结构。
 #[derive(serde::Serialize, serde::Deserialize, Default, Debug)]
-struct SendDedupeFile {
-    version: u32,
-    records: Vec<SendDedupeRecord>,
-    markers: Vec<SendDedupeMarker>,
+pub struct SendDedupeFile {
+    pub version: u32,
+    pub records: Vec<SendDedupeRecord>,
+    pub markers: Vec<SendDedupeMarker>,
 }
 
 /// 磁盘 claim 的裁决结果（与内存 SendDedupeBegin 对应，但只描述磁盘事务）。
 #[derive(Debug)]
-pub(crate) enum SendDedupeClaim {
+pub enum SendDedupeClaim {
     /// 本实例成为发送者：已写入 marker，发送结束必须 complete/abort。
     Leader,
     /// 同 key 已有新鲜 marker（另一进程在途）：调用方应等待 poll。
@@ -83,8 +85,8 @@ pub(crate) enum SendDedupeClaim {
 }
 
 /// 文件锁守卫：drop 时释放 OS 咨询锁（显式 unlock 失败也忽略，fd 关闭同样释放）。
-struct SendDedupeFileLock {
-    file: File,
+pub struct SendDedupeFileLock {
+    pub file: File,
 }
 
 impl Drop for SendDedupeFileLock {
@@ -94,14 +96,14 @@ impl Drop for SendDedupeFileLock {
 }
 
 /// 跨进程持久化去重表。无状态句柄：所有状态都在磁盘文件里，多个实例可指向同一目录。
-pub(crate) struct SendDedupeStore {
-    data_path: PathBuf,
-    lock_path: PathBuf,
+pub struct SendDedupeStore {
+    pub data_path: PathBuf,
+    pub lock_path: PathBuf,
 }
 
 impl SendDedupeStore {
     /// 在 `dir` 下创建/打开去重文件与锁文件；目录不存在则创建。
-    pub(crate) fn new(dir: &Path) -> std::io::Result<Self> {
+    pub fn new(dir: &Path) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
         Ok(Self {
             data_path: dir.join(SEND_DEDUPE_FILE_NAME),
@@ -122,7 +124,7 @@ impl SendDedupeStore {
 
     /// 非阻塞尝试加锁（单测验证跨实例互斥用；生产路径用阻塞 [`Self::lock`]）。
     #[cfg(test)]
-    pub(crate) fn try_lock(&self) -> std::io::Result<SendDedupeFileLock> {
+    pub fn try_lock(&self) -> std::io::Result<SendDedupeFileLock> {
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -195,7 +197,7 @@ impl SendDedupeStore {
     /// 发送前的跨进程裁决（短事务）：
     /// 新鲜 Done → Cached（顺带刷新 last_used）；新鲜 marker → InFlight；
     /// 过期 marker 或无占位 → 写新 marker 并 Leader。
-    pub(crate) fn claim(
+    pub fn claim(
         &self,
         key: &SendDedupeKey,
         now_ms: u64,
@@ -242,7 +244,7 @@ impl SendDedupeStore {
 
     /// 等待方轮询（短事务）：新鲜 Done → Some(value)；marker 在途或无占位 → None。
     /// 调用方负责按 120s 上限重试；marker 过期后的接管由 claim 完成。
-    pub(crate) fn poll(
+    pub fn poll(
         &self,
         key: &SendDedupeKey,
         now_ms: u64,
@@ -262,7 +264,7 @@ impl SendDedupeStore {
     }
 
     /// 发送成功后落盘：删 marker、upsert record、清过期、按 CAP 淘汰最旧 LRU。
-    pub(crate) fn complete(
+    pub fn complete(
         &self,
         key: &SendDedupeKey,
         value: &Value,
@@ -306,7 +308,7 @@ impl SendDedupeStore {
     }
 
     /// 发送失败 / 未知形状：删除自己的 marker，**不写 record**（失败可重试）。
-    pub(crate) fn abort(&self, key: &SendDedupeKey) -> std::io::Result<()> {
+    pub fn abort(&self, key: &SendDedupeKey) -> std::io::Result<()> {
         let _g = self.lock()?;
         let mut file = self.read_locked();
         let before = file.markers.len();
@@ -322,7 +324,7 @@ impl SendDedupeStore {
 /// 生产装配：解析数据目录（`WXLIKE_DATA_DIR` 覆盖，与 support_session.inc 同源；
 /// 否则用 tauri app_data_dir），创建 store 并挂到 CoreState。任何失败都降级为
 /// 纯进程内去重（eprintln 记账），绝不阻断消息发送。
-pub(crate) fn install_send_dedupe_store<R: tauri::Runtime>(app: &tauri::App<R>) {
+pub fn install_send_dedupe_store<R: tauri::Runtime>(app: &tauri::App<R>) {
     let dir = std::env::var("WXLIKE_DATA_DIR")
         .ok()
         .as_deref()

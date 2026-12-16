@@ -1,3 +1,8 @@
+use super::*;
+
+/// 消息文本预览最多保留的字符数（超出截断，避免事件载荷过大）。
+const PREVIEW_MAX_CHARS: usize = 40;
+
 // support 碎片 2/6：事件发射与行渲染（emit_core、forward_inbound、
 // ui_event_type、row_to_message、iso_ms 等）。由 support.inc 按序 include。
 
@@ -18,7 +23,7 @@
 ///   [`subscribe`]，不裁剪/不重建；`subscribe` 已支持契约 `EventCursor {stream_id,cursor}`、
 ///   裸序号与 `epoch:seq`，gap 时回 `reason`（invalid_cursor/stream_reset/cursor_ahead/
 ///   journal_truncated）+ `refetch` 清单 + 回执 cursor（见 support_subscribe.inc）。
-fn emit_core<R: tauri::Runtime>(
+pub fn emit_core<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event_type: &str,
     aggregate_id: &str,
@@ -97,7 +102,7 @@ pub fn forward_inbound<R: tauri::Runtime>(
 /// 唯一映射点），不在这里手写第二套 kind 判断。规范 EventKind → UI 投影类型：
 /// message.recalled→message.updated（撤回是消息变更），其余→message.created。
 /// UI 投影类型与规范事件类型是两层概念，这里只做名称映射，不改 payload 形状。
-fn ui_event_type(env: &wxlike_core::Envelope) -> &'static str {
+pub fn ui_event_type(env: &wxlike_core::Envelope) -> &'static str {
     use wxlike_client_native::realtime::envelope_to_event;
     use wxlike_types::EventKind;
     match envelope_to_event(env).kind {
@@ -106,7 +111,7 @@ fn ui_event_type(env: &wxlike_core::Envelope) -> &'static str {
     }
 }
 
-fn conv_kind(conv_id: &str) -> &'static str {
+pub fn conv_kind(conv_id: &str) -> &'static str {
     if conv_id.starts_with("d-") {
         "direct"
     } else {
@@ -115,12 +120,12 @@ fn conv_kind(conv_id: &str) -> &'static str {
 }
 
 /// 直聊会话的对端（conv 形如 `d-{a}~{b}`，另一端是自己时取空）。
-fn peer_of(conv_id: &str, me: &str) -> Option<String> {
+pub fn peer_of(conv_id: &str, me: &str) -> Option<String> {
     let rest = conv_id.strip_prefix("d-")?;
     rest.split('~').find(|p| *p != me).map(str::to_string)
 }
 
-fn preview_of(payload: &Value) -> String {
+pub fn preview_of(payload: &Value) -> String {
     match payload
         .get("kind")
         .and_then(Value::as_str)
@@ -131,7 +136,7 @@ fn preview_of(payload: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or("")
             .chars()
-            .take(40)
+            .take(PREVIEW_MAX_CHARS)
             .collect(),
         "image" => "[图片]".into(),
         "msg.voice" => "[语音]".into(),
@@ -144,14 +149,14 @@ fn preview_of(payload: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or("")
             .chars()
-            .take(40)
+            .take(PREVIEW_MAX_CHARS)
             .collect(),
         other => format!("[{other}]"),
     }
 }
 
 /// 本地库/服务端历史的行（render.rs payload 形状）→ UI 的 ChatMessage。
-fn row_to_message(row: &Value, me: &str) -> Value {
+pub fn row_to_message(row: &Value, me: &str) -> Value {
     let sender = row
         .get("sender")
         .and_then(Value::as_str)
@@ -184,7 +189,7 @@ fn row_to_message(row: &Value, me: &str) -> Value {
 
 /// 毫秒时间戳 → ISO-8601（UI 里 created_at_ms / last_at_ms 是字符串）。
 /// 自定义消息体（msg.voice/file/sticker/video 等）→ UI 的 MessageBody。
-fn custom_body(custom: &str, p: &Value) -> Value {
+pub fn custom_body(custom: &str, p: &Value) -> Value {
     match custom {
         "msg.voice" => json!({
             "kind": "voice",
@@ -212,15 +217,17 @@ fn custom_body(custom: &str, p: &Value) -> Value {
 }
 
 /// iso_ms 的 civil-date 算法常量（Howard Hinnant `date_algorithms`）。
-const DAYS_TO_CIVIL_EPOCH: i64 = 719_468;
-const ERA_DAYS: i64 = 146_097;
-const ERA_YEAR_DAYS: i64 = 1_460;
-const CENTURY_DAYS: i64 = 36_524;
-const ERA_CENTURY_SHIFT: i64 = 146_096;
-const YEARS_PER_ERA: i64 = 400;
-const MONTHS_PER_ERA_DENOM: i64 = 153;
+pub const DAYS_TO_CIVIL_EPOCH: i64 = 719_468;
+/// 平年天数（Howard Hinnant civil-date 算法的年长度基数）。
+const DAYS_PER_YEAR: i64 = 365;
+pub const ERA_DAYS: i64 = 146_097;
+pub const ERA_YEAR_DAYS: i64 = 1_460;
+pub const CENTURY_DAYS: i64 = 36_524;
+pub const ERA_CENTURY_SHIFT: i64 = 146_096;
+pub const YEARS_PER_ERA: i64 = 400;
+pub const MONTHS_PER_ERA_DENOM: i64 = 153;
 
-fn iso_ms(ms: i64) -> String {
+pub fn iso_ms(ms: i64) -> String {
     // 没有 chrono：手工换算（UTC）。够用——只用于展示与排序。
     let secs = ms.div_euclid(1000);
     let millis = ms.rem_euclid(1000);
@@ -231,9 +238,9 @@ fn iso_ms(ms: i64) -> String {
     let z = days + DAYS_TO_CIVIL_EPOCH;
     let era = z.div_euclid(ERA_DAYS);
     let doe = z.rem_euclid(ERA_DAYS);
-    let yoe = (doe - doe / ERA_YEAR_DAYS + doe / CENTURY_DAYS - doe / ERA_CENTURY_SHIFT) / 365;
+    let yoe = (doe - doe / ERA_YEAR_DAYS + doe / CENTURY_DAYS - doe / ERA_CENTURY_SHIFT) / DAYS_PER_YEAR;
     let y = yoe + era * YEARS_PER_ERA;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let doy = doe - (DAYS_PER_YEAR * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / MONTHS_PER_ERA_DENOM;
     let d = doy - (MONTHS_PER_ERA_DENOM * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
@@ -241,7 +248,7 @@ fn iso_ms(ms: i64) -> String {
     format!("{year:04}-{month:02}-{d:02}T{h:02}:{m:02}:{s:02}.{millis:03}Z")
 }
 
-fn cursor_usize(params: &Value) -> usize {
+pub fn cursor_usize(params: &Value) -> usize {
     match params.get("cursor") {
         Some(Value::String(s)) => s.parse().unwrap_or(0),
         Some(Value::Number(n)) => n.as_u64().unwrap_or(0) as usize,
@@ -249,7 +256,7 @@ fn cursor_usize(params: &Value) -> usize {
     }
 }
 
-fn cursor_i64(params: &Value) -> i64 {
+pub fn cursor_i64(params: &Value) -> i64 {
     match params.get("cursor") {
         Some(Value::String(s)) => s.parse().unwrap_or(0),
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0),

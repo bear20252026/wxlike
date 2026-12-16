@@ -14,6 +14,9 @@
 
 use std::borrow::Cow;
 
+/// 大陆手机号固定 11 位数字（与 server `is_phone` 同规则）。
+const PHONE_DIGIT_LEN: usize = 11;
+
 /// 单个字段值脱敏：按形态分派（邮箱 / 手机号 / 长密钥），不匹配则原样返回。
 pub(crate) fn redact_log_value(value: &str) -> Cow<'_, str> {
     let masked = [
@@ -67,7 +70,7 @@ fn is_log_token_char(ch: char) -> bool {
 /// 手机号判定：恰好 11 位数字、`1[3-9]` 开头（与 server `is_phone` 同规则）。
 fn is_log_phone(s: &str) -> bool {
     [
-        s.len() == 11,
+        s.len() == PHONE_DIGIT_LEN,
         s.bytes().all(|b| b.is_ascii_digit()),
         s.get(0..2)
             .is_some_and(|prefix| matches!(prefix, "13" | "14" | "15" | "16" | "17" | "18" | "19")),

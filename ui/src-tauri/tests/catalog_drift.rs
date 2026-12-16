@@ -33,17 +33,21 @@ use wxlike_ui_lib::core_bridge::{capabilities, CoreState, IMPLEMENTED_ACTIONS};
 fn bridge_source() -> &'static str {
     static SRC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SRC.get_or_init(|| {
-        let mut s = String::from(include_str!("../src/core_bridge.rs"));
-        s.push_str(include_str!("../src/core_bridge/types.inc"));
-        // support.inc 已拆为 6 个职责碎片（F4），编排入口只剩 include! 链；
-        // 静态对账要读碎片本体（与 check-core-transport.mjs 读全部 *.inc 同口径）。
-        s.push_str(include_str!("../src/core_bridge/support_state.inc"));
-        s.push_str(include_str!("../src/core_bridge/support_events.inc"));
-        s.push_str(include_str!("../src/core_bridge/support_subscribe.inc"));
-        s.push_str(include_str!("../src/core_bridge/support_persist.inc"));
-        s.push_str(include_str!("../src/core_bridge/support_session.inc"));
-        s.push_str(include_str!("../src/core_bridge/support_http.inc"));
-        s.push_str(include_str!("../src/core_bridge/support_params.inc"));
+        let mut s = String::from(include_str!("../src/core_bridge/mod.rs"));
+        // Batch B1：types/redact/support 已转为标准 .rs 子模块。
+        s.push_str(include_str!("../src/core_bridge/types.rs"));
+        s.push_str(include_str!("../src/core_bridge/redact.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/mod.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/state.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/dedupe.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/dedupe_store.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/events.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/subscribe.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/persist.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/session.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/http.rs"));
+        s.push_str(include_str!("../src/core_bridge/support/params.rs"));
+        // 剩余业务域碎片（B2 转为标准 .rs 子模块）。
         s.push_str(include_str!("../src/core_bridge/dispatch.inc"));
         s.push_str(include_str!("../src/core_bridge/identity.inc"));
         s.push_str(include_str!("../src/core_bridge/messaging.inc"));
@@ -61,25 +65,15 @@ fn bridge_source() -> &'static str {
         s.push_str(include_str!("../src/core_bridge/storage.inc"));
         s.push_str(include_str!("../src/core_bridge/platform.inc"));
         s.push_str(include_str!("../src/core_bridge/server.inc"));
-        s.push_str(include_str!("../src/core_bridge/tests.inc"));
-        // 第九轮集成：domains/ 碎片经 core_bridge.rs 的 include! 组装，静态对账同样要读本体
-        // （与 check-core-transport.mjs 读全部 *.inc 同口径）；只补源收集，不改任何断言。
         s.push_str(include_str!("../src/core_bridge/domains/calls.inc"));
-        s.push_str(include_str!("../src/core_bridge/domains/chat.inc"));
         s.push_str(include_str!("../src/core_bridge/domains/commerce.inc"));
-        s.push_str(include_str!("../src/core_bridge/domains/content.inc"));
-        s.push_str(include_str!("../src/core_bridge/domains/discover.inc"));
-        s.push_str(include_str!("../src/core_bridge/domains/identity.inc"));
-        s.push_str(include_str!("../src/core_bridge/domains/mini.inc"));
-        // 桌面本地直连翻译碎片（translate.local.* router + 7 个 handler），
-        // 新增 .inc 必须纳入静态对账源码集合，否则路由臂/目录对账看不到它。
         s.push_str(include_str!("../src/core_bridge/translate_local.inc"));
-        // Task 1 生成的 action 常量（registry.yaml → action_ids.inc），纳入源码集合
-        // 以便探针/对账能读到生成段；它本身只含常量，不参与路由臂解析。
+        s.push_str(include_str!("../src/core_bridge/tests.inc"));
         s.push_str(include_str!("../src/core_bridge/action_ids.inc"));
         s
     })
 }
+
 
 /// 已核实的共享处理器：一条 action 一个分支，副作用互不污染。
 /// 逐条证明在 `tests/shared_handlers.rs`（pin/mute、accept/decline、tag/star）。

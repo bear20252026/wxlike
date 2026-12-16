@@ -1,3 +1,5 @@
+use super::*;
+
 // support 碎片 7/7（第四轮新增）：core 事件流跨重启持久化。
 //
 // 复用 AppState 持有的同一个 LocalStore（messages.db，见 store.rs 的
@@ -11,17 +13,17 @@
 /// 理由：桌面桥事件都是 UI 投影增量，内存环形日志只留 512 条（JOURNAL_CAP）；
 /// 持久层为跨重启补发留更多余量，但单服务器 2000 条 × 约 1KB ≈ 2MB，
 /// 足以覆盖一次重启/刷新后的漏事件，又不会让 messages.db 无限膨胀。
-const CORE_JOURNAL_KEEP_EVENTS: usize = 2000;
+pub const CORE_JOURNAL_KEEP_EVENTS: usize = 2000;
 /// 事件最长保留时间窗口：7 天（毫秒）。超过的事件行在开库清理时删除。
 ///
 /// 理由：事件流只服务于"断线/重启后补最近的投影增量"，超过 7 天的增量早已被
 /// 服务端列表/消息分页覆盖，留着只会占盘并让重启补发窗口失真。
-const CORE_JOURNAL_MAX_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
+pub const CORE_JOURNAL_MAX_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
 
 /// 持久化 scope key 编码（第六轮冻结）：`server_base_url + "\n" + account_user_id`；
 /// 账号未知（未登录/投影缺失/空串）时账号段固定为 `"-"`。
 /// 事件流按"服务器 × 账号"隔离；账号列 = 首个换行之后的全部字符（见 store.rs）。
-pub(crate) fn persist_scope_key(server_base: &str, account_user_id: Option<&str>) -> String {
+pub fn persist_scope_key(server_base: &str, account_user_id: Option<&str>) -> String {
     let account = account_user_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
@@ -32,7 +34,7 @@ pub(crate) fn persist_scope_key(server_base: &str, account_user_id: Option<&str>
 /// 当前持久化 scope：当前控制面基址（归一化后）× 当前账号，与清理端同源。
 /// AppState 尚未托管（单测 mock runtime）时服务器退化为固定 "local"；CoreState 缺失时
 /// 账号段为 "-"。此时没有 LocalStore，落盘会被跳过（persisted=false）。
-fn persist_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
+pub fn persist_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
     let server = app
         .try_state::<AppState>()
         .map(|s| s.http_base())
@@ -50,7 +52,7 @@ fn persist_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
 ///   并发乱序完成也不会让游标回退。
 /// - 失败记账到 CoreState.persist_health/persist_failures，订阅回执据此报
 ///   `persisted:false`，绝不静默丢。
-fn persist_event_async<R: tauri::Runtime>(
+pub fn persist_event_async<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     seq: u64,
     envelope: Value,
@@ -107,7 +109,7 @@ fn persist_event_async<R: tauri::Runtime>(
 }
 
 /// 换服务器：清掉指定 scope key（旧服务器与新服务器 × 当前账号都清，杜绝跨服务器/跨账号混用）。
-fn clear_persisted_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>, scope: &str) {
+pub fn clear_persisted_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>, scope: &str) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
@@ -126,7 +128,7 @@ fn clear_persisted_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>, scope: &s
 /// 退出登录 / 换号：清该账号在所有服务器上的 scope（会话边界）。
 /// 账号未知（未登录/内存投影已清）时退化为全清，避免残留；`security.lock` 不调用本函数
 /// ——锁不是会话边界，锁内事件流仍要可续。
-fn clear_account_persisted_scopes<R: tauri::Runtime>(
+pub fn clear_account_persisted_scopes<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     account_user_id: Option<&str>,
 ) {
@@ -159,7 +161,7 @@ fn clear_account_persisted_scopes<R: tauri::Runtime>(
 ///
 /// 只在 server 与账号都已知、本地库已打开时跑；本地库未打开 → 跳过并 eprintln（不是错误回执）。
 /// 迁移失败不阻断登录，但必须 eprintln 并累加 persist failure。幂等：重复调用移动 0 行。
-fn migrate_anonymous_scope_after_login(
+pub fn migrate_anonymous_scope_after_login(
     state: &AppState,
     core: &CoreState,
     account_user_id: &str,
@@ -196,7 +198,7 @@ fn migrate_anonymous_scope_after_login(
 ///   回执 server=当前基址、account=当前账号（未知 null）。
 /// - `all`：清全部 scope（等价登出/换号的会话边界行为），server/account=null，scopes=真实数。
 /// 持久层未打开 / 写失败一律返回 NOT_IMPLEMENTED 明确错误，绝不回 `cleared:false` 假装成功。
-fn clear_watermarks_for_request(
+pub fn clear_watermarks_for_request(
     state: &AppState,
     account_user_id: Option<&str>,
     scope_mode: &str,
@@ -274,7 +276,7 @@ fn clear_watermarks_for_request(
 /// - 游标 seq > 持久水位 → `cursor_ahead`；
 /// - 游标早于现存最旧事件（被条数/时间清理）→ `retention_expired`，仍补发保留窗口内的尾部；
 /// - 正常 → 从 SQLite 取 `seq > cursor` 的**原始信封**逐条 `app.emit`，不重新生成 id/游标。
-fn persisted_resume<R: tauri::Runtime>(
+pub fn persisted_resume<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     core: &CoreState,
     scope: &str,
@@ -349,7 +351,7 @@ fn persisted_resume<R: tauri::Runtime>(
 /// 1) 把进程内 event_seq 抬到全 scope 持久水位之上，避免重启后 seq 从 1 重新数、
 ///    与旧行主键冲突导致新事件被 INSERT OR IGNORE 丢弃；
 /// 2) 按条数 + 时间窗口清理当前 scope 的旧事件（**不动水位表**）。
-fn after_local_open_maintenance<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+pub fn after_local_open_maintenance<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };

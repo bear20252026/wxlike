@@ -108,24 +108,52 @@ function normalize(text) {
   return text.replace(/\r\n/g, "\n");
 }
 
+/**
+ * core_bridge 源码装配（Batch B1 起目录模块化）：
+ * 入口 `core_bridge/mod.rs` + 递归收集 `core_bridge/` 下全部 `.rs`/`.inc`
+ * （B1→B4 过渡期可能同时存在；B4 后只剩 `.rs`）。虚拟 key 仍保留为
+ * `ui/src-tauri/src/core_bridge.rs`，以兼容既有 override 注入与断言文案。
+ */
+function readBridgeSource() {
+  const dir = path.join(ROOT, "ui/src-tauri/src/core_bridge");
+  const entry = path.join(dir, "mod.rs");
+  let text = "";
+  if (fs.existsSync(entry)) {
+    text += normalize(fs.readFileSync(entry, "utf8"));
+  } else {
+    const legacy = path.join(ROOT, "ui/src-tauri/src/core_bridge.rs");
+    if (fs.existsSync(legacy)) text += normalize(fs.readFileSync(legacy, "utf8"));
+  }
+  if (fs.existsSync(dir)) {
+    const files = [];
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) {
+          walk(p);
+        } else if ((e.name.endsWith(".rs") || e.name.endsWith(".inc")) && p !== entry) {
+          files.push(p);
+        }
+      }
+    };
+    walk(dir);
+    files.sort();
+    for (const f of files) text += "\n" + normalize(fs.readFileSync(f, "utf8"));
+  }
+  return text;
+}
+
 /** 默认输入：磁盘上现在这些文件。 */
 function readDefaultSources() {
   const sources = new Map();
   for (const rel of CONFIG_SOURCES) {
+    if (rel === "ui/src-tauri/src/core_bridge.rs") {
+      sources.set(rel, readBridgeSource());
+      continue;
+    }
     const abs = path.join(ROOT, rel);
     if (fs.existsSync(abs)) {
-      let text = normalize(fs.readFileSync(abs, "utf8"));
-      // core_bridge 已按域物理拆分为 core_bridge/*.inc（include! 组装，语义不变）。
-      // 静态对账需要完整源码：入口 + 全部片段拼接。
-      if (rel === "ui/src-tauri/src/core_bridge.rs") {
-        const dir = path.join(ROOT, "ui/src-tauri/src/core_bridge");
-        if (fs.existsSync(dir)) {
-          for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".inc")).sort()) {
-            text += normalize(fs.readFileSync(path.join(dir, f), "utf8"));
-          }
-        }
-      }
-      sources.set(rel, text);
+      sources.set(rel, normalize(fs.readFileSync(abs, "utf8")));
     } else sources.set(rel, "");
   }
   const base = path.join(ROOT, WEB_REL);

@@ -154,7 +154,7 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
     );
 
     // 3) 生成物②：support_state.inc 的 IMPLEMENTED / STUBBED 两表。
-    let support_state = include_str!("../src/core_bridge/support_state.inc");
+    let support_state = include_str!("../src/core_bridge/support/state.rs");
     let impl_inc = quoted_tokens(&region(
         support_state,
         "@@gen:implemented-actions BEGIN",
