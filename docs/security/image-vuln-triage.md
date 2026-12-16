@@ -467,3 +467,23 @@ ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账
 `ignore-exact.json` `dd421e9a…cbe8`（11 条）、`ignore-epochfix.json` `48a82336…125`（3 条）、
 `upgraded-baseline.json` `060967ed…551`（53 条）、`upgraded-ignored.json` `28fb6595…02c48`（0 条）、
 `ti-expired.json` `0679469a…f923`、`ti-badpurl.json` `364e4bb3…4707`、`ti-badname.json` `8ce8d000…253b`。
+
+## 14. 2026-12-15 Trivy DB 更新后新增 HIGH 登记：CVE-2026-91094（dpkg 1.22.22，无修复）
+
+### 14.1 发现与定性
+- 2026-12-15 晚 CI 的 `image` 作业在 `PR #520/#521/#522/#523` 上统一失败：`HIGH findings present (1) and --fail-on includes HIGH`，`image scan: CRITICAL=0 (unfixed 0) HIGH=1 (unfixed 1)`。
+- 该次扫描在 2026-12-15T22:38:06Z 全新下载 Trivy DB（147.99MiB，`mirror.gcr.io/aquasec/trivy-db:2`），同一镜像内容当日 19:37 的 run 为 `HIGH=0`，20:02 起为 `HIGH=1`；已合并的 #519 当时 `image`/`gate` 均为 PASS。四个 PR 均未改 `containers/`、`.github/`、`Cargo.toml`、`Cargo.lock`。定性为 **Trivy 漏洞库更新后的基线漂移**，非任何 PR 引入。
+
+### 14.2 原始字段（取自 artifact `server-image-evidence`，非转述）
+- 来源：CI run `49662981069` / job `152966461129`（PR #523 head `15615eef`），扫描时刻 `2026-12-15T22:38:12Z`，`aquasec/trivy 0.70.0`，报告 `trivy-server-image.json` sha256 `3b3f92009467a23c2f4f47d12e6362a98811291b2ebd999f9f9896ef831682f1`。
+- 镜像：`wxlike-server:ci`（debian 13.8，ImageID `sha256:8c336b99…3f71`，基础镜像 `debian:trixie-slim@sha256:8aa5a7bf…44a0`）。
+- 唯一 HIGH：`CVE-2026-91094`，包 `dpkg`，`InstalledVersion 1.22.22`，`Status: affected`，**报告无 `FixedVersion` 字段（null）**，PURL `pkg:deb/debian/dpkg@1.22.22?arch=amd64&distro=debian-13.8`，CWE-22，CVSS 3.1 7.1。
+- Trivy DB `updated_at`：作业日志只打印了 `Need to update DB` 与下载量 147.99MiB，未打印 DB updated_at，故照实记录"当次全量重新下载"与扫描时刻。
+- 该次报告共 1 条漏洞：其余 13 CVE / 53 包行已被现有台账生成的 `.trivyignore.yaml` 命中豁免。
+
+### 14.3 登记（按用户授权，走仓库既有有界例外机制）
+- 条目追加在 `docs/security/image-vuln-exceptions.json` 末尾：`cve=CVE-2026-91094`、`severity=HIGH`、`packages=[{name: dpkg, installed_version: 1.22.22}]`、`trivy_status=affected`、`fixed_version=null`、`registered_at=2026-12-16`、`expires_at=2027-01-14`、`owner=G16（OPS-IMAGE-SCAN-GATE）`。
+- `counts` 同步：`exception_cves 13→14`、`exception_package_rows 53→54`、`high_unfixed 53→54`、`high_total 56→54`（原 56 = 53 unfixed + 3 fixed，那 3 条 fixed 已由 Dockerfile `--only-upgrade` 抬掉；本次新增 1 条 unfixed → 54）。
+- `impact`：dpkg 解包 3.0 (quilt) 源码包目录穿越（CWE-22），可修改/删除符号链接指向的任意文件；运行期不执行 apt/dpkg 安装、非 root 10001:10001、根文件系统只读（`verify-image.sh`/`smoke.sh` 以 `--read-only` 验证），利用面仅限镜像构建阶段与已能执行命令后的本地提权。
+- `why_unfixable`：Debian trixie 13.8 稳定源扫描时点无 FixedVersion（Status=affected）；Dockerfile 已对可升级包做 `--only-upgrade`，`dpkg 1.22.22` 无可用升级版本。
+- 到期复核：2027-01-07（到期前 7 天）由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升基础镜像并删除该条目，否则按 `review_policy` 续期并在此追加记录。到期未续：生成器退出 1 + Trivy 不再豁免，双重失败关闭。
