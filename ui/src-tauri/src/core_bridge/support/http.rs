@@ -1,3 +1,5 @@
+use super::*;
+
 // support 碎片 5/6：平台 HTTP 出口（Route 签名、require_session、
 // authed_json/call_platform/status_error）。由 support.inc 按序 include。
 
@@ -6,24 +8,29 @@
 // ---------------------------------------------------------------------------
 
 /// 域路由入口的统一签名（四个参数就是 `act_*` 的那四个）。
-type Route<R> =
+pub type Route<R> =
     fn(&tauri::AppHandle<R>, &AppState, &CoreState, &CoreRequest) -> Result<Value, BridgeError>;
 
 /// 账本一页的默认条数与上限（与服务端 `LEDGER_DEFAULT_LIMIT` / `clamp(1, 200)`
 /// 同口径；这里重复一次是为了把超限的请求先削平，别让服务端报 400）。
-const LEDGER_DEFAULT_LIMIT: i64 = 50;
-const LEDGER_MAX_LIMIT: i64 = 200;
+pub const LEDGER_DEFAULT_LIMIT: i64 = 50;
+pub const LEDGER_MAX_LIMIT: i64 = 200;
 /// 进 URL 路径的 id 允许的最长长度（服务端生成的 id 远小于此，超限即畸形请求）。
-const PATH_ID_MAX: usize = 128;
+pub const PATH_ID_MAX: usize = 128;
 /// 钱包币种：服务端只有虚拟零钱账户，账本金额一律**整数分**。
-const WALLET_CURRENCY: &str = "CNY";
+pub const WALLET_CURRENCY: &str = "CNY";
+/// 非白名单 HTTP 状态码（400/401/403/404/409/429/500/502 等常见码由质量门豁免，
+/// 这里只为 match 臂里出现的协议码命名，避免裸数字被计为魔法数字）。
+const HTTP_PAYLOAD_TOO_LARGE: u16 = 413;
+const HTTP_GONE: u16 = 410;
+const HTTP_NOT_IMPLEMENTED: u16 = 501;
 
 /// 会话闸门：**没登录就一个字节都不发**（#293 的核心要求）。
 ///
 /// 拦在发请求之前，是为了让"未登录"稳定报 `UNAUTHENTICATED`，而不是拿一个不带
 /// 凭据的请求去换服务端的 401——断网时那条路还会退化成 `OFFLINE`，UI 更加猜不到
 /// 是会话没了。也绝不许"没登录就返回空账本"：那是把没有会话伪装成没有数据。
-fn require_session(state: &AppState) -> Result<(), BridgeError> {
+pub fn require_session(state: &AppState) -> Result<(), BridgeError> {
     if state.auth_token().is_some() {
         return Ok(());
     }
@@ -41,7 +48,7 @@ fn require_session(state: &AppState) -> Result<(), BridgeError> {
 ///   这个头——绝不替调用方编一个键，那会让服务端把两笔不同的操作认成同一笔；
 /// * 失败：非 2xx 一律按状态码如实报错（见 [`status_error`]），不折成
 ///   `{"data": null}` 那种"看着像成功"的空载荷。
-fn authed_json(
+pub fn authed_json(
     state: &AppState,
     method: &str,
     path: &str,
@@ -71,7 +78,7 @@ fn authed_json(
 /// 服务端 401 时状态码只被拼进消息尾巴 `"invalid or expired token (401)"`，再经
 /// 确定性 `From<String> → Other` 兜底成 `INTERNAL`，凭据失效/被踢下线时 UI 无法据此
 /// 引导重新登录（PR #497 第三轮红测 `conversations_list_unauthenticated_after_credential_revoked`）。
-fn current_user_id(state: &AppState) -> Result<String, BridgeError> {
+pub fn current_user_id(state: &AppState) -> Result<String, BridgeError> {
     let me = authed_json(state, "GET", "/api/me", None, None)?;
     Ok(me["user_id"].as_str().unwrap_or_default().to_string())
 }
@@ -79,13 +86,13 @@ fn current_user_id(state: &AppState) -> Result<String, BridgeError> {
 /// 把请求发出去并把响应体读成 JSON。传输层失败（连不上/超时/DNS）折成
 /// `OFFLINE`；HTTP 状态码原样带回去，由 [`status_error`] 分流——那里不再
 /// 靠"错误文案里有没有 401 这几个字"猜状态。
-fn call_platform(
+pub fn call_platform(
     state: &AppState,
     method: &str,
     path: &str,
     body: Option<&Value>,
     idem: Option<&str>,
-) -> Result<(http::StatusCode, Value), BridgeError> {
+) -> Result<(::http::StatusCode, Value), BridgeError> {
     let guard = state.http();
     let got = if matches!(method, "GET" | "DELETE") {
         guard.req(method, path).call()
@@ -108,7 +115,7 @@ fn call_platform(
 /// 面向界面的 message 用稳定文案，只保留路径级定位（`METHOD path`，不含
 /// host/端口），不把 OS 原始错误/完整 URL 透给 webview；排障细节由调用方在
 /// 服务端日志留存。
-fn bridge_transport_error(err: &ureq::Error, method: &str, path: &str) -> BridgeError {
+pub fn bridge_transport_error(err: &ureq::Error, method: &str, path: &str) -> BridgeError {
     match err {
         ureq::Error::Timeout(_)
         | ureq::Error::HostNotFound
@@ -122,13 +129,13 @@ fn bridge_transport_error(err: &ureq::Error, method: &str, path: &str) -> Bridge
 
 /// 写请求（POST/PUT）：带幂等键（有的话），body 缺省时发空体——
 /// 服务端的 `…/claim` 就不看 body，但 POST 无体才是合法形状（GET 才有 typestate 区分）。
-fn platform_write(
+pub fn platform_write(
     client: &Http,
     method: &str,
     path: &str,
     body: Option<&Value>,
     idem: Option<&str>,
-) -> Result<http::Response<ureq::Body>, ureq::Error> {
+) -> Result<::http::Response<ureq::Body>, ureq::Error> {
     let req = client.req_write(method, path);
     let req = match idem {
         Some(key) => req.header("Idempotency-Key", key),
@@ -143,7 +150,7 @@ fn platform_write(
 /// 响应体 → JSON：空体给 `{}`（2xx 无体的端点），非 JSON 的体包成
 /// `{"error": 原文}`。两者都**不**等于"服务端什么都没说"——字段提取那一步
 /// 照样会因为缺字段而报错，不会静默变成一份空数据。
-fn reply_json(resp: &mut http::Response<ureq::Body>) -> Value {
+pub fn reply_json(resp: &mut ::http::Response<ureq::Body>) -> Value {
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     if text.trim().is_empty() {
         return json!({});
@@ -165,7 +172,7 @@ fn reply_json(resp: &mut http::Response<ureq::Body>) -> Value {
 /// bridge_no_fake_success）。单一源里的 `NOT_FOUND` 码目前只由本地文件句柄层
 /// （`BridgeError::NotFound`，platform.inc）产生；HTTP 层不翻成 `NOT_FOUND`，避免向
 /// 无权访问者泄漏存在性。
-fn status_error(status: http::StatusCode, value: Value, path: &str) -> BridgeError {
+pub fn status_error(status: ::http::StatusCode, value: Value, path: &str) -> BridgeError {
     let reason = value
         .get("error")
         .and_then(Value::as_str)
@@ -175,17 +182,17 @@ fn status_error(status: http::StatusCode, value: Value, path: &str) -> BridgeErr
     match status.as_u16() {
         // 400 客户端请求非法（含分片摘要不符/参数错）、413 超限（分片/对象过大）：
         // 桥没有独立的 PayloadTooLarge 变体，统一归 VALIDATION 这一档 4xx。
-        400 | 413 => BridgeError::Validation(message),
+        400 | HTTP_PAYLOAD_TOO_LARGE => BridgeError::Validation(message),
         401 => BridgeError::Unauth(message),
         403 => BridgeError::Forbidden(message),
         // 404 见函数文档：HTTP 层刻意归 VALIDATION（存在性隐藏），不是 NOT_FOUND。
         404 => BridgeError::Validation(message),
         409 => BridgeError::Conflict(message),
         // 410 Gone：上传会话已取消/过期，再 complete 属于状态冲突（不是服务端故障）。
-        410 => BridgeError::Conflict(message),
+        HTTP_GONE => BridgeError::Conflict(message),
         429 => BridgeError::RateLimited(message),
         // 501 是"服务端明确没实现"，透传 NOT_IMPLEMENTED，不要折成依赖不可用。
-        501 => BridgeError::NotImpl(message),
+        HTTP_NOT_IMPLEMENTED => BridgeError::NotImpl(message),
         // 其余未单列的 4xx（422/423/428…）都是客户端请求问题，归 VALIDATION，
         // 不许落确定性兜底 Other(INTERNAL) 把客户端错误伪装成服务端内部故障。
         _ if status.is_client_error() => BridgeError::Validation(message),

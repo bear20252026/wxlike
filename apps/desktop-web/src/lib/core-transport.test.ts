@@ -1017,18 +1017,40 @@ const PROBE_REL = `${LEGACY_FEATURES_PREFIX}/commerce/_injected_probe.ts`;
 
 /** 读仓库里的源码作为注入底本——检出是 CRLF，先归一成 LF 再改，否则 replace 打不中。 */
 function readSource(rel: string): string {
-  let text = readFileSync(path.join(ROOT, rel), "utf8").replace(/\r\n/g, "\n");
-  // core_bridge 已按域拆分为 core_bridge/*.inc（include! 组装）；注入底本需完整源码。
+  // core_bridge 已目录模块化（B1 起 core_bridge/mod.rs + 递归 .rs/.inc）；
+  // 注入底本需完整源码，虚拟 key 仍为 ui/src-tauri/src/core_bridge.rs。
+  // 检出为 CRLF，先去掉 CR 归一成 LF，否则测试里的 replace 打不中。
+  const CR = String.fromCharCode(13);
+  const LF = String.fromCharCode(10);
+  const normalize = (text: string): string => text.split(CR).join("");
   if (rel === BRIDGE_REL) {
     const dir = path.join(ROOT, "ui/src-tauri/src/core_bridge");
-    if (existsSync(dir)) {
-      for (const f of readdirSync(dir).filter((x) => x.endsWith(".inc")).sort()) {
-        text += readFileSync(path.join(dir, f), "utf8").replace(/\r\n/g, "\n");
-      }
+    const entry = path.join(dir, "mod.rs");
+    let text = "";
+    if (existsSync(entry)) {
+      text = normalize(readFileSync(entry, "utf8"));
+    } else {
+      const legacy = path.join(ROOT, "ui/src-tauri/src/core_bridge.rs");
+      if (existsSync(legacy)) text = normalize(readFileSync(legacy, "utf8"));
     }
+    if (existsSync(dir)) {
+      const files: string[] = [];
+      const walk = (d: string) => {
+        for (const e of readdirSync(d, { withFileTypes: true })) {
+          const fp = path.join(d, e.name);
+          if (e.isDirectory()) walk(fp);
+          else if ((e.name.endsWith(".rs") || e.name.endsWith(".inc")) && fp !== entry) files.push(fp);
+        }
+      };
+      walk(dir);
+      files.sort();
+      for (const f of files) text += LF + normalize(readFileSync(f, "utf8"));
+    }
+    return text;
   }
-  return text;
+  return normalize(readFileSync(path.join(ROOT, rel), "utf8"));
 }
+
 
 function runCheck(args: string[] = [], overrides?: Record<string, string>): { status: number; stdout: string; stderr: string } {
   const env = { ...process.env };

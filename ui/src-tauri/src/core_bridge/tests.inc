@@ -1198,7 +1198,7 @@ mod tests {
             include_str!("platform.inc"),
             include_str!("identity.inc"),
             include_str!("server.inc"),
-            include_str!("support_events.inc"),
+            include_str!("support/events.rs"),
         ];
         for src in files {
             assert!(
