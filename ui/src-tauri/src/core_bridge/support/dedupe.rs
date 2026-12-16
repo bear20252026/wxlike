@@ -94,7 +94,7 @@ impl CoreState {
     /// 只有一个候选；阶段 B 释放锁后做磁盘 claim（OS 锁 + 文件 IO，短事务，绝不跨
     /// 网络发送）。磁盘 claim 结果再回锁落内存：Cached 覆盖占位、InFlight 走等待、
     /// Leader 直接发送。
-    fn send_dedupe_begin(&self, key: &SendDedupeKey) -> SendDedupeBegin {
+    pub(crate) fn send_dedupe_begin(&self, key: &SendDedupeKey) -> SendDedupeBegin {
         let now = wxlike_core::types::now_ms();
         // 阶段 A：内存快路径 + 候选占位（原子）。
         let store = {
@@ -166,7 +166,7 @@ impl CoreState {
     ///
     /// 同进程 leader 完成时 notify Condvar；跨进程 leader 不会 notify 本进程，
     /// 因此挂了持久层时每 ~100ms 额外轮询磁盘 marker/record。
-    fn send_dedupe_wait(&self, key: &SendDedupeKey) -> Option<Value> {
+    pub(crate) fn send_dedupe_wait(&self, key: &SendDedupeKey) -> Option<Value> {
         let deadline = std::time::Instant::now()
             + std::time::Duration::from_millis(SEND_DEDUPE_WAIT_TIMEOUT_MS);
         loop {
@@ -218,7 +218,7 @@ impl CoreState {
     }
 
     /// 发送成功后回填 Done（含容量淘汰），唤醒等待者，并把结果落盘（跨进程/重启可命中）。
-    fn send_dedupe_complete(&self, key: &SendDedupeKey, value: Value) {
+    pub(crate) fn send_dedupe_complete(&self, key: &SendDedupeKey, value: Value) {
         let now = wxlike_core::types::now_ms();
         let store = {
             let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
@@ -260,7 +260,7 @@ impl CoreState {
     }
 
     /// 发送失败/未知结果时移除自己的 InFlight 占位并唤醒等待者（错误不缓存、不落盘）。
-    fn send_dedupe_abort(&self, key: &SendDedupeKey) {
+    pub(crate) fn send_dedupe_abort(&self, key: &SendDedupeKey) {
         let store = {
             let mut cache = self.send_dedupe.lock().unwrap_or_else(PoisonError::into_inner);
             let was_inflight = matches!(

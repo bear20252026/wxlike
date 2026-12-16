@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 impl BridgeError {
-    fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &'static str {
         // @@gen:bridge-error-code BEGIN
         match self {
             BridgeError::Unauth(_) => "UNAUTHENTICATED",
@@ -29,7 +29,7 @@ impl BridgeError {
         }
 // @@gen:bridge-error-code END
     }
-    fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             BridgeError::Unauth(m)
             | BridgeError::Forbidden(m)
@@ -49,7 +49,7 @@ impl BridgeError {
             | BridgeError::Domain { message: m, .. } => m,
         }
     }
-    fn retryable(&self) -> bool {
+    pub(crate) fn retryable(&self) -> bool {
         match self {
             BridgeError::Offline(_) | BridgeError::RateLimited(_) => true,
             // 域错误的可重试性由适配层按内核错误分类显式给出。
@@ -201,7 +201,7 @@ impl CoreReply {
         })
     }
 
-    fn from_result(result: Result<Value, BridgeError>, request_id: &str) -> Self {
+    pub(crate) fn from_result(result: Result<Value, BridgeError>, request_id: &str) -> Self {
         match result {
             Ok(data) => CoreReply::ok(data),
             Err(err) => CoreReply::Err {
@@ -300,7 +300,7 @@ pub struct UploadDigestState {
 }
 
 impl UploadDigestState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             hasher: Sha256::new(),
             next_offset: 0,
@@ -433,7 +433,7 @@ impl CoreState {
         self.event_seq.fetch_max(min + 1, Ordering::Relaxed);
     }
 
-    fn account(&self) -> Option<Value> {
+    pub(crate) fn account(&self) -> Option<Value> {
         self.account
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -475,21 +475,21 @@ impl CoreState {
         lock.passcode_sha = None;
     }
 
-    fn lock_state(&self) -> MutexGuard<'_, LockState> {
+    pub(crate) fn lock_state(&self) -> MutexGuard<'_, LockState> {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn journal(&self) -> MutexGuard<'_, EventJournal> {
+    pub(crate) fn journal(&self) -> MutexGuard<'_, EventJournal> {
         self.events.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 已发事件的最高序号（= 下一次补发的右边界）。
-    fn head(&self) -> u64 {
+    pub(crate) fn head(&self) -> u64 {
         self.event_seq.load(Ordering::Relaxed).saturating_sub(1)
     }
 
     /// 记一条已发信封（超容量挤掉最旧的，并记下被挤掉的序号以便如实报 gap）。
-    fn record(&self, seq: u64, envelope: Value) {
+    pub(crate) fn record(&self, seq: u64, envelope: Value) {
         let mut journal = self.journal();
         journal.entries.push_back((seq, envelope));
         while journal.entries.len() > JOURNAL_CAP {
@@ -500,7 +500,7 @@ impl CoreState {
     }
 
     /// 游标字符串（契约里的 `EventCursor.cursor` 形状：`"<epoch>:<seq>"`）。
-    fn cursor_at(&self, seq: u64) -> String {
+    pub(crate) fn cursor_at(&self, seq: u64) -> String {
         format!("{}:{seq}", self.epoch)
     }
 }

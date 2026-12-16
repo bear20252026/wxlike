@@ -159,7 +159,7 @@ pub struct Replay {
 
 impl Replay {
     /// 什么都不补发（冷订阅，或认不出/用不了的游标）。
-    fn nothing(head: u64) -> Self {
+    pub(crate) fn nothing(head: u64) -> Self {
         Self {
             gap: None,
             count: 0,
@@ -171,7 +171,7 @@ impl Replay {
     }
 
     /// 承认有洞：一条也补不出，但要告诉调用方从哪里重拉。
-    fn missing(head: u64, reason: &'static str) -> Self {
+    pub(crate) fn missing(head: u64, reason: &'static str) -> Self {
         Self {
             gap: Some(reason),
             ..Self::nothing(head)

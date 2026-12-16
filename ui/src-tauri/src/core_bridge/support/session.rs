@@ -231,7 +231,7 @@ pub fn revoke_session_on_server(state: &AppState, token: &str) -> Result<(), Bri
     let value = reply_json(&mut resp);
     // 401 = 服务端早就不认这张票了，等同已撤销（否则人会被锁在退不出的会话里）；
     // 其余非 2xx 按状态码显式分流（403/404/5xx 等），不再一律折成 INTERNAL。
-    if status != http::StatusCode::UNAUTHORIZED && !status.is_success() {
+    if status != ::http::StatusCode::UNAUTHORIZED && !status.is_success() {
         return Err(status_error(status, value, "/api/logout"));
     }
     drop(guard);

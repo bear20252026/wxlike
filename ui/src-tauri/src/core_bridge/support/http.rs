@@ -92,7 +92,7 @@ pub fn call_platform(
     path: &str,
     body: Option<&Value>,
     idem: Option<&str>,
-) -> Result<(http::StatusCode, Value), BridgeError> {
+) -> Result<(::http::StatusCode, Value), BridgeError> {
     let guard = state.http();
     let got = if matches!(method, "GET" | "DELETE") {
         guard.req(method, path).call()
@@ -135,7 +135,7 @@ pub fn platform_write(
     path: &str,
     body: Option<&Value>,
     idem: Option<&str>,
-) -> Result<http::Response<ureq::Body>, ureq::Error> {
+) -> Result<::http::Response<ureq::Body>, ureq::Error> {
     let req = client.req_write(method, path);
     let req = match idem {
         Some(key) => req.header("Idempotency-Key", key),
@@ -150,7 +150,7 @@ pub fn platform_write(
 /// 响应体 → JSON：空体给 `{}`（2xx 无体的端点），非 JSON 的体包成
 /// `{"error": 原文}`。两者都**不**等于"服务端什么都没说"——字段提取那一步
 /// 照样会因为缺字段而报错，不会静默变成一份空数据。
-pub fn reply_json(resp: &mut http::Response<ureq::Body>) -> Value {
+pub fn reply_json(resp: &mut ::http::Response<ureq::Body>) -> Value {
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     if text.trim().is_empty() {
         return json!({});
@@ -172,7 +172,7 @@ pub fn reply_json(resp: &mut http::Response<ureq::Body>) -> Value {
 /// bridge_no_fake_success）。单一源里的 `NOT_FOUND` 码目前只由本地文件句柄层
 /// （`BridgeError::NotFound`，platform.inc）产生；HTTP 层不翻成 `NOT_FOUND`，避免向
 /// 无权访问者泄漏存在性。
-pub fn status_error(status: http::StatusCode, value: Value, path: &str) -> BridgeError {
+pub fn status_error(status: ::http::StatusCode, value: Value, path: &str) -> BridgeError {
     let reason = value
         .get("error")
         .and_then(Value::as_str)

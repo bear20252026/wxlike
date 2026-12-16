@@ -112,7 +112,7 @@ impl SendDedupeStore {
     }
 
     /// 阻塞式获取跨进程排他锁。临界区内只做文件读写；持有者崩溃时 OS 自动释放。
-    fn lock(&self) -> std::io::Result<SendDedupeFileLock> {
+    pub(crate) fn lock(&self) -> std::io::Result<SendDedupeFileLock> {
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -136,7 +136,7 @@ impl SendDedupeStore {
 
     /// 读数据文件；缺失/空文件按空表处理；JSON 损坏时备份旧文件并按空表启动
     /// （去重缓存丢失最坏后果是可能重发，绝不阻断发送；损坏文件保留供排查）。
-    fn read_locked(&self) -> SendDedupeFile {
+    pub(crate) fn read_locked(&self) -> SendDedupeFile {
         let Ok(bytes) = std::fs::read(&self.data_path) else {
             return SendDedupeFile::default();
         };
@@ -160,7 +160,7 @@ impl SendDedupeStore {
     }
 
     /// 原子写：同目录临时文件 → fsync → rename；rename 后 best-effort fsync 目录。
-    fn write_locked(&self, file: &SendDedupeFile) -> std::io::Result<()> {
+    pub(crate) fn write_locked(&self, file: &SendDedupeFile) -> std::io::Result<()> {
         let tmp = self.data_path.with_file_name(format!(
             ".{SEND_DEDUPE_FILE_NAME}.tmp-{}",
             std::process::id()
@@ -187,7 +187,7 @@ impl SendDedupeStore {
 
     /// 清除过期 records（TTL 10min）；返回是否有删除。marker 不按 TTL 清，
     /// 其租约在 [`Self::claim`] 里按 started_at 判定。
-    fn purge_expired(file: &mut SendDedupeFile, now_ms: u64) -> bool {
+    pub(crate) fn purge_expired(file: &mut SendDedupeFile, now_ms: u64) -> bool {
         let before = file.records.len();
         file.records
             .retain(|r| now_ms.saturating_sub(r.at_ms) <= SEND_DEDUPE_TTL_MS);
