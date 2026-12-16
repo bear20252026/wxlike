@@ -279,7 +279,10 @@ fn client(url: &str, db: &Path) -> Arc<WxlikeClient> {
 // ---------------------------------------------------------------------- 测试
 
 #[test]
-fn login_persists_so_a_restart_does_not_need_the_password_again() {
+fn credentials_are_memory_only_and_restart_starts_signed_out_then_inject_restores() {
+    // issue #514 P0-2：token/refresh_token/expires_at 不再写未加密 SQLite，进程重启后
+    // WxlikeClient 初始未登录；由壳侧从 AndroidKeyStore 解密后经 set_token 注入
+    // （P0-1 双通道里的 WxlikeCore 一路），注入后真实请求才带 Authorization。
     let server = FakeServer::start(Rules::default());
     let db = db_path("login");
     {
@@ -288,9 +291,13 @@ fn login_persists_so_a_restart_does_not_need_the_password_again() {
         assert_eq!(session.user_id, "alice");
         assert!(session.signed_in);
     }
-    // 重开一个客户端：token 从本地库回来，不需要再输一次密码
+    // 重开客户端：明文凭证不在磁盘，初始未登录（不再"免密恢复"）。
     let again = client(&server.url(), &db);
-    assert!(again.session().signed_in, "token 没落盘");
+    assert!(!again.session().signed_in, "凭证不得落盘，重启后应未登录");
+    assert_eq!(again.session_token(), None);
+    // 壳侧注入 token 后会话恢复，connect 走真实 /api/me。
+    again.set_token("tok-1".to_string()).expect("inject token");
+    assert!(again.session().signed_in);
     let info = again.connect().expect("connect");
     assert_eq!(info.state, LiveState::Online);
     assert_eq!(info.user_id, "alice");
@@ -326,7 +333,7 @@ fn a_token_with_a_newline_is_never_stored_or_sent() {
     let err = c.login("alice".into(), "pw".into()).unwrap_err();
     assert!(matches!(err, WxlikeError::Unexpected { .. }), "{err}");
     assert!(!c.session().signed_in, "坏 token 不该被当成登录成功");
-    // 重启一次：本地库里存的也必须是不可用的空值，而不是那条注入串
+    // 重启一次：凭证不落盘，新客户端仍是未登录（而不是把注入串存进库）。
     let again = client(&server.url(), &db);
     assert!(!again.session().signed_in);
 }
@@ -402,8 +409,14 @@ fn history_falls_back_to_the_local_copy_when_offline() {
     assert!(!live.from_cache);
     assert_eq!(live.messages.len(), 3);
 
-    // 同一个库、连不上的地址 = 应用重启后进飞行模式
+    // 同一个库、连不上的地址 = 应用重启后进飞行模式。
+    // issue #514 P0-2 后凭证只留进程内存、不再写 SQLite：重启后的新 client 必须由壳侧从
+    // AndroidKeyStore 解密后经 set_token 注入（P0-1 双通道的 WxlikeCore 主通道）；这里显式
+    // 模拟该恢复动作，否则无 token 时 live_info 会是 SignedOut，而不是离线兜底后的 Offline。
     let offline = client(&dead_url(), &db);
+    offline
+        .set_token("restored-from-keystore".to_string())
+        .expect("inject restored token");
     let cached = offline
         .history("d-alice~bob".into(), 0, 50)
         .expect("cached");

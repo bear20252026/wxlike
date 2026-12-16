@@ -7,9 +7,9 @@ package com.wxlike.mobile.core.session
  *  - 冷启动 [restore]：[SessionStore.load] 解密 → 成功则写 [SessionTokenHolder] 并经
  *    [SessionTokenInjector] 调 CoreHandle.setToken 注入核心；无凭证 → 未登录；
  *    篡改/密钥失效/Keystore 不可用 → 拒绝恢复、清内存与核心 token、显式降级未登录并带原因；
- *    **注入通道未就绪（gateway 为 null，[SessionTokenInjector.isReady]=false）时绝不报
- *    Restored**：此时 inject 是空操作，报 Restored 会让 UI 进会话列表后全部 401，
- *    必须落到 [SessionRestoreOutcome.Rejected]("gateway 未就绪") 并如实展示。
+ *    **注入通道未就绪（生产实现以 WxlikeCore 就绪为准，[SessionTokenInjector.isReady]=false）
+ *    时绝不报 Restored**：此时 inject 是空操作，报 Restored 会让 UI 进会话列表后业务请求全部
+ *    401，必须落到 [SessionRestoreOutcome.Rejected]("WxlikeCore 未就绪") 并如实展示。
  *  - 冷启动 access 已过期（[SessionCredential.isExpired]）且持有 refresh：**先做一次单飞刷新**，
  *    拿到新 access 后才注入并进会话列表（旧 access 绝不注入），轮换后的 refresh 由
  *    [SessionRefreshCoordinator] 覆盖落盘；
@@ -39,13 +39,14 @@ class SessionRestoreCoordinator(
         return when (val result = store.load()) {
             is SessionRestoreResult.Restored -> {
                 if (!injector.isReady()) {
-                    // 缺口 B 防线：gateway 未就绪时注入是空操作，绝不能对外表现为已登录。
-                    // 只清内存副本与核心 token（密文保留，待 gateway 重试成功后可再次恢复），
+                    // 假恢复防线（issue #514 P0-1）：生产注入器以 WxlikeCore（业务请求真实通道）
+                    // 就绪为准；未就绪时注入是空操作，绝不能对外表现为已登录。
+                    // 只清内存副本与核心 token（密文保留，待核心重试成功后可再次恢复），
                     // 落到 Rejected 让 UI 停在登录页并展示真实原因。
                     holder.clear()
                     runCatching { injector.clearToken() }
                     SessionRestoreOutcome.Rejected(
-                        "核心网关（gateway）未就绪，登录态暂无法注入，请重试或重新登录",
+                        "业务核心（WxlikeCore）未就绪，登录态暂无法注入，请重试或重新登录",
                     )
                 } else {
                     restoreRestored(result.credential)

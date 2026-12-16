@@ -91,6 +91,30 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
      */
     suspend fun sessionExpiresAt(): Long? = run { client.sessionExpiresAt() }
 
+    /**
+     * 同步注入内存 access token（供 [com.wxlike.mobile.core.session.SessionTokenInjector]
+     * 适配器在协程内调用）。FFI `set_token` 仅写进程内内存槽、无网络/磁盘 IO，
+     * 可在调用线程直接执行；失败抛 [CoreFailure]。issue #514 P0-1：这是 CoreRepository
+     * 全部业务请求实际携带 `Authorization: Bearer` 的主通道（旧实现只注入 Kotlin gateway，
+     * 业务请求走 WxlikeClient，导致 token 断链）。
+     */
+    fun setTokenSync(token: String) {
+        try {
+            client.setToken(token)
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
+    /** 同步清除内存 access token（退出登录 / 续期被拒降级）；FFI 侧不落盘。 */
+    fun clearTokenSync() {
+        try {
+            client.clearToken()
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
     suspend fun login(name: String, password: String): SessionInfo =
         run { client.login(name, password) }
 

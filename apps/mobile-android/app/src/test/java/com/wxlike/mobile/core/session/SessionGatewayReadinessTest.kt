@@ -7,11 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 缺口 B 回归：CoreGateway.open 失败被吞成 null 时，GatewayTokenInjector 是空操作，
- * 恢复编排**绝不能**对外报 Restored（否则 UI 进会话列表后所有请求 401）。
+ * 假恢复防线回归（issue #514 P0-1）：生产双通道注入器以 WxlikeCore（CoreRepository 业务请求
+ * 的真实通道）就绪为准；注入器未就绪时恢复编排**绝不能**对外报 Restored
+ * （否则 UI 进会话列表后所有业务请求 401）。
  *
- * 断言状态机：gw 未就绪 → [SessionRestoreOutcome.Rejected]（带 gateway 未就绪原因），
- * 不注入 token、不写 Restored；gw 就绪时正常 Restored 并注入。
+ * 断言状态机：注入通道未就绪 → [SessionRestoreOutcome.Rejected]（带 WxlikeCore 未就绪原因），
+ * 不注入 token、不写 Restored；通道就绪时正常 Restored 并注入。
  */
 class SessionGatewayReadinessTest {
 
@@ -36,15 +37,15 @@ class SessionGatewayReadinessTest {
         assertTrue("gw=null 时不得报 Restored", outcome !is SessionRestoreOutcome.Restored)
         assertTrue("必须落到 Rejected 并如实展示原因", outcome is SessionRestoreOutcome.Rejected)
         val reason = (outcome as SessionRestoreOutcome.Rejected).reason
-        assertTrue("原因必须点明 gateway 未就绪", reason.contains("gateway", ignoreCase = true))
+        assertTrue("原因必须点明业务核心 WxlikeCore 未就绪", reason.contains("WxlikeCore", ignoreCase = true))
 
         // 注入是空操作：不得把 token 注入核心。
-        assertTrue("gateway 未就绪时不得执行注入", injector.injectedTokens.isEmpty())
+        assertTrue("注入通道未就绪时不得执行注入", injector.injectedTokens.isEmpty())
         // 内存副本被清，避免残留一个未注入的 token。
         assertNull("未注入成功时内存副本必须清空", holder.get())
         assertEquals("必须清掉核心残留 token", 1, injector.clearCalls)
-        // 密文保留：gateway 瞬时未就绪时，重试打开成功后仍可再次恢复，不应直接删密文。
-        assertEquals("gateway 未就绪不是登出，不得清加密密文", 0, store.clearCalls)
+        // 密文保留：核心瞬时未就绪时，重试打开成功后仍可再次恢复，不应直接删密文。
+        assertEquals("通道未就绪不是登出，不得清加密密文", 0, store.clearCalls)
     }
 
     @Test
