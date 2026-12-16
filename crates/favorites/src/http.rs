@@ -57,7 +57,7 @@ pub fn dispatch(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> 
 
 /// 收藏域动作（`favorite.*`）。
 fn dispatch_favorite(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> Result<Value> {
-    match action {
+    let out = match action {
         "favorite.message.add" => {
             let input: MessageFavoriteInput = serde_json::from_value(params.clone())
                 .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
@@ -96,15 +96,18 @@ fn dispatch_favorite(svc: &Favorites, action: &str, params: &Value, viewer: &str
             svc.reorder(viewer, &ids)?;
             json!({ "reordered": ids.len() })
         }
-        other => Err(FavError::NotImplemented(format!(
-            "未注册的收藏域动作: {other}"
-        ))),
-    }
+        other => {
+            return Err(FavError::NotImplemented(format!(
+                "未注册的收藏域动作: {other}"
+            )));
+        }
+    };
+    Ok(out)
 }
 
 /// 笔记域动作（`note.*`）。
 fn dispatch_note(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> Result<Value> {
-    match action {
+    let out = match action {
         "note.create" => {
             let note = svc.note_create(
                 viewer,
@@ -143,15 +146,18 @@ fn dispatch_note(svc: &Favorites, action: &str, params: &Value, viewer: &str) ->
             svc.note_delete(viewer, s(params, "id")?)?;
             json!({ "deleted": true })
         }
-        other => Err(FavError::NotImplemented(format!(
-            "未注册的收藏域动作: {other}"
-        ))),
-    }
+        other => {
+            return Err(FavError::NotImplemented(format!(
+                "未注册的收藏域动作: {other}"
+            )));
+        }
+    };
+    Ok(out)
 }
 
 /// 表情包域动作（`sticker.*`）。
 fn dispatch_sticker(svc: &Favorites, action: &str, params: &Value, viewer: &str) -> Result<Value> {
-    match action {
+    let out = match action {
         "sticker.pack.create" => {
             let input: StickerPackInput = serde_json::from_value(params.clone())
                 .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
@@ -186,10 +192,13 @@ fn dispatch_sticker(svc: &Favorites, action: &str, params: &Value, viewer: &str)
             // 真实消息投递走 G03 messaging.send（kind=sticker）；这里只做安装校验。
             json!({ "sent": true, "sticker_id": sticker_id, "delivery": "via_messaging_send" })
         }
-        other => Err(FavError::NotImplemented(format!(
-            "未注册的收藏域动作: {other}"
-        ))),
-    }
+        other => {
+            return Err(FavError::NotImplemented(format!(
+                "未注册的收藏域动作: {other}"
+            )));
+        }
+    };
+    Ok(out)
 }
 
 /// 本 crate 对外登记的全部 action_id（供服务端挂载层/桥碎片/能力目录核对）。
