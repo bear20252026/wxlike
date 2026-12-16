@@ -1,6 +1,7 @@
 package com.wxlike.mobile.core
 
 import uniffi.wxlike_ffi.ChatMessage
+import uniffi.wxlike_ffi.FavoriteMessageArgs
 import uniffi.wxlike_ffi.FfiFavoriteResult
 import uniffi.wxlike_ffi.FfiForwardResult
 import uniffi.wxlike_ffi.FfiFriend
@@ -246,8 +247,19 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
         sentAtMs: Long,
         snapshotLabel: String,
     ): FfiFavoriteResult = run {
+        // FFI 导出面已收敛为 FavoriteMessageArgs Record（clippy 参数上限）；
+        // 本层对外仍保持 8 标量签名，CoreRepository 等上层无需改动。
         client.favoriteMessage(
-            sourceConv, sourceMsgId, kind, text, mediaId, sender, sentAtMs, snapshotLabel,
+            FavoriteMessageArgs(
+                sourceConv = sourceConv,
+                sourceMsgId = sourceMsgId,
+                kind = kind,
+                text = text,
+                mediaId = mediaId,
+                sender = sender,
+                sentAtMs = sentAtMs,
+                snapshotLabel = snapshotLabel,
+            ),
         )
     }
 

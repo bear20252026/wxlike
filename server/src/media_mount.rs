@@ -251,17 +251,17 @@ async fn upload_part(
     let parts_map = state.parts.clone();
     let id = upload_id.clone();
     let ran = tokio::task::spawn_blocking(move || {
-        upload_part_blocking(
-            &platform,
-            &media,
-            &parts_map,
-            &id,
-            &actor,
+        upload_part_blocking(UploadPartInput {
+            platform: &platform,
+            media: &media,
+            parts: &parts_map,
+            upload_id: &id,
+            actor: &actor,
             part_no,
             total,
-            &bytes,
-            sha256.as_deref(),
-        )
+            bytes: &bytes,
+            sha256: sha256.as_deref(),
+        })
     })
     .await;
     match ran {
@@ -271,18 +271,32 @@ async fn upload_part(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn upload_part_blocking(
-    platform: &PlatformState,
-    media: &Arc<MediaService>,
-    parts: &Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
-    upload_id: &str,
-    actor: &str,
+/// [`upload_part_blocking`] 的入参袋：把分片上传阻塞辅助函数的 9 个参数收敛为一个
+/// 结构体（clippy `too_many_arguments` 阈值为 8），字段类型与原签名一一对应。
+struct UploadPartInput<'a> {
+    platform: &'a PlatformState,
+    media: &'a Arc<MediaService>,
+    parts: &'a Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
+    upload_id: &'a str,
+    actor: &'a str,
     part_no: u64,
     total: u64,
-    bytes: &[u8],
-    sha256: Option<&str>,
-) -> Result<Value, Response> {
+    bytes: &'a [u8],
+    sha256: Option<&'a str>,
+}
+
+fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
+    let UploadPartInput {
+        platform,
+        media,
+        parts,
+        upload_id,
+        actor,
+        part_no,
+        total,
+        bytes,
+        sha256,
+    } = input;
     // 权威归属校验：media 服务按 owner 过滤；foreign/missing 均报 NotFound。
     let status = match media.upload_status(actor, upload_id) {
         Ok(s) => s,

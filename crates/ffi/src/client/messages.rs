@@ -1,21 +1,9 @@
 //! 消息域：发送文本/回复、转发、撤回、收藏与搜索。
 //!
-//! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
+//! 由 `client/mod.rs` 按职责机械拆出；`#[uniffi::export]` 导出方法按域组织，
+//! 入参形状随 clippy 参数上限收敛为 Record（见 [`WxlikeClient::favorite_message`]）。
 
 use super::*;
-
-/// [`WxlikeClient::favorite_message`] 的内部参数袋；仅用于私有实现，
-/// 不进入 UniFFI 导出面（对外签名保持标量参数不变）。
-struct FavoriteMessageInput {
-    source_conv: String,
-    source_msg_id: String,
-    kind: String,
-    text: String,
-    media_id: String,
-    sender: String,
-    sent_at_ms: i64,
-    snapshot_label: String,
-}
 
 #[uniffi::export]
 impl WxlikeClient {
@@ -189,44 +177,28 @@ impl WxlikeClient {
     /// 收藏域是独立挂载的 `/api/v1/favorites`（与 history 不同路由），入参为消息快照
     /// （服务端不回查源消息）。`sent_at_ms` 传消息时间戳（毫秒），没有则传 0。
     /// 重复收藏同一 `(source_conv,source_msg_id)` 服务端幂等返回同一行。
-    // UniFFI 导出面冻结：对外签名保持 8 个标量参数（对应 HTTP 请求字段），
-    // 不能合并为结构体（否则改变 Kotlin/Swift 绑定）；参数袋落在内部私有
-    // `favorite_message_inner`。导出层含 `&self` 共 9 参、clippy 阈值为 8，
-    // 故这一处 `#[allow]` 作为 FFI 边界例外保留（见 PR 说明）。
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// 导出面以 `FavoriteMessageArgs` Record 作为单一入参：原先 `&self` 加 8 个
+    /// 标量共 9 参，超过 clippy `too_many_arguments` 阈值 8；移动端在 Kotlin 层组装
+    /// 该 Record（`WxlikeCore.favoriteMessage` 对外仍保持 8 标量签名，上层未动）。
     pub fn favorite_message(
         &self,
-        source_conv: String,
-        source_msg_id: String,
-        kind: String,
-        text: String,
-        media_id: String,
-        sender: String,
-        sent_at_ms: i64,
-        snapshot_label: String,
+        args: FavoriteMessageArgs,
     ) -> Result<FfiFavoriteResult, WxlikeError> {
-        self.favorite_message_inner(FavoriteMessageInput {
-            source_conv,
-            source_msg_id,
-            kind,
-            text,
-            media_id,
-            sender,
-            sent_at_ms,
-            snapshot_label,
-        })
+        self.favorite_message_inner(args)
     }
 }
 
-/// 私有实现块：参数袋仅用于导出层到内部实现的转封装，不进入 UniFFI 导出面
-/// （`#[uniffi::export]` 会处理同一 impl 块内的全部方法，故 inner 必须放在
-/// 不带导出宏的独立 impl 块中，避免私有袋类型被要求实现 `Lift`）。
+/// 私有实现块：`favorite_message_inner` 放在不带 `#[uniffi::export]` 的独立 impl 块中
+/// （`#[uniffi::export]` 会处理同一 impl 块内的全部方法，故 inner 不能放进导出块，
+/// 否则会被 UniFFI 当作导出方法）。它直接消费导出 Record `FavoriteMessageArgs`，
+/// 做 trim/校验并直发 HTTP。
 impl WxlikeClient {
     fn favorite_message_inner(
         &self,
-        input: FavoriteMessageInput,
+        args: FavoriteMessageArgs,
     ) -> Result<FfiFavoriteResult, WxlikeError> {
-        let FavoriteMessageInput {
+        let FavoriteMessageArgs {
             source_conv,
             source_msg_id,
             kind,
@@ -235,7 +207,7 @@ impl WxlikeClient {
             sender,
             sent_at_ms,
             snapshot_label,
-        } = input;
+        } = args;
         let source_conv = source_conv.trim().to_string();
         let source_msg_id = source_msg_id.trim().to_string();
         if source_conv.is_empty() || source_msg_id.is_empty() {
