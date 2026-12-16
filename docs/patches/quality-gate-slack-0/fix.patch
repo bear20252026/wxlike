@@ -1,0 +1,11 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -438,7 +438,7 @@
+       with:
+         tool: typos-cli,cargo-deny,cargo-audit
+     - name: C10 quality metrics (incremental, base+5 tolerance)
+-      run: python scripts/quality-gate.py --diff --slack 5
++      run: python scripts/quality-gate.py --diff --slack 0
+     - name: C10 domain layer SQL ratchet
+       run: python ci/jobs/build/check_domain_sql.py
+     - name: C10 typos
