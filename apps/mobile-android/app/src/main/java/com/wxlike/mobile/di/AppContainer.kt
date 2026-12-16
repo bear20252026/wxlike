@@ -20,6 +20,7 @@ import com.wxlike.mobile.core.session.SharedPreferencesSessionBlobStore
 import com.wxlike.mobile.core.session.UnavailableSessionStore
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.data.ServerConfig
+import com.wxlike.mobile.data.session.SessionExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -123,10 +124,14 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
 
                 // 假恢复防线（issue #514 P0-1）：WxlikeCore 为 null 时 restoreSession 经注入器
                 // isReady=false 落到 Rejected("WxlikeCore 未就绪")，绝不假报 Restored。
-                repository = CoreRepository(client, config, appContext)
-                // 数据层运行期 401 经此触发器回调到本容器的单飞续期（修复 refreshSessionAfterUnauthorized 零调用方）。
-                // 注意：launch 接收者是 CoroutineScope，必须用 this@AppContainer 指向容器本身。
-                repository?.sessionRefreshTrigger = this@AppContainer
+                // SessionExecutor 构造时直接注入本容器（SessionRefreshTrigger 端口），
+                // 数据层不再持有构造后回填的 @Volatile var，消除仓库↔容器回填环（issue #528 C2）。
+                repository = CoreRepository(
+                    client,
+                    config,
+                    appContext,
+                    SessionExecutor(this@AppContainer),
+                )
                 restoreSession()
                 _coreState.value = CoreState.Ready
             } catch (t: Throwable) {
@@ -193,7 +198,7 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
         val coordinator = sessionRefreshCoordinator
             ?: return SessionRefreshOutcome.Failed("会话恢复器未就绪，无法静默续期")
         // issue #514 P1-1（核对结论：原实现未挂容器级 scope）：401 重试由
-        // CoreRepository.withSessionRetry 在调用方协程（页面 LaunchedEffect / rememberCoroutineScope）
+        // SessionExecutor.withSessionRetry 在调用方协程（页面 LaunchedEffect / rememberCoroutineScope）
         // 里触发，coordinator 本身不启动独立 scope。页面退出会取消该作用域，若 /api/auth/refresh
         // 已在服务端消费一次性 refresh_token 却被中断，轮换出的新票丢失、整条刷新链断掉。
         // 这里把单次刷新放进容器级 appScope（SupervisorJob + IO，随进程存活）：调用方取消只中断

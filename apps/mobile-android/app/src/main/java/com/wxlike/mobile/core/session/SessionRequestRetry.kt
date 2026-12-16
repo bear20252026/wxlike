@@ -55,7 +55,9 @@ class SessionRefreshUnavailableException(
 
 /**
  * 数据层 → 容器的续期触发端口（依赖倒置，避免 data 层直接 import di.AppContainer）。
- * 生产由 [com.wxlike.mobile.di.AppContainer] 实现并在构造 [CoreRepository] 后注入。
+ * 生产由 [com.wxlike.mobile.di.AppContainer] 实现，经
+ * [com.wxlike.mobile.data.session.SessionExecutor] 在 [CoreRepository] 构造时直接注入
+ * （issue #528 C2：删除构造后回填的 `@Volatile var sessionRefreshTrigger`）。
  */
 interface SessionRefreshTrigger {
     /** 运行期 401 后调用；实现内部必须复用 [SessionRefreshCoordinator] 单飞。 */
