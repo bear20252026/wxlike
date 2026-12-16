@@ -178,7 +178,7 @@ impl WxlikeClient {
     /// （服务端不回查源消息）。`sent_at_ms` 传消息时间戳（毫秒），没有则传 0。
     /// 重复收藏同一 `(source_conv,source_msg_id)` 服务端幂等返回同一行。
     ///
-    /// 导出面以 [`FavoriteMessageArgs`] Record 作为单一入参：原先 `&self` 加 8 个
+    /// 导出面以 `FavoriteMessageArgs` Record 作为单一入参：原先 `&self` 加 8 个
     /// 标量共 9 参，超过 clippy `too_many_arguments` 阈值 8；移动端在 Kotlin 层组装
     /// 该 Record（`WxlikeCore.favoriteMessage` 对外仍保持 8 标量签名，上层未动）。
     pub fn favorite_message(
@@ -191,7 +191,7 @@ impl WxlikeClient {
 
 /// 私有实现块：`favorite_message_inner` 放在不带 `#[uniffi::export]` 的独立 impl 块中
 /// （`#[uniffi::export]` 会处理同一 impl 块内的全部方法，故 inner 不能放进导出块，
-/// 否则会被 UniFFI 当作导出方法）。它直接消费导出 Record [`FavoriteMessageArgs`]，
+/// 否则会被 UniFFI 当作导出方法）。它直接消费导出 Record `FavoriteMessageArgs`，
 /// 做 trim/校验并直发 HTTP。
 impl WxlikeClient {
     fn favorite_message_inner(
