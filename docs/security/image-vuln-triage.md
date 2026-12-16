@@ -487,3 +487,23 @@ ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账
 - `impact`：dpkg 解包 3.0 (quilt) 源码包目录穿越（CWE-22），可修改/删除符号链接指向的任意文件；运行期不执行 apt/dpkg 安装、非 root 10001:10001、根文件系统只读（`verify-image.sh`/`smoke.sh` 以 `--read-only` 验证），利用面仅限镜像构建阶段与已能执行命令后的本地提权。
 - `why_unfixable`：Debian trixie 13.8 稳定源扫描时点无 FixedVersion（Status=affected）；Dockerfile 已对可升级包做 `--only-upgrade`，`dpkg 1.22.22` 无可用升级版本。
 - 到期复核：2027-01-07（到期前 7 天）由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升基础镜像并删除该条目，否则按 `review_policy` 续期并在此追加记录。到期未续：生成器退出 1 + Trivy 不再豁免，双重失败关闭。
+
+## 15. 2026-12-16 Trivy DB 再刷新后新增 HIGH 登记：CVE-2026-119586（sqlite3 / libsqlite3-0 3.46.1-7+deb13u2，无修复）
+
+### 15.1 发现与定性
+- 2026-12-16 早，PR #522（rebase 到含 #523/#520/#521 的 main `e3cef517`，head `3acf67dd`）的 `image` 作业再次失败：`HIGH findings present (2) and --fail-on includes HIGH`，`image scan: CRITICAL=0 (unfixed 0) HIGH=2 (unfixed 2)`（run 49705028295 / job 153111491376）。
+- 该次扫描在 2026-12-16T03:05:48Z 再次 `Need to update DB` 全量下载 Trivy DB；此前同一天 #523/#520/#521 的 `image` 均 SUCCESS（当时 DB 尚无此条）。
+- 上一轮登记的 `CVE-2026-91094`（dpkg）已被台账生成的 `.trivyignore.yaml` 豁免（本次扫描 JSON 中不存在）。#522 未改 Dockerfile/依赖清单。定性为 **Trivy DB 再次更新后的基线漂移**，非 #522 代码引入。
+
+### 15.2 原始字段（取自 artifact `server-image-evidence`，非转述）
+- 来源：CI run `49705028295` / job `153111491376`，扫描时刻 `2026-12-16T03:05:57Z`，`aquasec/trivy 0.70.0`，报告 `trivy-server-image.json` sha256 `0d0d563a0de340980c417a4a901b19c0d04ed99c0fb6f5b2bf0aacc01c3d677d`。
+- 镜像 `wxlike-server:ci`（debian 13.8，ImageID `sha256:4ba6e33c…75f4`，基础镜像 `debian:trixie-slim@sha256:8aa5a7bf…44a0`）。
+- 2 条 HIGH 同属 `CVE-2026-119586`：`libsqlite3-0` `3.46.1-7+deb13u2` 与 `sqlite3` `3.46.1-7+deb13u2`；`Status: affected`，**`FixedVersion` 为 null**；Title `sqlite: Arbitrary command execution via .recover command`；CWE-77；CVSS 3.1 7.8（AV:L/PR:N/UI:R）、CVSS 4.0 8.5。
+- 该次报告共 2 条漏洞（即上述两条）；OS 包 107 个，语言依赖文件 0 个。
+
+### 15.3 登记（与 §14 同一授权口径、同一有界例外机制）
+- 条目追加在 `docs/security/image-vuln-exceptions.json` 末尾：`cve=CVE-2026-119586`、`severity=HIGH`、`packages=[libsqlite3-0 3.46.1-7+deb13u2, sqlite3 3.46.1-7+deb13u2]`、`trivy_status=affected`、`fixed_version=null`、`registered_at=2026-12-16`、`expires_at=2027-01-14`、`owner=G16（OPS-IMAGE-SCAN-GATE）`。
+- `counts` 同步：`exception_cves 14→15`、`exception_package_rows 54→56`、`high_unfixed 54→56`、`high_total 54→56`。
+- `impact`：sqlite3 CLI `.recover` 命令注入（CWE-77），`.recover` 输出可携带攻击者植入的 `.shell`/`.system` 行；运行期不运行 sqlite3 CLI 的 `.recover`、非 root 10001:10001、根文件系统只读，利用需已能写库并诱导把 `.recover` 输出管道给 sqlite3。
+- `why_unfixable`：Debian trixie 13.8 稳定源扫描时点无 FixedVersion（Status=affected）；`sqlite3 3.46.1-7+deb13u2` 为 trixie 源中可用最新版本，Dockerfile `--only-upgrade` 仅覆盖 libc6/libc-bin/libzstd1，无修复版本可升。
+- 到期复核同 §14 的 `review_policy`（2027-01-07 复扫；到期未续：生成器退出 1 + Trivy 不再豁免）。

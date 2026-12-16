@@ -11,14 +11,15 @@
   "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
   "scan_report_sha256": {
     "repro-trixie.json": "3f1abeee31ef73040bec2306344993c6dc413a5421af89beba87b5f6049be4eb",
-    "trivy-server-image-49662981069.json": "3b3f92009467a23c2f4f47d12e6362a98811291b2ebd999f9f9896ef831682f1"
+    "trivy-server-image-49662981069.json": "3b3f92009467a23c2f4f47d12e6362a98811291b2ebd999f9f9896ef831682f1",
+    "trivy-server-image-49705028295.json": "0d0d563a0de340980c417a4a901b19c0d04ed99c0fb6f5b2bf0aacc01c3d677d"
   },
   "counts": {
     "critical": 0,
-    "high_total": 54,
-    "high_unfixed": 54,
-    "exception_cves": 14,
-    "exception_package_rows": 54
+    "high_total": 56,
+    "high_unfixed": 56,
+    "exception_cves": 15,
+    "exception_package_rows": 56
   },
   "note": "本台账是例外登记载体（审计），在门禁补丁落地前不被 summarize_image_scan.py 读取；禁止把它当作永久 allowlist。所有条目 expires_at=2027-01-14，到期失败关闭。",
   "exceptions": [
@@ -483,6 +484,32 @@
       "source_scan": "trivy-server-image.json (aquasec/trivy 0.70.0, scanned 2026-12-15T22:38:12Z; CI run 49662981069 / job 152966461129, PR #523 head 15615eef; Trivy DB freshly downloaded 147.99MiB at 2026-12-15T22:38:06Z, updated_at not printed in job log; sha256 3b3f92009467a23c2f4f47d12e6362a98811291b2ebd999f9f9896ef831682f1)",
       "impact": "dpkg 解包 3.0 (quilt) 源码包时的目录穿越（CWE-22）：恶意源码包内 .pc 目录可含攻击者控制的符号链接，配合应用失败的补丁，恢复备份文件时可修改或删除符号链接指向的任意文件（CVSS 3.1 7.1，AV:L/PR:N/UI:R）。运行期实际暴露面有限：容器运行期不执行 apt/dpkg 包安装操作，进程以非 root 10001:10001 运行、根文件系统只读（verify-image.sh / smoke.sh 以 --read-only 验证），利用面仅为镜像构建阶段与攻击者已能执行命令后的本地提权；该 CVE 为 HIGH 但无修复版本。",
       "why_unfixable": "Debian trixie 13.8 稳定源在 2026-12-15T22:38:12Z 扫描时点无 FixedVersion（Trivy Status=affected，fixed_version=null）；containers/server/Dockerfile 已对可升级包做 apt-get install --only-upgrade（libc6 libc-bin libzstd1），而 dpkg 1.22.22 在 trixie 源中无可用升级版本，当前无修复版本可升。",
+      "registered_at": "2026-12-16",
+      "expires_at": "2027-01-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "由 ci/jobs/server/image_scan_exceptions.py 将本条物化为 .trivyignore.yaml（id + purls + expired_at），C9 trivy-action 经 trivyignores 传入；到期后生成器以 ::error:: 退出 1 且 Trivy 不再豁免该 purl，双重失败关闭。"
+    },
+    {
+      "cve": "CVE-2026-119586",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "installed_version": "3.46.1-7+deb13u2"
+        },
+        {
+          "name": "sqlite3",
+          "installed_version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "trivy-server-image.json (aquasec/trivy 0.70.0, scanned 2026-12-16T03:05:57Z; CI run 49705028295 / job 153111491376, PR #522 head 3acf67dd; Trivy DB freshly downloaded 148MB at 2026-12-16T03:05:48Z, updated_at not printed in job log; sha256 0d0d563a0de340980c417a4a901b19c0d04ed99c0fb6f5b2bf0aacc01c3d677d)",
+      "impact": "sqlite3 命令行 .recover 命令注入（CWE-77）：.recover 会把 sqlite_schema.sql 中攻击者植入的 dot-commands 原样输出，把 .recover 输出管道给 sqlite3 时可执行 .shell/.system 任意命令（CVSS 3.1 7.8 AV:L/UI:R，CVSS 4.0 8.5）。运行期暴露面有限：服务端以非 root 10001:10001 运行、根文件系统只读，容器内不运行 sqlite3 CLI 的 .recover；利用需攻击者已能写入/替换数据库文件并诱导运维把 .recover 输出管道给 sqlite3（本地、需交互）。该 CVE 为 HIGH 但无修复版本。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在 2026-12-16T03:05:57Z 扫描时点无 FixedVersion（Trivy Status=affected，fixed_version=null）；sqlite3 / libsqlite3-0 为服务端本地库运行时依赖，containers/server/Dockerfile 的 apt-get install --only-upgrade 仅抬 libc6/libc-bin/libzstd1，而 trixie 源中 sqlite3 3.46.1-7+deb13u2 已是可用最新版本，无修复版本可升。",
       "registered_at": "2026-12-16",
       "expires_at": "2027-01-14",
       "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
