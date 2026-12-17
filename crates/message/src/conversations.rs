@@ -494,7 +494,7 @@ fn list_page_query(
     Ok((sql, args))
 }
 
-/// Positional bind values for [`list_page_query`]: the eight filter/cursor slots
+/// Positional bind values for `list_page_query`: the eight filter/cursor slots
 /// followed by the scope ids.
 fn list_args(
     user: &str,

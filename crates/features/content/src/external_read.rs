@@ -108,8 +108,7 @@ impl Content {
                 vec![Box::new(kind.to_string())],
                 tokens,
                 range,
-                before_at,
-                before_id,
+                (before_at, before_id),
                 limit,
             ),
             "status" => {
@@ -310,10 +309,10 @@ fn run_candidate_query(
     leading: Vec<Box<dyn rusqlite::ToSql>>,
     tokens: &[&str],
     range: Option<(i64, i64)>,
-    before_at: i64,
-    before_id: &str,
+    before: (i64, &str),
     limit: i64,
 ) -> Result<Vec<(String, i64)>> {
+    let (before_at, before_id) = before;
     let mut sql = String::from(base_sql);
     let mut params = leading;
     // 时间窗 + keyset 游标 7 个绑定参数（顺序与 SQL 占位符一致）。

@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use crate::error::{ContentError, Result};
 use crate::Content;
 
+/// 内容域动作分组处理器：认领自己前缀的动作并返回结果；未命中返回 `Ok(None)`。
+type ActionGroup = fn(&Content, &str, &Value, &str) -> Result<Option<Value>>;
+
 fn s<'a>(p: &'a Value, k: &str) -> Result<&'a str> {
     p.get(k)
         .and_then(Value::as_str)
@@ -50,12 +53,12 @@ fn str_list(p: &Value, k: &str) -> Vec<String> {
 
 /// 动作分发。`viewer` 为已鉴权用户 id（挂载层从会话提取，不信任请求体）。
 ///
-/// 按业务域把动作拆到 [`dispatch_moments_mutations`] 等分组函数：每个分组只认领
+/// 按业务域把动作拆到 `dispatch_moments_mutations` 等分组函数：每个分组只认领
 /// 自己前缀的动作，未命中返回 `None`，由编排器继续尝试下一组；全部未命中才返回
 /// 「未注册动作」错误。分组之间动作前缀互不重叠，因此尝试顺序不影响路由结果，
 /// 错误码与响应 JSON 与历史单一 match 完全一致。
 pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Result<Value> {
-    let groups: [fn(&Content, &str, &Value, &str) -> Result<Option<Value>>; 8] = [
+    let groups: [ActionGroup; 8] = [
         dispatch_moments_mutations,
         dispatch_moments_reads,
         dispatch_official_publishers,

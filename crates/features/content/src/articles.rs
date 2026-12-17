@@ -140,18 +140,10 @@ impl Content {
         let state = if publish { "published" } else { "draft" };
         let published_at = if publish { Some(now) } else { None };
         let doc_json = serde_json::to_string(&clean_doc).unwrap_or_else(|_| "{}".into());
-        insert_article_row(
-            &conn,
-            &id,
-            &pid,
-            viewer,
-            title,
-            &doc_json,
-            &body_html,
-            state,
-            seq,
-            now,
-            published_at,
+        conn.execute(
+            "INSERT INTO articles(id,publisher_id,author_id,title,doc_json,body_html,state,version,seq,created_at,updated_at,published_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?9,?10)",
+            params![&id, &pid, viewer, title, &doc_json, &body_html, state, seq, now, published_at],
         )?;
         insert_article_version(&conn, &id, 1, title, &doc_json, &body_html, now)?;
         if publish {
@@ -407,28 +399,6 @@ fn load_article_for_update(
     )
     .optional()?
     .ok_or_else(|| ContentError::NotFound("文章不存在".into()))
-}
-
-/// 写入文章主行（创建时 version 固定为 1）。
-fn insert_article_row(
-    conn: &Connection,
-    id: &str,
-    publisher_id: &str,
-    author_id: &str,
-    title: &str,
-    doc_json: &str,
-    body_html: &str,
-    state: &str,
-    seq: i64,
-    now: i64,
-    published_at: Option<i64>,
-) -> Result<()> {
-    conn.execute(
-        "INSERT INTO articles(id,publisher_id,author_id,title,doc_json,body_html,state,version,seq,created_at,updated_at,published_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?9,?10)",
-        params![id, publisher_id, author_id, title, doc_json, body_html, state, seq, now, published_at],
-    )?;
-    Ok(())
 }
 
 /// 写入一条文章版本历史（创建时 version=1，更新时为新版本号）。
