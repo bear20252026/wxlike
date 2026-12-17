@@ -263,9 +263,24 @@ impl MessageStore {
              VALUES(?1, ?2, 0, 0, 0, 0, 0, ?3)",
                 params![user, conv_id, now as i64],
             )?;
-            let current = read_conversation_pref_tx(tx, user, conv_id)?;
+            let current = tx.query_row(
+                "SELECT pinned, muted, archived, hidden, version FROM conversation_pref
+              WHERE user_id = ?1 AND conv_id = ?2",
+                params![user, conv_id],
+                |r| -> rusqlite::Result<(i64, i64, i64, i64, i64)> {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                },
+            )?;
             if !pref_value_unchanged(field, current, value) {
-                update_conversation_pref_tx(tx, user, conv_id, field, value, now)?;
+                tx.execute(
+                    &format!(
+                        "UPDATE conversation_pref
+                        SET {column} = ?3, version = version + 1, updated_at = ?4
+                      WHERE user_id = ?1 AND conv_id = ?2",
+                        column = field.column()
+                    ),
+                    params![user, conv_id, value as i64, now as i64],
+                )?;
             }
             Ok(())
         })?;
@@ -623,20 +638,6 @@ pub(crate) fn projection_head_seq_tx(
     .optional()?
 }
 
-/// 读取用户在某会话上的偏好五元组 `(pinned, muted, archived, hidden, version)`。
-fn read_conversation_pref_tx(
-    tx: &rusqlite::Transaction<'_>,
-    user: &str,
-    conv_id: &str,
-) -> Result<(i64, i64, i64, i64, i64)> {
-    tx.query_row(
-        "SELECT pinned, muted, archived, hidden, version FROM conversation_pref
-      WHERE user_id = ?1 AND conv_id = ?2",
-        params![user, conv_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    )?
-}
-
 /// 目标字段当前值是否已等于期望值（同值幂等，不升 version）。
 fn pref_value_unchanged(field: PrefField, current: (i64, i64, i64, i64, i64), value: bool) -> bool {
     match field {
@@ -644,27 +645,6 @@ fn pref_value_unchanged(field: PrefField, current: (i64, i64, i64, i64, i64), va
         PrefField::Muted => (current.1 != 0) == value,
         PrefField::Archived => (current.2 != 0) == value,
     }
-}
-
-/// 条件更新单个偏好列：version 自增、updated_at 刷新。
-fn update_conversation_pref_tx(
-    tx: &rusqlite::Transaction<'_>,
-    user: &str,
-    conv_id: &str,
-    field: PrefField,
-    value: bool,
-    now: u64,
-) -> Result<()> {
-    tx.execute(
-        &format!(
-            "UPDATE conversation_pref
-            SET {column} = ?3, version = version + 1, updated_at = ?4
-          WHERE user_id = ?1 AND conv_id = ?2",
-            column = field.column()
-        ),
-        params![user, conv_id, value as i64, now as i64],
-    )?;
-    Ok(())
 }
 
 /// 解析列表作用域：`All` 不限制；`Only` 校验 id 数量上限后返回借用切片。
