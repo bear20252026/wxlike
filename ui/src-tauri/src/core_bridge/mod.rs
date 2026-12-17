@@ -42,7 +42,7 @@ use types::*;
 
 // 对外公共 API 保持 core_bridge::* 路径不变（lib.rs / commands / 集成测试依赖）。
 pub use support::{
-    forward_inbound, subscribe, CoreState, BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID,
+    emit_core, forward_inbound, subscribe, CoreState, BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID,
     IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
 pub(crate) use support::{install_send_dedupe_store, persist_scope_key, BridgeStateExt};
