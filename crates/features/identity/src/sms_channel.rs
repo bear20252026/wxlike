@@ -154,24 +154,33 @@ where
     E: SqlExec + ?Sized,
     S: SmsSender + ?Sized,
 {
-    // 直接按字段访问入参，避免与 `login_challenge::issue_with` 的解构块形成逐行镜像。
+    let IssueAndDeliverInput {
+        phone_raw,
+        default_cc,
+        purpose,
+        device_id,
+        ip,
+        pepper,
+        limits,
+        now,
+    } = *input;
     let issued = login_challenge::issue_with(
         exec,
         &login_challenge::IssueChallengeInput {
-            phone_raw: input.phone_raw,
-            default_cc: input.default_cc,
-            purpose: input.purpose.as_str(),
-            device_id: input.device_id,
-            ip: input.ip,
-            pepper: input.pepper,
-            limits: input.limits,
-            now: input.now,
+            phone_raw,
+            default_cc,
+            purpose: purpose.as_str(),
+            device_id,
+            ip,
+            pepper,
+            limits,
+            now,
         },
     )?;
-    let phone_e164 = login_challenge::normalize_phone(input.phone_raw, input.default_cc)?;
-    if let Err(source) = sender.send_code(&phone_e164, &issued.code, input.purpose) {
+    let phone_e164 = login_challenge::normalize_phone(phone_raw, default_cc)?;
+    if let Err(source) = sender.send_code(&phone_e164, &issued.code, purpose) {
         // 没真正送达的码必须作废；best-effort，作废本身的错误不掩盖投递错误。
-        let _ = login_challenge::burn_with(exec, &issued.id, input.now);
+        let _ = login_challenge::burn_with(exec, &issued.id, now);
         return Err(SmsIssueError::Delivery {
             challenge_id: issued.id,
             source,

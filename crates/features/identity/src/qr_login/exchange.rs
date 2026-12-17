@@ -237,7 +237,12 @@ pub fn refresh_with<E: QrExec + ?Sized>(
             QrParam::Int(expires_at),
         ],
     )?;
-    Ok(Ticket::from_parts(id, secret, expires_at))
+    Ok(Ticket {
+        id,
+        secret,
+        expires_at,
+        poll_interval_ms: POLL_INTERVAL_MS,
+    })
 }
 
 // ---------------------------------------------------------------------------
