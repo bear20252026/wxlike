@@ -25,7 +25,7 @@ impl Content {
         let conn = self.lock();
         if let Some(existing) = conn
             .query_row(
-                "SELECT id,name,bio,created_at FROM publishers WHERE owner_id=?1",
+                "SELECT id,owner_id,name,bio,created_at FROM publishers WHERE owner_id=?1",
                 params![viewer],
                 map_publisher,
             )

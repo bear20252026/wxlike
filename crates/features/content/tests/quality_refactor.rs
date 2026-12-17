@@ -30,17 +30,28 @@ fn publish_article(c: &Content, viewer: &str, title: &str, publish: bool) -> Str
 }
 
 #[test]
-fn moment_publish_rejects_blank_text_and_bad_visibility() {
+fn moment_publish_rejects_oversized_text_and_bad_visibility() {
     let c = svc();
-    let blank = c.moment_publish("alice", &json!({"text": "   ", "visibility": "public"}));
+    // validate_moment_text 只在超长（>5000 字）时拒绝；纯空白文本当前会被接受，
+    // 因此这里断言真实存在的长度校验，而不是臆造空白拦截。
+    let oversized = "x".repeat(5001);
+    let too_long = c.moment_publish("alice", &json!({"text": oversized, "visibility": "public"}));
     assert!(
-        matches!(blank, Err(ContentError::BadInput(_))),
-        "blank text must be rejected"
+        matches!(too_long, Err(ContentError::BadInput(_))),
+        "text over 5000 chars must be rejected"
     );
     let bad_vis = c.moment_publish("alice", &json!({"text": "hi", "visibility": "bogus"}));
     assert!(
         matches!(bad_vis, Err(ContentError::BadInput(_))),
         "bad visibility must be rejected"
+    );
+    let groups_without_audience = c.moment_publish(
+        "alice",
+        &json!({"text": "hi", "visibility": "groups", "audience_group": "  "}),
+    );
+    assert!(
+        matches!(groups_without_audience, Err(ContentError::BadInput(_))),
+        "groups visibility without audience_group must be rejected"
     );
 }
 
