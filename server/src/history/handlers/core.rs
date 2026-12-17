@@ -311,15 +311,11 @@ pub(crate) async fn recall_message(
     if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
-    let id = hex::decode(body.msg_id.trim())
-        .map_err(|_| (StatusCode::BAD_REQUEST, "msg_id must be hex".to_string()))?;
-    if id.len() != 16 {
-        return Err((StatusCode::BAD_REQUEST, "msg_id must be 16 bytes".into()));
-    }
-    let mut target: MsgId = [0u8; 16];
-    target.copy_from_slice(&id);
+    // 与 quote_of / forward / one_message 共用同一份 hex+16 字节校验，
+    // 错误契约（400 + 字段名 + 长度提示）只在 parse_msg_id_hex 一处。
+    let target = parse_msg_id_hex("msg_id", body.msg_id.trim())?;
 
-    let author = deps.store.author_of(&id).map_err(internal)?;
+    let author = deps.store.author_of(&target).map_err(internal)?;
     match author {
         None => return Err((StatusCode::NOT_FOUND, "no such message".into())),
         Some(author) if author != authed.user_id => {
@@ -418,13 +414,13 @@ fn build_forward(
     idempotency_key: &str,
     msg_id: &str,
 ) -> Result<wxlike_core::Envelope, (StatusCode, String)> {
-    let id = hex::decode(msg_id.trim())
-        .map_err(|_| (StatusCode::BAD_REQUEST, "msg_id must be hex".to_string()))?;
+    let id = parse_msg_id_hex("msg_id", msg_id.trim())?;
+    let key = id.to_vec();
     let mut found = deps
         .store
-        .by_msg_ids(std::slice::from_ref(&id))
+        .by_msg_ids(std::slice::from_ref(&key))
         .map_err(internal)?;
-    let Some(row) = found.remove(&id) else {
+    let Some(row) = found.remove(&key) else {
         return Err((StatusCode::NOT_FOUND, "no such message".into()));
     };
     // The message body must belong to the conversation the caller declared.
@@ -468,13 +464,13 @@ pub(crate) async fn one_message(
     if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
-    let id = hex::decode(msg_id.trim())
-        .map_err(|_| (StatusCode::BAD_REQUEST, "msg_id must be hex".to_string()))?;
+    let id = parse_msg_id_hex("msg_id", msg_id.trim())?;
+    let key = id.to_vec();
     let mut found = deps
         .store
-        .by_msg_ids(std::slice::from_ref(&id))
+        .by_msg_ids(std::slice::from_ref(&key))
         .map_err(internal)?;
-    let Some(row) = found.remove(&id) else {
+    let Some(row) = found.remove(&key) else {
         return Err((StatusCode::NOT_FOUND, "no such message".into()));
     };
     // 跨会话取消息要拒绝：否则知道 msg_id 就能读到别人会话的内容

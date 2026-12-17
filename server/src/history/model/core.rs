@@ -254,3 +254,37 @@ pub(crate) struct SearchQuery {
     pub(crate) q: String,
     pub(crate) limit: Option<usize>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_msg_id_hex_accepts_32_hex_and_trims_whitespace() {
+        let id = parse_msg_id_hex("msg_id", "  0123456789abcdef0123456789abcdef  ").unwrap();
+        assert_eq!(id[0], 0x01);
+        assert_eq!(id[15], 0xef);
+    }
+
+    #[test]
+    fn parse_msg_id_hex_rejects_non_hex_with_400_and_field() {
+        let err = parse_msg_id_hex("msg_id", "zzzz").unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(err.1.contains("msg_id"), "错误应带字段名：{}", err.1);
+        assert!(err.1.contains("must be hex"), "{}", err.1);
+    }
+
+    #[test]
+    fn parse_msg_id_hex_rejects_wrong_byte_length_with_400() {
+        // 16 个 hex 字符 = 8 字节，不是 16 字节定长 MsgId。
+        let err = parse_msg_id_hex("msg_id", "0123456789abcdef").unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(err.1.contains("must be 16 bytes"), "{}", err.1);
+    }
+
+    #[test]
+    fn parse_msg_id_hex_rejects_empty_string() {
+        let err = parse_msg_id_hex("msg_id", "").unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+}
