@@ -153,17 +153,13 @@ fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         job_id: row.get(0)?,
         owner: row.get(1)?,
         object_id: row.get(2)?,
-        preset: Preset::parse(&row.get::<_, String>(3)?).map_err(to_sql)?,
-        state: JobState::parse(&row.get::<_, String>(4)?).map_err(to_sql)?,
+        preset: Preset::parse(&row.get::<_, String>(3)?).map_err(crate::sql_conversion_error)?,
+        state: JobState::parse(&row.get::<_, String>(4)?).map_err(crate::sql_conversion_error)?,
         attempts: row.get::<_, i64>(5)?.max(0) as u32,
         budget: serde_json::from_str(&budget).unwrap_or_default(),
         outputs: serde_json::from_str(&outputs).unwrap_or_default(),
         error: row.get(8)?,
     })
-}
-
-fn to_sql(err: MediaError) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(err))
 }
 
 fn view_of(row: JobRow) -> JobView {

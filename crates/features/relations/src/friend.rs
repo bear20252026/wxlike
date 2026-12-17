@@ -502,16 +502,9 @@ fn stored_acs(conn: &Connection, me: &str, peer: &str) -> Result<StoredAcs> {
         });
     };
     Ok(StoredAcs {
-        want: parse_stored(&want, "friend_acs.mode_want")?,
-        given: parse_stored(&given, "friend_acs.mode_given")?,
+        want: crate::parse_stored_acs(&want, "friend_acs.mode_want")?,
+        given: crate::parse_stored_acs(&given, "friend_acs.mode_given")?,
     })
-}
-
-fn parse_stored(raw: &str, what: &'static str) -> Result<Acs> {
-    if raw.is_empty() {
-        return Ok(Acs::UNSET);
-    }
-    Acs::parse(raw).map_err(|_| RelError::Corrupt(what))
 }
 
 fn upsert_acs(
@@ -544,8 +537,8 @@ pub fn policy(conn: &Connection, me: &str) -> Result<DefaultAcs> {
         return Ok(DefaultAcs::PLATFORM_DEFAULT);
     };
     Ok(DefaultAcs {
-        auth: parse_stored(&auth, "friend_policy.access_auth")?,
-        anon: parse_stored(&anon, "friend_policy.access_anon")?,
+        auth: crate::parse_stored_acs(&auth, "friend_policy.access_auth")?,
+        anon: crate::parse_stored_acs(&anon, "friend_policy.access_anon")?,
     })
 }
 

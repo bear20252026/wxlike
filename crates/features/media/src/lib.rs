@@ -54,6 +54,11 @@ pub use processing::{
 pub use store::{LocalObjectStore, ObjectStore};
 pub use uploads::{CompletedUpload, MediaCapabilities, UploadProgress, UploadSession, UploadStart};
 
+/// 把域错误包成 rusqlite 参数转换错误，供行映射里的枚举解析失败使用。
+fn sql_conversion_error(err: MediaError) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+}
+
 pub const GIB: u64 = 1024 * MIB;
 pub const MIB: u64 = 1024 * 1024;
 pub const DEFAULT_MAX_OBJECT_BYTES: u64 = GIB;
@@ -236,5 +241,11 @@ mod tests {
         assert_eq!(count, 0);
         drop(c);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn sql_conversion_error_wraps_domain_error() {
+        let err = sql_conversion_error(MediaError::bad("bad enum"));
+        assert!(matches!(err, rusqlite::Error::ToSqlConversionFailure(_)));
     }
 }

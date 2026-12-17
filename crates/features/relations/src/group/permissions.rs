@@ -81,15 +81,9 @@ pub(super) fn stored_member_acs(
         return Ok((Acs::UNSET, Acs::UNSET));
     };
     Ok((
-        member_parse(&want, "group_member_acs.mode_want")?,
-        member_parse(&given, "group_member_acs.mode_given")?,
+        crate::parse_stored_acs(&want, "group_member_acs.mode_want")?,
+        crate::parse_stored_acs(&given, "group_member_acs.mode_given")?,
     ))
-}
-fn member_parse(raw: &str, what: &'static str) -> Result<Acs> {
-    if raw.is_empty() {
-        return Ok(Acs::UNSET);
-    }
-    Acs::parse(raw).map_err(|_| RelError::Corrupt(what))
 }
 pub(super) fn upsert_member_acs(
     conn: &Connection,

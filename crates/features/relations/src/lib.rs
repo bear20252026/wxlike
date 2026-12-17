@@ -91,6 +91,15 @@ pub fn check_text(raw: &str, max: usize, what: &'static str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// 解析库里持久化的 ACS 位串：空串表示双方都未显式设置（[`port::Acs::UNSET`]）；
+/// 读到无法识别的值属于数据损坏，必须报 [`RelError::Corrupt`]，不能折成默认权限。
+fn parse_stored_acs(raw: &str, what: &'static str) -> Result<port::Acs> {
+    if raw.is_empty() {
+        return Ok(port::Acs::UNSET);
+    }
+    port::Acs::parse(raw).map_err(|_| RelError::Corrupt(what))
+}
+
 const SCHEMA: &str = r#"
 -- 规范形状（平台已有同名表；缺失时建出来给测试与新库）
 CREATE TABLE IF NOT EXISTS friends (
@@ -195,21 +204,18 @@ CREATE TABLE IF NOT EXISTS group_member_acs (
 pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     governance::migrate(conn)?;
-    ensure_friends_starred(conn)
+    // 老库补 `starred` 列（存在才补）。
+    ensure_column(conn, "friends", "starred", "INTEGER NOT NULL DEFAULT 0")
 }
 
-/// 老库补 `starred` 列。
-fn ensure_friends_starred(conn: &rusqlite::Connection) -> Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = conn.prepare("PRAGMA table_info(friends)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
-    }
-    if !have.iter().any(|name| name == "starred") {
-        conn.execute_batch("ALTER TABLE friends ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;")?;
+/// 幂等补列：表名/列名/列定义只来自本 crate 的编译期常量，不接受用户输入。
+fn ensure_column(conn: &rusqlite::Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if !names.iter().any(|name| name == column) {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
     }
     Ok(())
 }
@@ -237,5 +243,51 @@ pub(crate) mod testing {
     pub fn db() -> Connection {
         wxlike_core::test_support::memory_db(|conn| super::migrate(conn).expect("migrate"))
             .expect("in-memory db")
+    }
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+
+    #[test]
+    fn parse_stored_acs_empty_unset_roundtrip_and_corrupt_context() {
+        assert_eq!(
+            parse_stored_acs("", "friend_acs.mode_want").unwrap(),
+            port::Acs::UNSET
+        );
+        let flags = port::Acs::FULL.to_flags();
+        assert_eq!(
+            parse_stored_acs(&flags, "friend_acs.mode_want").unwrap(),
+            port::Acs::FULL
+        );
+        let err = parse_stored_acs("@@", "group_member_acs.mode_want").unwrap_err();
+        assert!(matches!(
+            err,
+            RelError::Corrupt("group_member_acs.mode_want")
+        ));
+    }
+
+    #[test]
+    fn ensure_column_adds_once_is_idempotent_and_applies_default() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY);")
+            .unwrap();
+        ensure_column(&conn, "t", "note", "TEXT NOT NULL DEFAULT ''").unwrap();
+        // 第二次调用不得因列已存在而报错（幂等补列）。
+        ensure_column(&conn, "t", "note", "TEXT NOT NULL DEFAULT ''").unwrap();
+        let columns: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(t)").unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .map(|name| name.unwrap())
+                .collect()
+        };
+        assert!(columns.iter().any(|name| name == "note"));
+        conn.execute("INSERT INTO t(id) VALUES (1)", []).unwrap();
+        let note: String = conn
+            .query_row("SELECT note FROM t WHERE id = 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(note, "");
     }
 }
