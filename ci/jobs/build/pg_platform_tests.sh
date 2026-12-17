@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # pg_platform_tests.sh —— 在真实 PostgreSQL 上跑 PG 测试：
 #   1. wxlike-platform 的 PG 仓储测试（postgres_/pg_ 族）；
-#   2. wxlike-server identity_mount 的真实 HTTP 链路（server/tests/pg_identity_http.rs，
-#      postgres_ 族，QR 建票→绑定→轮询→刷新旋转/重放撤销）。
+#   2. wxlike-server identity_mount 的真实 HTTP 链路（server/tests/pg_identity_http.rs
+#      与 server/tests/pg_identity_sms_qr.rs，postgres_ 族：QR 建票→绑定→轮询→刷新
+#      旋转/重放撤销；SMS challenge/verify 与 fail-closed/冷却；qr_exchange→session
+#      签发 + refresh 轮换/重放吊销）。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -94,37 +96,45 @@ fi
 echo "PG-PLATFORM-TESTS: OK"
 
 # ---------------------------------------------------------------------------
-# server identity_mount HTTP 链路（真实 PG）：QR 建票→绑定→轮询→刷新旋转/重放撤销。
+# server identity_mount HTTP 链路（真实 PG）：
+#   pg_identity_http    —— QR 建票→绑定→轮询→刷新旋转/重放撤销；
+#   pg_identity_sms_qr —— SMS challenge/verify 端口往返 + HTTP fail-closed/冷却，
+#                          qr_exchange→平台 session 签发 + refresh 轮换/重放吊销。
 # 复用同一 WXLIKE_TEST_PG_URL 与已迁移库；只跑 server 集成测试二进制里的 postgres_
 # 族。0 选中 / 0 执行 / 失败同样判失败，避免 env-gated 测试被静默跳过。
 # ---------------------------------------------------------------------------
 SERVER_LOG_FILE="$(mktemp -t pg-server-tests.XXXXXX.log)"
+SERVER_BINARIES=(pg_identity_http pg_identity_sms_qr)
+SERVER_CARGO_RC=0
 
-echo "PG-SERVER-TESTS: running cargo test -p wxlike-server --test pg_identity_http on ${MASKED_URL}"
-set +e
-cargo test --locked -p wxlike-server --test pg_identity_http \
-  -- postgres_ --test-threads=1 \
-  >"${SERVER_LOG_FILE}" 2>&1
-SERVER_CARGO_RC=$?
-set -e
+echo "PG-SERVER-TESTS: running cargo test -p wxlike-server --test ${SERVER_BINARIES[*]} on ${MASKED_URL}"
+for bin in "${SERVER_BINARIES[@]}"; do
+  echo "----- cargo test --test ${bin} -----" >>"${SERVER_LOG_FILE}"
+  set +e
+  cargo test --locked -p wxlike-server --test "${bin}" \
+    -- postgres_ --test-threads=1 >>"${SERVER_LOG_FILE}" 2>&1
+  rc=$?
+  set -e
+  if [[ ${rc} -ne 0 ]]; then
+    SERVER_CARGO_RC=${rc}
+  fi
+done
 
 cat "${SERVER_LOG_FILE}"
 
-SERVER_RESULT_LINE="$(grep -E '^test result: ' "${SERVER_LOG_FILE}" | tail -n 1 || true)"
-server_extract() {
+# 每个测试二进制各打印一行 `test result:`；跨二进制累加 passed/failed/ignored。
+SERVER_RESULT_LINES="$(grep -E '^test result: ' "${SERVER_LOG_FILE}" || true)"
+server_sum() {
   local pattern="$1"
-  local value
-  # 与 platform 段相同：先抓 “N passed/failed/ignored” 片段再取数字。
-  value="$(printf '%s' "${SERVER_RESULT_LINE}" \
+  printf '%s\n' "${SERVER_RESULT_LINES}" \
     | grep -oE "[0-9]+ ${pattern}" \
     | grep -oE '[0-9]+' \
-    | head -n 1 || true)"
-  printf '%s' "${value:-0}"
+    | awk '{s += $1} END {print s + 0}' || true
 }
 
-S_PASSED="$(server_extract passed)"
-S_FAILED="$(server_extract failed)"
-S_IGNORED="$(server_extract ignored)"
+S_PASSED="$(server_sum passed)"
+S_FAILED="$(server_sum failed)"
+S_IGNORED="$(server_sum ignored)"
 S_TOTAL=$((S_PASSED + S_FAILED + S_IGNORED))
 S_EXECUTED=$((S_PASSED + S_FAILED))
 
