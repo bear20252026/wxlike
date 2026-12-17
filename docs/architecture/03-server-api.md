@@ -114,7 +114,7 @@ flowchart LR
         FAV[favorites_mount.rs]
         SRCH[search_mount.rs]
         COM[commerce_mount.rs]
-        DISC[discovery_mount.rs]
+        DISC[discover_mount/ catalog+discovery]
         WD[withdrawal_mount.rs]
         AI[ai_mount.rs]
         RT[routes/<br/>ws/dev/presence]
@@ -362,9 +362,9 @@ flowchart LR
 | POST | `/api/v1/commerce/webhooks/payment` `/api/payment/callback` | 签名回调（非会话） | 支付回调 | 确认 | 回调幂等 | `commerce_mount.rs:95-96` |
 | GET | `/api/v1/commerce/callbacks/{operation_id}` | 登录 | — | 回调状态 | 无 | `commerce_mount.rs:103` |
 | POST | `/api/v1/withdrawals` `/api/withdrawals[/{id}/status]` | 登录（只读投影，见 S-16） | 提现 | 提现单 | 无 | `withdrawal_mount.rs:37-39` |
-| POST | `/api/v1/scan` `/scan/confirm` `/qr` | 登录 | 扫码 | 结果 | 无 | `discovery_mount.rs:107-109` |
-| GET/POST | `/api/v1/nearby[ /opt-in /presence /block /report]` | 登录 | 附近的人 | 结果 | 无 | `discovery_mount.rs:110-117` |
-| POST | `/api/v1/shake/start` `/{ticket_id}/join` `/{ticket_id}` `/{ticket_id}/cancel` `/proposals/{pid}/confirm` | 登录 | 摇一摇 | 结果 | 无 | `discovery_mount.rs:118-122` |
+| POST | `/api/v1/scan` `/scan/confirm` `/qr` | 登录 | 扫码 | 结果 | 无 | `discover_mount/discovery/mod.rs:111-113` |
+| GET/POST | `/api/v1/nearby[ /opt-in /presence /block /report]` | 登录 | 附近的人 | 结果 | 无 | `discover_mount/discovery/mod.rs:114-121` |
+| POST | `/api/v1/shake/start` `/{ticket_id}/join` `/{ticket_id}` `/{ticket_id}/cancel` `/proposals/{pid}/confirm` | 登录 | 摇一摇 | 结果 | 无 | `discover_mount/discovery/mod.rs:122-130` |
 | POST | `/api/v1/utilities/actions/{action}` 等 5 个前缀 | 登录 | 任意 JSON（坏 JSON 400） | **501 `PROVIDER_NOT_CONFIGURED`** | 501 | `providers_mount.rs:42-47,51-77` |
 | POST | `/api/calls` `/api/calls/{id}/accept|reject|cancel|end|hangup|keys/rotate|recording` | 登录 | JSON | **501 `CALL_*_NOT_CONFIGURED`** | 501 | `calls_mount.rs:35-43,55-73` |
 | POST | `/api/devices/select` `/api/recordings/{id}/consent|stop` `/api/live/{id}/watch` | 登录 | JSON | **501** | 501 | `calls_mount.rs:45-50,76-85` |

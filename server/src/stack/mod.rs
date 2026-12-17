@@ -13,9 +13,8 @@ use crate::env::{build_mq_router, build_search, build_video_state, platform_opti
 use crate::feature_apps::{build_app, FeatureApps};
 use crate::history::HistoryDeps;
 use crate::{
-    ai_mount, calls_mount, commerce_mount, content_mount, discover_mount, discovery_mount,
-    favorites_mount, identity_mount, media_mount, mini_mount, providers_mount, search_mount,
-    withdrawal_mount,
+    ai_mount, calls_mount, commerce_mount, content_mount, discover_mount, favorites_mount,
+    identity_mount, media_mount, mini_mount, providers_mount, search_mount, withdrawal_mount,
 };
 
 mod hub;
@@ -142,7 +141,7 @@ fn spawn_background_workers(
 /// 扫码支付 nonce 过期清理 + 识别结果 TTL 清理，都是每分钟一轮。
 /// 句柄交给调用方攥着（与 `spawn_background_workers` 同一口径）。
 fn spawn_g07_workers(
-    discovery: &discovery_mount::DiscoveryMount,
+    discovery: &discover_mount::DiscoveryMount,
     ai: &ai_mount::AiMount,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let nonces = discovery.nonces_handle();
@@ -241,7 +240,8 @@ async fn assemble_apps(
     media_service: Arc<wxlike_media::MediaService>,
 ) -> anyhow::Result<(FeatureApps, Arc<wxlike_commerce::Commerce>)> {
     // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
-    let discover_app = discover_mount::assemble(platform, db_path).await?;
+    // #571 方向 3：服务目录 + 发现域经 discover_mount 单一入口一次装配。
+    let discover_bundle = discover_mount::assemble(platform, db_path).await?;
     let mini_app = mini_mount::assemble(platform, db_path)?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) = commerce_mount::assemble(platform, db_path)?;
@@ -265,9 +265,9 @@ async fn assemble_apps(
     let providers_app = providers_mount::assemble(platform);
     // G09：通话/设备/录制/直播动作面（媒体平面缺失 → 501）。
     let calls_app = calls_mount::assemble(platform);
-    // G07/第四轮审计：发现域（扫码/附近/摇一摇）与识物/翻译域进组合根。
-    // 状态是进程内的（域实现即内存态）；视觉/翻译无供应商凭据 → 诚实拒绝面。
-    let discovery_mount = discovery_mount::assemble(platform)?;
+    // G07/第四轮审计：识物/翻译域进组合根（无供应商凭据 → 诚实拒绝面）。
+    // 发现域（扫码/附近/摇一摇）已随 discover_mount 单一入口在上方装配，
+    // 句柄在 discover_bundle.discovery。
     let ai_mount = ai_mount::assemble(platform);
 
     // 作业句柄 drop 即 detach，任务照常跑；这里不保存返回值。
@@ -276,15 +276,15 @@ async fn assemble_apps(
     // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
     commerce_mount::spawn_commerce_workers(Arc::clone(&commerce));
     // G07 契约登记的两个清理 job：过期 nonce / 过期识别结果（每分钟一轮）。
-    spawn_g07_workers(&discovery_mount, &ai_mount);
+    spawn_g07_workers(&discover_bundle.discovery, &ai_mount);
 
     Ok((
         FeatureApps {
             media: media_app,
-            discover: discover_app,
+            discover: discover_bundle.catalog,
             mini: mini_app,
             commerce: commerce_app,
-            discovery: discovery_mount.router,
+            discovery: discover_bundle.discovery.router,
             ai: ai_mount.router,
             identity: identity_app,
             content: content_asm.router,
