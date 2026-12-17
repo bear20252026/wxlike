@@ -395,6 +395,36 @@ fn deleting_the_session_kills_refresh() {
         Err(IdError::Unauthorized("session revoked"))
     ));
 }
+
+/// P2-1：已使用的旧 refresh 落在 120s 宽限窗口内，但 access 会话已被登出/
+/// 设备下线删除（refresh 链本身尚未吊销）时，宽限补发不得 mint 新后继，
+/// 必须按会话消失吊销整链——登出优先于丢包宽限。
+#[test]
+fn grace_replay_after_access_deleted_does_not_mint_successor() {
+    let conn = db();
+    session_row(&conn, "s1", 1_000);
+    let raw = issue_default_with(
+        &crate::sqlport::SqliteExec(&conn),
+        "u1",
+        "s1",
+        "dev-aaaa1111",
+        Audience::User,
+        1_000,
+    )
+    .unwrap();
+    // 先正常轮换一次：raw 变为已使用（used_at 落值），进入宽限窗口语义。
+    let _second = rotate(&conn, &raw, 1_100).unwrap();
+    // 删掉 access 行但不吊销 refresh 链，隔离宽限分支的 access 存活检查。
+    conn.execute("DELETE FROM sessions WHERE sid = 's1'", [])
+        .unwrap();
+    let err = rotate(&conn, &raw, 1_200).unwrap_err();
+    assert!(matches!(err, IdError::Unauthorized(_)), "{err:?}");
+    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+        .unwrap()
+        .iter()
+        .all(|row| row.revoked_at.is_some()));
+}
+
 #[test]
 fn rotated_debug_output_redacts_refresh_token() {
     let rotated = Rotated {
