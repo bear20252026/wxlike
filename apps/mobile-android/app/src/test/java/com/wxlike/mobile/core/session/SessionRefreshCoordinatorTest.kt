@@ -316,6 +316,94 @@ class SessionRefreshCoordinatorTest {
     }
 
     // ------------------------------------------------------------------
+    // 场景 5b：落盘失败分支里 store.clear() 自身抛异常 → 不得穿透成 Failed/Rejected 踢登录（P2-6）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun persistFailure_storeClearThrows_doesNotBecomeFailedOrKickLogin() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply {
+            loadResult = SessionRestoreResult.Restored(old)
+            saveResult = SessionSaveResult.Failed("Keystore 写入失败")
+            clearThrows = RuntimeException("磁盘/Keystore 清理异常")
+        }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector()
+        val gateway = FakeRefreshGateway(
+            SessionRefreshResponse.Success("fresh-access", "fresh-refresh", 9_000L, "user-16"),
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val outcome = coordinator.refreshAfterUnauthorized()
+
+        assertTrue(
+            "clear() 异常必须被 runCatching 安全吞掉，不得穿透外层 catch 变成 Failed（否则上层误映射 Rejected 踢登录）",
+            outcome is SessionRefreshOutcome.RefreshedUnpersisted,
+        )
+        assertEquals("clear 仍被尝试一次（best-effort 清理死密文）", 1, store.clearCalls)
+        assertEquals("本次内存会话照常更新", "fresh-access", holder.get()?.token)
+        assertEquals("新 access 仍注入核心", listOf("fresh-access"), injector.injectedTokens)
+        assertEquals("不得清核心 token", 0, injector.clearCalls)
+    }
+
+    // ------------------------------------------------------------------
+    // 场景 5c：落盘失败分支里 injectToken 失败 → 不得静默返回 RefreshedUnpersisted 假恢复（P2-6）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun persistFailure_injectTokenFails_doesNotReportRestored() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply {
+            loadResult = SessionRestoreResult.Restored(old)
+            saveResult = SessionSaveResult.Failed("Keystore 写入失败")
+        }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector().apply { injectThrows = RuntimeException("WxlikeCore 未就绪") }
+        val gateway = FakeRefreshGateway(
+            SessionRefreshResponse.Success("fresh-access", "fresh-refresh", 9_000L, "user-16"),
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val outcome = coordinator.refreshAfterUnauthorized()
+
+        assertTrue(
+            "注入失败不得静默返回 RefreshedUnpersisted/Refreshed（上层会映射 Restored 造成假恢复）",
+            outcome is SessionRefreshOutcome.RefreshedInjectionFailed,
+        )
+        assertTrue("绝不能按 Failed 踢登录", outcome !is SessionRefreshOutcome.Failed)
+        val injectionFailed = outcome as SessionRefreshOutcome.RefreshedInjectionFailed
+        assertEquals("结果携带轮换后的新凭证供上层重试", "fresh-access", injectionFailed.credential.token)
+        assertEquals("holder 已更新为新凭证（重试可复用新 refresh）", "fresh-access", holder.get()?.token)
+        assertEquals("旧死密文已 best-effort 清除", 1, store.clearCalls)
+        assertEquals("注入失败不是降级：不得清核心 token", 0, injector.clearCalls)
+        assertTrue("注入确实被尝试但抛出，未记录成功 token", injector.injectedTokens.isEmpty())
+    }
+
+    // ------------------------------------------------------------------
+    // 场景 5d：落盘成功但 injectToken 失败 → 同样不得返回 Refreshed 假恢复（P2-6 同源缺口）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun refreshSucceedsButInjectFails_returnsInjectionFailedNotRefreshed() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply { loadResult = SessionRestoreResult.Restored(old) }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector().apply { injectThrows = RuntimeException("setTokenSync 失败") }
+        val gateway = FakeRefreshGateway(
+            SessionRefreshResponse.Success("new-access", "new-refresh", 2_000L, "u1"),
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val outcome = coordinator.refreshAfterUnauthorized()
+
+        assertTrue("落盘成功但注入失败必须是 RefreshedInjectionFailed", outcome is SessionRefreshOutcome.RefreshedInjectionFailed)
+        assertTrue("不得返回 Refreshed 宣告成功", outcome !is SessionRefreshOutcome.Refreshed)
+        assertEquals("新凭证已加密落盘", 1, store.savedCredentials.size)
+        assertEquals("holder 已更新为新凭证", "new-access", holder.get()?.token)
+        assertEquals("注入失败不得触发降级清核心 token", 0, injector.clearCalls)
+    }
+
+    // ------------------------------------------------------------------
     // 场景 6：领跑协程被取消（用户切页）→ 不是登出
     // ------------------------------------------------------------------
 
@@ -347,6 +435,8 @@ class SessionRefreshCoordinatorTest {
         var saveResult: SessionSaveResult = SessionSaveResult.Saved
         val savedCredentials = mutableListOf<SessionCredential>()
         var clearCalls: Int = 0
+        /** 模拟磁盘/Keystore 极端故障：clear() 抛异常（P2-6 异常穿透缺口）。 */
+        var clearThrows: Throwable? = null
 
         override fun load(): SessionRestoreResult = loadResult
 
@@ -357,6 +447,7 @@ class SessionRefreshCoordinatorTest {
 
         override fun clear() {
             clearCalls++
+            clearThrows?.let { throw it }
         }
     }
 
@@ -364,10 +455,13 @@ class SessionRefreshCoordinatorTest {
         val injectedTokens = mutableListOf<String>()
         var clearCalls: Int = 0
         var ready: Boolean = true
+        /** 模拟核心未就绪/setToken 异常：injectToken 抛异常（P2-6 假恢复缺口）。 */
+        var injectThrows: Throwable? = null
 
         override fun isReady(): Boolean = ready
 
         override fun injectToken(token: String) {
+            injectThrows?.let { throw it }
             injectedTokens.add(token)
         }
 

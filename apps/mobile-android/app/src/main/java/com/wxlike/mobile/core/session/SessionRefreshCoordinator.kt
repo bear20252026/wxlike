@@ -171,19 +171,45 @@ class SessionRefreshCoordinator(
             return refreshed(updated)
         }
         // 旧密文里是**已消费**的 refresh：留着只会在下次冷启动触发重放吊销。
-        store.clear()
+        // clear() 本身异常（磁盘/Keystore 极端故障）不得穿透外层 catch(Throwable) 变成 Failed，
+        // 再被上层误映射为 Rejected 踢登录——落盘失败分支的契约是「本次进程可用、不踢登录」，
+        // clear 仅 best-effort 清理已死旧密文，失败安全忽略（下次冷启动 load 失败另有降级路径）。
+        runCatching { store.clear() }
+            .onFailure { /* 安全忽略：不影响本次内存会话与核心注入 */ }
         holder.set(updated)
-        runCatching { injector.injectToken(updated.token) }
-        return SessionRefreshOutcome.RefreshedUnpersisted(
-            updated,
-            "新登录态加密落盘失败，已清除旧密文：本次使用不受影响，重启后需要重新登录",
-        )
+        val inject = runCatching { injector.injectToken(updated.token) }
+        return if (inject.isSuccess) {
+            SessionRefreshOutcome.RefreshedUnpersisted(
+                updated,
+                "新登录态加密落盘失败，已清除旧密文：本次使用不受影响，重启后需要重新登录",
+            )
+        } else {
+            // 注入失败不得静默返回 RefreshedUnpersisted（上层会映射 Restored 造成假恢复）：
+            // 服务端轮换已完成、holder 已更新，按可重试的临时不可用处理，不踢登录、不宣告 Restored。
+            SessionRefreshOutcome.RefreshedInjectionFailed(
+                updated,
+                "新登录态已刷新但注入业务核心失败，本次暂不可用，请重试",
+            )
+        }
     }
 
+    /**
+     * 轮换成功且加密落盘成功：回灌内存 + 注入核心。
+     * 注入失败不得静默返回 [SessionRefreshOutcome.Refreshed]（否则上层映射 Restored 假恢复、
+     * 后续请求仍 401），收敛为 [SessionRefreshOutcome.RefreshedInjectionFailed]，
+     * 由上层按可重试临时不可用处理（不踢登录）。
+     */
     private fun refreshed(updated: SessionCredential): SessionRefreshOutcome {
         holder.set(updated)
-        runCatching { injector.injectToken(updated.token) }
-        return SessionRefreshOutcome.Refreshed(updated)
+        val inject = runCatching { injector.injectToken(updated.token) }
+        return if (inject.isSuccess) {
+            SessionRefreshOutcome.Refreshed(updated)
+        } else {
+            SessionRefreshOutcome.RefreshedInjectionFailed(
+                updated,
+                "新登录态已刷新但注入业务核心失败，本次暂不可用，请重试",
+            )
+        }
     }
 
     /**
@@ -210,9 +236,13 @@ class SessionRefreshCoordinator(
 
 /**
  * 静默续期对外结果。
- *  - [Refreshed]：续期成功，新凭证已落盘/回灌；
+ *  - [Refreshed]：续期成功，新凭证已落盘/回灌并注入核心；
  *  - [RefreshedUnpersisted]：续期成功、内存与核心已用新令牌，但**加密落盘失败**（旧密文已清除）。
  *    调用方应按"已续期"重试本次请求，只提示"重启后需重新登录"——**不得**踢登录页；
+ *  - [RefreshedInjectionFailed]：服务端轮换已成功、新凭证已写入内存 holder，但**注入业务核心失败**
+ *    （核心未就绪/setToken 异常）。核心未拿到 token，**不得**映射为 Restored（假恢复），也不得按
+ *    [Failed] 踢登录；上层按可重试的临时不可用处理（冷启动落 Unavailable 重试屏，运行期抛临时不可用、
+ *    不重试原请求）。重试时 holder 中的新 refresh 可再次续期；
  *  - [Unavailable]：网络/5xx 等瞬时失败或续期被取消，**凭证与密文均保留**，调用方不得踢登录，
  *    应如实提示「临时不可用」并允许稍后重试；
  *  - [Failed]：服务端明确拒绝/缺 refresh，[reason] 必须可展示；降级已完成（清密文/内存/核心 token）。
@@ -231,6 +261,12 @@ sealed interface SessionRefreshOutcome {
         override val credential: SessionCredential,
         val reason: String,
     ) : SessionRefreshOutcome, CarriesCredential
+
+    data class RefreshedInjectionFailed(
+        override val credential: SessionCredential,
+        val reason: String,
+    ) : SessionRefreshOutcome, CarriesCredential
+
     data class Unavailable(val reason: String) : SessionRefreshOutcome
     data class Failed(val reason: String) : SessionRefreshOutcome
 }

@@ -11,6 +11,8 @@ import com.wxlike.mobile.core.CoreFailure
  *     的单飞），并发多个 401 复用同一次刷新，绝不并发打出多个一次性 refresh；
  *  3. [SessionRefreshOutcome.Refreshed] / [SessionRefreshOutcome.RefreshedUnpersisted]：
  *     用新 access **重试原请求恰好一次**；第二次仍失败则直接上抛，不做无限重试；
+ *  3b. [SessionRefreshOutcome.RefreshedInjectionFailed]（轮换成功但核心注入失败）：核心未拿到
+ *     token，重试原请求仍会 401，按临时不可用抛 [SessionRefreshUnavailableException]，不踢登录；
  *  4. [SessionRefreshOutcome.Unavailable]（网络/5xx 瞬时失败）：**不把 401 当登出**，
  *     凭证由协调器保留，抛 [SessionRefreshUnavailableException] 让 UI 如实提示「临时不可用」，
  *     网络恢复后可再次触发续期；
@@ -36,6 +38,10 @@ class SessionRequestRetry(
                 is SessionRefreshOutcome.Refreshed,
                 is SessionRefreshOutcome.RefreshedUnpersisted,
                 -> block()
+                is SessionRefreshOutcome.RefreshedInjectionFailed ->
+                    // 服务端已轮换但核心未拿到新 token：重试原请求仍会 401，按临时不可用抛出，
+                    // 不踢登录；UI/数据层提示后可由下一次 401 或冷启动重试再次续期。
+                    throw SessionRefreshUnavailableException(outcome.reason, e)
                 is SessionRefreshOutcome.Unavailable ->
                     throw SessionRefreshUnavailableException(outcome.reason, e)
                 is SessionRefreshOutcome.Failed -> throw e

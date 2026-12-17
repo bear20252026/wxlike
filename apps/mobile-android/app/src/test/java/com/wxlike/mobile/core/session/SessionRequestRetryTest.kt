@@ -150,6 +150,36 @@ class SessionRequestRetryTest {
     }
 
     // ------------------------------------------------------------------
+    // 场景 4c-2：轮换成功但核心注入失败（RefreshedInjectionFailed）→ 不重试原请求、抛临时不可用、不踢登录（P2-6）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun runtimeUnauthorized_refreshInjectionFailed_throwsUnavailableAndDoesNotRetry() = runBlocking {
+        val retry = SessionRequestRetry(
+            refresh = {
+                SessionRefreshOutcome.RefreshedInjectionFailed(oldCredential(), "核心注入失败")
+            },
+        )
+
+        var blockCalls = 0
+        val thrown = try {
+            retry.execute {
+                blockCalls++
+                throw CoreFailure.Unauthorized("401")
+            }
+            null
+        } catch (e: Throwable) {
+            e
+        }
+
+        assertTrue(
+            "注入失败必须抛 SessionRefreshUnavailableException（临时不可用，不踢登录）",
+            thrown is SessionRefreshUnavailableException,
+        )
+        assertEquals("核心未拿到新 token，不得重试原请求（重试仍会 401）", 1, blockCalls)
+    }
+
+    // ------------------------------------------------------------------
     // 场景 4d：服务端明确拒绝（invalid=true）→ 协调器清密文，原始 401 上抛切登录
     // ------------------------------------------------------------------
 
