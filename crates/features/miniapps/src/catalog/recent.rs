@@ -4,6 +4,7 @@
 //! timestamp and a launch counter. Sync is optional; a failed pull degrades
 //! to the local list instead of blocking the bundle screen.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -75,49 +76,96 @@ pub struct RecentView {
     pub sync: SyncState,
 }
 
+/// 最近使用条目的纯内存状态机：touch/upsert 的单调合并、统一排序与截断。
+///
+/// [`MemoryRecents`]（纯内存）与 [`super::persistence::FileRecentStore`]（JSON 持久化）
+/// 共用这一份权威实现，避免两套合并/排序逻辑各自漂移；持久化差异只留在外层适配器。
 #[derive(Default)]
-pub struct MemoryRecents {
+pub(crate) struct RecentTable {
     rows: BTreeMap<String, RecentEntry>,
 }
 
-impl RecentStore for MemoryRecents {
-    fn touch(&mut self, app_id: &str, now: u64) -> Result<RecentEntry, SyncError> {
-        let entry = self.rows.entry(app_id.to_string()).or_insert(RecentEntry {
-            app_id: app_id.to_string(),
-            last_used: 0,
-            launches: 0,
-        });
-        entry.last_used = entry.last_used.max(now);
-        entry.launches = entry.launches.saturating_add(1);
-        Ok(entry.clone())
+impl RecentTable {
+    /// 从已反序列化的条目构造；重复 app_id 以后者为准（与旧 BTreeMap collect 一致）。
+    pub(crate) fn from_entries(entries: Vec<RecentEntry>) -> Self {
+        let mut table = Self::default();
+        for entry in entries {
+            table.rows.insert(entry.app_id.clone(), entry);
+        }
+        table
     }
 
-    fn upsert(&mut self, incoming: RecentEntry) -> Result<(), SyncError> {
+    /// 单调 touch：`last_used` 只增不减，`launches` 每次饱和 +1，返回更新后的条目。
+    pub(crate) fn touch(&mut self, app_id: &str, now: u64) -> RecentEntry {
+        let entry = self
+            .rows
+            .entry(app_id.to_string())
+            .or_insert_with(|| RecentEntry {
+                app_id: app_id.to_string(),
+                last_used: 0,
+                launches: 0,
+            });
+        entry.last_used = entry.last_used.max(now);
+        entry.launches = entry.launches.saturating_add(1);
+        entry.clone()
+    }
+
+    /// 合并外部 upsert：`last_used`/`launches` 取 max（不回退），新 app 直接插入。
+    pub(crate) fn upsert(&mut self, incoming: RecentEntry) {
         let entry = self
             .rows
             .entry(incoming.app_id.clone())
             .or_insert_with(|| incoming.clone());
-        if entry.app_id != incoming.app_id {
-            entry.app_id = incoming.app_id.clone();
-        }
         entry.last_used = entry.last_used.max(incoming.last_used);
         entry.launches = entry.launches.max(incoming.launches);
+    }
+
+    /// 按 `last_used` 降序、`app_id` 升序排序后取前 `limit` 条。
+    pub(crate) fn list(&self, limit: usize) -> Vec<RecentEntry> {
+        let mut entries = self.sorted_entries();
+        entries.truncate(limit);
+        entries
+    }
+
+    /// 排序后的全部条目（持久化序列化复用同一比较器）。
+    pub(crate) fn sorted_entries(&self) -> Vec<RecentEntry> {
+        let mut entries: Vec<_> = self.rows.values().cloned().collect();
+        entries.sort_by(Self::compare);
+        entries
+    }
+
+    pub(crate) fn remove(&mut self, app_id: &str) {
+        self.rows.remove(app_id);
+    }
+
+    fn compare(a: &RecentEntry, b: &RecentEntry) -> Ordering {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.app_id.cmp(&b.app_id))
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryRecents {
+    table: RecentTable,
+}
+
+impl RecentStore for MemoryRecents {
+    fn touch(&mut self, app_id: &str, now: u64) -> Result<RecentEntry, SyncError> {
+        Ok(self.table.touch(app_id, now))
+    }
+
+    fn upsert(&mut self, entry: RecentEntry) -> Result<(), SyncError> {
+        self.table.upsert(entry);
         Ok(())
     }
 
     fn list(&mut self, limit: usize) -> Result<Vec<RecentEntry>, SyncError> {
-        let mut entries: Vec<_> = self.rows.values().cloned().collect();
-        entries.sort_by(|a, b| {
-            b.last_used
-                .cmp(&a.last_used)
-                .then_with(|| a.app_id.cmp(&b.app_id))
-        });
-        entries.truncate(limit);
-        Ok(entries)
+        Ok(self.table.list(limit))
     }
 
     fn remove(&mut self, app_id: &str) -> Result<(), SyncError> {
-        self.rows.remove(app_id);
+        self.table.remove(app_id);
         Ok(())
     }
 }
@@ -195,5 +243,117 @@ mod tests {
             second.last_used, 100,
             "clock skew must not move recency back"
         );
+    }
+
+    #[test]
+    fn table_touch_is_monotonic_and_counts_each_launch() {
+        let mut table = RecentTable::default();
+        let first = table.touch("com.demo", 100);
+        assert_eq!(first.last_used, 100);
+        assert_eq!(first.launches, 1);
+        // 时钟回拨不得把 last_used 拉低；每次 touch 都 +1。
+        let second = table.touch("com.demo", 50);
+        assert_eq!(second.last_used, 100);
+        assert_eq!(second.launches, 2);
+        let third = table.touch("com.demo", 200);
+        assert_eq!(third.last_used, 200);
+        assert_eq!(third.launches, 3);
+    }
+
+    #[test]
+    fn table_upsert_takes_max_and_does_not_overwrite() {
+        let mut table = RecentTable::default();
+        table.touch("com.a", 100); // launches = 1
+        table.upsert(RecentEntry {
+            app_id: "com.a".into(),
+            last_used: 50,
+            launches: 5,
+        });
+        let merged = table.list(10).remove(0);
+        assert_eq!(
+            merged.last_used, 100,
+            "older upsert must not regress timestamp"
+        );
+        assert_eq!(
+            merged.launches, 5,
+            "launch count is max-merged, not overwritten"
+        );
+        table.upsert(RecentEntry {
+            app_id: "com.a".into(),
+            last_used: 200,
+            launches: 2,
+        });
+        let merged = table.list(10).remove(0);
+        assert_eq!(merged.last_used, 200);
+        assert_eq!(
+            merged.launches, 5,
+            "newer timestamp but smaller count keeps max"
+        );
+        // 新 app 直接插入。
+        table.upsert(RecentEntry {
+            app_id: "com.b".into(),
+            last_used: 10,
+            launches: 1,
+        });
+        assert_eq!(table.list(10).len(), 2);
+    }
+
+    #[test]
+    fn table_list_sorts_desc_then_appid_and_truncates() {
+        let mut table = RecentTable::default();
+        table.upsert(RecentEntry {
+            app_id: "com.b".into(),
+            last_used: 100,
+            launches: 1,
+        });
+        table.upsert(RecentEntry {
+            app_id: "com.a".into(),
+            last_used: 100,
+            launches: 1,
+        });
+        table.upsert(RecentEntry {
+            app_id: "com.c".into(),
+            last_used: 200,
+            launches: 1,
+        });
+        let top2 = table.list(2);
+        assert_eq!(
+            top2.iter().map(|e| e.app_id.as_str()).collect::<Vec<_>>(),
+            vec!["com.c", "com.a"]
+        );
+        // 截断到 1 只留最新；limit=0 返回空。
+        assert_eq!(table.list(1)[0].app_id, "com.c");
+        assert!(table.list(0).is_empty());
+    }
+
+    #[test]
+    fn table_remove_is_idempotent() {
+        let mut table = RecentTable::default();
+        table.touch("com.a", 1);
+        table.remove("com.a");
+        assert!(table.list(10).is_empty());
+        table.remove("com.a"); // 重复删除不 panic
+        assert!(table.list(10).is_empty());
+    }
+
+    #[test]
+    fn table_from_entries_duplicate_appid_keeps_last() {
+        let entries = vec![
+            RecentEntry {
+                app_id: "com.a".into(),
+                last_used: 100,
+                launches: 1,
+            },
+            RecentEntry {
+                app_id: "com.a".into(),
+                last_used: 200,
+                launches: 3,
+            },
+        ];
+        let table = RecentTable::from_entries(entries);
+        let only = table.list(10);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].last_used, 200);
+        assert_eq!(only[0].launches, 3);
     }
 }

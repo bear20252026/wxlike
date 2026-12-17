@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::recent::{RecentEntry, RecentStore, SyncError};
+use super::recent::{RecentEntry, RecentStore, RecentTable, SyncError};
 use super::CatalogError;
 
 /// Atomic JSON file write: temp file in the same directory, fsync, rename.
@@ -56,36 +56,28 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// semantics and serialized as a sorted JSON array.
 pub struct FileRecentStore {
     path: PathBuf,
-    rows: BTreeMap<String, RecentEntry>,
+    table: RecentTable,
 }
 
 impl FileRecentStore {
     pub fn open(path: PathBuf) -> Result<Self, SyncError> {
-        let rows = if path.exists() {
+        let table = if path.exists() {
             let bytes = fs::read(&path).map_err(|e| SyncError::Store(e.to_string()))?;
             if bytes.is_empty() {
-                BTreeMap::new()
+                RecentTable::default()
             } else {
                 let entries: Vec<RecentEntry> =
                     serde_json::from_slice(&bytes).map_err(|e| SyncError::Store(e.to_string()))?;
-                entries
-                    .into_iter()
-                    .map(|entry| (entry.app_id.clone(), entry))
-                    .collect()
+                RecentTable::from_entries(entries)
             }
         } else {
-            BTreeMap::new()
+            RecentTable::default()
         };
-        Ok(Self { path, rows })
+        Ok(Self { path, table })
     }
 
     fn persist(&self) -> Result<(), SyncError> {
-        let mut entries: Vec<RecentEntry> = self.rows.values().cloned().collect();
-        entries.sort_by(|a, b| {
-            b.last_used
-                .cmp(&a.last_used)
-                .then_with(|| a.app_id.cmp(&b.app_id))
-        });
+        let entries = self.table.sorted_entries();
         let bytes =
             serde_json::to_vec_pretty(&entries).map_err(|e| SyncError::Store(e.to_string()))?;
         atomic_write(&self.path, &bytes).map_err(|e| SyncError::Store(e.to_string()))
@@ -94,44 +86,22 @@ impl FileRecentStore {
 
 impl RecentStore for FileRecentStore {
     fn touch(&mut self, app_id: &str, now: u64) -> Result<RecentEntry, SyncError> {
-        let entry = self
-            .rows
-            .entry(app_id.to_string())
-            .or_insert_with(|| RecentEntry {
-                app_id: app_id.to_string(),
-                last_used: 0,
-                launches: 0,
-            });
-        entry.last_used = entry.last_used.max(now);
-        entry.launches = entry.launches.saturating_add(1);
-        let cloned = entry.clone();
+        let entry = self.table.touch(app_id, now);
         self.persist()?;
-        Ok(cloned)
+        Ok(entry)
     }
 
     fn upsert(&mut self, incoming: RecentEntry) -> Result<(), SyncError> {
-        let entry = self
-            .rows
-            .entry(incoming.app_id.clone())
-            .or_insert_with(|| incoming.clone());
-        entry.last_used = entry.last_used.max(incoming.last_used);
-        entry.launches = entry.launches.max(incoming.launches);
+        self.table.upsert(incoming);
         self.persist()
     }
 
     fn list(&mut self, limit: usize) -> Result<Vec<RecentEntry>, SyncError> {
-        let mut entries: Vec<_> = self.rows.values().cloned().collect();
-        entries.sort_by(|a, b| {
-            b.last_used
-                .cmp(&a.last_used)
-                .then_with(|| a.app_id.cmp(&b.app_id))
-        });
-        entries.truncate(limit);
-        Ok(entries)
+        Ok(self.table.list(limit))
     }
 
     fn remove(&mut self, app_id: &str) -> Result<(), SyncError> {
-        self.rows.remove(app_id);
+        self.table.remove(app_id);
         self.persist()
     }
 }
