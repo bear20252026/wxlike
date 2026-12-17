@@ -17,13 +17,11 @@ pub(super) fn qualify_upsert_self_refs(sql: &str) -> String {
     let Some(table) = extract_insert_table(sql) else {
         return sql.to_string();
     };
-    let Some(set_kw) = find_ci(sql, "DO UPDATE SET") else {
+    let Some((_set_kw_start, set_start)) = find_keyword_seq_ci(sql, &["DO", "UPDATE", "SET"])
+    else {
         return sql.to_string();
     };
-    let set_start = set_kw + "DO UPDATE SET".len();
-    let set_end = find_ci(&sql[set_start..], "RETURNING")
-        .map(|i| set_start + i)
-        .unwrap_or(sql.len());
+    let set_end = find_set_clause_end(sql, set_start);
     let prefix = &sql[..set_start];
     let set_body = &sql[set_start..set_end];
     let suffix = &sql[set_end..];
@@ -37,15 +35,17 @@ pub(super) fn qualify_upsert_self_refs(sql: &str) -> String {
         }
         out.push_str(&qualify_assignment(assignment, table));
     }
-    out.push(' ');
-    out.push_str(suffix);
+    if !suffix.is_empty() {
+        out.push(' ');
+        out.push_str(suffix);
+    }
     out
 }
 
-/// 从 `INSERT INTO <table>` 提取目标表标识（保留 schema 限定与引号内原文）。
+/// 从 `INSERT INTO <table>` 提取目标表标识（保留 schema 限定与引号内原文；兼容多空白/换行）。
 fn extract_insert_table(sql: &str) -> Option<&str> {
-    let kw = find_ci(sql, "INSERT INTO")?;
-    let rest = &sql[kw + "INSERT INTO".len()..];
+    let (_start, after_kw) = find_keyword_seq_ci(sql, &["INSERT", "INTO"])?;
+    let rest = &sql[after_kw..];
     let start = rest.find(|c: char| !c.is_whitespace())?;
     let mut end = start;
     for (i, c) in rest[start..].char_indices() {
@@ -59,14 +59,98 @@ fn extract_insert_table(sql: &str) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
-/// 大小写不敏感子串查找，返回字节偏移。
-fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    if n.is_empty() || n.len() > h.len() {
+/// 查找 `DO UPDATE SET` 子句的结束偏移：在顶层（非引号、非括号内）遇到 `WHERE` 或
+/// `RETURNING` 关键字即截断，避免把 `WHERE` 条件误拆成 SET 赋值（#564）。
+fn find_set_clause_end(sql: &str, set_start: usize) -> usize {
+    let body = &sql[set_start..];
+    let bytes = body.as_bytes();
+    let mut depth = 0i32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth -= 1;
+            } else if depth == 0 && is_ident_start_byte(b) {
+                let word_start = i;
+                while i < bytes.len() && is_ident_part_byte(bytes[i]) {
+                    i += 1;
+                }
+                let word = &body[word_start..i];
+                if word.eq_ignore_ascii_case("WHERE") || word.eq_ignore_ascii_case("RETURNING") {
+                    return set_start + word_start;
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    sql.len()
+}
+
+/// 大小写不敏感匹配由任意空白符（含换行/制表符）分隔的关键字序列，返回 `(起始, 结束)` 字节偏移。
+fn find_keyword_seq_ci(haystack: &str, words: &[&str]) -> Option<(usize, usize)> {
+    let bytes = haystack.as_bytes();
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double && is_ident_start_byte(b) {
+            let start = i;
+            while i < bytes.len() && is_ident_part_byte(bytes[i]) {
+                i += 1;
+            }
+            tokens.push((start, i));
+            continue;
+        }
+        i += 1;
+    }
+    if words.is_empty() || tokens.len() < words.len() {
         return None;
     }
-    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+    for w in tokens.windows(words.len()) {
+        let matched = w
+            .iter()
+            .zip(words.iter())
+            .all(|(&(s, e), kw)| haystack[s..e].eq_ignore_ascii_case(kw));
+        if matched {
+            let gap_ok = w.windows(2).all(|pair| {
+                haystack[pair[0].1..pair[1].0]
+                    .chars()
+                    .all(char::is_whitespace)
+            });
+            if gap_ok {
+                return Some((w[0].0, w[words.len() - 1].1));
+            }
+        }
+    }
+    None
 }
 
 /// 按顶层逗号切分 SET 子句（忽略括号内与引号内的逗号）。
@@ -162,7 +246,12 @@ fn qualify_rhs(rhs: &str, lhs: &str, table: &str) -> String {
             }
             let word = &rhs[start..i];
             let prev = if start > 0 { bytes[start - 1] } else { 0 };
-            if word.eq_ignore_ascii_case(lhs) && prev != b'.' {
+            let next_non_ws = bytes[i..]
+                .iter()
+                .copied()
+                .find(|b| !b.is_ascii_whitespace());
+            // 排除已限定列（table.col / excluded.col）及同名 SQL 函数调用（如 count(...)）。
+            if word.eq_ignore_ascii_case(lhs) && prev != b'.' && next_non_ws != Some(b'(') {
                 out.push_str(table);
                 out.push('.');
                 out.push_str(word);
@@ -186,4 +275,51 @@ fn is_ident_start_byte(b: u8) -> bool {
 
 fn is_ident_part_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::qualify_upsert_self_refs;
+
+    #[test]
+    fn qualifies_multiline_do_update_set_self_ref() {
+        let sql = "INSERT  INTO qr_rate(k, count) VALUES ($1, 1)\n\
+                   ON CONFLICT (k) DO UPDATE\n  SET count = count + 1 RETURNING count";
+        let got = qualify_upsert_self_refs(sql);
+        assert!(
+            got.contains("SET count = qr_rate.count + 1 RETURNING count"),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn truncates_before_where_clause_without_rewriting_predicate() {
+        let sql = "INSERT INTO items(id, count) VALUES ($1, 1) \
+                   ON CONFLICT (id) DO UPDATE SET count = count + 1 \
+                   WHERE count < 10 RETURNING count";
+        let got = qualify_upsert_self_refs(sql);
+        assert!(
+            got.contains("SET count = items.count + 1 WHERE count < 10 RETURNING count"),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn skips_function_call_with_same_name_as_column() {
+        let sql = "INSERT INTO stats(id, count) VALUES ($1, 1) \
+                   ON CONFLICT (id) DO UPDATE SET count = count(1) + count";
+        let got = qualify_upsert_self_refs(sql);
+        assert!(got.contains("SET count = count(1) + stats.count"), "{got}");
+    }
+
+    #[test]
+    fn keeps_already_qualified_excluded_or_table_refs() {
+        let sql = "INSERT INTO stats(id, count) VALUES ($1, 1) \
+                   ON CONFLICT (id) DO UPDATE SET count = excluded.count + stats.count";
+        let got = qualify_upsert_self_refs(sql);
+        assert!(
+            got.contains("SET count = excluded.count + stats.count"),
+            "{got}"
+        );
+    }
 }
