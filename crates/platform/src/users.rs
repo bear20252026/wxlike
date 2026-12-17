@@ -354,7 +354,9 @@ async fn logout(
     let actor = authed.user_id.clone();
     let token = authed.token;
     offload_api(&platform, move |p| {
-        p.revoke_session(&token)?;
+        // P2-1：原子登出——同事务删 sessions + identity_session_meta +
+        // refresh 链 + step-up，避免只删 access 行导致旧 refresh 仍可续期。
+        p.logout_current_session(&actor, &token)?;
         p.audit(&actor, "user.logout", "", "");
         Ok(())
     })

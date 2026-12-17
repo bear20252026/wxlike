@@ -52,6 +52,7 @@ pub mod report;
 pub mod secret;
 pub mod security;
 pub mod sessions;
+pub(crate) mod sessions_tx;
 pub mod status;
 pub mod stickers;
 pub mod trust;

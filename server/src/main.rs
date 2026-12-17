@@ -93,13 +93,18 @@ fn dev_insecure() -> bool {
     matches!(std::env::var("WXLIKE_DEV_INSECURE").as_deref(), Ok("1"))
 }
 
-/// 需要显式密钥的两处，口径一致：**没配就拒绝启动**。
+/// 需要显式密钥的各项，口径一致：**没配就拒绝启动**（`WXLIKE_DEV_INSECURE=1`
+/// 的本地开发除外，届时各密钥走开发兜底并打印告警）。
 ///
 /// * `WXLIKE_LIVE_INGEST_SECRET` —— 直播 ingest token 的 HMAC 密钥；
 /// * `WXLIKE_MEDIA_SECRET`（#295 media 域挂载）—— 对象下载短期链接的 HMAC
 ///   密钥。没有它，签好的链接**重启即失效、多实例互不认**（A 实例签的链接在
 ///   B 实例上验不过），而单进程开发里一切"看起来正常"——正是最容易被漏掉的
 ///   那种坏。media 域装配处还另有一道长度闸（`media_mount::MIN_SECRET_BYTES`）。
+/// * `WXLIKE_PAYMENT_WEBHOOK_SECRET` —— 支付回调验签密钥；
+/// * `WXLIKE_IDENTITY_PEPPER`（#545 P2-3）—— 短信/登录挑战验证码的服务端
+///   哈希 pepper。缺省时 support 层曾回退到源码内固定常量，库泄露后可离线爆破
+///   验证码；生产必须显式注入，仅开发模式允许内置兜底。
 fn check_secrets() -> anyhow::Result<()> {
     for (key, why) in [
         (
@@ -113,6 +118,10 @@ fn check_secrets() -> anyhow::Result<()> {
         (
             "WXLIKE_PAYMENT_WEBHOOK_SECRET",
             "否则任何人都能用已知密钥伪造支付回调入账（commerce 回调验签密钥）",
+        ),
+        (
+            "WXLIKE_IDENTITY_PEPPER",
+            "否则验证码哈希使用源码内固定 pepper，库泄露后可离线爆破短信/登录挑战码",
         ),
     ] {
         if secret_missing(key) && !dev_insecure() {

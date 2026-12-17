@@ -1,6 +1,7 @@
 //! 账号身份与会话：凭据换 token、会话吊销/签发、推送设备目录、密码找回。
 
 use crate::error::{PlatformError, Result};
+use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
 
 /// 平台会话凭据对：access（平台 `sessions` 表 bearer）+ refresh
@@ -229,8 +230,9 @@ impl AccountSessions for Platform {
         // audience 隔离（SQL 读链行，不靠内存）：本门面只服务 user 刷新链。
         // admin 链不得在这里被旋转成 user 平台会话；未知令牌直接按无效处理。
         let audience = {
-            let conn = self.db().lock()?;
-            let exec = wxlike_identity::sqlport::SqliteExec(&conn);
+            // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
+            let c = self.db().acquire();
+            let exec = StorageSqlExec(&c);
             wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
         };
         let Some(audience) = audience else {
@@ -263,8 +265,9 @@ impl AccountSessions for Platform {
         // 预检链上真实 audience（只读，不消费）：不一致直接拒绝，避免误消费对方链。
         // audience 列在链生命周期内不可变，预检与旋转之间不存在被改写的窗口。
         let row_audience = {
-            let conn = self.db().lock()?;
-            let exec = wxlike_identity::sqlport::SqliteExec(&conn);
+            // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
+            let c = self.db().acquire();
+            let exec = StorageSqlExec(&c);
             wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
         };
         let Some(row_audience) = row_audience else {

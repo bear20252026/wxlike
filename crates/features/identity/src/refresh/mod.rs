@@ -318,6 +318,12 @@ fn replay_outcome<E: SqlExec + ?Sized>(
     // 就地再发一枚后继——客户端拿到的仍是可用令牌，链路不受伤。
     let in_window = row.expires_at > now && within_grace(used_at, now) && row.grace_at.is_none();
     if in_window {
+        // P2-1：宽限补发不得绕过会话存活检查。登出/设备下线已删掉 access 行时，
+        // 即便旧 refresh 仍在 120s 宽限窗口内也不能 mint 新后继；返回 None 交给
+        // dead_chain_reason 走 SessionGone 吊销整链（登出优先于丢包宽限）。
+        if !access_alive_with(exec, &row.sid, now)? {
+            return Ok(None);
+        }
         if let Some(rotated) = mint_grace_successor_with(exec, row, now)? {
             return Ok(Some(RotateOutcome::Rotated(rotated)));
         }

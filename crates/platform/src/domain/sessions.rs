@@ -14,14 +14,14 @@
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::sessions`]。
 
 use crate::domain::repo::sessions::{lookup_live, BackendSessionsRepo};
-use crate::domain::repo::users::BackendUsersRepo;
+use crate::domain::sessions_tx::{insert_session_on, revoke_access_on_replay};
 use crate::error::{PlatformError, Result};
 use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
 use serde::Serialize;
 use wxlike_identity::refresh::{self, Rotated};
 use wxlike_identity::IdError;
-use wxlike_persistence::{NewSession, SessionsRepo, UsersRepo};
+use wxlike_persistence::SessionsRepo;
 
 /// device_id 的长度上限（客户端生成串，超长按畸形拒绝）。
 const DEVICE_ID_MAX_LEN: usize = 64;
@@ -106,42 +106,8 @@ impl Platform {
         ip: &str,
         audience: &str,
     ) -> Result<String> {
-        let audience = match audience {
-            "user" | "admin" => audience,
-            _ => {
-                return Err(PlatformError::BadInput(
-                    "audience must be \"user\" or \"admin\"",
-                ))
-            }
-        };
-        let token = crate::auth::random_hex(crate::auth::TOKEN_BYTES);
-        let token_digest = crate::auth::token_digest(&token);
-        let sid = crate::auth::random_hex(6);
-        let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        // 注销后的账号不得再拿到任何会话（#114）。刷新链也在 `logout_all`
-        // 里一并作废，这里是第二道：即便有人手工插了一行会话、或哪条路径
-        // 漏判，签发环节也拒绝。
-        if !BackendUsersRepo::new(&c)?.active_exists(user_id)? {
-            return Err(PlatformError::NotFound);
-        }
-        // G02-09 治理闸门（集成请求 REQ-G00-governance-session-linkage）：
-        // 被封禁/停用的账号不再签发任何会话——登录、设备重登、内部签发全部
-        // 经过这一个咽喉。临时封禁到期自动放行（域内惰性判定）。
-        crate::domain::repo::sessions::ensure_active_port(&c, user_id, now)?;
-        BackendSessionsRepo::new(&c)?.insert(&NewSession {
-            token: &token_digest,
-            user_id,
-            created_at: now,
-            expires_at: now.saturating_add(ttl_ms as i64),
-            sid: Some(&sid),
-            device_id,
-            device_name,
-            ip,
-            last_seen: now,
-            audience,
-        })?;
-        Ok(token)
+        insert_session_on(&c, user_id, ttl_ms, device_id, device_name, ip, audience)
     }
 
     /// Resolves a token to its user, dropping the row when it has expired.
@@ -252,32 +218,52 @@ impl Platform {
     /// 这里的顺序是"先轮换、再换会话"——轮换失败就不该留下新会话。
     pub(crate) fn rotate_refresh(&self, raw: &str, ip: &str) -> Result<(Rotated, String)> {
         let now = wxlike_core::types::now_ms() as i64;
-        let (outcome, device_name) = self.db().with_tx(|c| {
+        let ttl_ms = self.options().session_ttl_ms;
+        // P2-5：轮换状态机、重放吊销、新 access 签发、sid 挂接与旧 access 清理
+        // 全部在同一个 with_tx 内完成；闭包内只用传入的 `c`，不再开第二条连接
+        // （SQLite 同线程重入 Mutex 会死锁）。
+        let (outcome, token) = self.db().with_tx(|c| {
             let outcome = refresh::rotate_outcome_with(&StorageSqlExec(c), raw, now)?;
-            let name = match &outcome {
+            // P1-1：用户面重放同样在本事务删除平台 access（与 admin 面共用 helper）。
+            if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) =
+                &outcome
+            {
+                revoke_access_on_replay(c, raw, sid)?;
+            }
+            let token = match &outcome {
                 refresh::RotateOutcome::Rotated(rotated) => {
-                    crate::domain::repo::sessions::device_name_by_sid(c, &rotated.sid)?
-                        .unwrap_or_default()
+                    let device_name =
+                        crate::domain::repo::sessions::device_name_by_sid(c, &rotated.sid)?
+                            .unwrap_or_default();
+                    let token = insert_session_on(
+                        c,
+                        &rotated.user_id,
+                        ttl_ms,
+                        &rotated.device_id,
+                        &device_name,
+                        ip,
+                        "user",
+                    )?;
+                    let digest = crate::auth::token_digest(&token);
+                    crate::domain::repo::sessions::update_sid(c, &digest, &rotated.sid)?;
+                    crate::domain::repo::sessions::delete_by_sid_except_token(
+                        c,
+                        &rotated.sid,
+                        &digest,
+                    )?;
+                    Some(token)
                 }
-                refresh::RotateOutcome::Rejected(_) => String::new(),
+                refresh::RotateOutcome::Rejected(_) => None,
             };
-            Ok((outcome, name))
+            Ok((outcome, token))
         })?;
+        // 保持既有错误映射：Rejected 经 into_result 折成 Unauthorized/Expired 等。
         let rotated = outcome.into_result()?;
-        let token = self.create_session_for_device(
-            &rotated.user_id,
-            self.options().session_ttl_ms,
-            &rotated.device_id,
-            &device_name,
-            ip,
-        )?;
-        // 新会话沿用链上的 sid：同一台设备只有一个 sid，撤销时一并失效。
-        let digest = crate::auth::token_digest(&token);
-        self.db().with_tx(|c| {
-            crate::domain::repo::sessions::update_sid(c, &digest, &rotated.sid)?;
-            crate::domain::repo::sessions::delete_by_sid_except_token(c, &rotated.sid, &digest)?;
-            Ok(())
-        })?;
+        let Some(token) = token else {
+            return Err(PlatformError::Internal(
+                "rotate committed without an access token".into(),
+            ));
+        };
         Ok((rotated, token))
     }
 
@@ -292,25 +278,45 @@ impl Platform {
     /// 一并删除，整链原子吊销；admin/user 链 sid 不同，互不牵连。
     pub(crate) fn rotate_refresh_audience(&self, raw: &str, ip: &str) -> Result<(Rotated, String)> {
         let now = wxlike_core::types::now_ms() as i64;
-        let (outcome, device_name) = self.db().with_tx(|c| {
+        let ttl_ms = self.options().session_ttl_ms;
+        // P2-5：与用户面同一事务边界——轮换 + 重放吊销 + 新 access + sid 挂接 +
+        // 旧 access 清理一次提交，失败整体回滚，不留半截新会话。
+        let (outcome, token) = self.db().with_tx(|c| {
             let outcome = refresh::rotate_outcome_with(&StorageSqlExec(c), raw, now)?;
             if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) =
                 &outcome
             {
-                // identity 已在本事务 `revoke_sid_with`（identity_refresh.revoked_at）；
-                // 平台 access 会话按 user_id+sid 同事务删除，避免重放后旧 access 仍有效。
-                if let Some(row) = refresh::find_with(&StorageSqlExec(c), raw)? {
-                    BackendSessionsRepo::new(c)?.revoke_by_sid(&row.user_id, sid)?;
-                }
+                // identity 已在本事务 revoke_sid_with（revoked_at）；平台 access
+                // 按 user_id+sid 同事务删除（P1-1，与用户面共用 helper）。
+                revoke_access_on_replay(c, raw, sid)?;
             }
-            let name = match &outcome {
+            let token = match &outcome {
                 refresh::RotateOutcome::Rotated(rotated) => {
-                    crate::domain::repo::sessions::device_name_by_sid(c, &rotated.sid)?
-                        .unwrap_or_default()
+                    let device_name =
+                        crate::domain::repo::sessions::device_name_by_sid(c, &rotated.sid)?
+                            .unwrap_or_default();
+                    // 新 access 沿用链上 audience（admin 链 → admin access）。
+                    let token = insert_session_on(
+                        c,
+                        &rotated.user_id,
+                        ttl_ms,
+                        &rotated.device_id,
+                        &device_name,
+                        ip,
+                        rotated.audience.as_str(),
+                    )?;
+                    let digest = crate::auth::token_digest(&token);
+                    crate::domain::repo::sessions::update_sid(c, &digest, &rotated.sid)?;
+                    crate::domain::repo::sessions::delete_by_sid_except_token(
+                        c,
+                        &rotated.sid,
+                        &digest,
+                    )?;
+                    Some(token)
                 }
-                refresh::RotateOutcome::Rejected(_) => String::new(),
+                refresh::RotateOutcome::Rejected(_) => None,
             };
-            Ok((outcome, name))
+            Ok((outcome, token))
         })?;
         let rotated = match outcome {
             refresh::RotateOutcome::Rotated(rotated) => rotated,
@@ -323,22 +329,11 @@ impl Platform {
                 });
             }
         };
-        // 新 access 沿用链上 audience（admin 链 → admin access），不复用硬编码 user。
-        let token = self.create_session_for_device_audience(
-            &rotated.user_id,
-            self.options().session_ttl_ms,
-            &rotated.device_id,
-            &device_name,
-            ip,
-            rotated.audience.as_str(),
-        )?;
-        // 新会话沿用链上的 sid：同一台设备只有一个 sid，撤销时一并失效。
-        let digest = crate::auth::token_digest(&token);
-        self.db().with_tx(|c| {
-            crate::domain::repo::sessions::update_sid(c, &digest, &rotated.sid)?;
-            crate::domain::repo::sessions::delete_by_sid_except_token(c, &rotated.sid, &digest)?;
-            Ok(())
-        })?;
+        let Some(token) = token else {
+            return Err(PlatformError::Internal(
+                "rotate committed without an access token".into(),
+            ));
+        };
         Ok((rotated, token))
     }
 
