@@ -15,9 +15,9 @@ impl AppState {
         // 桌面端拿不到"WiFi 还是 4G"，所以用 `WXLIKE_NET_KIND` 显式指定，
         // 不指定就是 unknown（按最保守的 15 秒起步，收敛后自动变长）。
         let hb_dir = path.parent().map(std::path::Path::to_path_buf);
-        let _ = wxlike_net::heartbeat::Heartbeat::init(
-            wxlike_net::heartbeat::NetProfile::from_env(),
-            wxlike_net::heartbeat::store_in(hb_dir.as_deref()),
+        let _ = wxlike_transport_client::heartbeat::Heartbeat::init(
+            wxlike_transport_client::heartbeat::NetProfile::from_env(),
+            wxlike_transport_client::heartbeat::store_in(hb_dir.as_deref()),
         );
         // 重启后离线也要能继续清理：TTL 与开关一起落在本地库。
         let persisted = store.load_secret_ttls().unwrap_or_default();

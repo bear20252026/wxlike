@@ -18,7 +18,8 @@ use async_trait::async_trait;
 use wxlike_core::Envelope;
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::RouteTable;
-use wxlike_net::{run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 /// 包一层 `MemoryRoutes`，只为了数续租次数。
 struct CountingRoutes {

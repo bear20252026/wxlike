@@ -18,6 +18,8 @@ wxlike-core = { path = "../core" }
 wxlike-types = { path = "../types" }
 wxlike-client-core = { path = "../client-core" }
 wxlike-client-native = { path = "../client-native" }
+# 方向1：纯客户端实时传输层（WS 长连接/心跳/断线重连；零 axum/tower 服务端栈）
+wxlike-transport-client = { path = "../transport-client" }
 # 客户端直连混元翻译（local_direct）：FFI 薄封装复用 wxlike-translation 唯一实现
 wxlike-translation = { path = "../translation" }
 tokio = { workspace = true }

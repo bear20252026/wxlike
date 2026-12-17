@@ -8,8 +8,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use wxlike_core::{Envelope, MsgBody, Store};
-use wxlike_net::Client;
 use wxlike_server::{start_stack, StackOptions};
+use wxlike_transport_client::Client;
 
 /// Minimal WS-side client speaking the wxlike wire protocol: one binary
 /// WebSocket message per bincode WireFrame; Hello first.

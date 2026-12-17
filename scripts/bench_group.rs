@@ -17,7 +17,8 @@ use tokio::sync::RwLock;
 use wxlike_core::{now_ms, Envelope};
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::MqRouter;
-use wxlike_net::{run_mq_hub_with, Client, Membership, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, Membership, MqHubOptions};
+use wxlike_transport_client::Client;
 
 const MEMBERS: usize = 200;
 const MSGS_PER_SEC: u64 = 50;

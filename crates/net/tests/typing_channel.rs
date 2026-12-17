@@ -8,7 +8,8 @@ use wxlike_core::custom_kind;
 use wxlike_core::{Envelope, MsgBody, Store};
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::MqRouter;
-use wxlike_net::{run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 async fn stack() -> (
     wxlike_net::MqHub,

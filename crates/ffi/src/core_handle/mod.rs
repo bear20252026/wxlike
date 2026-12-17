@@ -53,6 +53,7 @@ mod worker;
 
 // 私有 glob：把各子模块的 `pub(super)` 条目引入 core_handle 作用域，供本文件 impl 与
 // 兄弟子模块经 `use super::*` 访问；不向 crate 根再导出（CoreHandle/EventSink 已在本文件 pub）。
+pub(crate) use events::Sinks;
 use events::*;
 use frames::*;
 use queue::*;

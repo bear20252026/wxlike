@@ -1,0 +1,207 @@
+//! 实时长连接：WS 入站消息与连接态事件经既有 [`crate::EventSink`] 回调推给原生壳。
+//!
+//! 传输实现全部在 `wxlike-transport-client`（纯客户端、零 axum/tower）；
+//! 这里只负责：连接生命周期（`start_realtime` / `stop_realtime` / `realtime_status`）、
+//! 事件 JSON 帧（沿用 `CoreHandle` 的 `EventSink` 回调与专用分发线程）、
+//! 入站消息写入本地渲染缓存。
+
+use super::*;
+
+use crate::types::RealtimeInfo;
+use wxlike_transport_client::{
+    spawn_realtime, RealtimeConfig, RealtimeEvent, RealtimeHandle, RealtimeStatus,
+};
+
+/// 一次实时长连接会话：句柄 + 专用单worker tokio 运行时。
+pub(super) struct RealtimeSession {
+    handle: RealtimeHandle,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl RealtimeSession {
+    pub(super) fn stop(&mut self) {
+        self.handle.stop();
+        if let Some(runtime) = self.runtime.take() {
+            // 实时任务已经 abort；后台关闭运行时，不在 FFI 调用线程上阻塞等待。
+            runtime.shutdown_background();
+        }
+    }
+}
+
+impl Drop for RealtimeSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ConnectedFrame<'a> {
+    kind: &'static str,
+    user_id: &'a str,
+    session_id: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct MessageFrame<'a> {
+    kind: &'static str,
+    message: &'a ChatMessage,
+}
+
+#[derive(serde::Serialize)]
+struct ReasonFrame<'a> {
+    kind: &'static str,
+    reason: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct ReconnectingFrame {
+    kind: &'static str,
+    attempt: u32,
+}
+
+fn event_json<T: serde::Serialize>(frame: &T) -> String {
+    serde_json::to_string(frame)
+        .unwrap_or_else(|_| "{\"kind\":\"realtime.serialization_failed\"}".to_string())
+}
+
+/// 把传输层事件转成 FFI 事件帧：连接态直接推，入站消息先落本地缓存再推。
+///
+/// `my_id` 初始取本地知识，收到 `Connected{user_id}` 后以服务端 `HelloAck`
+/// 返回的身份为准，保证 `ChatMessage.mine` 的判断在 Rust 侧完成。
+fn realtime_callback(
+    cache: Arc<Cache>,
+    sinks: Arc<crate::core_handle::Sinks>,
+    initial_my_id: String,
+) -> impl Fn(RealtimeEvent) + Send + Sync + 'static {
+    let my_id = Mutex::new(initial_my_id);
+    move |event| {
+        let text = match event {
+            RealtimeEvent::Connected {
+                user_id,
+                session_id,
+            } => {
+                *my_id.lock().unwrap_or_else(PoisonError::into_inner) = user_id.clone();
+                event_json(&ConnectedFrame {
+                    kind: "realtime.connected",
+                    user_id: &user_id,
+                    session_id: &session_id,
+                })
+            }
+            RealtimeEvent::Message(env) => {
+                let me = my_id.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                match envelope_message(env.as_ref(), &me) {
+                    Some(message) => {
+                        let _ = cache.put_messages(std::slice::from_ref(&message));
+                        event_json(&MessageFrame {
+                            kind: "realtime.message",
+                            message: &message,
+                        })
+                    }
+                    // 瞬态 typing 不落缓存、不产生渲染行；回调层直接忽略。
+                    None => return,
+                }
+            }
+            RealtimeEvent::Disconnected { reason } => event_json(&ReasonFrame {
+                kind: "realtime.disconnected",
+                reason: &reason,
+            }),
+            RealtimeEvent::Reconnecting { attempt } => event_json(&ReconnectingFrame {
+                kind: "realtime.reconnecting",
+                attempt,
+            }),
+            RealtimeEvent::Rejected { reason } => event_json(&ReasonFrame {
+                kind: "realtime.rejected",
+                reason: &reason,
+            }),
+        };
+        sinks.fan_out(&text);
+    }
+}
+
+#[uniffi::export]
+impl WxlikeClient {
+    /// 注册实时事件回调（沿用既有 [`crate::EventSink`] 接口；每个 sink 一条分发线程）。
+    ///
+    /// 事件 JSON 的 `kind`：
+    /// * `realtime.connected` — `{user_id, session_id}`（WS 握手成功）；
+    /// * `realtime.message` — `{message: ChatMessage}`（入站消息，同时写入本地缓存）；
+    /// * `realtime.disconnected` — `{reason}`（断线，随后会自动重连）；
+    /// * `realtime.reconnecting` — `{attempt}`（第 N 次重连尝试）；
+    /// * `realtime.rejected` — `{reason}`（凭据被拒，不再重连）。
+    pub fn subscribe_events(&self, sink: Box<dyn crate::EventSink>) -> Result<(), WxlikeError> {
+        self.sinks.register(Arc::from(sink), &self.stop);
+        Ok(())
+    }
+
+    /// 启动实时长连接：连接 `<base>/ws`，发 `Hello{token}` 握手，成功后通过
+    /// [`WxlikeClient::subscribe_events`] 回调推送入站消息与连接态；断线自动退避重连。
+    ///
+    /// 要求已有 access token；重复调用幂等（已在运行时直接返回 `Ok`）。
+    pub fn start_realtime(&self) -> Result<(), WxlikeError> {
+        let token = self
+            .token()
+            .ok_or_else(|| WxlikeError::unauthorized("还没有登录：先 register 或 login"))?;
+        if !usable_token(&token) {
+            return Err(WxlikeError::invalid("token 不可用，无法建立实时连接"));
+        }
+        let mut slot = self.realtime.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return Ok(());
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("wxlike-realtime")
+            .enable_all()
+            .build()
+            .map_err(|err| WxlikeError::unexpected(format!("实时连接运行时创建失败：{err}")))?;
+        let config = RealtimeConfig::new(self.base.clone(), token);
+        let callback = realtime_callback(
+            Arc::clone(&self.cache),
+            Arc::clone(&self.sinks),
+            self.my_id(),
+        );
+        let handle = {
+            let _enter = runtime.enter();
+            spawn_realtime(config, callback)
+        };
+        *slot = Some(RealtimeSession {
+            handle,
+            runtime: Some(runtime),
+        });
+        Ok(())
+    }
+
+    /// 停止实时长连接（幂等）。凭据与本地缓存不受影响。
+    pub fn stop_realtime(&self) {
+        let session = self
+            .realtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(mut session) = session {
+            session.stop();
+        }
+    }
+
+    /// 实时长连接状态快照（不联网）。
+    pub fn realtime_status(&self) -> RealtimeInfo {
+        let slot = self.realtime.lock().unwrap_or_else(PoisonError::into_inner);
+        match slot.as_ref() {
+            Some(session) => {
+                let status: RealtimeStatus = session.handle.status();
+                RealtimeInfo {
+                    running: true,
+                    connected: status.connected,
+                    attempts: i64::from(status.attempts),
+                    last_error: status.last_error,
+                }
+            }
+            None => RealtimeInfo {
+                running: false,
+                connected: false,
+                attempts: 0,
+                last_error: String::new(),
+            },
+        }
+    }
+}

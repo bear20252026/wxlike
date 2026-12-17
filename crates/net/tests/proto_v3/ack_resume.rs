@@ -25,9 +25,10 @@ async fn stored_ack_is_what_retires_a_parked_frame_not_the_write() {
         .unwrap()
     };
     // bob is nowhere online: the frame is parked
-    let alice = wxlike_net::Client::connect(hub.local_addr().unwrap(), "localhost", "alice")
-        .await
-        .unwrap();
+    let alice =
+        wxlike_transport_client::Client::connect(hub.local_addr().unwrap(), "localhost", "alice")
+            .await
+            .unwrap();
     alice
         .send(&Envelope::direct(
             "dm",
@@ -117,9 +118,10 @@ async fn stored_ack_is_what_retires_a_parked_frame_not_the_write() {
 async fn a_v2_peer_keeps_the_legacy_ack_on_write() {
     let offline = MemoryOffline::new(500);
     let hub = hub_with_store(Limits::default(), false, offline.clone()).await;
-    let alice = wxlike_net::Client::connect(hub.local_addr().unwrap(), "localhost", "alice")
-        .await
-        .unwrap();
+    let alice =
+        wxlike_transport_client::Client::connect(hub.local_addr().unwrap(), "localhost", "alice")
+            .await
+            .unwrap();
     alice
         .send(&Envelope::direct(
             "dm",
@@ -177,9 +179,10 @@ async fn resume_answers_with_the_range_the_device_is_missing() {
         .await
         .unwrap()
     };
-    let alice = wxlike_net::Client::connect(hub.local_addr().unwrap(), "localhost", "alice")
-        .await
-        .unwrap();
+    let alice =
+        wxlike_transport_client::Client::connect(hub.local_addr().unwrap(), "localhost", "alice")
+            .await
+            .unwrap();
     for text in ["one", "two", "three"] {
         alice
             .send(&Envelope::direct(

@@ -4,7 +4,8 @@
 //! self-signed certificate, so a second hub under the same server name is
 //! exactly the "forged certificate" scenario the task book asks for.
 
-use wxlike_net::transport::{connect_tofu, make_server_endpoint, TofuPins};
+use wxlike_net::transport::make_server_endpoint;
+use wxlike_transport_client::transport::{connect_tofu, TofuPins};
 
 fn pin_file(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("wxlike-tofu-{}-{}.json", std::process::id(), tag))
@@ -146,7 +147,7 @@ async fn client_connect_verified_uses_tofu() {
     //
     // 顺带说明语义变化：`user_id` 不再是客户端传进去的，而是 `HelloAck`
     // 告诉客户端的（issue #3）——所以这个测试也不该再断言 "alice"。
-    let conn = wxlike_net::transport::connect_tofu(addr, "localhost", &pins_path)
+    let conn = wxlike_transport_client::transport::connect_tofu(addr, "localhost", &pins_path)
         .await
         .unwrap();
     assert!(conn.close_reason().is_none());
@@ -155,7 +156,7 @@ async fn client_connect_verified_uses_tofu() {
     // a different hub under the pinned name is refused at the transport layer
     let (_other, other_addr) = free_endpoint();
     assert!(
-        wxlike_net::transport::connect_tofu(other_addr, "localhost", &pins_path)
+        wxlike_transport_client::transport::connect_tofu(other_addr, "localhost", &pins_path)
             .await
             .is_err()
     );
@@ -209,15 +210,17 @@ async fn pin_store_is_written_atomically() {
 fn load_checked_separates_missing_from_corrupt() {
     let pins_path = pin_file("checked");
     let _ = std::fs::remove_file(&pins_path);
-    assert!(wxlike_net::transport::TofuPins::load_checked(&pins_path)
-        .unwrap()
-        .is_empty());
+    assert!(
+        wxlike_transport_client::transport::TofuPins::load_checked(&pins_path)
+            .unwrap()
+            .is_empty()
+    );
 
     std::fs::write(&pins_path, b"[]").unwrap();
-    let err = wxlike_net::transport::TofuPins::load_checked(&pins_path)
+    let err = wxlike_transport_client::transport::TofuPins::load_checked(&pins_path)
         .expect_err("an array is not a pin map");
     assert!(matches!(
         err,
-        wxlike_net::transport::PinStoreError::Corrupt { .. }
+        wxlike_transport_client::transport::PinStoreError::Corrupt { .. }
     ));
 }

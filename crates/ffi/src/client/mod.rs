@@ -98,12 +98,25 @@ pub struct WxlikeClient {
     pub(super) send_lock: Mutex<()>,
     pub(super) policy: Policy,
     pub(super) outbox: Outbox,
-    pub(super) cache: Cache,
+    pub(super) cache: Arc<Cache>,
+    /// 实时事件回调（沿用 CoreHandle 的 [`EventSink`] 与专用分发线程）。
+    pub(super) sinks: Arc<crate::core_handle::Sinks>,
+    /// 实时长连接会话（`start_realtime` 之后存在；Drop/`stop_realtime` 停止）。
+    pub(super) realtime: Mutex<Option<realtime::RealtimeSession>>,
 }
 
 impl Drop for WxlikeClient {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(mut session) = self
+            .realtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            session.stop();
+        }
+        self.sinks.wake_all();
         let _ = self
             .wake
             .lock()
@@ -123,6 +136,7 @@ mod media;
 mod messages;
 mod outbox;
 mod profile;
+mod realtime;
 
 /// QR 路径前缀与公开端点（契约 7.7）。
 const QR_LOGIN_PREFIX: &str = "/api/qr/login";

@@ -4,6 +4,9 @@
 //! enum variants by declaration order, so **new variants must be appended**;
 //! reordering or inserting one silently breaks every existing peer.
 
+#[cfg(feature = "frame-io")]
+pub mod framing;
+
 use serde::{Deserialize, Serialize};
 use wxlike_core::Envelope;
 

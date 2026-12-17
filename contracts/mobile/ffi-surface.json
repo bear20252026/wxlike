@@ -390,6 +390,15 @@
       ]
     },
     {
+      "name": "RealtimeInfo",
+      "fields": [
+        "running",
+        "connected",
+        "attempts",
+        "last_error"
+      ]
+    },
+    {
       "name": "SendOutcome",
       "fields": [
         "task_id",
@@ -821,6 +830,12 @@
       "kind": "method"
     },
     {
+      "id": "WxlikeClient.realtime_status",
+      "owner": "WxlikeClient",
+      "name": "realtime_status",
+      "kind": "method"
+    },
+    {
       "id": "WxlikeClient.recall_message",
       "owner": "WxlikeClient",
       "name": "recall_message",
@@ -926,6 +941,24 @@
       "id": "WxlikeClient.set_token",
       "owner": "WxlikeClient",
       "name": "set_token",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.start_realtime",
+      "owner": "WxlikeClient",
+      "name": "start_realtime",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.stop_realtime",
+      "owner": "WxlikeClient",
+      "name": "stop_realtime",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.subscribe_events",
+      "owner": "WxlikeClient",
+      "name": "subscribe_events",
       "kind": "method"
     },
     {

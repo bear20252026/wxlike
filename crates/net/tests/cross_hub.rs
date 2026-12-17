@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use wxlike_core::{Envelope, Store};
 use wxlike_mq::{memory::MemoryMq, memory::MemoryRoutes, MqRouter};
-use wxlike_net::{run_mq_hub, run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub, run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 #[tokio::test]
 async fn direct_message_routes_across_hubs_via_mq() {

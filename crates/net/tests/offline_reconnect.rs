@@ -9,7 +9,8 @@ use wxlike_core::{Envelope, MsgBody};
 use wxlike_mq::memory::{MemoryMq, MemoryReliableMq, MemoryRoutes};
 use wxlike_mq::{MqRouter, ReliableQueue};
 use wxlike_net::offline::{MemoryOffline, OfflineStore, SqliteOffline};
-use wxlike_net::{run_mq_hub_with, Client, MqHub, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHub, MqHubOptions};
+use wxlike_transport_client::Client;
 
 fn temp_db(tag: &str) -> String {
     let dir = std::env::temp_dir().join(format!("wxlike-offline-{}-{tag}", std::process::id()));

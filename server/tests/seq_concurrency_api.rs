@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use wxlike_core::MsgBody;
-use wxlike_net::Client;
 use wxlike_server::{start_stack, StackOptions};
+use wxlike_transport_client::Client;
 
 /// 发送成员数；每个成员发 [`PER_SENDER`] 条，合计 [`TOTAL`] 路并发。
 const SENDERS: usize = 5;

@@ -11,7 +11,8 @@ use wxlike_core::types::{custom_kind, MsgBody, MsgKind};
 use wxlike_core::{Envelope, Store};
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::MqRouter;
-use wxlike_net::{run_mq_hub_with, Client, Membership, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, Membership, MqHubOptions};
+use wxlike_transport_client::Client;
 
 /// Test double for the platform's group table.
 struct Stub {

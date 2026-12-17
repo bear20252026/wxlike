@@ -7,9 +7,8 @@ use std::time::Duration;
 use wxlike_core::{Envelope, Store};
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::MqRouter;
-use wxlike_net::{
-    run_mq_hub_with, Client, DeliveryPolicy, MqHubOptions, SendGate, MAX_SEND_GATE_SLEEP_MS,
-};
+use wxlike_net::{run_mq_hub_with, DeliveryPolicy, MqHubOptions, SendGate, MAX_SEND_GATE_SLEEP_MS};
+use wxlike_transport_client::Client;
 
 /// 按内容裁决的策略：含 "blocked" 拒、含 "slow" 限速、含 "nap" 退避、
 /// 含 "oversleep" 请求超过上限的退避，其余放行。

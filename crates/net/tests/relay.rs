@@ -1,7 +1,8 @@
 //! Integration test (legacy broadcast hub): two clients exchange envelopes.
 
 use wxlike_core::Envelope;
-use wxlike_net::{run_hub, Client};
+use wxlike_net::run_hub;
+use wxlike_transport_client::Client;
 
 #[tokio::test]
 async fn two_clients_relay_bidirectional() {

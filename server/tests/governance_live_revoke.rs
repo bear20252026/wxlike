@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use wxlike_core::types::now_ms;
 use wxlike_identity::{device, session, Audience};
-use wxlike_net::Client;
 use wxlike_server::{start_stack, Stack, StackOptions};
+use wxlike_transport_client::Client;
 
 fn opts() -> (StackOptions, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(

@@ -8,7 +8,7 @@
 //!
 //! * platform data plane (accounts, friends, groups, wallet, media) over
 //!   HTTP ([`http`]);
-//! * message transport over the QUIC hub ([`wxlike_net::Client`]), with
+//! * message transport over the QUIC hub ([`wxlike_transport_client::Client`]), with
 //!   WP-12 TOFU certificate pinning — first connect pins the hub cert
 //!   fingerprint under the app data dir, a changed cert is refused.
 //!
@@ -30,7 +30,7 @@ use tauri::Manager as _;
 use wxlike_core::custom_kind;
 use wxlike_core::e2ee::{Crypto, DEVICE_KEY_BYTES};
 use wxlike_core::{Envelope, MsgBody, MsgId};
-use wxlike_net::Client;
+use wxlike_transport_client::Client;
 
 pub mod callrtc;
 

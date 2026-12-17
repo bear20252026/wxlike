@@ -59,6 +59,7 @@ features = ["input-native"]
 
 [dev-dependencies]
 # `insecure-lab`：集成测试用跳过证书校验的 `Client::connect`。
-wxlike-net = { path = "../net", features = ["insecure-lab"] }
+wxlike-net = { path = "../net" }
+wxlike-transport-client = { path = "../transport-client", features = ["insecure-lab"] }
 wxlike-mq = { path = "../mq" }
 tokio = { workspace = true }

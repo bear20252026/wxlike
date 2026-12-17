@@ -90,7 +90,11 @@ nats = ["wxlike-mq/nats", "dep:async-nats"]
 [dev-dependencies]
 # 集成测试用 `Client::connect`（跳过证书校验）。它只在 `insecure-lab` feature
 # 打开时存在，所以这里显式开；生产构建不走 dev-dependencies，不受影响。
-wxlike-net = { path = "../crates/net", features = ["insecure-lab"] }
+wxlike-net = { path = "../crates/net" }
+# 方向1拆包后，测试里的 `Client` 来自纯客户端传输层（insecure-lab 仅测试打开）。
+wxlike-transport-client = { path = "../crates/transport-client", features = ["insecure-lab"] }
+# 方向1：集成测试验证 Android FFI 实时长连接（EventSink 回调收到服务端推送，不轮询）。
+wxlike-ffi = { path = "../crates/ffi" }
 # M-36：集成测试需要签发 Admin audience 会话，验证真实管理端点→平台→hub 的链路。
 wxlike-identity = { path = "../crates/features/identity" }
 # integration tests drive the real HTTP surface (ureq matches the UI's client)

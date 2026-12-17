@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use wxlike_core::{Envelope, MsgBody};
 use wxlike_mq::MqRouter;
-use wxlike_net::Client;
 use wxlike_rtc::call::{Action, CallManager};
 use wxlike_rtc::signal::{Signal, SignalContent};
 use wxlike_rtc::state::{End, Phase};
+use wxlike_transport_client::Client;
 
 async fn hub() -> anyhow::Result<wxlike_net::MqHub> {
     let router = MqRouter::new(

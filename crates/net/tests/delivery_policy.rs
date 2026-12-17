@@ -10,7 +10,8 @@ use std::time::Duration;
 use wxlike_core::{Envelope, MsgBody, Store};
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::MqRouter;
-use wxlike_net::{run_mq_hub_with, Client, DeliveryPolicy, Membership, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, DeliveryPolicy, Membership, MqHubOptions};
+use wxlike_transport_client::Client;
 
 /// 静态成员表：g-muted = loud/boss/fan。
 struct StaticMembership;

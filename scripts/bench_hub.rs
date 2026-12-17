@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wxlike_core::{Envelope, MsgBody, MsgKind, PROTOCOL_VERSION};
-use wxlike_net::Client;
+use wxlike_transport_client::Client;
 
 struct Config {
     conns: usize,

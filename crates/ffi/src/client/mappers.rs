@@ -1,6 +1,9 @@
 //! 把客户端/服务端 JSON 行映射成移动端可渲染的类型。
 
+use std::fmt::Write as _;
+
 use super::*;
+use wxlike_core::{Envelope, MsgBody};
 
 pub(super) fn entry_of(task: OutboxTask, state: OutboxState) -> OutboxEntry {
     OutboxEntry {
@@ -150,6 +153,105 @@ pub(super) fn row_to_message(row: &Value, my_id: &str, fallback_conv: &str) -> C
         duration_ms,
         waveform,
     }
+}
+
+/// 服务端下发的原始信封 → 可渲染的消息行（实时推送路径）。
+///
+/// 瞬态 typing 信号返回 `None`（不落缓存、不产生气泡）。普通文本/系统/撤回/
+/// 富媒体与 `row_to_message` 保持同一套渲染口径。
+pub(super) fn envelope_message(env: &Envelope, my_id: &str) -> Option<ChatMessage> {
+    if env.is_typing() {
+        return None;
+    }
+    let mine = !my_id.is_empty() && env.sender == my_id;
+    let (kind, text, media_id, duration_ms, waveform) = match &env.body {
+        MsgBody::Text(text) => (
+            "text".to_string(),
+            text.clone(),
+            String::new(),
+            0,
+            Vec::new(),
+        ),
+        MsgBody::Notice(text) => (
+            "system".to_string(),
+            text.clone(),
+            String::new(),
+            0,
+            Vec::new(),
+        ),
+        MsgBody::Bytes(_) => (
+            "blob".to_string(),
+            String::new(),
+            String::new(),
+            0,
+            Vec::new(),
+        ),
+        MsgBody::Recall { .. } => (
+            "recall".to_string(),
+            if mine {
+                "你撤回了一条消息".to_string()
+            } else {
+                "对方撤回了一条消息".to_string()
+            },
+            String::new(),
+            0,
+            Vec::new(),
+        ),
+        MsgBody::Custom { kind, payload } => custom_fields(kind, payload),
+    };
+    Some(ChatMessage {
+        conv: env.conv_id.clone(),
+        seq: env.seq as i64,
+        msg_id: msg_id_hex(&env.msg_id),
+        sender: env.sender.clone(),
+        kind,
+        text,
+        media_id,
+        quote_of: env.quote_of.map(|id| msg_id_hex(&id)).unwrap_or_default(),
+        sent_at_ms: env.sent_at_ms as i64,
+        withdrawn: false,
+        mine,
+        duration_ms,
+        waveform,
+    })
+}
+
+fn custom_fields(kind: &str, payload: &Value) -> (String, String, String, i64, Vec<i64>) {
+    let normalized = if kind == wxlike_core::msgmeta::rich_kind::VOICE {
+        "voice".to_string()
+    } else {
+        kind.to_string()
+    };
+    let text = match normalized.as_str() {
+        "voice" | "image" => String::new(),
+        _ => payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    };
+    let media_id = payload
+        .get("media_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let duration_ms = payload
+        .get("duration_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let waveform = waveform_from_value(payload.get("waveform"));
+    (normalized, text, media_id, duration_ms, waveform)
+}
+
+fn msg_id_hex(id: &wxlike_core::MsgId) -> String {
+    if id.iter().all(|byte| *byte == 0) {
+        return String::new();
+    }
+    let mut out = String::with_capacity(32);
+    for byte in id {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 /// 服务端 `conv.list` 的一行 → 本地会话行，带上本地未发计数。

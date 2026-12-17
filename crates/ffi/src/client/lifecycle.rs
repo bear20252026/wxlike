@@ -60,7 +60,7 @@ impl WxlikeClient {
         cleanup_legacy_credentials(&path)?;
         let outbox = Outbox::open(Some(db_path.as_str()))
             .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-        let cache = Cache::open(&path)?;
+        let cache = Arc::new(Cache::open(&path)?);
         let my_id = cache.meta("user_id")?.unwrap_or_default();
 
         let (wake_tx, wake_rx) = std::sync::mpsc::channel();
@@ -80,6 +80,8 @@ impl WxlikeClient {
             policy: Policy::new(["*"], true, false),
             outbox,
             cache,
+            sinks: Arc::new(crate::core_handle::Sinks::default()),
+            realtime: Mutex::new(None),
         });
         spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
         Ok(client)

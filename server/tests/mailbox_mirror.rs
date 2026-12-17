@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 use wxlike_core::Envelope;
-use wxlike_net::Client;
 use wxlike_server::{start_stack, StackOptions};
+use wxlike_transport_client::Client;
 
 /// 必须是**文件**库：`db_path: None` 时 Platform 与 hub 的 MessageStore
 /// 各自开一个独立的内存库，镜像写进 hub 那份、接口读 Platform 那份，

@@ -7,9 +7,12 @@
 //!
 //! 三条边界：
 //!
-//! 1. **不碰 `crates/net`**。那边的 QUIC 客户端与 hub 在同一个 crate 里，
-//!    链接它等于把 axum 塞进手机的 .so。移动端的实时性由 B4 的推送 +
-//!    `history/unread` 的主动拉取承担。
+//! 1. **不碰服务端栈**。实时长连接只依赖纯客户端传输层
+//!    `wxlike-transport-client`（WS/QUIC 客户端、心跳、断线重连、帧编解码），
+//!    不依赖 `wxlike-net`/axum/tower：链接它不会把 web server 塞进手机的 .so。
+//!    实时入站消息与连接态事件经既有 [`EventSink`] 回调推给原生壳
+//!    （`subscribe_events` + `start_realtime`），离线/退避仍由 outbox 与
+//!    `history/unread` 兜底。
 //! 2. **catalog 命令一律走 `wxlike_client::execute::Executor`**。权限判定
 //!    （`crates/cmd` 的 Policy）必须在发请求之前发生，移动端不能绕过它
 //!    自己拼 URL——绕过就是第四套实现。少数**设备侧专用动作**（登录/扫码/
@@ -55,7 +58,7 @@ pub use types::{
     FfiRedPacketClaimView, FfiRedPacketDetail, FfiSmsChallenge, FfiStatementEntry,
     FfiStatementPage, FfiTransfer, FfiTransferDraft, FfiUploadPartAck, FfiUploadProgress,
     FfiWalletBalance, FlushReport, LiveInfo, LiveState, MessagePage, OutboxEntry, OutboxState,
-    OutboxSummary, SendOutcome, SessionInfo, UnreadState,
+    OutboxSummary, RealtimeInfo, SendOutcome, SessionInfo, UnreadState,
 };
 
 uniffi::setup_scaffolding!();

@@ -19,7 +19,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 wxlike-core = { path = "../../crates/core" }
-wxlike-net = { path = "../../crates/net" }
+wxlike-transport-client = { path = "../../crates/transport-client" }
 # S4：宿主装配层把 QUIC 客户端包装成规范 EventSource（QuicEventSource）。
 # 客户端闭包（client-native）不许链接 net（含 axum），故事件源放宿主层。
 wxlike-client-core = { path = "../../crates/client-core" }
