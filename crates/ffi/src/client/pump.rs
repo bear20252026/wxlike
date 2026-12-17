@@ -39,8 +39,8 @@ pub(super) fn pump_once(this: &WxlikeClient) -> Duration {
             Ok(_) => this.clear_pump_error(),
             Err(err) => this.note_pump_error(&err.to_string()),
         }
-        BUSY_TICK
-    } else {
-        IDLE_TICK
     }
+    // 节拍由共享内核决定：在线且有积压走 BUSY_TICK，其余走 IDLE_TICK；
+    // 两者之间的状态抖动已由 online/pending 的实际值覆盖。
+    PumpPolicy::next_tick(online, pending)
 }

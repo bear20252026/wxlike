@@ -12,6 +12,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use wxlike_client_core::outbox_kernel::{prepare_send_payload, PumpPolicy, FLUSH_BATCH};
+
 use serde_json::{json, Value};
 use wxlike_client::execute::Executor;
 use wxlike_client::Http;
@@ -33,6 +35,7 @@ mod commerce;
 mod internal;
 mod mappers;
 mod pump;
+mod refresh;
 // 客户端直连混元翻译（第二轮）：薄封装 wxlike-translation，不碰 client/commerce.rs。
 // pub(crate) 以便 crate 根 lib.rs 经 `pub use client::translation::*` 再导出给集成测试/Kotlin。
 pub(crate) mod translation;
@@ -40,15 +43,8 @@ pub(crate) mod translation;
 use mappers::*;
 use pump::*;
 
-/// 队列里有活干时的补发间隔（与桌面端 `start_outbox_pump` 同口径）。
-const BUSY_TICK: Duration = Duration::from_millis(1_000);
-
-/// 没事做时的轮询间隔。移动端不能像桌面端一样 1 秒一跳——待机耗电是真机上
-/// 最先被用户发现的毛病（参照 `refs/mars` 的长短连与自适应心跳）。
-const IDLE_TICK: Duration = Duration::from_secs(30);
-
-/// 一轮最多发几条。
-const FLUSH_BATCH: u32 = 20;
+// 补发节拍与单轮批量（BUSY_TICK/IDLE_TICK/FLUSH_BATCH）统一定义在
+// `wxlike_client_core::outbox_kernel`，与桌面端共用同一套不变量。
 
 /// `Outbox::due` 只有"到点没有"的语义，没有"列出全部待发送"。给它一个足够大的
 /// `now` 就等于"全都到点了"——UI 的待发送计数不能漏掉还在退避窗口里的消息。
@@ -103,6 +99,8 @@ pub struct WxlikeClient {
     pub(super) sinks: Arc<crate::core_handle::Sinks>,
     /// 实时长连接会话（`start_realtime` 之后存在；Drop/`stop_realtime` 停止）。
     pub(super) realtime: Mutex<Option<realtime::RealtimeSession>>,
+    /// 401 续期单飞状态机（共享内核 `wxlike_client_core::refresh_kernel`）。
+    pub(crate) refresh: refresh::RefreshFlight,
 }
 
 impl Drop for WxlikeClient {

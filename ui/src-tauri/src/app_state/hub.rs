@@ -174,8 +174,11 @@ fn run_outbox_pump(
         // outbox 刷盘是真实发送动作，必须保留；旧 `im-outbox` 旁路事件零订阅
         // （前端入站只听 core://event），0.6.0 双轨清理移除该孤儿发射，
         // 发送统计不再经无订阅的原始事件外发。
-        let _ = outbox.flush_with(now, 20, |task| {
-            flush_outbox_task(&client, &secret, &local, &avalanche, task, now)
-        });
+        // 单轮批量与移动端共用 `outbox_kernel::FLUSH_BATCH`，避免两端各自维护魔数。
+        let _ = outbox.flush_with(
+            now,
+            wxlike_client_core::outbox_kernel::FLUSH_BATCH,
+            |task| flush_outbox_task(&client, &secret, &local, &avalanche, task, now),
+        );
     }
 }

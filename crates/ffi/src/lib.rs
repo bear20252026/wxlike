@@ -58,7 +58,7 @@ pub use types::{
     FfiRedPacketClaimView, FfiRedPacketDetail, FfiSmsChallenge, FfiStatementEntry,
     FfiStatementPage, FfiTransfer, FfiTransferDraft, FfiUploadPartAck, FfiUploadProgress,
     FfiWalletBalance, FlushReport, LiveInfo, LiveState, MessagePage, OutboxEntry, OutboxState,
-    OutboxSummary, RealtimeInfo, SendOutcome, SessionInfo, UnreadState,
+    OutboxSummary, RealtimeInfo, SendOutcome, SessionInfo, SessionRefreshResult, UnreadState,
 };
 
 uniffi::setup_scaffolding!();

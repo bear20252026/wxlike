@@ -170,6 +170,19 @@ pub struct RealtimeInfo {
     pub last_error: String,
 }
 
+/// 一次 401 静默续期的结果（字段不含任何令牌，令牌经 `session_token` 等既有访问器读取）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct SessionRefreshResult {
+    /// 是否已拿到新凭证并回灌内存槽。
+    pub refreshed: bool,
+    /// 是否瞬态失败（网络/5xx/轮换响应损坏重试耗尽），凭证保留可稍后重试。
+    pub retryable: bool,
+    /// 服务端是否明确拒绝（401/`REFRESH_INVALID`），壳侧应清会话降级。
+    pub logout_required: bool,
+    /// 失败原因（可展示，不含令牌）；成功为空串。
+    pub error: String,
+}
+
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct LiveInfo {
     pub state: LiveState,

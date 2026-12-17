@@ -82,6 +82,7 @@ impl WxlikeClient {
             cache,
             sinks: Arc::new(crate::core_handle::Sinks::default()),
             realtime: Mutex::new(None),
+            refresh: refresh::RefreshFlight::new(),
         });
         spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
         Ok(client)
