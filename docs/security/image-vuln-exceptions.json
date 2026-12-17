@@ -1,6 +1,6 @@
 {
   "schema": "wxlike-image-vuln-exceptions/v1",
-  "generated_at": "2026-12-14T07:00:00Z",
+  "generated_at": "2026-12-17T10:30:00Z",
   "scanner": "aquasec/trivy:0.70.0 (CI trivy-action@v0.36.0 bundled v0.70.0)",
   "trivy_db": {
     "schema_version": 2,
@@ -12,14 +12,15 @@
   "scan_report_sha256": {
     "repro-trixie.json": "3f1abeee31ef73040bec2306344993c6dc413a5421af89beba87b5f6049be4eb",
     "trivy-server-image-49662981069.json": "3b3f92009467a23c2f4f47d12e6362a98811291b2ebd999f9f9896ef831682f1",
-    "trivy-server-image-49705028295.json": "0d0d563a0de340980c417a4a901b19c0d04ed99c0fb6f5b2bf0aacc01c3d677d"
+    "trivy-server-image-49705028295.json": "0d0d563a0de340980c417a4a901b19c0d04ed99c0fb6f5b2bf0aacc01c3d677d",
+    "trivy-server-image-49950904548.json": "cd79d493f1621bbd9ebf435cc5284f4618cab36e37021d5f71a8b5a932ff46a3"
   },
   "counts": {
     "critical": 0,
-    "high_total": 56,
-    "high_unfixed": 56,
-    "exception_cves": 15,
-    "exception_package_rows": 56
+    "high_total": 60,
+    "high_unfixed": 60,
+    "exception_cves": 16,
+    "exception_package_rows": 60
   },
   "note": "本台账是例外登记载体（审计），在门禁补丁落地前不被 summarize_image_scan.py 读取；禁止把它当作永久 allowlist。所有条目 expires_at=2027-01-14，到期失败关闭。",
   "exceptions": [
@@ -514,6 +515,40 @@
       "expires_at": "2027-01-14",
       "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
       "review_policy": "到期前 7 天(2027-01-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "由 ci/jobs/server/image_scan_exceptions.py 将本条物化为 .trivyignore.yaml（id + purls + expired_at），C9 trivy-action 经 trivyignores 传入；到期后生成器以 ::error:: 退出 1 且 Trivy 不再豁免该 purl，双重失败关闭。"
+    },
+    {
+      "cve": "CVE-2026-137717",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libgssapi-krb5-2",
+          "installed_version": "1.21.3-5+deb13u2"
+        },
+        {
+          "name": "libk5crypto3",
+          "installed_version": "1.21.3-5+deb13u2"
+        },
+        {
+          "name": "libkrb5-3",
+          "installed_version": "1.21.3-5+deb13u2"
+        },
+        {
+          "name": "libkrb5support0",
+          "installed_version": "1.21.3-5+deb13u2"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "trivy-server-image.json (aquasec/trivy 0.70.0, scanned 2026-12-17T01:45:13Z; CI run 49950904548 / job 153962624687, PR #546 head 09c055e1; Trivy DB freshly downloaded 148.63 MiB at 2026-12-17T01:45:04Z; sha256 cd79d493f1621bbd9ebf435cc5284f4618cab36e37021d5f71a8b5a932ff46a3)",
+      "impact": "Kerberos 5 (krb5) 库安全缺陷（Debian 安全跟踪器标记为 HIGH、Trivy 状态 affected、无 FixedVersion）。容器以非 root 10001:10001 运行、根文件系统只读；krb5 库由基础镜像/curl 等运行时依赖间接受引入，容器内不提供 Kerberos 服务端/客户端入口，实际可达性低。",
+      "why_unfixable": "Debian trixie 13.8 稳定源在 2026-12-17T01:45:13Z 扫描时点无 FixedVersion（Trivy Status=affected，fixed_version=null）；containers/server/Dockerfile 的 apt-get install --only-upgrade 仅抬 libc6/libc-bin/libzstd1（及 krb5 如已有更高版本会被抬升），trixie 源中 krb5 1.21.3-5+deb13u2 已是可用最新版本，无修复版本可升。",
+      "registered_at": "2026-12-17",
+      "expires_at": "2027-01-16",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-01-09)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（ignore-policy 拒绝放行或 summarize 不扣除），image job 变红。",
       "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
       "gate_enforcement": "由 ci/jobs/server/image_scan_exceptions.py 将本条物化为 .trivyignore.yaml（id + purls + expired_at），C9 trivy-action 经 trivyignores 传入；到期后生成器以 ::error:: 退出 1 且 Trivy 不再豁免该 purl，双重失败关闭。"
     }
