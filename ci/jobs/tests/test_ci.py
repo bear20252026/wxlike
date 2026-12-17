@@ -1290,6 +1290,40 @@ class SupplyChainLintScopeTest(unittest.TestCase):
         )
 
 
+class ContractGuardWiringTest(unittest.TestCase):
+    """P2-8 / issue #544：D1/D2 契约守卫与 scripts/tests 必须真正接进 CI。
+
+    守卫脚本本地可跑不等于 CI 强制；``compose.py --check`` 只校验片段与生成物
+    逐字节一致，并不知道“该接的守卫”是否在场。这里静态钉住接线点，防止后续
+    重构误删步骤而 CI 仍绿。
+    """
+
+    def _job_run_script(self, fragment: str, job: str) -> str:
+        data = yaml.safe_load((JOBS / fragment).read_text(encoding="utf-8"))
+        body = data.get("jobs", data).get(job, {})
+        return "\n".join(step.get("run", "") for step in body.get("steps", []))
+
+    def test_contract_job_runs_authority_and_ffi_surface_guards(self):
+        script = self._job_run_script("contract/job.yml", "contract")
+        self.assertIn("python3 scripts/check-contract-authority.py", script)
+        self.assertIn("python3 scripts/check-ffi-surface.py", script)
+        # 守卫本体必须随仓存在（纯 stdlib，CI 无需额外依赖）。
+        self.assertTrue((ROOT / "scripts" / "check-contract-authority.py").is_file())
+        self.assertTrue((ROOT / "scripts" / "check-ffi-surface.py").is_file())
+
+    def test_audit_job_runs_scripts_unit_tests(self):
+        script = self._job_run_script("audit/job.yml", "audit")
+        self.assertIn("python3 -m unittest discover -s scripts/tests", script)
+        self.assertTrue((ROOT / "scripts" / "tests").is_dir())
+
+    def test_composed_and_live_workflows_carry_the_wiring(self):
+        for rel in ("ci/jobs/generated/ci.yml", ".github/workflows/ci.yml"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("check-contract-authority.py", text, rel)
+            self.assertIn("check-ffi-surface.py", text, rel)
+            self.assertIn("discover -s scripts/tests", text, rel)
+
+
 class Adr28AsyncDbGuardTest(unittest.TestCase):
     """ADR-28（issue #326）：`async fn` 里不许持同步连接锁。
 
