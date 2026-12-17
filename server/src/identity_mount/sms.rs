@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde_json::json;
+use serde_json::{json, Value};
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
 use wxlike_identity::sqlport::SqliteExec;
@@ -93,7 +93,7 @@ fn parse_challenge_params(payload: &serde_json::Value) -> Result<ChallengeParams
 }
 
 /// 挑战签发成功响应（不回显验证码）。
-fn challenge_issue_response(issued: &sms_channel::ChallengeIssued, default_cc: &str) -> Value {
+fn challenge_issue_response(issued: &login_challenge::ChallengeIssued, default_cc: &str) -> Value {
     json!({
         "challenge_id": issued.id,
         "expires_at": issued.expires_at,
@@ -178,7 +178,10 @@ async fn verify_login_phone(
         }
     })
     .await?;
-    let phone = verified["phone_e164"].as_str().unwrap_or_default().to_string();
+    let phone = verified["phone_e164"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     if phone.is_empty() {
         return Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"));
     }
@@ -186,7 +189,7 @@ async fn verify_login_phone(
 }
 
 /// 短信登录成功响应：session pair 字段 + 桌面桥兼容旧字段（token/expires_in）。
-fn login_verify_response(pair: &SessionPair, ttl_ms: i64) -> Response {
+fn login_verify_response(pair: &SessionPair, ttl_ms: u64) -> Response {
     (
         StatusCode::OK,
         Json(json!({

@@ -12,7 +12,7 @@ use wxlike_platform::extract::ApiJson;
 
 use super::super::Shared;
 
-pub(super) async fn me(
+pub(in crate::http) async fn me(
     State(app): State<Shared>,
     incoming: AdminAuth,
 ) -> Result<Json<serde_json::Value>> {
@@ -37,7 +37,7 @@ pub(crate) struct CodeBody {
     code: String,
 }
 
-pub(super) async fn totp_enroll(
+pub(in crate::http) async fn totp_enroll(
     State(app): State<Shared>,
     incoming: AdminAuth,
 ) -> Result<Json<serde_json::Value>> {
@@ -58,7 +58,7 @@ pub(super) async fn totp_enroll(
 /// `incoming` 必须排在 `ApiJson` **前面**：axum 按参数顺序跑提取器，
 /// 于是未认证的请求只会拿到 401/403，不会拿到"缺 `code` 字段"这句
 /// 请求体契约（#245 的原始形状就是这样漏的）。
-pub(super) async fn totp_confirm(
+pub(in crate::http) async fn totp_confirm(
     State(app): State<Shared>,
     incoming: AdminAuth,
     ApiJson(body): ApiJson<CodeBody>,
@@ -74,7 +74,7 @@ pub(super) async fn totp_confirm(
     })))
 }
 
-pub(super) async fn totp_disable(
+pub(in crate::http) async fn totp_disable(
     State(app): State<Shared>,
     incoming: AdminAuth,
     ApiJson(body): ApiJson<CodeBody>,

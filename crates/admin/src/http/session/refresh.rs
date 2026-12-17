@@ -80,7 +80,7 @@ fn refresh_reply(pair: &SessionPair) -> Json<serde_json::Value> {
 /// * user 链 refresh 打 adminx → 401 `AUDIENCE_MISMATCH`（只读预读，不消费）；
 /// * 重放（平台 `RefreshReplayed{sid}`）→ 401 `REFRESH_REPLAYED`，并同步吊销本地桥接/台账；
 /// * 平台不可用（未装配句柄 / 平台库故障）→ 503 `ADMIN_REFRESH_UNAVAILABLE`。
-pub(super) async fn refresh(
+pub(in crate::http) async fn refresh(
     State(app): State<Shared>,
     headers: axum::http::HeaderMap,
     peer: PeerAddr,

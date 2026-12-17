@@ -71,7 +71,10 @@ pub(super) fn qr_refresh_response(t: &qr_login::Ticket) -> Value {
 /// 阻塞 DB 段成功 → 200 JSON；失败 → 已映射好的 HTTP 响应。
 /// 各扫码 handler 的 `db_value(...).await` 收尾统一走这里，避免重复 match 样板。
 pub(super) fn json_ok(result: Result<Value, Response>) -> Response {
-    json_ok(result)
+    match result {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(response) => response,
+    }
 }
 
 /// 会话签发/旋转成功响应的唯一组装点（qr exchange 与 auth refresh 共用，字段契约冻结）。
@@ -110,7 +113,11 @@ fn parse_optional_device_id(payload: &Value) -> Option<String> {
 }
 
 /// 建票限流计数（阻塞池内）：顺带清理过期桶，计数失败 fail-closed 回 503。
-fn create_quota_blocking(conn: &rusqlite::Connection, rate_key: &str, now: i64) -> Result<Value, Response> {
+fn create_quota_blocking(
+    conn: &rusqlite::Connection,
+    rate_key: &str,
+    now: i64,
+) -> Result<Value, Response> {
     let exec = SqliteExec(conn);
     // 建票路径顺带限量清理过期桶（≤100 行）；清理失败不阻断，计数本身失败会 503。
     let _ = qr_rate::sweep_expired_with(&exec, now, qr_rate::QR_CREATE_SWEEP_LIMIT);
@@ -208,7 +215,7 @@ async fn issue_exchange_pair(
     s: &IdentityState,
     user_id: String,
     session_device: SessionDevice,
-    ttl_ms: i64,
+    ttl_ms: u64,
 ) -> Result<SessionPair, wxlike_platform::PlatformError> {
     platform_call(&s.platform, move |p| {
         p.issue_session_pair_with_device(&user_id, "user", ttl_ms, Some(&session_device))

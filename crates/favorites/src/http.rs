@@ -217,17 +217,8 @@ const FAVORITES_ACTIONS_FAVORITE_B: [&str; 4] = [
     "favorite.search",
     "favorite.reorder",
 ];
-const FAVORITES_ACTIONS_NOTE_A: [&str; 4] = [
-    "note.create",
-    "note.list",
-    "note.get",
-    "note.update",
-];
-const FAVORITES_ACTIONS_NOTE_B: [&str; 3] = [
-    "note.autosave",
-    "note.versions",
-    "note.delete",
-];
+const FAVORITES_ACTIONS_NOTE_A: [&str; 4] = ["note.create", "note.list", "note.get", "note.update"];
+const FAVORITES_ACTIONS_NOTE_B: [&str; 3] = ["note.autosave", "note.versions", "note.delete"];
 const FAVORITES_ACTIONS_STICKER_A: [&str; 5] = [
     "sticker.pack.create",
     "sticker.pack.list",

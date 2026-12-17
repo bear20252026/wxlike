@@ -46,7 +46,14 @@ fn build_notify_map(prefs_v: &Value) -> std::collections::BTreeMap<String, Strin
         let Some(b) = v.as_bool() else {
             continue;
         };
-        map.insert(k.clone(), if b { "on".to_string() } else { "off".to_string() });
+        map.insert(
+            k.clone(),
+            if b {
+                "on".to_string()
+            } else {
+                "off".to_string()
+            },
+        );
     }
     map
 }

@@ -14,7 +14,10 @@ use wxlike_platform::extract::ApiJson;
 
 use super::super::Shared;
 
-pub(super) async fn logout(State(app): State<Shared>, incoming: AdminAuth) -> Result<StatusCode> {
+pub(in crate::http) async fn logout(
+    State(app): State<Shared>,
+    incoming: AdminAuth,
+) -> Result<StatusCode> {
     offload(move || {
         // 先验会话，再删：否则任何人拿任意串都能触发一次 DELETE
         let _ = incoming.writer()?;
@@ -40,7 +43,7 @@ fn parse_target_sid(raw: Option<String>) -> Option<String> {
 
 /// `POST /api/admin/auth/revoke`（门后）。`{sid}` 吊销指定会话；空 body 吊销当前会话。
 /// 重复吊销幂等 200 `{revoked:true}`；从未存在的 sid → 404；吊销他人且非 superadmin → 403。
-pub(super) async fn revoke(
+pub(in crate::http) async fn revoke(
     State(app): State<Shared>,
     incoming: AdminAuth,
     ApiJson(body): ApiJson<RevokeBody>,
@@ -87,11 +90,7 @@ fn revoke_current_session(
 }
 
 /// 显式 sid：幂等台账优先（重复吊销回 200，而不是 404），再做权限与本地/平台吊销。
-fn revoke_explicit_session(
-    app: &Shared,
-    caller: &Session,
-    sid: &str,
-) -> Result<serde_json::Value> {
+fn revoke_explicit_session(app: &Shared, caller: &Session, sid: &str) -> Result<serde_json::Value> {
     if app.accounts.was_revoked_sid(sid)? {
         return Ok(serde_json::json!({"revoked": true, "idempotent": true, "sid": sid}));
     }

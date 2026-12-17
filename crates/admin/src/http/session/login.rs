@@ -103,7 +103,7 @@ pub(super) fn client_ip(
 // `PeerAddr` 提取器复用 platform 的公共实现（`wxlike_platform::extract::PeerAddr`），
 // 与 platform 注册/登录共用同一份 `FromRequestParts` 行为，避免两处复制漂移。
 
-pub(super) async fn login(
+pub(in crate::http) async fn login(
     State(app): State<Shared>,
     headers: axum::http::HeaderMap,
     peer: PeerAddr,
