@@ -629,13 +629,14 @@ pub(crate) fn projection_head_seq_tx(
     tx: &rusqlite::Transaction<'_>,
     conv_id: &str,
 ) -> Result<Option<i64>> {
-    tx.query_row(
-        "SELECT last_seq FROM conversation_projection
-          WHERE conv_id = ?1 AND deleted = 0",
-        params![conv_id],
-        |r| r.get(0),
-    )
-    .optional()?
+    Ok(tx
+        .query_row(
+            "SELECT last_seq FROM conversation_projection
+              WHERE conv_id = ?1 AND deleted = 0",
+            params![conv_id],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// 目标字段当前值是否已等于期望值（同值幂等，不升 version）。
