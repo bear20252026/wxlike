@@ -191,7 +191,7 @@ fn pg_sql(sql: &str) -> String {
         }
         return fixed;
     }
-    out
+    super::pg_upsert::qualify_upsert_self_refs(&out)
 }
 
 fn pg_error(e: sqlx::Error) -> PlatformError {
@@ -551,5 +551,70 @@ impl StorageConnection<'_> {
             conn: self.ops(),
             sql: sql.to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod pg_sql_tests {
+    use super::pg_sql;
+
+    #[test]
+    fn upsert_self_increment_is_qualified_for_pg() {
+        let sql = "INSERT INTO identity_qr_create_counter(key, bucket_start, count, expires_at) \
+                   VALUES(?1, ?2, 1, ?3) \
+                   ON CONFLICT(key, bucket_start) DO UPDATE SET \
+                   count = count + 1, expires_at = excluded.expires_at \
+                   RETURNING count";
+        let out = pg_sql(sql);
+        assert!(
+            out.contains("count = identity_qr_create_counter.count + 1"),
+            "{}",
+            out
+        );
+        assert!(out.contains("expires_at = excluded.expires_at"), "{}", out);
+        assert!(out.contains("$1") && out.contains("$2") && out.contains("$3"));
+        assert!(!out.contains('?'));
+    }
+
+    #[test]
+    fn upsert_other_self_increment_qualified() {
+        let sql = "INSERT INTO identity_retry(bucket, attempts) VALUES(?1, 1) \
+                   ON CONFLICT(bucket) DO UPDATE SET attempts = attempts + 1, updated_at = ?2";
+        let out = pg_sql(sql);
+        assert!(
+            out.contains("attempts = identity_retry.attempts + 1"),
+            "{}",
+            out
+        );
+        assert!(out.contains("updated_at = $2"));
+    }
+
+    #[test]
+    fn excluded_qualified_assignments_untouched() {
+        let sql = "INSERT INTO identity_pref(seq, user_id) VALUES(?1, ?2) \
+                   ON CONFLICT(user_id, key) DO UPDATE SET \
+                   seq = excluded.seq, value = excluded.value";
+        let out = pg_sql(sql);
+        assert!(out.contains("seq = excluded.seq"));
+        assert!(out.contains("value = excluded.value"));
+        assert!(!out.contains("identity_pref.seq"));
+    }
+
+    #[test]
+    fn plain_update_without_conflict_unchanged() {
+        let sql = "UPDATE identity_challenge SET attempts = attempts + 1 WHERE id = ?1";
+        let out = pg_sql(sql);
+        assert_eq!(
+            out,
+            "UPDATE identity_challenge SET attempts = attempts + 1 WHERE id = $1"
+        );
+    }
+
+    #[test]
+    fn insert_or_ignore_still_maps_to_do_nothing() {
+        let sql = "INSERT OR IGNORE INTO identity_session_meta(id) VALUES(?1)";
+        let out = pg_sql(sql);
+        assert!(out.contains("ON CONFLICT DO NOTHING"));
+        assert!(out.contains("$1"));
     }
 }

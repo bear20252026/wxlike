@@ -10,7 +10,6 @@ use axum::Json;
 use serde_json::{json, Value};
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
-use wxlike_identity::sqlport::SqliteExec;
 use wxlike_platform::{AccountSessions, SessionPair};
 
 use crate::mount_common::{actor_of, err_response, parse_json};
@@ -131,10 +130,9 @@ pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes)
         Ok(p) => p,
         Err(r) => return r,
     };
-    let result = db_value(&s.platform, move |conn| {
-        let exec = SqliteExec(conn);
+    let result = db_value(&s.platform, move |exec| {
         let issued = sms_channel::issue_and_deliver_with(
-            &exec,
+            exec,
             &UnconfiguredSmsSender,
             &sms_channel::IssueAndDeliverInput {
                 phone_raw: &params.phone,
@@ -164,18 +162,15 @@ async fn verify_login_phone(
     challenge_id: String,
     code: String,
 ) -> Result<String, Response> {
-    let verified = db_value(&s.platform, move |conn| {
-        let exec = SqliteExec(conn);
-        match login_challenge::verify_with(
-            &exec,
-            &challenge_id,
-            &code,
-            &identity_pepper(),
-            now_ms(),
-        ) {
-            Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
-            Err(e) => Err(id_error_response(&e)),
-        }
+    let verified = db_value(&s.platform, move |exec| match login_challenge::verify_with(
+        exec,
+        &challenge_id,
+        &code,
+        &identity_pepper(),
+        now_ms(),
+    ) {
+        Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
+        Err(e) => Err(id_error_response(&e)),
     })
     .await?;
     let phone = verified["phone_e164"]

@@ -72,6 +72,13 @@ for _ in 1 2; do
   psql_run "M026 identity_job_open_unique ($_/2)" -f schema/proposals/G02/0009_identity_job_open_unique.sql
 done
 
+# M027 identity_qr_create_counter 扫码建票共享限流桶（对齐 SQLite qr_rate::migrate）。
+# 阶段 5：identity_mount QR HTTP 链路在 PG 下经后端无关执行器写该表（UPSERT/RETURNING）；
+# CREATE TABLE/INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M027 identity_qr_create_counter ($_/2)" -f schema/proposals/G02/0010_identity_qr_create_counter_pg.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql

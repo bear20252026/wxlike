@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::Value;
 use wxlike_identity::qr_rate;
-use wxlike_identity::sqlport::SqliteExec;
+use wxlike_identity::sqlport::SqlExec;
 use wxlike_identity::IdError;
 use wxlike_platform::PlatformState;
 
@@ -45,12 +45,11 @@ pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
             ticker.tick().await;
             let p = platform.clone();
             let ran = tokio::task::spawn_blocking(move || {
-                let Ok(conn) = p.db().lock() else {
-                    return;
-                };
-                let exec = SqliteExec(&conn);
-                let _ =
-                    qr_rate::sweep_expired_with(&exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT);
+                // 后端无关：SQLite 取互斥守卫、PG 取池连接；sweeper 只做幂等 DELETE。
+                p.db().with_identity_exec(|exec| {
+                    let _ =
+                        qr_rate::sweep_expired_with(exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT);
+                });
             })
             .await;
             if let Err(join_err) = ran {
@@ -86,26 +85,24 @@ pub(super) fn now_ms() -> i64 {
     wxlike_core::types::now_ms() as i64
 }
 
-/// 阻塞池内执行的同步 DB 段：持连接锁跑 `f`，锁中毒映射成 500。
+/// 阻塞池内执行的同步 DB 段：经后端无关执行器跑 `f`，连接/适配器错误映射成 500。
 ///
 /// 必须是**同步 `fn`**：ADR-28 静态守卫只扫描 `async fn` 函数体的文本形状，
-/// `db().lock()` 即使写在 `spawn_blocking` 闭包里也会被判违规；把锁下沉到同步
-/// 辅助函数后，async 侧只负责 `spawn_blocking` 调度，与文件内其它阻塞段一致。
+/// `db().acquire()`/`with_identity_exec` 即使写在 `spawn_blocking` 闭包里也会
+/// 被判违规；把连接获取下沉到同步辅助函数后，async 侧只负责 `spawn_blocking`
+/// 调度，与文件内其它阻塞段一致。SQLite 路径仍在同一把互斥锁内同步执行，
+/// 行为与错误 HTTP 语义（500 INTERNAL）逐字不变；PG 路径走池连接。
 pub(super) fn db_value_blocking<F>(platform: &PlatformState, f: F) -> Result<Value, Response>
 where
-    F: FnOnce(&rusqlite::Connection) -> Result<Value, Response> + Send + 'static,
+    F: FnOnce(&dyn SqlExec) -> Result<Value, Response> + Send + 'static,
 {
-    let conn = match platform.db().lock() {
-        Ok(c) => c,
-        Err(_) => return Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
-    };
-    f(&conn)
+    platform.db().with_identity_exec(|exec| f(exec))
 }
 
 /// 同步 DB 段进阻塞池；闭包返回 `Result<Value, Response>`，错误已映射成 HTTP 响应。
 pub(super) async fn db_value<F>(platform: &PlatformState, f: F) -> Result<Value, Response>
 where
-    F: FnOnce(&rusqlite::Connection) -> Result<Value, Response> + Send + 'static,
+    F: FnOnce(&dyn SqlExec) -> Result<Value, Response> + Send + 'static,
 {
     let p = platform.clone();
     let ran = tokio::task::spawn_blocking(move || db_value_blocking(&p, f)).await;
@@ -117,7 +114,7 @@ where
 }
 
 /// 同步平台门面调用（session pair 签发/旋转）进阻塞池（ADR-28）：
-/// 门面内部走 rusqlite 与事务，async handler 不持连接锁跨 await。
+/// 门面内部走平台存储端口与事务（SQLite/PG 双后端），async handler 不持连接锁跨 await。
 pub(super) async fn platform_call<T, F>(
     platform: &PlatformState,
     f: F,

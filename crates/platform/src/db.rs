@@ -100,6 +100,22 @@ impl Db {
         }
     }
 
+    /// 把当前后端的 [`StorageConnection`] 适配成 identity 域后端无关执行器
+    /// （[`wxlike_identity::sqlport::SqlExec`]），供 server `identity_mount`
+    /// 在 SQLite 与 PG 上复用同一份 identity 域 SQL。
+    ///
+    /// 适配器 `StorageSqlExec` 是 platform crate 内部类型，这里通过闭包把
+    /// `&dyn SqlExec` 交给调用方，不把内部适配器暴露成 pub API；连接守卫
+    /// （SQLite 互斥锁 / PG 池连接）在闭包返回时释放，不跨 await。
+    pub fn with_identity_exec<T>(
+        &self,
+        f: impl FnOnce(&dyn wxlike_identity::sqlport::SqlExec) -> T,
+    ) -> T {
+        let conn = self.acquire();
+        let exec = crate::storage::sql_port::StorageSqlExec(&conn);
+        f(&exec)
+    }
+
     /// 双后端事务入口：闭包拿到 `StorageConnection`，成功才提交。
     ///
     /// SQLite 走 `ConnectionTx::with_tx`；PG 由 `PgStorage::with_tx` 在一条池
