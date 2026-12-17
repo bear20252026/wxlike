@@ -21,15 +21,31 @@ pub(in crate::domain) fn note_row(
 }
 
 pub(in crate::domain) fn note_map(r: &crate::storage::StorageRow<'_>) -> Result<Note> {
+    let (id, user_id, title, body, version, created_at, updated_at) = note_columns(r)?;
     Ok(Note {
-        id: r.get(0)?,
-        user_id: r.get(1)?,
-        title: r.get(2)?,
-        body: r.get(3)?,
-        version: r.get(4)?,
-        created_at: r.get(5)?,
-        updated_at: r.get(6)?,
+        id,
+        user_id,
+        title,
+        body,
+        version,
+        created_at,
+        updated_at,
     })
+}
+
+/// 按 SELECT 列序读取 notes 行的七个字段（与 `note_map` 分离，逐列核对）。
+fn note_columns(
+    r: &crate::storage::StorageRow<'_>,
+) -> Result<(String, String, String, String, i64, i64, i64)> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
 }
 
 pub(in crate::domain) fn note_exists(c: &StorageConnection<'_>, id: &str) -> Result<bool> {

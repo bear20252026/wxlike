@@ -59,6 +59,11 @@ pub enum IdError {
     Expired,
     #[error("rate limited, retry after {retry_after_ms} ms")]
     RateLimited { retry_after_ms: i64 },
+    /// 跨后端存储错误（PG 端口）。identity 不依赖平台类型，只存文本。
+    #[error("storage error: {0}")]
+    Storage(String),
+    #[error("serialization error: {0}")]
+    Json(#[from] serde_json::Error),
     /// 库里的一行读不出合法状态：这是**数据损坏**，不是客户端错误。
     ///
     /// 只有这一条会走到 500。以前的做法是把无法识别的值折成一个"看着还行"
@@ -68,11 +73,6 @@ pub enum IdError {
     Corrupt(&'static str),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
-    /// 跨后端存储错误（PG 端口）。identity 不依赖平台类型，只存文本。
-    #[error("storage error: {0}")]
-    Storage(String),
-    #[error("serialization error: {0}")]
-    Json(#[from] serde_json::Error),
 }
 
 pub type Result<T> = std::result::Result<T, IdError>;

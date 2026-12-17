@@ -54,6 +54,16 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    /// 建票 / 刷新换码共用的唯一构造点：统一填充轮询间隔，避免两处结构体字面量逐行复制。
+    pub(super) fn from_parts(id: String, secret: String, expires_at: i64) -> Self {
+        Self {
+            id,
+            secret,
+            expires_at,
+            poll_interval_ms: POLL_INTERVAL_MS,
+        }
+    }
+
     /// 统一二维码串（`wxlike://login?qr_id=...&secret=...`）。
     ///
     /// 桌面端**不再自行拼接** scheme/参数，避免各端拼出不一致的内容；
@@ -231,10 +241,5 @@ pub fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> R
             QrParam::Int(expires_at),
         ],
     )?;
-    Ok(Ticket {
-        id,
-        secret,
-        expires_at,
-        poll_interval_ms: POLL_INTERVAL_MS,
-    })
+    Ok(Ticket::from_parts(id, secret, expires_at))
 }

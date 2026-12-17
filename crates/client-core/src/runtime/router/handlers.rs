@@ -1,7 +1,7 @@
 //! 复合命令（多端点/上传通道）的客户端编排实现：conv.list / conv.ack /
 //! media.upload.part。由 `router::composite` 按 action 分发。
 
-use super::support::{get_json, percent_encode};
+use super::support::{get_json, percent_encode, send_json};
 use crate::ports::{Transport, TransportRequest};
 use serde_json::{json, Value};
 use wxlike_types::{ActionId, Deadline, DomainError};
@@ -78,11 +78,7 @@ pub(super) async fn conv_ack(
     )
     .with_command(command.clone());
     request.deadline = deadline;
-    let response = transport
-        .send(request)
-        .await
-        .map_err(|err| err.into_domain())?;
-    response.json()
+    send_json(transport, request).await
 }
 
 pub(super) async fn upload_part(

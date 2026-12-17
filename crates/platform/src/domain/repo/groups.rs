@@ -86,16 +86,19 @@ pub(in crate::domain) fn group_header(
     conn.query_row(
         "SELECT id, name, owner_uid, created_at FROM groups WHERE id = ?1",
         params![group_id],
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        },
+        group_header_row,
     )
     .optional()
+}
+
+/// 读取群头四列（id/name/owner_uid/created_at）。
+fn group_header_row(r: &crate::storage::StorageRow<'_>) -> Result<(String, String, String, i64)> {
+    Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, String>(2)?,
+        r.get::<_, i64>(3)?,
+    ))
 }
 
 pub(in crate::domain) fn group_exists(

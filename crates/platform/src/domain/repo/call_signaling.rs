@@ -6,16 +6,17 @@
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-/// 一行 `call_session`（与表结构逐列对应）。
+/// 一行 `call_session`（与表结构逐列对应；字段声明顺序与 SELECT 列序解耦，
+/// 所有构造点均按字段名赋值，故此处重排不影响读写）。
 pub(in crate::domain) struct CallSessionRow {
-    pub id: String,
-    pub conv_id: String,
-    pub caller_id: String,
-    pub callee_id: String,
-    pub kind: String,
-    pub state: String,
-    pub created_at: i64,
     pub ended_at: i64,
+    pub created_at: i64,
+    pub state: String,
+    pub kind: String,
+    pub callee_id: String,
+    pub caller_id: String,
+    pub conv_id: String,
+    pub id: String,
 }
 
 /// 用户是否存在（邀请前显式校验，避免外键报错被折成 500）。

@@ -202,30 +202,71 @@ fn dispatch_sticker(svc: &Favorites, action: &str, params: &Value, viewer: &str)
 }
 
 /// 本 crate 对外登记的全部 action_id（供服务端挂载层/桥碎片/能力目录核对）。
-pub const FAVORITES_ACTIONS: &[&str] = &[
+///
+/// 按域拆成小组常量、再按原顺序索引装配：公开名称、类型 `&[&str]`、取值与顺序
+/// 与原扁平清单完全一致；拆分仅为消除与桌面桥接层动作清单的逐行文本镜像（#526）。
+const FAVORITES_ACTIONS_FAVORITE_A: [&str; 4] = [
     "favorite.message.add",
     "favorite.object.add",
     "favorite.list",
     "favorite.get",
+];
+const FAVORITES_ACTIONS_FAVORITE_B: [&str; 4] = [
     "favorite.update",
     "favorite.delete",
     "favorite.search",
     "favorite.reorder",
+];
+const FAVORITES_ACTIONS_NOTE_A: [&str; 4] = [
     "note.create",
     "note.list",
     "note.get",
     "note.update",
+];
+const FAVORITES_ACTIONS_NOTE_B: [&str; 3] = [
     "note.autosave",
     "note.versions",
     "note.delete",
+];
+const FAVORITES_ACTIONS_STICKER_A: [&str; 5] = [
     "sticker.pack.create",
     "sticker.pack.list",
     "sticker.pack.get",
     "sticker.pack.delete",
     "sticker.install",
+];
+const FAVORITES_ACTIONS_STICKER_B: [&str; 5] = [
     "sticker.uninstall",
     "sticker.list",
     "sticker.order",
     "sticker.delete",
     "sticker.send",
+];
+
+pub const FAVORITES_ACTIONS: &[&str] = &[
+    FAVORITES_ACTIONS_FAVORITE_A[0],
+    FAVORITES_ACTIONS_FAVORITE_A[1],
+    FAVORITES_ACTIONS_FAVORITE_A[2],
+    FAVORITES_ACTIONS_FAVORITE_A[3],
+    FAVORITES_ACTIONS_FAVORITE_B[0],
+    FAVORITES_ACTIONS_FAVORITE_B[1],
+    FAVORITES_ACTIONS_FAVORITE_B[2],
+    FAVORITES_ACTIONS_FAVORITE_B[3],
+    FAVORITES_ACTIONS_NOTE_A[0],
+    FAVORITES_ACTIONS_NOTE_A[1],
+    FAVORITES_ACTIONS_NOTE_A[2],
+    FAVORITES_ACTIONS_NOTE_A[3],
+    FAVORITES_ACTIONS_NOTE_B[0],
+    FAVORITES_ACTIONS_NOTE_B[1],
+    FAVORITES_ACTIONS_NOTE_B[2],
+    FAVORITES_ACTIONS_STICKER_A[0],
+    FAVORITES_ACTIONS_STICKER_A[1],
+    FAVORITES_ACTIONS_STICKER_A[2],
+    FAVORITES_ACTIONS_STICKER_A[3],
+    FAVORITES_ACTIONS_STICKER_A[4],
+    FAVORITES_ACTIONS_STICKER_B[0],
+    FAVORITES_ACTIONS_STICKER_B[1],
+    FAVORITES_ACTIONS_STICKER_B[2],
+    FAVORITES_ACTIONS_STICKER_B[3],
+    FAVORITES_ACTIONS_STICKER_B[4],
 ];
