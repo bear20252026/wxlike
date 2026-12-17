@@ -20,6 +20,7 @@
     "mobile-android",
     "e2e",
     "pg-migration",
+    "pg-integration",
     "performance",
     "audit",
     "coverage",

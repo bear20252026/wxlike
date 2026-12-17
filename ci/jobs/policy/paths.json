@@ -17,6 +17,7 @@
       "crates/**",
       "server/**",
       "scripts/**",
+      "schema/proposals/**",
       "Cargo.toml",
       "Cargo.lock",
       "rust-toolchain",

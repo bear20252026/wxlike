@@ -157,6 +157,7 @@ jobs:
       - image
       - e2e
       - pg-migration
+      - pg-integration
       - performance
       - mobile-android
     if: always()
