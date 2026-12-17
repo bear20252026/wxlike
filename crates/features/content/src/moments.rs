@@ -447,12 +447,13 @@ fn find_existing_published_moment(
     media_json: &str,
     text: &str,
 ) -> Result<Option<String>> {
-    tx.query_row(
-        "SELECT id FROM moments WHERE author_id=?1 AND state='active' AND media_ids=?2 AND text=?3 ORDER BY created_at ASC LIMIT 1",
-        params![viewer, media_json, text],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()?
+    Ok(tx
+        .query_row(
+            "SELECT id FROM moments WHERE author_id=?1 AND state='active' AND media_ids=?2 AND text=?3 ORDER BY created_at ASC LIMIT 1",
+            params![viewer, media_json, text],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?)
 }
 
 /// 写入朋友圈主行与公开内容索引（好友/分组内容也落索引，检索时逐条授权后才出 snippet）。
