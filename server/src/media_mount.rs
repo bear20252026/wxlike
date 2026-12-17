@@ -133,7 +133,6 @@ pub fn assemble(
     // `POST /api/v1/uploads/{id}/parts`。这里在同一 MediaService 上挂薄适配路由，
     // 真实字节仍走 `upload_chunk`（同一暂存目录、同一 complete 清单与发布逻辑）。
     let parts_state = PartsState {
-        platform: platform.clone(),
         media: service.clone(),
         parts: Arc::new(Mutex::new(HashMap::new())),
     };
@@ -187,7 +186,6 @@ fn object_root(db_path: Option<&str>) -> std::path::PathBuf {
 
 #[derive(Clone)]
 struct PartsState {
-    platform: PlatformState,
     media: Arc<MediaService>,
     /// upload_id → (part_no → 首次接受的偏移/长度/摘要)，仅用于同 part 重传定位。
     parts: Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
@@ -247,12 +245,10 @@ async fn upload_part(
     let sha256 = q.sha256.filter(|s| !s.is_empty());
 
     let media = state.media.clone();
-    let platform = state.platform.clone();
     let parts_map = state.parts.clone();
     let id = upload_id.clone();
     let ran = tokio::task::spawn_blocking(move || {
         upload_part_blocking(UploadPartInput {
-            platform: &platform,
             media: &media,
             parts: &parts_map,
             upload_id: &id,
@@ -271,10 +267,9 @@ async fn upload_part(
     }
 }
 
-/// [`upload_part_blocking`] 的入参袋：把分片上传阻塞辅助函数的 9 个参数收敛为一个
+/// [`upload_part_blocking`] 的入参袋：把分片上传阻塞辅助函数的 8 个参数收敛为一个
 /// 结构体（clippy `too_many_arguments` 阈值为 8），字段类型与原签名一一对应。
 struct UploadPartInput<'a> {
-    platform: &'a PlatformState,
     media: &'a Arc<MediaService>,
     parts: &'a Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
     upload_id: &'a str,
@@ -287,7 +282,6 @@ struct UploadPartInput<'a> {
 
 fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
     let UploadPartInput {
-        platform,
         media,
         parts,
         upload_id,
@@ -301,12 +295,10 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
     let status = match media.upload_status(actor, upload_id) {
         Ok(s) => s,
         Err(MediaError::NotFound) => {
-            // 文件模式下 media_upload 与平台同库：只读查 owner，把他人会话显式 403。
-            if let Some(owner) = media_upload_owner(platform, upload_id) {
-                if owner != actor {
-                    return Err(err_response(StatusCode::FORBIDDEN, "UPLOAD_FORBIDDEN"));
-                }
-            }
+            // MediaService::upload_status 已按 owner 过滤：他人/不存在的上传会话统一
+            // NotFound（反枚举，不区分"存在但属于他人"）。旧的 platform.db media_upload
+            // 回退查询已移除：media_upload 由 wxlike-media 自有 sidecar 库拥有，platform
+            // 迁移不建该表，旧查询在现网恒为空且 .ok()? 吞掉存储错误；权威归属走 media 服务。
             return Err(err_response(StatusCode::NOT_FOUND, "UPLOAD_NOT_FOUND"));
         }
         Err(e) => return Err(media_part_error(e)),
@@ -398,18 +390,6 @@ async fn complete_parts(
     }
 }
 
-/// 文件模式下 media_upload 与平台同库；只读查 owner（内存模式 media 用独立库，
-/// 查询失败返回 None，由调用方回退到 media 服务的 owner 过滤口径）。
-fn media_upload_owner(platform: &PlatformState, upload_id: &str) -> Option<String> {
-    let conn = platform.db().lock().ok()?;
-    conn.query_row(
-        "SELECT owner FROM media_upload WHERE upload_id = ?1",
-        [upload_id],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
-}
-
 /// media 分片写入错误 → 稳定 HTTP 状态码 + 错误码。
 fn media_part_error(e: MediaError) -> Response {
     let (status, code) = match &e {
@@ -485,6 +465,24 @@ mod tests {
             verifier.verify(&bearer(&token)),
             None,
             "退出登录后同一 token 必须立刻失效"
+        );
+    }
+
+    /// P2-4：media 分片写入的存储类错误必须映射成 5xx（fail-closed），
+    /// 不能像旧的 platform.db 回退那样把查询错误 `.ok()` 吞成 None 再落 404。
+    #[test]
+    fn media_part_error_maps_storage_failure_to_5xx() {
+        assert_eq!(
+            media_part_error(MediaError::Internal("storage down".into())).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            media_part_error(MediaError::NotFound).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            media_part_error(MediaError::Forbidden).status(),
+            StatusCode::FORBIDDEN
         );
     }
 

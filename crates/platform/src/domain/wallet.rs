@@ -583,8 +583,16 @@ impl Platform {
         let now = wxlike_core::types::now_ms() as i64;
         self.db().with_tx(|port| -> Result<usize> {
             let expired = expired_packets(port, now)?;
-            let refunded = expired.len();
+            let mut refunded = 0usize;
             for packet in expired {
+                // 条件认领先于退款：只有 status='open' 的行能被翻成 expired（影响 1 行）。
+                // PG 下并发 sweep 的行锁 + 该守卫让败者影响 0 行；SQLite 写锁同理。
+                // 败者必须跳过退款，否则两个 worker 会对同一红包双退。
+                let claimed = mark_expired(port, &packet.id)?;
+                if claimed == 0 {
+                    continue;
+                }
+                refunded += 1;
                 let refund = packet.total - packet.claimed_total;
                 if refund > 0 {
                     credit(port, &packet.from_uid, refund)?;
@@ -601,7 +609,6 @@ impl Platform {
                         },
                     )?;
                 }
-                mark_expired(port, &packet.id)?;
             }
             Ok(refunded)
         })
@@ -725,7 +732,7 @@ fn status_now_finished(claimed_before: i64, count: i64) -> bool {
 }
 #[cfg(test)]
 mod ephemeral_tests {
-    use crate::domain::repo::wallet::update_claim;
+    use crate::domain::repo::wallet::{mark_expired, update_claim};
     use crate::Platform;
 
     /// H-05 回归：领满后的条件 UPDATE 必须影响 0 行，调用方据此回滚。
@@ -745,6 +752,56 @@ mod ephemeral_tests {
             0,
             "finished packet must not accept a second conditional update"
         );
+    }
+
+    /// P2-2：过期红包 sweep 的认领必须是条件 UPDATE——open→expired 只成功一次，
+    /// 重复认领（含 PG 并发败者）影响 0 行；sweep 只对认领成功的红包退款，杜绝双退。
+    #[test]
+    fn expired_sweep_claim_is_conditional_and_refunds_once() {
+        let p = Platform::in_memory().unwrap();
+        let a = p.register("alice", "pw").unwrap();
+        let b = p.register("bob", "pw").unwrap();
+        p.fund(&a, 1_000, "test").unwrap();
+        let rp = p.create_redpacket(&a, 300, 3, "包", None).unwrap();
+        // bob 领一份，留下未领余额；再把截止时间拨到过去。
+        p.claim_redpacket(&rp, &b).unwrap();
+        let claimed = p.redpacket(&rp).unwrap().unwrap().claimed_total;
+        assert!(claimed > 0 && claimed < 300);
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "UPDATE redpackets SET expire_at = ?1 WHERE id = ?2",
+                crate::storage::params![1i64, rp],
+            )
+            .unwrap();
+        }
+
+        // 条件认领原语：首次 1 行，重复认领 0 行（杀掉去掉 AND status='open' 的变异）。
+        let c = p.db().acquire();
+        assert_eq!(mark_expired(&c, &rp).unwrap(), 1);
+        assert_eq!(mark_expired(&c, &rp).unwrap(), 0);
+        drop(c);
+
+        // 已被直接认领为 expired 的包不再被 sweep 选中：sweep 返回 0、不重复退款。
+        assert_eq!(p.sweep_expired_redpackets().unwrap(), 0);
+
+        // 另一个未被直接认领的过期包走完整 sweep：恰好认领/退款一次，二次 sweep 为 0。
+        let rp2 = p.create_redpacket(&a, 100, 2, "包2", None).unwrap();
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "UPDATE redpackets SET expire_at = ?1 WHERE id = ?2",
+                crate::storage::params![1i64, rp2],
+            )
+            .unwrap();
+        }
+        assert_eq!(p.sweep_expired_redpackets().unwrap(), 1);
+        assert_eq!(
+            p.sweep_expired_redpackets().unwrap(),
+            0,
+            "二次 sweep 无新增退款"
+        );
+        assert_eq!(p.redpacket(&rp2).unwrap().unwrap().status, "expired");
     }
 
     #[test]

@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::routing::{get, post};
 use axum::Router;
-use wxlike_platform::PlatformState;
+use wxlike_platform::{storage::StorageConnection, PlatformState};
 
 use support::{spawn_qr_counter_sweeper, IdentityState};
 
@@ -55,11 +55,23 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
     // 扫码兑换/会话审计可在同一连接内完成）。失败不阻断进程启动之外的语义：
     // 这里直接返回错误，让组合根显式暴露迁移问题，而不是带着缺表跑。
     {
-        let conn = platform
-            .db()
-            .lock()
-            .map_err(|e| anyhow::anyhow!("identity db lock: {e}"))?;
-        wxlike_identity::migrate(&conn).map_err(|e| anyhow::anyhow!("identity migrate: {e}"))?;
+        // 身份域迁移是 SQLite DDL（wxlike_identity::migrate 收 &rusqlite::Connection）。
+        // 走 storage 端口取连接：SQLite 变体照常执行迁移；PG 变体的身份表迁移尚未
+        // 端口化（需要 PG 版 DDL/迁移器），启动时显式告警并跳过、留待下一 PR，
+        // 不再用 SQLite 专属 db().lock() 在 PG 后端直接报错。
+        match platform.db().acquire() {
+            StorageConnection::Sqlite(conn) => {
+                wxlike_identity::migrate(&conn)
+                    .map_err(|e| anyhow::anyhow!("identity migrate: {e}"))?;
+            }
+            StorageConnection::Postgres(_) => {
+                tracing::warn!(
+                    "identity_mount: PostgreSQL 身份域迁移尚未接入 storage 端口，\
+                     本次跳过 wxlike_identity::migrate；PG 身份路由在迁移补齐前不可用（#545 阶段 2 后续）"
+                );
+            }
+            _ => {}
+        }
     }
 
     // 建票计数表后台低频清理（45s 一轮，限量删过期桶）；多实例各自运行也幂等安全。

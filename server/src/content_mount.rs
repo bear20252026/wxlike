@@ -31,7 +31,7 @@ use wxlike_content::http::dispatch;
 use wxlike_content::{Content, FavoriteRevokePort, MediaGate, RelationGraph};
 use wxlike_favorites::Favorites;
 use wxlike_media::MediaService;
-use wxlike_platform::PlatformState;
+use wxlike_platform::{PlatformState, SocialGraph, SocialRelations};
 
 use crate::mount_common::{actor_of, err_response, parse_json};
 
@@ -206,50 +206,57 @@ struct PlatformRelationGraph {
 
 impl RelationGraph for PlatformRelationGraph {
     fn is_friend(&self, a: &str, b: &str) -> bool {
-        self.platform
-            .db()
-            .lock()
-            .ok()
-            .map(|c| {
-                c.query_row(
-                    "SELECT 1 FROM friends \
-                     WHERE (user_id=?1 AND friend_id=?2) OR (user_id=?2 AND friend_id=?1) \
-                     LIMIT 1",
-                    rusqlite::params![a, b],
-                    |_| Ok(()),
-                )
-                .is_ok()
-            })
-            .unwrap_or(false)
+        // 好友专属内容：关系查询失败时保守隐藏（fail-closed），不把存储故障当成"是好友"。
+        match self.platform.are_friends(a, b) {
+            Ok(is_friend) => is_friend,
+            Err(err) => {
+                tracing::warn!("content relation is_friend 查询失败，按非好友隐藏: {err}");
+                false
+            }
+        }
     }
 
     fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
-        let c = self.platform.db().lock().ok()?;
-        c.query_row(
-            "SELECT friend_group FROM friends WHERE user_id=?1 AND friend_id=?2 LIMIT 1",
-            rusqlite::params![owner, friend],
-            |r| r.get::<_, String>(0),
-        )
-        .ok()
-        .filter(|s| !s.is_empty())
+        // 分组可见性：取作者好友列表中该好友的分组标签。查询失败或无分组均返回 None
+        // （content 可见性里 None != 受众分组，天然保守隐藏）。
+        let friends = match self.platform.friends(owner) {
+            Ok(friends) => friends,
+            Err(err) => {
+                tracing::warn!("content relation friend_group 查询失败，按无分组处理: {err}");
+                return None;
+            }
+        };
+        friends
+            .into_iter()
+            .find(|f| f.friend_id == friend)
+            .map(|f| f.friend_group)
+            .filter(|group| !group.is_empty())
     }
 
     fn blocked_either(&self, a: &str, b: &str) -> bool {
-        self.platform
-            .db()
-            .lock()
-            .ok()
-            .map(|c| {
-                c.query_row(
-                    "SELECT 1 FROM blocks \
-                     WHERE (user_id=?1 AND blocked_id=?2) OR (user_id=?2 AND blocked_id=?1) \
-                     LIMIT 1",
-                    rusqlite::params![a, b],
-                    |_| Ok(()),
-                )
-                .is_ok()
-            })
-            .unwrap_or(false)
+        // 双向拉黑是安全闸门：任一方向查询失败都按"已拉黑"拒绝可见性（fail-closed），
+        // 不能像旧实现那样 .unwrap_or(false) 在存储故障时放行被拉黑者。
+        blocked_either_decision(
+            self.platform.is_blocked(a, b),
+            self.platform.is_blocked(b, a),
+        )
+    }
+}
+
+/// 双向拉黑裁决：两个方向都成功且均未拉黑才放行；任一方向存储失败即 fail-closed。
+///
+/// 抽成纯函数是为了让"查询失败必须拒绝"这条安全策略在无数据库的单测里被直接钉住
+/// （变异守卫：若把 Err 分支改回放行，`blocked_either_fails_closed_on_any_query_error` 立即变红）。
+fn blocked_either_decision<E: std::fmt::Display>(
+    forward: Result<bool, E>,
+    reverse: Result<bool, E>,
+) -> bool {
+    match (forward, reverse) {
+        (Ok(forward), Ok(reverse)) => forward || reverse,
+        (Err(err), _) | (_, Err(err)) => {
+            tracing::warn!("content blocked_either 关系查询失败，按 fail-closed 拒绝可见性: {err}");
+            true
+        }
     }
 }
 
@@ -283,5 +290,28 @@ impl MediaGate for ContentMediaGate {
             .object(media_id)
             .map(|o| o.owner == user)
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod relation_graph_tests {
+    use super::blocked_either_decision;
+
+    #[test]
+    fn blocked_either_allows_only_when_both_directions_ok_and_unblocked() {
+        assert!(!blocked_either_decision::<&str>(Ok(false), Ok(false)));
+        assert!(blocked_either_decision::<&str>(Ok(true), Ok(false)));
+        assert!(blocked_either_decision::<&str>(Ok(false), Ok(true)));
+    }
+
+    #[test]
+    fn blocked_either_fails_closed_on_any_query_error() {
+        // 变异守卫：旧实现 .unwrap_or(false) 会在存储故障时放行；故障必须按拉黑拒绝。
+        assert!(blocked_either_decision::<&str>(Err("db down"), Ok(false)));
+        assert!(blocked_either_decision::<&str>(Ok(false), Err("db down")));
+        assert!(blocked_either_decision::<&str>(
+            Err("db down"),
+            Err("db down")
+        ));
     }
 }

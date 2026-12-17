@@ -288,8 +288,10 @@ pub(in crate::domain) fn expired_packets(
 }
 
 pub(in crate::domain) fn mark_expired(conn: &StorageConnection<'_>, id: &str) -> Result<usize> {
+    // 条件认领：只有仍处于 open 的红包能被翻成 expired。PG 并发 sweep 下，行锁 +
+    // 该守卫让败者影响 0 行；SQLite 写锁同理。调用方据返回行数决定是否退款。
     let updated = conn.execute(
-        "UPDATE redpackets SET status = 'expired' WHERE id = ?1",
+        "UPDATE redpackets SET status = 'expired' WHERE id = ?1 AND status = 'open'",
         params![id],
     )?;
     Ok(updated)
