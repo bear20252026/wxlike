@@ -19,3 +19,7 @@ jobs:
         run: python3 ci/jobs/build/check_gaps.py
       - name: C4 命令目录生成物未过期（generate.py --check）
         run: python3 tools/codegen/generate.py --check
+      - name: D1 契约权威源守卫 (check-contract-authority)
+        run: python3 scripts/check-contract-authority.py
+      - name: D2 FFI 导出面快照守卫 (check-ffi-surface)
+        run: python3 scripts/check-ffi-surface.py
