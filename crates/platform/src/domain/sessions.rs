@@ -251,19 +251,15 @@ impl Platform {
                         &rotated.sid,
                         &digest,
                     )?;
-                    Some(token)
+                    token
                 }
-                refresh::RotateOutcome::Rejected(_) => None,
+                refresh::RotateOutcome::Rejected(_) => String::new(),
             };
             Ok((outcome, token))
         })?;
-        // 保持既有错误映射：Rejected 经 into_result 折成 Unauthorized/Expired 等。
+        // 保持既有错误映射：Rejected 经 into_result 折成 Unauthorized/Expired 等；
+        // 拒绝路径在 `?` 处提前返回，不会用到闭包里的占位空 token。
         let rotated = outcome.into_result()?;
-        let Some(token) = token else {
-            return Err(PlatformError::Internal(
-                "rotate committed without an access token".into(),
-            ));
-        };
         Ok((rotated, token))
     }
 
@@ -312,9 +308,9 @@ impl Platform {
                         &rotated.sid,
                         &digest,
                     )?;
-                    Some(token)
+                    token
                 }
-                refresh::RotateOutcome::Rejected(_) => None,
+                refresh::RotateOutcome::Rejected(_) => String::new(),
             };
             Ok((outcome, token))
         })?;
@@ -329,11 +325,7 @@ impl Platform {
                 });
             }
         };
-        let Some(token) = token else {
-            return Err(PlatformError::Internal(
-                "rotate committed without an access token".into(),
-            ));
-        };
+        // Rejected 已在上面提前 return；走到这里必为 Rotated，token 为真实新 access。
         Ok((rotated, token))
     }
 

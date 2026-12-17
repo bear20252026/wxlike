@@ -160,7 +160,7 @@ async fn grace_replay_still_issues_successor_while_access_alive() {
     let (status, body3) = refresh(&app, &refresh2).await;
     assert_eq!(status, StatusCode::OK, "宽限后继应可继续轮换: {body3}");
     assert_eq!(
-        me_status(&app, &body3["token"].as_str().unwrap()).await,
+        me_status(&app, body3["token"].as_str().unwrap()).await,
         StatusCode::OK
     );
     let _ = refresh1;
@@ -192,7 +192,7 @@ async fn rotation_commits_new_access_and_sid_atomically() {
         "同一设备链 sid 必须保持"
     );
     assert_eq!(
-        me_status(&app, &body2["token"].as_str().unwrap()).await,
+        me_status(&app, body2["token"].as_str().unwrap()).await,
         StatusCode::OK
     );
 }
