@@ -19,6 +19,10 @@
 - **[10-migration-roadmap.md](10-migration-roadmap.md)**：分阶段重构路线：PR 序列、依赖、验收、回滚、风险。
 - **[11-external-blockers.md](11-external-blockers.md)**：外部阻塞清单（凭据/授权/他人决策）及状态。
 
+## RFC 演进设计（#571 方向 1）
+
+- **[15-rfc571-direction1-transport-ffi.md](15-rfc571-direction1-transport-ffi.md)**：RFC #571 方向 1（传输层拆分 + Android FFI 实时长连接 + 端侧共享内核）设计/验收文档：PR #576/#578 与阶段三（PR 待开）的依赖边界、FFI 事件协议、outbox/续期共享内核、验收对账、Android 真机步骤与分阶段回滚边界。
+
 ## 架构决策记录（ADR，8）
 
 - **[ADR-001](adr/ADR-001-contract-single-source.md)**：契约作为唯一真值，其余由生成。
