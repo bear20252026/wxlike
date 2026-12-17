@@ -28,14 +28,50 @@ pub(super) struct IdentityState {
 
 /// 重发冷却窗口：同手机号/挑战 60s 内只允许一次。
 pub(super) const RESEND_COOLDOWN_MS: i64 = 60_000;
+/// 进程内重发冷却表硬上限，防止公开预认证接口被随机键刷爆内存（#564）。
+pub(super) const RESEND_COOLDOWN_MAX_ENTRIES: usize = 10_000;
 /// 扫码建票默认有效期 120s；可用环境变量 `WXLIKE_QR_TTL_MS` 覆盖（正数生效）。
 /// 限流阈值/窗口/清理参数在 `wxlike_identity::qr_rate`（共享库计数，多实例安全）。
 pub(super) const QR_CREATE_DEFAULT_TTL_MS: i64 = 120_000;
 
+/// 检查并记录短信重发冷却：窗口内返回 `false`（限流）；写入前自动淘汰过期条目并在
+/// 达到上限时驱逐最旧键，避免无界内存增长。
+pub(super) fn check_and_record_resend_cooldown(
+    cooldown: &mut HashMap<String, i64>,
+    key: String,
+    now: i64,
+    window_ms: i64,
+    max_entries: usize,
+) -> bool {
+    if let Some(&last) = cooldown.get(&key) {
+        if now - last < window_ms {
+            return false;
+        }
+    }
+    if cooldown.len() >= max_entries {
+        cooldown.retain(|_, ts| now - *ts < window_ms);
+    }
+    if cooldown.len() >= max_entries && !cooldown.contains_key(&key) {
+        if let Some(oldest_key) = cooldown
+            .iter()
+            .min_by_key(|(_, ts)| **ts)
+            .map(|(k, _)| k.clone())
+        {
+            cooldown.remove(&oldest_key);
+        }
+    }
+    cooldown.insert(key, now);
+    true
+}
+
 /// 建票计数表后台低频清理：45s 一轮，每轮限量删除过期桶（≤100 行），
 /// 避免 `identity_qr_create_counter` 随时间膨胀。多实例各自运行也安全：
 /// DELETE 按 `expires_at` 条件幂等，且与建票路径的顺带清理同语义。
+///
+/// 持有 `Weak<Platform>` 而非强 `Arc`：一旦服务端/测试栈释放 `PlatformState`，
+/// 后台循环会在下一轮立即退出，不泄漏 `Arc` 与后台任务（#564）。
 pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
+    let weak = Arc::downgrade(&platform);
     tokio::spawn(async move {
         let mut ticker =
             tokio::time::interval(Duration::from_secs(qr_rate::QR_CREATE_SWEEP_INTERVAL_SECS));
@@ -43,7 +79,9 @@ pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            let p = platform.clone();
+            let Some(p) = weak.upgrade() else {
+                break;
+            };
             let ran = tokio::task::spawn_blocking(move || {
                 // 后端无关：SQLite 取互斥守卫、PG 取池连接；sweeper 只做幂等 DELETE。
                 p.db().with_identity_exec(|exec| {
@@ -162,4 +200,73 @@ pub(super) fn valid_default_cc(cc: &str) -> bool {
     cc.starts_with('+')
         && (2..=4).contains(&cc.len())
         && cc[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resend_cooldown_blocks_within_window_and_allows_after() {
+        let mut map = HashMap::new();
+        assert!(check_and_record_resend_cooldown(
+            &mut map,
+            "phone:13800000001".into(),
+            1_000,
+            60_000,
+            100,
+        ));
+        assert!(!check_and_record_resend_cooldown(
+            &mut map,
+            "phone:13800000001".into(),
+            60_999,
+            60_000,
+            100,
+        ));
+        assert!(check_and_record_resend_cooldown(
+            &mut map,
+            "phone:13800000001".into(),
+            61_000,
+            60_000,
+            100,
+        ));
+    }
+
+    #[test]
+    fn resend_cooldown_evicts_expired_and_caps_memory() {
+        let mut map = HashMap::new();
+        // 填满上限 3，随后时间推进超过窗口，应优先淘汰过期键。
+        for i in 0..3 {
+            assert!(check_and_record_resend_cooldown(
+                &mut map,
+                format!("cid:old-{i}"),
+                1_000 + i as i64,
+                60_000,
+                3,
+            ));
+        }
+        assert!(check_and_record_resend_cooldown(
+            &mut map,
+            "cid:fresh-0".into(),
+            70_000,
+            60_000,
+            3,
+        ));
+        assert_eq!(map.len(), 1);
+        assert!(map.contains_key("cid:fresh-0"));
+
+        // 窗口内高并发探测超过上限时，驱逐最旧条目，长度严格 ≤ max_entries。
+        for i in 1..=5 {
+            assert!(check_and_record_resend_cooldown(
+                &mut map,
+                format!("cid:flood-{i}"),
+                70_000 + i as i64,
+                60_000,
+                3,
+            ));
+            assert!(map.len() <= 3);
+        }
+        assert_eq!(map.len(), 3);
+        assert!(!map.contains_key("cid:fresh-0"));
+    }
 }
