@@ -18,7 +18,9 @@
 //! 3. `postgres_qr_exchange_issues_session_and_refresh_rotates_on_pg`：HTTP 建票→公开
 //!    PKCE 绑定→经端口播种 scan/approve（模拟手机端批准）→`/api/qr/login/{id}/exchange`
 //!    一次性消费票据并由平台门面签发真实 session pair；随后 `/api/auth/refresh` 旋转
-//!    签发新 pair，旧 refresh 重放被 401 `REFRESH_INVALID` 吊销。
+//!    签发新 pair。轮换后 120s 宽限窗口内旧 refresh 的首次重放按“响应丢失补发”幂等
+//!    返回 200（超窗或二次重放吊销整条链，由 platform 段
+//!    `postgres_refresh_rotate_commits_replay_revocation` 在真实 PG 覆盖）。
 //!
 //! 未覆盖边界：真实短信供应商投递（本构建 `UnconfiguredSmsSender` fail-closed，不回显
 //! 验证码）；手机端 scan/approve 的 Bearer 鉴权 HTTP 路径（本测试用端口播种批准状态，
@@ -124,6 +126,17 @@ async fn open_pg_app() -> (std::sync::Arc<Platform>, Router) {
     (platform, app)
 }
 
+/// 在 spawn_blocking 线程释放 Platform/Router：PgStorage 自建 tokio Runtime，
+/// 若在 async worker 上 drop 会触发 “Cannot drop a runtime in an asynchronous context”。
+async fn drop_platform_blocking(platform: std::sync::Arc<Platform>, app: Router) {
+    tokio::task::spawn_blocking(move || {
+        drop(app);
+        drop(platform);
+    })
+    .await
+    .expect("blocking platform/router drop panicked");
+}
+
 // 与 pg_identity_http.rs 一致用 multi_thread：assemble 的 PG DDL 经 block_in_place 执行。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_sms_challenge_verify_roundtrip_on_pg() {
@@ -188,6 +201,11 @@ async fn postgres_sms_challenge_verify_roundtrip_on_pg() {
 
     assert!(!challenge_id.is_empty(), "challenge id must be present");
     assert_eq!(phone_e164, format!("+86{phone}"), "E.164 normalization");
+
+    // PgStorage 内部 Runtime 必须在阻塞线程释放，避免 async drop panic。
+    tokio::task::spawn_blocking(move || drop(platform))
+        .await
+        .expect("blocking platform drop panicked");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -199,7 +217,7 @@ async fn postgres_sms_http_fail_closed_and_resend_cooldown_on_pg() {
         eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
         return;
     };
-    let (_platform, app) = open_pg_app().await;
+    let (platform, app) = open_pg_app().await;
 
     // 1) 默认构建短信供应商未配置：challenge 经 PG 执行器跑到投递失败，诚实回 501，
     //    且响应体不得回显验证码（错误体只有稳定分类码）。
@@ -246,6 +264,8 @@ async fn postgres_sms_http_fail_closed_and_resend_cooldown_on_pg() {
         "second resend within cooldown must be 429: {b2}"
     );
     assert_eq!(b2["error"].as_str(), Some("SMS_RESEND_TOO_SOON"));
+
+    drop_platform_blocking(platform, app).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -366,7 +386,9 @@ async fn postgres_qr_exchange_issues_session_and_refresh_rotates_on_pg() {
     assert_ne!(new_refresh, refresh, "refresh token must rotate");
     assert_ne!(new_access, new_refresh, "new access/refresh must differ");
 
-    // 6) 旧 refresh 重放必须被吊销（401 REFRESH_INVALID），证明 PG 一次性消费链。
+    // 6) 轮换后立即重放旧 refresh：落在 120s 宽限窗口内，域层按“响应丢失补发”
+    //    幂等再发一枚后继（200），而非误判为重放攻击；超窗/二次重放的整链吊销由
+    //    platform 段 postgres_refresh_rotate_commits_replay_revocation 在真实 PG 覆盖。
     let (status, replay) = send(
         &app,
         "POST",
@@ -376,8 +398,25 @@ async fn postgres_qr_exchange_issues_session_and_refresh_rotates_on_pg() {
     .await;
     assert_eq!(
         status,
-        StatusCode::UNAUTHORIZED,
-        "replayed refresh must be rejected: {replay}"
+        StatusCode::OK,
+        "grace-window replay of rotated refresh must reissue (200): {replay}"
     );
-    assert_eq!(replay["error"].as_str(), Some("REFRESH_INVALID"));
+    let grace_refresh = replay["refresh_token"]
+        .as_str()
+        .expect("grace successor refresh_token")
+        .to_string();
+    assert!(
+        !grace_refresh.is_empty(),
+        "grace replay returns a usable refresh"
+    );
+    assert_ne!(grace_refresh, refresh, "grace successor is a fresh token");
+    assert_ne!(
+        replay["access_token"].as_str().unwrap_or(""),
+        grace_refresh.as_str(),
+        "grace pair access/refresh differ"
+    );
+
+    // 7) 在 spawn_blocking 线程释放 Platform/Router（PgStorage 自建 runtime），
+    //    避免在 async worker 上 drop 触发 runtime shutdown panic。
+    drop_platform_blocking(platform, app).await;
 }
