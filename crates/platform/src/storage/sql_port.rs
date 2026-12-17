@@ -235,3 +235,109 @@ impl RelExec for StorageSqlExec<'_, '_> {
         <Self as QrExec>::insert_returning(self, sql, &bound).map_err(rel_err)
     }
 }
+
+#[cfg(test)]
+mod pg_identity_tests {
+    //! 真实 PostgreSQL 身份仓储往返：经 [`super::StorageSqlExec`] 走 storage 端口，
+    //! 验证 identity 域 `*_with` SQL 在 PG 方言下可执行（占位符/RETURNING/ON CONFLICT）。
+    //! 无 `WXLIKE_TEST_PG_URL` 时普通 return（不使用 `#[ignore]`）；pg-integration job
+    //! 要求至少一个 `postgres_` 测试真正连库执行（见 ci/jobs/build/pg_platform_tests.sh）。
+
+    use super::StorageSqlExec;
+    use crate::storage::{PostgresPool, StorageConnection};
+    use wxlike_identity::device::{self, Registration};
+    use wxlike_identity::refresh;
+    use wxlike_identity::session;
+    use wxlike_identity::Audience;
+
+    const USER: &str = "pgid-identity-user";
+    const DEVICE: &str = "pgid-device-1";
+    const SID: &str = "pgid-sid-1";
+    const NOW: i64 = 1_700_000_000_000;
+
+    #[test]
+    fn postgres_identity_device_refresh_and_serial_roundtrip() {
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
+        let pg = PostgresPool::open(&url).expect("postgres pool");
+
+        let cleanup = || {
+            pg.block_on(
+                sqlx::query("DELETE FROM identity_refresh WHERE user_id = $1")
+                    .bind(USER)
+                    .execute(pg.pool()),
+            )
+            .expect("cleanup identity_refresh");
+            pg.block_on(
+                sqlx::query("DELETE FROM identity_device WHERE user_id = $1")
+                    .bind(USER)
+                    .execute(pg.pool()),
+            )
+            .expect("cleanup identity_device");
+            pg.block_on(
+                sqlx::query("DELETE FROM identity_token_serial WHERE id = 1").execute(pg.pool()),
+            )
+            .expect("cleanup identity_token_serial");
+            pg.block_on(
+                sqlx::query("DELETE FROM identity_user WHERE user_id = $1")
+                    .bind(USER)
+                    .execute(pg.pool()),
+            )
+            .expect("cleanup identity_user");
+        };
+        cleanup();
+
+        // identity_refresh 外键指向 identity_user，先种账户根行。
+        pg.block_on(
+            sqlx::query(
+                "INSERT INTO identity_user(user_id, name, pw_hash, created_at) \
+                 VALUES($1, $2, $3, $4)",
+            )
+            .bind(USER)
+            .bind("pgid-identity")
+            .bind("phc")
+            .bind(NOW)
+            .execute(pg.pool()),
+        )
+        .expect("seed identity_user");
+
+        let conn = StorageConnection::Postgres(&pg);
+        let exec = StorageSqlExec(&conn);
+
+        // 1) 设备注册（identity_device INSERT + SELECT 往返）。
+        let reg = Registration {
+            platform: "desktop".to_string(),
+            label: "pg-local".to_string(),
+            os_version: "15".to_string(),
+            app_version: "2.0.0".to_string(),
+            identity_key: "pgid-key-1".to_string(),
+        };
+        let device = device::register_with(&exec, USER, DEVICE, &reg, NOW)
+            .expect("register device on postgres");
+        assert_eq!(device.user_id, USER);
+        assert_eq!(device.device_id, DEVICE);
+        assert_eq!(device.platform, "desktop");
+
+        // 2) 刷新令牌签发 + 按摘要读回（identity_refresh INSERT/SELECT）。
+        let raw = refresh::issue_with(&exec, USER, SID, DEVICE, Audience::User, 0, NOW)
+            .expect("issue refresh on postgres");
+        assert!(!raw.is_empty());
+        let chain = refresh::find_with(&exec, &raw)
+            .expect("find refresh")
+            .expect("refresh row exists");
+        assert_eq!(chain.user_id, USER);
+        assert_eq!(chain.sid, SID);
+        assert_eq!(chain.device_id, DEVICE);
+        assert_eq!(chain.generation, 1);
+        assert_eq!(chain.audience, Audience::User);
+
+        // 3) 全局令牌序列号轮转（identity_token_serial UPSERT ... RETURNING serial）。
+        let serial1 = session::rotate_serial_with(&exec, NOW).expect("rotate serial 1");
+        let serial2 = session::rotate_serial_with(&exec, NOW + 1).expect("rotate serial 2");
+        assert_eq!(serial1, 1);
+        assert_eq!(serial2, 2);
+
+        cleanup();
+    }
+}

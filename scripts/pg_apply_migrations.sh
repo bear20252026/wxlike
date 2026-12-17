@@ -65,6 +65,13 @@ for f in \
   psql_run "M019-M022 $f (2/2)" -f "$f"
 done
 
+# M026 identity_job 开放作业部分唯一索引（对齐 SQLite ensure_job_open_unique）。
+# 依赖 G05/0003 已建 identity_job，故放在 M019-M022 之后；先收敛历史重复再建索引，
+# 首次 + 重跑均幂等。（M025 编号已由 G00/0003_import_run_lease 占用。）
+for _ in 1 2; do
+  psql_run "M026 identity_job_open_unique ($_/2)" -f schema/proposals/G02/0009_identity_job_open_unique.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql
@@ -84,6 +91,7 @@ if [[ "${APPLY_ASSERTS:-0}" == "1" ]]; then
     ci/jobs/build/pg_migration_asserts_identity_session_meta.sql \
     ci/jobs/build/pg_migration_asserts_identity_session_meta_table.sql \
     ci/jobs/build/pg_migration_asserts_identity_session_meta_cleanup.sql \
+    ci/jobs/build/pg_migration_asserts_identity_job_open.sql \
     ci/jobs/build/pg_migration_asserts_g03.sql \
     ci/jobs/build/pg_m019_m022_behavior.sql \
     ci/jobs/build/pg_migration_asserts_import.sql \

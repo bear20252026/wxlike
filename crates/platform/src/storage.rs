@@ -230,6 +230,16 @@ impl PostgresPool {
             .map_err(|e| PlatformError::Storage(format!("postgres health: {e}")))
     }
 
+    /// 在专属 runtime 上执行一段多语句 DDL 脚本（simple query 协议，支持 `;` 分隔
+    /// 与 `BEGIN/COMMIT`）。供服务端启动时幂等补齐身份域 PG 迁移；常规 PG schema
+    /// 仍由 `scripts/pg_apply_migrations.sh` 预应用，并由 [`Self::require_objects`]
+    /// / [`Self::require_columns`] 在打开连接时守卫。
+    pub fn execute_script(&self, sql: &str) -> Result<()> {
+        self.block_on(sqlx::raw_sql(sql).execute(&self.pool))
+            .map(|_| ())
+            .map_err(|e| PlatformError::Storage(format!("postgres script: {e}")))
+    }
+
     /// 启动期 schema 守卫：`public` 里必须存在快照中的每个表/视图。
     ///
     /// 表存在还不够：旧 schema 缺一列，服务能启动、第一条业务查询才炸。
