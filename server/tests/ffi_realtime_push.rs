@@ -157,7 +157,7 @@ async fn ffi_realtime_pushes_message_event_without_polling() {
     assert!(alice.realtime_status().running);
     assert!(alice.realtime_status().connected);
 
-    let conv = wxlike_client::direct_conv_id(&alice_info.user_id, &bob_info.user_id);
+    let conv = wxlike_platform::direct_conv_id(&alice_info.user_id, &bob_info.user_id);
     let outcome = bob
         .send_text(conv.clone(), "realtime push from bob".into())
         .unwrap();

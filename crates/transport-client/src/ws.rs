@@ -53,7 +53,7 @@ impl WsClient {
     pub async fn send_frame(&mut self, frame: &WireFrame) -> anyhow::Result<()> {
         let bytes = frame.to_bytes()?;
         self.stream
-            .send(Message::Binary(bytes.into()))
+            .send(Message::Binary(bytes))
             .await
             .context("ws send")
     }
@@ -65,7 +65,7 @@ impl WsClient {
                 anyhow::bail!("ws closed");
             };
             match msg.context("ws recv")? {
-                Message::Binary(bytes) => return Ok(WireFrame::from_bytes(&bytes)?),
+                Message::Binary(bytes) => return WireFrame::from_bytes(&bytes),
                 Message::Text(text) => anyhow::bail!("unexpected text frame: {text:?}"),
                 Message::Ping(payload) => {
                     self.stream

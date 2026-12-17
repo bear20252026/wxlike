@@ -25,7 +25,7 @@ async fn recv_frame(sock: &mut ServerSocket) -> WireFrame {
 }
 
 async fn send_frame(sock: &mut ServerSocket, frame: &WireFrame) {
-    sock.send(Message::Binary(frame.to_bytes().unwrap().into()))
+    sock.send(Message::Binary(frame.to_bytes().unwrap()))
         .await
         .unwrap();
 }

@@ -13,7 +13,7 @@ use wxlike_transport_client::{
 };
 
 /// 一次实时长连接会话：句柄 + 专用单worker tokio 运行时。
-pub(super) struct RealtimeSession {
+pub(crate) struct RealtimeSession {
     handle: RealtimeHandle,
     runtime: Option<tokio::runtime::Runtime>,
 }

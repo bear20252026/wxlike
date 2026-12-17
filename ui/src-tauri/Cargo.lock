@@ -9204,6 +9204,7 @@ dependencies = [
  "wxlike-client-native",
  "wxlike-core",
  "wxlike-mq",
+ "wxlike-net",
  "wxlike-platform",
  "wxlike-rtc",
  "wxlike-server",
