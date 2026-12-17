@@ -184,17 +184,99 @@ fn object_root(db_path: Option<&str>) -> std::path::PathBuf {
 //   `upload_complete` 的分片齐全/总大小/摘要校验。
 // ---------------------------------------------------------------------------
 
+/// parts 进程内缓存的会话 TTL（毫秒）：与 media 域上传会话过期对齐，直接引用领域
+/// 默认常量 `wxlike_media::DEFAULT_SESSION_TTL_MS`（默认 24h）。parts 表只服务于
+/// 同 part 重传的偏移回放；领域上传会话过期后 `upload_status` 即 NotFound/Gone，
+/// 缓存没有理由比它活得更久，故不在这里另拍魔法数。
+const PARTS_SESSION_TTL_MS: i64 = wxlike_media::DEFAULT_SESSION_TTL_MS;
+
+/// 外层 parts 会话数硬上限（防御性背压，不是调优目标）。
+///
+/// 每个 `upload_id` 对应一个 `PartSession`，内部只存该上传已收分片的
+/// `part_no → offset`（每片一个 `u64`）；单会话分片数受 `max_chunk_bytes` 与对象
+/// 大小约束（默认 8 MiB/片、1 GiB 对象约 128 片）。4096 远超单进程现实并发上传数
+/// （移动端分片上传通常数十到数百并发），正常流量不会触发驱逐；它只在客户端 begin
+/// 后长期中断、会话只增不减的泄漏/滥用场景兜底，把最坏内存压在数 MB 量级。
+/// 超限时优先淘汰 `last_touched_ms` 最旧的会话（见 `evict_oldest_sessions`）。
+const MAX_PARTS_SESSIONS: usize = 4096;
+
 #[derive(Clone)]
 struct PartsState {
     media: Arc<MediaService>,
-    /// upload_id → (part_no → 首次接受的偏移/长度/摘要)，仅用于同 part 重传定位。
-    parts: Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
+    /// upload_id → 分片上传会话（最后活动时间 + part_no → 首次接受的偏移），
+    /// 仅用于同 part 重传定位；TTL/容量淘汰见模块常量与纯函数。
+    parts: Arc<Mutex<HashMap<String, PartSession>>>,
+}
+
+/// 一个进行中的分片上传会话：`last_touched_ms` 驱动 TTL 与容量淘汰，
+/// `parts` 仅用于同 part 重传时回到首次接受的偏移。
+struct PartSession {
+    last_touched_ms: i64,
+    parts: HashMap<u64, PartRecord>,
+}
+
+impl PartSession {
+    fn new(now_ms: i64) -> Self {
+        Self {
+            last_touched_ms: now_ms,
+            parts: HashMap::new(),
+        }
+    }
 }
 
 /// part_no → 首次接受的字节偏移；同 part 重传据此回到原始 offset，幂等回放由
 /// media 服务的 digest/长度校验保证（相同字节 no-op，不追加；不同字节冲突 409）。
 struct PartRecord {
     offset: u64,
+}
+
+/// 删除超过 TTL 未活动的会话，返回被移除的 upload_id（纯逻辑，时间可注入以便单测）。
+fn evict_expired_sessions(
+    sessions: &mut HashMap<String, PartSession>,
+    now_ms: i64,
+    ttl_ms: i64,
+) -> Vec<String> {
+    let expired: Vec<String> = sessions
+        .iter()
+        .filter(|(_, session)| now_ms - session.last_touched_ms > ttl_ms)
+        .map(|(upload_id, _)| upload_id.clone())
+        .collect();
+    for upload_id in &expired {
+        sessions.remove(upload_id);
+    }
+    expired
+}
+
+/// 会话数超过 `max_sessions` 时，按 `last_touched_ms` 最旧优先驱逐直到不超限；
+/// `protected`（当前正在写入的 upload_id）绝不被驱逐，避免丢掉同 part 重传偏移。
+fn evict_oldest_sessions(
+    sessions: &mut HashMap<String, PartSession>,
+    max_sessions: usize,
+    protected: &str,
+) -> Vec<String> {
+    let mut removed = Vec::new();
+    while sessions.len() > max_sessions {
+        let oldest = sessions
+            .iter()
+            .filter(|(upload_id, _)| upload_id.as_str() != protected)
+            .min_by_key(|(_, session)| session.last_touched_ms)
+            .map(|(upload_id, _)| upload_id.clone());
+        let Some(upload_id) = oldest else {
+            break; // 只剩受保护会话（max_sessions >= 1），不应发生
+        };
+        sessions.remove(&upload_id);
+        removed.push(upload_id);
+    }
+    removed
+}
+
+/// complete 成功后移除该 upload_id 的整个 parts 会话；失败（409 未齐/404/403 等）
+/// 保留，客户端可补片后重试 complete。锁 poison 沿用本模块既有的 into_inner 处理。
+fn remove_completed_session(parts: &Mutex<HashMap<String, PartSession>>, upload_id: &str) {
+    let mut map = parts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.remove(upload_id);
 }
 
 #[derive(Deserialize)]
@@ -271,7 +353,7 @@ async fn upload_part(
 /// 结构体（clippy `too_many_arguments` 阈值为 8），字段类型与原签名一一对应。
 struct UploadPartInput<'a> {
     media: &'a Arc<MediaService>,
-    parts: &'a Arc<Mutex<HashMap<String, HashMap<u64, PartRecord>>>>,
+    parts: &'a Arc<Mutex<HashMap<String, PartSession>>>,
     upload_id: &'a str,
     actor: &'a str,
     part_no: u64,
@@ -305,12 +387,21 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
     };
 
     // 同 part 重传 → 首次记录的原始偏移；新 part → 服务端当前顺序偏移。
+    // 写新分片前先做惰性 TTL 淘汰（纯函数，时间可注入），避免死会话参与偏移回放。
+    let now_ms = wxlike_media::db::now_ms();
     let offset = {
-        let map = parts.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(upload_id)
-            .and_then(|m| m.get(&part_no))
-            .map(|r| r.offset)
-            .unwrap_or(status.offset)
+        let mut map = parts.lock().unwrap_or_else(|p| p.into_inner());
+        evict_expired_sessions(&mut map, now_ms, PARTS_SESSION_TTL_MS);
+        let offset = map
+            .get(upload_id)
+            .and_then(|session| session.parts.get(&part_no))
+            .map(|record| record.offset)
+            .unwrap_or(status.offset);
+        // 访问即续期：仅刷新仍存活的既有会话；新会话在分片成功写入后创建。
+        if let Some(session) = map.get_mut(upload_id) {
+            session.last_touched_ms = now_ms;
+        }
+        offset
     };
 
     let progress = match media.upload_chunk(actor, upload_id, offset, bytes, sha256) {
@@ -321,9 +412,13 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
     let digest = hex::encode(sha2::Sha256::digest(bytes));
     {
         let mut map = parts.lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(upload_id.to_string())
-            .or_default()
-            .insert(part_no, PartRecord { offset });
+        let session = map
+            .entry(upload_id.to_string())
+            .or_insert_with(|| PartSession::new(now_ms));
+        session.last_touched_ms = now_ms;
+        session.parts.insert(part_no, PartRecord { offset });
+        // 写入同一临界区后兜底容量硬上限：保护当前会话，淘汰其余最旧会话。
+        evict_oldest_sessions(&mut map, MAX_PARTS_SESSIONS, upload_id);
     }
 
     let complete = progress.offset >= status.declared_size;
@@ -352,19 +447,24 @@ async fn complete_parts(
     let digest = parse_json(&body)
         .and_then(|v| v.get("digest").and_then(|d| d.as_str()).map(str::to_string));
     let media = state.media.clone();
+    let parts = state.parts.clone();
     let id = upload_id.clone();
     let ran = tokio::task::spawn_blocking(move || {
         match media.upload_complete(&actor, &id, digest.as_deref()) {
-            Ok(done) => Ok(json!({
-                "upload_id": id,
-                "media_id": done.object_id,
-                "object_id": done.object_id,
-                "file_id": done.file_id,
-                "size": done.size,
-                "digest": done.digest,
-                "mime": done.mime,
-                "newly_stored": done.newly_stored,
-            })),
+            Ok(done) => {
+                // 完成即释放该 upload_id 的整个进程内 parts 会话（外层条目连同 parts）。
+                remove_completed_session(&parts, &id);
+                Ok(json!({
+                    "upload_id": id,
+                    "media_id": done.object_id,
+                    "object_id": done.object_id,
+                    "file_id": done.file_id,
+                    "size": done.size,
+                    "digest": done.digest,
+                    "mime": done.mime,
+                    "newly_stored": done.newly_stored,
+                }))
+            }
             Err(MediaError::Conflict(_)) => {
                 Err(err_response(StatusCode::CONFLICT, "UPLOAD_INCOMPLETE"))
             }
@@ -484,6 +584,112 @@ mod tests {
             media_part_error(MediaError::Forbidden).status(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    /// complete 成功后必须移除整个 upload_id 会话（含其 parts 映射），且不影响其它
+    /// 会话；重复 complete / 未知 id 的清理幂等不报错。
+    #[test]
+    fn complete_removes_the_whole_parts_session() {
+        let parts = Mutex::new(HashMap::new());
+        {
+            let mut map = parts.lock().unwrap();
+            let mut done = PartSession::new(1_000);
+            done.parts.insert(1, PartRecord { offset: 0 });
+            done.parts.insert(
+                2,
+                PartRecord {
+                    offset: 8 * 1024 * 1024,
+                },
+            );
+            map.insert("up-done".to_string(), done);
+            map.insert("up-other".to_string(), PartSession::new(1_000));
+        }
+
+        remove_completed_session(&parts, "up-done");
+
+        let map = parts.lock().unwrap();
+        assert!(
+            !map.contains_key("up-done"),
+            "complete 成功必须移除整个会话（含 parts）"
+        );
+        assert!(map.contains_key("up-other"), "其它上传会话不得被连带删除");
+        drop(map);
+
+        // 重复 complete / 未知 id 幂等：不 panic、不报错。
+        remove_completed_session(&parts, "up-done");
+        remove_completed_session(&parts, "missing");
+        assert_eq!(parts.lock().unwrap().len(), 1);
+    }
+
+    /// 未完成上传超过 TTL 后惰性淘汰必须删掉整个会话（含已收分片记录）；恰好等于
+    /// TTL 的边界不算过期（`>` 语义），未超时会话不得误删。
+    #[test]
+    fn stale_incomplete_sessions_are_evicted_by_ttl() {
+        let ttl_ms = 1_000i64;
+        let mut sessions = HashMap::new();
+        let mut stale = PartSession::new(1_000);
+        stale.parts.insert(1, PartRecord { offset: 0 });
+        sessions.insert("stale".to_string(), stale);
+        sessions.insert("fresh".to_string(), PartSession::new(5_000));
+
+        // now=6_000：stale 年龄 5_000 > ttl → 淘汰；fresh 年龄恰为 ttl → 保留。
+        let removed = evict_expired_sessions(&mut sessions, 6_000, ttl_ms);
+        assert_eq!(removed, vec!["stale".to_string()]);
+        assert!(!sessions.contains_key("stale"), "死会话连同 parts 一起删除");
+        assert!(sessions.contains_key("fresh"), "未超时会话不得误删");
+
+        // 再推进 1ms，fresh 也超过 TTL。
+        let removed = evict_expired_sessions(&mut sessions, 6_001, ttl_ms);
+        assert_eq!(removed, vec!["fresh".to_string()]);
+        assert!(sessions.is_empty());
+    }
+
+    /// 外层会话数超上限时按最旧 last_touched 驱逐；受保护的当前会话与未超限会话不得
+    /// 被误删；未超限时不驱逐。
+    #[test]
+    fn over_capacity_evicts_oldest_and_keeps_protected_and_fresh() {
+        let max_sessions = 3usize;
+
+        // 未超限：一个都不删。
+        let mut within = HashMap::new();
+        within.insert("a".to_string(), PartSession::new(1_000));
+        within.insert("b".to_string(), PartSession::new(2_000));
+        assert!(evict_oldest_sessions(&mut within, max_sessions, "a").is_empty());
+        assert_eq!(within.len(), 2);
+
+        // 4 个会话、上限 3：先淘汰最旧的 old-a；old-b/fresh/current 保留。
+        let mut sessions = HashMap::new();
+        sessions.insert("old-a".to_string(), PartSession::new(1_000));
+        sessions.insert("old-b".to_string(), PartSession::new(2_000));
+        sessions.insert("fresh".to_string(), PartSession::new(9_000));
+        sessions.insert("current".to_string(), PartSession::new(9_500));
+        let removed = evict_oldest_sessions(&mut sessions, max_sessions, "current");
+        assert_eq!(removed, vec!["old-a".to_string()]);
+        assert!(!sessions.contains_key("old-a"));
+        assert!(
+            sessions.contains_key("old-b"),
+            "淘汰后仍在上限内的次旧会话保留"
+        );
+        assert!(sessions.contains_key("fresh"));
+        assert!(
+            sessions.contains_key("current"),
+            "受保护的当前写入会话绝不驱逐"
+        );
+
+        // 再插入一个并超限：淘汰 current 之外最旧的 old-b；current/fresh/new 保留。
+        sessions.insert("new".to_string(), PartSession::new(9_600));
+        let removed = evict_oldest_sessions(&mut sessions, max_sessions, "current");
+        assert_eq!(removed, vec!["old-b".to_string()]);
+        assert!(sessions.contains_key("current"));
+        assert!(sessions.contains_key("fresh"));
+        assert!(sessions.contains_key("new"));
+
+        // 极端：只剩受保护会话且 max=0，也不能删它（保护优先于容量）。
+        let mut only_protected = HashMap::new();
+        only_protected.insert("current".to_string(), PartSession::new(1));
+        let removed = evict_oldest_sessions(&mut only_protected, 0, "current");
+        assert!(removed.is_empty());
+        assert!(only_protected.contains_key("current"));
     }
 
     /// 挂载后的路由真的会拒绝匿名、真的会落到 handler（oneshot，不起端口）。
