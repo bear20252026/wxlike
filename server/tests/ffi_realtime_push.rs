@@ -93,7 +93,7 @@ fn cleanup_db(path: &PathBuf) {
 }
 
 /// 建立好友关系（直发双方须为好友）：请求 → 对方接受。
-fn befriend(stack: &Stack, a: &str, a_tok: &str, b: &str, b_tok: &str) {
+fn befriend(stack: &Stack, a_tok: &str, b: &str, b_tok: &str) {
     let base = format!("http://{}", stack.http_addr);
     ureq::post(&format!("{base}/api/friends/requests"))
         .header("Authorization", &format!("Bearer {a_tok}"))
@@ -123,19 +123,13 @@ async fn ffi_realtime_pushes_message_event_without_polling() {
     let alice = WxlikeClient::new(base.clone(), alice_db.to_string_lossy().into_owned()).unwrap();
     let bob = WxlikeClient::new(base.clone(), bob_db.to_string_lossy().into_owned()).unwrap();
 
-    let alice_info = alice.login("alice".into(), "pw".into()).unwrap();
-    let bob_info = bob.login("bob".into(), "pw".into()).unwrap();
+    let alice_info = alice.register("alice".into(), "pw".into()).unwrap();
+    let bob_info = bob.register("bob".into(), "pw".into()).unwrap();
     alice.connect().unwrap();
     bob.connect().unwrap();
     let alice_tok = alice.session_token().unwrap();
     let bob_tok = bob.session_token().unwrap();
-    befriend(
-        &stack,
-        &alice_info.user_id,
-        &alice_tok,
-        &bob_info.user_id,
-        &bob_tok,
-    );
+    befriend(&stack, &alice_tok, &bob_info.user_id, &bob_tok);
 
     let captured = CapturedEvents::new();
     alice
