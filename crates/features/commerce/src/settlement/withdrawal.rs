@@ -27,12 +27,12 @@ impl Commerce {
         store::validate_id("account", account_ref)?;
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_transfer_minor)?;
-        let digest = store::digest_hex(&[
+        let digest = withdrawal_digest(
             actor,
             account_ref,
-            &amount.minor().to_string(),
+            amount.minor(),
             amount.currency().as_str(),
-        ]);
+        );
         let now = self.now();
         let (withdrawal, created) =
             self.insert_withdrawal(business_key, &digest, actor, amount, account_ref, now)?;
@@ -295,6 +295,11 @@ impl Commerce {
     }
 }
 
+/// 提现单幂等摘要：写入与重放读取共用同一套字段与顺序，避免同键重放误判。
+fn withdrawal_digest(actor: &str, account_ref: &str, amount_minor: i64, currency: &str) -> String {
+    store::digest_hex(&[actor, account_ref, &amount_minor.to_string(), currency])
+}
+
 fn release_hold(conn: &Connection, withdrawal_id: &str, status: &str, now: i64) -> Result<()> {
     wxlike_ledger::release_hold_in(conn, &format!("withdrawal:{withdrawal_id}:hold"), now)?;
     conn.execute(
@@ -328,12 +333,12 @@ fn load_withdrawal_by_key(conn: &Connection, key: &str) -> Result<Option<(String
         )
         .optional()?;
     raw.map(|raw| {
-        let digest = store::digest_hex(&[
+        let digest = withdrawal_digest(
             &raw.actor_id,
             &raw.account_ref,
-            &raw.amount_minor.to_string(),
+            raw.amount_minor,
             &raw.currency,
-        ]);
+        );
         Ok((digest, build_withdrawal(raw)?))
     })
     .transpose()

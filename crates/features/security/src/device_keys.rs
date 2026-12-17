@@ -559,4 +559,55 @@ mod tests {
             Err(SecError::BadInput(_))
         ));
     }
+
+    #[test]
+    fn rotate_unknown_device_is_not_found() {
+        let conn = db();
+        // 不存在的设备必须失败封闭，而不是静默插入一条轮换记录。
+        assert!(matches!(
+            rotate(
+                &conn,
+                "u1",
+                "dev-missing",
+                &bundle("u1"),
+                "reinstall",
+                1_000
+            ),
+            Err(SecError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn rotate_persists_epoch_and_audit_reason() {
+        let conn = db();
+        publish(&conn, "u1", "dev-a", &bundle("u1"), 1_000).unwrap();
+        let next = bundle("u1");
+        let epoch = rotate(&conn, "u1", "dev-a", &next, "new-phone", 1_200).unwrap();
+        assert_eq!(epoch, 1);
+        let (audit_epoch, reason): (i64, String) = conn
+            .query_row(
+                "SELECT epoch, reason FROM security_rotation WHERE device_id = ?1",
+                params!["dev-a"],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(audit_epoch, 1, "审计行必须记录轮换后的代次");
+        assert_eq!(reason, "new-phone", "轮换原因必须落审计");
+        assert_eq!(epoch_of(&conn, "u1", "dev-a").unwrap(), Some(1));
+    }
+
+    #[test]
+    fn republish_same_identity_keeps_epoch_and_merges_otks() {
+        let conn = db();
+        let dev = Device::new();
+        let full = dev.bundle("u1");
+        let published = full.one_time_keys.len();
+        assert_eq!(publish(&conn, "u1", "dev-a", &full, 1_000).unwrap(), 0);
+        // 同身份重复发布只是续期 OTK，绝不能抬升 epoch（抬升会让旧会话误判轮换）。
+        assert_eq!(publish(&conn, "u1", "dev-a", &full, 1_100).unwrap(), 0);
+        assert_eq!(epoch_of(&conn, "u1", "dev-a").unwrap(), Some(0));
+        // 只发子集同样按 key 去重合并，不产生重复 OTK。
+        publish(&conn, "u1", "dev-a", &dev.bundle_limited("u1", 2), 1_200).unwrap();
+        assert_eq!(list(&conn, "u1").unwrap()[0].one_time_keys, published);
+    }
 }

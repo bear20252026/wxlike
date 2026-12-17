@@ -1,6 +1,6 @@
 //! 支付意图生命周期：创建/推进、付款、扫码票据、过期与供应商查询自愈。
 
-use rusqlite::{named_params, params, TransactionBehavior};
+use rusqlite::{named_params, params, Connection, TransactionBehavior};
 
 use wxlike_ledger::{Currency, Money};
 
@@ -214,12 +214,7 @@ impl Commerce {
             }
             ProviderPaymentStatus::Failed => {
                 let now = self.now();
-                tx.execute(
-                    "UPDATE commerce_payment_intents
-                     SET status = 'failed', updated_at = ?1, version = version + 1
-                     WHERE id = ?2 AND status IN ('created', 'pending')",
-                    params![now, intent_id],
-                )?;
+                mark_intent_failed_conn(&tx, intent_id, now)?;
             }
             ProviderPaymentStatus::Pending => {}
         }
@@ -388,14 +383,21 @@ impl Commerce {
     fn mark_intent_failed(&self, intent_id: &str) -> Result<()> {
         let now = self.now();
         let conn = self.lock();
-        conn.execute(
-            "UPDATE commerce_payment_intents
-             SET status = 'failed', updated_at = ?1, version = version + 1
-             WHERE id = ?2 AND status IN ('created', 'pending')",
-            params![now, intent_id],
-        )?;
-        Ok(())
+        mark_intent_failed_conn(&conn, intent_id, now)
     }
+}
+
+/// 供应商证据确认失败时，把可支付态（created/pending）前进为 failed；
+/// 其它状态匹配 0 行、不做终态倒退。连接/事务边界由调用方持有，
+/// 事务内的付款落库与事务外的刷新重试因此共用同一条守卫 SQL。
+fn mark_intent_failed_conn(conn: &Connection, intent_id: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE commerce_payment_intents
+         SET status = 'failed', updated_at = ?1, version = version + 1
+         WHERE id = ?2 AND status IN ('created', 'pending')",
+        params![now, intent_id],
+    )?;
+    Ok(())
 }
 
 /// 意图是否已经进入"不再由供应商证据推进"的终态。

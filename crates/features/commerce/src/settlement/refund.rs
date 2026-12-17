@@ -29,12 +29,7 @@ impl Commerce {
         store::validate_id("intent", intent_id)?;
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
-        let digest = store::digest_hex(&[
-            intent_id,
-            actor,
-            &amount.minor().to_string(),
-            amount.currency().as_str(),
-        ]);
+        let digest = refund_digest(intent_id, actor, amount.minor(), amount.currency().as_str());
         let now = self.now();
         let (refund, created) =
             self.insert_refund(intent_id, business_key, &digest, actor, amount, now)?;
@@ -180,6 +175,11 @@ impl Commerce {
         tx.commit()?;
         Ok(updated)
     }
+}
+
+/// 退款单幂等摘要：写入与重放读取共用同一套字段与顺序，避免同键重放误判。
+fn refund_digest(intent_id: &str, actor: &str, amount_minor: i64, currency: &str) -> String {
+    store::digest_hex(&[intent_id, actor, &amount_minor.to_string(), currency])
 }
 
 /// 退款资格：金额不超可退、币种一致、意图已成功，且操作方是收款方
@@ -341,12 +341,12 @@ fn load_refund_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Re
         )
         .optional()?;
     raw.map(|raw| {
-        let digest = store::digest_hex(&[
+        let digest = refund_digest(
             &raw.intent_id,
             &raw.actor_id,
-            &raw.amount_minor.to_string(),
+            raw.amount_minor,
             &raw.currency,
-        ]);
+        );
         Ok((digest, build_refund(raw)?))
     })
     .transpose()
