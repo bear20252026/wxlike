@@ -8,7 +8,7 @@
 //!   撤对象收藏（挂载层用同一连接实现，保证无异步窗口）；
 //! * 草稿 media 必须已存在（上传闸），发布成功删草稿。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
 use crate::error::{ContentError, Result};
@@ -30,119 +30,50 @@ impl Content {
     /// 发布朋友圈。
     pub fn moment_publish(&self, viewer: &str, p: &Value) -> Result<Value> {
         let text = p.get("text").and_then(Value::as_str).unwrap_or("");
-        if text.chars().count() > 5000 {
-            return Err(ContentError::BadInput("text 最长 5000 字".into()));
-        }
-        let visibility = p
-            .get("visibility")
-            .and_then(Value::as_str)
-            .unwrap_or("public");
-        if !MOMENT_VISIBILITIES.contains(&visibility) {
-            return Err(ContentError::BadInput(format!(
-                "非法 visibility: {visibility}"
-            )));
-        }
-        let audience_group = p
-            .get("audience_group")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if visibility == "groups" && audience_group.trim().is_empty() {
-            return Err(ContentError::BadInput(
-                "visibility=groups 时 audience_group 必填".into(),
-            ));
-        }
+        validate_moment_text(text)?;
+        let (visibility, audience_group) = parse_visibility(p)?;
         let media_ids = parse_media_ids(p)?;
         if media_ids.len() > MOMENT_MAX_MEDIA {
             return Err(ContentError::BadInput(format!(
                 "最多 {MOMENT_MAX_MEDIA} 张图"
             )));
         }
-        for mid in &media_ids {
-            if !self.media.owns_uploaded(viewer, mid) {
-                return Err(ContentError::Forbidden(
-                    "媒体必须是本人上传且已通过上传闸".into(),
-                ));
-            }
-        }
+        self.assert_media_owned(viewer, &media_ids, "媒体必须是本人上传且已通过上传闸")?;
+
         let now = self.now();
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-
-        // 幂等：同作者 + 同 media 集合 + 同正文的活跃朋友圈重复提交返回第一次结果。
-        if !media_ids.is_empty() {
-            let media_json = serde_json::to_string(&media_ids).unwrap_or_else(|_| "[]".into());
-            if let Some(existing) = tx
-                .query_row(
-                    "SELECT id FROM moments WHERE author_id=?1 AND state='active' AND media_ids=?2 AND text=?3 ORDER BY created_at ASC LIMIT 1",
-                    params![viewer, media_json, text],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-            {
-                return Ok(json!({ "moment_id": existing, "id": existing, "idempotent": true }));
-            }
-        }
-
-        let id = crate::new_id("mom");
-        let media_json = serde_json::to_string(&media_ids).unwrap_or_else(|_| "[]".into());
-        tx.execute(
-            "INSERT INTO moments(id,author_id,text,visibility,audience_group,media_ids,state,like_count,comment_count,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,'active',0,0,?7,?7)",
-            params![id, viewer, text, visibility, audience_group, media_json, now],
+        let draft_id = p.get("draft_id").and_then(Value::as_str);
+        let (moment_id, idempotent) = insert_published_moment(
+            &tx,
+            viewer,
+            text,
+            &visibility,
+            &audience_group,
+            &media_ids,
+            now,
+            draft_id,
         )?;
-        for mid in &media_ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO content_media_refs(id,owner_id,media_id,kind,ref_id,created_at)
-                 VALUES(?1,?2,?3,'moment',?4,?5)",
-                params![crate::new_id("cmr"), viewer, mid, id, now],
-            )?;
-        }
-        // 公开内容索引（写同步；好友/分组内容也落索引，检索时逐条授权后才出 snippet）。
-        tx.execute(
-            "INSERT OR REPLACE INTO content_index(id,kind,doc_id,author_id,audience,text,created_at)
-             VALUES(?1,'moment',?2,?3,?4,?5,?6)",
-            params![crate::new_id("ci"), id, viewer, visibility, text, now],
-        )?;
-        // 从草稿发布：成功后删草稿。
-        if let Some(draft_id) = p.get("draft_id").and_then(Value::as_str) {
-            tx.execute(
-                "DELETE FROM moment_drafts WHERE id=?1 AND author_id=?2",
-                params![draft_id, viewer],
-            )?;
+        if idempotent {
+            // 只读幂等命中：不提交（事务随 drop 回滚），与历史提前 return 等价。
+            return Ok(json!({ "moment_id": moment_id, "id": moment_id, "idempotent": true }));
         }
         tx.commit()?;
-        Ok(
-            json!({ "moment_id": id, "id": id, "created_at": now, "like_count": 0, "comment_count": 0 }),
-        )
+        Ok(json!({
+            "moment_id": moment_id,
+            "id": moment_id,
+            "created_at": now,
+            "like_count": 0,
+            "comment_count": 0,
+        }))
     }
 
     /// 保存草稿（允许空内容，但 media 必须已存在）。
     pub fn moment_draft_save(&self, viewer: &str, p: &Value) -> Result<Value> {
         let text = p.get("text").and_then(Value::as_str).unwrap_or("");
-        let visibility = p
-            .get("visibility")
-            .and_then(Value::as_str)
-            .unwrap_or("public");
-        if !MOMENT_VISIBILITIES.contains(&visibility) {
-            return Err(ContentError::BadInput(format!(
-                "非法 visibility: {visibility}"
-            )));
-        }
-        let audience_group = p
-            .get("audience_group")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if visibility == "groups" && audience_group.trim().is_empty() {
-            return Err(ContentError::BadInput(
-                "visibility=groups 时 audience_group 必填".into(),
-            ));
-        }
+        let (visibility, audience_group) = parse_visibility(p)?;
         let media_ids = parse_media_ids(p)?;
-        for mid in &media_ids {
-            if !self.media.owns_uploaded(viewer, mid) {
-                return Err(ContentError::Forbidden("草稿媒体必须是本人上传".into()));
-            }
-        }
+        self.assert_media_owned(viewer, &media_ids, "草稿媒体必须是本人上传")?;
         let now = self.now();
         let id = p
             .get("draft_id")
@@ -347,36 +278,11 @@ impl Content {
         reply_to: Option<&str>,
     ) -> Result<Value> {
         let text = text.trim();
-        if text.is_empty() || text.chars().count() > 1000 {
-            return Err(ContentError::BadInput("评论长度需在 1..=1000".into()));
-        }
+        validate_moment_comment_text(text)?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         self.assert_moment_visible(&tx, viewer, moment_id)?;
-        let (parent_id, depth) = match reply_to {
-            Some(pid) if !pid.is_empty() => {
-                let (pmid, pdepth): (String, i64) = tx
-                    .query_row(
-                        "SELECT moment_id, depth FROM moment_comments WHERE id=?1 AND state='active'",
-                        params![pid],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?
-                    .ok_or_else(|| ContentError::BadInput("回复目标评论不存在".into()))?;
-                if pmid != moment_id {
-                    return Err(ContentError::BadInput(
-                        "reply 目标必须属于同一条朋友圈".into(),
-                    ));
-                }
-                if pdepth + 1 > crate::model::COMMENT_MAX_DEPTH {
-                    return Err(ContentError::BadInput(
-                        "评论层级超过上限（最多回复一层）".into(),
-                    ));
-                }
-                (pid.to_string(), pdepth + 1)
-            }
-            _ => (String::new(), 0i64),
-        };
+        let (parent_id, depth) = resolve_comment_parent(&tx, moment_id, reply_to)?;
         let cid = crate::new_id("cmt");
         let now = self.now();
         tx.execute(
@@ -386,23 +292,7 @@ impl Content {
         )?;
         let count = recompute_moment_comments(&tx, moment_id)?;
         // 通知作者（事务内、dedupe 去重；评论不去重，每条各一通知）。
-        let author: String = tx.query_row(
-            "SELECT author_id FROM moments WHERE id=?1",
-            params![moment_id],
-            |r| r.get(0),
-        )?;
-        if author != viewer {
-            crate::notifications::notify_in_tx(
-                &tx,
-                &author,
-                "moment_comment",
-                viewer,
-                "moment",
-                moment_id,
-                text,
-                "",
-            )?;
-        }
+        notify_moment_comment(&tx, moment_id, viewer, text)?;
         tx.commit()?;
         Ok(json!({ "comment_id": cid, "id": cid, "depth": depth, "comment_count": count }))
     }
@@ -460,6 +350,16 @@ impl Content {
         Ok(json!({ "items": items, "owner_id": owner_id }))
     }
 
+    /// 校验一批媒体均为 viewer 本人上传（发布与草稿共用，错误文案按场景区分）。
+    fn assert_media_owned(&self, viewer: &str, media_ids: &[String], denied: &str) -> Result<()> {
+        for mid in media_ids {
+            if !self.media.owns_uploaded(viewer, mid) {
+                return Err(ContentError::Forbidden(denied.to_string()));
+            }
+        }
+        Ok(())
+    }
+
     /// 断言朋友圈对 viewer 可见（点赞/评论前）；不存在/无权统一 404。
     fn assert_moment_visible(
         &self,
@@ -499,6 +399,203 @@ fn parse_media_ids(p: &Value) -> Result<Vec<String>> {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(vec![s.trim().to_string()]),
         _ => Ok(Vec::new()),
     }
+}
+
+/// 解析并校验朋友圈/草稿共用的可见性字段，返回 `(visibility, audience_group)`。
+fn parse_visibility(p: &Value) -> Result<(String, String)> {
+    let visibility = p
+        .get("visibility")
+        .and_then(Value::as_str)
+        .unwrap_or("public");
+    if !MOMENT_VISIBILITIES.contains(&visibility) {
+        return Err(ContentError::BadInput(format!(
+            "非法 visibility: {visibility}"
+        )));
+    }
+    let audience_group = p
+        .get("audience_group")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if visibility == "groups" && audience_group.trim().is_empty() {
+        return Err(ContentError::BadInput(
+            "visibility=groups 时 audience_group 必填".into(),
+        ));
+    }
+    Ok((visibility.to_string(), audience_group.to_string()))
+}
+
+/// 发布正文长度规则（最长 5000 字）。
+fn validate_moment_text(text: &str) -> Result<()> {
+    if text.chars().count() > 5000 {
+        return Err(ContentError::BadInput("text 最长 5000 字".into()));
+    }
+    Ok(())
+}
+
+/// 评论正文长度规则（1..=1000 字，trim 后判定）。
+fn validate_moment_comment_text(text: &str) -> Result<()> {
+    if text.is_empty() || text.chars().count() > 1000 {
+        return Err(ContentError::BadInput("评论长度需在 1..=1000".into()));
+    }
+    Ok(())
+}
+
+/// 幂等查询：同作者 + 同 media 集合 + 同正文的活跃朋友圈是否已存在。
+fn find_existing_published_moment(
+    tx: &Transaction<'_>,
+    viewer: &str,
+    media_json: &str,
+    text: &str,
+) -> Result<Option<String>> {
+    tx.query_row(
+        "SELECT id FROM moments WHERE author_id=?1 AND state='active' AND media_ids=?2 AND text=?3 ORDER BY created_at ASC LIMIT 1",
+        params![viewer, media_json, text],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()?
+}
+
+/// 写入朋友圈主行与公开内容索引（好友/分组内容也落索引，检索时逐条授权后才出 snippet）。
+fn insert_moment_row_and_index(
+    tx: &Transaction<'_>,
+    id: &str,
+    viewer: &str,
+    text: &str,
+    visibility: &str,
+    audience_group: &str,
+    media_json: &str,
+    now: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO moments(id,author_id,text,visibility,audience_group,media_ids,state,like_count,comment_count,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,'active',0,0,?7,?7)",
+        params![id, viewer, text, visibility, audience_group, media_json, now],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO content_index(id,kind,doc_id,author_id,audience,text,created_at)
+         VALUES(?1,'moment',?2,?3,?4,?5,?6)",
+        params![crate::new_id("ci"), id, viewer, visibility, text, now],
+    )?;
+    Ok(())
+}
+
+/// 写入朋友圈媒体引用（INSERT OR IGNORE，重复引用不报错）。
+fn insert_moment_media_refs(
+    tx: &Transaction<'_>,
+    viewer: &str,
+    moment_id: &str,
+    media_ids: &[String],
+    now: i64,
+) -> Result<()> {
+    for mid in media_ids {
+        tx.execute(
+            "INSERT OR IGNORE INTO content_media_refs(id,owner_id,media_id,kind,ref_id,created_at)
+             VALUES(?1,?2,?3,'moment',?4,?5)",
+            params![crate::new_id("cmr"), viewer, mid, moment_id, now],
+        )?;
+    }
+    Ok(())
+}
+
+/// 在事务内写入一条已发布朋友圈（幂等查询 + 主行/索引/媒体引用 + 草稿清理）。
+///
+/// 返回 `(moment_id, idempotent)`：同作者+同媒体集合+同正文的活跃朋友圈重复提交时
+/// 命中既有记录，`idempotent=true` 且不做任何写入（调用方据此跳过 commit）。
+fn insert_published_moment(
+    tx: &Transaction<'_>,
+    viewer: &str,
+    text: &str,
+    visibility: &str,
+    audience_group: &str,
+    media_ids: &[String],
+    now: i64,
+    draft_id: Option<&str>,
+) -> Result<(String, bool)> {
+    let media_json = serde_json::to_string(media_ids).unwrap_or_else(|_| "[]".into());
+    if !media_ids.is_empty() {
+        if let Some(existing) = find_existing_published_moment(tx, viewer, &media_json, text)? {
+            return Ok((existing, true));
+        }
+    }
+
+    let id = crate::new_id("mom");
+    insert_moment_row_and_index(
+        tx,
+        &id,
+        viewer,
+        text,
+        visibility,
+        audience_group,
+        &media_json,
+        now,
+    )?;
+    insert_moment_media_refs(tx, viewer, &id, media_ids, now)?;
+    // 从草稿发布：成功后删草稿。
+    if let Some(draft_id) = draft_id {
+        tx.execute(
+            "DELETE FROM moment_drafts WHERE id=?1 AND author_id=?2",
+            params![draft_id, viewer],
+        )?;
+    }
+    Ok((id, false))
+}
+
+/// 解析评论的回复目标：无回复返回 `(空父 id, 深度 0)`；否则校验目标存在、
+/// 属于同一条朋友圈且层级未超上限，返回 `(父评论 id, 新深度)`。
+fn resolve_comment_parent(
+    tx: &Transaction<'_>,
+    moment_id: &str,
+    reply_to: Option<&str>,
+) -> Result<(String, i64)> {
+    let Some(pid) = reply_to.filter(|p| !p.is_empty()) else {
+        return Ok((String::new(), 0));
+    };
+    let (pmid, pdepth): (String, i64) = tx
+        .query_row(
+            "SELECT moment_id, depth FROM moment_comments WHERE id=?1 AND state='active'",
+            params![pid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| ContentError::BadInput("回复目标评论不存在".into()))?;
+    if pmid != moment_id {
+        return Err(ContentError::BadInput(
+            "reply 目标必须属于同一条朋友圈".into(),
+        ));
+    }
+    if pdepth + 1 > crate::model::COMMENT_MAX_DEPTH {
+        return Err(ContentError::BadInput(
+            "评论层级超过上限（最多回复一层）".into(),
+        ));
+    }
+    Ok((pid.to_string(), pdepth + 1))
+}
+
+/// 评论落库后通知朋友圈作者（事务内；作者自评不通知）。
+fn notify_moment_comment(
+    tx: &Transaction<'_>,
+    moment_id: &str,
+    viewer: &str,
+    text: &str,
+) -> Result<()> {
+    let author: String = tx.query_row(
+        "SELECT author_id FROM moments WHERE id=?1",
+        params![moment_id],
+        |r| r.get(0),
+    )?;
+    if author != viewer {
+        crate::notifications::notify_in_tx(
+            tx,
+            &author,
+            "moment_comment",
+            viewer,
+            "moment",
+            moment_id,
+            text,
+            "",
+        )?;
+    }
+    Ok(())
 }
 
 fn map_moment(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {

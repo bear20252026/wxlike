@@ -18,7 +18,7 @@
 use rusqlite::{params, OptionalExtension as _};
 use wxlike_core::tx::ConnectionTx as _;
 
-use super::conversations::PrefField;
+use super::conversations::{emit_event, projection_head_seq_tx, PrefField};
 use super::{MailError, MessageStore, Result};
 
 /// 本地删除后的可恢复窗口：7 天。窗口内列表默认隐藏但可在"已删除"里恢复。
@@ -77,15 +77,7 @@ impl MessageStore {
         let now = wxlike_core::types::now_ms();
         let mut conn = self.c();
         conn.with_tx(|tx| -> Result<u64> {
-            let head: Option<i64> = tx
-                .query_row(
-                    "SELECT last_seq FROM conversation_projection
-                      WHERE conv_id = ?1 AND deleted = 0",
-                    params![conv_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(head) = head else {
+            let Some(head) = projection_head_seq_tx(tx, conv_id)? else {
                 return Err(MailError::BadOwner(conv_id.to_string()));
             };
             if head <= 0 {
@@ -145,13 +137,13 @@ impl MessageStore {
                 .optional()?;
             if let Some((status, deleted_at, recover_until, restored_at)) = existing {
                 if status == "deleted" && recover_until > now as i64 {
-                    return Ok(LocalDeleteState {
-                        conv_id: conv_id.to_string(),
+                    return Ok(build_local_delete_state(
+                        conv_id.to_string(),
                         status,
-                        deleted_at_ms: deleted_at as u64,
-                        recover_until_ms: recover_until as u64,
-                        restored_at_ms: restored_at.map(|v| v as u64),
-                    });
+                        deleted_at,
+                        recover_until,
+                        restored_at,
+                    ));
                 }
             }
             let recover_until = now + DELETE_RECOVER_WINDOW_MS;
@@ -166,7 +158,7 @@ impl MessageStore {
                    restored_at_ms = NULL",
                 params![user, conv_id, now as i64, recover_until as i64],
             )?;
-            emit_session_event(tx, user, conv_id, "conversation.deleted_local", "{}", now)?;
+            emit_event(tx, user, conv_id, "conversation.deleted_local", "{}", now)?;
             Ok(LocalDeleteState {
                 conv_id: conv_id.to_string(),
                 status: "deleted".into(),
@@ -189,7 +181,7 @@ impl MessageStore {
                 params![user, conv_id, now as i64],
             )?;
             if changed > 0 {
-                emit_session_event(tx, user, conv_id, "conversation.restored_local", "{}", now)?;
+                emit_event(tx, user, conv_id, "conversation.restored_local", "{}", now)?;
             }
             Ok(changed as u64)
         })?;
@@ -210,13 +202,13 @@ impl MessageStore {
                   WHERE user_id = ?1 AND conv_id = ?2",
                 params![user, conv_id],
                 |r| {
-                    Ok(LocalDeleteState {
-                        conv_id: conv_id.to_string(),
-                        status: r.get(0)?,
-                        deleted_at_ms: r.get::<_, i64>(1)? as u64,
-                        recover_until_ms: r.get::<_, i64>(2)? as u64,
-                        restored_at_ms: r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
-                    })
+                    Ok(build_local_delete_state(
+                        conv_id.to_string(),
+                        r.get(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
                 },
             )
             .optional()?;
@@ -234,13 +226,13 @@ impl MessageStore {
         )?;
         let rows = stmt
             .query_map(params![user, now_ms as i64], |r| {
-                Ok(LocalDeleteState {
-                    conv_id: r.get(0)?,
-                    status: r.get(1)?,
-                    deleted_at_ms: r.get::<_, i64>(2)? as u64,
-                    recover_until_ms: r.get::<_, i64>(3)? as u64,
-                    restored_at_ms: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
-                })
+                Ok(build_local_delete_state(
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
@@ -265,19 +257,15 @@ impl MessageStore {
         field: PrefField,
         value: bool,
     ) -> Result<BatchReport> {
-        let mut report = BatchReport::default();
         let action = match field {
             PrefField::Pinned => "pin",
             PrefField::Muted => "mute",
             PrefField::Archived => "archive",
         };
-        for conv_id in conv_ids {
-            match self.set_conversation_pref(user, conv_id, field, value) {
-                Ok(_) => report.push(conv_id, action, true, None),
-                Err(e) => report.push(conv_id, action, false, Some(e.to_string())),
-            }
-        }
-        Ok(report)
+        Ok(run_batch(conv_ids, action, |conv_id| {
+            self.set_conversation_pref(user, conv_id, field, value)
+                .map(|_| ())
+        }))
     }
 
     /// 批量标记已读：逐条推进游标并清手动标记。
@@ -288,14 +276,10 @@ impl MessageStore {
         conv_ids: &[String],
         seq: u64,
     ) -> Result<BatchReport> {
-        let mut report = BatchReport::default();
-        for conv_id in conv_ids {
-            match self.session_mark_read(user, device_id, conv_id, seq) {
-                Ok(_) => report.push(conv_id, "mark_read", true, None),
-                Err(e) => report.push(conv_id, "mark_read", false, Some(e.to_string())),
-            }
-        }
-        Ok(report)
+        Ok(run_batch(conv_ids, "mark_read", |conv_id| {
+            self.session_mark_read(user, device_id, conv_id, seq)
+                .map(|_| ())
+        }))
     }
 
     /// 批量本地删除（可恢复窗口）。
@@ -304,14 +288,9 @@ impl MessageStore {
         user: &str,
         conv_ids: &[String],
     ) -> Result<BatchReport> {
-        let mut report = BatchReport::default();
-        for conv_id in conv_ids {
-            match self.session_delete_local(user, conv_id) {
-                Ok(_) => report.push(conv_id, "delete_local", true, None),
-                Err(e) => report.push(conv_id, "delete_local", false, Some(e.to_string())),
-            }
-        }
-        Ok(report)
+        Ok(run_batch(conv_ids, "delete_local", |conv_id| {
+            self.session_delete_local(user, conv_id).map(|_| ())
+        }))
     }
 
     /// 批量恢复本地删除。
@@ -320,30 +299,41 @@ impl MessageStore {
         user: &str,
         conv_ids: &[String],
     ) -> Result<BatchReport> {
-        let mut report = BatchReport::default();
-        for conv_id in conv_ids {
-            match self.session_restore_local(user, conv_id) {
-                Ok(_) => report.push(conv_id, "restore_local", true, None),
-                Err(e) => report.push(conv_id, "restore_local", false, Some(e.to_string())),
-            }
-        }
-        Ok(report)
+        Ok(run_batch(conv_ids, "restore_local", |conv_id| {
+            self.session_restore_local(user, conv_id).map(|_| ())
+        }))
     }
 }
 
-/// 会话域事件写入（与 conversations.rs 的 emit_event 同表，保持事件流单一）。
-fn emit_session_event(
-    tx: &rusqlite::Transaction<'_>,
-    actor: &str,
-    conv_id: &str,
-    kind: &str,
-    payload: &str,
-    now: u64,
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO conversation_event(actor, conv_id, kind, payload, at_ms)
-         VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![actor, conv_id, kind, payload, now as i64],
-    )?;
-    Ok(())
+/// 批量操作通用 runner：逐条执行 `op`，成功/失败如实计入汇总；
+/// 单条错误被捕获进 `BatchOpResult`，不中断整批（部分失败不伪装整批成功）。
+fn run_batch<F>(conv_ids: &[String], action: &str, mut op: F) -> BatchReport
+where
+    F: FnMut(&str) -> Result<()>,
+{
+    let mut report = BatchReport::default();
+    for conv_id in conv_ids {
+        match op(conv_id) {
+            Ok(()) => report.push(conv_id, action, true, None),
+            Err(e) => report.push(conv_id, action, false, Some(e.to_string())),
+        }
+    }
+    report
+}
+
+/// 由数据库行字段构造本地删除状态（统一 i64→u64 转换，三处读取共用）。
+fn build_local_delete_state(
+    conv_id: String,
+    status: String,
+    deleted_at_ms: i64,
+    recover_until_ms: i64,
+    restored_at_ms: Option<i64>,
+) -> LocalDeleteState {
+    LocalDeleteState {
+        conv_id,
+        status,
+        deleted_at_ms: deleted_at_ms as u64,
+        recover_until_ms: recover_until_ms as u64,
+        restored_at_ms: restored_at_ms.map(|v| v as u64),
+    }
 }

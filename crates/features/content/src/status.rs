@@ -18,9 +18,47 @@ use crate::Content;
 
 const STATUS_KINDS: &[&str] = &["text", "image", "voice", "video"];
 
+/// 已校验的状态写入载荷（字符串字段均为自有所有权，便于传入事务插入）。
+struct StatusInput {
+    kind: String,
+    text: String,
+    audience: String,
+    media_id: String,
+    background: String,
+}
+
 impl Content {
     /// 设置/更新我的状态（旧 active 原子清除，新状态 24h 到期）。
     pub fn status_set(&self, viewer: &str, p: &Value) -> Result<Value> {
+        let input = self.parse_status_input(viewer, p)?;
+        let now = self.now();
+        let expires = now + STATUS_TTL_MS;
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        // 同一 owner 旧 active 置 cleared（原子，保证唯一 active）。
+        tx.execute(
+            "UPDATE statuses SET state='cleared', cleared_at=?1 WHERE owner_id=?2 AND state='active'",
+            params![now, viewer],
+        )?;
+        let id = crate::new_id("sts");
+        tx.execute(
+            "INSERT INTO statuses(id,owner_id,kind,text,media_id,audience,background_media_id,version,state,created_at,expires_at,cleared_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,1,'active',?8,?9,NULL)",
+            params![id, viewer, input.kind, input.text, input.media_id, input.audience, input.background, now, expires],
+        )?;
+        tx.execute(
+            "INSERT INTO status_audit(id,status_id,owner_id,action,reason,at_ms) VALUES(?1,?2,?3,'set','',?4)",
+            params![crate::new_id("aud"), id, viewer, now],
+        )?;
+        tx.commit()?;
+        self.events.emit("StatusChanged", json!({ "owner_id": viewer, "status_id": id, "state": "active", "expires_at": expires }));
+        Ok(
+            json!({ "status_id": id, "id": id, "expires_at": expires, "audience": input.audience, "version": 1 }),
+        )
+    }
+
+    /// 解析并校验状态写入载荷：类型/文案长度/受众枚举，以及媒体与背景图的本人归属。
+    fn parse_status_input(&self, viewer: &str, p: &Value) -> Result<StatusInput> {
         let kind = p.get("kind").and_then(Value::as_str).unwrap_or("text");
         if !STATUS_KINDS.contains(&kind) {
             return Err(ContentError::BadInput(format!("非法状态类型: {kind}")));
@@ -49,30 +87,13 @@ impl Content {
         if !background.is_empty() && !self.media.image_owned(viewer, background) {
             return Err(ContentError::Forbidden("背景图必须是本人上传".into()));
         }
-        let now = self.now();
-        let expires = now + STATUS_TTL_MS;
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        // 同一 owner 旧 active 置 cleared（原子，保证唯一 active）。
-        tx.execute(
-            "UPDATE statuses SET state='cleared', cleared_at=?1 WHERE owner_id=?2 AND state='active'",
-            params![now, viewer],
-        )?;
-        let id = crate::new_id("sts");
-        tx.execute(
-            "INSERT INTO statuses(id,owner_id,kind,text,media_id,audience,background_media_id,version,state,created_at,expires_at,cleared_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,1,'active',?8,?9,NULL)",
-            params![id, viewer, kind, text, media_id, audience, background, now, expires],
-        )?;
-        tx.execute(
-            "INSERT INTO status_audit(id,status_id,owner_id,action,reason,at_ms) VALUES(?1,?2,?3,'set','',?4)",
-            params![crate::new_id("aud"), id, viewer, now],
-        )?;
-        tx.commit()?;
-        self.events.emit("StatusChanged", json!({ "owner_id": viewer, "status_id": id, "state": "active", "expires_at": expires }));
-        Ok(
-            json!({ "status_id": id, "id": id, "expires_at": expires, "audience": audience, "version": 1 }),
-        )
+        Ok(StatusInput {
+            kind: kind.to_string(),
+            text: text.to_string(),
+            audience: audience.to_string(),
+            media_id: media_id.to_string(),
+            background: background.to_string(),
+        })
     }
 
     /// 状态列表：scope=mine 仅本人；friends（默认）好友/公开，读时授权且过滤过期。

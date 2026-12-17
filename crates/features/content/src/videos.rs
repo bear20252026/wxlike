@@ -8,7 +8,7 @@
 //! * 桌面播放器缺失：[`Content::video_play`] 在授权后返回 NOT_IMPLEMENTED，
 //!   不返回假播放地址。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::error::{ContentError, Result};
@@ -83,62 +83,12 @@ impl Content {
         let limit = limit.clamp(1, 30);
         let (cur_ts, cur_id) = parse_cursor(cursor);
         let conn = self.lock();
-        let mut items = Vec::new();
-        let mut last: Option<(i64, String)> = None;
-        if mode == "follow" {
-            let mut stmt = conn.prepare(
-                "SELECT v.id,v.author_id,v.media_id,v.caption,v.duration_ms,v.like_count,v.comment_count,v.published_at
-                 FROM video_posts v JOIN video_follows f ON f.creator_id=v.author_id AND f.user_id=?1
-                 WHERE v.state='published' AND (?2 IS NULL OR v.published_at < ?2 OR (v.published_at=?2 AND v.id < ?3))
-                 ORDER BY v.published_at DESC, v.id DESC LIMIT ?4",
-            )?;
-            let rows = stmt.query_map(params![viewer, cur_ts, cur_id, limit], map_video)?;
-            for r in rows {
-                let v = r?;
-                if self.visible(viewer, &v) {
-                    items.push(v);
-                }
-            }
+        let items = if mode == "follow" {
+            self.feed_follow(&conn, viewer, cur_ts, cur_id, limit)?
         } else {
-            // hot / recommend：取一批后在 Rust 侧做拉黑过滤与排序（首版规则排序）。
-            let mut stmt = conn.prepare(
-                "SELECT id,author_id,media_id,caption,duration_ms,like_count,comment_count,published_at
-                 FROM video_posts WHERE state='published'
-                 AND (?1 IS NULL OR published_at < ?1 OR (published_at=?1 AND id < ?2))
-                 ORDER BY published_at DESC, id DESC LIMIT ?3",
-            )?;
-            let batch = (limit * 4).min(120);
-            let rows = stmt.query_map(params![cur_ts, cur_id, batch], map_video)?;
-            let mut candidates = Vec::new();
-            for r in rows {
-                let v = r?;
-                if self.visible(viewer, &v) {
-                    candidates.push(v);
-                }
-            }
-            if mode == "hot" {
-                candidates.sort_by(|a, b| {
-                    let sa = a["like_count"].as_i64().unwrap_or(0)
-                        + a["comment_count"].as_i64().unwrap_or(0);
-                    let sb = b["like_count"].as_i64().unwrap_or(0)
-                        + b["comment_count"].as_i64().unwrap_or(0);
-                    sb.cmp(&sa).then_with(|| {
-                        b["published_at"]
-                            .as_i64()
-                            .unwrap_or(0)
-                            .cmp(&a["published_at"].as_i64().unwrap_or(0))
-                    })
-                });
-            }
-            items = candidates.into_iter().take(limit as usize).collect();
-        }
-        if let Some(last_v) = items.last() {
-            last = Some((
-                last_v["published_at"].as_i64().unwrap_or(0),
-                last_v["id"].as_str().unwrap_or_default().to_string(),
-            ));
-        }
-        let next_cursor = last.map(|(ts, id)| format!("{ts}:{id}"));
+            self.feed_discover(&conn, viewer, mode, cur_ts, cur_id, limit)?
+        };
+        let next_cursor = next_cursor_from_items(&items);
         Ok(json!({
             "mode": mode,
             "items": items,
@@ -146,6 +96,74 @@ impl Content {
             "has_more": items.len() as i64 == limit,
             "ranking": if mode == "recommend" { "rule_time_desc_v1" } else { mode },
         }))
+    }
+
+    /// follow 流：仅取已关注创作者的已发布视频，播放前做拉黑可见性过滤。
+    fn feed_follow(
+        &self,
+        conn: &Connection,
+        viewer: &str,
+        cur_ts: Option<i64>,
+        cur_id: Option<String>,
+        limit: i64,
+    ) -> Result<Vec<Value>> {
+        let mut stmt = conn.prepare(
+            "SELECT v.id,v.author_id,v.media_id,v.caption,v.duration_ms,v.like_count,v.comment_count,v.published_at
+             FROM video_posts v JOIN video_follows f ON f.creator_id=v.author_id AND f.user_id=?1
+             WHERE v.state='published' AND (?2 IS NULL OR v.published_at < ?2 OR (v.published_at=?2 AND v.id < ?3))
+             ORDER BY v.published_at DESC, v.id DESC LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![viewer, cur_ts, cur_id, limit], map_video)?;
+        let mut items = Vec::new();
+        for r in rows {
+            let v = r?;
+            if self.visible(viewer, &v) {
+                items.push(v);
+            }
+        }
+        Ok(items)
+    }
+
+    /// hot/recommend 流：先取一批，在 Rust 侧做拉黑过滤与排序（首版规则排序）。
+    fn feed_discover(
+        &self,
+        conn: &Connection,
+        viewer: &str,
+        mode: &str,
+        cur_ts: Option<i64>,
+        cur_id: Option<String>,
+        limit: i64,
+    ) -> Result<Vec<Value>> {
+        let batch = (limit * 4).min(120);
+        let mut stmt = conn.prepare(
+            "SELECT id,author_id,media_id,caption,duration_ms,like_count,comment_count,published_at
+             FROM video_posts WHERE state='published'
+             AND (?1 IS NULL OR published_at < ?1 OR (published_at=?1 AND id < ?2))
+             ORDER BY published_at DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![cur_ts, cur_id, batch], map_video)?;
+        let mut candidates = Vec::new();
+        for r in rows {
+            let v = r?;
+            if self.visible(viewer, &v) {
+                candidates.push(v);
+            }
+        }
+        if mode == "hot" {
+            candidates.sort_by(|a, b| {
+                let sa = a["like_count"].as_i64().unwrap_or(0)
+                    + a["comment_count"].as_i64().unwrap_or(0);
+                let sb = b["like_count"].as_i64().unwrap_or(0)
+                    + b["comment_count"].as_i64().unwrap_or(0);
+                sb.cmp(&sa).then_with(|| {
+                    b["published_at"]
+                        .as_i64()
+                        .unwrap_or(0)
+                        .cmp(&a["published_at"].as_i64().unwrap_or(0))
+                })
+            });
+        }
+        Ok(candidates.into_iter().take(limit as usize).collect())
     }
 
     pub fn video_detail(&self, viewer: &str, video_id: &str) -> Result<Value> {
@@ -366,6 +384,15 @@ impl Content {
         }
         Ok(())
     }
+}
+
+/// 由本页最后一条视频生成 keyset 游标 `published_at:id`；空页返回 None。
+fn next_cursor_from_items(items: &[Value]) -> Option<String> {
+    items.last().map(|v| {
+        let ts = v["published_at"].as_i64().unwrap_or(0);
+        let id = v["id"].as_str().unwrap_or_default();
+        format!("{ts}:{id}")
+    })
 }
 
 fn parse_cursor(cursor: Option<&str>) -> (Option<i64>, Option<String>) {
