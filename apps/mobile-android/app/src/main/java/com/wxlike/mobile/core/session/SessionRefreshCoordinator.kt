@@ -177,14 +177,16 @@ class SessionRefreshCoordinator(
         runCatching { store.clear() }
             .onFailure { /* 安全忽略：不影响本次内存会话与核心注入 */ }
         holder.set(updated)
-        return when (val inject = runCatching { injector.injectToken(updated.token) }) {
-            is Result.Success -> SessionRefreshOutcome.RefreshedUnpersisted(
+        val inject = runCatching { injector.injectToken(updated.token) }
+        return if (inject.isSuccess) {
+            SessionRefreshOutcome.RefreshedUnpersisted(
                 updated,
                 "新登录态加密落盘失败，已清除旧密文：本次使用不受影响，重启后需要重新登录",
             )
+        } else {
             // 注入失败不得静默返回 RefreshedUnpersisted（上层会映射 Restored 造成假恢复）：
             // 服务端轮换已完成、holder 已更新，按可重试的临时不可用处理，不踢登录、不宣告 Restored。
-            is Result.Failure -> SessionRefreshOutcome.RefreshedInjectionFailed(
+            SessionRefreshOutcome.RefreshedInjectionFailed(
                 updated,
                 "新登录态已刷新但注入业务核心失败，本次暂不可用，请重试",
             )
@@ -199,9 +201,11 @@ class SessionRefreshCoordinator(
      */
     private fun refreshed(updated: SessionCredential): SessionRefreshOutcome {
         holder.set(updated)
-        return when (val inject = runCatching { injector.injectToken(updated.token) }) {
-            is Result.Success -> SessionRefreshOutcome.Refreshed(updated)
-            is Result.Failure -> SessionRefreshOutcome.RefreshedInjectionFailed(
+        val inject = runCatching { injector.injectToken(updated.token) }
+        return if (inject.isSuccess) {
+            SessionRefreshOutcome.Refreshed(updated)
+        } else {
+            SessionRefreshOutcome.RefreshedInjectionFailed(
                 updated,
                 "新登录态已刷新但注入业务核心失败，本次暂不可用，请重试",
             )
