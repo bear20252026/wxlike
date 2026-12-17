@@ -185,28 +185,33 @@ fn is_legacy_loopback_base_url(base: &str) -> bool {
     )
 }
 
+/// 持久化的 saved 基址只有在「合法归一化且不是旧版本机回环默认值」时才采用。
+///
+/// 旧版客户端把内部验收默认值（`127.0.0.1:8099` 等）写进过本地 kv；升级后这些
+/// 旧默认不能继续覆盖新的公网默认，故在此显式拒绝。用户自填的公网/局域网地址保留。
+fn usable_saved_base_url(raw: &str) -> Option<String> {
+    let normalized = AppState::normalize_base_url(raw).ok()?;
+    (!is_legacy_loopback_base_url(&normalized)).then_some(normalized)
+}
+
 /// 启动时解析初始基址：本地 kv `server.base_url` > 环境变量 `WXLIKE_SERVER`
 /// > [`AppState::DEFAULT_BASE_URL`]。返回 `(base_url, source)`。
 pub(crate) fn resolve_initial_base_url(data_dir: Option<&std::path::Path>) -> (String, String) {
-    // 1) 持久化配置（本地 SQLite kv）。
-    if let Some(dir) = data_dir {
-        let db = dir.join("messages.db");
-        if db.exists() {
-            if let Ok(store) = LocalStore::open(&db) {
-                if let Some(saved) = store.kv_get("server.base_url") {
-                    if let Ok(normalized) = AppState::normalize_base_url(&saved) {
-                        if !is_legacy_loopback_base_url(&normalized) {
-                            return (normalized, "saved".to_string());
-                        }
-                    }
-                }
-            }
-        }
+    // 1) 持久化配置（本地 SQLite kv）。仅当 messages.db 已存在才打开，避免在无库的
+    //    全新数据目录里被 `LocalStore::open` 顺手创建一个空库文件。
+    let saved = data_dir
+        .filter(|dir| dir.join("messages.db").exists())
+        .and_then(|dir| LocalStore::open(&dir.join("messages.db")).ok())
+        .and_then(|store| store.kv_get("server.base_url"))
+        .and_then(|raw| usable_saved_base_url(&raw));
+    if let Some(base) = saved {
+        return (base, "saved".to_string());
     }
-    // 2) 环境变量。
+    // 2) 环境变量（显式配置，即使是旧回环默认也照用，不做 legacy 拒绝）。
     if let Ok(env) = std::env::var("WXLIKE_SERVER") {
-        if !env.trim().is_empty() {
-            if let Ok(normalized) = AppState::normalize_base_url(&env) {
+        let env = env.trim();
+        if !env.is_empty() {
+            if let Ok(normalized) = AppState::normalize_base_url(env) {
                 return (normalized, "env".to_string());
             }
         }
@@ -239,5 +244,38 @@ mod prefill_tests {
         assert!(!is_legacy_loopback_base_url("http://192.168.1.10:8099"));
         assert!(!is_legacy_loopback_base_url("https://wxlike.example.com"));
         assert!(!is_legacy_loopback_base_url("http://175.178.227.196:8099"));
+    }
+
+    #[test]
+    fn saved_public_base_url_is_normalized_and_kept() {
+        assert_eq!(
+            usable_saved_base_url("https://wxlike.example.com/"),
+            Some("https://wxlike.example.com".to_string())
+        );
+        assert_eq!(
+            usable_saved_base_url("http://192.168.1.10:8099"),
+            Some("http://192.168.1.10:8099".to_string())
+        );
+    }
+
+    #[test]
+    fn saved_legacy_loopback_defaults_are_rejected() {
+        for base in [
+            "http://127.0.0.1:8099",
+            "http://localhost:8099",
+            "http://[::1]:8099",
+            "http://10.0.2.2:8099",
+        ] {
+            assert_eq!(usable_saved_base_url(base), None, "{base} 旧默认不应被采用");
+            // 尾斜杠经 normalize 去掉后仍应被识别为旧默认。
+            assert_eq!(usable_saved_base_url(&format!("{base}/")), None);
+        }
+    }
+
+    #[test]
+    fn saved_invalid_base_url_is_rejected() {
+        assert_eq!(usable_saved_base_url("not-a-url"), None);
+        assert_eq!(usable_saved_base_url(""), None);
+        assert_eq!(usable_saved_base_url("ftp://example.com"), None);
     }
 }
