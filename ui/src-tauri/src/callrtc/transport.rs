@@ -9,6 +9,9 @@ use wxlike_rtc::host::{CallHost, Effect};
 use super::turn::{needs_refresh, turn_config_from, turn_credentials};
 use super::RelayCfg;
 
+/// UDP 数据报接收缓冲：媒体包远小于 2048 字节，留足余量；直连与 TURN 两条收包路径共用。
+const DATAGRAM_BUF_SIZE: usize = 2048;
+
 /// 媒体传输：要么直连（自带 UDP socket），要么全程走 TURN 中继。
 ///
 /// 服务端下发了 TURN URI 就**只**用中继，并且 SDP 里只放中继地址。理由：
@@ -131,14 +134,14 @@ impl Transport {
         let local = self.local;
         if let Some(turn) = self.turn.as_mut() {
             turn.maybe_refresh();
-            let mut buf = vec![0u8; 2048];
+            let mut buf = vec![0u8; DATAGRAM_BUF_SIZE];
             while let Some((peer, data)) = turn.recv(&mut buf) {
                 out.extend(host.handle_datagram(peer, local, &data));
             }
             return out;
         }
         if let Some(sock) = &self.direct {
-            let mut buf = [0u8; 2048];
+            let mut buf = [0u8; DATAGRAM_BUF_SIZE];
             while let Ok((n, from)) = sock.recv_from(&mut buf) {
                 out.extend(host.handle_datagram(from, local, &buf[..n]));
             }
