@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use crate::error::{ContentError, Result};
 use crate::Content;
 
+/// 内容域动作分组处理器：认领自己前缀的动作并返回结果；未命中返回 `Ok(None)`。
+type ActionGroup = fn(&Content, &str, &Value, &str) -> Result<Option<Value>>;
+
 fn s<'a>(p: &'a Value, k: &str) -> Result<&'a str> {
     p.get(k)
         .and_then(Value::as_str)
@@ -49,20 +52,46 @@ fn str_list(p: &Value, k: &str) -> Vec<String> {
 }
 
 /// 动作分发。`viewer` 为已鉴权用户 id（挂载层从会话提取，不信任请求体）。
+///
+/// 按业务域把动作拆到 `dispatch_moments_mutations` 等分组函数：每个分组只认领
+/// 自己前缀的动作，未命中返回 `None`，由编排器继续尝试下一组；全部未命中才返回
+/// 「未注册动作」错误。分组之间动作前缀互不重叠，因此尝试顺序不影响路由结果，
+/// 错误码与响应 JSON 与历史单一 match 完全一致。
 pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Result<Value> {
+    let groups: [ActionGroup; 8] = [
+        dispatch_moments_mutations,
+        dispatch_moments_reads,
+        dispatch_official_publishers,
+        dispatch_official_articles,
+        dispatch_channel_media,
+        dispatch_channel_social,
+        dispatch_status,
+        dispatch_notifications,
+    ];
+    for group in groups {
+        if let Some(out) = group(svc, action, params, viewer)? {
+            return Ok(out);
+        }
+    }
+    Err(ContentError::NotImplemented(format!(
+        "未注册的内容域动作: {action}"
+    )))
+}
+
+/// 朋友圈写动作（发布/草稿/点赞/评论/删除/举报）。
+fn dispatch_moments_mutations(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
     let out = match action {
-        // ---------------- 朋友圈 ----------------
         "moment.publish" => svc.moment_publish(viewer, params)?,
         "moment.draft.save" => svc.moment_draft_save(viewer, params)?,
-        "moment.draft.list" => svc.moment_draft_list(viewer)?,
         "moment.draft.delete" => {
             svc.moment_draft_delete(viewer, s(params, "draft_id")?)?;
             json!({ "deleted": true })
         }
-        "moment.feed" => {
-            svc.moment_feed(viewer, opt_i64(params, "since"), limit(params, 20, 50))?
-        }
-        "moment.detail" => svc.moment_detail(viewer, s(params, "moment_id")?)?,
         "moment.delete" => {
             svc.moment_delete(viewer, s(params, "moment_id")?)?;
             json!({ "deleted": true })
@@ -79,17 +108,46 @@ pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Re
             svc.moment_comment_delete(viewer, s(params, "moment_id")?, s(params, "comment_id")?)?;
             json!({ "deleted": true })
         }
-        "moment.album" => {
-            svc.moment_album(viewer, s(params, "owner_id")?, limit(params, 30, 100))?
-        }
         "moment.report" => {
             // 举报工单流由 G14/report 域承载（crates/report TARGET_KINDS 需加 moment）。
             return Err(ContentError::NotImplemented(
                 "朋友圈举报走 G14/report 工单流（/api/reports）；content 动作面不重复实现，待 G14 注册 target_kind=moment".into(),
             ));
         }
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
 
-        // ---------------- 公众号 / 文章 ----------------
+/// 朋友圈读动作（草稿列表/信息流/详情/相册）。
+fn dispatch_moments_reads(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
+        "moment.draft.list" => svc.moment_draft_list(viewer)?,
+        "moment.feed" => {
+            svc.moment_feed(viewer, opt_i64(params, "since"), limit(params, 20, 50))?
+        }
+        "moment.detail" => svc.moment_detail(viewer, s(params, "moment_id")?)?,
+        "moment.album" => {
+            svc.moment_album(viewer, s(params, "owner_id")?, limit(params, 30, 100))?
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
+
+/// 公众号主体动作（创建/列表/详情/关注/取关/文章列表/未读）。
+fn dispatch_official_publishers(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
         "official.publisher.create" => svc.publisher_create(
             viewer,
             s(params, "name")?,
@@ -107,6 +165,19 @@ pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Re
             svc.publisher_articles(viewer, s(params, "publisher_id")?)?
         }
         "official.publisher.unread" => svc.publisher_unread(viewer, s(params, "publisher_id")?)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
+
+/// 公众号文章动作（创建/更新/详情/已读/反应/删除）。
+fn dispatch_official_articles(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
         "official.article.create" => svc.article_create(
             viewer,
             opt_s(params, "publisher_id"),
@@ -137,8 +208,19 @@ pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Re
             svc.article_delete(viewer, s(params, "article_id")?)?;
             json!({ "deleted": true })
         }
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
 
-        // ---------------- 视频号 ----------------
+/// 视频号媒体动作（发布/信息流/详情/播放）。
+fn dispatch_channel_media(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
         "channel.publish" => svc.video_publish(
             viewer,
             s(params, "media_id")?,
@@ -153,6 +235,19 @@ pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Re
         )?,
         "channel.detail" => svc.video_detail(viewer, s(params, "video_id")?)?,
         "channel.play" => svc.video_play(viewer, s(params, "video_id")?)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
+
+/// 视频号社交动作（点赞/评论/关注/删除）。
+fn dispatch_channel_social(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
         "channel.like" => svc.video_like(viewer, s(params, "video_id")?)?,
         "channel.unlike" => svc.video_unlike(viewer, s(params, "video_id")?)?,
         "channel.comment" => svc.video_comment(
@@ -167,8 +262,19 @@ pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Re
             svc.video_delete(viewer, s(params, "video_id")?)?;
             json!({ "deleted": true })
         }
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
 
-        // ---------------- 我的状态 ----------------
+/// 我的状态动作（发布/列表/详情/清除/背景/反应/过期清扫）。
+fn dispatch_status(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
         "status.set" => svc.status_set(viewer, params)?,
         "status.list" => svc.status_list(viewer, opt_s(params, "scope").unwrap_or("friends"))?,
         "status.detail" => svc.status_detail(viewer, s(params, "status_id")?)?,
@@ -177,8 +283,19 @@ pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Re
         "status.background.get" => svc.status_background_get(viewer)?,
         "status.react" => svc.status_react(viewer, s(params, "status_id")?)?,
         "status.sweep" => svc.status_sweep_expired()?,
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
 
-        // ---------------- 通知收件箱 ----------------
+/// 通知收件箱动作（列表/已读）。
+fn dispatch_notifications(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
         "notification.list" => svc.notifications_list(
             viewer,
             opt_i64(params, "before_seq"),
@@ -189,14 +306,9 @@ pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Re
             opt_i64(params, "up_to_seq"),
             &str_list(params, "ids"),
         )?,
-
-        other => {
-            return Err(ContentError::NotImplemented(format!(
-                "未注册的内容域动作: {other}"
-            )))
-        }
+        _ => return Ok(None),
     };
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// 本 crate 登记的全部 action_id（供挂载层/桥碎片/能力目录核对）。

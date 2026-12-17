@@ -9,9 +9,10 @@
 //! 可见性裁决一律复用 [`crate::visibility`] 的读时函数，不在调用方重写一套；
 //! 未知 kind、行不存在、已删除/过期一律 fail-closed（false / None），不暴露存在性。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::Result;
+use crate::model::RelationGraph;
 use crate::visibility::{moment_visible, public_content_visible, status_visible};
 use crate::Content;
 
@@ -25,86 +26,10 @@ impl Content {
         let conn = self.lock();
         let rel = &*self.relations;
         match kind {
-            "moment" => {
-                let row = conn
-                    .query_row(
-                        "SELECT author_id,visibility,audience_group,state FROM moments WHERE id=?1",
-                        params![doc_id],
-                        |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, String>(3)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((author, visibility, group, state)) = row else {
-                    return Ok(false);
-                };
-                if state != "active" {
-                    return Ok(false);
-                }
-                Ok(moment_visible(viewer, &author, &visibility, &group, rel))
-            }
-            "article" => {
-                let row = conn
-                    .query_row(
-                        "SELECT author_id,state FROM articles WHERE id=?1",
-                        params![doc_id],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )
-                    .optional()?;
-                let Some((author, state)) = row else {
-                    return Ok(false);
-                };
-                // 草稿仅作者本人可见；已发布文章按公开内容裁决（拉黑失效）。
-                if state != "published" && author != viewer {
-                    return Ok(false);
-                }
-                Ok(public_content_visible(viewer, &author, rel))
-            }
-            "video" => {
-                let row = conn
-                    .query_row(
-                        "SELECT author_id,state FROM video_posts WHERE id=?1",
-                        params![doc_id],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )
-                    .optional()?;
-                let Some((author, state)) = row else {
-                    return Ok(false);
-                };
-                if state != "published" {
-                    return Ok(false);
-                }
-                Ok(public_content_visible(viewer, &author, rel))
-            }
-            "status" => {
-                let now = self.now();
-                let row = conn
-                    .query_row(
-                        "SELECT owner_id,audience,state,expires_at FROM statuses WHERE id=?1",
-                        params![doc_id],
-                        |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, i64>(3)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((owner, audience, state, expires_at)) = row else {
-                    return Ok(false);
-                };
-                if state != "active" || expires_at <= now {
-                    return Ok(false);
-                }
-                Ok(status_visible(viewer, &owner, &audience, rel))
-            }
+            "moment" => moment_is_visible(&conn, rel, viewer, doc_id),
+            "article" => article_is_visible(&conn, rel, viewer, doc_id),
+            "video" => video_is_visible(&conn, rel, viewer, doc_id),
+            "status" => status_is_visible(&conn, rel, viewer, doc_id, self.now()),
             _ => Ok(false),
         }
     }
@@ -171,73 +96,40 @@ impl Content {
     ) -> Result<Vec<(String, i64)>> {
         let limit = limit.clamp(1, 200) as i64;
         let conn = self.lock();
-        let out = match kind {
-            "moment" | "article" | "video" => {
-                let mut sql = String::from(
-                    "SELECT doc_id, created_at FROM content_index
-                     WHERE kind=?
-                       AND (? IS NULL OR created_at >= ?)
-                       AND (? IS NULL OR created_at < ?)
-                       AND (created_at < ? OR (created_at = ? AND doc_id < ?)) ",
-                );
-                let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![
-                    Box::new(kind.to_string()),
-                    Box::new(range.map(|(s, _)| s)),
-                    Box::new(range.map(|(s, _)| s)),
-                    Box::new(range.map(|(_, e)| e)),
-                    Box::new(range.map(|(_, e)| e)),
-                    Box::new(before_at),
-                    Box::new(before_at),
-                    Box::new(before_id.to_string()),
-                ];
-                for tok in tokens {
-                    sql.push_str("AND LOWER(text) LIKE ? ESCAPE '\\' ");
-                    params.push(Box::new(format!("%{}%", like_escape(&tok.to_lowercase()))));
-                }
-                sql.push_str("ORDER BY created_at DESC, doc_id DESC LIMIT ?");
-                params.push(Box::new(limit));
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(
-                    rusqlite::params_from_iter(params.iter().map(|p| &**p)),
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-                )?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            }
+        match kind {
+            "moment" | "article" | "video" => run_candidate_query(
+                &conn,
+                "SELECT doc_id, created_at FROM content_index
+                 WHERE kind=?
+                   AND (? IS NULL OR created_at >= ?)
+                   AND (? IS NULL OR created_at < ?)
+                   AND (created_at < ? OR (created_at = ? AND doc_id < ?)) ",
+                "doc_id",
+                vec![Box::new(kind.to_string())],
+                tokens,
+                range,
+                (before_at, before_id),
+                limit,
+            ),
             "status" => {
                 let now = self.now();
-                let mut sql = String::from(
+                run_candidate_query(
+                    &conn,
                     "SELECT id, created_at FROM statuses
                      WHERE state='active' AND expires_at > ?
                        AND (? IS NULL OR created_at >= ?)
                        AND (? IS NULL OR created_at < ?)
                        AND (created_at < ? OR (created_at = ? AND id < ?)) ",
-                );
-                let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![
-                    Box::new(now),
-                    Box::new(range.map(|(s, _)| s)),
-                    Box::new(range.map(|(s, _)| s)),
-                    Box::new(range.map(|(_, e)| e)),
-                    Box::new(range.map(|(_, e)| e)),
-                    Box::new(before_at),
-                    Box::new(before_at),
-                    Box::new(before_id.to_string()),
-                ];
-                for tok in tokens {
-                    sql.push_str("AND LOWER(text) LIKE ? ESCAPE '\\' ");
-                    params.push(Box::new(format!("%{}%", like_escape(&tok.to_lowercase()))));
-                }
-                sql.push_str("ORDER BY created_at DESC, id DESC LIMIT ?");
-                params.push(Box::new(limit));
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(
-                    rusqlite::params_from_iter(params.iter().map(|p| &**p)),
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-                )?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    "id",
+                    vec![Box::new(now)],
+                    tokens,
+                    range,
+                    (before_at, before_id),
+                    limit,
+                )
             }
-            _ => Vec::new(),
-        };
-        Ok(out)
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// 授权后的搜索投影：`(title, body, created_at)`；行不存在/已删/未发布返回 `None`。
@@ -298,6 +190,153 @@ impl Content {
         };
         Ok(row)
     }
+}
+
+/// 朋友圈可见性：行不存在/非 active 一律 fail-closed，否则走读时可见性裁决。
+fn moment_is_visible(
+    conn: &Connection,
+    rel: &dyn RelationGraph,
+    viewer: &str,
+    doc_id: &str,
+) -> Result<bool> {
+    let row = conn
+        .query_row(
+            "SELECT author_id,visibility,audience_group,state FROM moments WHERE id=?1",
+            params![doc_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((author, visibility, group, state)) = row else {
+        return Ok(false);
+    };
+    if state != "active" {
+        return Ok(false);
+    }
+    Ok(moment_visible(viewer, &author, &visibility, &group, rel))
+}
+
+/// 文章可见性：草稿仅作者本人可见；已发布按公开内容裁决（拉黑失效）。
+fn article_is_visible(
+    conn: &Connection,
+    rel: &dyn RelationGraph,
+    viewer: &str,
+    doc_id: &str,
+) -> Result<bool> {
+    let row = conn
+        .query_row(
+            "SELECT author_id,state FROM articles WHERE id=?1",
+            params![doc_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((author, state)) = row else {
+        return Ok(false);
+    };
+    if state != "published" && author != viewer {
+        return Ok(false);
+    }
+    Ok(public_content_visible(viewer, &author, rel))
+}
+
+/// 视频可见性：仅已发布视频可按公开内容裁决（拉黑失效）。
+fn video_is_visible(
+    conn: &Connection,
+    rel: &dyn RelationGraph,
+    viewer: &str,
+    doc_id: &str,
+) -> Result<bool> {
+    let row = conn
+        .query_row(
+            "SELECT author_id,state FROM video_posts WHERE id=?1",
+            params![doc_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((author, state)) = row else {
+        return Ok(false);
+    };
+    if state != "published" {
+        return Ok(false);
+    }
+    Ok(public_content_visible(viewer, &author, rel))
+}
+
+/// 状态可见性：非 active 或已过期 fail-closed，否则走状态受众裁决。
+fn status_is_visible(
+    conn: &Connection,
+    rel: &dyn RelationGraph,
+    viewer: &str,
+    doc_id: &str,
+    now: i64,
+) -> Result<bool> {
+    let row = conn
+        .query_row(
+            "SELECT owner_id,audience,state,expires_at FROM statuses WHERE id=?1",
+            params![doc_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((owner, audience, state, expires_at)) = row else {
+        return Ok(false);
+    };
+    if state != "active" || expires_at <= now {
+        return Ok(false);
+    }
+    Ok(status_visible(viewer, &owner, &audience, rel))
+}
+
+/// 执行候选查询：`base_sql` 已含前导 WHERE 与时间窗/keyset 谓词，
+/// 本函数统一追加时间窗/游标参数、token 过滤、排序与 LIMIT，并按 `(id, created_at)` 解码。
+fn run_candidate_query(
+    conn: &Connection,
+    base_sql: &str,
+    order_id_col: &str,
+    leading: Vec<Box<dyn rusqlite::ToSql>>,
+    tokens: &[&str],
+    range: Option<(i64, i64)>,
+    before: (i64, &str),
+    limit: i64,
+) -> Result<Vec<(String, i64)>> {
+    let (before_at, before_id) = before;
+    let mut sql = String::from(base_sql);
+    let mut params = leading;
+    // 时间窗 + keyset 游标 7 个绑定参数（顺序与 SQL 占位符一致）。
+    params.push(Box::new(range.map(|(s, _)| s)));
+    params.push(Box::new(range.map(|(s, _)| s)));
+    params.push(Box::new(range.map(|(_, e)| e)));
+    params.push(Box::new(range.map(|(_, e)| e)));
+    params.push(Box::new(before_at));
+    params.push(Box::new(before_at));
+    params.push(Box::new(before_id.to_string()));
+    // AND 文本 token 的 LIKE 过滤（用户输入的 %/_/\ 已转义为字面量）。
+    for tok in tokens {
+        sql.push_str("AND LOWER(text) LIKE ? ESCAPE '\\' ");
+        params.push(Box::new(format!("%{}%", like_escape(&tok.to_lowercase()))));
+    }
+    sql.push_str(&format!(
+        "ORDER BY created_at DESC, {order_id_col} DESC LIMIT ?"
+    ));
+    params.push(Box::new(limit));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        rusqlite::params_from_iter(params.iter().map(|p| &**p)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// LIKE 通配符 `%/_/\` 按字面量转义（与 favorites/search 内核同一口径）。

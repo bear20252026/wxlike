@@ -7,7 +7,7 @@
 //! * 在看/分享/收藏三元组唯一，幂等切换；
 //! * 无真实微信后台导入通道：不暗示可直接导入，仅支持自主发布。
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
 use crate::error::{ContentError, Result};
@@ -25,7 +25,7 @@ impl Content {
         let conn = self.lock();
         if let Some(existing) = conn
             .query_row(
-                "SELECT id,name,bio,created_at FROM publishers WHERE owner_id=?1",
+                "SELECT id,owner_id,name,bio,created_at FROM publishers WHERE owner_id=?1",
                 params![viewer],
                 map_publisher,
             )
@@ -120,23 +120,10 @@ impl Content {
         doc: &Value,
         publish: bool,
     ) -> Result<Value> {
-        let title = title.trim();
-        if title.is_empty() || title.chars().count() > 200 {
-            return Err(ContentError::BadInput("标题必填且 ≤200 字".into()));
-        }
+        let title = validate_article_title(title)?;
         let (clean_doc, body_html) = sanitize_article_doc(doc)?;
         let conn = self.lock();
-        let pid = match publisher_id {
-            Some(pid) => pid.to_string(),
-            None => conn
-                .query_row(
-                    "SELECT id FROM publishers WHERE owner_id=?1",
-                    params![viewer],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .ok_or_else(|| ContentError::Forbidden("请先创建发布者".into()))?,
-        };
+        let pid = resolve_create_publisher(&conn, viewer, publisher_id)?;
         let owner: String = conn.query_row(
             "SELECT owner_id FROM publishers WHERE id=?1",
             params![pid],
@@ -156,18 +143,11 @@ impl Content {
         conn.execute(
             "INSERT INTO articles(id,publisher_id,author_id,title,doc_json,body_html,state,version,seq,created_at,updated_at,published_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?9,?10)",
-            params![id, pid, viewer, title, doc_json, body_html, state, seq, now, published_at],
+            params![&id, &pid, viewer, title, &doc_json, &body_html, state, seq, now, published_at],
         )?;
-        conn.execute(
-            "INSERT INTO article_versions(article_id,version,title,doc_json,body_html,created_at) VALUES(?1,1,?2,?3,?4,?5)",
-            params![id, title, doc_json, body_html, now],
-        )?;
+        insert_article_version(&conn, &id, 1, title, &doc_json, &body_html, now)?;
         if publish {
-            conn.execute(
-                "INSERT OR REPLACE INTO content_index(id,kind,doc_id,author_id,audience,text,created_at)
-                 VALUES(?1,'article',?2,?3,'public',?4,?5)",
-                params![crate::new_id("ci"), id, viewer, format!("{title} {}", plain_text(&clean_doc)), now],
-            )?;
+            upsert_article_search_index(&conn, &id, viewer, title, &clean_doc, now)?;
         }
         Ok(json!({ "article_id": id, "id": id, "version": 1, "seq": seq, "state": state }))
     }
@@ -182,21 +162,11 @@ impl Content {
         expected_version: i64,
         publish: bool,
     ) -> Result<Value> {
-        let title = title.trim();
-        if title.is_empty() || title.chars().count() > 200 {
-            return Err(ContentError::BadInput("标题必填且 ≤200 字".into()));
-        }
+        let title = validate_article_title(title)?;
         let (clean_doc, body_html) = sanitize_article_doc(doc)?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let (author, cur_version, state): (String, i64, String) = tx
-            .query_row(
-                "SELECT author_id,version,state FROM articles WHERE id=?1",
-                params![article_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
-            .ok_or_else(|| ContentError::NotFound("文章不存在".into()))?;
+        let (author, cur_version, state) = load_article_for_update(&tx, article_id)?;
         if author != viewer {
             return Err(ContentError::Forbidden("只能编辑自己的文章".into()));
         }
@@ -213,16 +183,17 @@ impl Content {
             "UPDATE articles SET title=?1,doc_json=?2,body_html=?3,version=?4,state=?5,updated_at=?6,published_at=COALESCE(published_at,?6) WHERE id=?7",
             params![title, doc_json, body_html, new_version, new_state, now, article_id],
         )?;
-        tx.execute(
-            "INSERT INTO article_versions(article_id,version,title,doc_json,body_html,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![article_id, new_version, title, doc_json, body_html, now],
+        insert_article_version(
+            &tx,
+            article_id,
+            new_version,
+            title,
+            &doc_json,
+            &body_html,
+            now,
         )?;
         if new_state == "published" {
-            tx.execute(
-                "INSERT OR REPLACE INTO content_index(id,kind,doc_id,author_id,audience,text,created_at)
-                 VALUES(?1,'article',?2,?3,'public',?4,?5)",
-                params![crate::new_id("ci"), article_id, author, format!("{title} {}", plain_text(&clean_doc)), now],
-            )?;
+            upsert_article_search_index(&tx, article_id, &author, title, &clean_doc, now)?;
         }
         tx.commit()?;
         Ok(
@@ -385,6 +356,89 @@ impl Content {
         )?;
         Ok(json!({ "publisher_id": publisher_id, "unread": unread, "read_cursor": cursor }))
     }
+}
+
+/// 文章标题校验：trim 后非空且 ≤200 字，返回 trim 后的标题。
+fn validate_article_title(title: &str) -> Result<&str> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(ContentError::BadInput("标题必填且 ≤200 字".into()));
+    }
+    Ok(title)
+}
+
+/// 创建文章时解析发布者：显式指定则直接使用；否则取当前用户的发布者，
+/// 没有则拒绝（要求先创建发布者）。
+fn resolve_create_publisher(
+    conn: &Connection,
+    viewer: &str,
+    publisher_id: Option<&str>,
+) -> Result<String> {
+    match publisher_id {
+        Some(pid) => Ok(pid.to_string()),
+        None => conn
+            .query_row(
+                "SELECT id FROM publishers WHERE owner_id=?1",
+                params![viewer],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::Forbidden("请先创建发布者".into())),
+    }
+}
+
+/// 更新前加载文章的作者/版本/状态；不存在统一 404。
+fn load_article_for_update(
+    tx: &Transaction<'_>,
+    article_id: &str,
+) -> Result<(String, i64, String)> {
+    tx.query_row(
+        "SELECT author_id,version,state FROM articles WHERE id=?1",
+        params![article_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()?
+    .ok_or_else(|| ContentError::NotFound("文章不存在".into()))
+}
+
+/// 写入一条文章版本历史（创建时 version=1，更新时为新版本号）。
+fn insert_article_version(
+    conn: &Connection,
+    article_id: &str,
+    version: i64,
+    title: &str,
+    doc_json: &str,
+    body_html: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO article_versions(article_id,version,title,doc_json,body_html,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![article_id, version, title, doc_json, body_html, now],
+    )?;
+    Ok(())
+}
+
+/// 发布/更新为已发布时写公开内容索引（正文取纯文本，检索时逐条授权）。
+fn upsert_article_search_index(
+    conn: &Connection,
+    article_id: &str,
+    author: &str,
+    title: &str,
+    clean_doc: &Value,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO content_index(id,kind,doc_id,author_id,audience,text,created_at)
+         VALUES(?1,'article',?2,?3,'public',?4,?5)",
+        params![
+            crate::new_id("ci"),
+            article_id,
+            author,
+            format!("{title} {}", plain_text(clean_doc)),
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 fn map_publisher(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {

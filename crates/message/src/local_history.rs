@@ -24,6 +24,8 @@ pub const DEFAULT_MAX_MESSAGES: u64 = 10_000;
 pub const MAX_HISTORY_PAGE: usize = 500;
 /// 搜索片段最大字符数。
 const SNIPPET_CHARS: usize = 80;
+/// 一天的毫秒数（保留期天数 → 时间戳截止线）。
+const MS_PER_DAY_MS: u64 = 86_400_000;
 
 /// 一条待合并/已读出的本地历史消息。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,59 +123,20 @@ impl MessageStore {
             let mut duplicated = 0u64;
             let mut max_seq = 0u64;
             for row in rows {
-                if row.msg_id.trim().is_empty() || row.conv_id.trim().is_empty() {
-                    return Err(MailError::InvalidInput("本地历史行缺少 conv_id/msg_id"));
-                }
+                validate_history_row(row)?;
                 let received = if row.received_at_ms > 0 {
                     row.received_at_ms
                 } else {
                     now
                 };
-                let changes = tx.execute(
-                    "INSERT OR IGNORE INTO local_history_message(
-                       conv_id, msg_id, seq, sender, kind, text, media_id, payload,
-                       quote_of, sent_at_ms, received_at_ms, source)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-                    params![
-                        row.conv_id,
-                        row.msg_id,
-                        row.seq as i64,
-                        row.sender,
-                        row.kind,
-                        row.text,
-                        row.media_id,
-                        row.payload,
-                        row.quote_of,
-                        row.sent_at_ms as i64,
-                        received as i64,
-                        row.source,
-                    ],
-                )?;
-                if changes == 1 {
+                if insert_history_row_tx(tx, row, received)? {
                     inserted += 1;
                 } else {
                     duplicated += 1;
                 }
                 max_seq = max_seq.max(row.seq);
             }
-            // 水位按会话分别推进（一批可能跨会话时逐会话 upsert）。
-            let mut by_conv: std::collections::HashMap<&str, u64> =
-                std::collections::HashMap::new();
-            for row in rows {
-                let entry = by_conv.entry(row.conv_id.as_str()).or_insert(0);
-                *entry = (*entry).max(row.seq);
-            }
-            for (conv_id, seq) in by_conv {
-                tx.execute(
-                    "INSERT INTO local_history_cursor(conv_id, last_sync_seq, last_sync_at_ms, updated_at)
-                     VALUES(?1, ?2, ?3, ?3)
-                     ON CONFLICT(conv_id) DO UPDATE SET
-                       last_sync_seq = MAX(local_history_cursor.last_sync_seq, excluded.last_sync_seq),
-                       last_sync_at_ms = excluded.last_sync_at_ms,
-                       updated_at = excluded.updated_at",
-                    params![conv_id, seq as i64, now as i64],
-                )?;
-            }
+            upsert_merge_cursors_tx(tx, rows, now)?;
             Ok(MergeReport {
                 inserted,
                 duplicated,
@@ -414,80 +377,13 @@ impl MessageStore {
     pub fn local_history_purge(&self, now_ms: u64) -> Result<PurgeReport> {
         let mut conn = self.c();
         conn.with_tx(|tx| -> Result<PurgeReport> {
-            let mut deleted_by_age = 0u64;
-            // 1) 年龄清理：逐策略行（含全局默认）应用。
-            let mut stmt = tx.prepare(
-                "SELECT conv_id, retention_days FROM local_history_retention
-                  WHERE retention_days > 0",
-            )?;
-            let policies: Vec<(String, u64)> = stmt
-                .query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            drop(stmt);
-            for (conv_id, days) in &policies {
-                let cutoff = now_ms.saturating_sub(days * 86_400_000);
-                if conv_id == "*" {
-                    deleted_by_age += tx.execute(
-                        "DELETE FROM local_history_message
-                          WHERE sent_at_ms > 0 AND sent_at_ms < ?1",
-                        params![cutoff as i64],
-                    )? as u64;
-                } else {
-                    deleted_by_age += tx.execute(
-                        "DELETE FROM local_history_message
-                          WHERE conv_id = ?1 AND sent_at_ms > 0 AND sent_at_ms < ?2",
-                        params![conv_id, cutoff as i64],
-                    )? as u64;
-                }
-            }
-            // 默认策略（无显式行时）也应用。
-            let has_global = policies.iter().any(|(c, _)| c == "*");
-            if !has_global {
-                let cutoff = now_ms.saturating_sub(DEFAULT_RETENTION_DAYS * 86_400_000);
-                deleted_by_age += tx.execute(
-                    "DELETE FROM local_history_message
-                      WHERE sent_at_ms > 0 AND sent_at_ms < ?1",
-                    params![cutoff as i64],
-                )? as u64;
-            }
-            // 2) 容量清理：每会话保留最新 max_messages 条。
-            let mut deleted_by_capacity = 0u64;
-            let mut cap_stmt = tx.prepare(
-                "SELECT conv_id, max_messages FROM local_history_retention
-                  WHERE max_messages > 0",
-            )?;
-            let caps: Vec<(String, u64)> = cap_stmt
-                .query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            drop(cap_stmt);
-            for (conv_id, max) in &caps {
-                if conv_id == "*" {
-                    for cid in distinct_conv_ids(tx)? {
-                        deleted_by_capacity += purge_capacity_tx(tx, &cid, *max)?;
-                    }
-                } else {
-                    deleted_by_capacity += purge_capacity_tx(tx, conv_id, *max)?;
-                }
-            }
-            // 默认容量。
-            let has_global_cap = caps.iter().any(|(c, _)| c == "*");
-            if !has_global_cap {
-                for cid in distinct_conv_ids(tx)? {
-                    deleted_by_capacity += purge_capacity_tx(tx, &cid, DEFAULT_MAX_MESSAGES)?;
-                }
-            }
-            let remaining: i64 =
-                tx.query_row("SELECT COUNT(*) FROM local_history_message", [], |r| {
-                    r.get(0)
-                })?;
+            let deleted_by_age = purge_by_age_tx(tx, now_ms)?;
+            let deleted_by_capacity = purge_by_capacity_tx(tx)?;
+            let remaining = count_history_rows_tx(tx)?;
             Ok(PurgeReport {
                 deleted_by_age,
                 deleted_by_capacity,
-                remaining: remaining as u64,
+                remaining,
             })
         })
     }
@@ -519,6 +415,150 @@ impl MessageStore {
         )?;
         Ok((row.0 as u64, row.1 as u64, row.2 as u64))
     }
+}
+
+/// 校验待合并行的必填键：conv_id/msg_id 去空白后非空。
+fn validate_history_row(row: &LocalHistoryRow) -> Result<()> {
+    if row.msg_id.trim().is_empty() || row.conv_id.trim().is_empty() {
+        return Err(MailError::InvalidInput("本地历史行缺少 conv_id/msg_id"));
+    }
+    Ok(())
+}
+
+/// 事务内插入一条本地历史（`INSERT OR IGNORE` 去重）；返回 true 表示新插入。
+fn insert_history_row_tx(
+    tx: &rusqlite::Transaction<'_>,
+    row: &LocalHistoryRow,
+    received_at_ms: u64,
+) -> Result<bool> {
+    let changes = tx.execute(
+        "INSERT OR IGNORE INTO local_history_message(
+           conv_id, msg_id, seq, sender, kind, text, media_id, payload,
+           quote_of, sent_at_ms, received_at_ms, source)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        params![
+            row.conv_id,
+            row.msg_id,
+            row.seq as i64,
+            row.sender,
+            row.kind,
+            row.text,
+            row.media_id,
+            row.payload,
+            row.quote_of,
+            row.sent_at_ms as i64,
+            received_at_ms as i64,
+            row.source,
+        ],
+    )?;
+    Ok(changes == 1)
+}
+
+/// 按会话分别推进合并水位（一批跨会话时逐会话 upsert，水位单调取 MAX）。
+fn upsert_merge_cursors_tx(
+    tx: &rusqlite::Transaction<'_>,
+    rows: &[LocalHistoryRow],
+    now_ms: u64,
+) -> Result<()> {
+    let mut by_conv: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+    for row in rows {
+        let entry = by_conv.entry(row.conv_id.as_str()).or_insert(0);
+        *entry = (*entry).max(row.seq);
+    }
+    for (conv_id, seq) in by_conv {
+        tx.execute(
+            "INSERT INTO local_history_cursor(conv_id, last_sync_seq, last_sync_at_ms, updated_at)
+             VALUES(?1, ?2, ?3, ?3)
+             ON CONFLICT(conv_id) DO UPDATE SET
+               last_sync_seq = MAX(local_history_cursor.last_sync_seq, excluded.last_sync_seq),
+               last_sync_at_ms = excluded.last_sync_at_ms,
+               updated_at = excluded.updated_at",
+            params![conv_id, seq as i64, now_ms as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// 年龄清理：逐保留策略行应用截止线；无全局默认行时补应用代码默认保留期。
+fn purge_by_age_tx(tx: &rusqlite::Transaction<'_>, now_ms: u64) -> Result<u64> {
+    let mut deleted = 0u64;
+    let mut stmt = tx.prepare(
+        "SELECT conv_id, retention_days FROM local_history_retention
+          WHERE retention_days > 0",
+    )?;
+    let policies: Vec<(String, u64)> = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    for (conv_id, days) in &policies {
+        let cutoff = now_ms.saturating_sub(days * MS_PER_DAY_MS);
+        if conv_id == "*" {
+            deleted += tx.execute(
+                "DELETE FROM local_history_message
+                  WHERE sent_at_ms > 0 AND sent_at_ms < ?1",
+                params![cutoff as i64],
+            )? as u64;
+        } else {
+            deleted += tx.execute(
+                "DELETE FROM local_history_message
+                  WHERE conv_id = ?1 AND sent_at_ms > 0 AND sent_at_ms < ?2",
+                params![conv_id, cutoff as i64],
+            )? as u64;
+        }
+    }
+    // 默认策略（无显式全局行时）也应用。
+    let has_global = policies.iter().any(|(c, _)| c == "*");
+    if !has_global {
+        let cutoff = now_ms.saturating_sub(DEFAULT_RETENTION_DAYS * MS_PER_DAY_MS);
+        deleted += tx.execute(
+            "DELETE FROM local_history_message
+              WHERE sent_at_ms > 0 AND sent_at_ms < ?1",
+            params![cutoff as i64],
+        )? as u64;
+    }
+    Ok(deleted)
+}
+
+/// 容量清理：逐容量策略行按会话保留最新 N 条；无全局默认行时补应用代码默认容量。
+fn purge_by_capacity_tx(tx: &rusqlite::Transaction<'_>) -> Result<u64> {
+    let mut deleted = 0u64;
+    let mut cap_stmt = tx.prepare(
+        "SELECT conv_id, max_messages FROM local_history_retention
+          WHERE max_messages > 0",
+    )?;
+    let caps: Vec<(String, u64)> = cap_stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(cap_stmt);
+    for (conv_id, max) in &caps {
+        if conv_id == "*" {
+            for cid in distinct_conv_ids(tx)? {
+                deleted += purge_capacity_tx(tx, &cid, *max)?;
+            }
+        } else {
+            deleted += purge_capacity_tx(tx, conv_id, *max)?;
+        }
+    }
+    // 默认容量。
+    let has_global_cap = caps.iter().any(|(c, _)| c == "*");
+    if !has_global_cap {
+        for cid in distinct_conv_ids(tx)? {
+            deleted += purge_capacity_tx(tx, &cid, DEFAULT_MAX_MESSAGES)?;
+        }
+    }
+    Ok(deleted)
+}
+
+/// 统计本地历史消息总行数（清理后剩余量）。
+fn count_history_rows_tx(tx: &rusqlite::Transaction<'_>) -> Result<u64> {
+    let remaining: i64 = tx.query_row("SELECT COUNT(*) FROM local_history_message", [], |r| {
+        r.get(0)
+    })?;
+    Ok(remaining as u64)
 }
 
 /// 事务内取全部出现过的会话 id（容量清理逐会话执行）。
