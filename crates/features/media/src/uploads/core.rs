@@ -137,21 +137,18 @@ fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<UploadRow> {
     Ok(UploadRow {
         upload_id: row.get(0)?,
         owner: row.get(1)?,
-        purpose: Purpose::parse(&row.get::<_, String>(2)?).map_err(to_sql)?,
+        purpose: Purpose::parse(&row.get::<_, String>(2)?).map_err(crate::sql_conversion_error)?,
         name: row.get(3)?,
         mime: row.get(4)?,
         declared_size: row.get::<_, i64>(5)?.max(0) as u64,
         declared_digest: row.get(6)?,
         offset: row.get::<_, i64>(7)?.max(0) as u64,
         chunk_size: row.get::<_, i64>(8)?.max(0) as u64,
-        status: UploadStatus::parse(&row.get::<_, String>(9)?).map_err(to_sql)?,
+        status: UploadStatus::parse(&row.get::<_, String>(9)?)
+            .map_err(crate::sql_conversion_error)?,
         object_id: row.get(10)?,
         expires_at: row.get(COL_EXPIRES_AT)?,
     })
-}
-
-fn to_sql(err: MediaError) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(err))
 }
 
 fn session_of(row: UploadRow) -> UploadSession {

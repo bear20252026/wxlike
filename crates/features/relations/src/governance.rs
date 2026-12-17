@@ -148,23 +148,8 @@ pub fn group_view_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<
 /// 治理域建表 + group_meta 补列（幂等）。由 [`crate::migrate`] 调用。
 pub fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(GOV_SCHEMA)?;
-    ensure_group_meta_frozen(conn)
-}
-
-/// 老库补 `frozen_at` 列（存在才补；与 `ensure_friends_starred` 同手法）。
-fn ensure_group_meta_frozen(conn: &Connection) -> Result<()> {
-    let mut have = Vec::new();
-    {
-        let mut stmt = conn.prepare("PRAGMA table_info(group_meta)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        for name in rows {
-            have.push(name?);
-        }
-    }
-    if !have.iter().any(|name| name == "frozen_at") {
-        conn.execute_batch("ALTER TABLE group_meta ADD COLUMN frozen_at INTEGER;")?;
-    }
-    Ok(())
+    // 老库补 `frozen_at` 列（存在才补）。
+    crate::ensure_column(conn, "group_meta", "frozen_at", "INTEGER")
 }
 
 fn check_target(raw: &str) -> Result<String> {
