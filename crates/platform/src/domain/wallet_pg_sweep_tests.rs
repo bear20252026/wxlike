@@ -13,6 +13,7 @@ use crate::Platform;
 /// 影响 0 行，整轮只退款一次（余额增量恰为未领余额，二次顺序 sweep 为 0）。
 /// 无 `WXLIKE_TEST_PG_URL` 时普通 return（不使用 `#[ignore]`）；由
 /// pg-integration job 的 `cargo test -p wxlike-platform --lib -- postgres_` 选中。
+#[cfg(test)]
 #[test]
 fn postgres_wallet_sweep_concurrent_refunds_once() {
     let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
