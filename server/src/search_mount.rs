@@ -70,18 +70,24 @@ async fn search_action(
     }
 }
 
+/// 内容四 scope 的注册状态。`capabilities` 与 `query` 成功响应共用同一份，
+/// 避免两处字面量各自演进时漏报某个 scope。
+fn content_scopes_json(service: &SearchService) -> Value {
+    json!({
+        "moment": service.has_scope("moment"),
+        "article": service.has_scope("article"),
+        "video": service.has_scope("video"),
+        "status": service.has_scope("status"),
+    })
+}
+
 /// 搜索域自省：内容四 scope 注册情况与已注册 Provider 列表（不泄露内容，仅元数据）。
 fn capabilities(service: &Arc<SearchService>) -> Response {
     (
         StatusCode::OK,
         Json(json!({
             "content_available": service.content_available(),
-            "scopes": {
-                "moment": service.has_scope("moment"),
-                "article": service.has_scope("article"),
-                "video": service.has_scope("video"),
-                "status": service.has_scope("status"),
-            },
+            "scopes": content_scopes_json(service),
             "registered": service.scopes(),
         })),
     )
@@ -177,12 +183,7 @@ async fn query(service: &Arc<SearchService>, actor: &str, payload: &Value) -> Re
                     "next_cursor": page.next_cursor,
                     "has_more": page.has_more,
                     "content_available": service.content_available(),
-                    "scopes": {
-                        "moment": service.has_scope("moment"),
-                        "article": service.has_scope("article"),
-                        "video": service.has_scope("video"),
-                        "status": service.has_scope("status"),
-                    }
+                    "scopes": content_scopes_json(service),
                 })),
             )
                 .into_response()
@@ -194,5 +195,25 @@ async fn query(service: &Arc<SearchService>, actor: &str, payload: &Value) -> Re
             err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")
         }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_scopes_json_lists_all_four_scopes() {
+        let service = SearchService::new(Vec::new());
+        let scopes = content_scopes_json(&service);
+        // 空服务下四个 scope 都必须存在且为 false：
+        // 缺键（Null）、类型被改、或任一 scope 被错误置 true 都会红。
+        for key in ["moment", "article", "video", "status"] {
+            assert_eq!(
+                scopes[key].as_bool(),
+                Some(false),
+                "空服务下 scope {key} 应为 false，实际：{scopes}"
+            );
+        }
     }
 }
