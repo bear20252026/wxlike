@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use wxlike_identity::qr_login::{self, PollState};
 use wxlike_identity::qr_rate;
 use wxlike_identity::sqlport::SqliteExec;
-use wxlike_platform::{AccountSessions, SessionDevice};
+use wxlike_platform::{AccountSessions, SessionDevice, SessionPair};
 
 use crate::mount_common::{actor_of, err_response, parse_json};
 
@@ -68,6 +68,161 @@ pub(super) fn qr_refresh_response(t: &qr_login::Ticket) -> Value {
     })
 }
 
+/// 阻塞 DB 段成功 → 200 JSON；失败 → 已映射好的 HTTP 响应。
+/// 各扫码 handler 的 `db_value(...).await` 收尾统一走这里，避免重复 match 样板。
+pub(super) fn json_ok(result: Result<Value, Response>) -> Response {
+    match result {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// 会话签发/旋转成功响应的唯一组装点（qr exchange 与 auth refresh 共用，字段契约冻结）。
+pub(super) fn session_pair_response(pair: &SessionPair) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "access_token": pair.access_token,
+            "refresh_token": pair.refresh_token,
+            "expires_at": pair.expires_at,
+            "audience": pair.audience,
+            "user_id": pair.user_id,
+            "sid": pair.sid,
+        })),
+    )
+        .into_response()
+}
+
+/// 请求体为空时按空对象处理；非空但非法 JSON 返回 `None`（调用方回 400）。
+fn parse_body_or_empty(body: &Bytes) -> Option<Value> {
+    if body.is_empty() {
+        Some(Value::Object(Default::default()))
+    } else {
+        parse_json(body)
+    }
+}
+
+/// 可选的设备标识：去空白、非空才保留。
+fn parse_optional_device_id(payload: &Value) -> Option<String> {
+    payload
+        .get("device_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 建票限流计数（阻塞池内）：顺带清理过期桶，计数失败 fail-closed 回 503。
+fn create_quota_blocking(
+    conn: &rusqlite::Connection,
+    rate_key: &str,
+    now: i64,
+) -> Result<Value, Response> {
+    let exec = SqliteExec(conn);
+    // 建票路径顺带限量清理过期桶（≤100 行）；清理失败不阻断，计数本身失败会 503。
+    let _ = qr_rate::sweep_expired_with(&exec, now, qr_rate::QR_CREATE_SWEEP_LIMIT);
+    qr_rate::count_and_check_with(
+        &exec,
+        rate_key,
+        now,
+        qr_rate::QR_CREATE_LIMIT,
+        qr_rate::QR_CREATE_WINDOW_MS,
+    )
+    .map(|q| {
+        json!({
+            "count": q.count,
+            "limit": q.limit,
+            "retry_after_ms": q.retry_after_ms,
+            "bucket_start": q.bucket_start,
+            "expires_at": q.expires_at,
+        })
+    })
+    .map_err(|e| {
+        tracing::warn!(%e, "qr create rate counter unavailable");
+        err_response(StatusCode::SERVICE_UNAVAILABLE, "RATE_LIMIT_UNAVAILABLE")
+    })
+}
+
+/// 超限 → 429 响应；未超限返回 `None`。
+fn create_rate_limit_response(quota: &Value) -> Option<Response> {
+    let count = quota["count"].as_i64().unwrap_or(0);
+    let limit = quota["limit"].as_i64().unwrap_or(qr_rate::QR_CREATE_LIMIT);
+    let retry_after_ms = quota["retry_after_ms"]
+        .as_i64()
+        .unwrap_or(qr_rate::QR_CREATE_WINDOW_MS);
+    if count <= limit {
+        return None;
+    }
+    Some(
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": "QR_RATE_LIMITED",
+                "retry_after_ms": retry_after_ms,
+                "limit": limit,
+                "window_ms": qr_rate::QR_CREATE_WINDOW_MS,
+            })),
+        )
+            .into_response(),
+    )
+}
+
+/// 建票 TTL：环境变量正数生效，否则用默认 120s。
+fn resolve_qr_create_ttl() -> i64 {
+    std::env::var("WXLIKE_QR_TTL_MS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(QR_CREATE_DEFAULT_TTL_MS)
+}
+
+/// 兑换请求里的可选设备明细（缺失由域内回退 bind 绑定，不编造）。
+fn parse_exchange_device(payload: &Value) -> qr_login::QrExchangeDevice {
+    qr_login::QrExchangeDevice {
+        device_id: require_str(payload, "device_id").map(str::to_string),
+        platform: require_str(payload, "platform").map(str::to_string),
+        user_agent: payload
+            .get("user_agent")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                payload
+                    .get("device_name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }),
+    }
+}
+
+/// 兑换成功 claim → 平台 sessions 行设备明细：优先 label（可能是 UA），其次 platform。
+fn build_exchange_session_device(claim: &Value) -> SessionDevice {
+    SessionDevice {
+        device_id: Some(claim["device_id"].as_str().unwrap_or_default().to_string()),
+        device_name: Some(
+            claim["label"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| claim["platform"].as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+        ),
+        ip: Some(claim["ip_hint"].as_str().unwrap_or_default().to_string()),
+    }
+}
+
+/// 消费已落库后签发平台 session pair；签发失败不退回已消费票据。
+async fn issue_exchange_pair(
+    s: &IdentityState,
+    user_id: String,
+    session_device: SessionDevice,
+    ttl_ms: u64,
+) -> Result<SessionPair, wxlike_platform::PlatformError> {
+    platform_call(&s.platform, move |p| {
+        p.issue_session_pair_with_device(&user_id, "user", ttl_ms, Some(&session_device))
+    })
+    .await
+}
+
 /// `POST /api/qr/login`（公开）：PKCE 扫码流建票入口。
 ///
 /// 建票落 `identity_qr`（pending，只存 secret 摘要），返回一次性扫码 secret 与
@@ -83,78 +238,27 @@ pub(super) async fn qr_create(
     body: Bytes,
 ) -> Response {
     // 请求体可空（桌面端也可不带 device_id）；但非空且非法 JSON 仍 400。
-    let payload = if body.is_empty() {
-        Value::Object(Default::default())
-    } else {
-        match parse_json(&body) {
-            Some(v) => v,
-            None => return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"),
-        }
+    let Some(payload) = parse_body_or_empty(&body) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    let device_id = payload
-        .get("device_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let device_id = parse_optional_device_id(&payload);
     let ip = peer.ip().to_string();
     // 共享库计数键：device_id 优先（加前缀防与 IP 撞桶），否则归一化客户端 IP。
     let rate_key = qr_rate::normalize_key(device_id.as_deref(), &ip);
     let now = now_ms();
-    // 多实例共享存储原子计数（UPSERT ... RETURNING count）。计数写/读失败
-    // fail-closed 回 503 RATE_LIMIT_UNAVAILABLE：绝不退化为内存表或静默放行。
+    // 多实例共享存储原子计数（UPSERT ... RETURNING count）；失败 fail-closed 回 503。
     let quota = match db_value(&s.platform, move |conn| {
-        let exec = SqliteExec(conn);
-        // 建票路径顺带限量清理过期桶（≤100 行）；清理失败不阻断，计数本身失败会 503。
-        let _ = qr_rate::sweep_expired_with(&exec, now, qr_rate::QR_CREATE_SWEEP_LIMIT);
-        qr_rate::count_and_check_with(
-            &exec,
-            &rate_key,
-            now,
-            qr_rate::QR_CREATE_LIMIT,
-            qr_rate::QR_CREATE_WINDOW_MS,
-        )
-        .map(|q| {
-            json!({
-                "count": q.count,
-                "limit": q.limit,
-                "retry_after_ms": q.retry_after_ms,
-                "bucket_start": q.bucket_start,
-                "expires_at": q.expires_at,
-            })
-        })
-        .map_err(|e| {
-            tracing::warn!(%e, "qr create rate counter unavailable");
-            err_response(StatusCode::SERVICE_UNAVAILABLE, "RATE_LIMIT_UNAVAILABLE")
-        })
+        create_quota_blocking(conn, &rate_key, now)
     })
     .await
     {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let count = quota["count"].as_i64().unwrap_or(0);
-    let limit = quota["limit"].as_i64().unwrap_or(qr_rate::QR_CREATE_LIMIT);
-    let retry_after_ms = quota["retry_after_ms"]
-        .as_i64()
-        .unwrap_or(qr_rate::QR_CREATE_WINDOW_MS);
-    if count > limit {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({
-                "error": "QR_RATE_LIMITED",
-                "retry_after_ms": retry_after_ms,
-                "limit": limit,
-                "window_ms": qr_rate::QR_CREATE_WINDOW_MS,
-            })),
-        )
-            .into_response();
+    if let Some(rejected) = create_rate_limit_response(&quota) {
+        return rejected;
     }
-    let ttl_ms = std::env::var("WXLIKE_QR_TTL_MS")
-        .ok()
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(QR_CREATE_DEFAULT_TTL_MS);
+    let ttl_ms = resolve_qr_create_ttl();
     let ticket = match db_value(&s.platform, move |conn| {
         let exec = SqliteExec(conn);
         qr_login::create_with_ttl(&exec, now, ttl_ms)
@@ -196,10 +300,7 @@ pub(super) async fn qr_scan(
         }
     })
     .await;
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(r) => r,
-    }
+    json_ok(result)
 }
 
 /// `POST /api/qr/login/{id}/approve`（手机端会话鉴权）。
@@ -249,10 +350,7 @@ async fn qr_decide(
         }
     })
     .await;
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(r) => r,
-    }
+    json_ok(result)
 }
 
 /// `POST /api/qr/login/{id}/bind`（**公开**；发起端桌面尚未登录，凭建票一次性
@@ -329,10 +427,7 @@ async fn qr_bind_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response {
         }
     })
     .await;
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(r) => r,
-    }
+    json_ok(result)
 }
 
 /// 公开 bind 域错误 → 冻结契约状态码 + 分类码。
@@ -387,10 +482,7 @@ async fn qr_refresh_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response
         }
     })
     .await;
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(r) => r,
-    }
+    json_ok(result)
 }
 
 /// `GET /api/qr/login/{id}?verifier=`（公开轮询，PKCE 校验在域内）。
@@ -416,10 +508,7 @@ pub(super) async fn qr_poll(
         }
     })
     .await;
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(r) => r,
-    }
+    json_ok(result)
 }
 
 /// `POST /api/qr/login/{id}/exchange`（公开，PKCE verifier 即能力凭据）。
@@ -442,20 +531,7 @@ pub(super) async fn qr_exchange(
     let id = id.clone();
     let verifier = verifier.to_string();
     // 可选设备明细（请求体提供；缺失由域内回退 bind 绑定，不编造）。
-    let device = qr_login::QrExchangeDevice {
-        device_id: require_str(&payload, "device_id").map(str::to_string),
-        platform: require_str(&payload, "platform").map(str::to_string),
-        user_agent: payload
-            .get("user_agent")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                payload
-                    .get("device_name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            }),
-    };
+    let device = parse_exchange_device(&payload);
     // 第一段（阻塞池）：定位 + 分类 + 原子抢占消费 + 登记 identity_device；
     // 闭包结束即提交/释放锁。
     let claim = match db_value(&s.platform, move |conn| {
@@ -482,25 +558,10 @@ pub(super) async fn qr_exchange(
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, "SESSION_ISSUANCE_FAILED");
     }
     // 平台 sessions 行设备明细：优先 label（可能是 UA），其次 platform；空值由门面记 unknown。
-    let session_device = SessionDevice {
-        device_id: Some(claim["device_id"].as_str().unwrap_or_default().to_string()),
-        device_name: Some(
-            claim["label"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| claim["platform"].as_str())
-                .unwrap_or("unknown")
-                .to_string(),
-        ),
-        ip: Some(claim["ip_hint"].as_str().unwrap_or_default().to_string()),
-    };
+    let session_device = build_exchange_session_device(&claim);
     // 第二段（消费已落库）：签发平台 session pair；签发失败不退回已消费票据。
     let ttl_ms = s.platform.options().session_ttl_ms;
-    let pair = match platform_call(&s.platform, move |p| {
-        p.issue_session_pair_with_device(&user_id, "user", ttl_ms, Some(&session_device))
-    })
-    .await
-    {
+    let pair = match issue_exchange_pair(&s, user_id, session_device, ttl_ms).await {
         Ok(pair) => pair,
         Err(err) => {
             tracing::warn!(%err, "qr exchange 签发平台会话失败");
@@ -511,18 +572,7 @@ pub(super) async fn qr_exchange(
         tracing::error!("qr exchange 签发的 access/refresh 相同，拒绝返回");
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, "SESSION_ISSUANCE_FAILED");
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "access_token": pair.access_token,
-            "refresh_token": pair.refresh_token,
-            "expires_at": pair.expires_at,
-            "audience": pair.audience,
-            "user_id": pair.user_id,
-            "sid": pair.sid,
-        })),
-    )
-        .into_response()
+    session_pair_response(&pair)
 }
 
 /// QR 兑换域错误 → 冻结契约状态码 + 分类码。

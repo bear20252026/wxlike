@@ -395,6 +395,57 @@ pub fn suspend(
     pending.finish(port)
 }
 
+/// 封禁临时到期时间必须在未来（保持在 `prepare_with` 之后校验的原有顺序）。
+fn ensure_suspend_until_future(cmd: &GovernCommand, now: i64) -> Result<()> {
+    if let Some(until) = cmd.until_ms {
+        if until <= now {
+            return Err(IdError::BadInput("until_ms must be in the future"));
+        }
+    }
+    Ok(())
+}
+
+/// 幂等命中：已经在**生效的**封禁中且到期时间没变。已到期（标志未结算）
+/// 的行不算命中——重新封禁是新的处置，要再踢一遍会话。
+fn suspend_already_active(prep: &Prep, cmd: &GovernCommand, now: i64) -> bool {
+    prep.before_row
+        .as_ref()
+        .map(|r| r.suspended && r.state(now) == UserState::Suspended && r.until_ms == cmd.until_ms)
+        .unwrap_or(false)
+}
+
+/// 非幂等命中时执行封禁 UPSERT 并即时撤销全部会话，返回撤销条数；幂等命中不写库、不撤会话。
+fn apply_suspend_mutation<E: SqlExec + ?Sized>(
+    exec: &E,
+    prep: &Prep,
+    cmd: &GovernCommand,
+    now: i64,
+    already: bool,
+) -> Result<usize> {
+    if already {
+        return Ok(0);
+    }
+    exec.exec(
+        "INSERT INTO identity_user_governance(user_id, suspended, disabled, \
+         suspended_until_ms, reason, actor, updated_at) \
+         VALUES(?1, 1, COALESCE((SELECT disabled FROM identity_user_governance \
+         WHERE user_id = ?1), 0), ?2, ?3, ?4, ?5) \
+         ON CONFLICT(user_id) DO UPDATE SET suspended = 1, suspended_until_ms = ?2, \
+         reason = ?3, actor = ?4, updated_at = ?5",
+        &[
+            SqlParam::Text(prep.target.to_string()),
+            match cmd.until_ms {
+                Some(v) => SqlParam::Int(v),
+                None => SqlParam::Null,
+            },
+            SqlParam::Text(prep.reason.to_string()),
+            SqlParam::Text(prep.actor.to_string()),
+            SqlParam::Int(now),
+        ],
+    )?;
+    revoke_all_sessions_with(exec, &prep.target, now)
+}
+
 /// 端口版封禁：调用方负责事务边界，提交后再调用 [`GovernCommit::finish`]。
 pub fn suspend_tx<E: SqlExec + ?Sized>(
     exec: &E,
@@ -403,41 +454,11 @@ pub fn suspend_tx<E: SqlExec + ?Sized>(
     now: i64,
 ) -> Result<GovernCommit> {
     let prep = prepare_with(exec, operator_token, cmd, now)?;
-    if let Some(until) = cmd.until_ms {
-        if until <= now {
-            return Err(IdError::BadInput("until_ms must be in the future"));
-        }
-    }
+    ensure_suspend_until_future(cmd, now)?;
     // 幂等命中：已经在**生效的**封禁中且到期时间没变。已到期（标志未结算）
     // 的行不算命中——重新封禁是新的处置，要再踢一遍会话。
-    let already = prep
-        .before_row
-        .as_ref()
-        .map(|r| r.suspended && r.state(now) == UserState::Suspended && r.until_ms == cmd.until_ms)
-        .unwrap_or(false);
-
-    let mut sessions_revoked = 0usize;
-    if !already {
-        exec.exec(
-            "INSERT INTO identity_user_governance(user_id, suspended, disabled, \
-             suspended_until_ms, reason, actor, updated_at) \
-             VALUES(?1, 1, COALESCE((SELECT disabled FROM identity_user_governance \
-             WHERE user_id = ?1), 0), ?2, ?3, ?4, ?5) \
-             ON CONFLICT(user_id) DO UPDATE SET suspended = 1, suspended_until_ms = ?2, \
-             reason = ?3, actor = ?4, updated_at = ?5",
-            &[
-                SqlParam::Text(prep.target.to_string()),
-                match cmd.until_ms {
-                    Some(v) => SqlParam::Int(v),
-                    None => SqlParam::Null,
-                },
-                SqlParam::Text(prep.reason.to_string()),
-                SqlParam::Text(prep.actor.to_string()),
-                SqlParam::Int(now),
-            ],
-        )?;
-        sessions_revoked = revoke_all_sessions_with(exec, &prep.target, now)?;
-    }
+    let already = suspend_already_active(&prep, cmd, now);
+    let sessions_revoked = apply_suspend_mutation(exec, &prep, cmd, now, already)?;
     let out = close_tx_with(exec, &prep, "suspend", cmd, sessions_revoked, already, now)?;
     // 镜像与事件**幂等命中也重放**：平台侧据此收敛（"后台封了、服务还通"
     // 的残留就是靠重放消掉的）。操作者上下文只用于鉴权，审计落 cmd.actor。

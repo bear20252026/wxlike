@@ -30,6 +30,15 @@ pub(super) async fn get_json(
 ) -> Result<Value, DomainError> {
     let mut request = TransportRequest::get(path).with_command(command.clone());
     request.deadline = deadline;
+    send_json(transport, request).await
+}
+
+/// 发送已构造的请求并把响应体解析为 JSON；`get_json` 与各 POST 处理器共用同一份
+/// 传输/错误映射尾部，避免跨文件逐行复制（#526 窄边界收口）。
+pub(super) async fn send_json(
+    transport: &dyn Transport,
+    request: TransportRequest,
+) -> Result<Value, DomainError> {
     let response = transport
         .send(request)
         .await

@@ -7,14 +7,15 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde_json::json;
+use serde_json::{json, Value};
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
 use wxlike_identity::sqlport::SqliteExec;
-use wxlike_platform::AccountSessions;
+use wxlike_platform::{AccountSessions, SessionPair};
 
 use crate::mount_common::{actor_of, err_response, parse_json};
 
+use super::qr::json_ok;
 use super::support::{
     db_value, id_error_response, identity_pepper, now_ms, platform_call, require_str,
     valid_default_cc, IdentityState, RESEND_COOLDOWN_MS,
@@ -46,19 +47,26 @@ pub(super) async fn login_methods() -> Response {
 
 /// `POST /api/login/challenge`（公开）：校验手机号与用途后走域状态机；短信供应商
 /// 缺失时域内 fail-closed 返回投递失败，这里映射为 501，绝不回显验证码。
-pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Response {
-    let Some(payload) = parse_json(&body) else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
-    };
-    let Some(phone) = require_str(&payload, "phone") else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+/// 挑战请求参数（已校验、已转 owned，供阻塞闭包捕获）。
+struct ChallengeParams {
+    phone: String,
+    default_cc: String,
+    purpose: SmsPurpose,
+    device_id: String,
+    ip: String,
+}
+
+/// 解析并校验 `/api/login/challenge` 请求体；失败统一回 400。
+fn parse_challenge_params(payload: &serde_json::Value) -> Result<ChallengeParams, Response> {
+    let Some(phone) = require_str(payload, "phone") else {
+        return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
     };
     let purpose_raw = payload
         .get("purpose")
         .and_then(|v| v.as_str())
         .unwrap_or("login");
     let Some(purpose) = SmsPurpose::parse(purpose_raw) else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+        return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
     };
     // 契约 challenge.default_cc：`+` 开头 1–3 位数字；缺省 +86。
     let default_cc = payload
@@ -68,83 +76,94 @@ pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes)
         .filter(|s| !s.is_empty())
         .unwrap_or("+86");
     if !valid_default_cc(default_cc) {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+        return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
     }
     let device_id = payload
         .get("device_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let ip = payload.get("ip").and_then(|v| v.as_str()).unwrap_or("");
-    let phone = phone.to_string();
-    let default_cc = default_cc.to_string();
-    let device_id = device_id.to_string();
-    let ip = ip.to_string();
+    Ok(ChallengeParams {
+        phone: phone.to_string(),
+        default_cc: default_cc.to_string(),
+        purpose,
+        device_id: device_id.to_string(),
+        ip: ip.to_string(),
+    })
+}
 
+/// 挑战签发成功响应（不回显验证码）。
+fn challenge_issue_response(issued: &login_challenge::ChallengeIssued, default_cc: &str) -> Value {
+    json!({
+        "challenge_id": issued.id,
+        "expires_at": issued.expires_at,
+        "expires_at_ms": issued.expires_at,
+        "resend_after_ms": issued.resend_after,
+        "default_cc": default_cc,
+        "delivery": "sms",
+        "delivered": true
+    })
+}
+
+/// 短信投递/挑战域错误 → 冻结状态码与分类码。
+fn map_challenge_issue_error(e: sms_channel::SmsIssueError) -> Response {
+    match e {
+        sms_channel::SmsIssueError::Delivery { source, .. } => match source {
+            sms_channel::SmsSendError::NotConfigured(_) => {
+                err_response(StatusCode::NOT_IMPLEMENTED, "SMS_CHANNEL_NOT_CONFIGURED")
+            }
+            sms_channel::SmsSendError::RateLimited { .. } => {
+                err_response(StatusCode::TOO_MANY_REQUESTS, "SMS_RATE_LIMITED")
+            }
+            sms_channel::SmsSendError::Provider { .. } => {
+                err_response(StatusCode::BAD_GATEWAY, "SMS_PROVIDER_ERROR")
+            }
+        },
+        sms_channel::SmsIssueError::Challenge(e) => id_error_response(&e),
+    }
+}
+
+pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Response {
+    let Some(payload) = parse_json(&body) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let params = match parse_challenge_params(&payload) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let result = db_value(&s.platform, move |conn| {
         let exec = SqliteExec(conn);
         let issued = sms_channel::issue_and_deliver_with(
             &exec,
             &UnconfiguredSmsSender,
             &sms_channel::IssueAndDeliverInput {
-                phone_raw: &phone,
-                default_cc: &default_cc,
-                purpose,
-                device_id: &device_id,
-                ip: &ip,
+                phone_raw: &params.phone,
+                default_cc: &params.default_cc,
+                purpose: params.purpose,
+                device_id: &params.device_id,
+                ip: &params.ip,
                 pepper: &identity_pepper(),
                 limits: DEFAULT_LIMITS,
                 now: now_ms(),
             },
         );
         match issued {
-            Ok(issued) => Ok(json!({
-                "challenge_id": issued.id,
-                "expires_at": issued.expires_at,
-                "expires_at_ms": issued.expires_at,
-                "resend_after_ms": issued.resend_after,
-                "default_cc": default_cc,
-                "delivery": "sms",
-                "delivered": true
-            })),
-            Err(sms_channel::SmsIssueError::Delivery { source, .. }) => match source {
-                sms_channel::SmsSendError::NotConfigured(_) => Err(err_response(
-                    StatusCode::NOT_IMPLEMENTED,
-                    "SMS_CHANNEL_NOT_CONFIGURED",
-                )),
-                sms_channel::SmsSendError::RateLimited { .. } => Err(err_response(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "SMS_RATE_LIMITED",
-                )),
-                sms_channel::SmsSendError::Provider { .. } => {
-                    Err(err_response(StatusCode::BAD_GATEWAY, "SMS_PROVIDER_ERROR"))
-                }
-            },
-            Err(sms_channel::SmsIssueError::Challenge(e)) => Err(id_error_response(&e)),
+            Ok(issued) => Ok(challenge_issue_response(&issued, &params.default_cc)),
+            Err(e) => Err(map_challenge_issue_error(e)),
         }
     })
     .await;
-
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(r) => r,
-    }
+    json_ok(result)
 }
 
 /// `POST /api/login/verify`（公开）：校验验证码状态机；通过后经平台会话门面签发
 /// 真实 Bearer token（不绕过鉴权中间件）。短信未配置时该路径在默认构建不可达。
-pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) -> Response {
-    let Some(payload) = parse_json(&body) else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
-    };
-    let Some(challenge_id) = require_str(&payload, "challenge_id") else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
-    };
-    let Some(code) = require_str(&payload, "code") else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
-    };
-    let challenge_id = challenge_id.to_string();
-    let code = code.to_string();
-
+/// 校验短信验证码并取出 E.164 手机号；空手机号按内部错误处理（不回显）。
+async fn verify_login_phone(
+    s: &IdentityState,
+    challenge_id: String,
+    code: String,
+) -> Result<String, Response> {
     let verified = db_value(&s.platform, move |conn| {
         let exec = SqliteExec(conn);
         match login_challenge::verify_with(
@@ -158,15 +177,52 @@ pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) ->
             Err(e) => Err(id_error_response(&e)),
         }
     })
-    .await;
+    .await?;
+    let phone = verified["phone_e164"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if phone.is_empty() {
+        return Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"));
+    }
+    Ok(phone)
+}
 
-    let phone = match verified {
-        Ok(v) => v["phone_e164"].as_str().unwrap_or_default().to_string(),
+/// 短信登录成功响应：session pair 字段 + 桌面桥兼容旧字段（token/expires_in）。
+fn login_verify_response(pair: &SessionPair, ttl_ms: u64) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "sid": pair.sid,
+            "access_token": pair.access_token,
+            "refresh_token": pair.refresh_token,
+            "expires_at": pair.expires_at,
+            "audience": pair.audience,
+            "user_id": pair.user_id,
+            // 兼容桌面桥旧字段。
+            "token": pair.access_token,
+            "expires_in": ttl_ms / 1000
+        })),
+    )
+        .into_response()
+}
+
+pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) -> Response {
+    let Some(payload) = parse_json(&body) else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let Some(challenge_id) = require_str(&payload, "challenge_id") else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let Some(code) = require_str(&payload, "code") else {
+        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    };
+    let challenge_id = challenge_id.to_string();
+    let code = code.to_string();
+    let phone = match verify_login_phone(&s, challenge_id, code).await {
+        Ok(phone) => phone,
         Err(r) => return r,
     };
-    if phone.is_empty() {
-        return err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL");
-    }
     // 经公开门面签发平台 session pair：access 落平台 sessions 表，refresh 走
     // identity_refresh 链（独立随机值，与 access 不同），同一 sid 归组。
     let ttl_ms = s.platform.options().session_ttl_ms;
@@ -185,21 +241,7 @@ pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) ->
         tracing::error!("login verify 签发的 access/refresh 相同，拒绝返回");
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, "SESSION_ISSUANCE_FAILED");
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "sid": pair.sid,
-            "access_token": pair.access_token,
-            "refresh_token": pair.refresh_token,
-            "expires_at": pair.expires_at,
-            "audience": pair.audience,
-            "user_id": pair.user_id,
-            // 兼容桌面桥旧字段。
-            "token": pair.access_token,
-            "expires_in": ttl_ms / 1000
-        })),
-    )
-        .into_response()
+    login_verify_response(&pair, ttl_ms)
 }
 
 /// `POST /api/login/resend`（公开；mobile 契约路径 `/api/v1/identity/login/resend`

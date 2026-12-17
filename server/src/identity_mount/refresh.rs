@@ -7,13 +7,12 @@
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde_json::json;
+use axum::response::Response;
 use wxlike_platform::AccountSessions;
 
 use crate::mount_common::{err_response, parse_json};
 
+use super::qr::session_pair_response;
 use super::support::{platform_call, require_str, IdentityState};
 
 /// `POST /api/auth/refresh`（公开）：refresh_token 旋转签发新 access+refresh。
@@ -42,16 +41,5 @@ pub(super) async fn auth_refresh(State(s): State<IdentityState>, body: Bytes) ->
     if pair.access_token == pair.refresh_token {
         return err_response(StatusCode::INTERNAL_SERVER_ERROR, "REFRESH_FAILED");
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "access_token": pair.access_token,
-            "refresh_token": pair.refresh_token,
-            "expires_at": pair.expires_at,
-            "audience": pair.audience,
-            "user_id": pair.user_id,
-            "sid": pair.sid,
-        })),
-    )
-        .into_response()
+    session_pair_response(&pair)
 }
