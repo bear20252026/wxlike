@@ -4,6 +4,7 @@ import android.content.Context
 import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.WxlikeCore
 import com.wxlike.mobile.core.session.AndroidKeyStoreSessionCipher
+import com.wxlike.mobile.core.session.ColdStartRetrySingleFlight
 import com.wxlike.mobile.core.session.EncryptedSessionStore
 import com.wxlike.mobile.core.session.HttpSessionRefreshGateway
 import com.wxlike.mobile.core.session.SessionCredential
@@ -102,6 +103,12 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     private var sessionRefreshCoordinator: SessionRefreshCoordinator? = null
 
     /**
+     * 冷启动重试容器级单飞闸（审计 P1-3）：慢网连点「重试」时复用同一个在途恢复 Job，
+     * 绝不并发两次 restoreSession()/refresh；Job 结束后槽位清空，失败落 Unavailable 后可再次发起。
+     */
+    private val retrySingleFlight = ColdStartRetrySingleFlight()
+
+    /**
      * 单一 token 注入适配器（issue #514 P0-1；Batch C 单核收敛）：始终读当前 [wxlike]。
      * WxlikeCore（Rust WxlikeClient）是 CoreRepository 全部业务请求的真实通道，其为 null 时
      * [WxlikeTokenInjector.isReady] = false，恢复编排据此拒绝报 Restored，杜绝
@@ -154,6 +161,9 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
      * 登录页并展示原因，绝不出现「显示已登录但所有业务请求 401」。
      */
     private suspend fun restoreSession() {
+        // 恢复（含冷启动重试）一开始就置 Restoring：UI 立即切到启动加载态，避免在 Unavailable
+        // 重试屏上短暂可点/闪态；WxNav 对 Restoring 渲染 SessionBootSplash，与状态机测试对齐。
+        _sessionRestoreState.value = SessionRestoreState.Restoring
         // 先建刷新协调器，再把它注入恢复协调器：冷启动 access 过期时先单飞刷新再注入新 access。
         val refreshCoordinator = SessionRefreshCoordinator(
             store = sessionStore,
@@ -183,10 +193,19 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
     /**
      * 冷启动「临时不可用」（网络/5xx 导致过期 access 未能刷新）后，UI 点重试时重新恢复：
      * 复用同一套协调器与单飞，网络恢复后可再次续期；全程不清密文、不踢登录。
+     *
+     * P1-3 修复：
+     *  1. 经 [retrySingleFlight] 容器级单飞——并发连点时第二次直接复用同一个在途 Job，
+     *     绝不并发两次 restoreSession()/refresh（旧实现每次新建协调器，单飞互不共享）；
+     *     Job 结束后槽位清空，第一次失败落 Unavailable 后再次点击仍能重新发起。
+     *  2. 实际恢复跑在容器级 [appScope]（SupervisorJob + IO，随进程存活）：屏级 scope 取消
+     *     只中断对 await 的等待，不取消已在服务端消费一次性 refresh 的刷新 Job（P3-4 scope 统一）。
      */
     suspend fun retrySessionRestore() {
-        // UI 重试入口在主线程；解密 Keystore / 刷新网络都切到 IO，避免主线程做重活。
-        withContext(Dispatchers.IO) { restoreSession() }
+        retrySingleFlight.run(appScope) {
+            // 解密 Keystore / 刷新网络都切到 IO，避免主线程做重活（appScope 本身已是 IO，此处显式声明）。
+            withContext(Dispatchers.IO) { restoreSession() }
+        }
     }
 
     /**
@@ -213,6 +232,13 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
                 // Refreshed / RefreshedUnpersisted 都算续期成功：后者只是没写进加密存储，
                 // 本次进程内会话可用，绝不能因此把用户踢回登录页。
                 _sessionRestoreState.value = SessionRestoreState.Restored(outcome.credential)
+                outcome
+            }
+
+            is SessionRefreshOutcome.RefreshedInjectionFailed -> {
+                // 服务端轮换已成功但新 access 注入核心失败：绝不映射为 Restored（否则 UI 假恢复、
+                // 后续请求仍 401），也不按 Failed 落 Rejected 踢登录。与 Unavailable 一致保持当前
+                // 恢复态，把结果返回给数据层（SessionRequestRetry 抛临时不可用），由 UI 提示重试。
                 outcome
             }
 

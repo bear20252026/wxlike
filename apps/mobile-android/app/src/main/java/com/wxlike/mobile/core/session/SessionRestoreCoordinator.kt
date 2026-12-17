@@ -84,6 +84,15 @@ class SessionRestoreCoordinator(
                     SessionRestoreOutcome.Restored(newCredential)
                 }
 
+                is SessionRefreshOutcome.RefreshedInjectionFailed -> {
+                    // 轮换已成功但核心注入失败：绝不宣告 Restored（假恢复，后续请求仍 401），
+                    // 也不按 Failed 踢登录。保留 holder 中的新凭证——切勿用旧凭证覆盖：旧 refresh
+                    // 已被服务端消费，覆盖后重试会拿已死旧票撞重放吊销；落 TemporarilyUnavailable
+                    // 让 UI 给重试，重试时 holder 的新 refresh 可再次续期。
+                    holder.set(outcome.credential)
+                    SessionRestoreOutcome.TemporarilyUnavailable(outcome.reason, outcome.credential)
+                }
+
                 is SessionRefreshOutcome.Unavailable -> {
                     // 网络/5xx 瞬时失败：refresh 协调器未清密文。保留内存凭证副本，但**不注入
                     // 已过期的 access**（注入即 401）；UI 以「临时不可用」提示并提供重试，

@@ -18,8 +18,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -311,6 +314,10 @@ fun WxV2Root() {
     val sessionState by container.sessionRestoreState.collectAsStateWithLifecycle()
     val nav = remember { WxNav(WxPage.LOGIN) }
     val scope = rememberCoroutineScope()
+    // 冷启动重试按钮的屏级在途标记：点击后立即禁用按钮并显示「重试中…」，覆盖状态切到
+    // Restoring（整屏切启动加载）前的短暂窗口；容器级单飞（AppContainer.retrySingleFlight）
+    // 是最终防连点兜底，屏级标记只负责即时 UI 反馈。
+    var retryInFlight by remember { mutableStateOf(false) }
 
     // 导航决策抽到纯函数 decideSessionNavigation（JVM 可单测，issue #514 P0-3）；
     // 这里只负责执行动作。记住上一次状态，区分「冷启动首次 Restored」与「运行期静默续期
@@ -343,7 +350,20 @@ fun WxV2Root() {
     if (unavailable != null) {
         SessionUnavailableScreen(
             reason = unavailable.reason,
-            onRetry = { scope.launch { container.retrySessionRestore() } },
+            inFlight = retryInFlight,
+            onRetry = {
+                // 屏级即时防连点；真正的在途互斥与容器级 appScope detach 由 AppContainer 内的单飞闸保证。
+                if (!retryInFlight) {
+                    retryInFlight = true
+                    scope.launch {
+                        try {
+                            container.retrySessionRestore()
+                        } finally {
+                            retryInFlight = false
+                        }
+                    }
+                }
+            },
         )
         return
     }
@@ -353,9 +373,13 @@ fun WxV2Root() {
     WxApp(nav = nav, repository = repository, sessionRejectedReason = rejectedReason)
 }
 
-/** 冷启动「临时不可用」屏：保留登录凭证，仅提示网络/服务瞬时问题并提供重试，绝不回登录页。 */
+/**
+ * 冷启动「临时不可用」屏：保留登录凭证，仅提示网络/服务瞬时问题并提供重试，绝不回登录页。
+ * [inFlight] 为 true（重试在途）时按钮禁用并显示加载指示，防止慢网连点并发刷新同一枚一次性
+ * refresh_token；容器级单飞在 AppContainer 内兜底。
+ */
 @Composable
-private fun SessionUnavailableScreen(reason: String, onRetry: () -> Unit) {
+private fun SessionUnavailableScreen(reason: String, inFlight: Boolean, onRetry: () -> Unit) {
     Box(
         modifier = Modifier.fillMaxSize().background(WxColor.page),
         contentAlignment = Alignment.Center,
@@ -382,8 +406,22 @@ private fun SessionUnavailableScreen(reason: String, onRetry: () -> Unit) {
                 color = WxColor.value,
                 modifier = Modifier.padding(top = 8.dp),
             )
-            Button(onClick = onRetry, modifier = Modifier.padding(top = 20.dp)) {
-                Text("重试")
+            Button(
+                onClick = onRetry,
+                enabled = !inFlight,
+                modifier = Modifier.padding(top = 20.dp),
+            ) {
+                if (inFlight) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = WxColor.green,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("重试中…")
+                } else {
+                    Text("重试")
+                }
             }
         }
     }
