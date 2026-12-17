@@ -620,7 +620,7 @@ pub(crate) fn projection_head_seq_tx(
         params![conv_id],
         |r| r.get(0),
     )
-    .optional()
+    .optional()?
 }
 
 /// 读取用户在某会话上的偏好五元组 `(pinned, muted, archived, hidden, version)`。
@@ -634,7 +634,7 @@ fn read_conversation_pref_tx(
       WHERE user_id = ?1 AND conv_id = ?2",
         params![user, conv_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    )
+    )?
 }
 
 /// 目标字段当前值是否已等于期望值（同值幂等，不升 version）。
