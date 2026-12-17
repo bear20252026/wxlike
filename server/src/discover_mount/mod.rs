@@ -3,12 +3,12 @@
 //! 历史上 `discover_mount.rs`（生活服务目录，`crates/service-catalog`）与
 //! `discovery_mount.rs`（扫码/附近/摇一摇，`crates/features/discovery`）两个
 //! 名字相近的挂载各自在 `stack::assemble_apps` 里装配。本模块把二者收进同一
-//! 入口：[`assemble`] 一次返回两条路由与发现域句柄，组合根只调一次。
+//! 入口：`assemble` 一次返回两条路由与发现域句柄，组合根只调一次。
 //!
 //! 对外路由、鉴权口径、错误码、响应字段与文案与合并前逐项一致，本文件只做
 //! 装配编排，不合并两个子域的业务逻辑：
-//! - 服务目录 [`catalog`]：`/api/services`、`/api/quotes`、`/api/orders*`；
-//! - 发现域 [`discovery`]：`/api/v1/scan*`、`/api/v1/qr`、`/api/v1/nearby*`、
+//! - 服务目录 `catalog`：`/api/services`、`/api/quotes`、`/api/orders*`；
+//! - 发现域 `discovery`：`/api/v1/scan*`、`/api/v1/qr`、`/api/v1/nearby*`、
 //!   `/api/v1/shake*`。
 //!
 //! 两个子域的实现与离线/集成测试保持原样；旧的 `wxlike_server::discovery_mount`
