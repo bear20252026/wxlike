@@ -55,20 +55,26 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
     // 扫码兑换/会话审计可在同一连接内完成）。失败不阻断进程启动之外的语义：
     // 这里直接返回错误，让组合根显式暴露迁移问题，而不是带着缺表跑。
     {
-        // 身份域迁移是 SQLite DDL（wxlike_identity::migrate 收 &rusqlite::Connection）。
-        // 走 storage 端口取连接：SQLite 变体照常执行迁移；PG 变体的身份表迁移尚未
-        // 端口化（需要 PG 版 DDL/迁移器），启动时显式告警并跳过、留待下一 PR，
-        // 不再用 SQLite 专属 db().lock() 在 PG 后端直接报错。
+        // 走 storage 端口取连接：SQLite 变体执行 wxlike_identity::migrate 建表；
+        // PG 变体的身份表由 scripts/pg_apply_migrations.sh 预应用（PgStorage::open
+        // 用 require_objects/require_columns 守卫），这里幂等补跑 identity_job
+        // 开放作业部分唯一索引（见下方 PG 臂），不再 warn 跳过。
         match platform.db().acquire() {
             StorageConnection::Sqlite(conn) => {
                 wxlike_identity::migrate(&conn)
                     .map_err(|e| anyhow::anyhow!("identity migrate: {e}"))?;
             }
-            StorageConnection::Postgres(_) => {
-                tracing::warn!(
-                    "identity_mount: PostgreSQL 身份域迁移尚未接入 storage 端口，\
-                     本次跳过 wxlike_identity::migrate；PG 身份路由在迁移补齐前不可用（#545 阶段 2 后续）"
-                );
+            StorageConnection::Postgres(pg) => {
+                // PG 身份 schema 由 scripts/pg_apply_migrations.sh 预应用，
+                // PgStorage::open 已用 require_objects/require_columns 守卫；这里幂等
+                // 补跑 identity_job 的开放作业部分唯一索引（对齐 SQLite
+                // ensure_job_open_unique），不再 warn 跳过。其余身份表（user/session/
+                // refresh/challenge/qr/consent/pref/...）由 PG 迁移脚本统一建表。
+                let ddl =
+                    include_str!("../../../schema/proposals/G02/0009_identity_job_open_unique.sql");
+                pg.execute_script(ddl)
+                    .map_err(|e| anyhow::anyhow!("identity pg migrate: {e}"))?;
+                tracing::info!("identity_mount: PostgreSQL identity schema ensured");
             }
             _ => {}
         }
