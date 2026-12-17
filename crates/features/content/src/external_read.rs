@@ -124,8 +124,7 @@ impl Content {
                     vec![Box::new(now)],
                     tokens,
                     range,
-                    before_at,
-                    before_id,
+                    (before_at, before_id),
                     limit,
                 )
             }
