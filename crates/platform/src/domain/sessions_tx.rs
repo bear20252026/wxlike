@@ -1,9 +1,11 @@
 //! #545 阶段 1：刷新轮换 / 登出的同事务辅助（P1-1、P2-1、P2-5）。
 //!
-//! 从 `domain/sessions.rs` 拆出，避免该文件在本 PR 净增长越过 quality-gate 的
-//! 单文件增量 ratchet；逻辑仍属会话域：`impl Platform` 的原子登出方法与两个
-//! 只吃 `&StorageConnection` 的自由 helper 都在这里，供 `sessions.rs` 的轮换
-//! 事务闭包复用（闭包内不能再 `acquire()` 开第二条连接）。
+//! 本模块承载会话域内“在同一事务连接上签发 / 吊销会话”的共享步骤：
+//! `impl Platform` 的原子登出方法，以及两个只吃 `&StorageConnection` 的自由
+//! helper。`insert_session_on` 供登录/设备签发与用户面、admin 面刷新轮换复用，
+//! `revoke_access_on_replay` 供用户面与 admin 面重放吊销复用；轮换事务闭包内
+//! 只能使用传入的 `c`，不能再 `acquire()` 开第二条连接（SQLite 同线程重入
+//! Mutex 会死锁）。
 
 use crate::domain::repo::sessions::BackendSessionsRepo;
 use crate::domain::repo::users::BackendUsersRepo;
