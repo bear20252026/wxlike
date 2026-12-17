@@ -47,7 +47,11 @@ pub fn emit_core<R: tauri::Runtime>(
         "payload": payload,
     });
     core.record(seq, envelope.clone());
-    let _ = app.emit("core://event", &envelope);
+    // P2-7：锁定态只推送锁屏/登录必需事件；敏感事件仍记录 journal 并持久化，
+    // 解锁后由 subscribe 按游标补发（策略见 support/lock_gate.rs）。
+    if !core.is_locked() || event_allowed_while_locked(event_type) {
+        let _ = app.emit("core://event", &envelope);
+    }
     // 第四轮：事件 + 每流游标水位异步落 SQLite（不阻塞派发）；失败记账到 CoreState，
     // 订阅回执 persisted=false。详见 support_persist.inc。
     persist_event_async(app, seq, envelope.clone());

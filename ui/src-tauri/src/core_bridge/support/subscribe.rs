@@ -121,6 +121,12 @@ pub fn subscribe<R: tauri::Runtime>(
     let head = core.head();
     let incoming = cursor.unwrap_or(Value::Null);
 
+    // P2-7：锁定态订阅闸门——不回放 journal/持久化历史、不推进补发去重水位，
+    // 回显游标并给 gap=locked（策略见 support/lock_gate.rs）。
+    if core.is_locked() {
+        return locked_subscribe_reply(core, head, &incoming);
+    }
+
     // 冷订阅：没有游标就无从判断漏了什么，把当前 head 交给调用方当基线。
     let replay = match parse_cursor(core, &incoming) {
         Resume::Fresh => Replay::nothing(head),
