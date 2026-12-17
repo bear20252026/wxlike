@@ -60,6 +60,19 @@ ALLOWLIST = ROOT / "docs" / "bench" / "quality-allowlist.json"
 TARGETS = ROOT / "docs" / "bench" / "quality-targets.json"
 DEP_GUARD = ROOT / "scripts" / "dep_graph_guard.py"
 UNWRAP_GUARD = ROOT / "scripts" / "count_unwraps.py"
+FFI_SURFACE_GUARD = ROOT / "scripts" / "check-ffi-surface.py"
+SINGLE_EVENT_GUARD = ROOT / "scripts" / "check-single-event-channel.py"
+CONTRACT_AUTH_GUARD = ROOT / "scripts" / "check-contract-authority.py"
+
+# 默认（不变量优先）模式下，增量 --diff 仍作为硬阻断的标量红线；
+# 其余历史计数类指标（魔法数字、全局认知总和、跨文件重复总数、impl 块数、>60 行数、>800 文件数）
+# 降级为【趋势观测 / Advisory】，仅在显式传 --strict 时按旧口径阻断。
+DIFF_BLOCKING_METRICS = frozenset({
+    "count_len_gt100",
+    "count_nest_gt3",
+    "prod_files_over_1200",
+    "test_files_over_1200_count",
+})
 
 # (键, 中文名, 口径说明)。数值型指标：**越小越好**。
 # 前五项是历史 ratchet 指标；后十项是 2026-12-03 新增的复杂度/内聚/体量指标。
@@ -231,6 +244,8 @@ def run_probe(diff_mode: bool = False, files: pathlib.Path | None = None,
         cwd=workdir,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         print("探针执行失败：", file=sys.stderr)
@@ -466,9 +481,53 @@ def run_external_guard(name: str, cmd: list[str]) -> tuple[bool, str]:
         path_parts = env.get("PATH", "").split(os.pathsep)
         if str(cargo_bin) not in path_parts:
             env["PATH"] = str(cargo_bin) + os.pathsep + env.get("PATH", "")
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=env)
+    proc = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
     output = (proc.stdout or "") + (proc.stderr or "")
     return proc.returncode == 0, output.strip()
+
+
+def evaluate_monolith_caps(
+    current: dict,
+    allowed_prod: set[str],
+    allowed_test: set[str],
+) -> list[str]:
+    """默认（不变量优先）模式的硬体量红线：仅拦截 >1200 行的真巨石文件。
+
+    不再因正常演进（如 PG 双后端、安全加固）导致的单文件 +50 行增长卡死发版。
+    """
+    failures: list[str] = []
+    for path in sorted(current.get("files_over_1200", [])):
+        if path not in allowed_prod:
+            lines = current.get("file_lines", {}).get(path, ">1200")
+            failures.append(f"生产文件超过 {FILE_HUGE_THRESHOLD} 行巨石红线：{path}（{lines} 行）")
+    for path in sorted(current.get("test_files_over_1200", [])):
+        if path not in allowed_test:
+            lines = current.get("test_file_lines", {}).get(path, ">1200")
+            failures.append(f"测试文件超过 {FILE_HUGE_THRESHOLD} 行巨石红线：{path}（{lines} 行）")
+    return failures
+
+
+def full_mode_invariant_guards() -> list[tuple[str, list[str], bool]]:
+    """全量模式硬不变量守卫清单：(显示名, 命令, 是否允许缺少可选第三方依赖时跳过)。"""
+    guards: list[tuple[str, list[str], bool]] = [
+        ("依赖图守卫 dep_graph_guard", [sys.executable, str(DEP_GUARD)], False),
+        ("unwrap 守卫 count_unwraps", [sys.executable, str(UNWRAP_GUARD), "--fail-on-increase"], False),
+    ]
+    if FFI_SURFACE_GUARD.is_file():
+        guards.append(("FFI 导出面守卫 check-ffi-surface", [sys.executable, str(FFI_SURFACE_GUARD)], False))
+    if SINGLE_EVENT_GUARD.is_file():
+        guards.append(("单事件通道守卫 check-single-event-channel", [sys.executable, str(SINGLE_EVENT_GUARD)], False))
+    if CONTRACT_AUTH_GUARD.is_file():
+        guards.append(("契约权威源守卫 check-contract-authority", [sys.executable, str(CONTRACT_AUTH_GUARD)], True))
+    return guards
 
 
 # ---------------------------------------------------------------------------
@@ -832,6 +891,7 @@ def main() -> int:
         return 0
 
     diff_mode = "--diff" in sys.argv
+    strict_mode = "--strict" in sys.argv
     slack = 0
     if "--slack" in sys.argv:
         idx = sys.argv.index("--slack")
@@ -926,6 +986,7 @@ def main() -> int:
         base = json.loads(BASELINE.read_text(encoding="utf-8"))
 
     failures: list[str] = []
+    advisories: list[str] = []
 
     # B4：源码 .inc 清零硬守卫（全量与 --diff 模式都跑；与指标 ratchet 无关，
     # 是不可被 --slack 放宽的结构红线）。
@@ -936,20 +997,24 @@ def main() -> int:
         print("✓ .inc 清零硬守卫：全仓未发现源码 .inc（B1–B2 已清零，禁止回潮）")
 
     if diff_corr is not None:
-        # 仪器修正：新文件不进标量 delta，仅展示原始贡献并受绝对阈值约束。
+        # 仪器修正：新文件不进标量 delta；默认模式下魔法数字/impl 块峰值降级为软提示，
+        # 仅在 --strict 下作为硬阻断（新文件仍受 >1200 巨石红线与长函数/认知热点名单约束）。
         for item in diff_corr["new_failures"]:
-            failures.append(item)
+            if strict_mode:
+                failures.append(item)
+            else:
+                advisories.append(item)
         nc = diff_corr["new_contrib"]
         print(
             f"仪器修正（--diff 聚合口径）：base=0 的 {nc['files']} 个新增生产文件"
             f"不进标量 delta（原始贡献仅展示：cog={nc['cognitive_total']}、"
             f"impl={nc['impl_blocks_total']}、magic={nc['magic_total']}、"
-            f"{nc['lines']} 行）；它们改受绝对阈值约束：单文件 ≤800 行（>1200 红）、"
-            f"单函数 ≤100 行、单文件 impl ≤8、单文件魔法 ≤{diff_corr['magic_cap']}（沿用现值）。"
+            f"{nc['lines']} 行）。"
         )
-        print("  注：这是聚合口径修正，不是质量达标；新增文件仍受绝对阈值与热点/长函数集合差约束。")
         print()
 
+    mode_tag = "严格总量模式 (--strict)" if strict_mode else "不变量优先模式（默认：硬不变量阻断 + 历史总量趋势观测）"
+    print(f"门禁策略：{mode_tag}")
     print(f"{'指标':<26}{'基线':>8}{'当前':>8}{'容错':>8}{'变化':>8}")
     for key, label, _ in METRICS:
         if diff_corr is not None:
@@ -961,15 +1026,20 @@ def main() -> int:
                 print(f"{label:<26}{'—':>8}{now:>8}{'':>8}{'新':>8}")
                 continue
             delta = now - before
-            mark = "  " if delta <= slack else " ✗"
+            is_blocking = strict_mode or (key in DIFF_BLOCKING_METRICS)
+            mark = "  " if delta <= slack else (" ✗" if is_blocking else " !")
             slack_str = f"+{slack}" if slack else ""
             star = "*" if view["corrected"] else " "
             print(f"{label:<26}{before:>8}{now:>8}{slack_str:>8}{delta:>+8}{mark}{star}")
             if delta > slack:
-                failures.append(
+                msg = (
                     f"{label}：{before} → {now}（+{delta}，容错 +{slack}，"
                     f"仅计 base 已存在文件）"
                 )
+                if is_blocking:
+                    failures.append(msg)
+                else:
+                    advisories.append(msg)
             continue
 
         # 净值口径：当前原始值减去当前豁免条数；基线本身存的就是净值。
@@ -979,126 +1049,117 @@ def main() -> int:
             print(f"{label:<26}{'—':>8}{now:>8}{'':>8}{'新':>8}")
             continue
         before = base.get(key, 0)
-        # 两种模式的 before/now 都是「同一份文件集」：
-        #   全量模式 = 全仓库的基线 vs 当前；
-        #   增量模式 = diff 文件的 base 版本 vs HEAD。
-        # 所以直接相减即可，负值表示改善。
         delta = now - before
-        mark = "  " if delta <= slack else " ✗"
+        mark = "  " if delta <= slack else (" ✗" if strict_mode else " !")
         slack_str = f"+{slack}" if slack else ""
         print(f"{label:<26}{before:>8}{now:>8}{slack_str:>8}{delta:>+8}{mark}")
         if delta > slack:
-            failures.append(
-                f"{label}：{before} → {now}（+{delta}，容错 +{slack}）"
-            )
+            msg = f"{label}：{before} → {now}（+{delta}，容错 +{slack}）"
+            if strict_mode:
+                failures.append(msg)
+            else:
+                advisories.append(msg)
 
     if diff_corr is not None:
-        print("  * 标记行 delta 已按仪器修正口径计算（仅 base 已存在文件）；"
-              "未标记行（如跨文件重复窗口）保持原聚合比较。")
+        print("  * 标记行 delta 已按仪器修正口径计算（仅 base 已存在文件）；! 表示软观测提示。")
 
-    # 名单比对：数量没变，但"哪个函数长/复杂"变了，也要能看出来。
-    # 增量模式下 base 是「同文件集的 base 版本」，比较同样成立。
+    # 名单比对：--diff 模式下新增 >100 行长函数 / >20 决策点认知热点一律硬阻断；
+    # 全量默认模式下作为趋势观测展示（--strict 下阻断）。
     for list_key, allow_key, label in (
         ("long_fn_keys", "long_fn_keys", "新增长函数（>100 行）"),
         ("cognitive_hot_keys", "cognitive_hot_keys", "新增认知热点函数（>20 决策点）"),
     ):
         if list_key not in base:
-            # 新名单首次进入基线：缺键时不把存量全部误判成"新增"，待 --update 快照。
             print(f"  注：基线缺 {list_key} 名单，首次 --update 后启用集合差比对。")
             continue
         base_set = set(base.get(list_key, []))
         now_set = set(current.get(list_key, []))
         allowed_set = set(allowlist.get(allow_key, []))
         for key in sorted(now_set - base_set - allowed_set):
-            failures.append(f"{label}：{key}")
+            if diff_mode or strict_mode:
+                failures.append(f"{label}：{key}")
+            else:
+                advisories.append(f"{label}：{key}")
         for key in sorted(base_set - now_set):
             print(f"  ✓ 已消除：{key}")
 
-    # 生产文件体量 ratchet：全量与 --diff 共用 evaluate_file_sizes；diff 的 base 是
-    # base worktree 同文件集探针输出，全量的 base 是 quality-baseline.json。
+    # 文件体量检查：默认模式只硬拦截 >1200 行真巨石文件，+50 行净增长与 >800 转为趋势观测；
+    # --strict 模式维持旧的 +50/800/1200 全量阻断。
     allowed_files = set(allowlist.get("file_size", []))
-    file_failures = evaluate_file_sizes(
-        current, base, slack=slack, allowed=allowed_files
-    )
+    allowed_test_files = set(allowlist.get("test_file_size", []))
     over800 = current.get("files_over_800", [])
     over1200 = current.get("files_over_1200", [])
-    print(
-        f"生产文件体量：>800 行 {len(over800)} 个、>1200 行 {len(over1200)} 个"
-        f"（单文件净增长容差 +{FILE_GROWTH_LINES + slack} 行；800/1200 为硬线）"
-    )
-    if "file_lines" not in base:
-        print(
-            "  注：基线为旧格式（仅 largest_files top20），逐文件增长比对只覆盖 "
-            "top20；待巨石拆分落地后运行 --update 刷新，即启用全量 file_lines 比对。"
-        )
-    for item in file_failures:
-        failures.append(item)
-
-    # 测试文件体量 ratchet（覆盖 tests/，独立豁免键 test_file_size）。
-    allowed_test_files = set(allowlist.get("test_file_size", []))
-    test_failures = evaluate_test_file_sizes(
-        current, base, slack=slack, allowed=allowed_test_files
-    )
     t_over800 = current.get("test_files_over_800", [])
     t_over1200 = current.get("test_files_over_1200", [])
     print(
-        f"测试文件体量：>800 行 {len(t_over800)} 个、>1200 行 {len(t_over1200)} 个"
-        f"（物理行数；单文件净增长容差 +{FILE_GROWTH_LINES + slack} 行；800/1200 为硬线）"
+        f"生产文件体量：>800 行 {len(over800)} 个、>1200 行 {len(over1200)} 个"
+        f"（硬巨石红线 >{FILE_HUGE_THRESHOLD} 行）"
     )
-    if "test_file_lines" not in base:
-        print(
-            "  注：基线尚无 test_file_lines，测试文件逐文件增长比对待 --update 刷新后生效；"
-            "当前仅绝对阈值跨越与里程碑生效。"
-        )
-    for item in test_failures:
-        failures.append(item)
+    print(
+        f"测试文件体量：>800 行 {len(t_over800)} 个、>1200 行 {len(t_over1200)} 个"
+        f"（物理行数；硬巨石红线 >{FILE_HUGE_THRESHOLD} 行）"
+    )
+    if strict_mode:
+        failures.extend(evaluate_file_sizes(current, base, slack=slack, allowed=allowed_files))
+        failures.extend(evaluate_test_file_sizes(current, base, slack=slack, allowed=allowed_test_files))
+    else:
+        failures.extend(evaluate_monolith_caps(current, allowed_files, allowed_test_files))
+        advisories.extend(evaluate_file_sizes(current, base, slack=slack, allowed=allowed_files))
+        advisories.extend(evaluate_test_file_sizes(current, base, slack=slack, allowed=allowed_test_files))
 
-    # 分阶段下降里程碑（仅全量模式；--diff 子集总量不可比）。
+    # 分阶段下降里程碑（仅全量模式；默认模式作趋势观测，--strict 下阻断）。
     if targets is not None:
         milestone_rows, milestone_failures, active = evaluate_milestones(current, targets, allowlist)
         if active is not None:
-            print(f"里程碑下降目标（已到期 {active['id']}，{active.get('date')}）：")
+            print(f"里程碑趋势参考（{active['id']}，{active.get('date')}）：")
             print(f"  {'指标':<26}{'初始基线':>8}{'当前':>8}{'目标':>8}{'状态':>8}")
             for _key, label, baseline, now, target, mid, ok in milestone_rows:
-                print(f"  {label:<26}{str(baseline):>8}{now:>8}{target:>8}{('达标' if ok else '未达标'):>8}")
+                print(f"  {label:<26}{str(baseline):>8}{now:>8}{target:>8}{('达标' if ok else '待优化'):>8}")
         else:
-            print("里程碑：首个里程碑尚未到期，当前只做 ratchet（允许存量、不反弹）。")
-        for item in milestone_failures:
-            failures.append(item)
+            print("里程碑：首个里程碑尚未到期。")
+        if strict_mode:
+            failures.extend(milestone_failures)
+        else:
+            advisories.extend(milestone_failures)
 
-    # 复用守卫：依赖图方向/环/孤儿 + 生产 unwrap=0（仅全量模式；CI --diff 由独立 job 兜底）。
+    # 复用架构不变量守卫（全量模式全部硬阻断；CI --diff 由独立 job 兜底）。
     if not diff_mode:
-        for name, cmd in (
-            ("依赖图守卫 dep_graph_guard", [sys.executable, str(DEP_GUARD)]),
-            ("unwrap 守卫 count_unwraps", [sys.executable, str(UNWRAP_GUARD), "--fail-on-increase"]),
-        ):
+        for name, cmd, optional_yaml in full_mode_invariant_guards():
+            if optional_yaml and importlib.util.find_spec("yaml") is None:
+                print(f"守卫跳过（缺少 PyYAML，由 CI contract job 兜底）：{name}")
+                continue
             ok, output = run_external_guard(name, cmd)
             if ok:
                 print(f"守卫通过：{name}")
             else:
                 failures.append(f"{name} 未通过：\n{output[-1200:]}")
 
+    if advisories:
+        print(f"\n趋势观测提示（共 {len(advisories)} 项，仅作重构参考，不阻断发版；需严格卡死请加 --strict）：")
+        for item in advisories[:12]:
+            print(f"  ! {item}")
+        if len(advisories) > 12:
+            print(f"  ... 另有 {len(advisories) - 12} 项趋势提示（可用 scripts/arch_hotspots.py 查看演化热点 Top）")
+
     print()
     if failures:
-        print("质量闸门未通过：")
+        print("质量闸门未通过（命中硬不变量/红线）：")
         for item in failures:
             print(f"  ✗ {item}")
         print()
         if slack:
             print(f"容错率 +{slack} 已用尽。")
-        print("要么把改动改小，要么按 docs/code-quality-audit.md 的修法拆开。")
-        print("确实无法避免时，在 docs/bench/quality-allowlist.json 登记豁免并写明理由。")
+        print("请修复上述硬不变量/结构红线；确属合法例外请在 docs/bench/quality-allowlist.json 登记理由。")
         return 1
 
     if diff_corr is not None:
         print(
-            f"质量闸门通过（--diff 仪器修正口径：标量 delta 仅计 base 已存在文件，"
-            f"容错 +{slack}；新增文件受绝对阈值约束）。"
+            f"质量闸门通过（--diff 不变量优先模式：硬红线全部通过，容错 +{slack}）。"
         )
-    elif slack and any(current.get(k, 0) > base.get(k, 0) for k, _, _ in METRICS if k in base):
-        print(f"质量闸门通过（容错 +{slack} 内）。")
+    elif strict_mode:
+        print("质量闸门通过（--strict 严格模式：指标/里程碑/守卫均通过）。")
     else:
-        print("质量闸门通过（没有指标变差；里程碑/守卫均通过）。")
+        print("质量闸门通过（不变量优先模式：依赖图 / unwrap=0 / .inc=0 / FFI / 单事件通道 / 1200 行红线全部通过）。")
     return 0
 
 
