@@ -64,6 +64,7 @@ _FALLBACK_SELECT_FLAGS = {
     "ingest-image": ["rust", "ci", "full_tier"],
     "e2e": ["rust", "ci", "full_tier"],
     "pg-migration": ["rust", "full_tier"],
+    "pg-integration": ["rust"],
     "performance": ["rust", "ci", "full_tier"],
     # P2-8：flutter / android / ios 三个 Flutter 出包作业已随 apps/mobile 归档到
     # archive/flutter-mobile 而删除（含 disabled-jobs.json 台账条目），不再走选路判定。

@@ -31,6 +31,7 @@ concurrency:
 x-wxlike-fragments:
   - build
   - build/web_v2.job.yml
+  - pg-integration
   - contract
   - audit
   - server

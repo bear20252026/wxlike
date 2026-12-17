@@ -384,6 +384,51 @@ jobs:
     - name: C7b mini-sdk contract parity
       run: npm test
       working-directory: packages/mini-sdk
+  pg-integration:
+    name: pg-integration
+    needs:
+    - select
+    if: needs.select.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d wxlike" --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: 等 PostgreSQL 就绪
+      shell: bash
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then\n    exit 0\n  fi\n  sleep 2\ndone\necho \"postgres did not become ready\" >&2\nexit 1\n"
+    - name: PG 方言迁移（M010-M024 幂等）+ 迁移断言回放
+      shell: bash
+      env:
+        APPLY_ASSERTS: '1'
+      run: bash scripts/pg_apply_migrations.sh
+    - name: toolchain
+      shell: bash
+      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+        rustup default "$RUSTUP_TOOLCHAIN"
+
+        '
+    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+      with:
+        add-rust-environment-hash-key: false
+        key: ${{ runner.os }}-pg-integration-${{ env.RUSTUP_TOOLCHAIN }}
+    - name: crates/platform PG 仓储测试（真实 PG，WXLIKE_TEST_PG_URL）
+      run: bash ci/jobs/build/pg_platform_tests.sh
   contract:
     name: contract
     needs:
@@ -561,6 +606,7 @@ jobs:
     - image
     - e2e
     - pg-migration
+    - pg-integration
     - performance
     - mobile-android
     if: always()
