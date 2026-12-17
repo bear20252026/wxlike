@@ -39,7 +39,7 @@ class CoreRepositorySplitGuardTest {
         assertTrue("CoreRepository 必须构造五个域委托", core.contains("ChatRepository(wxlike, sessionExecutor)"))
         assertTrue("CoreRepository 必须构造 ContactsRepository", core.contains("ContactsRepository(wxlike, sessionExecutor)"))
         assertTrue("CoreRepository 必须构造 MediaRepository", core.contains("MediaRepository(wxlike, appContext, sessionExecutor)"))
-        assertTrue("CoreRepository 必须构造 WalletRepository", core.contains("WalletRepository(wxlike)"))
+        assertTrue("CoreRepository 必须构造 WalletRepository", core.contains("WalletRepository(wxlike, sessionExecutor)"))
         assertTrue("CoreRepository 必须构造 AccountRepository", core.contains("AccountRepository(wxlike, config, sessionExecutor)"))
 
         // AppContainer 不再回填，改为构造 SessionExecutor 并传入。
@@ -77,7 +77,7 @@ class CoreRepositorySplitGuardTest {
     }
 
     @Test
-    fun fourteenIdempotentReadRetryWrappers_preserved() {
+    fun eighteenIdempotentReadRetryWrappers_preservedAcrossAllFiveDomains() {
         val mainDir = locateMainJavaDir()
         val delegateFiles = listOf(
             "data/chat/ChatRepository.kt",
@@ -89,11 +89,16 @@ class CoreRepositorySplitGuardTest {
         var wrapCount = 0
         delegateFiles.forEach { relative ->
             val text = read(mainDir, relative)
-            wrapCount += Regex("sessionExecutor\\.withSessionRetry\\s*\\{").findAll(text).count()
+            val count = Regex("sessionExecutor\\.withSessionRetry\\s*\\{").findAll(text).count()
+            assertTrue(
+                "$relative 必须注入 SessionExecutor 并至少包裹 1 个幂等读方法（实际 $count）",
+                text.contains("sessionExecutor: SessionExecutor") && count >= 1,
+            )
+            wrapCount += count
         }
         assertEquals(
-            "14 个幂等读方法（chat 4 + contacts 4 + media 2 + account 4）必须保留 401 重试包裹",
-            14,
+            "18 个幂等读方法（chat 4 + contacts 4 + media 2 + wallet 4 + account 4）必须保留 401 重试包裹",
+            18,
             wrapCount,
         )
     }

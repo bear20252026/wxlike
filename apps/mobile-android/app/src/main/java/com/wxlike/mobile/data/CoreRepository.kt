@@ -119,7 +119,7 @@ class CoreRepository(
     private val chat = ChatRepository(wxlike, sessionExecutor)
     private val contacts = ContactsRepository(wxlike, sessionExecutor)
     private val media = MediaRepository(wxlike, appContext, sessionExecutor)
-    private val wallet = WalletRepository(wxlike)
+    private val wallet = WalletRepository(wxlike, sessionExecutor)
     private val account = AccountRepository(wxlike, config, sessionExecutor)
 
     // ---------------------------------------------------------------- 会话 / 消息

@@ -1,6 +1,7 @@
 package com.wxlike.mobile.data.money
 
 import com.wxlike.mobile.core.WxlikeCore
+import com.wxlike.mobile.data.session.SessionExecutor
 import com.wxlike.mobile.data.money.toFfiTransferDraft
 import com.wxlike.mobile.data.money.toMoneyRedPacket
 import com.wxlike.mobile.data.money.toMoneyRedPacketClaim
@@ -25,18 +26,21 @@ import uniffi.wxlike_ffi.FfiTransferDraft
 import uniffi.wxlike_ffi.FfiWalletBalance
 
 /**
- * 资金 / 钱包域仓库（issue #528 Batch C2）：余额、账单、转账、红包及其 domain 投影（A-3）。
+ * 资金 / 钱包域仓库（issue #528 Batch C2 / issue #564）：余额、账单、转账、红包及其 domain 投影（A-3）。
  * 金额全程字符串最小单位（分）；失败抛 CoreFailure.Commerce（code 可分支）。
- * 本域方法均为写 / 强一致读，原实现不做 401 自动重试，保持行为等价。
+ * 幂等读方法（walletBalance / walletStatement / transferGet / redPacketGet）经构造注入的
+ * [SessionExecutor] 走运行期 401 静默续期重试；资金写操作不做 401 自动重试，避免重复扣款/发包。
  * 跨域的 moneySession / moneyFriends / moneyProfile 由薄门面组合 account / contacts。
  */
 class WalletRepository(
     private val wxlike: WxlikeCore,
+    private val sessionExecutor: SessionExecutor,
 ) {
-    suspend fun walletBalance(): FfiWalletBalance = wxlike.walletBalance()
+    suspend fun walletBalance(): FfiWalletBalance =
+        sessionExecutor.withSessionRetry { wxlike.walletBalance() }
 
     suspend fun walletStatement(before: String, limit: Long = 20L): FfiStatementPage =
-        wxlike.walletStatement(before, limit)
+        sessionExecutor.withSessionRetry { wxlike.walletStatement(before, limit) }
 
     suspend fun transferPrepare(
         toUserId: String,
@@ -54,7 +58,8 @@ class WalletRepository(
 
     suspend fun transferReject(id: String): FfiTransfer = wxlike.transferReject(id)
 
-    suspend fun transferGet(id: String): FfiTransfer = wxlike.transferGet(id)
+    suspend fun transferGet(id: String): FfiTransfer =
+        sessionExecutor.withSessionRetry { wxlike.transferGet(id) }
 
     suspend fun redPacketCreate(
         convId: String,
@@ -64,7 +69,8 @@ class WalletRepository(
         coverId: String,
     ): FfiRedPacket = wxlike.redPacketCreate(convId, amountCents, count, blessing, coverId)
 
-    suspend fun redPacketGet(id: String): FfiRedPacketDetail = wxlike.redPacketGet(id)
+    suspend fun redPacketGet(id: String): FfiRedPacketDetail =
+        sessionExecutor.withSessionRetry { wxlike.redPacketGet(id) }
 
     suspend fun redPacketClaim(id: String): FfiRedPacketClaim = wxlike.redPacketClaim(id)
 
