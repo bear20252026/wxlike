@@ -43,6 +43,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "scripts" / "dep_graph_baseline.json"
 WIRING_BASELINE = ROOT / "scripts" / "wiring-baseline.json"
+# issue #571 方向 1：FFI 生产依赖闭包零 axum/服务端 crate（静态守卫，随依赖图守卫一起跑）。
+FFI_NO_AXUM_GUARD = ROOT / "scripts" / "check-ffi-no-axum.py"
 
 # 分层方向硬约束：key 不许在生产依赖里出现 value。
 FORBIDDEN_EDGES = {
@@ -226,6 +228,20 @@ def check_wiring(unwired: dict[str, int], ledger: dict) -> list[str]:
     return findings
 
 
+def check_ffi_no_axum(root: pathlib.Path = ROOT) -> str | None:
+    """运行 FFI 零服务端依赖守卫；干净返回 None，否则返回可读的失败原因。"""
+    if not FFI_NO_AXUM_GUARD.is_file():
+        return None
+    proc = subprocess.run(
+        [sys.executable, str(FFI_NO_AXUM_GUARD), "--root", str(root)],
+        capture_output=True, text=True,
+    )
+    if proc.returncode == 0:
+        return None
+    detail = (proc.stdout + proc.stderr).strip()
+    return "ffi-no-axum: " + (detail or f"exit {proc.returncode}")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="工作区依赖图：环 / 分层方向 / 孤儿 / 孤岛接线")
     parser.add_argument("--metadata", help="已有 cargo metadata JSON（自测用）")
@@ -299,6 +315,13 @@ def main(argv=None) -> int:
 
     findings.extend(check_wiring(unwired, ledger))
 
+    # 规则 5：FFI 生产依赖闭包零 axum / 服务端 crate（issue #571 方向 1）。
+    # 仅在真实仓库扫描时运行；`--metadata` 合成夹具自测保持离线隔离。
+    if args.metadata is None:
+        ffi_finding = check_ffi_no_axum()
+        if ffi_finding:
+            findings.append(ffi_finding)
+
     if findings:
         print("依赖图守卫未通过：")
         for f in findings:
@@ -306,7 +329,8 @@ def main(argv=None) -> int:
         return 1
     print(
         f"依赖图干净：{len(names)} 成员，无环，分层方向合规，"
-        f"孤儿 {len(orphans)} 个均在基线，孤岛 {len(unwired)} 个均已登记 SEAM。"
+        f"孤儿 {len(orphans)} 个均在基线，孤岛 {len(unwired)} 个均已登记 SEAM；"
+        "FFI 生产依赖闭包零 axum/服务端 crate。"
     )
     return 0
 
