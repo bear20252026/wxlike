@@ -7,7 +7,9 @@
 //! * 短信通道在本构建未接供应商：`UnconfiguredSmsSender` fail-closed，挑战/重发
 //!   一律 501 `SMS_CHANNEL_NOT_CONFIGURED`，**绝不回显/伪造验证码**。
 //! * 错误只回稳定分类码（`{"error":"CODE"}`），不回显内部细节。
-//! * 同步 rusqlite 段整段进 `spawn_blocking`（ADR-28），async handler 不持连接锁。
+//! * 同步 DB 段经后端无关执行器（`Db::with_identity_exec` → identity `SqlExec`）
+//!   整段进 `spawn_blocking`（ADR-28），SQLite/PG 共用同一份域 SQL，async handler
+//!   不持连接锁跨 await。
 //!
 //! 说明：`/api/keys/rotate` 的域实现（`wxlike_security::device_keys::rotate`）已存在，
 //! 但服务端尚未装配 `security_device_key` 迁移与 `PreKeyBundle` 反序列化/验签，
@@ -74,6 +76,13 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
                     include_str!("../../../schema/proposals/G02/0009_identity_job_open_unique.sql");
                 pg.execute_script(ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg migrate: {e}"))?;
+                // M027 扫码建票共享限流桶（对齐 SQLite qr_rate::migrate 建表）；
+                // QR HTTP 链路在 PG 下经后端无关执行器 UPSERT/RETURNING 写该表。
+                let counter_ddl = include_str!(
+                    "../../../schema/proposals/G02/0010_identity_qr_create_counter_pg.sql"
+                );
+                pg.execute_script(counter_ddl)
+                    .map_err(|e| anyhow::anyhow!("identity pg counter migrate: {e}"))?;
                 tracing::info!("identity_mount: PostgreSQL identity schema ensured");
             }
             _ => {}

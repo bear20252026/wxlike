@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# pg_platform_tests.sh —— 在真实 PostgreSQL 上跑 wxlike-platform 的 PG 仓储测试。
+# pg_platform_tests.sh —— 在真实 PostgreSQL 上跑 PG 测试：
+#   1. wxlike-platform 的 PG 仓储测试（postgres_/pg_ 族）；
+#   2. wxlike-server identity_mount 的真实 HTTP 链路（server/tests/pg_identity_http.rs，
+#      postgres_ 族，QR 建票→绑定→轮询→刷新旋转/重放撤销）。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -19,6 +22,7 @@
 #
 # 汇总行（可 grep）：
 #   PG-PLATFORM-TESTS: passed=N failed=M ignored=K
+#   PG-SERVER-TESTS:   passed=N failed=M ignored=K
 
 set -euo pipefail
 
@@ -33,7 +37,8 @@ cd "${REPO_ROOT}"
 # 相邻的 PG profile 纯单元测试（如 profile_postgres_needs_url）也会被选中，
 # 它们不连库、始终通过，计入 passed 不影响结论。
 LOG_FILE="$(mktemp -t pg-platform-tests.XXXXXX.log)"
-trap 'rm -f "${LOG_FILE}"' EXIT
+SERVER_LOG_FILE=""
+trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}"' EXIT
 
 # 回显时抹掉 DSN 密码（与 crates/platform/src/storage.rs 的 mask_pg_url 一致）。
 MASKED_URL="$(printf '%s' "${WXLIKE_TEST_PG_URL}" \
@@ -87,4 +92,58 @@ if [[ "${EXECUTED}" -eq 0 ]]; then
 fi
 
 echo "PG-PLATFORM-TESTS: OK"
+
+# ---------------------------------------------------------------------------
+# server identity_mount HTTP 链路（真实 PG）：QR 建票→绑定→轮询→刷新旋转/重放撤销。
+# 复用同一 WXLIKE_TEST_PG_URL 与已迁移库；只跑 server 集成测试二进制里的 postgres_
+# 族。0 选中 / 0 执行 / 失败同样判失败，避免 env-gated 测试被静默跳过。
+# ---------------------------------------------------------------------------
+SERVER_LOG_FILE="$(mktemp -t pg-server-tests.XXXXXX.log)"
+
+echo "PG-SERVER-TESTS: running cargo test -p wxlike-server --test pg_identity_http on ${MASKED_URL}"
+set +e
+cargo test --locked -p wxlike-server --test pg_identity_http \
+  -- postgres_ --test-threads=1 \
+  >"${SERVER_LOG_FILE}" 2>&1
+SERVER_CARGO_RC=$?
+set -e
+
+cat "${SERVER_LOG_FILE}"
+
+SERVER_RESULT_LINE="$(grep -E '^test result: ' "${SERVER_LOG_FILE}" | tail -n 1 || true)"
+server_extract() {
+  local pattern="$1"
+  local value
+  # 与 platform 段相同：先抓 “N passed/failed/ignored” 片段再取数字。
+  value="$(printf '%s' "${SERVER_RESULT_LINE}" \
+    | grep -oE "[0-9]+ ${pattern}" \
+    | grep -oE '[0-9]+' \
+    | head -n 1 || true)"
+  printf '%s' "${value:-0}"
+}
+
+S_PASSED="$(server_extract passed)"
+S_FAILED="$(server_extract failed)"
+S_IGNORED="$(server_extract ignored)"
+S_TOTAL=$((S_PASSED + S_FAILED + S_IGNORED))
+S_EXECUTED=$((S_PASSED + S_FAILED))
+
+echo "PG-SERVER-TESTS: passed=${S_PASSED} failed=${S_FAILED} ignored=${S_IGNORED}"
+
+if [[ "${S_TOTAL}" -eq 0 ]]; then
+  echo "PG-SERVER-TESTS: FAILURE no tests matched the postgres_ filter (0 selected)" >&2
+  exit 1
+fi
+
+if [[ "${S_FAILED}" -ne 0 || "${SERVER_CARGO_RC}" -ne 0 ]]; then
+  echo "PG-SERVER-TESTS: FAILURE cargo exit=${SERVER_CARGO_RC}, failed=${S_FAILED}" >&2
+  exit 1
+fi
+
+if [[ "${S_EXECUTED}" -eq 0 ]]; then
+  echo "PG-SERVER-TESTS: FAILURE 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
+  exit 1
+fi
+
+echo "PG-SERVER-TESTS: OK"
 exit 0
