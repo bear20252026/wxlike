@@ -46,7 +46,14 @@ WIRING_BASELINE = ROOT / "scripts" / "wiring-baseline.json"
 
 # 分层方向硬约束：key 不许在生产依赖里出现 value。
 FORBIDDEN_EDGES = {
-    "wxlike-platform": {"wxlike-net"},
+    # 业务数据面不许依赖传输层，事件经 trait EventSink 反向注入（见 platform/lib.rs）。
+    "wxlike-platform": {"wxlike-net", "wxlike-ledger"},
+    # #571 方向 3 阶段 2：资金链路单向 wallet（platform 内账户余额域）->
+    # commerce（订单/红包）-> ledger（复式记账）。ledger 是最底层，只允许被
+    # commerce 向下依赖；commerce 不得反向依赖 platform/wallet，platform 也不得
+    # 跳过 commerce 直连 ledger（跨层直连会让余额域绕过订单/红包编排）。
+    "wxlike-commerce": {"wxlike-platform"},
+    "wxlike-ledger": {"wxlike-commerce", "wxlike-platform"},
 }
 
 # 入口 crate：天然没有生产入边，但不算孤儿（它们是组合根/独立产物）。
