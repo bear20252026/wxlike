@@ -16,8 +16,9 @@ use crate::mount_common::{actor_of, err_response, parse_json};
 
 use super::qr::json_ok;
 use super::support::{
-    db_value, id_error_response, identity_pepper, now_ms, platform_call, require_str,
-    valid_default_cc, IdentityState, RESEND_COOLDOWN_MS,
+    check_and_record_resend_cooldown, db_value, id_error_response, identity_pepper, now_ms,
+    platform_call, require_str, valid_default_cc, IdentityState, RESEND_COOLDOWN_MAX_ENTRIES,
+    RESEND_COOLDOWN_MS,
 };
 
 // ---------------------------------------------------------------------------
@@ -276,12 +277,15 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
             .resend_cooldown
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(last) = cooldown.get(&key) {
-            if now - last < RESEND_COOLDOWN_MS {
-                return err_response(StatusCode::TOO_MANY_REQUESTS, "SMS_RESEND_TOO_SOON");
-            }
+        if !check_and_record_resend_cooldown(
+            &mut cooldown,
+            key,
+            now,
+            RESEND_COOLDOWN_MS,
+            RESEND_COOLDOWN_MAX_ENTRIES,
+        ) {
+            return err_response(StatusCode::TOO_MANY_REQUESTS, "SMS_RESEND_TOO_SOON");
         }
-        cooldown.insert(key, now);
     }
     // 本构建未接短信供应商：fail-closed 501（与 challenge 同口径）。
     err_response(StatusCode::NOT_IMPLEMENTED, "SMS_CHANNEL_NOT_CONFIGURED")
