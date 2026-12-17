@@ -181,4 +181,15 @@ async fn postgres_identity_qr_http_chain_on_pg() {
         StatusCode::CONFLICT,
         "replay of consumed/expired refresh must be 409: {replay}"
     );
+
+    // qr sweeper 改用 Weak 后不再延长 PlatformState 生命周期：本测试的 Platform 持有
+    // PgStorage 自建的 multi-thread runtime，若在 async 测试线程上 drop 会触发 tokio
+    // “Cannot drop a runtime in a context where blocking is not allowed”。把 app 与
+    // platform 放到 blocking 线程释放（与 open 时同一口径），确认后台任务随之退出。
+    tokio::task::spawn_blocking(move || {
+        drop(app);
+        drop(platform);
+    })
+    .await
+    .expect("drop PG platform on blocking thread");
 }
