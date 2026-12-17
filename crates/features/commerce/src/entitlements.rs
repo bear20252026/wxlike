@@ -206,8 +206,7 @@ impl Commerce {
         if payload_json.len() > MAX_PAYLOAD_JSON {
             return Err(CommerceError::BadInput("payload is too large".into()));
         }
-        let owner_key = owner.unwrap_or("");
-        let digest = store::digest_hex(&[issuer, owner_key, kind.as_str(), &payload_json]);
+        let digest = entitlement_issue_digest(issuer, owner, kind.as_str(), &payload_json);
         let now = self.now();
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -596,6 +595,17 @@ fn validity_days(rule: &Value) -> Result<i64> {
         .unwrap_or(DEFAULT_VALID_DAYS))
 }
 
+/// 权益发放幂等摘要：写入与重放读取共用同一套字段与顺序；未认领属主统一按空串参与。
+fn entitlement_issue_digest(
+    issuer: &str,
+    owner: Option<&str>,
+    kind: &str,
+    payload_json: &str,
+) -> String {
+    let owner_key = owner.unwrap_or("");
+    store::digest_hex(&[issuer, owner_key, kind, payload_json])
+}
+
 fn load(conn: &Connection, id: &str) -> Result<Option<Entitlement>> {
     let raw = conn
         .query_row(
@@ -620,12 +630,12 @@ fn load_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Entitleme
         )
         .optional()?;
     raw.map(|raw| {
-        let digest = store::digest_hex(&[
+        let digest = entitlement_issue_digest(
             &raw.issuer_id,
-            raw.owner_id.as_deref().unwrap_or(""),
+            raw.owner_id.as_deref(),
             &raw.kind,
             &raw.payload_json,
-        ]);
+        );
         Ok((digest, build(raw)?))
     })
     .transpose()

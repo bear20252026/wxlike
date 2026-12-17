@@ -29,12 +29,12 @@ impl Commerce {
         let intent_key = format!("topup:{business_key}");
         let (intent, ticket) =
             self.create_payment_intent(IntentDirection::Topup, actor, actor, amount, &intent_key)?;
-        let digest = store::digest_hex(&[
+        let digest = topup_digest(
             actor,
-            &amount.minor().to_string(),
+            amount.minor(),
             amount.currency().as_str(),
             &intent.id,
-        ]);
+        );
         let scoped_key = format!("topup:{business_key}");
         let now = self.now();
         let mut guard = self.lock();
@@ -110,6 +110,12 @@ impl Commerce {
     }
 }
 
+/// 充值单幂等摘要：写入与重放读取必须共用同一套字段与顺序，
+/// 否则同键重放会因摘要不一致被误判为幂等冲突。
+fn topup_digest(actor: &str, amount_minor: i64, currency: &str, intent_id: &str) -> String {
+    store::digest_hex(&[actor, &amount_minor.to_string(), currency, intent_id])
+}
+
 fn map_intent_status(status: IntentStatus) -> TopupStatus {
     match status {
         IntentStatus::PartiallyRefunded | IntentStatus::Refunded => IntentStatus::Succeeded,
@@ -145,12 +151,12 @@ fn load_topup_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Top
         )
         .optional()?;
     raw.map(|raw| {
-        let digest = store::digest_hex(&[
+        let digest = topup_digest(
             &raw.actor_id,
-            &raw.amount_minor.to_string(),
+            raw.amount_minor,
             &raw.currency,
             &raw.intent_id,
-        ]);
+        );
         Ok((digest, build_topup(raw)?))
     })
     .transpose()
