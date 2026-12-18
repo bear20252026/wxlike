@@ -69,6 +69,10 @@ pub trait AccountSessions {
     /// 凭据 → 用户 id。`None` 表示凭据无效、过期或已吊销。
     fn lookup_token(&self, token: &str) -> Result<Option<String>>;
 
+    /// 按归一化手机号解析活跃用户 id（短信登录校验通过后、签发会话前的账号解析）。
+    /// `None` 表示手机号未注册或已注销；调用方据此 fail-closed 回 401，不自动建号。
+    fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>>;
+
     /// 吊销一条会话（按原始 token）。
     fn revoke_session(&self, token: &str) -> Result<()>;
 
@@ -159,6 +163,10 @@ pub trait AccountSessions {
 impl AccountSessions for Platform {
     fn lookup_token(&self, token: &str) -> Result<Option<String>> {
         Platform::lookup_token(self, token)
+    }
+
+    fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
+        Platform::find_user_id_by_phone(self, phone)
     }
 
     fn revoke_session(&self, token: &str) -> Result<()> {

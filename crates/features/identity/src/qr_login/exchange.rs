@@ -9,6 +9,12 @@ pub fn scan_with<E: QrExec + ?Sized>(
     scanner_user: &str,
     now: i64,
 ) -> Result<ScanView> {
+    // #636 P1：扫描者必须是已登录账号；空串会把票据置成 scanned_by=""，
+    // 而批准要求 scanned_by == 批准者，票据将永久不可扫/不可批。server 层已强制
+    // 鉴权，这里在域层再兜底，防止其它调用方绕过 HTTP 鉴权。
+    if scanner_user.is_empty() {
+        return Err(IdError::Unauthorized("scanner required"));
+    }
     let id = exec
         .query(
             "SELECT id FROM identity_qr WHERE secret_hash = ?1",
@@ -216,10 +222,17 @@ pub fn refresh_with<E: QrExec + ?Sized>(
     ) {
         return Err(IdError::Conflict("challenge finished"));
     }
-    exec.exec(
-        "UPDATE identity_qr SET state = 'expired' WHERE id = ?1",
+    // #636 P1：作废旧码必须带状态谓词并校验影响行数。此前无条件
+    // `SET state='expired' WHERE id=?1` 会覆盖 rejected 等终态，且并发两次刷新都能
+    // 通过内存检查、各自 INSERT 一枚新票（重复签发）。谓词只允许仍可刷新的
+    // pending/scanned/approved；n!=1 说明并发输家或终态已被改写，拒绝再签发。
+    let n = exec.exec(
+        "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
         &[QrParam::Text(old_id.to_string())],
     )?;
+    if n != 1 {
+        return Err(IdError::Conflict("challenge not refreshable"));
+    }
     let id = random_hex(CHALLENGE_ID_BYTES);
     let secret = random_hex(CHALLENGE_BYTES);
     let expires_at = now.saturating_add(QR_TTL_MS);
@@ -366,10 +379,15 @@ fn resolve_exchange_device(
     row: &ExchangeRow,
     device: Option<&QrExchangeDevice>,
 ) -> (String, String, String) {
-    let device_id = device
+    // #636 P1：请求体 device_id 必须过长度/字符集校验；非法覆盖（超长、含控制符/
+    // 空格/非 ASCII 等）不采纳，回退票据 bind 时已校验的 device_id，避免脏键入库。
+    let override_id = device
         .and_then(|d| d.device_id.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| row.device_id.clone());
+        .filter(|s| !s.is_empty());
+    let device_id = match override_id {
+        Some(id) if crate::device::valid_device_id(&id) => id,
+        _ => row.device_id.clone(),
+    };
     let platform = device
         .and_then(|d| d.platform.clone())
         .filter(|p| crate::device::PLATFORMS.contains(&p.as_str()))
@@ -482,6 +500,13 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
         return Err(QrExchangeConsumeError::BadVerifier);
     }
 
+    // 设备明细解析 + 归属采纳必须在 CAS 消费**之前**完成（#636 P1）：若设备已被
+    // 其它账号登记，`adopt_exchange_device` 会返回 `DeviceConflict`；若先消费票据
+    // 再采纳，合法已批票据会被永久置为 consumed 且不可回退。设备登记对同一
+    // `scanned_by` 幂等；即便随后 CAS 输掉并发，登记的也是同一批准账号的设备，无害。
+    let (device_id, platform, label) = resolve_exchange_device(&row, device);
+    adopt_exchange_device(exec, &row.scanned_by, &device_id, &platform, &label, now)?;
+
     // 原子抢占：只有 approved 且未消费的行能被更新（数据库条件更新，不靠内存）。
     let n = exec
         .exec(
@@ -492,10 +517,6 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
     if n != 1 {
         return Err(classify_cas_loss(exec, id, now, &select_sql)?);
     }
-
-    // 设备明细：请求体覆盖优先，缺失回退 bind 绑定；不编造。
-    let (device_id, platform, label) = resolve_exchange_device(&row, device);
-    adopt_exchange_device(exec, &row.scanned_by, &device_id, &platform, &label, now)?;
 
     Ok(QrExchangeClaim {
         user_id: row.scanned_by,

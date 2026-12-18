@@ -81,11 +81,13 @@ pub struct MiniService {
 }
 
 impl MiniService {
-    /// 打开（或新建）落盘状态。目录不可用是依赖问题，如实报错。
+    /// 打开（或新建）落盘状态。目录不可用是依赖问题，如实报错；文件存在但
+    /// JSON 损坏时**不静默重置为空状态**（#636 P2：否则一次坏写/截断会让全部
+    /// 授权与安装记录丢失），直接把解析错误上抛给装配方。
     pub fn open(path: PathBuf) -> anyhow::Result<Self> {
         let state = if path.exists() {
             let bytes = std::fs::read(&path)?;
-            serde_json::from_slice(&bytes).unwrap_or_default()
+            serde_json::from_slice(&bytes)?
         } else {
             MiniState::default()
         };
@@ -100,7 +102,8 @@ impl MiniService {
             std::fs::create_dir_all(parent)?;
         }
         let bytes = serde_json::to_vec_pretty(state)?;
-        let tmp = self.path.with_extension("tmp");
+        // 唯一临时名（pid+纳秒），避免并发/多进程共用固定 `.tmp` 互相覆盖。
+        let tmp = crate::mount_common::unique_tmp_path(&self.path);
         std::fs::write(&tmp, &bytes)?;
         std::fs::rename(&tmp, &self.path)?;
         Ok(())

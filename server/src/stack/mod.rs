@@ -44,6 +44,10 @@ pub struct Stack {
     /// G02-09/ M-36：治理断连命令的后台消费者。保留句柄是为了停机时
     /// 明确 abort，而不是把任务留成不可追踪的 detached 状态。
     governance_task: tokio::task::JoinHandle<()>,
+    /// #636 P2：后台 DB 写入 worker（红包/对账/账号作业/媒体转码/支付/G07 清理）。
+    /// 由 `start_stack` 统一托管；`shutdown` 在 WAL checkpoint 前 abort 并给短
+    /// 收尾窗口，不再 drop 句柄任其 detached 写库。
+    workers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Stack {
@@ -68,6 +72,19 @@ impl Stack {
         if let Err(err) = self.hub_lease.unregister().await {
             tracing::warn!("hub unregister on shutdown failed: {err:#}");
         }
+        // #636 P2：先停后台 DB 写入 worker 并给一个短收尾窗口，再做 WAL
+        // checkpoint，避免 checkpoint 与在途写事务抢锁/写半截。abort 在 sleep/
+        // await 取消点立即生效；个别正在 spawn_blocking 的短写段由 SQLite
+        // busy_timeout 与 checkpoint 等待兜底。
+        for handle in &self.workers {
+            handle.abort();
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for handle in self.workers {
+                let _ = handle.await;
+            }
+        })
+        .await;
         self.governance_task.abort();
         self.platform.checkpoint_wal();
     }
@@ -214,7 +231,7 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
         media: Some(media_service.clone()),
     });
     // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
-    let (feature, commerce) =
+    let (feature, commerce, workers) =
         assemble_apps(&platform, opts.db_path.as_deref(), media_app, media_service).await?;
     let app = build_app(
         opts.hub_id.clone(),
@@ -240,6 +257,7 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
         shutdown: shutdown_tx,
         http_task,
         governance_task,
+        workers,
     })
 }
 
@@ -250,7 +268,11 @@ async fn assemble_apps(
     db_path: Option<&str>,
     media_app: Router,
     media_service: Arc<wxlike_media::MediaService>,
-) -> anyhow::Result<(FeatureApps, Arc<wxlike_commerce::Commerce>)> {
+) -> anyhow::Result<(
+    FeatureApps,
+    Arc<wxlike_commerce::Commerce>,
+    Vec<tokio::task::JoinHandle<()>>,
+)> {
     // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
     // #571 方向 3：服务目录 + 发现域经 discover_mount 单一入口一次装配。
     let discover_bundle = discover_mount::assemble(platform, db_path).await?;
@@ -282,13 +304,17 @@ async fn assemble_apps(
     // 句柄在 discover_bundle.discovery。
     let ai_mount = ai_mount::assemble(platform);
 
-    // 作业句柄 drop 即 detach，任务照常跑；这里不保存返回值。
-    spawn_background_workers(platform, &media_service);
+    // 作业句柄统一收集到 Stack 托管：shutdown 时在 WAL checkpoint 前 abort/收尾
+    // （#636 P2），不再 drop 句柄让 worker detached 写库。
+    let mut workers = Vec::new();
+    workers.extend(spawn_background_workers(platform, &media_service));
     // G06-02/03/04 的 jobs：支付意图到期、转账/红包 24h 退回、processing 提现
     // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
-    commerce_mount::spawn_commerce_workers(Arc::clone(&commerce));
+    workers.extend(commerce_mount::spawn_commerce_workers(Arc::clone(
+        &commerce,
+    )));
     // G07 契约登记的两个清理 job：过期 nonce / 过期识别结果（每分钟一轮）。
-    spawn_g07_workers(&discover_bundle.discovery, &ai_mount);
+    workers.extend(spawn_g07_workers(&discover_bundle.discovery, &ai_mount));
 
     Ok((
         FeatureApps {
@@ -307,6 +333,7 @@ async fn assemble_apps(
             calls: calls_app,
         },
         commerce,
+        workers,
     ))
 }
 
@@ -355,6 +382,6 @@ async fn serve_http_loop(
     .with_graceful_shutdown(stop)
     .await
     {
-        eprintln!("[wxlike-server] http serve failed: {err}");
+        tracing::error!(%err, "http serve failed");
     }
 }

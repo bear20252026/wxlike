@@ -84,7 +84,9 @@ pub struct RevokeOutcome {
     pub refresh: usize,
 }
 
-fn valid_device_id(raw: &str) -> bool {
+/// 设备 id 形状校验：8–64 字节，仅 ASCII 字母数字与 `-`/`_`。
+/// crate 内复用（扫码兑换的请求体设备覆盖也要过同一道闸，#636 P1）。
+pub(crate) fn valid_device_id(raw: &str) -> bool {
     let len = raw.len();
     (DEVICE_ID_MIN..=DEVICE_ID_MAX).contains(&len)
         && raw

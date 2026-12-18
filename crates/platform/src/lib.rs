@@ -150,10 +150,17 @@ pub fn spawn_redpacket_sweeper(
 async fn redpacket_sweep_loop(state: PlatformState, every: std::time::Duration) {
     loop {
         tokio::time::sleep(every).await;
-        match state.sweep_expired_redpackets() {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(refunded = n, "expired red packet(s) refunded"),
-            Err(err) => tracing::error!(error = %err, "redpacket sweep failed"),
+        // #636 P2：同步 DB 清扫进阻塞池，不压 Tokio worker。
+        let outcome = tokio::task::spawn_blocking({
+            let state = state.clone();
+            move || state.sweep_expired_redpackets()
+        })
+        .await;
+        match outcome {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => tracing::info!(refunded = n, "expired red packet(s) refunded"),
+            Ok(Err(err)) => tracing::error!(error = %err, "redpacket sweep failed"),
+            Err(join_err) => tracing::error!(error = %join_err, "redpacket sweep task panicked"),
         }
     }
 }

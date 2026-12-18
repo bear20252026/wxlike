@@ -213,12 +213,38 @@ impl FromRequestParts<std::sync::Arc<Platform>> for AdminAuth {
         if !state.admin_ok(presented) {
             return Err(PlatformError::AdminRequired.into());
         }
-        let actor = parts
+        // `x-admin-actor` 只用于审计留痕、不参与授权（授权凭据是上面的静态
+        // `x-admin-token`）。它由可信后台 adminx 在 MFA 核验后转发；平台侧无法
+        // 密码学验证其身份，因此这里至少做输入形状闸（#636 P1）：去空白、限长、
+        // 拒绝控制字符（防 CRLF/换行注入审计日志），非法值直接 400，不把任意
+        // 字节写进审计。持有静态 token 者仍可设置任意合法格式的署名；真正的
+        // 署名不可伪造需要按账号签发的签名管理员凭据（G14 后续）。
+        let actor = match parts
             .headers
             .get("x-admin-actor")
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("admin")
-            .to_string();
+        {
+            Some(raw) => sanitize_admin_actor(raw)?,
+            None => "admin".to_string(),
+        };
         Ok(AdminAuth { actor })
     }
+}
+
+/// 审计署名 `x-admin-actor` 的长度上限（与 adminx 账号名口径一致，≤64 字符）。
+const ADMIN_ACTOR_MAX_CHARS: usize = 64;
+
+/// 清洗管理员审计署名：空白/缺失回退 `"admin"`；超长或含控制字符 → 400。
+fn sanitize_admin_actor(raw: &str) -> std::result::Result<String, ApiError> {
+    let actor = raw.trim();
+    if actor.is_empty() {
+        return Ok("admin".to_string());
+    }
+    if actor.chars().count() > ADMIN_ACTOR_MAX_CHARS || actor.chars().any(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid admin actor",
+        ));
+    }
+    Ok(actor.to_string())
 }

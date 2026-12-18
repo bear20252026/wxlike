@@ -124,6 +124,18 @@ impl Platform {
         lookup_live(&c, &token, now)
     }
 
+    /// 按归一化手机号解析活跃用户 id（短信登录校验通过后、签发会话前的账号解析，
+    /// #636 P1：不能把 E.164 手机号本身直接当 `user_id` 落会话）。
+    /// 注销/不存在返回 `Ok(None)`；调用方据此 fail-closed 回 401，不自动建号。
+    ///
+    /// 公开面走 [`crate::facade::AccountSessions::find_user_id_by_phone`] trait 门面，
+    /// 本 inherent 方法保持 `pub(crate)`，不增长 `impl Platform` 的 pub 方法面
+    /// （`scripts/platform_surface_audit.py --max-pub 0`）。
+    pub(crate) fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
+        let c = self.db().acquire();
+        crate::domain::repo::users::find_id_by_phone(&c, phone)
+    }
+
     pub(crate) fn revoke_session(&self, token: &str) -> Result<()> {
         let token = crate::auth::token_digest(token);
         let c = self.db().acquire();

@@ -119,7 +119,8 @@ where
 ///
 /// SQLite 与 PG 走同一份实现（`wxlike_identity::sms_cooldown`）：窗口内返回
 /// `Ok(false)`；放行 `Ok(true)`；DB 错误映射成 500（不回退内存表、不静默放行）。
-/// 放行后顺带限量清理过期行，避免随机键刷爆表。
+/// 仅在放行（已写本次冷却行）后顺带限量清理过期行；被 429 拒绝时不做 sweep，
+/// 避免高频重发在拒绝路径上放大写负载（#636 P1）。
 fn sms_resend_allowed_blocking(
     platform: &PlatformState,
     key: &str,
@@ -128,7 +129,9 @@ fn sms_resend_allowed_blocking(
     platform.db().with_identity_exec(|exec| {
         let allowed = sms_cooldown::check_and_record_with(exec, key, now, SMS_RESEND_COOLDOWN_MS)
             .map_err(|e| id_error_response(&e))?;
-        let _ = sms_cooldown::sweep_expired_with(exec, now, SMS_COOLDOWN_SWEEP_LIMIT);
+        if allowed {
+            let _ = sms_cooldown::sweep_expired_with(exec, now, SMS_COOLDOWN_SWEEP_LIMIT);
+        }
         Ok(allowed)
     })
 }

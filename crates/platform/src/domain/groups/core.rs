@@ -460,18 +460,31 @@ impl Platform {
         if !self.group_exists(group_id)? {
             return Ok(None);
         }
-        let mut guard = self
-            .group_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(hit) = guard.get(group_id) {
-            return Ok(Some(hit.clone()));
+        // 锁内只做只读快照；未命中时**先释放锁**再查库，避免持 std Mutex 跨同步
+        // DB 调用阻塞其它缓存读与 invalidate（#636 P2）。
+        let cached = {
+            let guard = self
+                .group_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.get(group_id).cloned()
+        };
+        if let Some(members) = cached {
+            return Ok(Some(members));
         }
         let members: Vec<String> = self
             .group_members(group_id)?
             .into_iter()
             .map(|m| m.user_id)
             .collect();
+        // 回填前双检：并发 miss 时可能已被其它线程填入，以缓存为准，不覆盖。
+        let mut guard = self
+            .group_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = guard.get(group_id) {
+            return Ok(Some(existing.clone()));
+        }
         guard.insert(group_id.to_string(), members.clone());
         Ok(Some(members))
     }

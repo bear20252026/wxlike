@@ -211,6 +211,12 @@ pub(in crate::domain) fn ensure_active_port(
 /// 与 `find_by_token` 分开：后者是设备管理面的纯会话读取，不关心账号状态；
 /// 认证咽喉必须把 `users.deleted_at` 和过期判定放进**同一条 SQL**，避免
 /// "先查会话、再查账号"之间被注销事务插队。过期行顺手删除，和旧实现一致。
+///
+/// #636 P1 两处收紧：
+/// * `s.audience = 'user'`：平台会话咽喉只接受 user audience；admin audience
+///   会话走独立的 admin 认证面，不能被普通 `actor_of`/`Authed` 当成用户身份。
+/// * 有效期内再过 `ensure_active_port` 治理闸门：`disabled`/未到期 `suspended`
+///   账号的既有会话一律认证失败（`Ok(None)` → 401），不能只在登录签发时拦。
 pub(in crate::domain) fn lookup_live(
     c: &crate::storage::StorageConnection<'_>,
     token: &str,
@@ -220,13 +226,20 @@ pub(in crate::domain) fn lookup_live(
         .query_row(
             "SELECT s.user_id, s.expires_at FROM sessions s
              JOIN users u ON u.id = s.user_id
-             WHERE s.token = ?1 AND u.deleted_at IS NULL",
+             WHERE s.token = ?1 AND u.deleted_at IS NULL AND s.audience = 'user'",
             crate::storage::params![token],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()?;
     match row {
-        Some((user_id, expires)) if expires > now => Ok(Some(user_id)),
+        Some((user_id, expires)) if expires > now => {
+            // 封禁按认证失败处理（不回 500）；其余存储错误继续上抛。
+            match ensure_active_port(c, &user_id, now) {
+                Ok(()) => Ok(Some(user_id)),
+                Err(PlatformError::Forbidden) => Ok(None),
+                Err(err) => Err(err),
+            }
+        }
         Some(_) => {
             c.execute(
                 "DELETE FROM sessions WHERE token = ?1",
@@ -896,6 +909,41 @@ mod tests {
             .expect("count meta");
         assert_eq!(meta, 0, "revoke must clean the sidecar");
         assert_eq!(repo.count_for_user(&user_id).unwrap(), 0);
+    }
+
+    #[test]
+    fn lookup_live_accepts_user_audience_and_rejects_admin_audience() {
+        let platform = Platform::in_memory().expect("in-memory platform");
+        let user_id = platform
+            .register("audience-tester", "pw123456")
+            .expect("register");
+        let conn = platform.db().acquire();
+        let repo = BackendSessionsRepo::new(&conn).expect("backend sessions repo");
+        let seed = |token: &str, audience: &str| {
+            repo.insert(&NewSession {
+                token,
+                user_id: &user_id,
+                created_at: 1,
+                expires_at: 10_000,
+                sid: Some(token),
+                device_id: "d1",
+                device_name: "phone",
+                ip: "127.0.0.1",
+                last_seen: 1,
+                audience,
+            })
+            .expect("seed session");
+        };
+        seed("user-token", "user");
+        seed("admin-token", "admin");
+
+        // user audience 会话在有效期内可认证（无治理封禁行 = active）。
+        assert_eq!(
+            lookup_live(&conn, "user-token", 100).unwrap().as_deref(),
+            Some(user_id.as_str())
+        );
+        // admin audience 会话不得被普通用户认证咽喉当成用户身份（#636 P1）。
+        assert_eq!(lookup_live(&conn, "admin-token", 100).unwrap(), None);
     }
 
     // ---- P2-10 补充：实现方契约（delete_expired_batch limit 边界 / 事务回滚 / 两层 Option）----

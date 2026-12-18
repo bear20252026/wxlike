@@ -11,7 +11,7 @@ use axum::Json;
 use serde_json::{json, Value};
 use wxlike_security::privacy::{self, MapPrefs, NotifyKind, PrivacyPrefs, SearchKey, Viewer};
 
-use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 use super::support::IdentityState;
 
@@ -73,9 +73,9 @@ pub(super) async fn privacy_evaluate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(_actor) = actor_of(&s.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
-    };
+    if let Err(response) = actor_or_response(&s.platform, &headers) {
+        return response;
+    }
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };

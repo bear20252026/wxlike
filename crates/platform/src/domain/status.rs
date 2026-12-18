@@ -350,8 +350,8 @@ pub(in crate::domain) const COL_STATUS_REACTIONS: usize = 12;
 fn sweep_and_log(state: &PlatformState) {
     match state.sweep_expired_statuses() {
         Ok(0) => {}
-        Ok(n) => println!("[platform] cleared {n} expired status(es)"),
-        Err(err) => eprintln!("[platform] status sweep failed: {err}"),
+        Ok(n) => tracing::info!(cleared = n, "expired status(es) cleared"),
+        Err(err) => tracing::error!(error = %err, "status sweep failed"),
     }
 }
 
@@ -362,7 +362,15 @@ pub fn spawn_status_sweeper(
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(every).await;
-            sweep_and_log(&state);
+            // #636 P2：同步 DB 清理进阻塞池，不占 Tokio worker。
+            let outcome = tokio::task::spawn_blocking({
+                let state = state.clone();
+                move || sweep_and_log(&state)
+            })
+            .await;
+            if let Err(join_err) = outcome {
+                tracing::error!(error = %join_err, "status sweep blocking task failed");
+            }
         }
     })
 }
