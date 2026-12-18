@@ -100,7 +100,10 @@ fn endpoint_from_cert(
     cert_der: CertificateDer<'static>,
     key_der: PrivatePkcs8KeyDer<'static>,
 ) -> anyhow::Result<quinn::Endpoint> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // rustls 0.23.48 起 `ring::default_provider()` 被标记 deprecated（ring 不支持
+    // 后量子算法）；改用官方默认的 aws-lc-rs provider（rustls 默认 feature，
+    // 已在本仓 Cargo.lock 中，不引入新 C 依赖）。
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut server_crypto = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("protocol versions")?
