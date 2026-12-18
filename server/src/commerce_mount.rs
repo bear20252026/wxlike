@@ -119,7 +119,7 @@ struct CommerceActions {
     platform: PlatformState,
 }
 
-use crate::mount_common::actor_of;
+use crate::mount_common::actor_or_response;
 
 /// `POST /api/v1/commerce/actions/{action}`：会话鉴权的命令分发。
 async fn commerce_action(
@@ -128,8 +128,9 @@ async fn commerce_action(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
     };
     // audience 闸门在解析 body 之前：不给未授权调用方任何参数探测面。
     if let Some(response) = audience_gate(&action, &state.platform, &headers) {
@@ -220,18 +221,22 @@ fn audience_gate(action: &str, platform: &PlatformState, headers: &HeaderMap) ->
     )
 }
 
-/// `GET /api/v1/commerce/callbacks/{operation_id}`：回调台账排障（会话鉴权）。
+/// `GET /api/v1/commerce/callbacks/{operation_id}`：回调台账排障（后台面）。
+///
+/// 台账按 `operation_id` 可直接索引供应商回调的状态/原因/事件标识，属于支付
+/// 运维数据；仅校验"存在任意登录态"会让普通用户遍历 `operation_id` 读取他人
+/// 支付回调（#636 P0 IDOR）。这里与 [`audience_gate`] 的后台面同口径：只认平台
+/// `x-admin-token`（没配 = 整面关闭，失败关闭）。回调台账不携带可在路由层比对的
+/// 属主字段（`operation_id` 是供应商侧长操作把手），故不做 actor 归属过滤；
+/// G14 商户/管理员 audience 落地后在此换成真实角色校验。
 async fn callback_lookup(
     State(state): State<CommerceActions>,
     Path(operation_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if actor_of(&state.platform, &headers).is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "UNAUTHORIZED"})),
-        )
-            .into_response();
+    let presented = headers.get("x-admin-token").and_then(|v| v.to_str().ok());
+    if !state.platform.admin_ok(presented) {
+        return error_response(StatusCode::FORBIDDEN, "FORBIDDEN");
     }
     let commerce = Arc::clone(&state.commerce);
     let ran = tokio::task::spawn_blocking(move || {
