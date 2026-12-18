@@ -247,7 +247,40 @@ async fn postgres_sms_http_fail_closed_and_resend_cooldown_on_pg() {
     );
 
     // 2) resend：首次过冷却/参数校验后诚实 501；60s 共享存储冷却内第二次 429。
-    let cid = format!("pg-sms-cid-{}", unique_suffix());
+    // #636 P1：resend 冷却键改为挑战行内已规范化手机号，且挑战必须存在（任意
+    // 虚构 challenge_id 不再能当冷却键/写垃圾行）。这里经端口播种一条真实挑战
+    // （测试 sender 投递成功），再用其 id 打 HTTP resend；501/429 断言不变。
+    let seed_phone = format!("137{:08}", unique_suffix() % 100_000_000);
+    let seed_device = format!("pg-sms-resend-dev-{}", unique_suffix());
+    let seed_pepper = b"pg-stage6-sms-pepper";
+    let seed_now = now_ms();
+    let cid = {
+        let platform = platform.clone();
+        let seed_phone = seed_phone.clone();
+        let seed_device = seed_device.clone();
+        tokio::task::spawn_blocking(move || {
+            platform.db().with_identity_exec(|exec| {
+                let issued = sms_channel::issue_and_deliver_with(
+                    exec,
+                    &OkSmsSender,
+                    &sms_channel::IssueAndDeliverInput {
+                        phone_raw: &seed_phone,
+                        default_cc: "+86",
+                        purpose: sms_channel::SmsPurpose::Login,
+                        device_id: &seed_device,
+                        ip: "127.0.0.1",
+                        pepper: seed_pepper,
+                        limits: login_challenge::DEFAULT_LIMITS,
+                        now: seed_now,
+                    },
+                )
+                .expect("seed challenge for resend cooldown");
+                issued.id
+            })
+        })
+        .await
+        .expect("seed challenge blocking task panicked")
+    };
     let resend_body = json!({ "challenge_id": cid, "purpose": "login" });
     let (s1, b1) = send(&app, "POST", "/api/login/resend", Some(resend_body.clone())).await;
     assert_eq!(
