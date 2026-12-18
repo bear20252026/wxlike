@@ -236,7 +236,7 @@ impl PostgresPool {
     /// 仍由 `scripts/pg_apply_migrations.sh` 预应用，并由 [`Self::require_objects`]
     /// / [`Self::require_columns`] 在打开连接时守卫。
     pub fn execute_script(&self, sql: &str) -> Result<()> {
-        self.block_on(sqlx::raw_sql(sql).execute(&self.pool))
+        self.block_on(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&self.pool))
             .map(|_| ())
             .map_err(|e| PlatformError::Storage(format!("postgres script: {e}")))
     }

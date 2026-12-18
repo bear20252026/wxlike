@@ -293,7 +293,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
         if exclude_id.is_some() {
             sql.push_str(" AND user_id <> $2");
         }
-        let mut query = sqlx::query_scalar::<_, String>(&sql).bind(name);
+        let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql)).bind(name);
         if let Some(exclude) = exclude_id {
             query = query.bind(exclude);
         }
