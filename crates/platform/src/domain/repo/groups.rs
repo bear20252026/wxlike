@@ -210,23 +210,6 @@ pub(in crate::domain) fn members_page(
     Ok(rows)
 }
 
-#[cfg(test)]
-mod members_page_sql_tests {
-    use super::members_page_sql;
-
-    #[test]
-    fn unlimited_sql_omits_limit_for_both_cursor_modes() {
-        assert!(!members_page_sql(true, true).contains("LIMIT"));
-        assert!(!members_page_sql(false, true).contains("LIMIT"));
-    }
-
-    #[test]
-    fn limited_sql_keeps_parameterized_limit() {
-        assert!(members_page_sql(true, false).contains("LIMIT ?4"));
-        assert!(members_page_sql(false, false).contains("LIMIT ?2"));
-    }
-}
-
 fn map_member(r: &crate::storage::StorageRow<'_>) -> Result<MemberRow> {
     Ok(MemberRow {
         user_id: r.get(0)?,
@@ -400,4 +383,21 @@ pub(in crate::domain) fn meta_of(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .optional()
+}
+
+#[cfg(test)]
+mod members_page_sql_tests {
+    use super::members_page_sql;
+
+    #[test]
+    fn unlimited_sql_omits_limit_for_both_cursor_modes() {
+        assert!(!members_page_sql(true, true).contains("LIMIT"));
+        assert!(!members_page_sql(false, true).contains("LIMIT"));
+    }
+
+    #[test]
+    fn limited_sql_keeps_parameterized_limit() {
+        assert!(members_page_sql(true, false).contains("LIMIT ?4"));
+        assert!(members_page_sql(false, false).contains("LIMIT ?2"));
+    }
 }

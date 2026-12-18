@@ -79,7 +79,7 @@ class AndroidHttpFavoritesGateway(
         while (true) {
             val (code, text) = executeHttp(encodedAction, params, token)
             if (code == HTTP_UNAUTHORIZED && !retriedAfter401 && refreshHandler != null) {
-                val refreshed = runCatching { refreshHandler.invoke() }.getOrNull()
+                val refreshed = runCatching { refreshHandler?.invoke() }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
                     authToken = refreshed
                     token = refreshed

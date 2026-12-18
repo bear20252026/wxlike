@@ -174,9 +174,9 @@ impl Platform {
     fn add_member_direct(&self, group: &str, user: &str) -> Result<()> {
         let (group, user) = (validate::id(group)?, validate::id(user)?);
         let c = self.db().acquire();
-        add_member_direct_on(&c, &group, &user)?;
+        add_member_direct_on(&c, group, user)?;
         drop(c);
-        self.invalidate_group(&group);
+        self.invalidate_group(group);
         Ok(())
     }
 

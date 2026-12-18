@@ -95,7 +95,7 @@ class AndroidHttpCallSignalingGateway(
             val (code, text) = executeHttp(method, path, payload, token)
             if (code == HTTP_UNAUTHORIZED && !retriedAfter401 && refreshHandler != null) {
                 // 401 → 续期一次；成功则用新 token 重试原请求恰好一次（与 SessionRequestRetry 同口径）。
-                val refreshed = runCatching { refreshHandler.invoke() }.getOrNull()
+                val refreshed = runCatching { refreshHandler?.invoke() }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
                     authToken = refreshed
                     token = refreshed

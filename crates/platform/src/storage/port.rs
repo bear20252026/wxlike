@@ -194,8 +194,7 @@ fn copy_quoted_body(
     quote: char,
     out: &mut String,
 ) {
-    loop {
-        let Some(d) = chars.next() else { break };
+    while let Some(d) = chars.next() {
         out.push(d);
         if d != quote {
             continue;
