@@ -176,6 +176,10 @@ impl TofuPins {
 
     /// `Ok(true)` = freshly pinned, `Ok(false)` = pin already matched,
     /// `Err` = pinned fingerprint differs (possible MITM or cert rotation).
+    ///
+    /// 注意：这是**独立工具/测试入口**，握手路径 [`connect_tofu`] 不调用它——
+    /// 握手回调里只做纯内存 [`TofuPins::check`]，指纹在 TLS 握手完全成功后才
+    /// 由 [`TofuVerifier::commit_pending`] 落盘（issue #634 P1-4）。
     pub fn check_or_pin(&mut self, server_name: &str, fingerprint: &str) -> Result<bool, String> {
         match self.pins.get(server_name) {
             Some(pinned) if pinned == fingerprint => Ok(false),
@@ -197,25 +201,76 @@ impl TofuPins {
         }
     }
 
-    /// Write the pins atomically: a temp file in the same directory, fsync,
-    /// then rename over the old store. A crash mid-write leaves the previous
-    /// pins intact instead of a half-written file that reads as "no pins".
+    /// 纯内存判定，**绝不写盘**：rustls 握手回调（`verify_server_cert`）里使用。
+    /// 首次见到返回 [`PinCheck::New`]，由调用方先 [`TofuPins::remember`] 暂存，
+    /// 等握手签名校验与连接建立全部成功后再提交落盘——伪造证书不会在握手
+    /// 失败前被钉住（issue #634 P1-4）。
+    pub(crate) fn check(&self, server_name: &str, fingerprint: &str) -> Result<PinCheck, String> {
+        match self.pins.get(server_name) {
+            Some(pinned) if pinned == fingerprint => Ok(PinCheck::Matched),
+            Some(pinned) => Err(format!(
+                "certificate fingerprint changed for '{server_name}': pinned {pinned}, saw {fingerprint}"
+            )),
+            None => Ok(PinCheck::New),
+        }
+    }
+
+    /// 把首次见到的指纹只记入内存；落盘由 [`TofuVerifier::commit_pending`] 负责。
+    pub(crate) fn remember(&mut self, server_name: &str, fingerprint: &str) {
+        self.pins
+            .insert(server_name.to_string(), fingerprint.to_string());
+    }
+
+    /// Write the pins atomically: a unique temp file in the same directory,
+    /// fsync, then rename over the old store. A crash mid-write leaves the
+    /// previous pins intact instead of a half-written file that reads as
+    /// "no pins".
+    ///
+    /// 临时文件名带 pid+nanos，避免多个连接/进程共用固定 `.tmp` 互相截断；
+    /// 写前合并磁盘最新内容，避免全量覆写丢掉并发新增的钉扎（issue #634 P1-4）。
     fn save(&self) -> std::io::Result<()> {
-        if let Some(dir) = self.path.parent() {
+        Self::write_atomic(&self.path, &self.pins)
+    }
+
+    /// 原子写盘的无状态实现：合并磁盘已有钉扎 → 唯一临时文件 → fsync → rename。
+    pub(crate) fn write_atomic(path: &Path, pins: &HashMap<String, String>) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        let mut tmp = self.path.clone().into_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        let body = serde_json::to_string_pretty(&self.pins)?;
+        // 合并磁盘最新快照：多个连接/进程各自持有启动时的内存副本，直接全量
+        // 覆写会丢失其他连接并发新增的钉扎。磁盘已有键全部保留，本次内存值
+        // 对同名键优先（本次连接刚验证过的指纹）。
+        let mut merged = pins.clone();
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(disk) = serde_json::from_str::<HashMap<String, String>>(&text) {
+                for (k, v) in disk {
+                    merged.entry(k).or_insert(v);
+                }
+            }
+        }
+        let body = serde_json::to_string_pretty(&merged).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("serialize pin store: {e}"),
+            )
+        })?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("pins.json");
+        let tmp = path.with_file_name(format!("{file_name}.tmp.{}.{nanos}", std::process::id()));
         {
             let mut file = std::fs::File::create(&tmp)?;
             file.write_all(body.as_bytes())?;
             file.sync_all()?;
         }
-        match std::fs::rename(&tmp, &self.path) {
+        match std::fs::rename(&tmp, path) {
             Ok(()) => Ok(()),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
@@ -235,6 +290,15 @@ impl TofuPins {
     pub fn is_empty(&self) -> bool {
         self.pins.is_empty()
     }
+}
+
+/// 握手回调里的纯内存判定结果（不代表已落盘）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinCheck {
+    /// 指纹与已钉扎值一致。
+    Matched,
+    /// 首次见到该名字，待握手成功后提交。
+    New,
 }
 
 /// SHA-256 of the DER encoding, hex-encoded: the fingerprint we pin.
@@ -259,15 +323,13 @@ pub async fn connect_tofu(
     // Fail closed on an unreadable/corrupt pin store (M-04): an empty trust set
     // would silently re-pin whatever this connection sees.
     let pins = TofuPins::load_checked(pins_path).context("pin store")?;
-    let verifier = TofuVerifier {
-        provider: provider.clone(),
-        pins: Mutex::new(pins),
-    };
+    // 保留 Arc 句柄：握手成功后由 connect_tofu 显式提交 pending 钉扎。
+    let verifier = Arc::new(TofuVerifier::new(provider.clone(), pins));
     let mut crypto = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("protocol versions")?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_custom_certificate_verifier(verifier.clone())
         .with_no_client_auth();
     crypto.alpn_protocols = vec![b"wxlike/1".to_vec()];
 
@@ -282,6 +344,10 @@ pub async fn connect_tofu(
         .context("connect")?
         .await
         .map_err(|e| anyhow::anyhow!("handshake rejected: {e}"))?;
+    // connect().await 返回即 TLS 握手（含证书链与签名校验）完整成功；
+    // 此时才把首次钉扎原子落盘。握手失败会在上面的 `?` 处返回，伪造证书
+    // 不会被写入（issue #634 P1-4）。落盘失败同样 fail-closed：放弃连接。
+    verifier.commit_pending().await?;
     Ok(conn)
 }
 
@@ -289,6 +355,43 @@ pub async fn connect_tofu(
 struct TofuVerifier {
     provider: Arc<rustls::crypto::CryptoProvider>,
     pins: Mutex<TofuPins>,
+    /// 首次见到、待握手成功后提交的 `(server_name, fingerprint)`。
+    /// 握手失败时 verifier 随连接丢弃，pending 永不落盘。
+    pending: Mutex<Option<(String, String)>>,
+}
+
+impl TofuVerifier {
+    fn new(provider: Arc<rustls::crypto::CryptoProvider>, pins: TofuPins) -> Self {
+        Self {
+            provider,
+            pins: Mutex::new(pins),
+            pending: Mutex::new(None),
+        }
+    }
+
+    /// 握手成功后把 pending 钉扎原子写入磁盘（阻塞 IO 放到 blocking 线程池，
+    /// 避免在 Tokio worker 上同步 fsync）。
+    async fn commit_pending(&self) -> anyhow::Result<()> {
+        let pending = poison(&self.pending).take();
+        let Some((name, fingerprint)) = pending else {
+            return Ok(());
+        };
+        let (path, pins) = {
+            let guard = poison(&self.pins);
+            (guard.path().to_path_buf(), guard.pins.clone())
+        };
+        let path_for_task = path.clone();
+        let write =
+            tokio::task::spawn_blocking(move || TofuPins::write_atomic(&path_for_task, &pins));
+        write
+            .await
+            .map_err(|e| anyhow::anyhow!("pin persist task panicked: {e}"))?
+            .map_err(|e| {
+                anyhow::anyhow!("could not persist pin for '{name}' ({fingerprint}): {e}")
+            })?;
+        // pending 已在开头 take 取出；提交成功即完成，无需再写回。
+        Ok(())
+    }
 }
 
 fn server_name_key(name: &ServerName<'_>) -> String {
@@ -309,10 +412,18 @@ impl ServerCertVerifier for TofuVerifier {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let fingerprint = cert_fingerprint(end_entity);
+        let name = server_name_key(server_name);
         let mut pins = poison(&self.pins);
-        pins.check_or_pin(&server_name_key(server_name), &fingerprint)
-            .map(|_| ServerCertVerified::assertion())
-            .map_err(rustls::Error::General)
+        match pins.check(&name, &fingerprint) {
+            Ok(PinCheck::Matched) => Ok(ServerCertVerified::assertion()),
+            Ok(PinCheck::New) => {
+                // 只暂存到内存：真正落盘发生在握手成功后的 commit_pending。
+                pins.remember(&name, &fingerprint);
+                *poison(&self.pending) = Some((name, fingerprint));
+                Ok(ServerCertVerified::assertion())
+            }
+            Err(e) => Err(rustls::Error::General(e)),
+        }
     }
 
     fn verify_tls12_signature(
@@ -349,6 +460,106 @@ impl ServerCertVerifier for TofuVerifier {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_pin_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "wxlike-tofu-{tag}-{}-{nanos}.json",
+            std::process::id()
+        ))
+    }
+
+    /// 握手回调里的 `check` 必须是纯内存判定：首次见到指纹时文件不得被写入，
+    /// 落盘只发生在显式 save/commit 之后（issue #634 P1-4）。
+    #[test]
+    fn new_pin_is_not_written_until_explicit_save() {
+        let path = temp_pin_path("pending");
+        let mut pins = TofuPins::load_checked(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(pins.check("example.com", "fp1").unwrap(), PinCheck::New);
+        assert!(
+            !path.exists(),
+            "check must not persist before handshake success"
+        );
+        pins.remember("example.com", "fp1");
+        assert!(!path.exists(), "remember is memory-only");
+        pins.save().unwrap();
+        assert!(path.exists());
+        let reloaded = TofuPins::load_checked(&path).unwrap();
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(
+            reloaded.check("example.com", "fp1").unwrap(),
+            PinCheck::Matched
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 指纹不一致必须报错且不得替换/写入既有钉扎（伪造证书不落盘）。
+    #[test]
+    fn mismatch_is_reported_and_never_mutates() {
+        let path = temp_pin_path("mismatch");
+        let mut pins = TofuPins::load_checked(&path).unwrap();
+        pins.remember("example.com", "good");
+        pins.save().unwrap();
+
+        let mut pins = TofuPins::load_checked(&path).unwrap();
+        let err = pins.check("example.com", "evil").unwrap_err();
+        assert!(err.contains("changed"), "got: {err}");
+        assert_eq!(
+            pins.check("example.com", "good").unwrap(),
+            PinCheck::Matched,
+            "the original pin must survive a mismatch attempt"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 两个持有旧快照的实例并发保存时，写前合并磁盘内容，不得全量覆写丢钉扎；
+    /// 唯一临时文件名不得残留（issue #634 P1-4）。
+    #[test]
+    fn stale_snapshot_saves_merge_instead_of_losing_pins() {
+        let path = temp_pin_path("merge");
+        let mut a = TofuPins::load_checked(&path).unwrap();
+        let mut b = TofuPins::load_checked(&path).unwrap();
+        a.remember("a.example", "fp-a");
+        a.save().unwrap();
+        // b 仍持有启动时的空快照，保存时必须合并磁盘上的 a 钉扎。
+        b.remember("b.example", "fp-b");
+        b.save().unwrap();
+
+        let merged = TofuPins::load_checked(&path).unwrap();
+        assert_eq!(
+            merged.len(),
+            2,
+            "merge-on-write must preserve concurrent pins"
+        );
+        assert_eq!(
+            merged.check("a.example", "fp-a").unwrap(),
+            PinCheck::Matched
+        );
+        assert_eq!(
+            merged.check("b.example", "fp-b").unwrap(),
+            PinCheck::Matched
+        );
+
+        let prefix = format!("{}.tmp.", path.file_name().unwrap().to_string_lossy());
+        let leftovers = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with(&prefix))
+            .count();
+        assert_eq!(leftovers, 0, "unique temp files must be renamed away");
+        let _ = std::fs::remove_file(&path);
     }
 }
 

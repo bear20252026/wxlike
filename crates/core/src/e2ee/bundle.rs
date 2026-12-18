@@ -63,6 +63,20 @@ impl PreKeyBundle {
         buf
     }
 
+    /// 验签并把包绑定到调用方请求的目标 `user_id`（issue #634 P0-1）。
+    ///
+    /// [`PreKeyBundle::verify_signature`] 只证明包由其自带的签名钥自签，
+    /// 零信任密钥目录模型下恶意服务端仍可把**攻击者自己的合法签名包**返回给
+    /// 发起方。这里额外要求包内 `user_id` 与请求的 `peer_user_id` 完全一致，
+    /// 否则一律 [`CryptoError::UnverifiedBundle`]，绝不开始会话。
+    pub fn verify_for_user(&self, expected_user_id: &str) -> Result<()> {
+        self.verify_signature()?;
+        if self.user_id != expected_user_id {
+            return Err(CryptoError::UnverifiedBundle);
+        }
+        Ok(())
+    }
+
     /// Fail-closed signature check: the identity binding must verify, and
     /// every one-time key must carry a valid signature by the same Ed25519
     /// key (this is what stops the directory from splicing a fresh-looking

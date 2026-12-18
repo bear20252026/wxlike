@@ -42,6 +42,7 @@ impl Crypto {
                         DmSnapshot {
                             session: state.session.pickle(),
                             chain_pos: state.chain_pos.clone(),
+                            peer_identity: state.peer_identity.clone(),
                         },
                     )
                 })
@@ -50,15 +51,29 @@ impl Crypto {
                 .groups
                 .iter()
                 .map(|(id, state)| {
+                    // 每个发送者的会话 Vec 按导入时间有序（最旧→最新）：
+                    // 最后一代写入旧格式 `inbound`，其余写入 `inbound_history`。
+                    let mut inbound = std::collections::HashMap::new();
+                    let mut inbound_history = std::collections::HashMap::new();
+                    for (sender, sessions) in &state.inbound {
+                        if let Some(latest) = sessions.last() {
+                            inbound.insert(sender.clone(), latest.pickle());
+                            let history: Vec<_> = sessions
+                                .iter()
+                                .take(sessions.len().saturating_sub(1))
+                                .map(InboundGroupSession::pickle)
+                                .collect();
+                            if !history.is_empty() {
+                                inbound_history.insert(sender.clone(), history);
+                            }
+                        }
+                    }
                     (
                         id.clone(),
                         GroupSnapshot {
                             outbound: state.outbound.as_ref().map(GroupSession::pickle),
-                            inbound: state
-                                .inbound
-                                .iter()
-                                .map(|(sender, s)| (sender.clone(), s.pickle()))
-                                .collect(),
+                            inbound,
+                            inbound_history,
                         },
                     )
                 })
@@ -96,18 +111,30 @@ impl Crypto {
         for (peer, state) in snap.dm {
             let mut dm = DmState::new(Session::from_pickle(state.session));
             dm.chain_pos = state.chain_pos;
+            dm.peer_identity = state.peer_identity;
             crypto.dm.insert(peer, dm);
         }
         for (id, state) in snap.groups {
+            // 旧格式 `inbound`（最新一代）+ 新字段 `inbound_history`（旧代）重组为
+            // 按导入时间有序的 Vec；旧快照缺 history 时只有最新一代。
+            let mut inbound = std::collections::HashMap::new();
+            for (sender, latest) in state.inbound {
+                // 消费该发送者的旧代 pickle（旧快照缺 history 时为空），再追加最新一代。
+                let mut sessions: Vec<InboundGroupSession> = state
+                    .inbound_history
+                    .remove(&sender)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(InboundGroupSession::from_pickle)
+                    .collect();
+                sessions.push(InboundGroupSession::from_pickle(latest));
+                inbound.insert(sender, sessions);
+            }
             crypto.groups.insert(
                 id,
                 GroupState {
                     outbound: state.outbound.map(GroupSession::from_pickle),
-                    inbound: state
-                        .inbound
-                        .into_iter()
-                        .map(|(sender, s)| (sender, InboundGroupSession::from_pickle(s)))
-                        .collect(),
+                    inbound,
                 },
             );
         }

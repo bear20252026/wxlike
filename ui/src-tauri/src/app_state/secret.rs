@@ -103,39 +103,46 @@ impl AppState {
 
     /// 这个会话是不是秘密聊天（发送/转发闸门用）。
     ///
-    /// 命中缓存就返回；否则问一次服务端。**查询失败时返回 false**：这是
-    /// 客户端的显示/存储承诺，不是访问控制——服务端抖一下就"所有消息都
-    /// 发不出去"是更坏的失败模式。真正的强制在 `secret_settings` 与
-    /// 客户端把消息加密这两件事上。
-    pub(crate) fn conv_is_secret(&self, conv_id: &str) -> bool {
+    /// 命中缓存就返回；否则问一次服务端。**缓存未命中且查询失败/响应畸形时
+    /// 返回 `Err`（fail-closed）**：调用方必须拒绝明文发送，绝不能把"未知"
+    /// 当成"非秘密"静默放行（issue #634 P0-2）。本地缓存由 `local_open` 从
+    /// 本地库恢复，离线时已配置过的会话仍有确定答案。
+    pub(crate) fn conv_is_secret(&self, conv_id: &str) -> Result<bool, String> {
         if let Some(v) = self
             .secret_convs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(conv_id)
         {
-            return *v;
+            return Ok(*v);
         }
         match self.secret_state(conv_id) {
-            Ok(state) => state["enabled"].as_bool().unwrap_or(false),
-            Err(_) => false,
+            Ok(state) => state["enabled"].as_bool().ok_or_else(|| {
+                format!("秘密会话状态响应缺少 enabled 字段：{conv_id}")
+            }),
+            Err(e) => Err(format!(
+                "无法确认会话 {conv_id} 的秘密聊天状态，已拒绝明文发送：{e}"
+            )),
         }
     }
 
-    /// 会话的消失消息 TTL（毫秒，0 = 关）。先看本地缓存，查不到再问服务端；
-    /// 两边都不可知时按 0 处理。
-    pub(crate) fn conv_ttl_ms(&self, conv_id: &str) -> u64 {
+    /// 会话的消失消息 TTL（毫秒，0 = 关）。先看本地缓存，查不到再问服务端。
+    /// **两边都不可知时返回 `Err` 而不是静默按 0 处理**（issue #634 P0-2）：
+    /// 调用方（本地历史过滤）必须显式失败，不能让"未知 TTL"退化成"永不消失"。
+    pub(crate) fn conv_ttl_ms(&self, conv_id: &str) -> Result<u64, String> {
         if let Some(ttl) = self
             .secret_ttls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(conv_id)
         {
-            return *ttl;
+            return Ok(*ttl);
         }
-        self.secret_state(conv_id)
-            .ok()
-            .and_then(|v| v["ttl_ms"].as_u64())
-            .unwrap_or(0)
+        match self.secret_state(conv_id) {
+            Ok(state) => state["ttl_ms"].as_u64().ok_or_else(|| {
+                format!("秘密会话 TTL 响应缺少 ttl_ms 字段：{conv_id}")
+            }),
+            Err(e) => Err(format!("无法确认会话 {conv_id} 的消失消息 TTL：{e}")),
+        }
     }
 }

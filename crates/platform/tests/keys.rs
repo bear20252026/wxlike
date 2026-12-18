@@ -548,3 +548,173 @@ async fn key_draining_attack_is_throttled() {
     }
     assert!(saw_throttle, "the drain loop must hit the rate limit");
 }
+
+/// P1-6（issue #634）：`shares_group` 必须排除已解散群，`may_claim_keys_of`
+/// 必须检查双向 blocks——被拉黑方与已解散群的前成员都不能消耗目标 OTK。
+#[tokio::test]
+async fn blocked_and_dissolved_group_cannot_claim_otks() {
+    let state = platform();
+    let app = app(state.clone());
+    let (alice_id, alice_token) = signup(&app, "alice").await;
+    let (bob_id, bob_token) = signup(&app, "bob").await;
+
+    let bundle = Crypto::new(Device::new()).bundle_limited(&alice_id, 8);
+    call(
+        &app,
+        req(
+            "POST",
+            "/api/keys",
+            Some(serde_json::to_value(&bundle).unwrap()),
+            Some(&alice_token),
+        ),
+    )
+    .await;
+
+    // 活跃同群：bob 可以认领。
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "g", "member_ids": [bob_id]})),
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let gid = body["group_id"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "active shared group allows claim");
+
+    // 解散后：前成员不再共享活跃群，认领被拒（无存在性 oracle，统一 404）。
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/groups/{gid}/dissolve"),
+            None,
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "dissolved group must not grant claim"
+    );
+
+    // 新活跃群 + alice 拉黑 bob：被拉黑方拒绝。
+    let (_, body) = call(
+        &app,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "g2", "member_ids": [bob_id]})),
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    let gid2 = body["group_id"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/blocks/{bob_id}"),
+            None,
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "blocked caller must not claim"
+    );
+
+    // 解除拉黑后，活跃同群路径恢复。
+    call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/blocks/{bob_id}"),
+            None,
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unblock restores the active-group claim path"
+    );
+
+    // 反向：bob 拉黑 alice 时，bob 作为认领方同样被拒（双向 blocks）。
+    let (status, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/blocks/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a caller who blocked the target must not claim either"
+    );
+    let _ = gid2;
+}

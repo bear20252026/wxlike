@@ -34,7 +34,9 @@ fn envelope_round_trips_and_binds_the_second_message_to_the_session() {
     let second = alice
         .seal_envelope("alice", "a1", "bob", "b1", 0, None, b"again")
         .unwrap();
-    let local = bob.session_id_with("alice").expect("session established");
+    let local = bob
+        .session_id_for_device("alice", "a1")
+        .expect("session established");
     assert_eq!(
         second.session_id, local,
         "seal/open agree on the session id"

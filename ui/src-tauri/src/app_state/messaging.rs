@@ -292,10 +292,10 @@ impl AppState {
             .and_then(|v| v.as_str())
             .filter(|v| !v.is_empty())
             .ok_or("转发缺少源会话")?;
-        if self.conv_is_secret(from) {
+        if self.conv_is_secret(from)? {
             return Err("秘密聊天的消息不能转发".into());
         }
-        if self.conv_is_secret(to_conv) {
+        if self.conv_is_secret(to_conv)? {
             return Err("不能转发到秘密聊天".into());
         }
         self.send_body(
@@ -348,12 +348,13 @@ impl AppState {
             return Err("没有选中要合并转发的消息".into());
         }
         // 与单条转发同一条规则：任何一条来自秘密会话，整批都不发。
-        if items.iter().any(|item| {
-            item.get("conv_id")
-                .and_then(|v| v.as_str())
-                .is_some_and(|from| self.conv_is_secret(from))
-        }) {
-            return Err("选中项里有秘密聊天的消息，不能转发".into());
+        // 状态查询失败同样 fail-closed（`?` 直接中止整批转发）。
+        for item in items {
+            if let Some(from) = item.get("conv_id").and_then(|v| v.as_str()) {
+                if self.conv_is_secret(from)? {
+                    return Err("选中项里有秘密聊天的消息，不能转发".into());
+                }
+            }
         }
         self.send_body(
             to_conv,

@@ -86,6 +86,32 @@ impl LocalStore {
         Ok(out)
     }
 
+    /// 启动恢复用：读回**全部**秘密会话设置（含 `enabled=0` 的行，TTL 可能为 0）。
+    ///
+    /// 与 [`Self::load_secret_ttls`]（只给清理线程返回生效 TTL）不同，这里同时
+    /// 恢复开关与 TTL 缓存：重启后 `secret_convs` 不再为空，发送闸门在离线时也能
+    /// 命中本地答案，而不是缓存未命中后查询失败即 fail-open（issue #634 P0-2）。
+    pub fn load_secret_settings(
+        &self,
+    ) -> anyhow::Result<std::collections::HashMap<String, (bool, u64)>> {
+        let c = self.lock();
+        let mut stmt =
+            c.prepare("SELECT conv_id, enabled, ttl_ms FROM secret_ttls")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? != 0,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (conv, enabled, ttl) = row?;
+            out.insert(conv, (enabled, ttl.max(0) as u64));
+        }
+        Ok(out)
+    }
+
     /// 删除所有 `sent_at + ttl <= now` 的本地行。返回删除条数。
     pub fn purge_expired(&self, ttls: &[(String, u64)], now_ms: u64) -> anyhow::Result<usize> {
         let mut c = self.lock();
