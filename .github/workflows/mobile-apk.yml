@@ -68,6 +68,15 @@ jobs:
             "build-tools;35.0.0" \
             "ndk;27.2.12479018"
 
+      # 版本矩阵（2026-12-18 与 android 线交接核对，基准 origin/main 230a187）：
+      #   当前活跃构建：Gradle 8.11.1（本步骤功能性下载，本 PR 不改动）+ AGP 8.7.3
+      #   （apps/mobile-android/build.gradle.kts）+ compileSdk/targetSdk 35 +
+      #   build-tools 35.0.0 + NDK 27.2.12479018。
+      #   android 线将在本 PR 合并后另发 bump PR：Gradle 9.6.0（AGP 9.5.3 最低要求）、
+      #   AGP 9.5.3、compileSdk/targetSdk 37、build-tools 36.0.0、NDK 28.2.13676358。
+      #   届时本步骤的 8.11.1 下载 URL/解压路径与下方 build-tools/35.0.0/apksigner
+      #   路径需同步更新；本 PR 仅在 ci/jobs/mobile-android/job.yml 追加预装
+      #   android-37 / build-tools;36.0.0 / NDK 28.2，不提前做功能性版本 bump。
       - name: Install Gradle 8.11.1
         shell: bash
         run: |
@@ -126,6 +135,7 @@ jobs:
           ls -lh "$APK"
           sha256sum "$APK"
           unzip -l "$APK" | grep -E 'lib/(arm64-v8a|armeabi-v7a|x86_64)/libwxlike_ffi.so'
+          # 活跃 build-tools 35.0.0；android 线 bump 到 36.0.0 时同步修改此路径。
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
           # 硬断言：必须是固定发布密钥（CN=WxLike），不能是每次现生成的 Debug 证书。

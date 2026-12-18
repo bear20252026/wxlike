@@ -778,9 +778,9 @@ jobs:
     - name: Verify shell↔core contract (actions / FFI types / core methods)
       shell: bash
       run: node scripts/mobile/verify-bindings.mjs --skip-build
-    - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
+    - name: Install Android SDK packages (active android-35 + pre-staged android-37/build-tools36)
       shell: bash
-      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\"\n"
+      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\" \\\n  \"platforms;android-37\" \\\n  \"build-tools;36.0.0\"\n"
     - name: Android NDK/SDK + Gradle preflight (diagnostic)
       id: preflight
       shell: bash
