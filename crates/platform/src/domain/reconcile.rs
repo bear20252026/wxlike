@@ -210,7 +210,19 @@ pub fn spawn_reconciler(
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(every).await;
-            report_reconcile(state.reconcile());
+            // #636 P2：`reconcile()` 是同步 DB 扫描，必须进阻塞池，不能压在
+            // Tokio worker 线程上（多节点/大表时会卡住同 runtime 的 HTTP 任务）。
+            let outcome = tokio::task::spawn_blocking({
+                let state = state.clone();
+                move || state.reconcile()
+            })
+            .await;
+            match outcome {
+                Ok(report) => report_reconcile(report),
+                Err(join_err) => {
+                    tracing::error!(error = %join_err, "reconcile blocking task panicked");
+                }
+            }
         }
     })
 }

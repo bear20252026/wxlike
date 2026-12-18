@@ -61,11 +61,12 @@ pub struct CatalogStore {
 }
 
 impl CatalogStore {
-    /// 打开（或新建）落盘目录。目录不可用是依赖问题，如实报错。
+    /// 打开（或新建）落盘目录。目录不可用是依赖问题，如实报错；文件存在但
+    /// JSON 损坏时不静默重置为空目录（#636 P2），直接上抛解析错误。
     pub fn open(path: PathBuf) -> anyhow::Result<Self> {
         let entries = if path.exists() {
             let bytes = std::fs::read(&path)?;
-            serde_json::from_slice(&bytes).unwrap_or_default()
+            serde_json::from_slice(&bytes)?
         } else {
             Vec::new()
         };
@@ -97,7 +98,8 @@ impl CatalogStore {
             std::fs::create_dir_all(parent)?;
         }
         let bytes = serde_json::to_vec_pretty(entries)?;
-        let tmp = self.path.with_extension("tmp");
+        // 唯一临时名（pid+纳秒），避免并发/多进程共用固定 `.tmp` 互相覆盖。
+        let tmp = crate::mount_common::unique_tmp_path(&self.path);
         std::fs::write(&tmp, &bytes)?;
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
