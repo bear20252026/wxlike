@@ -58,6 +58,9 @@ pub(in crate::domain) fn request_by_pair(
     Ok(row)
 }
 
+/// 新建 pending 好友申请。SQL 收敛到
+/// [`wxlike_relations::friend::insert_friend_request_via`]（经 `RelExec` 端口，
+/// SQLite/PG 同一份）；重复申请判定与双向通讯录日志仍在平台域层。
 pub(in crate::domain) fn insert_request(
     c: &StorageConnection<'_>,
     id: &str,
@@ -66,24 +69,24 @@ pub(in crate::domain) fn insert_request(
     message: &str,
     now: i64,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO friend_requests(id, from_uid, to_uid, message, status, created_at) VALUES(?1, ?2, ?3, ?4, 'pending', ?5)",
-        params![id, from_uid, to_uid, message, now],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::insert_friend_request_via(&exec, id, from_uid, to_uid, message, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
+/// 重开申请（平台口径：无条件置回 pending，不校验旧状态）。SQL 收敛到
+/// [`wxlike_relations::friend::reopen_friend_request_via`]。
 pub(in crate::domain) fn reopen_request(
     c: &StorageConnection<'_>,
     id: &str,
     message: &str,
     now: i64,
 ) -> Result<()> {
-    c.execute(
-        "UPDATE friend_requests SET status = 'pending', message = ?2, created_at = ?3 WHERE id = ?1",
-        params![id, message, now],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::reopen_friend_request_via(&exec, id, message, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 pub(in crate::domain) fn request_by_id(
@@ -100,22 +103,27 @@ pub(in crate::domain) fn request_by_id(
     Ok(row)
 }
 
+/// 条件接受申请：仅 pending 行被置为 accepted，返回是否命中（并发抢占由调用方
+/// 据 `false` 转 Conflict）。SQL 收敛到
+/// [`wxlike_relations::friend::accept_friend_request_via`]。
 pub(in crate::domain) fn accept_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
-    let changed = c.execute(
-        "UPDATE friend_requests SET status = 'accepted' WHERE id = ?1 AND status = 'pending'",
-        params![req_id],
-    )?;
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    let changed = wxlike_relations::friend::accept_friend_request_via(&exec, req_id)
+        .map_err(crate::error::PlatformError::from)?;
     Ok(changed == 1)
 }
 
+/// 条件拒绝申请：仅 pending 行被置为平台口径的 `declined`（非富命令的 `rejected`）。
+/// SQL 收敛到 [`wxlike_relations::friend::decline_friend_request_via`]。
 pub(in crate::domain) fn decline_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
-    let changed = c.execute(
-        "UPDATE friend_requests SET status = 'declined' WHERE id = ?1 AND status = 'pending'",
-        params![req_id],
-    )?;
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    let changed = wxlike_relations::friend::decline_friend_request_via(&exec, req_id)
+        .map_err(crate::error::PlatformError::from)?;
     Ok(changed == 1)
 }
 
+/// 幂等写入单向好友行（`ON CONFLICT DO NOTHING`）；双向由接受流程调用两次。
+/// SQL 收敛到 [`wxlike_relations::friend::ensure_friend_via`]。
 pub(in crate::domain) fn ensure_friend(
     c: &StorageConnection<'_>,
     user_id: &str,
@@ -123,11 +131,10 @@ pub(in crate::domain) fn ensure_friend(
     source: &str,
     now: i64,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO friends(user_id, friend_id, remark, source, created_at) VALUES(?1, ?2, '', ?3, ?4) ON CONFLICT(user_id, friend_id) DO NOTHING",
-        params![user_id, friend_id, source, now],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::ensure_friend_via(&exec, user_id, friend_id, source, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 pub(in crate::domain) fn incoming_requests(
@@ -197,29 +204,31 @@ pub(in crate::domain) fn are_friends(c: &StorageConnection<'_>, a: &str, b: &str
     Ok(hit.is_some())
 }
 
+/// 更新某方向好友备注，返回是否命中（调用方据 `false` 转 NotFound）。
+/// SQL 收敛到 [`wxlike_relations::friend::set_friend_remark_via`]。
 pub(in crate::domain) fn set_remark(
     c: &StorageConnection<'_>,
     me: &str,
     friend: &str,
     remark: &str,
 ) -> Result<bool> {
-    let changed = c.execute(
-        "UPDATE friends SET remark = ?1 WHERE user_id = ?2 AND friend_id = ?3",
-        params![remark, me, friend],
-    )?;
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    let changed = wxlike_relations::friend::set_friend_remark_via(&exec, remark, me, friend)
+        .map_err(crate::error::PlatformError::from)?;
     Ok(changed == 1)
 }
 
+/// 按方向删除好友行（单向；双向由移除流程调用两次，忽略行数）。
+/// SQL 收敛到 [`wxlike_relations::friend::delete_friend_via`]。
 pub(in crate::domain) fn delete_friend(
     c: &StorageConnection<'_>,
     user_id: &str,
     friend_id: &str,
 ) -> Result<()> {
-    c.execute(
-        "DELETE FROM friends WHERE user_id = ?1 AND friend_id = ?2",
-        params![user_id, friend_id],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::delete_friend_via(&exec, user_id, friend_id)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 pub(in crate::domain) fn changes(
