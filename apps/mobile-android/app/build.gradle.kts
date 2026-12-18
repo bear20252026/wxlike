@@ -9,7 +9,7 @@ import java.util.Properties
 // 第二套发送队列：消息/outbox 真相在 Rust core（client-native Session）。
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    // AGP 9 内置 Kotlin：不再 apply org.jetbrains.kotlin.android（KGP 由 AGP 内置提供）。
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -53,12 +53,13 @@ val releaseStoreFile: File? = releaseStorePath?.let { p ->
 
 android {
     namespace = "com.wxlike.mobile"
-    compileSdk = 35
+    // AGP 9.5 支持的最高 API 为 37（见 AGP 9.5 发布说明）；显式声明覆盖旧值 35。
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.wxlike.mobile"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 9
         versionName = "0.6.1"
 
@@ -129,10 +130,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -140,9 +137,11 @@ android {
 
     // 直接把 regenerate.sh 生成的 Kotlin 绑定目录作为源码根接入（包名 uniffi.wxlike_ffi）。
     // 注意：不要再把 copy 目标目录也加进来，否则同一批 .kt 会被编译两次（duplicate class）。
+    // AGP 9 内置 Kotlin：Kotlin 源目录必须走 android.sourceSets.kotlin；
+    // 旧的 java.srcDir(...) 接入 .kt 在 built-in Kotlin 下不受支持（官方迁移步骤 4）。
     sourceSets {
         getByName("main") {
-            java.srcDir(ffiGeneratedDir)
+            kotlin.srcDir(ffiGeneratedDir)
         }
     }
 
@@ -150,6 +149,15 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+// AGP 9 内置 Kotlin：原 android.kotlinOptions{} 已迁移为顶层 kotlin.compilerOptions{}。
+// 官方迁移文档：built-in Kotlin 下 jvmTarget 默认继承 android.compileOptions.targetCompatibility
+// （本工程为 17）；此处仍显式声明 JVM_17，避免歧义并与 Java 17 对齐。
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 
@@ -181,14 +189,14 @@ tasks.named("preBuild") {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -196,7 +204,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     // UniFFI 生成代码依赖 JNA（com.sun.jna.*）。5.14.0 是验收文档确认可解析
     // com.sun.jna.internal.Cleaner.register 的版本；必须用 @aar 取 Android 原生库。
