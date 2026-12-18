@@ -103,7 +103,7 @@ fn find_set_clause_end(sql: &str, set_start: usize) -> usize {
 }
 
 /// 大小写不敏感匹配由任意空白符（含换行/制表符）分隔的关键字序列，返回 `(起始, 结束)` 字节偏移。
-fn find_keyword_seq_ci(haystack: &str, words: &[&str]) -> Option<(usize, usize)> {
+pub(super) fn find_keyword_seq_ci(haystack: &str, words: &[&str]) -> Option<(usize, usize)> {
     let bytes = haystack.as_bytes();
     let mut tokens: Vec<(usize, usize)> = Vec::new();
     let mut in_single = false;
@@ -189,7 +189,7 @@ fn qualify_assignment(assignment: &str, table: &str) -> String {
         .rsplit('.')
         .next()
         .unwrap_or(lhs_raw);
-    let new_rhs = qualify_rhs(rhs, lhs, table);
+    let new_rhs = qualify_rhs(rhs, table);
     format!("{lhs_raw} = {new_rhs}")
 }
 
@@ -218,8 +218,84 @@ fn find_assignment_eq(s: &str) -> Option<usize> {
     None
 }
 
-/// 扫描 RHS，把与 `lhs` 同名且未被 `.` 限定的标识符替换为 `table.lhs`。
-fn qualify_rhs(rhs: &str, lhs: &str, table: &str) -> String {
+/// SET RHS 表达式里出现的非列引用裸词：SQL 关键字、字面量与常见类型名。
+/// 这些词不能被限定成 `table.word`，否则会生成非法 SQL（#635 P1-2）。
+const RHS_NON_COLUMN_WORDS: &[&str] = &[
+    // 字面量 / 布尔
+    "null",
+    "true",
+    "false",
+    // 表达式关键字
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "and",
+    "or",
+    "not",
+    "is",
+    "in",
+    "like",
+    "ilike",
+    "between",
+    "as",
+    "distinct",
+    "exists",
+    "collate",
+    "asc",
+    "desc",
+    // 无括号的时间函数/伪列
+    "current_timestamp",
+    "current_date",
+    "current_time",
+    "localtimestamp",
+    "localtime",
+    "now",
+    // 冲突行伪表（必须显式 `excluded.col`，裸用不应被限定）
+    "excluded",
+    // 常见类型名（CAST(... AS type)）
+    "text",
+    "varchar",
+    "char",
+    "bpchar",
+    "integer",
+    "int",
+    "int2",
+    "int4",
+    "int8",
+    "bigint",
+    "smallint",
+    "serial",
+    "bigserial",
+    "boolean",
+    "bool",
+    "numeric",
+    "decimal",
+    "float",
+    "float4",
+    "float8",
+    "real",
+    "double",
+    "precision",
+    "timestamp",
+    "timestamptz",
+    "date",
+    "time",
+    "timetz",
+    "json",
+    "jsonb",
+    "bytea",
+    "uuid",
+    "array",
+];
+
+/// 扫描 RHS，把未被 `.` 限定、非函数调用、非 SQL 关键字的裸列引用限定为
+/// `table.word`（指向冲突前旧行）。PG 的 `DO UPDATE SET` RHS 中裸列名在目标表与
+/// `EXCLUDED` 同时存在时会报歧义；统一限定到目标表与 SQLite 解析为旧行的语义对齐。
+/// 已限定引用（`table.col` / `excluded.col`）、函数调用（`count(...)`）、
+/// 字符串/引号标识符与关键字保持不动。
+fn qualify_rhs(rhs: &str, table: &str) -> String {
     let bytes = rhs.as_bytes();
     let mut out = String::with_capacity(rhs.len() + table.len() + 1);
     let mut i = 0usize;
@@ -246,12 +322,18 @@ fn qualify_rhs(rhs: &str, lhs: &str, table: &str) -> String {
             }
             let word = &rhs[start..i];
             let prev = if start > 0 { bytes[start - 1] } else { 0 };
+            let next_byte = bytes.get(i).copied().unwrap_or(0);
             let next_non_ws = bytes[i..]
                 .iter()
                 .copied()
                 .find(|b| !b.is_ascii_whitespace());
-            // 排除已限定列（table.col / excluded.col）及同名 SQL 函数调用（如 count(...)）。
-            if word.eq_ignore_ascii_case(lhs) && prev != b'.' && next_non_ws != Some(b'(') {
+            let qualified_suffix = prev == b'.';
+            let qualified_prefix = next_byte == b'.';
+            let function_call = next_non_ws == Some(b'(');
+            let non_column = RHS_NON_COLUMN_WORDS
+                .iter()
+                .any(|kw| word.eq_ignore_ascii_case(kw));
+            if !qualified_suffix && !qualified_prefix && !function_call && !non_column {
                 out.push_str(table);
                 out.push('.');
                 out.push_str(word);
@@ -319,6 +401,44 @@ mod tests {
         let got = qualify_upsert_self_refs(sql);
         assert!(
             got.contains("SET count = excluded.count + stats.count"),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn qualifies_non_lhs_bare_column_refs_in_rhs() {
+        // #635 P1-2：旧实现只限定与左值同名的引用，`a = b + 1` 中的 b 漏网，
+        // PG 上若 b 同时存在于 EXCLUDED 会报歧义。
+        let sql = "INSERT INTO t(id, a, b) VALUES ($1, $2, $3) \
+                   ON CONFLICT (id) DO UPDATE SET a = b + 1";
+        let got = qualify_upsert_self_refs(sql);
+        assert!(got.contains("SET a = t.b + 1"), "{got}");
+    }
+
+    #[test]
+    fn keeps_keywords_literals_and_cast_types_unqualified() {
+        let sql = "INSERT INTO t(id, used_at, note, v) VALUES ($1, $2, $3, $4) \
+                   ON CONFLICT (id) DO UPDATE SET \
+                   used_at = NULL, note = CASE WHEN x THEN 'a' ELSE 'b' END, \
+                   v = CAST($5 AS TEXT)";
+        let got = qualify_upsert_self_refs(sql);
+        assert!(got.contains("used_at = NULL"), "{got}");
+        assert!(got.contains("CASE WHEN t.x THEN 'a' ELSE 'b' END"), "{got}");
+        assert!(got.contains("v = CAST($5 AS TEXT)"), "{got}");
+        assert!(!got.contains("t.NULL"), "{got}");
+        assert!(!got.contains("t.TEXT"), "{got}");
+    }
+
+    #[test]
+    fn qualified_where_clause_is_preserved_verbatim() {
+        // 已知不兼容语句直接在 SQL 层限定表名（relations::upsert_request），
+        // 重写器不得改写 WHERE 谓词。
+        let sql = "INSERT INTO message_requests(id, status) VALUES ($1, 'pending') \
+                   ON CONFLICT(from_uid, to_uid, status) DO UPDATE SET \
+                   text = excluded.text WHERE message_requests.status = 'pending'";
+        let got = qualify_upsert_self_refs(sql);
+        assert!(
+            got.contains("WHERE message_requests.status = 'pending'"),
             "{got}"
         );
     }

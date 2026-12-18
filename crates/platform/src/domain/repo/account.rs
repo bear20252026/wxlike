@@ -2,7 +2,7 @@
 //! handler 层在编译期看不到这里，绕不过去。
 
 use crate::error::{PlatformError, Result};
-use crate::storage::{params, OptionalExt as _, StorageConnection, StorageRow};
+use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect, StorageRow};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use wxlike_identity::preferences::{Job, JobKind, JobStatus};
@@ -97,6 +97,14 @@ pub(in crate::domain) fn purge_rows(
     for (domain, sql) in PURGE_DELETES {
         let n = conn.execute(sql, params![user_id])?;
         *by_domain.entry(domain).or_insert(0) += n;
+    }
+    // call_session 是 SQLite 专属服务端运行期表，PG 侧无同名落点
+    // （见 storage::SERVER_RUNTIME_TABLES），PG profile 下必须跳过（#635 P1-4）。
+    if conn.dialect() == StorageDialect::Sqlite {
+        for (domain, sql) in PURGE_DELETES_SQLITE_ONLY {
+            let n = conn.execute(sql, params![user_id])?;
+            *by_domain.entry(domain).or_insert(0) += n;
+        }
     }
     Ok(by_domain.into_iter().collect())
 }
@@ -256,6 +264,11 @@ const PURGE_DELETES: &[(&str, &str)] = &[
         "sessions",
         "DELETE FROM identity_reset_token WHERE user_id = ?1",
     ),
+    // 刷新令牌链是长期凭据：注销后必须物理删除，不能只靠 revoke 标记残留（#635 P1-4）。
+    (
+        "sessions",
+        "DELETE FROM identity_refresh WHERE user_id = ?1",
+    ),
     ("sessions", "DELETE FROM recovery_codes WHERE user_id = ?1"),
     (
         "device_keys",
@@ -279,6 +292,15 @@ const PURGE_DELETES: &[(&str, &str)] = &[
     ),
     ("messages", "DELETE FROM message_requests WHERE to_uid = ?1"),
     ("messages", "DELETE FROM thread_subs WHERE user_id = ?1"),
+    // @提及台账：本人被提及与本人发出的提及都属本人数据，两个方向都清（#635 P1-4）。
+    (
+        "messages",
+        "DELETE FROM group_mentions WHERE mentioned_user_id = ?1",
+    ),
+    (
+        "messages",
+        "DELETE FROM group_mentions WHERE sender_id = ?1",
+    ),
     (
         "messages",
         "DELETE FROM secret_verifications WHERE user_id = ?1",
@@ -358,6 +380,14 @@ const PURGE_DELETES: &[(&str, &str)] = &[
     ),
 ];
 
+/// 仅 SQLite 存在的清理语句：`call_session` 是服务端通话信令运行期状态机，
+/// PG 侧无同名落点（`storage::SERVER_RUNTIME_TABLES` 显式豁免），故不能放进
+/// 双后端共用的 [`PURGE_DELETES`]，否则 PG 注销事务会因表不存在整体回滚（#635 P1-4）。
+const PURGE_DELETES_SQLITE_ONLY: &[(&str, &str)] = &[
+    ("calls", "DELETE FROM call_session WHERE caller_id = ?1"),
+    ("calls", "DELETE FROM call_session WHERE callee_id = ?1"),
+];
+
 /// 留下的记录做**脱敏**而不是删：账目是资金守恒的证据（审计要能对上），
 /// 红包的领取关系是**别人**账目的凭证——删掉会让另一个用户的账说不清。
 const PURGE_MASKS: &[(&str, &str)] = &[
@@ -402,10 +432,7 @@ pub(in crate::domain) fn throttle_record(
 }
 
 /// 成功一次即清零。
-pub(in crate::domain) fn throttle_reset(
-    conn: &StorageConnection<'_>,
-    bucket: &str,
-) -> Result<()> {
+pub(in crate::domain) fn throttle_reset(conn: &StorageConnection<'_>, bucket: &str) -> Result<()> {
     Ok(wxlike_identity::throttle::reset_with(
         &crate::storage::sql_port::StorageSqlExec(conn),
         bucket,
@@ -429,10 +456,7 @@ mod pg_tests {
         let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
         let user = "pg-account-user";
         db.with_tx(|conn| {
-            conn.execute(
-                "DELETE FROM identity_job WHERE user_id = ?1",
-                params![user],
-            )?;
+            conn.execute("DELETE FROM identity_job WHERE user_id = ?1", params![user])?;
             conn.execute(
                 "INSERT INTO identity_job(id, user_id, kind, status, requested_at) \
                  VALUES(?1, ?2, 'delete', 'queued', ?3)",
@@ -475,9 +499,8 @@ mod pg_tests {
             Ok(())
         })
         .expect("record failure");
-        assert!(
-            db.with_tx(|conn| throttle_check(conn, bucket, limit, 1_100))
-                .is_err()
-        );
+        assert!(db
+            .with_tx(|conn| throttle_check(conn, bucket, limit, 1_100))
+            .is_err());
     }
 }

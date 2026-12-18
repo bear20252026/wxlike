@@ -44,6 +44,28 @@ pub struct GroupMention {
     pub created_at: i64,
 }
 
+/// 在给定连接（`acquire` 连接或 `with_tx` 事务连接）上完成"直接加成员"的
+/// 全部校验与写入；缓存失效等提交后副作用由调用方负责。供 `add_member_direct`
+/// 与 `decide_join_request` 的单事务批准路径复用（#635 P1-5）。
+fn add_member_direct_on(
+    c: &crate::storage::StorageConnection<'_>,
+    group: &str,
+    user: &str,
+) -> Result<()> {
+    if !repo_group_exists(c, group)? {
+        return Err(PlatformError::NotFound);
+    }
+    if member_count(c, group)? as usize >= crate::domain::groups::MAX_GROUP_MEMBERS {
+        return Err(PlatformError::BadInput("group member limit exceeded"));
+    }
+    if !user_exists(c, user)? {
+        return Err(PlatformError::NotFound);
+    }
+    let now = wxlike_core::types::now_ms() as i64;
+    insert_member_direct(c, group, user, crate::domain::groups::ROLE_MEMBER, now)?;
+    Ok(())
+}
+
 impl Platform {
     pub(crate) fn set_announcement(
         &self,
@@ -101,7 +123,9 @@ impl Platform {
             return Err(PlatformError::BadInput("the owner cannot be muted"));
         }
         let c = self.db().acquire();
-        upsert_member_mute(&c, group, target, until_ms as i64)?;
+        // 禁言截止时间为毫秒时间戳，超 i64 时饱和而非回绕成负时间（#635 P2）。
+        let until_i64 = i64::try_from(until_ms).unwrap_or(i64::MAX);
+        upsert_member_mute(&c, group, target, until_i64)?;
         Ok(())
     }
 
@@ -149,20 +173,10 @@ impl Platform {
     /// 缓存失效），但**不做 actor 管理员断言**——授权来自有效邀请/批准本身。
     fn add_member_direct(&self, group: &str, user: &str) -> Result<()> {
         let (group, user) = (validate::id(group)?, validate::id(user)?);
-        if !self.group_exists(group)? {
-            return Err(PlatformError::NotFound);
-        }
-        let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        if member_count(&c, group)? as usize >= crate::domain::groups::MAX_GROUP_MEMBERS {
-            return Err(PlatformError::BadInput("group member limit exceeded"));
-        }
-        if !user_exists(&c, user)? {
-            return Err(PlatformError::NotFound);
-        }
-        insert_member_direct(&c, group, user, crate::domain::groups::ROLE_MEMBER, now)?;
+        add_member_direct_on(&c, &group, &user)?;
         drop(c);
-        self.invalidate_group(group);
+        self.invalidate_group(&group);
         Ok(())
     }
 
@@ -280,8 +294,14 @@ impl Platform {
             }
             // pending / rejected：管理员显式批准 → 成为成员。rejected 可由管理员
             // 重新批准，但用户自行凭 token 入群仍被 join_by_token 拒绝。
-            self.add_member_direct(group, user)?;
-            update_join_request_status(&self.db().acquire(), group, user, "approved")?;
+            // 成员写入与申请状态翻转在同一事务内提交（#635 P1-5），避免"人已入群
+            // 但申请仍 pending"或反向的半截状态；缓存失效在提交后执行。
+            self.db().with_tx(|c| {
+                add_member_direct_on(c, group, user)?;
+                update_join_request_status(c, group, user, "approved")?;
+                Ok(())
+            })?;
+            self.invalidate_group(group);
             self.audit(actor, "group.join_approve", user, group);
             Ok(())
         } else {

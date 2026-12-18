@@ -528,12 +528,12 @@ fn upsert_meta_with<E: RelExec + ?Sized>(
             RelParam::Text(g.visibility.as_str().to_string()),
             match dissolved_at {
                 Some(v) => RelParam::Int(v),
-                None => RelParam::Null,
+                None => RelParam::NullInt,
             },
             RelParam::Text(actor.to_string()),
             match frozen_at {
                 Some(v) => RelParam::Int(v),
-                None => RelParam::Null,
+                None => RelParam::NullInt,
             },
         ],
     )?;
@@ -561,6 +561,7 @@ fn append_reason_with<E: RelExec + ?Sized>(
             RelParam::Text(trace.to_string()),
             RelParam::Int(now),
         ],
+        "seq",
     )
 }
 

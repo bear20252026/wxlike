@@ -212,6 +212,35 @@ impl Platform {
         })
     }
 
+    /// 成对签发 access 会话 + 首枚 refresh 令牌（同一 sid），**同一事务**提交
+    /// （#635 P1-5）：access 落库、sid 回读、refresh 链签发任一步失败都整体回滚，
+    /// 不留"有 access 无 refresh"或反之的半截会话。facade 登录/扫码成对签发走这里。
+    pub(crate) fn issue_session_pair_for_device(
+        &self,
+        user_id: &str,
+        ttl_ms: u64,
+        device_id: &str,
+        device_name: &str,
+        ip: &str,
+        audience: wxlike_identity::Audience,
+    ) -> Result<(String, String, String)> {
+        let now = wxlike_core::types::now_ms() as i64;
+        self.db().with_tx(|c| {
+            // 闭包内先借 audience 取 &str 写会话，借用结束后再按值移动给 refresh 签发。
+            let audience_str = audience.as_str();
+            let access =
+                insert_session_on(c, user_id, ttl_ms, device_id, device_name, ip, audience_str)?;
+            let digest = crate::auth::token_digest(&access);
+            let sid = BackendSessionsRepo::new(c)?
+                .sid_by_token(&digest)?
+                .ok_or_else(|| PlatformError::Internal("issued session missing sid".into()))?;
+            let refresh = crate::domain::repo::sessions::issue_refresh_audience(
+                c, user_id, &sid, device_id, audience, now,
+            )?;
+            Ok((access, sid, refresh))
+        })
+    }
+
     /// 轮换刷新令牌：旧访问会话作废，发新访问会话 + 新刷新令牌。
     ///
     /// 重放检测在 [`refresh::rotate`] 里：旧令牌第二次出现即作废整条链。
@@ -346,18 +375,19 @@ impl Platform {
     }
 
     /// 下线一台设备：删会话 + 作废该设备全部刷新令牌。
+    ///
+    /// 两步收敛进**同一事务**（#635 P1-5）：会话删除与刷新链吊销要么一起提交，
+    /// 要么一起回滚，避免"会话已删但刷新链仍有效"的续期窗口。
     pub(crate) fn revoke_device_sessions(&self, user_id: &str, device_id: &str) -> Result<usize> {
         if device_id.is_empty() || device_id.len() > DEVICE_ID_MAX_LEN {
             return Err(PlatformError::BadInput("device_id malformed"));
         }
         let now = wxlike_core::types::now_ms() as i64;
-        let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c)?.delete_by_device(user_id, device_id)?;
-        drop(c);
         self.db().with_tx(|c| {
-            crate::domain::repo::sessions::revoke_device_refresh(c, user_id, device_id, now)
-        })?;
-        Ok(n)
+            let n = BackendSessionsRepo::new(c)?.delete_by_device(user_id, device_id)?;
+            crate::domain::repo::sessions::revoke_device_refresh(c, user_id, device_id, now)?;
+            Ok(n)
+        })
     }
 
     /// 撤销指定 sid 时同步作废它的刷新链（否则刷新能把会话续回来）。

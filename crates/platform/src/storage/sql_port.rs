@@ -15,7 +15,8 @@ fn param(p: &QrParam) -> Param {
     match p {
         QrParam::Text(v) => Param::Text(v.clone()),
         QrParam::Int(v) => Param::Int(*v),
-        QrParam::Null => Param::NullInt,
+        QrParam::NullText => Param::NullText,
+        QrParam::NullInt => Param::NullInt,
     }
 }
 
@@ -99,6 +100,7 @@ impl QrExec for StorageSqlExec<'_, '_> {
         &self,
         sql: &str,
         params: &[QrParam],
+        returning_col: &str,
     ) -> Result<i64, wxlike_identity::IdError> {
         match self.0.dialect() {
             StorageDialect::Sqlite => {
@@ -117,7 +119,8 @@ impl QrExec for StorageSqlExec<'_, '_> {
                 }
             }
             StorageDialect::Postgres => {
-                let sql = format!("{sql} RETURNING seq");
+                // 列名由调用方按目标表主键显式给出（当前均为 `seq`），不再硬编码。
+                let sql = format!("{sql} RETURNING {returning_col}");
                 let value = <Self as QrExec>::query(self, &sql, params, &[QrKind::Int])?
                     .and_then(|mut row| row.pop())
                     .ok_or_else(|| wxlike_identity::IdError::Corrupt("insert id missing"))?;
@@ -147,9 +150,11 @@ impl QrExec for StorageSqlExec<'_, '_> {
                 }
             }
             StorageDialect::Postgres => {
+                // 限定 current_schema()，避免同名表在其它 schema 下被误判存在（#635 P2）。
                 let value = <Self as QrExec>::query(
                     self,
-                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?1",
+                    "SELECT COUNT(*) FROM information_schema.tables \
+                     WHERE table_schema = current_schema() AND table_name = ?1",
                     &[QrParam::Text(name.to_string())],
                     &[QrKind::Int],
                 )?
@@ -168,7 +173,8 @@ fn rel_param(p: &RelParam) -> QrParam {
     match p {
         RelParam::Text(v) => QrParam::Text(v.clone()),
         RelParam::Int(v) => QrParam::Int(*v),
-        RelParam::Null => QrParam::Null,
+        RelParam::NullText => QrParam::NullText,
+        RelParam::NullInt => QrParam::NullInt,
     }
 }
 
@@ -230,9 +236,33 @@ impl RelExec for StorageSqlExec<'_, '_> {
         &self,
         sql: &str,
         params: &[RelParam],
+        returning_col: &str,
     ) -> Result<i64, wxlike_relations::RelError> {
         let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
-        <Self as QrExec>::insert_returning(self, sql, &bound).map_err(rel_err)
+        <Self as QrExec>::insert_returning(self, sql, &bound, returning_col).map_err(rel_err)
+    }
+}
+
+#[cfg(test)]
+mod null_param_tests {
+    //! 纯映射单测：feature 端口的带类型 NULL 必须原样落到平台 [`Param`]，
+    //! 防止 PG 侧把文本列 NULL 误绑成 INT8（#635 P0-1 回归）。
+
+    use super::{param, rel_param};
+    use crate::storage::port::Param;
+    use wxlike_identity::qr_login::QrParam;
+    use wxlike_relations::exec::RelParam;
+
+    #[test]
+    fn qr_null_keeps_text_and_int_types() {
+        assert!(matches!(param(&QrParam::NullText), Param::NullText));
+        assert!(matches!(param(&QrParam::NullInt), Param::NullInt));
+    }
+
+    #[test]
+    fn rel_null_keeps_text_and_int_types() {
+        assert!(matches!(rel_param(&RelParam::NullText), QrParam::NullText));
+        assert!(matches!(rel_param(&RelParam::NullInt), QrParam::NullInt));
     }
 }
 

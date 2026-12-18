@@ -12,8 +12,11 @@ use crate::{RelError, Result};
 pub enum RelParam {
     Text(String),
     Int(i64),
-    /// 显式 NULL（`group_meta` 的冻结/解散时间）。
-    Null,
+    /// 文本列的显式 NULL（PG 下绑定为 `TEXT` 类型空值，避免无类型 NULL
+    /// 进入 `COALESCE` 时被推断成 `INT8` 而报类型不匹配）。
+    NullText,
+    /// 整数列的显式 NULL（`group_meta` 的冻结/解散时间）。
+    NullInt,
 }
 
 impl From<RelParam> for rusqlite::types::Value {
@@ -21,7 +24,7 @@ impl From<RelParam> for rusqlite::types::Value {
         match p {
             RelParam::Text(v) => Self::Text(v),
             RelParam::Int(v) => Self::Integer(v),
-            RelParam::Null => Self::Null,
+            RelParam::NullText | RelParam::NullInt => Self::Null,
         }
     }
 }
@@ -90,8 +93,9 @@ pub trait RelExec {
         params: &[RelParam],
         kinds: &[RelKind],
     ) -> Result<Vec<Vec<RelValue>>>;
-    /// INSERT 一行并返回自增 id（审计 seq）。
-    fn insert_returning(&self, sql: &str, params: &[RelParam]) -> Result<i64>;
+    /// INSERT 一行并返回自增 id（审计 seq）。`returning_col` 为该表自增主键列名，
+    /// 由调用方显式给出，PG 适配器据此补 `RETURNING`（#635 P2）。
+    fn insert_returning(&self, sql: &str, params: &[RelParam], returning_col: &str) -> Result<i64>;
 }
 
 impl RelExec for Connection {
@@ -135,7 +139,12 @@ impl RelExec for Connection {
         Ok(out)
     }
 
-    fn insert_returning(&self, sql: &str, params: &[RelParam]) -> Result<i64> {
+    fn insert_returning(
+        &self,
+        sql: &str,
+        params: &[RelParam],
+        _returning_col: &str,
+    ) -> Result<i64> {
         self.exec(sql, params)?;
         Ok(self.last_insert_rowid())
     }
