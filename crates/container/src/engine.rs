@@ -1,10 +1,16 @@
 //! Boa-backed engine with the `wxhost` bridge installed.
 //!
-//! Bridge state lives in a thread_local (Boa `NativeFunction` only accepts
-//! `Copy` closures / fn pointers in 0.20). `BoaEngine::new` resets it, so each
-//! engine instance starts from a clean slate on its thread.
+//! Bridge state is **per engine instance** and held in a thread-local registry
+//! keyed by a process-wide engine id. Boa `NativeFunction` only accepts `Copy`
+//! closures / fn pointers in 0.20, so the native `wxhost` functions route to
+//! the currently-active engine's state through an active-id stack. This fixes
+//! the old single `thread_local!` slot being shared (and reset) by multiple
+//! engines on the same thread, which cross-contaminated logs/title/storage
+//! (issue #638 P1-8).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
@@ -12,15 +18,49 @@ use boa_engine::{Context, JsResult, JsValue, NativeFunction, Source};
 
 use crate::bridge::BridgeState;
 
+static NEXT_ENGINE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 同一线程上所有存活引擎的桥状态，以及当前正在执行 JS 的引擎 id 栈。
+#[derive(Default)]
+struct EngineRegistry {
+    states: HashMap<u64, BridgeState>,
+    active: Vec<u64>,
+}
+
 thread_local! {
-    static BRIDGE: std::cell::RefCell<BridgeState> = std::cell::RefCell::new(BridgeState::default());
+    static REGISTRY: RefCell<EngineRegistry> = RefCell::new(EngineRegistry::default());
+}
+
+/// 一次 `eval`/`call_global` 期间把本引擎 id 压入活动栈，结束（含 panic 展开）弹出。
+struct ActiveGuard {
+    id: u64,
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        REGISTRY.with(|r| {
+            let mut reg = r.borrow_mut();
+            if reg.active.last() == Some(&self.id) {
+                reg.active.pop();
+            }
+        });
+    }
 }
 
 pub struct BoaEngine {
     ctx: Context,
+    id: u64,
     /// 桥安装失败时保留原因，后续 `eval`/`call_global` fail-closed；
     /// 构造器不 panic，让调用方能按普通页面错误处理。
     bridge_error: Option<String>,
+}
+
+impl Drop for BoaEngine {
+    fn drop(&mut self) {
+        REGISTRY.with(|r| {
+            r.borrow_mut().states.remove(&self.id);
+        });
+    }
 }
 
 /// AR-4/H-7 (audit round 4): page packages are untrusted code. Without a
@@ -34,6 +74,16 @@ pub const LOOP_ITERATION_LIMIT: u64 = 1_000_000;
 pub const MAX_LOG_LINES: usize = 256;
 /// Maximum UTF-8 bytes retained for a log line, including separators.
 pub const MAX_LOG_LINE_BYTES: usize = 4 * 1024;
+/// 单引擎 wxhost 存储的键数上限（防 guest 无限写内存，issue #638 P1-8）。
+pub const MAX_STORAGE_KEYS: usize = 512;
+/// 单个存储值的 UTF-8 字节上限。
+pub const MAX_STORAGE_VALUE_BYTES: usize = 64 * 1024;
+/// 单引擎存储总字节上限（远低于宿主 8–16 MiB 持久化预算）。
+pub const MAX_STORAGE_TOTAL_BYTES: usize = 1024 * 1024;
+/// 显式递归深度上限：循环迭代限制不覆盖深层递归，这里兜底防栈溢出。
+pub const RECURSION_LIMIT: usize = 512;
+/// 显式 VM 栈大小上限（Boa 默认 10k，显式设置以防默认值漂移）。
+pub const STACK_SIZE_LIMIT: usize = 10_000;
 
 /// Host/native globals that must never be reachable from guest JS. The
 /// engine only installs the `wxhost` bridge (log/title/storage/now); there is
@@ -68,23 +118,46 @@ impl BoaEngine {
     /// writable copy while guest code runs.
     pub fn with_seed_storage(storage: BTreeMap<String, String>) -> Self {
         let engine = Self::new();
-        BRIDGE.with(|bridge| bridge.borrow_mut().storage = storage);
+        engine.set_storage(storage);
         engine
     }
 
     pub fn new() -> Self {
-        BRIDGE.with(|b| *b.borrow_mut() = BridgeState::default());
+        let id = NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed);
+        REGISTRY.with(|r| {
+            r.borrow_mut().states.insert(id, BridgeState::default());
+        });
         let mut ctx = Context::default();
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
+        ctx.runtime_limits_mut().set_recursion_limit(RECURSION_LIMIT);
+        ctx.runtime_limits_mut().set_stack_size_limit(STACK_SIZE_LIMIT);
         let bridge_error = install_bridge(&mut ctx).err().map(|e| e.to_string());
-        let mut engine = Self { ctx, bridge_error };
+        let mut engine = Self {
+            ctx,
+            id,
+            bridge_error,
+        };
         // Fail closed: a forbidden host global present at construction makes
         // the engine unusable rather than exposing a filesystem/native handle.
         if let Err(err) = engine.ensure_converged() {
             engine.bridge_error = Some(err.to_string());
         }
         engine
+    }
+
+    fn set_storage(&self, storage: BTreeMap<String, String>) {
+        REGISTRY.with(|r| {
+            if let Some(state) = r.borrow_mut().states.get_mut(&self.id) {
+                state.storage = storage;
+            }
+        });
+    }
+
+    /// 把本引擎压入活动栈；返回的 guard 结束时弹出。
+    fn push_active(&self) -> ActiveGuard {
+        REGISTRY.with(|r| r.borrow_mut().active.push(self.id));
+        ActiveGuard { id: self.id }
     }
 
     /// Names of forbidden host/native globals currently reachable from guest
@@ -121,6 +194,7 @@ impl BoaEngine {
 
     pub fn eval(&mut self, code: &str) -> anyhow::Result<String> {
         self.ensure_bridge()?;
+        let _guard = self.push_active();
         let value = self
             .ctx
             .eval(Source::from_bytes(code.as_bytes()))
@@ -161,6 +235,7 @@ impl BoaEngine {
                     .map_err(|e| anyhow::Error::msg(e.to_string()))?,
             );
         }
+        let _guard = self.push_active();
         let value = callable
             .call(&JsValue::undefined(), &js_args, &mut self.ctx)
             .map_err(|e| anyhow::Error::msg(e.to_string()))?;
@@ -168,21 +243,54 @@ impl BoaEngine {
     }
 
     pub fn title(&self) -> String {
-        BRIDGE.with(|b| b.borrow().title.clone())
+        REGISTRY.with(|r| {
+            r.borrow()
+                .states
+                .get(&self.id)
+                .map(|s| s.title.clone())
+                .unwrap_or_default()
+        })
     }
 
     pub fn logs(&self) -> Vec<String> {
-        BRIDGE.with(|b| b.borrow().logs.iter().cloned().collect())
+        REGISTRY.with(|r| {
+            r.borrow()
+                .states
+                .get(&self.id)
+                .map(|s| s.logs.iter().cloned().collect())
+                .unwrap_or_default()
+        })
     }
 
     /// Consume pending log lines without cloning their contents.
     pub fn drain_logs(&self) -> Vec<String> {
-        BRIDGE.with(|b| b.borrow_mut().logs.drain(..).collect())
+        REGISTRY.with(|r| {
+            r.borrow_mut()
+                .states
+                .get_mut(&self.id)
+                .map(|s| s.logs.drain(..).collect())
+                .unwrap_or_default()
+        })
     }
 
     pub fn storage(&self) -> BTreeMap<String, String> {
-        BRIDGE.with(|b| b.borrow().storage.clone())
+        REGISTRY.with(|r| {
+            r.borrow()
+                .states
+                .get(&self.id)
+                .map(|s| s.storage.clone())
+                .unwrap_or_default()
+        })
     }
+}
+
+/// 路由到当前活动引擎的桥状态；JS 执行期间活动栈必非空。
+fn active_state<R>(f: impl FnOnce(&mut BridgeState) -> R) -> Option<R> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let id = *reg.active.last()?;
+        reg.states.get_mut(&id).map(f)
+    })
 }
 
 fn log_line(args: &[JsValue], ctx: &mut Context) -> String {
@@ -239,8 +347,7 @@ fn install_bridge(ctx: &mut Context) -> JsResult<()> {
 
 fn wx_log(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let line = log_line(args, ctx);
-    BRIDGE.with(|b| {
-        let mut state = b.borrow_mut();
+    active_state(|state| {
         if state.logs.len() >= MAX_LOG_LINES {
             state.logs.pop_front();
         }
@@ -251,8 +358,8 @@ fn wx_log(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 
 fn wx_set_title(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if let Some(v) = args.first() {
-        let t = v.to_string(ctx)?;
-        BRIDGE.with(|b| b.borrow_mut().title = t.to_std_string_escaped());
+        let t = v.to_string(ctx)?.to_std_string_escaped();
+        active_state(|state| state.title = t);
     }
     Ok(JsValue::undefined())
 }
@@ -266,7 +373,23 @@ fn wx_store_set(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         Some(v) => v.to_string(ctx)?.to_std_string_escaped(),
         None => return Ok(JsValue::undefined()),
     };
-    BRIDGE.with(|b| b.borrow_mut().storage.insert(key, val));
+    active_state(|state| {
+        // 容量守卫：键数、单值字节、总字节任一超限即拒绝写入（fail-closed，不插入），
+        // 防止 guest 借 wxhost 桥无限占用宿主内存（issue #638 P1-8）。
+        let existing_len = state.storage.get(&key).map(|v| v.len()).unwrap_or(0);
+        if !state.storage.contains_key(&key) && state.storage.len() >= MAX_STORAGE_KEYS {
+            return;
+        }
+        if val.len() > MAX_STORAGE_VALUE_BYTES {
+            return;
+        }
+        let total: usize = state.storage.values().map(|v| v.len()).sum();
+        let new_total = total.saturating_sub(existing_len).saturating_add(val.len());
+        if new_total > MAX_STORAGE_TOTAL_BYTES {
+            return;
+        }
+        state.storage.insert(key, val);
+    });
     Ok(JsValue::undefined())
 }
 
@@ -275,12 +398,11 @@ fn wx_store_get(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         Some(v) => v.to_string(ctx)?.to_std_string_escaped(),
         None => return Ok(JsValue::undefined()),
     };
-    Ok(
-        match BRIDGE.with(|b| b.borrow().storage.get(&key).cloned()) {
-            Some(v) => JsValue::from(boa_engine::JsString::from(v)),
-            None => JsValue::undefined(),
-        },
-    )
+    let stored = active_state(|state| state.storage.get(&key).cloned()).flatten();
+    Ok(match stored {
+        Some(v) => JsValue::from(boa_engine::JsString::from(v)),
+        None => JsValue::undefined(),
+    })
 }
 
 fn wx_now_ms(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
@@ -371,5 +493,39 @@ mod tests {
             .unwrap();
         eng.call_global("onShow", &[]).unwrap();
         assert_eq!(eng.logs(), vec!["load payload", "show"]);
+    }
+
+    #[test]
+    fn multiple_engines_on_one_thread_are_isolated() {
+        let mut a = BoaEngine::new();
+        let mut b = BoaEngine::new();
+        a.eval("wxhost.log('from-a');").unwrap();
+        b.eval("wxhost.log('from-b');").unwrap();
+        assert_eq!(a.logs(), vec!["from-a"]);
+        assert_eq!(b.logs(), vec!["from-b"]);
+
+        a.eval("wxhost.setTitle('A');").unwrap();
+        assert_eq!(a.title(), "A");
+        assert_eq!(b.title(), "");
+
+        b.eval("wxhost.storeSet('k','v');").unwrap();
+        assert!(a.storage().get("k").is_none(), "a 的存储不被 b 污染");
+        assert_eq!(b.storage().get("k").map(String::as_str), Some("v"));
+    }
+
+    #[test]
+    fn storage_is_bounded_by_key_count_and_value_bytes() {
+        let mut eng = BoaEngine::new();
+        for i in 0..MAX_STORAGE_KEYS + 10 {
+            eng.eval(&format!("wxhost.storeSet('k{i}', 'v');"))
+                .unwrap();
+        }
+        assert_eq!(eng.storage().len(), MAX_STORAGE_KEYS);
+
+        // 超过单值字节上限的写入必须被拒绝（不插入）。
+        let big = "x".repeat(MAX_STORAGE_VALUE_BYTES + 1);
+        eng.eval(&format!("wxhost.storeSet('big', '{big}');"))
+            .unwrap();
+        assert!(!eng.storage().contains_key("big"));
     }
 }

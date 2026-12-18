@@ -15,6 +15,7 @@
 //! * **不落日志**：密钥类型的 Debug 输出恒为 `[redacted]`，Drop 时清零。
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
@@ -87,6 +88,8 @@ pub enum E2eeError {
     Replay,
     #[error("rotation must increase the epoch")]
     EpochNotIncreasing,
+    #[error("sender sequence number reused or out of order")]
+    SeqReused,
 }
 
 /// 32 字节群密钥；Drop 清零，Debug 脱敏。
@@ -164,6 +167,9 @@ pub struct MediaKeyRing {
     secret: Secret,
     members: BTreeSet<String>,
     replay: HashMap<String, ReplayWindow>,
+    /// 每个发送者在当前代次内已成功密封的最大 seq；`seal(&self)` 用内部
+    /// 可变性记录，防止调用方复用/回退 seq 造成 nonce 重用（issue #638 P1-8）。
+    sent_seq: Mutex<HashMap<String, u64>>,
 }
 
 impl std::fmt::Debug for MediaKeyRing {
@@ -195,6 +201,7 @@ impl MediaKeyRing {
             secret: Secret(secret),
             members,
             replay: HashMap::new(),
+            sent_seq: Mutex::new(HashMap::new()),
         })
     }
 
@@ -233,16 +240,31 @@ impl MediaKeyRing {
         self.secret = Secret(secret);
         self.members = members;
         self.replay.clear();
+        // 新代次的 nonce 派生含 epoch，发送 seq 可重新计数。
+        self.sent_seq
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         Ok(())
     }
 
-    /// 加密一帧。`seq` 必须由发送者在当前代次内单调递增。
+    /// 加密一帧。`seq` 必须由发送者在当前代次内严格单调递增；重复/回退的
+    /// seq 会被拒绝，避免同一把密钥+nonce 加密不同明文（nonce 重用灾难）。
     pub fn seal(&self, sender: &str, seq: u64, plaintext: &[u8]) -> Result<Vec<u8>, E2eeError> {
         if !self.members.contains(sender) {
             return Err(E2eeError::NotMember(sender.to_string()));
         }
         if sender.len() > MAX_SENDER_LEN {
             return Err(E2eeError::BadFrame);
+        }
+        // 发送方 seq 防重用：先做单调校验，加密成功后再推进水位。
+        {
+            let sent = self.sent_seq.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(&last) = sent.get(sender) {
+                if seq <= last {
+                    return Err(E2eeError::SeqReused);
+                }
+            }
         }
         let header = self.header(sender, seq);
         let cipher = self.sender_cipher(sender)?;
@@ -256,6 +278,10 @@ impl MediaKeyRing {
                 },
             )
             .map_err(|_| E2eeError::Decrypt)?;
+        {
+            let mut sent = self.sent_seq.lock().unwrap_or_else(PoisonError::into_inner);
+            sent.insert(sender.to_string(), seq);
+        }
         let mut frame = header;
         frame.extend_from_slice(&body);
         Ok(frame)
@@ -487,6 +513,33 @@ mod tests {
         let far = alice.seal("alice", 10_000, b"far").unwrap();
         bob.open("alice", &far).unwrap();
         assert_eq!(bob.open("alice", &f1), Err(E2eeError::Replay));
+    }
+
+    #[test]
+    fn seal_rejects_reused_or_regressed_sender_seq() {
+        let alice = ring();
+        alice.seal("alice", 1, b"a").unwrap();
+        // 相同 seq 重用必须拒绝（ChaCha20-Poly1305 nonce 重用）。
+        assert_eq!(
+            alice.seal("alice", 1, b"b"),
+            Err(E2eeError::SeqReused)
+        );
+        // 回退 seq 同样拒绝。
+        assert_eq!(
+            alice.seal("alice", 0, b"c"),
+            Err(E2eeError::SeqReused)
+        );
+        // 严格递增允许；不同发送者独立计数。
+        alice.seal("alice", 2, b"d").unwrap();
+        alice.seal("bob", 1, b"e").unwrap();
+
+        // 轮换代次后发送 seq 水位清空，可从 1 重新开始。
+        let mut rotated = ring();
+        rotated.seal("alice", 9, b"old").unwrap();
+        rotated
+            .install_rotation(2, secret(9), ["alice".to_string(), "bob".to_string()])
+            .unwrap();
+        rotated.seal("alice", 1, b"new").unwrap();
     }
 
     #[test]
