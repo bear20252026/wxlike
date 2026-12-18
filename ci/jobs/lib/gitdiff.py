@@ -133,3 +133,32 @@ def _normalise(text: str) -> str:
 
 def merge_base(root: Path, base: str, head: str) -> str:
     return _git(root, "merge-base", base, head).strip()
+
+
+def diff_numstat(root: Path, base: str, head: str) -> int | None:
+    """Total changed lines (added + deleted) across ``base...head``.
+
+    Returns ``None`` when the diff cannot be computed, contains a binary or
+    otherwise unstatable entry (git reports ``-``), or has an unexpected
+    format. Callers treat ``None`` as "unknown" and keep the full matrix.
+    """
+    try:
+        out = _git(root, "diff", "--numstat", f"{base}...{head}")
+    except (GitError, OSError):
+        return None
+    total = 0
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 3:
+            return None
+        added, deleted = parts[0], parts[1]
+        if added == "-" or deleted == "-":
+            # Binary file (or unmergeable numstat row): not safely countable.
+            return None
+        try:
+            total += int(added) + int(deleted)
+        except ValueError:
+            return None
+    return total

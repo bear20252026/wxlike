@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
-from lib.gitdiff import GitError, changed_files  # noqa: E402
+from lib.gitdiff import GitError, changed_files, diff_numstat  # noqa: E402
 from lib.paths import GlobSet, normalize  # noqa: E402
 from workspace_impact import full_trigger_overrides  # noqa: E402
 
@@ -21,9 +21,13 @@ ROOT = HERE.parents[2]
 POLICY = HERE.parent / "policy" / "paths.json"
 TARGETS = ("rust", "contract", "ui", "mobile", "desktop", "ci")
 QUICK_PLATFORMS = ["ubuntu-latest"]
-# 粗粒度 PR 门禁（r42/ci）：PR 也输出 full_tier=true，但 platforms 只收窄
-# test/native 这两个 fromJSON(platforms) 动态矩阵；desktop-package 是静态
-# 三腿 include，不受此输出控制（见 docs/ci-triggers.md）。
+# 小改动快车道阈值（仅 pull_request）：变更行数 added+deleted 严格小于该值时
+# 走 quick 层（full_tier=false、ubuntu 单平台、仅 changed packages）；>= 该值
+# 或行数未知/二进制则回落 full。不限制文件数（以行数为准）。
+SMALL_CHANGE_MAX_LINES = 5000
+# 粗粒度 PR 门禁（r42/ci）：未命中快车道的小改动时，PR 也输出 full_tier=true，
+# 但 platforms 只收窄 test/native 这两个 fromJSON(platforms) 动态矩阵；
+# desktop-package 是静态三腿 include，不受此输出控制（见 docs/ci-triggers.md）。
 PR_PLATFORMS = ["ubuntu-latest", "windows-latest"]
 FULL_PLATFORMS = ["ubuntu-latest", "windows-latest", "macos-latest"]
 PACKAGE_ROOTS = ("crates/", "server/")
@@ -32,16 +36,17 @@ WORKSPACE_DIRS = (".cargo/",)
 
 
 def tier_for(event_name: str | None) -> tuple[str, list[str]]:
-    """PRs use the coarse full tier; routine pushes stay quick; releases use full.
+    """默认层：PR 默认 coarse full（未知行数时 fail-safe）；push quick；其余 full。
 
     粗粒度 PR 门禁（r42/ci）：本机 token 无 ``workflow`` scope，不能改
-    ``.github/workflows/**``（任何该路径改动都会被远端整体拒绝），因此 PR 直接
-    输出 ``tier=full`` / ``full_tier=true``，复用基线 workflow 既有的
-    ``full_tier`` AND 门，让 desktop / desktop-package / e2e 等作业在 PR 上运行。
+    ``.github/workflows/**``（任何该路径改动都会被远端整体拒绝）。
 
-    - ``pull_request`` → ``full`` + :data:`PR_PLATFORMS`（ubuntu+windows）。
-      ``platforms`` 只收窄 ``test``/``native`` 两个 ``fromJSON(platforms)`` 动态
-      矩阵；``desktop-package`` 是静态三腿 include（含 macos），不受此控制。
+    - ``pull_request`` → 默认 ``full`` + :data:`PR_PLATFORMS`（ubuntu+windows），
+      即行数未知/不满足小改动条件时的 fail-safe 结果；命中
+      :func:`is_small_change` 的 PR 会在 :func:`apply_tier` 被收窄为
+      ``quick`` + ubuntu 单平台。``platforms`` 只收窄 ``test``/``native`` 两个
+      ``fromJSON(platforms)`` 动态矩阵；``desktop-package`` 是静态三腿 include
+      （含 macos），不受此控制。
     - ``push`` → ``quick``（PR 已验证同一棵树，合并后不重复全量；full-trigger
       路径仍由 :func:`apply_tier` 升级）。
     - ``workflow_dispatch``/``workflow_call``/``schedule``/``None`` → ``full``
@@ -62,9 +67,11 @@ def package_manifests(files: list[str], root: Path = ROOT) -> list[str]:
     """Return workspace manifests owning the changed Rust files.
 
     This is deliberately a path-to-manifest mapping, not a reverse-dependency
-    graph: it keeps the quick tier cheap and predictable. ``clippy`` still
-    compiles the whole workspace, so a changed API cannot silently break a
-    dependent crate; behaviour of dependents is covered by the release tier.
+    graph: it keeps the quick tier cheap and predictable. In the quick tier
+    (``full_tier=false``: routine pushes and the PR small-change fast lane)
+    ``clippy``/``test`` run against these manifests only; the full tier
+    (release / full-matrix PR) compiles and tests the whole workspace and
+    covers dependent-crate behaviour.
     """
     manifests: set[str] = set()
     for raw in files:
@@ -149,18 +156,54 @@ def classify(
     }
 
 
-def apply_tier(result: dict, event_name: str | None) -> dict:
-    """Attach the runner tier; full-trigger paths override the event default.
+def is_small_change(result: dict, changed_lines: int | None) -> bool:
+    """PR 小改动快车道判定（纯函数，仅看分类结果与行数统计）。
 
-    PR 事件默认已是 coarse full（PR_PLATFORMS）；若命中 full-trigger 路径
-    （依赖清单/契约/未分类），再升级到完整三平台 FULL_PLATFORMS。push 的
-    quick 默认同样会被 full-trigger 升级。
+    - ``changed_lines`` 必须已知且**严格小于** :data:`SMALL_CHANGE_MAX_LINES`
+      （4999 走快车道，5000 及以上走 full）；``None``（未知/二进制/统计失败）
+      一律不满足。
+    - 命中 full-matrix trigger 或未分类路径时 ``classify`` 已把 ``full`` 置为
+      ``True``；真实 workspace 依赖图变化使 ``workspace_full=True``。两者任一
+      成立都不满足。local workspace-only 改动（如仅增补本地成员/path 包）保持
+      ``full=False`` 且 ``workspace_full=False``，可按行数走快车道。
+    - 不限制文件数（2026-12 用户口径：以 added+deleted 行数为准）。
+    """
+    if changed_lines is None or changed_lines < 0:
+        return False
+    if changed_lines >= SMALL_CHANGE_MAX_LINES:
+        return False
+    if result.get("full") or result.get("workspace_full"):
+        return False
+    return True
+
+
+def apply_tier(result: dict, event_name: str | None, changed_lines: int | None = None) -> dict:
+    """Attach the runner tier; fail-safe by default when stats are unknown.
+
+    - ``changed_lines`` 默认 ``None``：无法判断小改动 → 保持 PR coarse full
+      （``full_tier=true`` + PR_PLATFORMS）。旧调用方/测试不传统计时不会被
+      放宽，只有显式传入行数统计且满足 :func:`is_small_change` 才走快车道。
+    - 满足快车道的 ``pull_request``：``tier="quick"``、``full_tier=false``、
+      ``platforms=["ubuntu-latest"]``；deep 作业（native/doc/wasm/wasm-browser/
+      pg-migration/coverage/image/ingest-image/e2e/performance/desktop/
+      desktop-package）被既有 ``full_tier AND`` 门跳过，``clippy``/``test``
+      走 changed packages 分支（仅 ubuntu 单平台）。
+    - 命中 full-trigger / 未分类（``result["full"]``）一律升级为完整三平台
+      ``FULL_PLATFORMS``，与行数无关。
+    - 附加元数据 ``small_change`` / ``changed_lines`` 仅写入结果 JSON，
+      **不**新增 workflow 消费的 select output（``--github-output`` 键集合不变）。
     """
     result["tier"], result["platforms"] = tier_for(event_name)
+    small = False
     if result["full"]:
         # Contract/type/import changes and real dependency-graph changes cannot
         # be covered by a changed-package pass; keep the full matrix.
         result["tier"], result["platforms"] = "full", FULL_PLATFORMS
+    elif event_name == "pull_request" and is_small_change(result, changed_lines):
+        result["tier"], result["platforms"] = "quick", list(QUICK_PLATFORMS)
+        small = True
+    result["small_change"] = small
+    result["changed_lines"] = changed_lines
     return result
 
 
@@ -193,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--event-name",
         default=os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        help="GitHub event name; pull_request selects the coarse full tier (full_tier=true)",
+        help="GitHub event name; pull_request defaults to coarse full and narrows to quick for small changes (<5000 changed lines)",
     )
     args = parser.parse_args(argv)
 
@@ -203,13 +246,23 @@ def main(argv: list[str] | None = None) -> int:
         args.root, args.base or "", args.head or "", files
     )
     result = classify(files, policy, overrides)
+    changed_lines = None
     if git_error:
         result["full"] = True
         result["reason"] = f"cannot compute diff: {git_error}"
         result["targets"] = {name: True for name in TARGETS}
         result["packages"] = []
         result["workspace_full"] = True
-    result = apply_tier(result, args.event_name)
+    elif (
+        args.base
+        and args.head
+        and not args.changed_file
+        and not args.changed_files_file
+    ):
+        # 只有真实 base...head diff 才统计行数；--changed-file 夹具或统计失败
+        # （None / 二进制）保持未知 → apply_tier fail-safe 回 full。
+        changed_lines = diff_numstat(args.root, args.base, args.head)
+    result = apply_tier(result, args.event_name, changed_lines=changed_lines)
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
