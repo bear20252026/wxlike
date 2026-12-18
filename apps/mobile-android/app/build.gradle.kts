@@ -53,8 +53,16 @@ val releaseStoreFile: File? = releaseStorePath?.let { p ->
 
 android {
     namespace = "com.wxlike.mobile"
-    // AGP 9.5 支持的最高 API 为 37（见 AGP 9.5 发布说明）；显式声明覆盖旧值 35。
-    compileSdk = 37
+    // AGP 9.5 最高主 API 为 37；但 Compose BOM 2026.12.00 拉入的 Compose 1.13.1
+    // 要求 minCompileSdk=37.1（CI run 50322433867 的 :app:checkDebugAarMetadata 实证：
+    // animation/foundation/ui 1.13.1 均要求 compile against 37.1+，当前 android-37.0）。
+    // 按官方扩展块语法声明 minorApiLevel=1（对应 platforms;android-37.1）；
+    // targetSdk 仍为 37（运行时行为，与 compileSdk  minor 无关）。
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.wxlike.mobile"
@@ -141,7 +149,9 @@ android {
     // 旧的 java.srcDir(...) 接入 .kt 在 built-in Kotlin 下不受支持（官方迁移步骤 4）。
     sourceSets {
         getByName("main") {
-            kotlin.srcDir(ffiGeneratedDir)
+            // AGP 9 built-in Kotlin：Kotlin 源目录走 android.sourceSets.kotlin；
+            // directories 为官方推荐可变集合写法（kotlin.srcDir 已在 Gradle 9.6 弃用）。
+            kotlin.directories += ffiGeneratedDir
         }
     }
 
