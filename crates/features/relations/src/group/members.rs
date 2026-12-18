@@ -3,6 +3,7 @@
 //! 从原 `group.rs` 按"成员管理"职责原样搬来；成员表写入与审计口径不变。
 
 use super::*;
+use crate::exec::{RelExec, RelParam};
 
 /// 群内角色（非成员返回 `None`）。
 ///
@@ -133,6 +134,56 @@ pub fn leave(conn: &Connection, user: &str, group_id: &str, now: i64) -> Result<
     audit(conn, user, group_id, "group.leave", now)?;
     Ok(())
 }
+
+/// 群成员写入的唯一 SQL：幂等加入（主键冲突时忽略，重复加入不报错）。
+///
+/// 与平台 `repo::groups::insert_member` 逐字一致：`my_remark` 落默认空串，
+/// `ON CONFLICT(group_id, user_id) DO NOTHING` 同时兼容 SQLite/PG（区别于本
+/// 模块命令路径 `join` 使用的 SQLite 专属 `INSERT OR IGNORE`）。
+const INSERT_GROUP_MEMBER_SQL: &str =
+    "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+     VALUES(?1, ?2, ?3, '', ?4) ON CONFLICT(group_id, user_id) DO NOTHING";
+
+/// 经 [`RelExec`] 幂等写入一条群成员关系，返回受影响行数（重复加入为 0，
+/// 调用方按幂等处理，不把 0 行当错误）。
+pub fn insert_group_member_via<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+    user_id: &str,
+    role: &str,
+    now: i64,
+) -> Result<usize> {
+    exec.exec(
+        INSERT_GROUP_MEMBER_SQL,
+        &[
+            RelParam::Text(group_id.to_string()),
+            RelParam::Text(user_id.to_string()),
+            RelParam::Text(role.to_string()),
+            RelParam::Int(now),
+        ],
+    )
+}
+
+/// 群成员删除的唯一 SQL：按群 + 用户方向删除，返回受影响行数（非成员为 0）。
+const DELETE_GROUP_MEMBER_SQL: &str =
+    "DELETE FROM group_members WHERE group_id = ?1 AND user_id = ?2";
+
+/// 经 [`RelExec`] 删除一条群成员关系，返回受影响行数（非成员为 0；是否把 0 行
+/// 转成错误由调用方决定，平台侧踢人/退群前已做成员与权限校验）。
+pub fn delete_group_member_via<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+    user_id: &str,
+) -> Result<usize> {
+    exec.exec(
+        DELETE_GROUP_MEMBER_SQL,
+        &[
+            RelParam::Text(group_id.to_string()),
+            RelParam::Text(user_id.to_string()),
+        ],
+    )
+}
+
 /// 解散（owner）。返回需要通知的成员 id（含 owner）。
 pub fn dissolve(conn: &Connection, actor: &str, group_id: &str, now: i64) -> Result<Vec<String>> {
     let group = require_active(conn, group_id)?;
