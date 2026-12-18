@@ -1,4 +1,4 @@
-# 13 · UniFFI 绑定生成的三个坑（本轮真实排查记录）
+# 13 · UniFFI 绑定生成的五个坑（本轮真实排查记录；坑 5 为 2026-12-18 补）
 
 > 背景：`crates/ffi/generated/kotlin/uniffi/wxlike_ffi/wxlike_ffi.kt` 曾长期被判定为"文件截断"，
 > 表现为 `/*` 与 `*/` 数量不等、文件末尾停在一个函数中间，整包 `:app:compileDebugKotlin`
@@ -87,3 +87,30 @@ unzip -l app/build/outputs/apk/debug/app-debug.apk | grep libwxlike_ffi.so
 ```
 
 三个 ABI（arm64-v8a / armeabi-v7a / x86_64）缺一，就不是可运行包。
+
+## 坑 5（对象生命周期，运行期）：UniFFI Object 是堆指针，GC 只清 wrapper，必须显式 `close()`
+
+> 2026-12-18 补（基准 `origin/main` `230a187`）。本节讲清 UniFFI 对象在 Kotlin/Swift 侧的所有权语义，避免把"有 GC"误当成"native 内存会及时释放"。
+
+### 5.1 模型：Rust 堆对象 + 外域 wrapper 指针
+
+- 本仓导出的 UniFFI Object（如 `crates/ffi/src/client/mod.rs` 的 `WxlikeClient`、`crates/ffi/src/client/translation.rs` 的 `TranslationClient`、`crates/ffi/src/core_handle/mod.rs` 的 `CoreHandle`）在 Rust 侧是**堆上分配、由 `Arc<Self>` 持有的对象**（构造函数返回 `Result<Arc<Self>, _>`）。
+- 生成的 Kotlin/Swift 绑定只持有一个指向该 Rust 对象的**裸指针**（Kotlin 侧是 `Long`/JNA 句柄，Swift 侧是 `UnsafeMutablePointer`）。外域 wrapper 本身很小，真正的内存、文件/网络句柄、回调 sink、实时会话都在 Rust 堆上。
+- 外域 GC（JVM GC / Swift ARC）回收 wrapper 时，UniFFI 生成的 `Cleaner`/`deinit` 兜底逻辑会调用 Rust 的 free/drop；但 **GC 时机不确定**，Android 上 native 堆与 fd/连接不会随 Kotlin 对象不可达而立即归还，长生命周期对象（client、realtime session、event sink、core handle）若只等 GC，会出现 native 内存/连接堆积、回调仍被 Rust 持有等问题。
+
+### 5.2 正确做法：在生命周期终点显式释放
+
+- UniFFI 为 Object 生成外域 `close()`（Kotlin 侧实现 `AutoCloseable`；Swift 侧对应 `close()`/`deinit`）。**必须在确定的生命周期终点显式调用**：Android `ViewModel.onCleared()`、`Activity.onDestroy()`、登出/切换账号、会话销毁等；不要依赖 GC finalizer。
+- 本仓 Android 壳已有正确范例：`apps/mobile-android/.../core/WxlikeCore.kt` 中 `class WxlikeCore(...) : AutoCloseable`，并在释放路径调用 `runCatching { client.close() }`（约 line 406）；Rust 侧 `WxlikeClient` 实现了 `Drop`（`crates/ffi/src/client/mod.rs` 约 line 106，停止 realtime、唤醒 sink），`CoreHandle` 另有 `dispose()`（`crates/ffi/src/core_handle/mod.rs` 约 line 432）。外域 `close()` 释放外域持有的引用后，Rust 侧在最后一个 `Arc` 释放时执行 `Drop`。
+- `close()` 之后该指针失效，**不得再调用其方法**；重复 close 应幂等（壳侧用 `runCatching` 兜底）。
+- 回调接口（`EventSink` 等）同样要在注销时解除注册，避免 Rust 侧持有外域回调对象导致泄漏；`close()`/`dispose()` 是解除路径之一。
+
+### 5.3 排查信号
+
+- 长时间运行后 native 堆（`/proc/<pid>/smaps`、`malloc` 统计）或 fd/长连接数持续上涨，而 Kotlin 堆平稳 → 多半是 Object 未显式 close。
+- 登出/切号后仍收到旧会话事件、或 `UnsatisfiedLinkError`/use-after-free 类崩溃 → 检查是否在 close 后仍调用、或漏 close。
+
+### 5.4 依据（外部官方文档，非 docs.github.com）
+
+- UniFFI 官方手册（Object 生命周期 / `close` / 内存管理）：<https://mozilla.github.io/uniffi-rs/latest/>（访问日期 2026-12-18；具体生成方法名以本仓 `crates/ffi/regenerate.sh` 生成的 `crates/ffi/generated/kotlin` 产物为准，该目录被 `.gitignore` 忽略、本地生成不入库）。
+- 本仓生成与自检入口：`crates/ffi/regenerate.sh`、`scripts/mobile/verify-bindings.mjs`。

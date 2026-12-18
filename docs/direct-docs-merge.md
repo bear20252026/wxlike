@@ -25,11 +25,14 @@
 
 ## 配套设置与回滚
 
-- 为允许管理员直接推送文档，`main` 分支保护的 `enforce_admins` 已由 `true` 改为未启用（`DELETE /repos/bear20252026/wxlike/branches/main/protection/enforce_admins`）。`required_status_checks`（`strict=true`, `contexts=["gate"]`）与 `required_linear_history` 对普通推送/代码 PR 仍保持原样。
+- 为允许管理员直接推送文档，`main` 分支保护的 `enforce_admins` 已由 `true` 改为未启用（`DELETE /repos/bear20252026/wxlike/branches/main/protection/enforce_admins`）。`required_status_checks`（`strict=true`, `contexts=["gate"]`）与 `required_linear_history` 对普通推送/代码 PR 仍保持原样。2026-12-18 只读复核：`enforce_admins.enabled=false`、`contexts=["gate"]`、`strict=true`、rulesets 为空。
 - 这是流程约定而非技术强制：管理员 token 技术上也能绕过代码检查，**禁止**用于代码改动；只允许纯文档直推。
-- 如需恢复对管理员的强制约束：
+- **冲突提示**：一旦恢复 `enforce_admins=true`，管理员直推 `main` 也会被必需 `gate` 检查与线性历史约束，本文件的"纯文档直推 main"流程将被服务端拒绝；届时纯文档应改走 docs PR（`gate` 对 docs-only 分类放行）。恢复方案、ruleset 模板与 dry-run 脚本见 [`ops/branch-protection-enforce-admins-recovery.md`](ops/branch-protection-enforce-admins-recovery.md)。
+- 如需恢复对管理员的强制约束（现行 REST 用 **POST** 启用；`PUT` 是整个 protection 更新端点，对子资源发 PUT 会 405）：
 
   ```bash
-  gh api -X PUT repos/bear20252026/wxlike/branches/main/protection/enforce_admins \
-    -F enabled=true
+  # 建议先 dry-run：bash scripts/gh-branch-protection/enforce-admins.sh enable
+  gh api -X POST repos/bear20252026/wxlike/branches/main/protection/enforce_admins
+  # 回滚（再次关闭）：
+  gh api -X DELETE repos/bear20252026/wxlike/branches/main/protection/enforce_admins
   ```

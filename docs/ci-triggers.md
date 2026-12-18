@@ -231,7 +231,7 @@ performance/pg/image/coverage/native/wasm**。要做这种精细收窄，必须�
      把 macOS 移出 PR 矩阵（需 `workflow` scope）；
   3. macOS 打包的发布覆盖仍由 `workflow_dispatch` full gate / release
      `workflow_call` 承担；
-  4. `main` 保护 `enforce_admins=true` + 必需 `gate` context，PR 必须绿才能合并。
+  4. `main` 保护必需 `gate` context（`strict=true`）+ 线性历史；**`enforce_admins` 自 2026-12-18 起为 `false`**（为纯文档直推有意关闭，见 [`direct-docs-merge.md`](direct-docs-merge.md)）。恢复管理员强制的方案与 dry-run 脚本见 [`ops/branch-protection-enforce-admins-recovery.md`](ops/branch-protection-enforce-admins-recovery.md)；恢复后 PR 必须绿 `gate` 才能合并。
 - 如实交代：粗粒度桥接方案在 UI/桌面 PR 上**包含一条易被 runner 争用取消的 macOS
   打包腿**，这是“不改 workflow 也能落地”的已知代价，并非宣称 PR 已干净覆盖 macOS。
 
@@ -345,18 +345,23 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
 
 ### scope 到位前的等价保护（不需要 `workflow` scope）
 
-1. **`enforce_admins=true`（已核实当前为 true）**：`main` 分支保护要求
-   `required_status_checks = { strict: true, contexts: ["gate"] }` 且 `enforce_admins=true`
-   （只读 `gh api repos/bear20252026/wxlike/branches/main/protection` 复核：
-   `enforce_admins=True`、contexts=`['gate']`、strict=True）。连 owner 也必须让新 SHA
-   有绿的 `gate` 才能进入 main，即“main 只能通过带 gate 的 PR 前进”，不依赖记得点
-   `workflow_dispatch`。复核/设置命令：
+1. **`enforce_admins` 当前为 `false`（2026-12-18 只读复核）**：`main` 分支保护仍要求
+   `required_status_checks = { strict: true, contexts: ["gate"] }` 与 `required_linear_history=true`，
+   但 `enforce_admins.enabled=false`（只读 `gh api repos/bear20252026/wxlike/branches/main/protection`
+   复核：`enforce_admins=false`、contexts=`['gate']`、strict=True）。这是为纯文档直推有意关闭
+   （见 [`direct-docs-merge.md`](direct-docs-merge.md)），**不是**“已核实为 true”。
+
+   恢复管理员强制（连 owner 也必须让新 SHA 有绿 `gate` 才能进 main）的完整方案、ruleset 模板与
+   dry-run 脚本见 [`ops/branch-protection-enforce-admins-recovery.md`](ops/branch-protection-enforce-admins-recovery.md)。
+   注意现行 REST 端点：启用用 **POST**、停用用 **DELETE**（`PUT` 用于整个 protection 更新，
+   对 `.../enforce_admins` 子资源发 PUT 会 405）：
 
    ```bash
+   # 只读复核
    gh api repos/bear20252026/wxlike/branches/main/protection
-   gh api -X PUT repos/bear20252026/wxlike/branches/main/protection/enforce_admins \
-     -f enabled=true
-   # 回滚：
+   # 启用（admin；建议先用 scripts/gh-branch-protection/enforce-admins.sh enable 做 dry-run）
+   gh api -X POST repos/bear20252026/wxlike/branches/main/protection/enforce_admins
+   # 回滚（关闭管理员强制）
    gh api -X DELETE repos/bear20252026/wxlike/branches/main/protection/enforce_admins
    ```
 

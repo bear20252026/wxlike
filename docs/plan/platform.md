@@ -8,6 +8,14 @@
 > 契约唯一真相：`contracts/**` 与 `desktop-bridge-contract.md` 第七节「全量交付的文件所有权与注册协议」。
 > 基线：HEAD `985d08d`，工作树含大量他人未提交改动；本批脚本在该脏树上自检。
 
+> **2026-12-18 时效校正（基准 `origin/main` `230a187`）**：本文是 2026-12-06 的 E 段交付快照，
+> 其中 G16-03"原生 spike 未落地 / `apps/mobile-android` 工程缺失"的判断已过时：现行原生 Android 壳
+> **`apps/mobile-android`** 已存在（260 个受跟踪 `.kt`，`.github/workflows/mobile-apk.yml` 构建签名 APK），
+> iOS 为 **`apps/mobile-ios`** 源码脚手架（无 `.xcodeproj`、从未构建，见 `apps/mobile-ios/NOT_BUILT.md`）。
+> 文中旧路径 `apps/mobile/android`、`apps/mobile/ios` 已批量更正为上述现行路径；`ci/jobs/mobile-release/job.yml`
+> 顶部亦记录了 Flutter 树迁移至 `archive/flutter-mobile/`。移动端权责边界见
+> [`../architecture/12-code-map-and-boundaries.md`](../architecture/12-code-map-and-boundaries.md) §0.1。
+
 ---
 
 ## 0. 本次落地结论（先看）
@@ -298,25 +306,25 @@ runner 对输出做捕获与缺依赖签名分类（`unable to find library`、`
 
 **落地**：`ci/run-cross-builds.sh android|android-release|ios`
 - `android`：预检 `cargo`、`java`、`cargo-ndk`、`ANDROID_HOME/ANDROID_SDK_ROOT`、
-  rust target `aarch64-linux-android`（另建议 armv7/x86_64）、`apps/mobile/android` 原生工程；
-  通过后执行 `cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/mobile/android/app/src/main/jniLibs build -p wxlike-ffi --release`。
+  rust target `aarch64-linux-android`（另建议 armv7/x86_64）、`apps/mobile-android` 原生工程；
+  通过后执行 `cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/mobile-android/app/src/main/jniLibs build -p wxlike-ffi --release`。
 - `android-release`：在 android 预检之上再要求云 secret
   `ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD / ANDROID_CERT_SHA256`。
-- `ios`：仅 macOS（`uname -s=Darwin`）+ `xcodebuild` + `apps/mobile/ios` 工程 +
+- `ios`：仅 macOS（`uname -s=Darwin`）+ `xcodebuild` + `apps/mobile-ios` 工程 +
   `APPLE_CERTIFICATE_BASE64 / APPLE_CERTIFICATE_PASSWORD / APPLE_PROVISIONING_PROFILE_BASE64 / APPLE_TEAM_ID`；
   Linux 直接 rc=3。
 
 **云 job 现状（2026-12-06 核对 `ci/jobs`）**
 - `ci/jobs/mobile/job.yml` 的 flutter APK 作业当前 `if: false`（ADR-29 D1「−Dart」退役过渡）；活跃原生路径是 cargo-ndk 交叉编译 wxlike-ffi。
-- `ci/jobs/mobile-release/job.yml` 的 `ios-release` 当前 `if: false`，因 `apps/mobile/ios` 工程缺失（fail-closed）。
+- `ci/jobs/mobile-release/job.yml` 的 `ios-release` 当前 `if: false`，因 `apps/mobile-ios` 工程缺失（fail-closed）。
 
 **本轮实测**：`android`/`android-release`/`ios`/`all` 均 **rc=3**，缺项逐条打印（android 缺 cargo-ndk/Android SDK/NDK/
 target/原生工程；release 缺 5 个签名 secret；ios 非 macOS 且缺工程与 4 个 Apple 凭据）。
 
 **剩余具体缺口（无云凭据/无 SDK/无 macOS）**
-1. Android：cargo-ndk、Android SDK/NDK、三 ABI rust target、`apps/mobile/android` 原生工程（G16-03 原生 spike 未落地）；
+1. Android：cargo-ndk、Android SDK/NDK、三 ABI rust target、`apps/mobile-android` 原生工程（G16-03 原生 spike 未落地）；
    release 签名 5 个云 secret；真机安装/升级保留缓存、符号文件与版本对应、推送/来电/WebView/权限真机覆盖。
-2. iOS：macOS + Xcode、`apps/mobile/ios` 工程、4 个 Apple 签名/描述文件凭据；archive/TestFlight ready artifact 与设备证据。
+2. iOS：macOS + Xcode、`apps/mobile-ios` 工程、4 个 Apple 签名/描述文件凭据；archive/TestFlight ready artifact 与设备证据。
 3. 无签名环境可产 unsigned 测试品，但**发布 Gate 仍阻塞**；测试账号资料不得进产物。
 
 ### 4.4 G16-04｜端到端、故障与容量门禁 —— 本地 runner 已落，e2e/perf 本轮实跑通过；跨端真机与故障 seed 待环境
@@ -376,7 +384,7 @@ target/原生工程；release 缺 5 个签名 secret；ios 非 macOS 且缺工�
 | **不做 PG（本轮范围外）** | G00-04、G16-05 | 生产 PG19 实例、生产拓扑/非 root 部署、影子读对账、停写切换窗口、PG 备份/PITR 与 RPO/RTO、约 51 个 repo 迁移 | 见 §2.4 六项与解除条件；IR `G00-04-e-segment-blocker.yaml` |
 | **无云凭据** | G16-03 | Android `ANDROID_KEYSTORE_BASE64/PASSWORD/KEY_ALIAS/KEY_PASSWORD/CERT_SHA256`；iOS `APPLE_CERTIFICATE_BASE64/PASSWORD/PROVISIONING_PROFILE_BASE64/TEAM_ID` | 在 mobile-release 受保护环境配置 secret，云 runner 复跑 |
 | **无 SDK / 平台** | G16-02 | docker daemon；tauri-cli、webkit2gtk/gtk 开发库、`apps/desktop-web/node_modules` | 装 Docker Engine；`libwebkit2gtk-4.1-dev libgtk-3-dev` + tauri-cli + `npm ci` |
-| **无 SDK / 工程** | G16-03 | cargo-ndk、Android SDK/NDK、`aarch64-linux-android` target、`apps/mobile/android` 工程；macOS+Xcode、`apps/mobile/ios` 工程 | 装 Android SDK/NDK 与 cargo-ndk、补原生工程；iOS 仅 macOS 云 runner |
+| **无 SDK / 工程** | G16-03 | cargo-ndk、Android SDK/NDK、`aarch64-linux-android` target、`apps/mobile-android` 工程；macOS+Xcode、`apps/mobile-ios` 工程 | 装 Android SDK/NDK 与 cargo-ndk、补原生工程；iOS 仅 macOS 云 runner |
 | **无真实运行环境** | G16-04、G16-05、G01-03 | 运行中 server、测试账号、浏览器自动化、JSON 日志、真实备份目录、真机/跨端设备、外部供应商 stage | 起 server / 提供 staging 与设备 / 备备份与日志 / 配供应商 |
 | **脏树他人 WIP（非本批阻塞但阻断全量绿）** | G16-01 | `apps/**` tsc 错误、`ui/src-tauri/**` fmt/clippy、`server/**` E0004、G03/G05 IR 解析错误 | 对应 owner 在禁改目录修复后复跑 `run-local-gates.sh` |
 

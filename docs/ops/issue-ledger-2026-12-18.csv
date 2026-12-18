@@ -1,0 +1,111 @@
+number,title,state,updatedAt,labels,evidence_prs,verdict,reason
+23,[审计总跟踪] 核心 IM 完工门槛、架构整改与发布验收路线图,open,2026-12-03,,#73@2026-10-23(title),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+80,[交付总跟踪][UI v2] 全平台全入口：18 职责组 / 105 开发任务（含 R6 收口）,open,2026-12-03,"delivery:ui-v2,type:tracking",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+81,[职责组 G00][UI v2] 全局架构与串行集成 / 6 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G00",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+82,[职责组 G01][UI v2] Rust共享核心与绑定 / 7 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G01",#208@2026-10-24(title); #208@2026-10-24(marker),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+83,[职责组 G02][UI v2] 身份、关系、设备与加密安全 / 7 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G02",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+84,[职责组 G03][UI v2] 消息、同步、离线与推送 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G03",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+85,[职责组 G04][UI v2] 对象、文件、转码与备份 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G04",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+86,[职责组 G05][UI v2] 内容、社交、收藏与检索 / 6 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G05",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+87,[职责组 G06][UI v2] 账本、支付、红包、卡券 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G06",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+88,[职责组 G07][UI v2] 扫码、发现、模型与服务聚合 / 9 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G07",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+89,[职责组 G08][UI v2] 小程序容器、应用目录与SDK / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G08",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+90,[职责组 G09][UI v2] 通话、音视频与直播 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G09",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+91,[职责组 G10][UI v2] React桌面与网页核心界面 / 7 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G10",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+92,[职责组 G11][UI v2] React扩展界面与服务入口 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G11",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+93,[职责组 G12][UI v2] Flutter核心界面与原生桥 / 6 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G12",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+94,[职责组 G13][UI v2] Flutter扩展页面与全入口 / 6 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G13",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+95,[职责组 G14][UI v2] 管理后台与运营闭环 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G14",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+96,[职责组 G15][UI v2] MCP、CLI与AI授权命令面 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G15",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+97,[职责组 G16][UI v2] 云CI、发布、部署与独立验收 / 6 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G16",,保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+98,[职责组 G17][UI v2] 安全、来源许可与独立评审 / 5 项开发任务,open,2026-12-03,"delivery:ui-v2,type:group,group:G17",#350@2026-11-05(title),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+103,[G02-01][UI v2] 账号会话与设备生命周期,open,2026-12-03,"delivery:ui-v2,group:G02,type:task,wave:W1",#254@2026-10-25(marker); #254@2026-10-25(title); #225@2026-10-25(close),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+104,[G00-04][UI v2] 服务端数据库生产迁移,open,2026-12-03,"delivery:ui-v2,group:G00,type:task,wave:W2",#328@2026-10-28(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+106,[G01-03][UI v2] Rust WASM网页可运行闭环,open,2026-12-03,"delivery:ui-v2,group:G01,type:task,wave:W1",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+107,[G00-05][UI v2] 集成节奏、容量与发布标准,open,2026-12-03,"delivery:ui-v2,group:G00,type:task,wave:W0",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+108,[G02-02][UI v2] 好友、新朋友、群与隐私规则,open,2026-12-03,"delivery:ui-v2,group:G02,type:task,wave:W1",#270@2026-10-25(marker); #270@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+111,[G02-03][UI v2] 多设备E2EE与密钥分发,open,2026-12-03,"delivery:ui-v2,group:G02,type:task,wave:W1",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+112,[G02-06][UI v2] 手机号验证码、登录方式与协议同意记录,open,2026-12-03,"delivery:ui-v2,group:G02,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+113,[G02-04][UI v2] 本地SecretStore与口令快照接线,open,2026-12-03,"delivery:ui-v2,group:G02,type:task,wave:W1",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+114,[G02-05][UI v2] 设置、账户数据生命周期与通知偏好,open,2026-12-03,"delivery:ui-v2,group:G02,type:task,wave:W1",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+115,[G02-07][UI v2] 桌面扫码登录、手机授权与设备信任,open,2026-12-03,"delivery:ui-v2,group:G02,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+117,[G04-01][UI v2] 上传会话、对象权限与下载,open,2026-12-03,"delivery:ui-v2,group:G04,type:task,wave:W1",#226@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+119,[G04-02][UI v2] 文件中心与消息附件,open,2026-12-03,"delivery:ui-v2,group:G04,type:task,wave:W1",#226@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+120,[G04-03][UI v2] 音视频解码与隔离转码,open,2026-12-03,"delivery:ui-v2,group:G04,type:task,wave:W1",#226@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+122,[G04-04][UI v2] 聊天迁移、备份恢复与空间清理,open,2026-12-03,"delivery:ui-v2,group:G04,type:task,wave:W1",#363@2026-11-07(title); #226@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+124,[G03-05][UI v2] 移动推送与同步调度,open,2026-12-03,"delivery:ui-v2,group:G03,type:task,wave:W1",#272@2026-10-25(title); #224@2026-10-25(marker); #224@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+125,[G04-05][UI v2] 平台媒体能力接口与资源预算,open,2026-12-03,"delivery:ui-v2,group:G04,type:task,wave:W1",#226@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+126,[G05-01][UI v2] 朋友圈、相册与可见性,open,2026-12-03,"delivery:ui-v2,group:G05,type:task,wave:W2",#275@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+127,[G06-01][UI v2] 不可变账本与资金账户,open,2026-12-03,"delivery:ui-v2,group:G06,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+128,[G05-02][UI v2] 自主公众号与文章订阅,open,2026-12-03,"delivery:ui-v2,group:G05,type:task,wave:W2",#275@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+129,[G05-06][UI v2] 我的状态、好友状态、背景与到期,open,2026-12-03,"delivery:ui-v2,group:G05,type:task,wave:W2",#275@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+130,[G06-02][UI v2] 支付意图、绑卡与回调,open,2026-12-03,"delivery:ui-v2,group:G06,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+131,[G05-03][UI v2] 收藏、笔记与表情包,open,2026-12-03,"delivery:ui-v2,group:G05,type:task,wave:W2",#275@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+132,[G05-04][UI v2] 视频号与创作者内容流,open,2026-12-03,"delivery:ui-v2,group:G05,type:task,wave:W2",#275@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+133,[G06-03][UI v2] 充值提现退款与对账,open,2026-12-03,"delivery:ui-v2,group:G06,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+134,[G06-04][UI v2] 转账、红包与领取并发,open,2026-12-03,"delivery:ui-v2,group:G06,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+135,[G05-05][UI v2] 统一授权搜索、热搜与通知,open,2026-12-03,"delivery:ui-v2,group:G05,type:task,wave:W2",#275@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+136,[G07-01][UI v2] 二维码解码与安全深链,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+137,[G06-05][UI v2] 会员卡、券、票证与订单接口,open,2026-12-03,"delivery:ui-v2,group:G06,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+138,[G07-09][UI v2] 个人名片二维码、样式、保存分享与撤销,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+139,[G07-02][UI v2] 识物、OCR、翻译与语音模型服务,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+140,[G07-03][UI v2] 位置、附近与摇一摇匹配,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+141,[G08-01][UI v2] 包格式、签名与发布供应链,open,2026-12-03,"delivery:ui-v2,group:G08,type:task,wave:W2",#368@2026-11-08(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+142,[G07-08][UI v2] 位置消息、POI、导航与实时位置共享,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+143,[G07-04][UI v2] 服务目录、报价与统一供应商订单,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",#367@2026-11-08(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+144,[G07-05][UI v2] 充值、生活缴费与公益服务适配,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+145,[G08-02][UI v2] 跨端隔离运行与预算,open,2026-12-03,"delivery:ui-v2,group:G08,type:task,wave:W2",#285@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+146,[G07-06][UI v2] 出行酒店电影票务与医疗适配,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+147,[G08-03][UI v2] 宿主权限broker与能力SDK,open,2026-12-03,"delivery:ui-v2,group:G08,type:task,wave:W2",#285@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+148,[G07-07][UI v2] 购物、游戏与应用服务路由,open,2026-12-03,"delivery:ui-v2,group:G07,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+149,[G08-04][UI v2] 目录、最近使用与升级撤销,open,2026-12-03,"delivery:ui-v2,group:G08,type:task,wave:W2",#285@2026-10-25(title); #206@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+150,[G08-05][UI v2] 可运行示例与开发工具链,open,2026-12-03,"delivery:ui-v2,group:G08,type:task,wave:W2",#285@2026-10-25(title); #252@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+151,[G09-01][UI v2] 唯一RTC引擎可行性门禁,open,2026-12-03,"delivery:ui-v2,group:G09,type:task,wave:W2",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+152,[G10-01][UI v2] 从展示稿拆分产品壳与登录,open,2026-12-03,"delivery:ui-v2,group:G10,type:task,wave:W3",#227@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+153,[G09-02][UI v2] 呼叫信令与成员状态机,open,2026-12-03,"delivery:ui-v2,group:G09,type:task,wave:W2",#369@2026-11-08(title),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+154,[G10-02][UI v2] 聊天闭环与消息操作,open,2026-12-03,"delivery:ui-v2,group:G10,type:task,wave:W3",#286@2026-10-25(title); #227@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+155,[G09-03][UI v2] 媒体轨、设备与TURN,open,2026-12-03,"delivery:ui-v2,group:G09,type:task,wave:W2",#281@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+156,[G09-04][UI v2] 媒体E2EE、录制与权限,open,2026-12-03,"delivery:ui-v2,group:G09,type:task,wave:W2",#281@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+157,[G10-03][UI v2] 联系人、新朋友与群管理,open,2026-12-03,"delivery:ui-v2,group:G10,type:task,wave:W3",#286@2026-10-25(title); #227@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+159,[G09-05][UI v2] 直播、观看与恢复,open,2026-12-03,"delivery:ui-v2,group:G09,type:task,wave:W2",#281@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+160,[G10-06][UI v2] 桌面扫码登录与新版界面字面承诺接线,open,2026-12-03,"delivery:ui-v2,group:G10,type:task,wave:W2",#227@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+161,[G10-05][UI v2] 搜索、设置与本地安全界面,open,2026-12-03,"delivery:ui-v2,group:G10,type:task,wave:W3",#286@2026-10-25(title); #227@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+162,[G11-01][UI v2] 朋友圈、收藏、文章与表情,open,2026-12-03,"delivery:ui-v2,group:G11,type:task,wave:W3",#207@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+163,[G12-01][UI v2] 移动产品壳、主题与账号,open,2026-12-03,"delivery:ui-v2,group:G12,type:task,wave:W3",#279@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+164,[G11-02][UI v2] 文件中心与传输管理,open,2026-12-03,"delivery:ui-v2,group:G11,type:task,wave:W3",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+165,[G12-02][UI v2] 实时消息页与本地投影,open,2026-12-03,"delivery:ui-v2,group:G12,type:task,wave:W3",#279@2026-10-25(title); #247@2026-10-25(marker); #247@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+166,[G12-03][UI v2] 输入器、附件与消息菜单,open,2026-12-03,"delivery:ui-v2,group:G12,type:task,wave:W3",#279@2026-10-25(title); #248@2026-10-25(title); #248@2026-10-25(marker),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+167,[G11-03][UI v2] 视频流、通话与直播面板,open,2026-12-03,"delivery:ui-v2,group:G11,type:task,wave:W3",#217@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+168,[G11-04][UI v2] 钱包、收付款、红包与卡包,open,2026-12-03,"delivery:ui-v2,group:G11,type:task,wave:W3",#218@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+169,[G12-04][UI v2] 联系人、新朋友、群与资料,open,2026-12-03,"delivery:ui-v2,group:G12,type:task,wave:W3",#279@2026-10-25(title); #249@2026-10-25(marker); #249@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+170,[G11-05][UI v2] 小程序、扫码与服务目录,open,2026-12-03,"delivery:ui-v2,group:G11,type:task,wave:W3",#219@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+171,[G12-05][UI v2] Android/iOS原生平台能力与后台,open,2026-12-03,"delivery:ui-v2,group:G12,type:task,wave:W3",#279@2026-10-25(title); #250@2026-10-25(title); #250@2026-10-25(marker),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+172,[G13-01][UI v2] 朋友圈、公众号、收藏与卡片内容,open,2026-12-03,"delivery:ui-v2,group:G13,type:task,wave:W3",#263@2026-10-25(title); #263@2026-10-25(marker),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+173,[G12-06][UI v2] 手机号登录、扫码授权与移动协议界面,open,2026-12-03,"delivery:ui-v2,group:G12,type:task,wave:W2",#279@2026-10-25(title); #251@2026-10-25(title); #251@2026-10-25(marker),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+174,[G13-06][UI v2] 新版状态、位置共享、名片码与订阅号整合,open,2026-12-03,"delivery:ui-v2,group:G13,type:task,wave:W2",#282@2026-10-25(title); #264@2026-10-25(marker); #264@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+175,[G13-02][UI v2] 视频号、语音视频通话与直播,open,2026-12-03,"delivery:ui-v2,group:G13,type:task,wave:W3",#282@2026-10-25(title); #265@2026-10-25(marker); #265@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+176,[G14-01][UI v2] 管理身份、RBAC与审计骨架,open,2026-12-03,"delivery:ui-v2,group:G14,type:task,wave:W3",#370@2026-11-07(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+177,[G13-03][UI v2] 钱包、银行卡、红包、收付款与卡包,open,2026-12-03,"delivery:ui-v2,group:G13,type:task,wave:W3",#282@2026-10-25(title); #266@2026-10-25(title); #266@2026-10-25(marker),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+178,[G14-02][UI v2] 用户、设备、群与申诉管理,open,2026-12-03,"delivery:ui-v2,group:G14,type:task,wave:W3",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+179,[G13-04][UI v2] 发现、扫码、识物翻译与小程序,open,2026-12-03,"delivery:ui-v2,group:G13,type:task,wave:W3",#282@2026-10-25(title); #268@2026-10-25(title); #268@2026-10-25(marker),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+180,[G14-03][UI v2] 内容、小程序与服务发布审核,open,2026-12-03,"delivery:ui-v2,group:G14,type:task,wave:W3",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+181,[G13-05][UI v2] 搜索、设置、我的资料与账号安全,open,2026-12-03,"delivery:ui-v2,group:G13,type:task,wave:W3",#282@2026-10-25(title); #267@2026-10-25(marker); #267@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+182,[G14-04][UI v2] 商户、卡券、资金与对账台,open,2026-12-03,"delivery:ui-v2,group:G14,type:task,wave:W3",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+183,[G15-01][UI v2] 动作目录与协议SDK适配,open,2026-12-03,"delivery:ui-v2,group:G15,type:task,wave:W3",#212@2026-10-25(title); #212@2026-10-25(marker),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+184,[G15-02][UI v2] 会话授权、资源scope与代理隔离,open,2026-12-03,"delivery:ui-v2,group:G15,type:task,wave:W3",#280@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+185,[G14-05][UI v2] 运营作业、隐私请求与可观测入口,open,2026-12-03,"delivery:ui-v2,group:G14,type:task,wave:W3",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+186,[G15-03][UI v2] 全业务命令与能力差异映射,open,2026-12-03,"delivery:ui-v2,group:G15,type:task,wave:W3",#280@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+188,[G15-04][UI v2] 危险动作确认、幂等与作业控制,open,2026-12-03,"delivery:ui-v2,group:G15,type:task,wave:W3",#280@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+189,[G16-02][UI v2] 服务端和桌面跨系统构建,open,2026-12-03,"delivery:ui-v2,group:G16,type:task,wave:W4",#283@2026-10-25(title); #235@2026-10-25(title); #235@2026-10-25(marker); #235@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+190,[G15-05][UI v2] 协议兼容、诊断与可审查脚本,open,2026-12-03,"delivery:ui-v2,group:G15,type:task,wave:W3",#280@2026-10-25(title),待人工确认,merged PR 标题/正文引用该 issue，但非显式 closing，需确认交付范围
+191,[G16-03][UI v2] Android/iOS云构建、签名与设备证据,open,2026-12-03,"delivery:ui-v2,group:G16,type:task,wave:W4",#283@2026-10-25(title); #236@2026-10-25(marker); #236@2026-10-25(close); #236@2026-10-25(title),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+192,[G16-04][UI v2] 端到端、故障与容量门禁,open,2026-12-03,"delivery:ui-v2,group:G16,type:task,wave:W4",#283@2026-10-25(title); #237@2026-10-25(marker); #237@2026-10-25(close); #237@2026-10-25(title),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+194,[G16-05][UI v2] 生产可观测、恢复与发布演练,open,2026-12-03,"delivery:ui-v2,group:G16,type:task,wave:W4",#283@2026-10-25(title); #238@2026-10-25(title); #238@2026-10-25(marker); #238@2026-10-25(close),建议关闭(待拍板),交付 PR 已合并且有显式 Closes/标题标记，仍 OPEN；拍板后可关
+277,[G00/G16][阻塞] main 仅必需 gate，独立 security 检查尚未纳入合并阻断,open,2026-12-03,"security,delivery:ui-v2,group:G00",#359@2026-11-06(title),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+293,[G01][R6/P1] 七个扩展业务域提供统一 Rust action 桥与会话授权,open,2026-12-03,"delivery:ui-v2,group:G01,type:task",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+294,[G10][R6/P1] 七域 UI 改走 Rust 核心，消除分裂会话与 CSP 拦截,open,2026-12-03,"delivery:ui-v2,group:G10,type:task",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+295,[G00][R6/P1] 五个 feature 域可达性账本与运行服务组合接线,open,2026-12-03,"delivery:ui-v2,group:G00,type:task",,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+465,RUSTSEC-2026-0543：chrono 停止维护，根锁经 rmcp 传递引入且无修复版本,open,2026-12-03,,,无merged-PR证据,357 条 merged PR 中无引用，不在 LANDED 候选，另行 triage
+545,[0.7.0 架构治理 · 双后端] server 官方支持 SQLite + PostgreSQL（统一 DB 访问抽象 + 方言对齐 + 双后端 CI）,open,2026-12-18,,#582@2026-12-18(marker); #582@2026-12-18(title); #574@2026-12-17(marker); #574@2026-12-17(title); #563@2026-12-17(title); #560@2026-12-17(title),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+570,[安全与稳健性收口] 清零 4 条 vite CRITICAL 漏洞 + media_mount 分片缓存表防泄漏,open,2026-12-17,,#573@2026-12-17(marker); #573@2026-12-17(title); #572@2026-12-17(marker); #572@2026-12-17(title),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭
+571,[0.8 / 1.0 架构演进 RFC] 拆解 crates/net 打通移动端长连接 + crates/message 上 PG + 业务域收敛,open,2026-12-18,,#595@2026-12-18(title); #594@2026-12-18(title); #592@2026-12-18(title); #590@2026-12-18(title); #589@2026-12-18(title); #588@2026-12-18(title),保留,活跃 epic/职责组聚合跟踪/WIP/明确待集成验收，不建议本批关闭

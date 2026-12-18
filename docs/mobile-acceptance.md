@@ -5,6 +5,15 @@
 > regenerate + flutter test 流程当前不可执行，保留作历史验收记录。
 > 原生移动端验收将随 MOBILE-NATIVE-SHELLS 缺口另立清单。
 
+> **2026-12-18 路径复核（基准 `origin/main` `230a187`）**：正文里的 `apps/mobile/...` 命令
+> （`apps/mobile/build_android.sh`、`apps/mobile/android/app/`、`apps/mobile/pubspec.yaml`、
+> `apps/mobile/test/ffi_smoke_test.dart` 等）属于已退役 Flutter 树；该树已整体归档到
+> **`archive/flutter-mobile/`**（如 `archive/flutter-mobile/build_android.sh`），其中
+> `tool/build-rust.sh` 等未随迁的脚本已不存在，**不要按旧路径直接执行**。现行原生 Android 壳为
+> `apps/mobile-android/`（Kotlin/Gradle），CI 构建见 `.github/workflows/mobile-apk.yml`，
+> FFI 绑定生成与静态校验见 `crates/ffi/regenerate.sh` 与 `scripts/mobile/verify-bindings.mjs`。
+> 本文其余 Flutter 验收步骤仅作历史记录，不代表当前可执行。
+
 > 2026-10-20 · 适用于 `feat/zone-b`（B1–B5）· 目标机型：已 root 的小米 MI 8
 > （Android 10 / SDK 29 / arm64-v8a）。其他 arm64 机器同样适用，只是第 1 步的
 > `arm64-v8a` 与安装命令要跟着改。
