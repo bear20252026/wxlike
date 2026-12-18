@@ -202,7 +202,7 @@ fn bind_all<'q>(
     sql: &'q str,
     params: &[Param],
 ) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for p in params {
         query = match p {
             Param::NullText => query.bind(Option::<String>::None),

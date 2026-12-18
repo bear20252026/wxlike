@@ -11,7 +11,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
 # G03 原生 PG 仓储（issue #571 方向 2）：与 platform/ledger/admin 同版本同特性。
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 
 [dev-dependencies]
 tokio = { workspace = true }

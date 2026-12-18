@@ -57,7 +57,8 @@ pub fn make_server_endpoint_persistent(
             let ck =
                 rcgen::generate_simple_self_signed(vec!["localhost".into(), "wxlike.dev".into()])?;
             let cert = ck.cert.der().to_vec();
-            let key = ck.key_pair.serialize_der();
+            // rcgen 0.14：CertifiedKey 的字段 key_pair → signing_key（类型仍是 KeyPair）。
+            let key = ck.signing_key.serialize_der();
             std::fs::write(&cert_path, &cert)
                 .with_context(|| format!("write {}", cert_path.display()))?;
             std::fs::write(&key_path, &key)
@@ -90,7 +91,7 @@ pub fn make_server_endpoint(addr: std::net::SocketAddr) -> anyhow::Result<quinn:
     endpoint_from_cert(
         addr,
         ck.cert.der().clone(),
-        PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()),
+        PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()),
     )
 }
 
