@@ -22,12 +22,20 @@ pub struct InviteOutcome {
     pub expires_at_ms: u64,
 }
 
+/// 已结束通话在内存中的有界归档上限：结束后从活动 `calls` 移除（防止
+/// 长生命周期服务里 calls 只增不减的内存泄漏，issue #638 P1-8），但保留
+/// 最近若干条以满足重复挂断幂等、`session()` 终态查询与旧令牌 AlreadyEnded。
+const MAX_ENDED_ARCHIVE: usize = 64;
+
 /// 服务端呼叫做者。所有命令都先鉴权/查忙，再改状态。
 pub struct CallServer<M: Membership, R: CallRecordSink> {
     signer: TokenSigner,
     membership: M,
     records: R,
+    /// 进行中的通话（`len()` 只计这里）。
     calls: std::collections::HashMap<String, CallSession>,
+    /// 最近结束的通话归档（有界，FIFO 淘汰），用于终态幂等与查询。
+    ended: std::collections::VecDeque<(String, CallSession)>,
     /// user -> call_id（忙线索引；结束即移除）。
     busy: std::collections::HashMap<String, String>,
     seq: u64,
@@ -40,6 +48,7 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
             membership,
             records,
             calls: std::collections::HashMap::new(),
+            ended: std::collections::VecDeque::new(),
             busy: std::collections::HashMap::new(),
             seq: 0,
         }
@@ -62,16 +71,48 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         &self.records
     }
 
+    /// 查询通话：先查活动表，再查有界归档（结束后仍可读到 Ended 状态）。
     pub fn session(&self, call_id: &str) -> Option<&CallSession> {
-        self.calls.get(call_id)
+        if let Some(session) = self.calls.get(call_id) {
+            return Some(session);
+        }
+        self.ended
+            .iter()
+            .find(|(id, _)| id == call_id)
+            .map(|(_, session)| session)
     }
 
+    /// 活动通话数（不含已结束归档）。
     pub fn len(&self) -> usize {
         self.calls.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.calls.is_empty()
+    }
+
+    /// 取活动通话的可变引用；已归档终态返回 [`CallError::AlreadyEnded`]，
+    /// 完全不存在返回 [`CallError::NotFound`]。
+    fn active_session_mut(&mut self, call_id: &str) -> Result<&mut CallSession, CallError> {
+        // 无 panic 写法：Some 直接返回可变引用；None 时再区分“已归档终态”与
+        // “完全不存在”，保持 AlreadyEnded / NotFound 语义（issue #638 返工）。
+        match self.calls.get_mut(call_id) {
+            Some(session) => Ok(session),
+            None => {
+                if self.ended.iter().any(|(id, _)| id == call_id) {
+                    Err(CallError::AlreadyEnded)
+                } else {
+                    Err(CallError::NotFound)
+                }
+            }
+        }
+    }
+
+    /// 通话是否已结束并归档（用于 rejoin 等只读前置判定）。
+    fn is_archived_ended(&self, call_id: &str) -> bool {
+        self.ended
+            .iter()
+            .any(|(id, session)| id == call_id && session.is_ended())
     }
 
     pub fn invite(
@@ -128,8 +169,24 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         device: &str,
         now_ms: u64,
     ) -> Result<AcceptOutcome, CallError> {
+        // 先取 conv_id 并释放可变借用，再做成员复核：active_session_mut 返回的
+        // 引用绑定整个 &mut self，不能在其存活时再访问 self.membership。
+        let conv_id = {
+            let session = self.active_session_mut(call_id)?;
+            session.conv_id().to_string()
+        };
+        // 接听前复核成员资格：邀请发出后被叫可能已退群/被封禁，不能只靠
+        // 邀请时的快照（issue #638 P1-8）。失败则撤销并结束通话。
+        if !self.membership.member_allowed(&conv_id, user) {
+            {
+                let session = self.active_session_mut(call_id)?;
+                session.revoke_membership(user, now_ms);
+            }
+            self.finish(call_id);
+            return Err(CallError::MembershipRevoked);
+        }
         let (event, generation) = {
-            let session = self.calls.get_mut(call_id).ok_or(CallError::NotFound)?;
+            let session = self.active_session_mut(call_id)?;
             let event = session.accept(user, device, now_ms)?;
             (event, session.generation())
         };
@@ -138,12 +195,12 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
     }
 
     pub fn begin_connecting(&mut self, call_id: &str, user: &str) -> Result<CallEvent, CallError> {
-        let session = self.calls.get_mut(call_id).ok_or(CallError::NotFound)?;
+        let session = self.active_session_mut(call_id)?;
         session.begin_connecting(user)
     }
 
     pub fn media_connected(&mut self, call_id: &str, user: &str) -> Result<CallEvent, CallError> {
-        let session = self.calls.get_mut(call_id).ok_or(CallError::NotFound)?;
+        let session = self.active_session_mut(call_id)?;
         session.media_connected(user)
     }
 
@@ -154,7 +211,7 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         device: &str,
         now_ms: u64,
     ) -> Result<EndOutcome, CallError> {
-        let session = self.calls.get_mut(call_id).ok_or(CallError::NotFound)?;
+        let session = self.active_session_mut(call_id)?;
         let outcome = session.reject(user, device, now_ms)?;
         self.finish(call_id);
         Ok(outcome)
@@ -166,7 +223,7 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         user: &str,
         now_ms: u64,
     ) -> Result<EndOutcome, CallError> {
-        let session = self.calls.get_mut(call_id).ok_or(CallError::NotFound)?;
+        let session = self.active_session_mut(call_id)?;
         let outcome = session.cancel(user, now_ms)?;
         self.finish(call_id);
         Ok(outcome)
@@ -178,10 +235,20 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         user: &str,
         now_ms: u64,
     ) -> Result<EndOutcome, CallError> {
-        let session = self.calls.get_mut(call_id).ok_or(CallError::NotFound)?;
-        let outcome = session.hangup(user, now_ms)?;
-        self.finish(call_id);
-        Ok(outcome)
+        // 活动通话走状态机；已归档终态的重复挂断幂等返回 already_ended
+        // （测试约束：second/third hangup 均为 Ok 且 already_ended=true）。
+        if let Some(session) = self.calls.get_mut(call_id) {
+            let outcome = session.hangup(user, now_ms)?;
+            self.finish(call_id);
+            return Ok(outcome);
+        }
+        if self.is_archived_ended(call_id) {
+            return Ok(EndOutcome {
+                ended: true,
+                already_ended: true,
+            });
+        }
+        Err(CallError::NotFound)
     }
 
     /// 重新入房 / ICE 重启：再次校验成员资格并签发新令牌。
@@ -192,19 +259,31 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         device: &str,
         now_ms: u64,
     ) -> Result<String, CallError> {
-        let generation = {
-            let session = self.calls.get_mut(call_id).ok_or(CallError::NotFound)?;
+        if self.is_archived_ended(call_id) {
+            return Err(CallError::AlreadyEnded);
+        }
+        // 先在短作用域内完成状态/参与者校验并取出 conv_id，释放可变借用后
+        // 再访问 self.membership（active_session_mut 的引用绑定整个 &mut self）。
+        let conv_id = {
+            let session = self.active_session_mut(call_id)?;
             if session.is_ended() {
                 return Err(CallError::AlreadyEnded);
             }
             if !session.is_participant(user) || !session.active_device_ok(user, device) {
                 return Err(CallError::NotInvited);
             }
-            if !self.membership.member_allowed(session.conv_id(), user) {
+            session.conv_id().to_string()
+        };
+        if !self.membership.member_allowed(&conv_id, user) {
+            {
+                let session = self.active_session_mut(call_id)?;
                 session.revoke_membership(user, now_ms);
-                self.finish(call_id);
-                return Err(CallError::MembershipRevoked);
             }
+            self.finish(call_id);
+            return Err(CallError::MembershipRevoked);
+        }
+        let generation = {
+            let session = self.active_session_mut(call_id)?;
             session.generation()
         };
         self.issue_token(call_id, user, device, generation, now_ms)
@@ -213,7 +292,8 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
     /// 校验媒体令牌：签名、时效、call、scope、代次，以及通话仍在进行。
     pub fn verify_media_token(&self, token: &str, now_ms: u64) -> Result<MediaClaims, CallError> {
         let claims = self.signer.verify(token, now_ms)?;
-        let session = self.calls.get(&claims.call).ok_or(CallError::NotFound)?;
+        // 归档通话仍可查到，但其终态必须拒绝令牌（AlreadyEnded）。
+        let session = self.session(&claims.call).ok_or(CallError::NotFound)?;
         if session.is_ended() {
             return Err(CallError::AlreadyEnded);
         }
@@ -301,18 +381,32 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
         })?)
     }
 
-    /// 通话若已结束：落一条记录、清忙线索引。幂等。
+    /// 通话若已结束：落一条记录、清忙线索引，并从活动表移入有界归档。幂等。
     fn finish(&mut self, call_id: &str) {
-        let Some(session) = self.calls.get_mut(call_id) else {
-            return;
+        // 先在活动表内完成收尾（忙线/记录），再移出到归档，避免长生命周期
+        // 服务里已结束通话在 calls 中无限累积（issue #638 P1-8）。
+        let should_archive = {
+            let Some(session) = self.calls.get_mut(call_id) else {
+                return;
+            };
+            if !session.is_ended() {
+                return;
+            }
+            self.busy.remove(&session.caller().user.clone());
+            self.busy.remove(session.callee());
+            if let Some(record) = session.take_record() {
+                let _ = self.records.save(&record);
+            }
+            true
         };
-        if !session.is_ended() {
+        if !should_archive {
             return;
         }
-        self.busy.remove(&session.caller().user.clone());
-        self.busy.remove(session.callee());
-        if let Some(record) = session.take_record() {
-            let _ = self.records.save(&record);
+        if let Some(session) = self.calls.remove(call_id) {
+            self.ended.push_back((call_id.to_string(), session));
+            while self.ended.len() > MAX_ENDED_ARCHIVE {
+                self.ended.pop_front();
+            }
         }
     }
 }

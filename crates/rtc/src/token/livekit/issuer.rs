@@ -117,7 +117,9 @@ impl LiveKitIssuer {
             jti: Some(random_jti()),
             iat: issued_at_secs,
             nbf: issued_at_secs,
-            exp: issued_at_secs.saturating_add(ttl_ms / 1_000),
+            // 亚秒 TTL 不能整除截断为 0（否则 exp==iat，令牌签发即过期）；
+            // 向上取整并至少给 1 秒（issue #638 P1-8）。
+            exp: issued_at_secs.saturating_add(ttl_ms.div_ceil(1_000).max(1)),
             name: req.name.clone(),
             kind: req.kind.clone(),
             video: grant.clone(),

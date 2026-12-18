@@ -101,8 +101,20 @@ pub fn put_attr(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
     out.extend(std::iter::repeat_n(0u8, pad4(value.len())));
 }
 
+/// IPv6 XOR 128 位密钥：magic cookie(4) || transaction id(12)（RFC 5389 §15.2）。
+fn xor_addr_key_v6(txid: &[u8; STUN_TXID_LEN]) -> u128 {
+    let mut key = [0u8; 16];
+    key[..4].copy_from_slice(&MAGIC_COOKIE);
+    key[4..].copy_from_slice(txid);
+    u128::from_be_bytes(key)
+}
+
 /// XOR-MAPPED / XOR-RELAYED / XOR-PEER 共用的地址编码。
-pub fn encode_xor_addr(addr: SocketAddr) -> Vec<u8> {
+///
+/// IPv4 的 XOR 密钥只有 magic cookie（32 位）；IPv6 必须用
+/// `cookie || txid` 拼成 128 位密钥（RFC 5389 §15.2），否则对端无法正确
+/// 解码（issue #638 P1-8）。`txid` 必须与该属性所在 STUN 消息的事务 ID 一致。
+pub fn encode_xor_addr(addr: SocketAddr, txid: &[u8; STUN_TXID_LEN]) -> Vec<u8> {
     let mut v = Vec::with_capacity(XOR_ADDR_V6_LEN);
     v.push(0);
     match addr.ip() {
@@ -115,14 +127,14 @@ pub fn encode_xor_addr(addr: SocketAddr) -> Vec<u8> {
         IpAddr::V6(ip) => {
             v.push(0x02);
             v.extend_from_slice(&(addr.port() ^ 0x2112).to_be_bytes());
-            let o = u128::from(ip) ^ u128::from(u32::from_be_bytes(MAGIC_COOKIE));
+            let o = u128::from(ip) ^ xor_addr_key_v6(txid);
             v.extend_from_slice(&o.to_be_bytes());
         }
     }
     v
 }
 
-pub fn decode_xor_addr(v: &[u8]) -> Option<SocketAddr> {
+pub fn decode_xor_addr(v: &[u8], txid: &[u8; STUN_TXID_LEN]) -> Option<SocketAddr> {
     if v.len() < 8 {
         return None;
     }
@@ -137,9 +149,7 @@ pub fn decode_xor_addr(v: &[u8]) -> Option<SocketAddr> {
         0x02 if v.len() >= XOR_ADDR_V6_LEN => {
             let mut raw = [0u8; 16];
             raw.copy_from_slice(&v[4..XOR_ADDR_V6_LEN]);
-            let ip = Ipv6Addr::from(
-                u128::from_be_bytes(raw) ^ u128::from(u32::from_be_bytes(MAGIC_COOKIE)),
-            );
+            let ip = Ipv6Addr::from(u128::from_be_bytes(raw) ^ xor_addr_key_v6(txid));
             Some(SocketAddr::new(IpAddr::V6(ip), port))
         }
         _ => None,
@@ -277,6 +287,10 @@ pub fn verify_integrity(msg: &Message, key: &[u8]) -> bool {
     while i + 4 <= end {
         let kind = u16::from_be_bytes([msg.raw[i], msg.raw[i + 1]]);
         let alen = u16::from_be_bytes([msg.raw[i + 2], msg.raw[i + 3]]) as usize;
+        // 尾随/畸形属性长度不得越过 raw 末尾：fail-closed，避免切片越界 panic。
+        if i + 4 + alen > end {
+            return false;
+        }
         if kind == A_MESSAGE_INTEGRITY {
             let mut head = msg.raw[..i].to_vec();
             // length 要覆盖到 MI 结束
@@ -286,7 +300,15 @@ pub fn verify_integrity(msg: &Message, key: &[u8]) -> bool {
                 return false;
             };
             let got = &msg.raw[i + 4..i + 4 + alen.min(SHA1_LEN)];
-            return got == want;
+            // 恒定时间折叠比较，避免逐字节 `==` 泄露 HMAC 前缀（issue #638 P1-8）。
+            if got.len() != want.len() {
+                return false;
+            }
+            let mut diff = 0u8;
+            for (a, b) in got.iter().zip(want.iter()) {
+                diff |= a ^ b;
+            }
+            return diff == 0;
         }
         i += 4 + alen + pad4(alen);
     }
@@ -335,10 +357,11 @@ fn allocate_relayed(
 
     // 2) 带凭据重发
     let key = long_term_key(&cfg.user, &realm, &cfg.password);
+    let txid = rand_txid();
     let req = build(
         M_ALLOCATE,
         C_REQUEST,
-        rand_txid(),
+        txid,
         &[
             (A_REQUESTED_TRANSPORT, vec![17, 0, 0, 0]),
             (A_USERNAME, cfg.user.clone().into_bytes()),
@@ -350,6 +373,7 @@ fn allocate_relayed(
     );
     socket.send(&req)?;
     let (msg, _) = read_message(socket)?;
+    expect_response(&msg, M_ALLOCATE, &txid)?;
     if msg.class != C_SUCCESS {
         anyhow::bail!(
             "Allocate 鉴权失败: {} {}",
@@ -377,15 +401,17 @@ enum AllocateProbe {
 }
 
 fn probe_allocate(socket: &UdpSocket) -> anyhow::Result<AllocateProbe> {
+    let txid = rand_txid();
     let req = build(
         M_ALLOCATE,
         C_REQUEST,
-        rand_txid(),
+        txid,
         &[(A_REQUESTED_TRANSPORT, vec![17, 0, 0, 0])],
         None,
     );
     socket.send(&req)?;
     let (msg, _) = read_message(socket)?;
+    expect_response(&msg, M_ALLOCATE, &txid)?;
     if msg.class == C_SUCCESS {
         return Ok(AllocateProbe::Anonymous(relayed_addr(&msg)?));
     }
@@ -404,12 +430,31 @@ fn probe_allocate(socket: &UdpSocket) -> anyhow::Result<AllocateProbe> {
 
 fn relayed_addr(msg: &Message) -> anyhow::Result<SocketAddr> {
     msg.attr(A_XOR_RELAYED_ADDRESS)
-        .and_then(decode_xor_addr)
+        .and_then(|v| decode_xor_addr(v, &msg.txid))
         .ok_or_else(|| anyhow::anyhow!("Allocate 成功但没有 RELAYED-ADDRESS"))
 }
 
 fn attr_text(msg: &Message, kind: u16) -> String {
     String::from_utf8_lossy(msg.attr(kind).unwrap_or(b"")).to_string()
+}
+
+/// 一问一答的响应必须匹配请求的 method 与事务 ID：UDP 无连接，否则伪造/
+/// 串包的响应可能被当成合法应答（issue #638 P1-8，fail-closed）。
+fn expect_response(msg: &Message, method: u16, txid: &[u8; STUN_TXID_LEN]) -> anyhow::Result<()> {
+    if &msg.txid != txid {
+        anyhow::bail!(
+            "TURN 响应事务 ID 不匹配（期望 {:?}，实际 {:?}），丢弃可疑响应",
+            txid,
+            msg.txid
+        );
+    }
+    if msg.method != method {
+        anyhow::bail!(
+            "TURN 响应方法不匹配：期望 {method:#06x}，实际 {:#06x}",
+            msg.method
+        );
+    }
+    Ok(())
 }
 
 impl TurnClient {
@@ -455,11 +500,21 @@ impl TurnClient {
     }
 
     fn authed(&self, method: u16, attrs: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        self.authed_with_txid(method, rand_txid(), attrs)
+    }
+
+    /// 用指定事务 ID 组鉴权请求；XOR 地址属性必须用同一个 txid 编码。
+    fn authed_with_txid(
+        &self,
+        method: u16,
+        txid: [u8; STUN_TXID_LEN],
+        attrs: &[(u16, Vec<u8>)],
+    ) -> Vec<u8> {
         let mut all = attrs.to_vec();
         all.push((A_USERNAME, self.user.clone().into_bytes()));
         all.push((A_REALM, self.realm.clone().into_bytes()));
         all.push((A_NONCE, self.nonce.clone().into_bytes()));
-        build(method, C_REQUEST, rand_txid(), &all, Some(&self.key()))
+        build(method, C_REQUEST, txid, &all, Some(&self.key()))
     }
 
     /// 该对端是否已绑通道。
@@ -473,12 +528,15 @@ impl TurnClient {
             return Ok(*ch);
         }
         // 权限：不建权限服务器会丢弃入向包
-        let perm = self.authed(
+        let perm_txid = rand_txid();
+        let perm = self.authed_with_txid(
             M_CREATE_PERMISSION,
-            &[(A_XOR_PEER_ADDRESS, encode_xor_addr(peer))],
+            perm_txid,
+            &[(A_XOR_PEER_ADDRESS, encode_xor_addr(peer, &perm_txid))],
         );
         self.socket.send(&perm)?;
         let (msg, _) = read_message(&self.socket)?;
+        expect_response(&msg, M_CREATE_PERMISSION, &perm_txid)?;
         if msg.class != C_SUCCESS {
             anyhow::bail!(
                 "CreatePermission 失败: {} {}",
@@ -495,15 +553,18 @@ impl TurnClient {
         };
         let mut ch_attr = channel.to_be_bytes().to_vec();
         ch_attr.extend_from_slice(&[0, 0]); // RFFU
-        let bind = self.authed(
+        let bind_txid = rand_txid();
+        let bind = self.authed_with_txid(
             M_CHANNEL_BIND,
+            bind_txid,
             &[
                 (A_CHANNEL_NUMBER, ch_attr),
-                (A_XOR_PEER_ADDRESS, encode_xor_addr(peer)),
+                (A_XOR_PEER_ADDRESS, encode_xor_addr(peer, &bind_txid)),
             ],
         );
         self.socket.send(&bind)?;
         let (msg, _) = read_message(&self.socket)?;
+        expect_response(&msg, M_CHANNEL_BIND, &bind_txid)?;
         if msg.class != C_SUCCESS {
             anyhow::bail!(
                 "ChannelBind 失败: {} {}",
@@ -529,10 +590,12 @@ impl TurnClient {
             return Ok(());
         }
         // 没绑通道就退回 Send indication（带 MI）
-        let send = self.authed(
+        let send_txid = rand_txid();
+        let send = self.authed_with_txid(
             M_SEND,
+            send_txid,
             &[
-                (A_XOR_PEER_ADDRESS, encode_xor_addr(peer)),
+                (A_XOR_PEER_ADDRESS, encode_xor_addr(peer, &send_txid)),
                 (A_DATA, data.to_vec()),
             ],
         );
@@ -567,7 +630,9 @@ impl TurnClient {
         }
         let msg = Message::parse(pkt)?;
         if msg.method == M_DATA && msg.class == C_INDICATION {
-            let peer = msg.attr(A_XOR_PEER_ADDRESS).and_then(decode_xor_addr)?;
+            let peer = msg
+                .attr(A_XOR_PEER_ADDRESS)
+                .and_then(|v| decode_xor_addr(v, &msg.txid))?;
             let data = msg.attr(A_DATA)?.to_vec();
             return Some((peer, data));
         }
@@ -630,7 +695,7 @@ fn rand_txid() -> [u8; STUN_TXID_LEN] {
 /// 便于测试与诊断：MAPPED-ADDRESS（非 XOR 版本，部分老服务器仍会回）。
 pub fn mapped_address(msg: &Message) -> Option<SocketAddr> {
     msg.attr(A_XOR_MAPPED_ADDRESS)
-        .and_then(decode_xor_addr)
+        .and_then(|v| decode_xor_addr(v, &msg.txid))
         .or_else(|| {
             let v = msg.attr(A_MAPPED_ADDRESS)?;
             if v.len() < 8 {
@@ -672,11 +737,23 @@ mod tests {
 
     #[test]
     fn xor_address_round_trip() {
+        let txid = [0xABu8; STUN_TXID_LEN];
         for addr in ["192.0.2.15:3478", "10.1.2.3:1234", "[2001:db8::1]:5000"] {
             let a: SocketAddr = addr.parse().unwrap();
-            let enc = encode_xor_addr(a);
-            assert_eq!(decode_xor_addr(&enc), Some(a), "{addr}");
+            let enc = encode_xor_addr(a, &txid);
+            assert_eq!(decode_xor_addr(&enc, &txid), Some(a), "{addr}");
         }
+    }
+
+    #[test]
+    fn xor_ipv6_address_rejects_wrong_transaction_id() {
+        // IPv6 XOR 密钥含 txid：用错误事务 ID 解码必须失败（RFC 5389 §15.2）。
+        let txid = [0x11u8; STUN_TXID_LEN];
+        let wrong = [0x22u8; STUN_TXID_LEN];
+        let a: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
+        let enc = encode_xor_addr(a, &txid);
+        assert_eq!(decode_xor_addr(&enc, &txid), Some(a));
+        assert_eq!(decode_xor_addr(&enc, &wrong), None);
     }
 
     #[test]

@@ -23,7 +23,12 @@ pub use aggregator::{
     MuteRuleDirectory, PendingPush, AGGREGATION_WINDOW_MS,
 };
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use wxlike_core::Envelope;
 
@@ -106,12 +111,145 @@ impl PushProvider for NoopProvider {
 pub const FCM_PROJECT_ENV: &str = "WXLIKE_FCM_PROJECT_ID";
 pub const FCM_TOKEN_ENV: &str = "WXLIKE_FCM_ACCESS_TOKEN";
 
+/// 单次 FCM 请求的总超时（连接 + TLS 握手 + 响应），避免慢网络把推送任务挂死。
+const FCM_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// 错误响应体最多读取的字节数，防止对端返回超大 body 撑爆内存。
+const FCM_MAX_RESPONSE_BODY: usize = 64 * 1024;
+
+/// hyper legacy client 使用的连接器：`http://` 走明文 TCP（本地测试），
+/// `https://` 走 tokio-rustls（真实 FCM）。客户端在 [`FcmProvider`] 内复用，
+/// 连接池跨请求保持，避免每次推送重新 TCP+TLS 握手。
+#[derive(Clone)]
+struct FcmConnector {
+    tls: Arc<tokio_rustls::TlsConnector>,
+}
+
+/// 明文 / TLS 两种底层流的统一枚举，供 hyper-util 的 `TokioIo` 包装。
+enum IoStream {
+    Plain(tokio::net::TcpStream),
+    Tls(tokio_rustls::client::TlsStream<tokio::net::TcpStream>),
+}
+
+impl tokio::io::AsyncRead for IoStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            IoStream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            IoStream::Tls(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for IoStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            IoStream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            IoStream::Tls(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            IoStream::Plain(s) => Pin::new(s).poll_flush(cx),
+            IoStream::Tls(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            IoStream::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            IoStream::Tls(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+impl hyper_util::client::legacy::connect::Connection for IoStream {
+    fn connected(&self) -> hyper_util::client::legacy::connect::Connected {
+        hyper_util::client::legacy::connect::Connected::new()
+    }
+}
+
+impl tower_service::Service<hyper::Uri> for FcmConnector {
+    type Response = hyper_util::rt::TokioIo<IoStream>;
+    type Error = std::io::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        // 自建连接器不维护就绪池，始终可发起新连接。
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, uri: hyper::Uri) -> Self::Future {
+        let tls = self.tls.clone();
+        Box::pin(async move {
+            let scheme = uri.scheme_str().unwrap_or("https");
+            let host = uri
+                .host()
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing host in FCM URI")
+                })?
+                .to_string();
+            let default_port = if scheme == "https" { 443 } else { 80 };
+            let port = uri.port_u16().unwrap_or(default_port);
+            let addr = format!("{host}:{port}");
+            let tcp = tokio::net::TcpStream::connect(&addr).await?;
+            let stream = if scheme == "https" {
+                let server_name = rustls::pki_types::ServerName::try_from(host).map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
+                })?;
+                let tls_stream = tls
+                    .connect(server_name, tcp)
+                    .await
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                IoStream::Tls(tls_stream)
+            } else {
+                IoStream::Plain(tcp)
+            };
+            Ok(hyper_util::rt::TokioIo::new(stream))
+        })
+    }
+}
+
+type FcmHttpClient =
+    hyper_util::client::legacy::Client<FcmConnector, http_body_util::Full<bytes::Bytes>>;
+
+impl FcmConnector {
+    /// 构建复用的 hyper client；TLS 配置失败时返回 `None`（调用方回退 Noop）。
+    fn build_client() -> Option<FcmHttpClient> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = rustls::RootCertStore::empty();
+        let native = rustls_native_certs::load_native_certs();
+        roots.add_parsable_certificates(&native.certs);
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .ok()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tls = Arc::new(tokio_rustls::TlsConnector::from(Arc::new(config)));
+        let connector = FcmConnector { tls };
+        Some(
+            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+                .pool_max_idle_per_host(8)
+                .build(connector),
+        )
+    }
+}
+
 /// Firebase Cloud Messaging over the HTTP v1 API.
 pub struct FcmProvider {
     project_id: String,
     access_token: String,
     /// Injectable so tests can point at a local server instead of Google.
     endpoint: String,
+    /// 复用的 HTTP(S) 客户端（连接池 + 超时）。
+    client: FcmHttpClient,
 }
 
 impl FcmProvider {
@@ -123,19 +261,23 @@ impl FcmProvider {
         if project_id.trim().is_empty() || access_token.trim().is_empty() {
             return None;
         }
+        let client = FcmConnector::build_client()?;
         Some(Self {
             project_id,
             access_token,
             endpoint: "https://fcm.googleapis.com/v1/projects".to_string(),
+            client,
         })
     }
 
     #[cfg(test)]
     fn with_endpoint(project_id: &str, access_token: &str, endpoint: String) -> Self {
+        let client = FcmConnector::build_client().expect("build FCM HTTP client");
         Self {
             project_id: project_id.to_string(),
             access_token: access_token.to_string(),
             endpoint,
+            client,
         }
     }
 
@@ -168,11 +310,6 @@ impl PushProvider for FcmProvider {
     async fn send(&self, device_token: &str, payload: &PushPayload) -> anyhow::Result<()> {
         use http_body_util::BodyExt as _;
 
-        let client: hyper_util::client::legacy::Client<
-            _,
-            http_body_util::Full<hyper::body::Bytes>,
-        > = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-            .build_http();
         let req = hyper::Request::builder()
             .method(hyper::Method::POST)
             .uri(self.url_of())
@@ -181,11 +318,31 @@ impl PushProvider for FcmProvider {
             .body(http_body_util::Full::new(bytes::Bytes::from(
                 serde_json::to_vec(&Self::request_body(device_token, payload))?,
             )))?;
-        let resp = client.request(req).await?;
+        // 总超时：连接/TLS/响应任一阶段卡住都不会长期占用推送任务。
+        let resp = match tokio::time::timeout(FCM_REQUEST_TIMEOUT, self.client.request(req)).await {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(err)) => return Err(err.into()),
+            Err(_) => anyhow::bail!(
+                "fcm request timed out after {}s",
+                FCM_REQUEST_TIMEOUT.as_secs()
+            ),
+        };
         let status = resp.status();
-        let body = resp.into_body().collect().await?.to_bytes();
+        // 有界读取响应体：错误体最多保留 FCM_MAX_RESPONSE_BODY 字节用于日志，
+        // 成功响应读完即可复用连接；超大 body 提前停止，不整包进内存。
+        let mut body = resp.into_body();
+        let mut buf = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let frame = frame?;
+            if let Some(data) = frame.data_ref() {
+                buf.extend_from_slice(data);
+                if buf.len() > FCM_MAX_RESPONSE_BODY {
+                    break;
+                }
+            }
+        }
         if !status.is_success() {
-            anyhow::bail!("fcm returned {status}: {}", String::from_utf8_lossy(&body));
+            anyhow::bail!("fcm returned {status}: {}", String::from_utf8_lossy(&buf));
         }
         Ok(())
     }

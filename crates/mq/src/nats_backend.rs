@@ -111,22 +111,13 @@ impl MessageQueue for NatsMq {
     }
 
     async fn consume(&self, queue: &str) -> anyhow::Result<Vec<u8>> {
-        let consumer = self.consumer(queue).await?;
-        // one message per fetch, 5s server-side expiry → the hub's consume
-        // loop retried like the Redis BRPOP path
-        let mut messages = consumer
-            .fetch()
-            .max_messages(1)
-            .expires(Duration::from_secs(5))
-            .messages()
-            .await?;
-        let msg = messages
-            .next()
-            .await
-            .transpose()
-            .map_err(|e| anyhow::anyhow!("fetch error: {e}"))?
-            .ok_or_else(|| anyhow::anyhow!("fetch expired without a message"))?;
-        Ok(msg.message.payload.to_vec())
+        // MessageQueue::consume 是即读即确认（BRPOP）语义。JetStream 用显式
+        // ack 策略，取到消息后必须按 reply subject 发空 ack，否则消息会在
+        // ack_wait 后被重复投递（issue #638 P1-7）。复用 consume_entry 拿到
+        // reply subject 作为 entry id，再走统一的 ack。
+        let (id, payload) = self.consume_entry(queue).await?;
+        self.ack(queue, &id).await?;
+        Ok(payload)
     }
 }
 

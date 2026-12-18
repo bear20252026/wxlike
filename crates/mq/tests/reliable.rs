@@ -90,6 +90,35 @@ async fn fresh_entries_are_not_stolen() {
 }
 
 #[tokio::test]
+async fn same_consumer_can_reclaim_its_own_stale_entry() {
+    // 对齐 Redis XAUTOCLAIM：本消费者自己持有的条目在 idle 超时后也可被
+    // 重新认领；旧实现因 `*who == me` 直接跳过，掩盖重试缺陷（issue #638 P1-7）。
+    let mq = MemoryReliableMq::new("c1");
+    mq.publish("q", b"self-orphan".to_vec()).await.unwrap();
+    let (id, _) = mq.consume_entry("q").await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let reclaimed = mq.claim_stale("q", 0).await.unwrap();
+    assert_eq!(reclaimed.len(), 1, "own stale entry is reclaimable");
+    assert_eq!(reclaimed[0].0, id);
+    assert_eq!(reclaimed[0].1, b"self-orphan");
+}
+
+#[tokio::test]
+async fn reliable_consume_acknowledges_immediately() {
+    // MessageQueue::consume 是即读即确认：取走后不应再留在 pending（P1-7）。
+    let mq = MemoryReliableMq::new("c");
+    mq.publish("q", b"once".to_vec()).await.unwrap();
+    let payload = mq.consume("q").await.unwrap();
+    assert_eq!(payload, b"once");
+    assert_eq!(
+        mq.pending_count("q").await.unwrap(),
+        0,
+        "consume acks the entry immediately"
+    );
+}
+
+#[tokio::test]
 async fn acking_an_unknown_id_is_not_an_error() {
     let mq = MemoryReliableMq::new("c");
     mq.publish("q", b"x".to_vec()).await.unwrap();

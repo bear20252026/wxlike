@@ -56,7 +56,8 @@ pub(crate) async fn connect_insecure(
         .with_no_client_auth();
     crypto.alpn_protocols = vec![b"wxlike/1".to_vec()];
 
-    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse()?).context("client endpoint")?;
+    // 用 `[::]:0` 双栈通配，避免纯 IPv4 绑定在 IPv6-only/双栈主机上连不上。
+    let mut endpoint = quinn::Endpoint::client("[::]:0".parse()?).context("client endpoint")?;
     let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
         .context("quic crypto from rustls config")?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_crypto));
@@ -333,7 +334,8 @@ pub async fn connect_tofu(
         .with_no_client_auth();
     crypto.alpn_protocols = vec![b"wxlike/1".to_vec()];
 
-    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse()?).context("client endpoint")?;
+    // 用 `[::]:0` 双栈通配，避免纯 IPv4 绑定在 IPv6-only/双栈主机上连不上。
+    let mut endpoint = quinn::Endpoint::client("[::]:0".parse()?).context("client endpoint")?;
     let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
         .context("quic crypto from rustls config")?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_crypto));
