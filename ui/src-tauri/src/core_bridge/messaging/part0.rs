@@ -308,9 +308,13 @@ pub(crate) fn outbox_pending(state: &AppState) -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn session_projection(state: &AppState, core: &CoreState) -> Result<Value, BridgeError> {
+pub(crate) fn session_projection<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+) -> Result<Value, BridgeError> {
     // 有凭据 → 服务端确证；凭据缺失 → signed_out；锁优先于一切。
-    // （本地库没开时读不到 kv：投影如实说 signed_out，restore 负责开库。）
+    // （本地库没开时读不到安全存储：投影如实说 signed_out，restore 负责开库。）
     if let Some(account) = core.account() {
         let phase = if core.lock_state().locked {
             "locked"
@@ -323,10 +327,8 @@ pub(crate) fn session_projection(state: &AppState, core: &CoreState) -> Result<V
         }
         return Ok(v);
     }
-    let token = with_local(state, |s| Ok(s.kv_get("auth_token")))
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    // 凭据以系统钥匙串 / 加密文件为准（旧明文 kv 仅作迁移回退）。
+    let token = load_auth_token_secure(app, state).unwrap_or_default();
     if token.is_empty() {
         return Ok(json!({ "phase": "signed_out" }));
     }

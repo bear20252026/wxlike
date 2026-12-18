@@ -1,8 +1,11 @@
 package com.wxlike.mobile.ui.v2.feature.call
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /**
  * 通话信令的真实 HTTP 实现（D10：通话走 platform/api；本类位于 feature 层，
@@ -18,14 +21,25 @@ import java.net.URL
  * 无媒体通道（SFU/TURN/DTLS-SRTP）：本类只负责信令；ICE 返回 enabled=false 时
  * VM 保持“等待媒体通道”占位，绝不编造 turn: 地址或假视频。
  *
+ * 可靠性（issue #637 P1-6）：
+ *  - 所有阻塞 HTTP 都在 [Dispatchers.IO] 执行，禁止在主线程/ViewModel 协程上阻塞；
+ *  - 路径段（callId）经 [URLEncoder] 编码，避免注入 `?`/`#`/`/` 改变路由；
+ *  - 401 时若注入了 [refreshHandler]，触发一次续期并用新 token 重试恰好一次；
+ *    未注入续期钩子（Phase 1 独立路由）则明确抛 HTTP_401，不伪造接通。
+ *
  * 运行时验收（真机/模拟器 + 有效登录令牌）当前 BLOCKED（无设备）；
- * 编译期只保证本文件 0 error。令牌由接线层（WxNav/Phase 2 聊天面板）从会话注入，
- * Phase 1 独立路由可传 null（服务端 401 → 明确失败，不伪造接通）。
+ * 编译期只保证本文件 0 error。生产接线层应把 [tokenProvider]/[refreshHandler]
+ * 接到 `di.AppContainer` 的会话令牌与 `SessionRefreshCoordinator`（单飞续期）。
  */
 class AndroidHttpCallSignalingGateway(
     private val baseUrl: String,
-    private val authToken: String? = null,
+    authToken: String? = null,
+    private val tokenProvider: (suspend () -> String?)? = null,
+    private val refreshHandler: (suspend () -> String?)? = null,
 ) : CallSignalingGateway {
+
+    @Volatile
+    private var authToken: String? = authToken
 
     override suspend fun invite(calleeId: String, kind: CallKind, convId: String?): CallSessionDto {
         val body = JSONObject()
@@ -36,13 +50,13 @@ class AndroidHttpCallSignalingGateway(
     }
 
     override suspend fun accept(callId: String): CallSessionDto =
-        post("/api/call/$callId/accept", JSONObject()) { parseSession(it) }
+        post("/api/call/${encodePathSegment(callId)}/accept", JSONObject()) { parseSession(it) }
 
     override suspend fun decline(callId: String): CallSessionDto =
-        post("/api/call/$callId/decline", JSONObject()) { parseSession(it) }
+        post("/api/call/${encodePathSegment(callId)}/decline", JSONObject()) { parseSession(it) }
 
     override suspend fun hangup(callId: String): CallSessionDto =
-        post("/api/call/$callId/hangup", JSONObject()) { parseSession(it) }
+        post("/api/call/${encodePathSegment(callId)}/hangup", JSONObject()) { parseSession(it) }
 
     override suspend fun ice(): CallIceInfo = get("/api/call/ice") { obj ->
         CallIceInfo(
@@ -57,24 +71,62 @@ class AndroidHttpCallSignalingGateway(
 
     /* ------------------------------------------------------------ HTTP 基础设施 */
 
-    private inline fun <T> post(path: String, body: JSONObject, parse: (JSONObject) -> T): T =
+    private suspend fun <T> post(path: String, body: JSONObject, parse: (JSONObject) -> T): T =
         request("POST", path, body.toString(), parse)
 
-    private inline fun <T> get(path: String, parse: (JSONObject) -> T): T =
+    private suspend fun <T> get(path: String, parse: (JSONObject) -> T): T =
         request("GET", path, null, parse)
 
-    private inline fun <T> request(
+    /** 路径段百分号编码；callId 来自服务端/路由参数，不能裸拼进 URL。 */
+    private fun encodePathSegment(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private suspend fun currentToken(): String? =
+        tokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: authToken
+
+    private suspend fun <T> request(
         method: String,
         path: String,
         payload: String?,
         parse: (JSONObject) -> T,
     ): T {
+        var retriedAfter401 = false
+        var token = currentToken()
+        while (true) {
+            val (code, text) = executeHttp(method, path, payload, token)
+            if (code == HTTP_UNAUTHORIZED && !retriedAfter401 && refreshHandler != null) {
+                // 401 → 续期一次；成功则用新 token 重试原请求恰好一次（与 SessionRequestRetry 同口径）。
+                val refreshed = runCatching { refreshHandler.invoke() }.getOrNull()
+                if (!refreshed.isNullOrBlank()) {
+                    authToken = refreshed
+                    token = refreshed
+                    retriedAfter401 = true
+                    continue
+                }
+            }
+            if (code !in 200..299) {
+                val errCode = runCatching { JSONObject(text).optString("error") }.getOrNull()
+                throw CallSignalingException(
+                    "信令请求失败（HTTP $code）${errCode?.let { "：$it" } ?: ""}",
+                    code = errCode ?: "HTTP_$code",
+                )
+            }
+            return parse(JSONObject(text))
+        }
+    }
+
+    /** 单次阻塞 HTTP 执行；统一放到 IO 调度器，返回状态码与响应体文本。 */
+    private suspend fun executeHttp(
+        method: String,
+        path: String,
+        payload: String?,
+        token: String?,
+    ): Pair<Int, String> = withContext(Dispatchers.IO) {
         val conn = (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 8000
             readTimeout = 8000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (!authToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $authToken")
+            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
             if (payload != null) {
                 doOutput = true
                 outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
@@ -84,14 +136,7 @@ class AndroidHttpCallSignalingGateway(
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val errCode = runCatching { JSONObject(text).optString("error") }.getOrNull()
-                throw CallSignalingException(
-                    "信令请求失败（HTTP $code）${errCode?.let { "：$it" } ?: ""}",
-                    code = errCode ?: "HTTP_$code",
-                )
-            }
-            return parse(JSONObject(text))
+            code to text
         } finally {
             conn.disconnect()
         }
@@ -107,4 +152,8 @@ class AndroidHttpCallSignalingGateway(
         createdAtMs = obj.optLong("created_at", 0L),
         endedAtMs = obj.optLong("ended_at", 0L),
     )
+
+    private companion object {
+        const val HTTP_UNAUTHORIZED = 401
+    }
 }

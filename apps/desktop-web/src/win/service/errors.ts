@@ -165,7 +165,12 @@ export function stableIdempotencyKey(
   actionId: string,
   ...parts: Array<string | number | boolean | null | undefined>
 ): string {
-  const body = parts.map((part) => (part === null || part === undefined ? "" : String(part))).join(":");
-  const cleaned = `${actionId}:${body}`.replace(/[^a-zA-Z0-9._:=-]/g, "_").slice(0, 180);
+  // 每段先做长度前缀编码再拼接，避免用 ":" 裸 join 时 "a:b"+"c" 与 "a"+"b:c"
+  // 碰撞成同一个键（issue #637 P1-5）。长度前缀使拼接结果在清洗前可唯一切分。
+  const segments = [actionId, ...parts].map((part) => {
+    const s = part === null || part === undefined ? "" : String(part);
+    return `${s.length}:${s}`;
+  });
+  const cleaned = segments.join(":").replace(/[^a-zA-Z0-9._:=-]/g, "_").slice(0, 180);
   return cleaned || actionId;
 }

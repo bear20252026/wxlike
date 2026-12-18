@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.wxlike.mobile.ui.v2.runCatchingCancellable
 
 /**
  * 单聊通话页 StateHolder（D4/D7：一页一 ViewModel + 一 UiState）。
@@ -57,7 +58,7 @@ class CallViewModel(
         if (current.busy) return
         _uiState.value = current.copy(busy = true, statusText = "正在发起邀请…")
         viewModelScope.launch {
-            runCatching { gw.invite(peer.id, kind, conversationId) }
+            runCatchingCancellable { gw.invite(peer.id, kind, conversationId) }
                 .onSuccess { dto ->
                     currentCallId = dto.id
                     _uiState.value = CallUiState.Ringing(
@@ -82,7 +83,7 @@ class CallViewModel(
         if (ringing.busy) return
         _uiState.value = ringing.copy(busy = true)
         viewModelScope.launch {
-            runCatching { gw.accept(callId) }
+            runCatchingCancellable { gw.accept(callId) }
                 .onSuccess { dto -> enterActive(dto) }
                 .onFailure { e ->
                     _uiState.value = ringing.copy(busy = false, statusText = "接听失败：${e.message ?: "信令错误"}")
@@ -95,7 +96,7 @@ class CallViewModel(
         val gw = gateway ?: return
         val callId = (_uiState.value as? CallUiState.Ringing)?.callId ?: currentCallId
         viewModelScope.launch {
-            if (callId != null) runCatching { gw.decline(callId) }
+            if (callId != null) runCatchingCancellable { gw.decline(callId) }
             stopTicker()
             _uiState.value = CallUiState.Ended(callId, "已拒绝")
         }
@@ -106,7 +107,7 @@ class CallViewModel(
         val gw = gateway
         val callId = currentCallId ?: (_uiState.value as? CallUiState.Ringing)?.callId
         viewModelScope.launch {
-            if (gw != null && callId != null) runCatching { gw.hangup(callId) }
+            if (gw != null && callId != null) runCatchingCancellable { gw.hangup(callId) }
             stopTicker()
             val reason = when (_uiState.value) {
                 is CallUiState.Ringing -> if (isCaller) "已取消" else "已拒绝"
@@ -178,7 +179,7 @@ class CallViewModel(
 
     private suspend fun refreshIce() {
         val gw = gateway ?: return
-        runCatching { gw.ice() }.onSuccess { ice ->
+        runCatchingCancellable { gw.ice() }.onSuccess { ice ->
             if (!ice.enabled) {
                 // 无 TURN/SFU：保持 WAITING_CHANNEL，UI 展示“等待媒体通道”，不编造地址。
                 updateActiveLike { it.copy(media = MediaChannelStatus.WAITING_CHANNEL) }

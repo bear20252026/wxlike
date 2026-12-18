@@ -145,29 +145,52 @@ impl std::fmt::Debug for Wake {
 /// [`Wake::notified`] 返回的 Future（借用 [`Wake`]，天然 Unpin）。
 pub struct Notified<'a> {
     source: &'a Wake,
+    /// 最近一次注册进 [`Wake::wakers`] 的 waker，Drop 时据此精确摘除，
+    /// 避免 race 落败被丢弃后 waker 长期残留在 Vec 中（长会话内存泄漏）。
+    last_waker: Option<Waker>,
 }
 
 impl Future for Notified<'_> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.source.notified.load(Ordering::Acquire) {
+        let this = self.get_mut();
+        if this.source.notified.load(Ordering::Acquire) {
             return Poll::Ready(());
         }
         // 注册 waker（去重：同一 future 重复 poll 时替换而非堆积）
-        let mut wakers = self.source.wakers.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = wakers.iter_mut().find(|waker| waker.will_wake(cx.waker())) {
-            *slot = cx.waker().clone();
+        let mut wakers = this.source.wakers.lock().unwrap_or_else(|e| e.into_inner());
+        // 任务迁移导致 waker 变化时，先摘除本 future 上一轮注册的旧 waker，
+        // 否则旧条目会残留在 Vec 里直到 notify 一次性清空。
+        if let Some(prev) = this.last_waker.take() {
+            wakers.retain(|waker| !waker.will_wake(&prev));
+        }
+        let waker = cx.waker().clone();
+        this.last_waker = Some(waker.clone());
+        if let Some(slot) = wakers.iter_mut().find(|waker| waker.will_wake(&waker)) {
+            *slot = waker;
         } else {
-            wakers.push(cx.waker().clone());
+            wakers.push(waker);
         }
         drop(wakers);
         // 注册后再查一次：notify 与注册之间的窗口不能漏
-        if self.source.notified.load(Ordering::Acquire) {
+        if this.source.notified.load(Ordering::Acquire) {
             Poll::Ready(())
         } else {
             Poll::Pending
         }
+    }
+}
+
+impl Drop for Notified<'_> {
+    fn drop(&mut self) {
+        // race 落败 / 订阅被取消时 Notified 被丢弃：必须把自己注册的 waker
+        // 从 Wake 列表移除，否则长期运行、反复 race 会让 wakers Vec 无限增长。
+        let Some(waker) = self.last_waker.take() else {
+            return;
+        };
+        let mut wakers = self.source.wakers.lock().unwrap_or_else(|e| e.into_inner());
+        wakers.retain(|registered| !registered.will_wake(&waker));
     }
 }
 
@@ -277,5 +300,33 @@ mod tests {
             RaceOutcome::Right(()) => {}
             RaceOutcome::Left(()) => panic!("never future 不该先完成"),
         }
+    }
+
+    /// Notified 被丢弃（race 落败 / 任务取消）时必须清理注册的 waker，
+    /// 否则长期运行反复订阅会让 Wake.wakers 无限增长。
+    #[tokio::test]
+    async fn notified_drop_removes_registered_waker() {
+        let wake = std::sync::Arc::new(Wake::new());
+        let wake_for_task = wake.clone();
+        let handle = tokio::spawn(async move {
+            // 一直挂起，直到任务被 abort（Notified 随之 drop）。
+            let _ = wake_for_task.notified().await;
+        });
+        // 等后台任务完成首次 poll 并把 waker 注册进列表。
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            wake.wakers.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            1,
+            "挂起的 Notified 应注册一个 waker"
+        );
+        handle.abort();
+        let _ = handle.await;
+        assert!(
+            wake.wakers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "Notified drop 后必须摘除 waker"
+        );
     }
 }

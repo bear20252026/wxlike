@@ -45,6 +45,14 @@ impl std::fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
+/// 终态失败 / 重试耗尽记录的"手动重试前不再被自动取出"时间戳。
+///
+/// 用 `i64::MAX` 而不是 `now + u32::MAX`（约 49.7 天）这种魔法偏移：
+/// - 普通 `due_outbox(now, limit)` 永远不会取到它（`next_attempt_at > now`）；
+/// - [`Session::retry_outbox`] 用 `due_outbox(i64::MAX, …)` 扫描全部记录，能找到它并重置预算；
+/// - 记录与 `last_error` 一起保留，UI 可展示失败原因并提供手动重试，绝不静默删除。
+const PARK_UNTIL_MANUAL_RETRY_MS: i64 = i64::MAX;
+
 /// 一轮补发的结果。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PumpReport {
@@ -54,7 +62,7 @@ pub struct PumpReport {
     pub sent: u32,
     /// 失败但还会重试（已按退避推迟）。
     pub deferred: u32,
-    /// 永久失败或超过重试上限（已出队，等用户手动重试）。
+    /// 永久失败或超过重试上限（已保留并搁置，等用户手动重试）。
     pub failed: u32,
 }
 
@@ -199,16 +207,29 @@ impl Session {
                 }),
             }),
             Err(error) => {
-                // 永久失败（403 / 参数错）：留在队列里只会反复失败，出队并如实报错
-                self.forget(&key).await;
+                // 永久失败（403 / 参数错）：**不能删记录**——删掉后用户在失败列表里
+                // 看不到、也无法手动重试。保留并搁置到手动重试，同时如实把错误返回调用方。
+                self.park_for_manual_retry(&key, error.message()).await;
                 Err(error)
             }
         }
     }
 
     async fn forget(&self, key: &IdempotencyKey) {
-        // 出队失败不该盖住真正的结果：下一次 pump 还会看到它，服务端幂等会兜住
+        // 成功发送后出队；失败不该盖住真正的结果：下一次 pump 还会看到它，服务端幂等会兜住
         let _ = self.ports.store.mark_outbox_done(key).await;
+    }
+
+    /// 把一条终态失败 / 重试耗尽的记录**保留**在 outbox 中并搁置到手动重试。
+    ///
+    /// 与 [`Session::forget`]（成功后删除）相对：终态错误不静默删数据，
+    /// `last_error` 落盘供 UI 展示，[`Session::retry_outbox`] 可随时拉回重发。
+    async fn park_for_manual_retry(&self, key: &IdempotencyKey, error: &str) {
+        let _ = self
+            .ports
+            .store
+            .defer_outbox(key, PARK_UNTIL_MANUAL_RETRY_MS, error)
+            .await;
     }
 
     /// 发一次请求（读写共用）。
@@ -279,12 +300,8 @@ impl Session {
 
     async fn pump_one(&self, record: &crate::ports::OutboxRecord, now: i64) -> Step {
         if !self.backoff.may_retry(record.attempts) {
-            // 超过上限：推到最远处，等用户手动重试（不是静默丢弃）
-            let park_at = now.saturating_add(i64::from(u32::MAX));
-            let _ = self
-                .ports
-                .store
-                .defer_outbox(&record.idempotency_key, park_at, "已达最大重试次数")
+            // 超过上限：保留记录并搁置到手动重试（不是静默丢弃，也不用 49.7 天魔法偏移）。
+            self.park_for_manual_retry(&record.idempotency_key, "已达最大重试次数，等待手动重试")
                 .await;
             return Step::Failed;
         }
@@ -306,7 +323,7 @@ impl Session {
             Err(error) if error.is_retryable() => {
                 let delay = self
                     .backoff
-                    .delay_ms(record.attempts, backoff::jitter_sample());
+                    .delay_ms(record.attempts, backoff::jitter_sample(now));
                 let next_at = now.saturating_add(i64::try_from(delay).unwrap_or(i64::MAX));
                 let _ = self
                     .ports
@@ -315,12 +332,10 @@ impl Session {
                     .await;
                 Step::Deferred
             }
-            Err(_permanent) => {
-                // 永久失败：出队，等用户看到失败提示后手动重试
-                let _ = self
-                    .ports
-                    .store
-                    .mark_outbox_done(&record.idempotency_key)
+            Err(error) => {
+                // 永久失败（403 / 参数错等）：保留记录并搁置，供 UI 展示与手动重试，
+                // 绝不在终态错误时 mark_outbox_done 静默删除。
+                self.park_for_manual_retry(&record.idempotency_key, error.message())
                     .await;
                 Step::Failed
             }

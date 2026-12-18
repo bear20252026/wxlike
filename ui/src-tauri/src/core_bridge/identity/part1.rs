@@ -39,11 +39,14 @@ pub(crate) fn act_g02_identity_logout<R: tauri::Runtime>(
     )
 }
 
-/// 2xx 续期响应经共享端侧内核 `refresh_kernel::decide_refresh` 校验：
+/// 续期响应经共享端侧内核 `refresh_kernel::decide_refresh` 校验：
 /// 回包缺 access/refresh 令牌时按"已轮换但响应损坏"拒绝，不把空成功透给前端。
-fn validate_refresh_reply(value: Value) -> Result<Value, BridgeError> {
+///
+/// `status` 必须是真实 HTTP 状态码（401/429/5xx 由内核区分终态/可重试），
+/// 不能硬编码 200——否则错误状态体会被当成成功响应走 Success 判定。
+fn validate_refresh_reply(status: u16, value: Value) -> Result<Value, BridgeError> {
     use wxlike_client_core::refresh_kernel::{decide_refresh, RefreshReply};
-    match decide_refresh(200, &value) {
+    match decide_refresh(status, &value) {
         RefreshReply::Success { .. } => Ok(value),
         _ => Err(BridgeError::Dependency(
             "续期响应缺少可用的 access_token/refresh_token，请稍后重试".into(),
@@ -61,14 +64,18 @@ pub(crate) fn act_g02_identity_refresh<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     param_str(&req.params, "refresh_token")?;
-    let value = g02_public_json(
+    // 直接走 call_platform 保留真实状态码：非 2xx 先按状态分流，再用真实 status 校验。
+    let (status, value) = call_platform(
         state,
         "POST",
         "/api/sessions/refresh",
         Some(&req.params),
         req.idempotency_key.as_deref(),
     )?;
-    validate_refresh_reply(value)
+    if !status.is_success() {
+        return Err(status_error(status, value, "/api/sessions/refresh"));
+    }
+    validate_refresh_reply(status.as_u16(), value)
 }
 
 /// 会话列表：GET /api/sessions?include_expired=。

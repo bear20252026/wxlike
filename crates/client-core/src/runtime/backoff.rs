@@ -97,16 +97,19 @@ const XORSHIFT_SHIFT_C: u32 = 27;
 
 /// 取一个抖动样本，取值 `0..JITTER_RANGE`。
 ///
+/// `now_ms` 由调用方通过注入的 [`crate::ports::Clock`] 提供（毫秒时间戳），
+/// **不在本函数内直接读 `SystemTime::now()`**：client-core 要编译到
+/// wasm32-unknown-unknown，那里 `SystemTime::now()` 会在运行时 panic；
+/// 注入时钟也让单测可以钉住时间。
+///
 /// 不承诺密码学随机（退避抖动不需要），承诺的是：**相邻调用不同值**
 /// （雷群不收敛）、值域有界（不会推出 0 或负延迟之外的东西）。
 #[must_use]
-pub fn jitter_sample() -> u32 {
+pub fn jitter_sample(now_ms: i64) -> u32 {
     use std::sync::atomic::Ordering;
     let counter = JITTER_COUNT.fetch_add(1, Ordering::Relaxed);
-    let clock = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos() as u64)
-        .unwrap_or(0);
+    // 时钟只作种子混合项：毫秒精度 + 单调计数 + 上一状态已足够让同毫秒调用不同。
+    let clock = now_ms.max(0) as u64;
     let previous = JITTER_STATE.load(Ordering::Relaxed);
     // 三路混合：计数保证同毫秒不同、时钟保证重启不同、上一状态保证序列相关
     let mut state = clock ^ counter.wrapping_mul(GOLDEN) ^ previous.rotate_left(1);
@@ -174,8 +177,8 @@ mod tests {
     #[test]
     fn jitter_samples_are_not_a_constant_and_stay_in_range() {
         let mut distinct = std::collections::HashSet::new();
-        for _ in 0..64 {
-            let sample = jitter_sample();
+        for i in 0..64_u64 {
+            let sample = jitter_sample(1_700_000_000_000 + i * 1000);
             assert!(sample < JITTER_RANGE, "样本越界：{sample}");
             distinct.insert(sample);
         }
@@ -189,9 +192,10 @@ mod tests {
     /// 同一毫秒内的连续调用也必须不同（时钟同值时靠计数器拉开）。
     #[test]
     fn jitter_differs_within_the_same_instant() {
-        let first = jitter_sample();
-        let second = jitter_sample();
-        let third = jitter_sample();
+        // 同一毫秒时钟下，靠单调计数 + 上一状态拉开差异。
+        let first = jitter_sample(1_700_000_000_000);
+        let second = jitter_sample(1_700_000_000_000);
+        let third = jitter_sample(1_700_000_000_000);
         assert!(
             first != second || second != third,
             "同一毫秒内的样本全等：({first},{second},{third})"

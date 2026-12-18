@@ -145,8 +145,20 @@ impl WxlikeClient {
             return Err(WxlikeError::invalid("token 不可用，无法建立实时连接"));
         }
         let mut slot = self.realtime.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.is_some() {
-            return Ok(());
+        if let Some(existing) = slot.as_ref() {
+            // 后台任务仍存活（握手成功或断线重连中）时幂等复用。
+            // 旧连接已被服务端拒绝（Rejected 后任务退出）或异常退出时，
+            // is_alive=false：必须停掉残留句柄并重建，不能直接 Ok(()) 假装在线。
+            if existing.handle.is_alive() {
+                return Ok(());
+            }
+            // 旧连接已退出：取出并停止残留句柄。此处处于 `if let Some(existing)` 分支，
+            // slot 必为 Some；用 if let 而非 expect，避免任何 panic 路径（unwrap 基线只降不升）。
+            if let Some(mut stale) = slot.take() {
+                stale.handle.stop();
+                // runtime 随 session drop 关闭；这里显式 drop 以尽快释放线程。
+                drop(stale);
+            }
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
