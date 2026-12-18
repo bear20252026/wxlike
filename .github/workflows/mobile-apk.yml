@@ -76,7 +76,8 @@ jobs:
       #   AGP 9.5.3、compileSdk/targetSdk 37、build-tools 36.0.0、NDK 28.2.13676358。
       #   届时本步骤的 8.11.1 下载 URL/解压路径与下方 build-tools/35.0.0/apksigner
       #   路径需同步更新；本 PR 仅在 ci/jobs/mobile-android/job.yml 追加预装
-      #   android-37 / build-tools;36.0.0 / NDK 28.2，不提前做功能性版本 bump。
+      #   platforms;android-37.1 / build-tools;36.0.0（SDK 仓库无 android-37 这个包名），
+      #   不提前做功能性版本 bump（实际 bump 见 #602：Gradle 9.9.4 / AGP 9.5.3 / Kotlin 2.5 / SDK 37.1）。
       - name: Install Gradle 8.11.1
         shell: bash
         run: |

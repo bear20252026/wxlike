@@ -78,10 +78,13 @@ jobs:
         run: node scripts/mobile/verify-bindings.mjs --skip-build
       # 显式安装 AGP 8.7.3 / compileSdk 35 活跃集（platforms;android-35 /
       # build-tools;35.0.0 / NDK 27.2.12479018；NDK 27.2 已由 core 线 PR #601 实测可用），
-      # 并追加式预装 android-37 平台与 build-tools;36.0.0，为 android 线 AGP 9.5.3 /
-      # compileSdk=targetSdk=37 的后续 bump PR 预热；本作业活跃构建仍走 35 集。
-      # NDK 28.2 暂不预装：NDK 升级非必需前置，留待 android 线在 bump PR 单独验证。
-      - name: Install Android SDK packages (active android-35 + pre-staged android-37/build-tools36)
+      # 并追加式预装 android 线 AGP 9.5.3 / compileSdk 37.1 bump（PR #602 第 4 节）所需：
+      # platforms;android-37.1（Compose 1.13.1 要求 compileSdk >= 37.1；SDK 仓库
+      # 稳定通道里的包名是 android-37.0 / android-37.1，**没有** platforms;android-37，
+      # 该名字会让 sdkmanager exit 1，run 50354220611 已实证）+ build-tools;36.0.0。
+      # 本作业活跃构建仍走 35 集；NDK 28.2 暂不预装（run 50329352618 在 NDK 27.2 下
+      # 已实测通过 AGP 9.5.3 构建），留待 android 线在 bump PR 单独验证。
+      - name: Install Android SDK packages (active android-35 + pre-staged android-37.1/build-tools36)
         shell: bash
         run: |
           set -euo pipefail
@@ -92,7 +95,7 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;27.2.12479018" \
-            "platforms;android-37" \
+            "platforms;android-37.1" \
             "build-tools;36.0.0"
       # preflight 仅作诊断输出（KEY=VALUE 写入 GITHUB_OUTPUT）；后续构建步骤不依赖
       # step 级 if，而是在各自 run 内部重新断言 ready=1，缺输入立即 exit 1（fail-closed）。
