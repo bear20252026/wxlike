@@ -200,11 +200,11 @@ impl PgMessageStore {
     ) -> PgResult<(Vec<MailMessage>, Option<u64>)> {
         let (ot, oid) = (owner.0.as_str(), owner.1);
         let limit = limit.clamp(1, FETCH_AFTER_MAX as usize) as i64;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {MAIL_COLS} FROM mailbox
               WHERE owner_type = $1 AND owner_id = $2 AND seq > $3
               ORDER BY seq ASC LIMIT $4"
-        ))
+        )))
         .bind(ot)
         .bind(oid)
         .bind(after_seq as i64)
@@ -233,11 +233,11 @@ impl PgMessageStore {
     ) -> PgResult<(Vec<MailMessage>, Option<u64>)> {
         let (ot, oid) = (owner.0.as_str(), owner.1);
         let limit = limit.clamp(1, FETCH_BEFORE_MAX as usize) as i64;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {MAIL_COLS} FROM mailbox
               WHERE owner_type = $1 AND owner_id = $2 AND ($3 = 0 OR seq < $3)
               ORDER BY seq DESC LIMIT $4"
-        ))
+        )))
         .bind(ot)
         .bind(oid)
         .bind(before_seq as i64)
