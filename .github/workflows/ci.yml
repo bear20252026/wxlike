@@ -109,7 +109,7 @@ jobs:
         rustup default "$RUSTUP_TOOLCHAIN"
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-test-${{ env.RUSTUP_TOOLCHAIN }}
@@ -141,7 +141,7 @@ jobs:
         rustup default "$RUSTUP_TOOLCHAIN"
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-native-${{ env.RUSTUP_TOOLCHAIN }}
@@ -319,7 +319,7 @@ jobs:
         rustup default "$RUSTUP_TOOLCHAIN"
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-pg-repo-${{ env.RUSTUP_TOOLCHAIN }}
@@ -423,7 +423,7 @@ jobs:
         rustup default "$RUSTUP_TOOLCHAIN"
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-pg-integration-${{ env.RUSTUP_TOOLCHAIN }}
@@ -544,7 +544,7 @@ jobs:
         rustup default "$RUSTUP_TOOLCHAIN"
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-coverage-${{ env.RUSTUP_TOOLCHAIN }}
@@ -768,7 +768,7 @@ jobs:
     - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91
       with:
         tool: cargo-ndk
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-mobile-android-${{ env.RUSTUP_TOOLCHAIN }}
@@ -827,7 +827,7 @@ jobs:
         rustup default "$RUSTUP_TOOLCHAIN"
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-mobile-ios-${{ env.RUSTUP_TOOLCHAIN }}
@@ -893,7 +893,7 @@ jobs:
         sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-desktop-${{ env.RUSTUP_TOOLCHAIN }}
@@ -966,7 +966,7 @@ jobs:
         sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
 
         '
-    - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-desktop-package-${{ env.RUSTUP_TOOLCHAIN }}
