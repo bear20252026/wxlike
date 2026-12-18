@@ -86,6 +86,72 @@ async fn blocklist_gates_friend_requests_and_roundtrips() {
 }
 
 #[tokio::test]
+async fn block_write_boundaries_idempotent_missing_and_unblock_absent() {
+    let p = platform();
+    let app = app(p.clone());
+    let (alice, alice_tok) = signup(&app, "alice").await;
+    let (bob, _bob_tok) = signup(&app, "bob").await;
+
+    // 重复拉黑幂等：INSERT OR IGNORE，两次 PUT 都 204，列表仍只有一行。
+    for _ in 0..2 {
+        let (st, _) = call(
+            &app,
+            req("PUT", &format!("/api/blocks/{bob}"), None, Some(&alice_tok)),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT, "重复拉黑应幂等成功");
+    }
+    let (st, body) = call(&app, req("GET", "/api/blocks", None, Some(&alice_tok))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["blocked"], json!([bob]));
+
+    // 拉黑不存在的用户：user_exists 校验拦截 → 404（下沉后仍在平台域层）。
+    let (st, _) = call(
+        &app,
+        req("PUT", "/api/blocks/ghostuser0001", None, Some(&alice_tok)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "拉黑不存在的目标应 404");
+
+    // 自拉黑：id 校验通过后 self 校验 → 422（BadInput，非 400）。
+    let (st, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/blocks/{alice}"),
+            None,
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "自拉黑应返回 422");
+
+    // 取消拉黑成功后再次取消未拉黑者：DELETE 影响 0 行 → ensure_updated → 404。
+    let (st, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/blocks/{bob}"),
+            None,
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/blocks/{bob}"),
+            None,
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "取消未拉黑者应 404");
+}
+
+#[tokio::test]
 async fn stranger_message_lands_in_inbox_and_accept_grants_direct_send() {
     let p = platform();
     let app = app(p.clone());
