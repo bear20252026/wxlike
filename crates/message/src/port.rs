@@ -5,8 +5,9 @@
 //! SQLite 实现 [`crate::MessageStore`] 是同步具体类型（rusqlite），原生 PG 实现
 //! [`crate::PgMessageStore`] 是 sqlx 异步类型；`server` 装配层需要按部署环境
 //! （`WXLIKE_STORAGE` / `WXLIKE_PG_URL`）在两者间选择，并让 history 读路径只依赖
-//! 一个对象安全的 trait。本模块只收口**两端都已实现的读 / 游标核心**
-//! （`fetch` / `fetch_before` / `head_seq` / `seq_of` / `ack` / `unread`）。
+//! 一个对象安全的 trait。本模块收口两端都已实现的读 / 游标核心
+//! （`fetch` / `fetch_before` / `head_seq` / `seq_of` / `ack` / `unread`），
+//! 以及会话列表 `conversations`（SQLite 委托既有投影查询；PG 走账号级安全子集）。
 //! 写入（`append` / `withdraw` / `changes` / 成员同步等）随 PG 仓储补齐与方向 1 的
 //! `crates/net` hub 端口化在后续 PR 扩展，本 PR 不提前承诺签名。
 //!
@@ -33,7 +34,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::model::{MailMessage, OwnerType};
-use crate::{MailError, MessageStore, PgMessageError, PgMessageStore};
+use crate::{
+    ConversationCursor, ConversationFilter, ConversationPage, ConversationScope, MailError,
+    MessageStore, PgMessageError, PgMessageStore,
+};
 
 /// 跨后端统一的信箱端口错误。
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +120,20 @@ pub trait MessageStorePort: Send + Sync {
         owner: (OwnerType, &str),
         user: &str,
     ) -> MessageStorePortFuture<'a, u64>;
+
+    /// 会话列表：keyset 分页 + 归档/置顶/免打扰过滤 + 调用者成员范围。
+    ///
+    /// SQLite 适配器委托同步 [`MessageStore::conversations`]（默认路径行为不变）；
+    /// PG 适配器走原生 SQL 账号级安全子集（投影 + 跨端偏好 + 清空水位 + 已读游标；
+    /// 设备本地手动未读 / 本机删除墓碑在 PG 暂缺，返回默认值）。
+    fn conversations<'a>(
+        &'a self,
+        user: &str,
+        scope: ConversationScope<'a>,
+        filter: ConversationFilter,
+        after: Option<&'a ConversationCursor>,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, ConversationPage>;
 }
 
 /// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]，并经
@@ -222,6 +240,22 @@ impl MessageStorePort for MessageStore {
             .await
         })
     }
+
+    fn conversations<'a>(
+        &'a self,
+        user: &str,
+        scope: ConversationScope<'a>,
+        filter: ConversationFilter,
+        after: Option<&'a ConversationCursor>,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, ConversationPage> {
+        let user = user.to_owned();
+        let after = after.cloned();
+        Box::pin(async move {
+            MessageStore::conversations(self, &user, scope, filter, after.as_ref(), limit)
+                .map_err(Into::into)
+        })
+    }
 }
 
 /// 原生 PostgreSQL 后端适配：委托给 [`PgMessageStore`] 的原生 async 方法。
@@ -307,6 +341,23 @@ impl MessageStorePort for PgMessageStore {
         let user = user.to_owned();
         Box::pin(async move {
             PgMessageStore::unread(self, (owner_type, &owner_id), &user)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn conversations<'a>(
+        &'a self,
+        user: &str,
+        scope: ConversationScope<'a>,
+        filter: ConversationFilter,
+        after: Option<&'a ConversationCursor>,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, ConversationPage> {
+        let user = user.to_owned();
+        let after = after.cloned();
+        Box::pin(async move {
+            PgMessageStore::conversations(self, &user, scope, filter, after.as_ref(), limit)
                 .await
                 .map_err(Into::into)
         })

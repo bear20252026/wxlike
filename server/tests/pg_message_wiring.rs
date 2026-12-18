@@ -17,7 +17,12 @@
 //! `server/tests/*_api.rs`（history_search_api / conversations_archive_api /
 //! mailbox_mirror / seq_concurrency_api 等）在 `test (ubuntu/windows)` 覆盖。
 
-use wxlike_message::{OwnerType, PgMessageStore};
+use std::sync::Arc;
+
+use wxlike_message::{
+    ConversationFilter, ConversationScope, MessageStore, MessageStorePort, OwnerType,
+    PgMessageStore,
+};
 use wxlike_platform::storage::StorageProfile;
 use wxlike_server::message_backend::{
     build_message_read_port, ensure_stack_message_backend, message_backend_from_profile,
@@ -124,4 +129,91 @@ async fn postgres_message_read_port_assembles_and_reads() {
 
     // 唯一 tag 前缀保证不与其他测试/作业数据碰撞；pg-integration 服务容器按 job 销毁，
     // 这里不引入 sqlx 直连清理（wxlike-server 不直接依赖 sqlx）。
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_conversations_list_via_port() {
+    let Some(url) = pg_url() else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 会话列表测试");
+        return;
+    };
+
+    let tag = format!(
+        "pgconv-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    );
+    let conv_id = format!("{tag}-conv");
+    let user = format!("{tag}-user");
+    let owner = (OwnerType::Direct, conv_id.as_str());
+
+    let seed = PgMessageStore::open(&url)
+        .await
+        .expect("connect seed PG store");
+    seed.append(owner, "alice", "text", &format!("{tag}-m1"), "{}")
+        .await
+        .expect("append m1")
+        .expect("new seq m1");
+    seed.append(owner, "alice", "text", &format!("{tag}-m2"), "{}")
+        .await
+        .expect("append m2")
+        .expect("new seq m2");
+    // 跨端偏好：归档（conversation_pref JOIN）。
+    seed.set_archived(&user, &conv_id, true)
+        .await
+        .expect("set archived");
+
+    let backend = MessageBackend::Postgres { url: url.clone() };
+    let dummy_sqlite = Arc::new(MessageStore::open(None).expect("dummy in-memory sqlite"));
+    let port = build_message_read_port(&backend, dummy_sqlite)
+        .await
+        .expect("build PG read port");
+
+    let scope = ConversationScope::Only(std::slice::from_ref(&conv_id));
+
+    // all() 不过滤归档、包含隐藏：应读到该会话，账号级字段经四表 JOIN 得出。
+    let page = port
+        .conversations(&user, scope, ConversationFilter::all(), None, 20)
+        .await
+        .expect("conversations all");
+    assert_eq!(page.items.len(), 1, "all() 应返回归档会话");
+    let row = &page.items[0];
+    assert_eq!(row.conv_id, conv_id);
+    assert_eq!(row.last_seq, 2);
+    assert_eq!(row.unread, 2, "无已读游标时未读=last_seq");
+    assert!(row.archived, "归档偏好经 conversation_pref JOIN 读出");
+    assert_eq!(
+        row.manual_unread, 0,
+        "PG 设备本地手动未读基线暂缺，取默认 0"
+    );
+    assert_eq!(row.local_delete_status, None);
+
+    // 默认主列表排除已归档 → 0 条。
+    let default_page = port
+        .conversations(
+            &user,
+            ConversationScope::Only(std::slice::from_ref(&conv_id)),
+            ConversationFilter::default(),
+            None,
+            20,
+        )
+        .await
+        .expect("conversations default");
+    assert_eq!(default_page.items.len(), 0, "默认列表排除已归档会话");
+
+    // archived_only() → 1 条。
+    let archived_page = port
+        .conversations(
+            &user,
+            ConversationScope::Only(std::slice::from_ref(&conv_id)),
+            ConversationFilter::archived_only(),
+            None,
+            20,
+        )
+        .await
+        .expect("conversations archived_only");
+    assert_eq!(archived_page.items.len(), 1, "archived_only 应返回该会话");
 }
