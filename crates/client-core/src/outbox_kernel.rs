@@ -296,7 +296,9 @@ mod tests {
                 let tx = tx.clone();
                 handles.push(scope.spawn(move || {
                     start.wait();
-                    if gate.try_begin("same-task").is_some() {
+                    // 用 if let 绑定守卫：守卫活到整个分支结束（`is_some()` 的临时量
+                    // 会在条件求值后立即释放，导致闸门提前放行、多个线程看似都“赢”）。
+                    if let Some(_guard) = gate.try_begin("same-task") {
                         winners.fetch_add(1, Ordering::SeqCst);
                         let _ = tx.send(());
                         release.wait();
