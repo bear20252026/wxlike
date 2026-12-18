@@ -180,19 +180,17 @@ pub(in crate::domain) fn patch_friend_meta(
 // ---------------------------------------------------------------------------
 
 /// 任一侧拉黑了吗（不告诉调用方是哪一侧）。
+///
+/// 规则与 SQL 收敛到 [`wxlike_relations::friend::blocked_either_via`]（经
+/// `RelExec` 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
+/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值语义不变。
 pub(in crate::domain) fn blocked_either(
     c: &StorageConnection<'_>,
     a: &str,
     b: &str,
 ) -> Result<bool> {
-    Ok(c.query_row(
-        "SELECT 1 FROM blocks WHERE (user_id = ?1 AND blocked_id = ?2) \
-         OR (user_id = ?2 AND blocked_id = ?1)",
-        params![a, b],
-        |_| Ok(()),
-    )
-    .optional()?
-    .is_some())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::blocked_either_via(&exec, a, b).map_err(Into::into)
 }
 
 /// 是否互为好友：两个方向的行都在才算。

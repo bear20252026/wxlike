@@ -132,15 +132,36 @@ fn find_between(conn: &Connection, from: &str, to: &str) -> Result<Option<Reques
         .transpose()
 }
 
-/// 是否有一方拉黑了另一方（任一方向都算）。
-pub fn blocked_either(conn: &Connection, a: &str, b: &str) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM blocks WHERE (user_id = ?1 AND blocked_id = ?2) \
-         OR (user_id = ?2 AND blocked_id = ?1)",
-        params![a, b],
-        |r| r.get(0),
-    )?;
+/// 任一侧拉黑的唯一 SQL：两个方向任一命中即可（不告诉调用方是哪一侧）。
+///
+/// 走 [`RelExec`] 执行端口：rusqlite 直连（本 crate 命令路径）与平台
+/// `StorageConnection`（SQLite/PG 双后端 repo）共用同一份查询文本与谓词，
+/// 避免两条路径各抄一遍 SQL。
+pub const BLOCKED_EITHER_SQL: &str =
+    "SELECT COUNT(*) FROM blocks WHERE (user_id = ?1 AND blocked_id = ?2) \
+     OR (user_id = ?2 AND blocked_id = ?1)";
+
+/// 经 [`RelExec`] 判定任一侧拉黑；`exec` 由调用方提供（rusqlite `Connection`
+/// 或平台 `StorageSqlExec`）。
+pub fn blocked_either_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
+    let row = exec
+        .query(
+            BLOCKED_EITHER_SQL,
+            &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
+            &[RelKind::Int],
+        )?
+        .ok_or_else(|| RelError::Corrupt("blocks count missing"))?;
+    let n = row
+        .into_iter()
+        .next()
+        .ok_or_else(|| RelError::Corrupt("blocks count missing"))?
+        .into_int()?;
     Ok(n > 0)
+}
+
+/// 是否有一方拉黑了另一方（任一方向都算；rusqlite 直连便捷封装）。
+pub fn blocked_either(conn: &Connection, a: &str, b: &str) -> Result<bool> {
+    blocked_either_via(conn, a, b)
 }
 
 /// 单方向拉黑判定（`by` 拉黑了 `target` 吗）。
@@ -841,6 +862,24 @@ mod tests {
         unblock(&conn, "u1", "u2", 1_300).unwrap();
         assert!(!are_friends(&conn, "u1", "u2").unwrap());
         assert!(!is_blocked(&conn, "u1", "u2").unwrap());
+    }
+
+    #[test]
+    fn blocked_either_via_is_symmetric_and_matches_connection_wrapper() {
+        let conn = db();
+        // 无拉黑：两个方向都为 false（RelExec 端口与 rusqlite 直连包装一致）。
+        assert!(!blocked_either_via(&conn, "u1", "u2").unwrap());
+        assert!(!blocked_either(&conn, "u1", "u2").unwrap());
+
+        // u1 拉黑 u2：双向查询都命中，且不区分是哪一侧。
+        block(&conn, "u1", "u2", 1_000).unwrap();
+        assert!(blocked_either_via(&conn, "u1", "u2").unwrap());
+        assert!(blocked_either_via(&conn, "u2", "u1").unwrap());
+        assert!(blocked_either(&conn, "u2", "u1").unwrap());
+
+        // 无关第三方不受影响。
+        assert!(!blocked_either_via(&conn, "u1", "u3").unwrap());
+        assert!(!blocked_either_via(&conn, "u3", "u2").unwrap());
     }
 
     #[test]
