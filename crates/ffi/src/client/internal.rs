@@ -169,34 +169,17 @@ impl WxlikeClient {
     /// 幂等键就是 `task_id`：服务端用它派生 `msg_id`，所以重试同一个任务
     /// 不会产生第二条消息。
     pub(super) fn try_send(&self, task: &OutboxTask) -> Result<String, SendFailure> {
-        let conv = task
-            .payload
-            .get("conv")
-            .and_then(Value::as_str)
-            .unwrap_or(&task.conv_id);
-        if conv.is_empty() {
-            return Err(SendFailure::permanent("队列里的这条没有目标会话"));
-        }
         // 文本/图片/回复统一走 `msg.send` 执行器：`crates/client` 修复后的
         // `build_send_body` 严格按服务端 `SendBody` 白名单构造 body
         // （text/kind/media_id/quote_of/idempotency_key），缺 media_id 的图片
         // 会在执行器本地被 `MEDIA_ID_REQUIRED` 判永久失败，不会静默降级成文本。
         //
-        // task_id 即幂等键：payload 自带 key（图片/回复，调用方键=task_id）时沿用，
-        // 文本入队时没带 key，这里补上 task_id；重试（含 pump 补发与重启恢复）
-        // 始终复用同一个，服务端据此派生 msg_id 去重，不产生第二条消息。
-        let mut params = task.payload.clone();
-        if params.get("conv").is_none() {
-            params["conv"] = json!(conv);
-        }
-        let key_missing = params
-            .get("idempotency_key")
-            .and_then(Value::as_str)
-            .map(str::is_empty)
-            .unwrap_or(true);
-        if key_missing {
-            params["idempotency_key"] = json!(task.task_id);
-        }
+        // 幂等 payload 准备（补 conv / 补 idempotency_key=task_id）由共享端侧内核
+        // `outbox_kernel::prepare_send_payload` 统一实现，与桌面端共用同一条语义：
+        // 重试（含 pump 补发与重启恢复）始终复用同一个 key，服务端据此派生
+        // msg_id 去重，不产生第二条消息。
+        let params = prepare_send_payload(&task.payload, &task.task_id, &task.conv_id)
+            .map_err(|err| SendFailure::permanent(err.to_string()))?;
         match self.executor().run("msg.send", &params) {
             Ok(reply) => Ok(reply["msg_id"].as_str().unwrap_or_default().to_string()),
             // 用构造器而不是字面量：`SendFailure` 以后再加字段（比如 `throttled`），

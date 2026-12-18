@@ -39,8 +39,21 @@ pub(crate) fn act_g02_identity_logout<R: tauri::Runtime>(
     )
 }
 
+/// 2xx 续期响应经共享端侧内核 `refresh_kernel::decide_refresh` 校验：
+/// 回包缺 access/refresh 令牌时按"已轮换但响应损坏"拒绝，不把空成功透给前端。
+fn validate_refresh_reply(value: Value) -> Result<Value, BridgeError> {
+    use wxlike_client_core::refresh_kernel::{decide_refresh, RefreshReply};
+    match decide_refresh(200, &value) {
+        RefreshReply::Success { .. } => Ok(value),
+        _ => Err(BridgeError::Dependency(
+            "续期响应缺少可用的 access_token/refresh_token，请稍后重试".into(),
+        )),
+    }
+}
+
 /// 刷新访问令牌（公开）：POST /api/sessions/refresh {refresh_token}。
-/// 刷新令牌轮换/重放检测由服务端 wxlike-identity::refresh 裁决。
+/// 刷新令牌轮换/重放检测由服务端 wxlike-identity::refresh 裁决；
+/// 成功响应形状由共享端侧内核 `refresh_kernel` 校验（与移动端 FFI 同一口径）。
 pub(crate) fn act_g02_identity_refresh<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -48,13 +61,14 @@ pub(crate) fn act_g02_identity_refresh<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     param_str(&req.params, "refresh_token")?;
-    g02_public_json(
+    let value = g02_public_json(
         state,
         "POST",
         "/api/sessions/refresh",
         Some(&req.params),
         req.idempotency_key.as_deref(),
-    )
+    )?;
+    validate_refresh_reply(value)
 }
 
 /// 会话列表：GET /api/sessions?include_expired=。
@@ -610,5 +624,29 @@ pub(crate) fn g02_identity_router<R: tauri::Runtime>(
             "g02 identity 碎片未登记 action：{}（需 R1 在 dispatch 路由臂/IMPLEMENTED 注册）",
             req.action_id
         ))),
+    }
+}
+
+
+#[cfg(test)]
+mod refresh_reply_tests {
+    use super::*;
+
+    #[test]
+    fn refresh_success_response_must_carry_token_pair() {
+        let ok = validate_refresh_reply(json!({
+            "token": "new-access",
+            "refresh_token": "new-refresh",
+            "expires_at": 1_900_000_000_000_i64
+        }));
+        assert!(ok.is_ok(), "token/refresh_token 完整应通过：{ok:?}");
+        // `access_token` 别名同样接受（共享内核 decide_refresh 的两套字段名）。
+        assert!(validate_refresh_reply(json!({
+            "access_token": "a", "refresh_token": "r"
+        }))
+        .is_ok());
+        // 2xx 但缺令牌对：按轮换响应损坏拒绝，不把空成功透给前端。
+        assert!(validate_refresh_reply(json!({"ok": true})).is_err());
+        assert!(validate_refresh_reply(json!({"token": "", "refresh_token": "r"})).is_err());
     }
 }

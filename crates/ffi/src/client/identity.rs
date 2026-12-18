@@ -20,9 +20,9 @@ fn put_optional_str(body: &mut Value, key: &str, value: &str) {
 impl WxlikeClient {
     /// 验证 token、确认"我是谁"、开始补发离线期间攒下的消息。
     ///
-    /// 移动端的实时到达由推送（B4）+ 主动拉 `history`/`unread` 承担，不走 QUIC：
-    /// `crates/net` 把 hub、axum 和客户端塞在同一个 crate 里，链接它等于把
-    /// 一个 web server 装进手机的 .so。
+    /// 实时到达由 `start_realtime`（`wxlike-transport-client` 的 WS 长连接，
+    /// 经既有 `EventSink` 回调推送 `realtime.message`）承担；离线兜底仍由
+    /// 推送（B4）+ `history`/`unread` 拉取与 outbox 补发负责。FFI 不链接服务端栈。
     ///
     /// 连不上时返回 `Err(Network)` **并且**把状态置为离线：调用方既要看到失败原因，
     /// 也要能在顶栏显示"离线"。

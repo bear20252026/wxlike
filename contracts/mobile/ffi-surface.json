@@ -416,6 +416,15 @@
       ]
     },
     {
+      "name": "SessionRefreshResult",
+      "fields": [
+        "refreshed",
+        "retryable",
+        "logout_required",
+        "error"
+      ]
+    },
+    {
       "name": "UnreadState",
       "fields": [
         "conv",
@@ -857,6 +866,12 @@
       "id": "WxlikeClient.red_packet_get",
       "owner": "WxlikeClient",
       "name": "red_packet_get",
+      "kind": "method"
+    },
+    {
+      "id": "WxlikeClient.refresh_session",
+      "owner": "WxlikeClient",
+      "name": "refresh_session",
       "kind": "method"
     },
     {
