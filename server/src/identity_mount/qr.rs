@@ -320,7 +320,7 @@ pub(super) async fn qr_scan(
     };
     let scanner = match actor_or_response(&s.platform, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let secret = secret.to_string();
     let result = db_value(&s.platform, move |exec| {
@@ -367,7 +367,7 @@ async fn qr_decide(
 ) -> Response {
     let actor = match actor_or_response(&s.platform, headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if parse_json(body).is_none() {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

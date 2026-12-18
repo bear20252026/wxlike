@@ -308,7 +308,7 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
         Ok(false) => {
             return err_response(StatusCode::TOO_MANY_REQUESTS, "SMS_RESEND_TOO_SOON");
         }
-        Err(response) => return response,
+        Err(response) => return *response,
     }
     // 本构建未接短信供应商：fail-closed 501（与 challenge 同口径）。
     err_response(StatusCode::NOT_IMPLEMENTED, "SMS_CHANNEL_NOT_CONFIGURED")
@@ -327,7 +327,7 @@ pub(super) async fn keys_rotate(
 ) -> Response {
     let actor = match actor_or_response(&s.platform, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

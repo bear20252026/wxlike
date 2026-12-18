@@ -395,7 +395,8 @@ mod audit_round4 {
         assert_eq!(crypto.group_seen.get(&k0), Some(&2));
 
         // 填到容量上限再插一条：队首 k1（最久未更新）被淘汰，k0 存活。
-        for i in 0..(GROUP_SEEN_CAP - 1) {
+        // i 从 2 起避免与 k0/k1 撞键；上界含 GROUP_SEEN_CAP 以触发一次容量淘汰。
+        for i in 2..=GROUP_SEEN_CAP {
             crypto.mark_group_seen((format!("g{i}"), format!("s{i}"), format!("e{i}")), 1);
         }
         assert!(

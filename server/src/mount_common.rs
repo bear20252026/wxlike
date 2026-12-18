@@ -37,14 +37,22 @@ pub(crate) fn actor_of(platform: &PlatformState, headers: &HeaderMap) -> Option<
 
 /// HTTP 处理器前置鉴权：成功返回 actor；无凭据/无效 → `Err(401)`；存储故障 →
 /// `Err(500)`。供身份/commerce 等在 #636 范围内的挂载使用。
+///
+/// `Err` 装箱：axum `Response` 超过 clippy `result_large_err` 阈值，错误是冷路径。
 pub(crate) fn actor_or_response(
     platform: &PlatformState,
     headers: &HeaderMap,
-) -> Result<String, Response> {
+) -> Result<String, Box<Response>> {
     match actor_of_checked(platform, headers) {
         Ok(Some(actor)) => Ok(actor),
-        Ok(None) => Err(err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED")),
-        Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
+        Ok(None) => Err(Box::new(err_response(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+        ))),
+        Err(_) => Err(Box::new(err_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+        ))),
     }
 }
 

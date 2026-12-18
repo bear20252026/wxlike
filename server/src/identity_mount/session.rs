@@ -74,7 +74,7 @@ pub(super) async fn privacy_evaluate(
     body: Bytes,
 ) -> Response {
     if let Err(response) = actor_or_response(&s.platform, &headers) {
-        return response;
+        return *response;
     }
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

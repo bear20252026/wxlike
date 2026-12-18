@@ -130,7 +130,7 @@ async fn commerce_action(
 ) -> Response {
     let actor = match actor_or_response(&state.platform, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     // audience 闸门在解析 body 之前：不给未授权调用方任何参数探测面。
     if let Some(response) = audience_gate(&action, &state.platform, &headers) {
