@@ -23,9 +23,13 @@ jobs:
   #   - verify-bindings.mjs 稳定 PASS；
   #   - 真机/模拟器完成登录、会话、消息与 EventSink 回调验证（acceptance-map.md）；
   #   - 签名链（Apple 证书 + provisioning profile secret）接入，IPA 进入 manifest。
+  # 路径选路（2026-12-19）：与 mobile-android 同一条件——仅 select.mobile=true
+  # （crates/ffi/**、apps/mobile-android/**、apps/mobile-ios/**）或 full_tier 大改动时运行；
+  # docs-only / 纯 CI 元数据 PR 上被跳过（此前无 job 级 if 会恒跑）。
   mobile-ios:
     name: mobile-ios (native Swift shell, non-blocking)
     needs: [select]
+    if: needs.select.outputs.mobile == 'true' || needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
