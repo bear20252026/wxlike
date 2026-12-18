@@ -172,6 +172,14 @@ pub(in crate::domain) fn set_allow_strangers(
     Ok(())
 }
 
+/// 局部更新好友私有元数据（星标 / 标签 JSON / 分组），返回受影响行数。
+///
+/// SQL 与 `COALESCE` 部分更新语义收敛到
+/// [`wxlike_relations::friend::patch_friend_meta_via`]（经 `RelExec` 端口，
+/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `StorageSqlExec`
+/// 并映射错误。`None` 绑定 NULL，由 `COALESCE` 保留原值；编排（id 校验、
+/// 标签/分组长度校验、JSON 序列化、`ensure_updated`）仍在
+/// `Platform::patch_friend_meta`，签名与返回值不变。
 pub(in crate::domain) fn patch_friend_meta(
     c: &StorageConnection<'_>,
     user: &str,
@@ -180,14 +188,16 @@ pub(in crate::domain) fn patch_friend_meta(
     tags_json: Option<String>,
     group: Option<String>,
 ) -> Result<usize> {
-    c.execute(
-        "UPDATE friends SET
-           starred = COALESCE(?3, starred),
-           tags = COALESCE(?4, tags),
-           friend_group = COALESCE(?5, friend_group)
-         WHERE user_id = ?1 AND friend_id = ?2",
-        params![user, friend, starred, tags_json, group],
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::patch_friend_meta_via(
+        &exec,
+        user,
+        friend,
+        starred,
+        tags_json.as_deref(),
+        group.as_deref(),
     )
+    .map_err(Into::into)
 }
 
 // ---------------------------------------------------------------------------
