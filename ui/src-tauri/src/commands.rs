@@ -19,7 +19,18 @@ pub async fn core_dispatch(
     core: tauri::State<'_, crate::core_bridge::CoreState>,
     request: crate::core_bridge::CoreRequest,
 ) -> Result<crate::core_bridge::CoreReply, String> {
-    Ok(crate::core_bridge::dispatch(&app, &state, &core, request))
+    // 签名保留 Tauri 注入；真正的同步阻塞工作（HTTP/QUIC/SQLite/keyring）放到
+    // 阻塞线程池执行，避免在 Tokio async worker 上直接阻塞（issue #637 P1-4）。
+    let _ = (&state, &core);
+    let app_blocking = app.clone();
+    let reply = tauri::async_runtime::spawn_blocking(move || {
+        let state = tauri::Manager::state::<AppState>(&app_blocking);
+        let core = tauri::Manager::state::<crate::core_bridge::CoreState>(&app_blocking);
+        crate::core_bridge::dispatch(&app_blocking, &state, &core, request)
+    })
+    .await
+    .map_err(|join_err| format!("core_dispatch 阻塞任务执行失败：{join_err}"))?;
+    Ok(reply)
 }
 
 /// 订阅事件并按游标补发（resume）。
@@ -38,11 +49,19 @@ pub async fn core_subscribe(
     cursor: Option<serde_json::Value>,
 ) -> serde_json::Value {
     // Q-26：状态缺失时回 NOT_READY 错误信封（本命令返回裸 Value，不能 panic/abort）。
-    let core = match app.bridge_state::<crate::core_bridge::CoreState>() {
-        Ok(core) => core,
-        Err(err) => return crate::core_bridge::CoreReply::bridge_error_to_value(&err, ""),
-    };
-    crate::core_bridge::subscribe(&app, &core, cursor)
+    // 同步阻塞的订阅/补发放到阻塞线程池，避免卡住 Tokio worker（issue #637 P1-4）。
+    let app_blocking = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let core = match app_blocking.bridge_state::<crate::core_bridge::CoreState>() {
+            Ok(core) => core,
+            Err(err) => return crate::core_bridge::CoreReply::bridge_error_to_value(&err, ""),
+        };
+        crate::core_bridge::subscribe(&app_blocking, &core, cursor)
+    })
+    .await
+    .unwrap_or_else(|join_err| {
+        serde_json::json!({"ok": false, "error": format!("core_subscribe 阻塞任务执行失败：{join_err}")})
+    })
 }
 
 /// 能力上报：如实列出已实现的 action，未列出的返回 NOT_IMPLEMENTED。

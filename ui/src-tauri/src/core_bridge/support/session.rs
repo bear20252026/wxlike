@@ -1,7 +1,61 @@
 use super::*;
+use crate::core_bridge::platform::{
+    platform_secret_delete, platform_secret_get, platform_secret_set,
+};
 
 // support 碎片 4/6：会话流程与可判定撤销（open_session、ensure_local、
 // with_local、session_is_live、sign_out_confirmed）。由 support.inc 按序 include。
+
+/// 会话 access token 在系统钥匙串 / AEAD 加密文件后端中的逻辑键。
+/// 与 `platform.secrets.*` 共用同一套 keyring + 加密文件兜底，绝不落明文 kv。
+const AUTH_TOKEN_SECRET_KEY: &str = "auth_token";
+
+/// 把会话 token 写入系统钥匙串（不可用时降级 AEAD 加密文件），并删除旧明文 kv 副本。
+pub(crate) fn persist_auth_token_secure<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    token: &str,
+) -> Result<(), BridgeError> {
+    platform_secret_set(app, AUTH_TOKEN_SECRET_KEY, token)?;
+    // 安全存储成功后删除 messages.db 里的明文 token（account 为非密资料，保留）。
+    let _ = with_local(state, |store| store.kv_delete("auth_token"));
+    Ok(())
+}
+
+/// 读取会话 token：优先系统钥匙串 / 加密文件；旧版本明文 kv 仅作一次性迁移回退。
+pub(crate) fn load_auth_token_secure<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+) -> Option<String> {
+    if let Ok(value) = platform_secret_get(app, AUTH_TOKEN_SECRET_KEY) {
+        if let Some(token) = value.get("value").and_then(Value::as_str) {
+            if !token.is_empty() {
+                return Some(token.to_string());
+            }
+        }
+    }
+    // 旧安装升级：明文 kv 里还有 token，读出后迁移到安全存储并删除明文。
+    let legacy = with_local(state, |store| store.kv_get("auth_token"))
+        .ok()
+        .flatten()
+        .filter(|token| !token.is_empty());
+    if let Some(token) = legacy {
+        if platform_secret_set(app, AUTH_TOKEN_SECRET_KEY, &token).is_ok() {
+            let _ = with_local(state, |store| store.kv_delete("auth_token"));
+        }
+        return Some(token);
+    }
+    None
+}
+
+/// 登出 / 换号：同时清安全存储与旧明文 kv。
+pub(crate) fn clear_auth_token_secure<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+) {
+    let _ = platform_secret_delete(app, AUTH_TOKEN_SECRET_KEY);
+    let _ = with_local(state, |store| store.kv_delete("auth_token"));
+}
 
 // ---------------------------------------------------------------------------
 // 会话流程（登录 → 本地库 → hub → 泵）
@@ -46,10 +100,11 @@ pub fn open_session<R: tauri::Runtime>(
         .flatten()
         .filter(|sha| !sha.is_empty());
     core.lock_state().passcode_sha = saved_passcode;
-    // 会话凭据落 kv：重启后 restore 用。
+    // 会话凭据落系统钥匙串 / AEAD 加密文件（不再明文写 messages.db kv）；
+    // account 是非密资料，仍落 kv 供 restore 展示。
     if let Some(token) = state.auth_token() {
+        persist_auth_token_secure(app, state, &token)?;
         let _ = with_local(state, |store| {
-            store.kv_put("auth_token", &token)?;
             store.kv_put(
                 "account",
                 &json!({"user_id": user_id, "name": name, "avatar": avatar}).to_string(),
@@ -262,10 +317,10 @@ pub fn sign_out_confirmed<R: tauri::Runtime>(
     let account_user_id = core.account_user_id();
     state.http().token = None;
     core.clear_account();
-    // kv 里那份凭据也要抹掉，否则 restore 会把这张已撤销的票再捡回来；
+    // 安全存储里的凭据与旧明文 kv 都要抹掉，否则 restore 会把这张已撤销的票再捡回来；
     // 应用锁口令摘要同样不能留给下一个账号。
+    clear_auth_token_secure(app, state);
     let _ = with_local(state, |s| {
-        s.kv_delete("auth_token")?;
         s.kv_delete("account")?;
         s.kv_delete("lock_passcode_sha")
     });
