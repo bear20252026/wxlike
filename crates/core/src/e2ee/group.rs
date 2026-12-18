@@ -67,11 +67,17 @@ impl Crypto {
             SessionKey::from_base64(key_b64).map_err(|e| CryptoError::BadKey(e.to_string()))?;
         let inbound = InboundGroupSession::new(&key, Default::default());
         let session_id = inbound.session_id();
-        let state = self.groups.entry(group_id.to_string()).or_insert_with(|| GroupState {
-            outbound: None,
-            inbound: HashMap::new(),
-        });
-        let sessions = state.inbound.entry(sender_identity.to_string()).or_default();
+        let state = self
+            .groups
+            .entry(group_id.to_string())
+            .or_insert_with(|| GroupState {
+                outbound: None,
+                inbound: HashMap::new(),
+            });
+        let sessions = state
+            .inbound
+            .entry(sender_identity.to_string())
+            .or_default();
         // 同一 session_id 重复导入（重发/重试）就地替换，不重复堆积。
         if let Some(pos) = sessions.iter().position(|s| s.session_id() == session_id) {
             sessions[pos] = inbound;

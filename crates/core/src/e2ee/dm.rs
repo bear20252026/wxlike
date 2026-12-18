@@ -106,14 +106,10 @@ impl Crypto {
                 .account
                 .create_outbound_session(SessionConfig::default(), identity, otk)
                 .map_err(|e| CryptoError::BadKey(e.to_string()))?;
-            self.dm
-                .insert(map_key.to_string(), DmState::new(session));
+            self.dm.insert(map_key.to_string(), DmState::new(session));
         }
 
-        let state = self
-            .dm
-            .get_mut(map_key)
-            .ok_or(CryptoError::NoSession)?;
+        let state = self.dm.get_mut(map_key).ok_or(CryptoError::NoSession)?;
         let message = state
             .session
             .encrypt(plaintext)
@@ -153,10 +149,7 @@ impl Crypto {
         map_key: &str,
         plaintext: &[u8],
     ) -> Result<Sealed> {
-        let state = self
-            .dm
-            .get_mut(map_key)
-            .ok_or(CryptoError::NoSession)?;
+        let state = self.dm.get_mut(map_key).ok_or(CryptoError::NoSession)?;
         let message = state
             .session
             .encrypt(plaintext)

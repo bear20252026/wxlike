@@ -4,7 +4,6 @@
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect};
 
-
 pub(in crate::domain) fn upsert_bundle(
     c: &StorageConnection<'_>,
     user: &str,

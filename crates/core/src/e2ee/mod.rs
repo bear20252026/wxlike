@@ -396,13 +396,16 @@ mod audit_round4 {
 
         // 填到容量上限再插一条：队首 k1（最久未更新）被淘汰，k0 存活。
         for i in 0..(GROUP_SEEN_CAP - 1) {
-            crypto.mark_group_seen(
-                (format!("g{i}"), format!("s{i}"), format!("e{i}")),
-                1,
-            );
+            crypto.mark_group_seen((format!("g{i}"), format!("s{i}"), format!("e{i}")), 1);
         }
-        assert!(crypto.group_seen.contains_key(&k0), "recently touched session survives");
-        assert!(!crypto.group_seen.contains_key(&k1), "LRU victim is evicted first");
+        assert!(
+            crypto.group_seen.contains_key(&k0),
+            "recently touched session survives"
+        );
+        assert!(
+            !crypto.group_seen.contains_key(&k1),
+            "LRU victim is evicted first"
+        );
         assert_eq!(crypto.group_seen.len(), GROUP_SEEN_CAP);
         assert_eq!(crypto.group_seen_order.len(), GROUP_SEEN_CAP);
     }
@@ -416,11 +419,26 @@ mod audit_round4 {
         crypto.mark_group_seen(key.clone(), 200);
         crypto.record_group_index(&key, 200);
 
-        assert!(!crypto.admit_group_index(&key, 200), "exact duplicate is replay");
-        assert!(crypto.admit_group_index(&key, 199), "one-step-late index is admitted");
-        assert!(crypto.admit_group_index(&key, 100), "within span is admitted");
-        assert!(!crypto.admit_group_index(&key, 50), "far-below watermark is rejected");
-        assert!(crypto.admit_group_index(&key, 201), "new index above watermark is admitted");
+        assert!(
+            !crypto.admit_group_index(&key, 200),
+            "exact duplicate is replay"
+        );
+        assert!(
+            crypto.admit_group_index(&key, 199),
+            "one-step-late index is admitted"
+        );
+        assert!(
+            crypto.admit_group_index(&key, 100),
+            "within span is admitted"
+        );
+        assert!(
+            !crypto.admit_group_index(&key, 50),
+            "far-below watermark is rejected"
+        );
+        assert!(
+            crypto.admit_group_index(&key, 201),
+            "new index above watermark is admitted"
+        );
     }
 
     /// P2-7：同一发送者的多代 Megolm 入站会话有界保留，重复导入同 session_id
@@ -460,8 +478,14 @@ mod audit_round4 {
         // bob 作为接收方，其 "alice" 会话在解密 pre-key 时钉住了 alice 身份。
         let bob_snapshot = bob.snapshot().unwrap();
         let restored = Crypto::restore(&bob_snapshot).unwrap();
-        let pinned = restored.dm.get("alice").and_then(|s| s.peer_identity.clone());
-        assert!(pinned.is_some() && !pinned.unwrap().is_empty(), "peer identity pinned");
+        let pinned = restored
+            .dm
+            .get("alice")
+            .and_then(|s| s.peer_identity.clone());
+        assert!(
+            pinned.is_some() && !pinned.unwrap().is_empty(),
+            "peer identity pinned"
+        );
 
         // 群轮换两代：bob 保留旧代 + 新代。
         let sender = alice.device().identity_fingerprint();
@@ -471,7 +495,14 @@ mod audit_round4 {
         bob.import_group_key("g1", &sender, &gkey2).unwrap();
         let snap = bob.snapshot().unwrap();
         let restored = Crypto::restore(&snap).unwrap();
-        let sessions = restored.groups.get("g1").and_then(|g| g.inbound.get(&sender));
-        assert_eq!(sessions.map(|v| v.len()), Some(2), "both generations restored");
+        let sessions = restored
+            .groups
+            .get("g1")
+            .and_then(|g| g.inbound.get(&sender));
+        assert_eq!(
+            sessions.map(|v| v.len()),
+            Some(2),
+            "both generations restored"
+        );
     }
 }

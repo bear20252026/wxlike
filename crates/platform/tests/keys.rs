@@ -617,7 +617,11 @@ async fn blocked_and_dissolved_group_cannot_claim_otks() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "dissolved group must not grant claim");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "dissolved group must not grant claim"
+    );
 
     // 新活跃群 + alice 拉黑 bob：被拉黑方拒绝。
     let (_, body) = call(
@@ -633,7 +637,12 @@ async fn blocked_and_dissolved_group_cannot_claim_otks() {
     let gid2 = body["group_id"].as_str().unwrap().to_string();
     let (status, _) = call(
         &app,
-        req("PUT", &format!("/api/blocks/{bob_id}"), None, Some(&alice_token)),
+        req(
+            "PUT",
+            &format!("/api/blocks/{bob_id}"),
+            None,
+            Some(&alice_token),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -647,7 +656,11 @@ async fn blocked_and_dissolved_group_cannot_claim_otks() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "blocked caller must not claim");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "blocked caller must not claim"
+    );
 
     // 解除拉黑后，活跃同群路径恢复。
     call(
@@ -670,12 +683,21 @@ async fn blocked_and_dissolved_group_cannot_claim_otks() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "unblock restores the active-group claim path");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unblock restores the active-group claim path"
+    );
 
     // 反向：bob 拉黑 alice 时，bob 作为认领方同样被拒（双向 blocks）。
     let (status, _) = call(
         &app,
-        req("PUT", &format!("/api/blocks/{alice_id}"), None, Some(&bob_token)),
+        req(
+            "PUT",
+            &format!("/api/blocks/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);

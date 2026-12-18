@@ -233,9 +233,16 @@ mod tests {
             );
         }
         let unique: std::collections::HashSet<&String> = claimed.iter().collect();
-        assert_eq!(unique.len(), 32, "concurrent claims must hand out distinct OTKs");
+        assert_eq!(
+            unique.len(),
+            32,
+            "concurrent claims must hand out distinct OTKs"
+        );
 
-        let drained = platform.claim_key("alice").unwrap().expect("bundle row remains");
+        let drained = platform
+            .claim_key("alice")
+            .unwrap()
+            .expect("bundle row remains");
         assert!(
             drained.one_time_keys.is_empty(),
             "a drained bundle reports no OTK instead of re-handing one"

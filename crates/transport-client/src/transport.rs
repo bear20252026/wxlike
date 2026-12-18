@@ -251,7 +251,10 @@ impl TofuPins {
             }
         }
         let body = serde_json::to_string_pretty(&merged).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::Other, format!("serialize pin store: {e}"))
+            std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("serialize pin store: {e}"),
+            )
         })?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -378,7 +381,8 @@ impl TofuVerifier {
             (guard.path().to_path_buf(), guard.pins.clone())
         };
         let path_for_task = path.clone();
-        let write = tokio::task::spawn_blocking(move || TofuPins::write_atomic(&path_for_task, &pins));
+        let write =
+            tokio::task::spawn_blocking(move || TofuPins::write_atomic(&path_for_task, &pins));
         write
             .await
             .map_err(|e| anyhow::anyhow!("pin persist task panicked: {e}"))?
@@ -483,14 +487,20 @@ mod tests {
         let mut pins = TofuPins::load_checked(&path).unwrap();
         assert!(!path.exists());
         assert_eq!(pins.check("example.com", "fp1").unwrap(), PinCheck::New);
-        assert!(!path.exists(), "check must not persist before handshake success");
+        assert!(
+            !path.exists(),
+            "check must not persist before handshake success"
+        );
         pins.remember("example.com", "fp1");
         assert!(!path.exists(), "remember is memory-only");
         pins.save().unwrap();
         assert!(path.exists());
         let reloaded = TofuPins::load_checked(&path).unwrap();
         assert_eq!(reloaded.len(), 1);
-        assert_eq!(reloaded.check("example.com", "fp1").unwrap(), PinCheck::Matched);
+        assert_eq!(
+            reloaded.check("example.com", "fp1").unwrap(),
+            PinCheck::Matched
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -527,9 +537,19 @@ mod tests {
         b.save().unwrap();
 
         let merged = TofuPins::load_checked(&path).unwrap();
-        assert_eq!(merged.len(), 2, "merge-on-write must preserve concurrent pins");
-        assert_eq!(merged.check("a.example", "fp-a").unwrap(), PinCheck::Matched);
-        assert_eq!(merged.check("b.example", "fp-b").unwrap(), PinCheck::Matched);
+        assert_eq!(
+            merged.len(),
+            2,
+            "merge-on-write must preserve concurrent pins"
+        );
+        assert_eq!(
+            merged.check("a.example", "fp-a").unwrap(),
+            PinCheck::Matched
+        );
+        assert_eq!(
+            merged.check("b.example", "fp-b").unwrap(),
+            PinCheck::Matched
+        );
 
         let prefix = format!("{}.tmp.", path.file_name().unwrap().to_string_lossy());
         let leftovers = std::fs::read_dir(path.parent().unwrap())
