@@ -215,10 +215,14 @@ mod tests {
         // publish_keys 受 users(id) 外键约束：先注册得到真实 user_id，键包与认领都用它。
         let alice = platform.register("alice", "pw123456").unwrap();
         let bundle = Crypto::new(Device::new()).bundle_limited(&alice, 32);
+        // 新设备首批生成 PREKEY_BATCH（20）把 OTK；按实际发布数并发认领，
+        // 保证每个线程都应拿到一把，且恰好在最后一刻耗尽。
+        let published = bundle.one_time_keys.len();
+        assert!(published >= 2, "fresh device must publish several OTKs");
         platform.publish_keys(&alice, &bundle).unwrap();
 
         let mut handles = Vec::new();
-        for _ in 0..32 {
+        for _ in 0..published {
             let p = platform.clone();
             let uid = alice.clone();
             handles.push(std::thread::spawn(move || {
@@ -238,7 +242,7 @@ mod tests {
         let unique: std::collections::HashSet<&String> = claimed.iter().collect();
         assert_eq!(
             unique.len(),
-            32,
+            published,
             "concurrent claims must hand out distinct OTKs"
         );
 
