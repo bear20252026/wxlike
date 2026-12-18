@@ -44,10 +44,7 @@ pub(crate) fn actor_or_response(
     match actor_of_checked(platform, headers) {
         Ok(Some(actor)) => Ok(actor),
         Ok(None) => Err(err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED")),
-        Err(_) => Err(err_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL",
-        )),
+        Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
     }
 }
 
@@ -68,18 +65,12 @@ pub(crate) fn parse_json(body: &Bytes) -> Option<serde_json::Value> {
 /// `.tmp` 名互相覆盖（#636 P2 多节点/并发状态）。写后仍由调用方 `rename` 原子替换；
 /// 同一进程内的写串行由各 store 自己的 Mutex 保证，跨进程靠 pid 区分。
 pub(crate) fn unique_tmp_path(path: &std::path::Path) -> std::path::PathBuf {
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("state");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    path.with_file_name(format!(
-        ".{file_name}.tmp.{}.{nanos}",
-        std::process::id()
-    ))
+    path.with_file_name(format!(".{file_name}.tmp.{}.{nanos}", std::process::id()))
 }
 
 /// 会话 + JSON 的公共前置：一次拿齐 actor 与 payload，失败即回响应。

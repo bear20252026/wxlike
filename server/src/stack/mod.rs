@@ -310,7 +310,9 @@ async fn assemble_apps(
     workers.extend(spawn_background_workers(platform, &media_service));
     // G06-02/03/04 的 jobs：支付意图到期、转账/红包 24h 退回、processing 提现
     // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
-    workers.extend(commerce_mount::spawn_commerce_workers(Arc::clone(&commerce)));
+    workers.extend(commerce_mount::spawn_commerce_workers(Arc::clone(
+        &commerce,
+    )));
     // G07 契约登记的两个清理 job：过期 nonce / 过期识别结果（每分钟一轮）。
     workers.extend(spawn_g07_workers(&discover_bundle.discovery, &ai_mount));
 

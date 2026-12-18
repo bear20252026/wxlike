@@ -219,7 +219,11 @@ impl FromRequestParts<std::sync::Arc<Platform>> for AdminAuth {
         // 拒绝控制字符（防 CRLF/换行注入审计日志），非法值直接 400，不把任意
         // 字节写进审计。持有静态 token 者仍可设置任意合法格式的署名；真正的
         // 署名不可伪造需要按账号签发的签名管理员凭据（G14 后续）。
-        let actor = match parts.headers.get("x-admin-actor").and_then(|v| v.to_str().ok()) {
+        let actor = match parts
+            .headers
+            .get("x-admin-actor")
+            .and_then(|v| v.to_str().ok())
+        {
             Some(raw) => sanitize_admin_actor(raw)?,
             None => "admin".to_string(),
         };
