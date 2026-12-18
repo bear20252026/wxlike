@@ -44,7 +44,10 @@ pub(crate) async fn connect_insecure(
     server_addr: std::net::SocketAddr,
     server_name: &str,
 ) -> anyhow::Result<Connection> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // rustls 0.23.48 起 `ring::default_provider()` 被标记 deprecated（ring 不支持
+    // 后量子算法）；改用官方默认的 aws-lc-rs provider（rustls 默认 feature，
+    // 已在本仓 Cargo.lock/Android 三 ABI 构建中，不引入新 C 依赖）。
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut crypto = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("protocol versions")?
@@ -249,7 +252,10 @@ pub async fn connect_tofu(
     server_name: &str,
     pins_path: impl AsRef<Path>,
 ) -> anyhow::Result<Connection> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // rustls 0.23.48 起 `ring::default_provider()` 被标记 deprecated（ring 不支持
+    // 后量子算法）；改用官方默认的 aws-lc-rs provider（rustls 默认 feature，
+    // 已在本仓 Cargo.lock/Android 三 ABI 构建中，不引入新 C 依赖）。
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     // Fail closed on an unreadable/corrupt pin store (M-04): an empty trust set
     // would silently re-pin whatever this connection sees.
     let pins = TofuPins::load_checked(pins_path).context("pin store")?;
