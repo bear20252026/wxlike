@@ -174,15 +174,16 @@ mod permissions;
 mod profile;
 
 pub use members::{
-    delete_group_member_via, dissolve, insert_group_member_via, kick, leave, members, role_of,
-    set_role,
+    delete_group_member_via, dissolve, insert_group_member_via, kick, leave,
+    mark_group_dissolved_via, members, role_of, set_group_member_remark_via,
+    set_group_member_role_via, set_role,
 };
 pub use permissions::{
     acs_of_role, can_kick, grant_member, member_acs, member_want, set_member_want,
 };
 pub use profile::{
-    add_members, common_group_ids_via, common_groups, create, groups_of, may_invite, may_see,
-    set_visibility,
+    add_members, common_group_ids_via, common_groups, create, groups_of, insert_group_row_via,
+    may_invite, may_see, rename_group_via, set_group_visibility_via, set_visibility,
 };
 
 pub(in crate::group) use permissions::{forget_member_acs, stored_member_acs, upsert_member_acs};
@@ -687,5 +688,122 @@ mod tests {
             kick(&conn, "u1", "missing", "u2", 1_000),
             Err(RelError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn group_management_write_vias_match_platform_sql() {
+        let conn = db();
+        let g = create(
+            &conn,
+            "u1",
+            "群",
+            &["u2".to_string()],
+            Visibility::Public,
+            1_000,
+        )
+        .unwrap();
+
+        // 建群行：普通 INSERT 命中 1 行，字段逐字落库。
+        assert_eq!(
+            insert_group_row_via(&conn, "g2", "二号群", "u1", 1_050).unwrap(),
+            1
+        );
+        let (name, owner, created): (String, String, i64) = conn
+            .query_row(
+                "SELECT name, owner_uid, created_at FROM groups WHERE id = 'g2'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (name.as_str(), owner.as_str(), created),
+            ("二号群", "u1", 1_050)
+        );
+
+        // 改名命中 1 行；不存在的群 0 行（平台据此 ensure_updated→404）。
+        assert_eq!(rename_group_via(&conn, "新群名", &g.id).unwrap(), 1);
+        let name: String = conn
+            .query_row("SELECT name FROM groups WHERE id = ?1", [&g.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "新群名");
+        assert_eq!(rename_group_via(&conn, "x", "missing").unwrap(), 0);
+
+        // 角色任免：u2 member→admin；非成员 0 行。
+        assert_eq!(
+            set_group_member_role_via(&conn, "admin", &g.id, "u2").unwrap(),
+            1
+        );
+        assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Admin));
+        assert_eq!(
+            set_group_member_role_via(&conn, "member", &g.id, "u9").unwrap(),
+            0
+        );
+
+        // 个人备注按群 + 用户更新；非成员 0 行。
+        assert_eq!(
+            set_group_member_remark_via(&conn, "老板", &g.id, "u2").unwrap(),
+            1
+        );
+        let remark: String = conn
+            .query_row(
+                "SELECT my_remark FROM group_members WHERE group_id = ?1 AND user_id = 'u2'",
+                [&g.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remark, "老板");
+        assert_eq!(
+            set_group_member_remark_via(&conn, "x", &g.id, "u9").unwrap(),
+            0
+        );
+
+        // 可见性 UPSERT：首次与重复都命中 1 行，值被更新。
+        assert_eq!(
+            set_group_visibility_via(&conn, &g.id, "private").unwrap(),
+            1
+        );
+        assert_eq!(
+            set_group_visibility_via(&conn, &g.id, "private").unwrap(),
+            1
+        );
+        let visibility: String = conn
+            .query_row(
+                "SELECT visibility FROM group_meta WHERE group_id = ?1",
+                [&g.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(visibility, "private");
+
+        // 解散标记：CONFLICT 分支只更新 dissolved_at/by，不覆盖既有 visibility。
+        assert_eq!(
+            mark_group_dissolved_via(&conn, &g.id, 2_000, "u1").unwrap(),
+            1
+        );
+        let (dissolved_at, dissolved_by, visibility): (i64, String, String) = conn
+            .query_row(
+                "SELECT dissolved_at, dissolved_by, visibility FROM group_meta WHERE group_id = ?1",
+                [&g.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(dissolved_at, 2_000);
+        assert_eq!(dissolved_by, "u1");
+        assert_eq!(visibility, "private", "ON CONFLICT 不重写 visibility");
+        // 再次解散更新时间戳（excluded 引用）。
+        assert_eq!(
+            mark_group_dissolved_via(&conn, &g.id, 2_100, "u1").unwrap(),
+            1
+        );
+        let dissolved_at: i64 = conn
+            .query_row(
+                "SELECT dissolved_at FROM group_meta WHERE group_id = ?1",
+                [&g.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dissolved_at, 2_100);
     }
 }

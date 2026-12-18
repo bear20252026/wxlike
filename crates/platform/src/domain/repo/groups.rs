@@ -52,6 +52,9 @@ pub(in crate::domain) fn member_ids(
 
 pub(in crate::domain) use crate::domain::repo::users::user_exists;
 
+/// 插入群主表行。SQL 收敛到
+/// [`wxlike_relations::group::insert_group_row_via`]（经 `RelExec` 端口，
+/// SQLite/PG 同一份）；建群幂等与 `with_tx` 边界仍在平台域层。
 pub(in crate::domain) fn insert_group(
     conn: &StorageConnection<'_>,
     id: &str,
@@ -59,11 +62,10 @@ pub(in crate::domain) fn insert_group(
     owner: &str,
     now: i64,
 ) -> Result<()> {
-    conn.execute(
-        "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)",
-        params![id, name, owner, now],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::insert_group_row_via(&exec, id, name, owner, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 /// 幂等加入群成员（`ON CONFLICT(group_id, user_id) DO NOTHING`，重复加入 0 行）。
@@ -241,16 +243,17 @@ pub(in crate::domain) fn delete_member(
     wxlike_relations::group::delete_group_member_via(&exec, group_id, user_id).map_err(Into::into)
 }
 
+/// 成员个人群备注 UPDATE，返回受影响行数（调用方 `ensure_updated`）。
+/// SQL 收敛到 [`wxlike_relations::group::set_group_member_remark_via`]。
 pub(in crate::domain) fn set_my_remark(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
     remark: &str,
 ) -> Result<usize> {
-    conn.execute(
-        "UPDATE group_members SET my_remark = ?1 WHERE group_id = ?2 AND user_id = ?3",
-        params![remark, group_id, user_id],
-    )
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::set_group_member_remark_via(&exec, remark, group_id, user_id)
+        .map_err(crate::error::PlatformError::from)
 }
 
 pub(in crate::domain) fn groups_of_user(
@@ -275,29 +278,29 @@ pub(in crate::domain) fn owner_of(
     .optional()
 }
 
-/// 群改名：只更新 `groups.name`；调用方负责权限与名称校验。
+/// 群改名：只更新 `groups.name`；调用方负责权限与名称校验。SQL 收敛到
+/// [`wxlike_relations::group::rename_group_via`]。
 pub(in crate::domain) fn rename_group(
     conn: &StorageConnection<'_>,
     group_id: &str,
     name: &str,
 ) -> Result<usize> {
-    conn.execute(
-        "UPDATE groups SET name = ?1 WHERE id = ?2",
-        params![name, group_id],
-    )
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::rename_group_via(&exec, name, group_id)
+        .map_err(crate::error::PlatformError::from)
 }
 
-/// 角色任免（owner/admin/member）；调用方负责"谁能改谁"的规则。
+/// 角色任免（owner/admin/member）；调用方负责"谁能改谁"的规则。SQL 收敛到
+/// [`wxlike_relations::group::set_group_member_role_via`]。
 pub(in crate::domain) fn set_member_role(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
     role: &str,
 ) -> Result<usize> {
-    conn.execute(
-        "UPDATE group_members SET role = ?1 WHERE group_id = ?2 AND user_id = ?3",
-        params![role, group_id, user_id],
-    )
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::set_group_member_role_via(&exec, role, group_id, user_id)
+        .map_err(crate::error::PlatformError::from)
 }
 
 /// 群内管理员数量（不含 owner——owner 是独立角色，不占 admin 名额）。
@@ -309,29 +312,32 @@ pub(in crate::domain) fn count_admins(conn: &StorageConnection<'_>, group_id: &s
     )
 }
 
+/// 写群可见性（UPSERT `group_meta.visibility`）。SQL 收敛到
+/// [`wxlike_relations::group::set_group_visibility_via`]；owner 校验在平台域层。
 pub(in crate::domain) fn set_visibility(
     conn: &StorageConnection<'_>,
     group_id: &str,
     visibility: &str,
 ) -> Result<()> {
-    conn.execute(
-        "INSERT INTO group_meta(group_id, visibility) VALUES(?1, ?2) ON CONFLICT(group_id) DO UPDATE SET visibility = excluded.visibility",
-        params![group_id, visibility],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::set_group_visibility_via(&exec, group_id, visibility)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
+/// 解散软删标记（逐字保留平台口径：INSERT 分支硬编码 `'public'`，CONFLICT 分支
+/// 只更新 `dissolved_at/dissolved_by`）。SQL 收敛到
+/// [`wxlike_relations::group::mark_group_dissolved_via`]；owner 校验与成员通知在平台域层。
 pub(in crate::domain) fn mark_dissolved(
     conn: &StorageConnection<'_>,
     group_id: &str,
     now: i64,
     actor: &str,
 ) -> Result<()> {
-    conn.execute(
-        "INSERT INTO group_meta(group_id, visibility, dissolved_at, dissolved_by) VALUES(?1, 'public', ?2, ?3) ON CONFLICT(group_id) DO UPDATE SET dissolved_at = excluded.dissolved_at, dissolved_by = excluded.dissolved_by",
-        params![group_id, now, actor],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::mark_group_dissolved_via(&exec, group_id, now, actor)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 pub(in crate::domain) fn meta_of(

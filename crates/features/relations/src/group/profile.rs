@@ -200,3 +200,73 @@ pub fn may_invite(conn: &Connection, actor: &str, group_id: &str, target: &str) 
     }
     crate::friend::may_add(conn, actor, target)
 }
+
+// ───────────────────────────────────────────────────────────────────────────
+// 平台 `repo::groups` 写路径的薄执行变体（2b-8）。
+//
+// 与本模块富命令 [`create`]/[`set_visibility`] 不同：富命令带校验、事务、ACS 与
+// 事件；平台域层保留自己的编排（`with_tx`、owner 校验、`ensure_updated`、审计），
+// 这里逐字执行平台单条 SQL，只替换执行通道，不做额外判定。
+// ───────────────────────────────────────────────────────────────────────────
+
+/// 插入群主表行（平台 `insert_group`；普通 INSERT，重复 id 会报错，由建群幂等
+/// 流程在调用前保证不重复）。
+const INSERT_GROUP_ROW_SQL: &str =
+    "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)";
+
+/// 经 [`RelExec`] 插入群主表行，返回受影响行数（正常为 1）。
+pub fn insert_group_row_via<E: RelExec + ?Sized>(
+    exec: &E,
+    id: &str,
+    name: &str,
+    owner_uid: &str,
+    now: i64,
+) -> Result<usize> {
+    exec.exec(
+        INSERT_GROUP_ROW_SQL,
+        &[
+            RelParam::Text(id.to_string()),
+            RelParam::Text(name.to_string()),
+            RelParam::Text(owner_uid.to_string()),
+            RelParam::Int(now),
+        ],
+    )
+}
+
+/// 改群名（平台 `rename_group`；`?1` 为新名，`?2` 为群 id）。
+const RENAME_GROUP_SQL: &str = "UPDATE groups SET name = ?1 WHERE id = ?2";
+
+/// 经 [`RelExec`] 更新群名，返回受影响行数（平台据此 `ensure_updated`，0 行→404）。
+pub fn rename_group_via<E: RelExec + ?Sized>(
+    exec: &E,
+    name: &str,
+    group_id: &str,
+) -> Result<usize> {
+    exec.exec(
+        RENAME_GROUP_SQL,
+        &[
+            RelParam::Text(name.to_string()),
+            RelParam::Text(group_id.to_string()),
+        ],
+    )
+}
+
+/// 写群可见性（平台 `set_visibility`；UPSERT `group_meta.visibility`）。
+const SET_GROUP_VISIBILITY_SQL: &str =
+    "INSERT INTO group_meta(group_id, visibility) VALUES(?1, ?2) \
+     ON CONFLICT(group_id) DO UPDATE SET visibility = excluded.visibility";
+
+/// 经 [`RelExec`] UPSERT 群可见性，返回受影响行数。
+pub fn set_group_visibility_via<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+    visibility: &str,
+) -> Result<usize> {
+    exec.exec(
+        SET_GROUP_VISIBILITY_SQL,
+        &[
+            RelParam::Text(group_id.to_string()),
+            RelParam::Text(visibility.to_string()),
+        ],
+    )
+}
