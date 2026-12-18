@@ -188,7 +188,7 @@ impl AppState {
         // 控制帧（typing）放行：它本来就不落库、不带内容。
         let allowed_in_secret = matches!(&body, MsgBody::Custom { kind, .. }
             if matches!(kind.as_str(), custom_kind::E2EE_DM | custom_kind::TYPING));
-        if !allowed_in_secret && self.conv_is_secret(conv_id) {
+        if !allowed_in_secret && self.conv_is_secret(conv_id)? {
             return Err("这是秘密聊天会话：只能发送加密消息，明文已取消发送".into());
         }
         let client = self.client()?;
@@ -370,6 +370,65 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-2（issue #634）：秘密聊天闸门必须 fail-closed——
+    /// 1) 缓存未命中且服务端不可达时，`conv_is_secret`/`conv_ttl_ms` 报错而不是
+    ///    静默返回 false/0（旧实现会在网络抖动时放行明文）；
+    /// 2) 重启后 `local_open` 从本地库恢复开关与 TTL，离线也有确定答案。
+    #[test]
+    fn secret_gate_fails_closed_offline_and_restores_from_disk() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-secret-gate-{}-{}",
+            std::process::id(),
+            uniq
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("local.db");
+
+        let state = AppState::new("http://127.0.0.1:1");
+        state.local_open(&db).unwrap();
+        state.cache_secret_conv("c-secret", true, 60_000);
+        state.cache_secret_conv("c-plain", false, 0);
+
+        // 未知会话 + 离线：必须显式报错，不能 fail-open。
+        assert!(
+            state.conv_is_secret("c-unknown").is_err(),
+            "unknown conv with unreachable server must fail closed"
+        );
+        assert!(
+            state.conv_ttl_ms("c-unknown").is_err(),
+            "unknown TTL with unreachable server must fail closed"
+        );
+
+        // 重启：新 AppState 重新打开同一个本地库。
+        let restored = AppState::new("http://127.0.0.1:1");
+        restored.local_open(&db).unwrap();
+        assert_eq!(
+            restored.conv_is_secret("c-secret").unwrap(),
+            true,
+            "secret flag restored from local store"
+        );
+        assert_eq!(
+            restored.conv_ttl_ms("c-secret").unwrap(),
+            60_000,
+            "TTL restored from local store"
+        );
+        assert_eq!(
+            restored.conv_is_secret("c-plain").unwrap(),
+            false,
+            "disabled flag restored too"
+        );
+        assert_eq!(restored.conv_ttl_ms("c-plain").unwrap(), 0);
+
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(db.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db.with_extension("db-shm"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

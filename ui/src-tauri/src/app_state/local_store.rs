@@ -20,15 +20,24 @@ impl AppState {
             wxlike_transport_client::heartbeat::store_in(hb_dir.as_deref()),
         );
         // 重启后离线也要能继续清理：TTL 与开关一起落在本地库。
-        let persisted = store.load_secret_ttls().unwrap_or_default();
+        // 同时恢复 secret_convs：旧实现只恢复 TTL，内存开关为空，发送闸门
+        // 缓存未命中后遇网络抖动/5xx 会 fail-open 放行明文（issue #634 P0-2）。
+        let persisted = store.load_secret_settings().unwrap_or_default();
         *self.outbox.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(outbox));
         *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
         {
+            let mut convs = self
+                .secret_convs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let mut ttls = self
                 .secret_ttls
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            ttls.extend(persisted);
+            for (conv, (enabled, ttl)) in persisted {
+                convs.insert(conv.clone(), enabled);
+                ttls.insert(conv, ttl);
+            }
         }
         if let Some(dir) = path.parent() {
             *self.data_dir.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir.to_path_buf());
@@ -65,7 +74,7 @@ impl AppState {
                 .page(conv_id, before_seq, limit)
                 .map_err(|e| format!("local page: {e:#}"))?
         };
-        let ttl = self.conv_ttl_ms(conv_id);
+        let ttl = self.conv_ttl_ms(conv_id)?;
         let now = wxlike_core::types::now_ms();
         // 翻页游标必须按 TTL 过滤**前**的原始页判定：store.page 取满 limit
         // 就说明库里还有更旧的消息，哪怕这一页里有到期消息被滤掉，也不能

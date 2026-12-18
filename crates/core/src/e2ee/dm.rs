@@ -12,6 +12,10 @@ use super::{Crypto, CryptoError, Result, Sealed, PENDING_WINDOW, SEEN_WINDOW};
 /// where each receiving chain stands, what is parked, what already decrypted.
 pub(super) struct DmState {
     pub(super) session: Session,
+    /// 钉扎的对端 Curve25519 身份钥（入站 pre-key 携带）。首次建立会话时记录，
+    /// 之后新 pre-key 的身份钥必须一致；不一致即换钥/MITM，fail-closed 拒绝，
+    /// 绝不无条件覆盖已有会话（issue #634 P1-5）。
+    pub(super) peer_identity: Option<String>,
     /// ratchet key (b64) -> highest chain index successfully delivered.
     pub(super) chain_pos: HashMap<String, u64>,
     /// Ahead-of-turn messages, keyed by (ratchet key, chain index).
@@ -27,6 +31,7 @@ impl DmState {
     pub(super) fn new(session: Session) -> Self {
         Self {
             session,
+            peer_identity: None,
             chain_pos: HashMap::new(),
             parked: BTreeMap::new(),
             recovered: Vec::new(),
@@ -65,14 +70,30 @@ impl Crypto {
         peer_bundle: &PreKeyBundle,
         plaintext: &[u8],
     ) -> Result<Sealed> {
-        let had_session = self.dm.contains_key(peer_user_id);
+        self.encrypt_dm_keyed(peer_user_id, peer_user_id, peer_bundle, plaintext)
+    }
+
+    /// 同 [`Crypto::encrypt_dm`]，但会话在 `self.dm` 中的存储键可与身份
+    /// `peer_user_id` 不同：envelope 多设备路径用 `(user_id, device_id)`
+    /// 复合键隔离不同设备的 Olm 会话，而 bundle 身份绑定仍校验真实 user_id
+    /// （issue #634 P1-5，向 `(user_id, device_id)` 维度收敛的第一步）。
+    pub(crate) fn encrypt_dm_keyed(
+        &mut self,
+        map_key: &str,
+        peer_user_id: &str,
+        peer_bundle: &PreKeyBundle,
+        plaintext: &[u8],
+    ) -> Result<Sealed> {
+        let had_session = self.dm.contains_key(map_key);
         if !had_session {
             // Zero-trust key directory (docs/threat-model.md): the bundle came
-            // from the server, which may have swapped the identity key. Only
-            // a signature by the owner's Ed25519 key makes it usable. This
-            // fails closed — an unsigned or tampered bundle never starts a
-            // session, mirroring `encrypt_dm_existing`'s no-plaintext rule.
-            peer_bundle.verify_signature()?;
+            // from the server, which may have swapped the identity key or
+            // returned another user's validly-signed bundle (issue #634 P0-1).
+            // `verify_for_user` checks the signature AND binds `user_id` to
+            // the requested peer. This fails closed — an unsigned, tampered,
+            // or wrong-target bundle never starts a session, mirroring
+            // `encrypt_dm_existing`'s no-plaintext rule.
+            peer_bundle.verify_for_user(peer_user_id)?;
             let identity = parse_pub(&peer_bundle.identity)?;
             let otk = peer_bundle
                 .one_time_keys
@@ -86,12 +107,12 @@ impl Crypto {
                 .create_outbound_session(SessionConfig::default(), identity, otk)
                 .map_err(|e| CryptoError::BadKey(e.to_string()))?;
             self.dm
-                .insert(peer_user_id.to_string(), DmState::new(session));
+                .insert(map_key.to_string(), DmState::new(session));
         }
 
         let state = self
             .dm
-            .get_mut(peer_user_id)
+            .get_mut(map_key)
             .ok_or(CryptoError::NoSession)?;
         let message = state
             .session
@@ -122,9 +143,19 @@ impl Crypto {
     ///
     /// fail closed：会话不存在时报错，绝不退化成明文。
     pub fn encrypt_dm_existing(&mut self, peer_user_id: &str, plaintext: &[u8]) -> Result<Sealed> {
+        self.encrypt_dm_existing_keyed(peer_user_id, plaintext)
+    }
+
+    /// 同 [`Crypto::encrypt_dm_existing`]，但按复合存储键取会话（envelope
+    /// 多设备路径）。
+    pub(crate) fn encrypt_dm_existing_keyed(
+        &mut self,
+        map_key: &str,
+        plaintext: &[u8],
+    ) -> Result<Sealed> {
         let state = self
             .dm
-            .get_mut(peer_user_id)
+            .get_mut(map_key)
             .ok_or(CryptoError::NoSession)?;
         let message = state
             .session
@@ -162,6 +193,18 @@ impl Crypto {
         let pre_key =
             PreKeyMessage::from_base64(&sealed.body).map_err(|_| CryptoError::Malformed)?;
 
+        // 身份钉扎（issue #634 P1-5）：新 pre-key 携带的对端 Curve25519 身份钥
+        // 必须与既有会话记录的一致。不一致说明目录被换钥/中间人，fail-closed
+        // 拒绝，绝不无条件覆盖已有 DmState。
+        let incoming_identity = pre_key.identity_key().to_base64();
+        if let Some(state) = self.dm.get(peer_user_id) {
+            if let Some(pinned) = state.peer_identity.as_deref() {
+                if pinned != incoming_identity {
+                    return Err(CryptoError::UnverifiedBundle);
+                }
+            }
+        }
+
         // A repeated pre-key from a libolm-style peer: if we already hold the
         // session it establishes, ride the existing chain instead of trying to
         // consume the one-time key a second time (which cannot work).
@@ -184,6 +227,8 @@ impl Crypto {
         let rk = pre_key.message().ratchet_key().to_base64();
         let idx = pre_key.message().chain_index();
         let mut state = DmState::new(result.session);
+        // 记录本次入站会话的对端身份钥，供后续 pre-key 比对。
+        state.peer_identity = Some(incoming_identity);
         // Anything parked for the previous session can never decrypt now.
         state.chain_pos.insert(rk, idx);
         if !state.mark_seen(&sealed.body) {
@@ -239,10 +284,16 @@ impl Crypto {
                 Ok(plaintext)
             }
             Err(_) => {
-                // Either tampering (will never decrypt) or a chain we cannot
-                // place yet; parking separates the two: a legit reorder
-                // decrypts when its turn comes, garbage sits until evicted.
-                self.park(peer_user_id, rk, idx, body);
+                // 只暂存"明显超前且受限"的乱序帧：低索引/未知链的验密失败帧
+                // （伪造、重放、错误会话）直接拒绝，绝不写入暂存窗挤占合法
+                // 消息（issue #634 P1-5）。真正的超前乱序在上面的 `ahead`
+                // 分支已停放；这里兜底的是 idx==last+1 但解密失败的下一帧。
+                let admissible = state.chain_pos.get(&rk).is_some_and(|last| {
+                    idx > *last && idx.saturating_sub(*last) <= PENDING_WINDOW as u64
+                });
+                if admissible {
+                    self.park(peer_user_id, rk, idx, body);
+                }
                 Err(CryptoError::DecryptFailed)
             }
         }
@@ -347,4 +398,16 @@ impl Crypto {
     pub fn session_id_with(&self, peer: &str) -> Option<String> {
         self.dm.get(peer).map(|s| s.session.session_id())
     }
+
+    /// 多设备信封路径：查询 `(peer_user, peer_device)` 复合键下的会话 id。
+    pub fn session_id_for_device(&self, peer_user: &str, peer_device: &str) -> Option<String> {
+        self.session_id_with(&device_session_key(peer_user, peer_device))
+    }
+}
+
+/// 多设备 Olm 会话的存储键：同一用户的不同设备各自独立会话，避免互发破坏
+/// （issue #634 P1-5，向 `(user_id, device_id)` 维度收敛）。分隔符使用不会出现在
+/// 已校验 id 字符集（`[A-Za-z0-9_-]`）中的单元分隔符 `\u{1f}`。
+pub(super) fn device_session_key(peer_user: &str, peer_device: &str) -> String {
+    format!("{peer_user}\u{1f}{peer_device}")
 }
