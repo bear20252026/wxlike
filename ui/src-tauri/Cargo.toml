@@ -13,7 +13,7 @@ serde_json = "1"
 [dependencies]
 # 客户端协议层（与未来 Flutter/UniFFI 共用）
 wxlike-client = { path = "../../crates/client" }
-tauri = { version = "2.13", features = ["tray-icon"] }
+tauri = { version = "2.13.1", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -60,7 +60,7 @@ audio = ["wxlike-rtc/audio"]
 
 [dev-dependencies]
 # tauri 的 mock runtime（core 桥 e2e 用：不起真窗口也要有 AppHandle 发事件）
-tauri = { version = "2", features = ["test"] }
+tauri = { version = "2.13.1", features = ["test"] }
 # command-layer tests drive a REAL in-process server (platform + QUIC hub),
 # never a mock — the task book forbids mock stand-ins at this boundary.
 wxlike-platform = { path = "../../crates/platform" }
