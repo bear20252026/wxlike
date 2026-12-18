@@ -57,6 +57,7 @@ pub use sync::{NoteOutcome, SyncSchedule, SyncScheduler, SyncStep, SyncTrigger};
 // ---- 以下为从原 lib.rs 内联实现拆出的模块（规格 target/refactor-split-spec.md）----
 mod model;
 mod pg_store;
+mod port;
 mod store;
 
 pub use model::{
@@ -65,6 +66,7 @@ pub use model::{
     READ_RECEIPT_MAX_MEMBERS,
 };
 pub use pg_store::{PgMessageError, PgMessageStore, PgResult};
+pub use port::{MessageStorePort, MessageStorePortError, MessageStorePortFuture};
 pub(crate) use store::tx::{
     apply_projection_row_tx, bump_change, insert_mailbox_tx, next_seq_tx,
     refresh_projection_after_recall_tx, row_to_mail, touch_projection_tx, MailInsert,
