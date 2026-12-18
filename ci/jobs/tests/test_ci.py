@@ -67,10 +67,10 @@ class PathSelectionTest(unittest.TestCase):
                 path,
             )
 
-    def test_pr_tier_is_coarse_full_with_two_platforms(self):
-        # 粗粒度 PR 门禁（r42/ci）：本机 token 无 workflow scope，不能改
-        # .github/workflows/**，故 PR 直接 full_tier=true 复用基线 full 门；
-        # platforms 收窄到 ubuntu+windows（test/native 是 fromJSON 动态矩阵）。
+    def test_pr_tier_defaults_to_coarse_full_when_stats_unknown(self):
+        # 默认 fail-safe：不传 changed_lines（未知/旧调用方）时 PR 保持 coarse
+        # full（full_tier=true，platforms=ubuntu+windows）；只有显式小改动统计
+        # 才由 apply_tier 收窄为 quick 快车道。
         tier, platforms = select_targets.tier_for("pull_request")
         self.assertEqual(tier, "full")
         self.assertEqual(platforms, ["ubuntu-latest", "windows-latest"])
@@ -81,6 +81,16 @@ class PathSelectionTest(unittest.TestCase):
         self.assertEqual(result["tier"], "full")
         self.assertEqual(str(result["tier"] == "full").lower(), "true")
         self.assertEqual(result["platforms"], ["ubuntu-latest", "windows-latest"])
+        self.assertFalse(result["small_change"])
+        # 显式 None 与未知统计同义：回落 full，不能误走快车道。
+        explicit_none = select_targets.apply_tier(
+            select_targets.classify(["crates/features/media/src/lib.rs"], self.policy),
+            "pull_request",
+            changed_lines=None,
+        )
+        self.assertEqual(explicit_none["tier"], "full")
+        self.assertEqual(explicit_none["platforms"], ["ubuntu-latest", "windows-latest"])
+        self.assertFalse(explicit_none["small_change"])
 
     def test_main_push_is_quick_but_release_is_full(self):
         tier, platforms = select_targets.tier_for("push")
@@ -94,23 +104,214 @@ class PathSelectionTest(unittest.TestCase):
                 ["ubuntu-latest", "windows-latest", "macos-latest"],
             )
 
-    def test_full_trigger_upgrades_pr_to_full_tier(self):
+    def test_full_trigger_upgrades_pr_to_full_tier_even_for_one_line(self):
+        # full-matrix trigger 与行数无关：即使只有 1 行改动也升级完整三平台。
         result = select_targets.classify(["Cargo.lock"], self.policy)
-        result = select_targets.apply_tier(result, "pull_request")
+        result = select_targets.apply_tier(result, "pull_request", changed_lines=1)
         self.assertEqual(result["tier"], "full")
+        self.assertEqual(str(result["tier"] == "full").lower(), "true")
+        self.assertFalse(result["small_change"])
         self.assertEqual(
             result["platforms"],
             ["ubuntu-latest", "windows-latest", "macos-latest"],
         )
+        # 未分类路径同样不是快车道。
+        unknown = select_targets.apply_tier(
+            select_targets.classify(["mystery/new.bin"], self.policy),
+            "pull_request",
+            changed_lines=1,
+        )
+        self.assertEqual(unknown["tier"], "full")
+        self.assertEqual(
+            unknown["platforms"],
+            ["ubuntu-latest", "windows-latest", "macos-latest"],
+        )
+        self.assertFalse(unknown["small_change"])
 
-    def test_leaf_change_pr_uses_coarse_full_tier(self):
+    def test_leaf_change_pr_small_uses_quick_fast_lane(self):
         result = select_targets.classify(
             ["crates/features/media/src/lib.rs"], self.policy
         )
-        result = select_targets.apply_tier(result, "pull_request")
-        # 粗粒度方案下 PR 不再是 quick：full_tier=true 打开既有 full 门。
-        self.assertEqual(result["tier"], "full")
-        self.assertEqual(result["platforms"], ["ubuntu-latest", "windows-latest"])
+        result = select_targets.apply_tier(result, "pull_request", changed_lines=120)
+        # 小改动快车道：quick / full_tier=false / ubuntu 单平台 / 仅 changed packages。
+        self.assertEqual(result["tier"], "quick")
+        self.assertEqual(str(result["tier"] == "full").lower(), "false")
+        self.assertEqual(result["platforms"], ["ubuntu-latest"])
+        self.assertTrue(result["small_change"])
+        self.assertEqual(result["changed_lines"], 120)
+        self.assertEqual(result["packages"], ["crates/features/media/Cargo.toml"])
+        self.assertFalse(result["full"])
+        self.assertFalse(result["workspace_full"])
+
+    def test_small_change_threshold_is_strictly_below_5000_lines(self):
+        # 4999 行（added+deleted 合计）走快车道；5000 行及以上回落完整矩阵。
+        files = ["crates/features/media/src/lib.rs"]
+        for lines, expected in ((0, "quick"), (4999, "quick"), (5000, "full"), (5001, "full")):
+            result = select_targets.classify(files, self.policy)
+            result = select_targets.apply_tier(
+                result, "pull_request", changed_lines=lines
+            )
+            self.assertEqual(result["tier"], expected, lines)
+            self.assertEqual(result["small_change"], expected == "quick", lines)
+            self.assertEqual(
+                result["platforms"],
+                ["ubuntu-latest"] if expected == "quick" else ["ubuntu-latest", "windows-latest"],
+                lines,
+            )
+
+    def test_small_change_has_no_file_count_limit(self):
+        # 追加要求：以行数为准，≤8 文件限制不再存在；多文件小行数仍走快车道。
+        files = [f"crates/features/media/src/file_{i}.rs" for i in range(12)]
+        result = select_targets.classify(files, self.policy)
+        self.assertEqual(len(result["files"]), 12)
+        result = select_targets.apply_tier(result, "pull_request", changed_lines=200)
+        self.assertEqual(result["tier"], "quick")
+        self.assertEqual(result["platforms"], ["ubuntu-latest"])
+        self.assertTrue(result["small_change"])
+        self.assertEqual(result["packages"], ["crates/features/media/Cargo.toml"])
+
+    def test_quick_fast_lane_does_not_apply_to_push_or_dispatch(self):
+        # 快车道仅 pull_request；push 沿用自身 quick，dispatch/call 始终 full 三平台。
+        result = select_targets.apply_tier(
+            select_targets.classify(["crates/features/media/src/lib.rs"], self.policy),
+            "push",
+            changed_lines=10,
+        )
+        self.assertEqual(result["tier"], "quick")
+        self.assertEqual(result["platforms"], ["ubuntu-latest"])
+        self.assertFalse(result["small_change"])
+        for event in ("workflow_dispatch", "workflow_call", None):
+            result = select_targets.apply_tier(
+                select_targets.classify(["crates/features/media/src/lib.rs"], self.policy),
+                event,
+                changed_lines=10,
+            )
+            self.assertEqual(result["tier"], "full", event)
+            self.assertEqual(result["small_change"], False, event)
+            self.assertEqual(
+                result["platforms"],
+                ["ubuntu-latest", "windows-latest", "macos-latest"],
+                event,
+            )
+
+    def test_docs_only_small_change_uses_quick_with_no_targets(self):
+        # docs-only / ignored 小改动：tier quick、无目标；gate 也无需 deep 作业。
+        for files in (["docs/guide.md"], ["README.md", "design/ui-v2/a.png"]):
+            result = select_targets.classify(files, self.policy)
+            result = select_targets.apply_tier(result, "pull_request", changed_lines=20)
+            self.assertEqual(result["tier"], "quick", files)
+            self.assertEqual(result["platforms"], ["ubuntu-latest"], files)
+            self.assertTrue(result["small_change"], files)
+            self.assertFalse(any(result["targets"].values()), files)
+
+    def test_cli_pull_request_small_diff_emits_quick_fast_lane_outputs(self):
+        # 端到端：真实 git base...head diff → diff_numstat → apply_tier → GITHUB_OUTPUT
+        # 只写既有键；小改动 full_tier=false、platforms=["ubuntu-latest"]、packages 单包。
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = dict(os.environ)
+            env.update({"GIT_AUTHOR_NAME": "ci", "GIT_AUTHOR_EMAIL": "ci@example.com",
+                        "GIT_COMMITTER_NAME": "ci", "GIT_COMMITTER_EMAIL": "ci@example.com"})
+            def git(*args: str) -> str:
+                proc = subprocess.run(
+                    ["git", "-C", str(repo), *args], capture_output=True, text=True, env=env
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return proc.stdout.strip()
+            git("init", "-q")
+            (repo / "crates" / "features" / "media" / "src").mkdir(parents=True)
+            (repo / "crates" / "features" / "media" / "Cargo.toml").write_text(
+                '[package]\nname = "wxlike-media"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (repo / "crates" / "features" / "media" / "src" / "lib.rs").write_text(
+                "pub fn v() -> i32 { 1 }\n", encoding="utf-8"
+            )
+            git("add", ".")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            (repo / "crates" / "features" / "media" / "src" / "lib.rs").write_text(
+                "pub fn v() -> i32 { 2 }\n", encoding="utf-8"
+            )
+            git("add", ".")
+            git("commit", "-q", "-m", "small")
+            head = git("rev-parse", "HEAD")
+            out = repo / "github-output.txt"
+            rc = select_targets.main(
+                [
+                    "--root", str(repo), "--base", base, "--head", head,
+                    "--event-name", "pull_request", "--github-output", str(out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            outputs = dict(
+                line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if line
+            )
+            self.assertEqual(
+                set(outputs),
+                {"rust", "contract", "ui", "mobile", "desktop", "ci", "full",
+                 "full_tier", "platforms", "packages", "workspace_full", "reason"},
+            )
+            self.assertEqual(outputs["rust"], "true")
+            self.assertEqual(outputs["full"], "false")
+            self.assertEqual(outputs["full_tier"], "false")
+            self.assertEqual(outputs["workspace_full"], "false")
+            self.assertEqual(outputs["platforms"], '["ubuntu-latest"]')
+            self.assertEqual(outputs["packages"], '["crates/features/media/Cargo.toml"]')
+
+            # 对照：同样 1 行改动但命中 full-matrix trigger（contracts/**）→ full 三平台。
+            (repo / "contracts" / "proto").mkdir(parents=True)
+            (repo / "contracts" / "proto" / "seed.csv").write_text("a,b\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "contract")
+            contract_head = git("rev-parse", "HEAD")
+            out2 = repo / "github-output-2.txt"
+            rc = select_targets.main(
+                [
+                    "--root", str(repo), "--base", head, "--head", contract_head,
+                    "--event-name", "pull_request", "--github-output", str(out2),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            outputs2 = dict(
+                line.split("=", 1) for line in out2.read_text(encoding="utf-8").splitlines() if line
+            )
+            self.assertEqual(outputs2["full_tier"], "true")
+            self.assertEqual(
+                outputs2["platforms"],
+                '["ubuntu-latest", "windows-latest", "macos-latest"]',
+            )
+
+    def test_diff_numstat_counts_added_plus_deleted_and_rejects_binary(self):
+        # 真实临时 git 仓库：文本 3 增 1 删 = 4 行；二进制 numstat 为 "-" → None。
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = dict(os.environ)
+            env.update({"GIT_AUTHOR_NAME": "ci", "GIT_AUTHOR_EMAIL": "ci@example.com",
+                        "GIT_COMMITTER_NAME": "ci", "GIT_COMMITTER_EMAIL": "ci@example.com"})
+            def git(*args: str) -> str:
+                proc = subprocess.run(
+                    ["git", "-C", str(repo), *args], capture_output=True, text=True, env=env
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return proc.stdout.strip()
+            git("init", "-q")
+            (repo / "a.txt").write_text("one\n", encoding="utf-8")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            # 改 1 行（1 删）+ 新增 3 行 = added+deleted 4+1 = 5。
+            (repo / "a.txt").write_text("ONE\ntwo\nthree\nfour\n", encoding="utf-8")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "text")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(select_targets.diff_numstat(repo, base, head), 5)
+            (repo / "blob.bin").write_bytes(b"\x00\x01\x02\xff")
+            git("add", "blob.bin")
+            git("commit", "-q", "-m", "binary")
+            binary_head = git("rev-parse", "HEAD")
+            self.assertIsNone(select_targets.diff_numstat(repo, head, binary_head))
+            # 不存在的 revision：git 失败 → None（未知 → full），不抛异常。
+            self.assertIsNone(select_targets.diff_numstat(repo, "nope", head))
 
     def test_contract_change_forces_full_matrix(self):
         result = select_targets.classify(["contracts/proto/seed.csv"], self.policy)
@@ -234,7 +435,7 @@ class WorkspaceImpactTest(unittest.TestCase):
         new = old.replace('checksum = "aaaa"', 'checksum = "bbbb"')
         self.assertFalse(workspace_impact.only_local_lock_packages_changed(old, new))
 
-    def test_local_workspace_change_pr_uses_coarse_full_tier(self):
+    def test_local_workspace_change_pr_small_uses_quick_tier(self):
         result = select_targets.classify(
             [
                 "Cargo.toml",
@@ -246,13 +447,14 @@ class WorkspaceImpactTest(unittest.TestCase):
             self.policy,
             {"Cargo.toml": False, "Cargo.lock": False},
         )
-        result = select_targets.apply_tier(result, "pull_request")
+        result = select_targets.apply_tier(result, "pull_request", changed_lines=64)
         self.assertFalse(result["full"])
         self.assertFalse(result["workspace_full"])
-        # 分类仍是 local workspace-only（不触发 full-trigger 升级），但 PR 事件
-        # 默认走 coarse full（full_tier=true），platforms 收窄到 ubuntu+windows。
-        self.assertEqual(result["tier"], "full")
-        self.assertEqual(result["platforms"], ["ubuntu-latest", "windows-latest"])
+        # local workspace-only（仅增本地成员/path 包，full=False、workspace_full=False）
+        # 且小行数 → 走快车道 quick（ubuntu 单平台、仅 changed packages）。
+        self.assertEqual(result["tier"], "quick")
+        self.assertEqual(result["platforms"], ["ubuntu-latest"])
+        self.assertTrue(result["small_change"])
         self.assertEqual(
             result["packages"],
             ["crates/net/Cargo.toml", "crates/wire/Cargo.toml"],
@@ -265,9 +467,14 @@ class WorkspaceImpactTest(unittest.TestCase):
             self.policy,
             {"Cargo.lock": True},
         )
-        result = select_targets.apply_tier(result, "pull_request")
+        result = select_targets.apply_tier(result, "pull_request", changed_lines=1)
         self.assertTrue(result["full"])
         self.assertEqual(result["tier"], "full")
+        self.assertFalse(result["small_change"])
+        self.assertEqual(
+            result["platforms"],
+            ["ubuntu-latest", "windows-latest", "macos-latest"],
+        )
 
 
 class DocsOnlyClassifierTest(unittest.TestCase):
@@ -448,6 +655,17 @@ class PrCoarseWorkflowFieldRegressionTest(unittest.TestCase):
         # 粗粒度方案不产生精细方案（pr_tier + 动态 desktop_matrix）才有的新输出。
         self.assertNotIn("pr_tier", result)
         self.assertNotIn("desktop_matrix", result)
+        # 小改动快车道同样只复用既有 full_tier/platforms 输出，不新增 workflow 字段。
+        quick = select_targets.apply_tier(
+            select_targets.classify(["crates/features/media/src/lib.rs"], policy),
+            "pull_request",
+            changed_lines=100,
+        )
+        self.assertEqual(quick["tier"], "quick")
+        self.assertEqual(str(quick["tier"] == "full").lower(), "false")
+        self.assertEqual(quick["platforms"], ["ubuntu-latest"])
+        self.assertNotIn("pr_tier", quick)
+        self.assertNotIn("desktop_matrix", quick)
 
 
 class AuditWorkflowCoverageTest(unittest.TestCase):
@@ -557,6 +775,61 @@ class GateTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("path-selected skips", result.stdout)
+
+    def test_quick_pr_deep_jobs_skipped_are_path_selected(self):
+        # 小改动快车道 PR：select 输出 full_tier=false、rust=true、ui/desktop=true
+        # （例如小改 ui 文件），所有深作业因 full_tier AND 门跳过；gate 必须判绿，
+        # 且 fmt/clippy/test/contract/audit/unwrap/pg-integration 仍为 success。
+        deep = {
+            "native": "skipped",
+            "doc": "skipped",
+            "wasm": "skipped",
+            "wasm-browser": "skipped",
+            "pg-migration": "skipped",
+            "coverage": "skipped",
+            "image": "skipped",
+            "ingest-image": "skipped",
+            "e2e": "skipped",
+            "performance": "skipped",
+            "desktop": "skipped",
+            "desktop-package": "skipped",
+        }
+        result = self.run_gate(
+            self.needs(deep),
+            select={
+                "rust": "true",
+                "ci": "true",
+                "ui": "true",
+                "desktop": "true",
+                "contract": "false",
+                "full_tier": "false",
+                "platforms": '["ubuntu-latest"]',
+                "packages": '["crates/features/media/Cargo.toml"]',
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("path-selected skips", result.stdout)
+        required = set(
+            json.loads((JOBS / "policy" / "required-checks.json").read_text(encoding="utf-8"))["required"]
+        )
+        for name in deep:
+            if name in required:
+                self.assertIn(name, result.stdout)
+
+    def test_quick_pr_deep_job_unexpectedly_running_skip_still_red_when_tier_full(self):
+        # 对照：full_tier=true 时 e2e/native 等应跑；若 skipped（runner 取消/
+        # 依赖失败）必须红，不能被快车道逻辑放宽。
+        result = self.run_gate(
+            self.needs({"e2e": "skipped", "native": "skipped"}),
+            select={
+                "rust": "true",
+                "ci": "true",
+                "full_tier": "true",
+                "platforms": '["ubuntu-latest", "windows-latest"]',
+            },
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexplained skips", result.stderr)
 
     def test_deep_job_skipped_on_full_tier_is_unexplained(self):
         result = self.run_gate(

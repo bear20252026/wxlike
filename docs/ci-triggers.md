@@ -8,11 +8,15 @@
 > **当前落地形态（硬约束）**：本机 token 只有 `gist, read:org, repo`，**没有
 > `workflow` scope**，任何对 `.github/workflows/**` 的 `git push` 都会被远端整体
 > 拒绝（见第 4 节原文）。因此 r42/ci 的 PR 门禁**只改 Python 控制面**
-> （`ci/jobs/build/select_targets.py`、`ci/jobs/build/gate.py`、
-> `ci/jobs/tests/test_ci.py`），**不改动** `.github/workflows/ci.yml`、
-> `ci/jobs/generated/**` 与各 fragment（它们与基线 `7e0ec8f` 字节一致，
-> `python3 ci/jobs/compose.py --check --check-live` 通过）。PR 通过输出
-> `full_tier=true` **复用基线 workflow 既有的 `full_tier` AND 门**让深作业运行。
+> （`ci/jobs/build/select_targets.py`、`ci/jobs/lib/gitdiff.py`、
+> `ci/jobs/build/gate.py`、`ci/jobs/tests/test_ci.py`），**不改动**
+> `.github/workflows/ci.yml`、`ci/jobs/generated/**` 与各 fragment（它们与基线
+> `7e0ec8f` 字节一致，`python3 ci/jobs/compose.py --check --check-live` 通过）。
+> PR 默认 fail-safe 输出 `full_tier=true`（ubuntu+windows）**复用基线 workflow
+> 既有的 `full_tier` AND 门**让深作业运行；命中第 1.1 节「小改动快车道」时输出
+> `full_tier=false`、`platforms=["ubuntu-latest"]`，同样复用既有 `full_tier` AND 门
+> 跳过深作业（`gate` 判为 explained skip）。快车道只改 Python 控制面，不新增
+> workflow 消费的 select output。
 >
 > 原先更精细的 `pr_tier` + 动态 `desktop_matrix` + workflow `if` 改法
 > （PR 只跑 linux+windows 打包、不跑 macOS）已完整存档为
@@ -23,16 +27,19 @@
 
 | 事件 | tier | `full_tier` | `platforms`（test/native 动态矩阵） | 深作业 |
 | --- | --- | --- | --- | --- |
-| `pull_request` | `full`（粗粒度） | `true` | `ubuntu-latest` + `windows-latest` | 经既有 `full_tier` AND 门打开（域标志满足时） |
+| `pull_request`（默认 fail-safe：行数未知/不满足快车道） | `full`（粗粒度） | `true` | `ubuntu-latest` + `windows-latest` | 经既有 `full_tier` AND 门打开（域标志满足时） |
+| `pull_request`（小改动快车道，条件见 1.1） | `quick` | `false` | `ubuntu-latest` | 经既有 `full_tier` AND 门跳过（`gate` 判为 path-selected） |
 | `push` | `quick` | `false` | `ubuntu-latest` | 深作业关闭；full-trigger 路径（`Cargo.lock`/`contracts/**` 等）升级 `full` |
 | `workflow_dispatch` / `workflow_call` / `schedule` / 未知 | `full` | `true` | Ubuntu + Windows + macOS | 全部运行 |
 
-- **PR 不再和 `push` 共用 Linux-only 的 `quick` 层**：`tier_for("pull_request")`
-  现在返回 `("full", PR_PLATFORMS)`，`select` job 写出 `full_tier=true`。基线
-  workflow 里 `desktop`/`desktop-package`/`e2e`/`native`/`doc`/`wasm`/
-  `wasm-browser`/`pg-migration`/`coverage`/`image`/`ingest-image`/`performance`
-  的 `if` 都含 `full_tier == 'true'`，因此会在 PR 上被打开（具体还受各自域标志
-  AND 约束，见第 2 节）。
+- **PR 默认走 fail-safe `full`，满足条件才收窄到 `quick` 快车道**：
+  `tier_for("pull_request")` 默认返回 `("full", PR_PLATFORMS)`（`full_tier=true`、
+  ubuntu+windows）；`apply_tier` 仅在显式传入真实 `base...head` 行数且
+  `is_small_change` 成立时把 PR 收窄为 `("quick", ["ubuntu-latest"])`、
+  `full_tier=false`（见 1.1）。基线 workflow 里 `desktop`/`desktop-package`/
+  `e2e`/`native`/`doc`/`wasm`/`wasm-browser`/`pg-migration`/`coverage`/`image`/
+  `ingest-image`/`performance` 的 `if` 都含 `full_tier == 'true'`：默认 full 层
+  打开（还受各自域标志 AND 约束，见第 2 节），快车道则因 `full_tier=false` 被跳过。
 - **`platforms` 只收窄 `test`/`native`**：这两个 job 的矩阵是
   `os: ${{ fromJSON(needs.select.outputs.platforms) }}`（已核对基线 workflow），
   所以 PR 给 `[ubuntu-latest, windows-latest]` 会让 `test`/`native` 只跑两腿。
@@ -54,7 +61,58 @@
   域 OR 组），其余域标志仍按 OR 镜像 `(rust || ci) && full_tier`。兜底标志表与
   `GateMappingParityTest` 同源对账保持通过。
 
+### 1.1 PR 小改动快车道（`quick`，仅 `pull_request`）
+
+仅 `pull_request` 事件启用。**全部**满足下列条件才进入快车道，任一不满足都回落
+默认 fail-safe `full`：
+
+1. 分类未命中 `full_matrix_triggers`（`Cargo.toml`/`Cargo.lock`/`rust-toolchain*`/
+   `.cargo/**`/`deny.toml`/`clippy.toml`/`_typos.toml`/`contracts/**`/
+   `crates/types/**`/`composition/data-import/**`，见 `ci/jobs/policy/paths.json`）；
+2. 没有 unclassified path（未被任何 target/ignore 规则识别的路径）；
+3. `result["full"] == False` 且 `workspace_full == False`；
+4. 变更行数已知且**严格小于 5000 行**：`git diff --numstat <base>...<head>` 的
+   added+deleted 之和，4999 行及以下走快车道，5000 行及以上走完整矩阵。**不限制文件数**。
+
+- **行数来源与 fail-safe**：`ci/jobs/lib/gitdiff.py::diff_numstat` 统计
+  added+deleted；numstat 无法统计、纯二进制（`-`）、解析失败或 git 失败时返回
+  `None`，一律按“行数未知”回落 `full`。`apply_tier(result, event_name,
+  changed_lines=None)` 的 `changed_lines` 默认 `None`，保持旧调用方/测试的默认
+  full 行为；只有 `select_targets.py` 的 `main()` 在真实 `base...head` diff 时才传
+  行数，`--changed-file`/`--changed-files-file` 夹具不传。
+- **快车道输出**：`tier="quick"`、`full_tier=false`、`platforms=["ubuntu-latest"]`；
+  `clippy`/`test` 仅对 changed packages 跑（单平台，`--manifest-path` 循环）。
+  `small_change`/`changed_lines` 只写入结果 JSON，**不**写入 `GITHUB_OUTPUT`
+  （`--github-output` 键集合不变：六个 target、`full`、`full_tier`、`platforms`、
+  `packages`、`workspace_full`、`reason`），也不新增 workflow 消费的 select output。
+- **跳过的 deep 作业**（`full_tier=false` 的既有 AND 门，`gate.py` 判为
+  path-selected explained skip）：`native`、`doc`、`wasm`、`wasm-browser`、
+  `pg-migration`、`coverage`、`image`、`ingest-image`、`e2e`、`performance`、
+  `desktop`、`desktop-package`。
+- **仍运行的作业**：`fmt`、改动包 `clippy`/`test`、`contract`、`audit`、`unwrap`、
+  `pg-integration`（rust 变更时）、`ui`/`web-v2`/`mobile-android` 等按既有域标志或
+  无条件运行的作业，以及恒跑的 `gate`。
+- **local workspace-only 调整可走快车道**：仅增补本地 workspace 成员或 path 包
+  （`full_trigger_overrides` 对 `Cargo.toml`/`Cargo.lock` 全返回 `False`，
+  `full=False`、`workspace_full=False`）时不升级 full；真实 registry 依赖图变化
+  （`workspace_full=true`）则不是小改动。
+- **如何强制完整矩阵**：变更 ≥5000 行；触碰 full-matrix trigger 或 unclassified
+  路径（即使只改 1 行也升级 `full` + 三平台 `FULL_PLATFORMS`）；真实 workspace
+  依赖图变化（`workspace_full=true`）；或维护者用 `workflow_dispatch` 手动跑完整
+  矩阵。本次**未实现 `ci:full` PR label 逃生口**，不要假定存在该 label。完整三平台
+  与 deep 作业的常规覆盖仍由 `workflow_dispatch` / release 流程承担。
+- **流程政策**：纯说明文档（仅 `docs/**`、`*.md` 等 `paths.json` ignore 路径，不含
+  代码/配置/脚本/workflow/契约）不走 PR、不进 CI，直接推送 `main`，见
+  [`docs/direct-docs-merge.md`](direct-docs-merge.md)；零散代码小改动应先在本地累计
+  凑批（≥100 行或完整可交付单元）再一次性 push + 开一个 PR，见
+  [`docs/pr-batching-policy.md`](pr-batching-policy.md)。本快车道针对正常 PR
+  （含“代码+文档”混合 PR，仍走 PR + `gate`），不替代上述流程约定。
+
 ## 2. PR 现在会跑哪些 job（逐个列，基于基线 workflow 真实 `if`）
+
+> 本节 2.1–2.6 描述**默认 fail-safe full 层**（`full_tier=true`）的 PR；命中
+> 1.1 快车道的小改动 PR 走 `quick`（`full_tier=false`、ubuntu 单平台），deep 作业
+> 被既有 `full_tier` AND 门跳过，实际作业范围见 1.1 与 2.7。
 
 下列 `if` 均取自基线 `7e0ec8f` 的 `.github/workflows/ci.yml`（未改动）：
 
@@ -111,6 +169,8 @@ ubuntu/deb-appimage、windows/nsis-msi、macos-aarch64）。若 `rust/ci` 也为
 
 ### 2.4 代价：`full_tier=true` 会连带打开的重作业
 
+> 本节描述默认 full 层；快车道（`full_tier=false`）下这些 deep 作业全部跳过，见 2.7。
+
 `full_tier` 是所有深作业共享的全局 AND 门。对 `rust`/`ci` PR，下列基线 full 层
 重作业会被一并拉进 PR：
 
@@ -152,6 +212,10 @@ job 时长简单相加。这是用户明确要求的“不能只靠 Linux quick 
 performance/pg/image/coverage/native/wasm**。要做这种精细收窄，必须改 workflow
 `if`（引入 `pr_tier` 等新标志），即第 3 节存档的补丁——而那需要 `workflow` scope。
 
+补充：1.1 快车道用 `full_tier=false` 一次性关闭全部 deep 作业（含 desktop/e2e），
+是已落地的粗粒度收窄；本节讨论的“保留 desktop 家族 + e2e、仅关闭其余重作业”的
+精细组合仍未实现，需第 3 节补丁。
+
 ### 2.6 `desktop-package (macos-aarch64)` 被取消的如实风险
 
 - 基线 `desktop-package` 矩阵是**静态三腿**（ubuntu / windows / **macos-latest**）。
@@ -170,6 +234,23 @@ performance/pg/image/coverage/native/wasm**。要做这种精细收窄，必须�
   4. `main` 保护 `enforce_admins=true` + 必需 `gate` context，PR 必须绿才能合并。
 - 如实交代：粗粒度桥接方案在 UI/桌面 PR 上**包含一条易被 runner 争用取消的 macOS
   打包腿**，这是“不改 workflow 也能落地”的已知代价，并非宣称 PR 已干净覆盖 macOS。
+
+### 2.7 快车道（`quick`）PR 的实际作业范围
+
+命中 1.1 条件的 PR 输出 `full_tier=false`，下列 deep 作业因 `if` 含
+`full_tier == 'true'` 被跳过，`gate.py` 的 `select_skips_job` 把这些跳过判为
+path-selected（explained skip），不会让 `gate` 变红：`native`、`doc`、`wasm`、
+`wasm-browser`、`pg-migration`、`coverage`、`image`、`ingest-image`、`e2e`、
+`performance`、`desktop`、`desktop-package`。
+
+仍按既有域标志运行：`fmt`、改动包 `clippy`/`test`（ubuntu 单平台、`--manifest-path`
+循环）、`contract`、`audit`、`unwrap`、`pg-integration`（rust 变更时）、`ui`、
+`web-v2`、`mobile-android` 等；`gate` 恒跑。`desktop-package` 的静态三腿矩阵在
+`full_tier=false` 时整体不进入，因此快车道不产生 macOS 打包腿。
+
+> 快车道是“不改 workflow、只复用既有 `full_tier` AND 门”的控制面收窄；它关闭的是
+> 全部 deep 作业，并不提供 2.5 所述“只选 desktop 家族 + e2e”的精细组合——后者仍需
+> 第 3 节存档补丁（`workflow` scope 到位后）。
 
 ## 3. 精细升级方案（`workflow` scope 到位后）：`ci-pr-tier-proper.patch`
 
@@ -286,15 +367,19 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
    gh workflow run ci.yml --ref main
    ```
 
-3. **PR 门禁本身已覆盖桌面/E2E（粗粒度，见第 2 节）**：在域标志满足时
+3. **PR 门禁本身已覆盖桌面/E2E（粗粒度，见第 2 节）**：在默认 full 层、域标志满足时
    `desktop`、`desktop-package`、`e2e`、`web-v2` 会在 PR 上真实运行；纯 Rust/CI-only
    PR 的桌面家族覆盖缺口与 macOS 腿风险见 2.1/2.3/2.6，精细补丁（第 3 节）补齐。
+   命中 1.1 快车道的小改动 PR 走 `quick`，`desktop`/`e2e` 等 deep 作业随
+   `full_tier=false` 跳过（见 2.7），本条描述的是默认 fail-safe full 层。
 
 ## 5. 相关文件
 
-- 控制面（本轮改动）：`ci/jobs/build/select_targets.py`（`tier_for` / `apply_tier`）、
+- 控制面（本轮改动）：`ci/jobs/build/select_targets.py`（`tier_for` / `apply_tier` /
+  `is_small_change` 快车道判定）、`ci/jobs/lib/gitdiff.py`（`diff_numstat` 行数统计）、
   `ci/jobs/build/gate.py`（`full_tier` AND 门与兜底标志表）、
-  `ci/jobs/tests/test_ci.py`（PR 粗粒度断言、gate 场景、workflow 字段依赖回归）。
+  `ci/jobs/tests/test_ci.py`（默认 fail-safe full、快车道阈值/输出、gate 场景、
+  workflow 字段依赖回归）。
 - 工作流（**本轮未改，与基线一致**）：`.github/workflows/ci.yml`、
   `ci/jobs/generated/ci.yml`、`ci/jobs/workflows/ci.workflow.yml`、
   `ci/jobs/*/job.yml`、`ci/jobs/build/web_v2.job.yml`。

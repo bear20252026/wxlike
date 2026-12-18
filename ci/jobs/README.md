@@ -10,10 +10,10 @@ directly.
 
 | Gate | Job | Blocking | Executes when | What it proves |
 |---|---|---|---|---|
-| C0 | `select` | yes | always | Changed paths are classified; contract/CI changes force the full matrix |
+| C0 | `select` | yes | always | Changed paths are classified; contract/CI changes force the full matrix；PR 小改动（<5000 行且未命中全量触发）走 quick 快车道 |
 | C1 | `fmt` | yes | rust | `cargo fmt --check` |
-| C2 | `clippy` | yes | rust | `cargo clippy --workspace --all-targets -- -D warnings` |
-| C3 | `test` | yes | rust | Workspace tests on Linux, Windows and macOS |
+| C2 | `clippy` | yes | rust | Full tier：`cargo clippy --workspace --all-targets -- -D warnings`；quick 快车道仅对 changed packages 跑 `--manifest-path` |
+| C3 | `test` | yes | rust | Full tier：workspace tests on Linux/Windows/macOS；quick 快车道仅 changed packages、ubuntu 单平台 |
 | C4 | `contract` | yes | contract or rust | JSON contracts parse, entry/action IDs are unique, seed ↔ registry mapping is complete, API fixtures are stable |
 | C5 | `native` | yes | rust | `cargo build --workspace --all-targets --locked` on all three OSes |
 | C6 | `wasm` | yes\* | rust | WASM target compiles (`wxlike-client-web` on wasm32-unknown-unknown) **and** the JS package is produced (`scripts/build-wasm.sh`, wasm-pack pinned in CI). \*Consuming that package in `apps/desktop-web` is still open (G01-03 / G10); it blocks **release**, not day-to-day CI |
@@ -58,16 +58,32 @@ since 2026-11-05 that is only `PAYMENT-CALLBACK-REPLAY`; the other gaps stay
 - Unrecognised non-documentation files also force `full=true`. New top-level
   directories are not silently skipped.
 - Documentation-only changes select nothing; `gate` passes with an explicit
-  "no code targets" summary.
+  "no code targets" summary. 流程上纯说明文档（仅 `docs/**`、`*.md` 等 ignore 路径，
+  不含代码/配置/脚本/workflow/契约）不走 PR、不进 CI，直接推送 `main`，见
+  [`docs/direct-docs-merge.md`](../../docs/direct-docs-merge.md)；零散代码小改动应先在
+  本地分支/worktree 累计 commit 凑批（≥100 行或完整可交付单元）后一次性 push + 开一个
+  PR，见 [`docs/pr-batching-policy.md`](../../docs/pr-batching-policy.md)。代码+文档混合
+  PR 仍按正常 PR + `gate` 合并，不受纯文档直推影响。
 
 The classification is fail-safe: if `git diff` cannot be computed, `full=true`.
+For the PR small-change fast lane, `ci/jobs/lib/gitdiff.py::diff_numstat` sums
+added+deleted lines from `git diff --numstat <base>...<head>`; an unknown count
+(binary `-`, parse/git failure) is `None` and falls back to full.
+`apply_tier(result, event_name, changed_lines=None)` defaults to `None` and keeps
+the old default-full behavior for existing callers/tests; only `main()` passes a
+real base...head count. The threshold is strictly `< 5000` lines (4999 quick,
+5000+ full) with **no file-count limit**; `small_change` and `changed_lines` are
+written to the result JSON only, not to `GITHUB_OUTPUT`.
 
 For a quick-tier Rust change, `select` emits the `Cargo.toml` manifests
 owning the changed files. Both `test` and `clippy` run
-`--manifest-path` for those packages only; `clippy` no longer compiles the
-whole workspace on the quick tier. Root `Cargo.toml`/`Cargo.lock`/
-`rust-toolchain*` changes still set `workspace_full=true` for reporting, but
-the quick tier skips the workspace suite; the release tier runs it.
+`--manifest-path` for those packages only (ubuntu single platform on the PR
+fast lane). Root `Cargo.toml`/`Cargo.lock`/`rust-toolchain*` changes set
+`workspace_full=true` for reporting; on the PR fast lane this blocks `quick`
+(see Validation tiers), while the `push` quick tier likewise skips the workspace
+suite in favor of changed packages and the release tier runs the full suite.
+A local-only workspace member/path-package addition (`full_trigger_overrides`
+all `False`) stays `full=false`/`workspace_full=false` and may use the lane.
 
 ## Validation tiers
 
@@ -76,25 +92,29 @@ same module proof must be:
 
 | Event | Tier | Rust test/native matrix | Integration / E2E / packaging |
 | --- | --- | --- | --- |
-| `pull_request` | `full`（粗粒度，`full_tier=true`） | `ubuntu-latest` + `windows-latest`（`test`/`native` 为 `fromJSON(platforms)`） | 经既有 `full_tier` AND 门打开（域标志满足时）；`desktop-package` 为静态三腿（含 macOS） |
+| `pull_request`（默认 fail-safe） | `full`（粗粒度，`full_tier=true`） | `ubuntu-latest` + `windows-latest`（`test`/`native` 为 `fromJSON(platforms)`） | 经既有 `full_tier` AND 门打开（域标志满足时）；`desktop-package` 为静态三腿（含 macOS） |
+| `pull_request`（小改动快车道，条件见下） | `quick`（`full_tier=false`） | `ubuntu-latest` only；`clippy`/`test` 仅 changed packages | deep 作业经 `full_tier=false` 跳过（`gate` 判为 explained skip） |
 | push to `main` | quick | `ubuntu-latest` only | skipped（full-trigger 路径升级 full） |
 | tag, manual `workflow_dispatch`, release `workflow_call` | full | Ubuntu + Windows + macOS | runs |
 
 `select_targets.py --event-name` emits `full_tier` and the JSON `platforms`
-list; the matrix jobs consume it through `fromJSON`. **PR 目前走粗粒度 full**
-（r42/ci）：本机 token 无 `workflow` scope、不能改 `.github/workflows/**`，故 PR
-直接输出 `full_tier=true` 复用基线 workflow 的 full 门；`platforms` 只收窄
-`test`/`native` 两个动态矩阵。`push` 仍为 quick（PR 已验证同一棵树，合并后只做
-Linux 复验）。更精细的 `pr_tier` + 动态 `desktop_matrix` 方案（PR 仅 linux+windows
+list; the matrix jobs consume it through `fromJSON`. **PR 默认 fail-safe full**
+（r42/ci）：本机 token 无 `workflow` scope、不能改 `.github/workflows/**`，故默认
+PR 输出 `full_tier=true`（ubuntu+windows）复用基线 workflow 的 full 门；`platforms`
+只收窄 `test`/`native` 两个动态矩阵。满足下方「PR 小改动快车道」条件时收窄为
+`quick`/`full_tier=false`/ubuntu 单平台，同样只复用既有 `full_tier` AND 门，不新增
+workflow 消费的 output。`push` 仍为 quick（PR 已验证同一棵树，合并后只做 Linux
+复验）。更精细的 `pr_tier` + 动态 `desktop_matrix` 方案（PR 仅 linux+windows
 打包、不含 macOS）存档于 `docs/patches/ci-pr-tier-proper.patch`，待 workflow scope
 到位后应用；取舍、逐 job 清单与代价见 `docs/ci-triggers.md`。
 
 Slow jobs gated to the full tier: `native`, `doc`, `wasm`, `wasm-browser`,
 `desktop`, `desktop-package`, `pg-migration`, `image`, `ingest-image`, `e2e`,
-`performance`, and `coverage`. Under the coarse PR gate these open whenever
-their domain flags (`rust`/`ci`/`ui`/`desktop`/`contract`) are true; `fmt`,
-`clippy`, `test`, `contract`, `audit`, `unwrap`, `ui`, `web-v2`, and `gate`
-run on their own domain conditions.
+`performance`, and `coverage`. Under the default coarse PR gate these open whenever
+their domain flags (`rust`/`ci`/`ui`/`desktop`/`contract`) are true; on the PR fast
+lane (`full_tier=false`) they are skipped as explained path-selected skips. `fmt`,
+`clippy`, `test`, `contract`, `audit`, `unwrap`, `ui`, `web-v2`, `mobile-android`,
+and `gate` run on their own domain conditions (or unconditionally for `gate`).
 
 `concurrency.cancel-in-progress: true` is set on `ci`, `security`, and
 `audit`: a superseded push is cancelled instead of burning a full pipeline.
@@ -111,6 +131,46 @@ schedule. This keeps the PR fast lane to formatting, lint, changed package
 tests, and the UI check, while release still gets the full security gate and
 the daily schedule keeps offline/online scans and the long fuzz running
 without a human.
+
+## PR 小改动快车道（quick，仅 `pull_request`）
+
+仅 `pull_request` 事件启用；**全部**满足下列条件才进入快车道，否则回落默认
+fail-safe full：
+
+- 未命中 `full_matrix_triggers`（`Cargo.toml`/`Cargo.lock`/`rust-toolchain*`/
+  `.cargo/**`/`deny.toml`/`clippy.toml`/`_typos.toml`/`contracts/**`/`crates/types/**`/
+  `composition/data-import/**`），且无 unclassified path；
+- `result["full"] == False` 且 `workspace_full == False`；
+- 变更行数已知且**严格 < 5000 行**（`diff_numstat` 的 added+deleted；4999 走快车道，
+  5000 及以上走完整矩阵），**无文件数限制**。
+
+统计来自 `ci/jobs/lib/gitdiff.py::diff_numstat`；未知/纯二进制/解析或 git 失败返回
+`None` → fail-safe full。`apply_tier(result, event_name, changed_lines=None)` 默认
+`None` 保持旧调用方/测试行为，仅 `main()` 真实 `base...head` diff 传行数。
+
+**输出**：`tier="quick"`、`full_tier=false`、`platforms=["ubuntu-latest"]`；
+`clippy`/`test` 仅 changed packages（单平台）。`small_change`/`changed_lines`
+仅写入结果 JSON，不写 `GITHUB_OUTPUT`（键集合不变），不改 `.github/workflows/**`、
+`ci/jobs/generated/**` 与 job fragment。
+
+**跳过**（`full_tier=false` AND 门，`gate.py` 判为 explained skip）：`native`、`doc`、
+`wasm`、`wasm-browser`、`pg-migration`、`coverage`、`image`、`ingest-image`、`e2e`、
+`performance`、`desktop`、`desktop-package`。
+
+**仍运行**：`fmt`、改动包 `clippy`/`test`、`contract`、`audit`、`unwrap`、
+`pg-integration`（rust 变更时）、`ui`/`web-v2`/`mobile-android` 等按既有域标志或
+无条件运行的作业，以及恒跑的 `gate`。
+
+**为何安全**：行数与路径分类只决定“收窄范围”，不降低 `gate` 唯一必需检查；deep 作业
+被既有 `full_tier` AND 门显式跳过，并由 `gate.py::select_skips_job` 记为 path-selected
+（explained skip），未解释的跳过仍会让 `gate` 变红；changed-package 的 `clippy`/`test`
+用 `--manifest-path` 覆盖改动包，依赖方行为由 release 全量层承担。
+
+**如何强制完整矩阵**：变更 ≥5000 行；触碰 full-matrix trigger 或 unclassified 路径
+（即使 1 行也升级 `full` + 三平台 `FULL_PLATFORMS`）；真实 workspace 依赖图变化
+（`workspace_full=true`；local workspace-only 成员/path 包调整除外）；或维护者用
+`workflow_dispatch` 手动跑完整矩阵。本次**未实现 `ci:full` PR label 逃生口**。完整
+三平台与 deep 作业的常规覆盖由 `workflow_dispatch` / release 流程承担。
 
 ## Caching and supply chain
 
