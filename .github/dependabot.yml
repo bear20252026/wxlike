@@ -1,63 +1,73 @@
 # Dependabot version-update configuration for bear20252026/wxlike.
 #
-# 语法依据（2026-12-18 访问，适用 GitHub.com 当前 Dependabot 配置 schema）：
+# 语法依据（2026-12-19 访问，GitHub Docs）：
 #   页面标题：Dependabot options reference
-#   链接：https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
-# 必需键：version=2；updates[].package-ecosystem、updates[].directory、
-#         updates[].schedule.interval（interval 取值 daily/weekly/monthly/...）。
-# package-ecosystem 合法值含：cargo、npm、gradle、github-actions。
-# github-actions 的 directory 固定为 "/"（Dependabot 扫描 .github/workflows）。
-# 每个 directory 必须包含对应包管理器的清单文件（Cargo.toml / package.json /
-# build.gradle* / workflow 文件）。
+#   链接：https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+#   （原链接 .../configuration-options-for-the-dependabot.yml-file 现 301 到该 reference 页）
+#   - 必需键：version=2；updates[].package-ecosystem、updates[].directory、updates[].schedule.interval。
+#   - open-pull-requests-limit 节原文：「You can temporarily disable version updates for a package
+#     manager by setting this option to zero, see Disabling Dependabot version updates.」
+#     → 本文件对所有 ecosystem 设为 0：**不开 version-update PR**（安全更新告警不受此设置影响，
+#       走仓库 Security 设置的另一套机制）。
+#
+# 2026-12-19 决定（用户拍板）：版本更新**不走 Dependabot 自动 PR**，改由人工打包成 ≤3 个 PR 分批处理
+# （Rust cargo / 前端 npm / Android Gradle）。原因：2026-12-19 02:17 无 groups 且默认 limit=5 时，
+# Dependabot 两分钟开出 22 个 PR，每个触发完整 ci（concurrent 按分支隔离不互消），Actions 积压
+# 20 queued + 7 in_progress，堵住正常 PR 的 CI；即便按 ecosystem 分组仍有 6 个 PR 且每 PR 跑全量
+# mobile-android/mobile-ios。
+# 另：github-actions ecosystem 已移除——本仓 action 引用必须是固定完整 SHA（ci/jobs/audit/check_pins.py），
+# Dependabot 的 action 升级 PR 必红且无用；action pin 升级按 ci/jobs/policy/action-pins.json 规则人工做。
 #
 # 目录事实（基准 origin/main 230a187，2026-12-18 核实）：
 #   - 根 Cargo.toml 是 workspace 清单，但 exclude=["ui"]；被排除的桌面壳清单在
 #     ui/src-tauri/Cargo.toml（ui/ 下没有 Cargo.toml），故 cargo 需两条目录条目。
 #   - npm 三个工程：apps/desktop-web、design/ui-v2/prototype、packages/mini-sdk。
 #   - Gradle 原生 Android 壳：apps/mobile-android（settings.gradle.kts + gradlew）。
-#   - apps/admin 虽为 npm 工程，但属 web 线域（本 audit-gov 线不修改 apps/**），
-#     暂不纳入本文件；待 web 线确认后可补一条 npm 条目。
+#   - apps/admin 虽为 npm 工程，但属 web 线域，暂不纳入本文件；待 web 线确认后可补一条 npm 条目。
 version: 2
 
 updates:
+
   # 1) Rust workspace 根（crates/**、server/** 等；不含被 exclude 的 ui/）
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
 
   # 2) 被根 workspace exclude 的 Tauri 桌面壳（独立 Cargo 清单 + Cargo.lock）
   - package-ecosystem: "cargo"
     directory: "/ui/src-tauri"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
 
-  # 3) 桌面 Web 产品 UI（React 19 + Vite 7）
+  # 3) 桌面 Web 产品 UI（React 19 + Vite 8）
   - package-ecosystem: "npm"
     directory: "/apps/desktop-web"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
 
-  # 4) UI v2 设计原型（React 19 + Vite 8，2026-12-18 已升级并 build 通过）
+  # 4) UI v2 设计原型（React 19 + Vite 8）
   - package-ecosystem: "npm"
     directory: "/design/ui-v2/prototype"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
 
-  # 5) 小程序宿主桥 SDK（@wxlike/mini-sdk，仅 devDependency typescript）
+  # 5) 小程序宿主桥 SDK（@wxlike/mini-sdk）
   - package-ecosystem: "npm"
     directory: "/packages/mini-sdk"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
 
   # 6) 原生 Android 壳（Kotlin/Gradle，apps/mobile-android）
   - package-ecosystem: "gradle"
     directory: "/apps/mobile-android"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
 
-  # 7) GitHub Actions workflow 依赖（action 引用版本）
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    schedule:
-      interval: "weekly"
+  # (7) github-actions ecosystem 已移除：与本仓 action pin 策略冲突（见顶部注释）。
