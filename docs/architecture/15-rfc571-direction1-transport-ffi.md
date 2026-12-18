@@ -1,16 +1,16 @@
 # 15 · RFC #571 方向 1 设计/验收文档：传输层拆分 + Android FFI 实时长连接 + 端侧共享内核
 
 > **文档性质**：RFC [#571](https://github.com/bear20252026/wxlike/issues/571) 方向 1（最高优先 · 产品体验突破）的设计与验收记录，docs-only 提交。
-> **文档分支**：`rfc571-d1/docs-direction1`，已 rebase 到 `origin/main @ 8071d094`（PR #580 squash 合并后 main tip，合并提交 `8071d094bf99be05e038af4a0c3e0087372059a8`）。本分支**只改 `docs/`**，**尚未 push、尚未开 PR**；文档 PR 待开（docs-only），计划与 issue #571 最终进展报告一并提交，本文不预设文档 PR 号。
+> **文档分支 / 文档 PR**：`rfc571-d1/docs-direction1` 已 rebase 到 `origin/main @ 00506601`（PR #578 squash 合并后 main tip）；文档 PR 即 [PR #584](https://github.com/bear20252026/wxlike/pull/584)（开放中，CI 运行中，**未宣称已绿/已合并**）。本分支**只改 `docs/`**，为 docs-only 提交。
 > **代码事实来源（均为独立工作树，非本文档分支）**：
 >
 > | 阶段 | 分支 | 工作树 | 提交 / head | PR 状态（2026-12-18 收口时） |
 > | --- | --- | --- | --- | --- |
 > | 阶段一：传输层拆分 + FFI 实时 | `rfc571-d1/transport-client-split`（远端分支已删） | `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-d1`（本地历史工作树） | squash 合并为 `e0c2d10a`（`e0c2d10ac24d8b3f9a2f37acebdc70bdb81208ca`，2026-12-18T01:37:37Z） | [PR #576](https://github.com/bear20252026/wxlike/pull/576) **已合并**；合并前 CI `gate` 全绿（合并记录） |
-> | 阶段二：零 axum 静态守卫 | `rfc571-d1/ffi-zero-axum-guard` | `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-guard2` | 最终 head `6cc7f1d8`（已 rebase 到 `8071d094`） | [PR #578](https://github.com/bear20252026/wxlike/pull/578) **开放、尚未合并**；CI 运行中，**未宣称已绿** |
+> | 阶段二：零 axum 静态守卫 | `rfc571-d1/ffi-zero-axum-guard`（远端分支已删） | `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-guard2`（本地历史工作树） | 合并前最终 head `6cc7f1d8`；squash 合并为 `00506601`（`00506601b9ed736419d6815f559c7fd44139a9a7`，2026-12-18T04:41:00Z） | [PR #578](https://github.com/bear20252026/wxlike/pull/578) **已合并**；合并前 head `6cc7f1d8` 的 CI `gate` 全绿 |
 > | 阶段三：端侧共享内核接线 | `rfc571-d1/client-kernel-wiring`（远端分支已删） | `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-wiring`（本地历史工作树） | 合并前最终 head `68dc0e85`；分支内 5 个提交最终 squash 为 `8071d094`（`8071d094bf99be05e038af4a0c3e0087372059a8`，2026-12-18T04:14:32Z） | [PR #580](https://github.com/bear20252026/wxlike/pull/580) **已合并**；合并前 head `68dc0e85` 的 CI `gate` 全绿（含 22 个 client-core 单测与 `ffi_refresh_session` 真服务测试） |
 >
-> **撰写/收口日期**：2026-12-18。PR #578 仍为 OPEN，**最终 CI 结论以 PR checks 为准，本文不声称其已全绿**；PR #576/#580 已合并入 main，合并后 main 的 CI 同样以 GitHub 为准。
+> **撰写/收口日期**：2026-12-18。代码 PR #576/#578/#580 均已合并入 main（`e0c2d10a` / `00506601` / `8071d094`）；文档 PR #584 开放中，其 CI 结论以 PR checks 为准，本文不声称已绿或已合并。
 
 ---
 
@@ -47,12 +47,12 @@ RFC 原文给出的**两条验收标志**（逐字引用）：
 | 阶段 | 主要交付 | 关键路径 | 状态（2026-12-18 收口） |
 | --- | --- | --- | --- |
 | 一（PR #576） | 新增 `wxlike-transport-client`；`net` 瘦身服务端化；framing 迁入 `wxlike-wire`；FFI 实时四方法 + 事件帧；WS 单测 4 项 + 真实服务端 FFI 推送集成测试；ffi-surface 合并时 42 records / 100 methods | `crates/transport-client/`、`crates/ffi/src/client/realtime.rs`、`server/tests/ffi_realtime_push.rs` | **已合并** main `e0c2d10a`（squash `e0c2d10ac…`）；合并前 gate 全绿 |
-| 二（PR #578） | `scripts/check-ffi-no-axum.py` 静态离线守卫（exit 0/1/2、`--root`/`--json`、fail-closed）；接入 `scripts/dep_graph_guard.py` 既有 audit 入口；13 项单测；仅 3 文件、零 workflow/ci-jobs/Cargo 改动 | `scripts/check-ffi-no-axum.py`、`scripts/dep_graph_guard.py`、`scripts/tests/test_check_ffi_no_axum.py` | **开放**，最终 head `6cc7f1d8`（rebase 到 `8071d094`），CI 运行中，未宣称绿 |
+| 二（PR #578） | `scripts/check-ffi-no-axum.py` 静态离线守卫（exit 0/1/2、`--root`/`--json`、fail-closed）；接入 `scripts/dep_graph_guard.py` 既有 audit 入口；13 项单测；仅 3 文件、零 workflow/ci-jobs/Cargo 改动 | `scripts/check-ffi-no-axum.py`、`scripts/dep_graph_guard.py`、`scripts/tests/test_check_ffi_no_axum.py` | **已合并** main `00506601`（squash `00506601…`）；合并前 head `6cc7f1d8` gate 全绿 |
 | 三（PR #580） | `client-core` 新增 `outbox_kernel`（节拍/批量/payload 准备/单飞闸门，9 个 `#[test]`）与 `refresh_kernel`（分类/单飞/轮换，13 个 `#[test]`，合计 22 单测）；FFI `refresh_session` 单飞续期；桌面 `decide_refresh` 响应校验与 `FLUSH_BATCH` 接线；ffi-surface 43 records / 101 methods；真实续期集成测试 | `crates/client-core/src/outbox_kernel.rs`、`crates/client-core/src/refresh_kernel.rs`、`crates/ffi/src/client/refresh.rs`、`server/tests/ffi_refresh_session.rs` | **已合并** main `8071d094`（squash `8071d094…`，15 文件 +1434/-45）；合并前 head `68dc0e85` gate 全绿 |
 
-> 阶段三已随 PR #580 合并（基于含 PR #576 的 main）；PR #578 独立 rebase 到 `8071d094`，与阶段三无代码依赖，可分别评审/合并。
+> 阶段一/二/三分别随 PR #576/#578/#580 合并入 main（`e0c2d10a` / `00506601` / `8071d094`）；阶段三基于含 PR #576 的 main，PR #578 为独立静态守卫，与阶段三无代码依赖。
 >
-> 中间 main 前进（非方向 1 代码，仅说明 PR #578 的 rebase 基线）：方向 2 的 PgMessageStore 随 [#575](https://github.com/bear20252026/wxlike/pull/575) 合并（`dad082d0`），pg 测试加固随 [#582](https://github.com/bear20252026/wxlike/pull/582) 合并（`ff17b8ef`），其后 PR #580 合并为 `8071d094`。
+> 中间 main 前进（非方向 1 代码）：方向 2 的 PgMessageStore 随 [#575](https://github.com/bear20252026/wxlike/pull/575) 合并（`dad082d0`），pg 测试加固随 [#582](https://github.com/bear20252026/wxlike/pull/582) 合并（`ff17b8ef`），其后 PR #580 合并为 `8071d094`、PR #578 合并为 `00506601`。
 
 ---
 
@@ -109,7 +109,7 @@ wxlike-net（服务端 Hub，允许 axum）──► wxlike-wire (frame-io) / wx
 - `cargo metadata --locked --offline --format-version 1`：退出码 0；
 - `cargo tree -p wxlike-ffi --offline --locked --edges normal`：退出码 0，对输出 `grep -iE "axum|tower|hyper|wxlike-net"` **无匹配行**（`--edges normal` 即普通生产依赖边，不含 dev/build）；树内可见 `wxlike-transport-client v0.1.0`、`wxlike-client-core`、`wxlike-client-native`、`wxlike-translation` 等 workspace 边。
 
-**(2) PR #578 最终 head（`rfc-571-guard2` @ `6cc7f1d8`，纯 Python 静态守卫，零编译；收口轮实跑）**：
+**(2) PR #578 合并前 head（`rfc-571-guard2` @ `6cc7f1d8`，纯 Python 静态守卫，零编译；收口轮实跑；该 head 已 squash 合并为 main `00506601`）**：
 
 ```text
 $ python3 scripts/check-ffi-no-axum.py
@@ -125,6 +125,8 @@ Ran 13 tests in 0.393s — OK
 ```
 
 > 说明：`cargo tree` 是 Cargo 权威依赖视图；`check-ffi-no-axum.py` 是**零编译、纯标准库（Python 3.12 `tomllib`）的静态离线等价校验**，只沿普通生产依赖计算传递闭包（含 target-specific 普通依赖，排除 dev/build），命中禁包打印完整依赖链并 exit 1，仓库/入口解析失败 fail-closed exit 2。`dep_graph_guard.py` 复用 audit job 既有入口（默认先跑 `cargo metadata`），仅在非 `--metadata` 真实扫描时调用该守卫，**零 `ci/jobs/**`、`.github/workflows/**`、Cargo 改动**；`--metadata` 合成夹具自测不触发守卫。脚本不替代 CI 编译与 `cargo tree` 权威结果，只拦截"FFI 生产闭包回退引入 HTTP 服务端框架/服务端 crate"。
+
+> PR #578 合并后，main 上 `scripts/dep_graph_guard.py` 已含 FFI 零 axum 后缀检查（`check_ffi_no_axum()` 接线）；上述输出为合并前 head `6cc7f1d8` 实跑结果，与合并后行为一致。
 
 ---
 
@@ -292,9 +294,9 @@ ffi-surface 快照在 PR #580 合并后为 **43 records / 101 methods**（新增
 | 2 | `crates/net` 仅保留服务端 Hub 并依赖协议帧 crate；framing 共享 | **已合并**（PR #576） | `crates/net/src/lib.rs`（仅服务端模块 + `wxlike_wire` 兼容导出）、`crates/net/src/transport.rs`（服务端端点）、`crates/wire/src/framing.rs` + `frame-io` feature |
 | 3 | **FFI 接入实时长连接**：`subscribe_events/start_realtime/stop_realtime/realtime_status`，入站消息/连接态经既有回调推给原生壳 | **已合并**（PR #576，Rust 侧）；Kotlin 壳未接（§8） | `crates/ffi/src/client/realtime.rs`、`crates/ffi/src/core_handle/{events,mod}.rs`（Sinks 复用）、`crates/ffi/src/types/core.rs`（`RealtimeInfo`）、main ffi-surface 43/101（含实时四方法） |
 | 4 | **端侧共用内核**：outbox 幂等发送、401 续期状态机下沉共享 crate，FFI/桌面接线 | **已合并**（PR #580 squash `8071d094`，合并前 head `68dc0e85` gate 全绿） | `crates/client-core/src/outbox_kernel.rs`、`refresh_kernel.rs`；`crates/ffi/src/client/{refresh,pump,internal,mod,lifecycle}.rs`；`ui/src-tauri/src/core_bridge/identity/part1.rs`、`app_state/hub.rs`；surface 43/101 |
-| 5 | **验收标志①**：`cargo tree -p wxlike-ffi` 零 axum 依赖 | main `8071d094` 本地静态核对通过；PR #578 守卫**开放中**待合并；CI 以 gate 为准 | main `8071d094` `cargo tree` 无 axum/tower/hyper/wxlike-net；PR #578 head `6cc7f1d8` 上 `check-ffi-no-axum.py` exit 0、`dep_graph_guard.py` 45 成员干净（§3.2）。合并后以 CI `audit`/`contract` 等 job 为准 |
+| 5 | **验收标志①**：`cargo tree -p wxlike-ffi` 零 axum 依赖 | **已合并**（PR #578 squash `00506601`，合并前 head `6cc7f1d8` gate 全绿）；main `8071d094` 本地静态核对通过 | main `8071d094` `cargo tree` 无 axum/tower/hyper/wxlike-net；PR #578 head `6cc7f1d8` 上 `check-ffi-no-axum.py` exit 0、`dep_graph_guard.py` 45 成员干净（§3.2）；合并后 main `dep_graph_guard.py` 含同一 FFI 零 axum 后缀。CI 以 gate 为准 |
 | 6 | **验收标志②**：不断轮询实时收到服务端推送 | Rust 集成测试已随 PR #576 合并；**Android 真机未实测**（§8） | `crates/transport-client/tests/ws_realtime.rs` 4 项；`server/tests/ffi_realtime_push.rs` 真实 `start_stack` + `EventSink` 回调收消息、全程不调拉取接口（§4.5）。真机步骤见 §7 |
-| 7 | 守卫与测试可在 CI 运行 | PR #578 开放（13 单测 + dep_graph 接线，head `6cc7f1d8`）；PR #580 已合并（22 内核单测 + 续期集成测试，合并前 gate 全绿） | `scripts/check-ffi-no-axum.py`（exit 0/1/2、`--root`/`--json`）、`scripts/tests/test_check_ffi_no_axum.py` 13 单测（`6cc7f1d8` 收口轮实跑 OK）、`dep_graph_guard.py` 接线（`--metadata` 夹具不触发，零 workflow 改动）；Rust 测试清单见 §6.1 |
+| 7 | 守卫与测试可在 CI 运行 | PR #578 已合并（13 单测 + dep_graph 接线，squash `00506601`，合并前 head `6cc7f1d8` gate 全绿）；PR #580 已合并（22 内核单测 + 续期集成测试，合并前 gate 全绿） | `scripts/check-ffi-no-axum.py`（exit 0/1/2、`--root`/`--json`）、`scripts/tests/test_check_ffi_no_axum.py` 13 单测（`6cc7f1d8` 收口轮实跑 OK）、`dep_graph_guard.py` 接线（`--metadata` 夹具不触发，零 workflow 改动）；Rust 测试清单见 §6.1 |
 | 8 | 可回滚边界 | 已明确（§9） | 三阶段各自独立 PR/提交，可按阶段 revert；阶段三依赖已合并的 PR #576，回滚顺序见 §9 |
 
 ### 6.1 CI 可运行的集成/守卫测试清单
@@ -370,10 +372,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 4. **`SendFlightGate` 已下沉但未替换发送路径**：`outbox_kernel` 的单飞闸门当前无 FFI/桌面发送路径调用；FFI 仍保留 `send_lock: Mutex<()>`，`try_send` 未改用 `try_begin`，桌面泵同样未接闸门；并发发送去重仍依赖服务端幂等键与既有 `send_lock`。
 5. **FFI 实时走 WS 而非 QUIC**：`transport-client` 内 QUIC 客户端已随 crate 交付，但 FFI `start_realtime` 编排的是 `ws://.../ws` WebSocket 路径；QUIC 实时入口尚未在 FFI 暴露与验证。
 6. **桌面 Rust 侧无 401 状态机**：桌面仅在 `identity.refresh` 成功响应上接 `decide_refresh` 校验（`validate_refresh_reply`）与 `FLUSH_BATCH` 常量；没有 `RefreshCoordinator`/单飞/轮换重试编排，续期 HTTP 与轮换裁决仍在既有桌面路径与服务端。
-7. **CI 结果以 gate 为准**：PR #578 收口时仍 OPEN、CI 运行中，本文不声称其全绿；PR #576/#580 合并前 gate 全绿为合并记录事实（#580 合并前 head `68dc0e85`），合并后 main CI 以 GitHub 为准。
+7. **CI 结果以 gate 为准**：PR #576/#578/#580 合并前 head 的 CI `gate` 全绿均为合并记录事实（#578 合并前 head `6cc7f1d8`、#580 合并前 head `68dc0e85`）；文档 PR #584 开放中，其 CI 以 checks 为准，本文不声称已绿或已合并；合并后 main CI 以 GitHub 为准。
 8. **B4 离线推送（FCM）未接入**：Android 壳无 FCM 依赖/调用（见 `docs/mobile-native/acceptance-map.md`），离线唤醒仍缺一环；实时长连接只覆盖在线场景。
-9. **文档分支尚未 push、未开 PR**：`rfc571-d1/docs-direction1` 基于 `8071d094`，仅本地提交；文档 PR 待开（docs-only），计划与 issue #571 最终进展报告一并提交，本文不预设 PR 号。
-10. **文档分支仅改 `docs/`**：本文档不包含代码改动；代码事实以 PR #576/#580（已合并）、PR #578（开放）对应提交为准，若 PR #578 后续合并或 Android 真机验收完成，需回补 §2、§6、§8 与 §11。
+9. **文档 PR #584 开放中**：`rfc571-d1/docs-direction1` 已 rebase 到 `00506601` 并推送，文档 PR 即 [PR #584](https://github.com/bear20252026/wxlike/pull/584)（docs-only）；其 CI 运行中，未宣称已绿/已合并。
+10. **文档分支仅改 `docs/`**：本文档不包含代码改动；代码事实以 PR #576/#578/#580（均已合并，`e0c2d10a`/`00506601`/`8071d094`）为准，若 Android 真机验收完成或文档 PR #584 合并，需回补 §2、§6、§8 与 §11。
 
 ---
 
@@ -384,7 +386,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | 阶段 | 回滚方式 | 注意事项 |
 | --- | --- | --- |
 | 阶段一 PR #576（**已合并** main `e0c2d10a`，squash 提交 `e0c2d10ac24d8b3f9a2f37acebdc70bdb81208ca`） | 如需回滚：在 main 上 `git revert e0c2d10ac24d8b3f9a2f37acebdc70bdb81208ca`（squash 合并提交；原三提交不在 main 历史上）；远端分支 `rfc571-d1/transport-client-split` 已删 | 涉及 `crates/net` 测试 import 路径、`crates/wire` framing 迁移、`ui/src-tauri/Cargo.toml` 测试 dev-dep（`wxlike-net`）与 ffi-surface 快照；revert 后 `crates/net` 恢复含客户端代码的旧形态 |
-| 阶段二 PR #578（**开放**，最终 head `6cc7f1d8`） | 未合并：关闭 PR / 重置 `rfc571-d1/ffi-zero-axum-guard`；已合并：revert 其 squash 合并提交（合并后 SHA 以 GitHub 为准，`6cc7f1d8` 是合并前 head） | 仅移除 `scripts/check-ffi-no-axum.py`、`dep_graph_guard.py` 中 `check_ffi_no_axum()` 接线与 13 项单测；**零 `ci/jobs/**`、`.github/workflows/**`、Cargo 改动**，无 CI 片段需要回滚；`--metadata` 夹具路径本就不触发守卫 |
+| 阶段二 PR #578（**已合并** main `00506601`，squash 提交 `00506601b9ed736419d6815f559c7fd44139a9a7`） | 如需回滚：在 main 上 `git revert 00506601b9ed736419d6815f559c7fd44139a9a7`（squash 合并提交；`6cc7f1d8` 是合并前 head，远端分支已删） | 仅移除 `scripts/check-ffi-no-axum.py`、`dep_graph_guard.py` 中 `check_ffi_no_axum()` 接线与 13 项单测；**零 `ci/jobs/**`、`.github/workflows/**`、Cargo 改动**，无 CI 片段需要回滚；`--metadata` 夹具路径本就不触发守卫 |
 | 阶段三 PR #580（**已合并** main `8071d094`，squash 提交 `8071d094bf99be05e038af4a0c3e0087372059a8`） | 如需回滚：在 main 上 `git revert 8071d094bf99be05e038af4a0c3e0087372059a8`（squash 合并提交；分支内 5 个提交不在 main 历史上）；远端分支 `rfc571-d1/client-kernel-wiring` 已删 | 阶段三基于已合并的 PR #576，**若回滚 PR #576 须先回滚 PR #580**；revert 后 FFI `refresh_session`、桌面 `validate_refresh_reply`/`FLUSH_BATCH` 接线与 surface 43/101 快照一并移除，`client-core` 两个新模块删除 |
 
 回滚后应分别跑对应守卫/测试确认恢复到阶段前状态；阶段二的静态守卫只校验 `wxlike-ffi` 生产闭包，与阶段一/三是否合并无关，main 基线同样干净。
@@ -394,7 +396,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## 10. 后续工作
 
 1. **Kotlin 壳接线 + Android 真机验收**（验收标志②的真机闭环）：在 `WxlikeCore.kt` 实现 `EventSink`→`Flow`，登录后 `subscribe_events` + `start_realtime`，按 §7.3 场景留证；真机通过后回填本文 §8 第 1/2 项状态。
-2. **PR #578 过 CI 合并**：PR #578（零 axum 守卫）已 rebase 到 `8071d094`（head `6cc7f1d8`），确认 checks 全绿后合并；PR #580 已合并（`8071d094`，合并前 head `68dc0e85` gate 全绿），无需再等。
+2. **文档 PR #584 收口**：代码 PR #576/#578/#580 均已合并（`e0c2d10a`/`00506601`/`8071d094`，合并前 gate 全绿）；文档分支已推送为 PR #584（开放中，CI 以 checks 为准），合并后本文档状态以 main 为准。
 3. **Kotlin 续期协调器收敛**：评估把 `SessionRefreshCoordinator` 的单飞/轮换语义切换到 `WxlikeClient.refresh_session`（或明确保留壳侧实现、仅共享协议语义），消除第四套续期实现漂移。
 4. **`SendFlightGate` 接线替换 `send_lock`**：在 FFI pump/用户重试与桌面重发泵接入 `try_begin`，补并发单测，验证请求数不翻倍。
 5. **QUIC 实时通道评估**：在移动端网络环境验证 `transport-client` QUIC 路径（TOFU/自适应心跳）相对 WS 的收益，决定是否在 FFI 暴露 QUIC 实时入口。
@@ -411,15 +413,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | --- | --- | --- |
 | `cargo metadata --locked --offline --format-version 1` | `rfc-571-docs` @ `8071d094`（PR #580 合并后 main） | exit 0 |
 | `cargo tree -p wxlike-ffi --offline --locked --edges normal` | `rfc-571-docs` @ `8071d094` | exit 0；`grep -iE "axum|tower|hyper|wxlike-net"` 无匹配 |
-| `python3 scripts/check-ffi-no-axum.py` | `rfc-571-guard2` @ `6cc7f1d8`（PR #578 最终 head） | exit 0：12 workspace crate / 26 外部 crate，无禁包 |
-| `python3 scripts/dep_graph_guard.py` | `rfc-571-guard2` @ `6cc7f1d8` | exit 0：`依赖图干净：45 成员 ... FFI 生产依赖闭包零 axum/服务端 crate。` |
-| `python3 -m unittest discover -s scripts/tests -p 'test_check_ffi_no_axum.py'` | `rfc-571-guard2` @ `6cc7f1d8` | `Ran 13 tests in 0.393s — OK` |
+| `python3 scripts/check-ffi-no-axum.py` | `rfc-571-guard2` @ `6cc7f1d8`（PR #578 合并前 head，已 squash 为 `00506601`） | exit 0：12 workspace crate / 26 外部 crate，无禁包 |
+| `python3 scripts/dep_graph_guard.py` | `rfc-571-guard2` @ `6cc7f1d8`（同上 head） | exit 0：`依赖图干净：45 成员 ... FFI 生产依赖闭包零 axum/服务端 crate。` |
+| `python3 -m unittest discover -s scripts/tests -p 'test_check_ffi_no_axum.py'` | `rfc-571-guard2` @ `6cc7f1d8`（同上 head） | `Ran 13 tests in 0.393s — OK` |
 | `python3 -c "json.load(open('contracts/mobile/ffi-surface.json'))"` 计数 | `rfc-571-docs` @ `8071d094` | 43 records / 101 methods |
 | `grep -c "#\[test\]" crates/client-core/src/{outbox,refresh}_kernel.rs` | `rfc-571-docs` @ `8071d094` | outbox 9 + refresh 13 = 22 |
 
 **开发期历史轮（2026-12-18 早些时候）**：在 PR #576 分支工作树曾实跑 `cargo metadata/tree`（exit 0、无禁包）、`check-ffi-no-axum.py` 与 13 项守卫单测；在 PR #580 分支工作树曾核对 ffi-surface 43/101 与内核 22 个 `#[test]`。这些是合并/rebase 前的分支状态记录，最终以收口轮复跑与 CI 为准。
 
-**未在本 VM 执行**：`cargo build`、`cargo test`、`cargo clippy`、`cargo-ndk` 交叉编译、`./gradlew assembleDebug` 与任何真机操作（按任务要求不把未执行项写成结果）。**CI gate（PR #578 开放 checks、PR #576/#580 合并前 gate 与合并后 audit/contract/pg-integration 等 job）是编译、测试与合并的权威**；本文本地检查仅证明撰写时离线静态视图与脚本守卫通过。
+**未在本 VM 执行**：`cargo build`、`cargo test`、`cargo clippy`、`cargo-ndk` 交叉编译、`./gradlew assembleDebug` 与任何真机操作（按任务要求不把未执行项写成结果）。**CI gate（PR #576/#578/#580 合并前 gate、文档 PR #584 开放 checks 与合并后 audit/contract/pg-integration 等 job）是编译、测试与合并的权威**；本文本地检查仅证明撰写时离线静态视图与脚本守卫通过。
 
 ---
 
@@ -427,7 +429,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 - RFC 原文：<https://github.com/bear20252026/wxlike/issues/571>（方向 1 步骤与两条验收标志）。
 - PR #576（**已合并**）：<https://github.com/bear20252026/wxlike/pull/576>，squash 合并提交 `e0c2d10ac24d8b3f9a2f37acebdc70bdb81208ca`（main tip `e0c2d10a`，2026-12-18T01:37:37Z），远端分支 `rfc571-d1/transport-client-split` 已删；本地历史工作树 `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-d1`。
-- PR #578（**开放**）：<https://github.com/bear20252026/wxlike/pull/578>，分支 `rfc571-d1/ffi-zero-axum-guard`，最终 head `6cc7f1d8`（rebase 到 `8071d094`），仅 3 文件（`scripts/check-ffi-no-axum.py`、`scripts/tests/test_check_ffi_no_axum.py`、`scripts/dep_graph_guard.py`）；工作树 `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-guard2`。
+- PR #578（**已合并**）：<https://github.com/bear20252026/wxlike/pull/578>，squash 合并提交 `00506601b9ed736419d6815f559c7fd44139a9a7`（main tip `00506601`，2026-12-18T04:41:00Z），合并前 head `6cc7f1d8`（CI gate 全绿），远端分支 `rfc571-d1/ffi-zero-axum-guard` 已删；仅 3 文件（`scripts/check-ffi-no-axum.py`、`scripts/tests/test_check_ffi_no_axum.py`、`scripts/dep_graph_guard.py`）；本地历史工作树 `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-guard2`。
 - PR #580（**已合并**）：<https://github.com/bear20252026/wxlike/pull/580>，squash 合并提交 `8071d094bf99be05e038af4a0c3e0087372059a8`（main tip `8071d094`，2026-12-18T04:14:32Z），合并前最终 head `68dc0e85`（CI gate 全绿），远端分支 `rfc571-d1/client-kernel-wiring` 已删；本地历史工作树 `/home/user/Doubao/chats/38455306599034882/wt/rfc-571-wiring`。
 - 关键代码文件：
   - `crates/transport-client/src/{lib,realtime,ws,transport,heartbeat,avalanche,diag,client}.rs`、`crates/transport-client/tests/ws_realtime.rs`、`crates/transport-client/Cargo.toml`；
@@ -440,6 +442,6 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
   - `contracts/mobile/ffi-surface.json`（main 当前 43/101；PR #576 合并时 42/100）；
   - `apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/WxlikeCore.kt`、`apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/SessionRefreshCoordinator.kt`、`apps/mobile-android/README.md`；
   - `docs/mobile-acceptance.md`（B4/FCM 与 APK 构建说明）、`docs/mobile-native/acceptance-map.md`（推送未接入现状）。
-- 文档分支：`rfc571-d1/docs-direction1`（基于 `8071d094`），**尚未 push、未开 PR**；本文为 docs-only 记录，除 `docs/` 下文件外未修改任何代码或配置。
+- 文档分支 / 文档 PR：`rfc571-d1/docs-direction1`（基于 `00506601`），文档 PR 为 [PR #584](https://github.com/bear20252026/wxlike/pull/584)（开放中，CI 以 checks 为准）；本文为 docs-only 记录，除 `docs/` 下文件外未修改任何代码或配置。
 
-> 后续 PR #578 合并、CI 状态变化或 Android 真机验收完成后，应回补 §2、§6、§8 与 §11；文档 PR 待开时再补 PR 号。
+> 后续文档 PR #584 合并、CI 状态变化或 Android 真机验收完成后，应回补 §2、§6、§8 与 §11。
