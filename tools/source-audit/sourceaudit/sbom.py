@@ -22,7 +22,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
-from .inventory import CARGO_LOCKS, NPM_LOCKS, validate as validate_lock_coverage
+from .inventory import (
+    CARGO_LOCKS,
+    NPM_LOCKS,
+    PUBSPEC_LOCKS,
+    validate as validate_lock_coverage,
+)
 from .model import Report, Severity
 from .util import DataError, atomic_write, load_json, read_text, repo_root
 
@@ -215,29 +220,30 @@ def _npm(root: Path) -> Iterable[Component]:
 def _dart(root: Path) -> Iterable[Component]:
     """`pubspec.lock` 是 YAML，但结构极其固定；用 15 行状态机解析，
     比为它引一个 YAML 依赖更划算（CI 的 Python 环境不想再装包）。"""
-    path = root / "apps/mobile/pubspec.lock"
-    if not path.is_file():
-        return []
     out = []
-    name: str | None = None
-    for line in read_text(path).splitlines():
-        if re.match(r"^  [A-Za-z0-9_]+:\s*$", line):
-            name = line.strip().rstrip(":")
+    for rel, _surface in PUBSPEC_LOCKS:
+        path = root / rel
+        if not path.is_file():
             continue
-        m = re.match(r"^    version:\s*[\"']?([^\"'\s]+)[\"']?", line)
-        if m and name and name != "root":
-            version = m.group(1)
-            out.append(
-                Component(
-                    type="library",
-                    name=name,
-                    version=version,
-                    purl=f"pkg:pub/{name}@{version}",
-                    source="pubspec-lock",
-                    license_source="pubspec-lock:no-license-field",
+        name: str | None = None
+        for line in read_text(path).splitlines():
+            if re.match(r"^  [A-Za-z0-9_]+:\s*$", line):
+                name = line.strip().rstrip(":")
+                continue
+            m = re.match(r"^    version:\s*[\"']?([^\"'\s]+)[\"']?", line)
+            if m and name and name != "root":
+                version = m.group(1)
+                out.append(
+                    Component(
+                        type="library",
+                        name=name,
+                        version=version,
+                        purl=f"pkg:pub/{name}@{version}",
+                        source=f"pubspec-lock:{rel}",
+                        license_source="pubspec-lock:no-license-field",
+                    )
                 )
-            )
-            name = None
+                name = None
     return out
 
 

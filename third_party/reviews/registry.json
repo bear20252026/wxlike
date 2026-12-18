@@ -1,6 +1,6 @@
 {
   "schema": "wxlike.provenance.v1",
-  "updated_at": "2026-12-15",
+  "updated_at": "2026-12-19",
   "note": "三段式登记：upstreams（仓级）→ files（片段级）→ 本地文件 sha256。ported/adapted 必须能在本地复现，且点名出现在 THIRD-PARTY-NOTICES.md。commit 是完整 SHA；每条的永久链接由 `sourceaudit provenance check` 打印。",
   "upstreams": [
     {
@@ -239,7 +239,7 @@
       "commit": "9502a1a15fe63f6342fb1e2d8068346a82f278d8",
       "decision": "adapted",
       "license_spdx": "Apache-2.0",
-      "local_sha256": "957604bc7d2c2e2ab6d9cd4dc20e50eaf2eb3beea001a1117c6fab12ec3d0f8e",
+      "local_sha256": "f4539b8e22dd0dbafb1d3b55fbe65acd19ab2f5328319f0f105770cd92e449ef",
       "patchlog": "third_party/reviews/patches/UP-OPENIM-unified.md",
       "used_by": "SearchService::search_in / Provider::candidates（G02 消息 provider 与 G05 内容 provider 的统一编排入口）",
       "updated_at": "2026-12-15",
@@ -368,7 +368,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "25cbd5cfcd7cd1ec3265213f031dd78f30e5b1d240e2fa2476f1c837a5ca61d7",
+      "local_sha256": "b933a93832114fe91ecbc33b68ef0eff989c5718611b32ca7be51b3756483a6a",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-acs.md",
       "used_by": "权限位模型 Acs 与全部预设/推导；friend.rs、group.rs、platform 侧的可见性判定都走它"
     },
@@ -379,7 +379,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "ecc86bd8daaeb1b1efdc40dd1235d54a74b9ce441d4b14cb465e3c0151e117fd",
+      "local_sha256": "3950330480bd01ce24e7611aa399b7dbcaa1b3a2b28c597128dc74f7daed8025",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-friend-acs.md",
       "used_by": "好友方向的 given/want 推导、隐私规则（谁能加谁）、自禁与解除、P2P 夹紧"
     },
@@ -390,7 +390,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "8dabdd63aaaacf7aaa54182c4b732d185beceb6572b088428096e6ad8e97da39",
+      "local_sha256": "389f759227a454f160e5f98ae718730df272ae9603d2faa8d9931973742b897c",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-group-acs.md",
       "used_by": "群成员的位判定：邀人/审批/转让/踢人/可见性，与 role 列的双向同步"
     },
@@ -401,7 +401,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "9e073782454429b5df85ca3e8b9e79526d8ee966f59975886fa237469b33e0ea",
+      "local_sha256": "fce3f229923b46bc67b3ce55acf53ce64e64687ed7d38f2321f36cfa7b20471b",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-schema.md",
       "used_by": "friend_acs / friend_policy / group_member_acs 三张表的列形状（两列 mode + 两档默认位）"
     },
@@ -412,19 +412,19 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "2a4b3593dbf2a6d0ef03e930b2273fa9aebdbaa76912d2a10fe7c06be918b8d1",
+      "local_sha256": "744c270a418de0872e636c296ed65e60757ed475820e05528263a3ede36e7a5b",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-auth-level.md",
       "used_by": "AuthLevel / Features / 令牌序列号 / 签发侧车表与鉴权时的作废与级别判定",
       "updated_at": "2026-12-01"
     },
     {
-      "path": "crates/features/identity/src/refresh.rs",
+      "path": "crates/features/identity/src/refresh/mod.rs",
       "upstream": "UP-TINODE",
       "upstream_path": "server/auth/token/auth_token.go",
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "04c046d1043e37276491b4697877ed0d38d77b7b86af1b7f67e4f61b41fdba53",
+      "local_sha256": "f5729587c6b8688e354bb54502e8c4d508c7df3dad078d714f1c93d32c53f6c0",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-signed-ticket.md",
       "used_by": "HMAC 自包含签名票据（TicketSigner）的签发与五步校验；刷新链的 lifetime 三态与临时认证闸门",
       "updated_at": "2026-11-30"
@@ -441,13 +441,13 @@
       "used_by": "凭据级重试预算（先判上限、失配才计数、成功即删、下发时 GC）"
     },
     {
-      "path": "crates/features/identity/src/login_challenge.rs",
+      "path": "crates/features/identity/src/login_challenge/mod.rs",
       "upstream": "UP-TINODE",
       "upstream_path": "server/validate/email/validate.go",
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "18ff13d9e2f11cfd702058a38b67c00d9ae30b7e1182a526a6bb0969d770cf52",
+      "local_sha256": "e2d5e17145499c30b4435bae519f3656926e7bb57851f6b040ebc5e7f4f6c604",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-credential-retry.md",
       "used_by": "验证码校验顺序与重试语义、成功连坐同凭据其它挑战、过期行清扫",
       "updated_at": "2026-12-15",
@@ -460,7 +460,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "93da66fd7b3a6dc64f81f65f7e38fe9473db76ac3bcb7018a4f1fc5a011e18f4",
+      "local_sha256": "847943856bf043066087bde972403511bef338b4bdeb48baa2f02e2d1b99d528",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-schema.md",
       "used_by": "identity_session_token / identity_token_serial / identity_retry 三张表的列形状",
       "updated_at": "2026-12-15",

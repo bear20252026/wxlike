@@ -23,7 +23,10 @@ NPM_LOCKS = (
     ("design/ui-v2/prototype/package-lock.json", "design"),
     ("apps/admin/package-lock.json", "admin"),
 )
-PUBSPEC_LOCKS = (("apps/mobile/pubspec.lock", "mobile"),)
+# Flutter 壳已按 ADR-29 退役并归档到 archive/flutter-mobile（PR #516 / a8a69b927，
+# 2026-12-15）；pubspec.lock 随归档保留在仓库内，仍登记进扫描面（不豁免、不跳过），
+# 由 advisories/sbom 覆盖。ci/jobs/policy/mobile-support.json: supported=false。
+PUBSPEC_LOCKS = (("archive/flutter-mobile/pubspec.lock", "mobile"),)
 
 SURFACE_ECOSYSTEM = {
     **{surface: "crates.io" for _, surface in CARGO_LOCKS},
