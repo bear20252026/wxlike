@@ -34,7 +34,7 @@ pub struct HistoryDeps {
     /// P3：排序与翻页游标以信箱为准（归档只提供正文）。
     ///
     /// W1b 后该具体句柄仅保留给尚未端口化的 `conversations` 列表（PG 仓储暂无
-    /// `conversations` 方法，见 [`conversations_list`]）；history 读路径走
+    /// `conversations` 方法，见 `conversations_list` 模块）；history 读路径走
     /// [`Self::message_port`]。
     pub mailbox: Arc<wxlike_message::MessageStore>,
     /// W1b：history 读路径的后端中立端口。SQLite 默认与 `mailbox` 同源（同一 Arc

@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use wxlike_message::{MessageStore, MessageStorePort, OwnerType, PgMessageStore};
+use wxlike_message::{MessageStore, OwnerType, PgMessageStore};
 use wxlike_platform::storage::StorageProfile;
 use wxlike_server::message_backend::{
     build_message_read_port, ensure_stack_message_backend, message_backend_from_profile,
