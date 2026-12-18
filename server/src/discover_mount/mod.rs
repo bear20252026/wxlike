@@ -1,0 +1,41 @@
+//! 发现/服务目录域的**单一组合根入口**（#571 方向 3 阶段 1）。
+//!
+//! 历史上 `discover_mount.rs`（生活服务目录，`crates/service-catalog`）与
+//! `discovery_mount.rs`（扫码/附近/摇一摇，`crates/features/discovery`）两个
+//! 名字相近的挂载各自在 `stack::assemble_apps` 里装配。本模块把二者收进同一
+//! 入口：`assemble` 一次返回两条路由与发现域句柄，组合根只调一次。
+//!
+//! 对外路由、鉴权口径、错误码、响应字段与文案与合并前逐项一致，本文件只做
+//! 装配编排，不合并两个子域的业务逻辑：
+//! - 服务目录 `catalog`：`/api/services`、`/api/quotes`、`/api/orders*`；
+//! - 发现域 `discovery`：`/api/v1/scan*`、`/api/v1/qr`、`/api/v1/nearby*`、
+//!   `/api/v1/shake*`。
+//!
+//! 两个子域的实现与离线/集成测试保持原样；旧的 `wxlike_server::discovery_mount`
+//! 模块路径已随本次合并移除（仓内无外部引用，调用点统一改走本入口）。
+
+use axum::Router;
+use wxlike_platform::PlatformState;
+
+mod catalog;
+mod discovery;
+
+pub use discovery::DiscoveryMount;
+
+/// 一次装配得到的两个域产物：`catalog` 路由进 `FeatureApps.discover`，
+/// `discovery` 路由进 `FeatureApps.discovery`，句柄供 G07 清理 worker 使用。
+pub struct DiscoverBundle {
+    pub catalog: Router,
+    pub discovery: DiscoveryMount,
+}
+
+/// 装配服务目录与发现两个域。顺序与合并前组合根一致：先服务目录（sidecar
+/// FileStore），后发现域（进程内状态）；二者无相互依赖，路由互不重叠。
+pub async fn assemble(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+) -> anyhow::Result<DiscoverBundle> {
+    let catalog = catalog::assemble(platform, db_path).await?;
+    let discovery = discovery::assemble(platform)?;
+    Ok(DiscoverBundle { catalog, discovery })
+}

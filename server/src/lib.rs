@@ -24,10 +24,8 @@ pub mod calls_mount;
 pub mod commerce_mount;
 /// G05：内容域组合根装配（转发 `wxlike_content::http::dispatch`，域内可见性过滤）。
 pub mod content_mount;
-/// G07/D6：服务目录域的组合根装配（会话校验落平台 sessions 表，无凭据诚实阻塞）。
+/// G07/D6 + 第四轮审计：发现/服务目录单一入口（服务目录 catalog + 扫码/附近/摇一摇 discovery）。
 pub mod discover_mount;
-/// G07/第四轮审计：发现域（扫码/附近/摇一摇）的组合根装配（会话校验落平台 sessions 表）。
-pub mod discovery_mount;
 /// G05：收藏域组合根装配（转发 `wxlike_favorites::http::dispatch`，按 actor 过滤）。
 pub mod favorites_mount;
 mod history_archive;
