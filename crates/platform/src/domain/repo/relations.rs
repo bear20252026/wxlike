@@ -179,33 +179,17 @@ pub(in crate::domain) fn patch_friend_meta(
 // 规则与 `wxlike_relations` 的同名判定逐条一致；放在端口上是为了 PG 也能用。
 // ---------------------------------------------------------------------------
 
-/// 任一侧拉黑了吗（不告诉调用方是哪一侧）。
-///
-/// 规则与 SQL 收敛到 [`wxlike_relations::friend::blocked_either_via`]（经
-/// `RelExec` 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
-/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值语义不变。
-pub(in crate::domain) fn blocked_either(
-    c: &StorageConnection<'_>,
-    a: &str,
-    b: &str,
-) -> Result<bool> {
-    let exec = crate::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::blocked_either_via(&exec, a, b).map_err(Into::into)
-}
-
-/// 是否互为好友：两个方向的行都在才算。
-///
-/// SQL 与 `COUNT == 2` 谓词收敛到
-/// [`wxlike_relations::friend::mutual_friends_via`]（经 `RelExec` 端口，
+/// 消息发送闸门决策：规则、查询顺序与 `MessageGate` 输出收敛到
+/// [`wxlike_relations::port::message_gate_via`]（经 `RelExec` 端口，
 /// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `StorageSqlExec`，
-/// 并把关系域错误映射到平台错误，SQL 语义与返回值不变。
-pub(in crate::domain) fn are_friends(
+/// 并把关系域错误映射到平台错误，返回值语义不变。
+pub(in crate::domain) fn message_gate(
     c: &StorageConnection<'_>,
-    a: &str,
-    b: &str,
-) -> Result<bool> {
+    from: &str,
+    to: &str,
+) -> Result<wxlike_relations::port::MessageGate> {
     let exec = crate::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::mutual_friends_via(&exec, a, b).map_err(Into::into)
+    wxlike_relations::port::message_gate_via(&exec, from, to).map_err(Into::into)
 }
 
 /// 两人共同的、未解散的群 id（按建群时间升序，非成员拿不到任何行）。
