@@ -275,24 +275,6 @@ impl MsgIdLru {
         }
     }
 
-    /// 只看不插入。用于"先判断是否已落库，再决定要不要持久化"（issue #11）。
-    pub(super) fn contains(&self, id: MsgId) -> bool {
-        self.seen.contains(&id)
-    }
-
-    /// 落库**成功之后**才调用。与 `check_and_insert` 的区别是它不返回"是否重复"，
-    /// 因为调用方已经判断过了。
-    pub(super) fn insert(&mut self, id: MsgId) {
-        if self.seen.insert(id) {
-            self.order.push_back(id);
-            while self.order.len() > self.cap {
-                if let Some(old) = self.order.pop_front() {
-                    self.seen.remove(&old);
-                }
-            }
-        }
-    }
-
     /// True when `id` had already been seen (i.e. this frame is a duplicate).
     pub(super) fn check_and_insert(&mut self, id: MsgId) -> bool {
         if !self.seen.insert(id) {

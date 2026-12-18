@@ -454,9 +454,7 @@ impl RefreshCoordinator {
             Some(FlightPhase::Active { id }) => Some(*id),
             _ => None,
         };
-        let Some(id) = active_id else {
-            return None;
-        };
+        let id = active_id?;
         let age = now_ms.saturating_sub(state.last_begin_ms);
         if age < lease_ms {
             return None;

@@ -226,7 +226,7 @@ impl FcmConnector {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut roots = rustls::RootCertStore::empty();
         let native = rustls_native_certs::load_native_certs();
-        roots.add_parsable_certificates(&native.certs);
+        roots.add_parsable_certificates(native.certs);
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .ok()?

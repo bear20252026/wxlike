@@ -779,7 +779,9 @@ impl ReliableQueue for RedisStreamsMq {
         }
         Ok(out)
     }
+}
 
+impl RedisStreamsMq {
     /// 读取当前 PEL 中各条目的累计投递次数（`XPENDING IDLE 0 - + 100`）。
     async fn pending_delivery_counts(
         &self,
@@ -852,7 +854,9 @@ impl ReliableQueue for RedisStreamsMq {
             .await
             .unwrap_or_default();
     }
+}
 
+impl ReliableQueue for RedisStreamsMq {
     async fn pending_count(&self, queue: &str) -> anyhow::Result<u64> {
         self.ensure_group(queue).await?;
         let key = stream_key(queue);

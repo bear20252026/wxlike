@@ -136,6 +136,8 @@ enum AttemptEnd {
     Disconnected {
         reason: String,
         had_connection: bool,
+        /// 握手成功到本次断开的存活时长（毫秒）；未建连即失败为 0。
+        connected_ms: u64,
     },
 }
 
