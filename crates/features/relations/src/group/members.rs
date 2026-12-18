@@ -184,6 +184,85 @@ pub fn delete_group_member_via<E: RelExec + ?Sized>(
     )
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// 平台 `repo::groups` 管理写路径的薄执行变体（2b-8）。
+//
+// 与本模块富命令 [`set_role`]/[`dissolve`] 不同：富命令自带权限校验、事务、审计与
+// 事件；平台域层保留自己的编排（owner/admin 判定、`ensure_updated`、缓存失效、
+// 通知），这里逐字执行平台单条 SQL，只替换执行通道，不做额外判定。
+// ───────────────────────────────────────────────────────────────────────────
+
+/// 角色任免 UPDATE（平台 `set_member_role`；`?1` 为角色，`?2/?3` 为群 + 用户）。
+const SET_GROUP_MEMBER_ROLE_SQL: &str =
+    "UPDATE group_members SET role = ?1 WHERE group_id = ?2 AND user_id = ?3";
+
+/// 经 [`RelExec`] 更新成员角色，返回受影响行数（平台据此 `ensure_updated`）。
+pub fn set_group_member_role_via<E: RelExec + ?Sized>(
+    exec: &E,
+    role: &str,
+    group_id: &str,
+    user_id: &str,
+) -> Result<usize> {
+    exec.exec(
+        SET_GROUP_MEMBER_ROLE_SQL,
+        &[
+            RelParam::Text(role.to_string()),
+            RelParam::Text(group_id.to_string()),
+            RelParam::Text(user_id.to_string()),
+        ],
+    )
+}
+
+/// 成员个人群备注 UPDATE（平台 `set_my_remark`；`?1` 为备注，`?2/?3` 为群 + 用户）。
+const SET_GROUP_MEMBER_REMARK_SQL: &str =
+    "UPDATE group_members SET my_remark = ?1 WHERE group_id = ?2 AND user_id = ?3";
+
+/// 经 [`RelExec`] 更新成员个人备注，返回受影响行数（平台据此 `ensure_updated`）。
+pub fn set_group_member_remark_via<E: RelExec + ?Sized>(
+    exec: &E,
+    remark: &str,
+    group_id: &str,
+    user_id: &str,
+) -> Result<usize> {
+    exec.exec(
+        SET_GROUP_MEMBER_REMARK_SQL,
+        &[
+            RelParam::Text(remark.to_string()),
+            RelParam::Text(group_id.to_string()),
+            RelParam::Text(user_id.to_string()),
+        ],
+    )
+}
+
+/// 解散软删标记（平台 `mark_dissolved`）。
+///
+/// 逐字保留平台口径：INSERT 分支把 `visibility` 硬编码为 `'public'`，而
+/// ON CONFLICT 分支只更新 `dissolved_at/dissolved_by`（不覆盖既有 visibility）。
+/// 富命令 [`dissolve`] 在 INSERT 分支写入当前 visibility，二者在 `group_meta`
+/// 已存在（建群必写）的常态下效果一致；薄 via 不套用富命令的 ACS/事件/frozen 流程。
+const MARK_GROUP_DISSOLVED_SQL: &str =
+    "INSERT INTO group_meta(group_id, visibility, dissolved_at, dissolved_by) \
+     VALUES(?1, 'public', ?2, ?3) \
+     ON CONFLICT(group_id) DO UPDATE SET dissolved_at = excluded.dissolved_at, \
+     dissolved_by = excluded.dissolved_by";
+
+/// 经 [`RelExec`] 写入群解散标记，返回受影响行数。
+pub fn mark_group_dissolved_via<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+    now: i64,
+    actor: &str,
+) -> Result<usize> {
+    exec.exec(
+        MARK_GROUP_DISSOLVED_SQL,
+        &[
+            RelParam::Text(group_id.to_string()),
+            RelParam::Int(now),
+            RelParam::Text(actor.to_string()),
+        ],
+    )
+}
+
 /// 解散（owner）。返回需要通知的成员 id（含 owner）。
 pub fn dissolve(conn: &Connection, actor: &str, group_id: &str, now: i64) -> Result<Vec<String>> {
     let group = require_active(conn, group_id)?;

@@ -132,6 +132,10 @@ pub(in crate::domain) fn member_count(c: &StorageConnection<'_>, group: &str) ->
 
 pub(in crate::domain) use crate::domain::repo::users::user_exists;
 
+/// 直接写入群成员（管理侧）。SQL 与 2b-7 落地的
+/// [`wxlike_relations::group::insert_group_member_via`] 逐字同形（`my_remark=''`、
+/// `ON CONFLICT(group_id, user_id) DO NOTHING`），这里直接复用该端口变体，
+/// 消除重复手写 SQL；管理侧编排与事务仍在平台域层。
 pub(in crate::domain) fn insert_member_direct(
     c: &StorageConnection<'_>,
     group: &str,
@@ -139,11 +143,10 @@ pub(in crate::domain) fn insert_member_direct(
     role: &str,
     now: i64,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) VALUES(?1, ?2, ?3, '', ?4) ON CONFLICT(group_id, user_id) DO NOTHING",
-        params![group, user, role, now],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::group::insert_group_member_via(&exec, group, user, role, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 pub(in crate::domain) fn set_join_approval(

@@ -259,6 +259,159 @@ pub fn delete_block_via<E: RelExec + ?Sized>(exec: &E, user: &str, target: &str)
     )
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// 平台 friends 仓储写路径的薄执行变体（2b-8）。
+//
+// 与本模块富命令 [`send`]/[`accept`]/[`reject`]/[`cancel`]/[`remove`] 不同：
+// 富命令自带状态机、事务、审计与双向联动；平台 `repo::friends` 只执行单条 SQL，
+// 编排（校验、`with_tx`、条件 UPDATE 抢占、双向落行、`ensure_updated`）留在平台
+// 域层。这里逐字保留平台 SQL 与参数顺序，只把执行通道换成 [`RelExec`]，不做任何
+// 额外判定/审计，避免两条路径语义漂移。
+// ───────────────────────────────────────────────────────────────────────────
+
+/// 新建一条 pending 好友申请（平台 `insert_request`，状态字面量 `'pending'`）。
+const INSERT_FRIEND_REQUEST_SQL: &str =
+    "INSERT INTO friend_requests(id, from_uid, to_uid, message, status, created_at) \
+     VALUES(?1, ?2, ?3, ?4, 'pending', ?5)";
+
+/// 经 [`RelExec`] 插入一条好友申请，返回受影响行数（正常为 1）。
+pub fn insert_friend_request_via<E: RelExec + ?Sized>(
+    exec: &E,
+    id: &str,
+    from_uid: &str,
+    to_uid: &str,
+    message: &str,
+    now: i64,
+) -> Result<usize> {
+    exec.exec(
+        INSERT_FRIEND_REQUEST_SQL,
+        &[
+            RelParam::Text(id.to_string()),
+            RelParam::Text(from_uid.to_string()),
+            RelParam::Text(to_uid.to_string()),
+            RelParam::Text(message.to_string()),
+            RelParam::Int(now),
+        ],
+    )
+}
+
+/// 重新打开一条申请：无条件把状态置回 `pending` 并更新附言/时间（平台
+/// `reopen_request` 刻意不校验旧状态，与富命令 [`reopen`] 的 `IN ('rejected','cancelled')`
+/// 守卫不同，这里逐字保留平台语义）。
+const REOPEN_FRIEND_REQUEST_SQL: &str =
+    "UPDATE friend_requests SET status = 'pending', message = ?2, created_at = ?3 WHERE id = ?1";
+
+/// 经 [`RelExec`] 重开一条好友申请，返回受影响行数。
+pub fn reopen_friend_request_via<E: RelExec + ?Sized>(
+    exec: &E,
+    id: &str,
+    message: &str,
+    now: i64,
+) -> Result<usize> {
+    exec.exec(
+        REOPEN_FRIEND_REQUEST_SQL,
+        &[
+            RelParam::Text(id.to_string()),
+            RelParam::Text(message.to_string()),
+            RelParam::Int(now),
+        ],
+    )
+}
+
+/// 接受申请的条件 UPDATE：仅 `pending` 行被置为 `accepted`，返回命中行数
+/// （平台据此 `changed == 1` 判定抢占成功，并发接受/拒绝时只有一方赢）。
+const ACCEPT_FRIEND_REQUEST_SQL: &str =
+    "UPDATE friend_requests SET status = 'accepted' WHERE id = ?1 AND status = 'pending'";
+
+/// 经 [`RelExec`] 条件接受一条好友申请，返回受影响行数（0 = 已被决定）。
+pub fn accept_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
+    exec.exec(
+        ACCEPT_FRIEND_REQUEST_SQL,
+        &[RelParam::Text(req_id.to_string())],
+    )
+}
+
+/// 拒绝申请的条件 UPDATE：仅 `pending` 行被置为 `declined`。
+///
+/// 注意状态字面量是平台口径的 `'declined'`（富命令 [`reject`] 用 `'rejected'`），
+/// 二者不可混用，这里逐字保留平台写法。
+const DECLINE_FRIEND_REQUEST_SQL: &str =
+    "UPDATE friend_requests SET status = 'declined' WHERE id = ?1 AND status = 'pending'";
+
+/// 经 [`RelExec`] 条件拒绝一条好友申请，返回受影响行数（0 = 已被决定）。
+pub fn decline_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
+    exec.exec(
+        DECLINE_FRIEND_REQUEST_SQL,
+        &[RelParam::Text(req_id.to_string())],
+    )
+}
+
+/// 幂等写入一条好友关系行（`ON CONFLICT(user_id, friend_id) DO NOTHING`，
+/// 平台 `ensure_friend`；单向写入，双向由平台接受流程调用两次）。
+const ENSURE_FRIEND_SQL: &str =
+    "INSERT INTO friends(user_id, friend_id, remark, source, created_at) \
+     VALUES(?1, ?2, '', ?3, ?4) ON CONFLICT(user_id, friend_id) DO NOTHING";
+
+/// 经 [`RelExec`] 幂等写入一条好友关系，返回受影响行数（重复为 0）。
+pub fn ensure_friend_via<E: RelExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+    friend_id: &str,
+    source: &str,
+    now: i64,
+) -> Result<usize> {
+    exec.exec(
+        ENSURE_FRIEND_SQL,
+        &[
+            RelParam::Text(user_id.to_string()),
+            RelParam::Text(friend_id.to_string()),
+            RelParam::Text(source.to_string()),
+            RelParam::Int(now),
+        ],
+    )
+}
+
+/// 更新好友备注（平台 `set_remark`；`?1` 为备注，`?2/?3` 为方向谓词）。
+const SET_FRIEND_REMARK_SQL: &str =
+    "UPDATE friends SET remark = ?1 WHERE user_id = ?2 AND friend_id = ?3";
+
+/// 经 [`RelExec`] 更新某方向好友备注，返回受影响行数（平台据此 `changed == 1`
+/// 判定好友关系存在，否则转 NotFound）。
+pub fn set_friend_remark_via<E: RelExec + ?Sized>(
+    exec: &E,
+    remark: &str,
+    me: &str,
+    friend_id: &str,
+) -> Result<usize> {
+    exec.exec(
+        SET_FRIEND_REMARK_SQL,
+        &[
+            RelParam::Text(remark.to_string()),
+            RelParam::Text(me.to_string()),
+            RelParam::Text(friend_id.to_string()),
+        ],
+    )
+}
+
+/// 按方向删除一条好友关系（平台 `delete_friend`；单向删除，双向由平台移除流程
+/// 调用两次，调用方忽略返回行数）。
+const DELETE_FRIEND_SQL: &str = "DELETE FROM friends WHERE user_id = ?1 AND friend_id = ?2";
+
+/// 经 [`RelExec`] 删除某方向好友关系，返回受影响行数（未命中为 0）。
+pub fn delete_friend_via<E: RelExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+    friend_id: &str,
+) -> Result<usize> {
+    exec.exec(
+        DELETE_FRIEND_SQL,
+        &[
+            RelParam::Text(user_id.to_string()),
+            RelParam::Text(friend_id.to_string()),
+        ],
+    )
+}
+
 /// 互为好友的唯一 SQL：两个方向的好友行都在（COUNT == 2）。
 ///
 /// 走 [`RelExec`] 执行端口：rusqlite 直连（本 crate 命令路径）与平台
@@ -1036,6 +1189,83 @@ mod tests {
         assert!(!is_blocked_via(&conn, "u1", "u2").unwrap());
         let n = delete_block_via(&conn, "u1", "u2").unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn friend_request_write_vias_match_platform_state_machine() {
+        let conn = db();
+
+        // 新建 pending 申请：命中 1 行，load 可读出 pending 与附言。
+        let n = insert_friend_request_via(&conn, "r1", "u1", "u2", "你好", 1_000).unwrap();
+        assert_eq!(n, 1);
+        let req = load(&conn, "r1").unwrap().unwrap();
+        assert_eq!(req.status, Status::Pending);
+        assert_eq!(req.message, "你好");
+
+        // 条件接受：首次命中 1 行，重复接受 0 行（pending 已被抢占）。
+        assert_eq!(accept_friend_request_via(&conn, "r1").unwrap(), 1);
+        assert_eq!(accept_friend_request_via(&conn, "r1").unwrap(), 0);
+        assert_eq!(load(&conn, "r1").unwrap().unwrap().status, Status::Accepted);
+
+        // 拒绝走平台字面量 'declined'（富命令模型用 'rejected'，薄 via 不转换）。
+        insert_friend_request_via(&conn, "r2", "u1", "u3", "", 1_100).unwrap();
+        assert_eq!(decline_friend_request_via(&conn, "r2").unwrap(), 1);
+        assert_eq!(decline_friend_request_via(&conn, "r2").unwrap(), 0);
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM friend_requests WHERE id = ?1",
+                ["r2"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "declined");
+
+        // 平台 reopen 无旧状态守卫：declined 行也被无条件置回 pending 并更新附言/时间。
+        assert_eq!(
+            reopen_friend_request_via(&conn, "r2", "再申请", 1_200).unwrap(),
+            1
+        );
+        let req = load(&conn, "r2").unwrap().unwrap();
+        assert_eq!(req.status, Status::Pending);
+        assert_eq!(req.message, "再申请");
+        assert_eq!(req.created_at, 1_200);
+
+        // ensure_friend 单向幂等：首次 1 行，重复 0 行；薄 via 不自动写反向。
+        assert_eq!(
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_300).unwrap(),
+            1
+        );
+        assert_eq!(
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_400).unwrap(),
+            0
+        );
+        let friend_count = |a: &str, b: &str| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM friends WHERE user_id = ?1 AND friend_id = ?2",
+                [a, b],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(friend_count("u1", "u2"), 1);
+        assert_eq!(friend_count("u2", "u1"), 0, "双向由平台接受流程调用两次");
+
+        // 备注按方向更新；不存在的方向命中 0 行。
+        assert_eq!(set_friend_remark_via(&conn, "老板", "u1", "u2").unwrap(), 1);
+        let remark: String = conn
+            .query_row(
+                "SELECT remark FROM friends WHERE user_id = 'u1' AND friend_id = 'u2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remark, "老板");
+        assert_eq!(set_friend_remark_via(&conn, "x", "u9", "u8").unwrap(), 0);
+
+        // 单向删除：命中 1 行，重复删除 0 行。
+        assert_eq!(delete_friend_via(&conn, "u1", "u2").unwrap(), 1);
+        assert_eq!(delete_friend_via(&conn, "u1", "u2").unwrap(), 0);
+        assert_eq!(friend_count("u1", "u2"), 0);
     }
 
     #[test]
