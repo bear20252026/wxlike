@@ -198,11 +198,12 @@ pub(in crate::domain) fn ensure_active_port(
     user_id: &str,
     now: i64,
 ) -> Result<()> {
-    wxlike_identity::governance::ensure_user_active_with(&StorageSqlExec(c), user_id, now)
-        .map_err(|err| match err {
+    wxlike_identity::governance::ensure_user_active_with(&StorageSqlExec(c), user_id, now).map_err(
+        |err| match err {
             wxlike_identity::IdError::Forbidden(_) => PlatformError::Forbidden,
             other => other.into(),
-        })
+        },
+    )
 }
 
 /// 认证入口专用查询：会话有效且账号未注销，才返回 `user_id`。
@@ -227,7 +228,10 @@ pub(in crate::domain) fn lookup_live(
     match row {
         Some((user_id, expires)) if expires > now => Ok(Some(user_id)),
         Some(_) => {
-            c.execute("DELETE FROM sessions WHERE token = ?1", crate::storage::params![token])?;
+            c.execute(
+                "DELETE FROM sessions WHERE token = ?1",
+                crate::storage::params![token],
+            )?;
             Ok(None)
         }
         None => Ok(None),
@@ -285,7 +289,9 @@ impl SessionsRepo for PostgresSessionsRepo<'_> {
 
     fn insert(&self, s: &NewSession<'_>) -> Result<()> {
         self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "INSERT INTO identity_session_token(
                              token, user_id, created_at, expires_at, sid,
                              device_id, device_name, ip, last_seen, audience
@@ -301,64 +307,89 @@ impl SessionsRepo for PostgresSessionsRepo<'_> {
                     .bind(s.ip)
                     .bind(s.last_seen)
                     .bind(s.audience)
-                    .execute(conn)))
+                    .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(())
     }
 
     fn find_by_token(&self, token: &str) -> Result<Option<SessionRecord>> {
-        let row = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+        let row = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "SELECT token, user_id, sid, device_id, device_name, ip,
                                 created_at, expires_at, last_seen, audience
                          FROM identity_session_token WHERE token = $1",
                     )
                     .bind(token)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)?;
         row.as_ref().map(pg_record).transpose()
     }
 
     fn sid_by_token(&self, token: &str) -> Result<Option<String>> {
-        let sid: Option<Option<String>> = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, Option<String>>(
+        let sid: Option<Option<String>> = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query_scalar::<_, Option<String>>(
                         "SELECT sid FROM identity_session_token WHERE token = $1",
                     )
                     .bind(token)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(sid.flatten())
     }
 
     fn device_id_by_token(&self, token: &str) -> Result<Option<Option<String>>> {
         self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, Option<String>>(
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query_scalar::<_, Option<String>>(
                         "SELECT device_id FROM identity_session_token WHERE token = $1",
                     )
                     .bind(token)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)
     }
 
     fn count_for_user(&self, user_id: &str) -> Result<i64> {
         self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, i64>(
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query_scalar::<_, i64>(
                         "SELECT COUNT(*) FROM identity_session_token WHERE user_id = $1",
                     )
                     .bind(user_id)
-                    .fetch_one(conn)))
+                    .fetch_one(conn),
+                )
+            })
             .map_err(pg_error)
     }
 
     fn device_name_by_sid(&self, sid: &str) -> Result<Option<String>> {
         // 列可能为 NULL，按 Option<String> 解码；LIMIT 1 防御 sid 非唯一时
         // fetch_optional 之外的多余行（#635 P2）。
-        let name: Option<Option<String>> = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, Option<String>>(
+        let name: Option<Option<String>> = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query_scalar::<_, Option<String>>(
                         "SELECT device_name FROM identity_session_token WHERE sid = $1 LIMIT 1",
                     )
                     .bind(sid)
-                    .fetch_optional(conn)))
+                    .fetch_optional(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(name.flatten().filter(|v| !v.is_empty()))
     }
@@ -395,26 +426,39 @@ impl SessionsRepo for PostgresSessionsRepo<'_> {
     }
 
     fn delete_by_token(&self, token: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query("DELETE FROM identity_session_token WHERE token = $1")
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query("DELETE FROM identity_session_token WHERE token = $1")
                         .bind(token)
-                        .execute(conn)))
+                        .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn delete_by_user(&self, user_id: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1")
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1")
                         .bind(user_id)
-                        .execute(conn)))
+                        .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn delete_expired_batch(&self, now: i64, limit: i64) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "DELETE FROM identity_session_token
                          WHERE token IN (
                              SELECT token FROM identity_session_token
@@ -425,77 +469,111 @@ impl SessionsRepo for PostgresSessionsRepo<'_> {
                     )
                     .bind(now)
                     .bind(limit)
-                    .execute(conn)))
+                    .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn revoke_by_sid(&self, user_id: &str, sid: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "DELETE FROM identity_session_token WHERE user_id = $1 AND sid = $2",
                     )
                     .bind(user_id)
                     .bind(sid)
-                    .execute(conn)))
+                    .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn revoke_others(&self, user_id: &str, keep_token: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "DELETE FROM identity_session_token
                          WHERE user_id = $1 AND token <> $2",
                     )
                     .bind(user_id)
                     .bind(keep_token)
-                    .execute(conn)))
+                    .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn update_sid(&self, token: &str, sid: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query("UPDATE identity_session_token SET sid = $2 WHERE token = $1")
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query("UPDATE identity_session_token SET sid = $2 WHERE token = $1")
                         .bind(token)
                         .bind(sid)
-                        .execute(conn)))
+                        .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn delete_by_sid_except_token(&self, sid: &str, token: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "DELETE FROM identity_session_token WHERE sid = $1 AND token <> $2",
                     )
                     .bind(sid)
                     .bind(token)
-                    .execute(conn)))
+                    .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn delete_by_device(&self, user_id: &str, device_id: &str) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query(
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
                         "DELETE FROM identity_session_token
                          WHERE user_id = $1 AND device_id = $2",
                     )
                     .bind(user_id)
                     .bind(device_id)
-                    .execute(conn)))
+                    .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
 
     fn touch(&self, token: &str, now: i64) -> Result<usize> {
-        let result = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query("UPDATE identity_session_token SET last_seen = $2 WHERE token = $1")
-                        .bind(token)
-                        .bind(now)
-                        .execute(conn)))
+        let result = self
+            .pg
+            .with_conn(|conn| {
+                self.pg.block_on(
+                    sqlx::query(
+                        "UPDATE identity_session_token SET last_seen = $2 WHERE token = $1",
+                    )
+                    .bind(token)
+                    .bind(now)
+                    .execute(conn),
+                )
+            })
             .map_err(pg_error)?;
         Ok(result.rows_affected() as usize)
     }
@@ -660,7 +738,10 @@ pub(in crate::domain) fn device_name_by_sid(
     conn: &StorageConnection<'_>,
     sid: &str,
 ) -> Result<Option<String>> {
-    let sql = format!("SELECT device_name FROM {} WHERE sid = ?1", session_table(conn));
+    let sql = format!(
+        "SELECT device_name FROM {} WHERE sid = ?1",
+        session_table(conn)
+    );
     let row = StorageSqlExec(conn).query(
         &sql,
         &[SqlParam::Text(sid.to_string())],
@@ -690,7 +771,10 @@ pub(in crate::domain) fn device_id_by_token(
     conn: &StorageConnection<'_>,
     token: &str,
 ) -> Result<Option<Option<String>>> {
-    let sql = format!("SELECT device_id FROM {} WHERE token = ?1", session_table(conn));
+    let sql = format!(
+        "SELECT device_id FROM {} WHERE token = ?1",
+        session_table(conn)
+    );
     let row = StorageSqlExec(conn).query(
         &sql,
         &[SqlParam::Text(token.to_string())],
@@ -715,7 +799,10 @@ pub(in crate::domain) fn update_sid(
     token: &str,
     sid: &str,
 ) -> Result<usize> {
-    let sql = format!("UPDATE {} SET sid = ?2 WHERE token = ?1", session_table(conn));
+    let sql = format!(
+        "UPDATE {} SET sid = ?2 WHERE token = ?1",
+        session_table(conn)
+    );
     Ok(StorageSqlExec(conn).exec(
         &sql,
         &[
@@ -936,7 +1023,10 @@ mod tests {
             if n == 0 {
                 break;
             }
-            assert!(calls < 100, "分页必须在有限次调用内终止，不得有行永远删不到");
+            assert!(
+                calls < 100,
+                "分页必须在有限次调用内终止，不得有行永远删不到"
+            );
         }
         assert_eq!(total_deleted, EXPIRED as usize, "所有过期行都应被分批删完");
         assert_eq!(count_expired_sessions(&db, 100), 0);
@@ -1020,7 +1110,10 @@ mod tests {
             Some(Some(String::new())),
             "空串按当前实现原样保留为内层 Some(\"\")"
         );
-        assert!(got.is_some(), "行存在时外层必须是 Some，不能与外层 None 混淆");
+        assert!(
+            got.is_some(),
+            "行存在时外层必须是 Some，不能与外层 None 混淆"
+        );
     }
 
     #[test]
@@ -1297,17 +1390,17 @@ mod refresh_pg_tests {
             1
         );
         assert_eq!(
-            db.with_tx(|c| revoke_sid_refresh(c, "pg-refresh-sid", 1_200)).expect("revoke sid"),
+            db.with_tx(|c| revoke_sid_refresh(c, "pg-refresh-sid", 1_200))
+                .expect("revoke sid"),
             0
         );
         db.with_tx(|c| grant_step_up(c, user, "pg-refresh-sid", "account.export", 1_300))
             .expect("grant step-up");
         db.with_tx(|c| consume_step_up(c, user, "pg-refresh-sid", "account.export", 1_400))
             .expect("consume step-up");
-        assert!(
-            db.with_tx(|c| consume_step_up(c, user, "pg-refresh-sid", "account.export", 1_500))
-                .is_err()
-        );
+        assert!(db
+            .with_tx(|c| consume_step_up(c, user, "pg-refresh-sid", "account.export", 1_500))
+            .is_err());
     }
 
     #[test]
@@ -1382,7 +1475,9 @@ mod refresh_pg_tests {
             })
             .expect("replay commits");
         match replay {
-            super::refresh::RotateOutcome::Rejected(super::refresh::RotateReject::Replay { sid: s }) => {
+            super::refresh::RotateOutcome::Rejected(super::refresh::RotateReject::Replay {
+                sid: s,
+            }) => {
                 assert_eq!(s, sid);
             }
             other => panic!("expected replay rejection, got {other:?}"),
@@ -1390,8 +1485,12 @@ mod refresh_pg_tests {
         // 重放检测已撤销整条链：新令牌也不能再用。
         assert!(db
             .with_tx(|c| {
-                super::refresh::rotate_outcome_with(&super::StorageSqlExec(c), &rotated.refresh_token, late + 1)
-                    .map_err(Into::into)
+                super::refresh::rotate_outcome_with(
+                    &super::StorageSqlExec(c),
+                    &rotated.refresh_token,
+                    late + 1,
+                )
+                .map_err(Into::into)
             })
             .expect("second rotate commits")
             .into_result()

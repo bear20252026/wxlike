@@ -85,12 +85,7 @@ pub trait SqlExec {
     /// 负责把 `RETURNING <returning_col>` 补到同一条 INSERT 上——调用方的 SQL
     /// 不写方言。`returning_col` 必须是该表自增主键列名（当前各审计/偏好表均为 `seq`），
     /// 由调用方显式给出，避免适配器硬编码列名（#635 P2）。
-    fn insert_returning(
-        &self,
-        sql: &str,
-        params: &[SqlParam],
-        returning_col: &str,
-    ) -> Result<i64>;
+    fn insert_returning(&self, sql: &str, params: &[SqlParam], returning_col: &str) -> Result<i64>;
 
     /// 表/视图是否存在。治理域要判断平台 `users` 表是否已建（identity 独立
     /// 测试库没有它），这个探测不能写死 `sqlite_master`。

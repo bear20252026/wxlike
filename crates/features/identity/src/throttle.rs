@@ -295,41 +295,36 @@ pub fn check_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-/// 端口版 `record_failure`：计数自增与窗口重置在**单条 UPSERT** 内由数据库
-/// 原子完成（#635 P1-5），不再先 SELECT 再用 Rust 算出的绝对值回写——后者在
-/// PG 并发下会丢更新（两个事务都读到 N，各自写 N+1）。调用方仍建议包在
-/// `Db::with_tx` 里，与同事务的其它写保持一致快照；UPSERT 自身已是原子语句。
-pub fn record_failure_with<E: SqlExec + ?Sized>(
-    exec: &E,
-    bucket: &str,
-    limit: Limit,
-    now: i64,
-) -> Result<Status> {
-    // 新窗口判定与封禁时间全部下推到 SQL CASE：
-    //  * 无行（INSERT 分支）：window_start=now、attempts=1；
-    //  * 有行且仍在窗口内：window_start 不变、attempts+1；
-    //  * 有行但窗口已过：window_start=now、attempts 重置为 1；
-    //  * blocked_until 由"新 attempts >= max_attempts"决定。
-    // 注意：UPDATE SET 右侧的裸列名一律取旧行值，故 blocked_until 内层 CASE
-    // 引用的 attempts 是自增前的旧值，与外层 attempts 赋值互不影响。
-    exec.exec(
-        "INSERT INTO identity_throttle(bucket, window_start, attempts, blocked_until) \
-         VALUES(?1, ?2, 1, CASE WHEN 1 >= ?3 THEN ?2 + ?4 ELSE 0 END) \
-         ON CONFLICT(bucket) DO UPDATE SET \
-           window_start = CASE WHEN ?2 - window_start < ?5 THEN window_start ELSE ?2 END, \
-           attempts = CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END, \
-           blocked_until = CASE WHEN \
-             (CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END) >= ?3 \
-             THEN ?2 + ?4 ELSE 0 END",
-        &[
-            SqlParam::Text(bucket.to_string()),
-            SqlParam::Int(now),
-            SqlParam::Int(limit.max_attempts),
-            SqlParam::Int(limit.block_ms),
-            SqlParam::Int(limit.window_ms),
-        ],
-    )?;
-    // 回读最终状态用于返回（UPSERT 已提交到当前连接，同连接必可见）。
+/// 失败计数原子 UPSERT 语句：窗口重置与封禁时间全部在 SQL CASE 内完成。
+///
+/// 无行（INSERT 分支）：window_start=now、attempts=1；有行且仍在窗口内：
+/// window_start 不变、attempts+1；有行但窗口已过：window_start=now、attempts
+/// 重置为 1；blocked_until 由“新 attempts >= max_attempts”决定。UPDATE SET 右侧
+/// 裸列名取旧行值，故 blocked_until 内层 CASE 引用的 attempts 是自增前旧值。
+const FAILURE_UPSERT_SQL: &str = r#"
+INSERT INTO identity_throttle(bucket, window_start, attempts, blocked_until)
+VALUES(?1, ?2, 1, CASE WHEN 1 >= ?3 THEN ?2 + ?4 ELSE 0 END)
+ON CONFLICT(bucket) DO UPDATE SET
+  window_start = CASE WHEN ?2 - window_start < ?5 THEN window_start ELSE ?2 END,
+  attempts = CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END,
+  blocked_until = CASE WHEN
+    (CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END) >= ?3
+    THEN ?2 + ?4 ELSE 0 END
+"#;
+
+/// 构造 [`FAILURE_UPSERT_SQL`] 的绑定参数，顺序与占位符 ?1..?5 严格对应。
+fn failure_upsert_params(bucket: &str, now: i64, limit: Limit) -> [SqlParam; 5] {
+    [
+        SqlParam::Text(bucket.to_string()),
+        SqlParam::Int(now),
+        SqlParam::Int(limit.max_attempts),
+        SqlParam::Int(limit.block_ms),
+        SqlParam::Int(limit.window_ms),
+    ]
+}
+
+/// UPSERT 后回读最终状态；行缺失或列宽不符属于存储层数据损坏。
+fn fetch_failure_status<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<Status> {
     let values = exec
         .query(
             "SELECT attempts, blocked_until FROM identity_throttle WHERE bucket = ?1",
@@ -350,6 +345,23 @@ pub fn record_failure_with<E: SqlExec + ?Sized>(
         attempts,
         blocked_until,
     })
+}
+
+/// 端口版 `record_failure`：计数自增与窗口重置在**单条 UPSERT** 内由数据库
+/// 原子完成（#635 P1-5），不再先 SELECT 再用 Rust 算出的绝对值回写——后者在
+/// PG 并发下会丢更新（两个事务都读到 N，各自写 N+1）。调用方仍建议包在
+/// `Db::with_tx` 里，与同事务的其它写保持一致快照；UPSERT 自身已是原子语句。
+pub fn record_failure_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    bucket: &str,
+    limit: Limit,
+    now: i64,
+) -> Result<Status> {
+    exec.exec(
+        FAILURE_UPSERT_SQL,
+        &failure_upsert_params(bucket, now, limit),
+    )?;
+    fetch_failure_status(exec, bucket)
 }
 
 /// 端口版 `reset`。

@@ -297,7 +297,10 @@ const PURGE_DELETES: &[(&str, &str)] = &[
         "messages",
         "DELETE FROM group_mentions WHERE mentioned_user_id = ?1",
     ),
-    ("messages", "DELETE FROM group_mentions WHERE sender_id = ?1"),
+    (
+        "messages",
+        "DELETE FROM group_mentions WHERE sender_id = ?1",
+    ),
     (
         "messages",
         "DELETE FROM secret_verifications WHERE user_id = ?1",
@@ -429,10 +432,7 @@ pub(in crate::domain) fn throttle_record(
 }
 
 /// 成功一次即清零。
-pub(in crate::domain) fn throttle_reset(
-    conn: &StorageConnection<'_>,
-    bucket: &str,
-) -> Result<()> {
+pub(in crate::domain) fn throttle_reset(conn: &StorageConnection<'_>, bucket: &str) -> Result<()> {
     Ok(wxlike_identity::throttle::reset_with(
         &crate::storage::sql_port::StorageSqlExec(conn),
         bucket,
@@ -456,10 +456,7 @@ mod pg_tests {
         let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
         let user = "pg-account-user";
         db.with_tx(|conn| {
-            conn.execute(
-                "DELETE FROM identity_job WHERE user_id = ?1",
-                params![user],
-            )?;
+            conn.execute("DELETE FROM identity_job WHERE user_id = ?1", params![user])?;
             conn.execute(
                 "INSERT INTO identity_job(id, user_id, kind, status, requested_at) \
                  VALUES(?1, ?2, 'delete', 'queued', ?3)",
@@ -502,9 +499,8 @@ mod pg_tests {
             Ok(())
         })
         .expect("record failure");
-        assert!(
-            db.with_tx(|conn| throttle_check(conn, bucket, limit, 1_100))
-                .is_err()
-        );
+        assert!(db
+            .with_tx(|conn| throttle_check(conn, bucket, limit, 1_100))
+            .is_err());
     }
 }

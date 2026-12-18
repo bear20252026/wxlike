@@ -228,26 +228,14 @@ impl Platform {
         self.db().with_tx(|c| {
             // 闭包内先借 audience 取 &str 写会话，借用结束后再按值移动给 refresh 签发。
             let audience_str = audience.as_str();
-            let access = insert_session_on(
-                c,
-                user_id,
-                ttl_ms,
-                device_id,
-                device_name,
-                ip,
-                audience_str,
-            )?;
+            let access =
+                insert_session_on(c, user_id, ttl_ms, device_id, device_name, ip, audience_str)?;
             let digest = crate::auth::token_digest(&access);
             let sid = BackendSessionsRepo::new(c)?
                 .sid_by_token(&digest)?
                 .ok_or_else(|| PlatformError::Internal("issued session missing sid".into()))?;
             let refresh = crate::domain::repo::sessions::issue_refresh_audience(
-                c,
-                user_id,
-                &sid,
-                device_id,
-                audience,
-                now,
+                c, user_id, &sid, device_id, audience, now,
             )?;
             Ok((access, sid, refresh))
         })

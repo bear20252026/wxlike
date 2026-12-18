@@ -5,7 +5,9 @@ use crate::domain::relations::StrangerRequest;
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-pub(in crate::domain) fn row_request(r: &crate::storage::StorageRow<'_>) -> Result<StrangerRequest> {
+pub(in crate::domain) fn row_request(
+    r: &crate::storage::StorageRow<'_>,
+) -> Result<StrangerRequest> {
     Ok(StrangerRequest {
         id: r.get(0)?,
         from_uid: r.get(1)?,

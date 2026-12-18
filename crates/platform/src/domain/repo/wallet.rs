@@ -7,7 +7,6 @@
 
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-
 use crate::domain::wallet::{LedgerRow, RedpacketRow};
 use crate::error::Result;
 
@@ -96,7 +95,15 @@ pub(in crate::domain) fn log_ledger(
     conn: &StorageConnection<'_>,
     input: &LedgerEntryInput<'_>,
 ) -> Result<()> {
-    let LedgerEntryInput { user_id, kind, amount, counterparty, ref_id, memo, now } = *input;
+    let LedgerEntryInput {
+        user_id,
+        kind,
+        amount,
+        counterparty,
+        ref_id,
+        memo,
+        now,
+    } = *input;
     conn.execute(
         "INSERT INTO ledger(user_id, kind, amount, counterparty, ref_id, memo, created_at)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -155,7 +162,16 @@ pub(in crate::domain) fn insert_redpacket(
     conn: &StorageConnection<'_>,
     input: &RedpacketInsertInput<'_>,
 ) -> Result<()> {
-    let RedpacketInsertInput { id, from, conv_id, total, count, memo, now, expire_at } = *input;
+    let RedpacketInsertInput {
+        id,
+        from,
+        conv_id,
+        total,
+        count,
+        memo,
+        now,
+        expire_at,
+    } = *input;
     conn.execute(
         "INSERT INTO redpackets(id, from_uid, conv_id, total, count, claimed, claimed_total, claimers, memo, status, created_at, expire_at)
          VALUES(?1, ?2, ?3, ?4, ?5, 0, 0, '[]', ?6, 'open', ?7, ?8)",
@@ -208,22 +224,18 @@ pub(in crate::domain) fn redpacket_state(
          FROM redpackets WHERE id = ?1"
     };
     let state = conn
-        .query_row(
-            sql,
-            params![id],
-            |r| {
-                Ok(RedpacketState {
-                    total: r.get(0)?,
-                    count: r.get(1)?,
-                    claimed: r.get(2)?,
-                    claimed_total: r.get(3)?,
-                    claimers_json: r.get(4)?,
-                    status: r.get(5)?,
-                    from_uid: r.get(6)?,
-                    conv_id: r.get(7)?,
-                })
-            },
-        )
+        .query_row(sql, params![id], |r| {
+            Ok(RedpacketState {
+                total: r.get(0)?,
+                count: r.get(1)?,
+                claimed: r.get(2)?,
+                claimed_total: r.get(3)?,
+                claimers_json: r.get(4)?,
+                status: r.get(5)?,
+                from_uid: r.get(6)?,
+                conv_id: r.get(7)?,
+            })
+        })
         .optional()?;
     Ok(state)
 }
@@ -298,9 +310,11 @@ pub(in crate::domain) fn mark_expired(conn: &StorageConnection<'_>, id: &str) ->
 }
 
 pub(in crate::domain) fn total_wallets(conn: &StorageConnection<'_>) -> Result<i64> {
-    let total = conn.query_row("SELECT COALESCE(SUM(balance), 0) FROM wallets", params![], |r| {
-        r.get::<_, i64>(0)
-    })?;
+    let total = conn.query_row(
+        "SELECT COALESCE(SUM(balance), 0) FROM wallets",
+        params![],
+        |r| r.get::<_, i64>(0),
+    )?;
     Ok(total)
 }
 
@@ -342,7 +356,9 @@ mod escrow_tests {
         let p = Platform::in_memory().expect("in-memory platform");
         let a = p.register("alice", "pw").expect("register");
         p.fund(&a, 1_000, "test").expect("fund");
-        let rp = p.create_redpacket(&a, 300, 3, "包", None).expect("redpacket");
+        let rp = p
+            .create_redpacket(&a, 300, 3, "包", None)
+            .expect("redpacket");
 
         let c = p.db().acquire();
         assert_eq!(unsettled_escrow(&c, &a).expect("escrow"), 300);

@@ -95,12 +95,7 @@ pub trait RelExec {
     ) -> Result<Vec<Vec<RelValue>>>;
     /// INSERT 一行并返回自增 id（审计 seq）。`returning_col` 为该表自增主键列名，
     /// 由调用方显式给出，PG 适配器据此补 `RETURNING`（#635 P2）。
-    fn insert_returning(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        returning_col: &str,
-    ) -> Result<i64>;
+    fn insert_returning(&self, sql: &str, params: &[RelParam], returning_col: &str) -> Result<i64>;
 }
 
 impl RelExec for Connection {

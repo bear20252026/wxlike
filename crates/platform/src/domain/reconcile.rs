@@ -184,9 +184,8 @@ impl Platform {
         };
         // 对账明细 JSON 损坏必须报错，不能静默当成"无异常"——否则漏报资金不一致
         // （#635 P1-4 fail-open）。
-        let mismatches: Vec<Mismatch> = serde_json::from_str(&row.detail).map_err(|e| {
-            PlatformError::Internal(format!("reconcile detail corrupt: {e}"))
-        })?;
+        let mismatches: Vec<Mismatch> = serde_json::from_str(&row.detail)
+            .map_err(|e| PlatformError::Internal(format!("reconcile detail corrupt: {e}")))?;
         Ok(Some(ReconcileReport {
             at_ms: row.at_ms,
             users_checked: row.users_checked.max(0) as usize,

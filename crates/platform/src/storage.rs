@@ -326,8 +326,7 @@ impl PostgresPool {
         };
         // 捕获闭包 panic：保证事务连接被 ROLLBACK 并在 Tokio 上下文归还池，
         // 而不是在 unwind 中于无 runtime 的线程 drop（#635 P2）。panic 清理后原样恢复。
-        let outcome =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&port)));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&port)));
         drop(port);
         // 无论正常返回还是 panic，都把连接从 Mutex 取出；毒锁也恢复其内部连接以便清理。
         let mut conn = match tx.into_inner() {

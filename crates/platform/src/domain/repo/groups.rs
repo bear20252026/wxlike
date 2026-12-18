@@ -146,16 +146,24 @@ pub(in crate::domain) fn members(
 /// （省略 LIMIT 子句，PG 不接受 `LIMIT -1`，#635 P1-3）。
 fn members_page_sql(after_cursor: bool, unlimited: bool) -> &'static str {
     match (after_cursor, unlimited) {
-        (true, true) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
+        (true, true) => {
+            "SELECT user_id, role, my_remark, joined_at FROM group_members \
              WHERE group_id = ?1 AND (joined_at > ?2 OR (joined_at = ?2 AND user_id > ?3)) \
-             ORDER BY joined_at, user_id",
-        (true, false) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             ORDER BY joined_at, user_id"
+        }
+        (true, false) => {
+            "SELECT user_id, role, my_remark, joined_at FROM group_members \
              WHERE group_id = ?1 AND (joined_at > ?2 OR (joined_at = ?2 AND user_id > ?3)) \
-             ORDER BY joined_at, user_id LIMIT ?4",
-        (false, true) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
-             WHERE group_id = ?1 ORDER BY joined_at, user_id",
-        (false, false) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
-             WHERE group_id = ?1 ORDER BY joined_at, user_id LIMIT ?2",
+             ORDER BY joined_at, user_id LIMIT ?4"
+        }
+        (false, true) => {
+            "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             WHERE group_id = ?1 ORDER BY joined_at, user_id"
+        }
+        (false, false) => {
+            "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             WHERE group_id = ?1 ORDER BY joined_at, user_id LIMIT ?2"
+        }
     }
 }
 

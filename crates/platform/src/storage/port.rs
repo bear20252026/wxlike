@@ -187,6 +187,89 @@ fn pg_sql(sql: &str) -> String {
     super::pg_upsert::qualify_upsert_self_refs(&converted)
 }
 
+/// 复制引号包裹的字符串/标识符正文（含闭合引号）；`quote quote` 视为转义。
+/// 调用前起始引号已写入 `out`。
+fn copy_quoted_body(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    quote: char,
+    out: &mut String,
+) {
+    loop {
+        let Some(d) = chars.next() else { break };
+        out.push(d);
+        if d != quote {
+            continue;
+        }
+        if chars.peek() == Some(&quote) {
+            if let Some(escaped) = chars.next() {
+                out.push(escaped);
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+/// 复制行注释正文到换行前（不含换行本身）；起始的第二个 `-` 由本函数消费。
+fn copy_line_comment(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    if let Some(dash) = chars.next() {
+        out.push(dash);
+    }
+    while let Some(&d) = chars.peek() {
+        if d == '\n' {
+            break;
+        }
+        if let Some(ch) = chars.next() {
+            out.push(ch);
+        }
+    }
+}
+
+/// 块注释内部：复制当前字符并维护嵌套深度，返回更新后的深度。
+fn advance_block_comment(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+    c: char,
+    depth: i32,
+) -> i32 {
+    out.push(c);
+    if c == '/' && chars.peek() == Some(&'*') {
+        if let Some(star) = chars.next() {
+            out.push(star);
+        }
+        return depth + 1;
+    }
+    if c == '*' && chars.peek() == Some(&'/') {
+        if let Some(slash) = chars.next() {
+            out.push(slash);
+        }
+        return depth - 1;
+    }
+    depth
+}
+
+/// 块注释起始：消费第二个 `*`（起始 `/` 已由调用方写入）。
+fn start_block_comment(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    if let Some(star) = chars.next() {
+        out.push(star);
+    }
+}
+
+/// 把 `?N` 占位符的数字部分读出并改写为 `$N`；无数字时保留裸 `?`。
+fn convert_placeholder(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    let mut digits = String::new();
+    while let Some(d) = chars.peek().copied().filter(char::is_ascii_digit) {
+        digits.push(d);
+        chars.next();
+    }
+    if digits.is_empty() {
+        out.push('?');
+    } else {
+        out.push('$');
+        out.push_str(&digits);
+    }
+}
+
 /// 词法感知地把 `?N` 占位符转成 `$N`；非占位符的 `?`（如 PG jsonb 操作符）保留。
 fn convert_placeholders(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
@@ -194,77 +277,32 @@ fn convert_placeholders(sql: &str) -> String {
     let mut block_depth = 0i32;
     while let Some(c) = chars.next() {
         if block_depth > 0 {
-            out.push(c);
-            if c == '/' && chars.peek() == Some(&'*') {
-                out.push(chars.next().expect("peeked '*'"));
-                block_depth += 1;
-            } else if c == '*' && chars.peek() == Some(&'/') {
-                out.push(chars.next().expect("peeked '/'"));
-                block_depth -= 1;
-            }
+            block_depth = advance_block_comment(&mut chars, &mut out, c, block_depth);
             continue;
         }
         match c {
             // 单引号字符串：复制到闭合引号，`''` 为转义引号。
             '\'' => {
                 out.push(c);
-                loop {
-                    let Some(d) = chars.next() else { break };
-                    out.push(d);
-                    if d == '\'' {
-                        if chars.peek() == Some(&'\'') {
-                            out.push(chars.next().expect("peeked escaped quote"));
-                        } else {
-                            break;
-                        }
-                    }
-                }
+                copy_quoted_body(&mut chars, '\'', &mut out);
             }
             // 双引号标识符：复制到闭合引号，`""` 为转义引号。
             '"' => {
                 out.push(c);
-                loop {
-                    let Some(d) = chars.next() else { break };
-                    out.push(d);
-                    if d == '"' {
-                        if chars.peek() == Some(&'"') {
-                            out.push(chars.next().expect("peeked escaped quote"));
-                        } else {
-                            break;
-                        }
-                    }
-                }
+                copy_quoted_body(&mut chars, '"', &mut out);
             }
             // 行注释：原样复制到换行（不含换行本身）。
             '-' if chars.peek() == Some(&'-') => {
                 out.push(c);
-                out.push(chars.next().expect("peeked '-'"));
-                while let Some(&d) = chars.peek() {
-                    if d == '\n' {
-                        break;
-                    }
-                    out.push(chars.next().expect("peeked char"));
-                }
+                copy_line_comment(&mut chars, &mut out);
             }
             // 块注释开始：进入嵌套计数。
             '/' if chars.peek() == Some(&'*') => {
                 out.push(c);
-                out.push(chars.next().expect("peeked '*'"));
+                start_block_comment(&mut chars, &mut out);
                 block_depth = 1;
             }
-            '?' => {
-                let mut digits = String::new();
-                while let Some(&d) = chars.peek().filter(char::is_ascii_digit) {
-                    digits.push(d);
-                    chars.next();
-                }
-                if digits.is_empty() {
-                    out.push('?');
-                } else {
-                    out.push('$');
-                    out.push_str(&digits);
-                }
-            }
+            '?' => convert_placeholder(&mut chars, &mut out),
             _ => out.push(c),
         }
     }
@@ -770,9 +808,14 @@ mod pg_sql_tests {
         let sql = "insert or ignore into t(a) values(?1) returning id";
         let out = pg_sql(sql);
         let upper = out.to_ascii_uppercase();
-        let conflict = upper.find("ON CONFLICT DO NOTHING").expect("conflict clause");
+        let conflict = upper
+            .find("ON CONFLICT DO NOTHING")
+            .expect("conflict clause");
         let returning = upper.find("RETURNING").expect("returning clause");
-        assert!(conflict < returning, "conflict must precede RETURNING: {out}");
+        assert!(
+            conflict < returning,
+            "conflict must precede RETURNING: {out}"
+        );
         assert!(out.contains("$1"), "{out}");
     }
 
