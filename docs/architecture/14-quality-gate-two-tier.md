@@ -47,4 +47,63 @@
   census 断言改 **108**，并把 skipped 集合锁成精确清单（理由非空）。
   同时补 PG 侧 `group_mentions` 的列/主键/索引形状断言，以及 `users` 视图与 `identity_user`
   缺失的 `gender/region/phone` 三列——只改数字不算修完。
+
+## 4. 为什么只保留单一 `gate` context（#593 门禁定性，2026-12-18 实测）
+
+> 本节由 audit-gov 线按 core 线 PR #601 的交接补写；事实均在 `230a187` 只读核实。
+> 结论：**不把 `performance`、`mobile-android` 等另加为分支保护 required context**，
+> 分支保护只认 `gate` 一个 context，skip 语义由 `ci/jobs/build/gate.py` 统一解释。
+
+### 4.1 两个易混作业的真实状态
+
+- **`performance` 是 tier 性 skipped，不是 pending 卡住**：
+  `ci/jobs/performance/job.yml:5` 的 job 级条件为
+  `(needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'`。
+  quick PR（`full_tier=false`）下该条件不满足，作业为 `skipped`；`gate.py` 的
+  `select_skips_job()` 把这种 `full_tier` 全局 AND 门跳过判为 **explained skip**，
+  不会让 `gate` 变红。
+- **`mobile-android` 是全量硬跑，不是步骤内自检跳过**：
+  `ci/jobs/mobile-android/job.yml` **没有 job 级 `if`**，也没有 step 级
+  `if` / `continue-on-error` / allowlist；它真跑 cargo-ndk 三 ABI 交叉编译、
+  `testDebugUnitTest`（硬断言 `tests>0`，否则 failure）、`assembleDebug` 与 APK
+  三 ABI `.so` 断言，缺任一输入立即 `exit 1`（fail-closed）。它已在
+  `ci/jobs/policy/required-checks.json` 的 `required` 列表与 `ci/jobs/audit/job.yml`
+  的 `gate.needs` 中；core 线 PR #601 上实测约 10m1s pass。
+- 对照：`mobile-ios` 同样无 job 级 `if`，但**非阻断**（不在 `required-checks.json`
+  / `gate.needs`）；非 macOS 时 `xcodebuild`/xcframework 步骤走 step 级 skip。
+  旧 Flutter `android`/`ios` 作业已删除（`ci/jobs/mobile/job.yml`、
+  `ci/jobs/mobile-release/job.yml` 在 `230a187` 为 `jobs: {}`，P2-8 / ADR-29），
+  不再是 `if: false`。
+
+### 4.2 现行单一 gate + 解释性聚合
+
+- 分支保护（`main`）`required_status_checks.contexts=["gate"]`（app_id=15368，
+  2026-12-18 `gh api` 只读核实）；`gate` 作业 `if: always()`，`needs` 聚合
+  `required-checks.json` 中的作业（含 `performance`、`mobile-android`，不含 `mobile-ios`）。
+- `ci/jobs/build/gate.py` 的裁决：`success` 为绿；`skipped` **仅在可解释时为绿**——
+  要么是 C0 `select` 路径选择跳过（`select_skips_job`），要么登记在
+  `ci/jobs/policy/disabled-jobs.json` 的显式退役；**未解释的 skip 判红**，
+  从而关闭"作业被静默跳过却假绿"的口子。`gate` 失败时日志会列出
+  `required jobs are not green` 与 `path-selected skips`。
+
+### 4.3 为什么不把每个作业都加为分支保护 required context
+
+1. **GitHub 官方语义：skipped 的 required check 不阻断合并。**
+   - *About status checks*："A job that is skipped will report its status as 'Success'.
+     It will not prevent a pull request from merging, even if it is a required check."
+     （`skipped` 在依赖检查中按 success 处理。）
+   - *About protected branches*："Required status checks must have a `successful`,
+     `skipped`, or `neutral` status before collaborators can make changes to a protected branch."
+   - 来源（访问日期 2026-12-18）：
+     - <https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/about-status-checks>
+     - <https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches>
+2. 因此把 `performance`（quick PR 必 skip）或 `mobile-android`（全量硬跑）各自加为
+   分支保护 required context，并不会比单一 `gate` 提供更强的保证：skip 在分支保护层
+   本就不阻断，而真正的"未解释 skip / 失败"裁决已由 `gate.py` 统一完成。
+3. 双轨（分支保护 contexts + `gate.py`）会让"路径/tier 跳过"与"失败"在两个层面重复
+   表达，容易在 quick PR 上产生歧义或误判；单一 `gate` context 让分支保护只回答
+   "聚合门是否绿"，`gate.py` 负责"绿得是否可解释"，职责清晰。
+4. 若未来要让某作业（如 `mobile-android`）在分支保护层也独立可见，应先确认其在所有
+   PR tier 下都不会 skip（它当前确实无 job 级 `if`），并同步更新 `required-checks.json`、
+   `gate.needs` 与本文；但这属于门禁策略变更，需 owner 拍板，本线不擅自改分支保护。
   诊断见 `artifacts/agent-reports/pg-census-triage.md`。

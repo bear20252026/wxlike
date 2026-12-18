@@ -1,74 +1,5 @@
-diff --git a/ci/jobs/mobile-android/job.yml b/ci/jobs/mobile-android/job.yml
-index 35e060c..a824556 100644
---- a/ci/jobs/mobile-android/job.yml
-+++ b/ci/jobs/mobile-android/job.yml
-@@ -10,8 +10,11 @@ jobs:
-   #     continue-on-error、无 allowlist）：
-   #       1. Android architecture guard（纯静态守卫，versionName=0.6.0）；
-   #       2. UniFFI Kotlin 绑定生成 + verify-bindings 契约校验；
--  #       3. setup-java Temurin 17（AGP 8.7.3 要求 JDK 17）+ Android SDK
--  #          （platforms;android-35 / build-tools;35.0.0 / NDK）；
-+  #       3. setup-java Temurin 17（当前 AGP 8.7.3 要求 JDK 17）+ Android SDK
-+  #          （活跃：platforms;android-35 / build-tools;35.0.0 / NDK 27.2.12479018；
-+  #           另追加预装 android-37 / build-tools;36.0.0 / NDK 28.2.13676358，
-+  #           为 android 线合并后 bump 到 compileSdk37 + AGP 9.5.3 + Gradle 9.6.0 预热，
-+  #           本 PR 不切换活跃版本，保留 35 以维持绿灯）；
-   #       4. cargo-ndk 三 ABI 交叉编译 libwxlike_ffi.so（步骤内先断言 so_ready=1，
-   #          缺输入立即 exit 1 并打印 so_missing，绝不静默跳过）；
-   #       5. 三 ABI .so 拷入 app/src/main/jniLibs/ 并逐个断言存在且非空；
-@@ -76,9 +79,12 @@ jobs:
-         # 绑定已由上一步生成，这里用 --skip-build 只做静态交叉校验；
-         # 本地默认（不带 --skip-build）会先跑 cargo build + regenerate。
-         run: node scripts/mobile/verify-bindings.mjs --skip-build
--      # 显式安装 AGP 8.7.3 / compileSdk 35 所需平台与构建工具，并固定 NDK 版本，
-+      # 显式安装当前 AGP 8.7.3 / compileSdk 35 所需平台与构建工具，并固定 NDK 版本，
-       # 不依赖 runner 镜像预装集合（与 .github/workflows/mobile-apk.yml 同一配方）。
--      - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
-+      # 追加式预装 android-37 / build-tools;36.0.0 / NDK 28.2.13676358：仅为 android 线
-+      # 合并后的 bump PR（compileSdk/targetSdk=37、AGP 9.5.3、Gradle 9.6.0）预热，
-+      # 不删除/不切换 35 与 NDK 27.2，当前 gradle 构建仍走 35 活跃集，保证本 PR 绿灯。
-+      - name: Install Android SDK packages (active android-35 + pre-staged android-37)
-         shell: bash
-         run: |
-           set -euo pipefail
-@@ -88,7 +94,10 @@ jobs:
-           "$SDKMANAGER" --install \
-             "platforms;android-35" \
-             "build-tools;35.0.0" \
--            "ndk;27.2.12479018"
-+            "ndk;27.2.12479018" \
-+            "platforms;android-37" \
-+            "build-tools;36.0.0" \
-+            "ndk;28.2.13676358"
-       # preflight 仅作诊断输出（KEY=VALUE 写入 GITHUB_OUTPUT）；后续构建步骤不依赖
-       # step 级 if，而是在各自 run 内部重新断言 ready=1，缺输入立即 exit 1（fail-closed）。
-       - name: Android NDK/SDK + Gradle preflight (diagnostic)
-diff --git a/ci/jobs/generated/ci.yml b/ci/jobs/generated/ci.yml
-index 8126708..6dd1b9c 100644
---- a/ci/jobs/generated/ci.yml
-+++ b/ci/jobs/generated/ci.yml
-@@ -778,9 +778,9 @@ jobs:
-     - name: Verify shell↔core contract (actions / FFI types / core methods)
-       shell: bash
-       run: node scripts/mobile/verify-bindings.mjs --skip-build
--    - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
-+    - name: Install Android SDK packages (active android-35 + pre-staged android-37)
-       shell: bash
--      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\"\n"
-+      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\" \\\n  \"platforms;android-37\" \\\n  \"build-tools;36.0.0\" \\\n  \"ndk;28.2.13676358\"\n"
-     - name: Android NDK/SDK + Gradle preflight (diagnostic)
-       id: preflight
-       shell: bash
-diff --git a/ci/jobs/generated/SHA256SUMS b/ci/jobs/generated/SHA256SUMS
-index b4f2fd5..39af880 100644
---- a/ci/jobs/generated/SHA256SUMS
-+++ b/ci/jobs/generated/SHA256SUMS
-@@ -1,2 +1,2 @@
--ca12cda3912c65772dc0134a4e2d201d577ece87e49cf4bddeea1f4414e17617  ci.yml
-+cd627cf12b85552ac561df3d8bc6714216461cbf676d8406d0ba13e8be36079c  ci.yml
- 8420c53fe9d3e63f0fc37bb1b4e33f910365e94e6eb459ec58f080d70a3dea90  release.yml
 diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
-index 8126708..6dd1b9c 100644
+index 8126708..a582166 100644
 --- a/.github/workflows/ci.yml
 +++ b/.github/workflows/ci.yml
 @@ -778,9 +778,9 @@ jobs:
@@ -76,10 +7,65 @@ index 8126708..6dd1b9c 100644
        shell: bash
        run: node scripts/mobile/verify-bindings.mjs --skip-build
 -    - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
-+    - name: Install Android SDK packages (active android-35 + pre-staged android-37)
++    - name: Install Android SDK packages (active android-35 + pre-staged android-37/build-tools36)
        shell: bash
 -      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\"\n"
-+      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\" \\\n  \"platforms;android-37\" \\\n  \"build-tools;36.0.0\" \\\n  \"ndk;28.2.13676358\"\n"
++      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\" \\\n  \"platforms;android-37\" \\\n  \"build-tools;36.0.0\"\n"
      - name: Android NDK/SDK + Gradle preflight (diagnostic)
        id: preflight
        shell: bash
+diff --git a/ci/jobs/generated/SHA256SUMS b/ci/jobs/generated/SHA256SUMS
+index b4f2fd5..639db37 100644
+--- a/ci/jobs/generated/SHA256SUMS
++++ b/ci/jobs/generated/SHA256SUMS
+@@ -1,2 +1,2 @@
+-ca12cda3912c65772dc0134a4e2d201d577ece87e49cf4bddeea1f4414e17617  ci.yml
++cfe1c4f5bfc54dd8fa3610cb1abc35122c29a59a3864ed19aae37cf6f5d494d2  ci.yml
+ 8420c53fe9d3e63f0fc37bb1b4e33f910365e94e6eb459ec58f080d70a3dea90  release.yml
+diff --git a/ci/jobs/generated/ci.yml b/ci/jobs/generated/ci.yml
+index 8126708..a582166 100644
+--- a/ci/jobs/generated/ci.yml
++++ b/ci/jobs/generated/ci.yml
+@@ -778,9 +778,9 @@ jobs:
+     - name: Verify shell↔core contract (actions / FFI types / core methods)
+       shell: bash
+       run: node scripts/mobile/verify-bindings.mjs --skip-build
+-    - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
++    - name: Install Android SDK packages (active android-35 + pre-staged android-37/build-tools36)
+       shell: bash
+-      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\"\n"
++      run: "set -euo pipefail\nSDKMANAGER=\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\ntest -x \"$SDKMANAGER\"\nyes | \"$SDKMANAGER\" --licenses >/dev/null 2>&1 || true\n\"$SDKMANAGER\" --install \\\n  \"platforms;android-35\" \\\n  \"build-tools;35.0.0\" \\\n  \"ndk;27.2.12479018\" \\\n  \"platforms;android-37\" \\\n  \"build-tools;36.0.0\"\n"
+     - name: Android NDK/SDK + Gradle preflight (diagnostic)
+       id: preflight
+       shell: bash
+diff --git a/ci/jobs/mobile-android/job.yml b/ci/jobs/mobile-android/job.yml
+index 35e060c..bc05362 100644
+--- a/ci/jobs/mobile-android/job.yml
++++ b/ci/jobs/mobile-android/job.yml
+@@ -76,9 +76,12 @@ jobs:
+         # 绑定已由上一步生成，这里用 --skip-build 只做静态交叉校验；
+         # 本地默认（不带 --skip-build）会先跑 cargo build + regenerate。
+         run: node scripts/mobile/verify-bindings.mjs --skip-build
+-      # 显式安装 AGP 8.7.3 / compileSdk 35 所需平台与构建工具，并固定 NDK 版本，
+-      # 不依赖 runner 镜像预装集合（与 .github/workflows/mobile-apk.yml 同一配方）。
+-      - name: Install Android SDK packages (platforms;android-35 / build-tools;35.0.0 / NDK)
++      # 显式安装 AGP 8.7.3 / compileSdk 35 活跃集（platforms;android-35 /
++      # build-tools;35.0.0 / NDK 27.2.12479018；NDK 27.2 已由 core 线 PR #601 实测可用），
++      # 并追加式预装 android-37 平台与 build-tools;36.0.0，为 android 线 AGP 9.5.3 /
++      # compileSdk=targetSdk=37 的后续 bump PR 预热；本作业活跃构建仍走 35 集。
++      # NDK 28.2 暂不预装：NDK 升级非必需前置，留待 android 线在 bump PR 单独验证。
++      - name: Install Android SDK packages (active android-35 + pre-staged android-37/build-tools36)
+         shell: bash
+         run: |
+           set -euo pipefail
+@@ -88,7 +91,9 @@ jobs:
+           "$SDKMANAGER" --install \
+             "platforms;android-35" \
+             "build-tools;35.0.0" \
+-            "ndk;27.2.12479018"
++            "ndk;27.2.12479018" \
++            "platforms;android-37" \
++            "build-tools;36.0.0"
+       # preflight 仅作诊断输出（KEY=VALUE 写入 GITHUB_OUTPUT）；后续构建步骤不依赖
+       # step 级 if，而是在各自 run 内部重新断言 ready=1，缺输入立即 exit 1（fail-closed）。
+       - name: Android NDK/SDK + Gradle preflight (diagnostic)
