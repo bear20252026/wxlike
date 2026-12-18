@@ -142,7 +142,7 @@ async fn drained_bundle_reports_empty_and_refill_works() {
     let state = platform();
     let app = app(state.clone());
     let (alice_id, alice_token) = signup(&app, "alice").await;
-    let (bob_id, bob_token) = signup(&app, "bob").await;
+    let (_, bob_token) = signup(&app, "bob").await;
     befriend(&app, &bob_token, &alice_token, &alice_id).await;
     // publish exactly one one-time key — a real signed bundle (the directory
     // rejects hand-crafted key strings since AR-1: shape + signature checks)
@@ -303,7 +303,7 @@ async fn directory_backed_session_establishment_works() {
     let state = platform();
     let app = app(state.clone());
     let (alice_id, alice_token) = signup(&app, "alice").await;
-    let (_, bob_token) = signup(&app, "bob").await;
+    let (bob_id, bob_token) = signup(&app, "bob").await;
     befriend(&app, &bob_token, &alice_token, &alice_id).await;
     let mut alice = Crypto::new(Device::new());
     let mut bob = Crypto::new(Device::new());
