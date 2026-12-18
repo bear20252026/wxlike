@@ -5,7 +5,7 @@
 import { ACTIONS, type EventEnvelope } from "../../shell/core-contract";
 import type { ServiceContext } from "./context";
 import { ResumeCoordinator, type ResumeGapContext } from "./cursor";
-import { asNumber, asRecord, asString, normalizeConversation, normalizeMessage, normalizePreferences } from "./normalize";
+import { asNumber, asRecord, asString, mergeMessages, normalizeConversation, normalizeMessage, normalizePreferences } from "./normalize";
 
 export interface EventsDomainDeps {
   applyAuthProjection: (raw: unknown) => void;
@@ -29,9 +29,14 @@ export function createEventsDomain(ctx: ServiceContext, deps: EventsDomainDeps):
   function applyMessageCreated(payload: unknown): void {
     const msg = normalizeMessage(payload);
     if (msg.conv_id) {
+      // 走 mergeMessages 按 msg_id/client_msg_id 去重：乐观发送后收到的服务端回显
+      // 不得再 append 成第二条（issue #637 P1-5 状态漂移）。
       ctx.messageStore.set((p) => ({
         ...p,
-        byConv: { ...p.byConv, [msg.conv_id]: [...(p.byConv[msg.conv_id] ?? []), msg] },
+        byConv: {
+          ...p.byConv,
+          [msg.conv_id]: mergeMessages(p.byConv[msg.conv_id] ?? [], [msg]),
+        },
       }));
     }
   }
@@ -151,7 +156,14 @@ export function createEventsDomain(ctx: ServiceContext, deps: EventsDomainDeps):
     const tasks: Array<Promise<unknown>> = [];
     for (const id of actionIds) {
       const task = refetchOne(id);
-      if (task) tasks.push(task.catch(() => undefined));
+      if (task) {
+        // 单个投影重拉失败不得中断其余重拉，但必须留可观测告警，不许空体吞错（#637 P1-5）。
+        tasks.push(
+          task.catch((err) => {
+            console.warn(`[events-domain] 重拉投影失败（${id}）：`, err);
+          }),
+        );
+      }
     }
     await Promise.allSettled(tasks);
   }

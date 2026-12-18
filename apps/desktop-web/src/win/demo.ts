@@ -55,6 +55,15 @@ let cached: boolean | null = null;
 
 /** 当前是否处于演示态。首次调用后缓存，避免每帧重算。 */
 export function isDemoMode(): boolean {
+  // 生产构建（vite build 下 import.meta.env.DEV === false）强制关闭演示态：
+  // URL 参数 / localStorage / 宿主注入都不得在生产激活，否则可绕过应用锁屏
+  // （issue #637 P1-5）。仅 DEV 与测试构建（vitest 下 DEV=true）允许显式开启；
+  // 测试 setter 也只在 DEV 下生效，生产包即使被注入也会在此被压回 false。
+  if (import.meta.env.DEV !== true) {
+    if (cached !== false) cached = false;
+    if (typeof document !== "undefined") delete document.documentElement.dataset.wxDemo;
+    return false;
+  }
   if (cached === null) {
     cached = fromInjection() || fromQuery() || fromStorage();
     if (cached && typeof document !== "undefined") {
