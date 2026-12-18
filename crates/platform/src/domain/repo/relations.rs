@@ -42,11 +42,14 @@ pub(in crate::domain) fn delete_block(
     )
 }
 
+/// 某用户拉黑的全部 id（按拉黑时间升序）。
+///
+/// 规则与 SQL 收敛到 [`wxlike_relations::friend::blocked_ids_via`]（经 `RelExec`
+/// 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
+/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值与排序语义不变。
 pub(in crate::domain) fn blocked_ids(c: &StorageConnection<'_>, user: &str) -> Result<Vec<String>> {
-    let stmt =
-        c.prepare("SELECT blocked_id FROM blocks WHERE user_id = ?1 ORDER BY created_at")?;
-    let rows = stmt.query_map(params![user], |r| r.get::<_, String>(0))?;
-    rows.collect::<std::result::Result<_, _>>()
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::blocked_ids_via(&exec, user).map_err(Into::into)
 }
 
 /// 单方向拉黑判定：`user` 是否被 `by` 拉黑（方向敏感）。
