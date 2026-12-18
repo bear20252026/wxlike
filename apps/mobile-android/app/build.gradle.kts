@@ -150,8 +150,9 @@ android {
     sourceSets {
         getByName("main") {
             // AGP 9 built-in Kotlin：Kotlin 源目录走 android.sourceSets.kotlin；
-            // directories 为官方推荐可变集合写法（kotlin.srcDir 已在 Gradle 9.6 弃用）。
-            kotlin.directories += ffiGeneratedDir
+            // AGP 9.5 的 directories 为 MutableSet<String>（CI 编译报错实证），
+            // 故用绝对路径字符串 add（kotlin.srcDir 已在 Gradle 9.6 弃用）。
+            kotlin.directories.add(ffiGeneratedDir.absolutePath)
         }
     }
 
