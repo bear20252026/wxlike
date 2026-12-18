@@ -20,10 +20,10 @@
     "docker/build-push-action@v6": "10e90e3645eae34f1e60eeb005ba3a3d33f178e8",
     "docker/login-action@v3": "c94ce9fb468520275223c153574b00df6fe4bcc9",
     "docker/setup-buildx-action@v3": "8d2750c68a42422c14e847fe6c8ac0403b4cbd6f",
-    "sigstore/cosign-installer@v3": "f713795cb21599bc4e5c4b58cbad1da852d7eeb9",
+    "sigstore/cosign-installer@v3": "398d4b0eeef1380460a10c8013a76f728fb906ac",
     "subosito/flutter-action@v2": "1a449444c387b1966244ae4d4f8c696479add0b2",
-    "Swatinem/rust-cache@v2": "e9d7b9f1e587218970671bac74e5511ed9506e6a",
-    "taiki-e/install-action@v2": "1e29709c0ec63babbe8f266397a465f29a825f91",
+    "Swatinem/rust-cache@v2": "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+    "taiki-e/install-action@v2": "796b71f44efba433c90f3fb578eeb2fc2e0c364c",
     "aquasecurity/trivy-action@v0.36.0": "ed142fd0673e97e23eac54620cfb913e5ce36c25"
   },
   "npm_tools": {
