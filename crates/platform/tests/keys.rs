@@ -142,7 +142,7 @@ async fn drained_bundle_reports_empty_and_refill_works() {
     let state = platform();
     let app = app(state.clone());
     let (alice_id, alice_token) = signup(&app, "alice").await;
-    let (_, bob_token) = signup(&app, "bob").await;
+    let (bob_id, bob_token) = signup(&app, "bob").await;
     befriend(&app, &bob_token, &alice_token, &alice_id).await;
     // publish exactly one one-time key — a real signed bundle (the directory
     // rejects hand-crafted key strings since AR-1: shape + signature checks)
@@ -337,15 +337,17 @@ async fn directory_backed_session_establishment_works() {
         .1,
     )
     .unwrap();
+    // #634 P0-1：bundle 必须绑定到请求的 peer user_id（这里是真实 alice_id），
+    // 会话两侧存储键也用真实 user_id，而不是展示名 "alice"/"bob"。
     let sealed = bob
-        .encrypt_dm("alice", &claimed, b"hello through the directory")
+        .encrypt_dm(&alice_id, &claimed, b"hello through the directory")
         .unwrap();
     assert!(sealed.pre_key);
     assert_eq!(
-        alice.decrypt_dm("bob", &sealed).unwrap(),
+        alice.decrypt_dm(&bob_id, &sealed).unwrap(),
         b"hello through the directory".to_vec()
     );
-    assert!(alice.has_session_with("bob"));
+    assert!(alice.has_session_with(&bob_id));
 }
 
 /// Direct library-level check of the claim transaction (no HTTP), including
