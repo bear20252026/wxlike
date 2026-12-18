@@ -8,17 +8,16 @@
 //! 覆盖：
 //! 1. 组合根纯映射：`StorageProfile::parse` → `MessageBackend`（sqlite 默认 / postgres）。
 //! 2. 全栈守卫：PG 模式在 W1b 阶段 fail-fast（hub 写路径 W1d / 投影 W1c 未就绪）。
-//! 3. PG 读端口装配：`build_message_read_port` 经 `PgMessageStore::open` 连上真实 PG，
-//!    并通过 `Arc<dyn MessageStorePort>` 做 head_seq/fetch/seq_of 读分派。
+//! 3. PG 读端口装配（纯 PG smoke）：`build_message_read_port` 经 `PgMessageStore::open`
+//!    连上真实 PG，PG 分支不打开任何 SQLite（`sqlite` 入参传 `None`），并通过
+//!    `Arc<dyn MessageStorePort>` 做 head_seq/fetch/seq_of 读分派。
 //!
 //! 本测试不启动整个 `start_stack`（它会另开 SQLite sidecar、QUIC/后台 worker），
 //! 只直接验证组合根的后端选择与读端口装配接缝；默认 SQLite 全栈零回归由既有
 //! `server/tests/*_api.rs`（history_search_api / conversations_archive_api /
 //! mailbox_mirror / seq_concurrency_api 等）在 `test (ubuntu/windows)` 覆盖。
 
-use std::sync::Arc;
-
-use wxlike_message::{MessageStore, OwnerType, PgMessageStore};
+use wxlike_message::{OwnerType, PgMessageStore};
 use wxlike_platform::storage::StorageProfile;
 use wxlike_server::message_backend::{
     build_message_read_port, ensure_stack_message_backend, message_backend_from_profile,
@@ -94,11 +93,10 @@ async fn postgres_message_read_port_assembles_and_reads() {
         .expect("append m2")
         .expect("new seq m2");
 
-    // 组合根装配：PG backend → Arc<dyn MessageStorePort>（SQLite 入参在 PG 分支不使用，
-    // 传一个内存库占位以保持统一签名）。
+    // 组合根装配：PG backend → Arc<dyn MessageStorePort>。PG 分支不打开任何 SQLite
+    // （sqlite 入参传 None），这是纯 PG 装配 smoke：连接与读端口分派全部走真实 PG。
     let backend = MessageBackend::Postgres { url: url.clone() };
-    let dummy_sqlite = Arc::new(MessageStore::open(None).expect("dummy in-memory sqlite"));
-    let port = build_message_read_port(&backend, dummy_sqlite)
+    let port = build_message_read_port(&backend, None)
         .await
         .expect("build PG read port");
 

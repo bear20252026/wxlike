@@ -69,18 +69,25 @@ pub fn sqlite_read_port(sqlite: Arc<MessageStore>) -> Arc<dyn MessageStorePort> 
 
 /// 装配 history 读路径使用的后端中立端口。
 ///
-/// * SQLite：复用调用方已打开的共享 [`MessageStore`]（[`sqlite_read_port`]）。
-/// * PostgreSQL：原生 async 连接 [`PgMessageStore`] 并包成 `Arc<dyn MessageStorePort>`。
+/// * SQLite：复用调用方已打开的共享 [`MessageStore`]（[`sqlite_read_port`]），
+///   因此 `sqlite` 必须为 `Some`。
+/// * PostgreSQL：原生 async 连接 [`PgMessageStore`] 并包成 `Arc<dyn MessageStorePort>`；
+///   PG 分支不触碰 SQLite，`sqlite` 可传 `None`（纯 PG 装配 smoke 据此避免为占位
+///   而额外打开一个内存 SQLite）。
 ///
 /// 注意：PG 分支在 W1b 全栈启动时被 [`ensure_stack_message_backend`] 提前拦截，
 /// 目前主要由 pg-integration 的 env-gated 集成测试直接调用验证；W1c/W1d 放开
 /// 全栈 PG 后即成为生产装配路径。
 pub async fn build_message_read_port(
     backend: &MessageBackend,
-    sqlite: Arc<MessageStore>,
+    sqlite: Option<Arc<MessageStore>>,
 ) -> anyhow::Result<Arc<dyn MessageStorePort>> {
     match backend {
-        MessageBackend::Sqlite => Ok(sqlite_read_port(sqlite)),
+        MessageBackend::Sqlite => {
+            let sqlite = sqlite
+                .ok_or_else(|| anyhow::anyhow!("sqlite 后端装配需要共享 MessageStore 实例"))?;
+            Ok(sqlite_read_port(sqlite))
+        }
         MessageBackend::Postgres { url } => {
             let pg = PgMessageStore::open(url)
                 .await
