@@ -127,7 +127,9 @@ struct FcmConnector {
 /// 明文 / TLS 两种底层流的统一枚举，供 hyper-util 的 `TokioIo` 包装。
 enum IoStream {
     Plain(tokio::net::TcpStream),
-    Tls(tokio_rustls::client::TlsStream<tokio::net::TcpStream>),
+    /// TLS 流体积远大于明文 TcpStream；装箱避免整个枚举随 TLS 状态膨胀
+    /// （clippy::large_enum_variant）。
+    Tls(Box<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>),
 }
 
 impl tokio::io::AsyncRead for IoStream {
@@ -138,7 +140,7 @@ impl tokio::io::AsyncRead for IoStream {
     ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             IoStream::Plain(s) => Pin::new(s).poll_read(cx, buf),
-            IoStream::Tls(s) => Pin::new(s).poll_read(cx, buf),
+            IoStream::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
         }
     }
 }
@@ -151,21 +153,21 @@ impl tokio::io::AsyncWrite for IoStream {
     ) -> Poll<std::io::Result<usize>> {
         match self.get_mut() {
             IoStream::Plain(s) => Pin::new(s).poll_write(cx, buf),
-            IoStream::Tls(s) => Pin::new(s).poll_write(cx, buf),
+            IoStream::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             IoStream::Plain(s) => Pin::new(s).poll_flush(cx),
-            IoStream::Tls(s) => Pin::new(s).poll_flush(cx),
+            IoStream::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             IoStream::Plain(s) => Pin::new(s).poll_shutdown(cx),
-            IoStream::Tls(s) => Pin::new(s).poll_shutdown(cx),
+            IoStream::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
         }
     }
 }
@@ -208,7 +210,7 @@ impl tower_service::Service<hyper::Uri> for FcmConnector {
                     .connect(server_name, tcp)
                     .await
                     .map_err(std::io::Error::other)?;
-                IoStream::Tls(tls_stream)
+                IoStream::Tls(Box::new(tls_stream))
             } else {
                 IoStream::Plain(tcp)
             };

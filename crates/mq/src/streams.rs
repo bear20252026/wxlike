@@ -779,8 +779,33 @@ impl ReliableQueue for RedisStreamsMq {
         }
         Ok(out)
     }
+
+    async fn pending_count(&self, queue: &str) -> anyhow::Result<u64> {
+        self.ensure_group(queue).await?;
+        let key = stream_key(queue);
+        let mut c = self.conn().await?;
+        // XPENDING <key> <group> -> [pending, min-id, max-id, consumers]
+        let reply: redis::Value = redis::cmd("XPENDING")
+            .arg(&key)
+            .arg(&self.group)
+            .query_async(&mut c)
+            .await?;
+        Ok(match reply {
+            redis::Value::Array(items) => match items.first() {
+                Some(redis::Value::Int(n)) => *n as u64,
+                // RESP2 can hand the count back as a bulk string
+                Some(redis::Value::BulkString(bytes)) => String::from_utf8_lossy(bytes)
+                    .trim()
+                    .parse::<u64>()
+                    .unwrap_or(0),
+                _ => 0,
+            },
+            _ => 0,
+        })
+    }
 }
 
+/// Default idle window from the contract (>= 60s).
 impl RedisStreamsMq {
     /// 读取当前 PEL 中各条目的累计投递次数（`XPENDING IDLE 0 - + 100`）。
     async fn pending_delivery_counts(
@@ -801,7 +826,7 @@ impl RedisStreamsMq {
         let mut map = HashMap::new();
         if let redis::Value::Array(rows) = reply {
             for row in rows {
-                if let Some((id, deliveries)) = Self::parse_pending_delivery_row(row) {
+                if let Some((id, deliveries)) = Self::parse_pending_delivery_row(&row) {
                     map.insert(id, deliveries);
                 }
             }
@@ -854,36 +879,7 @@ impl RedisStreamsMq {
             .await
             .unwrap_or_default();
     }
-}
 
-impl ReliableQueue for RedisStreamsMq {
-    async fn pending_count(&self, queue: &str) -> anyhow::Result<u64> {
-        self.ensure_group(queue).await?;
-        let key = stream_key(queue);
-        let mut c = self.conn().await?;
-        // XPENDING <key> <group> -> [pending, min-id, max-id, consumers]
-        let reply: redis::Value = redis::cmd("XPENDING")
-            .arg(&key)
-            .arg(&self.group)
-            .query_async(&mut c)
-            .await?;
-        Ok(match reply {
-            redis::Value::Array(items) => match items.first() {
-                Some(redis::Value::Int(n)) => *n as u64,
-                // RESP2 can hand the count back as a bulk string
-                Some(redis::Value::BulkString(bytes)) => String::from_utf8_lossy(bytes)
-                    .trim()
-                    .parse::<u64>()
-                    .unwrap_or(0),
-                _ => 0,
-            },
-            _ => 0,
-        })
-    }
-}
-
-/// Default idle window from the contract (>= 60s).
-impl RedisStreamsMq {
     pub fn claim_idle_ms(&self) -> u64 {
         self.claim_idle_ms
     }

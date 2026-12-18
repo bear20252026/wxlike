@@ -269,9 +269,7 @@ impl Aggregator {
         conv: &str,
         now_ms: u64,
     ) -> Option<AggregatedPush> {
-        let Some(entry) = convs.get(conv) else {
-            return None;
-        };
+        let entry = convs.get(conv)?;
         // 到期判定：首条事件起算超窗（goim 窗口化聚合的窗口参数）
         if now_ms.saturating_sub(entry.first_at_ms) < AGGREGATION_WINDOW_MS {
             return None;
