@@ -178,7 +178,8 @@ pub use permissions::{
     acs_of_role, can_kick, grant_member, member_acs, member_want, set_member_want,
 };
 pub use profile::{
-    add_members, common_groups, create, groups_of, may_invite, may_see, set_visibility,
+    add_members, common_group_ids_via, common_groups, create, groups_of, may_invite, may_see,
+    set_visibility,
 };
 
 pub(in crate::group) use permissions::{forget_member_acs, stored_member_acs, upsert_member_acs};
@@ -551,6 +552,63 @@ mod tests {
         assert_eq!(shared.len(), 2);
         assert!(common_groups(&conn, "u1", "u9").unwrap().is_empty());
         assert_eq!(shared[0].id, g1.id);
+    }
+
+    #[test]
+    fn common_group_ids_via_matches_common_groups_and_excludes_dissolved() {
+        let conn = db();
+        let g1 = team(&conn);
+        let g2 = create(
+            &conn,
+            "u1",
+            "第二个共同群",
+            &["u3".into()],
+            Visibility::Private,
+            2_000,
+        )
+        .unwrap();
+        // 只含 u1、不含 u3 的群，以及只含 u3、不含 u1 的群：两个方向的成员
+        // JOIN 缺一不可，否则交集会误纳单边群。
+        let g3 = create(
+            &conn,
+            "u1",
+            "u1 单边群",
+            &["u2".into()],
+            Visibility::Private,
+            4_000,
+        )
+        .unwrap();
+        let g4 = create(
+            &conn,
+            "u3",
+            "u3 单边群",
+            &["u2".into()],
+            Visibility::Private,
+            5_000,
+        )
+        .unwrap();
+
+        // RelExec 端口返回的 id 集合与顺序，和富对象 common_groups 一致。
+        let via = common_group_ids_via(&conn, "u1", "u3").unwrap();
+        let rich_ids: Vec<String> = common_groups(&conn, "u1", "u3")
+            .unwrap()
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(via, rich_ids);
+        assert_eq!(via, vec![g1.id.clone(), g2.id.clone()]);
+        assert!(!via.contains(&g3.id));
+        assert!(!via.contains(&g4.id));
+
+        // 非成员拿不到任何行（不泄漏私有群的存在）。
+        assert!(common_group_ids_via(&conn, "u1", "u9").unwrap().is_empty());
+
+        // 解散（软删）后从共同群 id 中排除。
+        dissolve(&conn, "u1", &g2.id, 6_000).unwrap();
+        assert_eq!(
+            common_group_ids_via(&conn, "u1", "u3").unwrap(),
+            vec![g1.id]
+        );
     }
 
     #[test]

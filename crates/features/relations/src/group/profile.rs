@@ -4,6 +4,7 @@
 //! 邀请闸门不变。
 
 use super::*;
+use crate::exec::{RelExec, RelKind, RelParam};
 
 /// 建群：owner 自动入群，`members` 去重后一并加入（被拉黑的人仍可同群，
 /// 群内关系由消息层按黑名单过滤，不在这里拒绝建群）。
@@ -113,6 +114,38 @@ pub fn common_groups(conn: &Connection, a: &str, b: &str) -> Result<Vec<Group>> 
         .map(decode_group)
         .collect()
 }
+
+/// 共同群 id 的唯一查询文本：两个方向的成员 JOIN 取交集，软删群排除。
+const COMMON_GROUP_IDS_SQL: &str = "SELECT g.id FROM groups g \
+     JOIN group_members ma ON ma.group_id = g.id AND ma.user_id = ?1 \
+     JOIN group_members mb ON mb.group_id = g.id AND mb.user_id = ?2 \
+     LEFT JOIN group_meta m ON m.group_id = g.id \
+     WHERE m.dissolved_at IS NULL ORDER BY g.created_at ASC";
+
+/// 两人共同的、未解散群 id（按建群时间升序），经 [`RelExec`] 端口执行。
+///
+/// 与 [`common_groups`] 同一套交集谓词（两边都必须是成员、排除已解散），
+/// 但只回 id；平台 repo 经 `StorageSqlExec` 复用，避免两条路径各抄一份 SQL。
+pub fn common_group_ids_via<E: RelExec + ?Sized>(
+    exec: &E,
+    a: &str,
+    b: &str,
+) -> Result<Vec<String>> {
+    let rows = exec.query_many(
+        COMMON_GROUP_IDS_SQL,
+        &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
+        &[RelKind::Text],
+    )?;
+    rows.into_iter()
+        .map(|row| {
+            row.into_iter()
+                .next()
+                .ok_or_else(|| RelError::Corrupt("common group id missing"))?
+                .into_text()
+        })
+        .collect()
+}
+
 /// 设置群可见性（只有 owner 能改；`require_active` 之外的唯一入口）。
 ///
 /// 规则放在本 crate 而不是各调用方各写一条 `UPDATE group_meta`，是因为

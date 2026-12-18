@@ -209,18 +209,15 @@ pub(in crate::domain) fn are_friends(
 }
 
 /// 两人共同的、未解散的群 id（按建群时间升序，非成员拿不到任何行）。
+///
+/// 规则与 SQL 收敛到 [`wxlike_relations::group::common_group_ids_via`]（经
+/// `RelExec` 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
+/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值语义不变。
 pub(in crate::domain) fn shared_group_ids(
     c: &StorageConnection<'_>,
     a: &str,
     b: &str,
 ) -> Result<Vec<String>> {
-    let stmt = c.prepare(
-        "SELECT g.id FROM groups g \
-         JOIN group_members ma ON ma.group_id = g.id AND ma.user_id = ?1 \
-         JOIN group_members mb ON mb.group_id = g.id AND mb.user_id = ?2 \
-         LEFT JOIN group_meta m ON m.group_id = g.id \
-         WHERE m.dissolved_at IS NULL ORDER BY g.created_at ASC",
-    )?;
-    let rows = stmt.query_map(params![a, b], |r| r.get::<_, String>(0))?;
-    rows.collect::<std::result::Result<_, _>>()
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::group::common_group_ids_via(&exec, a, b).map_err(Into::into)
 }
