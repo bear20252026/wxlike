@@ -23,6 +23,10 @@
 
 - **[15-rfc571-direction1-transport-ffi.md](15-rfc571-direction1-transport-ffi.md)**：RFC #571 方向 1（传输层拆分 + Android FFI 实时长连接 + 端侧共享内核）设计/验收文档：PR #576、#578、#580 均已合并（文档 PR #584 开放中）的依赖边界、FFI 事件协议、outbox/续期共享内核、验收对账、Android 真机步骤与分阶段回滚边界。
 
+## RFC 演进设计（#571 方向 3）
+
+- **[16-rfc571-direction3-relations-convergence.md](16-rfc571-direction3-relations-convergence.md)**：RFC #571 方向 3 阶段 2b 收尾文档：platform relations SQL 经 `RelExec` 薄端口收敛到 `wxlike_relations`（24 个 `*_via`；PR #581/#585/#587/#588/#590/#592/#594/#595 均已合并）的等价性范式、测试与 CI、刻意不做的剩余项及原因，以及 `arch_hotspots.py` 阶段 3 度量基线。
+
 ## 架构决策记录（ADR，8）
 
 - **[ADR-001](adr/ADR-001-contract-single-source.md)**：契约作为唯一真值，其余由生成。
