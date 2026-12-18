@@ -28,7 +28,15 @@
 - 合完通知各线 `git fetch origin main && git rebase origin/main`，继续攒下一批。
 - 同一批次 PR 一旦推送，就等这次 CI 结论；除 CI 失败需修错外**不要中途反复 push**（`concurrency.cancel-in-progress` 会取消旧 run，反复推只会浪费排队与 runner）。
 
-## 三、历史记录
+## 三、GitHub 写入权限与质量关卡前移（2026-12-19 用户确认，长期有效）
+
+1. **子代理零 GitHub 写入**：派出的所有子代理**不得直接向 GitHub 提交任何东西**——禁止 `git push`、`gh pr create/edit/comment`、`gh issue comment/close` 以及任何写 GitHub 的 API。子代理只在各自 worktree 本地 commit，回报「分支 + commit + 改动摘要 + 验证证据」。
+2. **编排统一收口**：所有 GitHub 写操作（push、开 PR、评论、合并、取消 run）由编排（Organizer）一人执行；依赖打包 PR（`up-deps-all`）的整批推送同样由编排做。今后每份子代理任务书都必须写明第 1 条。
+3. **质量关卡前移到 push 之前**：子代理交回本地分支后，先由编排审阅——逐条对照需求、约束违规、冲突、静态守卫；有问题**退回同一子代理在原 worktree 返工**（继续本地 commit，不 push），复核通过才合进批次分支。
+4. **整批就绪才 push**：只在整批 ready、编排审阅通过后一次性 push → 开 1 个 PR → 等 CI；**不要先推上去靠 CI 找问题**，除非 CI 红了修错。
+
+## 四、历史记录
 
 - 2026-12-18：初版「小改动累计合并约定」（<100 行不单独开 PR）。
 - 2026-12-19：用户新政策「大批量、少次数」，本文件改写为批次合并政策；同日 #633 合入后，依赖打包 #631/#640/#641 合并为一个 `up-deps-all` PR，以 1 次 full-tier CI 顶 3 次。
+- 2026-12-19 补充：子代理禁止任何 GitHub 写入，质量关卡前移到 push 之前（编排审阅 → 退回返工 → 复核 → 批次一次性 push）。
