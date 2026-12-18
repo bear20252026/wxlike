@@ -175,7 +175,7 @@ async fn retry_is_delayed_by_backoff_and_keeps_the_same_key() {
 }
 
 #[tokio::test]
-async fn permanent_failure_leaves_the_queue_and_reports_the_error() {
+async fn permanent_failure_is_retained_for_manual_retry_and_reports_error() {
     let fixture = Fixture::new();
     fixture
         .transport
@@ -184,11 +184,45 @@ async fn permanent_failure_leaves_the_queue_and_reports_the_error() {
     let result = session.dispatch(send_request("k-1")).await;
     let error = result.clone().into_payload().expect_err("应当失败");
     assert_eq!(error.code(), "forbidden");
+    // 终态错误不得静默删除：记录保留，供 UI 展示与手动重试。
     assert_eq!(
         fixture.store.outbox_len(),
-        0,
-        "永久失败不该留在队列里反复重试"
+        1,
+        "永久失败必须保留 outbox 记录，不能 mark_outbox_done 删掉"
     );
+    // 搁置到手动重试前：普通 pump 不会再自动取出它。
+    let report = session.pump(10).await.expect("pump");
+    assert_eq!(report.attempted, 0, "被搁置的终态记录不应被自动补发");
+    // 用户手动重试能重新找到并重置预算。
+    assert!(
+        session.retry_outbox("k-1").await.expect("手动重试"),
+        "retry_outbox 必须能找到保留的失败记录"
+    );
+}
+
+#[tokio::test]
+async fn pump_permanent_failure_retains_record_instead_of_deleting() {
+    let fixture = Fixture::new();
+    let mut record = OutboxRecord::new(
+        idem("k-1"),
+        action("msg.send"),
+        serde_json::json!({"conv": "d-a~b", "text": "x", "idempotency_key": "k-1"}),
+        NOW,
+    );
+    record.attempts = 0;
+    fixture.store.put_outbox(&record).await.expect("入队");
+    fixture
+        .transport
+        .push_json(403, serde_json::json!({"error": "not a member"}));
+    let session = fixture.session().await;
+    let report = session.pump(10).await.expect("补发");
+    assert_eq!(report.failed, 1);
+    assert_eq!(
+        fixture.store.outbox_len(),
+        1,
+        "pump 遇永久失败也必须保留记录，不能删除"
+    );
+    assert!(session.retry_outbox("k-1").await.expect("手动重试"));
 }
 
 #[tokio::test]
