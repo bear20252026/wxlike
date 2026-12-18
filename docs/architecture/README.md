@@ -21,7 +21,7 @@
 
 ## RFC 演进设计（#571 方向 1）
 
-- **[15-rfc571-direction1-transport-ffi.md](15-rfc571-direction1-transport-ffi.md)**：RFC #571 方向 1（传输层拆分 + Android FFI 实时长连接 + 端侧共享内核）设计/验收文档：PR #576/#578 与阶段三（PR 待开）的依赖边界、FFI 事件协议、outbox/续期共享内核、验收对账、Android 真机步骤与分阶段回滚边界。
+- **[15-rfc571-direction1-transport-ffi.md](15-rfc571-direction1-transport-ffi.md)**：RFC #571 方向 1（传输层拆分 + Android FFI 实时长连接 + 端侧共享内核）设计/验收文档：PR #576 已合并、PR #578（零 axum 守卫）与 PR #580（端侧共享内核）开放中的依赖边界、FFI 事件协议、outbox/续期共享内核、验收对账、Android 真机步骤与分阶段回滚边界。
 
 ## 架构决策记录（ADR，8）
 
