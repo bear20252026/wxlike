@@ -9,7 +9,7 @@ use wxlike_mq::hub_queue;
 use super::model::DELIVERY_RETENTION_MS;
 use super::routing::deliver_bytes;
 use super::session::serve_conn;
-use super::state::HubState;
+use super::state::{HubState, PreauthPermit};
 
 /// QUIC accept loop：每个进来的连接单独起一个 `serve_conn` 任务。
 pub(super) fn spawn_accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) -> JoinHandle<()> {
@@ -18,13 +18,29 @@ pub(super) fn spawn_accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>)
 async fn accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) {
     while let Some(incoming) = endpoint.accept().await {
         let Ok(conn) = incoming.await else { continue };
-        spawn_conn_task(conn, state.clone());
+        // 预鉴权预算必须在 accept_bi()/起握手任务**之前**获取：否则空连接可以
+        // 先占住控制流、再慢慢发 Hello，绕过全局/每 IP 的未认证连接上限。
+        let ip = conn.remote_address().ip();
+        let permit = match state.preauth.try_acquire(Some(ip)) {
+            Ok(permit) => Some(permit),
+            Err(limit) => {
+                state.metrics.limit_dropped(limit);
+                // 还没有控制流，无法发 HelloReject；直接关闭 QUIC 连接。
+                conn.close(0u32.into(), b"too many unauthenticated connections");
+                continue;
+            }
+        };
+        spawn_conn_task(conn, state.clone(), permit);
     }
 }
 /// 一条连接一个任务；连接级错误只记一行。
-fn spawn_conn_task(conn: quinn::Connection, state: Arc<HubState>) {
+fn spawn_conn_task(
+    conn: quinn::Connection,
+    state: Arc<HubState>,
+    permit: Option<PreauthPermit>,
+) {
     tokio::spawn(async move {
-        if let Err(err) = serve_conn(conn, state).await {
+        if let Err(err) = serve_conn(conn, state, permit).await {
             eprintln!("[mq-hub] conn error: {err:#}");
         }
     });

@@ -218,7 +218,7 @@ impl HubHandle {
         let state = self.state.clone();
         tokio::spawn(async move {
             // WS 载体无 ConnCloser：主动撤销走 `PeerConn::close`（发 Close 帧）。
-            if let Err(err) = serve_transport(state, conn, None).await {
+            if let Err(err) = serve_transport(state, conn, None, None).await {
                 eprintln!("[mq-hub] attached conn error: {err:#}");
             }
         })
@@ -305,6 +305,14 @@ impl MsgIdLru {
             }
         }
         false
+    }
+
+    /// 回滚一次原子占位：可失败操作（落库/路由/撤回）失败后调用，让客户端
+    /// 重试不会被去重表吞掉。幂等：未占位时是 no-op。
+    pub(super) fn remove(&mut self, id: MsgId) {
+        if self.seen.remove(&id) {
+            self.order.retain(|seen| *seen != id);
+        }
     }
 
     fn len(&self) -> usize {

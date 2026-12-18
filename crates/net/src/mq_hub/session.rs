@@ -20,11 +20,12 @@ use super::handshake::{
 };
 use super::model::ConnId;
 use super::routing::{route_envelope, route_or_fanout};
-use super::state::{ConnCloser, HubState};
+use super::state::{ConnCloser, HubState, PreauthPermit};
 
 pub(super) async fn serve_conn(
     conn: quinn::Connection,
     state: Arc<HubState>,
+    preauth: Option<PreauthPermit>,
 ) -> anyhow::Result<()> {
     let peer_ip = conn.remote_address().ip();
     let (send, recv) = conn.accept_bi().await.context("accept control stream")?;
@@ -32,6 +33,7 @@ pub(super) async fn serve_conn(
         state,
         PeerConn::quic(send, recv).with_peer_ip(peer_ip),
         Some(ConnCloser::Quic(conn)),
+        preauth,
     )
     .await
 }
@@ -202,11 +204,17 @@ pub(super) async fn serve_transport(
     state: Arc<HubState>,
     conn: PeerConn,
     closer: Option<ConnCloser>,
+    preauth: Option<PreauthPermit>,
 ) -> anyhow::Result<()> {
     let conn_id = state
         .next_conn
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let preauth = acquire_preauth(&state, &conn).await?;
+    // QUIC 路径的许可已在 accept_loop 提前获取（accept_bi 之前）；WS 路径
+    // （attach_transport 传 None）在此按连接获取。
+    let preauth = match preauth {
+        Some(permit) => permit,
+        None => acquire_preauth(&state, &conn).await?,
+    };
     let hello = read_hello(&state, &conn).await?;
     let identity = authenticate_hello(&state, &conn, &hello).await?;
     let user_id = identity.user_id.clone();
@@ -327,12 +335,25 @@ async fn pump_frames(
 /// 对端自然断开可能各调一次，重复调用必须是 no-op。
 async fn release_conn(state: &Arc<HubState>, user_id: &str, conn_id: ConnId, generation: u64) {
     let keep_bound = drop_conn_registrations(state, user_id, conn_id).await;
-    if !keep_bound {
+    // 最后一条连接消失时，用 route_generations 里的**最新世代**做 CAS 清理。
+    // 本连接可能是旧设备（它的 generation 早于后连设备写入的最新值），若用
+    // 本连接的旧 generation 调 clear_route 会 CAS 失败，留下死路由直到租约过期。
+    let latest_generation = if !keep_bound {
+        let latest = state
+            .route_generations
+            .read()
+            .await
+            .get(user_id)
+            .copied()
+            .unwrap_or(generation);
         state.user_rate.write().await.remove(user_id);
-        if generation != 0 {
+        if latest != 0 {
             state.route_generations.write().await.remove(user_id);
         }
-    }
+        latest
+    } else {
+        generation
+    };
     // G03-02：这条连接写了但没被确认落库的帧，全部放回离线队列。
     // 不释放就等于"已经交出去但没人收到"，正是本卡要避免的丢失窗口。
     release_inflight(state, user_id, conn_id).await;
@@ -341,7 +362,7 @@ async fn release_conn(state: &Arc<HubState>, user_id: &str, conn_id: ConnId, gen
         tracing::debug!(hub = %state.hub_id, user = %user_id, conn = %conn_id, "conn unbound (devices remain)");
     } else {
         tracing::debug!(hub = %state.hub_id, user = %user_id, "user unbound");
-        unbind_route(state, user_id, generation).await;
+        unbind_route(state, user_id, latest_generation).await;
     }
 }
 /// 摘掉这条连接的各种登记，返回"该用户是否还有别的连接"。
@@ -502,9 +523,17 @@ async fn handle_receipt(
         eprintln!("[mq-hub] receipt without refers_to, dropping");
         return Ok(());
     };
-    let Some(original) = store.message_by_id(&target)? else {
-        eprintln!("[mq-hub] receipt for an unknown message, dropping");
-        return Ok(());
+    let original = match store.message_by_id(&target) {
+        Ok(Some(original)) => original,
+        Ok(None) => {
+            eprintln!("[mq-hub] receipt for an unknown message, dropping");
+            return Ok(());
+        }
+        Err(err) => {
+            // 存储查询失败：撤回 seen 占位，允许客户端重试，避免重试黑洞。
+            state.seen.lock().await.remove(env.msg_id);
+            return Err(err.into());
+        }
     };
     if original.envelope.conv_id != env.conv_id {
         eprintln!(
@@ -541,7 +570,12 @@ async fn handle_receipt(
     // 作者从归档行取，收件人只留作者；`env.to` 被完全忽略。
     let mut directed = env.clone();
     directed.to = vec![original.envelope.sender];
-    route_envelope(state, &directed, true).await
+    if let Err(err) = route_envelope(state, &directed, true).await {
+        // 路由失败：撤回 seen 占位，客户端重试时不会被去重吞掉。
+        state.seen.lock().await.remove(env.msg_id);
+        return Err(err);
+    }
+    Ok(())
 }
 /// 撤回：先撤信箱副本，再让归档裁决（非作者/未知 id 直接丢弃）。
 async fn handle_recall(
@@ -553,7 +587,14 @@ async fn handle_recall(
         return Ok(());
     }
     let permitted = match (&state.storage, env.refers_to()) {
-        (Some(store), Some(target)) => store.withdraw(&target, &env.sender)?,
+        (Some(store), Some(target)) => match store.withdraw(&target, &env.conv_id, &env.sender) {
+            Ok(permitted) => permitted,
+            Err(err) => {
+                // 存储失败：撤回 seen 占位，允许客户端重试。
+                state.seen.lock().await.remove(env.msg_id);
+                return Err(err);
+            }
+        },
         // 没有权威存储就无法确认"frame 是不是 sender 自己写的"：fail closed，
         // 不转发。以前这里是放行，等于让任意成员撤回别人的消息（M-03）。
         (None, _) => false,
@@ -575,7 +616,18 @@ async fn handle_recall(
         eprintln!("[mq-hub] recall refused (unknown or not the author's own)");
         return Ok(());
     }
-    route_or_fanout(state, env, members, true).await
+    // DM 控制帧：服务端按 direct_members 派生唯一收件人，忽略客户端可控的
+    // `env.to`，防止撤回帧被投给会话外的任意用户（guards 对控制帧豁免 to 校验）。
+    let mut routed = env.clone();
+    if let Some((a, b)) = direct_members(&env.conv_id) {
+        let other = if env.sender == a { b } else { a };
+        routed.to = vec![other.to_string()];
+    }
+    if let Err(err) = route_or_fanout(state, &routed, members, true).await {
+        state.seen.lock().await.remove(env.msg_id);
+        return Err(err);
+    }
+    Ok(())
 }
 /// 3. 内容帧：持久化 → 标记 seen → 登记投递 → 只投还没收到的人。
 async fn handle_content(
@@ -584,12 +636,17 @@ async fn handle_content(
     members: Option<&[String]>,
 ) -> anyhow::Result<()> {
     if env.msg_id != NO_MSG_ID {
-        if state.seen.lock().await.contains(env.msg_id) {
+        // 原子占位：check_and_insert 在同一把锁内完成 contains+insert，关闭
+        // “两个并发同 msg_id 都通过 contains、各自落库并 fanout”的双投竞态。
+        let duplicate = state.seen.lock().await.check_and_insert(env.msg_id);
+        if duplicate {
             return replay_content(state, env, members).await;
         }
-        persist_content(state, env).await?;
-        // **落库完成之后**才标记：这样"落库失败 → 客户端重试"仍然能进来。
-        state.seen.lock().await.insert(env.msg_id);
+        // 占位先于落库；落库失败必须回滚占位，否则客户端重试会被当成重复吞掉。
+        if let Err(err) = persist_content(state, env).await {
+            state.seen.lock().await.remove(env.msg_id);
+            return Err(err);
+        }
     }
 
     let recipients = content_recipients(env, members);

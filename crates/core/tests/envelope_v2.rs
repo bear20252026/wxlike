@@ -120,7 +120,7 @@ fn recall_marks_the_target_and_hides_the_original_body() {
     let target = e.msg_id;
     s.append(&e, false).unwrap();
 
-    assert!(s.withdraw(&target, "alice").unwrap(), "author may recall");
+    assert!(s.withdraw(&target, "c1", "alice").unwrap(), "author may recall");
     let msgs = s.list_messages("c1").unwrap();
     assert_eq!(msgs.len(), 1);
     assert!(msgs[0].withdrawn);
@@ -142,15 +142,28 @@ fn recall_of_another_senders_message_is_ignored() {
     let s = store_with("c1");
     let e = Envelope::text("c1", "alice", 1, "mine");
     s.append(&e, false).unwrap();
-    assert!(!s.withdraw(&e.msg_id, "mallory").unwrap());
+    assert!(!s.withdraw(&e.msg_id, "c1", "mallory").unwrap());
     let msgs = s.list_messages("c1").unwrap();
     assert!(!msgs[0].withdrawn);
     assert_eq!(msgs[0].envelope.body, MsgBody::Text("mine".into()));
     // unknown id is also just "false"
-    assert!(!s.withdraw(&[9u8; 16], "alice").unwrap());
+    assert!(!s.withdraw(&[9u8; 16], "c1", "alice").unwrap());
     // and recalling twice is not a second change
-    assert!(s.withdraw(&e.msg_id, "alice").unwrap());
-    assert!(!s.withdraw(&e.msg_id, "alice").unwrap());
+    assert!(s.withdraw(&e.msg_id, "c1", "alice").unwrap());
+    assert!(!s.withdraw(&e.msg_id, "c1", "alice").unwrap());
+}
+
+#[test]
+fn recall_is_bound_to_the_conversation() {
+    // 跨会话伪造撤回：msg_id 属于 c1，但带另一个 conv_id 时不得命中。
+    let s = store_with("c1");
+    let e = Envelope::text("c1", "alice", 1, "mine");
+    s.append(&e, false).unwrap();
+    assert!(!s.withdraw(&e.msg_id, "c-other", "alice").unwrap());
+    assert!(!s.list_messages("c1").unwrap()[0].withdrawn);
+    // 正确 conv_id 才生效。
+    assert!(s.withdraw(&e.msg_id, "c1", "alice").unwrap());
+    assert!(s.list_messages("c1").unwrap()[0].withdrawn);
 }
 
 #[test]

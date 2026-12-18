@@ -68,11 +68,13 @@ pub(super) async fn flush_parked(
             stored_ack = negotiated.stored_ack,
             "flushing parked messages"
         );
-        let delivered = flush_batch(state, conn, conn_id, user_id, &batch, negotiated).await;
+        let (delivered, stop) =
+            flush_batch(state, conn, conn_id, user_id, &batch, negotiated).await;
         state.metrics.offline_parked(-(delivered as i64));
         total += delivered;
-        if delivered < batch.len() {
-            // the connection is gone; the rest waits for the next Hello
+        if stop || delivered < batch.len() {
+            // 连接已断 / inflight 溢出 / 写入失败：剩余行等下一次 Hello 或唤醒，
+            // 不在本轮继续认领，避免溢出释放的旧行被立刻重投形成死循环洪泛。
             break;
         }
     }
@@ -80,8 +82,11 @@ pub(super) async fn flush_parked(
 }
 /// Write one claimed batch, retiring or tracking each row as it goes.
 ///
-/// Returns how many rows were written. Anything from the first failed write on
-/// is released immediately: it stays leased for 30 s otherwise, for nothing.
+/// Returns `(rows_resolved, stop_draining)`: `rows_resolved` counts rows that
+/// were written **or** deliberately dropped (expired); `stop_draining` is true
+/// when the caller must stop claiming further batches this round (socket write
+/// failure or inflight overflow). Anything from the first failed write on is
+/// released immediately: it stays leased for 30 s otherwise, for nothing.
 async fn flush_batch(
     state: &Arc<HubState>,
     conn: &PeerConn,
@@ -89,7 +94,7 @@ async fn flush_batch(
     user_id: &str,
     batch: &[crate::offline::ClaimedFrame],
     negotiated: Negotiated,
-) -> usize {
+) -> (usize, bool) {
     let mut delivered = 0usize;
     for (idx, claimed) in batch.iter().enumerate() {
         let id = &claimed.id;
@@ -105,17 +110,28 @@ async fn flush_batch(
                 "expired secret-chat frame",
             )
             .await;
+            // 过期帧已被 ack 移除，算“处理完”，否则 delivered < len 会让排空
+            // 循环误判为写失败而提前中断，漏掉后面的有效离线帧。
+            delivered += 1;
             continue;
         }
         if conn.send_frame(frame).await.is_err() {
             release_from(state, batch, idx).await;
             eprintln!("[mq-hub] parked deliver to {user_id} failed: socket write");
-            return delivered;
+            return (delivered, true);
         }
         delivered += 1;
-        track_written(state, conn_id, *id, &claimed.claim_token, frame, negotiated).await;
+        let overflowed =
+            track_written(state, conn_id, *id, &claimed.claim_token, frame, negotiated).await;
+        if overflowed {
+            // 客户端停止 ack、inflight 窗口溢出：立刻停止本轮排空，把尚未写的
+            // 尾部放回队列，等下一次唤醒/Hello 再试。否则溢出释放的旧行会被
+            // 立即重新认领，形成“释放→重投→再溢出”的死循环洪泛。
+            release_from(state, batch, idx + 1).await;
+            return (delivered, true);
+        }
     }
-    delivered
+    (delivered, false)
 }
 /// Put an unwritten tail back on the queue.
 ///
@@ -131,6 +147,9 @@ async fn release_from(state: &Arc<HubState>, batch: &[crate::offline::ClaimedFra
 }
 /// A write succeeded: either hand the row to the in-flight window (v3) or retire
 /// it on the spot (v2, the pre-stored-ack behaviour).
+///
+/// Returns `true` when the in-flight window overflowed and the caller should stop
+/// draining this round (the overflowed rows were already released to offline).
 async fn track_written(
     state: &Arc<HubState>,
     conn_id: ConnId,
@@ -138,21 +157,21 @@ async fn track_written(
     claim_token: &str,
     frame: &[u8],
     negotiated: Negotiated,
-) {
+) -> bool {
     if !negotiated.stored_ack {
         // ack 失败不该让已经发出的条目再发一遍；下一轮 claim 会因为 lease 未过期
         // 而跳过它们，最坏是重复一次。
         if let Err(err) = state.offline.ack(id, claim_token).await {
             eprintln!("[mq-hub] offline ack {id} failed: {err:#}");
         }
-        return;
+        return false;
     }
     state.metrics.inflight_unacked(1);
     let overflow = state
         .inflight
         .record(conn_id, pending_of(id, claim_token, frame));
     if overflow.is_empty() {
-        return;
+        return false;
     }
     // the client stopped acking: put the oldest rows back rather than dropping
     state.metrics.inflight_unacked(-(overflow.len() as i64));
@@ -161,6 +180,7 @@ async fn track_written(
         let _ = state.offline.release(p.store_id, &p.claim_token).await;
     }
     tracing::warn!(hub = %state.hub_id, conn = conn_id, count = overflow.len(), "inflight window overflow: oldest requeued");
+    true
 }
 /// Drop a parked row for a reason that is not a client acknowledgement.
 async fn drop_parked(state: &Arc<HubState>, id: i64, claim_token: &str, user_id: &str, why: &str) {
@@ -471,15 +491,20 @@ pub(super) async fn deliver_to(state: &Arc<HubState>, user: &str, frame: &[u8]) 
             None => return DeliveryWrite::default(),
         }
     };
-    let devices = state.conn_devices.read().await.clone();
     let mut out = DeliveryWrite::default();
     for (conn_id, conn) in conns {
         if write_frame_to(&conn, user, frame).await {
             out.written += 1;
             continue;
         }
-        match devices.get(&conn_id) {
-            Some(device) if !device.is_empty() => out.failed_devices.push(device.clone()),
+        // 只按这一条失败连接查设备名，禁止 `conn_devices` 整表 clone：
+        // 群扇出 G 人 × 在线 N 连接时旧实现产生 G*N 次整表堆拷贝。
+        let device = {
+            let devices = state.conn_devices.read().await;
+            devices.get(&conn_id).cloned()
+        };
+        match device {
+            Some(device) if !device.is_empty() => out.failed_devices.push(device),
             _ => out.failed_unknown += 1,
         }
     }
@@ -514,8 +539,9 @@ async fn expired_secret_frame(
     let Some(policy) = policy else {
         return false;
     };
-    // 离线库存的是序列化帧；解不开的帧不归 TTL 管（原样补发，由解码侧报错）
-    let Ok(WireFrame::Msg(env)) = bincode::deserialize::<WireFrame>(raw) else {
+    // 离线库存的是序列化帧；解不开的帧不归 TTL 管（原样补发，由解码侧报错）。
+    // 必须走带长度上限的 WireFrame::from_bytes，避免畸形长度前缀在反序列化时 OOM。
+    let Ok(WireFrame::Msg(env)) = WireFrame::from_bytes(raw) else {
         return false;
     };
     if env.is_recall() || env.receipt.is_some() {
