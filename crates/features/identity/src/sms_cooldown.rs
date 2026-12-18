@@ -6,19 +6,18 @@
 //! SQL。UPSERT ... ON CONFLICT DO UPDATE ... WHERE + RETURNING 做原子条件更新：
 //! 窗口内的冲突行不更新、RETURNING 无行 → 拒绝；新键或窗口外的旧键放行并刷新时间。
 //!
-//! # 本轮接线范围（方向 2 第一小步，刻意 PG-only 共享）
+//! # 接线范围（方向 2 W1c：SQLite/PG 同一实现）
 //!
-//! server 装配层在 **PG 部署**下经 `Db::with_identity_exec` 调用本模块；SQLite 默认
-//! 路径仍走 `identity_mount/support.rs` 的进程内 map（行为/API 零回归）。PG 表由
-//! `schema/proposals/G02/0011_*.sql` + `scripts/pg_apply_migrations.sh`（M028）+
-//! `identity_mount::assemble` 的 PG 臂幂等创建。
+//! server 装配层经 `Db::with_identity_exec` 调用本模块，SQLite 与 PG 走同一份
+//! UPSERT/RETURNING SQL：SQLite 表由 `wxlike_identity::migrate`（本模块 `migrate`）
+//! 幂等建表，PG 表由 `schema/proposals/G02/0011_*.sql` +
+//! `scripts/pg_apply_migrations.sh`（M028）+ `identity_mount::assemble` 的 PG 臂
+//! 幂等创建。server 侧不再保留进程内 map 双路径。
 //!
-//! `migrate`（SQLite DDL）**暂未**注册进 `wxlike_identity::migrate`：一旦注册，
-//! `crates/platform/tests/schema_snapshot.rs` 的全库快照会因新表漂移，且 PG 启动
-//! 守卫 `require_objects` 与 `DEVICE_LOCAL_TABLES` 豁免清单（均在 `crates/platform`，
-//! 本轮被在途 PR #588 占用、要求避开）需要同步。待 #588 合并后，再按 `qr_rate`
-//! 范式把 SQLite 也统一到本模块（注册 `migrate` + 重生成快照 + 视情况登记豁免），
-//! 届时删除 server 进程内 map 双路径。本模块的 SQLite 单测用测试内建表验证 SQL。
+//! 该表是操作态限流桶（过期行由 sweep 清理），按 `qr_rate` 先例登记进
+//! `crates/platform` 的 `DEVICE_LOCAL_TABLES` 与导入器 `DEFAULT_SKIP`：不参与平台
+//! 快照启动守卫 / `pg_schema_parity` 的同名对象校验，也不做 SQLite→PG 行拷贝。
+//! 本模块的 SQLite 单测经 `crate::testing::db()`（跑全局 `migrate`）验证 SQL。
 //!
 //! 与 [`crate::throttle`] 的区别：`throttle` 管“小时级尝试次数 + 封禁”（防暴力枚举/
 //! 刷量，表 `identity_throttle`），本模块只管“同一手机号/挑战 60s 内能否再发一次”
@@ -36,7 +35,7 @@ pub const SMS_RESEND_COOLDOWN_MS: i64 = 60_000;
 /// 每次顺带清理的过期冷却行上限（避免单次大删除）。
 pub const SMS_COOLDOWN_SWEEP_LIMIT: i64 = 100;
 
-/// 幂等建表（SQLite）。本轮仅用于单测与未来统一接线；生产 SQLite 路径不调用。
+/// 幂等建表（SQLite）；由 `wxlike_identity::migrate` 在平台库启动时调用。
 pub fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         r#"
@@ -104,16 +103,9 @@ mod tests {
     use crate::sqlport::SqliteExec;
     use crate::testing::db;
 
-    /// `db()` 跑全局 migrate（本轮不含本表），这里在测试内补建冷却表。
-    fn db_with_cooldown() -> Connection {
-        let conn = db();
-        migrate(&conn).expect("create cooldown table in test db");
-        conn
-    }
-
     #[test]
     fn first_allowed_then_within_window_rejected_then_after_window_allowed() {
-        let conn = db_with_cooldown();
+        let conn = db();
         let exec = SqliteExec(&conn);
         let key = "phone:+8613800000001";
 
@@ -138,7 +130,7 @@ mod tests {
 
     #[test]
     fn different_keys_are_independent() {
-        let conn = db_with_cooldown();
+        let conn = db();
         let exec = SqliteExec(&conn);
         assert!(check_and_record_with(&exec, "phone:a", 1_000, SMS_RESEND_COOLDOWN_MS).unwrap());
         assert!(check_and_record_with(&exec, "phone:b", 1_000, SMS_RESEND_COOLDOWN_MS).unwrap());
@@ -146,7 +138,7 @@ mod tests {
 
     #[test]
     fn sweep_deletes_only_expired_and_respects_limit() {
-        let conn = db_with_cooldown();
+        let conn = db();
         let exec = SqliteExec(&conn);
         // old：expires=61_000；fresh：expires=62_000。
         check_and_record_with(&exec, "old", 1_000, SMS_RESEND_COOLDOWN_MS).unwrap();

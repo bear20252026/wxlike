@@ -24,7 +24,7 @@
 | 盘点 | `sqlite_source.py` | `mode=ro` 打开 SQLite；列出物理表；`PRAGMA table_xinfo` 排除生成列/虚拟表隐藏列；解析主键、外键；记录 `PRAGMA data_version` 与文件 SHA-256 |
 | 计划 | `plan.py` | 按 SQLite 外键做 Kahn 拓扑排序，父表先于子表；有环时确定性断开并告警；`DEFAULT_SKIP` 跳过 `wallets`/`ledger` 和 M017 已回填的 `identity_session_token` 旧侧车；默认同名复制，mapping 可覆盖 `skip` 与 `targets` |
 | 目标盘点 | `pg.py` | 通过 `psql` 读取 `pg_class`/`pg_attribute`/`pg_attrdef`/`pg_constraint` 的 JSON catalog；识别表/视图/物化视图/分区表；复制任何行之前拒绝缺目标、物化视图、源独有列、目标独有 NOT NULL 无默认列、类型族不兼容；再按目标外键把父表移到子表之前（兼容视图的基表会映射回源表，`users` 身份根固定最先） |
-| 形状普查 | `snapshot.py` / `census.py` | 从 `crates/platform/tests/schema_snapshot.txt` 生成空 SQLite 形状库（当前快照 119 表/764 列，无外键、无数据）；逐表跑 `apply_catalog`，输出 verified/failures JSON；失败表不进入行导入；导入计划数由 `plan.py` 按显式 skip 推导（A1=108） |
+| 形状普查 | `snapshot.py` / `census.py` | 从 `crates/platform/tests/schema_snapshot.txt` 生成空 SQLite 形状库（当前快照 120 表/768 列，无外键、无数据）；逐表跑 `apply_catalog`，输出 verified/failures JSON；失败表不进入行导入；导入计划数由 `plan.py` 按显式 skip 推导（A1=108） |
 | 导出 | `codec.py` / `exporter.py` | 流式 SELECT；NULL 写未加引号的 `\N`，空串写 `""`，bytea 写 `"\x..."`，所有非 NULL 字段加引号；逐行规范化哈希后排序再 SHA-256，得到顺序无关的行多重集摘要 |
 | 装载 | `loader.py` | 先按依赖逆序清空未验证目标（子表先于父表，表和视图统一 `DELETE`）；普通表 `COPY ... FROM STDIN`，兼容视图先 `COPY` 到临时 staging 表，再 `INSERT INTO view SELECT ...` 让 INSTEAD OF 触发器生效（PostgreSQL 不支持 COPY FROM 视图）；装载后对 identity/serial 列 `setval(max, true)`，空表 `setval(1, false)`；语句同时断言 `pg_get_serial_sequence` 非空且 `setval` 返回值等于表内 max；不一致时执行 `v / 0` 让整批事务回滚 |
 | 校验 | `verifier.py` / `pg.py` | `COPY (SELECT ...) TO STDOUT` 流式回读；`csv.reader` 直接吃 raw pipe 并保留字段内 CR/LF；按目标类型解码 `\N`、空串、`\x`、`t/f`、数值；重建同一个 `RowDigest`，比对行数与摘要 |
@@ -68,8 +68,8 @@ python3 composition/data-import/census.py \
 
 `--snapshot` 会先重建一个空形状库；`--sqlite` 可改为对真实快照只读盘点。
 失败表按源表名列出，任何失败都会让进程退出 1。CI 在 M024 断言后跑
-`ci/jobs/build/pg_data_import_census.sh`，把 A1 的 108 个计划表（快照 119 表
-扣掉引擎账本 `schema_migrations`、9 张既有 skip（含 M013 的 `wallets`/`ledger`
+`ci/jobs/build/pg_data_import_census.sh`，把 A1 的 108 个计划表（快照 120 表
+扣掉引擎账本 `schema_migrations`、10 张既有 skip（含 M013 的 `wallets`/`ledger`
 与 M017 已回填的旧侧车 `identity_session_token`）与服务端运行期表
 `call_session`；`group_mentions` 按 A1 保留）全部过一遍 target catalog，
 skipped 集合由脚本断言为精确清单。

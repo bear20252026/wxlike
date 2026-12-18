@@ -110,7 +110,7 @@
 - 全量形状普查：`composition/data-import/census.py` 可从
   `crates/platform/tests/schema_snapshot.txt` 生成空形状库，逐表校验目标
   catalog；CI `pg_data_import_census.sh` 断言 A1 计划 **108** 张表全部通过
-  （119 快照表 − 引擎账本 − 9 张既有 skip − `call_session` 运行期表；skipped
+  （120 快照表 − 引擎账本 − 10 张既有 skip − `call_session` 运行期表；skipped
   为精确集合且理由非空，`group_mentions` 保留在计划内），
   `pg_data_import_full_shape.sh` 再对空快照执行真实清空/装载/回读，
   108 张目标表全部 `verified`（`run_id=ci-shape`）。

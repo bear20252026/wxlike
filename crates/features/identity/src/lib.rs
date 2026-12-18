@@ -373,6 +373,7 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(SESSIONS)?;
     conn.execute_batch(SCHEMA)?;
     qr_rate::migrate(conn)?;
+    sms_cooldown::migrate(conn)?;
     ensure_job_open_unique(conn)?;
     governance::migrate(conn)?;
     ensure_sessions_audience(conn)?;

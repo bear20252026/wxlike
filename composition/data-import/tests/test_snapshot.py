@@ -66,12 +66,12 @@ class SnapshotDatabaseTest(unittest.TestCase):
             )
         )
         # 快照是全库 SQLite 结构清单（catalog inventory），不是 PG 导入计划表。
-        # 当前基线 119 张表 / 764 列（已含 call_session、group_mentions 与
-        # users.gender/region/phone）。导入计划数由 build_plan 另算：
-        # 119 - 1 引擎账本(schema_migrations) - 9 DEFAULT_SKIP - 1 运行期表
-        # (call_session) = 108（A1），见 tests/test_plan.py。
-        self.assertEqual(len(tables), 119)
-        self.assertEqual(sum(len(table.columns) for table in tables), 764)
+        # 当前基线 120 张表 / 768 列（已含 call_session、group_mentions、
+        # identity_sms_resend_cooldown 与 users.gender/region/phone）。导入计划数由
+        # build_plan 另算：120 - 1 引擎账本(schema_migrations) - 10 DEFAULT_SKIP -
+        # 1 运行期表 (call_session) = 108（A1），见 tests/test_plan.py。
+        self.assertEqual(len(tables), 120)
+        self.assertEqual(sum(len(table.columns) for table in tables), 768)
         names = {table.name for table in tables}
         self.assertIn("identity_session_token", names)
         self.assertIn("wallets", names)

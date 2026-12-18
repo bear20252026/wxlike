@@ -364,6 +364,9 @@ identity_session_token.features TEXT notnull=1 pk=0
 identity_session_token.serial INTEGER notnull=1 pk=0
 identity_session_token.issued_at INTEGER notnull=1 pk=0
 identity_session_token.expires_at INTEGER notnull=1 pk=0
+identity_sms_resend_cooldown.key TEXT notnull=0 pk=1
+identity_sms_resend_cooldown.last_sent_at INTEGER notnull=1 pk=0
+identity_sms_resend_cooldown.expires_at INTEGER notnull=1 pk=0
 identity_step_up.user_id TEXT notnull=1 pk=1
 identity_step_up.sid TEXT notnull=1 pk=2
 identity_step_up.purpose TEXT notnull=1 pk=3
