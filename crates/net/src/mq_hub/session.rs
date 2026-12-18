@@ -532,7 +532,7 @@ async fn handle_receipt(
         Err(err) => {
             // 存储查询失败：撤回 seen 占位，允许客户端重试，避免重试黑洞。
             state.seen.lock().await.remove(env.msg_id);
-            return Err(err.into());
+            return Err(err);
         }
     };
     if original.envelope.conv_id != env.conv_id {

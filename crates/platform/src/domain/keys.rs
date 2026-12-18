@@ -112,7 +112,7 @@ impl Platform {
     /// sender key 走 1:1 Olm 通道分发。
     ///
     /// 双向 blocks 一律 fail-closed（issue #634 P1-6）：任一方拉黑对方都不得
-    /// 消耗目标 OTK，即使曾是好友/同群；已解散群由 [`shares_group`] 排除。
+    /// 消耗目标 OTK，即使曾是好友/同群；已解散群由 `shares_group` 排除。
     pub fn may_claim_keys_of(&self, caller: &str, target: &str) -> Result<bool> {
         if caller == target {
             return Ok(true);

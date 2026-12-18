@@ -155,7 +155,7 @@ impl Crypto {
     /// * 最近已投递窗口内的精确重复 → 拒绝；
     /// * 低于水位但在 [`GROUP_REPLAY_SPAN`] 回溯跨度内的索引 → 允许（合法延迟乱序）；
     /// * 远低于水位的旧索引 → 拒绝（重放/过期）。
-    fn admit_group_index(&self, key: &(String, String, String), idx: u32) -> bool {
+    pub(super) fn admit_group_index(&self, key: &(String, String, String), idx: u32) -> bool {
         if self
             .group_seen_recent
             .get(key)
@@ -172,7 +172,7 @@ impl Crypto {
     }
 
     /// 记录一次成功投递的索引，供精确去重窗口使用（有界 LRU）。
-    fn record_group_index(&mut self, key: &(String, String, String), idx: u32) {
+    pub(super) fn record_group_index(&mut self, key: &(String, String, String), idx: u32) {
         let seen = self.group_seen_recent.entry(key.clone()).or_default();
         if !seen.contains(&idx) {
             seen.push_back(idx);
