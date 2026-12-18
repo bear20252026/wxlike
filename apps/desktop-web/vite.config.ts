@@ -113,7 +113,8 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       target: "es2022",
-      rollupOptions: {
+      // Vite 8 起 build.rollupOptions 更名为 build.rolldownOptions（Rolldown/Oxc）。
+      rolldownOptions: {
         external: winBuild ? ["wxlike-core"] : [],
         // 旧 Web 壳（旧根 index.html → 旧入口 main/app → 旧 features 业务树）已退役：
         // 唯一 build input 是新 UI win.html（Tauri 主窗口 url 同为 win.html）。
