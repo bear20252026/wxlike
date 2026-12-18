@@ -47,7 +47,9 @@
     ],
     "mobile": [
       "archive/flutter-mobile/**",
-      "crates/ffi/**"
+      "crates/ffi/**",
+      "apps/mobile-android/**",
+      "apps/mobile-ios/**"
     ],
     "ci": [
       "ci/**",

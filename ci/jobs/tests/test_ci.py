@@ -322,6 +322,26 @@ class PathSelectionTest(unittest.TestCase):
         result = select_targets.classify(["mystery/new.bin"], self.policy)
         self.assertTrue(result["full"])
 
+    def test_mobile_shell_change_selects_mobile_only(self):
+        # apps/mobile-android/**、apps/mobile-ios/** 归 mobile 目标（2026-12-19）：
+        # 此前未分类会强制全矩阵；现在小改动走快车道且只跑 mobile-android/-ios。
+        for path in (
+            "apps/mobile-android/app/build.gradle.kts",
+            "apps/mobile-ios/project.yml",
+        ):
+            result = select_targets.classify([path], self.policy)
+            self.assertFalse(result["full"], path)
+            self.assertEqual(
+                [name for name, on in result["targets"].items() if on],
+                ["mobile"],
+                path,
+            )
+        # crates/ffi/** 同时落在 rust（crates/**）与 mobile 目标下。
+        ffi = select_targets.classify(["crates/ffi/src/lib.rs"], self.policy)
+        self.assertFalse(ffi["full"])
+        self.assertTrue(ffi["targets"]["mobile"])
+        self.assertTrue(ffi["targets"]["rust"])
+
     def test_server_change_selects_rust_only(self):
         result = select_targets.classify(["server/src/main.rs"], self.policy)
         self.assertFalse(result["full"])
@@ -745,18 +765,41 @@ class GateTest(unittest.TestCase):
     def test_docs_only_skips_all_code_jobs_but_gate_passes(self):
         # The required `gate` context must stay green when every code job is
         # path-skipped; otherwise a docs-only PR waits forever at "Expected".
-        # mobile-android 是无 job 级 if 的纯静态架构守卫（见
-        # ci/jobs/mobile-android/job.yml），不参与 C0 路径选路：docs-only PR 上
-        # 它仍会运行并 success，不能被模拟成 skipped（否则 gate.py 判 unexplained）。
+        # 2026-12-19：mobile-android / mobile-ios 已有 job 级 if（mobile || full_tier），
+        # docs-only PR 上两者皆 false → 合法路径跳过（不再恒跑整条 Gradle/Kotlin 构建）。
         result = self.run_gate(
             self.needs(
-                {
-                    name: "skipped"
-                    for name in self.needs({})
-                    if name not in ("select", "mobile-android")
-                }
+                {name: "skipped" for name in self.needs({}) if name != "select"}
             ),
-            select={"full_tier": "false"},
+            select={"full_tier": "false", "mobile": "false"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mobile_android_skipped_while_mobile_selected_is_unexplained(self):
+        # select.mobile=true（crates/ffi/** 或 apps/mobile-*/** 改动）时，即使
+        # full_tier=false（快车道），mobile-android 的 OR 条件仍为真，必须运行；
+        # 被跳过即未解释 → gate 红。
+        result = self.run_gate(
+            self.needs({"mobile-android": "skipped"}),
+            select={"mobile": "true", "full_tier": "false"},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexplained skips", result.stderr)
+
+    def test_mobile_android_skipped_on_full_tier_is_unexplained(self):
+        # full_tier=true 的大改动必须运行 mobile-android（if 的 OR 另一臂）；跳过 → 红。
+        result = self.run_gate(
+            self.needs({"mobile-android": "skipped"}),
+            select={"mobile": "false", "full_tier": "true"},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexplained skips", result.stderr)
+
+    def test_mobile_android_skipped_when_neither_flag_is_true_passes(self):
+        # mobile=false 且 full_tier=false（docs-only / 纯 CI 元数据）→ 合法路径跳过。
+        result = self.run_gate(
+            self.needs({"mobile-android": "skipped"}),
+            select={"mobile": "false", "full_tier": "false"},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 

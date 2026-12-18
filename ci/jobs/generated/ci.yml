@@ -526,6 +526,8 @@ jobs:
       run: python -m unittest discover -s ci/jobs/tests
     - name: C10 scripts 守卫单元测试（contract-authority / ffi-surface / inc-guard）
       run: python3 -m unittest discover -s scripts/tests
+    - name: C10 native shell boundary guard（Kotlin 原生壳越界静态守卫）
+      run: python3 scripts/check-native-shell.py
   coverage:
     name: coverage
     needs:
@@ -737,6 +739,7 @@ jobs:
     name: mobile-android (native Kotlin shell)
     needs:
     - select
+    if: needs.select.outputs.mobile == 'true' || needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -812,6 +815,7 @@ jobs:
     name: mobile-ios (native Swift shell, non-blocking)
     needs:
     - select
+    if: needs.select.outputs.mobile == 'true' || needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

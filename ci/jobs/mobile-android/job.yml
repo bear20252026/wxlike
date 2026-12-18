@@ -27,9 +27,15 @@ jobs:
   #   - 仍未覆盖（不影响本作业硬阻断）：真机/模拟器登录、会话、消息收发与 EventSink
   #     回调验收；release 签名链（keystore secret + apksigner 校验）与 release manifest。
   #     本作业产出的是 debug APK，仅作为 CI 可复现构建与单测证据，不构成发布证据。
+  # 路径选路（2026-12-19）：本作业只在与移动端相关（select.mobile=true，即
+  # crates/ffi/** 或 apps/mobile-android/**、apps/mobile-ios/**）或 full_tier 大改动
+  # （Cargo.lock / contracts/** 等全矩阵触发、未分类路径、非 PR 的 full 事件）时运行。
+  # 此前没有 job 级 if，docs-only / 纯 CI 元数据 PR 也会恒跑整条 Gradle/Kotlin/NDK 构建。
+  # 被选路跳过（skipped）时 gate.py 以 select.mobile / full_tier 判定为合法路径跳过。
   mobile-android:
     name: mobile-android (native Kotlin shell)
     needs: [select]
+    if: needs.select.outputs.mobile == 'true' || needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
