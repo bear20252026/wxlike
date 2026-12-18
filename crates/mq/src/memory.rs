@@ -158,7 +158,11 @@ impl MessageQueue for MemoryReliableMq {
     /// Read and immediately acknowledge — for callers that do not need the
     /// ack round-trip.
     async fn consume(&self, queue: &str) -> anyhow::Result<Vec<u8>> {
-        let (_, payload) = self.consume_entry(queue).await?;
+        let (id, payload) = self.consume_entry(queue).await?;
+        // `consume_entry` 只把条目置为 pending；MessageQueue::consume 是
+        // BRPOP 式即读即确认语义，必须立刻 ack，否则条目会一直滞留 PEL
+        // （issue #638 P1-7）。
+        self.ack(queue, &id).await?;
         Ok(payload)
     }
 }
@@ -198,10 +202,11 @@ impl ReliableQueue for MemoryReliableMq {
         let mut out = Vec::new();
         let mut entries = q.entries.lock().unwrap_or_else(PoisonError::into_inner);
         for entry in entries.iter_mut() {
+            // 与 Redis XAUTOCLAIM 对齐：本消费者自己持有的过期条目也允许被
+            // 重新认领（上一轮投递后消费者卡死、idle 超时），不能仅因 owner
+            // 相同就跳过，否则会掩盖重试缺陷（issue #638 P1-7）。
             let stale = match &entry.claimed {
-                Some((who, at)) => {
-                    *who != me && at.elapsed() >= std::time::Duration::from_millis(min_idle_ms)
-                }
+                Some((_, at)) => at.elapsed() >= std::time::Duration::from_millis(min_idle_ms),
                 None => false,
             };
             if stale {
