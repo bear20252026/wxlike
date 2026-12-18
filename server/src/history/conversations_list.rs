@@ -93,6 +93,9 @@ pub(crate) async fn list(
         })));
     }
 
+    // W1b 边界：`conversations` 列表（ConversationPage/keyset 游标）尚未进入
+    // `MessageStorePort`（PG `PgMessageStore` 暂无该方法），仍走具体 SQLite 信箱；
+    // 待 W1c 平台投影/会话列表端口化后再切到 `deps.message_port`。
     let page = deps
         .mailbox
         .conversations(
