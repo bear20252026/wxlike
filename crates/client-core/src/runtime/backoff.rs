@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn jitter_samples_are_not_a_constant_and_stay_in_range() {
         let mut distinct = std::collections::HashSet::new();
-        for i in 0..64_u64 {
+        for i in 0..64_i64 {
             let sample = jitter_sample(1_700_000_000_000 + i * 1000);
             assert!(sample < JITTER_RANGE, "样本越界：{sample}");
             distinct.insert(sample);

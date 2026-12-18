@@ -471,10 +471,7 @@ impl PgRef<'_> {
                 // 那会掩盖事务状态不确定的事实，与 `PostgresPool::with_tx`/port.rs
                 // 遇毒锁即报错的行为保持一致（#635 P2）。
                 let mut guard = conn.lock().map_err(|_| {
-                    sqlx::Error::Io(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        "postgres transaction mutex poisoned",
-                    ))
+                    sqlx::Error::Io(std::io::Error::other("postgres transaction mutex poisoned"))
                 })?;
                 f(&mut guard)
             }

@@ -179,8 +179,8 @@ impl TofuPins {
     /// `Err` = pinned fingerprint differs (possible MITM or cert rotation).
     ///
     /// 注意：这是**独立工具/测试入口**，握手路径 [`connect_tofu`] 不调用它——
-    /// 握手回调里只做纯内存 [`TofuPins::check`]，指纹在 TLS 握手完全成功后才
-    /// 由 [`TofuVerifier::commit_pending`] 落盘（issue #634 P1-4）。
+    /// 握手回调里只做纯内存 `TofuPins::check`，指纹在 TLS 握手完全成功后才
+    /// 由 `TofuVerifier::commit_pending` 落盘（issue #634 P1-4）。
     pub fn check_or_pin(&mut self, server_name: &str, fingerprint: &str) -> Result<bool, String> {
         match self.pins.get(server_name) {
             Some(pinned) if pinned == fingerprint => Ok(false),
@@ -251,12 +251,8 @@ impl TofuPins {
                 }
             }
         }
-        let body = serde_json::to_string_pretty(&merged).map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("serialize pin store: {e}"),
-            )
-        })?;
+        let body = serde_json::to_string_pretty(&merged)
+            .map_err(|e| std::io::Error::other(format!("serialize pin store: {e}")))?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -514,7 +510,7 @@ mod tests {
         pins.remember("example.com", "good");
         pins.save().unwrap();
 
-        let mut pins = TofuPins::load_checked(&path).unwrap();
+        let pins = TofuPins::load_checked(&path).unwrap();
         let err = pins.check("example.com", "evil").unwrap_err();
         assert!(err.contains("changed"), "got: {err}");
         assert_eq!(

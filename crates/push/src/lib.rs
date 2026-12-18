@@ -207,7 +207,7 @@ impl tower_service::Service<hyper::Uri> for FcmConnector {
                 let tls_stream = tls
                     .connect(server_name, tcp)
                     .await
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    .map_err(std::io::Error::other)?;
                 IoStream::Tls(tls_stream)
             } else {
                 IoStream::Plain(tcp)
