@@ -212,14 +212,17 @@ mod tests {
         let platform = std::sync::Arc::new(
             Platform::in_memory_with(PlatformOptions::default()).expect("in-memory platform"),
         );
-        let bundle = Crypto::new(Device::new()).bundle_limited("alice", 32);
-        platform.publish_keys("alice", &bundle).unwrap();
+        // publish_keys 受 users(id) 外键约束：先注册得到真实 user_id，键包与认领都用它。
+        let alice = platform.register("alice", "pw123456").unwrap();
+        let bundle = Crypto::new(Device::new()).bundle_limited(&alice, 32);
+        platform.publish_keys(&alice, &bundle).unwrap();
 
         let mut handles = Vec::new();
         for _ in 0..32 {
             let p = platform.clone();
+            let uid = alice.clone();
             handles.push(std::thread::spawn(move || {
-                p.claim_key("alice")
+                p.claim_key(&uid)
                     .expect("claim must not error")
                     .and_then(|b| b.one_time_keys.into_iter().next())
             }));
@@ -240,7 +243,7 @@ mod tests {
         );
 
         let drained = platform
-            .claim_key("alice")
+            .claim_key(&alice)
             .unwrap()
             .expect("bundle row remains");
         assert!(
