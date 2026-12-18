@@ -56,6 +56,8 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
     // 启动时把身份域表打到平台同一个 SQLite 库（与 platform sessions 同库，
     // 扫码兑换/会话审计可在同一连接内完成）。失败不阻断进程启动之外的语义：
     // 这里直接返回错误，让组合根显式暴露迁移问题，而不是带着缺表跑。
+    // 记录当前后端是否为 PG：PG 部署下短信重发冷却走共享表（见 sms 处理器分支）。
+    let mut pg_shared_cooldown = false;
     {
         // 走 storage 端口取连接：SQLite 变体执行 wxlike_identity::migrate 建表；
         // PG 变体的身份表由 scripts/pg_apply_migrations.sh 预应用（PgStorage::open
@@ -83,6 +85,14 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
                 );
                 pg.execute_script(counter_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg counter migrate: {e}"))?;
+
+                // M028 短信重发冷却共享表（本轮 PG-only 接线；SQLite 仍走进程内 map）。
+                let sms_cooldown_ddl = include_str!(
+                    "../../../schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql"
+                );
+                pg.execute_script(sms_cooldown_ddl)
+                    .map_err(|e| anyhow::anyhow!("identity pg sms cooldown migrate: {e}"))?;
+                pg_shared_cooldown = true;
                 tracing::info!("identity_mount: PostgreSQL identity schema ensured");
             }
             _ => {}
@@ -95,6 +105,7 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
     let state = IdentityState {
         platform: platform.clone(),
         resend_cooldown: Arc::new(Mutex::new(HashMap::new())),
+        pg_shared_cooldown,
     };
     let router = Router::new()
         // 登录方式清单（公开，供登录页渲染）。
