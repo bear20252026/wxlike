@@ -130,8 +130,10 @@ impl BoaEngine {
         let mut ctx = Context::default();
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
-        ctx.runtime_limits_mut().set_recursion_limit(RECURSION_LIMIT);
-        ctx.runtime_limits_mut().set_stack_size_limit(STACK_SIZE_LIMIT);
+        ctx.runtime_limits_mut()
+            .set_recursion_limit(RECURSION_LIMIT);
+        ctx.runtime_limits_mut()
+            .set_stack_size_limit(STACK_SIZE_LIMIT);
         let bridge_error = install_bridge(&mut ctx).err().map(|e| e.to_string());
         let mut engine = Self {
             ctx,
@@ -517,8 +519,7 @@ mod tests {
     fn storage_is_bounded_by_key_count_and_value_bytes() {
         let mut eng = BoaEngine::new();
         for i in 0..MAX_STORAGE_KEYS + 10 {
-            eng.eval(&format!("wxhost.storeSet('k{i}', 'v');"))
-                .unwrap();
+            eng.eval(&format!("wxhost.storeSet('k{i}', 'v');")).unwrap();
         }
         assert_eq!(eng.storage().len(), MAX_STORAGE_KEYS);
 

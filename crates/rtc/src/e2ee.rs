@@ -520,15 +520,9 @@ mod tests {
         let alice = ring();
         alice.seal("alice", 1, b"a").unwrap();
         // 相同 seq 重用必须拒绝（ChaCha20-Poly1305 nonce 重用）。
-        assert_eq!(
-            alice.seal("alice", 1, b"b"),
-            Err(E2eeError::SeqReused)
-        );
+        assert_eq!(alice.seal("alice", 1, b"b"), Err(E2eeError::SeqReused));
         // 回退 seq 同样拒绝。
-        assert_eq!(
-            alice.seal("alice", 0, b"c"),
-            Err(E2eeError::SeqReused)
-        );
+        assert_eq!(alice.seal("alice", 0, b"c"), Err(E2eeError::SeqReused));
         // 严格递增允许；不同发送者独立计数。
         alice.seal("alice", 2, b"d").unwrap();
         alice.seal("bob", 1, b"e").unwrap();

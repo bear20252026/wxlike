@@ -396,44 +396,55 @@ impl Store {
         }
         let limit = limit.clamp(1, 100);
         let needle = needle.to_lowercase();
-        // 不再对每个会话 list_messages 全量拉进内存：改用 page_messages 的
-        // keyset 游标按 200 条一批扫描，单批内存有界；命中数在每页后按 seq
-        // 降序截断到 limit，常见词也不会把整个会话的正文堆进内存。
-        const BATCH: usize = 200;
         let mut hits: Vec<StoredMessage> = Vec::new();
         for conv in conv_filter {
-            let mut before_seq = 0i64;
-            loop {
-                let (page, next_before) = self.page_messages(conv, before_seq, BATCH)?;
-                if page.is_empty() {
-                    break;
-                }
-                for row in page {
-                    if row.withdrawn {
-                        continue;
-                    }
-                    if row
-                        .envelope
-                        .body
-                        .preview_text()
-                        .to_lowercase()
-                        .contains(&needle)
-                    {
-                        hits.push(row);
-                    }
-                }
-                if hits.len() > limit {
-                    hits.sort_by_key(|m| std::cmp::Reverse(m.seq));
-                    hits.truncate(limit);
-                }
-                match next_before {
-                    Some(cursor) => before_seq = cursor,
-                    None => break,
-                }
-            }
+            let mut page_hits = self.search_conversation_messages(conv, &needle, limit)?;
+            hits.append(&mut page_hits);
         }
         hits.sort_by_key(|m| std::cmp::Reverse(m.seq));
         hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// 单个会话内的 keyset 分页扫描：按 200 条一批拉取，单批内存有界；每页后
+    /// 按 seq 降序截断到 limit，避免常见词把整个会话正文堆进内存。
+    fn search_conversation_messages(
+        &self,
+        conv: &str,
+        needle: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<StoredMessage>> {
+        const BATCH: usize = 200;
+        let mut hits: Vec<StoredMessage> = Vec::new();
+        let mut before_seq = 0i64;
+        loop {
+            let (page, next_before) = self.page_messages(conv, before_seq, BATCH)?;
+            if page.is_empty() {
+                break;
+            }
+            for row in page {
+                if row.withdrawn {
+                    continue;
+                }
+                if row
+                    .envelope
+                    .body
+                    .preview_text()
+                    .to_lowercase()
+                    .contains(needle)
+                {
+                    hits.push(row);
+                }
+            }
+            if hits.len() > limit {
+                hits.sort_by_key(|m| std::cmp::Reverse(m.seq));
+                hits.truncate(limit);
+            }
+            match next_before {
+                Some(cursor) => before_seq = cursor,
+                None => break,
+            }
+        }
         Ok(hits)
     }
 
@@ -490,12 +501,7 @@ impl Store {
     /// harmless (WP-03 A3). Binding `conv_id` in the WHERE clause closes the
     /// cross-conversation recall hole: a msg_id from another conversation can
     /// never be withdrawn through this call.
-    pub fn withdraw(
-        &self,
-        target: &MsgId,
-        conv_id: &str,
-        by_sender: &str,
-    ) -> anyhow::Result<bool> {
+    pub fn withdraw(&self, target: &MsgId, conv_id: &str, by_sender: &str) -> anyhow::Result<bool> {
         let placeholder = bincode::serialize(&MsgBody::recalled())?;
         let changed = self.c().execute(
             "UPDATE messages SET withdrawn = 1, body = ?2

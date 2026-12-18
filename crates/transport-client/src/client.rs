@@ -119,26 +119,38 @@ impl Client {
                 attempt_fn(server_addr, server_name.to_string()),
             )
             .await;
-            match attempt {
-                Ok(Ok(client)) => return Ok(client),
-                Ok(Err(err)) => {
-                    let msg = err.to_string();
-                    // 终态凭据拒绝：重试到 deadline 也不会变好，立即失败，
-                    // 避免对无效凭据空转重连（issue #638 P1-6）。
-                    if msg.contains("credential rejected")
-                        || msg.contains("invalid credential")
-                    {
-                        anyhow::bail!("{msg}");
-                    }
-                    tracing::debug!("reconnect attempt failed: {err:#}");
-                }
-                Err(_) => tracing::debug!("reconnect attempt timed out"),
+            if let Some(result) = Self::classify_attempt(attempt) {
+                return result;
             }
             if started.elapsed() >= deadline {
                 anyhow::bail!("could not reconnect to {server_addr} within {:?}", deadline);
             }
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(std::time::Duration::from_secs(2));
+        }
+    }
+
+    /// 归类一次重连尝试：成功或终态凭据错误立即返回（`Some`）；可重试错误与
+    /// 超时返回 `None`，由调用方退避后继续。
+    fn classify_attempt<T, E>(
+        attempt: Result<Result<T, anyhow::Error>, E>,
+    ) -> Option<anyhow::Result<T>> {
+        match attempt {
+            Ok(Ok(client)) => Some(Ok(client)),
+            Ok(Err(err)) => {
+                let msg = err.to_string();
+                // 终态凭据拒绝：重试到 deadline 也不会变好，立即失败，
+                // 避免对无效凭据空转重连（issue #638 P1-6）。
+                if msg.contains("credential rejected") || msg.contains("invalid credential") {
+                    return Some(Err(anyhow::anyhow!("{msg}")));
+                }
+                tracing::debug!("reconnect attempt failed: {err:#}");
+                None
+            }
+            Err(_) => {
+                tracing::debug!("reconnect attempt timed out");
+                None
+            }
         }
     }
 

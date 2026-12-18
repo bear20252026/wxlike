@@ -94,18 +94,25 @@ impl<M: Membership, R: CallRecordSink> CallServer<M, R> {
     /// 取活动通话的可变引用；已归档终态返回 [`CallError::AlreadyEnded`]，
     /// 完全不存在返回 [`CallError::NotFound`]。
     fn active_session_mut(&mut self, call_id: &str) -> Result<&mut CallSession, CallError> {
-        if self.calls.contains_key(call_id) {
-            return Ok(self.calls.get_mut(call_id).expect("contains_key 保证存在"));
+        // 无 panic 写法：Some 直接返回可变引用；None 时再区分“已归档终态”与
+        // “完全不存在”，保持 AlreadyEnded / NotFound 语义（issue #638 返工）。
+        match self.calls.get_mut(call_id) {
+            Some(session) => Ok(session),
+            None => {
+                if self.ended.iter().any(|(id, _)| id == call_id) {
+                    Err(CallError::AlreadyEnded)
+                } else {
+                    Err(CallError::NotFound)
+                }
+            }
         }
-        if self.ended.iter().any(|(id, _)| id == call_id) {
-            return Err(CallError::AlreadyEnded);
-        }
-        Err(CallError::NotFound)
     }
 
     /// 通话是否已结束并归档（用于 rejoin 等只读前置判定）。
     fn is_archived_ended(&self, call_id: &str) -> bool {
-        self.ended.iter().any(|(id, session)| id == call_id && session.is_ended())
+        self.ended
+            .iter()
+            .any(|(id, session)| id == call_id && session.is_ended())
     }
 
     pub fn invite(

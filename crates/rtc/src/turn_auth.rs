@@ -285,9 +285,8 @@ impl TurnQuota {
     /// 清理无在途分配且空闲超时的用户条目；有在途分配的保留（release 还要扣减）。
     fn prune(&mut self, now_ms: u64) {
         let idle = self.idle_ms;
-        self.users.retain(|_, u| {
-            u.allocations > 0 || now_ms.saturating_sub(u.last_seen_ms) < idle
-        });
+        self.users
+            .retain(|_, u| u.allocations > 0 || now_ms.saturating_sub(u.last_seen_ms) < idle);
     }
 
     /// 淘汰最久未活动且无在途分配的一个用户，为新用户腾位。
@@ -426,7 +425,7 @@ mod tests {
         let mut q = TurnQuota::new(10, 1_000, 60_000).with_user_limits(2, 10_000_000);
         q.reserve("alice", 0).unwrap(); // 在途
         q.reserve("bob", 0).unwrap(); // 在途
-        // 两个用户都有在途分配，无空闲可淘汰，第三个新用户 fail-closed。
+                                      // 两个用户都有在途分配，无空闲可淘汰，第三个新用户 fail-closed。
         assert_eq!(q.reserve("carol", 0), Err(QuotaError::TooManyUsers));
         // 已有用户仍可正常 reserve（受每用户配额约束）。
         q.reserve("alice", 0).unwrap();

@@ -229,7 +229,11 @@ impl Aggregator {
                 .buffer
                 .iter()
                 .min_by_key(|(_, convs)| {
-                    convs.values().map(|b| b.first_at_ms).min().unwrap_or(u64::MAX)
+                    convs
+                        .values()
+                        .map(|b| b.first_at_ms)
+                        .min()
+                        .unwrap_or(u64::MAX)
                 })
                 .map(|(u, _)| u.clone());
             if let Some(u) = oldest_user {
@@ -249,33 +253,55 @@ impl Aggregator {
         let mut out = Vec::new();
         let convs_snapshot: Vec<String> = convs.keys().cloned().collect();
         for conv in convs_snapshot {
-            let entry = &convs[&conv];
-            // 到期判定：首条事件起算超窗（goim 窗口化聚合的窗口参数）
-            if now_ms.saturating_sub(entry.first_at_ms) >= AGGREGATION_WINDOW_MS {
-                // 首条已实时推送：窗口内只有首条时不再发摘要（否则 30s 后重复）；
-                // 有多条时摘要只覆盖首条之后的消息，计数扣减 1。
-                let summary_count = if entry.immediate_sent {
-                    entry.count.saturating_sub(1)
-                } else {
-                    entry.count
-                };
-                if summary_count > 0 {
-                    out.push(AggregatedPush {
-                        conv_id: conv.clone(),
-                        count: summary_count,
-                        last_from: entry.last_from.clone(),
-                        mentioned: entry.mentioned,
-                        first_at_ms: entry.first_at_ms,
-                        last_at_ms: entry.last_at_ms,
-                    });
-                }
-                convs.remove(&conv);
+            if let Some(push) = Self::expire_one_conversation(convs, &conv, now_ms) {
+                out.push(push);
             }
         }
         if convs.is_empty() {
             self.buffer.remove(user);
         }
         out
+    }
+
+    /// 处理单个会话的到期缓冲：到期则折叠为摘要并从缓冲移除；未到期返回 `None`。
+    fn expire_one_conversation(
+        convs: &mut HashMap<String, Buffered>,
+        conv: &str,
+        now_ms: u64,
+    ) -> Option<AggregatedPush> {
+        let Some(entry) = convs.get(conv) else {
+            return None;
+        };
+        // 到期判定：首条事件起算超窗（goim 窗口化聚合的窗口参数）
+        if now_ms.saturating_sub(entry.first_at_ms) < AGGREGATION_WINDOW_MS {
+            return None;
+        }
+        // 先把字段拷出，再 remove，避免可变借用与只读借用交叠。
+        let immediate_sent = entry.immediate_sent;
+        let count = entry.count;
+        let last_from = entry.last_from.clone();
+        let mentioned = entry.mentioned;
+        let first_at_ms = entry.first_at_ms;
+        let last_at_ms = entry.last_at_ms;
+        convs.remove(conv);
+        // 首条已实时推送：窗口内只有首条时不再发摘要（否则 30s 后重复）；
+        // 有多条时摘要只覆盖首条之后的消息，计数扣减 1。
+        let summary_count = if immediate_sent {
+            count.saturating_sub(1)
+        } else {
+            count
+        };
+        if summary_count == 0 {
+            return None;
+        }
+        Some(AggregatedPush {
+            conv_id: conv.to_string(),
+            count: summary_count,
+            last_from,
+            mentioned,
+            first_at_ms,
+            last_at_ms,
+        })
     }
 
     /// 某用户缓冲中的会话数（观测面）。
@@ -592,7 +618,10 @@ mod tests {
         agg.push(user, pending("g-1", "b", true, "m2", 2_000));
         let due = agg.flush(user, 31_000);
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].count, 1, "summary covers only the post-immediate message");
+        assert_eq!(
+            due[0].count, 1,
+            "summary covers only the post-immediate message"
+        );
     }
 
     #[test]
@@ -600,7 +629,10 @@ mod tests {
         // 单用户超过每用户会话上限：只保留 MAX_BUFFERED_CONVS_PER_USER 个。
         let mut agg = Aggregator::new();
         for i in 0..(MAX_BUFFERED_CONVS_PER_USER + 10) {
-            agg.push("u", pending(&format!("g-{i}"), "a", false, "x", 1_000 + i as u64));
+            agg.push(
+                "u",
+                pending(&format!("g-{i}"), "a", false, "x", 1_000 + i as u64),
+            );
         }
         assert!(agg.buffered_convs("u") <= MAX_BUFFERED_CONVS_PER_USER);
 

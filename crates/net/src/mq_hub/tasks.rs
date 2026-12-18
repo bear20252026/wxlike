@@ -34,11 +34,7 @@ async fn accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) {
     }
 }
 /// 一条连接一个任务；连接级错误只记一行。
-fn spawn_conn_task(
-    conn: quinn::Connection,
-    state: Arc<HubState>,
-    permit: Option<PreauthPermit>,
-) {
+fn spawn_conn_task(conn: quinn::Connection, state: Arc<HubState>, permit: Option<PreauthPermit>) {
     tokio::spawn(async move {
         if let Err(err) = serve_conn(conn, state, permit).await {
             eprintln!("[mq-hub] conn error: {err:#}");

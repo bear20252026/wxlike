@@ -204,9 +204,10 @@ impl tower_service::Service<hyper::Uri> for FcmConnector {
                 let server_name = rustls::pki_types::ServerName::try_from(host).map_err(|e| {
                     std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
                 })?;
-                let tls_stream = tls.connect(server_name, tcp).await.map_err(|e| {
-                    std::io::Error::new(std::io::ErrorKind::Other, e)
-                })?;
+                let tls_stream = tls
+                    .connect(server_name, tcp)
+                    .await
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
                 IoStream::Tls(tls_stream)
             } else {
                 IoStream::Plain(tcp)
@@ -216,10 +217,8 @@ impl tower_service::Service<hyper::Uri> for FcmConnector {
     }
 }
 
-type FcmHttpClient = hyper_util::client::legacy::Client<
-    FcmConnector,
-    http_body_util::Full<bytes::Bytes>,
->;
+type FcmHttpClient =
+    hyper_util::client::legacy::Client<FcmConnector, http_body_util::Full<bytes::Bytes>>;
 
 impl FcmConnector {
     /// 构建复用的 hyper client；TLS 配置失败时返回 `None`（调用方回退 Noop）。

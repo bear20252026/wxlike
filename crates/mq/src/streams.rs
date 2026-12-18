@@ -279,8 +279,7 @@ impl RedisBacklog {
                 .arg(freed as i64)
                 .query_async(&mut c)
                 .await?;
-            self.last_seen
-                .fetch_sub(freed, Ordering::Release);
+            self.last_seen.fetch_sub(freed, Ordering::Release);
         }
         Ok(freed)
     }
@@ -800,25 +799,35 @@ impl ReliableQueue for RedisStreamsMq {
         let mut map = HashMap::new();
         if let redis::Value::Array(rows) = reply {
             for row in rows {
-                let redis::Value::Array(cols) = row else { continue };
-                if cols.len() < 4 {
-                    continue;
+                if let Some((id, deliveries)) = Self::parse_pending_delivery_row(row) {
+                    map.insert(id, deliveries);
                 }
-                let id = match &cols[0] {
-                    redis::Value::BulkString(b) => String::from_utf8_lossy(b).into_owned(),
-                    _ => continue,
-                };
-                let deliveries = match &cols[3] {
-                    redis::Value::Int(n) => *n as u64,
-                    redis::Value::BulkString(b) => {
-                        String::from_utf8_lossy(b).trim().parse::<u64>().unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                map.insert(id, deliveries);
             }
         }
         Ok(map)
+    }
+
+    /// 解析 XPENDING 单行：`[id, consumer, idle_ms, deliveries]`；结构不符返回 `None`。
+    fn parse_pending_delivery_row(row: &redis::Value) -> Option<(String, u64)> {
+        let redis::Value::Array(cols) = row else {
+            return None;
+        };
+        if cols.len() < 4 {
+            return None;
+        }
+        let id = match &cols[0] {
+            redis::Value::BulkString(b) => String::from_utf8_lossy(b).into_owned(),
+            _ => return None,
+        };
+        let deliveries = match &cols[3] {
+            redis::Value::Int(n) => *n as u64,
+            redis::Value::BulkString(b) => String::from_utf8_lossy(b)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(0),
+            _ => 0,
+        };
+        Some((id, deliveries))
     }
 
     /// 把一条毒消息原样复制进死信 stream（保留原始 payload 供人工排查）。
@@ -958,6 +967,35 @@ impl RedisStreamsMq {
     }
 }
 
+/// 一条 XREADGROUP/XAUTOCLAIM entry 的分类结果。
+enum ParsedStreamEntry {
+    /// 成功解析出 `(id, payload)`。
+    Good((String, Vec<u8>)),
+    /// 拿到 id 但 payload 缺失/畸形，调用方应 XACK 以免卡死 PEL。
+    MissingPayload(String),
+}
+
+/// 取 entry 数组首元素的 stream id（BulkString）；结构不符返回 `None`。
+fn entry_stream_id(entry: &redis::Value) -> Option<String> {
+    let redis::Value::Array(parts) = entry else {
+        return None;
+    };
+    match parts.first() {
+        Some(redis::Value::BulkString(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    }
+}
+
+/// 解析单条 entry：无 id 时跳过（`None`）；有 id 但 payload 坏时返回
+/// [`ParsedStreamEntry::MissingPayload`]，供调用方 XACK。
+fn parse_stream_entry(entry: &redis::Value) -> Option<ParsedStreamEntry> {
+    let id = entry_stream_id(entry)?;
+    Some(match one_entry(entry) {
+        Some(pair) => ParsedStreamEntry::Good(pair),
+        None => ParsedStreamEntry::MissingPayload(id),
+    })
+}
+
 /// Pull `(id, payload)` pairs out of an **XREADGROUP** reply, also returning
 /// ids of entries that could not be parsed (e.g. missing the `p` field) so the
 /// caller can XACK them instead of leaving them stuck in the PEL.
@@ -970,29 +1008,32 @@ fn readgroup_batch(value: &redis::Value) -> (Vec<(String, Vec<u8>)>, Vec<String>
         return (good, bad);
     };
     for item in outer {
-        // each item is a (stream key, entries) pair
-        let redis::Value::Array(pair) = item else {
-            continue;
-        };
-        let Some(entries) = pair.get(1) else { continue };
-        let redis::Value::Array(items) = entries else { continue };
-        for entry in items {
-            let id = match entry {
-                redis::Value::Array(parts) => match parts.first() {
-                    Some(redis::Value::BulkString(b)) => {
-                        String::from_utf8_lossy(b).into_owned()
-                    }
-                    _ => continue,
-                },
-                _ => continue,
-            };
-            match one_entry(entry) {
-                Some(pair) => good.push(pair),
-                None => bad.push(id),
-            }
-        }
+        collect_readgroup_item(item, &mut good, &mut bad);
     }
     (good, bad)
+}
+
+/// 处理 XREADGROUP 回复中的单个 `(stream-key, entries)` 项。
+fn collect_readgroup_item(
+    item: &redis::Value,
+    good: &mut Vec<(String, Vec<u8>)>,
+    bad: &mut Vec<String>,
+) {
+    // each item is a (stream key, entries) pair
+    let redis::Value::Array(pair) = item else {
+        return;
+    };
+    let Some(entries) = pair.get(1) else { return };
+    let redis::Value::Array(items) = entries else {
+        return;
+    };
+    for entry in items {
+        match parse_stream_entry(entry) {
+            Some(ParsedStreamEntry::Good(pair)) => good.push(pair),
+            Some(ParsedStreamEntry::MissingPayload(id)) => bad.push(id),
+            None => {}
+        }
+    }
 }
 
 /// The next cursor (outer[0]) of an **XAUTOCLAIM** reply.
@@ -1025,36 +1066,38 @@ fn parse_claim_batch(value: &redis::Value) -> ClaimBatch {
         return batch;
     };
     if let Some(entries) = outer.get(1) {
-        if let redis::Value::Array(items) = entries {
-            for entry in items {
-                let id = match entry {
-                    redis::Value::Array(parts) => match parts.first() {
-                        Some(redis::Value::BulkString(b)) => {
-                            String::from_utf8_lossy(b).into_owned()
-                        }
-                        _ => continue,
-                    },
-                    _ => continue,
-                };
-                match one_entry(entry) {
-                    Some(pair) => batch.good.push(pair),
-                    None => batch.missing_payload.push(id),
-                }
-            }
-        }
+        collect_claim_entries(entries, &mut batch);
     }
     if let Some(deleted) = outer.get(2) {
-        if let redis::Value::Array(ids) = deleted {
-            for id in ids {
-                if let redis::Value::BulkString(b) = id {
-                    batch
-                        .deleted
-                        .push(String::from_utf8_lossy(b).into_owned());
-                }
-            }
-        }
+        collect_deleted_ids(deleted, &mut batch);
     }
     batch
+}
+
+/// 解析 XAUTOCLAIM 回复中的 entries 段。
+fn collect_claim_entries(entries: &redis::Value, batch: &mut ClaimBatch) {
+    let redis::Value::Array(items) = entries else {
+        return;
+    };
+    for entry in items {
+        match parse_stream_entry(entry) {
+            Some(ParsedStreamEntry::Good(pair)) => batch.good.push(pair),
+            Some(ParsedStreamEntry::MissingPayload(id)) => batch.missing_payload.push(id),
+            None => {}
+        }
+    }
+}
+
+/// 解析 XAUTOCLAIM 回复中的 deleted-ids 段。
+fn collect_deleted_ids(deleted: &redis::Value, batch: &mut ClaimBatch) {
+    let redis::Value::Array(ids) = deleted else {
+        return;
+    };
+    for id in ids {
+        if let redis::Value::BulkString(b) = id {
+            batch.deleted.push(String::from_utf8_lossy(b).into_owned());
+        }
+    }
 }
 
 fn one_entry(value: &redis::Value) -> Option<(String, Vec<u8>)> {

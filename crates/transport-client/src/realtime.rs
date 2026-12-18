@@ -223,8 +223,8 @@ async fn run_loop(
                 // 只有稳定存活过（达到 reconnect_max）的连接才重置退避；
                 // 握手成功后秒断（服务端拒绝/网络抖动）保持指数退避，避免
                 // 500ms 紧循环重连洪泛（issue #638 P1-6）。
-                let stable = had_connection
-                    && Duration::from_millis(connected_ms) >= config.reconnect_max;
+                let stable =
+                    had_connection && Duration::from_millis(connected_ms) >= config.reconnect_max;
                 if stable {
                     attempt = 0;
                     backoff = config.reconnect_min;
@@ -269,7 +269,10 @@ async fn connect_and_hello(
     match tokio::time::timeout(config.send_timeout, client.send_frame(&hello)).await {
         Ok(Ok(())) => {}
         Ok(Err(send_err)) => {
-            return Err(disconnected(format!("send hello failed: {send_err}"), false))
+            return Err(disconnected(
+                format!("send hello failed: {send_err}"),
+                false,
+            ))
         }
         Err(_) => return Err(disconnected("send hello timed out".to_string(), false)),
     }

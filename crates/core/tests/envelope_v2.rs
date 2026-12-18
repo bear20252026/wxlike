@@ -120,7 +120,10 @@ fn recall_marks_the_target_and_hides_the_original_body() {
     let target = e.msg_id;
     s.append(&e, false).unwrap();
 
-    assert!(s.withdraw(&target, "c1", "alice").unwrap(), "author may recall");
+    assert!(
+        s.withdraw(&target, "c1", "alice").unwrap(),
+        "author may recall"
+    );
     let msgs = s.list_messages("c1").unwrap();
     assert_eq!(msgs.len(), 1);
     assert!(msgs[0].withdrawn);
