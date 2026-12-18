@@ -1,0 +1,43 @@
+# PROPOSAL — 未激活（audit-gov 线，2026-12-18）
+#
+# 目的：为 design/ui-v2/prototype（package.json name=react-vite-tailwind，
+#       本 PR 已把 vite 7.3.8 -> 8.4.4）补一个 CI 编译作业。
+# 现状：该子工程在 ci/jobs 与 .github/workflows/ci.yml 中没有任何构建作业
+#       （全仓 grep 仅命中 .github/dependabot.yml 与 integration-requests 规划 YAML）。
+#       web-v2 作业（ci/jobs/build/web_v2.job.yml）只构建 apps/desktop-web 与
+#       packages/mini-sdk，不覆盖本目录。
+#
+# 激活步骤（需 web 线 / G00 域主，且 .github/workflows 推送需 workflow scope）：
+#   1. 复制本文件到 ci/jobs/build/ui_v2_prototype.job.yml；
+#   2. 在 ci/jobs/workflows/ci.workflow.yml 的 x-wxlike-fragments 列表追加
+#      `- build/ui_v2_prototype.job.yml`；
+#   3. 确认 ci/jobs/build/select_targets.py 的 ui 分类覆盖
+#      `design/ui-v2/prototype/**`（否则把 if 条件改为新增的专用 output）；
+#   4. 运行 `python3 ci/jobs/compose.py --output-dir ci/jobs/generated` 重新生成，
+#      并把渲染结果复制到 .github/workflows/ci.yml（--check-live 要求逐字节一致），
+#      同步 ci/jobs/generated/SHA256SUMS；
+#   5. 提交并由 CI 验证（云主机不本地编译，见 docs/ops/ci-proposals/README.md）。
+#
+# 片段语法对齐 ci/jobs/build/web_v2.job.yml（相同 action pin、Node 22、npm cache）。
+jobs:
+  ui-v2-prototype:
+    name: ui-v2-prototype (design prototype vite build)
+    needs: [select]
+    # 注意：ui output 当前由 select_targets.py 分类；激活时需确认 prototype 路径命中 ui，
+    # 否则请改用专用 output（例如 prototype）并在 select_targets.py 登记。
+    if: needs.select.outputs.ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: design/ui-v2/prototype/package-lock.json
+      - name: install (design/ui-v2/prototype)
+        run: npm ci --no-audit --no-fund
+        working-directory: design/ui-v2/prototype
+      - name: production build (vite build)
+        run: npm run build
+        working-directory: design/ui-v2/prototype

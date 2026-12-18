@@ -1,0 +1,47 @@
+# PROPOSAL — 未激活（audit-gov 线，2026-12-18）
+#
+# 目的：为 apps/admin（package.json name=wxlike-admin-console，React 控制台；
+#       本 PR 已把 React 18.3.1 -> 19.3.1、typescript 5.6.2 -> 7.1.2、
+#       vite 8.4.2 -> 8.4.4，并修复 React 19 全局 JSX 命名空间移除导致的
+#       App.tsx 类型错误：JSX.Element -> ReactNode）补 CI 编译作业。
+# 现状：apps/admin 在 ci/jobs 与 .github/workflows/ci.yml 中没有任何构建作业
+#       （全仓 grep 仅命中 .github/dependabot.yml）。
+#       注意：image 作业里的 `C9 build adminx image` 构建的是
+#       containers/admin/Dockerfile 中的 Rust 二进制 `wxlike-admin`
+#       （cargo build -p wxlike-admin），**不是** apps/admin 这个 React/Vite 前端，
+#       二者同名易混，勿误以为 adminx 镜像覆盖了本目录。
+#
+# 激活步骤（需 web 线 / G00 域主，且 .github/workflows 推送需 workflow scope）：
+#   1. 复制本文件到 ci/jobs/build/apps_admin.job.yml；
+#   2. 在 ci/jobs/workflows/ci.workflow.yml 的 x-wxlike-fragments 列表追加
+#      `- build/apps_admin.job.yml`；
+#   3. 确认 ci/jobs/build/select_targets.py 的 ui 分类覆盖 `apps/admin/**`
+#      （否则新增专用 output）；
+#   4. 运行 `python3 ci/jobs/compose.py --output-dir ci/jobs/generated` 重新生成，
+#      复制渲染结果到 .github/workflows/ci.yml，同步 SHA256SUMS；
+#   5. 提交并由 CI 验证（云主机不本地编译，见 README）。
+#
+# 片段语法对齐 ci/jobs/build/web_v2.job.yml。
+jobs:
+  apps-admin-build:
+    name: apps-admin (React console typecheck + build)
+    needs: [select]
+    if: needs.select.outputs.ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/admin/package-lock.json
+      - name: install (apps/admin)
+        run: npm ci --no-audit --no-fund
+        working-directory: apps/admin
+      - name: typecheck (tsc --noEmit)
+        run: npm run typecheck
+        working-directory: apps/admin
+      - name: production build (tsc --noEmit && vite build)
+        run: npm run build
+        working-directory: apps/admin
