@@ -114,7 +114,7 @@ impl Crypto {
             dm.peer_identity = state.peer_identity;
             crypto.dm.insert(peer, dm);
         }
-        for (id, state) in snap.groups {
+        for (id, mut state) in snap.groups {
             // 旧格式 `inbound`（最新一代）+ 新字段 `inbound_history`（旧代）重组为
             // 按导入时间有序的 Vec；旧快照缺 history 时只有最新一代。
             let mut inbound = std::collections::HashMap::new();

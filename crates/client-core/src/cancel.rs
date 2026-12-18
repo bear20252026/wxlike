@@ -124,7 +124,10 @@ impl Wake {
 
     /// 等待通知。已通知（含通知多次）时立即完成。
     pub fn notified(&self) -> Notified<'_> {
-        Notified { source: self }
+        Notified {
+            source: self,
+            last_waker: None,
+        }
     }
 }
 
@@ -165,12 +168,15 @@ impl Future for Notified<'_> {
         if let Some(prev) = this.last_waker.take() {
             wakers.retain(|waker| !waker.will_wake(&prev));
         }
-        let waker = cx.waker().clone();
-        this.last_waker = Some(waker.clone());
-        if let Some(slot) = wakers.iter_mut().find(|waker| waker.will_wake(&waker)) {
-            *slot = waker;
+        let new_waker = cx.waker().clone();
+        this.last_waker = Some(new_waker.clone());
+        if let Some(slot) = wakers
+            .iter_mut()
+            .find(|registered| registered.will_wake(&new_waker))
+        {
+            *slot = new_waker;
         } else {
-            wakers.push(waker);
+            wakers.push(new_waker);
         }
         drop(wakers);
         // 注册后再查一次：notify 与注册之间的窗口不能漏

@@ -1,6 +1,6 @@
 //! 群聊（Megolm）：`GroupState`、发送密钥轮换/导入、群消息加解密与重放水位。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use vodozemac::megolm::{GroupSession, InboundGroupSession, MegolmMessage, SessionKey};
 
