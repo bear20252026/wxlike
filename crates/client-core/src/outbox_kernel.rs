@@ -115,6 +115,12 @@ fn fill_idempotency_key(prepared: &mut Value, task_id: &str) {
 /// 桌面重发泵与"用户点发送/重试"可能同时看到同一条 pending 任务；没有闸门时
 /// 两边各发一次（幂等键相同，服务端会去重，但请求翻倍、测试里请求数翻倍）。
 /// 闸门只负责占用/释放，不关心发送结果；`Mutex` poison 时按内部值继续，不 panic。
+///
+/// **预留原语（reserved primitive，#571 方向 1）**：截至 2026-12-18，本闸门仅被
+/// 本模块 [`FlightGuard`] 与单元测试使用；FFI 发送路径（`crates/ffi` 的
+/// `send_lock`）与桌面重发泵均未接入，全仓生产调用方为 0。接线计划见
+/// `docs/architecture/15-rfc571-direction1-transport-ffi.md` §7 步骤 4。接线完成前，
+/// 并发发送去重仍依赖服务端幂等键与既有 `send_lock`，不得据此声称客户端单飞已生效。
 #[derive(Debug, Default)]
 pub struct SendFlightGate {
     in_flight: Mutex<HashSet<String>>,
