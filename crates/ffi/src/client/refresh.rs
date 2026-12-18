@@ -14,6 +14,7 @@ use wxlike_client_core::refresh_kernel::{
 };
 
 use super::*;
+use crate::types::SessionRefreshResult;
 
 /// 等待 leader 完成续期的上限：两次 10s HTTP 超时 + 重试等待，略留余量。
 const REFRESH_WAIT: Duration = Duration::from_secs(25);
