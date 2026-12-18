@@ -7,7 +7,7 @@
 //!
 //! 覆盖：
 //! 1. 组合根纯映射：`StorageProfile::parse` → `MessageBackend`（sqlite 默认 / postgres）。
-//! 2. 全栈守卫：PG 模式在 W1b 阶段 fail-fast（hub 写路径 W1d / 投影 W1c 未就绪）。
+//! 2. 全栈守卫：PG 写侧 / 投影未接通前 fail-closed（W1d hub 写 / W1c 投影 / conversations 列表）。
 //! 3. PG 读端口装配（纯 PG smoke）：`build_message_read_port` 经 `PgMessageStore::open`
 //!    连上真实 PG，PG 分支不打开任何 SQLite（`sqlite` 入参传 `None`），并通过
 //!    `Arc<dyn MessageStorePort>` 做 head_seq/fetch/seq_of 读分派。
@@ -50,11 +50,20 @@ fn postgres_profile_maps_and_full_stack_guard_blocks() {
             url: "postgres://u:p@h/db".to_string()
         }
     );
-    // W1b：PG 全栈启动必须 fail-fast，且错误文案如实指向 W1c/W1d 跨方向阻塞。
+    // 写侧 / 投影未接通前 PG 全栈启动必须 fail-closed（避免读 PG 写 SQLite 分裂脑），
+    // 错误文案如实点名 W1d / W1c / conversations 三个剩余阶段。
     let err = ensure_stack_message_backend(&backend).expect_err("PG full-stack boot blocked");
     let msg = err.to_string();
-    assert!(msg.contains("W1d"), "fail-fast 文案应指向 W1d: {msg}");
-    assert!(msg.contains("W1c"), "fail-fast 文案应指向 W1c: {msg}");
+    assert!(msg.contains("W1d"), "fail-closed 文案应指向 W1d: {msg}");
+    assert!(msg.contains("W1c"), "fail-closed 文案应指向 W1c: {msg}");
+    assert!(
+        msg.contains("conversations"),
+        "fail-closed 文案应指向 conversations: {msg}"
+    );
+    assert!(
+        msg.contains("分裂脑"),
+        "应说明避免读 PG 写 SQLite 分裂脑: {msg}"
+    );
 }
 
 #[test]

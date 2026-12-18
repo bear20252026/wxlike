@@ -9,11 +9,14 @@
 //!   时，[`build_message_read_port`] 经 [`PgMessageStore::open`] 原生 async 连接并
 //!   包成 `Arc<dyn MessageStorePort>`；pg-integration 的 server 段用 env-gated
 //!   `postgres_` 测试覆盖真实 PG 读分派。
-//! * **PG 全栈启动当前 fail-fast**：hub 写路径（`crates/net`，W1d）、platform 会话
-//!   投影（W1c）与 `conversations` 列表（PG 仓储尚无该方法）仍只接 SQLite 具体
-//!   类型；若在 PG 模式静默启动，会变成“读 PG、写 SQLite”的分裂脑。故
-//!   [`ensure_stack_message_backend`] 在开库/绑端口前显式报错，待 W1c/W1d 端口化
-//!   后放开。这是如实登记的跨方向阻塞，不在本 PR 内扩大改动。
+//! * **PG 全栈写侧尚未接通，启动 fail-closed**：history 读端口与 `PgMessageStore`
+//!   读写原语已就绪，但 hub 写路径（`crates/net`，W1d）、platform 会话投影（W1c）
+//!   与 `conversations` 列表 PG 仓储仍只接 SQLite 具体类型 / 缺设备本地表迁移；若在
+//!   PG 模式静默启动，会变成“读 PG、写 SQLite”的分裂脑。故
+//!   [`ensure_stack_message_backend`] 经 [`pg_stack_blockers`] 在开库/绑端口前显式
+//!   fail-closed；每接通一个阶段就从 [`pg_stack_blockers`] 移除对应项，列表清空后
+//!   守卫自动放行（这是“去掉 fail-fast”的安全落点）。这是如实登记的跨方向阻塞，
+//!   不在本 PR 内扩大改动。
 //!
 //! env 约定只读复用 [`wxlike_platform::storage::StorageProfile`]
 //! （`WXLIKE_STORAGE` / `WXLIKE_PG_URL` / `WXLIKE_DB`），不另造解析、不新增依赖。
@@ -47,18 +50,46 @@ pub fn message_backend_from_profile(profile: StorageProfile) -> anyhow::Result<M
     }
 }
 
-/// 全栈启动守卫：W1b 阶段 PG 写路径未端口化，显式 fail-fast，不静默分裂。
+/// PG 全栈写侧 / 投影的剩余阻塞阶段（静态能力台账）。
+///
+/// 读侧（[`build_message_read_port`] → `PgMessageStore` 的 fetch/ack/append 等原语）
+/// 已就绪；下列三项在 W1c/W1d 完成前保持阻塞。每接通一项，就从本列表移除对应条目；
+/// 列表清空时 [`ensure_stack_message_backend`] 对 PG 放行——这是“去掉 fail-fast”的
+/// 安全落点：**不得在写侧未接通时清空列表来强行启动**（那会造成读 PG、写 SQLite 的
+/// 分裂脑）。
+pub fn pg_stack_blockers() -> &'static [&'static str] {
+    &[
+        "W1d hub 写路径：crates/net mq_hub 的 append/withdraw/members/stored_ack 仍走同步 \
+         SQLite MessageStore（crates/net/src/mq_hub/model.rs:36、state.rs:106、delivery.rs:184、\
+         guards.rs:109、session.rs:83,565），需后端中立写端口与 async PG 桥接",
+        "W1c platform 会话投影：Platform::open_with/with_message_store 仍硬接 SQLite 信箱 \
+         （crates/platform/src/lib.rs:412,450；server/src/stack/mod.rs:181），需 PG 投影装配",
+        "conversations 列表 PG 仓储：list_page_query 依赖 session_unread_flag/session_local_delete \
+         等设备本地表（crates/message/src/conversations.rs:458），PG 侧仅有 \
+         conversation_projection/conversation_clear/read_cursor，需先定设备本地状态的 PG 语义与迁移",
+    ]
+}
+
+/// 全栈启动守卫：PG 写侧 / 投影未接通时 fail-closed，不静默分裂。
 ///
 /// 放在 `start_stack` 最前面（开 SQLite 库、绑 QUIC/HTTP 端口之前），
-/// 让错误配置快速失败、不产生半初始化副作用。
+/// 让错误配置快速失败、不产生半初始化副作用。SQLite 默认路径始终放行（零回归）。
 pub fn ensure_stack_message_backend(backend: &MessageBackend) -> anyhow::Result<()> {
     match backend {
         MessageBackend::Sqlite => Ok(()),
-        MessageBackend::Postgres { .. } => Err(anyhow::anyhow!(
-            "WXLIKE_STORAGE=postgres 已选中消息后端，但 W1b 仅接通 history 读端口；\
-             hub 写路径（crates/net，#571 W1d）、platform 会话投影（W1c）与 conversations \
-             列表尚未 PG 端口化，PG 全栈启动暂不支持。请使用默认 sqlite，或等待 W1c/W1d 合并。"
-        )),
+        MessageBackend::Postgres { .. } => {
+            let blockers = pg_stack_blockers();
+            if blockers.is_empty() {
+                return Ok(());
+            }
+            Err(anyhow::anyhow!(
+                "WXLIKE_STORAGE=postgres 已选中，但 PG 全栈写侧尚未接通（{}）；\
+                 为避免“读 PG、写 SQLite”的分裂脑，启动在开库/绑端口前 fail-closed。\
+                 history 读端口与 PgMessageStore 读写原语已就绪；接通上述阶段并清空 \
+                 pg_stack_blockers 后本守卫自动放行。默认后端仍为 sqlite。",
+                blockers.join("；")
+            ))
+        }
     }
 }
 
@@ -143,20 +174,35 @@ mod tests {
     }
 
     #[test]
-    fn guard_allows_sqlite_and_blocks_postgres_with_w1d_pointer() {
+    fn guard_allows_sqlite_and_fail_closed_postgres_with_staged_blockers() {
+        // SQLite 默认路径零回归：始终放行。
         assert!(ensure_stack_message_backend(&MessageBackend::Sqlite).is_ok());
+
+        // PG 在写侧 / 投影未接通前必须 fail-closed，且文案精确点名剩余阶段。
         let err = ensure_stack_message_backend(&MessageBackend::Postgres {
             url: "postgres://u:p@h/db".into(),
         })
-        .expect_err("PG full-stack boot must fail-fast in W1b");
+        .expect_err("PG full-stack boot must fail-closed until W1c/W1d land");
         let msg = err.to_string();
+        assert!(msg.contains("W1d"), "必须点名 W1d hub 写路径阻塞: {msg}");
+        assert!(msg.contains("W1c"), "必须点名 W1c platform 投影阻塞: {msg}");
         assert!(
-            msg.contains("W1d"),
-            "fail-fast 文案必须指向 W1d 跨方向阻塞: {msg}"
+            msg.contains("conversations"),
+            "必须点名 conversations 列表 PG 仓储阻塞: {msg}"
         );
         assert!(
-            msg.contains("W1c"),
-            "fail-fast 文案必须指向 W1c 投影缺口: {msg}"
+            msg.contains("分裂脑"),
+            "必须说明 fail-closed 是为避免读 PG 写 SQLite 分裂脑: {msg}"
+        );
+
+        // 台账与守卫一致：W1d / W1c / conversations 三项均在列；读侧端口不在阻塞清单。
+        let blockers = pg_stack_blockers();
+        assert_eq!(blockers.len(), 3, "W1d/W1c/conversations 三项阶段台账");
+        assert!(
+            blockers
+                .iter()
+                .all(|b| b.contains("W1") || b.contains("conversations")),
+            "台账条目应可定位到具体阶段: {blockers:?}"
         );
     }
 
