@@ -251,11 +251,7 @@ impl WxlikeClient {
         }
     }
 
-    fn apply_refresh_outcome(
-        &self,
-        outcome: RefreshOutcome,
-        epoch: u64,
-    ) -> SessionRefreshResult {
+    fn apply_refresh_outcome(&self, outcome: RefreshOutcome, epoch: u64) -> SessionRefreshResult {
         // 登出并发：入场后会话代数已推进，说明用户已退出，旧续期结果不得写回
         // 内存（否则旧 access/refresh 复活，下一个账号可能拿到上一个账号的票）。
         if self.session_epoch.load(Ordering::SeqCst) != epoch {

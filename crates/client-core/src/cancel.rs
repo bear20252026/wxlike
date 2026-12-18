@@ -322,7 +322,10 @@ mod tests {
         handle.abort();
         let _ = handle.await;
         assert!(
-            wake.wakers.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+            wake.wakers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
             "Notified drop 后必须摘除 waker"
         );
     }

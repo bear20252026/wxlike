@@ -464,9 +464,11 @@ impl CoreHandle {
                     let (flag, _timeout) = self
                         .shared
                         .worker_exit_signal
-                        .wait_timeout_while(flag, Duration::from_millis(DISPOSE_TIMEOUT_MS), |exited| {
-                            !*exited
-                        })
+                        .wait_timeout_while(
+                            flag,
+                            Duration::from_millis(DISPOSE_TIMEOUT_MS),
+                            |exited| !*exited,
+                        )
                         .unwrap_or_else(|e| e.into_inner());
                     *flag
                 };

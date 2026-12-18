@@ -106,13 +106,12 @@ fn rotated_corrupt() -> RefreshReply {
 /// 注意：某个候选键存在但值为空串（`"access_token": ""`）时必须继续回退到
 /// 下一个别名键，而不是把空串当成命中——否则 `token` 别名永远没机会被读到。
 fn token_field(body: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter()
-        .find_map(|key| {
-            body.get(*key)
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        })
+    keys.iter().find_map(|key| {
+        body.get(*key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 /// 解析过期时间：兼容 `expires_at`/`expires_at_ms`，缺失或非整数时为 0。
@@ -847,7 +846,9 @@ mod tests {
             refresh_token: "r1".to_owned(),
             expires_at_ms: 1,
         };
-        assert!(coordinator.complete(first_leader, first_outcome.clone()).is_some());
+        assert!(coordinator
+            .complete(first_leader, first_outcome.clone())
+            .is_some());
 
         // 新一轮 begin 覆盖 flight 槽位（旧 follower 尚未被调度 join）。
         let second_leader = coordinator.begin(100);
