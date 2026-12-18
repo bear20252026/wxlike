@@ -9,7 +9,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wxlike_message::{OwnerType, PgMessageError, PgMessageStore};
+use wxlike_message::{MessageStorePort, OwnerType, PgMessageError, PgMessageStore};
 
 /// 并发分配路数：共享一个 PgPool，50 个 tokio 任务并发 append。
 const CONCURRENCY: usize = 50;
@@ -304,6 +304,70 @@ async fn postgres_archive_roundtrip_version_idempotent_and_concurrent() {
     let final_prefs = store.conversation_prefs(&user2, &conv2).await.unwrap();
     assert!(final_prefs.archived);
     assert_eq!(final_prefs.version, 1, "并发同值归档只允许 bump 一次");
+
+    cleanup(&store, &tag).await;
+}
+
+/// 经 `Arc<dyn MessageStorePort>` 走 trait 分派到原生 PG 实现，验证端口的
+/// fetch/fetch_before/head_seq/seq_of/ack/unread 与 PG 仓储语义一致（对象安全）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_message_store_port_dispatch_read_cursor() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 端口分派测试");
+        return;
+    };
+    let owner_id = format!("{tag}-port");
+    let owner = (OwnerType::Direct, owner_id.as_str());
+
+    for i in 1..=3u64 {
+        let seq = store
+            .append(owner, "alice", "text", &format!("{tag}-p{i}"), "{}")
+            .await
+            .expect("append")
+            .expect("new seq");
+        assert_eq!(seq, i);
+    }
+
+    // 对象安全：`Arc<dyn MessageStorePort>` 可由 PgMessageStore 构造。
+    let port: std::sync::Arc<dyn MessageStorePort> = std::sync::Arc::new(store.clone());
+
+    assert_eq!(port.head_seq(owner).await.expect("head_seq"), 3);
+    assert_eq!(
+        port.seq_of(owner, &format!("{tag}-p2"))
+            .await
+            .expect("seq_of")
+            .expect("p2 exists"),
+        2
+    );
+    assert_eq!(
+        port.seq_of(owner, &format!("{tag}-missing"))
+            .await
+            .expect("seq_of none"),
+        None
+    );
+
+    let (asc, next) = port.fetch(owner, 0, 10).await.expect("fetch");
+    assert_eq!(asc.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(next, None);
+
+    // before_seq=3 取 seq<3 的降序前 2 条反转为 [1,2]，满页游标=最老 seq=1。
+    let (page, cursor) = port.fetch_before(owner, 3, 2).await.expect("fetch_before");
+    assert_eq!(page.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(cursor, Some(1));
+
+    assert_eq!(port.unread(owner, "bob").await.expect("unread"), 3);
+    assert!(port.ack(owner, "bob", 2).await.expect("ack first"));
+    assert_eq!(
+        port.unread(owner, "bob").await.expect("unread after ack"),
+        1
+    );
+    assert!(!port.ack(owner, "bob", 1).await.expect("ack stale"));
+    assert_eq!(
+        port.unread(owner, "bob").await.expect("unread unchanged"),
+        1
+    );
+    assert!(port.ack(owner, "bob", 3).await.expect("ack advance"));
+    assert_eq!(port.unread(owner, "bob").await.expect("unread zero"), 0);
 
     cleanup(&store, &tag).await;
 }
