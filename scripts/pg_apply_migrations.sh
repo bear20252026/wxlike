@@ -99,6 +99,7 @@ if [[ "${APPLY_ASSERTS:-0}" == "1" ]]; then
     ci/jobs/build/pg_migration_asserts_identity_session_meta_table.sql \
     ci/jobs/build/pg_migration_asserts_identity_session_meta_cleanup.sql \
     ci/jobs/build/pg_migration_asserts_identity_job_open.sql \
+    ci/jobs/build/pg_migration_asserts_identity_qr_counter.sql \
     ci/jobs/build/pg_migration_asserts_g03.sql \
     ci/jobs/build/pg_m019_m022_behavior.sql \
     ci/jobs/build/pg_migration_asserts_import.sql \
