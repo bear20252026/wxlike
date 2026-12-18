@@ -114,13 +114,21 @@ pub enum WireFrame {
     },
 }
 
+/// 单个线协议帧反序列化的字节上限，与 [`framing::MAX_FRAME`] 对齐。
+///
+/// 所有入站帧都必须经 [`WireFrame::from_bytes`] 解析；bincode 1.x 默认不设
+/// 长度上限，恶意 `Vec`/`String` 长度前缀会在分配阶段触发 OOM。这里统一收口。
+pub const MAX_WIRE_BYTES: u64 = 8 * 1024 * 1024;
+
 impl WireFrame {
     pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
         Ok(bincode::serialize(self)?)
     }
 
     pub fn from_bytes(b: &[u8]) -> anyhow::Result<Self> {
-        Ok(bincode::deserialize(b)?)
+        // 带上限的 bincode 配置：长度前缀声明超过上限时在分配前即失败。
+        let opts = bincode::options().with_limit(MAX_WIRE_BYTES);
+        Ok(opts.deserialize(b)?)
     }
 }
 
