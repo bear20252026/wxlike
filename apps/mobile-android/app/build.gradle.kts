@@ -219,7 +219,7 @@ dependencies {
 
     // UniFFI 生成代码依赖 JNA（com.sun.jna.*）。5.14.0 是验收文档确认可解析
     // com.sun.jna.internal.Cleaner.register 的版本；必须用 @aar 取 Android 原生库。
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
