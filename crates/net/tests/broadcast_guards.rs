@@ -9,7 +9,8 @@ use std::time::Duration;
 use wxlike_core::types::{MsgBody, MsgKind};
 use wxlike_core::{Envelope, Store};
 use wxlike_mq::{memory::MemoryMq, memory::MemoryRoutes, MqRouter};
-use wxlike_net::{run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 async fn hub() -> (Arc<Store>, std::net::SocketAddr) {
     let store = Arc::new(Store::open(None).unwrap());

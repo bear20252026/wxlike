@@ -13,7 +13,8 @@ use std::time::Duration;
 use wxlike_core::{Envelope, Store};
 use wxlike_mq::{memory::MemoryMq, memory::MemoryRoutes, MqRouter, RouteTable as _};
 use wxlike_net::offline::{ClaimedFrame, MemoryOffline, OfflineStore};
-use wxlike_net::{run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 fn router(mq: Arc<MemoryMq>, routes: Arc<MemoryRoutes>) -> MqRouter {
     MqRouter::new(mq, routes)

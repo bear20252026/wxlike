@@ -410,12 +410,12 @@ pub fn net_diag(
         .app_data_dir()
         .map(|dir| dir.join("tofu-pins.json"))
         .unwrap_or_else(|_| std::env::temp_dir().join("wxlike-tofu-pins.json"));
-    let mut opts = wxlike_net::diag::DiagOptions::new(pins);
+    let mut opts = wxlike_transport_client::diag::DiagOptions::new(pins);
     // 诊断走的是同一个 `Hello`：要**凭据**，不是 user_id（issue #3）
     opts.token = state.auth_token();
-    let target = wxlike_net::diag::DiagTarget::new(host, http_port, quic_port);
+    let target = wxlike_transport_client::diag::DiagTarget::new(host, http_port, quic_port);
 
-    let report = wait(wxlike_net::diag::run(&target, &opts));
+    let report = wait(wxlike_transport_client::diag::run(&target, &opts));
     serde_json::to_value(&report).map_err(|e| e.to_string())
 }
 

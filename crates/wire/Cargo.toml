@@ -9,3 +9,8 @@ wxlike-core = { path = "../core" }
 serde = { workspace = true }
 bincode = { workspace = true }
 anyhow = { workspace = true }
+# 帧编解码（framing）只在需要异步流读写的 crate 打开，避免把 tokio 带进 wasm 闭包。
+tokio = { version = "1", features = ["io-util"], optional = true }
+
+[features]
+frame-io = ["dep:tokio"]

@@ -12,7 +12,8 @@
 
 use std::time::Duration;
 
-use wxlike_net::transport::{connect_tofu, make_server_endpoint};
+use wxlike_net::transport::make_server_endpoint;
+use wxlike_transport_client::transport::connect_tofu;
 
 /// 默认 idle 是 30 秒。等 40 秒：默认配置下连接必已关闭。
 const BEYOND_DEFAULT_IDLE: Duration = Duration::from_secs(40);
@@ -74,7 +75,7 @@ async fn client_can_sample_its_own_heartbeat() {
     // **不握手**：这个 hub 是裸 QUIC endpoint（只 accept + hold，不读帧），
     // 它不会回 `HelloAck`。用 `connect_verified` 会卡在等 ack 上——
     // 这条测试要验证的是"连接句柄能读 RTT / 采样"，与身份无关。
-    let client = wxlike_net::Client::connect_anonymous(addr, "localhost")
+    let client = wxlike_transport_client::Client::connect_anonymous(addr, "localhost")
         .await
         .expect("connect");
 

@@ -10,8 +10,8 @@ use wxlike_platform::AccountSessions;
 use ureq::http;
 use wxlike_core::custom_kind;
 use wxlike_core::{Envelope, MsgBody, MsgId};
-use wxlike_net::Client;
 use wxlike_server::{start_stack, StackOptions};
+use wxlike_transport_client::Client;
 
 struct TestStack {
     http: String,

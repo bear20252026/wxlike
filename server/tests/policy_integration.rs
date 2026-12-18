@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use wxlike_core::custom_kind;
 use wxlike_core::{Envelope, MsgBody, Store};
-use wxlike_net::Client;
 use wxlike_platform::{GroupModeration, WalletLedger};
 use wxlike_server::{start_stack, StackOptions};
+use wxlike_transport_client::Client;
 
 async fn boot() -> wxlike_server::Stack {
     start_stack(StackOptions::default()).await.unwrap()

@@ -44,7 +44,7 @@ pub struct ConversationList {
 }
 
 /// 一条可渲染的消息。
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(uniffi::Record, Clone, Debug, serde::Serialize)]
 pub struct ChatMessage {
     pub conv: String,
     pub seq: i64,
@@ -157,6 +157,19 @@ pub enum LiveState {
 }
 
 /// 连接与队列的整体状态，给顶部的"离线/待发送"指示器用。
+/// 实时长连接状态（[`crate::WxlikeClient::realtime_status`] 的返回值）。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct RealtimeInfo {
+    /// 后台实时任务是否在跑（`start_realtime` 之后、`stop_realtime`/重建之前为 true）。
+    pub running: bool,
+    /// 当前是否已完成 WS 握手并在线。
+    pub connected: bool,
+    /// 连续重连失败次数（握手成功后清零）。
+    pub attempts: i64,
+    /// 最近一次失败/拒绝原因；正常在线时为空串。
+    pub last_error: String,
+}
+
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct LiveInfo {
     pub state: LiveState,

@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use wxlike_net::diag::{DiagOptions, DiagTarget, Step};
 use wxlike_server::{start_stack, StackOptions};
+use wxlike_transport_client::diag::{DiagOptions, DiagTarget, Step};
 
 fn opts(name: &str) -> StackOptions {
     let dir = std::env::temp_dir().join(format!("wxlike-diag-{}-{name}", std::process::id()));
@@ -49,7 +49,7 @@ async fn all_four_steps_pass_against_a_real_hub() {
     o.per_step_timeout = Duration::from_secs(5);
     o.token = Some(alice.clone());
 
-    let report = wxlike_net::diag::run(&target, &o).await;
+    let report = wxlike_transport_client::diag::run(&target, &o).await;
     assert!(report.ok(), "四步应当全过：{report:#?}");
     assert_eq!(report.steps.len(), 4);
     assert_eq!(report.steps[0].step, Step::Dns);
@@ -93,7 +93,7 @@ async fn a_wrong_quic_port_fails_only_the_last_step() {
     let mut o = DiagOptions::new(&pins);
     o.per_step_timeout = Duration::from_secs(2);
 
-    let report = wxlike_net::diag::run(&target, &o).await;
+    let report = wxlike_transport_client::diag::run(&target, &o).await;
     assert!(report.steps[0].status.is_ok());
     assert!(report.steps[1].status.is_ok());
     assert!(report.steps[2].status.is_ok());

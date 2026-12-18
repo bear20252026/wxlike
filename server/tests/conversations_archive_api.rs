@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use wxlike_core::Envelope;
-use wxlike_net::Client;
 use wxlike_server::{start_stack, StackOptions};
+use wxlike_transport_client::Client;
 
 struct TestStack {
     http: String,

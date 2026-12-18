@@ -9,7 +9,8 @@ use std::time::Duration;
 use wxlike_core::types::{MsgBody, MsgKind, Receipt};
 use wxlike_core::{Envelope, Store};
 use wxlike_mq::{memory::MemoryMq, memory::MemoryRoutes, MqRouter};
-use wxlike_net::{run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 fn router() -> MqRouter {
     MqRouter::new(Arc::new(MemoryMq::new()), MemoryRoutes::new())

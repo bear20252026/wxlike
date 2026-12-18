@@ -1,14 +1,11 @@
-//! wxlike-net: QUIC long-connection transport, broadcast hub (legacy),
-//! and MQ-routed hub for multi-node deployment.
+//! wxlike-net: 服务端 hub（QUIC/WS 传输承载、广播与 MQ 路由）。
+//!
+//! 纯客户端传输层（QUIC/WS 客户端、心跳、断线重连、诊断与风暴保护）已拆到
+//! `wxlike-transport-client`；两端共享的协议帧在 `wxlike-wire`。
 
 pub mod auth;
-pub mod avalanche;
-pub mod client;
 pub mod conn;
 pub mod delivery;
-pub mod diag;
-pub mod framing;
-pub mod heartbeat;
 pub mod membership;
 pub mod metrics;
 pub mod mq_hub;
@@ -18,12 +15,13 @@ pub mod proto;
 pub mod server;
 pub mod transport;
 
-// The wire types live in `wxlike-wire`; keep the old `wxlike_net::wire`
-// path working for downstream crates and tests.
+// The wire types/framing live in `wxlike-wire`; keep the old
+// `wxlike_net::wire` / `wxlike_net::framing` paths working for the server
+// gateway and tests.
 pub use wxlike_wire as wire;
+pub use wxlike_wire::framing;
 
 pub use auth::{HubAuthenticator, HubIdentity, StaticAuth};
-pub use client::Client;
 pub use conn::PeerConn;
 pub use delivery::{InflightLedger, Pending, MAX_INFLIGHT_PER_CONNECTION};
 pub use membership::Membership;
@@ -40,4 +38,6 @@ pub use proto::{
     Negotiated, Vector, MIN_SUPPORTED, PROTOCOL_V3,
 };
 pub use server::run_hub;
-pub use transport::{cert_fingerprint, connect_tofu, PinStoreError, TofuPins};
+pub use transport::{
+    make_server_endpoint, make_server_endpoint_persistent, server_transport_config,
+};

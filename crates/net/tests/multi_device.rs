@@ -14,7 +14,8 @@ use std::time::Duration;
 use wxlike_core::{Envelope, Store};
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::MqRouter;
-use wxlike_net::{run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 async fn hub_with_store() -> (std::sync::Arc<Store>, std::net::SocketAddr) {
     let router = MqRouter::new(std::sync::Arc::new(MemoryMq::new()), MemoryRoutes::new());

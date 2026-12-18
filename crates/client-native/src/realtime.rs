@@ -3,7 +3,7 @@
 //!
 //! 背景（2026-11-16 审计根因 2）：实时事件面此前在每个宿主里各写一遍
 //! （桌面 Tauri 的 `start_recv_pump`、Flutter 的 MethodChannel），Rust 核心只
-//! 共享请求/响应、不共享实时。`wxlike_net::Client::next_envelope()` 是宿主无关
+//! 共享请求/响应、不共享实时。`wxlike_transport_client::Client::next_envelope()` 是宿主无关
 //! 的 QUIC 客户端，但它产的是 `core::Envelope`（无 event_id/contract），不是
 //! 规范 `EventEnvelope`。本模块是两者之间的**唯一映射点**——桌面与移动端都
 //! 复用它，不再各写第二套（桌面 `forward_inbound` 在 S5 切到这里）。

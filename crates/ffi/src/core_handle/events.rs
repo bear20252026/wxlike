@@ -5,7 +5,7 @@ use super::*;
 /// 扇出语义：每条结果既进 `results`（poll 兜底），也进这里每个 sink 的队列。
 /// 每个 sink 配一条分发线程，回调在那条线程上触发——慢回调不阻塞工作线程。
 #[derive(Default)]
-pub(super) struct Sinks {
+pub(crate) struct Sinks {
     pub(super) inner: Mutex<Vec<SinkEntry>>,
 }
 
@@ -19,7 +19,7 @@ pub(super) struct SinkEntry {
 
 impl Sinks {
     /// 把一条事件扇出给所有已注册 sink（非阻塞：有界入队 + 叫醒各自的 condvar）。
-    pub(super) fn fan_out(&self, text: &str) {
+    pub(crate) fn fan_out(&self, text: &str) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for entry in inner.iter() {
             entry.queue.push(text.to_string());
@@ -28,7 +28,7 @@ impl Sinks {
 
     /// 注册一个 sink，起一条分发线程。`closed` 用 Shared 的销毁标志，
     /// dispose 置位后分发线程随之退出。
-    pub(super) fn register(&self, sink: Arc<dyn EventSink>, closed: &Arc<AtomicBool>) {
+    pub(crate) fn register(&self, sink: Arc<dyn EventSink>, closed: &Arc<AtomicBool>) {
         let queue = Arc::new(BoundedQueue::default());
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -57,7 +57,7 @@ impl Sinks {
     }
 
     /// 叫醒所有分发线程（dispose 时让它们看到 closed 后退出）。
-    pub(super) fn wake_all(&self) {
+    pub(crate) fn wake_all(&self) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for entry in inner.iter() {
             entry.queue.signal.notify_all();

@@ -13,17 +13,17 @@ use wxlike_client_core::ports::{EventSource, TransportError};
 use wxlike_client_native::realtime::envelope_to_event;
 use wxlike_types::EventEnvelope;
 
-/// 把宿主无关的 QUIC 客户端（[`wxlike_net::Client`]）包装成规范 [`EventSource`]。
+/// 把宿主无关的 QUIC 客户端（[`wxlike_transport_client::Client`]）包装成规范 [`EventSource`]。
 /// `next()` 拉一条线上信封并经 `envelope_to_event` 映射成规范事件。
 pub struct QuicEventSource {
-    client: wxlike_net::Client,
+    client: wxlike_transport_client::Client,
     closed: bool,
 }
 
 impl QuicEventSource {
     /// 用一个已连接的客户端构造事件源。
     #[must_use]
-    pub fn new(client: wxlike_net::Client) -> Self {
+    pub fn new(client: wxlike_transport_client::Client) -> Self {
         Self {
             client,
             closed: false,

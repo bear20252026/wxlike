@@ -20,7 +20,8 @@ use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::MqRouter;
 use wxlike_net::auth::{DenyAll, HubIdentity, StaticAuth};
 use wxlike_net::offline::MemoryOffline;
-use wxlike_net::{run_mq_hub_with, Client, MqHub, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHub, MqHubOptions};
+use wxlike_transport_client::Client;
 
 async fn hub_with(
     auth: Option<Arc<dyn wxlike_net::HubAuthenticator>>,

@@ -1,0 +1,31 @@
+[package]
+name = "wxlike-transport-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "wxlike 纯客户端传输层：QUIC/WebSocket 长连接、心跳、断线重连与帧编解码（不依赖服务端栈）"
+
+[dependencies]
+wxlike-core = { path = "../core" }
+wxlike-wire = { path = "../wire", features = ["frame-io"] }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+quinn = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+futures-util = "0.3"
+tracing = "0.1"
+# 浏览器/gateway 共用的 WebSocket 载体（与 server ws_gateway 测试同版本）。
+tokio-tungstenite = "0.24"
+
+[features]
+# 实验室专用构造（`Client::connect` / `connect_anonymous` /
+# `connect_retry_insecure`）跳过证书校验，**默认关闭**。
+insecure-lab = []
+
+[dev-dependencies]
+tokio = { workspace = true }

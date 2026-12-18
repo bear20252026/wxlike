@@ -87,7 +87,7 @@ fn flush_outbox_task(
     client: &Client,
     secret: &Arc<Mutex<Option<SecretStore>>>,
     local: &Arc<Mutex<Option<LocalStore>>>,
-    avalanche: &wxlike_net::avalanche::Avalanche,
+    avalanche: &wxlike_transport_client::avalanche::Avalanche,
     task: &wxlike_core::outbox::OutboxTask,
     now: i64,
 ) -> Result<(), wxlike_core::outbox::SendFailure> {
@@ -95,7 +95,7 @@ fn flush_outbox_task(
     // 本地防雪崩：弱网下重发风暴会把流量打光、把连接堵死。
     // 键用 conv_id——同一条命令不同会话互不牵连。
     let bytes = task.payload.to_string().len();
-    if let wxlike_net::avalanche::Verdict::Deny {
+    if let wxlike_transport_client::avalanche::Verdict::Deny {
         reason,
         retry_after_ms,
     } = avalanche.check(&task.conv_id, bytes, now)
@@ -151,7 +151,7 @@ fn run_outbox_pump(
     client_slot: Arc<Mutex<Option<Client>>>,
     local: Arc<Mutex<Option<LocalStore>>>,
     secret: Arc<Mutex<Option<SecretStore>>>,
-    avalanche: Arc<wxlike_net::avalanche::Avalanche>,
+    avalanche: Arc<wxlike_transport_client::avalanche::Avalanche>,
 ) {
     let mut next_sample = std::time::Instant::now();
     loop {

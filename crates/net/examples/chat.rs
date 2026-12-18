@@ -7,7 +7,7 @@ use std::io::BufRead;
 use std::sync::{Arc, Mutex};
 
 use wxlike_core::{Envelope, MsgId};
-use wxlike_net::Client;
+use wxlike_transport_client::Client;
 
 /// 后台收包：每条消息打印并把最后一条留给 `:read`。
 fn spawn_reader(mut reader: Client, state: Arc<Mutex<Option<Envelope>>>) {

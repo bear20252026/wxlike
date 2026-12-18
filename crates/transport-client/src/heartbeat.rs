@@ -325,7 +325,7 @@ impl HeartbeatStore {
 /// 明确表达"进程内唯一"，并且**允许在连接前初始化**：
 ///
 /// ```ignore
-/// wxlike_net::heartbeat::init(NetProfile::from_env(), HeartbeatStore::new(Some(dir)));
+/// wxlike_transport_client::heartbeat::init(NetProfile::from_env(), HeartbeatStore::new(Some(dir)));
 /// ```
 pub struct Heartbeat {
     profile: NetProfile,

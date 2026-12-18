@@ -44,7 +44,7 @@ pub struct AppState {
     pub(super) pump_generation: Arc<AtomicU64>,
     /// 本地防雪崩：给**自动重发**用的频率/流量漏斗。
     /// 用户手点发送不走它（`set_active` 的语义见 `crates/net/src/avalanche.rs`）。
-    pub(super) avalanche: Arc<wxlike_net::avalanche::Avalanche>,
+    pub(super) avalanche: Arc<wxlike_transport_client::avalanche::Avalanche>,
     /// 当前控制面基址的来源（`default`/`saved`/`env`），由引导与 config.set 维护。
     pub(super) server_source: Mutex<String>,
     /// hub/收包泵连接状态（attempts、last_error、last_event_at_ms）。
@@ -93,8 +93,8 @@ impl AppState {
             outbox: Mutex::new(None),
             outbox_pump: std::sync::atomic::AtomicBool::new(false),
             pump_generation: Arc::new(AtomicU64::new(0)),
-            avalanche: Arc::new(wxlike_net::avalanche::Avalanche::new(
-                wxlike_net::avalanche::AvalancheConfig::messages(),
+            avalanche: Arc::new(wxlike_transport_client::avalanche::Avalanche::new(
+                wxlike_transport_client::avalanche::AvalancheConfig::messages(),
             )),
             server_source: Mutex::new("default".to_string()),
             conn: Mutex::new(ConnStatus::default()),

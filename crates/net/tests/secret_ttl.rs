@@ -11,7 +11,8 @@ use std::time::Duration;
 use wxlike_core::{Envelope, MsgBody, MsgKind};
 use wxlike_mq::{memory::MemoryMq, memory::MemoryRoutes, MqRouter};
 use wxlike_net::policy::DeliveryPolicy;
-use wxlike_net::{run_mq_hub_with, Client, MqHubOptions};
+use wxlike_net::{run_mq_hub_with, MqHubOptions};
+use wxlike_transport_client::Client;
 
 /// 只有 `d-a~b` 是启用了 1s TTL 的秘密会话；其余会话不受约束。
 struct SecretTtlPolicy;

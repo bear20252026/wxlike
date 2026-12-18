@@ -152,10 +152,13 @@ async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
     }
 
     // now bob is online: the same message must NOT trigger another push
-    let bob_client =
-        wxlike_net::Client::connect(hub.local_addr().unwrap(), "localhost", bob_id.clone())
-            .await
-            .unwrap();
+    let bob_client = wxlike_transport_client::Client::connect(
+        hub.local_addr().unwrap(),
+        "localhost",
+        bob_id.clone(),
+    )
+    .await
+    .unwrap();
     // the client resolves when Hello is *written*; wait until the hub has
     // actually bound bob before asserting anything about online behaviour
     for _ in 0..100 {

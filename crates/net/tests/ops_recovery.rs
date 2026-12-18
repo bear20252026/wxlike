@@ -8,7 +8,8 @@ use std::time::Duration;
 use wxlike_core::{Envelope, MsgBody, MsgKind, Store, PROTOCOL_VERSION};
 use wxlike_mq::MqRouter;
 use wxlike_net::offline::{OfflineStore as _, SqliteOffline};
-use wxlike_net::{Client, MqHubOptions};
+use wxlike_net::MqHubOptions;
+use wxlike_transport_client::Client;
 
 fn router() -> MqRouter {
     MqRouter::new(
