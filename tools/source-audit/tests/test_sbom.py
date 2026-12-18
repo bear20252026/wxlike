@@ -187,7 +187,7 @@ class SbomTest(unittest.TestCase):
         )
 
     def _add_dart(self) -> None:
-        path = self.repo.root / "apps/mobile/pubspec.lock"
+        path = self.repo.root / "archive/flutter-mobile/pubspec.lock"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             "packages:\n"
