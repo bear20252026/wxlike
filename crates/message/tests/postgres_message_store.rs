@@ -308,6 +308,100 @@ async fn postgres_archive_roundtrip_version_idempotent_and_concurrent() {
     cleanup(&store, &tag).await;
 }
 
+/// 双实例无状态（#571 方向 2 终态缺口）：两个独立 `PgMessageStore`（各自连接池、
+/// 无共享内存状态）连同一个 PG 库，验证：
+/// 1. 实例 A 写入后实例 B 立即可读（head/fetch/seq_of），反向亦然；
+/// 2. 跨实例重复 `msg_id` 幂等去重（`append` 返回 `None`、不推进 seq、不产生重复行）；
+/// 3. 跨实例并发同一 `msg_id` 恰好一个新 seq（唯一约束冲突回滚 seq 递增，不烧号）；
+/// 4. 不同 owner（会话/信箱）在共享库中相互隔离。
+///
+/// 这是消息后端层的双实例无状态测试。完整 `start_stack` 双实例 PG 启动仍被
+/// `ensure_stack_message_backend` fail-fast 拦截（W1c platform 会话投影 / W1d hub 写路径
+/// 尚未 PG 端口化）；全栈双实例测试待 W1c/W1d 放开后补，缺口清单见 audit-core PR 正文。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_two_instances_share_db_stateless_cross_instance_idempotency() {
+    let Some(url) = pg_url() else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过双实例无状态测试");
+        return;
+    };
+    let tag = unique_tag();
+    let a = PgMessageStore::open(&url).await.expect("open instance A");
+    let b = PgMessageStore::open(&url).await.expect("open instance B");
+
+    let owner1 = format!("{tag}-dual1");
+    let o1 = (OwnerType::Direct, owner1.as_str());
+    let owner2 = format!("{tag}-dual2");
+    let o2 = (OwnerType::Direct, owner2.as_str());
+
+    // 1. A 写两条，B（全新连接、无本地状态）从共享 PG 读到。
+    let seq1 = a
+        .append(o1, "alice", "text", &format!("{tag}-d1"), "{}")
+        .await
+        .expect("append d1")
+        .expect("new seq d1");
+    let seq2 = a
+        .append(o1, "alice", "text", &format!("{tag}-d2"), "{}")
+        .await
+        .expect("append d2")
+        .expect("new seq d2");
+    assert_eq!((seq1, seq2), (1, 2));
+    assert_eq!(b.head_seq(o1).await.expect("B head"), 2);
+    let (mails_b, next_b) = b.fetch(o1, 0, 10).await.expect("B fetch");
+    assert_eq!(mails_b.len(), 2);
+    assert_eq!(next_b, None);
+    assert_eq!(
+        b.seq_of(o1, &format!("{tag}-d1")).await.expect("B seq_of"),
+        Some(1)
+    );
+
+    // 2. 跨实例幂等：B 用同一 msg_id 重复提交 → None，seq 不推进、行数不增。
+    let dup = b
+        .append(o1, "alice", "text", &format!("{tag}-d1"), "{}")
+        .await
+        .expect("duplicate append must not error");
+    assert_eq!(dup, None, "跨实例重复 msg_id 必须去重");
+    assert_eq!(b.head_seq(o1).await.expect("head unchanged"), 2);
+    let (mails_after_dup, _) = b.fetch(o1, 0, 10).await.expect("fetch after dup");
+    assert_eq!(mails_after_dup.len(), 2, "重复提交不得产生重复行");
+
+    // 3. 反向可见：B 写第三条，A 立即读到。
+    let seq3 = b
+        .append(o1, "bob", "text", &format!("{tag}-d3"), "{}")
+        .await
+        .expect("append d3")
+        .expect("new seq d3");
+    assert_eq!(seq3, 3);
+    assert_eq!(a.head_seq(o1).await.expect("A sees B write"), 3);
+    let (mails_a, _) = a.fetch(o1, 0, 10).await.expect("A fetch");
+    assert_eq!(mails_a.len(), 3);
+
+    // 4. 跨实例并发同一 msg_id：恰好一个赢家。
+    let race_id = format!("{tag}-race");
+    let (ra, rb) = tokio::join!(
+        a.append(o1, "alice", "text", &race_id, "{}"),
+        b.append(o1, "alice", "text", &race_id, "{}"),
+    );
+    let sa = ra.expect("A race append");
+    let sb = rb.expect("B race append");
+    let winners = [sa, sb].iter().filter(|s| s.is_some()).count();
+    assert_eq!(winners, 1, "跨实例并发同 msg_id 只能有一个新 seq");
+    let (mails_race, _) = b.fetch(o1, 0, 10).await.expect("fetch after race");
+    assert_eq!(mails_race.len(), 4, "并发重复不得产生重复行");
+
+    // 5. 会话/信箱隔离：owner2 与 owner1 互不串读。
+    assert_eq!(b.head_seq(o2).await.expect("owner2 empty head"), 0);
+    let (mails_o2, _) = b.fetch(o2, 0, 10).await.expect("owner2 fetch");
+    assert!(mails_o2.is_empty(), "不同 owner（会话）必须隔离");
+    b.append(o2, "carol", "text", &format!("{tag}-o2m"), "{}")
+        .await
+        .expect("owner2 append")
+        .expect("new seq owner2");
+    assert_eq!(a.head_seq(o2).await.expect("A sees owner2"), 1);
+    assert_eq!(a.head_seq(o1).await.expect("owner1 unaffected"), 4);
+
+    cleanup(&a, &tag).await;
+}
+
 /// 经 `Arc<dyn MessageStorePort>` 走 trait 分派到原生 PG 实现，验证端口的
 /// fetch/fetch_before/head_seq/seq_of/ack/unread 与 PG 仓储语义一致（对象安全）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

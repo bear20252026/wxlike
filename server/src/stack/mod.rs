@@ -173,9 +173,11 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     // 独立的内存库——平台自开一份就会查不到投影（`/api/conv/{conv}/archive` 404）。
     let mailbox = Arc::new(wxlike_message::MessageStore::open(opts.db_path.as_deref())?);
     // W1b：history 读路径端口；SQLite 分支与 `mailbox` 同源（同一 Arc 实例）。
-    let message_port =
-        crate::message_backend::build_message_read_port(&message_backend, Arc::clone(&mailbox))
-            .await?;
+    let message_port = crate::message_backend::build_message_read_port(
+        &message_backend,
+        Some(Arc::clone(&mailbox)),
+    )
+    .await?;
     let platform = Platform::open_with(opts.db_path.as_deref(), platform_options_from_env())?
         .with_message_store(Arc::clone(&mailbox))
         .shared();
