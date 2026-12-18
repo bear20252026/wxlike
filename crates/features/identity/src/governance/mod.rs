@@ -285,6 +285,7 @@ pub(crate) fn append_audit_with<E: SqlExec + ?Sized>(
             SqlParam::Int(i64::from(draft.already)),
             SqlParam::Int(draft.at),
         ],
+        "seq",
     )
 }
 

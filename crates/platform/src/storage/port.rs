@@ -26,6 +26,8 @@ use crate::storage::{PostgresPool, StorageConnection};
 pub enum Param {
     NullText,
     NullInt,
+    NullReal,
+    NullBlob,
     Text(String),
     Int(i64),
     Real(f64),
@@ -96,7 +98,9 @@ impl ToParam for i32 {
 
 impl ToParam for u64 {
     fn to_param(&self) -> Param {
-        Param::Int(*self as i64)
+        // 数据库 BIGINT 为 i64：超界时饱和到 i64::MAX 而非 `as i64` 回绕成负数
+        // （负数会让 seq/时间戳的大小比较与排序反转）。正常业务值域远小于此（#635 P2）。
+        Param::Int(i64::try_from(*self).unwrap_or(i64::MAX))
     }
 
     fn null_param() -> Param {
@@ -118,11 +122,19 @@ impl ToParam for f64 {
     fn to_param(&self) -> Param {
         Param::Real(*self)
     }
+
+    fn null_param() -> Param {
+        Param::NullReal
+    }
 }
 
 impl ToParam for Vec<u8> {
     fn to_param(&self) -> Param {
         Param::Blob(self.clone())
+    }
+
+    fn null_param() -> Param {
+        Param::NullBlob
     }
 }
 
@@ -153,7 +165,9 @@ pub(crate) use params;
 impl rusqlite::ToSql for Param {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
         Ok(match self {
-            Param::NullText | Param::NullInt => ToSqlOutput::Borrowed(ValueRef::Null),
+            Param::NullText | Param::NullInt | Param::NullReal | Param::NullBlob => {
+                ToSqlOutput::Borrowed(ValueRef::Null)
+            }
             Param::Text(v) => ToSqlOutput::Borrowed(ValueRef::Text(v.as_bytes())),
             Param::Int(v) => ToSqlOutput::Borrowed(ValueRef::Integer(*v)),
             Param::Real(v) => ToSqlOutput::Borrowed(ValueRef::Real(*v)),
@@ -163,35 +177,146 @@ impl rusqlite::ToSql for Param {
 }
 
 /// `?N` → `$N`，并把 SQLite 的 `INSERT OR IGNORE` 换成 PG 的冲突忽略。
+///
+/// 占位符替换是词法感知的：字符串字面量（`'...'`，`''` 转义）、双引号标识符
+/// （`"..."`，`""` 转义）、行注释（`--`）与块注释（`/* ... */`，支持嵌套）内的
+/// `?N` 原样保留，避免误改字面量/标识符/注释（#635 P1-2）。
 fn pg_sql(sql: &str) -> String {
+    let converted = convert_placeholders(sql);
+    let converted = rewrite_insert_or_ignore(&converted);
+    super::pg_upsert::qualify_upsert_self_refs(&converted)
+}
+
+/// 词法感知地把 `?N` 占位符转成 `$N`；非占位符的 `?`（如 PG jsonb 操作符）保留。
+fn convert_placeholders(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
+    let mut block_depth = 0i32;
     while let Some(c) = chars.next() {
-        if c != '?' {
+        if block_depth > 0 {
             out.push(c);
+            if c == '/' && chars.peek() == Some(&'*') {
+                out.push(chars.next().expect("peeked '*'"));
+                block_depth += 1;
+            } else if c == '*' && chars.peek() == Some(&'/') {
+                out.push(chars.next().expect("peeked '/'"));
+                block_depth -= 1;
+            }
             continue;
         }
-        let mut digits = String::new();
-        while let Some(d) = chars.peek().copied().filter(char::is_ascii_digit) {
-            digits.push(d);
-            chars.next();
-        }
-        if digits.is_empty() {
-            out.push('?');
-        } else {
-            out.push('$');
-            out.push_str(&digits);
+        match c {
+            // 单引号字符串：复制到闭合引号，`''` 为转义引号。
+            '\'' => {
+                out.push(c);
+                loop {
+                    let Some(d) = chars.next() else { break };
+                    out.push(d);
+                    if d == '\'' {
+                        if chars.peek() == Some(&'\'') {
+                            out.push(chars.next().expect("peeked escaped quote"));
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            // 双引号标识符：复制到闭合引号，`""` 为转义引号。
+            '"' => {
+                out.push(c);
+                loop {
+                    let Some(d) = chars.next() else { break };
+                    out.push(d);
+                    if d == '"' {
+                        if chars.peek() == Some(&'"') {
+                            out.push(chars.next().expect("peeked escaped quote"));
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            // 行注释：原样复制到换行（不含换行本身）。
+            '-' if chars.peek() == Some(&'-') => {
+                out.push(c);
+                out.push(chars.next().expect("peeked '-'"));
+                while let Some(&d) = chars.peek() {
+                    if d == '\n' {
+                        break;
+                    }
+                    out.push(chars.next().expect("peeked char"));
+                }
+            }
+            // 块注释开始：进入嵌套计数。
+            '/' if chars.peek() == Some(&'*') => {
+                out.push(c);
+                out.push(chars.next().expect("peeked '*'"));
+                block_depth = 1;
+            }
+            '?' => {
+                let mut digits = String::new();
+                while let Some(&d) = chars.peek().filter(char::is_ascii_digit) {
+                    digits.push(d);
+                    chars.next();
+                }
+                if digits.is_empty() {
+                    out.push('?');
+                } else {
+                    out.push('$');
+                    out.push_str(&digits);
+                }
+            }
+            _ => out.push(c),
         }
     }
-    if let Some(rest) = out.strip_prefix("INSERT OR IGNORE") {
-        let mut fixed = String::from("INSERT");
-        fixed.push_str(rest);
-        if !fixed.trim_end().ends_with(';') {
-            fixed.push_str(" ON CONFLICT DO NOTHING");
-        }
+    out
+}
+
+/// 把 SQLite 的 `INSERT OR IGNORE` 前缀（大小写不敏感）改写为 PG 的
+/// `INSERT ... ON CONFLICT DO NOTHING`。冲突子句必须位于 `RETURNING` 之前
+/// （PG 语法顺序），且不能追加到尾部分号之后（#635 P1-2）。
+fn rewrite_insert_or_ignore(sql: &str) -> String {
+    let lead = sql.len() - sql.trim_start().len();
+    let trimmed = &sql[lead..];
+    const PREFIX: &str = "insert or ignore";
+    if trimmed.len() < PREFIX.len()
+        || !trimmed[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
+        || !trimmed[PREFIX.len()..].starts_with(char::is_whitespace)
+    {
+        return sql.to_string();
+    }
+    // 用 `INSERT` 替换 `INSERT OR IGNORE`，前缀之后的原文（含空白）保留。
+    let mut fixed = String::with_capacity(sql.len() + 24);
+    fixed.push_str(&sql[..lead]);
+    fixed.push_str("INSERT");
+    fixed.push_str(&trimmed[PREFIX.len()..]);
+
+    // 已有 ON CONFLICT（防御性：OR IGNORE 正常不会带）则不重复插入。
+    let lower = fixed.to_ascii_lowercase();
+    if lower.contains("on conflict") {
         return fixed;
     }
-    super::pg_upsert::qualify_upsert_self_refs(&out)
+
+    // 优先插在顶层 RETURNING 前；否则插在尾部分号前；都没有则追加到末尾。
+    let insert_at = super::pg_upsert::find_keyword_seq_ci(&fixed, &["RETURNING"])
+        .map(|(start, _)| start)
+        .or_else(|| {
+            let end = fixed.trim_end().len();
+            if fixed[..end].ends_with(';') {
+                Some(end - 1)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(fixed.len());
+
+    let mut out = String::with_capacity(fixed.len() + 24);
+    out.push_str(&fixed[..insert_at]);
+    if !out.ends_with(' ') {
+        out.push(' ');
+    }
+    out.push_str("ON CONFLICT DO NOTHING ");
+    out.push_str(&fixed[insert_at..]);
+    out
 }
 
 fn pg_error(e: sqlx::Error) -> PlatformError {
@@ -207,6 +332,8 @@ fn bind_all<'q>(
         query = match p {
             Param::NullText => query.bind(Option::<String>::None),
             Param::NullInt => query.bind(Option::<i64>::None),
+            Param::NullReal => query.bind(Option::<f64>::None),
+            Param::NullBlob => query.bind(Option::<Vec<u8>>::None),
             Param::Text(v) => query.bind(v.clone()),
             Param::Int(v) => query.bind(*v),
             Param::Real(v) => query.bind(*v),
@@ -347,7 +474,8 @@ impl FromStorage for i32 {
 
 impl FromStorage for u64 {
     fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
-        i64::from_row(row, idx).map(|v| v as u64)
+        // 库内 seq/时间戳均非负；负异常值按 0 处理，避免 `as u64` 回绕成巨大值（#635 P2）。
+        i64::from_row(row, idx).map(|v| v.max(0) as u64)
     }
 }
 
@@ -556,7 +684,7 @@ impl StorageConnection<'_> {
 
 #[cfg(test)]
 mod pg_sql_tests {
-    use super::pg_sql;
+    use super::{pg_sql, Param, ToParam};
 
     #[test]
     fn upsert_self_increment_is_qualified_for_pg() {
@@ -616,5 +744,65 @@ mod pg_sql_tests {
         let out = pg_sql(sql);
         assert!(out.contains("ON CONFLICT DO NOTHING"));
         assert!(out.contains("$1"));
+    }
+
+    #[test]
+    fn placeholders_inside_string_literal_are_untouched() {
+        let sql = "SELECT '?1' AS note, ?2 AS id";
+        let out = pg_sql(sql);
+        assert!(out.contains("'?1'"), "{out}");
+        assert!(out.contains("$2"), "{out}");
+        assert!(!out.contains("'$1'"), "{out}");
+    }
+
+    #[test]
+    fn placeholders_inside_comments_are_untouched() {
+        let sql = "SELECT ?1 -- ?2\nFROM t /* ?3 */ WHERE id = ?4";
+        let out = pg_sql(sql);
+        assert!(out.contains("$1"), "{out}");
+        assert!(out.contains("-- ?2"), "{out}");
+        assert!(out.contains("/* ?3 */"), "{out}");
+        assert!(out.contains("$4"), "{out}");
+    }
+
+    #[test]
+    fn insert_or_ignore_lowercase_places_conflict_before_returning() {
+        let sql = "insert or ignore into t(a) values(?1) returning id";
+        let out = pg_sql(sql);
+        let upper = out.to_ascii_uppercase();
+        let conflict = upper.find("ON CONFLICT DO NOTHING").expect("conflict clause");
+        let returning = upper.find("RETURNING").expect("returning clause");
+        assert!(conflict < returning, "conflict must precede RETURNING: {out}");
+        assert!(out.contains("$1"), "{out}");
+    }
+
+    #[test]
+    fn insert_or_ignore_with_trailing_semicolon_inserts_before_it() {
+        let sql = "INSERT OR IGNORE INTO t(a) VALUES(?1);";
+        let out = pg_sql(sql);
+        let conflict = out.find("ON CONFLICT DO NOTHING").expect("conflict clause");
+        let semi = out.rfind(';').expect("semicolon");
+        assert!(conflict < semi, "conflict must precede semicolon: {out}");
+        assert!(out.trim_end().ends_with(';'), "{out}");
+    }
+
+    #[test]
+    fn option_real_and_blob_nulls_are_typed() {
+        assert!(matches!(
+            <Option<f64> as ToParam>::null_param(),
+            Param::NullReal
+        ));
+        assert!(matches!(
+            <Option<Vec<u8>> as ToParam>::null_param(),
+            Param::NullBlob
+        ));
+        assert!(matches!(
+            <Option<String> as ToParam>::null_param(),
+            Param::NullText
+        ));
+        assert!(matches!(
+            <Option<i64> as ToParam>::null_param(),
+            Param::NullInt
+        ));
     }
 }

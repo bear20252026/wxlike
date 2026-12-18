@@ -126,27 +126,30 @@ impl Platform {
         }
         let id = crate::auth::random_hex(8);
         let now = wxlike_core::types::now_ms() as i64;
-        let c = self.db().acquire();
-        if !user_exists(&c, &to_uid)? {
-            return Err(PlatformError::NotFound);
-        }
-        if let Some((existing_id, status)) = request_by_pair(&c, &from_uid, &to_uid)? {
-            // Re-adding someone you already added: idempotent for the caller but
-            // never a second inbox entry.
-            if status == "pending" || status == "accepted" {
-                return Err(PlatformError::Conflict("request".into()));
+        // 申请行 + 双向 contact_log 必须在同一事务内提交（#635 P1-5）：
+        // 任一日志写失败都回滚申请，避免"有申请无日志"或半条申请。
+        self.db().with_tx(|c| {
+            if !user_exists(c, &to_uid)? {
+                return Err(PlatformError::NotFound);
             }
-            reopen_request(&c, &existing_id, &message, now)?;
-            log(&c, &to_uid, &from_uid, "request", now)?;
-            log(&c, &from_uid, &to_uid, "request", now)?;
-            return Ok((existing_id, to_uid));
-        }
-        insert_request(&c, &id, &from_uid, &to_uid, &message, now)?;
-        // Both sides log it: the sender's other devices need to learn that a
-        // request exists, not just the recipient.
-        log(&c, &to_uid, &from_uid, "request", now)?;
-        log(&c, &from_uid, &to_uid, "request", now)?;
-        Ok((id, to_uid))
+            if let Some((existing_id, status)) = request_by_pair(c, &from_uid, &to_uid)? {
+                // Re-adding someone you already added: idempotent for the caller but
+                // never a second inbox entry.
+                if status == "pending" || status == "accepted" {
+                    return Err(PlatformError::Conflict("request".into()));
+                }
+                reopen_request(c, &existing_id, &message, now)?;
+                log(c, &to_uid, &from_uid, "request", now)?;
+                log(c, &from_uid, &to_uid, "request", now)?;
+                return Ok((existing_id, to_uid.clone()));
+            }
+            insert_request(c, &id, &from_uid, &to_uid, &message, now)?;
+            // Both sides log it: the sender's other devices need to learn that a
+            // request exists, not just the recipient.
+            log(c, &to_uid, &from_uid, "request", now)?;
+            log(c, &from_uid, &to_uid, "request", now)?;
+            Ok((id.clone(), to_uid.clone()))
+        })
     }
 
     /// 把加好友请求里的三种目标（`user_id` / WxLike 号 `handle` / 手机号

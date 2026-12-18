@@ -351,14 +351,16 @@ impl SessionsRepo for PostgresSessionsRepo<'_> {
     }
 
     fn device_name_by_sid(&self, sid: &str) -> Result<Option<String>> {
-        let name: Option<String> = self.pg
-            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, String>(
-                        "SELECT device_name FROM identity_session_token WHERE sid = $1",
+        // 列可能为 NULL，按 Option<String> 解码；LIMIT 1 防御 sid 非唯一时
+        // fetch_optional 之外的多余行（#635 P2）。
+        let name: Option<Option<String>> = self.pg
+            .with_conn(|conn| self.pg.block_on(sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT device_name FROM identity_session_token WHERE sid = $1 LIMIT 1",
                     )
                     .bind(sid)
                     .fetch_optional(conn)))
             .map_err(pg_error)?;
-        Ok(name.filter(|v| !v.is_empty()))
+        Ok(name.flatten().filter(|v| !v.is_empty()))
     }
 
     fn list_for_user(&self, user_id: &str, now: i64) -> Result<Vec<SessionRecord>> {

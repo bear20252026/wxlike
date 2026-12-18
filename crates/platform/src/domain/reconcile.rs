@@ -24,7 +24,7 @@
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::reconcile`]。
 
-use crate::error::Result;
+use crate::error::{PlatformError, Result};
 use crate::{Platform, PlatformState};
 use serde::{Deserialize, Serialize};
 
@@ -92,9 +92,9 @@ fn packet_reason(packet: &PacketRow) -> Option<&'static str> {
         Some("finished but slots remain")
     } else if packet.status == "open" && packet.claimed >= packet.count {
         Some("open but no slots remain")
-    } else if packet.status == "expired" && packet.claimed > packet.count {
-        Some("expired with impossible claim count")
     } else {
+        // expired 包允许 claimed < count（未领份额退款），而 claimed > count
+        // 已被函数开头的全局检查覆盖，故此处不再有 expired 专属分支（#635 P2）。
         None
     }
 }
@@ -104,15 +104,16 @@ impl Platform {
     pub fn reconcile(&self) -> Result<ReconcileReport> {
         let at = wxlike_core::types::now_ms() as i64;
 
-        let (wallet_sum, per_user, escrow, funded_total, packets) = {
-            let c = self.db().acquire();
-            let wallet_sum = wallet_balance_sum(&c)?;
-            let per_user = wallet_ledger_rows(&c)?;
-            let escrow = escrow_sum(&c)?;
-            let funded_total = funded_total(&c)?;
-            let packets = redpacket_rows(&c)?;
-            (wallet_sum, per_user, escrow, funded_total, packets)
-        };
+        // 五次只读汇总必须落在同一事务快照内（#635 P1-5）：否则各查询之间的
+        // 并发入账/退款会让"余额合计 + 托管 = 累计充值"的对账基线自相矛盾。
+        let (wallet_sum, per_user, escrow, funded_total, packets) = self.db().with_tx(|c| {
+            let wallet_sum = wallet_balance_sum(c)?;
+            let per_user = wallet_ledger_rows(c)?;
+            let escrow = escrow_sum(c)?;
+            let funded_total = funded_total(c)?;
+            let packets = redpacket_rows(c)?;
+            Ok((wallet_sum, per_user, escrow, funded_total, packets))
+        })?;
         let users_checked = per_user.len();
 
         let mut mismatches = wallet_mismatches(per_user);
@@ -181,7 +182,11 @@ impl Platform {
         let Some(row) = last_run(&c)? else {
             return Ok(None);
         };
-        let mismatches: Vec<Mismatch> = serde_json::from_str(&row.detail).unwrap_or_default();
+        // 对账明细 JSON 损坏必须报错，不能静默当成"无异常"——否则漏报资金不一致
+        // （#635 P1-4 fail-open）。
+        let mismatches: Vec<Mismatch> = serde_json::from_str(&row.detail).map_err(|e| {
+            PlatformError::Internal(format!("reconcile detail corrupt: {e}"))
+        })?;
         Ok(Some(ReconcileReport {
             at_ms: row.at_ms,
             users_checked: row.users_checked.max(0) as usize,

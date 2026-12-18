@@ -312,3 +312,52 @@ pub(in crate::domain) fn open_escrow(conn: &StorageConnection<'_>) -> Result<i64
     )?;
     Ok(escrow)
 }
+
+/// 某用户名下仍未结算的红包托管金额：`status='open'` 且尚有未领份额
+/// （`total > claimed_total`）。注销清理前必须为 0——否则 `wallets` 行被删后，
+/// 过期退款巡检的 `credit()` 影响 0 行却仍写退款流水，托管资金凭空消失（#635 P1-4）。
+/// 已 `expired` 的包由 sweep 在同一事务内完成退款，不再计入。
+pub(in crate::domain) fn unsettled_escrow(
+    conn: &StorageConnection<'_>,
+    user_id: &str,
+) -> Result<i64> {
+    let escrow = conn.query_row(
+        "SELECT COALESCE(SUM(total - claimed_total), 0) FROM redpackets \
+         WHERE from_uid = ?1 AND status = 'open' AND total > claimed_total",
+        params![user_id],
+        |r| r.get::<_, i64>(0),
+    )?;
+    Ok(escrow)
+}
+
+#[cfg(test)]
+mod escrow_tests {
+    use super::unsettled_escrow;
+    use crate::Platform;
+
+    /// #635 P1-4：注销前必须能看到未结算红包托管；过期清扫退款后（status=expired）
+    /// 不再计入，避免"余额为 0 但托管未退"的账号通过注销校验。
+    #[test]
+    fn unsettled_escrow_counts_open_remainder_then_clears_after_sweep() {
+        let p = Platform::in_memory().expect("in-memory platform");
+        let a = p.register("alice", "pw").expect("register");
+        p.fund(&a, 1_000, "test").expect("fund");
+        let rp = p.create_redpacket(&a, 300, 3, "包", None).expect("redpacket");
+
+        let c = p.db().acquire();
+        assert_eq!(unsettled_escrow(&c, &a).expect("escrow"), 300);
+        drop(c);
+
+        let c = p.db().acquire();
+        c.execute(
+            "UPDATE redpackets SET expire_at = ?1 WHERE id = ?2",
+            crate::storage::params![1i64, rp],
+        )
+        .expect("expire packet");
+        drop(c);
+
+        assert_eq!(p.sweep_expired_redpackets().expect("sweep"), 1);
+        let c = p.db().acquire();
+        assert_eq!(unsettled_escrow(&c, &a).expect("escrow"), 0);
+    }
+}

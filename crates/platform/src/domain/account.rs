@@ -61,6 +61,7 @@ use super::repo::account::{
 };
 use super::repo::account_jobs;
 use super::repo::preferences as pref_repo;
+use super::repo::wallet::unsettled_escrow;
 use crate::domain::repo::sessions::BackendSessionsRepo;
 use crate::domain::repo::users::BackendUsersRepo;
 
@@ -491,6 +492,12 @@ impl Platform {
             // 余额没清零就不清钱包：静默销毁余额是不可接受的"清理成功"。
             if wallet_balance(conn, &job.user_id)? != 0 {
                 return Err(PlatformError::Blocked("wallet not empty"));
+            }
+            // 余额为 0 但仍有未结算红包托管（未过期/未退款）时也不许注销：
+            // 否则 wallets 行被删，后续过期退款打到不存在的钱包，托管金凭空消失
+            // （#635 P1-4）。先跑红包过期巡检把托管退清，再重试注销作业。
+            if unsettled_escrow(conn, &job.user_id)? > 0 {
+                return Err(PlatformError::Blocked("redpacket escrow not settled"));
             }
             let counts = purge_rows(conn, &job.user_id)?;
             mask_rows(conn, &job.user_id)?;

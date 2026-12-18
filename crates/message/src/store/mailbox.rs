@@ -279,45 +279,39 @@ impl MessageStore {
     /// 已读确认：游标只前进不后退（迟到的高游标被拒绝是协议层的错序防护）。
     pub fn ack(&self, owner: (OwnerType, &str), user: &str, seq: u64) -> Result<bool> {
         let (ot, oid) = self.owner_pair(owner)?;
-        let c = self.c();
-        let changed = c.execute(
-            "UPDATE read_cursor SET last_ack_seq = ?4, updated_at = ?5
-             WHERE owner_type = ?1 AND owner_id = ?2 AND user_id = ?3 AND last_ack_seq < ?4",
-            params![
-                ot,
-                oid,
-                user,
-                seq as i64,
-                wxlike_core::types::now_ms() as i64
-            ],
-        )?;
-        if changed == 1 {
-            return Ok(true);
-        }
-        // 无行或游标已更高：无行则插入（首次 ack 允许任意值）
-        let has: Option<i64> = c
-            .query_row(
-                "SELECT last_ack_seq FROM read_cursor
-                 WHERE owner_type = ?1 AND owner_id = ?2 AND user_id = ?3",
-                params![ot, oid, user],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if has.is_none() {
-            c.execute(
-                "INSERT INTO read_cursor(owner_type, owner_id, user_id, last_ack_seq, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5)",
-                params![
-                    ot,
-                    oid,
-                    user,
-                    seq as i64,
-                    wxlike_core::types::now_ms() as i64
-                ],
+        let now = wxlike_core::types::now_ms() as i64;
+        let mut c = self.c();
+        // 条件前进 UPDATE + 无行 INSERT 收敛进同一事务（#635 P1-5）：避免两个并发
+        // 首次 ack 都在 UPDATE 0 行后走到"SELECT 无行 → INSERT"，从而撞唯一约束
+        // 或写入重复游标行；事务内的 UPDATE 行锁/连接锁也让前进判定串行化。
+        c.with_tx(|tx| -> Result<bool> {
+            let changed = tx.execute(
+                "UPDATE read_cursor SET last_ack_seq = ?4, updated_at = ?5
+                 WHERE owner_type = ?1 AND owner_id = ?2 AND user_id = ?3 AND last_ack_seq < ?4",
+                params![ot, oid, user, seq as i64, now],
             )?;
-            return Ok(true);
-        }
-        Ok(false) // 已有更高游标：no-op
+            if changed == 1 {
+                return Ok(true);
+            }
+            // 无行或游标已更高：无行则插入（首次 ack 允许任意值）
+            let has: Option<i64> = tx
+                .query_row(
+                    "SELECT last_ack_seq FROM read_cursor
+                     WHERE owner_type = ?1 AND owner_id = ?2 AND user_id = ?3",
+                    params![ot, oid, user],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if has.is_none() {
+                tx.execute(
+                    "INSERT INTO read_cursor(owner_type, owner_id, user_id, last_ack_seq, updated_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![ot, oid, user, seq as i64, now],
+                )?;
+                return Ok(true);
+            }
+            Ok(false) // 已有更高游标：no-op
+        })
     }
 
     /// 未读数 = 属主最新 seq − 个人游标。线性差值是 ZSET 排名差的 SQLite 过渡

@@ -142,12 +142,33 @@ pub(in crate::domain) fn members(
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
+/// 成员分页 SQL：`after_cursor` 表示是否带键集游标，`unlimited` 表示不限量
+/// （省略 LIMIT 子句，PG 不接受 `LIMIT -1`，#635 P1-3）。
+fn members_page_sql(after_cursor: bool, unlimited: bool) -> &'static str {
+    match (after_cursor, unlimited) {
+        (true, true) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             WHERE group_id = ?1 AND (joined_at > ?2 OR (joined_at = ?2 AND user_id > ?3)) \
+             ORDER BY joined_at, user_id",
+        (true, false) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             WHERE group_id = ?1 AND (joined_at > ?2 OR (joined_at = ?2 AND user_id > ?3)) \
+             ORDER BY joined_at, user_id LIMIT ?4",
+        (false, true) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             WHERE group_id = ?1 ORDER BY joined_at, user_id",
+        (false, false) => "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             WHERE group_id = ?1 ORDER BY joined_at, user_id LIMIT ?2",
+    }
+}
+
 pub(in crate::domain) fn members_page(
     conn: &StorageConnection<'_>,
     group_id: &str,
     after_user: Option<&str>,
     limit: i64,
 ) -> Result<Vec<MemberRow>> {
+    // SQLite 允许 `LIMIT -1` 表示不限量，但 PG 直接拒绝负数 LIMIT（#635 P1-3）。
+    // 负数（core 层 None 映射的 -1 哨兵）改为省略 LIMIT 子句，双后端语义一致；
+    // `limit = 0` 仍走 `LIMIT 0` 返回空页。
+    let unlimited = limit < 0;
     let rows = match after_user.filter(|u| !u.is_empty()) {
         Some(after) => {
             let joined: Option<i64> = conn
@@ -160,21 +181,42 @@ pub(in crate::domain) fn members_page(
             let Some(joined) = joined else {
                 return Ok(Vec::new());
             };
-            let stmt = conn.prepare(
-                "SELECT user_id, role, my_remark, joined_at FROM group_members WHERE group_id = ?1 AND (joined_at > ?2 OR (joined_at = ?2 AND user_id > ?3)) ORDER BY joined_at, user_id LIMIT ?4",
-            )?;
-            let mapped = stmt.query_map(params![group_id, joined, after, limit], map_member)?;
+            let stmt = conn.prepare(members_page_sql(true, unlimited))?;
+            let mapped = if unlimited {
+                stmt.query_map(params![group_id, joined, after], map_member)?
+            } else {
+                stmt.query_map(params![group_id, joined, after, limit], map_member)?
+            };
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         }
         None => {
-            let stmt = conn.prepare(
-                "SELECT user_id, role, my_remark, joined_at FROM group_members WHERE group_id = ?1 ORDER BY joined_at, user_id LIMIT ?2",
-            )?;
-            let mapped = stmt.query_map(params![group_id, limit], map_member)?;
+            let stmt = conn.prepare(members_page_sql(false, unlimited))?;
+            let mapped = if unlimited {
+                stmt.query_map(params![group_id], map_member)?
+            } else {
+                stmt.query_map(params![group_id, limit], map_member)?
+            };
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         }
     };
     Ok(rows)
+}
+
+#[cfg(test)]
+mod members_page_sql_tests {
+    use super::members_page_sql;
+
+    #[test]
+    fn unlimited_sql_omits_limit_for_both_cursor_modes() {
+        assert!(!members_page_sql(true, true).contains("LIMIT"));
+        assert!(!members_page_sql(false, true).contains("LIMIT"));
+    }
+
+    #[test]
+    fn limited_sql_keeps_parameterized_limit() {
+        assert!(members_page_sql(true, false).contains("LIMIT ?4"));
+        assert!(members_page_sql(false, false).contains("LIMIT ?2"));
+    }
 }
 
 fn map_member(r: &crate::storage::StorageRow<'_>) -> Result<MemberRow> {

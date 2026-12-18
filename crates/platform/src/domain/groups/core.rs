@@ -330,25 +330,29 @@ impl Platform {
         }
 
         let now = wxlike_core::types::now_ms() as i64;
-        let c = self.db().acquire();
-        let current = member_count(&c, &group_id)? as usize;
-        let mut new_count = current;
-        for u in &cleaned {
-            if !has_member(&c, &group_id, u)? {
-                new_count += 1;
+        // 成员上限校验 + 存在性校验 + 批量插入收敛进同一事务（#635 P1-5）：
+        // 避免"先查后插"之间的并发窗口与半批成员落库；提交后再做缓存失效与
+        // 信箱同步等事务外副作用。
+        let added = self.db().with_tx(|c| -> Result<usize> {
+            let current = member_count(c, &group_id)? as usize;
+            let mut new_count = current;
+            for u in &cleaned {
+                if !has_member(c, &group_id, u)? {
+                    new_count += 1;
+                }
             }
-        }
-        if new_count > MAX_GROUP_MEMBERS {
-            return Err(PlatformError::BadInput("group member limit exceeded"));
-        }
-        let mut added = 0usize;
-        for u in &cleaned {
-            if !user_exists(&c, u)? {
-                return Err(PlatformError::NotFound);
+            if new_count > MAX_GROUP_MEMBERS {
+                return Err(PlatformError::BadInput("group member limit exceeded"));
             }
-            added += insert_member(&c, &group_id, u, ROLE_MEMBER, now)?;
-        }
-        drop(c);
+            let mut added = 0usize;
+            for u in &cleaned {
+                if !user_exists(c, u)? {
+                    return Err(PlatformError::NotFound);
+                }
+                added += insert_member(c, &group_id, u, ROLE_MEMBER, now)?;
+            }
+            Ok(added)
+        })?;
         self.invalidate_group(&group_id);
         if added > 0 {
             self.sync_mailbox_members(&group_id);

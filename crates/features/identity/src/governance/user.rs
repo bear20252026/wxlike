@@ -436,7 +436,7 @@ fn apply_suspend_mutation<E: SqlExec + ?Sized>(
             SqlParam::Text(prep.target.to_string()),
             match cmd.until_ms {
                 Some(v) => SqlParam::Int(v),
-                None => SqlParam::Null,
+                None => SqlParam::NullInt,
             },
             SqlParam::Text(prep.reason.to_string()),
             SqlParam::Text(prep.actor.to_string()),

@@ -122,10 +122,12 @@ impl Platform {
         check_amount(amount)?;
         let user_id = validate::id(user_id)?.to_string();
         self.db().with_tx(|port| -> Result<()> {
-            ensure_wallet(port, &user_id)?;
+            // 先校验用户存在再建钱包：否则 PG 下 wallets.user_id 外键会让
+            // ensure_wallet 直接报 500，而不是干净的 404（#635 P1-4）。
             if !user_exists(port, &user_id)? {
                 return Err(PlatformError::NotFound);
             }
+            ensure_wallet(port, &user_id)?;
             credit(port, &user_id, amount)?;
             log_ledger(
                 port,
@@ -507,7 +509,11 @@ impl Platform {
         if state.claimed >= state.count {
             return Err(PlatformError::Conflict("redpacket is empty".into()));
         }
-        let claimers: Vec<String> = serde_json::from_str(&state.claimers_json).unwrap_or_default();
+        // 领取人名单损坏必须报错回滚，不能 fail-open 成空列表——否则重复领取
+        // 判定被绕过，可能双领（#635 P1-4）。
+        let claimers: Vec<String> = serde_json::from_str(&state.claimers_json).map_err(|e| {
+            PlatformError::Internal(format!("redpacket claimers record corrupt: {e}"))
+        })?;
         if claimers.iter().any(|claimer| claimer == by) {
             // one share per person; a second grab is refused without touching money
             return Err(PlatformError::Conflict("already claimed".into()));
@@ -595,7 +601,15 @@ impl Platform {
                 refunded += 1;
                 let refund = packet.total - packet.claimed_total;
                 if refund > 0 {
-                    credit(port, &packet.from_uid, refund)?;
+                    // 退款必须真正落到钱包行：credit 影响 0 行说明钱包缺失/异常，
+                    // 此时仍写退款流水会造成"账上退了、余额没加"的资金凭空消失，
+                    // 整笔 sweep 事务回滚（#635 P1-4）。
+                    if credit(port, &packet.from_uid, refund)? != 1 {
+                        return Err(PlatformError::Internal(format!(
+                            "redpacket refund credit affected 0 rows: {}",
+                            packet.id
+                        )));
+                    }
                     log_ledger(
                         port,
                         &LedgerEntryInput {

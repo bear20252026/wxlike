@@ -89,7 +89,12 @@ impl SqlExec for ScriptedExec {
         }
     }
 
-    fn insert_returning(&self, _sql: &str, _params: &[SqlParam]) -> wxlike_identity::Result<i64> {
+    fn insert_returning(
+        &self,
+        _sql: &str,
+        _params: &[SqlParam],
+        _returning_col: &str,
+    ) -> wxlike_identity::Result<i64> {
         // 五条链的 parity 场景都走 `query`/`exec`，不使用 insert_returning；
         // 若某条链意外调用，直接让测试失败而不是静默返回假值。
         panic!("ScriptedExec: insert_returning 未在五条链 parity 场景中使用");
