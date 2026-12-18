@@ -17,7 +17,10 @@ anyhow = "1"
 thiserror = "2"
 rusqlite = { version = "0.41", features = ["bundled", "trace"] }
 quinn = "0.11"
-rustls = { version = "0.23", features = ["ring"] }
+# 0.23.48 起 ring provider 弃用（不支持后量子）；core 调用点已迁 aws_lc_rs。
+# rustls 0.23 默认 features 已含 aws_lc_rs（见 rustls/Cargo.toml [features] default），
+# 此处显式列出以固定 provider 意图；保留 ring 以维持既有 feature 图，不改 default-features。
+rustls = { version = "0.23", features = ["ring", "aws-lc-rs"] }
 rustls-pki-types = "1"
 rcgen = "0.13"
 # 0.14.3 起修掉 zstd-safe 的三条公告（RUSTSEC-2026-0391/0398/0403）；
