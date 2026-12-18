@@ -246,7 +246,7 @@ async fn postgres_sms_http_fail_closed_and_resend_cooldown_on_pg() {
         "challenge error must not echo a verification code: {body}"
     );
 
-    // 2) resend：首次过冷却/参数校验后诚实 501；60s 进程内冷却内第二次 429。
+    // 2) resend：首次过冷却/参数校验后诚实 501；60s 共享存储冷却内第二次 429。
     let cid = format!("pg-sms-cid-{}", unique_suffix());
     let resend_body = json!({ "challenge_id": cid, "purpose": "login" });
     let (s1, b1) = send(&app, "POST", "/api/login/resend", Some(resend_body.clone())).await;

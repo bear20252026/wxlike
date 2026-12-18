@@ -17,8 +17,8 @@ use crate::mount_common::{actor_of, err_response, parse_json};
 use super::qr::json_ok;
 use super::support::{
     check_and_record_resend_cooldown, db_value, id_error_response, identity_pepper, now_ms,
-    platform_call, require_str, valid_default_cc, IdentityState, RESEND_COOLDOWN_MAX_ENTRIES,
-    RESEND_COOLDOWN_MS,
+    platform_call, require_str, sms_resend_allowed, valid_default_cc, IdentityState,
+    RESEND_COOLDOWN_MAX_ENTRIES, RESEND_COOLDOWN_MS,
 };
 
 // ---------------------------------------------------------------------------
@@ -272,7 +272,17 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
         None => format!("cid:{challenge_id}"),
     };
     let now = now_ms();
-    {
+    if s.pg_shared_cooldown {
+        // PG 部署：冷却判定走共享表（经后端无关执行器），多实例安全；DB 错误由助手映射 500。
+        match sms_resend_allowed(&s.platform, key, now).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return err_response(StatusCode::TOO_MANY_REQUESTS, "SMS_RESEND_TOO_SOON");
+            }
+            Err(response) => return response,
+        }
+    } else {
+        // SQLite 默认路径：保留进程内 map（零回归），单进程 server 足够。
         let mut cooldown = s
             .resend_cooldown
             .lock()

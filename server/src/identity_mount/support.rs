@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::Value;
 use wxlike_identity::qr_rate;
+use wxlike_identity::sms_cooldown::{self, SMS_COOLDOWN_SWEEP_LIMIT, SMS_RESEND_COOLDOWN_MS};
 use wxlike_identity::sqlport::SqlExec;
 use wxlike_identity::IdError;
 use wxlike_platform::PlatformState;
@@ -24,6 +25,9 @@ pub(super) struct IdentityState {
     /// 短信重发进程内限流：键（手机号或 challenge_id）→ 上次发送毫秒时间戳。
     /// 单进程 server 足够；多实例部署时应由 G00 落到共享存储（见汇报缺口）。
     pub(super) resend_cooldown: Arc<Mutex<HashMap<String, i64>>>,
+    /// PG 部署下短信重发冷却走共享表（`wxlike_identity::sms_cooldown`）；
+    /// SQLite 默认路径仍用上面的进程内 map（零回归）。由 `assemble` 按后端置位。
+    pub(super) pg_shared_cooldown: bool,
 }
 
 /// 重发冷却窗口：同手机号/挑战 60s 内只允许一次。
@@ -147,6 +151,38 @@ where
     match ran {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(r)) => Err(r),
+        Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
+    }
+}
+
+/// PG 部署的短信重发冷却（同步阻塞段）：经后端无关执行器在共享表上原子判定并记录。
+///
+/// 仅在 `IdentityState.pg_shared_cooldown == true`（PG 后端）时由 sms handler 调用；
+/// SQLite 默认路径仍走进程内 map。窗口内返回 `Ok(false)`；放行 `Ok(true)`；DB 错误
+/// 映射成 500（不回退内存表、不静默放行）。放行后顺带限量清理过期行，避免随机键刷爆表。
+fn sms_resend_allowed_blocking(
+    platform: &PlatformState,
+    key: &str,
+    now: i64,
+) -> Result<bool, Response> {
+    platform.db().with_identity_exec(|exec| {
+        let allowed = sms_cooldown::check_and_record_with(exec, key, now, SMS_RESEND_COOLDOWN_MS)
+            .map_err(|e| id_error_response(&e))?;
+        let _ = sms_cooldown::sweep_expired_with(exec, now, SMS_COOLDOWN_SWEEP_LIMIT);
+        Ok(allowed)
+    })
+}
+
+/// PG 短信重发冷却判定进阻塞池（ADR-28）：async handler 不持连接锁跨 await。
+pub(super) async fn sms_resend_allowed(
+    platform: &PlatformState,
+    key: String,
+    now: i64,
+) -> Result<bool, Response> {
+    let p = platform.clone();
+    let ran = tokio::task::spawn_blocking(move || sms_resend_allowed_blocking(&p, &key, now)).await;
+    match ran {
+        Ok(v) => v,
         Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
     }
 }

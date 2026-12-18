@@ -79,6 +79,13 @@ for _ in 1 2; do
   psql_run "M027 identity_qr_create_counter ($_/2)" -f schema/proposals/G02/0010_identity_qr_create_counter_pg.sql
 done
 
+# M028 identity_sms_resend_cooldown 短信重发冷却共享表（对齐 SQLite sms_cooldown::migrate）。
+# identity_mount SMS resend HTTP 链路在 PG 下经后端无关执行器 UPSERT/RETURNING 原子判定 60s 冷却；
+# CREATE TABLE/INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M028 identity_sms_resend_cooldown ($_/2)" -f schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql

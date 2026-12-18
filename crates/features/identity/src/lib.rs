@@ -20,6 +20,7 @@ pub mod governance;
 pub mod login_challenge;
 pub mod preferences;
 pub mod sms_channel;
+pub mod sms_cooldown;
 pub mod sqlport;
 
 pub mod qr_login;
