@@ -31,8 +31,11 @@ pub(in crate::domain) fn insert_block(
     now: i64,
 ) -> Result<()> {
     let exec = crate::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::insert_block_via(&exec, user, target, now).map_err(Into::into)?;
-    Ok(())
+    // 显式指定错误转换目标：本函数返回 `Result<()>`，若用 `map_err(Into::into)?`
+    // 作语句，`Into` 的目标类型会在 `?` 上下文里因多个 `From<_>` 实现而歧义。
+    wxlike_relations::friend::insert_block_via(&exec, user, target, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 /// 按方向删除一条拉黑关系，返回受影响行数（未拉黑为 0，由 `ensure_updated`
