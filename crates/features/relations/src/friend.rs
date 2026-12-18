@@ -412,6 +412,49 @@ pub fn delete_friend_via<E: RelExec + ?Sized>(
     )
 }
 
+/// 好友私有元数据局部更新 SQL（平台 `patch_friend_meta`）：星标 / 标签 JSON /
+/// 好友分组三列均为 `COALESCE(?n, 列)`，`None` 绑定 SQL NULL 时保留原值，
+/// `Some` 覆盖；`?1/?2` 为方向谓词。
+const PATCH_FRIEND_META_SQL: &str = "UPDATE friends SET \
+     starred = COALESCE(?3, starred), \
+     tags = COALESCE(?4, tags), \
+     friend_group = COALESCE(?5, friend_group) \
+   WHERE user_id = ?1 AND friend_id = ?2";
+
+/// 经 [`RelExec`] 局部更新某方向好友的星标 / 标签 / 分组，返回受影响行数
+/// （平台据此 `ensure_updated`，0 行转 NotFound）。`starred` 为 `Some(0/1)`，
+/// `tags_json` 由平台序列化为 JSON 文本，`friend_group` 为分组名；三者传
+/// `None` 表示本次不修改该列（COALESCE 保留）。薄 via 不做长度/数量校验与
+/// JSON 序列化——这些编排仍在平台 `Platform::patch_friend_meta`。
+pub fn patch_friend_meta_via<E: RelExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+    friend_id: &str,
+    starred: Option<i64>,
+    tags_json: Option<&str>,
+    friend_group: Option<&str>,
+) -> Result<usize> {
+    exec.exec(
+        PATCH_FRIEND_META_SQL,
+        &[
+            RelParam::Text(user_id.to_string()),
+            RelParam::Text(friend_id.to_string()),
+            match starred {
+                Some(v) => RelParam::Int(v),
+                None => RelParam::Null,
+            },
+            match tags_json {
+                Some(v) => RelParam::Text(v.to_string()),
+                None => RelParam::Null,
+            },
+            match friend_group {
+                Some(v) => RelParam::Text(v.to_string()),
+                None => RelParam::Null,
+            },
+        ],
+    )
+}
+
 /// 互为好友的唯一 SQL：两个方向的好友行都在（COUNT == 2）。
 ///
 /// 走 [`RelExec`] 执行端口：rusqlite 直连（本 crate 命令路径）与平台
@@ -1266,6 +1309,80 @@ mod tests {
         assert_eq!(delete_friend_via(&conn, "u1", "u2").unwrap(), 1);
         assert_eq!(delete_friend_via(&conn, "u1", "u2").unwrap(), 0);
         assert_eq!(friend_count("u1", "u2"), 0);
+    }
+
+    #[test]
+    fn friend_meta_patch_via_coalesces_partial_fields_and_reports_zero_rows() {
+        let conn = db();
+        // 平台 friends 表的成员私有元数据列（relations 富模型用 friend_tag 表，
+        // 薄 via 直接执行平台口径 SQL）；测试库补出同名列以模拟平台形状。
+        conn.execute_batch(
+            "ALTER TABLE friends ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'; \
+             ALTER TABLE friends ADD COLUMN friend_group TEXT NOT NULL DEFAULT '';",
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_000).unwrap(),
+            1
+        );
+
+        // 全量覆盖：星标 / 标签 JSON / 分组同时写入。
+        assert_eq!(
+            patch_friend_meta_via(&conn, "u1", "u2", Some(1), Some("[\"同事\"]"), Some("工作"))
+                .unwrap(),
+            1
+        );
+        let read_meta = || {
+            conn.query_row(
+                "SELECT starred, tags, friend_group FROM friends \
+                 WHERE user_id = ?1 AND friend_id = ?2",
+                ["u1", "u2"],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read_meta(),
+            (1, "[\"同事\"]".to_string(), "工作".to_string())
+        );
+
+        // 局部 PATCH：starred/tags 传 None（SQL NULL）由 COALESCE 保留，仅改分组。
+        assert_eq!(
+            patch_friend_meta_via(&conn, "u1", "u2", None, None, Some("新组")).unwrap(),
+            1
+        );
+        assert_eq!(
+            read_meta(),
+            (1, "[\"同事\"]".to_string(), "新组".to_string())
+        );
+
+        // 仅改星标为 0：tags/分组保留（COALESCE 区分 None 与显式 0）。
+        assert_eq!(
+            patch_friend_meta_via(&conn, "u1", "u2", Some(0), None, None).unwrap(),
+            1
+        );
+        assert_eq!(
+            read_meta(),
+            (0, "[\"同事\"]".to_string(), "新组".to_string())
+        );
+
+        // 不存在的方向命中 0 行（平台据此 ensure_updated 转 NotFound）。
+        assert_eq!(
+            patch_friend_meta_via(&conn, "u9", "u8", Some(1), None, None).unwrap(),
+            0
+        );
+        // 方向隔离：反向无好友行同样 0 行，不影响 u1→u2。
+        assert_eq!(
+            patch_friend_meta_via(&conn, "u2", "u1", Some(1), None, None).unwrap(),
+            0
+        );
+        assert_eq!(read_meta().0, 0);
     }
 
     #[test]
