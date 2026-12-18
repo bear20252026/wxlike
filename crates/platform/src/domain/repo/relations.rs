@@ -49,14 +49,16 @@ pub(in crate::domain) fn blocked_ids(c: &StorageConnection<'_>, user: &str) -> R
     rows.collect::<std::result::Result<_, _>>()
 }
 
+/// 单方向拉黑判定：`user` 是否被 `by` 拉黑（方向敏感）。
+///
+/// 规则与 SQL 收敛到 [`wxlike_relations::friend::is_blocked_via`]（经 `RelExec`
+/// 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
+/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值语义不变。
+/// 平台侧参数顺序为 `(user, by)`（「`user` 被 `by` 拉黑」），映射到 relations
+/// 的 `(by, target)`。
 pub(in crate::domain) fn blocked(c: &StorageConnection<'_>, user: &str, by: &str) -> Result<bool> {
-    Ok(c.query_row(
-        "SELECT 1 FROM blocks WHERE user_id = ?1 AND blocked_id = ?2",
-        params![by, user],
-        |_| Ok(()),
-    )
-    .optional()?
-    .is_some())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::is_blocked_via(&exec, by, user).map_err(Into::into)
 }
 
 /// 同 from→to 已有 pending 则更新文本与时间；其余请求行不动。
