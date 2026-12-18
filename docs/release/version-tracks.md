@@ -10,11 +10,15 @@
 | 轨道 | 权威源 | 0.6.0 时的值 | 强制 | 说明 |
 | --- | --- | --- | --- | --- |
 | 桌面主轨 desktop | 根 `VERSION` | `0.6.0` | `enforce=true` | Windows/macOS 桌面壳。五处源：`apps/desktop-web/package.json`、`ui/src-tauri/tauri.conf.json`、`ui/src-tauri/tauri.macos.conf.json`、`ui/src-tauri/Cargo.toml`、关于页运行时机制（`VITE_APP_VERSION`，不硬编码）；`ui/src-tauri/Cargo.lock` 为可选生成源。 |
-| Android 原生轨 android | `platforms.json` 的 `android.version/versionCode` | `0.5.2` / `7` | `enforce=true` | **有意分轨**：现行原生壳 `apps/mobile-android`（namespace `com.wxlike.mobile`）独立版本线，不跟随桌面 0.6.0。每次发版必须同时升 `versionName` 与 `versionCode`（versionCode 只增不减）。 |
+| Android 原生轨 android | `platforms.json` 的 `android.version/versionCode` | `0.6.1` / `9`（2026-12-18 实测；0.6.0 收口时曾为 `0.5.2`/`7`） | `enforce=true` | **有意分轨**：现行原生壳 `apps/mobile-android`（namespace `com.wxlike.mobile`）独立版本线，不跟随桌面主轨。每次发版必须同时升 `versionName` 与 `versionCode`（versionCode 只增不减）。 |
 | iOS 脚手架 ios | `platforms.json` 的 `ios.version/build` | `0.1.0` / `1` | `enforce=false` | `apps/mobile-ios` 仅有 Swift 源码 + project.yml，无 `.xcodeproj`，从未编译/签名/出 IPA（见 `apps/mobile-ios/NOT_BUILT.md`）。落地 macOS 构建后再把 enforce 置 true。 |
-| Flutter 旧树 flutter-legacy | `apps/mobile/pubspec.yaml` | `1.0.0+1` | `enforce=false` | **退役但仍被 CI 构建的旧移动树**，见 §3。仅盘点告警，不与桌面/Android 轨对齐。 |
+| Flutter 旧树 flutter-legacy | `archive/flutter-mobile/pubspec.yaml` | `1.0.0+1` | `enforce=false` | **已退役归档的 Flutter 参考壳**（原 `apps/mobile/` 已整体 `git mv` 到 `archive/flutter-mobile/`）；现行 Android CI 只构建 `apps/mobile-android`，见 §3。仅盘点告警，不与桌面/Android 轨对齐。 |
 
-## 2. Android 为什么是 0.5.2 而不是 0.6.0
+## 2. Android 版本分轨（0.6.0 收口时为 0.5.2/7；2026-12-18 实测已到 0.6.1/9）
+
+> **2026-12-18 复核**：`scripts/release/version-lint.sh` 实测 `apps/mobile-android/app/build.gradle.kts`
+> 为 `versionName=0.6.1`、`versionCode=9`，与 `platforms.json` 的 `android.version/versionCode` 一致（PASS）。
+> 下文"0.5.2/7、debug 验收包"是 0.6.0 收口当时的历史描述；当前值以 `platforms.json` 与 gradle 为准。
 
 Android 原生壳（`apps/mobile-android`）是独立交付线：0.6.0 范围冻结为
 「桌面 + Android 核心 5 链路/会话持久化 + 服务端一致性 + 端到端冒烟」，
@@ -33,21 +37,23 @@ bash scripts/release/set-version.sh 0.6.1 --platform desktop
 bash scripts/release/set-version.sh 0.5.3 --platform android
 ```
 
-## 3. Flutter 旧树 `apps/mobile/` 的矛盾（待主代理决策）
+## 3. Flutter 旧树已归档到 `archive/flutter-mobile/`（2026-12-18 复核）
 
-- `apps/mobile/` 是 Flutter 旧移动实现（154 文件，`pubspec.yaml version: 1.0.0+1`），
-  与现行原生 Kotlin 树 `apps/mobile-android/`（334 文件）是两套独立实现。
-- `platforms.json` 的 `exempt` 注释称其为「已退役 Flutter 壳」，但
-  `.github/workflows/ci.yml` 仍在构建其 APK（约 259、757–778 行），
-  `release.yml` 约 72 行仍为其写签名 keystore；`docs/adr/ADR-30-native-mobile-shells.md`
-  等文档也记录了迁移决策。
-- 0.6.0 **不删除**该树：删除需同步改 `.github/**` 与 `ci/jobs/**`（Task6 禁改），
-  且需主代理确认 CI 发布链路与文档承诺。当前以 `flutter-legacy` enforce=false
-  盘点源把 `pubspec.yaml` 纳入 lint 输出，避免版本源完全无人校验。
-- 处置选项：① 主代理拍板退役后，删 `apps/mobile/` 并移除 CI 构建/签名步骤
-  （需走 CI 改动 + `ci/jobs/compose.py` 重新生成）；② 保留但在文档与 CI 中
-  明确「旧树仅历史构建、不发布」；③ 继续维护（与 mobile-android 双轨并存，
-  需明确版本与发布归属）。
+- 原 `apps/mobile/`（Flutter 旧移动实现，`pubspec.yaml version: 1.0.0+1`）已整体
+  `git mv` 到 **`archive/flutter-mobile/`**（含 `pubspec.yaml`、`android/`、`ios/`、`lib/`、`test/`）。
+  `ci/jobs/mobile-release/job.yml` 顶部注释明确记录了这次迁移与"−Dart"退役决策。
+- 现行 Android CI 是 `.github/workflows/mobile-apk.yml`：它在 `apps/mobile-android`
+  （Kotlin/Gradle 原生壳）上交叉编译 `libwxlike_ffi.so`、`gradle assembleRelease` 并校验签名，
+  **不再构建 Flutter APK**；`release.yml` 也没有 Flutter keystore 步骤（其 line 72 是
+  `Swatinem/rust-cache`）。`ci.yml` 中 `flutter/android/ios` 作业为 `if: false`
+  （登记在 `ci/jobs/policy/disabled-jobs.json`）。
+- `platforms.json` 的 `flutter-legacy` 条目 `enforce=false`，其 `sources` 仍指向旧路径
+  `apps/mobile/pubspec.yaml`，故 `version-lint.sh` 会报一条 `[WARN] 源文件缺失`
+  （disabled/可选项仅报告，不令 lint 失败）。该 warn 是已知的路径未同步：
+  后续可把 `flutter-legacy` 的 `sources[].file` 改为 `archive/flutter-mobile/pubspec.yaml`
+  或直接移除该盘点条目（属 `scripts/release/platforms.json` 数据维护，需发版/CI 域主确认）。
+- 处置状态：Flutter 树为**冻结归档参考**，不参与现行构建与发布；若要彻底删除归档或清理
+  `flutter-legacy` 盘点条目，需主代理拍板并同步 `.github/**`、`ci/jobs/**` 与本文档。
 
 ## 4. 校验入口
 

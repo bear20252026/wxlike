@@ -127,7 +127,10 @@
 
 ### 2.2 现行桌面/网页入口
 
-- 前端：`apps/desktop-web/`（React 19 + Vite），唯一发布路径。
+- 桌面/网页产品 UI：`apps/desktop-web/`（React 19.2 + Vite 7），是**桌面产品**唯一发布路径。
+  另有 `apps/admin/` 管理台 SPA（React 18.3 + Vite 8，由 `crates/admin` adminx 托管 `apps/admin/dist`，
+  见 [`adminx.md`](adminx.md) 与 [`plan/admin.md`](plan/admin.md)），属运营管理面，**不是桌面产品发布轨**；
+  二者不要混为一个"唯一前端"。
   - `apps/desktop-web/src/shell/core-contract.ts::CoreHandle`：`dispatch(request)` /
     `subscribe(cursor, handler)`，信封契约 v1（`ActionRequest`/`ActionResponse`/`EventEnvelope`）。
   - `apps/desktop-web/src/shell/platform/port.ts::PlatformPort`：窗口/托盘/自启/快捷键/通知等平台能力。

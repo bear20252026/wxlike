@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/session";
 import { Layout } from "./components/Layout";
@@ -9,7 +10,7 @@ import { PublishingPage } from "./pages/PublishingPage";
 import { CommercePage } from "./pages/CommercePage";
 import { OperationsPage } from "./pages/OperationsPage";
 
-function RequireAuth({ children }: { children: JSX.Element }) {
+function RequireAuth({ children }: { children: ReactNode }) {
   const { token, ready } = useAuth();
   if (!ready) return <Spinner label="恢复会话…" />;
   if (!token) return <Navigate to="/login" replace />;

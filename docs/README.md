@@ -155,6 +155,16 @@ UI v2 实际进度只认 `scripts/progress_snapshot.py`。
 
 ---
 
+## 8. 2026-12-18 audit-gov 治理台账与操作手册（在途；待拍板项见各文）
+
+| 文档 | 作用 |
+| --- | --- |
+| [ops/branch-protection-enforce-admins-recovery.md](ops/branch-protection-enforce-admins-recovery.md) | `main` 分支保护 `enforce_admins=false` 的只读证据、恢复方案（POST 启用 + Ruleset JSON 模板 + 默认 dry-run 脚本 [`../scripts/gh-branch-protection/enforce-admins.sh`](../scripts/gh-branch-protection/enforce-admins.sh)）；**只交方案与脚本，不代改仓库设置** |
+| [ops/issue-ledger-2026-12-18.md](ops/issue-ledger-2026-12-18.md)（[CSV 全量](ops/issue-ledger-2026-12-18.csv)） | 110 条 open issue × 357 条 merged PR 交叉台账：建议关闭 11 条（**待拍板，本 PR 不执行 close**）、建议保留 25、待人工确认 43、无 PR 证据 31 |
+| [release/release-pipeline-diagnosis-2026-12-18.md](release/release-pipeline-diagnosis-2026-12-18.md) | release.yml run=0、production-release 404、缺 TAURI secrets、provenance 9 CRITICAL、advisories RC=4 的逐条根因 + 修复步骤 + 授权矩阵 |
+
+---
+
 ## 附：2026-12-03 本轮减量前后
 
 - `docs/` Markdown 总数 **171 → 171**（移动不删除；`find docs -name '*.md' | wc -l`）。

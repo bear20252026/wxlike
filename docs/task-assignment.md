@@ -4,6 +4,14 @@
 > 配套文档：`master-blueprint.md`（总蓝图）、`parallel-tracks.md`（并行契约）、
 > `reference-mirror.md`（参考仓库清单）、`THIRD-PARTY-NOTICES.md`（借用登记）
 
+> **2026-12-18 时效校正（基准 `origin/main` `230a187`）**：本文是 2026-10-20 的任务分工快照，
+> 其中"Zone B = Flutter + UniFFI、交付 `apps/mobile/`"的规划已演进：Flutter 旧树已归档到
+> `archive/flutter-mobile/`（不再由 CI 构建），现行原生移动壳为 **`apps/mobile-android`（Kotlin/Gradle）**
+> 与 **`apps/mobile-ios`（Swift 源码脚手架，无 `.xcodeproj`、从未构建）**；FFI 由 `crates/ffi`
+> 经 UniFFI 0.32 生成 Kotlin/Swift 绑定（`crates/ffi/regenerate.sh`，生成物 gitignore）。
+> 下文 §B2 等涉及 `apps/mobile/` 的路径与"Flutter 三端"表述均为历史规划，**当前路径以本节为准**；
+> 移动端权责边界见 [`architecture/12-code-map-and-boundaries.md`](architecture/12-code-map-and-boundaries.md) §0.1。
+
 ---
 
 ## 0. 怎么用这份文档
@@ -315,11 +323,12 @@ cd ../worktrees/<card-id>
 - 所有权：`crates/ffi/**`、根 `Cargo.toml` 一行。
 - 参考：UniFFI 官方 `examples/`；`crates/client` 就是唯一需要暴露的面。
 
-**B2 · Flutter 工程骨架**
+**B2 · 移动工程骨架（历史规划：Flutter；2026-12-18 现状见文首校正）**
 - 目标：三屏能跑（登录 / 会话列表 / 聊天）。
-- 交付：`apps/mobile/`（Flutter 工程，不放进 Cargo workspace）；接 B1 的绑定。
-- 验收：`flutter build apk --debug` 成功；真机装上能登录并看到会话列表。
-- 所有权：`apps/mobile/**`。
+- 历史交付：`apps/mobile/`（Flutter 工程，不放进 Cargo workspace）；接 B1 的绑定。**该目录现已归档为 `archive/flutter-mobile/`，不再由 CI 构建。**
+- 现行交付：`apps/mobile-android/`（Kotlin/Gradle 原生壳，经 `uniffi.wxlike_ffi.*` 调 Rust）与 `apps/mobile-ios/`（Swift 脚手架）。
+- 历史验收：`flutter build apk --debug` 成功；真机装上能登录并看到会话列表。（现行 Android 验收见 `.github/workflows/mobile-apk.yml` 与 `docs/mobile-acceptance.md`。）
+- 所有权：历史为 `apps/mobile/**`；**现行对应 `apps/mobile-android/**` 与 `apps/mobile-ios/**`**（android 线 / ios 线）。
 
 **B3 · 本地存储与离线**
 - 目标：断网能看历史，发不出去的消息进队列。
@@ -432,7 +441,7 @@ cd ../worktrees/<card-id>
 | 区域 | 允许改 | 不许碰 |
 |---|---|---|
 | Zone A | `ui/src/web/**`、`ui/package.json` | `ui/src-tauri/**`、`crates/**` |
-| Zone B | `crates/ffi/**`、`apps/mobile/**` | 其余全部 |
+| Zone B | `crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`（历史规划曾写 `apps/mobile/**`，该 Flutter 树已归档至 `archive/flutter-mobile/`） | 其余全部 |
 | Zone C | `crates/platform/src/communities.rs`、`crates/platform/src/db.rs`（只加表） | `net/**`、`server/**`、`ui/**` |
 | Zone D | `crates/admin/**` | 其余全部 |
 | Zone E | `crates/video/**` | 其余全部 |

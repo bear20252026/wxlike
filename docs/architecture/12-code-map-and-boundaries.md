@@ -6,6 +6,24 @@
 
 ---
 
+## 0.0 2026-12-18 现状复核（基准 `origin/main` = `230a187`，audit-gov 线实测）
+
+> 本文主体是 **2026-12-13 未提交工作树**的代码地图快照（见文首基线说明）。下列数字/文件在 `230a187` 已变化，引用 §3 时必须以本节与代码为准。
+
+- `git ls-files '*.kt' | wc -l` = **262**：其中 `apps/mobile-android` 下 **260 个**（`38,570` 行、约 1.57 MiB），另有 `archive/flutter-mobile` 1 个、`tools/codegen/out/kotlin/Contract.kt` 1 个。
+- §3 快照里的 `ui/v2/pages/PagesA.kt`（当时 2191 行）与 `ui/v2/pages/旧D合集.kt`（当时 1219 行）在 `230a187` **已不存在**；现行为 `PagesB.kt`/`PagesC.kt`/`PagesE.kt`/`PagesF.kt` 与按页面拆分的 `ui/v2/pages/**` 文件。
+- §3 点名的 `data/CoreRepository.kt`（现 487 行）、`core/session/SessionRefreshCoordinator.kt`（271 行）、`core/session/EncryptedSessionStore.kt`、`HttpSessionRefreshGateway.kt`、`AndroidKeyStoreSessionCrypto.kt` 等在 `apps/mobile-android` 下**真实存在**（它们在 2026-12-13 之后被提交进 main）。
+- 澄清一处误判：曾有"受跟踪 `.kt` 只有 2 个、`CoreRepository`/`SessionRefreshCoordinator` 等在 main 不存在"的说法，那是基于**落后本地克隆 `13a72f9`** 的错误结论；本 worktree 位于 `230a187`，以 `git ls-files` 实测为准。
+
+### 0.1 移动端 / Rust 权责边界（2026-12-18 补，权威原则）
+
+- **native 壳（Kotlin/Swift）只拥有**：presentation（UI、导航、状态投影）、lifecycle（Activity/ViewModel/进程与前后台）、permissions（运行时权限申请与系统授权）、OS 集成（通知、分享、相机、剪贴板、Keystore、网络栈适配等）。
+- **product state（会话/消息/好友/钱包/订单等权威状态）、校验（输入、权限、幂等、一致性）、策略（红包、群管理、风控、会话刷新轮换等业务规则）全部在 Rust**（`crates/ffi` 经 UniFFI 导出 + `crates/*` 核心），通过契约/FFI 暴露给壳；native 不得持有第二份业务真值。
+- **现状诚实说明**：`apps/mobile-android` 在 `230a187` 仍含大量 Kotlin 仓储/mapper/状态机/策略（如 `data/CoreRepository.kt`、`ui/v2/domain/money/RedPacketPolicy.kt`、`ui/v2/domain/contacts/GroupManagePolicy.kt`、`core/session/SessionRefreshCoordinator.kt`）。它们是真实存在的**过渡实现**，按上述原则应定位为 Rust 核心的**适配 / 投影 / 编排层**，不得被本文档背书为独立业务逻辑源；权威状态、校验与策略的收敛由 android/core 线推进。
+- 接线锚点：`apps/mobile-android/.../core/WxlikeCore.kt` 经 `import uniffi.wxlike_ffi.*` 调用 Rust；`scripts/mobile/verify-bindings.mjs` 交叉校验壳派发 action 与 FFI 类型/方法是否齐备。
+
+---
+
 ## 0. 一句话结论
 
 WxLike 不是没有架构，而是**四端各自长出了一套局部架构，且新旧两轨没有收敛**。

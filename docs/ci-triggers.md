@@ -114,7 +114,7 @@
 > 1.1 快车道的小改动 PR 走 `quick`（`full_tier=false`、ubuntu 单平台），deep 作业
 > 被既有 `full_tier` AND 门跳过，实际作业范围见 1.1 与 2.7。
 
-下列 `if` 均取自基线 `7e0ec8f` 的 `.github/workflows/ci.yml`（未改动）：
+下列 `if` 以 `230a187`（2026-12-18 实测）的 `ci/jobs/*/job.yml` 片段与 `compose.py` 生成的 `.github/workflows/ci.yml` 为准（早期 r42/ci 稿曾基于 `7e0ec8f`；下文 §3/§4 中出现的 `7e0ec8f` 是历史补丁出处，保留不改）：
 
 | job | 基线 `if`（`needs.select.outputs.*`） |
 | --- | --- |
@@ -129,9 +129,12 @@
 | `desktop` | `(desktop == 'true' \|\| ui == 'true') && full_tier == 'true'` |
 | `desktop-package` | `(desktop == 'true' \|\| ui == 'true') && full_tier == 'true'`；**静态三腿矩阵** |
 | `e2e` / `image` / `ingest-image` / `performance` | `(rust == 'true' \|\| ci == 'true') && full_tier == 'true'` |
-| `flutter` / `android` / `ios` | `if: false`（已在 `disabled-jobs.json` 登记退役） |
-| `mobile-android` / `mobile-ios` | 无 job 级 `if`（步骤内自检，非 macOS/缺工具链时步骤跳过），行为与基线一致 |
+| 旧 Flutter `android` / `ios` / `android-release` / `ios-release` | **已删除**（P2-8 / ADR-29）：`ci/jobs/mobile/job.yml`、`ci/jobs/mobile-release/job.yml` 在 `230a187` 已是 `jobs: {}`，**不再是 `if: false`**；旧 `apps/mobile` 已 `git mv` 到 `archive/flutter-mobile/`。原生壳见 `mobile-android` / `mobile-ios` |
+| `mobile-android` | **无 job 级 `if`，fail-closed 硬门禁**：无 step 级 `if` / `continue-on-error` / allowlist；真跑 cargo-ndk 三 ABI 交叉编译、`testDebugUnitTest`（硬断言 `tests>0`）、`assembleDebug` 与 APK 三 ABI `.so` 断言，缺输入即 `failure`；已进 `ci/jobs/policy/required-checks.json` 与 `gate.needs`（core 线 PR #601 实测约 10m1s pass） |
+| `mobile-ios` | 无 job 级 `if`，但**非阻断**（不在 `required-checks.json` / `gate.needs`）：绑定生成等跨平台步骤在 Linux 真跑，`xcodebuild` / xcframework 仅在 macOS + Xcode + 工程齐备时执行，非 macOS 走 step 级 skip 并写 `GITHUB_STEP_SUMMARY`，不伪造产物 |
 | `gate` | `if: always()` |
+
+> **2026-12-18 复核（#593 门禁定性）**：`performance` 在 quick PR（`full_tier=false`）上是 **tier 性 skipped**（`ci/jobs/performance/job.yml:5` 的 `full_tier == 'true'` 条件），`mobile-android` 则是**全量硬跑**（无 job 级 `if`）；二者都不是 pending 卡住。仓库现行做法是**单一 `gate` context** + `ci/jobs/build/gate.py` 解释性聚合 skip，**不**把这两个另加为分支保护 required context；依据与理由见 [`docs/architecture/14-quality-gate-two-tier.md`](architecture/14-quality-gate-two-tier.md) §4。
 
 ### 2.1 Rust 代码 PR（`rust=true`，`ui/desktop/ci/contract=false`）
 
@@ -141,7 +144,7 @@
 `image`、`ingest-image`、`e2e`、`performance`、`mobile-android`、`mobile-ios`、`gate`。
 
 **会跳过**：`ui`、`web-v2`（`ui=false`）、`desktop`、`desktop-package`
-（`desktop||ui=false`），以及退役的 `flutter/android/ios`。
+（`desktop||ui=false`），以及已删除的旧 Flutter `android/ios` 作业（P2-8，见上表）。
 
 > 注意：**纯 Rust PR 在粗粒度方案下不会跑 `desktop`/`desktop-package`**，因为这两个
 > job 的 `if` 额外 AND 了 `desktop||ui` 域标志。这是“不改 workflow”的硬限制，
@@ -231,7 +234,7 @@ performance/pg/image/coverage/native/wasm**。要做这种精细收窄，必须�
      把 macOS 移出 PR 矩阵（需 `workflow` scope）；
   3. macOS 打包的发布覆盖仍由 `workflow_dispatch` full gate / release
      `workflow_call` 承担；
-  4. `main` 保护 `enforce_admins=true` + 必需 `gate` context，PR 必须绿才能合并。
+  4. `main` 保护必需 `gate` context（`strict=true`）+ 线性历史；**`enforce_admins` 自 2026-12-18 起为 `false`**（为纯文档直推有意关闭，见 [`direct-docs-merge.md`](direct-docs-merge.md)）。恢复管理员强制的方案与 dry-run 脚本见 [`ops/branch-protection-enforce-admins-recovery.md`](ops/branch-protection-enforce-admins-recovery.md)；恢复后 PR 必须绿 `gate` 才能合并。
 - 如实交代：粗粒度桥接方案在 UI/桌面 PR 上**包含一条易被 runner 争用取消的 macOS
   打包腿**，这是“不改 workflow 也能落地”的已知代价，并非宣称 PR 已干净覆盖 macOS。
 
@@ -345,18 +348,23 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
 
 ### scope 到位前的等价保护（不需要 `workflow` scope）
 
-1. **`enforce_admins=true`（已核实当前为 true）**：`main` 分支保护要求
-   `required_status_checks = { strict: true, contexts: ["gate"] }` 且 `enforce_admins=true`
-   （只读 `gh api repos/bear20252026/wxlike/branches/main/protection` 复核：
-   `enforce_admins=True`、contexts=`['gate']`、strict=True）。连 owner 也必须让新 SHA
-   有绿的 `gate` 才能进入 main，即“main 只能通过带 gate 的 PR 前进”，不依赖记得点
-   `workflow_dispatch`。复核/设置命令：
+1. **`enforce_admins` 当前为 `false`（2026-12-18 只读复核）**：`main` 分支保护仍要求
+   `required_status_checks = { strict: true, contexts: ["gate"] }` 与 `required_linear_history=true`，
+   但 `enforce_admins.enabled=false`（只读 `gh api repos/bear20252026/wxlike/branches/main/protection`
+   复核：`enforce_admins=false`、contexts=`['gate']`、strict=True）。这是为纯文档直推有意关闭
+   （见 [`direct-docs-merge.md`](direct-docs-merge.md)），**不是**“已核实为 true”。
+
+   恢复管理员强制（连 owner 也必须让新 SHA 有绿 `gate` 才能进 main）的完整方案、ruleset 模板与
+   dry-run 脚本见 [`ops/branch-protection-enforce-admins-recovery.md`](ops/branch-protection-enforce-admins-recovery.md)。
+   注意现行 REST 端点：启用用 **POST**、停用用 **DELETE**（`PUT` 用于整个 protection 更新，
+   对 `.../enforce_admins` 子资源发 PUT 会 405）：
 
    ```bash
+   # 只读复核
    gh api repos/bear20252026/wxlike/branches/main/protection
-   gh api -X PUT repos/bear20252026/wxlike/branches/main/protection/enforce_admins \
-     -f enabled=true
-   # 回滚：
+   # 启用（admin；建议先用 scripts/gh-branch-protection/enforce-admins.sh enable 做 dry-run）
+   gh api -X POST repos/bear20252026/wxlike/branches/main/protection/enforce_admins
+   # 回滚（关闭管理员强制）
    gh api -X DELETE repos/bear20252026/wxlike/branches/main/protection/enforce_admins
    ```
 

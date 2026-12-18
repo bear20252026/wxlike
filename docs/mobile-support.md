@@ -5,10 +5,12 @@
 ## 结论
 
 - 当前没有受支持的 Android/iOS 生产构建，也不产出 APK/AAB/IPA 发布物。
-- `apps/mobile` 是已从 CI 与发布链退役的 Flutter 参考壳，不是 native parity
-  证据，也不是可交付的移动客户端。
-- 原生 iOS/Android 壳尚未落地：`apps/mobile-ios` 不存在，Kotlin/Swift 绑定没有
-  被真实应用壳消费。
+- 已退役的 Flutter 参考壳现归档于 **`archive/flutter-mobile/`**（原 `apps/mobile/`，已整体 `git mv`），
+  它不是 native parity 证据，也不是可交付的移动客户端；现行 Android 原生壳为 **`apps/mobile-android`**
+  （Kotlin/Gradle，经 `uniffi.wxlike_ffi.*` 消费 UniFFI 绑定，`.github/workflows/mobile-apk.yml` 构建 debug APK）。
+- 原生 iOS 壳 **`apps/mobile-ios`** 目前仅有 Swift 源码 + `project.yml` 脚手架（**无 `.xcodeproj`、从未编译/签名/出 IPA**，
+  见 `apps/mobile-ios/NOT_BUILT.md`）；Android 壳虽已存在并能出 debug 包，但按本文件政策仍**未达 supported 生产发布标准**
+  （无真机推送/重连/升级证据与签名证书指纹闭环），不构成受支持的 APK/AAB/IPA 发布物。
 - `flutter`、`android`、`ios`、`android-release`、`ios-release` 均登记在
   `ci/jobs/policy/disabled-jobs.json`，release manifest 不会把它们算作已发布目标。
 
