@@ -746,14 +746,22 @@ mod tests {
     }
 
     #[test]
-    fn xor_ipv6_address_rejects_wrong_transaction_id() {
-        // IPv6 XOR 密钥含 txid：用错误事务 ID 解码必须失败（RFC 5389 §15.2）。
+    fn xor_ipv6_address_key_binds_transaction_id() {
+        // IPv6 XOR 密钥含 txid（RFC 5389 §15.2）：错误事务 ID 解出的地址
+        // 必然与原文不同——XOR 是双射，非法/伪造由 STUN 事务与完整性校验拦截，
+        // 地址解码本身不可能识别"哪个 txid 是对的"。
         let txid = [0x11u8; STUN_TXID_LEN];
         let wrong = [0x22u8; STUN_TXID_LEN];
         let a: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
         let enc = encode_xor_addr(a, &txid);
         assert_eq!(decode_xor_addr(&enc, &txid), Some(a));
-        assert_eq!(decode_xor_addr(&enc, &wrong), None);
+        let wrong_decoded = decode_xor_addr(&enc, &wrong);
+        assert!(wrong_decoded.is_some(), "IPv6 地址字段是合法 128 位值");
+        assert_ne!(
+            wrong_decoded,
+            Some(a),
+            "txid 必须参与密钥：错误事务 ID 不得解出原地址"
+        );
     }
 
     #[test]
