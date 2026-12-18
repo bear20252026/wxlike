@@ -197,6 +197,31 @@ pub fn is_blocked(conn: &Connection, by: &str, target: &str) -> Result<bool> {
     is_blocked_via(conn, by, target)
 }
 
+/// 拉黑列表的唯一查询文本：某用户拉黑的全部 id，按拉黑时间升序。
+///
+/// 与平台原 `repo::blocked_ids` 的 SQL 逐字一致（`ORDER BY created_at`，
+/// 不额外加 tiebreaker，避免同时间戳下改变既有顺序语义）。
+const BLOCKED_IDS_SQL: &str =
+    "SELECT blocked_id FROM blocks WHERE user_id = ?1 ORDER BY created_at";
+
+/// 经 [`RelExec`] 列出 `user` 拉黑的全部 id（按 `created_at` 升序）；`exec`
+/// 由调用方提供（rusqlite `Connection` 或平台 `StorageSqlExec`）。
+pub fn blocked_ids_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Vec<String>> {
+    let rows = exec.query_many(
+        BLOCKED_IDS_SQL,
+        &[RelParam::Text(user.to_string())],
+        &[RelKind::Text],
+    )?;
+    rows.into_iter()
+        .map(|row| {
+            row.into_iter()
+                .next()
+                .ok_or_else(|| RelError::Corrupt("blocked id missing"))?
+                .into_text()
+        })
+        .collect()
+}
+
 /// 互为好友的唯一 SQL：两个方向的好友行都在（COUNT == 2）。
 ///
 /// 走 [`RelExec`] 执行端口：rusqlite 直连（本 crate 命令路径）与平台
@@ -922,6 +947,36 @@ mod tests {
         // 第三方不受影响。
         assert!(!is_blocked_via(&conn, "u1", "u3").unwrap());
         assert!(!is_blocked_via(&conn, "u3", "u2").unwrap());
+    }
+
+    #[test]
+    fn blocked_ids_via_orders_by_created_at_and_isolates_users() {
+        let conn = db();
+
+        // 无拉黑：空列表。
+        assert!(blocked_ids_via(&conn, "u5").unwrap().is_empty());
+
+        // 故意按乱序时间戳插入 u2@1000、u3@2000、u4@1500：结果必须按
+        // created_at 升序（u2,u4,u3），而不是插入顺序或 rowid。
+        block(&conn, "u1", "u2", 1_000).unwrap();
+        block(&conn, "u1", "u3", 2_000).unwrap();
+        block(&conn, "u1", "u4", 1_500).unwrap();
+        assert_eq!(
+            blocked_ids_via(&conn, "u1").unwrap(),
+            vec!["u2".to_string(), "u4".to_string(), "u3".to_string()]
+        );
+
+        // 用户隔离：u2 自己拉黑 u1，只返回 u2 的列表，不混入 u1 的拉黑集合。
+        block(&conn, "u2", "u1", 3_000).unwrap();
+        assert_eq!(
+            blocked_ids_via(&conn, "u2").unwrap(),
+            vec!["u1".to_string()]
+        );
+        // u1 的列表不受 u2 拉黑影响，顺序保持不变。
+        assert_eq!(
+            blocked_ids_via(&conn, "u1").unwrap(),
+            vec!["u2".to_string(), "u4".to_string(), "u3".to_string()]
+        );
     }
 
     #[test]
