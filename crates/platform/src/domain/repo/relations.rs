@@ -18,28 +18,39 @@ pub(in crate::domain) fn row_request(r: &crate::storage::StorageRow<'_>) -> Resu
 
 pub(in crate::domain) use crate::domain::repo::users::user_exists;
 
+/// 幂等写入一条拉黑关系（`INSERT OR IGNORE`，重复拉黑影响 0 行但不报错）。
+///
+/// SQL 收敛到 [`wxlike_relations::friend::insert_block_via`]（经 `RelExec` 端口，
+/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `StorageSqlExec`，
+/// 并把关系域错误映射到平台错误。平台编排（id 校验、自拉黑、`user_exists`）
+/// 仍在 `Platform::block_user`，本函数只负责执行；影响行数按既有语义忽略。
 pub(in crate::domain) fn insert_block(
     c: &StorageConnection<'_>,
     user: &str,
     target: &str,
     now: i64,
 ) -> Result<()> {
-    c.execute(
-        "INSERT OR IGNORE INTO blocks(user_id, blocked_id, created_at) VALUES(?1, ?2, ?3)",
-        params![user, target, now],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    // 显式指定错误转换目标：本函数返回 `Result<()>`，若用 `map_err(Into::into)?`
+    // 作语句，`Into` 的目标类型会在 `?` 上下文里因多个 `From<_>` 实现而歧义。
+    wxlike_relations::friend::insert_block_via(&exec, user, target, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
+/// 按方向删除一条拉黑关系，返回受影响行数（未拉黑为 0，由 `ensure_updated`
+/// 决定是否转成 NotFound）。
+///
+/// SQL 收敛到 [`wxlike_relations::friend::delete_block_via`]（经 `RelExec` 端口，
+/// SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，编排与
+/// `ensure_updated` 仍在 `Platform::unblock_user`。
 pub(in crate::domain) fn delete_block(
     c: &StorageConnection<'_>,
     user: &str,
     target: &str,
 ) -> Result<usize> {
-    c.execute(
-        "DELETE FROM blocks WHERE user_id = ?1 AND blocked_id = ?2",
-        params![user, target],
-    )
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::friend::delete_block_via(&exec, user, target).map_err(Into::into)
 }
 
 /// 某用户拉黑的全部 id（按拉黑时间升序）。

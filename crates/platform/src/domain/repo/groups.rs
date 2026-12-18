@@ -66,6 +66,11 @@ pub(in crate::domain) fn insert_group(
     Ok(())
 }
 
+/// 幂等加入群成员（`ON CONFLICT(group_id, user_id) DO NOTHING`，重复加入 0 行）。
+///
+/// SQL 收敛到 [`wxlike_relations::group::insert_group_member_via`]（经 `RelExec`
+/// 端口，SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，
+/// 权限、成员上限与事务边界仍在平台域层（建群 `with_tx`、加人循环）。
 pub(in crate::domain) fn insert_member(
     conn: &StorageConnection<'_>,
     group_id: &str,
@@ -73,10 +78,9 @@ pub(in crate::domain) fn insert_member(
     role: &str,
     now: i64,
 ) -> Result<usize> {
-    conn.execute(
-        "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) VALUES(?1, ?2, ?3, '', ?4) ON CONFLICT(group_id, user_id) DO NOTHING",
-        params![group_id, user_id, role, now],
-    )
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::insert_group_member_via(&exec, group_id, user_id, role, now)
+        .map_err(Into::into)
 }
 
 pub(in crate::domain) fn group_header(
@@ -222,15 +226,19 @@ pub(in crate::domain) fn has_member(
         .is_some())
 }
 
+/// 按群 + 用户方向删除成员行，返回受影响行数（非成员为 0；平台踢人/退群在
+/// 调用前已做成员与权限校验，故这里不把 0 行转成错误）。
+///
+/// SQL 收敛到 [`wxlike_relations::group::delete_group_member_via`]（经 `RelExec`
+/// 端口，SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，
+/// 编排仍在平台域层。
 pub(in crate::domain) fn delete_member(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
 ) -> Result<usize> {
-    conn.execute(
-        "DELETE FROM group_members WHERE group_id = ?1 AND user_id = ?2",
-        params![group_id, user_id],
-    )
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::group::delete_group_member_via(&exec, group_id, user_id).map_err(Into::into)
 }
 
 pub(in crate::domain) fn set_my_remark(

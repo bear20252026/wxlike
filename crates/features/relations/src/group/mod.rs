@@ -173,7 +173,10 @@ mod members;
 mod permissions;
 mod profile;
 
-pub use members::{dissolve, kick, leave, members, role_of, set_role};
+pub use members::{
+    delete_group_member_via, dissolve, insert_group_member_via, kick, leave, members, role_of,
+    set_role,
+};
 pub use permissions::{
     acs_of_role, can_kick, grant_member, member_acs, member_want, set_member_want,
 };
@@ -628,6 +631,31 @@ mod tests {
         assert!(common_groups(&conn, "u2", "u9").unwrap().is_empty());
         let public = team(&conn);
         assert!(may_see(&conn, "u9", &public.id).unwrap());
+    }
+
+    #[test]
+    fn group_member_write_via_is_idempotent_directional_and_deletes() {
+        let conn = db();
+        let g = create(&conn, "u1", "群", &[], Visibility::Public, 1_000).unwrap();
+
+        // 首次加成员命中 1 行，角色可读为 member。
+        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_100).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Member));
+        assert_eq!(members(&conn, &g.id).unwrap().len(), 2);
+
+        // 重复加入走 ON CONFLICT DO NOTHING：0 行但 Ok（幂等，不触发唯一约束错误）。
+        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_200).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(members(&conn, &g.id).unwrap().len(), 2);
+
+        // 按群 + 用户方向删除命中 1 行，成员消失；重复删除返回 0 且 Ok。
+        let n = delete_group_member_via(&conn, &g.id, "u2").unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), None);
+        assert_eq!(members(&conn, &g.id).unwrap().len(), 1);
+        let n = delete_group_member_via(&conn, &g.id, "u2").unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]

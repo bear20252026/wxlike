@@ -222,6 +222,43 @@ pub fn blocked_ids_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Vec<
         .collect()
 }
 
+/// 拉黑写入的唯一 SQL：幂等插入（主键冲突时忽略，重复拉黑不报错）。
+const INSERT_BLOCK_SQL: &str =
+    "INSERT OR IGNORE INTO blocks(user_id, blocked_id, created_at) VALUES(?1, ?2, ?3)";
+
+/// 经 [`RelExec`] 幂等写入一条拉黑关系，返回受影响行数（重复拉黑为 0，
+/// 调用方按幂等处理，不把 0 行当错误）。
+pub fn insert_block_via<E: RelExec + ?Sized>(
+    exec: &E,
+    user: &str,
+    target: &str,
+    now: i64,
+) -> Result<usize> {
+    exec.exec(
+        INSERT_BLOCK_SQL,
+        &[
+            RelParam::Text(user.to_string()),
+            RelParam::Text(target.to_string()),
+            RelParam::Int(now),
+        ],
+    )
+}
+
+/// 取消拉黑的唯一 SQL：按方向删除，返回受影响行数（未拉黑为 0）。
+const DELETE_BLOCK_SQL: &str = "DELETE FROM blocks WHERE user_id = ?1 AND blocked_id = ?2";
+
+/// 经 [`RelExec`] 删除一条拉黑关系，返回受影响行数（未拉黑为 0；是否把 0 行
+/// 转成错误由调用方决定，平台侧由 `ensure_updated` 处理）。
+pub fn delete_block_via<E: RelExec + ?Sized>(exec: &E, user: &str, target: &str) -> Result<usize> {
+    exec.exec(
+        DELETE_BLOCK_SQL,
+        &[
+            RelParam::Text(user.to_string()),
+            RelParam::Text(target.to_string()),
+        ],
+    )
+}
+
 /// 互为好友的唯一 SQL：两个方向的好友行都在（COUNT == 2）。
 ///
 /// 走 [`RelExec`] 执行端口：rusqlite 直连（本 crate 命令路径）与平台
@@ -977,6 +1014,28 @@ mod tests {
             blocked_ids_via(&conn, "u1").unwrap(),
             vec!["u2".to_string(), "u4".to_string(), "u3".to_string()]
         );
+    }
+
+    #[test]
+    fn block_write_via_is_idempotent_directional_and_deletes() {
+        let conn = db();
+        // 首次写入命中 1 行，方向判定为 true。
+        let n = insert_block_via(&conn, "u1", "u2", 1_000).unwrap();
+        assert_eq!(n, 1);
+        assert!(is_blocked_via(&conn, "u1", "u2").unwrap());
+        // 重复拉黑走 INSERT OR IGNORE：0 行但 Ok（幂等，不触发唯一约束错误）。
+        let n = insert_block_via(&conn, "u1", "u2", 1_100).unwrap();
+        assert_eq!(n, 0);
+        assert!(is_blocked_via(&conn, "u1", "u2").unwrap());
+        // 方向隔离：反向未被拉黑。
+        assert!(!is_blocked_via(&conn, "u2", "u1").unwrap());
+
+        // 按方向删除命中 1 行，之后判定为 false；重复删除返回 0 且 Ok。
+        let n = delete_block_via(&conn, "u1", "u2").unwrap();
+        assert_eq!(n, 1);
+        assert!(!is_blocked_via(&conn, "u1", "u2").unwrap());
+        let n = delete_block_via(&conn, "u1", "u2").unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]
