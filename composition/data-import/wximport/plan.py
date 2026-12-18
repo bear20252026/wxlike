@@ -41,6 +41,9 @@ DEFAULT_SKIP = {
     "session_local_delete": "device-local delete tombstones with a recover window",
     # 扫码建票限流是 60s 对齐桶的操作态（过期行由 GC 删除），不是可迁移的用户数据。
     "identity_qr_create_counter": "ephemeral QR rate-limit buckets, expired rows are GC'd",
+    # 短信重发冷却同为 60s 对齐操作桶（过期行由 GC 删除），不是可迁移的用户数据；
+    # PG 侧由 G02 0011 迁移建表，导入器不做行拷贝。
+    "identity_sms_resend_cooldown": "ephemeral SMS resend cooldown buckets, expired rows are GC'd",
 }
 
 # 服务端**运行期状态表**（runtime state）：一通电话的实时信令状态机

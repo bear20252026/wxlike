@@ -18,7 +18,7 @@ from wximport.sqlite_source import source_table
 
 ROOT = Path(__file__).resolve().parents[3]
 
-# A1 精确 skipped 集合：9 张既有 DEFAULT_SKIP + call_session 运行期状态表。
+# A1 精确 skipped 集合：10 张既有 DEFAULT_SKIP + call_session 运行期状态表。
 EXPECTED_A1_SKIPPED = {
     "wallets",
     "ledger",
@@ -29,6 +29,7 @@ EXPECTED_A1_SKIPPED = {
     "session_unread_flag",
     "session_local_delete",
     "identity_qr_create_counter",
+    "identity_sms_resend_cooldown",
     "call_session",
 }
 

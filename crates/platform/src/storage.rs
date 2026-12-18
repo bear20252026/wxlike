@@ -648,12 +648,17 @@ pub const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
 ///   全端删除走 `conversation.deleted` 域事件，不落本表）；
 /// * `identity_qr_create_counter` —— 扫码建票限流的 60s 对齐桶，过期行由 GC
 ///   删除（`crates/features/identity/src/qr_rate.rs`），属操作态而非用户数据。
+/// * `identity_sms_resend_cooldown` —— 短信重发冷却的 60s 对齐桶，过期行由 GC
+///   删除（`crates/features/identity/src/sms_cooldown.rs`），属操作态而非用户数据；
+///   SQLite 由 `wxlike_identity::migrate` 建表、PG 由 G02 `0011` 迁移建表，均不参与
+///   平台快照启动守卫 / `pg_schema_parity` 同名对象校验与割接行拷贝。
 ///
 /// 三处消费者必须给同一答案：启动期 schema 守卫（本文件）、
 /// `tests/pg_schema_parity.rs`、以及导入器的显式 skip 清单
 /// （`composition/data-import/wximport/plan.py` 的 `DEFAULT_SKIP`）。前两者共用本常量。
 pub const DEVICE_LOCAL_TABLES: &[&str] = &[
     "identity_qr_create_counter",
+    "identity_sms_resend_cooldown",
     "local_history_cursor",
     "local_history_message",
     "local_history_retention",

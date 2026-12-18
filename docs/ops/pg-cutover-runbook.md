@@ -112,7 +112,7 @@ PYTHONPATH=composition/data-import \
   python3 composition/data-import/preflight.py --sqlite <snapshot.db> --output preflight.json
 ```
 
-验收口径（A1，2026-12-13 起）：`census.tables=108`、`verified=108`、`failures=0`；`preflight.ok=true`、`server_version_num>=160000`、`import_control` 以 `import_run|` 开头且含 `import_table`。计数链：快照 119 表 − 1 引擎账本（`schema_migrations`）− 9 张既有 skip − 1 服务端运行期表（`call_session`）= **108**；`pg_data_import_census.sh` 断言 `tables==verified==108` 且 skipped 为精确集合（10 项、理由非空）。
+验收口径（A1，2026-12-13 起）：`census.tables=108`、`verified=108`、`failures=0`；`preflight.ok=true`、`server_version_num>=160000`、`import_control` 以 `import_run|` 开头且含 `import_table`。计数链：快照 120 表 − 1 引擎账本（`schema_migrations`）− 10 张既有 skip − 1 服务端运行期表（`call_session`）= **108**；`pg_data_import_census.sh` 断言 `tables==verified==108` 且 skipped 为精确集合（11 项、理由非空）。
 
 **跳过表（设计如此，非失败；权威清单以 `composition/data-import/wximport/plan.py` 为准）**：
 
@@ -124,9 +124,10 @@ PYTHONPATH=composition/data-import \
 | `local_history_cursor` / `local_history_message` / `local_history_retention` | 设备本机离线副本/水位/保留策略，服务端真相是 `mailbox` |
 | `session_unread_flag` / `session_local_delete` | 设备本机未读基线与删除墓碑，不回写服务端 `read_cursor` |
 | `identity_qr_create_counter` | 扫码建票 60s 限流桶，过期行由 GC 删除 |
+| `identity_sms_resend_cooldown` | 短信重发冷却 60s 限流桶，过期行由 GC 删除（PG 由 G02 0011 迁移建表） |
 | `call_session` | **A1 显式剔除的服务端运行期信令状态机**（一通电话一行，终态无读 API；PG 无同名落点，通话历史走异名 G09 `calls` 表）；PG 侧信令从空开始，新呼叫写 PG |
 
-> **A1/A2 裁决（2026-12-13）**：`group_mentions` 是客户端发消息后补写的派生 @提及台账，历史 @ 无法从 `mailbox` 完整重建。**A1（当前落地）保留在导入计划内**（PG 目标 `schema/proposals/G05/0003_content_pg_compat.sql` 已存在，census 形状校验把关），计划数 108；若产品书面确认割接不迁历史 @，再升级 A2（把 `group_mentions` 并入显式 skip，计划数 107，skipped 精确集合变为 11 项）。
+> **A1/A2 裁决（2026-12-13）**：`group_mentions` 是客户端发消息后补写的派生 @提及台账，历史 @ 无法从 `mailbox` 完整重建。**A1（当前落地）保留在导入计划内**（PG 目标 `schema/proposals/G05/0003_content_pg_compat.sql` 已存在，census 形状校验把关），计划数 108；若产品书面确认割接不迁历史 @，再升级 A2（把 `group_mentions` 并入显式 skip，计划数 107，skipped 精确集合变为 12 项）。
 
 ---
 
