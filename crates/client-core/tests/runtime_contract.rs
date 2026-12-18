@@ -621,7 +621,7 @@ async fn composite_conv_list_dispatches_through_the_transport() {
 }
 
 /// 核心未实现的复合命令（`video.job.create` 是写命令）：立刻明确报错，
-/// 不许被 outbox 当成"可重试"无限空转。
+/// 记录保留但搁置到手动重试，不许被 outbox 当成"可重试"无限空转。
 #[tokio::test]
 async fn host_only_composite_write_fails_fast_without_queueing() {
     let fixture = Fixture::new();
@@ -645,7 +645,9 @@ async fn host_only_composite_write_fails_fast_without_queueing() {
     );
     assert_eq!(
         fixture.store.outbox_len(),
-        0,
-        "不可重试的失败不许留在队列里空转"
+        1,
+        "不可重试的终态失败保留记录，但必须被搁置而不是删除"
     );
+    let report = session.pump(10).await.expect("pump");
+    assert_eq!(report.attempted, 0, "被搁置的终态记录不许被自动补发空转");
 }

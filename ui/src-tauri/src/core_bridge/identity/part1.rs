@@ -634,26 +634,31 @@ pub(crate) fn g02_identity_router<R: tauri::Runtime>(
     }
 }
 
-
 #[cfg(test)]
 mod refresh_reply_tests {
     use super::*;
 
     #[test]
     fn refresh_success_response_must_carry_token_pair() {
-        let ok = validate_refresh_reply(json!({
-            "token": "new-access",
-            "refresh_token": "new-refresh",
-            "expires_at": 1_900_000_000_000_i64
-        }));
+        let ok = validate_refresh_reply(
+            200,
+            json!({
+                "token": "new-access",
+                "refresh_token": "new-refresh",
+                "expires_at": 1_900_000_000_000_i64
+            }),
+        );
         assert!(ok.is_ok(), "token/refresh_token 完整应通过：{ok:?}");
         // `access_token` 别名同样接受（共享内核 decide_refresh 的两套字段名）。
-        assert!(validate_refresh_reply(json!({
-            "access_token": "a", "refresh_token": "r"
-        }))
+        assert!(validate_refresh_reply(
+            200,
+            json!({
+                "access_token": "a", "refresh_token": "r"
+            })
+        )
         .is_ok());
         // 2xx 但缺令牌对：按轮换响应损坏拒绝，不把空成功透给前端。
-        assert!(validate_refresh_reply(json!({"ok": true})).is_err());
-        assert!(validate_refresh_reply(json!({"token": "", "refresh_token": "r"})).is_err());
+        assert!(validate_refresh_reply(200, json!({"ok": true})).is_err());
+        assert!(validate_refresh_reply(200, json!({"token": "", "refresh_token": "r"})).is_err());
     }
 }

@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(b.title(), "");
 
         b.eval("wxhost.storeSet('k','v');").unwrap();
-        assert!(a.storage().get("k").is_none(), "a 的存储不被 b 污染");
+        assert!(!a.storage().contains_key("k"), "a 的存储不被 b 污染");
         assert_eq!(b.storage().get("k").map(String::as_str), Some("v"));
     }
 
