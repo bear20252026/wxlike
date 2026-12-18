@@ -156,4 +156,50 @@ if [[ "${S_EXECUTED}" -eq 0 ]]; then
 fi
 
 echo "PG-SERVER-TESTS: OK"
+
+# ---- wxlike-message 原生 PG 仓储（issue #571 方向 2）：真实 PG 并发/水位/归档 ----
+MESSAGE_LOG_FILE="$(mktemp)"
+set +e
+cargo test --locked -p wxlike-message --test postgres_message_store -- postgres_ --test-threads=1 \
+  >"${MESSAGE_LOG_FILE}" 2>&1
+MESSAGE_CARGO_RC=$?
+set -e
+
+cat "${MESSAGE_LOG_FILE}"
+
+MESSAGE_RESULT_LINE="$(grep -E '^test result: ' "${MESSAGE_LOG_FILE}" | tail -n 1 || true)"
+message_extract() {
+  local pattern="$1"
+  local value
+  value="$(printf '%s' "${MESSAGE_RESULT_LINE}" \
+    | grep -oE "[0-9]+ ${pattern}" \
+    | grep -oE '[0-9]+' \
+    | head -n 1 || true)"
+  printf '%s' "${value:-0}"
+}
+
+M_PASSED="$(message_extract passed)"
+M_FAILED="$(message_extract failed)"
+M_IGNORED="$(message_extract ignored)"
+M_TOTAL=$((M_PASSED + M_FAILED + M_IGNORED))
+M_EXECUTED=$((M_PASSED + M_FAILED))
+
+echo "PG-MESSAGE-TESTS: passed=${M_PASSED} failed=${M_FAILED} ignored=${M_IGNORED}"
+
+if [[ "${M_TOTAL}" -eq 0 ]]; then
+  echo "PG-MESSAGE-TESTS: FAILURE no tests matched the postgres_ filter (0 selected)" >&2
+  exit 1
+fi
+
+if [[ "${M_FAILED}" -ne 0 || "${MESSAGE_CARGO_RC}" -ne 0 ]]; then
+  echo "PG-MESSAGE-TESTS: FAILURE cargo exit=${MESSAGE_CARGO_RC}, failed=${M_FAILED}" >&2
+  exit 1
+fi
+
+if [[ "${M_EXECUTED}" -eq 0 ]]; then
+  echo "PG-MESSAGE-TESTS: FAILURE 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
+  exit 1
+fi
+
+echo "PG-MESSAGE-TESTS: OK"
 exit 0

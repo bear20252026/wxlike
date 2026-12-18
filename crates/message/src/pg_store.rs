@@ -1,0 +1,481 @@
+//! 原生 PostgreSQL 消息仓储（issue #571 方向 2）。
+//!
+//! 与 SQLite 版 [`crate::MessageStore`] 并存：SQLite 实现继续服务本地单测与
+//! 桌面端，本模块只在服务端运行期由 PG 连接池驱动。所有 SQL 都是 sqlx 原生
+//! 异步查询、`$1/$2` 占位符，不做运行时方言字符串改写，也不包 `spawn_blocking`。
+//!
+//! # 与 SQLite 语义逐项对齐
+//!
+//! * 序列号：`owner_seq` 单行 `INSERT ... ON CONFLICT DO UPDATE SET seq = seq+1
+//!   RETURNING seq`，行锁串行化同一属主的并发分配；分配与 `mailbox` 插入在同一
+//!   事务内，`msg_id` 唯一冲突时整体回滚，已递增的 seq 一并撤销，因此提交路径
+//!   上序号连续、不重号（重复投递不烧号）。
+//! * 时间线读取：`fetch` 升序 `seq > after`、`fetch_before` 降序取页后反转，
+//!   限量分别 clamp 到 1..=1000 / 1..=200，游标取本页末条（与 SQLite 一致）。
+//! * 已读水位：`ack` 用单条 `INSERT ... ON CONFLICT DO UPDATE ... WHERE
+//!   EXCLUDED.last_ack_seq > read_cursor.last_ack_seq RETURNING 1` 原子完成首次写入、
+//!   单调前进与陈旧拒绝；冲突但未前进时 `RETURNING` 无行（返回 `false`），游标只进不退。
+//!   `unread = MAX(mailbox.seq) - COALESCE(read_cursor.last_ack_seq,0)` 饱和减法。
+//! * 归档：`set_archived` 先确认 `conversation_projection` 存在（对齐 SQLite
+//!   `ensure_conversation_exists_tx`，缺失报 `BadOwner`），再用一条 UPSERT 写
+//!   `conversation_pref`：仅当 `archived` 实际变化时 `version = version + 1`，
+//!   重复同值不 bump 版本；新行默认 `version=0`，首次置 true 为 `version=1`。
+//!
+//! 本 PR 只覆盖 mailbox / read_cursor / conversation_pref 三条主链路；
+//! device_cursor、conversation_clear、撤回与变更事件流的 PG 仓储留待后续 PR。
+
+use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
+use sqlx::Row;
+
+use crate::model::{channel_class_of, BodyKind, ChannelClass, MailError, MailMessage, OwnerType};
+use crate::ConvPrefs;
+
+/// mailbox SELECT 列顺序，必须与 [`row_to_mail`] 的下标一致（同 SQLite `MAIL_COLS`）。
+const MAIL_COLS: &str = "seq, msg_id, sender, type_id, payload, sent_at_ms, withdrawn, \
+     sender_device, body_kind, edit_version, recalled_at_ms, forward_of";
+
+/// 会话列表预览长度上限，与 SQLite `PREVIEW_MAX_CHARS` 保持一致。
+const PREVIEW_MAX_CHARS: usize = 120;
+
+/// 连接池上限：服务端单实例的消息写并发由池容量兜底，避免无限建连。
+const MAX_POOL_CONNECTIONS: u32 = 10;
+
+/// `fetch` 单次拉取上限（对齐 SQLite clamp 1..=1000）。
+const FETCH_AFTER_MAX: i64 = 1000;
+
+/// `fetch_before` 单次拉取上限（对齐 SQLite clamp 1..=200）。
+const FETCH_BEFORE_MAX: i64 = 200;
+
+/// mailbox 行尾两列的下标（前 10 列就地读取），与 SQLite `row_to_mail` 对齐。
+const C_MAIL_RECALLED: usize = 10;
+const C_MAIL_FORWARD_OF: usize = 11;
+
+/// PG 仓储错误：sqlx 错误直接透传，通道校验复用 [`MailError`]。
+#[derive(Debug, thiserror::Error)]
+pub enum PgMessageError {
+    /// 数据库访问失败（连接、约束、SQL 等）。
+    #[error("PostgreSQL storage failure: {0}")]
+    Sql(#[from] sqlx::Error),
+    /// 消息通道未注册或不属于 normal 通道。
+    #[error("invalid message channel: {0}")]
+    Channel(#[from] MailError),
+    /// 会话投影/属主不存在（对齐 SQLite `MailError::BadOwner`）。
+    #[error("unknown conversation or owner: {0}")]
+    BadOwner(String),
+}
+
+/// PG 消息仓储结果别名。
+pub type PgResult<T> = std::result::Result<T, PgMessageError>;
+
+/// 原生 PostgreSQL 消息仓储。内部持有连接池，可廉价 `clone` 给并发任务共享。
+#[derive(Clone)]
+pub struct PgMessageStore {
+    pool: PgPool,
+}
+
+impl PgMessageStore {
+    /// 建立连接池并执行 `SELECT 1` 探活。`url` 为 sqlx 风格 DSN。
+    pub async fn open(url: &str) -> PgResult<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(MAX_POOL_CONNECTIONS)
+            .connect(url)
+            .await?;
+        sqlx::query("SELECT 1").execute(&pool).await?;
+        Ok(Self { pool })
+    }
+
+    /// 从已有连接池构造（测试共享池 / 服务端注入）。
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// 暴露底层池，供测试做断言与清理。
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// normal 通道追加：注册表校验 → 事务内分配 seq 并写入时间线与投影。
+    ///
+    /// `msg_id` 重复时返回 `Ok(None)`（at-least-once 投递下的重复不是错误），
+    /// 且事务回滚、不烧 seq；成功返回分配到的 `Some(seq)`。
+    pub async fn append(
+        &self,
+        owner: (OwnerType, &str),
+        sender: &str,
+        type_id: &str,
+        msg_id: &str,
+        payload: &str,
+    ) -> PgResult<Option<u64>> {
+        let ot = owner.0.as_str();
+        let oid = owner.1;
+        match channel_class_of(type_id) {
+            Some(ChannelClass::Normal) => {}
+            Some(ChannelClass::HighPriority) => {
+                return Err(PgMessageError::Channel(MailError::WrongChannel(
+                    type_id.to_string(),
+                    "high_priority",
+                )));
+            }
+            Some(ChannelClass::Ephemeral) => {
+                return Err(PgMessageError::Channel(MailError::WrongChannel(
+                    type_id.to_string(),
+                    "ephemeral",
+                )));
+            }
+            None => {
+                return Err(PgMessageError::Channel(MailError::UnregisteredType(
+                    type_id.to_string(),
+                )));
+            }
+        }
+
+        let now = wxlike_core::types::now_ms() as i64;
+        let mut tx = self.pool.begin().await?;
+
+        // 单点原子分配：冲突时在同一行上 +1 并 RETURNING，行锁串行化并发。
+        let seq: i64 = sqlx::query_scalar(
+            "INSERT INTO owner_seq(owner_type, owner_id, seq) VALUES ($1, $2, 1)
+             ON CONFLICT (owner_type, owner_id)
+             DO UPDATE SET seq = owner_seq.seq + 1
+             RETURNING seq",
+        )
+        .bind(ot)
+        .bind(oid)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let inserted = sqlx::query(
+            "INSERT INTO mailbox(owner_type, owner_id, seq, msg_id, sender, type_id, payload,
+                                 sent_at_ms, withdrawn, sender_device, body_kind, edit_version,
+                                 recalled_at_ms, forward_of)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, '', 'plain', 0, NULL, NULL)",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(seq)
+        .bind(msg_id)
+        .bind(sender)
+        .bind(type_id)
+        .bind(payload)
+        .bind(now)
+        .execute(&mut *tx)
+        .await;
+
+        match inserted {
+            Ok(_) => {
+                touch_projection(
+                    &mut tx,
+                    &ProjectionWrite {
+                        ot,
+                        oid,
+                        seq,
+                        sender,
+                        type_id,
+                        payload,
+                        now,
+                    },
+                )
+                .await?;
+                tx.commit().await?;
+                Ok(Some(seq as u64))
+            }
+            Err(e) if is_unique_violation(&e) => {
+                // 重复 msg_id：回滚 seq 递增，保证提交路径无洞。
+                let _ = tx.rollback().await;
+                Ok(None)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e.into())
+            }
+        }
+    }
+
+    /// 增量拉取：`after_seq` 之后升序最多 `limit` 条；满页时返回末条 seq 作游标。
+    pub async fn fetch(
+        &self,
+        owner: (OwnerType, &str),
+        after_seq: u64,
+        limit: usize,
+    ) -> PgResult<(Vec<MailMessage>, Option<u64>)> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let limit = limit.clamp(1, FETCH_AFTER_MAX as usize) as i64;
+        let rows = sqlx::query(&format!(
+            "SELECT {MAIL_COLS} FROM mailbox
+              WHERE owner_type = $1 AND owner_id = $2 AND seq > $3
+              ORDER BY seq ASC LIMIT $4"
+        ))
+        .bind(ot)
+        .bind(oid)
+        .bind(after_seq as i64)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut mails = Vec::with_capacity(rows.len());
+        for row in &rows {
+            mails.push(row_to_mail(row)?);
+        }
+        if mails.len() < limit as usize {
+            return Ok((mails, None));
+        }
+        let next = mails.last().map(|m| m.seq);
+        Ok((mails, next))
+    }
+
+    /// 历史翻页：`before_seq` 之前降序取 `limit` 条，再反转为升序；
+    /// 满页时返回本页最老 seq 作为下一页游标。`before_seq=0` 表示不设上界。
+    pub async fn fetch_before(
+        &self,
+        owner: (OwnerType, &str),
+        before_seq: u64,
+        limit: usize,
+    ) -> PgResult<(Vec<MailMessage>, Option<u64>)> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let limit = limit.clamp(1, FETCH_BEFORE_MAX as usize) as i64;
+        let rows = sqlx::query(&format!(
+            "SELECT {MAIL_COLS} FROM mailbox
+              WHERE owner_type = $1 AND owner_id = $2 AND ($3 = 0 OR seq < $3)
+              ORDER BY seq DESC LIMIT $4"
+        ))
+        .bind(ot)
+        .bind(oid)
+        .bind(before_seq as i64)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut mails = Vec::with_capacity(rows.len());
+        for row in &rows {
+            mails.push(row_to_mail(row)?);
+        }
+        if mails.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let next_before = mails.last().map(|m| m.seq);
+        let exhausted = mails.len() < limit as usize;
+        mails.reverse();
+        Ok((mails, if exhausted { None } else { next_before }))
+    }
+
+    /// 属主当前最大 seq（无消息返回 0）。
+    pub async fn head_seq(&self, owner: (OwnerType, &str)) -> PgResult<u64> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let head: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM mailbox WHERE owner_type = $1 AND owner_id = $2",
+        )
+        .bind(ot)
+        .bind(oid)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(head.max(0) as u64)
+    }
+
+    /// 某条消息在属主内的 seq（不存在返回 `None`）。
+    pub async fn seq_of(&self, owner: (OwnerType, &str), msg_id: &str) -> PgResult<Option<u64>> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let seq: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM mailbox WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(msg_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(seq.map(|v| v.max(0) as u64))
+    }
+
+    /// 已读确认：游标只前进不后退。前进或首次写入返回 `true`，已有更高游标返回 `false`。
+    ///
+    /// 单条 UPSERT 原子覆盖三种情况：无行→插入（首次 ack 允许任意值）；冲突且新值更大→
+    /// 更新前进；冲突但新值不更大→`WHERE` 不成立、`RETURNING` 无行（陈旧 no-op）。
+    /// 并发 ack 同一游标时由主键行锁串行化，避免「首次插入被低游标抢占、高游标被
+    /// DO NOTHING 吞掉」的丢更新竞态；`WHERE EXCLUDED.last_ack_seq > read_cursor.last_ack_seq`
+    /// 保证单调不回退，语义对齐 SQLite `ack` 的条件 UPDATE + 无行插入。
+    pub async fn ack(&self, owner: (OwnerType, &str), user: &str, seq: u64) -> PgResult<bool> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let now = wxlike_core::types::now_ms() as i64;
+
+        // 1 行 = 首次插入或单调前进；0 行 = 已有更高游标（陈旧拒绝）。
+        let advanced = sqlx::query(
+            "INSERT INTO read_cursor(owner_type, owner_id, user_id, last_ack_seq, updated_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (owner_type, owner_id, user_id) DO UPDATE
+               SET last_ack_seq = EXCLUDED.last_ack_seq,
+                   updated_at = EXCLUDED.updated_at
+             WHERE EXCLUDED.last_ack_seq > read_cursor.last_ack_seq
+             RETURNING 1",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(user)
+        .bind(seq as i64)
+        .bind(now)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(advanced == 1)
+    }
+
+    /// 未读数 = 属主最新 seq − 个人已读游标，饱和减法（游标超过 head 时为 0）。
+    pub async fn unread(&self, owner: (OwnerType, &str), user: &str) -> PgResult<u64> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let head: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM mailbox WHERE owner_type = $1 AND owner_id = $2",
+        )
+        .bind(ot)
+        .bind(oid)
+        .fetch_one(&self.pool)
+        .await?;
+        let cursor: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(last_ack_seq), 0) FROM read_cursor
+              WHERE owner_type = $1 AND owner_id = $2 AND user_id = $3",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(head.saturating_sub(cursor).max(0) as u64)
+    }
+
+    /// 读取用户在某会话的偏好；无行时返回全 false、version=0。
+    pub async fn conversation_prefs(&self, user: &str, conv_id: &str) -> PgResult<ConvPrefs> {
+        let row = sqlx::query(
+            "SELECT pinned, muted, archived, hidden, version FROM conversation_pref
+              WHERE user_id = $1 AND conv_id = $2",
+        )
+        .bind(user)
+        .bind(conv_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(ConvPrefs::default());
+        };
+        Ok(ConvPrefs {
+            pinned: row.try_get::<i64, _>(0)? != 0,
+            muted: row.try_get::<i64, _>(1)? != 0,
+            archived: row.try_get::<i64, _>(2)? != 0,
+            hidden: row.try_get::<i64, _>(3)? != 0,
+            version: row.try_get::<i64, _>(4)?.max(0) as u64,
+        })
+    }
+
+    /// 设置会话归档（对齐 SQLite `PrefField::Archived`）。
+    ///
+    /// 投影缺失时返回 [`PgMessageError::BadOwner`]；重复写同值不 bump version，
+    /// 值变化时 version +1。返回写入后的最新偏好。
+    pub async fn set_archived(
+        &self,
+        user: &str,
+        conv_id: &str,
+        archived: bool,
+    ) -> PgResult<ConvPrefs> {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT conv_id FROM conversation_projection WHERE conv_id = $1")
+                .bind(conv_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if exists.is_none() {
+            return Err(PgMessageError::BadOwner(conv_id.to_string()));
+        }
+
+        let now = wxlike_core::types::now_ms() as i64;
+        let value = archived as i64;
+        sqlx::query(
+            "INSERT INTO conversation_pref(user_id, conv_id, pinned, muted, archived, hidden, version, updated_at)
+             VALUES ($1, $2, 0, 0, $3, 0, CASE WHEN $3 = 1 THEN 1 ELSE 0 END, $4)
+             ON CONFLICT (user_id, conv_id) DO UPDATE SET
+               archived = EXCLUDED.archived,
+               version = conversation_pref.version
+                         + CASE WHEN conversation_pref.archived IS DISTINCT FROM EXCLUDED.archived
+                               THEN 1 ELSE 0 END,
+               updated_at = EXCLUDED.updated_at",
+        )
+        .bind(user)
+        .bind(conv_id)
+        .bind(value)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        self.conversation_prefs(user, conv_id).await
+    }
+}
+
+/// PG 唯一约束冲突（SQLSTATE 23505）判定，用于 msg_id 去重。
+fn is_unique_violation(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
+}
+
+/// 把一行 mailbox 解码为 [`MailMessage`]，下标顺序与 [`MAIL_COLS`] 对应。
+fn row_to_mail(row: &sqlx::postgres::PgRow) -> PgResult<MailMessage> {
+    let body_kind: String = row.try_get(8)?;
+    Ok(MailMessage {
+        seq: row.try_get::<i64, _>(0)?.max(0) as u64,
+        msg_id: row.try_get(1)?,
+        sender: row.try_get(2)?,
+        type_id: row.try_get(3)?,
+        payload: row.try_get(4)?,
+        sent_at_ms: row.try_get::<i64, _>(5)?.max(0) as u64,
+        withdrawn: row.try_get::<i64, _>(6)? != 0,
+        sender_device: row.try_get(7)?,
+        body_kind: BodyKind::parse(&body_kind).unwrap_or(BodyKind::Plain),
+        edit_version: row.try_get::<i64, _>(9)?.max(0) as u32,
+        recalled_at_ms: row
+            .try_get::<Option<i64>, _>(C_MAIL_RECALLED)?
+            .map(|v| v.max(0) as u64),
+        forward_of: row.try_get::<Option<String>, _>(C_MAIL_FORWARD_OF)?,
+    })
+}
+
+/// 会话列表预览：plain 取前 [`PREVIEW_MAX_CHARS`] 字符（与 SQLite 一致）。
+fn preview_of(payload: &str) -> String {
+    payload.chars().take(PREVIEW_MAX_CHARS).collect()
+}
+
+/// 投影写入所需字段（对齐 SQLite `ProjectionRowInput`）。
+struct ProjectionWrite<'a> {
+    ot: &'a str,
+    oid: &'a str,
+    seq: i64,
+    sender: &'a str,
+    type_id: &'a str,
+    payload: &'a str,
+    now: i64,
+}
+
+/// 写入/刷新会话投影（对齐 SQLite `touch_projection_tx`）。
+///
+/// `WHERE excluded.last_seq >= conversation_projection.last_seq` 防止乱序回填
+/// 把列表头回退；同 seq 的刷新（撤回路径）允许覆盖。
+async fn touch_projection(conn: &mut PgConnection, p: &ProjectionWrite<'_>) -> PgResult<()> {
+    let preview = preview_of(p.payload);
+    sqlx::query(
+        "INSERT INTO conversation_projection(
+             conv_id, owner_type, last_seq, last_at_ms, last_sender, last_type, preview,
+             deleted, last_withdrawn, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, $4)
+         ON CONFLICT (conv_id) DO UPDATE SET
+             owner_type = EXCLUDED.owner_type,
+             last_seq = EXCLUDED.last_seq,
+             last_at_ms = EXCLUDED.last_at_ms,
+             last_sender = EXCLUDED.last_sender,
+             last_type = EXCLUDED.last_type,
+             preview = EXCLUDED.preview,
+             last_withdrawn = EXCLUDED.last_withdrawn,
+             deleted = 0,
+             updated_at = EXCLUDED.updated_at
+         WHERE EXCLUDED.last_seq >= conversation_projection.last_seq",
+    )
+    .bind(p.oid)
+    .bind(p.ot)
+    .bind(p.seq)
+    .bind(p.now)
+    .bind(p.sender)
+    .bind(p.type_id)
+    .bind(preview)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
