@@ -1,0 +1,47 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 8126708..0381072 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -526,6 +526,8 @@ jobs:
+       run: python -m unittest discover -s ci/jobs/tests
+     - name: C10 scripts 守卫单元测试（contract-authority / ffi-surface / inc-guard）
+       run: python3 -m unittest discover -s scripts/tests
++    - name: C10 native shell boundary guard（Kotlin 原生壳越界静态守卫）
++      run: python3 scripts/check-native-shell.py
+   coverage:
+     name: coverage
+     needs:
+diff --git a/ci/jobs/audit/job.yml b/ci/jobs/audit/job.yml
+index 93991fe..312d136 100644
+--- a/ci/jobs/audit/job.yml
++++ b/ci/jobs/audit/job.yml
+@@ -62,6 +62,8 @@ jobs:
+         run: python -m unittest discover -s ci/jobs/tests
+       - name: C10 scripts 守卫单元测试（contract-authority / ffi-surface / inc-guard）
+         run: python3 -m unittest discover -s scripts/tests
++      - name: C10 native shell boundary guard（Kotlin 原生壳越界静态守卫）
++        run: python3 scripts/check-native-shell.py
+ 
+   coverage:
+     name: coverage
+diff --git a/ci/jobs/generated/SHA256SUMS b/ci/jobs/generated/SHA256SUMS
+index b4f2fd5..27c744b 100644
+--- a/ci/jobs/generated/SHA256SUMS
++++ b/ci/jobs/generated/SHA256SUMS
+@@ -1,2 +1,2 @@
+-ca12cda3912c65772dc0134a4e2d201d577ece87e49cf4bddeea1f4414e17617  ci.yml
++52e543ac535d121cdf52ea81bf81a33f8ef7e24875a53b064b21a5e8a99f7161  ci.yml
+ 8420c53fe9d3e63f0fc37bb1b4e33f910365e94e6eb459ec58f080d70a3dea90  release.yml
+diff --git a/ci/jobs/generated/ci.yml b/ci/jobs/generated/ci.yml
+index 8126708..0381072 100644
+--- a/ci/jobs/generated/ci.yml
++++ b/ci/jobs/generated/ci.yml
+@@ -526,6 +526,8 @@ jobs:
+       run: python -m unittest discover -s ci/jobs/tests
+     - name: C10 scripts 守卫单元测试（contract-authority / ffi-surface / inc-guard）
+       run: python3 -m unittest discover -s scripts/tests
++    - name: C10 native shell boundary guard（Kotlin 原生壳越界静态守卫）
++      run: python3 scripts/check-native-shell.py
+   coverage:
+     name: coverage
+     needs:
