@@ -35,7 +35,7 @@ pub(crate) fn load_auth_token_secure<R: tauri::Runtime>(
         }
     }
     // 旧安装升级：明文 kv 里还有 token，读出后迁移到安全存储并删除明文。
-    let legacy = with_local(state, |store| store.kv_get("auth_token"))
+    let legacy = with_local(state, |store| Ok(store.kv_get("auth_token")))
         .ok()
         .flatten()
         .filter(|token| !token.is_empty());

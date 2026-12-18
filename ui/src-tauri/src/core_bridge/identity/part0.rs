@@ -109,7 +109,7 @@ pub(crate) fn act_identity_session_restore<R: tauri::Runtime>(
             // 置位：open_session 内部会广播 `authenticated` 并启动 hub/收包泵，
             // 若在其后才 `locked=true`，存在"事件已放行、泵已起但锁未生效"的绕过窗口。
             // restore 本身放行（解锁需要先恢复账号投影），但锁态先就位。
-            let saved_passcode = with_local(state, |s| s.kv_get("lock_passcode_sha"))
+            let saved_passcode = with_local(state, |s| Ok(s.kv_get("lock_passcode_sha")))
                 .ok()
                 .flatten()
                 .filter(|sha| !sha.is_empty());
