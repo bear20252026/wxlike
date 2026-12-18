@@ -58,7 +58,7 @@ gradle wrapper --gradle-version 8.11.1 --distribution-type bin
 
 > 运行时原生库加载：生成绑定通过 JNA `Native.register(..., "wxlike_ffi")` 按名加载
 > `libwxlike_ffi.so`（见生成文件 `IntegrityCheckingUniffiLib`），JNA 依赖
-> `net.java.dev.jna:jna:5.14.0@aar` 已在 `app/build.gradle.kts` 声明。无需在
+> `net.java.dev.jna:jna:5.19.1@aar` 已在 `app/build.gradle.kts` 声明。无需在
 > `Application.onCreate` 里预先 `System.loadLibrary`（预加载会在缺 .so 时直接崩溃，
 > 本工程改为在 `AppContainer` 异步打开 core，失败落到可读的错误屏）。
 

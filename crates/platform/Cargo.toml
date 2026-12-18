@@ -48,7 +48,7 @@ hex = { workspace = true }
 hmac = "0.12"
 async-trait = { workspace = true }
 # G00-04 S2：PostgreSQL 适配器（只用于新 repo 端口；旧 51 个 SQLite 函数不走它）
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 
 [dev-dependencies]
 wxlike-client = { path = "../client" }

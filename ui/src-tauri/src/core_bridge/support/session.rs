@@ -165,11 +165,11 @@ pub fn short_hash_full(input: &str) -> String {
 
 /// 应用锁口令：Argon2id + 随机盐，PHC 字符串（含参数/盐）直接落库。
 pub fn hash_passcode(passcode: &str) -> Result<String, BridgeError> {
-    use argon2::password_hash::SaltString;
     use argon2::PasswordHasher as _;
-    let salt = SaltString::generate(&mut rand::rngs::OsRng);
+    // argon2 0.6 / password-hash 0.6：hash_password 不再接收 SaltString，
+    // 由库用系统安全随机源自动生成推荐长度（16 字节）的盐并写入 PHC 字符串。
     argon2::Argon2::default()
-        .hash_password(passcode.as_bytes(), &salt)
+        .hash_password(passcode.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|e| BridgeError::Other(format!("应用锁口令哈希失败：{e}")))
 }

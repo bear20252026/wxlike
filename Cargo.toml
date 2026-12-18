@@ -22,7 +22,7 @@ quinn = "0.11"
 # 此处显式列出以固定 provider 意图；保留 ring 以维持既有 feature 图，不改 default-features。
 rustls = { version = "0.23", features = ["ring", "aws-lc-rs"] }
 rustls-pki-types = "1"
-rcgen = "0.13"
+rcgen = "0.14"
 # 0.14.3 起修掉 zstd-safe 的三条公告（RUSTSEC-2026-0391/0398/0403）；
 # tantivy 那条链本来就在用 0.14.3，升上来是合并重复版本而不是引入新代码。
 zstd = "0.14"

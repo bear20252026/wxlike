@@ -11,10 +11,10 @@ pub(super) async fn capacity_used(
     conn: &mut sqlx::PgConnection,
     order_id: &str,
 ) -> Result<i64, sqlx::Error> {
-    let v: i64 = sqlx::query_scalar(&format!(
+    let v: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(SUM(amount_cents),0)::bigint FROM g14_refund
          WHERE order_id = $1 AND state IN {REFUND_CAPACITY_STATES}"
-    ))
+    )))
     .bind(order_id)
     .fetch_one(&mut *conn)
     .await?;

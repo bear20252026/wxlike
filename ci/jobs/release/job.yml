@@ -117,7 +117,7 @@ jobs:
         format: spdx-json
         output-file: release-evidence/server-sbom.spdx.json
         upload-artifact: false
-    - uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9
+    - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac
       if: steps.meta.outputs.publish == 'true'
     - name: sign image and verify the signature
       if: steps.meta.outputs.publish == 'true'

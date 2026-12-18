@@ -35,10 +35,10 @@ wxlike-rtc = { path = "../../crates/rtc" }
 ureq = { version = "3", features = ["json"] }
 # ureq 3 的 Response 是 http crate 的类型
 http = "1"
-base64 = "0.22"
-sha2 = "0.10"
+base64 = "0.23"
+sha2 = "0.11"
 # 应用锁口令：Argon2id（盐随 PHC 字符串一起存），不是裸 SHA-256
-argon2 = "0.5"
+argon2 = "0.6"
 # M-20 备份 envelope：ChaCha20-Poly1305（认证加密，密钥不随备份走）
 chacha20poly1305 = "0.10"
 # 秘密聊天设备密钥（静态加密的密钥材料）

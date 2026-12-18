@@ -67,10 +67,10 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustup default "$RUSTUP_TOOLCHAIN"
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-      - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # taiki-e/install-action@v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # taiki-e/install-action@v2
         with:
           tool: cargo-ndk
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
           key: ${{ runner.os }}-mobile-android-${{ env.RUSTUP_TOOLCHAIN }}

@@ -209,7 +209,7 @@ fn setup_pg(url: &str) -> (PgCommerceRepo, String) {
     let pg_url = format!("{url}{sep}options=-csearch_path%3D{schema}");
     let pg = PgCommerceRepo::open(&pg_url).expect("真实连接 PG19 并建池");
     pg.block_on(async {
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(pg.pool())
             .await
     })
@@ -220,7 +220,7 @@ fn setup_pg(url: &str) -> (PgCommerceRepo, String) {
 
 fn teardown_pg(pg: &PgCommerceRepo, schema: &str) {
     let _ = pg.block_on(async {
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(pg.pool())
             .await
     });

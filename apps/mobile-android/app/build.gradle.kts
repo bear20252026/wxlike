@@ -217,9 +217,13 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
-    // UniFFI 生成代码依赖 JNA（com.sun.jna.*）。5.14.0 是验收文档确认可解析
-    // com.sun.jna.internal.Cleaner.register 的版本；必须用 @aar 取 Android 原生库。
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    // UniFFI 生成代码依赖 JNA（com.sun.jna.*）。5.14.0 曾是验收文档（docs/mobile-acceptance.md）
+    // 确认可解析 com.sun.jna.internal.Cleaner.register 的版本；现升级到 5.19.1（Maven Central 已核实
+    // jna-5.19.1.aar 存在，且 aar 内仍含 com/sun/jna/internal/Cleaner.class 与
+    // arm64-v8a/armeabi-v7a/x86_64 原生库）。5.19.1 在本工程的可解析性与运行时以 CI mobile-android
+    // 的 testDebugUnitTest + assembleDebug 实测为准（云主机不编译，不在此宣称已验证）。
+    // 必须用 @aar 取 Android 原生库。
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
