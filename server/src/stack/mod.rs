@@ -162,11 +162,20 @@ fn spawn_g07_workers(
 /// 这个函数只做**编排**：读配置 → 开存储 → 起 hub → 拼路由 → 起 HTTP。
 /// 每一步的细节都在下面几个 `build_*` 里，改一步不用在 200 行里找位置。
 pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
+    // #571 方向 2 W1b：先解析消息后端；PG 全栈写路径（W1d/W1c）未就绪前，
+    // 在开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite”的分裂脑。
+    let message_backend = crate::message_backend::message_backend_from_env()?;
+    crate::message_backend::ensure_stack_message_backend(&message_backend)?;
+
     let router = build_mq_router(&opts.mq_mode).await?;
     // 信箱实例必须**先**开：platform 的归档/已读走的是同一张
     // `conversation_projection`，而 `MessageStore::open(None)` 每次都是一份
     // 独立的内存库——平台自开一份就会查不到投影（`/api/conv/{conv}/archive` 404）。
     let mailbox = Arc::new(wxlike_message::MessageStore::open(opts.db_path.as_deref())?);
+    // W1b：history 读路径端口；SQLite 分支与 `mailbox` 同源（同一 Arc 实例）。
+    let message_port =
+        crate::message_backend::build_message_read_port(&message_backend, Arc::clone(&mailbox))
+            .await?;
     let platform = Platform::open_with(opts.db_path.as_deref(), platform_options_from_env())?
         .with_message_store(Arc::clone(&mailbox))
         .shared();
@@ -197,6 +206,7 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
         platform: platform.clone(),
         store: store.clone(),
         mailbox: mailbox.clone(),
+        message_port,
         hub: handle.clone(),
         search,
         media: Some(media_service.clone()),

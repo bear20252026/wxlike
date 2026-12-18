@@ -32,7 +32,15 @@ pub struct HistoryDeps {
     pub platform: PlatformState,
     pub store: Arc<Store>,
     /// P3：排序与翻页游标以信箱为准（归档只提供正文）。
+    ///
+    /// W1b 后该具体句柄仅保留给尚未端口化的 `conversations` 列表（PG 仓储暂无
+    /// `conversations` 方法，见 [`conversations_list`]）；history 读路径走
+    /// [`Self::message_port`]。
     pub mailbox: Arc<wxlike_message::MessageStore>,
+    /// W1b：history 读路径的后端中立端口。SQLite 默认与 `mailbox` 同源（同一 Arc
+    /// 实例）；PG 读端口由组合根在显式 env 下装配（全栈 PG 启动当前 fail-fast，
+    /// 见 [`crate::message_backend`]）。
+    pub message_port: Arc<dyn wxlike_message::MessageStorePort>,
     /// 发送走 hub 的入站路径（与 QUIC 帧同一条），不另写一套。
     pub hub: HubHandle,
     /// P3 ADR-22: read-only Tantivy replica over the mailbox (a projection —

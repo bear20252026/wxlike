@@ -104,7 +104,7 @@ echo "PG-PLATFORM-TESTS: OK"
 # 族。0 选中 / 0 执行 / 失败同样判失败，避免 env-gated 测试被静默跳过。
 # ---------------------------------------------------------------------------
 SERVER_LOG_FILE="$(mktemp -t pg-server-tests.XXXXXX.log)"
-SERVER_BINARIES=(pg_identity_http pg_identity_sms_qr)
+SERVER_BINARIES=(pg_identity_http pg_identity_sms_qr pg_message_wiring)
 SERVER_CARGO_RC=0
 
 echo "PG-SERVER-TESTS: running cargo test -p wxlike-server --test ${SERVER_BINARIES[*]} on ${MASKED_URL}"

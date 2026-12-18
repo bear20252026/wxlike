@@ -52,9 +52,11 @@ pub(crate) async fn history_page(
         .secret_state(&conv_id)
         .map(|s| s.ttl_ms)
         .unwrap_or(0);
+    // W1b：历史翻页走后端中立读端口（SQLite 默认委托同一信箱；PG 读端口可装配）。
     let (page, next) = deps
-        .mailbox
+        .message_port
         .fetch_before((owner, &conv_id), before.max(0) as u64, limit)
+        .await
         .map_err(internal)?;
 
     if page.is_empty() {
@@ -485,13 +487,12 @@ pub(crate) async fn one_message(
     } else {
         wxlike_message::OwnerType::Group
     };
-    let seq = deps
-        .mailbox
-        .seq_of((owner, &conv_id), &msg_id)
-        .ok()
-        .flatten()
-        .map(|s| s as i64)
-        .unwrap_or(row.seq);
+    // W1b：seq 回填走后端中立读端口；端口报错或无此消息时与旧实现一致，
+    // 回退到归档行自带的 `row.seq`（旧 `.ok().flatten()` 同样吞错回退）。
+    let seq = match deps.message_port.seq_of((owner, &conv_id), &msg_id).await {
+        Ok(Some(seq)) => seq as i64,
+        _ => row.seq,
+    };
     Ok(Json(message_json_with_seq(&row, seq)))
 }
 
