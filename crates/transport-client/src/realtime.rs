@@ -45,6 +45,11 @@ pub struct RealtimeConfig {
     pub connect_timeout: Duration,
     /// 无入站流量时发送 `Ping` 的间隔。
     pub ping_interval: Duration,
+    /// 单帧发送（Hello/Ping）的超时，防止半开连接写阻塞把任务挂死。
+    pub send_timeout: Duration,
+    /// 连续无任何入站帧的最大时长；超过即判定静默死连接并重连。
+    /// 设为 `Duration::ZERO` 可关闭活动看门狗（仅靠读错误/发送失败检测）。
+    pub activity_timeout: Duration,
 }
 
 impl RealtimeConfig {
@@ -58,6 +63,9 @@ impl RealtimeConfig {
             reconnect_max: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
             ping_interval: Duration::from_secs(20),
+            send_timeout: Duration::from_secs(10),
+            // 移动端 NAT/半开连接的静默上限：5 分钟无任何入站帧即重连。
+            activity_timeout: Duration::from_secs(300),
         }
     }
 
@@ -207,11 +215,17 @@ async fn run_loop(
             AttemptEnd::Disconnected {
                 reason,
                 had_connection,
+                connected_ms,
             } => {
                 status.connected.store(false, Ordering::SeqCst);
                 status.set_error(&reason);
                 callback(RealtimeEvent::Disconnected { reason });
-                if had_connection {
+                // 只有稳定存活过（达到 reconnect_max）的连接才重置退避；
+                // 握手成功后秒断（服务端拒绝/网络抖动）保持指数退避，避免
+                // 500ms 紧循环重连洪泛（issue #638 P1-6）。
+                let stable = had_connection
+                    && Duration::from_millis(connected_ms) >= config.reconnect_max;
+                if stable {
                     attempt = 0;
                     backoff = config.reconnect_min;
                 } else {
@@ -234,6 +248,7 @@ fn disconnected(reason: String, had_connection: bool) -> AttemptEnd {
     AttemptEnd::Disconnected {
         reason,
         had_connection,
+        connected_ms: 0,
     }
 }
 
@@ -251,8 +266,12 @@ async fn connect_and_hello(
     let hello = WireFrame::Hello {
         token: config.token.clone(),
     };
-    if let Err(err) = client.send_frame(&hello).await {
-        return Err(disconnected(format!("send hello failed: {err}"), false));
+    match tokio::time::timeout(config.send_timeout, client.send_frame(&hello)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(send_err)) => {
+            return Err(disconnected(format!("send hello failed: {send_err}"), false))
+        }
+        Err(_) => return Err(disconnected("send hello timed out".to_string(), false)),
     }
     match tokio::time::timeout(config.connect_timeout, client.read_frame()).await {
         Ok(Ok(WireFrame::HelloAck {
@@ -286,20 +305,49 @@ async fn run_once(
         user_id,
         session_id,
     });
+    let connected_at = std::time::Instant::now();
+    let mut last_recv = connected_at;
+    // 统一构造带稳定存活时长的断开结果。
+    let disc = |reason: String| AttemptEnd::Disconnected {
+        reason,
+        had_connection: true,
+        connected_ms: connected_at.elapsed().as_millis() as u64,
+    };
     loop {
         if stop.load(Ordering::SeqCst) {
             return AttemptEnd::Stopped;
         }
         match tokio::time::timeout(config.ping_interval, client.read_frame()).await {
             Err(_) => {
-                if let Err(err) = client.send_frame(&WireFrame::Ping).await {
-                    return disconnected(format!("ping failed: {err}"), true);
+                // 读超时：发应用层心跳。发送本身也要有超时，否则半开连接的
+                // 写阻塞会把整个重连任务挂死（issue #638 P1-6）。
+                match tokio::time::timeout(config.send_timeout, client.send_frame(&WireFrame::Ping))
+                    .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => return disc(format!("ping failed: {err}")),
+                    Err(_) => return disc("ping send timed out".to_string()),
+                }
+                // 活动看门狗：长时间收不到任何入站帧（NAT 超时/半开静默死连接）
+                // 时主动重连。activity_timeout=0 表示关闭。
+                if !config.activity_timeout.is_zero()
+                    && last_recv.elapsed() >= config.activity_timeout
+                {
+                    return disc(format!(
+                        "activity timeout after {}s without inbound frame",
+                        config.activity_timeout.as_secs()
+                    ));
                 }
             }
-            Ok(Ok(WireFrame::Msg(env))) => cb(RealtimeEvent::Message(Box::new(env))),
-            Ok(Ok(WireFrame::HelloReject { reason })) => return AttemptEnd::Rejected(reason),
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => return disconnected(err.to_string(), true),
+            Ok(Ok(frame)) => {
+                last_recv = std::time::Instant::now();
+                match frame {
+                    WireFrame::Msg(env) => cb(RealtimeEvent::Message(Box::new(env))),
+                    WireFrame::HelloReject { reason } => return AttemptEnd::Rejected(reason),
+                    _ => {}
+                }
+            }
+            Ok(Err(err)) => return disc(err.to_string()),
         }
     }
 }

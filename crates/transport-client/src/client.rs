@@ -122,6 +122,14 @@ impl Client {
             match attempt {
                 Ok(Ok(client)) => return Ok(client),
                 Ok(Err(err)) => {
+                    let msg = err.to_string();
+                    // 终态凭据拒绝：重试到 deadline 也不会变好，立即失败，
+                    // 避免对无效凭据空转重连（issue #638 P1-6）。
+                    if msg.contains("credential rejected")
+                        || msg.contains("invalid credential")
+                    {
+                        anyhow::bail!("{msg}");
+                    }
                     tracing::debug!("reconnect attempt failed: {err:#}");
                 }
                 Err(_) => tracing::debug!("reconnect attempt timed out"),
@@ -235,9 +243,12 @@ impl Client {
             match WireFrame::from_bytes(&frame)? {
                 WireFrame::Msg(env) => return Ok(env),
                 WireFrame::Ping => continue,
-                WireFrame::Hello { .. }
-                | WireFrame::HelloAck { .. }
-                | WireFrame::HelloReject { .. } => continue,
+                // 会话中途收到 HelloReject = 凭据被吊销/拒绝，必须上抛让调用方
+                // 重连或失败；旧实现 `continue` 会把它吞掉导致客户端永久空等。
+                WireFrame::HelloReject { reason } => {
+                    anyhow::bail!("server rejected hello: {reason}");
+                }
+                WireFrame::Hello { .. } | WireFrame::HelloAck { .. } => continue,
                 // A v2 client must never be fed a v3 downlink frame: the hub only
                 // sends one after a v3 ClientHello. If it happens anyway the
                 // server broke the negotiation — skip the frame rather than

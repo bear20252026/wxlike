@@ -396,7 +396,7 @@ async fn quic_probe(addr: SocketAddr, opts: &DiagOptions) -> Result<String, Stri
         // 给了凭据就再走一次 hello：证明服务端接受这份凭据，
         // 而不只是"端口开着、握手能成"
         Some(token) => {
-            let (mut send, recv) = tokio::time::timeout(opts.per_step_timeout, conn.open_bi())
+            let (mut send, mut recv) = tokio::time::timeout(opts.per_step_timeout, conn.open_bi())
                 .await
                 .map_err(|_| "开控制流超时".to_string())?
                 .map_err(|e| format!("开控制流失败：{e}"))?;
@@ -408,8 +408,27 @@ async fn quic_probe(addr: SocketAddr, opts: &DiagOptions) -> Result<String, Stri
             crate::framing::write_frame(&mut send, &frame)
                 .await
                 .map_err(|e| format!("发 hello 失败：{e}"))?;
-            drop(recv);
-            format!("握手成功（RTT {rtt}ms，hello 已被接受：凭据有效）")
+            // 必须读回服务端应答：只发 Hello 就 drop(recv) 并报告“凭据有效”
+            // 是假绿（issue #638 P1-6）。HelloAck 才算接受，HelloReject 要报错。
+            let raw = tokio::time::timeout(
+                opts.per_step_timeout,
+                crate::framing::read_frame(&mut recv),
+            )
+            .await
+            .map_err(|_| "等 hello 应答超时".to_string())?
+            .map_err(|e| format!("读 hello 应答失败：{e}"))?;
+            match crate::wire::WireFrame::from_bytes(&raw) {
+                Ok(crate::wire::WireFrame::HelloAck { .. }) => {
+                    format!("握手成功（RTT {rtt}ms，hello 已被接受：凭据有效）")
+                }
+                Ok(crate::wire::WireFrame::HelloReject { reason }) => {
+                    return Err(format!("凭据被服务端拒绝：{reason}"));
+                }
+                Ok(_) => {
+                    return Err("服务端应答不是 HelloAck/HelloReject".to_string());
+                }
+                Err(e) => return Err(format!("解析 hello 应答失败：{e}")),
+            }
         }
         None => format!("握手成功（RTT {rtt}ms）"),
     };
