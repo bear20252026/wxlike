@@ -182,7 +182,7 @@ export function createMessageDomain(ctx: ServiceContext): MessageDomain {
   /**
    * 服务端 outbox 重排队（已有服务端 msg_id 的 LOCAL_QUEUED 消息）。
    * 桥返回 `{ msg_id, state: "LOCAL_QUEUED" }`：仅重新入本地 outbox，并非已送达，
-   * 因此本地行回到 PENDING 并清错误，绝不在这里冒充 SENT；失败落 FAILED 并上抛给 UI。
+   * 因此本地行回到 PENDING 并清错误，绝不在这里冒充 SENT；失败保持排队态并上抛给 UI。
    */
   async function retryServer(msgId: string): Promise<void> {
     const gen = ctx.generation;
@@ -204,7 +204,9 @@ export function createMessageDomain(ctx: ServiceContext): MessageDomain {
     } catch (error) {
       if (ctx.isStale(gen)) return;
       const se = toServiceError(error, ACTIONS.messageRetry);
-      patchMessageByServerId(msgId, (m) => ({ ...m, state: "FAILED", error: se }));
+      // 重发失败仍保持服务端排队态（PENDING + 服务端 msg_id），UI 继续显示
+      // “重发”按钮可再试；不能落成本地 FAILED（那会切到重发 messaging.send 的错误入口）。
+      patchMessageByServerId(msgId, (m) => ({ ...m, error: se }));
       throw se;
     }
   }

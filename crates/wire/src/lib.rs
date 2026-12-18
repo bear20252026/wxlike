@@ -127,6 +127,8 @@ impl WireFrame {
 
     pub fn from_bytes(b: &[u8]) -> anyhow::Result<Self> {
         // 带上限的 bincode 配置：长度前缀声明超过上限时在分配前即失败。
+        // `with_limit` 定义在 `bincode::Options` trait 上，必须显式引入。
+        use bincode::Options as _;
         let opts = bincode::options().with_limit(MAX_WIRE_BYTES);
         Ok(opts.deserialize(b)?)
     }

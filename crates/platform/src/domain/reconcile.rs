@@ -221,12 +221,13 @@ pub fn spawn_reconciler(
                 move || state.reconcile()
             })
             .await;
-            match outcome {
+            let _ = match outcome {
                 Ok(report) => report_reconcile(report),
                 Err(join_err) => {
                     tracing::error!(error = %join_err, "reconcile blocking task panicked");
+                    "error"
                 }
-            }
+            };
         }
     })
 }

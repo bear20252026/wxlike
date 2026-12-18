@@ -184,11 +184,6 @@ fn qualify_assignment(assignment: &str, table: &str) -> String {
     };
     let lhs_raw = assignment[..eq].trim();
     let rhs = assignment[eq + 1..].trim();
-    let lhs = lhs_raw
-        .trim_matches('"')
-        .rsplit('.')
-        .next()
-        .unwrap_or(lhs_raw);
     let new_rhs = qualify_rhs(rhs, table);
     format!("{lhs_raw} = {new_rhs}")
 }
