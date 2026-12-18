@@ -50,7 +50,9 @@ impl Sinks {
                     if closed.load(Ordering::SeqCst) {
                         break;
                     }
-                    sink.on_event(text);
+                    // 原生回调（Kotlin/Swift/Dart）内部 panic 不得穿过 FFI 杀掉
+                    // 分发线程：catch_unwind 后继续服务后续事件。
+                    let _ = catch_unwind(AssertUnwindSafe(|| sink.on_event(text.clone())));
                 }
             })
             .ok();

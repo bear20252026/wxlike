@@ -84,6 +84,9 @@ struct SharedStatus {
     connected: AtomicBool,
     attempts: AtomicU32,
     last_error: Mutex<String>,
+    /// 后台连接任务是否仍在运行（含重连等待）。任务因 `Rejected` 退出或被
+    /// `stop` 中止后置 false；FFI 层据此区分"幂等复用"与"旧连接已死需重建"。
+    alive: AtomicBool,
 }
 
 impl SharedStatus {
@@ -146,6 +149,12 @@ impl RealtimeHandle {
         self.status.connected.load(Ordering::SeqCst)
     }
 
+    /// 后台连接任务是否仍存活（握手成功、重连等待都算存活；被服务端拒绝或
+    /// 任务退出后为 false）。
+    pub fn is_alive(&self) -> bool {
+        self.status.alive.load(Ordering::SeqCst)
+    }
+
     /// 停止后台连接任务（幂等）。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -153,6 +162,7 @@ impl RealtimeHandle {
             join.abort();
         }
         self.status.connected.store(false, Ordering::SeqCst);
+        self.status.alive.store(false, Ordering::SeqCst);
     }
 }
 
@@ -171,6 +181,7 @@ where
 {
     let stop = Arc::new(AtomicBool::new(false));
     let status = Arc::new(SharedStatus::default());
+    status.alive.store(true, Ordering::SeqCst);
     let cb: EventCallback = Arc::new(on_event);
     let stop_task = stop.clone();
     let status_task = status.clone();
@@ -228,6 +239,7 @@ async fn run_loop(
         tokio::time::sleep(backoff).await;
     }
     status.connected.store(false, Ordering::SeqCst);
+    status.alive.store(false, Ordering::SeqCst);
 }
 
 fn disconnected(reason: String, had_connection: bool) -> AttemptEnd {

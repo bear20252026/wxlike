@@ -15,7 +15,16 @@ impl WxlikeClient {
         let report = self
             .outbox
             .flush_with(Self::now_ms(), FLUSH_BATCH, |task| {
-                self.try_send(task).map(|_| ())
+                match self.try_send(task) {
+                    Ok(msg_id) => {
+                        // flush_with 在 Ok 后会自行 mark_sent；这里必须补本地渲染
+                        // 缓存占位行（complete_sent 内 mark_sent 幂等），否则补发
+                        // 成功的消息只改了队列状态、缓存里没有，UI 看不到已发送。
+                        self.complete_sent(task, msg_id);
+                        Ok(())
+                    }
+                    Err(failure) => Err(failure),
+                }
             })
             .map_err(|e| WxlikeError::unexpected(format!("flush: {e}")))?;
         Ok(FlushReport {

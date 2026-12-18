@@ -308,6 +308,15 @@ impl Outbox {
         )?)
     }
 
+    /// 清空整个 outbox（退出登录时调用）。
+    ///
+    /// 与逐条 `remove` + `purge_sent` 不同：后者受 `due`/`failed` 的 LIMIT
+    /// 上限约束，超过 200 条的 pending/failed 任务会漏删并泄漏给下一个登录账号。
+    /// 登出必须把上一个账号的全部待发/失败/已送行一次性删净。
+    pub fn clear_all(&self) -> anyhow::Result<usize> {
+        Ok(self.c().execute("DELETE FROM outbox", [])?)
+    }
+
     /// 跑一轮：取到点的任务，逐条交给 `sender`。
     ///
     /// **遇到可重试的失败就停**，不再继续往下发。理由：这种失败通常意味着

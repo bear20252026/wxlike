@@ -266,12 +266,16 @@ impl CoreHandle {
     /// 销毁之后立刻返回空数组，不会挂住 Dart 的 worker isolate。
     #[must_use]
     pub fn poll(&self, timeout_ms: u64) -> String {
-        if self.shared.closed.load(Ordering::SeqCst) {
-            return "[]".to_string();
-        }
-        let timeout = Duration::from_millis(timeout_ms.min(MAX_POLL_MS));
-        let items = self.shared.results.drain(timeout, POLL_BATCH);
-        format!("[{}]", items.join(","))
+        // 与其它导出函数一致：panic 不得穿过 FFI，兜底返回空数组。
+        catch_unwind(AssertUnwindSafe(|| {
+            if self.shared.closed.load(Ordering::SeqCst) {
+                return "[]".to_string();
+            }
+            let timeout = Duration::from_millis(timeout_ms.min(MAX_POLL_MS));
+            let items = self.shared.results.drain(timeout, POLL_BATCH);
+            format!("[{}]", items.join(","))
+        }))
+        .unwrap_or_else(|_| "[]".to_string())
     }
 
     /// 注册一个事件回调（D3）：此后每条结果除了进 `poll` 队列，还会推给
@@ -293,19 +297,25 @@ impl CoreHandle {
 
     /// 取消一条还没跑完的请求。
     pub fn cancel(&self, request_id: String) {
-        let mut cancelled = self
-            .shared
-            .cancelled
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        cancelled.insert(request_id);
+        let _ = guard(|| {
+            let mut cancelled = self
+                .shared
+                .cancelled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            cancelled.insert(request_id);
+            Ok(())
+        });
     }
 
     /// 还排着几条（角标/诊断用）。
     #[must_use]
     pub fn pending(&self) -> u32 {
-        let jobs = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        u32::try_from(jobs.len()).unwrap_or(u32::MAX)
+        catch_unwind(AssertUnwindSafe(|| {
+            let jobs = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            u32::try_from(jobs.len()).unwrap_or(u32::MAX)
+        }))
+        .unwrap_or(0)
     }
 
     /// 设置登录令牌：此后 `dispatch` 的鉴权请求头走该 token（由传输层
@@ -430,35 +440,48 @@ impl CoreHandle {
     /// 超时后放弃等待（JoinHandle drop = 线程分离），锁由工作线程退出时
     /// 的 `core.shutdown()` 释放。
     pub fn dispose(&self) {
-        self.shared.closed.store(true, Ordering::SeqCst);
-        self.shared.job_signal.notify_all();
-        // 叫醒回调分发线程，让它们看到 closed 后退出（D3）。
-        self.shared.sinks.wake_all();
-        let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(handle) = worker.take() {
-            let exited = {
-                let flag = self
-                    .shared
-                    .worker_exited
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let (flag, _timeout) = self
-                    .shared
-                    .worker_exit_signal
-                    .wait_timeout_while(flag, Duration::from_millis(DISPOSE_TIMEOUT_MS), |exited| {
-                        !*exited
-                    })
-                    .unwrap_or_else(|e| e.into_inner());
-                *flag
-            };
-            if exited {
-                // 已退出：join 只回收句柄，立刻返回
-                let _ = handle.join();
-            } else {
-                // 超时：分离线程（drop JoinHandle），不再阻塞 Dart
-                drop(handle);
+        // dispose 也可能在 Drop 路径被调用：panic 不得穿过 FFI / 析构。
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            self.shared.closed.store(true, Ordering::SeqCst);
+            self.shared.job_signal.notify_all();
+            // 叫醒回调分发线程，让它们看到 closed 后退出（D3）。
+            self.shared.sinks.wake_all();
+            // 清空取消集合：worker 正常处理完会 forget，这里兜底回收
+            // 关闭前从未被处理的 cancel 记录，避免 HashSet 随句柄生命周期累积。
+            self.shared
+                .cancelled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(handle) = worker.take() {
+                let exited = {
+                    let flag = self
+                        .shared
+                        .worker_exited
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let (flag, _timeout) = self
+                        .shared
+                        .worker_exit_signal
+                        .wait_timeout_while(flag, Duration::from_millis(DISPOSE_TIMEOUT_MS), |exited| {
+                            !*exited
+                        })
+                        .unwrap_or_else(|e| e.into_inner());
+                    *flag
+                };
+                if exited {
+                    // 已退出：join 只回收句柄，立刻返回
+                    let _ = handle.join();
+                } else {
+                    // 超时：worker 可能卡在长 HTTP 上。直接触发核心幂等 shutdown
+                    // （停补发、取消订阅、释放泵句柄），不能只靠分离线程退出时兜底，
+                    // 否则资源/锁要等那条请求结束才释放。shutdown 幂等，worker 退出时再调一次无害。
+                    self.core.shutdown();
+                    drop(handle);
+                }
             }
-        }
+        }));
     }
 }
 
