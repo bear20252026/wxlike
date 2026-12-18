@@ -7,7 +7,7 @@
 use rusqlite::Connection;
 
 use crate::group::{self, Role};
-use crate::{friend, RelError, Result};
+use crate::{exec::RelExec, friend, RelError, Result};
 
 /// 一条消息能否发给对方。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,29 @@ pub struct SqlRelations<'a> {
     pub conn: &'a Connection,
 }
 
+/// 消息发送闸门的唯一决策：任一侧拉黑 → [`MessageGate::Blocked`]；发给自己
+/// （多端同步）或互为好友 → [`MessageGate::Allowed`]；其余非好友 →
+/// [`MessageGate::StrangerRequest`]。
+///
+/// 经 [`RelExec`] 端口执行：rusqlite 直连（[`SqlRelations`]）与平台
+/// `StorageSqlExec`（SQLite/PG 双后端）共用同一份判定与查询顺序，避免两条
+/// 路径各抄一遍 if/else。顺序刻意为「拉黑 → 自己/好友 → 陌生人」：被拉黑时
+/// 不暴露好友关系线索。`allow_strangers`（陌生人开关）**不在**本闸门内——它在
+/// 实际发起陌生人请求的发送流程里单独强制，闸门只做分类。
+pub fn message_gate_via<E: RelExec + ?Sized>(
+    exec: &E,
+    from: &str,
+    to: &str,
+) -> Result<MessageGate> {
+    if friend::blocked_either_via(exec, from, to)? {
+        return Ok(MessageGate::Blocked);
+    }
+    if from == to || friend::mutual_friends_via(exec, from, to)? {
+        return Ok(MessageGate::Allowed);
+    }
+    Ok(MessageGate::StrangerRequest)
+}
+
 impl RelationsPort for SqlRelations<'_> {
     fn conn(&self) -> &Connection {
         self.conn
@@ -68,13 +91,7 @@ impl RelationsPort for SqlRelations<'_> {
     }
 
     fn may_message(&self, from: &str, to: &str) -> Result<MessageGate> {
-        if friend::blocked_either(self.conn, from, to)? {
-            return Ok(MessageGate::Blocked);
-        }
-        if from == to || friend::are_friends(self.conn, from, to)? {
-            return Ok(MessageGate::Allowed);
-        }
-        Ok(MessageGate::StrangerRequest)
+        message_gate_via(self.conn, from, to)
     }
 
     fn shared_groups(&self, a: &str, b: &str) -> Result<Vec<String>> {
@@ -623,6 +640,45 @@ mod tests {
         assert_eq!(port.may_message("u1", "u2").unwrap(), MessageGate::Allowed);
         assert_eq!(port.may_message("u1", "u1").unwrap(), MessageGate::Allowed);
         friend::block(&conn, "u2", "u1", 1_200).unwrap();
+        assert_eq!(port.may_message("u1", "u2").unwrap(), MessageGate::Blocked);
+    }
+
+    #[test]
+    fn message_gate_via_matches_port_and_keeps_block_precedence() {
+        let conn = db();
+
+        // 陌生人（无好友/拉黑行）→ 请求箱。
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u2").unwrap(),
+            MessageGate::StrangerRequest
+        );
+        // 发给自己 = 多端同步，即使没有好友行也放行。
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u1").unwrap(),
+            MessageGate::Allowed
+        );
+
+        // 互为好友 → 放行。
+        friend::send(&conn, "u1", "u2", "", 1_000).unwrap();
+        friend::send(&conn, "u2", "u1", "", 1_100).unwrap();
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u2").unwrap(),
+            MessageGate::Allowed
+        );
+
+        // 任一方向拉黑 → Blocked，且优先于已存在的好友关系（先拉黑、残留好友行）。
+        friend::block(&conn, "u2", "u1", 1_200).unwrap();
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u2").unwrap(),
+            MessageGate::Blocked
+        );
+        assert_eq!(
+            message_gate_via(&conn, "u2", "u1").unwrap(),
+            MessageGate::Blocked
+        );
+
+        // 与 SqlRelations 端口默认实现输出一致（同一个决策函数）。
+        let port = SqlRelations { conn: &conn };
         assert_eq!(port.may_message("u1", "u2").unwrap(), MessageGate::Blocked);
     }
 
