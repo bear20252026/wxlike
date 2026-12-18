@@ -278,45 +278,58 @@ mod tests {
 
     #[test]
     fn concurrent_begin_same_task_only_one_wins() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let gate = Arc::new(SendFlightGate::new());
         let start = Arc::new(std::sync::Barrier::new(8));
-        // 赢家持有守卫直到主线程断言完，再由主线程放行释放。
-        let release = Arc::new(std::sync::Barrier::new(2));
+        // 闸门释放由主线程通过 `released` 标志统一放行；赢家线程自旋等待，
+        // 不参与任何需要主线程配合的 Barrier，避免断言失败时互相死等。
+        let released = Arc::new(AtomicBool::new(false));
         let winners = Arc::new(AtomicUsize::new(0));
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (attempted_tx, attempted_rx) = std::sync::mpsc::channel::<bool>();
 
+        let mut wins = 0usize;
+        let mut busy_while_held = false;
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for _ in 0..8 {
                 let gate = gate.clone();
                 let start = start.clone();
-                let release = release.clone();
+                let released = released.clone();
                 let winners = winners.clone();
-                let tx = tx.clone();
+                let attempted_tx = attempted_tx.clone();
                 handles.push(scope.spawn(move || {
                     start.wait();
-                    // 用 if let 绑定守卫：守卫活到整个分支结束（`is_some()` 的临时量
-                    // 会在条件求值后立即释放，导致闸门提前放行、多个线程看似都“赢”）。
-                    if let Some(_guard) = gate.try_begin("same-task") {
+                    // 守卫绑定在局部变量上并显式持有到主线程放行之后。
+                    let outcome = gate.try_begin("same-task");
+                    if outcome.is_some() {
                         winners.fetch_add(1, Ordering::SeqCst);
-                        let _ = tx.send(());
-                        release.wait();
                     }
+                    let _ = attempted_tx.send(outcome.is_some());
+                    while !released.load(Ordering::Acquire) {
+                        std::thread::yield_now();
+                    }
+                    drop(outcome);
                 }));
             }
-            drop(tx);
-            assert!(
-                rx.recv_timeout(Duration::from_secs(5)).is_ok(),
-                "赢家应在 5s 内出现"
-            );
-            assert_eq!(winners.load(Ordering::SeqCst), 1);
-            assert!(gate.is_busy());
-            release.wait();
+            drop(attempted_tx);
+            for _ in 0..8 {
+                if attempted_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap_or(false)
+                {
+                    wins += 1;
+                }
+            }
+            // 8 个线程都已尝试完毕且守卫尚未释放：此时闸门必须仍被占用。
+            busy_while_held = gate.is_busy();
+            released.store(true, Ordering::Release);
             for handle in handles {
                 let _ = handle.join();
             }
         });
+        assert_eq!(wins, 1, "同一 task_id 并发抢占只能有一个赢家");
+        assert_eq!(winners.load(Ordering::SeqCst), 1);
+        assert!(busy_while_held, "赢家持有守卫期间闸门应为占用");
         assert!(!gate.is_busy(), "所有守卫释放后闸门应为空");
     }
 }
