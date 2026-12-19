@@ -295,7 +295,7 @@ impl PgMessageStore {
         Ok(seq.map(|v| v.max(0) as u64))
     }
 
-    /// 断线重连缺口提示（对齐 SQLite [`MessageStore::sync_hint`]）。
+    /// 断线重连缺口提示（对齐 SQLite `MessageStore::sync_hint`）。
     ///
     /// 属主解析顺序与 SQLite 事务内 `owner_type_of` 一致：先查
     /// `conversation_projection.owner_type`（会话投影在消息写入时即建立），
@@ -494,7 +494,7 @@ impl PgMessageStore {
 
     /// 会话列表（keyset 分页 + 过滤 + 成员范围），PG 账号级安全子集。
     ///
-    /// 与 SQLite [`MessageStore::conversations`] 的差异（如实登记）：PG 目前没有
+    /// 与 SQLite `MessageStore::conversations` 的差异（如实登记）：PG 目前没有
     /// 设备本地的 `session_unread_flag`（手动未读基线）与 `session_local_delete`
     /// （本机删除墓碑 / 恢复窗口），故这两个设备本地字段在 PG 结果中取默认值
     /// （`manual_unread = 0`、`local_delete_status = None`、`recover_until_ms = None`）；
@@ -542,7 +542,7 @@ impl PgMessageStore {
         conversation_page_from_rows(rows, limit)
     }
 
-    /// 作者本人撤回（对齐 SQLite [`MessageStore::withdraw`]，无时间窗 legacy 入口）。
+    /// 作者本人撤回（对齐 SQLite `MessageStore::withdraw`，无时间窗 legacy 入口）。
     ///
     /// 同属主 + 同 `msg_id` + `sender = actor` 且 `withdrawn = 0` 的行才允许撤回；
     /// 不存在 / 非作者 / 已撤回统一返回 [`PgMessageError::Channel`] 包裹的
@@ -604,7 +604,7 @@ impl PgMessageStore {
         Ok(())
     }
 
-    /// 属主全部成员（对齐 SQLite [`MessageStore::members`]）：读 `member_snapshot`，
+    /// 属主全部成员（对齐 SQLite `MessageStore::members`）：读 `member_snapshot`，
     /// 按 `user_id` 升序返回服务端扇出完整名单（不分页）；空表返回空 `Vec`。
     pub async fn members(&self, owner: (OwnerType, &str)) -> PgResult<Vec<String>> {
         let (ot, oid) = (owner.0.as_str(), owner.1);
@@ -623,7 +623,7 @@ impl PgMessageStore {
         Ok(members)
     }
 
-    /// 设备持久化确认（对齐 SQLite [`MessageStore::stored_ack`]）。
+    /// 设备持久化确认（对齐 SQLite `MessageStore::stored_ack`）。
     ///
     /// `seq = 0` 恒返回 `false` 且不落库（0 不是游标）。否则同一事务内：
     /// 1. `device_cursor` 单行 UPSERT：首次插入 `version=1`；冲突时仅当
