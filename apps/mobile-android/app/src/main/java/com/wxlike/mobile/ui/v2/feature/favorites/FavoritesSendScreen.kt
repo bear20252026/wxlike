@@ -41,7 +41,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.wxlike.mobile.data.ServerConfig
+import com.wxlike.mobile.data.favorites.FavoriteItem
+import com.wxlike.mobile.ui.v2.LocalFavoritesGateway
 import com.wxlike.mobile.ui.v2.WxColor
 import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.WxType
@@ -62,9 +63,10 @@ import com.wxlike.mobile.ui.v2.components.WxTopBar
  */
 @Composable
 fun FavoritesSendScreen(nav: WxNav, conversationId: String = "") {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val toast = LocalWxToast.current
-    val gateway = remember { AndroidHttpFavoritesGateway(ServerConfig(context.applicationContext).baseUrl) }
+    // 收藏网关由 AppContainer 生产装配（共享 IO 调度器 + 统一 401 续期），经 WxApp
+    // CompositionLocal 注入；Composable 内不再直接 new HTTP 网关或读取服务端配置。
+    val gateway = LocalFavoritesGateway.current
     val vm: FavoritesSendViewModel = viewModel(
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")

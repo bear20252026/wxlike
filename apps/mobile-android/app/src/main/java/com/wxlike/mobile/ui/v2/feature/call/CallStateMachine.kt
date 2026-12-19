@@ -1,5 +1,8 @@
 package com.wxlike.mobile.ui.v2.feature.call
 
+import com.wxlike.mobile.data.call.CallKind
+import com.wxlike.mobile.data.call.CallSessionDto
+
 /**
  * 通话页纯逻辑（可 JUnit4 + kotlinc 独立运行，不依赖 android/androidx）。
  *

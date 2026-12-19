@@ -21,7 +21,12 @@ import com.wxlike.mobile.core.session.SharedPreferencesSessionBlobStore
 import com.wxlike.mobile.core.session.UnavailableSessionStore
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.data.ServerConfig
+import com.wxlike.mobile.data.call.AndroidHttpCallSignalingGateway
+import com.wxlike.mobile.data.call.CallSignalingGateway
+import com.wxlike.mobile.data.favorites.AndroidHttpFavoritesGateway
+import com.wxlike.mobile.data.favorites.FavoritesGateway
 import com.wxlike.mobile.data.session.SessionExecutor
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,13 +73,16 @@ sealed interface SessionRestoreState {
  * 冷启动经 [sessionCoordinator] 解密后由 [sessionTokenInjector] 注入 WxlikeCore 进程内内存槽；
  * 退出登录清密文、内存副本与 WxlikeClient token。
  */
-class AppContainer(context: Context) : SessionRefreshTrigger {
+class AppContainer(
+    context: Context,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : SessionRefreshTrigger {
 
     private val appContext = context.applicationContext
 
     val config: ServerConfig = ServerConfig(appContext)
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val _coreState = MutableStateFlow<CoreState>(CoreState.Loading)
     val coreState: StateFlow<CoreState> = _coreState.asStateFlow()
@@ -87,6 +95,27 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
 
     /** 加密会话存储；Keystore 不可用时降级为 [UnavailableSessionStore]（不崩溃）。 */
     val sessionStore: SessionStore = buildSessionStore()
+
+    /**
+     * 通话信令网关（issue #637 Android 残留收口）：data 层 JDK 薄传输，baseUrl / IO 调度器 /
+     * 令牌 / 401 续期全部由容器统一装配；UI 经 CompositionLocal 获取，不再在 Composable 内 new。
+     * tokenProvider 读进程内会话副本 [sessionHolder]；refreshHandler 复用本容器实现的
+     * [SessionRefreshTrigger] 统一 401 管道（[SessionRefreshCoordinator] 单飞续期），不绕过会话鉴权/续期。
+     */
+    val callSignalingGateway: CallSignalingGateway = AndroidHttpCallSignalingGateway(
+        baseUrl = config.baseUrl,
+        ioDispatcher = ioDispatcher,
+        tokenProvider = { sessionHolder.token() },
+        refreshHandler = { refreshGatewayAccessToken() },
+    )
+
+    /** 收藏读取网关：与通话网关共享同一 baseUrl / IO 调度器 / 会话令牌与统一 401 续期钩子。 */
+    val favoritesGateway: FavoritesGateway = AndroidHttpFavoritesGateway(
+        baseUrl = config.baseUrl,
+        ioDispatcher = ioDispatcher,
+        tokenProvider = { sessionHolder.token() },
+        refreshHandler = { refreshGatewayAccessToken() },
+    )
 
     @Volatile
     var wxlike: WxlikeCore? = null
@@ -255,6 +284,21 @@ class AppContainer(context: Context) : SessionRefreshTrigger {
             }
         }
     }
+
+    /**
+     * 旁路 HTTP 网关（通话/收藏）专用 401 续期钩子：复用容器统一的
+     * [refreshSessionAfterUnauthorized]（底层 [SessionRefreshCoordinator] 单飞续期），
+     * 续期成功（含落盘失败但内存已更新、或核心注入失败但 holder 已更新）后返回新 access token
+     * 供网关重试原请求；瞬时失败/明确拒绝返回 null，由网关按 401 明确失败，绝不伪造成功。
+     */
+    private suspend fun refreshGatewayAccessToken(): String? =
+        when (val outcome = refreshSessionAfterUnauthorized()) {
+            is SessionRefreshOutcome.Refreshed,
+            is SessionRefreshOutcome.RefreshedUnpersisted,
+            is SessionRefreshOutcome.RefreshedInjectionFailed,
+            -> sessionHolder.token()?.takeIf { it.isNotBlank() }
+            else -> null
+        }
 
     /**
      * 登录成功后调用：从核心取 access token + 身份字段，加密落盘并注入。

@@ -1,7 +1,7 @@
 package com.wxlike.mobile.ui.v2.navigation
 
+import com.wxlike.mobile.data.call.CallKind
 import com.wxlike.mobile.ui.v2.WxPage
-import com.wxlike.mobile.ui.v2.feature.call.CallKind
 
 /**
  * 全 App 强类型目的地（架构边界 D8 / C-1：路由唯一入口 = [WxDestination]）。

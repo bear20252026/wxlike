@@ -1,5 +1,7 @@
 package com.wxlike.mobile.ui.v2.feature.call
 
+import com.wxlike.mobile.data.call.CallKind
+import com.wxlike.mobile.data.call.CallSessionDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
