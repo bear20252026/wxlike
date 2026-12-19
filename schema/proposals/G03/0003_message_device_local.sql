@@ -23,7 +23,8 @@
 --                        recover_until_ms, restored_at_ms)
 --
 -- expand-only、CREATE TABLE/INDEX IF NOT EXISTS 可重入；首次 + 重跑均安全。
--- 回滚：DROP 本文件新建的 2 张表与 1 个索引；不触碰 M019/M020 的会话表。
+-- 回滚：DROP 本文件新建的 2 张表与 2 个索引；不触碰 M019/M020 的会话表
+-- （idx_mailbox_owner_id_seq 建在 M019 的 mailbox 上，回滚仅 DROP 该索引）。
 --
 -- 编号说明：schema/registry/migrations.json 的登记线当前止于 M026（其
 -- next_id=M027 被 crates/features/media/tests/migration_registry.rs 硬编码校验）；
@@ -57,5 +58,14 @@ CREATE TABLE IF NOT EXISTS session_local_delete (
 -- 回收站 / 过期清理按 (status, recover_until_ms) 过滤，与 SQLite idx_sld_recover 对齐。
 CREATE INDEX IF NOT EXISTS idx_sld_recover
     ON session_local_delete(status, recover_until_ms);
+
+-- #652 MEDIUM：mailbox 的 owner_id 前导索引。stored_ack 的投递任务收口子查询为
+-- `WHERE owner_type = $ot AND owner_id = $oid AND seq <= $seq`，修正后该谓词已被
+-- M019 的 idx_mailbox_owner(owner_type, owner_id, seq) 覆盖；本索引额外服务仅按
+-- owner_id 的元数据查找（owner_kind_of）与 owner_id+seq 范围扫描。M019 已在生产
+-- 应用、本单不改 M019 文件与 pg_apply_migrations.sh，故借本文件（脚本每次幂等重跑）
+-- 追加 CREATE INDEX IF NOT EXISTS；expand-only，重跑安全。
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_id_seq
+    ON mailbox(owner_id, seq);
 
 COMMIT;

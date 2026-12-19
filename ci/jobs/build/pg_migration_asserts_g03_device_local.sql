@@ -35,7 +35,7 @@ BEGIN
     END IF;
 END $$;
 
--- 2. 主键与恢复窗口索引存在。
+-- 2. 主键、恢复窗口索引与 mailbox owner_id 前导索引存在。
 DO $$
 DECLARE
     missing text;
@@ -45,7 +45,8 @@ BEGIN
     FROM (VALUES
         ('session_unread_flag_pkey'),
         ('session_local_delete_pkey'),
-        ('idx_sld_recover')
+        ('idx_sld_recover'),
+        ('idx_mailbox_owner_id_seq')
     ) AS wanted(name)
     WHERE to_regclass('public.' || wanted.name) IS NULL;
     IF missing IS NOT NULL THEN

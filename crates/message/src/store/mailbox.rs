@@ -277,40 +277,29 @@ impl MessageStore {
     }
 
     /// 已读确认：游标只前进不后退（迟到的高游标被拒绝是协议层的错序防护）。
+    ///
+    /// 单条原子 `INSERT ... ON CONFLICT DO UPDATE ... WHERE`（与 PG
+    /// [`PgMessageStore::ack`](crate::pg_store::PgMessageStore::ack) 同语义）：
+    /// 首次 ack 直接插入（`rows_affected=1` → true）；冲突时仅当新 seq 严格大于
+    /// 既有游标才更新（true），相等/陈旧时 `WHERE` 不成立、0 行（false）。
+    /// 不再使用“先 UPDATE 再 SELECT 再 INSERT”的三段式，避免两个并发首次 ack
+    /// 在 READ COMMITTED/多连接下同时走到 INSERT 而撞 `read_cursor` 主键。
     pub fn ack(&self, owner: (OwnerType, &str), user: &str, seq: u64) -> Result<bool> {
         let (ot, oid) = self.owner_pair(owner)?;
-        let now = wxlike_core::types::now_ms() as i64;
+        let now = i64::try_from(wxlike_core::types::now_ms()).unwrap_or(i64::MAX);
+        let seq_i64 = i64::try_from(seq).unwrap_or(i64::MAX);
         let mut c = self.c();
-        // 条件前进 UPDATE + 无行 INSERT 收敛进同一事务（#635 P1-5）：避免两个并发
-        // 首次 ack 都在 UPDATE 0 行后走到"SELECT 无行 → INSERT"，从而撞唯一约束
-        // 或写入重复游标行；事务内的 UPDATE 行锁/连接锁也让前进判定串行化。
         c.with_tx(|tx| -> Result<bool> {
             let changed = tx.execute(
-                "UPDATE read_cursor SET last_ack_seq = ?4, updated_at = ?5
-                 WHERE owner_type = ?1 AND owner_id = ?2 AND user_id = ?3 AND last_ack_seq < ?4",
-                params![ot, oid, user, seq as i64, now],
+                "INSERT INTO read_cursor(owner_type, owner_id, user_id, last_ack_seq, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(owner_type, owner_id, user_id) DO UPDATE
+                   SET last_ack_seq = excluded.last_ack_seq,
+                       updated_at = excluded.updated_at
+                 WHERE excluded.last_ack_seq > read_cursor.last_ack_seq",
+                params![ot, oid, user, seq_i64, now],
             )?;
-            if changed == 1 {
-                return Ok(true);
-            }
-            // 无行或游标已更高：无行则插入（首次 ack 允许任意值）
-            let has: Option<i64> = tx
-                .query_row(
-                    "SELECT last_ack_seq FROM read_cursor
-                     WHERE owner_type = ?1 AND owner_id = ?2 AND user_id = ?3",
-                    params![ot, oid, user],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if has.is_none() {
-                tx.execute(
-                    "INSERT INTO read_cursor(owner_type, owner_id, user_id, last_ack_seq, updated_at)
-                     VALUES(?1, ?2, ?3, ?4, ?5)",
-                    params![ot, oid, user, seq as i64, now],
-                )?;
-                return Ok(true);
-            }
-            Ok(false) // 已有更高游标：no-op
+            Ok(changed == 1)
         })
     }
 
