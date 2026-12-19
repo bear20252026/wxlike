@@ -216,6 +216,13 @@ EXPLAIN = """
 - 名称类名单（如 long_fn_keys）按集合差 + 豁免集合处理，不按条数扣减。
 - 新增指标首次进入基线（基线缺键）时，常规检查跳过该指标的 ratchet 并提示待
   `--update`；`--update` 对缺键指标按首次快照写入，不按"变差"拒绝。
+
+趋势回退可见性（#639）：
+- 默认（不变量优先）模式下，相对基线净值上升的指标会集中打印「⚠ 趋势回退告警」块，
+  但**不改变默认退出码、不修改任何硬红线阈值**（硬红线仍只由 failures 决定 exit 1）。
+- `--trend-strict` 是可选的"趋势即阻断"退出码路径：硬红线全部通过后，若仍有趋势/软提示
+  （advisories）则 exit 1；它不放松也不重设任何既有阈值。`--strict` 仍是把指标/里程碑/
+  文件体量直接按旧口径硬阻断的总开关。
 """
 
 
@@ -307,6 +314,49 @@ def net_metric_value(key: str, raw: int, allowlist: dict) -> int:
     if isinstance(allowed, list):
         return max(0, int(raw) - len(allowed))
     return int(raw)
+
+
+def collect_trend_regressions(base: dict, current: dict, allowlist: dict,
+                              metrics=METRICS) -> list[dict]:
+    """相对基线净值**上升**的指标行（#639 趋势回退可见性）。
+
+    与主流程 ratchet 完全同一套净值口径（当前值扣当前豁免条数，基线存净值），
+    只做"相对基线是否变差"的结构化归类：
+
+    * **不修改任何硬红线阈值**（DIFF_BLOCKING_METRICS / FILE_HUGE_THRESHOLD /
+      FILE_GROWTH_LINES / slack 均不碰）；
+    * **不参与默认模式退出码**——默认模式仍只由硬不变量/红线决定 exit 0/1；
+    * 基线缺键的新指标跳过（首次 ``--update`` 落基线后才纳入）。
+    """
+    rows: list[dict] = []
+    for key, label, _desc in metrics:
+        if key not in base:
+            continue
+        before = int(base.get(key, 0))
+        now = net_metric_value(key, current.get(key, 0), allowlist)
+        if now > before:
+            rows.append({
+                "key": key, "label": label,
+                "before": before, "now": now, "delta": now - before,
+            })
+    return rows
+
+
+def format_trend_warning(rows: list[dict]) -> list[str]:
+    """把趋势回退行格式化为醒目告警块（默认模式仅展示，不阻断发版）。"""
+    if not rows:
+        return []
+    lines = [
+        f"⚠ 趋势回退告警：{len(rows)} 项指标净值相对基线上升"
+        "（仅观测，不改变硬红线阈值；默认不阻断发版）",
+    ]
+    for r in rows:
+        lines.append(
+            f"  ⚠ {r['label']}（{r['key']}）：{r['before']} → {r['now']}"
+            f"（+{r['delta']}）"
+        )
+    lines.append("  提示：趋势回退默认仅告警；需严格卡死请加 --strict 或 --trend-strict。")
+    return lines
 
 
 def build_baseline_snapshot(current: dict, allowlist: dict) -> dict:
@@ -892,6 +942,9 @@ def main() -> int:
 
     diff_mode = "--diff" in sys.argv
     strict_mode = "--strict" in sys.argv
+    # #639：仅把趋势/软提示（advisories）设为阻断的可选退出码路径；
+    # 不改变任何硬红线阈值，也不影响默认模式（release 全量默认仍 exit 0）。
+    trend_strict = "--trend-strict" in sys.argv
     slack = 0
     if "--slack" in sys.argv:
         idx = sys.argv.index("--slack")
@@ -1134,6 +1187,14 @@ def main() -> int:
             else:
                 failures.append(f"{name} 未通过：\n{output[-1200:]}")
 
+    # #639：默认/提示模式下把相对基线的趋势回退集中成醒目告警块（仅全量模式做
+    # 结构化净值归类；--diff 模式的修正口径差异已在上方逐行 ! 标记与 advisories 体现）。
+    trend_rows: list[dict] = []
+    if diff_corr is None:
+        trend_rows = collect_trend_regressions(base, current, allowlist)
+    for line in format_trend_warning(trend_rows):
+        print(line)
+
     if advisories:
         print(f"\n趋势观测提示（共 {len(advisories)} 项，仅作重构参考，不阻断发版；需严格卡死请加 --strict）：")
         for item in advisories[:12]:
@@ -1152,6 +1213,17 @@ def main() -> int:
         print("请修复上述硬不变量/结构红线；确属合法例外请在 docs/bench/quality-allowlist.json 登记理由。")
         return 1
 
+    # #639 可选退出码路径：--trend-strict 把趋势回退/软提示设为阻断。
+    # 硬红线已在上面优先判定并 return 1；这里只在硬红线全过时追加趋势阻断，
+    # 不放宽、不修改任何既有阈值。
+    if trend_strict and advisories:
+        print("质量闸门未通过（--trend-strict：趋势回退/软提示被设为阻断；硬红线阈值未改动）：")
+        for item in advisories[:12]:
+            print(f"  ✗ {item}")
+        if len(advisories) > 12:
+            print(f"  ... 另有 {len(advisories) - 12} 项趋势提示")
+        return 1
+
     if diff_corr is not None:
         print(
             f"质量闸门通过（--diff 不变量优先模式：硬红线全部通过，容错 +{slack}）。"
@@ -1159,7 +1231,8 @@ def main() -> int:
     elif strict_mode:
         print("质量闸门通过（--strict 严格模式：指标/里程碑/守卫均通过）。")
     else:
-        print("质量闸门通过（不变量优先模式：依赖图 / unwrap=0 / .inc=0 / FFI / 单事件通道 / 1200 行红线全部通过）。")
+        suffix = f"（含 {len(advisories)} 项趋势告警，见上；--trend-strict 可阻断）" if advisories else ""
+        print("质量闸门通过（不变量优先模式：依赖图 / unwrap=0 / .inc=0 / FFI / 单事件通道 / 1200 行红线全部通过）。" + suffix)
     return 0
 
 
