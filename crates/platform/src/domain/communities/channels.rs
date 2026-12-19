@@ -134,14 +134,13 @@ impl Platform {
         repo_list_channels(&c, community)
     }
 
-    /// 频道发消息：走读扩散信箱（不变式 1/3），按消息类型与频道形态双重闸门。
+    /// 频道发消息：走读扩散信箱端口（不变式 1/3），按消息类型与频道形态双重闸门。
     /// 返回 `(信箱 seq, msg_id)`——撤回要 msg_id，只回 seq 等于让调用方猜。
     ///
-    /// ADR-28 样板 ①「消息写」：这个方法**刻意不是 `async fn`**——它里面
-    /// `store.append(..)` 是一条同步事务（seq 分配 + mailbox 行 + 投影一次提交），
-    /// 挂在 await 上下文里就把 tokio worker 占满。签名改回同步之后，handler 用
-    /// `crate::db::offload` 整段搬到阻塞线程池，事务边界一动不动。
-    pub(crate) fn send_channel_message(
+    /// W1c 方向 2：信箱写走 [`wxlike_message::MessageStorePort::append`]（async）；
+    /// SQLite 端口适配器内部已把同步事务放进阻塞线程池，handler 直接 `.await`，
+    /// 不再需要 `crate::db::offload` 整段搬运。
+    pub(crate) async fn send_channel_message(
         &self,
         channel: &str,
         actor: &str,
@@ -155,17 +154,19 @@ impl Platform {
             return Err(PlatformError::BadInput("text required"));
         }
         let store = self
-            .message_store
-            .as_ref()
+            .message_port()
             .ok_or_else(|| PlatformError::Mail("message store unavailable".into()))?;
         let msg_id = crate::auth::random_hex(16);
-        match store.append(
-            (wxlike_message::OwnerType::Channel, channel),
-            actor,
-            type_id,
-            &msg_id,
-            text,
-        ) {
+        match store
+            .append(
+                (wxlike_message::OwnerType::Channel, channel),
+                actor,
+                type_id,
+                &msg_id,
+                text,
+            )
+            .await
+        {
             // 随机 msg_id 撞车近乎不可能，但撞上了必须说清楚，不能假装发成功
             Ok(Some(seq)) => Ok((seq, msg_id)),
             Ok(None) => Err(PlatformError::Mail("message id collision".into())),
@@ -188,9 +189,10 @@ impl Platform {
         let channel = validate::id(channel)?;
         let actor = validate::id(actor)?;
         let msg_id = validate::id(msg_id)?;
+        // W1c：sender_of / withdraw_as 尚未进入 MessageStorePort，管理员撤回
+        // 暂走具体 SQLite 句柄（见 lib.rs `sqlite_mailbox` 过渡桥与报告缺方法清单）。
         let store = self
-            .message_store
-            .as_ref()
+            .message_store()
             .ok_or_else(|| PlatformError::Mail("message store unavailable".into()))?;
         let owner = (wxlike_message::OwnerType::Channel, channel);
         let sender = store
@@ -296,7 +298,7 @@ impl Platform {
         self.require_in_channel(channel, actor, crate::domain::perms::Perm::ManageRoles)
     }
 
-    pub(crate) fn fetch_channel_messages(
+    pub(crate) async fn fetch_channel_messages(
         &self,
         channel: &str,
         user: &str,
@@ -308,20 +310,17 @@ impl Platform {
             return Err(PlatformError::NotFound);
         };
         self.require_member(&community, user)?;
-        let store = self.message_store.as_ref().ok_or_else(|| {
-            PlatformError::Sqlite(rusqlite::Error::InvalidColumnType(
-                0,
-                "mailbox".into(),
-                rusqlite::types::Type::Null,
-            ))
-        })?;
+        let store = self
+            .message_port()
+            .ok_or_else(|| PlatformError::Mail("message store unavailable".into()))?;
         store
             .fetch(
                 (wxlike_message::OwnerType::Channel, channel),
                 after_seq,
                 limit,
             )
-            .map_err(|e| e.into())
+            .await
+            .map_err(PlatformError::from)
     }
     /// 频道信箱的成员快照（C3：扇出的第一层）。全量重置，理由同
     /// `groups::sync_mailbox_members`——漏一次增量会让某人永远收不到消息。
@@ -330,7 +329,7 @@ impl Platform {
         let Some(community) = self.channel_community(channel)? else {
             return Err(PlatformError::NotFound);
         };
-        let Some(store) = self.message_store.as_ref() else {
+        let Some(store) = self.message_store() else {
             return Ok(());
         };
         let ids = self.community_member_ids(&community)?;

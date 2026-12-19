@@ -7,10 +7,12 @@
 //!
 //! 覆盖：
 //! 1. 组合根纯映射：`StorageProfile::parse` → `MessageBackend`（sqlite 默认 / postgres）。
-//! 2. 全栈守卫：PG 写侧 / 投影未接通前 fail-closed（W1d hub 写 / W1c 投影 / conversations 列表）。
-//! 3. PG 读端口装配（纯 PG smoke）：`build_message_read_port` 经 `PgMessageStore::open`
-//!    连上真实 PG，PG 分支不打开任何 SQLite（`sqlite` 入参传 `None`），并通过
-//!    `Arc<dyn MessageStorePort>` 做 head_seq/fetch/seq_of 读分派。
+//! 2. 全栈守卫：#571 方向 2 收口后 `pg_stack_blockers()` 为空、
+//!    `ensure_stack_message_backend(Postgres)` 放行（W1d hub 写 / W1c 投影 /
+//!    conversations 设备本地语义均已落地）。
+//! 3. PG 读端口装配（纯 PG smoke）：`build_message_read_port` / `open_message_port`
+//!    经 `PgMessageStore::open` 连上真实 PG，PG 分支不打开任何 SQLite（`sqlite`
+//!    入参传 `None`），并通过 `Arc<dyn MessageStorePort>` 做 head_seq/fetch/seq_of 读分派。
 //!
 //! 本测试不启动整个 `start_stack`（它会另开 SQLite sidecar、QUIC/后台 worker），
 //! 只直接验证组合根的后端选择与读端口装配接缝；默认 SQLite 全栈零回归由既有
@@ -21,7 +23,7 @@ use wxlike_message::{ConversationFilter, ConversationScope, OwnerType, PgMessage
 use wxlike_platform::storage::StorageProfile;
 use wxlike_server::message_backend::{
     build_message_read_port, ensure_stack_message_backend, message_backend_from_profile,
-    MessageBackend,
+    open_message_port, pg_stack_blockers, MessageBackend,
 };
 
 fn pg_url() -> Option<String> {
@@ -40,7 +42,7 @@ fn sqlite_profile_maps_to_sqlite_backend() {
 }
 
 #[test]
-fn postgres_profile_maps_and_full_stack_guard_blocks() {
+fn postgres_profile_maps_and_full_stack_guard_allows() {
     let profile =
         StorageProfile::parse(Some("postgres"), Some("postgres://u:p@h/db"), None).unwrap();
     let backend = message_backend_from_profile(profile).expect("map");
@@ -50,20 +52,11 @@ fn postgres_profile_maps_and_full_stack_guard_blocks() {
             url: "postgres://u:p@h/db".to_string()
         }
     );
-    // 写侧 / 投影未接通前 PG 全栈启动必须 fail-closed（避免读 PG 写 SQLite 分裂脑），
-    // 错误文案如实点名 W1d / W1c / conversations 三个剩余阶段。
-    let err = ensure_stack_message_backend(&backend).expect_err("PG full-stack boot blocked");
-    let msg = err.to_string();
-    assert!(msg.contains("W1d"), "fail-closed 文案应指向 W1d: {msg}");
-    assert!(msg.contains("W1c"), "fail-closed 文案应指向 W1c: {msg}");
-    assert!(
-        msg.contains("conversations"),
-        "fail-closed 文案应指向 conversations: {msg}"
-    );
-    assert!(
-        msg.contains("分裂脑"),
-        "应说明避免读 PG 写 SQLite 分裂脑: {msg}"
-    );
+    // #571 方向 2 收口：W1d / W1c / conversations 三阶段落地后台账为空，
+    // PG 全栈组合根放行（纯函数断言，不依赖本地 SQLite 文件或 PG 实例）。
+    assert!(pg_stack_blockers().is_empty(), "PG 阻塞台账应已清空");
+    ensure_stack_message_backend(&backend)
+        .expect("PG full-stack boot allowed after blockers cleared");
 }
 
 #[test]
@@ -124,6 +117,42 @@ async fn postgres_message_read_port_assembles_and_reads() {
 
     // 唯一 tag 前缀保证不与其他测试/作业数据碰撞；pg-integration 服务容器按 job 销毁，
     // 这里不引入 sqlx 直连清理（wxlike-server 不直接依赖 sqlx）。
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_open_message_port_uses_pg_without_sqlite() {
+    let Some(url) = pg_url() else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 组合根装配测试");
+        return;
+    };
+
+    let tag = format!(
+        "pgopen-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    );
+    let owner_id = format!("{tag}-open");
+    let owner = (OwnerType::Direct, owner_id.as_str());
+
+    let seed = PgMessageStore::open(&url)
+        .await
+        .expect("connect seed PG store");
+    seed.append(owner, "alice", "text", &format!("{tag}-m1"), "{}")
+        .await
+        .expect("append m1")
+        .expect("new seq m1");
+
+    let backend = MessageBackend::Postgres { url: url.clone() };
+    // 组合根 helper：PG 分支忽略 sqlite_path（传 None），只连 PG、不打开 SQLite 信箱。
+    let port = open_message_port(&backend, None)
+        .await
+        .expect("open_message_port PG");
+
+    let head = port.head_seq(owner).await.expect("head_seq");
+    assert_eq!(head, 1, "一条 append 后属主 head_seq=1");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

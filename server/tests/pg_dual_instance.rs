@@ -5,8 +5,9 @@
 //! 统一 `postgres_` 前缀，由 `ci/jobs/build/pg_platform_tests.sh` 的 server 段
 //! （`SERVER_BINARIES` 中的 `pg_dual_instance`）选中真实执行。
 //!
-//! 本测试在**存储 / 端口层**验证多实例无状态（不启动 `start_stack`；后者的 PG 全栈
-//! 启动仍被 W1d net 写路径阻塞，见 `message_backend::ensure_stack_message_backend`）：
+//! 本测试在**存储 / 端口层**验证多实例无状态（不启动 `start_stack`；#571 方向 2 后
+//! 组合根已按 `WXLIKE_STORAGE` 选 PG 端口、`ensure_stack_message_backend` 对 PG 放行，
+//! 本测试仍只在存储 / 端口层验证多实例共享 PG 的无状态语义）：
 //! 1. 两个独立 `PgMessageStore`（各自连接池）/ `Arc<dyn MessageStorePort>` 指向同一 PG；
 //! 2. 实例 A 追加，实例 B 立即读到（无进程内信箱状态）；
 //! 3. A 的已读 ack 对 B 的未读计数可见（read_cursor 共享，无进程内游标副本）；

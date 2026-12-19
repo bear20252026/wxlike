@@ -7,6 +7,10 @@ use crate::Platform;
 ///
 /// 十条方法里有九条只有验收用例在调，`send_channel_message` 是 message 面
 /// 真正要走的投递路径；归一张门面，调用方不必认识 `Platform` 的其余面。
+///
+/// W1c 方向 2：`send_channel_message` / `create_thread` 随平台投影端口化改为
+/// async（频道 append / 话题 head_seq 走 `MessageStorePort`）；其余八条仍同步。
+#[async_trait::async_trait]
 pub trait CommunityOps {
     fn channel_send_allowed(&self, channel: &str, user: &str) -> Result<bool>;
     fn effective_channel_role(
@@ -23,7 +27,7 @@ pub trait CommunityOps {
         name: &str,
         kind: &str,
     ) -> Result<String>;
-    fn send_channel_message(
+    async fn send_channel_message(
         &self,
         channel: &str,
         actor: &str,
@@ -38,7 +42,7 @@ pub trait CommunityOps {
         target: &str,
         role: &str,
     ) -> Result<crate::ChannelRole>;
-    fn create_thread(
+    async fn create_thread(
         &self,
         channel: &str,
         actor: &str,
@@ -48,6 +52,7 @@ pub trait CommunityOps {
     fn thread_fanout(&self, thread: &str) -> Result<Vec<String>>;
 }
 
+#[async_trait::async_trait]
 impl CommunityOps for Platform {
     fn channel_send_allowed(&self, channel: &str, user: &str) -> Result<bool> {
         Platform::channel_send_allowed(self, channel, user)
@@ -79,14 +84,14 @@ impl CommunityOps for Platform {
         Platform::create_channel(self, community, actor, name, kind)
     }
 
-    fn send_channel_message(
+    async fn send_channel_message(
         &self,
         channel: &str,
         actor: &str,
         type_id: &str,
         text: &str,
     ) -> Result<(u64, String)> {
-        Platform::send_channel_message(self, channel, actor, type_id, text)
+        Platform::send_channel_message(self, channel, actor, type_id, text).await
     }
 
     fn channel_roles(&self, channel: &str, actor: &str) -> Result<Vec<crate::ChannelRoleRow>> {
@@ -103,14 +108,14 @@ impl CommunityOps for Platform {
         Platform::set_channel_role(self, channel, actor, target, role)
     }
 
-    fn create_thread(
+    async fn create_thread(
         &self,
         channel: &str,
         actor: &str,
         root_seq: i64,
         title: &str,
     ) -> Result<String> {
-        Platform::create_thread(self, channel, actor, root_seq, title)
+        Platform::create_thread(self, channel, actor, root_seq, title).await
     }
 
     fn thread_fanout(&self, thread: &str) -> Result<Vec<String>> {

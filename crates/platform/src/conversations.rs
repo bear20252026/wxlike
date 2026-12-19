@@ -7,7 +7,6 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::auth::Authed;
-use crate::db::offload;
 use crate::domain::conversations::ArchiveReply;
 use crate::error::ApiError;
 use crate::PlatformState;
@@ -30,9 +29,7 @@ async fn set_archive(
 ) -> std::result::Result<Json<ArchiveReply>, ApiError> {
     let actor = authed.user_id.clone();
     let archived = body.archived;
-    let reply = offload(&platform, move |p| {
-        p.set_conv_archived(&actor, &conv, archived)
-    })
-    .await?;
+    // W1c：归档偏好已接入 MessageStorePort（PG 不再落到 platform 私有 SQLite）。
+    let reply = platform.set_conv_archived(&actor, &conv, archived).await?;
     Ok(Json(reply))
 }

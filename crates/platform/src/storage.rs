@@ -706,34 +706,34 @@ const REQUIRED_PG_OBJECTS: &str = include_str!("../tests/schema_snapshot.txt");
 /// `pg_schema_parity` 守卫都必须跳过它，否则 PG profile 永远起不来。
 pub const ENGINE_BOOKKEEPING_TABLES: &[&str] = &["schema_migrations"];
 
-/// **本机态**表：只存在于用户设备（或同一台机器上多进程共享的同一个 SQLite
-/// 库），服务端 PG 侧没有、也不该有同名对象。它们是"本机才有意义"的状态，
-/// 不是要拷到服务端的数据面：
+/// **本机态 / 操作态**表：SQLite 侧只存在于用户设备（或同一台机器上多进程共享
+/// 的同一个 SQLite 库），不参与平台快照启动守卫与 `tests/pg_schema_parity.rs` 的
+/// 同名对象校验。它们分两类：
 ///
-/// * `local_history_{cursor,message,retention}` —— 桌面端离线可读的消息副本、
-///   同步水位与保留期（`crates/message/src/local_history.rs` 明说不冒充服务端
-///   真相；服务端权威是 `mailbox`）；
-/// * `session_unread_flag` —— 本机手动未读基线，不回写服务端 `read_cursor`；
-/// * `session_local_delete` —— "仅本机删除"墓碑与恢复窗口（`session_manage.rs`；
-///   全端删除走 `conversation.deleted` 域事件，不落本表）；
-/// * `identity_qr_create_counter` —— 扫码建票限流的 60s 对齐桶，过期行由 GC
-///   删除（`crates/features/identity/src/qr_rate.rs`），属操作态而非用户数据。
-/// * `identity_sms_resend_cooldown` —— 短信重发冷却的 60s 对齐桶，过期行由 GC
-///   删除（`crates/features/identity/src/sms_cooldown.rs`），属操作态而非用户数据；
-///   SQLite 由 `wxlike_identity::migrate` 建表、PG 由 G02 `0011` 迁移建表，均不参与
-///   平台快照启动守卫 / `pg_schema_parity` 同名对象校验与割接行拷贝。
+/// * 纯设备本机态、PG 侧不建同名对象：`local_history_{cursor,message,retention}`
+///   —— 桌面端离线可读的消息副本、同步水位与保留期（`crates/message/src/local_history.rs`
+///   明说不冒充服务端真相；服务端权威是 `mailbox`）；
+/// * 操作态桶：`identity_qr_create_counter`（扫码建票限流 60s 对齐桶，
+///   `crates/features/identity/src/qr_rate.rs`）与 `identity_sms_resend_cooldown`
+///   （短信重发冷却 60s 对齐桶，`sms_cooldown.rs`），过期行由 GC 删除；PG 侧虽由
+///   G02 `0010`/`0011` 建表，但仍豁免平台 parity 启动守卫与割接行拷贝。
 ///
-/// 三处消费者必须给同一答案：启动期 schema 守卫（本文件）、
-/// `tests/pg_schema_parity.rs`、以及导入器的显式 skip 清单
-/// （`composition/data-import/wximport/plan.py` 的 `DEFAULT_SKIP`）。前两者共用本常量。
+/// `session_unread_flag` / `session_local_delete` 曾在本豁免清单内；#571 方向 2 已为
+/// 它们补 PG 物理表（G03 `0003` / M030）并从本清单移除：`PgMessageStore::conversations`
+/// 直接 LEFT JOIN 读取手动未读基线叠加与本机删除恢复窗口过滤，故 PG 启动守卫与
+/// `pg_schema_parity` 现在要求这两张表存在。割接导入器
+/// （`composition/data-import/wximport/plan.py` 的 `DEFAULT_SKIP`）仍把它们列为设备
+/// 本机行拷贝跳过项——那是数据割接策略（不批量拷贝设备本地视图状态），与运行期 PG
+/// parity 豁免相互独立，不强制与本常量逐字一致。
+///
+/// 启动期 schema 守卫（本文件 `required_pg_objects` / `required_pg_columns`）与
+/// `tests/pg_schema_parity.rs` 共用本常量；导入器 skip 清单是独立的割接策略。
 pub const DEVICE_LOCAL_TABLES: &[&str] = &[
     "identity_qr_create_counter",
     "identity_sms_resend_cooldown",
     "local_history_cursor",
     "local_history_message",
     "local_history_retention",
-    "session_local_delete",
-    "session_unread_flag",
 ];
 
 /// **服务端运行期状态表**：服务端信令域的实时状态机（一通电话一行

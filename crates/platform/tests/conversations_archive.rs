@@ -15,7 +15,7 @@ use common::{app, call, platform, req, signup};
 /// 建一个带消息的频道（频道消息会镜像进信箱，产生 conversation_projection）。
 /// 返回 `(community_id, channel_id)`：加入社区必须用 community id，
 /// 归档 / 已读等会话操作使用 channel id。
-fn seeded_channel(state: &wxlike_platform::PlatformState, alice: &str) -> (String, String) {
+async fn seeded_channel(state: &wxlike_platform::PlatformState, alice: &str) -> (String, String) {
     let cid = state
         .create_community(alice, "team", 100)
         .expect("community");
@@ -25,6 +25,7 @@ fn seeded_channel(state: &wxlike_platform::PlatformState, alice: &str) -> (Strin
     for i in 0..2 {
         state
             .send_channel_message(&ch, alice, "text", &format!("m{i}"))
+            .await
             .expect("send");
     }
     (cid, ch)
@@ -37,7 +38,7 @@ async fn archive_toggle_is_per_user_and_isolated() {
     let (alice, ta) = signup(&app, "alice").await;
     let (bob, tb) = signup(&app, "bob").await;
 
-    let (cid, ch) = seeded_channel(&state, &alice);
+    let (cid, ch) = seeded_channel(&state, &alice).await;
     state.join_community(&cid, &bob).expect("bob joins");
 
     // alice 归档。
@@ -105,7 +106,7 @@ async fn archive_requires_membership_and_auth() {
     let (alice, ta) = signup(&app, "alice").await;
     let (_eve, te) = signup(&app, "eve").await;
 
-    let (_cid, ch) = seeded_channel(&state, &alice);
+    let (_cid, ch) = seeded_channel(&state, &alice).await;
 
     // 非成员 eve → 403（不区分会话是否存在，避免存在性探针）。
     let (status, body) = call(
