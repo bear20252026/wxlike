@@ -162,6 +162,7 @@ mod security_tests {
                 match handle.join().unwrap() {
                     Ok("joined") => joined += 1,
                     Ok("already_member") => {}
+                    Ok(other) => panic!("unexpected join result: {other}"),
                     Err(_) => rejected += 1,
                 }
             }

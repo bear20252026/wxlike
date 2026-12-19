@@ -404,7 +404,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        totp.generate((now / 30 + 1) * 30).unwrap()
+        totp.generate((now / 30 + 1) * 30)
     }
 
     fn totp_for(secret_b32: &str) -> totp_rs::TOTP {

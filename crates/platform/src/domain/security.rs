@@ -79,16 +79,13 @@ pub fn totp_verify_step(secret_base32: &str, code: &str) -> Option<u64> {
     };
     let current_step = now_secs / 30;
     // 与 check_current(skew=1) 等价：当前步 ±1。逐一生成比对，返回命中步。
-    for step in [
+    [
         current_step.saturating_sub(1),
         current_step,
         current_step.saturating_add(1),
-    ] {
-        if totp.generate(step.saturating_mul(30)) == code {
-            return Some(step);
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .find(|&step| totp.generate(step.saturating_mul(30)) == code)
 }
 
 const TOTP_SECRET_MAX: usize = 128;

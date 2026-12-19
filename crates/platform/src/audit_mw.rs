@@ -114,9 +114,8 @@ mod tests {
     /// 灌库、伪造 `cmd.*` 日志。请求仍放行到 handler（由认证闸返回 401）。
     #[tokio::test]
     async fn anonymous_command_header_is_not_audited() {
-        let p = Platform::in_memory().expect("in-memory platform");
-        let state = p.shared();
-        let router = Platform::router(state);
+        let p = std::sync::Arc::new(Platform::in_memory().expect("in-memory platform"));
+        let router = Platform::router(p.clone());
 
         let req = Request::builder()
             .method("GET")
@@ -131,7 +130,7 @@ mod tests {
             resp.status()
         );
         assert_eq!(
-            cmd_audit_count(&p, "cmd.probe.anon"),
+            cmd_audit_count(p.as_ref(), "cmd.probe.anon"),
             0,
             "未鉴权命令头不得写 audit_log（防灌库/伪造日志）"
         );
@@ -141,11 +140,10 @@ mod tests {
     /// 失效而空转（断言 0 行却其实是审计层没挂上）。
     #[tokio::test]
     async fn authenticated_command_header_is_audited() {
-        let p = Platform::in_memory().expect("in-memory platform");
+        let p = std::sync::Arc::new(Platform::in_memory().expect("in-memory platform"));
         let uid = p.register("alice", "pw").expect("register");
         let token = p.create_session(&uid, 60_000).expect("session");
-        let state = p.shared();
-        let router = Platform::router(state);
+        let router = Platform::router(p.clone());
 
         let req = Request::builder()
             .method("GET")
@@ -162,7 +160,7 @@ mod tests {
             resp.status()
         );
         assert_eq!(
-            cmd_audit_count(&p, "cmd.probe.auth"),
+            cmd_audit_count(p.as_ref(), "cmd.probe.auth"),
             1,
             "已认证命令必须落一条审计"
         );
