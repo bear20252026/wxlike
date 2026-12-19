@@ -164,13 +164,17 @@ def _resolve_internal_dep(
     if isinstance(spec, str) or not isinstance(spec, dict):
         return None
     path = spec.get("path")
+    base = manifest_dir
     if path is None and spec.get("workspace") is True:
         workspace_spec = workspace_deps.get(dep_name)
         if isinstance(workspace_spec, dict):
             path = workspace_spec.get("path")
+            # ``[workspace.dependencies]`` 里的 path 相对 workspace 根解析，
+            # 不是相对引用它的成员包目录。
+            base = root
     if not path:
         return None
-    candidate = manifest_dir / str(path)
+    candidate = base / str(path)
     if candidate.is_dir():
         candidate = candidate / "Cargo.toml"
     if not candidate.is_file():

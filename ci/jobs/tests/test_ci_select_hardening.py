@@ -258,6 +258,33 @@ class ReverseDependencyClosureTest(unittest.TestCase):
             self.assertTrue(result["full"])
             self.assertIn("graph", result["reason"])
 
+    def test_workspace_dependency_path_resolves_from_workspace_root(self):
+        # [workspace.dependencies] 的 path 相对 workspace 根，不是成员包目录。
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, body in {
+                "Cargo.toml": (
+                    "[workspace]\nmembers = [\"crates/leaf\", \"crates/mid\"]\n"
+                    "[workspace.dependencies]\nleaf = { path = \"crates/leaf\" }\n"
+                ),
+                "crates/leaf/Cargo.toml": "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n",
+                "crates/mid/Cargo.toml": (
+                    "[package]\nname = \"mid\"\nversion = \"0.1.0\"\n"
+                    "[dependencies]\nleaf = { workspace = true }\n"
+                ),
+            }.items():
+                f = root / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(body, encoding="utf-8")
+            reverse = workspace_impact.build_reverse_dependency_graph(root)
+            self.assertIn("crates/mid/Cargo.toml", reverse.get("crates/leaf/Cargo.toml", set()))
+            self.assertEqual(
+                workspace_impact.reverse_dependency_closure(["crates/leaf/Cargo.toml"], reverse),
+                ["crates/leaf/Cargo.toml", "crates/mid/Cargo.toml"],
+            )
+
     def test_missing_root_manifest_degrades_to_full(self):
         # 缺少根 Cargo.toml（异常 checkout/夹具）同样 fail-safe 升级 full。
         with tempfile.TemporaryDirectory() as tmp:

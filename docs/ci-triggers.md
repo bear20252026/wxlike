@@ -5,7 +5,9 @@
 `ci/jobs/compose.py` 从 `ci/jobs/workflows/ci.workflow.yml` + `ci/jobs/*/job.yml`
 生成到 `ci/jobs/generated/ci.yml`，再同步到 `.github/workflows/ci.yml`。
 
-> **当前落地形态（硬约束）**：本机 token 只有 `gist, read:org, repo`，**没有
+> **2026-12-19 注**：本轮 CI 优化批次已落地并改动了 workflow/fragment（`on:` 新增每日 `schedule`、audit 拆分、test 分片、pg-migration 归并、Gradle 缓存、mobile fragment 退役等），**当前事实以文末 §6「2026-12-19 CI 优化批次落地更新」为准**；下文 §1–§5 保留 r42/ci 时期的历史语境。
+>
+> **当前落地形态（硬约束，r42/ci 时期历史）**：本机 token 只有 `gist, read:org, repo`，**没有
 > `workflow` scope**，任何对 `.github/workflows/**` 的 `git push` 都会被远端整体
 > 拒绝（见第 4 节原文）。因此 r42/ci 的 PR 门禁**只改 Python 控制面**
 > （`ci/jobs/build/select_targets.py`、`ci/jobs/lib/gitdiff.py`、
@@ -423,3 +425,74 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
   `docs/patches/ci-push-main-trigger.patch`（push:main 触发，需 workflow scope）。
 - 仓库外：`deliverable-0.4.1/docs/D-main-gate-trigger-blocker.md`、
   `deliverable-0.4.1/docs/patches/README.md`。
+
+## 6. 2026-12-19 CI 优化批次落地更新（当前事实）
+
+> 本节是 2026-12-19 批次（#639 A1–A4 + CI 优化报告 §6 deferred 全项）合并后的**当前事实**；
+> 前文 §1–§5 保留 r42/ci 时期的历史语境（其中「workflow 未改」「`on:` 只有
+> pull_request/workflow_dispatch/workflow_call」「`audit` 单 job」「test 单腿循环」等表述已过时）。
+> 事实源：`ci/jobs/workflows/ci.workflow.yml`、`ci/jobs/generated/ci.yml`、`ci/jobs/*/job.yml`、
+> `ci/jobs/policy/paths.json`、`ci/jobs/policy/required-checks.json`、`ci/jobs/build/gate.py`。
+
+### 6.1 触发事件（`ci.workflow.yml` `on:`）
+
+- `pull_request`：显式 `types: [opened, synchronize, reopened]`（与 GitHub 默认一致；draft PR 在
+  `opened` 即触发，required `gate` 不缺）。
+- `workflow_dispatch` / `workflow_call`：保留。
+- `schedule: - cron: '17 18 * * *'`（UTC 18:17 = 北京 02:17，每日 1 次全矩阵巡检；遵循「大批量、
+  少次数」，不恢复 `push: main`）。`schedule` 无 `base.sha`/`before`，`select` 走 first-run
+  fallback（`--changed-file unclassified/first-run`）→ 未分类 full；`tier_for('schedule')` 固定
+  `full` / `FULL_PLATFORMS`（三平台）。
+- `push` 仍**不触发** ci.yml。
+
+### 6.2 选路与路径分类（#639 A1–A4）
+
+- `paths.json`：`security/**`、`tests/security/**` 从 ignore 移入 `full_matrix_triggers`；
+  `schema/proposals/**`、`ui/src-tauri/**` 进 `full_matrix_triggers`；`contract`/`mobile` 去掉
+  `archive/flutter-mobile/**`（移除后未分类 → fail-safe 升级 full 矩阵）。
+- **反向依赖闭包**：quick 档 `packages` 不再只是改动文件最近的 manifest，而是
+  `workspace_impact.reverse_dependency_closure` 的传递闭包（tomllib 解析根 `Cargo.toml`
+  members/exclude、`workspace.dependencies` path、各包 `dependencies`/`build-dependencies`/
+  `dev-dependencies`/`target.*.dependencies` 的 path 与 `workspace=true`）；图解析失败 →
+  `full_reason` → 升级 `full`/`FULL_PLATFORMS`（fail-safe）。
+- **删除文件**：`gitdiff.changed_files` 去掉 `--diff-filter=ACMR`（D/T 等状态也进入分类）。
+- 未新增 workflow 消费的 select output；`SMALL_CHANGE_MAX_LINES=5000` 未变。
+
+### 6.3 作业变化
+
+- **audit 拆分（优化 5）**：单 `audit` 拆为 `audit-python`（`if: rust == 'true' || ci == 'true'`，
+  纯 Python/静态守卫：quality-gate --diff、check_domain_sql、guard_scope_guard、
+  progress_snapshot、check_pins（--pins-only + 全量）、check_integration_requests、compose
+  --check --check-live、`ci/jobs/tests` + `scripts/tests`、check-native-shell）与
+  `audit-rust`（`if: rust == 'true'`：typos、cargo deny、cargo metadata 根/desktop、
+  dep_graph_guard、cargo audit 根/desktop）。`gate.needs` 与
+  `ci/jobs/policy/required-checks.json` 同步为 `audit-python` + `audit-rust`（均 required）。
+- **gate 表达式解析（优化 8）**：`gate.py` 对手写 `if:` 做词法 + 递归下降 AST 解析
+  （`&&`/`||`/`==`/`!=`/`!`/括号/字符串/函数/点路径），`full_tier_is_top_level_or` 判定
+  `full_tier` 是否处在顶层 OR 组；解析失败且作业若被 skip 则 fail-closed（判未解释 → gate 红）；
+  新增 `test_ci_gate_audit.py` 的 gate↔required parity / gate.needs 可达性 / 无
+  `continue-on-error` 守卫测试。
+- **test 分片（优化 4）**：`test` matrix 增加 `shard: [0, 1]`，显示名 `test (<os>, shard <n>)`；
+  quick 档 changed-package 列表由 `ci/jobs/build/shard_packages.py` 轮转分片并行（并集=全部、
+  交集为空；空分片显式成功，坏 JSON 非 0）；full 档仅 shard 0 跑一次
+  `cargo test --workspace --locked`，shard 1 为显式 no-op（不重复全量）。`gate` 仍按 job id
+  `test` 聚合，job 结果取所有 matrix 腿汇总。
+- **pg-migration 迁移归并（优化 3）**：full 档 `pg-migration` 内联的 M010–M024 DDL + 断言步骤
+  归并为调用 quick 档同款 `scripts/pg_apply_migrations.sh`（`APPLY_ASSERTS=1`），单一事实源；
+  并补齐原 full 档缺失的 M026–M028 与对应断言（不删任何迁移/断言，幂等重跑保留）。
+- **mobile-android Gradle 缓存（优化 2）**：`setup-java` 后接
+  `gradle/actions/setup-gradle@v4`（SHA `ed408507eac070d1f99cc633dbcf757c94c7933a`，已入
+  `ci/jobs/policy/action-pins.json`）；仅加缓存，断言步骤不变。
+- **npm cache 例外（优化 7）**：`mobile-android`/`mobile-ios` 无 `package.json`/lockfile、不跑
+  `npm ci`（node 仅跑 `scripts/mobile/verify-bindings.mjs --skip-build`，只用内置模块），
+  故**有意不启用** `cache: npm`（fragment 注释与 `ci/jobs/README.md` 标明，测试锁定）。
+- **fetch-depth 收窄（优化 9）**：`contract`、`release` 两 job 去掉 `fetch-depth: 0`
+  （脚本无 git 历史依赖）；`audit-python`/`audit-rust`/`build` 等仍需历史的 job 保持全量。
+- **空 fragment 退役（优化 9）**：`ci/jobs/mobile/job.yml` 删除，`ci.workflow.yml` fragments
+  去掉 `mobile`（同目录 `check_apk.py`/`check_ipa.py`/`check_device_evidence.py` 保留）。
+- **`mobile-apk.yml` paths 过滤（优化 9）**：`push.branches: [main]` 下加 `paths`
+  （`apps/mobile-android/**`、`crates/**`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain*`、
+  `.cargo/**`、`scripts/mobile/**`、`.github/workflows/mobile-apk.yml`），排除 `server/**`、
+  `apps/mobile-ios/**`、`ci/jobs/mobile-android/**` 等；`workflow_dispatch` 保留。
+- **merge queue（优化 6）**：**本轮不启用、未做任何分支保护写操作**；仅新增只读设计评估
+  [`docs/ops/merge-queue-evaluation-2026-12-19.md`](ops/merge-queue-evaluation-2026-12-19.md)。
