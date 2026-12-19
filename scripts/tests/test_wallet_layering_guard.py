@@ -222,5 +222,210 @@ class CommerceMountTests(unittest.TestCase):
         self.assertIn("wxlike_platform", err.getvalue())
 
 
+class RustSourceMaskingTests(unittest.TestCase):
+    """#656：注释/字符串/#[cfg(test)] 必须先遮蔽，避免误报或掩盖真实代码。"""
+
+    def test_line_and_block_comments_are_blanked(self):
+        masked = guard.mask_rust_source(
+            "// wxlike_platform\n"
+            "/* wxlike_ledger\n   wxlike_commerce */\n"
+            "pub fn ok() {}\n"
+        )
+        self.assertNotIn("wxlike_platform", masked)
+        self.assertNotIn("wxlike_ledger", masked)
+        self.assertIn("pub fn ok()", masked)
+        # 换行保留（4 个物理行），行号对齐。
+        self.assertEqual(masked.count("\n"), 4)
+
+    def test_string_and_char_literals_are_blanked(self):
+        masked = guard.mask_rust_source(
+            'let s = "wxlike_platform";\n'
+            "let c = 'x';\n"
+            'let raw = r#"wxlike_ledger"#;\n'
+            "pub fn ok() {}\n"
+        )
+        self.assertNotIn("wxlike_platform", masked)
+        self.assertNotIn("wxlike_ledger", masked)
+        self.assertIn("pub fn ok()", masked)
+
+    def test_cfg_test_item_is_blanked_but_production_code_remains(self):
+        source = (
+            "pub fn production() {}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use wxlike_platform::X;\n"
+            "    fn t() { let _ = wxlike_ledger::Y; }\n"
+            "}\n"
+            "pub fn after_test() {}\n"
+        )
+        masked = guard.mask_rust_source(source)
+        self.assertIn("pub fn production()", masked)
+        self.assertIn("pub fn after_test()", masked)
+        self.assertNotIn("wxlike_platform", masked)
+        self.assertNotIn("wxlike_ledger", masked)
+
+    def test_lifetime_apostrophe_is_not_treated_as_char_literal(self):
+        # 生命周期 'a 不得被当成字符字面量吞掉后续真实代码。
+        masked = guard.mask_rust_source("fn f<'a>(x: &'a str) -> &'a str { x }\n")
+        self.assertIn("fn f<'a>", masked)
+
+
+class SourceEdgeBypassTests(unittest.TestCase):
+    """#656：字符串/注释/cfg(test) 不得误报；package= 重命名别名必须被抓。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_string_and_comment_and_cfg_test_do_not_trigger(self):
+        write_file(
+            self.root,
+            "crates/features/commerce/src/lib.rs",
+            "// 注释提到 wxlike_platform\n"
+            'const NOTE: &str = "wxlike_platform";\n'
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use wxlike_platform::X;\n"
+            "}\n"
+            "pub fn ok() {}\n",
+        )
+        self.assertEqual(guard.scan_source_edges(self.root), [])
+
+    def test_package_rename_alias_is_detected(self):
+        # Cargo.toml 用 package= 把真实包 wxlike-platform 起别名为 platform_alias，
+        # 源码只能用别名；守卫必须按真实包名映射后抓到，而不是只认目录/规范名。
+        write_file(
+            self.root,
+            "crates/features/commerce/Cargo.toml",
+            '[package]\nname = "wxlike-commerce"\n'
+            "[dependencies]\n"
+            'platform_alias = { package = "wxlike-platform", path = "../platform" }\n',
+        )
+        write_file(
+            self.root,
+            "crates/features/commerce/src/lib.rs",
+            "use platform_alias::PlatformState;\n",
+        )
+        violations = guard.scan_source_edges(self.root)
+        self.assertTrue(any("platform_alias" in v for v in violations), violations)
+        self.assertTrue(any("wxlike_platform" in v for v in violations), violations)
+
+    def test_canonical_ref_still_detected_with_manifest_present(self):
+        write_file(
+            self.root,
+            "crates/features/commerce/Cargo.toml",
+            '[package]\nname = "wxlike-commerce"\n[dependencies]\n'
+            'wxlike-platform = { path = "../platform" }\n',
+        )
+        write_file(
+            self.root,
+            "crates/features/commerce/src/lib.rs",
+            "use wxlike_platform::PlatformState;\n",
+        )
+        violations = guard.scan_source_edges(self.root)
+        self.assertTrue(any("wxlike_platform" in v for v in violations), violations)
+
+    def test_rename_alias_in_dev_dependency_table_also_watched(self):
+        write_file(
+            self.root,
+            "crates/platform/Cargo.toml",
+            '[package]\nname = "wxlike-platform"\n'
+            "[dev-dependencies]\n"
+            'ledger_alias = { package = "wxlike-ledger", path = "../ledger" }\n',
+        )
+        write_file(
+            self.root,
+            "crates/platform/src/lib.rs",
+            "use ledger_alias::Money;\n",
+        )
+        violations = guard.scan_source_edges(self.root)
+        self.assertTrue(any("ledger_alias" in v for v in violations), violations)
+
+
+class SpawnAliasTests(unittest.TestCase):
+    """#656：use tokio::spawn 导入后的裸 spawn( 调用也要计入真实 spawn 形态。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _mount(self, factory_body: str, extra: str = "") -> str:
+        return (
+            "use tokio::spawn;\n"
+            "async fn run_action() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
+            "async fn callback_lookup() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
+            "async fn provider_callback() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
+            "async fn payment_webhook() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
+            "async fn run_sweep() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
+            "pub fn spawn_commerce_workers(commerce: Arc<Commerce>) "
+            "-> Vec<tokio::task::JoinHandle<()>> {\n"
+            f"{factory_body}\n"
+            "}\n"
+            f"{extra}"
+        )
+
+    def test_bare_spawn_after_import_counts_as_single_worker_spawn(self):
+        mount = self._mount("    spawn(commerce_sweep_loop());")
+        write_file(self.root, str(guard.COMMERCE_MOUNT_REL), mount)
+        self.assertEqual(guard.scan_commerce_mount(self.root), [])
+
+    def test_brace_import_alias_counts(self):
+        mount = self._mount("    spawn(commerce_sweep_loop());").replace(
+            "use tokio::spawn;", "use tokio::{spawn};"
+        )
+        write_file(self.root, str(guard.COMMERCE_MOUNT_REL), mount)
+        self.assertEqual(guard.scan_commerce_mount(self.root), [])
+
+    def test_second_bare_spawn_is_violation(self):
+        mount = self._mount(
+            "    spawn(commerce_sweep_loop());",
+            "\nfn per_request() { spawn(async {}); }\n",
+        )
+        write_file(self.root, str(guard.COMMERCE_MOUNT_REL), mount)
+        violations = guard.scan_commerce_mount(self.root)
+        self.assertTrue(any("tokio::spawn 出现 2 处" in v for v in violations), violations)
+
+    def test_spawn_blocking_is_not_mistaken_for_spawn(self):
+        # spawn_blocking( 不得被裸 spawn 正则误计为 tokio::spawn。
+        self.assertEqual(guard._tokio_spawn_call_count("tokio::task::spawn_blocking(|| {})"), 0)
+
+
+class RunSweepRegistrationTests(unittest.TestCase):
+    """#656：run_sweep 必须逐函数体校验 offload，不能只靠全文件总数兜底。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_run_sweep_body_without_offload_is_violation_even_if_total_count_holds(self):
+        # 删掉 run_sweep 自己的 spawn_blocking，却在工厂里补一处，使全文件总数仍 >=5；
+        # 逐函数体检查仍必须抓到 run_sweep 未 offload。
+        text = VALID_MOUNT.replace(
+            "async fn run_sweep() {\n    let _ = tokio::task::spawn_blocking(|| {});\n}\n",
+            "async fn run_sweep() {}\n",
+        ).replace(
+            "pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinHandle<()>> {\n"
+            "    tokio::spawn(commerce_sweep_loop());\n",
+            "pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinHandle<()>> {\n"
+            "    let _ = tokio::task::spawn_blocking(|| {});\n"
+            "    tokio::spawn(commerce_sweep_loop());\n",
+        )
+        write_file(self.root, str(guard.COMMERCE_MOUNT_REL), text)
+        violations = guard.scan_commerce_mount(self.root)
+        self.assertTrue(
+            any("run_sweep" in v and "spawn_blocking" in v for v in violations),
+            violations,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

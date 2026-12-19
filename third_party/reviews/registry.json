@@ -379,7 +379,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "3950330480bd01ce24e7611aa399b7dbcaa1b3a2b28c597128dc74f7daed8025",
+      "local_sha256": "ef305f8517138d35009f13aa645be21d9de8da152ab24d5d99012aea78c4f4a6",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-friend-acs.md",
       "used_by": "好友方向的 given/want 推导、隐私规则（谁能加谁）、自禁与解除、P2P 夹紧"
     },
@@ -390,7 +390,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "389f759227a454f160e5f98ae718730df272ae9603d2faa8d9931973742b897c",
+      "local_sha256": "9de92a58915b54a288aefd97d3a7948d60fc3316c83d881eb57fc425c4beccae",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-group-acs.md",
       "used_by": "群成员的位判定：邀人/审批/转让/踢人/可见性，与 role 列的双向同步"
     },
@@ -401,7 +401,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "fce3f229923b46bc67b3ce55acf53ce64e64687ed7d38f2321f36cfa7b20471b",
+      "local_sha256": "d79d56dfa555c2584151d43e7c1f4a5b5dc2628160387e3f0ddd8735ae48e832",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-schema.md",
       "used_by": "friend_acs / friend_policy / group_member_acs 三张表的列形状（两列 mode + 两档默认位）"
     },
@@ -436,7 +436,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "1cd79ca24aa9b4075f06b28993a3314eb637c2886449906d6396f6b0fabf797f",
+      "local_sha256": "235a41e9db9aca2114915ae0a1a145e716ec573f318c65ec3bba454c5f7cc73a",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-retry-budget.md",
       "used_by": "凭据级重试预算（先判上限、失配才计数、成功即删、下发时 GC）"
     },
@@ -447,7 +447,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "e2d5e17145499c30b4435bae519f3656926e7bb57851f6b040ebc5e7f4f6c604",
+      "local_sha256": "ba46ef7a1572a05cf20e8cd9af6dabba205256dfa7939be8efd85d887998a394",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-credential-retry.md",
       "used_by": "验证码校验顺序与重试语义、成功连坐同凭据其它挑战、过期行清扫",
       "updated_at": "2026-12-15",

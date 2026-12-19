@@ -62,13 +62,10 @@
   },
   "ignore": [
     "docs/**",
-    "design/**",
     "**/*.md",
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     ".gitignore",
-    ".gitattributes",
-    "tools/source-audit/**",
-    "third_party/**"
+    ".gitattributes"
   ]
 }

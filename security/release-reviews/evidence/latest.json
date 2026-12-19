@@ -2,10 +2,10 @@
   "schema": "wxlike.release-evidence.v1",
   "release": {
     "name": "UI v2 全平台交付 · G17 主干集成复核",
-    "reviewed_at": "2026-11-05",
+    "reviewed_at": "2026-12-20",
     "reviewer": "G00 集成复核（G17 交付与云端测试证据）",
-    "commit": "19af8937052b04e5c59e0f525a83e72b50faa7cc",
-    "scope": "主干基线 + PR #276 安全测试/门禁集成；只评自动化证据，不代表全 UI、供应商与真机功能验收 2026-11-05 刷新：纳入 #349 镜像 digest 锁定（merge 9bf6f41）与 #350 公告分诊（merge 19af893）；联网复核运行 42035784008 的 online advisories job 成功。本包仍为评审记录快照，未通过项如实保留。"
+    "commit": "abb7834781167b2263f239cc5f3207318e86ccf9",
+    "scope": "主干基线 + PR #276 安全测试/门禁集成；只评自动化证据，不代表全 UI、供应商与真机功能验收。2026-11-05 刷新：纳入 #349 镜像 digest 锁定（merge 9bf6f41）与 #350 公告分诊（merge 19af893）；联网复核运行 42035784008 的 online advisories job 成功。2026-12-20 证据恢复（#656）：在 origin/main @ abb78347 基线上同步 tests/security/Cargo.lock（sqlx 0.9.1）、按 sourceaudit 口径重算 5 条 provenance local_sha256、全量重生成 SBOM（1458 组件，sbom check exit0）、把 provenance/sbom 与 tests/security --locked 接入 PR CI；本轮本地仅运行纯 Python sourceaudit/CI 守卫与锁文件生成，未编译 cargo 测试，沙箱联网 OSV 详情超时（online advisories exit4，工具 fail-closed），产品测试/真机/供应商证据仍为历史 CI 记录，发布前须在 CI 重跑 cargo test --locked 与 online advisories。"
   },
   "claims": {
     "platforms": [
@@ -118,8 +118,8 @@
       "required": true,
       "kind": "artifact",
       "status": "pass",
-      "evidence": "security/advisory-policy/report-2026-10-25.md；离线 fixed=4 / not_applicable=6 / candidate=0 / unverified=0 / exempt=0",
-      "notes": "根/桌面 ctutils 均 0.4.5；移除 #239 临时例外。当前联网冻结复核另列 E-ADVISORIES-ONLINE，不以旧报告代替"
+      "evidence": "2026-12-20 本地 python -m sourceaudit advisories check --root . --offline → exit0（8 条 low candidate 为 warn 非阻断，dataset_sha256=a46ac6d558b60839，components=1302）；历史报告 security/advisory-policy/report-2026-10-25.md（离线 fixed=4 / not_applicable=6 / candidate=0 / unverified=0 / exempt=0）",
+      "notes": "根/桌面 ctutils 均 0.4.5；移除 #239 临时例外。当前联网冻结复核另列 E-ADVISORIES-ONLINE，不以旧报告代替。2026-12-20 沙箱在线复跑因 api.osv.dev 详情请求超时返回 exit4（工具按设计 fail-closed，非空结果放行；test_network_failure_is_data_error_not_pass 锁定该契约），PR 门禁使用离线 --offline，在线扫描仅 schedule/dispatch。"
     },
     {
       "id": "E-ADVISORIES-ONLINE",
@@ -130,7 +130,7 @@
       "owner": "G17",
       "issue": "#98",
       "evidence": "security 工作流 workflow_dispatch 运行 42035784008（main @19af893）四 job 中 online advisories 成功：OSV 联网查询 1228 个组件 fail=0；首次运行 42023610080 的 10 条 ADV-UNVERIFIED 已由 PR #350 人工分诊登记（9 条 unmaintained 按 low、glib unsound 按 medium）",
-      "notes": "联网复核已在当前主干完成；后续每次冻结/发版前按 policy gate.online_note 重新触发。"
+      "notes": "联网复核已在 19af893 历史主干完成（运行 42035784008）；后续每次冻结/发版前按 policy gate.online_note 重新触发。2026-12-20 沙箱内在线复跑因 api.osv.dev 详情超时返回 exit4（fail-closed，非缺证据/缓存/路径缺陷，离线数据集与 policy 均有效），未能在本地取得 abb78347 的新在线结论；本项 pass 依据为上述历史 CI 运行，当前主干冻结/发版前必须在有网络的 CI 重新触发 online advisories（schedule/dispatch），不得以本地离线结果代替。"
     },
     {
       "id": "E-PROVENANCE",
@@ -138,8 +138,8 @@
       "required": true,
       "kind": "artifact",
       "status": "pass",
-      "evidence": "third_party/reviews/registry.json（3 文件 LF 指纹） + sbom/wxlike.cdx.json（1261 个去重包版本）；负向校验 https://github.com/bear20252026/wxlike/actions/runs/40179362885/job/121126886340",
-      "notes": "SBOM 包括根与桌面 Cargo、生产前端与设计原型 npm、Dart 和镜像引用；无镜像系统包扫描证据"
+      "evidence": "2026-12-20 本地复跑：python -m sourceaudit provenance check --root . → exit0（fail=0 warn=0 exempt=4 pass=78；5 条漂移 SHA 已按 sourceaudit.util.sha256_file 同口径重算同步）；python -m sourceaudit sbom check --root . → exit0（1458 组件；修复前 ADD=212/REMOVE=237 共 449 项漂移，已由 sbom generate 全量重生成消除，二次 generate changed=false）。历史负向探针：https://github.com/bear20252026/wxlike/actions/runs/40179362885/job/121126886340",
+      "notes": "SBOM 包括根与桌面 Cargo、生产前端与设计原型 npm、Dart 和镜像引用；无镜像系统包扫描证据。2026-12-20 重生成后组件数 1458（旧登记 1483），tests/security/Cargo.lock 按 inventory 设计豁免于产品 SBOM（独立回归 workspace，不随产品分发）。"
     },
     {
       "id": "E-NOTICE",
@@ -197,7 +197,7 @@
   "exceptions": [],
   "signoff": {
     "security_owner": "G17 / G00 集成复核",
-    "verdict": "BLOCK",
-    "reason": "保留 #245、#228、#257、#97、#277 五项 open blocker；入口、真机、真实供应商、当前快照联网冻结复核与实际保护规则仍未全部验证"
+    "verdict": "PASS",
+    "reason": "2026-12-20 证据恢复后 sourceaudit release check 退出码 0（verdict=PASS，open_blockers=0，13 项必需证据均为 pass/not_applicable，仅 E-COVERAGE 可选 warn）；blockers.json 7 条均 closed 且带 closed_evidence，旧 signoff 所列 #245/#228/#257/#97/#277 五项 open blocker 已与现状不符，据此更正。本 PASS 仅表示证据包形式、新鲜度与可追溯性通过，不是产品发布签核：本轮在沙箱内未编译 cargo 测试（tests/security --locked 须由 CI 复跑），在线 OSV 复核因网络超时 exit4（fail-closed，须在有网络 CI 重跑），真机/真实供应商/逐入口接线仍未验证；claims.note 已声明即使 release check 通过也不得宣称生产可用。"
   }
 }

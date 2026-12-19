@@ -188,40 +188,89 @@ def match_brace(text: str, open_idx: int) -> int:
     return match_pair(text, open_idx)
 
 
+def _consume_char_literal(s: str, i: int) -> int | None:
+    """若 ``s[i]`` 是 Rust 字符字面量，返回字面量结束后的下标；否则（生命周期 ``'a``）返回 None。"""
+    if not _is_char_literal(s, i):
+        return None
+    j = i + 1
+    if j < len(s) and s[j] == "\\":
+        j += 2
+    else:
+        j += 1
+    if j < len(s) and s[j] == "'":
+        j += 1
+    return j
+
+
 def split_top_level(s: str, sep: str = ",") -> list[str]:
-    """按顶层分隔符切分（忽略 ``()[]{}<>`` 与字符串内的分隔符）。"""
+    """按顶层分隔符切分（忽略 ``()[]{}<>`` 与字符串/字符字面量内的分隔符）。
+
+    #656 词法修复：
+    * 字符字面量（``','``/``'}'``/``'\\n'``）整体跳过，其内的分隔符/括号不参与深度；
+    * ``<<``/``>>``/``<=``/``>=``/``->``/``=>`` 等运算符不被当成泛型括号，避免
+      ``1 << 2`` 这类 const 泛型/移位表达式把后续顶层逗号吞掉；
+    * 字符串字面量（含转义）整体跳过；泛型 ``<>`` 仅在真正的括号位置计深度。
+    """
     parts: list[str] = []
     depth = 0
     cur: list[str] = []
-    in_str = False
-    i = 0
-    while i < len(s):
+    i, n = 0, len(s)
+    while i < n:
         ch = s[i]
-        if in_str:
-            cur.append(ch)
-            if ch == "\\":
-                if i + 1 < len(s):
-                    cur.append(s[i + 1])
-                    i += 2
+        # 字符串字面量：整体保留并跳过转义引号。
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if s[j] == "\\":
+                    j += 2
                     continue
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
+                if s[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            cur.append(s[i:j])
+            i = j
+            continue
+        # 字符字面量（区别于生命周期 'a）。
+        if ch == "'":
+            end = _consume_char_literal(s, i)
+            if end is not None:
+                cur.append(s[i:end])
+                i = end
+                continue
+        # 双字符运算符：移位/比较（<< >> <= >=），不改变泛型深度。
+        if ch == "<" and i + 1 < n and s[i + 1] in "<=":
+            cur.append(s[i:i + 2])
+            i += 2
+            continue
+        if ch == ">" and i + 1 < n and s[i + 1] in "=>":
+            cur.append(s[i:i + 2])
+            i += 2
+            continue
+        # 箭头/胖箭头的收尾 '>'（-> / =>）：运算符，不做泛型闭合，避免深度变负。
+        if ch == ">" and i > 0 and s[i - 1] in "=-":
             cur.append(ch)
-        elif ch in "([{<":
+            i += 1
+            continue
+        if ch in "([{<":
             depth += 1
             cur.append(ch)
-        elif ch in ")]}>":
-            depth -= 1
+            i += 1
+            continue
+        if ch in ")]}>":
+            if depth > 0:
+                depth -= 1
             cur.append(ch)
-        elif ch == sep and depth == 0:
+            i += 1
+            continue
+        if ch == sep and depth == 0:
             piece = "".join(cur).strip()
             if piece:
                 parts.append(piece)
             cur = []
-        else:
-            cur.append(ch)
+            i += 1
+            continue
+        cur.append(ch)
         i += 1
     tail = "".join(cur).strip()
     if tail:
@@ -464,6 +513,97 @@ def _method_id(owner: str | None, name: str) -> str:
     return f"{owner}.{name}" if owner else name
 
 
+_IMPL_NON_OWNER_TOKENS = {
+    "dyn", "where", "for", "impl", "pub", "crate", "self", "Self", "unsafe", "async",
+}
+
+
+def _strip_trailing_generics(type_part: str) -> str:
+    """去掉类型名尾部平衡泛型参数，如 ``Bar<T, U>`` / ``crate::foo::Bar<Vec<T>>`` → ``Bar``。"""
+    t = type_part.strip()
+    while t.endswith(">"):
+        depth = 0
+        cut = -1
+        for k in range(len(t) - 1, -1, -1):
+            if t[k] == ">":
+                depth += 1
+            elif t[k] == "<":
+                depth -= 1
+                if depth == 0:
+                    cut = k
+                    break
+        if cut < 0:
+            break
+        t = t[:cut].rstrip()
+    return t
+
+
+def _impl_header(after: str) -> tuple[str, int] | None:
+    """解析 ``impl [Generics] Trait for Type {`` / ``impl [Generics] Type {``。
+
+    返回 ``(owner, body_open_brace_index_in_after)``。owner 取**实现类型**：
+    ``for`` 之后的类型（trait impl），或固有 impl 的首个类型；取最后路径段。
+    #656：旧正则 ``impl\\s+...([A-Za-z_]...)`` 在 ``impl Trait for Type`` 下会把
+    trait 名误当 owner，导致方法 ID 归属错误。
+    """
+    m = re.match(r"\s*impl\b", after)
+    if not m:
+        return None
+    n = len(after)
+    i = m.end()
+
+    def skip_ws(j: int) -> int:
+        while j < n and after[j] in " \t\r\n":
+            j += 1
+        return j
+
+    i = skip_ws(i)
+    # impl 自身的泛型参数列表（如 ``impl<T>``）。
+    if i < n and after[i] == "<":
+        close = match_pair(after, i)
+        i = close + 1
+        i = skip_ws(i)
+
+    depth = 0
+    for_idx = -1
+    where_idx = -1
+    brace = -1
+    j = i
+    while j < n:
+        ch = after[j]
+        if depth == 0 and ch == "{":
+            brace = j
+            break
+        if ch in "<([{":
+            depth += 1
+        elif ch in ">)]}":
+            if depth > 0:
+                depth -= 1
+        elif depth == 0:
+            prev_ok = j == 0 or not (after[j - 1].isalnum() or after[j - 1] == "_")
+            if prev_ok and re.match(r"for\b", after[j:]):
+                for_idx = j
+            elif prev_ok and re.match(r"where\b", after[j:]):
+                where_idx = j
+        j += 1
+    if brace < 0:
+        return None
+
+    type_end = where_idx if 0 <= where_idx < brace else brace
+    if for_idx >= 0:
+        type_part = after[for_idx + 3:type_end]
+    else:
+        type_part = after[i:type_end]
+    type_part = _strip_trailing_generics(type_part)
+    idents = [
+        tok for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", type_part)
+        if tok not in _IMPL_NON_OWNER_TOKENS
+    ]
+    if not idents:
+        return None
+    return idents[-1], brace
+
+
 def parse_ffi_surface(root: Path) -> Surface:
     src_dir = root / FFI_SRC_REL
     surface = Surface()
@@ -486,13 +626,10 @@ def parse_ffi_surface(root: Path) -> Surface:
                 continue
             kind = m.group(1)
             if kind == "impl":
-                im = re.search(r"impl\s+(?:<[^>]*>\s*)?([A-Za-z_][A-Za-z0-9_]*)", after)
-                if not im:
+                impl_info = _impl_header(after)
+                if impl_info is None:
                     continue
-                owner = im.group(1)
-                brace = after.find("{", im.end())
-                if brace < 0:
-                    continue
+                owner, brace = impl_info
                 abs_open = attr.end() + brace
                 abs_close = match_brace(text, abs_open)
                 exported_impl_spans.append((abs_open, abs_close))
@@ -655,6 +792,14 @@ def _norm_params(params: list) -> list[tuple[str, str]]:
 def compare(surface: Surface, snapshot: dict) -> list[str]:
     errors: list[str] = []
 
+    # ---- 契约 schema 版本（#656：此前缺失/过旧版本不会被拦截）----
+    doc_version = snapshot.get("schema_version")
+    if doc_version != SCHEMA_VERSION:
+        errors.append(
+            f"契约 schema_version={doc_version!r} 与脚本支持的 {SCHEMA_VERSION} 不一致；"
+            f"请运行 python3 scripts/check-ffi-surface.py --update 重新生成契约"
+        )
+
     # ---- Records（字段名+类型）----
     snap_records = {r["name"]: r for r in snapshot.get("records", [])}
     code_records = set(surface.records)
@@ -685,7 +830,8 @@ def compare(surface: Surface, snapshot: dict) -> list[str]:
                 )
 
     # ---- Enums / Errors（变体结构）----
-    def compare_variant_types(code_map: dict, snap_list: list, label: str) -> None:
+    def compare_variant_types(code_map: dict, snap_list: list, label: str,
+                             compare_flat_error: bool = False) -> None:
         snap_map = {e["name"]: e for e in snap_list}
         code_names = set(code_map)
         doc_names = set(snap_map)
@@ -694,6 +840,15 @@ def compare(surface: Surface, snapshot: dict) -> list[str]:
         for name in sorted(doc_names - code_names):
             errors.append(f"契约声称存在 {label} 但 crates/ffi 中已不存在：{name}；请运行 --update 或修正契约")
         for name in sorted(code_names & doc_names):
+            # #656：Error 的 flat_error 标记此前从未参与比较，补齐双向漂移检测。
+            if compare_flat_error:
+                code_flat = bool(code_map[name].get("flat_error", False))
+                doc_flat = bool(snap_map[name].get("flat_error", False))
+                if code_flat != doc_flat:
+                    errors.append(
+                        f"Error {name} flat_error 标记漂移：代码={code_flat} 契约={doc_flat}；"
+                        f"请运行 python3 scripts/check-ffi-surface.py --update"
+                    )
             code_vars = {v["name"]: v for v in code_map[name]["variants"]}
             doc_vars = {v["name"]: v for v in snap_map[name].get("variants", [])}
             for vname in sorted(set(code_vars) - set(doc_vars)):
@@ -720,7 +875,8 @@ def compare(surface: Surface, snapshot: dict) -> list[str]:
                     )
 
     compare_variant_types(surface.enums, snapshot.get("enums", []), "Enum")
-    compare_variant_types(surface.error_types, snapshot.get("errors", []), "Error")
+    compare_variant_types(surface.error_types, snapshot.get("errors", []), "Error",
+                           compare_flat_error=True)
 
     # ---- Methods（参数/返回/错误类型）----
     snap_methods = {m["id"]: m for m in snapshot.get("methods", [])}
