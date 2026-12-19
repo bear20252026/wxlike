@@ -880,7 +880,7 @@ fn run_cmd_write_missing_idempotency_key_rejected() {
         r#"msg.send={"conv":"g-1","text":"hi"}"#,
     ]);
     assert_eq!(code, 2, "{stderr}");
-    assert!(stderr.contains("idempotency_key"), "{stderr}");
+    assert!(stderr.contains("幂等键"), "{stderr}");
 }
 
 /// 过期 deadline 经 `run --cmd` 也被契约超时拦截（退出 6），不发请求。
