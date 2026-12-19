@@ -463,7 +463,7 @@ impl PgMessageStore {
         let cur_at = after.map(|c| c.last_at_ms as i64);
         let cur_conv = after.map(|c| c.conv_id.clone());
 
-        let mut query = sqlx::query(sql.as_str())
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(user)
             .bind(filter.archived.map(i64::from))
             .bind(filter.pinned.map(i64::from))
