@@ -91,7 +91,7 @@ impl PgLedgerRepo {
     /// 在仓储专属 runtime 上驱动一个 sqlx future（测试建/拆 schema 用）。
     ///
     /// 这是底层逃逸口，**不做**运行时上下文守卫；生产 trait 方法统一走
-    /// [`PgLedgerRepo::run`]。
+    /// 私有 `run` 守卫。
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         self.runtime.block_on(future)
     }
