@@ -279,7 +279,7 @@ fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
     assert_eq!(plan.protected.len(), 1);
     assert_eq!(plan.protected[0].key, "unsent-unique");
     assert!(plan.entries.iter().any(|entry| entry.recoverable));
-    let freed = service.execute_cache_plan(&plan).unwrap();
+    let freed = service.execute_cache_plan("u1", &plan).unwrap();
     assert!(freed > 0);
     assert!(!cache_dir.join("download-1").exists());
     assert!(service.authorize_read("u1", &done.object_id).is_ok());
@@ -287,6 +287,70 @@ fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
         .verify_object_digest(&done.object_id)
         .unwrap()
         .unwrap());
+}
+
+#[test]
+fn cache_execute_rejects_foreign_and_unbacked_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path());
+    let done = upload(
+        &service,
+        "u1",
+        "secret.txt",
+        "text/plain",
+        Purpose::File,
+        b"secret-bytes",
+    );
+    let cache_dir = dir.path().join("cache");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let victim = cache_dir.join("download-secret");
+    std::fs::write(&victim, b"cached").unwrap();
+
+    let forged_entry = |recoverable: bool, object_id: Option<String>| backup::CacheEntry {
+        key: "download-secret".into(),
+        object_id,
+        bytes: 12,
+        kind: backup::CacheKind::Downloaded,
+        recoverable,
+        reason: "forged".into(),
+    };
+    let forged_plan = |entries: Vec<backup::CacheEntry>| backup::CachePlan {
+        budget_bytes: 0,
+        total_bytes: 12,
+        reclaim_bytes: 12,
+        can_meet_budget: true,
+        entries,
+        protected: vec![],
+    };
+
+    // 1) 外人 u2 伪造 recoverable 计划、指向 u1 的对象：执行端必须拒绝删除。
+    let foreign = forged_plan(vec![forged_entry(true, Some(done.object_id.clone()))]);
+    let freed = service.execute_cache_plan("u2", &foreign).unwrap();
+    assert_eq!(freed, 0, "外人不得删除他人对象背书的缓存");
+    assert!(victim.exists(), "他人缓存文件必须保留");
+
+    // 2) 无 object_id 背书的条目，即使 recoverable=true 也不得按客户端 key 删。
+    let unbacked = forged_plan(vec![forged_entry(true, None)]);
+    let freed = service.execute_cache_plan("u1", &unbacked).unwrap();
+    assert_eq!(freed, 0, "无服务端对象背书的缓存不得删除");
+    assert!(victim.exists(), "无背书缓存文件必须保留");
+
+    // 3) 属主 u1 经 plan_cache 正规产出的计划仍可删除（正例不被误伤）。
+    let ok_plan = service
+        .plan_cache(
+            "u1",
+            0,
+            vec![backup::CacheCandidate {
+                key: "download-secret".into(),
+                object_id: Some(done.object_id.clone()),
+                bytes: 12,
+                kind: backup::CacheKind::Downloaded,
+            }],
+        )
+        .unwrap();
+    let freed = service.execute_cache_plan("u1", &ok_plan).unwrap();
+    assert!(freed > 0, "属主合法回收应成功");
+    assert!(!victim.exists());
 }
 
 #[test]
