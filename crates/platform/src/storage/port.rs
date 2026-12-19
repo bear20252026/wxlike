@@ -209,6 +209,50 @@ fn copy_quoted_body(
     }
 }
 
+/// 复制 PG E 转义字符串正文（`E'...'`，起始 `E'` 已写入 `out`）。
+/// 反斜杠转义下一字符（`\'`、`\\`），`''` 双写也是转义；内部 `?N` 原样保留。
+fn copy_e_quoted_body(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    while let Some(d) = chars.next() {
+        out.push(d);
+        if d == '\\' {
+            if let Some(escaped) = chars.next() {
+                out.push(escaped);
+            }
+            continue;
+        }
+        if d == '\'' {
+            if chars.peek() == Some(&'\'') {
+                if let Some(dup) = chars.next() {
+                    out.push(dup);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/// 复制美元引号正文（`$tag$...$tag$`，起始 `$tag$` 已写入 `out`），直到闭合标记。
+/// 未闭合时把剩余字符原样输出（不 panic、不吞字符）。
+fn copy_dollar_body(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    tag: &str,
+    out: &mut String,
+) {
+    let close = format!("${tag}$");
+    let mut buf = String::new();
+    // 循环体只消费当前字符 `c`、不再触碰 `chars`，用 `for ... by_ref()` 即可，
+    // 避免 `while let Some(c) = chars.next()` 触发 while_let_on_iterator。
+    for c in chars.by_ref() {
+        buf.push(c);
+        if buf.ends_with(&close) {
+            out.push_str(&buf);
+            return;
+        }
+    }
+    out.push_str(&buf);
+}
+
 /// 复制行注释正文到换行前（不含换行本身）；起始的第二个 `-` 由本函数消费。
 fn copy_line_comment(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
     if let Some(dash) = chars.next() {
@@ -280,6 +324,49 @@ fn convert_placeholders(sql: &str) -> String {
             continue;
         }
         match c {
+            // E 转义字符串：`E'...'` / `e'...'`，反斜杠转义，内部 `?N` 不转换。
+            'E' | 'e' if chars.peek() == Some(&'\'') => {
+                out.push(c);
+                // 必须消费开引号 `'`：否则 copy_e_quoted_body 会把开引号当正文，
+                // 遇下一个引号即误判闭合，导致内部 `?N` 被错误转换（#652 CI）。
+                chars.next();
+                out.push('\'');
+                copy_e_quoted_body(&mut chars, &mut out);
+            }
+            // 美元引号：`$tag$...$tag$`（含空 tag `$$`）；`$1` 等参数占位符不是引号。
+            '$' => {
+                let mut probe = String::from("$");
+                let mut tag = String::new();
+                if let Some(&next) = chars.peek() {
+                    if next == '$' {
+                        chars.next();
+                        probe.push('$');
+                        out.push_str(&probe);
+                        copy_dollar_body(&mut chars, "", &mut out);
+                        continue;
+                    }
+                    if next.is_ascii_alphabetic() || next == '_' {
+                        while let Some(&ch) = chars.peek() {
+                            if ch.is_ascii_alphanumeric() || ch == '_' {
+                                chars.next();
+                                tag.push(ch);
+                                probe.push(ch);
+                            } else {
+                                break;
+                            }
+                        }
+                        if chars.peek() == Some(&'$') {
+                            chars.next(); // 消费开引号的收尾 `$`
+                            probe.push('$');
+                            out.push_str(&probe);
+                            copy_dollar_body(&mut chars, &tag, &mut out);
+                            continue;
+                        }
+                    }
+                }
+                // 非美元引号（`$1` 参数、`$abc` 裸词等）：把探测消费的字符原样放回输出。
+                out.push_str(&probe);
+            }
             // 单引号字符串：复制到闭合引号，`''` 为转义引号。
             '\'' => {
                 out.push(c);
@@ -357,6 +444,14 @@ fn rewrite_insert_or_ignore(sql: &str) -> String {
 }
 
 fn pg_error(e: sqlx::Error) -> PlatformError {
+    // 唯一约束冲突（SQLSTATE 23505）是可判别客户端冲突（409），不能一律压成
+    // Storage 500 字符串——否则跨端口的唯一冲突在生产侧全部变成 500（#652 MEDIUM 8）。
+    // 与 `domain/repo/users/core.rs::pg_error` 同一分类口径。
+    if let Some(db) = e.as_database_error() {
+        if db.code().as_deref() == Some("23505") {
+            return PlatformError::Conflict(format!("postgres unique violation: {e}"));
+        }
+    }
     PlatformError::Storage(format!("postgres: {e}"))
 }
 
@@ -846,5 +941,46 @@ mod pg_sql_tests {
             <Option<i64> as ToParam>::null_param(),
             Param::NullInt
         ));
+    }
+
+    #[test]
+    fn placeholders_inside_dollar_quoted_strings_are_untouched() {
+        let sql = "SELECT $$?1$$ AS a, $tag$?2$tag$ AS b, $x1$?3$x1$ AS c, ?4 AS id";
+        let out = pg_sql(sql);
+        assert!(out.contains("$$?1$$"), "{out}");
+        assert!(out.contains("$tag$?2$tag$"), "{out}");
+        assert!(out.contains("$x1$?3$x1$"), "{out}");
+        assert!(out.contains("$4"), "{out}");
+        assert!(!out.contains("$$$1"), "{out}");
+    }
+
+    #[test]
+    fn placeholders_inside_e_escaped_string_are_untouched() {
+        let sql = "SELECT E'?1 \\'?2' AS note, ?3 AS id";
+        let out = pg_sql(sql);
+        assert!(out.contains("E'?1 \\'?2'"), "{out}");
+        assert!(out.contains("$3"), "{out}");
+        assert!(!out.contains("E'$1"), "{out}");
+    }
+
+    #[test]
+    fn pg_parameter_dollar_number_is_not_treated_as_quote() {
+        let sql = "SELECT $1 AS id, $$x$$ AS lit";
+        let out = pg_sql(sql);
+        assert!(out.contains("$1 AS id"), "{out}");
+        assert!(out.contains("$$x$$"), "{out}");
+    }
+
+    #[test]
+    fn upsert_rewrite_runs_after_dollar_and_e_literals() {
+        // 美元引号/E 串内的 ?N 不转换，且 upsert 自引用重写不得改写字符串内部。
+        let sql = "INSERT INTO t(id, note) VALUES(?1, $$a ?2 b$$) \
+                   ON CONFLICT (id) DO UPDATE SET note = note || E'?3' RETURNING id";
+        let out = pg_sql(sql);
+        assert!(out.contains("$1"), "{out}");
+        assert!(out.contains("$$a ?2 b$$"), "{out}");
+        assert!(out.contains("E'?3'"), "{out}");
+        assert!(out.contains("SET note = t.note || E'?3'"), "{out}");
+        assert!(out.contains("RETURNING id"), "{out}");
     }
 }
