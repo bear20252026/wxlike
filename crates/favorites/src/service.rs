@@ -284,10 +284,17 @@ impl Favorites {
         conn.execute(
             "INSERT INTO notes(id,user_id,client_id,title,body,version,created_at,updated_at)
              VALUES(?1,?2,?3,?4,?5,1,?6,?6)",
-            // 直接绑定 Option<&str>：无客户端幂等键时存 NULL（而非空串），
-            // 与部分唯一索引 `idx_notes_client ... WHERE client_id IS NOT NULL` 对齐，
+            // 无客户端幂等键时存空串（列 NOT NULL DEFAULT ''），
+            // 与部分唯一索引 `idx_notes_client ... WHERE client_id <> ''` 对齐，
             // 避免多个无键笔记因空串冲突（#654 HIGH 8）。
-            params![server_id, user, client_key, title, body, now],
+            params![
+                server_id,
+                user,
+                client_key.as_deref().unwrap_or(""),
+                title,
+                body,
+                now
+            ],
         )?;
         drop(conn);
         self.note_get(user, &server_id)
