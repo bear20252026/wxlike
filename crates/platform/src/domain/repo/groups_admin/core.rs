@@ -11,7 +11,7 @@
 //! * 管理侧编排、权限校验与事务边界仍在 `domain::groups_admin`。
 
 use crate::error::{PlatformError, Result};
-use crate::storage::StorageConnection;
+use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect};
 
 /// 群公告行；业务上限与管理员断言留在 domain。
 pub(in crate::domain) struct AnnouncementRecord {
@@ -187,18 +187,6 @@ pub(in crate::domain) fn join_approval(c: &StorageConnection<'_>, group: &str) -
         .ok_or(PlatformError::NotFound)
 }
 
-pub(in crate::domain) fn upsert_join_request(
-    c: &StorageConnection<'_>,
-    group: &str,
-    user: &str,
-    now: i64,
-) -> Result<()> {
-    let exec = crate::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::upsert_group_join_request_via(&exec, group, user, now)
-        .map_err(PlatformError::from)
-        .map(|_| ())
-}
-
 pub(in crate::domain) fn join_requests(
     c: &StorageConnection<'_>,
     group: &str,
@@ -215,28 +203,60 @@ pub(in crate::domain) fn join_requests(
         .collect())
 }
 
-/// 读某用户在某群的入群申请状态（`pending`/`approved`/`rejected`）；无行 = None。
-pub(in crate::domain) fn join_request_status(
+/// 事务内锁定某用户在某群的申请行并返回当前状态（#652 HIGH 6）。
+///
+/// PG 用 `SELECT ... FOR UPDATE` 锁住 `group_join_requests` 行，使并发的
+/// approve/reject/token 入群在同一申请行上串行；SQLite 写事务由进程内
+/// Mutex 串行，且不支持 `FOR UPDATE`，退化为普通读取。无申请行返回 `None`。
+pub(in crate::domain) fn lock_join_request_status(
     c: &StorageConnection<'_>,
     group: &str,
     user: &str,
 ) -> Result<Option<String>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::group_join_request_status_via(&exec, group, user)
-        .map_err(PlatformError::from)
+    let sql = match c.dialect() {
+        StorageDialect::Postgres => {
+            "SELECT status FROM group_join_requests WHERE group_id = ?1 AND user_id = ?2 FOR UPDATE"
+        }
+        StorageDialect::Sqlite => {
+            "SELECT status FROM group_join_requests WHERE group_id = ?1 AND user_id = ?2"
+        }
+    };
+    c.query_row(sql, params![group, user], |r| r.get::<_, String>(0))
+        .optional()
 }
 
-/// 无条件更新申请状态（管理员显式批准/驳回，允许从 rejected 重新批准）。
-pub(in crate::domain) fn update_join_request_status(
+/// 条件更新申请状态（CAS）：仅当当前状态等于 `expected` 时翻转为 `next`，
+/// 返回受影响行数。调用方在事务内已持申请行锁，正常应为 1；0 表示状态被
+/// 并发改动（锁外读/异常路径），调用方必须按错误处理，不得静默当成功。
+pub(in crate::domain) fn cas_join_request_status(
     c: &StorageConnection<'_>,
     group: &str,
     user: &str,
-    status: &str,
-) -> Result<()> {
-    let exec = crate::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::update_group_join_request_status_via(&exec, group, user, status)
-        .map_err(PlatformError::from)
-        .map(|_| ())
+    expected: &str,
+    next: &str,
+) -> Result<usize> {
+    c.execute(
+        "UPDATE group_join_requests SET status = ?1 \
+         WHERE group_id = ?2 AND user_id = ?3 AND status = ?4",
+        params![next, group, user, expected],
+    )
+}
+
+/// 仅在申请行不存在时插入 `pending`（`ON CONFLICT DO NOTHING`），返回受影响
+/// 行数。并发 token 入群同时插入时，败者影响 0 行，由调用方回读当前状态分支，
+/// 绝不能把已决的 `rejected`/`approved` 覆回 `pending`（#652 HIGH 6）。
+pub(in crate::domain) fn insert_join_request_pending_if_absent(
+    c: &StorageConnection<'_>,
+    group: &str,
+    user: &str,
+    now: i64,
+) -> Result<usize> {
+    c.execute(
+        "INSERT INTO group_join_requests(group_id, user_id, status, requested_at) \
+         VALUES(?1, ?2, 'pending', ?3) \
+         ON CONFLICT(group_id, user_id) DO NOTHING",
+        params![group, user, now],
+    )
 }
 
 /// 落一条 @提及（同一消息对同一被提及者幂等，靠主键 ON CONFLICT DO NOTHING）。
