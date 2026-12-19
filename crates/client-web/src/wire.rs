@@ -225,7 +225,12 @@ impl WireFrame {
         }
         // 解码期再挂同一字节上限：bincode 内部长度前缀（Vec/String）声明的
         // 长度也不能越过协议上限，超限在读取阶段即失败（纵深防御）。
-        let options = bincode::DefaultOptions::new().with_limit(MAX_FRAME_BYTES as u64);
+        // 配置必须与 `bincode::serialize` 一致（固定宽度整数 + 允许尾随字节），
+        // 否则默认 varint 解码会解不开既有帧；`with_limit` 需引入 Options trait。
+        let options = bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .allow_trailing_bytes()
+            .with_limit(MAX_FRAME_BYTES as u64);
         options
             .deserialize(bytes)
             .map_err(|err| format!("bincode decode: {err}"))
