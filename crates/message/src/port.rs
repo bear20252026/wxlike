@@ -40,8 +40,8 @@ use std::pin::Pin;
 
 use crate::model::{MailChange, MailMessage, MemberChange, OwnerType};
 use crate::{
-    ConversationCursor, ConversationFilter, ConversationPage, ConversationScope, MailError,
-    MessageStore, PgMessageError, PgMessageStore,
+    ConvPrefs, ConversationCursor, ConversationFilter, ConversationPage, ConversationScope,
+    MailError, MessageStore, PgMessageError, PgMessageStore, PrefField,
 };
 
 /// 跨后端统一的信箱端口错误。
@@ -139,6 +139,16 @@ pub trait MessageStorePort: Send + Sync {
         after: Option<&'a ConversationCursor>,
         limit: usize,
     ) -> MessageStorePortFuture<'a, ConversationPage>;
+
+    /// 设置会话归档偏好（仅 `archived` 字段）：会话投影缺失时返回底层 `BadOwner`；
+    /// 重复写同值不递增 version。对齐 SQLite `MessageStore::set_conversation_pref`
+    /// 与 PG `PgMessageStore::set_archived`。
+    fn set_conversation_archived<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        archived: bool,
+    ) -> MessageStorePortFuture<'a, ConvPrefs>;
 
     /// normal 通道追加：注册表校验 → 事务内分配 seq 并写时间线与会话投影。
     ///
@@ -390,6 +400,29 @@ impl MessageStorePort for MessageStore {
                     Some(ids) => ConversationScope::Only(ids),
                 };
                 MessageStore::conversations(s, &user, scope, filter, after.as_ref(), limit)
+            })
+            .await
+        })
+    }
+
+    fn set_conversation_archived<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        archived: bool,
+    ) -> MessageStorePortFuture<'a, ConvPrefs> {
+        let store = self.clone();
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::set_conversation_pref(
+                    s,
+                    &user,
+                    &conv_id,
+                    PrefField::Archived,
+                    archived,
+                )
             })
             .await
         })
@@ -733,6 +766,21 @@ impl MessageStorePort for PgMessageStore {
         let after = after.cloned();
         Box::pin(async move {
             PgMessageStore::conversations(self, &user, scope, filter, after.as_ref(), limit)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn set_conversation_archived<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        archived: bool,
+    ) -> MessageStorePortFuture<'a, ConvPrefs> {
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            PgMessageStore::set_archived(self, &user, &conv_id, archived)
                 .await
                 .map_err(Into::into)
         })

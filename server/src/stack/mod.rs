@@ -174,6 +174,32 @@ fn spawn_g07_workers(
     ]
 }
 
+/// 组合根信箱 + platform 装配：SQLite 共享同一 `MessageStore` 实例（端口与
+/// platform 归档/已读投影同源，避免各开一份内存库导致 404）；PG 只连
+/// `PgMessageStore` 端口并经 `with_message_port` 注入，不触碰 SQLite 信箱。
+async fn open_message_wiring(
+    message_backend: &crate::message_backend::MessageBackend,
+    db_path: Option<&str>,
+) -> anyhow::Result<(Arc<dyn wxlike_message::MessageStorePort>, Arc<Platform>)> {
+    match message_backend {
+        crate::message_backend::MessageBackend::Sqlite => {
+            let mailbox = Arc::new(wxlike_message::MessageStore::open(db_path)?);
+            let port: Arc<dyn wxlike_message::MessageStorePort> = mailbox.clone();
+            let platform = Platform::open_with(db_path, platform_options_from_env())?
+                .with_message_store(mailbox)
+                .shared();
+            Ok((port, platform))
+        }
+        _ => {
+            let port = crate::message_backend::open_message_port(message_backend, db_path).await?;
+            let platform = Platform::open_with(db_path, platform_options_from_env())?
+                .with_message_port(port.clone())
+                .shared();
+            Ok((port, platform))
+        }
+    }
+}
+
 /// 起栈。
 ///
 /// 这个函数只做**编排**：读配置 → 开存储 → 起 hub → 拼路由 → 起 HTTP。
@@ -185,16 +211,8 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     crate::message_backend::ensure_stack_message_backend(&message_backend)?;
 
     let router = build_mq_router(&opts.mq_mode).await?;
-    // 组合根信箱：先构建后端中立端口，再注入 platform 投影与 hub 写路径。
-    // SQLite 分支由 helper 打开共享 `MessageStore`（端口背后同源）；PG 分支只连
-    // `PgMessageStore`，不另开 SQLite 信箱。platform 的归档/已读投影走同一端口，
-    // 避免平台自开一份独立内存库导致 `/api/conv/{conv}/archive` 404。
-    let message_port =
-        crate::message_backend::open_message_port(&message_backend, opts.db_path.as_deref())
-            .await?;
-    let platform = Platform::open_with(opts.db_path.as_deref(), platform_options_from_env())?
-        .with_message_port(message_port.clone())
-        .shared();
+    let (message_port, platform) =
+        open_message_wiring(&message_backend, opts.db_path.as_deref()).await?;
 
     let store = Arc::new(Store::open(opts.db_path.as_deref())?);
     let offline = wxlike_net::offline::SqliteOffline::open(opts.db_path.as_deref(), 5_000)?;
