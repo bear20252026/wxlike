@@ -4,14 +4,17 @@
 use super::*;
 
 use crate::error::{PlatformError, Result};
+use crate::storage::StorageConnection;
 use crate::validate;
 use crate::Platform;
 
 use crate::domain::repo::communities::{
-    channel_ids as repo_channel_ids, channel_role_raw as repo_channel_role,
+    channel_community as repo_channel_community, channel_ids as repo_channel_ids,
+    channel_kind as repo_channel_kind, channel_role_raw as repo_channel_role,
     channel_roles_raw as repo_channel_roles_raw, community_member_ids as repo_community_member_ids,
-    delete_channel_role as repo_delete_channel_role, insert_channel as repo_insert_channel,
-    list_channels as repo_list_channels, upsert_channel_role as repo_upsert_channel_role,
+    community_role as repo_community_role, delete_channel_role as repo_delete_channel_role,
+    insert_channel as repo_insert_channel, list_channels as repo_list_channels,
+    upsert_channel_role as repo_upsert_channel_role,
 };
 
 fn valid_kind(kind: &str) -> bool {
@@ -21,28 +24,14 @@ fn valid_kind(kind: &str) -> bool {
 impl Platform {
     // ---- 频道角色（C2）----
 
-    /// 频道专属的那一行；没有行 = 继承社区角色。
-    fn channel_role_row(&self, channel: &str, user: &str) -> Result<Option<ChannelRole>> {
-        let c = self.db().acquire();
-        let stored = repo_channel_role(&c, channel, user)?;
-        Ok(stored.and_then(|s| ChannelRole::parse(&s)))
-    }
-
     /// 有效频道角色：专属行优先，其次继承社区角色，都不是成员 = `None`。
     pub(crate) fn effective_channel_role(
         &self,
         channel: &str,
         user: &str,
     ) -> Result<Option<ChannelRole>> {
-        if let Some(role) = self.channel_role_row(channel, user)? {
-            return Ok(Some(role));
-        }
-        let Some(community) = self.channel_community(channel)? else {
-            return Err(PlatformError::NotFound);
-        };
-        Ok(self
-            .community_role(&community, user)?
-            .map(ChannelRole::from_community))
+        let c = self.db().acquire();
+        effective_channel_role_on_port(&c, channel, user)
     }
 
     /// 频道内的权限点判定（与 `Platform::can` 同形状：没权限返回 false，
@@ -66,31 +55,25 @@ impl Platform {
         user: &str,
         perm: crate::domain::perms::Perm,
     ) -> Result<ChannelRole> {
-        let role = self
-            .effective_channel_role(channel, user)?
-            .ok_or(PlatformError::Forbidden)?;
-        if channel_role_perms(role).contains(&perm) {
-            Ok(role)
-        } else {
-            Err(PlatformError::Forbidden)
-        }
+        let c = self.db().acquire();
+        require_channel_perm_on_port(&c, channel, user, perm)
     }
 
-    /// 发消息要过的三道闸：客户端可发类型 → 类型权限点（文字 / 附件）→ 频道形态。
-    fn require_send_allowed(&self, channel: &str, user: &str, type_id: &str) -> Result<()> {
-        if !CLIENT_SENDABLE.contains(&type_id) {
-            return Err(PlatformError::BadInput(
-                "kind must be text|image|msg.file|msg.sticker|msg.voice|msg.video",
-            ));
-        }
-        let by_type = perm_for_type(type_id).ok_or(PlatformError::BadInput(
-            "message type not allowed in a channel",
-        ))?;
-        self.require_in_channel(channel, user, by_type)?;
-        if self.channel_kind(channel)?.as_deref() == Some("announce") {
-            self.require_in_channel(channel, user, crate::domain::perms::Perm::PostInAnnounce)?;
-        }
-        Ok(())
+    /// ADR-28：async 域方法里的频道权限闸门走 blocking pool（端口版），
+    /// 不在 tokio worker 上同步 acquire / 查库；闭包只拿端口，不跨 await 持守卫。
+    pub(super) async fn require_in_channel_offloaded(
+        &self,
+        channel: &str,
+        user: &str,
+        perm: crate::domain::perms::Perm,
+    ) -> Result<()> {
+        let channel = channel.to_owned();
+        let user = user.to_owned();
+        self.db()
+            .offload_port(move |port| {
+                require_channel_perm_on_port(port, &channel, &user, perm).map(|_| ())
+            })
+            .await
     }
     // ---- 频道 ----
 
@@ -149,7 +132,16 @@ impl Platform {
     ) -> Result<(u64, String)> {
         let channel = validate::id(channel)?;
         let actor = validate::id(actor)?;
-        self.require_send_allowed(channel, actor, type_id)?;
+        // ADR-28：发消息前三道闸（类型白名单 / 类型权限 / 频道形态）都是同步
+        // 读库与纯判定，整体进 blocking pool，不在 tokio worker 上直接 lock。
+        let channel_owned = channel.to_owned();
+        let actor_owned = actor.to_owned();
+        let type_owned = type_id.to_owned();
+        self.db()
+            .offload_port(move |port| {
+                send_allowed_on_port(port, &channel_owned, &actor_owned, &type_owned)
+            })
+            .await?;
         if text.is_empty() || text.chars().count() > 5_000 {
             return Err(PlatformError::BadInput("text required"));
         }
@@ -306,10 +298,19 @@ impl Platform {
         limit: usize,
     ) -> Result<(Vec<wxlike_message::MailMessage>, Option<u64>)> {
         let channel = validate::id(channel)?;
-        let Some(community) = self.channel_community(channel)? else {
-            return Err(PlatformError::NotFound);
-        };
-        self.require_member(&community, user)?;
+        // ADR-28：频道存在性 + 社区成员闸门是同步读库，整体进 blocking pool；
+        // 顺序保持"先频道 NotFound，再成员 Forbidden"。
+        let channel_owned = channel.to_owned();
+        let user_owned = user.to_owned();
+        self.db()
+            .offload_port(move |port| {
+                let community =
+                    repo_channel_community(port, &channel_owned)?.ok_or(PlatformError::NotFound)?;
+                repo_community_role(port, &community, &user_owned)?
+                    .ok_or(PlatformError::Forbidden)?;
+                Ok(())
+            })
+            .await?;
         let store = self
             .message_port()
             .ok_or_else(|| PlatformError::Mail("message store unavailable".into()))?;
@@ -357,4 +358,67 @@ impl Platform {
         let c = self.db().acquire();
         repo_community_member_ids(&c, community)
     }
+}
+
+/// 端口版 `Platform::effective_channel_role`：专属行优先，否则继承社区角色；
+/// 频道不存在返回 `NotFound`（与同步版一致）。
+fn effective_channel_role_on_port(
+    port: &StorageConnection<'_>,
+    channel: &str,
+    user: &str,
+) -> Result<Option<ChannelRole>> {
+    if let Some(role_str) = repo_channel_role(port, channel, user)? {
+        if let Some(role) = ChannelRole::parse(&role_str) {
+            return Ok(Some(role));
+        }
+    }
+    let Some(community) = repo_channel_community(port, channel)? else {
+        return Err(PlatformError::NotFound);
+    };
+    Ok(repo_community_role(port, &community, user)?.map(ChannelRole::from_community))
+}
+
+/// 端口版 `Platform::require_in_channel`：非成员 / 缺权限点均为 403。
+fn require_channel_perm_on_port(
+    port: &StorageConnection<'_>,
+    channel: &str,
+    user: &str,
+    perm: crate::domain::perms::Perm,
+) -> Result<ChannelRole> {
+    let role =
+        effective_channel_role_on_port(port, channel, user)?.ok_or(PlatformError::Forbidden)?;
+    if channel_role_perms(role).contains(&perm) {
+        Ok(role)
+    } else {
+        Err(PlatformError::Forbidden)
+    }
+}
+
+/// 发消息闸门的同步 DB / 纯判定部分（ADR-28：在 blocking pool 的端口上执行）。
+/// 顺序与旧 `Platform::require_send_allowed` 一致：客户端可发类型 → 类型权限点
+/// → 频道形态（announce 额外要求 `PostInAnnounce`）。
+fn send_allowed_on_port(
+    port: &StorageConnection<'_>,
+    channel: &str,
+    user: &str,
+    type_id: &str,
+) -> Result<()> {
+    if !CLIENT_SENDABLE.contains(&type_id) {
+        return Err(PlatformError::BadInput(
+            "kind must be text|image|msg.file|msg.sticker|msg.voice|msg.video",
+        ));
+    }
+    let by_type = perm_for_type(type_id).ok_or(PlatformError::BadInput(
+        "message type not allowed in a channel",
+    ))?;
+    require_channel_perm_on_port(port, channel, user, by_type)?;
+    if repo_channel_kind(port, channel)?.as_deref() == Some("announce") {
+        require_channel_perm_on_port(
+            port,
+            channel,
+            user,
+            crate::domain::perms::Perm::PostInAnnounce,
+        )?;
+    }
+    Ok(())
 }

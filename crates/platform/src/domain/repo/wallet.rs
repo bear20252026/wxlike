@@ -335,8 +335,10 @@ pub(in crate::domain) fn unsettled_escrow(
     conn: &StorageConnection<'_>,
     user_id: &str,
 ) -> Result<i64> {
+    // PG 上 `SUM(bigint)` 返回 NUMERIC，`FromStorage i64` 无法解码；显式
+    // `CAST(... AS BIGINT)` 让 SQLite/PG 都稳定返回 8 字节整数（#652 CI A6）。
     let escrow = conn.query_row(
-        "SELECT COALESCE(SUM(total - claimed_total), 0) FROM redpackets \
+        "SELECT CAST(COALESCE(SUM(total - claimed_total), 0) AS BIGINT) FROM redpackets \
          WHERE from_uid = ?1 AND status = 'open' AND total > claimed_total",
         params![user_id],
         |r| r.get::<_, i64>(0),
