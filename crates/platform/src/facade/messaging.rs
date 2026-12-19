@@ -18,10 +18,15 @@ impl MessagingPrefs for Platform {
 ///
 /// 四条都围绕"这个会话的信箱现在读到哪了"，调用方是 client、message、ui
 /// 与 server；不需要认识平台其余面。
+///
+/// W1c 方向 2：`conv_unread` / `mark_conv_read` 已随平台投影端口化改为 async
+/// （内部走 `MessageStorePort`）；`conv_sync` 因五层 `sync_plan` 尚未进端口，
+/// 仍为同步具体句柄路径。
+#[async_trait::async_trait]
 pub trait MailboxRead {
-    fn conv_unread(&self, user_id: &str, conv: &str) -> Result<crate::UnreadView>;
+    async fn conv_unread(&self, user_id: &str, conv: &str) -> Result<crate::UnreadView>;
     fn conv_sync(&self, user_id: &str, conv: &str, client_version: u64) -> Result<crate::SyncView>;
-    fn mark_conv_read(
+    async fn mark_conv_read(
         &self,
         user_id: &str,
         conv: &str,
@@ -30,22 +35,23 @@ pub trait MailboxRead {
     fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType>;
 }
 
+#[async_trait::async_trait]
 impl MailboxRead for Platform {
-    fn conv_unread(&self, user_id: &str, conv: &str) -> Result<crate::UnreadView> {
-        Platform::conv_unread(self, user_id, conv)
+    async fn conv_unread(&self, user_id: &str, conv: &str) -> Result<crate::UnreadView> {
+        Platform::conv_unread(self, user_id, conv).await
     }
 
     fn conv_sync(&self, user_id: &str, conv: &str, client_version: u64) -> Result<crate::SyncView> {
         Platform::conv_sync(self, user_id, conv, client_version)
     }
 
-    fn mark_conv_read(
+    async fn mark_conv_read(
         &self,
         user_id: &str,
         conv: &str,
         upto: Option<u64>,
     ) -> Result<crate::UnreadView> {
-        Platform::mark_conv_read(self, user_id, conv, upto)
+        Platform::mark_conv_read(self, user_id, conv, upto).await
     }
 
     fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType> {

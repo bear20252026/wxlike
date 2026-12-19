@@ -14,7 +14,7 @@ use wxlike_platform::CommunityOps;
 
 use common::{app, call, platform, req, signup};
 
-fn seed_channel(
+async fn seed_channel(
     state: &wxlike_platform::PlatformState,
     alice: &str,
     bob: &str,
@@ -30,6 +30,7 @@ fn seed_channel(
     for i in 0..n {
         state
             .send_channel_message(&ch, alice, "text", &format!("m{i}"))
+            .await
             .expect("send");
     }
     ch
@@ -63,7 +64,7 @@ async fn out_of_order_ack_never_rolls_back() {
     let app = app(state.clone());
     let (alice, _ta) = signup(&app, "alice").await;
     let (bob, tb) = signup(&app, "bob").await;
-    let ch = seed_channel(&state, &alice, &bob, 6);
+    let ch = seed_channel(&state, &alice, &bob, 6).await;
 
     // 先读到 3：head=6，未读 3。
     let (status, body) = post_read(&app, &ch, &tb, Some(3)).await;
@@ -95,7 +96,7 @@ async fn concurrent_acks_finalize_at_max_seq() {
     let app = app(state.clone());
     let (alice, _ta) = signup(&app, "alice").await;
     let (bob, tb) = signup(&app, "bob").await;
-    let ch = seed_channel(&state, &alice, &bob, 10);
+    let ch = seed_channel(&state, &alice, &bob, 10).await;
 
     let app1 = app.clone();
     let app2 = app.clone();

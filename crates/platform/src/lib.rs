@@ -305,6 +305,18 @@ impl From<wxlike_message::MailError> for PlatformError {
     }
 }
 
+/// W1c：端口错误折成平台错误。SQLite 后端的 `Sqlite(MailError)` 复用既有
+/// [`From<wxlike_message::MailError>`] 映射（`Storage` → `Sqlite`，其余 → `Mail`）；
+/// PG / 阻塞任务等端口层错误统一进 `Mail`（邮箱子系统故障，5xx，不向客户端泄漏细节）。
+impl From<wxlike_message::MessageStorePortError> for PlatformError {
+    fn from(e: wxlike_message::MessageStorePortError) -> Self {
+        match e {
+            wxlike_message::MessageStorePortError::Sqlite(mail) => Self::from(mail),
+            other => Self::Mail(other.to_string()),
+        }
+    }
+}
+
 pub struct Platform {
     db: Db,
     options: PlatformOptions,
@@ -321,13 +333,27 @@ pub struct Platform {
     governance: crate::domain::governance::GovernanceLinks,
     /// swappable object store behind `/api/media` (WP-05).
     media: std::sync::Mutex<Arc<dyn crate::domain::media::MediaStore>>,
-    /// P3 支柱 C 频道时间线的读扩散信箱。
+    /// W1c 方向 2：后端中立信箱端口（async）。平台投影中已端口化的读/写
+    /// （未读、已读回执、频道 append/fetch、话题 head_seq）走它。
     ///
     /// 必须是**同一个实例**：`MessageStore::open(None)` 每次都给一份独立的内存库，
     /// 于是"归档/已读/未读"这类写在信箱里的状态，会在 platform 自开的那份里
     /// 找不到投影（`POST /api/conv/{conv}/archive` 直接 404）。起栈时由
-    /// [`Platform::with_message_store`] 把 hub 用的那个实例注入进来。
-    message_store: Option<std::sync::Arc<wxlike_message::MessageStore>>,
+    /// [`Platform::with_message_port`]（过渡期也可用 [`Platform::with_message_store`]
+    /// shim）把 hub 用的那个信箱包成端口注入进来。
+    message_store: Option<std::sync::Arc<dyn wxlike_message::MessageStorePort>>,
+    /// W1c 过渡桥：尚未进入 [`wxlike_message::MessageStorePort`] 的 SQLite
+    /// 专属操作——`append_ephemeral`（红包卡片）、`reset_member_snapshot`
+    /// （频道/群成员快照重置）、`set_conversation_pref`（会话归档偏好写）、
+    /// `sync_plan`（五层同步指令）、`sender_of`/`withdraw_as`（管理员撤回）——
+    /// 仍需具体 [`wxlike_message::MessageStore`]。
+    ///
+    /// 仅 SQLite 默认路径存在：由 `in_memory_with`/`open_with` 默认创建，
+    /// [`Platform::with_message_store`] shim 注入同一 `Arc`。待 `crates/message`
+    /// 补齐上述端口方法后，本字段与 [`Platform::message_store`] 具体访问器一并移除。
+    /// PG 全栈在这些方法补端口前由 server 组合根 fail-closed
+    /// （见 `server/src/message_backend.rs`）。
+    sqlite_mailbox: Option<std::sync::Arc<wxlike_message::MessageStore>>,
     /// P4 风控前置层（ADR-20 第一层）：进程内滑动窗口，不落库。
     risk: wxlike_risk::RiskEngine,
     /// P4 审核能力层（ADR-20 第二层）：模式可热切换。
@@ -376,6 +402,7 @@ impl Platform {
         >::new()));
         let governance =
             crate::domain::governance::GovernanceLinks::open(None, None, Arc::clone(&group_cache))?;
+        let sqlite_mailbox = std::sync::Arc::new(wxlike_message::MessageStore::open(None)?);
         Ok(Self {
             db: Db::open(None)?,
             options,
@@ -386,9 +413,10 @@ impl Platform {
             media: std::sync::Mutex::new(Arc::new(crate::domain::media::LocalDirStore::new(
                 temp_media_dir(),
             ))),
-            message_store: Some(std::sync::Arc::new(wxlike_message::MessageStore::open(
-                None,
-            )?)),
+            message_store: Some(
+                sqlite_mailbox.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>
+            ),
+            sqlite_mailbox: Some(sqlite_mailbox),
             calls: CallRegistry::default(),
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
@@ -435,6 +463,7 @@ impl Platform {
             db.postgres_pool(),
             Arc::clone(&group_cache),
         )?;
+        let sqlite_mailbox = std::sync::Arc::new(wxlike_message::MessageStore::open(path)?);
         Ok(Self {
             db,
             options,
@@ -444,9 +473,10 @@ impl Platform {
             media: std::sync::Mutex::new(Arc::new(crate::domain::media::LocalDirStore::new(
                 crate::domain::media::default_media_dir(),
             ))),
-            message_store: Some(std::sync::Arc::new(wxlike_message::MessageStore::open(
-                path,
-            )?)),
+            message_store: Some(
+                sqlite_mailbox.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>
+            ),
+            sqlite_mailbox: Some(sqlite_mailbox),
             calls: CallRegistry::default(),
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
@@ -463,9 +493,30 @@ impl Platform {
     /// 不注入时 platform 自开一份：文件库模式下两边指向同一文件、行为一致；
     /// 内存模式（`MessageStore::open(None)`）下两份内存库互不可见，
     /// 归档/已读这类写在信箱里的状态会查不到投影。起栈必须注入。
+    ///
+    /// W1c 兼容 shim：具体 SQLite 信箱同时包成端口注入 [`Self::message_store`]，
+    /// 并保留具体句柄到 `sqlite_mailbox`，供尚未端口化的 SQLite 专属操作
+    /// （成员快照 / 会话偏好 / ephemeral / 管理员撤回 / 五层 sync）使用。
+    /// 新装配代码请改用 [`Self::with_message_port`]。
     pub fn with_message_store(
         mut self,
         store: std::sync::Arc<wxlike_message::MessageStore>,
+    ) -> Self {
+        self.message_store =
+            Some(store.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>);
+        self.sqlite_mailbox = Some(store);
+        self
+    }
+
+    /// W1c 方向 2：注入后端中立信箱端口（SQLite 或 PG）。
+    ///
+    /// 端口用于已 async 化的平台投影（未读 / 已读回执 / 频道 append·fetch /
+    /// 话题 head_seq）。注意：尚未进入 [`wxlike_message::MessageStorePort`]
+    /// 的 SQLite 专属写操作仍走 [`Self::message_store`] 具体句柄；PG 全栈在这些
+    /// 方法补端口前由 server 组合根 fail-closed（见 `server/src/message_backend.rs`）。
+    pub fn with_message_port(
+        mut self,
+        store: std::sync::Arc<dyn wxlike_message::MessageStorePort>,
     ) -> Self {
         self.message_store = Some(store);
         self
@@ -503,9 +554,18 @@ impl Platform {
         &self.options
     }
 
-    /// 读扩散信箱（频道时间线 / 弹幕不进时间线的断言面）。
+    /// 读扩散信箱的**具体 SQLite** 句柄（频道时间线 / 弹幕不进时间线的断言面，
+    /// 以及尚未进入 `MessageStorePort` 的 SQLite 专属操作）。
+    ///
+    /// W1c 起新的 async 投影请用 [`Self::message_port`]；本访问器保留给
+    /// 既有集成测试与 server 测试（`server/tests/mailbox_mirror.rs`）。
     pub fn message_store(&self) -> Option<&wxlike_message::MessageStore> {
-        self.message_store.as_deref()
+        self.sqlite_mailbox.as_deref()
+    }
+
+    /// W1c：后端中立信箱端口（async）。平台已端口化的读/写走它。
+    pub fn message_port(&self) -> Option<&std::sync::Arc<dyn wxlike_message::MessageStorePort>> {
+        self.message_store.as_ref()
     }
 
     /// P4 风控引擎（server 的投递策略也会读它）。

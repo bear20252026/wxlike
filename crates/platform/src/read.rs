@@ -33,7 +33,8 @@ async fn unread(
     Path(conv): Path<String>,
 ) -> std::result::Result<Json<UnreadView>, ApiError> {
     let actor = authed.user_id.clone();
-    let view = offload(&platform, move |p| p.conv_unread(&actor, &conv)).await?;
+    // W1c：conv_unread 已 async 化（内部走 MessageStorePort），直接 await。
+    let view = platform.conv_unread(&actor, &conv).await?;
     Ok(Json(view))
 }
 
@@ -52,7 +53,8 @@ async fn mark_read(
             .seq
     };
     let actor = authed.user_id.clone();
-    let view = offload(&platform, move |p| p.mark_conv_read(&actor, &conv, upto)).await?;
+    // W1c：mark_conv_read 已 async 化，直接 await。
+    let view = platform.mark_conv_read(&actor, &conv, upto).await?;
     Ok((StatusCode::OK, Json(view)))
 }
 

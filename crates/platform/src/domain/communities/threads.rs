@@ -19,7 +19,7 @@ use crate::domain::repo::communities::{
 impl Platform {
     // ---- 话题（Zulip 语义：聚合在话题内，不占频道主时间线） ----
 
-    pub(crate) fn create_thread(
+    pub(crate) async fn create_thread(
         &self,
         channel: &str,
         actor: &str,
@@ -34,13 +34,13 @@ impl Platform {
                 "root_seq must reference a channel message",
             ));
         }
-        // 根消息必须在频道时间线内存在
+        // 根消息必须在频道时间线内存在。W1c：head_seq 走信箱端口（async）。
         let store = self
-            .message_store
-            .as_ref()
+            .message_port()
             .ok_or_else(|| PlatformError::Mail("message store unavailable".into()))?;
         let head = store
             .head_seq((wxlike_message::OwnerType::Channel, channel))
+            .await
             .map_err(PlatformError::from)?;
         if root_seq as u64 > head {
             return Err(PlatformError::BadInput("root_seq beyond channel timeline"));
