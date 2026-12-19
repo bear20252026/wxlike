@@ -9,6 +9,7 @@
 //! 这个模块**不实现业务规则**：解码出来的 `Envelope` 只做一层 UI 投影
 //! （消息形状），排序/未读/权限仍在服务端。
 
+use bincode::Options;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -26,6 +27,8 @@ pub const CAP_RESUME: u32 = 2;
 
 /// 帧上限：避免畸形长度前缀让浏览器先分配一个巨大数组。
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// bincode 1.3 枚举判别式为 u32 LE，任何合法 [`WireFrame`] 至少 4 字节头部。
+const MIN_FRAME_BYTES: usize = 4;
 
 /// 16 字节消息 id。
 pub type MsgId = [u8; 16];
@@ -206,12 +209,26 @@ impl WireFrame {
     /// bincode 解码，并挡掉超大帧。
     ///
     /// # Errors
-    /// 超限、截断、尾部多余字节或字段类型不符。
+    /// 超限、过短（缺判别式头部）、截断、尾部多余字节或字段类型不符。
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        // #653 问题 8：任何外部帧反序列化前先做硬上限检查，超长输入直接
+        // fail-closed 返回，不进入 bincode、不预分配输出结构；头部长度也先
+        // 于解码校验，避免畸形短帧触发无意义的分配/解析。
         if bytes.len() > MAX_FRAME_BYTES {
-            return Err(format!("frame {} bytes over cap", bytes.len()));
+            return Err(format!(
+                "frame {} bytes over cap {MAX_FRAME_BYTES}",
+                bytes.len()
+            ));
         }
-        bincode::deserialize(bytes).map_err(|err| format!("bincode decode: {err}"))
+        if bytes.len() < MIN_FRAME_BYTES {
+            return Err("frame too short: missing bincode discriminant".to_string());
+        }
+        // 解码期再挂同一字节上限：bincode 内部长度前缀（Vec/String）声明的
+        // 长度也不能越过协议上限，超限在读取阶段即失败（纵深防御）。
+        let options = bincode::DefaultOptions::new().with_limit(MAX_FRAME_BYTES as u64);
+        options
+            .deserialize(bytes)
+            .map_err(|err| format!("bincode decode: {err}"))
     }
 }
 
@@ -439,6 +456,34 @@ mod tests {
             let back = WireFrame::from_bytes(&bytes).expect("decode");
             assert_eq!(back, frame);
         }
+    }
+
+    #[test]
+    fn oversize_frame_is_rejected_before_deserialization() {
+        // 超过协议上限：必须在进入 bincode 前 fail-closed，不预分配输出结构。
+        let huge = vec![0u8; MAX_FRAME_BYTES + 1];
+        let err = WireFrame::from_bytes(&huge).expect_err("超长帧必须拒收");
+        assert!(err.contains("over cap"), "{err}");
+    }
+
+    #[test]
+    fn too_short_frame_is_rejected() {
+        assert!(WireFrame::from_bytes(&[]).is_err(), "空帧必须拒收");
+        assert!(
+            WireFrame::from_bytes(&[0u8; 3]).is_err(),
+            "缺判别式头部必须拒收"
+        );
+    }
+
+    #[test]
+    fn inner_length_prefix_cannot_exceed_decode_limit() {
+        // 输入整体不超外层上限，但 bincode 内部 String 长度前缀声明了超大长度：
+        // 解码期 limit / 切片剩余检查必须 fail-closed，不能诱导超大分配。
+        let mut buf = Vec::with_capacity(12);
+        buf.extend_from_slice(&0u32.to_le_bytes()); // WireFrame::Hello 判别式 0
+        buf.extend_from_slice(&(MAX_FRAME_BYTES as u64 + 1).to_le_bytes()); // token 长度前缀
+        let err = WireFrame::from_bytes(&buf).expect_err("内部长度前缀超限必须拒收");
+        assert!(err.contains("bincode decode"), "{err}");
     }
 
     #[test]

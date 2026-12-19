@@ -126,6 +126,22 @@ fn receipt_payload(env: &Envelope, receipt: wxlike_core::Receipt) -> serde_json:
     })
 }
 
+/// 从入站秘密消息 payload 提取并严格校验发送方设备标识（issue #653 问题 5）。
+///
+/// `sender_device` 在 AEAD 之外、可被中继任意改写：缺失、空串、超长、含
+/// `\u{1f}` 分隔符/控制字符/空白/非 ASCII 都返回错误。调用方据此 fail-closed，
+/// **不**回退旧裸 user 键、**不**替用户猜测设备——否则中继可注入分隔符制造
+/// 无界会话内存膨胀，或把密文塞进错误的复合键绕过身份钉扎。
+fn inbound_sender_device(payload: &serde_json::Value) -> Result<String, String> {
+    let Some(raw) = payload.get("sender_device").and_then(|v| v.as_str()) else {
+        return Err("缺少发送方设备标识，无法定位复合会话键（fail-closed）".to_string());
+    };
+    wxlike_core::e2ee::validate_device_id(raw).map_err(|err| {
+        format!("发送方设备标识非法，已拒绝解密（fail-closed）：{err}")
+    })?;
+    Ok(raw.to_string())
+}
+
 /// Standalone decryption used by [`render_event_with`] (kept separate so the
 /// borrow of the secret lock stays short).
 pub(crate) fn try_decrypt_secret(
@@ -146,26 +162,15 @@ pub(crate) fn try_decrypt_secret(
     let mut guard = secret.lock().unwrap_or_else(PoisonError::into_inner);
     let store = guard.as_mut()?;
 
-    // 复合键 `(sender, sender_device)`（issue #634 P1-5）：优先用载荷里发送方
-    // 携带的设备身份（新路径，与 `EncryptedEnvelope.sender_device` 同构）；旧载荷
-    // 缺该字段时回退到本端按 peer user 解析出的唯一会话键（兼容旧快照/历史消息）；
-    // 两者都没有则 fail-closed——不猜设备，也不退回 user 维度裸键解密。
-    let sender_device = payload
-        .get("sender_device")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let session_key = match sender_device {
-        Some(device) => wxlike_core::e2ee::device_session_key(&peer, device),
-        None => match store.crypto.dm_session_key_for_user(&peer) {
-            Some(key) => key,
-            None => {
-                return Some(Err(
-                    "缺少发送方设备标识且本地无对应会话，无法解密（fail-closed）".to_string(),
-                ));
-            }
-        },
+    // 复合键 `(sender, sender_device)`（issue #634 P1-5 / #653 问题 5）：
+    // sender_device 在 AEAD 之外、可被中继改写，必须经 core 严格校验
+    // （字符集/长度/分隔符/控制字符）；缺失或非法一律 fail-closed，
+    // 不回退旧裸 user 键、不替用户猜设备。
+    let sender_device = match inbound_sender_device(payload) {
+        Ok(device) => device,
+        Err(message) => return Some(Err(message)),
     };
+    let session_key = wxlike_core::e2ee::device_session_key(&peer, &sender_device);
 
     let opened = store
         .crypto
@@ -236,3 +241,42 @@ pub(crate) fn urlencode(s: &str) -> String {
 //
 // They live in a submodule on purpose: tauri marks `pub` commands'
 // helper macros with `#[macro_export]`, which hoists them to the crate
+
+#[cfg(test)]
+mod inbound_sender_device_tests {
+    use super::inbound_sender_device;
+    use serde_json::json;
+
+    #[test]
+    fn valid_base64_or_simple_device_id_is_accepted() {
+        let payload = json!({"sender_device": "ABCdef123+/="});
+        assert_eq!(
+            inbound_sender_device(&payload).expect("合法设备标识"),
+            "ABCdef123+/="
+        );
+        let simple = json!({"sender_device": "web-1"});
+        assert_eq!(inbound_sender_device(&simple).unwrap(), "web-1");
+    }
+
+    #[test]
+    fn missing_sender_device_fails_closed_without_bare_key_fallback() {
+        let payload = json!({"body": "x", "pre_key": false});
+        let err = inbound_sender_device(&payload).expect_err("缺失必须拒绝");
+        assert!(err.contains("缺少发送方设备标识"), "{err}");
+    }
+
+    #[test]
+    fn separator_control_space_non_ascii_and_oversize_are_rejected() {
+        // 复合键分隔符 \u{1f} 注入
+        assert!(inbound_sender_device(&json!({"sender_device": "a\u{1f}b"})).is_err());
+        // 控制字符 / 空白 / 非 ASCII
+        assert!(inbound_sender_device(&json!({"sender_device": "a\u{00}b"})).is_err());
+        assert!(inbound_sender_device(&json!({"sender_device": "a b"})).is_err());
+        assert!(inbound_sender_device(&json!({"sender_device": "café"})).is_err());
+        // 超长
+        let long = "x".repeat(wxlike_core::e2ee::DEVICE_ID_MAX_LEN + 1);
+        assert!(inbound_sender_device(&json!({"sender_device": long})).is_err());
+        // 空串同样拒绝（不回退旧裸 key）
+        assert!(inbound_sender_device(&json!({"sender_device": ""})).is_err());
+    }
+}

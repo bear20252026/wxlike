@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::bundle::PreKeyBundle;
-use super::{Crypto, CryptoError, Result, Sealed};
+use super::{validate_device_id, Crypto, CryptoError, Result, Sealed};
 
 // ---------------------------------------------------------------------------
 // G02-03: 多设备信封（EncryptedEnvelope）
@@ -44,12 +44,14 @@ impl EncryptedEnvelope {
         if self.v != ENVELOPE_VERSION {
             return Err(CryptoError::Malformed);
         }
-        if self.sender_user.is_empty()
-            || self.sender_device.is_empty()
-            || self.recipient_device.is_empty()
-        {
+        if self.sender_user.is_empty() {
             return Err(CryptoError::Malformed);
         }
+        // sender_device / recipient_device 都在 AEAD 之外、可被中继改写：
+        // 严格校验字符集/长度/分隔符与控制字符，非法直接拒收，绝不回退旧裸 key
+        // （issue #653 问题 5）。
+        validate_device_id(&self.sender_device)?;
+        validate_device_id(&self.recipient_device)?;
         if self.sealed.body.is_empty() || self.sealed.body.len() > ENVELOPE_MAX_BODY {
             return Err(CryptoError::Malformed);
         }
