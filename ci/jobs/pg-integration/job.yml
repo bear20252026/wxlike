@@ -4,8 +4,9 @@ jobs:
   # 与 build/job.yml 里的重型 `pg-migration`（M010-M024 DDL 幂等 + 全量数据导入 +
   # pg_dump/psql 恢复演练，条件 rust && full_tier）互补：本作业只依赖 rust 域标志，
   # 常规 crates/platform 变更（含 push quick 层）也会跑，不重复数据导入/恢复演练。
-  # 迁移与断言复用 scripts/pg_apply_migrations.sh（M010-M024 顺序 + 幂等重跑，
-  # APPLY_ASSERTS=1 回放全部 pg_migration_asserts*.sql）；平台 PG 仓储测试复用
+  # 迁移与断言复用 scripts/pg_apply_migrations.sh（M010-M030 顺序 + 幂等重跑，
+  # APPLY_ASSERTS=1 回放全部 pg_migration_asserts*.sql；M017 回填 fixture 仅 CI 专用，
+  # 显式 APPLY_FIXTURES=1 开启，默认/生产路径不灌测试数据）；平台 PG 仓储测试复用
   # ci/jobs/build/pg_platform_tests.sh（WXLIKE_TEST_PG_URL 真连 PG，0 个测试执行即失败）。
   # 真实 PG 只在 GitHub Actions services 容器里跑；本机云主机无 postgres/cargo。
   pg-integration:
@@ -48,9 +49,10 @@ jobs:
           done
           echo "postgres did not become ready" >&2
           exit 1
-      - name: PG 方言迁移（M010-M024 幂等）+ 迁移断言回放
+      - name: PG 方言迁移（M010-M030 幂等）+ CI fixture + 迁移断言回放
         shell: bash
         env:
+          APPLY_FIXTURES: "1"
           APPLY_ASSERTS: "1"
         run: bash scripts/pg_apply_migrations.sh
       - name: toolchain

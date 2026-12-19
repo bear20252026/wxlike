@@ -280,9 +280,10 @@ jobs:
     - name: 等 PostgreSQL 就绪
       shell: bash
       run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then\n    exit 0\n  fi\n  sleep 2\ndone\necho \"postgres did not become ready\" >&2\nexit 1\n"
-    - name: PG 方言迁移（M010-M024 + M026-M028 幂等重跑）+ 全部迁移断言回放（共享脚本）
+    - name: PG 方言迁移（M010-M030 幂等重跑）+ CI fixture + 全部迁移断言回放（共享脚本）
       shell: bash
       env:
+        APPLY_FIXTURES: '1'
         APPLY_ASSERTS: '1'
       run: bash scripts/pg_apply_migrations.sh
     - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
@@ -392,9 +393,10 @@ jobs:
     - name: 等 PostgreSQL 就绪
       shell: bash
       run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then\n    exit 0\n  fi\n  sleep 2\ndone\necho \"postgres did not become ready\" >&2\nexit 1\n"
-    - name: PG 方言迁移（M010-M024 幂等）+ 迁移断言回放
+    - name: PG 方言迁移（M010-M030 幂等）+ CI fixture + 迁移断言回放
       shell: bash
       env:
+        APPLY_FIXTURES: '1'
         APPLY_ASSERTS: '1'
       run: bash scripts/pg_apply_migrations.sh
     - name: toolchain
@@ -441,6 +443,8 @@ jobs:
     - select
     if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
     runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: tools/source-audit
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -457,6 +461,14 @@ jobs:
         python-version: '3.12'
     - name: install CI tooling
       run: python -m pip install --disable-pip-version-check pyyaml==6.0.3
+    - name: C10 source provenance fingerprints
+      run: python -m sourceaudit provenance check --root .
+    - name: C10 SBOM drift
+      run: python -m sourceaudit sbom check --root .
+    - name: C10 ADR-28 async DB lock guard (real repo)
+      run: python3 scripts/adr28_async_db_guard.py
+    - name: C10 wallet/commerce layering guard (real repo)
+      run: python3 scripts/wallet_layering_guard.py
     - name: C10 quality metrics (incremental, base+5 tolerance)
       run: python scripts/quality-gate.py --diff --slack 5
     - name: C10 domain layer SQL ratchet
@@ -520,6 +532,8 @@ jobs:
     - name: C10 desktop advisory audit
       run: cargo audit
       working-directory: ui/src-tauri
+    - name: C10 independent security regression (locked)
+      run: cargo test --locked --manifest-path tests/security/Cargo.toml
   coverage:
     name: coverage
     needs:

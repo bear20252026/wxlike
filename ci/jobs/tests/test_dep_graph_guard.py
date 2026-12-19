@@ -45,9 +45,13 @@ class DepGraphGuardTest(unittest.TestCase):
             # 合成图自测用空台账隔离真实 SEAM 基线（否则真实条目会被判陈旧）。
             empty = Path(td) / "wiring.json"
             empty.write_text('{"seams": []}', encoding="utf-8")
+            # 同样隔离真实孤儿基线（真实基线成员不在合成 names 中会被判过期）。
+            empty_orphans = Path(td) / "orphans.json"
+            empty_orphans.write_text('{"orphans": []}', encoding="utf-8")
             return subprocess.run(
                 [sys.executable, str(GUARD), "--metadata", str(f),
-                 "--wiring-baseline", str(empty), *extra],
+                 "--wiring-baseline", str(empty),
+                 "--orphan-baseline", str(empty_orphans), *extra],
                 capture_output=True, text=True,
             )
 
@@ -112,6 +116,49 @@ class DepGraphGuardTest(unittest.TestCase):
         ])
         r = self.run_guard(meta)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_stale_orphan_baseline_is_blocked(self):
+        # #656：基线中已删除成员 / 已不再是孤儿的条目必须失败（基线只许收紧）。
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            meta_f = td / "meta.json"
+            meta_f.write_text(json.dumps(metadata([
+                pkg("wxlike-server", ["wxlike-platform"]),
+                pkg("wxlike-platform", []),
+            ])), encoding="utf-8")
+            wiring = td / "wiring.json"
+            wiring.write_text('{"seams": []}', encoding="utf-8")
+            stale = td / "orphans.json"
+            stale.write_text(
+                json.dumps({"orphans": ["wxlike-gone", "wxlike-server"]}),
+                encoding="utf-8",
+            )
+            r = subprocess.run(
+                [sys.executable, str(GUARD), "--metadata", str(meta_f),
+                 "--wiring-baseline", str(wiring),
+                 "--orphan-baseline", str(stale)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("orphan-baseline", r.stdout)
+            self.assertIn("wxlike-gone", r.stdout)
+            self.assertIn("wxlike-server", r.stdout)
+
+    def test_renamed_dependency_edge_uses_real_package_name(self):
+        # foo = { package = "bar" } 形态：metadata name=真实包名，rename=别名；
+        # 白名单/禁边按真实包名命中。client-core 依赖白名单外的 wxlike-ffi。
+        meta = metadata([
+            pkg("wxlike-server", ["wxlike-client-core", "wxlike-ffi"]),
+            {
+                "id": "path+file:///repo#wxlike-client-core",
+                "name": "wxlike-client-core",
+                "dependencies": [{"name": "wxlike-ffi", "rename": "ffi_alias", "kind": None}],
+            },
+            pkg("wxlike-ffi", []),
+        ])
+        r = self.run_guard(meta)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("wxlike-client-core -> wxlike-ffi", r.stdout)
 
 
 class WiringGuardTest(unittest.TestCase):

@@ -111,6 +111,19 @@ features = ["frame-io"]
         deps = dg.external_entry_deps({"wxlike-transport-client"})
         self.assertEqual(deps, {"wxlike-transport-client"})
 
+    def test_package_rename_alias_resolves_to_real_member(self):
+        # foo = { package = "wxlike-client" }：源码/真实包名是 package= 值，
+        # 别名 key 不得导致桌面宿主入口接线漏检。
+        write_file(self.root, "ui/src-tauri/Cargo.toml", """\
+[package]
+name = "wxlike-ui"
+
+[dependencies]
+client_alias = { package = "wxlike-client", path = "../../crates/client" }
+""")
+        deps = dg.external_entry_deps({"wxlike-client"})
+        self.assertEqual(deps, {"wxlike-client"})
+
     def test_missing_manifest_raises(self):
         with self.assertRaises(FileNotFoundError):
             dg.external_entry_deps({"wxlike-client"})
@@ -150,28 +163,46 @@ class FfiNoAxumFailClosedTests(unittest.TestCase):
         self.assertIsNone(dg.check_ffi_no_axum(self.root))
 
 
-class CoreForbiddenEdgesTests(unittest.TestCase):
-    def test_three_crates_have_reverse_edges(self):
+class ClientLayerWhitelistTests(unittest.TestCase):
+    """#656：client-core/types/transport-client 由巨型黑名单收敛为精确白名单。"""
+
+    def test_three_crates_registered_as_whitelist_and_not_blacklist(self):
         for src in ("wxlike-client-core", "wxlike-types", "wxlike-transport-client"):
-            self.assertIn(src, dg.FORBIDDEN_EDGES, f"缺少 {src} 禁边")
+            self.assertIn(src, dg.ALLOWED_EDGES, f"缺少 {src} 白名单")
+            self.assertNotIn(src, dg.FORBIDDEN_EDGES, f"{src} 不应再走旧黑名单")
 
-    def test_legal_current_deps_not_forbidden(self):
-        # 静态核实的当前合法生产依赖不得被新禁边误伤。
-        self.assertNotIn("wxlike-types", dg.FORBIDDEN_EDGES["wxlike-client-core"])
-        self.assertNotIn("wxlike-cmd", dg.FORBIDDEN_EDGES["wxlike-client-core"])
-        self.assertNotIn("wxlike-limits", dg.FORBIDDEN_EDGES["wxlike-client-core"])
-        self.assertNotIn("wxlike-core", dg.FORBIDDEN_EDGES["wxlike-transport-client"])
-        self.assertNotIn("wxlike-wire", dg.FORBIDDEN_EDGES["wxlike-transport-client"])
-        # types 是叶子：禁边集合不得包含它自己。
-        self.assertNotIn("wxlike-types", dg.FORBIDDEN_EDGES["wxlike-types"])
+    def test_allowed_sets_match_verified_production_deps(self):
+        # 2026-12-20 纯 tomllib 核实的生产 [dependencies] 集合（dev-dep 不计）。
+        self.assertEqual(dg.ALLOWED_EDGES["wxlike-types"], frozenset())
+        self.assertEqual(
+            dg.ALLOWED_EDGES["wxlike-client-core"],
+            frozenset({"wxlike-types", "wxlike-cmd", "wxlike-limits"}),
+        )
+        self.assertEqual(
+            dg.ALLOWED_EDGES["wxlike-transport-client"],
+            frozenset({"wxlike-core", "wxlike-wire"}),
+        )
 
-    def test_client_core_cannot_depend_on_ffi_server_ui(self):
-        for dst in ("wxlike-ffi", "wxlike-server", "wxlike-ui", "wxlike-platform"):
-            self.assertIn(dst, dg.FORBIDDEN_EDGES["wxlike-client-core"])
+    def test_legal_current_deps_are_allowed(self):
+        for dst in ("wxlike-types", "wxlike-cmd", "wxlike-limits"):
+            self.assertIn(dst, dg.ALLOWED_EDGES["wxlike-client-core"])
+        for dst in ("wxlike-core", "wxlike-wire"):
+            self.assertIn(dst, dg.ALLOWED_EDGES["wxlike-transport-client"])
 
-    def test_transport_client_cannot_depend_on_server_ffi(self):
-        for dst in ("wxlike-server", "wxlike-ffi", "wxlike-net", "wxlike-client-core"):
-            self.assertIn(dst, dg.FORBIDDEN_EDGES["wxlike-transport-client"])
+    def test_whitelist_excludes_server_ffi_ui_and_other_clients(self):
+        # 白名单外的服务端/FFI/UI/其它客户端外壳一律不允许（主流程负向用例另证）。
+        for src in ("wxlike-client-core", "wxlike-transport-client"):
+            for dst in ("wxlike-ffi", "wxlike-server", "wxlike-ui", "wxlike-platform"):
+                self.assertNotIn(dst, dg.ALLOWED_EDGES[src])
+        # types 是零内部依赖叶子：白名单为空集。
+        self.assertEqual(set(dg.ALLOWED_EDGES["wxlike-types"]), set())
+
+    def test_money_edges_remain_in_blacklist(self):
+        # 资金链路三条硬边不受白名单改造影响。
+        self.assertIn("wxlike-ledger", dg.FORBIDDEN_EDGES["wxlike-platform"])
+        self.assertIn("wxlike-platform", dg.FORBIDDEN_EDGES["wxlike-commerce"])
+        self.assertIn("wxlike-commerce", dg.FORBIDDEN_EDGES["wxlike-ledger"])
+        self.assertIn("wxlike-platform", dg.FORBIDDEN_EDGES["wxlike-ledger"])
 
 
 class MainMetadataFlowTests(unittest.TestCase):
@@ -181,6 +212,9 @@ class MainMetadataFlowTests(unittest.TestCase):
         self.meta = self.root / "meta.json"
         self.empty_wiring = self.root / "wiring.json"
         self.empty_wiring.write_text('{"seams": []}', encoding="utf-8")
+        # 合成小图必须隔离真实孤儿基线（否则真实基线成员不在夹具 names 中会被判陈旧）。
+        self.empty_orphans = self.root / "orphans.json"
+        self.empty_orphans.write_text('{"orphans": []}', encoding="utf-8")
         # 隔离真实 ui manifest：指向不存在文件，external_entry_deps 会 fail-closed，
         # 但合成夹具的 names 不含 ui 依赖；为避免干扰主流程，用一个合法空 manifest。
         self.ui = self.root / "ui" / "src-tauri" / "Cargo.toml"
@@ -199,6 +233,7 @@ class MainMetadataFlowTests(unittest.TestCase):
             rc = dg.main([
                 "--metadata", str(self.meta),
                 "--wiring-baseline", str(self.empty_wiring),
+                "--orphan-baseline", str(self.empty_orphans),
             ])
         return rc, out.getvalue()
 
@@ -248,11 +283,109 @@ class MainMetadataFlowTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("wxlike-transport-client -> wxlike-ffi", out)
 
+    def test_renamed_ffi_dependency_is_blocked_by_whitelist(self):
+        # cargo metadata 形态：name=真实包名 wxlike-ffi，rename=别名 ffi_alias；
+        # 白名单禁止边必须按真实包名命中（旧实现若只看别名会漏检）。
+        packages = [
+            pkg("wxlike-server", ["wxlike-client-core", "wxlike-ffi"]),
+            {
+                "id": "path+file:///repo#wxlike-client-core",
+                "name": "wxlike-client-core",
+                "dependencies": [{"name": "wxlike-ffi", "rename": "ffi_alias", "kind": None}],
+            },
+            pkg("wxlike-ffi", []),
+        ]
+        rc, out = self._run(packages)
+        self.assertEqual(rc, 1)
+        self.assertIn("layering", out)
+        self.assertIn("wxlike-client-core -> wxlike-ffi", out)
+
+    def test_stale_orphan_baseline_entry_is_blocked(self):
+        # 基线含已删除成员 wxlike-gone，以及已成为组合根（不再是孤儿）的 wxlike-server：
+        # 过期基线必须失败，不能只查“新增孤儿”。
+        stale = self.root / "stale-orphans.json"
+        stale.write_text(
+            json.dumps({"orphans": ["wxlike-gone", "wxlike-server"]}), encoding="utf-8"
+        )
+        packages = [
+            pkg("wxlike-server", ["wxlike-platform"]),
+            pkg("wxlike-platform", []),
+        ]
+        self.meta.write_text(json.dumps(metadata(packages)), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = dg.main([
+                "--metadata", str(self.meta),
+                "--wiring-baseline", str(self.empty_wiring),
+                "--orphan-baseline", str(stale),
+            ])
+        self.assertEqual(rc, 1)
+        self.assertIn("orphan-baseline", out.getvalue())
+        self.assertIn("wxlike-gone", out.getvalue())
+        self.assertIn("wxlike-server", out.getvalue())
+
+    def test_fresh_empty_orphan_baseline_passes_clean_graph(self):
+        # 空基线 + 干净图：无新增、无过期 → exit 0（隔离真实基线后合成图可绿）。
+        packages = [
+            pkg("wxlike-server", ["wxlike-platform"]),
+            pkg("wxlike-platform", []),
+        ]
+        rc, out = self._run(packages)
+        self.assertEqual(rc, 0, out)
+
     def test_malformed_ui_manifest_fails_closed_exit2(self):
         write_file(self.root, "ui/src-tauri/Cargo.toml", "[dependencies\nbroken = ")
         packages = [pkg("wxlike-server", []), pkg("wxlike-types", [])]
         rc, _ = self._run(packages)
         self.assertEqual(rc, 2)
+
+
+class AliasResolutionTests(unittest.TestCase):
+    """#656：cargo metadata 依赖别名/rename 与 tomllib 直解的真实包名解析。"""
+
+    def test_build_graph_resolves_rename_to_real_member(self):
+        meta = {
+            "workspace_members": ["id#core", "id#ffi"],
+            "packages": [
+                {
+                    "id": "id#core", "name": "wxlike-client-core",
+                    "dependencies": [
+                        {"name": "wxlike-ffi", "rename": "ffi_alias", "kind": None}
+                    ],
+                },
+                {"id": "id#ffi", "name": "wxlike-ffi", "dependencies": []},
+            ],
+        }
+        _, adj, _ = dg.build_graph(meta)
+        self.assertIn("wxlike-ffi", adj["wxlike-client-core"])
+
+    def test_build_graph_falls_back_to_rename_when_name_is_alias(self):
+        # 合成夹具/旧 schema 把别名放进 name、真实名放进 rename：仍按成员真实名建边。
+        meta = {
+            "workspace_members": ["id#core", "id#ffi"],
+            "packages": [
+                {
+                    "id": "id#core", "name": "wxlike-client-core",
+                    "dependencies": [
+                        {"name": "ffi_alias", "rename": "wxlike-ffi", "kind": None}
+                    ],
+                },
+                {"id": "id#ffi", "name": "wxlike-ffi", "dependencies": []},
+            ],
+        }
+        _, adj, _ = dg.build_graph(meta)
+        self.assertIn("wxlike-ffi", adj["wxlike-client-core"])
+
+    def test_check_orphan_baseline_flags_deleted_and_reconnected(self):
+        findings = dg.check_orphan_baseline(
+            orphans={"wxlike-admin"},
+            names={"wxlike-admin", "wxlike-server"},
+            baseline={"wxlike-gone", "wxlike-server", "wxlike-admin"},
+        )
+        joined = "\n".join(findings)
+        self.assertIn("wxlike-gone", joined)       # 成员已删除
+        self.assertIn("wxlike-server", joined)     # 已不是孤儿（组合根）
+        self.assertNotIn("wxlike-admin", joined)   # 仍是孤儿且在基线 → 干净
 
 
 if __name__ == "__main__":

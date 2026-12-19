@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # G00-04 PG 生产化演练：在一个【专用空库】上按 .github/workflows/ci.yml 的
-# pg-migration job 顺序应用 M010-M024 DDL（含 CI 中的幂等重跑）。
+# pg-migration / pg-integration job 顺序应用 M010-M030 DDL（含 CI 中的幂等重跑）。
 #
 # 本脚本只连接 DATABASE_URL 指向的库，不 stop/restart 任何集群，不 drop 其它库。
 # 用法：
 #   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/wxlike_drill \
 #     bash scripts/pg_apply_migrations.sh
 #
-# 可选：
-#   APPLY_ASSERTS=1  额外执行 ci/jobs/build/pg_migration_asserts*.sql（CI 断言）
+# 可选（均为 CI 专用 opt-in，默认关闭；生产/演练默认路径绝不灌测试数据）：
+#   APPLY_FIXTURES=1  额外回放 ci/jobs/build/pg_m017_backfill_fixture.sql
+#                     （M017 回填测试种子，向 identity_* 灌 m017_backfill 假行；
+#                      仅 CI 的 pg-migration/pg-integration job 显式开启）。
+#   APPLY_ASSERTS=1   额外执行 ci/jobs/build/pg_migration_asserts*.sql（CI 断言）。
 #
 # 退出码：0 全部成功；非 0 首个失败步骤的 psql 退出码。
 set -euo pipefail
@@ -42,8 +45,14 @@ for f in \
   psql_run "M011-M016 $f (2/2)" -f "$f"
 done
 
-# M017 前旧侧车 fixture
-psql_run "M017 pre-fixture pg_m017_backfill_fixture.sql" -f ci/jobs/build/pg_m017_backfill_fixture.sql
+# M017 前旧侧车 fixture（CI 专用测试种子）。
+# 该 SQL 会向任意 DATABASE_URL 的 identity_user/identity_session_token 灌入
+# m017_backfill 假行，仅供 M017 INSERT...SELECT 回填与
+# pg_migration_asserts_identity_session_meta_table.sql 验证；默认【绝不】执行，
+# 只有 CI 显式 APPLY_FIXTURES=1 才回放（与 APPLY_ASSERTS 同为 opt-in）。
+if [[ "${APPLY_FIXTURES:-0}" == "1" ]]; then
+  psql_run "M017 pre-fixture pg_m017_backfill_fixture.sql (CI-only)" -f ci/jobs/build/pg_m017_backfill_fixture.sql
+fi
 
 # M017 首次 + 重跑
 for _ in 1 2; do
@@ -67,7 +76,8 @@ done
 
 # M026 identity_job 开放作业部分唯一索引（对齐 SQLite ensure_job_open_unique）。
 # 依赖 G05/0003 已建 identity_job，故放在 M019-M022 之后；先收敛历史重复再建索引，
-# 首次 + 重跑均幂等。（M025 编号已由 G00/0003_import_run_lease 占用。）
+# 首次 + 重跑均幂等。（M025 为 G00/0003_import_run_lease，依赖 M023 的 import_run，
+# 统一放在下方 M023/M024 之后应用。）
 for _ in 1 2; do
   psql_run "M026 identity_job_open_unique ($_/2)" -f schema/proposals/G02/0009_identity_job_open_unique.sql
 done
@@ -109,6 +119,14 @@ done
 # M024 全量导入兼容补齐 首次 + 重跑
 for _ in 1 2; do
   psql_run "M024 import_compat_backfill ($_/2)" -f schema/proposals/G00/0002_import_compat_backfill.sql
+done
+
+# M025 导入 run 所有权租约（G00/0003_import_run_lease）：给 M023 的 import_run 补
+# lease_token/lease_expires_at 与索引，供导入器原子续租、崩溃恢复与互斥认领。
+# 依赖 M023 已建 import_run，故放在 M023/M024 之后；ADD COLUMN/INDEX IF NOT EXISTS，
+# 首次 + 重跑均幂等（0001 新库直接带列，本文件同时自愈旧库）。
+for _ in 1 2; do
+  psql_run "M025 import_run_lease ($_/2)" -f schema/proposals/G00/0003_import_run_lease.sql
 done
 
 if [[ "${APPLY_ASSERTS:-0}" == "1" ]]; then

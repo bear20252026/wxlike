@@ -54,9 +54,13 @@ class WalletCommerceLedgerDirectionTest(unittest.TestCase):
             # 合成图自测用空 SEAM 台账隔离真实接线基线。
             empty = Path(td) / "wiring.json"
             empty.write_text('{"seams": []}', encoding="utf-8")
+            # 同样隔离真实孤儿基线（合成小图不含真实基线成员）。
+            empty_orphans = Path(td) / "orphans.json"
+            empty_orphans.write_text('{"orphans": []}', encoding="utf-8")
             return subprocess.run(
                 [sys.executable, str(GUARD), "--metadata", str(f),
-                 "--wiring-baseline", str(empty)],
+                 "--wiring-baseline", str(empty),
+                 "--orphan-baseline", str(empty_orphans)],
                 capture_output=True, text=True,
             )
 

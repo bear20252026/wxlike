@@ -160,62 +160,205 @@ ASYNC_FN = re.compile(r"\basync\s+fn\s+([A-Za-z0-9_]+)")
 ASYNC_BLOCK = re.compile(r"\basync\s+(?:move\s+)?\{")
 SYNC_FN = re.compile(r"\bfn\s+([A-Za-z0-9_]+)\s*[(<]")
 DB_LOCK = re.compile(r"\bdb\s*\(\s*\)\s*\.\s*lock\s*\(\s*\)")
+# #656：连接池获取同样是在 async 上下文里拿同步连接句柄（account/articles 等
+# 同步 domain 方法大量使用，但只在 async fn 体内命中才判违规）。
+DB_ACQUIRE = re.compile(r"\bdb\s*\(\s*\)\s*\.\s*acquire\s*\(\s*\)")
 ANY_LOCK = re.compile(r"\.\s*lock\s*\(\s*\)")
 TRANSACTION = re.compile(r"\.\s*transaction\s*\(\s*\)|\.\s*unchecked_transaction\s*\(\s*\)")
-# 只认平台句柄上的方法调用，否则 `headers.get(..)`、`Vec::is_empty(..)` 这类
-# 同名通用方法会被误判成"同步查库"。
-RECEIVER = r"(?:self|this|platform|state|p)"
+# #656：同步事务包装与阻塞执行器。`with_tx` 是 core/message 的同步连接事务助手；
+# `block_on` 在 async fn 内会直接占住 tokio worker（嵌套 runtime 亦会 panic/死锁）。
+WITH_TX = re.compile(r"\bwith_tx\s*\(")
+# 安全的一次性事务链：`self.db().with_tx(|c| ...)?;`。`Db::with_tx` 在内部
+# `s.lock()` 并在闭包返回时释放守卫（见 crates/platform/src/db.rs 的 with_tx），
+# 闭包是同步 FnOnce（不能含 .await），锁不跨 await，故 async fn 里允许。
+# 只有“持有连接变量再 with_tx”（`conn.with_tx(..)` / `c.with_tx(..)`）或裸
+# `with_tx(..)` 才是会把同步连接守卫带进 async 上下文的漏检形状。
+SAFE_DB_WITH_TX = re.compile(r"\bdb\s*\(\s*\)\s*\.\s*with_tx\s*\(")
+BLOCK_ON = re.compile(r"\bblock_on\s*\(")
 # 搬进阻塞池的调用：这些括号里的同步代码不算违规。`offload_api` 是
 # `offload` 的 ApiError 版本（qr_login / 群管理读在用），同为阻塞池入口。
 OFFLOAD_CALL = re.compile(r"\b(?:offload|offload_api|spawn_blocking|blocking)\s*\(")
 
 
-def mask(text: str) -> str:
-    """注释与字符串换成空格，长度与下标完全保持——规则只看代码形状。"""
+def _is_char_literal_at(text: str, i: int) -> bool:
+    """``'`` 处是否为 Rust 字符字面量（``'a'`` / ``'{'`` / ``'\\n'`` / ``'\\u{..}'``）。
+
+    否则视为生命周期（``'a`` / ``'static``）——生命周期的引号后紧跟标识符且没有
+    闭合引号，绝不能被当成字符串起点吞掉后续代码。
+    """
+    n = len(text)
+    if i + 1 >= n:
+        return False
+    if text[i + 1] == "\\":
+        j = i + 2
+        while j < n and text[j] != "'":
+            j += 1
+        return j < n
+    return i + 2 < n and text[i + 2] == "'"
+
+
+def _raw_string_prefix(text: str, i: int) -> tuple[int, int] | None:
+    """若 ``text[i:]`` 以 raw string 前缀（``r#"`` / ``br##"`` / ``r"``）开头，
+    返回 ``(开引号下标, # 数量)``；否则返回 None。
+
+    前缀必须是独立 token（前一字符不是标识符字符），避免把 ``bar"x"`` 误判成 raw。
+    """
+    n = len(text)
+    j = i
+    if text[j] == "b" and j + 1 < n and text[j + 1] == "r":
+        j += 2
+    elif text[j] == "r":
+        j += 1
+    else:
+        return None
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j < n and text[j] == '"':
+        if i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+            return None
+        return j, hashes
+    return None
+
+
+def _mask(text: str, *, blank_comments: bool, blank_literals: bool) -> str:
+    """Rust 词法掩码：把注释与字符串/字符字面量按开关换成空格，长度与下标完全保持。
+
+    词法状态机始终正确识别注释与字面量边界（即使某类不擦除），避免注释里的引号
+    被当成字符串、或字符串里的 ``//`` 被当成注释。换行一律保留以维持行号。
+    """
     out = list(text)
-    i, n = 0, len(text)
-    state = "code"
+    n = len(text)
+    i = 0
+    state = "code"  # code | line | block | str | raw | char
+    block_depth = 0
+    raw_hashes = 0
     while i < n:
         ch = text[i]
-        nxt = text[i + 1: i + 2]
         if state == "code":
-            if ch == "/" and nxt == "/":
+            if ch == "/" and i + 1 < n and text[i + 1] == "/":
                 state = "line"
-            elif ch == "/" and nxt == "*":
+                i += 2
+                continue
+            if ch == "/" and i + 1 < n and text[i + 1] == "*":
                 state = "block"
-            elif ch in "\"'":
-                state, quote = "str", ch
-                out[i] = " "
+                block_depth = 1
+                i += 2
+                continue
+            pref = _raw_string_prefix(text, i)
+            if pref is not None:
+                state = "raw"
+                raw_hashes = pref[1]
+                i = pref[0] + 1  # 跳过开引号，进入内容
+                continue
+            if ch == '"':
+                state = "str"
+                i += 1
+                continue
+            if ch == "'" and _is_char_literal_at(text, i):
+                state = "char"
+                i += 1
                 continue
             i += 1
             continue
         if state == "line":
             if ch == "\n":
                 state = "code"
-            else:
+            elif blank_comments:
                 out[i] = " "
             i += 1
             continue
         if state == "block":
-            if ch == "*" and nxt == "/":
-                out[i] = out[i + 1] = " "
-                state, i = "code", i + 2
+            # Rust 块注释允许嵌套：/* a /* b */ c */ 要数到 0 才结束。
+            if ch == "/" and i + 1 < n and text[i + 1] == "*":
+                block_depth += 1
+                if blank_comments:
+                    out[i] = out[i + 1] = " "
+                i += 2
                 continue
-            out[i] = " " if ch != "\n" else ch
+            if ch == "*" and i + 1 < n and text[i + 1] == "/":
+                block_depth -= 1
+                if blank_comments:
+                    out[i] = out[i + 1] = " "
+                i += 2
+                if block_depth == 0:
+                    state = "code"
+                continue
+            if blank_comments and ch != "\n":
+                out[i] = " "
             i += 1
             continue
-        # state == "str"
-        if ch == "\\":
-            out[i] = " "
-            if i + 1 < n:
-                out[i + 1] = " " if text[i + 1] != "\n" else text[i + 1]
-            i += 2
+        if state == "str":
+            if ch == "\\":
+                if blank_literals and ch != "\n":
+                    out[i] = " "
+                if i + 1 < n:
+                    if blank_literals and text[i + 1] != "\n":
+                        out[i + 1] = " "
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if ch == '"':
+                if blank_literals:
+                    out[i] = " "
+                state = "code"
+                i += 1
+                continue
+            if blank_literals and ch != "\n":
+                out[i] = " "
+            i += 1
             continue
-        if ch == quote:
+        if state == "raw":
+            # 闭合定界符：" 后紧跟与开引号相同数量的 #。raw 字符串无转义。
+            if ch == '"' and text[i + 1:i + 1 + raw_hashes] == "#" * raw_hashes:
+                if blank_literals:
+                    for k in range(i, i + 1 + raw_hashes):
+                        if text[k] != "\n":
+                            out[k] = " "
+                state = "code"
+                i += 1 + raw_hashes
+                continue
+            if blank_literals and ch != "\n":
+                out[i] = " "
+            i += 1
+            continue
+        # state == "char"
+        if ch == "\\":
+            if blank_literals and ch != "\n":
+                out[i] = " "
+            if i + 1 < n:
+                if blank_literals and text[i + 1] != "\n":
+                    out[i + 1] = " "
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "'":
+            if blank_literals:
+                out[i] = " "
             state = "code"
-        out[i] = " "
+            i += 1
+            continue
+        if blank_literals and ch != "\n":
+            out[i] = " "
         i += 1
     return "".join(out)
+
+
+def mask(text: str) -> str:
+    """注释与字符串/字符字面量换成空格，长度与下标完全保持——规则只看代码形状。"""
+    return _mask(text, blank_comments=True, blank_literals=True)
+
+
+def mask_literals(text: str) -> str:
+    """只把字符串/字符字面量换成空格，**保留注释原文**。
+
+    用于豁免判定：``TODO(ADR-28)`` 只有出现在真实注释里才算豁免；字符串字面量里的
+    同一文本不得豁免整函数。
+    """
+    return _mask(text, blank_comments=False, blank_literals=True)
 
 
 TEST_CFG_ATTR = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
@@ -320,8 +463,12 @@ def balanced_end(text: str, open_index: int) -> int:
 def iter_fns(code: str, pattern: re.Pattern):
     """产出 (函数名, 行号, 签名下标, 体内下标区间)；下标对齐原文，注释也能一起看。"""
     for match in pattern.finditer(code):
-        if code[max(0, match.start() - 6): match.start()] == "async ":
-            continue  # `async fn` 交给 ASYNC_FN 那一路处理
+        # SYNC_FN 那一路要跳过 `async fn`（含 `async  fn` 多空格/换行）；
+        # ASYNC_FN 匹配本身从 `async` 开始，其前缀不会以 `async <空白>` 结尾。
+        if match.group(0).startswith("fn") and re.search(
+            r"\basync\s+$", code[max(0, match.start() - 64):match.start()]
+        ):
+            continue
         brace = code.find("{", match.end())
         if brace < 0:
             continue
@@ -342,12 +489,27 @@ def remove_offloaded(code: str, start: int, end: int) -> str:
         body = body[:head] + " " * (stop - head)
 
 
+def _unsafe_with_tx(body: str) -> bool:
+    """存在不在安全 `db().with_tx(` 链上的 `with_tx(` 调用（持有连接/裸调用）。"""
+    safe_spans = [m.span() for m in SAFE_DB_WITH_TX.finditer(body)]
+    for match in WITH_TX.finditer(body):
+        if not any(lo <= match.start() < hi for lo, hi in safe_spans):
+            return True
+    return False
+
+
 def direct_lock_violation(body: str) -> str:
     if DB_LOCK.search(body):
         return "体内出现 db().lock()"
+    if DB_ACQUIRE.search(body):
+        return "体内出现 db().acquire()（async 上下文里获取同步连接）"
     lock = ANY_LOCK.search(body)
     if lock and TRANSACTION.search(body[lock.end():]):
         return ".lock() 之后紧跟 transaction()"
+    if _unsafe_with_tx(body):
+        return "体内出现持有连接的同步事务 with_tx(...)"
+    if BLOCK_ON.search(body):
+        return "async 上下文里调用 block_on(...) 阻塞 worker"
     return ""
 
 
@@ -372,15 +534,47 @@ def read(path: pathlib.Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-HANDLE_CALL = re.compile(r"\b(?:%s)\s*\.\s*([A-Za-z0-9_]+)\s*\(" % RECEIVER)
+# 规则 3 的句柄接收者根：async 上下文里被调用的“同步查库/持锁对象”通常是
+# Platform 自身（self/this）或显式命名的 DB/连接/仓储句柄。纯 Python 词法无法做
+# 类型推断，这里用**有限的、按仓库真实调用形态登记的根名**做第一道精度过滤，
+# 第二道防线是与 sync_db_names（持锁同步方法名集合）求交。
+# #656：旧白名单只有 self/this/platform/state/p，漏掉 conn/repo/db 等非白名单
+# 句柄变量；泄漏检测阶段补齐无歧义的同步 DB 句柄根。
+# 刻意**不**纳入 pool/port/store/svc/jobs/ops/client 等根：真实仓库里它们分别是
+# sqlx 异步池（pool.acquire().await）、trait 端口（MediaStore/Port，多为 async 或
+# 测试 mock）、局部集合（ops: Vec），同名方法（acquire/get/calls/len）会与种子集
+# 碰撞产生误报。宁可少覆盖，也不让守卫在真实仓库假红（#657 反 Goodhart）。
+HANDLE_ROOTS = frozenset({
+    # 原白名单（保持基线行为）
+    "self", "this", "platform", "state", "p",
+    # #656 补齐：明确的同步 DB / 连接 / 仓储 / 事务守卫变量名
+    "db", "conn", "connection", "repo", "tx", "guard",
+})
+# 种子闭包（sync_db_names）阶段只用窄根：种子是“持锁的 self 方法”，闭包沿
+# self/this/platform/state/p 的调用关系传递；放宽到 store/svc/port 等会让泛名
+# （post/calls/len/acquire）经闭包膨胀进种子集，反而制造误报。泄漏检测阶段
+# （async 体）才用更宽的 HANDLE_ROOTS 覆盖 handler 里的非白名单句柄变量。
+SEED_HANDLE_ROOTS = frozenset({"self", "this", "platform", "state", "p"})
+# 捕获 `root.method(`（root 可为 `a::b` 路径）；方法名在 group(2)。
+HANDLE_CALL = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)"
+    r"\s*\.\s*([A-Za-z0-9_]+)\s*\("
+)
 
 
-def handle_calls(body: str) -> set:
-    """体内所有 `句柄 . 方法(` 的方法名——一次扫描，之后只做集合运算。
+def handle_calls(body: str, roots: frozenset = HANDLE_ROOTS) -> set:
+    """体内所有 `句柄根 . 方法(` 的方法名——一次扫描，之后只做集合运算。
 
+    只保留根接收者属于 ``roots`` 的调用，避免 headers.get(..)、
+    Vec::is_empty(..)、future.await.map_err(..) 这类同名通用方法混入集合。
     （把候选名拼成一条大正则再逐函数匹配，147 个文件要跑三分钟，守卫就没人愿意跑了。）
     """
-    return set(HANDLE_CALL.findall(body))
+    calls = set()
+    for match in HANDLE_CALL.finditer(body):
+        root = match.group(1).split("::")[0]
+        if root in roots:
+            calls.add(match.group(2))
+    return calls
 
 
 def sync_db_names(files) -> set:
@@ -398,7 +592,8 @@ def sync_db_names(files) -> set:
         seed_root = "/platform/src/" in posix or "/admin/src/" in posix
         for name, _, sig, (start, end) in iter_fns(code, SYNC_FN):
             body = code[start:end]
-            bodies.setdefault(name, []).append(handle_calls(body))
+            # 种子闭包用窄根，保持种子集精确（见 SEED_HANDLE_ROOTS 注释）。
+            bodies.setdefault(name, []).append(handle_calls(body, SEED_HANDLE_ROOTS))
             locks = ANY_LOCK.search(body) or DB_LOCK.search(body)
             if (
                 locks
@@ -460,7 +655,8 @@ def check_async_fn(
     in_non_db_impl: bool = False,
 ):
     """返回违规描述，或 None。"""
-    has_waiver = WAIVER in raw_body
+    # 豁免只认真实注释里的标记；字符串字面量中的 TODO(ADR-28) 不得豁免整函数。
+    has_waiver = WAIVER in mask_literals(raw_body)
     problem = direct_lock_violation(code_body)
     leaked = ""
     if is_enforced(rel, name) and not problem and not in_non_db_impl:
@@ -495,7 +691,8 @@ def check_async_block(
     code: str,
 ) -> str | None:
     """检查 `async { .. }` / `async move { .. }` 块（含 tokio::spawn 内）。"""
-    has_waiver = WAIVER in raw_block
+    # 同 async fn：字符串里的标记不算豁免，只认真实注释。
+    has_waiver = WAIVER in mask_literals(raw_block)
     problem = direct_lock_violation(body)
     leaked = ""
     if is_enforced(rel, "") and not problem and not in_non_db_impl:
@@ -527,7 +724,7 @@ def scan(root: pathlib.Path):
         async_fn_spans: list[tuple[int, int]] = []
         for name, line, sig, (start, end) in iter_fns(code, ASYNC_FN):
             # drop_test_modules/mask 都不改长度，所以 raw 与 code 下标一一对应：
-            # 违规看 code，waiver 看含注释的原文。
+            # 违规看掩码后的 code，waiver 看保留注释、抹掉字符串的 mask_literals。
             async_fn_spans.append((start, end))
             in_non_db = any(s <= sig < e for s, e in non_db_spans)
             body = code[start:end]
@@ -536,7 +733,7 @@ def scan(root: pathlib.Path):
             )
             # 替身块里的 async 方法：规则 3 的"调内存锁方法"豁免，但连接锁
             # 形状不豁免——替身哪天在 async 体里直接 db().lock()，照样判红。
-            if not hit and in_non_db and WAIVER not in raw[sig:end]:
+            if not hit and in_non_db and WAIVER not in mask_literals(raw[sig:end]):
                 if DB_LOCK.search(body):
                     hit = (f"{rel}:{line}: async fn `{name}`：体内出现 db().lock()"
                            "（替身豁免不覆盖连接锁）")

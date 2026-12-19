@@ -277,13 +277,34 @@ def ast_contains_ident(node, name: str) -> bool:
     return False
 
 
-def full_tier_is_top_level_or(ast) -> bool:
-    """``full_tier`` 是否处在表达式顶层 OR 组（根节点为 OR 且子树含 full_tier）。
+def _or_arm_has_top_level_full_tier(node) -> bool:
+    """单个 OR 直接分支的顶层是否出现 ``full_tier``。
 
-    ``full_tier == 'true' || (a == 'true' && b == 'true')`` → True；
-    ``(a == 'true' || b == 'true') && full_tier == 'true'`` → False（AND 门）。
+    OR 满足结合律：嵌套 ``or`` 臂等价展平，继续向内找；但 ``and`` 会把该臂
+    整体门控住（``a || (b && full_tier)`` 里的 full_tier 受 AND 约束，不是顶层
+    OR 析取项），因此遇到 ``and`` 直接判 False，不穿过它递归。
     """
-    return isinstance(ast, tuple) and ast[0] == "or" and ast_contains_ident(ast, "full_tier")
+    if not isinstance(node, tuple):
+        return False
+    tag = node[0]
+    if tag == "or":
+        return any(_or_arm_has_top_level_full_tier(child) for child in node[1])
+    if tag == "and":
+        return False
+    return ast_contains_ident(node, "full_tier")
+
+
+def full_tier_is_top_level_or(ast) -> bool:
+    """``full_tier`` 是否处在表达式顶层 OR 组（根为 OR，且在某个直接 OR 分支顶层）。
+
+    ``full_tier == 'true' || (a == 'true' && b == 'true')`` → True（full_tier 是
+    左侧直接 OR 分支）；``a == 'true' || (b == 'true' && full_tier == 'true')`` →
+    False（full_tier 被包在 AND 分支里，不是顶层 OR 析取项）；
+    ``(a == 'true' || b == 'true') && full_tier == 'true'`` → False（根为 AND 门）。
+    """
+    if not (isinstance(ast, tuple) and ast[0] == "or"):
+        return False
+    return any(_or_arm_has_top_level_full_tier(arm) for arm in ast[1])
 
 
 def job_if_exprs() -> dict[str, str]:
