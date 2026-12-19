@@ -96,6 +96,7 @@ macro_rules! stub_port {
                 $($arg: $ty),*
             ) -> MessageStorePortFuture<'a, $ret> {
                 Box::pin(async move {
+                    let _ = ($($arg,)*);
                     Err(MessageStorePortError::BlockingTask(
                         "unexpected MessageStorePort call in fix653 test".into(),
                     ))
