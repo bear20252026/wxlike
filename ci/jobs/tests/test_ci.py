@@ -139,7 +139,11 @@ class PathSelectionTest(unittest.TestCase):
         self.assertEqual(result["platforms"], ["ubuntu-latest"])
         self.assertTrue(result["small_change"])
         self.assertEqual(result["changed_lines"], 120)
-        self.assertEqual(result["packages"], ["crates/features/media/Cargo.toml"])
+        # A3：packages 是反向依赖闭包——media 被 server 依赖，server 一并进入。
+        self.assertEqual(
+            result["packages"],
+            ["crates/features/media/Cargo.toml", "server/Cargo.toml"],
+        )
         self.assertFalse(result["full"])
         self.assertFalse(result["workspace_full"])
 
@@ -168,7 +172,11 @@ class PathSelectionTest(unittest.TestCase):
         self.assertEqual(result["tier"], "quick")
         self.assertEqual(result["platforms"], ["ubuntu-latest"])
         self.assertTrue(result["small_change"])
-        self.assertEqual(result["packages"], ["crates/features/media/Cargo.toml"])
+        # A3：12 个 media 源文件仍映射到 media 包，闭包追加反向依赖 server。
+        self.assertEqual(
+            result["packages"],
+            ["crates/features/media/Cargo.toml", "server/Cargo.toml"],
+        )
 
     def test_quick_fast_lane_does_not_apply_to_push_or_dispatch(self):
         # 快车道仅 pull_request；push 沿用自身 quick，dispatch/call 始终 full 三平台。
@@ -219,6 +227,12 @@ class PathSelectionTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 return proc.stdout.strip()
             git("init", "-q")
+            # A3：select 会解析 workspace 反向依赖图；夹具必须提供根 workspace
+            # 清单，否则图解析失败会 fail-safe 升级 full（该用例断言 quick 快车道）。
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "2"\nmembers = ["crates/features/media"]\n',
+                encoding="utf-8",
+            )
             (repo / "crates" / "features" / "media" / "src").mkdir(parents=True)
             (repo / "crates" / "features" / "media" / "Cargo.toml").write_text(
                 '[package]\nname = "wxlike-media"\nversion = "0.1.0"\n', encoding="utf-8"
@@ -350,13 +364,21 @@ class PathSelectionTest(unittest.TestCase):
         self.assertEqual(result["packages"], ["server/Cargo.toml"])
         self.assertFalse(result["workspace_full"])
 
-    def test_leaf_crate_change_tests_only_its_manifest(self):
+    def test_leaf_crate_change_includes_reverse_dependency_closure(self):
+        # A3：quick 档 packages 不再只含直接改动包，而是「直接包 + 所有传递
+        # 反向依赖者」闭包。media 被 server 依赖，故 server/Cargo.toml 进入。
         result = select_targets.classify(
             ["crates/features/media/src/lib.rs"], self.policy
         )
         self.assertFalse(result["full"])
-        self.assertEqual(result["packages"], ["crates/features/media/Cargo.toml"])
+        self.assertEqual(
+            result["packages"],
+            ["crates/features/media/Cargo.toml", "server/Cargo.toml"],
+        )
         self.assertFalse(result["workspace_full"])
+        # 顶层二进制 server 没有反向依赖者，闭包只有它自己。
+        server = select_targets.classify(["server/src/main.rs"], self.policy)
+        self.assertEqual(server["packages"], ["server/Cargo.toml"])
 
     def test_workspace_manifest_forces_workspace_tests(self):
         result = select_targets.classify(["Cargo.lock"], self.policy)
@@ -364,17 +386,17 @@ class PathSelectionTest(unittest.TestCase):
         self.assertTrue(result["workspace_full"])
 
     def test_release_ledger_paths_select_no_ci_jobs(self):
-        """Ledger/audit-tool paths must not cost the full matrix.
+        """Remaining ignored ledger/audit-tool paths must not cost the full matrix.
 
-        They stay covered by the un-filtered security workflow (see
-        SecurityWorkflowCoverageTest) - that is what makes ignoring them safe.
+        ``security/**`` and ``tests/security/**`` were removed from ignore in
+        A2: they now match explicit full-matrix triggers (see
+        test_ci_select_hardening.py) instead of being silently skipped.
+        ``tools/source-audit/**`` and ``third_party/**`` stay ignored; the
+        un-filtered security workflow (SecurityWorkflowCoverageTest) covers
+        the source-audit tooling.
         """
         for path in (
-            "security/release-reviews/evidence/latest.json",
-            "security/release-reviews/blockers.json",
-            "security/advisory-policy/advisories.json",
             "tools/source-audit/sourceaudit/release.py",
-            "tests/security/tests/authorization.rs",
             "third_party/reviews/registry.json",
         ):
             result = select_targets.classify([path], self.policy)
@@ -475,9 +497,22 @@ class WorkspaceImpactTest(unittest.TestCase):
         self.assertEqual(result["tier"], "quick")
         self.assertEqual(result["platforms"], ["ubuntu-latest"])
         self.assertTrue(result["small_change"])
+        # A3：net/wire 的反向依赖闭包（含 dev-dependencies 边）一并进入 packages；
+        # 本地 workspace-only 判定与 quick 档位不受闭包展开影响。
         self.assertEqual(
             result["packages"],
-            ["crates/net/Cargo.toml", "crates/wire/Cargo.toml"],
+            [
+                "crates/admin/Cargo.toml",
+                "crates/ffi/Cargo.toml",
+                "crates/net/Cargo.toml",
+                "crates/platform/Cargo.toml",
+                "crates/push/Cargo.toml",
+                "crates/rtc/Cargo.toml",
+                "crates/sfu/Cargo.toml",
+                "crates/transport-client/Cargo.toml",
+                "crates/wire/Cargo.toml",
+                "server/Cargo.toml",
+            ],
         )
         self.assertEqual(result["reason"], "local workspace-only change")
 
@@ -609,10 +644,19 @@ class CiWorkflowTriggerTest(unittest.TestCase):
 
     def test_main_merge_does_not_rerun_pr_validation(self):
         on = self.workflow.get("on", self.workflow.get(True))
-        for event in ("pull_request", "workflow_dispatch", "workflow_call"):
+        # A1：pull_request/workflow_dispatch/workflow_call 保留；新增每日一次
+        # schedule 全矩阵巡检兜底 main，但 push 仍绝不触发（合并后不重复跑）。
+        for event in ("pull_request", "workflow_dispatch", "workflow_call", "schedule"):
             self.assertIn(event, on)
         self.assertNotIn("push", on, "ci.yml must not rerun on the post-merge tree")
-        self.assertNotIn("schedule", on)
+        # schedule 必须是每日一次的 UTC 低峰 cron（17 18 * * * = 北京 02:17）。
+        schedule = on["schedule"]
+        crons = [item.get("cron") for item in schedule] if isinstance(schedule, list) else []
+        self.assertEqual(crons, ["17 18 * * *"])
+        # pull_request 显式 types 与 GitHub 默认一致，覆盖 required gate 场景。
+        pr = on["pull_request"]
+        if isinstance(pr, dict):
+            self.assertEqual(pr.get("types"), ["opened", "synchronize", "reopened"])
 
 
 class PrCoarseWorkflowFieldRegressionTest(unittest.TestCase):
