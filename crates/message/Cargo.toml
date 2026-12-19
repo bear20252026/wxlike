@@ -12,6 +12,6 @@ serde_json = { workspace = true }
 rusqlite = { workspace = true }
 # G03 原生 PG 仓储（issue #571 方向 2）：与 platform/ledger/admin 同版本同特性。
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
-
-[dev-dependencies]
+# #636 P2：SQLite 端口适配器用 spawn_blocking 把同步 rusqlite 调用卸到阻塞池，
+# 避免在 async 上下文直接阻塞 executor；tokio 本就是 workspace 既有依赖（full）。
 tokio = { workspace = true }

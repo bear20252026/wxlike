@@ -70,3 +70,40 @@ async fn sqlite_port_dispatch_read_cursor_roundtrip() {
     assert!(port.ack(owner, "bob", 3).await.expect("ack advance"));
     assert_eq!(port.unread(owner, "bob").await.expect("unread zero"), 0);
 }
+
+/// #636 P2：SQLite 端口适配器把同步 rusqlite 调用卸到 `spawn_blocking` 后，
+/// 返回的 future 必须仍是 `Send`（可 `tokio::spawn` 跨线程移动），且在
+/// multi-thread runtime 下经阻塞池完成读路径。适配器先克隆 owned
+/// `MessageStore`（`Arc<Mutex<Connection>>`）与键，future 不借用 `self`。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_port_future_is_send_and_runs_on_blocking_pool() {
+    let store = MessageStore::open(None).expect("open in-memory sqlite");
+    let owner = (OwnerType::Direct, "port-send-owner");
+    for i in 1..=2u64 {
+        store
+            .append(owner, "alice", "text", &format!("port-send-m{i}"), "{}")
+            .expect("append")
+            .expect("new seq");
+    }
+    let port: Arc<dyn MessageStorePort> = Arc::new(store);
+
+    // `tokio::spawn` 要求 future: Send；若适配器 future 捕获了非 Send 的借用，
+    // 这里会在编译期失败。
+    let port_for_spawn = port.clone();
+    let owner_for_spawn = owner;
+    let handle = tokio::spawn(async move { port_for_spawn.head_seq(owner_for_spawn).await });
+    assert_eq!(handle.await.expect("spawned task").expect("head_seq"), 2);
+
+    // 阻塞池路径在 multi-thread runtime 下完成增量分页。
+    let (page, next) = port.fetch(owner, 0, 10).await.expect("fetch");
+    assert_eq!(page.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(next, None);
+
+    // 游标 / 已读 / 未读同样走阻塞池，结果与同步仓储一致。
+    assert_eq!(
+        port.seq_of(owner, "port-send-m2").await.expect("seq_of"),
+        Some(2)
+    );
+    assert!(port.ack(owner, "bob", 2).await.expect("ack"));
+    assert_eq!(port.unread(owner, "bob").await.expect("unread"), 0);
+}

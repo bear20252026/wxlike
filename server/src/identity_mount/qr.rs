@@ -410,7 +410,7 @@ pub(super) async fn qr_bind_shorthand(State(s): State<IdentityState>, body: Byte
 }
 
 /// 公开 bind 实现：secret 必须匹配该 qr_id、未过期、未被消费；重复同 verifier 幂等，
-/// 不同 verifier 409。**不做 `actor_of` Bearer 校验**（发起端未登录）。
+/// 不同 verifier 409。**不做平台会话 Bearer 校验**（发起端未登录）。
 async fn qr_bind_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response {
     let Some(payload) = parse_json(body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

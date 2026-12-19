@@ -1,11 +1,11 @@
 //! Q-24 / IR-074：media mount 鉴权收口到**单一闸门**（默认拒绝）。
 //!
 //! 旧实现里鉴权分散在三处：media crate 各 handler 的 `Principal` 提取器、
-//! 本文件 parts 适配 handler 里手写的 `actor_of`、download handler 的手工
+//! 本文件 parts 适配 handler 里手写的会话鉴权、download handler 的手工
 //! 验签。Q-24 要求 mount 下每个入口都过同一条鉴权路径，禁止"默认放行 +
 //! 个别 handler 补判断"。这里在组合根加一层 mount 级闸门：
 //!
-//! 1. 带有效平台会话（`actor_of`，读 sessions 表）→ 放行，并把 actor 注入
+//! 1. 带有效平台会话（`actor_or_response`，读 sessions 表；存储故障回 500）→ 放行，并把 actor 注入
 //!    `Extension<String>`，parts 适配 handler 直接取用，不再各自查会话；
 //! 2. 命中显式登记的**等价鉴权白名单**（能力 URL：HMAC 短期签名 / 分享 token，
 //!    由 media crate 的 download handler 内部校验）→ 放行；
@@ -24,12 +24,12 @@ use axum::middleware::Next;
 use axum::response::Response;
 use wxlike_platform::PlatformState;
 
-use crate::mount_common::{actor_of, err_response};
+use crate::mount_common::{actor_or_response, err_response};
 
 /// mount 路由的鉴权类别（Q-24 单一实现点：运行时闸门与覆盖测试共用同一张表）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MountAuth {
-    /// 必须带有效平台会话：由 [`media_session_gate`] 经 `actor_of` 校验。
+    /// 必须带有效平台会话：由 [`media_session_gate`] 经 `actor_or_response` 校验。
     Session,
     /// 不要求会话 Bearer，但 handler 内部用能力凭据完成等价鉴权
     /// （短期 HMAC 签名 URL / 分享 token）；无能力凭据由 handler 回 401。
@@ -248,8 +248,9 @@ pub(crate) async fn media_session_gate(
     };
     match spec.auth {
         MountAuth::Session => {
-            let Some(actor) = actor_of(&platform, req.headers()) else {
-                return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+            let actor = match actor_or_response(&platform, req.headers()) {
+                Ok(actor) => actor,
+                Err(resp) => return *resp,
             };
             // 注入 actor 供 parts 适配 handler 复用，避免各 handler 再查一次会话。
             req.extensions_mut().insert(actor);

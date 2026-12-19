@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use rusqlite::Connection;
 use wxlike_platform::PlatformState;
 
-use crate::mount_common::{actor_of, err_response};
+use crate::mount_common::{actor_or_response, err_response};
 
 #[derive(Clone)]
 struct WithdrawalState {
@@ -65,8 +65,9 @@ fn row_to_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
 
 /// `GET /api/withdrawals`：当前用户的提现申请列表（只读，按创建时间倒序，上限 100）。
 async fn list_withdrawals(State(state): State<WithdrawalState>, headers: HeaderMap) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let db_path = state.db_path.clone();
     let ran = tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>, String> {
@@ -108,8 +109,9 @@ async fn get_withdrawal(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let db_path = state.db_path.clone();
     let ran = tokio::task::spawn_blocking(move || -> Option<serde_json::Value> {
@@ -138,8 +140,9 @@ async fn withdrawal_status(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let db_path = state.db_path.clone();
     let ran = tokio::task::spawn_blocking(move || -> Option<serde_json::Value> {

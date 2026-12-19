@@ -19,9 +19,9 @@
 //! 状态是进程内的（域实现即内存态，重启清零，与 G07-03 契约的 TTL 语义一致）；
 //! SQLite 化由 G07 迁移提案另行推进，本挂载不建影子表。
 //!
-//! ADR-28：本模块不碰 SQLite；会话查询在同步 helper `actor_of` 里完成，
-//! async handler 不持任何锁跨 await；CPU 密集的二维码解码/渲染整段进
-//! `spawn_blocking`，不占 tokio worker。
+//! ADR-28：本模块不碰 SQLite；会话查询在同步 helper `actor_or_response`
+//! （内部走 `actor_of_checked`）里完成，async handler 不持任何锁跨 await；
+//! CPU 密集的二维码解码/渲染整段进 `spawn_blocking`，不占 tokio worker。
 
 use std::sync::Arc;
 

@@ -106,6 +106,47 @@ async fn non_member_claim_is_forbidden_over_http() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// #636 P1：旧无 `conv_id` 回退包（HTTP 创建后 `conv_id` 落为红包自身 id）对第三方
+/// 领取必须 403；名额/金额不动。发送者自领另由 `claimable` 自领禁令拦截，未领余额
+/// 由过期 sweep 退回（领域层另有存量 `conv_id=''` 与全额退款测试）。
+#[tokio::test]
+async fn legacy_standalone_packet_claim_is_forbidden_over_http() {
+    let (st, _rec) = scene().await;
+    let app = app(st.clone());
+    let (alice, at) = signup(&app, "alice").await;
+    let (_bob, bt) = signup(&app, "bob").await;
+    st.fund(&alice, 1_000, "test funding").unwrap();
+
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            "/api/wallet/redpacket",
+            Some(json!({"amount": 100, "count": 1})),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["redpacket_id"].as_str().unwrap().to_string();
+
+    // 第三方（bob）即使拿到红包 id 也不能领。
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/wallet/redpacket/{id}/claim"),
+            None,
+            Some(&bt),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let packet = st.redpacket(&id).unwrap().unwrap();
+    assert_eq!(packet.claimed, 0);
+    assert_eq!(packet.claimed_total, 0);
+}
+
 /// A1: 3 shares, 5 claimers — exactly 3 succeed and the total is conserved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn exactly_count_claims_succeed_and_the_total_is_conserved() {
@@ -115,18 +156,35 @@ async fn exactly_count_claims_succeed_and_the_total_is_conserved() {
     // five claimers, none of them the sender (the owner may not grab their own
     // packet, which is asserted separately)
     let mut tokens = Vec::new();
+    let mut claim_uids = Vec::new();
     for i in 1..=5 {
-        let (_uid, tk) = signup(&app, &format!("claim{i}")).await;
+        let (uid, tk) = signup(&app, &format!("claim{i}")).await;
+        claim_uids.push(uid);
         tokens.push(tk);
     }
     st.fund(&alice, 1_000, "test funding").unwrap();
+
+    // #636 P1：无 conv 的旧回退包不再对第三方开放领取；并发守恒用例改在真实群
+    // 会话内进行（5 名领取者均为群成员）。
+    let (gstatus, gbody) = call(
+        &app,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "claim-group", "member_ids": claim_uids})),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(gstatus, StatusCode::OK, "create group: {gbody}");
+    let conv = gbody["group_id"].as_str().unwrap().to_string();
 
     let (status, body) = call(
         &app,
         req(
             "POST",
             "/api/wallet/redpacket",
-            Some(json!({"amount": 100, "count": 3})),
+            Some(json!({"amount": 100, "count": 3, "conv_id": conv})),
             Some(&at),
         ),
     )
@@ -188,7 +246,8 @@ async fn claiming_twice_is_refused_and_creates_no_flow() {
     let (st, _rec) = scene().await;
     let app = app(st.clone());
     let (alice, at) = signup(&app, "alice").await;
-    let (_bob, bt) = signup(&app, "bob").await;
+    let (bob, bt) = signup(&app, "bob").await;
+    let conv = wxlike_platform::direct_conv_id(&alice, &bob);
     st.fund(&alice, 500, "test funding").unwrap();
 
     let (_, body) = call(
@@ -196,7 +255,7 @@ async fn claiming_twice_is_refused_and_creates_no_flow() {
         req(
             "POST",
             "/api/wallet/redpacket",
-            Some(json!({"amount": 60, "count": 2})),
+            Some(json!({"amount": 60, "count": 2, "conv_id": conv})),
             Some(&at),
         ),
     )
@@ -244,7 +303,8 @@ async fn expired_packet_refunds_the_remainder() {
     let (st, _rec) = scene().await;
     let app = app(st.clone());
     let (alice, at) = signup(&app, "alice").await;
-    let (_bob, bt) = signup(&app, "bob").await;
+    let (bob, bt) = signup(&app, "bob").await;
+    let conv = wxlike_platform::direct_conv_id(&alice, &bob);
     st.fund(&alice, 1_000, "test funding").unwrap();
 
     let (_, body) = call(
@@ -252,7 +312,7 @@ async fn expired_packet_refunds_the_remainder() {
         req(
             "POST",
             "/api/wallet/redpacket",
-            Some(json!({"amount": 300, "count": 3})),
+            Some(json!({"amount": 300, "count": 3, "conv_id": conv})),
             Some(&at),
         ),
     )
@@ -370,6 +430,7 @@ async fn claim_identity_comes_from_the_token_not_the_body() {
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
     let (carol, _ct) = signup(&app, "carol").await;
+    let conv = wxlike_platform::direct_conv_id(&alice, &bob);
     st.fund(&alice, 1_000, "test funding").unwrap();
 
     let (_, body) = call(
@@ -377,7 +438,7 @@ async fn claim_identity_comes_from_the_token_not_the_body() {
         req(
             "POST",
             "/api/wallet/redpacket",
-            Some(json!({"amount": 10, "count": 2})),
+            Some(json!({"amount": 10, "count": 2, "conv_id": conv})),
             Some(&at),
         ),
     )
@@ -455,8 +516,8 @@ async fn claiming_unknown_or_finished_packet_is_refused() {
     let (st, _rec) = scene().await;
     let app = app(st.clone());
     let (alice, at) = signup(&app, "alice").await;
-    let (_bob, bt) = signup(&app, "bob").await;
-    let (_carol, ct) = signup(&app, "carol").await;
+    let (bob, bt) = signup(&app, "bob").await;
+    let (carol, ct) = signup(&app, "carol").await;
     st.fund(&alice, 1_000, "test funding").unwrap();
 
     let (status, _) = call(
@@ -471,12 +532,26 @@ async fn claiming_unknown_or_finished_packet_is_refused() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "unknown packet");
 
+    // 领完/重复领取用例改在真实群会话内进行（bob、carol 均为成员）。
+    let (gstatus, gbody) = call(
+        &app,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "finished-group", "member_ids": [bob.clone(), carol.clone()]})),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(gstatus, StatusCode::OK, "create group: {gbody}");
+    let conv = gbody["group_id"].as_str().unwrap().to_string();
+
     let (_, body) = call(
         &app,
         req(
             "POST",
             "/api/wallet/redpacket",
-            Some(json!({"amount": 4, "count": 2})),
+            Some(json!({"amount": 4, "count": 2, "conv_id": conv})),
             Some(&at),
         ),
     )

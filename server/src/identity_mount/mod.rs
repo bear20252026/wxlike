@@ -2,7 +2,7 @@
 //! 桌面扫码登录（bind/refresh/scan/approve/reject/poll）与隐私策略评估。
 //!
 //! 口径（与 `mount_common` / `commerce_mount` 一致）：
-//! * actor 只来自平台 sessions 表（`actor_of`），不信请求体自报；公开的登录/扫码
+//! * actor 只来自平台 sessions 表（`actor_of_checked`/`actor_or_response`），不信请求体自报；公开的登录/扫码
 //!   预认证面用域内 PKCE/验证码状态机做凭据，不绕过平台鉴权中间件。
 //! * 短信通道在本构建未接供应商：`UnconfiguredSmsSender` fail-closed，挑战/重发
 //!   一律 501 `SMS_CHANNEL_NOT_CONFIGURED`，**绝不回显/伪造验证码**。

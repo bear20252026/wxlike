@@ -238,6 +238,7 @@ groups.created_at INTEGER notnull=1 pk=0
 groups.announcement TEXT notnull=1 pk=0
 groups.approval INTEGER notnull=1 pk=0
 groups.all_muted INTEGER notnull=1 pk=0
+groups.members_version INTEGER notnull=1 pk=0
 idempotency.user_id TEXT notnull=1 pk=1
 idempotency.key TEXT notnull=1 pk=2
 idempotency.request_hash TEXT notnull=1 pk=0

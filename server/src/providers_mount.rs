@@ -19,7 +19,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use wxlike_platform::PlatformState;
 
-use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 #[derive(Clone)]
 struct ProviderState {
@@ -54,9 +54,9 @@ async fn provider_action(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(_actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
-    };
+    if let Err(resp) = actor_or_response(&state.platform, &headers) {
+        return *resp;
+    }
     // 动作面允许空体（无参查询），但坏 JSON 必须 400。
     if parse_json(&body).is_none() {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
