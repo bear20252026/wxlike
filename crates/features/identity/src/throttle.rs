@@ -295,21 +295,37 @@ pub fn check_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-/// 失败计数原子 UPSERT 语句：窗口重置与封禁时间全部在 SQL CASE 内完成。
+/// 失败计数原子 UPSERT 语句：窗口重置、封禁时间与最终状态全部在**单条语句**内
+/// 完成并 `RETURNING` 回读（#652 HIGH 7）。
 ///
 /// 无行（INSERT 分支）：window_start=now、attempts=1；有行且仍在窗口内：
 /// window_start 不变、attempts+1；有行但窗口已过：window_start=now、attempts
 /// 重置为 1；blocked_until 由“新 attempts >= max_attempts”决定。UPDATE SET 右侧
 /// 裸列名取旧行值，故 blocked_until 内层 CASE 引用的 attempts 是自增前旧值。
+///
+/// 溢出饱和：`?2 + ?4`（now + 封禁时长）与 `attempts + 1` 在 i64 边界会回绕成负数，
+/// 这里用 CASE 先排除溢出再做真实加法/自增，钳到 `9223372036854775807`。
+///
+/// `RETURNING attempts, blocked_until` 让 UPSERT 直接返回最终行：旧实现 UPSERT 后
+/// 再单独 SELECT，并发下有读错快照与额外往返风险；SQLite（3.35+）与 PG 均支持
+/// INSERT ... ON CONFLICT ... RETURNING，平台 `StorageSqlExec::query` 走 query_row。
 const FAILURE_UPSERT_SQL: &str = r#"
 INSERT INTO identity_throttle(bucket, window_start, attempts, blocked_until)
-VALUES(?1, ?2, 1, CASE WHEN 1 >= ?3 THEN ?2 + ?4 ELSE 0 END)
+VALUES(?1, ?2, 1, CASE WHEN 1 >= ?3 THEN
+    CASE WHEN ?2 >= 9223372036854775807 - ?4 THEN 9223372036854775807 ELSE ?2 + ?4 END
+  ELSE 0 END)
 ON CONFLICT(bucket) DO UPDATE SET
   window_start = CASE WHEN ?2 - window_start < ?5 THEN window_start ELSE ?2 END,
-  attempts = CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END,
+  attempts = CASE WHEN ?2 - window_start < ?5 THEN
+    CASE WHEN attempts >= 9223372036854775807 THEN 9223372036854775807 ELSE attempts + 1 END
+  ELSE 1 END,
   blocked_until = CASE WHEN
-    (CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END) >= ?3
-    THEN ?2 + ?4 ELSE 0 END
+    (CASE WHEN ?2 - window_start < ?5 THEN
+       CASE WHEN attempts >= 9223372036854775807 THEN 9223372036854775807 ELSE attempts + 1 END
+     ELSE 1 END) >= ?3
+    THEN CASE WHEN ?2 >= 9223372036854775807 - ?4 THEN 9223372036854775807 ELSE ?2 + ?4 END
+  ELSE 0 END
+RETURNING attempts, blocked_until
 "#;
 
 /// 构造 [`FAILURE_UPSERT_SQL`] 的绑定参数，顺序与占位符 ?1..?5 严格对应。
@@ -323,12 +339,20 @@ fn failure_upsert_params(bucket: &str, now: i64, limit: Limit) -> [SqlParam; 5] 
     ]
 }
 
-/// UPSERT 后回读最终状态；行缺失或列宽不符属于存储层数据损坏。
-fn fetch_failure_status<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<Status> {
+/// 端口版 `record_failure`：计数自增、窗口重置与封禁时间在**单条 UPSERT ... RETURNING**
+/// 内由数据库原子完成并直接回读最终状态（#635 P1-5、#652 HIGH 7），不再先写后 SELECT
+/// ——后者在 PG 并发下会丢更新/读错快照（两个事务都读到 N，各自写 N+1）。调用方仍建议
+/// 包在 `Db::with_tx` 里，与同事务的其它写保持一致快照；UPSERT 自身已是原子语句。
+pub fn record_failure_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    bucket: &str,
+    limit: Limit,
+    now: i64,
+) -> Result<Status> {
     let values = exec
         .query(
-            "SELECT attempts, blocked_until FROM identity_throttle WHERE bucket = ?1",
-            &[SqlParam::Text(bucket.to_string())],
+            FAILURE_UPSERT_SQL,
+            &failure_upsert_params(bucket, now, limit),
             &[ColKind::Int, ColKind::Int],
         )?
         .ok_or(IdError::Corrupt("identity_throttle missing after upsert"))?;
@@ -345,23 +369,6 @@ fn fetch_failure_status<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<S
         attempts,
         blocked_until,
     })
-}
-
-/// 端口版 `record_failure`：计数自增与窗口重置在**单条 UPSERT** 内由数据库
-/// 原子完成（#635 P1-5），不再先 SELECT 再用 Rust 算出的绝对值回写——后者在
-/// PG 并发下会丢更新（两个事务都读到 N，各自写 N+1）。调用方仍建议包在
-/// `Db::with_tx` 里，与同事务的其它写保持一致快照；UPSERT 自身已是原子语句。
-pub fn record_failure_with<E: SqlExec + ?Sized>(
-    exec: &E,
-    bucket: &str,
-    limit: Limit,
-    now: i64,
-) -> Result<Status> {
-    exec.exec(
-        FAILURE_UPSERT_SQL,
-        &failure_upsert_params(bucket, now, limit),
-    )?;
-    fetch_failure_status(exec, bucket)
 }
 
 /// 端口版 `reset`。
@@ -638,5 +645,91 @@ mod tests {
         assert!(status_with(&crate::sqlport::SqliteExec(&conn), "ip:none")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn failure_upsert_saturates_blocked_until_and_attempts_at_i64_max() {
+        let conn = db();
+        let exec = crate::sqlport::SqliteExec(&conn);
+        let bucket = key_ip("overflow:203.0.113.7");
+        // max_attempts=1：首次失败即封禁；now 接近 i64::MAX、block_ms=MAX，
+        // blocked_until 必须饱和到 MAX，而不是 now + block 回绕成负数。
+        let limit = Limit {
+            max_attempts: 1,
+            window_ms: 1_000,
+            block_ms: i64::MAX,
+        };
+        let now = i64::MAX - 100;
+        let s = record_failure_with(&exec, &bucket, limit, now).unwrap();
+        assert_eq!(s.attempts, 1);
+        assert_eq!(s.blocked_until, i64::MAX, "now+block 溢出必须饱和");
+
+        // 把 attempts 直接种到 i64::MAX，窗口内再失败：自增不得回绕，封禁时间仍饱和。
+        exec.exec(
+            "UPDATE identity_throttle SET attempts = ?2 WHERE bucket = ?1",
+            &[SqlParam::Text(bucket.clone()), SqlParam::Int(i64::MAX)],
+        )
+        .unwrap();
+        let s2 = record_failure_with(&exec, &bucket, limit, now + 1).unwrap();
+        assert_eq!(s2.attempts, i64::MAX, "attempts+1 溢出必须饱和");
+        assert_eq!(s2.blocked_until, i64::MAX);
+    }
+
+    #[test]
+    fn concurrent_record_failure_no_lost_updates() {
+        // 多线程各自打开同一文件库并发 UPSERT：单条 INSERT ... ON CONFLICT 原子自增，
+        // 最终 attempts 必须等于线程数 × 每线程次数（SQLite 写串行 + busy_timeout）。
+        let path = std::env::temp_dir().join(format!(
+            "wxlike-throttle-concurrent-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let seed = rusqlite::Connection::open(&path).expect("open seed db");
+            seed.pragma_update(None, "busy_timeout", 10_000).unwrap();
+            crate::migrate(&seed).expect("migrate seed db");
+        }
+        let bucket = "concurrent:ip:test";
+        let limit = Limit {
+            max_attempts: 100_000,
+            window_ms: 60_000,
+            block_ms: 1_000,
+        };
+        let threads = 8usize;
+        let per_thread = 20usize;
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let path = path.clone();
+                let bucket = bucket.to_string();
+                let limit = limit;
+                std::thread::spawn(move || {
+                    let conn = rusqlite::Connection::open(&path).expect("open worker db");
+                    conn.pragma_update(None, "busy_timeout", 10_000).unwrap();
+                    let exec = crate::sqlport::SqliteExec(&conn);
+                    for _ in 0..per_thread {
+                        record_failure_with(&exec, &bucket, limit, 1_700_000_000_000).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+        let verify = rusqlite::Connection::open(&path).expect("open verify db");
+        let exec = crate::sqlport::SqliteExec(&verify);
+        let status = status_with(&exec, bucket)
+            .expect("status query")
+            .expect("throttle row exists");
+        assert_eq!(
+            status.attempts,
+            (threads * per_thread) as i64,
+            "并发 UPSERT 不得丢更新"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 }
