@@ -627,12 +627,15 @@ fn bad_request(msg: String) -> ApiError {
 fn live_segment_limit() -> usize {
     match std::env::var(LIVE_SEGMENT_MAX_BYTES_ENV) {
         Ok(raw) => match raw.trim().parse::<usize>() {
-            Ok(value) if value > 0 => value,
-            Ok(0) => {
-                tracing::warn!(
-                    "{LIVE_SEGMENT_MAX_BYTES_ENV}={raw:?} 必须为正整数，回退默认 {LIVE_SEGMENT_MAX_BYTES}"
-                );
-                LIVE_SEGMENT_MAX_BYTES
+            Ok(value) => {
+                if value > 0 {
+                    value
+                } else {
+                    tracing::warn!(
+                        "{LIVE_SEGMENT_MAX_BYTES_ENV}={raw:?} 必须为正整数，回退默认 {LIVE_SEGMENT_MAX_BYTES}"
+                    );
+                    LIVE_SEGMENT_MAX_BYTES
+                }
             }
             Err(err) => {
                 tracing::warn!(
