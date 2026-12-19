@@ -5,16 +5,20 @@
 //! 同时服务 SQLite 直连测试与平台 `StorageSqlExec`（SQLite/PG 双后端）：
 //!
 //! 1. **规范关系表**（[`purge_account_relations_via`]）：`friends` / `blocks` /
-//!    `friend_requests` / `group_members` 的 7 条方向删除；
+//!    `friend_requests` 的 6 条方向删除，外加 `group_members` 按 `group_id`
+//!    升序逐群删除（#652 HIGH 6，规避触发器并发死锁）；
 //! 2. **relations 标签表**（[`purge_account_relations_labels_via`]）：平台
 //!    `PURGE_DELETES_AFTER_RELATIONS` 开头 14 条 `"relations"` 语句面向的 13 张表
 //!    （`video_follows` 有 user_id / creator 两个方向）。
 //!
 //! # 等价性锚点（逐字保持平台原 SQL 语义）
 //!
-//! * 语句文本、`?1` 单参数（被注销用户 id）与执行顺序与平台原列表完全一致：
-//!   规范 7 条（friends 两方向 → blocks 两方向 → friend_requests 两方向 →
-//!   group_members 本人成员行）之后，紧接着标签 14 条（group_mutes →
+//! * 语句文本、`?1` 单参数（被注销用户 id）与执行顺序与平台原列表一致：
+//!   规范 6 条（friends 两方向 → blocks 两方向 → friend_requests 两方向）之后，
+//!   group_members 本人成员行按 `group_id` 升序逐群删除（#652：旧单条多行
+//!   DELETE 触发 `trg_group_members_ad` 按无序顺序锁 `groups` 行，并发注销
+//!   共享群时 PG 40P01 死锁；逐群升序删除统一加锁顺序，删除总数不变），
+//!   紧接着标签 14 条（group_mutes →
 //!   group_join_requests → group_invites → community_members → channel_role →
 //!   publisher_follows → article_reads → article_reactions → video_follows 两方向 →
 //!   video_likes → moment_likes → status_reactions → user_stickers）；
@@ -28,10 +32,10 @@
 use crate::exec::{RelExec, RelParam};
 use crate::Result;
 
-/// 注销时物理删除的关系域规范表语句。
+/// 注销时物理删除的关系域规范表语句（group_members 除外，见函数内有序循环）。
 ///
 /// 顺序有意义：子行先于父行（平台外键不是 DEFERRABLE）；与平台
-/// `repo::account` 原内联列表中被下沉的 7 条逐字对应，勿调整顺序。
+/// `repo::account` 原内联列表中被下沉的 6 条逐字对应，勿调整顺序。
 const ACCOUNT_PURGE_RELATIONS_SQL: &[&str] = &[
     "DELETE FROM friends WHERE user_id = ?1",
     "DELETE FROM friends WHERE friend_id = ?1",
@@ -39,17 +43,52 @@ const ACCOUNT_PURGE_RELATIONS_SQL: &[&str] = &[
     "DELETE FROM blocks WHERE blocked_id = ?1",
     "DELETE FROM friend_requests WHERE from_uid = ?1",
     "DELETE FROM friend_requests WHERE to_uid = ?1",
-    "DELETE FROM group_members WHERE user_id = ?1",
 ];
 
 /// 注销清理：删除被注销用户在关系域规范表中的全部方向行，返回合计受影响行数。
 ///
 /// 每条语句只绑定一个 `user_id` 文本参数；`DELETE` 未命中返回 0 且 `Ok`
 /// （重复清理/注销重试安全）。调用方负责事务边界、错误映射与域摘要聚合。
+///
+/// `group_members` 不放进常量数组：`trg_group_members_ad` 触发器在每行删除后
+/// 更新 `groups` 行（行锁），单条多行 DELETE 的行序无序，两个并发注销共享多个群
+/// 时可能以相反顺序锁 `groups` 行触发 PG 40P01 死锁（#652 HIGH 6）。这里先
+/// `ORDER BY group_id` 取群 id，再按升序逐群 `DELETE ... WHERE user_id=?1 AND
+/// group_id=?2`，保证所有并发注销的加锁顺序一致；删除总行数与旧单条 DELETE 相同。
+///
+/// 残余锁序窗口（#652 评审）：升序逐群删除消除的是**两个并发注销之间**的加锁反转
+/// （旧单条多行 DELETE 经 `trg_group_members_ad` 触发器无序锁 `groups` 行）。它不覆盖
+/// 注销与 `add_members`/`decide_join_request` 的跨操作锁序：后者先 `SELECT ... FOR
+/// UPDATE` 锁 `groups` 行再插/删 `group_members`，而本函数删成员行时经外键可能取
+/// `groups` 行的 KEY SHARE 锁，理论上仍可能与后者形成等待环。PostgreSQL 死锁检测器
+/// 会中止其中一个事务并报 SQLSTATE 40P01，平台将其作为 Storage 错误上抛（不会静默产生
+/// 半截删除）；本函数每条 DELETE 未命中返回 0、幂等可安全重跑。该环依赖精确时序，本地
+/// 无 PG 无法稳定复现，故不新增易 flaky 的 PG 死锁测试；CI 以 `--test-threads=1` 加
+/// env-gated `postgres_*` 用例覆盖串行化后的正常路径。
 pub fn purge_account_relations_via<E: RelExec + ?Sized>(exec: &E, user_id: &str) -> Result<usize> {
     let mut removed = 0usize;
     for sql in ACCOUNT_PURGE_RELATIONS_SQL {
         removed += exec.exec(sql, &[RelParam::Text(user_id.to_string())])?;
+    }
+    // 先取该用户所属群并按 group_id 升序（同一事务内，快照一致）。
+    let group_ids = exec.query_many(
+        "SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id",
+        &[RelParam::Text(user_id.to_string())],
+        &[crate::exec::RelKind::Text],
+    )?;
+    for row in &group_ids {
+        let group_id = row
+            .first()
+            .ok_or_else(|| crate::RelError::Corrupt("group_id column missing"))?
+            .clone()
+            .into_text()?;
+        removed += exec.exec(
+            "DELETE FROM group_members WHERE user_id = ?1 AND group_id = ?2",
+            &[
+                RelParam::Text(user_id.to_string()),
+                RelParam::Text(group_id),
+            ],
+        )?;
     }
     Ok(removed)
 }
@@ -259,7 +298,7 @@ mod tests {
     fn purge_is_idempotent_and_zero_on_empty() {
         let conn = db();
 
-        // 空库/不存在用户：7 条 DELETE 全部 0 行，Ok 而非报错。
+        // 空库/不存在用户：6 条方向 DELETE 与群成员查询/删除全部 0 行，Ok 而非报错。
         assert_eq!(purge_account_relations_via(&conn, "nobody").unwrap(), 0);
 
         conn.execute(
@@ -506,5 +545,116 @@ mod tests {
         assert_eq!(purge_account_relations_labels_via(&conn, "u1").unwrap(), 1);
         assert_eq!(purge_account_relations_labels_via(&conn, "u1").unwrap(), 0);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM user_stickers", &[]), 0);
+    }
+
+    /// 记录 `group_members` 定向 DELETE 的参数，用于断言逐群删除顺序（#652 HIGH 6）。
+    struct RecordingExec<'a> {
+        conn: &'a Connection,
+        group_deletes: std::cell::RefCell<Vec<Vec<String>>>,
+    }
+
+    impl<'a> RelExec for RecordingExec<'a> {
+        fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize> {
+            if sql.contains("DELETE FROM group_members") {
+                let texts: Vec<String> = params
+                    .iter()
+                    .filter_map(|p| match p {
+                        RelParam::Text(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                self.group_deletes.borrow_mut().push(texts);
+            }
+            self.conn.exec(sql, params)
+        }
+        fn query(
+            &self,
+            sql: &str,
+            params: &[RelParam],
+            kinds: &[crate::exec::RelKind],
+        ) -> Result<Option<Vec<crate::exec::RelValue>>> {
+            self.conn.query(sql, params, kinds)
+        }
+        fn query_many(
+            &self,
+            sql: &str,
+            params: &[RelParam],
+            kinds: &[crate::exec::RelKind],
+        ) -> Result<Vec<Vec<crate::exec::RelValue>>> {
+            self.conn.query_many(sql, params, kinds)
+        }
+        fn insert_returning(
+            &self,
+            sql: &str,
+            params: &[RelParam],
+            returning_col: &str,
+        ) -> Result<i64> {
+            self.conn.insert_returning(sql, params, returning_col)
+        }
+    }
+
+    #[test]
+    fn purge_deletes_group_members_in_ascending_group_id_order() {
+        let conn = db();
+        // 故意按乱序插入 g2/g10/g1，验证删除顺序由 ORDER BY group_id 决定。
+        for (gid, ts) in [("g2", 3_i64), ("g10", 2), ("g1", 1)] {
+            conn.execute(
+                "INSERT INTO group_members(group_id, user_id, joined_at) VALUES(?1, ?2, ?3)",
+                params![gid, "u1", ts],
+            )
+            .unwrap();
+        }
+        // 第三方 u2 行必须保留（用户隔离）。
+        conn.execute(
+            "INSERT INTO group_members(group_id, user_id, joined_at) VALUES('g1','u2',9)",
+            [],
+        )
+        .unwrap();
+
+        let recorder = RecordingExec {
+            conn: &conn,
+            group_deletes: std::cell::RefCell::new(Vec::new()),
+        };
+        let removed = purge_account_relations_via(&recorder, "u1").unwrap();
+        assert_eq!(removed, 3, "三个群成员行各删 1 行，合计 3");
+
+        let deletes = recorder.group_deletes.borrow();
+        assert_eq!(deletes.len(), 3, "每个群一条定向 DELETE");
+        let order: Vec<&str> = deletes.iter().map(|p| p[1].as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["g1", "g10", "g2"],
+            "必须按 group_id 字典序升序，统一并发注销的 groups 行加锁顺序"
+        );
+        for params in deletes.iter() {
+            assert_eq!(params[0], "u1", "每条定向删除都绑定被注销用户");
+            assert_eq!(params.len(), 2, "user_id + group_id 两个参数");
+        }
+        drop(deletes);
+
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM group_members WHERE user_id = 'u1'",
+                &[]
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM group_members WHERE user_id = 'u2'",
+                &[]
+            ),
+            1
+        );
+
+        // 幂等：第二次清理不再发 group_members DELETE，返回 0。
+        let recorder2 = RecordingExec {
+            conn: &conn,
+            group_deletes: std::cell::RefCell::new(Vec::new()),
+        };
+        assert_eq!(purge_account_relations_via(&recorder2, "u1").unwrap(), 0);
+        assert!(recorder2.group_deletes.borrow().is_empty());
     }
 }
