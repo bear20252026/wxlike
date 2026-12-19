@@ -48,11 +48,14 @@ SCAN_ROOTS = (
     "crates/video/src",
     "crates/ledger/src",
     "server/src",
+    # #639：桌面 Tauri 壳与 features/media 不再用 skip 名单悄悄跳过，按守卫语义
+    # （async 上下文持同步连接锁 / 裸阻塞调用）统一扫描；台账同步改 covered。
+    "ui/src-tauri/src",
 )
-# 客户端/CLI/MCP/FFI 与桌面壳不在本闸范围（它们不是服务端 await 上下文里的
-# handler）；media 的 handler 层同型改造未完成，先显式跳过并在
-# scripts/guard_scope_ledger.json 登记理由——跳过必须登记，不许静默。
-SKIP_DIR_PARTS = ("/cmd/", "/mcp/", "/client", "/ffi/", "/features/media/", "/ui/", "/apps/", "/target/")
+# 仅 CLI/MCP/客户端运行时/FFI 绑定/移动端壳/构建产物仍显式跳过；ui/src-tauri 与
+# crates/features/media 已纳入 SCAN_ROOTS（#639），按 async 上下文持锁/裸阻塞语义扫描，
+# 不得再用 skip 名单静默跳过；豁免须在 guard-scope-ledger.json 登记且与事实一致。
+SKIP_DIR_PARTS = ("/cmd/", "/mcp/", "/client", "/ffi/", "/apps/", "/target/")
 # 本卡三条样板热点（消息写 / 关系写 / 群管理写）：规则 3 在这些文件里整文件强制。
 #
 # handler 路径与 domain 路径**成对列出**：P3-11 把 `impl Platform` 搬进
@@ -152,6 +155,9 @@ IN_MEMORY_LOCK_METHODS = {
 IMPL_TYPE = re.compile(r"\bimpl\s+(?:[A-Za-z0-9_:]+\s+for\s+)?([A-Za-z0-9_]+)")
 
 ASYNC_FN = re.compile(r"\basync\s+fn\s+([A-Za-z0-9_]+)")
+# async 块（含 tokio::spawn(async move { ... }) 与裸 async { ... }）；
+# 不匹配 `async fn`（其后跟 fn 而非 {）。
+ASYNC_BLOCK = re.compile(r"\basync\s+(?:move\s+)?\{")
 SYNC_FN = re.compile(r"\bfn\s+([A-Za-z0-9_]+)\s*[(<]")
 DB_LOCK = re.compile(r"\bdb\s*\(\s*\)\s*\.\s*lock\s*\(\s*\)")
 ANY_LOCK = re.compile(r"\.\s*lock\s*\(\s*\)")
@@ -212,12 +218,90 @@ def mask(text: str) -> str:
     return "".join(out)
 
 
+TEST_CFG_ATTR = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+# use/const/static/type 以深度 0 的 `;` 结束（可能含 `{...}` 初始化块，靠括号深度跳过）；
+# 其余 item 以首个深度 0 的 `{` 函数体/结构体体结束。
+_STMT_KINDS = {"use", "const", "static", "type"}
+_ITEM_KIND = re.compile(
+    r"\b(mod|fn|struct|enum|trait|impl|union|use|const|static|type|macro_rules!)\b"
+)
+
+
+def _skip_ws_and_attrs(text: str, i: int) -> int:
+    """跳过空白与紧随其后的其它属性块（如 `#[allow(...)]`），返回 item 起点。"""
+    n = len(text)
+    while i < n:
+        while i < n and text[i] in " \t\r\n":
+            i += 1
+        if text.startswith("#[", i):
+            depth = 0
+            j = i
+            while j < n:
+                if text[j] == "[":
+                    depth += 1
+                elif text[j] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            i = j
+            continue
+        break
+    return i
+
+
+def _item_end(text: str, start: int) -> int:
+    """返回 `#[cfg(test)]` 修饰 item 的结束下标（不含）；无法判定时返回 start。"""
+    n = len(text)
+    head = text[start:start + 240]
+    km = _ITEM_KIND.search(head)
+    kind = km.group(1) if km else ""
+    stack: list[str] = []
+    i = start
+    while i < n:
+        ch = text[i]
+        # block 类 item（mod/fn/impl/struct/...）：首个深度 0 的 `{` 即函数体/
+        # 结构体体起点，直接按括号平衡返回。必须在通用压栈分支之前判断，否则
+        # `{` 被压栈后 `not stack` 恒假，会一路吞到文件尾。
+        if ch == "{" and not stack and kind not in _STMT_KINDS:
+            return balanced_end(text, i)
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in ")]}":
+            if stack:
+                stack.pop()
+        elif ch == ";" and not stack:
+            return i + 1
+        i += 1
+    return n
+
+
 def drop_test_modules(text: str) -> str:
-    """`#[cfg(test)]` 之后整段换空（保住行号）。"""
-    index = text.find("#[cfg(test)]")
-    if index < 0:
-        return text
-    return text[:index] + "".join(ch if ch == "\n" else " " for ch in text[index:])
+    """先词法掩码注释/字符串，再精确剥离每个 `#[cfg(test)]` 修饰的 item。
+
+    旧实现用 `text.find("#[cfg(test)]")` 命中第一个子串就把文件剩余部分整体换空：
+    注释/字符串里出现该文本会误截断，且真实测试模块之后的生产代码也被一起抹掉。
+    现在：掩码后逐属性定位，只把该属性修饰的单个 item（`mod tests {..}`、
+    `#[cfg(test)] fn/impl/struct/...` 及其前置属性块）换成空格，保留换行以维持
+    行号映射，其它生产代码原样保留。
+    """
+    masked = mask(text)
+    out = list(masked)
+    covered: list[tuple[int, int]] = []
+    for match in TEST_CFG_ATTR.finditer(masked):
+        start = match.start()
+        if any(cs <= start < ce for cs, ce in covered):
+            continue  # 外层测试 item 已整体剥离，嵌套属性不再重复处理
+        item_start = _skip_ws_and_attrs(masked, match.end())
+        end = _item_end(masked, item_start)
+        if end <= start:
+            continue
+        covered.append((start, end))
+        for k in range(start, end):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
 
 
 def balanced_end(text: str, open_index: int) -> int:
@@ -280,7 +364,8 @@ def production_files(root: pathlib.Path):
 
 
 def code_of(path: pathlib.Path) -> str:
-    return mask(drop_test_modules(read(path)))
+    # drop_test_modules 内部先做词法掩码，再精确剥离 #[cfg(test)] item。
+    return drop_test_modules(read(path))
 
 
 def read(path: pathlib.Path) -> str:
@@ -399,18 +484,51 @@ def leaked_call(body: str, sync_names: set) -> str:
     return sorted(hits)[0] if hits else ""
 
 
+def check_async_block(
+    rel: str,
+    line: int,
+    block_start: int,
+    body: str,
+    raw_block: str,
+    sync_names: set,
+    in_non_db_impl: bool,
+    code: str,
+) -> str | None:
+    """检查 `async { .. }` / `async move { .. }` 块（含 tokio::spawn 内）。"""
+    has_waiver = WAIVER in raw_block
+    problem = direct_lock_violation(body)
+    leaked = ""
+    if is_enforced(rel, "") and not problem and not in_non_db_impl:
+        leaked = leaked_call(body, sync_names)
+    prefix = code[max(0, block_start - 48):block_start]
+    spawned = bool(re.search(r"\bspawn\s*\(\s*$", prefix))
+    kind = "tokio::spawn(async block)" if spawned else "async block"
+    if has_waiver:
+        if problem or leaked:
+            return None
+        return f"{rel}:{line}: `{kind}` 挂着 {WAIVER} 但体内已无违规——改造完请把标记删掉"
+    if problem:
+        return f"{rel}:{line}: {kind}：{problem}（async 块里持同步连接锁）"
+    if leaked:
+        return (f"{rel}:{line}: {kind}：await 上下文里直接调同步查库函数 "
+                f"`{leaked}`，要包进 offload/blocking")
+    return None
+
+
 def scan(root: pathlib.Path):
     files = list(production_files(root))
     sync_names = sync_db_names(files)
     findings = []
     for path in files:
         raw = read(path)
-        code = mask(drop_test_modules(raw))
+        code = drop_test_modules(raw)
         rel = path.relative_to(root).as_posix()
         non_db_spans = non_db_impl_spans(code, rel)
+        async_fn_spans: list[tuple[int, int]] = []
         for name, line, sig, (start, end) in iter_fns(code, ASYNC_FN):
-            # mask/drop_test_modules 都不改长度，所以 raw 与 code 下标一一对应：
+            # drop_test_modules/mask 都不改长度，所以 raw 与 code 下标一一对应：
             # 违规看 code，waiver 看含注释的原文。
+            async_fn_spans.append((start, end))
             in_non_db = any(s <= sig < e for s, e in non_db_spans)
             body = code[start:end]
             hit = check_async_fn(
@@ -427,6 +545,26 @@ def scan(root: pathlib.Path):
                     if lock and TRANSACTION.search(body[lock.end():]):
                         hit = (f"{rel}:{line}: async fn `{name}`：.lock() 之后紧跟 "
                                "transaction()（替身豁免不覆盖连接锁）")
+            if hit:
+                findings.append(hit)
+        # async 块（async move {..} / tokio::spawn(async {..})）：async fn 体内的块
+        # 已被函数级扫描覆盖，这里只补 sync fn / 顶层闭包里的漏网形状，避免重复。
+        block_spans: list[tuple[int, int]] = []
+        for match in ASYNC_BLOCK.finditer(code):
+            brace = match.end() - 1
+            if any(s <= brace < e for s, e in async_fn_spans):
+                continue
+            if any(s <= brace < e for s, e in block_spans):
+                continue
+            end = balanced_end(code, brace)
+            block_spans.append((brace, end))
+            body = code[brace:end]
+            line = code[:match.start()].count("\n") + 1
+            in_non_db = any(s <= match.start() < e for s, e in non_db_spans)
+            hit = check_async_block(
+                rel, line, match.start(), body, raw[match.start():end],
+                sync_names, in_non_db, code,
+            )
             if hit:
                 findings.append(hit)
     return findings
