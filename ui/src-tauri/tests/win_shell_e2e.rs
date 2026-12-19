@@ -389,26 +389,19 @@ async fn restart_restore_recovers_conversations_and_messages() {
 
     // ---- 重启：旧 app 退出，同一 WXLIKE_DATA_DIR 起新 CoreState ----
     a._app.cleanup_before_exit();
-    let token_before = {
-        let probe = AppState::new(&a.http);
-        probe.local_open(&a.data_dir.join("messages.db")).unwrap();
-        let token = wxlike_ui_lib::local_kv(&a.data_dir.join("messages.db"), "auth_token");
-        drop(probe);
-        token
-    };
+    // 会话凭据走安全存储（钥匙串 / AEAD 加密文件），不得再明文落 messages.db 的 kv（#637）。
     assert!(
-        token_before.is_some(),
-        "登录凭据必须已落盘，否则重启无法恢复"
+        wxlike_ui_lib::local_kv(&a.data_dir.join("messages.db"), "auth_token").is_none(),
+        "会话凭据不得以明文留在本地库 kv 中"
     );
 
     let app2 = boot();
     let alice2 = AppState::new(&a.http);
-    alice2.set_auth_token(token_before.unwrap().as_str());
     app2.manage(alice2);
     app2.manage(CoreState::new());
     let handle2 = app2.handle().clone();
 
-    // restore：从 kv 凭据恢复（不经登录表单）+ 重连 hub。
+    // restore：从安全存储恢复凭据（不经登录表单、无需预置 token）+ 重连 hub。
     let restore = call(&handle2, "identity.session.restore", json!({}));
     let restore_v = serde_json::to_value(restore).unwrap();
     assert_eq!(

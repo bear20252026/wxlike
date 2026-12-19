@@ -69,6 +69,10 @@ pub trait AccountSessions {
     /// 凭据 → 用户 id。`None` 表示凭据无效、过期或已吊销。
     fn lookup_token(&self, token: &str) -> Result<Option<String>>;
 
+    /// 按归一化手机号解析活跃用户 id（短信登录校验通过后、签发会话前的账号解析）。
+    /// `None` 表示手机号未注册或已注销；调用方据此 fail-closed 回 401，不自动建号。
+    fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>>;
+
     /// 吊销一条会话（按原始 token）。
     fn revoke_session(&self, token: &str) -> Result<()>;
 
@@ -161,6 +165,10 @@ impl AccountSessions for Platform {
         Platform::lookup_token(self, token)
     }
 
+    fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
+        Platform::find_user_id_by_phone(self, phone)
+    }
+
     fn revoke_session(&self, token: &str) -> Result<()> {
         Platform::revoke_session(self, token)
     }
@@ -202,25 +210,25 @@ impl AccountSessions for Platform {
         let aud = wxlike_identity::Audience::parse(audience)
             .ok_or_else(|| PlatformError::BadInput("audience must be \"user\" or \"admin\""))?;
         let (device_id, device_name, ip) = device.cloned().unwrap_or_default().normalized();
+        let audience_str = aud.as_str().to_string();
+        // access 会话与首枚 refresh 令牌在同一事务内成对签发（#635 P1-5）：
         // 复用既有平台会话签发（含注销/封禁闸门）与刷新链首枚签发；audience 透传，
         // user/admin 写各自的 sessions.audience 与 identity_refresh.audience。
-        let access = Platform::create_session_for_device_audience(
+        let (access, sid, refresh) = Platform::issue_session_pair_for_device(
             self,
             user_id,
             ttl_ms,
             &device_id,
             &device_name,
             &ip,
-            aud.as_str(),
+            aud,
         )?;
-        let sid = Platform::session_sid(self, &access)?.unwrap_or_default();
-        let refresh = Platform::issue_refresh_audience(self, user_id, &sid, &device_id, aud)?;
         let expires_at = wxlike_core::types::now_ms() as i64 + ttl_ms as i64;
         Ok(SessionPair {
             access_token: access,
             refresh_token: refresh,
             expires_at,
-            audience: aud.as_str().to_string(),
+            audience: audience_str,
             user_id: user_id.to_string(),
             sid,
         })

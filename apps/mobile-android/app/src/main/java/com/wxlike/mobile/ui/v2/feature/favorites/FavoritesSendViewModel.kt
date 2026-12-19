@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.wxlike.mobile.ui.v2.runCatchingCancellable
 
 /**
  * “发送收藏”页 StateHolder（D4/D7：一页一 VM + 一 UiState）。
@@ -51,7 +52,7 @@ class FavoritesSendViewModel(
         }
         _uiState.value = FavoritesUiState.Loading
         viewModelScope.launch {
-            runCatching { gw.list(50) }
+            runCatchingCancellable { gw.list(50) }
                 .onSuccess { items ->
                     cache = items
                     emitReady()
@@ -86,7 +87,7 @@ class FavoritesSendViewModel(
         }
         _uiState.value = FavoritesUiState.Loading
         viewModelScope.launch {
-            runCatching { gw.search(q, 50) }
+            runCatchingCancellable { gw.search(q, 50) }
                 .onSuccess { items ->
                     cache = items
                     emitReady()
@@ -116,7 +117,7 @@ class FavoritesSendViewModel(
             return
         }
         viewModelScope.launch {
-            val result = runCatching { sender.sendToConversation(conversationId, item) }
+            val result = runCatchingCancellable { sender.sendToConversation(conversationId, item) }
             _sendNotice.value = result.fold(
                 onSuccess = { "已发送收藏：${item.title}" },
                 onFailure = { "发送失败：${it.message ?: "未知错误"}" },

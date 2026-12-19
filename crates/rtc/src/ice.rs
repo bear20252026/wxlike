@@ -278,18 +278,23 @@ mod tests {
     /// 属性用 `turn::put_attr` 编码，保证测试与被测解析器共享同一套 padding 语义。
     fn success_response(prefix: &[(u16, Vec<u8>)], addr: SocketAddr) -> Vec<u8> {
         use crate::turn::{encode_xor_addr, put_attr};
+        let txid = [0x5A; STUN_TXID_LEN];
         let mut attrs = Vec::new();
         for (kind, value) in prefix {
             put_attr(&mut attrs, *kind, value);
         }
-        put_attr(&mut attrs, XOR_MAPPED_ADDRESS, &encode_xor_addr(addr));
+        put_attr(
+            &mut attrs,
+            XOR_MAPPED_ADDRESS,
+            &encode_xor_addr(addr, &txid),
+        );
         assert_eq!(attrs.len() % 4, 0, "属性区必须 4 字节对齐");
 
         let mut resp = Vec::new();
         resp.extend_from_slice(&0x0101_u16.to_be_bytes());
         resp.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
         resp.extend_from_slice(&MAGIC_COOKIE);
-        resp.extend_from_slice(&[0x5A; STUN_TXID_LEN]);
+        resp.extend_from_slice(&txid);
         resp.extend_from_slice(&attrs);
         resp
     }
@@ -321,6 +326,7 @@ mod tests {
     fn odd_length_attributes_round_trip_through_turn_codec() {
         use crate::turn::{encode_xor_addr, Message};
         let addr: SocketAddr = "198.51.100.9:3478".parse().unwrap();
+        let txid = [0x5A; STUN_TXID_LEN];
         let prefix = vec![
             (0x8001u16, vec![1u8]),
             (0x8002, vec![2, 2]),
@@ -339,7 +345,7 @@ mod tests {
         assert_eq!(parsed.attr(0x8003), Some(&[3u8, 3, 3][..]));
         assert_eq!(
             parsed.attr(XOR_MAPPED_ADDRESS),
-            Some(&encode_xor_addr(addr)[..])
+            Some(&encode_xor_addr(addr, &txid)[..])
         );
     }
 

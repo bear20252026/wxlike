@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -101,6 +101,11 @@ pub struct WxlikeClient {
     pub(super) realtime: Mutex<Option<realtime::RealtimeSession>>,
     /// 401 续期单飞状态机（共享内核 `wxlike_client_core::refresh_kernel`）。
     pub(crate) refresh: refresh::RefreshFlight,
+    /// 会话代数：每次登出单调 +1。
+    ///
+    /// 在途续期 leader 入场时捕获当前代数，写回内存前复核；若期间发生登出
+    /// （代数已变），丢弃续期结果，防止旧 refresh/access 被写回造成"登出复活"。
+    pub(super) session_epoch: AtomicU64,
 }
 
 impl Drop for WxlikeClient {

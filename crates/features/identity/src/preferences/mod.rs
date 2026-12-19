@@ -204,6 +204,7 @@ pub fn patch_with<E: SqlExec + ?Sized>(
                 SqlParam::Text(probe_key.clone()),
                 SqlParam::Int(now),
             ],
+            "seq",
         )?;
         exec.exec(
             "DELETE FROM identity_pref WHERE user_id = ?1 AND key = ?2",

@@ -6,7 +6,9 @@
 //! succeeded. A hub that dies mid-delivery leaves the entry pending; the patrol
 //! task reclaims it after the idle window, so nothing is lost.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -35,6 +37,19 @@ pub const DEFAULT_MAX_BACKLOG: u64 = 200_000;
 const BACKLOG_KEY: &str = "wxlike:mq:backlog";
 /// Redis key：当前登记过的 stream key 集合，用于把额度校准到真实长度。
 const BACKLOG_INDEX: &str = "wxlike:mq:backlog:streams";
+/// Redis key：拒绝路径慢校准/回收的跨进程互斥锁，避免并发拒绝互相覆盖账本。
+const BACKLOG_LOCK: &str = "wxlike:mq:backlog:lock";
+/// Redis key 前缀：`claim_stale` 的持久化 XAUTOCLAIM 游标（每队列一个）。
+const CLAIM_CURSOR_PREFIX: &str = "wxlike:mq:claim:cursor:";
+/// 死信 stream 后缀：超过最大投递次数或字段畸形的条目隔离到这里。
+const DLQ_SUFFIX: &str = ":dlq";
+/// 一条消息被认领多少次后移入死信，防止毒消息在 PEL 里无限饥饿。
+const DEFAULT_MAX_DELIVERIES: u64 = 10;
+/// 慢路径锁的持有上限（毫秒）；持有者崩溃也会自动释放。
+const BACKLOG_LOCK_TTL_MS: u64 = 2_000;
+/// 抢锁重试次数与间隔（毫秒）。
+const BACKLOG_LOCK_RETRIES: u32 = 50;
+const BACKLOG_LOCK_RETRY_MS: u64 = 20;
 
 /// 全局 backlog 额度账本。
 ///
@@ -207,6 +222,145 @@ impl RedisBacklog {
             .await?;
         Ok(())
     }
+
+    /// 拒绝路径上的安全回收：遍历登记过的 stream，按“最老 pending /
+    /// 最后投递”边界精确裁掉**已 ack 前缀**。与 [`RedisStreamsMq::sweep`]
+    /// 同一套边界规则，绝不切进仍在 PEL 的条目。
+    ///
+    /// 这是解除“队列满且全部已确认 → publish 永久失败、sweep 又只在成功
+    /// publish/ack 后触发”死锁的关键：拒绝路径自己也能腾空间。
+    async fn sweep_acked(&self) -> anyhow::Result<u64> {
+        let mut c = self.conn().await?;
+        let keys: Vec<String> = redis::cmd("SMEMBERS")
+            .arg(BACKLOG_INDEX)
+            .query_async(&mut c)
+            .await?;
+        let mut freed = 0u64;
+        for key in &keys {
+            let pending: redis::Value = redis::cmd("XPENDING")
+                .arg(key)
+                .arg(GROUP)
+                .arg("IDLE")
+                .arg(0)
+                .arg("-")
+                .arg("+")
+                .arg(1)
+                .query_async(&mut c)
+                .await?;
+            let oldest = pending_first_id(&pending);
+            let last_delivered = if oldest.is_some() {
+                String::new()
+            } else {
+                let groups: redis::Value = redis::cmd("XINFO")
+                    .arg("GROUPS")
+                    .arg(key)
+                    .query_async(&mut c)
+                    .await?;
+                xinfo_last_delivered(&groups, GROUP).unwrap_or_default()
+            };
+            let boundary = trim_boundary(oldest.as_deref(), &last_delivered);
+            if boundary == "0" {
+                continue;
+            }
+            let deleted: i64 = redis::cmd("XTRIM")
+                .arg(key)
+                .arg("MINID")
+                .arg("=")
+                .arg(&boundary)
+                .query_async(&mut c)
+                .await?;
+            if deleted > 0 {
+                freed = freed.saturating_add(deleted as u64);
+            }
+        }
+        if freed > 0 {
+            let _: i64 = redis::cmd("DECRBY")
+                .arg(BACKLOG_KEY)
+                .arg(freed as i64)
+                .query_async(&mut c)
+                .await?;
+            self.last_seen.fetch_sub(freed, Ordering::Release);
+        }
+        Ok(freed)
+    }
+
+    /// 抢慢路径互斥锁（best-effort）。返回 token 用于释放；抢不到返回 None，
+    /// 调用方仍可继续校准（可用性优先），只是失去跨进程串行化。
+    async fn acquire_reconcile_lock(&self) -> Option<String> {
+        let token = format!(
+            "{}-{}-{}",
+            std::process::id(),
+            CONSUMER_SEQ.fetch_add(1, Ordering::Relaxed),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        for _ in 0..BACKLOG_LOCK_RETRIES {
+            if let Ok(mut c) = self.conn().await {
+                let ok: Option<String> = redis::cmd("SET")
+                    .arg(BACKLOG_LOCK)
+                    .arg(&token)
+                    .arg("NX")
+                    .arg("PX")
+                    .arg(BACKLOG_LOCK_TTL_MS)
+                    .query_async(&mut c)
+                    .await
+                    .unwrap_or(None);
+                if ok.is_some() {
+                    return Some(token);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(BACKLOG_LOCK_RETRY_MS)).await;
+        }
+        None
+    }
+
+    async fn release_reconcile_lock(&self, token: &str) {
+        if let Ok(mut c) = self.conn().await {
+            // 只删自己持有的锁，避免 TTL 过期后误删别的持有者。
+            let _: () = redis::cmd("EVAL")
+                .arg("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end")
+                .arg(1)
+                .arg(BACKLOG_LOCK)
+                .arg(token)
+                .query_async(&mut c)
+                .await
+                .unwrap_or(());
+        }
+    }
+
+    /// 拒绝后的慢路径：加锁 → 真实长度校准 → 必要时安全回收 → 再校准。
+    /// 串行化保证并发拒绝不会各自 `SET exact+1` 互相覆盖、丢掉对方的占额。
+    async fn reconcile_slow_path(&self) -> anyhow::Result<()> {
+        let lock = self.acquire_reconcile_lock().await;
+        let result = self.reconcile_locked().await;
+        if let Some(token) = &lock {
+            self.release_reconcile_lock(token).await;
+        }
+        result
+    }
+
+    async fn reconcile_locked(&self) -> anyhow::Result<()> {
+        let exact = self.exact_total().await?;
+        if exact < self.max {
+            // 校准值 + 本次这条（尚未写入）仍在额度内：保留这次占额。
+            self.set_total(exact + 1).await?;
+            self.last_seen.store(exact + 1, Ordering::Release);
+            return Ok(());
+        }
+        // 真实满：先裁掉已 ack 前缀解除死锁，再按物理长度复核。
+        let _freed = self.sweep_acked().await.unwrap_or(0);
+        let exact2 = self.exact_total().await?;
+        if exact2 < self.max {
+            self.set_total(exact2 + 1).await?;
+            self.last_seen.store(exact2 + 1, Ordering::Release);
+            return Ok(());
+        }
+        self.last_seen.store(exact2, Ordering::Release);
+        self.release(1).await;
+        Err(backlog_error(self.max))
+    }
 }
 
 #[async_trait]
@@ -230,17 +384,9 @@ impl BacklogBudget for RedisBacklog {
         if n >= 0 && (n as u64) <= self.max {
             return Ok(());
         }
-        // 超预算：先按真实长度校准，避免崩溃留下的虚账把发送方永久卡死。
-        let exact = self.exact_total().await?;
-        if exact < self.max {
-            // 校准值 + 本次这条（尚未写入）仍然在额度内：保留这次占额。
-            self.set_total(exact + 1).await?;
-            self.last_seen.store(exact + 1, Ordering::Release);
-            return Ok(());
-        }
-        self.last_seen.store(exact, Ordering::Release);
-        self.release(1).await;
-        Err(backlog_error(self.max))
+        // 超预算：串行化校准 + 拒绝路径安全回收（见 reconcile_slow_path），
+        // 既避免崩溃虚账永久卡死，也避免“全已确认但未 trim”时的永久死锁。
+        self.reconcile_slow_path().await
     }
 
     async fn release(&self, slots: u64) {
@@ -320,6 +466,8 @@ pub struct RedisStreamsMq {
     backlog: std::sync::Arc<dyn BacklogBudget>,
     acks: std::sync::atomic::AtomicU64,
     publishes: std::sync::atomic::AtomicU64,
+    /// 一条消息被认领多少次后移入死信（防毒消息饥饿）。
+    max_deliveries: u64,
 }
 
 impl RedisStreamsMq {
@@ -343,6 +491,7 @@ impl RedisStreamsMq {
             sweep_every: DEFAULT_SWEEP_EVERY,
             acks: std::sync::atomic::AtomicU64::new(0),
             publishes: std::sync::atomic::AtomicU64::new(0),
+            max_deliveries: DEFAULT_MAX_DELIVERIES,
         })
     }
 
@@ -371,6 +520,12 @@ impl RedisStreamsMq {
     /// 换掉额度账本（测试注入进程内实现，生产保持 Redis）。
     pub fn with_backlog(mut self, backlog: std::sync::Arc<dyn BacklogBudget>) -> Self {
         self.backlog = backlog;
+        self
+    }
+
+    /// 覆盖最大投递次数（超过即进死信）。默认 [`DEFAULT_MAX_DELIVERIES`]。
+    pub fn with_max_deliveries(mut self, max: u64) -> Self {
+        self.max_deliveries = max.max(1);
         self
     }
 
@@ -486,10 +641,28 @@ impl ReliableQueue for RedisStreamsMq {
                 .arg(">")
                 .query_async(&mut c)
                 .await?;
-            if let Some(entry) = first_entry(&reply) {
+            let (good, bad) = readgroup_batch(&reply);
+            if !bad.is_empty() {
+                // 缺 `p` 字段的畸形条目无法投递：XACK 清掉 PEL，否则它会被
+                // 反复投递/认领并永久堵住该消费者的读取循环。
+                for id in &bad {
+                    let _: i64 = redis::cmd("XACK")
+                        .arg(&key)
+                        .arg(&self.group)
+                        .arg(id)
+                        .query_async(&mut c)
+                        .await?;
+                }
+                eprintln!(
+                    "[mq] dropped {} malformed entry(ies) missing payload field in {queue}",
+                    bad.len()
+                );
+            }
+            if let Some(entry) = good.into_iter().next() {
                 return Ok(entry);
             }
-            // BLOCK timed out: keep long-polling, same contract as BRPOP
+            // BLOCK timed out (or only malformed entries were acked): keep
+            // long-polling, same contract as BRPOP.
         }
     }
 
@@ -521,19 +694,90 @@ impl ReliableQueue for RedisStreamsMq {
     async fn claim_stale(&self, queue: &str, min_idle_ms: u64) -> anyhow::Result<ClaimedEntries> {
         self.ensure_group(queue).await?;
         let key = stream_key(queue);
+        let cursor_key = format!("{CLAIM_CURSOR_PREFIX}{queue}");
         let mut c = self.conn().await?;
-        // XAUTOCLAIM answers [next-cursor, [[id, [field, value], ...], ...] ].
+        // 持久化游标：固定 "0-0" 会让每轮都从头扫描，队列大时反复认领同一批
+        // 条目；游标落 Redis 后跨进程/重启接续推进。
+        let cursor: Option<String> = redis::cmd("GET")
+            .arg(&cursor_key)
+            .query_async(&mut c)
+            .await?;
+        let cursor = cursor.unwrap_or_else(|| "0-0".to_string());
+        // XAUTOCLAIM answers [next-cursor, [[id, [field, value], ...], ...], [deleted-ids]].
         let reply: redis::Value = redis::cmd("XAUTOCLAIM")
             .arg(&key)
             .arg(&self.group)
             .arg(&self.consumer)
             .arg(min_idle_ms)
-            .arg("0-0")
+            .arg(&cursor)
             .arg("COUNT")
             .arg(100)
             .query_async(&mut c)
             .await?;
-        Ok(entries_of_claim(&reply))
+        let next_cursor = claim_next_cursor(&reply);
+        if !next_cursor.is_empty() && next_cursor != cursor {
+            let _: () = redis::cmd("SET")
+                .arg(&cursor_key)
+                .arg(&next_cursor)
+                .query_async(&mut c)
+                .await?;
+        }
+        let batch = parse_claim_batch(&reply);
+        // XAUTOCLAIM 第三段是“已从 stream 删除但仍挂在 PEL”的 id：XACK 清掉，
+        // 否则它们永久占着 pending 计数。
+        for id in &batch.deleted {
+            let _: i64 = redis::cmd("XACK")
+                .arg(&key)
+                .arg(&self.group)
+                .arg(id)
+                .query_async(&mut c)
+                .await?;
+        }
+        if batch.good.is_empty() && batch.missing_payload.is_empty() {
+            return Ok(Vec::new());
+        }
+        // 投递次数：XPENDING 行形状 [id, consumer, idle_ms, deliveries]。
+        let counts = self.pending_delivery_counts(&mut c, &key).await?;
+        let dlq_key = format!("{key}{DLQ_SUFFIX}");
+        let mut out = Vec::new();
+        for (id, payload) in batch.good {
+            let deliveries = counts.get(&id).copied().unwrap_or(1);
+            if deliveries >= self.max_deliveries {
+                // 毒消息：隔离到死信 stream 并 XACK，避免无限重投饥饿正常消息。
+                self.move_to_dlq(&mut c, &dlq_key, &id, deliveries, &payload)
+                    .await;
+                let _: i64 = redis::cmd("XACK")
+                    .arg(&key)
+                    .arg(&self.group)
+                    .arg(&id)
+                    .query_async(&mut c)
+                    .await?;
+                eprintln!(
+                    "[mq] claim_stale moved poison entry {id} (deliveries={deliveries}) to {dlq_key}"
+                );
+            } else {
+                out.push((id, payload));
+            }
+        }
+        // 缺 `p` 字段的畸形条目无法投递：写一条墓碑到死信并 XACK，不再滞留 PEL。
+        for id in &batch.missing_payload {
+            let _: String = redis::cmd("XADD")
+                .arg(&dlq_key)
+                .arg("*")
+                .arg("orig-id")
+                .arg(id)
+                .arg("reason")
+                .arg("missing-payload")
+                .query_async(&mut c)
+                .await?;
+            let _: i64 = redis::cmd("XACK")
+                .arg(&key)
+                .arg(&self.group)
+                .arg(id)
+                .query_async(&mut c)
+                .await?;
+        }
+        Ok(out)
     }
 
     async fn pending_count(&self, queue: &str) -> anyhow::Result<u64> {
@@ -563,6 +807,79 @@ impl ReliableQueue for RedisStreamsMq {
 
 /// Default idle window from the contract (>= 60s).
 impl RedisStreamsMq {
+    /// 读取当前 PEL 中各条目的累计投递次数（`XPENDING IDLE 0 - + 100`）。
+    async fn pending_delivery_counts(
+        &self,
+        c: &mut redis::aio::MultiplexedConnection,
+        key: &str,
+    ) -> anyhow::Result<HashMap<String, u64>> {
+        let reply: redis::Value = redis::cmd("XPENDING")
+            .arg(key)
+            .arg(&self.group)
+            .arg("IDLE")
+            .arg(0)
+            .arg("-")
+            .arg("+")
+            .arg(100)
+            .query_async(c)
+            .await?;
+        let mut map = HashMap::new();
+        if let redis::Value::Array(rows) = reply {
+            for row in rows {
+                if let Some((id, deliveries)) = Self::parse_pending_delivery_row(&row) {
+                    map.insert(id, deliveries);
+                }
+            }
+        }
+        Ok(map)
+    }
+
+    /// 解析 XPENDING 单行：`[id, consumer, idle_ms, deliveries]`；结构不符返回 `None`。
+    fn parse_pending_delivery_row(row: &redis::Value) -> Option<(String, u64)> {
+        let redis::Value::Array(cols) = row else {
+            return None;
+        };
+        if cols.len() < 4 {
+            return None;
+        }
+        let id = match &cols[0] {
+            redis::Value::BulkString(b) => String::from_utf8_lossy(b).into_owned(),
+            _ => return None,
+        };
+        let deliveries = match &cols[3] {
+            redis::Value::Int(n) => *n as u64,
+            redis::Value::BulkString(b) => String::from_utf8_lossy(b)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(0),
+            _ => 0,
+        };
+        Some((id, deliveries))
+    }
+
+    /// 把一条毒消息原样复制进死信 stream（保留原始 payload 供人工排查）。
+    async fn move_to_dlq(
+        &self,
+        c: &mut redis::aio::MultiplexedConnection,
+        dlq_key: &str,
+        id: &str,
+        deliveries: u64,
+        payload: &[u8],
+    ) {
+        let _: String = redis::cmd("XADD")
+            .arg(dlq_key)
+            .arg("*")
+            .arg("orig-id")
+            .arg(id)
+            .arg("deliveries")
+            .arg(deliveries as i64)
+            .arg("p")
+            .arg(payload)
+            .query_async(c)
+            .await
+            .unwrap_or_default();
+    }
+
     pub fn claim_idle_ms(&self) -> u64 {
         self.claim_idle_ms
     }
@@ -650,45 +967,137 @@ impl RedisStreamsMq {
     }
 }
 
-/// Pull `(id, payload)` pairs out of an **XREADGROUP** reply.
+/// 一条 XREADGROUP/XAUTOCLAIM entry 的分类结果。
+enum ParsedStreamEntry {
+    /// 成功解析出 `(id, payload)`。
+    Good((String, Vec<u8>)),
+    /// 拿到 id 但 payload 缺失/畸形，调用方应 XACK 以免卡死 PEL。
+    MissingPayload(String),
+}
+
+/// 取 entry 数组首元素的 stream id（BulkString）；结构不符返回 `None`。
+fn entry_stream_id(entry: &redis::Value) -> Option<String> {
+    let redis::Value::Array(parts) = entry else {
+        return None;
+    };
+    match parts.first() {
+        Some(redis::Value::BulkString(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    }
+}
+
+/// 解析单条 entry：无 id 时跳过（`None`）；有 id 但 payload 坏时返回
+/// [`ParsedStreamEntry::MissingPayload`]，供调用方 XACK。
+fn parse_stream_entry(entry: &redis::Value) -> Option<ParsedStreamEntry> {
+    let id = entry_stream_id(entry)?;
+    Some(match one_entry(entry) {
+        Some(pair) => ParsedStreamEntry::Good(pair),
+        None => ParsedStreamEntry::MissingPayload(id),
+    })
+}
+
+/// Pull `(id, payload)` pairs out of an **XREADGROUP** reply, also returning
+/// ids of entries that could not be parsed (e.g. missing the `p` field) so the
+/// caller can XACK them instead of leaving them stuck in the PEL.
 ///
 /// RESP2 shape: `[ [stream-key, [ [id, [field, value], ...], ... ]], ... ]`
-fn entries_of(value: &redis::Value) -> Vec<(String, Vec<u8>)> {
+fn readgroup_batch(value: &redis::Value) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let mut good = Vec::new();
+    let mut bad = Vec::new();
     let redis::Value::Array(outer) = value else {
-        return Vec::new();
+        return (good, bad);
     };
-    let mut out = Vec::new();
     for item in outer {
-        // each item is a (stream key, entries) pair
-        let redis::Value::Array(pair) = item else {
-            continue;
-        };
-        let Some(entries) = pair.get(1) else { continue };
-        out.extend(entry_list(entries));
+        collect_readgroup_item(item, &mut good, &mut bad);
     }
-    out
+    (good, bad)
 }
 
-/// Pull `(id, payload)` pairs out of an **XAUTOCLAIM** reply.
-///
-/// RESP2 shape: `[ next-cursor, [ [id, [field, value], ...], ... ], [deleted-ids] ]`
-/// — a different nesting depth from XREADGROUP, so it needs its own reader.
-fn entries_of_claim(value: &redis::Value) -> Vec<(String, Vec<u8>)> {
+/// 处理 XREADGROUP 回复中的单个 `(stream-key, entries)` 项。
+fn collect_readgroup_item(
+    item: &redis::Value,
+    good: &mut Vec<(String, Vec<u8>)>,
+    bad: &mut Vec<String>,
+) {
+    // each item is a (stream key, entries) pair
+    let redis::Value::Array(pair) = item else {
+        return;
+    };
+    let Some(entries) = pair.get(1) else { return };
+    let redis::Value::Array(items) = entries else {
+        return;
+    };
+    for entry in items {
+        match parse_stream_entry(entry) {
+            Some(ParsedStreamEntry::Good(pair)) => good.push(pair),
+            Some(ParsedStreamEntry::MissingPayload(id)) => bad.push(id),
+            None => {}
+        }
+    }
+}
+
+/// The next cursor (outer[0]) of an **XAUTOCLAIM** reply.
+fn claim_next_cursor(value: &redis::Value) -> String {
     let redis::Value::Array(outer) = value else {
-        return Vec::new();
+        return String::new();
     };
-    match outer.get(1) {
-        Some(entries) => entry_list(entries),
-        None => Vec::new(),
+    match outer.first() {
+        Some(redis::Value::BulkString(b)) => String::from_utf8_lossy(b).into_owned(),
+        _ => String::new(),
     }
 }
 
-/// A list of `[id, [field, value], ...]` entries.
-fn entry_list(list: &redis::Value) -> Vec<(String, Vec<u8>)> {
-    let redis::Value::Array(items) = list else {
-        return Vec::new();
+/// Parsed **XAUTOCLAIM** reply.
+#[derive(Default)]
+struct ClaimBatch {
+    /// Successfully parsed `(id, payload)` entries.
+    good: Vec<(String, Vec<u8>)>,
+    /// Entries whose payload field is missing/unparseable (must be XACKed).
+    missing_payload: Vec<String>,
+    /// Ids reported as deleted from the stream but still in the PEL.
+    deleted: Vec<String>,
+}
+
+/// Parse an **XAUTOCLAIM** reply:
+/// `[ next-cursor, [ [id, [field, value], ...], ... ], [deleted-ids] ]`.
+fn parse_claim_batch(value: &redis::Value) -> ClaimBatch {
+    let mut batch = ClaimBatch::default();
+    let redis::Value::Array(outer) = value else {
+        return batch;
     };
-    items.iter().filter_map(one_entry).collect()
+    if let Some(entries) = outer.get(1) {
+        collect_claim_entries(entries, &mut batch);
+    }
+    if let Some(deleted) = outer.get(2) {
+        collect_deleted_ids(deleted, &mut batch);
+    }
+    batch
+}
+
+/// 解析 XAUTOCLAIM 回复中的 entries 段。
+fn collect_claim_entries(entries: &redis::Value, batch: &mut ClaimBatch) {
+    let redis::Value::Array(items) = entries else {
+        return;
+    };
+    for entry in items {
+        match parse_stream_entry(entry) {
+            Some(ParsedStreamEntry::Good(pair)) => batch.good.push(pair),
+            Some(ParsedStreamEntry::MissingPayload(id)) => batch.missing_payload.push(id),
+            None => {}
+        }
+    }
+}
+
+/// 解析 XAUTOCLAIM 回复中的 deleted-ids 段。
+fn collect_deleted_ids(deleted: &redis::Value, batch: &mut ClaimBatch) {
+    let redis::Value::Array(ids) = deleted else {
+        return;
+    };
+    for id in ids {
+        if let redis::Value::BulkString(b) = id {
+            batch.deleted.push(String::from_utf8_lossy(b).into_owned());
+        }
+    }
 }
 
 fn one_entry(value: &redis::Value) -> Option<(String, Vec<u8>)> {
@@ -717,10 +1126,6 @@ fn one_entry(value: &redis::Value) -> Option<(String, Vec<u8>)> {
         }
     }
     None
-}
-
-fn first_entry(value: &redis::Value) -> Option<(String, Vec<u8>)> {
-    entries_of(value).into_iter().next()
 }
 
 /// The id of the first row in an `XPENDING ... IDLE 0 - + 1` reply.
@@ -804,6 +1209,53 @@ mod tests {
         ]);
         let reply = redis::Value::Array(vec![row]);
         assert_eq!(pending_first_id(&reply).as_deref(), Some("111-1"));
+    }
+
+    #[test]
+    fn claim_batch_parses_good_bad_and_deleted() {
+        let good_entry = redis::Value::Array(vec![
+            redis::Value::BulkString(b"1-0".to_vec()),
+            redis::Value::Array(vec![
+                redis::Value::BulkString(b"p".to_vec()),
+                redis::Value::BulkString(b"payload".to_vec()),
+            ]),
+        ]);
+        let bad_entry = redis::Value::Array(vec![
+            redis::Value::BulkString(b"2-0".to_vec()),
+            redis::Value::Array(vec![redis::Value::BulkString(b"other".to_vec())]),
+        ]);
+        let reply = redis::Value::Array(vec![
+            redis::Value::BulkString(b"3-0".to_vec()),
+            redis::Value::Array(vec![good_entry, bad_entry]),
+            redis::Value::Array(vec![redis::Value::BulkString(b"9-9".to_vec())]),
+        ]);
+        let batch = parse_claim_batch(&reply);
+        assert_eq!(batch.good, vec![("1-0".to_string(), b"payload".to_vec())]);
+        assert_eq!(batch.missing_payload, vec!["2-0".to_string()]);
+        assert_eq!(batch.deleted, vec!["9-9".to_string()]);
+        assert_eq!(claim_next_cursor(&reply), "3-0");
+    }
+
+    #[test]
+    fn readgroup_batch_separates_good_and_malformed() {
+        let good = redis::Value::Array(vec![
+            redis::Value::BulkString(b"1-0".to_vec()),
+            redis::Value::Array(vec![
+                redis::Value::BulkString(b"p".to_vec()),
+                redis::Value::BulkString(b"x".to_vec()),
+            ]),
+        ]);
+        let bad = redis::Value::Array(vec![
+            redis::Value::BulkString(b"2-0".to_vec()),
+            redis::Value::Array(vec![]),
+        ]);
+        let reply = redis::Value::Array(vec![redis::Value::Array(vec![
+            redis::Value::BulkString(b"q:stream".to_vec()),
+            redis::Value::Array(vec![good, bad]),
+        ])]);
+        let (good, bad) = readgroup_batch(&reply);
+        assert_eq!(good, vec![("1-0".to_string(), b"x".to_vec())]);
+        assert_eq!(bad, vec!["2-0".to_string()]);
     }
 
     #[test]

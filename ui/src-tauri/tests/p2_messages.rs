@@ -250,6 +250,9 @@ async fn p2_local_message_library_survives_restart() {
     // a "restarted" client over the same db sees the rows with no hub at all
     let bob2 = AppState::new(&http);
     bob2.local_open(&db).unwrap();
+    // 凭据改走安全存储后不再落本地 kv；重启恢复会话由桥层注入 token，
+    // 这里模拟恢复后的 AppState（本地历史查询 TTL 需带凭据向服务端确认）。
+    bob2.set_auth_token(&bob.auth_token().unwrap());
     let page = bob2.local_history(&conv, 0, 50).unwrap();
     let msgs = page["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 3, "persisted from the pump: {page}");

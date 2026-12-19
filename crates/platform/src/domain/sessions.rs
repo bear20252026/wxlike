@@ -124,6 +124,18 @@ impl Platform {
         lookup_live(&c, &token, now)
     }
 
+    /// 按归一化手机号解析活跃用户 id（短信登录校验通过后、签发会话前的账号解析，
+    /// #636 P1：不能把 E.164 手机号本身直接当 `user_id` 落会话）。
+    /// 注销/不存在返回 `Ok(None)`；调用方据此 fail-closed 回 401，不自动建号。
+    ///
+    /// 公开面走 [`crate::facade::AccountSessions::find_user_id_by_phone`] trait 门面，
+    /// 本 inherent 方法保持 `pub(crate)`，不增长 `impl Platform` 的 pub 方法面
+    /// （`scripts/platform_surface_audit.py --max-pub 0`）。
+    pub(crate) fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
+        let c = self.db().acquire();
+        crate::domain::repo::users::find_id_by_phone(&c, phone)
+    }
+
     pub(crate) fn revoke_session(&self, token: &str) -> Result<()> {
         let token = crate::auth::token_digest(token);
         let c = self.db().acquire();
@@ -209,6 +221,35 @@ impl Platform {
             crate::domain::repo::sessions::issue_refresh_audience(
                 c, user_id, sid, device_id, audience, now,
             )
+        })
+    }
+
+    /// 成对签发 access 会话 + 首枚 refresh 令牌（同一 sid），**同一事务**提交
+    /// （#635 P1-5）：access 落库、sid 回读、refresh 链签发任一步失败都整体回滚，
+    /// 不留"有 access 无 refresh"或反之的半截会话。facade 登录/扫码成对签发走这里。
+    pub(crate) fn issue_session_pair_for_device(
+        &self,
+        user_id: &str,
+        ttl_ms: u64,
+        device_id: &str,
+        device_name: &str,
+        ip: &str,
+        audience: wxlike_identity::Audience,
+    ) -> Result<(String, String, String)> {
+        let now = wxlike_core::types::now_ms() as i64;
+        self.db().with_tx(|c| {
+            // 闭包内先借 audience 取 &str 写会话，借用结束后再按值移动给 refresh 签发。
+            let audience_str = audience.as_str();
+            let access =
+                insert_session_on(c, user_id, ttl_ms, device_id, device_name, ip, audience_str)?;
+            let digest = crate::auth::token_digest(&access);
+            let sid = BackendSessionsRepo::new(c)?
+                .sid_by_token(&digest)?
+                .ok_or_else(|| PlatformError::Internal("issued session missing sid".into()))?;
+            let refresh = crate::domain::repo::sessions::issue_refresh_audience(
+                c, user_id, &sid, device_id, audience, now,
+            )?;
+            Ok((access, sid, refresh))
         })
     }
 
@@ -346,18 +387,19 @@ impl Platform {
     }
 
     /// 下线一台设备：删会话 + 作废该设备全部刷新令牌。
+    ///
+    /// 两步收敛进**同一事务**（#635 P1-5）：会话删除与刷新链吊销要么一起提交，
+    /// 要么一起回滚，避免"会话已删但刷新链仍有效"的续期窗口。
     pub(crate) fn revoke_device_sessions(&self, user_id: &str, device_id: &str) -> Result<usize> {
         if device_id.is_empty() || device_id.len() > DEVICE_ID_MAX_LEN {
             return Err(PlatformError::BadInput("device_id malformed"));
         }
         let now = wxlike_core::types::now_ms() as i64;
-        let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c)?.delete_by_device(user_id, device_id)?;
-        drop(c);
         self.db().with_tx(|c| {
-            crate::domain::repo::sessions::revoke_device_refresh(c, user_id, device_id, now)
-        })?;
-        Ok(n)
+            let n = BackendSessionsRepo::new(c)?.delete_by_device(user_id, device_id)?;
+            crate::domain::repo::sessions::revoke_device_refresh(c, user_id, device_id, now)?;
+            Ok(n)
+        })
     }
 
     /// 撤销指定 sid 时同步作废它的刷新链（否则刷新能把会话续回来）。
@@ -394,4 +436,31 @@ pub(crate) fn cache_clear_envelope(user_id: &str, device_id: &str) -> wxlike_cor
         }),
     };
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_user_id_by_phone_resolves_active_account_only() {
+        let platform = Platform::in_memory().expect("in-memory platform");
+        let uid = platform.register("phone-user", "pw123456").unwrap();
+        {
+            let c = platform.db().acquire();
+            c.execute(
+                "UPDATE users SET phone = ?1 WHERE id = ?2",
+                crate::storage::params!["+8613800138000", &uid],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            platform.find_user_id_by_phone("+8613800138000").unwrap(),
+            Some(uid)
+        );
+        assert!(platform
+            .find_user_id_by_phone("+8613800138999")
+            .unwrap()
+            .is_none());
+    }
 }

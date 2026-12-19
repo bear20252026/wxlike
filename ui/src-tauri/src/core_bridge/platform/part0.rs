@@ -511,8 +511,20 @@ pub(crate) fn platform_secret_set<R: tauri::Runtime>(
     if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
         match entry.set_password(value) {
             Ok(()) => {
-                core.record_secrets_backend(SecretsBackend::OsKeychain);
-                return Ok(serde_json::json!({"stored": true, "storage": "os_keychain"}));
+                // 回读校验必须用**新的 Entry**：Linux 上未启用原生 keyring feature 时
+                // keyring 回退到进程内 mock，同一个 Entry 能读回但跨 Entry/重启即丢失。
+                // 仅当全新 Entry 能读回同一值时才认定钥匙串真正持久化，否则降级加密文件。
+                let durable = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key)
+                    .and_then(|fresh| fresh.get_password())
+                    .is_ok_and(|stored| stored == value);
+                if durable {
+                    core.record_secrets_backend(SecretsBackend::OsKeychain);
+                    return Ok(serde_json::json!({"stored": true, "storage": "os_keychain"}));
+                }
+                eprintln!(
+                    "[platform.secrets] keyring 写入不可持久回读，降级 AEAD 加密文件存储 key={}",
+                    redact_log_value(key)
+                );
             }
             Err(e) => {
                 // Q-27：只记录脱敏后的 key 与错误；绝不能把 value（密钥原文）写进日志。

@@ -179,7 +179,7 @@ pub fn decide_http_idem_replay(
 /// 秘密会话只收密文：明文 text/image 走 QUIC 回退前必须与
 /// `AppState::send_body_with_echo_status` 保持同一拦截，不能因回退路径绕过加密承诺。
 pub(crate) fn ensure_plaintext_allowed(state: &AppState, conv_id: &str) -> Result<(), String> {
-    if state.conv_is_secret(conv_id) {
+    if state.conv_is_secret(conv_id)? {
         return Err("这是秘密聊天会话：只能发送加密消息，明文已取消发送".into());
     }
     Ok(())

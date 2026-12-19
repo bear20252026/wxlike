@@ -106,7 +106,7 @@ fn spawn_turn_server() -> (SocketAddr, Arc<AtomicBool>) {
                             msg.txid,
                             &[
                                 // 中继地址就用服务器自己：测试里够用
-                                (A_XOR_RELAYED_ADDRESS, encode_xor_addr(addr)),
+                                (A_XOR_RELAYED_ADDRESS, encode_xor_addr(addr, &msg.txid)),
                                 (A_LIFETIME, 600u32.to_be_bytes().to_vec()),
                             ],
                             Some(&key),
@@ -132,7 +132,10 @@ fn spawn_turn_server() -> (SocketAddr, Arc<AtomicBool>) {
                             .attr(A_CHANNEL_NUMBER)
                             .map(|v| u16::from_be_bytes([v[0], v[1]]))
                             .unwrap_or(0);
-                        if let Some(peer) = msg.attr(A_XOR_PEER_ADDRESS).and_then(decode_xor_addr) {
+                        if let Some(peer) = msg
+                            .attr(A_XOR_PEER_ADDRESS)
+                            .and_then(|v| decode_xor_addr(v, &msg.txid))
+                        {
                             channels.push((ch, peer));
                         }
                     }

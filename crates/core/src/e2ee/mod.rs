@@ -77,6 +77,14 @@ pub const SEEN_WINDOW: usize = 4096;
 /// FIFO 遗忘最久未更新的键——该会话的重放窗口随之重开，这是把内存从
 /// 单调增长收敛回来的代价；被驱逐的是最不活跃的会话，最近对话不受影响。
 pub const GROUP_SEEN_CAP: usize = 4096;
+/// P2-7（issue #634）：群消息乱序回溯跨度（索引差）。低于水位但在该跨度内的
+/// 消息视为合法延迟到达并允许投递；超出则按重放/过期拒绝。
+pub const GROUP_REPLAY_SPAN: u32 = 128;
+/// 每个 `(group, sender, session)` 保留的最近已投递索引数（精确去重窗口）。
+pub const GROUP_REPLAY_WINDOW: usize = 256;
+/// 每个发送者身份保留的入站 Megolm 会话代数：轮换 sender key 后旧 session_id
+/// 的在途消息仍可解密，超出后淘汰最旧一代。
+pub const GROUP_INBOUND_GENERATIONS: usize = 4;
 
 #[derive(Debug, Error)]
 pub enum CryptoError {
@@ -149,12 +157,19 @@ struct GroupSeenSnapshot {
 struct DmSnapshot {
     session: SessionPickle,
     chain_pos: HashMap<String, u64>,
+    /// P1-5：钉扎的对端身份钥；旧快照缺字段时为 None（首次入站后补钉）。
+    #[serde(default)]
+    peer_identity: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct GroupSnapshot {
     outbound: Option<GroupSessionPickle>,
+    /// 每个发送者的**最新一代**入站会话（保持旧快照格式）。
     inbound: HashMap<String, InboundGroupSessionPickle>,
+    /// P2-7：同一发送者的旧代会话（轮换后在途消息仍可解）；旧快照缺字段为空。
+    #[serde(default)]
+    inbound_history: HashMap<String, Vec<InboundGroupSessionPickle>>,
 }
 
 /// A device's whole crypto state.
@@ -169,6 +184,9 @@ pub struct Crypto {
     /// Insertion order for [`GROUP_SEEN_CAP`] eviction. Snapshotted together
     /// with the watermarks so a restart does not silently reopen old indices.
     group_seen_order: VecDeque<(String, String, String)>,
+    /// P2-7：每个群会话最近成功投递的索引窗口（精确去重 + 乱序准入）。
+    /// 仅内存态，不进快照：重启后旧索引按水位 fail-closed，与既有行为一致。
+    group_seen_recent: HashMap<(String, String, String), VecDeque<u32>>,
 }
 
 impl Crypto {
@@ -179,6 +197,7 @@ impl Crypto {
             groups: HashMap::new(),
             group_seen: HashMap::new(),
             group_seen_order: VecDeque::new(),
+            group_seen_recent: HashMap::new(),
         }
     }
 
@@ -358,6 +377,133 @@ mod audit_round4 {
         assert!(
             !state.parked.contains_key(&key),
             "tampered parked message must be dropped"
+        );
+    }
+
+    /// P2-7：水位更新按 LRU 移到队尾，活跃会话在容量淘汰时存活，
+    /// 最久未更新的会话先被淘汰。
+    #[test]
+    fn group_seen_lru_touch_keeps_active_session() {
+        let mut crypto = Crypto::new(Device::new());
+        let k0 = ("g0".to_string(), "s0".to_string(), "e0".to_string());
+        let k1 = ("g1".to_string(), "s1".to_string(), "e1".to_string());
+        crypto.mark_group_seen(k0.clone(), 1);
+        crypto.mark_group_seen(k1.clone(), 1);
+        // 再次更新 k0：移到队尾（LRU），水位只增不减。
+        crypto.mark_group_seen(k0.clone(), 2);
+        assert_eq!(crypto.group_seen_order.back(), Some(&k0));
+        assert_eq!(crypto.group_seen.get(&k0), Some(&2));
+
+        // 填到容量上限再插一条：队首 k1（最久未更新）被淘汰，k0 存活。
+        // i 从 2 起避免与 k0/k1 撞键；上界含 GROUP_SEEN_CAP 以触发一次容量淘汰。
+        for i in 2..=GROUP_SEEN_CAP {
+            crypto.mark_group_seen((format!("g{i}"), format!("s{i}"), format!("e{i}")), 1);
+        }
+        assert!(
+            crypto.group_seen.contains_key(&k0),
+            "recently touched session survives"
+        );
+        assert!(
+            !crypto.group_seen.contains_key(&k1),
+            "LRU victim is evicted first"
+        );
+        assert_eq!(crypto.group_seen.len(), GROUP_SEEN_CAP);
+        assert_eq!(crypto.group_seen_order.len(), GROUP_SEEN_CAP);
+    }
+
+    /// P2-7：乱序窗口——精确重复拒绝；水位下有界跨度内的延迟索引接受；
+    /// 远超回溯跨度的旧索引拒绝；高于水位的新索引接受。
+    #[test]
+    fn group_replay_window_admits_late_indices_and_rejects_old() {
+        let mut crypto = Crypto::new(Device::new());
+        let key = ("g".to_string(), "s".to_string(), "sess".to_string());
+        crypto.mark_group_seen(key.clone(), 200);
+        crypto.record_group_index(&key, 200);
+
+        assert!(
+            !crypto.admit_group_index(&key, 200),
+            "exact duplicate is replay"
+        );
+        assert!(
+            crypto.admit_group_index(&key, 199),
+            "one-step-late index is admitted"
+        );
+        assert!(
+            crypto.admit_group_index(&key, 100),
+            "within span is admitted"
+        );
+        assert!(
+            !crypto.admit_group_index(&key, 50),
+            "far-below watermark is rejected"
+        );
+        assert!(
+            crypto.admit_group_index(&key, 201),
+            "new index above watermark is admitted"
+        );
+    }
+
+    /// P2-7：同一发送者的多代 Megolm 入站会话有界保留，重复导入同 session_id
+    /// 就地替换而不是堆积。
+    #[test]
+    fn group_inbound_generations_are_bounded_and_deduped() {
+        let mut alice = Crypto::new(Device::new());
+        let mut bob = Crypto::new(Device::new());
+        let sender = alice.device().identity_fingerprint();
+
+        let mut latest = String::new();
+        for _ in 0..(GROUP_INBOUND_GENERATIONS + 3) {
+            latest = alice.start_group("g1");
+            bob.import_group_key("g1", &sender, &latest).unwrap();
+        }
+        let sessions = bob.groups.get("g1").unwrap().inbound.get(&sender).unwrap();
+        assert_eq!(
+            sessions.len(),
+            GROUP_INBOUND_GENERATIONS,
+            "oldest generations are evicted past the cap"
+        );
+
+        // 重复导入最新一代：同 session_id 替换，长度不变。
+        bob.import_group_key("g1", &sender, &latest).unwrap();
+        let sessions = bob.groups.get("g1").unwrap().inbound.get(&sender).unwrap();
+        assert_eq!(sessions.len(), GROUP_INBOUND_GENERATIONS);
+    }
+
+    /// P1-5/P2-7：对端身份钉扎与群多代会话都要随快照持久化，重启后不丢。
+    #[test]
+    fn dm_peer_identity_and_group_history_survive_snapshot() {
+        let mut alice = Crypto::new(Device::new());
+        let mut bob = Crypto::new(Device::new());
+        let bob_bundle = bob.bundle("bob");
+        let first = alice.encrypt_dm("bob", &bob_bundle, b"hi").unwrap();
+        bob.decrypt_dm("alice", &first).unwrap();
+        // bob 作为接收方，其 "alice" 会话在解密 pre-key 时钉住了 alice 身份。
+        let bob_snapshot = bob.snapshot().unwrap();
+        let restored = Crypto::restore(&bob_snapshot).unwrap();
+        let pinned = restored
+            .dm
+            .get("alice")
+            .and_then(|s| s.peer_identity.clone());
+        assert!(
+            pinned.is_some() && !pinned.unwrap().is_empty(),
+            "peer identity pinned"
+        );
+
+        // 群轮换两代：bob 保留旧代 + 新代。
+        let sender = alice.device().identity_fingerprint();
+        let gkey1 = alice.start_group("g1");
+        bob.import_group_key("g1", &sender, &gkey1).unwrap();
+        let gkey2 = alice.rotate_group("g1").unwrap();
+        bob.import_group_key("g1", &sender, &gkey2).unwrap();
+        let snap = bob.snapshot().unwrap();
+        let restored = Crypto::restore(&snap).unwrap();
+        let sessions = restored
+            .groups
+            .get("g1")
+            .and_then(|g| g.inbound.get(&sender));
+        assert_eq!(
+            sessions.map(|v| v.len()),
+            Some(2),
+            "both generations restored"
         );
     }
 }

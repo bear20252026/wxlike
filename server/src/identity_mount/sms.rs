@@ -3,16 +3,16 @@
 //! 公开路由路径、错误码与鉴权行为与拆分前 `identity_mount.rs` 完全一致。
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
-use wxlike_platform::{AccountSessions, SessionPair};
+use wxlike_platform::{AccountSessions, PlatformError, SessionPair};
 
-use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 use super::qr::json_ok;
 use super::support::{
@@ -52,10 +52,12 @@ struct ChallengeParams {
     default_cc: String,
     purpose: SmsPurpose,
     device_id: String,
-    ip: String,
 }
 
 /// 解析并校验 `/api/login/challenge` 请求体；失败统一回 400。
+///
+/// 注意：客户端自报的 `ip` 字段**不被信任**（#636 P1：可伪造绕过 IP 限流），
+/// 来源 IP 一律取 `ConnectInfo` 的 TCP 对端地址，由 handler 注入。
 fn parse_challenge_params(payload: &serde_json::Value) -> Result<ChallengeParams, Response> {
     let Some(phone) = require_str(payload, "phone") else {
         return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
@@ -81,13 +83,11 @@ fn parse_challenge_params(payload: &serde_json::Value) -> Result<ChallengeParams
         .get("device_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let ip = payload.get("ip").and_then(|v| v.as_str()).unwrap_or("");
     Ok(ChallengeParams {
         phone: phone.to_string(),
         default_cc: default_cc.to_string(),
         purpose,
         device_id: device_id.to_string(),
-        ip: ip.to_string(),
     })
 }
 
@@ -122,7 +122,11 @@ fn map_challenge_issue_error(e: sms_channel::SmsIssueError) -> Response {
     }
 }
 
-pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes) -> Response {
+pub(super) async fn login_challenge(
+    State(s): State<IdentityState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    body: Bytes,
+) -> Response {
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
@@ -130,6 +134,8 @@ pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes)
         Ok(p) => p,
         Err(r) => return r,
     };
+    // 来源 IP 只取 TCP 对端（ConnectInfo），请求体 ip 字段已在解析层丢弃。
+    let ip = peer.ip().to_string();
     let result = db_value(&s.platform, move |exec| {
         let issued = sms_channel::issue_and_deliver_with(
             exec,
@@ -139,7 +145,7 @@ pub(super) async fn login_challenge(State(s): State<IdentityState>, body: Bytes)
                 default_cc: &params.default_cc,
                 purpose: params.purpose,
                 device_id: &params.device_id,
-                ip: &params.ip,
+                ip: &ip,
                 pepper: &identity_pepper(),
                 limits: DEFAULT_LIMITS,
                 now: now_ms(),
@@ -220,13 +226,21 @@ pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) ->
     };
     // 经公开门面签发平台 session pair：access 落平台 sessions 表，refresh 走
     // identity_refresh 链（独立随机值，与 access 不同），同一 sid 归组。
+    // #636 P1：不能把 E.164 手机号直接当 user_id——必须先解析到已注册账号；
+    // 未注册/已注销手机号 fail-closed 回 401，不自动建号、不签发会话。
     let ttl_ms = s.platform.options().session_ttl_ms;
     let pair = match platform_call(&s.platform, move |p| {
-        p.issue_session_pair(&phone, "user", ttl_ms)
+        let user_id = p
+            .find_user_id_by_phone(&phone)?
+            .ok_or(PlatformError::Unauthorized)?;
+        p.issue_session_pair(&user_id, "user", ttl_ms)
     })
     .await
     {
         Ok(pair) => pair,
+        Err(PlatformError::Unauthorized) => {
+            return err_response(StatusCode::UNAUTHORIZED, "LOGIN_FAILED");
+        }
         Err(err) => {
             tracing::warn!(%err, "login verify 签发平台会话失败");
             return err_response(StatusCode::INTERNAL_SERVER_ERROR, "SESSION_ISSUANCE_FAILED");
@@ -242,8 +256,9 @@ pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) ->
 /// `POST /api/login/resend`（公开；mobile 契约路径 `/api/v1/identity/login/resend`
 /// 共用本 handler）：按同一 challenge 重发语义实现。
 ///
-/// * 限流：同手机号（mobile 重发常不带 phone，则退化为按 challenge_id）60s 内只发
-///   一次，超出回 429 `SMS_RESEND_TOO_SOON`；
+/// * 限流：先按 `challenge_id` 确认挑战存在并取其已规范化手机号，冷却键统一为
+///   `phone:<e164>`（请求体原始 phone / 任意 challenge_id 均不能直接当键），60s 内
+///   只发一次，超出回 429 `SMS_RESEND_TOO_SOON`；挑战不存在回 404 且不写冷却行；
 /// * 短信供应商缺失：通过限流与参数校验后诚实回 501 `SMS_CHANNEL_NOT_CONFIGURED`，
 ///   不生成/回显验证码。
 pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) -> Response {
@@ -260,16 +275,31 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
     if SmsPurpose::parse(purpose_raw).is_none() {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     }
-    let phone = payload
-        .get("phone")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|p| !p.is_empty());
-    // 限流键：优先手机号；mobile 控制器重发时未保留 phone，按 challenge_id 关联。
-    let key = match phone {
-        Some(p) => format!("phone:{p}"),
-        None => format!("cid:{challenge_id}"),
+    let challenge_id = challenge_id.to_string();
+    // 冷却键先归一化并确认挑战存在（#636 P1）：请求体原始 phone 未做 E.164 归一化、
+    // 任意 challenge_id 都不能直接当键（否则可绕过 60s 冷却并写入垃圾冷却行）。
+    // 统一以挑战行内已规范化的手机号作为 `phone:<e164>` 键；挑战不存在直接 404，
+    // 不写任何冷却行。
+    let challenge_phone = match db_value(&s.platform, {
+        let cid = challenge_id.clone();
+        move |exec| {
+            login_challenge::challenge_phone_with(exec, &cid)
+                .map_err(|e| id_error_response(&e))
+                .and_then(|opt| match opt {
+                    Some(phone) => Ok(json!(phone)),
+                    None => Err(err_response(StatusCode::NOT_FOUND, "CHALLENGE_NOT_FOUND")),
+                })
+        }
+    })
+    .await
+    {
+        Ok(v) => v.as_str().unwrap_or_default().to_string(),
+        Err(r) => return r,
     };
+    if challenge_phone.is_empty() {
+        return err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL");
+    }
+    let key = format!("phone:{challenge_phone}");
     let now = now_ms();
     // 冷却判定走共享表（SQLite/PG 同一实现，经后端无关执行器），多实例安全；
     // DB 错误由助手映射 500，窗口内返回 429 SMS_RESEND_TOO_SOON。
@@ -295,8 +325,9 @@ pub(super) async fn keys_rotate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(actor) = actor_of(&s.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&s.platform, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return *response,
     };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

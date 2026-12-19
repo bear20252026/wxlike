@@ -5,7 +5,9 @@ use crate::domain::relations::StrangerRequest;
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-pub(in crate::domain) fn row_request(r: &crate::storage::StorageRow<'_>) -> Result<StrangerRequest> {
+pub(in crate::domain) fn row_request(
+    r: &crate::storage::StorageRow<'_>,
+) -> Result<StrangerRequest> {
     Ok(StrangerRequest {
         id: r.get(0)?,
         from_uid: r.get(1)?,
@@ -84,12 +86,15 @@ pub(in crate::domain) fn upsert_request(
     text: &str,
     now: i64,
 ) -> Result<()> {
+    // WHERE 中的 status 必须限定为目标表：PG 的 ON CONFLICT DO UPDATE WHERE
+    // 同时可见目标行与 EXCLUDED，裸 status 会触发列名歧义（#635 P1-2）；
+    // SQLite 同样接受 `表名.列` 限定，双后端共用此 SQL。
     c.execute(
         "INSERT INTO message_requests(id, from_uid, to_uid, text, status, created_at)
          VALUES(?1, ?2, ?3, ?4, 'pending', ?5)
          ON CONFLICT(from_uid, to_uid, status) DO UPDATE SET
            text = excluded.text, created_at = excluded.created_at
-         WHERE status = 'pending'",
+         WHERE message_requests.status = 'pending'",
         params![id, from, to, text, now],
     )?;
     Ok(())

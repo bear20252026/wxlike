@@ -621,7 +621,10 @@ pub(crate) fn probe_keyring_os_backed() -> bool {
     if entry.set_password("probe").is_err() {
         return false;
     }
-    let readable = entry.get_password().is_ok();
+    // 用全新 Entry 回读：仅同 Entry 可读说明是进程内 mock 后端，不算真实持久化钥匙串。
+    let readable = keyring::Entry::new(PROBE_SERVICE, PROBE_KEY)
+        .and_then(|fresh| fresh.get_password())
+        .is_ok_and(|value| value == "probe");
     // 清理探针键；删除失败不影响探测结论（键名固定且非用户数据）。
     let _ = entry.delete_credential();
     readable

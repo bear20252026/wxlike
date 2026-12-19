@@ -77,8 +77,10 @@ class SessionRefreshCoordinator(
             withContextClearing(flight)
             throw cancel
         } catch (t: Throwable) {
-            // 编排自身异常（理论上 gateway 已收敛，这里兜底）也按失败降级，不穿透到 UI。
-            SessionRefreshOutcome.Failed("静默续期异常：${t.message ?: t.javaClass.simpleName}")
+            // 编排自身异常（理论上 gateway 已收敛，这里兜底）也按失败降级：必须走 degrade()
+            // 清掉密文/内存/核心 token。若只返回 Failed 而不清凭据，上层据 Failed 切登录页，
+            // 本地却残留旧 refresh/access，造成"已登出但凭据未清"的不一致（issue #637 P1-6）。
+            degrade("静默续期异常：${t.message ?: t.javaClass.simpleName}")
         }
         flight.deferred.complete(outcome)
         withContextClearing(flight)

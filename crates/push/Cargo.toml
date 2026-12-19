@@ -17,6 +17,12 @@ hyper = { version = "1", features = ["server", "http1", "client"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "server", "tokio"] }
 http-body-util = "0.1"
 bytes = "1"
+# FCM 走 HTTPS：用 tokio-rustls 给 hyper legacy client 提供 TLS 连接器
+# （版本与 workspace Cargo.lock 中已解析的传递依赖对齐，CI 无需额外联网解析）。
+rustls = { workspace = true }
+tokio-rustls = "0.26"
+rustls-native-certs = "0.8"
+tower-service = "0.3"
 
 [dev-dependencies]
 wxlike-platform = { path = "../platform" }

@@ -24,7 +24,7 @@
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::reconcile`]。
 
-use crate::error::Result;
+use crate::error::{PlatformError, Result};
 use crate::{Platform, PlatformState};
 use serde::{Deserialize, Serialize};
 
@@ -92,9 +92,9 @@ fn packet_reason(packet: &PacketRow) -> Option<&'static str> {
         Some("finished but slots remain")
     } else if packet.status == "open" && packet.claimed >= packet.count {
         Some("open but no slots remain")
-    } else if packet.status == "expired" && packet.claimed > packet.count {
-        Some("expired with impossible claim count")
     } else {
+        // expired 包允许 claimed < count（未领份额退款），而 claimed > count
+        // 已被函数开头的全局检查覆盖，故此处不再有 expired 专属分支（#635 P2）。
         None
     }
 }
@@ -104,15 +104,16 @@ impl Platform {
     pub fn reconcile(&self) -> Result<ReconcileReport> {
         let at = wxlike_core::types::now_ms() as i64;
 
-        let (wallet_sum, per_user, escrow, funded_total, packets) = {
-            let c = self.db().acquire();
-            let wallet_sum = wallet_balance_sum(&c)?;
-            let per_user = wallet_ledger_rows(&c)?;
-            let escrow = escrow_sum(&c)?;
-            let funded_total = funded_total(&c)?;
-            let packets = redpacket_rows(&c)?;
-            (wallet_sum, per_user, escrow, funded_total, packets)
-        };
+        // 五次只读汇总必须落在同一事务快照内（#635 P1-5）：否则各查询之间的
+        // 并发入账/退款会让"余额合计 + 托管 = 累计充值"的对账基线自相矛盾。
+        let (wallet_sum, per_user, escrow, funded_total, packets) = self.db().with_tx(|c| {
+            let wallet_sum = wallet_balance_sum(c)?;
+            let per_user = wallet_ledger_rows(c)?;
+            let escrow = escrow_sum(c)?;
+            let funded_total = funded_total(c)?;
+            let packets = redpacket_rows(c)?;
+            Ok((wallet_sum, per_user, escrow, funded_total, packets))
+        })?;
         let users_checked = per_user.len();
 
         let mut mismatches = wallet_mismatches(per_user);
@@ -181,7 +182,10 @@ impl Platform {
         let Some(row) = last_run(&c)? else {
             return Ok(None);
         };
-        let mismatches: Vec<Mismatch> = serde_json::from_str(&row.detail).unwrap_or_default();
+        // 对账明细 JSON 损坏必须报错，不能静默当成"无异常"——否则漏报资金不一致
+        // （#635 P1-4 fail-open）。
+        let mismatches: Vec<Mismatch> = serde_json::from_str(&row.detail)
+            .map_err(|e| PlatformError::Internal(format!("reconcile detail corrupt: {e}")))?;
         Ok(Some(ReconcileReport {
             at_ms: row.at_ms,
             users_checked: row.users_checked.max(0) as usize,
@@ -210,9 +214,30 @@ pub fn spawn_reconciler(
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(every).await;
-            report_reconcile(state.reconcile());
+            // #636 P2：`reconcile()` 是同步 DB 扫描，必须进阻塞池，不能压在
+            // Tokio worker 线程上（多节点/大表时会卡住同 runtime 的 HTTP 任务）。
+            let outcome = tokio::task::spawn_blocking({
+                let state = state.clone();
+                move || state.reconcile()
+            })
+            .await;
+            let _ = handle_reconcile_outcome(outcome);
         }
     })
+}
+
+/// 处理阻塞任务结果：正常结果走 `report_reconcile`；任务 panic 时记录
+/// join 错误并归为 `"error"`，不让定时循环因单次 panic 退出。
+fn handle_reconcile_outcome(
+    outcome: std::result::Result<Result<ReconcileReport>, tokio::task::JoinError>,
+) -> &'static str {
+    match outcome {
+        Ok(report) => report_reconcile(report),
+        Err(join_err) => {
+            tracing::error!(error = %join_err, "reconcile blocking task panicked");
+            "error"
+        }
+    }
 }
 
 /// 一次对账结果落成日志，返回事件的档位名。
@@ -244,7 +269,10 @@ pub(crate) const RECONCILE_HISTORY_LIMIT: usize = 50;
 mod tests {
     use std::time::Duration;
 
-    use super::{report_reconcile, spawn_reconciler, Mismatch, Platform, ReconcileReport};
+    use super::{
+        handle_reconcile_outcome, report_reconcile, spawn_reconciler, Mismatch, Platform,
+        ReconcileReport,
+    };
     use crate::PlatformError;
 
     fn report(ok: bool, mismatches: Vec<Mismatch>) -> ReconcileReport {
@@ -281,6 +309,14 @@ mod tests {
 
     /// 定时器本体：`server/src/lib.rs` 是唯一调用方，这里用真实短周期跑一轮，
     /// 证明"到点就对账并落日志"这条线不是死代码。
+    #[tokio::test]
+    async fn panicked_blocking_reconcile_is_reported_as_error() {
+        let handle = tokio::task::spawn_blocking(|| -> crate::Result<ReconcileReport> {
+            panic!("simulated reconcile panic");
+        });
+        assert_eq!(handle_reconcile_outcome(handle.await), "error");
+    }
+
     #[tokio::test]
     async fn spawned_reconciler_reaches_the_report_path() {
         let state = Platform::in_memory().expect("in-memory platform").shared();

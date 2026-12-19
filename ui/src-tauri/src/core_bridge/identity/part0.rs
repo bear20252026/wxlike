@@ -6,8 +6,7 @@ pub(crate) fn act_identity_session_projection<R: tauri::Runtime>(
     core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    session_projection(state, core)
+    session_projection(app, state, core)
 }
 
 /// 桥内登录/注册：走类型化 HTTP 出口，传输失败直接 OFFLINE（可重试），
@@ -101,20 +100,25 @@ pub(crate) fn act_identity_session_restore<R: tauri::Runtime>(
     core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, core);
     ensure_local(app, state)?;
-    let token = with_local(state, |s| Ok(s.kv_get("auth_token")))
-        .ok()
-        .flatten();
+    let token = load_auth_token_secure(app, state);
     match token {
         Some(token) if !token.is_empty() => {
             state.set_auth_token(&token);
-            let result = open_session(app, state, core)?;
-            // 设置过应用锁的账号，重启后先停在锁定态；restore 本身放行，
-            // 因为解锁需要先把账号投影恢复出来。
-            if core.lock_state().passcode_sha.is_some() {
-                core.lock_state().locked = true;
+            // 设置过应用锁的账号，重启后先停在锁定态。**必须在 open_session 之前**
+            // 置位：open_session 内部会广播 `authenticated` 并启动 hub/收包泵，
+            // 若在其后才 `locked=true`，存在"事件已放行、泵已起但锁未生效"的绕过窗口。
+            // restore 本身放行（解锁需要先恢复账号投影），但锁态先就位。
+            let saved_passcode = with_local(state, |s| Ok(s.kv_get("lock_passcode_sha")))
+                .ok()
+                .flatten()
+                .filter(|sha| !sha.is_empty());
+            if saved_passcode.is_some() {
+                let mut lock = core.lock_state();
+                lock.passcode_sha = saved_passcode;
+                lock.locked = true;
             }
+            let result = open_session(app, state, core)?;
             Ok(result)
         }
         _ => Err(BridgeError::Unauth("没有可恢复的会话".into())),

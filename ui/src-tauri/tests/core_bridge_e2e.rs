@@ -237,26 +237,18 @@ async fn full_chain_login_send_receive_restart() {
     // 借用早在最后一次使用后就结束了，原来的 `drop(handle)` 是个空操作。
     let _ = handle;
     app.cleanup_before_exit();
-    let alice_token_before = {
-        let s = AppState::new(&http);
-        // 新实例先用同一目录打开本地库，验证凭据已持久化
-        s.local_open(&data_dir.join("messages.db")).unwrap();
-        let token = wxlike_ui_lib::local_kv(&data_dir.join("messages.db"), "auth_token");
-        drop(s);
-        token
-    };
+    // 会话凭据必须走安全存储（系统钥匙串 / AEAD 加密文件），不得再明文落
+    // messages.db 的 kv（#637）；旧明文副本应已删除。
     assert!(
-        alice_token_before.is_some(),
-        "登录凭据必须已落盘（否则重启无法恢复）"
+        wxlike_ui_lib::local_kv(&data_dir.join("messages.db"), "auth_token").is_none(),
+        "会话凭据不得以明文留在本地库 kv 中"
     );
-
     let app2 = boot();
     let alice2 = AppState::new(&http);
-    alice2.set_auth_token(alice_token_before.unwrap().as_str());
     app2.manage(alice2);
     app2.manage(CoreState::new());
     let handle = app2.handle();
-    // restore：从 kv 凭据恢复（不经登录表单）+ 重连 hub
+    // restore：从安全存储凭据恢复（不经登录表单、无需预置 token）+ 重连 hub
     let restore = call(handle, "identity.session.restore", serde_json::json!({}));
     let restore_v = serde_json::to_value(restore).unwrap();
     assert_eq!(

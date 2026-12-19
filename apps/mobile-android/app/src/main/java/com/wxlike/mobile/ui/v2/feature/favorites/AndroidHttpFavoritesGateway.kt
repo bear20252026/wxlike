@@ -1,8 +1,11 @@
 package com.wxlike.mobile.ui.v2.feature.favorites
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /**
  * 收藏读取的真实 HTTP 实现（D6：feature 层不 import FFI；D10：走 platform/api 风格网关）。
@@ -12,12 +15,24 @@ import java.net.URL
  *  - `POST /api/v1/favorites/actions/favorite.search` body `{q, limit}` → `{items:[FavoriteRecord]}`
  *
  * 收藏“写入”由 FFI `favorite_message`（`favorite.message.add`）在聊天页完成；本页只读取/选择。
- * 运行时（真机 + 有效令牌）BLOCKED；编译期保证本文件 0 error。
+ *
+ * 可靠性（issue #637 P1-6）：
+ *  - 阻塞 HTTP 统一在 [Dispatchers.IO] 执行，不卡主线程；
+ *  - action 路径段经 [URLEncoder] 编码；
+ *  - 401 时若注入 [refreshHandler] 则续期一次并重试恰好一次，否则明确失败，不伪造数据。
+ *
+ * 运行时（真机 + 有效令牌）BLOCKED；编译期保证本文件 0 error。生产接线层应把
+ * [tokenProvider]/[refreshHandler] 接到 `di.AppContainer` 会话令牌与单飞续期协调器。
  */
 class AndroidHttpFavoritesGateway(
     private val baseUrl: String,
-    private val authToken: String? = null,
+    authToken: String? = null,
+    private val tokenProvider: (suspend () -> String?)? = null,
+    private val refreshHandler: (suspend () -> String?)? = null,
 ) : FavoritesGateway {
+
+    @Volatile
+    private var authToken: String? = authToken
 
     override suspend fun list(limit: Int): List<FavoriteItem> =
         postAction("favorite.list", JSONObject().put("limit", limit)) { obj -> parseItems(obj) }
@@ -54,13 +69,44 @@ class AndroidHttpFavoritesGateway(
         }
     }
 
-    private inline fun <T> postAction(action: String, params: JSONObject, parse: (JSONObject) -> T): T {
-        val conn = (URL(baseUrl.trimEnd('/') + "/api/v1/favorites/actions/$action").openConnection() as HttpURLConnection).apply {
+    private suspend fun currentToken(): String? =
+        tokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: authToken
+
+    private suspend fun <T> postAction(action: String, params: JSONObject, parse: (JSONObject) -> T): T {
+        var retriedAfter401 = false
+        var token = currentToken()
+        val encodedAction = URLEncoder.encode(action, "UTF-8")
+        while (true) {
+            val (code, text) = executeHttp(encodedAction, params, token)
+            if (code == HTTP_UNAUTHORIZED && !retriedAfter401 && refreshHandler != null) {
+                val refreshed = runCatching { refreshHandler?.invoke() }.getOrNull()
+                if (!refreshed.isNullOrBlank()) {
+                    authToken = refreshed
+                    token = refreshed
+                    retriedAfter401 = true
+                    continue
+                }
+            }
+            if (code !in 200..299) {
+                val err = runCatching { JSONObject(text).optString("error") }.getOrNull()
+                throw IllegalStateException("收藏加载失败（HTTP $code）${err?.let { "：$it" } ?: ""}")
+            }
+            return parse(JSONObject(text))
+        }
+    }
+
+    /** 单次阻塞 POST；统一放到 IO 调度器。 */
+    private suspend fun executeHttp(
+        encodedAction: String,
+        params: JSONObject,
+        token: String?,
+    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val conn = (URL(baseUrl.trimEnd('/') + "/api/v1/favorites/actions/$encodedAction").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 8000
             readTimeout = 8000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (!authToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $authToken")
+            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
             doOutput = true
             outputStream.use { it.write(params.toString().toByteArray(Charsets.UTF_8)) }
         }
@@ -68,13 +114,13 @@ class AndroidHttpFavoritesGateway(
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val err = runCatching { JSONObject(text).optString("error") }.getOrNull()
-                throw IllegalStateException("收藏加载失败（HTTP $code）${err?.let { "：$it" } ?: ""}")
-            }
-            return parse(JSONObject(text))
+            code to text
         } finally {
             conn.disconnect()
         }
+    }
+
+    private companion object {
+        const val HTTP_UNAUTHORIZED = 401
     }
 }

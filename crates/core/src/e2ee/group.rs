@@ -4,16 +4,21 @@ use std::collections::HashMap;
 
 use vodozemac::megolm::{GroupSession, InboundGroupSession, MegolmMessage, SessionKey};
 
-use super::{Crypto, CryptoError, Result, Sealed, GROUP_SEEN_CAP};
+use super::{
+    Crypto, CryptoError, Result, Sealed, GROUP_INBOUND_GENERATIONS, GROUP_REPLAY_SPAN,
+    GROUP_REPLAY_WINDOW, GROUP_SEEN_CAP,
+};
 
 /// Per-group crypto state. A member who speaks holds an outbound sender key
-/// *and* one inbound session per remote sender — speaking and listening are
+/// *and* inbound sessions per remote sender — speaking and listening are
 /// independent, so every member can do both.
 pub(super) struct GroupState {
     /// Our outbound sender key, if we speak in this group.
     pub(super) outbound: Option<GroupSession>,
-    /// One inbound session per remote sender identity.
-    pub(super) inbound: HashMap<String, InboundGroupSession>,
+    /// 每个远端发送者身份保留**多代**入站会话（轮换 sender key 后，旧
+    /// session_id 的在途延迟消息仍可解密）；最旧一代先淘汰，上限
+    /// [`GROUP_INBOUND_GENERATIONS`]（issue #634 P2-7）。
+    pub(super) inbound: HashMap<String, Vec<InboundGroupSession>>,
 }
 
 impl Crypto {
@@ -61,14 +66,28 @@ impl Crypto {
         let key =
             SessionKey::from_base64(key_b64).map_err(|e| CryptoError::BadKey(e.to_string()))?;
         let inbound = InboundGroupSession::new(&key, Default::default());
-        self.groups
+        let session_id = inbound.session_id();
+        let state = self
+            .groups
             .entry(group_id.to_string())
             .or_insert_with(|| GroupState {
                 outbound: None,
                 inbound: HashMap::new(),
-            })
+            });
+        let sessions = state
             .inbound
-            .insert(sender_identity.to_string(), inbound);
+            .entry(sender_identity.to_string())
+            .or_default();
+        // 同一 session_id 重复导入（重发/重试）就地替换，不重复堆积。
+        if let Some(pos) = sessions.iter().position(|s| s.session_id() == session_id) {
+            sessions[pos] = inbound;
+        } else {
+            sessions.push(inbound);
+            // 有界保留多代：超出上限淘汰最旧一代（Vec 按导入时间有序）。
+            while sessions.len() > GROUP_INBOUND_GENERATIONS {
+                sessions.remove(0);
+            }
+        }
         Ok(())
     }
 
@@ -88,58 +107,100 @@ impl Crypto {
 
     /// Opens a group message and reports which sender's key did it.
     ///
-    /// Megolm indices must be monotonic per sender; vodozemac checks the MAC
-    /// but leaves replay accounting to us, so a re-delivered index is refused.
+    /// Megolm indices must be monotonic per sender session; vodozemac checks the
+    /// MAC but leaves replay accounting to us. 精确重复在有界窗口内拒绝；低于水位
+    /// 但落在回溯跨度内的合法乱序消息允许投递（issue #634 P2-7）。
     pub fn decrypt_group(&mut self, group_id: &str, sealed: &Sealed) -> Result<(String, Vec<u8>)> {
         let message =
             MegolmMessage::from_base64(&sealed.body).map_err(|_| CryptoError::Malformed)?;
-        let state = self
-            .groups
-            .get_mut(group_id)
-            .ok_or(CryptoError::UnknownGroup)?;
-        let mut found = None;
-        for (sender, session) in state.inbound.iter_mut() {
-            if let Ok(plain) = session.decrypt(&message) {
-                // The session id separates sender-key generations.
-                found = Some((sender.clone(), session.session_id(), plain));
-                break;
+        // 先在 groups 借用内完成解密并取出 owned 结果，再碰水位表，避免跨字段借用冲突。
+        let found = {
+            let Some(state) = self.groups.get_mut(group_id) else {
+                return Err(CryptoError::UnknownGroup);
+            };
+            let mut found = None;
+            for (sender, sessions) in state.inbound.iter_mut() {
+                for session in sessions.iter_mut() {
+                    if let Ok(plain) = session.decrypt(&message) {
+                        // The session id separates sender-key generations.
+                        found = Some((sender.clone(), session.session_id(), plain));
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
             }
-        }
-        let (sender, session_id, plain) = match found {
-            Some(x) => x,
-            None if state.inbound.is_empty() && state.outbound.is_some() => {
-                // We only hold our own sender key; we cannot read our own traffic.
-                return Err(CryptoError::ReadOnlyGroup);
+            match found {
+                Some(x) => x,
+                None if state.inbound.is_empty() && state.outbound.is_some() => {
+                    // We only hold our own sender key; we cannot read our own traffic.
+                    return Err(CryptoError::ReadOnlyGroup);
+                }
+                None => return Err(CryptoError::DecryptFailed),
             }
-            None => return Err(CryptoError::DecryptFailed),
         };
+        let (sender, session_id, plain) = found;
 
-        let watermark = self
-            .group_seen
-            .get(&(group_id.to_string(), sender.clone(), session_id.clone()))
-            .copied();
-        if watermark.is_some_and(|wm| plain.message_index <= wm) {
+        let key = (group_id.to_string(), sender.clone(), session_id.clone());
+        if !self.admit_group_index(&key, plain.message_index) {
             return Err(CryptoError::Replay);
         }
-        self.mark_group_seen(
-            (group_id.to_string(), sender.clone(), session_id),
-            plain.message_index,
-        );
+        self.mark_group_seen(key.clone(), plain.message_index);
+        self.record_group_index(&key, plain.message_index);
         Ok((sender, plain.plaintext))
     }
 
-    /// M-6：水位写入带 FIFO 上限，长驻进程内存不再随会话数单调增长。
-    /// H-30: updating an existing key only advances its watermark; it must not
-    /// evict an unrelated key or append a second order entry (the old
-    /// `len >= cap` branch did both once the same session sent a newer index).
+    /// 乱序/重放准入（issue #634 P2-7）：
+    /// * 最近已投递窗口内的精确重复 → 拒绝；
+    /// * 低于水位但在 [`GROUP_REPLAY_SPAN`] 回溯跨度内的索引 → 允许（合法延迟乱序）；
+    /// * 远低于水位的旧索引 → 拒绝（重放/过期）。
+    pub(super) fn admit_group_index(&self, key: &(String, String, String), idx: u32) -> bool {
+        if self
+            .group_seen_recent
+            .get(key)
+            .is_some_and(|seen| seen.contains(&idx))
+        {
+            return false;
+        }
+        if let Some(wm) = self.group_seen.get(key).copied() {
+            if idx <= wm && wm.saturating_sub(idx) > GROUP_REPLAY_SPAN {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 记录一次成功投递的索引，供精确去重窗口使用（有界 LRU）。
+    pub(super) fn record_group_index(&mut self, key: &(String, String, String), idx: u32) {
+        let seen = self.group_seen_recent.entry(key.clone()).or_default();
+        if !seen.contains(&idx) {
+            seen.push_back(idx);
+        }
+        while seen.len() > GROUP_REPLAY_WINDOW {
+            seen.pop_front();
+        }
+    }
+
+    /// M-6：水位写入带容量上限，长驻进程内存不再随会话数单调增长。
+    /// H-30：更新已存在键只推进水位、不追加重复 order 项。
+    /// P2-7：更新同时把键移到队尾（LRU），活跃会话在容量淘汰时存活；水位只增不减，
+    /// 乱序到达的旧索引不会把水位往下拉。
     pub(super) fn mark_group_seen(&mut self, key: (String, String, String), idx: u32) {
         if let Some(current) = self.group_seen.get_mut(&key) {
-            *current = idx;
+            if idx > *current {
+                *current = idx;
+            }
+            if let Some(pos) = self.group_seen_order.iter().position(|k| k == &key) {
+                self.group_seen_order.remove(pos);
+            }
+            self.group_seen_order.push_back(key);
             return;
         }
         if self.group_seen.len() >= GROUP_SEEN_CAP {
             if let Some(oldest) = self.group_seen_order.pop_front() {
                 self.group_seen.remove(&oldest);
+                self.group_seen_recent.remove(&oldest);
             }
         }
         self.group_seen_order.push_back(key.clone());
@@ -151,13 +212,17 @@ impl Crypto {
         if let Some(out) = state.outbound.as_ref() {
             return Some(out.session_id());
         }
-        state.inbound.values().next().map(|s| s.session_id())
+        state
+            .inbound
+            .values()
+            .find_map(|sessions| sessions.last())
+            .map(|s| s.session_id())
     }
 
     /// Whether we can read this group at all (i.e. we hold someone's sender key).
     pub fn can_read_group(&self, group_id: &str) -> bool {
         self.groups
             .get(group_id)
-            .is_some_and(|s| !s.inbound.is_empty())
+            .is_some_and(|s| s.inbound.values().any(|v| !v.is_empty()))
     }
 }

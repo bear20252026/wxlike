@@ -441,15 +441,15 @@ pub fn patch_friend_meta_via<E: RelExec + ?Sized>(
             RelParam::Text(friend_id.to_string()),
             match starred {
                 Some(v) => RelParam::Int(v),
-                None => RelParam::Null,
+                None => RelParam::NullInt,
             },
             match tags_json {
                 Some(v) => RelParam::Text(v.to_string()),
-                None => RelParam::Null,
+                None => RelParam::NullText,
             },
             match friend_group {
                 Some(v) => RelParam::Text(v.to_string()),
-                None => RelParam::Null,
+                None => RelParam::NullText,
             },
         ],
     )

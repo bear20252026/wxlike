@@ -531,6 +531,16 @@ fn resend_target_with<E: SqlExec + ?Sized>(
     }))
 }
 
+/// 按 `challenge_id` 读回挑战绑定的**已规范化**手机号（#636 P1：服务端短信重发
+/// 冷却键必须先归一化并确认挑战存在，不能用请求体原始 phone 或任意 challenge_id
+/// 直接当键）。挑战不存在返回 `Ok(None)`；行结构损坏返回 `Err`。
+pub fn challenge_phone_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    challenge_id: &str,
+) -> Result<Option<String>> {
+    Ok(resend_target_with(exec, challenge_id)?.map(|target| target.phone))
+}
+
 /// 重发：旧码立即作废，新码绑定同一手机号/用途/设备。
 /// **SQLite 事务适配层（非端口双入口）。** 本函数直接接收 `&Connection`，在内部
 /// 开启事务、调用端口核心 `resend_with`（旧码作废 + 新码插入同事务）后提交；

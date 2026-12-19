@@ -144,18 +144,55 @@ export function sortConversations(items: Conversation[]): Conversation[] {
   );
 }
 
-/** 按 msg_id/client_msg_id 合并消息，去重并保持时间顺序（新消息追加到末尾）。 */
+/** 消息的全部身份键：服务端 msg_id 与本地 client_msg_id 都可用于去重/合并。 */
+function messageIdentityKeys(m: ChatMessage): string[] {
+  const keys: string[] = [];
+  if (m.msg_id) keys.push(`msg:${m.msg_id}`);
+  if (m.client_msg_id) keys.push(`client:${m.client_msg_id}`);
+  return keys;
+}
+
+/**
+ * 按 msg_id / client_msg_id 合并消息，去重并保持时间顺序（新消息追加到末尾）。
+ *
+ * 同时索引两种身份键：本地乐观行（msg_id 为 `local-*`）与服务端回显
+ * （真实 msg_id + 同一 client_msg_id）必须合并成同一条，而不是各留一份造成重复；
+ * 服务端归一化缺失的 client_msg_id/idempotency_key 不得用 undefined 覆盖本地
+ * 乐观行的幂等关联字段，否则分页刷新后无法再按 client_msg_id 重试（#637 P1-5）。
+ */
 export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
-  const map = new Map<string, ChatMessage>();
+  const result: ChatMessage[] = [];
+  const index = new Map<string, number>();
+  const remember = (m: ChatMessage, pos: number): void => {
+    for (const key of messageIdentityKeys(m)) index.set(key, pos);
+  };
   for (const m of existing) {
-    const key = m.msg_id || m.client_msg_id || "";
-    if (key) map.set(key, m);
+    const pos = result.length;
+    result.push(m);
+    remember(m, pos);
   }
-  for (const m of incoming) {
-    const key = m.msg_id || m.client_msg_id || "";
-    if (!key) continue;
-    const prev = map.get(key);
-    map.set(key, prev ? { ...prev, ...m } : m);
+  for (const inc of incoming) {
+    const hit =
+      (inc.msg_id ? index.get(`msg:${inc.msg_id}`) : undefined) ??
+      (inc.client_msg_id ? index.get(`client:${inc.client_msg_id}`) : undefined);
+    if (hit === undefined) {
+      const pos = result.length;
+      result.push(inc);
+      remember(inc, pos);
+      continue;
+    }
+    const prev = result[hit];
+    const merged: ChatMessage = {
+      ...prev,
+      ...inc,
+      // 归一化会把缺失字段显式写成 undefined；这里回退保留本地已有值。
+      msg_id: inc.msg_id || prev.msg_id,
+      client_msg_id: inc.client_msg_id || prev.client_msg_id,
+      idempotency_key: inc.idempotency_key || prev.idempotency_key,
+      error: inc.error !== undefined ? inc.error : prev.error,
+    };
+    result[hit] = merged;
+    remember(merged, hit);
   }
-  return Array.from(map.values());
+  return result;
 }

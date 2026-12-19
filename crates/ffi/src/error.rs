@@ -185,6 +185,10 @@ pub fn classify(message: &str) -> WxlikeError {
         return match status {
             401 | 407 => WxlikeError::wrap(message, WxlikeError::unauthorized),
             403 => WxlikeError::wrap(message, WxlikeError::permission),
+            // 429（限流）与 5xx（服务端瞬时故障）值得重试：旧实现把它们一律归到
+            // Unexpected（retryable=false），outbox 会把本可恢复的消息直接判死。
+            // 复用 Network 类（唯一 retryable 类），detail 保留原始状态码与正文。
+            429 | 500 | 502 | 503 | 504 => WxlikeError::wrap(message, WxlikeError::network),
             other => WxlikeError::unexpected(format!("{message} [{other}]")),
         };
     }
@@ -234,6 +238,24 @@ mod tests {
         let err = classify("message too long (422)");
         assert!(matches!(err, WxlikeError::Unexpected { .. }), "{err}");
         assert!(!err.retryable());
+    }
+
+    #[test]
+    fn transient_server_statuses_are_retryable() {
+        // 429 限流与 5xx 瞬时故障必须可重试，不能被归成永久失败。
+        for status in [429_u16, 500, 502, 503, 504] {
+            let err = classify(&format!("POST /api/msg/send: server error ({status})"));
+            assert!(
+                matches!(err, WxlikeError::Network { .. }),
+                "HTTP {status} 应归为可重试的 Network 类，实际 {err}"
+            );
+            assert!(err.retryable(), "HTTP {status} 应可重试");
+        }
+        // 501（未实现）与 4xx 参数错误不自动重试。
+        for status in [400_u16, 404, 422, 501] {
+            let err = classify(&format!("bad request ({status})"));
+            assert!(!err.retryable(), "HTTP {status} 不应自动重试：{err}");
+        }
     }
 
     #[test]

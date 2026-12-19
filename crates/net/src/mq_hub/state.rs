@@ -218,7 +218,7 @@ impl HubHandle {
         let state = self.state.clone();
         tokio::spawn(async move {
             // WS 载体无 ConnCloser：主动撤销走 `PeerConn::close`（发 Close 帧）。
-            if let Err(err) = serve_transport(state, conn, None).await {
+            if let Err(err) = serve_transport(state, conn, None, None).await {
                 eprintln!("[mq-hub] attached conn error: {err:#}");
             }
         })
@@ -275,24 +275,6 @@ impl MsgIdLru {
         }
     }
 
-    /// 只看不插入。用于"先判断是否已落库，再决定要不要持久化"（issue #11）。
-    pub(super) fn contains(&self, id: MsgId) -> bool {
-        self.seen.contains(&id)
-    }
-
-    /// 落库**成功之后**才调用。与 `check_and_insert` 的区别是它不返回"是否重复"，
-    /// 因为调用方已经判断过了。
-    pub(super) fn insert(&mut self, id: MsgId) {
-        if self.seen.insert(id) {
-            self.order.push_back(id);
-            while self.order.len() > self.cap {
-                if let Some(old) = self.order.pop_front() {
-                    self.seen.remove(&old);
-                }
-            }
-        }
-    }
-
     /// True when `id` had already been seen (i.e. this frame is a duplicate).
     pub(super) fn check_and_insert(&mut self, id: MsgId) -> bool {
         if !self.seen.insert(id) {
@@ -305,6 +287,14 @@ impl MsgIdLru {
             }
         }
         false
+    }
+
+    /// 回滚一次原子占位：可失败操作（落库/路由/撤回）失败后调用，让客户端
+    /// 重试不会被去重表吞掉。幂等：未占位时是 no-op。
+    pub(super) fn remove(&mut self, id: MsgId) {
+        if self.seen.remove(&id) {
+            self.order.retain(|seen| *seen != id);
+        }
     }
 
     fn len(&self) -> usize {

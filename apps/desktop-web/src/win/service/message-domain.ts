@@ -66,15 +66,41 @@ export function createMessageDomain(ctx: ServiceContext): MessageDomain {
   }
 
   function replaceMessageByClientId(convId: string, clientMsgId: string, next: ChatMessage): void {
+    // 只按本地 client_msg_id 精确替换乐观行；不能再用 `m.msg_id === next.msg_id`
+    // 兜底；否则服务端历史里恰好同 msg_id 的另一条消息会被乐观发送对象过度覆盖
+    // （issue #637 P1-5）。乐观行在 send/retrySend 时必带 client_msg_id。
     store.set((p) => ({
       ...p,
       byConv: {
         ...p.byConv,
         [convId]: (p.byConv[convId] ?? []).map((m) =>
-          m.client_msg_id === clientMsgId || m.msg_id === next.msg_id ? next : m,
+          m.client_msg_id === clientMsgId ? next : m,
         ),
       },
     }));
+  }
+
+  /** 按服务端 msg_id 跨会话定位并补丁一条消息（retryServer 只有 msg_id，没有 convId）。 */
+  function patchMessageByServerId(msgId: string, patch: (m: ChatMessage) => ChatMessage): void {
+    store.set((p) => {
+      let touched = false;
+      const byConv: MessageState["byConv"] = {};
+      for (const [convId, list] of Object.entries(p.byConv)) {
+        let changed = false;
+        const nextList = list.map((m) => {
+          if (m.msg_id !== msgId) return m;
+          changed = true;
+          return patch(m);
+        });
+        if (changed) {
+          touched = true;
+          byConv[convId] = nextList;
+        } else {
+          byConv[convId] = list;
+        }
+      }
+      return touched ? { ...p, byConv } : p;
+    });
   }
 
   async function executeSend(
@@ -153,12 +179,36 @@ export function createMessageDomain(ctx: ServiceContext): MessageDomain {
     return executeSend(gen, convId, retrying, clientMsgId, key);
   }
 
-  /** 服务端 outbox 重排队（已有服务端 msg_id 的 LOCAL_QUEUED 消息）。 */
+  /**
+   * 服务端 outbox 重排队（已有服务端 msg_id 的 LOCAL_QUEUED 消息）。
+   * 桥返回 `{ msg_id, state: "LOCAL_QUEUED" }`：仅重新入本地 outbox，并非已送达，
+   * 因此本地行回到 PENDING 并清错误，绝不在这里冒充 SENT；失败保持排队态并上抛给 UI。
+   */
   async function retryServer(msgId: string): Promise<void> {
     const gen = ctx.generation;
     const key = stableIdempotencyKey(ACTIONS.messageRetry, msgId);
-    await ctx.client.call<unknown>(ACTIONS.messageRetry, { msg_id: msgId }, { idempotencyKey: key });
-    if (ctx.isStale(gen)) return;
+    try {
+      const data = await ctx.client.call<{ msg_id?: string; state?: string }>(
+        ACTIONS.messageRetry,
+        { msg_id: msgId },
+        { idempotencyKey: key },
+      );
+      if (ctx.isStale(gen)) return;
+      const queued = data?.state === "LOCAL_QUEUED" || data?.state === "PENDING";
+      patchMessageByServerId(msgId, (m) => ({
+        ...m,
+        state: queued ? "PENDING" : m.state,
+        error: null,
+        msg_id: data?.msg_id || m.msg_id,
+      }));
+    } catch (error) {
+      if (ctx.isStale(gen)) return;
+      const se = toServiceError(error, ACTIONS.messageRetry);
+      // 重发失败仍保持服务端排队态（PENDING + 服务端 msg_id），UI 继续显示
+      // “重发”按钮可再试；不能落成本地 FAILED（那会切到重发 messaging.send 的错误入口）。
+      patchMessageByServerId(msgId, (m) => ({ ...m, error: se }));
+      throw se;
+    }
   }
 
   async function recall(convId: string, msgId: string): Promise<void> {

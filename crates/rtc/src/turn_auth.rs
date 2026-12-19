@@ -179,6 +179,8 @@ pub enum QuotaError {
     TooManyAllocations,
     #[error("TURN byte budget exceeded for the window")]
     ByteBudgetExceeded,
+    #[error("too many distinct TURN users tracked")]
+    TooManyUsers,
 }
 
 #[derive(Default)]
@@ -186,22 +188,35 @@ struct Usage {
     allocations: usize,
     window_start_ms: u64,
     bytes: u64,
+    /// 最近一次 reserve/account 时间，用于空闲用户淘汰。
+    last_seen_ms: u64,
 }
+
+/// 全局跟踪用户数上限（防止 `users` 表随恶意/过期用户名无限增长，issue #638 P1-8）。
+const DEFAULT_MAX_USERS: usize = 4096;
 
 /// 每用户中继配额。窗口按小时滚动；同一进程内即可裁决。
 pub struct TurnQuota {
     pub max_allocations: usize,
     pub max_bytes_per_window: u64,
     pub window_ms: u64,
+    /// 最多同时跟踪多少个用户；超出先淘汰空闲用户，仍满则拒绝新用户。
+    pub max_users: usize,
+    /// 无在途分配且空闲超过该时长的用户条目被清理。
+    pub idle_ms: u64,
     users: HashMap<String, Usage>,
 }
 
 impl TurnQuota {
     pub fn new(max_allocations: usize, max_bytes_per_window: u64, window_ms: u64) -> Self {
+        let window_ms = window_ms.max(1);
         Self {
             max_allocations,
             max_bytes_per_window,
-            window_ms: window_ms.max(1),
+            window_ms,
+            max_users: DEFAULT_MAX_USERS,
+            // 空闲淘汰阈值取两个滚动窗口，避免误删仍在窗口内记账的用户。
+            idle_ms: window_ms.saturating_mul(2),
             users: HashMap::new(),
         }
     }
@@ -211,7 +226,22 @@ impl TurnQuota {
         Self::new(2, 2 * 1024 * 1024 * 1024, 3_600_000)
     }
 
+    /// 调整全局用户上限与空闲淘汰时长（测试/部署调优用）。
+    pub fn with_user_limits(mut self, max_users: usize, idle_ms: u64) -> Self {
+        self.max_users = max_users.max(1);
+        self.idle_ms = idle_ms;
+        self
+    }
+
     pub fn reserve(&mut self, user: &str, now_ms: u64) -> Result<(), QuotaError> {
+        self.prune(now_ms);
+        let is_new = !self.users.contains_key(user);
+        if is_new && self.users.len() >= self.max_users {
+            self.evict_oldest_idle();
+            if self.users.len() >= self.max_users && !self.users.contains_key(user) {
+                return Err(QuotaError::TooManyUsers);
+            }
+        }
         let max = self.max_allocations;
         let u = self.entry(user, now_ms);
         if u.allocations >= max {
@@ -228,6 +258,14 @@ impl TurnQuota {
     }
 
     pub fn account(&mut self, user: &str, bytes: u64, now_ms: u64) -> Result<(), QuotaError> {
+        self.prune(now_ms);
+        let is_new = !self.users.contains_key(user);
+        if is_new && self.users.len() >= self.max_users {
+            self.evict_oldest_idle();
+            if self.users.len() >= self.max_users && !self.users.contains_key(user) {
+                return Err(QuotaError::TooManyUsers);
+            }
+        }
         let limit = self.max_bytes_per_window;
         let u = self.entry(user, now_ms);
         if u.bytes.saturating_add(bytes) > limit {
@@ -244,6 +282,26 @@ impl TurnQuota {
             .unwrap_or((0, 0))
     }
 
+    /// 清理无在途分配且空闲超时的用户条目；有在途分配的保留（release 还要扣减）。
+    fn prune(&mut self, now_ms: u64) {
+        let idle = self.idle_ms;
+        self.users
+            .retain(|_, u| u.allocations > 0 || now_ms.saturating_sub(u.last_seen_ms) < idle);
+    }
+
+    /// 淘汰最久未活动且无在途分配的一个用户，为新用户腾位。
+    fn evict_oldest_idle(&mut self) {
+        let oldest = self
+            .users
+            .iter()
+            .filter(|(_, u)| u.allocations == 0)
+            .min_by_key(|(_, u)| u.last_seen_ms)
+            .map(|(k, _)| k.clone());
+        if let Some(k) = oldest {
+            self.users.remove(&k);
+        }
+    }
+
     fn entry(&mut self, user: &str, now_ms: u64) -> &mut Usage {
         let window = self.window_ms;
         let u = self.users.entry(user.to_string()).or_default();
@@ -251,6 +309,7 @@ impl TurnQuota {
             u.window_start_ms = now_ms;
             u.bytes = 0;
         }
+        u.last_seen_ms = now_ms;
         u
     }
 }
@@ -345,5 +404,30 @@ mod tests {
         q.reserve("alice", 0).unwrap();
         assert!(q.reserve("bob", 0).is_ok());
         assert_eq!(q.usage("bob"), (1, 0));
+    }
+
+    #[test]
+    fn quota_evicts_idle_zero_allocation_users() {
+        let mut q = TurnQuota::new(2, 1_000, 60_000).with_user_limits(10, 100);
+        q.reserve("alice", 0).unwrap();
+        q.release("alice"); // 无在途分配
+        q.reserve("bob", 0).unwrap();
+        q.release("bob");
+        assert_eq!(q.users.len(), 2);
+        // 超过空闲阈值后，无在途分配的用户被清理。
+        q.prune(200);
+        assert!(q.users.is_empty(), "空闲用户应被淘汰");
+        assert_eq!(q.usage("alice"), (0, 0));
+    }
+
+    #[test]
+    fn quota_rejects_new_users_when_global_cap_full_of_active() {
+        let mut q = TurnQuota::new(10, 1_000, 60_000).with_user_limits(2, 10_000_000);
+        q.reserve("alice", 0).unwrap(); // 在途
+        q.reserve("bob", 0).unwrap(); // 在途
+                                      // 两个用户都有在途分配，无空闲可淘汰，第三个新用户 fail-closed。
+        assert_eq!(q.reserve("carol", 0), Err(QuotaError::TooManyUsers));
+        // 已有用户仍可正常 reserve（受每用户配额约束）。
+        q.reserve("alice", 0).unwrap();
     }
 }

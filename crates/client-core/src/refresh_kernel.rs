@@ -14,6 +14,7 @@
 //!    不清密文、不踢登录；2xx 已到达但响应损坏（旧 refresh 可能已被一次性消费）
 //!    先按 `RefreshPolicy.rotated_retry` 在宽限窗口内重试，耗尽后收敛为 Unavailable。
 
+use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
@@ -100,11 +101,17 @@ fn rotated_corrupt() -> RefreshReply {
     }
 }
 
-/// 按候选字段名取第一个非空字符串值。
+/// 按候选字段名取第一个**非空**字符串值。
+///
+/// 注意：某个候选键存在但值为空串（`"access_token": ""`）时必须继续回退到
+/// 下一个别名键，而不是把空串当成命中——否则 `token` 别名永远没机会被读到。
 fn token_field(body: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter()
-        .find_map(|key| body.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
+    keys.iter().find_map(|key| {
+        body.get(*key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 /// 解析过期时间：兼容 `expires_at`/`expires_at_ms`，缺失或非整数时为 0。
@@ -314,6 +321,23 @@ struct CoordinatorState {
     flight: Option<FlightPhase>,
     /// 最近一次 begin 的入场时间（毫秒时间戳），供壳侧诊断与超时判定。
     last_begin_ms: i64,
+    /// 最近若干轮已完成结果，按轮次 id 保留。
+    ///
+    /// 新一轮 `begin` 会覆盖 `flight` 槽位；若旧一轮的 follower 线程被调度
+    /// 延迟、在新一轮开始后才 `join`，仅查 `flight` 会永远得到 `None` 直到
+    /// 等待超时。保留最近几轮结果让旧 follower 仍能取到自己那一轮的结局。
+    history: VecDeque<(u64, RefreshOutcome)>,
+}
+
+/// 历史结果最多保留多少轮（follower 等待上限 25s，远小于多轮间隔，8 轮足够）。
+const HISTORY_CAP: usize = 8;
+
+/// 把一轮完成结果压入历史，超出容量时丢弃最旧的一轮。
+fn push_history(state: &mut CoordinatorState, id: u64, outcome: RefreshOutcome) {
+    state.history.push_back((id, outcome));
+    while state.history.len() > HISTORY_CAP {
+        state.history.pop_front();
+    }
 }
 
 /// 一轮续期的阶段：进行中或已完成（完成结果保留到下一轮 begin，供跟随者 join）。
@@ -395,23 +419,82 @@ impl RefreshCoordinator {
             id,
             outcome: outcome.clone(),
         });
+        push_history(&mut state, id, outcome.clone());
+        Some(outcome)
+    }
+
+    /// 强制结束当前 Active 轮次（leader panic / 登出中止 / 租约超时）。
+    ///
+    /// 与 [`RefreshCoordinator::complete`] 不同，它不要求 leader 票：
+    /// 壳侧的 RAII 守卫或 `logout()` 可以在 leader 线程已死、无法再调
+    /// `complete` 时释放单飞槽，避免后续所有 `begin` 永远拿到 Follower。
+    /// 若当前没有 Active 轮次（已完成或从未开始），返回 `None`。
+    pub fn abort_active(&self, outcome: RefreshOutcome) -> Option<RefreshOutcome> {
+        let mut state = self.lock_state();
+        let Some(FlightPhase::Active { id }) = state.flight.take() else {
+            return None;
+        };
+        state.flight = Some(FlightPhase::Done {
+            id,
+            outcome: outcome.clone(),
+        });
+        push_history(&mut state, id, outcome.clone());
+        Some(outcome)
+    }
+
+    /// follower 等待超时后的租约回收：当前 Active 轮次入场已超过 `lease_ms`
+    /// 时，把它收敛为 `Unavailable` 并释放槽位，返回该结果；未超时或无 Active
+    /// 轮次时返回 `None`。
+    ///
+    /// 这是 leader 线程被永久卡住（HTTP 栈异常、线程被杀死）时的兜底：
+    /// follower 不再干等 25s 后还让槽位卡死，下一轮 `begin` 能重新成为 Leader。
+    pub fn expire_active(&self, now_ms: i64, lease_ms: i64) -> Option<RefreshOutcome> {
+        let mut state = self.lock_state();
+        let active_id = match state.flight.as_ref() {
+            Some(FlightPhase::Active { id }) => Some(*id),
+            _ => None,
+        };
+        let id = active_id?;
+        let age = now_ms.saturating_sub(state.last_begin_ms);
+        if age < lease_ms {
+            return None;
+        }
+        let outcome = RefreshOutcome::Unavailable {
+            reason: "续期 leader 租约超时，已释放单飞槽".to_owned(),
+        };
+        state.flight = Some(FlightPhase::Done {
+            id,
+            outcome: outcome.clone(),
+        });
+        push_history(&mut state, id, outcome.clone());
         Some(outcome)
     }
 
     /// 跟随者（或 leader 完成后）取本轮结果；未完成、票过期或轮次已切换时返回 `None`。
+    ///
+    /// 先查当前 `flight`，再查最近完成历史：新一轮覆盖槽位后，旧 follower
+    /// 仍能取到自己那一轮的结局，不会被抢占后永久等待。
     #[must_use]
     pub fn join(&self, ticket: &RefreshTicket) -> Option<RefreshOutcome> {
         let id = match ticket {
             RefreshTicket::Leader(id) | RefreshTicket::Follower(id) => *id,
         };
         let state = self.lock_state();
-        match &state.flight {
-            Some(FlightPhase::Done {
-                id: current,
-                outcome,
-            }) if *current == id => Some(outcome.clone()),
-            _ => None,
+        if let Some(FlightPhase::Done {
+            id: current,
+            outcome,
+        }) = &state.flight
+        {
+            if *current == id {
+                return Some(outcome.clone());
+            }
         }
+        state
+            .history
+            .iter()
+            .rev()
+            .find(|(hist_id, _)| *hist_id == id)
+            .map(|(_, outcome)| outcome.clone())
     }
 
     /// 是否有正在进行（尚未 complete）的刷新轮次。
@@ -736,5 +819,79 @@ mod tests {
         let unknown_expiry = RotatedCredential::new("old-a", "old-r", 0);
         let still_unknown = rotate_tokens(&unknown_expiry, "new-a", "new-r", 0);
         assert_eq!(still_unknown.expires_at_ms, 0);
+    }
+
+    #[test]
+    fn token_field_empty_string_falls_back_to_next_alias() {
+        // 首个候选键存在但为空串时必须继续回退，不能把空串当命中。
+        let body = json!({"access_token": "", "token": "alias-a"});
+        assert_eq!(
+            token_field(&body, &["access_token", "token"]).as_deref(),
+            Some("alias-a")
+        );
+        // 全部为空 / 缺失时返回 None。
+        let empty = json!({"access_token": "", "token": ""});
+        assert_eq!(token_field(&empty, &["access_token", "token"]), None);
+    }
+
+    #[test]
+    fn coordinator_old_follower_still_joins_after_new_round_overwrites_slot() {
+        let coordinator = RefreshCoordinator::new(RefreshPolicy::default());
+        let first_leader = coordinator.begin(0);
+        let old_follower = coordinator.begin(1);
+        let first_outcome = RefreshOutcome::Refreshed {
+            access_token: "a1".to_owned(),
+            refresh_token: "r1".to_owned(),
+            expires_at_ms: 1,
+        };
+        assert!(coordinator
+            .complete(first_leader, first_outcome.clone())
+            .is_some());
+
+        // 新一轮 begin 覆盖 flight 槽位（旧 follower 尚未被调度 join）。
+        let second_leader = coordinator.begin(100);
+        assert!(matches!(second_leader, RefreshTicket::Leader(2)));
+
+        // 旧 follower 仍能从历史取到第一轮结果，而不是永久 None。
+        assert_eq!(coordinator.join(&old_follower), Some(first_outcome));
+    }
+
+    #[test]
+    fn coordinator_abort_active_releases_stuck_leader_slot() {
+        let coordinator = RefreshCoordinator::new(RefreshPolicy::default());
+        let leader = coordinator.begin(0);
+        assert!(coordinator.in_flight());
+        // leader panic / 登出：无票强制结束。
+        let aborted = coordinator.abort_active(RefreshOutcome::Unavailable {
+            reason: "panic".to_owned(),
+        });
+        assert!(aborted.is_some());
+        assert!(!coordinator.in_flight());
+        // 旧 leader 之后再 complete 不覆盖已收敛结果。
+        assert!(coordinator
+            .complete(
+                leader,
+                RefreshOutcome::Failed {
+                    reason: "late".to_owned()
+                }
+            )
+            .is_none());
+        // 下一轮可以正常成为 Leader。
+        assert!(matches!(coordinator.begin(1), RefreshTicket::Leader(2)));
+    }
+
+    #[test]
+    fn coordinator_expire_active_only_after_lease() {
+        let coordinator = RefreshCoordinator::new(RefreshPolicy::default());
+        coordinator.begin(1_000);
+        // 未到租约：不回收。
+        assert!(coordinator.expire_active(1_500, 25_000).is_none());
+        assert!(coordinator.in_flight());
+        // 超过租约：收敛为 Unavailable 并释放。
+        let expired = coordinator.expire_active(26_000, 25_000);
+        assert!(matches!(expired, Some(RefreshOutcome::Unavailable { .. })));
+        assert!(!coordinator.in_flight());
+        // 无 Active 轮次时返回 None。
+        assert!(coordinator.expire_active(27_000, 25_000).is_none());
     }
 }

@@ -314,33 +314,50 @@ impl PostgresPool {
         let mut conn = self
             .block_on(async { self.pool.acquire().await })
             .map_err(pg_bridge_error)?;
-        self.block_on(sqlx::query("BEGIN").execute(&mut *conn))
-            .map_err(pg_bridge_error)?;
+        if let Err(begin_err) = self.block_on(sqlx::query("BEGIN").execute(&mut *conn)) {
+            // BEGIN 失败也要在 Tokio 上下文归还连接，避免裸 drop 触发 sqlx panic（#635 P2）。
+            self.block_on(async move { drop(conn) });
+            return Err(pg_bridge_error(begin_err));
+        }
         let tx = Mutex::new(conn);
         let port = StorageConnection::PostgresTx {
             conn: &tx,
             pool: self,
         };
-        let out = body(&port);
+        // 捕获闭包 panic：保证事务连接被 ROLLBACK 并在 Tokio 上下文归还池，
+        // 而不是在 unwind 中于无 runtime 的线程 drop（#635 P2）。panic 清理后原样恢复。
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&port)));
         drop(port);
-        let mut conn = tx
-            .into_inner()
-            .map_err(|_| PlatformError::Storage("postgres transaction mutex poisoned".into()))?;
-        let finish = match &out {
-            Ok(_) => self.block_on(sqlx::query("COMMIT").execute(&mut *conn)),
-            Err(_) => self.block_on(sqlx::query("ROLLBACK").execute(&mut *conn)),
+        // 无论正常返回还是 panic，都把连接从 Mutex 取出；毒锁也恢复其内部连接以便清理。
+        let mut conn = match tx.into_inner() {
+            Ok(c) => c,
+            Err(poisoned) => poisoned.into_inner(),
         };
-        // `PoolConnection` 的 Drop 要回池，sqlx 需要 Tokio 上下文；必须在
-        // block_on 里释放，否则测试线程/同步调用方会 panic。
-        self.block_on(async move { drop(conn) });
-        match out {
-            Ok(value) => {
-                finish.map_err(pg_bridge_error)?;
-                Ok(value)
+        match outcome {
+            Ok(out) => {
+                let finish = match &out {
+                    Ok(_) => self.block_on(sqlx::query("COMMIT").execute(&mut *conn)),
+                    Err(_) => self.block_on(sqlx::query("ROLLBACK").execute(&mut *conn)),
+                };
+                // `PoolConnection` 的 Drop 要回池，sqlx 需要 Tokio 上下文；必须在
+                // block_on 里释放，否则测试线程/同步调用方会 panic。
+                self.block_on(async move { drop(conn) });
+                match out {
+                    Ok(value) => {
+                        finish.map_err(pg_bridge_error)?;
+                        Ok(value)
+                    }
+                    Err(err) => {
+                        let _ = finish;
+                        Err(err)
+                    }
+                }
             }
-            Err(err) => {
-                let _ = finish;
-                Err(err)
+            Err(payload) => {
+                // 闭包 panic：尽力 ROLLBACK，再在 runtime 上下文归还连接，随后恢复 panic。
+                let _ = self.block_on(sqlx::query("ROLLBACK").execute(&mut *conn));
+                self.block_on(async move { drop(conn) });
+                std::panic::resume_unwind(payload);
             }
         }
     }
@@ -450,7 +467,12 @@ impl PgRef<'_> {
                 out
             }
             Self::Tx { conn, .. } => {
-                let mut guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
+                // 毒锁（上一个持锁线程 panic）不得静默恢复后继续在事务连接上执行：
+                // 那会掩盖事务状态不确定的事实，与 `PostgresPool::with_tx`/port.rs
+                // 遇毒锁即报错的行为保持一致（#635 P2）。
+                let mut guard = conn.lock().map_err(|_| {
+                    sqlx::Error::Io(std::io::Error::other("postgres transaction mutex poisoned"))
+                })?;
                 f(&mut guard)
             }
         }

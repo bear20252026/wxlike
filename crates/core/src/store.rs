@@ -396,9 +396,33 @@ impl Store {
         }
         let limit = limit.clamp(1, 100);
         let needle = needle.to_lowercase();
-        let mut hits = Vec::new();
+        let mut hits: Vec<StoredMessage> = Vec::new();
         for conv in conv_filter {
-            for row in self.list_messages(conv)? {
+            let mut page_hits = self.search_conversation_messages(conv, &needle, limit)?;
+            hits.append(&mut page_hits);
+        }
+        hits.sort_by_key(|m| std::cmp::Reverse(m.seq));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// 单个会话内的 keyset 分页扫描：按 200 条一批拉取，单批内存有界；每页后
+    /// 按 seq 降序截断到 limit，避免常见词把整个会话正文堆进内存。
+    fn search_conversation_messages(
+        &self,
+        conv: &str,
+        needle: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<StoredMessage>> {
+        const BATCH: usize = 200;
+        let mut hits: Vec<StoredMessage> = Vec::new();
+        let mut before_seq = 0i64;
+        loop {
+            let (page, next_before) = self.page_messages(conv, before_seq, BATCH)?;
+            if page.is_empty() {
+                break;
+            }
+            for row in page {
                 if row.withdrawn {
                     continue;
                 }
@@ -407,14 +431,20 @@ impl Store {
                     .body
                     .preview_text()
                     .to_lowercase()
-                    .contains(&needle)
+                    .contains(needle)
                 {
                     hits.push(row);
                 }
             }
+            if hits.len() > limit {
+                hits.sort_by_key(|m| std::cmp::Reverse(m.seq));
+                hits.truncate(limit);
+            }
+            match next_before {
+                Some(cursor) => before_seq = cursor,
+                None => break,
+            }
         }
-        hits.sort_by_key(|m| std::cmp::Reverse(m.seq));
-        hits.truncate(limit);
         Ok(hits)
     }
 
@@ -465,15 +495,18 @@ impl Store {
             .is_some())
     }
 
-    /// Recalls `target`, but only when `by_sender` wrote it. Unknown ids and
-    /// "not yours to recall" both return false without touching the store —
-    /// that is what makes a forged recall harmless (WP-03 A3).
-    pub fn withdraw(&self, target: &MsgId, by_sender: &str) -> anyhow::Result<bool> {
+    /// Recalls `target`, but only when `by_sender` wrote it **in `conv_id`**.
+    /// Unknown ids, cross-conversation ids and "not yours to recall" all return
+    /// false without touching the store — that is what makes a forged recall
+    /// harmless (WP-03 A3). Binding `conv_id` in the WHERE clause closes the
+    /// cross-conversation recall hole: a msg_id from another conversation can
+    /// never be withdrawn through this call.
+    pub fn withdraw(&self, target: &MsgId, conv_id: &str, by_sender: &str) -> anyhow::Result<bool> {
         let placeholder = bincode::serialize(&MsgBody::recalled())?;
         let changed = self.c().execute(
             "UPDATE messages SET withdrawn = 1, body = ?2
-             WHERE msg_id = ?1 AND sender = ?3 AND withdrawn = 0",
-            params![target.as_slice(), placeholder, by_sender],
+             WHERE msg_id = ?1 AND conv_id = ?3 AND sender = ?4 AND withdrawn = 0",
+            params![target.as_slice(), placeholder, conv_id, by_sender],
         )?;
         Ok(changed == 1)
     }

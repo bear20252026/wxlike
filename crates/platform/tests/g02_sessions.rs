@@ -387,10 +387,16 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
     assert_eq!(pair1.sid, sid0, "admin 链旋转必须保持同一 sid");
     assert_ne!(pair1.refresh_token, refresh0);
     assert_ne!(pair1.access_token, pair0.access_token);
-    assert_eq!(
-        state.lookup_token(&pair1.access_token).unwrap().as_deref(),
-        Some(uid.as_str()),
-        "新 admin access 必须可解析"
+    // #636 P1：用户面会话咽喉只接受 audience='user'，admin access 不得被
+    // lookup_token 当成普通用户身份；但新 access 必须落库并挂在同一 sid 上。
+    assert!(
+        state.lookup_token(&pair1.access_token).unwrap().is_none(),
+        "admin access 不得通过用户面 lookup_token 认证"
+    );
+    let live = state.sessions_of(&uid, &pair1.access_token).unwrap();
+    assert!(
+        live.iter().any(|s| s.current && s.sid == sid0),
+        "新 admin access 必须落库并保持同一 sid"
     );
 
     // 旧 refresh 首次重放落在宽限内 → 补发（响应死在回程的客户端靠这次自愈）。

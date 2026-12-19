@@ -16,7 +16,7 @@ use wxlike_identity::qr_rate;
 use wxlike_identity::sqlport::SqlExec;
 use wxlike_platform::{AccountSessions, SessionDevice, SessionPair};
 
-use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 use super::support::{
     db_value, id_error_response, now_ms, platform_call, require_str, IdentityState,
@@ -102,40 +102,76 @@ fn parse_body_or_empty(body: &Bytes) -> Option<Value> {
     }
 }
 
-/// 可选的设备标识：去空白、非空才保留。
+/// 可选的设备标识：去空白、非空且不超过 64 字符才保留（超长串不进限流键，
+/// 避免未鉴权请求用超大 device_id 撑大 counter 表）。
 fn parse_optional_device_id(payload: &Value) -> Option<String> {
     payload
         .get("device_id")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && s.chars().count() <= 64)
         .map(str::to_string)
 }
 
+/// 计数结果 → 建票限流响应 JSON（字段形状冻结）。
+fn quota_json(q: &qr_rate::QrCreateQuota) -> Value {
+    json!({
+        "count": q.count,
+        "limit": q.limit,
+        "retry_after_ms": q.retry_after_ms,
+        "bucket_start": q.bucket_start,
+        "expires_at": q.expires_at,
+    })
+}
+
 /// 建票限流计数（阻塞池内）：顺带清理过期桶，计数失败 fail-closed 回 503。
-fn create_quota_blocking(exec: &dyn SqlExec, rate_key: &str, now: i64) -> Result<Value, Response> {
+///
+/// #636 P1：真实连接 IP 桶**永远**参与计数；请求体里的 `device_id` 只能额外
+/// 加一个设备桶，**不能替代** IP 桶——否则未鉴权调用方每次随机伪造 device_id
+/// 即可绕过限流并持续膨胀 counter/qr 表。任一桶超限即拒绝。
+fn create_quota_blocking(
+    exec: &dyn SqlExec,
+    ip: &str,
+    device_id: Option<&str>,
+    now: i64,
+) -> Result<Value, Response> {
     // 建票路径顺带限量清理过期桶（≤100 行）；清理失败不阻断，计数本身失败会 503。
     let _ = qr_rate::sweep_expired_with(exec, now, qr_rate::QR_CREATE_SWEEP_LIMIT);
-    qr_rate::count_and_check_with(
+    // IP 桶是不可被请求体替换的独立兜底桶（键前缀 `ip:`）。
+    let ip_key = qr_rate::normalize_key(None, ip);
+    let ip_quota = qr_rate::count_and_check_with(
         exec,
-        rate_key,
+        &ip_key,
         now,
         qr_rate::QR_CREATE_LIMIT,
         qr_rate::QR_CREATE_WINDOW_MS,
     )
-    .map(|q| {
-        json!({
-            "count": q.count,
-            "limit": q.limit,
-            "retry_after_ms": q.retry_after_ms,
-            "bucket_start": q.bucket_start,
-            "expires_at": q.expires_at,
-        })
-    })
     .map_err(|e| {
         tracing::warn!(%e, "qr create rate counter unavailable");
         err_response(StatusCode::SERVICE_UNAVAILABLE, "RATE_LIMIT_UNAVAILABLE")
-    })
+    })?;
+    if !ip_quota.allowed() {
+        return Ok(quota_json(&ip_quota));
+    }
+    // 设备桶仅在客户端提供合法 device_id 时额外计数（键前缀 `device:`）。
+    if let Some(device) = device_id {
+        let device_key = qr_rate::normalize_key(Some(device), ip);
+        let device_quota = qr_rate::count_and_check_with(
+            exec,
+            &device_key,
+            now,
+            qr_rate::QR_CREATE_LIMIT,
+            qr_rate::QR_CREATE_WINDOW_MS,
+        )
+        .map_err(|e| {
+            tracing::warn!(%e, "qr create rate counter unavailable");
+            err_response(StatusCode::SERVICE_UNAVAILABLE, "RATE_LIMIT_UNAVAILABLE")
+        })?;
+        if !device_quota.allowed() {
+            return Ok(quota_json(&device_quota));
+        }
+    }
+    Ok(quota_json(&ip_quota))
 }
 
 /// 超限 → 429 响应；未超限返回 `None`。
@@ -223,10 +259,10 @@ async fn issue_exchange_pair(
 /// 建票落 `identity_qr`（pending，只存 secret 摘要），返回一次性扫码 secret 与
 /// 过期时间；桌面端随后自行生成 PKCE verifier 调 `/api/qr/login/{id}/bind`。
 /// 限流走共享库 `identity_qr_create_counter`（固定 60s 对齐桶，原子 UPSERT）：
-/// 同一 device_id（请求体可选，键前缀 `device:`）或客户端 IP（`ip:`）每桶最多 10 张，
-/// 超限 429 `QR_RATE_LIMITED` 并带 `retry_after_ms`；计数存储失败 fail-closed 回
-/// 503 `RATE_LIMIT_UNAVAILABLE`，不回退内存表。TTL 默认 120s，可用
-/// `WXLIKE_QR_TTL_MS` 覆盖。
+/// 真实连接 IP 桶（`ip:`）永远参与，请求体可选 device_id 只额外加设备桶（`device:`），
+/// 不能替代 IP 桶；每桶最多 10 张，超限 429 `QR_RATE_LIMITED` 并带 `retry_after_ms`；
+/// 计数存储失败 fail-closed 回 503 `RATE_LIMIT_UNAVAILABLE`，不回退内存表。
+/// TTL 默认 120s，可用 `WXLIKE_QR_TTL_MS` 覆盖。
 pub(super) async fn qr_create(
     State(s): State<IdentityState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -238,12 +274,11 @@ pub(super) async fn qr_create(
     };
     let device_id = parse_optional_device_id(&payload);
     let ip = peer.ip().to_string();
-    // 共享库计数键：device_id 优先（加前缀防与 IP 撞桶），否则归一化客户端 IP。
-    let rate_key = qr_rate::normalize_key(device_id.as_deref(), &ip);
+    // 限流：真实连接 IP 桶永远参与；请求体 device_id 只作额外设备桶，不能替代 IP。
     let now = now_ms();
     // 多实例共享存储原子计数（UPSERT ... RETURNING count）；失败 fail-closed 回 503。
     let quota = match db_value(&s.platform, move |exec| {
-        create_quota_blocking(exec, &rate_key, now)
+        create_quota_blocking(exec, &ip, device_id.as_deref(), now)
     })
     .await
     {
@@ -267,7 +302,11 @@ pub(super) async fn qr_create(
     (StatusCode::OK, Json(ticket)).into_response()
 }
 
-/// `POST /api/qr/login/scan`（公开，二维码 secret 即能力凭据；若带会话则记录扫描者）。
+/// `POST /api/qr/login/scan`（手机端会话鉴权）。
+///
+/// 扫码者必须是已登录用户：二维码 secret 只用于定位票据，**不替代会话鉴权**。
+/// #636 P1：此前未鉴权请求也能把票据置为 `scanned` 且 `scanned_by=""`，
+/// 而批准要求 `scanned_by == 批准者`，导致该票据永久不可扫、不可批。
 pub(super) async fn qr_scan(
     State(s): State<IdentityState>,
     headers: HeaderMap,
@@ -279,7 +318,10 @@ pub(super) async fn qr_scan(
     let Some(secret) = require_str(&payload, "secret") else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    let scanner = actor_of(&s.platform, &headers).unwrap_or_default();
+    let scanner = match actor_or_response(&s.platform, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return *response,
+    };
     let secret = secret.to_string();
     let result = db_value(&s.platform, move |exec| {
         match qr_login::scan_with(exec, &secret, &scanner, now_ms()) {
@@ -323,8 +365,9 @@ async fn qr_decide(
     body: &Bytes,
     approve: bool,
 ) -> Response {
-    let Some(actor) = actor_of(&s.platform, headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&s.platform, headers) {
+        Ok(actor) => actor,
+        Err(response) => return *response,
     };
     if parse_json(body).is_none() {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

@@ -12,8 +12,11 @@ use crate::{IdError, Result};
 pub enum SqlParam {
     Text(String),
     Int(i64),
-    /// SQL NULL。治理的 `suspended_until_ms`（永久封禁）需要显式空值。
-    Null,
+    /// 文本列的显式 NULL（PG 下绑定为 `TEXT` 类型空值，避免无类型 NULL
+    /// 进入 `COALESCE`/比较时被推断成 `INT8` 而报类型不匹配）。
+    NullText,
+    /// 整数列的显式 NULL（如治理的 `suspended_until_ms` 永久封禁）。
+    NullInt,
 }
 
 /// 查询结果列的目标类型。端口实现按它取值，避免把整数列读成文本。
@@ -79,8 +82,10 @@ pub trait SqlExec {
     ) -> Result<Vec<Vec<SqlValue>>>;
 
     /// 插入一行并返回自增主键。SQLite 走 `last_insert_rowid()`；PG 适配器
-    /// 负责把 `RETURNING` 补到同一条 INSERT 上——调用方的 SQL 不写方言。
-    fn insert_returning(&self, sql: &str, params: &[SqlParam]) -> Result<i64>;
+    /// 负责把 `RETURNING <returning_col>` 补到同一条 INSERT 上——调用方的 SQL
+    /// 不写方言。`returning_col` 必须是该表自增主键列名（当前各审计/偏好表均为 `seq`），
+    /// 由调用方显式给出，避免适配器硬编码列名（#635 P2）。
+    fn insert_returning(&self, sql: &str, params: &[SqlParam], returning_col: &str) -> Result<i64>;
 
     /// 表/视图是否存在。治理域要判断平台 `users` 表是否已建（identity 独立
     /// 测试库没有它），这个探测不能写死 `sqlite_master`。
@@ -94,7 +99,7 @@ fn sqlite_param(p: &SqlParam) -> rusqlite::types::Value {
     match p {
         SqlParam::Text(v) => rusqlite::types::Value::Text(v.clone()),
         SqlParam::Int(v) => rusqlite::types::Value::Integer(*v),
-        SqlParam::Null => rusqlite::types::Value::Null,
+        SqlParam::NullText | SqlParam::NullInt => rusqlite::types::Value::Null,
     }
 }
 
@@ -162,7 +167,12 @@ impl SqlExec for SqliteExec<'_> {
         Ok(out)
     }
 
-    fn insert_returning(&self, sql: &str, params: &[SqlParam]) -> Result<i64> {
+    fn insert_returning(
+        &self,
+        sql: &str,
+        params: &[SqlParam],
+        _returning_col: &str,
+    ) -> Result<i64> {
         self.exec(sql, params)?;
         Ok(self.0.last_insert_rowid())
     }

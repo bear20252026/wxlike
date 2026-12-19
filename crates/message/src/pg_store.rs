@@ -207,7 +207,7 @@ impl PgMessageStore {
         )))
         .bind(ot)
         .bind(oid)
-        .bind(after_seq as i64)
+        .bind(i64::try_from(after_seq).unwrap_or(i64::MAX))
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
@@ -240,7 +240,7 @@ impl PgMessageStore {
         )))
         .bind(ot)
         .bind(oid)
-        .bind(before_seq as i64)
+        .bind(i64::try_from(before_seq).unwrap_or(i64::MAX))
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
@@ -309,7 +309,7 @@ impl PgMessageStore {
         .bind(ot)
         .bind(oid)
         .bind(user)
-        .bind(seq as i64)
+        .bind(i64::try_from(seq).unwrap_or(i64::MAX))
         .bind(now)
         .execute(&self.pool)
         .await?
@@ -371,12 +371,17 @@ impl PgMessageStore {
         conv_id: &str,
         archived: bool,
     ) -> PgResult<ConvPrefs> {
+        // 投影存在性校验 + 偏好 UPSERT + 回读收敛进同一事务（#635 P1-5）：
+        // 避免"校验后、写入前投影被删"的孤儿偏好，以及写后回读被并发更新污染。
+        let mut tx = self.pool.begin().await?;
+
         let exists: Option<String> =
             sqlx::query_scalar("SELECT conv_id FROM conversation_projection WHERE conv_id = $1")
                 .bind(conv_id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *tx)
                 .await?;
         if exists.is_none() {
+            // 无写操作；tx 离开作用域自动回滚。
             return Err(PgMessageError::BadOwner(conv_id.to_string()));
         }
 
@@ -396,10 +401,30 @@ impl PgMessageStore {
         .bind(conv_id)
         .bind(value)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
-        self.conversation_prefs(user, conv_id).await
+        // 同一事务内回读写入后的偏好，保证返回值即本次提交状态。
+        let row = sqlx::query(
+            "SELECT pinned, muted, archived, hidden, version FROM conversation_pref
+              WHERE user_id = $1 AND conv_id = $2",
+        )
+        .bind(user)
+        .bind(conv_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let prefs = match row {
+            Some(row) => ConvPrefs {
+                pinned: row.try_get::<i64, _>(0)? != 0,
+                muted: row.try_get::<i64, _>(1)? != 0,
+                archived: row.try_get::<i64, _>(2)? != 0,
+                hidden: row.try_get::<i64, _>(3)? != 0,
+                version: row.try_get::<i64, _>(4)?.max(0) as u64,
+            },
+            None => ConvPrefs::default(),
+        };
+        tx.commit().await?;
+        Ok(prefs)
     }
 }
 

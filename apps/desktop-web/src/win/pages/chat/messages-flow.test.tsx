@@ -163,7 +163,7 @@ describe("chat 消息流（真实态）", () => {
 
     const firstSend = fake.calls.filter((c) => c.action_id === "messaging.send")[0];
     expect(firstSend).toBeDefined();
-    expect(firstSend.idempotency_key).toBe(`messaging.send:${CONV}:fixed-uuid-1`);
+    expect(firstSend.idempotency_key).toBe(`14:messaging.send:2:${CONV}:12:fixed-uuid-1`);
 
     // 服务端恢复，点气泡重试
     sendShouldFail = false;

@@ -83,6 +83,7 @@ impl WxlikeClient {
             sinks: Arc::new(crate::core_handle::Sinks::default()),
             realtime: Mutex::new(None),
             refresh: refresh::RefreshFlight::new(),
+            session_epoch: AtomicU64::new(0),
         });
         spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
         Ok(client)
@@ -165,24 +166,25 @@ impl WxlikeClient {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 退出登录：清凭据，**也清本地消息与队列**。
+    /// 退出登录：停实时连接、清凭据，**也清本地消息与整个发件箱**。
     pub fn logout(&self) -> Result<(), WxlikeError> {
+        // 先停实时长连接：否则旧账号 WS 仍在收消息并回调写本地缓存。
+        self.stop_realtime();
         self.set_online(false);
+        // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
+        // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
+        self.refresh.abort_active("已登出，续期中止");
         self.cache.wipe()?;
-        // 队列里没发出去的消息属于上一个人，不能留给下一个登录者
-        let stuck: Vec<String> = self
-            .scan_pending()?
-            .into_iter()
-            .map(|t| t.task_id)
-            .chain(self.failed_tasks()?.into_iter().map(|t| t.task_id))
-            .collect();
-        for task_id in stuck {
-            self.outbox
-                .remove(&task_id)
-                .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-        }
+        // 队列里没发出去的消息属于上一个人，不能留给下一个登录者。
+        // 持发送锁全量清空：旧实现只删 scan_pending/failed 的前 200 条，
+        // 超出 LIMIT 的 pending/failed 任务会泄漏给下一个账号；clear_all 一次删净。
+        let _sending = self
+            .send_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.outbox
-            .purge_sent(i64::MAX)
+            .clear_all()
             .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
         self.set_token_memory(None);
         self.set_refresh_token_memory(None);

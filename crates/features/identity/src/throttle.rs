@@ -295,57 +295,73 @@ pub fn check_with<E: SqlExec + ?Sized>(
     Ok(())
 }
 
-/// 端口版 `record_failure`：**调用方负责事务**（`Db::with_tx` 或 SQLite 包装）。
+/// 失败计数原子 UPSERT 语句：窗口重置与封禁时间全部在 SQL CASE 内完成。
+///
+/// 无行（INSERT 分支）：window_start=now、attempts=1；有行且仍在窗口内：
+/// window_start 不变、attempts+1；有行但窗口已过：window_start=now、attempts
+/// 重置为 1；blocked_until 由“新 attempts >= max_attempts”决定。UPDATE SET 右侧
+/// 裸列名取旧行值，故 blocked_until 内层 CASE 引用的 attempts 是自增前旧值。
+const FAILURE_UPSERT_SQL: &str = r#"
+INSERT INTO identity_throttle(bucket, window_start, attempts, blocked_until)
+VALUES(?1, ?2, 1, CASE WHEN 1 >= ?3 THEN ?2 + ?4 ELSE 0 END)
+ON CONFLICT(bucket) DO UPDATE SET
+  window_start = CASE WHEN ?2 - window_start < ?5 THEN window_start ELSE ?2 END,
+  attempts = CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END,
+  blocked_until = CASE WHEN
+    (CASE WHEN ?2 - window_start < ?5 THEN attempts + 1 ELSE 1 END) >= ?3
+    THEN ?2 + ?4 ELSE 0 END
+"#;
+
+/// 构造 [`FAILURE_UPSERT_SQL`] 的绑定参数，顺序与占位符 ?1..?5 严格对应。
+fn failure_upsert_params(bucket: &str, now: i64, limit: Limit) -> [SqlParam; 5] {
+    [
+        SqlParam::Text(bucket.to_string()),
+        SqlParam::Int(now),
+        SqlParam::Int(limit.max_attempts),
+        SqlParam::Int(limit.block_ms),
+        SqlParam::Int(limit.window_ms),
+    ]
+}
+
+/// UPSERT 后回读最终状态；行缺失或列宽不符属于存储层数据损坏。
+fn fetch_failure_status<E: SqlExec + ?Sized>(exec: &E, bucket: &str) -> Result<Status> {
+    let values = exec
+        .query(
+            "SELECT attempts, blocked_until FROM identity_throttle WHERE bucket = ?1",
+            &[SqlParam::Text(bucket.to_string())],
+            &[ColKind::Int, ColKind::Int],
+        )?
+        .ok_or(IdError::Corrupt("identity_throttle missing after upsert"))?;
+    let mut it = values.into_iter();
+    let attempts = it
+        .next()
+        .ok_or(IdError::Corrupt("identity_throttle.row width"))?
+        .into_int()?;
+    let blocked_until = it
+        .next()
+        .ok_or(IdError::Corrupt("identity_throttle.row width"))?
+        .into_int()?;
+    Ok(Status {
+        attempts,
+        blocked_until,
+    })
+}
+
+/// 端口版 `record_failure`：计数自增与窗口重置在**单条 UPSERT** 内由数据库
+/// 原子完成（#635 P1-5），不再先 SELECT 再用 Rust 算出的绝对值回写——后者在
+/// PG 并发下会丢更新（两个事务都读到 N，各自写 N+1）。调用方仍建议包在
+/// `Db::with_tx` 里，与同事务的其它写保持一致快照；UPSERT 自身已是原子语句。
 pub fn record_failure_with<E: SqlExec + ?Sized>(
     exec: &E,
     bucket: &str,
     limit: Limit,
     now: i64,
 ) -> Result<Status> {
-    let row = exec.query(
-        "SELECT window_start, attempts FROM identity_throttle WHERE bucket = ?1",
-        &[SqlParam::Text(bucket.to_string())],
-        &[ColKind::Int, ColKind::Int],
-    )?;
-    let (start, attempts) = match row {
-        Some(values) => {
-            let mut it = values.into_iter();
-            let start = it
-                .next()
-                .ok_or(IdError::Corrupt("identity_throttle.row width"))?
-                .into_int()?;
-            let attempts = it
-                .next()
-                .ok_or(IdError::Corrupt("identity_throttle.row width"))?
-                .into_int()?;
-            if now - start < limit.window_ms {
-                (start, attempts + 1)
-            } else {
-                (now, 1)
-            }
-        }
-        None => (now, 1),
-    };
-    let blocked_until = if attempts >= limit.max_attempts {
-        now.saturating_add(limit.block_ms)
-    } else {
-        0
-    };
     exec.exec(
-        "INSERT INTO identity_throttle(bucket, window_start, attempts, blocked_until) \
-         VALUES(?1, ?2, ?3, ?4) \
-         ON CONFLICT(bucket) DO UPDATE SET window_start = ?2, attempts = ?3, blocked_until = ?4",
-        &[
-            SqlParam::Text(bucket.to_string()),
-            SqlParam::Int(start),
-            SqlParam::Int(attempts),
-            SqlParam::Int(blocked_until),
-        ],
+        FAILURE_UPSERT_SQL,
+        &failure_upsert_params(bucket, now, limit),
     )?;
-    Ok(Status {
-        attempts,
-        blocked_until,
-    })
+    fetch_failure_status(exec, bucket)
 }
 
 /// 端口版 `reset`。

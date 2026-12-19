@@ -303,7 +303,7 @@ async fn directory_backed_session_establishment_works() {
     let state = platform();
     let app = app(state.clone());
     let (alice_id, alice_token) = signup(&app, "alice").await;
-    let (_, bob_token) = signup(&app, "bob").await;
+    let (bob_id, bob_token) = signup(&app, "bob").await;
     befriend(&app, &bob_token, &alice_token, &alice_id).await;
     let mut alice = Crypto::new(Device::new());
     let mut bob = Crypto::new(Device::new());
@@ -337,15 +337,17 @@ async fn directory_backed_session_establishment_works() {
         .1,
     )
     .unwrap();
+    // #634 P0-1：bundle 必须绑定到请求的 peer user_id（这里是真实 alice_id），
+    // 会话两侧存储键也用真实 user_id，而不是展示名 "alice"/"bob"。
     let sealed = bob
-        .encrypt_dm("alice", &claimed, b"hello through the directory")
+        .encrypt_dm(&alice_id, &claimed, b"hello through the directory")
         .unwrap();
     assert!(sealed.pre_key);
     assert_eq!(
-        alice.decrypt_dm("bob", &sealed).unwrap(),
+        alice.decrypt_dm(&bob_id, &sealed).unwrap(),
         b"hello through the directory".to_vec()
     );
-    assert!(alice.has_session_with("bob"));
+    assert!(alice.has_session_with(&bob_id));
 }
 
 /// Direct library-level check of the claim transaction (no HTTP), including
@@ -547,4 +549,174 @@ async fn key_draining_attack_is_throttled() {
         assert_eq!(status, StatusCode::OK, "round {round}");
     }
     assert!(saw_throttle, "the drain loop must hit the rate limit");
+}
+
+/// P1-6（issue #634）：`shares_group` 必须排除已解散群，`may_claim_keys_of`
+/// 必须检查双向 blocks——被拉黑方与已解散群的前成员都不能消耗目标 OTK。
+#[tokio::test]
+async fn blocked_and_dissolved_group_cannot_claim_otks() {
+    let state = platform();
+    let app = app(state.clone());
+    let (alice_id, alice_token) = signup(&app, "alice").await;
+    let (bob_id, bob_token) = signup(&app, "bob").await;
+
+    let bundle = Crypto::new(Device::new()).bundle_limited(&alice_id, 8);
+    call(
+        &app,
+        req(
+            "POST",
+            "/api/keys",
+            Some(serde_json::to_value(&bundle).unwrap()),
+            Some(&alice_token),
+        ),
+    )
+    .await;
+
+    // 活跃同群：bob 可以认领。
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "g", "member_ids": [bob_id]})),
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let gid = body["group_id"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "active shared group allows claim");
+
+    // 解散后：前成员不再共享活跃群，认领被拒（无存在性 oracle，统一 404）。
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/groups/{gid}/dissolve"),
+            None,
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "dissolved group must not grant claim"
+    );
+
+    // 新活跃群 + alice 拉黑 bob：被拉黑方拒绝。
+    let (_, body) = call(
+        &app,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "g2", "member_ids": [bob_id]})),
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    let gid2 = body["group_id"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/blocks/{bob_id}"),
+            None,
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "blocked caller must not claim"
+    );
+
+    // 解除拉黑后，活跃同群路径恢复。
+    call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/blocks/{bob_id}"),
+            None,
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unblock restores the active-group claim path"
+    );
+
+    // 反向：bob 拉黑 alice 时，bob 作为认领方同样被拒（双向 blocks）。
+    let (status, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/blocks/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a caller who blocked the target must not claim either"
+    );
+    let _ = gid2;
 }

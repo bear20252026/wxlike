@@ -90,18 +90,21 @@ impl Crypto {
         bundle: Option<&PreKeyBundle>,
         plaintext: &[u8],
     ) -> Result<EncryptedEnvelope> {
+        // 会话按 (peer_user, peer_device) 复合键隔离：忽略 peer_device 会让
+        // 同一用户的多台设备共用一条 Olm 会话、互发时互相破坏（issue #634 P1-5）。
+        let session_key = super::dm::device_session_key(peer_user, peer_device);
         let sealed = match bundle {
-            Some(b) if !self.has_session_with(peer_user) => {
-                self.encrypt_dm(peer_user, b, plaintext)?
+            Some(b) if !self.has_session_with(&session_key) => {
+                self.encrypt_dm_keyed(&session_key, peer_user, b, plaintext)?
             }
-            _ => self.encrypt_dm_existing(peer_user, plaintext)?,
+            _ => self.encrypt_dm_existing_keyed(&session_key, plaintext)?,
         };
         let envelope = EncryptedEnvelope {
             v: ENVELOPE_VERSION,
             sender_user: me.to_string(),
             sender_device: my_device.to_string(),
             recipient_device: peer_device.to_string(),
-            session_id: self.session_id_with(peer_user).unwrap_or_default(),
+            session_id: self.session_id_with(&session_key).unwrap_or_default(),
             rotation_epoch: epoch,
             sealed,
         };
@@ -131,11 +134,16 @@ impl Crypto {
         if envelope.sender_user != peer_user {
             return Err(CryptoError::Malformed);
         }
-        if let Some(local_session) = self.session_id_with(peer_user) {
+        // sender_device 在 AEAD 之外、可被中继改写，因此不能只信非空校验：
+        // 用它组成 (peer_user, sender_device) 复合会话键，密文只能在对应设备
+        // 的 Olm 会话上解开；设备不匹配时本地无会话/会话 id 不符，一律 fail-closed
+        // （issue #634 P1-5）。
+        let session_key = super::dm::device_session_key(peer_user, &envelope.sender_device);
+        if let Some(local_session) = self.session_id_with(&session_key) {
             if envelope.session_id != local_session {
                 return Err(CryptoError::Malformed);
             }
         }
-        self.decrypt_dm(peer_user, &envelope.sealed)
+        self.decrypt_dm(&session_key, &envelope.sealed)
     }
 }

@@ -121,7 +121,7 @@ describe("stableIdempotencyKey", () => {
     const a = stableIdempotencyKey("messaging.send", "c1", "m-1");
     const b = stableIdempotencyKey("messaging.send", "c1", "m-1");
     expect(a).toBe(b);
-    expect(a).toBe("messaging.send:c1:m-1");
+    expect(a).toBe("14:messaging.send:2:c1:3:m-1");
   });
 
   it("不同参数产生不同 key；中文/空格被清洗为下划线", () => {
@@ -133,9 +133,15 @@ describe("stableIdempotencyKey", () => {
     expect(key).toContain("preferences.set:");
   });
 
-  it("null/undefined 段归一为空串（连续冒号保留段位置），不产生歧义", () => {
-    // 4 个参数段 a / null / undefined / b → "a:::b"（空段保留分隔位置）。
-    expect(stableIdempotencyKey("x.y", "a", null, undefined, "b")).toBe("x.y:a:::b");
-    expect(stableIdempotencyKey("x.y", "a", "", "b")).toBe("x.y:a::b");
+  it("null/undefined 段归一为空串（长度前缀 0: 保留段位置），不产生歧义", () => {
+    // 每段 `<长度>:<值>`：a / null / undefined / b → 1:a / 0: / 0: / 1:b。
+    expect(stableIdempotencyKey("x.y", "a", null, undefined, "b")).toBe("3:x.y:1:a:0::0::1:b");
+    expect(stableIdempotencyKey("x.y", "a", "", "b")).toBe("3:x.y:1:a:0::1:b");
+  });
+
+  it("含分隔符的段不会跨段碰撞", () => {
+    expect(stableIdempotencyKey("a", "b:c", "d")).not.toBe(
+      stableIdempotencyKey("a", "b", "c:d"),
+    );
   });
 });

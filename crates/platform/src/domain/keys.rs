@@ -16,7 +16,9 @@ use crate::validate;
 use crate::Platform;
 use wxlike_core::e2ee::PreKeyBundle;
 
-use super::repo::keys::{bundle_row, identity_for, shares_group, update_otks, upsert_bundle};
+use super::repo::keys::{
+    bundle_row, claim_bundle_row, identity_for, shares_group, update_otks, upsert_bundle,
+};
 
 /// Sanity cap: nobody needs more one-time keys published than this.
 const MAX_PUBLISHED_OTKS: usize = 256;
@@ -103,14 +105,20 @@ impl Platform {
         Ok(())
     }
 
-    /// 认领关系校验（AR-2/H-4）：本人、好友、或同群成员。
+    /// 认领关系校验（AR-2/H-4）：本人、好友、或同群（未解散）成员。
     ///
     /// 预密钥是"能给我发消息的人"才需要的东西——把认领限定在已有关系内，
     /// 陌生账号就不能把库存领空。同群但非好友的成员也要能领：群聊的
     /// sender key 走 1:1 Olm 通道分发。
+    ///
+    /// 双向 blocks 一律 fail-closed（issue #634 P1-6）：任一方拉黑对方都不得
+    /// 消耗目标 OTK，即使曾是好友/同群；已解散群由 `shares_group` 排除。
     pub fn may_claim_keys_of(&self, caller: &str, target: &str) -> Result<bool> {
         if caller == target {
             return Ok(true);
+        }
+        if self.is_blocked(caller, target)? || self.is_blocked(target, caller)? {
+            return Ok(false);
         }
         if self.are_friends(caller, target)? {
             return Ok(true);
@@ -157,35 +165,98 @@ impl Platform {
     /// = published but drained (the owner must top up).
     pub fn claim_key(&self, user_id: &str) -> Result<Option<PreKeyBundle>> {
         let user_id = validate::id(user_id)?;
-        // The pop-and-update runs under one guard, so two concurrent claims
-        // cannot read the same array.
-        let c = self.db().acquire();
-        let Some(row) = bundle_row(&c, user_id)? else {
-            return Ok(None);
-        };
-        let mut pairs = parse_otk_pairs(&row.otks)?;
-        let claimed = pairs.pop().unwrap_or_default();
-        update_otks(
-            &c,
-            user_id,
-            &serde_json::to_string(&pairs)?,
-            wxlike_core::types::now_ms() as i64,
-        )?;
-        Ok(Some(PreKeyBundle {
-            user_id: user_id.to_string(),
-            identity: row.identity,
-            identity_signing: row.identity_signing,
-            signature: row.signature,
-            one_time_keys: if claimed.0.is_empty() {
-                Vec::new()
-            } else {
-                vec![claimed.0]
-            },
-            one_time_key_signatures: if claimed.1.is_empty() {
-                Vec::new()
-            } else {
-                vec![claimed.1]
-            },
-        }))
+        let now = wxlike_core::types::now_ms() as i64;
+        // 读-弹-写必须在**同一事务**内：PG 下 `claim_bundle_row` 的
+        // `SELECT ... FOR UPDATE` 锁住目标行，并发认领串行化，后到者读到
+        // 前者提交后的最新数组；SQLite 由 `Db::with_tx` 持有的互斥锁串行化。
+        // 旧实现用池句柄 `acquire()` 无事务无行锁，PG 并发会把同一把 OTK
+        // 发给多个调用方（issue #634 P0-3）。
+        self.db().with_tx(|c| {
+            let Some(row) = claim_bundle_row(c, user_id)? else {
+                return Ok(None);
+            };
+            let mut pairs = parse_otk_pairs(&row.otks)?;
+            let claimed = pairs.pop().unwrap_or_default();
+            update_otks(c, user_id, &serde_json::to_string(&pairs)?, now)?;
+            Ok(Some(PreKeyBundle {
+                user_id: user_id.to_string(),
+                identity: row.identity,
+                identity_signing: row.identity_signing,
+                signature: row.signature,
+                one_time_keys: if claimed.0.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![claimed.0]
+                },
+                one_time_key_signatures: if claimed.1.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![claimed.1]
+                },
+            }))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlatformOptions;
+    use wxlike_core::e2ee::{Crypto, Device};
+
+    /// P0-3（issue #634）：并发认领同一批 OTK 时，读-弹-写在同一事务内串行化，
+    /// 32 个并发认领拿到的 32 把 OTK 必须互不相同；库存耗尽后不再重复发放。
+    /// SQLite 由 `Db::with_tx` 互斥锁串行化；PG 路径由 `FOR UPDATE` 行锁保证。
+    #[test]
+    fn concurrent_claims_never_share_an_otk() {
+        let platform = std::sync::Arc::new(
+            Platform::in_memory_with(PlatformOptions::default()).expect("in-memory platform"),
+        );
+        // publish_keys 受 users(id) 外键约束：先注册得到真实 user_id，键包与认领都用它。
+        let alice = platform.register("alice", "pw123456").unwrap();
+        let bundle = Crypto::new(Device::new()).bundle_limited(&alice, 32);
+        // 新设备首批生成 PREKEY_BATCH（20）把 OTK；按实际发布数并发认领，
+        // 保证每个线程都应拿到一把，且恰好在最后一刻耗尽。
+        let published = bundle.one_time_keys.len();
+        assert!(published >= 2, "fresh device must publish several OTKs");
+        assert!(
+            platform.claim_key(&alice).unwrap().is_none(),
+            "未发布键包时认领返回 None"
+        );
+        platform.publish_keys(&alice, &bundle).unwrap();
+
+        let mut handles = Vec::new();
+        for _ in 0..published {
+            let p = platform.clone();
+            let uid = alice.clone();
+            handles.push(std::thread::spawn(move || {
+                p.claim_key(&uid)
+                    .expect("claim must not error")
+                    .and_then(|b| b.one_time_keys.into_iter().next())
+            }));
+        }
+        let mut claimed = Vec::new();
+        for h in handles {
+            claimed.push(
+                h.join()
+                    .expect("claim worker panicked")
+                    .expect("each claim pops one OTK"),
+            );
+        }
+        let unique: std::collections::HashSet<&String> = claimed.iter().collect();
+        assert_eq!(
+            unique.len(),
+            published,
+            "concurrent claims must hand out distinct OTKs"
+        );
+
+        let drained = platform
+            .claim_key(&alice)
+            .unwrap()
+            .expect("bundle row remains");
+        assert!(
+            drained.one_time_keys.is_empty(),
+            "a drained bundle reports no OTK instead of re-handing one"
+        );
     }
 }

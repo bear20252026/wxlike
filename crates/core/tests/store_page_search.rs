@@ -131,7 +131,7 @@ fn search_skips_recalled_rows() {
             .len(),
         1
     );
-    assert!(store.withdraw(&env.msg_id, "u1").unwrap());
+    assert!(store.withdraw(&env.msg_id, conv(), "u1").unwrap());
     assert!(
         store
             .search_messages("seekret", &[conv().to_string()], 10)
