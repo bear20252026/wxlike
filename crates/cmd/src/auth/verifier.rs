@@ -53,12 +53,13 @@ impl Verifier {
         self.check_session(&claims.sid)?;
         self.check_origin(origin)?;
         let scopes = self.effective_scopes(claims, now)?;
-        let mut roles = claims.roles.clone();
-        // `audience=admin` 是签发方的声明：并进角色，但仍然要过 admin 命令的
-        // 第二道判定（`Authorize`），不给"一个受众值通行所有管理动作"的后门。
-        if claims.aud == AUDIENCE_ADMIN && !roles.iter().any(|r| r == AUDIENCE_ADMIN) {
-            roles.push(AUDIENCE_ADMIN.to_string());
-        }
+        // 角色**只**来自令牌里显式的 `roles` 声明（与 identity-v1 契约
+        // `identity.rs` 的注释一致：`audience=admin` 只是受众枚举，不等于
+        // admin 角色）。绝不能因为受众是 admin 就自动注入 `"admin"` 角色——
+        // 那会让任何拿到 admin 受众令牌的普通 agent 直接通过
+        // `Authorize` 的管理角色第二道锁。管理端签发 admin 角色时必须显式
+        // 写进 `roles`，与管理端校验口径一致。
+        let roles = claims.roles.clone();
         Ok(ActorContext {
             actor: claims.sub.clone(),
             session_id: claims.sid.clone(),
@@ -150,6 +151,13 @@ impl Verifier {
             return Err(AuthError::DelegationRejected("delegation has no actor"));
         }
         let parent = ScopeSet::parse(&deleg.scope);
+        // 父令牌 scope 里有解析失败的条目时必须 fail-closed：忽略 invalid 会让
+        // 父范围被当成"只有合法条目"的宽松集合，代理链可能据此放大权限。
+        if !parent.invalid().is_empty() {
+            return Err(AuthError::DelegationRejected(
+                "unparsable parent scope entry",
+            ));
+        }
         let widened = token
             .entries()
             .iter()
@@ -190,12 +198,26 @@ impl Verifier {
 ///
 /// 这里刻意与 `policy::convs_in` 分开：那个是"会话白名单"，这个是"scope 资源"，
 /// 两者回答的问题不同（一个是"有没有被允许"，一个是"被允许到什么范围"）。
+///
+/// 字段按命令声明的 scope 类别逐个覆盖（#655 问题 4）：
+/// * Conversation：`conv` / `from_conv` / `to_conv`（转发双会话）；
+/// * Content：`community`；
+/// * Media：`video_id` / `job_id` / `upload_id` / `object_id` / `viewer`
+///   （上传会话与对象授权此前漏检，`media.upload.get` 等只靠 `*` 兜底，窄 scope
+///   无法逐资源收窄；`viewer` 是上报的观看者标识，同属 Media 类危险字段）；
+/// * Account：`user_id` / `to_user_id` / `req_id` / `to_handle` / `to_phone`
+///   （好友申请目标与申请 id 此前漏检）；
+/// * Payment / Admin：catalog 中无带资源参数的命令（HumanOnly），空列表走下面的
+///   `*` 兜底，要求 `payment:*` / `admin:*`。
+///
+/// 只收集字符串标量；数组型 id（如 `user_ids`）属于会话内成员，由会话边界与
+/// 服务端成员鉴权覆盖，不在此按 `conv:` 选择器误判。
 fn resources_in(spec: &CommandSpec, params: &Value) -> Vec<String> {
     let keys: &[&str] = match spec.scope {
         ScopeClass::Conversation => &["conv", "from_conv", "to_conv"],
         ScopeClass::Content => &["community"],
-        ScopeClass::Media => &["video_id", "job_id"],
-        ScopeClass::Account => &["user_id"],
+        ScopeClass::Media => &["video_id", "job_id", "upload_id", "object_id", "viewer"],
+        ScopeClass::Account => &["user_id", "to_user_id", "req_id", "to_handle", "to_phone"],
         ScopeClass::Payment | ScopeClass::Admin => &[],
     };
     let mut out: Vec<String> = keys
@@ -205,7 +227,8 @@ fn resources_in(spec: &CommandSpec, params: &Value) -> Vec<String> {
         .map(str::to_string)
         .collect();
     if out.is_empty() {
-        // 命令声明了资源类别却拿不到资源 id：要求 `类别:*`，不给"空即全部"
+        // 命令声明了资源类别却拿不到任何资源 id（缺字段/类型不符/空串）：
+        // 要求 `类别:*`，不给"缺字段即默认放行"。
         out.push("*".to_string());
     }
     out

@@ -11,8 +11,11 @@
 //!   `n >= deny_at` 对齐；被降速的尝试**照样计入**拒绝档，否则
 //!   `deny_at > throttle_at` 时永远到不了 Deny（降速先把路堵死了）；
 //! * 已经被 Deny 的尝试不推进任何 TAT，让惩罚按窗口自然消退；
-//! * 默认用调用方传入的 `now_ms`（引擎"时间由调用方注入"的可测性设计），
-//!   [`Clock::Redis`] 改用 Redis 的 `TIME`，避免多机器时钟漂移导致误判。
+//! * **默认用 Redis `TIME`**（[`Clock::Redis`]）：多节点共享同一时钟，避免
+//!   机器间时钟漂移导致误判；仅在显式配置（`WXLIKE_RISK_CLOCK=caller` 或
+//!   [`GcraStore::with_clock`]）时才用调用方注入的 `now_ms`（测试可确定性注入）。
+//! * 零参数（`window_ms`/`throttle_at`/`deny_at` 为 0）在 Rust 侧直接拒绝：
+//!   否则 Lua 里 `window/0` 产生 inf/nan，会让比较恒假而 fail-open。
 //!
 //! 与进程内实现的差别只在降速档的边界：内存版"第 N 次即标记"，GCRA 是
 //! "前 N 次放行、第 N+1 次降速"——限流语义是"窗口内允许 N 次"，这是
@@ -27,8 +30,7 @@ use redis::Connection;
 use crate::store::{RiskStore, Rule, StoreVerdict};
 use crate::{Action, Result, RiskError};
 
-/// 时间来源。默认 `Caller`（测试可注入任意时钟）；多节点部署建议 `Redis`
-/// 以消除机器间时钟漂移。
+/// 时间来源。默认 `Redis`（多节点时钟一致）；`Caller` 仅用于显式配置/测试注入。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clock {
     Caller,
@@ -43,18 +45,19 @@ pub struct GcraStore {
 }
 
 impl GcraStore {
-    /// 默认命名空间 `wxlike:risk`，默认使用调用方时间。
+    /// 默认命名空间 `wxlike:risk`，默认使用 Redis 时钟（多节点一致）。
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_with_namespace(url, "wxlike:risk")
     }
 
-    /// 测试用独立命名空间，避免并行用例互相污染。
+    /// 测试用独立命名空间，避免并行用例互相污染。默认 Redis 时钟；
+    /// 测试需要确定性注入时间时显式 `.with_clock(Clock::Caller)`。
     pub fn connect_with_namespace(url: &str, namespace: &str) -> Result<Self> {
         let client = redis::Client::open(url).map_err(store_err)?;
         let conn = client.get_connection().map_err(store_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
-            clock: Clock::Caller,
+            clock: Clock::Redis,
             namespace: namespace.to_string(),
         })
     }
@@ -77,6 +80,8 @@ impl GcraStore {
         now_ms: u64,
         rule: &Rule,
     ) -> Result<(i64, i64, i64)> {
+        // 零参数 fail-closed：Lua 内 window/0 会得 inf/nan，比较恒假导致 fail-open。
+        validate_rule(rule)?;
         let mut conn = self.conn.lock().map_err(|_| RiskError::Poisoned)?;
         let now_arg: i64 = match self.clock {
             Clock::Caller => now_ms as i64,
@@ -108,6 +113,19 @@ fn store_err(err: redis::RedisError) -> RiskError {
     RiskError::Store(err.to_string())
 }
 
+/// 规则参数校验：窗口与两档阈值必须为正。零值会让 Lua 除法产生 inf/nan，
+/// 使 `new_deny >= now+window` 等比较恒假而 fail-open，故在进脚本前拒绝。
+fn validate_rule(rule: &Rule) -> Result<()> {
+    if rule.window_ms == 0 || rule.throttle_at == 0 || rule.deny_at == 0 {
+        return Err(RiskError::Store(format!(
+            "invalid GCRA rule: window_ms/throttle_at/deny_at must be > 0 \
+             (got window={}, throttle={}, deny={}); zero would yield inf/nan and fail-open",
+            rule.window_ms, rule.throttle_at, rule.deny_at
+        )));
+    }
+    Ok(())
+}
+
 impl RiskStore for GcraStore {
     fn check(&self, action: Action, key: &str, now_ms: u64, rule: &Rule) -> Result<StoreVerdict> {
         let raw = self.run(0, action, key, now_ms, rule)?;
@@ -116,6 +134,19 @@ impl RiskStore for GcraStore {
 
     fn record(&self, action: Action, key: &str, now_ms: u64, rule: &Rule) -> Result<StoreVerdict> {
         let raw = self.run(1, action, key, now_ms, rule)?;
+        Ok(verdict(raw))
+    }
+
+    fn check_and_record(
+        &self,
+        action: Action,
+        key: &str,
+        now_ms: u64,
+        rule: &Rule,
+    ) -> Result<StoreVerdict> {
+        // 原子单步：mode=3 在同一段 Lua 内完成 check + 放行/降速落账，
+        // 消除 trait 默认实现 check→record 两次 Redis 往返之间的 TOCTOU 超发。
+        let raw = self.run(3, action, key, now_ms, rule)?;
         Ok(verdict(raw))
     }
 
@@ -136,7 +167,8 @@ impl RiskStore for GcraStore {
 
 /// KEYS[1] = Hash 键；ARGV = mode, window_ms, throttle_at, deny_at, now_ms。
 ///
-/// mode: 0=check（不写）、1=record（放行才写）、2=count（不写）。
+/// mode: 0=check（不写）、1=record（放行/降速按 GCRA 写）、2=count（不写）、
+/// 3=check_and_record（原子：同脚本内裁决并按 mode=1 的规则落账，并发不超发）。
 /// now_ms < 0 时用 Redis `TIME`；否则用调用方注入的时间。
 ///
 /// 时间单位统一为毫秒；TAT 用 `%.17g` 存，避免多档小数的累积误差。
@@ -178,7 +210,7 @@ elseif new_throttle > now + window then
 end
 if retry < 1 then retry = 1 end
 
-if mode == 1 then
+if mode == 1 or mode == 3 then
     if level == 2 then
         -- 拒绝的尝试不推进任何 TAT：惩罚按窗口自然消退。
     elseif level == 1 then
@@ -202,7 +234,7 @@ end
 -- 窗口内已消耗的尝试数（漏桶水平）：check/count 读已存状态，
 -- record 时只有被 Deny 的尝试不算。
 local used_tat = deny_tat
-if mode == 1 and level ~= 2 then
+if (mode == 1 or mode == 3) and level ~= 2 then
     used_tat = new_deny
 end
 local used = math.floor((used_tat - now) * deny_at / window)
@@ -211,3 +243,36 @@ if used > deny_at then used = deny_at end
 
 return {level, math.ceil(retry), used}
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_params_are_rejected_before_lua() {
+        let base = Rule {
+            window_ms: 1_000,
+            throttle_at: 2,
+            deny_at: 4,
+        };
+        assert!(validate_rule(&base).is_ok());
+        // 任一阈值为 0 都必须在进 Lua 前报错（否则 window/0 → inf/nan → fail-open）
+        for bad in [
+            Rule {
+                window_ms: 0,
+                ..base
+            },
+            Rule {
+                throttle_at: 0,
+                ..base
+            },
+            Rule { deny_at: 0, ..base },
+        ] {
+            let err = validate_rule(&bad).unwrap_err();
+            assert!(
+                matches!(err, RiskError::Store(_)),
+                "zero rule must be a Store error, got {err:?}"
+            );
+        }
+    }
+}

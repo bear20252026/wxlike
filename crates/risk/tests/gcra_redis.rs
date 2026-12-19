@@ -1,19 +1,17 @@
 //! Redis GCRA 后端的真机测试：两个引擎共享一个 Redis，阈值必须是**全局**的。
 //!
-//! 默认 `cargo test` 不跑（`#[ignore]`，且需要 feature + 真实 Redis）：
+//! 仅在 `--features redis` 下编译（见 Cargo.toml 的 `required-features`）。
+//! 没有 `REDIS_URL` 时 `require_redis!` 打印 skip 并提前返回，普通 CI 无需起服务；
+//! 配置 `REDIS_URL` 后直接运行：
 //!
 //! ```text
-//! REDIS_URL=redis://127.0.0.1:6379 cargo test -p wxlike-risk --features redis \
-//!     --test gcra_redis -- --ignored
+//! REDIS_URL=redis://127.0.0.1:6379 cargo test -p wxlike-risk --features redis --test gcra_redis
 //! ```
-//!
-//! 没有 `REDIS_URL` 时测试打印 skip 并返回——和 `wxlike-mq` 的 Redis 用例
-//! 同一约定，普通 CI 不需要起服务。
 
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use wxlike_risk::gcra::GcraStore;
+use wxlike_risk::gcra::{Clock, GcraStore};
 use wxlike_risk::{Action, RiskConfig, RiskEngine};
 
 const T0: u64 = 1_700_000_000_000;
@@ -47,7 +45,10 @@ fn config() -> RiskConfig {
 }
 
 fn engine(url: &str, namespace: &str) -> RiskEngine {
-    let store = GcraStore::connect_with_namespace(url, namespace).unwrap();
+    // 真机测试需要确定性注入 T0：显式切 Caller 时钟（生产默认仍是 Redis TIME）。
+    let store = GcraStore::connect_with_namespace(url, namespace)
+        .unwrap()
+        .with_clock(Clock::Caller);
     RiskEngine::with_store(config(), Arc::new(store))
 }
 
@@ -58,7 +59,6 @@ fn namespace(test: &str) -> String {
 /// 两个引擎 = 两个服务进程的计数入口。并发打同一个 key 时，全局只放行
 /// `throttle_at` 次——不是每个引擎各放行一次。
 #[test]
-#[ignore = "requires REDIS_URL; run with: cargo test -p wxlike-risk --features redis --test gcra_redis -- --ignored"]
 fn two_engines_share_one_global_window() {
     let url = require_redis!();
     let ns = namespace("two-engines");
@@ -123,7 +123,6 @@ fn two_engines_share_one_global_window() {
 
 /// Deny 不能被降速档"饿死"：反复硬闯的降速尝试要计入拒绝档。
 #[test]
-#[ignore = "requires REDIS_URL"]
 fn throttled_attempts_escalate_to_deny() {
     let url = require_redis!();
     let ns = namespace("deny-escalation");
@@ -161,7 +160,6 @@ fn throttled_attempts_escalate_to_deny() {
 
 /// 只读的 check 不推进 TAT；record 才占配额；窗口滑过后恢复。
 #[test]
-#[ignore = "requires REDIS_URL"]
 fn check_is_read_only_and_the_window_slides() {
     let url = require_redis!();
     let ns = namespace("check-readonly");
@@ -198,4 +196,41 @@ fn check_is_read_only_and_the_window_slides() {
     assert!(e.check(Action::Login, key, T0).unwrap().is_allowed());
 
     e.clear(Action::Send, key).unwrap();
+}
+
+/// `check_and_record` 必须是 Redis 单脚本原子步（mode=3）：并发下不超发。
+#[test]
+fn check_and_record_is_atomic_under_concurrency() {
+    let url = require_redis!();
+    let ns = namespace("atomic-check-record");
+    let key = "bob:alice";
+    let a = Arc::new(engine(&url, &ns));
+    let b = Arc::new(engine(&url, &ns));
+    a.clear(Action::Send, key).unwrap();
+
+    let threads = 20;
+    let barrier = Arc::new(Barrier::new(threads + 1));
+    let mut handles = Vec::new();
+    for i in 0..threads {
+        let engine = if i % 2 == 0 { a.clone() } else { b.clone() };
+        let barrier = barrier.clone();
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            engine.check_and_record(Action::Send, key, T0).unwrap()
+        }));
+    }
+    barrier.wait();
+    let verdicts: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let allowed = verdicts.iter().filter(|v| v.is_allowed()).count();
+    assert_eq!(
+        allowed,
+        config().send_throttle_at,
+        "原子 check_and_record 并发下只能放行 throttle_at 次，got {verdicts:?}"
+    );
+    // 放行的 5 次落账，其余被限流/拒绝不推进。
+    assert_eq!(
+        a.count(Action::Send, key, T0).unwrap(),
+        config().send_throttle_at
+    );
+    a.clear(Action::Send, key).unwrap();
 }

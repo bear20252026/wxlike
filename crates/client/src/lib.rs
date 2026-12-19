@@ -34,6 +34,12 @@ pub struct Http {
     /// ureq 3 把"超时""4xx 算不算错误"这类设置从请求上挪到了 agent/请求级
     /// config 上；顺带白拿一个连接池（2.x 的 `ureq::get()` 每次新建）。
     agent: ureq::Agent,
+    /// 允许读取的本地文件根目录（canonicalize 后按组件前缀匹配）。
+    ///
+    /// **默认空 = 拒绝一切本地文件读取**（fail-closed）；CLI 由
+    /// `--file-root` / `WXLIKE_FILE_ROOT` 显式授予。`Http` 被 clone 时
+    /// 该列表随 [`Http::with_command`] 一起带到 handler。
+    pub file_roots: Vec<std::path::PathBuf>,
 }
 
 /// 单次请求超时（秒）。与旧版一致：10 秒，移动端 FFI 靠它兜底。
@@ -59,9 +65,31 @@ pub fn content_type_of(resp: &http::Response<ureq::Body>) -> String {
 ///
 /// 做成模块级函数而不是 `Http` 的方法：桌面端（`ui/src-tauri`）也要用同一套
 /// 文案，那边不经过 `Http` 的封装。
+/// 错误响应体读取上限：错误体只用于提取 `error` 文案，绝不能无界读入内存。
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// 有界读取响应体：最多读 `max + 1` 字节；超过 `max` 直接报错（fail-closed），
+/// 不把整个响应体读进内存。
+fn read_body_limited(body: &mut ureq::Body, max: usize) -> Result<Vec<u8>, String> {
+    // ureq 3 的 `Body` 不直接实现 `io::Read`，要经 `as_reader()` 拿 `BodyReader`。
+    let mut buf = Vec::new();
+    body.as_reader()
+        .take((max as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取响应体失败: {e}"))?;
+    if buf.len() > max {
+        return Err(format!("响应体超过 {max} 字节上限，已停止读取"));
+    }
+    Ok(buf)
+}
+
 pub fn upload_status_error(mut resp: http::Response<ureq::Body>) -> String {
     let status = resp.status();
-    let body = resp.body_mut().read_to_string().unwrap_or_default();
+    // 错误体也必须有界：恶意/异常服务端可以在错误响应里塞无限 body。
+    let body = match read_body_limited(resp.body_mut(), MAX_ERROR_BODY_BYTES) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => format!("(错误响应体超过 {MAX_ERROR_BODY_BYTES} 字节上限，已停止读取)"),
+    };
     if status.is_client_error() {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
             if let Some(message) = value.get("error").and_then(|v| v.as_str()) {
@@ -71,6 +99,199 @@ pub fn upload_status_error(mut resp: http::Response<ureq::Body>) -> String {
         return format!("HTTP {status}: {}", body.trim());
     }
     format!("server error ({status})")
+}
+
+/// 本地文件读取上限（字节）：`video.job.create` / `media.upload.part` 读盘
+/// 必须有界，超限 fail-closed，不把文件整体读进内存。
+pub const MAX_LOCAL_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 下载响应体上限（字节）：`download()` 把对象整体读进 `Vec<u8>`，必须有界。
+pub const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 严格 URL 路径段校验：只允许 ASCII 字母数字与 `_ - ~`，拒绝 `/`、`\`、`.`、
+/// `%`、空白与控制字符——`..`、`%2e%2e`、`g-1/../../x` 都无法通过。
+///
+/// 会话 id 形如 `d-alice~bob`（含 `~`），媒体 id 形如 `up_<hex>`（含 `_`），
+/// 所以允许 `~ _ -`；其余字符一律拒绝。
+pub fn validate_url_path_segment(raw: &str, key: &str) -> Result<(), String> {
+    if raw.is_empty()
+        || raw.len() > 128
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'~')
+    {
+        return Err(format!(
+            "参数 {key} 不是合法路径段：只许字母、数字、`_`、`-`、`~`，长度 1~128（拒绝 `/`、`\\`、`.`、`%`、空白）"
+        ));
+    }
+    Ok(())
+}
+
+/// 在显式读根白名单内读取本地文件：canonicalize 解析所有符号链接与 `..`，
+/// 真实路径必须位于某个允许根之内；任何解析失败/越权/超限都返回错误，不降级。
+pub fn read_local_file_under_roots(
+    path: &str,
+    roots: &[std::path::PathBuf],
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    // 默认 fail-closed：没有显式配置读根就拒绝一切本地文件读取，绝不静默放开。
+    if roots.is_empty() {
+        return Err(
+            "LOCAL_FILE_READ_DISABLED: 未配置本地文件读根白名单（--file-root 或 WXLIKE_FILE_ROOT），默认拒绝读取任意本地文件".to_string(),
+        );
+    }
+    // canonicalize 同时解析符号链接与 `..`；不存在的文件按 NOT_FOUND 明确报错。
+    let target = std::fs::canonicalize(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("MEDIA_PART_FILE_NOT_FOUND: 找不到本地文件 {path}")
+        } else {
+            format!("MEDIA_PART_FILE_READ_FAILED: 无法解析路径 {path}: {e}")
+        }
+    })?;
+    if !target.is_file() {
+        return Err(format!(
+            "MEDIA_PART_FILE_READ_FAILED: 路径不是普通文件 {path}"
+        ));
+    }
+    // 前缀匹配按路径组件进行（Path::starts_with），`/tmp/root-evil` 不会误中 `/tmp/root`。
+    let mut inside = false;
+    for root in roots {
+        let root_real = std::fs::canonicalize(root)
+            .map_err(|e| format!("文件读根配置无效 {}: {e}", root.display()))?;
+        if target.starts_with(&root_real) {
+            inside = true;
+            break;
+        }
+    }
+    if !inside {
+        return Err(format!(
+            "LOCAL_FILE_ROOT_DENIED: 路径 {path} 解析后不在允许的读根白名单内（符号链接逃逸与 `..` 同样拒绝）"
+        ));
+    }
+    let meta = std::fs::metadata(&target)
+        .map_err(|e| format!("MEDIA_PART_FILE_READ_FAILED: {}: {e}", target.display()))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "LOCAL_FILE_TOO_LARGE: 文件 {} 大小 {} 字节超过上限 {max_bytes} 字节，拒绝读取",
+            target.display(),
+            meta.len()
+        ));
+    }
+    // 流式兜底：metadata 与打开之间文件可能被替换，take(max+1) 保证不无限读。
+    let file = std::fs::File::open(&target)
+        .map_err(|e| format!("MEDIA_PART_FILE_READ_FAILED: {}: {e}", target.display()))?;
+    let mut buf = Vec::new();
+    // 显式走 Read::take（File 同时实现 Read/Write，`by_ref()` 会有歧义）。
+    let mut limited = std::io::Read::take(file, max_bytes.saturating_add(1));
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("MEDIA_PART_FILE_READ_FAILED: {}: {e}", target.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "LOCAL_FILE_TOO_LARGE: 文件 {} 超过上限 {max_bytes} 字节（流式读取兜底）",
+            target.display()
+        ));
+    }
+    Ok(buf)
+}
+
+/// multipart boundary 随机源：client crate 不引新依赖，用时间纳秒 + 进程 id +
+/// 单调计数 + 栈地址经 SHA-256 派生不可预测 boundary（防固定 boundary 碰撞/注入）。
+fn random_multipart_boundary() -> Result<String, String> {
+    use sha2::Digest as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = sha2::Sha256::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("系统时钟早于 UNIX_EPOCH，无法生成随机 boundary: {e}"))?;
+    hasher.update(now.as_nanos().to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    let stack_marker: u8 = 0;
+    hasher.update((std::ptr::addr_of!(stack_marker) as usize).to_le_bytes());
+    Ok(format!("wxlike-{}", hex::encode(hasher.finalize())))
+}
+
+/// 校验 multipart 字段名/文件名/头值：拒绝 CR/LF、引号与 NUL，防 CRLF 头注入
+/// 与字段拆分。字段名/文件名本应是常量，统一在构造入口校验，不留旁路。
+fn validate_multipart_token(token: &str, what: &str) -> Result<(), String> {
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|c| c == '\r' || c == '\n' || c == '"' || c == '\0')
+    {
+        return Err(format!(
+            "multipart {what} 非法：含 CR/LF/引号/NUL 或为空：{token:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// 安全 multipart 体构造器：随机 boundary + 逐字段注入校验，body 写入 `Vec<u8>`。
+struct MultipartBody {
+    boundary: String,
+    bytes: Vec<u8>,
+}
+
+impl MultipartBody {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            boundary: random_multipart_boundary()?,
+            bytes: Vec::with_capacity(256),
+        })
+    }
+
+    fn field(&mut self, name: &str, value: &str) -> Result<(), String> {
+        validate_multipart_token(name, "字段名")?;
+        if value.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+            return Err(format!(
+                "multipart 字段 {name} 的值含 CR/LF/NUL，拒绝发送（防注入）"
+            ));
+        }
+        self.bytes
+            .write_all(
+                format!(
+                    "--{}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n",
+                    self.boundary
+                )
+                .as_bytes(),
+            )
+            .map_err(|e| format!("multipart 字段构造失败: {e}"))
+    }
+
+    fn file(
+        &mut self,
+        name: &str,
+        filename: &str,
+        content_type: &str,
+        data: &[u8],
+    ) -> Result<(), String> {
+        validate_multipart_token(name, "字段名")?;
+        validate_multipart_token(filename, "文件名")?;
+        validate_multipart_token(content_type, "Content-Type")?;
+        self.bytes
+            .write_all(
+                format!(
+                    "--{}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n",
+                    self.boundary
+                )
+                .as_bytes(),
+            )
+            .map_err(|e| format!("multipart 文件头构造失败: {e}"))?;
+        self.bytes.extend_from_slice(data);
+        self.bytes
+            .write_all(b"\r\n")
+            .map_err(|e| format!("multipart 收尾失败: {e}"))
+    }
+
+    fn finish(mut self) -> Result<(String, Vec<u8>), String> {
+        self.bytes
+            .write_all(format!("--{}\r\n", self.boundary).as_bytes())
+            .map_err(|e| format!("multipart 结束边界构造失败: {e}"))?;
+        Ok((self.boundary, self.bytes))
+    }
 }
 
 /// ureq 3 的错误 Display **直接透出操作系统文案**（Windows 上是
@@ -155,6 +376,7 @@ impl Http {
             live_token: None,
             command: None,
             agent: config.into(),
+            file_roots: Vec::new(),
         }
     }
 
@@ -365,31 +587,18 @@ impl Http {
     ) -> Result<serde_json::Value, String> {
         use sha2::Digest as _;
         let digest = hex::encode(sha2::Sha256::digest(bytes).as_slice());
-        let boundary = "wxlike-ui-form-7f3c9";
-        let mut body = Vec::with_capacity(bytes.len() + 256);
-        let part = |field: &str, value: &str, body: &mut Vec<u8>| {
-            let _ = write!(
-                body,
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
-            );
-        };
-        part(
-            "sha256",
-            &sha256.map(str::to_string).unwrap_or(digest),
-            &mut body,
-        );
+        // 随机 boundary + 逐字段 CRLF/引号校验：旧实现固定 boundary 且把
+        // conv/content_type 直接拼进头/体，CRLF 可注入额外 part 或头。
+        let mut mp = MultipartBody::new()?;
+        mp.field("sha256", &sha256.map(str::to_string).unwrap_or(digest))?;
         if let Some(conv) = conv {
-            part("conv", conv, &mut body);
+            mp.field("conv", conv)?;
         }
         if public {
-            part("visibility", "public", &mut body);
+            mp.field("visibility", "public")?;
         }
-        let _ = write!(
-            body,
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"bytes\"; filename=\"blob\"\r\nContent-Type: {content_type}\r\n\r\n"
-        );
-        body.extend_from_slice(bytes);
-        let _ = write!(body, "\r\n--{boundary}--\r\n");
+        mp.file("bytes", "blob", content_type, bytes)?;
+        let (boundary, body) = mp.finish()?;
 
         let mut resp = self
             .req_write("POST", "/api/media")
@@ -467,20 +676,13 @@ impl Http {
         bytes: &[u8],
         callback_url: Option<&str>,
     ) -> Result<serde_json::Value, String> {
-        let boundary = "wxlike-video-form-4b1d2";
-        let mut body = Vec::with_capacity(bytes.len() + 256);
+        // 与 `upload` 同一套安全构造：随机 boundary、callback_url 防 CRLF 注入。
+        let mut mp = MultipartBody::new()?;
         if let Some(url) = callback_url {
-            let _ = write!(
-                body,
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"callback_url\"\r\n\r\n{url}\r\n"
-            );
+            mp.field("callback_url", url)?;
         }
-        let _ = write!(
-            body,
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"bytes\"; filename=\"source\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-        );
-        body.extend_from_slice(bytes);
-        let _ = write!(body, "\r\n--{boundary}--\r\n");
+        mp.file("bytes", "source", "application/octet-stream", bytes)?;
+        let (boundary, body) = mp.finish()?;
 
         let mut resp = self
             .req_write("POST", "/api/video/jobs")
@@ -500,6 +702,8 @@ impl Http {
 
     /// Downloads an object; returns (bytes, content type).
     pub fn download(&self, media_id: &str, thumb: bool) -> Result<(Vec<u8>, String), String> {
+        // media_id 拼进路径段：先过严格字符集，拒绝 `/`、`..`、`%2f` 等穿越形状。
+        validate_url_path_segment(media_id, "media_id")?;
         let suffix = if thumb { "?thumb=1" } else { "" };
         let resp = self
             .req("GET", &format!("/api/media/{media_id}{suffix}"))
@@ -512,12 +716,25 @@ impl Http {
             return Err(Self::status_error(resp));
         }
         let content_type = content_type_of(&resp);
+        // 有界读取：超限 fail-closed，不把无限响应体读进内存。
+        let mut reader = resp.into_body().into_reader();
         let mut bytes = Vec::new();
-        resp.into_body()
-            .into_reader()
+        reader
+            .by_ref()
+            .take(MAX_DOWNLOAD_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| format!("download read: {e}"))?;
+        if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+            return Err(format!(
+                "download 超过上限 {MAX_DOWNLOAD_BYTES} 字节，已停止读取"
+            ));
+        }
         Ok((bytes, content_type))
+    }
+
+    /// 经读根白名单读取本地文件（handler 唯一允许的碰盘入口）。
+    pub fn read_allowed_local_file(&self, path: &str) -> Result<Vec<u8>, String> {
+        read_local_file_under_roots(path, &self.file_roots, MAX_LOCAL_FILE_BYTES)
     }
 }
 
@@ -554,11 +771,13 @@ impl Http {
 
     /// P3 未读（信箱是唯一真相）。
     pub fn conv_unread(&self, conv: &str) -> Result<serde_json::Value, String> {
+        validate_url_path_segment(conv, "conv")?;
         self.expect_json("GET", &format!("/api/conv/{conv}/unread"), None)
     }
 
     /// 把已读游标推到最新。
     pub fn mark_conv_read(&self, conv: &str) -> Result<serde_json::Value, String> {
+        validate_url_path_segment(conv, "conv")?;
         self.expect_json(
             "POST",
             &format!("/api/conv/{conv}/read"),
@@ -598,6 +817,7 @@ impl Http {
 
     /// 把已读游标推到指定 seq。
     pub fn mark_conv_read_upto(&self, conv: &str, seq: u64) -> Result<serde_json::Value, String> {
+        validate_url_path_segment(conv, "conv")?;
         self.expect_json(
             "POST",
             &format!("/api/conv/{conv}/read"),
@@ -607,10 +827,172 @@ impl Http {
 
     /// 五层差分指令（客户端据此决定全量拉还是增量拉）。
     pub fn conv_sync(&self, conv: &str, version: u64) -> Result<serde_json::Value, String> {
+        validate_url_path_segment(conv, "conv")?;
         self.expect_json(
             "GET",
             &format!("/api/conv/{conv}/sync?version={version}"),
             None,
         )
+    }
+}
+
+// ── #655 子线 F：读根白名单 / 路径段 / multipart 注入的本地负向测试 ──
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "wxlike-client-sec-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).expect("mkdir");
+        d
+    }
+
+    #[test]
+    fn empty_roots_deny_all_local_reads() {
+        let err = read_local_file_under_roots("/etc/hostname", &[], 1024).unwrap_err();
+        assert!(err.contains("LOCAL_FILE_READ_DISABLED"), "{err}");
+    }
+
+    #[test]
+    fn allowed_root_reads_file_and_denies_outside_and_dotdot() {
+        let root = unique_dir("root");
+        let inside = root.join("ok.bin");
+        std::fs::write(&inside, b"hello").expect("write");
+        let bytes = read_local_file_under_roots(inside.to_str().unwrap(), &[root.clone()], 1024)
+            .expect("根内文件应可读");
+        assert_eq!(bytes, b"hello");
+
+        // 根外真实文件拒绝。
+        let outside_dir = unique_dir("outside");
+        let outside = outside_dir.join("secret.bin");
+        std::fs::write(&outside, b"secret").expect("write");
+        let err = read_local_file_under_roots(outside.to_str().unwrap(), &[root.clone()], 1024)
+            .unwrap_err();
+        assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
+
+        // `..` 逃逸到根外拒绝（canonicalize 后前缀不匹配）。用真实的根外目录名
+        // 拼 `root/../<outside_name>/escape.bin`，保证路径真实存在、只在根外。
+        let escape = outside_dir.join("escape.bin");
+        std::fs::write(&escape, b"x").expect("write");
+        let outside_name = outside_dir.file_name().expect("dir name");
+        let tricky = root.join("..").join(outside_name).join("escape.bin");
+        let err = read_local_file_under_roots(tricky.to_str().unwrap(), &[root.clone()], 1024)
+            .unwrap_err();
+        assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
+
+        // 根内的 `..` 规范化后仍在根内，应允许（不误伤合法相对路径）。
+        let inner_sub = root.join("sub");
+        std::fs::create_dir_all(&inner_sub).expect("mkdir sub");
+        let still_inside = root.join("sub/../ok.bin");
+        assert!(
+            read_local_file_under_roots(still_inside.to_str().unwrap(), &[root.clone()], 1024)
+                .is_ok(),
+            "根内 .. 规范化后应允许"
+        );
+
+        std::fs::remove_dir_all(&root).expect("cleanup root");
+        std::fs::remove_dir_all(&outside_dir).expect("cleanup outside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_is_denied() {
+        use std::os::unix::fs::symlink;
+        let root = unique_dir("sym-root");
+        let outside = unique_dir("sym-out");
+        let secret = outside.join("secret.bin");
+        std::fs::write(&secret, b"secret").expect("write");
+        let link = root.join("link");
+        symlink(&secret, &link).expect("symlink");
+        let err =
+            read_local_file_under_roots(link.to_str().unwrap(), &[root.clone()], 1024).unwrap_err();
+        assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
+        std::fs::remove_dir_all(&root).expect("cleanup root");
+        std::fs::remove_dir_all(&outside).expect("cleanup outside");
+    }
+
+    #[test]
+    fn oversize_file_fails_closed_without_reading_all() {
+        let root = unique_dir("big");
+        let big = root.join("big.bin");
+        std::fs::write(&big, vec![0u8; 11]).expect("write");
+        let err =
+            read_local_file_under_roots(big.to_str().unwrap(), &[root.clone()], 10).unwrap_err();
+        assert!(err.contains("LOCAL_FILE_TOO_LARGE"), "{err}");
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn missing_file_inside_root_is_not_found() {
+        let root = unique_dir("missing");
+        let missing = root.join("nope.bin");
+        let err = read_local_file_under_roots(missing.to_str().unwrap(), &[root.clone()], 1024)
+            .unwrap_err();
+        assert!(err.contains("MEDIA_PART_FILE_NOT_FOUND"), "{err}");
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn path_segment_validator_blocks_traversal_and_encoded() {
+        for bad in [
+            "g-1/../../blocks/victim",
+            "g-1\\..\\x",
+            "..",
+            ".",
+            "%2e%2e",
+            "a/b",
+            "a%2fb",
+            "a b",
+            "",
+            "a?x",
+            "a#x",
+        ] {
+            assert!(
+                validate_url_path_segment(bad, "conv").is_err(),
+                "{bad} 必须被拒"
+            );
+        }
+        for ok in ["g-1", "d-alice~bob", "up_ab12cd", "c0ffee01", "a-b_c~d"] {
+            assert!(validate_url_path_segment(ok, "conv").is_ok(), "{ok} 应通过");
+        }
+    }
+
+    #[test]
+    fn multipart_boundary_is_random_and_safe() {
+        let b1 = random_multipart_boundary().expect("boundary");
+        let b2 = random_multipart_boundary().expect("boundary");
+        assert_ne!(b1, b2, "boundary 必须不可预测/唯一");
+        assert!(b1.starts_with("wxlike-"));
+        assert!(b1.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    }
+
+    #[test]
+    fn multipart_rejects_crlf_and_quote_in_tokens() {
+        assert!(validate_multipart_token("a\r\nb", "字段名").is_err());
+        assert!(validate_multipart_token("a\"b", "文件名").is_err());
+        assert!(validate_multipart_token("", "x").is_err());
+        assert!(validate_multipart_token("ok-name", "x").is_ok());
+    }
+
+    #[test]
+    fn multipart_builder_rejects_injected_field_value() {
+        let mut mp = MultipartBody::new().expect("new");
+        assert!(mp.field("conv", "g-1\r\nX-Inject: yes").is_err());
+        mp.field("conv", "g-1").expect("合法字段");
+        mp.file("bytes", "blob", "text/plain", b"x")
+            .expect("合法文件段");
+        let (boundary, body) = mp.finish().expect("finish");
+        let text = String::from_utf8(body).expect("utf8");
+        assert!(text.contains("name=\"conv\""));
+        assert!(text.contains(&boundary));
+        assert!(!text.contains("X-Inject"), "CRLF 注入值不得进入 body");
     }
 }

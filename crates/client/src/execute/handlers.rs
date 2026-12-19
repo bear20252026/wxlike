@@ -13,10 +13,11 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
     // ---- 读：会话 ----
     ("conv.list", |ex, http, _p| ex.conv_list(http)),
     ("conv.unread", |_ex, http, p| {
-        http.conv_unread(str_param(p, "conv")?)
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
+        http.conv_unread(conv)
     }),
     ("conv.history", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         let before = p["before_seq"].as_i64().unwrap_or(0);
         let limit = p["limit"]
             .as_u64()
@@ -28,13 +29,14 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         )
     }),
     ("conv.sync", |_ex, http, p| {
-        http.conv_sync(str_param(p, "conv")?, p["version"].as_u64().unwrap_or(0))
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
+        http.conv_sync(conv, p["version"].as_u64().unwrap_or(0))
     }),
     // ---- 读：消息 ----
     ("msg.list", |_ex, http, p| {
         // history 是 before_seq 语义；这里按区间取：先翻到 to_seq 之前，
         // 再按 from_seq 过滤。命令语义是"给我这一段"，不该让调用方懂翻页。
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         let from = p["from_seq"].as_u64().unwrap_or(1);
         let to = p["to_seq"].as_u64().unwrap_or(u64::MAX);
         let limit = (to.saturating_sub(from) + 1).min(200);
@@ -68,13 +70,13 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         )
     }),
     ("msg.get", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
-        let msg_id = str_param(p, "msg_id")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
+        let msg_id = path_id(str_param(p, "msg_id")?, "msg_id")?;
         http.expect_json("GET", &format!("/api/conv/{conv}/msg/{msg_id}"), None)
     }),
     // ---- 读：成员与自查 ----
     ("group.members", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         // #331 第 3 条：游标已下推到服务端 SQL
         // （`crates/platform/src/groups.rs` 的 `group_members_page`），
         // 执行器只透传 `after_user` / `limit`，不再整份拉回来本地切。
@@ -96,26 +98,26 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         http.expect_json("GET", &url, None)
     }),
     ("group.info", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         http.expect_json("GET", &format!("/api/groups/{conv}"), None)
     }),
     // ---- 群管理（#318）----
     ("group.announcement.get", |_ex, http, p| {
         // 服务端成员校验（非成员 403、无公告 404）如实透传。
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         http.expect_json("GET", &format!("/api/groups/{conv}/announcement"), None)
     }),
     ("group.mute_all.get", |_ex, http, p| {
         // #318 遗留缺口收口：服务端成员校验（非成员 403）如实透传，
         // 返回 {all_muted}。
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         http.expect_json("GET", &format!("/api/groups/{conv}/mute-all"), None)
     }),
     ("group.announcement.set", |_ex, http, p| {
         // 写权限在服务端二次授权（assert_manager），这里只管分派；
         // media_id 不给就不发这个键（服务端默认空串，与显式给空等价
         // 与否由服务端 DTO 决定，命令面不替它猜）。
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         let mut body = json!({ "text": str_param(p, "text")? });
         if let Some(m) = p.get("media_id").and_then(Value::as_str) {
             body["media_id"] = json!(m);
@@ -128,7 +130,7 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         .map(|()| json!({ "announcement_set": conv }))
     }),
     ("group.mute_all.set", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         let on = p["on"]
             .as_bool()
             .ok_or_else(|| "缺少参数 on（是否开启全员禁言）".to_string())?;
@@ -140,7 +142,7 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         .map(|()| json!({ "all_muted": on }))
     }),
     ("community.threads", |_ex, http, p| {
-        let community = str_param(p, "community")?;
+        let community = path_id(str_param(p, "community")?, "community")?;
         let limit = p["limit"]
             .as_u64()
             .unwrap_or(wxlike_limits::DEFAULT_PAGE_LIMIT);
@@ -152,7 +154,7 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
     }),
     ("channel.roles", |_ex, http, p| {
         // 路径里是频道 id：`Policy` 的会话白名单按 conv 参数管住它
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         http.expect_json("GET", &format!("/api/channel/{conv}/roles"), None)
     }),
     ("me.info", |_ex, http, _p| {
@@ -176,18 +178,18 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
     }),
     // ---- 读：视频 / 点播 ----
     ("video.select", |_ex, http, p| {
-        let id = str_param(p, "video_id")?;
+        let id = path_id(str_param(p, "video_id")?, "video_id")?;
         let kbps = p["kbps"]
             .as_u64()
             .ok_or_else(|| "缺少参数 kbps（客户端上一段的实测可用带宽，千比特/秒）".to_string())?;
         http.expect_json("GET", &format!("/api/video/{id}/select?kbps={kbps}"), None)
     }),
     ("video.stats", |_ex, http, p| {
-        let id = str_param(p, "video_id")?;
+        let id = path_id(str_param(p, "video_id")?, "video_id")?;
         http.expect_json("GET", &format!("/api/video/{id}/stats"), None)
     }),
     ("video.job.get", |_ex, http, p| {
-        let id = str_param(p, "job_id")?;
+        let id = path_id(str_param(p, "job_id")?, "job_id")?;
         http.expect_json("GET", &format!("/api/video/jobs/{id}"), None)
     }),
     // ---- 媒体对象读（#319）：服务端在 features/media（/api/v1），
@@ -223,7 +225,7 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
     }),
     // ---- 写 ----
     ("msg.send", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         let key = str_param(p, "idempotency_key")?;
         // body 构造抽成纯函数 `build_send_body`：字段逐字段断言在单测里做，
         // 这里只负责拼路径与幂等 POST。
@@ -232,7 +234,7 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         http.post_idempotent(&format!("/api/conv/{conv}/send"), &body, key)
     }),
     ("conv.ack", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         match p["seq"].as_u64() {
             Some(seq) => http.mark_conv_read_upto(conv, seq),
             None => http.mark_conv_read(conv),
@@ -240,7 +242,8 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
     }),
     ("msg.forward", |_ex, http, p| {
         let from = str_param(p, "from_conv")?;
-        let to = str_param(p, "to_conv")?;
+        // 目标会话进 URL 路径，必须过严格会话段校验；来源会话只进 JSON body。
+        let to = path_conv(str_param(p, "to_conv")?, "to_conv")?;
         let msg_id = str_param(p, "msg_id")?;
         let key = str_param(p, "idempotency_key")?;
         // 路径里是**目标**会话；来源会话在 body，两边都由服务端鉴权
@@ -265,7 +268,7 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         )
     }),
     ("group.add_member", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         let ids = p
             .get("user_ids")
             .cloned()
@@ -378,16 +381,18 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
         // 读本地文件是 agent 侧唯一碰磁盘的地方：路径由调用方给，
         // 但能力等级是 Write——没开写权限时根本走不到这里。
         let path = str_param(p, "path")?;
-        let bytes = std::fs::read(path).map_err(|e| format!("读不到本地文件 {path}: {e}"))?;
+        // 读根白名单 + 大小上限在 Http 层强制：canonicalize 后必须位于允许根内，
+        // 符号链接逃逸 / `..` / 超限一律 fail-closed，不把文件整体无界读入内存。
+        let bytes = http.read_allowed_local_file(path)?;
         let callback = p.get("callback_url").and_then(|v| v.as_str());
         http.post_video_job(&bytes, callback)
     }),
     ("video.job.retry", |_ex, http, p| {
-        let id = str_param(p, "job_id")?;
+        let id = path_id(str_param(p, "job_id")?, "job_id")?;
         http.expect_json("POST", &format!("/api/video/jobs/{id}/retry"), None)
     }),
     ("video.view.report", |_ex, http, p| {
-        let id = str_param(p, "video_id")?;
+        let id = path_id(str_param(p, "video_id")?, "video_id")?;
         let viewer = str_param(p, "viewer")?;
         let watched = p["watched_ms"]
             .as_u64()
@@ -451,13 +456,10 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
                     "MEDIA_PART_PAYLOAD_REQUIRED: file 为空且未提供 data_base64 参数".to_string(),
                 );
             }
-            std::fs::read(path).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("MEDIA_PART_FILE_NOT_FOUND: 找不到分片文件 {path}")
-                } else {
-                    format!("MEDIA_PART_FILE_READ_FAILED: 读取分片文件 {path}: {e}")
-                }
-            })?
+            // 白名单 / 大小上限 / 符号链接与 `..` 逃逸都在
+            // `Http::read_allowed_local_file` 内 fail-closed，错误文本自带
+            // MEDIA_PART_FILE_NOT_FOUND / LOCAL_FILE_ROOT_DENIED 等标记。
+            http.read_allowed_local_file(path)?
         } else {
             return Err(
                 "MEDIA_PART_PAYLOAD_REQUIRED: media.upload.part 需要 data_base64 或 file 参数（分片原始字节）".to_string()
@@ -514,13 +516,13 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
     }),
     // ---- 破坏性 ----
     ("group.kick", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
-        let uid = str_param(p, "user_id")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
+        let uid = path_id(str_param(p, "user_id")?, "user_id")?;
         http.expect_empty("DELETE", &format!("/api/groups/{conv}/members/{uid}"), None)
             .map(|()| json!({ "removed": uid }))
     }),
     ("msg.recall", |_ex, http, p| {
-        let conv = str_param(p, "conv")?;
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
         let msg_id = str_param(p, "msg_id")?;
         http.expect_json(
             "POST",
@@ -599,7 +601,25 @@ pub(super) fn path_segment<'a>(raw: &'a str, key: &str) -> Result<&'a str, Strin
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
         return Err(format!(
-            "参数 {key} 不是合法 id：只许字母、数字、下划线与连字符，长度 1~128"
+            "参数 {key} 不是合法 id：只许字母、数字、下划线与连字符，长度 1~128；拒绝 `/`、`\\`、`.`、`%`、空白"
+        ));
+    }
+    Ok(raw)
+}
+
+/// 会话路径段：群/频道 id 形如 `g-1`、`ch-1`，直聊 id 形如 `d-alice~bob`（含 `~`）。
+/// 允许 `[A-Za-z0-9_-~]`，**拒绝** `/`、`\`、`.`、`%`、空白与控制字符——
+/// `g-1/../../blocks/victim`、`g-1%2f..%2f` 这类穿越形状在拼进 URL 前就被挡下，
+/// 不依赖 `Policy::glob_match` 对 `*` 的匹配语义（那是 cmd 侧 G 线的根因修复）。
+pub(super) fn path_conv<'a>(raw: &'a str, key: &str) -> Result<&'a str, String> {
+    if raw.is_empty()
+        || raw.chars().count() > 128
+        || !raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '~')
+    {
+        return Err(format!(
+            "参数 {key} 不是合法会话 id：只许字母、数字、`_`、`-`、`~`，长度 1~128；拒绝 `/`、`\\`、`.`、`%`、空白"
         ));
     }
     Ok(raw)
@@ -621,6 +641,11 @@ pub(super) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         if c == '=' {
             break;
         }
+        // 非 ASCII 字符（如 U+0141 `Ł` 低字节恰为 `A`）绝不能 `c as u8` 截断后
+        // 误判成合法字母：先显式拒绝，fail-closed，不做截断。
+        if !c.is_ascii() {
+            return Err(format!("非法 base64 字符 {c:?}（非 ASCII，拒绝截断）"));
+        }
         let v = ALPHABET
             .iter()
             .position(|&a| a == c as u8)
@@ -636,19 +661,17 @@ pub(super) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// 最小 URL 编码：只要把空格、`&`、`#`、`+`、`?`、`%` 处理掉。
-/// 不做完整 percent-encoding——搜索词来自命令行，够用即可。
+/// RFC 3986 percent-encoding（query 值用）：unreserved 字符
+/// `A-Z a-z 0-9 - . _ ~` 原样保留，其余字符（含空格、`/`、`:`、`=`、`+`、
+/// `?`、`#`、`%` 等）一律按 UTF-8 字节编码成 `%XX`；非 ASCII 先转 UTF-8 字节。
 pub(super) fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            ' ' => out.push_str("%20"),
-            '&' => out.push_str("%26"),
-            '#' => out.push_str("%23"),
-            '+' => out.push_str("%2B"),
-            '?' => out.push_str("%3F"),
-            '%' => out.push_str("%25"),
-            c => out.push(c),
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
         }
     }
     out
@@ -745,5 +768,60 @@ mod voice_send_body_tests {
         }))
         .unwrap_err();
         assert!(err.contains("UNSUPPORTED_MESSAGE_KIND"), "{err}");
+    }
+}
+
+// ── #655 子线 F：路径穿越 / base64 截断 / urlencode 编码的本地负向测试 ──
+#[cfg(test)]
+mod security_path_tests {
+    use super::*;
+
+    #[test]
+    fn path_conv_accepts_real_shapes_and_rejects_traversal() {
+        assert!(path_conv("g-1", "conv").is_ok());
+        assert!(path_conv("d-alice~bob", "conv").is_ok());
+        assert!(path_conv("ch-1", "conv").is_ok());
+        for bad in [
+            "g-1/../../blocks/victim",
+            "g-1\\..\\x",
+            "..",
+            ".",
+            "%2e%2e",
+            "a/b",
+            "a%2fb",
+            "a b",
+            "",
+        ] {
+            assert!(path_conv(bad, "conv").is_err(), "{bad} 必须被拒");
+        }
+    }
+
+    #[test]
+    fn path_id_and_segment_reject_encoded_traversal() {
+        assert!(path_id("a1b2c3", "id").is_ok());
+        assert!(path_segment("up_ab12cd", "upload_id").is_ok());
+        for bad in ["a/b", "..%2f", "%2e%2e", "a b", "a?x", ""] {
+            assert!(path_id(bad, "id").is_err(), "path_id 应拒 {bad}");
+            assert!(path_segment(bad, "seg").is_err(), "path_segment 应拒 {bad}");
+        }
+    }
+
+    #[test]
+    fn base64_decode_rejects_non_ascii_without_truncation() {
+        // U+0141 `Ł` 低字节恰为 0x41（'A'）：旧实现 `c as u8` 会截断误判成合法字母。
+        assert!(base64_decode("Ł").is_err());
+        assert!(base64_decode("Ā").is_err());
+        // 合法 base64 仍可解码。
+        assert_eq!(base64_decode("SGVsbG8=").expect("valid b64"), b"Hello");
+    }
+
+    #[test]
+    fn urlencode_follows_rfc3986() {
+        assert_eq!(urlencode("a b&c#d+e?f%g"), "a%20b%26c%23d%2Be%3Ff%25g");
+        assert_eq!(urlencode("a/b:c=d~e"), "a%2Fb%3Ac%3Dd~e");
+        // 非 ASCII 先按 UTF-8 字节编码（é = 0xC3 0xA9）。
+        assert_eq!(urlencode("é"), "%C3%A9");
+        // unreserved 字符不编码。
+        assert_eq!(urlencode("A-Z_a-z0-9.~-"), "A-Z_a-z0-9.~-");
     }
 }

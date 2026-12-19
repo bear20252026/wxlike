@@ -24,13 +24,16 @@
 //!    用 `>=` 忘了 `<`、或索引里存了时钟超前的未来行），归并层不收。
 //!
 //! 排序键相同的跨域碰撞（两个域同一毫秒且 id 完全相同）在本项目里概率为零
-//! （id 由服务端 `random_hex(8)` 生成），故游标不带 kind 段；如将来接入
-//! 外部 id 空间，需要把 kind 加进游标格式。
+//! （id 由服务端 `random_hex(8)` 生成）。游标仍带 `kind` 段（`kind:at:id`）：
+//! 翻页时校验 kind 属于本次选中的 scope 集合，跨 kind 复用游标直接拒绝，
+//! 防止拿 A 域页游标去翻 B 域选择集造成越权/错位。
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::query::{parse_cursor, NormalizedQuery, QueryError, TimeRange};
+use crate::query::{
+    encode_typed_cursor, parse_typed_cursor, NormalizedQuery, QueryError, TimeRange,
+};
 
 /// 一条候选：只有 id 和排序键。**不得**携带正文。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +146,9 @@ pub struct SearchService {
 const MIN_BATCH: usize = 32;
 /// 单页结果上限（与平台侧 `MAX_SEARCH_PAGE` 同量级，编排层再兜一道）。
 const MAX_LIMIT: usize = 100;
+/// 一次合并里跨 lane 拉取（fill）总次数上限：防止异常 provider 游标不前进
+/// 导致 merge_lanes 无界循环/无限鉴权。超限显式报错（fail-closed），不静默截断。
+const MAX_MERGE_FILLS: usize = 256;
 
 /// [`SearchService::search_in`] 的全部入参：查看者、查询串、作用域、游标、
 /// 页大小与可选时间窗。
@@ -246,7 +252,9 @@ impl SearchService {
         }
         let limit = limit.clamp(1, MAX_LIMIT);
         let batch = (limit + 1).max(MIN_BATCH);
-        let (before_at, before_id) = parse_cursor(cursor, false)?;
+        // 游标带 kind：必须落在本次选中的 scope 集合内，跨 kind 复用直接拒绝。
+        let allowed_kinds: Vec<String> = selected.iter().map(|p| p.kind().to_string()).collect();
+        let (_, before_at, before_id) = parse_typed_cursor(cursor, &allowed_kinds)?;
         let range = range.copied();
 
         let mut lanes: Vec<Lane> = selected
@@ -264,7 +272,7 @@ impl SearchService {
         let (items, has_more) = merge_lanes(&mut lanes, &q, viewer, batch, limit)?;
         let next_cursor = items
             .last()
-            .map(|last| format!("{}:{}", last.created_at, last.doc_id))
+            .map(|last| encode_typed_cursor(&last.kind, last.created_at, &last.doc_id))
             .unwrap_or_default();
         Ok(Page {
             items,
@@ -315,6 +323,7 @@ fn merge_lanes(
 ) -> Result<(Vec<Item>, bool), SearchError> {
     let mut items: Vec<Item> = Vec::with_capacity(limit.min(16));
     let mut has_more = false;
+    let mut fills = 0usize;
     loop {
         if items.len() == limit {
             // 取满即停：还有缓冲或未翻完的域 => 有下一页
@@ -323,6 +332,13 @@ fn merge_lanes(
         }
         for lane in lanes.iter_mut() {
             while lane.buf.is_empty() && !lane.done {
+                fills += 1;
+                if fills > MAX_MERGE_FILLS {
+                    return Err(SearchError::Internal(anyhow::anyhow!(
+                        "merge_lanes exceeded fill budget {MAX_MERGE_FILLS}; \
+                         provider cursor may be stuck or authorization loop unbounded"
+                    )));
+                }
                 lane.fill(q, viewer, batch)?;
             }
         }
@@ -523,7 +539,107 @@ mod tests {
     fn cross_scope_merge_is_global_order() {
         let page = service().search("u", "00", &[], None, 10).unwrap();
         assert_eq!(ids(&page), ["a0045", "m0030", "m0010"]);
-        assert_eq!(page.next_cursor, "10:m0010");
+        // 游标必须带 kind 段，且 kind 是最后一条结果所属域
+        assert_eq!(page.next_cursor, "moment:10:m0010");
+    }
+
+    #[test]
+    fn cursor_kind_mismatch_is_rejected() {
+        let svc = service();
+        // moment 单域取一页，游标带 moment kind
+        let page = svc
+            .search("u", "m0", &["moment".to_string()], None, 10)
+            .unwrap();
+        assert!(page.next_cursor.starts_with("moment:"));
+        // 拿 moment 游标去翻 article-only 选择集 → 跨 kind 复用被拒
+        let err = svc.search(
+            "u",
+            "a0",
+            &["article".to_string()],
+            Some(&page.next_cursor),
+            10,
+        );
+        assert!(
+            matches!(err, Err(SearchError::Query(QueryError::MalformedCursor))),
+            "{err:?}"
+        );
+        // 手工构造的跨 kind 游标同样被拒
+        let err = svc.search(
+            "u",
+            "00",
+            &["moment".to_string()],
+            Some("article:10:a0045"),
+            10,
+        );
+        assert!(
+            matches!(err, Err(SearchError::Query(QueryError::MalformedCursor))),
+            "{err:?}"
+        );
+        // 旧两段式游标（缺 kind）fail-closed，不做猜测兼容
+        let err = svc.search("u", "00", &[], Some("10:m0010"), 10);
+        assert!(
+            matches!(err, Err(SearchError::Query(QueryError::MalformedCursor))),
+            "{err:?}"
+        );
+        // 同 kind 游标在同选择集内可正常翻页（对照：不误伤）
+        let ok = svc.search(
+            "u",
+            "m0",
+            &["moment".to_string()],
+            Some("moment:30:m0030"),
+            10,
+        );
+        assert!(ok.is_ok(), "{:?}", ok.err());
+    }
+
+    /// 游标不前进、候选全部不可见的异常 provider：merge_lanes 必须被预算截断报错。
+    struct StuckFake {
+        kind: &'static str,
+        calls: AtomicUsize,
+    }
+
+    impl Provider for StuckFake {
+        fn kind(&self) -> &str {
+            self.kind
+        }
+        fn candidates(
+            &self,
+            _q: &NormalizedQuery,
+            _range: Option<&TimeRange>,
+            _before_at: i64,
+            _before_id: &str,
+            limit: usize,
+        ) -> ProviderResult<Vec<Candidate>> {
+            self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+            // 永远返回满批、同一排序键，游标不前进
+            Ok((0..limit)
+                .map(|_| Candidate {
+                    doc_id: "stuck".to_string(),
+                    created_at: 100,
+                })
+                .collect())
+        }
+        fn authorize(&self, _viewer: &str, _doc_id: &str) -> ProviderResult<bool> {
+            Ok(false)
+        }
+        fn project(&self, _doc_id: &str, _q: &NormalizedQuery) -> ProviderResult<Option<Item>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn merge_lanes_stuck_provider_is_bounded() {
+        let stuck = Arc::new(StuckFake {
+            kind: "moment",
+            calls: AtomicUsize::new(0),
+        });
+        let svc = SearchService::new(vec![stuck.clone() as Arc<dyn Provider>]);
+        let err = svc.search("u", "m", &[], None, 10).unwrap_err();
+        assert!(matches!(err, SearchError::Internal(_)), "{err:?}");
+        assert!(
+            stuck.calls.load(AtomicOrdering::SeqCst) <= MAX_MERGE_FILLS + 1,
+            "fill 次数必须有界"
+        );
     }
 
     #[test]
