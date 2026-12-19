@@ -5,6 +5,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -450,14 +451,17 @@ class SessionRefreshCoordinatorTest {
         val pool = Executors.newCachedThreadPool().asCoroutineDispatcher()
         try {
             val results = runBlocking(pool) {
-                val d1 = async { coordinator.refreshAfterUnauthorized() }
-                val d2 = async { coordinator.refreshAfterUnauthorized() }
-                // 领导者已进入网关闩锁；给等待者时间在单飞 deferred 上排队。
-                Thread.sleep(1_000L)
-                release.countDown()
-                val r1 = runCatching { d1.await() }
-                val r2 = runCatching { d2.await() }
-                listOf(r1, r2)
+                // 领导者按预期抛异常；用 supervisorScope 隔离，避免失败子协程取消等待者。
+                supervisorScope {
+                    val d1 = async { coordinator.refreshAfterUnauthorized() }
+                    val d2 = async { coordinator.refreshAfterUnauthorized() }
+                    // 领导者已进入网关闩锁；给等待者时间在单飞 deferred 上排队。
+                    Thread.sleep(1_000L)
+                    release.countDown()
+                    val r1 = runCatching { d1.await() }
+                    val r2 = runCatching { d2.await() }
+                    listOf(r1, r2)
+                }
             }
 
             // 领导者在 degrade() 清理异常时向上传播（不被吞成正常返回）。
