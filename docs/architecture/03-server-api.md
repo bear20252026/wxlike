@@ -181,6 +181,7 @@ flowchart LR
 ## 2. 路由契约总表（宁全勿漏）
 
 > 鉴权列：**匿名**=无 `Authed`/`actor_of`；**登录**=仅校验 token 有效；**成员**=登录 + 资源归属校验；**管理员**=`x-admin-token`（`crates/platform/src/auth.rs:171-190`）。
+> 注：静态 `x-admin-token` 契约下 `x-admin-actor` 只是审计署名，平台**不做密码学验真**（`AdminAuth` 仅清洗形状），不得用于授权；真防伪需 identity 签名 Admin 会话（`AdminAuthSession`，见 `docs/adminx.md` §2 信任边界）。
 > 幂等列：**键**=支持 `Idempotency-Key`/body `idempotency_key`；**无**=读或无幂等；**501**=占位。
 > 证据为路由注册行；handler 细节见 §3/§4/§5。方法以注册解析为准（脚本解析 399 个 `.route(` 注册点，含未在 `build_app` 装配的 crate 测试/子模块；下表只列 `feature_apps.rs:83-116` 实际合并面 + 平台 Router 合并面）。
 

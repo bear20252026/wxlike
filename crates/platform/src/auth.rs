@@ -167,6 +167,17 @@ impl FromRequestParts<std::sync::Arc<Platform>> for OptionalAuthed {
 /// learns nothing about the body contract (field names, action enums),
 /// instead of a 422 that enumerates it. The actor rides along because
 /// every admin handler needs it for the audit trail anyway.
+///
+/// # 信任边界（#636 P2：仅文档说明，不引入不存在的校验）
+///
+/// 本提取器的授权凭据是**静态** `x-admin-token`（[`Platform::admin_ok`]）。
+/// `actor` 来自可选请求头 `x-admin-actor`，**只用于审计署名**：在静态 token
+/// 契约下平台无法密码学验证该头背后的账号身份，[`sanitize_admin_actor`] 只做
+/// 输入形状闸（去空白、限长、拒绝控制字符，防 CRLF/换行注入审计日志），它
+/// **不是身份认证**。任何持有静态 token 的调用方都能设置任意合法格式的署名；
+/// 真正的“署名不可伪造”需要按账号签发的签名管理员凭据（identity 域 Admin
+/// audience 会话，见 [`AdminAuthSession`] 与 G14）。因此 `actor` 不得用于授权
+/// 决策，只可写入审计日志。
 pub struct AdminAuth {
     pub actor: String,
 }
