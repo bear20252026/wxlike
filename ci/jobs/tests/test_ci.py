@@ -970,7 +970,8 @@ class GateTest(unittest.TestCase):
 
     def test_missing_required_job_blocks(self):
         needs = self.needs({})
-        needs.pop("audit")
+        # 优化 5：原 audit 已拆为 audit-python / audit-rust；移除其一即应被 gate 拦截。
+        needs.pop("audit-python")
         self.assertEqual(self.run_gate(needs).returncode, 1)
 
     def test_unwrap_contract_only_skip_is_not_path_selected(self):
@@ -1672,7 +1673,8 @@ class ContractGuardWiringTest(unittest.TestCase):
         self.assertTrue((ROOT / "scripts" / "check-ffi-surface.py").is_file())
 
     def test_audit_job_runs_scripts_unit_tests(self):
-        script = self._job_run_script("audit/job.yml", "audit")
+        # 优化 5：scripts/tests 纯 Python 单测随 audit-python 快守卫运行。
+        script = self._job_run_script("audit/job.yml", "audit-python")
         self.assertIn("python3 -m unittest discover -s scripts/tests", script)
         self.assertTrue((ROOT / "scripts" / "tests").is_dir())
 

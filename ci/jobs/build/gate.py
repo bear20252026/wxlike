@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -54,7 +55,9 @@ _FALLBACK_SELECT_FLAGS = {
     "wasm-browser": ["rust", "full_tier"],
     "unwrap": ["rust", "contract"],
     "coverage": ["rust", "contract", "full_tier"],
-    "audit": ["rust", "ci"],
+    # 优化 5：原单 audit job 拆为纯 Python 快守卫（rust||ci）与 cargo 重审计（rust）。
+    "audit-python": ["rust", "ci"],
+    "audit-rust": ["rust"],
     "contract": ["contract", "rust"],
     "ui": ["ui", "desktop"],
     "web-v2": ["ui"],
@@ -110,37 +113,225 @@ def job_select_flags() -> dict[str, list[str]]:
     return dict(_FALLBACK_SELECT_FLAGS)
 
 
-def _full_tier_ored_expr(expr: str) -> bool:
-    """`full_tier` 是否与域标志用 `||` 并列（形如
-    `mobile == 'true' || full_tier == 'true'`），而不是既有深作业的
-    `(a || b) && full_tier` AND 门。OR 形式下 full_tier="false" 不能单独解释跳过。"""
-    return "full_tier" in expr and "||" in expr and "&&" not in expr
+# ---------------------------------------------------------------------------
+# GitHub Actions `if:` 表达式的小型词法 + 递归下降解析器（优化 8②）。
+#
+# 旧实现用字符串启发式（`"full_tier" in expr and "||" in expr and "&&" not in expr`）
+# 判断 full_tier 是否处在顶层 OR 组；它无法区分 `a || (b && full_tier)` 与
+# `(a || b) && full_tier`，也会被括号/嵌套骗过。这里真正解析语法树：
+#
+#   expr     := or_expr
+#   or_expr  := and_expr (`||` and_expr)*
+#   and_expr := not_expr (`&&` not_expr)*
+#   not_expr := `!` not_expr | primary
+#   primary  := `(` expr `)` | comparison
+#   comparison := atom (`==` | `!=` atom)?
+#   atom     := 字符串 | 标识符（含 `needs.select.outputs.<flag>` 点路径）| 函数调用
+#
+# 无法识别的语法抛 IfExprParseError；调用方对「含 select 标志却解析失败」走
+# fail-closed（不把 observed skip 解释为路径选择），而不是误判成合法 OR 跳过。
+# ---------------------------------------------------------------------------
 
 
-def job_full_tier_or_flags() -> set[str]:
-    """从 generated/ci.yml 提取把 `full_tier` 放进 OR 组的作业（真实事实源）。
+class IfExprParseError(ValueError):
+    """`if:` 表达式无法被本解析器识别（fail-closed 方向）。"""
 
-    mobile-android / mobile-ios 的 `if: mobile == 'true' || full_tier == 'true'`
-    属此形式；解析失败时退回同一张兜底表推导出的集合。
+
+_TOKEN_SPEC = [
+    ("WS", r"\s+"),
+    ("OP", r"&&|\|\||==|!=|[!(),]"),
+    ("STRING", r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\""),
+    ("IDENT", r"[A-Za-z_][A-Za-z0-9_.]*"),
+    ("NUMBER", r"\d+"),
+]
+_TOKEN_RE = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in _TOKEN_SPEC))
+
+
+def _tokenize_if_expr(expr: str) -> list[tuple[str, str]]:
+    text = expr.strip()
+    # 容忍 `${{ ... }}` 包裹（generated 产物通常已去掉，这里仅作健壮性）。
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(text):
+        match = _TOKEN_RE.match(text, pos)
+        if not match:
+            raise IfExprParseError(f"unexpected character at {pos}: {text[pos:pos + 20]!r}")
+        if match.lastgroup != "WS":
+            tokens.append((match.lastgroup, match.group()))
+        pos = match.end()
+    return tokens
+
+
+class _IfExprParser:
+    def __init__(self, tokens: list[tuple[str, str]]):
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self) -> tuple[str, str] | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def next(self) -> tuple[str, str]:
+        tok = self.peek()
+        if tok is None:
+            raise IfExprParseError("unexpected end of expression")
+        self.pos += 1
+        return tok
+
+    def expect_op(self, value: str) -> None:
+        tok = self.next()
+        if tok[0] != "OP" or tok[1] != value:
+            raise IfExprParseError(f"expected {value!r}, got {tok!r}")
+
+    def parse(self):
+        node = self.parse_or()
+        if self.peek() is not None:
+            raise IfExprParseError(f"trailing tokens after expression: {self.peek()!r}")
+        return node
+
+    def parse_or(self):
+        node = self.parse_and()
+        while self.peek() == ("OP", "||"):
+            self.next()
+            node = ("or", [node, self.parse_and()])
+        return node
+
+    def parse_and(self):
+        node = self.parse_not()
+        while self.peek() == ("OP", "&&"):
+            self.next()
+            node = ("and", [node, self.parse_not()])
+        return node
+
+    def parse_not(self):
+        if self.peek() == ("OP", "!"):
+            self.next()
+            return ("not", self.parse_not())
+        return self.parse_primary()
+
+    def parse_primary(self):
+        if self.peek() == ("OP", "("):
+            self.next()
+            node = self.parse_or()
+            self.expect_op(")")
+            return node
+        return self.parse_comparison()
+
+    def parse_comparison(self):
+        left = self.parse_atom()
+        tok = self.peek()
+        if tok is not None and tok[0] == "OP" and tok[1] in ("==", "!="):
+            self.next()
+            right = self.parse_atom()
+            return ("cmp", tok[1], left, right)
+        return left
+
+    def parse_atom(self):
+        kind, value = self.next()
+        if kind == "STRING":
+            return ("lit", value[1:-1])
+        if kind == "NUMBER":
+            return ("lit", value)
+        if kind == "IDENT":
+            # 函数调用：ident(...)（GitHub 内置 contains/startsWith/always 等）。
+            if self.peek() == ("OP", "("):
+                self.next()
+                args = []
+                if self.peek() != ("OP", ")"):
+                    args.append(self.parse_or())
+                    while self.peek() == ("OP", ","):
+                        self.next()
+                        args.append(self.parse_or())
+                self.expect_op(")")
+                return ("call", value, args)
+            return ("ident", value)
+        raise IfExprParseError(f"unexpected token {(kind, value)!r}")
+
+
+def parse_if_expr(expr: str):
+    """Parse a GitHub Actions ``if:`` string into an AST tuple tree.
+
+    Node shapes: ``("or", [l, r])`` / ``("and", [l, r])`` / ``("not", n)`` /
+    ``("cmp", op, l, r)`` / ``("ident", name)`` / ``("lit", value)`` /
+    ``("call", name, args)``. Raises :class:`IfExprParseError` on unsupported syntax.
     """
+    return _IfExprParser(_tokenize_if_expr(expr)).parse()
+
+
+def ast_contains_ident(node, name: str) -> bool:
+    """Whether an AST subtree references ``name`` (bare or dotted suffix)."""
+    if not isinstance(node, tuple):
+        return False
+    tag = node[0]
+    if tag == "ident":
+        return node[1] == name or node[1].endswith("." + name)
+    if tag in ("or", "and"):
+        return any(ast_contains_ident(child, name) for child in node[1])
+    if tag == "not":
+        return ast_contains_ident(node[1], name)
+    if tag == "cmp":
+        return ast_contains_ident(node[2], name) or ast_contains_ident(node[3], name)
+    if tag == "call":
+        return any(ast_contains_ident(arg, name) for arg in node[2])
+    return False
+
+
+def full_tier_is_top_level_or(ast) -> bool:
+    """``full_tier`` 是否处在表达式顶层 OR 组（根节点为 OR 且子树含 full_tier）。
+
+    ``full_tier == 'true' || (a == 'true' && b == 'true')`` → True；
+    ``(a == 'true' || b == 'true') && full_tier == 'true'`` → False（AND 门）。
+    """
+    return isinstance(ast, tuple) and ast[0] == "or" and ast_contains_ident(ast, "full_tier")
+
+
+def job_if_exprs() -> dict[str, str]:
+    """每个作业的原始 ``if:`` 字符串（真实事实源）；文件缺失/解析失败返回 ``{}``。"""
     path = ROOT / "ci/jobs/generated/ci.yml"
     try:
         import yaml
 
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
-        found = {
-            name
+        return {
+            name: job["if"]
             for name, job in (workflow.get("jobs") or {}).items()
-            if isinstance(job.get("if"), str) and _full_tier_ored_expr(job["if"])
+            if isinstance(job.get("if"), str)
         }
-        return found
     except Exception:  # noqa: BLE001 — 与 job_select_flags 相同的兜底方向
-        # 兜底：与 _FALLBACK_SELECT_FLAGS 中 OR 形式的移动端条目保持一致。
-        return {"mobile-android", "mobile-ios"}
+        return {}
+
+
+# 兜底：generated/ci.yml 缺失/解析失败时，full_tier 顶层 OR 形式的作业集合。
+# 与 _FALLBACK_SELECT_FLAGS 中 mobile-android/mobile-ios 的 `mobile || full_tier` 一致。
+_FALLBACK_FULL_TIER_OR = {"mobile-android", "mobile-ios"}
+
+
+def job_full_tier_or_flags() -> set[str]:
+    """从 generated/ci.yml 用 AST 判断把 ``full_tier`` 放进顶层 OR 组的作业。
+
+    mobile-android / mobile-ios 的 ``mobile == 'true' || full_tier == 'true'`` 属此形式；
+    文件级解析失败时退回 :data:`_FALLBACK_FULL_TIER_OR`。单个作业表达式解析失败按
+    「非 OR」保守处理（不进入本集合）；``select_skips_job`` 对含 select 标志却解析失败
+    的表达式另有 fail-closed 处理（不把 skip 解释为路径选择）。
+    """
+    exprs = job_if_exprs()
+    if not exprs:
+        return set(_FALLBACK_FULL_TIER_OR)
+    found: set[str] = set()
+    for name, expr in exprs.items():
+        try:
+            ast = parse_if_expr(expr)
+        except IfExprParseError:
+            continue
+        if full_tier_is_top_level_or(ast):
+            found.add(name)
+    return found
 
 
 # 兼容旧名（测试与外部引用）：动态提取，不再是死表。
 JOB_SELECT_FLAGS = job_select_flags()
+JOB_IF_EXPRS = job_if_exprs()
 JOB_FULL_TIER_OR = job_full_tier_or_flags()
 
 
@@ -155,7 +346,20 @@ def select_skips_job(name: str, select: dict) -> bool:
     flags = JOB_SELECT_FLAGS.get(domain)
     if not flags:
         return False
-    if "full_tier" in flags and domain not in JOB_FULL_TIER_OR:
+    # 优先用 AST 对该作业真实 if 表达式做结构判定（优化 8②）；无表达式（兜底表
+    # 模式，generated/ci.yml 缺失）时退回模块级 JOB_FULL_TIER_OR 集合。
+    expr = JOB_IF_EXPRS.get(domain)
+    if expr is not None:
+        try:
+            ast = parse_if_expr(expr)
+        except IfExprParseError:
+            # fail-closed：作业条件无法解析时，不把 observed skip 解释为路径选择
+            # （gate 判红），避免未知语法被误判成合法 OR 跳过。
+            return False
+        full_tier_or = full_tier_is_top_level_or(ast)
+    else:
+        full_tier_or = domain in JOB_FULL_TIER_OR
+    if "full_tier" in flags and not full_tier_or:
         # `full_tier` 是既有深作业的全局 AND 门：显式 "false" 单独即可解释跳过
         # （快车道 / docs-only）。
         if select.get("full_tier") == "false":
@@ -169,7 +373,7 @@ def select_skips_job(name: str, select: dict) -> bool:
             # Pure tier gate (no domain OR group): an open full_tier means run.
             return select.get("full_tier") != "true"
     else:
-        # OR 组：纯域标志作业，以及把 full_tier 放进 OR 的 mobile-android /
+        # OR 组：纯域标志作业，以及把 full_tier 放进顶层 OR 的 mobile-android /
         # mobile-ios（`if: mobile == 'true' || full_tier == 'true'`）。任一标志
         # 为 true 即本应运行（不是路径跳过）；全部非 true 才是合法跳过。
         domain_flags = flags
