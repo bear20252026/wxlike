@@ -120,49 +120,15 @@ fn rebuild_legacy_search_index(
     Ok(Arc::new(rebuilt))
 }
 
-/// 写侧 append 监听器：撤回事件提交索引删除墓碑（按 target msg_id 找原消息 seq），
-/// 其它消息按预览行提交 upsert。通道有界（#655 问题 5），被拒时必须显式记录。
+/// 写侧 append/withdraw 监听器：新消息按预览行提交 upsert；撤回成功由
+/// `Store::withdraw` -> `on_withdraw` 触发，提交索引删除墓碑（按原消息 seq），
+/// 使撤回后原文词项不再残留于 Tantivy（不只是查询时过滤）。
 struct SearchIndexer {
     handle: wxlike_search::IndexerHandle,
-    store: Arc<Store>,
-}
-
-impl SearchIndexer {
-    fn submit_recall_delete(
-        &self,
-        conv_id: &str,
-        env: &wxlike_core::Envelope,
-        target: &wxlike_core::MsgId,
-    ) {
-        match self.store.message_by_id(target) {
-            Ok(Some(msg)) => {
-                if let Err(err) = self.handle.submit_delete_message(conv_id, msg.seq) {
-                    eprintln!(
-                        "[search] recall delete submit failed for {conv_id}:{}: {err}",
-                        msg.seq
-                    );
-                }
-            }
-            Ok(None) => {
-                let id: String = env.msg_id.iter().map(|b| format!("{b:02x}")).collect();
-                eprintln!(
-                    "[search] recall target {id} not found in store; index tombstone skipped"
-                );
-            }
-            Err(err) => {
-                eprintln!("[search] recall target lookup failed for {conv_id}: {err:#}");
-            }
-        }
-    }
 }
 
 impl wxlike_core::store::AppendListener for SearchIndexer {
     fn on_append(&self, conv_id: &str, seq: i64, env: &wxlike_core::Envelope) {
-        // 撤回事件本身不进索引；删除墓碑使原文词项也不再残留于 Tantivy。
-        if let wxlike_core::MsgBody::Recall { target } = &env.body {
-            self.submit_recall_delete(conv_id, env, target);
-            return;
-        }
         // searchable text = the preview line (all kinds have one);
         // recall filtering happens at query time against the store
         let text = env.body.preview_text();
@@ -174,11 +140,18 @@ impl wxlike_core::store::AppendListener for SearchIndexer {
             eprintln!("[search] index upsert rejected for {conv_id}:{seq}: {err}");
         }
     }
+
+    fn on_withdraw(&self, conv_id: &str, seq: i64) {
+        if let Err(err) = self.handle.submit_delete_message(conv_id, seq) {
+            // 撤回删除被拒（队列满/线程退出）必须显式记录；查询时仍会复核撤回。
+            eprintln!("[search] recall delete submit failed for {conv_id}:{seq}: {err}");
+        }
+    }
 }
 
 pub(crate) fn build_search(
     db_path: Option<&str>,
-    store: &Arc<Store>,
+    store: &Store,
 ) -> anyhow::Result<Arc<wxlike_search::SearchIndex>> {
     // P3 ADR-22: the Tantivy writer runs in its own thread (commit/fsync off the
     // gateway path — blocking the hub on a search commit stalled deliveries in
@@ -194,7 +167,6 @@ pub(crate) fn build_search(
         .map_err(|e| anyhow::anyhow!("open tantivy writer at {search_dir:?}: {e}"))?;
     store.set_append_listener(Arc::new(SearchIndexer {
         handle: wxlike_search::IndexerHandle::spawn(writer_index),
-        store: Arc::clone(store),
     }));
     Ok(search)
 }
