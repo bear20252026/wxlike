@@ -77,7 +77,10 @@ impl Crypto {
     /// `peer_user_id` 不同：envelope 多设备路径用 `(user_id, device_id)`
     /// 复合键隔离不同设备的 Olm 会话，而 bundle 身份绑定仍校验真实 user_id
     /// （issue #634 P1-5，向 `(user_id, device_id)` 维度收敛的第一步）。
-    pub(crate) fn encrypt_dm_keyed(
+    ///
+    /// 对 UI 宿主公开：桌面端旧秘密聊天路径同样按 `(peer_user, peer_device)`
+    /// 复合键取会话，不再走 user 维度的 [`Crypto::encrypt_dm`]。
+    pub fn encrypt_dm_keyed(
         &mut self,
         map_key: &str,
         peer_user_id: &str,
@@ -143,12 +146,8 @@ impl Crypto {
     }
 
     /// 同 [`Crypto::encrypt_dm_existing`]，但按复合存储键取会话（envelope
-    /// 多设备路径）。
-    pub(crate) fn encrypt_dm_existing_keyed(
-        &mut self,
-        map_key: &str,
-        plaintext: &[u8],
-    ) -> Result<Sealed> {
+    /// 多设备路径与桌面 UI 复合键路径）。
+    pub fn encrypt_dm_existing_keyed(&mut self, map_key: &str, plaintext: &[u8]) -> Result<Sealed> {
         let state = self.dm.get_mut(map_key).ok_or(CryptoError::NoSession)?;
         let message = state
             .session
@@ -175,11 +174,21 @@ impl Crypto {
     /// (up to [`PENDING_WINDOW`] per peer); it decrypts automatically once the
     /// gap fills — collect it with [`Crypto::take_recovered`].
     pub fn decrypt_dm(&mut self, peer_user_id: &str, sealed: &Sealed) -> Result<Vec<u8>> {
+        self.decrypt_dm_keyed(peer_user_id, sealed)
+    }
+
+    /// 同 [`Crypto::decrypt_dm`]，但按显式复合存储键 `map_key` 取/建会话。
+    ///
+    /// envelope 多设备路径与桌面 UI 复合键路径都用它：`map_key` 通常是
+    /// [`device_session_key`] 产出的 `(peer_user, peer_device)` 键，而不是裸
+    /// user_id。解密、乱序停放、重放去重、身份钉扎与棘轮落盘行为与
+    /// [`Crypto::decrypt_dm`] 完全一致（内部本就把该字符串当作 `dm` 表键）。
+    pub fn decrypt_dm_keyed(&mut self, map_key: &str, sealed: &Sealed) -> Result<Vec<u8>> {
         if sealed.pre_key {
-            return self.decrypt_pre_key(peer_user_id, sealed);
+            return self.decrypt_pre_key(map_key, sealed);
         }
         let message = Message::from_base64(&sealed.body).map_err(|_| CryptoError::Malformed)?;
-        self.deliver_normal(peer_user_id, message, sealed.body.clone())
+        self.deliver_normal(map_key, message, sealed.body.clone())
     }
 
     fn decrypt_pre_key(&mut self, peer_user_id: &str, sealed: &Sealed) -> Result<Vec<u8>> {
@@ -396,11 +405,48 @@ impl Crypto {
     pub fn session_id_for_device(&self, peer_user: &str, peer_device: &str) -> Option<String> {
         self.session_id_with(&device_session_key(peer_user, peer_device))
     }
+
+    /// 旧桌面单设备秘密聊天路径的会话键解析器：按 `peer_user` 在本端 `dm`
+    /// 表中找到唯一可用的会话存储键。
+    ///
+    /// 解析顺序（**不猜设备**，歧义即 `None`，由调用方 fail-closed）：
+    /// 1. 裸 `peer_user` 键——旧版本快照/旧载荷遗留的 user 维度会话，优先沿用，
+    ///    保证重启后老棘轮状态继续可用；
+    /// 2. 唯一的 `peer_user\u{1f}*` 复合键——新复合键路径；
+    /// 3. 同一 user 下存在多台设备的复合键（多设备并存）时返回 `None`：
+    ///    调用方必须改用显式 `(user, device)` 键，不能替用户挑一台。
+    ///
+    /// 新代码应优先直接使用 [`device_session_key`] 与消息携带的设备标识；
+    /// 本方法只服务尚未拿到显式对端 device_id 的旧 UI 发送续链与历史回退。
+    pub fn dm_session_key_for_user(&self, peer_user: &str) -> Option<String> {
+        if self.dm.contains_key(peer_user) {
+            return Some(peer_user.to_string());
+        }
+        let prefix = format!("{peer_user}\u{1f}");
+        let mut found: Option<String> = None;
+        for key in self.dm.keys() {
+            let Some(device) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            if device.is_empty() {
+                continue;
+            }
+            if found.is_some() {
+                // 同一 user 多台设备的复合会话并存：无法无歧义选择。
+                return None;
+            }
+            found = Some(key.clone());
+        }
+        found
+    }
 }
 
 /// 多设备 Olm 会话的存储键：同一用户的不同设备各自独立会话，避免互发破坏
 /// （issue #634 P1-5，向 `(user_id, device_id)` 维度收敛）。分隔符使用不会出现在
 /// 已校验 id 字符集（`[A-Za-z0-9_-]`）中的单元分隔符 `\u{1f}`。
-pub(super) fn device_session_key(peer_user: &str, peer_device: &str) -> String {
+///
+/// 对 UI 宿主公开：桌面端用它把 `(peer_user_id, peer_device_id)` 拼成
+/// `Crypto::encrypt_dm_keyed` / `decrypt_dm_keyed` 的会话键。
+pub fn device_session_key(peer_user: &str, peer_device: &str) -> String {
     format!("{peer_user}\u{1f}{peer_device}")
 }
