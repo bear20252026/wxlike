@@ -104,13 +104,21 @@ pub struct FfiTranslationClient {
 impl FfiTranslationClient {
     #[uniffi::constructor]
     pub fn new(mode: String, server_url: Option<String>) -> Result<Arc<Self>, FfiTranslationError> {
-        let parsed = TranslationMode::parse(&mode).unwrap_or(TranslationMode::DEFAULT);
-        let mut config = DirectClientConfig::default();
-        if let Some(url) = server_url.filter(|u| !u.trim().is_empty()) {
-            config.server_url = Some(url);
-        }
-        let inner = DirectTranslationClient::with_config(parsed, config);
-        Ok(Arc::new(Self { inner }))
+        catch_unwind_result(
+            || {
+                let parsed = TranslationMode::parse(&mode).unwrap_or(TranslationMode::DEFAULT);
+                let mut config = DirectClientConfig::default();
+                if let Some(url) = server_url.filter(|u| !u.trim().is_empty()) {
+                    config.server_url = Some(url);
+                }
+                let inner = DirectTranslationClient::with_config(parsed, config);
+                Ok(Arc::new(Self { inner }))
+            },
+            |detail| FfiTranslationError::Translation {
+                code: "TRANSLATION_PANIC".to_string(),
+                detail,
+            },
+        )
     }
 
     /// 同步翻译（**必须在 Kotlin 后台线程调用**）。
@@ -121,73 +129,129 @@ impl FfiTranslationClient {
         source: Option<String>,
         target: String,
     ) -> Result<FfiTranslationResult, FfiTranslationError> {
-        let request = DirectTranslateRequest {
-            text,
-            source,
-            target,
-        };
-        let out = self.inner.translate_now(request)?;
-        Ok(FfiTranslationResult {
-            text: out.text,
-            source_language: out.source_language,
-            target_language: out.target_language,
-            confidence: out.confidence,
-            provider: out.provider,
-            mode: out.mode.as_str().to_string(),
-        })
+        catch_unwind_result(
+            || {
+                let request = DirectTranslateRequest {
+                    text,
+                    source,
+                    target,
+                };
+                let out = self.inner.translate_now(request)?;
+                Ok(FfiTranslationResult {
+                    text: out.text,
+                    source_language: out.source_language,
+                    target_language: out.target_language,
+                    confidence: out.confidence,
+                    provider: out.provider,
+                    mode: out.mode.as_str().to_string(),
+                })
+            },
+            |detail| FfiTranslationError::Translation {
+                code: "TRANSLATION_PANIC".to_string(),
+                detail,
+            },
+        )
     }
 
     /// 授予本地翻译 consent；返回到期时间戳（毫秒）。`ttl_ms=None` 用默认 10 分钟。
     pub fn grant_consent(&self, ttl_ms: Option<i64>) -> Result<i64, FfiTranslationError> {
-        Ok(self.inner.grant_consent(now_ms(), ttl_ms)?)
+        catch_unwind_result(
+            || Ok(self.inner.grant_consent(now_ms(), ttl_ms)?),
+            |detail| FfiTranslationError::Translation {
+                code: "TRANSLATION_PANIC".to_string(),
+                detail,
+            },
+        )
     }
 
     /// 撤回 consent（本地授权痕迹清除；译文从不持久化）。
     pub fn revoke_consent(&self) -> Result<(), FfiTranslationError> {
-        Ok(self.inner.revoke_consent()?)
+        catch_unwind_result(
+            || Ok(self.inner.revoke_consent()?),
+            |detail| FfiTranslationError::Translation {
+                code: "TRANSLATION_PANIC".to_string(),
+                detail,
+            },
+        )
     }
 
     /// 查询当前 consent 状态（不联网）。
     pub fn consent_status(&self) -> FfiConsentStatus {
-        let status = self.inner.consent_status(now_ms());
-        FfiConsentStatus {
-            granted: status.granted,
-            expires_at_ms: status.expires_at_ms,
-        }
+        // 无 Result 方法：panic 时降级为"未授权"安全状态，绝不跨 FFI 展开。
+        let fallback = FfiConsentStatus {
+            granted: false,
+            expires_at_ms: 0,
+        };
+        catch_or(
+            || {
+                let status = self.inner.consent_status(now_ms());
+                FfiConsentStatus {
+                    granted: status.granted,
+                    expires_at_ms: status.expires_at_ms,
+                }
+            },
+            fallback,
+        )
     }
 
     /// 切换模式（显式、可读）。未知模式返回 `TRANSLATION_INVALID_ARGUMENT`。
     pub fn set_mode(&self, mode: String) -> Result<(), FfiTranslationError> {
-        let parsed =
-            TranslationMode::parse(&mode).ok_or_else(|| FfiTranslationError::Translation {
-                code: "TRANSLATION_INVALID_ARGUMENT".to_string(),
-                detail: "未知翻译模式，仅支持 local_direct / server_proxy / off".to_string(),
-            })?;
-        self.inner.set_mode(parsed);
-        Ok(())
+        catch_unwind_result(
+            || {
+                let parsed = TranslationMode::parse(&mode).ok_or_else(|| {
+                    FfiTranslationError::Translation {
+                        code: "TRANSLATION_INVALID_ARGUMENT".to_string(),
+                        detail: "未知翻译模式，仅支持 local_direct / server_proxy / off"
+                            .to_string(),
+                    }
+                })?;
+                self.inner.set_mode(parsed);
+                Ok(())
+            },
+            |detail| FfiTranslationError::Translation {
+                code: "TRANSLATION_PANIC".to_string(),
+                detail,
+            },
+        )
     }
 
     pub fn mode(&self) -> String {
-        self.inner.mode().as_str().to_string()
+        // 无 Result 方法：panic 时降级为默认模式字符串（不返回空串以免壳侧误判）。
+        catch_or(
+            || self.inner.mode().as_str().to_string(),
+            TranslationMode::DEFAULT.as_str().to_string(),
+        )
     }
 
     /// 配置 `server_proxy` 模式的我方服务器地址（生产传输）。
     pub fn set_server_url(&self, url: String) -> Result<(), FfiTranslationError> {
-        Ok(self.inner.set_server_url(url)?)
+        catch_unwind_result(
+            || Ok(self.inner.set_server_url(url)?),
+            |detail| FfiTranslationError::Translation {
+                code: "TRANSLATION_PANIC".to_string(),
+                detail,
+            },
+        )
     }
 
     /// 协作式取消：在阶段边界生效；进行中的阻塞 HTTP 由 60s 超时兜底。
     pub fn cancel(&self) {
-        self.inner.cancel();
+        // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op（超时兜底仍在）。
+        let _ = catch_or(|| self.inner.cancel(), ());
     }
 
     pub fn reset_cancel(&self) {
-        self.inner.reset_cancel();
+        // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op。
+        let _ = catch_or(|| self.inner.reset_cancel(), ());
     }
 }
 
 /// 默认模式字符串（Kotlin 设置页初始值用）。
 #[uniffi::export]
 pub fn translation_default_mode() -> String {
-    TranslationMode::DEFAULT.as_str().to_string()
+    // 自由函数同样是 FFI 导出面：panic 时降级为默认模式常量，不跨 FFI 展开。
+    catch_or(
+        || TranslationMode::DEFAULT.as_str().to_string(),
+        TranslationMode::DEFAULT.as_str().to_string(),
+    )
 }

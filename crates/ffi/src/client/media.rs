@@ -22,54 +22,56 @@ impl WxlikeClient {
         mime: String,
         digest: String,
     ) -> Result<FfiMediaUploadSession, WxlikeError> {
-        if size <= 0 {
-            return Err(WxlikeError::invalid("size 必须为正整数（声明字节数）"));
-        }
-        if name.trim().is_empty() || mime.trim().is_empty() {
-            return Err(WxlikeError::invalid("name / mime 均不能为空"));
-        }
-        // 服务端 Purpose 枚举只认 attachment/avatar/sticker/voice/video/file/backup/derived
-        // （crates/features/media/src/model.rs）。移动端语义别名（chat-image/photo 等）
-        // 在这里归一到合法值，避免把客户端词直接发给服务端被 400 拒绝。
-        let purpose = normalize_media_purpose(&purpose);
-        let mut params = json!({
-            "purpose": purpose,
-            "name": name,
-            "size": size,
-            "mime": mime,
-        });
-        if !digest.trim().is_empty() {
-            params["digest"] = json!(digest.trim());
-        }
-        let reply = self
-            .executor()
-            .run("media.upload.start", &params)
-            .map_err(|err| classify(&err))?;
-        let upload_id = reply["upload_id"]
-            .as_str()
-            .or_else(|| reply["id"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        if upload_id.is_empty() {
-            return Err(WxlikeError::unexpected(format!(
-                "media.upload.start 成功但未返回 upload_id：{reply}"
-            )));
-        }
-        // 服务端 UploadSession 字段是 chunk_size（默认 max_chunk_bytes，通常 8 MiB）；
-        // 兼容旧名 part_size / part_size_bytes。
-        let part_size = reply["chunk_size"]
-            .as_i64()
-            .or_else(|| reply["part_size"].as_i64())
-            .or_else(|| reply["part_size_bytes"].as_i64())
-            .unwrap_or(0);
-        Ok(FfiMediaUploadSession {
-            upload_id,
-            purpose,
-            name,
-            size,
-            mime,
-            part_size,
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            if size <= 0 {
+                return Err(WxlikeError::invalid("size 必须为正整数（声明字节数）"));
+            }
+            if name.trim().is_empty() || mime.trim().is_empty() {
+                return Err(WxlikeError::invalid("name / mime 均不能为空"));
+            }
+            // 服务端 Purpose 枚举只认 attachment/avatar/sticker/voice/video/file/backup/derived
+            // （crates/features/media/src/model.rs）。移动端语义别名（chat-image/photo 等）
+            // 在这里归一到合法值，避免把客户端词直接发给服务端被 400 拒绝。
+            let purpose = normalize_media_purpose(&purpose);
+            let mut params = json!({
+                "purpose": purpose,
+                "name": name,
+                "size": size,
+                "mime": mime,
+            });
+            if !digest.trim().is_empty() {
+                params["digest"] = json!(digest.trim());
+            }
+            let reply = self
+                .executor()
+                .run("media.upload.start", &params)
+                .map_err(|err| classify(&err))?;
+            let upload_id = reply["upload_id"]
+                .as_str()
+                .or_else(|| reply["id"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            if upload_id.is_empty() {
+                return Err(WxlikeError::unexpected(format!(
+                    "media.upload.start 成功但未返回 upload_id：{reply}"
+                )));
+            }
+            // 服务端 UploadSession 字段是 chunk_size（默认 max_chunk_bytes，通常 8 MiB）；
+            // 兼容旧名 part_size / part_size_bytes。
+            let part_size = reply["chunk_size"]
+                .as_i64()
+                .or_else(|| reply["part_size"].as_i64())
+                .or_else(|| reply["part_size_bytes"].as_i64())
+                .unwrap_or(0);
+            Ok(FfiMediaUploadSession {
+                upload_id,
+                purpose,
+                name,
+                size,
+                mime,
+                part_size,
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -94,37 +96,39 @@ impl WxlikeClient {
         bytes: Vec<u8>,
         digest: String,
     ) -> Result<FfiUploadPartAck, WxlikeError> {
-        if upload_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("upload_id 为空"));
-        }
-        if offset < 0 {
-            return Err(WxlikeError::invalid("offset 不能为负"));
-        }
-        if bytes.is_empty() {
-            return Err(WxlikeError::invalid("分片字节为空（服务端拒绝空片）"));
-        }
-        let reply = self
-            .http()
-            .upload_chunk(
-                &upload_id,
-                offset as u64,
-                &bytes,
-                if digest.trim().is_empty() {
-                    None
-                } else {
-                    Some(digest.trim())
-                },
-            )
-            .map_err(|err| classify(&err))?;
-        Ok(FfiUploadPartAck {
-            upload_id: reply["upload_id"]
-                .as_str()
-                .unwrap_or(&upload_id)
-                .to_string(),
-            offset: reply["offset"].as_i64().unwrap_or(offset),
-            declared_size: reply["declared_size"].as_i64().unwrap_or(0),
-            complete: reply["complete"].as_bool().unwrap_or(false),
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            if upload_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("upload_id 为空"));
+            }
+            if offset < 0 {
+                return Err(WxlikeError::invalid("offset 不能为负"));
+            }
+            if bytes.is_empty() {
+                return Err(WxlikeError::invalid("分片字节为空（服务端拒绝空片）"));
+            }
+            let reply = self
+                .http()
+                .upload_chunk(
+                    &upload_id,
+                    offset as u64,
+                    &bytes,
+                    if digest.trim().is_empty() {
+                        None
+                    } else {
+                        Some(digest.trim())
+                    },
+                )
+                .map_err(|err| classify(&err))?;
+            Ok(FfiUploadPartAck {
+                upload_id: reply["upload_id"]
+                    .as_str()
+                    .unwrap_or(&upload_id)
+                    .to_string(),
+                offset: reply["offset"].as_i64().unwrap_or(offset),
+                declared_size: reply["declared_size"].as_i64().unwrap_or(0),
+                complete: reply["complete"].as_bool().unwrap_or(false),
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -137,27 +141,29 @@ impl WxlikeClient {
         upload_id: String,
         digest: String,
     ) -> Result<FfiMediaUploadResult, WxlikeError> {
-        if upload_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("upload_id 为空"));
-        }
-        let mut params = json!({ "upload_id": upload_id });
-        if !digest.trim().is_empty() {
-            params["digest"] = json!(digest.trim());
-        }
-        let reply = self
-            .executor()
-            .run("media.upload.complete", &params)
-            .map_err(|err| classify(&err))?;
-        let media_id = reply["media_id"]
-            .as_str()
-            .or_else(|| reply["object_id"].as_str())
-            .or_else(|| reply["id"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        Ok(FfiMediaUploadResult {
-            upload_id,
-            media_id,
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            if upload_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("upload_id 为空"));
+            }
+            let mut params = json!({ "upload_id": upload_id });
+            if !digest.trim().is_empty() {
+                params["digest"] = json!(digest.trim());
+            }
+            let reply = self
+                .executor()
+                .run("media.upload.complete", &params)
+                .map_err(|err| classify(&err))?;
+            let media_id = reply["media_id"]
+                .as_str()
+                .or_else(|| reply["object_id"].as_str())
+                .or_else(|| reply["id"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            Ok(FfiMediaUploadResult {
+                upload_id,
+                media_id,
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -173,56 +179,59 @@ impl WxlikeClient {
         duration_ms: i64,
         waveform: Vec<i64>,
     ) -> Result<FfiMediaUploadSession, WxlikeError> {
-        if size <= 0 {
-            return Err(WxlikeError::invalid("size 必须为正整数（声明字节数）"));
-        }
-        if name.trim().is_empty() || mime.trim().is_empty() {
-            return Err(WxlikeError::invalid("name / mime 均不能为空"));
-        }
-        if !(1..=60_000).contains(&duration_ms) {
-            return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
-        }
-        if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n)) {
-            return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
-        }
-        let mut params = json!({
-            "purpose": "voice",
-            "name": name,
-            "size": size,
-            "mime": mime,
-            "duration_ms": duration_ms,
-            "waveform": waveform,
-        });
-        if !digest.trim().is_empty() {
-            params["digest"] = json!(digest.trim());
-        }
-        let reply = self
-            .executor()
-            .run("media.upload.start", &params)
-            .map_err(|err| classify(&err))?;
-        let upload_id = reply["upload_id"]
-            .as_str()
-            .or_else(|| reply["id"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        if upload_id.is_empty() {
-            return Err(WxlikeError::unexpected(format!(
-                "media.upload.start(voice) 成功但未返回 upload_id：{reply}"
-            )));
-        }
-        let part_size = reply["chunk_size"]
-            .as_i64()
-            .or_else(|| reply["part_size"].as_i64())
-            .or_else(|| reply["part_size_bytes"].as_i64())
-            .unwrap_or(0);
-        Ok(FfiMediaUploadSession {
-            upload_id,
-            purpose: "voice".to_string(),
-            name,
-            size,
-            mime,
-            part_size,
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            if size <= 0 {
+                return Err(WxlikeError::invalid("size 必须为正整数（声明字节数）"));
+            }
+            if name.trim().is_empty() || mime.trim().is_empty() {
+                return Err(WxlikeError::invalid("name / mime 均不能为空"));
+            }
+            if !(1..=60_000).contains(&duration_ms) {
+                return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
+            }
+            if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n))
+            {
+                return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
+            }
+            let mut params = json!({
+                "purpose": "voice",
+                "name": name,
+                "size": size,
+                "mime": mime,
+                "duration_ms": duration_ms,
+                "waveform": waveform,
+            });
+            if !digest.trim().is_empty() {
+                params["digest"] = json!(digest.trim());
+            }
+            let reply = self
+                .executor()
+                .run("media.upload.start", &params)
+                .map_err(|err| classify(&err))?;
+            let upload_id = reply["upload_id"]
+                .as_str()
+                .or_else(|| reply["id"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            if upload_id.is_empty() {
+                return Err(WxlikeError::unexpected(format!(
+                    "media.upload.start(voice) 成功但未返回 upload_id：{reply}"
+                )));
+            }
+            let part_size = reply["chunk_size"]
+                .as_i64()
+                .or_else(|| reply["part_size"].as_i64())
+                .or_else(|| reply["part_size_bytes"].as_i64())
+                .unwrap_or(0);
+            Ok(FfiMediaUploadSession {
+                upload_id,
+                purpose: "voice".to_string(),
+                name,
+                size,
+                mime,
+                part_size,
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -235,37 +244,40 @@ impl WxlikeClient {
         duration_ms: i64,
         waveform: Vec<i64>,
     ) -> Result<FfiMediaUploadResult, WxlikeError> {
-        if upload_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("upload_id 为空"));
-        }
-        if !(1..=60_000).contains(&duration_ms) {
-            return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
-        }
-        if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n)) {
-            return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
-        }
-        let mut params = json!({
-            "upload_id": upload_id,
-            "duration_ms": duration_ms,
-            "waveform": waveform,
-        });
-        if !digest.trim().is_empty() {
-            params["digest"] = json!(digest.trim());
-        }
-        let reply = self
-            .executor()
-            .run("media.upload.complete", &params)
-            .map_err(|err| classify(&err))?;
-        let media_id = reply["media_id"]
-            .as_str()
-            .or_else(|| reply["object_id"].as_str())
-            .or_else(|| reply["id"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        Ok(FfiMediaUploadResult {
-            upload_id,
-            media_id,
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            if upload_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("upload_id 为空"));
+            }
+            if !(1..=60_000).contains(&duration_ms) {
+                return Err(WxlikeError::invalid("duration_ms 必须在 1..=60000"));
+            }
+            if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n))
+            {
+                return Err(WxlikeError::invalid("waveform 必须恰好 40 个 0..=100 整数"));
+            }
+            let mut params = json!({
+                "upload_id": upload_id,
+                "duration_ms": duration_ms,
+                "waveform": waveform,
+            });
+            if !digest.trim().is_empty() {
+                params["digest"] = json!(digest.trim());
+            }
+            let reply = self
+                .executor()
+                .run("media.upload.complete", &params)
+                .map_err(|err| classify(&err))?;
+            let media_id = reply["media_id"]
+                .as_str()
+                .or_else(|| reply["object_id"].as_str())
+                .or_else(|| reply["id"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            Ok(FfiMediaUploadResult {
+                upload_id,
+                media_id,
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -279,34 +291,36 @@ impl WxlikeClient {
         &self,
         upload_id: String,
     ) -> Result<FfiMediaUploadStatus, WxlikeError> {
-        let id = upload_id.trim();
-        if id.is_empty() {
-            return Err(WxlikeError::invalid("upload_id 为空"));
-        }
-        if !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
-            return Err(WxlikeError::invalid(
-                "upload_id 非法（只允许字母数字、`_`、`-`）",
-            ));
-        }
-        let reply = self
-            .http()
-            .expect_json("GET", &format!("/api/v1/uploads/{id}"), None)
-            .map_err(|err| classify(&err))?;
-        let status = reply["status"].as_str().unwrap_or_default().to_string();
-        let object_id = reply["object_id"].as_str().unwrap_or_default().to_string();
-        let complete = status.eq_ignore_ascii_case("completed") || !object_id.is_empty();
-        Ok(FfiMediaUploadStatus {
-            upload_id: reply["upload_id"].as_str().unwrap_or(id).to_string(),
-            offset: reply["offset"].as_i64().unwrap_or(0),
-            declared_size: reply["declared_size"].as_i64().unwrap_or(0),
-            chunk_size: reply["chunk_size"].as_i64().unwrap_or(0),
-            status,
-            complete,
-            object_id,
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            let id = upload_id.trim();
+            if id.is_empty() {
+                return Err(WxlikeError::invalid("upload_id 为空"));
+            }
+            if !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err(WxlikeError::invalid(
+                    "upload_id 非法（只允许字母数字、`_`、`-`）",
+                ));
+            }
+            let reply = self
+                .http()
+                .expect_json("GET", &format!("/api/v1/uploads/{id}"), None)
+                .map_err(|err| classify(&err))?;
+            let status = reply["status"].as_str().unwrap_or_default().to_string();
+            let object_id = reply["object_id"].as_str().unwrap_or_default().to_string();
+            let complete = status.eq_ignore_ascii_case("completed") || !object_id.is_empty();
+            Ok(FfiMediaUploadStatus {
+                upload_id: reply["upload_id"].as_str().unwrap_or(id).to_string(),
+                offset: reply["offset"].as_i64().unwrap_or(0),
+                declared_size: reply["declared_size"].as_i64().unwrap_or(0),
+                chunk_size: reply["chunk_size"].as_i64().unwrap_or(0),
+                status,
+                complete,
+                object_id,
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -336,46 +350,48 @@ impl WxlikeClient {
         text: String,
         idempotency_key: String,
     ) -> Result<SendOutcome, WxlikeError> {
-        if conv.trim().is_empty() {
-            return Err(WxlikeError::invalid("conv 为空"));
-        }
-        if media_id.trim().is_empty() {
-            return Err(WxlikeError::invalid(
-                "media_id 为空：媒体未上传成功，不能发送图片消息",
-            ));
-        }
-        if idempotency_key.trim().is_empty() {
-            return Err(WxlikeError::invalid("idempotency_key 为空"));
-        }
-        let params = json!({
-            "conv": conv,
-            "text": text,
-            "kind": "image",
-            "media_id": media_id,
-            "idempotency_key": idempotency_key,
-        });
-        self.policy
-            .authorize("msg.send", &params)
-            .map_err(|deny| classify(&deny.to_string()))?;
-        let _sending = self
-            .send_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // 调用方幂等键作为 outbox task_id：入队即持久化，重试（含重启恢复）复用同一 id。
-        // ON CONFLICT DO NOTHING：同一幂等键重复入队不会产生第二条队列行。
-        self.outbox
-            .enqueue_with_id(&idempotency_key, &conv, "image", &params, Self::now_ms())
-            .map_err(|e| WxlikeError::unexpected(format!("enqueue image: {e}")))?;
-        let task = OutboxTask {
-            task_id: idempotency_key.clone(),
-            conv_id: conv,
-            kind: "image".to_string(),
-            payload: params,
-            attempts: 0,
-            next_retry_at: Self::now_ms(),
-            last_error: None,
-        };
-        Ok(self.send_now(&task))
+        catch_result(|| {
+            if conv.trim().is_empty() {
+                return Err(WxlikeError::invalid("conv 为空"));
+            }
+            if media_id.trim().is_empty() {
+                return Err(WxlikeError::invalid(
+                    "media_id 为空：媒体未上传成功，不能发送图片消息",
+                ));
+            }
+            if idempotency_key.trim().is_empty() {
+                return Err(WxlikeError::invalid("idempotency_key 为空"));
+            }
+            let params = json!({
+                "conv": conv,
+                "text": text,
+                "kind": "image",
+                "media_id": media_id,
+                "idempotency_key": idempotency_key,
+            });
+            self.policy
+                .authorize("msg.send", &params)
+                .map_err(|deny| classify(&deny.to_string()))?;
+            let _sending = self
+                .send_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // 调用方幂等键作为 outbox task_id：入队即持久化，重试（含重启恢复）复用同一 id。
+            // ON CONFLICT DO NOTHING：同一幂等键重复入队不会产生第二条队列行。
+            self.outbox
+                .enqueue_with_id(&idempotency_key, &conv, "image", &params, Self::now_ms())
+                .map_err(|e| WxlikeError::unexpected(format!("enqueue image: {e}")))?;
+            let task = OutboxTask {
+                task_id: idempotency_key.clone(),
+                conv_id: conv,
+                kind: "image".to_string(),
+                payload: params,
+                attempts: 0,
+                next_retry_at: Self::now_ms(),
+                last_error: None,
+            };
+            Ok(self.send_now(&task))
+        })
     }
 
     /// 发送一条语音消息（录音→`media_upload_begin_voice`/分片/complete 拿到
@@ -400,56 +416,59 @@ impl WxlikeClient {
         waveform: Vec<i64>,
         idempotency_key: String,
     ) -> Result<SendOutcome, WxlikeError> {
-        if conv.trim().is_empty() {
-            return Err(WxlikeError::invalid("conv 为空"));
-        }
-        if media_id.trim().is_empty() {
-            return Err(WxlikeError::invalid(
-                "media_id 为空：语音尚未上传成功，不能发送语音消息",
-            ));
-        }
-        if idempotency_key.trim().is_empty() {
-            return Err(WxlikeError::invalid("idempotency_key 为空"));
-        }
-        if !(1..=60_000).contains(&duration_ms) {
-            return Err(WxlikeError::invalid(
-                "duration_ms 必须在 1..=60000（毫秒，最长 60 秒）",
-            ));
-        }
-        if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n)) {
-            return Err(WxlikeError::invalid(
-                "waveform 必须恰好 40 个 0..=100 的整数（真实振幅采样）",
-            ));
-        }
-        let params = json!({
-            "conv": conv,
-            "kind": "voice",
-            "media_id": media_id,
-            "duration_ms": duration_ms,
-            "waveform": waveform,
-            "idempotency_key": idempotency_key,
-        });
-        self.policy
-            .authorize("msg.send", &params)
-            .map_err(|deny| classify(&deny.to_string()))?;
-        let _sending = self
-            .send_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // 复用现有 outbox：不新造发送队列。
-        self.outbox
-            .enqueue_with_id(&idempotency_key, &conv, "voice", &params, Self::now_ms())
-            .map_err(|e| WxlikeError::unexpected(format!("enqueue voice: {e}")))?;
-        let task = OutboxTask {
-            task_id: idempotency_key.clone(),
-            conv_id: conv,
-            kind: "voice".to_string(),
-            payload: params,
-            attempts: 0,
-            next_retry_at: Self::now_ms(),
-            last_error: None,
-        };
-        Ok(self.send_now(&task))
+        catch_result(|| {
+            if conv.trim().is_empty() {
+                return Err(WxlikeError::invalid("conv 为空"));
+            }
+            if media_id.trim().is_empty() {
+                return Err(WxlikeError::invalid(
+                    "media_id 为空：语音尚未上传成功，不能发送语音消息",
+                ));
+            }
+            if idempotency_key.trim().is_empty() {
+                return Err(WxlikeError::invalid("idempotency_key 为空"));
+            }
+            if !(1..=60_000).contains(&duration_ms) {
+                return Err(WxlikeError::invalid(
+                    "duration_ms 必须在 1..=60000（毫秒，最长 60 秒）",
+                ));
+            }
+            if waveform.len() != WAVEFORM_SAMPLES || waveform.iter().any(|n| !(0..=100).contains(n))
+            {
+                return Err(WxlikeError::invalid(
+                    "waveform 必须恰好 40 个 0..=100 的整数（真实振幅采样）",
+                ));
+            }
+            let params = json!({
+                "conv": conv,
+                "kind": "voice",
+                "media_id": media_id,
+                "duration_ms": duration_ms,
+                "waveform": waveform,
+                "idempotency_key": idempotency_key,
+            });
+            self.policy
+                .authorize("msg.send", &params)
+                .map_err(|deny| classify(&deny.to_string()))?;
+            let _sending = self
+                .send_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // 复用现有 outbox：不新造发送队列。
+            self.outbox
+                .enqueue_with_id(&idempotency_key, &conv, "voice", &params, Self::now_ms())
+                .map_err(|e| WxlikeError::unexpected(format!("enqueue voice: {e}")))?;
+            let task = OutboxTask {
+                task_id: idempotency_key.clone(),
+                conv_id: conv,
+                kind: "voice".to_string(),
+                payload: params,
+                attempts: 0,
+                next_retry_at: Self::now_ms(),
+                last_error: None,
+            };
+            Ok(self.send_now(&task))
+        })
     }
 
     /// `media.blob.get`：按 `media_id` 取媒体字节（底层走 `Http::download`，
@@ -463,19 +482,21 @@ impl WxlikeClient {
         media_id: String,
         thumb: bool,
     ) -> Result<FfiMediaBlob, WxlikeError> {
-        if media_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("media_id 为空"));
-        }
-        let (bytes, mime) = self
-            .http()
-            .download(&media_id, thumb)
-            .map_err(|err| classify(&err))?;
-        let size = bytes.len() as i64;
-        Ok(FfiMediaBlob {
-            media_id,
-            mime,
-            size,
-            bytes,
+        catch_result(|| {
+            if media_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("media_id 为空"));
+            }
+            let (bytes, mime) = self
+                .http()
+                .download(&media_id, thumb)
+                .map_err(|err| classify(&err))?;
+            let size = bytes.len() as i64;
+            Ok(FfiMediaBlob {
+                media_id,
+                mime,
+                size,
+                bytes,
+            })
         })
     }
 
@@ -486,11 +507,13 @@ impl WxlikeClient {
         &self,
         upload_id: String,
     ) -> Result<FfiUploadProgress, WxlikeError> {
-        let st = self.media_upload_status(upload_id)?;
-        Ok(FfiUploadProgress {
-            uploaded: st.offset,
-            total: st.declared_size,
-            complete: st.complete,
+        catch_result(|| {
+            let st = self.media_upload_status(upload_id)?;
+            Ok(FfiUploadProgress {
+                uploaded: st.offset,
+                total: st.declared_size,
+                complete: st.complete,
+            })
         })
     }
 }
