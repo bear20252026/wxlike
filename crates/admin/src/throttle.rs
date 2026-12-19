@@ -55,7 +55,9 @@ impl LoginThrottle {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let mut delay = 0;
         for key in keys {
-            if entries.len() >= MAX_ENTRIES {
+            // 只在新键插入且容量已满时淘汰；已有键续记失败不得触发淘汰，
+            // 否则最后一个满容量键会因自身尚未封禁而被逐出（#654 测试暴露）。
+            if !entries.contains_key(key) && entries.len() >= MAX_ENTRIES {
                 evict(&mut entries, now);
             }
             let entry = entries.entry(key.clone()).or_default();
