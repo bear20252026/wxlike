@@ -26,6 +26,7 @@ import com.wxlike.mobile.data.call.CallSignalingGateway
 import com.wxlike.mobile.data.favorites.AndroidHttpFavoritesGateway
 import com.wxlike.mobile.data.favorites.FavoritesGateway
 import com.wxlike.mobile.data.session.SessionExecutor
+import com.wxlike.mobile.ui.v2.runCatchingCancellable
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,7 +104,9 @@ class AppContainer(
      * [SessionRefreshTrigger] 统一 401 管道（[SessionRefreshCoordinator] 单飞续期），不绕过会话鉴权/续期。
      */
     val callSignalingGateway: CallSignalingGateway = AndroidHttpCallSignalingGateway(
-        baseUrl = config.baseUrl,
+        // 每次请求实时读取 config.baseUrl（ServerConfig 为可变 SharedPreferences 支撑的 live getter），
+        // 避免构造时快照在用户改服务器地址后失效（issue #653 问题 8）。
+        baseUrlProvider = { config.baseUrl },
         ioDispatcher = ioDispatcher,
         tokenProvider = { sessionHolder.token() },
         refreshHandler = { refreshGatewayAccessToken() },
@@ -111,7 +114,7 @@ class AppContainer(
 
     /** 收藏读取网关：与通话网关共享同一 baseUrl / IO 调度器 / 会话令牌与统一 401 续期钩子。 */
     val favoritesGateway: FavoritesGateway = AndroidHttpFavoritesGateway(
-        baseUrl = config.baseUrl,
+        baseUrlProvider = { config.baseUrl },
         ioDispatcher = ioDispatcher,
         tokenProvider = { sessionHolder.token() },
         refreshHandler = { refreshGatewayAccessToken() },
@@ -208,7 +211,9 @@ class AppContainer(
             refresh = refreshCoordinator,
         )
         sessionCoordinator = coordinator
-        val outcome = runCatching { coordinator.restore() }
+        // 取消异常必须透传：runCatching 会把 CancellationException 吞成 Rejected，
+        // 导致协程取消被误判为登录失败/登出（issue #653 问题 8）。
+        val outcome = runCatchingCancellable { coordinator.restore() }
             .getOrElse { t -> SessionRestoreOutcome.Rejected(t.message ?: t.javaClass.simpleName) }
         _sessionRestoreState.value = when (outcome) {
             is SessionRestoreOutcome.Restored -> SessionRestoreState.Restored(outcome.credential)
@@ -336,7 +341,8 @@ class AppContainer(
      */
     suspend fun logoutSession() {
         sessionCoordinator?.logout()
-        runCatching { repository?.logout() }
+        // 取消（页面退出/作用域取消）必须向上传播，不能被 runCatching 吞成普通失败。
+        runCatchingCancellable { repository?.logout() }
         sessionHolder.clear()
         _sessionRestoreState.value = SessionRestoreState.LoggedOut
     }
