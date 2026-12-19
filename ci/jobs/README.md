@@ -210,7 +210,9 @@ fail-safe full：
   historical lesson — a 1.7 GB SDK cache entry crowded out Rust target entries
   under the 10 GB quota — is retained here so the cache policy is not re-litigated.
   The surviving native mobile jobs (`mobile-android`, `mobile-ios`) use Rust
-  target caches only and do not cache a Flutter SDK.
+  target caches only and do not cache a Flutter SDK; `mobile-android` additionally
+  caches the Gradle User Home via `gradle/actions/setup-gradle@v4` (see the
+  Gradle bullet below).
 - **Six jobs deliberately do not cache their target directory**: `perf`
   (588 MB), `e2e` (588 MB), `wasm` (246 MB), `clippy` (445 MB), `doc` (445 MB)
   and `security-regression` (485 MB) — 2.8 GB. The first
@@ -227,9 +229,25 @@ fail-safe full：
   every intermediate build stage, which accumulated 17 `buildkit-blob-*`
   entries / 0.78 GB; `mode=min` keeps only the final image layers.
 - Node caches use `apps/desktop-web/package-lock.json` (the retired `ui/package-lock.json` is gone)
-  for the `web-v2` job; `packages/mini-sdk` has no dependencies, so no npm
-  cache or lockfile is claimed for it). No Gradle cache is configured yet, so
-  no claim is made about Gradle reproducibility.
+  for the `web-v2`, `desktop`, `desktop-package` and `desktop-release` jobs;
+  `packages/mini-sdk` has no dependencies, so no npm cache or lockfile is claimed
+  for it. **Intentional npm-cache exception（有意不启用 npm 缓存）:** `mobile-android` and `mobile-ios`
+  only run `node scripts/mobile/verify-bindings.mjs --skip-build`, which imports
+  Node built-ins only (`fs`/`os`/`path`/`child_process`/`url`); there is no
+  `package.json`/`package-lock.json` under `apps/mobile-android` or
+  `apps/mobile-ios` and neither job runs `npm ci`. They deliberately do **not**
+  set `cache: npm` — enabling it without a lockfile would warn or fail. This is
+  pinned by `ci/jobs/tests/test_ci_cache_cleanup.py`.
+- Gradle cache: the `mobile-android` job uses `gradle/actions/setup-gradle@v4`
+  (40-hex SHA pinned in `policy/action-pins.json`) right after `setup-java`,
+  caching the Gradle User Home (`~/.gradle/caches` and wrapper state) with a key
+  derived from the Gradle build files and wrapper version; the action writes on
+  the default branch and restores read-only on PRs. It is cache-only: the
+  `testDebugUnitTest` and `assembleDebug` steps and their assertions are
+  unchanged. The 10 GB repository cache quota above applies to Gradle entries
+  too — prefer evicting stale entries over disabling the cache. The handwritten
+  `.github/workflows/mobile-apk.yml` release workflow does not use this action
+  yet (its `push: main` trigger is path-filtered; see the required-checks section).
 - Every `uses:` is pinned to a 40-hex commit in `policy/action-pins.json`;
   `check_pins.py` also verifies the SHA is one of the policy's approved SHAs for
   that repository. `docker://` images must use `@sha256:`. npm tools such as
@@ -258,7 +276,15 @@ The same file names the protected environments: `production-release` for
 environment for the deleted Flutter `android-release`/`ios-release` jobs was
 removed in P2-8; native Android signing is handled by
 `.github/workflows/mobile-apk.yml` (fixed release keystore, certificate
-assertions `CN=WxLike` / anti-assertion `CN=Android Debug`).
+assertions `CN=WxLike` / anti-assertion `CN=Android Debug`). Its `push: main`
+trigger is path-filtered to the real APK inputs (`apps/mobile-android/**`,
+`crates/**`, `Cargo.toml`/`Cargo.lock`, `rust-toolchain*`, `.cargo/**`,
+`scripts/mobile/**`, and the workflow file itself); docs-only pushes
+(`docs/**`, root `*.md`, `design/**`, …) no longer start the APK build, while
+`workflow_dispatch` stays available. `server/**`, `apps/mobile-ios/**`,
+`scripts/qa/android-arch-guard.sh` and `ci/jobs/mobile-android/**` were checked
+and deliberately excluded (the workflow is self-contained and does not consume
+them).
 
 ## Composition
 

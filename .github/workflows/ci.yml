@@ -437,8 +437,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        fetch-depth: 0
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
       with:
         python-version: '3.12'
@@ -756,6 +754,8 @@ jobs:
       with:
         distribution: temurin
         java-version: '17'
+    - name: Set up Gradle (cache Gradle User Home)
+      uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
     - name: Android architecture guard (C-1..C-4 static gates)
       shell: bash
       run: bash scripts/qa/android-arch-guard.sh
