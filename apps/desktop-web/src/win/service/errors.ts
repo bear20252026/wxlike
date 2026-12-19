@@ -148,6 +148,21 @@ export class ServiceError extends Error {
   }
 }
 
+/** 幂等键最终长度上限（与服务端键长约束对齐）。 */
+const IDEMPOTENCY_KEY_MAX_LENGTH = 180;
+/** 单段原文在长度前缀编码前的截断上限：先截原文再编码，避免编码后 slice 切断前缀。 */
+const IDEMPOTENCY_SEGMENT_MAX_CHARS = 120;
+
+/** 32 位 FNV-1a 确定性摘要（同步、无依赖），仅用于超长键的碰撞兜底。 */
+function fnv1a32Hex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 /**
  * 确定性幂等键：`${actionId}:${part1}:${part2}...`。
  *
@@ -156,8 +171,14 @@ export class ServiceError extends Error {
  * 服务端会把重试当成新操作重复执行（重复发消息 / 重复置顶）。
  *
  * 规则：
- * - 只保留 `[A-Za-z0-9._:=-]`，其余字符（中文、空格、路径分隔符）替换成 `_`，避免键里
- *   出现分隔符歧义；截断到 180 字符防超长；
+ * - 每段先做长度前缀编码再拼接，避免用 ":" 裸 join 时 "a:b"+"c" 与 "a"+"b:c"
+ *   碰撞成同一个键（issue #637 P1-5）；
+ * - 只保留 `[A-Za-z0-9._:=-]`，其余字符（中文、空格、路径分隔符）替换成 `_`；
+ * - **先在原文层面截断每段，再做长度前缀编码**：长度前缀描述截断后的真实长度，
+ *   绝不在编码串中间 `.slice()` 切断前缀/分隔符（旧实现编码后再 slice(0,180)，
+ *   尾部不同的长输入会碰撞，issue #653 问题 8）；
+ * - 若发生截断或总长超 180，追加对**完整原始编码**的确定性摘要，保证不同输入不碰撞，
+ *   且最终长度不超过 180；
  * - `null/undefined` 段归一为空串，保证 `convId` 缺失与否不产生两种键；
  * - 读操作（list/get/page）不需要幂等键，本函数只服务写操作。
  */
@@ -165,12 +186,30 @@ export function stableIdempotencyKey(
   actionId: string,
   ...parts: Array<string | number | boolean | null | undefined>
 ): string {
-  // 每段先做长度前缀编码再拼接，避免用 ":" 裸 join 时 "a:b"+"c" 与 "a"+"b:c"
-  // 碰撞成同一个键（issue #637 P1-5）。长度前缀使拼接结果在清洗前可唯一切分。
-  const segments = [actionId, ...parts].map((part) => {
-    const s = part === null || part === undefined ? "" : String(part);
-    return `${s.length}:${s}`;
-  });
-  const cleaned = segments.join(":").replace(/[^a-zA-Z0-9._:=-]/g, "_").slice(0, 180);
-  return cleaned || actionId;
+  const rawSegments = [actionId, ...parts].map((part) =>
+    part === null || part === undefined ? "" : String(part),
+  );
+  // 完整原始编码（未截断）：超长/截断时用于确定性摘要，覆盖全部输入。
+  const fullEncoded = rawSegments.map((s) => `${s.length}:${s}`).join(":");
+  // 先截断原文，再做长度前缀编码：前缀长度与截断后内容一致，编码结构自描述。
+  const boundedSegments = rawSegments.map((s) =>
+    s.slice(0, IDEMPOTENCY_SEGMENT_MAX_CHARS),
+  );
+  const encoded = boundedSegments.map((s) => `${s.length}:${s}`).join(":");
+  const cleaned = encoded.replace(/[^a-zA-Z0-9._:=-]/g, "_");
+
+  const truncated =
+    boundedSegments.some((s, i) => s.length < rawSegments[i].length) ||
+    cleaned.length > IDEMPOTENCY_KEY_MAX_LENGTH;
+
+  if (!truncated) {
+    return cleaned || actionId;
+  }
+
+  // 截断/超长兜底：可读前缀 + 完整输入摘要；摘要固定 8 位十六进制，不引入歧义。
+  const digest = fnv1a32Hex(fullEncoded);
+  const suffix = `:${digest}`;
+  const prefixBudget = IDEMPOTENCY_KEY_MAX_LENGTH - suffix.length;
+  const prefix = cleaned.slice(0, prefixBudget);
+  return `${prefix}${suffix}`;
 }

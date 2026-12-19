@@ -191,6 +191,11 @@ export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]):
       idempotency_key: inc.idempotency_key || prev.idempotency_key,
       error: inc.error !== undefined ? inc.error : prev.error,
     };
+    // 服务端回显确认发送成功（state=SENT）时，必须清除本地乐观行遗留的发送错误，
+    // 否则已送达消息仍带着旧 error 显示失败/重试（issue #653 问题 8）。
+    if (merged.state === "SENT") {
+      merged.error = null;
+    }
     result[hit] = merged;
     remember(merged, hit);
   }

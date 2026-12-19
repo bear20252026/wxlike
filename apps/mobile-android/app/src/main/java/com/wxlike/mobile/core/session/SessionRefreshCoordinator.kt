@@ -68,23 +68,44 @@ class SessionRefreshCoordinator(
             return flight.deferred.await()
         }
 
-        val outcome = try {
-            doRefresh()
+        // 领导者执行刷新。try/finally 保证：成功 / 普通失败 / 取消 / degrade() 自身抛异常，
+        // 都会完成 deferred（并发等待者不卡死）并清掉在飞槽位（下一轮 401 可重新发起）。
+        var outcome: SessionRefreshOutcome? = null
+        try {
+            outcome = doRefresh()
         } catch (cancel: CancellationException) {
             // 取消不是失败：领跑协程被取消（用户切页/退出当前界面）时，等待者必须收到
             // "稍后重试"，绝不能收到 Failed——那会把一次页面切换变成一次登出。
-            flight.deferred.complete(SessionRefreshOutcome.Unavailable("静默续期被取消，可稍后重试"))
-            withContextClearing(flight)
+            // 这里绝不清凭据 / 不调 degrade()。
+            flight.deferred.complete(
+                SessionRefreshOutcome.Unavailable("静默续期被取消，可稍后重试"),
+            )
             throw cancel
         } catch (t: Throwable) {
             // 编排自身异常（理论上 gateway 已收敛，这里兜底）也按失败降级：必须走 degrade()
             // 清掉密文/内存/核心 token。若只返回 Failed 而不清凭据，上层据 Failed 切登录页，
             // 本地却残留旧 refresh/access，造成"已登出但凭据未清"的不一致（issue #637 P1-6）。
-            degrade("静默续期异常：${t.message ?: t.javaClass.simpleName}")
+            outcome = try {
+                degrade("静默续期异常：${t.message ?: t.javaClass.simpleName}")
+            } catch (degradeFailure: Throwable) {
+                // degrade() 自身再抛（如存储/Keystore 极端故障）时，若不完成 deferred，
+                // 并发等待者会永久挂起。先用 Failed 完成等待者，再把原始降级异常向上传播。
+                flight.deferred.complete(
+                    SessionRefreshOutcome.Failed(
+                        "静默续期异常且降级清理失败：${degradeFailure.message ?: degradeFailure.javaClass.simpleName}",
+                    ),
+                )
+                throw degradeFailure
+            }
+        } finally {
+            // 成功/普通失败路径：outcome 已由 doRefresh/degrade 给出；取消/degrade 异常路径
+            // 已在 catch 中 complete，用 isCompleted 守卫避免重复完成。
+            if (outcome != null && !flight.deferred.isCompleted) {
+                flight.deferred.complete(outcome)
+            }
+            withContextClearing(flight)
         }
-        flight.deferred.complete(outcome)
-        withContextClearing(flight)
-        return outcome
+        return outcome!!
     }
 
     /**
