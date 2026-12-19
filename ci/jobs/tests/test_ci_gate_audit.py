@@ -296,6 +296,51 @@ class AuditSplitWiringTest(unittest.TestCase):
         ):
             self.assertIn(needle, all_run, f"audit 拆分后遗漏步骤命令: {needle}")
 
+    def test_security_artifacts_wired_into_pr_audit_jobs(self):
+        """#656：provenance/sbom 进 audit-python（纯 Python），tests/security --locked 进 audit-rust。
+
+        security.yml 按设计不监听 pull_request（见 test_ci.py 的
+        SecurityWorkflowCoverageTest），因此 PR 快车道必须在 ci.yml 的 audit 作业里以
+        最小步骤覆盖这三项；片段、compose 生成物、live .github/workflows 三处必须一致。
+        不得用 continue-on-error 吞错，也不得把 cargo 步骤放进无工具链的 audit-python。
+        """
+
+        def run_script(job_name: str, jobs: dict) -> str:
+            return "\n".join(
+                step.get("run", "") for step in jobs[job_name].get("steps") or []
+            )
+
+        py_fragment = run_script("audit-python", self.fragment_jobs)
+        rust_fragment = run_script("audit-rust", self.fragment_jobs)
+        py_generated = run_script("audit-python", self.generated)
+        rust_generated = run_script("audit-rust", self.generated)
+
+        # 纯 Python 快守卫：provenance 指纹 + SBOM 漂移；job 级 PYTHONPATH 指向仓库内工具包。
+        for script in (py_fragment, py_generated):
+            self.assertIn("sourceaudit provenance check --root .", script)
+            self.assertIn("sourceaudit sbom check --root .", script)
+        self.assertEqual(
+            self.fragment_jobs["audit-python"].get("env", {}).get("PYTHONPATH"),
+            "tools/source-audit",
+        )
+        self.assertEqual(
+            self.generated["audit-python"].get("env", {}).get("PYTHONPATH"),
+            "tools/source-audit",
+        )
+
+        # 独立安全回归 workspace 的 --locked 测试只能落在有 Rust 工具链的 audit-rust。
+        security_test = "cargo test --locked --manifest-path tests/security/Cargo.toml"
+        for script in (rust_fragment, rust_generated):
+            self.assertIn(security_test, script)
+        self.assertNotIn(security_test, py_fragment)
+        self.assertNotIn(security_test, py_generated)
+
+        # PR 实际触发的 live workflow 也必须携带这三项（compose --check-live 之外的显式锚点）。
+        live_ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("sourceaudit provenance check --root .", live_ci)
+        self.assertIn("sourceaudit sbom check --root .", live_ci)
+        self.assertIn(security_test, live_ci)
+
     def test_python_job_has_no_rust_toolchain_and_rust_job_has_it(self):
         python_dump = yaml.safe_dump(self.fragment_jobs["audit-python"])
         self.assertNotIn("rustup", python_dump)

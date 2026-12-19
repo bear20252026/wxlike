@@ -441,6 +441,8 @@ jobs:
     - select
     if: needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true'
     runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: tools/source-audit
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -457,6 +459,10 @@ jobs:
         python-version: '3.12'
     - name: install CI tooling
       run: python -m pip install --disable-pip-version-check pyyaml==6.0.3
+    - name: C10 source provenance fingerprints
+      run: python -m sourceaudit provenance check --root .
+    - name: C10 SBOM drift
+      run: python -m sourceaudit sbom check --root .
     - name: C10 quality metrics (incremental, base+5 tolerance)
       run: python scripts/quality-gate.py --diff --slack 5
     - name: C10 domain layer SQL ratchet
@@ -520,6 +526,8 @@ jobs:
     - name: C10 desktop advisory audit
       run: cargo audit
       working-directory: ui/src-tauri
+    - name: C10 independent security regression (locked)
+      run: cargo test --locked --manifest-path tests/security/Cargo.toml
   coverage:
     name: coverage
     needs:
