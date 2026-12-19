@@ -143,7 +143,13 @@ fn injected_sender_device_separator_oversize_control_and_empty_are_refused() {
     env.sender_device = String::new();
     assert!(bob.open_envelope("b1", "alice", 0, &env).is_err());
 
-    // 合法设备标识的原始信封仍可正常打开（拒绝的是被篡改的副本）。
-    env.sender_device = "a1".to_string();
-    assert!(bob.open_envelope("b1", "alice", 0, &env).is_ok());
+    // 合法设备标识的新信封仍可正常打开（拒绝的是被篡改的副本；同一密文重放
+    // 仍由 replay guard 拒绝，故这里用同一会话再封一条新消息验证正向路径）。
+    let fresh = alice
+        .seal_envelope("alice", "a1", "bob", "b1", 0, None, b"still works")
+        .unwrap();
+    assert_eq!(
+        bob.open_envelope("b1", "alice", 0, &fresh).unwrap(),
+        b"still works"
+    );
 }
