@@ -89,12 +89,28 @@ fn rows_json(
 }
 
 /// 逐域执行 DELETE，返回每个域清掉的行数（写进作业的摘要）。
+///
+/// 关系域规范表（friends/blocks/friend_requests/group_members）的 7 条方向
+/// DELETE 已收敛到 relations 薄端口
+/// [`wxlike_relations::account_purge::purge_account_relations_via`]（#571 方向 3）。
+/// 它在两段平台内联清理之间、按原列表位置执行：语句顺序与 `?1` 参数逐字保留，
+/// 合计行数并入 `"relations"` 桶，因此返回的域摘要（`Vec<(domain, n)>`）与
+/// 作业 artifact 形状和重构前完全一致。
 pub(in crate::domain) fn purge_rows(
     conn: &StorageConnection<'_>,
     user_id: &str,
 ) -> Result<Vec<(&'static str, usize)>> {
     let mut by_domain: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for (domain, sql) in PURGE_DELETES {
+    for (domain, sql) in PURGE_DELETES_BEFORE_RELATIONS {
+        let n = conn.execute(sql, params![user_id])?;
+        *by_domain.entry(domain).or_insert(0) += n;
+    }
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let relations_n =
+        wxlike_relations::account_purge::purge_account_relations_via(&exec, user_id)
+            .map_err(PlatformError::from)?;
+    *by_domain.entry("relations").or_insert(0) += relations_n;
+    for (domain, sql) in PURGE_DELETES_AFTER_RELATIONS {
         let n = conn.execute(sql, params![user_id])?;
         *by_domain.entry(domain).or_insert(0) += n;
     }
@@ -247,7 +263,12 @@ pub(in crate::domain) fn export_user_settings(
 /// 记录由对应域自己留着**（见 [`PURGE_MASKS`]）。
 ///
 /// 顺序有意义：子行先于父行（外键不是 DEFERRABLE）。
-const PURGE_DELETES: &[(&str, &str)] = &[
+///
+/// 本切片只含 relations 规范表之前的域（sessions/device_keys/messages/media）；
+/// relations 规范表的 7 条方向 DELETE 见
+/// [`wxlike_relations::account_purge::purge_account_relations_via`]，
+/// 其余 relations 平台专属表见 [`PURGE_DELETES_AFTER_RELATIONS`]。
+const PURGE_DELETES_BEFORE_RELATIONS: &[(&str, &str)] = &[
     // 会话与一次性凭证。会话在 `request_delete` 里已经撤过，这里是兜底：
     // 任何"清账之后又冒出来的会话行"都必须在这一步消失。
     ("sessions", "DELETE FROM sessions WHERE user_id = ?1"),
@@ -310,16 +331,16 @@ const PURGE_DELETES: &[(&str, &str)] = &[
     // 表里的媒体行删掉就再也取不到；字节本体由媒体域自己的 GC 回收——
     // 平台的 MediaStore 接口没有 delete，这里不越界造一个。
     ("media", "DELETE FROM media WHERE uploader = ?1"),
-    ("relations", "DELETE FROM friends WHERE user_id = ?1"),
-    ("relations", "DELETE FROM friends WHERE friend_id = ?1"),
-    ("relations", "DELETE FROM blocks WHERE user_id = ?1"),
-    ("relations", "DELETE FROM blocks WHERE blocked_id = ?1"),
-    (
-        "relations",
-        "DELETE FROM friend_requests WHERE from_uid = ?1",
-    ),
-    ("relations", "DELETE FROM friend_requests WHERE to_uid = ?1"),
-    ("relations", "DELETE FROM group_members WHERE user_id = ?1"),
+];
+
+/// relations 规范表（friends/blocks/friend_requests/group_members）的 7 条方向
+/// DELETE 已下沉到
+/// [`wxlike_relations::account_purge::purge_account_relations_via`]（#571 方向 3），
+/// 由 [`purge_rows`] 在 [`PURGE_DELETES_BEFORE_RELATIONS`] 与本切片之间按原顺序调用。
+/// 以下是其余 relations 标签的平台专属表（group_mutes / group_join_requests /
+/// group_invites / community_members / channel_role 及内容互动表等）；它们不在
+/// relations 规范 schema 内，仍由平台仓储逐字执行，顺序与原列表一致。
+const PURGE_DELETES_AFTER_RELATIONS: &[(&str, &str)] = &[
     ("relations", "DELETE FROM group_mutes WHERE user_id = ?1"),
     (
         "relations",
@@ -382,7 +403,8 @@ const PURGE_DELETES: &[(&str, &str)] = &[
 
 /// 仅 SQLite 存在的清理语句：`call_session` 是服务端通话信令运行期状态机，
 /// PG 侧无同名落点（`storage::SERVER_RUNTIME_TABLES` 显式豁免），故不能放进
-/// 双后端共用的 [`PURGE_DELETES`]，否则 PG 注销事务会因表不存在整体回滚（#635 P1-4）。
+/// 双后端共用的 `PURGE_DELETES_BEFORE_RELATIONS` / `PURGE_DELETES_AFTER_RELATIONS`
+/// 列表，否则 PG 注销事务会因表不存在整体回滚（#635 P1-4）。
 const PURGE_DELETES_SQLITE_ONLY: &[(&str, &str)] = &[
     ("calls", "DELETE FROM call_session WHERE caller_id = ?1"),
     ("calls", "DELETE FROM call_session WHERE callee_id = ?1"),

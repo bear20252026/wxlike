@@ -20,6 +20,7 @@
 
 use rand::RngCore as _;
 
+pub mod account_purge;
 pub mod exec;
 pub mod friend;
 pub mod governance;
