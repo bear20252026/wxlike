@@ -6,8 +6,8 @@
 
 > **状态更新（2026-12-19）**：
 > - **R2 已处理**：`production-release` 环境已由 admin 创建，部署分支策略设为仅允许 `main`（`deployment_branch_policy.custom_branch_policies=true`，policy: `main`/branch）。
-> - **R3 仍待 owner**：`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` / `TAURI_UPDATER_PUBKEY` 需要 owner 提供真实签名密钥值后写入（GitHub secrets 不可读回，不能代生成/代写）；未写入前 `release.yml` 的 "require the updater signing key" 步骤仍会 fail-fast，尚不能 dry-run 发版。
-> - R1 首次 `workflow_dispatch` dry-run（`publish=false`）仍需在 R3 完成后由 admin 执行。
+> - **R3 已处理（2026-12-19）**：使用 `tauri-cli 2.13.1` 的 `tauri signer generate` 生成桌面 updater 签名密钥对，三个 secrets 已写入 `production-release` 环境（environment 级）：`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` / `TAURI_UPDATER_PUBKEY`（`gh secret list --env production-release` 已确认）。私钥与口令已有离线/云端备份（由 owner 保管），未写入仓库。密钥值本身不在本文件记录。
+> - R1 首次 `workflow_dispatch` dry-run（`publish=false`）现在可以执行（由 admin 发起）。
 
 ---
 
