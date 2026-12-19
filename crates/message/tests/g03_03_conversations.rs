@@ -116,6 +116,33 @@ fn scope_limits_the_page_to_conversations_the_caller_may_see() {
 }
 
 #[test]
+fn empty_only_scope_is_an_explicit_empty_set_not_all_conversations() {
+    let s = store();
+    send(&s, "g-a", 1, "hello", &["bob"]);
+    send(&s, "g-b", 1, "secret", &["bob"]);
+
+    // `Only(&[])` 是显式空集（与 PG `AND FALSE` 对齐），不能退化成空条件而列出全量。
+    let empty: Vec<String> = Vec::new();
+    let rows = list(
+        &s,
+        "bob",
+        ConversationScope::Only(&empty),
+        Default::default(),
+    );
+    assert!(
+        rows.is_empty(),
+        "Only(&[]) 必须返回 0 条，实际 {} 条",
+        rows.len()
+    );
+
+    // 对照：All 不受影响，仍能看到两条。
+    assert_eq!(
+        list(&s, "bob", ConversationScope::All, Default::default()).len(),
+        2
+    );
+}
+
+#[test]
 fn filters_actually_change_the_result_set() {
     let s = store();
     for cid in ["g-1", "g-2", "g-3"] {

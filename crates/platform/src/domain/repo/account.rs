@@ -57,17 +57,61 @@ pub(in crate::domain) fn open_delete_job(
     .optional()
 }
 
-/// 钱包余额。用 SQL 的 COALESCE 表达"没有钱包行就是 0"，不在 Rust 里
-/// `unwrap_or(0)`——那种写法会把"读库失败"也读成 0（然后真的去删钱包）。
-pub(in crate::domain) fn wallet_balance(
+/// 注销事务内**锁定钱包行**并返回余额（#652 子域 C：先查后删的并发窗口）。
+///
+/// * PG：`SELECT ... FOR UPDATE` 锁住 `wallets` 行，并发入账/领红包的
+///   `UPDATE wallets` 会在该行上排队，直到本注销事务提交或回滚；锁内读到的
+///   余额就是删钱包前的最终值，余额非零必然被 [`super::super::account`] 的
+///   `run_delete_job` 拦下，不会出现"检查为 0、删除前被入账"的竞态。
+/// * SQLite：不生成 `FOR UPDATE`（SQLite 语法不支持）；注销跑在 `with_tx`
+///   写事务里，单写锁 + 事务快照已提供同等串行性。
+///
+/// 没有钱包行时返回 0（"无钱包即无余额"是业务语义；查询本身的错误经 `?` 传播，
+/// 不会被当成 0 吞掉）。
+pub(in crate::domain) fn lock_wallet_balance(
     conn: &StorageConnection<'_>,
     user_id: &str,
 ) -> Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE((SELECT balance FROM wallets WHERE user_id = ?1), 0)",
-        params![user_id],
-        |r: &StorageRow<'_>| r.get(0),
-    )
+    let sql = if conn.dialect() == StorageDialect::Postgres {
+        "SELECT balance FROM wallets WHERE user_id = ?1 FOR UPDATE"
+    } else {
+        "SELECT balance FROM wallets WHERE user_id = ?1"
+    };
+    let balance = conn
+        .query_row(sql, params![user_id], |r: &StorageRow<'_>| r.get::<_, i64>(0))
+        .optional()?;
+    // `.optional()?` 已把“无钱包行”转为 `Ok(None)`、查询错误经 `?` 传播；
+    // 这里仅把“无行”这一业务语义显式映射为 0（用 `unwrap_or(0)`，不用
+    // `unwrap_or_default()` 掩盖错误）。
+    Ok(balance.unwrap_or(0))
+}
+
+/// 注销事务内**锁定未结算红包托管行**并返回托管金额（#652 子域 C）。
+///
+/// PG 先对该用户名下 `status='open' AND total > claimed_total` 的红包行加
+/// `FOR UPDATE`：并发领取（`update_claim` 会 `UPDATE redpackets ... WHERE id=?`）
+/// 与过期退款都会在这些行上排队，锁释放前托管集合不会变化；随后再聚合
+/// [`super::wallet::unsettled_escrow`]，读到的是持锁稳定值。SQLite 不支持
+/// `FOR UPDATE`，沿用写事务串行语义。
+pub(in crate::domain) fn lock_unsettled_escrow(
+    conn: &StorageConnection<'_>,
+    user_id: &str,
+) -> Result<i64> {
+    if conn.dialect() == StorageDialect::Postgres {
+        // 只锁行、不取值：用 prepare/query_map 显式执行并遍历消费全部行，
+        // 确保 SELECT 真正发出、行被取回，FOR UPDATE 行锁在事务结束前持有
+        // （execute 走 sqlx execute，对返回行 SELECT 的游标消费语义不如
+        // query_map 明确）；聚合在锁后于同一事务连接执行。
+        let stmt = conn.prepare(
+            "SELECT id FROM redpackets WHERE from_uid = ?1 AND status = 'open' \
+             AND total > claimed_total FOR UPDATE",
+        )?;
+        let rows = stmt.query_map(params![user_id], |_r: &StorageRow<'_>| Ok(()))?;
+        for row in rows {
+            row?;
+        }
+    }
+    super::wallet::unsettled_escrow(conn, user_id)
 }
 
 /// 一条只带一个用户 id 参数的查询 → JSON 数组，列名由调用方给。
@@ -349,6 +393,28 @@ const PURGE_DELETES_BEFORE_RELATIONS: &[(&str, &str)] = &[
 /// 合计并入 `"relations"` 桶。以下是其余域（commerce/content/search_index/
 /// preferences）的平台内联 DELETE，顺序与原列表一致。
 const PURGE_DELETES_AFTER_RELATIONS: &[(&str, &str)] = &[
+    // ── 关系域 ACL / 好友标签残余（#652 子域 C）────────────────────────────
+    // 规范 7 条与 14 张标签表已由 relations 薄端口覆盖；ACS 与好友私有标签不在
+    // 其中，这里补齐，避免注销后残留可被用来推断关系的访问位/标签。
+    // friend_acs 两个方向：本人对他人的授权位，以及他人对本人的授权位。
+    ("relations", "DELETE FROM friend_acs WHERE user_id = ?1"),
+    ("relations", "DELETE FROM friend_acs WHERE peer_id = ?1"),
+    // friend_policy 是本人的默认访问位（无 peer 列，只删本人行）。
+    ("relations", "DELETE FROM friend_policy WHERE user_id = ?1"),
+    // 群成员细粒度位：按成员归属删除（群本身保留，群成员行已在规范端口删除）。
+    ("relations", "DELETE FROM group_member_acs WHERE user_id = ?1"),
+    // 好友私有标签：本人打的标签（user_id）与他人打在本人身上的标签（friend_id）
+    // 两个方向都清——好友关系已双向物理删除，标签是该关系的派生数据，无法定保留。
+    ("relations", "DELETE FROM friend_tag WHERE user_id = ?1"),
+    ("relations", "DELETE FROM friend_tag WHERE friend_id = ?1"),
+    // ── 身份域会话/扫码/幂等残余（#652 子域 C）────────────────────────────
+    // 会话侧车（auth_level/features/serial）：访问会话已在 BEFORE 段删除，
+    // 侧车按 user_id 显式清，避免 PG 上 identity_session_meta 残留。
+    ("sessions", "DELETE FROM identity_session_meta WHERE user_id = ?1"),
+    // 扫码登录票归属：哪张票是谁建的，属登录凭据派生数据，注销即清。
+    ("sessions", "DELETE FROM qr_ticket_creator WHERE creator = ?1"),
+    // 通用幂等回执：按 (user_id, key) 归属，注销后重放历史不应保留。
+    ("commerce", "DELETE FROM idempotency WHERE user_id = ?1"),
     ("commerce", "DELETE FROM wallet_idem WHERE user_id = ?1"),
     // 余额非零在 `run_delete_job` 里就被拒绝了，走到这里必须是 0。
     ("commerce", "DELETE FROM wallets WHERE user_id = ?1"),
@@ -440,7 +506,8 @@ pub(in crate::domain) fn throttle_reset(conn: &StorageConnection<'_>, bucket: &s
 #[cfg(test)]
 mod pg_tests {
     use super::{
-        deleted_at, open_delete_job, purge_rows, throttle_check, throttle_record, wallet_balance,
+        deleted_at, lock_unsettled_escrow, lock_wallet_balance, open_delete_job, purge_rows,
+        throttle_check, throttle_record,
     };
     use crate::storage::params;
     use crate::storage::StorageProfile;
@@ -470,7 +537,8 @@ mod pg_tests {
         })
         .expect("tx commit");
         let conn = db.acquire();
-        assert_eq!(wallet_balance(&conn, user).expect("wallet"), 0);
+        // 无钱包行时锁 helper 返回 0（PG 自动提交下 FOR UPDATE 仅锁空集，语句结束即释放）。
+        assert_eq!(lock_wallet_balance(&conn, user).expect("wallet"), 0);
         assert_eq!(deleted_at(&conn, user).expect("deleted"), None);
         let counts = purge_rows(&conn, user).expect("purge");
         assert!(counts.iter().all(|(_, n)| *n == 0));
@@ -501,6 +569,64 @@ mod pg_tests {
             .with_tx(|conn| throttle_check(conn, bucket, limit, 1_100))
             .is_err());
     }
+
+    /// #652 子域 C：注销事务的钱包/托管行锁在 PG 上必须是合法 SQL 且能读到
+    /// 锁内余额。真正的并发串行化由 `SELECT ... FOR UPDATE` 行锁保证（并发
+    /// `UPDATE wallets`/`UPDATE redpackets` 在同一行上排队）；这里真实播种一条
+    /// open 红包，验证 FOR UPDATE 锁语句命中行、适配器占位符转换与锁内聚合，
+    /// 避免 FOR UPDATE 被 pg_sql 重写坏或只测空集语法。
+    #[test]
+    fn postgres_delete_job_wallet_and_escrow_locks() {
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
+        let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
+        let user = "pg-purge-lock-user";
+        let packet = "pg-purge-lock-rp";
+        db.with_tx(|conn| {
+            // 清理上一轮残留，保持 FK 安全顺序：先红包（子表 ON DELETE CASCADE），
+            // 再钱包，最后用户。
+            conn.execute("DELETE FROM redpackets WHERE from_uid = ?1", params![user])?;
+            conn.execute("DELETE FROM wallets WHERE user_id = ?1", params![user])?;
+            conn.execute("DELETE FROM users WHERE id = ?1", params![user])?;
+            conn.execute(
+                "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, created_at) \
+                 VALUES(?1, ?2, 's', 'h', 1, ?3)",
+                params![user, user, 1_i64],
+            )?;
+            conn.execute(
+                "INSERT INTO wallets(user_id, balance) VALUES(?1, ?2)",
+                params![user, 50_i64],
+            )?;
+            // 真实播种一条 open 红包：total=300、claimed_total=0，满足 PG 必填列。
+            conn.execute(
+                "INSERT INTO redpackets(id, from_uid, conv_id, total, count, claimed, \
+                 claimed_total, claimers, memo, status, created_at, expire_at) \
+                 VALUES(?1, ?2, 'c1', 300, 3, 0, 0, '[]', '', 'open', 1000, 9999999999999)",
+                params![packet, user],
+            )?;
+            assert_eq!(lock_wallet_balance(conn, user)?, 50);
+            // FOR UPDATE 锁语句真实命中 open 行，锁内聚合托管金额 = 300。
+            assert_eq!(lock_unsettled_escrow(conn, user)?, 300);
+            // 过期清扫后 status='expired'，锁查询只锁 open 行，托管聚合归 0。
+            conn.execute(
+                "UPDATE redpackets SET status = 'expired' WHERE id = ?1",
+                params![packet],
+            )?;
+            assert_eq!(lock_unsettled_escrow(conn, user)?, 0);
+            Ok(())
+        })
+        .expect("lock tx commit");
+        // 清理种子，避免污染共享 PG 库；FK 安全顺序：先 redpackets（其子表
+        // redpacket_claims 为 ON DELETE CASCADE），再 wallets，最后 users。
+        db.with_tx(|conn| {
+            conn.execute("DELETE FROM redpackets WHERE from_uid = ?1", params![user])?;
+            conn.execute("DELETE FROM wallets WHERE user_id = ?1", params![user])?;
+            conn.execute("DELETE FROM users WHERE id = ?1", params![user])?;
+            Ok(())
+        })
+        .expect("cleanup");
+    }
 }
 
 #[cfg(test)]
@@ -508,7 +634,7 @@ mod sqlite_purge_tests {
     //! 平台侧接线测试：14 条 relations 标签 DELETE 经 relations 薄端口执行并并入
     //! `"relations"` 域桶；逐表方向/隔离/幂等的等价覆盖在 relations crate 的
     //! `account_purge` 单测里，这里只守平台 `purge_rows` 的端口接线与桶汇总。
-    use super::purge_rows;
+    use super::{lock_unsettled_escrow, lock_wallet_balance, purge_rows};
     use crate::storage::{params, StorageProfile};
     use crate::Db;
 
@@ -517,14 +643,94 @@ mod sqlite_purge_tests {
             .unwrap_or_else(|e| panic!("{sql} 读不出来: {e}"))
     }
 
+    /// 按真实外键顺序播种标签子行的父行（#652 子域 C）：连接在打开时已置
+    /// `PRAGMA foreign_keys = ON`（见 storage.rs），这里显式再置一次以锁定意图，
+    /// 绝不在测试里关闭约束。先 users，再 groups/communities/publishers/articles/
+    /// video_posts/moments/statuses/sticker_packs/stickers，最后才是标签子行。
+    fn seed_label_parents(conn: &crate::storage::StorageConnection<'_>) {
+        for id in ["u1", "u2", "u3", "creator1", "fan1"] {
+            conn.execute(
+                "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, created_at) \
+                 VALUES(?1, ?1, 's', 'h', 1, 1000)",
+                params![id],
+            )
+            .expect("seed user");
+        }
+        conn.execute(
+            "INSERT INTO groups(id, name, owner_uid, created_at) VALUES('g1','g1','u1',1000)",
+            params![],
+        )
+        .expect("seed group");
+        conn.execute(
+            "INSERT INTO communities(id, name, owner_uid, created_at) \
+             VALUES('c1','c1','u1',1000)",
+            params![],
+        )
+        .expect("seed community");
+        // channel_role 由 v6 migrate_communities 建表，带 channels 外键与
+        // role CHECK（relations SCHEMA 的无 FK 版本因 IF NOT EXISTS 被跳过），
+        // 故必须先种 channels 父行，role 取合法值 'member'。
+        conn.execute(
+            "INSERT INTO channels(id, community_id, name, created_at) \
+             VALUES('ch1','c1','ch1',1000)",
+            params![],
+        )
+        .expect("seed channel");
+        conn.execute(
+            "INSERT INTO publishers(id, owner, name, created_at) \
+             VALUES('p1','u1','p1',1000)",
+            params![],
+        )
+        .expect("seed publisher");
+        conn.execute(
+            "INSERT INTO articles(id, publisher_id, author, created_at, updated_at) \
+             VALUES('a1','p1','u1',1000,1000)",
+            params![],
+        )
+        .expect("seed article");
+        conn.execute(
+            "INSERT INTO video_posts(id, author, media_id, created_at) \
+             VALUES('v1','u1','m',1000)",
+            params![],
+        )
+        .expect("seed video");
+        conn.execute(
+            "INSERT INTO moments(id, author, created_at) VALUES('m1','u1',1000)",
+            params![],
+        )
+        .expect("seed moment");
+        conn.execute(
+            "INSERT INTO statuses(id, owner, kind, created_at, updated_at, expires_at) \
+             VALUES('s1','u1','text',1000,1000,9999999999999)",
+            params![],
+        )
+        .expect("seed status");
+        conn.execute(
+            "INSERT INTO sticker_packs(id, owner, name, license, created_at) \
+             VALUES('pk1','u1','pk','MIT',1000)",
+            params![],
+        )
+        .expect("seed sticker pack");
+        conn.execute(
+            "INSERT INTO stickers(id, pack_id, media_id, created_at) \
+             VALUES('st1','pk1','m',1000)",
+            params![],
+        )
+        .expect("seed sticker");
+    }
+
     #[test]
     fn purge_rows_runs_relations_labels_port_buckets_and_is_idempotent() {
         let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
-        // 接线测试只验证 DELETE 端口与域桶；关闭外键以便只种标签子行（父表不参与）。
+        // 显式保留外键约束：purge 必须在真实 schema 约束下按子→父顺序删成功，
+        // 而不是靠 PRAGMA foreign_keys = OFF 绕过（#652 子域 C）。
         db.lock()
             .expect("db lock")
-            .execute_batch("PRAGMA foreign_keys = OFF")
-            .expect("fk off");
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .expect("fk on");
+
+        let conn = db.acquire();
+        seed_label_parents(&conn);
 
         let seeds: &[&str] = &[
             "INSERT INTO group_mutes(group_id,user_id,until_ms) VALUES('g1','u1',1000)",
@@ -549,7 +755,6 @@ mod sqlite_purge_tests {
             "INSERT INTO user_stickers(user_id,sticker_id,sort_order,installed_at) \
              VALUES('u1','st1',0,1000)",
         ];
-        let conn = db.acquire();
         for sql in seeds {
             conn.execute(sql, params![]).expect("seed label row");
         }
@@ -607,6 +812,16 @@ mod sqlite_purge_tests {
             ),
             1
         );
+        // groups/communities 因 owner 外键无 CASCADE 而保留（用户行只匿名化），
+        // 标签子行已先于父行删除，FK=ON 下整段 purge 不报错即证明顺序正确。
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM groups WHERE id = ?1", "g1"),
+            1
+        );
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM communities WHERE id = ?1", "c1"),
+            1
+        );
 
         // 幂等：第二次清理 relations 桶为 0，不报错。
         let counts2 = purge_rows(&conn, "u1").expect("purge again");
@@ -616,5 +831,206 @@ mod sqlite_purge_tests {
             .map(|(_, n)| *n)
             .unwrap_or(0);
         assert_eq!(relations2, 0);
+    }
+
+    /// #652 子域 C：注销残余表（ACS/好友标签/会话侧车/扫码票/通用幂等）必须被
+    /// 显式清掉，且按用户隔离；域摘要桶形状保持 `Vec<(domain, n)>` 不变。
+    #[test]
+    fn purge_rows_clears_acs_tag_session_qr_idempotency_residuals() {
+        let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
+        db.lock()
+            .expect("db lock")
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .expect("fk on");
+        let conn = db.acquire();
+        for id in ["u1", "u2"] {
+            conn.execute(
+                "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, created_at) \
+                 VALUES(?1, ?1, 's', 'h', 1, 1000)",
+                params![id],
+            )
+            .expect("seed user");
+        }
+        // u1 残余行：ACS 两方向 + 本人默认策略 + 群 ACL + 好友标签两方向。
+        conn.execute(
+            "INSERT INTO friend_acs(user_id, peer_id, mode_want, mode_given, updated_at) \
+             VALUES('u1','peer1','','',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO friend_acs(user_id, peer_id, mode_want, mode_given, updated_at) \
+             VALUES('peer2','u1','','',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO friend_policy(user_id, access_auth, access_anon, updated_at) \
+             VALUES('u1','','',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO group_member_acs(group_id, user_id, mode_want, mode_given, updated_at) \
+             VALUES('g1','u1','','',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO friend_tag(user_id, friend_id, tag, created_at) \
+             VALUES('u1','f1','t1',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO friend_tag(user_id, friend_id, tag, created_at) \
+             VALUES('f2','u1','t2',1000)",
+            params![],
+        )
+        .unwrap();
+        // 身份域残余。
+        conn.execute(
+            "INSERT INTO identity_session_meta(sid, user_id, issued_at, expires_at) \
+             VALUES('s1','u1',1000,9999999999999)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO qr_ticket_creator(ticket_id, creator, verifier, created_at) \
+             VALUES('t1','u1','v',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO idempotency(user_id, key, request_hash, response, created_at) \
+             VALUES('u1','k1','h','{}',1000)",
+            params![],
+        )
+        .unwrap();
+        // u2 隔离行：必须原样保留。
+        conn.execute(
+            "INSERT INTO friend_acs(user_id, peer_id, mode_want, mode_given, updated_at) \
+             VALUES('u2','peer9','','',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO friend_tag(user_id, friend_id, tag, created_at) \
+             VALUES('u2','f9','t9',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO identity_session_meta(sid, user_id, issued_at, expires_at) \
+             VALUES('s2','u2',1000,9999999999999)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO qr_ticket_creator(ticket_id, creator, verifier, created_at) \
+             VALUES('t2','u2','v',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO idempotency(user_id, key, request_hash, response, created_at) \
+             VALUES('u2','k2','h','{}',1000)",
+            params![],
+        )
+        .unwrap();
+
+        let counts = purge_rows(&conn, "u1").expect("purge residuals");
+        let bucket = |name: &str| {
+            counts
+                .iter()
+                .find(|(d, _)| *d == name)
+                .map(|(_, n)| *n)
+                .unwrap_or(0)
+        };
+        // relations：friend_acs 2 + friend_policy 1 + group_member_acs 1 + friend_tag 2 = 6。
+        assert_eq!(bucket("relations"), 6);
+        // sessions：identity_session_meta 1 + qr_ticket_creator 1 = 2。
+        assert_eq!(bucket("sessions"), 2);
+        // commerce：idempotency 1（wallet_idem/wallets 为 0）。
+        assert_eq!(bucket("commerce"), 1);
+
+        for (table, where_col) in [
+            ("friend_acs", "user_id = 'u1' OR peer_id = 'u1'"),
+            ("friend_policy", "user_id = 'u1'"),
+            ("group_member_acs", "user_id = 'u1'"),
+            ("friend_tag", "user_id = 'u1' OR friend_id = 'u1'"),
+            ("identity_session_meta", "user_id = 'u1'"),
+            ("qr_ticket_creator", "creator = 'u1'"),
+            ("idempotency", "user_id = 'u1'"),
+        ] {
+            let n: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE {where_col}"),
+                    params![],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "{table} 的 u1 残余行应被清空");
+        }
+        // u2 行保留（用户隔离）。
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM friend_acs WHERE user_id = ?1", "u2"),
+            1
+        );
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM friend_tag WHERE user_id = ?1", "u2"),
+            1
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM identity_session_meta WHERE user_id = ?1",
+                "u2"
+            ),
+            1
+        );
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM qr_ticket_creator WHERE creator = ?1", "u2"),
+            1
+        );
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM idempotency WHERE user_id = ?1", "u2"),
+            1
+        );
+        // 幂等：第二次清理全部 0。
+        let again = purge_rows(&conn, "u1").expect("purge again");
+        assert!(again.iter().all(|(_, n)| *n == 0));
+    }
+
+    /// #652 子域 C：SQLite 下钱包/托管"锁"helper 走普通读（不生成 FOR UPDATE），
+    /// 但必须如实返回余额/托管额，供 `run_delete_job` 在事务内拦截非零钱包与未结托管。
+    #[test]
+    fn sqlite_wallet_and_escrow_locks_report_values() {
+        let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
+        let conn = db.acquire();
+        conn.execute(
+            "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, created_at) \
+             VALUES('u1','u1','s','h',1,1000)",
+            params![],
+        )
+        .unwrap();
+        // 无钱包行 = 0，且不报错（查询错误仍经 ? 传播）。
+        assert_eq!(lock_wallet_balance(&conn, "u1").expect("wallet lock"), 0);
+        conn.execute("INSERT INTO wallets(user_id, balance) VALUES('u1', 100)", params![])
+            .unwrap();
+        assert_eq!(lock_wallet_balance(&conn, "u1").expect("wallet lock"), 100);
+
+        conn.execute(
+            "INSERT INTO redpackets(id, from_uid, conv_id, total, count, claimed, \
+             claimed_total, claimers, memo, status, created_at, expire_at) \
+             VALUES('rp1','u1','c1',300,3,0,0,'[]','','open',1000,9999999999999)",
+            params![],
+        )
+        .unwrap();
+        assert_eq!(lock_unsettled_escrow(&conn, "u1").expect("escrow lock"), 300);
+        // 过期清扫退款后 status='expired'，不再计入未结托管。
+        conn.execute("UPDATE redpackets SET status = 'expired' WHERE id = 'rp1'", params![])
+            .unwrap();
+        assert_eq!(lock_unsettled_escrow(&conn, "u1").expect("escrow lock"), 0);
     }
 }

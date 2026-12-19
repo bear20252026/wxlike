@@ -57,11 +57,11 @@ use wxlike_security::privacy::{
 use super::repo::account as account_repo;
 use super::repo::account::{
     anonymize_user, deleted_at, export_contacts, export_ledger, export_media, export_messages,
-    export_profile, export_user_settings, mask_rows, open_delete_job, purge_rows, wallet_balance,
+    export_profile, export_user_settings, lock_unsettled_escrow, lock_wallet_balance, mask_rows,
+    open_delete_job, purge_rows,
 };
 use super::repo::account_jobs;
 use super::repo::preferences as pref_repo;
-use super::repo::wallet::unsettled_escrow;
 use crate::domain::repo::sessions::BackendSessionsRepo;
 use crate::domain::repo::users::BackendUsersRepo;
 
@@ -490,13 +490,17 @@ impl Platform {
                 return Err(PlatformError::Blocked("deletion was never scheduled"));
             }
             // 余额没清零就不清钱包：静默销毁余额是不可接受的"清理成功"。
-            if wallet_balance(conn, &job.user_id)? != 0 {
+            // PG 下 `lock_wallet_balance` 先 `SELECT ... FOR UPDATE` 锁住钱包行，
+            // 并发入账/领红包的写事务会在该行排队，锁内读到的余额即删钱包前的
+            // 最终值，消除"先查后删"竞态（#652 子域 C）；SQLite 走写事务串行语义。
+            if lock_wallet_balance(conn, &job.user_id)? != 0 {
                 return Err(PlatformError::Blocked("wallet not empty"));
             }
             // 余额为 0 但仍有未结算红包托管（未过期/未退款）时也不许注销：
             // 否则 wallets 行被删，后续过期退款打到不存在的钱包，托管金凭空消失
-            // （#635 P1-4）。先跑红包过期巡检把托管退清，再重试注销作业。
-            if unsettled_escrow(conn, &job.user_id)? > 0 {
+            // （#635 P1-4）。PG 下先锁未结红包行再聚合，并发领取/退款无法在检查
+            // 与删除之间改动托管集合。先跑红包过期巡检把托管退清，再重试注销作业。
+            if lock_unsettled_escrow(conn, &job.user_id)? > 0 {
                 return Err(PlatformError::Blocked("redpacket escrow not settled"));
             }
             let counts = purge_rows(conn, &job.user_id)?;
