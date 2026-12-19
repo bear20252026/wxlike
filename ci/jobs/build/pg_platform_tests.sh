@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # pg_platform_tests.sh —— 在真实 PostgreSQL 上跑 PG 测试：
-#   1. wxlike-platform 的 PG 仓储测试（postgres_/pg_ 族）；
-#   2. wxlike-server identity_mount 的真实 HTTP 链路（server/tests/pg_identity_http.rs
-#      与 server/tests/pg_identity_sms_qr.rs，postgres_ 族：QR 建票→绑定→轮询→刷新
-#      旋转/重放撤销；SMS challenge/verify 与 fail-closed/冷却；qr_exchange→session
-#      签发 + refresh 轮换/重放吊销）。
+#   1. wxlike-platform 的 PG 仓储测试（postgres_/pg_ 族，--lib）；
+#   2. wxlike-server 集成测试中所有声明了 `postgres_` 测试函数的二进制
+#      （自动发现 server/tests/*.rs 中含 `postgres_` 测试函数声明的文件，替代硬编码
+#      白名单；新增 server/tests/pg_*.rs 且内含 postgres_ 测试即自动纳入，不写死名称）；
+#   3. wxlike-message 原生 PG 仓储测试：自动发现 crates/message/tests/postgres_*.rs
+#      全部测试二进制（新增 postgres_*.rs 文件自动纳入，不写死名称/数量），
+#      逐个 `cargo test --test <bin> -- postgres_` 并聚合。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -24,7 +26,12 @@
 #
 # 汇总行（可 grep）：
 #   PG-PLATFORM-TESTS: passed=N failed=M ignored=K
-#   PG-SERVER-TESTS:   passed=N failed=M ignored=K
+#   PG-SERVER-TESTS:   binaries=(...) passed=N failed=M ignored=K
+#   PG-MESSAGE-TESTS:  binaries=(...) passed=N failed=M ignored=K
+#
+# 反作弊约定（#657）：禁止硬编码测试二进制白名单（新增 postgres_* 文件必须自动纳入）、
+# 禁止 `|| true`/continue-on-error 吞失败；发现为空、0 选中、0 执行、failed>0 或
+# cargo 退出码非 0 一律 exit 1。
 
 set -euo pipefail
 
@@ -40,11 +47,114 @@ cd "${REPO_ROOT}"
 # 它们不连库、始终通过，计入 passed 不影响结论。
 LOG_FILE="$(mktemp -t pg-platform-tests.XXXXXX.log)"
 SERVER_LOG_FILE=""
-trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}"' EXIT
+MESSAGE_LOG_FILE=""
+BIN_TMP_DIRS=""
+trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
 
 # 回显时抹掉 DSN 密码（与 crates/platform/src/storage.rs 的 mask_pg_url 一致）。
 MASKED_URL="$(printf '%s' "${WXLIKE_TEST_PG_URL}" \
   | sed -E 's#(://[^:/@]+:)[^@]+@#\1***@#')"
+
+# aggregate_result_lines <log_file>
+# 单次 awk 扫描所有 `test result:` 行并累加 passed/failed/ignored，
+# 输出 "passed failed ignored result_line_count"。awk 对空日志也正常退出 0，
+# 不在 set -euo pipefail 下因 grep 无匹配而中断；空日志输出 0 0 0 0，
+# 是否判失败由调用方按 result_line_count / total / executed 决定（不用 `|| true`）。
+aggregate_result_lines() {
+  local log_file="$1"
+  awk '
+    /^test result: / {
+      result_lines += 1
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^[0-9]+$/ && i + 1 <= NF) {
+          kind = $(i + 1)
+          sub(/;$/, "", kind)
+          if (kind == "passed") passed += $i
+          else if (kind == "failed") failed += $i
+          else if (kind == "ignored") ignored += $i
+        }
+      }
+    }
+    END { printf "%d %d %d %d\n", passed + 0, failed + 0, ignored + 0, result_lines + 0 }
+  ' "${log_file}"
+}
+
+# run_test_segment <label> <pkg> <filter> <log_file> <bin...>
+# 逐个二进制执行：每个二进制写独立日志并单独校验（至少一条 `test result:` 且
+# executed>0），避免某个被发现的二进制过滤后 0 测试被其他二进制的汇总掩盖；
+# 跨二进制聚合 passed/failed/ignored。任一二进制 0 选中 / 0 执行 / failed>0 /
+# cargo 非零都在汇总后 exit 1（保持既有失败语义，不吞 cargo 退出码）。
+run_test_segment() {
+  local label="$1" pkg="$2" filter="$3" log_file="$4"
+  shift 4
+  local bins=("$@")
+  local cargo_rc=0 segment_failed=0
+  local total_p=0 total_f=0 total_i=0
+  local bin_dir bin bin_log rc summary bp bf bi br
+  bin_dir="$(mktemp -d -t pg-segment.XXXXXX)"
+  BIN_TMP_DIRS="${BIN_TMP_DIRS} ${bin_dir}"
+
+  for bin in "${bins[@]}"; do
+    bin_log="${bin_dir}/${bin}.log"
+    echo "===== ${label}: cargo test -p ${pkg} --test ${bin} -- ${filter} --test-threads=1 on ${MASKED_URL} =====" \
+      >>"${log_file}"
+    set +e
+    cargo test --locked -p "${pkg}" --test "${bin}" -- "${filter}" --test-threads=1 \
+      >>"${bin_log}" 2>&1
+    rc=$?
+    set -e
+    cat "${bin_log}" >>"${log_file}"
+    if [[ ${rc} -ne 0 ]]; then
+      cargo_rc=${rc}
+      segment_failed=1
+    fi
+
+    summary="$(aggregate_result_lines "${bin_log}")"
+    read -r bp bf bi br <<<"${summary}"
+    total_p=$((total_p + bp))
+    total_f=$((total_f + bf))
+    total_i=$((total_i + bi))
+
+    # 逐二进制校验：br=0（无 test result 行）= 过滤后 0 选中（如编译失败）；
+    # bp+bf=0 = 全被忽略/跳过（0 执行）；bf>0 = 该二进制有失败用例。
+    if [[ "${br}" -eq 0 ]]; then
+      echo "${label}: FAILURE binary=${bin} no test result line (0 selected by ${filter})" >&2
+      segment_failed=1
+    elif [[ $((bp + bf)) -eq 0 ]]; then
+      echo "${label}: FAILURE binary=${bin} 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
+      segment_failed=1
+    elif [[ "${bf}" -ne 0 ]]; then
+      echo "${label}: FAILURE binary=${bin} failed=${bf}" >&2
+      segment_failed=1
+    fi
+  done
+
+  cat "${log_file}"
+
+  local total executed
+  total=$((total_p + total_f + total_i))
+  executed=$((total_p + total_f))
+  echo "${label}: binaries=(${bins[*]}) passed=${total_p} failed=${total_f} ignored=${total_i}"
+
+  if [[ "${total}" -eq 0 ]]; then
+    echo "${label}: FAILURE no tests matched the ${filter} filter (0 selected across all binaries)" >&2
+    exit 1
+  fi
+  if [[ "${segment_failed}" -ne 0 || "${cargo_rc}" -ne 0 ]]; then
+    echo "${label}: FAILURE cargo exit=${cargo_rc}, failed=${total_f}" >&2
+    exit 1
+  fi
+  if [[ "${executed}" -eq 0 ]]; then
+    echo "${label}: FAILURE 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
+    exit 1
+  fi
+  # 成功 OK 由调用方在本函数正常返回后打印字面量（CI 审计测试按源码字面量断言三段 OK）；
+  # 任一失败路径都在上方 exit 1，脚本终止，不会执行到调用方的 OK 回显。
+}
+
+# ---------------------------------------------------------------------------
+# 1) wxlike-platform --lib（postgres_/pg_ 族）
+# ---------------------------------------------------------------------------
 echo "PG-PLATFORM-TESTS: running cargo test -p wxlike-platform --lib on ${MASKED_URL}"
 
 # 不用 set -e 直接跑：cargo 失败时也要解析汇总行并打印日志。
@@ -52,43 +162,29 @@ set +e
 cargo test --locked -p wxlike-platform --lib \
   -- postgres_ pg_ --test-threads=1 \
   >"${LOG_FILE}" 2>&1
-CARGO_RC=$?
+PLATFORM_CARGO_RC=$?
 set -e
 
 # 打印完整测试输出，方便 CI 日志逐条核对。
 cat "${LOG_FILE}"
 
-RESULT_LINE="$(grep -E '^test result: ' "${LOG_FILE}" | tail -n 1 || true)"
-extract() {
-  local pattern="$1"
-  local value
-  # 先抓 “N passed/failed/ignored” 片段，再取数字，避免贪婪 .* 把 27 截成 7。
-  value="$(printf '%s' "${RESULT_LINE}" \
-    | grep -oE "[0-9]+ ${pattern}" \
-    | grep -oE '[0-9]+' \
-    | head -n 1 || true)"
-  printf '%s' "${value:-0}"
-}
+read -r P_PASSED P_FAILED P_IGNORED P_RESULT_LINES <<<"$(aggregate_result_lines "${LOG_FILE}")"
+P_TOTAL=$((P_PASSED + P_FAILED + P_IGNORED))
+P_EXECUTED=$((P_PASSED + P_FAILED))
 
-PASSED="$(extract passed)"
-FAILED="$(extract failed)"
-IGNORED="$(extract ignored)"
-TOTAL=$((PASSED + FAILED + IGNORED))
-EXECUTED=$((PASSED + FAILED))
+echo "PG-PLATFORM-TESTS: passed=${P_PASSED} failed=${P_FAILED} ignored=${P_IGNORED} result_lines=${P_RESULT_LINES}"
 
-echo "PG-PLATFORM-TESTS: passed=${PASSED} failed=${FAILED} ignored=${IGNORED}"
-
-if [[ "${TOTAL}" -eq 0 ]]; then
+if [[ "${P_TOTAL}" -eq 0 ]]; then
   echo "PG-PLATFORM-TESTS: FAILURE no tests matched the postgres_/pg_ filter (0 selected)" >&2
   exit 1
 fi
 
-if [[ "${FAILED}" -ne 0 || "${CARGO_RC}" -ne 0 ]]; then
-  echo "PG-PLATFORM-TESTS: FAILURE cargo exit=${CARGO_RC}, failed=${FAILED}" >&2
+if [[ "${P_FAILED}" -ne 0 || "${PLATFORM_CARGO_RC}" -ne 0 ]]; then
+  echo "PG-PLATFORM-TESTS: FAILURE cargo exit=${PLATFORM_CARGO_RC}, failed=${P_FAILED}" >&2
   exit 1
 fi
 
-if [[ "${EXECUTED}" -eq 0 ]]; then
+if [[ "${P_EXECUTED}" -eq 0 ]]; then
   echo "PG-PLATFORM-TESTS: FAILURE 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
   exit 1
 fi
@@ -96,113 +192,57 @@ fi
 echo "PG-PLATFORM-TESTS: OK"
 
 # ---------------------------------------------------------------------------
-# server identity_mount HTTP 链路（真实 PG）：
-#   pg_identity_http    —— QR 建票→绑定→轮询→刷新旋转/重放撤销；
-#   pg_identity_sms_qr —— SMS challenge/verify 端口往返 + HTTP fail-closed/冷却，
-#                          qr_exchange→平台 session 签发 + refresh 轮换/重放吊销；
-#   pg_message_wiring  —— 组合根 PG 读端口装配 + head/fetch/seq_of/conversations 分派；
-#   pg_dual_instance   —— 两个 PG 实例（连接池/端口）共享同一库的无状态分裂：
-#                          跨实例写读、ack 共享、并发追加无重复 seq。
-# 复用同一 WXLIKE_TEST_PG_URL 与已迁移库；只跑 server 集成测试二进制里的 postgres_
-# 族。0 选中 / 0 执行 / 失败同样判失败，避免 env-gated 测试被静默跳过。
+# 2) wxlike-server 集成测试：自动发现声明了 `postgres_` 测试函数的二进制。
+#    替代硬编码 SERVER_BINARIES 白名单：新增 server/tests/pg_*.rs（内含
+#    `pub[(...)] async fn postgres_...` / `async fn postgres_...` / `fn postgres_...`）
+#    会自动纳入；发现为空判失败。
+#    只跑 server 集成测试二进制里的 postgres_ 族。0 选中 / 0 执行 / 失败同样判失败，
+#    避免 env-gated 测试被静默跳过。
 # ---------------------------------------------------------------------------
-SERVER_LOG_FILE="$(mktemp -t pg-server-tests.XXXXXX.log)"
-SERVER_BINARIES=(pg_identity_http pg_identity_sms_qr pg_message_wiring pg_dual_instance)
-SERVER_CARGO_RC=0
-
-echo "PG-SERVER-TESTS: running cargo test -p wxlike-server --test ${SERVER_BINARIES[*]} on ${MASKED_URL}"
-for bin in "${SERVER_BINARIES[@]}"; do
-  echo "----- cargo test --test ${bin} -----" >>"${SERVER_LOG_FILE}"
-  set +e
-  cargo test --locked -p wxlike-server --test "${bin}" \
-    -- postgres_ --test-threads=1 >>"${SERVER_LOG_FILE}" 2>&1
-  rc=$?
-  set -e
-  if [[ ${rc} -ne 0 ]]; then
-    SERVER_CARGO_RC=${rc}
+SERVER_BINS=()
+for test_file in server/tests/*.rs; do
+  if [[ ! -e "${test_file}" ]]; then
+    continue
+  fi
+  # 锚定函数声明行（允许缩进、可选 pub/pub(...) 可见性与 async 修饰），
+  # 避免把注释里的 "postgres_" 字样误判为二进制；GNU/BSD grep -E 均兼容 [[:space:]]。
+  if grep -qE '^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+postgres_[A-Za-z0-9_]+[[:space:]]*\(' \
+    "${test_file}"; then
+    SERVER_BINS+=("$(basename "${test_file}" .rs)")
   fi
 done
 
-cat "${SERVER_LOG_FILE}"
-
-# 每个测试二进制各打印一行 `test result:`；跨二进制累加 passed/failed/ignored。
-SERVER_RESULT_LINES="$(grep -E '^test result: ' "${SERVER_LOG_FILE}" || true)"
-server_sum() {
-  local pattern="$1"
-  printf '%s\n' "${SERVER_RESULT_LINES}" \
-    | grep -oE "[0-9]+ ${pattern}" \
-    | grep -oE '[0-9]+' \
-    | awk '{s += $1} END {print s + 0}' || true
-}
-
-S_PASSED="$(server_sum passed)"
-S_FAILED="$(server_sum failed)"
-S_IGNORED="$(server_sum ignored)"
-S_TOTAL=$((S_PASSED + S_FAILED + S_IGNORED))
-S_EXECUTED=$((S_PASSED + S_FAILED))
-
-echo "PG-SERVER-TESTS: passed=${S_PASSED} failed=${S_FAILED} ignored=${S_IGNORED}"
-
-if [[ "${S_TOTAL}" -eq 0 ]]; then
-  echo "PG-SERVER-TESTS: FAILURE no tests matched the postgres_ filter (0 selected)" >&2
+if [[ "${#SERVER_BINS[@]}" -eq 0 ]]; then
+  echo "PG-SERVER-TESTS: FAILURE no server/tests/*.rs binary declares a postgres_ test fn" >&2
   exit 1
 fi
 
-if [[ "${S_FAILED}" -ne 0 || "${SERVER_CARGO_RC}" -ne 0 ]]; then
-  echo "PG-SERVER-TESTS: FAILURE cargo exit=${SERVER_CARGO_RC}, failed=${S_FAILED}" >&2
-  exit 1
-fi
-
-if [[ "${S_EXECUTED}" -eq 0 ]]; then
-  echo "PG-SERVER-TESTS: FAILURE 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
-  exit 1
-fi
-
+SERVER_LOG_FILE="$(mktemp -t pg-server-tests.XXXXXX.log)"
+run_test_segment "PG-SERVER-TESTS" "wxlike-server" "postgres_" \
+  "${SERVER_LOG_FILE}" "${SERVER_BINS[@]}"
 echo "PG-SERVER-TESTS: OK"
 
-# ---- wxlike-message 原生 PG 仓储（issue #571 方向 2）：真实 PG 并发/水位/归档 ----
-MESSAGE_LOG_FILE="$(mktemp)"
-set +e
-cargo test --locked -p wxlike-message --test postgres_message_store -- postgres_ --test-threads=1 \
-  >"${MESSAGE_LOG_FILE}" 2>&1
-MESSAGE_CARGO_RC=$?
-set -e
+# ---------------------------------------------------------------------------
+# 3) wxlike-message 原生 PG 仓储（issue #571 方向 2 / #652 HIGH 3）：
+#    自动发现 crates/message/tests/postgres_*.rs 全部测试二进制（不得硬编码
+#    测试二进制白名单——曾因只跑单个二进制，导致拆分出的新 postgres_* 测试文件
+#    在 CI 零执行）。发现为空直接判失败；逐个运行并聚合 passed/failed/ignored。
+# ---------------------------------------------------------------------------
+MESSAGE_BINS=()
+for test_file in crates/message/tests/postgres_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    MESSAGE_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
 
-cat "${MESSAGE_LOG_FILE}"
-
-MESSAGE_RESULT_LINE="$(grep -E '^test result: ' "${MESSAGE_LOG_FILE}" | tail -n 1 || true)"
-message_extract() {
-  local pattern="$1"
-  local value
-  value="$(printf '%s' "${MESSAGE_RESULT_LINE}" \
-    | grep -oE "[0-9]+ ${pattern}" \
-    | grep -oE '[0-9]+' \
-    | head -n 1 || true)"
-  printf '%s' "${value:-0}"
-}
-
-M_PASSED="$(message_extract passed)"
-M_FAILED="$(message_extract failed)"
-M_IGNORED="$(message_extract ignored)"
-M_TOTAL=$((M_PASSED + M_FAILED + M_IGNORED))
-M_EXECUTED=$((M_PASSED + M_FAILED))
-
-echo "PG-MESSAGE-TESTS: passed=${M_PASSED} failed=${M_FAILED} ignored=${M_IGNORED}"
-
-if [[ "${M_TOTAL}" -eq 0 ]]; then
-  echo "PG-MESSAGE-TESTS: FAILURE no tests matched the postgres_ filter (0 selected)" >&2
+if [[ "${#MESSAGE_BINS[@]}" -eq 0 ]]; then
+  echo "PG-MESSAGE-TESTS: FAILURE no crates/message/tests/postgres_*.rs test binaries discovered" >&2
   exit 1
 fi
 
-if [[ "${M_FAILED}" -ne 0 || "${MESSAGE_CARGO_RC}" -ne 0 ]]; then
-  echo "PG-MESSAGE-TESTS: FAILURE cargo exit=${MESSAGE_CARGO_RC}, failed=${M_FAILED}" >&2
-  exit 1
-fi
-
-if [[ "${M_EXECUTED}" -eq 0 ]]; then
-  echo "PG-MESSAGE-TESTS: FAILURE 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
-  exit 1
-fi
-
+MESSAGE_LOG_FILE="$(mktemp -t pg-message-tests.XXXXXX.log)"
+run_test_segment "PG-MESSAGE-TESTS" "wxlike-message" "postgres_" \
+  "${MESSAGE_LOG_FILE}" "${MESSAGE_BINS[@]}"
 echo "PG-MESSAGE-TESTS: OK"
+
 exit 0

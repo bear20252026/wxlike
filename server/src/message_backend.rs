@@ -1,24 +1,28 @@
-//! #571 方向 2：server 组合根按 `WXLIKE_STORAGE` 选择消息信箱，并清空 PG 全栈阻塞台账。
+//! #571 方向 2：server 组合根按 `WXLIKE_STORAGE` 选择消息信箱，并诚实维护 PG 全栈阻塞台账。
 //!
 //! ## 装配语义
 //!
 //! * **默认 SQLite 零回归**：`start_stack` 在 SQLite 分支打开同一个 [`MessageStore`]
 //!   实例，经 [`build_message_read_port`] 包成 `Arc<dyn MessageStorePort>`，与
-//!   platform 会话投影（`Platform::with_message_port`）、`crates/net` hub 写路径、
+//!   platform 会话投影（`Platform::with_message_store` shim）、`crates/net` hub 写路径、
 //!   history 读端口同源；端口的 SQLite 适配器委托同一批同步方法，不另开连接、不改写路径。
-//! * **PostgreSQL 原生端口**：`WXLIKE_STORAGE=postgres` + `WXLIKE_PG_URL` 时，
-//!   [`open_message_port`] 经 [`PgMessageStore::open`] 原生 async 连接并包成
-//!   `Arc<dyn MessageStorePort>`；PG 分支**不打开任何 SQLite [`MessageStore`]**，
-//!   hub / platform / history 全部走 PG 端口，避免“读 PG、写 SQLite”的分裂脑。
+//! * **PostgreSQL 原生端口（部分可用，非全栈就绪）**：`WXLIKE_STORAGE=postgres` +
+//!   `WXLIKE_PG_URL` 时，[`open_message_port`] 经 [`PgMessageStore::open`] 原生 async
+//!   连接并包成 `Arc<dyn MessageStorePort>`；PG 分支**不打开任何 SQLite [`MessageStore`]**，
+//!   hub / platform / history 的已端口化读写走 PG 端口。
 //!
-//! ## 阻塞台账已清空（#571 方向 2 收口）
+//! ## fail-closed 边界（#652 CRITICAL 1 恢复）
 //!
-//! 三项历史阻塞均已落地：W1d hub 写路径端口化（#649，`crates/net` mq_hub 依赖
-//! `Arc<dyn MessageStorePort>`）+ 本组合根按 env 切 PG；W1c platform 会话投影经
-//! `Platform::with_message_port` 注入；conversations 设备本地状态的 PG 语义随消息
-//! 端口会话列表落地。故 [`pg_stack_blockers`] 返回空 slice，
-//! [`ensure_stack_message_backend`] 见空列表即对 PG 放行。函数与守卫逻辑保留：
-//! 未来若新增未接通的后端阶段，重新登记条目即可让守卫自动恢复 fail-closed。
+//! PG 目前**只是部分可用**：消息端口只覆盖了部分操作，platform 仍有 SQLite 专属桥接
+//! 方法，`Store`/offline/search/video/media/`GovernanceLinks` 等 sidecar 仍是节点本地
+//! 存储。[`pg_stack_blockers`] 因此**不得返回空 slice**；[`ensure_stack_message_backend`]
+//! 默认对 Postgres fail-closed，在开库/绑端口之前拒绝启动，避免“读 PG、写 SQLite/本地
+//! sidecar”的分裂脑。
+//!
+//! 仅当操作者显式设置 `WXLIKE_PG_PARTIAL_OPT_IN=1`（常量 [`PG_PARTIAL_OPT_IN_ENV`]，
+//! 或调用 [`ensure_stack_message_backend_with_opt_in`] 传 `true`）时，才允许以**部分
+//! PG 栈**启动并打印醒目警告：该模式不代表全栈就绪，多实例历史/离线/成员同步等路径
+//! 仍可能不一致，禁止用于生产多实例。SQLite 始终放行且零回归。
 //!
 //! env 约定只读复用 [`wxlike_platform::storage::StorageProfile`]
 //! （`WXLIKE_STORAGE` / `WXLIKE_PG_URL` / `WXLIKE_DB`），不另造解析、不新增依赖。
@@ -52,33 +56,108 @@ pub fn message_backend_from_profile(profile: StorageProfile) -> anyhow::Result<M
     }
 }
 
-/// PG 全栈剩余阻塞阶段台账（静态能力台账）。
+/// 显式允许“部分 PG 栈”启动的 opt-in 环境变量。
 ///
-/// #571 方向 2 收口后，历史三项阻塞均已落地：
+/// 默认关闭：未设置 / `0` / `false` / `no` 均视为拒绝；只有显式真值
+/// （`1` / `true` / `yes`，大小写与首尾空白不敏感）才放行。该开关只解除启动守卫，
+/// **不改变** PG 仍为部分栈的事实，启动时会打印警告。
+pub const PG_PARTIAL_OPT_IN_ENV: &str = "WXLIKE_PG_PARTIAL_OPT_IN";
+
+/// 纯函数：解析 opt-in 原始值（不读进程 env，便于单测）。
 ///
-/// * **W1d hub 写路径端口化**：#649 后 `crates/net` mq_hub 依赖
-///   `Arc<dyn MessageStorePort>`（append/withdraw/members/stored_ack/sync_hint 全 async
-///   经端口分派），且本组合根 `start_stack` 已按 `WXLIKE_STORAGE` 把 hub 信箱切到 PG 端口；
-/// * **W1c platform 会话投影端口化**：`Platform::open_with(...).with_message_port(...)`
-///   注入后端中立端口，PG 模式不再硬接 SQLite 信箱；
-/// * **conversations 设备本地 PG 语义**：会话列表经 `MessageStorePort::conversations`
-///   的 PG 账号级安全子集 + 设备本地状态语义落地。
-///
-/// 因此返回空 slice；[`ensure_stack_message_backend`] 见空列表即对 PG 放行。
-/// 函数与守卫逻辑刻意保留：未来若出现新的未接通后端阶段，重新向本列表登记条目，
-/// 守卫会自动恢复 fail-closed（**不得在写侧/投影未接通时清空列表强行启动**，
-/// 那会造成“读 PG、写 SQLite”的分裂脑）。
-pub fn pg_stack_blockers() -> &'static [&'static str] {
-    &[]
+/// `None`、空串、`0`/`false`/`no` → `false`；`1` 或 `true`/`yes`（trim 后
+/// ASCII 大小写不敏感，如 `True`/`Yes`/` true `）→ `true`；其余无法识别的值一律
+/// 按关闭处理（fail-closed，不把拼写错误的开关当成显式同意）。
+pub fn pg_partial_opt_in_value(raw: Option<&str>) -> bool {
+    let Some(value) = raw.map(str::trim) else {
+        return false;
+    };
+    value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
 }
 
-/// 全栈启动守卫：PG 阻塞台账非空时 fail-closed，不静默分裂；台账清空后放行。
+/// 从进程 env 读取 opt-in 开关；默认关闭。
 ///
-/// 放在 `start_stack` 最前面（开库、绑 QUIC/HTTP 端口之前），让错误配置快速失败、
-/// 不产生半初始化副作用。SQLite 默认路径始终放行（零回归）；PG 路径在
-/// [`pg_stack_blockers`] 为空（#571 方向 2 收口）后同样放行。守卫机制保留，
-/// 未来重新登记阻塞条目即自动恢复 fail-closed。
+/// 显式 match `std::env::var`：`NotPresent` 视为未设置（关闭）；`NotUnicode`
+/// 属于配置无效，打印明确警告并按 fail-closed 关闭，**不静默吞错**（#657 红线 1）。
+pub fn pg_partial_opt_in_from_env() -> bool {
+    match std::env::var(PG_PARTIAL_OPT_IN_ENV) {
+        Ok(raw) => pg_partial_opt_in_value(Some(&raw)),
+        Err(std::env::VarError::NotPresent) => false,
+        Err(std::env::VarError::NotUnicode(raw)) => {
+            eprintln!(
+                "[wxlike] 警告：{PG_PARTIAL_OPT_IN_ENV} 含非 Unicode 配置（{raw:?}），\
+                 无法解析为显式 opt-in，按 fail-closed 视为关闭；如需受控部分 PG 联调，\
+                 请将其设置为 1 / true / yes。"
+            );
+            false
+        }
+    }
+}
+
+/// PG 全栈剩余阻塞阶段台账（静态能力台账，#652 CRITICAL 1 恢复为非空）。
+///
+/// 以下条目是**真实剩余缺口**，不是历史记录：在对应阶段全部端口化并经真实 PG
+/// 集成测试验证前，本列表必须保持非空，[`ensure_stack_message_backend`] 默认
+/// fail-closed。**禁止通过清空本列表宣称 PG 全栈就绪**（#657 反作弊红线 3）。
+///
+/// 1. **消息操作未全量端口，platform 仍有 SQLite 专属桥接方法**：
+///    `recall_channel_message` 的 `sender_of`/`withdraw_as`
+///    （`crates/platform/src/domain/communities/channels.rs`）、
+///    `sync_mailbox_members`/`sync_channel_members` 的 `reset_member_snapshot`
+///    （`crates/platform/src/domain/groups/core.rs` 与 `communities/channels.rs`）、
+///    `conv_sync` 的 `sync_plan`（`crates/platform/src/domain/read.rs`）、
+///    红包 `append_ephemeral`（`crates/platform/src/domain/wallet.rs`）等仍只存在于
+///    具体 SQLite [`MessageStore`]。`Platform::with_message_port` 已在 PG 装配时清空
+///    platform 私开的 `sqlite_mailbox`，这些路径在 PG 模式下要么返回受控 `Mail`
+///    不可用错误、要么按控制面语义跳过，PG 全栈消息语义不完整。
+/// 2. **节点本地 sidecar 存储未 PG 化**：`wxlike_core::Store` 历史归档正文
+///    （`server/src/history_archive.rs`，多实例下实例 A 写、实例 B 读会得到
+///    `503 history archive pending`）、`wxlike_net::offline::SqliteOffline` 离线队列、
+///    `build_search` 搜索索引、`build_video_state` 视频状态、media 本地目录与
+///    `GovernanceLinks` 治理链接仍为节点本地 SQLite/文件；多实例 PG 部署存在
+///    历史/离线读不一致与 archive pending。
+/// 3. **其余未端口消息操作与设备本地语义**：全量会话偏好、成员快照、五层 sync 指令、
+///    管理员撤回等 SQLite 专属方法尚未进入 [`MessageStorePort`]
+///    （`crates/message/src/port.rs`）；PG 账号级会话投影中的设备本地手动未读、
+///    本机删除墓碑等仍返回默认值，跨实例行为未对齐。
+pub fn pg_stack_blockers() -> &'static [&'static str] {
+    &[
+        "消息操作未全量端口：recall_channel_message(sender_of/withdraw_as)、\
+         sync_mailbox_members/sync_channel_members(reset_member_snapshot)、\
+         conv_sync(sync_plan)、wallet append_ephemeral 等仍只走具体 SQLite MessageStore；\
+         PG 模式下 with_message_port 已清空 sqlite_mailbox，这些路径返回受控不可用/跳过，\
+         PG 消息语义不完整（crates/platform/src/domain/{communities/channels,groups/core,read,wallet}.rs）",
+        "节点本地 sidecar 未 PG 化：wxlike_core::Store 历史归档正文（多实例跨节点读会 \
+         503 history archive pending）、SqliteOffline 离线队列、build_search 搜索索引、\
+         build_video_state 视频状态、media 本地目录、GovernanceLinks 治理链接仍为节点本地 \
+         SQLite/文件，多实例 PG 部署历史/离线读不一致（server/src/history_archive.rs、server/src/stack/mod.rs）",
+        "其余未端口消息操作与设备本地语义：全量会话偏好/成员快照/五层 sync 指令/管理员撤回 \
+         尚未进入 MessageStorePort（crates/message/src/port.rs），PG 设备本地手动未读与本机删除 \
+         墓碑仍为默认值，跨实例语义未对齐",
+    ]
+}
+
+/// 全栈启动守卫：默认对 PG fail-closed；SQLite 始终放行。
+///
+/// 等价于 [`ensure_stack_message_backend_with_opt_in`] 传入
+/// [`pg_partial_opt_in_from_env`]（默认 `false`）。放在 `start_stack` 最前面
+/// （开库、绑 QUIC/HTTP 端口之前），让错误配置快速失败、不产生半初始化副作用。
 pub fn ensure_stack_message_backend(backend: &MessageBackend) -> anyhow::Result<()> {
+    ensure_stack_message_backend_with_opt_in(backend, pg_partial_opt_in_from_env())
+}
+
+/// 纯函数守卫：显式 opt-in 参数版（不读进程 env，便于单测与组合根注入）。
+///
+/// * SQLite：始终 `Ok`（零回归）。
+/// * Postgres 且 [`pg_stack_blockers`] 非空、`allow_partial = false`（默认）：
+///   返回错误，列出剩余阻塞并提示显式 opt-in 开关；不静默分裂。
+/// * Postgres 且 `allow_partial = true`：允许**部分 PG 栈**启动，打印醒目警告
+///   （仍是部分栈、禁止生产多实例），返回 `Ok`。
+/// * Postgres 且台账为空（未来全部接通后）：无论 opt-in 与否均放行。
+pub fn ensure_stack_message_backend_with_opt_in(
+    backend: &MessageBackend,
+    allow_partial: bool,
+) -> anyhow::Result<()> {
     match backend {
         MessageBackend::Sqlite => Ok(()),
         MessageBackend::Postgres { .. } => {
@@ -86,13 +165,22 @@ pub fn ensure_stack_message_backend(backend: &MessageBackend) -> anyhow::Result<
             if blockers.is_empty() {
                 return Ok(());
             }
-            Err(anyhow::anyhow!(
-                "WXLIKE_STORAGE=postgres 已选中，但 PG 全栈写侧尚未接通（{}）；\
-                 为避免“读 PG、写 SQLite”的分裂脑，启动在开库/绑端口前 fail-closed。\
-                 history 读端口与 PgMessageStore 读写原语已就绪；接通上述阶段并清空 \
-                 pg_stack_blockers 后本守卫自动放行。默认后端仍为 sqlite。",
+            if !allow_partial {
+                return Err(anyhow::anyhow!(
+                    "WXLIKE_STORAGE=postgres 已选中，但 PG 全栈仍为部分可用（{}）；\
+                     为避免“读 PG、写 SQLite/节点本地 sidecar”的分裂脑，启动在开库/绑端口前 \
+                     fail-closed。若仅用于受控的部分 PG 联调，可显式设置 {PG_PARTIAL_OPT_IN_ENV}=1 \
+                     放行（启动后仍带警告，不代表全栈就绪，禁止用于生产多实例）；默认后端仍为 sqlite。",
+                    blockers.join("；")
+                ));
+            }
+            eprintln!(
+                "[wxlike] 警告：{PG_PARTIAL_OPT_IN_ENV}=1 显式允许部分 PG 启动；当前 PG 仅部分可用，\
+                 剩余阻塞：{}。本进程不是全栈 PG 部署，多实例历史/离线/成员同步等路径可能不一致，\
+                 禁止用于生产多实例。",
                 blockers.join("；")
-            ))
+            );
+            Ok(())
         }
     }
 }
@@ -201,17 +289,87 @@ mod tests {
     }
 
     #[test]
-    fn guard_allows_sqlite_and_postgres_after_blockers_cleared() {
-        // SQLite 默认路径零回归：始终放行。
-        assert!(ensure_stack_message_backend(&MessageBackend::Sqlite).is_ok());
+    fn pg_stack_blockers_are_honest_and_non_empty() {
+        // #652 CRITICAL 1：禁止通过空列表宣称 PG 全栈就绪。台账必须覆盖三类真实缺口。
+        let blockers = pg_stack_blockers();
+        assert!(
+            !blockers.is_empty(),
+            "PG 阻塞台账必须保持非空（PG 仍为部分可用）"
+        );
+        let joined = blockers.join("\n");
+        for keyword in [
+            "sqlite_mailbox",
+            "reset_member_snapshot",
+            "sync_plan",
+            "append_ephemeral",
+            "Store",
+            "history archive pending",
+            "SqliteOffline",
+            "search",
+            "video",
+            "media",
+            "GovernanceLinks",
+            "MessageStorePort",
+        ] {
+            assert!(
+                joined.contains(keyword),
+                "阻塞台账必须诚实覆盖 {keyword}（实际：{joined}）"
+            );
+        }
+    }
 
-        // #571 方向 2 收口：W1d / W1c / conversations 三阶段落地后台账清空，
-        // PG 全栈组合根放行（纯函数断言，不依赖任何本地 SQLite 文件或 PG 实例）。
-        assert!(pg_stack_blockers().is_empty(), "PG 阻塞台账应已清空");
-        ensure_stack_message_backend(&MessageBackend::Postgres {
+    #[test]
+    fn guard_default_denies_postgres_but_always_allows_sqlite() {
+        let pg = MessageBackend::Postgres {
             url: "postgres://u:p@h/db".into(),
-        })
-        .expect("blockers 清空后 PG 组合根应放行");
+        };
+        // SQLite 默认路径零回归：无论 opt-in 与否都放行。
+        assert!(ensure_stack_message_backend_with_opt_in(&MessageBackend::Sqlite, false).is_ok());
+        assert!(ensure_stack_message_backend_with_opt_in(&MessageBackend::Sqlite, true).is_ok());
+
+        // 默认（allow_partial=false）：PG 台账非空 → fail-closed，错误信息带 opt-in 提示。
+        let err = ensure_stack_message_backend_with_opt_in(&pg, false)
+            .expect_err("默认必须对部分 PG 栈 fail-closed");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(PG_PARTIAL_OPT_IN_ENV),
+            "错误必须提示显式 opt-in 开关: {msg}"
+        );
+        assert!(
+            msg.contains("fail-closed"),
+            "错误必须说明 fail-closed 语义: {msg}"
+        );
+    }
+
+    #[test]
+    fn guard_explicit_opt_in_allows_partial_postgres_with_warning() {
+        let pg = MessageBackend::Postgres {
+            url: "postgres://u:p@h/db".into(),
+        };
+        // 显式 opt-in（纯函数参数 true）：允许部分 PG 启动；警告走 eprintln，不影响 Ok。
+        ensure_stack_message_backend_with_opt_in(&pg, true)
+            .expect("显式 opt-in 后允许受控部分 PG 启动");
+    }
+
+    #[test]
+    fn pg_partial_opt_in_value_parses_explicit_values() {
+        assert!(!pg_partial_opt_in_value(None));
+        assert!(!pg_partial_opt_in_value(Some("")));
+        assert!(!pg_partial_opt_in_value(Some("0")));
+        assert!(!pg_partial_opt_in_value(Some("false")));
+        assert!(!pg_partial_opt_in_value(Some("no")));
+        // 无法识别的值 fail-closed，不把拼写错误当成同意。
+        assert!(!pg_partial_opt_in_value(Some("yesplease")));
+        assert!(pg_partial_opt_in_value(Some("1")));
+        assert!(pg_partial_opt_in_value(Some("true")));
+        assert!(pg_partial_opt_in_value(Some("TRUE")));
+        assert!(pg_partial_opt_in_value(Some("True")));
+        assert!(pg_partial_opt_in_value(Some("yes")));
+        assert!(pg_partial_opt_in_value(Some("YES")));
+        assert!(pg_partial_opt_in_value(Some("Yes")));
+        assert!(pg_partial_opt_in_value(Some(" 1 ")));
+        assert!(pg_partial_opt_in_value(Some(" true ")));
+        assert!(pg_partial_opt_in_value(Some(" Yes ")));
     }
 
     #[test]

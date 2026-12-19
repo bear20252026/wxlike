@@ -26,13 +26,16 @@
 //! `members`（member_snapshot 升序全量名单）、`stored_ack`（device_cursor 单调
 //! UPSERT + 同事务推进 delivery_task）。以上均由 M019/M020 既有表支撑。
 //! 会话列表 `conversations` 另由 M030（G03/0003）的 `session_unread_flag` /
-//! `session_local_delete` 两表支撑设备本地手动未读基线与本机删除恢复窗口，
-//! 并提供 `session_mark_unread` / `session_clear_unread_flag` / `session_local_delete`
-//! / `session_restore_local` / `session_local_delete_get` / `session_list_deleted`
-//! / `session_purge_expired_local_deletes` 原生方法（尚未挂 MessageStorePort）。
-//! 仍留后续批次：`changes` 变更事件流读取、`withdraw_as` / 时间窗撤回、
-//! 成员变更入账（member_log）、conversation_clear 写路径、session_* 方法接入端口
-//! 与 W1d/W1c 接线。
+//! `session_local_delete` 两表 LEFT JOIN 支撑设备本地手动未读基线与本机删除恢复窗口
+//! （读路径在 [`PgMessageStore::conversations`] / `conversations_managed`）。
+//! 早期 `pg_store_write.rs` 里的 7 个 `session_*` 写方法（mark_unread /
+//! clear_unread_flag / local_delete / restore_local / local_delete_get /
+//! list_deleted / purge_expired）从未挂到 `MessageStorePort`，也无任何 server
+//! 生产调用（全仓仅 PG 集成测试引用），按 #657 反死代码红线已删除；设备本地
+//! 会话写语义的活实现是 SQLite 侧 [`crate::MessageStore`] 的 `session_manage.rs`
+//! （桌面 Tauri 桥与 g03 测试覆盖）。PG 侧如需这些写入口，必须先挂到真实生产
+//! 路径（端口 + server handler），不得只在具体类型上留死方法。
+//! 仍留后续批次：W1d/W1c 接线。
 
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
@@ -43,7 +46,7 @@ use crate::model::{
 };
 use crate::{
     ConvPrefs, ConversationCursor, ConversationFilter, ConversationPage, ConversationRow,
-    ConversationScope, LocalDeleteState, DELETE_RECOVER_WINDOW_MS, MAX_SCOPE_CONVERSATIONS,
+    ConversationScope, MAX_SCOPE_CONVERSATIONS,
 };
 
 /// mailbox SELECT 列顺序，必须与 [`row_to_mail`] 的下标一致（同 SQLite `MAIL_COLS`）。
@@ -71,6 +74,18 @@ const CHANGE_PAGE_MAX: i64 = 1000;
 /// mailbox 行尾两列的下标（前 10 列就地读取），与 SQLite `row_to_mail` 对齐。
 const C_MAIL_RECALLED: usize = 10;
 const C_MAIL_FORWARD_OF: usize = 11;
+
+/// u64 游标 / 时间戳绑定到 PG BIGINT 前的饱和转换：超过 `i64::MAX` 时钉在
+/// `i64::MAX`（与本文件既有 `i64::try_from(...).unwrap_or(i64::MAX)` 模式一致），
+/// 禁止 `as i64` 把超大 u64 静默回绕成负数导致游标/时间倒退。
+pub(crate) fn saturating_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// 当前墙钟毫秒的饱和 i64 绑定值（epoch ms 实际远小于 `i64::MAX`，此处仅作防回绕兜底）。
+pub(crate) fn now_i64() -> i64 {
+    saturating_i64(wxlike_core::types::now_ms())
+}
 
 /// PG 仓储错误：sqlx 错误直接透传，通道校验复用 [`MailError`]。
 #[derive(Debug, thiserror::Error)]
@@ -151,7 +166,7 @@ impl PgMessageStore {
             }
         }
 
-        let now = wxlike_core::types::now_ms() as i64;
+        let now = now_i64();
         let mut tx = self.pool.begin().await?;
 
         // 单点原子分配：冲突时在同一行上 +1 并 RETURNING，行锁串行化并发。
@@ -371,7 +386,7 @@ impl PgMessageStore {
     /// 保证单调不回退，语义对齐 SQLite `ack` 的条件 UPDATE + 无行插入。
     pub async fn ack(&self, owner: (OwnerType, &str), user: &str, seq: u64) -> PgResult<bool> {
         let (ot, oid) = (owner.0.as_str(), owner.1);
-        let now = wxlike_core::types::now_ms() as i64;
+        let now = now_i64();
 
         // 1 行 = 首次插入或单调前进；0 行 = 已有更高游标（陈旧拒绝）。
         let advanced = sqlx::query(
@@ -462,7 +477,7 @@ impl PgMessageStore {
             return Err(PgMessageError::BadOwner(conv_id.to_string()));
         }
 
-        let now = wxlike_core::types::now_ms() as i64;
+        let now = now_i64();
         let value = archived as i64;
         sqlx::query(
             "INSERT INTO conversation_pref(user_id, conv_id, pinned, muted, archived, hidden, version, updated_at)
@@ -563,9 +578,9 @@ impl PgMessageStore {
         let sql = build_conversations_sql(&scope_ids);
 
         let cur_pin = after.map(|c| c.pinned as i64);
-        let cur_at = after.map(|c| c.last_at_ms as i64);
+        let cur_at = after.map(|c| saturating_i64(c.last_at_ms));
         let cur_conv = after.map(|c| c.conv_id.clone());
-        let now = wxlike_core::types::now_ms() as i64;
+        let now = now_i64();
 
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(user)
@@ -812,3 +827,25 @@ async fn touch_projection(conn: &mut PgConnection, p: &ProjectionWrite<'_>) -> P
 
 #[path = "pg_store_write.rs"]
 mod write;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saturating_i64_never_wraps_u64_to_negative() {
+        assert_eq!(saturating_i64(0), 0);
+        assert_eq!(saturating_i64(1), 1);
+        assert_eq!(saturating_i64(i64::MAX as u64), i64::MAX);
+        // 超过 i64::MAX 的 u64 必须饱和到 i64::MAX，而不是 `as i64` 回绕成负数。
+        assert_eq!(saturating_i64(i64::MAX as u64 + 1), i64::MAX);
+        assert_eq!(saturating_i64(u64::MAX), i64::MAX);
+    }
+
+    #[test]
+    fn now_i64_is_non_negative_and_saturated() {
+        let now = now_i64();
+        assert!(now >= 0, "epoch ms 绑定值不得为负: {now}");
+        assert_eq!(now, saturating_i64(wxlike_core::types::now_ms()));
+    }
+}

@@ -31,6 +31,8 @@ mod state;
 mod tasks;
 
 #[cfg(test)]
+mod fix653_tests;
+#[cfg(test)]
 mod tests;
 
 // 显式门面：外部路径 `wxlike_net::mq_hub::X` 与 `wxlike_net::X` 保持不变。
