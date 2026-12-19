@@ -198,11 +198,13 @@ mod tests {
         for i in 0..MAX_ENTRIES {
             let k = format!("user:u{i}");
             for _ in 0..FREE_FAILURES {
-                t.record_failure(&[k.clone()], 0);
+                t.record_failure(std::slice::from_ref(&k), 0);
             }
         }
         let victim = "user:u0".to_string();
-        assert!(t.blocked_for(&[victim.clone()], 1_000).is_some());
+        assert!(t
+            .blocked_for(std::slice::from_ref(&victim), 1_000)
+            .is_some());
         // 容量打满后再灌新键：不得驱逐任何活跃封禁。
         t.record_failure(&["user:fresh".into()], 1_000);
         assert!(
@@ -220,7 +222,7 @@ mod tests {
         for i in 0..MAX_ENTRIES - 1 {
             let k = format!("user:ban{i}");
             for _ in 0..FREE_FAILURES {
-                t.record_failure(&[k.clone()], 0);
+                t.record_failure(std::slice::from_ref(&k), 0);
             }
         }
         t.record_failure(&["user:cold".into()], 0);

@@ -87,11 +87,7 @@ impl LoginReply {
 /// 多跳代理链（代理之间还存在不可信跳）需要显式可信 CIDR 白名单做"从右向左
 /// 剥离"，当前布尔模式不建模该列表，故不按 IP 剥离，只锚定最右受信跳。
 pub(super) fn trusted_client_from_xff(header: &str) -> Option<&str> {
-    header
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .last()
+    header.split(',').map(str::trim).rfind(|s| !s.is_empty())
 }
 
 /// M-06：登录来源只从可信渠道取。
@@ -113,26 +109,6 @@ pub(super) fn client_ip(
         }
     }
     peer.map(|p| p.ip().to_string()).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::trusted_client_from_xff;
-
-    #[test]
-    fn xff_leftmost_forgery_is_ignored_and_rightmost_used() {
-        // 最左是攻击者伪造的 9.9.9.9，最右才是受信代理追加的真实客户端。
-        assert_eq!(trusted_client_from_xff("9.9.9.9, 1.2.3.4"), Some("1.2.3.4"));
-        assert_eq!(
-            trusted_client_from_xff("  9.9.9.9 , 1.2.3.4  "),
-            Some("1.2.3.4")
-        );
-        // 单段（代理直接覆盖 XFF）也能取到。
-        assert_eq!(trusted_client_from_xff("1.2.3.4"), Some("1.2.3.4"));
-        // 空值/纯空白：None，调用方回退 TCP 对端，绝不返回伪造串。
-        assert_eq!(trusted_client_from_xff(""), None);
-        assert_eq!(trusted_client_from_xff("  ,  "), None);
-    }
 }
 
 // `PeerAddr` 提取器复用 platform 的公共实现（`wxlike_platform::extract::PeerAddr`），
@@ -235,4 +211,24 @@ fn issue_platform_login_reply(
         pair.sid,
         bridged,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trusted_client_from_xff;
+
+    #[test]
+    fn xff_leftmost_forgery_is_ignored_and_rightmost_used() {
+        // 最左是攻击者伪造的 9.9.9.9，最右才是受信代理追加的真实客户端。
+        assert_eq!(trusted_client_from_xff("9.9.9.9, 1.2.3.4"), Some("1.2.3.4"));
+        assert_eq!(
+            trusted_client_from_xff("  9.9.9.9 , 1.2.3.4  "),
+            Some("1.2.3.4")
+        );
+        // 单段（代理直接覆盖 XFF）也能取到。
+        assert_eq!(trusted_client_from_xff("1.2.3.4"), Some("1.2.3.4"));
+        // 空值/纯空白：None，调用方回退 TCP 对端，绝不返回伪造串。
+        assert_eq!(trusted_client_from_xff(""), None);
+        assert_eq!(trusted_client_from_xff("  ,  "), None);
+    }
 }
