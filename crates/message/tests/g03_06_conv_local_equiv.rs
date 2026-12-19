@@ -2,7 +2,7 @@
 //! （`manual_unread` 手动未读基线叠加、`local_delete_status` / `recover_until_ms`
 //! 本机删除恢复窗口过滤）。
 //!
-//! PG 侧 env-gated 用例在 `postgres_message_store.rs` 末尾（M030 两表）；本文件用
+//! PG 侧 env-gated 用例在 `postgres_msg_concurrency.rs`（M030 两表 JOIN 读）；本文件用
 //! 内存 SQLite 固定同一套可观察语义，离线即可跑，作为 PG 实现的对照基线。
 //! 行为与 `crates/message/src/conversations.rs` 的 `list_page_query` /
 //! `row_to_conversation` 及 `session_manage.rs` 对齐。
@@ -132,4 +132,29 @@ fn sqlite_conversations_local_delete_hidden_default_visible_managed_and_restore(
     let row = find_row(&page, "c1");
     assert_eq!(row.local_delete_status.as_deref(), Some("restored"));
     assert!(!s.session_restore_local("bob", "c1").unwrap());
+}
+
+#[test]
+fn sqlite_restore_after_expired_tombstone_is_purged_returns_false() {
+    let s = store();
+    send_one(&s, "c1", 1, "hi");
+
+    // 删除 → 恢复 → 再删除：已恢复后再删视为一次新删除，恢复窗口重置。
+    let first = s.session_delete_local("bob", "c1").unwrap();
+    assert_eq!(first.status, "deleted");
+    assert!(s.session_restore_local("bob", "c1").unwrap());
+    let again = s.session_delete_local("bob", "c1").unwrap();
+    assert_eq!(again.status, "deleted");
+    assert!(again.recover_until_ms >= first.recover_until_ms);
+
+    // 用未来时间物理清理已过恢复窗口的墓碑（与 session_purge_expired_local_deletes 同口径）。
+    let future = wxlike_core::types::now_ms() + 7 * 24 * 3600 * 1000 + 1;
+    let purged = s.session_purge_expired_local_deletes(future).unwrap();
+    assert!(purged >= 1, "应清掉本用例播种的过期墓碑");
+
+    // 墓碑已物理删除：restore 视为“从未删除”，返回 false 且不复活。
+    assert!(
+        !s.session_restore_local("bob", "c1").unwrap(),
+        "过期墓碑被清理后 restore 必须是幂等 no-op"
+    );
 }

@@ -245,6 +245,16 @@ async fn sqlite_port_stored_ack_monotonic_zero_and_device_isolation() {
 
     // 不同会话隔离：同一设备在另一 conv 上独立计数。
     let other_conv = "port-w-ack-other";
+    // 先为另一会话播种属主（append 建投影 + mailbox）；未知会话会被 fail-closed 拒绝。
+    store
+        .append(
+            (OwnerType::Group, other_conv),
+            "alice",
+            "text",
+            "port-w-ack-other-m1",
+            "{}",
+        )
+        .expect("seed other conv");
     assert!(
         port.stored_ack("bob", "dev1", other_conv, 2)
             .await
@@ -265,5 +275,41 @@ async fn sqlite_port_stored_ack_monotonic_zero_and_device_isolation() {
             .0,
         5,
         "会话间游标隔离"
+    );
+}
+
+/// 未知会话（投影与 mailbox 均无属主）的 `stored_ack` 必须显式 BadOwner：
+/// 直接后端调用返回 `MailError::BadOwner`，经端口包装为 `MessageStorePortError::Sqlite`；
+/// 错误发生在推进游标之前，device_cursor 保持默认 (0,0)，不被创建/推进。
+#[tokio::test]
+async fn sqlite_port_stored_ack_unknown_conv_fails_bad_owner_without_cursor() {
+    let store = MessageStore::open(None).expect("open in-memory sqlite");
+    let port: Arc<dyn MessageStorePort> = Arc::new(store.clone());
+    let unknown = "port-w-ack-unknown";
+
+    let direct = store
+        .stored_ack("bob", "dev1", unknown, 3)
+        .expect_err("未知会话必须 BadOwner");
+    assert!(
+        matches!(&direct, MailError::BadOwner(c) if c.as_str() == unknown),
+        "期望 MailError::BadOwner({unknown})，实际 {direct:?}"
+    );
+
+    let via_port = port
+        .stored_ack("bob", "dev1", unknown, 3)
+        .await
+        .expect_err("端口未知会话必须报错");
+    assert!(
+        matches!(
+            &via_port,
+            MessageStorePortError::Sqlite(MailError::BadOwner(c)) if c.as_str() == unknown
+        ),
+        "期望端口包装的 Sqlite(BadOwner({unknown}))，实际 {via_port:?}"
+    );
+
+    assert_eq!(
+        store.device_cursor("dev1", unknown).expect("cursor read"),
+        (0, 0),
+        "未知会话不得创建/推进 device_cursor"
     );
 }

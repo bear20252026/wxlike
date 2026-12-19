@@ -132,6 +132,45 @@ fn repeated_and_out_of_order_stored_acks_are_idempotent() {
 }
 
 #[test]
+fn stored_ack_filters_by_owner_type_to_avoid_cross_owner_update() {
+    let s = store();
+    let conv = "g-cross";
+    let rcpts = vec![SubmitRecipient::member("bob")];
+    // group 属主提交一条消息，产生 bob 的投递任务（target_device='*'）。
+    s.submit(&SubmitRequest {
+        owner: (OwnerType::Group, conv),
+        sender: "alice",
+        sender_device: "dev-a",
+        idempotency_key: "cross-g",
+        msg_id: "cross-g",
+        type_id: "text",
+        payload: "g",
+        body_kind: BodyKind::Plain,
+        recipients: &rcpts,
+        forward_of: None,
+    })
+    .unwrap();
+    // 同一 owner_id 字符串、direct 属主再写一条；投影 owner_type 翻为 direct。
+    s.append((OwnerType::Direct, conv), "alice", "text", "cross-d", "{}")
+        .unwrap();
+
+    assert_eq!(
+        s.delivery_depth(Some("bob")).unwrap(),
+        1,
+        "前置：group 任务待投递"
+    );
+
+    // stored_ack 经投影解析为 direct，子查询只命中 direct 信箱消息；
+    // 同 owner_id 字符串但 owner_type='group' 的任务不得被误更新。
+    assert!(s.stored_ack("bob", "dev-bob-1", conv, 1).unwrap());
+    assert_eq!(
+        s.delivery_depth(Some("bob")).unwrap(),
+        1,
+        "跨 owner_type 的 group 投递任务必须保持 pending"
+    );
+}
+
+#[test]
 fn cursors_are_per_device_and_the_account_read_cursor_stays_shared() {
     let s = store();
     fill(&s, &["bob"], 4, "dev-a");
