@@ -18,13 +18,14 @@
 //! 3 与 5 必须分开：脚本遇到"没权限"要人改配置，遇到"业务失败"要重试或报障。
 
 use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde_json::{json, Value};
 
 use wxlike_client::execute::Executor;
 use wxlike_client::Http;
-use wxlike_cmd::auth::{AuthGate, Provenance, ScopeSet};
+use wxlike_cmd::auth::{guard_channel, AuthGate, Channel, Provenance, ScopeSet};
 use wxlike_cmd::catalog::{self, CommandSpec};
 use wxlike_cmd::contract;
 use wxlike_cmd::policy::Policy;
@@ -39,6 +40,10 @@ pub const EXIT_UNKNOWN: u8 = 4;
 pub const EXIT_FAILED: u8 = 5;
 pub const EXIT_NETWORK: u8 = 6;
 pub const EXIT_CONFIRMATION_REQUIRED: u8 = 7;
+
+/// `media.upload.part` 经 stdin 读分片的流式字节上限：超限 fail-closed，
+/// 不把整条管道无界读进内存（与 client 侧本地文件上限同量级）。
+const MAX_STDIN_PART_BYTES: u64 = 64 * 1024 * 1024;
 
 /// 执行一次调用，返回退出码。
 pub fn execute(inv: Invocation) -> ExitCode {
@@ -84,9 +89,10 @@ fn run(inv: Invocation) -> u8 {
             EXIT_OK
         }
         Command::Inspect => with_executor(&options, &policy)
-            .map_or_else(|code| code, |exec| inspect(&exec, options.json)),
-        Command::Run(cmds) => with_executor(&options, &policy)
-            .map_or_else(|code| code, |exec| run_commands(&exec, &cmds, options.json)),
+            .map_or_else(|code| code, |exec| inspect(&exec, options.json, options.token.as_deref())),
+        // `run --cmd` 不再走独立旁路：逐条并入 invoke_command 同一套流水线
+        // （AuthGate / scope / 确认令牌含 HumanOnly / 契约超时与幂等）。
+        Command::Run(cmds) => run_commands(&options, &policy, &cmds),
         Command::Invoke { spec, params } => invoke_command(&options, &policy, spec, &params),
     }
 }
@@ -155,6 +161,7 @@ fn invoke_command(options: &Options, policy: &Policy, spec: &CommandSpec, params
         gate.as_ref(),
         options.confirm,
         &env,
+        options.token.as_deref(),
     )
 }
 
@@ -301,22 +308,115 @@ fn auth_report(options: &Options, policy: &Policy) -> u8 {
 
 /// 执行类命令必须先有服务端地址与 token。
 fn with_executor(options: &Options, policy: &Policy) -> Result<Executor, u8> {
-    let token = options
-        .token
-        .clone()
-        .or_else(|| std::env::var("WXLIKE_TOKEN").ok());
+    let token = options.token.clone().or_else(|| {
+        // 环境变量未设置是正常的缺省路径（不是被吞掉的错误）；显式 match 避免 .ok()。
+        match std::env::var("WXLIKE_TOKEN") {
+            Ok(t) => Some(t),
+            Err(_) => None,
+        }
+    });
     let Some(token) = token else {
         eprintln!("缺少 token：--token 或 WXLIKE_TOKEN");
         return Err(EXIT_USAGE);
     };
-    let server = options
-        .server
-        .clone()
-        .or_else(|| std::env::var("WXLIKE_SERVER").ok())
-        .unwrap_or_else(|| "http://127.0.0.1:8099".to_string());
+    let server = options.server.clone().or_else(|| {
+        match std::env::var("WXLIKE_SERVER") {
+            Ok(s) => Some(s),
+            Err(_) => None,
+        }
+    }).unwrap_or_else(|| "http://127.0.0.1:8099".to_string());
+    // 非回环明文 HTTP 默认 fail-closed：token 明文可被窃听/篡改；只有显式
+    // `--allow-insecure-http` 才放行，绝不在无开关时静默允许。
+    ensure_plaintext_http_allowed(&server, options.allow_insecure_http)?;
     let mut http = Http::new(server);
     http.token = Some(token);
+    // 读根白名单随 Http 带到 handler（Http::with_command 会 clone 保留）。
+    http.file_roots = collect_file_roots(options);
     Ok(Executor::new(http, policy.clone()))
+}
+
+/// 合并 `--file-root`（可重复）与 `WXLIKE_FILE_ROOT`（逗号分隔）为读根列表。
+/// 空列表 = client 侧默认拒绝一切本地文件读取（fail-closed），不静默放开。
+fn collect_file_roots(options: &Options) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = options
+        .file_roots
+        .iter()
+        .map(|s| PathBuf::from(s.as_str()))
+        .collect();
+    if let Ok(env_roots) = std::env::var("WXLIKE_FILE_ROOT") {
+        roots.extend(
+            env_roots
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+        );
+    }
+    roots
+}
+
+/// 非回环明文 `http://` 拒绝；`https://` 与回环地址（`127.0.0.0/8`、`::1`、
+/// `localhost`）放行。`explicit_allow`（`--allow-insecure-http`）是唯一显式旁路。
+fn ensure_plaintext_http_allowed(server: &str, explicit_allow: bool) -> Result<(), u8> {
+    let trimmed = server.trim();
+    if !trimmed.to_ascii_lowercase().starts_with("http://") {
+        return Ok(()); // https:// 或其它 scheme：不在明文拦截范围
+    }
+    if explicit_allow {
+        return Ok(());
+    }
+    let authority = trimmed["http://".len()..]
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or("");
+    // 去掉 userinfo（user:pass@）与端口；IPv6 字面量 [::1]:port 单独处理。
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        authority
+            .rsplit('@')
+            .next()
+            .unwrap_or(authority)
+            .split(':')
+            .next()
+            .unwrap_or(authority)
+    };
+    if is_loopback_host(host) {
+        return Ok(());
+    }
+    eprintln!(
+        "拒绝明文 HTTP 到非回环地址 {trimmed}：token 会以明文传输，可被窃听/篡改。\
+         回环地址（127.0.0.1、::1、localhost）默认允许；如确需访问非回环明文 HTTP，\
+         请显式加 --allow-insecure-http（风险自担），或改用 https://。"
+    );
+    Err(EXIT_USAGE)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h == "localhost" || h == "::1" || h.starts_with("127.")
+}
+
+/// 把 token（`--token` 入参或 `WXLIKE_TOKEN` 环境变量）从错误文本中抹掉，
+/// 防止网络/IO 错误回显 URL 或参数时把密钥带进 stderr/stdout。
+fn redact_secrets(text: &str, token: Option<&str>) -> String {
+    let mut secrets: Vec<&str> = Vec::new();
+    if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        secrets.push(t);
+    }
+    if let Ok(env_t) = std::env::var("WXLIKE_TOKEN") {
+        let env_t = env_t.trim();
+        if !env_t.is_empty() {
+            secrets.push(env_t);
+        }
+    }
+    let mut out = text.to_string();
+    for secret in secrets {
+        if out.contains(secret) {
+            out = out.replace(secret, "***REDACTED***");
+        }
+    }
+    out
 }
 
 fn invoke(
@@ -327,12 +427,20 @@ fn invoke(
     gate: Option<&AuthGate>,
     confirmed: bool,
     env: &contract::Envelope,
+    token: Option<&str>,
 ) -> u8 {
     // 危险动作先出计划：没 `--confirm` 就停在这里，**不发任何请求**。
     // `HumanOnly` 也走这一步——在这里它是"人自己确认"，令牌机制才是不给人
     // 走的通道用的。
     if spec.confirmation.needs_plan_step() && !confirmed {
         return emit_plan(spec, params, json_out, "confirmation_required");
+    }
+    // HumanOnly 显式通道闸门：CLI 恒为 Human（这里不会拒），但即使没配
+    // `--scope`（gate=None）也显式过一遍共享校验，保证 `run --cmd` 与 Invoke
+    // 走同一套通道判定，不留下"无 scope 即跳过 HumanOnly"的旁路。
+    if let Err(e) = guard_channel(spec, Channel::Human) {
+        eprintln!("{}: {e}", spec.id);
+        return EXIT_DENIED;
     }
     // scope 先行：注定被服务端拒的请求不发出去，也顺便省掉一次网络往返
     if let Some(gate) = gate {
@@ -355,10 +463,12 @@ fn invoke(
             EXIT_OK
         }
         Err(e) => {
-            let err = contract::classify(&e);
+            // 错误文本可能回显 URL/参数；统一脱敏 token，避免经 stderr/stdout 泄露。
+            let safe = redact_secrets(&e, token);
+            let err = contract::classify(&safe);
             let result = contract::failed_result(spec, err.clone(), contract::now_ms());
             emit_result(&result, json_out);
-            eprintln!("{}: {e}", spec.id);
+            eprintln!("{}: {safe}", spec.id);
             exit_code_for(&err)
         }
     }
@@ -403,11 +513,11 @@ pub fn exit_code_for(err: &DomainError) -> u8 {
     }
 }
 
-fn inspect(exec: &Executor, json_out: bool) -> u8 {
+fn inspect(exec: &Executor, json_out: bool, token: Option<&str>) -> u8 {
     let mut out = serde_json::Map::new();
     for id in ["me.info", "conv.list"] {
         let Some(spec) = wxlike_cmd::catalog::get(id) else {
-            return fail(id, &format!("unknown command {id}"));
+            return fail(id, &format!("unknown command {id}"), token);
         };
         match exec.run(id, &json!({})) {
             Ok(v) => {
@@ -416,15 +526,18 @@ fn inspect(exec: &Executor, json_out: bool) -> u8 {
                     contract::result_json(&contract::ok_result(spec, v, contract::now_ms())),
                 );
             }
-            Err(e) => return fail(id, &e),
+            Err(e) => return fail(id, &e, token),
         }
     }
     emit(&Value::Object(out), json_out);
     EXIT_OK
 }
 
-/// 老的 `run --cmd` 语义：**一条失败就停**，不假装成功。
-fn run_commands(exec: &Executor, cmds: &[String], json_out: bool) -> u8 {
+/// `run --cmd` 保留"**一条失败就停**"的老语义，但**不再有独立旁路**：
+/// 每条 `id={json}` 先解析出 catalog spec，再并入 [`invoke_command`]，与
+/// `<域> <动作>` 走完全相同的 AuthGate / scope / 确认令牌（含 HumanOnly）/
+/// 契约超时与幂等流水线。未知 id 直接退出 4（catalog 里没有），不发请求。
+fn run_commands(options: &Options, policy: &Policy, cmds: &[String]) -> u8 {
     for raw in cmds {
         let (id, params) = match parse_cmd(raw) {
             Ok(v) => v,
@@ -433,18 +546,13 @@ fn run_commands(exec: &Executor, cmds: &[String], json_out: bool) -> u8 {
                 return EXIT_USAGE;
             }
         };
-        // 与 Invoke 路径一致：media.upload.part 的 stdin/file=- 字节源先归一。
-        let params = if id == "media.upload.part" {
-            match prepare_media_part(&params) {
-                Ok(p) => p,
-                Err(code) => return code,
-            }
-        } else {
-            params
+        let Some(spec) = catalog::get(&id) else {
+            eprintln!("unknown command {id:?}");
+            return EXIT_UNKNOWN;
         };
-        match exec.run(&id, &params) {
-            Ok(v) => emit(&v, json_out),
-            Err(e) => return fail(&id, &e),
+        let code = invoke_command(options, policy, spec, &params);
+        if code != EXIT_OK {
+            return code;
         }
     }
     EXIT_OK
@@ -524,6 +632,34 @@ fn classify_media_source(file: &str, has_b64: bool, stdin_is_terminal: bool) -> 
     }
 }
 
+/// 有界读取：最多读 `max_bytes` 字节；超出返回 [`BoundedReadError::TooLarge`]，
+/// IO 错误原样上抛。调用方据此 fail-closed，绝不无界 `read_to_end`。
+fn read_bounded<R: Read>(reader: R, max_bytes: u64) -> Result<Vec<u8>, BoundedReadError> {
+    let mut buf = Vec::new();
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(BoundedReadError::Io)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(BoundedReadError::TooLarge(max_bytes));
+    }
+    Ok(buf)
+}
+
+enum BoundedReadError {
+    Io(std::io::Error),
+    TooLarge(u64),
+}
+
+impl std::fmt::Display for BoundedReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BoundedReadError::Io(e) => write!(f, "读取失败: {e}"),
+            BoundedReadError::TooLarge(n) => write!(f, "字节数超过上限 {n}，已拒绝（不全部读入内存）"),
+        }
+    }
+}
+
 /// `media.upload.part` 的字节源归一（CLI 侧，只在 run.rs 内）。
 ///
 /// 三种来源（`--file` flag 与 `--param` 汇入同一参数对象，flag 优先，见
@@ -552,11 +688,19 @@ fn prepare_media_part(params: &Value) -> Result<Value, u8> {
 
     match classify_media_source(file, has_b64, std::io::stdin().is_terminal()) {
         MediaSource::StdinExplicit | MediaSource::StdinAuto => {
-            let mut buf = Vec::new();
-            std::io::stdin().read_to_end(&mut buf).map_err(|e| {
-                eprintln!("media.upload.part: 读取 stdin 失败: {e}");
-                EXIT_FAILED
-            })?;
+            // stdin 流式上限：超限 fail-closed，不把整条管道无界读进内存。
+            let mut stdin = std::io::stdin().lock();
+            let buf = match read_bounded(&mut stdin, MAX_STDIN_PART_BYTES) {
+                Ok(b) => b,
+                Err(BoundedReadError::TooLarge(n)) => {
+                    eprintln!("media.upload.part: stdin 字节超过上限 {n}，已拒绝（不全部读入内存）");
+                    return Err(EXIT_USAGE);
+                }
+                Err(BoundedReadError::Io(e)) => {
+                    eprintln!("media.upload.part: 读取 stdin 失败: {e}");
+                    return Err(EXIT_FAILED);
+                }
+            };
             if buf.is_empty() {
                 eprintln!(
                     "media.upload.part: stdin 没有字节；请用 --file <path>、\
@@ -651,9 +795,10 @@ fn emit(value: &Value, json_out: bool) {
     }
 }
 
-fn fail(id: &str, error: &str) -> u8 {
-    let code = classify(error);
-    eprintln!("{id}: {error}");
+fn fail(id: &str, error: &str, token: Option<&str>) -> u8 {
+    let safe = redact_secrets(error, token);
+    let code = classify(&safe);
+    eprintln!("{id}: {safe}");
     code
 }
 
@@ -872,5 +1017,174 @@ mod tests {
         }))
         .expect("data_base64 透传");
         assert_eq!(out["data_base64"], "AAAA");
+    }
+
+    // ── #655 子线 F：run --cmd 必须并入 invoke_command 同一套流水线 ──
+
+    fn loopback_options() -> Options {
+        Options {
+            server: Some("http://127.0.0.1:1".into()),
+            token: Some("t".into()),
+            ..Options::default()
+        }
+    }
+
+    /// 越权 scope 经 `run --cmd` 也必须在发请求前被 AuthGate 拒（退出 3），
+    /// 不能再像旧旁路那样绕过 scope。
+    #[test]
+    fn run_cmd_scope_denied_goes_through_gate() {
+        let options = Options {
+            actor: "u-alice".into(),
+            session_id: Some("s-1".into()),
+            scope: Some("conv:g-1".into()),
+            ..loopback_options()
+        };
+        let policy = Policy::new(["g-1"], true, false);
+        let code = run_commands(
+            &options,
+            &policy,
+            &[r#"conv.unread={"conv":"g-2"}"#.into()],
+        );
+        assert_eq!(code, EXIT_DENIED, "越权 scope 必须被拒：{code}");
+    }
+
+    /// 需确认的破坏性命令经 `run --cmd` 无 `--confirm` 时停在确认步（退出 7）。
+    #[test]
+    fn run_cmd_destructive_without_confirm_is_7() {
+        let options = Options {
+            allow_conv: vec!["g-1".into()],
+            allow_destructive: true,
+            ..loopback_options()
+        };
+        let policy = build_policy(&options);
+        let code = run_commands(
+            &options,
+            &policy,
+            &[r#"group.kick={"conv":"g-1","user_id":"u2"}"#.into()],
+        );
+        assert_eq!(code, EXIT_CONFIRMATION_REQUIRED, "缺 confirm 必须停在 7：{code}");
+    }
+
+    /// 写命令缺幂等键经 `run --cmd` 也被契约层拒（退出 2）。
+    #[test]
+    fn run_cmd_write_missing_idempotency_key_is_2() {
+        let options = Options {
+            allow_conv: vec!["g-1".into()],
+            allow_write: true,
+            ..loopback_options()
+        };
+        let policy = build_policy(&options);
+        let code = run_commands(
+            &options,
+            &policy,
+            &[r#"msg.send={"conv":"g-1","text":"hi"}"#.into()],
+        );
+        assert_eq!(code, EXIT_USAGE, "缺幂等键必须在契约层拒：{code}");
+    }
+
+    /// 过期 deadline 经 `run --cmd` 也被契约超时拦截（退出 6），不发请求。
+    #[test]
+    fn run_cmd_expired_deadline_is_6() {
+        let options = Options {
+            deadline_ms: Some(1),
+            ..loopback_options()
+        };
+        let policy = Policy::none();
+        let code = run_commands(&options, &policy, &["me.info".into()]);
+        assert_eq!(code, EXIT_NETWORK, "过期 deadline 必须归超时 6：{code}");
+    }
+
+    /// 未知命令 id 经 `run --cmd` 直接退出 4（catalog 没有），不发请求。
+    #[test]
+    fn run_cmd_unknown_id_is_4() {
+        let options = loopback_options();
+        let policy = Policy::none();
+        let code = run_commands(&options, &policy, &["nope.nada".into()]);
+        assert_eq!(code, EXIT_UNKNOWN);
+    }
+
+    /// HumanOnly 命令不能被 `run --cmd` 绕过：未确认停 7；即便已确认，
+    /// Agent 通道也被 guard_channel 拒（3）。CLI 自身恒为 Human 通道。
+    #[test]
+    fn human_only_command_cannot_bypass_confirm_or_agent_channel() {
+        let exec = Executor::new(Http::new("http://127.0.0.1:1"), Policy::none());
+        let env = contract::Envelope::default();
+        let spec = CommandSpec {
+            id: "test.human_only",
+            summary: "test",
+            params: "",
+            args: &[],
+            capability: wxlike_cmd::catalog::Capability::Write,
+            needs_conv: false,
+            scope: wxlike_cmd::catalog::ScopeClass::Account,
+            confirmation: wxlike_cmd::catalog::Confirmation::HumanOnly,
+            idempotency: wxlike_cmd::catalog::Idempotency::None,
+            platforms: wxlike_cmd::catalog::Platforms::ALL,
+            host: wxlike_cmd::catalog::HostCapability::None,
+        };
+        // 未带 --confirm：确认步先拦（7），与走哪条入口（Invoke 还是 run --cmd）无关。
+        let code = invoke(&exec, &spec, &json!({}), false, None, false, &env, None);
+        assert_eq!(code, EXIT_CONFIRMATION_REQUIRED);
+
+        // CLI 恒为 Human 通道：带 --confirm 后越过确认步，不再返回 7/3
+        // （合成 id 无 handler，最终落到执行失败码，但绝不能被确认/通道闸误拦）。
+        let code = invoke(&exec, &spec, &json!({}), false, None, true, &env, None);
+        assert_ne!(code, EXIT_CONFIRMATION_REQUIRED, "Human+confirm 应越过确认步");
+        assert_ne!(code, EXIT_DENIED, "Human 通道不应被 HumanOnly 通道闸误拒");
+
+        // 共享通道闸门本身：Agent 通道执行 HumanOnly 必须被拒（3 语义），
+        // 这正是旧 `run --cmd` 旁路会漏掉的那道检查；CLI 走 Human，仍受上面的确认约束。
+        assert!(
+            guard_channel(&spec, Channel::Agent).is_err(),
+            "Agent 通道必须被 HumanOnly 拒绝"
+        );
+        assert!(
+            guard_channel(&spec, Channel::Human).is_ok(),
+            "Human 通道（CLI）应通过通道闸门"
+        );
+    }
+
+    #[test]
+    fn plaintext_http_guard_allows_loopback_and_https() {
+        for ok in [
+            "http://127.0.0.1:8099",
+            "http://localhost:8099",
+            "http://[::1]:8099",
+            "http://127.0.0.1",
+            "https://example.com",
+        ] {
+            assert!(ensure_plaintext_http_allowed(ok, false).is_ok(), "{ok} 应放行");
+        }
+        for bad in [
+            "http://192.168.1.5:8099",
+            "http://example.com",
+            "http://0.0.0.0:8099",
+            "http://10.0.0.1:80",
+        ] {
+            assert_eq!(
+                ensure_plaintext_http_allowed(bad, false),
+                Err(EXIT_USAGE),
+                "{bad} 非回环明文必须默认拒绝"
+            );
+            // 显式开关是唯一旁路，且必须显式给出。
+            assert!(ensure_plaintext_http_allowed(bad, true).is_ok(), "{bad} 显式放行");
+        }
+    }
+
+    #[test]
+    fn read_bounded_stops_at_limit_and_errors_on_overflow() {
+        let ok = read_bounded(std::io::Cursor::new(vec![1u8, 2, 3]), 10).expect("within");
+        assert_eq!(ok, vec![1, 2, 3]);
+        let err = read_bounded(std::io::Cursor::new(vec![0u8; 11]), 10).unwrap_err();
+        assert!(matches!(err, BoundedReadError::TooLarge(10)), "{err}");
+    }
+
+    #[test]
+    fn redact_secrets_replaces_token_in_error_text() {
+        let text = "connect failed to http://127.0.0.1:1 with Authorization: Bearer secret-xyz-123";
+        let out = redact_secrets(text, Some("secret-xyz-123"));
+        assert!(!out.contains("secret-xyz-123"), "{out}");
+        assert!(out.contains("***REDACTED***"), "{out}");
+        assert_eq!(redact_secrets("plain", None), "plain");
     }
 }

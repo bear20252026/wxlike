@@ -536,7 +536,8 @@ fn stub_capture_upload() -> (
 #[test]
 fn file_flag_reads_local_path_and_uploads_raw_bytes() {
     let (base, captured) = stub_capture_upload();
-    let path = std::env::temp_dir().join(format!("wxlike-cli-file-{}.bin", std::process::id()));
+    let root = std::env::temp_dir();
+    let path = root.join(format!("wxlike-cli-file-{}.bin", std::process::id()));
     let payload = b"file-bytes-0123456789";
     std::fs::write(&path, payload).expect("write temp file");
     let (code, stdout, stderr) = run(&[
@@ -545,6 +546,8 @@ fn file_flag_reads_local_path_and_uploads_raw_bytes() {
         "--token",
         "t",
         "--allow-write",
+        "--file-root",
+        root.to_str().unwrap(),
         "--json",
         "media",
         "upload.part",
@@ -647,9 +650,72 @@ fn file_flag_dash_with_empty_stdin_is_usage_error() {
     assert!(stderr.contains("stdin 没有字节"), "{stderr}");
 }
 
-/// `--file <不存在路径>`：handler 读盘失败回 MEDIA_PART_FILE_NOT_FOUND，退出码 4。
+/// `--file <不存在路径>`（在显式读根内）：handler 读盘失败回
+/// MEDIA_PART_FILE_NOT_FOUND，退出码 4。
 #[test]
 fn file_flag_missing_path_reports_media_part_file_not_found_exit_4() {
+    let root = std::env::temp_dir();
+    let missing = root.join(format!("wxlike-missing-{}.bin", std::process::id()));
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--allow-write",
+        "--file-root",
+        root.to_str().unwrap(),
+        "media",
+        "upload.part",
+        "--param",
+        "upload_id=up_1",
+        "--param",
+        "offset=0",
+        "--file",
+        missing.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 4, "{stderr}");
+    assert!(stderr.contains("MEDIA_PART_FILE_NOT_FOUND"), "{stderr}");
+}
+
+/// 读根白名单 fail-closed：文件在允许根之外（即便存在）也拒绝，退出非 0，
+/// 且错误带 LOCAL_FILE_ROOT_DENIED；符号链接/`..` 逃逸同理在 client 层被挡。
+#[test]
+fn file_flag_outside_allowed_root_is_denied() {
+    let base = std::env::temp_dir().join(format!("wxlike-root-deny-{}", std::process::id()));
+    let allowed = base.join("allowed");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&allowed).expect("mkdir allowed");
+    std::fs::create_dir_all(&outside).expect("mkdir outside");
+    let secret = outside.join("secret.bin");
+    std::fs::write(&secret, b"secret").expect("write outside file");
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--allow-write",
+        "--file-root",
+        allowed.to_str().unwrap(),
+        "media",
+        "upload.part",
+        "--param",
+        "upload_id=up_1",
+        "--param",
+        "offset=0",
+        "--file",
+        secret.to_str().unwrap(),
+    ]);
+    assert_ne!(code, 0, "根外文件必须被拒：{stderr}");
+    assert!(stderr.contains("LOCAL_FILE_ROOT_DENIED"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 未配置任何读根时，真实文件读取默认拒绝（LOCAL_FILE_READ_DISABLED），
+/// 不静默放开到整个文件系统。
+#[test]
+fn file_flag_without_any_root_is_disabled() {
+    let path = std::env::temp_dir().join(format!("wxlike-noroot-{}.bin", std::process::id()));
+    std::fs::write(&path, b"x").expect("write");
     let (code, _, stderr) = run(&[
         "--server",
         "http://127.0.0.1:1",
@@ -663,23 +729,28 @@ fn file_flag_missing_path_reports_media_part_file_not_found_exit_4() {
         "--param",
         "offset=0",
         "--file",
-        "/nonexistent/wxlike-chunk.bin",
+        path.to_str().unwrap(),
     ]);
-    assert_eq!(code, 4, "{stderr}");
-    assert!(stderr.contains("MEDIA_PART_FILE_NOT_FOUND"), "{stderr}");
+    assert_ne!(code, 0, "无读根必须 fail-closed：{stderr}");
+    assert!(stderr.contains("LOCAL_FILE_READ_DISABLED"), "{stderr}");
+    let _ = std::fs::remove_file(&path);
 }
 
 /// `--file` 与 `--param data_base64=` 同时给：flag 覆盖 param。
 /// 若 data_base64 胜出，handler 会去连 127.0.0.1:1（退出 6）；
-/// flag 胜出则先读不存在的文件，回 MEDIA_PART_FILE_NOT_FOUND（退出 4）。
+/// flag 胜出则先读显式读根内不存在的文件，回 MEDIA_PART_FILE_NOT_FOUND（退出 4）。
 #[test]
 fn file_flag_overrides_data_base64_param() {
+    let root = std::env::temp_dir();
+    let missing = root.join(format!("wxlike-override-missing-{}.bin", std::process::id()));
     let (code, _, stderr) = run(&[
         "--server",
         "http://127.0.0.1:1",
         "--token",
         "t",
         "--allow-write",
+        "--file-root",
+        root.to_str().unwrap(),
         "media",
         "upload.part",
         "--param",
@@ -689,7 +760,7 @@ fn file_flag_overrides_data_base64_param() {
         "--param",
         "data_base64=AAAA",
         "--file",
-        "/nonexistent/wxlike-chunk.bin",
+        missing.to_str().unwrap(),
     ]);
     assert_eq!(code, 4, "{stderr}");
     assert!(stderr.contains("MEDIA_PART_FILE_NOT_FOUND"), "{stderr}");
@@ -710,4 +781,158 @@ fn file_flag_without_value_is_parse_usage_error() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("--file"), "{stderr}");
     assert!(stderr.contains("需要一个值"), "{stderr}");
+}
+
+// ---------------------------------------------------------------- #655 子线 F
+// `run --cmd` 必须并入 invoke_command 同一套流水线（旧实现是旁路）。
+
+/// 越权 scope 经 `run --cmd` 也在发请求前被 AuthGate 拒（退出 3）。
+#[test]
+fn run_cmd_scope_denied_goes_through_auth_gate() {
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--actor",
+        "u-alice",
+        "--session-id",
+        "s-1",
+        "--scope",
+        "conv:g-1",
+        "run",
+        "--cmd",
+        r#"conv.unread={"conv":"g-2"}"#,
+    ]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("missing scope"), "{stderr}");
+}
+
+/// 需确认的破坏性命令经 `run --cmd` 无 `--confirm` 时停在确认步（退出 7）。
+#[test]
+fn run_cmd_destructive_without_confirm_stops_at_7() {
+    let (code, stdout, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--allow-conv",
+        "g-1",
+        "--allow-destructive",
+        "--json",
+        "run",
+        "--cmd",
+        r#"group.kick={"conv":"g-1","user_id":"u2"}"#,
+    ]);
+    assert_eq!(code, 7, "{stderr}");
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["confirmation_required"], true);
+    assert_eq!(v["plan"]["action_id"], "group.kick");
+}
+
+/// 加了 `--confirm` 后 `run --cmd` 不再停在确认步，而是进入执行/网络阶段。
+#[test]
+fn run_cmd_confirmed_destructive_reaches_network() {
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--allow-conv",
+        "g-1",
+        "--allow-destructive",
+        "--confirm",
+        "run",
+        "--cmd",
+        r#"group.kick={"conv":"g-1","user_id":"u2"}"#,
+    ]);
+    assert_ne!(code, 7, "加 --confirm 后不该再停在确认：{stderr}");
+    assert!(
+        stderr.contains("connect") || code == 6,
+        "应当已经尝试出网：{code} {stderr}"
+    );
+}
+
+/// 写命令缺幂等键经 `run --cmd` 也被契约层拒（退出 2）。
+#[test]
+fn run_cmd_write_missing_idempotency_key_rejected() {
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--allow-conv",
+        "g-1",
+        "--allow-write",
+        "run",
+        "--cmd",
+        r#"msg.send={"conv":"g-1","text":"hi"}"#,
+    ]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("idempotency_key"), "{stderr}");
+}
+
+/// 过期 deadline 经 `run --cmd` 也被契约超时拦截（退出 6），不发请求。
+#[test]
+fn run_cmd_expired_deadline_times_out() {
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "--deadline-ms",
+        "1",
+        "run",
+        "--cmd",
+        "me.info",
+    ]);
+    assert_eq!(code, 6, "{stderr}");
+}
+
+/// 未知命令 id 经 `run --cmd` 直接退出 4（catalog 没有），不发请求。
+#[test]
+fn run_cmd_unknown_command_exits_4() {
+    let (code, _, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        "t",
+        "run",
+        "--cmd",
+        "nope.nada",
+    ]);
+    assert_eq!(code, 4, "{stderr}");
+}
+
+/// 非回环明文 HTTP 默认 fail-closed（退出 2），不静默传输 token。
+#[test]
+fn non_loopback_plaintext_http_is_rejected_by_default() {
+    let (code, _, stderr) = run(&[
+        "me",
+        "info",
+        "--server",
+        "http://192.0.2.1:8099",
+        "--token",
+        "t",
+    ]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("明文 HTTP"), "{stderr}");
+}
+
+/// token 不得出现在错误输出（stdout/stderr）里：连不上服务端时错误体脱敏。
+#[test]
+fn token_is_not_echoed_in_error_output() {
+    let secret = "secret-xyz-123";
+    let (code, stdout, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        secret,
+        "--json",
+        "me",
+        "info",
+    ]);
+    assert_eq!(code, 6, "{stderr}");
+    assert!(!stdout.contains(secret), "stdout 不得回显 token：{stdout}");
+    assert!(!stderr.contains(secret), "stderr 不得回显 token：{stderr}");
 }
