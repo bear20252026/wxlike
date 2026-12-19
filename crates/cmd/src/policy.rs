@@ -170,7 +170,15 @@ impl Policy {
     }
 
     /// 这个会话是否在白名单里。
+    ///
+    /// 候选会话 id 先过严格分段校验（[`is_safe_id_candidate`]），再做 glob
+    /// 匹配：`g-1/../../blocks/victim` 这类路径穿越输入即使命中 `g-*`
+    /// 模式也一律拒绝。校验不依赖调用方预先清洗——client/CLI/MCP 任何入口
+    /// 直接把参数传进来都安全。
     pub fn conv_allowed(&self, conv: &str) -> bool {
+        if !is_safe_id_candidate(conv) {
+            return false;
+        }
         self.allow_conv.iter().any(|p| glob_match(p, conv))
     }
 
@@ -259,10 +267,110 @@ fn convs_in(params: &serde_json::Value) -> Vec<&str> {
     out
 }
 
+/// 会话/资源 id 是**标识符**而不是文件路径：glob/白名单匹配之前必须先过
+/// 这道严格校验，挡住 `g-1/../../blocks/victim` 借 `g-*` 白名单穿越，以及
+/// `%2e%2e`、`%2f`、双重编码（`%252e%252e`）、反斜杠、绝对路径、控制字符
+/// 等变形。fail-closed：任何拿不准的形态（非法百分号序列、残留 `%`、
+/// 空段、`..`、盘符）都返回 `false`，由调用方按"不匹配/拒绝"处理。
+///
+/// 合法的 IM 会话 id（`g-1`、`d-bob~alice`、`d-*~alice` 模式侧不经过这里）
+/// 只含字母数字与 `- _ ~ : @ .`，不含路径分隔符，因此拒绝 `/`、`\` 不会
+/// 误伤真实 id。
+pub(crate) fn is_safe_id_candidate(raw: &str) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    // 先解码百分号编码（最多 4 轮，覆盖双重/三重编码），再对解码结果校验，
+    // 这样 `..%2f`、`%2e%2e%2f`、`%252e%252e%252f` 都逃不掉。
+    let decoded = match decode_percent_deep(raw, 4) {
+        Some(decoded) => decoded,
+        None => return false,
+    };
+    // 解码后仍残留 `%`：非法/过度嵌套的编码，合法 id 不含 `%`，拒绝。
+    if decoded.contains('%') {
+        return false;
+    }
+    // 控制字符（含 `%00` 解出的 NUL、换行、制表符）一律拒绝。
+    if decoded.chars().any(char::is_control) {
+        return false;
+    }
+    // 路径分隔符：Unix `/` 与 Windows `\` 都不允许出现在会话/资源 id 里。
+    if decoded.contains('/') || decoded.contains('\\') {
+        return false;
+    }
+    // 任何 `..` 片段（含 `foo..bar` 这类子串形态）都按穿越拒绝。
+    if decoded.contains("..") {
+        return false;
+    }
+    // Windows 盘符 `C:` / `c:`（无分隔符的绝对路径形态）。
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    true
+}
+
+/// 反复做百分号解码直到没有 `%` 或达到 `max_rounds`。
+///
+/// 每轮解码都严格校验 `%` 后必须跟两位十六进制，且解码结果必须是合法
+/// UTF-8；任一不满足返回 `None`（调用方 fail-closed）。解码只缩短字符串，
+/// 不会无限循环。
+fn decode_percent_deep(input: &str, max_rounds: usize) -> Option<String> {
+    let mut current = input.to_string();
+    for _ in 0..max_rounds {
+        if !current.contains('%') {
+            return Some(current);
+        }
+        let bytes = current.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        let mut changed = false;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                if i + 2 >= bytes.len()
+                    || !bytes[i + 1].is_ascii_hexdigit()
+                    || !bytes[i + 2].is_ascii_hexdigit()
+                {
+                    return None;
+                }
+                let hex = match std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                    Ok(hex) => hex,
+                    Err(_) => return None,
+                };
+                let byte = match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => byte,
+                    Err(_) => return None,
+                };
+                out.push(byte);
+                i += 3;
+                changed = true;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        current = match String::from_utf8(out) {
+            Ok(decoded) => decoded,
+            Err(_) => return None,
+        };
+        if !changed {
+            return Some(current);
+        }
+    }
+    Some(current)
+}
+
 /// 只支持 `*` 的简单通配：够用，且可预测（不做正则，避免灾难性回溯）。
 ///
 /// `*` 匹配任意字符序列；其余字符按字面比较，大小写敏感（会话 id 区分大小写）。
+///
+/// 匹配前先做严格分段校验（[`is_safe_id_candidate`]）：即使模式是 `*` 或
+/// `g-*`，`g-1/../../blocks/victim` 这类穿越输入也直接返回 `false`，
+/// 不依赖调用方预先清洗。
 pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    if !is_safe_id_candidate(text) {
+        return false;
+    }
     if pattern == "*" {
         return true;
     }
@@ -483,6 +591,81 @@ mod tests {
         );
         // 中段出现在开头附近：`i - len` 会下溢，这里必须正常返回
         assert!(glob_match("a*bc*d", "abcd"));
+    }
+
+    /// 路径穿越负向用例（#655 问题 3）：`g-1/../../blocks/victim` 以前会命中
+    /// `g-*` 白名单。严格分段校验必须在 glob 之前，任何变形都不得放行。
+    #[test]
+    fn path_traversal_candidates_are_rejected_before_glob() {
+        let p = Policy::new(["g-*"], true, false);
+        let bad = [
+            "g-1/../../blocks/victim",
+            "g-1/../g-2",
+            "../blocks/victim",
+            "..%2f",
+            "%2e%2e%2f",
+            "%2e%2e/blocks/victim",
+            // 双重编码：%252e → %2e → .
+            "%252e%252e%252fblocks%252fvictim",
+            "a\\..\\b",
+            "g-1\\..\\blocks",
+            "/etc/passwd",
+            "//server/share",
+            "C:\\Windows\\system32",
+            "g-1\n",
+            "g-1\t",
+            "g-1%00",
+            "g-1/empty//segment",
+            "g-1/.",
+            "g-1/..",
+            "",
+        ];
+        for conv in bad {
+            assert!(
+                !p.conv_allowed(conv),
+                "穿越候选必须被拒：{conv:?}（白名单 g-*）"
+            );
+            assert!(
+                !glob_match("g-*", conv),
+                "glob 层也要在匹配前拒绝：{conv:?}"
+            );
+            assert!(
+                !glob_match("*", conv),
+                "即使模式是 `*` 也不能放行穿越输入：{conv:?}"
+            );
+        }
+    }
+
+    /// 合法会话 id（含通配模式对应的具体值、直聊 `~` 形态）必须照常通过，
+    /// 严格校验不能误伤正常白名单。
+    #[test]
+    fn legitimate_conv_ids_still_match() {
+        let p = Policy::new(["g-*", "d-*~alice"], true, false);
+        for ok in ["g-1", "g-abc", "g-1-room", "d-bob~alice", "d-carol~alice"] {
+            assert!(p.conv_allowed(ok), "合法会话应放行：{ok:?}");
+        }
+        // 白名单外的正常 id 仍按 glob 拒绝（不是被校验器误杀）
+        assert!(!p.conv_allowed("d-bob~carol"));
+        assert!(!p.conv_allowed("x-1"));
+
+        // 精确模式照常工作
+        let exact = Policy::new(["g-1"], true, false);
+        assert!(exact.conv_allowed("g-1"));
+        assert!(!exact.conv_allowed("g-2"));
+    }
+
+    /// `retain_allowed` 过滤列表时同样不得保留穿越项（列会话不泄露白名单外内容）。
+    #[test]
+    fn listing_filter_drops_traversal_entries() {
+        let p = Policy::new(["g-*"], true, false);
+        let mut convs = vec![
+            "g-1".to_string(),
+            "g-1/../../blocks/victim".to_string(),
+            "g-2".to_string(),
+            "..%2f".to_string(),
+        ];
+        p.retain_allowed(&mut convs);
+        assert_eq!(convs, vec!["g-1".to_string(), "g-2".to_string()]);
     }
 
     #[test]

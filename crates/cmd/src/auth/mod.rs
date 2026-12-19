@@ -77,20 +77,118 @@ mod tests {
         assert!(err.to_string().contains("upstream tokens"), "{err}");
     }
 
-    /// identity-v1 的 `admin` 受众会在上下文里补上 admin 角色；
-    /// `user` 受众不会——否则每个普通用户都能调管理动作。
+    /// #655 问题 4：`audience=admin` **不再**自动注入 `"admin"` 角色——
+    /// 那与 `identity.rs` 的契约（admin 角色只能来自显式 `roles` 声明）矛盾，
+    /// 等于给"拿到 admin 受众令牌的普通 agent"开了管理动作后门。
+    /// 管理动作的第二道锁（`Verifier::authorize` 的 `AdminRoleRequired`）不变。
     #[test]
-    fn admin_audience_grants_the_admin_role_but_user_audience_does_not() {
+    fn admin_audience_alone_does_not_grant_admin_role() {
         let v = verifier("*", None);
+
+        // admin 受众 + 空 roles：不是管理员（旧实现会自动提权，必须移除）
         let mut c = claims("admin:*");
         c.aud = AUDIENCE_ADMIN.into();
         let ctx = v.verify(&c, NOW, None).expect("verify");
-        assert!(ctx.is_admin(), "admin 受众要能调管理动作");
+        assert!(
+            !ctx.is_admin(),
+            "仅 admin 受众不得自动获得 admin 角色：{:?}",
+            ctx.roles
+        );
 
+        // admin 受众 + 显式 admin 角色：放行
+        let mut c = claims("admin:*");
+        c.aud = AUDIENCE_ADMIN.into();
+        c.roles = vec!["admin".into()];
+        let ctx = v.verify(&c, NOW, None).expect("verify");
+        assert!(ctx.is_admin(), "显式 roles=[admin] 应当是管理员");
+
+        // user 受众 + 显式 admin 角色：角色来自声明，与受众值解耦
+        let mut c = claims("admin:*");
+        c.aud = AUDIENCE_USER.into();
+        c.roles = vec!["admin".into()];
+        let ctx = v.verify(&c, NOW, None).expect("verify");
+        assert!(ctx.is_admin(), "显式 admin 角色不依赖受众值");
+
+        // 普通 user 受众 + 空 roles：不是管理员
         let mut c = claims("conv:*");
         c.aud = AUDIENCE_USER.into();
         let ctx = v.verify(&c, NOW, None).expect("verify");
         assert!(!ctx.is_admin(), "普通受众不能变成管理员");
+    }
+
+    /// 代理链父 scope 含无法解析的条目时必须 fail-closed（#655 问题 4：
+    /// 旧实现只解析 `parent` 却忽略 `parent.invalid()`，无效父链可能被当宽松集合）。
+    #[test]
+    fn delegation_with_invalid_parent_scope_is_rejected() {
+        let v = verifier("*", None);
+        let mut c = claims("conv:g-1");
+        c.deleg = Some(Delegation {
+            actor: "agent-7".into(),
+            scope: "conv:g-1 not-a-scope".into(),
+            exp: NOW + 60,
+        });
+        let err = v.verify(&c, NOW, None).unwrap_err();
+        assert!(
+            matches!(err, AuthError::DelegationRejected(w) if w.contains("parent")),
+            "无效父 scope 必须拒绝：{err:?}"
+        );
+    }
+
+    /// 资源归属校验必须覆盖 `upload_id`/`object_id`/`to_user_id`/`req_id`
+    /// 等危险字段（#655 问题 4）；缺字段时窄 scope 不得默认放行。
+    #[test]
+    fn resource_scope_covers_media_and_account_ids() {
+        let v = verifier("*", None);
+
+        // Media：upload_id / object_id 逐资源匹配
+        let upload_get = catalog::get("media.upload.get").expect("spec");
+        let ctx_up = v.verify(&claims("media:up-*"), NOW, None).expect("verify");
+        assert!(
+            v.authorize(&ctx_up, upload_get, &json!({"upload_id": "up-1"}))
+                .is_ok()
+        );
+        let err = v
+            .authorize(&ctx_up, upload_get, &json!({"upload_id": "obj-9"}))
+            .unwrap_err();
+        assert!(matches!(err, AuthError::ScopeRequired { .. }), "{err:?}");
+
+        let object_revoke = catalog::get("media.object.revoke").expect("spec");
+        let ctx_obj = v.verify(&claims("media:obj-*"), NOW, None).expect("verify");
+        assert!(v
+            .authorize(&ctx_obj, object_revoke, &json!({"object_id": "obj-1"}))
+            .is_ok());
+        assert!(v
+            .authorize(&ctx_obj, object_revoke, &json!({"object_id": "other"}))
+            .is_err());
+
+        // Account：to_user_id / req_id 逐资源匹配
+        let friend_create = catalog::get("friend.request.create").expect("spec");
+        let ctx_user = v.verify(&claims("account:u-*"), NOW, None).expect("verify");
+        assert!(v
+            .authorize(&ctx_user, friend_create, &json!({"to_user_id": "u-9"}))
+            .is_ok());
+        assert!(v
+            .authorize(&ctx_user, friend_create, &json!({"to_user_id": "v-9"}))
+            .is_err());
+
+        let friend_accept = catalog::get("friend.request.accept").expect("spec");
+        let ctx_req = v.verify(&claims("account:req-*"), NOW, None).expect("verify");
+        assert!(v
+            .authorize(&ctx_req, friend_accept, &json!({"req_id": "req-1"}))
+            .is_ok());
+        assert!(v
+            .authorize(&ctx_req, friend_accept, &json!({"req_id": "other-1"}))
+            .is_err());
+
+        // 缺资源字段：窄 scope 不得默认放行（resources_in 兜底为 `*`），
+        // 只有显式 `类别:*` 才过。
+        let narrow = v.verify(&claims("media:up-*"), NOW, None).expect("verify");
+        let err = v
+            .authorize(&narrow, upload_get, &json!({}))
+            .unwrap_err();
+        assert!(matches!(err, AuthError::ScopeRequired { .. }), "{err:?}");
+        let wide = v.verify(&claims("media:*"), NOW, None).expect("verify");
+        assert!(v.authorize(&wide, upload_get, &json!({})).is_ok());
     }
 
     #[test]
