@@ -124,7 +124,7 @@ impl Commerce {
         if amount == 0 {
             return Err(CommerceError::BadInput("exception has no amount".into()));
         }
-        let mut lines = adjustment_posting_lines(external, suspense, amount)?;
+        let mut lines = adjustment_posting_lines(&external, &suspense, amount)?;
         lines.retain(|line| line.amount != 0);
         let request = PostingRequest::new(
             format!("recon:{exception_id}:{business_key}"),
