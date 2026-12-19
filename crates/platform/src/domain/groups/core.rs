@@ -32,10 +32,11 @@ use super::super::repo::groups::{
     count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,
     group_header as repo_group_header, group_members_version as repo_group_members_version,
     groups_of_user as repo_groups_of_user, has_member, idempotent_response, insert_member,
-    mark_dissolved, member_count, member_ids, members as repo_members, members_page, meta_of,
-    owner_of, remember_idempotent as repo_remember_idempotent, rename_group as repo_rename_group,
-    role_of as repo_role_of, set_member_role as repo_set_member_role,
-    set_my_remark as repo_set_my_remark, set_visibility, summary, user_exists,
+    lock_group_row, mark_dissolved, member_count, member_ids, members as repo_members,
+    members_page, meta_of, owner_of, remember_idempotent as repo_remember_idempotent,
+    rename_group as repo_rename_group, role_of as repo_role_of,
+    set_member_role as repo_set_member_role, set_my_remark as repo_set_my_remark, set_visibility,
+    summary, user_exists,
 };
 
 // 建群命令面（单事务幂等）拆在 `groups_create`；handler 仍从 `domain::groups` 取类型。
@@ -352,6 +353,14 @@ impl Platform {
         // 避免"先查后插"之间的并发窗口与半批成员落库；提交后再做缓存失效与
         // 信箱同步等事务外副作用。
         let added = self.db().with_tx(|c| -> Result<usize> {
+            // 先锁群行（PG FOR UPDATE；SQLite 写事务序列化）：计数与插入在同一把
+            // 锁内完成，并发 add_members/邀请直入不会在 READ COMMITTED 下突破上限
+            // （#652 HIGH 6）。锁 helper 同时确认群存在。
+            lock_group_row(c, &group_id)?;
+            // 锁内重读 actor 角色：事务外 assert_manager 与本事务之间 actor 可能被
+            // 降权/移除，必须在群行锁保护下复查，非 owner/admin 一律 Forbidden（#652
+            // 评审 should-fix）；合法 owner/admin 的返回类型与行为不变。
+            Self::assert_manager_in_tx(c, &group_id, actor)?;
             let current = member_count(c, &group_id)? as usize;
             let mut new_count = current;
             for u in &cleaned {
@@ -393,22 +402,94 @@ impl Platform {
     pub fn remove_member(&self, group_id: &str, actor: &str, target: &str) -> Result<()> {
         let group_id = validate::id(group_id)?.to_string();
         let target = validate::id(target)?.to_string();
+        // 事务外快速失败，保持既有 404 语义；权威权限/计数/删除在事务内加锁重读。
         if !self.group_exists(&group_id)? {
             return Err(PlatformError::NotFound);
         }
-        let actor_role = self
-            .role_of_row(&group_id, actor)?
+        self.role_of_row(&group_id, actor)?
             .ok_or(PlatformError::NotFound)?;
-        let target_role = self
-            .role_of_row(&group_id, &target)?
+        self.role_of_row(&group_id, &target)?
             .ok_or(PlatformError::NotFound)?;
 
-        // 移除自己 = 退群：走 leave_group，避免两套删除/通知逻辑。
+        // 移除自己 = 退群：必须在打开本方法写事务**之前**先走 leave_group（独立
+        // 事务），否则同连接/同非重入 Mutex 会自锁（#652 HIGH 6）。
         if target == actor {
             return self.leave_group(&group_id, actor);
         }
-        // 普通成员无权移除任何人（含 owner）：先判权限，再判目标特殊角色，
-        // 这样成员移除 owner 得到 403 而不是 422。
+        self.db()
+            .with_tx(|c| Self::remove_member_in_tx(c, &group_id, actor, &target))?;
+        self.invalidate_group(&group_id);
+        self.sync_mailbox_members(&group_id);
+        self.audit(actor, "group.remove_member", &target, &group_id);
+        Ok(())
+    }
+
+    /// Self-service exit. The owner cannot simply leave: ownership must move
+    /// first, otherwise the group is left unmanageable.
+    ///
+    /// 角色检查与成员行删除收敛到同一事务并锁群行（#652 HIGH 6），避免并发转让/
+    /// 踢出与退群交错产生半截状态；删除影响 0 行显式 NotFound。
+    pub fn leave_group(&self, group_id: &str, actor: &str) -> Result<()> {
+        let group_id = validate::id(group_id)?.to_string();
+        self.db().with_tx(|c| -> Result<()> {
+            // 旧 role_of 对“群不存在/非成员”均返 Forbidden；群行锁的 NotFound 显式
+            // 映射为 Forbidden，保持既有 HTTP 403 语义（其它错误原样传播）。
+            lock_group_row(c, &group_id).map_err(|e| match e {
+                PlatformError::NotFound => PlatformError::Forbidden,
+                other => other,
+            })?;
+            let role = repo_role_of(c, &group_id, actor)?.ok_or(PlatformError::Forbidden)?;
+            if role == ROLE_OWNER {
+                return Err(PlatformError::BadInput(
+                    "owner must transfer the group before leaving",
+                ));
+            }
+            let deleted = delete_member(c, &group_id, actor)?;
+            if deleted == 0 {
+                return Err(PlatformError::NotFound);
+            }
+            Ok(())
+        })?;
+        self.invalidate_group(&group_id);
+        self.sync_mailbox_members(&group_id);
+        self.audit(actor, "group.leave", &group_id, "");
+        Ok(())
+    }
+
+    /// 事务内管理员权限复查（#652 评审 should-fix）：群行锁后在**同一事务**重读
+    /// actor 角色，与事务外 [`Platform::assert_manager`] 同一矩阵（owner/admin 放行，
+    /// 其余含非成员/已移除一律 `Forbidden`），消除"事务外检查通过、进入事务前被降权
+    /// 或移除"的窄窗口。群不存在已由前置 [`lock_group_row`] 以 `NotFound` 保证，故此处
+    /// 缺角色行只可能是非成员/被移除，按旧 `assert_manager` 语义归 `Forbidden`。
+    ///
+    /// `remove_member_in_tx` 因要区分 actor/目标角色且对缺 actor 行保留 `NotFound`
+    /// 防御映射，保留其自有读取；本 helper 服务于"仅校验操作者是管理员"的写路径。
+    fn assert_manager_in_tx(
+        c: &crate::storage::StorageConnection<'_>,
+        group_id: &str,
+        actor: &str,
+    ) -> Result<String> {
+        let role = repo_role_of(c, group_id, actor)?.ok_or(PlatformError::Forbidden)?;
+        if role == ROLE_OWNER || role == ROLE_ADMIN {
+            Ok(role)
+        } else {
+            Err(PlatformError::Forbidden)
+        }
+    }
+
+    /// `remove_member` 事务主体：群行锁 → 锁内重读角色 → 权限矩阵 → 最后 admin
+    /// 保护 → 删除影响行检查。群行优先加锁统一 group→member 锁序，避免与
+    /// `leave_group`/并发踢人形成锁反转（#652 HIGH 6）。
+    fn remove_member_in_tx(
+        c: &crate::storage::StorageConnection<'_>,
+        group_id: &str,
+        actor: &str,
+        target: &str,
+    ) -> Result<()> {
+        lock_group_row(c, group_id)?;
+        let actor_role = repo_role_of(c, group_id, actor)?.ok_or(PlatformError::NotFound)?;
+        let target_role = repo_role_of(c, group_id, target)?.ok_or(PlatformError::NotFound)?;
+        // 普通成员无权移除任何人（含 owner）：先判权限，再判目标特殊角色。
         if actor_role != ROLE_OWNER && actor_role != ROLE_ADMIN {
             return Err(PlatformError::Forbidden);
         }
@@ -419,40 +500,16 @@ impl Platform {
         if target_role == ROLE_ADMIN && actor_role != ROLE_OWNER {
             return Err(PlatformError::Forbidden);
         }
-        // 不能移除最后一名管理员（owner 是独立角色，不计入 admin 数）。
-        if target_role == ROLE_ADMIN {
-            let c = self.db().acquire();
-            let admins = repo_count_admins(&c, &group_id)?;
-            drop(c);
-            if admins <= 1 {
-                return Err(PlatformError::BadInput("cannot remove the last admin"));
-            }
+        // 不能移除最后一名管理员（owner 是独立角色，不计入 admin 数）；群行锁串行化
+        // 并发踢 admin，两并发删最后两名 admin 时后者在锁内读到计数 1 即被拒（#652）。
+        if target_role == ROLE_ADMIN && repo_count_admins(c, group_id)? <= 1 {
+            return Err(PlatformError::BadInput("cannot remove the last admin"));
         }
-        let c = self.db().acquire();
-        delete_member(&c, &group_id, &target)?;
-        drop(c);
-        self.invalidate_group(&group_id);
-        self.sync_mailbox_members(&group_id);
-        self.audit(actor, "group.remove_member", &target, &group_id);
-        Ok(())
-    }
-
-    /// Self-service exit. The owner cannot simply leave: ownership must move
-    /// first, otherwise the group is left unmanageable.
-    pub fn leave_group(&self, group_id: &str, actor: &str) -> Result<()> {
-        let group_id = validate::id(group_id)?.to_string();
-        let role = self.role_of(&group_id, actor)?;
-        if role == ROLE_OWNER {
-            return Err(PlatformError::BadInput(
-                "owner must transfer the group before leaving",
-            ));
+        let deleted = delete_member(c, group_id, target)?;
+        if deleted == 0 {
+            // 角色读取与删除之间成员行消失（理论上被群行锁排除），显式失败不吞错。
+            return Err(PlatformError::NotFound);
         }
-        let c = self.db().acquire();
-        delete_member(&c, &group_id, actor)?;
-        drop(c);
-        self.invalidate_group(&group_id);
-        self.sync_mailbox_members(&group_id);
-        self.audit(actor, "group.leave", &group_id, "");
         Ok(())
     }
 
@@ -672,4 +729,299 @@ pub struct GroupQrJoinability {
     pub approval_required: bool,
     /// 存在 + 未解散 + 非成员。
     pub joinable: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Result;
+    use crate::storage::params;
+    use crate::Platform;
+
+    fn sqlite_platform() -> Platform {
+        Platform::in_memory_with(crate::PlatformOptions {
+            session_ttl_ms: 60_000,
+            pbkdf2_rounds: 1_000,
+            ..Default::default()
+        })
+        .expect("open in-memory sqlite platform")
+    }
+
+    /// #652 评审 should-fix：事务内管理员复查矩阵——owner/admin 放行，普通成员与
+    /// 非成员（含被移除者）一律 `Forbidden`；缺角色行不得误判为 `NotFound`。
+    #[test]
+    fn assert_manager_in_tx_matrix_and_missing_role() {
+        let p = sqlite_platform();
+        let owner = p.register("owner", "pw").expect("register owner");
+        let admin = p.register("admin", "pw").expect("register admin");
+        let member = p.register("member", "pw").expect("register member");
+        let gid = p.create_group(&owner, "g", &[]).expect("create group");
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+                 VALUES(?1, ?2, 'admin', '', 1)",
+                params![gid, admin],
+            )
+            .expect("seed admin");
+            c.execute(
+                "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+                 VALUES(?1, ?2, 'member', '', 1)",
+                params![gid, member],
+            )
+            .expect("seed member");
+        }
+        p.db()
+            .with_tx(|c| -> Result<()> {
+                assert_eq!(
+                    Platform::assert_manager_in_tx(c, &gid, &owner)?.as_str(),
+                    ROLE_OWNER
+                );
+                assert_eq!(
+                    Platform::assert_manager_in_tx(c, &gid, &admin)?.as_str(),
+                    ROLE_ADMIN
+                );
+                let err = Platform::assert_manager_in_tx(c, &gid, &member).unwrap_err();
+                assert!(
+                    format!("{err:?}").contains("Forbidden"),
+                    "plain member must be Forbidden: {err:?}"
+                );
+                let err = Platform::assert_manager_in_tx(c, &gid, "outsider").unwrap_err();
+                assert!(
+                    format!("{err:?}").contains("Forbidden"),
+                    "non-member must be Forbidden: {err:?}"
+                );
+                Ok(())
+            })
+            .expect("tx");
+    }
+}
+
+#[cfg(test)]
+mod pg_concurrency_tests {
+    use crate::storage::params;
+    use crate::storage::StorageConnection;
+    use crate::Platform;
+    use std::sync::{Arc, Barrier, Mutex};
+
+    static PG_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 持有 `PG_ENV_LOCK` 直到测试函数结束。`open_pg` 返回时 guard 不能 drop，否则
+    /// 测试体（含 worker 线程 `Platform::open_with` 仍读 `WXLIKE_*` env）期间锁已释放，
+    /// 无法串行化并发 `set_var`。`Deref` 到 [`Platform`]，既有调用点 `let Some(p) =
+    /// open_pg()` 无需改动。
+    struct PgTestEnv {
+        platform: Platform,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl std::ops::Deref for PgTestEnv {
+        type Target = Platform;
+        fn deref(&self) -> &Platform {
+            &self.platform
+        }
+    }
+
+    fn open_pg() -> Option<PgTestEnv> {
+        let guard = PG_ENV_LOCK.lock().unwrap();
+        let url = match std::env::var("WXLIKE_TEST_PG_URL") {
+            Ok(url) => url,
+            Err(_) => return None,
+        };
+        if url.is_empty() {
+            eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
+            return None;
+        }
+        // set_var 必须在锁内；guard 随返回的 PgTestEnv 活到测试函数末尾。
+        std::env::set_var("WXLIKE_STORAGE", "postgres");
+        std::env::set_var("WXLIKE_PG_URL", &url);
+        let platform =
+            Platform::open_with(None, crate::PlatformOptions::default()).expect("open PG platform");
+        Some(PgTestEnv {
+            platform,
+            _guard: guard,
+        })
+    }
+
+    fn seed_user(c: &StorageConnection<'_>, id: &str) {
+        c.execute(
+            "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, avatar, signature, created_at) \
+             VALUES(?1, ?1, 'x', 'x', 1, '', '', 0)",
+            params![id],
+        )
+        .expect("seed user");
+    }
+
+    fn seed_member(c: &StorageConnection<'_>, gid: &str, uid: &str, role: &str) {
+        c.execute(
+            "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+             VALUES(?1, ?2, ?3, '', 1)",
+            params![gid, uid, role],
+        )
+        .expect("seed member");
+    }
+
+    fn member_count(c: &StorageConnection<'_>, gid: &str) -> i64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM group_members WHERE group_id = ?1",
+            params![gid],
+            |r| r.get(0),
+        )
+        .expect("count")
+    }
+
+    fn admin_count(c: &StorageConnection<'_>, gid: &str) -> i64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND role = 'admin'",
+            params![gid],
+            |r| r.get(0),
+        )
+        .expect("admin count")
+    }
+
+    /// #652 任务 3：真实 PG 行锁下并发 add_members 最多到 MAX_GROUP_MEMBERS。
+    #[test]
+    fn postgres_652_add_members_cap_never_exceeded() {
+        let Some(p) = open_pg() else { return };
+        let suffix = crate::auth::random_hex(8);
+        // 直接播种的 user id 会经 validate::id（仅 ASCII 字母数字），不得含 `-`/`_`。
+        let owner = format!("pg652capo{suffix}");
+        seed_user(&p.db().acquire(), &owner);
+        let gid = p
+            .create_group(&owner, "pg652-cap", &[])
+            .expect("create group");
+
+        // owner 已占 1 席；再塞 997 → 998，距上限 2。
+        {
+            let c = p.db().acquire();
+            for i in 0..997 {
+                let uid = format!("pg652capm{suffix}{i:04}");
+                seed_user(&c, &uid);
+                seed_member(&c, &gid, &uid, "member");
+            }
+        }
+        assert_eq!(member_count(&p.db().acquire(), &gid), 998);
+
+        let mut new_users = Vec::new();
+        for i in 0..8 {
+            let uid = format!("pg652capn{suffix}{i:02}");
+            seed_user(&p.db().acquire(), &uid);
+            new_users.push(uid);
+        }
+
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for uid in new_users {
+            let barrier = barrier.clone();
+            let gid = gid.clone();
+            let owner = owner.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                    .expect("open worker PG platform");
+                worker.add_members(&gid, &owner, &[uid])
+            }));
+        }
+        let mut ok = 0usize;
+        let mut cap_err = 0usize;
+        for h in handles {
+            match h.join().expect("add worker thread") {
+                Ok(n) => {
+                    assert_eq!(n, 1);
+                    ok += 1;
+                }
+                Err(e) => {
+                    assert!(
+                        format!("{e:?}").contains("group member limit exceeded"),
+                        "got {e:?}"
+                    );
+                    cap_err += 1;
+                }
+            }
+        }
+        assert_eq!(ok, 2, "998 + 2 到上限");
+        assert_eq!(cap_err, 6, "其余并发被上限拒绝");
+        assert_eq!(member_count(&p.db().acquire(), &gid), 1_000);
+
+        let c = p.db().acquire();
+        c.execute(
+            "DELETE FROM group_members WHERE group_id = ?1",
+            params![gid],
+        )
+        .expect("cleanup members");
+        c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
+            .expect("cleanup group");
+        c.execute(
+            "DELETE FROM users WHERE id LIKE ?1",
+            params![format!("%{suffix}%")],
+        )
+        .expect("cleanup users");
+    }
+
+    /// #652 任务 4：真实 PG 行锁下并发移除最后两名 admin 只能成功一个。
+    #[test]
+    fn postgres_652_remove_last_admins_serialized() {
+        let Some(p) = open_pg() else { return };
+        let suffix = crate::auth::random_hex(8);
+        // 直接播种的 user id 会经 validate::id（仅 ASCII 字母数字），不得含 `-`/`_`。
+        let owner = format!("pg652admo{suffix}");
+        let a1 = format!("pg652adma1{suffix}");
+        let a2 = format!("pg652adma2{suffix}");
+        seed_user(&p.db().acquire(), &owner);
+        seed_user(&p.db().acquire(), &a1);
+        seed_user(&p.db().acquire(), &a2);
+        let gid = p
+            .create_group(&owner, "pg652-adm", &[])
+            .expect("create group");
+        {
+            let c = p.db().acquire();
+            seed_member(&c, &gid, &a1, "admin");
+            seed_member(&c, &gid, &a2, "admin");
+        }
+        assert_eq!(admin_count(&p.db().acquire(), &gid), 2);
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for target in [a1.clone(), a2.clone()] {
+            let barrier = barrier.clone();
+            let gid = gid.clone();
+            let owner = owner.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                    .expect("open worker PG platform");
+                worker.remove_member(&gid, &owner, &target)
+            }));
+        }
+        let mut ok = 0usize;
+        let mut last_admin_err = 0usize;
+        for h in handles {
+            match h.join().expect("remove worker thread") {
+                Ok(()) => ok += 1,
+                Err(e) => {
+                    assert!(format!("{e:?}").contains("last admin"), "got {e:?}");
+                    last_admin_err += 1;
+                }
+            }
+        }
+        assert_eq!(ok, 1, "恰好移除一名 admin");
+        assert_eq!(last_admin_err, 1, "另一名被最后管理员保护拒绝");
+        assert_eq!(admin_count(&p.db().acquire(), &gid), 1);
+        // 初始 owner+a1+a2=3；并发移除恰有一名 admin 成功，最终为 owner + 剩余 1 名 admin = 2。
+        assert_eq!(member_count(&p.db().acquire(), &gid), 2);
+
+        let c = p.db().acquire();
+        c.execute(
+            "DELETE FROM group_members WHERE group_id = ?1",
+            params![gid],
+        )
+        .expect("cleanup members");
+        c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
+            .expect("cleanup group");
+        c.execute(
+            "DELETE FROM users WHERE id LIKE ?1",
+            params![format!("%{suffix}%")],
+        )
+        .expect("cleanup users");
+    }
 }
