@@ -20,9 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use super::repo::status::{
     background_draft, check_media, clear_owner, delete_background, delete_background_draft,
-    expired_statuses, friend_ids_for, insert_status_indexed, mark_cleared, mark_expired,
-    reaction_count, status_meta, status_owner, status_row, toggle_reaction,
-    upsert_background_draft, visible_status_ids,
+    expired_statuses, feed_status_views, friend_ids_for, insert_status_indexed, mark_cleared,
+    mark_expired, reaction_count, status_meta, status_owner, status_row, toggle_reaction,
+    upsert_background_draft,
 };
 
 /// 微信语义：24 小时。客户端不能把它改长。
@@ -129,21 +129,17 @@ impl Platform {
     }
 
     /// 好友 + 自己的可见状态（每人只返回最新一条活跃状态）。
+    ///
+    /// #636 P2：旧实现先 `visible_status_ids` 拿 id 列表，再对每条重复跑
+    /// `status_visible`（meta + 双向拉黑 + 好友）与 `status`（再次
+    /// `status_visible` + 行查询），是 2N+1 次库访问。现在由
+    /// [`feed_status_views`] 一条聚合 SQL 完成筛选与投影，可见性/拉黑/好友/
+    /// audience/过期/清除语义与旧候选谓词逐字一致；单条详情仍走
+    /// [`Self::status`] / [`Self::status_visible`]。
     pub(crate) fn statuses(&self, viewer: &str) -> Result<Vec<StatusView>> {
         let now = wxlike_core::types::now_ms() as i64;
-        let ids: Vec<String> = {
-            let c = self.db().acquire();
-            visible_status_ids(&c, viewer, now)?
-        };
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            if self.status_visible(viewer, &id)? {
-                if let Some(view) = self.status(viewer, &id)? {
-                    out.push(view);
-                }
-            }
-        }
-        Ok(out)
+        let c = self.db().acquire();
+        feed_status_views(&c, viewer, now)
     }
 
     pub(crate) fn status_visible(&self, viewer: &str, id: &str) -> Result<bool> {

@@ -45,14 +45,27 @@ pub(in crate::domain) fn mark_cleared(
     )
 }
 
-/// 好友 + 自己的可见候选 id；每人只留最新一条活跃状态，排序在 SQL 侧。
-pub(in crate::domain) fn visible_status_ids(
+/// 好友 + 自己的可见状态聚合 feed；每人只留最新一条活跃状态，排序在 SQL 侧。
+///
+/// 一次查询完成旧实现的全部往返：候选筛选（未清除/未过期、本人或好友且
+/// 非 private、双向未拉黑、每人最新一条）+ 行投影（作者名、点赞总数、当前
+/// 查看者是否已赞）。筛选谓词与旧 `visible_status_ids` 逐字一致，避免先查 id
+/// 再逐条 `status_visible`/`status_row` 的 2N+1 次库访问。单条详情/点赞等
+/// 端点仍走 domain 的 `status_visible`，两条路径的可见性规则同源，由
+/// `tests/g05_content/status_scopes.rs` 的批量/单条对照测试锁定。
+pub(in crate::domain) fn feed_status_views(
     c: &StorageConnection<'_>,
     viewer: &str,
     now: i64,
-) -> Result<Vec<String>> {
+) -> Result<Vec<StatusView>> {
     let stmt = c.prepare(
-        "SELECT s.id FROM statuses s
+        "SELECT s.id, s.owner, u.name, s.kind, s.text, s.media_id, s.background_media_id,
+                s.audience, s.version, s.created_at, s.updated_at, s.expires_at,
+                (SELECT COUNT(*) FROM status_reactions r WHERE r.status_id = s.id),
+                (SELECT COUNT(*) FROM status_reactions r
+                 WHERE r.status_id = s.id AND r.user_id = ?1)
+         FROM statuses s
+         JOIN users u ON u.id = s.owner
          WHERE s.cleared_at IS NULL AND s.expires_at > ?2
            AND (s.owner = ?1
                 OR (s.owner IN (SELECT friend_id FROM friends WHERE user_id = ?1)
@@ -65,7 +78,28 @@ pub(in crate::domain) fn visible_status_ids(
                             AND s2.expires_at > ?2)
          ORDER BY s.updated_at DESC",
     )?;
-    let it = stmt.query_map(params![viewer, now], |r| r.get::<_, String>(0))?;
+    let it = stmt.query_map(params![viewer, now], |r| {
+        let expires_at: i64 = r.get(11)?;
+        let reactions: i64 = r.get(12)?;
+        let my_reaction: i64 = r.get(13)?;
+        Ok(StatusView {
+            id: r.get(0)?,
+            owner: r.get(1)?,
+            owner_name: r.get(2)?,
+            kind: r.get(3)?,
+            text: r.get(4)?,
+            media_id: r.get(5)?,
+            background_media_id: r.get(6)?,
+            audience: r.get(7)?,
+            version: r.get(8)?,
+            created_at: r.get(9)?,
+            updated_at: r.get(10)?,
+            expires_at,
+            seconds_left: ((expires_at - now).max(0)) / 1000,
+            reactions,
+            my_reaction: my_reaction > 0,
+        })
+    })?;
     it.collect::<std::result::Result<Vec<_>, _>>()
 }
 
