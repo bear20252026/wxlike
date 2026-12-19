@@ -40,7 +40,8 @@ impl Platform {
         conv_id: &str,
         archived: bool,
     ) -> Result<ArchiveReply> {
-        self.assert_conv_participant(user_id, conv_id)?;
+        // ADR-28：鉴权读库走 blocking pool，不在 tokio worker 上同步 acquire。
+        self.assert_conv_participant_async(user_id, conv_id).await?;
         let port = self
             .message_port()
             .ok_or_else(|| PlatformError::Unavailable("message store"))?;
