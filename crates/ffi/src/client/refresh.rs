@@ -34,7 +34,7 @@ pub(crate) struct RefreshFlight {
     /// 写回内存（`apply_refresh_outcome`）发生在 `complete` 之前；这里在同一把
     /// `gate` 下额外登记所有权，使过期/被接管的旧 leader 无法覆写或清空新会话，
     /// 也让 `LeaderFlightGuard::drop` 能按 id 精确释放自己的轮次（issue #653 问题6）。
-    active_leader_id: Option<u64>,
+    active_leader_id: std::sync::atomic::AtomicU64,
 }
 
 impl RefreshFlight {
@@ -43,8 +43,22 @@ impl RefreshFlight {
             coordinator: RefreshCoordinator::new(RefreshPolicy::default()),
             gate: Mutex::new(()),
             done: Condvar::new(),
-            active_leader_id: None,
+            active_leader_id: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// 当前 leader 轮次 id；0 为无主。所有调用方都已在 `gate` 临界区内，
+    /// 用原子存储仅为在 `&self` 方法（Condvar/guard）中保持可变性。
+    fn active_id(&self) -> Option<u64> {
+        let id = self
+            .active_leader_id
+            .load(std::sync::atomic::Ordering::SeqCst);
+        (id != 0).then_some(id)
+    }
+
+    fn set_active(&self, id: Option<u64>) {
+        self.active_leader_id
+            .store(id.unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
     }
 
     /// 入场：内核 `begin` 与 FFI 所有权登记在同一把 `gate` 下原子完成。
@@ -52,7 +66,7 @@ impl RefreshFlight {
         let _guard = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         let ticket = self.coordinator.begin(now_ms);
         if let RefreshTicket::Leader(id) = ticket {
-            self.active_leader_id = Some(id);
+            self.set_active(Some(id));
         }
         ticket
     }
@@ -66,7 +80,7 @@ impl RefreshFlight {
     /// 调用方必须已持有 `gate`（logout 临界区 / guard drop 已加锁）。
     /// 释放当前 Active 轮次并唤醒所有 follower；无 id 围栏，属权威收敛。
     pub(crate) fn abort_active_locked(&self, reason: &str) {
-        self.active_leader_id = None;
+        self.set_active(None);
         let outcome = RefreshOutcome::Unavailable {
             reason: reason.to_string(),
         };
@@ -83,7 +97,7 @@ impl RefreshFlight {
     /// 绝不能误中止已接管的 Leader(2)（issue #653 问题6）。
     fn abort_leader(&self, id: u64, reason: &str) {
         let _guard = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.active_leader_id != Some(id) {
+        if self.active_id() != Some(id) {
             return;
         }
         self.abort_active_locked(reason);
@@ -94,7 +108,7 @@ impl RefreshFlight {
     fn expire_active_locked(&self, now_ms: i64, lease_ms: i64) -> Option<RefreshOutcome> {
         let expired = self.coordinator.expire_active(now_ms, lease_ms);
         if expired.is_some() {
-            self.active_leader_id = None;
+            self.set_active(None);
         }
         expired
     }
@@ -253,7 +267,7 @@ impl WxlikeClient {
             .unwrap_or_else(PoisonError::into_inner);
         // id 围栏：只有当前仍持有该 leader 所有权的轮次才能 complete；
         // 过期 / 被新 leader 接管 / 已被 logout 中止的旧 leader 不得覆盖新轮次状态。
-        if self.refresh.active_leader_id != Some(id) {
+        if self.refresh.active_id() != Some(id) {
             return;
         }
         if self
@@ -262,7 +276,7 @@ impl WxlikeClient {
             .complete(RefreshTicket::Leader(id), outcome)
             .is_some()
         {
-            self.refresh.active_leader_id = None;
+            self.refresh.set_active(None);
         }
         self.refresh.done.notify_all();
     }
@@ -333,7 +347,7 @@ impl WxlikeClient {
         }
         // 围栏 2（leader 所有权）：过期 / 被新 leader 接管的旧轮次不得覆写或清空
         // Leader(2) 的新会话；只有当前 active id 匹配的 leader 才允许写回。
-        if self.refresh.active_leader_id != Some(id) {
+        if self.refresh.active_id() != Some(id) {
             return SessionRefreshResult {
                 refreshed: false,
                 retryable: false,
@@ -433,7 +447,7 @@ mod issue653_refresh_fence {
             flight.coordinator.in_flight(),
             "旧 leader guard 不得中止已接管的 Leader(2)"
         );
-        assert_eq!(flight.active_leader_id, Some(id2));
+        assert_eq!(flight.active_id(), Some(id2));
     }
 
     #[test]
@@ -453,7 +467,7 @@ mod issue653_refresh_fence {
             !flight.coordinator.in_flight(),
             "当前 leader guard drop 应释放自己的轮次"
         );
-        assert_eq!(flight.active_leader_id, None);
+        assert_eq!(flight.active_id(), None);
     }
 
     #[test]
@@ -462,7 +476,7 @@ mod issue653_refresh_fence {
         // 当前所有权属于 Leader(2)。
         {
             let _g = client.refresh.gate_lock();
-            client.refresh.active_leader_id = Some(2);
+            client.refresh.set_active(Some(2));
         }
         client.set_token_memory(Some("new-access-2".to_string()));
         client.set_refresh_token_memory(Some("new-refresh-2".to_string()));
@@ -509,7 +523,7 @@ mod issue653_refresh_fence {
         let epoch = client.session_epoch.load(Ordering::SeqCst);
         {
             let _g = client.refresh.gate_lock();
-            client.refresh.active_leader_id = Some(1);
+            client.refresh.set_active(Some(1));
         }
 
         // logout 持同一 gate 推进 epoch、中止续期并清空内存。
@@ -540,7 +554,7 @@ mod issue653_refresh_fence {
         let epoch = client.session_epoch.load(Ordering::SeqCst);
         {
             let _g = client.refresh.gate_lock();
-            client.refresh.active_leader_id = Some(7);
+            client.refresh.set_active(Some(7));
         }
         let outcome = RefreshOutcome::Refreshed {
             access_token: "a7".to_string(),
