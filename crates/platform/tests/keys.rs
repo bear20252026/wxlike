@@ -4,9 +4,10 @@
 mod common;
 
 use axum::http::StatusCode;
+use rusqlite::params;
 use serde_json::json;
 use wxlike_core::e2ee::{Crypto, Device, PreKeyBundle};
-use wxlike_platform::Platform;
+use wxlike_platform::{Platform, PlatformState};
 
 use axum::Router;
 
@@ -719,4 +720,178 @@ async fn blocked_and_dissolved_group_cannot_claim_otks() {
         "a caller who blocked the target must not claim either"
     );
     let _ = gid2;
+}
+
+/// 直接用 SQL 种一个群 + 成员 + 可选 `group_meta`，精确构造 dissolved / 无 meta 老群。
+///
+/// 认领闸门 `shares_group` 只读取 `groups` / `group_members` / `group_meta`，
+/// 绕过 HTTP 建群以便构造「迁移前没有 group_meta 行」这类无法经 API 产生的状态。
+fn seed_shared_group(
+    state: &PlatformState,
+    gid: &str,
+    owner: &str,
+    members: &[&str],
+    with_meta: bool,
+    dissolved_at: Option<i64>,
+) {
+    let conn = state.db().lock().expect("db lock");
+    conn.execute(
+        "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)",
+        params![gid, "g", owner, 1_000_i64],
+    )
+    .unwrap();
+    for m in members {
+        conn.execute(
+            "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+             VALUES(?1, ?2, 'member', '', ?3)",
+            params![gid, m, 1_000_i64],
+        )
+        .unwrap();
+    }
+    if with_meta {
+        conn.execute(
+            "INSERT INTO group_meta(group_id, visibility, dissolved_at, dissolved_by, frozen_at) \
+             VALUES(?1, 'public', ?2, '', NULL)",
+            params![gid, dissolved_at],
+        )
+        .unwrap();
+    }
+}
+
+/// #571 方向 3 A：`shares_group` 经 relations `shares_active_group_via` 统一语义后的
+/// HTTP 等价测试。认领闸门 `may_claim_keys_of` 对非好友、非拉黑调用方走 `shares_group`：
+/// 活跃共同群放行（200）；已解散群 / 无共同群 / 单边成员拒绝（404，不泄露存在性）；
+/// 无 `group_meta` 行的老群按未解散兼容。方向对称与 id 列表等价在 relations 单测覆盖。
+#[tokio::test]
+async fn shared_active_group_claim_gate_covers_dissolved_legacy_multi_and_isolation() {
+    let state = platform();
+    let app = app(state.clone());
+    let (alice_id, alice_token) = signup(&app, "alice").await;
+    let (bob_id, bob_token) = signup(&app, "bob").await;
+    let (carol_id, carol_token) = signup(&app, "carol").await;
+    let (dave_id, dave_token) = signup(&app, "dave").await;
+
+    // alice 发布足量 OTK：鉴权通过且有库存时认领返回 200（无包也会 404，无法区分）。
+    let bundle = Crypto::new(Device::new()).bundle_limited(&alice_id, 64);
+    let (status, _) = call(
+        &app,
+        req(
+            "POST",
+            "/api/keys",
+            Some(serde_json::to_value(&bundle).unwrap()),
+            Some(&alice_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // 1) 无共同群：bob 是纯陌生人 → 404。
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no shared group → 404");
+
+    // 2) 活跃共同群 g1（alice+bob，group_meta 未解散）→ 200。
+    seed_shared_group(&state, "g1", &alice_id, &[&alice_id, &bob_id], true, None);
+    let (status, body) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "active shared group allows claim: {body}"
+    );
+
+    // 3) 已解散共同群 g2（alice+carol，dissolved_at 非空）→ 404。
+    seed_shared_group(
+        &state,
+        "g2",
+        &alice_id,
+        &[&alice_id, &carol_id],
+        true,
+        Some(2_000),
+    );
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&carol_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "dissolved group must not grant claim"
+    );
+
+    // 4) 无 group_meta 行的老群 g3（alice+dave）→ 按未解散兼容，200。
+    seed_shared_group(&state, "g3", &alice_id, &[&alice_id, &dave_id], false, None);
+    let (status, body) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&dave_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "legacy group without group_meta treated active: {body}"
+    );
+
+    // 5) 多群：bob 再入一个活跃群 g4，仍 200。
+    seed_shared_group(&state, "g4", &alice_id, &[&alice_id, &bob_id], true, None);
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&bob_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "multiple active shared groups still allow"
+    );
+
+    // 6) 方向隔离：g5 只有 alice 是成员（carol 不在），carol 认领 → 404。
+    seed_shared_group(&state, "g5", &alice_id, &[&alice_id], true, None);
+    let (status, _) = call(
+        &app,
+        req(
+            "GET",
+            &format!("/api/keys/{alice_id}"),
+            None,
+            Some(&carol_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "one-sided membership must not grant"
+    );
 }

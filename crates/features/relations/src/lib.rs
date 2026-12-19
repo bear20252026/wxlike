@@ -199,6 +199,99 @@ CREATE TABLE IF NOT EXISTS group_member_acs (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (group_id, user_id)
 );
+
+-- 注销级联标签表（#571 方向 3）：平台 `repo::account::PURGE_DELETES_AFTER_RELATIONS`
+-- 开头 14 条 `"relations"` DELETE 面向的 13 张表（`video_follows` 有 user_id /
+-- creator 两个方向）。列、类型、NOT NULL、DEFAULT 与主键逐列对齐平台
+-- `db/schema.rs` 与 `storage/migrate/core.rs` 的现有 DDL；这里只做测试/新库的
+-- 规范形状，故省略指向 users/groups/communities/channels/publishers/articles/
+-- stickers/video_posts/moments/statuses 的跨域外键与 channel_role 的 CHECK
+-- （这些父表不属于关系域规范 schema，平台库的外键与约束仍由平台 DDL 拥有）。
+CREATE TABLE IF NOT EXISTS group_mutes (
+    group_id  TEXT NOT NULL,
+    user_id   TEXT NOT NULL,
+    until_ms  INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS group_join_requests (
+    group_id     TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending',
+    requested_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS group_invites (
+    token      TEXT PRIMARY KEY,
+    group_id   TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS community_members (
+    community_id TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    role         INTEGER NOT NULL DEFAULT 0,
+    joined_at    INTEGER NOT NULL,
+    PRIMARY KEY (community_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS channel_role (
+    channel_id TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    role       TEXT NOT NULL,
+    granted_by TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS publisher_follows (
+    user_id      TEXT NOT NULL,
+    publisher_id TEXT NOT NULL,
+    read_cursor  INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    PRIMARY KEY (user_id, publisher_id)
+);
+CREATE TABLE IF NOT EXISTS article_reads (
+    user_id    TEXT NOT NULL,
+    article_id TEXT NOT NULL,
+    read_at    INTEGER NOT NULL,
+    PRIMARY KEY (user_id, article_id)
+);
+CREATE TABLE IF NOT EXISTS article_reactions (
+    article_id TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (article_id, user_id, kind)
+);
+CREATE TABLE IF NOT EXISTS video_follows (
+    user_id    TEXT NOT NULL,
+    creator    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, creator)
+);
+CREATE TABLE IF NOT EXISTS video_likes (
+    video_id   TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (video_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS moment_likes (
+    moment_id  TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (moment_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS status_reactions (
+    status_id  TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (status_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS user_stickers (
+    user_id      TEXT NOT NULL,
+    sticker_id   TEXT NOT NULL,
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    installed_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, sticker_id)
+);
 "#;
 
 /// 建表 + 补列（幂等）。
