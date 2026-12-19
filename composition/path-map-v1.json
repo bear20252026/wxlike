@@ -9,10 +9,10 @@
       "to": {
         "ui/src-tauri/src/lib.rs": "组合根：run()、模块声明、再导出、测试（API fixture 原地）",
         "ui/src-tauri/src/app_state.rs": "AppState 结构与全部业务方法",
-        "ui/src-tauri/src/commands.rs": "Tauri 命令面（原内联模块转文件模块，crate::commands 路径不变）",
+        "ui/src-tauri/src/commands.rs": "Tauri 宿主命令面：仅 core_dispatch/core_subscribe/core_capabilities 三个 core 桥命令（旧未注册 raw IPC 已物理删除）",
         "ui/src-tauri/src/store.rs": "LocalStore 消息镜像 + SecretStore 快照",
         "ui/src-tauri/src/render.rs": "事件渲染、密文解密、outbox 解码、MediaBlob",
-        "ui/src-tauri/src/util.rs": "split_host_port/normalize_path/wait/hex_str/decode_msg_id"
+        "ui/src-tauri/src/util.rs": "wait/hex_str/decode_msg_id"
       },
       "owner": "G10",
       "compat": "lib.rs pub use AppState + 模块级 glob 再导出；外部路径 crate::AppState / crate::commands 不变"
