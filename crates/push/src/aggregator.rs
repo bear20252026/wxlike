@@ -16,6 +16,7 @@
 //! 等 5 人发来 8 条消息"。
 
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 /// 会话级免打扰级别。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -350,6 +351,21 @@ pub struct AggregatingDispatchHook {
     /// 后台冲刷任务句柄：保留所有权，避免 `tokio::spawn` 后 JoinHandle 被丢弃
     /// 而完全脱管（任务仍随进程存活，但句柄可被观测/后续取消）。
     flush_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// drop 时通知后台循环退出；循环只持有 [`Weak`]，不形成强引用环。
+    cancel: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for AggregatingDispatchHook {
+    fn drop(&mut self) {
+        // 唤醒可能正挂在 select! 上的循环；并 abort 句柄确保任务尽快退出，
+        // 避免强引用 Arc 让后台任务在外部 Arc 全部 drop 后仍永久存活（issue #653 问题 8）。
+        self.cancel.notify_waiters();
+        if let Ok(mut task) = self.flush_task.lock() {
+            if let Some(handle) = task.take() {
+                handle.abort();
+            }
+        }
+    }
 }
 
 impl AggregatingDispatchHook {
@@ -360,15 +376,17 @@ impl AggregatingDispatchHook {
         rules: std::sync::Arc<dyn MuteRuleDirectory>,
         window_ms: u64,
     ) -> std::sync::Arc<Self> {
+        let cancel = Arc::new(tokio::sync::Notify::new());
         let hook = std::sync::Arc::new(Self {
             inner,
             rules,
             agg: std::sync::Mutex::new(Aggregator::new()),
             flush_task: std::sync::Mutex::new(None),
+            cancel: cancel.clone(),
         });
-        // 冲刷循环：window/4 节拍
+        // 冲刷循环：window/4 节拍；只传 Weak，外部 Arc 释放后任务可自行退出。
         let interval = (window_ms / 4).max(50);
-        let handle = tokio::spawn(flush_loop(hook.clone(), interval));
+        let handle = tokio::spawn(flush_loop(Arc::downgrade(&hook), interval, cancel));
         *hook
             .flush_task
             .lock()
@@ -378,12 +396,26 @@ impl AggregatingDispatchHook {
 }
 
 /// window/4 节拍地检查到期缓冲，到期就发一条摘要。
-async fn flush_loop(hook: std::sync::Arc<AggregatingDispatchHook>, interval_ms: u64) {
+///
+/// 循环只持有 [`Weak`]：外部 [`Arc`] 全部 drop 后 `upgrade` 失败即退出；
+/// 同时监听取消信号，hook drop 时由 [`Drop`] 唤醒/abort，任务不泄漏。
+async fn flush_loop(
+    hook: Weak<AggregatingDispatchHook>,
+    interval_ms: u64,
+    cancel: Arc<tokio::sync::Notify>,
+) {
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
-        flush_once(&hook).await;
+        tokio::select! {
+            _ = tick.tick() => {
+                let Some(hook) = hook.upgrade() else {
+                    break;
+                };
+                flush_once(&hook).await;
+            }
+            _ = cancel.notified() => break,
+        }
     }
 }
 
@@ -662,5 +694,75 @@ mod tests {
         };
         assert!(env_mentions_user(&group, "bob"));
         assert!(!env_mentions_user(&group, "carol"));
+    }
+
+    // ------------------------------------------------------------------
+    // 后台冲刷循环生命周期：Weak + 取消信号，drop 后任务必须退出不泄漏
+    // ------------------------------------------------------------------
+
+    struct StubDeviceDirectory;
+
+    #[async_trait::async_trait]
+    impl crate::DeviceDirectory for StubDeviceDirectory {
+        async fn devices_of(&self, _user_id: &str) -> anyhow::Result<Vec<(String, String)>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct StubMuteRules;
+
+    #[async_trait::async_trait]
+    impl MuteRuleDirectory for StubMuteRules {
+        async fn rule_of(&self, _user: &str, _conv: &str) -> Option<MuteRule> {
+            None
+        }
+    }
+
+    fn test_hook(
+        cancel: std::sync::Arc<tokio::sync::Notify>,
+    ) -> std::sync::Arc<AggregatingDispatchHook> {
+        let inner = std::sync::Arc::new(DispatchHook::new(
+            std::sync::Arc::new(StubDeviceDirectory),
+            std::sync::Arc::new(crate::NoopProvider::new()),
+        ));
+        std::sync::Arc::new(AggregatingDispatchHook {
+            inner,
+            rules: std::sync::Arc::new(StubMuteRules),
+            agg: std::sync::Mutex::new(Aggregator::new()),
+            flush_task: std::sync::Mutex::new(None),
+            cancel,
+        })
+    }
+
+    /// 外部 Arc 全部 drop 后，循环持有的 Weak 升级失败，任务必须退出。
+    #[tokio::test]
+    async fn flush_loop_exits_after_hook_dropped() {
+        let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
+        let hook = test_hook(cancel.clone());
+        let weak = std::sync::Arc::downgrade(&hook);
+        let handle = tokio::spawn(flush_loop(weak, 50, cancel));
+        drop(hook);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .expect("flush_loop must exit after hook drop")
+            .expect("flush_loop task must not panic");
+    }
+
+    /// 取消信号触发 select! 退出（长节拍下也能立即响应，不依赖下一次 tick）。
+    #[tokio::test]
+    async fn flush_loop_exits_on_cancel_signal() {
+        let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
+        let hook = test_hook(cancel.clone());
+        let weak = std::sync::Arc::downgrade(&hook);
+        let handle = tokio::spawn(flush_loop(weak, 60_000, cancel.clone()));
+        // notify_one 存一个许可：即使任务尚未进入 select，下一次 notified() 也立即完成。
+        cancel.notify_one();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .expect("flush_loop must exit on cancel")
+            .expect("flush_loop task must not panic");
+        drop(hook);
     }
 }

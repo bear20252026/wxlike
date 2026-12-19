@@ -80,6 +80,8 @@ pub const MAX_STORAGE_KEYS: usize = 512;
 pub const MAX_STORAGE_VALUE_BYTES: usize = 64 * 1024;
 /// 单引擎存储总字节上限（远低于宿主 8–16 MiB 持久化预算）。
 pub const MAX_STORAGE_TOTAL_BYTES: usize = 1024 * 1024;
+/// 单个页面标题的 UTF-8 字节上限（防 guest 借 `setTitle` 无限占用宿主内存）。
+pub const MAX_TITLE_BYTES: usize = 1024;
 /// 显式递归深度上限：循环迭代限制不覆盖深层递归，这里兜底防栈溢出。
 pub const RECURSION_LIMIT: usize = 512;
 /// 显式 VM 栈大小上限（Boa 默认 10k，显式设置以防默认值漂移）。
@@ -217,6 +219,9 @@ impl BoaEngine {
         args_json: &[serde_json::Value],
     ) -> anyhow::Result<String> {
         self.ensure_bridge()?;
+        // 必须先把本引擎压入活动栈，再取全局属性/调用：属性访问（可能触发
+        // getter）与函数调用期间，wxhost 桥都要路由到本引擎（issue #653 问题 8）。
+        let _guard = self.push_active();
         // AR-4/M-3 (audit round 4): never build JS source from the name or
         // the args. `format!("{name}({args})")` + eval meant a crafted name
         // (or an arg containing `)` / quotes) executed attacker-controlled
@@ -237,7 +242,6 @@ impl BoaEngine {
                     .map_err(|e| anyhow::Error::msg(e.to_string()))?,
             );
         }
-        let _guard = self.push_active();
         let value = callable
             .call(&JsValue::undefined(), &js_args, &mut self.ctx)
             .map_err(|e| anyhow::Error::msg(e.to_string()))?;
@@ -361,9 +365,34 @@ fn wx_log(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 fn wx_set_title(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if let Some(v) = args.first() {
         let t = v.to_string(ctx)?.to_std_string_escaped();
-        active_state(|state| state.title = t);
+        // 超长标题 fail-closed：不写入（保留旧标题），避免无界字符串进入宿主状态。
+        if t.len() <= MAX_TITLE_BYTES {
+            active_state(|state| state.title = t);
+        }
     }
     Ok(JsValue::undefined())
+}
+
+/// 计算写入 `key/val` 后存储的总字节数（**key 与 value 都计入**）；算术溢出返回 `None`。
+///
+/// 旧实现只累加 `val.len()`，超长 key（配极小 value）可绕过 1 MiB 总上限
+/// （issue #653 问题 8）。更新已有 key 时 key 字节不变、仅替换旧 value；
+/// 新增 key 时把 key 与 value 一并加入。
+fn projected_storage_total(
+    storage: &BTreeMap<String, String>,
+    key: &str,
+    val_len: usize,
+) -> Option<usize> {
+    let mut total: usize = 0;
+    for (k, v) in storage {
+        let entry = k.len().checked_add(v.len())?;
+        total = total.checked_add(entry)?;
+    }
+    if let Some(old_val) = storage.get(key) {
+        total.checked_sub(old_val.len())?.checked_add(val_len)
+    } else {
+        total.checked_add(key.len())?.checked_add(val_len)
+    }
 }
 
 fn wx_store_set(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -378,15 +407,17 @@ fn wx_store_set(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     active_state(|state| {
         // 容量守卫：键数、单值字节、总字节任一超限即拒绝写入（fail-closed，不插入），
         // 防止 guest 借 wxhost 桥无限占用宿主内存（issue #638 P1-8）。
-        let existing_len = state.storage.get(&key).map(|v| v.len()).unwrap_or(0);
         if !state.storage.contains_key(&key) && state.storage.len() >= MAX_STORAGE_KEYS {
             return;
         }
         if val.len() > MAX_STORAGE_VALUE_BYTES {
             return;
         }
-        let total: usize = state.storage.values().map(|v| v.len()).sum();
-        let new_total = total.saturating_sub(existing_len).saturating_add(val.len());
+        // 总字节必须把 key.len() 一并计入（旧实现只计 val.len()，超长 key 可绕过
+        // 1 MiB 上限）；checked_add 防溢出，溢出即拒绝（fail-closed）。
+        let Some(new_total) = projected_storage_total(&state.storage, &key, val.len()) else {
+            return;
+        };
         if new_total > MAX_STORAGE_TOTAL_BYTES {
             return;
         }
@@ -528,5 +559,63 @@ mod tests {
         eng.eval(&format!("wxhost.storeSet('big', '{big}');"))
             .unwrap();
         assert!(!eng.storage().contains_key("big"));
+    }
+
+    /// 总字节上限必须把 key.len() 计入：超长 key 配极小 value 也不能绕过 1 MiB。
+    #[test]
+    fn storage_total_counts_key_bytes_toward_limit() {
+        let mut eng = BoaEngine::new();
+        let key_len = MAX_STORAGE_TOTAL_BYTES - 10;
+        let expected_key = "k".repeat(key_len);
+        // key ≈ 1 MiB - 10，value 100 字节：合计超过 1 MiB；旧实现只计 value 会放行。
+        eng.eval(&format!(
+            "wxhost.storeSet('k'.repeat({key_len}), 'v'.repeat(100));"
+        ))
+        .unwrap();
+        assert!(
+            !eng.storage().contains_key(&expected_key),
+            "key 字节必须计入总上限，超长 key 不得写入"
+        );
+
+        // 短 key + 小 value 在预算内正常写入。
+        eng.eval("wxhost.storeSet('ok', 'v');").unwrap();
+        assert_eq!(eng.storage().get("ok").map(String::as_str), Some("v"));
+    }
+
+    /// setTitle 必须有长度上限：超长拒绝并保留旧标题，恰好上限接受。
+    #[test]
+    fn title_is_bounded_by_max_bytes() {
+        let mut eng = BoaEngine::new();
+        eng.eval("wxhost.setTitle('before');").unwrap();
+
+        let too_long = "x".repeat(MAX_TITLE_BYTES + 1);
+        eng.eval(&format!("wxhost.setTitle('{too_long}');"))
+            .unwrap();
+        assert_eq!(eng.title(), "before", "超长标题必须被拒绝且保留旧标题");
+
+        let exact = "y".repeat(MAX_TITLE_BYTES);
+        eng.eval(&format!("wxhost.setTitle('{exact}');")).unwrap();
+        assert_eq!(eng.title(), exact, "恰好上限的标题应被接受");
+    }
+
+    /// call_global 必须在取全局属性之前压入活动引擎栈：属性 getter 内调用
+    /// wxhost 桥时也必须路由到本引擎（issue #653 问题 8）。
+    #[test]
+    fn call_global_pushes_active_before_property_lookup() {
+        let mut eng = BoaEngine::new();
+        eng.eval(
+            "Object.defineProperty(globalThis, 'probe', { \
+             get() { wxhost.log('getter-ran'); return 1; }, configurable: true });",
+        )
+        .unwrap();
+
+        // getter 在属性读取阶段同步执行；返回值非函数，call_global 随后报错，
+        // 但 getter 内的 wxhost.log 必须已经落到本引擎。
+        assert!(eng.call_global("probe", &[]).is_err());
+        assert!(
+            eng.logs().iter().any(|l| l.contains("getter-ran")),
+            "getter 内的 wxhost 桥调用必须路由到本引擎: {:?}",
+            eng.logs()
+        );
     }
 }

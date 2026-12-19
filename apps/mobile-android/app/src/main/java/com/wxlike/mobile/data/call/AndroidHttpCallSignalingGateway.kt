@@ -1,12 +1,12 @@
 package com.wxlike.mobile.data.call
 
+import com.wxlike.mobile.ui.v2.runCatchingCancellable
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 
 /**
  * 通话信令的真实 HTTP 实现（D10：通话走 platform/api；本类位于 `data` 层，
@@ -25,12 +25,12 @@ import java.net.URLEncoder
  * 可靠性（issue #637 P1-6 / Android 残留收口）：
  *  - 所有阻塞 HTTP 都在注入的 [ioDispatcher]（生产为共享 `Dispatchers.IO`）执行，
  *    禁止在主线程/ViewModel 协程上阻塞；
- *  - 路径段（callId）经 [URLEncoder] 编码，避免注入 `?`/`#`/`/` 改变路由；
+ *  - 路径段（callId）经 RFC 3986 百分号编码，避免注入 `?`/`#`/`/` 改变路由；
  *  - 401 时若注入了 [refreshHandler]，触发一次续期并用新 token 重试恰好一次；
  *    未注入续期钩子则明确抛 HTTP_401，不伪造接通。
  *
  * 生产接线（`di.AppContainer`）：
- *  - [baseUrl] 来自容器共享 `ServerConfig.baseUrl`；
+ *  - [baseUrlProvider] 每次请求实时读取容器共享 `ServerConfig.baseUrl`；
  *  - [tokenProvider] 读 `SessionTokenHolder` 当前 access token（与续期协调器同一份内存副本）；
  *  - [refreshHandler] 复用容器实现的 `SessionRefreshTrigger` 统一 401 管道
  *    （`SessionRefreshCoordinator` 单飞续期），不绕过会话鉴权/续期。
@@ -39,7 +39,7 @@ import java.net.URLEncoder
  * 编译期只保证本文件 0 error。
  */
 class AndroidHttpCallSignalingGateway(
-    private val baseUrl: String,
+    private val baseUrlProvider: () -> String,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val tokenProvider: (suspend () -> String?)? = null,
     private val refreshHandler: (suspend () -> String?)? = null,
@@ -81,8 +81,28 @@ class AndroidHttpCallSignalingGateway(
     private suspend fun <T> get(path: String, parse: (JSONObject) -> T): T =
         request("GET", path, null, parse)
 
-    /** 路径段百分号编码；callId 来自服务端/路由参数，不能裸拼进 URL。 */
-    private fun encodePathSegment(value: String): String = URLEncoder.encode(value, "UTF-8")
+    /**
+     * 路径段百分号编码（RFC 3986）；callId 来自服务端/路由参数，不能裸拼进 URL。
+     * 仅保留 unreserved 字符 `A-Za-z0-9-._~`，其余按 UTF-8 字节编码为 `%XX`（大写）；
+     * 空格编码为 `%20`，不使用 `URLEncoder.encode` 的表单编码（其空格为 `+`，路径段语义错误）。
+     */
+    internal fun encodePathSegment(value: String): String {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        val out = StringBuilder(bytes.size * 3)
+        for (raw in bytes) {
+            val c = raw.toInt() and 0xFF
+            val isUnreserved = c in 0x30..0x39 || c in 0x41..0x5A || c in 0x61..0x7A ||
+                c == 0x2D || c == 0x2E || c == 0x5F || c == 0x7E
+            if (isUnreserved) {
+                out.append(c.toChar())
+            } else {
+                out.append('%')
+                out.append("0123456789ABCDEF"[c ushr 4])
+                out.append("0123456789ABCDEF"[c and 0x0F])
+            }
+        }
+        return out.toString()
+    }
 
     private suspend fun currentToken(): String? =
         tokenProvider?.invoke()?.takeIf { it.isNotBlank() }
@@ -99,7 +119,9 @@ class AndroidHttpCallSignalingGateway(
             val (code, text) = executeHttp(method, path, payload, token)
             if (code == HTTP_UNAUTHORIZED && !retriedAfter401 && refreshHandler != null) {
                 // 401 → 续期一次；成功则用新 token 重试原请求恰好一次（与 SessionRequestRetry 同口径）。
-                val refreshed = runCatching { refreshHandler?.invoke() }.getOrNull()
+                // 续期协程被取消时必须透传 CancellationException，不能被 runCatching 吞成 null
+                // 而继续用失效令牌重试（issue #653 问题 8）。
+                val refreshed = runCatchingCancellable { refreshHandler?.invoke() }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
                     token = refreshed
                     retriedAfter401 = true
@@ -124,7 +146,8 @@ class AndroidHttpCallSignalingGateway(
         payload: String?,
         token: String?,
     ): Pair<Int, String> = withContext(ioDispatcher) {
-        val conn = (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
+        // 每次请求实时取 baseUrl，避免构造时快照在服务器地址变更后失效。
+        val conn = (URL(baseUrlProvider().trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 8000
             readTimeout = 8000

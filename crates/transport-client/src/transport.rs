@@ -5,9 +5,11 @@
 //! `Client::connect_verified`）；跳过校验仅存在于 `insecure-lab` feature。
 
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use quinn::Connection;
@@ -33,6 +35,20 @@ pub fn client_transport_config() -> quinn::TransportConfig {
     cfg
 }
 
+/// 按目标地址族选择客户端本地 UDP 绑定地址。
+///
+/// 无条件绑定 `[::]:0` 在纯 IPv4 主机（无 IPv6 栈）、`net.ipv6.bindv6only=1`
+/// 或 Windows（默认 `IPV6_V6ONLY=1`）上无法连到 IPv4 目标（issue #653 问题 8）。
+/// 按目标族绑定：IPv4 目标 → `0.0.0.0:0`，IPv6 目标 → `[::]:0`。用类型化
+/// [`std::net::SocketAddr`] 构造，不存在字符串解析失败被静默误绑的可能。
+fn client_bind_addr(server_addr: std::net::SocketAddr) -> std::net::SocketAddr {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    match server_addr.ip() {
+        IpAddr::V4(_) => std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+        IpAddr::V6(_) => std::net::SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+    }
+}
+
 /// Connect a client that skips server-cert verification (lab only).
 ///
 /// Production code must call [`connect_tofu`] instead. This is crate-private,
@@ -56,8 +72,10 @@ pub(crate) async fn connect_insecure(
         .with_no_client_auth();
     crypto.alpn_protocols = vec![b"wxlike/1".to_vec()];
 
-    // 用 `[::]:0` 双栈通配，避免纯 IPv4 绑定在 IPv6-only/双栈主机上连不上。
-    let mut endpoint = quinn::Endpoint::client("[::]:0".parse()?).context("client endpoint")?;
+    // 按目标地址族绑定：IPv4 目标绑 0.0.0.0:0，IPv6 目标绑 [::]:0，
+    // 避免无条件 [::]:0 在纯 IPv4 / bindv6only=1 / Windows 上连 IPv4 失败。
+    let bind_addr = client_bind_addr(server_addr);
+    let mut endpoint = quinn::Endpoint::client(bind_addr).context("client endpoint")?;
     let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
         .context("quic crypto from rustls config")?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_crypto));
@@ -89,6 +107,76 @@ pub struct TofuPins {
 fn poison<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     lock.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 跨进程锁文件的重试间隔与最长等待（仅用 std `create_new` 原子建文件，无新依赖）。
+const PIN_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+const PIN_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 锁文件守卫：文件存在即持锁（`create_new` 原子创建），drop 时删除。
+///
+/// 锁语义基于文件存在而非 `flock`：崩溃残留的锁文件会让后来者在超时后
+/// fail-closed（不静默绕过），符合钉扎存储「宁可拒绝写入也不覆盖」的要求。
+#[derive(Debug)]
+struct PinFileLock {
+    path: PathBuf,
+}
+
+impl Drop for PinFileLock {
+    fn drop(&mut self) {
+        // 锁文件仅由本守卫 create_new 成功后持有；删除是释放动作，失败只记录不 panic。
+        if let Err(e) = std::fs::remove_file(&self.path) {
+            eprintln!(
+                "[tofu] failed to remove pin lock {}: {e}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+/// 以 `create_new` 原子创建锁文件；锁语义基于文件存在，句柄立即关闭
+/// （Windows 上保持打开会阻止删除）。
+fn try_create_pin_lock(lock_path: &Path) -> std::io::Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(lock_path)?;
+    drop(file);
+    Ok(())
+}
+
+/// 锁已被占用时的等待：超过 `timeout` 返回 `TimedOut`，否则休眠一个重试间隔。
+fn wait_for_pin_lock(lock_path: &Path, start: Instant, timeout: Duration) -> std::io::Result<()> {
+    if start.elapsed() >= timeout {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "timed out after {}s waiting for pin store lock {}",
+                timeout.as_secs(),
+                lock_path.display()
+            ),
+        ));
+    }
+    std::thread::sleep(PIN_LOCK_RETRY_INTERVAL);
+    Ok(())
+}
+
+/// 以 `create_new` 原子创建锁文件；已存在则按固定间隔重试，超时返回错误。
+fn acquire_pin_lock(lock_path: &Path, timeout: Duration) -> std::io::Result<PinFileLock> {
+    let start = Instant::now();
+    loop {
+        match try_create_pin_lock(lock_path) {
+            Ok(()) => {
+                return Ok(PinFileLock {
+                    path: lock_path.to_path_buf(),
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                wait_for_pin_lock(lock_path, start, timeout)?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Why a pin store could not be trusted (M-04).
@@ -131,6 +219,51 @@ impl std::error::Error for PinStoreError {
             Self::Corrupt { .. } => None,
         }
     }
+}
+
+/// 持锁后读盘：损坏/不可解析必须 fail-closed，绝不能把损坏 JSON 当成空库覆盖，
+/// 否则已 earned 的钉扎会被一次写盘清空（TOFU 重置）；仅 NotFound 返回 None。
+fn read_pin_store_disk(path: &Path) -> std::io::Result<Option<HashMap<String, String>>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let parsed = serde_json::from_str::<HashMap<String, String>>(&text).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "pin store {} is corrupt ({e}); refusing to overwrite",
+                path.display()
+            ),
+        )
+    })?;
+    Ok(Some(parsed))
+}
+
+/// 磁盘为权威快照：磁盘已有键全部保留；本次内存仅补充磁盘缺失的键。
+/// 同键指纹不一致说明内存是陈旧快照（或证书冲突），拒绝覆盖而不是用旧值
+/// 顶掉磁盘上更新的指纹（issue #653 问题 8）。
+fn merge_pin_store(
+    disk: Option<HashMap<String, String>>,
+    pins: &HashMap<String, String>,
+) -> std::io::Result<HashMap<String, String>> {
+    let mut merged = disk.unwrap_or_default();
+    for (k, v) in pins {
+        match merged.get(k) {
+            Some(disk_v) if disk_v == v => {}
+            Some(disk_v) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("refusing to overwrite pin for '{k}': disk has {disk_v:?}, memory has {v:?}; re-read the store before writing"),
+                ));
+            }
+            None => {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Ok(merged)
 }
 
 impl TofuPins {
@@ -233,34 +366,41 @@ impl TofuPins {
         Self::write_atomic(&self.path, &self.pins)
     }
 
-    /// 原子写盘的无状态实现：合并磁盘已有钉扎 → 唯一临时文件 → fsync → rename。
+    /// 原子写盘的无状态实现：跨进程锁 → 持锁重读磁盘 → 严格合并 → 唯一临时文件
+    /// → fsync → rename。
     pub(crate) fn write_atomic(path: &Path, pins: &HashMap<String, String>) -> std::io::Result<()> {
+        Self::write_atomic_with_lock_timeout(path, pins, PIN_LOCK_TIMEOUT)
+    }
+
+    /// 同 [`Self::write_atomic`]，但锁等待超时可注入（仅测试用短超时，避免慢测试）。
+    fn write_atomic_with_lock_timeout(
+        path: &Path,
+        pins: &HashMap<String, String>,
+        lock_timeout: Duration,
+    ) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        // 合并磁盘最新快照：多个连接/进程各自持有启动时的内存副本，直接全量
-        // 覆写会丢失其他连接并发新增的钉扎。磁盘已有键全部保留，本次内存值
-        // 对同名键优先（本次连接刚验证过的指纹）。
-        let mut merged = pins.clone();
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(disk) = serde_json::from_str::<HashMap<String, String>>(&text) {
-                for (k, v) in disk {
-                    merged.entry(k).or_insert(v);
-                }
-            }
-        }
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("pins.json");
+        let lock_path = path.with_file_name(format!("{file_name}.lock"));
+        // 跨进程互斥：锁覆盖「读盘 → 合并 → 写临时文件 → rename」整段临界区。
+        let _lock = acquire_pin_lock(&lock_path, lock_timeout)?;
+
+        // 持锁后重新读盘并严格合并：损坏/陈旧冲突都 fail-closed（见辅助函数）。
+        let disk = read_pin_store_disk(path)?;
+        let merged = merge_pin_store(disk, pins)?;
+
         let body = serde_json::to_string_pretty(&merged)
             .map_err(|e| std::io::Error::other(format!("serialize pin store: {e}")))?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("pins.json");
         let tmp = path.with_file_name(format!("{file_name}.tmp.{}.{nanos}", std::process::id()));
         {
             let mut file = std::fs::File::create(&tmp)?;
@@ -270,7 +410,13 @@ impl TofuPins {
         match std::fs::rename(&tmp, path) {
             Ok(()) => Ok(()),
             Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
+                // 主错误已通过 Err(e) 传播；临时文件清理失败仅记录，不掩盖 rename 错误。
+                if let Err(cleanup) = std::fs::remove_file(&tmp) {
+                    eprintln!(
+                        "[tofu] failed to remove temp pin file {}: {cleanup}",
+                        tmp.display()
+                    );
+                }
                 Err(e)
             }
         }
@@ -330,8 +476,10 @@ pub async fn connect_tofu(
         .with_no_client_auth();
     crypto.alpn_protocols = vec![b"wxlike/1".to_vec()];
 
-    // 用 `[::]:0` 双栈通配，避免纯 IPv4 绑定在 IPv6-only/双栈主机上连不上。
-    let mut endpoint = quinn::Endpoint::client("[::]:0".parse()?).context("client endpoint")?;
+    // 按目标地址族绑定：IPv4 目标绑 0.0.0.0:0，IPv6 目标绑 [::]:0，
+    // 避免无条件 [::]:0 在纯 IPv4 / bindv6only=1 / Windows 上连 IPv4 失败。
+    let bind_addr = client_bind_addr(server_addr);
+    let mut endpoint = quinn::Endpoint::client(bind_addr).context("client endpoint")?;
     let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
         .context("quic crypto from rustls config")?;
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_crypto));
@@ -558,6 +706,100 @@ mod tests {
             .count();
         assert_eq!(leftovers, 0, "unique temp files must be renamed away");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 客户端本地绑定地址必须跟随目标地址族：IPv4 目标绑 0.0.0.0:0，
+    /// IPv6 目标绑 [::]:0，避免无条件 [::]:0 在纯 IPv4/Windows 上失败。
+    #[test]
+    fn client_bind_addr_follows_target_family() {
+        let v4: std::net::SocketAddr = "127.0.0.1:443".parse().unwrap();
+        assert_eq!(
+            client_bind_addr(v4),
+            "0.0.0.0:0".parse::<std::net::SocketAddr>().unwrap()
+        );
+        let v6: std::net::SocketAddr = "[::1]:443".parse().unwrap();
+        assert_eq!(
+            client_bind_addr(v6),
+            "[::]:0".parse::<std::net::SocketAddr>().unwrap()
+        );
+    }
+
+    /// 磁盘钉扎文件损坏/不可解析时必须 fail-closed 报错，绝不能当成空库覆盖。
+    #[test]
+    fn write_atomic_rejects_corrupt_disk_instead_of_overwriting() {
+        let path = temp_pin_path("corrupt");
+        std::fs::write(&path, "{not valid json").unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        let pins = HashMap::from([("k".to_string(), "fp".to_string())]);
+        let err = TofuPins::write_atomic(&path, &pins).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, before, "corrupt store must never be overwritten");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 同键磁盘指纹与陈旧内存快照冲突时必须拒绝覆盖，磁盘新指纹优先。
+    #[test]
+    fn write_atomic_rejects_stale_fingerprint_conflict() {
+        let path = temp_pin_path("conflict");
+        let disk = HashMap::from([("k".to_string(), "disk-fp".to_string())]);
+        std::fs::write(&path, serde_json::to_string(&disk).unwrap()).unwrap();
+
+        let stale = HashMap::from([("k".to_string(), "stale-fp".to_string())]);
+        let err = TofuPins::write_atomic(&path, &stale).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        let on_disk: HashMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            on_disk.get("k").unwrap(),
+            "disk-fp",
+            "disk fingerprint wins"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 锁文件被占用且超时后必须 fail-closed，而不是无锁写入。
+    #[test]
+    fn write_atomic_lock_timeout_fails_closed() {
+        let path = temp_pin_path("locktimeout");
+        let lock_path = path.with_file_name(format!(
+            "{}.lock",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::File::create(&lock_path).unwrap();
+
+        let pins = HashMap::from([("k".to_string(), "fp".to_string())]);
+        let err = TofuPins::write_atomic_with_lock_timeout(
+            &path,
+            &pins,
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            !path.exists(),
+            "timed-out write must not create the pin store"
+        );
+
+        let _ = std::fs::remove_file(&lock_path);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 跨进程锁原语：持锁期间第二个获取者超时失败；释放后可重新获取。
+    #[test]
+    fn pin_lock_is_mutually_exclusive_and_released_on_drop() {
+        let lock_path = temp_pin_path("lockmutex");
+        let first = acquire_pin_lock(&lock_path, std::time::Duration::from_secs(1)).unwrap();
+        let err = acquire_pin_lock(&lock_path, std::time::Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        drop(first);
+        let second = acquire_pin_lock(&lock_path, std::time::Duration::from_secs(1)).unwrap();
+        drop(second);
+        assert!(!lock_path.exists(), "guard drop must remove the lock file");
+        let _ = std::fs::remove_file(&lock_path);
     }
 }
 
