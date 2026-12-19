@@ -78,10 +78,15 @@ impl Content {
 
     /// 搜索候选：只返回 `(doc_id, created_at)`，**不含正文**（统一编排层不变式 1）。
     ///
-    /// * `tokens`：已归一化的 AND token（空切片表示不加文本过滤）；
+    /// * `tokens`：已归一化的 AND token；
     /// * `range`：半开时间窗 `[start_ms, end_ms)`，`None` 不加约束；
     /// * `before_at/before_id`：keyset 游标（首页传 `i64::MAX` / 哨兵 id）；
     /// * `limit`：候选批量上限（内部夹到 1..=200）。
+    ///
+    /// 安全前置：用户搜索入口 `wxlike_search::NormalizedQuery::parse` 会拒绝
+    /// 纯标点/空 token，生产检索链路不会把空切片传到这里。本方法是底层候选
+    /// 枚举端口，**空切片仅用于内部无文本过滤的候选枚举**（如 status 活跃臂
+    /// 浏览），不得被用户查询直接复用——否则 LIKE 循环零追加会退化成全表候选。
     ///
     /// moment/article/video 走写同步的 `content_index`；status 是 24h 短态、
     /// 不进 content_index，直接查 `statuses` 活跃未过期行。

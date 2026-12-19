@@ -43,6 +43,13 @@ use wxlike_rtc::media::{Datagram, MediaSession};
 /// 默认房间容量（与通话控制面的产品上限一致）。
 pub const DEFAULT_CAPACITY: usize = 50;
 
+/// 单 tick（约 10ms）全局收包数预算：洪泛时保证一轮有界，剩余包留待下一 tick。
+pub const MAX_PACKETS_PER_TICK: usize = 512;
+/// 单 tick 全局字节预算（与包数双闸，防大包洪泛；约 256KiB）。
+pub const MAX_BYTES_PER_TICK: usize = 256 * 1024;
+/// 单个 socket 单轮收包上限：公平性，防止一个洪泛 socket 占满整轮饿死其他 socket。
+const MAX_PACKETS_PER_SOCKET_PER_TICK: usize = 64;
+
 /// `join` 的拒绝原因。HTTP 状态随错误一起给出，接线时直接映射。
 #[derive(Debug, thiserror::Error)]
 pub enum SfuJoinError {
@@ -351,19 +358,57 @@ impl SfuRoom {
         self.forward(pending);
     }
 
-    /// 1) 收：从每个参与者的 socket 收干净。
+    /// 1) 收：从每个参与者的 socket 收包，但单 tick 有包数/字节双预算。
+    ///
+    /// 旧实现对单个 socket `while let Ok` 收干，远端洪泛可在一个 tick 内卡死
+    /// 整个房间（其他 socket/房间得不到调度）。现在：
+    /// * 全局 [`MAX_PACKETS_PER_TICK`] / [`MAX_BYTES_PER_TICK`] 耗尽即停，
+    ///   剩余数据报留在 OS socket 缓冲，留待下一 tick（不丢包、不饿死后续 tick）；
+    /// * 多轮轮转，每个 socket 每轮最多 [`MAX_PACKETS_PER_SOCKET_PER_TICK`] 包，
+    ///   一个洪泛 socket 不能在单轮占满全部预算而饿死其他 socket；
+    /// * 单 tick 工作量严格有界（最多约全局包数 + 每 socket 一次 WouldBlock 探测）。
     fn receive_all(&mut self) {
         let mut buf = [0u8; 2048];
-        for p in self.participants.values_mut() {
-            let local = p.advertised;
-            while let Ok((n, from)) = p.socket.recv_from(&mut buf) {
-                self.recv_packets += 1;
-                let d = Datagram {
-                    data: buf[..n].to_vec(),
-                    source: from,
-                    destination: local,
-                };
-                let _ = p.session.handle_receive(&d);
+        let mut packets_left = MAX_PACKETS_PER_TICK;
+        let mut bytes_left = MAX_BYTES_PER_TICK;
+        let mut progressed = true;
+        while progressed && packets_left > 0 && bytes_left > 0 {
+            progressed = false;
+            for p in self.participants.values_mut() {
+                if packets_left == 0 || bytes_left == 0 {
+                    break;
+                }
+                let mut socket_packets = 0usize;
+                while socket_packets < MAX_PACKETS_PER_SOCKET_PER_TICK
+                    && packets_left > 0
+                    && bytes_left > 0
+                {
+                    match p.socket.recv_from(&mut buf) {
+                        Ok((n, from)) => {
+                            self.recv_packets += 1;
+                            packets_left -= 1;
+                            bytes_left = bytes_left.saturating_sub(n);
+                            socket_packets += 1;
+                            progressed = true;
+                            let d = Datagram {
+                                data: buf[..n].to_vec(),
+                                source: from,
+                                destination: p.advertised,
+                            };
+                            if let Err(err) = p.session.handle_receive(&d) {
+                                // 媒体会话解析错误计入诊断，不静默吞掉。
+                                self.step_errors += 1;
+                                eprintln!("[sfu] handle_receive failed: {err}");
+                            }
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) => {
+                            self.step_errors += 1;
+                            eprintln!("[sfu] recv_from failed: {e}");
+                            break;
+                        }
+                    }
+                }
             }
         }
     }

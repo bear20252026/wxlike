@@ -87,10 +87,13 @@ impl NormalizedQuery {
             return Err(QueryError::ControlChar);
         }
         let text = trimmed.to_lowercase();
-        Ok(Self {
-            tokens: tokenize(&text),
-            text,
-        })
+        let tokens = tokenize(&text);
+        // 纯标点/符号（如 "!!!"、"???"）切不出任何 token：必须拒绝。
+        // 否则下游 LIKE/Tantivy 查询退化成"无文本过滤"，等于导出全部可见行。
+        if tokens.is_empty() {
+            return Err(QueryError::Empty);
+        }
+        Ok(Self { tokens, text })
     }
 
     /// 归一化后的原始串（小写、已去首尾空白）。
@@ -230,6 +233,61 @@ pub fn parse_cursor(cursor: Option<&str>, limit_ms: bool) -> Result<(i64, String
         return Err(QueryError::MalformedCursor);
     }
     Ok((at, id.to_string()))
+}
+
+/// 游标里 kind 段的最大长度（scope 名均为服务端稳定小写名）。
+pub const MAX_CURSOR_KIND_LEN: usize = 32;
+
+/// 校验游标里的 kind 形态（小写 ASCII 字母数字、非空、≤32）。
+pub fn cursor_kind_is_valid(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= MAX_CURSOR_KIND_LEN
+        && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// 编码带 kind 的全局游标：`"{kind}:{created_at}:{doc_id}"`。
+///
+/// kind 必须是结果项所属域（`moment`/`article`/…），翻页时服务端据此拒绝
+/// 跨 scope 复用游标（例如拿 moment 页游标去翻 article-only 搜索）。
+pub fn encode_typed_cursor(kind: &str, at: i64, id: &str) -> String {
+    format!("{kind}:{at}:{id}")
+}
+
+/// 解析带 kind 的游标 `"{kind}:{at}:{id}"`。
+///
+/// * `None`/空串 = 首页，返回 `(空 kind, i64::MAX, 哨兵 id)`；
+/// * `allowed_kinds` 非空时，游标 kind 必须在本次选中的 scope 集合内，
+///   否则 [`QueryError::MalformedCursor`]（跨 kind 复用被拒）；
+/// * 旧的两段式游标 `"{at}:{id}"` 一律拒绝（fail-closed，不做兼容猜测）。
+pub fn parse_typed_cursor(
+    cursor: Option<&str>,
+    allowed_kinds: &[String],
+) -> Result<(String, i64, String), QueryError> {
+    let Some(raw) = cursor.filter(|c| !c.is_empty()) else {
+        return Ok((
+            String::new(),
+            FIRST_CURSOR.0,
+            FIRST_CURSOR.1.to_string(),
+        ));
+    };
+    let mut parts = raw.splitn(3, ':');
+    let kind = parts.next().ok_or(QueryError::MalformedCursor)?;
+    let at_raw = parts.next().ok_or(QueryError::MalformedCursor)?;
+    let id = parts.next().ok_or(QueryError::MalformedCursor)?;
+    if !cursor_kind_is_valid(kind) {
+        return Err(QueryError::MalformedCursor);
+    }
+    let at: i64 = at_raw.parse().map_err(|_| QueryError::MalformedCursor)?;
+    if at < 0 {
+        return Err(QueryError::MalformedCursor);
+    }
+    if !cursor_id_is_valid(id) {
+        return Err(QueryError::MalformedCursor);
+    }
+    if !allowed_kinds.is_empty() && !allowed_kinds.iter().any(|k| k == kind) {
+        return Err(QueryError::MalformedCursor);
+    }
+    Ok((kind.to_string(), at, id.to_string()))
 }
 
 /// 一天的毫秒数（UTC，不考虑闰秒）。
@@ -674,5 +732,66 @@ mod query_tests {
             parse_cursor(Some("-5:ab"), false).unwrap(),
             (-5, "ab".into())
         );
+    }
+
+    #[test]
+    fn typed_cursor_carries_and_validates_kind() {
+        let allowed = vec!["moment".to_string(), "article".to_string()];
+        // 首页：无 kind，哨兵位置
+        let (kind, at, id) = parse_typed_cursor(None, &allowed).unwrap();
+        assert_eq!(kind, "");
+        assert_eq!(at, i64::MAX);
+        assert_eq!(id, "\u{10ffff}");
+        // 合法游标往返
+        let encoded = encode_typed_cursor("moment", 9, "abc123");
+        assert_eq!(encoded, "moment:9:abc123");
+        let (kind, at, id) = parse_typed_cursor(Some(&encoded), &allowed).unwrap();
+        assert_eq!((kind.as_str(), at, id.as_str()), ("moment", 9, "abc123"));
+        // 跨 kind 复用：moment 游标拿去翻 article-only 选择集 → 拒绝
+        let err = parse_typed_cursor(Some("moment:9:abc123"), &["article".to_string()]);
+        assert_eq!(err, Err(QueryError::MalformedCursor));
+        // 未在白名单内的 kind → 拒绝
+        assert_eq!(
+            parse_typed_cursor(Some("wallet:9:abc123"), &allowed),
+            Err(QueryError::MalformedCursor)
+        );
+        // 旧两段式游标（缺 kind）不再被接受（fail-closed，不做猜测兼容）
+        assert_eq!(
+            parse_typed_cursor(Some("9:abc123"), &allowed),
+            Err(QueryError::MalformedCursor)
+        );
+        // 畸形 kind / 负时间 / 坏 id 全部拒绝
+        for bad in [
+            "Moment:9:abc",
+            "moment:9:ab c",
+            "moment:-1:abc",
+            "moment:9:",
+            "moment:9:abc:9",
+            "moment:9:../../x",
+            "moment:9:abc!",
+        ] {
+            assert_eq!(
+                parse_typed_cursor(Some(bad), &allowed),
+                Err(QueryError::MalformedCursor),
+                "{bad}"
+            );
+        }
+        // 空 allowed 白名单时不做 kind 白名单校验（仍校验格式），供单域内部使用
+        assert!(parse_typed_cursor(Some("moment:9:abc"), &[]).is_ok());
+    }
+
+    #[test]
+    fn punctuation_only_query_is_empty_after_tokenization() {
+        // 纯标点切不出 token：parse 必须拒绝，不能让下游退化成全表导出
+        for bad in ["!!!", "???", "...", "---", "   !!!  "] {
+            assert_eq!(
+                NormalizedQuery::parse(bad),
+                Err(QueryError::Empty),
+                "{bad:?}"
+            );
+        }
+        // 含正常 token 的混合输入照常通过
+        let mixed = NormalizedQuery::parse("a!!!").unwrap();
+        assert_eq!(mixed.tokens(), &["a".to_string()]);
     }
 }
