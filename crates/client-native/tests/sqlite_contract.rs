@@ -252,6 +252,105 @@ async fn cache_round_trips_and_purge_clears_everything() {
 }
 
 #[tokio::test]
+async fn commit_event_with_cursor_is_atomic_and_repairs_duplicate() {
+    let store = SqliteStore::open_in_memory().expect("开库");
+    let event = event("evt-1", 3);
+    assert!(store
+        .append_event_with_cursor(&event)
+        .await
+        .expect("首次提交"));
+    let cursor = store.cursor(None).await.expect("游标").expect("已写");
+    assert_eq!(cursor.decode().expect("解码").seq, Seq::new(3));
+    // 重复事件：fresh=false，不重复插入，游标保持 3。
+    assert!(!store
+        .append_event_with_cursor(&event)
+        .await
+        .expect("重复提交"));
+    assert_eq!(
+        store.events_after(None, None, 10).await.expect("读").len(),
+        1
+    );
+
+    // 重复事件但游标落后（旧实现崩溃在 append/put_cursor 两步之间）：补推进。
+    let store2 = SqliteStore::open_in_memory().expect("开库2");
+    store2
+        .append_event(&event("evt-2", 5))
+        .await
+        .expect("旧路径事件");
+    store2
+        .put_cursor(&Cursor::at(CursorKind::Event, Seq::new(2)))
+        .await
+        .expect("旧游标停在 2");
+    let fresh = store2
+        .append_event_with_cursor(&event("evt-2", 5))
+        .await
+        .expect("重放提交");
+    assert!(!fresh, "重复事件返回 false");
+    let cursor = store2.cursor(None).await.expect("游标").expect("已写");
+    assert_eq!(
+        cursor.decode().expect("解码").seq,
+        Seq::new(5),
+        "重复事件也要补推进游标"
+    );
+}
+
+#[tokio::test]
+async fn commit_event_with_cursor_out_of_order_never_rewinds() {
+    let store = SqliteStore::open_in_memory().expect("开库");
+    store
+        .append_event_with_cursor(&event("evt-5", 5))
+        .await
+        .expect("seq5");
+    let fresh = store
+        .append_event_with_cursor(&event("evt-3", 3))
+        .await
+        .expect("乱序提交");
+    assert!(fresh, "新事件仍返回 fresh=true");
+    let cursor = store.cursor(None).await.expect("游标").expect("已写");
+    assert_eq!(
+        cursor.decode().expect("解码").seq,
+        Seq::new(5),
+        "游标保持最高水位"
+    );
+    let rows = store.events_after(None, None, 10).await.expect("读");
+    assert_eq!(rows.len(), 2, "乱序事件仍落盘");
+}
+
+#[tokio::test]
+async fn commit_event_with_cursor_rolls_back_when_cursor_write_fails() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let path = dir.path().join("tx.db");
+    let store = SqliteStore::open(&path).expect("开库");
+    // 注入一个在 meta 游标写入时中止事务的触发器：事件插入先发生，
+    // 游标写失败后整个事务必须回滚（事件也不能留下）。
+    {
+        let raw = rusqlite::Connection::open(&path).expect("直连");
+        raw.execute_batch(
+            "CREATE TRIGGER fail_cursor_commit BEFORE INSERT ON meta
+             BEGIN SELECT RAISE(ABORT, 'injected cursor failure'); END;",
+        )
+        .expect("触发器");
+    }
+    let err = store
+        .append_event_with_cursor(&event("evt-1", 1))
+        .await
+        .expect_err("游标写失败必须回滚并报错");
+    assert!(matches!(err, StoreError::Unavailable(_)), "{err:?}");
+    assert!(
+        store
+            .events_after(None, None, 10)
+            .await
+            .expect("读")
+            .is_empty(),
+        "回滚后事件不得残留"
+    );
+    assert!(
+        store.cursor(None).await.expect("游标").is_none(),
+        "回滚后游标不得残留"
+    );
+}
+
+#[tokio::test]
 async fn corrupt_params_are_reported_not_panicked() {
     let dir = tempfile::tempdir().expect("临时目录");
     let path = dir.path().join("client.db");

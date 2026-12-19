@@ -155,6 +155,27 @@ pub trait LocalStore: MaybeSend {
     /// 见 [`StoreError`]。
     async fn append_event(&self, event: &EventEnvelope) -> Result<bool, StoreError>;
 
+    /// **同一事务内**幂等追加事件并单调推进事件游标（issue #637 残留 2）。
+    ///
+    /// 与分开调用 [`LocalStore::append_event`] + [`LocalStore::put_cursor`] 不同，
+    /// 本方法保证原子提交：事件插入与游标推进在同一个存储事务内，任一失败两者
+    /// 都不落盘，消除"事件已落盘但游标没推进"的崩溃窗口（旧实现先 append 再
+    /// 读游标、再 put_cursor，三步之间崩溃/失败/乱序都会不一致）。
+    ///
+    /// 语义：
+    /// * 事件按 `event_id` 幂等：已存在则不重复插入，返回 `fresh = false`；
+    /// * 游标单调推进：仅当目标游标**严格领先**已存游标时写入；事件重复但游标
+    ///   落后（旧实现崩溃在两步之间留下的状态）时仍补推进；乱序/回退静默跳过，
+    ///   不报错、不倒退；游标作用域（kind/会话）不一致属于损坏，返回错误；
+    /// * 返回 `fresh`（本次是否新插入事件），供 `Subscription` 判定是否交付。
+    ///
+    /// 旧的 [`LocalStore::append_event`] / [`LocalStore::put_cursor`] 公共 API
+    /// 保留兼容；新调用方（订阅落盘）应优先使用本方法。
+    ///
+    /// # Errors
+    /// 见 [`StoreError`]；事务失败时事件与游标均回滚，不留半提交状态。
+    async fn append_event_with_cursor(&self, event: &EventEnvelope) -> Result<bool, StoreError>;
+
     /// 读某个会话游标之后的事件（`None` = 从头）。
     ///
     /// `conv` 是会话作用域：`Some` 只返回该会话的事件，`None` 只返回

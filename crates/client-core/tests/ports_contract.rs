@@ -192,6 +192,97 @@ async fn secrets_round_trip_and_debug_stays_redacted() {
 }
 
 #[tokio::test]
+async fn commit_event_with_cursor_inserts_event_and_advances_cursor_together() {
+    let store = MemStore::new();
+    let event = sample_event("evt-1", 3);
+    let fresh = store
+        .append_event_with_cursor(&event)
+        .await
+        .expect("原子提交");
+    assert!(fresh, "新事件必须返回 fresh=true");
+    assert_eq!(store.event_count(), 1);
+    let cursor = store.cursor(None).await.expect("读游标").expect("游标已写");
+    assert_eq!(cursor.decode().expect("解码").seq, Seq::new(3));
+}
+
+#[tokio::test]
+async fn commit_event_with_cursor_duplicate_repairs_a_lagging_cursor() {
+    let store = MemStore::new();
+    let event = sample_event("evt-1", 3);
+    // 模拟旧实现崩溃在 append 之后、put_cursor 之前：事件已在、游标落后。
+    store.append_event(&event).await.expect("旧路径落事件");
+    store
+        .put_cursor(&event_cursor(1))
+        .await
+        .expect("旧游标停在 1");
+    // 重连重放同一条事件：fresh=false，但游标必须补推进到 3（不丢游标修复）。
+    let fresh = store
+        .append_event_with_cursor(&event)
+        .await
+        .expect("重复提交");
+    assert!(!fresh, "重复事件返回 false");
+    assert_eq!(store.event_count(), 1, "不能重复插入");
+    let cursor = store.cursor(None).await.expect("读游标").expect("游标");
+    assert_eq!(
+        cursor.decode().expect("解码").seq,
+        Seq::new(3),
+        "重复事件也要补推进游标"
+    );
+}
+
+#[tokio::test]
+async fn commit_event_with_cursor_out_of_order_never_rewinds() {
+    let store = MemStore::new();
+    store
+        .append_event_with_cursor(&sample_event("evt-5", 5))
+        .await
+        .expect("seq5");
+    // 乱序迟到 seq=3（不同 event_id）：事件照存，游标不得回退、不得报错。
+    let fresh = store
+        .append_event_with_cursor(&sample_event("evt-3", 3))
+        .await
+        .expect("乱序提交");
+    assert!(fresh, "新事件仍返回 fresh=true");
+    assert_eq!(store.event_count(), 2);
+    let cursor = store.cursor(None).await.expect("读游标").expect("游标");
+    assert_eq!(
+        cursor.decode().expect("解码").seq,
+        Seq::new(5),
+        "游标保持最高水位，乱序不回退"
+    );
+}
+
+#[tokio::test]
+async fn commit_event_with_cursor_failure_persists_neither_event_nor_cursor() {
+    let store = MemStore::new();
+    store.fail_next_writes(StoreError::QuotaExceeded);
+    let err = store
+        .append_event_with_cursor(&sample_event("evt-1", 1))
+        .await
+        .expect_err("失败必须上抛");
+    assert_eq!(err, StoreError::QuotaExceeded);
+    assert_eq!(store.event_count(), 0, "失败时事件不得落盘");
+    assert!(
+        store.cursor(None).await.expect("读游标").is_none(),
+        "失败时游标不得推进"
+    );
+}
+
+#[tokio::test]
+async fn commit_event_with_cursor_keeps_conversation_scope() {
+    let store = MemStore::new();
+    let a = ConvId::parse("d-alice~bob").expect("conv");
+    let event = sample_event("a-1", 2).with_conv(a.clone());
+    store.append_event_with_cursor(&event).await.expect("提交");
+    let cursor_a = store.cursor(Some(&a)).await.expect("A 游标").expect("已写");
+    assert_eq!(cursor_a.decode().expect("解码").seq, Seq::new(2));
+    assert!(
+        store.cursor(None).await.expect("全局槽").is_none(),
+        "会话游标不能写进全局槽"
+    );
+}
+
+#[tokio::test]
 async fn notifications_are_suppressed_in_foreground() {
     use wxlike_client_core::ports::{Notification, NotificationSink};
     let sink = MemNotifications::new();

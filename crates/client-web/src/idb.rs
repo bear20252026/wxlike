@@ -28,8 +28,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 use wxlike_client_core::ports::{
-    check_cursor_advance, decode_event_cursor, event_cursor_floor, page_events, LocalStore,
-    OutboxRecord, StoreError,
+    check_cursor_advance, cursor_should_advance, decode_event_cursor, event_cursor_floor,
+    event_cursor_for, page_events, LocalStore, OutboxRecord, StoreError,
 };
 use wxlike_types::{ConvId, Cursor, CursorKind, EventEnvelope, IdempotencyKey};
 
@@ -453,6 +453,75 @@ impl LocalStore for IdbStore {
         self.prune_within(&tx, &object).await?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    async fn append_event_with_cursor(&self, event: &EventEnvelope) -> Result<bool, StoreError> {
+        let key = event_key(&event.event_id);
+        let target = event_cursor_for(event);
+        let ckey = cursor_key(event.conv.as_ref());
+        let cursor_text = target.as_str().to_string();
+        // events 与 kv 两个 store 必须在同一个 readwrite 事务里：事件插入与游标
+        // 推进要么一起 commit，要么一起 abort（IndexedDB 事务 abort 时全部回滚）。
+        let tx = self.tx(&[STORE_EVENTS, STORE_KV], IdbTransactionMode::Readwrite)?;
+        let events_store = tx.store(STORE_EVENTS)?;
+        let kv_store = tx.store(STORE_KV)?;
+
+        // 1) 幂等插入事件：get 已存在则不重复 put（并发同 event_id 只有一个赢家）。
+        let existing = tx
+            .request(
+                events_store
+                    .get(&JsValue::from_str(&key))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        let fresh = if existing.is_undefined() || existing.is_null() {
+            let text =
+                serde_json::to_string(event).map_err(|err| StoreError::Corrupt(err.to_string()))?;
+            // 值存成 JSON 对象（不是字符串）：索引的 keyPath 要从值里取 `_seq`。
+            let value = js_sys::JSON::parse(&text)
+                .map_err(|err| StoreError::Corrupt(format!("事件不是合法 JSON：{err:?}")))?;
+            let _ = js_sys::Reflect::set(
+                &value,
+                &JsValue::from_str("_seq"),
+                &JsValue::from_str(&seq_sort_key(event.seq.get())),
+            );
+            tx.request(
+                events_store
+                    .put_with_key(&value, &JsValue::from_str(&key))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+            self.prune_within(&tx, &events_store).await?;
+            true
+        } else {
+            false
+        };
+
+        // 2) 游标单调推进（与事件同一事务）：读 kv 当前值，仅严格领先才写。
+        //    重复事件但游标落后（旧实现崩溃在两步之间）仍在此补推进；
+        //    回退/乱序静默跳过，不报错、不倒退。
+        let current_value = tx
+            .request(
+                kv_store
+                    .get(&JsValue::from_str(&ckey))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        let current = if current_value.is_undefined() || current_value.is_null() {
+            None
+        } else {
+            current_value.as_string()
+        };
+        if cursor_should_advance(current.as_deref(), &target)? {
+            tx.request(
+                kv_store
+                    .put_with_key(&JsValue::from_str(&cursor_text), &JsValue::from_str(&ckey))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(fresh)
     }
 
     async fn events_after(

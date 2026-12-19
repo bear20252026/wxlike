@@ -28,7 +28,9 @@ use std::sync::Arc;
 pub use clock::Clock;
 pub use event::{event_kind_for, EnvelopeShape};
 pub use notification::{Notification, NotificationError, NotificationSink};
-pub use paging::{check_cursor_advance, event_cursor_floor, page_events};
+pub use paging::{
+    check_cursor_advance, cursor_should_advance, event_cursor_floor, event_cursor_for, page_events,
+};
 pub use platform::{InstanceLock, Lifecycle, Platform, PlatformCaps, PlatformError, Release};
 pub use secrets::{Secret, SecretError, Secrets};
 pub use store::{decode_event_cursor, LocalStore, OutboxRecord, StoreError};

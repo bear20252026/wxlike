@@ -136,6 +136,52 @@ async fn idb_cursors_and_replay_are_per_conversation() {
 }
 
 #[wasm_bindgen_test]
+async fn idb_commit_event_with_cursor_repairs_duplicate_and_never_rewinds() {
+    let store = IdbStore::open().await.expect("打开 IndexedDB");
+    store.purge().await.expect("清空");
+    assert!(store
+        .append_event_with_cursor(&event("evt-1", 3))
+        .await
+        .expect("首次提交"));
+    let cursor = store.cursor(None).await.expect("游标").expect("已写");
+    assert_eq!(cursor.decode().expect("解码").seq, Seq::new(3));
+    // 重复事件：fresh=false，游标不回退。
+    assert!(!store
+        .append_event_with_cursor(&event("evt-1", 3))
+        .await
+        .expect("重复提交"));
+    // 乱序迟到 seq=5 再 seq=4：事件照存，游标保持最高水位 5。
+    assert!(store
+        .append_event_with_cursor(&event("evt-5", 5))
+        .await
+        .expect("seq5"));
+    assert!(store
+        .append_event_with_cursor(&event("evt-4", 4))
+        .await
+        .expect("乱序"));
+    let cursor = store.cursor(None).await.expect("游标").expect("已写");
+    assert_eq!(cursor.decode().expect("解码").seq, Seq::new(5));
+    let rows = store.events_after(None, None, 10).await.expect("读");
+    assert_eq!(rows.len(), 3, "evt-1/5/4 三条，重复 evt-1 不新增");
+    store.purge().await.expect("收尾");
+}
+
+#[wasm_bindgen_test]
+async fn idb_commit_event_with_cursor_keeps_conversation_scope() {
+    let store = IdbStore::open().await.expect("打开 IndexedDB");
+    store.purge().await.expect("清空");
+    let a = ConvId::parse("d-alice~bob").expect("A");
+    store
+        .append_event_with_cursor(&event_in("a-1", &a, 2))
+        .await
+        .expect("A1");
+    let cursor_a = store.cursor(Some(&a)).await.expect("A 游标").expect("已写");
+    assert_eq!(cursor_a.decode().expect("解码").seq, Seq::new(2));
+    assert!(store.cursor(None).await.expect("全局槽").is_none());
+    store.purge().await.expect("收尾");
+}
+
+#[wasm_bindgen_test]
 async fn idb_survives_a_reopen_which_is_what_refresh_replay_needs() {
     {
         let store = IdbStore::open().await.expect("打开");
