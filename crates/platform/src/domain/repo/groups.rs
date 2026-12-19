@@ -20,7 +20,7 @@
 
 use crate::domain::groups::{GroupSummary, MemberRow};
 use crate::error::Result;
-use crate::storage::{params, OptionalExt as _, StorageConnection};
+use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect};
 
 /// 读一条幂等回执：`(response_json, request_hash)`。
 /// 复合主键 `(user_id, key)` 让不同用户的同键互不干扰（S-04）。
@@ -113,6 +113,25 @@ pub(in crate::domain) fn group_exists(
     let exec = crate::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_exists_via(&exec, group_id)
         .map_err(crate::error::PlatformError::from)
+}
+
+/// 事务内锁定群行并确认群存在（#652 HIGH 6）。
+///
+/// PG：`SELECT ... FOR UPDATE` 让同一群的并发加人/踢人/审批在群行上串行，
+/// 成员上限计数与最后管理员计数因此不会在 READ COMMITTED 下被并发突破；
+/// SQLite：`Db::with_tx` 已在进程内 `Mutex<Connection>` 上持锁，写事务天然
+/// 串行，且 SQLite 不支持 `FOR UPDATE` 语法，故只做存在性读取。
+/// 群不存在时 `query_row` 以 `NotFound` 失败，调用方无需再单独查存在性。
+pub(in crate::domain) fn lock_group_row(
+    conn: &StorageConnection<'_>,
+    group_id: &str,
+) -> Result<()> {
+    let sql = match conn.dialect() {
+        StorageDialect::Postgres => "SELECT id FROM groups WHERE id = ?1 FOR UPDATE",
+        StorageDialect::Sqlite => "SELECT id FROM groups WHERE id = ?1",
+    };
+    conn.query_row(sql, params![group_id], |r| r.get::<_, String>(0))?;
+    Ok(())
 }
 
 /// 群成员名单的当前 DB 版本（`groups.members_version`）。群不存在返回 `None`。
