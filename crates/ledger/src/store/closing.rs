@@ -172,7 +172,7 @@ fn locked_as_of(conn: &Connection, currency: Currency, end: i64) -> Result<i64> 
     let rows = stmt.query_map(params![currency.as_str(), end], |r| r.get::<_, i64>(0))?;
     let mut total = 0i64;
     for row in rows {
-        total = total.checked_add(row?)?;
+        total = total.checked_add(row?).ok_or(LedgerError::Overflow)?;
     }
     Ok(total)
 }
