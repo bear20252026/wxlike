@@ -1,11 +1,8 @@
 //! P3 群管理补齐（合同 §3.3）：公告、禁言（全员/单人/定时）、邀请 token、
 //! 入群审批、@所有人（owner/admin 限定）。全部走真实 axum 路由。
 
-#[path = "../common/mod.rs"]
-mod common;
-
+use crate::common::{app, call, platform, req, signup, Recorder};
 use axum::http::StatusCode;
-use common::{app, call, platform, req, signup, Recorder};
 use serde_json::json;
 use std::sync::Arc;
 use wxlike_platform::{GroupModeration, PlatformState};

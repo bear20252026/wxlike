@@ -12,16 +12,17 @@ use crate::validate;
 use crate::Platform;
 use serde::{Deserialize, Serialize};
 
-use super::super::groups::GroupCacheEntry;
+use super::super::groups::{GroupCacheEntry, ROLE_ADMIN, ROLE_OWNER};
 use super::super::repo::groups::{
-    group_exists as repo_group_exists, group_members_version as repo_group_members_version,
-    members as repo_members, role_of as repo_role_of,
+    group_members_version as repo_group_members_version, has_member, lock_group_row,
+    members as repo_members, meta_of, role_of as repo_role_of,
 };
 use super::super::repo::groups_admin::{
-    all_muted, announcement, delete_member_mute, group_mentions_for_user, insert_group_mention,
-    insert_invite, insert_member_direct, invite, join_approval, join_request_status, join_requests,
-    member_count, mute_until, set_all_muted, set_join_approval, update_join_request_status,
-    upsert_announcement, upsert_join_request, upsert_member_mute, user_exists,
+    all_muted, announcement, cas_join_request_status, delete_member_mute, group_mentions_for_user,
+    insert_group_mention, insert_invite, insert_join_request_pending_if_absent,
+    insert_member_direct, invite, join_approval, join_requests, lock_join_request_status,
+    member_count, mute_until, set_all_muted, set_join_approval, upsert_announcement,
+    upsert_member_mute, user_exists,
 };
 
 // ---------------------------------------------------------------------------
@@ -46,17 +47,30 @@ pub struct GroupMention {
     pub created_at: i64,
 }
 
+/// 计算邀请过期时间戳（毫秒）。
+///
+/// ttl 为 `u64`：超 `i64` 时饱和到 `i64::MAX`，再与 `now_ms` 饱和相加，避免
+/// `ttl as i64` 回绕成负值（负 `expires_at` 会让邀请立即过期/比较反转，#652 MEDIUM）。
+/// 饱和到 `i64::MAX` 表示"远未来过期"，与合法超大 ttl 的业务意图一致。
+fn invite_expires_at(now_ms: i64, ttl_ms: u64) -> i64 {
+    // 超 i64 的 ttl 饱和到 i64::MAX（远未来过期），避免 `as i64` 回绕成负值。
+    // 这里是显式哨兵饱和（非吞错默认；#657 禁的是缺省值/假默认，而非显式饱和哨兵）。
+    let ttl_i64 = i64::try_from(ttl_ms).unwrap_or(i64::MAX);
+    now_ms.saturating_add(ttl_i64)
+}
+
 /// 在给定连接（`acquire` 连接或 `with_tx` 事务连接）上完成"直接加成员"的
-/// 全部校验与写入；缓存失效等提交后副作用由调用方负责。供 `add_member_direct`
-/// 与 `decide_join_request` 的单事务批准路径复用（#635 P1-5）。
+/// 全部校验与写入（含群行锁与上限计数）；缓存失效等提交后副作用由调用方负责。
+/// 供 `join_by_token` 与 `decide_join_request` 的单事务批准路径复用（#635 P1-5、#652）。
 fn add_member_direct_on(
     c: &crate::storage::StorageConnection<'_>,
     group: &str,
     user: &str,
 ) -> Result<()> {
-    if !repo_group_exists(c, group)? {
-        return Err(PlatformError::NotFound);
-    }
+    // 先锁群行（PG FOR UPDATE；SQLite 写事务序列化）：成员计数与插入在同一把
+    // 锁内完成，并发邀请/审批直入不会在 READ COMMITTED 下突破成员上限（#652 HIGH 6）。
+    // 锁 helper 同时完成群存在性判断，群缺失直接 NotFound。
+    lock_group_row(c, group)?;
     if member_count(c, group)? as usize >= crate::domain::groups::MAX_GROUP_MEMBERS {
         return Err(PlatformError::BadInput("group member limit exceeded"));
     }
@@ -66,6 +80,176 @@ fn add_member_direct_on(
     let now = wxlike_core::types::now_ms() as i64;
     insert_member_direct(c, group, user, crate::domain::groups::ROLE_MEMBER, now)?;
     Ok(())
+}
+
+/// `decide_join_request` 事务内终态：区分状态翻转（审计）与幂等重复调用（仅缓存失效/无副作用）。
+enum DecideOutcome {
+    ApprovedTransition,
+    ApprovedIdempotent,
+    RejectedTransition,
+    RejectedIdempotent,
+}
+
+/// 审批分支（事务内，已持群行锁与申请行锁）：approved 幂等并确保成员行存在；
+/// pending/rejected 先写成员再 CAS 翻 approved，影响行必须为 1。
+fn decide_approve_in_tx(
+    c: &crate::storage::StorageConnection<'_>,
+    group: &str,
+    user: &str,
+    status: &str,
+) -> Result<DecideOutcome> {
+    match status {
+        "approved" => {
+            if !has_member(c, group, user)? {
+                add_member_direct_on(c, group, user)?;
+            }
+            Ok(DecideOutcome::ApprovedIdempotent)
+        }
+        "pending" | "rejected" => {
+            add_member_direct_on(c, group, user)?;
+            let changed = cas_join_request_status(c, group, user, status, "approved")?;
+            if changed != 1 {
+                return Err(PlatformError::Storage(
+                    "join request status changed concurrently".into(),
+                ));
+            }
+            Ok(DecideOutcome::ApprovedTransition)
+        }
+        other => Err(PlatformError::Storage(format!(
+            "unknown join request status: {other}"
+        ))),
+    }
+}
+
+/// 驳回分支（事务内）：rejected 幂等；approved 明确 409（须先移除成员）；pending CAS→rejected。
+fn decide_reject_in_tx(
+    c: &crate::storage::StorageConnection<'_>,
+    group: &str,
+    user: &str,
+    status: &str,
+) -> Result<DecideOutcome> {
+    match status {
+        "rejected" => Ok(DecideOutcome::RejectedIdempotent),
+        "approved" => Err(PlatformError::Blocked(
+            "join request already approved; remove the member first",
+        )),
+        "pending" => {
+            let changed = cas_join_request_status(c, group, user, "pending", "rejected")?;
+            if changed != 1 {
+                return Err(PlatformError::Storage(
+                    "join request status changed concurrently".into(),
+                ));
+            }
+            Ok(DecideOutcome::RejectedTransition)
+        }
+        other => Err(PlatformError::Storage(format!(
+            "unknown join request status: {other}"
+        ))),
+    }
+}
+
+/// 审批/拒绝事务主体：锁群行 → 事务内权限 → 锁申请行 → 分派 approve/reject。
+fn decide_join_request_in_tx(
+    c: &crate::storage::StorageConnection<'_>,
+    group: &str,
+    actor: &str,
+    user: &str,
+    approve: bool,
+) -> Result<DecideOutcome> {
+    // 旧 assert_manager 对“群不存在/非管理员”均返 Forbidden；群行锁的 NotFound
+    // 显式映射为 Forbidden，保持既有 HTTP 403 语义（其它错误原样传播）。
+    lock_group_row(c, group).map_err(|e| match e {
+        PlatformError::NotFound => PlatformError::Forbidden,
+        other => other,
+    })?;
+    let actor_role = repo_role_of(c, group, actor)?;
+    if actor_role.as_deref() != Some(ROLE_OWNER) && actor_role.as_deref() != Some(ROLE_ADMIN) {
+        return Err(PlatformError::Forbidden);
+    }
+    let status = lock_join_request_status(c, group, user)?.ok_or(PlatformError::NotFound)?;
+    if approve {
+        decide_approve_in_tx(c, group, user, &status)
+    } else {
+        decide_reject_in_tx(c, group, user, &status)
+    }
+}
+
+/// token 入群：申请行已存在时按当前状态分支（rejected 永不回退、pending 幂等、approved 补建）。
+fn join_by_token_resolve_status(
+    c: &crate::storage::StorageConnection<'_>,
+    group: &str,
+    user: &str,
+    status: &str,
+) -> Result<&'static str> {
+    match status {
+        "rejected" => Err(PlatformError::Forbidden),
+        "pending" => Ok("pending"),
+        "approved" => {
+            if !has_member(c, group, user)? {
+                add_member_direct_on(c, group, user)?;
+            }
+            Ok("joined")
+        }
+        other => Err(PlatformError::Storage(format!(
+            "unknown join request status: {other}"
+        ))),
+    }
+}
+
+/// token 入群：无申请行时按审批开关直入或插入 pending；并发插入败者回读当前状态分支。
+fn join_by_token_create_or_pending(
+    c: &crate::storage::StorageConnection<'_>,
+    group: &str,
+    user: &str,
+) -> Result<&'static str> {
+    let approval = join_approval(c, group)?;
+    if approval == 0 {
+        add_member_direct_on(c, group, user)?;
+        return Ok("joined");
+    }
+    let inserted =
+        insert_join_request_pending_if_absent(c, group, user, wxlike_core::types::now_ms() as i64)?;
+    if inserted == 1 {
+        return Ok("pending");
+    }
+    let current = lock_join_request_status(c, group, user)?
+        .ok_or_else(|| PlatformError::Storage("join request vanished after insert".into()))?;
+    match current.as_str() {
+        "pending" => Ok("pending"),
+        "rejected" => Err(PlatformError::Forbidden),
+        "approved" => {
+            if !has_member(c, group, user)? {
+                add_member_direct_on(c, group, user)?;
+            }
+            Ok("joined")
+        }
+        other => Err(PlatformError::Storage(format!(
+            "unknown join request status: {other}"
+        ))),
+    }
+}
+
+/// token 入群事务主体：锁群行 → 成员/解散复查 → 锁申请行 → 已有状态分支或新建 pending。
+fn join_by_token_in_tx(
+    c: &crate::storage::StorageConnection<'_>,
+    group: &str,
+    user: &str,
+) -> Result<&'static str> {
+    lock_group_row(c, group)?;
+    if has_member(c, group, user)? {
+        return Ok("already_member");
+    }
+    // 无 group_meta 行的既有群按 ("public", false) 处理（与旧 group_meta_of 一致），
+    // 不得因缺 meta 行返回 NotFound；群不存在已由前面的 lock_group_row 保证。
+    let dissolved_at = meta_of(c, group)?.and_then(|(_, dissolved_at)| dissolved_at);
+    if dissolved_at.is_some() {
+        return Err(PlatformError::Blocked("group dissolved"));
+    }
+    let prior = lock_join_request_status(c, group, user)?;
+    if let Some(status) = prior.as_deref() {
+        return join_by_token_resolve_status(c, group, user, status);
+    }
+    join_by_token_create_or_pending(c, group, user)
 }
 
 impl Platform {
@@ -171,17 +355,6 @@ impl Platform {
             .unwrap_or(false))
     }
 
-    /// token/审批路径的成员直入：与 add_members 同一套不变量（存在性、上限、
-    /// 缓存失效），但**不做 actor 管理员断言**——授权来自有效邀请/批准本身。
-    fn add_member_direct(&self, group: &str, user: &str) -> Result<()> {
-        let (group, user) = (validate::id(group)?, validate::id(user)?);
-        let c = self.db().acquire();
-        add_member_direct_on(&c, group, user)?;
-        drop(c);
-        self.invalidate_group(group);
-        Ok(())
-    }
-
     /// 审批开关（owner/admin 切换；审批开的群 token 入群转请求）。
     pub(crate) fn set_join_approval(&self, group: &str, actor: &str, on: bool) -> Result<()> {
         let group = validate::id(group)?;
@@ -204,7 +377,7 @@ impl Platform {
         let group = validate::id(group)?;
         self.assert_manager(group, actor)?;
         let token = crate::auth::random_hex(16);
-        let expires = wxlike_core::types::now_ms() as i64 + ttl_ms as i64;
+        let expires = invite_expires_at(wxlike_core::types::now_ms() as i64, ttl_ms);
         insert_invite(&self.db().acquire(), &token, group, actor, expires)?;
         Ok(GroupInvite {
             token,
@@ -215,11 +388,15 @@ impl Platform {
     }
 
     /// token 入群：审批开 → pending 请求；审批关 → 直接入群。
+    ///
+    /// #652 HIGH 6：成员身份/群状态/申请状态读取、群行与申请行加锁、成员写入与
+    /// 申请 UPSERT 全部收敛到同一事务。`rejected` 永远不能凭 token 回退为
+    /// `pending`；`pending` 幂等；并发 token 入群/审批不会把已决状态覆回。
+    /// 缓存失效在提交后执行。
     pub(crate) fn join_by_token(&self, token: &str, user: &str) -> Result<&'static str> {
         let token = validate::id(token)?;
         let user = validate::id(user)?;
-        // scope the guard: is_member/add_members re-lock the same non-reentrant
-        // Mutex — holding it across those calls deadlocked the caller's thread
+        // 邀请行不可变（仅过期时间），事务外读取即可；过期判断不依赖群状态。
         let row = {
             let c = self.db().acquire();
             invite(&c, token)?
@@ -227,43 +404,18 @@ impl Platform {
         let Some(invite) = row else {
             return Err(PlatformError::NotFound);
         };
-        let (group, expires_at) = (invite.group_id, invite.expires_at);
-        if expires_at <= wxlike_core::types::now_ms() as i64 {
+        let group = invite.group_id;
+        if invite.expires_at <= wxlike_core::types::now_ms() as i64 {
             return Err(PlatformError::BadInput("invite expired"));
         }
-        if self.is_member(&group, user)? {
-            return Ok("already_member");
+        // 状态读取、群行/申请行加锁、成员写入与申请 UPSERT 全部收敛到同一事务。
+        let state = self
+            .db()
+            .with_tx(|c| join_by_token_in_tx(c, &group, user))?;
+        if state == "joined" {
+            self.invalidate_group(&group);
         }
-        let (_, dissolved) = self.group_meta_of(&group)?;
-        if dissolved {
-            return Err(PlatformError::Blocked("group dissolved"));
-        }
-        // 历史申请状态优先于审批开关：被拒用户不能凭 token 自行入群（即使审批
-        // 后来被关掉）；pending 重复提交幂等返回 pending；approved 但成员行缺失
-        // （历史数据/异常中断）时补建成员行。
-        let prior = join_request_status(&self.db().acquire(), &group, user)?;
-        match prior.as_deref() {
-            Some("rejected") => return Err(PlatformError::Forbidden),
-            Some("pending") => return Ok("pending"),
-            Some("approved") => {
-                self.add_member_direct(&group, user)?;
-                return Ok("joined");
-            }
-            _ => {}
-        }
-        let approval = join_approval(&self.db().acquire(), &group)?;
-        if approval == 0 {
-            self.add_member_direct(&group, user)?;
-            Ok("joined")
-        } else {
-            upsert_join_request(
-                &self.db().acquire(),
-                &group,
-                user,
-                wxlike_core::types::now_ms() as i64,
-            )?;
-            Ok("pending")
-        }
+        Ok(state)
     }
 
     pub fn join_requests(&self, group: &str, actor: &str) -> Result<Vec<(String, String)>> {
@@ -283,44 +435,29 @@ impl Platform {
         approve: bool,
     ) -> Result<()> {
         let (group, user) = (validate::id(group)?, validate::id(user)?);
-        self.assert_manager(group, actor)?;
-        let status = join_request_status(&self.db().acquire(), group, user)?;
-        let Some(status) = status else {
-            return Err(PlatformError::NotFound);
-        };
-        if approve {
-            // 重复 approve 幂等：已 approved 时确保成员行存在后直接成功。
-            if status == "approved" {
-                self.add_member_direct(group, user)?;
-                return Ok(());
+        // #652 HIGH 6：权限读取、申请行锁定、成员写入与状态 CAS 翻转收敛到同一
+        // 事务（见 `decide_join_request_in_tx`）。PG 对 group 行 + group_join_requests
+        // 行加 FOR UPDATE；SQLite 写事务由进程内 Mutex 串行。并发 approve vs reject
+        // 只能产生一致终态：批准成功则成员+approved，拒绝成功则无成员+rejected；
+        // 已 approved 再 reject 明确返回 409，绝不出现"成员已入群但申请 rejected"。
+        let outcome = self
+            .db()
+            .with_tx(|c| decide_join_request_in_tx(c, group, actor, user, approve))?;
+        // 缓存失效与审计一律在事务提交后执行。
+        match outcome {
+            DecideOutcome::ApprovedTransition => {
+                self.invalidate_group(group);
+                self.audit(actor, "group.join_approve", user, group);
             }
-            // pending / rejected：管理员显式批准 → 成为成员。rejected 可由管理员
-            // 重新批准，但用户自行凭 token 入群仍被 join_by_token 拒绝。
-            // 成员写入与申请状态翻转在同一事务内提交（#635 P1-5），避免"人已入群
-            // 但申请仍 pending"或反向的半截状态；缓存失效在提交后执行。
-            self.db().with_tx(|c| {
-                add_member_direct_on(c, group, user)?;
-                update_join_request_status(c, group, user, "approved")?;
-                Ok(())
-            })?;
-            self.invalidate_group(group);
-            self.audit(actor, "group.join_approve", user, group);
-            Ok(())
-        } else {
-            // 重复 reject 幂等。
-            if status == "rejected" {
-                return Ok(());
+            DecideOutcome::ApprovedIdempotent => {
+                self.invalidate_group(group);
             }
-            // 已批准入群的不能直接驳回：先移除成员，避免"申请 rejected 但人在群里"。
-            if status == "approved" {
-                return Err(PlatformError::Blocked(
-                    "join request already approved; remove the member first",
-                ));
+            DecideOutcome::RejectedTransition => {
+                self.audit(actor, "group.join_reject", user, group);
             }
-            update_join_request_status(&self.db().acquire(), group, user, "rejected")?;
-            self.audit(actor, "group.join_reject", user, group);
-            Ok(())
+            DecideOutcome::RejectedIdempotent => {}
         }
+        Ok(())
     }
 
     // ---------------------------------------------------------------------------
@@ -497,3 +634,236 @@ fn validate_message_id(s: &str) -> Result<&str> {
 // ---------------------------------------------------------------------------
 // HTTP handlers
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::invite_expires_at;
+    use crate::error::PlatformError;
+    use crate::storage::params;
+    use crate::storage::sql_port::StorageSqlExec;
+    use crate::Platform;
+    use std::sync::{Arc, Barrier, Mutex};
+    use wxlike_relations::account_purge::purge_account_relations_via;
+
+    /// 本地 `cargo test --lib` 多线程并行时，多个 postgres_ 用例共用进程级
+    /// WXLIKE_STORAGE/WXLIKE_PG_URL 环境变量；CI 以 `--test-threads=1` 运行，
+    /// 这里再加进程内锁保证本地并行也不互相踩踏（#652）。
+    static PG_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 持有 `PG_ENV_LOCK` 直到测试函数结束。`open_pg` 返回时 guard 不能 drop，否则
+    /// 测试体（含 worker 线程 `Platform::open_with` 仍读 `WXLIKE_*` env）期间锁已释放，
+    /// 无法串行化并发 `set_var`。`Deref` 到 [`Platform`]，既有调用点 `let Some(p) =
+    /// open_pg()` 无需改动。
+    struct PgTestEnv {
+        platform: Platform,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl std::ops::Deref for PgTestEnv {
+        type Target = Platform;
+        fn deref(&self) -> &Platform {
+            &self.platform
+        }
+    }
+
+    fn open_pg() -> Option<PgTestEnv> {
+        let guard = PG_ENV_LOCK.lock().unwrap();
+        let url = match std::env::var("WXLIKE_TEST_PG_URL") {
+            Ok(url) => url,
+            Err(_) => return None,
+        };
+        if url.is_empty() {
+            eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
+            return None;
+        }
+        // set_var 必须在锁内；guard 随返回的 PgTestEnv 活到测试函数末尾。
+        std::env::set_var("WXLIKE_STORAGE", "postgres");
+        std::env::set_var("WXLIKE_PG_URL", &url);
+        let platform =
+            Platform::open_with(None, crate::PlatformOptions::default()).expect("open PG platform");
+        Some(PgTestEnv {
+            platform,
+            _guard: guard,
+        })
+    }
+
+    #[test]
+    fn invite_expires_at_saturates_overflow_without_negative() {
+        let now = 1_700_000_000_000_i64;
+        assert_eq!(invite_expires_at(now, 0), now);
+        assert_eq!(invite_expires_at(now, 3_600_000), now + 3_600_000);
+        // u64::MAX 不得 `as i64` 回绕成负值：饱和到 i64::MAX（远未来）。
+        let expires = invite_expires_at(now, u64::MAX);
+        assert_eq!(expires, i64::MAX);
+        assert!(expires > now);
+        // now 本身接近 i64::MAX 时饱和相加也不溢出。
+        assert_eq!(invite_expires_at(i64::MAX - 10, 100), i64::MAX);
+    }
+
+    /// #652 任务 1：真实 PG 行锁下并发 approve/reject 只能产生一致终态。
+    #[test]
+    fn postgres_652_decide_approve_reject_serialized() {
+        let Some(p) = open_pg() else { return };
+        let suffix = crate::auth::random_hex(8);
+        let owner = p
+            .register(&format!("pg652o_{suffix}"), "pw")
+            .expect("register owner");
+        let cand = p
+            .register(&format!("pg652c_{suffix}"), "pw")
+            .expect("register candidate");
+        let gid = p
+            .create_group(&owner, "pg652-decide", &[])
+            .expect("create group");
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "INSERT INTO group_join_requests(group_id, user_id, status, requested_at) \
+                 VALUES(?1, ?2, 'pending', 1)",
+                params![gid, cand],
+            )
+            .expect("seed join request");
+        }
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for approve in [true, false] {
+            let barrier = barrier.clone();
+            let gid = gid.clone();
+            let owner = owner.clone();
+            let cand = cand.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                    .expect("open worker PG platform");
+                worker.decide_join_request(&gid, &owner, &cand, approve)
+            }));
+        }
+        let mut results = Vec::new();
+        for h in handles {
+            results.push(h.join().expect("decide worker thread"));
+        }
+        for r in &results {
+            if let Err(e) = r {
+                let dbg = format!("{e:?}");
+                assert!(
+                    dbg.contains("Blocked"),
+                    "unexpected concurrent decide error: {dbg}"
+                );
+            }
+        }
+
+        let c = p.db().acquire();
+        let status: String = c
+            .query_row(
+                "SELECT status FROM group_join_requests WHERE group_id = ?1 AND user_id = ?2",
+                params![gid, cand],
+                |r| r.get(0),
+            )
+            .expect("request row");
+        let members: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+                params![gid, cand],
+                |r| r.get(0),
+            )
+            .expect("member count");
+        match status.as_str() {
+            "approved" => assert_eq!(members, 1, "approved 必须有成员行"),
+            "rejected" => assert_eq!(members, 0, "rejected 必须无成员行"),
+            other => panic!("unexpected terminal status: {other}"),
+        }
+        drop(c);
+
+        let c = p.db().acquire();
+        c.execute(
+            "DELETE FROM group_members WHERE group_id = ?1",
+            params![gid],
+        )
+        .expect("cleanup members");
+        c.execute(
+            "DELETE FROM group_join_requests WHERE group_id = ?1",
+            params![gid],
+        )
+        .expect("cleanup requests");
+        c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
+            .expect("cleanup group");
+        c.execute("DELETE FROM users WHERE id = ?1", params![owner])
+            .expect("cleanup owner");
+        c.execute("DELETE FROM users WHERE id = ?1", params![cand])
+            .expect("cleanup cand");
+    }
+
+    /// #652 任务 6：两个并发注销共享多个群时，按 group_id 升序逐群删除不得触发
+    /// PG 40P01 死锁；两个用户的成员行都被清掉。
+    #[test]
+    fn postgres_652_account_purge_shared_groups_no_deadlock() {
+        let Some(p) = open_pg() else { return };
+        let suffix = crate::auth::random_hex(8);
+        let ua = p
+            .register(&format!("pg652a_{suffix}"), "pw")
+            .expect("register ua");
+        let ub = p
+            .register(&format!("pg652b_{suffix}"), "pw")
+            .expect("register ub");
+        let g1 = p.create_group(&ua, "pg652-g1", &[]).expect("create g1");
+        let g2 = p.create_group(&ua, "pg652-g2", &[]).expect("create g2");
+        {
+            let c = p.db().acquire();
+            for g in [&g1, &g2] {
+                c.execute(
+                    "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+                     VALUES(?1, ?2, 'member', '', 1)",
+                    params![g, ub],
+                )
+                .expect("seed ub membership");
+            }
+        }
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for uid in [ua.clone(), ub.clone()] {
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                    .expect("open worker PG platform");
+                worker.db().with_tx(|c| {
+                    purge_account_relations_via(&StorageSqlExec(c), &uid)
+                        .map_err(|e| PlatformError::Storage(format!("purge: {e}")))
+                })
+            }));
+        }
+        for h in handles {
+            let removed = h.join().expect("purge worker thread").expect("purge tx");
+            assert!(
+                removed >= 2,
+                "each user has 2 group_members rows, got {removed}"
+            );
+        }
+
+        let c = p.db().acquire();
+        for uid in [&ua, &ub] {
+            let n: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM group_members WHERE user_id = ?1",
+                    params![uid],
+                    |r| r.get(0),
+                )
+                .expect("count");
+            assert_eq!(n, 0, "purge must remove all group_members for {uid}");
+        }
+        drop(c);
+
+        let c = p.db().acquire();
+        for g in [&g1, &g2] {
+            c.execute("DELETE FROM group_members WHERE group_id = ?1", params![g])
+                .expect("cleanup members");
+            c.execute("DELETE FROM groups WHERE id = ?1", params![g])
+                .expect("cleanup group");
+        }
+        c.execute("DELETE FROM users WHERE id = ?1", params![ua])
+            .expect("cleanup ua");
+        c.execute("DELETE FROM users WHERE id = ?1", params![ub])
+            .expect("cleanup ub");
+    }
+}
