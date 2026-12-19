@@ -519,6 +519,11 @@ pub(crate) fn platform_secret_set<R: tauri::Runtime>(
                     .is_ok_and(|stored| stored == value);
                 if durable {
                     core.record_secrets_backend(SecretsBackend::OsKeychain);
+                    // keyring 已持久化新值；同步移除回退加密文件里的同名旧值，
+                    // 防止历史降级写入的旧 token 在 keyring 不可用/被删时从文件复活
+                    // （issue #653 问题3）。文件删除失败必须上抛，不得静默保留旧密文；
+                    // keyring 新值已写成功，重试本操作幂等。
+                    secrets_file_delete(app, key)?;
                     return Ok(serde_json::json!({"stored": true, "storage": "os_keychain"}));
                 }
                 eprintln!(
@@ -548,11 +553,14 @@ pub(crate) fn platform_secret_delete<R: tauri::Runtime>(
 ) -> Result<serde_json::Value, BridgeError> {
     let core = app.bridge_state::<CoreState>()?;
     let mut os_deleted = false;
+    let mut keyring_deleted = false;
     if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
         match entry.delete_credential() {
             Ok(()) => {
+                keyring_deleted = true;
                 core.record_secrets_backend(SecretsBackend::OsKeychain);
-                return Ok(serde_json::json!({"deleted": true}));
+                // 不能在此提前 return：keyring 与回退 secrets-file.json 可能各存一份，
+                // 必须继续清文件，否则登出后旧 token 从加密文件复活（issue #653 问题3）。
             }
             Err(keyring::Error::NoEntry) => {
                 os_deleted = true; // 本来就不存在，视为已删；继续清文件兜底。
@@ -567,11 +575,12 @@ pub(crate) fn platform_secret_delete<R: tauri::Runtime>(
             }
         }
     }
-    match secrets_file_delete(app, key) {
-        Ok(true) => Ok(serde_json::json!({"deleted": true})),
-        Ok(false) => Ok(serde_json::json!({"deleted": os_deleted})),
-        Err(e) => Err(e),
-    }
+    // 无论 keyring 成功 / 不存在 / 失败，都同步清回退加密文件；
+    // 文件删除错误必须上抛，不能用 Ok(false) 静默保留旧密文。
+    let file_deleted = secrets_file_delete(app, key)?;
+    Ok(serde_json::json!({
+        "deleted": keyring_deleted || os_deleted || file_deleted
+    }))
 }
 
 /// 密钥存储后端四态（`data.storage` 与 `secrets.status` 共用同一口径）。
@@ -688,5 +697,144 @@ pub(crate) fn secrets_master_key(
             "密钥文件缺失，已有密文无法解密；不会覆盖或重置".into(),
         )),
         Err(e) => Err(BridgeError::NotImpl(format!("读取密钥文件失败：{e}"))),
+    }
+}
+
+#[cfg(test)]
+mod issue653_fallback_credential_cleanup {
+    //! issue #653 问题3：keyring 成功/删除时必须同步清理回退 secrets-file.json，
+    //! 防登出后旧 token 从加密文件复活。测试用 WXLIKE_DATA_DIR 隔离到临时目录，
+    //! 不写用户真实 AppData；进程级 env 用全局锁串行化。
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvDirGuard {
+        dir: std::path::PathBuf,
+    }
+
+    impl EnvDirGuard {
+        fn new(tag: &str) -> (Self, std::sync::MutexGuard<'static, ()>) {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut dir = std::env::temp_dir();
+            dir.push(format!(
+                "wxlike-653-fallback-{}-{}-{}",
+                tag,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp data dir");
+            std::env::set_var("WXLIKE_DATA_DIR", &dir);
+            (Self { dir }, lock)
+        }
+    }
+
+    impl Drop for EnvDirGuard {
+        fn drop(&mut self) {
+            std::env::remove_var("WXLIKE_DATA_DIR");
+            // 测试临时目录清理失败只记录，不影响断言；这里显式处理而非静默丢弃。
+            if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+                eprintln!("[issue653 test] 清理临时目录失败 {}: {e}", self.dir.display());
+            }
+        }
+    }
+
+    fn mock_app_with_core() -> (
+        tauri::App<tauri::test::MockRuntime>,
+        tauri::AppHandle<tauri::test::MockRuntime>,
+    ) {
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        app.manage(CoreState::new());
+        (app, handle)
+    }
+
+    #[test]
+    fn delete_clears_encrypted_fallback_residual() {
+        let (guard, _lock) = EnvDirGuard::new("delete");
+        let (_app, handle) = mock_app_with_core();
+
+        // 模拟历史降级写入：回退加密文件里有旧 token（落盘必须是密文）。
+        secrets_file_set(&handle, "auth_token", "old-fallback-secret-653")
+            .expect("seed fallback");
+        assert_eq!(
+            secrets_file_get(&handle, "auth_token").expect("get"),
+            Some("old-fallback-secret-653".to_string())
+        );
+        let data_path = guard.dir.join(SECRETS_DATA_FILE);
+        let seeded = std::fs::read(&data_path).expect("read seeded file");
+        assert!(
+            !String::from_utf8_lossy(&seeded).contains("old-fallback-secret-653"),
+            "回退文件落盘必须加密，不得含明文"
+        );
+
+        // 走生产删除入口（无 keyring 后端的测试环境会落到文件清理；
+        // keyring 成功分支在生产代码中同样无条件调用 secrets_file_delete）。
+        let out = platform_secret_delete(&handle, "auth_token").expect("delete");
+        assert_eq!(out["deleted"], true);
+
+        // 解密读取为 None，且文件字节不含旧明文。
+        assert_eq!(
+            secrets_file_get(&handle, "auth_token").expect("get after delete"),
+            None
+        );
+        let after = std::fs::read(&data_path).expect("read after delete");
+        assert!(
+            !String::from_utf8_lossy(&after).contains("old-fallback-secret-653"),
+            "删除后回退文件不得残留旧 token 明文"
+        );
+
+        // 重复删除幂等且不报错（keyring NoEntry 也视为已删）；文件层仍为 None。
+        platform_secret_delete(&handle, "auth_token").expect("idempotent delete");
+        assert_eq!(
+            secrets_file_get(&handle, "auth_token").expect("get after second delete"),
+            None
+        );
+    }
+
+    #[test]
+    fn set_then_delete_removes_fallback_value() {
+        let (guard, _lock) = EnvDirGuard::new("set");
+        let (_app, handle) = mock_app_with_core();
+
+        secrets_file_set(&handle, "refresh_token", "old-refresh-653").expect("seed");
+        let data_path = guard.dir.join(SECRETS_DATA_FILE);
+
+        // 新值写入：headless 无持久 keyring 时走加密文件后端；若测试环境 keyring
+        // 原生可达且回读持久，则走 os_keychain 并删除回退文件。两种结局都必须安全。
+        let out = platform_secret_set(&handle, "refresh_token", "new-refresh-653")
+            .expect("set");
+        assert_eq!(out["stored"], true);
+
+        // 安全不变量（与 keyring 后端无关）：回退文件若仍存在，字节里绝不能残留旧明文，
+        // 且文件层必须加密（无新值明文）；文件后端还应能回读新值。
+        if data_path.exists() {
+            let bytes = std::fs::read(&data_path).expect("read fallback file");
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("old-refresh-653"), "set 后旧值不得残留在回退文件");
+            assert!(!text.contains("new-refresh-653"), "文件层必须加密，不得明文落盘");
+            assert_eq!(
+                secrets_file_get(&handle, "refresh_token").expect("get after set"),
+                Some("new-refresh-653".to_string()),
+                "文件后端应回读新值"
+            );
+        } else {
+            assert_eq!(
+                secrets_file_get(&handle, "refresh_token").expect("get after set"),
+                None,
+                "keyring 持久化分支应已删除回退文件"
+            );
+        }
+
+        // 删除后无论哪个后端，回退文件中的键都必须消失。
+        let del = platform_secret_delete(&handle, "refresh_token").expect("delete");
+        assert_eq!(del["deleted"], true);
+        assert_eq!(
+            secrets_file_get(&handle, "refresh_token").expect("get after delete"),
+            None
+        );
     }
 }

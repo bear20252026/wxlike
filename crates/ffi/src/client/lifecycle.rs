@@ -16,13 +16,27 @@ fn cleanup_legacy_credentials(db_path: &std::path::Path) -> Result<(), WxlikeErr
         .map_err(|e| WxlikeError::unexpected(format!("open db for credential cleanup: {e}")))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| WxlikeError::unexpected(format!("cleanup busy_timeout: {e}")))?;
+    // 全新库可能还没有 meta 表：先查 sqlite_master 显式判定，缺失即安全跳过；
+    // 其它 DB 错误（IO/损坏/锁定）必须上抛，不能用 unwrap_or(0) 静默跳过清理。
+    let meta_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+            rusqlite::params![],
+            |row| row.get(0),
+        )
+        .map_err(|e| {
+            WxlikeError::unexpected(format!("check meta table for credential cleanup: {e}"))
+        })?;
+    if !meta_exists {
+        return Ok(());
+    }
     let count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM meta WHERE key IN (?1, ?2, ?3)",
             rusqlite::params!["token", "refresh_token", "expires_at"],
             |row| row.get(0),
         )
-        .unwrap_or(0);
+        .map_err(|e| WxlikeError::unexpected(format!("count legacy credential meta: {e}")))?;
     if count == 0 {
         return Ok(());
     }
@@ -31,9 +45,19 @@ fn cleanup_legacy_credentials(db_path: &std::path::Path) -> Result<(), WxlikeErr
         rusqlite::params!["token", "refresh_token", "expires_at"],
     )
     .map_err(|e| WxlikeError::unexpected(format!("delete legacy credential meta: {e}")))?;
+    // 先把 WAL 帧截断回主库，再 VACUUM 重建文件抹掉空闲页，最后再截断一次 WAL，
+    // 确保已删明文不残留在 -wal / 空闲页（issue #653 问题3）。checkpoint/VACUUM 错误上抛。
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .map_err(|e| {
+            WxlikeError::unexpected(format!("wal checkpoint after credential cleanup: {e}"))
+        })?;
     // VACUUM 重建数据库文件，把已删除行占用的页抹掉，明文不会留在文件空闲页里。
     conn.execute_batch("VACUUM")
         .map_err(|e| WxlikeError::unexpected(format!("vacuum after credential cleanup: {e}")))?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .map_err(|e| {
+            WxlikeError::unexpected(format!("wal checkpoint after vacuum: {e}"))
+        })?;
     Ok(())
 }
 
@@ -202,10 +226,19 @@ impl WxlikeClient {
             // 先停实时长连接：否则旧账号 WS 仍在收消息并回调写本地缓存。
             self.stop_realtime();
             self.set_online(false);
-            // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
-            self.session_epoch.fetch_add(1, Ordering::SeqCst);
-            // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
-            self.refresh.abort_active("已登出，续期中止");
+            // 与 leader 写回（apply_refresh_outcome）互斥：同一把 refresh.gate 把
+            // 「epoch 推进 + 续期槽中止 + 凭据内存清空」做成临界区。旧 leader 要么在
+            // 锁内看到新 epoch / 失配 id 丢弃写回，要么在锁外写完后被这里清空，杜绝登出复活。
+            {
+                let _refresh_gate = self.refresh.gate_lock();
+                // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
+                self.session_epoch.fetch_add(1, Ordering::SeqCst);
+                // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
+                self.refresh.abort_active_locked("已登出，续期中止");
+                self.set_token_memory(None);
+                self.set_refresh_token_memory(None);
+                self.set_expires_at_memory(None);
+            }
             self.cache.wipe()?;
             // 队列里没发出去的消息属于上一个人，不能留给下一个登录者。
             // 持发送锁全量清空：旧实现只删 scan_pending/failed 的前 200 条，
@@ -217,9 +250,7 @@ impl WxlikeClient {
             self.outbox
                 .clear_all()
                 .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-            self.set_token_memory(None);
-            self.set_refresh_token_memory(None);
-            self.set_expires_at_memory(None);
+            // 凭据内存槽已在上方 refresh.gate 临界区清空（与 leader 写回互斥）。
             self.set_my_id("")?;
             Ok(())
         })
@@ -506,6 +537,47 @@ mod issue514_p0_regression {
         scan_file_for_secret(dir.path(), "legacy.db-wal", "legacy-refresh-secret-bbb");
         scan_file_for_secret(dir.path(), "legacy.db-shm", "legacy-access-secret-aaa");
         scan_file_for_secret(dir.path(), "legacy.db-shm", "legacy-refresh-secret-bbb");
+    }
+
+    /// issue #653 问题3：cleanup_legacy_credentials 删行后必须 checkpoint(TRUNCATE)
+    /// + VACUUM，WAL 被截断为 0 且 db/wal 字节扫描不到明文凭证。
+    #[test]
+    fn cleanup_truncates_wal_and_purges_credential_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("wal-clean.db");
+        {
+            let conn = rusqlite::Connection::open(&db).expect("open legacy db");
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            )
+            .expect("setup wal + meta");
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?1, ?2)",
+                rusqlite::params!["token", "wal-secret-653-abc"],
+            )
+            .expect("insert token");
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?1, ?2)",
+                rusqlite::params!["refresh_token", "wal-refresh-653-def"],
+            )
+            .expect("insert refresh");
+        }
+
+        cleanup_legacy_credentials(&db).expect("cleanup must succeed");
+
+        let wal = dir.path().join("wal-clean.db-wal");
+        if wal.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal).expect("wal metadata").len(),
+                0,
+                "cleanup 后 WAL 必须被 checkpoint(TRUNCATE) 截断为 0"
+            );
+        }
+        scan_file_for_secret(dir.path(), "wal-clean.db", "wal-secret-653-abc");
+        scan_file_for_secret(dir.path(), "wal-clean.db", "wal-refresh-653-def");
+        scan_file_for_secret(dir.path(), "wal-clean.db-wal", "wal-secret-653-abc");
+        scan_file_for_secret(dir.path(), "wal-clean.db-wal", "wal-refresh-653-def");
     }
 
     /// P0-2（新写入）：登录成功后凭证只在内存字段，meta 表无凭证行，db 字节扫描无明文。

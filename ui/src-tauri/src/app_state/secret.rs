@@ -2,6 +2,30 @@
 
 use super::*;
 
+/// 严格解析服务端秘密会话状态响应：`enabled` 必须存在且为 bool，
+/// `ttl_ms` 必须存在且为非负整数（u64；负数/浮点/字符串/布尔一律拒绝）。
+///
+/// 任一缺失或类型不符都返回 `Err`：调用方不得据此写内存/持久缓存，
+/// 也不得把"未知"当成"非秘密"放行明文（issue #653 问题3）。
+fn parse_secret_state_fields(
+    state: &serde_json::Value,
+    conv_id: &str,
+) -> Result<(bool, u64), String> {
+    let enabled = state
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| {
+            format!("秘密会话状态响应缺少合法 enabled(bool) 字段：{conv_id}")
+        })?;
+    let ttl_ms = state
+        .get("ttl_ms")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            format!("秘密会话状态响应缺少合法 ttl_ms(u64) 字段：{conv_id}")
+        })?;
+    Ok((enabled, ttl_ms))
+}
+
 impl AppState {
     /// Enables the local Olm account and publishes its pre-key bundle to the
     /// platform directory. Idempotent: enabling twice keeps the same keys.
@@ -75,8 +99,10 @@ impl AppState {
         let state = self
             .http()
             .expect_json("GET", &format!("/api/secret/{conv_id}"), None)?;
-        let enabled = state["enabled"].as_bool().unwrap_or(false);
-        let ttl_ms = state["ttl_ms"].as_u64().unwrap_or(0);
+        // 严格完整校验字段类型/存在性后才允许写缓存：畸形/缺失/类型错误一律
+        // fail-closed（返回 Err，绝不落内存/持久缓存），避免单次坏响应把 #643 的
+        // fail-closed 变成持久化 fail-open（静默降级明文）（issue #653 问题3）。
+        let (enabled, ttl_ms) = parse_secret_state_fields(&state, conv_id)?;
         self.cache_secret_conv(conv_id, enabled, ttl_ms);
         Ok(state)
     }
@@ -144,5 +170,62 @@ impl AppState {
             }),
             Err(e) => Err(format!("无法确认会话 {conv_id} 的消失消息 TTL：{e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod issue653_secret_state_validation {
+    use super::parse_secret_state_fields;
+    use serde_json::json;
+
+    #[test]
+    fn valid_response_parses_both_fields() {
+        let (enabled, ttl) =
+            parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": 30000}), "c1").unwrap();
+        assert!(enabled);
+        assert_eq!(ttl, 30000);
+
+        let (enabled, ttl) =
+            parse_secret_state_fields(&json!({"enabled": false, "ttl_ms": 0}), "c2").unwrap();
+        assert!(!enabled);
+        assert_eq!(ttl, 0);
+    }
+
+    #[test]
+    fn malformed_response_is_rejected_without_silent_defaults() {
+        // 缺 enabled
+        assert!(parse_secret_state_fields(&json!({"ttl_ms": 1000}), "c").is_err());
+        // enabled 类型错误（字符串）
+        assert!(parse_secret_state_fields(
+            &json!({"enabled": "true", "ttl_ms": 1000}),
+            "c"
+        )
+        .is_err());
+        // 缺 ttl_ms
+        assert!(parse_secret_state_fields(&json!({"enabled": true}), "c").is_err());
+        // ttl_ms 负数 / 浮点 / 字符串 / 布尔都不是合法 u64
+        assert!(parse_secret_state_fields(
+            &json!({"enabled": true, "ttl_ms": -1}),
+            "c"
+        )
+        .is_err());
+        assert!(parse_secret_state_fields(
+            &json!({"enabled": true, "ttl_ms": 1.5}),
+            "c"
+        )
+        .is_err());
+        assert!(parse_secret_state_fields(
+            &json!({"enabled": true, "ttl_ms": "1000"}),
+            "c"
+        )
+        .is_err());
+        assert!(parse_secret_state_fields(
+            &json!({"enabled": true, "ttl_ms": true}),
+            "c"
+        )
+        .is_err());
+        // 空对象 / null 同样拒绝，绝不落缓存。
+        assert!(parse_secret_state_fields(&json!({}), "c").is_err());
+        assert!(parse_secret_state_fields(&json!(null), "c").is_err());
     }
 }
