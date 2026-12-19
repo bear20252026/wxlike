@@ -3,20 +3,7 @@
 
 use crate::domain::relations::StrangerRequest;
 use crate::error::Result;
-use crate::storage::{params, OptionalExt as _, StorageConnection};
-
-pub(in crate::domain) fn row_request(
-    r: &crate::storage::StorageRow<'_>,
-) -> Result<StrangerRequest> {
-    Ok(StrangerRequest {
-        id: r.get(0)?,
-        from_uid: r.get(1)?,
-        to_uid: r.get(2)?,
-        text: r.get(3)?,
-        status: r.get(4)?,
-        created_at: r.get(5)?,
-    })
-}
+use crate::storage::StorageConnection;
 
 pub(in crate::domain) use crate::domain::repo::users::user_exists;
 
@@ -78,6 +65,11 @@ pub(in crate::domain) fn blocked(c: &StorageConnection<'_>, user: &str, by: &str
 }
 
 /// 同 from→to 已有 pending 则更新文本与时间；其余请求行不动。
+///
+/// SQL 与幂等/状态机谓词收敛到
+/// [`wxlike_relations::stranger::upsert_message_request_via`]（经 `RelExec`
+/// 端口，SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，编排
+/// （id 生成、长度校验、拉黑/开关前置闸门）仍在 `Platform::send_stranger_message`。
 pub(in crate::domain) fn upsert_request(
     c: &StorageConnection<'_>,
     id: &str,
@@ -86,95 +78,96 @@ pub(in crate::domain) fn upsert_request(
     text: &str,
     now: i64,
 ) -> Result<()> {
-    // WHERE 中的 status 必须限定为目标表：PG 的 ON CONFLICT DO UPDATE WHERE
-    // 同时可见目标行与 EXCLUDED，裸 status 会触发列名歧义（#635 P1-2）；
-    // SQLite 同样接受 `表名.列` 限定，双后端共用此 SQL。
-    c.execute(
-        "INSERT INTO message_requests(id, from_uid, to_uid, text, status, created_at)
-         VALUES(?1, ?2, ?3, ?4, 'pending', ?5)
-         ON CONFLICT(from_uid, to_uid, status) DO UPDATE SET
-           text = excluded.text, created_at = excluded.created_at
-         WHERE message_requests.status = 'pending'",
-        params![id, from, to, text, now],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::stranger::upsert_message_request_via(&exec, id, from, to, text, now)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
+/// 收件箱：发给 `user` 的 pending 请求（创建时间倒序）。
+/// SQL 与行映射收敛到 [`wxlike_relations::stranger::incoming_message_requests_via`]；
+/// 这里把 relations 中立行搬运回平台 [`StrangerRequest`]，字段与顺序不变。
 pub(in crate::domain) fn requests_in(
     c: &StorageConnection<'_>,
     user: &str,
 ) -> Result<Vec<StrangerRequest>> {
-    let stmt = c.prepare(
-        "SELECT id, from_uid, to_uid, text, status, created_at FROM message_requests
-         WHERE to_uid = ?1 AND status = 'pending' ORDER BY created_at DESC",
-    )?;
-    let rows = stmt.query_map(params![user], row_request)?;
-    rows.collect::<std::result::Result<_, _>>()
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    let rows = wxlike_relations::stranger::incoming_message_requests_via(&exec, user)
+        .map_err(crate::error::PlatformError::from)?;
+    Ok(rows.into_iter().map(stranger_request_from).collect())
 }
 
+/// 发件箱：`user` 发出的全部状态请求（倒序、LIMIT 50）。
+/// SQL 收敛到 [`wxlike_relations::stranger::outgoing_message_requests_via`]。
 pub(in crate::domain) fn requests_out(
     c: &StorageConnection<'_>,
     user: &str,
 ) -> Result<Vec<StrangerRequest>> {
-    let stmt = c.prepare(
-        "SELECT id, from_uid, to_uid, text, status, created_at FROM message_requests
-         WHERE from_uid = ?1 ORDER BY created_at DESC LIMIT 50",
-    )?;
-    let rows = stmt.query_map(params![user], row_request)?;
-    rows.collect::<std::result::Result<_, _>>()
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    let rows = wxlike_relations::stranger::outgoing_message_requests_via(&exec, user)
+        .map_err(crate::error::PlatformError::from)?;
+    Ok(rows.into_iter().map(stranger_request_from).collect())
 }
 
+/// relations 中立请求行 → 平台领域 [`StrangerRequest`]（逐字段搬运，序列化形状不变）。
+fn stranger_request_from(r: wxlike_relations::stranger::MessageRequest) -> StrangerRequest {
+    StrangerRequest {
+        id: r.id,
+        from_uid: r.from_uid,
+        to_uid: r.to_uid,
+        text: r.text,
+        status: r.status,
+        created_at: r.created_at,
+    }
+}
+
+/// 条件决定请求：仅 pending 且收件人为 `user` 的行被置为 `status`，返回命中行数
+/// （平台 `ensure_updated` 把 0 行转 NotFound）。SQL 收敛到
+/// [`wxlike_relations::stranger::decide_message_request_via`]；注意平台参数顺序为
+/// `(user, id, status)`，端口为 `(status, id, user)`，此处显式重排。
 pub(in crate::domain) fn decide_request(
     c: &StorageConnection<'_>,
     user: &str,
     id: &str,
     status: &str,
 ) -> Result<usize> {
-    c.execute(
-        "UPDATE message_requests SET status = ?1
-         WHERE id = ?2 AND to_uid = ?3 AND status = 'pending'",
-        params![status, id, user],
-    )
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::stranger::decide_message_request_via(&exec, status, id, user)
+        .map_err(Into::into)
 }
 
+/// 直发许可：存在 `from → to` 的 accepted 请求（单向）。SQL 收敛到
+/// [`wxlike_relations::stranger::accepted_message_request_via`]。
 pub(in crate::domain) fn accepted_request(
     c: &StorageConnection<'_>,
     from: &str,
     to: &str,
 ) -> Result<bool> {
-    Ok(c.query_row(
-        "SELECT 1 FROM message_requests
-         WHERE from_uid = ?1 AND to_uid = ?2 AND status = 'accepted'",
-        params![from, to],
-        |_| Ok(()),
-    )
-    .optional()?
-    .is_some())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::stranger::accepted_message_request_via(&exec, from, to).map_err(Into::into)
 }
 
+/// 读取陌生人开关原始值（无设置行返回 `None`，平台域层据此默认允许）。
+/// SQL 收敛到 [`wxlike_relations::stranger::allow_strangers_via`]。
 pub(in crate::domain) fn allow_strangers(
     c: &StorageConnection<'_>,
     user: &str,
 ) -> Result<Option<i64>> {
-    c.query_row(
-        "SELECT allow_strangers FROM user_settings WHERE user_id = ?1",
-        params![user],
-        |r| r.get(0),
-    )
-    .optional()
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::stranger::allow_strangers_via(&exec, user).map_err(Into::into)
 }
 
+/// UPSERT 陌生人开关。SQL 收敛到
+/// [`wxlike_relations::stranger::set_allow_strangers_via`]。
 pub(in crate::domain) fn set_allow_strangers(
     c: &StorageConnection<'_>,
     user: &str,
     allow: bool,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO user_settings(user_id, allow_strangers) VALUES(?1, ?2)
-         ON CONFLICT(user_id) DO UPDATE SET allow_strangers = excluded.allow_strangers",
-        params![user, allow as i64],
-    )?;
-    Ok(())
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::stranger::set_allow_strangers_via(&exec, user, allow)
+        .map_err(crate::error::PlatformError::from)
+        .map(|_| ())
 }
 
 /// 局部更新好友私有元数据（星标 / 标签 JSON / 分组），返回受影响行数。

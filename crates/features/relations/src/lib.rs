@@ -23,10 +23,12 @@ use rand::RngCore as _;
 pub mod account_purge;
 pub mod exec;
 pub mod friend;
+pub mod friend_read;
 pub mod governance;
 pub mod group;
 pub mod port;
 pub mod prefs;
+pub mod stranger;
 
 /// 备注、群名、标签等自由文本上限。
 pub const MAX_TEXT_CHARS: usize = 64;
@@ -291,6 +293,25 @@ CREATE TABLE IF NOT EXISTS user_stickers (
     sort_order   INTEGER NOT NULL DEFAULT 0,
     installed_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, sticker_id)
+);
+-- 陌生人消息请求箱（#571 方向 3）：非好友首条消息落箱，接受后获得单向直发许可。
+-- 与平台 db/schema.rs 的 message_requests 列类型/唯一约束/索引语义对齐；
+-- 规范层不建指向 users 的外键（本 crate 不拥有用户表）。
+CREATE TABLE IF NOT EXISTS message_requests (
+    id         TEXT PRIMARY KEY,
+    from_uid   TEXT NOT NULL,
+    to_uid     TEXT NOT NULL,
+    text       TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    UNIQUE (from_uid, to_uid, status)
+);
+CREATE INDEX IF NOT EXISTS idx_mr_to ON message_requests(to_uid, status);
+
+-- 用户设置：是否允许陌生人发起（默认允许；流程本身必须存在）。
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id         TEXT PRIMARY KEY,
+    allow_strangers INTEGER NOT NULL DEFAULT 1
 );
 "#;
 
