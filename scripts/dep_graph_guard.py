@@ -39,6 +39,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "scripts" / "dep_graph_baseline.json"
@@ -56,6 +57,52 @@ FORBIDDEN_EDGES = {
     # 跳过 commerce 直连 ledger（跨层直连会让余额域绕过订单/红包编排）。
     "wxlike-commerce": {"wxlike-platform"},
     "wxlike-ledger": {"wxlike-commerce", "wxlike-platform"},
+    # #639 客户端核心 / 共享契约 / 客户端传输的反向依赖禁边。
+    # 2026-12-19 用纯 tomllib 静态解析全部 workspace Cargo.toml 核实：下列边当前
+    # 均不存在（只锁方向、不破坏现有图）；客户端核心当前仅依赖 wxlike-types/cmd/limits，
+    # 客户端传输当前仅依赖 wxlike-core/wxlike-wire，共享契约 wxlike-types 是零内部依赖叶子。
+    # 核心层不得反向依赖服务端组合根、FFI、UI、服务端业务/持久/传输层与其它客户端外壳。
+    "wxlike-client-core": {
+        # 服务端组合根 / 入口 / FFI
+        "wxlike-server", "wxlike-admin", "wxlike-cli", "wxlike-mcp", "wxlike-sfu", "wxlike-ffi",
+        # 服务端业务编排 / 持久 / 传输 / 网关
+        "wxlike-platform", "wxlike-commerce", "wxlike-ledger", "wxlike-persistence",
+        "wxlike-mq", "wxlike-net", "wxlike-http-auth", "wxlike-api", "wxlike-service-catalog",
+        # 其它客户端外壳与客户端传输轨
+        "wxlike-client", "wxlike-client-native", "wxlike-client-web", "wxlike-transport-client",
+        # 重型特性 / 媒体实时 / 服务端共享核心
+        "wxlike-rtc", "wxlike-video", "wxlike-vision", "wxlike-translation", "wxlike-push",
+        "wxlike-message", "wxlike-search", "wxlike-report", "wxlike-risk", "wxlike-moderation",
+        "wxlike-favorites", "wxlike-dpage", "wxlike-container", "wxlike-miniapps", "wxlike-media",
+        "wxlike-identity", "wxlike-relations", "wxlike-security", "wxlike-content",
+        "wxlike-discovery", "wxlike-core", "wxlike-ui",
+    },
+    # 共享契约叶子：不得依赖任何其它 workspace crate（当前零内部生产依赖）。
+    "wxlike-types": {
+        "wxlike-admin", "wxlike-api", "wxlike-cli", "wxlike-client", "wxlike-client-core",
+        "wxlike-client-native", "wxlike-client-web", "wxlike-cmd", "wxlike-commerce",
+        "wxlike-container", "wxlike-content", "wxlike-core", "wxlike-discovery", "wxlike-dpage",
+        "wxlike-favorites", "wxlike-ffi", "wxlike-http-auth", "wxlike-identity", "wxlike-ledger",
+        "wxlike-limits", "wxlike-mcp", "wxlike-media", "wxlike-message", "wxlike-miniapps",
+        "wxlike-moderation", "wxlike-mq", "wxlike-net", "wxlike-persistence", "wxlike-platform",
+        "wxlike-push", "wxlike-relations", "wxlike-report", "wxlike-risk", "wxlike-rtc",
+        "wxlike-search", "wxlike-security", "wxlike-server", "wxlike-service-catalog", "wxlike-sfu",
+        "wxlike-translation", "wxlike-transport-client", "wxlike-video", "wxlike-vision",
+        "wxlike-wire",
+    },
+    # 纯客户端传输层：只允许向下依赖 wxlike-core/wxlike-wire；不得反向依赖服务端、
+    # FFI/UI、业务编排或客户端外壳/核心。
+    "wxlike-transport-client": {
+        "wxlike-server", "wxlike-admin", "wxlike-cli", "wxlike-mcp", "wxlike-sfu", "wxlike-ffi",
+        "wxlike-platform", "wxlike-commerce", "wxlike-ledger", "wxlike-persistence", "wxlike-mq",
+        "wxlike-http-auth", "wxlike-api", "wxlike-service-catalog", "wxlike-net",
+        "wxlike-client", "wxlike-client-native", "wxlike-client-web", "wxlike-client-core",
+        "wxlike-rtc", "wxlike-video", "wxlike-vision", "wxlike-translation", "wxlike-push",
+        "wxlike-message", "wxlike-search", "wxlike-report", "wxlike-risk", "wxlike-moderation",
+        "wxlike-favorites", "wxlike-dpage", "wxlike-container", "wxlike-miniapps", "wxlike-media",
+        "wxlike-identity", "wxlike-relations", "wxlike-security", "wxlike-content",
+        "wxlike-discovery", "wxlike-ui",
+    },
 }
 
 # 入口 crate：天然没有生产入边，但不算孤儿（它们是组合根/独立产物）。
@@ -143,24 +190,33 @@ def find_orphans(names, adj):
 def external_entry_deps(names) -> set[str]:
     """工作区外生产入口（桌面宿主）指向本仓库成员的生产 path 依赖。
 
-    只读 [dependencies] 段；dev/build 依赖不算接线。解析失败 → 守卫退出 2
+    用 ``tomllib`` 解析（#639）：支持 ``[dependencies]`` 与
+    ``[target.'cfg(...)'.dependencies]`` 等 target-specific 表，以及多行/表形式依赖；
+    显式排除 ``[dev-dependencies]``/``[build-dependencies]`` 及其 target 变体
+    （dev/build 依赖不算接线）。解析失败或清单缺失 → 抛异常，由 main 捕获后退出 2
     （fail-closed：入口清单读不了就不能宣称接线干净）。
     """
     deps: set[str] = set()
     for manifest in EXTERNAL_ENTRIES:
         if not manifest.is_file():
             raise FileNotFoundError(f"生产入口清单缺失：{manifest}")
-        section = None
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("["):
-                section = stripped
-                continue
-            if section != "[dependencies]" or not stripped or stripped.startswith("#"):
-                continue
-            name = stripped.split("=", 1)[0].strip()
-            if name in names and "path" in stripped:
-                deps.add(name)
+        try:
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"生产入口清单 TOML 解析失败（fail-closed）：{manifest}: {exc}") from exc
+
+        dep_tables: list[dict] = [data.get("dependencies", {}) or {}]
+        for target_table in (data.get("target", {}) or {}).values():
+            if isinstance(target_table, dict):
+                dep_tables.append(target_table.get("dependencies", {}) or {})
+
+        for table in dep_tables:
+            for dep_name, spec in table.items():
+                if dep_name not in names:
+                    continue
+                path = spec.get("path") if isinstance(spec, dict) else None
+                if path:
+                    deps.add(dep_name)
     return deps
 
 
@@ -229,13 +285,20 @@ def check_wiring(unwired: dict[str, int], ledger: dict) -> list[str]:
 
 
 def check_ffi_no_axum(root: pathlib.Path = ROOT) -> str | None:
-    """运行 FFI 零服务端依赖守卫；干净返回 None，否则返回可读的失败原因。"""
+    """运行 FFI 零服务端依赖守卫；干净返回 None，否则返回可读的失败原因。
+
+    #639 fail-closed：子守卫脚本缺失或无法执行时**不得静默跳过**，必须返回一条
+    违规 finding（主守卫据此 exit 1），避免「子守卫没跑 = 检查通过」的假绿。
+    """
     if not FFI_NO_AXUM_GUARD.is_file():
-        return None
-    proc = subprocess.run(
-        [sys.executable, str(FFI_NO_AXUM_GUARD), "--root", str(root)],
-        capture_output=True, text=True,
-    )
+        return f"ffi-no-axum: 子守卫缺失（fail-closed）：{FFI_NO_AXUM_GUARD}"
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(FFI_NO_AXUM_GUARD), "--root", str(root)],
+            capture_output=True, text=True,
+        )
+    except OSError as exc:
+        return f"ffi-no-axum: 子守卫无法执行（fail-closed）：{exc}"
     if proc.returncode == 0:
         return None
     detail = (proc.stdout + proc.stderr).strip()
@@ -296,7 +359,8 @@ def main(argv=None) -> int:
     try:
         unwired = find_unwired(names, adj, manifests)
         ledger = load_wiring_ledger(wiring_path)
-    except (FileNotFoundError, json.JSONDecodeError, KeyError) as e:
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, ValueError, OSError) as e:
+        # tomllib.TOMLDecodeError 是 ValueError 子类；入口清单解析失败同样 fail-closed。
         print(f"守卫跑不起来：{e}", file=sys.stderr)
         return 2
 
