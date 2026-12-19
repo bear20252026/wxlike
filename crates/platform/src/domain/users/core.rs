@@ -46,12 +46,7 @@ pub(crate) fn client_key(
     if trust_proxy {
         if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
             // 锚定最右非空段：受信代理在链尾追加它看到的 TCP 对端；最左可伪造。
-            if let Some(last) = v
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .next_back()
-            {
+            if let Some(last) = v.split(',').map(str::trim).rfind(|s| !s.is_empty()) {
                 return Some(last.to_string());
             }
         }
