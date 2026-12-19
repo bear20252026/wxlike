@@ -628,8 +628,8 @@ fn capture_hold_rejects_net_zero_and_wrong_amount_but_accepts_split_debits() {
         .expect("split capture accepted");
     assert_eq!(tx.entries.len(), 3);
     assert_eq!(l.locked(ALICE).expect("locked"), cny(0));
-    assert_eq!(l.balance(ALICE).expect("alice"), cny(900));
-    assert_eq!(l.balance(BOB).expect("bob"), cny(100));
+    assert_eq!(l.balance(ALICE).expect("alice"), 900);
+    assert_eq!(l.balance(BOB).expect("bob"), 100);
     l.verify_journals().expect("balanced");
 }
 
