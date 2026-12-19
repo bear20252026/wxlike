@@ -1,236 +1,19 @@
-//! PgMessageStore 写路径与设备本地/事件流方法（从 `pg_store.rs` 拆出的子模块，保持单文件低于体量红线）。
+//! PgMessageStore 写路径（从 `pg_store.rs` 拆出的子模块，保持单文件低于体量红线）。
+//!
+//! 仅保留已挂到 [`MessageStorePort`] 或被读路径/投递路径使用的写方法：撤回、
+//! 成员变更入账、`stored_ack` 投递确认、`clear_local_history` 视图水位。
+//! 早期 7 个从未接线的 `session_*` 设备本地写方法（mark_unread /
+//! clear_unread_flag / local_delete / restore_local / local_delete_get /
+//! list_deleted / purge_expired）已按 #657 反死代码红线删除：它们不在
+//! `MessageStorePort` trait 中，全仓除 PG 集成测试外无生产调用，且本单不新增
+//! HTTP API / server handler，无法接到真实生产路径。设备本地会话写语义的活实现
+//! 是 SQLite 侧 [`crate::MessageStore`] 的 `session_manage.rs`（桌面 Tauri 桥与
+//! g03 测试覆盖）；PG 读路径仍 LEFT JOIN M030 两表，见 `pg_store.rs` 的
+//! `conversations` / `conversations_managed`。
 
 use super::*;
 
 impl PgMessageStore {
-    // ---- 会话设备本地语义（#571 方向 2，M030 两表；对齐 SQLite session_manage.rs）----
-    //
-    // 这些方法目前是 PgMessageStore 原生方法，尚未挂到 MessageStorePort（避免与并行
-    // 消息仓储代理的 port.rs 改动冲突）；下一批接入端口时在 port.rs 做最小追加。
-    // 写路径只落在 session_unread_flag / session_local_delete / conversation_event，
-    // 不改 server handler。
-
-    /// 标记未读：把本机手动基线压到 `head-1`，保证未读至少 +1；不触碰共享 read_cursor。
-    /// 重复调用以最新 head 为准（UPSERT 覆盖）。投影缺失报 `PgMessageError::BadOwner`，
-    /// 会话无消息（head<=0）报 `PgMessageError::Channel` 包裹的 `InvalidInput`。
-    pub async fn session_mark_unread(&self, user: &str, conv_id: &str) -> PgResult<u64> {
-        let mut tx = self.pool.begin().await?;
-        let head: Option<i64> = sqlx::query_scalar(
-            "SELECT last_seq FROM conversation_projection WHERE conv_id = $1 AND deleted = 0",
-        )
-        .bind(conv_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(head) = head else {
-            return Err(PgMessageError::BadOwner(conv_id.to_string()));
-        };
-        if head <= 0 {
-            return Err(PgMessageError::Channel(MailError::InvalidInput(
-                "会话还没有消息，无法标记未读",
-            )));
-        }
-        // 基线 = head-1：未读 = head - 基线 = 1（有新消息时自然增长）。
-        let baseline = head - 1;
-        let now = wxlike_core::types::now_ms() as i64;
-        sqlx::query(
-            "INSERT INTO session_unread_flag(user_id, conv_id, manual_unread_seq, marked_at_ms)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (user_id, conv_id) DO UPDATE SET
-               manual_unread_seq = EXCLUDED.manual_unread_seq,
-               marked_at_ms = EXCLUDED.marked_at_ms",
-        )
-        .bind(user)
-        .bind(conv_id)
-        .bind(baseline)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok((head - baseline) as u64)
-    }
-
-    /// 清除手动未读标记（标记已读时调用）。幂等：无标记也算成功。
-    pub async fn session_clear_unread_flag(&self, user: &str, conv_id: &str) -> PgResult<()> {
-        sqlx::query("DELETE FROM session_unread_flag WHERE user_id = $1 AND conv_id = $2")
-            .bind(user)
-            .bind(conv_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// 本地删除（可恢复窗口）。窗口内重复删除返回原墓碑、不延长窗口、不重复发事件；
-    /// 窗口过期或已恢复后再删视为新的一次删除。对齐 SQLite `session_delete_local`。
-    pub async fn session_local_delete(
-        &self,
-        user: &str,
-        conv_id: &str,
-    ) -> PgResult<LocalDeleteState> {
-        let now = wxlike_core::types::now_ms();
-        let mut tx = self.pool.begin().await?;
-
-        let existing = sqlx::query(
-            "SELECT status, deleted_at_ms, recover_until_ms, restored_at_ms
-               FROM session_local_delete
-              WHERE user_id = $1 AND conv_id = $2",
-        )
-        .bind(user)
-        .bind(conv_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(row) = existing {
-            let status: String = row.try_get(0)?;
-            let deleted_at: i64 = row.try_get(1)?;
-            let recover_until: i64 = row.try_get(2)?;
-            let restored_at: Option<i64> = row.try_get(3)?;
-            if status == "deleted" && recover_until > now as i64 {
-                // 窗口内幂等返回原墓碑；只读，tx 随函数返回回滚。
-                return Ok(LocalDeleteState {
-                    conv_id: conv_id.to_string(),
-                    status,
-                    deleted_at_ms: deleted_at.max(0) as u64,
-                    recover_until_ms: recover_until.max(0) as u64,
-                    restored_at_ms: restored_at.map(|v| v.max(0) as u64),
-                });
-            }
-        }
-
-        let recover_until = now + DELETE_RECOVER_WINDOW_MS;
-        sqlx::query(
-            "INSERT INTO session_local_delete(user_id, conv_id, status, deleted_at_ms,
-                                               recover_until_ms, restored_at_ms)
-             VALUES ($1, $2, 'deleted', $3, $4, NULL)
-             ON CONFLICT (user_id, conv_id) DO UPDATE SET
-               status = 'deleted',
-               deleted_at_ms = EXCLUDED.deleted_at_ms,
-               recover_until_ms = EXCLUDED.recover_until_ms,
-               restored_at_ms = NULL",
-        )
-        .bind(user)
-        .bind(conv_id)
-        .bind(now as i64)
-        .bind(recover_until as i64)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO conversation_event(actor, conv_id, kind, payload, at_ms)
-             VALUES ($1, $2, 'conversation.deleted_local', '{}', $3)",
-        )
-        .bind(user)
-        .bind(conv_id)
-        .bind(now as i64)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-
-        Ok(LocalDeleteState {
-            conv_id: conv_id.to_string(),
-            status: "deleted".to_string(),
-            deleted_at_ms: now,
-            recover_until_ms: recover_until,
-            restored_at_ms: None,
-        })
-    }
-
-    /// 恢复本地删除。窗口内 / 已恢复都返回 `true`；从未删除返回 `false`（幂等 no-op）。
-    pub async fn session_restore_local(&self, user: &str, conv_id: &str) -> PgResult<bool> {
-        let now = wxlike_core::types::now_ms() as i64;
-        let mut tx = self.pool.begin().await?;
-        let changed = sqlx::query(
-            "UPDATE session_local_delete
-                SET status = 'restored', restored_at_ms = $3
-              WHERE user_id = $1 AND conv_id = $2 AND status = 'deleted'",
-        )
-        .bind(user)
-        .bind(conv_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if changed > 0 {
-            sqlx::query(
-                "INSERT INTO conversation_event(actor, conv_id, kind, payload, at_ms)
-                 VALUES ($1, $2, 'conversation.restored_local', '{}', $3)",
-            )
-            .bind(user)
-            .bind(conv_id)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(changed > 0)
-    }
-
-    /// 读单个会话的本地删除状态（无墓碑 = `None`）。
-    pub async fn session_local_delete_get(
-        &self,
-        user: &str,
-        conv_id: &str,
-    ) -> PgResult<Option<LocalDeleteState>> {
-        let row = sqlx::query(
-            "SELECT status, deleted_at_ms, recover_until_ms, restored_at_ms
-               FROM session_local_delete
-              WHERE user_id = $1 AND conv_id = $2",
-        )
-        .bind(user)
-        .bind(conv_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(LocalDeleteState {
-            conv_id: conv_id.to_string(),
-            status: row.try_get::<String, _>(0)?,
-            deleted_at_ms: row.try_get::<i64, _>(1)?.max(0) as u64,
-            recover_until_ms: row.try_get::<i64, _>(2)?.max(0) as u64,
-            restored_at_ms: row.try_get::<Option<i64>, _>(3)?.map(|v| v.max(0) as u64),
-        }))
-    }
-
-    /// 列出某用户在恢复窗口内的本地删除会话（回收站），按删除时间倒序。
-    pub async fn session_list_deleted(
-        &self,
-        user: &str,
-        now_ms: u64,
-    ) -> PgResult<Vec<LocalDeleteState>> {
-        let rows = sqlx::query(
-            "SELECT conv_id, status, deleted_at_ms, recover_until_ms, restored_at_ms
-               FROM session_local_delete
-              WHERE user_id = $1 AND status = 'deleted' AND recover_until_ms > $2
-              ORDER BY deleted_at_ms DESC",
-        )
-        .bind(user)
-        .bind(now_ms as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            out.push(LocalDeleteState {
-                conv_id: row.try_get::<String, _>(0)?,
-                status: row.try_get::<String, _>(1)?,
-                deleted_at_ms: row.try_get::<i64, _>(2)?.max(0) as u64,
-                recover_until_ms: row.try_get::<i64, _>(3)?.max(0) as u64,
-                restored_at_ms: row.try_get::<Option<i64>, _>(4)?.map(|v| v.max(0) as u64),
-            });
-        }
-        Ok(out)
-    }
-
-    /// 物理清理已过恢复窗口的墓碑（不删服务端消息，只清本机删除记录）。
-    pub async fn session_purge_expired_local_deletes(&self, now_ms: u64) -> PgResult<u64> {
-        let deleted = sqlx::query(
-            "DELETE FROM session_local_delete
-              WHERE status = 'deleted' AND recover_until_ms <= $1",
-        )
-        .bind(now_ms as i64)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        Ok(deleted)
-    }
-
     /// 作者本人撤回（对齐 SQLite `MessageStore::withdraw`，无时间窗 legacy 入口）。
     ///
     /// 等价于 `PgMessageStore::withdraw_within` 传 `None`（不设服务端时间窗）；
@@ -292,7 +75,7 @@ impl PgMessageStore {
     ) -> PgResult<()> {
         let (ot, oid) = (owner.0.as_str(), owner.1);
         let now_ms = wxlike_core::types::now_ms();
-        let now = now_ms as i64;
+        let now = saturating_i64(now_ms);
         let mut tx = self.pool.begin().await?;
 
         if require_author {
@@ -386,8 +169,12 @@ impl PgMessageStore {
     ///    `stored_cursor` / `read_cursor` 取 GREATEST（read 游标不被 stored ack 回退），
     ///    `version = version + 1`；陈旧/重复时 `WHERE` 不成立、`RETURNING` 无行 → `false`。
     /// 2. 前进时把该用户、该设备（含通配 `target_device = '*'`）尚未 `stored` 的
-    ///    投递任务，按 `mailbox.owner_id = conv_id AND seq <= seq` 推进到 `stored`
-    ///    （与 SQLite 同一条 UPDATE 语义，仅占位符风格不同）。
+    ///    投递任务，按 `mailbox.owner_type = owner_type AND owner_id = conv_id AND
+    ///    seq <= seq` 推进到 `stored`（与 SQLite 同一条 UPDATE 语义，仅占位符风格不同）。
+    ///    `owner_type` 先由投影/信箱解析（`owner_kind_of`），避免不同 owner_type 下
+    ///    相同 `owner_id` 字符串跨属主误更新；会话未知（解析为 `None`）时在 begin /
+    ///    推进游标之前显式返回 `PgMessageError::BadOwner`，不静默绑定 NULL 让任务
+    ///    UPDATE 匹配 0 行而把真实投递任务滞留。
     pub async fn stored_ack(
         &self,
         user: &str,
@@ -398,8 +185,16 @@ impl PgMessageStore {
         if seq == 0 {
             return Ok(false);
         }
-        let now = wxlike_core::types::now_ms() as i64;
-        let seq_i64 = i64::try_from(seq).unwrap_or(i64::MAX);
+        let now = now_i64();
+        let seq_i64 = saturating_i64(seq);
+        // 解析属主类型（投影优先，回退 mailbox）；在 begin/推进游标前只读。
+        // 未知会话显式 BadOwner：不得静默继续（否则任务 UPDATE 绑 NULL 匹配 0 行而滞留）。
+        let owner_type = self
+            .owner_kind_of(conv_id)
+            .await?
+            .ok_or_else(|| PgMessageError::BadOwner(conv_id.to_string()))?
+            .as_str()
+            .to_string();
         let mut tx = self.pool.begin().await?;
 
         let advanced = sqlx::query(
@@ -430,13 +225,14 @@ impl PgMessageStore {
                     AND (target_device = '*' OR target_device = $2)
                     AND state <> 'stored'
                     AND msg_id IN (SELECT msg_id FROM mailbox
-                                    WHERE owner_id = $3 AND seq <= $5)",
+                                    WHERE owner_type = $6 AND owner_id = $3 AND seq <= $5)",
             )
             .bind(user)
             .bind(device_id)
             .bind(conv_id)
             .bind(now)
             .bind(seq_i64)
+            .bind(owner_type)
             .execute(&mut *tx)
             .await?;
         }
@@ -494,7 +290,7 @@ impl PgMessageStore {
         payload: &str,
     ) -> PgResult<u64> {
         let (ot, oid) = (owner.0.as_str(), owner.1);
-        let now = wxlike_core::types::now_ms() as i64;
+        let now = now_i64();
         let mut tx = self.pool.begin().await?;
 
         let version = bump_change_pg(&mut tx, ot, oid, user_id, kind, "system", now).await?;
@@ -563,23 +359,29 @@ impl PgMessageStore {
     /// 清空本人在某会话的本地历史水位（对齐 SQLite `MessageStore::clear_local_history`）。
     ///
     /// 仅影响该用户视图：消息仍在 `mailbox`，其他成员与搜索不受影响。事务内：
-    /// 1. 投影必须存在且未删除（`deleted = 0`），否则 `PgMessageError::BadOwner`；
-    /// 2. `before = min(before_seq, projection.last_seq)`（不超过当前头序）；
-    /// 3. 与既有 `cleared_before_seq` 取 `max`，保证水位单调、旧值不能回退；
-    /// 4. UPSERT `conversation_clear`；水位实际前进时写一条 `conversation.cleared`
-    ///    域事件（对齐 SQLite `emit_event`）。返回写入后的水位。
+    /// 1. `SELECT last_seq ... FOR UPDATE` 锁投影行并读 head：投影必须存在且未删除
+    ///    （`deleted = 0`），否则 `PgMessageError::BadOwner`；同 conv 的并发 clear
+    ///    在此投影行上串行，`before = min(before_seq, head)` 与锁读一致；
+    /// 2. `SELECT cleared_before_seq ... FOR UPDATE` 锁水位行（不存在则无行可锁，
+    ///    投影行锁已保证同 conv 并发串行）；
+    /// 3. `next = max(current, before)`，UPSERT 用 `GREATEST` + `WHERE EXCLUDED >
+    ///    既有值` 双保险，READ COMMITTED 下并发乱序/旧值都不能把水位回退；
+    /// 4. 仅当水位相对锁定读到的 `current` 实际前进时写一条 `conversation.cleared`
+    ///    域事件（对齐 SQLite `emit_event`）；并发同值/陈旧值不重复发事件。
+    /// 返回写入后的水位。
     pub async fn clear_local_history(
         &self,
         user: &str,
         conv_id: &str,
         before_seq: u64,
     ) -> PgResult<u64> {
-        let now = wxlike_core::types::now_ms() as i64;
+        let now = now_i64();
         let mut tx = self.pool.begin().await?;
 
+        // 1) 锁投影行并读 head（FOR UPDATE 与 last_seq 读取同一条语句，避免 head 漂移）。
         let head: Option<i64> = sqlx::query_scalar(
             "SELECT last_seq FROM conversation_projection
-              WHERE conv_id = $1 AND deleted = 0",
+              WHERE conv_id = $1 AND deleted = 0 FOR UPDATE",
         )
         .bind(conv_id)
         .fetch_optional(&mut *tx)
@@ -587,11 +389,12 @@ impl PgMessageStore {
         let Some(head) = head else {
             return Err(PgMessageError::BadOwner(conv_id.to_string()));
         };
-        let before = before_seq.min(head.max(0) as u64) as i64;
+        let before = saturating_i64(before_seq.min(head.max(0) as u64));
 
+        // 2) 锁水位行（若存在）；投影行锁已串行化同 conv 的并发 clear。
         let current: i64 = sqlx::query_scalar(
             "SELECT cleared_before_seq FROM conversation_clear
-              WHERE user_id = $1 AND conv_id = $2",
+              WHERE user_id = $1 AND conv_id = $2 FOR UPDATE",
         )
         .bind(user)
         .bind(conv_id)
@@ -600,21 +403,27 @@ impl PgMessageStore {
         .unwrap_or(0);
         let next = current.max(before);
 
-        sqlx::query(
+        // 3) 原子 UPSERT：GREATEST 单调 + WHERE 守卫；冲突且 EXCLUDED 不更大时 0 行、不 RETURNING。
+        let advanced: Option<i64> = sqlx::query_scalar(
             "INSERT INTO conversation_clear(user_id, conv_id, cleared_before_seq, updated_at)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (user_id, conv_id) DO UPDATE SET
-               cleared_before_seq = EXCLUDED.cleared_before_seq,
-               updated_at = EXCLUDED.updated_at",
+               cleared_before_seq = GREATEST(conversation_clear.cleared_before_seq,
+                                             EXCLUDED.cleared_before_seq),
+               updated_at = EXCLUDED.updated_at
+             WHERE EXCLUDED.cleared_before_seq > conversation_clear.cleared_before_seq
+             RETURNING cleared_before_seq",
         )
         .bind(user)
         .bind(conv_id)
         .bind(next)
         .bind(now)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
+        let advanced = advanced.is_some();
 
-        if next > current {
+        // 4) 仅实际前进（相对锁定的 current）才发事件；并发只可能有一个事务前进。
+        if advanced && next > current {
             sqlx::query(
                 "INSERT INTO conversation_event(actor, conv_id, kind, payload, at_ms)
                  VALUES ($1, $2, 'conversation.cleared', $3, $4)",

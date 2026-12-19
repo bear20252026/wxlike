@@ -465,8 +465,7 @@ fn list_page_query(
     now_ms: u64,
 ) -> Result<(String, Vec<rusqlite::types::Value>)> {
     let visible = resolve_scope_ids(scope)?;
-    let scope_count = visible.map_or(0, <[String]>::len);
-    let (scope_sql, p_include_deleted, p_now) = build_scope_clause(scope_count);
+    let (scope_sql, p_include_deleted, p_now) = build_scope_clause(visible);
     let sql = format!(
         "SELECT {LIST_COLUMNS}{LIST_UNREAD}
            FROM conversation_projection c
@@ -662,14 +661,21 @@ fn resolve_scope_ids(scope: ConversationScope<'_>) -> Result<Option<&[String]>> 
 }
 
 /// 构造 `IN (...)` 作用域子句与紧随其后的 include_deleted/now_ms 占位符编号。
-fn build_scope_clause(scope_count: usize) -> (String, usize, usize) {
+///
+/// `visible = None`（`ConversationScope::All`）不加任何限制；`Some(ids)` 为
+/// `Only`：非空展开为 `IN (...)`，**空切片 `Only(&[])` 是显式空集**，必须返回
+/// `AND 0`（与 PG `build_conversations_sql` 的 `AND FALSE` 对齐），绝不能退化成
+/// 空条件而列出全量会话。占位符编号在空集时仍为 `?10`/`?11`（include_deleted、
+/// now_ms），与 `list_args` 的绑定顺序一致。
+fn build_scope_clause(visible: Option<&[String]>) -> (String, usize, usize) {
+    let scope_count = visible.map_or(0, <[String]>::len);
     let placeholders: Vec<String> = (0..scope_count)
         .map(|i| format!("?{}", FIRST_SCOPE_PARAM + i))
         .collect();
-    let scope_sql = if placeholders.is_empty() {
-        String::new()
-    } else {
-        format!(" AND c.conv_id IN ({})", placeholders.join(","))
+    let scope_sql = match visible {
+        None => String::new(),
+        Some(ids) if ids.is_empty() => " AND 0".to_string(),
+        Some(_) => format!(" AND c.conv_id IN ({})", placeholders.join(",")),
     };
     // 作用域占位符之后追加两个绑定参数：include_deleted、now_ms。
     let p_include_deleted = FIRST_SCOPE_PARAM + scope_count;

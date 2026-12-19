@@ -3,11 +3,12 @@
 //! 仅在 `WXLIKE_TEST_PG_URL` 存在时执行（pg-integration job 注入，已应用
 //! M019/M020 消息表迁移）；缺失时 early-return，**不使用 `#[ignore]`**。测试函数
 //! 统一 `postgres_` 前缀，由 `ci/jobs/build/pg_platform_tests.sh` 的 server 段
-//! （`SERVER_BINARIES` 中的 `pg_dual_instance`）选中真实执行。
+//! 自动发现（`server/tests/pg_dual_instance.rs` 内含 `postgres_` 测试函数）并真实执行。
 //!
-//! 本测试在**存储 / 端口层**验证多实例无状态（不启动 `start_stack`；#571 方向 2 后
-//! 组合根已按 `WXLIKE_STORAGE` 选 PG 端口、`ensure_stack_message_backend` 对 PG 放行，
-//! 本测试仍只在存储 / 端口层验证多实例共享 PG 的无状态语义）：
+//! 本测试在**存储 / 端口层**验证多实例无状态（不启动 `start_stack`、不经过
+//! `ensure_stack_message_backend` 启动守卫；#652 后守卫默认对部分 PG 栈 fail-closed，
+//! 仅显式 `WXLIKE_PG_PARTIAL_OPT_IN=1` 允许受控部分启动。本测试只在存储 / 端口层
+//! 验证多实例共享 PG 的无状态语义，不依赖启动守卫）：
 //! 1. 两个独立 `PgMessageStore`（各自连接池）/ `Arc<dyn MessageStorePort>` 指向同一 PG；
 //! 2. 实例 A 追加，实例 B 立即读到（无进程内信箱状态）；
 //! 3. A 的已读 ack 对 B 的未读计数可见（read_cursor 共享，无进程内游标副本）；
