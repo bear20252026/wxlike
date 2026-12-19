@@ -5,6 +5,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -424,6 +425,62 @@ class SessionRefreshCoordinatorTest {
         assertEquals("取消绝不能清密文（那等于登出）", 0, store.clearCalls)
         assertEquals("取消绝不能清核心 token", 0, injector.clearCalls)
         assertEquals("内存会话仍在", old, holder.get())
+    }
+
+    // ------------------------------------------------------------------
+    // 场景 7：degrade() 自身抛异常 → 并发等待者必须被完成（不卡死），槽位清空可再发起
+    // ------------------------------------------------------------------
+
+    @Test
+    fun degradeThrows_completesWaitersAndClearsFlight() = runBlocking {
+        val old = oldCredential()
+        val store = FakeSessionStore().apply {
+            loadResult = SessionRestoreResult.Restored(old)
+            // 模拟降级清理（store.clear）自身抛异常：旧实现会让 deferred 永不完成，等待者挂死。
+            clearThrows = RuntimeException("Keystore 清理失败")
+        }
+        val holder = SessionTokenHolder().apply { set(old) }
+        val injector = FakeInjector()
+        val release = CountDownLatch(1)
+        val gateway = FakeRefreshGateway(
+            SessionRefreshResponse.Failure("REFRESH_INVALID: refresh 已被消费", invalid = true),
+            release = release,
+        )
+        val coordinator = SessionRefreshCoordinator(store, holder, injector, gateway)
+
+        val pool = Executors.newCachedThreadPool().asCoroutineDispatcher()
+        try {
+            val results = runBlocking(pool) {
+                // 领导者按预期抛异常；用 supervisorScope 隔离，避免失败子协程取消等待者。
+                supervisorScope {
+                    val d1 = async { coordinator.refreshAfterUnauthorized() }
+                    val d2 = async { coordinator.refreshAfterUnauthorized() }
+                    // 领导者已进入网关闩锁；给等待者时间在单飞 deferred 上排队。
+                    Thread.sleep(1_000L)
+                    release.countDown()
+                    val r1 = runCatching { d1.await() }
+                    val r2 = runCatching { d2.await() }
+                    listOf(r1, r2)
+                }
+            }
+
+            // 领导者在 degrade() 清理异常时向上传播（不被吞成正常返回）。
+            assertEquals("恰好一个协程（领导者）异常退出", 1, results.count { it.isFailure })
+            // 等待者必须拿到 Failed 结果而不是永久挂起。
+            val waiterOutcomes = results.mapNotNull { it.getOrNull() }
+            assertEquals("恰好一个等待者拿到结果", 1, waiterOutcomes.size)
+            assertTrue(
+                "等待者必须被完成且为 Failed（degrade 异常兜底，避免卡死）",
+                waiterOutcomes.single() is SessionRefreshOutcome.Failed,
+            )
+
+            // 槽位已在 finally 清空：下一轮 401 能重新成为领导者（网关再次被调用）。
+            val third = runCatching { coordinator.refreshAfterUnauthorized() }
+            assertTrue("槽位清空后第三次调用应重新进入刷新（仍因 clear 异常失败）", third.isFailure)
+            assertEquals("领导者 + 第三次各调用一次网关", 2, gateway.calls.get())
+        } finally {
+            pool.close()
+        }
     }
 
     // ------------------------------------------------------------------

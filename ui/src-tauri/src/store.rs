@@ -194,9 +194,93 @@ impl LocalStore {
     }
 
     pub(crate) fn kv_delete(&self, key: &str) -> anyhow::Result<()> {
-        self.lock()
-            .execute("DELETE FROM core_kv WHERE key = ?1", rusqlite::params![key])?;
+        let mut conn = self.lock();
+        conn.execute("DELETE FROM core_kv WHERE key = ?1", rusqlite::params![key])?;
+        // 敏感键（auth_token / lock_passcode_sha 等）删除后，先把 WAL 帧截断回主库，
+        // 再 VACUUM 重建文件抹掉空闲页，最后再截断一次 WAL，确保明文不残留在
+        // -wal / 主库空闲页（issue #653 问题3）。两条 PRAGMA 均在自动提交模式下执行
+        // （未开显式事务，VACUUM 不能在事务内运行）；错误经 ? 上抛，不静默吞掉。
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        conn.execute_batch("VACUUM;")?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
 
+}
+
+#[cfg(test)]
+mod issue653_kv_delete_wal_purge {
+    //! issue #653 问题3：kv_delete 删敏感行后必须 checkpoint(TRUNCATE)+VACUUM，
+    //! 明文不得残留在 -wal / 主库空闲页。用真实 rusqlite + 临时文件验证。
+    use super::*;
+
+    fn unique_db(tag: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "wxlike-653-kv-{}-{}-{}.db",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        p
+    }
+
+    fn remove_quiet(path: &std::path::Path) {
+        if let Err(e) = std::fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[issue653 test] 删除临时文件 {} 失败：{e}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn kv_delete_removes_row_and_truncates_wal_bytes() {
+        let db = unique_db("delete");
+        let secret = "auth-token-653-SECRET-PAYLOAD";
+        {
+            let store = LocalStore::open(&db).expect("open store");
+            store.kv_put("auth_token", secret).expect("put");
+            store.kv_delete("auth_token").expect("delete");
+            assert_eq!(store.kv_get("auth_token"), None);
+        }
+
+        // 重开连接断言行已删。
+        let conn = rusqlite::Connection::open(&db).expect("reopen");
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM core_kv WHERE key = ?1",
+                rusqlite::params!["auth_token"],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(n, 0);
+        drop(conn);
+
+        // 主库与 WAL 字节扫描都不得含明文；WAL 若存在必须被截断为 0。
+        for path in [db.clone(), db.with_extension("db-wal")] {
+            if path.exists() {
+                let bytes = std::fs::read(&path).expect("read db file");
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(
+                    !text.contains(secret),
+                    "{} 残留已删敏感明文",
+                    path.display()
+                );
+            }
+        }
+        let wal = db.with_extension("db-wal");
+        if wal.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal).expect("wal meta").len(),
+                0,
+                "WAL 必须被 checkpoint(TRUNCATE) 截断为 0"
+            );
+        }
+
+        remove_quiet(&db);
+        remove_quiet(&db.with_extension("db-wal"));
+        remove_quiet(&db.with_extension("db-shm"));
+    }
 }
