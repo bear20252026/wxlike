@@ -117,6 +117,7 @@ const PIN_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// 锁语义基于文件存在而非 `flock`：崩溃残留的锁文件会让后来者在超时后
 /// fail-closed（不静默绕过），符合钉扎存储「宁可拒绝写入也不覆盖」的要求。
+#[derive(Debug)]
 struct PinFileLock {
     path: PathBuf,
 }
