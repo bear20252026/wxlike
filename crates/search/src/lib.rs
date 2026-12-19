@@ -16,7 +16,7 @@
 //! `(conv_id, seq, sender)` 与**只索引不存储**的 text ngram 词项，外加
 //! `doc_key={conv_id}:{seq}` 删除键；可见性裁决永远在权威存储
 //! （命中结果回 Store 验证撤回状态与授权会话集，`authorize` 由调用方执行）。
-//! 撤回/删除必须经 [`SearchIndex::delete_message`]/[`delete_conversation`]
+//! 撤回/删除必须经 [`SearchIndex::delete_message`]/[`SearchIndex::delete_conversation`]
 //! （或 [`IndexerHandle::submit_delete_message`] 等墓碑任务）从索引移除，
 //! 原文不留在 Tantivy 磁盘。索引可随时弃可重建（[`IndexerHandle`] 重放）——**写入与查询分离**：
 //! [`SearchIndex::open_writer`] 独占 writer（tantivy 目录锁全局唯一），

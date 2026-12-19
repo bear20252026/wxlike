@@ -288,7 +288,7 @@ impl MultipartBody {
 
     fn finish(mut self) -> Result<(String, Vec<u8>), String> {
         self.bytes
-            .write_all(format!("--{}\r\n", self.boundary).as_bytes())
+            .write_all(format!("--{}--\r\n", self.boundary).as_bytes())
             .map_err(|e| format!("multipart 结束边界构造失败: {e}"))?;
         Ok((self.boundary, self.bytes))
     }
@@ -993,6 +993,10 @@ mod security_tests {
         let text = String::from_utf8(body).expect("utf8");
         assert!(text.contains("name=\"conv\""));
         assert!(text.contains(&boundary));
+        assert!(
+            text.ends_with(&format!("--{boundary}--\r\n")),
+            "must close multipart body with final boundary delimiter"
+        );
         assert!(!text.contains("X-Inject"), "CRLF 注入值不得进入 body");
     }
 }

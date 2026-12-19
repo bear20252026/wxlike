@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::net::UdpSocket;
 
-use wxlike_platform::{Platform, PlatformState};
+use wxlike_platform::{AccountSessions, Platform, PlatformState};
 use wxlike_rtc::media::MediaSession;
 use wxlike_sfu::{SfuRoom, MAX_PACKETS_PER_TICK};
 
@@ -71,7 +71,7 @@ fn single_tick_is_bounded_and_remaining_packets_are_deferred() {
     let first_tick = room.recv_packets;
     assert!(first_tick > 0, "应收到洪泛包");
     assert!(
-        first_tick <= MAX_PACKETS_PER_TICK,
+        first_tick <= MAX_PACKETS_PER_TICK as u64,
         "单 tick 收包不得超过预算 {MAX_PACKETS_PER_TICK}，实际 {first_tick}"
     );
 
