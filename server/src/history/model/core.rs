@@ -57,6 +57,41 @@ pub(crate) fn secret_ttl_expired(ttl_ms: u64, v: &serde_json::Value) -> bool {
     }
 }
 
+/// 单条消息下发前的阅后即焚裁决（#654 HIGH history）：到期消息即使知道 msg_id
+/// 也不得经 `one_message` 复活。到期统一回 404，不向已授权成员暴露"消息存在但过期"
+/// 的差异（与本文件跨会话取消息一律 404 的反探测口径一致）。
+pub(crate) fn one_message_visibility(
+    ttl_ms: u64,
+    value: &serde_json::Value,
+) -> Result<(), (StatusCode, String)> {
+    if secret_ttl_expired(ttl_ms, value) {
+        return Err((StatusCode::NOT_FOUND, "no such message".into()));
+    }
+    Ok(())
+}
+
+/// 撤回前的消息归属裁决（#654 HIGH history）：消息必须存在、属于路径声明的会话、
+/// 且作者为调用者。跨会话 msg_id 一律 404（不做存在性探针），非作者 403。
+pub(crate) fn recall_target_authorize(
+    stored: Option<&StoredMessage>,
+    path_conv: &str,
+    actor: &str,
+) -> Result<(), (StatusCode, String)> {
+    let Some(row) = stored else {
+        return Err((StatusCode::NOT_FOUND, "no such message".into()));
+    };
+    if row.envelope.conv_id != path_conv {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "no such message in this conversation".into(),
+        ));
+    }
+    if row.envelope.sender != actor {
+        return Err((StatusCode::FORBIDDEN, "只能撤回自己的消息".into()));
+    }
+    Ok(())
+}
+
 /// 同上，但用调用方给的序列号（history 用信箱序列号，search 用归档 seq）。
 pub fn message_json_with_seq(row: &StoredMessage, seq: i64) -> serde_json::Value {
     let env = &row.envelope;
@@ -286,5 +321,55 @@ mod tests {
     fn parse_msg_id_hex_rejects_empty_string() {
         let err = parse_msg_id_hex("msg_id", "").unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn one_message_visibility_hides_expired_secret_and_allows_fresh() {
+        // ttl=0（非秘密会话）一律放行。
+        assert!(one_message_visibility(0, &serde_json::json!({"sent_at_ms": 1})).is_ok());
+        // 到期：sent 很早 + 短 ttl → 404（不得经单条接口复活阅后即焚消息）。
+        let expired = serde_json::json!({"sent_at_ms": 1});
+        let err = one_message_visibility(100, &expired).unwrap_err();
+        assert_eq!(err.0, StatusCode::NOT_FOUND);
+        // 未到期：当前时间 + 长 ttl → Ok。
+        let fresh = serde_json::json!({"sent_at_ms": wxlike_core::types::now_ms()});
+        assert!(one_message_visibility(60_000, &fresh).is_ok());
+    }
+
+    fn sample_stored(conv: &str, sender: &str) -> StoredMessage {
+        StoredMessage {
+            seq: 1,
+            envelope: wxlike_core::Envelope::with_body(
+                conv,
+                sender,
+                Vec::new(),
+                1,
+                MsgBody::Text("x".into()),
+            ),
+            sealed: false,
+            withdrawn: false,
+        }
+    }
+
+    #[test]
+    fn recall_target_authorize_requires_exact_conv_and_author() {
+        // 不存在 → 404。
+        assert_eq!(
+            recall_target_authorize(None, "d-a~b", "alice")
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        // 消息属于别的会话 → 404（不暴露存在性）。
+        let other_conv = sample_stored("d-c~d", "alice");
+        let err = recall_target_authorize(Some(&other_conv), "d-a~b", "alice").unwrap_err();
+        assert_eq!(err.0, StatusCode::NOT_FOUND);
+        // 同会话但非作者 → 403。
+        let other_sender = sample_stored("d-a~b", "bob");
+        let err = recall_target_authorize(Some(&other_sender), "d-a~b", "alice").unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        // 同会话 + 作者本人 → Ok。
+        let mine = sample_stored("d-a~b", "alice");
+        assert!(recall_target_authorize(Some(&mine), "d-a~b", "alice").is_ok());
     }
 }

@@ -31,7 +31,7 @@ use wxlike_content::http::dispatch;
 use wxlike_content::{Content, FavoriteRevokePort, MediaGate, RelationGraph};
 use wxlike_favorites::Favorites;
 use wxlike_media::MediaService;
-use wxlike_platform::{PlatformState, SocialGraph, SocialRelations};
+use wxlike_platform::{AdminAccess, PlatformState, SocialGraph, SocialRelations};
 
 use crate::mount_common::{actor_or_response, err_response, parse_json};
 
@@ -137,6 +137,26 @@ async fn content_action(
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
 
+    // status.sweep 是服务端维护动作：普通会话用户一律 403，仅持平台 x-admin-token
+    // （未配置 = 整面关闭，fail-closed）的管理员/内部调用可在路由层放行后直调服务
+    // （#654 HIGH content）。feature 层 dispatch 也对该动作兜底拒绝。
+    if action == "status.sweep" {
+        if let Some(resp) = status_sweep_admin_gate(&state.platform, &headers) {
+            return resp;
+        }
+        let content = Arc::clone(&state.content);
+        let ran = tokio::task::spawn_blocking(move || content.status_sweep_expired()).await;
+        return match ran {
+            Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
+            Ok(Err(err)) => {
+                let status =
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                (status, Json(err.body())).into_response()
+            }
+            Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        };
+    }
+
     let content = Arc::clone(&state.content);
     let action = action.clone();
     let ran =
@@ -151,6 +171,23 @@ async fn content_action(
         }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
+}
+
+/// `status.sweep` 受众闸门：只认平台 `x-admin-token`（与 /metrics、commerce 后台面
+/// 同一口径：**没配 = 整面关闭，不是放行**）。放行返回 `None`，否则返回 403 响应。
+/// 普通会话用户（即使已登录）没有该令牌，一律被挡在批量过期清扫之外（#654 HIGH）。
+fn status_sweep_admin_gate(platform: &PlatformState, headers: &HeaderMap) -> Option<Response> {
+    let presented = headers.get("x-admin-token").and_then(|v| v.to_str().ok());
+    if platform.admin_ok(presented) {
+        return None;
+    }
+    Some(
+        (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "FORBIDDEN"})),
+        )
+            .into_response(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -314,5 +351,49 @@ mod relation_graph_tests {
             Err("db down"),
             Err("db down")
         ));
+    }
+}
+
+#[cfg(test)]
+mod status_sweep_gate_tests {
+    use super::*;
+    use wxlike_platform::{Platform, PlatformOptions};
+
+    fn platform_with_token(token: Option<&str>) -> PlatformState {
+        let opts = PlatformOptions {
+            admin_token: token.map(str::to_string),
+            ..PlatformOptions::default()
+        };
+        Arc::new(Platform::in_memory_with(opts).expect("in-memory platform"))
+    }
+
+    #[test]
+    fn sweep_gate_is_closed_without_configured_admin_token() {
+        let platform = platform_with_token(None);
+        // 未配置 admin token：无 header 与任意 token 都必须 403（fail-closed）。
+        let no_header = HeaderMap::new();
+        let resp = status_sweep_admin_gate(&platform, &no_header).expect("必须拒绝");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let mut guess = HeaderMap::new();
+        guess.insert("x-admin-token", "guess".parse().unwrap());
+        assert!(status_sweep_admin_gate(&platform, &guess).is_some());
+    }
+
+    #[test]
+    fn sweep_gate_accepts_only_correct_admin_token() {
+        let platform = platform_with_token(Some("secret-token"));
+
+        let mut wrong = HeaderMap::new();
+        wrong.insert("x-admin-token", "wrong".parse().unwrap());
+        let resp = status_sweep_admin_gate(&platform, &wrong).expect("错误令牌必须拒绝");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let mut good = HeaderMap::new();
+        good.insert("x-admin-token", "secret-token".parse().unwrap());
+        assert!(
+            status_sweep_admin_gate(&platform, &good).is_none(),
+            "正确 admin token 放行给内部/管理员调用"
+        );
     }
 }
