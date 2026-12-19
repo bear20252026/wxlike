@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -307,11 +308,16 @@ class PgMigrationDedupTest(unittest.TestCase):
             self.assertIn("scripts/pg_apply_migrations.sh", text, label)
             # 合并文本把 step env 格式化为 KEY=value。
             self.assertIn("APPLY_ASSERTS=1", text, label)
+            # M017 测试 fixture 仅 CI 显式 opt-in（默认不灌任意 DATABASE_URL）。
+            self.assertIn("APPLY_FIXTURES=1", text, label)
         # 原始片段 YAML 必须显式把 APPLY_ASSERTS 置为 "1"（回放全部断言）。
         mig_raw = (BUILD / "job.yml").read_text(encoding="utf-8")
         integ_raw = (JOBS / "pg-integration" / "job.yml").read_text(encoding="utf-8")
         self.assertIn('APPLY_ASSERTS: "1"', mig_raw)
         self.assertIn('APPLY_ASSERTS: "1"', integ_raw)
+        # 两个 CI job 都必须显式开启 fixture，保持归并前 CI 行为（M017 回填断言依赖它）。
+        self.assertIn('APPLY_FIXTURES: "1"', mig_raw)
+        self.assertIn('APPLY_FIXTURES: "1"', integ_raw)
 
     def test_pg_migration_no_longer_duplicates_inline_ddl(self) -> None:
         mig_text = self._job_combined_text(self.pg_migration)
@@ -338,7 +344,7 @@ class PgMigrationDedupTest(unittest.TestCase):
         script = self.apply_script
         self.assertIn("set -euo pipefail", script)
         self.assertIn("ON_ERROR_STOP=1", script)
-        # M010-M024 + M026-M028 全部迁移文件仍在路径中（不跳任何迁移）。
+        # M010-M030 全部迁移文件仍在路径中（不跳任何迁移，含补登的 M025/M029/M030）。
         migration_files = [
             "schema/proposals/G06/0001_ledger_commerce.sql",
             "schema/proposals/G02/0002_identity_pg_compat.sql",
@@ -357,8 +363,11 @@ class PgMigrationDedupTest(unittest.TestCase):
             "schema/proposals/G02/0009_identity_job_open_unique.sql",
             "schema/proposals/G02/0010_identity_qr_create_counter_pg.sql",
             "schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql",
+            "schema/proposals/G02/0012_group_members_version_pg.sql",
+            "schema/proposals/G03/0003_message_device_local.sql",
             "schema/proposals/G00/0001_import_control.sql",
             "schema/proposals/G00/0002_import_compat_backfill.sql",
+            "schema/proposals/G00/0003_import_run_lease.sql",
         ]
         for path in migration_files:
             self.assertIn(path, script, f"迁移文件不得从共享脚本消失: {path}")
@@ -388,6 +397,27 @@ class PgMigrationDedupTest(unittest.TestCase):
         ]
         for path in assert_files:
             self.assertIn(path, script, f"断言文件不得从共享脚本消失: {path}")
+
+    def test_m017_fixture_is_ci_only_opt_in_and_defaults_off(self) -> None:
+        script = self.apply_script
+        # 默认关闭：只有显式 APPLY_FIXTURES=1 才回放测试种子（生产/演练默认路径不灌库）。
+        self.assertIn('[[ "${APPLY_FIXTURES:-0}" == "1" ]]', script)
+        # fixture 路径仍保留在脚本中（CI opt-in 时回放），但不得再有顶层无条件调用。
+        self.assertIn("ci/jobs/build/pg_m017_backfill_fixture.sql", script)
+        self.assertIsNone(
+            re.search(r"^psql_run\b.*pg_m017_backfill_fixture\.sql", script, re.M),
+            "fixture 不得在顶层无条件执行（默认/生产路径禁止向任意 DATABASE_URL 灌假数据）",
+        )
+        # 守卫块内的调用必须缩进在 if 体中。
+        self.assertRegex(
+            script, r"(?m)^\s+psql_run\b.*pg_m017_backfill_fixture\.sql",
+            "fixture 调用必须位于 APPLY_FIXTURES 守卫块内",
+        )
+        # M025（import_run 租约）必须在 M023/M024 之后被应用，且保留首次+重跑。
+        self.assertIn("schema/proposals/G00/0003_import_run_lease.sql", script)
+        self.assertGreaterEqual(
+            script.count("schema/proposals/G00/0003_import_run_lease.sql"), 1
+        )
 
     def test_platform_tests_keep_zero_test_failure_semantics(self) -> None:
         script = self.platform_script

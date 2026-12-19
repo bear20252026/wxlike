@@ -154,9 +154,24 @@ class IfExprAstTest(unittest.TestCase):
         )
         self.assertTrue(self.gate.full_tier_is_top_level_or(ast))
 
-    def test_full_tier_nested_inside_or_arm_is_top_level_or_group(self):
-        # 根节点是 OR，full_tier 出现在任一 OR 臂子树内 → 顶层 OR 组。
+    def test_full_tier_under_and_in_or_arm_is_not_top_level_or(self):
+        # #656：根虽是 OR，但 full_tier 被包在某个 OR 臂的 AND 子树里
+        # （a || (b && full_tier)），它受 AND 门控，不是顶层 OR 析取项 → False。
         ast = self.gate.parse_if_expr("a == 'true' || (b == 'true' && full_tier == 'true')")
+        self.assertFalse(self.gate.full_tier_is_top_level_or(ast))
+
+    def test_full_tier_under_and_in_left_or_arm_is_not_top_level_or(self):
+        ast = self.gate.parse_if_expr("(a == 'true' && full_tier == 'true') || b == 'true'")
+        self.assertFalse(self.gate.full_tier_is_top_level_or(ast))
+
+    def test_full_tier_in_nested_or_arm_flattens_to_top_level_or(self):
+        # OR 结合律：嵌套 OR 臂里的 full_tier 等价于顶层 OR 析取项 → True。
+        ast = self.gate.parse_if_expr("a == 'true' || (b == 'true' || full_tier == 'true')")
+        self.assertTrue(self.gate.full_tier_is_top_level_or(ast))
+
+    def test_full_tier_direct_left_arm_with_and_right_arm_is_top_level_or(self):
+        # full_tier 本身是左侧直接 OR 分支，右侧 AND 不影响其顶层析取地位 → True。
+        ast = self.gate.parse_if_expr("full_tier == 'true' || (a == 'true' && b == 'true')")
         self.assertTrue(self.gate.full_tier_is_top_level_or(ast))
 
     def test_and_gate_with_full_tier_right_arm(self):
@@ -295,6 +310,55 @@ class AuditSplitWiringTest(unittest.TestCase):
             "check-native-shell.py",
         ):
             self.assertIn(needle, all_run, f"audit 拆分后遗漏步骤命令: {needle}")
+
+    def test_security_artifacts_wired_into_pr_audit_jobs(self):
+        """#656：provenance/sbom 进 audit-python（纯 Python），tests/security --locked 进 audit-rust。
+
+        security.yml 按设计不监听 pull_request（见 test_ci.py 的
+        SecurityWorkflowCoverageTest），因此 PR 快车道必须在 ci.yml 的 audit 作业里以
+        最小步骤覆盖这三项；片段、compose 生成物、live .github/workflows 三处必须一致。
+        不得用 continue-on-error 吞错，也不得把 cargo 步骤放进无工具链的 audit-python。
+        """
+
+        def run_script(job_name: str, jobs: dict) -> str:
+            return "\n".join(
+                step.get("run", "") for step in jobs[job_name].get("steps") or []
+            )
+
+        py_fragment = run_script("audit-python", self.fragment_jobs)
+        rust_fragment = run_script("audit-rust", self.fragment_jobs)
+        py_generated = run_script("audit-python", self.generated)
+        rust_generated = run_script("audit-rust", self.generated)
+
+        # 纯 Python 快守卫：provenance 指纹 + SBOM 漂移；job 级 PYTHONPATH 指向仓库内工具包。
+        for script in (py_fragment, py_generated):
+            self.assertIn("sourceaudit provenance check --root .", script)
+            self.assertIn("sourceaudit sbom check --root .", script)
+            self.assertIn("python3 scripts/adr28_async_db_guard.py", script)
+            self.assertIn("python3 scripts/wallet_layering_guard.py", script)
+        self.assertEqual(
+            self.fragment_jobs["audit-python"].get("env", {}).get("PYTHONPATH"),
+            "tools/source-audit",
+        )
+        self.assertEqual(
+            self.generated["audit-python"].get("env", {}).get("PYTHONPATH"),
+            "tools/source-audit",
+        )
+
+        # 独立安全回归 workspace 的 --locked 测试只能落在有 Rust 工具链的 audit-rust。
+        security_test = "cargo test --locked --manifest-path tests/security/Cargo.toml"
+        for script in (rust_fragment, rust_generated):
+            self.assertIn(security_test, script)
+        self.assertNotIn(security_test, py_fragment)
+        self.assertNotIn(security_test, py_generated)
+
+        # PR 实际触发的 live workflow 也必须携带这三项（compose --check-live 之外的显式锚点）。
+        live_ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("sourceaudit provenance check --root .", live_ci)
+        self.assertIn("sourceaudit sbom check --root .", live_ci)
+        self.assertIn("python3 scripts/adr28_async_db_guard.py", live_ci)
+        self.assertIn("python3 scripts/wallet_layering_guard.py", live_ci)
+        self.assertIn(security_test, live_ci)
 
     def test_python_job_has_no_rust_toolchain_and_rust_job_has_it(self):
         python_dump = yaml.safe_dump(self.fragment_jobs["audit-python"])

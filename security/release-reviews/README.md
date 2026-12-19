@@ -68,8 +68,6 @@ open ──(补丁合入 + 测试转绿)──> closed（必须带 closed_eviden
 | `blockers.json` | 唯一阻塞清单（每条带 owner + issue） |
 | `REVIEW-2026-10-24.md` | 第一轮评审记录（人读版，含逐项结论与翻案条件） |
 
-当前复核见 `REVIEW-2026-10-25.md`，五项 open 阻塞仍使发布为 BLOCK。历史证据不覆盖。`closed` 缺证据、blocked 语料引用 closed 阻塞均为硬错误。
+当前证据包是 `evidence/latest.json`（2026-12-20 刷新，绑定 `abb78347…`，`sourceaudit release check` 退出码 0、`verdict=PASS`、`open_blockers=0`）；`REVIEW-2026-10-24.md` / `REVIEW-2026-10-25.md` 为历史评审记录，不覆盖当前证据。`blockers.json` 7 条均已 `closed` 且带 `closed_evidence`；`closed` 缺证据、blocked 语料引用 closed 阻塞均为硬错误。
 
-freshness 是硬阻断：当前 `evidence/latest.json` 指向的 `19af893…` 已无法在当前历史解析，
-`reviewed_at=2026-11-05` 也超过 30 天，因此 `release check` 返回 `verdict=BLOCK`（rc=3）。
-必须在当前 `main` 上重新评审并生成新的证据包，不能改日期或伪造 commit 来“修绿”。
+注意：`release check` 的 PASS 只表示证据包形式、新鲜度与可追溯性通过，**不是产品发布签核**。freshness 与 commit 绑定是硬阻断：`release.commit` 必须能在当前历史解析、`reviewed_at` 不得超过 30 天，否则返回 `verdict=BLOCK`（rc=3）。必须在当前 `main` 上重新评审并生成新的证据包，**不能改日期或伪造 commit 来“修绿”**；本轮沙箱内未编译 `cargo test --locked`、在线 OSV 因网络超时 exit4（工具 fail-closed），发布前须由有网络的 CI 复跑安全回归与在线公告扫描。
