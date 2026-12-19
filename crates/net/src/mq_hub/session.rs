@@ -381,7 +381,7 @@ pub(super) async fn cleanup_last_conn(
     user_id: &str,
     fallback_generation: u64,
 ) {
-    let mut peers = state.peers.write().await;
+    let peers = state.peers.write().await;
     if peers.get(user_id).is_some_and(|conns| !conns.is_empty()) {
         tracing::info!(
             hub = %state.hub_id,
@@ -669,7 +669,7 @@ pub(super) async fn handle_recall(
                 .await
             {
                 state.seen.lock().await.remove(env.msg_id);
-                return Err(err);
+                return Err(err.into());
             }
         }
     }
