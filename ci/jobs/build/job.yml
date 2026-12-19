@@ -91,7 +91,10 @@ jobs:
           done < "$RUNNER_TEMP/manifests.txt"
 
   test:
-    name: test (${{ matrix.os }})
+    # 显示名带 shard 维度：gate.py 按 job id（needs 键 "test"）聚合，matrix 腿名
+    # 变化不影响 gate；select_skips_job 用 split("(")[0] 取域 "test"（由
+    # ci/jobs/tests/test_ci_runtime_opt.py 模拟 NEEDS_JSON 验证）。
+    name: test (${{ matrix.os }}, shard ${{ matrix.shard }})
     needs: [select]
     if: needs.select.outputs.rust == 'true'
     strategy:
@@ -102,42 +105,66 @@ jobs:
         # The list lives in select_targets.py so tests can prove the tiers
         # cannot drift.
         os: ${{ fromJSON(needs.select.outputs.platforms) }}
+        # quick 档 changed-package 按轮转分到 2 个 shard 并行（纯函数见
+        # ci/jobs/build/shard_packages.py）；full 档仅 shard 0 跑一次 workspace
+        # 测试，shard 1 腿由显式 no-op 步骤承接（见下方步骤 if），不重复全量。
+        shard: [0, 1]
     runs-on: ${{ matrix.os }}
     # 硬上限：绿色基线 test 三平台约 13~20min（ubuntu 790s / windows 1182s /
     # macos 971s），30min 留足缓存与调度余量；曾因测试 runtime 自死锁卡 ~126min，
     # 超时必须快速失败，而不是占着 runner 数小时。
     timeout-minutes: 30
     steps:
+      # full 档仅 shard 0 跑实质步骤；shard 1 腿只执行末尾 no-op，避免重复装
+      # 工具链/恢复缓存。quick 档两片都跑（full_tier != 'true'）。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+        if: needs.select.outputs.full_tier != 'true' || matrix.shard == 0
       - name: toolchain
+        if: needs.select.outputs.full_tier != 'true' || matrix.shard == 0
         shell: bash
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustup default "$RUSTUP_TOOLCHAIN"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # Swatinem/rust-cache@v2
+        if: needs.select.outputs.full_tier != 'true' || matrix.shard == 0
         with:
           add-rust-environment-hash-key: false
           key: ${{ runner.os }}-test-${{ env.RUSTUP_TOOLCHAIN }}
+      # full 档：每个 OS 仅 shard 0 跑一次 workspace 全量测试（不跳测试、不改语义）；
+      # shard 1 腿由下面的 no-op 步骤承接，保证该 matrix 腿 success，而不是重复全量。
       - name: cargo test (full workspace)
-        if: needs.select.outputs.full_tier == 'true'
+        if: needs.select.outputs.full_tier == 'true' && matrix.shard == 0
         run: cargo test --workspace --locked
-      - name: cargo test (changed packages)
+      - name: full tier shard no-op (workspace test runs on shard 0)
+        if: needs.select.outputs.full_tier == 'true' && matrix.shard != 0
+        run: |
+          echo "full tier: cargo test --workspace runs on shard 0; shard ${{ matrix.shard }} leg is a no-op."
+      # quick 档：changed-package 列表按 shard 轮转分片并行；纯函数
+      # ci/jobs/build/shard_packages.py 保证任意 PACKAGES 下两片并集==全部、
+      # 交集为空（单测覆盖）。空分片显式打印并成功，不把空片误判为失败。
+      - name: cargo test (changed packages, shard ${{ matrix.shard }}/2)
         if: needs.select.outputs.full_tier != 'true'
         shell: bash
         env:
           PACKAGES: ${{ needs.select.outputs.packages }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_COUNT: "2"
         run: |
           set -euo pipefail
-          python3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get("PACKAGES", "[]"))]' > "$RUNNER_TEMP/manifests.txt"
-          if [ ! -s "$RUNNER_TEMP/manifests.txt" ]; then
-            echo "no Rust package changes; nothing to test"
+          # 先落盘再读：分片脚本非 0（如 PACKAGES 坏 JSON）时 set -e 直接让步骤失败，
+          # 不会被下面的空分片分支误判为「无包可测」；空文件才是合法空分片。
+          shard_file="${RUNNER_TEMP:-/tmp}/shard-packages-${SHARD_INDEX}.txt"
+          python3 ci/jobs/build/shard_packages.py --shard "$SHARD_INDEX" --count "$SHARD_COUNT" > "$shard_file"
+          mapfile -t manifests < "$shard_file"
+          if [ "${#manifests[@]}" -eq 0 ]; then
+            echo "shard $SHARD_INDEX/$SHARD_COUNT: no changed packages assigned; nothing to test"
             exit 0
           fi
-          while IFS= read -r manifest; do
-            echo "::group::cargo test --manifest-path $manifest"
+          for manifest in "${manifests[@]}"; do
+            echo "::group::cargo test --manifest-path $manifest (shard $SHARD_INDEX)"
             cargo test --locked --manifest-path "$manifest"
             echo "::endgroup::"
-          done < "$RUNNER_TEMP/manifests.txt"
+          done
 
   native:
     name: native (${{ matrix.os }})
@@ -316,92 +343,18 @@ jobs:
           done
           echo "postgres did not become ready" >&2
           exit 1
-      - name: M010 DDL 首次执行
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f schema/proposals/G06/0001_ledger_commerce.sql
-      - name: M010 DDL 重跑（幂等/可重入）
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f schema/proposals/G06/0001_ledger_commerce.sql
-      - name: M011-M016 DDL 首次 + 重跑（幂等）
+      # 单一事实源：与 quick 档 pg-integration 共用 scripts/pg_apply_migrations.sh。
+      # 脚本按 M010-M024 + M026-M028 顺序应用全部 DDL（每个文件首次 + 幂等重跑；
+      # 幂等重跑本身是断言的一部分，不删除），APPLY_ASSERTS=1 回放全部
+      # pg_migration_asserts*.sql（含 identity_job_open / identity_qr_counter）。
+      # 归并前本 job 内联了一份 M010-M024 + 11 个断言，已与脚本漂移（缺 M026-M028
+      # 与两个断言文件）；归并后 full 档与 quick 档跑同一份迁移/断言，不跳任何迁移、
+      # 不减任何断言。脚本自带 set -euo pipefail 与 psql -v ON_ERROR_STOP=1，失败语义不变。
+      - name: PG 方言迁移（M010-M024 + M026-M028 幂等重跑）+ 全部迁移断言回放（共享脚本）
         shell: bash
-        run: |
-          set -euo pipefail
-          for f in \
-            schema/proposals/G02/0002_identity_pg_compat.sql \
-            schema/proposals/G04/0002_media_pg_compat.sql \
-            schema/proposals/G06/0002_ledger_wallets_backfill.sql \
-            schema/proposals/G05/0003_content_pg_compat.sql \
-            schema/proposals/G02/0003_identity_retry.sql \
-            schema/proposals/G02/0004_identity_session_meta.sql; do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
-          done
-      - name: M017 前写入旧侧车 fixture
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_m017_backfill_fixture.sql
-      - name: M017 DDL 首次 + 重跑（幂等 + 回填）
-        shell: bash
-        run: |
-          set -euo pipefail
-          for _ in 1 2; do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-              -f schema/proposals/G02/0005_identity_session_meta.sql
-          done
-      - name: M018 侧车清理触发器首次 + 重跑（幂等）
-        shell: bash
-        run: |
-          set -euo pipefail
-          for _ in 1 2; do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-              -f schema/proposals/G02/0006_identity_session_meta_cleanup.sql
-          done
-      - name: M019-M022 消息/关系/序列号首次 + 重跑（幂等）
-        shell: bash
-        run: |
-          set -euo pipefail
-          for f in \
-            schema/proposals/G03/0001_message_timeline.sql \
-            schema/proposals/G03/0002_message_delivery.sql \
-            schema/proposals/G02/0007_relations_acs.sql \
-            schema/proposals/G02/0008_identity_token_serial.sql; do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
-          done
-      - name: M023 割接导入控制表首次 + 重跑（幂等）
-        shell: bash
-        run: |
-          set -euo pipefail
-          for _ in 1 2; do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-              -f schema/proposals/G00/0001_import_control.sql
-          done
-      - name: M024 全量导入兼容补齐首次 + 重跑（幂等）
-        shell: bash
-        run: |
-          set -euo pipefail
-          for _ in 1 2; do
-            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-              -f schema/proposals/G00/0002_import_compat_backfill.sql
-          done
-      - name: M010 schema/触发器/不可变性断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts.sql
-      - name: M011-M013 兼容层与回填断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_compat.sql
-      - name: M014 内容/工单表断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_content.sql
-      - name: M015 identity_retry 断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_identity_retry.sql
-      - name: M016 identity 会话侧车列断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_identity_session_meta.sql
-      - name: M017 identity 会话侧车表断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_identity_session_meta_table.sql
-      - name: M018 identity 会话侧车清理断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_identity_session_meta_cleanup.sql
-      - name: M019-M022 消息/关系/序列号形状断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_g03.sql
-      - name: M019-M022 默认值/唯一约束行为冒烟
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_m019_m022_behavior.sql
-      - name: M023 导入控制表形状/约束断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import.sql
-      - name: M024 全量导入兼容形状/identity 断言
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ci/jobs/build/pg_migration_asserts_import_compat.sql
+        env:
+          APPLY_ASSERTS: "1"
+        run: bash scripts/pg_apply_migrations.sh
       - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
         run: bash ci/jobs/build/pg_data_import_census.sh
       - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，108 表）
