@@ -277,9 +277,13 @@ impl Platform {
     /// Creates a red packet: the full total leaves the sender's balance here,
     /// so the money is frozen before anybody can claim it.
     ///
-    /// `conv_id` is where the packet was posted; the contract's body does not
-    /// carry one, so an empty value falls back to the packet's own id — the
-    /// announcement then lands in a channel only this packet uses.
+    /// `conv_id` is where the packet was posted. The contract's body does not
+    /// carry one, so an empty value historically fell back to the packet's own
+    /// id as a "standalone" marker. **#636 P1 起该回退包不再对第三方开放领取**：
+    /// 领取侧 [`redpacket_claim_scope`] 把空/等于自身 id 的 `conv_id` 判为
+    /// `Standalone` 并 fail-closed（发送者自领本就被 `claimable` 禁止），未领余额
+    /// 由过期 sweep 退回。保留无 `conv_id` 创建仅为兼容旧请求体与存量行，避免
+    /// 创建即报错；新客户端应显式传真实会话 id。
     pub(crate) fn create_redpacket(
         &self,
         from: &str,
@@ -402,15 +406,17 @@ impl Platform {
         let Some(packet) = self.redpacket(&id)? else {
             return Err(PlatformError::NotFound);
         };
-        // `conv_id == id` 是“没有落到具体会话”的存量回退编码，不当作会话。
-        let member_before = if !packet.conv_id.is_empty() && packet.conv_id != id {
-            match self.conv_member_allowed(&packet.conv_id, &by) {
+        // #636 P1：旧无会话回退（`conv_id` 为空或等于红包自身 id）没有可校验的
+        // 会话成员集合，不能再 fail-open 成“任意持 id 者可领”。这里 fail-closed：
+        // 第三方一律 403；发送者自领另由 `claimable` 的自领禁令拦截，未领余额走
+        // 过期退款（`sweep_expired_redpackets`），存量行不崩、资金守恒。
+        let member_before = match redpacket_claim_scope(&packet.conv_id, &id) {
+            RedpacketClaimScope::Bound(conv) => match self.conv_member_allowed(conv, &by) {
                 Ok(true) => true,
                 Ok(false) | Err(PlatformError::NotFound) => false,
                 Err(err) => return Err(err),
-            }
-        } else {
-            true
+            },
+            RedpacketClaimScope::Standalone => false,
         };
         if !member_before {
             return Err(PlatformError::Forbidden);
@@ -465,10 +471,12 @@ impl Platform {
         by: &str,
         member_before: bool,
     ) -> Result<()> {
-        if conv_id.is_empty() || conv_id == id {
-            return Ok(());
-        }
-        match Platform::redpacket_member_on(port, conv_id, by)? {
+        // 事务内复核与事务外同一口径：无会话回退包 fail-closed（#636 P1），
+        // 不再 `Ok(())` 放行；直聊/群在同一连接复核，频道沿用事务外判定。
+        let RedpacketClaimScope::Bound(conv) = redpacket_claim_scope(conv_id, id) else {
+            return Err(PlatformError::Forbidden);
+        };
+        match Platform::redpacket_member_on(port, conv, by)? {
             Some(true) => Ok(()),
             Some(false) => Err(PlatformError::Forbidden),
             None if !member_before => Err(PlatformError::Forbidden),
@@ -687,6 +695,26 @@ pub(crate) fn request_hash(parts: &[&str]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// 红包领取落点分类（#636 P1 收紧旧无会话回退）。
+enum RedpacketClaimScope<'a> {
+    /// `conv_id` 是真实会话（直聊 `d-a~b`、群、频道）：领取人必须是会话成员。
+    Bound(&'a str),
+    /// 旧版“无会话”编码：`conv_id` 为空或等于红包自身 id（未传 `conv_id` 时的
+    /// 回退）。没有可校验的成员集合，领取一律 fail-closed，不能靠红包 id 保密。
+    Standalone,
+}
+
+/// 按 `conv_id` 与红包自身 id 判定领取落点。真实会话 id 不会等于随机红包 id
+/// （直聊含 `~`、群/频道有独立前缀/形态），故 `conv_id == packet_id` 是可靠的
+/// “无会话存量标记”，与 H-01 引入的既有约定一致。
+fn redpacket_claim_scope<'a>(conv_id: &'a str, packet_id: &str) -> RedpacketClaimScope<'a> {
+    if conv_id.is_empty() || conv_id == packet_id {
+        RedpacketClaimScope::Standalone
+    } else {
+        RedpacketClaimScope::Bound(conv_id)
+    }
+}
+
 /// 红包入参校验 + 标识生成：`(from, memo, id, conv_id, now, expire_at)`。
 /// 直聊会话 id 含 `~`，必须走 conv 校验（id 校验会拒真会话——存量 bug）。
 fn validate_redpacket_input(
@@ -707,6 +735,8 @@ fn validate_redpacket_input(
         return Err(PlatformError::BadInput("amount is too small to split"));
     }
     let id = crate::auth::random_hex(8);
+    // 未传/空 conv_id 时沿用红包自身 id 作为“无会话”存量标记（#636 P1：领取侧
+    // 据此 fail-closed，不再放行第三方；见 [`redpacket_claim_scope`]）。
     let conv_id = match conv_id {
         Some(c) if !c.is_empty() => validate::conv(c)?.to_string(),
         _ => id.clone(),
@@ -775,8 +805,10 @@ mod ephemeral_tests {
         let p = Platform::in_memory().unwrap();
         let a = p.register("alice", "pw").unwrap();
         let b = p.register("bob", "pw").unwrap();
+        let conv = crate::direct_conv_id(&a, &b);
         p.fund(&a, 1_000, "test").unwrap();
-        let rp = p.create_redpacket(&a, 300, 3, "包", None).unwrap();
+        // 会话红包：bob 是直聊成员，可领一份（无 conv 的旧回退包现已 fail-closed）。
+        let rp = p.create_redpacket(&a, 300, 3, "包", Some(&conv)).unwrap();
         // bob 领一份，留下未领余额；再把截止时间拨到过去。
         p.claim_redpacket(&rp, &b).unwrap();
         let claimed = p.redpacket(&rp).unwrap().unwrap().claimed_total;
@@ -916,15 +948,29 @@ mod ephemeral_tests {
         let _ = last_finished(0);
     }
 
+    /// #636 P1：无 `conv_id` 的旧回退包（`conv_id` 落为红包自身 id）没有可校验的
+    /// 会话成员集合，第三方领取必须 fail-closed（旧实现直接放行）；被拒后不进资金
+    /// 事务、不写卡片回写。
     #[test]
-    fn claim_without_conv_writes_no_card() {
+    fn standalone_packet_rejects_third_party_claim_and_writes_no_card() {
         let p = Platform::in_memory().unwrap();
         let a = p.register("alice", "pw").unwrap();
         let b = p.register("bob", "pw").unwrap();
         p.fund(&a, 1_000, "test").unwrap();
         let rp = p.create_redpacket(&a, 100, 1, "包", None).unwrap();
-        p.claim_redpacket(&rp, &b).unwrap();
-        // 无会话的包无卡片可回写——不 panic 即可（存储面无 ephemeral 行）
+
+        assert!(
+            matches!(
+                p.claim_redpacket(&rp, &b),
+                Err(crate::PlatformError::Forbidden)
+            ),
+            "无会话回退包不得对第三方开放领取"
+        );
+        let packet = p.redpacket(&rp).unwrap().unwrap();
+        assert_eq!(packet.claimed, 0, "被拒后名额不变");
+        assert_eq!(packet.claimed_total, 0, "被拒后金额不变");
+
+        // 领取被拒、未进资金事务：存储面没有 ephemeral 卡片更新。
         let store = p.message_store.as_ref().unwrap();
         let (updates, _) = store
             .fetch_ephemeral((wxlike_message::OwnerType::Direct, "d-a~b"), 0, 10)
@@ -975,8 +1021,11 @@ mod ephemeral_tests {
         let p = Platform::in_memory().unwrap();
         let a = p.register("alice", "pw").unwrap();
         let b = p.register("bob", "pw").unwrap();
+        let conv = crate::direct_conv_id(&a, &b);
         p.fund(&a, 1_000, "test").unwrap();
-        let rp = p.create_redpacket(&a, 100, 1, "包", None).unwrap();
+        // 绑定直聊会话：bob 通过事务外成员校验后进入资金事务，才会撞到损坏的
+        // claimers 记录（若用无 conv 回退包，会在事务外就被 fail-closed 拒绝）。
+        let rp = p.create_redpacket(&a, 100, 1, "包", Some(&conv)).unwrap();
         {
             let c = p.db().acquire();
             c.execute(
@@ -1026,5 +1075,74 @@ mod ephemeral_tests {
             "open",
             "回滚后红包不应停在 expired 且漏退款"
         );
+    }
+
+    /// 存量数据兼容（一）：旧版无 conv 红包的 `conv_id == 红包 id` 标记行，
+    /// 第三方领取一律 403，名额/金额不动。
+    #[test]
+    fn legacy_self_id_marker_packet_rejects_third_party_claim() {
+        let p = Platform::in_memory().unwrap();
+        let a = p.register("alice", "pw").unwrap();
+        let b = p.register("bob", "pw").unwrap();
+        p.fund(&a, 1_000, "test").unwrap();
+        // create_redpacket(None) 即把 conv_id 存成红包自身 id（旧回退编码）。
+        let rp = p.create_redpacket(&a, 100, 1, "旧包", None).unwrap();
+        let stored = p.redpacket(&rp).unwrap().unwrap();
+        assert_eq!(stored.conv_id, rp, "前置：conv_id 落为自身 id 标记");
+
+        assert!(matches!(
+            p.claim_redpacket(&rp, &b),
+            Err(crate::PlatformError::Forbidden)
+        ));
+        let after = p.redpacket(&rp).unwrap().unwrap();
+        assert_eq!(after.claimed, 0);
+        assert_eq!(after.claimed_total, 0);
+    }
+
+    /// 存量数据兼容（二）：更老的行可能是 `conv_id = ''`（表默认值），同样 fail-closed。
+    #[test]
+    fn legacy_empty_conv_packet_rejects_third_party_claim() {
+        let p = Platform::in_memory().unwrap();
+        let a = p.register("alice", "pw").unwrap();
+        let b = p.register("bob", "pw").unwrap();
+        p.fund(&a, 1_000, "test").unwrap();
+        let rp = p.create_redpacket(&a, 100, 1, "旧包", None).unwrap();
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "UPDATE redpackets SET conv_id = '' WHERE id = ?1",
+                crate::storage::params![&rp],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            p.claim_redpacket(&rp, &b),
+            Err(crate::PlatformError::Forbidden)
+        ));
+        assert_eq!(p.redpacket(&rp).unwrap().unwrap().claimed, 0);
+    }
+
+    /// 存量数据兼容（三）：无会话包收紧领取后，未领余额仍由过期 sweep 全额退回
+    /// 发送者，资金守恒、不崩、不丢钱——收紧的是“领取入口”，不是退款路径。
+    #[test]
+    fn legacy_standalone_packet_expiry_refunds_full_total() {
+        let p = Platform::in_memory().unwrap();
+        let a = p.register("alice", "pw").unwrap();
+        p.fund(&a, 1_000, "test").unwrap();
+        let rp = p.create_redpacket(&a, 200, 2, "旧包", None).unwrap();
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "UPDATE redpackets SET expire_at = ?1 WHERE id = ?2",
+                crate::storage::params![1i64, rp],
+            )
+            .unwrap();
+        }
+        assert_eq!(p.sweep_expired_redpackets().unwrap(), 1);
+        let packet = p.redpacket(&rp).unwrap().unwrap();
+        assert_eq!(packet.status, "expired");
+        assert_eq!(packet.claimed_total, 0);
+        assert_eq!(p.wallet_balance(&a).unwrap(), 1_000, "全额退回发送者");
+        assert_eq!(p.money_supply().unwrap(), 1_000, "资金守恒");
     }
 }
