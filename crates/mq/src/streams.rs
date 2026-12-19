@@ -43,6 +43,10 @@ const BACKLOG_LOCK: &str = "wxlike:mq:backlog:lock";
 const CLAIM_CURSOR_PREFIX: &str = "wxlike:mq:claim:cursor:";
 /// 死信 stream 后缀：超过最大投递次数或字段畸形的条目隔离到这里。
 const DLQ_SUFFIX: &str = ":dlq";
+/// 死信 stream 的近似保留上限：DLQ 仅用于人工排查，不能无界增长。
+/// `XADD MAXLEN ~` 近似裁剪只删最老条目，刚写入的那条是最新条目，绝不会被
+/// 本次裁剪删掉；`~` 在高吞吐下代价低，少量超出上限可接受（DLQ 非可靠存储）。
+const DLQ_MAX_LEN: u64 = 10_000;
 /// 一条消息被认领多少次后移入死信，防止毒消息在 PEL 里无限饥饿。
 const DEFAULT_MAX_DELIVERIES: u64 = 10;
 /// 慢路径锁的持有上限（毫秒）；持有者崩溃也会自动释放。
@@ -567,6 +571,8 @@ fn saturating_fetch_sub(counter: &AtomicU64, slots: u64) -> u64 {
 
 /// 围栏所有权判定（与 Redis Lua 脚本同语义）：锁当前值必须与本持有者 token
 /// **完全相等**。锁不存在/已过期（`None`）或被其他持有者抢占都必须拒绝写。
+/// 仅用于单元测试钉住 Lua 脚本的判定语义；生产围栏写在 Redis 侧原子执行。
+#[cfg(test)]
 fn fence_allows(current_lock_value: Option<&str>, token: &str) -> bool {
     matches!(current_lock_value, Some(value) if value == token)
 }
@@ -574,6 +580,11 @@ fn fence_allows(current_lock_value: Option<&str>, token: &str) -> bool {
 /// 构造校准锁值：单调世代 + pid + 进程内序号 + 纳秒时间戳，保证跨进程/跨轮次唯一。
 fn build_reconcile_token(generation: u64, pid: u32, seq: u64, nanos: u128) -> String {
     format!("{generation}-{pid}-{seq}-{nanos}")
+}
+
+/// 投递次数达到上限即判毒消息（`>=`，与既有判定一致；不修改 10 次阈值）。
+fn is_poison_delivery(deliveries: u64, max_deliveries: u64) -> bool {
+    deliveries >= max_deliveries
 }
 
 static CONSUMER_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -866,16 +877,22 @@ impl ReliableQueue for RedisStreamsMq {
         if batch.good.is_empty() && batch.missing_payload.is_empty() {
             return Ok(Vec::new());
         }
-        // 投递次数：XPENDING 行形状 [id, consumer, idle_ms, deliveries]。
-        let counts = self.pending_delivery_counts(&mut c, &key).await?;
+        // 投递次数：只查本批已认领/待判定的消息 ID（XPENDING 按 id 区间精确查），
+        // 不再固定只扫前 100 条 PEL——否则第 101+ 条毒消息读不到真实投递次数、
+        // 永远进不了 DLQ。XPENDING 行形状 [id, consumer, idle_ms, deliveries]。
+        let claimed_ids: Vec<String> = batch.good.iter().map(|(id, _)| id.clone()).collect();
+        let counts = self
+            .pending_delivery_counts_for_ids(&mut c, &key, &claimed_ids)
+            .await?;
         let dlq_key = format!("{key}{DLQ_SUFFIX}");
         let mut out = Vec::new();
         for (id, payload) in batch.good {
             let deliveries = counts.get(&id).copied().unwrap_or(1);
-            if deliveries >= self.max_deliveries {
-                // 毒消息：隔离到死信 stream 并 XACK，避免无限重投饥饿正常消息。
+            if is_poison_delivery(deliveries, self.max_deliveries) {
+                // 毒消息：先确认 DLQ XADD 成功，才 XACK；XADD 失败时 `?` 使整个
+                // claim_stale 失败，条目留在 PEL 下轮 XAUTOCLAIM 重试，绝不静默丢消息。
                 self.move_to_dlq(&mut c, &dlq_key, &id, deliveries, &payload)
-                    .await;
+                    .await?;
                 let _: i64 = redis::cmd("XACK")
                     .arg(&key)
                     .arg(&self.group)
@@ -890,9 +907,13 @@ impl ReliableQueue for RedisStreamsMq {
             }
         }
         // 缺 `p` 字段的畸形条目无法投递：写一条墓碑到死信并 XACK，不再滞留 PEL。
+        // 同样先 XADD 成功（`?` 上抛）才 XACK；DLQ 有界保留，避免无界增长。
         for id in &batch.missing_payload {
             let _: String = redis::cmd("XADD")
                 .arg(&dlq_key)
+                .arg("MAXLEN")
+                .arg("~")
+                .arg(DLQ_MAX_LEN as i64)
                 .arg("*")
                 .arg("orig-id")
                 .arg(id)
@@ -937,31 +958,50 @@ impl ReliableQueue for RedisStreamsMq {
 
 /// Default idle window from the contract (>= 60s).
 impl RedisStreamsMq {
-    /// 读取当前 PEL 中各条目的累计投递次数（`XPENDING IDLE 0 - + 100`）。
-    async fn pending_delivery_counts(
+    /// 读取本批已认领消息的累计投递次数。
+    ///
+    /// `XPENDING key group IDLE 0 <id> <id> 1` 按消息 ID 精确查询（start/end 均为
+    /// 该 id，闭区间），只返回仍在 PEL 中的该行。逐 id 组命令并经 pipeline 一次
+    /// 往返，避免旧实现固定 `COUNT 100` 截断第 101+ 条 PEL——那会让排在后面的
+    /// 毒消息读不到真实投递次数、永远进不了 DLQ。
+    async fn pending_delivery_counts_for_ids(
         &self,
         c: &mut redis::aio::MultiplexedConnection,
         key: &str,
+        ids: &[String],
     ) -> anyhow::Result<HashMap<String, u64>> {
-        let reply: redis::Value = redis::cmd("XPENDING")
-            .arg(key)
-            .arg(&self.group)
-            .arg("IDLE")
-            .arg(0)
-            .arg("-")
-            .arg("+")
-            .arg(100)
-            .query_async(c)
-            .await?;
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut pipe = redis::pipe();
+        for id in ids {
+            pipe.cmd("XPENDING")
+                .arg(key)
+                .arg(&self.group)
+                .arg("IDLE")
+                .arg(0)
+                .arg(id)
+                .arg(id)
+                .arg(1);
+        }
+        let replies: Vec<redis::Value> = pipe.query_async(c).await?;
+        Ok(Self::parse_pending_delivery_replies(&replies))
+    }
+
+    /// 把每条 XPENDING 回复中的 `[id, consumer, idle_ms, deliveries]` 行收集成 map。
+    /// 纯解析函数，不设条数上限（回归：旧实现只取前 100 条）。
+    fn parse_pending_delivery_replies(replies: &[redis::Value]) -> HashMap<String, u64> {
         let mut map = HashMap::new();
-        if let redis::Value::Array(rows) = reply {
-            for row in rows {
-                if let Some((id, deliveries)) = Self::parse_pending_delivery_row(&row) {
-                    map.insert(id, deliveries);
+        for reply in replies {
+            if let redis::Value::Array(rows) = reply {
+                for row in rows {
+                    if let Some((id, deliveries)) = Self::parse_pending_delivery_row(row) {
+                        map.insert(id, deliveries);
+                    }
                 }
             }
         }
-        Ok(map)
+        map
     }
 
     /// 解析 XPENDING 单行：`[id, consumer, idle_ms, deliveries]`；结构不符返回 `None`。
@@ -988,6 +1028,11 @@ impl RedisStreamsMq {
     }
 
     /// 把一条毒消息原样复制进死信 stream（保留原始 payload 供人工排查）。
+    ///
+    /// **fail-closed**：XADD 失败时返回 `Err`，调用方**不得** XACK——否则消息既没
+    /// 进 DLQ 又被移出 PEL，等于永久丢失。DLQ 用 `MAXLEN ~` 做有界保留：近似裁剪
+    /// 只删最老条目，刚写入的这条是最新条目，绝不会被本次裁剪删掉；`~` 近似在高
+    /// 吞吐下代价低，少量超出上限可接受（DLQ 仅用于人工排查，不是可靠存储）。
     async fn move_to_dlq(
         &self,
         c: &mut redis::aio::MultiplexedConnection,
@@ -995,9 +1040,12 @@ impl RedisStreamsMq {
         id: &str,
         deliveries: u64,
         payload: &[u8],
-    ) {
+    ) -> anyhow::Result<()> {
         let _: String = redis::cmd("XADD")
             .arg(dlq_key)
+            .arg("MAXLEN")
+            .arg("~")
+            .arg(DLQ_MAX_LEN as i64)
             .arg("*")
             .arg("orig-id")
             .arg(id)
@@ -1006,8 +1054,8 @@ impl RedisStreamsMq {
             .arg("p")
             .arg(payload)
             .query_async(c)
-            .await
-            .unwrap_or_default();
+            .await?;
+        Ok(())
     }
 
     pub fn claim_idle_ms(&self) -> u64 {
@@ -1544,7 +1592,7 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    /// 真实 Redis 门控（无 `#[ignore]`：无 REDIS_URL 时直接 return，有则执行）。
+    /// 真实 Redis 门控：无 REDIS_URL 时直接 return（不使用忽略属性），有则执行。
     #[tokio::test]
     async fn redis_backlog_release_never_goes_negative() {
         let Some(url) = test_redis_url() else { return };
@@ -1672,6 +1720,176 @@ mod tests {
 
         let _: () = redis::cmd("DEL")
             .arg(BACKLOG_LOCK)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+    }
+
+    // ---- #653 问题1 子项2+3：DLQ 成功才 ACK / 有界保留 / 按 ID 查投递次数 ----
+
+    #[test]
+    fn poison_delivery_threshold_is_inclusive() {
+        // 阈值 10 不变：达到即毒消息（>=）。
+        assert!(is_poison_delivery(10, 10));
+        assert!(is_poison_delivery(11, 10));
+        assert!(!is_poison_delivery(9, 10));
+        assert!(is_poison_delivery(1, 1));
+    }
+
+    #[test]
+    fn pending_delivery_replies_parse_beyond_100_rows() {
+        // 回归：旧实现固定 COUNT 100，第 101+ 条 PEL 读不到；解析层不得有 100 上限。
+        let mut replies = Vec::new();
+        for i in 0..150u64 {
+            let row = redis::Value::Array(vec![
+                redis::Value::BulkString(format!("{i}-0").into_bytes()),
+                redis::Value::BulkString(b"consumer".to_vec()),
+                redis::Value::Int(100),
+                redis::Value::Int(i + 1),
+            ]);
+            replies.push(redis::Value::Array(vec![row]));
+        }
+        let map = RedisStreamsMq::parse_pending_delivery_replies(&replies);
+        assert_eq!(map.len(), 150);
+        assert_eq!(map.get("149-0"), Some(&150));
+    }
+
+    #[test]
+    fn dlq_retention_is_bounded_and_positive() {
+        assert!(DLQ_MAX_LEN > 0);
+        assert!(DLQ_MAX_LEN <= DEFAULT_MAX_LEN);
+    }
+
+    /// 101+ 条毒消息必须全部进入 DLQ：旧实现只查前 100 条 PEL 投递次数，
+    /// 排在后面的毒消息会被当成正常消息返回。真实 Redis 门控（无 REDIS_URL 跳过）。
+    #[tokio::test]
+    async fn claim_stale_101_plus_poison_all_go_to_dlq() {
+        let Some(url) = test_redis_url() else { return };
+        let queue = unique_test_queue("poison101");
+        let mq = RedisStreamsMq::connect(&url, Some("poison101-consumer"))
+            .unwrap()
+            .with_timeouts(2_000, 1_000)
+            .with_max_deliveries(1);
+        const N: usize = 120;
+        for i in 0..N {
+            mq.publish(&queue, format!("poison-{i}").into_bytes())
+                .await
+                .unwrap();
+        }
+        // 全部读走但不 ack，使其进入 PEL。
+        for _ in 0..N {
+            tokio::time::timeout(Duration::from_secs(15), mq.consume_entry(&queue))
+                .await
+                .expect("consume timeout")
+                .unwrap();
+        }
+        assert_eq!(mq.pending_count(&queue).await.unwrap(), N as u64);
+
+        // 多轮 claim_stale（XAUTOCLAIM 每轮 COUNT 100）；max_deliveries=1 时
+        // 所有认领条目都应判毒并进 DLQ，不能作为 good 返回。
+        let mut claimed_good = 0usize;
+        for _ in 0..6 {
+            let batch = mq.claim_stale(&queue, 0).await.unwrap();
+            claimed_good += batch.len();
+            if batch.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(claimed_good, 0, "毒消息不应作为 good 条目返回");
+        assert_eq!(
+            mq.pending_count(&queue).await.unwrap(),
+            0,
+            "毒消息全部 XACK 出 PEL"
+        );
+
+        let dlq_key = format!("{}:stream:dlq", queue);
+        let client = redis::Client::open(url).unwrap();
+        let mut raw = client
+            .get_multiplexed_tokio_connection()
+            .await
+            .unwrap();
+        let dlq_len: i64 = redis::cmd("XLEN")
+            .arg(&dlq_key)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        assert_eq!(dlq_len, N as i64, "101+ 条毒消息必须全部进 DLQ");
+
+        let _: () = redis::cmd("DEL")
+            .arg(format!("{}:stream", queue))
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let _: () = redis::cmd("DEL")
+            .arg(&dlq_key)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let _: () = redis::cmd("DEL")
+            .arg(format!("{CLAIM_CURSOR_PREFIX}{queue}"))
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+    }
+
+    /// DLQ XADD 失败（这里用 WRONGTYPE 强制）时绝不能 XACK：消息必须留在 PEL，
+    /// 下轮可重试，而不是被静默丢弃。真实 Redis 门控。
+    #[tokio::test]
+    async fn dlq_xadd_failure_does_not_ack_poison_entry() {
+        let Some(url) = test_redis_url() else { return };
+        let queue = unique_test_queue("dlq-fail");
+        let mq = RedisStreamsMq::connect(&url, Some("dlq-fail-consumer"))
+            .unwrap()
+            .with_timeouts(2_000, 1_000)
+            .with_max_deliveries(1);
+        mq.publish(&queue, b"poison".to_vec()).await.unwrap();
+        let _id = tokio::time::timeout(Duration::from_secs(15), mq.consume_entry(&queue))
+            .await
+            .expect("consume timeout")
+            .unwrap()
+            .0;
+        assert_eq!(mq.pending_count(&queue).await.unwrap(), 1);
+
+        let client = redis::Client::open(url).unwrap();
+        let mut raw = client
+            .get_multiplexed_tokio_connection()
+            .await
+            .unwrap();
+        let dlq_key = format!("{}:stream:dlq", queue);
+        // DLQ key 预先写成 string：XADD 必报 WRONGTYPE。
+        let _: () = redis::cmd("SET")
+            .arg(&dlq_key)
+            .arg("wrong-type")
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+
+        let err = mq.claim_stale(&queue, 0).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("WRONGTYPE") || msg.contains("wrong type"),
+            "{msg}"
+        );
+
+        // fail-closed 核心断言：DLQ XADD 失败后没有 XACK，消息仍在 PEL。
+        assert_eq!(
+            mq.pending_count(&queue).await.unwrap(),
+            1,
+            "DLQ 写失败不得 XACK，消息必须保留待重试"
+        );
+
+        let _: () = redis::cmd("DEL")
+            .arg(&dlq_key)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let _: () = redis::cmd("DEL")
+            .arg(format!("{}:stream", queue))
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let _: () = redis::cmd("DEL")
+            .arg(format!("{CLAIM_CURSOR_PREFIX}{queue}"))
             .query_async(&mut raw)
             .await
             .unwrap();
