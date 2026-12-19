@@ -6,10 +6,12 @@
 //! [`crate::PgMessageStore`] 是 sqlx 异步类型；`server` 装配层需要按部署环境
 //! （`WXLIKE_STORAGE` / `WXLIKE_PG_URL`）在两者间选择，并让 history 读路径只依赖
 //! 一个对象安全的 trait。本模块收口两端都已实现的读 / 游标核心
-//! （`fetch` / `fetch_before` / `head_seq` / `seq_of` / `ack` / `unread`），
-//! 以及会话列表 `conversations`（SQLite 委托既有投影查询；PG 走账号级安全子集）。
-//! 写入（`append` / `withdraw` / `changes` / 成员同步等）随 PG 仓储补齐与方向 1 的
-//! `crates/net` hub 端口化在后续 PR 扩展，本 PR 不提前承诺签名。
+//! （`fetch` / `fetch_before` / `head_seq` / `seq_of` / `ack` / `unread`）、
+//! 会话列表 `conversations`（SQLite 委托既有投影查询；PG 走账号级安全子集），
+//! 以及方向 2（#571 RFC）写路径安全子集 `append` / `withdraw` / `members` /
+//! `stored_ack`（PG 侧均由 M019/M020 既有表支撑，不新增迁移）。
+//! `changes` 变更事件流读取、`withdraw_as` / 时间窗撤回、成员变更入账等随
+//! W1d（crates/net mq_hub 写路径）/ W1c（platform 会话投影）接线在后续批次扩展。
 //!
 //! # 错误归一
 //!
@@ -134,6 +136,51 @@ pub trait MessageStorePort: Send + Sync {
         after: Option<&'a ConversationCursor>,
         limit: usize,
     ) -> MessageStorePortFuture<'a, ConversationPage>;
+
+    /// normal 通道追加：注册表校验 → 事务内分配 seq 并写时间线与会话投影。
+    ///
+    /// 重复 `msg_id`（at-least-once 重投）返回 `Ok(None)` 且事务回滚、不烧 seq；
+    /// 成功返回分配到的 `Some(seq)`。语义与 SQLite [`MessageStore::append`] /
+    /// PG [`PgMessageStore::append`] 一致。
+    fn append<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        sender: &str,
+        type_id: &str,
+        msg_id: &str,
+        payload: &str,
+    ) -> MessageStorePortFuture<'a, Option<u64>>;
+
+    /// 作者本人撤回（逻辑删除 + 变更事件 + 最新消息投影刷新）。
+    ///
+    /// 消息不存在、`actor` 非作者或消息已撤回时返回端口错误
+    /// （底层 `MailError::WithdrawRefused`）；撤回是「拒绝」而非幂等成功，
+    /// 与 SQLite [`MessageStore::withdraw`]（无时间窗的 legacy 入口）对齐。
+    fn withdraw<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> MessageStorePortFuture<'a, ()>;
+
+    /// 属主全部成员 `user_id`，按 `user_id` 升序（服务端扇出完整名单，不分页）。
+    ///
+    /// 空成员表返回空 `Vec`；对齐 SQLite [`MessageStore::members`] 读
+    /// `member_snapshot` 的 `ORDER BY user_id`。
+    fn members<'a>(&'a self, owner: (OwnerType, &str)) -> MessageStorePortFuture<'a, Vec<String>>;
+
+    /// 设备持久化确认：`(device_id, conv_id)` 的 stored 游标单调前进。
+    ///
+    /// 首次写入或前进返回 `true`；重复 / 陈旧（低 seq）返回 `false`；`seq=0`
+    /// 恒返回 `false` 且不落库。前进时顺带把该用户、该设备（含通配 `'*'`）尚未
+    /// stored 的投递任务推进到 `stored`，对齐 SQLite [`MessageStore::stored_ack`]。
+    fn stored_ack<'a>(
+        &'a self,
+        user: &str,
+        device_id: &str,
+        conv_id: &str,
+        seq: u64,
+    ) -> MessageStorePortFuture<'a, bool>;
 }
 
 /// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]，并经
@@ -267,6 +314,86 @@ impl MessageStorePort for MessageStore {
             .await
         })
     }
+
+    fn append<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        sender: &str,
+        type_id: &str,
+        msg_id: &str,
+        payload: &str,
+    ) -> MessageStorePortFuture<'a, Option<u64>> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let sender = sender.to_owned();
+        let type_id = type_id.to_owned();
+        let msg_id = msg_id.to_owned();
+        let payload = payload.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::append(
+                    s,
+                    (owner_type, &owner_id),
+                    &sender,
+                    &type_id,
+                    &msg_id,
+                    &payload,
+                )
+            })
+            .await
+        })
+    }
+
+    fn withdraw<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> MessageStorePortFuture<'a, ()> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::withdraw(s, (owner_type, &owner_id), &msg_id, &actor)
+            })
+            .await
+        })
+    }
+
+    fn members<'a>(&'a self, owner: (OwnerType, &str)) -> MessageStorePortFuture<'a, Vec<String>> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::members(s, (owner_type, &owner_id))
+            })
+            .await
+        })
+    }
+
+    fn stored_ack<'a>(
+        &'a self,
+        user: &str,
+        device_id: &str,
+        conv_id: &str,
+        seq: u64,
+    ) -> MessageStorePortFuture<'a, bool> {
+        let store = self.clone();
+        let user = user.to_owned();
+        let device_id = device_id.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::stored_ack(s, &user, &device_id, &conv_id, seq)
+            })
+            .await
+        })
+    }
 }
 
 /// 原生 PostgreSQL 后端适配：委托给 [`PgMessageStore`] 的原生 async 方法。
@@ -369,6 +496,78 @@ impl MessageStorePort for PgMessageStore {
         let after = after.cloned();
         Box::pin(async move {
             PgMessageStore::conversations(self, &user, scope, filter, after.as_ref(), limit)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn append<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        sender: &str,
+        type_id: &str,
+        msg_id: &str,
+        payload: &str,
+    ) -> MessageStorePortFuture<'a, Option<u64>> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let sender = sender.to_owned();
+        let type_id = type_id.to_owned();
+        let msg_id = msg_id.to_owned();
+        let payload = payload.to_owned();
+        Box::pin(async move {
+            PgMessageStore::append(
+                self,
+                (owner_type, &owner_id),
+                &sender,
+                &type_id,
+                &msg_id,
+                &payload,
+            )
+            .await
+            .map_err(Into::into)
+        })
+    }
+
+    fn withdraw<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> MessageStorePortFuture<'a, ()> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            PgMessageStore::withdraw(self, (owner_type, &owner_id), &msg_id, &actor)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn members<'a>(&'a self, owner: (OwnerType, &str)) -> MessageStorePortFuture<'a, Vec<String>> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            PgMessageStore::members(self, (owner_type, &owner_id))
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn stored_ack<'a>(
+        &'a self,
+        user: &str,
+        device_id: &str,
+        conv_id: &str,
+        seq: u64,
+    ) -> MessageStorePortFuture<'a, bool> {
+        let user = user.to_owned();
+        let device_id = device_id.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            PgMessageStore::stored_ack(self, &user, &device_id, &conv_id, seq)
                 .await
                 .map_err(Into::into)
         })

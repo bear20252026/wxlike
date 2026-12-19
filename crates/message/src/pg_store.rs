@@ -21,8 +21,12 @@
 //!   `conversation_pref`：仅当 `archived` 实际变化时 `version = version + 1`，
 //!   重复同值不 bump 版本；新行默认 `version=0`，首次置 true 为 `version=1`。
 //!
-//! 本 PR 只覆盖 mailbox / read_cursor / conversation_pref 三条主链路；
-//! device_cursor、conversation_clear、撤回与变更事件流的 PG 仓储留待后续 PR。
+//! 方向 2 写路径安全子集（#571 RFC）：`append`（事务 + owner_seq + 投影）、
+//! `withdraw`（作者校验 + mailbox_change 版本事件 + 最新消息投影刷新）、
+//! `members`（member_snapshot 升序全量名单）、`stored_ack`（device_cursor 单调
+//! UPSERT + 同事务推进 delivery_task）。以上均由 M019/M020 既有表支撑，不新增迁移。
+//! 仍留后续批次：`changes` 变更事件流读取、`withdraw_as` / 时间窗撤回、
+//! 成员变更入账（member_log）、conversation_clear 写路径与 W1d/W1c 接线。
 
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
@@ -482,6 +486,154 @@ impl PgMessageStore {
         let rows = query.fetch_all(&self.pool).await?;
         conversation_page_from_rows(rows, limit)
     }
+
+    /// 作者本人撤回（对齐 SQLite [`MessageStore::withdraw`]，无时间窗 legacy 入口）。
+    ///
+    /// 同属主 + 同 `msg_id` + `sender = actor` 且 `withdrawn = 0` 的行才允许撤回；
+    /// 不存在 / 非作者 / 已撤回统一返回 [`PgMessageError::Channel`] 包裹的
+    /// [`MailError::WithdrawRefused`]（与 SQLite 错误归一到同一变体）。
+    ///
+    /// 同一事务内：条件 UPDATE 置 `withdrawn=1, recalled_at_ms` → 写 `mailbox_change`
+    /// （version 走 `owner_seq` 的 `#change` 独立序列，对齐 SQLite `bump_change`）→
+    /// 若被撤的是属主当前最新消息则刷新 `conversation_projection`（预览清空、
+    /// `last_withdrawn=1`）。并发重复撤回由条件 UPDATE 的 `rows_affected == 1` 兜底，
+    /// 0 行时整体回滚，不写事件、不刷投影。
+    pub async fn withdraw(
+        &self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> PgResult<()> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let now = wxlike_core::types::now_ms() as i64;
+        let mut tx = self.pool.begin().await?;
+
+        // 作者 + 未撤回前置校验（对齐 SQLite SELECT ... sender=? AND withdrawn=0）。
+        let candidate: Option<i64> = sqlx::query_scalar(
+            "SELECT sent_at_ms FROM mailbox
+              WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
+                AND sender = $4 AND withdrawn = 0",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(msg_id)
+        .bind(actor)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if candidate.is_none() {
+            return Err(PgMessageError::Channel(MailError::WithdrawRefused));
+        }
+
+        let touched = sqlx::query(
+            "UPDATE mailbox SET withdrawn = 1, recalled_at_ms = $5
+              WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
+                AND sender = $4 AND withdrawn = 0",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(msg_id)
+        .bind(actor)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if touched != 1 {
+            // 并发重复撤回：条件更新 0 行，回滚整个事务（不写事件/投影）。
+            return Err(PgMessageError::Channel(MailError::WithdrawRefused));
+        }
+
+        bump_change_pg(&mut tx, ot, oid, msg_id, "recall", actor, now).await?;
+        refresh_projection_after_recall_pg(&mut tx, ot, oid, msg_id, now).await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 属主全部成员（对齐 SQLite [`MessageStore::members`]）：读 `member_snapshot`，
+    /// 按 `user_id` 升序返回服务端扇出完整名单（不分页）；空表返回空 `Vec`。
+    pub async fn members(&self, owner: (OwnerType, &str)) -> PgResult<Vec<String>> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let rows = sqlx::query(
+            "SELECT user_id FROM member_snapshot
+              WHERE owner_type = $1 AND owner_id = $2 ORDER BY user_id",
+        )
+        .bind(ot)
+        .bind(oid)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut members = Vec::with_capacity(rows.len());
+        for row in &rows {
+            members.push(row.try_get::<String, _>(0)?);
+        }
+        Ok(members)
+    }
+
+    /// 设备持久化确认（对齐 SQLite [`MessageStore::stored_ack`]）。
+    ///
+    /// `seq = 0` 恒返回 `false` 且不落库（0 不是游标）。否则同一事务内：
+    /// 1. `device_cursor` 单行 UPSERT：首次插入 `version=1`；冲突时仅当
+    ///    `EXCLUDED.stored_cursor > device_cursor.stored_cursor` 才前进，
+    ///    `stored_cursor` / `read_cursor` 取 GREATEST（read 游标不被 stored ack 回退），
+    ///    `version = version + 1`；陈旧/重复时 `WHERE` 不成立、`RETURNING` 无行 → `false`。
+    /// 2. 前进时把该用户、该设备（含通配 `target_device = '*'`）尚未 `stored` 的
+    ///    投递任务，按 `mailbox.owner_id = conv_id AND seq <= seq` 推进到 `stored`
+    ///    （与 SQLite 同一条 UPDATE 语义，仅占位符风格不同）。
+    pub async fn stored_ack(
+        &self,
+        user: &str,
+        device_id: &str,
+        conv_id: &str,
+        seq: u64,
+    ) -> PgResult<bool> {
+        if seq == 0 {
+            return Ok(false);
+        }
+        let now = wxlike_core::types::now_ms() as i64;
+        let seq_i64 = i64::try_from(seq).unwrap_or(i64::MAX);
+        let mut tx = self.pool.begin().await?;
+
+        let advanced = sqlx::query(
+            "INSERT INTO device_cursor(device_id, conv_id, stored_cursor, read_cursor, version, updated_at)
+             VALUES ($1, $2, $3, 0, 1, $4)
+             ON CONFLICT (device_id, conv_id) DO UPDATE SET
+                 stored_cursor = GREATEST(device_cursor.stored_cursor, EXCLUDED.stored_cursor),
+                 read_cursor = GREATEST(device_cursor.read_cursor, EXCLUDED.read_cursor),
+                 version = device_cursor.version + 1,
+                 updated_at = EXCLUDED.updated_at
+             WHERE EXCLUDED.stored_cursor > device_cursor.stored_cursor
+             RETURNING 1",
+        )
+        .bind(device_id)
+        .bind(conv_id)
+        .bind(seq_i64)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let advanced = advanced == 1;
+
+        if advanced {
+            sqlx::query(
+                "UPDATE delivery_task
+                    SET state = 'stored', lease_owner = NULL, lease_until = 0, updated_at = $4
+                  WHERE target_user = $1
+                    AND (target_device = '*' OR target_device = $2)
+                    AND state <> 'stored'
+                    AND msg_id IN (SELECT msg_id FROM mailbox
+                                    WHERE owner_id = $3 AND seq <= $5)",
+            )
+            .bind(user)
+            .bind(device_id)
+            .bind(conv_id)
+            .bind(now)
+            .bind(seq_i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(advanced)
+    }
 }
 
 /// 校验并归一化会话成员范围：`All` → `None`；`Only(ids)` → 克隆的 `Some(ids)`，
@@ -670,6 +822,115 @@ async fn touch_projection(conn: &mut PgConnection, p: &ProjectionWrite<'_>) -> P
     .bind(p.sender)
     .bind(p.type_id)
     .bind(preview)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// PG 版变更事件 version 单点分配（对齐 SQLite `bump_change`）：
+/// 独立 `owner_seq` 行（`owner_id` 加 `#change` 后缀）原子 +1 并 `RETURNING`，
+/// 再向 `mailbox_change` 写一行；version 空间与消息 seq 分离。
+async fn bump_change_pg(
+    conn: &mut PgConnection,
+    ot: &str,
+    oid: &str,
+    msg_id: &str,
+    kind: &str,
+    actor: &str,
+    now: i64,
+) -> PgResult<i64> {
+    let version: i64 = sqlx::query_scalar(
+        "INSERT INTO owner_seq(owner_type, owner_id, seq) VALUES ($1, $2 || '#change', 1)
+         ON CONFLICT (owner_type, owner_id)
+         DO UPDATE SET seq = owner_seq.seq + 1
+         RETURNING seq",
+    )
+    .bind(ot)
+    .bind(oid)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO mailbox_change(owner_type, owner_id, version, msg_id, kind, actor, at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(ot)
+    .bind(oid)
+    .bind(version)
+    .bind(msg_id)
+    .bind(kind)
+    .bind(actor)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
+    Ok(version)
+}
+
+/// 撤回后仅当被撤消息是属主最新一条时刷新会话投影（对齐 SQLite
+/// `refresh_projection_after_recall_tx`）：最新行被撤回 → 预览清空、
+/// `last_withdrawn = 1`；更早的撤回不改变列表头（`latest_id != msg_id` 直接返回）。
+async fn refresh_projection_after_recall_pg(
+    conn: &mut PgConnection,
+    ot: &str,
+    oid: &str,
+    msg_id: &str,
+    now: i64,
+) -> PgResult<()> {
+    let latest = sqlx::query(
+        "SELECT seq, msg_id, sender, type_id, payload, body_kind, withdrawn
+           FROM mailbox WHERE owner_type = $1 AND owner_id = $2
+          ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(ot)
+    .bind(oid)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = latest else {
+        return Ok(());
+    };
+    let latest_id: String = row.try_get(1)?;
+    if latest_id != msg_id {
+        return Ok(());
+    }
+
+    let seq: i64 = row.try_get(0)?;
+    let sender: String = row.try_get(2)?;
+    let type_id: String = row.try_get(3)?;
+    let payload: String = row.try_get(4)?;
+    let body_kind: String = row.try_get(5)?;
+    let withdrawn: i64 = row.try_get(6)?;
+    // 撤回头消息不投影正文（客户端按 last_withdrawn 渲染占位）；密文同样不泄漏明文。
+    let preview = if withdrawn != 0 || body_kind == "ciphertext" {
+        String::new()
+    } else {
+        preview_of(&payload)
+    };
+
+    sqlx::query(
+        "INSERT INTO conversation_projection(
+             conv_id, owner_type, last_seq, last_at_ms, last_sender, last_type, preview,
+             deleted, last_withdrawn, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $4)
+         ON CONFLICT (conv_id) DO UPDATE SET
+             owner_type = EXCLUDED.owner_type,
+             last_seq = EXCLUDED.last_seq,
+             last_at_ms = EXCLUDED.last_at_ms,
+             last_sender = EXCLUDED.last_sender,
+             last_type = EXCLUDED.last_type,
+             preview = EXCLUDED.preview,
+             last_withdrawn = EXCLUDED.last_withdrawn,
+             deleted = 0,
+             updated_at = EXCLUDED.updated_at
+         WHERE EXCLUDED.last_seq >= conversation_projection.last_seq",
+    )
+    .bind(oid)
+    .bind(ot)
+    .bind(seq)
+    .bind(now)
+    .bind(sender)
+    .bind(type_id)
+    .bind(preview)
+    .bind(withdrawn)
     .execute(conn)
     .await?;
     Ok(())

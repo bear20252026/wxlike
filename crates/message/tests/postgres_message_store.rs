@@ -9,7 +9,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wxlike_message::{MessageStorePort, OwnerType, PgMessageError, PgMessageStore};
+use wxlike_message::{
+    MailError, MessageStorePort, MessageStorePortError, OwnerType, PgMessageError, PgMessageStore,
+};
 
 /// 并发分配路数：共享一个 PgPool，50 个 tokio 任务并发 append。
 const CONCURRENCY: usize = 50;
@@ -38,6 +40,10 @@ async fn cleanup(store: &PgMessageStore, tag: &str) {
         "DELETE FROM read_cursor WHERE owner_id LIKE $1",
         "DELETE FROM conversation_pref WHERE conv_id LIKE $1",
         "DELETE FROM conversation_projection WHERE conv_id LIKE $1",
+        "DELETE FROM member_snapshot WHERE owner_id LIKE $1",
+        "DELETE FROM mailbox_change WHERE owner_id LIKE $1",
+        "DELETE FROM device_cursor WHERE conv_id LIKE $1",
+        "DELETE FROM delivery_task WHERE msg_id LIKE $1",
     ] {
         let _ = sqlx::query(sql).bind(like.as_str()).execute(pool).await;
     }
@@ -462,6 +468,315 @@ async fn postgres_message_store_port_dispatch_read_cursor() {
     );
     assert!(port.ack(owner, "bob", 3).await.expect("ack advance"));
     assert_eq!(port.unread(owner, "bob").await.expect("unread zero"), 0);
+
+    cleanup(&store, &tag).await;
+}
+
+/// 端口写路径 `append` 经 `Arc<dyn MessageStorePort>` 分派到 PG：成功分配 seq、
+/// 重复 msg_id 幂等返回 None 且不烧号、下一条 seq 连续。
+#[tokio::test]
+async fn postgres_write_port_append_idempotent() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 写端口 append 测试");
+        return;
+    };
+    let oid = format!("{tag}-wappend");
+    let owner = (OwnerType::Direct, oid.as_str());
+    let port: std::sync::Arc<dyn MessageStorePort> = std::sync::Arc::new(store.clone());
+
+    let first = port
+        .append(owner, "alice", "text", &format!("{tag}-pa1"), "{}")
+        .await
+        .expect("append first");
+    assert_eq!(first, Some(1));
+
+    let dup = port
+        .append(owner, "alice", "text", &format!("{tag}-pa1"), "{}")
+        .await
+        .expect("duplicate append must not error");
+    assert_eq!(dup, None, "重复 msg_id 幂等去重");
+
+    let second = port
+        .append(owner, "bob", "text", &format!("{tag}-pa2"), "{}")
+        .await
+        .expect("append second");
+    assert_eq!(second, Some(2), "重复回滚 seq 递增，下一条仍为 2");
+    assert_eq!(store.head_seq(owner).await.unwrap(), 2);
+
+    cleanup(&store, &tag).await;
+}
+
+/// 端口写路径 `withdraw` 经 PG：非作者/不存在拒绝（归一到 WithdrawRefused），
+/// 作者本人撤回成功并写 mailbox_change（recall/alice/version=1）、刷新投影
+/// （last_withdrawn=1、preview 清空），重复撤回拒绝且不产生第二条事件。
+#[tokio::test]
+async fn postgres_write_port_withdraw_author_change_event_projection() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 写端口 withdraw 测试");
+        return;
+    };
+    let oid = format!("{tag}-wwd");
+    let owner = (OwnerType::Group, oid.as_str());
+    store
+        .append(
+            owner,
+            "alice",
+            "text",
+            &format!("{tag}-wm1"),
+            "{\"t\":\"secret\"}",
+        )
+        .await
+        .unwrap();
+    // 只播种 wm1 并使其保持为最新一条：本用例断言「撤回最新消息 → 投影
+    // last_withdrawn=1、preview 清空」。若再追加更新的 wm2 后撤回较早的 wm1，
+    // 投影刷新按设计不会移动列表头（last_withdrawn 保持 0），那是另一语义分支，
+    // 不在本用例断言范围内。
+    let port: std::sync::Arc<dyn MessageStorePort> = std::sync::Arc::new(store.clone());
+
+    let forged = port
+        .withdraw(owner, &format!("{tag}-wm1"), "mallory")
+        .await
+        .expect_err("非作者撤回必须拒绝");
+    assert!(
+        matches!(
+            forged,
+            MessageStorePortError::Postgres(PgMessageError::Channel(MailError::WithdrawRefused))
+        ),
+        "期望 Postgres(Channel(WithdrawRefused))，实际 {forged:?}"
+    );
+
+    let missing = port
+        .withdraw(owner, &format!("{tag}-ghost"), "alice")
+        .await
+        .expect_err("不存在消息撤回必须拒绝");
+    assert!(
+        matches!(
+            missing,
+            MessageStorePortError::Postgres(PgMessageError::Channel(MailError::WithdrawRefused))
+        ),
+        "期望 WithdrawRefused，实际 {missing:?}"
+    );
+
+    port.withdraw(owner, &format!("{tag}-wm1"), "alice")
+        .await
+        .expect("author withdraw succeeds");
+
+    let (mails, _) = store.fetch(owner, 0, 10).await.unwrap();
+    let m1 = mails
+        .iter()
+        .find(|m| m.msg_id == format!("{tag}-wm1"))
+        .expect("m1 remains (logical delete)");
+    assert!(m1.withdrawn);
+    assert!(m1.recalled_at_ms.is_some());
+
+    // mailbox_change 恰好一条 recall 事件，actor=alice，version=1。
+    let (kind, actor, version): (String, String, i64) = sqlx::query_as(
+        "SELECT kind, actor, version FROM mailbox_change
+          WHERE owner_type = 'group' AND owner_id = $1 ORDER BY version",
+    )
+    .bind(oid.as_str())
+    .fetch_one(store.pool())
+    .await
+    .expect("mailbox_change row");
+    assert_eq!(
+        (kind.as_str(), actor.as_str(), version),
+        ("recall", "alice", 1)
+    );
+
+    // 最新消息被撤：投影 last_withdrawn=1 且预览清空。
+    let (last_withdrawn, preview): (i64, String) = sqlx::query_as(
+        "SELECT last_withdrawn, preview FROM conversation_projection WHERE conv_id = $1",
+    )
+    .bind(oid.as_str())
+    .fetch_one(store.pool())
+    .await
+    .expect("projection row");
+    assert_eq!(last_withdrawn, 1);
+    assert_eq!(preview, "", "撤回头消息不投影正文");
+
+    // 重复撤回拒绝，且不产生第二条事件。
+    let repeat = port
+        .withdraw(owner, &format!("{tag}-wm1"), "alice")
+        .await
+        .expect_err("重复撤回必须拒绝");
+    assert!(matches!(
+        repeat,
+        MessageStorePortError::Postgres(PgMessageError::Channel(MailError::WithdrawRefused))
+    ));
+    let change_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_change WHERE owner_id = $1")
+            .bind(oid.as_str())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(change_count, 1, "重复撤回不写第二条变更事件");
+
+    cleanup(&store, &tag).await;
+}
+
+/// 端口写路径 `members` 经 PG：空表返回空 Vec；乱序播种后按 user_id 升序；
+/// 不同属主隔离。
+#[tokio::test]
+async fn postgres_write_port_members_ordered_and_empty() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 写端口 members 测试");
+        return;
+    };
+    let oid = format!("{tag}-wmembers");
+    let owner = (OwnerType::Group, oid.as_str());
+    let port: std::sync::Arc<dyn MessageStorePort> = std::sync::Arc::new(store.clone());
+
+    assert!(
+        port.members(owner).await.expect("empty members").is_empty(),
+        "空成员表返回空列表"
+    );
+
+    for user in ["zoe", "alice", "mike"] {
+        sqlx::query(
+            "INSERT INTO member_snapshot(owner_type, owner_id, user_id)
+             VALUES ('group', $1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(oid.as_str())
+        .bind(user)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+
+    let members = port.members(owner).await.expect("members");
+    assert_eq!(
+        members,
+        vec!["alice", "mike", "zoe"],
+        "PG 成员按 user_id 升序"
+    );
+
+    let other_id = format!("{tag}-wmembers-other");
+    let other = (OwnerType::Group, other_id.as_str());
+    assert!(
+        port.members(other).await.expect("other owner").is_empty(),
+        "不同属主成员隔离"
+    );
+
+    cleanup(&store, &tag).await;
+}
+
+/// 端口写路径 `stored_ack` 经 PG：seq=0 不落库；首次前进、重复/陈旧拒绝、
+/// 更高游标前进；device_cursor 单调且按设备隔离；前进时同事务把匹配设备
+/// （含通配 '*'）的投递任务推进到 stored，其它设备任务保持 pending。
+#[tokio::test]
+async fn postgres_write_port_stored_ack_monotonic_and_delivery_retire() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 写端口 stored_ack 测试");
+        return;
+    };
+    let conv = format!("{tag}-wack");
+    let owner = (OwnerType::Group, conv.as_str());
+    let msg_id = format!("{tag}-wack-m1");
+    store
+        .append(owner, "alice", "text", &msg_id, "{}")
+        .await
+        .unwrap();
+    let port: std::sync::Arc<dyn MessageStorePort> = std::sync::Arc::new(store.clone());
+
+    // seq=0 恒 false 且不建游标行。
+    assert!(!port
+        .stored_ack("bob", "dev0", &conv, 0)
+        .await
+        .expect("zero ack"));
+    let zero_row: Option<i64> = sqlx::query_scalar(
+        "SELECT stored_cursor FROM device_cursor WHERE device_id = $1 AND conv_id = $2",
+    )
+    .bind("dev0")
+    .bind(conv.as_str())
+    .fetch_optional(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(zero_row, None, "零值 ack 不得落库");
+
+    // 播种三条投递任务：dev1（应退役）、dev9（不匹配，保持 pending）、'*'（通配退役）。
+    for device in ["dev1", "dev9", "*"] {
+        sqlx::query(
+            "INSERT INTO delivery_task(msg_id, target_user, target_device, state, created_at, updated_at)
+             VALUES ($1, 'bob', $2, 'pending', 1, 1)
+             ON CONFLICT (msg_id, target_user, target_device) DO NOTHING",
+        )
+        .bind(msg_id.as_str())
+        .bind(device)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+
+    // 首次 3 前进。
+    assert!(port
+        .stored_ack("bob", "dev1", &conv, 3)
+        .await
+        .expect("first stored ack"));
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT stored_cursor FROM device_cursor WHERE device_id = $1 AND conv_id = $2",
+    )
+    .bind("dev1")
+    .bind(conv.as_str())
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, 3);
+
+    let state = |device: &str| {
+        let pool = store.pool().clone();
+        let msg_id = msg_id.clone();
+        let device = device.to_string();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT state FROM delivery_task
+                  WHERE msg_id = $1 AND target_user = 'bob' AND target_device = $2",
+            )
+            .bind(msg_id)
+            .bind(device)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(state("dev1").await, "stored", "本设备任务退役");
+    assert_eq!(state("*").await, "stored", "通配设备任务退役");
+    assert_eq!(state("dev9").await, "pending", "其它设备任务不受影响");
+
+    // 重复 / 陈旧拒绝，游标不回退。
+    assert!(!port.stored_ack("bob", "dev1", &conv, 3).await.unwrap());
+    assert!(!port.stored_ack("bob", "dev1", &conv, 2).await.unwrap());
+    let stored_after: i64 = sqlx::query_scalar(
+        "SELECT stored_cursor FROM device_cursor WHERE device_id = $1 AND conv_id = $2",
+    )
+    .bind("dev1")
+    .bind(conv.as_str())
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored_after, 3);
+
+    // 更高游标前进。
+    assert!(port.stored_ack("bob", "dev1", &conv, 5).await.unwrap());
+    let stored_high: i64 = sqlx::query_scalar(
+        "SELECT stored_cursor FROM device_cursor WHERE device_id = $1 AND conv_id = $2",
+    )
+    .bind("dev1")
+    .bind(conv.as_str())
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored_high, 5);
+
+    // 设备隔离：dev2 从未 ack。
+    let dev2: Option<i64> = sqlx::query_scalar(
+        "SELECT stored_cursor FROM device_cursor WHERE device_id = $1 AND conv_id = $2",
+    )
+    .bind("dev2")
+    .bind(conv.as_str())
+    .fetch_optional(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(dev2, None);
 
     cleanup(&store, &tag).await;
 }
