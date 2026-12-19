@@ -242,6 +242,10 @@ impl IdbStore {
 struct Tx {
     tx: IdbTransaction,
     done: js_sys::Promise,
+    /// `commit()` 成功完成（transaction complete）后置 true；Drop 时不再 abort。
+    committed: bool,
+    /// `commit()` 已因 onabort 失败：事务已被 IndexedDB 中止，Drop 不重复 abort。
+    abort_confirmed: bool,
 }
 
 impl Tx {
@@ -260,7 +264,12 @@ impl Tx {
             .transaction_with_str_sequence_and_mode(&names.into(), mode)
             .map_err(|err| dom_error(&err))?;
         let done = transaction_promise(&tx);
-        Ok(Self { tx, done })
+        Ok(Self {
+            tx,
+            done,
+            committed: false,
+            abort_confirmed: false,
+        })
     }
 
     fn store(&self, name: &str) -> Result<web_sys::IdbObjectStore, StoreError> {
@@ -273,11 +282,39 @@ impl Tx {
             .map_err(|err| dom_error(&err))
     }
 
-    async fn commit(self) -> Result<(), StoreError> {
-        JsFuture::from(self.done)
-            .await
-            .map(|_| ())
-            .map_err(|err| dom_error(&err))
+    async fn commit(mut self) -> Result<(), StoreError> {
+        // 克隆 Promise 句柄而非 move 字段：Tx 实现了 Drop，不能把 `done`
+        // 移出 self（E0509）；Promise 仅为 JS 引用句柄，克隆廉价。
+        match JsFuture::from(self.done.clone()).await {
+            Ok(_) => {
+                // 事务已 complete：Drop 不得再 abort 已提交事务。
+                self.committed = true;
+                Ok(())
+            }
+            Err(err) => {
+                // onabort 已触发，IndexedDB 已回滚；标记后 Drop 不重复 abort。
+                self.abort_confirmed = true;
+                Err(dom_error(&err))
+            }
+        }
+    }
+}
+
+impl Drop for Tx {
+    fn drop(&mut self) {
+        if self.committed || self.abort_confirmed {
+            return;
+        }
+        // #653 问题 4【CRITICAL】：未显式成功 commit（`?` 提前返回 Err、
+        // commit future 被 drop/取消、或调用方忘记 commit）时必须主动 abort。
+        // 否则 IndexedDB 会在控制权回到事件循环且无新请求时自动提交，造成
+        // “事件已落库/旧事件已被裁剪删除而游标未前移”的半提交状态。
+        if let Err(err) = self.tx.abort() {
+            // Drop 无法向上传播错误；若事务已处于终态（commit 失败的竞态），
+            // abort 会抛 InvalidStateError，此时回滚已由 IndexedDB 完成，
+            // 显式丢弃该重复中止错误即可。
+            drop(err);
+        }
     }
 }
 
@@ -737,4 +774,77 @@ fn value_as_event_text(value: &JsValue) -> Option<String> {
     }
     let stringified = js_sys::JSON::stringify(value).ok()?;
     stringified.as_string()
+}
+
+// #653 问题 4【CRITICAL】：Tx 必须在未显式成功 commit 时自动 abort。
+// 这些用例在真实浏览器 IndexedDB 里跑（wasm-pack test），原生无法编译本模块。
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tx_drop_tests {
+    use super::*;
+    use wasm_bindgen_test::wasm_bindgen_test;
+    use wasm_bindgen_test::wasm_bindgen_test_configure;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    async fn fresh_store() -> IdbStore {
+        let store = IdbStore::open().await.expect("打开 IndexedDB");
+        store.purge().await.expect("清空");
+        store
+    }
+
+    fn put_request(tx: &Tx, key: &str, value: &str) -> IdbRequest {
+        let object = tx.store(STORE_KV).expect("object store");
+        object
+            .put_with_key(&JsValue::from_str(value), &JsValue::from_str(key))
+            .expect("构造 put 请求")
+    }
+
+    /// drop 未 commit 的事务：写入必须随 abort 回滚，不能被 IndexedDB 自动提交。
+    #[wasm_bindgen_test]
+    async fn dropped_tx_without_commit_aborts_writes() {
+        let store = fresh_store().await;
+        let tx = Tx::new(&store.db, &[STORE_KV], IdbTransactionMode::Readwrite).expect("tx");
+        let request = put_request(&tx, "k:drop", "drop-me");
+        tx.request(request).await.expect("写入请求");
+        drop(tx);
+
+        let got = store.get(STORE_KV, "k:drop").await.expect("读回");
+        assert!(got.is_none(), "未 commit 的 Tx drop 必须 abort，不得自动提交");
+        store.purge().await.expect("收尾");
+    }
+
+    /// Err 提前返回路径（模拟 append_event_with_cursor 写事件后游标决策报错）：
+    /// Tx 被 drop，已发出的写请求必须整体回滚。
+    #[wasm_bindgen_test]
+    async fn tx_error_path_does_not_commit() {
+        let store = fresh_store().await;
+        let tx = Tx::new(&store.db, &[STORE_KV], IdbTransactionMode::Readwrite).expect("tx");
+        let request = put_request(&tx, "k:err", "err-me");
+        tx.request(request).await.expect("写入请求");
+        // 后续决策点返回 Err：`?` 提前退出，Tx 随函数返回被 drop。
+        assert!(tx.store("no-such-store").is_err());
+        drop(tx);
+
+        let got = store.get(STORE_KV, "k:err").await.expect("读回");
+        assert!(got.is_none(), "Err 路径 drop 必须回滚已写请求");
+        store.purge().await.expect("收尾");
+    }
+
+    /// 成功 commit 后写入必须持久化；Drop 不得误 abort 已提交事务。
+    #[wasm_bindgen_test]
+    async fn committed_tx_persists_writes() {
+        let store = fresh_store().await;
+        let tx = Tx::new(&store.db, &[STORE_KV], IdbTransactionMode::Readwrite).expect("tx");
+        let request = put_request(&tx, "k:commit", "commit-me");
+        tx.request(request).await.expect("写入请求");
+        tx.commit().await.expect("commit 成功");
+
+        let got = store.get(STORE_KV, "k:commit").await.expect("读回");
+        assert_eq!(
+            got.and_then(|value| value.as_string()),
+            Some("commit-me".to_string()),
+            "成功 commit 后写入必须持久化"
+        );
+        store.purge().await.expect("收尾");
+    }
 }

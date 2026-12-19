@@ -59,7 +59,7 @@ mod snapshot;
 pub use at_rest::{open_at_rest, seal_at_rest, DEVICE_KEY_BYTES};
 pub use bundle::PreKeyBundle;
 pub use device::Device;
-pub use dm::device_session_key;
+pub use dm::{device_session_key, validate_device_id, DEVICE_ID_MAX_LEN};
 pub use envelope::{EncryptedEnvelope, ENVELOPE_MAX_BODY, ENVELOPE_VERSION};
 pub use snapshot::{open_secret_blob, seal_secret_blob, SNAPSHOT_MAGIC_V2};
 
@@ -144,6 +144,10 @@ struct Snapshot {
     /// rebuildable cache. v1 snapshots simply have none.
     #[serde(default)]
     group_seen: Vec<GroupSeenSnapshot>,
+    /// #653 问题 5：精确去重窗口（最近投递索引）同样必须持久化。旧快照缺
+    /// 字段时为空：恢复后窗口内索引改由水位 fail-closed 拦截，不会丢数据。
+    #[serde(default)]
+    group_seen_recent: Vec<GroupSeenRecentSnapshot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -152,6 +156,15 @@ struct GroupSeenSnapshot {
     sender: String,
     session: String,
     index: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GroupSeenRecentSnapshot {
+    group: String,
+    sender: String,
+    session: String,
+    /// 该 (group, sender, session) 最近成功投递的索引（有序、有界）。
+    indices: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,7 +199,9 @@ pub struct Crypto {
     /// with the watermarks so a restart does not silently reopen old indices.
     group_seen_order: VecDeque<(String, String, String)>,
     /// P2-7：每个群会话最近成功投递的索引窗口（精确去重 + 乱序准入）。
-    /// 仅内存态，不进快照：重启后旧索引按水位 fail-closed，与既有行为一致。
+    /// #653 问题 5：随快照持久化（见 [`Snapshot::group_seen_recent`]），
+    /// 重启后窗口内（含水位自身 wm）的重放仍被精确拒绝；旧快照缺字段时
+    /// 为空，退化为水位 fail-closed，不影响旧数据加载。
     group_seen_recent: HashMap<(String, String, String), VecDeque<u32>>,
 }
 
@@ -303,6 +318,64 @@ mod audit_round4 {
             Some(&3)
         );
         assert_eq!(restored.group_seen_order.len(), 2);
+    }
+
+    /// #653 问题 5【HIGH】：`group_seen_recent` 精确去重窗口必须进快照。
+    /// 旧实现仅存内存，重启后 `[wm-128, wm]`（含 wm 自身）全部可重放。
+    /// 这里构造 seen → 序列化 → 反序列化 → 重放失败。
+    #[test]
+    fn group_seen_recent_window_survives_snapshot_restore_and_rejects_replay() {
+        let mut crypto = Crypto::new(Device::new());
+        let key = ("g1".to_string(), "s1".to_string(), "sess1".to_string());
+        // 模拟成功投递：水位推进到 128，精确窗口记录 128 与 127。
+        crypto.mark_group_seen(key.clone(), 128);
+        crypto.record_group_index(&key, 128);
+        crypto.record_group_index(&key, 127);
+        assert!(!crypto.admit_group_index(&key, 128));
+        assert!(!crypto.admit_group_index(&key, 127));
+
+        let snapshot = crypto.snapshot().unwrap();
+        let restored = Crypto::restore(&snapshot).unwrap();
+
+        // 重启后窗口内（含水位自身 wm=128）重放必须被拒，而不是被水位放行。
+        assert!(
+            !restored.admit_group_index(&key, 128),
+            "重启后水位自身（wm）重放必须被 recent 窗口拒绝"
+        );
+        assert!(
+            !restored.admit_group_index(&key, 127),
+            "重启后窗口内索引重放必须被拒绝"
+        );
+        // 高于水位的新索引仍正常放行（窗口不影响正常新消息）。
+        assert!(restored.admit_group_index(&key, 129));
+        // 窗口内容确实随快照恢复。
+        assert_eq!(
+            restored
+                .group_seen_recent
+                .get(&key)
+                .map(|d| d.iter().copied().collect::<Vec<_>>()),
+            Some(vec![128, 127])
+        );
+    }
+
+    /// #653 问题 5：旧 v2 快照没有 `group_seen_recent` 字段时仍须正常加载
+    /// （`#[serde(default)]`），不能因缺字段导致旧数据恢复失败、丢消息。
+    #[test]
+    fn snapshot_without_recent_window_still_restores() {
+        let mut crypto = Crypto::new(Device::new());
+        crypto.mark_group_seen(("g1".into(), "s1".into(), "sess1".into()), 7);
+        let snapshot = crypto.snapshot().unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        value.as_object_mut().unwrap().remove("group_seen_recent");
+        let old = serde_json::to_vec(&value).unwrap();
+        let restored = Crypto::restore(&old).unwrap();
+        assert!(restored.group_seen_recent.is_empty());
+        assert_eq!(
+            restored
+                .group_seen
+                .get(&("g1".into(), "s1".into(), "sess1".into())),
+            Some(&7)
+        );
     }
 
     /// H-30：同一 (group,sender,session) 的新 index 只推进水位，不能把
@@ -506,5 +579,64 @@ mod audit_round4 {
             Some(2),
             "both generations restored"
         );
+    }
+
+    /// #653 问题 5【HIGH】：`encrypt_dm_keyed` 创建会话时必须立即钉扎
+    /// `peer_identity`（使用已验证的对方身份）。旧实现留 `None`，后续入站
+    /// pre_key 的钉扎检查被跳过，中继可注入另一身份的 pre_key 绕过钉扎。
+    #[test]
+    fn outbound_keyed_session_pins_peer_identity_and_rejects_identity_swap() {
+        let mut bob = Crypto::new(Device::new());
+        let alice = Crypto::new(Device::new());
+        let alice_bundle = alice.bundle("alice");
+        let key = device_session_key("alice", "a1");
+
+        bob.encrypt_dm_keyed(&key, "alice", &alice_bundle, b"hi")
+            .expect("建链");
+        let pinned = bob.dm.get(&key).and_then(|s| s.peer_identity.clone());
+        assert_eq!(
+            pinned.as_deref(),
+            Some(alice_bundle.identity.as_str()),
+            "建链即钉扎已验证的对方身份"
+        );
+
+        // 攻击者 carol 用自己的身份构造一条 pre_key 密文，投递到同一复合键。
+        let carol = Crypto::new(Device::new());
+        let forged = carol
+            .encrypt_dm("alice", &alice.bundle("alice"), b"forged")
+            .expect("构造伪造 pre_key");
+        let err = bob
+            .decrypt_dm_keyed(&key, &forged)
+            .expect_err("身份不一致的入站 pre_key 必须被拒");
+        assert!(
+            matches!(err, CryptoError::UnverifiedBundle),
+            "期望 UnverifiedBundle（钉扎不匹配 fail-closed），实际 {err:?}"
+        );
+        // 钉扎不得被伪造身份覆盖。
+        assert_eq!(
+            bob.dm.get(&key).and_then(|s| s.peer_identity.clone()),
+            pinned,
+            "拒绝后原有钉扎必须保持不变"
+        );
+    }
+
+    /// #653 问题 5：设备标识校验器拒绝分隔符注入、控制字符、空白、非 ASCII、
+    /// 空串与超长；接受 base64 身份钥与常见设备 id 字符集。
+    #[test]
+    fn device_id_validator_rejects_injection_and_oversize() {
+        assert!(validate_device_id("a1").is_ok());
+        assert!(validate_device_id("ABCdef123+/=").is_ok());
+        assert!(validate_device_id("web-device_1.2~x").is_ok());
+
+        assert!(validate_device_id("").is_err(), "空设备标识必须拒绝");
+        assert!(validate_device_id("a\u{1f}b").is_err(), "\\u{1f} 分隔符注入必须拒绝");
+        assert!(validate_device_id("a\u{00}b").is_err(), "控制字符必须拒绝");
+        assert!(validate_device_id("a b").is_err(), "空白必须拒绝");
+        assert!(validate_device_id("café").is_err(), "非 ASCII 必须拒绝");
+        let long = "x".repeat(DEVICE_ID_MAX_LEN + 1);
+        assert!(validate_device_id(&long).is_err(), "超长设备标识必须拒绝");
+        // 边界长度恰好允许。
+        let exact = "x".repeat(DEVICE_ID_MAX_LEN);
+        assert!(validate_device_id(&exact).is_ok());
     }
 }
