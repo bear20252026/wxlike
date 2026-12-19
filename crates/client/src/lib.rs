@@ -866,16 +866,24 @@ mod security_tests {
         let root = unique_dir("root");
         let inside = root.join("ok.bin");
         std::fs::write(&inside, b"hello").expect("write");
-        let bytes = read_local_file_under_roots(inside.to_str().unwrap(), &[root.clone()], 1024)
-            .expect("根内文件应可读");
+        let bytes = read_local_file_under_roots(
+            inside.to_str().unwrap(),
+            std::slice::from_ref(&root),
+            1024,
+        )
+        .expect("根内文件应可读");
         assert_eq!(bytes, b"hello");
 
         // 根外真实文件拒绝。
         let outside_dir = unique_dir("outside");
         let outside = outside_dir.join("secret.bin");
         std::fs::write(&outside, b"secret").expect("write");
-        let err = read_local_file_under_roots(outside.to_str().unwrap(), &[root.clone()], 1024)
-            .unwrap_err();
+        let err = read_local_file_under_roots(
+            outside.to_str().unwrap(),
+            std::slice::from_ref(&root),
+            1024,
+        )
+        .unwrap_err();
         assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
 
         // `..` 逃逸到根外拒绝（canonicalize 后前缀不匹配）。用真实的根外目录名
@@ -884,8 +892,12 @@ mod security_tests {
         std::fs::write(&escape, b"x").expect("write");
         let outside_name = outside_dir.file_name().expect("dir name");
         let tricky = root.join("..").join(outside_name).join("escape.bin");
-        let err = read_local_file_under_roots(tricky.to_str().unwrap(), &[root.clone()], 1024)
-            .unwrap_err();
+        let err = read_local_file_under_roots(
+            tricky.to_str().unwrap(),
+            std::slice::from_ref(&root),
+            1024,
+        )
+        .unwrap_err();
         assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
 
         // 根内的 `..` 规范化后仍在根内，应允许（不误伤合法相对路径）。
@@ -893,8 +905,12 @@ mod security_tests {
         std::fs::create_dir_all(&inner_sub).expect("mkdir sub");
         let still_inside = root.join("sub/../ok.bin");
         assert!(
-            read_local_file_under_roots(still_inside.to_str().unwrap(), &[root.clone()], 1024)
-                .is_ok(),
+            read_local_file_under_roots(
+                still_inside.to_str().unwrap(),
+                std::slice::from_ref(&root),
+                1024
+            )
+            .is_ok(),
             "根内 .. 规范化后应允许"
         );
 
@@ -913,7 +929,8 @@ mod security_tests {
         let link = root.join("link");
         symlink(&secret, &link).expect("symlink");
         let err =
-            read_local_file_under_roots(link.to_str().unwrap(), &[root.clone()], 1024).unwrap_err();
+            read_local_file_under_roots(link.to_str().unwrap(), std::slice::from_ref(&root), 1024)
+                .unwrap_err();
         assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
         std::fs::remove_dir_all(&root).expect("cleanup root");
         std::fs::remove_dir_all(&outside).expect("cleanup outside");
@@ -925,7 +942,8 @@ mod security_tests {
         let big = root.join("big.bin");
         std::fs::write(&big, vec![0u8; 11]).expect("write");
         let err =
-            read_local_file_under_roots(big.to_str().unwrap(), &[root.clone()], 10).unwrap_err();
+            read_local_file_under_roots(big.to_str().unwrap(), std::slice::from_ref(&root), 10)
+                .unwrap_err();
         assert!(err.contains("LOCAL_FILE_TOO_LARGE"), "{err}");
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
@@ -934,8 +952,12 @@ mod security_tests {
     fn missing_file_inside_root_is_not_found() {
         let root = unique_dir("missing");
         let missing = root.join("nope.bin");
-        let err = read_local_file_under_roots(missing.to_str().unwrap(), &[root.clone()], 1024)
-            .unwrap_err();
+        let err = read_local_file_under_roots(
+            missing.to_str().unwrap(),
+            std::slice::from_ref(&root),
+            1024,
+        )
+        .unwrap_err();
         assert!(err.contains("MEDIA_PART_FILE_NOT_FOUND"), "{err}");
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
