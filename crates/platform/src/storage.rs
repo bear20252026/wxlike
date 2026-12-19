@@ -185,11 +185,11 @@ fn mask_pg_url(url: &str) -> String {
 /// 用的连接池。等 repo 全量改造时，再让 `Db` 持有它并统一 `acquire()` 的返回类型。
 ///
 /// 端口方法目前是同步 trait；sqlx 是异步 API，所以这里在专属 runtime 上
-/// `block_on`。生产调用点经 `Db::blocking` 的 `spawn_blocking` 线程进入（普通
-/// 线程，走零额外线程的直连路径）；[`PostgresPool::block_on`] 也兼容在 tokio
-/// multi-thread / current-thread runtime 内被直接调用的场景（经作用域线程桥接，
-/// 见 `block_on_dedicated`），但 async 任务里直接调同步 repo 仍会占用线程，
-/// 生产路径应优先走 `Db::blocking`。
+/// `block_on`。生产调用点经 `Db::offload_port` / `Db::blocking` 的 `spawn_blocking`
+/// 线程进入（普通线程，走零额外线程的直连路径）；[`PostgresPool::block_on`] 也兼容
+/// 在 tokio multi-thread runtime 内被直接调用（`block_in_place` 路径）与
+/// current-thread runtime（scoped 线程兜底，见 `block_on_dedicated`）。async 任务里
+/// 直接调同步 repo 仍会占用 worker，生产路径应优先走 `Db::offload_port`。
 pub struct PostgresPool {
     pool: PgPool,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -198,32 +198,39 @@ pub struct PostgresPool {
 /// 同步阻塞桥：把一个 future 驱动到**专属** [`tokio::runtime::Runtime`] 上，
 /// 兼容普通线程、tokio multi-thread 与 current-thread runtime 三种调用上下文。
 ///
-/// # 为什么不用 `tokio::task::block_in_place`
-///
-/// `block_in_place` 只在 multi-thread runtime 的 worker 上可用，current-thread
-/// runtime 下直接 panic；而 `Runtime::block_on` / `Handle::block_on` 在已有
-/// runtime 进入的线程上会因 `enter_runtime` 检测到嵌套而 panic（"Cannot start a
-/// runtime from within a runtime"）。
-///
-/// # 分流策略（fail-safe，不 panic、不嵌套 runtime、不死锁）
+/// # 分流策略（fail-safe，不 panic、不嵌套 runtime、不每次起线程）
 ///
 /// * 无当前 runtime（`Handle::try_current` 为 `Err`，即生产 `spawn_blocking`
 ///   线程或同步 `#[test]`）：直接 `runtime.block_on(future)`，零额外线程。
-/// * 已在 tokio runtime 内（multi-thread 或 current-thread）：当前 worker 不能再
-///   `block_on`，也不能用 `block_in_place`；改为在 [`std::thread::scope`] 里起一条
-///   临时线程，由它在专属 runtime 上 `block_on(future)`，调用线程 `join` 等待。
-///   scoped 线程允许借用调用栈上的非 `'static` 数据（如 `&PgPool`、
-///   `&mut PgConnection`），故无需把 future 克隆成 `'static`；调用方线程只是阻塞在
-///   std `join` 上、不轮询调用方 runtime，因此 current-thread 下也不会与被冻结的
-///   executor 死锁。future 的 IO 由专属 runtime 驱动，与调用方 runtime 解耦。
+/// * 当前在 **multi-thread** runtime 的 worker 上：用
+///   [`tokio::task::block_in_place`] 把当前 worker 临时切到阻塞区，再在专属
+///   runtime 上 `block_on`。`block_in_place` 会先 `exit_runtime` 退出调用方
+///   runtime 的进入上下文，因此在**另一个**专属 runtime 上 `block_on` 不会触发
+///   "Cannot start a runtime from within a runtime"；也不再像旧实现那样每条 SQL
+///   都 `std::thread::scope` 新起一个 OS 线程（#652 HIGH 5 线程风暴）。
+/// * 当前在 **current-thread** runtime（`runtime_flavor() == CurrentThread`，
+///   典型为默认 `#[tokio::test]`）：`block_in_place` 在此 flavor 会 panic，
+///   只能走必要的 fail-safe 线程桥——在 [`std::thread::scope`] 里起一条临时
+///   线程驱动专属 runtime，调用线程 `join` 等待。这是测试 / current-thread
+///   兜底；生产 multi-thread 路径不经过这里。scoped 线程允许借用调用栈上的非
+///   `'static` 数据（如 `&PgPool`、`&mut PgConnection`），无需把 future 克隆成
+///   `'static`；调用方线程阻塞在 std `join` 上、不轮询调用方 runtime，因此
+///   current-thread 下也不会与被冻结的 executor 死锁。
 fn block_on_dedicated<F>(runtime: &tokio::runtime::Runtime, future: F) -> F::Output
 where
     F: Future + Send,
     F::Output: Send,
 {
-    if tokio::runtime::Handle::try_current().is_err() {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        // 无 runtime：spawn_blocking 线程 / 同步测试线程，直接驱动专属 runtime。
         return runtime.block_on(future);
+    };
+    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+        // multi-thread worker：block_in_place 退出调用方 runtime 上下文后，
+        // 在专属 runtime 上阻塞驱动；不嵌套 runtime、不新建 OS 线程。
+        return tokio::task::block_in_place(|| runtime.block_on(future));
     }
+    // current-thread 兜底：block_in_place 不可用，scoped 线程桥驱动专属 runtime。
     std::thread::scope(|scope| {
         scope
             .spawn(|| runtime.block_on(future))
@@ -257,8 +264,8 @@ impl PostgresPool {
 
     /// 在专属 runtime 上执行一个 sqlx future。
     ///
-    /// #636 P2：不再依赖 `tokio::task::block_in_place`（它在 current-thread
-    /// runtime 下会 panic）。分流与 fail-safe 桥接见 `block_on_dedicated`。
+    /// 分流：无 runtime 直连；multi-thread runtime 走 `block_in_place`；
+    /// current-thread runtime 走 scoped 线程兜底。详见 `block_on_dedicated`。
     /// future 与输出都要求 `Send`：sqlx 查询 future 与 `()` 均满足。
     pub fn block_on<F>(&self, future: F) -> F::Output
     where
@@ -359,7 +366,7 @@ impl PostgresPool {
             .map_err(pg_bridge_error)?;
         if let Err(begin_err) = self.block_on(sqlx::query("BEGIN").execute(&mut *conn)) {
             // BEGIN 失败也要在 Tokio 上下文归还连接，避免裸 drop 触发 sqlx panic（#635 P2）。
-            self.block_on(async move { drop(conn) });
+            self.return_pool_connection(conn);
             return Err(pg_bridge_error(begin_err));
         }
         let tx = Mutex::new(conn);
@@ -371,37 +378,65 @@ impl PostgresPool {
         // 而不是在 unwind 中于无 runtime 的线程 drop（#635 P2）。panic 清理后原样恢复。
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&port)));
         drop(port);
-        // 无论正常返回还是 panic，都把连接从 Mutex 取出；毒锁也恢复其内部连接以便清理。
+        // 无论正常返回还是 panic，都把连接从 Mutex 取出。毒锁只用于取出连接做
+        // 清理（#657：不把毒锁恢复当业务成功）；panic 路径随后原样 resume。
         let mut conn = match tx.into_inner() {
             Ok(c) => c,
             Err(poisoned) => poisoned.into_inner(),
         };
         match outcome {
             Ok(out) => {
-                let finish = match &out {
-                    Ok(_) => self.block_on(sqlx::query("COMMIT").execute(&mut *conn)),
-                    Err(_) => self.block_on(sqlx::query("ROLLBACK").execute(&mut *conn)),
-                };
-                // `PoolConnection` 的 Drop 要回池，sqlx 需要 Tokio 上下文；必须在
-                // block_on 里释放，否则测试线程/同步调用方会 panic。
-                self.block_on(async move { drop(conn) });
-                match out {
-                    Ok(value) => {
-                        finish.map_err(pg_bridge_error)?;
-                        Ok(value)
-                    }
-                    Err(err) => {
-                        let _ = finish;
-                        Err(err)
-                    }
-                }
+                let result = self.finish_tx(&mut conn, out);
+                self.return_pool_connection(conn);
+                result
             }
             Err(payload) => {
                 // 闭包 panic：尽力 ROLLBACK，再在 runtime 上下文归还连接，随后恢复 panic。
-                let _ = self.block_on(sqlx::query("ROLLBACK").execute(&mut *conn));
-                self.block_on(async move { drop(conn) });
+                self.rollback_after_panic(&mut conn);
+                self.return_pool_connection(conn);
                 std::panic::resume_unwind(payload);
             }
+        }
+    }
+
+    /// 归还池连接：`PoolConnection` 的 Drop 会 `rt::spawn` 归还，必须在 Tokio
+    /// 上下文内 drop，否则 sqlx 会 panic（#635 P2）。
+    fn return_pool_connection(&self, conn: PoolConnection<Postgres>) {
+        self.block_on(async move { drop(conn) });
+    }
+
+    /// 事务收尾：业务 `Ok` → COMMIT；业务 `Err` → ROLLBACK。
+    ///
+    /// * COMMIT 失败时显式再发一次 ROLLBACK 兜底（PG 在 COMMIT 报错后通常已中止
+    ///   事务，但不能依赖连接归还时的隐式清理）；ROLLBACK 自身失败只记录日志，
+    ///   **保留原始 COMMIT 错误**，不吞掉、不替换。
+    /// * 业务 `Err` 时执行 ROLLBACK；ROLLBACK 失败只记录，**不覆盖原业务错误**。
+    fn finish_tx<T>(&self, conn: &mut PoolConnection<Postgres>, outcome: Result<T>) -> Result<T> {
+        match outcome {
+            Ok(value) => {
+                if let Err(commit_err) = self.block_on(sqlx::query("COMMIT").execute(&mut **conn)) {
+                    let rollback = self.block_on(sqlx::query("ROLLBACK").execute(&mut **conn));
+                    if let Err(rb_err) = rollback {
+                        tracing::warn!(error = %rb_err, "postgres ROLLBACK after failed COMMIT");
+                    }
+                    return Err(pg_bridge_error(commit_err));
+                }
+                Ok(value)
+            }
+            Err(business_err) => {
+                let rollback = self.block_on(sqlx::query("ROLLBACK").execute(&mut **conn));
+                if let Err(rb_err) = rollback {
+                    tracing::warn!(error = %rb_err, "postgres ROLLBACK failed after business error");
+                }
+                Err(business_err)
+            }
+        }
+    }
+
+    /// panic 路径的尽力 ROLLBACK：失败只记录，随后由调用方 resume 原 panic。
+    fn rollback_after_panic(&self, conn: &mut PoolConnection<Postgres>) {
+        if let Err(rb_err) = self.block_on(sqlx::query("ROLLBACK").execute(&mut **conn)) {
+            tracing::warn!(error = %rb_err, "postgres ROLLBACK after panic");
         }
     }
 }
@@ -1128,8 +1163,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn block_on_dedicated_inside_multi_thread_runtime() {
-        // 调用线程已在 tokio multi-thread runtime 内（Ok 分支）：
-        // 经作用域线程在专属 runtime 驱动，不依赖 block_in_place。
+        // 调用线程已在 tokio multi-thread runtime 内：走 block_in_place 路径，
+        // 在专属 runtime 上驱动 future，不新建 OS 线程、不嵌套 runtime。
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -1148,8 +1183,8 @@ mod tests {
 
     #[tokio::test]
     async fn block_on_dedicated_inside_current_thread_runtime_does_not_panic() {
-        // 默认 #[tokio::test] 是 current-thread：旧 block_in_place 桥会 panic，
-        // 新实现必须经 scoped 线程在专属 runtime 驱动并正常返回（无嵌套死锁）。
+        // 默认 #[tokio::test] 是 current-thread：block_in_place 在此 flavor 会
+        // panic，必须走 scoped 线程兜底在专属 runtime 驱动并正常返回（无嵌套死锁）。
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -1162,5 +1197,22 @@ mod tests {
             .join()
             .expect("drop rt");
         assert_eq!(out, "ok");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_on_dedicated_multi_thread_path_propagates_panic() {
+        // multi-thread 路径（block_in_place）必须保留 panic 传播语义：future panic
+        // 应原样冒泡到调用方，而不是被线程桥吞掉。
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_on_dedicated(&rt, async { panic!("dedicated boom") });
+        }));
+        std::thread::spawn(move || drop(rt))
+            .join()
+            .expect("drop rt");
+        assert!(caught.is_err(), "future panic 必须传播");
     }
 }

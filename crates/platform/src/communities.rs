@@ -286,11 +286,13 @@ async fn create_thread_in_community(
     let actor = authed.user_id.clone();
     let title = body.title;
     let root_seq = body.root_seq;
-    let belongs = platform.channel_community(&channel)?;
+    // ADR-28：频道归属鉴权是同步读库，走 blocking pool；随后再 await async
+    // 的 create_thread（信箱 head_seq 端口），不把 async 方法塞进 sync offload。
+    let channel_for_check = channel.clone();
+    let belongs = offload(&platform, move |p| p.channel_community(&channel_for_check)).await?;
     if belongs.as_deref() != Some(id.as_str()) {
         return Err(ApiError::from(PlatformError::NotFound));
     }
-    // W1c：create_thread 已 async 化（端口 head_seq），鉴权读保留同步直调。
     let thread = platform
         .create_thread(&channel, &actor, root_seq, &title)
         .await?;
