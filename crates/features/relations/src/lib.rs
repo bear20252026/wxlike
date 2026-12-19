@@ -203,6 +203,16 @@ CREATE TABLE IF NOT EXISTS group_member_acs (
     PRIMARY KEY (group_id, user_id)
 );
 
+-- 方向 3（#571）群管理面规范表：平台已有同名表，这里同列 / 同类型 / 同主键 /
+-- 同索引，仅省略外键（规范 schema 不持有 users 表，与既有 groups/group_members
+-- 一致）。平台库上 `IF NOT EXISTS` 不重建、不改变 schema_snapshot.txt。
+CREATE TABLE IF NOT EXISTS group_announcement (
+    group_id   TEXT PRIMARY KEY,
+    text       TEXT NOT NULL DEFAULT '',
+    media_id   TEXT NOT NULL DEFAULT '',
+    pinned_by  TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
 -- 注销级联标签表（#571 方向 3）：平台 `repo::account::PURGE_DELETES_AFTER_RELATIONS`
 -- 开头 14 条 `"relations"` DELETE 面向的 13 张表（`video_follows` 有 user_id /
 -- creator 两个方向）。列、类型、NOT NULL、DEFAULT 与主键逐列对齐平台
@@ -216,6 +226,13 @@ CREATE TABLE IF NOT EXISTS group_mutes (
     until_ms  INTEGER NOT NULL,
     PRIMARY KEY (group_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS group_invites (
+    token      TEXT PRIMARY KEY,
+    group_id   TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gi_group ON group_invites(group_id);
 CREATE TABLE IF NOT EXISTS group_join_requests (
     group_id     TEXT NOT NULL,
     user_id      TEXT NOT NULL,
@@ -223,12 +240,15 @@ CREATE TABLE IF NOT EXISTS group_join_requests (
     requested_at INTEGER NOT NULL,
     PRIMARY KEY (group_id, user_id)
 );
-CREATE TABLE IF NOT EXISTS group_invites (
-    token      TEXT PRIMARY KEY,
-    group_id   TEXT NOT NULL,
-    created_by TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS group_mentions (
+    group_id          TEXT NOT NULL,
+    message_id        TEXT NOT NULL,
+    sender_id         TEXT NOT NULL,
+    mentioned_user_id TEXT NOT NULL,
+    created_at        INTEGER NOT NULL,
+    PRIMARY KEY (group_id, message_id, mentioned_user_id)
 );
+CREATE INDEX IF NOT EXISTS idx_gm_mention_user ON group_mentions(mentioned_user_id, created_at);
 CREATE TABLE IF NOT EXISTS community_members (
     community_id TEXT NOT NULL,
     user_id      TEXT NOT NULL,
@@ -321,7 +341,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     governance::migrate(conn)?;
     // 老库补 `starred` 列（存在才补）。
-    ensure_column(conn, "friends", "starred", "INTEGER NOT NULL DEFAULT 0")
+    ensure_column(conn, "friends", "starred", "INTEGER NOT NULL DEFAULT 0")?;
+    // 方向 3（#571）：群管理面平台专属列的规范补列，类型 / 默认值与平台迁移
+    // （migrate_groups_admin / migrate_group_members_version）逐字对齐；平台库
+    // 已由自身迁移补过，这里是幂等 no-op。
+    ensure_column(conn, "groups", "all_muted", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "groups", "approval", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(
+        conn,
+        "groups",
+        "members_version",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
 }
 
 /// 幂等补列：表名/列名/列定义只来自本 crate 的编译期常量，不接受用户输入。

@@ -169,10 +169,21 @@ pub(super) fn join(
     )?)
 }
 
+mod admin;
 mod members;
 mod permissions;
 mod profile;
+mod read;
 
+pub use admin::{
+    delete_group_member_mute_via, group_all_muted_via, group_announcement_via, group_invite_via,
+    group_join_approval_via, group_join_request_status_via, group_join_requests_via,
+    group_member_mute_until_via, group_mentions_for_user_via, insert_group_invite_via,
+    insert_group_mention_via, set_group_all_muted_via, set_group_join_approval_via,
+    update_group_join_request_status_via, upsert_group_announcement_via,
+    upsert_group_join_request_via, upsert_group_member_mute_via, GroupAnnouncementRow,
+    GroupInviteRow, GroupJoinRequestRow, GroupMentionRow,
+};
 pub use members::{
     delete_group_member_via, dissolve, insert_group_member_via, kick, leave,
     mark_group_dissolved_via, members, role_of, set_group_member_remark_via,
@@ -185,6 +196,13 @@ pub use profile::{
     add_members, common_group_ids_via, common_groups, create, groups_of, insert_group_row_via,
     may_invite, may_see, rename_group_via, set_group_visibility_via, set_visibility,
     shares_active_group_via,
+};
+pub use read::{
+    group_admin_count_via, group_exists_via, group_has_member_via, group_header_via,
+    group_ids_of_user_via, group_member_count_via, group_member_ids_via, group_member_role_via,
+    group_members_page_via, group_members_version_via, group_members_via, group_meta_via,
+    group_owner_via, group_summary_via, members_page_sql_via, GroupHeaderRow, GroupMemberRow,
+    GroupMetaRow, GroupSummaryRow,
 };
 
 pub(in crate::group) use permissions::{forget_member_acs, stored_member_acs, upsert_member_acs};
