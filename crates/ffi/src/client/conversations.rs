@@ -2,6 +2,7 @@
 //!
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
+use super::panic_guard::catch_result;
 use super::*;
 
 #[uniffi::export]

@@ -42,7 +42,7 @@ mod refresh;
 pub(crate) mod translation;
 
 use mappers::*;
-use panic_guard::{catch_or, catch_result, catch_unwind_result};
+use panic_guard::catch_or;
 use pump::*;
 
 // 补发节拍与单轮批量（BUSY_TICK/IDLE_TICK/FLUSH_BATCH）统一定义在

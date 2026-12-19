@@ -3,6 +3,7 @@
 //! 由 `client/mod.rs` 按职责机械拆出；`#[uniffi::export]` 导出方法按域组织，
 //! 入参形状随 clippy 参数上限收敛为 Record（见 [`WxlikeClient::favorite_message`]）。
 
+use super::panic_guard::catch_result;
 use super::*;
 
 #[uniffi::export]

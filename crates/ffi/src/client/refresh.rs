@@ -14,6 +14,7 @@ use wxlike_client_core::refresh_kernel::{
     RefreshTicket, RotatedCredential, RotatedRetry,
 };
 
+use super::panic_guard::catch_result;
 use super::*;
 use crate::types::SessionRefreshResult;
 

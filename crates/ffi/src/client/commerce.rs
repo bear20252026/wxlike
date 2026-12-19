@@ -20,6 +20,7 @@ use crate::types::{
     FfiStatementPage, FfiTransfer, FfiTransferDraft, FfiWalletBalance,
 };
 
+use super::panic_guard::catch_result;
 use super::WxlikeClient;
 
 const ACTIONS_PATH: &str = "/api/v1/commerce/actions";

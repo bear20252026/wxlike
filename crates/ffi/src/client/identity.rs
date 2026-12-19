@@ -2,6 +2,7 @@
 //!
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
+use super::panic_guard::{catch_or, catch_result};
 use super::*;
 
 /// 仅当字符串 trim 后非空时，把它作为 JSON 字符串字段写入 body；空串/纯空白跳过。

@@ -2,6 +2,7 @@
 //!
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
+use super::panic_guard::catch_result;
 use super::*;
 
 /// 语音波形采样格数（服务端校验恰好 40 格、每格 0..=100）。

@@ -5,6 +5,7 @@
 //! 事件 JSON 帧（沿用 `CoreHandle` 的 `EventSink` 回调与专用分发线程）、
 //! 入站消息写入本地渲染缓存。
 
+use super::panic_guard::{catch_or, catch_result};
 use super::*;
 
 use crate::types::RealtimeInfo;

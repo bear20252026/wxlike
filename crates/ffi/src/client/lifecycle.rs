@@ -2,6 +2,7 @@
 //!
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
+use super::panic_guard::{catch_or, catch_result};
 use super::*;
 
 /// 一次性清理旧版本写入未加密 SQLite 的凭证明文（issue #514 P0-2）。

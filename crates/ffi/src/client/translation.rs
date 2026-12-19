@@ -32,6 +32,8 @@ use wxlike_translation::{
     TranslationMode, UreqTransport,
 };
 
+use super::panic_guard::{catch_or, catch_unwind_result};
+
 /// FFI 翻译错误。`code` 为稳定机器码，`detail` 为可直接展示的静态中文文案。
 /// 字段名不能用 `message`：uniffi 生成的 Kotlin 异常类会与 `Throwable.message` 冲突。
 #[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
