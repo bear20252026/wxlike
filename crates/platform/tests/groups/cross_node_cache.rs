@@ -7,8 +7,6 @@
 //!
 //! 同文件还覆盖并发读线程与写线程交错时不 panic、写停后两节点最终名单一致。
 
-use super::*;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 

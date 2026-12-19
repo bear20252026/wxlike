@@ -614,7 +614,7 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
     // alice 两条活跃状态：旧 rowid 先插、新 rowid 后插；feed 每人只留最新一条。
     seed_status(
         &st,
-        "a-old",
+        "a000000000000001",
         &alice,
         "friends",
         "alice-old",
@@ -624,7 +624,7 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
     );
     seed_status(
         &st,
-        "a-new",
+        "a000000000000002",
         &alice,
         "friends",
         "alice-new",
@@ -634,7 +634,7 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
     );
     seed_status(
         &st,
-        "b-1",
+        "b000000000000001",
         &bob,
         "friends",
         "bob-own",
@@ -642,12 +642,15 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
         future,
         None,
     );
-    seed_status_reaction(&st, "a-new", &bob, now);
+    seed_status_reaction(&st, "a000000000000002", &bob, now);
 
     let alice_feed = ok(&app, req("GET", "/api/statuses", None, Some(&at))).await;
     assert_eq!(
         feed_ids(&alice_feed),
-        vec!["a-new".to_string(), "b-1".to_string()],
+        vec![
+            "a000000000000002".to_string(),
+            "b000000000000001".to_string()
+        ],
         "alice sees own latest + friend bob, updated_at DESC"
     );
     let a_new = &alice_feed["items"][0];
@@ -661,13 +664,16 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
     let bob_feed = ok(&app, req("GET", "/api/statuses", None, Some(&bt))).await;
     assert_eq!(
         feed_ids(&bob_feed),
-        vec!["a-new".to_string(), "b-1".to_string()]
+        vec![
+            "a000000000000002".to_string(),
+            "b000000000000001".to_string()
+        ]
     );
     let a_new_bob = bob_feed["items"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|i| i["id"] == "a-new")
+        .find(|i| i["id"] == "a000000000000002")
         .unwrap();
     assert_eq!(a_new_bob["reactions"], 1);
     assert_eq!(a_new_bob["my_reaction"], true, "bob reacted");
@@ -675,7 +681,7 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|i| i["id"] == "b-1")
+        .find(|i| i["id"] == "b000000000000001")
         .unwrap();
     assert_eq!(b_own["my_reaction"], false);
 
