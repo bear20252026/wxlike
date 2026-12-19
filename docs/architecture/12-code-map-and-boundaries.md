@@ -24,14 +24,61 @@
 
 ---
 
+## 0.2 2026-12-19 现状复核（基座 `main=f4f28a47` + 本分支 #639 守卫提交；未改 Android/桌面源码）
+
+> 本节全部数字由 `git ls-files` / `wc -l` / `grep` 与纯 Python 静态扫描实测（**未运行 cargo/编译**）。
+> §3、§8 中 2026-12-13 快照的旧数字若与本节冲突，**以本节为准**。
+
+### 0.2.1 Android（`apps/mobile-android`）
+
+- 跟踪 `.kt` 共 **263** 个，其中 `apps/mobile-android` 下 **261** 个、合计 **38,691 行**（§0.0 在 `230a187` 为 260 个 / 38,570 行）。
+- `ui/` 子树 **177 个 `.kt`、28,221 行**。
+- **`PagesA.kt` 与 `旧D合集.kt` 已不存在**；现存合集文件为 `ui/v2/pages/PagesB.kt`（285 行）、`PagesC.kt`（196）、`PagesE.kt`（73）、`PagesF.kt`（55），真实页面已按 feature 拆到 `ui/v2/pages/{auth,cards,chat,contacts,discover,favorites,money,profile,search,settings,status,stickers}/` 与一批顶层页面文件（`ChatsPage.kt` 458、`IntegrationMatrix.kt` 472、`SearchPageV2.kt` 490、`money/TransferFlowWidgets.kt` 488、`money/RedPacketFlowPage.kt` 436 等）。`ui/v2/pages` 下最大文件 490 行，**已无 >600 行的页面文件**（D7 基本落地）。
+- **UI 层直连 FFI 收敛到 8 个文件**（旧 §3 快照为 15 个；统计范围 `.../mobile/ui` 下 `import uniffi.wxlike_ffi`）：
+  - `ui/v2/feature/call/AndroidHttpCallSignalingGateway.kt`、`CallModels.kt`、`CallScreen.kt`、`CallViewModel.kt`
+  - `ui/v2/feature/favorites/FavoritesSendScreen.kt`
+  - `ui/v2/pages/discover/DiscoverLogic.kt`
+  - `ui/v2/pages/search/SearchPageV2.kt`、`SearchViewModel.kt`
+  - 这 8 个是 R1（`ui` 不得 import FFI）的现存待收敛清单，call/search/favorites/discover 为重点。
+- **ViewModel 已落地**：`ui/` 下 **15 个文件**定义 `class *ViewModel`（旧快照"v2 没有 ViewModel"已过时）；21 个文件提及 `ViewModel`。
+- 图标：`ui/v2/components/WxIcons.kt` **1,690 行**（旧快照 1,195，仍是最大 UI 文件）、`WxIconsV4.kt` 309 行；`WxBrandIcons.kt` 已不在跟踪集（D9 的"三套图标"现为两个文件，`WxIconsV4` 仍作内部实现）。
+- 旧双轨 UI 已删除：`ui/AppNav.kt`、`ui/chat/`、`ui/conversations/`、`ui/login/` 均不存在（§4.3 描述的旧轨道交叉引用已随删除消除）。
+- 导航：`ui/v2/WxNav.kt` 447 行、含 66 处 `WxPage.` 引用（手写 `when` 仍在，类型化目的地 D8 尚未完成；此处不把引用数等同于路由数）。
+- 设计值：`ui/` 下硬编码 `.dp` 出现 **1,659 处**（`grep -oE '[0-9]+\.dp'`，旧快照"500+"口径偏小，仅作量级参考）。
+- 过渡实现仍在：`data/CoreRepository.kt` 487 行、`core/session/SessionRefreshCoordinator.kt` 273 行（与 §0.1 的"过渡适配层"定位一致，不得背书为独立业务真值）。
+
+### 0.2.2 桌面（`apps/desktop-web`）
+
+- **`win/service/app-service.ts` 已从旧快照的 1,845 行拆为 184 行装配门面**：仅组合 `auth/conversation/message/contact/settings/events` 六个 domain controller 与 DomainStore 并 re-export；领域实现落在同目录 `*-domain.ts`（`commerce.ts` 537、`bill-stats.ts` 318、`win-bridge.ts` 305、`domain-types.ts` 277、`message-domain.ts` 271、`auth-domain.ts` 228、`contact-domain.ts` 205、`events-domain.ts` 192、`conversation-domain.ts` 192 等；非测试 `service/*.ts` 合计约 4,100 行）。
+- **生产页面直连传输层已清零**：`win/pages` 下引用 `getWinCoreClient` 的 10 个文件全部是 `*.test.tsx`，**非测试页面 0 处**；页面取数走 `useDesktopAppService()`/`getDesktopAppService()`，桥能力走 `getWinBridgeApi()`（见 `app-service.ts` 头注释）。
+- 仍真实存在的大文件热点（生产源码，按行数）：
+  - `shell/adapters/fixture/fixture-core.ts` **1,399 行**（fixture 适配器，非页面）
+  - `win/pages/settings/settings-real.tsx` **928 行**
+  - `win/pages/chat/group-settings.tsx` **843 行**
+  - `win/pages/contacts/contacts-real.tsx` 813、`win/pages/moments/moments-real.tsx` 668、`win/pages/chat/messages.tsx` 630、`win/pages/overlays.tsx` 598、`shell/core-contract.ts` 575、`win/pages/favorites/favorites-real.tsx` 549、`win/service/commerce.ts` 537、`win/pages/settings.tsx` 492。
+  - （`lib/core-transport.test.ts` 1,377 行为测试文件，不计入生产热点。）
+
+### 0.2.3 跨包回环引用（静态启发式，非编译器结论）
+
+- **Android Kotlin 包级回环：0**。解析 `com.wxlike.mobile` 下每个 `.kt` 的 `package` 与 `import com.wxlike.mobile.*`，在 depth2/depth3 包粒度建有向图求强连通分量，未发现回环 SCC。
+- **桌面 TS 文件级相对 import 回环：0**（解析 `apps/desktop-web/src` 下 `from './...'`，文件级 SCC 为空）。
+- 粗粒度目录（depth2）下 `win/pages ↔ win/shell ↔ win/demo ↔ win/macos ↔ win/theme.tsx` 存在互相 import，属**目录级耦合信号**而非文件级环；后续可按"页面只依赖 service/桥、不反向依赖 shell/demo"继续收敛。
+- 说明：以上仅覆盖显式相对/包名 import，未做 Kotlin/TS 编译器级类型解析；Rust crate 层回环由 `scripts/dep_graph_guard.py` 与 `FORBIDDEN_EDGES` 守卫（#639 已补 `wxlike-client-core`/`wxlike-types`/`wxlike-transport-client` 反向禁边）。
+
+### 0.2.4 Rust 侧规模参考
+
+- `crates/platform` 约 **64,606 行**（旧 §8 写 61k，仍为最大业务 crate，按 `identity/messaging/social/commerce/content/media` 拆子模块的方向不变）；`crates/ffi` 约 **9,303 行**（只做类型投影与生命周期）。
+
+---
+
 ## 0. 一句话结论
 
 WxLike 不是没有架构，而是**四端各自长出了一套局部架构，且新旧两轨没有收敛**。
 
-- Rust 服务端/FFI：分层基本成立，主要问题是 `platform` 过大、契约未成为客户端真值。
-- Android：分层骨架存在，但表现层已经出现“上帝文件 + 页面直连 FFI + 新旧 UI 交叉引用”。
-- 桌面：`app-service.ts` 继续膨胀，页面绕过 service 直连 transport 的旧问题仍在。
-- 当前最该做的不是加页面，而是**把 Android 表现层和契约边界收清楚**。
+- Rust 服务端/FFI：分层基本成立，主要问题是 `platform` 过大（约 64.6k 行）、契约未成为客户端真值。
+- Android：分层骨架成立；2026-12-19 上帝合集 `PagesA/旧D` 与旧双轨 UI 已删、ViewModel 已落地，但仍有 **8 个 UI 文件直连 FFI**、`WxIcons.kt` 1,690 行等收口项（见 §0.2.1）。
+- 桌面：`app-service.ts` 已拆为 184 行门面、生产页面零直连传输；剩余热点是 `fixture-core.ts`/`settings-real.tsx`/`group-settings.tsx` 等大文件（见 §0.2.2）。
+- 当前最该做的不是加页面，而是**把 Android 表现层剩余 8 个 FFI 直连点和桌面大文件热点收清楚**。
 
 ---
 
@@ -148,6 +195,8 @@ com.wxlike.mobile
 
 ## 3. 当前 Android 代码地图
 
+> **2026-12-19 复核：本节表格与量化快照是 2026-12-13 历史地图；最新实测以 [§0.2.1](#021-androidappsmobile-android) 为准。** 其中 `PagesA.kt`/`旧D合集.kt` 已删除、UI FFI import 已从 15 降到 8、ViewModel 已落地、旧双轨 UI 已删。
+
 | 包/文件 | 当前职责 | 问题 |
 |---|---|---|
 | `MainActivity.kt` | 只挂 `WxV2Root` | 入口本身干净 |
@@ -158,27 +207,30 @@ com.wxlike.mobile
 | `ui/chat/voice/*` | 新语音组件 | 放在旧 `ui/chat` 命名空间，实际被 v2 使用 |
 | `ui/share/*` | 系统分享入口 | 新功能，独立 Activity，可保留 |
 | `ui/v2/WxNav.kt` | 手写页面栈 + 46 路由 `when` | 路由集中但类型弱，新增页面要改三处 |
-| `ui/v2/pages/PagesA.kt` | ChatPage、ContactsPage、ProfilePage、NewFriendsPage | 2191 行，ChatPage 单页 30+ 个 `remember` |
-| `ui/v2/pages/旧D合集.kt` | 设置/钱包/表情等页面 | 1219 行，多页面混居 |
+| `ui/v2/pages/PagesA.kt` | 【2026-12-19 已删除】原 ChatPage/ContactsPage/ProfilePage/NewFriendsPage 合集 | 旧 2,191 行上帝文件；已拆为 `PagesB/C/E/F.kt` 小合集 + `pages/{chat,contacts,profile,...}/`，见 §0.2.1 |
+| `ui/v2/pages/旧D合集.kt` | 【2026-12-19 已删除】原设置/钱包/表情合集 | 旧 1,219 行；已按 feature 拆到 `pages/settings`、`pages/money`、`pages/stickers` 等，见 §0.2.1 |
 | `ui/v2/pages/money/*` | 钱包/转账/红包 | 半成品与真实流程混在一起，尚未编译通过 |
 | `ui/v2/components/*` | 主题、按钮、图标、聊天控件 | 组件多，图标分三套，设计值散落 |
 | `ui/v2/pages/IntegrationMatrix.kt` | 能力矩阵 | 适合保留为验收台账，不应承载运行时逻辑 |
 
-当前量化快照：
+当前量化快照（**2026-12-19 实测，基座 f4f28a47；历史 2026-12-13 数字见 §0.0/§0.2**）：
 
-- Android Kotlin 约 **19,345 行**。
-- `PagesA.kt` **2,191 行**；`旧D合集.kt` **1,219 行**；`WxComponents.kt` **1,008 行**；`WxIcons.kt` **1,195 行**。
-- `WxPage` **46 个路由**。
-- **15 个 UI 文件**直接 `import uniffi.wxlike_ffi.*`。
-- v2 **没有 ViewModel**；已引入 `lifecycle-viewmodel-compose` 但未使用。
-- `tools/codegen/out/kotlin/Contract.kt` 已生成，但 Android 无任何引用。
-- 页面内直接写死的 `.dp` 有 **500+ 处**。
-- 当前工作树至少 **92 个已跟踪文件修改、约 8,000 行新增**，另有二十多个未跟踪 Kotlin 文件。
-- 上次整包编译失败在生成的 FFI 文件（未闭合注释/类型缺失），不是单页业务错误。
+- Android Kotlin 跟踪文件 **261 个 / 38,691 行**（`apps/mobile-android`）；`ui/` 子树 **177 个 / 28,221 行**。
+- `PagesA.kt`、`旧D合集.kt` **已删除**；现存 `PagesB/C/E/F.kt` 分别 285/196/73/55 行，页面按 feature 拆分，`ui/v2/pages` 最大文件 490 行。
+- 最大 UI 文件为 `components/WxIcons.kt` **1,690 行**、`components/WxButtons.kt` 627 行、`ui/share/ShareCompose.kt` 543 行；`WxIconsV4.kt` 309 行，`WxBrandIcons.kt` 已删除。
+- `WxNav.kt` 447 行、66 处 `WxPage.` 引用（手写 `when` 仍在，D8 类型化目的地未完成）。
+- **8 个 UI 文件**直接 `import uniffi.wxlike_ffi.*`（清单见 §0.2.1；旧快照 15 个）。
+- **15 个文件**定义 `class *ViewModel`（旧快照"v2 没有 ViewModel"已过时）。
+- `tools/codegen/out/kotlin/Contract.kt` 已生成；Android 侧引用情况以 `scripts/mobile/verify-bindings.mjs` 与契约校验为准（本节不重复断言）。
+- `ui/` 下硬编码 `.dp` 约 **1,659 处**（`grep -oE '[0-9]+\.dp'`，量级参考）。
+- 旧双轨 `ui/AppNav.kt`、`ui/chat/`、`ui/conversations/`、`ui/login/` **已删除**（§4.3 旧轨道交叉引用随之消除）。
+- 2026-12-13 快照中的"92 个已跟踪文件修改/约 8,000 行新增/整包编译失败在生成 FFI 文件"是当时未提交工作树状态，**不再代表当前 worktree**；当前分支仅含 #638/#639 守卫与文档提交，未改 Android 源码。
 
 ---
 
 ## 4. 当前最清楚的五个“乱点”
+
+> **2026-12-19 复核：4.1 的 `PagesA.kt`/`旧D合集.kt` 上帝文件与 4.3 的旧 UI 双轨（`ui/AppNav`、`ui/chat`、`ui/conversations`、`ui/login`）均已删除，相关乱点已消解；当前剩余热点见 §0.2.1（UI 层 8 个 FFI import、`WxIcons.kt` 1,690 行）与 §0.2.2（桌面 `fixture-core.ts`/`settings-real.tsx`/`group-settings.tsx`）。以下保留为历史问题画像。**
 
 ### 4.1 上帝页面
 
@@ -247,6 +299,8 @@ UI 直接使用 `FfiFriend`、`ChatMessage`、`FfiTransfer` 等生成类型。
 ---
 
 ## 6. 页面迁移映射
+
+> **2026-12-19 复核：下表中 `PagesA.kt`/`旧D合集.kt` 的拆分已基本完成（现存 `PagesB/C/E/F.kt` 小合集 + `pages/<feature>/`，见 §0.2.1）；`ui/chat/voice/*`、`ui/share/*` 与旧 `AppNav`/`ChatScreen` 等的最终归属以当前源码为准，旧 `AppNav`/`ui/chat`/`ui/conversations`/`ui/login` 已删除。下表保留为迁移设计对照。**
 
 | 当前 | 目标 feature | 迁移方式 |
 |---|---|---|
@@ -322,13 +376,15 @@ UI 直接使用 `FfiFriend`、`ChatMessage`、`FfiTransfer` 等生成类型。
 
 ### 桌面
 
-- `apps/desktop-web/src/win/service/app-service.ts` 当前 1,845 行，按域拆成 `chat-service`、`contacts-service`、`money-service`、`settings-service`。
-- 页面禁止直接 `getWinCoreClient()`；统一走 service。
-- `core-contract.ts` 的 action id 与 `contracts/` 对齐，不再手写第二份真值。
+- `apps/desktop-web/src/win/service/app-service.ts` **2026-12-19 仅 184 行**，已是装配门面：组合 `auth/conversation/message/contact/settings/events` 六个 `*-domain.ts` controller 与 DomainStore 并 re-export（非测试 `service/*.ts` 合计约 4,100 行；另有 `commerce.ts` 537、`bill-stats.ts` 318、`win-bridge.ts` 305 等）。旧快照"1,845 行、拆成 chat/contacts/money/settings-service"的目标已按实际 domain 命名落地，见 §0.2.2。
+- 页面禁止直接 `getWinCoreClient()`；**2026-12-19 实测非测试页面 0 处直连**（仅 `*.test.tsx` 引用），统一走 `useDesktopAppService()`/`getDesktopAppService()`，桥能力走 `getWinBridgeApi()`。
+- 仍需收敛的桌面大文件热点：`shell/adapters/fixture/fixture-core.ts` 1,399 行、`win/pages/settings/settings-real.tsx` 928 行、`win/pages/chat/group-settings.tsx` 843 行（详见 §0.2.2）。
+- `core-contract.ts`（575 行）的 action id 与 `contracts/` 对齐，不再手写第二份真值。
 
 ### Rust
 
-- `crates/platform` 61k 行是下一个巨石；按 `identity / messaging / social / commerce / content / media` 拆子模块，不急着拆 crate。
+- `crates/platform` 2026-12-19 约 **64,606 行**（旧快照 61k），仍是最大业务 crate；按 `identity / messaging / social / commerce / content / media` 拆子模块，不急着拆 crate。
+- `crates/ffi` 约 9,303 行，只做类型投影和生命周期，不承载业务编排；其导出面由 `scripts/check-ffi-surface.py` 与 `contracts/mobile/ffi-surface.json`（schema v2，含方法参数/返回/错误类型、Record、Enum、Error）校验。
 - `server/src/*_mount.rs` 保持“组合根”定位，不继续堆业务逻辑。
 - `crates/ffi` 只做类型投影和生命周期，不承载业务编排。
 
@@ -336,7 +392,7 @@ UI 直接使用 `FfiFriend`、`ChatMessage`、`FfiTransfer` 等生成类型。
 
 ## 9. 禁止事项
 
-- 禁止为了赶页面把新逻辑继续塞进 `PagesA.kt` / `旧D合集.kt`。
+- 禁止为了赶页面把新逻辑塞进已删除的 `PagesA.kt` / `旧D合集.kt`（不得复活合集文件；新页面按 §2 目标目录一页一文件）。
 - 禁止在 `ui` 新增 `import uniffi.wxlike_ffi.*`。
 - 禁止新增第三套图标注册表。
 - 禁止用 `String?` 传所有路由参数。
