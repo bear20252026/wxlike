@@ -721,8 +721,8 @@ mod tests {
             "/tmp/a",
             "--file-root",
             "/tmp/b",
-            "media",
-            "upload.part",
+            "me",
+            "info",
         ]))
         .expect("parse");
         assert_eq!(inv.options.file_roots, vec!["/tmp/a", "/tmp/b"]);
