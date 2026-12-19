@@ -192,6 +192,8 @@ const ADMIN_SCHEMA_SQL: &str = r#"
                 -- H-13: `v1:<hex(nonce||ciphertext)>`；明文只存在于内存/二维码响应。
                 totp_secret  TEXT,
                 totp_enabled INTEGER NOT NULL DEFAULT 0,
+                -- #654 HIGH 7：已消费的最大 TOTP 时间步，用于同一 30s 步重放防护。
+                totp_last_step INTEGER,
                 disabled     INTEGER NOT NULL DEFAULT 0,
                 created_at   INTEGER NOT NULL,
                 updated_at   INTEGER NOT NULL
@@ -285,6 +287,20 @@ fn migrate_session_columns(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 旧库幂等补列：`admin_accounts.totp_last_step`（TOTP 重放防护）。
+fn migrate_totp_columns(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(admin_accounts)")?;
+    let existing: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<_, _>>()?;
+    if !existing.iter().any(|c| c == "totp_last_step") {
+        conn.execute_batch(
+            "ALTER TABLE admin_accounts ADD COLUMN totp_last_step INTEGER;",
+        )?;
+    }
+    Ok(())
+}
+
 impl AccountStore {
     /// 打开（必要时创建）adminx 自己的库。这张库是 adminx 唯一允许写的地方。
     pub fn open(path: &Path) -> Result<Self> {
@@ -299,6 +315,8 @@ impl AccountStore {
         // 旧库 admin_sessions 没有第 4 轮新增的桥接列；CREATE TABLE IF NOT EXISTS
         // 不会改已有表，这里按 pragma 逐列幂等补齐（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。
         migrate_session_columns(&conn)?;
+        // 旧库 admin_accounts 没有 totp_last_step（TOTP 重放防护），同样幂等补齐。
+        migrate_totp_columns(&conn)?;
         // H-13：启动时就把所有已加密 TOTP 解一遍。key 丢失/拿错/密文损坏
         // 必须在这里失败，而不是等管理员登录到一半再 500；也避免“换了新
         // key 还照常启动”把旧 seed 永久锁死却不自知。
@@ -377,7 +395,22 @@ mod tests {
     /// 生成当前动态码。参数必须与平台 `totp_verify` 完全一致
     /// （SHA1 / 6 位 / skew 1 / 30 秒），否则测出来的"通过"是假通过。
     fn current_code(secret_b32: &str) -> String {
-        let totp = totp_rs::TOTP::new(
+        totp_for(secret_b32).generate_current().unwrap()
+    }
+
+    /// 生成**下一 30s 步**的码：confirm 已消费当前步后，disable/stepup 必须用
+    /// 新步码，否则会被重放防护拒绝（同一码不得跨 confirm→disable 复用）。
+    fn next_code(secret_b32: &str) -> String {
+        let totp = totp_for(secret_b32);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        totp.generate((now / 30 + 1) * 30).unwrap()
+    }
+
+    fn totp_for(secret_b32: &str) -> totp_rs::TOTP {
+        totp_rs::TOTP::new(
             totp_rs::Algorithm::SHA1,
             6,
             1,
@@ -386,8 +419,7 @@ mod tests {
                 .to_bytes()
                 .unwrap(),
         )
-        .unwrap();
-        totp.generate_current().unwrap()
+        .unwrap()
     }
 
     fn store(tag: &str) -> (TmpDir, AccountStore) {
@@ -493,8 +525,92 @@ mod tests {
         assert!(sess.mfa, "验过码的会话才能写");
         // 关 MFA 必须用当前码；未验码的降级路径要堵死
         assert!(s.totp_disable("ops3", "999999").is_err());
-        s.totp_disable("ops3", &code).unwrap();
+        // confirm 已消费当前步，disable 必须用新步码（同码重放被拒）。
+        assert!(s.totp_disable("ops3", &code).is_err(), "同一 TOTP 步不得重放用于 disable");
+        s.totp_disable("ops3", &next_code(&secret)).unwrap();
         assert!(!s.account("ops3").unwrap().unwrap().mfa_enabled);
+    }
+
+    #[test]
+    fn totp_enroll_overwrite_requires_password_or_old_code() {
+        let (_dir, s) = store("enroll-cred");
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        // 首次绑定：尚无 secret，认证会话可直接 enroll。
+        let secret1 = s.totp_enroll("ops").unwrap();
+        s.totp_confirm("ops", &current_code(&secret1)).unwrap();
+        assert!(s.account("ops").unwrap().unwrap().mfa_enabled);
+
+        // 已绑定后，无凭据覆盖必须被拒（不可无凭据降级 MFA）。
+        let err = s.totp_enroll_verified("ops", None, None).unwrap_err();
+        assert!(matches!(err, AdminError::Forbidden(_)), "{err:?}");
+        // 错误密码 / 错误旧码均被拒。
+        assert!(s
+            .totp_enroll_verified("ops", Some("wrong-password"), None)
+            .is_err());
+        assert!(s
+            .totp_enroll_verified("ops", None, Some("000000"))
+            .is_err());
+        // 正确登录密码可覆盖；新 seed 与旧 seed 不同，且 MFA 被重置为未激活。
+        let secret2 = s
+            .totp_enroll_verified("ops", Some("a-fairly-long-pass"), None)
+            .unwrap();
+        assert_ne!(secret2, secret1);
+        assert!(!s.account("ops").unwrap().unwrap().mfa_enabled);
+    }
+
+    #[test]
+    fn totp_confirm_rejects_replayed_step_code() {
+        let (_dir, s) = store("totp-replay");
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let secret = s.totp_enroll("ops").unwrap();
+        let code = current_code(&secret);
+        s.totp_confirm("ops", &code).unwrap();
+        // 同一 30s 步的码再次 confirm：重放必须拒绝（事务内原子消费 last_step）。
+        let err = s.totp_confirm("ops", &code).unwrap_err();
+        assert!(matches!(err, AdminError::Forbidden(_)), "{err:?}");
+        // 新步码仍可用于 disable，证明不是把账号锁死。
+        s.totp_disable("ops", &next_code(&secret)).unwrap();
+    }
+
+    #[test]
+    fn totp_confirm_failure_throttle_locks_after_threshold() {
+        let (_dir, s) = store("totp-throttle");
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let secret = s.totp_enroll("ops").unwrap();
+        // 连续错误码达到 FREE_FAILURES 后进入退避。
+        for _ in 0..crate::throttle::FREE_FAILURES {
+            assert!(s.totp_confirm("ops", "000000").is_err());
+        }
+        // 第 6 次即使码正确也先被限流挡住。
+        let err = s.totp_confirm("ops", &current_code(&secret)).unwrap_err();
+        assert!(matches!(err, AdminError::RateLimited(_)), "{err:?}");
+    }
+
+    #[test]
+    fn stepup_verify_rejects_replay_and_locks_on_failures() {
+        let (_dir, s) = store("stepup-lock");
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let secret = s.totp_enroll("ops").unwrap();
+        s.totp_confirm("ops", &current_code(&secret)).unwrap();
+
+        // 正确 stepup 码通过并消费该步；同一码重放被拒。
+        let step_code = next_code(&secret);
+        s.verify_second_factor("ops", &step_code).unwrap();
+        let replay = s.verify_second_factor("ops", &step_code).unwrap_err();
+        assert!(matches!(replay, AdminError::Forbidden(_)), "stepup 码不得重放: {replay:?}");
+
+        // 连续错误 stepup 码触发失败锁定。
+        for _ in 0..crate::throttle::FREE_FAILURES {
+            assert!(s.verify_second_factor("ops", "000000").is_err());
+        }
+        let locked = s
+            .verify_second_factor("ops", &next_code(&secret))
+            .unwrap_err();
+        assert!(matches!(locked, AdminError::RateLimited(_)), "{locked:?}");
     }
 
     #[test]
@@ -544,7 +660,8 @@ mod tests {
             .unwrap();
 
         // 关闭 MFA：降级后旧会话/旧 step-up 也立即失效。
-        s.totp_disable("ops5", &code).unwrap();
+        // confirm 已消费当前步，disable 用下一 30s 步的新码（防重放）。
+        s.totp_disable("ops5", &next_code(&secret)).unwrap();
         assert!(
             s.session(&token2).unwrap().is_none(),
             "disable 后旧会话必须失效"

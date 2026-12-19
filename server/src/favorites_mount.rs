@@ -45,15 +45,28 @@ struct FavoritesMediaAuthority {
 
 impl MediaAuthority for FavoritesMediaAuthority {
     fn owns_image(&self, user: &str, media_id: &str) -> bool {
-        self.media
-            .object(media_id)
-            .map(|o| o.owner == user)
-            .unwrap_or(false)
+        // 归属 + 图片 MIME 白名单双重校验；对象查不到一律 false（fail-closed）。
+        let Ok(o) = self.media.object(media_id) else {
+            return false;
+        };
+        o.owner == user && is_allowed_sticker_mime(&o.mime)
     }
 
     fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
+        // 查不到/取大小失败返回 None；收藏域 sticker_pack_create 对 None  fail-closed。
         self.media.object(media_id).ok().map(|o| o.size)
     }
+}
+
+/// 贴纸图片 MIME 白名单：仅位图（png/jpeg/gif/webp），显式拒绝 `image/svg+xml`
+/// （SVG 可内嵌脚本，不应作为贴纸位图入库）及其它类型；剥离 `;charset=...` 等参数
+/// 后按小写精确匹配。
+fn is_allowed_sticker_mime(mime: &str) -> bool {
+    let base = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
 }
 
 /// 装配收藏域路由。`shared_db` 为 content/favorites 共用的持久化文件；`None` 表示

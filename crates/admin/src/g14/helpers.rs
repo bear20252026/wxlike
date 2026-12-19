@@ -116,8 +116,35 @@ pub(super) fn write_via(
             err,
         ));
     }
+    // #654 HIGH 7：敏感动作的 step-up 窗口必须绑定**当前会话**（平台 sid），
+    // 不能只按账号继承。域服务内的 `stepup.require(actor, …)` 是纵深防御，
+    // HTTP 写闸门在此做会话归属校验，挡住"同账号另一会话复用窗口"。
+    // 本地回退会话（无平台 sid，仅 dev/未装配平台句柄）无法做会话级绑定，
+    // 跳过本闸门、沿用域内 actor 级 require；生产平台会话一定带 sid 并被强制。
+    if action.needs_step_up()
+        && caller
+            .session
+            .sid
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+    {
+        let key = session_step_key(&caller.session);
+        app.g14()
+            .stepup
+            .require_session(&caller.session.actor, &key, action)?;
+    }
     // H-08：角色够 ≠ 可以写。上面已经确认 mfa，无需要求第二次。
     Ok(caller)
+}
+
+/// 步进窗口绑定的会话键：平台会话用 `sid`；本地回退会话（`sid=None`，仅 dev/
+/// 未装配平台句柄）退化为 `local:<account_id>`。生产平台会话一定有 sid。
+pub(super) fn session_step_key(session: &crate::accounts::Session) -> String {
+    session
+        .sid
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("local:{}", session.account_id))
 }
 
 /// 记录越权尝试并原样返回错误，避免每个分支重复展开。
@@ -252,9 +279,10 @@ pub(super) async fn stepup_verify(
     let trace = new_trace();
     let state = offload(move || {
         let caller = session_via(&app, &incoming)?;
+        let key = session_step_key(&caller.session);
         app.g14()
             .stepup
-            .verify(app.accounts(), &caller.session.actor, &body.code)
+            .verify(app.accounts(), &caller.session.actor, &key, &body.code)
     })
     .await?;
     Ok(Json(
@@ -269,7 +297,10 @@ pub(super) async fn stepup_state(
     let trace = new_trace();
     let state = offload(move || {
         let caller = session_via(&app, &incoming)?;
-        app.g14().stepup.state(&caller.session.actor)
+        let key = session_step_key(&caller.session);
+        app.g14()
+            .stepup
+            .state_for_session(&caller.session.actor, &key)
     })
     .await?;
     Ok(Json(

@@ -38,6 +38,7 @@ use crate::http::App;
 use crate::rbac::Role;
 use crate::read::now_ms;
 use crate::store::Store;
+use rusqlite::OptionalExtension as _;
 
 /// 步进验证窗口默认长度。15 分钟：够做完一次处置，又不至于让"验过码"变成
 /// 一整天的通行证。
@@ -623,7 +624,16 @@ impl StepUp {
     }
 
     /// 验码并打开窗口。验不过不写库——失败也不留"半开"的窗口。
-    pub fn verify(&self, accounts: &AccountStore, actor: &str, code: &str) -> Result<StepUpState> {
+    ///
+    /// `session_key` 把窗口绑定到**当前会话**（平台 sid；本地回退为
+    /// `local:<account_id>`），同一账号的其它会话不能继承（#654 HIGH 7）。
+    pub fn verify(
+        &self,
+        accounts: &AccountStore,
+        actor: &str,
+        session_key: &str,
+        code: &str,
+    ) -> Result<StepUpState> {
         if code.trim().is_empty() {
             return Err(AdminError::MfaRequired(
                 "敏感操作需要动态码：请求体带 {\"code\":\"6位数字\"}".into(),
@@ -632,10 +642,11 @@ impl StepUp {
         accounts.verify_second_factor(actor, code.trim())?;
         let now = now_ms();
         self.store.lock().execute(
-            "INSERT INTO g14_stepup (account_id, verified_at_ms, method) VALUES (?1, ?2, 'totp') \
-             ON CONFLICT(account_id) DO UPDATE SET verified_at_ms = excluded.verified_at_ms, \
-             method = excluded.method",
-            rusqlite::params![actor, now],
+            "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
+             VALUES (?1, ?2, ?3, 'totp') \
+             ON CONFLICT(account_id) DO UPDATE SET session_key = excluded.session_key, \
+             verified_at_ms = excluded.verified_at_ms, method = excluded.method",
+            rusqlite::params![actor, session_key, now],
         )?;
         Ok(StepUpState {
             actor: actor.to_string(),
@@ -686,6 +697,71 @@ impl StepUp {
             )));
         }
         Ok(())
+    }
+
+    /// HTTP 写闸门：敏感动作的 step-up 窗口必须属于**当前会话**（`session_key`
+    /// 匹配）且未过期。与按账号的 [`StepUp::require`] 不同，它拒绝"同账号另一会话
+    /// 继承窗口"（#654 HIGH 7：旧实现只按 account_id 查，会话 A 验过的码在会话 B
+    /// 直接放行）。非敏感动作直接放行。
+    pub fn require_session(
+        &self,
+        actor: &str,
+        session_key: &str,
+        action: Action,
+    ) -> Result<()> {
+        if !action.needs_step_up() {
+            return Ok(());
+        }
+        let conn = self.store.lock();
+        let row = conn
+            .query_row(
+                "SELECT session_key, verified_at_ms FROM g14_stepup WHERE account_id = ?1",
+                [actor],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        let Some((stored_key, verified_at_ms)) = row else {
+            return Err(AdminError::MfaRequired(format!(
+                "{} 是敏感动作，需要先做步进验证：POST /api/g14/session/stepup",
+                action.as_str()
+            )));
+        };
+        if stored_key != session_key {
+            return Err(AdminError::MfaRequired(
+                "步进验证属于另一个会话：请在当前会话重新完成动态码验证".into(),
+            ));
+        }
+        let now = now_ms();
+        if verified_at_ms + self.ttl_ms <= now {
+            return Err(AdminError::MfaRequired(
+                "步进验证已过期：重新 POST /api/g14/session/stepup".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 会话维度的窗口状态（GET stepup 用）：只返回绑定到该会话的窗口。
+    pub fn state_for_session(
+        &self,
+        actor: &str,
+        session_key: &str,
+    ) -> Result<Option<StepUpState>> {
+        let conn = self.store.lock();
+        let row = conn
+            .query_row(
+                "SELECT verified_at_ms, method FROM g14_stepup \
+                 WHERE account_id = ?1 AND session_key = ?2",
+                rusqlite::params![actor, session_key],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(verified_at_ms, method)| StepUpState {
+            actor: actor.to_string(),
+            verified_at_ms,
+            valid_until_ms: verified_at_ms + self.ttl_ms,
+            ttl_ms: self.ttl_ms,
+            method,
+        }))
     }
 }
 
@@ -880,9 +956,40 @@ mod tests {
         let tmp = crate::tmp::TmpDir::create("auth-stepup");
         let accounts = AccountStore::open(&tmp.join("adminx.db")).unwrap();
         let step = StepUp::new(store);
-        let err = step.verify(&accounts, "ops", "  ").unwrap_err();
+        let err = step.verify(&accounts, "ops", "sess-a", "  ").unwrap_err();
         assert!(err.to_string().contains("动态码"), "{err}");
         assert!(step.state("ops").unwrap().is_none());
+    }
+
+    #[test]
+    fn step_up_window_is_bound_to_the_session_not_just_account() {
+        let store = Store::open_memory().unwrap();
+        let step = StepUp::with_ttl(store.clone(), 60_000);
+        let action = Action::SignPackage;
+
+        // 会话 A 验码开窗口（直接写库模拟 verify 成功后的行，避免依赖真实 TOTP）。
+        store
+            .lock()
+            .execute(
+                "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
+                 VALUES ('ops', 'sid-A', ?1, 'totp')",
+                rusqlite::params![now_ms()],
+            )
+            .unwrap();
+
+        // 同一会话 A：放行。
+        assert!(step.require_session("ops", "sid-A", action).is_ok());
+        // 同账号的另一个会话 B：不得继承窗口（#654 HIGH 7）。
+        let err = step.require_session("ops", "sid-B", action).unwrap_err();
+        assert!(
+            err.to_string().contains("另一个会话"),
+            "跨会话复用 step-up 必须拒绝：{err}"
+        );
+        // 非敏感动作不校验会话绑定。
+        assert!(step.require_session("ops", "sid-B", Action::Read).is_ok());
+        // 会话维度状态只返回本会话窗口。
+        assert!(step.state_for_session("ops", "sid-A").unwrap().is_some());
+        assert!(step.state_for_session("ops", "sid-B").unwrap().is_none());
     }
 
     // --- #245 顺序契约的三块地基：header 解析、公开面表、认证结论的读法 ---

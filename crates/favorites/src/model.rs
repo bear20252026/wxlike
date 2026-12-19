@@ -56,7 +56,8 @@ pub struct FavoriteRecord {
     pub updated_at: i64,
 }
 
-/// 消息收藏入参（快照字段，全部来自调用方/消息域，服务端不回查源消息）。
+/// 消息收藏入参。`source_conv/source_msg_id` 是回查键；其余快照字段**不可信**，
+/// 服务端必须经 [`MessageAuthority`] 回查权威消息后落库（#654 HIGH 8）。
 #[derive(Clone, Debug, Deserialize)]
 pub struct MessageFavoriteInput {
     pub source_conv: String,
@@ -73,6 +74,78 @@ pub struct MessageFavoriteInput {
     pub sent_at_ms: i64,
     #[serde(default)]
     pub snapshot_label: String,
+}
+
+/// 权威消息快照（由服务端消息域回查得到，绝不取自客户端请求体）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthoritativeMessage {
+    pub kind: String,
+    pub text: String,
+    pub media_id: String,
+    pub sender: String,
+    pub sent_at_ms: i64,
+}
+
+/// 消息收藏权威端口：校验 `viewer` 是会话成员并回查权威消息快照。
+///
+/// 查不到消息、或 `viewer` 不是会话成员时返回 `None`（fail-closed，不确认存在性）。
+/// 真实实现由服务端挂载层注入（复用 history 消息读端口 + `Platform::may_read_conv`）；
+/// 未注入时默认 [`DenyMessage`]——**拒绝**消息收藏，而不是信任客户端字段。
+pub trait MessageAuthority: Send + Sync {
+    fn authoritative_message(
+        &self,
+        viewer: &str,
+        conv: &str,
+        msg_id: &str,
+    ) -> Option<AuthoritativeMessage>;
+}
+
+/// 默认拒绝所有消息收藏（消息权威端口未接入时的诚实降级）。
+pub struct DenyMessage;
+impl MessageAuthority for DenyMessage {
+    fn authoritative_message(
+        &self,
+        _viewer: &str,
+        _conv: &str,
+        _msg_id: &str,
+    ) -> Option<AuthoritativeMessage> {
+        None
+    }
+}
+
+/// 测试/本地内存消息权威（仅测试与无 history 接入的并行开发，不用于最终集成验收）。
+#[derive(Default)]
+pub struct InMemoryMessage {
+    /// 键为 `"{conv}:{msg_id}"` 的权威快照。
+    pub messages: std::collections::HashMap<String, AuthoritativeMessage>,
+    /// 每个会话的成员 id 列表；非成员回查一律 `None`。
+    pub members: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl InMemoryMessage {
+    fn key(conv: &str, msg_id: &str) -> String {
+        format!("{conv}:{msg_id}")
+    }
+}
+
+impl MessageAuthority for InMemoryMessage {
+    fn authoritative_message(
+        &self,
+        viewer: &str,
+        conv: &str,
+        msg_id: &str,
+    ) -> Option<AuthoritativeMessage> {
+        let msg = self.messages.get(&Self::key(conv, msg_id))?.clone();
+        let is_member = self
+            .members
+            .get(conv)
+            .map(|m| m.iter().any(|u| u == viewer))
+            .unwrap_or(false);
+        if !is_member {
+            return None;
+        }
+        Some(msg)
+    }
 }
 
 /// 对象收藏入参：`{kind, id}`；服务端必须先过权威可见性表再落库。
@@ -123,6 +196,9 @@ pub struct StickerPack {
     pub creator_id: String,
     pub name: String,
     pub license: String,
+    /// `public`（任何人可安装）或 `private`（仅创建者可安装）。
+    #[serde(default)]
+    pub visibility: String,
     pub created_at: i64,
     pub stickers: Vec<Sticker>,
 }
@@ -143,6 +219,9 @@ pub struct InstalledSticker {
 pub struct StickerPackInput {
     pub name: String,
     pub license: String,
+    /// 缺省 `public`；仅接受 `public`/`private`。
+    #[serde(default)]
+    pub visibility: String,
     #[serde(default)]
     pub stickers: Vec<StickerInput>,
 }

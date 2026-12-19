@@ -37,6 +37,7 @@ pub struct Favorites {
     conn: Mutex<Connection>,
     media: Arc<dyn MediaAuthority>,
     objects: Arc<dyn ObjectAuthority>,
+    messages: Arc<dyn MessageAuthority>,
 }
 
 impl Favorites {
@@ -49,6 +50,8 @@ impl Favorites {
             conn: Mutex::new(open_conn(path)?),
             media,
             objects,
+            // 消息权威端口未注入时 fail-closed：拒绝消息收藏，不采信客户端字段。
+            messages: Arc::new(DenyMessage),
         })
     }
 
@@ -57,6 +60,12 @@ impl Favorites {
         objects: Arc<dyn ObjectAuthority>,
     ) -> Result<Self> {
         Self::open(None, media, objects)
+    }
+
+    /// 注入消息权威端口（服务端挂载层接入 history 消息读端口后调用）。
+    pub fn with_message_authority(mut self, messages: Arc<dyn MessageAuthority>) -> Self {
+        self.messages = messages;
+        self
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -70,10 +79,18 @@ impl Favorites {
     // ------------------------------------------------------------------
 
     /// 消息收藏（快照）：同 (user, conv, msg) 幂等，源消息删除不影响副本。
+    ///
+    /// 安全：`text/media_id/sender/sent_at_ms/kind` 等快照字段**全部以服务端权威
+    /// 回查为准**，客户端请求体里的同名字段一律不采信；并先校验 `user` 是该会话
+    /// 成员（#654 HIGH 8）。权威端口缺失或非成员时 fail-closed 返回 404。
     pub fn add_message(&self, user: &str, input: &MessageFavoriteInput) -> Result<FavoriteRecord> {
         if input.source_conv.trim().is_empty() || input.source_msg_id.trim().is_empty() {
             return Err(FavError::BadInput("source_conv/source_msg_id 必填".into()));
         }
+        let auth = self
+            .messages
+            .authoritative_message(user, &input.source_conv, &input.source_msg_id)
+            .ok_or_else(|| FavError::NotFound("消息不存在或无权收藏".into()))?;
         let now = now_ms();
         let id = new_id("fav");
         let conn = self.lock();
@@ -82,8 +99,8 @@ impl Favorites {
                 (id,user_id,source_kind,source_conv,source_msg_id,source_id,kind,text,media_id,sender,sent_at_ms,snapshot_label,sort_order,revoked,created_at,updated_at)
              VALUES (?1,?2,'message',?3,?4,'',?5,?6,?7,?8,?9,?10,0,0,?11,?11)",
             params![
-                id, user, input.source_conv, input.source_msg_id, input.kind, input.text,
-                input.media_id, input.sender, input.sent_at_ms, input.snapshot_label, now
+                id, user, input.source_conv, input.source_msg_id, auth.kind, auth.text,
+                auth.media_id, auth.sender, auth.sent_at_ms, auth.text, now
             ],
         )?;
         let row = conn.query_row(
@@ -115,12 +132,12 @@ impl Favorites {
             "INSERT INTO favorites
                 (id,user_id,source_kind,source_conv,source_msg_id,source_id,kind,text,media_id,sender,sent_at_ms,snapshot_label,sort_order,revoked,created_at,updated_at)
              VALUES (?1,?2,'object','','',?3,?4,?5,'','',0,?6,0,0,?7,?7)
-             ON CONFLICT(user_id,source_kind,source_id) WHERE source_id<>'' DO NOTHING",
+             ON CONFLICT(user_id,source_kind,kind,source_id) WHERE source_id<>'' DO NOTHING",
             params![id, user, input.id, input.kind, label, label, now],
         )?;
         let row = conn.query_row(
-            "SELECT * FROM favorites WHERE user_id=?1 AND source_kind='object' AND source_id=?2",
-            params![user, input.id],
+            "SELECT * FROM favorites WHERE user_id=?1 AND source_kind='object' AND kind=?2 AND source_id=?3",
+            params![user, input.kind, input.id],
             map_favorite,
         )?;
         Ok(row)
@@ -229,7 +246,12 @@ impl Favorites {
     // 笔记（乐观锁）
     // ------------------------------------------------------------------
 
-    /// 创建笔记；`note_id` 是客户端幂等键，重复提交返回同一行。
+    /// 创建笔记。
+    ///
+    /// `note_id` 只是**用户作用域**的客户端幂等键（`notes.client_id`），绝不能当作
+    /// 全局主键：否则用户 A 提交一个已被用户 B 占用的 id 会撞主键/抢占他人笔记
+    /// （#654 HIGH 8）。服务端始终生成自己的 `id`（UUID）作为主键；同一
+    /// `(user, client_id)` 重复提交返回同一行，跨用户同键互不影响。
     pub fn note_create(
         &self,
         user: &str,
@@ -237,31 +259,38 @@ impl Favorites {
         title: &str,
         body: &str,
     ) -> Result<Note> {
-        let id = note_id
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| new_id("note"));
-        let now = now_ms();
+        let client_key = note_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let conn = self.lock();
-        let existing = conn
-            .query_row(
-                "SELECT id FROM notes WHERE id=?1 AND user_id=?2",
-                params![id, user],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if existing.is_some() {
-            // 先释放本线程持有的 Mutex 守卫，再走 note_get 重新加锁；
-            // std Mutex 不可重入，持锁重入会自死锁。
-            drop(conn);
-            return self.note_get(user, &id);
+        if let Some(key) = &client_key {
+            if let Some(existing_id) = conn
+                .query_row(
+                    "SELECT id FROM notes WHERE user_id=?1 AND client_id=?2",
+                    params![user, key],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                // 先释放本线程持有的 Mutex 守卫，再走 note_get 重新加锁；
+                // std Mutex 不可重入，持锁重入会自死锁。
+                drop(conn);
+                return self.note_get(user, &existing_id);
+            }
         }
+        let server_id = new_id("note");
+        let now = now_ms();
         conn.execute(
-            "INSERT INTO notes(id,user_id,title,body,version,created_at,updated_at) VALUES(?1,?2,?3,?4,1,?5,?5)",
-            params![id, user, title, body, now],
+            "INSERT INTO notes(id,user_id,client_id,title,body,version,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,1,?6,?6)",
+            // 直接绑定 Option<&str>：无客户端幂等键时存 NULL（而非空串），
+            // 与部分唯一索引 `idx_notes_client ... WHERE client_id IS NOT NULL` 对齐，
+            // 避免多个无键笔记因空串冲突（#654 HIGH 8）。
+            params![server_id, user, client_key, title, body, now],
         )?;
         drop(conn);
-        self.note_get(user, &id)
+        self.note_get(user, &server_id)
     }
 
     /// 显式保存：expected_version 不匹配 → conflict（带当前版本）；成功 version+1 并写历史。
@@ -315,6 +344,10 @@ impl Favorites {
     }
 
     /// 自动保存：同样 version+1 与乐观锁，但**不写** note_versions（草稿性质）。
+    ///
+    /// 乐观锁用单条条件 UPDATE 做原子 CAS（`WHERE ... AND version=expected`），
+    /// 不再「先 SELECT 版本、再 UPDATE」——后者在跨连接/PG READ COMMITTED 下有
+    /// 丢失更新窗口（#654 HIGH 8）。CAS 未命中时再查一次以区分版本冲突与不存在。
     pub fn note_autosave(
         &self,
         user: &str,
@@ -324,26 +357,23 @@ impl Favorites {
         expected: i64,
     ) -> Result<Note> {
         let conn = self.lock();
-        let cur = conn
-            .query_row(
-                "SELECT version FROM notes WHERE id=?1 AND user_id=?2",
-                params![id, user],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .ok_or_else(|| FavError::NotFound("笔记不存在".into()))?;
-        if cur != expected {
-            return Err(FavError::VersionConflict {
-                expected,
-                current: cur,
-            });
-        }
         let n = conn.execute(
-            "UPDATE notes SET title=?1, body=?2, version=version+1, updated_at=?3 WHERE id=?4 AND user_id=?5",
-            params![title, body, now_ms(), id, user],
+            "UPDATE notes SET title=?1, body=?2, version=version+1, updated_at=?3
+             WHERE id=?4 AND user_id=?5 AND version=?6",
+            params![title, body, now_ms(), id, user, expected],
         )?;
         if n == 0 {
-            return Err(FavError::NotFound("笔记不存在".into()));
+            let current = conn
+                .query_row(
+                    "SELECT version FROM notes WHERE id=?1 AND user_id=?2",
+                    params![id, user],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?;
+            return match current {
+                Some(current) => Err(FavError::VersionConflict { expected, current }),
+                None => Err(FavError::NotFound("笔记不存在".into())),
+            };
         }
         drop(conn);
         self.note_get(user, id)
@@ -371,9 +401,19 @@ impl Favorites {
     }
 
     pub fn note_versions(&self, user: &str, id: &str) -> Result<Vec<NoteVersion>> {
-        // 先确认归属（防探测）。
-        self.note_get(user, id)?;
         let conn = self.lock();
+        // 同一连接内先校验归属（防探测），再读历史；不能先 note_get 释放锁、
+        // 再重新加锁读版本——两次加锁之间笔记可能被删/越权，形成 TOCTOU（#654 HIGH 8）。
+        let owned = conn
+            .query_row(
+                "SELECT 1 FROM notes WHERE id=?1 AND user_id=?2",
+                params![id, user],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if owned.is_none() {
+            return Err(FavError::NotFound("笔记不存在".into()));
+        }
         let mut stmt = conn.prepare(
             "SELECT version,title,body,created_at FROM note_versions WHERE note_id=?1 ORDER BY version ASC",
         )?;
@@ -424,24 +464,36 @@ impl Favorites {
                 "每包贴纸数量需在 1..={STICKER_MAX_PER_PACK}"
             )));
         }
+        let visibility = match input.visibility.trim() {
+            "" | "public" => "public",
+            "private" => "private",
+            other => {
+                return Err(FavError::BadInput(format!(
+                    "visibility 仅接受 public/private，收到 {other:?}"
+                )))
+            }
+        };
         for s in &input.stickers {
             if !self.media.owns_image(user, &s.media_id) {
                 return Err(FavError::Forbidden(
                     "贴纸媒体必须是创建者本人上传的图片".into(),
                 ));
             }
-            if let Some(size) = self.media.image_size_bytes(&s.media_id) {
-                if size > STICKER_MAX_BYTES {
-                    return Err(FavError::BadInput("单张表情图超过 5MiB 上限".into()));
-                }
+            // 尺寸查不到（None）一律 fail-closed：不能因无法确认大小就跳过 5MiB 上限。
+            let size = self.media.image_size_bytes(&s.media_id).ok_or_else(|| {
+                FavError::Forbidden("无法确认表情图字节大小，拒绝创建（尺寸未知）".into())
+            })?;
+            if size > STICKER_MAX_BYTES {
+                return Err(FavError::BadInput("单张表情图超过 5MiB 上限".into()));
             }
         }
         let now = now_ms();
         let pack_id = new_id("pack");
         let conn = self.lock();
         conn.execute(
-            "INSERT INTO sticker_packs(id,creator_id,name,license,created_at,deleted) VALUES(?1,?2,?3,?4,?5,0)",
-            params![pack_id, user, input.name, input.license, now],
+            "INSERT INTO sticker_packs(id,creator_id,name,license,visibility,created_at,deleted)
+             VALUES(?1,?2,?3,?4,?5,?6,0)",
+            params![pack_id, user, input.name, input.license, visibility, now],
         )?;
         for (i, s) in input.stickers.iter().enumerate() {
             let sid = new_id("stk");
@@ -460,7 +512,17 @@ impl Favorites {
         let packs: Vec<StickerPack> = {
             let conn = self.lock();
             let mut stmt = conn.prepare(
-                "SELECT id,creator_id,name,license,created_at FROM sticker_packs WHERE deleted=0 AND (creator_id=?1 OR id IN (SELECT sticker_id FROM user_stickers WHERE user_id=?1)) ORDER BY created_at DESC",
+                // 修复 #654 HIGH 8：旧 SQL 把 sticker_packs.id 与 user_stickers.sticker_id
+                // 直接比较（pack id ≠ sticker id，永远不匹配）。必须经 stickers.pack_id 关联。
+                "SELECT id,creator_id,name,license,visibility,created_at FROM sticker_packs
+                 WHERE deleted=0 AND (
+                     creator_id=?1
+                     OR id IN (
+                         SELECT s.pack_id FROM user_stickers us
+                         JOIN stickers s ON s.id=us.sticker_id
+                         WHERE us.user_id=?1
+                     )
+                 ) ORDER BY created_at DESC",
             )?;
             let packs = stmt
                 .query_map(params![user], map_pack_meta)?
@@ -478,14 +540,14 @@ impl Favorites {
         let conn = self.lock();
         let pack = conn
             .query_row(
-                "SELECT id,creator_id,name,license,created_at FROM sticker_packs WHERE id=?1 AND deleted=0",
+                "SELECT id,creator_id,name,license,visibility,created_at FROM sticker_packs WHERE id=?1 AND deleted=0",
                 params![pack_id],
                 map_pack_meta,
             )
             .optional()?
             .ok_or_else(|| FavError::NotFound("表情包不存在".into()))?;
-        // 非创建者且未安装 → 404（防探测）。
-        if pack.creator_id != user {
+        // 非创建者：公开包可读；私密包必须已安装，否则 404（防探测）。
+        if pack.creator_id != user && pack.visibility != "public" {
             let installed = conn.query_row(
                 "SELECT 1 FROM user_stickers us JOIN stickers s ON s.id=us.sticker_id WHERE us.user_id=?1 AND s.pack_id=?2 LIMIT 1",
                 params![user, pack_id],
@@ -524,18 +586,24 @@ impl Favorites {
     }
 
     /// 安装（幂等）：保持用户自己的 sort_order；返回当前包内贴纸数。
+    ///
+    /// 鉴权（#654 HIGH 8）：包必须存在且未删除；**仅创建者本人或公开包可安装**，
+    /// 他人私密包一律 403（旧实现只查存在性，可凭 pack_id 安装任意私密包）。
     pub fn sticker_install(&self, user: &str, pack_id: &str) -> Result<u64> {
         let conn = self.lock();
-        let pack_exists = conn
+        let pack = conn
             .query_row(
-                "SELECT 1 FROM sticker_packs WHERE id=?1 AND deleted=0",
+                "SELECT creator_id, visibility FROM sticker_packs WHERE id=?1 AND deleted=0",
                 params![pack_id],
-                |_| Ok(()),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?
-            .is_some();
-        if !pack_exists {
-            return Err(FavError::NotFound("表情包不存在".into()));
+            .ok_or_else(|| FavError::NotFound("表情包不存在".into()))?;
+        let (creator_id, visibility) = pack;
+        if creator_id != user && visibility != "public" {
+            return Err(FavError::Forbidden(
+                "私密表情包仅创建者可安装".into(),
+            ));
         }
         let stickers: Vec<(String, i64)> = {
             let mut stmt = conn.prepare(
@@ -700,7 +768,8 @@ fn map_pack_meta(r: &rusqlite::Row<'_>) -> rusqlite::Result<StickerPack> {
         creator_id: r.get(1)?,
         name: r.get(2)?,
         license: r.get(3)?,
-        created_at: r.get(4)?,
+        visibility: r.get(4)?,
+        created_at: r.get(5)?,
         stickers: Vec::new(),
     })
 }
@@ -753,7 +822,21 @@ mod tests {
         let mut media = InMemoryMedia::default();
         media.owned.insert("m1".into(), "creator".into());
         media.sizes.insert("m1".into(), 1024);
-        Favorites::in_memory(Arc::new(media), Arc::new(DenyObject)).unwrap()
+        let mut messages = InMemoryMessage::default();
+        messages.messages.insert(
+            "c1:m1".into(),
+            AuthoritativeMessage {
+                kind: "text".into(),
+                text: "100%_x".into(),
+                media_id: String::new(),
+                sender: "b".into(),
+                sent_at_ms: 1,
+            },
+        );
+        messages.members.insert("c1".into(), vec!["a".into()]);
+        Favorites::in_memory(Arc::new(media), Arc::new(DenyObject))
+            .unwrap()
+            .with_message_authority(Arc::new(messages))
     }
 
     #[test]
@@ -761,20 +844,65 @@ mod tests {
         let s = svc();
         let n = s.note_create("u", Some("n1"), "t", "v1").unwrap();
         assert_eq!(n.version, 1);
-        let a = s.note_autosave("u", "n1", "t", "autosaved", 1).unwrap();
+        // 服务端生成主键；客户端传入的 "n1" 只是用户作用域幂等键。
+        let nid = n.id.clone();
+        assert_ne!(nid, "n1");
+        let a = s.note_autosave("u", &nid, "t", "autosaved", 1).unwrap();
         assert_eq!(a.version, 2);
-        let conflict = s.note_update("u", "n1", "t", "stale", 1).unwrap_err();
+        let conflict = s.note_update("u", &nid, "t", "stale", 1).unwrap_err();
         assert!(matches!(
             conflict,
             FavError::VersionConflict { current: 2, .. }
         ));
-        let ok = s.note_update("u", "n1", "t", "fresh", 2).unwrap();
+        let ok = s.note_update("u", &nid, "t", "fresh", 2).unwrap();
         assert_eq!(ok.version, 3);
-        let versions = s.note_versions("u", "n1").unwrap();
+        let versions = s.note_versions("u", &nid).unwrap();
         assert_eq!(
             versions.iter().map(|v| v.version).collect::<Vec<_>>(),
             vec![2, 3]
         );
+    }
+
+    #[test]
+    fn note_create_client_key_is_user_scoped_not_global_pk() {
+        let s = svc();
+        let a = s.note_create("u-a", Some("c1"), "t", "a").unwrap();
+        let b = s.note_create("u-b", Some("c1"), "t", "b").unwrap();
+        // 跨用户同 client_id 不撞全局主键，各自得到服务端 UUID。
+        assert_ne!(a.id, b.id);
+        assert_eq!(a.user_id, "u-a");
+        assert_eq!(b.user_id, "u-b");
+        // 同一用户重复 client_key → 幂等返回同一服务端行。
+        let a2 = s.note_create("u-a", Some("c1"), "t", "a2").unwrap();
+        assert_eq!(a2.id, a.id);
+        // 跨用户不能读对方笔记。
+        assert!(s.note_get("u-b", &a.id).is_err());
+        assert!(s.note_versions("u-b", &a.id).is_err());
+    }
+
+    #[test]
+    fn note_autosave_atomic_cas_rejects_stale_version() {
+        let s = svc();
+        let n = s.note_create("u", None, "t", "v1").unwrap();
+        let a = s.note_autosave("u", &n.id, "t", "a", 1).unwrap();
+        assert_eq!(a.version, 2);
+        let stale = s.note_autosave("u", &n.id, "t", "stale", 1).unwrap_err();
+        assert!(matches!(
+            stale,
+            FavError::VersionConflict { current: 2, .. }
+        ));
+        let ok = s.note_autosave("u", &n.id, "t", "b", 2).unwrap();
+        assert_eq!(ok.version, 3);
+    }
+
+    #[test]
+    fn note_versions_enforces_ownership_in_one_lock() {
+        let s = svc();
+        let n = s.note_create("u-a", None, "t", "b").unwrap();
+        s.note_update("u-a", &n.id, "t", "b2", 1).unwrap();
+        assert!(s.note_versions("u-b", &n.id).is_err());
+        let versions = s.note_versions("u-a", &n.id).unwrap();
+        assert!(!versions.is_empty());
     }
 
     #[test]
@@ -888,5 +1016,145 @@ mod tests {
         assert_eq!(label, "");
         // 幂等：已撤权行第二次返回 0。
         assert_eq!(revoke_object_on_conn(&conn, "moment", "m1").unwrap(), 0);
+    }
+
+    #[test]
+    fn add_message_uses_authoritative_snapshot_and_checks_membership() {
+        let s = svc();
+        let forged = MessageFavoriteInput {
+            source_conv: "c1".into(),
+            source_msg_id: "m1".into(),
+            kind: "image".into(),
+            text: "FORGED".into(),
+            media_id: "evil".into(),
+            sender: "evil".into(),
+            sent_at_ms: 999,
+            snapshot_label: "fake".into(),
+        };
+        // 非会话成员 → 404（fail-closed，不确认消息存在性）。
+        let outsider = s.add_message("x", &forged);
+        assert!(matches!(outsider, Err(FavError::NotFound(_))));
+        // 成员但客户端伪造快照字段 → 落库的是服务端权威回查值。
+        let f = s.add_message("a", &forged).unwrap();
+        assert_eq!(f.text, "100%_x");
+        assert_eq!(f.sender, "b");
+        assert_eq!(f.media_id, "");
+        assert_eq!(f.kind, "text");
+        assert_eq!(f.sent_at_ms, 1);
+    }
+
+    #[test]
+    fn sticker_private_pack_cannot_be_installed_by_other_user() {
+        let s = svc();
+        let pack = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "cc0-1.0".into(),
+                    visibility: "private".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "m1".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .unwrap();
+        // 他人不能安装私密包（旧实现只查存在性，可凭 pack_id 安装）。
+        let denied = s.sticker_install("fan", &pack.id);
+        assert!(matches!(denied, Err(FavError::Forbidden(_))), "{denied:?}");
+        // 创建者本人可安装自己的私密包。
+        assert_eq!(s.sticker_install("creator", &pack.id).unwrap(), 1);
+        // 私密包对未安装的他人不可见（get 404，防探测）。
+        assert!(s.sticker_pack_get("fan", &pack.id).is_err());
+    }
+
+    #[test]
+    fn sticker_pack_list_includes_installed_pack_via_sticker_join() {
+        let s = svc();
+        let pack = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "cc0-1.0".into(),
+                    visibility: "public".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "m1".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .unwrap();
+        s.sticker_install("fan", &pack.id).unwrap();
+        let list = s.sticker_pack_list("fan").unwrap();
+        assert!(
+            list.iter().any(|p| p.id == pack.id),
+            "已安装的公开包必须经 stickers.pack_id 关联出现在列表：{list:?}"
+        );
+
+        // 未安装且非创建者的公开包不应出现在 list（list 只含本人创建/已安装）。
+        let other = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p2".into(),
+                    license: "cc0-1.0".into(),
+                    visibility: "public".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "m1".into(),
+                        name: "c2".into(),
+                    }],
+                },
+            )
+            .unwrap();
+        let list2 = s.sticker_pack_list("fan").unwrap();
+        assert!(
+            !list2.iter().any(|p| p.id == other.id),
+            "未安装包不应出现在列表：{list2:?}"
+        );
+    }
+
+    #[test]
+    fn sticker_create_rejects_when_size_unknown_fail_closed() {
+        let mut media = InMemoryMedia::default();
+        media.owned.insert("m2".into(), "creator".into());
+        // 故意不写 sizes：image_size_bytes 返回 None。
+        let s = Favorites::in_memory(Arc::new(media), Arc::new(DenyObject)).unwrap();
+        let err = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "cc0-1.0".into(),
+                    visibility: String::new(),
+                    stickers: vec![StickerInput {
+                        media_id: "m2".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, FavError::Forbidden(_)), "尺寸未知必须 fail-closed：{err}");
+    }
+
+    #[test]
+    fn sticker_pack_create_rejects_unknown_visibility() {
+        let s = svc();
+        let err = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "cc0-1.0".into(),
+                    visibility: "secret".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "m1".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, FavError::BadInput(_)));
     }
 }

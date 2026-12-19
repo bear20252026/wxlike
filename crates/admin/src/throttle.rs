@@ -93,17 +93,25 @@ impl LoginThrottle {
 }
 
 fn evict(entries: &mut HashMap<String, Attempt>, now: i64) {
+    // 1) 先清空闲过期（超过 IDLE_TTL 没再出现的键）。
     entries.retain(|_, a| now.saturating_sub(a.last_seen) < IDLE_TTL_MS);
     if entries.len() < MAX_ENTRIES {
         return;
     }
-    if let Some(oldest) = entries
+    // 2) 容量仍满：只在「当前不在封禁期」的条目里按最久未出现淘汰。
+    //    绝不能驱逐 blocked_until > now 的活跃封禁——否则攻击者可以灌入大量
+    //    新键把自己的封禁挤出 LRU，退避被绕过（#654 HIGH 7）。
+    let oldest_non_blocked = entries
         .iter()
+        .filter(|(_, a)| a.blocked_until <= now)
         .min_by_key(|(_, a)| a.last_seen)
-        .map(|(k, _)| k.clone())
-    {
+        .map(|(k, _)| k.clone());
+    if let Some(oldest) = oldest_non_blocked {
         entries.remove(&oldest);
     }
+    // 若全部条目都在封禁期，没有安全可淘汰候选：保留全部活跃封禁，允许容量
+    // 在极端洪泛下临时超过软上限（fail-safe 优先于内存上限；活跃封禁本身就是
+    // 攻击者需要付出 5 次失败/键的成本堆出来的，不会无限增长）。
 }
 
 #[cfg(test)]
@@ -179,5 +187,46 @@ mod tests {
         // 新键进来会先清过期（这里全都是旧的），容量不涨
         t.record_failure(&["user:fresh".into()], IDLE_TTL_MS + 1);
         assert!(t.len() <= MAX_ENTRIES);
+    }
+
+    #[test]
+    fn active_ban_is_never_evicted_by_capacity_pressure() {
+        let t = LoginThrottle::new();
+        // 打满 4096 个**已封禁**键（每个 5 次失败 → blocked_until 在未来）。
+        for i in 0..MAX_ENTRIES {
+            let k = format!("user:u{i}");
+            for _ in 0..FREE_FAILURES {
+                t.record_failure(&[k.clone()], 0);
+            }
+        }
+        let victim = "user:u0".to_string();
+        assert!(t.blocked_for(&[victim.clone()], 1_000).is_some());
+        // 容量打满后再灌新键：不得驱逐任何活跃封禁。
+        t.record_failure(&["user:fresh".into()], 1_000);
+        assert!(
+            t.blocked_for(&[victim], 1_000).is_some(),
+            "活跃封禁不得被 LRU 容量压力淘汰（否则退避可被灌键绕过）"
+        );
+        // 其余封禁键也都还在。
+        assert!(t.blocked_for(&["user:u4095".into()], 1_000).is_some());
+    }
+
+    #[test]
+    fn non_blocked_old_entry_is_evicted_before_active_ban() {
+        let t = LoginThrottle::new();
+        // 4095 个活跃封禁 + 1 个未封禁的旧键（只失败 1 次，blocked_until=0）。
+        for i in 0..MAX_ENTRIES - 1 {
+            let k = format!("user:ban{i}");
+            for _ in 0..FREE_FAILURES {
+                t.record_failure(&[k.clone()], 0);
+            }
+        }
+        t.record_failure(&["user:cold".into()], 0);
+        assert_eq!(t.len(), MAX_ENTRIES);
+        // 新键进来：应淘汰唯一未封禁的旧键 user:cold，活跃封禁全部保留。
+        t.record_failure(&["user:new".into()], 1_000);
+        assert!(t.blocked_for(&["user:ban0".into()], 1_000).is_some());
+        assert!(t.blocked_for(&["user:cold".into()], 1_000).is_none());
+        assert_eq!(t.len(), MAX_ENTRIES);
     }
 }

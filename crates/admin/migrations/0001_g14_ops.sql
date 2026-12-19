@@ -47,6 +47,9 @@ END;
 -- 敏感操作步进验证（step-up）：一次 6 位动态码只换一段很短的"可做危险操作"窗口。
 CREATE TABLE IF NOT EXISTS g14_stepup (
     account_id     TEXT PRIMARY KEY,
+    -- #654 HIGH 7：步进窗口绑定到具体会话（平台 sid；本地回退为 local:<account_id>），
+    -- 不能只按账号：同一账号的另一个会话不得继承本会话的 step-up 窗口。
+    session_key    TEXT NOT NULL DEFAULT '',
     verified_at_ms INTEGER NOT NULL,
     method         TEXT NOT NULL DEFAULT 'totp'
 );
