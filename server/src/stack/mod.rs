@@ -204,7 +204,17 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     let search = build_search(opts.db_path.as_deref(), &store)?;
     let video_state = build_video_state(opts.db_path.as_deref(), &platform);
 
-    let hub = build_hub(&opts, router, &store, &mailbox, offline, &platform).await?;
+    // W1d：把已构建的后端中立消息端口克隆给 hub 写路径（SQLite 下与 `mailbox`
+    // 同源同一 Arc）；`message_port` 本体随后 move 进 HistoryDeps，故这里先 clone。
+    let hub = build_hub(
+        &opts,
+        router,
+        &store,
+        message_port.clone(),
+        offline,
+        &platform,
+    )
+    .await?;
     let quic_addr = hub.local_addr()?;
     let handle = hub.handle();
 

@@ -201,7 +201,10 @@ fn archive_content(store: &Store, env: &mut Envelope) -> anyhow::Result<()> {
 ///
 /// `d-` 前缀 = 直聊，其余按群处理；频道的消息不走这里（由
 /// `platform::send_channel_message` 直接写信箱）。镜像失败只打印，不阻断投递。
-pub(super) fn mirror_content(mailbox: &wxlike_message::MessageStore, env: &mut Envelope) {
+pub(super) async fn mirror_content(
+    mailbox: &dyn wxlike_message::MessageStorePort,
+    env: &mut Envelope,
+) {
     let Some((type_id, payload)) = wxlike_message::mirror_of(env) else {
         return;
     };
@@ -211,18 +214,21 @@ pub(super) fn mirror_content(mailbox: &wxlike_message::MessageStore, env: &mut E
         wxlike_message::OwnerType::Group
     };
     let msg_id = hex::encode(env.msg_id);
-    match mailbox.append(
-        (owner, &env.conv_id),
-        &env.sender,
-        &type_id,
-        &msg_id,
-        &payload,
-    ) {
+    match mailbox
+        .append(
+            (owner, &env.conv_id),
+            &env.sender,
+            &type_id,
+            &msg_id,
+            &payload,
+        )
+        .await
+    {
         Ok(Some(seq)) => env.seq = seq,
         // 重复 msg_id：信箱已有这一条，沿用原消息的序号；不能用当前
         // conversation head，否则并发 duplicate 会拿到一个更新的 seq。
         Ok(None) => {
-            if let Ok(Some(seq)) = mailbox.seq_of((owner, &env.conv_id), &msg_id) {
+            if let Ok(Some(seq)) = mailbox.seq_of((owner, &env.conv_id), &msg_id).await {
                 env.seq = seq;
             }
         }
@@ -239,7 +245,9 @@ pub(super) async fn persist_content(
         archive_content(store, env)?;
     }
     if let Some(mailbox) = &state.mailbox {
-        mirror_content(mailbox, env);
+        // `mailbox: &Arc<dyn MessageStorePort>`；显式 `as_ref()` 取 `&dyn`，
+        // 避免 `&Arc<dyn>` 到 `&dyn` 的 deref coercion 在 async fn 形参处不生效（E0277）。
+        mirror_content(mailbox.as_ref(), env).await;
     }
     Ok(())
 }

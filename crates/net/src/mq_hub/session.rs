@@ -83,8 +83,9 @@ async fn handle_stored_ack(
     }
     // 信箱侧的设备游标：这条设备的"已落库"进度，与账号已读无关
     if let Some(mailbox) = &state.mailbox {
-        if let Err(err) =
-            mailbox.stored_ack(session.user_id, session.device_id, conv_id, stored_cursor)
+        if let Err(err) = mailbox
+            .stored_ack(session.user_id, session.device_id, conv_id, stored_cursor)
+            .await
         {
             eprintln!("[mq-hub] stored_ack {conv_id}@{stored_cursor} failed: {err:#}");
         }
@@ -120,11 +121,15 @@ async fn handle_resume(
         session.negotiated,
     )
     .await;
-    let hint = state.mailbox.as_ref().and_then(|m| {
-        m.sync_hint(conv_id, session.user_id, session.device_id, cursor)
+    let hint = if let Some(mailbox) = state.mailbox.as_ref() {
+        mailbox
+            .sync_hint(conv_id, session.user_id, session.device_id, cursor)
+            .await
             .ok()
             .flatten()
-    });
+    } else {
+        None
+    };
     if let Some((from_seq, to_seq, gap)) = hint {
         conn.send_frame(
             &WireFrame::Event {
@@ -609,7 +614,9 @@ async fn handle_recall(
             } else {
                 wxlike_message::OwnerType::Group
             };
-            let _ = mailbox.withdraw((owner, &env.conv_id), &hex::encode(target), &env.sender);
+            let _ = mailbox
+                .withdraw((owner, &env.conv_id), &hex::encode(target), &env.sender)
+                .await;
         }
     }
     if !permitted {

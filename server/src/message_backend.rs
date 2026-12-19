@@ -59,9 +59,12 @@ pub fn message_backend_from_profile(profile: StorageProfile) -> anyhow::Result<M
 /// 分裂脑）。
 pub fn pg_stack_blockers() -> &'static [&'static str] {
     &[
-        "W1d hub 写路径：crates/net mq_hub 的 append/withdraw/members/stored_ack 仍走同步 \
-         SQLite MessageStore（crates/net/src/mq_hub/model.rs:36、state.rs:106、delivery.rs:184、\
-         guards.rs:109、session.rs:83,565），需后端中立写端口与 async PG 桥接",
+        "W1d hub 写路径端口化已落地：crates/net mq_hub 已依赖 Arc<dyn MessageStorePort>，\
+         append/withdraw/members/stored_ack/sync_hint 全部 async 并经端口分派 \
+         （crates/net/src/mq_hub/model.rs、state.rs、delivery.rs、guards.rs、session.rs）；\
+         但 server 组合根尚未按 WXLIKE_STORAGE 把 hub 信箱切到 PG 端口（start_stack 仍固定 \
+         打开 SQLite MessageStore，PG 模式在本守卫 fail-closed），且 W1c platform 会话投影未接通，\
+         PG 全栈写路径仍阻塞",
         "W1c platform 会话投影：Platform::open_with/with_message_store 仍硬接 SQLite 信箱 \
          （crates/platform/src/lib.rs:412,450；server/src/stack/mod.rs:181），需 PG 投影装配",
         "conversations 列表 PG 仓储：list_page_query 依赖 session_unread_flag/session_local_delete \

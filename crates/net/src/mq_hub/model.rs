@@ -33,7 +33,10 @@ pub struct MqHubOptions {
     pub storage: Option<Arc<Store>>,
     /// P3 读扩散信箱。内容帧落 `Store`（归档/扇出）之后同时镜像进它，
     /// 未读与多端同步才有统一真相。`None` = 不镜像。
-    pub mailbox: Option<Arc<wxlike_message::MessageStore>>,
+    ///
+    /// W1d：后端中立端口（SQLite / PG 均可），由 server 组合根按 env 注入；
+    /// hub 自身不绑定具体 `MessageStore`。
+    pub mailbox: Option<Arc<dyn wxlike_message::MessageStorePort>>,
     pub dedup_cap: usize,
     /// Group membership source (WP-04). Without it a `conv_id` is never treated
     /// as a group, so group messages would fall back to plain broadcast.

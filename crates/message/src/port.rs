@@ -181,6 +181,20 @@ pub trait MessageStorePort: Send + Sync {
         conv_id: &str,
         seq: u64,
     ) -> MessageStorePortFuture<'a, bool>;
+
+    /// 断线重连缺口提示：返回 `(下一条 seq, 当前 head, 是否超过一页)`。
+    ///
+    /// 未知会话（无属主）或设备已在头部（`head <= cursor`）返回 `None`；
+    /// 否则 `Some((cursor + 1, head, head - cursor > ResumePolicy::default().batch))`。
+    /// 对齐 SQLite [`MessageStore::sync_hint`] 与 PG [`PgMessageStore::sync_hint`]。
+    /// 这是范围提示而非授权判定，实际可读范围仍由投递任务与 HTTP 成员校验决定。
+    fn sync_hint<'a>(
+        &'a self,
+        conv_id: &str,
+        user: &str,
+        device_id: &str,
+        cursor: u64,
+    ) -> MessageStorePortFuture<'a, Option<(u64, u64, bool)>>;
 }
 
 /// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]，并经
@@ -394,6 +408,25 @@ impl MessageStorePort for MessageStore {
             .await
         })
     }
+
+    fn sync_hint<'a>(
+        &'a self,
+        conv_id: &str,
+        user: &str,
+        device_id: &str,
+        cursor: u64,
+    ) -> MessageStorePortFuture<'a, Option<(u64, u64, bool)>> {
+        let store = self.clone();
+        let conv_id = conv_id.to_owned();
+        let user = user.to_owned();
+        let device_id = device_id.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::sync_hint(s, &conv_id, &user, &device_id, cursor)
+            })
+            .await
+        })
+    }
 }
 
 /// 原生 PostgreSQL 后端适配：委托给 [`PgMessageStore`] 的原生 async 方法。
@@ -568,6 +601,23 @@ impl MessageStorePort for PgMessageStore {
         let conv_id = conv_id.to_owned();
         Box::pin(async move {
             PgMessageStore::stored_ack(self, &user, &device_id, &conv_id, seq)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn sync_hint<'a>(
+        &'a self,
+        conv_id: &str,
+        user: &str,
+        device_id: &str,
+        cursor: u64,
+    ) -> MessageStorePortFuture<'a, Option<(u64, u64, bool)>> {
+        let conv_id = conv_id.to_owned();
+        let user = user.to_owned();
+        let device_id = device_id.to_owned();
+        Box::pin(async move {
+            PgMessageStore::sync_hint(self, &conv_id, &user, &device_id, cursor)
                 .await
                 .map_err(Into::into)
         })

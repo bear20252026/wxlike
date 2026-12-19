@@ -179,8 +179,10 @@ async fn hub_with_store(limits: Limits, mailbox: bool, offline: Arc<MemoryOfflin
         MqHubOptions {
             auth: Some(Arc::new(StaticAuth)),
             offline,
-            mailbox: mailbox
-                .then(|| Arc::new(wxlike_message::MessageStore::open(None).expect("mailbox"))),
+            mailbox: mailbox.then(|| {
+                Arc::new(wxlike_message::MessageStore::open(None).expect("mailbox"))
+                    as Arc<dyn wxlike_message::MessageStorePort>
+            }),
             limits,
             ..Default::default()
         },

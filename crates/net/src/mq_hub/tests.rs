@@ -16,23 +16,23 @@ use super::*;
 #[cfg(test)]
 mod mailbox_replay_tests {
     use super::*;
-    use wxlike_message::MessageStore;
+    use wxlike_message::{MessageStore, MessageStorePort};
 
     /// H-07：重复 msg_id 镜像进信箱时必须沿用原消息 seq，不能拿当前 head。
-    #[test]
-    fn duplicate_mirror_keeps_the_original_mailbox_seq() {
-        let mailbox = MessageStore::open(None).unwrap();
+    #[tokio::test]
+    async fn duplicate_mirror_keeps_the_original_mailbox_seq() {
+        let mailbox = Arc::new(MessageStore::open(None).unwrap()) as Arc<dyn MessageStorePort>;
         let mut first = Envelope::direct("conv1", "alice", vec!["bob".into()], 1, "one");
-        mirror_content(&mailbox, &mut first);
+        mirror_content(mailbox.as_ref(), &mut first).await;
         assert_eq!(first.seq, 1);
 
         let mut second = Envelope::direct("conv1", "alice", vec!["bob".into()], 1, "two");
-        mirror_content(&mailbox, &mut second);
+        mirror_content(mailbox.as_ref(), &mut second).await;
         assert_eq!(second.seq, 2);
 
         let mut duplicate = first.clone();
         duplicate.seq = 0;
-        mirror_content(&mailbox, &mut duplicate);
+        mirror_content(mailbox.as_ref(), &mut duplicate).await;
         assert_eq!(
             duplicate.seq, 1,
             "duplicate keeps its original seq, not head 2"

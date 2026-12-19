@@ -109,6 +109,7 @@ pub(super) async fn resolve_members(
     let from_mailbox = match (&state.mailbox, env.conv_id.starts_with("d-")) {
         (Some(mailbox), false) => mailbox
             .members((wxlike_message::OwnerType::Group, &env.conv_id))
+            .await
             .unwrap_or_default(),
         _ => Vec::new(),
     };
