@@ -76,6 +76,9 @@ pub enum ConfirmError {
     ActorMismatch,
     /// 缺少确认令牌。
     Missing,
+    /// 待确认令牌表已满（有界内存）。**不删除任何未过期令牌**：
+    /// 超限时拒绝新的 prepare，调用方需等既有令牌过期/兑换后重试。
+    StoreFull,
 }
 
 impl std::fmt::Display for ConfirmError {
@@ -116,6 +119,10 @@ impl std::fmt::Display for ConfirmError {
                 f,
                 "this action requires confirmation: call prepare first, then pass \
                  `confirmation_token`"
+            ),
+            ConfirmError::StoreFull => f.write_str(
+                "confirmation store is full; wait for pending confirmations to expire or be \
+                 redeemed, then retry prepare. Valid unexpired tokens are never evicted",
             ),
         }
     }
@@ -163,16 +170,48 @@ impl Prepared {
     }
 }
 
+/// 待确认令牌表的最大条目数（有界内存）。
+///
+/// 令牌是短 TTL（[`TTL_SECONDS`]）的一次性记录，正常会话远达不到上限；
+/// 上限只防异常/恶意调用把进程内存撑爆。超限时**拒绝新的 prepare**，
+/// 绝不删除未过期的有效令牌——静默淘汰会让用户已确认的动作失效，构成
+/// 安全回退（#655 问题 3）。
+const MAX_PENDING_CONFIRMATIONS: usize = 256;
+
 /// 一次性确认的存储。进程内即可：令牌跨进程传递本身就没有意义
 /// （换进程就是换了会话，见 [`ConfirmError::ActorMismatch`]）。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ConfirmationStore {
     records: HashMap<String, Record>,
+    max_records: usize,
+}
+
+impl Default for ConfirmationStore {
+    fn default() -> Self {
+        Self {
+            records: HashMap::new(),
+            max_records: MAX_PENDING_CONFIRMATIONS,
+        }
+    }
 }
 
 impl ConfirmationStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 测试用：自定义容量上限，避免为覆盖拒绝逻辑签发数百条令牌。
+    #[cfg(test)]
+    fn with_capacity(max_records: usize) -> Self {
+        Self {
+            records: HashMap::new(),
+            max_records,
+        }
+    }
+
+    /// 清理已过期记录（它们已失效，清理不影响任何有效确认）。
+    fn purge_expired(&mut self, now: i64) {
+        self.records.retain(|_, record| record.expires_at > now);
     }
 
     /// 生成计划 + 令牌。**不执行**任何业务动作。
@@ -188,6 +227,12 @@ impl ConfirmationStore {
         }
         if spec.confirmation != Confirmation::Required {
             return Err(ConfirmError::NotRequired(spec.id));
+        }
+        // 先回收已过期令牌释放容量；剩余的都是未过期有效记录。
+        self.purge_expired(now);
+        if self.records.len() >= self.max_records {
+            // fail-closed：容量满时拒绝新请求，**不**淘汰未过期令牌。
+            return Err(ConfirmError::StoreFull);
         }
         let digest = params_digest(params);
         let token = new_token();
@@ -587,5 +632,91 @@ mod tests {
             .as_str()
             .expect("token")
             .starts_with("wxc-"));
+    }
+
+    /// #655 问题 3：待确认表有界。满了之后拒绝新 prepare（fail-closed），
+    /// 但**不得**删除未过期的有效令牌——否则用户已确认的动作会静默失效。
+    #[test]
+    fn store_full_rejects_new_prepare_without_evicting_valid_tokens() {
+        let (mut store, ctx) = (
+            ConfirmationStore::with_capacity(2),
+            context_from_parts("u-alice", "s-1", "conv:*"),
+        );
+        let first = store
+            .prepare(&ctx, spec("group.kick"), &kick_params("u-bob"), NOW)
+            .expect("first");
+        let second = store
+            .prepare(&ctx, spec("group.kick"), &kick_params("u-carol"), NOW)
+            .expect("second");
+
+        let err = store
+            .prepare(&ctx, spec("group.kick"), &kick_params("u-dave"), NOW)
+            .unwrap_err();
+        assert_eq!(err, ConfirmError::StoreFull, "容量满必须拒绝新请求");
+
+        // 两条未过期令牌都还在、都能正常兑换（没有被静默淘汰）。
+        assert!(store
+            .redeem(
+                &ctx,
+                spec("group.kick"),
+                &kick_params("u-bob"),
+                first.token.as_str(),
+                NOW + 1
+            )
+            .is_ok());
+        assert!(store
+            .redeem(
+                &ctx,
+                spec("group.kick"),
+                &kick_params("u-carol"),
+                second.token.as_str(),
+                NOW + 1
+            )
+            .is_ok());
+    }
+
+    /// 过期令牌在 prepare 时先被清理，释放容量；清理只动已失效记录。
+    #[test]
+    fn expired_tokens_are_purged_to_free_capacity() {
+        let (mut store, ctx) = (
+            ConfirmationStore::with_capacity(1),
+            context_from_parts("u-alice", "s-1", "conv:*"),
+        );
+        let first = store
+            .prepare(&ctx, spec("group.kick"), &kick_params("u-bob"), NOW)
+            .expect("first");
+
+        // 到达过期时刻：旧记录失效，prepare 先 purge 再插入新令牌。
+        let second = store
+            .prepare(
+                &ctx,
+                spec("group.kick"),
+                &kick_params("u-carol"),
+                NOW + TTL_SECONDS,
+            )
+            .expect("second after expiry");
+
+        // 旧令牌已随 purge 删除（不是 Expired，而是 UnknownToken）。
+        let err = store
+            .redeem(
+                &ctx,
+                spec("group.kick"),
+                &kick_params("u-bob"),
+                first.token.as_str(),
+                NOW + TTL_SECONDS + 1,
+            )
+            .unwrap_err();
+        assert_eq!(err, ConfirmError::UnknownToken);
+
+        // 新令牌在其有效期内可兑换。
+        assert!(store
+            .redeem(
+                &ctx,
+                spec("group.kick"),
+                &kick_params("u-carol"),
+                second.token.as_str(),
+                NOW + TTL_SECONDS + 1
+            )
+            .is_ok());
     }
 }
