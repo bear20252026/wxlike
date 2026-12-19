@@ -29,6 +29,7 @@ pub mod group;
 pub mod port;
 pub mod prefs;
 pub mod stranger;
+pub mod visibility;
 
 /// 备注、群名、标签等自由文本上限。
 pub const MAX_TEXT_CHARS: usize = 64;
