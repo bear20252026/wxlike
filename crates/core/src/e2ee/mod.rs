@@ -59,7 +59,7 @@ mod snapshot;
 pub use at_rest::{open_at_rest, seal_at_rest, DEVICE_KEY_BYTES};
 pub use bundle::PreKeyBundle;
 pub use device::Device;
-pub use dm::device_session_key;
+pub use dm::{device_session_key, validate_device_id, DEVICE_ID_MAX_LEN};
 pub use envelope::{EncryptedEnvelope, ENVELOPE_MAX_BODY, ENVELOPE_VERSION};
 pub use snapshot::{open_secret_blob, seal_secret_blob, SNAPSHOT_MAGIC_V2};
 
@@ -579,5 +579,64 @@ mod audit_round4 {
             Some(2),
             "both generations restored"
         );
+    }
+
+    /// #653 问题 5【HIGH】：`encrypt_dm_keyed` 创建会话时必须立即钉扎
+    /// `peer_identity`（使用已验证的对方身份）。旧实现留 `None`，后续入站
+    /// pre_key 的钉扎检查被跳过，中继可注入另一身份的 pre_key 绕过钉扎。
+    #[test]
+    fn outbound_keyed_session_pins_peer_identity_and_rejects_identity_swap() {
+        let mut bob = Crypto::new(Device::new());
+        let alice = Crypto::new(Device::new());
+        let alice_bundle = alice.bundle("alice");
+        let key = device_session_key("alice", "a1");
+
+        bob.encrypt_dm_keyed(&key, "alice", &alice_bundle, b"hi")
+            .expect("建链");
+        let pinned = bob.dm.get(&key).and_then(|s| s.peer_identity.clone());
+        assert_eq!(
+            pinned.as_deref(),
+            Some(alice_bundle.identity.as_str()),
+            "建链即钉扎已验证的对方身份"
+        );
+
+        // 攻击者 carol 用自己的身份构造一条 pre_key 密文，投递到同一复合键。
+        let carol = Crypto::new(Device::new());
+        let forged = carol
+            .encrypt_dm("alice", &alice.bundle("alice"), b"forged")
+            .expect("构造伪造 pre_key");
+        let err = bob
+            .decrypt_dm_keyed(&key, &forged)
+            .expect_err("身份不一致的入站 pre_key 必须被拒");
+        assert!(
+            matches!(err, CryptoError::UnverifiedBundle),
+            "期望 UnverifiedBundle（钉扎不匹配 fail-closed），实际 {err:?}"
+        );
+        // 钉扎不得被伪造身份覆盖。
+        assert_eq!(
+            bob.dm.get(&key).and_then(|s| s.peer_identity.clone()),
+            pinned,
+            "拒绝后原有钉扎必须保持不变"
+        );
+    }
+
+    /// #653 问题 5：设备标识校验器拒绝分隔符注入、控制字符、空白、非 ASCII、
+    /// 空串与超长；接受 base64 身份钥与常见设备 id 字符集。
+    #[test]
+    fn device_id_validator_rejects_injection_and_oversize() {
+        assert!(validate_device_id("a1").is_ok());
+        assert!(validate_device_id("ABCdef123+/=").is_ok());
+        assert!(validate_device_id("web-device_1.2~x").is_ok());
+
+        assert!(validate_device_id("").is_err(), "空设备标识必须拒绝");
+        assert!(validate_device_id("a\u{1f}b").is_err(), "\\u{1f} 分隔符注入必须拒绝");
+        assert!(validate_device_id("a\u{00}b").is_err(), "控制字符必须拒绝");
+        assert!(validate_device_id("a b").is_err(), "空白必须拒绝");
+        assert!(validate_device_id("café").is_err(), "非 ASCII 必须拒绝");
+        let long = "x".repeat(DEVICE_ID_MAX_LEN + 1);
+        assert!(validate_device_id(&long).is_err(), "超长设备标识必须拒绝");
+        // 边界长度恰好允许。
+        let exact = "x".repeat(DEVICE_ID_MAX_LEN);
+        assert!(validate_device_id(&exact).is_ok());
     }
 }
