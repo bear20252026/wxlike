@@ -248,3 +248,17 @@ fn sanitize_admin_actor(raw: &str) -> std::result::Result<String, ApiError> {
     }
     Ok(actor.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_admin_actor;
+
+    #[test]
+    fn sanitize_admin_actor_defaults_trims_and_rejects_bad_shapes() {
+        assert!(matches!(sanitize_admin_actor("   "), Ok(actor) if actor == "admin"));
+        assert!(matches!(sanitize_admin_actor("  ops-1  "), Ok(actor) if actor == "ops-1"));
+        assert!(sanitize_admin_actor("ops\nforger").is_err());
+        assert!(sanitize_admin_actor(&"a".repeat(65)).is_err());
+        assert!(sanitize_admin_actor(&"a".repeat(64)).is_ok());
+    }
+}

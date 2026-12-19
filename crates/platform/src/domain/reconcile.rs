@@ -221,15 +221,23 @@ pub fn spawn_reconciler(
                 move || state.reconcile()
             })
             .await;
-            let _ = match outcome {
-                Ok(report) => report_reconcile(report),
-                Err(join_err) => {
-                    tracing::error!(error = %join_err, "reconcile blocking task panicked");
-                    "error"
-                }
-            };
+            let _ = handle_reconcile_outcome(outcome);
         }
     })
+}
+
+/// 处理阻塞任务结果：正常结果走 `report_reconcile`；任务 panic 时记录
+/// join 错误并归为 `"error"`，不让定时循环因单次 panic 退出。
+fn handle_reconcile_outcome(
+    outcome: std::result::Result<Result<ReconcileReport>, tokio::task::JoinError>,
+) -> &'static str {
+    match outcome {
+        Ok(report) => report_reconcile(report),
+        Err(join_err) => {
+            tracing::error!(error = %join_err, "reconcile blocking task panicked");
+            "error"
+        }
+    }
 }
 
 /// 一次对账结果落成日志，返回事件的档位名。
@@ -261,7 +269,10 @@ pub(crate) const RECONCILE_HISTORY_LIMIT: usize = 50;
 mod tests {
     use std::time::Duration;
 
-    use super::{report_reconcile, spawn_reconciler, Mismatch, Platform, ReconcileReport};
+    use super::{
+        handle_reconcile_outcome, report_reconcile, spawn_reconciler, Mismatch, Platform,
+        ReconcileReport,
+    };
     use crate::PlatformError;
 
     fn report(ok: bool, mismatches: Vec<Mismatch>) -> ReconcileReport {
@@ -298,6 +309,14 @@ mod tests {
 
     /// 定时器本体：`server/src/lib.rs` 是唯一调用方，这里用真实短周期跑一轮，
     /// 证明"到点就对账并落日志"这条线不是死代码。
+    #[tokio::test]
+    async fn panicked_blocking_reconcile_is_reported_as_error() {
+        let handle = tokio::task::spawn_blocking(|| -> crate::Result<ReconcileReport> {
+            panic!("simulated reconcile panic");
+        });
+        assert_eq!(handle_reconcile_outcome(handle.await), "error");
+    }
+
     #[tokio::test]
     async fn spawned_reconciler_reaches_the_report_path() {
         let state = Platform::in_memory().expect("in-memory platform").shared();

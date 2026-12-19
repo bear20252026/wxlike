@@ -969,4 +969,62 @@ mod ephemeral_tests {
             .unwrap();
         assert!(timeline.is_empty(), "ephemeral 不占时间线");
     }
+
+    #[test]
+    fn corrupt_claimers_record_fails_closed_instead_of_allow_duplicate_claim() {
+        let p = Platform::in_memory().unwrap();
+        let a = p.register("alice", "pw").unwrap();
+        let b = p.register("bob", "pw").unwrap();
+        p.fund(&a, 1_000, "test").unwrap();
+        let rp = p.create_redpacket(&a, 100, 1, "包", None).unwrap();
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "UPDATE redpackets SET claimers = 'not-json' WHERE id = ?1",
+                crate::storage::params![&rp],
+            )
+            .unwrap();
+        }
+        assert!(
+            matches!(
+                p.claim_redpacket(&rp, &b),
+                Err(crate::PlatformError::Internal(_))
+            ),
+            "损坏领取人名单必须报错回滚，不能按空名单放行"
+        );
+        assert_eq!(p.redpacket(&rp).unwrap().unwrap().claimed, 0);
+    }
+
+    #[test]
+    fn refund_with_missing_sender_wallet_rolls_back_sweep() {
+        let p = Platform::in_memory().unwrap();
+        let a = p.register("alice", "pw").unwrap();
+        p.fund(&a, 1_000, "test").unwrap();
+        let rp = p.create_redpacket(&a, 100, 1, "包", None).unwrap();
+        {
+            let c = p.db().acquire();
+            c.execute(
+                "DELETE FROM wallets WHERE user_id = ?1",
+                crate::storage::params![&a],
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE redpackets SET expire_at = ?1 WHERE id = ?2",
+                crate::storage::params![1i64, &rp],
+            )
+            .unwrap();
+        }
+        assert!(
+            matches!(
+                p.sweep_expired_redpackets(),
+                Err(crate::PlatformError::Internal(_))
+            ),
+            "退款入账影响 0 行必须整笔回滚"
+        );
+        assert_eq!(
+            p.redpacket(&rp).unwrap().unwrap().status,
+            "open",
+            "回滚后红包不应停在 expired 且漏退款"
+        );
+    }
 }

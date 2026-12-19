@@ -437,3 +437,30 @@ pub(crate) fn cache_clear_envelope(user_id: &str, device_id: &str) -> wxlike_cor
     };
     env
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_user_id_by_phone_resolves_active_account_only() {
+        let platform = Platform::in_memory().expect("in-memory platform");
+        let uid = platform.register("phone-user", "pw123456").unwrap();
+        {
+            let c = platform.db().acquire();
+            c.execute(
+                "UPDATE users SET phone = ?1 WHERE id = ?2",
+                crate::storage::params!["+8613800138000", &uid],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            platform.find_user_id_by_phone("+8613800138000").unwrap(),
+            Some(uid)
+        );
+        assert!(platform
+            .find_user_id_by_phone("+8613800138999")
+            .unwrap()
+            .is_none());
+    }
+}

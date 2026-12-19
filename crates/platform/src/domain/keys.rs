@@ -219,6 +219,10 @@ mod tests {
         // 保证每个线程都应拿到一把，且恰好在最后一刻耗尽。
         let published = bundle.one_time_keys.len();
         assert!(published >= 2, "fresh device must publish several OTKs");
+        assert!(
+            platform.claim_key(&alice).unwrap().is_none(),
+            "未发布键包时认领返回 None"
+        );
         platform.publish_keys(&alice, &bundle).unwrap();
 
         let mut handles = Vec::new();
