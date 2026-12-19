@@ -4,6 +4,11 @@
 - 诊断日期：2026-12-18（`gh` 只读查询 + 本地只读复现；**未执行任何写操作、未改仓库设置、未改门禁基线**）
 - 结论速览：任务书猜测的若干 workflow 代码缺陷（release job 缺 `id-token`、缺 `attest-build-provenance`、environment 名不一致）在 `230a187` **不成立**；真实阻塞集中在 ① admin 侧环境与签名 secrets 未配置，② 跨域 `tools/source-audit` + `third_party/reviews` 清单漂移。本线（audit-gov）域内**没有需要为改而改的 workflow 代码**，故本次不提交 `ci(release)` 改动；跨域项明确标注"需域主执行"。
 
+> **状态更新（2026-12-19）**：
+> - **R2 已处理**：`production-release` 环境已由 admin 创建，部署分支策略设为仅允许 `main`（`deployment_branch_policy.custom_branch_policies=true`，policy: `main`/branch）。
+> - **R3 仍待 owner**：`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` / `TAURI_UPDATER_PUBKEY` 需要 owner 提供真实签名密钥值后写入（GitHub secrets 不可读回，不能代生成/代写）；未写入前 `release.yml` 的 "require the updater signing key" 步骤仍会 fail-fast，尚不能 dry-run 发版。
+> - R1 首次 `workflow_dispatch` dry-run（`publish=false`）仍需在 R3 完成后由 admin 执行。
+
 ---
 
 ## 0. 摘要表
