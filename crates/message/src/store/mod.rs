@@ -2,7 +2,7 @@
 //! 具体方法按职责分在 [`mailbox`]（时间线/撤回/游标）与 [`members`]（成员同步），
 //! 事务内共享原语在 [`tx`]。
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::Connection;
 
@@ -14,8 +14,14 @@ pub(super) mod tx;
 
 pub use mailbox::AppendWithMetaInput;
 
+/// 同步 SQLite 信箱仓储。
+///
+/// 内部连接包在 [`Arc`] 里：`Clone` 只廉价复制句柄（共享同一条连接与同一把
+/// 互斥锁），供异步端口适配器把 owned 副本移入 `tokio::task::spawn_blocking`
+/// 的 `'static` 闭包；`MessageStore` 本身仍是 `Send + Sync`。
+#[derive(Clone)]
 pub struct MessageStore {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 const SCHEMA_SQL: &str = r#"
@@ -330,7 +336,7 @@ impl MessageStore {
         };
         conn.execute_batch(SCHEMA_SQL)?;
         let store = Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         };
         store.add_missing_columns()?;
         Ok(store)

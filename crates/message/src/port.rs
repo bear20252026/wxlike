@@ -15,16 +15,19 @@
 //! 统一为 [`MessageStorePortError`]：SQLite 的 [`crate::MailError`] 与 PG 的
 //! [`crate::PgMessageError`] 都归一到它，服务端装配 / handler 不必区分具体后端错误。
 //!
-//! # 异步与对象安全（不新增依赖）
+//! # 异步与对象安全
 //!
 //! 端口方法返回 [`std::pin::Pin`] 包裹的 `Box<dyn Future + Send>`，因此
-//! `Arc<dyn MessageStorePort>` 对象安全，且**不依赖 `async-trait` 宏**：
-//! `crates/message/Cargo.toml` 不新增直接依赖，避免共享 crate 的 manifest 变更连带
-//! 要求同步 `ui/src-tauri/Cargo.lock`（方向 1 禁区，其独立 lock 经 `wxlike-server`
-//! path 依赖本 crate）。PG 实现是原生 async sqlx，**不包 `spawn_blocking`**；
-//! SQLite 适配器在 async 块内直接调用同步 rusqlite（与既有 server handler 在 async
-//! 上下文同步调用的口径一致，`MessageStore` 内部用 `Mutex<Connection>` 串行化，调用不跨
-//! `.await` 持锁）。
+//! `Arc<dyn MessageStorePort>` 对象安全，且**不依赖 `async-trait` 宏**。
+//!
+//! * PG 实现是原生 async sqlx，**不包 `spawn_blocking`**。
+//! * SQLite 适配器的 rusqlite 调用是同步阻塞的；#636 P2 起统一经
+//!   [`tokio::task::spawn_blocking`] 卸到阻塞线程池，避免在 async executor 上
+//!   直接跑同步 DB 调用。`MessageStore` 内部连接是 `Arc<Mutex<Connection>>`，
+//!   适配器先 `self.clone()` 拿到 owned 句柄（廉价 Arc 克隆），并把 `&str` 键
+//!   克隆成 `String`，再 move 进 `'static` 闭包；返回的 future 不借用 `self`，
+//!   因而满足 `Send + 'a`，可被 `Arc<dyn MessageStorePort>` 共享、可 `tokio::spawn`。
+//!   锁只在阻塞闭包内获取/释放，不跨 `.await` 持有。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -41,6 +44,27 @@ pub enum MessageStorePortError {
     /// 原生 PostgreSQL 信箱错误（sqlx / 通道校验 / 属主缺失）。
     #[error("postgres message store: {0}")]
     Postgres(#[from] PgMessageError),
+    /// 阻塞线程池任务未能正常返回（任务 panic 或 runtime 关闭）。
+    /// 正常的 SQLite 业务错误走 [`MessageStorePortError::Sqlite`]。
+    #[error("sqlite blocking task failed: {0}")]
+    BlockingTask(String),
+}
+
+/// 把同步 SQLite 调用卸到 tokio 阻塞线程池执行，并把 `JoinError` 归一到端口错误。
+///
+/// `store` 与闭包都要求 `Send + 'static`：调用方负责克隆 owned [`MessageStore`]
+/// 与所需键。闭包在阻塞线程内拿到 `&MessageStore`，其内部 `Mutex` 串行化访问。
+async fn run_sqlite_blocking<T, F>(store: MessageStore, op: F) -> Result<T, MessageStorePortError>
+where
+    T: Send + 'static,
+    F: FnOnce(&MessageStore) -> Result<T, MailError> + Send + 'static,
+{
+    let join = tokio::task::spawn_blocking(move || op(&store)).await;
+    match join {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => Err(MessageStorePortError::Sqlite(err)),
+        Err(join_err) => Err(MessageStorePortError::BlockingTask(join_err.to_string())),
+    }
 }
 
 /// 端口方法返回的对象安全异步 future：`Send`，可跨 `.await` 在线程间移动。
@@ -94,7 +118,12 @@ pub trait MessageStorePort: Send + Sync {
     ) -> MessageStorePortFuture<'a, u64>;
 }
 
-/// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]。
+/// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]，并经
+/// [`run_sqlite_blocking`] 卸到 tokio 阻塞线程池（#636 P2）。
+///
+/// 每个方法先克隆 owned [`MessageStore`]（内部 `Arc<Mutex<Connection>>`，廉价）
+/// 与 `&str` 键，再把闭包 move 进 `spawn_blocking`；返回 future 不借用 `self`，
+/// 因此仍是 `Send + 'a`，满足 `Arc<dyn MessageStorePort>` 与 `tokio::spawn`。
 impl MessageStorePort for MessageStore {
     fn fetch<'a>(
         &'a self,
@@ -102,10 +131,14 @@ impl MessageStorePort for MessageStore {
         after_seq: u64,
         limit: usize,
     ) -> MessageStorePortFuture<'a, (Vec<MailMessage>, Option<u64>)> {
+        let store = self.clone();
         let owner_type = owner.0;
         let owner_id = owner.1.to_owned();
         Box::pin(async move {
-            MessageStore::fetch(self, (owner_type, &owner_id), after_seq, limit).map_err(Into::into)
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::fetch(s, (owner_type, &owner_id), after_seq, limit)
+            })
+            .await
         })
     }
 
@@ -115,19 +148,26 @@ impl MessageStorePort for MessageStore {
         before_seq: u64,
         limit: usize,
     ) -> MessageStorePortFuture<'a, (Vec<MailMessage>, Option<u64>)> {
+        let store = self.clone();
         let owner_type = owner.0;
         let owner_id = owner.1.to_owned();
         Box::pin(async move {
-            MessageStore::fetch_before(self, (owner_type, &owner_id), before_seq, limit)
-                .map_err(Into::into)
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::fetch_before(s, (owner_type, &owner_id), before_seq, limit)
+            })
+            .await
         })
     }
 
     fn head_seq<'a>(&'a self, owner: (OwnerType, &str)) -> MessageStorePortFuture<'a, u64> {
+        let store = self.clone();
         let owner_type = owner.0;
         let owner_id = owner.1.to_owned();
         Box::pin(async move {
-            MessageStore::head_seq(self, (owner_type, &owner_id)).map_err(Into::into)
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::head_seq(s, (owner_type, &owner_id))
+            })
+            .await
         })
     }
 
@@ -136,11 +176,15 @@ impl MessageStorePort for MessageStore {
         owner: (OwnerType, &str),
         msg_id: &str,
     ) -> MessageStorePortFuture<'a, Option<u64>> {
+        let store = self.clone();
         let owner_type = owner.0;
         let owner_id = owner.1.to_owned();
         let msg_id = msg_id.to_owned();
         Box::pin(async move {
-            MessageStore::seq_of(self, (owner_type, &owner_id), &msg_id).map_err(Into::into)
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::seq_of(s, (owner_type, &owner_id), &msg_id)
+            })
+            .await
         })
     }
 
@@ -150,11 +194,15 @@ impl MessageStorePort for MessageStore {
         user: &str,
         seq: u64,
     ) -> MessageStorePortFuture<'a, bool> {
+        let store = self.clone();
         let owner_type = owner.0;
         let owner_id = owner.1.to_owned();
         let user = user.to_owned();
         Box::pin(async move {
-            MessageStore::ack(self, (owner_type, &owner_id), &user, seq).map_err(Into::into)
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::ack(s, (owner_type, &owner_id), &user, seq)
+            })
+            .await
         })
     }
 
@@ -163,11 +211,15 @@ impl MessageStorePort for MessageStore {
         owner: (OwnerType, &str),
         user: &str,
     ) -> MessageStorePortFuture<'a, u64> {
+        let store = self.clone();
         let owner_type = owner.0;
         let owner_id = owner.1.to_owned();
         let user = user.to_owned();
         Box::pin(async move {
-            MessageStore::unread(self, (owner_type, &owner_id), &user).map_err(Into::into)
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::unread(s, (owner_type, &owner_id), &user)
+            })
+            .await
         })
     }
 }
