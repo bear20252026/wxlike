@@ -351,8 +351,13 @@ pub struct Platform {
     /// 仅 SQLite 默认路径存在：由 `in_memory_with`/`open_with` 默认创建，
     /// [`Platform::with_message_store`] shim 注入同一 `Arc`。待 `crates/message`
     /// 补齐上述端口方法后，本字段与 [`Platform::message_store`] 具体访问器一并移除。
-    /// PG 全栈在这些方法补端口前由 server 组合根 fail-closed
-    /// （见 `server/src/message_backend.rs`）。
+    ///
+    /// PG 装配走 [`Platform::with_message_port`] 注入后端中立端口时，本字段必须被
+    /// 显式置为 `None`：PG 模式不得再保留 platform 私开的 SQLite 句柄，否则桥接方法
+    /// 会写进一份与 PG 端口无关的本地 SQLite 造成裂脑。置空后剩余桥接方法经
+    /// [`Platform::message_store`] 得到 `None`，返回受控 `Mail` 不可用错误或按控制面
+    /// 语义跳过；server 组合根守卫默认对 PG fail-closed（见
+    /// `server/src/message_backend.rs`），显式 opt-in 仅允许受控部分 PG 联调。
     sqlite_mailbox: Option<std::sync::Arc<wxlike_message::MessageStore>>,
     /// P4 风控前置层（ADR-20 第一层）：进程内滑动窗口，不落库。
     risk: wxlike_risk::RiskEngine,
@@ -494,10 +499,15 @@ impl Platform {
     /// 内存模式（`MessageStore::open(None)`）下两份内存库互不可见，
     /// 归档/已读这类写在信箱里的状态会查不到投影。起栈必须注入。
     ///
-    /// W1c 兼容 shim：具体 SQLite 信箱同时包成端口注入 [`Self::message_store`]，
-    /// 并保留具体句柄到 `sqlite_mailbox`，供尚未端口化的 SQLite 专属操作
-    /// （成员快照 / 会话偏好 / ephemeral / 管理员撤回 / 五层 sync）使用。
-    /// 新装配代码请改用 [`Self::with_message_port`]。
+    /// W1c 兼容 shim（**仅 SQLite 装配使用**）：具体 SQLite 信箱同时包成端口注入
+    /// [`Self::message_store`]，并保留具体句柄到 `sqlite_mailbox`，供尚未端口化的
+    /// SQLite 专属操作（成员快照 / 会话偏好 / ephemeral / 管理员撤回 / 五层 sync）使用。
+    /// 两个字段必须同时设置为同一实例，SQLite 共享实例语义不变。
+    ///
+    /// 装配选择（勿混用）：PG / 后端中立的新装配使用 [`Self::with_message_port`]
+    /// （它会把 `sqlite_mailbox` 清零）；**SQLite 装配必须继续使用本方法**以保留
+    /// 共享具体句柄——若 SQLite 改用 `with_message_port`，`sqlite_mailbox` 会被清空，
+    /// 桥接方法将拿不到具体 SQLite 句柄。
     pub fn with_message_store(
         mut self,
         store: std::sync::Arc<wxlike_message::MessageStore>,
@@ -511,14 +521,22 @@ impl Platform {
     /// W1c 方向 2：注入后端中立信箱端口（SQLite 或 PG）。
     ///
     /// 端口用于已 async 化的平台投影（未读 / 已读回执 / 频道 append·fetch /
-    /// 话题 head_seq）。注意：尚未进入 [`wxlike_message::MessageStorePort`]
-    /// 的 SQLite 专属写操作仍走 [`Self::message_store`] 具体句柄；PG 全栈在这些
-    /// 方法补端口前由 server 组合根 fail-closed（见 `server/src/message_backend.rs`）。
+    /// 话题 head_seq）。**注入端口时必须把 `sqlite_mailbox` 清零**：PG 模式下
+    /// platform 不得再持有/写入 `open_with` 私开的 SQLite 句柄，否则桥接方法会
+    /// 写进与 PG 端口无关的本地库形成裂脑（#652 CRITICAL 1）。
+    ///
+    /// 清零后，尚未进入 [`wxlike_message::MessageStorePort`] 的 SQLite 专属桥接方法
+    /// （`recall_channel_message` / `conv_sync` / 成员快照同步 / 红包 ephemeral 等）
+    /// 经 [`Self::message_store`] 得到 `None`：需要信箱的路径返回受控 `Mail` 不可用
+    /// 错误，控制面语义允许跳过的路径安全跳过；server 组合根启动守卫默认对 PG
+    /// fail-closed（见 `server/src/message_backend.rs`），显式 opt-in 仅用于受控的
+    /// 部分 PG 联调。SQLite 装配请走 [`Self::with_message_store`] 以保留共享具体句柄。
     pub fn with_message_port(
         mut self,
         store: std::sync::Arc<dyn wxlike_message::MessageStorePort>,
     ) -> Self {
         self.message_store = Some(store);
+        self.sqlite_mailbox = None;
         self
     }
 
@@ -556,6 +574,12 @@ impl Platform {
 
     /// 读扩散信箱的**具体 SQLite** 句柄（频道时间线 / 弹幕不进时间线的断言面，
     /// 以及尚未进入 `MessageStorePort` 的 SQLite 专属操作）。
+    ///
+    /// 仅 SQLite 装配返回 `Some`：`open_with`/`in_memory_with` 默认创建，或经
+    /// [`Self::with_message_store`] 注入共享实例。经 [`Self::with_message_port`]
+    /// 注入后端中立端口（PG 装配）后本访问器返回 `None`——此时剩余桥接方法必须把
+    /// `None` 当作受控不可用处理（返回 `Mail` 错误或按控制面语义跳过），由 server
+    /// 启动守卫默认 fail-closed 兜底，不得在此处重新打开 SQLite。
     ///
     /// W1c 起新的 async 投影请用 [`Self::message_port`]；本访问器保留给
     /// 既有集成测试与 server 测试（`server/tests/mailbox_mirror.rs`）。
@@ -691,6 +715,49 @@ pub(crate) fn report_created(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_message_port_clears_sqlite_mailbox_and_exposes_injected_port() {
+        // #652 CRITICAL 1：注入后端中立端口（PG 装配）时必须清零 platform 私开的
+        // sqlite_mailbox，避免桥接方法写进与 PG 端口无关的本地 SQLite 形成裂脑。
+        let injected: std::sync::Arc<dyn wxlike_message::MessageStorePort> =
+            std::sync::Arc::new(wxlike_message::MessageStore::open(None).expect("open mailbox"));
+        let platform = Platform::open(None)
+            .expect("open platform")
+            .with_message_port(injected.clone());
+
+        assert!(
+            platform.message_store().is_none(),
+            "with_message_port 后 message_store()（具体 SQLite 句柄）必须为 None"
+        );
+        let port = platform.message_port().expect("injected message port");
+        assert!(
+            std::sync::Arc::ptr_eq(port, &injected),
+            "message_port() 必须就是注入的端口实例"
+        );
+    }
+
+    #[test]
+    fn with_message_store_keeps_concrete_handle_and_port_as_same_instance() {
+        // SQLite 兼容 shim：具体句柄与端口必须同时保留且同源（共享实例语义不变）。
+        let store = std::sync::Arc::new(
+            wxlike_message::MessageStore::open(None).expect("open shared sqlite mailbox"),
+        );
+        let platform = Platform::open(None)
+            .expect("open platform")
+            .with_message_store(store.clone());
+
+        assert!(
+            platform.message_store().is_some(),
+            "with_message_store shim 必须保留具体 SQLite 句柄"
+        );
+        let port = platform.message_port().expect("message port");
+        let port_as_store = store.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>;
+        assert!(
+            std::sync::Arc::ptr_eq(port, &port_as_store),
+            "shim 注入的端口必须与具体 SQLite 句柄同源"
+        );
+    }
 
     #[test]
     fn password_hash_roundtrip_and_rejection() {
