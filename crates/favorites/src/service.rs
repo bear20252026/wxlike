@@ -938,6 +938,7 @@ mod tests {
                 &StickerPackInput {
                     name: "p".into(),
                     license: "cc0-1.0".into(),
+                    visibility: "public".into(),
                     stickers: vec![StickerInput {
                         media_id: "m1".into(),
                         name: "cat".into(),
