@@ -50,6 +50,8 @@ const BACKLOG_LOCK_TTL_MS: u64 = 2_000;
 /// 抢锁重试次数与间隔（毫秒）。
 const BACKLOG_LOCK_RETRIES: u32 = 50;
 const BACKLOG_LOCK_RETRY_MS: u64 = 20;
+/// Redis key：校准锁的单调世代计数器（每次抢锁 INCR，世代写进锁值作为 fencing 世代）。
+const BACKLOG_LOCK_GEN_KEY: &str = "wxlike:mq:backlog:lock:gen";
 
 /// 全局 backlog 额度账本。
 ///
@@ -154,6 +156,14 @@ impl BacklogBudget for MemoryBacklog {
     }
 }
 
+/// 慢路径校准锁的持有者凭证。`token` 即写入 Redis `BACKLOG_LOCK` 的完整值
+/// （内含单调世代）；写回账本与释放锁都必须校验它，防止 TTL 过期后旧持有者
+/// 误写新账本或误删新持有者的锁（fencing）。
+#[derive(Debug, Clone)]
+struct ReconcileLock {
+    token: String,
+}
+
 /// Redis 账本：`INCR` 占额，`DECR` 归还，所有 hub 共享一个计数器。
 ///
 /// 崩溃可能在“占额之后、写入之前”留下一条虚账。拒绝路径会按真实 `XLEN`
@@ -213,14 +223,77 @@ impl RedisBacklog {
         Ok(total)
     }
 
-    async fn set_total(&self, value: u64) -> anyhow::Result<()> {
+    /// 原子钳位 DECRBY：计数器不会被扣成负数。崩溃虚账、重复归还或账本被
+    /// `SET` 校准成更小值时，`cur - slots` 都被钳到 0，而不是下溢成巨大负数。
+    /// Lua 单脚本完成“读-减-钳-写”，避免先读后写的竞态。
+    async fn decr_backlog_clamped(&self, slots: u64) -> anyhow::Result<u64> {
         let mut c = self.conn().await?;
-        let _: () = redis::cmd("SET")
+        let value: i64 = redis::cmd("EVAL")
+            .arg(concat!(
+                "local cur = tonumber(redis.call('GET', KEYS[1]) or '0') ",
+                "local next = math.max(0, cur - tonumber(ARGV[1])) ",
+                "redis.call('SET', KEYS[1], next) ",
+                "return next"
+            ))
+            .arg(1)
             .arg(BACKLOG_KEY)
+            .arg(slots as i64)
+            .query_async(&mut c)
+            .await?;
+        Ok(value.max(0) as u64)
+    }
+
+    /// 持锁者围栏写：仅当 `BACKLOG_LOCK` 仍等于本 token（锁未过期、未被他人
+    /// 抢占）时才把 `BACKLOG_KEY` 写成 `value`；否则返回 `Err`，调用方必须放弃
+    /// 本次校准（fail-closed），绝不能覆盖新持有者的账本。
+    async fn fenced_set_total(&self, lock: &ReconcileLock, value: u64) -> anyhow::Result<()> {
+        let mut c = self.conn().await?;
+        let applied: i64 = redis::cmd("EVAL")
+            .arg(concat!(
+                "if redis.call('get', KEYS[2]) == ARGV[1] then ",
+                "redis.call('set', KEYS[1], ARGV[2]); return 1 ",
+                "else return 0 end"
+            ))
+            .arg(2)
+            .arg(BACKLOG_KEY)
+            .arg(BACKLOG_LOCK)
+            .arg(&lock.token)
             .arg(value as i64)
             .query_async(&mut c)
             .await?;
+        if applied != 1 {
+            return Err(anyhow::anyhow!(
+                "reconcile lock fencing rejected SET (lock expired or stolen)"
+            ));
+        }
         Ok(())
+    }
+
+    /// 围栏版钳位 DECRBY：先校验锁所有权，通过后才原子扣减并钳到 0；
+    /// 锁已丢失（过期/被抢占）时返回 `Err` 且不执行任何写。
+    async fn fenced_decr_backlog(&self, lock: &ReconcileLock, slots: u64) -> anyhow::Result<u64> {
+        let mut c = self.conn().await?;
+        let result: i64 = redis::cmd("EVAL")
+            .arg(concat!(
+                "if redis.call('get', KEYS[2]) ~= ARGV[1] then return -1 end ",
+                "local cur = tonumber(redis.call('GET', KEYS[1]) or '0') ",
+                "local next = math.max(0, cur - tonumber(ARGV[2])) ",
+                "redis.call('SET', KEYS[1], next) ",
+                "return next"
+            ))
+            .arg(2)
+            .arg(BACKLOG_KEY)
+            .arg(BACKLOG_LOCK)
+            .arg(&lock.token)
+            .arg(slots as i64)
+            .query_async(&mut c)
+            .await?;
+        if result < 0 {
+            return Err(anyhow::anyhow!(
+                "reconcile lock fencing rejected DECRBY (lock expired or stolen)"
+            ));
+        }
+        Ok(result.max(0) as u64)
     }
 
     /// 拒绝路径上的安全回收：遍历登记过的 stream，按“最老 pending /
@@ -229,7 +302,7 @@ impl RedisBacklog {
     ///
     /// 这是解除“队列满且全部已确认 → publish 永久失败、sweep 又只在成功
     /// publish/ack 后触发”死锁的关键：拒绝路径自己也能腾空间。
-    async fn sweep_acked(&self) -> anyhow::Result<u64> {
+    async fn sweep_acked(&self, lock: &ReconcileLock) -> anyhow::Result<u64> {
         let mut c = self.conn().await?;
         let keys: Vec<String> = redis::cmd("SMEMBERS")
             .arg(BACKLOG_INDEX)
@@ -274,86 +347,122 @@ impl RedisBacklog {
             }
         }
         if freed > 0 {
-            let _: i64 = redis::cmd("DECRBY")
-                .arg(BACKLOG_KEY)
-                .arg(freed as i64)
-                .query_async(&mut c)
-                .await?;
-            self.last_seen.fetch_sub(freed, Ordering::Release);
+            // Redis 侧：围栏校验所有权后原子钳位扣减（锁丢失则拒绝写并上抛）。
+            self.fenced_decr_backlog(lock, freed).await?;
+            // 本地缓存：饱和 CAS 减法，绝不在 last_seen < freed 时下溢到 u64::MAX。
+            saturating_fetch_sub(&self.last_seen, freed);
         }
         Ok(freed)
     }
 
-    /// 抢慢路径互斥锁（best-effort）。返回 token 用于释放；抢不到返回 None，
-    /// 调用方仍可继续校准（可用性优先），只是失去跨进程串行化。
-    async fn acquire_reconcile_lock(&self) -> Option<String> {
-        let token = format!(
-            "{}-{}-{}",
-            std::process::id(),
-            CONSUMER_SEQ.fetch_add(1, Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
+    /// 抢慢路径互斥锁。成功返回带单调世代的持有者凭证；重试耗尽返回 `Err`。
+    /// **抢锁失败绝不允许无锁执行校准**（见 [`Self::reconcile_slow_path`]）：
+    /// 否则并发拒绝会各自 `SET exact+1` 互相覆盖账本，串行化形同虚设。
+    async fn acquire_reconcile_lock(&self) -> anyhow::Result<ReconcileLock> {
+        let mut last_error: Option<anyhow::Error> = None;
         for _ in 0..BACKLOG_LOCK_RETRIES {
-            if let Ok(mut c) = self.conn().await {
-                let ok: Option<String> = redis::cmd("SET")
-                    .arg(BACKLOG_LOCK)
-                    .arg(&token)
-                    .arg("NX")
-                    .arg("PX")
-                    .arg(BACKLOG_LOCK_TTL_MS)
-                    .query_async(&mut c)
-                    .await
-                    .unwrap_or(None);
-                if ok.is_some() {
-                    return Some(token);
+            match self.try_acquire_reconcile_lock().await {
+                Ok(Some(lock)) => return Ok(lock),
+                Ok(None) => {
+                    tokio::time::sleep(Duration::from_millis(BACKLOG_LOCK_RETRY_MS)).await;
+                }
+                Err(err) => {
+                    // 瞬时 Redis 故障：记录后重试，耗尽后随最终 Err 上抛，不静默吞掉。
+                    eprintln!("[mq] reconcile lock acquire transient error: {err:#}");
+                    last_error = Some(err);
+                    tokio::time::sleep(Duration::from_millis(BACKLOG_LOCK_RETRY_MS)).await;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(BACKLOG_LOCK_RETRY_MS)).await;
         }
-        None
+        Err(match last_error {
+            Some(err) => anyhow::anyhow!(
+                "failed to acquire reconcile lock after {BACKLOG_LOCK_RETRIES} retries: {err:#}"
+            ),
+            None => anyhow::anyhow!(
+                "reconcile lock busy after {BACKLOG_LOCK_RETRIES} retries"
+            ),
+        })
     }
 
-    async fn release_reconcile_lock(&self, token: &str) {
-        if let Ok(mut c) = self.conn().await {
-            // 只删自己持有的锁，避免 TTL 过期后误删别的持有者。
-            let _: () = redis::cmd("EVAL")
-                .arg("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end")
-                .arg(1)
-                .arg(BACKLOG_LOCK)
-                .arg(token)
-                .query_async(&mut c)
-                .await
-                .unwrap_or(());
+    /// 单次抢锁：`Ok(Some)` 成功，`Ok(None)` 锁被占用（可重试），`Err` 为 Redis 故障。
+    async fn try_acquire_reconcile_lock(&self) -> anyhow::Result<Option<ReconcileLock>> {
+        let mut c = self.conn().await?;
+        // 单调世代：每次抢锁 INCR，写进锁值，使旧持有者的 token 不可能与新锁相等。
+        let generation: i64 = redis::cmd("INCR")
+            .arg(BACKLOG_LOCK_GEN_KEY)
+            .query_async(&mut c)
+            .await?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let token = build_reconcile_token(
+            generation.max(0) as u64,
+            std::process::id(),
+            CONSUMER_SEQ.fetch_add(1, Ordering::Relaxed),
+            nanos,
+        );
+        let ok: Option<String> = redis::cmd("SET")
+            .arg(BACKLOG_LOCK)
+            .arg(&token)
+            .arg("NX")
+            .arg("PX")
+            .arg(BACKLOG_LOCK_TTL_MS)
+            .query_async(&mut c)
+            .await?;
+        Ok(ok.map(|_| ReconcileLock { token }))
+    }
+
+    /// CAS 释放：仅当锁值仍等于本 token 时才 DEL，避免 TTL 过期后误删新持有者的锁。
+    /// 释放失败只记录日志（锁有 TTL 兜底），但绝不静默吞错。
+    async fn release_reconcile_lock(&self, lock: &ReconcileLock) {
+        let mut c = match self.conn().await {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("[mq] reconcile lock release conn failed: {err:#}");
+                return;
+            }
+        };
+        let deleted: redis::RedisResult<i64> = redis::cmd("EVAL")
+            .arg(
+                "if redis.call('get',KEYS[1])==ARGV[1] then \
+                 return redis.call('del',KEYS[1]) else return 0 end",
+            )
+            .arg(1)
+            .arg(BACKLOG_LOCK)
+            .arg(&lock.token)
+            .query_async(&mut c)
+            .await;
+        if let Err(err) = deleted {
+            eprintln!("[mq] reconcile lock release failed: {err:#}");
         }
     }
 
     /// 拒绝后的慢路径：加锁 → 真实长度校准 → 必要时安全回收 → 再校准。
     /// 串行化保证并发拒绝不会各自 `SET exact+1` 互相覆盖、丢掉对方的占额。
+    /// 抢锁失败直接返回 `Err`：**绝不无锁执行校准**（fail-closed）。
     async fn reconcile_slow_path(&self) -> anyhow::Result<()> {
-        let lock = self.acquire_reconcile_lock().await;
-        let result = self.reconcile_locked().await;
-        if let Some(token) = &lock {
-            self.release_reconcile_lock(token).await;
-        }
+        let lock = self.acquire_reconcile_lock().await?;
+        let result = self.reconcile_locked(&lock).await;
+        self.release_reconcile_lock(&lock).await;
         result
     }
 
-    async fn reconcile_locked(&self) -> anyhow::Result<()> {
+    async fn reconcile_locked(&self, lock: &ReconcileLock) -> anyhow::Result<()> {
         let exact = self.exact_total().await?;
         if exact < self.max {
             // 校准值 + 本次这条（尚未写入）仍在额度内：保留这次占额。
-            self.set_total(exact + 1).await?;
+            // 围栏写：锁过期/被抢占时拒绝覆盖，避免旧持有者写回错误账本。
+            self.fenced_set_total(lock, exact + 1).await?;
             self.last_seen.store(exact + 1, Ordering::Release);
             return Ok(());
         }
         // 真实满：先裁掉已 ack 前缀解除死锁，再按物理长度复核。
-        let _freed = self.sweep_acked().await.unwrap_or(0);
+        // sweep_acked 内部扣减同样走围栏；错误必须上抛，不能 unwrap_or(0) 吞掉。
+        self.sweep_acked(lock).await?;
         let exact2 = self.exact_total().await?;
         if exact2 < self.max {
-            self.set_total(exact2 + 1).await?;
+            self.fenced_set_total(lock, exact2 + 1).await?;
             self.last_seen.store(exact2 + 1, Ordering::Release);
             return Ok(());
         }
@@ -393,17 +502,9 @@ impl BacklogBudget for RedisBacklog {
         if slots == 0 {
             return;
         }
-        match self.conn().await {
-            Ok(mut c) => {
-                let reply: redis::RedisResult<i64> = redis::cmd("DECRBY")
-                    .arg(BACKLOG_KEY)
-                    .arg(slots as i64)
-                    .query_async(&mut c)
-                    .await;
-                if let Ok(n) = reply {
-                    self.last_seen.store(n.max(0) as u64, Ordering::Release);
-                }
-            }
+        // 原子钳位 DECRBY：即使账本被校准成更小值也不会扣成负数。
+        match self.decr_backlog_clamped(slots).await {
+            Ok(remaining) => self.last_seen.store(remaining, Ordering::Release),
             // 归还失败只会让账本偏大；下一次拒绝路径会按真实长度校准。
             Err(err) => eprintln!("[mq] backlog release failed: {err}"),
         }
@@ -444,6 +545,35 @@ fn trim_boundary(oldest_pending: Option<&str>, last_delivered: &str) -> String {
         return "0".to_string();
     }
     last_delivered.to_string()
+}
+
+/// 饱和扣减原子计数器：`current < slots` 时落到 0，而不是无符号下溢到 `u64::MAX`。
+/// CAS 循环保证并发扣减不丢更新（与 [`MemoryBacklog::release`] 同一套语义）。
+fn saturating_fetch_sub(counter: &AtomicU64, slots: u64) -> u64 {
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        let next = current.saturating_sub(slots);
+        match counter.compare_exchange_weak(
+            current,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return next,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// 围栏所有权判定（与 Redis Lua 脚本同语义）：锁当前值必须与本持有者 token
+/// **完全相等**。锁不存在/已过期（`None`）或被其他持有者抢占都必须拒绝写。
+fn fence_allows(current_lock_value: Option<&str>, token: &str) -> bool {
+    matches!(current_lock_value, Some(value) if value == token)
+}
+
+/// 构造校准锁值：单调世代 + pid + 进程内序号 + 纳秒时间戳，保证跨进程/跨轮次唯一。
+fn build_reconcile_token(generation: u64, pid: u32, seq: u64, nanos: u128) -> String {
+    format!("{generation}-{pid}-{seq}-{nanos}")
 }
 
 static CONSUMER_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1348,5 +1478,202 @@ mod tests {
         // 单个队列的保留阈值是 100k；全局额度必须显著大于它，否则两个 hub
         // 就能把预算顶满、把第三个 hub 的正常发送也拒掉。
         assert!(DEFAULT_MAX_BACKLOG >= DEFAULT_MAX_LEN * 2);
+    }
+
+    // ---- #653 问题1 子项1+4：账本饱和扣减 / DECRBY 钳位 / 校准锁 fencing ----
+
+    fn test_redis_url() -> Option<String> {
+        std::env::var("REDIS_URL")
+            .ok()
+            .or_else(|| std::env::var("WXLIKE_REDIS_URL").ok())
+    }
+
+    fn unique_test_queue(tag: &str) -> String {
+        format!("wxlike:test:653:{tag}:{}", std::process::id())
+    }
+
+    #[test]
+    fn saturating_fetch_sub_never_underflows() {
+        // 旧实现 fetch_sub 在 last_seen < freed 时会下溢到 u64::MAX。
+        let counter = AtomicU64::new(3);
+        assert_eq!(saturating_fetch_sub(&counter, 99), 0);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+
+        let counter = AtomicU64::new(10);
+        assert_eq!(saturating_fetch_sub(&counter, 4), 6);
+        assert_eq!(counter.load(Ordering::Acquire), 6);
+        assert_eq!(saturating_fetch_sub(&counter, 6), 0);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn saturating_fetch_sub_concurrent_never_underflows() {
+        // 10 个线程各扣 10，初始仅 5：饱和到 0，绝不能变成 u64::MAX，也不能丢更新。
+        let counter = std::sync::Arc::new(AtomicU64::new(5));
+        let mut handles = Vec::new();
+        for _ in 0..10 {
+            let counter = counter.clone();
+            handles.push(std::thread::spawn(move || {
+                saturating_fetch_sub(&counter, 10);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn fence_allows_only_exact_owner_token() {
+        let token = "7-123-0-999";
+        assert!(fence_allows(Some(token), token));
+        // 锁不存在/已过期：必须拒绝。
+        assert!(!fence_allows(None, token));
+        // 被其他持有者抢占：必须拒绝。
+        assert!(!fence_allows(Some("7-123-0-998"), token));
+        // 世代不同（即使前缀相似）也必须拒绝：fencing 靠完整 token 相等。
+        assert!(!fence_allows(Some("8-123-0-999"), token));
+    }
+
+    #[test]
+    fn build_reconcile_token_encodes_generation_and_is_unique() {
+        let a = build_reconcile_token(1, 100, 0, 123);
+        let b = build_reconcile_token(2, 100, 1, 123);
+        assert!(a.starts_with("1-"), "{a}");
+        assert!(b.starts_with("2-"), "{b}");
+        assert_ne!(a, b);
+    }
+
+    /// 真实 Redis 门控（无 `#[ignore]`：无 REDIS_URL 时直接 return，有则执行）。
+    #[tokio::test]
+    async fn redis_backlog_release_never_goes_negative() {
+        let Some(url) = test_redis_url() else { return };
+        let client = redis::Client::open(url).unwrap();
+        let backlog = RedisBacklog::new(client.clone(), 1_000_000);
+        let mut raw = client
+            .get_multiplexed_tokio_connection()
+            .await
+            .unwrap();
+        let _: () = redis::cmd("SET")
+            .arg(BACKLOG_KEY)
+            .arg(3)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+
+        // 归还 99 格但账本只有 3：Lua 钳位到 0，不能扣成负数。
+        backlog.release(99).await;
+        assert_eq!(backlog.total().await, 0);
+
+        let _: () = redis::cmd("DEL")
+            .arg(BACKLOG_KEY)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+    }
+
+    /// 锁过期/被抢占后，旧持有者的围栏写必须被拒，CAS 释放也不能误删新锁。
+    #[tokio::test]
+    async fn reconcile_lock_fencing_rejects_stale_owner_writes() {
+        let Some(url) = test_redis_url() else { return };
+        let client = redis::Client::open(url).unwrap();
+        let backlog = RedisBacklog::new(client.clone(), 1_000_000);
+        let lock = backlog.acquire_reconcile_lock().await.expect("first acquire");
+
+        // 持有者围栏写成功。
+        backlog.fenced_set_total(&lock, 123).await.unwrap();
+        assert_eq!(backlog.total().await, 123);
+
+        // 模拟锁 TTL 过期后被他人抢占：直接改写锁值。
+        let mut raw = client
+            .get_multiplexed_tokio_connection()
+            .await
+            .unwrap();
+        let _: () = redis::cmd("SET")
+            .arg(BACKLOG_LOCK)
+            .arg("other-owner-token")
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+
+        // 旧持有者的写必须被 fencing 拒绝，账本保持 123。
+        let err = backlog.fenced_set_total(&lock, 999).await.unwrap_err();
+        assert!(err.to_string().contains("fencing"), "{err}");
+        assert_eq!(backlog.total().await, 123);
+
+        // 旧持有者 CAS 释放不得删掉新持有者的锁。
+        backlog.release_reconcile_lock(&lock).await;
+        let current: Option<String> = redis::cmd("GET")
+            .arg(BACKLOG_LOCK)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        assert_eq!(current.as_deref(), Some("other-owner-token"));
+
+        // 新持有者用自己的 token 可以 CAS 释放。
+        let _: () = redis::cmd("SET")
+            .arg(BACKLOG_LOCK)
+            .arg("new-owner")
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let new_lock = ReconcileLock {
+            token: "new-owner".to_string(),
+        };
+        backlog.release_reconcile_lock(&new_lock).await;
+        let after: Option<String> = redis::cmd("GET")
+            .arg(BACKLOG_LOCK)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        assert_eq!(after, None);
+
+        let _: () = redis::cmd("DEL")
+            .arg(BACKLOG_KEY)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+    }
+
+    /// 抢锁失败（锁被长期占用）时必须 fail-closed：reconcile 直接报错，
+    /// 绝不无锁执行校准写回账本。
+    #[tokio::test]
+    async fn reconcile_slow_path_fails_closed_when_lock_busy() {
+        let Some(url) = test_redis_url() else { return };
+        let client = redis::Client::open(url).unwrap();
+        let backlog = RedisBacklog::new(client.clone(), 1_000_000);
+        let mut raw = client
+            .get_multiplexed_tokio_connection()
+            .await
+            .unwrap();
+        let _: () = redis::cmd("SET")
+            .arg(BACKLOG_LOCK)
+            .arg("holder")
+            .arg("PX")
+            .arg(10_000)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        let before: Option<String> = redis::cmd("GET")
+            .arg(BACKLOG_KEY)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+
+        let err = backlog.reconcile_slow_path().await.unwrap_err();
+        assert!(err.to_string().contains("reconcile lock"), "{err}");
+
+        let after: Option<String> = redis::cmd("GET")
+            .arg(BACKLOG_KEY)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
+        assert_eq!(before, after, "抢锁失败不得无锁写回账本");
+
+        let _: () = redis::cmd("DEL")
+            .arg(BACKLOG_LOCK)
+            .query_async(&mut raw)
+            .await
+            .unwrap();
     }
 }
