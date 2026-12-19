@@ -17,9 +17,7 @@
 //! `server/tests/*_api.rs`（history_search_api / conversations_archive_api /
 //! mailbox_mirror / seq_concurrency_api 等）在 `test (ubuntu/windows)` 覆盖。
 
-use wxlike_message::{
-    ConversationFilter, ConversationScope, MessageStorePort, OwnerType, PgMessageStore,
-};
+use wxlike_message::{ConversationFilter, ConversationScope, OwnerType, PgMessageStore};
 use wxlike_platform::storage::StorageProfile;
 use wxlike_server::message_backend::{
     build_message_read_port, ensure_stack_message_backend, message_backend_from_profile,
