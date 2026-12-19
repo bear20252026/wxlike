@@ -471,5 +471,183 @@ class SignatureDriftTests(unittest.TestCase):
         self.assertEqual(rc, 0, msg=err)
 
 
+class SplitTopLevelLexerTests(unittest.TestCase):
+    """#656：split_top_level 不得被移位运算符 / char 字面量 / 箭头搞坏。"""
+
+    def test_shift_operator_does_not_swallow_later_comma(self):
+        self.assertEqual(guard.split_top_level("a, 1 << 2, b"), ["a", "1 << 2", "b"])
+        self.assertEqual(guard.split_top_level("1 << 2 >> 1, x"), ["1 << 2 >> 1", "x"])
+
+    def test_char_literal_comma_and_braces_ignored(self):
+        self.assertEqual(guard.split_top_level("a, ',', b"), ["a", "','", "b"])
+        self.assertEqual(guard.split_top_level("'}' , x"), ["'}'", "x"])
+        self.assertEqual(guard.split_top_level("'\\n', y"), ["'\\n'", "y"])
+
+    def test_arrow_and_fat_arrow_not_generic_close(self):
+        self.assertEqual(guard.split_top_level("a -> b, c"), ["a -> b", "c"])
+        self.assertEqual(guard.split_top_level("x => y, z"), ["x => y", "z"])
+
+    def test_generic_inner_commas_still_grouped(self):
+        self.assertEqual(
+            guard.split_top_level("Result<u32, E>, next"),
+            ["Result<u32, E>", "next"],
+        )
+
+    def test_string_literal_comma_ignored(self):
+        self.assertEqual(guard.split_top_level('"a,b", c'), ['"a,b"', "c"])
+
+
+class ImplOwnerParseTests(unittest.TestCase):
+    """#656：``impl Trait for Type`` 的方法归属必须是实现类型 Type，而非 trait。"""
+
+    def test_impl_header_trait_for_type(self):
+        owner, brace = guard._impl_header("impl Foo for Bar {")
+        self.assertEqual(owner, "Bar")
+        self.assertEqual(brace, len("impl Foo for Bar "))
+
+    def test_impl_header_inherent(self):
+        self.assertEqual(guard._impl_header("impl WxlikeClient {")[0], "WxlikeClient")
+
+    def test_impl_header_generic(self):
+        self.assertEqual(guard._impl_header("impl<T> Foo for Bar<T> {")[0], "Bar")
+        self.assertEqual(guard._impl_header("impl<T> Wx<T> {")[0], "Wx")
+
+    def test_impl_header_qualified_path(self):
+        self.assertEqual(guard._impl_header("impl Foo for crate::svc::Bar {")[0], "Bar")
+
+    def test_parse_trait_impl_owner_is_implementing_type(self):
+        rs = '''\
+#[uniffi::export]
+impl MyTrait for MyClient {
+    pub fn do_it(&self) -> String { String::new() }
+}
+
+#[uniffi::export]
+impl<T> GenericTrait for GenericClient<T> {
+    pub fn generic_call(&self) -> u32 { 1 }
+}
+
+#[uniffi::export]
+impl InherentClient {
+    pub fn inherent(&self) -> String { String::new() }
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_file(root, "crates/ffi/src/client/impl.rs", rs)
+            surface = guard.parse_ffi_surface(root)
+            self.assertEqual(surface.errors, [])
+            ids = set(surface.methods)
+            self.assertIn("MyClient.do_it", ids)
+            self.assertIn("GenericClient.generic_call", ids)
+            self.assertIn("InherentClient.inherent", ids)
+            # 不得把 trait 名误当 owner。
+            self.assertNotIn("MyTrait.do_it", ids)
+            self.assertNotIn("GenericTrait.generic_call", ids)
+
+
+class FlatErrorCompareTests(unittest.TestCase):
+    """#656：Error.flat_error 此前从未比较，补齐双向漂移。"""
+
+    def _surface(self, flat: bool) -> guard.Surface:
+        s = guard.Surface()
+        s.error_types["E"] = {
+            "variants": [{"name": "A", "shape": "unit", "fields": []}],
+            "flat_error": flat,
+        }
+        return s
+
+    def _snapshot(self, flat: bool) -> dict:
+        return {
+            "schema_version": 2,
+            "errors": [{
+                "name": "E", "flat_error": flat,
+                "variants": [{"name": "A", "shape": "unit", "fields": []}],
+            }],
+        }
+
+    def test_flat_error_drift_red(self):
+        errs = guard.compare(self._surface(True), self._snapshot(False))
+        self.assertTrue(any("flat_error" in e and "E" in e for e in errs), errs)
+        errs2 = guard.compare(self._surface(False), self._snapshot(True))
+        self.assertTrue(any("flat_error" in e and "E" in e for e in errs2), errs2)
+
+    def test_flat_error_match_green(self):
+        self.assertEqual(guard.compare(self._surface(True), self._snapshot(True)), [])
+        self.assertEqual(guard.compare(self._surface(False), self._snapshot(False)), [])
+
+
+class SchemaVersionTests(unittest.TestCase):
+    """#656：契约 schema_version 缺失/过旧必须报错并提示 --update。"""
+
+    def test_version_mismatch_red(self):
+        errs = guard.compare(guard.Surface(), {"schema_version": 1})
+        self.assertTrue(any("schema_version" in e for e in errs), errs)
+
+    def test_version_missing_red(self):
+        errs = guard.compare(guard.Surface(), {})
+        self.assertTrue(any("schema_version" in e for e in errs), errs)
+
+    def test_current_version_green(self):
+        self.assertEqual(guard.compare(guard.Surface(), {"schema_version": 2}), [])
+
+
+class FlatErrorEndToEndTests(unittest.TestCase):
+    """端到端：flat_error 标记在代码与契约间漂移时守卫 exit=1。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        write_file(self.root, "crates/ffi/src/client/flat.rs", FLAT_ERROR_RS)
+        self.assertEqual(guard.main(["--root", str(self.root), "--update"]), 0)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _check(self) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = guard.main(["--root", str(self.root)])
+        return rc, stderr.getvalue()
+
+    def test_flip_flat_error_in_contract_red(self):
+        snap_path = self.root / "contracts/mobile/ffi-surface.json"
+        snap = json.loads(snap_path.read_text(encoding="utf-8"))
+        self.assertTrue(snap["errors"][0]["flat_error"])
+        snap["errors"][0]["flat_error"] = False
+        snap_path.write_text(json.dumps(snap), encoding="utf-8")
+        rc, err = self._check()
+        self.assertEqual(rc, 1)
+        self.assertIn("flat_error", err)
+        self.assertIn("FlatErr", err)
+
+    def test_clean_green(self):
+        rc, err = self._check()
+        self.assertEqual(rc, 0, msg=err)
+
+
+class RealRepoBaselineTests(unittest.TestCase):
+    """#656：修复词法器/比较器后，真实仓库契约必须仍为 0 漂移（不得靠放宽过关）。"""
+
+    def test_real_ffi_surface_check_green(self):
+        rc = guard.main(["--root", str(ROOT)])
+        self.assertEqual(rc, 0)
+
+
+FLAT_ERROR_RS = '''\
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum FlatErr {
+    #[error("boom")]
+    Boom,
+}
+
+#[uniffi::export]
+impl FlatClient {
+    pub fn do_thing(&self) -> Result<u32, FlatErr> { Ok(1) }
+}
+'''
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

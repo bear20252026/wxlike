@@ -323,5 +323,213 @@ class ScopeCoverageTests(unittest.TestCase):
         )
 
 
+class MaskLexerTests(unittest.TestCase):
+    """#656：mask() 必须是正确的 Rust 词法器，不能把生命周期/raw string/char/嵌套注释吞错。"""
+
+    def test_lifetime_not_treated_as_string_start(self):
+        text = "fn f<'a>(x: &'a str) { let y = 1; }\n"
+        out = guard.mask(text)
+        self.assertEqual(len(out), len(text))  # 下标/行号对齐
+        # 生命周期引号原样保留，且其后的真实代码没有被吞掉。
+        self.assertIn("'a", out)
+        self.assertIn("fn f", out)
+        self.assertIn("str", out)
+        self.assertIn("let y = 1", out)
+        self.assertEqual(out.count("'"), text.count("'"))
+
+    def test_static_lifetime_not_swallowed(self):
+        text = "fn f() -> &'static str { \"x\" }\n"
+        out = guard.mask(text)
+        self.assertIn("'static", out)
+        self.assertIn("fn f", out)
+        self.assertIn("str", out)
+
+    def test_raw_string_with_embedded_quotes_and_slashes_masked(self):
+        text = 'let s = r#"he said "hi" // not a comment \'x\'"#;\nlet z = 2;\n'
+        out = guard.mask(text)
+        self.assertEqual(len(out), len(text))
+        self.assertNotIn("he said", out)
+        self.assertNotIn("not a comment", out)
+        self.assertIn("let z = 2", out)  # raw 字符串之后的代码存活
+
+    def test_byte_raw_string_with_double_hash(self):
+        text = 'let b = br##"a "b" # c"##;\nlet after = 3;\n'
+        out = guard.mask(text)
+        self.assertNotIn("a ", out)
+        self.assertIn("let after = 3", out)
+        self.assertEqual(len(out), len(text))
+
+    def test_char_literal_braces_do_not_unbalance(self):
+        text = "fn f() { let c = '}'; let d = '{'; }\n"
+        out = guard.mask(text)
+        # 两个字符字面量里的 }/{ 被抹掉，只剩函数体闭合的那个 }。
+        self.assertEqual(out.count("}"), 1)
+        self.assertIn("fn f", out)
+        self.assertTrue(out.rstrip().endswith("}"))
+
+    def test_escaped_char_literal(self):
+        text = "let nl = '\\n'; let tab = '\\t';\n"
+        out = guard.mask(text)
+        self.assertEqual(len(out), len(text))
+        self.assertIn("let tab", out)
+
+    def test_nested_block_comments_fully_masked(self):
+        text = "/* outer /* inner */ still outer */ let x = 1;\n"
+        out = guard.mask(text)
+        self.assertNotIn("outer", out)
+        self.assertNotIn("inner", out)
+        self.assertIn("let x = 1", out)
+
+    def test_line_comment_with_quote_does_not_swallow_code(self):
+        text = "// don't \"swallow\" the rest\nlet y = 2;\n"
+        out = guard.mask(text)
+        self.assertNotIn("swallow", out)
+        self.assertIn("let y = 2", out)
+
+    def test_escaped_quote_in_normal_string(self):
+        text = 'let s = "a\\"b"; let z = 3;\n'
+        out = guard.mask(text)
+        self.assertEqual(len(out), len(text))
+        self.assertIn("let z = 3", out)
+        # 字符串内容（含被转义的引号）整体被抹成空格，a/b 不残留。
+        self.assertNotIn("a", out)
+        self.assertNotIn("b", out)
+
+    def test_mask_literals_keeps_comments_but_blanks_strings(self):
+        text = '// TODO(ADR-28) real comment\nlet s = "TODO(ADR-28) in string";\n'
+        out = guard.mask_literals(text)
+        self.assertIn("TODO(ADR-28)", out)  # 真实注释保留
+        # 字符串里的标记被抹掉（字符串整体变空格）。
+        self.assertNotIn("in string", out)
+
+
+class Adr28BlindSpotRegressionTests(unittest.TestCase):
+    """#656：补齐 acquire/with_tx/block_on/非白名单接收者/多空格 async fn/字符串豁免。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def scan_file(self, rel: str, content: str):
+        write_file(self.root, rel, content)
+        return guard.scan(self.root)
+
+    def test_db_acquire_flagged_in_async_fn(self):
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async fn h() {\n    let c = self.db().acquire();\n}\n",
+        )
+        self.assertTrue(any("db().acquire" in f for f in findings), findings)
+
+    def test_held_connection_with_tx_flagged(self):
+        # 持有连接变量再 with_tx（非安全的 db().with_tx 一次性链）必须报。
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async fn h(conn: &Connection) {\n"
+            "    conn.with_tx(|tx| Ok(()));\n"
+            "}\n",
+        )
+        self.assertTrue(any("with_tx" in f for f in findings), findings)
+
+    def test_safe_db_with_tx_one_shot_not_flagged(self):
+        # 真实仓库形状：self.db().with_tx(|c| ..)?; 内部加锁、闭包返回即释放，
+        # 锁不跨 await，不得误报（#656 反 Goodhart：精确区分而非一刀切）。
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async fn h() {\n"
+            "    let x = self.db().with_tx(|c| Ok(()));\n"
+            "    let _ = x;\n"
+            "}\n",
+        )
+        self.assertEqual(findings, [])
+
+    def test_block_on_flagged_in_async_fn(self):
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async fn h() {\n"
+            "    futures::executor::block_on(async { let x = 1; });\n"
+            "}\n",
+        )
+        self.assertTrue(any("block_on" in f for f in findings), findings)
+
+    def test_non_whitelist_receiver_sync_db_call_flagged(self):
+        # 旧 RECEIVER 白名单只有 self/this/platform/state/p；conn 这类句柄变量
+        # 必须被规则 3 捕获（admin 整 crate 强制）。
+        findings = self.scan_file(
+            "crates/admin/src/demo.rs",
+            "struct S;\n"
+            "impl S {\n"
+            "    fn sync_db(&self) {\n"
+            "        let c = self.db().lock();\n"
+            "        let _ = c;\n"
+            "    }\n"
+            "}\n"
+            "fn spawn_worker() {\n"
+            "    tokio::spawn(async move {\n"
+            "        let conn = acquire_conn();\n"
+            "        conn.sync_db();\n"
+            "    });\n"
+            "}\n",
+        )
+        self.assertTrue(any("sync_db" in f for f in findings), findings)
+
+    def test_async_fn_multiple_spaces_still_flagged(self):
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async  fn h() {\n    let c = self.db().lock();\n}\n",
+        )
+        self.assertTrue(any("h" in f and "db().lock" in f for f in findings), findings)
+
+    def test_iter_fns_skips_async_fn_with_multiple_spaces_for_sync_path(self):
+        # SYNC_FN 那一路不得把 `async  fn h` 当成同步 fn 收进种子闭包。
+        code = "async  fn h() {}\nfn real_sync() {}\n"
+        names = [n for n, _, _, _ in guard.iter_fns(code, guard.SYNC_FN)]
+        self.assertNotIn("h", names)
+        self.assertIn("real_sync", names)
+
+    def test_todo_in_string_does_not_waive_real_lock(self):
+        # 字符串字面量里的 TODO(ADR-28) 不是真实豁免：仍须报 db().lock()。
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async fn h() {\n"
+            '    let marker = "TODO(ADR-28)";\n'
+            "    let c = self.db().lock();\n"
+            "}\n",
+        )
+        self.assertTrue(any("db().lock" in f for f in findings), findings)
+
+    def test_string_only_todo_does_not_create_stale_waiver(self):
+        # 只有字符串里的标记、体内无违规：不得误报“挂着 TODO 但已无违规”。
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async fn h() {\n"
+            '    let marker = "TODO(ADR-28)";\n'
+            "    let x = 1;\n"
+            "}\n",
+        )
+        self.assertEqual(findings, [])
+
+    def test_real_comment_todo_still_waives(self):
+        findings = self.scan_file(
+            "crates/platform/src/demo.rs",
+            "async fn h() {\n"
+            "    // TODO(ADR-28)\n"
+            "    let c = self.db().lock();\n"
+            "}\n",
+        )
+        self.assertEqual(findings, [])
+
+
+class RealRepoBaselineTests(unittest.TestCase):
+    """#656：修好词法器后对真实仓库做一次完整扫描，基线必须仍为 0（不得靠放宽过关）。"""
+
+    def test_real_repo_scan_clean(self):
+        findings = guard.scan(ROOT)
+        self.assertEqual(findings, [], findings[:10])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

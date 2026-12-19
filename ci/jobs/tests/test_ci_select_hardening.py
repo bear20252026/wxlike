@@ -162,11 +162,28 @@ class PathsPolicyHardeningTest(unittest.TestCase):
         self.assertTrue(ffi["targets"]["rust"])
         self.assertTrue(ffi["targets"]["mobile"])
 
-    def test_remaining_ignored_paths_still_skip(self):
-        # 回归守卫：仍在 ignore 的工具/第三方路径不产生目标、不强制 full。
+    def test_audit_third_party_design_paths_removed_from_ignore(self):
+        # #656：tools/source-audit/**、third_party/**、design/** 从 ignore 移除；
+        # 它们不匹配显式 target，按 fail-safe 成为未分类路径 → full（不静默跳过）。
+        for glob in ("tools/source-audit/**", "third_party/**", "design/**"):
+            self.assertNotIn(glob, self.policy["ignore"])
         for path in (
             "tools/source-audit/sourceaudit/release.py",
             "third_party/reviews/registry.json",
+            "design/ui-v2/a.png",
+        ):
+            result = select_targets.classify([path], self.policy)
+            self.assertTrue(result["full"], path)
+            self.assertIn("unclassified", result["reason"], path)
+
+    def test_remaining_ignored_globs_still_skip(self):
+        # 回归守卫：其余仍在 ignore 的路径（docs/全局 md/LICENSE 等）不产生目标、
+        # 不强制 full；本次只移除 #656 指定的三条，不扩大忽略范围。
+        for path in (
+            "docs/guide.md",
+            "README.md",
+            "LICENSE",
+            ".gitignore",
         ):
             result = select_targets.classify([path], self.policy)
             self.assertFalse(result["full"], path)
