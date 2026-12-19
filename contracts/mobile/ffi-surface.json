@@ -1,437 +1,1274 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "generated_by": "scripts/check-ffi-surface.py",
   "source": "crates/ffi/src/**/*.rs",
   "records": [
     {
       "name": "ChatMessage",
       "fields": [
-        "conv",
-        "seq",
-        "msg_id",
-        "sender",
-        "kind",
-        "text",
-        "media_id",
-        "quote_of",
-        "sent_at_ms",
-        "withdrawn",
-        "mine",
-        "duration_ms",
-        "waveform"
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "seq",
+          "type": "i64"
+        },
+        {
+          "name": "msg_id",
+          "type": "String"
+        },
+        {
+          "name": "sender",
+          "type": "String"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "text",
+          "type": "String"
+        },
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "quote_of",
+          "type": "String"
+        },
+        {
+          "name": "sent_at_ms",
+          "type": "i64"
+        },
+        {
+          "name": "withdrawn",
+          "type": "bool"
+        },
+        {
+          "name": "mine",
+          "type": "bool"
+        },
+        {
+          "name": "duration_ms",
+          "type": "i64"
+        },
+        {
+          "name": "waveform",
+          "type": "Vec<i64>"
+        }
       ]
     },
     {
       "name": "ConversationList",
       "fields": [
-        "conversations",
-        "from_cache"
+        {
+          "name": "conversations",
+          "type": "Vec<ConversationRow>"
+        },
+        {
+          "name": "from_cache",
+          "type": "bool"
+        }
       ]
     },
     {
       "name": "ConversationRow",
       "fields": [
-        "conv",
-        "kind",
-        "title",
-        "members",
-        "unread",
-        "pending"
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "title",
+          "type": "String"
+        },
+        {
+          "name": "members",
+          "type": "i64"
+        },
+        {
+          "name": "unread",
+          "type": "i64"
+        },
+        {
+          "name": "pending",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FavoriteMessageArgs",
       "fields": [
-        "source_conv",
-        "source_msg_id",
-        "kind",
-        "text",
-        "media_id",
-        "sender",
-        "sent_at_ms",
-        "snapshot_label"
+        {
+          "name": "source_conv",
+          "type": "String"
+        },
+        {
+          "name": "source_msg_id",
+          "type": "String"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "text",
+          "type": "String"
+        },
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "sender",
+          "type": "String"
+        },
+        {
+          "name": "sent_at_ms",
+          "type": "i64"
+        },
+        {
+          "name": "snapshot_label",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiConsentStatus",
       "fields": [
-        "granted",
-        "expires_at_ms"
+        {
+          "name": "granted",
+          "type": "bool"
+        },
+        {
+          "name": "expires_at_ms",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiFavoriteResult",
       "fields": [
-        "favorite_id",
-        "raw_json"
+        {
+          "name": "favorite_id",
+          "type": "String"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiForwardResult",
       "fields": [
-        "conv_id",
-        "msg_id"
+        {
+          "name": "conv_id",
+          "type": "String"
+        },
+        {
+          "name": "msg_id",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiFriend",
       "fields": [
-        "friend_id",
-        "remark",
-        "source",
-        "starred",
-        "tags",
-        "friend_group",
-        "created_at",
-        "nickname",
-        "avatar",
-        "signature",
-        "gender",
-        "region"
+        {
+          "name": "friend_id",
+          "type": "String"
+        },
+        {
+          "name": "remark",
+          "type": "String"
+        },
+        {
+          "name": "source",
+          "type": "String"
+        },
+        {
+          "name": "starred",
+          "type": "bool"
+        },
+        {
+          "name": "tags",
+          "type": "Vec<String>"
+        },
+        {
+          "name": "friend_group",
+          "type": "String"
+        },
+        {
+          "name": "created_at",
+          "type": "i64"
+        },
+        {
+          "name": "nickname",
+          "type": "String"
+        },
+        {
+          "name": "avatar",
+          "type": "String"
+        },
+        {
+          "name": "signature",
+          "type": "String"
+        },
+        {
+          "name": "gender",
+          "type": "String"
+        },
+        {
+          "name": "region",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiFriendRequest",
       "fields": [
-        "id",
-        "from_uid",
-        "to_uid",
-        "message",
-        "status",
-        "created_at"
+        {
+          "name": "id",
+          "type": "String"
+        },
+        {
+          "name": "from_uid",
+          "type": "String"
+        },
+        {
+          "name": "to_uid",
+          "type": "String"
+        },
+        {
+          "name": "message",
+          "type": "String"
+        },
+        {
+          "name": "status",
+          "type": "String"
+        },
+        {
+          "name": "created_at",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiMediaBlob",
       "fields": [
-        "media_id",
-        "mime",
-        "size",
-        "bytes"
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "mime",
+          "type": "String"
+        },
+        {
+          "name": "size",
+          "type": "i64"
+        },
+        {
+          "name": "bytes",
+          "type": "Vec<u8>"
+        }
       ]
     },
     {
       "name": "FfiMediaUploadResult",
       "fields": [
-        "upload_id",
-        "media_id",
-        "raw_json"
+        {
+          "name": "upload_id",
+          "type": "String"
+        },
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiMediaUploadSession",
       "fields": [
-        "upload_id",
-        "purpose",
-        "name",
-        "size",
-        "mime",
-        "part_size",
-        "raw_json"
+        {
+          "name": "upload_id",
+          "type": "String"
+        },
+        {
+          "name": "purpose",
+          "type": "String"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "size",
+          "type": "i64"
+        },
+        {
+          "name": "mime",
+          "type": "String"
+        },
+        {
+          "name": "part_size",
+          "type": "i64"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiMediaUploadStatus",
       "fields": [
-        "upload_id",
-        "offset",
-        "declared_size",
-        "chunk_size",
-        "status",
-        "complete",
-        "object_id",
-        "raw_json"
+        {
+          "name": "upload_id",
+          "type": "String"
+        },
+        {
+          "name": "offset",
+          "type": "i64"
+        },
+        {
+          "name": "declared_size",
+          "type": "i64"
+        },
+        {
+          "name": "chunk_size",
+          "type": "i64"
+        },
+        {
+          "name": "status",
+          "type": "String"
+        },
+        {
+          "name": "complete",
+          "type": "bool"
+        },
+        {
+          "name": "object_id",
+          "type": "String"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiProfile",
       "fields": [
-        "user_id",
-        "name",
-        "avatar",
-        "signature",
-        "gender",
-        "region",
-        "phone"
+        {
+          "name": "user_id",
+          "type": "String"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "avatar",
+          "type": "String"
+        },
+        {
+          "name": "signature",
+          "type": "String"
+        },
+        {
+          "name": "gender",
+          "type": "String"
+        },
+        {
+          "name": "region",
+          "type": "String"
+        },
+        {
+          "name": "phone",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiQrDecision",
       "fields": [
-        "ok",
-        "already_bound",
-        "raw_json"
+        {
+          "name": "ok",
+          "type": "bool"
+        },
+        {
+          "name": "already_bound",
+          "type": "bool"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiQrExchangeResult",
       "fields": [
-        "session",
-        "access_token",
-        "refresh_token",
-        "expires_at",
-        "audience",
-        "user_id",
-        "sid",
-        "raw_json"
+        {
+          "name": "session",
+          "type": "SessionInfo"
+        },
+        {
+          "name": "access_token",
+          "type": "String"
+        },
+        {
+          "name": "refresh_token",
+          "type": "String"
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        },
+        {
+          "name": "audience",
+          "type": "String"
+        },
+        {
+          "name": "user_id",
+          "type": "String"
+        },
+        {
+          "name": "sid",
+          "type": "String"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiQrPoll",
       "fields": [
-        "state",
-        "raw_json"
+        {
+          "name": "state",
+          "type": "String"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiQrScanResult",
       "fields": [
-        "challenge_id",
-        "platform",
-        "label",
-        "ip_hint",
-        "raw_json"
+        {
+          "name": "challenge_id",
+          "type": "String"
+        },
+        {
+          "name": "platform",
+          "type": "String"
+        },
+        {
+          "name": "label",
+          "type": "String"
+        },
+        {
+          "name": "ip_hint",
+          "type": "String"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiQrTicket",
       "fields": [
-        "qr_id",
-        "secret",
-        "expires_at",
-        "poll_interval_ms",
-        "verifier_required",
-        "bind_endpoint",
-        "raw_json"
+        {
+          "name": "qr_id",
+          "type": "String"
+        },
+        {
+          "name": "secret",
+          "type": "String"
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        },
+        {
+          "name": "poll_interval_ms",
+          "type": "i64"
+        },
+        {
+          "name": "verifier_required",
+          "type": "bool"
+        },
+        {
+          "name": "bind_endpoint",
+          "type": "String"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiRecallResult",
       "fields": [
-        "msg_id"
+        {
+          "name": "msg_id",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiRedPacket",
       "fields": [
-        "packet_id",
-        "sender_id",
-        "total_cents",
-        "currency",
-        "count",
-        "status",
-        "expires_at"
+        {
+          "name": "packet_id",
+          "type": "String"
+        },
+        {
+          "name": "sender_id",
+          "type": "String"
+        },
+        {
+          "name": "total_cents",
+          "type": "String"
+        },
+        {
+          "name": "currency",
+          "type": "String"
+        },
+        {
+          "name": "count",
+          "type": "i64"
+        },
+        {
+          "name": "status",
+          "type": "String"
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiRedPacketClaim",
       "fields": [
-        "packet_id",
-        "amount_cents",
-        "currency",
-        "claimed_at"
+        {
+          "name": "packet_id",
+          "type": "String"
+        },
+        {
+          "name": "amount_cents",
+          "type": "String"
+        },
+        {
+          "name": "currency",
+          "type": "String"
+        },
+        {
+          "name": "claimed_at",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiRedPacketClaimView",
       "fields": [
-        "user_id",
-        "amount_cents",
-        "currency",
-        "claimed_at"
+        {
+          "name": "user_id",
+          "type": "String"
+        },
+        {
+          "name": "amount_cents",
+          "type": "String"
+        },
+        {
+          "name": "currency",
+          "type": "String"
+        },
+        {
+          "name": "claimed_at",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiRedPacketDetail",
       "fields": [
-        "packet",
-        "claims"
+        {
+          "name": "packet",
+          "type": "FfiRedPacket"
+        },
+        {
+          "name": "claims",
+          "type": "Vec<FfiRedPacketClaimView>"
+        }
       ]
     },
     {
       "name": "FfiSmsChallenge",
       "fields": [
-        "challenge_id",
-        "masked_phone",
-        "delivery",
-        "expires_at_ms",
-        "resend_after_ms",
-        "attempts_left"
+        {
+          "name": "challenge_id",
+          "type": "String"
+        },
+        {
+          "name": "masked_phone",
+          "type": "String"
+        },
+        {
+          "name": "delivery",
+          "type": "String"
+        },
+        {
+          "name": "expires_at_ms",
+          "type": "i64"
+        },
+        {
+          "name": "resend_after_ms",
+          "type": "i64"
+        },
+        {
+          "name": "attempts_left",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiStatementEntry",
       "fields": [
-        "entry_id",
-        "journal_id",
-        "amount_cents",
-        "currency",
-        "memo",
-        "created_at"
+        {
+          "name": "entry_id",
+          "type": "String"
+        },
+        {
+          "name": "journal_id",
+          "type": "String"
+        },
+        {
+          "name": "amount_cents",
+          "type": "String"
+        },
+        {
+          "name": "currency",
+          "type": "String"
+        },
+        {
+          "name": "memo",
+          "type": "String"
+        },
+        {
+          "name": "created_at",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiStatementPage",
       "fields": [
-        "items",
-        "next_cursor",
-        "has_more"
+        {
+          "name": "items",
+          "type": "Vec<FfiStatementEntry>"
+        },
+        {
+          "name": "next_cursor",
+          "type": "String"
+        },
+        {
+          "name": "has_more",
+          "type": "bool"
+        }
       ]
     },
     {
       "name": "FfiTransfer",
       "fields": [
-        "transfer_id",
-        "sender_id",
-        "payee_id",
-        "amount_cents",
-        "currency",
-        "memo",
-        "status",
-        "expires_at"
+        {
+          "name": "transfer_id",
+          "type": "String"
+        },
+        {
+          "name": "sender_id",
+          "type": "String"
+        },
+        {
+          "name": "payee_id",
+          "type": "String"
+        },
+        {
+          "name": "amount_cents",
+          "type": "String"
+        },
+        {
+          "name": "currency",
+          "type": "String"
+        },
+        {
+          "name": "memo",
+          "type": "String"
+        },
+        {
+          "name": "status",
+          "type": "String"
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "FfiTransferDraft",
       "fields": [
-        "sender_id",
-        "payee_id",
-        "amount_cents",
-        "currency",
-        "memo",
-        "nonce",
-        "expires_at",
-        "confirmation_token"
+        {
+          "name": "sender_id",
+          "type": "String"
+        },
+        {
+          "name": "payee_id",
+          "type": "String"
+        },
+        {
+          "name": "amount_cents",
+          "type": "String"
+        },
+        {
+          "name": "currency",
+          "type": "String"
+        },
+        {
+          "name": "memo",
+          "type": "String"
+        },
+        {
+          "name": "nonce",
+          "type": "String"
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiTranslationResult",
       "fields": [
-        "text",
-        "source_language",
-        "target_language",
-        "confidence",
-        "provider",
-        "mode"
+        {
+          "name": "text",
+          "type": "String"
+        },
+        {
+          "name": "source_language",
+          "type": "String"
+        },
+        {
+          "name": "target_language",
+          "type": "String"
+        },
+        {
+          "name": "confidence",
+          "type": "f32"
+        },
+        {
+          "name": "provider",
+          "type": "String"
+        },
+        {
+          "name": "mode",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiUploadPartAck",
       "fields": [
-        "upload_id",
-        "offset",
-        "declared_size",
-        "complete",
-        "raw_json"
+        {
+          "name": "upload_id",
+          "type": "String"
+        },
+        {
+          "name": "offset",
+          "type": "i64"
+        },
+        {
+          "name": "declared_size",
+          "type": "i64"
+        },
+        {
+          "name": "complete",
+          "type": "bool"
+        },
+        {
+          "name": "raw_json",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FfiUploadProgress",
       "fields": [
-        "uploaded",
-        "total",
-        "complete"
+        {
+          "name": "uploaded",
+          "type": "i64"
+        },
+        {
+          "name": "total",
+          "type": "i64"
+        },
+        {
+          "name": "complete",
+          "type": "bool"
+        }
       ]
     },
     {
       "name": "FfiWalletBalance",
       "fields": [
-        "currency",
-        "total_cents",
-        "available_cents",
-        "locked_cents"
+        {
+          "name": "currency",
+          "type": "String"
+        },
+        {
+          "name": "total_cents",
+          "type": "String"
+        },
+        {
+          "name": "available_cents",
+          "type": "String"
+        },
+        {
+          "name": "locked_cents",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "FlushReport",
       "fields": [
-        "sent",
-        "retrying",
-        "failed"
+        {
+          "name": "sent",
+          "type": "i64"
+        },
+        {
+          "name": "retrying",
+          "type": "i64"
+        },
+        {
+          "name": "failed",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "LiveInfo",
       "fields": [
-        "state",
-        "user_id",
-        "server",
-        "pending",
-        "pump_error"
+        {
+          "name": "state",
+          "type": "LiveState"
+        },
+        {
+          "name": "user_id",
+          "type": "String"
+        },
+        {
+          "name": "server",
+          "type": "String"
+        },
+        {
+          "name": "pending",
+          "type": "i64"
+        },
+        {
+          "name": "pump_error",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "MessagePage",
       "fields": [
-        "messages",
-        "from_cache",
-        "next_before_seq"
+        {
+          "name": "messages",
+          "type": "Vec<ChatMessage>"
+        },
+        {
+          "name": "from_cache",
+          "type": "bool"
+        },
+        {
+          "name": "next_before_seq",
+          "type": "i64"
+        }
       ]
     },
     {
       "name": "OutboxEntry",
       "fields": [
-        "task_id",
-        "conv",
-        "kind",
-        "text",
-        "state",
-        "attempts",
-        "next_retry_at",
-        "last_error"
+        {
+          "name": "task_id",
+          "type": "String"
+        },
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "text",
+          "type": "String"
+        },
+        {
+          "name": "state",
+          "type": "OutboxState"
+        },
+        {
+          "name": "attempts",
+          "type": "i64"
+        },
+        {
+          "name": "next_retry_at",
+          "type": "i64"
+        },
+        {
+          "name": "last_error",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "OutboxSummary",
       "fields": [
-        "pending",
-        "failed",
-        "entries"
+        {
+          "name": "pending",
+          "type": "i64"
+        },
+        {
+          "name": "failed",
+          "type": "i64"
+        },
+        {
+          "name": "entries",
+          "type": "Vec<OutboxEntry>"
+        }
       ]
     },
     {
       "name": "RealtimeInfo",
       "fields": [
-        "running",
-        "connected",
-        "attempts",
-        "last_error"
+        {
+          "name": "running",
+          "type": "bool"
+        },
+        {
+          "name": "connected",
+          "type": "bool"
+        },
+        {
+          "name": "attempts",
+          "type": "i64"
+        },
+        {
+          "name": "last_error",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "SendOutcome",
       "fields": [
-        "task_id",
-        "state",
-        "msg_id",
-        "error"
+        {
+          "name": "task_id",
+          "type": "String"
+        },
+        {
+          "name": "state",
+          "type": "OutboxState"
+        },
+        {
+          "name": "msg_id",
+          "type": "String"
+        },
+        {
+          "name": "error",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "SessionInfo",
       "fields": [
-        "user_id",
-        "server",
-        "signed_in"
+        {
+          "name": "user_id",
+          "type": "String"
+        },
+        {
+          "name": "server",
+          "type": "String"
+        },
+        {
+          "name": "signed_in",
+          "type": "bool"
+        }
       ]
     },
     {
       "name": "SessionRefreshResult",
       "fields": [
-        "refreshed",
-        "retryable",
-        "logout_required",
-        "error"
+        {
+          "name": "refreshed",
+          "type": "bool"
+        },
+        {
+          "name": "retryable",
+          "type": "bool"
+        },
+        {
+          "name": "logout_required",
+          "type": "bool"
+        },
+        {
+          "name": "error",
+          "type": "String"
+        }
       ]
     },
     {
       "name": "UnreadState",
       "fields": [
-        "conv",
-        "owner",
-        "head_seq",
-        "read_seq",
-        "unread"
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "owner",
+          "type": "String"
+        },
+        {
+          "name": "head_seq",
+          "type": "i64"
+        },
+        {
+          "name": "read_seq",
+          "type": "i64"
+        },
+        {
+          "name": "unread",
+          "type": "i64"
+        }
+      ]
+    }
+  ],
+  "enums": [
+    {
+      "name": "FfiFriendTarget",
+      "variants": [
+        {
+          "name": "UserId",
+          "shape": "tuple",
+          "fields": [
+            {
+              "name": "0",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Handle",
+          "shape": "tuple",
+          "fields": [
+            {
+              "name": "0",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Phone",
+          "shape": "tuple",
+          "fields": [
+            {
+              "name": "0",
+              "type": "String"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LiveState",
+      "variants": [
+        {
+          "name": "SignedOut",
+          "shape": "unit",
+          "fields": []
+        },
+        {
+          "name": "Offline",
+          "shape": "unit",
+          "fields": []
+        },
+        {
+          "name": "Online",
+          "shape": "unit",
+          "fields": []
+        }
+      ]
+    },
+    {
+      "name": "OutboxState",
+      "variants": [
+        {
+          "name": "Pending",
+          "shape": "unit",
+          "fields": []
+        },
+        {
+          "name": "Sent",
+          "shape": "unit",
+          "fields": []
+        },
+        {
+          "name": "Failed",
+          "shape": "unit",
+          "fields": []
+        }
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "name": "FfiTranslationError",
+      "flat_error": false,
+      "variants": [
+        {
+          "name": "Translation",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "code",
+              "type": "String"
+            },
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "WxlikeError",
+      "flat_error": false,
+      "variants": [
+        {
+          "name": "Network",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Unauthorized",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Permission",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Unexpected",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Invalid",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Disposed",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "NotImplemented",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        },
+        {
+          "name": "Commerce",
+          "shape": "struct",
+          "fields": [
+            {
+              "name": "code",
+              "type": "String"
+            },
+            {
+              "name": "detail",
+              "type": "String"
+            }
+          ]
+        }
       ]
     }
   ],
@@ -440,607 +1277,1790 @@
       "id": "CoreHandle.cancel",
       "owner": "CoreHandle",
       "name": "cancel",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "request_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "",
+      "error_type": null
     },
     {
       "id": "CoreHandle.clear_token",
       "owner": "CoreHandle",
       "name": "clear_token",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.dispatch",
       "owner": "CoreHandle",
       "name": "dispatch",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "request_json",
+          "type": "String"
+        }
+      ],
+      "return_type": "String",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.dispose",
       "owner": "CoreHandle",
       "name": "dispose",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "",
+      "error_type": null
     },
     {
       "id": "CoreHandle.open",
       "owner": "CoreHandle",
       "name": "open",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": true,
+      "params": [
+        {
+          "name": "config_json",
+          "type": "String"
+        }
+      ],
+      "return_type": "Arc<Self>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.open_with_secrets",
       "owner": "CoreHandle",
       "name": "open_with_secrets",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": true,
+      "params": [
+        {
+          "name": "config_json",
+          "type": "String"
+        },
+        {
+          "name": "secrets_json",
+          "type": "String"
+        }
+      ],
+      "return_type": "Arc<Self>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.outbox_drop",
       "owner": "CoreHandle",
       "name": "outbox_drop",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "task_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "bool",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.outbox_flush",
       "owner": "CoreHandle",
       "name": "outbox_flush",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "limit",
+          "type": "u32"
+        }
+      ],
+      "return_type": "String",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.outbox_retry",
       "owner": "CoreHandle",
       "name": "outbox_retry",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "task_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "bool",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.outbox_status",
       "owner": "CoreHandle",
       "name": "outbox_status",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "String",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.pending",
       "owner": "CoreHandle",
       "name": "pending",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "u32",
+      "error_type": null
     },
     {
       "id": "CoreHandle.poll",
       "owner": "CoreHandle",
       "name": "poll",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "timeout_ms",
+          "type": "u64"
+        }
+      ],
+      "return_type": "String",
+      "error_type": null
     },
     {
       "id": "CoreHandle.set_token",
       "owner": "CoreHandle",
       "name": "set_token",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "token",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "CoreHandle.subscribe",
       "owner": "CoreHandle",
       "name": "subscribe",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "sink",
+          "type": "Box<dyn EventSink>"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "EventSink.on_event",
       "owner": "EventSink",
       "name": "on_event",
-      "kind": "callback-method"
+      "kind": "callback-method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "event_json",
+          "type": "String"
+        }
+      ],
+      "return_type": "",
+      "error_type": null
     },
     {
       "id": "FfiTranslationClient.cancel",
       "owner": "FfiTranslationClient",
       "name": "cancel",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "",
+      "error_type": null
     },
     {
       "id": "FfiTranslationClient.consent_status",
       "owner": "FfiTranslationClient",
       "name": "consent_status",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "FfiConsentStatus",
+      "error_type": null
     },
     {
       "id": "FfiTranslationClient.grant_consent",
       "owner": "FfiTranslationClient",
       "name": "grant_consent",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "ttl_ms",
+          "type": "Option<i64>"
+        }
+      ],
+      "return_type": "i64",
+      "error_type": "FfiTranslationError"
     },
     {
       "id": "FfiTranslationClient.mode",
       "owner": "FfiTranslationClient",
       "name": "mode",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "String",
+      "error_type": null
     },
     {
       "id": "FfiTranslationClient.new",
       "owner": "FfiTranslationClient",
       "name": "new",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": true,
+      "params": [
+        {
+          "name": "mode",
+          "type": "String"
+        },
+        {
+          "name": "server_url",
+          "type": "Option<String>"
+        }
+      ],
+      "return_type": "Arc<Self>",
+      "error_type": "FfiTranslationError"
     },
     {
       "id": "FfiTranslationClient.reset_cancel",
       "owner": "FfiTranslationClient",
       "name": "reset_cancel",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "",
+      "error_type": null
     },
     {
       "id": "FfiTranslationClient.revoke_consent",
       "owner": "FfiTranslationClient",
       "name": "revoke_consent",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "()",
+      "error_type": "FfiTranslationError"
     },
     {
       "id": "FfiTranslationClient.set_mode",
       "owner": "FfiTranslationClient",
       "name": "set_mode",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "mode",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "FfiTranslationError"
     },
     {
       "id": "FfiTranslationClient.set_server_url",
       "owner": "FfiTranslationClient",
       "name": "set_server_url",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "url",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "FfiTranslationError"
     },
     {
       "id": "FfiTranslationClient.translate",
       "owner": "FfiTranslationClient",
       "name": "translate",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "text",
+          "type": "String"
+        },
+        {
+          "name": "source",
+          "type": "Option<String>"
+        },
+        {
+          "name": "target",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiTranslationResult",
+      "error_type": "FfiTranslationError"
     },
     {
       "id": "WxlikeClient.clear_token",
       "owner": "WxlikeClient",
       "name": "clear_token",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.connect",
       "owner": "WxlikeClient",
       "name": "connect",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "LiveInfo",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.conversations",
       "owner": "WxlikeClient",
       "name": "conversations",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "ConversationList",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.direct_conv_id",
       "owner": "WxlikeClient",
       "name": "direct_conv_id",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "other_user_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "String",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.disconnect",
       "owner": "WxlikeClient",
       "name": "disconnect",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.drop_outbox",
       "owner": "WxlikeClient",
       "name": "drop_outbox",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "task_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "bool",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.favorite_message",
       "owner": "WxlikeClient",
       "name": "favorite_message",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "args",
+          "type": "FavoriteMessageArgs"
+        }
+      ],
+      "return_type": "FfiFavoriteResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.flush_outbox",
       "owner": "WxlikeClient",
       "name": "flush_outbox",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "FlushReport",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.forward_message",
       "owner": "WxlikeClient",
       "name": "forward_message",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "from_conv",
+          "type": "String"
+        },
+        {
+          "name": "to_conv",
+          "type": "String"
+        },
+        {
+          "name": "msg_id",
+          "type": "String"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiForwardResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.friend_request_accept",
       "owner": "WxlikeClient",
       "name": "friend_request_accept",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "req_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.friend_request_create",
       "owner": "WxlikeClient",
       "name": "friend_request_create",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "target",
+          "type": "FfiFriendTarget"
+        },
+        {
+          "name": "message",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiFriendRequest",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.friend_request_decline",
       "owner": "WxlikeClient",
       "name": "friend_request_decline",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "req_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.friend_requests_incoming",
       "owner": "WxlikeClient",
       "name": "friend_requests_incoming",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "Vec<FfiFriendRequest>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.friend_requests_outgoing",
       "owner": "WxlikeClient",
       "name": "friend_requests_outgoing",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "Vec<FfiFriendRequest>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.friends",
       "owner": "WxlikeClient",
       "name": "friends",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "Vec<FfiFriend>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.history",
       "owner": "WxlikeClient",
       "name": "history",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "before_seq",
+          "type": "i64"
+        },
+        {
+          "name": "limit",
+          "type": "i64"
+        }
+      ],
+      "return_type": "MessagePage",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.identity_login_challenge",
       "owner": "WxlikeClient",
       "name": "identity_login_challenge",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "phone",
+          "type": "String"
+        },
+        {
+          "name": "purpose",
+          "type": "String"
+        },
+        {
+          "name": "device_id",
+          "type": "String"
+        },
+        {
+          "name": "default_cc",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiSmsChallenge",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.identity_login_resend",
       "owner": "WxlikeClient",
       "name": "identity_login_resend",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "challenge_id",
+          "type": "String"
+        },
+        {
+          "name": "phone",
+          "type": "String"
+        },
+        {
+          "name": "purpose",
+          "type": "String"
+        },
+        {
+          "name": "device_id",
+          "type": "String"
+        },
+        {
+          "name": "default_cc",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiSmsChallenge",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.identity_login_verify",
       "owner": "WxlikeClient",
       "name": "identity_login_verify",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "challenge_id",
+          "type": "String"
+        },
+        {
+          "name": "code",
+          "type": "String"
+        },
+        {
+          "name": "consents_json",
+          "type": "String"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "String"
+        }
+      ],
+      "return_type": "SessionInfo",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.live_info",
       "owner": "WxlikeClient",
       "name": "live_info",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "LiveInfo",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.login",
       "owner": "WxlikeClient",
       "name": "login",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "password",
+          "type": "String"
+        }
+      ],
+      "return_type": "SessionInfo",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.logout",
       "owner": "WxlikeClient",
       "name": "logout",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.mark_read",
       "owner": "WxlikeClient",
       "name": "mark_read",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "upto_seq",
+          "type": "i64"
+        }
+      ],
+      "return_type": "UnreadState",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.me",
       "owner": "WxlikeClient",
       "name": "me",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "FfiProfile",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_blob_get",
       "owner": "WxlikeClient",
       "name": "media_blob_get",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "thumb",
+          "type": "bool"
+        }
+      ],
+      "return_type": "FfiMediaBlob",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_upload_begin",
       "owner": "WxlikeClient",
       "name": "media_upload_begin",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "purpose",
+          "type": "String"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "size",
+          "type": "i64"
+        },
+        {
+          "name": "mime",
+          "type": "String"
+        },
+        {
+          "name": "digest",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiMediaUploadSession",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_upload_begin_voice",
       "owner": "WxlikeClient",
       "name": "media_upload_begin_voice",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "size",
+          "type": "i64"
+        },
+        {
+          "name": "mime",
+          "type": "String"
+        },
+        {
+          "name": "digest",
+          "type": "String"
+        },
+        {
+          "name": "duration_ms",
+          "type": "i64"
+        },
+        {
+          "name": "waveform",
+          "type": "Vec<i64>"
+        }
+      ],
+      "return_type": "FfiMediaUploadSession",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_upload_complete",
       "owner": "WxlikeClient",
       "name": "media_upload_complete",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "upload_id",
+          "type": "String"
+        },
+        {
+          "name": "digest",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiMediaUploadResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_upload_complete_voice",
       "owner": "WxlikeClient",
       "name": "media_upload_complete_voice",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "upload_id",
+          "type": "String"
+        },
+        {
+          "name": "digest",
+          "type": "String"
+        },
+        {
+          "name": "duration_ms",
+          "type": "i64"
+        },
+        {
+          "name": "waveform",
+          "type": "Vec<i64>"
+        }
+      ],
+      "return_type": "FfiMediaUploadResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_upload_part",
       "owner": "WxlikeClient",
       "name": "media_upload_part",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "upload_id",
+          "type": "String"
+        },
+        {
+          "name": "offset",
+          "type": "i64"
+        },
+        {
+          "name": "bytes",
+          "type": "Vec<u8>"
+        },
+        {
+          "name": "digest",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiUploadPartAck",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_upload_progress",
       "owner": "WxlikeClient",
       "name": "media_upload_progress",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "upload_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiUploadProgress",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.media_upload_status",
       "owner": "WxlikeClient",
       "name": "media_upload_status",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "upload_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiMediaUploadStatus",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.new",
       "owner": "WxlikeClient",
       "name": "new",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": true,
+      "params": [
+        {
+          "name": "base",
+          "type": "String"
+        },
+        {
+          "name": "db_path",
+          "type": "String"
+        }
+      ],
+      "return_type": "Arc<Self>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.outbox_status",
       "owner": "WxlikeClient",
       "name": "outbox_status",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "OutboxSummary",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.profile",
       "owner": "WxlikeClient",
       "name": "profile",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "user_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiProfile",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.qr_login_approve",
       "owner": "WxlikeClient",
       "name": "qr_login_approve",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "qr_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiQrDecision",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.qr_login_bind",
       "owner": "WxlikeClient",
       "name": "qr_login_bind",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "qr_id",
+          "type": "String"
+        },
+        {
+          "name": "secret",
+          "type": "String"
+        },
+        {
+          "name": "verifier",
+          "type": "String"
+        },
+        {
+          "name": "device_id",
+          "type": "String"
+        },
+        {
+          "name": "platform",
+          "type": "String"
+        },
+        {
+          "name": "label",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiQrDecision",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.qr_login_create",
       "owner": "WxlikeClient",
       "name": "qr_login_create",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "device_id",
+          "type": "String"
+        },
+        {
+          "name": "platform",
+          "type": "String"
+        },
+        {
+          "name": "label",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiQrTicket",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.qr_login_exchange",
       "owner": "WxlikeClient",
       "name": "qr_login_exchange",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "qr_id",
+          "type": "String"
+        },
+        {
+          "name": "verifier",
+          "type": "String"
+        },
+        {
+          "name": "device_id",
+          "type": "String"
+        },
+        {
+          "name": "platform",
+          "type": "String"
+        },
+        {
+          "name": "user_agent",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiQrExchangeResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.qr_login_poll",
       "owner": "WxlikeClient",
       "name": "qr_login_poll",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "qr_id",
+          "type": "String"
+        },
+        {
+          "name": "verifier",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiQrPoll",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.qr_login_reject",
       "owner": "WxlikeClient",
       "name": "qr_login_reject",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "qr_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiQrDecision",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.qr_login_scan",
       "owner": "WxlikeClient",
       "name": "qr_login_scan",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "secret",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiQrScanResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.realtime_status",
       "owner": "WxlikeClient",
       "name": "realtime_status",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "RealtimeInfo",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.recall_message",
       "owner": "WxlikeClient",
       "name": "recall_message",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "msg_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiRecallResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.red_packet_claim",
       "owner": "WxlikeClient",
       "name": "red_packet_claim",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiRedPacketClaim",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.red_packet_create",
       "owner": "WxlikeClient",
       "name": "red_packet_create",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv_id",
+          "type": "String"
+        },
+        {
+          "name": "amount_cents",
+          "type": "String"
+        },
+        {
+          "name": "count",
+          "type": "i64"
+        },
+        {
+          "name": "blessing",
+          "type": "String"
+        },
+        {
+          "name": "cover_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiRedPacket",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.red_packet_get",
       "owner": "WxlikeClient",
       "name": "red_packet_get",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiRedPacketDetail",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.refresh_session",
       "owner": "WxlikeClient",
       "name": "refresh_session",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "SessionRefreshResult",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.register",
       "owner": "WxlikeClient",
       "name": "register",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "password",
+          "type": "String"
+        }
+      ],
+      "return_type": "SessionInfo",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.register_push_token",
       "owner": "WxlikeClient",
       "name": "register_push_token",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "platform",
+          "type": "String"
+        },
+        {
+          "name": "token",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.retry_outbox",
       "owner": "WxlikeClient",
       "name": "retry_outbox",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "task_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "OutboxSummary",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.search_messages",
       "owner": "WxlikeClient",
       "name": "search_messages",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "q",
+          "type": "String"
+        },
+        {
+          "name": "limit",
+          "type": "i64"
+        }
+      ],
+      "return_type": "Vec<ChatMessage>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.send_image",
       "owner": "WxlikeClient",
       "name": "send_image",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "text",
+          "type": "String"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "String"
+        }
+      ],
+      "return_type": "SendOutcome",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.send_text",
       "owner": "WxlikeClient",
       "name": "send_text",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "text",
+          "type": "String"
+        }
+      ],
+      "return_type": "SendOutcome",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.send_text_reply",
       "owner": "WxlikeClient",
       "name": "send_text_reply",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "text",
+          "type": "String"
+        },
+        {
+          "name": "quote_of",
+          "type": "String"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "String"
+        }
+      ],
+      "return_type": "SendOutcome",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.send_voice",
       "owner": "WxlikeClient",
       "name": "send_voice",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        },
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "duration_ms",
+          "type": "i64"
+        },
+        {
+          "name": "waveform",
+          "type": "Vec<i64>"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "String"
+        }
+      ],
+      "return_type": "SendOutcome",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.session",
       "owner": "WxlikeClient",
       "name": "session",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "SessionInfo",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.session_expires_at",
       "owner": "WxlikeClient",
       "name": "session_expires_at",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "Option<i64>",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.session_refresh_token",
       "owner": "WxlikeClient",
       "name": "session_refresh_token",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "Option<String>",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.session_token",
       "owner": "WxlikeClient",
       "name": "session_token",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "Option<String>",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.set_avatar",
       "owner": "WxlikeClient",
       "name": "set_avatar",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "media_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiProfile",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.set_token",
       "owner": "WxlikeClient",
       "name": "set_token",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "token",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.start_realtime",
       "owner": "WxlikeClient",
       "name": "start_realtime",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.stop_realtime",
       "owner": "WxlikeClient",
       "name": "stop_realtime",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "",
+      "error_type": null
     },
     {
       "id": "WxlikeClient.subscribe_events",
       "owner": "WxlikeClient",
       "name": "subscribe_events",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "sink",
+          "type": "Box<dyn crate::EventSink>"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.transfer_accept",
       "owner": "WxlikeClient",
       "name": "transfer_accept",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiTransfer",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.transfer_create",
       "owner": "WxlikeClient",
       "name": "transfer_create",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "draft",
+          "type": "FfiTransferDraft"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "String"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiTransfer",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.transfer_get",
       "owner": "WxlikeClient",
       "name": "transfer_get",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiTransfer",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.transfer_prepare",
       "owner": "WxlikeClient",
       "name": "transfer_prepare",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "to_user_id",
+          "type": "String"
+        },
+        {
+          "name": "amount_cents",
+          "type": "String"
+        },
+        {
+          "name": "note",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiTransferDraft",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.transfer_reject",
       "owner": "WxlikeClient",
       "name": "transfer_reject",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiTransfer",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.unread",
       "owner": "WxlikeClient",
       "name": "unread",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv",
+          "type": "String"
+        }
+      ],
+      "return_type": "UnreadState",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.update_profile",
       "owner": "WxlikeClient",
       "name": "update_profile",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "name",
+          "type": "Option<String>"
+        },
+        {
+          "name": "avatar",
+          "type": "Option<String>"
+        },
+        {
+          "name": "signature",
+          "type": "Option<String>"
+        },
+        {
+          "name": "gender",
+          "type": "Option<String>"
+        },
+        {
+          "name": "region",
+          "type": "Option<String>"
+        },
+        {
+          "name": "phone",
+          "type": "Option<String>"
+        }
+      ],
+      "return_type": "FfiProfile",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.wallet_balance",
       "owner": "WxlikeClient",
       "name": "wallet_balance",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "FfiWalletBalance",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.wallet_statement",
       "owner": "WxlikeClient",
       "name": "wallet_statement",
-      "kind": "method"
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "before",
+          "type": "String"
+        },
+        {
+          "name": "limit",
+          "type": "i64"
+        }
+      ],
+      "return_type": "FfiStatementPage",
+      "error_type": "WxlikeError"
     },
     {
       "id": "direct_conv_id",
       "owner": null,
       "name": "direct_conv_id",
-      "kind": "function"
+      "kind": "function",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "a",
+          "type": "String"
+        },
+        {
+          "name": "b",
+          "type": "String"
+        }
+      ],
+      "return_type": "String",
+      "error_type": null
     },
     {
       "id": "translation_default_mode",
       "owner": null,
       "name": "translation_default_mode",
-      "kind": "function"
+      "kind": "function",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "String",
+      "error_type": null
     }
   ]
 }

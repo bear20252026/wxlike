@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-09",
+  "updated_at": "2026-12-19",
   "note": "ADR-28 守卫扫描范围台账（第四轮审计 N1 的结构性修复）。凡生产依赖同时含 tokio 与 rusqlite 的 crate，必须在此登记：covered=已被 SCAN_ROOTS 覆盖且不被 SKIP_DIR_PARTS 跳过；exempt=显式豁免且必须给理由。新增 crate 未登记即判红（scripts/guard_scope_guard.py）。豁免不是永久状态：改造完成后把 exempt 改 covered 并删理由，陈旧豁免由守卫判红。",
   "crates": [
     {
@@ -47,8 +47,8 @@
       "crate": "wxlike-media",
       "manifest": "crates/features/media/Cargo.toml",
       "src": "crates/features/media/src",
-      "status": "exempt",
-      "reason": "handler 层与 admin 同型的间接持锁改造未完成（约 30 个 async handler 经 service 同步方法持 db 锁）。SKIP_DIR_PARTS 显式跳过 /features/media/；改造完成后改 covered 并删本理由。"
+      "status": "covered",
+      "note": "#639：已纳入 SCAN_ROOTS（crates/features 递归）并从 SKIP_DIR_PARTS 移除 /features/media/，按 ADR-28 语义扫描 async 持同步连接锁/裸阻塞调用；当前扫描 0 违规，新增违规须修复或显式 TODO(ADR-28) 豁免，不得静默跳过。"
     },
     {
       "crate": "wxlike-ffi",
@@ -68,8 +68,8 @@
       "crate": "wxlike-ui",
       "manifest": "ui/src-tauri/Cargo.toml",
       "src": "ui/src-tauri/src",
-      "status": "exempt",
-      "reason": "Tauri 桌面壳（workspace 外），非服务端 handler；SKIP_DIR_PARTS 跳过 /ui/。命令面经 core_bridge 走客户端核心，另行治理。"
+      "status": "covered",
+      "note": "#639：ui/src-tauri/src 已加入 SCAN_ROOTS 并从 SKIP_DIR_PARTS 移除 /ui/，Tauri 命令/async 块按 ADR-28 语义扫描；当前扫描 0 违规。生产文件若出现违规只报告精确位置，由端侧治理汇总处理，不得在守卫里加静默豁免。"
     },
     {
       "crate": "wxlike-server",
