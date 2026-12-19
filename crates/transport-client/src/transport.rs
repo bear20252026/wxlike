@@ -125,39 +125,53 @@ impl Drop for PinFileLock {
     fn drop(&mut self) {
         // 锁文件仅由本守卫 create_new 成功后持有；删除是释放动作，失败只记录不 panic。
         if let Err(e) = std::fs::remove_file(&self.path) {
-            eprintln!("[tofu] failed to remove pin lock {}: {e}", self.path.display());
+            eprintln!(
+                "[tofu] failed to remove pin lock {}: {e}",
+                self.path.display()
+            );
         }
     }
+}
+
+/// 以 `create_new` 原子创建锁文件；锁语义基于文件存在，句柄立即关闭
+/// （Windows 上保持打开会阻止删除）。
+fn try_create_pin_lock(lock_path: &Path) -> std::io::Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(lock_path)?;
+    drop(file);
+    Ok(())
+}
+
+/// 锁已被占用时的等待：超过 `timeout` 返回 `TimedOut`，否则休眠一个重试间隔。
+fn wait_for_pin_lock(lock_path: &Path, start: Instant, timeout: Duration) -> std::io::Result<()> {
+    if start.elapsed() >= timeout {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "timed out after {}s waiting for pin store lock {}",
+                timeout.as_secs(),
+                lock_path.display()
+            ),
+        ));
+    }
+    std::thread::sleep(PIN_LOCK_RETRY_INTERVAL);
+    Ok(())
 }
 
 /// 以 `create_new` 原子创建锁文件；已存在则按固定间隔重试，超时返回错误。
 fn acquire_pin_lock(lock_path: &Path, timeout: Duration) -> std::io::Result<PinFileLock> {
     let start = Instant::now();
     loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(lock_path)
-        {
-            Ok(file) => {
-                // 锁语义基于文件存在；立即关闭句柄（Windows 上保持打开会阻止删除）。
-                drop(file);
+        match try_create_pin_lock(lock_path) {
+            Ok(()) => {
                 return Ok(PinFileLock {
                     path: lock_path.to_path_buf(),
-                });
+                })
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if start.elapsed() >= timeout {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!(
-                            "timed out after {}s waiting for pin store lock {}",
-                            timeout.as_secs(),
-                            lock_path.display()
-                        ),
-                    ));
-                }
-                std::thread::sleep(PIN_LOCK_RETRY_INTERVAL);
+                wait_for_pin_lock(lock_path, start, timeout)?;
             }
             Err(e) => return Err(e),
         }
@@ -204,6 +218,51 @@ impl std::error::Error for PinStoreError {
             Self::Corrupt { .. } => None,
         }
     }
+}
+
+/// 持锁后读盘：损坏/不可解析必须 fail-closed，绝不能把损坏 JSON 当成空库覆盖，
+/// 否则已 earned 的钉扎会被一次写盘清空（TOFU 重置）；仅 NotFound 返回 None。
+fn read_pin_store_disk(path: &Path) -> std::io::Result<Option<HashMap<String, String>>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let parsed = serde_json::from_str::<HashMap<String, String>>(&text).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "pin store {} is corrupt ({e}); refusing to overwrite",
+                path.display()
+            ),
+        )
+    })?;
+    Ok(Some(parsed))
+}
+
+/// 磁盘为权威快照：磁盘已有键全部保留；本次内存仅补充磁盘缺失的键。
+/// 同键指纹不一致说明内存是陈旧快照（或证书冲突），拒绝覆盖而不是用旧值
+/// 顶掉磁盘上更新的指纹（issue #653 问题 8）。
+fn merge_pin_store(
+    disk: Option<HashMap<String, String>>,
+    pins: &HashMap<String, String>,
+) -> std::io::Result<HashMap<String, String>> {
+    let mut merged = disk.unwrap_or_default();
+    for (k, v) in pins {
+        match merged.get(k) {
+            Some(disk_v) if disk_v == v => {}
+            Some(disk_v) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("refusing to overwrite pin for '{k}': disk has {disk_v:?}, memory has {v:?}; re-read the store before writing"),
+                ));
+            }
+            None => {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Ok(merged)
 }
 
 impl TofuPins {
@@ -331,45 +390,9 @@ impl TofuPins {
         // 跨进程互斥：锁覆盖「读盘 → 合并 → 写临时文件 → rename」整段临界区。
         let _lock = acquire_pin_lock(&lock_path, lock_timeout)?;
 
-        // 持锁后重新读盘。文件损坏/不可解析必须 fail-closed：绝不能把损坏 JSON
-        // 当成空库覆盖，否则已 earned 的钉扎会被一次写盘清空（TOFU 重置）。
-        let disk: Option<HashMap<String, String>> = match std::fs::read_to_string(path) {
-            Ok(text) => Some(
-                serde_json::from_str::<HashMap<String, String>>(&text).map_err(|e| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!(
-                            "pin store {} is corrupt ({e}); refusing to overwrite",
-                            path.display()
-                        ),
-                    )
-                })?,
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-
-        // 磁盘为权威快照：磁盘已有键全部保留；本次内存仅补充磁盘缺失的键。
-        // 同键指纹不一致说明内存是陈旧快照（或证书冲突），拒绝覆盖而不是用旧值
-        // 顶掉磁盘上更新的指纹（issue #653 问题 8）。
-        let mut merged = disk.unwrap_or_default();
-        for (k, v) in pins {
-            match merged.get(k) {
-                Some(disk_v) if disk_v == v => {}
-                Some(disk_v) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::AlreadyExists,
-                        format!(
-                            "refusing to overwrite pin for '{k}': disk has {disk_v:?}, \
-                             memory has {v:?}; re-read the store before writing"
-                        ),
-                    ));
-                }
-                None => {
-                    merged.insert(k.clone(), v.clone());
-                }
-            }
-        }
+        // 持锁后重新读盘并严格合并：损坏/陈旧冲突都 fail-closed（见辅助函数）。
+        let disk = read_pin_store_disk(path)?;
+        let merged = merge_pin_store(disk, pins)?;
 
         let body = serde_json::to_string_pretty(&merged)
             .map_err(|e| std::io::Error::other(format!("serialize pin store: {e}")))?;
@@ -388,7 +411,10 @@ impl TofuPins {
             Err(e) => {
                 // 主错误已通过 Err(e) 传播；临时文件清理失败仅记录，不掩盖 rename 错误。
                 if let Err(cleanup) = std::fs::remove_file(&tmp) {
-                    eprintln!("[tofu] failed to remove temp pin file {}: {cleanup}", tmp.display());
+                    eprintln!(
+                        "[tofu] failed to remove temp pin file {}: {cleanup}",
+                        tmp.display()
+                    );
                 }
                 Err(e)
             }
@@ -726,7 +752,11 @@ mod tests {
 
         let on_disk: HashMap<String, String> =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(on_disk.get("k").unwrap(), "disk-fp", "disk fingerprint wins");
+        assert_eq!(
+            on_disk.get("k").unwrap(),
+            "disk-fp",
+            "disk fingerprint wins"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -734,7 +764,10 @@ mod tests {
     #[test]
     fn write_atomic_lock_timeout_fails_closed() {
         let path = temp_pin_path("locktimeout");
-        let lock_path = path.with_file_name(format!("{}.lock", path.file_name().unwrap().to_string_lossy()));
+        let lock_path = path.with_file_name(format!(
+            "{}.lock",
+            path.file_name().unwrap().to_string_lossy()
+        ));
         std::fs::File::create(&lock_path).unwrap();
 
         let pins = HashMap::from([("k".to_string(), "fp".to_string())]);
@@ -745,7 +778,10 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
-        assert!(!path.exists(), "timed-out write must not create the pin store");
+        assert!(
+            !path.exists(),
+            "timed-out write must not create the pin store"
+        );
 
         let _ = std::fs::remove_file(&lock_path);
         let _ = std::fs::remove_file(&path);

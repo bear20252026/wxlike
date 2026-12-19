@@ -594,8 +594,7 @@ mod tests {
         assert_eq!(eng.title(), "before", "超长标题必须被拒绝且保留旧标题");
 
         let exact = "y".repeat(MAX_TITLE_BYTES);
-        eng.eval(&format!("wxhost.setTitle('{exact}');"))
-            .unwrap();
+        eng.eval(&format!("wxhost.setTitle('{exact}');")).unwrap();
         assert_eq!(eng.title(), exact, "恰好上限的标题应被接受");
     }
 

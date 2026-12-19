@@ -386,7 +386,10 @@ mod tests {
                 1,
                 "drop 一个 Notified 不得误删同任务存活者的 waker"
             );
-            assert!(remaining[0].1.will_wake(&waker), "存活条目应仍是本任务 waker");
+            assert!(
+                remaining[0].1.will_wake(&waker),
+                "存活条目应仍是本任务 waker"
+            );
         }
 
         // notify 必须唤醒仍在表中的 n2（旧实现此处表已空，wakes=0，存活者永久挂起）。
@@ -409,7 +412,10 @@ mod tests {
 
         let mut n = wake.notified();
         assert!(Pin::new(&mut n).poll(&mut cx).is_pending());
-        assert_eq!(wake.wakers.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
+        assert_eq!(
+            wake.wakers.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            1
+        );
 
         assert!(Pin::new(&mut n).poll(&mut cx).is_pending());
         assert_eq!(
@@ -420,7 +426,10 @@ mod tests {
 
         drop(n);
         assert!(
-            wake.wakers.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+            wake.wakers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
             "drop 后应清空自己的条目"
         );
     }

@@ -55,9 +55,7 @@ fn cleanup_legacy_credentials(db_path: &std::path::Path) -> Result<(), WxlikeErr
     conn.execute_batch("VACUUM")
         .map_err(|e| WxlikeError::unexpected(format!("vacuum after credential cleanup: {e}")))?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-        .map_err(|e| {
-            WxlikeError::unexpected(format!("wal checkpoint after vacuum: {e}"))
-        })?;
+        .map_err(|e| WxlikeError::unexpected(format!("wal checkpoint after vacuum: {e}")))?;
     Ok(())
 }
 

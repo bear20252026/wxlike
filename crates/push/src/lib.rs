@@ -384,11 +384,7 @@ impl PushProvider for FcmProvider {
     async fn send(&self, device_token: &str, payload: &PushPayload) -> anyhow::Result<()> {
         // 整体超时覆盖连接/TLS/发送/响应头/响应体读取全过程：旧实现只 timeout
         // `client.request`，慢响应体读取不受限，可长期挂住推送任务（issue #653 问题 8）。
-        match tokio::time::timeout(
-            FCM_REQUEST_TIMEOUT,
-            self.send_once(device_token, payload),
-        )
-        .await
+        match tokio::time::timeout(FCM_REQUEST_TIMEOUT, self.send_once(device_token, payload)).await
         {
             Ok(result) => result,
             Err(_) => anyhow::bail!(

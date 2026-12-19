@@ -91,11 +91,7 @@ impl RefreshFlight {
 
     /// follower 等待超时后的租约回收；调用方必须已持有 `gate`
     /// （`wait_refresh` 的 condvar guard）。回收成功时清掉 FFI 所有权登记。
-    fn expire_active_locked(
-        &self,
-        now_ms: i64,
-        lease_ms: i64,
-    ) -> Option<RefreshOutcome> {
+    fn expire_active_locked(&self, now_ms: i64, lease_ms: i64) -> Option<RefreshOutcome> {
         let expired = self.coordinator.expire_active(now_ms, lease_ms);
         if expired.is_some() {
             self.active_leader_id = None;
@@ -201,10 +197,8 @@ impl Drop for LeaderFlightGuard<'_> {
         }
         // 按 id 围栏：旧 leader 的迟到 drop 只能清自己的轮次；
         // 若 Leader(2) 已接管（active_leader_id != Some(id)），不得误中止新会话。
-        self.flight.abort_leader(
-            self.id,
-            "leader 续期异常终止，已释放单飞槽",
-        );
+        self.flight
+            .abort_leader(self.id, "leader 续期异常终止，已释放单飞槽");
     }
 }
 
@@ -398,11 +392,8 @@ mod issue653_refresh_fence {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = dir.path().join(format!("{tag}.db"));
         // 不发真实 HTTP：构造器只做本地清理/打开库与启动补发线程（online=false 不发请求）。
-        let client = WxlikeClient::new(
-            "http://127.0.0.1:1".to_string(),
-            db.display().to_string(),
-        )
-        .expect("new client");
+        let client = WxlikeClient::new("http://127.0.0.1:1".to_string(), db.display().to_string())
+            .expect("new client");
         (dir, client)
     }
 
@@ -458,7 +449,10 @@ mod issue653_refresh_fence {
         };
         drop(guard);
 
-        assert!(!flight.coordinator.in_flight(), "当前 leader guard drop 应释放自己的轮次");
+        assert!(
+            !flight.coordinator.in_flight(),
+            "当前 leader guard drop 应释放自己的轮次"
+        );
         assert_eq!(flight.active_leader_id, None);
     }
 
@@ -482,9 +476,15 @@ mod issue653_refresh_fence {
             expires_at_ms: 1,
         };
         let result = client.apply_refresh_outcome(1, refreshed, epoch);
-        assert!(!result.refreshed, "过期 leader 的 Refreshed 必须被 id 围栏拒绝");
+        assert!(
+            !result.refreshed,
+            "过期 leader 的 Refreshed 必须被 id 围栏拒绝"
+        );
         assert_eq!(client.token().as_deref(), Some("new-access-2"));
-        assert_eq!(client.session_refresh_token().as_deref(), Some("new-refresh-2"));
+        assert_eq!(
+            client.session_refresh_token().as_deref(),
+            Some("new-refresh-2")
+        );
         assert_eq!(client.session_expires_at(), Some(9_999));
 
         // 旧 Leader(1) 带回 Failed（试图清空新会话）。
@@ -492,9 +492,15 @@ mod issue653_refresh_fence {
             reason: "invalid".to_string(),
         };
         let result = client.apply_refresh_outcome(1, failed, epoch);
-        assert!(!result.logout_required, "过期 leader 的 Failed 不得触发清会话");
+        assert!(
+            !result.logout_required,
+            "过期 leader 的 Failed 不得触发清会话"
+        );
         assert_eq!(client.token().as_deref(), Some("new-access-2"));
-        assert_eq!(client.session_refresh_token().as_deref(), Some("new-refresh-2"));
+        assert_eq!(
+            client.session_refresh_token().as_deref(),
+            Some("new-refresh-2")
+        );
     }
 
     #[test]
@@ -542,7 +548,10 @@ mod issue653_refresh_fence {
             expires_at_ms: 12_345,
         };
         let result = client.apply_refresh_outcome(7, outcome, epoch);
-        assert!(result.refreshed, "当前 leader + 匹配 epoch 的正常写回应放行");
+        assert!(
+            result.refreshed,
+            "当前 leader + 匹配 epoch 的正常写回应放行"
+        );
         assert_eq!(client.token().as_deref(), Some("a7"));
         assert_eq!(client.session_refresh_token().as_deref(), Some("r7"));
         assert_eq!(client.session_expires_at(), Some(12_345));
