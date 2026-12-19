@@ -1038,7 +1038,7 @@ mod tests {
     fn loopback_options() -> Options {
         Options {
             server: Some("http://127.0.0.1:1".into()),
-            token: Some("t".into()),
+            token: Some("test-token".into()),
             ..Options::default()
         }
     }

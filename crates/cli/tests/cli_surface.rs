@@ -90,7 +90,15 @@ fn missing_token_is_a_config_error_not_a_network_error() {
 #[test]
 fn json_output_is_one_line_and_parseable() {
     let base = stub_server(r#"{"user_id":"u1","name":"alice","devices":[]}"#);
-    let (code, stdout, stderr) = run(&["--server", &base, "--token", "t", "--json", "me", "info"]);
+    let (code, stdout, stderr) = run(&[
+        "--server",
+        &base,
+        "--token",
+        "test-token",
+        "--json",
+        "me",
+        "info",
+    ]);
     assert_eq!(code, 0, "{stderr}");
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
     assert_eq!(lines.len(), 1, "机器输出必须单行：{stdout}");
@@ -109,7 +117,7 @@ fn denied_call_exits_with_3_before_any_request() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "conv",
         "unread",
         "--param",
@@ -125,7 +133,7 @@ fn read_only_flag_wins_over_env_grants() {
     let out = bin()
         .env("WXLIKE_AGENT_ALLOW_CONV", "g-1")
         .env("WXLIKE_AGENT_ALLOW_WRITE", "1")
-        .env("WXLIKE_TOKEN", "t")
+        .env("WXLIKE_TOKEN", "test-token")
         .env("WXLIKE_SERVER", "http://127.0.0.1:1")
         .args([
             "--read-only",
@@ -155,7 +163,7 @@ fn scope_gate_denies_before_any_request() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--actor",
         "u-alice",
         "--session-id",
@@ -236,7 +244,7 @@ fn dangerous_action_stops_for_confirmation_with_exit_7() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-conv",
         "g-1",
         "--allow-destructive",
@@ -268,7 +276,7 @@ fn confirmed_action_reaches_the_network() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-conv",
         "g-1",
         "--allow-destructive",
@@ -398,7 +406,7 @@ fn expired_deadline_is_rejected_locally_with_timeout() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--deadline-ms",
         "1",
         "--json",
@@ -419,7 +427,7 @@ fn illegal_trace_id_is_a_usage_error() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--trace-id",
         "bad id with spaces",
         "--json",
@@ -438,7 +446,7 @@ fn missing_idempotency_key_fails_before_network() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-conv",
         "g-1",
         "--allow-write",
@@ -544,7 +552,7 @@ fn file_flag_reads_local_path_and_uploads_raw_bytes() {
         "--server",
         &base,
         "--token",
-        "t",
+        "test-token",
         "--allow-write",
         "--file-root",
         root.to_str().unwrap(),
@@ -582,7 +590,7 @@ fn file_flag_dash_reads_piped_stdin_and_uploads_raw_bytes() {
             "--server",
             &base,
             "--token",
-            "t",
+            "test-token",
             "--allow-write",
             "--json",
             "media",
@@ -660,7 +668,7 @@ fn file_flag_missing_path_reports_media_part_file_not_found_exit_4() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-write",
         "--file-root",
         root.to_str().unwrap(),
@@ -692,7 +700,7 @@ fn file_flag_outside_allowed_root_is_denied() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-write",
         "--file-root",
         allowed.to_str().unwrap(),
@@ -720,7 +728,7 @@ fn file_flag_without_any_root_is_disabled() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-write",
         "media",
         "upload.part",
@@ -750,7 +758,7 @@ fn file_flag_overrides_data_base64_param() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-write",
         "--file-root",
         root.to_str().unwrap(),
@@ -796,7 +804,7 @@ fn run_cmd_scope_denied_goes_through_auth_gate() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--actor",
         "u-alice",
         "--session-id",
@@ -818,7 +826,7 @@ fn run_cmd_destructive_without_confirm_stops_at_7() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-conv",
         "g-1",
         "--allow-destructive",
@@ -840,7 +848,7 @@ fn run_cmd_confirmed_destructive_reaches_network() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-conv",
         "g-1",
         "--allow-destructive",
@@ -863,7 +871,7 @@ fn run_cmd_write_missing_idempotency_key_rejected() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--allow-conv",
         "g-1",
         "--allow-write",
@@ -882,7 +890,7 @@ fn run_cmd_expired_deadline_times_out() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "--deadline-ms",
         "1",
         "run",
@@ -899,7 +907,7 @@ fn run_cmd_unknown_command_exits_4() {
         "--server",
         "http://127.0.0.1:1",
         "--token",
-        "t",
+        "test-token",
         "run",
         "--cmd",
         "nope.nada",
@@ -916,7 +924,7 @@ fn non_loopback_plaintext_http_is_rejected_by_default() {
         "--server",
         "http://192.0.2.1:8099",
         "--token",
-        "t",
+        "test-token",
     ]);
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("明文 HTTP"), "{stderr}");
