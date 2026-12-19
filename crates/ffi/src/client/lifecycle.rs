@@ -226,10 +226,19 @@ impl WxlikeClient {
             // 先停实时长连接：否则旧账号 WS 仍在收消息并回调写本地缓存。
             self.stop_realtime();
             self.set_online(false);
-            // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
-            self.session_epoch.fetch_add(1, Ordering::SeqCst);
-            // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
-            self.refresh.abort_active("已登出，续期中止");
+            // 与 leader 写回（apply_refresh_outcome）互斥：同一把 refresh.gate 把
+            // 「epoch 推进 + 续期槽中止 + 凭据内存清空」做成临界区。旧 leader 要么在
+            // 锁内看到新 epoch / 失配 id 丢弃写回，要么在锁外写完后被这里清空，杜绝登出复活。
+            {
+                let _refresh_gate = self.refresh.gate_lock();
+                // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
+                self.session_epoch.fetch_add(1, Ordering::SeqCst);
+                // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
+                self.refresh.abort_active_locked("已登出，续期中止");
+                self.set_token_memory(None);
+                self.set_refresh_token_memory(None);
+                self.set_expires_at_memory(None);
+            }
             self.cache.wipe()?;
             // 队列里没发出去的消息属于上一个人，不能留给下一个登录者。
             // 持发送锁全量清空：旧实现只删 scan_pending/failed 的前 200 条，
@@ -241,9 +250,7 @@ impl WxlikeClient {
             self.outbox
                 .clear_all()
                 .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-            self.set_token_memory(None);
-            self.set_refresh_token_memory(None);
-            self.set_expires_at_memory(None);
+            // 凭据内存槽已在上方 refresh.gate 临界区清空（与 leader 写回互斥）。
             self.set_my_id("")?;
             Ok(())
         })
