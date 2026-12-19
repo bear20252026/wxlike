@@ -340,7 +340,7 @@ const UNKNOWN_MARKER: char = '\u{FFFD}';
 
 /// 归一化：NFKC 等价折叠（全角/数学字母/兼容连字）+ 同形字 confusable 折叠
 /// （西里尔/希腊/拉丁扩展）+ 小写 + leet；保留 CJK 表意文字（含扩展 B–F），
-/// 分隔符抹除，未知非 ASCII 替换为 [`UNKNOWN_MARKER`] 而非删除。
+/// 分隔符抹除，未知非 ASCII 替换为 `UNKNOWN_MARKER` 而非删除。
 ///
 /// 词表与待审文本走同一条管线（见 [`Rule::new`]），避免规则本身被变形绕过。
 pub fn normalize(input: &str) -> String {
