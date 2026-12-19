@@ -110,10 +110,13 @@ jobs:
         # 测试，shard 1 腿由显式 no-op 步骤承接（见下方步骤 if），不重复全量。
         shard: [0, 1]
     runs-on: ${{ matrix.os }}
-    # 硬上限：绿色基线 test 三平台约 13~20min（ubuntu 790s / windows 1182s /
-    # macos 971s），30min 留足缓存与调度余量；曾因测试 runtime 自死锁卡 ~126min，
-    # 超时必须快速失败，而不是占着 runner 数小时。
-    timeout-minutes: 30
+    # 硬上限：热缓存基线 test 三平台约 13~21min（ubuntu 815s / windows 1263s /
+    # macos 1281s），但冷缓存（新 main ref 无 rust-cache，如 workflow_dispatch 首次
+    # 全矩阵）时 Windows 需 ~11min 编译 workspace + ~17min 测试 + ~2min rust-cache
+    # 保存，实测 2026-12-19 run 50443648072 在全部测试通过后于 30min 整被超时
+    # cancelled（缓存未保存）。45min 覆盖冷缓存与调度波动，仍远低于曾因测试
+    # runtime 自死锁卡 ~126min 的异常态；超时必须快速失败，而不是占着 runner 数小时。
+    timeout-minutes: 45
     steps:
       # full 档仅 shard 0 跑实质步骤；shard 1 腿只执行末尾 no-op，避免重复装
       # 工具链/恢复缓存。quick 档两片都跑（full_tier != 'true'）。
