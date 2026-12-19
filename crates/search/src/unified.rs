@@ -582,7 +582,13 @@ mod tests {
             "{err:?}"
         );
         // 同 kind 游标在同选择集内可正常翻页（对照：不误伤）
-        let ok = svc.search("u", "m0", &["moment".to_string()], Some("moment:30:m0030"), 10);
+        let ok = svc.search(
+            "u",
+            "m0",
+            &["moment".to_string()],
+            Some("moment:30:m0030"),
+            10,
+        );
         assert!(ok.is_ok(), "{:?}", ok.err());
     }
 

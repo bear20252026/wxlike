@@ -347,7 +347,10 @@ pub fn normalize(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for raw in input.chars() {
         // 零宽与格式控制符直接丢弃（既有防绕过）
-        if matches!(raw, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}') {
+        if matches!(
+            raw,
+            '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+        ) {
             continue;
         }
         // 兼容连字展开（NFKC 常见项，静态表，不引新依赖）

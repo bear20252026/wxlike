@@ -228,6 +228,9 @@ fn check_and_record_is_atomic_under_concurrency() {
         "原子 check_and_record 并发下只能放行 throttle_at 次，got {verdicts:?}"
     );
     // 放行的 5 次落账，其余被限流/拒绝不推进。
-    assert_eq!(a.count(Action::Send, key, T0).unwrap(), config().send_throttle_at);
+    assert_eq!(
+        a.count(Action::Send, key, T0).unwrap(),
+        config().send_throttle_at
+    );
     a.clear(Action::Send, key).unwrap();
 }

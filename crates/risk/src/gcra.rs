@@ -266,10 +266,7 @@ mod tests {
                 throttle_at: 0,
                 ..base
             },
-            Rule {
-                deny_at: 0,
-                ..base
-            },
+            Rule { deny_at: 0, ..base },
         ] {
             let err = validate_rule(&bad).unwrap_err();
             assert!(

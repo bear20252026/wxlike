@@ -143,10 +143,9 @@ mod tests {
         // Media：upload_id / object_id 逐资源匹配
         let upload_get = catalog::get("media.upload.get").expect("spec");
         let ctx_up = v.verify(&claims("media:up-*"), NOW, None).expect("verify");
-        assert!(
-            v.authorize(&ctx_up, upload_get, &json!({"upload_id": "up-1"}))
-                .is_ok()
-        );
+        assert!(v
+            .authorize(&ctx_up, upload_get, &json!({"upload_id": "up-1"}))
+            .is_ok());
         let err = v
             .authorize(&ctx_up, upload_get, &json!({"upload_id": "obj-9"}))
             .unwrap_err();
@@ -172,7 +171,9 @@ mod tests {
             .is_err());
 
         let friend_accept = catalog::get("friend.request.accept").expect("spec");
-        let ctx_req = v.verify(&claims("account:req-*"), NOW, None).expect("verify");
+        let ctx_req = v
+            .verify(&claims("account:req-*"), NOW, None)
+            .expect("verify");
         assert!(v
             .authorize(&ctx_req, friend_accept, &json!({"req_id": "req-1"}))
             .is_ok());
@@ -183,9 +184,7 @@ mod tests {
         // 缺资源字段：窄 scope 不得默认放行（resources_in 兜底为 `*`），
         // 只有显式 `类别:*` 才过。
         let narrow = v.verify(&claims("media:up-*"), NOW, None).expect("verify");
-        let err = v
-            .authorize(&narrow, upload_get, &json!({}))
-            .unwrap_err();
+        let err = v.authorize(&narrow, upload_get, &json!({})).unwrap_err();
         assert!(matches!(err, AuthError::ScopeRequired { .. }), "{err:?}");
         let wide = v.verify(&claims("media:*"), NOW, None).expect("verify");
         assert!(v.authorize(&wide, upload_get, &json!({})).is_ok());

@@ -817,10 +817,7 @@ mod security_path_tests {
 
     #[test]
     fn urlencode_follows_rfc3986() {
-        assert_eq!(
-            urlencode("a b&c#d+e?f%g"),
-            "a%20b%26c%23d%2Be%3Ff%25g"
-        );
+        assert_eq!(urlencode("a b&c#d+e?f%g"), "a%20b%26c%23d%2Be%3Ff%25g");
         assert_eq!(urlencode("a/b:c=d~e"), "a%2Fb%3Ac%3Dd~e");
         // 非 ASCII 先按 UTF-8 字节编码（é = 0xC3 0xA9）。
         assert_eq!(urlencode("é"), "%C3%A9");

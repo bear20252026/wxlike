@@ -742,7 +742,10 @@ fn file_flag_without_any_root_is_disabled() {
 #[test]
 fn file_flag_overrides_data_base64_param() {
     let root = std::env::temp_dir();
-    let missing = root.join(format!("wxlike-override-missing-{}.bin", std::process::id()));
+    let missing = root.join(format!(
+        "wxlike-override-missing-{}.bin",
+        std::process::id()
+    ));
     let (code, _, stderr) = run(&[
         "--server",
         "http://127.0.0.1:1",

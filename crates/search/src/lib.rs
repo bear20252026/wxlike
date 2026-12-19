@@ -339,7 +339,10 @@ impl SearchIndex {
     }
 }
 
-fn text_of(doc: &tantivy::TantivyDocument, field: tantivy::schema::Field) -> anyhow::Result<String> {
+fn text_of(
+    doc: &tantivy::TantivyDocument,
+    field: tantivy::schema::Field,
+) -> anyhow::Result<String> {
     doc.get_first(field)
         .and_then(|v| v.as_str())
         .map(str::to_string)
@@ -479,12 +482,8 @@ fn stage_batch(index: &mut SearchIndex, batch: &[IndexJob]) {
                 sender,
                 text,
             } => index.stage(conv_id, *seq, sender, text),
-            IndexJob::DeleteMessage { conv_id, seq } => {
-                index.stage_delete_message(conv_id, *seq)
-            }
-            IndexJob::DeleteConversation { conv_id } => {
-                index.stage_delete_conversation(conv_id)
-            }
+            IndexJob::DeleteMessage { conv_id, seq } => index.stage_delete_message(conv_id, *seq),
+            IndexJob::DeleteConversation { conv_id } => index.stage_delete_conversation(conv_id),
         };
         if let Err(err) = result {
             eprintln!("[search] stage failed: {err}");
@@ -580,9 +579,12 @@ mod tests {
     #[test]
     fn withdrawn_message_is_deleted_from_index_and_text_not_stored() {
         let mut idx = SearchIndex::in_memory().unwrap();
-        idx.index("d-a~b", 1, "alice", "secret withdrawal text").unwrap();
+        idx.index("d-a~b", 1, "alice", "secret withdrawal text")
+            .unwrap();
         assert_eq!(
-            idx.search("secret", &["d-a~b".to_string()], 10).unwrap().len(),
+            idx.search("secret", &["d-a~b".to_string()], 10)
+                .unwrap()
+                .len(),
             1
         );
         // 撤回/删除墓碑：按 conv+seq 精确删除
@@ -594,7 +596,9 @@ mod tests {
         // 同会话其它消息不受影响
         idx.index("d-a~b", 2, "bob", "other message").unwrap();
         assert_eq!(
-            idx.search("other", &["d-a~b".to_string()], 10).unwrap().len(),
+            idx.search("other", &["d-a~b".to_string()], 10)
+                .unwrap()
+                .len(),
             1
         );
 
@@ -624,10 +628,19 @@ mod tests {
         idx.index("g-1", 2, "a", "two").unwrap();
         idx.index("g-2", 3, "b", "three").unwrap();
         idx.delete_conversation("g-1").unwrap();
-        assert!(idx.search("one", &["g-1".to_string()], 10).unwrap().is_empty());
-        assert!(idx.search("two", &["g-1".to_string()], 10).unwrap().is_empty());
+        assert!(idx
+            .search("one", &["g-1".to_string()], 10)
+            .unwrap()
+            .is_empty());
+        assert!(idx
+            .search("two", &["g-1".to_string()], 10)
+            .unwrap()
+            .is_empty());
         // 别的会话仍可搜
-        assert_eq!(idx.search("three", &["g-2".to_string()], 10).unwrap().len(), 1);
+        assert_eq!(
+            idx.search("three", &["g-2".to_string()], 10).unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -635,9 +648,7 @@ mod tests {
         // 直接构造句柄验证有界通道的错误映射（不依赖后台线程调度）
         let (tx, rx) = std::sync::mpsc::sync_channel::<IndexJob>(1);
         let handle = IndexerHandle { tx };
-        handle
-            .submit("c", 1, "s", "t".to_string())
-            .unwrap();
+        handle.submit("c", 1, "s", "t".to_string()).unwrap();
         // 容量 1 已满：第二次必须显式报错，不能静默丢弃
         let err = handle.submit("c", 2, "s", "t".to_string()).unwrap_err();
         assert!(matches!(err, IndexSubmitError::Full), "{err:?}");

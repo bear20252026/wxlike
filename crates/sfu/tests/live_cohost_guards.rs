@@ -70,7 +70,10 @@ fn unapproved_cohost_join_is_rejected_and_leaves_no_connection() {
     let err = live
         .join_cohost(&f.ids["carol"], &f.tokens["carol"], offer(), false)
         .unwrap_err();
-    assert!(matches!(err, LiveRoomError::NotApproved), "未审批必须拒绝: {err:?}");
+    assert!(
+        matches!(err, LiveRoomError::NotApproved),
+        "未审批必须拒绝: {err:?}"
+    );
     assert_eq!(live.viewer_connections(), 0, "拒绝后不得留下半连接");
     assert!(!live.is_cohost(&f.ids["carol"]));
     assert!(!live.is_approved_cohost(&f.ids["carol"]));

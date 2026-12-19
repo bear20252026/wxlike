@@ -150,7 +150,9 @@ pub fn read_local_file_under_roots(
         }
     })?;
     if !target.is_file() {
-        return Err(format!("MEDIA_PART_FILE_READ_FAILED: 路径不是普通文件 {path}"));
+        return Err(format!(
+            "MEDIA_PART_FILE_READ_FAILED: 路径不是普通文件 {path}"
+        ));
     }
     // 前缀匹配按路径组件进行（Path::starts_with），`/tmp/root-evil` 不会误中 `/tmp/root`。
     let mut inside = false;
@@ -195,20 +197,20 @@ pub fn read_local_file_under_roots(
 
 /// multipart boundary 随机源：client crate 不引新依赖，用时间纳秒 + 进程 id +
 /// 单调计数 + 栈地址经 SHA-256 派生不可预测 boundary（防固定 boundary 碰撞/注入）。
-fn random_multipart_boundary() -> String {
+fn random_multipart_boundary() -> Result<String, String> {
     use sha2::Digest as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut hasher = sha2::Sha256::new();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("系统时钟早于 UNIX_EPOCH，无法生成随机 boundary");
+        .map_err(|e| format!("系统时钟早于 UNIX_EPOCH，无法生成随机 boundary: {e}"))?;
     hasher.update(now.as_nanos().to_le_bytes());
     hasher.update(std::process::id().to_le_bytes());
     hasher.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     let stack_marker: u8 = 0;
     hasher.update((std::ptr::addr_of!(stack_marker) as usize).to_le_bytes());
-    format!("wxlike-{}", hex::encode(hasher.finalize()))
+    Ok(format!("wxlike-{}", hex::encode(hasher.finalize())))
 }
 
 /// 校验 multipart 字段名/文件名/头值：拒绝 CR/LF、引号与 NUL，防 CRLF 头注入
@@ -235,7 +237,7 @@ struct MultipartBody {
 impl MultipartBody {
     fn new() -> Result<Self, String> {
         Ok(Self {
-            boundary: random_multipart_boundary(),
+            boundary: random_multipart_boundary()?,
             bytes: Vec::with_capacity(256),
         })
     }
@@ -587,10 +589,7 @@ impl Http {
         // 随机 boundary + 逐字段 CRLF/引号校验：旧实现固定 boundary 且把
         // conv/content_type 直接拼进头/体，CRLF 可注入额外 part 或头。
         let mut mp = MultipartBody::new()?;
-        mp.field(
-            "sha256",
-            &sha256.map(str::to_string).unwrap_or(digest),
-        )?;
+        mp.field("sha256", &sha256.map(str::to_string).unwrap_or(digest))?;
         if let Some(conv) = conv {
             mp.field("conv", conv)?;
         }
@@ -866,21 +865,16 @@ mod security_tests {
         let root = unique_dir("root");
         let inside = root.join("ok.bin");
         std::fs::write(&inside, b"hello").expect("write");
-        let bytes =
-            read_local_file_under_roots(inside.to_str().unwrap(), &[root.clone()], 1024)
-                .expect("根内文件应可读");
+        let bytes = read_local_file_under_roots(inside.to_str().unwrap(), &[root.clone()], 1024)
+            .expect("根内文件应可读");
         assert_eq!(bytes, b"hello");
 
         // 根外真实文件拒绝。
         let outside_dir = unique_dir("outside");
         let outside = outside_dir.join("secret.bin");
         std::fs::write(&outside, b"secret").expect("write");
-        let err = read_local_file_under_roots(
-            outside.to_str().unwrap(),
-            &[root.clone()],
-            1024,
-        )
-        .unwrap_err();
+        let err = read_local_file_under_roots(outside.to_str().unwrap(), &[root.clone()], 1024)
+            .unwrap_err();
         assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
 
         // `..` 逃逸到根外拒绝（canonicalize 后前缀不匹配）。用真实的根外目录名
@@ -889,9 +883,8 @@ mod security_tests {
         std::fs::write(&escape, b"x").expect("write");
         let outside_name = outside_dir.file_name().expect("dir name");
         let tricky = root.join("..").join(outside_name).join("escape.bin");
-        let err =
-            read_local_file_under_roots(tricky.to_str().unwrap(), &[root.clone()], 1024)
-                .unwrap_err();
+        let err = read_local_file_under_roots(tricky.to_str().unwrap(), &[root.clone()], 1024)
+            .unwrap_err();
         assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
 
         // 根内的 `..` 规范化后仍在根内，应允许（不误伤合法相对路径）。
@@ -919,8 +912,7 @@ mod security_tests {
         let link = root.join("link");
         symlink(&secret, &link).expect("symlink");
         let err =
-            read_local_file_under_roots(link.to_str().unwrap(), &[root.clone()], 1024)
-                .unwrap_err();
+            read_local_file_under_roots(link.to_str().unwrap(), &[root.clone()], 1024).unwrap_err();
         assert!(err.contains("LOCAL_FILE_ROOT_DENIED"), "{err}");
         std::fs::remove_dir_all(&root).expect("cleanup root");
         std::fs::remove_dir_all(&outside).expect("cleanup outside");
@@ -941,9 +933,8 @@ mod security_tests {
     fn missing_file_inside_root_is_not_found() {
         let root = unique_dir("missing");
         let missing = root.join("nope.bin");
-        let err =
-            read_local_file_under_roots(missing.to_str().unwrap(), &[root.clone()], 1024)
-                .unwrap_err();
+        let err = read_local_file_under_roots(missing.to_str().unwrap(), &[root.clone()], 1024)
+            .unwrap_err();
         assert!(err.contains("MEDIA_PART_FILE_NOT_FOUND"), "{err}");
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
@@ -963,7 +954,10 @@ mod security_tests {
             "a?x",
             "a#x",
         ] {
-            assert!(validate_url_path_segment(bad, "conv").is_err(), "{bad} 必须被拒");
+            assert!(
+                validate_url_path_segment(bad, "conv").is_err(),
+                "{bad} 必须被拒"
+            );
         }
         for ok in ["g-1", "d-alice~bob", "up_ab12cd", "c0ffee01", "a-b_c~d"] {
             assert!(validate_url_path_segment(ok, "conv").is_ok(), "{ok} 应通过");
@@ -972,13 +966,11 @@ mod security_tests {
 
     #[test]
     fn multipart_boundary_is_random_and_safe() {
-        let b1 = random_multipart_boundary();
-        let b2 = random_multipart_boundary();
+        let b1 = random_multipart_boundary().expect("boundary");
+        let b2 = random_multipart_boundary().expect("boundary");
         assert_ne!(b1, b2, "boundary 必须不可预测/唯一");
         assert!(b1.starts_with("wxlike-"));
-        assert!(b1
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        assert!(b1.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     }
 
     #[test]

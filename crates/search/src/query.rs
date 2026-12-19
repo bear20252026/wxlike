@@ -242,7 +242,9 @@ pub const MAX_CURSOR_KIND_LEN: usize = 32;
 pub fn cursor_kind_is_valid(kind: &str) -> bool {
     !kind.is_empty()
         && kind.len() <= MAX_CURSOR_KIND_LEN
-        && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 /// 编码带 kind 的全局游标：`"{kind}:{created_at}:{doc_id}"`。
@@ -264,11 +266,7 @@ pub fn parse_typed_cursor(
     allowed_kinds: &[String],
 ) -> Result<(String, i64, String), QueryError> {
     let Some(raw) = cursor.filter(|c| !c.is_empty()) else {
-        return Ok((
-            String::new(),
-            FIRST_CURSOR.0,
-            FIRST_CURSOR.1.to_string(),
-        ));
+        return Ok((String::new(), FIRST_CURSOR.0, FIRST_CURSOR.1.to_string()));
     };
     let mut parts = raw.splitn(3, ':');
     let kind = parts.next().ok_or(QueryError::MalformedCursor)?;

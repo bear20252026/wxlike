@@ -88,8 +88,10 @@ fn run(inv: Invocation) -> u8 {
             }
             EXIT_OK
         }
-        Command::Inspect => with_executor(&options, &policy)
-            .map_or_else(|code| code, |exec| inspect(&exec, options.json, options.token.as_deref())),
+        Command::Inspect => with_executor(&options, &policy).map_or_else(
+            |code| code,
+            |exec| inspect(&exec, options.json, options.token.as_deref()),
+        ),
         // `run --cmd` 不再走独立旁路：逐条并入 invoke_command 同一套流水线
         // （AuthGate / scope / 确认令牌含 HumanOnly / 契约超时与幂等）。
         Command::Run(cmds) => run_commands(&options, &policy, &cmds),
@@ -319,12 +321,14 @@ fn with_executor(options: &Options, policy: &Policy) -> Result<Executor, u8> {
         eprintln!("缺少 token：--token 或 WXLIKE_TOKEN");
         return Err(EXIT_USAGE);
     };
-    let server = options.server.clone().or_else(|| {
-        match std::env::var("WXLIKE_SERVER") {
+    let server = options
+        .server
+        .clone()
+        .or_else(|| match std::env::var("WXLIKE_SERVER") {
             Ok(s) => Some(s),
             Err(_) => None,
-        }
-    }).unwrap_or_else(|| "http://127.0.0.1:8099".to_string());
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:8099".to_string());
     // 非回环明文 HTTP 默认 fail-closed：token 明文可被窃听/篡改；只有显式
     // `--allow-insecure-http` 才放行，绝不在无开关时静默允许。
     ensure_plaintext_http_allowed(&server, options.allow_insecure_http)?;
@@ -394,7 +398,16 @@ fn ensure_plaintext_http_allowed(server: &str, explicit_allow: bool) -> Result<(
 
 fn is_loopback_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
-    h == "localhost" || h == "::1" || h.starts_with("127.")
+    if h == "localhost" {
+        return true;
+    }
+    // 必须按 IP 语义解析，绝不能用 `starts_with("127.")`：`127.0.0.1.evil.com`
+    // 是公网域名却满足字符串前缀，会把明文 HTTP 安全闸绕过。
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
 }
 
 /// 把 token（`--token` 入参或 `WXLIKE_TOKEN` 环境变量）从错误文本中抹掉，
@@ -655,7 +668,9 @@ impl std::fmt::Display for BoundedReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BoundedReadError::Io(e) => write!(f, "读取失败: {e}"),
-            BoundedReadError::TooLarge(n) => write!(f, "字节数超过上限 {n}，已拒绝（不全部读入内存）"),
+            BoundedReadError::TooLarge(n) => {
+                write!(f, "字节数超过上限 {n}，已拒绝（不全部读入内存）")
+            }
         }
     }
 }
@@ -693,7 +708,9 @@ fn prepare_media_part(params: &Value) -> Result<Value, u8> {
             let buf = match read_bounded(&mut stdin, MAX_STDIN_PART_BYTES) {
                 Ok(b) => b,
                 Err(BoundedReadError::TooLarge(n)) => {
-                    eprintln!("media.upload.part: stdin 字节超过上限 {n}，已拒绝（不全部读入内存）");
+                    eprintln!(
+                        "media.upload.part: stdin 字节超过上限 {n}，已拒绝（不全部读入内存）"
+                    );
                     return Err(EXIT_USAGE);
                 }
                 Err(BoundedReadError::Io(e)) => {
@@ -1040,11 +1057,7 @@ mod tests {
             ..loopback_options()
         };
         let policy = Policy::new(["g-1"], true, false);
-        let code = run_commands(
-            &options,
-            &policy,
-            &[r#"conv.unread={"conv":"g-2"}"#.into()],
-        );
+        let code = run_commands(&options, &policy, &[r#"conv.unread={"conv":"g-2"}"#.into()]);
         assert_eq!(code, EXIT_DENIED, "越权 scope 必须被拒：{code}");
     }
 
@@ -1062,7 +1075,10 @@ mod tests {
             &policy,
             &[r#"group.kick={"conv":"g-1","user_id":"u2"}"#.into()],
         );
-        assert_eq!(code, EXIT_CONFIRMATION_REQUIRED, "缺 confirm 必须停在 7：{code}");
+        assert_eq!(
+            code, EXIT_CONFIRMATION_REQUIRED,
+            "缺 confirm 必须停在 7：{code}"
+        );
     }
 
     /// 写命令缺幂等键经 `run --cmd` 也被契约层拒（退出 2）。
@@ -1129,7 +1145,10 @@ mod tests {
         // CLI 恒为 Human 通道：带 --confirm 后越过确认步，不再返回 7/3
         // （合成 id 无 handler，最终落到执行失败码，但绝不能被确认/通道闸误拦）。
         let code = invoke(&exec, &spec, &json!({}), false, None, true, &env, None);
-        assert_ne!(code, EXIT_CONFIRMATION_REQUIRED, "Human+confirm 应越过确认步");
+        assert_ne!(
+            code, EXIT_CONFIRMATION_REQUIRED,
+            "Human+confirm 应越过确认步"
+        );
         assert_ne!(code, EXIT_DENIED, "Human 通道不应被 HumanOnly 通道闸误拒");
 
         // 共享通道闸门本身：Agent 通道执行 HumanOnly 必须被拒（3 语义），
@@ -1153,13 +1172,19 @@ mod tests {
             "http://127.0.0.1",
             "https://example.com",
         ] {
-            assert!(ensure_plaintext_http_allowed(ok, false).is_ok(), "{ok} 应放行");
+            assert!(
+                ensure_plaintext_http_allowed(ok, false).is_ok(),
+                "{ok} 应放行"
+            );
         }
         for bad in [
             "http://192.168.1.5:8099",
             "http://example.com",
             "http://0.0.0.0:8099",
             "http://10.0.0.1:80",
+            // 字符串前缀 `127.` 不能当回环：公网域名不得被默认放行明文 HTTP。
+            "http://127.0.0.1.evil.example:8099",
+            "http://127.example.com",
         ] {
             assert_eq!(
                 ensure_plaintext_http_allowed(bad, false),
@@ -1167,7 +1192,10 @@ mod tests {
                 "{bad} 非回环明文必须默认拒绝"
             );
             // 显式开关是唯一旁路，且必须显式给出。
-            assert!(ensure_plaintext_http_allowed(bad, true).is_ok(), "{bad} 显式放行");
+            assert!(
+                ensure_plaintext_http_allowed(bad, true).is_ok(),
+                "{bad} 显式放行"
+            );
         }
     }
 

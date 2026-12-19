@@ -216,20 +216,8 @@ fn resources_in(spec: &CommandSpec, params: &Value) -> Vec<String> {
     let keys: &[&str] = match spec.scope {
         ScopeClass::Conversation => &["conv", "from_conv", "to_conv"],
         ScopeClass::Content => &["community"],
-        ScopeClass::Media => &[
-            "video_id",
-            "job_id",
-            "upload_id",
-            "object_id",
-            "viewer",
-        ],
-        ScopeClass::Account => &[
-            "user_id",
-            "to_user_id",
-            "req_id",
-            "to_handle",
-            "to_phone",
-        ],
+        ScopeClass::Media => &["video_id", "job_id", "upload_id", "object_id", "viewer"],
+        ScopeClass::Account => &["user_id", "to_user_id", "req_id", "to_handle", "to_phone"],
         ScopeClass::Payment | ScopeClass::Admin => &[],
     };
     let mut out: Vec<String> = keys

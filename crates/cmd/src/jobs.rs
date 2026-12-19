@@ -274,9 +274,7 @@ impl JobRegistry {
 fn oldest_job_key(jobs: &HashMap<String, Job>, terminal_only: bool) -> Option<&String> {
     jobs.iter()
         .filter(|(_, job)| !terminal_only || job.state.is_terminal())
-        .min_by(|(a, ja), (b, jb)| {
-            (ja.created_at, a.as_str()).cmp(&(jb.created_at, b.as_str()))
-        })
+        .min_by(|(a, ja), (b, jb)| (ja.created_at, a.as_str()).cmp(&(jb.created_at, b.as_str())))
         .map(|(id, _)| id)
 }
 
@@ -602,7 +600,10 @@ mod tests {
             ("secret=shh-value", &["shh-value"]),
             ("api_key: k-12345", &["k-12345"]),
             ("TOKEN=zzz-secret", &["zzz-secret"]),
-            ("cookie: session=abc123; Path=/", &["session=abc123", "abc123"]),
+            (
+                "cookie: session=abc123; Path=/",
+                &["session=abc123", "abc123"],
+            ),
             ("authorization=Bearer eyJabc", &["eyJabc"]),
         ];
         for (input, leaked) in cases {

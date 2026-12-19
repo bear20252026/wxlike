@@ -177,13 +177,7 @@ impl RiskStore for MemoryStore {
         let events = state.windows.entry(k.clone()).or_default();
         evict(events, now_ms, rule.window_ms);
         events.push_back(now_ms);
-        let verdict = decide_from_stats(
-            events.len(),
-            events.front().copied(),
-            now_ms,
-            rule,
-            0,
-        );
+        let verdict = decide_from_stats(events.len(), events.front().copied(), now_ms, rule, 0);
         enforce_capacity(
             &mut state,
             &k,
@@ -214,13 +208,7 @@ impl RiskStore for MemoryStore {
         // 同一把锁内先按「本次尝试计入」裁决（extra=1），放行才落账：
         // 50 路并发下前 throttle_at-1 路放行、其后全部限流，确定性 19/31，
         // 不会出现 check 全部 Allow 后再 record 的 TOCTOU 穿透。
-        let verdict = decide_from_stats(
-            events.len(),
-            events.front().copied(),
-            now_ms,
-            rule,
-            1,
-        );
+        let verdict = decide_from_stats(events.len(), events.front().copied(), now_ms, rule, 1);
         if matches!(verdict, StoreVerdict::Allow) {
             events.push_back(now_ms);
         }
@@ -314,7 +302,9 @@ fn enforce_capacity(
     window_ms: u64,
 ) {
     state.windows.retain(|_, q| !q.is_empty());
-    state.quarantined.retain(|_, (at, ttl)| now_ms.saturating_sub(*at) < *ttl);
+    state
+        .quarantined
+        .retain(|_, (at, ttl)| now_ms.saturating_sub(*at) < *ttl);
 
     while state.windows.len() > max_keys {
         // 受保护键 = 本次刚写入的键，绝不能把它自己淘汰；其余取队首最老的 victim。
