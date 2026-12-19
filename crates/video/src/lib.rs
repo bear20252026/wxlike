@@ -48,8 +48,9 @@ pub use jobs::{
 pub use live::{
     check_live_segment_name, check_stream_key, ingest_secret_from_env, ingest_token, live_playlist,
     live_url, playlist_of, sign_ingest, verify_ingest_token, LiveSegment, LiveWindow,
-    LIVE_DEFAULT_WINDOW, LIVE_MAX_WINDOW, LIVE_SECRET_ENV, LIVE_SEGMENT_MS_HEADER, LIVE_TARGET_MS,
-    LIVE_TOKEN_HEADER, LIVE_WINDOW_ENV,
+    LIVE_DEFAULT_WINDOW, LIVE_MAX_WINDOW, LIVE_SECRET_ENV, LIVE_SEGMENT_MAX_BYTES,
+    LIVE_SEGMENT_MAX_BYTES_ENV, LIVE_SEGMENT_MS_HEADER, LIVE_TARGET_MS, LIVE_TOKEN_HEADER,
+    LIVE_WINDOW_ENV,
 };
 pub use policy::{CallbackPolicy, VideoAuth, VideoPolicy};
 pub use range::{parse_range, read_range, serve_range, ByteRange, Served};
