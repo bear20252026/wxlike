@@ -176,7 +176,9 @@ fn spawn_g07_workers(
 
 /// 组合根信箱 + platform 装配：SQLite 共享同一 `MessageStore` 实例（端口与
 /// platform 归档/已读投影同源，避免各开一份内存库导致 404）；PG 只连
-/// `PgMessageStore` 端口并经 `with_message_port` 注入，不触碰 SQLite 信箱。
+/// `PgMessageStore` 端口并经 `with_message_port` 注入——该注入会清零 platform
+/// 私开的 `sqlite_mailbox`，PG 模式不再保留/写入本地 SQLite 信箱（剩余桥接方法
+/// 受控不可用，由启动守卫默认 fail-closed 兜底）。
 async fn open_message_wiring(
     message_backend: &crate::message_backend::MessageBackend,
     db_path: Option<&str>,
@@ -205,8 +207,9 @@ async fn open_message_wiring(
 /// 这个函数只做**编排**：读配置 → 开存储 → 起 hub → 拼路由 → 起 HTTP。
 /// 每一步的细节都在下面几个 `build_*` 里，改一步不用在 200 行里找位置。
 pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
-    // #571 方向 2：先解析消息后端并过启动守卫（台账为空时 PG 放行；非空则在
-    // 开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite”的分裂脑）。
+    // #652 CRITICAL 1：先解析消息后端并过启动守卫。PG 当前仅部分可用（阻塞台账非空），
+    // 默认在开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite/节点本地 sidecar”的分裂脑；
+    // 仅显式 WXLIKE_PG_PARTIAL_OPT_IN=1 才允许受控部分 PG 启动（守卫内打印警告）。
     let message_backend = crate::message_backend::message_backend_from_env()?;
     crate::message_backend::ensure_stack_message_backend(&message_backend)?;
 

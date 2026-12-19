@@ -3,27 +3,30 @@
 //! 仅在 `WXLIKE_TEST_PG_URL` 存在时执行（pg-integration job 注入，已应用
 //! M019/M020 消息表迁移）；缺失时 early-return，**不使用 `#[ignore]`**。PG 测试
 //! 函数统一 `postgres_` 前缀，由 `ci/jobs/build/pg_platform_tests.sh` 的 server 段
-//! （`SERVER_BINARIES`）选中并真实执行；其余纯函数测试在普通 `cargo test` 下始终运行。
+//! 自动发现（扫描 `server/tests/*.rs` 中的 `postgres_` 测试函数）并真实执行；
+//! 其余纯函数测试在普通 `cargo test` 下始终运行。
 //!
 //! 覆盖：
 //! 1. 组合根纯映射：`StorageProfile::parse` → `MessageBackend`（sqlite 默认 / postgres）。
-//! 2. 全栈守卫：#571 方向 2 收口后 `pg_stack_blockers()` 为空、
-//!    `ensure_stack_message_backend(Postgres)` 放行（W1d hub 写 / W1c 投影 /
-//!    conversations 设备本地语义均已落地）。
+//! 2. 全栈守卫（#652 CRITICAL 1 恢复诚实边界）：PG 仍为部分可用，`pg_stack_blockers()`
+//!    必须非空；默认 `ensure_stack_message_backend_with_opt_in(.., false)` 对 PG
+//!    fail-closed，显式 opt-in（`true`）才允许受控部分 PG 启动，SQLite 始终放行。
 //! 3. PG 读端口装配（纯 PG smoke）：`build_message_read_port` / `open_message_port`
 //!    经 `PgMessageStore::open` 连上真实 PG，PG 分支不打开任何 SQLite（`sqlite`
 //!    入参传 `None`），并通过 `Arc<dyn MessageStorePort>` 做 head_seq/fetch/seq_of 读分派。
 //!
 //! 本测试不启动整个 `start_stack`（它会另开 SQLite sidecar、QUIC/后台 worker），
-//! 只直接验证组合根的后端选择与读端口装配接缝；默认 SQLite 全栈零回归由既有
+//! 只直接验证组合根的后端选择、守卫语义与读端口装配接缝；默认 SQLite 全栈零回归由既有
 //! `server/tests/*_api.rs`（history_search_api / conversations_archive_api /
 //! mailbox_mirror / seq_concurrency_api 等）在 `test (ubuntu/windows)` 覆盖。
+//! 守卫纯函数用显式参数断言，不读进程 env，避免测试并发污染。
 
 use wxlike_message::{ConversationFilter, ConversationScope, OwnerType, PgMessageStore};
 use wxlike_platform::storage::StorageProfile;
 use wxlike_server::message_backend::{
-    build_message_read_port, ensure_stack_message_backend, message_backend_from_profile,
-    open_message_port, pg_stack_blockers, MessageBackend,
+    build_message_read_port, ensure_stack_message_backend_with_opt_in,
+    message_backend_from_profile, open_message_port, pg_partial_opt_in_value, pg_stack_blockers,
+    MessageBackend,
 };
 
 fn pg_url() -> Option<String> {
@@ -42,7 +45,7 @@ fn sqlite_profile_maps_to_sqlite_backend() {
 }
 
 #[test]
-fn postgres_profile_maps_and_full_stack_guard_allows() {
+fn postgres_profile_maps_to_postgres_backend() {
     let profile =
         StorageProfile::parse(Some("postgres"), Some("postgres://u:p@h/db"), None).unwrap();
     let backend = message_backend_from_profile(profile).expect("map");
@@ -52,11 +55,58 @@ fn postgres_profile_maps_and_full_stack_guard_allows() {
             url: "postgres://u:p@h/db".to_string()
         }
     );
-    // #571 方向 2 收口：W1d / W1c / conversations 三阶段落地后台账为空，
-    // PG 全栈组合根放行（纯函数断言，不依赖本地 SQLite 文件或 PG 实例）。
-    assert!(pg_stack_blockers().is_empty(), "PG 阻塞台账应已清空");
-    ensure_stack_message_backend(&backend)
-        .expect("PG full-stack boot allowed after blockers cleared");
+}
+
+#[test]
+fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
+    let backend = MessageBackend::Postgres {
+        url: "postgres://u:p@h/db".to_string(),
+    };
+
+    // #652 CRITICAL 1：PG 仍为部分可用，台账必须非空；禁止空列表宣称全栈就绪。
+    assert!(
+        !pg_stack_blockers().is_empty(),
+        "PG 阻塞台账必须保持非空（sqlite_mailbox 桥接 / 节点本地 sidecar / 未端口操作仍在）"
+    );
+
+    // 默认 fail-closed（纯函数参数 false，不依赖进程 env，避免测试并发污染）。
+    let err = ensure_stack_message_backend_with_opt_in(&backend, false)
+        .expect_err("默认必须对部分 PG 栈 fail-closed");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("WXLIKE_PG_PARTIAL_OPT_IN"),
+        "错误必须提示显式 opt-in: {msg}"
+    );
+    assert!(
+        msg.contains("fail-closed"),
+        "错误必须说明 fail-closed 语义: {msg}"
+    );
+
+    // 显式 opt-in 仅允许受控的部分 PG 启动（启动警告仍是部分栈，不代表全栈就绪）。
+    ensure_stack_message_backend_with_opt_in(&backend, true)
+        .expect("显式 opt-in 后允许受控部分 PG 启动");
+
+    // SQLite 始终放行（零回归），与 opt-in 开关无关。
+    ensure_stack_message_backend_with_opt_in(&MessageBackend::Sqlite, false)
+        .expect("SQLite 默认路径始终放行");
+    ensure_stack_message_backend_with_opt_in(&MessageBackend::Sqlite, true)
+        .expect("SQLite 在 opt-in 下同样放行");
+}
+
+#[test]
+fn postgres_partial_opt_in_value_parses_explicit_flags() {
+    // 默认关闭；无法识别的值 fail-closed，不把拼写错误当成显式同意。
+    assert!(!pg_partial_opt_in_value(None));
+    assert!(!pg_partial_opt_in_value(Some("")));
+    assert!(!pg_partial_opt_in_value(Some("0")));
+    assert!(!pg_partial_opt_in_value(Some("false")));
+    assert!(!pg_partial_opt_in_value(Some("no")));
+    assert!(!pg_partial_opt_in_value(Some("yesplease")));
+    assert!(pg_partial_opt_in_value(Some("1")));
+    assert!(pg_partial_opt_in_value(Some("true")));
+    assert!(pg_partial_opt_in_value(Some("TRUE")));
+    assert!(pg_partial_opt_in_value(Some("yes")));
+    assert!(pg_partial_opt_in_value(Some(" 1 ")));
 }
 
 #[test]

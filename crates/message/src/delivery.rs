@@ -8,7 +8,7 @@
 
 use rusqlite::{params, OptionalExtension as _};
 
-use super::{MailMessage, MessageStore, OwnerType, Result};
+use super::{MailError, MailMessage, MessageStore, OwnerType, Result};
 use wxlike_core::tx::ConnectionTx as _;
 
 /// Lease for one delivery attempt. A worker that dies without acking loses the
@@ -181,15 +181,27 @@ impl MessageStore {
     ///
     /// Monotonic and idempotent — a repeated or out-of-order (lower) ack keeps
     /// the higher cursor and reports `false`.
+    ///
+    /// 会话未知（投影与 mailbox 均无属主）时在推进游标前显式返回
+    /// [`MailError::BadOwner`]：不得把未知属主当成功，否则投递任务 UPDATE 会因
+    /// owner_type 不匹配而静默滞留。错误返回时事务回滚，不留下游标/任务半更新。
     pub fn stored_ack(&self, user: &str, device_id: &str, conv_id: &str, seq: u64) -> Result<bool> {
         if seq == 0 {
             return Ok(false);
         }
         let now = wxlike_core::types::now_ms();
+        let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+        let seq_i64 = i64::try_from(seq).unwrap_or(i64::MAX);
         let mut conn = self.c();
         conn.with_tx(|tx| -> Result<bool> {
+            // 先解析属主类型（投影优先，回退 mailbox）；未知会话显式 BadOwner，
+            // 必须在 advance_cursor（写 device_cursor）之前失败回滚。
+            let owner_type = owner_type_of(tx, conv_id)?
+                .ok_or_else(|| MailError::BadOwner(conv_id.to_string()))?;
             let advanced = advance_cursor(tx, device_id, conv_id, seq, false, now)?;
             if advanced {
+                // 用解析到的具体 owner_type 过滤，避免不同 owner_type 下相同
+                // owner_id 字符串跨属主误退投递任务。
                 tx.execute(
                     "UPDATE delivery_task
                     SET state = 'stored', lease_owner = NULL, lease_until = 0, updated_at = ?4
@@ -197,8 +209,8 @@ impl MessageStore {
                     AND (target_device = '*' OR target_device = ?2)
                     AND state != 'stored'
                     AND msg_id IN (SELECT msg_id FROM mailbox
-                                    WHERE owner_id = ?3 AND seq <= ?5)",
-                    params![user, device_id, conv_id, now as i64, seq as i64],
+                                    WHERE owner_type = ?6 AND owner_id = ?3 AND seq <= ?5)",
+                    params![user, device_id, conv_id, now_i64, seq_i64, owner_type],
                 )?;
             }
             Ok(advanced)
