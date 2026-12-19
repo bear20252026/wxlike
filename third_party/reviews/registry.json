@@ -436,7 +436,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "235a41e9db9aca2114915ae0a1a145e716ec573f318c65ec3bba454c5f7cc73a",
+      "local_sha256": "8448571c95afbdee6b34720255e12f3b31c1806c603c5c785d156917f0eef32a",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-retry-budget.md",
       "used_by": "凭据级重试预算（先判上限、失配才计数、成功即删、下发时 GC）"
     },

@@ -20,8 +20,45 @@ fn param(p: &QrParam) -> Param {
     }
 }
 
+/// 平台存储错误 → 身份域错误。
+///
+/// 旧实现把所有 [`PlatformError`] 压成 `IdError::Storage(String)`，唯一冲突 /
+/// NotFound / Forbidden 等可判别语义跨端口后全部退化成 500 Storage 字符串
+/// （#652 MEDIUM 8）。这里按 `IdError` **既有变体**保留语义；`IdError` 没有对应
+/// 变体的（Io/Mail/Internal/Unavailable 等）才落 `Storage(String)` 兜底，原始
+/// Display 文本不丢。`IdError::Conflict`/`NotFound` 只承载 `&'static str`，
+/// 故保留变体判别（409/404），动态细节文本不跨端口传递（存储错误详情本不面向客户端）。
 fn db_err(e: PlatformError) -> wxlike_identity::IdError {
-    wxlike_identity::IdError::Storage(e.to_string())
+    use wxlike_identity::IdError as Id;
+    match e {
+        PlatformError::Sqlite(e) => Id::Db(e),
+        PlatformError::Storage(msg) => Id::Storage(msg),
+        PlatformError::Codec(e) => Id::Json(e),
+        PlatformError::BadInput(msg) => Id::BadInput(msg),
+        PlatformError::NotFound => Id::NotFound("not found"),
+        PlatformError::Conflict(_) => Id::Conflict("conflict"),
+        PlatformError::Unauthorized | PlatformError::RefreshReplayed { .. } => {
+            Id::Unauthorized("unauthorized")
+        }
+        PlatformError::Forbidden
+        | PlatformError::AdminRequired
+        | PlatformError::CaptchaRequired => Id::Forbidden("forbidden"),
+        PlatformError::RateLimited { retry_after_ms } => {
+            // u64 -> i64 必须饱和：直接 `as i64` 在 > i64::MAX 时会回绕成负数，
+            // 把重试等待变成负的 retry_after_ms（#652 MEDIUM 8 / #657 红线）。
+            // `unwrap_or(i64::MAX)` 是饱和语义而非吞错（查询错误不经过这里）。
+            let retry_after_ms = i64::try_from(retry_after_ms).unwrap_or(i64::MAX);
+            Id::RateLimited { retry_after_ms }
+        }
+        PlatformError::PayloadTooLarge => Id::BadInput("payload too large"),
+        // 状态机拒绝（409）在身份端口无独立变体，用 Conflict 保留 409 语义。
+        PlatformError::Blocked(_) => Id::Conflict("blocked"),
+        // 以下变体 IdError 无对应：保留文本走 Storage 兜底（5xx 语义不变）。
+        PlatformError::Io(e) => Id::Storage(e.to_string()),
+        PlatformError::Mail(msg) => Id::Storage(msg),
+        PlatformError::Internal(msg) => Id::Storage(msg),
+        PlatformError::Unavailable(msg) => Id::Storage(msg.to_string()),
+    }
 }
 
 fn opt_text(r: &StorageRow<'_>, i: usize) -> Result<QrValue, PlatformError> {
@@ -187,8 +224,29 @@ fn rel_kind(kind: &RelKind) -> QrKind {
     }
 }
 
+/// 身份域错误 → 关系域错误。
+///
+/// [`RelExec`] 复用 [`QrExec`] 的存储执行面，[`db_err`] 已把平台错误保留为
+/// `IdError` 语义；这里再按 `RelError` 既有变体搬运，避免二次压成
+/// `RelError::Storage(String)`（#652 MEDIUM 8）。`RelError` 没有
+/// Unauthorized/RateLimited/Expired 变体：关系域把访问拒绝统一归 `Forbidden`，
+/// 其余无对应的落 `Storage` 兜底，不把可判别错误伪装成 500。
 fn rel_err(e: wxlike_identity::IdError) -> wxlike_relations::RelError {
-    wxlike_relations::RelError::Storage(e.to_string())
+    use wxlike_relations::RelError as Rel;
+    match e {
+        wxlike_identity::IdError::BadInput(msg) => Rel::BadInput(msg),
+        wxlike_identity::IdError::Forbidden(msg) => Rel::Forbidden(msg),
+        wxlike_identity::IdError::NotFound(msg) => Rel::NotFound(msg),
+        wxlike_identity::IdError::Conflict(msg) => Rel::Conflict(msg),
+        wxlike_identity::IdError::Corrupt(msg) => Rel::Corrupt(msg),
+        wxlike_identity::IdError::Db(e) => Rel::Db(e),
+        wxlike_identity::IdError::Storage(msg) => Rel::Storage(msg),
+        wxlike_identity::IdError::Json(e) => Rel::Json(e),
+        // RelError 无 401/429/过期变体：访问类拒绝归 Forbidden（403），不落成 500。
+        wxlike_identity::IdError::Unauthorized(msg) => Rel::Forbidden(msg),
+        wxlike_identity::IdError::Expired => Rel::Forbidden("expired"),
+        wxlike_identity::IdError::RateLimited { .. } => Rel::Forbidden("rate limited"),
+    }
 }
 
 fn rel_value(v: QrValue) -> RelValue {
@@ -263,6 +321,167 @@ mod null_param_tests {
     fn rel_null_keeps_text_and_int_types() {
         assert!(matches!(rel_param(&RelParam::NullText), QrParam::NullText));
         assert!(matches!(rel_param(&RelParam::NullInt), QrParam::NullInt));
+    }
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    //! #652 MEDIUM 8：跨端口错误必须保留可判别变体，不能一律压成 Storage 字符串。
+    //! SQLite 必跑；PG 侧的 23505 分类由 `port::pg_error` 单测/PG harness 覆盖。
+
+    use super::{db_err, rel_err, StorageSqlExec};
+    use crate::error::PlatformError;
+    use crate::storage::StorageProfile;
+    use crate::Db;
+    use wxlike_identity::qr_login::QrExec;
+    use wxlike_identity::IdError;
+    use wxlike_relations::RelError;
+
+    #[test]
+    fn db_err_preserves_client_and_conflict_semantics() {
+        assert!(matches!(
+            db_err(PlatformError::NotFound),
+            IdError::NotFound(_)
+        ));
+        assert!(matches!(
+            db_err(PlatformError::Conflict("dup".into())),
+            IdError::Conflict(_)
+        ));
+        assert!(matches!(
+            db_err(PlatformError::Forbidden),
+            IdError::Forbidden(_)
+        ));
+        assert!(matches!(
+            db_err(PlatformError::BadInput("bad")),
+            IdError::BadInput("bad")
+        ));
+        assert!(matches!(
+            db_err(PlatformError::Unauthorized),
+            IdError::Unauthorized(_)
+        ));
+        assert!(matches!(
+            db_err(PlatformError::Blocked("wallet not empty")),
+            IdError::Conflict(_)
+        ));
+        match db_err(PlatformError::RateLimited {
+            retry_after_ms: 1234,
+        }) {
+            IdError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, 1234),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+        // 超大 u64 不得 `as i64` 回绕成负数，必须饱和到 i64::MAX。
+        match db_err(PlatformError::RateLimited {
+            retry_after_ms: u64::MAX,
+        }) {
+            IdError::RateLimited { retry_after_ms } => assert_eq!(retry_after_ms, i64::MAX),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+        // 无对应变体的 5xx/外部错误落 Storage 兜底，文本不丢。
+        assert!(matches!(
+            db_err(PlatformError::Storage("pg down".into())),
+            IdError::Storage(_)
+        ));
+        assert!(matches!(
+            db_err(PlatformError::Internal("boom".into())),
+            IdError::Storage(_)
+        ));
+        let json_err = serde_json::from_str::<u8>("not json").unwrap_err();
+        assert!(matches!(
+            db_err(PlatformError::Codec(json_err)),
+            IdError::Json(_)
+        ));
+    }
+
+    #[test]
+    fn db_err_round_trips_to_platform_status_variants() {
+        // 经 `From<IdError> for PlatformError` 回来后，404/409/403/422/429 不能变成 500。
+        assert!(matches!(
+            PlatformError::from(db_err(PlatformError::NotFound)),
+            PlatformError::NotFound
+        ));
+        assert!(matches!(
+            PlatformError::from(db_err(PlatformError::Conflict("x".into()))),
+            PlatformError::Conflict(_)
+        ));
+        assert!(matches!(
+            PlatformError::from(db_err(PlatformError::Forbidden)),
+            PlatformError::Forbidden
+        ));
+        assert!(matches!(
+            PlatformError::from(db_err(PlatformError::BadInput("z"))),
+            PlatformError::BadInput("z")
+        ));
+        assert!(matches!(
+            PlatformError::from(db_err(PlatformError::RateLimited { retry_after_ms: 7 })),
+            PlatformError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn rel_err_preserves_relation_semantics() {
+        assert!(matches!(
+            rel_err(IdError::NotFound("n")),
+            RelError::NotFound("n")
+        ));
+        assert!(matches!(
+            rel_err(IdError::Conflict("c")),
+            RelError::Conflict("c")
+        ));
+        assert!(matches!(
+            rel_err(IdError::BadInput("b")),
+            RelError::BadInput("b")
+        ));
+        assert!(matches!(
+            rel_err(IdError::Forbidden("f")),
+            RelError::Forbidden("f")
+        ));
+        assert!(matches!(
+            rel_err(IdError::Corrupt("x")),
+            RelError::Corrupt("x")
+        ));
+        assert!(matches!(
+            rel_err(IdError::Storage("s".into())),
+            RelError::Storage(_)
+        ));
+        // RelError 无 401/429/过期变体：访问类拒绝归 Forbidden，不落成 500。
+        assert!(matches!(
+            rel_err(IdError::Unauthorized("u")),
+            RelError::Forbidden("u")
+        ));
+        assert!(matches!(rel_err(IdError::Expired), RelError::Forbidden(_)));
+        assert!(matches!(
+            rel_err(IdError::RateLimited { retry_after_ms: 1 }),
+            RelError::Forbidden(_)
+        ));
+    }
+
+    #[test]
+    fn rel_err_round_trips_to_platform_status_variants() {
+        assert!(matches!(
+            PlatformError::from(rel_err(IdError::NotFound("n"))),
+            PlatformError::NotFound
+        ));
+        assert!(matches!(
+            PlatformError::from(rel_err(IdError::Conflict("c"))),
+            PlatformError::Conflict(_)
+        ));
+        assert!(matches!(
+            PlatformError::from(rel_err(IdError::Forbidden("f"))),
+            PlatformError::Forbidden
+        ));
+    }
+
+    #[test]
+    fn db_err_passes_sqlite_failure_through_as_db() {
+        // 真实坏 SQL 经 StorageConnection → PlatformError::Sqlite → IdError::Db，
+        // 证明底层 rusqlite 错误没有被压成 Storage 字符串。
+        let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
+        let conn = db.acquire();
+        let exec = StorageSqlExec(&conn);
+        let err = exec
+            .exec("SELECT * FROM no_such_table_xyz", &[])
+            .expect_err("bad sql must error");
+        assert!(matches!(err, IdError::Db(_)), "got {err:?}");
     }
 }
 
@@ -367,6 +586,41 @@ mod pg_identity_tests {
         let serial2 = session::rotate_serial_with(&exec, NOW + 1).expect("rotate serial 2");
         assert_eq!(serial1, 1);
         assert_eq!(serial2, 2);
+
+        cleanup();
+    }
+
+    #[test]
+    fn postgres_throttle_upsert_returning_and_overflow_saturation() {
+        // #652 HIGH 7：throttle 单条 UPSERT ... RETURNING 在 PG 上可执行，
+        // 且 now + block_ms 接近 i64 上限时饱和不回绕。
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
+        let pg = PostgresPool::open(&url).expect("postgres pool");
+        const BUCKET: &str = "pgid-throttle-bucket";
+        let cleanup = || {
+            pg.block_on(
+                sqlx::query("DELETE FROM identity_throttle WHERE bucket = $1")
+                    .bind(BUCKET)
+                    .execute(pg.pool()),
+            )
+            .expect("cleanup identity_throttle");
+        };
+        cleanup();
+
+        let conn = StorageConnection::Postgres(&pg);
+        let exec = StorageSqlExec(&conn);
+        let limit = wxlike_identity::throttle::Limit {
+            max_attempts: 1,
+            window_ms: 1_000,
+            block_ms: i64::MAX,
+        };
+        let now = i64::MAX - 100;
+        let status = wxlike_identity::throttle::record_failure_with(&exec, BUCKET, limit, now)
+            .expect("pg upsert ... returning");
+        assert_eq!(status.attempts, 1);
+        assert_eq!(status.blocked_until, i64::MAX, "PG 饱和封禁时间");
 
         cleanup();
     }

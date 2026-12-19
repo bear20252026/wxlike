@@ -19,6 +19,7 @@
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::read`]。
 
 use crate::error::{PlatformError, Result};
+use crate::storage::StorageConnection;
 use crate::Platform;
 use serde::{Deserialize, Serialize};
 
@@ -74,18 +75,8 @@ pub enum SyncView {
 impl Platform {
     /// 会话 → 属主类型。direct 由 id 推导，其余查 `conv_owner`。
     pub(crate) fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType> {
-        use wxlike_message::OwnerType;
-        if conv.starts_with("d-") {
-            return Ok(OwnerType::Direct);
-        }
         let c = self.db().acquire();
-        let kind = owner_kind(&c, conv)?;
-        match kind.as_deref() {
-            Some("group") => Ok(OwnerType::Group),
-            Some("channel") => Ok(OwnerType::Channel),
-            // 没有记录的老会话：默认按群处理（比 500 更有用，且可后续补录）
-            _ => Ok(OwnerType::Group),
-        }
+        owner_kind_on_port(&c, conv)
     }
 
     /// 登记会话属主（建群 / 建频道时调用）。幂等。
@@ -114,28 +105,35 @@ impl Platform {
     ///
     /// 查不到/查错一律按非成员处理——鉴权闸门 fail closed。
     pub(crate) fn assert_conv_participant(&self, user_id: &str, conv: &str) -> Result<()> {
-        use wxlike_message::OwnerType;
-        let allowed = match self.owner_kind_of(conv)? {
-            OwnerType::Direct => {
-                direct_participants(conv).is_some_and(|(a, b)| a == user_id || b == user_id)
-            }
-            OwnerType::Group => self.is_member(conv, user_id)?,
-            OwnerType::Channel => self
-                .effective_channel_role(conv, user_id)
-                .ok()
-                .flatten()
-                .is_some(),
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(PlatformError::Forbidden)
-        }
+        let c = self.db().acquire();
+        participant_on_port(&c, user_id, conv).map(|_| ())
+    }
+
+    /// ADR-28：async 域方法里的参与者闸门走 blocking pool（端口版），
+    /// 避免同步 acquire / 查库直接跑在 tokio worker 上；闭包只拿端口，
+    /// 不跨 await 持有连接守卫。
+    pub(crate) async fn assert_conv_participant_async(
+        &self,
+        user_id: &str,
+        conv: &str,
+    ) -> Result<()> {
+        let user_id = user_id.to_owned();
+        let conv = conv.to_owned();
+        self.db()
+            .offload_port(move |port| participant_on_port(port, &user_id, &conv))
+            .await
+            .map(|_| ())
     }
 
     pub(crate) async fn conv_unread(&self, user_id: &str, conv: &str) -> Result<UnreadView> {
-        self.assert_conv_participant(user_id, conv)?;
-        let owner = self.owner_kind_of(conv)?;
+        let user_id_owned = user_id.to_owned();
+        let conv_owned = conv.to_owned();
+        // ADR-28：参与者鉴权 + 属主解析是同步读库，整体进 blocking pool，
+        // 不占 tokio worker；闭包只拿端口，不跨 await 持连接守卫。
+        let owner = self
+            .db()
+            .offload_port(move |port| participant_on_port(port, &user_id_owned, &conv_owned))
+            .await?;
         let store = self
             .message_port()
             .ok_or_else(|| PlatformError::Mail("mailbox unavailable".into()))?;
@@ -161,8 +159,12 @@ impl Platform {
         conv: &str,
         upto: Option<u64>,
     ) -> Result<UnreadView> {
-        self.assert_conv_participant(user_id, conv)?;
-        let owner = self.owner_kind_of(conv)?;
+        let user_id_owned = user_id.to_owned();
+        let conv_owned = conv.to_owned();
+        let owner = self
+            .db()
+            .offload_port(move |port| participant_on_port(port, &user_id_owned, &conv_owned))
+            .await?;
         let store = self
             .message_port()
             .ok_or_else(|| PlatformError::Mail("mailbox unavailable".into()))?;
@@ -195,4 +197,69 @@ impl Platform {
             wxlike_message::SyncDirective::FullResync => SyncView::FullResync,
         })
     }
+}
+
+/// 在已借出的 [`StorageConnection`] 上解析会话属主类型（ADR-28 端口版）。
+fn owner_kind_on_port(
+    port: &StorageConnection<'_>,
+    conv: &str,
+) -> Result<wxlike_message::OwnerType> {
+    use wxlike_message::OwnerType;
+    if conv.starts_with("d-") {
+        return Ok(OwnerType::Direct);
+    }
+    let kind = owner_kind(port, conv)?;
+    match kind.as_deref() {
+        Some("group") => Ok(OwnerType::Group),
+        Some("channel") => Ok(OwnerType::Channel),
+        // 没有记录的老会话：默认按群处理（比 500 更有用，且可后续补录）
+        _ => Ok(OwnerType::Group),
+    }
+}
+
+/// 在已借出的 [`StorageConnection`] 上完成参与者闸门并返回属主类型。
+///
+/// 判定与旧 `Platform::assert_conv_participant` 一致：直聊校验 id 两半；
+/// 群聊查 `group_members`；频道查有效角色（专属行优先、否则继承社区角色）。
+/// 查库错误直接传播（#657：不再用 `.ok()` 把 DB 错误吞成 403）；无权限仍 fail-closed。
+fn participant_on_port(
+    port: &StorageConnection<'_>,
+    user_id: &str,
+    conv: &str,
+) -> Result<wxlike_message::OwnerType> {
+    use wxlike_message::OwnerType;
+    let owner = owner_kind_on_port(port, conv)?;
+    let allowed = match owner {
+        OwnerType::Direct => {
+            direct_participants(conv).is_some_and(|(a, b)| a == user_id || b == user_id)
+        }
+        OwnerType::Group => crate::domain::repo::groups::role_of(port, conv, user_id)?.is_some(),
+        OwnerType::Channel => channel_participant_on_port(port, conv, user_id)?,
+    };
+    if allowed {
+        Ok(owner)
+    } else {
+        Err(PlatformError::Forbidden)
+    }
+}
+
+/// 频道参与者判定：与 `Platform::effective_channel_role` 同序——专属角色行
+/// （解析失败视为无行）优先，否则继承社区角色；频道缺失 / 无角色均为非成员。
+fn channel_participant_on_port(
+    port: &StorageConnection<'_>,
+    channel: &str,
+    user_id: &str,
+) -> Result<bool> {
+    if let Some(role_str) =
+        crate::domain::repo::communities::channel_role_raw(port, channel, user_id)?
+    {
+        if crate::domain::communities::ChannelRole::parse(&role_str).is_some() {
+            return Ok(true);
+        }
+    }
+    let Some(community) = crate::domain::repo::communities::channel_community(port, channel)?
+    else {
+        return Ok(false);
+    };
+    Ok(crate::domain::repo::communities::community_role(port, &community, user_id)?.is_some())
 }

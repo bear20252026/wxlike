@@ -48,7 +48,9 @@ impl Platform {
     ) -> Result<String> {
         let channel = validate::id(channel)?;
         let actor = validate::id(actor)?;
-        self.require_in_channel(channel, actor, crate::domain::perms::Perm::CreateThread)?;
+        // ADR-28：频道权限闸门是同步读库，走 blocking pool，不在 tokio worker 上 lock。
+        self.require_in_channel_offloaded(channel, actor, crate::domain::perms::Perm::CreateThread)
+            .await?;
         validate_thread_title(title)?;
         if root_seq <= 0 {
             return Err(PlatformError::BadInput(
@@ -68,8 +70,29 @@ impl Platform {
         }
         let id = crate::auth::random_hex(8);
         let now = wxlike_core::types::now_ms() as i64;
-        self.db()
-            .with_tx(|c| repo_insert_thread(c, &id, channel, root_seq, title, actor, now))?;
+        // ADR-28：帖子 + 订阅两行必须在同一事务里（repo 注释要求事务原子），
+        // 而同步事务是阻塞调用；把整段事务搬进 blocking pool（spawn_blocking
+        // 持有 clone 出来的 Db 与 owned 参数），不在 tokio worker 上跑 SQL。
+        // 事务体抽到模块级同步 helper `insert_thread_with_subs`：async fn 原文
+        // 不直接出现同步事务调用（#656 守卫规则 1 扫描 async fn 函数体原文）。
+        let db = self.db().clone();
+        let insert_id = id.clone();
+        let insert_channel = channel.to_owned();
+        let insert_title = title.to_owned();
+        let insert_actor = actor.to_owned();
+        let inserted = tokio::task::spawn_blocking(move || {
+            insert_thread_with_subs(
+                &db,
+                &insert_id,
+                &insert_channel,
+                root_seq,
+                &insert_title,
+                &insert_actor,
+                now,
+            )
+        })
+        .await;
+        crate::storage::join_blocking(inserted)?;
         Ok(id)
     }
 
@@ -247,4 +270,26 @@ mod security_tests {
         assert!(p.create_thread(&channel, &owner, 1, "   ").await.is_err());
         assert!(p.create_thread(&channel, &owner, 1, "").await.is_err());
     }
+}
+
+/// 同步事务助手：帖子主行 + 订阅行必须在**同一个**事务内原子写入
+/// （`repo_insert_thread` 的 repo 注释要求）。
+///
+/// 仅在 blocking 线程（`tokio::task::spawn_blocking` 闭包）内调用：本函数是同步
+/// fn，内部事务会阻塞当前线程；async `create_thread` 只在
+/// `spawn_blocking(move || insert_thread_with_subs(...))` 里调用它，使 async fn
+/// 原文不出现同步事务调用（#656 ADR-28 守卫规则 1 只扫 async fn 函数体）。
+///
+/// 参数为普通 owned/借用数据，配合 clone 出来的 [`crate::db::Db`] 可整体移入
+/// `'static` 阻塞闭包；事务语义、返回值与错误传播与原内联实现完全一致。
+fn insert_thread_with_subs(
+    db: &crate::db::Db,
+    id: &str,
+    channel: &str,
+    root_seq: i64,
+    title: &str,
+    actor: &str,
+    now: i64,
+) -> Result<()> {
+    db.with_tx(|c| repo_insert_thread(c, id, channel, root_seq, title, actor, now))
 }
