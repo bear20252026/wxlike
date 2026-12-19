@@ -254,16 +254,16 @@ async fn cache_round_trips_and_purge_clears_everything() {
 #[tokio::test]
 async fn commit_event_with_cursor_is_atomic_and_repairs_duplicate() {
     let store = SqliteStore::open_in_memory().expect("开库");
-    let event = event("evt-1", 3);
+    let first = event("evt-1", 3);
     assert!(store
-        .append_event_with_cursor(&event)
+        .append_event_with_cursor(&first)
         .await
         .expect("首次提交"));
     let cursor = store.cursor(None).await.expect("游标").expect("已写");
     assert_eq!(cursor.decode().expect("解码").seq, Seq::new(3));
     // 重复事件：fresh=false，不重复插入，游标保持 3。
     assert!(!store
-        .append_event_with_cursor(&event)
+        .append_event_with_cursor(&first)
         .await
         .expect("重复提交"));
     assert_eq!(
