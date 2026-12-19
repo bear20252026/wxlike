@@ -16,29 +16,31 @@ impl WxlikeClient {
     ///
     /// 只有两种情况抛错：`Policy` 在入队之前就拒了这条命令，或本地库写不进去。
     pub fn send_text(&self, conv: String, text: String) -> Result<SendOutcome, WxlikeError> {
-        let params = json!({ "conv": conv, "text": text });
-        // 权限先于入队：被拒的命令不该在队列里留一条永远发不出去的僵尸行
-        self.policy
-            .authorize("msg.send", &params)
-            .map_err(|deny| classify(&deny.to_string()))?;
-        let _sending = self
-            .send_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let task_id = self
-            .outbox
-            .enqueue(&conv, "text", &params)
-            .map_err(|e| WxlikeError::unexpected(format!("enqueue: {e}")))?;
-        let task = OutboxTask {
-            task_id,
-            conv_id: conv,
-            kind: "text".to_string(),
-            payload: params,
-            attempts: 0,
-            next_retry_at: Self::now_ms(),
-            last_error: None,
-        };
-        Ok(self.send_now(&task))
+        catch_result(|| {
+            let params = json!({ "conv": conv, "text": text });
+            // 权限先于入队：被拒的命令不该在队列里留一条永远发不出去的僵尸行
+            self.policy
+                .authorize("msg.send", &params)
+                .map_err(|deny| classify(&deny.to_string()))?;
+            let _sending = self
+                .send_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let task_id = self
+                .outbox
+                .enqueue(&conv, "text", &params)
+                .map_err(|e| WxlikeError::unexpected(format!("enqueue: {e}")))?;
+            let task = OutboxTask {
+                task_id,
+                conv_id: conv,
+                kind: "text".to_string(),
+                payload: params,
+                attempts: 0,
+                next_retry_at: Self::now_ms(),
+                last_error: None,
+            };
+            Ok(self.send_now(&task))
+        })
     }
 
     /// 回复一条消息（`quote_of` = 被引消息的 hex msg_id）。
@@ -54,50 +56,52 @@ impl WxlikeClient {
         quote_of: String,
         idempotency_key: String,
     ) -> Result<SendOutcome, WxlikeError> {
-        let conv = conv.trim().to_string();
-        let text = text.trim().to_string();
-        let quote_of = quote_of.trim().to_string();
-        let key = idempotency_key.trim().to_string();
-        if conv.is_empty() {
-            return Err(WxlikeError::invalid("conv 为空"));
-        }
-        if text.is_empty() {
-            return Err(WxlikeError::invalid("回复文本不能为空"));
-        }
-        if quote_of.is_empty() {
-            return Err(WxlikeError::invalid(
-                "quote_of 为空：回复必须携带被引消息 id",
-            ));
-        }
-        if key.is_empty() {
-            return Err(WxlikeError::invalid("idempotency_key 为空"));
-        }
-        let params = json!({
-            "conv": conv,
-            "text": text,
-            "quote_of": quote_of,
-            "idempotency_key": key,
-        });
-        self.policy
-            .authorize("msg.send", &params)
-            .map_err(|deny| classify(&deny.to_string()))?;
-        let _sending = self
-            .send_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.outbox
-            .enqueue_with_id(&key, &conv, "text", &params, Self::now_ms())
-            .map_err(|e| WxlikeError::unexpected(format!("enqueue reply: {e}")))?;
-        let task = OutboxTask {
-            task_id: key,
-            conv_id: conv,
-            kind: "text".to_string(),
-            payload: params,
-            attempts: 0,
-            next_retry_at: Self::now_ms(),
-            last_error: None,
-        };
-        Ok(self.send_now(&task))
+        catch_result(|| {
+            let conv = conv.trim().to_string();
+            let text = text.trim().to_string();
+            let quote_of = quote_of.trim().to_string();
+            let key = idempotency_key.trim().to_string();
+            if conv.is_empty() {
+                return Err(WxlikeError::invalid("conv 为空"));
+            }
+            if text.is_empty() {
+                return Err(WxlikeError::invalid("回复文本不能为空"));
+            }
+            if quote_of.is_empty() {
+                return Err(WxlikeError::invalid(
+                    "quote_of 为空：回复必须携带被引消息 id",
+                ));
+            }
+            if key.is_empty() {
+                return Err(WxlikeError::invalid("idempotency_key 为空"));
+            }
+            let params = json!({
+                "conv": conv,
+                "text": text,
+                "quote_of": quote_of,
+                "idempotency_key": key,
+            });
+            self.policy
+                .authorize("msg.send", &params)
+                .map_err(|deny| classify(&deny.to_string()))?;
+            let _sending = self
+                .send_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.outbox
+                .enqueue_with_id(&key, &conv, "text", &params, Self::now_ms())
+                .map_err(|e| WxlikeError::unexpected(format!("enqueue reply: {e}")))?;
+            let task = OutboxTask {
+                task_id: key,
+                conv_id: conv,
+                kind: "text".to_string(),
+                payload: params,
+                attempts: 0,
+                next_retry_at: Self::now_ms(),
+                last_error: None,
+            };
+            Ok(self.send_now(&task))
+        })
     }
 
     /// 转发一条消息到目标会话（`msg.forward`，服务端在目标会话落一条转发消息）。
@@ -111,34 +115,36 @@ impl WxlikeClient {
         msg_id: String,
         idempotency_key: String,
     ) -> Result<FfiForwardResult, WxlikeError> {
-        let from_conv = from_conv.trim().to_string();
-        let to_conv = to_conv.trim().to_string();
-        let msg_id = msg_id.trim().to_string();
-        let key = idempotency_key.trim().to_string();
-        if from_conv.is_empty() || to_conv.is_empty() {
-            return Err(WxlikeError::invalid("来源/目标会话不能为空"));
-        }
-        if msg_id.is_empty() {
-            return Err(WxlikeError::invalid("msg_id 为空"));
-        }
-        if key.is_empty() {
-            return Err(WxlikeError::invalid("idempotency_key 为空"));
-        }
-        let reply = self
-            .executor()
-            .run(
-                "msg.forward",
-                &json!({
-                    "from_conv": from_conv,
-                    "to_conv": to_conv,
-                    "msg_id": msg_id,
-                    "idempotency_key": key,
-                }),
-            )
-            .map_err(|err| classify(&err))?;
-        Ok(FfiForwardResult {
-            conv_id: reply["conv_id"].as_str().unwrap_or(&to_conv).to_string(),
-            msg_id: reply["msg_id"].as_str().unwrap_or_default().to_string(),
+        catch_result(|| {
+            let from_conv = from_conv.trim().to_string();
+            let to_conv = to_conv.trim().to_string();
+            let msg_id = msg_id.trim().to_string();
+            let key = idempotency_key.trim().to_string();
+            if from_conv.is_empty() || to_conv.is_empty() {
+                return Err(WxlikeError::invalid("来源/目标会话不能为空"));
+            }
+            if msg_id.is_empty() {
+                return Err(WxlikeError::invalid("msg_id 为空"));
+            }
+            if key.is_empty() {
+                return Err(WxlikeError::invalid("idempotency_key 为空"));
+            }
+            let reply = self
+                .executor()
+                .run(
+                    "msg.forward",
+                    &json!({
+                        "from_conv": from_conv,
+                        "to_conv": to_conv,
+                        "msg_id": msg_id,
+                        "idempotency_key": key,
+                    }),
+                )
+                .map_err(|err| classify(&err))?;
+            Ok(FfiForwardResult {
+                conv_id: reply["conv_id"].as_str().unwrap_or(&to_conv).to_string(),
+                msg_id: reply["msg_id"].as_str().unwrap_or_default().to_string(),
+            })
         })
     }
 
@@ -154,21 +160,23 @@ impl WxlikeClient {
         conv: String,
         msg_id: String,
     ) -> Result<FfiRecallResult, WxlikeError> {
-        let conv = conv.trim().to_string();
-        let msg_id = msg_id.trim().to_string();
-        if conv.is_empty() || msg_id.is_empty() {
-            return Err(WxlikeError::invalid("conv / msg_id 不能为空"));
-        }
-        let reply = self
-            .http()
-            .expect_json(
-                "POST",
-                &format!("/api/conv/{conv}/recall"),
-                Some(&json!({ "msg_id": msg_id })),
-            )
-            .map_err(|err| classify(&err))?;
-        Ok(FfiRecallResult {
-            msg_id: reply["msg_id"].as_str().unwrap_or(&msg_id).to_string(),
+        catch_result(|| {
+            let conv = conv.trim().to_string();
+            let msg_id = msg_id.trim().to_string();
+            if conv.is_empty() || msg_id.is_empty() {
+                return Err(WxlikeError::invalid("conv / msg_id 不能为空"));
+            }
+            let reply = self
+                .http()
+                .expect_json(
+                    "POST",
+                    &format!("/api/conv/{conv}/recall"),
+                    Some(&json!({ "msg_id": msg_id })),
+                )
+                .map_err(|err| classify(&err))?;
+            Ok(FfiRecallResult {
+                msg_id: reply["msg_id"].as_str().unwrap_or(&msg_id).to_string(),
+            })
         })
     }
 
@@ -185,7 +193,7 @@ impl WxlikeClient {
         &self,
         args: FavoriteMessageArgs,
     ) -> Result<FfiFavoriteResult, WxlikeError> {
-        self.favorite_message_inner(args)
+        catch_result(|| self.favorite_message_inner(args))
     }
 }
 
@@ -252,26 +260,28 @@ impl WxlikeClient {
     /// Android「会话内搜索」在拿到结果后按 `ChatMessage.conv_id` 客户端过滤。
     /// 服务端对空 q 返回 422，这里本地先拒。
     pub fn search_messages(&self, q: String, limit: i64) -> Result<Vec<ChatMessage>, WxlikeError> {
-        let q = q.trim().to_string();
-        if q.is_empty() {
-            return Err(WxlikeError::invalid("搜索关键词不能为空"));
-        }
-        let limit = limit.clamp(1, 100);
-        let reply = self
-            .executor()
-            .run("msg.search", &json!({ "q": q, "limit": limit }))
-            .map_err(|err| classify(&err))?;
-        let my_id = self.my_id();
-        Ok(reply
-            .get("results")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|row| row_to_message(row, "", &my_id))
-                    .collect()
-            })
-            .unwrap_or_default())
+        catch_result(|| {
+            let q = q.trim().to_string();
+            if q.is_empty() {
+                return Err(WxlikeError::invalid("搜索关键词不能为空"));
+            }
+            let limit = limit.clamp(1, 100);
+            let reply = self
+                .executor()
+                .run("msg.search", &json!({ "q": q, "limit": limit }))
+                .map_err(|err| classify(&err))?;
+            let my_id = self.my_id();
+            Ok(reply
+                .get("results")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|row| row_to_message(row, "", &my_id))
+                        .collect()
+                })
+                .unwrap_or_default())
+        })
     }
 
     // ---------------------------------------------------------------- 短信验证码

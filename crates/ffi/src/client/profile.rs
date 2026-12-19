@@ -9,20 +9,24 @@ impl WxlikeClient {
     /// 查资料。`/api/profile/{id}` 是平台 S-01 的唯一可见性入口；
     /// 未登录会 401，陌生用户只返回 user_id/name/avatar，签名不回。
     pub fn profile(&self, user_id: String) -> Result<FfiProfile, WxlikeError> {
-        let reply = self
-            .http()
-            .expect_json("GET", &format!("/api/profile/{user_id}"), None)
-            .map_err(|err| classify(&err))?;
-        Ok(profile_from_json(&reply))
+        catch_result(|| {
+            let reply = self
+                .http()
+                .expect_json("GET", &format!("/api/profile/{user_id}"), None)
+                .map_err(|err| classify(&err))?;
+            Ok(profile_from_json(&reply))
+        })
     }
 
     /// 我的资料（`GET /api/me`，含签名）。
     pub fn me(&self) -> Result<FfiProfile, WxlikeError> {
-        let reply = self
-            .executor()
-            .run("me.info", &json!({}))
-            .map_err(|err| classify(&err))?;
-        Ok(profile_from_json(&reply))
+        catch_result(|| {
+            let reply = self
+                .executor()
+                .run("me.info", &json!({}))
+                .map_err(|err| classify(&err))?;
+            Ok(profile_from_json(&reply))
+        })
     }
 
     /// 更新自己的资料。支持 name/avatar/signature/gender/region/phone；
@@ -41,33 +45,35 @@ impl WxlikeClient {
         region: Option<String>,
         phone: Option<String>,
     ) -> Result<FfiProfile, WxlikeError> {
-        let mut body = serde_json::Map::new();
-        if let Some(value) = name {
-            body.insert("name".into(), Value::String(value));
-        }
-        if let Some(value) = avatar {
-            body.insert("avatar".into(), Value::String(value));
-        }
-        if let Some(value) = signature {
-            body.insert("signature".into(), Value::String(value));
-        }
-        if let Some(value) = gender {
-            body.insert("gender".into(), Value::String(value));
-        }
-        if let Some(value) = region {
-            body.insert("region".into(), Value::String(value));
-        }
-        if let Some(value) = phone {
-            body.insert("phone".into(), Value::String(value));
-        }
-        if body.is_empty() {
-            return Err(WxlikeError::invalid("profile.update 至少需要一个字段"));
-        }
-        let reply = self
-            .http()
-            .expect_json("PUT", "/api/profile", Some(&Value::Object(body)))
-            .map_err(|err| classify(&err))?;
-        Ok(profile_from_json(&reply))
+        catch_result(|| {
+            let mut body = serde_json::Map::new();
+            if let Some(value) = name {
+                body.insert("name".into(), Value::String(value));
+            }
+            if let Some(value) = avatar {
+                body.insert("avatar".into(), Value::String(value));
+            }
+            if let Some(value) = signature {
+                body.insert("signature".into(), Value::String(value));
+            }
+            if let Some(value) = gender {
+                body.insert("gender".into(), Value::String(value));
+            }
+            if let Some(value) = region {
+                body.insert("region".into(), Value::String(value));
+            }
+            if let Some(value) = phone {
+                body.insert("phone".into(), Value::String(value));
+            }
+            if body.is_empty() {
+                return Err(WxlikeError::invalid("profile.update 至少需要一个字段"));
+            }
+            let reply = self
+                .http()
+                .expect_json("PUT", "/api/profile", Some(&Value::Object(body)))
+                .map_err(|err| classify(&err))?;
+            Ok(profile_from_json(&reply))
+        })
     }
 
     /// 把本人已上传完成的图片媒体设为头像（`POST /api/profile/avatar`）。
@@ -77,15 +83,17 @@ impl WxlikeClient {
     /// 返回 `MEDIA_NOT_FOUND` / `MEDIA_NOT_OWNER` / `MEDIA_TYPE_NOT_ALLOWED`，
     /// FFI 透传为 `WxlikeError::Unexpected`，不会伪造成功。成功返回更新后的资料。
     pub fn set_avatar(&self, media_id: String) -> Result<FfiProfile, WxlikeError> {
-        let reply = self
-            .http()
-            .expect_json(
-                "POST",
-                "/api/profile/avatar",
-                Some(&json!({ "media_id": media_id })),
-            )
-            .map_err(|err| classify(&err))?;
-        Ok(profile_from_json(&reply))
+        catch_result(|| {
+            let reply = self
+                .http()
+                .expect_json(
+                    "POST",
+                    "/api/profile/avatar",
+                    Some(&json!({ "media_id": media_id })),
+                )
+                .map_err(|err| classify(&err))?;
+            Ok(profile_from_json(&reply))
+        })
     }
 
     // ---------------------------------------------------------------- 连接

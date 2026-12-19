@@ -158,6 +158,33 @@ impl LocalStore for MemStore {
         Ok(true)
     }
 
+    async fn append_event_with_cursor(&self, event: &EventEnvelope) -> Result<bool, StoreError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(err) = state.fail_with.clone() {
+            // 失败发生在任何写入之前：事件与游标都不落盘（替身模拟原子回滚）。
+            return Err(err);
+        }
+        let key = event.conv.as_ref().map(|conv| conv.as_str().to_string());
+        let target = wxlike_client_core::ports::event_cursor_for(event);
+        let current = state
+            .cursors
+            .get(&key)
+            .map(|cursor| cursor.as_str().to_string());
+        // 先做完所有可能报错的判定（作用域/损坏），再统一改状态。
+        let advance =
+            wxlike_client_core::ports::cursor_should_advance(current.as_deref(), &target)?;
+        let fresh = if state.events.iter().any(|e| e.event_id == event.event_id) {
+            false
+        } else {
+            state.events.push(event.clone());
+            true
+        };
+        if advance {
+            state.cursors.insert(key, target);
+        }
+        Ok(fresh)
+    }
+
     async fn events_after(
         &self,
         conv: Option<&ConvId>,
