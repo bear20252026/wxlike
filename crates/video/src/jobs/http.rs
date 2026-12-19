@@ -213,11 +213,15 @@ mod tests {
 
     #[test]
     fn job_view_authorization_and_minimization() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-video-job-view-{}-{}",
+            std::process::id(),
+            wxlike_core::types::now_ms()
+        ));
         let policy = VideoPolicy::default().with_callbacks(CallbackPolicy::allow_hosts([
             "hooks.example.com".to_string(),
         ]));
-        let store = VideoStore::new(dir.path().to_path_buf()).with_policy(policy);
+        let store = VideoStore::new(dir.clone()).with_policy(policy);
         let job = store
             .submit_job(b"shared-bytes", "bob", Some("https://hooks.example.com/x"))
             .unwrap()

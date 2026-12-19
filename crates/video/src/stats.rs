@@ -788,7 +788,8 @@ mod tests {
         assert!(keys.contains(&"c".to_string()));
         let survivor = ["a", "b"]
             .iter()
-            .find(|key| keys.contains(*key))
+            .copied()
+            .find(|key| keys.iter().any(|stored| stored == key))
             .expect("至少一个旧桶应被保留，而不是被 clear 清空");
         // 幸存旧桶此前已耗尽令牌；若实现退回 clear()，它会被重建为满桶而放行。
         assert!(
