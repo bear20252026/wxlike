@@ -40,6 +40,8 @@ SKIP_DIRS = {"target", "node_modules", ".git", "tests", "examples", "benches"}
 TEST_ONLY_FILES = {
     # crates/admin/src/lib.rs:73 `#[cfg(test)] pub(crate) mod tmp;`
     "crates/admin/src/tmp.rs",
+    # crates/net/src/mq_hub/mod.rs: `#[cfg(test)] mod fix653_tests;`
+    "crates/net/src/mq_hub/fix653_tests.rs",
 }
 
 CFG_ATTR_RE = re.compile(r"#\[cfg\(")
