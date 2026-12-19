@@ -7,8 +7,13 @@
 //! sender — parking frames for members who are offline. Group ids are used
 //! directly as `Envelope.conv_id`.
 //!
-//! The membership list is cached in-process and invalidated on every
-//! membership change, which is what A1's "缓存失效正确" test pins down.
+//! The membership list is cached in-process. Local membership changes drop the
+//! entry immediately (`invalidate_group`), and every read also compares the
+//! `members_version` stored in the cached entry against the DB row: a
+//! membership change committed by another node bumps that version via a trigger,
+//! so a stale local entry is detected and reloaded without a TTL. A1's
+//! "缓存失效正确" test pins the local invalidation semantics; the cross-instance
+//! test pins the DB-version path (`tests/groups/cross_node_cache.rs`).
 //!
 //! Note on `my_remark`: it is a column of `group_members`, so it belongs to the
 //! member's **own** row and is that member's nickname for the group — not a
@@ -25,10 +30,10 @@ use serde::Serialize;
 
 use super::super::repo::groups::{
     count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,
-    group_header as repo_group_header, groups_of_user as repo_groups_of_user, has_member,
-    idempotent_response, insert_member, mark_dissolved, member_count, member_ids,
-    members as repo_members, members_page, meta_of, owner_of,
-    remember_idempotent as repo_remember_idempotent, rename_group as repo_rename_group,
+    group_header as repo_group_header, group_members_version as repo_group_members_version,
+    groups_of_user as repo_groups_of_user, has_member, idempotent_response, insert_member,
+    mark_dissolved, member_count, member_ids, members as repo_members, members_page, meta_of,
+    owner_of, remember_idempotent as repo_remember_idempotent, rename_group as repo_rename_group,
     role_of as repo_role_of, set_member_role as repo_set_member_role,
     set_my_remark as repo_set_my_remark, set_visibility, summary, user_exists,
 };
@@ -41,6 +46,17 @@ pub const MAX_GROUP_MEMBERS: usize = 1_000;
 pub const ROLE_OWNER: &str = "owner";
 pub const ROLE_ADMIN: &str = "admin";
 pub const ROLE_MEMBER: &str = "member";
+
+/// 进程内群成员缓存条目：成员名单 + 写入该名单时对应的 DB 成员版本。
+///
+/// 跨节点一致性不靠 TTL：每次 [`Platform::cached_members`] 读时把
+/// [`Self::version`] 与 `groups.members_version` 比对，落后即回库重载。
+/// 版本由 `group_members` 上的触发器在成员行变更时原子自增。
+#[derive(Clone, Debug)]
+pub(crate) struct GroupCacheEntry {
+    pub(crate) version: i64,
+    pub(crate) members: Vec<String>,
+}
 
 #[derive(Serialize)]
 pub struct GroupInfo {
@@ -457,11 +473,18 @@ impl Platform {
     // ---- membership cache (used by the hub through Membership) ----
 
     pub fn cached_members(&self, group_id: &str) -> Result<Option<Vec<String>>> {
-        if !self.group_exists(group_id)? {
+        // 跨节点版本校验：先取 DB 当前版本（群不存在 = None，保持 DM/非群语义）。
+        // 版本由 group_members 触发器在成员行 INSERT/DELETE 时原子自增，因此其它
+        // 节点提交的成员变更一定会让这里读到的版本变大。
+        let db_version = {
+            let c = self.db().acquire();
+            repo_group_members_version(&c, group_id)?
+        };
+        let Some(db_version) = db_version else {
             return Ok(None);
-        }
-        // 锁内只做只读快照；未命中时**先释放锁**再查库，避免持 std Mutex 跨同步
-        // DB 调用阻塞其它缓存读与 invalidate（#636 P2）。
+        };
+        // 锁内只做只读快照；版本一致才走快路径。未命中/落后时**先释放锁**再查库，
+        // 避免持 std Mutex 跨同步 DB 调用阻塞其它缓存读与 invalidate（#636 P2）。
         let cached = {
             let guard = self
                 .group_cache
@@ -469,23 +492,34 @@ impl Platform {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.get(group_id).cloned()
         };
-        if let Some(members) = cached {
-            return Ok(Some(members));
+        if let Some(entry) = &cached {
+            if entry.version == db_version {
+                return Ok(Some(entry.members.clone()));
+            }
         }
         let members: Vec<String> = self
             .group_members(group_id)?
             .into_iter()
             .map(|m| m.user_id)
             .collect();
-        // 回填前双检：并发 miss 时可能已被其它线程填入，以缓存为准，不覆盖。
+        // 回填前双检：并发 miss 时可能已被其它线程填入；若其版本不旧于本次 DB
+        // 版本则以缓存为准，不覆盖。
         let mut guard = self
             .group_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = guard.get(group_id) {
-            return Ok(Some(existing.clone()));
+            if existing.version >= db_version {
+                return Ok(Some(existing.members.clone()));
+            }
         }
-        guard.insert(group_id.to_string(), members.clone());
+        guard.insert(
+            group_id.to_string(),
+            GroupCacheEntry {
+                version: db_version,
+                members: members.clone(),
+            },
+        );
         Ok(Some(members))
     }
 

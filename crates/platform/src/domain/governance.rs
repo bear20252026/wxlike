@@ -125,7 +125,7 @@ pub(crate) struct GovernanceLinks {
     /// PG 后端共享的池。PG profile 下治理镜像/跨域计数走池上的一条连接。
     pg: Option<Arc<crate::storage::PostgresPool>>,
     /// 与 `Platform::group_cache` 共享的同一把缓存（Arc 化后的字段本身）。
-    group_cache: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    group_cache: Arc<Mutex<HashMap<String, crate::domain::groups::GroupCacheEntry>>>,
     /// 设备侧联动句柄（断 WS/QUIC 泵）。`None` = 本进程没跑 hub（测试 /
     /// 嵌入式 / 未装配），断连事件只留痕。
     device_sink: Mutex<Option<Arc<dyn GovernanceDeviceSink>>>,
@@ -136,7 +136,7 @@ impl GovernanceLinks {
     pub(crate) fn open(
         path: Option<&str>,
         pg: Option<Arc<crate::storage::PostgresPool>>,
-        group_cache: Arc<Mutex<HashMap<String, Vec<String>>>>,
+        group_cache: Arc<Mutex<HashMap<String, crate::domain::groups::GroupCacheEntry>>>,
     ) -> crate::error::Result<Self> {
         let sidecar = match path {
             Some(p) => {

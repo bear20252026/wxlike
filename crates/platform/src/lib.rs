@@ -309,9 +309,12 @@ pub struct Platform {
     db: Db,
     options: PlatformOptions,
     sink: std::sync::Mutex<Option<Arc<dyn EventSink>>>,
-    /// group_id -> member ids, invalidated on every membership change (WP-04).
-    /// Arc 化：G02-09 治理端口共享同一把缓存执行 CacheClear 联动。
-    group_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>>,
+    /// group_id -> 带 DB 版本的成员名单，本地变更即时失效、读时比对 DB 版本
+    /// 实现跨节点失效（#636 P2）。Arc 化：G02-09 治理端口共享同一把缓存执行
+    /// CacheClear 联动。
+    group_cache: Arc<
+        std::sync::Mutex<std::collections::HashMap<String, crate::domain::groups::GroupCacheEntry>>,
+    >,
     /// G02-09 账户治理联动端口（镜像 users 补列 + 群缓存清理 + 跨域计数）。
     /// 独立第二条连接：域调用在 spawn_blocking 里持有主库锁，端口复用同一
     /// 把锁立即死锁（`domain::governance`）。
@@ -367,7 +370,10 @@ impl Platform {
     pub fn in_memory_with(options: PlatformOptions) -> Result<Self> {
         let options = normalize_options(options);
         let moderation_mode = options.moderation_mode;
-        let group_cache = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let group_cache = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            String,
+            crate::domain::groups::GroupCacheEntry,
+        >::new()));
         let governance =
             crate::domain::governance::GovernanceLinks::open(None, None, Arc::clone(&group_cache))?;
         Ok(Self {
@@ -419,7 +425,10 @@ impl Platform {
     pub fn open_with(path: Option<&str>, options: PlatformOptions) -> Result<Self> {
         let options = normalize_options(options);
         let moderation_mode = options.moderation_mode;
-        let group_cache = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let group_cache = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            String,
+            crate::domain::groups::GroupCacheEntry,
+        >::new()));
         let db = Db::open(path)?;
         let governance = crate::domain::governance::GovernanceLinks::open(
             path,

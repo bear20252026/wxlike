@@ -118,6 +118,23 @@ pub(in crate::domain) fn group_exists(
         .is_some())
 }
 
+/// 群成员名单的当前 DB 版本（`groups.members_version`）。群不存在返回 `None`。
+///
+/// 版本由 `group_members` 上的 INSERT/DELETE 触发器原子自增（见
+/// `storage::migrate::migrate_group_members_version`）；进程内缓存据此做跨节点
+/// 失效校验，而不是靠 TTL 猜测。
+pub(in crate::domain) fn group_members_version(
+    conn: &StorageConnection<'_>,
+    group_id: &str,
+) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT members_version FROM groups WHERE id = ?1",
+        params![group_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+}
+
 pub(in crate::domain) fn role_of(
     conn: &StorageConnection<'_>,
     group_id: &str,
