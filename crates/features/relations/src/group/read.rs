@@ -1,7 +1,7 @@
 //! 群读模型薄端口（方向 3 · #571）：把平台 `repo::groups` 里**后端中立、
 //! 逐字等价**的群资料 / 成员 / 分页 / 汇总 SELECT 收敛到 `RelExec` 端口。
 //!
-//! 与 [`super::profile`] / [`super::members`] 里的富命令不同：这里的 `*_via`
+//! 与 `super::profile` / `super::members` 里的富命令不同：这里的 `*_via`
 //! 只逐字执行平台既有单条 SQL（含 `ORDER BY`、键集游标、`LIMIT` 省略、
 //! 相关子查询），不做权限判定、不做 JSON 映射、不改变 0 行 / NULL 语义；
 //! 平台 repo 只保留 `StorageSqlExec` 适配、`RelError → PlatformError` 映射

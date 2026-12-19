@@ -158,7 +158,7 @@ pub fn common_group_ids_via<E: RelExec + ?Sized>(
 
 /// 两人是否共享至少一个**未解散**群（存在性判定），经 [`RelExec`] 端口执行。
 ///
-/// 与 [`common_group_ids_via`] 共用 [`ACTIVE_COMMON_GROUP_FROM`] 谓词：
+/// 与 [`common_group_ids_via`] 共用 `ACTIVE_COMMON_GROUP_FROM` 谓词：
 /// 排除已解散群、兼容无 `group_meta` 行的老群（视为未解散）、无共同群返回
 /// `false`。平台 `repo::keys::shares_group` 经 `StorageSqlExec` 复用本函数，
 /// 不再在 platform 侧手抄一份存在性 SQL；`COUNT(*) > 0` 与 id 列表非空等价。

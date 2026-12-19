@@ -2,7 +2,7 @@
 //! 全员 / 单人禁言、入群审批开关、邀请 token、入群申请与 @提及台账等手写 SQL
 //! 收敛到 `RelExec` 端口。
 //!
-//! 与 [`super::read`] 一样，这里的 `*_via` 只逐字执行平台既有单条 SQL
+//! 与 `super::read` 一样，这里的 `*_via` 只逐字执行平台既有单条 SQL
 //! （`ON CONFLICT` UPSERT、`ORDER BY`、`LIMIT`、显式布尔 → 0/1 绑定），
 //! 不做管理员断言、不做长度 / 数量校验、不做事务边界与 HTTP 错误映射；
 //! 这些编排仍留在平台 `domain::groups_admin`。
