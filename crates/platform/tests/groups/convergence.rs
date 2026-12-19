@@ -92,7 +92,7 @@ async fn dissolved_group_reads_are_retained_but_member_endpoint_stays_guarded() 
         mine.as_array()
             .unwrap()
             .iter()
-            .any(|g| g["id"].as_str() == Some(gid)),
+            .any(|g| g["id"].as_str() == Some(&gid)),
         "dissolved group stays in /mine summary: {mine}"
     );
 

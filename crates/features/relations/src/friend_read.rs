@@ -211,7 +211,6 @@ mod tests {
     use super::*;
     use crate::friend::{ensure_friend_via, mutual_friends_via};
     use crate::testing::db;
-    use rusqlite::Connection;
 
     #[test]
     fn friend_request_read_vias_keep_platform_raw_status_order_and_direction() {
