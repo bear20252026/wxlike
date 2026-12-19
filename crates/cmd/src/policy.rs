@@ -171,7 +171,7 @@ impl Policy {
 
     /// 这个会话是否在白名单里。
     ///
-    /// 候选会话 id 先过严格分段校验（[`is_safe_id_candidate`]），再做 glob
+    /// 候选会话 id 先过严格分段校验（`is_safe_id_candidate`），再做 glob
     /// 匹配：`g-1/../../blocks/victim` 这类路径穿越输入即使命中 `g-*`
     /// 模式也一律拒绝。校验不依赖调用方预先清洗——client/CLI/MCP 任何入口
     /// 直接把参数传进来都安全。
@@ -364,7 +364,7 @@ fn decode_percent_deep(input: &str, max_rounds: usize) -> Option<String> {
 ///
 /// `*` 匹配任意字符序列；其余字符按字面比较，大小写敏感（会话 id 区分大小写）。
 ///
-/// 匹配前先做严格分段校验（[`is_safe_id_candidate`]）：即使模式是 `*` 或
+/// 匹配前先做严格分段校验（`is_safe_id_candidate`）：即使模式是 `*` 或
 /// `g-*`，`g-1/../../blocks/victim` 这类穿越输入也直接返回 `false`，
 /// 不依赖调用方预先清洗。
 pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {

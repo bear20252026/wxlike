@@ -310,13 +310,11 @@ fn auth_report(options: &Options, policy: &Policy) -> u8 {
 
 /// 执行类命令必须先有服务端地址与 token。
 fn with_executor(options: &Options, policy: &Policy) -> Result<Executor, u8> {
-    let token = options.token.clone().or_else(|| {
-        // 环境变量未设置是正常的缺省路径（不是被吞掉的错误）；显式 match 避免 .ok()。
-        match std::env::var("WXLIKE_TOKEN") {
-            Ok(t) => Some(t),
-            Err(_) => None,
-        }
-    });
+    // 环境变量未设置是正常的缺省路径（不是被吞掉的错误）。
+    let token = options
+        .token
+        .clone()
+        .or_else(|| std::env::var("WXLIKE_TOKEN").ok());
     let Some(token) = token else {
         eprintln!("缺少 token：--token 或 WXLIKE_TOKEN");
         return Err(EXIT_USAGE);
@@ -324,10 +322,7 @@ fn with_executor(options: &Options, policy: &Policy) -> Result<Executor, u8> {
     let server = options
         .server
         .clone()
-        .or_else(|| match std::env::var("WXLIKE_SERVER") {
-            Ok(s) => Some(s),
-            Err(_) => None,
-        })
+        .or_else(|| std::env::var("WXLIKE_SERVER").ok())
         .unwrap_or_else(|| "http://127.0.0.1:8099".to_string());
     // 非回环明文 HTTP 默认 fail-closed：token 明文可被窃听/篡改；只有显式
     // `--allow-insecure-http` 才放行，绝不在无开关时静默允许。
@@ -370,7 +365,7 @@ fn ensure_plaintext_http_allowed(server: &str, explicit_allow: bool) -> Result<(
         return Ok(());
     }
     let authority = trimmed["http://".len()..]
-        .split(|c| c == '/' || c == '?' || c == '#')
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or("");
     // 去掉 userinfo（user:pass@）与端口；IPv6 字面量 [::1]:port 单独处理。
