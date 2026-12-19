@@ -347,15 +347,18 @@ jobs:
           echo "postgres did not become ready" >&2
           exit 1
       # 单一事实源：与 quick 档 pg-integration 共用 scripts/pg_apply_migrations.sh。
-      # 脚本按 M010-M024 + M026-M028 顺序应用全部 DDL（每个文件首次 + 幂等重跑；
-      # 幂等重跑本身是断言的一部分，不删除），APPLY_ASSERTS=1 回放全部
-      # pg_migration_asserts*.sql（含 identity_job_open / identity_qr_counter）。
-      # 归并前本 job 内联了一份 M010-M024 + 11 个断言，已与脚本漂移（缺 M026-M028
-      # 与两个断言文件）；归并后 full 档与 quick 档跑同一份迁移/断言，不跳任何迁移、
+      # 脚本按 M010-M030 顺序应用全部 DDL（每个文件首次 + 幂等重跑；幂等重跑本身是
+      # 断言的一部分，不删除），APPLY_ASSERTS=1 回放全部 pg_migration_asserts*.sql
+      # （含 identity_job_open / identity_qr_counter）。M017 回填 fixture 是 CI 专用测试
+      # 种子（往 identity_* 灌 m017_backfill 假行），默认不执行，这里显式 APPLY_FIXTURES=1
+      # 保持归并前 CI 行为；生产/演练默认路径绝不灌 fixture。
+      # 归并前本 job 内联了一份 M010-M024 + 11 个断言，已与脚本漂移（缺 M025-M030
+      # 与多个断言文件）；归并后 full 档与 quick 档跑同一份迁移/断言，不跳任何迁移、
       # 不减任何断言。脚本自带 set -euo pipefail 与 psql -v ON_ERROR_STOP=1，失败语义不变。
-      - name: PG 方言迁移（M010-M024 + M026-M028 幂等重跑）+ 全部迁移断言回放（共享脚本）
+      - name: PG 方言迁移（M010-M030 幂等重跑）+ CI fixture + 全部迁移断言回放（共享脚本）
         shell: bash
         env:
+          APPLY_FIXTURES: "1"
           APPLY_ASSERTS: "1"
         run: bash scripts/pg_apply_migrations.sh
       - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
