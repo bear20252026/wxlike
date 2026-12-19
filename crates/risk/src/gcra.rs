@@ -13,7 +13,7 @@
 //! * 已经被 Deny 的尝试不推进任何 TAT，让惩罚按窗口自然消退；
 //! * **默认用 Redis `TIME`**（[`Clock::Redis`]）：多节点共享同一时钟，避免
 //!   机器间时钟漂移导致误判；仅在显式配置（`WXLIKE_RISK_CLOCK=caller` 或
-//!   [`GcraStore::with_clock`]）时才用调用方注入的 `now_ms`（测试可确定性注入）。
+//!   `GcraStore::with_clock`）时才用调用方注入的 `now_ms`（测试可确定性注入）。
 //! * 零参数（`window_ms`/`throttle_at`/`deny_at` 为 0）在 Rust 侧直接拒绝：
 //!   否则 Lua 里 `window/0` 产生 inf/nan，会让比较恒假而 fail-open。
 //!
@@ -23,12 +23,19 @@
 //!
 //! 需要 `redis` feature：`cargo test -p wxlike-risk --features redis`。
 
+use crate::store::Rule;
+use crate::{Result, RiskError};
+
+#[cfg(feature = "redis")]
 use std::sync::Mutex;
 
+#[cfg(feature = "redis")]
 use redis::Connection;
 
-use crate::store::{RiskStore, Rule, StoreVerdict};
-use crate::{Action, Result, RiskError};
+#[cfg(feature = "redis")]
+use crate::store::{RiskStore, StoreVerdict};
+#[cfg(feature = "redis")]
+use crate::Action;
 
 /// 时间来源。默认 `Redis`（多节点时钟一致）；`Caller` 仅用于显式配置/测试注入。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,12 +45,14 @@ pub enum Clock {
 }
 
 /// GCRA 后端。持有一条阻塞连接；方法内部串行化，Redis 端的脚本仍是原子的。
+#[cfg(feature = "redis")]
 pub struct GcraStore {
     conn: Mutex<Connection>,
     clock: Clock,
     namespace: String,
 }
 
+#[cfg(feature = "redis")]
 impl GcraStore {
     /// 默认命名空间 `wxlike:risk`，默认使用 Redis 时钟（多节点一致）。
     pub fn connect(url: &str) -> Result<Self> {
@@ -99,6 +108,7 @@ impl GcraStore {
     }
 }
 
+#[cfg(feature = "redis")]
 fn verdict(raw: (i64, i64, i64)) -> StoreVerdict {
     let (level, retry_after_ms, _) = raw;
     let retry_after_ms = u64::try_from(retry_after_ms).unwrap_or(0);
@@ -109,13 +119,16 @@ fn verdict(raw: (i64, i64, i64)) -> StoreVerdict {
     }
 }
 
+#[cfg(feature = "redis")]
 fn store_err(err: redis::RedisError) -> RiskError {
     RiskError::Store(err.to_string())
 }
 
 /// 规则参数校验：窗口与两档阈值必须为正。零值会让 Lua 除法产生 inf/nan，
 /// 使 `new_deny >= now+window` 等比较恒假而 fail-open，故在进脚本前拒绝。
-fn validate_rule(rule: &Rule) -> Result<()> {
+///
+/// 该函数不依赖 Redis 连接，默认构建下也会编译并被单元测试覆盖。
+pub fn validate_rule(rule: &Rule) -> Result<()> {
     if rule.window_ms == 0 || rule.throttle_at == 0 || rule.deny_at == 0 {
         return Err(RiskError::Store(format!(
             "invalid GCRA rule: window_ms/throttle_at/deny_at must be > 0 \
@@ -126,6 +139,7 @@ fn validate_rule(rule: &Rule) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "redis")]
 impl RiskStore for GcraStore {
     fn check(&self, action: Action, key: &str, now_ms: u64, rule: &Rule) -> Result<StoreVerdict> {
         let raw = self.run(0, action, key, now_ms, rule)?;
@@ -172,6 +186,7 @@ impl RiskStore for GcraStore {
 /// now_ms < 0 时用 Redis `TIME`；否则用调用方注入的时间。
 ///
 /// 时间单位统一为毫秒；TAT 用 `%.17g` 存，避免多档小数的累积误差。
+#[cfg(feature = "redis")]
 const GCRA_LUA: &str = r#"
 local key = KEYS[1]
 local mode = tonumber(ARGV[1])

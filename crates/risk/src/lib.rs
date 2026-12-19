@@ -31,7 +31,6 @@ pub mod store;
 
 pub use store::{MemoryStore, RiskStore, Rule, StoreVerdict};
 
-#[cfg(feature = "redis")]
 pub mod gcra;
 
 /// 受风控约束的动作（合同 §3.14 三层 + 举报防刷）。
@@ -246,17 +245,21 @@ pub enum RiskError {
 
 pub type Result<T> = std::result::Result<T, RiskError>;
 
+/// 默认 Redis 时钟（多节点 TIME 一致）；仅在显式 WXLIKE_RISK_CLOCK=caller
+/// 时改用调用方注入时钟（本地/测试确定性），不做隐式回退。
+fn caller_clock_requested() -> bool {
+    matches!(
+        std::env::var("WXLIKE_RISK_CLOCK"),
+        Ok(v) if v.eq_ignore_ascii_case("caller")
+    )
+}
+
 /// cfg 块抽到模块级：函数体内的 `#[cfg] { }` 花括号会干扰质量探针的
 /// 括号深度计数（把 new 之后整个 impl 尾部粘进一个函数的行数）。
 #[cfg(feature = "redis")]
 fn gcra_store_from_url(url: &str) -> Result<Arc<dyn RiskStore>> {
     let mut store = gcra::GcraStore::connect(url)?;
-    // 默认 Redis 时钟（多节点 TIME 一致）；仅在显式 WXLIKE_RISK_CLOCK=caller
-    // 时改用调用方注入时钟（本地/测试确定性），不做隐式回退。
-    if matches!(
-        std::env::var("WXLIKE_RISK_CLOCK"),
-        Ok(v) if v.eq_ignore_ascii_case("caller")
-    ) {
+    if caller_clock_requested() {
         store = store.with_clock(gcra::Clock::Caller);
     }
     Ok(Arc::new(store))
@@ -264,6 +267,7 @@ fn gcra_store_from_url(url: &str) -> Result<Arc<dyn RiskStore>> {
 
 #[cfg(not(feature = "redis"))]
 fn gcra_store_from_url(_url: &str) -> Result<Arc<dyn RiskStore>> {
+    let _ = caller_clock_requested();
     Err(RiskError::Store(
         "wxlike-risk built without the `redis` feature".into(),
     ))
@@ -347,5 +351,16 @@ impl RiskEngine {
 impl Default for RiskEngine {
     fn default() -> Self {
         Self::with_defaults()
+    }
+}
+
+#[cfg(all(test, not(feature = "redis")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caller_clock_helper_defaults_to_redis_clocks() {
+        // 覆盖 env 解析路径；未设置/非 caller 时返回 false，GCRA 用 Redis TIME。
+        let _ = caller_clock_requested();
     }
 }

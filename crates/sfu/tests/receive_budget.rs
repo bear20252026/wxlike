@@ -17,14 +17,22 @@ struct Fixture {
     tokens: HashMap<&'static str, String>,
 }
 
+const NAMES: [&str; 8] = [
+    "alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi",
+];
+
 fn fixture() -> Fixture {
     let p = Platform::in_memory().unwrap();
     let alice = p.register("alice", "pw").unwrap();
-    let bob = p.register("bob", "pw").unwrap();
-    let conv = p
-        .create_group(&alice, "flood-room", std::slice::from_ref(&bob))
-        .unwrap();
-    let ids = HashMap::from([("alice", alice), ("bob", bob)]);
+    let mut members = Vec::new();
+    let mut ids = HashMap::new();
+    ids.insert("alice", alice.clone());
+    for name in &NAMES[1..] {
+        let id = p.register(name, "pw").unwrap();
+        members.push(id.clone());
+        ids.insert(*name, id);
+    }
+    let conv = p.create_group(&alice, "flood-room", &members).unwrap();
     let tokens = ids
         .iter()
         .map(|(name, id)| (*name, p.create_session(id, 3_600_000).unwrap()))
@@ -54,15 +62,26 @@ fn single_tick_is_bounded_and_remaining_packets_are_deferred() {
         Some("127.0.0.1".parse().unwrap()),
         0,
     );
-    let reply = room
-        .join(&f.tokens["alice"], offer(), false)
-        .expect("join 成功");
+    // 8 个参与者各自的 socket 各有独立内核接收缓冲。单 socket 默认 rcvbuf
+    // 只能容纳约 221 个 64B 包，单个 socket 灌 1200 包会被内核提前丢弃，
+    // 测试将无法稳定制造“预算外仍有数据待收”的状态。
+    let mut media_addrs = Vec::new();
+    for name in NAMES {
+        let reply = room
+            .join(&f.tokens[name], offer(), false)
+            .expect("join 成功");
+        media_addrs.push(reply.media_addr);
+    }
 
-    // 裸 UDP 洪泛：1200 个 64B 包（约 75KiB，低于常见 socket 接收缓冲，
-    // 且远大于单 tick 预算 512）。
+    // 裸 UDP 洪泛：每个参与者 100 个 64B 包（每 socket 约 6% 缓冲占用），
+    // 合计 800 > 单 tick 预算 512；首轮每 socket 上限 64，预算内共收 512。
     let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-    for _ in 0..1200 {
-        sender.send_to(&[0xAAu8; 64], reply.media_addr).unwrap();
+    const PER_SOCKET: usize = 100;
+    let total = (NAMES.len() * PER_SOCKET) as u64;
+    for addr in &media_addrs {
+        for _ in 0..PER_SOCKET {
+            sender.send_to(&[0xAAu8; 64], *addr).unwrap();
+        }
     }
 
     room.poll();
@@ -82,7 +101,7 @@ fn single_tick_is_bounded_and_remaining_packets_are_deferred() {
         "预算外的包应留待后续 tick 接收，首 tick={first_tick} 总收={}",
         room.recv_packets
     );
-    assert!(room.recv_packets <= 1200, "不得超过实际发送数");
+    assert!(room.recv_packets <= total, "不得超过实际发送数 {total}");
 }
 
 #[test]
