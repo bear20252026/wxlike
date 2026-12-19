@@ -99,9 +99,9 @@ impl PgLedgerRepo {
     /// 同步 `LedgerRepo` trait 方法的安全驱动：仅在非 Tokio 上下文用专属
     /// runtime `block_on`；若在 async 运行时内被误调，返回明确的
     /// [`LedgerError::PgStorage`] 而不是让 `block_on` panic。
-    fn run<F, T>(&self, future: F) -> Result<T, LedgerError>
+    fn run<F, T>(&self, future: F) -> Result<T>
     where
-        F: Future<Output = Result<T, LedgerError>>,
+        F: Future<Output = Result<T>>,
     {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(LedgerError::PgStorage(sqlx::Error::Configuration(
