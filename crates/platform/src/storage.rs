@@ -1138,6 +1138,11 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             7
         });
+        // Runtime 必须在普通线程上 drop：在 tokio 上下文内 drop 多线程 runtime
+        // 会触发 "Cannot drop a runtime in a context where blocking is not allowed"。
+        std::thread::spawn(move || drop(rt))
+            .join()
+            .expect("drop rt");
         assert_eq!(out, 7);
     }
 
@@ -1153,6 +1158,9 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             "ok"
         });
+        std::thread::spawn(move || drop(rt))
+            .join()
+            .expect("drop rt");
         assert_eq!(out, "ok");
     }
 }

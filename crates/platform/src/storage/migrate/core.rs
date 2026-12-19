@@ -606,7 +606,7 @@ mod tests {
         let versions = applied_versions(&c);
         assert_eq!(versions.len(), MIGRATIONS.len());
         assert_eq!(versions.first(), Some(&1));
-        assert_eq!(versions.last(), Some(&19));
+        assert_eq!(versions.last(), Some(&20));
         // 版本记上了，表也要真的建出来——不能只写台账不干活
         let users: i64 = c
             .query_row(
@@ -670,7 +670,7 @@ mod tests {
             handle.join().expect("join").expect("concurrent migrate");
         }
         let c = Connection::open(&path).expect("reopen");
-        assert_eq!(applied_versions(&c).len(), 19, "四条链只能记一份版本");
+        assert_eq!(applied_versions(&c).len(), 20, "四条链只能记一份版本");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
@@ -708,7 +708,7 @@ mod tests {
             c.execute_batch("PRAGMA foreign_keys = ON;")
                 .expect("pragmas");
             apply_migrations(&mut c, MIGRATIONS).expect("upgrade legacy db");
-            let versions: Vec<u32> = (1..=19).collect();
+            let versions: Vec<u32> = (1..=20).collect();
             assert_eq!(applied_versions(&c), versions, "整链记满，等价于一次基线");
             assert!(
                 has_column(&c, "users", "deleted_at").expect("table_info"),
