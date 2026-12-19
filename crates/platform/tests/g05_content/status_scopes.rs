@@ -709,7 +709,7 @@ async fn statuses_feed_batch_preserves_visibility_block_audience_expiry_clear() 
     let (st, app) = scene().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
-    let (carol, ct) = signup(&app, "carol").await;
+    let (_carol, ct) = signup(&app, "carol").await;
     let (dave, dt) = signup(&app, "dave").await;
     let (erin, et) = signup(&app, "erin").await;
     befriend(&app, &at, &bob, &bt).await;

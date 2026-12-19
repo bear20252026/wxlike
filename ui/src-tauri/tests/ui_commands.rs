@@ -231,8 +231,12 @@ async fn wallet_transfer_redpacket_conservation() {
     assert_eq!(alice.wallet_balance().unwrap(), 70_000);
     assert_eq!(bob.wallet_balance().unwrap(), 30_000);
 
-    // red packet: total frozen at creation, claim splits it
-    let rp = alice.wallet_redpacket(20_000, 2, "手气红包").unwrap();
+    // red packet: total frozen at creation, claim splits it.
+    // #636 P1：无会话回退包已禁止第三方领取，红包必须绑定真实会话（alice↔bob 直聊）。
+    let conv = wxlike_ui_lib::direct_conv_id(&alice_id, &bob_id);
+    let rp = alice
+        .wallet_redpacket(20_000, 2, "手气红包", Some(&conv))
+        .unwrap();
     assert_eq!(
         alice.wallet_balance().unwrap(),
         50_000,

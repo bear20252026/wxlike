@@ -188,7 +188,7 @@ fn mask_pg_url(url: &str) -> String {
 /// `block_on`。生产调用点经 `Db::blocking` 的 `spawn_blocking` 线程进入（普通
 /// 线程，走零额外线程的直连路径）；[`PostgresPool::block_on`] 也兼容在 tokio
 /// multi-thread / current-thread runtime 内被直接调用的场景（经作用域线程桥接，
-/// 见 [`block_on_dedicated`]），但 async 任务里直接调同步 repo 仍会占用线程，
+/// 见 `block_on_dedicated`），但 async 任务里直接调同步 repo 仍会占用线程，
 /// 生产路径应优先走 `Db::blocking`。
 pub struct PostgresPool {
     pool: PgPool,
@@ -258,7 +258,7 @@ impl PostgresPool {
     /// 在专属 runtime 上执行一个 sqlx future。
     ///
     /// #636 P2：不再依赖 `tokio::task::block_in_place`（它在 current-thread
-    /// runtime 下会 panic）。分流与 fail-safe 桥接见 [`block_on_dedicated`]。
+    /// runtime 下会 panic）。分流与 fail-safe 桥接见 `block_on_dedicated`。
     /// future 与输出都要求 `Send`：sqlx 查询 future 与 `()` 均满足。
     pub fn block_on<F>(&self, future: F) -> F::Output
     where

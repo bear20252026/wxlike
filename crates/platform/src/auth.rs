@@ -170,9 +170,9 @@ impl FromRequestParts<std::sync::Arc<Platform>> for OptionalAuthed {
 ///
 /// # 信任边界（#636 P2：仅文档说明，不引入不存在的校验）
 ///
-/// 本提取器的授权凭据是**静态** `x-admin-token`（[`Platform::admin_ok`]）。
+/// 本提取器的授权凭据是**静态** `x-admin-token`（`Platform::admin_ok`）。
 /// `actor` 来自可选请求头 `x-admin-actor`，**只用于审计署名**：在静态 token
-/// 契约下平台无法密码学验证该头背后的账号身份，[`sanitize_admin_actor`] 只做
+/// 契约下平台无法密码学验证该头背后的账号身份，`sanitize_admin_actor` 只做
 /// 输入形状闸（去空白、限长、拒绝控制字符，防 CRLF/换行注入审计日志），它
 /// **不是身份认证**。任何持有静态 token 的调用方都能设置任意合法格式的署名；
 /// 真正的“署名不可伪造”需要按账号签发的签名管理员凭据（identity 域 Admin
