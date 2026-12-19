@@ -5,11 +5,23 @@ name: ci
 x-wxlike-comments: |
   # main 只接受 PR 合并：PR CI 已经验证同一棵树，合并后不再重复跑。
   # 需要复验 main 时用 workflow_dispatch。
+  # 另设每日 1 次 schedule 全矩阵巡检（UTC 18:17 = 北京 02:17，低峰）：
+  # 遵循「大批量、少次数」，不做每次 push main 的全量触发，只靠每日定时
+  # 全矩阵兜底合并后才暴露的跨 crate/平台回归。
 
 'on':
   pull_request:
+    # 与 GitHub 默认 types 一致（opened/synchronize/reopened）；draft PR 在
+    # opened 时即触发，required gate 上下文不缺，故不额外加 ready_for_review。
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
   workflow_call:
+  # 每日一次定时全矩阵巡检（UTC 低峰 18:17，避开整点拥堵与 security.yml 的
+  # 18:00 扫描起点）。schedule 事件没有 pull_request.base.sha / github.event.before，
+  # select job 走 first-run fallback（--changed-file unclassified/first-run）→
+  # 未分类 → full 矩阵；tier_for('schedule') 也固定返回 full/FULL_PLATFORMS。
+  schedule:
+    - cron: '17 18 * * *'
 
 permissions:
   contents: read
@@ -35,7 +47,6 @@ x-wxlike-fragments:
   - contract
   - audit
   - server
-  - mobile
   - mobile-android
   - mobile-ios
   - desktop

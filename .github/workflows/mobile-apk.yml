@@ -11,6 +11,32 @@ name: mobile-apk
   push:
     branches:
       - main
+    # 路径过滤（优化 9 清理，2026-12-19）：纯文档直推 main（docs/**、根 *.md、
+    # design/** 等）不再启动这条 ~60min 的 APK 构建；workflow_dispatch 保留。
+    # 模式逐条对照本 workflow 实际步骤核对：
+    #   apps/mobile-android/**      gradlew/wrapper、app 源码与 build.gradle.kts、assembleRelease
+    #   crates/**                  crates/ffi/regenerate.sh + cargo ndk -p wxlike-ffi 依赖闭包
+    #   Cargo.toml / Cargo.lock     workspace 清单与锁定（cargo ndk、rust-cache）
+    #   rust-toolchain* / .cargo/** Rust 工具链与 cargo 配置
+    #   scripts/mobile/**           build-android-so.sh 交叉编译入口
+    #   .github/workflows/mobile-apk.yml  workflow 自身变更
+    # 已核对但刻意不纳入：
+    #   server/** —— wxlike-ffi 依赖闭包（client/cmd/core/types/client-core/
+    #                client-native/transport-client/translation）不含 wxlike-server；
+    #   apps/mobile-ios/** —— iOS 壳，本 workflow 只构建 Android APK；
+    #   scripts/qa/android-arch-guard.sh —— 仅 ci/jobs/mobile-android 作业执行，
+    #                本手写 workflow 不调用；
+    #   ci/jobs/mobile-android/** —— 本 workflow 步骤自包含，不读取该 fragment。
+    paths:
+      - apps/mobile-android/**
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain
+      - rust-toolchain.toml
+      - .cargo/**
+      - scripts/mobile/**
+      - .github/workflows/mobile-apk.yml
 
 permissions:
   contents: read

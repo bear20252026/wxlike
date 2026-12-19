@@ -5,7 +5,9 @@
 `ci/jobs/compose.py` 从 `ci/jobs/workflows/ci.workflow.yml` + `ci/jobs/*/job.yml`
 生成到 `ci/jobs/generated/ci.yml`，再同步到 `.github/workflows/ci.yml`。
 
-> **当前落地形态（硬约束）**：本机 token 只有 `gist, read:org, repo`，**没有
+> **2026-12-19 注**：本轮 CI 优化批次已落地并改动了 workflow/fragment（`on:` 新增每日 `schedule`、audit 拆分、test 分片、pg-migration 归并、Gradle 缓存、mobile fragment 退役等），**当前事实以文末 §6「2026-12-19 CI 优化批次落地更新」为准**；下文 §1–§5 保留 r42/ci 时期的历史语境。
+>
+> **当前落地形态（硬约束，r42/ci 时期历史）**：本机 token 只有 `gist, read:org, repo`，**没有
 > `workflow` scope**，任何对 `.github/workflows/**` 的 `git push` 都会被远端整体
 > 拒绝（见第 4 节原文）。因此 r42/ci 的 PR 门禁**只改 Python 控制面**
 > （`ci/jobs/build/select_targets.py`、`ci/jobs/lib/gitdiff.py`、
@@ -40,6 +42,11 @@
   `e2e`/`native`/`doc`/`wasm`/`wasm-browser`/`pg-migration`/`coverage`/`image`/
   `ingest-image`/`performance` 的 `if` 都含 `full_tier == 'true'`：默认 full 层
   打开（还受各自域标志 AND 约束，见第 2 节），快车道则因 `full_tier=false` 被跳过。
+- **`mobile-android`/`mobile-ios` 是 OR 形态门（#633/`ce84299`，2026-12-19 复核）**：
+  二者 job 级 `if` 为 `mobile == 'true' || full_tier == 'true'`，**不**在上面的
+  `full_tier` AND 列表内；`mobile=true`（ffi/mobile 路径）或 `full_tier=true` 任一成立
+  即运行，二者皆 false（docs-only、纯 CI 元数据等）才跳过。`gate.py::select_skips_job`
+  对该 OR 组镜像同一语义（任一标志为 true 即应运行，全部非 true 才是合法路径跳过）。
 - **`platforms` 只收窄 `test`/`native`**：这两个 job 的矩阵是
   `os: ${{ fromJSON(needs.select.outputs.platforms) }}`（已核对基线 workflow），
   所以 PR 给 `[ubuntu-latest, windows-latest]` 会让 `test`/`native` 只跑两腿。
@@ -90,8 +97,13 @@
   `pg-migration`、`coverage`、`image`、`ingest-image`、`e2e`、`performance`、
   `desktop`、`desktop-package`。
 - **仍运行的作业**：`fmt`、改动包 `clippy`/`test`、`contract`、`audit`、`unwrap`、
-  `pg-integration`（rust 变更时）、`ui`/`web-v2`/`mobile-android` 等按既有域标志或
-  无条件运行的作业，以及恒跑的 `gate`。
+  `pg-integration`（rust 变更时）、`ui`/`web-v2` 等按既有域标志运行的作业，以及恒跑的
+  `gate`。**`mobile-android`/`mobile-ios` 自 #633（`ce84299`，2026-12-19 复核）起受
+  job 级 `if: mobile == 'true' || full_tier == 'true'` 门控**：快车道 `full_tier=false`
+  且 `mobile=false`（如 docs-only、纯 CI 元数据、非 `crates/ffi/**`/`apps/mobile-*`
+  路径的小改动）时二者被路径跳过（`gate.py` 按 OR 组判为合法 skip）；仅当
+  `mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或
+  `full_tier=true` 时运行。
 - **local workspace-only 调整可走快车道**：仅增补本地 workspace 成员或 path 包
   （`full_trigger_overrides` 对 `Cargo.toml`/`Cargo.lock` 全返回 `False`，
   `full=False`、`workspace_full=False`）时不升级 full；真实 registry 依赖图变化
@@ -116,6 +128,8 @@
 
 下列 `if` 以 `230a187`（2026-12-18 实测）的 `ci/jobs/*/job.yml` 片段与 `compose.py` 生成的 `.github/workflows/ci.yml` 为准（早期 r42/ci 稿曾基于 `7e0ec8f`；下文 §3/§4 中出现的 `7e0ec8f` 是历史补丁出处，保留不改）：
 
+> **2026-12-19 更新（P3-6，依据 #633 / `ce84299`）**：下表 `mobile-android`/`mobile-ios` 两行已从「无 job 级 `if`」改为 `if: needs.select.outputs.mobile == 'true' || needs.select.outputs.full_tier == 'true'`（与 `ci/jobs/mobile-android/job.yml`、`ci/jobs/mobile-ios/job.yml`、`ci/jobs/generated/ci.yml` 一致）；其余 job 的 `if` 仍以 `230a187` 片段为准。
+
 | job | 基线 `if`（`needs.select.outputs.*`） |
 | --- | --- |
 | `fmt` / `clippy` / `test` | `rust == 'true'`（`test` 矩阵 `fromJSON(platforms)`） |
@@ -130,11 +144,13 @@
 | `desktop-package` | `(desktop == 'true' \|\| ui == 'true') && full_tier == 'true'`；**静态三腿矩阵** |
 | `e2e` / `image` / `ingest-image` / `performance` | `(rust == 'true' \|\| ci == 'true') && full_tier == 'true'` |
 | 旧 Flutter `android` / `ios` / `android-release` / `ios-release` | **已删除**（P2-8 / ADR-29）：`ci/jobs/mobile/job.yml`、`ci/jobs/mobile-release/job.yml` 在 `230a187` 已是 `jobs: {}`，**不再是 `if: false`**；旧 `apps/mobile` 已 `git mv` 到 `archive/flutter-mobile/`。原生壳见 `mobile-android` / `mobile-ios` |
-| `mobile-android` | **无 job 级 `if`，fail-closed 硬门禁**：无 step 级 `if` / `continue-on-error` / allowlist；真跑 cargo-ndk 三 ABI 交叉编译、`testDebugUnitTest`（硬断言 `tests>0`）、`assembleDebug` 与 APK 三 ABI `.so` 断言，缺输入即 `failure`；已进 `ci/jobs/policy/required-checks.json` 与 `gate.needs`（core 线 PR #601 实测约 10m1s pass） |
-| `mobile-ios` | 无 job 级 `if`，但**非阻断**（不在 `required-checks.json` / `gate.needs`）：绑定生成等跨平台步骤在 Linux 真跑，`xcodebuild` / xcframework 仅在 macOS + Xcode + 工程齐备时执行，非 macOS 走 step 级 skip 并写 `GITHUB_STEP_SUMMARY`，不伪造产物 |
+| `mobile-android` | **`if: needs.select.outputs.mobile == 'true' \|\| needs.select.outputs.full_tier == 'true'`（#633/`ce84299` 起，2026-12-19 复核）**；job 内仍是 fail-closed 硬门禁（无 step 级 `if` / `continue-on-error` / allowlist）：真跑 cargo-ndk 三 ABI 交叉编译、`testDebugUnitTest`（硬断言 `tests>0`）、`assembleDebug` 与 APK 三 ABI `.so` 断言，缺输入即 `failure`；仍在 `ci/jobs/policy/required-checks.json` 与 `gate.needs`（core 线 PR #601 实测约 10m1s pass）。被 job 级 `if` 跳过（`skipped`）时，`gate.py::select_skips_job` 按 mobile/full_tier OR 组判定：任一标志为 true 即应运行，全部非 true 才是合法路径跳过（#633 实证 run `50365395382`：`mobile-android`/`mobile-ios` 均 `skipped`、`gate` success）。**历史语境**：#633 之前该 job 无 job 级 `if`，docs-only / 纯 CI 元数据 PR 也会恒跑整条 Gradle/Kotlin/NDK 构建（见下方 2026-12-18 #593 复核段） |
+| `mobile-ios` | **`if: needs.select.outputs.mobile == 'true' \|\| needs.select.outputs.full_tier == 'true'`（#633/`ce84299` 起，与 mobile-android 同形；2026-12-19 复核）**，但**非阻断**（不在 `required-checks.json` / `gate.needs`）：绑定生成等跨平台步骤在 Linux 真跑且 fail-closed，`xcodebuild` / xcframework 仅在 macOS + Xcode + 工程齐备时执行，非 macOS 走 step 级 skip 并写 `GITHUB_STEP_SUMMARY`，不伪造产物；job 被 `if` 跳过时同样由 `gate.py` OR 组判为合法路径跳过。**历史语境**：#633 之前同样无 job 级 `if` |
 | `gate` | `if: always()` |
 
-> **2026-12-18 复核（#593 门禁定性）**：`performance` 在 quick PR（`full_tier=false`）上是 **tier 性 skipped**（`ci/jobs/performance/job.yml:5` 的 `full_tier == 'true'` 条件），`mobile-android` 则是**全量硬跑**（无 job 级 `if`）；二者都不是 pending 卡住。仓库现行做法是**单一 `gate` context** + `ci/jobs/build/gate.py` 解释性聚合 skip，**不**把这两个另加为分支保护 required context；依据与理由见 [`docs/architecture/14-quality-gate-two-tier.md`](architecture/14-quality-gate-two-tier.md) §4。
+> **2026-12-18 复核（#593 门禁定性，历史语境保留）**：`performance` 在 quick PR（`full_tier=false`）上是 **tier 性 skipped**（`ci/jobs/performance/job.yml:5` 的 `full_tier == 'true'` 条件）；当时 `mobile-android` 因**无 job 级 `if`** 而**全量硬跑**；二者都不是 pending 卡住。仓库现行做法是**单一 `gate` context** + `ci/jobs/build/gate.py` 解释性聚合 skip，**不**把这两个另加为分支保护 required context；依据与理由见 [`docs/architecture/14-quality-gate-two-tier.md`](architecture/14-quality-gate-two-tier.md) §4。
+>
+> **2026-12-19 更新（#633 / `ce84299`，P3-6）**：上句「`mobile-android` 全量硬跑（无 job 级 `if`）」已过时——`mobile-android`/`mobile-ios` 均已加 `if: mobile == 'true' || full_tier == 'true'`，非 mobile 且非 full_tier 的 PR（docs-only、纯 CI 元数据等）会被路径跳过；`mobile-android` 仍为 required 硬门禁（job 内 fail-closed 步骤不变），`mobile-ios` 仍非阻断。`performance` 的 tier 性 skipped 定性不变。
 
 ### 2.1 Rust 代码 PR（`rust=true`，`ui/desktop/ci/contract=false`）
 
@@ -142,6 +158,9 @@
 `cargo test --workspace --locked` 全量工作区测试）、`native`（ubuntu+windows 两腿）、
 `doc`、`wasm`、`wasm-browser`、`contract`、`audit`、`coverage`、`unwrap`、
 `image`、`ingest-image`、`e2e`、`performance`、`mobile-android`、`mobile-ios`、`gate`。
+其中 `mobile-android`/`mobile-ios` 在本节默认 full 层经 `full_tier=true` 的 OR 分支打开
+（#633 起 `mobile || full_tier`）；若该 PR 命中 1.1 快车道（`full_tier=false`）且
+`mobile=false`，二者改为 skipped，见 §2.7。
 
 **会跳过**：`ui`、`web-v2`（`ui=false`）、`desktop`、`desktop-package`
 （`desktop||ui=false`），以及已删除的旧 Flutter `android/ios` 作业（P2-8，见上表）。
@@ -170,6 +189,10 @@ ubuntu/deb-appimage、windows/nsis-msi、macos-aarch64）。若 `rust/ci` 也为
 > （域 AND 不满足）。这同样是不改 workflow 的限制；精细补丁把 `pr_tier` 接进
 > desktop/e2e 的 `if` 后才修正。
 
+> 注（2026-12-19，#633）：本节描述默认 fail-safe full 层（`full_tier=true`），
+> `mobile-android`/`mobile-ios` 会经 `full_tier=true` 的 OR 分支一并运行；若 CI-only PR
+> 命中 1.1 快车道（`full_tier=false`、`mobile=false`），二者跳过，见 §2.7。
+
 ### 2.4 代价：`full_tier=true` 会连带打开的重作业
 
 > 本节描述默认 full 层；快车道（`full_tier=false`）下这些 deep 作业全部跳过，见 2.7。
@@ -183,6 +206,9 @@ ubuntu/deb-appimage、windows/nsis-msi、macos-aarch64）。若 `rust/ci` 也为
 - `coverage`（`cargo llvm-cov` 工作区覆盖率 + 增量门禁）
 - `native`（ubuntu+windows 工作区构建）
 - `doc`、`wasm`、`wasm-browser`（文档 / wasm-pack / 浏览器测试）
+- `mobile-android`（#633 起经 `full_tier=true` 的 OR 分支打开；full 层仍跑三 ABI
+  交叉编译 + 单测 + APK 断言，#633 前 run `50359031514` 实测 578s；非 mobile 小改动
+  快车道下跳过，见 §2.7）
 
 也就是说，粗粒度 PR 门禁在代码 PR 上**接近一次完整 release/full gate**，而不是
 “桌面 + E2E 下限”。
@@ -248,8 +274,12 @@ path-selected（explained skip），不会让 `gate` 变红：`native`、`doc`�
 
 仍按既有域标志运行：`fmt`、改动包 `clippy`/`test`（ubuntu 单平台、`--manifest-path`
 循环）、`contract`、`audit`、`unwrap`、`pg-integration`（rust 变更时）、`ui`、
-`web-v2`、`mobile-android` 等；`gate` 恒跑。`desktop-package` 的静态三腿矩阵在
-`full_tier=false` 时整体不进入，因此快车道不产生 macOS 打包腿。
+`web-v2` 等；`gate` 恒跑。**`mobile-android`/`mobile-ios` 在快车道下默认跳过**
+（#633 起 job 级 `if: mobile == 'true' || full_tier == 'true'`；快车道 `full_tier=false`，
+非 mobile 路径 PR 的 `mobile=false`，OR 组全非 true → `gate.py` 判为合法路径跳过；
+仅当改动 `crates/ffi/**`、`apps/mobile-*` 使 `mobile=true` 时才在快车道运行）。
+`desktop-package` 的静态三腿矩阵在 `full_tier=false` 时整体不进入，因此快车道不产生
+macOS 打包腿。
 
 > 快车道是“不改 workflow、只复用既有 `full_tier` AND 门”的控制面收窄；它关闭的是
 > 全部 deep 作业，并不提供 2.5 所述“只选 desktop 家族 + e2e”的精细组合——后者仍需
@@ -395,3 +425,74 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
   `docs/patches/ci-push-main-trigger.patch`（push:main 触发，需 workflow scope）。
 - 仓库外：`deliverable-0.4.1/docs/D-main-gate-trigger-blocker.md`、
   `deliverable-0.4.1/docs/patches/README.md`。
+
+## 6. 2026-12-19 CI 优化批次落地更新（当前事实）
+
+> 本节是 2026-12-19 批次（#639 A1–A4 + CI 优化报告 §6 deferred 全项）合并后的**当前事实**；
+> 前文 §1–§5 保留 r42/ci 时期的历史语境（其中「workflow 未改」「`on:` 只有
+> pull_request/workflow_dispatch/workflow_call」「`audit` 单 job」「test 单腿循环」等表述已过时）。
+> 事实源：`ci/jobs/workflows/ci.workflow.yml`、`ci/jobs/generated/ci.yml`、`ci/jobs/*/job.yml`、
+> `ci/jobs/policy/paths.json`、`ci/jobs/policy/required-checks.json`、`ci/jobs/build/gate.py`。
+
+### 6.1 触发事件（`ci.workflow.yml` `on:`）
+
+- `pull_request`：显式 `types: [opened, synchronize, reopened]`（与 GitHub 默认一致；draft PR 在
+  `opened` 即触发，required `gate` 不缺）。
+- `workflow_dispatch` / `workflow_call`：保留。
+- `schedule: - cron: '17 18 * * *'`（UTC 18:17 = 北京 02:17，每日 1 次全矩阵巡检；遵循「大批量、
+  少次数」，不恢复 `push: main`）。`schedule` 无 `base.sha`/`before`，`select` 走 first-run
+  fallback（`--changed-file unclassified/first-run`）→ 未分类 full；`tier_for('schedule')` 固定
+  `full` / `FULL_PLATFORMS`（三平台）。
+- `push` 仍**不触发** ci.yml。
+
+### 6.2 选路与路径分类（#639 A1–A4）
+
+- `paths.json`：`security/**`、`tests/security/**` 从 ignore 移入 `full_matrix_triggers`；
+  `schema/proposals/**`、`ui/src-tauri/**` 进 `full_matrix_triggers`；`contract`/`mobile` 去掉
+  `archive/flutter-mobile/**`（移除后未分类 → fail-safe 升级 full 矩阵）。
+- **反向依赖闭包**：quick 档 `packages` 不再只是改动文件最近的 manifest，而是
+  `workspace_impact.reverse_dependency_closure` 的传递闭包（tomllib 解析根 `Cargo.toml`
+  members/exclude、`workspace.dependencies` path、各包 `dependencies`/`build-dependencies`/
+  `dev-dependencies`/`target.*.dependencies` 的 path 与 `workspace=true`）；图解析失败 →
+  `full_reason` → 升级 `full`/`FULL_PLATFORMS`（fail-safe）。
+- **删除文件**：`gitdiff.changed_files` 去掉 `--diff-filter=ACMR`（D/T 等状态也进入分类）。
+- 未新增 workflow 消费的 select output；`SMALL_CHANGE_MAX_LINES=5000` 未变。
+
+### 6.3 作业变化
+
+- **audit 拆分（优化 5）**：单 `audit` 拆为 `audit-python`（`if: rust == 'true' || ci == 'true'`，
+  纯 Python/静态守卫：quality-gate --diff、check_domain_sql、guard_scope_guard、
+  progress_snapshot、check_pins（--pins-only + 全量）、check_integration_requests、compose
+  --check --check-live、`ci/jobs/tests` + `scripts/tests`、check-native-shell）与
+  `audit-rust`（`if: rust == 'true'`：typos、cargo deny、cargo metadata 根/desktop、
+  dep_graph_guard、cargo audit 根/desktop）。`gate.needs` 与
+  `ci/jobs/policy/required-checks.json` 同步为 `audit-python` + `audit-rust`（均 required）。
+- **gate 表达式解析（优化 8）**：`gate.py` 对手写 `if:` 做词法 + 递归下降 AST 解析
+  （`&&`/`||`/`==`/`!=`/`!`/括号/字符串/函数/点路径），`full_tier_is_top_level_or` 判定
+  `full_tier` 是否处在顶层 OR 组；解析失败且作业若被 skip 则 fail-closed（判未解释 → gate 红）；
+  新增 `test_ci_gate_audit.py` 的 gate↔required parity / gate.needs 可达性 / 无
+  `continue-on-error` 守卫测试。
+- **test 分片（优化 4）**：`test` matrix 增加 `shard: [0, 1]`，显示名 `test (<os>, shard <n>)`；
+  quick 档 changed-package 列表由 `ci/jobs/build/shard_packages.py` 轮转分片并行（并集=全部、
+  交集为空；空分片显式成功，坏 JSON 非 0）；full 档仅 shard 0 跑一次
+  `cargo test --workspace --locked`，shard 1 为显式 no-op（不重复全量）。`gate` 仍按 job id
+  `test` 聚合，job 结果取所有 matrix 腿汇总。
+- **pg-migration 迁移归并（优化 3）**：full 档 `pg-migration` 内联的 M010–M024 DDL + 断言步骤
+  归并为调用 quick 档同款 `scripts/pg_apply_migrations.sh`（`APPLY_ASSERTS=1`），单一事实源；
+  并补齐原 full 档缺失的 M026–M028 与对应断言（不删任何迁移/断言，幂等重跑保留）。
+- **mobile-android Gradle 缓存（优化 2）**：`setup-java` 后接
+  `gradle/actions/setup-gradle@v4`（SHA `ed408507eac070d1f99cc633dbcf757c94c7933a`，已入
+  `ci/jobs/policy/action-pins.json`）；仅加缓存，断言步骤不变。
+- **npm cache 例外（优化 7）**：`mobile-android`/`mobile-ios` 无 `package.json`/lockfile、不跑
+  `npm ci`（node 仅跑 `scripts/mobile/verify-bindings.mjs --skip-build`，只用内置模块），
+  故**有意不启用** `cache: npm`（fragment 注释与 `ci/jobs/README.md` 标明，测试锁定）。
+- **fetch-depth 收窄（优化 9）**：`contract`、`release` 两 job 去掉 `fetch-depth: 0`
+  （脚本无 git 历史依赖）；`audit-python`/`audit-rust`/`build` 等仍需历史的 job 保持全量。
+- **空 fragment 退役（优化 9）**：`ci/jobs/mobile/job.yml` 删除，`ci.workflow.yml` fragments
+  去掉 `mobile`（同目录 `check_apk.py`/`check_ipa.py`/`check_device_evidence.py` 保留）。
+- **`mobile-apk.yml` paths 过滤（优化 9）**：`push.branches: [main]` 下加 `paths`
+  （`apps/mobile-android/**`、`crates/**`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain*`、
+  `.cargo/**`、`scripts/mobile/**`、`.github/workflows/mobile-apk.yml`），排除 `server/**`、
+  `apps/mobile-ios/**`、`ci/jobs/mobile-android/**` 等；`workflow_dispatch` 保留。
+- **merge queue（优化 6）**：**本轮不启用、未做任何分支保护写操作**；仅新增只读设计评估
+  [`docs/ops/merge-queue-evaluation-2026-12-19.md`](ops/merge-queue-evaluation-2026-12-19.md)。

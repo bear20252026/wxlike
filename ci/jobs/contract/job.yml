@@ -5,9 +5,12 @@ jobs:
     if: needs.select.outputs.contract == 'true' || needs.select.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
+      # 纯静态契约作业（优化 9，2026-12-19）：check_contracts /
+      # check_wire_variants / check_gaps / tools/codegen/generate.py --check /
+      # check-contract-authority / check-ffi-surface 均不调用 git 历史（已逐个
+      # grep 核实，回归见 test_ci_cache_cleanup.py::FetchDepthCleanupTest），
+      # 默认 fetch-depth=1 即可，不再拉全量历史。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7
         with:
           python-version: "3.12"

@@ -15,7 +15,11 @@ sys.path.insert(0, str(HERE))
 
 from lib.gitdiff import GitError, changed_files, diff_numstat  # noqa: E402
 from lib.paths import GlobSet, normalize  # noqa: E402
-from workspace_impact import full_trigger_overrides  # noqa: E402
+from workspace_impact import (  # noqa: E402
+    build_reverse_dependency_graph,
+    full_trigger_overrides,
+    reverse_dependency_closure,
+)
 
 ROOT = HERE.parents[2]
 POLICY = HERE.parent / "policy" / "paths.json"
@@ -63,16 +67,8 @@ def tier_for(event_name: str | None) -> tuple[str, list[str]]:
     return "full", list(FULL_PLATFORMS)
 
 
-def package_manifests(files: list[str], root: Path = ROOT) -> list[str]:
-    """Return workspace manifests owning the changed Rust files.
-
-    This is deliberately a path-to-manifest mapping, not a reverse-dependency
-    graph: it keeps the quick tier cheap and predictable. In the quick tier
-    (``full_tier=false``: routine pushes and the PR small-change fast lane)
-    ``clippy``/``test`` run against these manifests only; the full tier
-    (release / full-matrix PR) compiles and tests the whole workspace and
-    covers dependent-crate behaviour.
-    """
+def _direct_package_manifests(files: list[str], root: Path) -> list[str]:
+    """Nearest owning ``Cargo.toml`` for changed files under ``crates/``/``server/``."""
     manifests: set[str] = set()
     for raw in files:
         if not raw.startswith(PACKAGE_ROOTS):
@@ -90,6 +86,54 @@ def package_manifests(files: list[str], root: Path = ROOT) -> list[str]:
     return sorted(manifests)
 
 
+def package_manifests_with_status(
+    files: list[str], root: Path = ROOT
+) -> tuple[list[str], bool]:
+    """Changed-package manifests plus their transitive reverse-dependency closure.
+
+    The quick tier (``full_tier=false``: routine pushes and the PR small-change
+    fast lane) runs ``clippy``/``test`` against these manifests. Starting from
+    the directly changed package manifests, :func:`reverse_dependency_closure`
+    adds every workspace package that transitively depends on them, so a leaf
+    crate change still lints/tests its reverse dependents (A3).
+
+    Returns ``(manifests, graph_degraded)``. ``graph_degraded=True`` means the
+    workspace graph could not be parsed (missing/invalid root manifest, bad
+    member TOML, unreadable path dep); callers must fail safe by upgrading to
+    the full matrix rather than silently testing only the changed leaf. On
+    degradation we still return a best-effort broad list (all discoverable
+    manifests) for output completeness; the workflow consumes ``full_tier``
+    for the real full-workspace branch (``workspace_full`` is emitted but not
+    consumed by any job ``if``).
+    """
+    direct = _direct_package_manifests(files, root)
+    if not direct:
+        return [], False
+    try:
+        reverse = build_reverse_dependency_graph(root)
+        closure = reverse_dependency_closure(direct, reverse)
+        return closure, False
+    except Exception:
+        # Fail-safe: never silently under-test. Best-effort enumerate every
+        # in-root package manifest; the degraded flag makes classify() set
+        # full=True so apply_tier upgrades to full/FULL_PLATFORMS.
+        fallback: set[str] = set(direct)
+        try:
+            for manifest in root.glob("crates/**/Cargo.toml"):
+                fallback.add(manifest.relative_to(root).as_posix())
+            server_manifest = root / "server" / "Cargo.toml"
+            if server_manifest.is_file():
+                fallback.add("server/Cargo.toml")
+        except OSError:
+            pass
+        return sorted(fallback), True
+
+
+def package_manifests(files: list[str], root: Path = ROOT) -> list[str]:
+    """Backward-compatible wrapper around :func:`package_manifests_with_status`."""
+    return package_manifests_with_status(files, root)[0]
+
+
 def touches_workspace_manifest(files: list[str]) -> bool:
     return any(path in WORKSPACE_FILES or path.startswith(WORKSPACE_DIRS) for path in files)
 
@@ -98,6 +142,7 @@ def classify(
     files: list[str],
     policy: dict,
     trigger_overrides: dict[str, bool] | None = None,
+    root: Path = ROOT,
 ) -> dict:
     files = [normalize(f) for f in files]
     ignore = GlobSet(policy.get("ignore", []))
@@ -125,10 +170,16 @@ def classify(
     if unmatched:
         full_reason = full_reason or f"unclassified paths: {', '.join(sorted(unmatched)[:5])}"
 
+    packages, graph_degraded = (
+        package_manifests_with_status(files, root) if targets["rust"] else ([], False)
+    )
+    if graph_degraded:
+        # 依赖图解析失败必须 fail-safe：升级全矩阵，不能只测改动叶包。
+        full_reason = full_reason or "workspace dependency graph unreadable; fail-safe full matrix"
+
     if full_reason:
         targets = {name: True for name in TARGETS}
 
-    packages = package_manifests(files) if targets["rust"] else []
     workspace_touched = touches_workspace_manifest(files)
     local_workspace = bool(trigger_overrides) and workspace_touched and all(
         trigger_overrides.get(path) is False
@@ -245,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     overrides = full_trigger_overrides(
         args.root, args.base or "", args.head or "", files
     )
-    result = classify(files, policy, overrides)
+    result = classify(files, policy, overrides, root=args.root)
     changed_lines = None
     if git_error:
         result["full"] = True

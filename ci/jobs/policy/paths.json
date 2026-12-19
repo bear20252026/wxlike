@@ -10,7 +10,11 @@
     "_typos.toml",
     "contracts/**",
     "crates/types/**",
-    "composition/data-import/**"
+    "composition/data-import/**",
+    "schema/proposals/**",
+    "ui/src-tauri/**",
+    "security/**",
+    "tests/security/**"
   ],
   "targets": {
     "rust": [
@@ -32,7 +36,6 @@
       "crates/core/src/envelope.rs",
       "crates/core/src/proto.rs",
       "crates/client-web/src/wire.rs",
-      "archive/flutter-mobile/**",
       "composition/**"
     ],
     "ui": [
@@ -46,7 +49,6 @@
       "ui/src-tauri/**"
     ],
     "mobile": [
-      "archive/flutter-mobile/**",
       "crates/ffi/**",
       "apps/mobile-android/**",
       "apps/mobile-ios/**"
@@ -66,9 +68,7 @@
     "THIRD-PARTY-NOTICES.md",
     ".gitignore",
     ".gitattributes",
-    "security/**",
     "tools/source-audit/**",
-    "tests/security/**",
     "third_party/**"
   ]
 }

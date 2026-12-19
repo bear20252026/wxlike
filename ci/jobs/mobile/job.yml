@@ -1,8 +1,0 @@
-# P2-8（2026-12-15）：本片段原有的 `android` 与 `ios` 两个 Flutter 出包作业已删除。
-# 它们原本 `if: false` 并登记在 policy/disabled-jobs.json（ADR-29「−Dart」退役：
-# uniffi-bindgen-dart 0.2.0 不支持 EventSink 回调，生成的 Dart 编译即失败）。
-# 随 apps/mobile 整体 git mv 到 archive/flutter-mobile，作业定义与台账条目一并移除。
-# 原生 Android 壳作业见 ci/jobs/mobile-android/job.yml（Kotlin + Compose）；
-# 原生 iOS 壳作业见 ci/jobs/mobile-ios/job.yml（Swift + XcodeGen）；
-# Android 签名 release APK 由 .github/workflows/mobile-apk.yml（native Kotlin 壳）承担。
-jobs: {}
