@@ -2,7 +2,7 @@
 //! handler 层在编译期看不到这里，绕不过去。
 
 use crate::error::{PlatformError, Result};
-use crate::storage::{params, OptionalExt as _, StorageConnection};
+use crate::storage::{params, OptionalExt as _, StorageConnection, StorageRow};
 
 use crate::domain::status::{
     BackgroundDraft, StatusInsert, StatusRow, StatusView, COL_STATUS_EXPIRES_AT,
@@ -78,29 +78,36 @@ pub(in crate::domain) fn feed_status_views(
                             AND s2.expires_at > ?2)
          ORDER BY s.updated_at DESC",
     )?;
-    let it = stmt.query_map(params![viewer, now], |r| {
-        let expires_at: i64 = r.get(11)?;
-        let reactions: i64 = r.get(12)?;
-        let my_reaction: i64 = r.get(13)?;
-        Ok(StatusView {
-            id: r.get(0)?,
-            owner: r.get(1)?,
-            owner_name: r.get(2)?,
-            kind: r.get(3)?,
-            text: r.get(4)?,
-            media_id: r.get(5)?,
-            background_media_id: r.get(6)?,
-            audience: r.get(7)?,
-            version: r.get(8)?,
-            created_at: r.get(9)?,
-            updated_at: r.get(10)?,
-            expires_at,
-            seconds_left: ((expires_at - now).max(0)) / 1000,
-            reactions,
-            my_reaction: my_reaction > 0,
-        })
+    let it = stmt.query_map(params![viewer, now], |r: &StorageRow<'_>| {
+        feed_status_view_from_row(r, now)
     })?;
     it.collect::<std::result::Result<Vec<_>, _>>()
+}
+
+/// 把 [`feed_status_views`] 的一行（列序与 SELECT 一致）投影成 [`StatusView`]。
+///
+/// 单独拆出，避免单函数的 `?` 决策点堆积到认知热点阈值以上。
+fn feed_status_view_from_row(r: &StorageRow<'_>, now: i64) -> Result<StatusView> {
+    let expires_at: i64 = r.get(11)?;
+    let reactions: i64 = r.get(12)?;
+    let my_reaction: i64 = r.get(13)?;
+    Ok(StatusView {
+        id: r.get(0)?,
+        owner: r.get(1)?,
+        owner_name: r.get(2)?,
+        kind: r.get(3)?,
+        text: r.get(4)?,
+        media_id: r.get(5)?,
+        background_media_id: r.get(6)?,
+        audience: r.get(7)?,
+        version: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+        expires_at,
+        seconds_left: ((expires_at - now).max(0)) / 1000,
+        reactions,
+        my_reaction: my_reaction > 0,
+    })
 }
 
 /// `status_visible` 的判定原料；可见性规则本身留在 domain。
