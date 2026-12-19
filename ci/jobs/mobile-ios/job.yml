@@ -35,6 +35,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      # 有意不启用 npm 缓存（优化 7，2026-12-19）：本作业在 Linux runner 上只用
+      # node 跑 scripts/mobile/verify-bindings.mjs --skip-build（仅 Node 内置
+      # 模块）；apps/mobile-ios 下没有 package.json/package-lock.json，也不执行
+      # npm ci。缺 lockfile 时盲目加 cache: npm 会告警/失败，故为有意例外
+      # （见 ci/jobs/README.md「Caching and supply chain」与
+      # test_ci_cache_cleanup.py）。
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
         with:
           node-version: "22"
