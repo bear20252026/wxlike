@@ -38,11 +38,11 @@ pub(super) async fn serve_conn(
     .await
 }
 /// 一条已认证连接的身份切片（只借用，不复制字符串）。
-struct Session<'a> {
-    user_id: &'a str,
-    token: &'a str,
-    device_id: &'a str,
-    negotiated: Negotiated,
+pub(super) struct Session<'a> {
+    pub(super) user_id: &'a str,
+    pub(super) token: &'a str,
+    pub(super) device_id: &'a str,
+    pub(super) negotiated: Negotiated,
 }
 /// 订阅只记账，授权判定在 `handle_inbound` 的成员/策略检查里。
 async fn handle_subscribe(
@@ -104,7 +104,7 @@ async fn handle_stored_ack(
     Ok(())
 }
 /// v3 断线续传：先补发离线队列，再按设备游标回一个缺口提示。
-async fn handle_resume(
+pub(super) async fn handle_resume(
     state: &Arc<HubState>,
     conn: &PeerConn,
     session: &Session<'_>,
@@ -121,12 +121,12 @@ async fn handle_resume(
         session.negotiated,
     )
     .await;
+    // 信箱游标查询失败必须向上传播：旧实现 `.ok().flatten()` 把 PG/SQLite 错误
+    // 吞成 None，resume 照样回成功，客户端误以为没有缺口（issue #653 问题 2）。
     let hint = if let Some(mailbox) = state.mailbox.as_ref() {
         mailbox
             .sync_hint(conv_id, session.user_id, session.device_id, cursor)
-            .await
-            .ok()
-            .flatten()
+            .await?
     } else {
         None
     };
@@ -338,44 +338,77 @@ async fn pump_frames(
 /// 一条连接结束时把它从 hub 摘掉（ADR-4 多设备：只摘自己，用户最后一条连接
 /// 消失才解绑路由）。**幂等**：主动撤销（[`HubHandle::disconnect_user`]）与
 /// 对端自然断开可能各调一次，重复调用必须是 no-op。
-async fn release_conn(state: &Arc<HubState>, user_id: &str, conn_id: ConnId, generation: u64) {
-    let keep_bound = drop_conn_registrations(state, user_id, conn_id).await;
-    // 最后一条连接消失时，用 route_generations 里的**最新世代**做 CAS 清理。
-    // 本连接可能是旧设备（它的 generation 早于后连设备写入的最新值），若用
-    // 本连接的旧 generation 调 clear_route 会 CAS 失败，留下死路由直到租约过期。
-    let latest_generation = if !keep_bound {
-        let latest = state
-            .route_generations
-            .read()
-            .await
-            .get(user_id)
-            .copied()
-            .unwrap_or(generation);
-        state.user_rate.write().await.remove(user_id);
-        if latest != 0 {
-            state.route_generations.write().await.remove(user_id);
-        }
-        latest
-    } else {
-        generation
-    };
+pub(super) async fn release_conn(
+    state: &Arc<HubState>,
+    user_id: &str,
+    conn_id: ConnId,
+    generation: u64,
+) {
+    let removal = drop_conn_registrations(state, user_id, conn_id).await;
     // G03-02：这条连接写了但没被确认落库的帧，全部放回离线队列。
     // 不释放就等于"已经交出去但没人收到"，正是本卡要避免的丢失窗口。
     release_inflight(state, user_id, conn_id).await;
     state.metrics.disconnected();
-    if keep_bound {
-        tracing::debug!(hub = %state.hub_id, user = %user_id, conn = %conn_id, "conn unbound (devices remain)");
-    } else {
-        tracing::debug!(hub = %state.hub_id, user = %user_id, "user unbound");
-        unbind_route(state, user_id, latest_generation).await;
+    match removal {
+        ConnRemoval::KeepBound => {
+            tracing::debug!(hub = %state.hub_id, user = %user_id, conn = %conn_id, "conn unbound (devices remain)");
+        }
+        ConnRemoval::LastConn => {
+            // drop 释放 peers 锁后、本清理拿到 peers 写锁前，新连接可能已
+            // 抢先注册；cleanup_last_conn 在锁内复查 conn-id 集合，被冒名时
+            // 整体放弃，绝不动新连接的 user_rate / 路由。
+            cleanup_last_conn(state, user_id, generation).await;
+            tracing::debug!(hub = %state.hub_id, user = %user_id, "user unbound");
+        }
     }
+}
+/// [`drop_conn_registrations`] 的裁决：用户是否还有其他在线连接。
+pub(super) enum ConnRemoval {
+    /// 仍有其他设备连接：不得清理用户级桶/路由。
+    KeepBound,
+    /// 本连接移除后 peers 已空：调用方应做带围栏的最后清理。
+    LastConn,
+}
+/// 最后一条连接消失后的用户级清理（issue #653 问题 2）。
+///
+/// 围栏：全程持有 `peers` 写锁。进入临界区后先复查 `peers[user]` 仍为空——
+/// `drop_conn_registrations` 释放锁之后新连接可能已经抢注（新 conn id、新世代），
+/// 此时绝不能删新连接的 `user_rate`、也不能解绑它的路由。持锁期间新连接的
+/// `register_peer` 被阻塞，因此"复查为空 → 清本地桶/世代表 → 路由 CAS"对注册
+/// 路径是原子的。
+pub(super) async fn cleanup_last_conn(
+    state: &Arc<HubState>,
+    user_id: &str,
+    fallback_generation: u64,
+) {
+    let peers = state.peers.write().await;
+    if peers.get(user_id).is_some_and(|conns| !conns.is_empty()) {
+        tracing::info!(
+            hub = %state.hub_id,
+            user = %user_id,
+            "release cleanup skipped: a newer connection registered before cleanup"
+        );
+        return;
+    }
+    // 持 peers 锁期间原子捕获当前路由世代（可能是后连设备写入的最新值）并清掉
+    // 本地世代表；新连接的 bind_route 必须等本临界区结束才能写入新世代。
+    let generation = {
+        let mut gens = state.route_generations.write().await;
+        let captured = gens.get(user_id).copied().unwrap_or(fallback_generation);
+        gens.remove(user_id);
+        captured
+    };
+    state.user_rate.write().await.remove(user_id);
+    // 路由解绑也在 peers 锁内完成：支持世代的表走 CAS；不支持世代的旧表
+    // fail-safe（见 [`unbind_route`]），绝不做无条件非 CAS `unbind_user`。
+    unbind_route(state, user_id, generation).await;
 }
 /// 摘掉这条连接的各种登记，返回"该用户是否还有别的连接"。
 pub(super) async fn drop_conn_registrations(
     state: &Arc<HubState>,
     user_id: &str,
     conn_id: ConnId,
-) -> bool {
+) -> ConnRemoval {
     // 先清主动撤销侧的登记：`ConnCloser::Quic` 持有整个 `quinn::Connection`，
     // 不在这里 drop 掉的话，连接对端永远收不到关闭（自然断开路径同样要走）。
     state.conn_closers.write().await.remove(&conn_id);
@@ -393,7 +426,11 @@ pub(super) async fn drop_conn_registrations(
         }
     }
     state.subscriptions.write().await.remove(&conn_id);
-    keep_bound
+    if keep_bound {
+        ConnRemoval::KeepBound
+    } else {
+        ConnRemoval::LastConn
+    }
 }
 /// 未确认落库的帧放回离线队列。
 async fn release_inflight(state: &Arc<HubState>, user_id: &str, conn_id: ConnId) {
@@ -414,24 +451,35 @@ async fn release_inflight(state: &Arc<HubState>, user_id: &str, conn_id: ConnId)
 }
 /// 用户最后一条连接消失后解绑路由。
 async fn unbind_route(state: &Arc<HubState>, user_id: &str, generation: u64) {
-    let cleared = if generation == 0 {
-        let _ = state
-            .router
-            .routes
-            .unbind_user(user_id, &state.hub_id)
-            .await;
-        true
-    } else {
-        // compare-and-clear：别的连接已经接手时，这里什么都不做
-        state
-            .router
-            .routes
-            .clear_route(user_id, &state.hub_id, generation)
-            .await
-            .unwrap_or(false)
-    };
-    if generation != 0 && !cleared {
-        tracing::info!(hub = %state.hub_id, user = %user_id, "stale route unlink refused: a newer generation holds it");
+    if generation == 0 {
+        // 路由表不支持世代 CAS（如 NATS 旧表）：无法证明这条路由仍属于本连接。
+        // 旧实现回退到无条件 `unbind_user`（且 `let _ =` 吞掉错误），新连接在同一
+        // hub 重连时会被旧连接的收尾误删路由（issue #653 问题 2）。fail-safe：
+        // 不解绑，保留路由行由下次 bind 覆盖或租约/TTL 回收；本地 user_rate 已由
+        // peers 围栏安全清理。
+        tracing::info!(
+            hub = %state.hub_id,
+            user = %user_id,
+            "legacy route table without generations: skip non-CAS unbind (fail-safe)"
+        );
+        return;
+    }
+    // compare-and-clear：别的连接已经接手时，clear_route 返回 false，这里什么都不做。
+    match state
+        .router
+        .routes
+        .clear_route(user_id, &state.hub_id, generation)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::info!(hub = %state.hub_id, user = %user_id, "stale route unlink refused: a newer generation holds it");
+        }
+        Err(err) => {
+            // 断连收尾没有可失败的调用方（连接已在关闭），但错误必须显式记录，
+            // 不能用 unwrap_or(false) 把 I/O 错误伪装成"CAS 拒绝"。
+            eprintln!("[mq-hub] clear route {user_id} failed: {err:#}");
+        }
     }
 }
 /// 主动断开一条连接（G02-09 设备撤销的进程内效果）。先清自己登记的两张表
@@ -583,7 +631,7 @@ async fn handle_receipt(
     Ok(())
 }
 /// 撤回：先撤信箱副本，再让归档裁决（非作者/未知 id 直接丢弃）。
-async fn handle_recall(
+pub(super) async fn handle_recall(
     state: &Arc<HubState>,
     env: &Envelope,
     members: Option<Vec<String>>,
@@ -614,9 +662,15 @@ async fn handle_recall(
             } else {
                 wxlike_message::OwnerType::Group
             };
-            let _ = mailbox
+            // 信箱投影撤回失败必须传播：旧实现 `let _ =` 吞错，PG 投影未撤回却
+            // 继续路由并回成功（issue #653 问题 2）。回滚 seen 占位让客户端可重试。
+            if let Err(err) = mailbox
                 .withdraw((owner, &env.conv_id), &hex::encode(target), &env.sender)
-                .await;
+                .await
+            {
+                state.seen.lock().await.remove(env.msg_id);
+                return Err(err.into());
+            }
         }
     }
     if !permitted {

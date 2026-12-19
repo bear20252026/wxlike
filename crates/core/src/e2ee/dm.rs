@@ -8,6 +8,30 @@ use vodozemac::olm::{Message, OlmMessage, PreKeyMessage, Session, SessionConfig}
 use super::bundle::{parse_pub, PreKeyBundle};
 use super::{Crypto, CryptoError, Result, Sealed, PENDING_WINDOW, SEEN_WINDOW};
 
+/// 设备标识长度上限（字节）。Curve25519 指纹/base64 身份钥为 44 字符，
+/// 128 足以覆盖真实设备 id，同时阻止中继注入超长字符串制造无界 `DmState`。
+pub const DEVICE_ID_MAX_LEN: usize = 128;
+
+/// 严格校验外层未鉴权的 `sender_device` / 设备路由字段（issue #653 问题 5）。
+///
+/// 该字段在 AEAD 之外、可被中继任意改写，因此不能只做非空检查：
+/// * 空或超长 → [`CryptoError::Malformed`]（防无界内存膨胀）；
+/// * 含复合键分隔符 `\u{1f}`、任何控制字符、空白或非 ASCII → 拒绝，
+///   防止注入分隔符伪造 `(user, device)` 复合键、绕过身份钉扎；
+/// * 仅允许 ASCII 可打印字符（base64 字母表 `A-Za-z0-9+/=` 与常见设备
+///   id 字符 `-_.~` 等）。
+///
+/// 校验失败一律 fail-closed，调用方不得回退到旧裸 user 键或猜测设备。
+pub fn validate_device_id(device: &str) -> Result<()> {
+    if device.is_empty() || device.len() > DEVICE_ID_MAX_LEN {
+        return Err(CryptoError::Malformed);
+    }
+    if device.chars().any(|c| !c.is_ascii_graphic()) {
+        return Err(CryptoError::Malformed);
+    }
+    Ok(())
+}
+
 /// Per-peer 1:1 session plus the bookkeeping vodozemac leaves to us:
 /// where each receiving chain stands, what is parked, what already decrypted.
 pub(super) struct DmState {
@@ -98,6 +122,9 @@ impl Crypto {
             // `encrypt_dm_existing`'s no-plaintext rule.
             peer_bundle.verify_for_user(peer_user_id)?;
             let identity = parse_pub(&peer_bundle.identity)?;
+            // 钉扎用规范 base64 编码（与入站 pre_key 的 identity_key().to_base64()
+            // 同一编码），避免原始字符串大小写/填充差异导致误判。
+            let identity_b64 = identity.to_base64();
             let otk = peer_bundle
                 .one_time_keys
                 .first()
@@ -109,7 +136,12 @@ impl Crypto {
                 .account
                 .create_outbound_session(SessionConfig::default(), identity, otk)
                 .map_err(|e| CryptoError::BadKey(e.to_string()))?;
-            self.dm.insert(map_key.to_string(), DmState::new(session));
+            let mut state = DmState::new(session);
+            // #653 问题 5【HIGH】：创建会话即钉扎已验证的对方身份。旧实现留
+            // `peer_identity: None`，后续入站 pre_key 的钉扎检查被跳过，中继
+            // 可注入另一身份的 pre_key 绕过钉扎。此后入站身份不一致必须拒绝。
+            state.peer_identity = Some(identity_b64);
+            self.dm.insert(map_key.to_string(), state);
         }
 
         let state = self.dm.get_mut(map_key).ok_or(CryptoError::NoSession)?;
