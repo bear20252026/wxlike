@@ -610,7 +610,9 @@ mod tests {
             Term::from_field_text(idx.f_conv, "d-a~b"),
             IndexRecordOption::Basic,
         );
-        let top = searcher.search(&q, &TopDocs::with_limit(10)).unwrap();
+        let top = searcher
+            .search(&q, &TopDocs::with_limit(10).order_by_score())
+            .unwrap();
         assert!(!top.is_empty());
         for (_, addr) in top {
             let doc: tantivy::TantivyDocument = searcher.doc(addr).unwrap();
@@ -675,7 +677,7 @@ mod tests {
             .submit("d-a~b", 1, "alice", "async indexed text".to_string())
             .unwrap();
         // 查询端只读副本轮询等待后台线程提交可见
-        let mut reader = SearchIndex::open_query(&dir).unwrap();
+        let reader = SearchIndex::open_query(&dir).unwrap();
         let mut indexed = false;
         for _ in 0..100 {
             std::thread::sleep(std::time::Duration::from_millis(20));
