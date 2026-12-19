@@ -28,7 +28,10 @@ use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
 
 use crate::model::{channel_class_of, BodyKind, ChannelClass, MailError, MailMessage, OwnerType};
-use crate::ConvPrefs;
+use crate::{
+    ConvPrefs, ConversationCursor, ConversationFilter, ConversationPage, ConversationRow,
+    ConversationScope, MAX_SCOPE_CONVERSATIONS,
+};
 
 /// mailbox SELECT 列顺序，必须与 [`row_to_mail`] 的下标一致（同 SQLite `MAIL_COLS`）。
 const MAIL_COLS: &str = "seq, msg_id, sender, type_id, payload, sent_at_ms, withdrawn, \
@@ -45,6 +48,9 @@ const FETCH_AFTER_MAX: i64 = 1000;
 
 /// `fetch_before` 单次拉取上限（对齐 SQLite clamp 1..=200）。
 const FETCH_BEFORE_MAX: i64 = 200;
+
+/// 会话列表单页上限（对齐 SQLite `MAX_PAGE`）。
+const CONVERSATIONS_PAGE_MAX: usize = 200;
 
 /// mailbox 行尾两列的下标（前 10 列就地读取），与 SQLite `row_to_mail` 对齐。
 const C_MAIL_RECALLED: usize = 10;
@@ -426,6 +432,170 @@ impl PgMessageStore {
         tx.commit().await?;
         Ok(prefs)
     }
+
+    /// 会话列表（keyset 分页 + 过滤 + 成员范围），PG 账号级安全子集。
+    ///
+    /// 与 SQLite [`MessageStore::conversations`] 的差异（如实登记）：PG 目前没有
+    /// 设备本地的 `session_unread_flag`（手动未读基线）与 `session_local_delete`
+    /// （本机删除墓碑 / 恢复窗口），故这两个设备本地字段在 PG 结果中取默认值
+    /// （`manual_unread = 0`、`local_delete_status = None`、`recover_until_ms = None`）；
+    /// 账号级字段（置顶 / 免打扰 / 归档 / 隐藏 / 偏好版本 / 清空水位 / 已读未读）由
+    /// `conversation_projection` + `conversation_pref` + `conversation_clear` +
+    /// `read_cursor` 四表 JOIN 得出，语义与 SQLite 一致。
+    ///
+    /// 只读本方法已有的 PG 表（M019/M020 迁移），不新增迁移；PG 全栈启动仍被
+    /// `ensure_stack_message_backend` 拦截（W1d net 写路径未完成），本方法目前由
+    /// env-gated 集成测试覆盖。
+    pub async fn conversations(
+        &self,
+        user: &str,
+        scope: ConversationScope<'_>,
+        filter: ConversationFilter,
+        after: Option<&ConversationCursor>,
+        limit: usize,
+    ) -> PgResult<ConversationPage> {
+        let limit = limit.clamp(1, CONVERSATIONS_PAGE_MAX) as i64;
+
+        let scope_ids = conversations_scope_ids(scope)?;
+        let sql = build_conversations_sql(&scope_ids);
+
+        let cur_pin = after.map(|c| c.pinned as i64);
+        let cur_at = after.map(|c| c.last_at_ms as i64);
+        let cur_conv = after.map(|c| c.conv_id.clone());
+
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(user)
+            .bind(filter.archived.map(i64::from))
+            .bind(filter.pinned.map(i64::from))
+            .bind(filter.muted.map(i64::from))
+            .bind(i64::from(filter.include_hidden))
+            .bind(cur_pin)
+            .bind(cur_at)
+            .bind(cur_conv);
+        if let Some(ids) = &scope_ids {
+            for id in ids {
+                query = query.bind(id.clone());
+            }
+        }
+        query = query.bind(limit + 1);
+
+        let rows = query.fetch_all(&self.pool).await?;
+        conversation_page_from_rows(rows, limit)
+    }
+}
+
+/// 校验并归一化会话成员范围：`All` → `None`；`Only(ids)` → 克隆的 `Some(ids)`，
+/// 超 `MAX_SCOPE_CONVERSATIONS` 报通道参数错误（对齐 SQLite）。
+fn conversations_scope_ids(scope: ConversationScope<'_>) -> PgResult<Option<Vec<String>>> {
+    match scope {
+        ConversationScope::All => Ok(None),
+        ConversationScope::Only(ids) => {
+            if ids.len() > MAX_SCOPE_CONVERSATIONS {
+                return Err(PgMessageError::Channel(MailError::InvalidInput(
+                    "conversation scope is too large",
+                )));
+            }
+            Ok(Some(ids.to_vec()))
+        }
+    }
+}
+
+/// 构造会话列表查询 SQL：固定 `$1..$8`（user + 过滤 + keyset 游标），
+/// 按成员范围追加 `IN` 占位符，末尾 `LIMIT` 取 limit+1 判 has_more。
+fn build_conversations_sql(scope_ids: &Option<Vec<String>>) -> String {
+    let mut sql = String::from(
+        "SELECT c.conv_id, c.owner_type, c.last_seq, c.last_at_ms, c.last_sender, \
+         c.last_type, c.preview, c.member_count, c.last_withdrawn, \
+         COALESCE(p.pinned,0), COALESCE(p.muted,0), COALESCE(p.archived,0), \
+         COALESCE(p.hidden,0), COALESCE(p.version,0), COALESCE(cl.cleared_before_seq,0), \
+         GREATEST(CASE WHEN c.last_seq > GREATEST(COALESCE(rc.last_ack_seq,0), \
+             COALESCE(cl.cleared_before_seq,0)) \
+             THEN c.last_seq - GREATEST(COALESCE(rc.last_ack_seq,0), \
+             COALESCE(cl.cleared_before_seq,0)) ELSE 0::bigint END, 0::bigint) AS unread \
+         FROM conversation_projection c \
+         LEFT JOIN conversation_pref p ON p.conv_id = c.conv_id AND p.user_id = $1 \
+         LEFT JOIN conversation_clear cl ON cl.conv_id = c.conv_id AND cl.user_id = $1 \
+         LEFT JOIN read_cursor rc ON rc.owner_type = c.owner_type AND rc.owner_id = c.conv_id \
+             AND rc.user_id = $1 \
+         WHERE c.deleted = 0 \
+           AND ($2 IS NULL OR COALESCE(p.archived,0) = $2) \
+           AND ($3 IS NULL OR COALESCE(p.pinned,0) = $3) \
+           AND ($4 IS NULL OR COALESCE(p.muted,0) = $4) \
+           AND ($5 = 1 OR COALESCE(p.hidden,0) = 0) \
+           AND ($6 IS NULL OR (COALESCE(p.pinned,0), c.last_at_ms, c.conv_id) < ($6,$7,$8))",
+    );
+
+    let mut next_param = 9;
+    if let Some(ids) = scope_ids {
+        if !ids.is_empty() {
+            let placeholders: Vec<String> = (0..ids.len())
+                .map(|i| format!("${}", next_param + i))
+                .collect();
+            sql.push_str(" AND c.conv_id IN (");
+            sql.push_str(&placeholders.join(","));
+            sql.push(')');
+            next_param += ids.len();
+        } else {
+            // 空成员范围：显式空集，避免 IN () 语法错误。
+            sql.push_str(" AND FALSE");
+        }
+    }
+    sql.push_str(" ORDER BY COALESCE(p.pinned,0) DESC, c.last_at_ms DESC, c.conv_id DESC");
+    sql.push_str(&format!(" LIMIT ${next_param}"));
+    sql
+}
+
+/// 解码一行会话投影（列序与 [`build_conversations_sql`] 的 SELECT 一致）。
+/// 设备本地手动未读 / 本机删除墓碑在 PG 暂缺，取默认值。
+fn decode_conversation_row(row: &sqlx::postgres::PgRow) -> PgResult<ConversationRow> {
+    let last_seq = row.try_get::<i64, _>(2)?.max(0) as u64;
+    let unread = row.try_get::<i64, _>(15)?.max(0) as u64;
+    Ok(ConversationRow {
+        conv_id: row.try_get::<String, _>(0)?,
+        owner_type: row.try_get::<String, _>(1)?,
+        last_seq,
+        last_at_ms: row.try_get::<i64, _>(3)?.max(0) as u64,
+        last_sender: row.try_get::<String, _>(4)?,
+        last_type: row.try_get::<String, _>(5)?,
+        preview: row.try_get::<String, _>(6)?,
+        member_count: row.try_get::<i64, _>(7)?.max(0) as u64,
+        last_withdrawn: row.try_get::<i64, _>(8)? != 0,
+        pinned: row.try_get::<i64, _>(9)? != 0,
+        muted: row.try_get::<i64, _>(10)? != 0,
+        archived: row.try_get::<i64, _>(11)? != 0,
+        hidden: row.try_get::<i64, _>(12)? != 0,
+        pref_version: row.try_get::<i64, _>(13)?.max(0) as u64,
+        cleared_before_seq: row.try_get::<i64, _>(14)?.max(0) as u64,
+        unread,
+        manual_unread: 0,
+        local_delete_status: None,
+        recover_until_ms: None,
+    })
+}
+
+/// 把查询行转成分页结果：多取一条判 has_more，截断后生成 keyset 下一页游标。
+fn conversation_page_from_rows(
+    rows: Vec<sqlx::postgres::PgRow>,
+    limit: i64,
+) -> PgResult<ConversationPage> {
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        items.push(decode_conversation_row(row)?);
+    }
+    let has_more = items.len() > limit as usize;
+    if has_more {
+        items.truncate(limit as usize);
+    }
+    let next = if has_more {
+        items.last().map(|r| ConversationCursor {
+            pinned: r.pinned,
+            last_at_ms: r.last_at_ms,
+            conv_id: r.conv_id.clone(),
+        })
+    } else {
+        None
+    };
+    Ok(ConversationPage { items, next })
 }
 
 /// PG 唯一约束冲突（SQLSTATE 23505）判定，用于 msg_id 去重。

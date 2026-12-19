@@ -99,12 +99,15 @@ echo "PG-PLATFORM-TESTS: OK"
 # server identity_mount HTTP 链路（真实 PG）：
 #   pg_identity_http    —— QR 建票→绑定→轮询→刷新旋转/重放撤销；
 #   pg_identity_sms_qr —— SMS challenge/verify 端口往返 + HTTP fail-closed/冷却，
-#                          qr_exchange→平台 session 签发 + refresh 轮换/重放吊销。
+#                          qr_exchange→平台 session 签发 + refresh 轮换/重放吊销；
+#   pg_message_wiring  —— 组合根 PG 读端口装配 + head/fetch/seq_of/conversations 分派；
+#   pg_dual_instance   —— 两个 PG 实例（连接池/端口）共享同一库的无状态分裂：
+#                          跨实例写读、ack 共享、并发追加无重复 seq。
 # 复用同一 WXLIKE_TEST_PG_URL 与已迁移库；只跑 server 集成测试二进制里的 postgres_
 # 族。0 选中 / 0 执行 / 失败同样判失败，避免 env-gated 测试被静默跳过。
 # ---------------------------------------------------------------------------
 SERVER_LOG_FILE="$(mktemp -t pg-server-tests.XXXXXX.log)"
-SERVER_BINARIES=(pg_identity_http pg_identity_sms_qr pg_message_wiring)
+SERVER_BINARIES=(pg_identity_http pg_identity_sms_qr pg_message_wiring pg_dual_instance)
 SERVER_CARGO_RC=0
 
 echo "PG-SERVER-TESTS: running cargo test -p wxlike-server --test ${SERVER_BINARIES[*]} on ${MASKED_URL}"

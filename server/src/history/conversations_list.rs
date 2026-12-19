@@ -93,11 +93,10 @@ pub(crate) async fn list(
         })));
     }
 
-    // W1b 边界：`conversations` 列表（ConversationPage/keyset 游标）尚未进入
-    // `MessageStorePort`（PG `PgMessageStore` 暂无该方法），仍走具体 SQLite 信箱；
-    // 待 W1c 平台投影/会话列表端口化后再切到 `deps.message_port`。
+    // 会话列表已进入 `MessageStorePort`：SQLite 适配器委托同一
+    // `MessageStore::conversations`（默认路径行为不变），PG 走账号级安全子集。
     let page = deps
-        .mailbox
+        .message_port
         .conversations(
             &authed.user_id,
             ConversationScope::Only(&allowed),
@@ -105,6 +104,7 @@ pub(crate) async fn list(
             after.as_ref(),
             limit,
         )
+        .await
         .map_err(|e| {
             tracing::error!(error = %e, "conversations list failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
