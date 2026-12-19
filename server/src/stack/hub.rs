@@ -18,9 +18,9 @@ pub(crate) async fn build_hub(
     opts: &StackOptions,
     router: wxlike_mq::MqRouter,
     store: &Arc<Store>,
-    // W1d：hub 写路径只依赖后端中立端口；SQLite 默认由组合根把共享
-    // `MessageStore` 包成 `Arc<dyn MessageStorePort>` 传入（与 history 读端口同源），
-    // 未来 PG 组合根可直接传 `PgMessageStore` 的端口，hub 无需改动。
+    // W1d：hub 写路径只依赖后端中立端口。SQLite 默认由组合根把共享
+    // `MessageStore` 包成 `Arc<dyn MessageStorePort>` 传入（与 history 读端口同源）；
+    // PG 模式由组合根传 `PgMessageStore` 的原生端口，hub 无需按后端分支改动。
     mailbox: Arc<dyn wxlike_message::MessageStorePort>,
     offline: Arc<dyn wxlike_net::offline::OfflineStore>,
     platform: &PlatformState,

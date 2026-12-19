@@ -2,7 +2,7 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::{offload, offload_api};
+use crate::db::offload;
 use crate::error::{ApiError, PlatformError};
 use crate::extract::ApiJson;
 use crate::PlatformState;
@@ -165,10 +165,10 @@ async fn send_channel_message(
         .unwrap_or_else(|| "text".to_string())
         .to_string();
     let text = body.text.clone();
-    let (seq, msg_id) = offload(&platform, move |p| {
-        p.send_channel_message(&id, &actor, &kind, &text)
-    })
-    .await?;
+    // W1c：send_channel_message 已 async 化（端口 append 内部自行 offload）。
+    let (seq, msg_id) = platform
+        .send_channel_message(&id, &actor, &kind, &text)
+        .await?;
     Ok(Json(serde_json::json!({ "seq": seq, "msg_id": msg_id })))
 }
 
@@ -207,10 +207,10 @@ async fn fetch_channel_messages(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
     let limit = q.limit.unwrap_or(50);
-    let (rows, next) = offload(&platform, move |p| {
-        p.fetch_channel_messages(&id, &actor, q.after_seq, limit)
-    })
-    .await?;
+    // W1c：fetch_channel_messages 已 async 化（端口 fetch）。
+    let (rows, next) = platform
+        .fetch_channel_messages(&id, &actor, q.after_seq, limit)
+        .await?;
     Ok(Json(serde_json::json!({
         "messages": rows.into_iter().map(|m| serde_json::json!({
             "seq": m.seq, "sender": m.sender, "text": m.payload,
@@ -257,10 +257,10 @@ async fn create_thread(
     let actor = authed.user_id.clone();
     let title = body.title;
     let root_seq = body.root_seq;
-    let thread = offload(&platform, move |p| {
-        p.create_thread(&id, &actor, root_seq, &title)
-    })
-    .await?;
+    // W1c：create_thread 已 async 化（端口 head_seq）。
+    let thread = platform
+        .create_thread(&id, &actor, root_seq, &title)
+        .await?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "thread_id": thread })),
@@ -286,14 +286,14 @@ async fn create_thread_in_community(
     let actor = authed.user_id.clone();
     let title = body.title;
     let root_seq = body.root_seq;
-    let thread = offload_api(&platform, move |p| {
-        if p.channel_community(&channel)?.as_deref() != Some(id.as_str()) {
-            return Err(PlatformError::NotFound.into());
-        }
-        p.create_thread(&channel, &actor, root_seq, &title)
-            .map_err(ApiError::from)
-    })
-    .await?;
+    let belongs = platform.channel_community(&channel)?;
+    if belongs.as_deref() != Some(id.as_str()) {
+        return Err(ApiError::from(PlatformError::NotFound));
+    }
+    // W1c：create_thread 已 async 化（端口 head_seq），鉴权读保留同步直调。
+    let thread = platform
+        .create_thread(&channel, &actor, root_seq, &title)
+        .await?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "thread_id": thread })),

@@ -24,17 +24,26 @@
 //! 方向 2 写路径安全子集（#571 RFC）：`append`（事务 + owner_seq + 投影）、
 //! `withdraw`（作者校验 + mailbox_change 版本事件 + 最新消息投影刷新）、
 //! `members`（member_snapshot 升序全量名单）、`stored_ack`（device_cursor 单调
-//! UPSERT + 同事务推进 delivery_task）。以上均由 M019/M020 既有表支撑，不新增迁移。
+//! UPSERT + 同事务推进 delivery_task）。以上均由 M019/M020 既有表支撑。
+//! 会话列表 `conversations` 另由 M030（G03/0003）的 `session_unread_flag` /
+//! `session_local_delete` 两表支撑设备本地手动未读基线与本机删除恢复窗口，
+//! 并提供 `session_mark_unread` / `session_clear_unread_flag` / `session_local_delete`
+//! / `session_restore_local` / `session_local_delete_get` / `session_list_deleted`
+//! / `session_purge_expired_local_deletes` 原生方法（尚未挂 MessageStorePort）。
 //! 仍留后续批次：`changes` 变更事件流读取、`withdraw_as` / 时间窗撤回、
-//! 成员变更入账（member_log）、conversation_clear 写路径与 W1d/W1c 接线。
+//! 成员变更入账（member_log）、conversation_clear 写路径、session_* 方法接入端口
+//! 与 W1d/W1c 接线。
 
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
 
-use crate::model::{channel_class_of, BodyKind, ChannelClass, MailError, MailMessage, OwnerType};
+use crate::model::{
+    channel_class_of, BodyKind, ChannelClass, MailChange, MailError, MailMessage, MemberChange,
+    OwnerType,
+};
 use crate::{
     ConvPrefs, ConversationCursor, ConversationFilter, ConversationPage, ConversationRow,
-    ConversationScope, MAX_SCOPE_CONVERSATIONS,
+    ConversationScope, LocalDeleteState, DELETE_RECOVER_WINDOW_MS, MAX_SCOPE_CONVERSATIONS,
 };
 
 /// mailbox SELECT 列顺序，必须与 [`row_to_mail`] 的下标一致（同 SQLite `MAIL_COLS`）。
@@ -55,6 +64,9 @@ const FETCH_BEFORE_MAX: i64 = 200;
 
 /// 会话列表单页上限（对齐 SQLite `MAX_PAGE`）。
 const CONVERSATIONS_PAGE_MAX: usize = 200;
+
+/// 变更事件 / 成员增量单次拉取上限（对齐 SQLite `changes` / `member_changes_since` clamp 1..=1000）。
+const CHANGE_PAGE_MAX: i64 = 1000;
 
 /// mailbox 行尾两列的下标（前 10 列就地读取），与 SQLite `row_to_mail` 对齐。
 const C_MAIL_RECALLED: usize = 10;
@@ -295,7 +307,7 @@ impl PgMessageStore {
         Ok(seq.map(|v| v.max(0) as u64))
     }
 
-    /// 断线重连缺口提示（对齐 SQLite [`MessageStore::sync_hint`]）。
+    /// 断线重连缺口提示（对齐 SQLite `MessageStore::sync_hint`）。
     ///
     /// 属主解析顺序与 SQLite 事务内 `owner_type_of` 一致：先查
     /// `conversation_projection.owner_type`（会话投影在消息写入时即建立），
@@ -492,19 +504,22 @@ impl PgMessageStore {
         Ok(prefs)
     }
 
-    /// 会话列表（keyset 分页 + 过滤 + 成员范围），PG 账号级安全子集。
+    /// 会话列表（keyset 分页 + 过滤 + 成员范围），PG 账号级 + 设备本地语义。
     ///
-    /// 与 SQLite [`MessageStore::conversations`] 的差异（如实登记）：PG 目前没有
-    /// 设备本地的 `session_unread_flag`（手动未读基线）与 `session_local_delete`
-    /// （本机删除墓碑 / 恢复窗口），故这两个设备本地字段在 PG 结果中取默认值
-    /// （`manual_unread = 0`、`local_delete_status = None`、`recover_until_ms = None`）；
-    /// 账号级字段（置顶 / 免打扰 / 归档 / 隐藏 / 偏好版本 / 清空水位 / 已读未读）由
+    /// 与 SQLite `MessageStore::conversations` 逐字段对齐：在
     /// `conversation_projection` + `conversation_pref` + `conversation_clear` +
-    /// `read_cursor` 四表 JOIN 得出，语义与 SQLite 一致。
+    /// `read_cursor` 四表 LEFT JOIN 基础上，再 LEFT JOIN `session_unread_flag uf`
+    /// 与 `session_local_delete sd`（按 conv_id + user_id）：
+    /// * `manual_unread` 由 `last_seq - uf.manual_unread_seq` 饱和减法得到，
+    ///   列表 `unread` 用 `GREATEST(派生未读, 手动基线差值)` 叠加；
+    /// * 默认列表（`include_deleted=false`）隐藏恢复窗口内的本机删除墓碑
+    ///   （`sd.status='deleted' AND recover_until_ms > now`），过期墓碑与
+    ///   `restored` 行照常返回；`local_delete_status` / `recover_until_ms` 透传。
     ///
-    /// 只读本方法已有的 PG 表（M019/M020 迁移），不新增迁移；PG 全栈启动仍被
-    /// `ensure_stack_message_backend` 拦截（W1d net 写路径未完成），本方法目前由
-    /// env-gated 集成测试覆盖。
+    /// 本方法固定走默认主列表（隐藏窗口内本机删除）；回收站视图用
+    /// [`Self::conversations_managed`]。PG 全栈启动仍被 `ensure_stack_message_backend`
+    /// 拦截（W1d net 写路径 / W1c platform 投影未完成），本方法目前由 env-gated
+    /// 集成测试覆盖；两表由 M030（G03/0003）迁移建立。
     pub async fn conversations(
         &self,
         user: &str,
@@ -512,6 +527,35 @@ impl PgMessageStore {
         filter: ConversationFilter,
         after: Option<&ConversationCursor>,
         limit: usize,
+    ) -> PgResult<ConversationPage> {
+        self.conversations_inner(user, scope, filter, after, limit, false)
+            .await
+    }
+
+    /// 桌面会话管理列表：`include_deleted=true` 时返回恢复窗口内的本机删除会话
+    /// （回收站）；默认列表隐藏它们。其余排序 / 未读 / 分页与 [`Self::conversations`]
+    /// 一致，对齐 SQLite `MessageStore::conversations_managed`。
+    pub async fn conversations_managed(
+        &self,
+        user: &str,
+        scope: ConversationScope<'_>,
+        filter: ConversationFilter,
+        after: Option<&ConversationCursor>,
+        limit: usize,
+        include_deleted: bool,
+    ) -> PgResult<ConversationPage> {
+        self.conversations_inner(user, scope, filter, after, limit, include_deleted)
+            .await
+    }
+
+    async fn conversations_inner(
+        &self,
+        user: &str,
+        scope: ConversationScope<'_>,
+        filter: ConversationFilter,
+        after: Option<&ConversationCursor>,
+        limit: usize,
+        include_deleted: bool,
     ) -> PgResult<ConversationPage> {
         let limit = limit.clamp(1, CONVERSATIONS_PAGE_MAX) as i64;
 
@@ -521,6 +565,7 @@ impl PgMessageStore {
         let cur_pin = after.map(|c| c.pinned as i64);
         let cur_at = after.map(|c| c.last_at_ms as i64);
         let cur_conv = after.map(|c| c.conv_id.clone());
+        let now = wxlike_core::types::now_ms() as i64;
 
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(user)
@@ -536,158 +581,14 @@ impl PgMessageStore {
                 query = query.bind(id.clone());
             }
         }
-        query = query.bind(limit + 1);
+        // 作用域占位符之后依次绑定 include_deleted、now，最后是 limit+1（多取一条判 has_more）。
+        query = query
+            .bind(i64::from(include_deleted))
+            .bind(now)
+            .bind(limit + 1);
 
         let rows = query.fetch_all(&self.pool).await?;
         conversation_page_from_rows(rows, limit)
-    }
-
-    /// 作者本人撤回（对齐 SQLite [`MessageStore::withdraw`]，无时间窗 legacy 入口）。
-    ///
-    /// 同属主 + 同 `msg_id` + `sender = actor` 且 `withdrawn = 0` 的行才允许撤回；
-    /// 不存在 / 非作者 / 已撤回统一返回 [`PgMessageError::Channel`] 包裹的
-    /// [`MailError::WithdrawRefused`]（与 SQLite 错误归一到同一变体）。
-    ///
-    /// 同一事务内：条件 UPDATE 置 `withdrawn=1, recalled_at_ms` → 写 `mailbox_change`
-    /// （version 走 `owner_seq` 的 `#change` 独立序列，对齐 SQLite `bump_change`）→
-    /// 若被撤的是属主当前最新消息则刷新 `conversation_projection`（预览清空、
-    /// `last_withdrawn=1`）。并发重复撤回由条件 UPDATE 的 `rows_affected == 1` 兜底，
-    /// 0 行时整体回滚，不写事件、不刷投影。
-    pub async fn withdraw(
-        &self,
-        owner: (OwnerType, &str),
-        msg_id: &str,
-        actor: &str,
-    ) -> PgResult<()> {
-        let (ot, oid) = (owner.0.as_str(), owner.1);
-        let now = wxlike_core::types::now_ms() as i64;
-        let mut tx = self.pool.begin().await?;
-
-        // 作者 + 未撤回前置校验（对齐 SQLite SELECT ... sender=? AND withdrawn=0）。
-        let candidate: Option<i64> = sqlx::query_scalar(
-            "SELECT sent_at_ms FROM mailbox
-              WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
-                AND sender = $4 AND withdrawn = 0",
-        )
-        .bind(ot)
-        .bind(oid)
-        .bind(msg_id)
-        .bind(actor)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if candidate.is_none() {
-            return Err(PgMessageError::Channel(MailError::WithdrawRefused));
-        }
-
-        let touched = sqlx::query(
-            "UPDATE mailbox SET withdrawn = 1, recalled_at_ms = $5
-              WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
-                AND sender = $4 AND withdrawn = 0",
-        )
-        .bind(ot)
-        .bind(oid)
-        .bind(msg_id)
-        .bind(actor)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if touched != 1 {
-            // 并发重复撤回：条件更新 0 行，回滚整个事务（不写事件/投影）。
-            return Err(PgMessageError::Channel(MailError::WithdrawRefused));
-        }
-
-        bump_change_pg(&mut tx, ot, oid, msg_id, "recall", actor, now).await?;
-        refresh_projection_after_recall_pg(&mut tx, ot, oid, msg_id, now).await?;
-
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// 属主全部成员（对齐 SQLite [`MessageStore::members`]）：读 `member_snapshot`，
-    /// 按 `user_id` 升序返回服务端扇出完整名单（不分页）；空表返回空 `Vec`。
-    pub async fn members(&self, owner: (OwnerType, &str)) -> PgResult<Vec<String>> {
-        let (ot, oid) = (owner.0.as_str(), owner.1);
-        let rows = sqlx::query(
-            "SELECT user_id FROM member_snapshot
-              WHERE owner_type = $1 AND owner_id = $2 ORDER BY user_id",
-        )
-        .bind(ot)
-        .bind(oid)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut members = Vec::with_capacity(rows.len());
-        for row in &rows {
-            members.push(row.try_get::<String, _>(0)?);
-        }
-        Ok(members)
-    }
-
-    /// 设备持久化确认（对齐 SQLite [`MessageStore::stored_ack`]）。
-    ///
-    /// `seq = 0` 恒返回 `false` 且不落库（0 不是游标）。否则同一事务内：
-    /// 1. `device_cursor` 单行 UPSERT：首次插入 `version=1`；冲突时仅当
-    ///    `EXCLUDED.stored_cursor > device_cursor.stored_cursor` 才前进，
-    ///    `stored_cursor` / `read_cursor` 取 GREATEST（read 游标不被 stored ack 回退），
-    ///    `version = version + 1`；陈旧/重复时 `WHERE` 不成立、`RETURNING` 无行 → `false`。
-    /// 2. 前进时把该用户、该设备（含通配 `target_device = '*'`）尚未 `stored` 的
-    ///    投递任务，按 `mailbox.owner_id = conv_id AND seq <= seq` 推进到 `stored`
-    ///    （与 SQLite 同一条 UPDATE 语义，仅占位符风格不同）。
-    pub async fn stored_ack(
-        &self,
-        user: &str,
-        device_id: &str,
-        conv_id: &str,
-        seq: u64,
-    ) -> PgResult<bool> {
-        if seq == 0 {
-            return Ok(false);
-        }
-        let now = wxlike_core::types::now_ms() as i64;
-        let seq_i64 = i64::try_from(seq).unwrap_or(i64::MAX);
-        let mut tx = self.pool.begin().await?;
-
-        let advanced = sqlx::query(
-            "INSERT INTO device_cursor(device_id, conv_id, stored_cursor, read_cursor, version, updated_at)
-             VALUES ($1, $2, $3, 0, 1, $4)
-             ON CONFLICT (device_id, conv_id) DO UPDATE SET
-                 stored_cursor = GREATEST(device_cursor.stored_cursor, EXCLUDED.stored_cursor),
-                 read_cursor = GREATEST(device_cursor.read_cursor, EXCLUDED.read_cursor),
-                 version = device_cursor.version + 1,
-                 updated_at = EXCLUDED.updated_at
-             WHERE EXCLUDED.stored_cursor > device_cursor.stored_cursor
-             RETURNING 1",
-        )
-        .bind(device_id)
-        .bind(conv_id)
-        .bind(seq_i64)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        let advanced = advanced == 1;
-
-        if advanced {
-            sqlx::query(
-                "UPDATE delivery_task
-                    SET state = 'stored', lease_owner = NULL, lease_until = 0, updated_at = $4
-                  WHERE target_user = $1
-                    AND (target_device = '*' OR target_device = $2)
-                    AND state <> 'stored'
-                    AND msg_id IN (SELECT msg_id FROM mailbox
-                                    WHERE owner_id = $3 AND seq <= $5)",
-            )
-            .bind(user)
-            .bind(device_id)
-            .bind(conv_id)
-            .bind(now)
-            .bind(seq_i64)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        tx.commit().await?;
-        Ok(advanced)
     }
 }
 
@@ -708,22 +609,34 @@ fn conversations_scope_ids(scope: ConversationScope<'_>) -> PgResult<Option<Vec<
 }
 
 /// 构造会话列表查询 SQL：固定 `$1..$8`（user + 过滤 + keyset 游标），
-/// 按成员范围追加 `IN` 占位符，末尾 `LIMIT` 取 limit+1 判 has_more。
+/// 按成员范围追加 `IN` 占位符，随后追加 `include_deleted` / `now` 两个绑定参数，
+/// 末尾 `LIMIT` 取 limit+1 判 has_more。
+///
+/// 列序与 SQLite `LIST_COLUMNS` + `LIST_UNREAD` 对齐：0-14 基础列，
+/// 15 `uf.manual_unread_seq`，16 `sd.status`，17 `sd.recover_until_ms`，18 `unread`。
 fn build_conversations_sql(scope_ids: &Option<Vec<String>>) -> String {
     let mut sql = String::from(
         "SELECT c.conv_id, c.owner_type, c.last_seq, c.last_at_ms, c.last_sender, \
          c.last_type, c.preview, c.member_count, c.last_withdrawn, \
          COALESCE(p.pinned,0), COALESCE(p.muted,0), COALESCE(p.archived,0), \
          COALESCE(p.hidden,0), COALESCE(p.version,0), COALESCE(cl.cleared_before_seq,0), \
-         GREATEST(CASE WHEN c.last_seq > GREATEST(COALESCE(rc.last_ack_seq,0), \
-             COALESCE(cl.cleared_before_seq,0)) \
-             THEN c.last_seq - GREATEST(COALESCE(rc.last_ack_seq,0), \
-             COALESCE(cl.cleared_before_seq,0)) ELSE 0::bigint END, 0::bigint) AS unread \
+         uf.manual_unread_seq, sd.status, sd.recover_until_ms, \
+         GREATEST( \
+           CASE WHEN c.last_seq > GREATEST(COALESCE(rc.last_ack_seq,0), \
+               COALESCE(cl.cleared_before_seq,0)) \
+                THEN c.last_seq - GREATEST(COALESCE(rc.last_ack_seq,0), \
+               COALESCE(cl.cleared_before_seq,0)) ELSE 0::bigint END, \
+           CASE WHEN uf.manual_unread_seq IS NOT NULL \
+                THEN GREATEST(0::bigint, c.last_seq - uf.manual_unread_seq) \
+                ELSE 0::bigint END \
+         ) AS unread \
          FROM conversation_projection c \
          LEFT JOIN conversation_pref p ON p.conv_id = c.conv_id AND p.user_id = $1 \
          LEFT JOIN conversation_clear cl ON cl.conv_id = c.conv_id AND cl.user_id = $1 \
          LEFT JOIN read_cursor rc ON rc.owner_type = c.owner_type AND rc.owner_id = c.conv_id \
              AND rc.user_id = $1 \
+         LEFT JOIN session_unread_flag uf ON uf.conv_id = c.conv_id AND uf.user_id = $1 \
+         LEFT JOIN session_local_delete sd ON sd.conv_id = c.conv_id AND sd.user_id = $1 \
          WHERE c.deleted = 0 \
            AND ($2 IS NULL OR COALESCE(p.archived,0) = $2) \
            AND ($3 IS NULL OR COALESCE(p.pinned,0) = $3) \
@@ -747,16 +660,31 @@ fn build_conversations_sql(scope_ids: &Option<Vec<String>>) -> String {
             sql.push_str(" AND FALSE");
         }
     }
+    // 本机删除过滤（与 SQLite list_page_query 逐字等价）：include_deleted=1（回收站）
+    // 放行全部；否则仅当无墓碑 / 非 deleted / 已过恢复窗口时返回。
+    sql.push_str(&format!(
+        " AND (${} = 1 OR sd.status IS NULL OR sd.status <> 'deleted' \
+         OR sd.recover_until_ms <= ${})",
+        next_param,
+        next_param + 1
+    ));
+    next_param += 2;
+
     sql.push_str(" ORDER BY COALESCE(p.pinned,0) DESC, c.last_at_ms DESC, c.conv_id DESC");
     sql.push_str(&format!(" LIMIT ${next_param}"));
     sql
 }
 
 /// 解码一行会话投影（列序与 [`build_conversations_sql`] 的 SELECT 一致）。
-/// 设备本地手动未读 / 本机删除墓碑在 PG 暂缺，取默认值。
+/// 15=手动未读基线 seq，16=本机删除状态，17=恢复截止时间，18=叠加后的未读。
 fn decode_conversation_row(row: &sqlx::postgres::PgRow) -> PgResult<ConversationRow> {
     let last_seq = row.try_get::<i64, _>(2)?.max(0) as u64;
-    let unread = row.try_get::<i64, _>(15)?.max(0) as u64;
+    let manual_seq = row.try_get::<Option<i64>, _>(15)?;
+    // 与 SQLite row_to_conversation 一致：manual_unread = last_seq - 基线（饱和减法）。
+    let manual_unread = manual_seq
+        .map(|seq| last_seq.saturating_sub(seq.max(0) as u64))
+        .unwrap_or(0);
+    let unread = row.try_get::<i64, _>(18)?.max(0) as u64;
     Ok(ConversationRow {
         conv_id: row.try_get::<String, _>(0)?,
         owner_type: row.try_get::<String, _>(1)?,
@@ -774,9 +702,9 @@ fn decode_conversation_row(row: &sqlx::postgres::PgRow) -> PgResult<Conversation
         pref_version: row.try_get::<i64, _>(13)?.max(0) as u64,
         cleared_before_seq: row.try_get::<i64, _>(14)?.max(0) as u64,
         unread,
-        manual_unread: 0,
-        local_delete_status: None,
-        recover_until_ms: None,
+        manual_unread,
+        local_delete_status: row.try_get::<Option<String>, _>(16)?,
+        recover_until_ms: row.try_get::<Option<i64>, _>(17)?.map(|v| v.max(0) as u64),
     })
 }
 
@@ -882,111 +810,5 @@ async fn touch_projection(conn: &mut PgConnection, p: &ProjectionWrite<'_>) -> P
     Ok(())
 }
 
-/// PG 版变更事件 version 单点分配（对齐 SQLite `bump_change`）：
-/// 独立 `owner_seq` 行（`owner_id` 加 `#change` 后缀）原子 +1 并 `RETURNING`，
-/// 再向 `mailbox_change` 写一行；version 空间与消息 seq 分离。
-async fn bump_change_pg(
-    conn: &mut PgConnection,
-    ot: &str,
-    oid: &str,
-    msg_id: &str,
-    kind: &str,
-    actor: &str,
-    now: i64,
-) -> PgResult<i64> {
-    let version: i64 = sqlx::query_scalar(
-        "INSERT INTO owner_seq(owner_type, owner_id, seq) VALUES ($1, $2 || '#change', 1)
-         ON CONFLICT (owner_type, owner_id)
-         DO UPDATE SET seq = owner_seq.seq + 1
-         RETURNING seq",
-    )
-    .bind(ot)
-    .bind(oid)
-    .fetch_one(&mut *conn)
-    .await?;
-
-    sqlx::query(
-        "INSERT INTO mailbox_change(owner_type, owner_id, version, msg_id, kind, actor, at_ms)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(ot)
-    .bind(oid)
-    .bind(version)
-    .bind(msg_id)
-    .bind(kind)
-    .bind(actor)
-    .bind(now)
-    .execute(&mut *conn)
-    .await?;
-    Ok(version)
-}
-
-/// 撤回后仅当被撤消息是属主最新一条时刷新会话投影（对齐 SQLite
-/// `refresh_projection_after_recall_tx`）：最新行被撤回 → 预览清空、
-/// `last_withdrawn = 1`；更早的撤回不改变列表头（`latest_id != msg_id` 直接返回）。
-async fn refresh_projection_after_recall_pg(
-    conn: &mut PgConnection,
-    ot: &str,
-    oid: &str,
-    msg_id: &str,
-    now: i64,
-) -> PgResult<()> {
-    let latest = sqlx::query(
-        "SELECT seq, msg_id, sender, type_id, payload, body_kind, withdrawn
-           FROM mailbox WHERE owner_type = $1 AND owner_id = $2
-          ORDER BY seq DESC LIMIT 1",
-    )
-    .bind(ot)
-    .bind(oid)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(row) = latest else {
-        return Ok(());
-    };
-    let latest_id: String = row.try_get(1)?;
-    if latest_id != msg_id {
-        return Ok(());
-    }
-
-    let seq: i64 = row.try_get(0)?;
-    let sender: String = row.try_get(2)?;
-    let type_id: String = row.try_get(3)?;
-    let payload: String = row.try_get(4)?;
-    let body_kind: String = row.try_get(5)?;
-    let withdrawn: i64 = row.try_get(6)?;
-    // 撤回头消息不投影正文（客户端按 last_withdrawn 渲染占位）；密文同样不泄漏明文。
-    let preview = if withdrawn != 0 || body_kind == "ciphertext" {
-        String::new()
-    } else {
-        preview_of(&payload)
-    };
-
-    sqlx::query(
-        "INSERT INTO conversation_projection(
-             conv_id, owner_type, last_seq, last_at_ms, last_sender, last_type, preview,
-             deleted, last_withdrawn, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $4)
-         ON CONFLICT (conv_id) DO UPDATE SET
-             owner_type = EXCLUDED.owner_type,
-             last_seq = EXCLUDED.last_seq,
-             last_at_ms = EXCLUDED.last_at_ms,
-             last_sender = EXCLUDED.last_sender,
-             last_type = EXCLUDED.last_type,
-             preview = EXCLUDED.preview,
-             last_withdrawn = EXCLUDED.last_withdrawn,
-             deleted = 0,
-             updated_at = EXCLUDED.updated_at
-         WHERE EXCLUDED.last_seq >= conversation_projection.last_seq",
-    )
-    .bind(oid)
-    .bind(ot)
-    .bind(seq)
-    .bind(now)
-    .bind(sender)
-    .bind(type_id)
-    .bind(preview)
-    .bind(withdrawn)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
+#[path = "pg_store_write.rs"]
+mod write;

@@ -29,6 +29,11 @@ fn mail<T>(r: wxlike_message::Result<T>) -> Result<T> {
     r.map_err(|e| PlatformError::Mail(e.to_string()))
 }
 
+/// W1c：端口错误 → 平台错误，与 [`mail`] 保持同一 `Mail` 映射语义。
+fn mail_port<T>(r: std::result::Result<T, wxlike_message::MessageStorePortError>) -> Result<T> {
+    r.map_err(|e| PlatformError::Mail(e.to_string()))
+}
+
 /// 直聊 id 的两半；不是恰好 `d-a~b` 形状就返回 `None`。
 ///
 /// 畸形 id（`d-a~b~c`、空段）不猜参与者——宁可拒绝也不放行。
@@ -128,14 +133,14 @@ impl Platform {
         }
     }
 
-    pub(crate) fn conv_unread(&self, user_id: &str, conv: &str) -> Result<UnreadView> {
+    pub(crate) async fn conv_unread(&self, user_id: &str, conv: &str) -> Result<UnreadView> {
         self.assert_conv_participant(user_id, conv)?;
         let owner = self.owner_kind_of(conv)?;
         let store = self
-            .message_store()
-            .ok_or(PlatformError::Mail("mailbox unavailable".into()))?;
-        let head_seq = mail(store.head_seq((owner, conv)))?;
-        let unread = mail(store.unread((owner, conv), user_id))?;
+            .message_port()
+            .ok_or_else(|| PlatformError::Mail("mailbox unavailable".into()))?;
+        let head_seq = mail_port(store.head_seq((owner, conv)).await)?;
+        let unread = mail_port(store.unread((owner, conv), user_id).await)?;
         Ok(UnreadView {
             conv: conv.to_string(),
             owner: match owner {
@@ -150,7 +155,7 @@ impl Platform {
         })
     }
 
-    pub(crate) fn mark_conv_read(
+    pub(crate) async fn mark_conv_read(
         &self,
         user_id: &str,
         conv: &str,
@@ -159,14 +164,14 @@ impl Platform {
         self.assert_conv_participant(user_id, conv)?;
         let owner = self.owner_kind_of(conv)?;
         let store = self
-            .message_store()
-            .ok_or(PlatformError::Mail("mailbox unavailable".into()))?;
+            .message_port()
+            .ok_or_else(|| PlatformError::Mail("mailbox unavailable".into()))?;
         let target = match upto {
             Some(seq) => seq,
-            None => mail(store.head_seq((owner, conv)))?,
+            None => mail_port(store.head_seq((owner, conv)).await)?,
         };
-        mail(store.ack((owner, conv), user_id, target))?;
-        self.conv_unread(user_id, conv)
+        mail_port(store.ack((owner, conv), user_id, target).await)?;
+        self.conv_unread(user_id, conv).await
     }
 
     pub(crate) fn conv_sync(

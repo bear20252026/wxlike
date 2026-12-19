@@ -9,9 +9,12 @@
 //! （`fetch` / `fetch_before` / `head_seq` / `seq_of` / `ack` / `unread`）、
 //! 会话列表 `conversations`（SQLite 委托既有投影查询；PG 走账号级安全子集），
 //! 以及方向 2（#571 RFC）写路径安全子集 `append` / `withdraw` / `members` /
-//! `stored_ack`（PG 侧均由 M019/M020 既有表支撑，不新增迁移）。
-//! `changes` 变更事件流读取、`withdraw_as` / 时间窗撤回、成员变更入账等随
-//! W1d（crates/net mq_hub 写路径）/ W1c（platform 会话投影）接线在后续批次扩展。
+//! `stored_ack`（PG 侧均由 M019/M020 既有表支撑，不新增迁移），以及余项
+//! `changes` 变更事件流读取、`withdraw_as` / `withdraw_within` 时间窗撤回、
+//! `append_member_change` / `member_head_version` / `member_changes_since`
+//! 成员变更入账、`clear_local_history` 清空水位（PG 侧复用 M019/M020 的
+//! `mailbox_change` / `member_log` / `conversation_clear` / `conversation_event`）。
+//! 服务端 / W1d（crates/net mq_hub）/ W1c（platform 会话投影）的实际接线在后续批次。
 //!
 //! # 错误归一
 //!
@@ -35,10 +38,10 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::model::{MailMessage, OwnerType};
+use crate::model::{MailChange, MailMessage, MemberChange, OwnerType};
 use crate::{
-    ConversationCursor, ConversationFilter, ConversationPage, ConversationScope, MailError,
-    MessageStore, PgMessageError, PgMessageStore,
+    ConvPrefs, ConversationCursor, ConversationFilter, ConversationPage, ConversationScope,
+    MailError, MessageStore, PgMessageError, PgMessageStore, PrefField,
 };
 
 /// 跨后端统一的信箱端口错误。
@@ -137,6 +140,16 @@ pub trait MessageStorePort: Send + Sync {
         limit: usize,
     ) -> MessageStorePortFuture<'a, ConversationPage>;
 
+    /// 设置会话归档偏好（仅 `archived` 字段）：会话投影缺失时返回底层 `BadOwner`；
+    /// 重复写同值不递增 version。对齐 SQLite `MessageStore::set_conversation_pref`
+    /// 与 PG `PgMessageStore::set_archived`。
+    fn set_conversation_archived<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        archived: bool,
+    ) -> MessageStorePortFuture<'a, ConvPrefs>;
+
     /// normal 通道追加：注册表校验 → 事务内分配 seq 并写时间线与会话投影。
     ///
     /// 重复 `msg_id`（at-least-once 重投）返回 `Ok(None)` 且事务回滚、不烧 seq；
@@ -195,6 +208,69 @@ pub trait MessageStorePort: Send + Sync {
         device_id: &str,
         cursor: u64,
     ) -> MessageStorePortFuture<'a, Option<(u64, u64, bool)>>;
+
+    /// 信箱变更事件流：`since_version` 之后按 version 升序返回；满页返回末条
+    /// version 作下一页游标，`None` 表示到头。对齐 SQLite [`MessageStore::changes`]。
+    fn changes<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, (Vec<MailChange>, Option<u64>)>;
+
+    /// 管理员代撤（不校验作者，权限归调用方）；变更事件 actor 记录实际动手者。
+    /// 对齐 SQLite [`MessageStore::withdraw_as`]。
+    fn withdraw_as<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> MessageStorePortFuture<'a, ()>;
+
+    /// 作者撤回 + 可选服务端时间窗；超窗返回端口错误包裹的
+    /// [`MailError::RecallWindowElapsed`]（携带实际年龄）。`None` 为无限窗 legacy。
+    /// 对齐 SQLite [`MessageStore::withdraw_within`]。
+    fn withdraw_within<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+        window_ms: Option<u64>,
+    ) -> MessageStorePortFuture<'a, ()>;
+
+    /// 成员变更入账：复用 `#change` version 序列写 `mailbox_change` + `member_log`，
+    /// 返回分配到的 version。对齐 SQLite [`MessageStore::append_member_change`]。
+    fn append_member_change<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        kind: &str,
+        user_id: &str,
+        payload: &str,
+    ) -> MessageStorePortFuture<'a, u64>;
+
+    /// 成员日志头版本（无记录为 0）。对齐 SQLite [`MessageStore::member_head_version`]。
+    fn member_head_version<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+    ) -> MessageStorePortFuture<'a, u64>;
+
+    /// 成员变更增量（按 version 升序，不返回游标；调用方按末条 version 续拉）。
+    /// 对齐 SQLite [`MessageStore::member_changes_since`]。
+    fn member_changes_since<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, Vec<MemberChange>>;
+
+    /// 清空本人会话历史水位（单调、仅影响本人视图），返回写入后的水位。
+    /// 对齐 SQLite [`MessageStore::clear_local_history`]。
+    fn clear_local_history<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        before_seq: u64,
+    ) -> MessageStorePortFuture<'a, u64>;
 }
 
 /// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]，并经
@@ -329,6 +405,29 @@ impl MessageStorePort for MessageStore {
         })
     }
 
+    fn set_conversation_archived<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        archived: bool,
+    ) -> MessageStorePortFuture<'a, ConvPrefs> {
+        let store = self.clone();
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::set_conversation_pref(
+                    s,
+                    &user,
+                    &conv_id,
+                    PrefField::Archived,
+                    archived,
+                )
+            })
+            .await
+        })
+    }
+
     fn append<'a>(
         &'a self,
         owner: (OwnerType, &str),
@@ -423,6 +522,144 @@ impl MessageStorePort for MessageStore {
         Box::pin(async move {
             run_sqlite_blocking(store, move |s| {
                 MessageStore::sync_hint(s, &conv_id, &user, &device_id, cursor)
+            })
+            .await
+        })
+    }
+
+    fn changes<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, (Vec<MailChange>, Option<u64>)> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::changes(s, (owner_type, &owner_id), since_version, limit)
+            })
+            .await
+        })
+    }
+
+    fn withdraw_as<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> MessageStorePortFuture<'a, ()> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::withdraw_as(s, (owner_type, &owner_id), &msg_id, &actor)
+            })
+            .await
+        })
+    }
+
+    fn withdraw_within<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+        window_ms: Option<u64>,
+    ) -> MessageStorePortFuture<'a, ()> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::withdraw_within(
+                    s,
+                    (owner_type, &owner_id),
+                    &msg_id,
+                    &actor,
+                    window_ms,
+                )
+            })
+            .await
+        })
+    }
+
+    fn append_member_change<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        kind: &str,
+        user_id: &str,
+        payload: &str,
+    ) -> MessageStorePortFuture<'a, u64> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let kind = kind.to_owned();
+        let user_id = user_id.to_owned();
+        let payload = payload.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::append_member_change(
+                    s,
+                    (owner_type, &owner_id),
+                    &kind,
+                    &user_id,
+                    &payload,
+                )
+            })
+            .await
+        })
+    }
+
+    fn member_head_version<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+    ) -> MessageStorePortFuture<'a, u64> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::member_head_version(s, (owner_type, &owner_id))
+            })
+            .await
+        })
+    }
+
+    fn member_changes_since<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, Vec<MemberChange>> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::member_changes_since(s, (owner_type, &owner_id), since_version, limit)
+            })
+            .await
+        })
+    }
+
+    fn clear_local_history<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        before_seq: u64,
+    ) -> MessageStorePortFuture<'a, u64> {
+        let store = self.clone();
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::clear_local_history(s, &user, &conv_id, before_seq)
             })
             .await
         })
@@ -534,6 +771,21 @@ impl MessageStorePort for PgMessageStore {
         })
     }
 
+    fn set_conversation_archived<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        archived: bool,
+    ) -> MessageStorePortFuture<'a, ConvPrefs> {
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            PgMessageStore::set_archived(self, &user, &conv_id, archived)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn append<'a>(
         &'a self,
         owner: (OwnerType, &str),
@@ -618,6 +870,135 @@ impl MessageStorePort for PgMessageStore {
         let device_id = device_id.to_owned();
         Box::pin(async move {
             PgMessageStore::sync_hint(self, &conv_id, &user, &device_id, cursor)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn changes<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, (Vec<MailChange>, Option<u64>)> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            PgMessageStore::changes(self, (owner_type, &owner_id), since_version, limit)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn withdraw_as<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> MessageStorePortFuture<'a, ()> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            PgMessageStore::withdraw_as(self, (owner_type, &owner_id), &msg_id, &actor)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn withdraw_within<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+        window_ms: Option<u64>,
+    ) -> MessageStorePortFuture<'a, ()> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            PgMessageStore::withdraw_within(
+                self,
+                (owner_type, &owner_id),
+                &msg_id,
+                &actor,
+                window_ms,
+            )
+            .await
+            .map_err(Into::into)
+        })
+    }
+
+    fn append_member_change<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        kind: &str,
+        user_id: &str,
+        payload: &str,
+    ) -> MessageStorePortFuture<'a, u64> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let kind = kind.to_owned();
+        let user_id = user_id.to_owned();
+        let payload = payload.to_owned();
+        Box::pin(async move {
+            PgMessageStore::append_member_change(
+                self,
+                (owner_type, &owner_id),
+                &kind,
+                &user_id,
+                &payload,
+            )
+            .await
+            .map_err(Into::into)
+        })
+    }
+
+    fn member_head_version<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+    ) -> MessageStorePortFuture<'a, u64> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            PgMessageStore::member_head_version(self, (owner_type, &owner_id))
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn member_changes_since<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> MessageStorePortFuture<'a, Vec<MemberChange>> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            PgMessageStore::member_changes_since(
+                self,
+                (owner_type, &owner_id),
+                since_version,
+                limit,
+            )
+            .await
+            .map_err(Into::into)
+        })
+    }
+
+    fn clear_local_history<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+        before_seq: u64,
+    ) -> MessageStorePortFuture<'a, u64> {
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            PgMessageStore::clear_local_history(self, &user, &conv_id, before_seq)
                 .await
                 .map_err(Into::into)
         })

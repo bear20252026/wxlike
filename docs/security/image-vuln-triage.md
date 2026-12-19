@@ -522,3 +522,22 @@ ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账
 - 在 `containers/server/Dockerfile`、`containers/admin/Dockerfile`、`containers/live-ingest/Dockerfile` 运行阶段的 `--only-upgrade` 列表追加 `login.defs passwd`，与既有 `libc6 libc-bin libzstd1` 一并定向升级（三者基础镜像同为 `debian:trixie-slim@sha256:8aa5a7bf…44a0`），并在注释补记 CVE-2026-150246（login.defs/passwd→deb13u1）已有 FixedVersion。
 - 只抬这 5 个包，其余台账包版本不动（例外台账按 CVE+包+版本精确匹配，全量 `upgrade` 会让其余条目失配）；不新增豁免、不放宽 `--fail-on` 阈值、不改 `.github/workflows/**` 与 `ci/jobs/**`。
 - 升级后由 CI `image` 作业重建镜像并重扫权威确认 `CRITICAL/HIGH` 计数；若仍有新 HIGH 或 login.defs/passwd 未升到 `1:4.17.5-0+deb13u1`，按 Trivy 表格行（PkgName/Installed/Fixed）上报，不自行改台账或放宽阈值。
+
+## 17. 2026-12-19 Trivy DB 刷新后新增 HIGH 登记：CVE-2026-154739 / CVE-2026-154740（sqlite3 / libsqlite3-0 3.46.1-7+deb13u2，无修复）
+
+### 17.1 发现与定性
+- 2026-12-19 14:59 UTC，PR #650（head `587bc947`）的 `image` 作业在 `wxlike-server:ci` 上报 `HIGH findings present (4) and --fail-on includes HIGH`，`image scan: CRITICAL=0 (unfixed 0) HIGH=4 (unfixed 4)`（run `50499432845` / job `155820319194`）。
+- 4 条 findings 为 2 个 CVE × 2 个包（`libsqlite3-0`、`sqlite3` 均 `3.46.1-7+deb13u2`，`Status: affected`，`FixedVersion=null`）：`CVE-2026-154739`（FTS5 NEAR 查询堆溢出）与 `CVE-2026-154740`（FTS5 堆溢出）。
+- 该 PR 对 `containers/`、`Dockerfile`、依赖清单零改动；同日早先扫描已豁免既有 17 CVE / 62 包行，本次仅 Trivy DB 时点差异新报这 2 条，定性为 **Trivy DB 基线漂移**，非 PR 引入。
+
+### 17.2 原始字段（取自 artifact `server-image-evidence`，非转述）
+- 来源：CI run `50499432845` / job `155820319194`，扫描时刻 `2026-12-19T14:59:33Z`，`aquasec/trivy 0.70.0`，报告 `trivy-server-image.json` sha256 `fac0af131ee915c6d03447d180ca35804e85bd9ac1967d553368e32d9a7ceb6b`。
+- 镜像：`wxlike-server:ci`（debian 13.8，基础镜像 `debian:trixie-slim@sha256:8aa5a7bf…44a0`）。
+- 4 条 HIGH：`CVE-2026-154739` 与 `CVE-2026-154740` 各命中 `libsqlite3-0`、`sqlite3`，`InstalledVersion=3.46.1-7+deb13u2`，`Status=affected`，`FixedVersion=null`。
+
+### 17.3 登记（与 §14/§15 同一有界例外机制）
+- 条目追加在 `docs/security/image-vuln-exceptions.json` 末尾：两个 CVE 各登记 `[libsqlite3-0 3.46.1-7+deb13u2, sqlite3 3.46.1-7+deb13u2]`、`severity=HIGH`、`trivy_status=affected`、`fixed_version=null`、`registered_at=2026-12-19`、`expires_at=2027-01-18`、`owner=G16（OPS-IMAGE-SCAN-GATE）`。
+- `counts` 同步：`exception_cves 17→19`、`exception_package_rows 62→66`、`high_unfixed 62→66`、`high_total 62→66`。
+- `impact`：SQLite FTS5 堆溢出可致任意代码执行；容器非 root 10001:10001、根文件系统只读，运行期不暴露 FTS5 SQL 接口，实际可达性低。
+- `why_unfixable`：Debian trixie 13.8 稳定源扫描时点无 FixedVersion（Status=affected）；`sqlite3 3.46.1-7+deb13u2` 为 trixie 源当前可用最新版本，Dockerfile `--only-upgrade` 无该包可升版本。
+- 到期复核：2027-01-11（到期前 7 天）由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升基础镜像并删除该条目，否则按 `review_policy` 续期并在此追加记录。到期未续：生成器退出 1 + Trivy 不再豁免，双重失败关闭。

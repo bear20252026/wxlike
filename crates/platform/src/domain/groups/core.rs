@@ -141,7 +141,9 @@ impl Platform {
     ///
     /// 没有信箱（纯控制面测试/演示）时静默跳过——那些场景没有投递。
     pub(crate) fn sync_mailbox_members(&self, group_id: &str) {
-        let Some(store) = self.message_store.as_ref() else {
+        // W1c：reset_member_snapshot 尚未进入 MessageStorePort，群成员快照暂走
+        // 具体 SQLite 句柄（见 lib.rs `sqlite_mailbox` 过渡桥与报告缺方法清单）。
+        let Some(store) = self.message_store() else {
             return;
         };
         let Ok(ids) = self.group_member_ids(group_id) else {

@@ -9,7 +9,7 @@
 //! 的 `archived` 列），本模块只负责鉴权与平台层响应形状，不新增表、不写 SQL。
 
 use serde::Serialize;
-use wxlike_message::{MessageStore, PrefField};
+use wxlike_message::MessageStorePortError;
 
 use crate::error::{PlatformError, Result};
 use crate::Platform;
@@ -34,23 +34,27 @@ impl Platform {
     /// 存储层在会话投影缺失（会话从未产生过消息/镜像）时返回
     /// `MailError::BadOwner`，这里映射为 404：对调用者而言"该会话在服务端
     /// 没有可归档的投影"与"不存在"同形，不泄露底层存储细节。
-    pub(crate) fn set_conv_archived(
+    pub(crate) async fn set_conv_archived(
         &self,
         user_id: &str,
         conv_id: &str,
         archived: bool,
     ) -> Result<ArchiveReply> {
         self.assert_conv_participant(user_id, conv_id)?;
-        let store: &MessageStore = self
-            .message_store()
+        let port = self
+            .message_port()
             .ok_or_else(|| PlatformError::Unavailable("message store"))?;
-        let prefs = store
-            .set_conversation_pref(user_id, conv_id, PrefField::Archived, archived)
+        let prefs = port
+            .set_conversation_archived(user_id, conv_id, archived)
+            .await
             .map_err(|e| match e {
                 // `BadOwner(String)` 是元组变体（见 crates/message/src/model.rs），
                 // 投影缺失/属主不符统一映射为 404，不回传内部 conv 串。
-                wxlike_message::MailError::BadOwner(_) => PlatformError::NotFound,
-                other => PlatformError::Mail(other.to_string()),
+                MessageStorePortError::Sqlite(wxlike_message::MailError::BadOwner(_))
+                | MessageStorePortError::Postgres(wxlike_message::PgMessageError::BadOwner(_)) => {
+                    PlatformError::NotFound
+                }
+                other => PlatformError::from(other),
             })?;
         Ok(ArchiveReply {
             conv_id: conv_id.to_string(),

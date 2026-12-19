@@ -570,7 +570,9 @@ impl Platform {
     /// 回写，跳过。属主类型按会话 id 前缀推导（与 server 的 one_message
     /// 同一条规则）——原来硬编码 Direct，群红包的卡片更新落进了永不存在的信箱。
     fn notify_redpacket_claim(&self, id: &str, conv: &str, by: &str, share: i64, finished: bool) {
-        let Some(store) = self.message_store.as_ref() else {
+        // W1c：append_ephemeral 尚未进入 MessageStorePort，红包卡片回写暂走具体
+        // SQLite 句柄（见 lib.rs `sqlite_mailbox` 过渡桥与报告缺方法清单）。
+        let Some(store) = self.message_store() else {
             return;
         };
         let owner = if conv.starts_with("d-") {
@@ -862,7 +864,7 @@ mod ephemeral_tests {
         let rp = p.create_redpacket(&a, 300, 2, "包", Some(&conv)).unwrap();
         let _ = p.claim_redpacket(&rp, &b).unwrap();
 
-        let store = p.message_store.as_ref().unwrap();
+        let store = p.message_store().unwrap();
         let (updates, _) = store
             .fetch_ephemeral((wxlike_message::OwnerType::Direct, conv.as_str()), 0, 10)
             .unwrap();
@@ -910,7 +912,7 @@ mod ephemeral_tests {
         p.fund(&a, 10_000, "test").unwrap();
         let rp = p.create_redpacket(&a, 300, 2, "包", Some(&conv)).unwrap();
 
-        let store = p.message_store.as_ref().unwrap();
+        let store = p.message_store().unwrap();
         let last_finished = |after: i64| -> bool {
             let (updates, _) = store
                 .fetch_ephemeral((wxlike_message::OwnerType::Group, conv.as_str()), after, 10)
@@ -971,7 +973,7 @@ mod ephemeral_tests {
         assert_eq!(packet.claimed_total, 0, "被拒后金额不变");
 
         // 领取被拒、未进资金事务：存储面没有 ephemeral 卡片更新。
-        let store = p.message_store.as_ref().unwrap();
+        let store = p.message_store().unwrap();
         let (updates, _) = store
             .fetch_ephemeral((wxlike_message::OwnerType::Direct, "d-a~b"), 0, 10)
             .unwrap();
@@ -995,7 +997,7 @@ mod ephemeral_tests {
         let rp = p.create_redpacket(&a, 300, 2, "包", Some(&conv)).unwrap();
         let _ = p.claim_redpacket(&rp, &b).unwrap();
 
-        let store = p.message_store.as_ref().unwrap();
+        let store = p.message_store().unwrap();
         let (updates, _) = store
             .fetch_ephemeral((wxlike_message::OwnerType::Group, conv.as_str()), 0, 10)
             .unwrap();
