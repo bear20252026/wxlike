@@ -122,6 +122,52 @@ const FCM_MAX_RESPONSE_BODY: usize = 64 * 1024;
 #[derive(Clone)]
 struct FcmConnector {
     tls: Arc<tokio_rustls::TlsConnector>,
+    /// 仅 `#[cfg(test)]` 本地回环测试置 `true`：允许显式 `http://` 明文（且限回环、
+    /// 显式端口）。生产 `build_client` 恒为 `false`，任何 `http`/未知 scheme 都 fail-closed。
+    allow_plaintext: bool,
+}
+
+/// 判定主机是否为回环地址（含 `localhost` 与 `[::1]`），用于测试明文 seam 收口。
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+/// FCM URI scheme 校验：生产仅放行 `https`（默认 443）。`allow_plaintext` 仅测试
+/// seam 开启，且 `http` 必须是回环主机 + 显式端口，绝不默认 80 明文（issue #653 问题 8）。
+/// 返回 `(use_tls, port)`。
+fn classify_fcm_scheme(
+    scheme: &str,
+    host: &str,
+    port: Option<u16>,
+    allow_plaintext: bool,
+) -> Result<(bool, u16), std::io::Error> {
+    match scheme {
+        "https" => Ok((true, port.unwrap_or(443))),
+        "http" if allow_plaintext && is_loopback_host(host) => {
+            let explicit = port.ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "plaintext http FCM test endpoint requires an explicit port",
+                )
+            })?;
+            Ok((false, explicit))
+        }
+        other => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("FCM only allows https; rejected scheme '{other}'"),
+        )),
+    }
+}
+
+/// 生产（非测试明文 seam）要求根证书库非空；测试 seam 仅走明文回环，不依赖信任锚。
+fn root_store_allowed(roots: &rustls::RootCertStore, allow_plaintext: bool) -> bool {
+    allow_plaintext || !roots.is_empty()
 }
 
 /// 明文 / TLS 两种底层流的统一枚举，供 hyper-util 的 `TokioIo` 包装。
@@ -190,19 +236,26 @@ impl tower_service::Service<hyper::Uri> for FcmConnector {
 
     fn call(&mut self, uri: hyper::Uri) -> Self::Future {
         let tls = self.tls.clone();
+        let allow_plaintext = self.allow_plaintext;
         Box::pin(async move {
-            let scheme = uri.scheme_str().unwrap_or("https");
+            // 缺 scheme 不再静默回退 https；严格校验，拒绝 http 与未知 scheme。
+            let scheme = uri.scheme_str().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "FCM URI missing scheme; only https is allowed",
+                )
+            })?;
             let host = uri
                 .host()
                 .ok_or_else(|| {
                     std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing host in FCM URI")
                 })?
                 .to_string();
-            let default_port = if scheme == "https" { 443 } else { 80 };
-            let port = uri.port_u16().unwrap_or(default_port);
+            let (use_tls, port) =
+                classify_fcm_scheme(scheme, &host, uri.port_u16(), allow_plaintext)?;
             let addr = format!("{host}:{port}");
             let tcp = tokio::net::TcpStream::connect(&addr).await?;
-            let stream = if scheme == "https" {
+            let stream = if use_tls {
                 let server_name = rustls::pki_types::ServerName::try_from(host).map_err(|e| {
                     std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
                 })?;
@@ -223,19 +276,38 @@ type FcmHttpClient =
     hyper_util::client::legacy::Client<FcmConnector, http_body_util::Full<bytes::Bytes>>;
 
 impl FcmConnector {
-    /// 构建复用的 hyper client；TLS 配置失败时返回 `None`（调用方回退 Noop）。
+    /// 构建生产复用的 hyper client（仅 https）；TLS 配置失败或根证书库为空时返回
+    /// `None`（调用方回退 Noop，绝不带空信任锚发起 https）。
     fn build_client() -> Option<FcmHttpClient> {
+        Self::build_client_with(false)
+    }
+
+    /// 测试专用：允许回环明文 http（`allow_plaintext=true`），用于本地 wire 格式测试。
+    #[cfg(test)]
+    fn build_test_client() -> FcmHttpClient {
+        Self::build_client_with(true).expect("build test FCM HTTP client")
+    }
+
+    fn build_client_with(allow_plaintext: bool) -> Option<FcmHttpClient> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut roots = rustls::RootCertStore::empty();
         let native = rustls_native_certs::load_native_certs();
         roots.add_parsable_certificates(native.certs);
+        // 生产路径根证书库为空必须 fail-closed：没有信任锚不得构建 https 客户端。
+        if !root_store_allowed(&roots, allow_plaintext) {
+            eprintln!("[push] FCM root certificate store is empty; FCM disabled (fail-closed)");
+            return None;
+        }
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .ok()?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tls = Arc::new(tokio_rustls::TlsConnector::from(Arc::new(config)));
-        let connector = FcmConnector { tls };
+        let connector = FcmConnector {
+            tls,
+            allow_plaintext,
+        };
         Some(
             hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
                 .pool_max_idle_per_host(8)
@@ -274,7 +346,7 @@ impl FcmProvider {
 
     #[cfg(test)]
     fn with_endpoint(project_id: &str, access_token: &str, endpoint: String) -> Self {
-        let client = FcmConnector::build_client().expect("build FCM HTTP client");
+        let client = FcmConnector::build_test_client();
         Self {
             project_id: project_id.to_string(),
             access_token: access_token.to_string(),
@@ -310,6 +382,25 @@ impl FcmProvider {
 #[async_trait::async_trait]
 impl PushProvider for FcmProvider {
     async fn send(&self, device_token: &str, payload: &PushPayload) -> anyhow::Result<()> {
+        // 整体超时覆盖连接/TLS/发送/响应头/响应体读取全过程：旧实现只 timeout
+        // `client.request`，慢响应体读取不受限，可长期挂住推送任务（issue #653 问题 8）。
+        match tokio::time::timeout(
+            FCM_REQUEST_TIMEOUT,
+            self.send_once(device_token, payload),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => anyhow::bail!(
+                "fcm request timed out after {}s",
+                FCM_REQUEST_TIMEOUT.as_secs()
+            ),
+        }
+    }
+}
+
+impl FcmProvider {
+    async fn send_once(&self, device_token: &str, payload: &PushPayload) -> anyhow::Result<()> {
         use http_body_util::BodyExt as _;
 
         let req = hyper::Request::builder()
@@ -320,15 +411,7 @@ impl PushProvider for FcmProvider {
             .body(http_body_util::Full::new(bytes::Bytes::from(
                 serde_json::to_vec(&Self::request_body(device_token, payload))?,
             )))?;
-        // 总超时：连接/TLS/响应任一阶段卡住都不会长期占用推送任务。
-        let resp = match tokio::time::timeout(FCM_REQUEST_TIMEOUT, self.client.request(req)).await {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(err)) => return Err(err.into()),
-            Err(_) => anyhow::bail!(
-                "fcm request timed out after {}s",
-                FCM_REQUEST_TIMEOUT.as_secs()
-            ),
-        };
+        let resp = self.client.request(req).await?;
         let status = resp.status();
         // 有界读取响应体：错误体最多保留 FCM_MAX_RESPONSE_BODY 字节用于日志，
         // 成功响应读完即可复用连接；超大 body 提前停止，不整包进内存。
@@ -499,6 +582,59 @@ mod tests {
         if let Some(v) = had_token {
             std::env::set_var(FCM_TOKEN_ENV, v);
         }
+    }
+
+    #[test]
+    fn fcm_scheme_classifier_only_allows_https_in_production() {
+        // 生产：https 默认 443，显式端口保留。
+        assert_eq!(
+            classify_fcm_scheme("https", "fcm.googleapis.com", None, false).unwrap(),
+            (true, 443)
+        );
+        assert_eq!(
+            classify_fcm_scheme("https", "fcm.googleapis.com", Some(8443), false).unwrap(),
+            (true, 8443)
+        );
+        // 生产：http 与未知 scheme 一律拒绝，绝不默认 80 明文。
+        assert!(classify_fcm_scheme("http", "fcm.googleapis.com", Some(80), false).is_err());
+        assert!(classify_fcm_scheme("ftp", "fcm.googleapis.com", None, false).is_err());
+        assert!(classify_fcm_scheme("ws", "fcm.googleapis.com", None, false).is_err());
+    }
+
+    #[test]
+    fn fcm_plaintext_test_seam_is_loopback_and_explicit_port_only() {
+        // 测试 seam 开启时：回环 + 显式端口才允许明文。
+        assert_eq!(
+            classify_fcm_scheme("http", "127.0.0.1", Some(12345), true).unwrap(),
+            (false, 12345)
+        );
+        assert_eq!(
+            classify_fcm_scheme("http", "[::1]", Some(12345), true).unwrap(),
+            (false, 12345)
+        );
+        assert_eq!(
+            classify_fcm_scheme("http", "localhost", Some(12345), true).unwrap(),
+            (false, 12345)
+        );
+        // 非回环主机即使开 seam 也拒绝（防 seam 被误用成明文外发）。
+        assert!(classify_fcm_scheme("http", "fcm.googleapis.com", Some(80), true).is_err());
+        // 回环但缺显式端口：不默认 80。
+        assert!(classify_fcm_scheme("http", "127.0.0.1", None, true).is_err());
+        // seam 关闭时回环 http 同样拒绝。
+        assert!(classify_fcm_scheme("http", "127.0.0.1", Some(12345), false).is_err());
+    }
+
+    #[test]
+    fn fcm_root_store_must_be_nonempty_in_production() {
+        let empty = rustls::RootCertStore::empty();
+        assert!(
+            !root_store_allowed(&empty, false),
+            "生产空根证书库必须 fail-closed"
+        );
+        assert!(
+            root_store_allowed(&empty, true),
+            "测试明文 seam 不依赖 TLS 信任锚"
+        );
     }
 
     #[test]
