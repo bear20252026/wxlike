@@ -144,6 +144,10 @@ struct Snapshot {
     /// rebuildable cache. v1 snapshots simply have none.
     #[serde(default)]
     group_seen: Vec<GroupSeenSnapshot>,
+    /// #653 问题 5：精确去重窗口（最近投递索引）同样必须持久化。旧快照缺
+    /// 字段时为空：恢复后窗口内索引改由水位 fail-closed 拦截，不会丢数据。
+    #[serde(default)]
+    group_seen_recent: Vec<GroupSeenRecentSnapshot>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -152,6 +156,15 @@ struct GroupSeenSnapshot {
     sender: String,
     session: String,
     index: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GroupSeenRecentSnapshot {
+    group: String,
+    sender: String,
+    session: String,
+    /// 该 (group, sender, session) 最近成功投递的索引（有序、有界）。
+    indices: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,7 +199,9 @@ pub struct Crypto {
     /// with the watermarks so a restart does not silently reopen old indices.
     group_seen_order: VecDeque<(String, String, String)>,
     /// P2-7：每个群会话最近成功投递的索引窗口（精确去重 + 乱序准入）。
-    /// 仅内存态，不进快照：重启后旧索引按水位 fail-closed，与既有行为一致。
+    /// #653 问题 5：随快照持久化（见 [`Snapshot::group_seen_recent`]），
+    /// 重启后窗口内（含水位自身 wm）的重放仍被精确拒绝；旧快照缺字段时
+    /// 为空，退化为水位 fail-closed，不影响旧数据加载。
     group_seen_recent: HashMap<(String, String, String), VecDeque<u32>>,
 }
 
@@ -303,6 +318,64 @@ mod audit_round4 {
             Some(&3)
         );
         assert_eq!(restored.group_seen_order.len(), 2);
+    }
+
+    /// #653 问题 5【HIGH】：`group_seen_recent` 精确去重窗口必须进快照。
+    /// 旧实现仅存内存，重启后 `[wm-128, wm]`（含 wm 自身）全部可重放。
+    /// 这里构造 seen → 序列化 → 反序列化 → 重放失败。
+    #[test]
+    fn group_seen_recent_window_survives_snapshot_restore_and_rejects_replay() {
+        let mut crypto = Crypto::new(Device::new());
+        let key = ("g1".to_string(), "s1".to_string(), "sess1".to_string());
+        // 模拟成功投递：水位推进到 128，精确窗口记录 128 与 127。
+        crypto.mark_group_seen(key.clone(), 128);
+        crypto.record_group_index(&key, 128);
+        crypto.record_group_index(&key, 127);
+        assert!(!crypto.admit_group_index(&key, 128));
+        assert!(!crypto.admit_group_index(&key, 127));
+
+        let snapshot = crypto.snapshot().unwrap();
+        let restored = Crypto::restore(&snapshot).unwrap();
+
+        // 重启后窗口内（含水位自身 wm=128）重放必须被拒，而不是被水位放行。
+        assert!(
+            !restored.admit_group_index(&key, 128),
+            "重启后水位自身（wm）重放必须被 recent 窗口拒绝"
+        );
+        assert!(
+            !restored.admit_group_index(&key, 127),
+            "重启后窗口内索引重放必须被拒绝"
+        );
+        // 高于水位的新索引仍正常放行（窗口不影响正常新消息）。
+        assert!(restored.admit_group_index(&key, 129));
+        // 窗口内容确实随快照恢复。
+        assert_eq!(
+            restored
+                .group_seen_recent
+                .get(&key)
+                .map(|d| d.iter().copied().collect::<Vec<_>>()),
+            Some(vec![128, 127])
+        );
+    }
+
+    /// #653 问题 5：旧 v2 快照没有 `group_seen_recent` 字段时仍须正常加载
+    /// （`#[serde(default)]`），不能因缺字段导致旧数据恢复失败、丢消息。
+    #[test]
+    fn snapshot_without_recent_window_still_restores() {
+        let mut crypto = Crypto::new(Device::new());
+        crypto.mark_group_seen(("g1".into(), "s1".into(), "sess1".into()), 7);
+        let snapshot = crypto.snapshot().unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        value.as_object_mut().unwrap().remove("group_seen_recent");
+        let old = serde_json::to_vec(&value).unwrap();
+        let restored = Crypto::restore(&old).unwrap();
+        assert!(restored.group_seen_recent.is_empty());
+        assert_eq!(
+            restored
+                .group_seen
+                .get(&("g1".into(), "s1".into(), "sess1".into())),
+            Some(&7)
+        );
     }
 
     /// H-30：同一 (group,sender,session) 的新 index 只推进水位，不能把
