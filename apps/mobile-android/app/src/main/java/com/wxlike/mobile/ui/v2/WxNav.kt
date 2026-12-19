@@ -44,6 +44,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.wxlike.mobile.WxlikeApp
 import com.wxlike.mobile.data.CoreRepository
+import com.wxlike.mobile.data.call.CallSignalingGateway
+import com.wxlike.mobile.data.favorites.FavoritesGateway
 import com.wxlike.mobile.di.CoreState
 import com.wxlike.mobile.di.SessionRestoreState
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
@@ -131,6 +133,15 @@ val LocalWxRepository = androidx.compose.runtime.compositionLocalOf<CoreReposito
 val LocalSessionRejectedReason = compositionLocalOf<String?> { null }
 
 /**
+ * 通话信令网关（AppContainer 生产装配，data 层薄 HTTP + 统一 401 续期）。
+ * null 表示核心/会话未就绪，CallViewModel 落显式 Unavailable 态，不伪造接通。
+ */
+val LocalCallSignalingGateway = compositionLocalOf<CallSignalingGateway?> { null }
+
+/** 收藏读取网关（AppContainer 生产装配）。null 时 FavoritesSendViewModel 落显式失败态。 */
+val LocalFavoritesGateway = compositionLocalOf<FavoritesGateway?> { null }
+
+/**
  * 一个导航目的地：页面 + 可选参数（会话 id / 联系人 id / 文章 id）。
  * [destination] 为 D8 强类型目的地（新线 Call/MediaPicker/FavoritesSend），
  * 旧栈 page/arg 仅作适配；新页面优先从 [destination] 取结构化参数，禁止裸 String? 混塞。
@@ -190,6 +201,8 @@ fun WxApp(
     nav: WxNav = remember { WxNav() },
     repository: CoreRepository? = null,
     sessionRejectedReason: String? = null,
+    callSignalingGateway: CallSignalingGateway? = null,
+    favoritesGateway: FavoritesGateway? = null,
 ) {
     var toast by remember { mutableStateOf<String?>(null) }
     val showToast: (String) -> Unit = { toast = it }
@@ -205,6 +218,8 @@ fun WxApp(
         LocalWxToast provides showToast,
         LocalWxRepository provides repository,
         LocalSessionRejectedReason provides sessionRejectedReason,
+        LocalCallSignalingGateway provides callSignalingGateway,
+        LocalFavoritesGateway provides favoritesGateway,
     ) {
         Box(Modifier.fillMaxSize().background(WxColor.page)) {
             when (nav.current.page) {
@@ -370,7 +385,13 @@ fun WxV2Root() {
 
     val repository = if (coreState is CoreState.Ready) container.repository else null
     val rejectedReason = (sessionState as? SessionRestoreState.Rejected)?.reason
-    WxApp(nav = nav, repository = repository, sessionRejectedReason = rejectedReason)
+    WxApp(
+        nav = nav,
+        repository = repository,
+        sessionRejectedReason = rejectedReason,
+        callSignalingGateway = container.callSignalingGateway,
+        favoritesGateway = container.favoritesGateway,
+    )
 }
 
 /**

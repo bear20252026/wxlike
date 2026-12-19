@@ -64,8 +64,8 @@ CLEAN_FILES = {
         "import java.net.URL\n"
         "class HttpSessionRefreshGateway { fun post() {} }\n"
     ),
-    f"{MAIN}/ui/v2/feature/call/AndroidHttpCallSignalingGateway.kt": (
-        "package com.wxlike.mobile.ui.v2.feature.call\n"
+    f"{MAIN}/data/call/AndroidHttpCallSignalingGateway.kt": (
+        "package com.wxlike.mobile.data.call\n"
         "import java.net.HttpURLConnection\n"
         "import java.net.URL\n"
         "class CallGateway { fun send() {} }\n"

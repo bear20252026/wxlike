@@ -1,5 +1,6 @@
 package com.wxlike.mobile.ui.v2.feature.favorites
 
+import com.wxlike.mobile.data.favorites.FavoriteItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

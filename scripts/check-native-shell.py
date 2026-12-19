@@ -31,7 +31,7 @@
 --------------------------------------------------------------------
 1. ``FORBIDDEN_IMPORT``            原生不得自带的持久化 / 业务 HTTP / 校验框架 / 明文密钥库 import。
 2. ``JDK_HTTP_OUTSIDE_ADAPTER``     ``java.net.HttpURLConnection``/``java.net.URL`` 只允许出现在
-                                   已登记的薄传输适配器目录（会话刷新、通话/收藏信令）。
+                                   已登记的薄传输适配器目录（会话刷新、通话/收藏信令，均在 data/core 层）。
 3. ``SQL_IN_SOURCE``                Kotlin 源码直接写产品库 SQL（等于在壳里建第二份存储）。
 4. ``PLAINTEXT_SECRET_PERSIST``     明文把 token/secret/password/credential 写进 SharedPreferences。
 
@@ -95,7 +95,8 @@ FORBIDDEN_IMPORTS: dict[str, tuple[str, str]] = {
 JDK_HTTP_IMPORTS = {"java.net.HttpURLConnection", "java.net.URL"}
 ALLOWED_JDK_HTTP_PREFIXES = (
     "com/wxlike/mobile/core/session/",          # HttpSessionRefreshGateway（会话刷新薄传输）
-    "com/wxlike/mobile/ui/v2/feature/",         # call / favorites 信令薄网关（D10 platform 适配）
+    "com/wxlike/mobile/data/call/",             # AndroidHttpCallSignalingGateway（通话信令薄传输；issue #637 由 ui/v2/feature 物理下沉 data）
+    "com/wxlike/mobile/data/favorites/",        # AndroidHttpFavoritesGateway（收藏读取薄传输；issue #637 由 ui/v2/feature 物理下沉 data）
 )
 
 # 规则 3：Kotlin 源码内直接写产品库 SQL（行级；要求完整子句以避免注释/散文误报）。
