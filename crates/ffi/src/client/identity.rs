@@ -2,6 +2,7 @@
 //!
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
+use super::panic_guard::{catch_or, catch_result};
 use super::*;
 
 /// 仅当字符串 trim 后非空时，把它作为 JSON 字符串字段写入 body；空串/纯空白跳过。
@@ -27,61 +28,71 @@ impl WxlikeClient {
     /// 连不上时返回 `Err(Network)` **并且**把状态置为离线：调用方既要看到失败原因，
     /// 也要能在顶栏显示"离线"。
     pub fn connect(&self) -> Result<LiveInfo, WxlikeError> {
-        if self.token().is_none() {
-            return Err(WxlikeError::unauthorized(
-                "还没有登录：先 register 或 login",
-            ));
-        }
-        match self.executor().run("me.info", &json!({})) {
-            Ok(me) => {
-                let user_id = me["user_id"].as_str().unwrap_or_default().to_string();
-                if user_id.is_empty() {
-                    self.set_online(false);
-                    return Err(WxlikeError::unexpected("/api/me 里没有 user_id"));
-                }
-                self.set_my_id(&user_id)?;
-                self.set_online(true);
-                // 离线期间攒下的先补一轮，不等 30 秒的空闲节拍
-                self.flush_outbox()?;
-                self.live_info()
+        catch_result(|| {
+            if self.token().is_none() {
+                return Err(WxlikeError::unauthorized(
+                    "还没有登录：先 register 或 login",
+                ));
             }
-            Err(err) => {
-                let classified = classify(&err);
-                if classified.retryable() {
-                    self.set_online(false);
+            match self.executor().run("me.info", &json!({})) {
+                Ok(me) => {
+                    let user_id = me["user_id"].as_str().unwrap_or_default().to_string();
+                    if user_id.is_empty() {
+                        self.set_online(false);
+                        return Err(WxlikeError::unexpected("/api/me 里没有 user_id"));
+                    }
+                    self.set_my_id(&user_id)?;
+                    self.set_online(true);
+                    // 离线期间攒下的先补一轮，不等 30 秒的空闲节拍
+                    self.flush_outbox()?;
+                    self.live_info()
                 }
-                Err(classified)
+                Err(err) => {
+                    let classified = classify(&err);
+                    if classified.retryable() {
+                        self.set_online(false);
+                    }
+                    Err(classified)
+                }
             }
-        }
+        })
     }
 
     /// 主动断开：只停"在线"，不清凭据。补发线程转入空闲节拍。
     pub fn disconnect(&self) {
-        self.set_online(false);
+        // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op（在线状态保持原值）。
+        catch_or(
+            || {
+                self.set_online(false);
+            },
+            (),
+        );
     }
 
     pub fn live_info(&self) -> Result<LiveInfo, WxlikeError> {
-        let state = if self.token().is_none() {
-            LiveState::SignedOut
-        } else if self.online.load(Ordering::SeqCst) {
-            LiveState::Online
-        } else {
-            LiveState::Offline
-        };
-        Ok(LiveInfo {
-            state,
-            user_id: self.my_id(),
-            server: self.base.clone(),
-            pending: i64::from(
-                self.outbox
-                    .pending_count()
-                    .map_err(|e| WxlikeError::unexpected(e.to_string()))?,
-            ),
-            pump_error: self
-                .pump_error
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+        catch_result(|| {
+            let state = if self.token().is_none() {
+                LiveState::SignedOut
+            } else if self.online.load(Ordering::SeqCst) {
+                LiveState::Online
+            } else {
+                LiveState::Offline
+            };
+            Ok(LiveInfo {
+                state,
+                user_id: self.my_id(),
+                server: self.base.clone(),
+                pending: i64::from(
+                    self.outbox
+                        .pending_count()
+                        .map_err(|e| WxlikeError::unexpected(e.to_string()))?,
+                ),
+                pump_error: self
+                    .pump_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+            })
         })
     }
 
@@ -92,16 +103,18 @@ impl WxlikeClient {
     /// 服务端路由是 `POST /api/devices`（按 `(user, platform)` 唯一，重复注册替换
     /// 旧 token），不在命令 catalog 里——它是设备自己的事，不是一条 agent 能力。
     pub fn register_push_token(&self, platform: String, token: String) -> Result<(), WxlikeError> {
-        if token.trim().is_empty() {
-            return Err(WxlikeError::unexpected("推送 token 是空的"));
-        }
-        self.http()
-            .expect_empty(
-                "POST",
-                "/api/devices",
-                Some(&json!({ "platform": platform, "device_token": token })),
-            )
-            .map_err(|err| classify(&err))
+        catch_result(|| {
+            if token.trim().is_empty() {
+                return Err(WxlikeError::unexpected("推送 token 是空的"));
+            }
+            self.http()
+                .expect_empty(
+                    "POST",
+                    "/api/devices",
+                    Some(&json!({ "platform": platform, "device_token": token })),
+                )
+                .map_err(|err| classify(&err))
+        })
     }
 
     // ---------------------------------------------------------------- 发送
@@ -123,29 +136,31 @@ impl WxlikeClient {
         device_id: String,
         default_cc: String,
     ) -> Result<FfiSmsChallenge, WxlikeError> {
-        let phone = phone.trim().to_string();
-        if phone.is_empty() {
-            return Err(WxlikeError::invalid("phone 为空"));
-        }
-        let purpose = if purpose.trim().is_empty() {
-            "login".to_string()
-        } else {
-            purpose.trim().to_string()
-        };
-        if !matches!(purpose.as_str(), "login" | "bind_phone" | "reset") {
-            return Err(WxlikeError::invalid(
-                "purpose 必须是 login / bind_phone / reset",
-            ));
-        }
-        let mut body = json!({ "phone": phone, "purpose": purpose });
-        put_optional_str(&mut body, "device_id", &device_id);
-        put_optional_str(&mut body, "default_cc", &default_cc);
-        let reply = self
-            .http()
-            .expect_json("POST", IDENTITY_CHALLENGE_PATH, Some(&body))
-            .map_err(|err| classify(&err))?;
-        let data = identity_data(&reply)?;
-        map_sms_challenge(&data, "")
+        catch_result(|| {
+            let phone = phone.trim().to_string();
+            if phone.is_empty() {
+                return Err(WxlikeError::invalid("phone 为空"));
+            }
+            let purpose = if purpose.trim().is_empty() {
+                "login".to_string()
+            } else {
+                purpose.trim().to_string()
+            };
+            if !matches!(purpose.as_str(), "login" | "bind_phone" | "reset") {
+                return Err(WxlikeError::invalid(
+                    "purpose 必须是 login / bind_phone / reset",
+                ));
+            }
+            let mut body = json!({ "phone": phone, "purpose": purpose });
+            put_optional_str(&mut body, "device_id", &device_id);
+            put_optional_str(&mut body, "default_cc", &default_cc);
+            let reply = self
+                .http()
+                .expect_json("POST", IDENTITY_CHALLENGE_PATH, Some(&body))
+                .map_err(|err| classify(&err))?;
+            let data = identity_data(&reply)?;
+            map_sms_challenge(&data, "")
+        })
     }
 
     /// `identity.login.verify`：校验短信验证码并建立会话。
@@ -162,68 +177,71 @@ impl WxlikeClient {
         consents_json: String,
         idempotency_key: String,
     ) -> Result<SessionInfo, WxlikeError> {
-        if challenge_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("challenge_id 为空"));
-        }
-        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(WxlikeError::invalid("code 必须是 6 位数字"));
-        }
-        let mut body = json!({ "challenge_id": challenge_id, "code": code });
-        if !consents_json.trim().is_empty() {
-            let consents: Value = serde_json::from_str(consents_json.trim())
-                .map_err(|e| WxlikeError::invalid(format!("consents_json 不是合法 JSON: {e}")))?;
-            body["consents"] = consents;
-        }
-        put_optional_str(&mut body, "idempotency_key", &idempotency_key);
-        let reply = self
-            .http()
-            .expect_json("POST", IDENTITY_VERIFY_PATH, Some(&body))
-            .map_err(|err| classify(&err))?;
-        let data = identity_data(&reply)?;
-        let token = data["access_token"]
-            .as_str()
-            .or_else(|| data["token"].as_str())
-            .unwrap_or_default();
-        if token.is_empty() {
-            return Err(WxlikeError::unexpected(
-                "identity.login.verify 成功但未返回 access_token；不伪造登录态",
-            ));
-        }
-        // 短信验证回包与 QR 兑换同口径携带 refresh_token（服务端 identity_mount 签发）。
-        // 只捕获进进程内存字段（P0-2 不落 SQLite），壳侧登录后经 session_refresh_token
-        // 取走并加密落 AndroidKeyStore；缺失时按空串处理（壳侧如实诊断，不伪造续期）。
-        let refresh_token = data["refresh_token"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        let user_id = data["user_id"]
-            .as_str()
-            .or_else(|| data["uid"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        self.set_token_memory(Some(token.to_string()));
-        if !user_id.is_empty() {
-            self.set_my_id(&user_id)?;
-        }
-        // issue #514 P0-2：token / refresh_token / expires_at 只留进程内存字段，
-        // 绝不写未加密 SQLite meta；壳侧经 session_* 访问器取走并加密落 AndroidKeyStore。
-        self.set_refresh_token_memory(if refresh_token.is_empty() {
-            None
-        } else {
-            Some(refresh_token)
-        });
-        // 短信 verify 回包带 expires_at（毫秒）；捕获进内存供壳侧过期判定（与 QR 同范式）。
-        let expires_at = data["expires_at"].as_i64().unwrap_or(0);
-        self.set_expires_at_memory(if expires_at > 0 {
-            Some(expires_at)
-        } else {
-            None
-        });
-        self.set_online(true);
-        Ok(SessionInfo {
-            user_id,
-            server: self.base.clone(),
-            signed_in: true,
+        catch_result(|| {
+            if challenge_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("challenge_id 为空"));
+            }
+            if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(WxlikeError::invalid("code 必须是 6 位数字"));
+            }
+            let mut body = json!({ "challenge_id": challenge_id, "code": code });
+            if !consents_json.trim().is_empty() {
+                let consents: Value = serde_json::from_str(consents_json.trim()).map_err(|e| {
+                    WxlikeError::invalid(format!("consents_json 不是合法 JSON: {e}"))
+                })?;
+                body["consents"] = consents;
+            }
+            put_optional_str(&mut body, "idempotency_key", &idempotency_key);
+            let reply = self
+                .http()
+                .expect_json("POST", IDENTITY_VERIFY_PATH, Some(&body))
+                .map_err(|err| classify(&err))?;
+            let data = identity_data(&reply)?;
+            let token = data["access_token"]
+                .as_str()
+                .or_else(|| data["token"].as_str())
+                .unwrap_or_default();
+            if token.is_empty() {
+                return Err(WxlikeError::unexpected(
+                    "identity.login.verify 成功但未返回 access_token；不伪造登录态",
+                ));
+            }
+            // 短信验证回包与 QR 兑换同口径携带 refresh_token（服务端 identity_mount 签发）。
+            // 只捕获进进程内存字段（P0-2 不落 SQLite），壳侧登录后经 session_refresh_token
+            // 取走并加密落 AndroidKeyStore；缺失时按空串处理（壳侧如实诊断，不伪造续期）。
+            let refresh_token = data["refresh_token"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let user_id = data["user_id"]
+                .as_str()
+                .or_else(|| data["uid"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            self.set_token_memory(Some(token.to_string()));
+            if !user_id.is_empty() {
+                self.set_my_id(&user_id)?;
+            }
+            // issue #514 P0-2：token / refresh_token / expires_at 只留进程内存字段，
+            // 绝不写未加密 SQLite meta；壳侧经 session_* 访问器取走并加密落 AndroidKeyStore。
+            self.set_refresh_token_memory(if refresh_token.is_empty() {
+                None
+            } else {
+                Some(refresh_token)
+            });
+            // 短信 verify 回包带 expires_at（毫秒）；捕获进内存供壳侧过期判定（与 QR 同范式）。
+            let expires_at = data["expires_at"].as_i64().unwrap_or(0);
+            self.set_expires_at_memory(if expires_at > 0 {
+                Some(expires_at)
+            } else {
+                None
+            });
+            self.set_online(true);
+            Ok(SessionInfo {
+                user_id,
+                server: self.base.clone(),
+                signed_in: true,
+            })
         })
     }
 
@@ -241,24 +259,26 @@ impl WxlikeClient {
         device_id: String,
         default_cc: String,
     ) -> Result<FfiSmsChallenge, WxlikeError> {
-        if challenge_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("challenge_id 为空"));
-        }
-        let purpose = if purpose.trim().is_empty() {
-            "login".to_string()
-        } else {
-            purpose.trim().to_string()
-        };
-        let mut body = json!({ "challenge_id": challenge_id, "purpose": purpose });
-        put_optional_str(&mut body, "phone", &phone);
-        put_optional_str(&mut body, "device_id", &device_id);
-        put_optional_str(&mut body, "default_cc", &default_cc);
-        let reply = self
-            .http()
-            .expect_json("POST", IDENTITY_RESEND_PATH, Some(&body))
-            .map_err(|err| classify(&err))?;
-        let data = identity_data(&reply)?;
-        map_sms_challenge(&data, &challenge_id)
+        catch_result(|| {
+            if challenge_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("challenge_id 为空"));
+            }
+            let purpose = if purpose.trim().is_empty() {
+                "login".to_string()
+            } else {
+                purpose.trim().to_string()
+            };
+            let mut body = json!({ "challenge_id": challenge_id, "purpose": purpose });
+            put_optional_str(&mut body, "phone", &phone);
+            put_optional_str(&mut body, "device_id", &device_id);
+            put_optional_str(&mut body, "default_cc", &default_cc);
+            let reply = self
+                .http()
+                .expect_json("POST", IDENTITY_RESEND_PATH, Some(&body))
+                .map_err(|err| classify(&err))?;
+            let data = identity_data(&reply)?;
+            map_sms_challenge(&data, &challenge_id)
+        })
     }
 
     // ---------------------------------------------------------------- 扫码登录（PKCE 流）
@@ -276,35 +296,37 @@ impl WxlikeClient {
         platform: String,
         label: String,
     ) -> Result<FfiQrTicket, WxlikeError> {
-        let mut body = json!({});
-        let device_id = device_id.trim();
-        let platform = platform.trim();
-        let label = label.trim();
-        put_optional_str(&mut body, "device_id", device_id);
-        put_optional_str(&mut body, "platform", platform);
-        put_optional_str(&mut body, "label", label);
-        let reply = self
-            .http()
-            .expect_json("POST", QR_LOGIN_CREATE_PATH, Some(&body))
-            .map_err(|err| classify(&err))?;
-        let qr_id = reply["qr_id"].as_str().unwrap_or_default().to_string();
-        let secret = reply["secret"].as_str().unwrap_or_default().to_string();
-        if qr_id.is_empty() || secret.is_empty() {
-            return Err(WxlikeError::unexpected(
-                "qr_login_create 响应缺少 qr_id/secret；不伪造票",
-            ));
-        }
-        Ok(FfiQrTicket {
-            qr_id,
-            secret,
-            expires_at: reply["expires_at"].as_i64().unwrap_or(0),
-            poll_interval_ms: reply["poll_interval_ms"].as_i64().unwrap_or(2000).max(200),
-            verifier_required: reply["verifier_required"].as_bool().unwrap_or(true),
-            bind_endpoint: reply["bind_endpoint"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            let mut body = json!({});
+            let device_id = device_id.trim();
+            let platform = platform.trim();
+            let label = label.trim();
+            put_optional_str(&mut body, "device_id", device_id);
+            put_optional_str(&mut body, "platform", platform);
+            put_optional_str(&mut body, "label", label);
+            let reply = self
+                .http()
+                .expect_json("POST", QR_LOGIN_CREATE_PATH, Some(&body))
+                .map_err(|err| classify(&err))?;
+            let qr_id = reply["qr_id"].as_str().unwrap_or_default().to_string();
+            let secret = reply["secret"].as_str().unwrap_or_default().to_string();
+            if qr_id.is_empty() || secret.is_empty() {
+                return Err(WxlikeError::unexpected(
+                    "qr_login_create 响应缺少 qr_id/secret；不伪造票",
+                ));
+            }
+            Ok(FfiQrTicket {
+                qr_id,
+                secret,
+                expires_at: reply["expires_at"].as_i64().unwrap_or(0),
+                poll_interval_ms: reply["poll_interval_ms"].as_i64().unwrap_or(2000).max(200),
+                verifier_required: reply["verifier_required"].as_bool().unwrap_or(true),
+                bind_endpoint: reply["bind_endpoint"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -327,84 +349,88 @@ impl WxlikeClient {
         platform: String,
         label: String,
     ) -> Result<FfiQrDecision, WxlikeError> {
-        let id = qr_id.trim();
-        if !valid_qr_id(id) {
-            return Err(WxlikeError::invalid("qr_id 非法（1–128 位字母数字/_/-）"));
-        }
-        let secret = secret.trim();
-        if secret.is_empty() {
-            return Err(WxlikeError::invalid(
-                "QR_SECRET_REQUIRED: bind 缺少建票返回的一次性 secret，不发请求",
-            ));
-        }
-        if !valid_pkce_verifier(&verifier) {
-            return Err(WxlikeError::invalid(
-                "PKCE verifier 非法（43–128 位 [A-Za-z0-9-._~]）",
-            ));
-        }
-        if !valid_device_id(&device_id) {
-            return Err(WxlikeError::invalid(
-                "device_id 非法（8–64 位 [A-Za-z0-9-_]）",
-            ));
-        }
-        if !valid_qr_platform(&platform) {
-            return Err(WxlikeError::invalid(
-                "platform 必须是 ios/android/desktop/web",
-            ));
-        }
-        let mut body = json!({
-            "secret": secret,
-            "verifier": verifier.trim(),
-            "device_id": device_id.trim(),
-            "platform": platform.trim(),
-        });
-        put_optional_str(&mut body, "label", &label);
-        let path = format!("{QR_LOGIN_PREFIX}/{id}/bind");
-        let reply = self
-            .http()
-            .expect_json("POST", &path, Some(&body))
-            .map_err(|err| classify(&err))?;
-        Ok(FfiQrDecision {
-            ok: reply["bound"]
-                .as_bool()
-                .or_else(|| reply["ok"].as_bool())
-                .unwrap_or(true),
-            already_bound: reply["already_bound"].as_bool().unwrap_or(false),
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            let id = qr_id.trim();
+            if !valid_qr_id(id) {
+                return Err(WxlikeError::invalid("qr_id 非法（1–128 位字母数字/_/-）"));
+            }
+            let secret = secret.trim();
+            if secret.is_empty() {
+                return Err(WxlikeError::invalid(
+                    "QR_SECRET_REQUIRED: bind 缺少建票返回的一次性 secret，不发请求",
+                ));
+            }
+            if !valid_pkce_verifier(&verifier) {
+                return Err(WxlikeError::invalid(
+                    "PKCE verifier 非法（43–128 位 [A-Za-z0-9-._~]）",
+                ));
+            }
+            if !valid_device_id(&device_id) {
+                return Err(WxlikeError::invalid(
+                    "device_id 非法（8–64 位 [A-Za-z0-9-_]）",
+                ));
+            }
+            if !valid_qr_platform(&platform) {
+                return Err(WxlikeError::invalid(
+                    "platform 必须是 ios/android/desktop/web",
+                ));
+            }
+            let mut body = json!({
+                "secret": secret,
+                "verifier": verifier.trim(),
+                "device_id": device_id.trim(),
+                "platform": platform.trim(),
+            });
+            put_optional_str(&mut body, "label", &label);
+            let path = format!("{QR_LOGIN_PREFIX}/{id}/bind");
+            let reply = self
+                .http()
+                .expect_json("POST", &path, Some(&body))
+                .map_err(|err| classify(&err))?;
+            Ok(FfiQrDecision {
+                ok: reply["bound"]
+                    .as_bool()
+                    .or_else(|| reply["ok"].as_bool())
+                    .unwrap_or(true),
+                already_bound: reply["already_bound"].as_bool().unwrap_or(false),
+                raw_json: reply.to_string(),
+            })
         })
     }
 
     /// `POST /api/qr/login/scan`（公开，secret 即能力凭据）：手机扫码上报。
     pub fn qr_login_scan(&self, secret: String) -> Result<FfiQrScanResult, WxlikeError> {
-        let secret = secret.trim();
-        if secret.is_empty() {
-            return Err(WxlikeError::invalid("secret 为空"));
-        }
-        let body = json!({ "secret": secret });
-        let reply = self
-            .http()
-            .expect_json("POST", QR_LOGIN_SCAN_PATH, Some(&body))
-            .map_err(|err| classify(&err))?;
-        Ok(FfiQrScanResult {
-            challenge_id: reply["challenge_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            platform: reply["platform"].as_str().unwrap_or_default().to_string(),
-            label: reply["label"].as_str().unwrap_or_default().to_string(),
-            ip_hint: reply["ip_hint"].as_str().unwrap_or_default().to_string(),
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            let secret = secret.trim();
+            if secret.is_empty() {
+                return Err(WxlikeError::invalid("secret 为空"));
+            }
+            let body = json!({ "secret": secret });
+            let reply = self
+                .http()
+                .expect_json("POST", QR_LOGIN_SCAN_PATH, Some(&body))
+                .map_err(|err| classify(&err))?;
+            Ok(FfiQrScanResult {
+                challenge_id: reply["challenge_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                platform: reply["platform"].as_str().unwrap_or_default().to_string(),
+                label: reply["label"].as_str().unwrap_or_default().to_string(),
+                ip_hint: reply["ip_hint"].as_str().unwrap_or_default().to_string(),
+                raw_json: reply.to_string(),
+            })
         })
     }
 
     /// `POST /api/qr/login/{id}/approve`（手机端会话鉴权）：本机确认登录。
     pub fn qr_login_approve(&self, qr_id: String) -> Result<FfiQrDecision, WxlikeError> {
-        self.qr_login_decide(qr_id, true)
+        catch_result(|| self.qr_login_decide(qr_id, true))
     }
 
     /// `POST /api/qr/login/{id}/reject`（手机端会话鉴权）：本机拒绝登录。
     pub fn qr_login_reject(&self, qr_id: String) -> Result<FfiQrDecision, WxlikeError> {
-        self.qr_login_decide(qr_id, false)
+        catch_result(|| self.qr_login_decide(qr_id, false))
     }
 
     fn qr_login_decide(&self, qr_id: String, approve: bool) -> Result<FfiQrDecision, WxlikeError> {
@@ -430,30 +456,32 @@ impl WxlikeClient {
     /// 状态串原样透传；409 `QR_ALREADY_CONSUMED`/`QR_NOT_CONFIRMED`、410 `QR_EXPIRED`、
     /// 401 `QR_VERIFIER_INVALID`、404 `QR_NOT_FOUND` 经 classify 上抛，Dart 按码分支。
     pub fn qr_login_poll(&self, qr_id: String, verifier: String) -> Result<FfiQrPoll, WxlikeError> {
-        let id = qr_id.trim();
-        if !valid_qr_id(id) {
-            return Err(WxlikeError::invalid("qr_id 非法（1–128 位字母数字/_/-）"));
-        }
-        if !valid_pkce_verifier(&verifier) {
-            return Err(WxlikeError::invalid(
-                "PKCE verifier 非法（43–128 位 [A-Za-z0-9-._~]）",
-            ));
-        }
-        // verifier 字符集全是 URL 非保留字符，可直接拼 query。
-        let path = format!("{QR_LOGIN_PREFIX}/{id}?verifier={}", verifier.trim());
-        let reply = self
-            .http()
-            .expect_json("GET", &path, None)
-            .map_err(|err| classify(&err))?;
-        let state = reply["state"].as_str().unwrap_or_default().to_string();
-        if state.is_empty() {
-            return Err(WxlikeError::unexpected(
-                "qr_login_poll 响应缺少 state；不臆造轮询状态",
-            ));
-        }
-        Ok(FfiQrPoll {
-            state,
-            raw_json: reply.to_string(),
+        catch_result(|| {
+            let id = qr_id.trim();
+            if !valid_qr_id(id) {
+                return Err(WxlikeError::invalid("qr_id 非法（1–128 位字母数字/_/-）"));
+            }
+            if !valid_pkce_verifier(&verifier) {
+                return Err(WxlikeError::invalid(
+                    "PKCE verifier 非法（43–128 位 [A-Za-z0-9-._~]）",
+                ));
+            }
+            // verifier 字符集全是 URL 非保留字符，可直接拼 query。
+            let path = format!("{QR_LOGIN_PREFIX}/{id}?verifier={}", verifier.trim());
+            let reply = self
+                .http()
+                .expect_json("GET", &path, None)
+                .map_err(|err| classify(&err))?;
+            let state = reply["state"].as_str().unwrap_or_default().to_string();
+            if state.is_empty() {
+                return Err(WxlikeError::unexpected(
+                    "qr_login_poll 响应缺少 state；不臆造轮询状态",
+                ));
+            }
+            Ok(FfiQrPoll {
+                state,
+                raw_json: reply.to_string(),
+            })
         })
     }
 
@@ -467,72 +495,74 @@ impl WxlikeClient {
         platform: String,
         user_agent: String,
     ) -> Result<FfiQrExchangeResult, WxlikeError> {
-        let id = qr_id.trim();
-        if !valid_qr_id(id) {
-            return Err(WxlikeError::invalid("qr_id 非法（1–128 位字母数字/_/-）"));
-        }
-        if !valid_pkce_verifier(&verifier) {
-            return Err(WxlikeError::invalid(
-                "PKCE verifier 非法（43–128 位 [A-Za-z0-9-._~]）",
-            ));
-        }
-        let mut body = json!({ "verifier": verifier.trim() });
-        put_optional_str(&mut body, "device_id", &device_id);
-        put_optional_str(&mut body, "platform", &platform);
-        put_optional_str(&mut body, "user_agent", &user_agent);
-        let path = format!("{QR_LOGIN_PREFIX}/{id}/exchange");
-        let reply = self
-            .http()
-            .expect_json("POST", &path, Some(&body))
-            .map_err(|err| classify(&err))?;
+        catch_result(|| {
+            let id = qr_id.trim();
+            if !valid_qr_id(id) {
+                return Err(WxlikeError::invalid("qr_id 非法（1–128 位字母数字/_/-）"));
+            }
+            if !valid_pkce_verifier(&verifier) {
+                return Err(WxlikeError::invalid(
+                    "PKCE verifier 非法（43–128 位 [A-Za-z0-9-._~]）",
+                ));
+            }
+            let mut body = json!({ "verifier": verifier.trim() });
+            put_optional_str(&mut body, "device_id", &device_id);
+            put_optional_str(&mut body, "platform", &platform);
+            put_optional_str(&mut body, "user_agent", &user_agent);
+            let path = format!("{QR_LOGIN_PREFIX}/{id}/exchange");
+            let reply = self
+                .http()
+                .expect_json("POST", &path, Some(&body))
+                .map_err(|err| classify(&err))?;
 
-        let access_token = reply["access_token"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        if access_token.is_empty() {
-            return Err(WxlikeError::unexpected(
-                "qr_login_exchange 成功但未返回 access_token；不伪造登录态",
-            ));
-        }
-        let refresh_token = reply["refresh_token"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        let user_id = reply["user_id"].as_str().unwrap_or_default().to_string();
-        let session = SessionInfo {
-            user_id: user_id.clone(),
-            server: self.base.clone(),
-            signed_in: true,
-        };
-        // 与 identity_login_verify 完全同一条凭据处理：只留进程内存，不写 SQLite meta（P0-2）。
-        self.set_token_memory(Some(access_token.clone()));
-        if !user_id.is_empty() {
-            self.set_my_id(&user_id)?;
-        }
-        // 注意：下面 FfiQrExchangeResult 还要原样返回 refresh_token，这里必须 clone 进内存槽。
-        self.set_refresh_token_memory(if refresh_token.is_empty() {
-            None
-        } else {
-            Some(refresh_token.clone())
-        });
-        let expires_at = reply["expires_at"].as_i64().unwrap_or(0);
-        self.set_expires_at_memory(if expires_at > 0 {
-            Some(expires_at)
-        } else {
-            None
-        });
-        self.set_online(true);
+            let access_token = reply["access_token"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if access_token.is_empty() {
+                return Err(WxlikeError::unexpected(
+                    "qr_login_exchange 成功但未返回 access_token；不伪造登录态",
+                ));
+            }
+            let refresh_token = reply["refresh_token"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let user_id = reply["user_id"].as_str().unwrap_or_default().to_string();
+            let session = SessionInfo {
+                user_id: user_id.clone(),
+                server: self.base.clone(),
+                signed_in: true,
+            };
+            // 与 identity_login_verify 完全同一条凭据处理：只留进程内存，不写 SQLite meta（P0-2）。
+            self.set_token_memory(Some(access_token.clone()));
+            if !user_id.is_empty() {
+                self.set_my_id(&user_id)?;
+            }
+            // 注意：下面 FfiQrExchangeResult 还要原样返回 refresh_token，这里必须 clone 进内存槽。
+            self.set_refresh_token_memory(if refresh_token.is_empty() {
+                None
+            } else {
+                Some(refresh_token.clone())
+            });
+            let expires_at = reply["expires_at"].as_i64().unwrap_or(0);
+            self.set_expires_at_memory(if expires_at > 0 {
+                Some(expires_at)
+            } else {
+                None
+            });
+            self.set_online(true);
 
-        Ok(FfiQrExchangeResult {
-            session,
-            access_token,
-            refresh_token,
-            expires_at: reply["expires_at"].as_i64().unwrap_or(0),
-            audience: reply["audience"].as_str().unwrap_or_default().to_string(),
-            user_id,
-            sid: reply["sid"].as_str().unwrap_or_default().to_string(),
-            raw_json: reply.to_string(),
+            Ok(FfiQrExchangeResult {
+                session,
+                access_token,
+                refresh_token,
+                expires_at: reply["expires_at"].as_i64().unwrap_or(0),
+                audience: reply["audience"].as_str().unwrap_or_default().to_string(),
+                user_id,
+                sid: reply["sid"].as_str().unwrap_or_default().to_string(),
+                raw_json: reply.to_string(),
+            })
         })
     }
 }

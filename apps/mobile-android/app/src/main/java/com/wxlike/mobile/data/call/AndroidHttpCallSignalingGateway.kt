@@ -1,5 +1,6 @@
-package com.wxlike.mobile.ui.v2.feature.call
+package com.wxlike.mobile.data.call
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -8,7 +9,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * 通话信令的真实 HTTP 实现（D10：通话走 platform/api；本类位于 feature 层，
+ * 通话信令的真实 HTTP 实现（D10：通话走 platform/api；本类位于 `data` 层，
  * **不 import uniffi.wxlike_ffi.***，只用 JDK HttpURLConnection + org.json）。
  *
  * 契约（`crates/platform/src/call_signaling.rs`，均需 `Authorization: Bearer <token>`）：
@@ -21,25 +22,28 @@ import java.net.URLEncoder
  * 无媒体通道（SFU/TURN/DTLS-SRTP）：本类只负责信令；ICE 返回 enabled=false 时
  * VM 保持“等待媒体通道”占位，绝不编造 turn: 地址或假视频。
  *
- * 可靠性（issue #637 P1-6）：
- *  - 所有阻塞 HTTP 都在 [Dispatchers.IO] 执行，禁止在主线程/ViewModel 协程上阻塞；
+ * 可靠性（issue #637 P1-6 / Android 残留收口）：
+ *  - 所有阻塞 HTTP 都在注入的 [ioDispatcher]（生产为共享 `Dispatchers.IO`）执行，
+ *    禁止在主线程/ViewModel 协程上阻塞；
  *  - 路径段（callId）经 [URLEncoder] 编码，避免注入 `?`/`#`/`/` 改变路由；
  *  - 401 时若注入了 [refreshHandler]，触发一次续期并用新 token 重试恰好一次；
- *    未注入续期钩子（Phase 1 独立路由）则明确抛 HTTP_401，不伪造接通。
+ *    未注入续期钩子则明确抛 HTTP_401，不伪造接通。
+ *
+ * 生产接线（`di.AppContainer`）：
+ *  - [baseUrl] 来自容器共享 `ServerConfig.baseUrl`；
+ *  - [tokenProvider] 读 `SessionTokenHolder` 当前 access token（与续期协调器同一份内存副本）；
+ *  - [refreshHandler] 复用容器实现的 `SessionRefreshTrigger` 统一 401 管道
+ *    （`SessionRefreshCoordinator` 单飞续期），不绕过会话鉴权/续期。
  *
  * 运行时验收（真机/模拟器 + 有效登录令牌）当前 BLOCKED（无设备）；
- * 编译期只保证本文件 0 error。生产接线层应把 [tokenProvider]/[refreshHandler]
- * 接到 `di.AppContainer` 的会话令牌与 `SessionRefreshCoordinator`（单飞续期）。
+ * 编译期只保证本文件 0 error。
  */
 class AndroidHttpCallSignalingGateway(
     private val baseUrl: String,
-    authToken: String? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val tokenProvider: (suspend () -> String?)? = null,
     private val refreshHandler: (suspend () -> String?)? = null,
 ) : CallSignalingGateway {
-
-    @Volatile
-    private var authToken: String? = authToken
 
     override suspend fun invite(calleeId: String, kind: CallKind, convId: String?): CallSessionDto {
         val body = JSONObject()
@@ -81,7 +85,7 @@ class AndroidHttpCallSignalingGateway(
     private fun encodePathSegment(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private suspend fun currentToken(): String? =
-        tokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: authToken
+        tokenProvider?.invoke()?.takeIf { it.isNotBlank() }
 
     private suspend fun <T> request(
         method: String,
@@ -97,7 +101,6 @@ class AndroidHttpCallSignalingGateway(
                 // 401 → 续期一次；成功则用新 token 重试原请求恰好一次（与 SessionRequestRetry 同口径）。
                 val refreshed = runCatching { refreshHandler?.invoke() }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
-                    authToken = refreshed
                     token = refreshed
                     retriedAfter401 = true
                     continue
@@ -114,13 +117,13 @@ class AndroidHttpCallSignalingGateway(
         }
     }
 
-    /** 单次阻塞 HTTP 执行；统一放到 IO 调度器，返回状态码与响应体文本。 */
+    /** 单次阻塞 HTTP 执行；统一放到注入的 IO 调度器，返回状态码与响应体文本。 */
     private suspend fun executeHttp(
         method: String,
         path: String,
         payload: String?,
         token: String?,
-    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+    ): Pair<Int, String> = withContext(ioDispatcher) {
         val conn = (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 8000

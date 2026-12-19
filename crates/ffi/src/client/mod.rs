@@ -34,6 +34,7 @@ use crate::types::{
 mod commerce;
 mod internal;
 mod mappers;
+mod panic_guard;
 mod pump;
 mod refresh;
 // 客户端直连混元翻译（第二轮）：薄封装 wxlike-translation，不碰 client/commerce.rs。
@@ -41,6 +42,7 @@ mod refresh;
 pub(crate) mod translation;
 
 use mappers::*;
+use panic_guard::catch_or;
 use pump::*;
 
 // 补发节拍与单轮批量（BUSY_TICK/IDLE_TICK/FLUSH_BATCH）统一定义在
@@ -65,7 +67,8 @@ fn usable_token(token: &str) -> bool {
 /// 导出来是为了让 Dart 不用照着抄一遍——抄错就是"同一个人两个会话"。
 #[uniffi::export]
 pub fn direct_conv_id(a: String, b: String) -> String {
-    wxlike_client::direct_conv_id(&a, &b)
+    // 自由函数同样是 FFI 导出面：panic 不得穿过边界，降级为空串（不伪造会话 id）。
+    catch_or(|| wxlike_client::direct_conv_id(&a, &b), String::new())
 }
 
 #[derive(uniffi::Object)]

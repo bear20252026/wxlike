@@ -145,9 +145,31 @@ pub(crate) fn try_decrypt_secret(
     };
     let mut guard = secret.lock().unwrap_or_else(PoisonError::into_inner);
     let store = guard.as_mut()?;
+
+    // 复合键 `(sender, sender_device)`（issue #634 P1-5）：优先用载荷里发送方
+    // 携带的设备身份（新路径，与 `EncryptedEnvelope.sender_device` 同构）；旧载荷
+    // 缺该字段时回退到本端按 peer user 解析出的唯一会话键（兼容旧快照/历史消息）；
+    // 两者都没有则 fail-closed——不猜设备，也不退回 user 维度裸键解密。
+    let sender_device = payload
+        .get("sender_device")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let session_key = match sender_device {
+        Some(device) => wxlike_core::e2ee::device_session_key(&peer, device),
+        None => match store.crypto.dm_session_key_for_user(&peer) {
+            Some(key) => key,
+            None => {
+                return Some(Err(
+                    "缺少发送方设备标识且本地无对应会话，无法解密（fail-closed）".to_string(),
+                ));
+            }
+        },
+    };
+
     let opened = store
         .crypto
-        .decrypt_dm(&peer, &sealed)
+        .decrypt_dm_keyed(&session_key, &sealed)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .map_err(|err| format!("{err}"));
     if opened.is_ok() {

@@ -51,7 +51,7 @@
 | 能力 | 仓内位置（file:line） | 为什么合法 |
 |---|---|---|
 | 硬件密钥库 | `core/session/AndroidKeyStoreSessionCrypto.kt:7-12`（`KeyStore`/`Cipher`/`KeyGenerator`/`GCMParameterSpec`）、`:59` `KeyStore.getInstance("AndroidKeyStore")`、`:117` 密文 `putString(KEY_SESSION_BLOB, encoded)` | Keystore 是 OS 集成；主密钥材料不可导出，壳只做加解密适配，会话权威在 Rust |
-| 薄 HTTP 传输 | `core/session/HttpSessionRefreshGateway.kt:7-8,35`（JDK `HttpURLConnection`/`URL`）；`ui/v2/feature/call/AndroidHttpCallSignalingGateway.kt:4-5,72`；`ui/v2/feature/favorites/AndroidHttpFavoritesGateway.kt:4-5,58` | 仅用 JDK OS 网络栈做传输适配；端点/鉴权/重试策略应归 Rust（当前为过渡实现，见台账 `待定`） |
+| 薄 HTTP 传输 | `core/session/HttpSessionRefreshGateway.kt:7-8,35`（JDK `HttpURLConnection`/`URL`）；`data/call/AndroidHttpCallSignalingGateway.kt`；`data/favorites/AndroidHttpFavoritesGateway.kt`（issue #637 已由 `ui/v2/feature/` 物理下沉到 `data/`，由 `di.AppContainer` 统一装配 IO 调度器与 401 续期钩子） | 仅用 JDK OS 网络栈做传输适配；端点/鉴权/重试策略应归 Rust（当前为过渡实现，见台账 `待定`） |
 | 运行时权限 | `ui/v2/pages/discover/platform/AndroidDiscoverPlatform.kt:115-117,139`（`checkSelfPermission`）、`:270-278`（`RequestPermission`/`PickVisualMedia`） | 权限申请与系统授权结果是 OS 集成；业务前置由 Rust 声明 |
 | 系统分享 | `ui/share/ShareTargetActivity.kt:28` `class ShareTargetActivity : ComponentActivity()` | 系统分享 Activity 是 OS 集成；分享内容来自 FFI/UI 模型 |
 | UI 级偏好持久化 | `data/BuiltInEmoji.kt:107-119`（最近表情 SharedPreferences 适配器）；`data/ServerConfig.kt:36,45`（base URL / device id）；`ui/v2/pages/search/RecentSearchStore.kt:23`（最近搜索词） | 纯 UI/设备配置偏好，不是产品权威状态，也不存明文凭证 |
@@ -80,7 +80,7 @@
 | `FORBIDDEN_IMPORT`（业务 HTTP 栈） | import `okhttp3.*` / `retrofit2.*` / `io.ktor.*` / `org.apache.http.*` / `com.squareup.*` / `feign.*` | 原生自带独立业务 HTTP 栈；端点、鉴权、重试策略归 Rust，壳只留薄传输适配 | 0 命中 |
 | `FORBIDDEN_IMPORT`（明文密钥库） | import `androidx.security.crypto.*` / `com.securepreferences.*` | 绕过 Rust 会话加密与 AndroidKeystore 薄适配的第三方密钥存储 | 0 命中 |
 | `FORBIDDEN_IMPORT`（校验框架） | import `javax.validation.*` / `jakarta.validation.*` / `org.apache.commons.validator.*` | 独立校验框架意味着壳持有权威校验规则；校验归 Rust | 0 命中 |
-| `JDK_HTTP_OUTSIDE_ADAPTER` | 在已登记薄适配器目录之外 import `java.net.HttpURLConnection` / `java.net.URL` | 新的业务直连 HTTP 调用应走 FFI/契约；允许目录仅 `core/session/` 与 `ui/v2/feature/`（见 2.2） | 3 个登记文件，0 越界 |
+| `JDK_HTTP_OUTSIDE_ADAPTER` | 在已登记薄适配器目录之外 import `java.net.HttpURLConnection` / `java.net.URL` | 新的业务直连 HTTP 调用应走 FFI/契约；允许目录仅 `core/session/`、`data/call/` 与 `data/favorites/`（见 2.2） | 3 个登记文件，0 越界 |
 | `SQL_IN_SOURCE` | Kotlin 行内出现 `SELECT … FROM` / `INSERT INTO` / `UPDATE … SET` / `DELETE FROM` / `CREATE TABLE` | 壳内直接写产品库 SQL = 第二份存储 | 0 命中 |
 | `PLAINTEXT_SECRET_PERSIST` | 同一行 `putString(` 且命中独立敏感词 `token/secret/password/credential`（标识符边界，避免 `EmojiTokenLogic` 类名误报） | 明文落盘凭证；会话凭证须经 Keystore 加密并由 Rust 会话层定权威 | 0 命中 |
 
@@ -122,7 +122,7 @@
 ### 5.2 仓内事实（`origin/main` = `b811bad`，file:line）
 
 - FFI 入口：`apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/WxlikeCore.kt:40,410-412`；错误投影 `core/CoreFailure.kt:3`。
-- OS 集成正例：`core/session/AndroidKeyStoreSessionCrypto.kt:7-12,59,117`；`ui/v2/feature/call/AndroidHttpCallSignalingGateway.kt:4-5,72`；`ui/v2/feature/favorites/AndroidHttpFavoritesGateway.kt:4-5,58`；`ui/v2/pages/discover/platform/AndroidDiscoverPlatform.kt:115-117,139,270-278`；`ui/share/ShareTargetActivity.kt:28`；`data/BuiltInEmoji.kt:107-119`。
+- OS 集成正例：`core/session/AndroidKeyStoreSessionCrypto.kt:7-12,59,117`；`data/call/AndroidHttpCallSignalingGateway.kt`；`data/favorites/AndroidHttpFavoritesGateway.kt`；`ui/v2/pages/discover/platform/AndroidDiscoverPlatform.kt:115-117,139,270-278`；`ui/share/ShareTargetActivity.kt:28`；`data/BuiltInEmoji.kt:107-119`。
 - 过渡债反例：`ui/v2/domain/money/RedPacketPolicy.kt:16`；`ui/v2/pages/contacts/GroupManagePolicy.kt:21`；`ui/v2/domain/money/MoneyAmounts.kt:24`；`ui/v2/pages/auth/LoginPageLogic.kt:45-51`；`core/session/SessionRefreshCoordinator.kt`；`data/CoreRepository.kt`。
 - 既有边界：`docs/architecture/12-code-map-and-boundaries.md` §1（L20-71）、D6（L118）、R1/R2（L218-219）、§9（L319-327）；`docs/architecture/13-ffi-binding-pitfalls.md` 坑 1/3/4。
 - 守卫与测试：`scripts/check-native-shell.py`、`scripts/tests/test_check_native_shell.py`；CI 接入点 `ci/jobs/audit/job.yml:63-64`（`scripts/tests` discover）。

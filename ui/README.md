@@ -47,7 +47,7 @@ API，无法在不改变窗口句柄注入与 capabilities 最小面设计的前
 - `mac_set_badge`：macOS Dock 角标。
 - `mac_focus_window`：macOS 窗口聚焦。
 
-其余旧命令函数可以暂时留在源码里做迁移参考，但**不再注册为 Tauri command**，前端无法通过 invoke 调用。
+其余旧 raw IPC 命令函数已在 R-21 清理中物理删除（它们从未注册、前端不可达）；应用层业务动作统一走 core_dispatch 的 action 面，新增 raw IPC 必须经 owner 签字并同步本清单与 CI 守卫。
 
 ## 发布门禁
 

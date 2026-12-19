@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use wxlike_discovery::matching::{MatchOutcome, MotionSample};
 
-use crate::mount_common::{actor_of, authed_json, err_response};
+use crate::mount_common::{actor_or_response, authed_json, err_response};
 
 use super::common::discovery_reply;
 use super::DiscoveryState;
@@ -40,8 +40,9 @@ pub(super) async fn shake_join(
     headers: HeaderMap,
     Path(ticket_id): Path<String>,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     discovery_reply(
         state
@@ -57,8 +58,8 @@ pub(super) async fn shake_ticket(
     headers: HeaderMap,
     Path(ticket_id): Path<String>,
 ) -> Response {
-    if actor_of(&state.platform, &headers).is_none() {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    if let Err(resp) = actor_or_response(&state.platform, &headers) {
+        return *resp;
     }
     match state.shake.ticket(&ticket_id) {
         Some(ticket) => (StatusCode::OK, Json(serde_json::json!({
@@ -74,8 +75,9 @@ pub(super) async fn shake_cancel(
     headers: HeaderMap,
     Path(ticket_id): Path<String>,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     discovery_reply(
         state
@@ -91,8 +93,9 @@ pub(super) async fn shake_confirm(
     headers: HeaderMap,
     Path(proposal_id): Path<String>,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     discovery_reply(state.shake.confirm(&actor, &proposal_id).map(|outcome| match outcome {
         MatchOutcome::Pending { needs_host, needs_guest } => serde_json::json!({

@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use wxlike_client_core::ports::{
-    check_cursor_advance, decode_event_cursor, event_cursor_floor, LocalStore, OutboxRecord,
-    StoreError,
+    check_cursor_advance, cursor_should_advance, decode_event_cursor, event_cursor_floor,
+    event_cursor_for, LocalStore, OutboxRecord, StoreError,
 };
 use wxlike_types::{ActionId, ConvId, Cursor, CursorKind, EventEnvelope, IdempotencyKey};
 
@@ -287,6 +287,53 @@ impl LocalStore for SqliteStore {
             )
             .map_err(map_sqlite)?;
             Ok(conn.changes() > 0)
+        })
+        .await
+    }
+
+    async fn append_event_with_cursor(&self, event: &EventEnvelope) -> Result<bool, StoreError> {
+        // 先把借用的事件数据拷成 owned，闭包才能 'static 进 spawn_blocking。
+        let id = event.event_id.as_str().to_string();
+        let seq = i64::try_from(event.seq.get()).unwrap_or(i64::MAX);
+        let conv = event.conv.as_ref().map(|conv| conv.as_str().to_string());
+        let body =
+            serde_json::to_string(event).map_err(|err| StoreError::Corrupt(err.to_string()))?;
+        let emitted = i64::try_from(event.emitted_at_ms).unwrap_or(i64::MAX);
+        let target = event_cursor_for(event);
+        let ckey = cursor_key(event.conv.as_ref());
+        let cursor_text = target.as_str().to_string();
+        self.run(move |conn| {
+            // 事件插入 + 游标推进在同一个事务：任一步失败整体回滚，
+            // 不会留下"事件已落盘、游标没推进"的半提交状态。
+            let tx = conn.transaction().map_err(map_sqlite)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO events (event_id, seq, conv, body, emitted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, seq, conv, body, emitted],
+            )
+            .map_err(map_sqlite)?;
+            let fresh = tx.changes() > 0;
+            // 游标单调推进：读当前值，仅在严格领先时写；重复事件但游标落后
+            // （旧实现崩溃在 append/put_cursor 两步之间）仍在此补推进；
+            // 回退/乱序静默跳过，不报错、不倒退。
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    params![ckey],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_sqlite)?;
+            if cursor_should_advance(existing.as_deref(), &target)? {
+                tx.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![ckey, cursor_text],
+                )
+                .map_err(map_sqlite)?;
+            }
+            tx.commit().map_err(map_sqlite)?;
+            Ok(fresh)
         })
         .await
     }

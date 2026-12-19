@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.wxlike.mobile.data.favorites.FavoriteItem
+import com.wxlike.mobile.data.favorites.FavoritesGateway
 import com.wxlike.mobile.ui.v2.runCatchingCancellable
 
 /**

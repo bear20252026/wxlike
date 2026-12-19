@@ -173,7 +173,7 @@ fn object_root(db_path: Option<&str>) -> std::path::PathBuf {
 // `POST /api/v1/uploads/{id}/complete`（同一暂存文件、同一 content-addressed
 // 发布）。手机 FFI `media.upload.part` 的目标契约是 part_no/total 语义的
 // `POST .../parts`，这里在**不修改领域 crate** 的前提下做薄适配：
-// * 鉴权只用平台会话（`actor_of`），不引入 media crate 自带的 StaticBearer；
+// * 鉴权只用平台会话（`actor_or_response`），不引入 media crate 自带的 StaticBearer；
 // * 归属校验走 `MediaService::upload_status`（按 owner 过滤），文件模式下再用
 //   只读 `media_upload` 查询把"他人会话"显式映射成 403（缺失为 404）；
 // * part_no/total 越界 → 400 `PART_OUT_OF_RANGE`；原始字节超 chunk 上限 →

@@ -269,6 +269,38 @@ async fn events_are_persisted_before_delivery_and_deduped() {
 }
 
 #[tokio::test]
+async fn duplicate_replay_repairs_cursor_without_redelivery() {
+    let fixture = Fixture::new();
+    // 旧实现崩溃窗口：evt-1 已落盘但游标没推进（用旧 API 预置这种半提交状态）。
+    fixture
+        .store
+        .append_event(&event("evt-1", 1))
+        .await
+        .expect("预置事件");
+    fixture.transport.push_event(event("evt-1", 1)); // 重连重放
+    fixture.transport.push_event(event("evt-2", 2));
+    let session = fixture.session().await;
+    let mut subscription = session
+        .subscribe(SubscribeRequest::all())
+        .await
+        .expect("订阅");
+    let first = subscription.next().await.expect("第一条").expect("有事件");
+    assert_eq!(
+        first.event_id.as_str(),
+        "evt-2",
+        "重复的 evt-1 不重复交付，游标补推进后继续拉取"
+    );
+    let cursor = fixture
+        .store
+        .cursor(None)
+        .await
+        .expect("游标")
+        .expect("已写");
+    assert_eq!(cursor.decode().expect("解码").seq, Seq::new(2));
+    assert_eq!(fixture.store.event_count(), 2);
+}
+
+#[tokio::test]
 async fn cancelled_subscription_stops_immediately() {
     let fixture = Fixture::new();
     fixture.transport.push_event(event("evt-1", 1));

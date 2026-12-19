@@ -22,7 +22,7 @@ use wxlike_search::{
     trends_or_unavailable, SearchError, SearchService, TrendsOutcome, UnavailableTrends,
 };
 
-use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 #[derive(Clone)]
 struct SearchState {
@@ -52,8 +52,9 @@ async fn search_action(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

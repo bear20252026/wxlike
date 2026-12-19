@@ -5,6 +5,7 @@
 //! 事件 JSON 帧（沿用 `CoreHandle` 的 `EventSink` 回调与专用分发线程）、
 //! 入站消息写入本地渲染缓存。
 
+use super::panic_guard::{catch_or, catch_result};
 use super::*;
 
 use crate::types::RealtimeInfo;
@@ -129,8 +130,10 @@ impl WxlikeClient {
     /// * `realtime.reconnecting` — `{attempt}`（第 N 次重连尝试）；
     /// * `realtime.rejected` — `{reason}`（凭据被拒，不再重连）。
     pub fn subscribe_events(&self, sink: Box<dyn crate::EventSink>) -> Result<(), WxlikeError> {
-        self.sinks.register(Arc::from(sink), &self.stop);
-        Ok(())
+        catch_result(|| {
+            self.sinks.register(Arc::from(sink), &self.stop);
+            Ok(())
+        })
     }
 
     /// 启动实时长连接：连接 `<base>/ws`，发 `Hello{token}` 握手，成功后通过
@@ -138,82 +141,102 @@ impl WxlikeClient {
     ///
     /// 要求已有 access token；重复调用幂等（已在运行时直接返回 `Ok`）。
     pub fn start_realtime(&self) -> Result<(), WxlikeError> {
-        let token = self
-            .token()
-            .ok_or_else(|| WxlikeError::unauthorized("还没有登录：先 register 或 login"))?;
-        if !usable_token(&token) {
-            return Err(WxlikeError::invalid("token 不可用，无法建立实时连接"));
-        }
-        let mut slot = self.realtime.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = slot.as_ref() {
-            // 后台任务仍存活（握手成功或断线重连中）时幂等复用。
-            // 旧连接已被服务端拒绝（Rejected 后任务退出）或异常退出时，
-            // is_alive=false：必须停掉残留句柄并重建，不能直接 Ok(()) 假装在线。
-            if existing.handle.is_alive() {
-                return Ok(());
+        catch_result(|| {
+            let token = self
+                .token()
+                .ok_or_else(|| WxlikeError::unauthorized("还没有登录：先 register 或 login"))?;
+            if !usable_token(&token) {
+                return Err(WxlikeError::invalid("token 不可用，无法建立实时连接"));
             }
-            // 旧连接已退出：取出并停止残留句柄。此处处于 `if let Some(existing)` 分支，
-            // slot 必为 Some；用 if let 而非 expect，避免任何 panic 路径（unwrap 基线只降不升）。
-            if let Some(mut stale) = slot.take() {
-                stale.handle.stop();
-                // runtime 随 session drop 关闭；这里显式 drop 以尽快释放线程。
-                drop(stale);
+            let mut slot = self.realtime.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = slot.as_ref() {
+                // 后台任务仍存活（握手成功或断线重连中）时幂等复用。
+                // 旧连接已被服务端拒绝（Rejected 后任务退出）或异常退出时，
+                // is_alive=false：必须停掉残留句柄并重建，不能直接 Ok(()) 假装在线。
+                if existing.handle.is_alive() {
+                    return Ok(());
+                }
+                // 旧连接已退出：取出并停止残留句柄。此处处于 `if let Some(existing)` 分支，
+                // slot 必为 Some；用 if let 而非 expect，避免任何 panic 路径（unwrap 基线只降不升）。
+                if let Some(mut stale) = slot.take() {
+                    stale.handle.stop();
+                    // runtime 随 session drop 关闭；这里显式 drop 以尽快释放线程。
+                    drop(stale);
+                }
             }
-        }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .thread_name("wxlike-realtime")
-            .enable_all()
-            .build()
-            .map_err(|err| WxlikeError::unexpected(format!("实时连接运行时创建失败：{err}")))?;
-        let config = RealtimeConfig::new(self.base.clone(), token);
-        let callback = realtime_callback(
-            Arc::clone(&self.cache),
-            Arc::clone(&self.sinks),
-            self.my_id(),
-        );
-        let handle = {
-            let _enter = runtime.enter();
-            spawn_realtime(config, callback)
-        };
-        *slot = Some(RealtimeSession {
-            handle,
-            runtime: Some(runtime),
-        });
-        Ok(())
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("wxlike-realtime")
+                .enable_all()
+                .build()
+                .map_err(|err| WxlikeError::unexpected(format!("实时连接运行时创建失败：{err}")))?;
+            let config = RealtimeConfig::new(self.base.clone(), token);
+            let callback = realtime_callback(
+                Arc::clone(&self.cache),
+                Arc::clone(&self.sinks),
+                self.my_id(),
+            );
+            let handle = {
+                let _enter = runtime.enter();
+                spawn_realtime(config, callback)
+            };
+            *slot = Some(RealtimeSession {
+                handle,
+                runtime: Some(runtime),
+            });
+            Ok(())
+        })
     }
 
     /// 停止实时长连接（幂等）。凭据与本地缓存不受影响。
     pub fn stop_realtime(&self) {
-        let session = self
-            .realtime
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(mut session) = session {
-            session.stop();
-        }
+        // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op（句柄 drop 时仍会兜底停止）。
+        catch_or(
+            || {
+                let session = self
+                    .realtime
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(mut session) = session {
+                    session.stop();
+                }
+            },
+            (),
+        );
     }
 
     /// 实时长连接状态快照（不联网）。
     pub fn realtime_status(&self) -> RealtimeInfo {
-        let slot = self.realtime.lock().unwrap_or_else(PoisonError::into_inner);
-        match slot.as_ref() {
-            Some(session) => {
-                let status: RealtimeStatus = session.handle.status();
-                RealtimeInfo {
-                    running: true,
-                    connected: status.connected,
-                    attempts: i64::from(status.attempts),
-                    last_error: status.last_error,
+        // 无 Result 方法：panic 时返回"未运行"安全快照，绝不跨 FFI 展开。
+        let fallback = RealtimeInfo {
+            running: false,
+            connected: false,
+            attempts: 0,
+            last_error: String::new(),
+        };
+        catch_or(
+            || {
+                let slot = self.realtime.lock().unwrap_or_else(PoisonError::into_inner);
+                match slot.as_ref() {
+                    Some(session) => {
+                        let status: RealtimeStatus = session.handle.status();
+                        RealtimeInfo {
+                            running: true,
+                            connected: status.connected,
+                            attempts: i64::from(status.attempts),
+                            last_error: status.last_error,
+                        }
+                    }
+                    None => RealtimeInfo {
+                        running: false,
+                        connected: false,
+                        attempts: 0,
+                        last_error: String::new(),
+                    },
                 }
-            }
-            None => RealtimeInfo {
-                running: false,
-                connected: false,
-                attempts: 0,
-                last_error: String::new(),
             },
-        }
+            fallback,
+        )
     }
 }

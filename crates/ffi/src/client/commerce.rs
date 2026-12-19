@@ -20,6 +20,7 @@ use crate::types::{
     FfiStatementPage, FfiTransfer, FfiTransferDraft, FfiWalletBalance,
 };
 
+use super::panic_guard::catch_result;
 use super::WxlikeClient;
 
 const ACTIONS_PATH: &str = "/api/v1/commerce/actions";
@@ -45,15 +46,17 @@ impl WxlikeClient {
 
     /// `balance.get`：本人钱包余额（total/available/locked，字符串分）。
     pub fn wallet_balance(&self) -> Result<FfiWalletBalance, WxlikeError> {
-        let reply = commerce_action(self, "balance.get", &json!({}))?;
-        let total = reply.get("total").unwrap_or(&Value::Null);
-        let available = reply.get("available").unwrap_or(&Value::Null);
-        let locked = reply.get("locked").unwrap_or(&Value::Null);
-        Ok(FfiWalletBalance {
-            currency: str_field(&reply, "currency"),
-            total_cents: money_minor(total),
-            available_cents: money_minor(available),
-            locked_cents: money_minor(locked),
+        catch_result(|| {
+            let reply = commerce_action(self, "balance.get", &json!({}))?;
+            let total = reply.get("total").unwrap_or(&Value::Null);
+            let available = reply.get("available").unwrap_or(&Value::Null);
+            let locked = reply.get("locked").unwrap_or(&Value::Null);
+            Ok(FfiWalletBalance {
+                currency: str_field(&reply, "currency"),
+                total_cents: money_minor(total),
+                available_cents: money_minor(available),
+                locked_cents: money_minor(locked),
+            })
         })
     }
 
@@ -66,36 +69,38 @@ impl WxlikeClient {
         before: String,
         limit: i64,
     ) -> Result<FfiStatementPage, WxlikeError> {
-        let limit = limit.clamp(1, 100);
-        let mut payload = json!({ "limit": limit });
-        let before = before.trim();
-        if !before.is_empty() {
-            let cursor: i64 = before.parse().map_err(|_| {
-                WxlikeError::invalid(format!("statement cursor 必须是整数，收到 {before:?}"))
-            })?;
-            payload["cursor"] = json!(cursor);
-        }
-        let reply = commerce_action(self, "statement.page", &payload)?;
-        let items = reply
-            .get("items")
-            .and_then(Value::as_array)
-            .map(|rows| {
-                rows.iter()
-                    .map(|row| FfiStatementEntry {
-                        entry_id: str_field(row, "entry_id"),
-                        journal_id: str_field(row, "journal_id"),
-                        amount_cents: money_minor(&row["amount"]),
-                        currency: str_field(&row["amount"], "currency"),
-                        memo: str_field(row, "memo"),
-                        created_at: row["created_at"].as_i64().unwrap_or(0),
-                    })
-                    .collect()
+        catch_result(|| {
+            let limit = limit.clamp(1, 100);
+            let mut payload = json!({ "limit": limit });
+            let before = before.trim();
+            if !before.is_empty() {
+                let cursor: i64 = before.parse().map_err(|_| {
+                    WxlikeError::invalid(format!("statement cursor 必须是整数，收到 {before:?}"))
+                })?;
+                payload["cursor"] = json!(cursor);
+            }
+            let reply = commerce_action(self, "statement.page", &payload)?;
+            let items = reply
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| FfiStatementEntry {
+                            entry_id: str_field(row, "entry_id"),
+                            journal_id: str_field(row, "journal_id"),
+                            amount_cents: money_minor(&row["amount"]),
+                            currency: str_field(&row["amount"], "currency"),
+                            memo: str_field(row, "memo"),
+                            created_at: row["created_at"].as_i64().unwrap_or(0),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(FfiStatementPage {
+                items,
+                next_cursor: str_field(&reply, "next_cursor"),
+                has_more: reply["has_more"].as_bool().unwrap_or(false),
             })
-            .unwrap_or_default();
-        Ok(FfiStatementPage {
-            items,
-            next_cursor: str_field(&reply, "next_cursor"),
-            has_more: reply["has_more"].as_bool().unwrap_or(false),
         })
     }
 
@@ -111,28 +116,30 @@ impl WxlikeClient {
         amount_cents: String,
         note: String,
     ) -> Result<FfiTransferDraft, WxlikeError> {
-        if to_user_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("收款人 user_id 为空"));
-        }
-        validate_cents(&amount_cents)?;
-        let payload = json!({
-            "payee_id": to_user_id.trim(),
-            "amount": money_object(&amount_cents),
-            "memo": note,
-        });
-        let reply = commerce_action(self, "transfer.prepare", &payload)?;
-        let draft = reply
-            .get("draft")
-            .ok_or_else(|| WxlikeError::unexpected("transfer.prepare 回包缺少 draft 字段"))?;
-        Ok(FfiTransferDraft {
-            sender_id: str_field(draft, "sender_id"),
-            payee_id: str_field(draft, "payee_id"),
-            amount_cents: money_minor(&draft["amount"]),
-            currency: str_field(&draft["amount"], "currency"),
-            memo: str_field(draft, "memo"),
-            nonce: str_field(draft, "nonce"),
-            expires_at: draft["expires_at"].as_i64().unwrap_or(0),
-            confirmation_token: str_field(draft, "confirmation_token"),
+        catch_result(|| {
+            if to_user_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("收款人 user_id 为空"));
+            }
+            validate_cents(&amount_cents)?;
+            let payload = json!({
+                "payee_id": to_user_id.trim(),
+                "amount": money_object(&amount_cents),
+                "memo": note,
+            });
+            let reply = commerce_action(self, "transfer.prepare", &payload)?;
+            let draft = reply
+                .get("draft")
+                .ok_or_else(|| WxlikeError::unexpected("transfer.prepare 回包缺少 draft 字段"))?;
+            Ok(FfiTransferDraft {
+                sender_id: str_field(draft, "sender_id"),
+                payee_id: str_field(draft, "payee_id"),
+                amount_cents: money_minor(&draft["amount"]),
+                currency: str_field(&draft["amount"], "currency"),
+                memo: str_field(draft, "memo"),
+                nonce: str_field(draft, "nonce"),
+                expires_at: draft["expires_at"].as_i64().unwrap_or(0),
+                confirmation_token: str_field(draft, "confirmation_token"),
+            })
         })
     }
 
@@ -147,44 +154,46 @@ impl WxlikeClient {
         confirmation_token: String,
         idempotency_key: String,
     ) -> Result<FfiTransfer, WxlikeError> {
-        if confirmation_token.trim().is_empty() {
-            return Err(WxlikeError::invalid("confirmation_token 为空"));
-        }
-        if idempotency_key.trim().is_empty() {
-            return Err(WxlikeError::invalid("idempotency_key 为空"));
-        }
-        // 草稿原样回传：服务端无草稿存储，令牌 HMAC 绑定这些字段。
-        let draft_json = json!({
-            "sender_id": draft.sender_id,
-            "payee_id": draft.payee_id,
-            "amount": { "minor": draft.amount_cents, "currency": draft.currency },
-            "memo": draft.memo,
-            "nonce": draft.nonce,
-            "expires_at": draft.expires_at,
-            "confirmation_token": draft.confirmation_token,
-        });
-        let payload = json!({
-            "draft": draft_json,
-            "confirmation_token": confirmation_token,
-            "idempotency_key": idempotency_key,
-        });
-        let reply = commerce_action(self, "transfer.create", &payload)?;
-        Ok(transfer_from(&reply["transfer"]))
+        catch_result(|| {
+            if confirmation_token.trim().is_empty() {
+                return Err(WxlikeError::invalid("confirmation_token 为空"));
+            }
+            if idempotency_key.trim().is_empty() {
+                return Err(WxlikeError::invalid("idempotency_key 为空"));
+            }
+            // 草稿原样回传：服务端无草稿存储，令牌 HMAC 绑定这些字段。
+            let draft_json = json!({
+                "sender_id": draft.sender_id,
+                "payee_id": draft.payee_id,
+                "amount": { "minor": draft.amount_cents, "currency": draft.currency },
+                "memo": draft.memo,
+                "nonce": draft.nonce,
+                "expires_at": draft.expires_at,
+                "confirmation_token": draft.confirmation_token,
+            });
+            let payload = json!({
+                "draft": draft_json,
+                "confirmation_token": confirmation_token,
+                "idempotency_key": idempotency_key,
+            });
+            let reply = commerce_action(self, "transfer.create", &payload)?;
+            Ok(transfer_from(&reply["transfer"]))
+        })
     }
 
     /// `transfer.accept`：收款人确认收款（仅收款人可调用，重复调用幂等）。
     pub fn transfer_accept(&self, id: String) -> Result<FfiTransfer, WxlikeError> {
-        self.transfer_action("transfer.accept", &id)
+        catch_result(|| self.transfer_action("transfer.accept", &id))
     }
 
     /// `transfer.reject`：收款人拒绝收款（冻结金额退回发送方）。
     pub fn transfer_reject(&self, id: String) -> Result<FfiTransfer, WxlikeError> {
-        self.transfer_action("transfer.reject", &id)
+        catch_result(|| self.transfer_action("transfer.reject", &id))
     }
 
     /// `transfer.get`：查询转账单状态（pending/accepted/rejected/expired）。
     pub fn transfer_get(&self, id: String) -> Result<FfiTransfer, WxlikeError> {
-        self.transfer_action("transfer.get", &id)
+        catch_result(|| self.transfer_action("transfer.get", &id))
     }
 
     fn transfer_action(&self, action: &str, id: &str) -> Result<FfiTransfer, WxlikeError> {
@@ -212,48 +221,54 @@ impl WxlikeClient {
         blessing: String,
         cover_id: String,
     ) -> Result<FfiRedPacket, WxlikeError> {
-        if conv_id.trim().is_empty() {
-            return Err(WxlikeError::invalid("conversation_id 为空"));
-        }
-        validate_cents(&amount_cents)?;
-        if !(1..=100).contains(&count) {
-            return Err(WxlikeError::invalid("红包个数必须在 1..=100 之间"));
-        }
-        let payload = json!({
-            "conversation_id": conv_id.trim(),
-            "amount": money_object(&amount_cents),
-            "count": count,
-            "memo": blessing,
-            "cover_id": cover_id,
-            "idempotency_key": new_idempotency_key("rp"),
-        });
-        let reply = commerce_action(self, "redpacket.create", &payload)?;
-        Ok(red_packet_from(&reply))
+        catch_result(|| {
+            if conv_id.trim().is_empty() {
+                return Err(WxlikeError::invalid("conversation_id 为空"));
+            }
+            validate_cents(&amount_cents)?;
+            if !(1..=100).contains(&count) {
+                return Err(WxlikeError::invalid("红包个数必须在 1..=100 之间"));
+            }
+            let payload = json!({
+                "conversation_id": conv_id.trim(),
+                "amount": money_object(&amount_cents),
+                "count": count,
+                "memo": blessing,
+                "cover_id": cover_id,
+                "idempotency_key": new_idempotency_key("rp"),
+            });
+            let reply = commerce_action(self, "redpacket.create", &payload)?;
+            Ok(red_packet_from(&reply))
+        })
     }
 
     /// `redpacket.get`：红包详情（状态 + 领取明细）。
     pub fn red_packet_get(&self, id: String) -> Result<FfiRedPacketDetail, WxlikeError> {
-        if id.trim().is_empty() {
-            return Err(WxlikeError::invalid("packet_id 为空"));
-        }
-        let reply = commerce_action(self, "redpacket.get", &json!({ "packet_id": id }))?;
-        // 服务端 redpacket.get 响应是**扁平**结构（packet_id/total/count/status/claims
-        // 都在顶层，没有嵌套 packet 对象），与 redpacket.create 同形，仅多 claims。
-        Ok(red_packet_detail_from(&reply))
+        catch_result(|| {
+            if id.trim().is_empty() {
+                return Err(WxlikeError::invalid("packet_id 为空"));
+            }
+            let reply = commerce_action(self, "redpacket.get", &json!({ "packet_id": id }))?;
+            // 服务端 redpacket.get 响应是**扁平**结构（packet_id/total/count/status/claims
+            // 都在顶层，没有嵌套 packet 对象），与 redpacket.create 同形，仅多 claims。
+            Ok(red_packet_detail_from(&reply))
+        })
     }
 
     /// `redpacket.claim`：领取红包。**领取金额只取服务端返回**，客户端不预算、不拆分；
     /// 同一用户重复领取返回首次结果（服务端幂等）。
     pub fn red_packet_claim(&self, id: String) -> Result<FfiRedPacketClaim, WxlikeError> {
-        if id.trim().is_empty() {
-            return Err(WxlikeError::invalid("packet_id 为空"));
-        }
-        let reply = commerce_action(self, "redpacket.claim", &json!({ "packet_id": id }))?;
-        Ok(FfiRedPacketClaim {
-            packet_id: str_field(&reply, "packet_id"),
-            amount_cents: money_minor(&reply["amount"]),
-            currency: str_field(&reply["amount"], "currency"),
-            claimed_at: reply["claimed_at"].as_i64().unwrap_or(0),
+        catch_result(|| {
+            if id.trim().is_empty() {
+                return Err(WxlikeError::invalid("packet_id 为空"));
+            }
+            let reply = commerce_action(self, "redpacket.claim", &json!({ "packet_id": id }))?;
+            Ok(FfiRedPacketClaim {
+                packet_id: str_field(&reply, "packet_id"),
+                amount_cents: money_minor(&reply["amount"]),
+                currency: str_field(&reply["amount"], "currency"),
+                claimed_at: reply["claimed_at"].as_i64().unwrap_or(0),
+            })
         })
     }
 }

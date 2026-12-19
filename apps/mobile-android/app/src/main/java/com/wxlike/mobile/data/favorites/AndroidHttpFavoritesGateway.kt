@@ -1,5 +1,6 @@
-package com.wxlike.mobile.ui.v2.feature.favorites
+package com.wxlike.mobile.data.favorites
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -8,7 +9,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * 收藏读取的真实 HTTP 实现（D6：feature 层不 import FFI；D10：走 platform/api 风格网关）。
+ * 收藏读取的真实 HTTP 实现（D6：data 层不 import FFI；D10：走 platform/api 风格网关）。
  *
  * 契约（`crates/favorites/src/http.rs`，均需 Bearer 鉴权）：
  *  - `POST /api/v1/favorites/actions/favorite.list`  body `{limit}` → `{items:[FavoriteRecord]}`
@@ -16,23 +17,25 @@ import java.net.URLEncoder
  *
  * 收藏“写入”由 FFI `favorite_message`（`favorite.message.add`）在聊天页完成；本页只读取/选择。
  *
- * 可靠性（issue #637 P1-6）：
- *  - 阻塞 HTTP 统一在 [Dispatchers.IO] 执行，不卡主线程；
+ * 可靠性（issue #637 P1-6 / Android 残留收口）：
+ *  - 阻塞 HTTP 统一在注入的 [ioDispatcher]（生产为共享 `Dispatchers.IO`）执行，不卡主线程；
  *  - action 路径段经 [URLEncoder] 编码；
  *  - 401 时若注入 [refreshHandler] 则续期一次并重试恰好一次，否则明确失败，不伪造数据。
  *
- * 运行时（真机 + 有效令牌）BLOCKED；编译期保证本文件 0 error。生产接线层应把
- * [tokenProvider]/[refreshHandler] 接到 `di.AppContainer` 会话令牌与单飞续期协调器。
+ * 生产接线（`di.AppContainer`）：
+ *  - [baseUrl] 来自容器共享 `ServerConfig.baseUrl`；
+ *  - [tokenProvider] 读 `SessionTokenHolder` 当前 access token；
+ *  - [refreshHandler] 复用容器实现的 `SessionRefreshTrigger` 统一 401 管道
+ *    （`SessionRefreshCoordinator` 单飞续期），不绕过会话鉴权/续期。
+ *
+ * 运行时（真机 + 有效令牌）BLOCKED；编译期保证本文件 0 error。
  */
 class AndroidHttpFavoritesGateway(
     private val baseUrl: String,
-    authToken: String? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val tokenProvider: (suspend () -> String?)? = null,
     private val refreshHandler: (suspend () -> String?)? = null,
 ) : FavoritesGateway {
-
-    @Volatile
-    private var authToken: String? = authToken
 
     override suspend fun list(limit: Int): List<FavoriteItem> =
         postAction("favorite.list", JSONObject().put("limit", limit)) { obj -> parseItems(obj) }
@@ -70,7 +73,7 @@ class AndroidHttpFavoritesGateway(
     }
 
     private suspend fun currentToken(): String? =
-        tokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: authToken
+        tokenProvider?.invoke()?.takeIf { it.isNotBlank() }
 
     private suspend fun <T> postAction(action: String, params: JSONObject, parse: (JSONObject) -> T): T {
         var retriedAfter401 = false
@@ -81,7 +84,6 @@ class AndroidHttpFavoritesGateway(
             if (code == HTTP_UNAUTHORIZED && !retriedAfter401 && refreshHandler != null) {
                 val refreshed = runCatching { refreshHandler?.invoke() }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
-                    authToken = refreshed
                     token = refreshed
                     retriedAfter401 = true
                     continue
@@ -95,12 +97,12 @@ class AndroidHttpFavoritesGateway(
         }
     }
 
-    /** 单次阻塞 POST；统一放到 IO 调度器。 */
+    /** 单次阻塞 POST；统一放到注入的 IO 调度器。 */
     private suspend fun executeHttp(
         encodedAction: String,
         params: JSONObject,
         token: String?,
-    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+    ): Pair<Int, String> = withContext(ioDispatcher) {
         val conn = (URL(baseUrl.trimEnd('/') + "/api/v1/favorites/actions/$encodedAction").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 8000

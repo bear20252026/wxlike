@@ -14,6 +14,7 @@ use wxlike_client_core::refresh_kernel::{
     RefreshTicket, RotatedCredential, RotatedRetry,
 };
 
+use super::panic_guard::catch_result;
 use super::*;
 use crate::types::SessionRefreshResult;
 
@@ -74,58 +75,60 @@ impl WxlikeClient {
     ///
     /// 前置条件缺失（未登录/无 refresh_token）直接返回 `WxlikeError::unauthorized`。
     pub fn refresh_session(&self) -> Result<SessionRefreshResult, WxlikeError> {
-        let ticket = self.refresh.coordinator.begin(Self::now_ms());
-        match ticket {
-            RefreshTicket::Leader(id) => {
-                // 必须在取得 leader 资格**之后**才读最新 refresh_token：
-                // 若在 begin 前读取，并发线程可能已轮换并覆盖内存槽，本线程拿旧票
-                // 重放会被服务端判定重放并撤销整条刷新链。
-                let Some(current_refresh) = self.read_usable_refresh() else {
-                    let outcome = RefreshOutcome::Failed {
-                        reason: "本地缺少 refresh_token，无法静默续期".to_string(),
+        catch_result(|| {
+            let ticket = self.refresh.coordinator.begin(Self::now_ms());
+            match ticket {
+                RefreshTicket::Leader(id) => {
+                    // 必须在取得 leader 资格**之后**才读最新 refresh_token：
+                    // 若在 begin 前读取，并发线程可能已轮换并覆盖内存槽，本线程拿旧票
+                    // 重放会被服务端判定重放并撤销整条刷新链。
+                    let Some(current_refresh) = self.read_usable_refresh() else {
+                        let outcome = RefreshOutcome::Failed {
+                            reason: "本地缺少 refresh_token，无法静默续期".to_string(),
+                        };
+                        self.publish_leader_outcome(id, outcome.clone());
+                        return Ok(self.map_outcome(outcome));
                     };
-                    self.publish_leader_outcome(id, outcome.clone());
-                    return Ok(self.map_outcome(outcome));
-                };
-                // 入场时捕获会话代数；写回内存前复核，登出并发时丢弃结果。
-                let epoch = self.session_epoch.load(Ordering::SeqCst);
-                // RAII 守卫：panic / 提前 return 时也释放 Active 槽并唤醒 follower，
-                // 避免 leader 异常终止后整轮永久卡在 Active（后续全部等 25s 超时）。
-                let mut guard = LeaderFlightGuard {
-                    flight: &self.refresh,
-                    completed: false,
-                };
-                // catch_unwind：perform_refresh 内任何 panic 都转成 Unavailable，
-                // 不允许穿过 FFI 或让单飞槽卡死。
-                let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    self.perform_refresh(&current_refresh)
-                })) {
-                    Ok(outcome) => outcome,
-                    Err(panic) => {
-                        let detail = panic
-                            .downcast_ref::<&str>()
-                            .map(|text| (*text).to_string())
-                            .or_else(|| panic.downcast_ref::<String>().cloned())
-                            .unwrap_or_else(|| "未知 panic".to_string());
-                        RefreshOutcome::Unavailable {
-                            reason: format!("续期执行 panic：{detail}"),
+                    // 入场时捕获会话代数；写回内存前复核，登出并发时丢弃结果。
+                    let epoch = self.session_epoch.load(Ordering::SeqCst);
+                    // RAII 守卫：panic / 提前 return 时也释放 Active 槽并唤醒 follower，
+                    // 避免 leader 异常终止后整轮永久卡在 Active（后续全部等 25s 超时）。
+                    let mut guard = LeaderFlightGuard {
+                        flight: &self.refresh,
+                        completed: false,
+                    };
+                    // catch_unwind：perform_refresh 内任何 panic 都转成 Unavailable，
+                    // 不允许穿过 FFI 或让单飞槽卡死。
+                    let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        self.perform_refresh(&current_refresh)
+                    })) {
+                        Ok(outcome) => outcome,
+                        Err(panic) => {
+                            let detail = panic
+                                .downcast_ref::<&str>()
+                                .map(|text| (*text).to_string())
+                                .or_else(|| panic.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "未知 panic".to_string());
+                            RefreshOutcome::Unavailable {
+                                reason: format!("续期执行 panic：{detail}"),
+                            }
                         }
-                    }
-                };
-                // 只有 leader 写回内存；先写内存再发布结果，follower 被唤醒时
-                // 读到的就是新凭证，避免 follower 先返回、leader 后写的竞态。
-                let result = self.apply_refresh_outcome(outcome.clone(), epoch);
-                guard.completed = true;
-                self.publish_leader_outcome(id, outcome);
-                Ok(result)
+                    };
+                    // 只有 leader 写回内存；先写内存再发布结果，follower 被唤醒时
+                    // 读到的就是新凭证，避免 follower 先返回、leader 后写的竞态。
+                    let result = self.apply_refresh_outcome(outcome.clone(), epoch);
+                    guard.completed = true;
+                    self.publish_leader_outcome(id, outcome);
+                    Ok(result)
+                }
+                RefreshTicket::Follower(_) => {
+                    let outcome = self.wait_refresh(&ticket);
+                    // follower 不写内存（多 follower 并发覆盖会用旧派生值回灌），
+                    // 只把 leader 的结果映射成返回值；令牌由 leader 统一落槽。
+                    Ok(self.map_outcome(outcome))
+                }
             }
-            RefreshTicket::Follower(_) => {
-                let outcome = self.wait_refresh(&ticket);
-                // follower 不写内存（多 follower 并发覆盖会用旧派生值回灌），
-                // 只把 leader 的结果映射成返回值；令牌由 leader 统一落槽。
-                Ok(self.map_outcome(outcome))
-            }
-        }
+        })
     }
 }
 

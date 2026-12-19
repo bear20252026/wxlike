@@ -269,13 +269,6 @@ impl AppState {
             .clone()
     }
 
-    pub(crate) fn hub_addr(&self) -> Option<String> {
-        self.hub_addr
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
     pub(crate) fn outbox(&self) -> Option<Arc<wxlike_core::outbox::Outbox>> {
         self.outbox
             .lock()

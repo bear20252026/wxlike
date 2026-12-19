@@ -47,6 +47,16 @@
 顺带的收益：所有处置都带上 `x-admin-actor: <后台账号名>`，平台的审计日志因此能落到
 **具体的人**，而不是一个匿名的 `admin`。
 
+> **信任边界（#636 P2，务必知悉）**：`x-admin-actor` 是 adminx 在 MFA 核验后
+> **转发**给平台的审计署名头。平台侧 `/api/admin/*` 的 `AdminAuth` 提取器只校验
+> 静态 `x-admin-token`（`Platform::admin_ok`），**无法密码学验证 `x-admin-actor`
+> 的身份**；`sanitize_admin_actor` 仅做去空白 / 限长 / 拒控制字符的输入形状闸，
+> 防日志注入，**不是认证**。任何持有静态 token 的调用方都能设置任意合法格式的
+> 署名，因此该头只能用于审计留痕，**不能作为授权依据**。要做到“署名不可伪造”，
+> 必须改用按账号签发的签名管理员凭据（identity 域 Admin audience 会话，见
+> `crates/platform/src/auth.rs` 的 `AdminAuthSession` 与 G14）；在那之前不要在
+> 文档或 UI 上宣称 `x-admin-actor` 已被平台验真。
+
 ---
 
 ## 3. 进程、配置与部署

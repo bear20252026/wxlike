@@ -7,7 +7,8 @@
 // 共享 use 与夹具保留在本入口，子模块经 `use super::*;` 引用；外部共享模块用 #[path] 指回。
 
 use wxlike_core::e2ee::{
-    Crypto, CryptoError, Device, PreKeyBundle, Sealed, PENDING_WINDOW, PREKEY_BATCH, PREKEY_FLOOR,
+    device_session_key, Crypto, CryptoError, Device, PreKeyBundle, Sealed, PENDING_WINDOW,
+    PREKEY_BATCH, PREKEY_FLOOR,
 };
 
 /// alice and bob, each holding their own Olm account.
@@ -24,6 +25,7 @@ fn assert_unverified(err: wxlike_core::e2ee::Result<Sealed>, what: &str) {
     }
 }
 
+mod device_key_isolation;
 mod ordering_recovery;
 mod prekeys_groups;
 mod security_attacks;

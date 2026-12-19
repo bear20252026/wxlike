@@ -111,15 +111,24 @@ impl AppState {
             .filter(|p| !p.is_empty())
             .ok_or_else(|| "秘密聊天需要明确的接收方".to_string())?
             .clone();
-        // 两条路分开：有会话就 `encrypt_dm_existing`（不需要 bundle），
-        // 没会话才取 bundle 建会话。取不到就报错，不猜。
-        let sealed = {
+        // 复合键 `(user_id, device_id)` 收敛（issue #634 P1-5）：
+        // * 本机 device 维用稳定的 Olm Curve25519 身份钥指纹（`Device` 随快照
+        //   落盘，重启不变，`secret_enable` 返回的也是它），不是占位字符串；
+        // * 对端 device 维在首条建链时取服务端目录下发 bundle 的 `identity`
+        //   （现有协议里唯一可靠的对端设备身份），后续消息由 core 按 peer user
+        //   解析已建会话键，不再重复取 bundle。
+        // 两条路分开：有会话就 `encrypt_dm_existing_keyed`（不需要 bundle），
+        // 没会话才取 bundle 建会话。取不到就报错，不猜、不退化成明文。
+        let (sealed, my_device) = {
             let mut guard = self.secret.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(store) = guard.as_mut() else {
                 return Err("secret chat not enabled".into());
             };
-            let sealed = if store.crypto.has_session_with(&peer) {
-                store.crypto.encrypt_dm_existing(&peer, text.as_bytes())
+            let my_device = store.crypto.device().identity_fingerprint();
+            let sealed = if let Some(session_key) = store.crypto.dm_session_key_for_user(&peer) {
+                store
+                    .crypto
+                    .encrypt_dm_existing_keyed(&session_key, text.as_bytes())
             } else {
                 let bundle = self
                     .http()
@@ -130,18 +139,28 @@ impl AppState {
                     .ok_or_else(|| {
                         format!("对方（{peer}）没有可用的预密钥：秘密聊天不能发送明文，已取消发送")
                     })?;
-                store.crypto.encrypt_dm(&peer, &bundle, text.as_bytes())
+                // 对端设备身份 = bundle 内的 Curve25519 身份钥；复合键把同一用户
+                // 的不同设备会话隔开，避免共用一条 Olm 会话互相破坏。
+                let peer_device = bundle.identity.clone();
+                let session_key = wxlike_core::e2ee::device_session_key(&peer, &peer_device);
+                store
+                    .crypto
+                    .encrypt_dm_keyed(&session_key, &peer, &bundle, text.as_bytes())
             };
             let sealed = sealed
                 .map_err(|err| format!("秘密聊天加密失败，已取消发送（不会退化成明文）：{err}"))?;
             // 棘轮已经前进：**发出去之前**先把新状态落盘，否则进程此刻被杀，
             // 下一条消息会用同一个索引重发，对方直接解不开。
             store.persist()?;
-            sealed
+            (sealed, my_device)
         };
 
+        // `sender_device` 让接收方在 AEAD 之外拿到发送方设备标识，据此拼出
+        // `(sender, sender_device)` 复合会话键（与 `EncryptedEnvelope.sender_device`
+        // 同构）；旧载荷缺该字段时接收方回退到本地会话解析，仍无会话则 fail-closed。
         let payload = serde_json::json!({
             "peer": peer,
+            "sender_device": my_device,
             "pre_key": sealed.pre_key,
             "body": sealed.body,
         });

@@ -2,6 +2,7 @@
 //!
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
+use super::panic_guard::{catch_or, catch_result};
 use super::*;
 
 /// 一次性清理旧版本写入未加密 SQLite 的凭证明文（issue #514 P0-2）。
@@ -45,69 +46,81 @@ impl WxlikeClient {
     /// "返回对象的顶层函数"少了 handle→对象的提升，Dart 侧编不过。）
     #[uniffi::constructor]
     pub fn new(base: String, db_path: String) -> Result<Arc<Self>, WxlikeError> {
-        let path = PathBuf::from(&db_path);
-        if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir).map_err(|e| {
-                    WxlikeError::unexpected(format!("create {}: {e}", dir.display()))
-                })?;
+        catch_result(|| {
+            let path = PathBuf::from(&db_path);
+            if let Some(dir) = path.parent() {
+                if !dir.as_os_str().is_empty() {
+                    std::fs::create_dir_all(dir).map_err(|e| {
+                        WxlikeError::unexpected(format!("create {}: {e}", dir.display()))
+                    })?;
+                }
             }
-        }
-        // issue #514 P0-2：旧版本把 token/refresh_token/expires_at 明文写进 meta 表。
-        // 新版凭证只留进程内存；构造时先于 Outbox/Cache 长连接对存量库清一次遗留键并
-        // VACUUM 压实（清理连接自开自关，避免与其它连接并发 VACUUM），老用户升级后明文
-        // 不会继续躺在磁盘空闲页里。全新库无 meta 表时函数安全跳过。
-        cleanup_legacy_credentials(&path)?;
-        let outbox = Outbox::open(Some(db_path.as_str()))
-            .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-        let cache = Arc::new(Cache::open(&path)?);
-        let my_id = cache.meta("user_id")?.unwrap_or_default();
+            // issue #514 P0-2：旧版本把 token/refresh_token/expires_at 明文写进 meta 表。
+            // 新版凭证只留进程内存；构造时先于 Outbox/Cache 长连接对存量库清一次遗留键并
+            // VACUUM 压实（清理连接自开自关，避免与其它连接并发 VACUUM），老用户升级后明文
+            // 不会继续躺在磁盘空闲页里。全新库无 meta 表时函数安全跳过。
+            cleanup_legacy_credentials(&path)?;
+            let outbox = Outbox::open(Some(db_path.as_str()))
+                .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
+            let cache = Arc::new(Cache::open(&path)?);
+            let my_id = cache.meta("user_id")?.unwrap_or_default();
 
-        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-        let client = Arc::new(WxlikeClient {
-            base,
-            token: Mutex::new(None),
-            refresh_token: Mutex::new(None),
-            expires_at_ms: Mutex::new(None),
-            my_id: Mutex::new(my_id),
-            online: AtomicBool::new(false),
-            stop: Arc::new(AtomicBool::new(false)),
-            wake: Mutex::new(wake_tx),
-            send_lock: Mutex::new(()),
-            pump_error: Mutex::new(String::new()),
-            // 移动端是"用户自己的客户端"：会话边界由服务端的鉴权与成员判定给，
-            // 本地这层只关掉破坏性命令（撤回/踢人留给桌面端与后台）。
-            policy: Policy::new(["*"], true, false),
-            outbox,
-            cache,
-            sinks: Arc::new(crate::core_handle::Sinks::default()),
-            realtime: Mutex::new(None),
-            refresh: refresh::RefreshFlight::new(),
-            session_epoch: AtomicU64::new(0),
-        });
-        spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
-        Ok(client)
+            let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+            let client = Arc::new(WxlikeClient {
+                base,
+                token: Mutex::new(None),
+                refresh_token: Mutex::new(None),
+                expires_at_ms: Mutex::new(None),
+                my_id: Mutex::new(my_id),
+                online: AtomicBool::new(false),
+                stop: Arc::new(AtomicBool::new(false)),
+                wake: Mutex::new(wake_tx),
+                send_lock: Mutex::new(()),
+                pump_error: Mutex::new(String::new()),
+                // 移动端是"用户自己的客户端"：会话边界由服务端的鉴权与成员判定给，
+                // 本地这层只关掉破坏性命令（撤回/踢人留给桌面端与后台）。
+                policy: Policy::new(["*"], true, false),
+                outbox,
+                cache,
+                sinks: Arc::new(crate::core_handle::Sinks::default()),
+                realtime: Mutex::new(None),
+                refresh: refresh::RefreshFlight::new(),
+                session_epoch: AtomicU64::new(0),
+            });
+            spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
+            Ok(client)
+        })
     }
 
     // ---------------------------------------------------------------- 凭据
 
     /// 注册新账号并直接带着 token。
     pub fn register(&self, name: String, password: String) -> Result<SessionInfo, WxlikeError> {
-        self.credentials(&name, &password, false)
+        catch_result(|| self.credentials(&name, &password, false))
     }
 
     /// 登录。token 落本地库，下次 `create_client` 直接恢复。
     pub fn login(&self, name: String, password: String) -> Result<SessionInfo, WxlikeError> {
-        self.credentials(&name, &password, true)
+        catch_result(|| self.credentials(&name, &password, true))
     }
 
     /// 当前凭据状态（不联网）。启动时用 `signed_in` 决定进登录屏还是会话列表。
     pub fn session(&self) -> SessionInfo {
-        SessionInfo {
-            user_id: self.my_id(),
+        // 无 Result 方法：panic 时返回未登录安全默认值（保留配置的 server），
+        // 绝不把 panic 穿过 FFI 边界。
+        let fallback = SessionInfo {
+            user_id: String::new(),
             server: self.base.clone(),
-            signed_in: self.token().is_some(),
-        }
+            signed_in: false,
+        };
+        catch_or(
+            || SessionInfo {
+                user_id: self.my_id(),
+                server: self.base.clone(),
+                signed_in: self.token().is_some(),
+            },
+            fallback,
+        )
     }
 
     /// 只读导出当前内存中的登录 token（不联网）；未登录返回 `None`。
@@ -117,7 +130,8 @@ impl WxlikeClient {
     /// 业务通道（Batch C 起 Android 不再启动 CoreHandle 第二内核）。
     /// 本方法不改变核心内部凭据生命周期，也不把 token 写入日志。
     pub fn session_token(&self) -> Option<String> {
-        self.token()
+        // 无 Result 方法：panic 时降级为 None（壳侧按未登录处理）。
+        catch_or(|| self.token(), None)
     }
 
     /// 壳侧注入 access token（AndroidKeyStore 解密恢复 / 运行期静默续期成功后调用）。
@@ -127,20 +141,24 @@ impl WxlikeClient {
     /// `Authorization: Bearer <token>`。传空串等价于 [`WxlikeClient::clear_token`]。
     /// token 含 CR/LF 时拒绝，避免请求头注入。
     pub fn set_token(&self, token: String) -> Result<(), WxlikeError> {
-        if !usable_token(&token) {
-            return Err(WxlikeError::invalid(
-                "token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
-            ));
-        }
-        self.set_token_memory(Some(token));
-        Ok(())
+        catch_result(|| {
+            if !usable_token(&token) {
+                return Err(WxlikeError::invalid(
+                    "token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
+                ));
+            }
+            self.set_token_memory(Some(token));
+            Ok(())
+        })
     }
 
     /// 清除进程内 access token（退出登录 / 续期被拒降级时调用）；**不落盘**。
     /// 此后业务请求不再带 Authorization 头。
     pub fn clear_token(&self) -> Result<(), WxlikeError> {
-        self.set_token_memory(None);
-        Ok(())
+        catch_result(|| {
+            self.set_token_memory(None);
+            Ok(())
+        })
     }
 
     /// 只读导出当前登录会话的 refresh_token（不联网）；未登录或服务端未签发时返回 `None`。
@@ -151,53 +169,71 @@ impl WxlikeClient {
     /// issue #514 P0-2：refresh_token 只存 Rust 进程内存字段，不再写 SQLite meta；
     /// 本方法不打印 token，也不改变核心凭据生命周期。
     pub fn session_refresh_token(&self) -> Option<String> {
-        self.refresh_token
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        // 无 Result 方法：panic 时降级为 None（不静默续期，壳侧走重新登录）。
+        catch_or(
+            || {
+                self.refresh_token
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            },
+            None,
+        )
     }
 
     /// 只读导出登录首跳 access token 的过期时间（毫秒时间戳，不联网）；未登录/未回传返回 `None`。
     /// issue #514 P0-2：过期时间只存进程内存字段，不再写 SQLite meta；密码登录不回该字段时为 `None`。
     pub fn session_expires_at(&self) -> Option<i64> {
-        *self
-            .expires_at_ms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        // 无 Result 方法：panic 时降级为 None（视为未知过期时间）。
+        catch_or(
+            || {
+                *self
+                    .expires_at_ms
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            },
+            None,
+        )
     }
 
     /// 退出登录：停实时连接、清凭据，**也清本地消息与整个发件箱**。
     pub fn logout(&self) -> Result<(), WxlikeError> {
-        // 先停实时长连接：否则旧账号 WS 仍在收消息并回调写本地缓存。
-        self.stop_realtime();
-        self.set_online(false);
-        // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
-        // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
-        self.refresh.abort_active("已登出，续期中止");
-        self.cache.wipe()?;
-        // 队列里没发出去的消息属于上一个人，不能留给下一个登录者。
-        // 持发送锁全量清空：旧实现只删 scan_pending/failed 的前 200 条，
-        // 超出 LIMIT 的 pending/failed 任务会泄漏给下一个账号；clear_all 一次删净。
-        let _sending = self
-            .send_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.outbox
-            .clear_all()
-            .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-        self.set_token_memory(None);
-        self.set_refresh_token_memory(None);
-        self.set_expires_at_memory(None);
-        self.set_my_id("")?;
-        Ok(())
+        catch_result(|| {
+            // 先停实时长连接：否则旧账号 WS 仍在收消息并回调写本地缓存。
+            self.stop_realtime();
+            self.set_online(false);
+            // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
+            self.session_epoch.fetch_add(1, Ordering::SeqCst);
+            // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
+            self.refresh.abort_active("已登出，续期中止");
+            self.cache.wipe()?;
+            // 队列里没发出去的消息属于上一个人，不能留给下一个登录者。
+            // 持发送锁全量清空：旧实现只删 scan_pending/failed 的前 200 条，
+            // 超出 LIMIT 的 pending/failed 任务会泄漏给下一个账号；clear_all 一次删净。
+            let _sending = self
+                .send_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.outbox
+                .clear_all()
+                .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
+            self.set_token_memory(None);
+            self.set_refresh_token_memory(None);
+            self.set_expires_at_memory(None);
+            self.set_my_id("")?;
+            Ok(())
+        })
     }
 
     // ---------------------------------------------------------------- 好友 / 资料
 
     /// 和某个 user_id 的直聊会话 id。协议算法在 `wxlike_client`，移动端不要自己拼。
     pub fn direct_conv_id(&self, other_user_id: String) -> String {
-        wxlike_client::direct_conv_id(&self.my_id(), &other_user_id)
+        // 无 Result 方法：panic 时降级为空串（不伪造会话 id，壳侧按无效会话处理）。
+        catch_or(
+            || wxlike_client::direct_conv_id(&self.my_id(), &other_user_id),
+            String::new(),
+        )
     }
 }
 

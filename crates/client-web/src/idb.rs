@@ -28,8 +28,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 use wxlike_client_core::ports::{
-    check_cursor_advance, decode_event_cursor, event_cursor_floor, page_events, LocalStore,
-    OutboxRecord, StoreError,
+    check_cursor_advance, cursor_should_advance, decode_event_cursor, event_cursor_floor,
+    event_cursor_for, page_events, LocalStore, OutboxRecord, StoreError,
 };
 use wxlike_types::{ConvId, Cursor, CursorKind, EventEnvelope, IdempotencyKey};
 
@@ -62,6 +62,82 @@ pub struct IdbStore {
 }
 
 impl IdbStore {
+    /// 同一事务内幂等插入事件：已存在不重复写，新写入则顺带修剪旧事件。
+    ///
+    /// 调用方保证 `tx` 包含 `events` store；拆成独立函数是为了让
+    /// `append_event_with_cursor` 的决策点保持在质量闸门热点阈值以内。
+    async fn put_event_if_absent(
+        &self,
+        tx: &Tx,
+        events_store: &web_sys::IdbObjectStore,
+        event: &EventEnvelope,
+        key: &str,
+    ) -> Result<bool, StoreError> {
+        let existing = tx
+            .request(
+                events_store
+                    .get(&JsValue::from_str(key))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        if !existing.is_undefined() && !existing.is_null() {
+            return Ok(false);
+        }
+        let text =
+            serde_json::to_string(event).map_err(|err| StoreError::Corrupt(err.to_string()))?;
+        // 值存成 JSON 对象（不是字符串）：索引的 keyPath 要从值里取 `_seq`。
+        let value = js_sys::JSON::parse(&text)
+            .map_err(|err| StoreError::Corrupt(format!("事件不是合法 JSON：{err:?}")))?;
+        let _ = js_sys::Reflect::set(
+            &value,
+            &JsValue::from_str("_seq"),
+            &JsValue::from_str(&seq_sort_key(event.seq.get())),
+        );
+        tx.request(
+            events_store
+                .put_with_key(&value, &JsValue::from_str(key))
+                .map_err(|err| dom_error(&err))?,
+        )
+        .await?;
+        self.prune_within(tx, events_store).await?;
+        Ok(true)
+    }
+
+    /// 同一事务内单调推进游标：读 kv 当前值，仅严格领先才写。
+    ///
+    /// 重复事件但游标落后（旧实现崩溃在两步之间）仍在此补推进；
+    /// 回退/乱序静默跳过，不报错、不倒退。
+    async fn advance_cursor_in_tx(
+        &self,
+        tx: &Tx,
+        kv_store: &web_sys::IdbObjectStore,
+        ckey: &str,
+        target: &Cursor,
+        cursor_text: &str,
+    ) -> Result<(), StoreError> {
+        let current_value = tx
+            .request(
+                kv_store
+                    .get(&JsValue::from_str(ckey))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        let current = if current_value.is_undefined() || current_value.is_null() {
+            None
+        } else {
+            current_value.as_string()
+        };
+        if cursor_should_advance(current.as_deref(), target)? {
+            tx.request(
+                kv_store
+                    .put_with_key(&JsValue::from_str(cursor_text), &JsValue::from_str(ckey))
+                    .map_err(|err| dom_error(&err))?,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// 打开（必要时建库）。
     ///
     /// # Errors
@@ -453,6 +529,25 @@ impl LocalStore for IdbStore {
         self.prune_within(&tx, &object).await?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    async fn append_event_with_cursor(&self, event: &EventEnvelope) -> Result<bool, StoreError> {
+        let key = event_key(&event.event_id);
+        let target = event_cursor_for(event);
+        let ckey = cursor_key(event.conv.as_ref());
+        let cursor_text = target.as_str().to_string();
+        // events 与 kv 两个 store 必须在同一个 readwrite 事务里：事件插入与游标
+        // 推进要么一起 commit，要么一起 abort（IndexedDB 事务 abort 时全部回滚）。
+        let tx = self.tx(&[STORE_EVENTS, STORE_KV], IdbTransactionMode::Readwrite)?;
+        let events_store = tx.store(STORE_EVENTS)?;
+        let kv_store = tx.store(STORE_KV)?;
+        let fresh = self
+            .put_event_if_absent(&tx, &events_store, event, &key)
+            .await?;
+        self.advance_cursor_in_tx(&tx, &kv_store, &ckey, &target, &cursor_text)
+            .await?;
+        tx.commit().await?;
+        Ok(fresh)
     }
 
     async fn events_after(

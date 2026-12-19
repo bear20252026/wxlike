@@ -59,6 +59,7 @@ mod snapshot;
 pub use at_rest::{open_at_rest, seal_at_rest, DEVICE_KEY_BYTES};
 pub use bundle::PreKeyBundle;
 pub use device::Device;
+pub use dm::device_session_key;
 pub use envelope::{EncryptedEnvelope, ENVELOPE_MAX_BODY, ENVELOPE_VERSION};
 pub use snapshot::{open_secret_blob, seal_secret_blob, SNAPSHOT_MAGIC_V2};
 

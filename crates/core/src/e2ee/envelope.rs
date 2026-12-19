@@ -144,6 +144,6 @@ impl Crypto {
                 return Err(CryptoError::Malformed);
             }
         }
-        self.decrypt_dm(&session_key, &envelope.sealed)
+        self.decrypt_dm_keyed(&session_key, &envelope.sealed)
     }
 }

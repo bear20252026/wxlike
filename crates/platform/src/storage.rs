@@ -185,11 +185,51 @@ fn mask_pg_url(url: &str) -> String {
 /// 用的连接池。等 repo 全量改造时，再让 `Db` 持有它并统一 `acquire()` 的返回类型。
 ///
 /// 端口方法目前是同步 trait；sqlx 是异步 API，所以这里在专属 runtime 上
-/// `block_on`。调用点必须把它放在阻塞上下文（`Db::blocking` / 普通线程）里；
-/// 不要在 async 任务里直接调 `PostgresUsersRepo` 的方法。
+/// `block_on`。生产调用点经 `Db::blocking` 的 `spawn_blocking` 线程进入（普通
+/// 线程，走零额外线程的直连路径）；[`PostgresPool::block_on`] 也兼容在 tokio
+/// multi-thread / current-thread runtime 内被直接调用的场景（经作用域线程桥接，
+/// 见 `block_on_dedicated`），但 async 任务里直接调同步 repo 仍会占用线程，
+/// 生产路径应优先走 `Db::blocking`。
 pub struct PostgresPool {
     pool: PgPool,
     runtime: Arc<tokio::runtime::Runtime>,
+}
+
+/// 同步阻塞桥：把一个 future 驱动到**专属** [`tokio::runtime::Runtime`] 上，
+/// 兼容普通线程、tokio multi-thread 与 current-thread runtime 三种调用上下文。
+///
+/// # 为什么不用 `tokio::task::block_in_place`
+///
+/// `block_in_place` 只在 multi-thread runtime 的 worker 上可用，current-thread
+/// runtime 下直接 panic；而 `Runtime::block_on` / `Handle::block_on` 在已有
+/// runtime 进入的线程上会因 `enter_runtime` 检测到嵌套而 panic（"Cannot start a
+/// runtime from within a runtime"）。
+///
+/// # 分流策略（fail-safe，不 panic、不嵌套 runtime、不死锁）
+///
+/// * 无当前 runtime（`Handle::try_current` 为 `Err`，即生产 `spawn_blocking`
+///   线程或同步 `#[test]`）：直接 `runtime.block_on(future)`，零额外线程。
+/// * 已在 tokio runtime 内（multi-thread 或 current-thread）：当前 worker 不能再
+///   `block_on`，也不能用 `block_in_place`；改为在 [`std::thread::scope`] 里起一条
+///   临时线程，由它在专属 runtime 上 `block_on(future)`，调用线程 `join` 等待。
+///   scoped 线程允许借用调用栈上的非 `'static` 数据（如 `&PgPool`、
+///   `&mut PgConnection`），故无需把 future 克隆成 `'static`；调用方线程只是阻塞在
+///   std `join` 上、不轮询调用方 runtime，因此 current-thread 下也不会与被冻结的
+///   executor 死锁。future 的 IO 由专属 runtime 驱动，与调用方 runtime 解耦。
+fn block_on_dedicated<F>(runtime: &tokio::runtime::Runtime, future: F) -> F::Output
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    if tokio::runtime::Handle::try_current().is_err() {
+        return runtime.block_on(future);
+    }
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| runtime.block_on(future))
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 impl PostgresPool {
@@ -215,14 +255,17 @@ impl PostgresPool {
         &self.pool
     }
 
-    /// 在专属 runtime 上执行一个 sqlx future。若已经在 tokio 上下文里，
-    /// 用 `block_in_place` 把当前线程让给 runtime；current-thread runtime
-    /// 下会 panic，调用方必须保证是 multi-thread/阻塞上下文。
-    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => tokio::task::block_in_place(|| handle.block_on(future)),
-            Err(_) => self.runtime.block_on(future),
-        }
+    /// 在专属 runtime 上执行一个 sqlx future。
+    ///
+    /// #636 P2：不再依赖 `tokio::task::block_in_place`（它在 current-thread
+    /// runtime 下会 panic）。分流与 fail-safe 桥接见 `block_on_dedicated`。
+    /// future 与输出都要求 `Send`：sqlx 查询 future 与 `()` 均满足。
+    pub fn block_on<F>(&self, future: F) -> F::Output
+    where
+        F: Future + Send,
+        F::Output: Send,
+    {
+        block_on_dedicated(&self.runtime, future)
     }
 
     pub fn health(&self) -> Result<()> {
@@ -440,8 +483,13 @@ pub(crate) enum PgRef<'a> {
 
 impl PgRef<'_> {
     /// 在底层 runtime 上驱动 future。连接由 [`Self::with_conn`] 借出，
-    /// 这里的 future 只借用该连接，不再借池。
-    pub(crate) fn block_on<F: Future>(&self, future: F) -> F::Output {
+    /// 这里的 future 只借用该连接，不再借池。Send 约束与
+    /// [`PostgresPool::block_on`] 一致（sqlx future 均为 `Send`）。
+    pub(crate) fn block_on<F>(&self, future: F) -> F::Output
+    where
+        F: Future + Send,
+        F::Output: Send,
+    {
         match self {
             Self::Pool(pool) | Self::Tx { pool, .. } => pool.block_on(future),
         }
@@ -1049,5 +1097,70 @@ mod tests {
         let s = p.to_string();
         assert!(!s.contains("s3cret"), "DSN 密码不能进日志：{s}");
         assert!(s.contains("alice"), "{s}");
+    }
+
+    // ---- #636 P2：PostgresPool::block_on 去 block_in_place 后的上下文桥接 ----
+
+    #[test]
+    fn block_on_dedicated_on_plain_thread_uses_runtime_directly() {
+        // 同步 #[test] 线程没有 tokio 上下文，等价生产 spawn_blocking 线程：
+        // 走 Err 分支，直接在专属 runtime 上驱动，不额外起线程。
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(block_on_dedicated(&rt, async { 1 + 1 }), 2);
+    }
+
+    #[test]
+    fn block_on_dedicated_from_spawned_plain_thread() {
+        // 显式普通线程（无 runtime），与 Db::blocking 的 spawn_blocking 路径同构。
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let rt2 = rt.clone();
+        let handle = std::thread::spawn(move || block_on_dedicated(&rt2, async { "from-thread" }));
+        assert_eq!(handle.join().unwrap(), "from-thread");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_on_dedicated_inside_multi_thread_runtime() {
+        // 调用线程已在 tokio multi-thread runtime 内（Ok 分支）：
+        // 经作用域线程在专属 runtime 驱动，不依赖 block_in_place。
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = block_on_dedicated(&rt, async {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            7
+        });
+        // Runtime 必须在普通线程上 drop：在 tokio 上下文内 drop 多线程 runtime
+        // 会触发 "Cannot drop a runtime in a context where blocking is not allowed"。
+        std::thread::spawn(move || drop(rt))
+            .join()
+            .expect("drop rt");
+        assert_eq!(out, 7);
+    }
+
+    #[tokio::test]
+    async fn block_on_dedicated_inside_current_thread_runtime_does_not_panic() {
+        // 默认 #[tokio::test] 是 current-thread：旧 block_in_place 桥会 panic，
+        // 新实现必须经 scoped 线程在专属 runtime 驱动并正常返回（无嵌套死锁）。
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let out = block_on_dedicated(&rt, async {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            "ok"
+        });
+        std::thread::spawn(move || drop(rt))
+            .join()
+            .expect("drop rt");
+        assert_eq!(out, "ok");
     }
 }

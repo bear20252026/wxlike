@@ -34,7 +34,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.wxlike.mobile.data.ServerConfig
+import com.wxlike.mobile.data.call.CallKind
+import com.wxlike.mobile.ui.v2.LocalCallSignalingGateway
 import com.wxlike.mobile.ui.v2.WxNav
 import com.wxlike.mobile.ui.v2.components.LocalWxToast
 import com.wxlike.mobile.ui.v2.components.WxIcons
@@ -68,11 +69,10 @@ fun CallScreen(
     isCaller: Boolean,
     initialCallId: String? = null,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val toast = LocalWxToast.current
-    val gateway = remember {
-        AndroidHttpCallSignalingGateway(ServerConfig(context.applicationContext).baseUrl)
-    }
+    // 信令网关由 AppContainer 生产装配（共享 IO 调度器 + 统一 401 续期），经 WxApp
+    // CompositionLocal 注入；Composable 内不再直接 new HTTP 网关或读取服务端配置。
+    val gateway = LocalCallSignalingGateway.current
     val peer = remember(peerId, peerName, peerWxid) { CallPeer(peerId, peerName, peerWxid) }
     val vm: CallViewModel = viewModel(
         factory = object : ViewModelProvider.Factory {

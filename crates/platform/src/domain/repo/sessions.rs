@@ -214,7 +214,7 @@ pub(in crate::domain) fn ensure_active_port(
 ///
 /// #636 P1 两处收紧：
 /// * `s.audience = 'user'`：平台会话咽喉只接受 user audience；admin audience
-///   会话走独立的 admin 认证面，不能被普通 `actor_of`/`Authed` 当成用户身份。
+///   会话走独立的 admin 认证面，不能被普通 `actor_or_response`/`Authed` 当成用户身份。
 /// * 有效期内再过 `ensure_active_port` 治理闸门：`disabled`/未到期 `suspended`
 ///   账号的既有会话一律认证失败（`Ok(None)` → 401），不能只在登录签发时拦。
 pub(in crate::domain) fn lookup_live(

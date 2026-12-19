@@ -209,17 +209,6 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 mod tests {
     use super::*;
 
-    /// `local_open` 的路径守卫：`..` 越界必须被挡，前缀相似但不同目录也要挡。
-    #[test]
-    fn normalize_path_blocks_traversal() {
-        let base = normalize_path(std::path::Path::new("/data/app"));
-        assert!(normalize_path(std::path::Path::new("/data/app/messages.db")).starts_with(&base));
-        assert!(
-            !normalize_path(std::path::Path::new("/data/app/../../etc/passwd")).starts_with(&base)
-        );
-        assert!(!normalize_path(std::path::Path::new("/data/application/x")).starts_with(&base));
-    }
-
     /// 消失消息：只删到期的行，未到期和没设 TTL 的会话不动；TTL 能持久化。
     #[test]
     fn purge_expired_removes_only_due_messages() {

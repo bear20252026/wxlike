@@ -4,10 +4,15 @@
 运行：
     python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-硬验收覆盖（issue #529 D2）：
+硬验收覆盖（issue #529 D2 + #639 升级）：
 - 解析 #[uniffi::export] impl 块方法（含构造器/async）、自由函数、callback trait、Record；
-- 未导出 impl 块与私有方法不得计入；
-- 模拟破坏：改一个方法名 / 删一个契约条目，守卫必须 exit=1 并列出精确双向差异。
+- 未导出 impl 块、私有方法、pub(crate) 方法不得计入；
+- #639 升级：方法参数类型/返回类型/错误类型（Result<T,E>）、Record 字段类型、
+  #[derive(uniffi::Enum)] / #[derive(uniffi::Error)] 变体与字段导出；
+- 词法修复回归：strip_comments 不得误截字符串内 //（http://）；match_brace 不得把
+  字符字面量 '}' / 生命周期 'a 当字符串或括号；
+- 模拟破坏：改方法名/签名/返回/错误类型、删 Record 条目、加 Record 字段、加 Enum 变体、
+  改 Error 变体字段 → 守卫必须 exit=1 并列出精确双向差异。
 """
 
 from __future__ import annotations
@@ -66,6 +71,8 @@ impl WxlikeClient {
     pub async fn bar(&self) -> Result<u32, String> { Ok(1) }
 
     fn private_hidden(&self) {}
+
+    pub(crate) fn crate_only(&self) {}
 }
 
 impl WxlikeClient {
@@ -81,6 +88,101 @@ pub trait EventSink {
 }
 '''
 
+# 覆盖参数/返回/错误类型、Record 字段类型、Enum/Error 变体的富样例。
+RICH_RS = '''\
+//! rich synthetic FFI surface for #639 signature/type tests.
+use std::sync::Arc;
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(uniffi::Enum, Clone, Copy)]
+pub enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+#[derive(uniffi::Enum, Clone)]
+pub enum FriendTarget {
+    UserId(String),
+    Handle(String),
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("not found: {code}")]
+    NotFound { code: i32, detail: String },
+    Network(String),
+}
+
+#[uniffi::export]
+impl Svc {
+    #[uniffi::constructor]
+    pub fn new(name: String) -> Result<Arc<Self>, FfiError> { Ok(Arc::new(Self)) }
+
+    pub fn translate(&self, text: String, lang: String) -> Result<Point, FfiError> {
+        Ok(Point { x: 0.0, y: 0.0 })
+    }
+
+    pub fn ping(&self) -> String { "pong".to_string() }
+
+    pub async fn fetch(&self, id: u64) -> Result<Vec<u8>, FfiError> { Ok(vec![]) }
+
+    fn private_hidden(&self) {}
+
+    pub(crate) fn crate_only(&self) {}
+}
+
+#[uniffi::export]
+pub fn version() -> String { "1.0".to_string() }
+
+#[uniffi::export(callback_interface)]
+pub trait Sink {
+    fn on_event(&self, event_json: String);
+}
+'''
+
+
+class LexerRegressionTests(unittest.TestCase):
+    def test_strip_comments_keeps_double_slash_inside_string(self):
+        src = 'let u = "http://example.com/path"; // trailing comment'
+        out = guard.strip_comments(src)
+        self.assertIn("http://example.com/path", out)
+        self.assertNotIn("trailing comment", out)
+        # 字符串闭合引号保留。
+        self.assertIn('"http://example.com/path"', out)
+
+    def test_strip_comments_handles_block_comment_with_url(self):
+        src = 'let x = 1; /* see http://x */ let y = 2;'
+        out = guard.strip_comments(src)
+        self.assertIn("let x = 1;", out)
+        self.assertIn("let y = 2;", out)
+        self.assertNotIn("http://x", out)
+
+    def test_match_brace_ignores_char_literal_braces(self):
+        src = "fn f() { let c = '}'; let d = '{'; }"
+        open_idx = src.index("{")
+        close = guard.match_brace(src, open_idx)
+        self.assertEqual(src[close], "}")
+        # 匹配到的是函数体最后一个 '}'，而不是字符字面量里的 '}'。
+        self.assertEqual(close, len(src) - 1)
+
+    def test_match_brace_ignores_lifetime(self):
+        src = "fn f<'a>(x: &'a str) -> &'a str { x }"
+        open_idx = src.index("{")
+        close = guard.match_brace(src, open_idx)
+        self.assertEqual(src[close], "}")
+        self.assertEqual(close, len(src) - 1)
+
+    def test_match_pair_parens_and_brackets(self):
+        src = "Result<Vec<u8>, FfiError>"
+        # 从第一个 '<' 做配对（match_pair 支持 '<'）。
+        self.assertEqual(guard.match_pair(src, src.index("<")), src.rindex(">"))
+
 
 class ParseTests(unittest.TestCase):
     def setUp(self):
@@ -95,7 +197,6 @@ class ParseTests(unittest.TestCase):
         surface = guard.parse_ffi_surface(self.root)
         self.assertEqual(surface.errors, [])
         ids = set(surface.methods)
-        # 导出 impl 块内 pub 方法（含构造器、async）
         for expected in [
             "WxlikeClient.new",
             "WxlikeClient.foo",
@@ -104,14 +205,38 @@ class ParseTests(unittest.TestCase):
             "EventSink.on_event",
         ]:
             self.assertIn(expected, ids, f"missing {expected}")
-        # 私有方法与未导出 impl 块不得计入
+        # 私有方法、pub(crate) 与未导出 impl 块不得计入。
         self.assertNotIn("WxlikeClient.private_hidden", ids)
+        self.assertNotIn("WxlikeClient.crate_only", ids)
         self.assertNotIn("WxlikeClient.non_exported_secret", ids)
-        # Record 字段
+        # Record 字段升级为 {name,type}。
         self.assertIn("Rec", surface.records)
-        self.assertEqual(surface.records["Rec"], ["a", "b"])
-        # 非 Record 的 Enum 不强制收集
+        self.assertEqual(
+            surface.records["Rec"],
+            [{"name": "a", "type": "String"}, {"name": "b", "type": "i32"}],
+        )
+        # 非 Record 的 Enum 进入 enums 段而非 records。
         self.assertNotIn("IgnoredEnum", surface.records)
+        self.assertIn("IgnoredEnum", surface.enums)
+
+    def test_method_signature_params_return_error_and_flags(self):
+        surface = guard.parse_ffi_surface(self.root)
+        bar = surface.methods["WxlikeClient.bar"]
+        self.assertTrue(bar["async"])
+        self.assertEqual(bar["params"], [])  # &self 接收者不计入外绑参数
+        self.assertEqual(bar["return_type"], "u32")
+        self.assertEqual(bar["error_type"], "String")
+        new = surface.methods["WxlikeClient.new"]
+        self.assertTrue(new["constructor"])
+        self.assertEqual(new["return_type"], "Self")
+        self.assertIsNone(new["error_type"])
+        foo = surface.methods["WxlikeClient.foo"]
+        self.assertEqual(foo["return_type"], "String")
+        self.assertIsNone(foo["error_type"])
+        # callback trait 方法 kind 与参数。
+        ev = surface.methods["EventSink.on_event"]
+        self.assertEqual(ev["kind"], "callback-method")
+        self.assertEqual(ev["params"], [{"name": "event_json", "type": "String"}])
 
     def test_update_then_check_green(self):
         rc = guard.main(["--root", str(self.root), "--update"])
@@ -119,7 +244,11 @@ class ParseTests(unittest.TestCase):
         snap_path = self.root / "contracts/mobile/ffi-surface.json"
         self.assertTrue(snap_path.exists())
         snap = json.loads(snap_path.read_text(encoding="utf-8"))
-        self.assertEqual(snap["schema_version"], 1)
+        self.assertEqual(snap["schema_version"], 2)
+        self.assertIn("enums", snap)
+        self.assertIn("errors", snap)
+        self.assertIn("methods", snap)
+        # 幂等：再次 --check 必须绿。
         rc = guard.main(["--root", str(self.root)])
         self.assertEqual(rc, 0)
 
@@ -129,6 +258,83 @@ class ParseTests(unittest.TestCase):
             rc = guard.main(["--root", str(self.root)])
         self.assertEqual(rc, 1)
         self.assertIn("--update", stderr.getvalue())
+
+
+class RichSignatureParseTests(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        write_file(self.root, "crates/ffi/src/client/rich.rs", RICH_RS)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def test_parses_typed_params_return_error(self):
+        surface = guard.parse_ffi_surface(self.root)
+        self.assertEqual(surface.errors, [])
+        tr = surface.methods["Svc.translate"]
+        self.assertEqual(
+            tr["params"],
+            [{"name": "text", "type": "String"}, {"name": "lang", "type": "String"}],
+        )
+        self.assertEqual(tr["return_type"], "Point")
+        self.assertEqual(tr["error_type"], "FfiError")
+        self.assertFalse(tr["async"])
+        fetch = surface.methods["Svc.fetch"]
+        self.assertTrue(fetch["async"])
+        self.assertEqual(fetch["return_type"], "Vec<u8>")
+        self.assertEqual(fetch["error_type"], "FfiError")
+        ctor = surface.methods["Svc.new"]
+        self.assertTrue(ctor["constructor"])
+        self.assertEqual(ctor["return_type"], "Arc<Self>")
+        self.assertEqual(ctor["error_type"], "FfiError")
+        # 私有 / pub(crate) 排除。
+        self.assertNotIn("Svc.private_hidden", surface.methods)
+        self.assertNotIn("Svc.crate_only", surface.methods)
+
+    def test_parses_record_field_types(self):
+        surface = guard.parse_ffi_surface(self.root)
+        self.assertEqual(
+            surface.records["Point"],
+            [{"name": "x", "type": "f64"}, {"name": "y", "type": "f64"}],
+        )
+
+    def test_parses_enum_variants_including_tuple(self):
+        surface = guard.parse_ffi_surface(self.root)
+        color = surface.enums["Color"]["variants"]
+        self.assertEqual([v["name"] for v in color], ["Red", "Green", "Blue"])
+        self.assertTrue(all(v["shape"] == "unit" for v in color))
+        target = surface.enums["FriendTarget"]["variants"]
+        by_name = {v["name"]: v for v in target}
+        self.assertEqual(by_name["UserId"]["shape"], "tuple")
+        self.assertEqual(by_name["UserId"]["fields"], [{"name": "0", "type": "String"}])
+
+    def test_parses_error_enum_struct_and_tuple_variants(self):
+        surface = guard.parse_ffi_surface(self.root)
+        self.assertIn("FfiError", surface.error_types)
+        err = surface.error_types["FfiError"]
+        by_name = {v["name"]: v for v in err["variants"]}
+        self.assertEqual(by_name["NotFound"]["shape"], "struct")
+        self.assertEqual(
+            by_name["NotFound"]["fields"],
+            [{"name": "code", "type": "i32"}, {"name": "detail", "type": "String"}],
+        )
+        self.assertEqual(by_name["Network"]["shape"], "tuple")
+        self.assertEqual(by_name["Network"]["fields"], [{"name": "0", "type": "String"}])
+
+    def test_update_snapshot_contains_upgraded_sections(self):
+        rc = guard.main(["--root", str(self.root), "--update"])
+        self.assertEqual(rc, 0)
+        snap = json.loads(
+            (self.root / "contracts/mobile/ffi-surface.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(snap["schema_version"], 2)
+        self.assertTrue(any(m["id"] == "Svc.translate" and m["error_type"] == "FfiError"
+                            for m in snap["methods"]))
+        self.assertTrue(any(e["name"] == "FfiError" for e in snap["errors"]))
+        self.assertTrue(any(e["name"] == "Color" for e in snap["enums"]))
+        self.assertTrue(any(r["name"] == "Point" and r["fields"][0]["type"] == "f64"
+                            for r in snap["records"]))
 
 
 class BreakSimulationTests(unittest.TestCase):
@@ -189,6 +395,80 @@ class BreakSimulationTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("Rec", err)
         self.assertIn("新增字段", err)
+
+
+class SignatureDriftTests(unittest.TestCase):
+    """#639：参数/返回/错误类型、Enum/Error 变体、Record 字段类型漂移必须报红。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        write_file(self.root, "crates/ffi/src/client/rich.rs", RICH_RS)
+        self.assertEqual(guard.main(["--root", str(self.root), "--update"]), 0)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def _check(self) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = guard.main(["--root", str(self.root)])
+        return rc, stderr.getvalue()
+
+    def _mutate(self, old: str, new: str) -> None:
+        rs = self.root / "crates/ffi/src/client/rich.rs"
+        text = rs.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        rs.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    def test_param_type_drift_red(self):
+        self._mutate("text: String, lang: String", "text: i64, lang: String")
+        rc, err = self._check()
+        self.assertEqual(rc, 1)
+        self.assertIn("Svc.translate", err)
+        self.assertIn("参数签名漂移", err)
+
+    def test_return_type_drift_red(self):
+        self._mutate("-> Result<Point, FfiError>", "-> Result<PointV2, FfiError>")
+        rc, err = self._check()
+        self.assertEqual(rc, 1)
+        self.assertIn("返回类型漂移", err)
+        self.assertIn("PointV2", err)
+
+    def test_error_type_drift_red(self):
+        self._mutate("-> Result<Point, FfiError>", "-> Result<Point, OtherError>")
+        rc, err = self._check()
+        self.assertEqual(rc, 1)
+        self.assertIn("错误类型漂移", err)
+        self.assertIn("OtherError", err)
+
+    def test_record_field_type_drift_red(self):
+        self._mutate("pub x: f64,", "pub x: i64,")
+        rc, err = self._check()
+        self.assertEqual(rc, 1)
+        self.assertIn("Point", err)
+        self.assertIn("字段 x 类型漂移", err)
+
+    def test_enum_added_variant_red(self):
+        self._mutate("    Blue,\n}", "    Blue,\n    Yellow,\n}")
+        rc, err = self._check()
+        self.assertEqual(rc, 1)
+        self.assertIn("Color", err)
+        self.assertIn("新增变体", err)
+        self.assertIn("Yellow", err)
+
+    def test_error_variant_field_drift_red(self):
+        self._mutate("NotFound { code: i32, detail: String }",
+                     "NotFound { code: String, detail: String }")
+        rc, err = self._check()
+        self.assertEqual(rc, 1)
+        self.assertIn("FfiError", err)
+        self.assertIn("变体字段漂移", err)
+        self.assertIn("code", err)
+
+    def test_clean_snapshot_is_green(self):
+        rc, err = self._check()
+        self.assertEqual(rc, 0, msg=err)
 
 
 if __name__ == "__main__":

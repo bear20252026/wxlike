@@ -12,8 +12,10 @@ use crate::validate;
 use crate::Platform;
 use serde::{Deserialize, Serialize};
 
+use super::super::groups::GroupCacheEntry;
 use super::super::repo::groups::{
-    group_exists as repo_group_exists, members as repo_members, role_of as repo_role_of,
+    group_exists as repo_group_exists, group_members_version as repo_group_members_version,
+    members as repo_members, role_of as repo_role_of,
 };
 use super::super::repo::groups_admin::{
     all_muted, announcement, delete_member_mute, group_mentions_for_user, insert_group_mention,
@@ -350,20 +352,42 @@ impl Platform {
         let members = self
             .db()
             .offload_port(move |port| {
-                if !repo_group_exists(port, &group_for_task)? {
+                // 版本先于锁读取：群不存在（None）→ 空名单，等价于旧 group_exists 早退。
+                let Some(version) = repo_group_members_version(port, &group_for_task)? else {
                     return Ok(Vec::new());
-                }
-                let mut guard = cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(hit) = guard.get(&group_for_task) {
-                    return Ok(hit.clone());
+                };
+                // 锁内只读快照；版本一致才命中，避免持锁跨 DB。
+                let cached = {
+                    let guard = cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.get(&group_for_task).cloned()
+                };
+                if let Some(hit) = cached {
+                    if hit.version == version {
+                        return Ok(hit.members);
+                    }
                 }
                 let members: Vec<String> = repo_members(port, &group_for_task)?
                     .into_iter()
                     .map(|m| m.user_id)
                     .collect();
-                guard.insert(group_for_task, members.clone());
+                // 回填前双检：并发 miss 时若已有不旧于本次版本的条目，以缓存为准。
+                let mut guard = cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(existing) = guard.get(&group_for_task) {
+                    if existing.version >= version {
+                        return Ok(existing.members.clone());
+                    }
+                }
+                guard.insert(
+                    group_for_task,
+                    GroupCacheEntry {
+                        version,
+                        members: members.clone(),
+                    },
+                );
                 Ok(members)
             })
             .await?;

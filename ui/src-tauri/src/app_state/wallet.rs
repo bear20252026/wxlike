@@ -31,11 +31,24 @@ impl AppState {
             .to_string())
     }
 
-    pub fn wallet_redpacket(&self, amount: i64, count: i64, memo: &str) -> Result<String, String> {
+    pub fn wallet_redpacket(
+        &self,
+        amount: i64,
+        count: i64,
+        memo: &str,
+        conv_id: Option<&str>,
+    ) -> Result<String, String> {
+        // #636 P1：领取侧已关闭无会话回退包的第三方领取，桌面发红包必须携带
+        // 真实会话 id，否则对方领取会 403。`None` 仅保留给历史调用方/冻结路径。
         let reply = self.http().expect_json(
             "POST",
             "/api/wallet/redpacket",
-            Some(&serde_json::json!({"amount": amount, "count": count, "memo": memo})),
+            Some(&serde_json::json!({
+                "amount": amount,
+                "count": count,
+                "memo": memo,
+                "conv_id": conv_id,
+            })),
         )?;
         Ok(reply["redpacket_id"]
             .as_str()

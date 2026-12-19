@@ -76,8 +76,11 @@ pub struct RedpacketBody {
     pub count: i64,
     #[serde(default)]
     pub memo: Option<String>,
-    /// Optional conversation the packet is posted into. The contract's body
-    /// does not name one, so it falls back to the packet's own id.
+    /// Optional conversation the packet is posted into. New clients should pass
+    /// a real conversation id so members can claim it. When absent/empty the
+    /// packet is stored with its own id as a legacy standalone marker; such
+    /// packets are **not** claimable by third parties (fail-closed, #636 P1) and
+    /// the frozen balance is refunded on expiry.
     #[serde(default)]
     pub conv_id: Option<String>,
 }

@@ -86,6 +86,14 @@ for _ in 1 2; do
   psql_run "M028 identity_sms_resend_cooldown ($_/2)" -f schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql
 done
 
+# M029 group_members 跨节点缓存版本列 + 成员变更触发器（#636 P2）。
+# groups.members_version 由 group_members INSERT/DELETE 触发器原子自增，
+# 平台 cached_members 读时比对实现跨节点失效；ADD COLUMN/CREATE OR REPLACE/
+# DROP TRIGGER IF EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M029 group_members_version ($_/2)" -f schema/proposals/G02/0012_group_members_version_pg.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql

@@ -19,9 +19,10 @@
 //! 3. **用户内容不落盘不落日志**。图片/音频/原文只在内存中过一遍；审计摘要
 //!    只有 actor/kind/字节数（域内 `audit_summary`）。结果有 TTL 与删除入口。
 //!
-//! ADR-28：本模块不碰 SQLite；会话查询在同步 helper `actor_of` 里完成，
-//! async handler 不持任何锁跨 await。域服务的 run 本身是 async（供应商调用
-//! 面），直接在 async 上下文 await，不需要 spawn_blocking。
+//! ADR-28：本模块不碰 SQLite；会话查询在同步 helper `actor_or_response`
+//! （内部走 `actor_of_checked`）里完成，async handler 不持任何锁跨 await。
+//! 域服务的 run 本身是 async（供应商调用面），直接在 async 上下文 await，
+//! 不需要 spawn_blocking。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -243,7 +244,7 @@ struct AiState {
     translation: Arc<TranslationService<DynTranslationProvider>>,
 }
 
-use crate::mount_common::{actor_of, authed_json, err_response};
+use crate::mount_common::{actor_or_response, authed_json, err_response};
 
 /// 域错误码（两域同一套字符串）→ HTTP 状态码。供应商未配置 = 503，
 /// 与「服务暂时不可用」的语义一致；客户端可据稳定分类决定重试/提示。
@@ -294,8 +295,9 @@ async fn vision_consent(State(state): State<AiState>, headers: HeaderMap, body: 
 
 /// `DELETE /api/v1/recognition/consent`：撤回上传授权。
 async fn vision_consent_revoke(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     state.vision.revoke_consent(&actor);
     (StatusCode::OK, Json(serde_json::json!({"revoked": true}))).into_response()
@@ -399,8 +401,9 @@ async fn vision_job(
     headers: HeaderMap,
     Path(job_id): Path<String>,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     match state.vision.job(&actor, &job_id, now_ms()) {
         Ok(view) => (
@@ -417,8 +420,9 @@ async fn vision_job(
 
 /// `DELETE /api/v1/recognition/data`：一键删除本人结果与授权。
 async fn vision_delete_data(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let removed = state.vision.delete_actor_data(&actor);
     (
@@ -457,8 +461,9 @@ async fn translation_consent(
 
 /// `DELETE /api/v1/translation/consent`：撤回授权。
 async fn translation_consent_revoke(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     state.translation.revoke_consent(&actor);
     (StatusCode::OK, Json(serde_json::json!({"revoked": true}))).into_response()
@@ -503,8 +508,9 @@ async fn translation_run(
 
 /// `DELETE /api/v1/translation/data`：删除本人授权与限流痕迹。
 async fn translation_delete_data(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let removed = state.translation.delete_actor_data(&actor);
     (

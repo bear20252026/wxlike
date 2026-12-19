@@ -25,6 +25,7 @@ const V15: u32 = 15;
 const V17: u32 = 17;
 const V18: u32 = 18;
 const V19: u32 = 19;
+const V20: u32 = 20;
 
 impl SqliteStorage {
     /// 跑迁移链。版本表决定"还差哪几步"，整条链在一个事务里（M-01）。
@@ -139,6 +140,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: V19,
         name: "call_session_signaling",
         apply: migrate_call_session,
+    },
+    Migration {
+        version: V20,
+        name: "group_members_version",
+        apply: migrate_group_members_version,
     },
 ];
 
@@ -513,6 +519,38 @@ fn migrate_call_session(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// #636 P2：群成员名单的跨节点缓存版本。
+///
+/// `groups.members_version` 是群成员名单（`group_members.user_id` 集合）的单调
+/// 版本号：成员行任何 INSERT/DELETE 都由触发器在**同一连接、同一语句**内原子
+/// 自增，覆盖平台域方法、邀请/审批直入、治理外部 crate 与账号注销清理等所有
+/// 写路径，不依赖每个调用点记得 bump。各节点进程内缓存（`Platform.group_cache`）
+/// 读时比对该版本，落后即回库重载——跨节点失效由 DB 版本校验完成，不靠短 TTL。
+///
+/// 老库原地补列（`add_columns` 幂等）；触发器 `IF NOT EXISTS` 幂等。PG 对应
+/// 提案见 `schema/proposals/G02/0012_group_members_version_pg.sql`。
+fn migrate_group_members_version(c: &Connection) -> Result<()> {
+    add_columns(
+        c,
+        &[("groups", "members_version", "INTEGER NOT NULL DEFAULT 0")],
+    )?;
+    c.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS trg_group_members_ai
+             AFTER INSERT ON group_members
+             BEGIN
+                 UPDATE groups SET members_version = members_version + 1
+                  WHERE id = NEW.group_id;
+             END;
+         CREATE TRIGGER IF NOT EXISTS trg_group_members_ad
+             AFTER DELETE ON group_members
+             BEGIN
+                 UPDATE groups SET members_version = members_version + 1
+                  WHERE id = OLD.group_id;
+             END;",
+    )?;
+    Ok(())
+}
+
 /// P3 关系元数据列（星标/标签/分组）：老库原地补列，无重写。
 fn migrate_friends_meta(c: &Connection) -> Result<()> {
     add_columns(
@@ -568,7 +606,7 @@ mod tests {
         let versions = applied_versions(&c);
         assert_eq!(versions.len(), MIGRATIONS.len());
         assert_eq!(versions.first(), Some(&1));
-        assert_eq!(versions.last(), Some(&19));
+        assert_eq!(versions.last(), Some(&20));
         // 版本记上了，表也要真的建出来——不能只写台账不干活
         let users: i64 = c
             .query_row(
@@ -632,7 +670,7 @@ mod tests {
             handle.join().expect("join").expect("concurrent migrate");
         }
         let c = Connection::open(&path).expect("reopen");
-        assert_eq!(applied_versions(&c).len(), 19, "四条链只能记一份版本");
+        assert_eq!(applied_versions(&c).len(), 20, "四条链只能记一份版本");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
@@ -670,7 +708,7 @@ mod tests {
             c.execute_batch("PRAGMA foreign_keys = ON;")
                 .expect("pragmas");
             apply_migrations(&mut c, MIGRATIONS).expect("upgrade legacy db");
-            let versions: Vec<u32> = (1..=19).collect();
+            let versions: Vec<u32> = (1..=20).collect();
             assert_eq!(applied_versions(&c), versions, "整链记满，等价于一次基线");
             assert!(
                 has_column(&c, "users", "deleted_at").expect("table_info"),

@@ -18,7 +18,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use wxlike_platform::PlatformState;
 
-use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 #[derive(Clone)]
 struct CallsState {
@@ -59,8 +59,8 @@ fn deny_post(
     code: &str,
     message: &str,
 ) -> Response {
-    if actor_of(platform, headers).is_none() {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    if let Err(resp) = actor_or_response(platform, headers) {
+        return *resp;
     }
     if parse_json(body).is_none() {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
@@ -74,8 +74,8 @@ fn deny_post(
 
 /// GET 类动作的统一前置：鉴权，然后返回 501。
 fn deny_get(platform: &PlatformState, headers: &HeaderMap, code: &str, message: &str) -> Response {
-    if actor_of(platform, headers).is_none() {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    if let Err(resp) = actor_or_response(platform, headers) {
+        return *resp;
     }
     (
         StatusCode::NOT_IMPLEMENTED,
@@ -89,8 +89,9 @@ fn non_empty_id(id: &str) -> bool {
 }
 
 async fn call_invite(State(s): State<CallsState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(actor) = actor_of(&s.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&s.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
@@ -187,8 +188,9 @@ async fn call_recording(
 }
 
 async fn device_select(State(s): State<CallsState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(actor) = actor_of(&s.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&s.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
