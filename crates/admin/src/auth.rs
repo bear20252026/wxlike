@@ -703,12 +703,7 @@ impl StepUp {
     /// 匹配）且未过期。与按账号的 [`StepUp::require`] 不同，它拒绝"同账号另一会话
     /// 继承窗口"（#654 HIGH 7：旧实现只按 account_id 查，会话 A 验过的码在会话 B
     /// 直接放行）。非敏感动作直接放行。
-    pub fn require_session(
-        &self,
-        actor: &str,
-        session_key: &str,
-        action: Action,
-    ) -> Result<()> {
+    pub fn require_session(&self, actor: &str, session_key: &str, action: Action) -> Result<()> {
         if !action.needs_step_up() {
             return Ok(());
         }
@@ -741,11 +736,7 @@ impl StepUp {
     }
 
     /// 会话维度的窗口状态（GET stepup 用）：只返回绑定到该会话的窗口。
-    pub fn state_for_session(
-        &self,
-        actor: &str,
-        session_key: &str,
-    ) -> Result<Option<StepUpState>> {
+    pub fn state_for_session(&self, actor: &str, session_key: &str) -> Result<Option<StepUpState>> {
         let conn = self.store.lock();
         let row = conn
             .query_row(

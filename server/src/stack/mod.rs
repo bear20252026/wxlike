@@ -256,8 +256,14 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
         media: Some(media_service.clone()),
     });
     // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
-    let (feature, commerce, workers) =
-        assemble_apps(&platform, opts.db_path.as_deref(), media_app, media_service).await?;
+    let (feature, commerce, workers) = assemble_apps(
+        &platform,
+        opts.db_path.as_deref(),
+        media_app,
+        media_service,
+        store.clone(),
+    )
+    .await?;
     let app = build_app(
         opts.hub_id.clone(),
         quic_addr,
@@ -293,6 +299,7 @@ async fn assemble_apps(
     db_path: Option<&str>,
     media_app: Router,
     media_service: Arc<wxlike_media::MediaService>,
+    message_store: Arc<Store>,
 ) -> anyhow::Result<(
     FeatureApps,
     Arc<wxlike_commerce::Commerce>,
@@ -315,6 +322,7 @@ async fn assemble_apps(
         content_asm.shared_db.as_deref(),
         content_asm.content.clone(),
         media_service.clone(),
+        message_store.clone(),
     )?;
     content_asm.revoke.bind(favorites);
     let search_app = search_mount::assemble(platform, content_asm.content.clone());

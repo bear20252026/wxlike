@@ -106,10 +106,7 @@ pub(super) fn client_ip(
     peer: Option<std::net::SocketAddr>,
 ) -> String {
     if cfg.trust_proxy {
-        if let Some(xff) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-        {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
             if let Some(client) = trusted_client_from_xff(xff) {
                 return client.to_string();
             }
@@ -125,10 +122,7 @@ mod tests {
     #[test]
     fn xff_leftmost_forgery_is_ignored_and_rightmost_used() {
         // 最左是攻击者伪造的 9.9.9.9，最右才是受信代理追加的真实客户端。
-        assert_eq!(
-            trusted_client_from_xff("9.9.9.9, 1.2.3.4"),
-            Some("1.2.3.4")
-        );
+        assert_eq!(trusted_client_from_xff("9.9.9.9, 1.2.3.4"), Some("1.2.3.4"));
         assert_eq!(
             trusted_client_from_xff("  9.9.9.9 , 1.2.3.4  "),
             Some("1.2.3.4")

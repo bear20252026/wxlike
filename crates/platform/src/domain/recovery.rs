@@ -142,11 +142,7 @@ impl Platform {
     /// 中间件预占闸门（#654 HIGH 9）：原子「裁决 + 落账」，在 handler **之前**
     /// 完成，消除旧实现 check→handler→record 之间的并发突发绕过（突发请求可在
     /// 落账前全部通过只读 check）。裁决非 Allow 时直接返回错误，不进入 handler。
-    pub(crate) fn risk_gate_reserve(
-        &self,
-        action: wxlike_risk::Action,
-        key: &str,
-    ) -> Result<()> {
+    pub(crate) fn risk_gate_reserve(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
         let now = wxlike_core::types::now_ms();
         let verdict = self.risk().check_and_record(action, key, now)?;
         self.verdict_result(verdict, None)

@@ -498,7 +498,10 @@ fn meta_execute_goes_through_confirmation_not_direct_execution() {
         &mut srv,
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"im_execute","arguments":{"command":"group.kick","params":{"conv":"g-1","user_id":"u2"}}}}"#,
     );
-    assert_eq!(v["result"]["isError"], false, "首次应回确认计划而非报错：{v}");
+    assert_eq!(
+        v["result"]["isError"], false,
+        "首次应回确认计划而非报错：{v}"
+    );
     let plan = &v["result"]["structuredContent"];
     assert_eq!(plan["confirmation_required"], true, "{v}");
     let token = plan["token"].as_str().expect("token");
@@ -539,7 +542,10 @@ fn meta_execute_enforces_expired_deadline_before_execution() {
     );
     assert_eq!(v["result"]["isError"], true, "{v}");
     let text = v["result"]["content"][0]["text"].as_str().expect("text");
-    assert!(text.contains("deadline"), "过期 deadline 应本地拒绝：{text}");
+    assert!(
+        text.contains("deadline"),
+        "过期 deadline 应本地拒绝：{text}"
+    );
 }
 
 /// `im_list_commands` 报的"不能做"必须与真调用的拒绝**同源同文**。

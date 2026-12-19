@@ -455,7 +455,9 @@ impl Platform {
                 Ok(0) => return, // busy=0：checkpoint 成功
                 Ok(1) => {
                     if std::time::Instant::now() >= deadline {
-                        eprintln!("[wxlike] WAL checkpoint 等待写者超时（继续关闭，WAL 下次启动重放）");
+                        eprintln!(
+                            "[wxlike] WAL checkpoint 等待写者超时（继续关闭，WAL 下次启动重放）"
+                        );
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));

@@ -116,18 +116,14 @@ pub(super) fn write_via(
             err,
         ));
     }
-    // #654 HIGH 7：敏感动作的 step-up 窗口必须绑定**当前会话**（平台 sid），
-    // 不能只按账号继承。域服务内的 `stepup.require(actor, …)` 是纵深防御，
-    // HTTP 写闸门在此做会话归属校验，挡住"同账号另一会话复用窗口"。
-    // 本地回退会话（无平台 sid，仅 dev/未装配平台句柄）无法做会话级绑定，
-    // 跳过本闸门、沿用域内 actor 级 require；生产平台会话一定带 sid 并被强制。
-    if action.needs_step_up()
-        && caller
-            .session
-            .sid
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-    {
+    // #654 HIGH 7：敏感动作的 step-up 窗口必须绑定**当前会话**，不能只按账号继承。
+    // 域服务内的 `stepup.require(actor, …)` 是纵深防御，HTTP 写闸门在此做会话归属
+    // 校验，挡住"同账号另一会话复用窗口"。生产平台会话用平台 `sid` 作键；本地回退
+    // 会话（无平台 sid，仅 dev/未装配平台句柄）由 [`session_step_key`] 退化为稳定的
+    // `local:<account_id>` 键——与 `/api/g14/session/stepup` 开窗时调用的是同一函数，
+    // 因此本地回退同样过本闸，不再因空 sid 跳过 HTTP 会话闸（#654 返工 MEDIUM：
+    // 旧实现对空 sid 直接跳过，只剩域内账号级校验）。
+    if action.needs_step_up() {
         let key = session_step_key(&caller.session);
         app.g14()
             .stepup
@@ -402,4 +398,39 @@ pub(super) fn qint(q: &std::collections::HashMap<String, String>, key: &str) -> 
 
 pub(super) fn qusize(q: &std::collections::HashMap<String, String>, key: &str) -> Option<usize> {
     qstr(q, key).and_then(|v| v.parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(sid: Option<&str>) -> crate::accounts::Session {
+        crate::accounts::Session {
+            account_id: "acct-1".to_string(),
+            actor: "ops".to_string(),
+            role: Role::Superadmin,
+            mfa: true,
+            expires_at: 0,
+            sid: sid.map(str::to_string),
+            platform_user_id: None,
+            platform: false,
+        }
+    }
+
+    #[test]
+    fn session_step_key_prefers_platform_sid() {
+        assert_eq!(
+            session_step_key(&session(Some("sid-xyz"))),
+            "sid-xyz",
+            "生产平台会话必须用平台 sid 绑定步进窗口"
+        );
+    }
+
+    #[test]
+    fn session_step_key_falls_back_to_stable_local_key() {
+        // 无 sid（本地回退）与空串 sid 都退化为同一稳定键，保证开窗/校验一致，
+        // 且不会因为空 sid 而让 HTTP 会话闸被跳过。
+        assert_eq!(session_step_key(&session(None)), "local:acct-1");
+        assert_eq!(session_step_key(&session(Some(""))), "local:acct-1");
+    }
 }

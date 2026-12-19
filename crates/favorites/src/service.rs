@@ -601,9 +601,7 @@ impl Favorites {
             .ok_or_else(|| FavError::NotFound("表情包不存在".into()))?;
         let (creator_id, visibility) = pack;
         if creator_id != user && visibility != "public" {
-            return Err(FavError::Forbidden(
-                "私密表情包仅创建者可安装".into(),
-            ));
+            return Err(FavError::Forbidden("私密表情包仅创建者可安装".into()));
         }
         let stickers: Vec<(String, i64)> = {
             let mut stmt = conn.prepare(
@@ -1135,7 +1133,10 @@ mod tests {
                 },
             )
             .unwrap_err();
-        assert!(matches!(err, FavError::Forbidden(_)), "尺寸未知必须 fail-closed：{err}");
+        assert!(
+            matches!(err, FavError::Forbidden(_)),
+            "尺寸未知必须 fail-closed：{err}"
+        );
     }
 
     #[test]

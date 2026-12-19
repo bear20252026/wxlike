@@ -369,18 +369,27 @@ async fn launch(
 
 /// 启动请求必须带签名材料（#654 HIGH 5）：缺 key_id/sig 一律 400，
 /// 不允许"无签名直接执行"。
-fn launch_signature(key_id: Option<&str>, sig: Option<&str>) -> Result<PackageSignature, RuntimeError> {
+fn launch_signature(
+    key_id: Option<&str>,
+    sig: Option<&str>,
+) -> Result<PackageSignature, RuntimeError> {
     let key_id = key_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            RuntimeError::new(StatusCode::BAD_REQUEST, "launch requires key_id (signed package)")
+            RuntimeError::new(
+                StatusCode::BAD_REQUEST,
+                "launch requires key_id (signed package)",
+            )
         })?;
     let sig = sig
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            RuntimeError::new(StatusCode::BAD_REQUEST, "launch requires sig (signed package)")
+            RuntimeError::new(
+                StatusCode::BAD_REQUEST,
+                "launch requires sig (signed package)",
+            )
         })?;
     Ok(PackageSignature {
         key_id: key_id.to_string(),

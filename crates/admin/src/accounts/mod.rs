@@ -294,9 +294,7 @@ fn migrate_totp_columns(conn: &Connection) -> Result<()> {
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<_, _>>()?;
     if !existing.iter().any(|c| c == "totp_last_step") {
-        conn.execute_batch(
-            "ALTER TABLE admin_accounts ADD COLUMN totp_last_step INTEGER;",
-        )?;
+        conn.execute_batch("ALTER TABLE admin_accounts ADD COLUMN totp_last_step INTEGER;")?;
     }
     Ok(())
 }
@@ -526,7 +524,10 @@ mod tests {
         // 关 MFA 必须用当前码；未验码的降级路径要堵死
         assert!(s.totp_disable("ops3", "999999").is_err());
         // confirm 已消费当前步，disable 必须用新步码（同码重放被拒）。
-        assert!(s.totp_disable("ops3", &code).is_err(), "同一 TOTP 步不得重放用于 disable");
+        assert!(
+            s.totp_disable("ops3", &code).is_err(),
+            "同一 TOTP 步不得重放用于 disable"
+        );
         s.totp_disable("ops3", &next_code(&secret)).unwrap();
         assert!(!s.account("ops3").unwrap().unwrap().mfa_enabled);
     }
@@ -548,9 +549,7 @@ mod tests {
         assert!(s
             .totp_enroll_verified("ops", Some("wrong-password"), None)
             .is_err());
-        assert!(s
-            .totp_enroll_verified("ops", None, Some("000000"))
-            .is_err());
+        assert!(s.totp_enroll_verified("ops", None, Some("000000")).is_err());
         // 正确登录密码可覆盖；新 seed 与旧 seed 不同，且 MFA 被重置为未激活。
         let secret2 = s
             .totp_enroll_verified("ops", Some("a-fairly-long-pass"), None)
@@ -601,7 +600,10 @@ mod tests {
         let step_code = next_code(&secret);
         s.verify_second_factor("ops", &step_code).unwrap();
         let replay = s.verify_second_factor("ops", &step_code).unwrap_err();
-        assert!(matches!(replay, AdminError::Forbidden(_)), "stepup 码不得重放: {replay:?}");
+        assert!(
+            matches!(replay, AdminError::Forbidden(_)),
+            "stepup 码不得重放: {replay:?}"
+        );
 
         // 连续错误 stepup 码触发失败锁定。
         for _ in 0..crate::throttle::FREE_FAILURES {

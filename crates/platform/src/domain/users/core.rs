@@ -460,10 +460,16 @@ mod client_key_tests {
         );
         // 单段 XFF（代理直接写入）也取该段。
         let h2 = headers(&[("x-forwarded-for", "203.0.113.7")]);
-        assert_eq!(client_key(Some(peer), &h2, true).as_deref(), Some("203.0.113.7"));
+        assert_eq!(
+            client_key(Some(peer), &h2, true).as_deref(),
+            Some("203.0.113.7")
+        );
         // 空白/空 XFF 回退 peer，不返回伪造串。
         let h3 = headers(&[("x-forwarded-for", "  ,  ")]);
-        assert_eq!(client_key(Some(peer), &h3, true).as_deref(), Some("10.0.0.1"));
+        assert_eq!(
+            client_key(Some(peer), &h3, true).as_deref(),
+            Some("10.0.0.1")
+        );
     }
 
     /// 没有 peer 时返回 `None`（调用方退化为按账号名计数），

@@ -150,16 +150,13 @@ struct PackageFixture {
     digest: String,
 }
 
-fn package_fixture() -> PackageFixture {
+/// 构造一个带根信任快照的签名包夹具。`app_id`/`source_js` 可指定，便于构造
+/// 「验签通过但不在审核目录」的目录外包（与主包共用同一套 root/signer/证书/信任）。
+fn build_signed_fixture(app_id: &str, name: &str, source_js: &str) -> PackageFixture {
     let dir = unique_dir("pkg");
     let source = dir.join("source");
     std::fs::create_dir_all(&source).unwrap();
-    std::fs::write(
-        source.join("index.js"),
-        "globalThis.onLoad = function(){ wxhost.setTitle('Runtime Demo'); }; \
-         globalThis.onShow = function(){};",
-    )
-    .unwrap();
+    std::fs::write(source.join("index.js"), source_js).unwrap();
 
     let root = generate_key();
     let signer = generate_key();
@@ -180,8 +177,8 @@ fn package_fixture() -> PackageFixture {
         .unwrap();
 
     let template = Manifest {
-        app_id: APP_ID.to_string(),
-        name: "运行时演示".to_string(),
+        app_id: app_id.to_string(),
+        name: name.to_string(),
         version: "1.0.0".to_string(),
         min_host: "0.1.0".to_string(),
         entry: "index.js".to_string(),
@@ -211,6 +208,15 @@ fn package_fixture() -> PackageFixture {
         trust_path,
         digest,
     }
+}
+
+fn package_fixture() -> PackageFixture {
+    build_signed_fixture(
+        APP_ID,
+        "运行时演示",
+        "globalThis.onLoad = function(){ wxhost.setTitle('Runtime Demo'); }; \
+         globalThis.onShow = function(){};",
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -332,10 +338,17 @@ async fn package_inspect_runs_real_dpage_and_miniapps() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn launch_runs_the_real_container_host_and_is_idempotent() {
     let fx = package_fixture();
-    let (_plat, app) = merged_app(None);
+    // #654 HIGH 5：启动前强制验签，必须配根信任并随请求提交 key_id/sig。
+    let (_plat, app) = merged_app(Some(fx.trust_path.clone()));
     let token = register(&app, "mini-rt-launch").await;
 
-    let body = json!({"package_hex": fx.blob_hex, "target": "desktop", "payload": "{}"});
+    let body = json!({
+        "package_hex": fx.blob_hex,
+        "key_id": fx.key_id,
+        "sig": fx.sig_hex,
+        "target": "desktop",
+        "payload": "{}",
+    });
     let (status, first) = send(
         &app,
         request("POST", "/api/mini/launch", Some(&token), Some(body.clone())),
@@ -346,7 +359,11 @@ async fn launch_runs_the_real_container_host_and_is_idempotent() {
     assert_eq!(first["title"], json!("Runtime Demo"));
     assert_eq!(first["state"], json!("running"));
     assert_eq!(first["digest"], json!(fx.digest));
-    assert_eq!(first["verified"], json!(false));
+    assert_eq!(
+        first["verified"],
+        json!(true),
+        "验签通过后启动响应必须标记 verified:true"
+    );
 
     // 同包重复启动：app/version/digest 不变（幂等），会话 id 每次新生。
     let (status, second) = send(
@@ -359,35 +376,65 @@ async fn launch_runs_the_real_container_host_and_is_idempotent() {
     assert_eq!(second["version"], first["version"]);
     assert_eq!(second["digest"], first["digest"]);
     assert_eq!(second["title"], first["title"]);
+    assert_eq!(second["verified"], json!(true));
     assert_ne!(second["session_id"], first["session_id"]);
+}
+
+/// #654 HIGH 5：未带签名材料的 launch 必须在验签/执行前被 400 拒绝
+/// （即使配了根信任，也不允许无 key_id/sig 直接执行）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn launch_without_signature_is_rejected_with_400() {
+    let fx = package_fixture();
+    let (_plat, app) = merged_app(Some(fx.trust_path.clone()));
+    let token = register(&app, "mini-rt-launch-nosig").await;
+
+    // 有包体但缺 key_id/sig：签名材料闸门先于验签与宿主执行。
+    let (status, body) = send(
+        &app,
+        request(
+            "POST",
+            "/api/mini/launch",
+            Some(&token),
+            Some(json!({"package_hex": fx.blob_hex, "target": "desktop", "payload": "{}"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("key_id")
+            || body["error"].as_str().unwrap_or("").contains("sig"),
+        "缺签名材料应给出明确 400 原因：{body}"
+    );
+
+    // 只带 key_id 不带 sig 同样 400。
+    let (status, _) = send(
+        &app,
+        request(
+            "POST",
+            "/api/mini/launch",
+            Some(&token),
+            Some(json!({
+                "package_hex": fx.blob_hex,
+                "key_id": fx.key_id,
+                "target": "desktop",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn launch_refuses_a_package_outside_the_reviewed_catalog() {
-    // 目录里只有 APP_ID；构造另一个 app_id 的包，启动必须 404。
-    let dir = unique_dir("foreign");
-    let source = dir.join("source");
-    std::fs::create_dir_all(&source).unwrap();
-    std::fs::write(
-        source.join("index.js"),
+    // 目录里只有 APP_ID；构造另一个 app_id 的**已签名**包。验签必须先通过
+    // （证明它不是被签名闸拦下），随后因不在审核目录而 404。
+    let fx = build_signed_fixture(
+        "com.wxlike.foreign",
+        "目录外",
         "globalThis.onLoad=function(){};globalThis.onShow=function(){};",
-    )
-    .unwrap();
-    let signer = generate_key();
-    let template = Manifest {
-        app_id: "com.wxlike.foreign".to_string(),
-        name: "目录外".to_string(),
-        version: "1.0.0".to_string(),
-        min_host: "0.1.0".to_string(),
-        entry: "index.js".to_string(),
-        channel: Channel::Prod,
-        publisher: PUBLISHER.to_string(),
-        capabilities: vec![],
-        resources: BTreeMap::new(),
-    };
-    let package = build_signed(&source, &template, HOST, &signer, KEY_ID).unwrap();
+    );
 
-    let (_plat, app) = merged_app(None);
+    let (_plat, app) = merged_app(Some(fx.trust_path.clone()));
     let token = register(&app, "mini-rt-foreign").await;
     let (status, body) = send(
         &app,
@@ -395,11 +442,21 @@ async fn launch_refuses_a_package_outside_the_reviewed_catalog() {
             "POST",
             "/api/mini/launch",
             Some(&token),
-            Some(json!({"package_hex": hex::encode(&package.blob)})),
+            Some(json!({
+                "package_hex": fx.blob_hex,
+                "key_id": fx.key_id,
+                "sig": fx.sig_hex,
+                "target": "desktop",
+                "payload": "{}",
+            })),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("catalog"),
+        "验签通过后应因不在审核目录被拒：{body}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
