@@ -31,14 +31,11 @@ pub use model::{
 pub struct HistoryDeps {
     pub platform: PlatformState,
     pub store: Arc<Store>,
-    /// P3：排序与翻页游标以信箱为准（归档只提供正文）。
-    ///
-    /// 保留给 stack/hub 写路径与装配期复用；history 读路径（含 `conversations`
-    /// 列表）已统一走 [`Self::message_port`]。
-    pub mailbox: Arc<wxlike_message::MessageStore>,
-    /// history 读路径的后端中立端口。SQLite 默认与 `mailbox` 同源（同一 Arc
-    /// 实例）；PG 读端口由组合根在显式 env 下装配（全栈 PG 启动当前 fail-fast，
-    /// 见 [`crate::message_backend`]）。覆盖 fetch/游标/ack/unread 与 conversations。
+    /// history 读路径的后端中立端口。SQLite 下端口背后是组合根打开的共享
+    /// `MessageStore`（同一 Arc 实例）；PG 下为 `PgMessageStore` 原生端口，由
+    /// 组合根按 `WXLIKE_STORAGE` 装配（见 [`crate::message_backend`]）。
+    /// 覆盖 fetch/游标/ack/unread 与 conversations；hub 写路径在 stack 装配期
+    /// 克隆同一端口，不再保留具体 `MessageStore` 字段（PG 模式不应打开 SQLite 信箱）。
     pub message_port: Arc<dyn wxlike_message::MessageStorePort>,
     /// 发送走 hub 的入站路径（与 QUIC 帧同一条），不另写一套。
     pub hub: HubHandle,

@@ -179,24 +179,21 @@ fn spawn_g07_workers(
 /// 这个函数只做**编排**：读配置 → 开存储 → 起 hub → 拼路由 → 起 HTTP。
 /// 每一步的细节都在下面几个 `build_*` 里，改一步不用在 200 行里找位置。
 pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
-    // #571 方向 2 W1b：先解析消息后端；PG 全栈写路径（W1d/W1c）未就绪前，
-    // 在开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite”的分裂脑。
+    // #571 方向 2：先解析消息后端并过启动守卫（台账为空时 PG 放行；非空则在
+    // 开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite”的分裂脑）。
     let message_backend = crate::message_backend::message_backend_from_env()?;
     crate::message_backend::ensure_stack_message_backend(&message_backend)?;
 
     let router = build_mq_router(&opts.mq_mode).await?;
-    // 信箱实例必须**先**开：platform 的归档/已读走的是同一张
-    // `conversation_projection`，而 `MessageStore::open(None)` 每次都是一份
-    // 独立的内存库——平台自开一份就会查不到投影（`/api/conv/{conv}/archive` 404）。
-    let mailbox = Arc::new(wxlike_message::MessageStore::open(opts.db_path.as_deref())?);
-    // W1b：history 读路径端口；SQLite 分支与 `mailbox` 同源（同一 Arc 实例）。
-    let message_port = crate::message_backend::build_message_read_port(
-        &message_backend,
-        Some(Arc::clone(&mailbox)),
-    )
-    .await?;
+    // 组合根信箱：先构建后端中立端口，再注入 platform 投影与 hub 写路径。
+    // SQLite 分支由 helper 打开共享 `MessageStore`（端口背后同源）；PG 分支只连
+    // `PgMessageStore`，不另开 SQLite 信箱。platform 的归档/已读投影走同一端口，
+    // 避免平台自开一份独立内存库导致 `/api/conv/{conv}/archive` 404。
+    let message_port =
+        crate::message_backend::open_message_port(&message_backend, opts.db_path.as_deref())
+            .await?;
     let platform = Platform::open_with(opts.db_path.as_deref(), platform_options_from_env())?
-        .with_message_store(Arc::clone(&mailbox))
+        .with_message_port(message_port.clone())
         .shared();
 
     let store = Arc::new(Store::open(opts.db_path.as_deref())?);
@@ -204,8 +201,9 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     let search = build_search(opts.db_path.as_deref(), &store)?;
     let video_state = build_video_state(opts.db_path.as_deref(), &platform);
 
-    // W1d：把已构建的后端中立消息端口克隆给 hub 写路径（SQLite 下与 `mailbox`
-    // 同源同一 Arc）；`message_port` 本体随后 move 进 HistoryDeps，故这里先 clone。
+    // W1d：把后端中立消息端口克隆给 hub 写路径（SQLite 下端口背后是组合根共享
+    // MessageStore，PG 下为 PgMessageStore 原生端口）；`message_port` 本体随后
+    // move 进 HistoryDeps，故这里先 clone。
     let hub = build_hub(
         &opts,
         router,
@@ -234,7 +232,6 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     let deps = Arc::new(HistoryDeps {
         platform: platform.clone(),
         store: store.clone(),
-        mailbox: mailbox.clone(),
         message_port,
         hub: handle.clone(),
         search,
