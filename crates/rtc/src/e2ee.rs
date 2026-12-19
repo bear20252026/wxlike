@@ -257,13 +257,14 @@ impl MediaKeyRing {
         if sender.len() > MAX_SENDER_LEN {
             return Err(E2eeError::BadFrame);
         }
-        // 发送方 seq 防重用：先做单调校验，加密成功后再推进水位。
-        {
-            let sent = self.sent_seq.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(&last) = sent.get(sender) {
-                if seq <= last {
-                    return Err(E2eeError::SeqReused);
-                }
+        // 发送方 seq 防重用：检查、加密与水位提交必须在**同一临界区**内完成。
+        // 旧实现先在锁外检查、加密成功后再重新加锁用 `insert` 覆盖写回：并发
+        // 调用可同时通过 `seq <= last` 检查并复用同一 (epoch, seq) nonce，且乱序
+        // 完成时后写的小 seq 会把水位覆盖回退（issue #653 问题 7）。
+        let mut sent = self.sent_seq.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&last) = sent.get(sender) {
+            if seq <= last {
+                return Err(E2eeError::SeqReused);
             }
         }
         let header = self.header(sender, seq);
@@ -278,10 +279,19 @@ impl MediaKeyRing {
                 },
             )
             .map_err(|_| E2eeError::Decrypt)?;
-        {
-            let mut sent = self.sent_seq.lock().unwrap_or_else(PoisonError::into_inner);
-            sent.insert(sender.to_string(), seq);
+        // 提交水位用 max 而非覆盖 insert：即使未来出现乱序完成，也绝不把高水位
+        // 回退成较小 seq。检查与写入在同一把锁内，并发同 seq 必有一个被拒。
+        match sent.get_mut(sender) {
+            Some(last) => {
+                if seq > *last {
+                    *last = seq;
+                }
+            }
+            None => {
+                sent.insert(sender.to_string(), seq);
+            }
         }
+        drop(sent);
         let mut frame = header;
         frame.extend_from_slice(&body);
         Ok(frame)
@@ -637,6 +647,133 @@ mod tests {
         assert_ne!(
             rotated.sender_fingerprint("alice").unwrap(),
             r.sender_fingerprint("alice").unwrap()
+        );
+    }
+
+    /// 并发同 (sender, seq) 密封：旧实现检查与写入之间释放锁，多个线程可同时
+    /// 通过检查并复用同一 nonce；修复后检查+提交在同一临界区，恰好一个成功。
+    #[test]
+    fn concurrent_same_seq_seals_never_reuse_nonce() {
+        use std::sync::{Arc, Barrier};
+        const THREADS: usize = 16;
+        let ring = Arc::new(ring());
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+        for _ in 0..THREADS {
+            let ring = ring.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                ring.seal("alice", 1, b"same-seq-plaintext")
+            }));
+        }
+        let mut successes = 0usize;
+        let mut committed = Vec::new();
+        for handle in handles {
+            match handle.join().expect("seal thread panicked") {
+                Ok(frame) => {
+                    successes += 1;
+                    let (epoch, seq, _) = MediaKeyRing::parse(&frame).expect("sealed frame parses");
+                    committed.push((epoch, seq));
+                }
+                Err(E2eeError::SeqReused) => {}
+                Err(other) => panic!("unexpected seal error: {other:?}"),
+            }
+        }
+        assert_eq!(successes, 1, "并发同 seq 必须恰好一个密封成功");
+        assert_eq!(committed.len(), 1);
+        assert_eq!(committed[0], (1, 1));
+        // 水位已推进到 1，重复 seq 仍被拒。
+        assert_eq!(ring.seal("alice", 1, b"again"), Err(E2eeError::SeqReused));
+    }
+
+    /// 并发不同 seq（调用方在 SeqReused 后用新单调 seq 重试）：所有成功帧的
+    /// (epoch, seq) 唯一，且最终水位等于最大成功 seq——乱序完成也不回退。
+    #[test]
+    fn concurrent_distinct_seqs_commit_monotonic_watermark() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Arc, Barrier};
+        const THREADS: usize = 12;
+        let ring = Arc::new(ring());
+        let next_seq = Arc::new(AtomicU64::new(1));
+        let committed = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+        for _ in 0..THREADS {
+            let ring = ring.clone();
+            let next_seq = next_seq.clone();
+            let committed = committed.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                loop {
+                    let seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                    match ring.seal("alice", seq, b"concurrent") {
+                        Ok(frame) => {
+                            let (_, committed_seq, _) =
+                                MediaKeyRing::parse(&frame).expect("sealed frame parses");
+                            committed.lock().unwrap().push(committed_seq);
+                            break;
+                        }
+                        Err(E2eeError::SeqReused) => continue,
+                        Err(other) => panic!("unexpected seal error: {other:?}"),
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("seal thread panicked");
+        }
+        let seqs = committed.lock().unwrap().clone();
+        assert_eq!(seqs.len(), THREADS, "每个线程最终都应密封成功");
+        let mut unique = seqs.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), THREADS, "成功密封的 (epoch,seq) 必须唯一");
+        let watermark = ring
+            .sent_seq
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("alice")
+            .copied()
+            .expect("watermark recorded");
+        assert_eq!(watermark, *seqs.iter().max().unwrap(), "水位不得回退");
+        for seq in &seqs {
+            assert_eq!(
+                ring.seal("alice", *seq, b"dup"),
+                Err(E2eeError::SeqReused),
+                "已成功的 seq {seq} 不得再次密封"
+            );
+        }
+        assert!(ring.seal("alice", watermark + 1, b"next").is_ok());
+    }
+
+    /// 确定性乱序不回退：高 seq 提交后，低 seq 被拒且水位停在高值。
+    #[test]
+    fn seal_watermark_never_regresses_on_out_of_order_commit() {
+        let ring = ring();
+        ring.seal("alice", 3, b"three").unwrap();
+        assert_eq!(ring.seal("alice", 2, b"two"), Err(E2eeError::SeqReused));
+        assert_eq!(
+            ring.seal("alice", 3, b"three-again"),
+            Err(E2eeError::SeqReused)
+        );
+        assert_eq!(
+            ring.sent_seq
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get("alice")
+                .copied(),
+            Some(3)
+        );
+        ring.seal("alice", 4, b"four").unwrap();
+        assert_eq!(
+            ring.sent_seq
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get("alice")
+                .copied(),
+            Some(4)
         );
     }
 }
