@@ -11,7 +11,7 @@ use crate::proto::Negotiated;
 use crate::wire::WireFrame;
 
 use super::model::{ConnId, Hello};
-use super::session::drop_conn_registrations;
+use super::session::{cleanup_last_conn, drop_conn_registrations, ConnRemoval};
 use super::state::{ConnCloser, HubState, PreauthPermit};
 
 /// One bound connection of any carrier (QUIC stream pair or WS): Hello →
@@ -182,9 +182,11 @@ pub(super) async fn register_connection(
         Err(err) => {
             // The peer row was inserted first; a route failure must not leave
             // a ghost connection counting against the per-user ceiling.
-            let keep_bound = drop_conn_registrations(state, user_id, conn_id).await;
-            if !keep_bound {
-                state.user_rate.write().await.remove(user_id);
+            let removal = drop_conn_registrations(state, user_id, conn_id).await;
+            if matches!(removal, ConnRemoval::LastConn) {
+                // 与正常断连同一套带围栏清理：peers 锁内复查，避免误删并发抢注
+                // 的新连接的 user_rate / 路由。
+                cleanup_last_conn(state, user_id, 0).await;
             }
             state.metrics.disconnected();
             Err(err)
