@@ -96,7 +96,7 @@ impl Commerce {
         }
         // 时间窗只约束"新效果"那一次：重试可能发生在很久以后，此时命中重放
         // 应当原样返回首次结果，而不是把合法重试误判成伪造。
-        if (self.now() - envelope.timestamp_ms).abs() > self.config.callback_skew_ms {
+        if skew_abs_ms(now, envelope.timestamp_ms)? > self.config.callback_skew_ms {
             return Err(CommerceError::InvalidSignature);
         }
         let (applied, reason, status) =
@@ -138,7 +138,7 @@ impl Commerce {
             .map_err(|_| CommerceError::BadInput("webhook body".into()))?;
         store::validate_id("event", &payload.event_id)?;
         store::validate_id("intent", &payload.intent_id)?;
-        if (self.now() - payload.timestamp_ms).abs() > self.config.callback_skew_ms {
+        if skew_abs_ms(self.now(), payload.timestamp_ms)? > self.config.callback_skew_ms {
             return Err(CommerceError::InvalidSignature);
         }
         if payload.amount_minor <= 0 {
@@ -190,6 +190,14 @@ impl Commerce {
         Currency::parse(&envelope.currency)?;
         Ok(envelope)
     }
+}
+
+/// 安全计算 `now - ts` 的绝对毫秒差。减法或取绝对值溢出（如时间戳为
+/// `i64::MIN`）时 fail-closed 返回 [`CommerceError::InvalidSignature`]，
+/// 绝不靠回绕把异常时间戳判成"在窗口内"。
+fn skew_abs_ms(now: i64, ts: i64) -> Result<i64> {
+    let diff = now.checked_sub(ts).ok_or(CommerceError::InvalidSignature)?;
+    diff.checked_abs().ok_or(CommerceError::InvalidSignature)
 }
 
 /// 在调用方事务内落地一次回调效果。

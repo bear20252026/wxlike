@@ -1,5 +1,7 @@
 //! 日结：区间汇总、余额快照与校验和、不可变快照落库、日结报告读取与复核。
 
+use std::collections::BTreeMap;
+
 use rusqlite::{named_params, params, Connection, OptionalExtension as _};
 
 use crate::model::{ClosingBalance, ClosingReport};
@@ -21,8 +23,10 @@ pub fn close_range_in(
     let mut reports = Vec::new();
     for currency in currencies {
         let report = build_closing(conn, day, currency, start_ms, end_ms, now)?;
-        save_closing(conn, &report)?;
-        reports.push(report);
+        // 幂等重放时 save_closing 返回库里首次落库的报告（保留原始 closed_at），
+        // 而不是本次用新 now 重建的报告。
+        let saved = save_closing(conn, &report)?;
+        reports.push(saved);
     }
     Ok(reports)
 }
@@ -89,42 +93,88 @@ fn period_totals(
     start: i64,
     end: i64,
 ) -> Result<(i64, i64, i64, i64)> {
-    conn.query_row(
-        "SELECT COALESCE(SUM(CASE WHEN amount_minor < 0 THEN -amount_minor ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN amount_minor > 0 THEN amount_minor ELSE 0 END), 0),
-                COUNT(*), COALESCE(SUM(amount_minor), 0)
-         FROM ledger_entries
+    // 不在 SQL 里做 `SUM`/`-amount_minor`：SQLite 整数溢出会退化成 REAL，
+    // `i64::MIN` 取负也会溢出。改为逐行取出后在 Rust 侧 checked 聚合，
+    // 溢出即 [`LedgerError::Overflow`]，绝不回绕或静默转浮点。
+    let mut stmt = conn.prepare(
+        "SELECT amount_minor FROM ledger_entries
          WHERE currency = ?1 AND created_at >= ?2 AND created_at < ?3",
-        params![currency.as_str(), start, end],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )
-    .map_err(Into::into)
+    )?;
+    let rows = stmt.query_map(params![currency.as_str(), start, end], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    let mut debits = 0i64;
+    let mut credits = 0i64;
+    let mut count = 0i64;
+    let mut net = 0i64;
+    for row in rows {
+        let amount = row?;
+        count = count.checked_add(1).ok_or(LedgerError::Overflow)?;
+        net = net.checked_add(amount).ok_or(LedgerError::Overflow)?;
+        if amount < 0 {
+            let abs = amount.checked_neg().ok_or(LedgerError::Overflow)?;
+            debits = debits.checked_add(abs).ok_or(LedgerError::Overflow)?;
+        } else if amount > 0 {
+            credits = credits.checked_add(amount).ok_or(LedgerError::Overflow)?;
+        }
+    }
+    Ok((debits, credits, count, net))
 }
 
 fn balances_as_of(conn: &Connection, currency: Currency, end: i64) -> Result<Vec<ClosingBalance>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.name,
-                COALESCE((SELECT SUM(e.amount_minor) FROM ledger_entries e
-                          WHERE e.account = a.name AND e.created_at < ?2), 0)
-         FROM ledger_accounts a WHERE a.currency = ?1 ORDER BY a.name",
+    // 账户清单（按名排序）与分录聚合分开查：余额在 Rust 侧 checked 求和，
+    // 避免关联子查询 `SUM` 溢出，也保证零分录账户仍以 0 出现在快照里。
+    let mut account_stmt =
+        conn.prepare("SELECT name FROM ledger_accounts WHERE currency = ?1 ORDER BY name")?;
+    let account_rows =
+        account_stmt.query_map(params![currency.as_str()], |r| r.get::<_, String>(0))?;
+    let mut names = Vec::new();
+    for row in account_rows {
+        names.push(row?);
+    }
+
+    let mut sums: BTreeMap<String, i64> = BTreeMap::new();
+    let mut entry_stmt = conn.prepare(
+        "SELECT account, amount_minor FROM ledger_entries
+         WHERE currency = ?1 AND created_at < ?2",
     )?;
-    let rows = stmt.query_map(params![currency.as_str(), end], |r| {
-        Ok(ClosingBalance {
-            account: r.get(0)?,
-            balance_minor: r.get(1)?,
-        })
+    let entry_rows = entry_stmt.query_map(params![currency.as_str(), end], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
     })?;
-    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    for row in entry_rows {
+        let (account, amount) = row?;
+        let slot = sums.entry(account).or_insert(0i64);
+        *slot = slot.checked_add(amount).ok_or(LedgerError::Overflow)?;
+    }
+
+    Ok(names
+        .into_iter()
+        .map(|account| {
+            let balance_minor = match sums.get(&account) {
+                Some(value) => *value,
+                None => 0,
+            };
+            ClosingBalance {
+                account,
+                balance_minor,
+            }
+        })
+        .collect())
 }
 
 fn locked_as_of(conn: &Connection, currency: Currency, end: i64) -> Result<i64> {
-    Ok(conn.query_row(
-        "SELECT COALESCE(SUM(amount_minor), 0) FROM ledger_holds
+    // 与 period_totals 同理：冻结额逐行 checked 求和，防 SQL SUM 溢出。
+    let mut stmt = conn.prepare(
+        "SELECT amount_minor FROM ledger_holds
          WHERE currency = ?1 AND created_at < ?2
            AND (status = 'held' OR updated_at >= ?2)",
-        params![currency.as_str(), end],
-        |r| r.get(0),
-    )?)
+    )?;
+    let rows = stmt.query_map(params![currency.as_str(), end], |r| r.get::<_, i64>(0))?;
+    let mut total = 0i64;
+    for row in rows {
+        total = total.checked_add(row?)?;
+    }
+    Ok(total)
 }
 
 fn balances_checksum(balances: &[ClosingBalance]) -> String {
@@ -135,10 +185,28 @@ fn balances_checksum(balances: &[ClosingBalance]) -> String {
     digest_parts(&parts)
 }
 
-fn save_closing(conn: &Connection, report: &ClosingReport) -> Result<()> {
+/// 比较两次日结的**业务内容**，刻意排除 `closed_at`（首次关账时间戳）。
+/// 同一天、同一币种、同一区间与汇总/校验和一致即视为同一次关账的幂等重放；
+/// `closed_at` 是落库时刻，重跑时必然不同，不能据此误报冲突。
+fn closing_content_equal(existing: &ClosingReport, report: &ClosingReport) -> bool {
+    existing.day == report.day
+        && existing.currency == report.currency
+        && existing.start_ms == report.start_ms
+        && existing.end_ms == report.end_ms
+        && existing.debits == report.debits
+        && existing.credits == report.credits
+        && existing.entry_count == report.entry_count
+        && existing.locked == report.locked
+        && existing.balance_total == report.balance_total
+        && existing.checksum == report.checksum
+}
+
+/// 写入不可变快照；返回库里生效的报告（幂等重放时返回首次落库的那份，
+/// 保留原始 `closed_at`）。同业务内容重放不覆写、不报错；业务字段漂移报冲突。
+fn save_closing(conn: &Connection, report: &ClosingReport) -> Result<ClosingReport> {
     if let Some(existing) = closing_report(conn, &report.day, report.currency)? {
-        if existing == *report {
-            return Ok(());
+        if closing_content_equal(&existing, report) {
+            return Ok(existing);
         }
         return Err(LedgerError::ClosingConflict(
             report.day.to_string(),
@@ -178,7 +246,7 @@ fn save_closing(conn: &Connection, report: &ClosingReport) -> Result<()> {
             ],
         )?;
     }
-    Ok(())
+    Ok(report.clone())
 }
 
 fn closing_report(

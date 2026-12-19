@@ -170,9 +170,29 @@ fn require_capture_line(req: &PostingRequest, hold: &Hold) -> Result<()> {
             right: req.currency,
         });
     }
-    let debit = req.lines.iter().find(|line| line.account == hold.account);
-    match debit {
-        Some(line) if line.amount == -hold.amount.minor() => Ok(()),
-        _ => Err(LedgerError::BadInput("capture must debit the held amount")),
+    // 按账户汇总**全部**匹配行，而不是只取首行：否则 `[debit -100, credit +100]`
+    // 同账户净额 0 会因首行 -100 命中而被误判为"足额借记"。捕获锁额只能借记
+    // （本账本借记记负数），同账户出现贷方/零金额行直接拒绝；净额必须恰为
+    // `-hold.amount`（checked_neg 防 i64::MIN 取负溢出）。
+    let mut net = 0i64;
+    let mut matched = 0usize;
+    for line in req.lines.iter().filter(|line| line.account == hold.account) {
+        if line.amount >= 0 {
+            return Err(LedgerError::BadInput("capture must debit the held amount"));
+        }
+        net = net.checked_add(line.amount).ok_or(LedgerError::Overflow)?;
+        matched += 1;
     }
+    if matched == 0 {
+        return Err(LedgerError::BadInput("capture must debit the held amount"));
+    }
+    let expected = hold
+        .amount
+        .minor()
+        .checked_neg()
+        .ok_or(LedgerError::Overflow)?;
+    if net != expected {
+        return Err(LedgerError::BadInput("capture must debit the held amount"));
+    }
+    Ok(())
 }

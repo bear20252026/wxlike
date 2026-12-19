@@ -694,3 +694,40 @@ fn sandbox_channel_is_labelled_and_not_live_provider_evidence() {
         "沙箱供应商侧科目必须可辨认，不能冒充真实通道对账科目"
     );
 }
+
+/// #654 CRITICAL 3：旧回调入口的时间窗减法/取绝对值遇到 `i64::MIN` 必须
+/// fail-closed（InvalidSignature），不得回绕后误判为"在窗口内"。
+#[test]
+fn webhook_timestamp_overflow_is_rejected_fail_closed() {
+    let h = FileHarness::new("webhook-overflow-old");
+    let body = format!(
+        r#"{{"event_id":"evt-overflow","intent_id":"pi-overflow","kind":"payment.succeeded","provider_ref":"ref-overflow","amount_minor":100,"currency":"CNY","timestamp_ms":{}}}"#,
+        i64::MIN
+    );
+    let sig = h.commerce.webhook_signature(&body);
+    assert!(matches!(
+        h.commerce.handle_webhook(&body, &sig),
+        Err(CommerceError::InvalidSignature)
+    ));
+}
+
+/// #654 CRITICAL 3：带 operation_id 的回调入口在"新效果"时间窗闸门上同样
+/// 必须拒绝溢出时间戳（重放豁免只针对已命中的重放，不豁免异常时间）。
+#[test]
+fn provider_callback_timestamp_overflow_is_rejected_fail_closed() {
+    let h = FileHarness::new("webhook-overflow-op");
+    let body = callback_body(&CallbackBodyInput {
+        operation_id: "op-overflow",
+        event_id: "evt-overflow-op",
+        intent_id: "pi-overflow",
+        kind: "payment.succeeded",
+        provider_ref: "ref-overflow",
+        amount_minor: 100,
+        timestamp_ms: i64::MIN,
+    });
+    let sig = h.commerce.webhook_signature(&body);
+    assert!(matches!(
+        h.commerce.handle_provider_callback(&body, &sig),
+        Err(CommerceError::InvalidSignature)
+    ));
+}

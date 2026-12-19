@@ -10,8 +10,9 @@ use wxlike_persistence::{LedgerHoldRow, LedgerPostingInput, LedgerTransactionRow
 use crate::{LedgerError, Result};
 
 use super::helpers::{
-    balance_sum, hold_row_from, insert_entries, insert_journal, journal_id, load_account_meta,
-    load_transaction_by_key, locked_sum, validate_and_lock,
+    balance_sum, check_debit_availability, ensure_period_open, hold_row_from, insert_entries,
+    insert_journal, journal_id, load_account_meta, load_transaction_by_key, locked_sum,
+    prepare_debits,
 };
 use super::posting::replay_same_journal;
 
@@ -237,19 +238,37 @@ fn validate_capture_debit(hold: &CapturableHold, req: &LedgerPostingInput) -> Re
             right: wxlike_types::Currency::parse(&req.currency)?,
         });
     }
-    let debit = req.lines.iter().find(|l| l.account == hold.account);
-    match debit {
-        Some(line) if line.amount_minor == -hold.amount => Ok(()),
-        _ => Err(LedgerError::BadInput("capture must debit the held amount")),
+    // 与 SQLite `store::hold::require_capture_line` 对齐：汇总该账户全部匹配行，
+    // 拒绝同账户贷方/零行，净额必须恰为 `-hold.amount`，防 `[debit -100,
+    // credit +100]` 净额 0 被首行命中误放行。
+    let mut net = 0i64;
+    let mut matched = 0usize;
+    for line in req.lines.iter().filter(|l| l.account == hold.account) {
+        if line.amount_minor >= 0 {
+            return Err(LedgerError::BadInput("capture must debit the held amount"));
+        }
+        net = net
+            .checked_add(line.amount_minor)
+            .ok_or(LedgerError::Overflow)?;
+        matched += 1;
     }
+    if matched == 0 {
+        return Err(LedgerError::BadInput("capture must debit the held amount"));
+    }
+    let expected = hold.amount.checked_neg().ok_or(LedgerError::Overflow)?;
+    if net != expected {
+        return Err(LedgerError::BadInput("capture must debit the held amount"));
+    }
+    Ok(())
 }
 
+/// held → captured 的 CAS 翻转；返回受影响行数（1=本事务抢到，0=并发抢先）。
 async fn cas_capture_hold(
     conn: &mut sqlx::PgConnection,
     hold_key: &str,
     journal_id: &str,
     now_ms: i64,
-) -> Result<()> {
+) -> Result<u64> {
     let affected = sqlx::query(
         "UPDATE ledger_holds SET status = 'captured', journal_id = $1, updated_at = $2
          WHERE business_key = $3 AND status = 'held'",
@@ -260,10 +279,50 @@ async fn cas_capture_hold(
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    if affected != 1 {
-        return Err(LedgerError::HoldAlreadyCaptured(hold_key.to_string()));
+    Ok(affected)
+}
+
+/// CAS 落败（hold 已被并发翻转）后的终态分流：同键同 journal 已捕获则回读
+/// 既有交易幂等重放；已释放报 HoldReleased；其余报 HoldAlreadyCaptured。
+async fn replay_after_cas_lost(
+    conn: &mut sqlx::PgConnection,
+    hold_key: &str,
+    jid: &str,
+    business_key: &str,
+) -> Result<LedgerTransactionRow> {
+    let existing = load_hold_row(conn, hold_key).await?;
+    if existing.status == "captured" && existing.journal_id.as_deref() == Some(jid) {
+        return load_transaction_by_key(conn, business_key)
+            .await?
+            .ok_or(LedgerError::IdempotencyConflict);
     }
-    Ok(())
+    if existing.status == "released" {
+        return Err(LedgerError::HoldReleased(hold_key.to_string()));
+    }
+    Err(LedgerError::HoldAlreadyCaptured(hold_key.to_string()))
+}
+
+/// 正式 journal 插入撞唯一键（并发同键捕获）时，回读既有交易做幂等重放。
+async fn replay_after_journal_conflict(
+    conn: &mut sqlx::PgConnection,
+    business_key: &str,
+    digest: &str,
+) -> Result<LedgerTransactionRow> {
+    replay_same_journal(conn, business_key, digest)
+        .await?
+        .ok_or(LedgerError::IdempotencyConflict)
+}
+
+/// 写入正式分录并回读刚插入的交易；回读缺失属于内部一致性错误，显式报错。
+async fn insert_and_load_capture(
+    conn: &mut sqlx::PgConnection,
+    req: &LedgerPostingInput,
+    now_ms: i64,
+) -> Result<LedgerTransactionRow> {
+    insert_entries(conn, req, now_ms).await?;
+    load_transaction_by_key(conn, &req.business_key)
+        .await?
+        .ok_or(LedgerError::BadInput("journal just inserted"))
 }
 
 /// `capture_hold` 事务体：幂等重放 → 锁额状态/借记校验 → CAS → 写正式分录。
@@ -281,20 +340,29 @@ pub(super) async fn capture_hold_async(
     }
     let hold = load_capturable_hold(&mut tx, hold_key).await?;
     validate_capture_debit(&hold, req)?;
-    cas_capture_hold(&mut tx, hold_key, &journal_id(&req.business_key), now_ms).await?;
-    validate_and_lock(&mut tx, req).await?;
-    let inserted = insert_journal(&mut tx, req, digest, now_ms).await?;
-    if inserted == 0 {
-        let txn = replay_same_journal(&mut tx, &req.business_key, digest)
-            .await?
-            .ok_or(LedgerError::IdempotencyConflict)?;
+    // 捕获也是正式入账：落入已关账区间同样拒绝（与 SQLite capture_hold_in 对齐）。
+    ensure_period_open(&mut tx, &req.currency, now_ms).await?;
+    // 统一锁序：先按账户名确定性地 `FOR UPDATE` 锁全部借记账户（与 hold_async
+    // 的"先账户后冻结"一致，避免 capture 先锁 hold 行再等账户锁造成死锁），
+    // 再做 hold 状态 CAS。余额复查放在 CAS 之后：此时本事务已把 hold 翻成
+    // captured，locked_sum 不再计入该冻结额，可用余额口径才正确。
+    let net = prepare_debits(&mut tx, req).await?;
+    let jid = journal_id(&req.business_key);
+    let affected = cas_capture_hold(&mut tx, hold_key, &jid, now_ms).await?;
+    if affected == 0 {
+        // 并发抢先翻转：回查 hold 终态，同键已捕获则幂等重放，否则按状态冲突报错。
+        let txn = replay_after_cas_lost(&mut tx, hold_key, &jid, &req.business_key).await?;
         tx.rollback().await?;
         return Ok(txn);
     }
-    insert_entries(&mut tx, req, now_ms).await?;
-    let txn = load_transaction_by_key(&mut tx, &req.business_key)
-        .await?
-        .ok_or(LedgerError::BadInput("journal just inserted"))?;
+    check_debit_availability(&mut tx, &net).await?;
+    let inserted = insert_journal(&mut tx, req, digest, now_ms).await?;
+    if inserted == 0 {
+        let txn = replay_after_journal_conflict(&mut tx, &req.business_key, digest).await?;
+        tx.rollback().await?;
+        return Ok(txn);
+    }
+    let txn = insert_and_load_capture(&mut tx, req, now_ms).await?;
     tx.commit().await?;
     Ok(txn)
 }

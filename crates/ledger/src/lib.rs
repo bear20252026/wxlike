@@ -111,6 +111,8 @@ pub enum LedgerError {
     ClosingConflict(String, String),
     #[error("closing snapshot no longer matches entries: {0}")]
     ClosingMismatch(String),
+    #[error("period {day} ({currency}) is closed; new postings into it are rejected")]
+    PeriodClosed { day: String, currency: String },
     #[error("storage failure: {0}")]
     Storage(#[from] rusqlite::Error),
     #[error("postgres storage failure: {0}")]

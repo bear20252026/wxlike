@@ -5,7 +5,7 @@ mod common;
 use common::{cny, fund, harness};
 use wxlike_commerce::payments::IntentStatus;
 use wxlike_commerce::ports::{ProviderPayoutStatus, ProviderStatementRow, StatementKind};
-use wxlike_commerce::settlement::{RefundStatus, TopupStatus, WithdrawalStatus};
+use wxlike_commerce::settlement::{Refund, RefundStatus, TopupStatus, WithdrawalStatus};
 use wxlike_commerce::{CommerceError, ProviderError};
 
 #[test]
@@ -246,5 +246,137 @@ fn payout_status_override_is_still_reported() {
         .refresh_withdrawal("carol", &window.id)
         .expect("paid");
     assert_eq!(paid.status, WithdrawalStatus::Paid);
+    h.commerce.verify_books().expect("balanced");
+}
+
+/// #654 CRITICAL 3：不同 business_key 的并发退款不得绕过在途预占超额退款。
+/// 意图 10,000，两线程各退 6,000：第一笔 processing 行预占 6,000 后，第二笔
+/// 必须在额度检查处被拒（available = 10,000 - 0 成功 - 6,000 在途 = 4,000），
+/// 供应商只收到一次退款。
+#[test]
+fn concurrent_refunds_different_keys_cannot_exceed_intent() {
+    let h = harness();
+    let (intent, _) = h
+        .commerce
+        .create_payment_intent(
+            wxlike_commerce::payments::IntentDirection::Order,
+            "buyer",
+            "seller",
+            cny(10_000),
+            "pay-race",
+        )
+        .expect("intent");
+    h.commerce
+        .pay_payment_intent("buyer", &intent.id)
+        .expect("pay");
+
+    let commerce = h.commerce.clone();
+    let intent_id = intent.id.clone();
+    let results: Vec<Result<Refund, CommerceError>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for i in 0..2 {
+            let commerce = commerce.clone();
+            let intent_id = intent_id.clone();
+            handles.push(scope.spawn(move || {
+                commerce.request_refund(
+                    "seller",
+                    &intent_id,
+                    cny(6_000),
+                    &format!("refund-race-{i}"),
+                )
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+
+    let ok = results.iter().filter(|r| r.is_ok()).count();
+    let rejected = results.iter().filter(|r| r.is_err()).count();
+    assert_eq!(ok, 1, "恰好一笔退款被受理");
+    assert_eq!(rejected, 1, "另一笔必须被并发额度检查拒绝");
+    assert!(
+        results
+            .iter()
+            .find_map(|r| r.as_ref().err())
+            .is_some_and(|e| matches!(e, CommerceError::BadInput(_))),
+        "被拒原因应为超额 BadInput"
+    );
+
+    let provider_refunds = h
+        .handle
+        .statement()
+        .into_iter()
+        .filter(|row| row.kind == StatementKind::Refund)
+        .count();
+    assert_eq!(provider_refunds, 1, "供应商只退款一次");
+
+    let updated = h
+        .commerce
+        .payment_intent("buyer", &intent.id)
+        .expect("intent");
+    assert_eq!(updated.refunded_minor, 6_000, "成功退款额不得超额");
+    let seller = h
+        .commerce
+        .wallet_balance("seller", cny(0).currency())
+        .expect("balance");
+    assert_eq!(
+        seller.total_minor, 4_000,
+        "卖家只剩 4,000（10,000 - 6,000）"
+    );
+    h.commerce.verify_books().expect("balanced");
+}
+
+/// #654 CRITICAL 3：同一 business_key 的并发退款必须幂等收敛到同一退款单，
+/// 供应商只退款一次（幂等重放不重复触发外部退款）。
+#[test]
+fn concurrent_refunds_same_business_key_are_idempotent() {
+    let h = harness();
+    let (intent, _) = h
+        .commerce
+        .create_payment_intent(
+            wxlike_commerce::payments::IntentDirection::Order,
+            "buyer",
+            "seller",
+            cny(10_000),
+            "pay-race-same",
+        )
+        .expect("intent");
+    h.commerce
+        .pay_payment_intent("buyer", &intent.id)
+        .expect("pay");
+
+    let commerce = h.commerce.clone();
+    let intent_id = intent.id.clone();
+    let results: Vec<Result<Refund, CommerceError>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let commerce = commerce.clone();
+            let intent_id = intent_id.clone();
+            handles.push(scope.spawn(move || {
+                commerce.request_refund("seller", &intent_id, cny(3_000), "refund-same-key")
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+
+    assert!(results.iter().all(|r| r.is_ok()), "同键并发都应幂等成功");
+    let ids: std::collections::HashSet<String> = results
+        .iter()
+        .map(|r| r.as_ref().expect("ok").id.clone())
+        .collect();
+    assert_eq!(ids.len(), 1, "同键必须返回同一退款单");
+
+    let provider_refunds = h
+        .handle
+        .statement()
+        .into_iter()
+        .filter(|row| row.kind == StatementKind::Refund)
+        .count();
+    assert_eq!(provider_refunds, 1, "供应商退款仅一次");
     h.commerce.verify_books().expect("balanced");
 }

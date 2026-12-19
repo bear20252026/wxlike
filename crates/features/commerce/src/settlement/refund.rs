@@ -57,7 +57,11 @@ impl Commerce {
             return Ok((existing, false));
         }
         let intent = load_intent_row(&tx, intent_id)?.ok_or(CommerceError::NotFound)?;
-        ensure_refundable(&intent, actor, amount)?;
+        // 在途（processing）退款行已冻结收款方余额但尚未计入 refunded_minor，
+        // 必须与已成功退款一起占用额度，否则不同 business_key 的并发退款会双双
+        // 通过额度检查、重复外部退款。
+        let processing = processing_refunded(&tx, intent_id)?;
+        ensure_refundable(&intent, actor, amount, processing)?;
         let id = store::new_id(self.entropy());
         let hold_key = format!("refund:{id}:hold");
         let wallet = self.ensure_wallet_conn(&tx, &intent.payee_id, amount.currency(), now)?;
@@ -142,23 +146,18 @@ impl Commerce {
         if refund.status == RefundStatus::Succeeded {
             return Ok(refund);
         }
+        if refund.status != RefundStatus::Processing {
+            // 失败/其它终态的退款单不能被外部成功回调重新翻成 succeeded。
+            return Err(CommerceError::IllegalTransition(
+                "refund is not processing".into(),
+            ));
+        }
         let intent = load_intent_row(&tx, &refund.intent_id)?.ok_or(CommerceError::NotFound)?;
         let Some(provider_ref) = intent.provider_ref.clone() else {
             return Err(CommerceError::ProviderNotConfigured);
         };
         capture_refund(&tx, self, &refund, &intent, &provider_ref, now)?;
-        let refunded = intent.refunded_minor + refund.amount.minor();
-        let status = if refunded >= intent.amount.minor() {
-            IntentStatus::Refunded
-        } else {
-            IntentStatus::PartiallyRefunded
-        };
-        tx.execute(
-            "UPDATE commerce_payment_intents
-             SET refunded_minor = ?1, status = ?2, updated_at = ?3, version = version + 1
-             WHERE id = ?4",
-            params![refunded, status.as_str(), now, intent.id],
-        )?;
+        update_intent_after_refund(&tx, &intent, refund.amount.minor(), now)?;
         store::emit(
             &tx,
             self.entropy(),
@@ -182,10 +181,72 @@ fn refund_digest(intent_id: &str, actor: &str, amount_minor: i64, currency: &str
     store::digest_hex(&[intent_id, actor, &amount_minor.to_string(), currency])
 }
 
-/// 退款资格：金额不超可退、币种一致、意图已成功，且操作方是收款方
-/// （充值单退款则允许付款人本人）。
-fn ensure_refundable(intent: &IntentRow, actor: &str, amount: Money) -> Result<()> {
-    let refundable = intent.amount.minor() - intent.refunded_minor;
+/// 汇总某意图下仍在途（processing）的退款金额；逐行 checked 求和，避免
+/// SQLite `SUM` 整数溢出退化为 REAL。
+fn processing_refunded(conn: &Connection, intent_id: &str) -> Result<i64> {
+    let mut stmt = conn.prepare(
+        "SELECT amount_minor FROM commerce_refunds
+         WHERE intent_id = ?1 AND status = 'processing'",
+    )?;
+    let rows = stmt.query_map(params![intent_id], |r| r.get::<_, i64>(0))?;
+    let mut total = 0i64;
+    for row in rows {
+        total = total
+            .checked_add(row?)
+            .ok_or(CommerceError::AmountTooLarge)?;
+    }
+    Ok(total)
+}
+
+/// 退款成功后原子条件递增意图已退金额（CAS）：`refunded_minor + 本次 <= amount`
+/// 才放行；并发超额时 `changes()==0` 报错回滚（含 capture 的冻结捕获）。
+fn update_intent_after_refund(
+    conn: &Connection,
+    intent: &IntentRow,
+    refund_minor: i64,
+    now: i64,
+) -> Result<()> {
+    let new_refunded = intent
+        .refunded_minor
+        .checked_add(refund_minor)
+        .ok_or(CommerceError::AmountTooLarge)?;
+    let status = if new_refunded >= intent.amount.minor() {
+        IntentStatus::Refunded
+    } else {
+        IntentStatus::PartiallyRefunded
+    };
+    let changed = conn.execute(
+        "UPDATE commerce_payment_intents
+         SET refunded_minor = refunded_minor + ?1, status = ?2, updated_at = ?3,
+             version = version + 1
+         WHERE id = ?4 AND refunded_minor + ?1 <= amount_minor",
+        params![refund_minor, status.as_str(), now, intent.id],
+    )?;
+    if changed != 1 {
+        return Err(CommerceError::Conflict(
+            "refund exceeds the intent amount".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 退款资格：金额不超可退（已成功退款 + 在途 processing 预占）、币种一致、
+/// 意图已成功，且操作方是收款方（充值单退款则允许付款人本人）。
+fn ensure_refundable(
+    intent: &IntentRow,
+    actor: &str,
+    amount: Money,
+    processing_minor: i64,
+) -> Result<()> {
+    let reserved = intent
+        .refunded_minor
+        .checked_add(processing_minor)
+        .ok_or(CommerceError::AmountTooLarge)?;
+    let refundable = intent
+        .amount
+        .minor()
+        .checked_sub(reserved)
+        .ok_or(CommerceError::AmountTooLarge)?;
     if refundable <= 0 || amount.minor() > refundable {
         return Err(CommerceError::BadInput(
             "refund exceeds the refundable amount".into(),
@@ -239,19 +300,28 @@ fn capture_refund(
     .with_memo("refund settled");
     let hold_key = format!("refund:{}:hold", refund.id);
     wxlike_ledger::capture_hold_in(conn, &hold_key, &request, now).map_err(store::map_ledger)?;
-    conn.execute(
+    // 仅 processing → succeeded；并发已终态时 changes()==0，报错回滚本次捕获。
+    let changed = conn.execute(
         "UPDATE commerce_refunds
          SET status = 'succeeded', provider_ref = ?1, updated_at = ?2
-         WHERE id = ?3",
+         WHERE id = ?3 AND status = 'processing'",
         params![provider_ref, now, refund.id],
     )?;
+    if changed != 1 {
+        return Err(CommerceError::Conflict(
+            "refund is no longer processing".into(),
+        ));
+    }
     Ok(())
 }
 
 fn release_refund_hold(conn: &Connection, refund_id: &str, now: i64) -> Result<()> {
     wxlike_ledger::release_hold_in(conn, &format!("refund:{refund_id}:hold"), now)?;
+    // 仅 processing → failed，避免覆盖并发已 succeeded 的退款单；已终态时
+    // 0 行是幂等重放的正常结果（hold 释放已由上面的账本调用保证）。
     conn.execute(
-        "UPDATE commerce_refunds SET status = 'failed', updated_at = ?1 WHERE id = ?2",
+        "UPDATE commerce_refunds SET status = 'failed', updated_at = ?1
+         WHERE id = ?2 AND status = 'processing'",
         params![now, refund_id],
     )?;
     Ok(())

@@ -132,6 +132,9 @@ impl Commerce {
             }
             OrderStatus::Created => {}
         }
+        // 意图 business_key 按订单确定性派生（不再用调用方传入的一次性 key 拼接）：
+        // 并发支付同一订单时，create_payment_intent 的 `intent:{key}` 幂等重放会
+        // 收敛到同一意图，避免不同 business_key 各建一张重复支付单。
         let intent = match order.payment_intent_id.as_deref() {
             Some(intent_id) => self.payment_intent(actor, intent_id)?,
             None => {
@@ -140,7 +143,7 @@ impl Commerce {
                     actor,
                     &order.payee_id,
                     order.amount,
-                    &format!("order:{}:{business_key}", order.id),
+                    &format!("order:{}:pay", order.id),
                 )?;
                 intent
             }
@@ -150,15 +153,33 @@ impl Commerce {
             return Ok(order);
         }
         let now = self.now();
-        let conn = self.lock();
-        conn.execute(
+        self.confirm_order_paid(order_id, &intent.id, now)
+    }
+
+    /// 支付成功后把订单 CAS 推进到 `paid`。并发已推进到 paid/fulfilled 时幂等
+    /// 返回；订单已被取消等其它终态则显式冲突，不把取消单静默当已支付返回。
+    fn confirm_order_paid(&self, order_id: &str, intent_id: &str, now: i64) -> Result<Order> {
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
             "UPDATE commerce_orders
              SET status = 'paid', payment_intent_id = ?1, updated_at = ?2,
                  version = version + 1
              WHERE id = ?3 AND status = 'created'",
-            params![intent.id, now, order.id],
+            params![intent_id, now, order_id],
         )?;
-        load(&conn, order_id)?.ok_or(CommerceError::NotFound)
+        let updated = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
+        if changed != 1 {
+            if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
+                tx.commit()?;
+                return Ok(updated);
+            }
+            return Err(CommerceError::Conflict(
+                "order state changed before payment confirmation".into(),
+            ));
+        }
+        tx.commit()?;
+        Ok(updated)
     }
 
     /// 服务方确认交付完成。

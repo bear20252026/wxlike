@@ -248,15 +248,6 @@ pub(super) async fn check_debit_availability(
     Ok(())
 }
 
-/// 记账前校验：币种/资金性质一致、借贷平衡、资产类账户透支检查。
-pub(super) async fn validate_and_lock(
-    conn: &mut sqlx::PgConnection,
-    req: &LedgerPostingInput,
-) -> Result<()> {
-    let net = prepare_debits(conn, req).await?;
-    check_debit_availability(conn, &net).await
-}
-
 pub(super) async fn insert_journal(
     conn: &mut sqlx::PgConnection,
     req: &LedgerPostingInput,
@@ -473,13 +464,52 @@ pub(super) async fn closing_report(
 
 const INSERT_CLOSING_SQL: &str = "INSERT INTO ledger_closings (day, currency, start_ms, end_ms, debit_minor, credit_minor, entry_count, locked_minor, balance_total, checksum, closed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
 
+/// 比较两次日结的业务内容，刻意排除 `closed_at`（首次关账时刻，重跑必变）。
+fn closing_content_equal(existing: &LedgerClosingReport, report: &LedgerClosingReport) -> bool {
+    existing.day == report.day
+        && existing.currency == report.currency
+        && existing.start_ms == report.start_ms
+        && existing.end_ms == report.end_ms
+        && existing.debits == report.debits
+        && existing.credits == report.credits
+        && existing.entry_count == report.entry_count
+        && existing.locked == report.locked
+        && existing.balance_total == report.balance_total
+        && existing.checksum == report.checksum
+}
+
+/// 已关账区间拒绝补记（与 SQLite `store::posting::ensure_period_open` 对齐）。
+pub(super) async fn ensure_period_open(
+    conn: &mut sqlx::PgConnection,
+    currency: &str,
+    now_ms: i64,
+) -> Result<()> {
+    let day: Option<String> = sqlx::query_scalar(
+        "SELECT day FROM ledger_closings
+         WHERE currency = $1 AND start_ms <= $2 AND end_ms > $2 LIMIT 1",
+    )
+    .bind(currency)
+    .bind(now_ms)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(day) = day {
+        return Err(LedgerError::PeriodClosed {
+            day,
+            currency: currency.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// 写入不可变快照；返回库里生效的报告（幂等重放返回首次落库那份，保留原始
+/// `closed_at`）。`ledger_closings` 有不可变触发器，故重放只回读、绝不 UPDATE。
 pub(super) async fn save_closing(
     conn: &mut sqlx::PgConnection,
     report: &LedgerClosingReport,
-) -> Result<()> {
+) -> Result<LedgerClosingReport> {
     if let Some(existing) = closing_report(conn, &report.day, &report.currency).await? {
-        if &existing == report {
-            return Ok(());
+        if closing_content_equal(&existing, report) {
+            return Ok(existing);
         }
         return Err(LedgerError::ClosingConflict(
             report.day.clone(),
@@ -513,5 +543,5 @@ pub(super) async fn save_closing(
         .execute(&mut *conn)
         .await?;
     }
-    Ok(())
+    Ok(report.clone())
 }

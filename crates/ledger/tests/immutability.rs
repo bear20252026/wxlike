@@ -568,3 +568,162 @@ fn post_reported_separates_first_post_from_replay_at_the_public_api() {
     l.verify_journals().expect("balanced");
     assert!(l.total_sum_is_zero().expect("conserved"));
 }
+
+/// #654 CRITICAL 3：capture_hold 必须按账户汇总全部匹配行并校验方向/净额，
+/// 防止 `[debit -100, credit +100]` 同账户净额 0 被首行命中误放行。
+#[test]
+fn capture_hold_rejects_net_zero_and_wrong_amount_but_accepts_split_debits() {
+    let l = Ledger::open(None).expect("ledger");
+    l.create_account(EQUITY, AccountType::Revenue).unwrap();
+    l.create_account(ALICE, AccountType::Wallet).unwrap();
+    l.create_account(BOB, AccountType::Wallet).unwrap();
+    fund(&l, ALICE, 1_000, "j-fund");
+
+    // 同账户 [debit -100, credit +100] 净额 0：必须拒绝，冻结不被捕获。
+    l.hold("h-netzero", ALICE, cny(100)).expect("hold");
+    let net_zero = PostingRequest::new(
+        "cap-netzero",
+        "capture",
+        Currency::CNY,
+        vec![
+            PostingLine::debit(ALICE, 100),
+            PostingLine::credit(ALICE, 100),
+        ],
+    );
+    let err = l
+        .capture_hold("h-netzero", &net_zero)
+        .expect_err("净额 0 的对冲捕获必须拒绝");
+    assert!(
+        matches!(err, wxlike_ledger::LedgerError::BadInput(_)),
+        "got {err:?}"
+    );
+    assert_eq!(l.locked(ALICE).expect("locked"), cny(100), "拒绝后冻结仍在");
+    assert_eq!(l.available(ALICE).expect("available"), cny(900));
+
+    // 净额不等于锁额（-90 vs -100）：拒绝。
+    let wrong = PostingRequest::new(
+        "cap-wrong",
+        "capture",
+        Currency::CNY,
+        vec![PostingLine::debit(ALICE, 90), PostingLine::credit(BOB, 90)],
+    );
+    assert!(matches!(
+        l.capture_hold("h-netzero", &wrong),
+        Err(wxlike_ledger::LedgerError::BadInput(_))
+    ));
+
+    // 合法拆分借记：同账户两行负数合计 -100，应放行（汇总校验不得误伤）。
+    let split = PostingRequest::new(
+        "cap-split",
+        "capture",
+        Currency::CNY,
+        vec![
+            PostingLine::debit(ALICE, 60),
+            PostingLine::debit(ALICE, 40),
+            PostingLine::credit(BOB, 100),
+        ],
+    );
+    let tx = l
+        .capture_hold("h-netzero", &split)
+        .expect("split capture accepted");
+    assert_eq!(tx.entries.len(), 3);
+    assert_eq!(l.locked(ALICE).expect("locked"), cny(0));
+    assert_eq!(l.balance(ALICE).expect("alice"), cny(900));
+    assert_eq!(l.balance(BOB).expect("bob"), cny(100));
+    l.verify_journals().expect("balanced");
+}
+
+/// #654 CRITICAL 3：`ClosedReport.closed_at` 不得破坏关账幂等——同一业务内容
+/// 用更晚的时钟重跑同一天/同一区间，必须返回首次落库的报告（保留原始
+/// closed_at），既不覆写也不报 ClosingConflict。
+#[test]
+fn reclose_same_day_at_later_clock_keeps_original_closed_at() {
+    let db = Db::new("closed-at");
+    let l = db.open();
+    fund(&l, ALICE, 1_000, "j-fund");
+    l.post_at(
+        &PostingRequest::new(
+            "j-day",
+            "transfer",
+            Currency::CNY,
+            vec![
+                PostingLine::debit(ALICE, 100),
+                PostingLine::credit(BOB, 100),
+            ],
+        ),
+        1_500,
+    )
+    .expect("in window");
+
+    let first = l
+        .close_range("2026-12-20", 1_000, 2_000)
+        .expect("first close");
+    assert_eq!(first.len(), 1);
+    let original_closed_at = first[0].closed_at;
+
+    // 用更晚的 now 重跑同一天/同一区间：业务内容一致 → 幂等返回首次报告。
+    let second =
+        wxlike_ledger::close_range_in(&db.conn(), "2026-12-20", 1_000, 2_000, 9_999_999_999_999)
+            .expect("idempotent reclose");
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].closed_at, original_closed_at);
+    assert_eq!(second[0].checksum, first[0].checksum);
+
+    let read_back = l.closings("2026-12-20").expect("read back");
+    assert_eq!(read_back[0].closed_at, original_closed_at);
+}
+
+/// #654 CRITICAL 3：已关账区间拒绝新补记（PeriodClosed），但同键幂等重放
+/// （在关账检查之前返回）不受影响。
+#[test]
+fn posting_into_closed_period_is_rejected_but_idempotent_replay_allowed() {
+    let db = Db::new("period-closed");
+    let l = db.open();
+    let fund_req = PostingRequest::new(
+        "j-fund",
+        "deposit",
+        Currency::CNY,
+        vec![
+            PostingLine::debit(EQUITY, 1_000),
+            PostingLine::credit(ALICE, 1_000),
+        ],
+    );
+    l.post_at(&fund_req, 100).expect("fund before close");
+    l.close_range("2026-12-20", 0, i64::MAX).expect("close all");
+
+    let journals_before = db.count("SELECT COUNT(*) FROM ledger_journals");
+
+    // 新补记落入已关账区间 → PeriodClosed，且不落任何 journal/entry。
+    let fresh = PostingRequest::new(
+        "j-late",
+        "transfer",
+        Currency::CNY,
+        vec![
+            PostingLine::debit(ALICE, 100),
+            PostingLine::credit(BOB, 100),
+        ],
+    );
+    let err = l
+        .post_at(&fresh, 500)
+        .expect_err("closed period must reject");
+    assert!(
+        matches!(err, wxlike_ledger::LedgerError::PeriodClosed { .. }),
+        "got {err:?}"
+    );
+    assert_eq!(
+        db.count("SELECT COUNT(*) FROM ledger_journals"),
+        journals_before,
+        "被拒补记不得落库"
+    );
+
+    // 同键同参重放既有交易：幂等分支在关账检查之前，仍可原样返回。
+    let replay = l
+        .post_at(&fund_req, 500)
+        .expect("replay bypasses closed guard");
+    assert_eq!(replay.business_key, "j-fund");
+    assert_eq!(
+        db.count("SELECT COUNT(*) FROM ledger_journals"),
+        journals_before,
+        "重放不得新增 journal"
+    );
+}
