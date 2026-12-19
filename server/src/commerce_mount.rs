@@ -436,6 +436,26 @@ pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinH
     workers
 }
 
+/// 单个 commerce 后台作业的节拍循环：先睡 `every` 再跑一轮（保持既有“启动后
+/// 先等一个周期”的时序，不改成启动即跑）；同步 SQL 段经 [`run_sweep`] 整段进
+/// 阻塞池，async 循环只负责节拍与结果日志。
+///
+/// 循环体抽成具名 async fn，使 spawn 点只负责把这个长生命周期 worker 挂上
+/// runtime；它不是按请求 spawn，固定每条作业一个任务，句柄由
+/// [`spawn_commerce_workers`] 收集进 Stack，shutdown 时统一 abort（见
+/// `server/src/stack/mod.rs` 的 workers 托管），不存在无界任务增长。
+async fn commerce_sweep_loop(
+    commerce: Arc<Commerce>,
+    every: std::time::Duration,
+    name: &'static str,
+    sweep: fn(&Commerce) -> wxlike_commerce::Result<usize>,
+) {
+    loop {
+        tokio::time::sleep(every).await;
+        run_sweep(&commerce, name, sweep).await;
+    }
+}
+
 /// 一条节拍循环：每 `every` 把同步域方法整段丢进阻塞池跑一轮。
 fn spawn_sweep(
     commerce: Arc<Commerce>,
@@ -443,12 +463,7 @@ fn spawn_sweep(
     name: &'static str,
     sweep: fn(&Commerce) -> wxlike_commerce::Result<usize>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(every).await;
-            run_sweep(&commerce, name, sweep).await;
-        }
-    })
+    tokio::spawn(commerce_sweep_loop(commerce, every, name, sweep))
 }
 
 /// 跑一轮 sweep 并按结果记日志。

@@ -58,7 +58,10 @@ pub(in crate::domain) fn feed_status_views(
     viewer: &str,
     now: i64,
 ) -> Result<Vec<StatusView>> {
-    let stmt = c.prepare(
+    // 好友集合与双向拉黑谓词复用 relations 规范片段；audience<>'private'、过期/清除、
+    // 每人最新一条（MAX(rowid)）与反应数/my_reaction 投影是状态域专属规则，保留在本查询。
+    // 占位符编号与参数顺序（?1=viewer、?2=now）不变。
+    let sql = format!(
         "SELECT s.id, s.owner, u.name, s.kind, s.text, s.media_id, s.background_media_id,
                 s.audience, s.version, s.created_at, s.updated_at, s.expires_at,
                 (SELECT COUNT(*) FROM status_reactions r WHERE r.status_id = s.id),
@@ -68,16 +71,17 @@ pub(in crate::domain) fn feed_status_views(
          JOIN users u ON u.id = s.owner
          WHERE s.cleared_at IS NULL AND s.expires_at > ?2
            AND (s.owner = ?1
-                OR (s.owner IN (SELECT friend_id FROM friends WHERE user_id = ?1)
+                OR (s.owner IN {friends_subquery}
                     AND s.audience <> 'private'
-                    AND NOT EXISTS (SELECT 1 FROM blocks b
-                         WHERE (b.user_id = ?1 AND b.blocked_id = s.owner)
-                            OR (b.user_id = s.owner AND b.blocked_id = ?1))))
+                    AND {blocked}))
            AND s.rowid = (SELECT MAX(s2.rowid) FROM statuses s2
                           WHERE s2.owner = s.owner AND s2.cleared_at IS NULL
                             AND s2.expires_at > ?2)
          ORDER BY s.updated_at DESC",
-    )?;
+        friends_subquery = wxlike_relations::visibility::friends_of_subquery("?1"),
+        blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "s.owner"),
+    );
+    let stmt = c.prepare(&sql)?;
     let it = stmt.query_map(params![viewer, now], |r: &StorageRow<'_>| {
         feed_status_view_from_row(r, now)
     })?;

@@ -169,10 +169,21 @@ pub(super) fn join(
     )?)
 }
 
+mod admin;
 mod members;
 mod permissions;
 mod profile;
+mod read;
 
+pub use admin::{
+    delete_group_member_mute_via, group_all_muted_via, group_announcement_via, group_invite_via,
+    group_join_approval_via, group_join_request_status_via, group_join_requests_via,
+    group_member_mute_until_via, group_mentions_for_user_via, insert_group_invite_via,
+    insert_group_mention_via, set_group_all_muted_via, set_group_join_approval_via,
+    update_group_join_request_status_via, upsert_group_announcement_via,
+    upsert_group_join_request_via, upsert_group_member_mute_via, GroupAnnouncementRow,
+    GroupInviteRow, GroupJoinRequestRow, GroupMentionRow,
+};
 pub use members::{
     delete_group_member_via, dissolve, insert_group_member_via, kick, leave,
     mark_group_dissolved_via, members, role_of, set_group_member_remark_via,
@@ -184,6 +195,14 @@ pub use permissions::{
 pub use profile::{
     add_members, common_group_ids_via, common_groups, create, groups_of, insert_group_row_via,
     may_invite, may_see, rename_group_via, set_group_visibility_via, set_visibility,
+    shares_active_group_via,
+};
+pub use read::{
+    group_admin_count_via, group_exists_via, group_has_member_via, group_header_via,
+    group_ids_of_user_via, group_member_count_via, group_member_ids_via, group_member_role_via,
+    group_members_page_via, group_members_version_via, group_members_via, group_meta_via,
+    group_owner_via, group_summary_via, members_page_sql_via, GroupHeaderRow, GroupMemberRow,
+    GroupMetaRow, GroupSummaryRow,
 };
 
 pub(in crate::group) use permissions::{forget_member_acs, stored_member_acs, upsert_member_acs};
@@ -613,6 +632,115 @@ mod tests {
             common_group_ids_via(&conn, "u1", "u3").unwrap(),
             vec![g1.id]
         );
+    }
+
+    #[test]
+    fn shares_active_group_via_matches_ids_and_covers_edge_cases() {
+        let conn = db();
+        // u1 与 u3 共享两个活跃群（多群）。
+        let g_a = create(
+            &conn,
+            "u1",
+            "共同群 A",
+            &["u3".into()],
+            Visibility::Public,
+            1_000,
+        )
+        .unwrap();
+        let g_b = create(
+            &conn,
+            "u1",
+            "共同群 B",
+            &["u3".into()],
+            Visibility::Private,
+            2_000,
+        )
+        .unwrap();
+        // 第三个共同群：删掉 group_meta 行，模拟迁移前的老群（无 meta 视为未解散）。
+        let g_c = create(
+            &conn,
+            "u1",
+            "无 meta 老群 C",
+            &["u3".into()],
+            Visibility::Public,
+            3_000,
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM group_meta WHERE group_id = ?1",
+            params![g_c.id],
+        )
+        .unwrap();
+        // 单边群：u1+u2、u3+u4，互不为共同成员。
+        let g_d = create(
+            &conn,
+            "u1",
+            "u1 单边群",
+            &["u2".into()],
+            Visibility::Private,
+            4_000,
+        )
+        .unwrap();
+        let g_e = create(
+            &conn,
+            "u3",
+            "u3 单边群",
+            &["u4".into()],
+            Visibility::Private,
+            5_000,
+        )
+        .unwrap();
+
+        // 无共同群：false 且 id 列表为空。
+        assert!(!shares_active_group_via(&conn, "u1", "u9").unwrap());
+        assert!(common_group_ids_via(&conn, "u1", "u9").unwrap().is_empty());
+
+        // 多群 + 无 group_meta 老群：存在性为 true，与 id 列表非空严格等价，
+        // 且三个共同群都在（g_c 缺 meta 行被兼容为活跃）。
+        assert!(shares_active_group_via(&conn, "u1", "u3").unwrap());
+        let ids = common_group_ids_via(&conn, "u1", "u3").unwrap();
+        assert_eq!(ids, vec![g_a.id.clone(), g_b.id.clone(), g_c.id.clone()]);
+
+        // 方向隔离：u3 与 u2、u1 与 u4 没有共同群（单边群不授予）。
+        assert!(!shares_active_group_via(&conn, "u3", "u2").unwrap());
+        assert!(!shares_active_group_via(&conn, "u1", "u4").unwrap());
+        assert!(common_group_ids_via(&conn, "u3", "u2").unwrap().is_empty());
+
+        // 对称性：a,b 互换结果一致（成员 JOIN 取交集，本就无方向）。
+        assert_eq!(
+            shares_active_group_via(&conn, "u3", "u1").unwrap(),
+            shares_active_group_via(&conn, "u1", "u3").unwrap()
+        );
+        assert_eq!(
+            shares_active_group_via(&conn, "u2", "u1").unwrap(),
+            shares_active_group_via(&conn, "u1", "u2").unwrap()
+        );
+        // u1 与 u2 仅在 g_d 共同。
+        assert!(shares_active_group_via(&conn, "u1", "u2").unwrap());
+        assert_eq!(
+            common_group_ids_via(&conn, "u1", "u2").unwrap(),
+            vec![g_d.id.clone()]
+        );
+        // u3 与 u4 仅在 g_e 共同。
+        assert!(shares_active_group_via(&conn, "u3", "u4").unwrap());
+        assert_eq!(
+            common_group_ids_via(&conn, "u3", "u4").unwrap(),
+            vec![g_e.id.clone()]
+        );
+
+        // 解散 g_a：存在性仍为 true（g_b/g_c 还在），id 列表排除 g_a。
+        dissolve(&conn, "u1", &g_a.id, 6_000).unwrap();
+        assert!(shares_active_group_via(&conn, "u1", "u3").unwrap());
+        assert_eq!(
+            common_group_ids_via(&conn, "u1", "u3").unwrap(),
+            vec![g_b.id.clone(), g_c.id.clone()]
+        );
+
+        // 解散剩余两个共同群（g_c 经 dissolve 补回 meta 时间戳）：false + 空列表。
+        dissolve(&conn, "u1", &g_b.id, 7_000).unwrap();
+        dissolve(&conn, "u1", &g_c.id, 8_000).unwrap();
+        assert!(!shares_active_group_via(&conn, "u1", "u3").unwrap());
+        assert!(common_group_ids_via(&conn, "u1", "u3").unwrap().is_empty());
     }
 
     #[test]

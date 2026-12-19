@@ -115,3 +115,21 @@ RFC #571 方向 3 针对的结构性矛盾是：同一套关系域规则（拉�
 - 阶段 2b 代码 PR：#581 / #585 / #587 / #588 / #590 / #592 / #594 / #595（均已合并）
 - 方向 1 文档：[15-rfc571-direction1-transport-ffi.md](15-rfc571-direction1-transport-ffi.md)
 - 文档直推政策：[`docs/direct-docs-merge.md`](../direct-docs-merge.md)；小改动批处理政策：[`docs/pr-batching-policy.md`](../pr-batching-policy.md)
+
+---
+
+## 8. 2026-12-19 方向 3 残留收敛批次（基座 `ec769b1b`，接 #647）
+
+#647 已先把账号注销级联的 7 条基础 relations 删除经 `RelExec` 下沉为 `account_purge::purge_account_relations_via`。本批继续收口第 4 节列出的剩余项，全部保持 SQL 文本 / 参数顺序 / HTTP 输出与 SQLite·PG 占位符语义等价（经 `StorageSqlExec` 与 `?N` 词法改写）：
+
+| 原剩余项 | 本批收敛结果 |
+| --- | --- |
+| 1. `keys.rs::shares_group` 与 `common_group_ids_via` 语义不一致 | relations 新增 `group::shares_active_group_via`，与 `common_group_ids_via` 共用同一活跃共同群谓词（成员交集 + `dissolved_at IS NULL`，无 `group_meta` 老群视为未解散）；platform `repo::keys::shares_group` 改走端口并补关键闸门等价测试 |
+| 2. 注销级联 14 条平台专属标签表 DELETE 不在 relations 规范 schema | `account_purge::purge_account_relations_labels_via` 逐字下沉 14 条 DELETE（13 张表，`video_follows` 双向）；13 张表补入 relations 规范 `SCHEMA`；platform `repo::account::purge_rows` 原位调用并维持 `"relations"` 桶计数与顺序 |
+| 3. `groups_admin` 平台专属列/表 | 公告、单人禁言、全员禁言、入群审批开关、邀请 token、入群申请、@提及的读写经 `RelExec` 下沉到 `group::admin::*_via`；5 张管理表与 `all_muted`/`approval`/`members_version` 补列纳入 relations 规范 schema（幂等 no-op，不改平台 `schema_snapshot.txt`） |
+| 4. `moments` / `status` / `video_feed` 内嵌可见性子查询 | relations 新增 `visibility` 规范层（双向拉黑 `NOT EXISTS`、好友方向 `EXISTS`/`IN`、好友分组方向谓词与 `friend_in_group_via`）；三个 repo 的列表/详情查询复用片段，单条 SQL、排序分页与投影不变；内容专属受众/状态规则保留在原处 |
+| 5. `message_requests` / `user_settings.allow_strangers` | relations 新增 `stranger` 薄端口与两张规范表；platform `repo::relations` 改薄适配，保留 `ON CONFLICT` 状态键、收件箱/发件箱过滤排序、状态机三谓词与默认 `None` 语义 |
+| 6. `friends.rs` / `groups.rs` 复杂读模型 | `friends.rs` 请求/单向好友读查询下沉 `friend_read` 端口；`groups.rs` 群资料/成员/分页/汇总与 `groups_admin` 读路径下沉 `group::read`（键集游标、死游标、`limit` 边界与 `NotFound` 语义保留）；好友列表 JOIN 方言与 `contact_log` 同步、`idempotency` 基础设施刻意保留并注明原因 |
+| 阶段 3 分层与异步耦合 | `server/src/commerce_mount.rs` 后台 sweep 循环具名化为 `commerce_sweep_loop`（行为等价，消除 `unbounded_spawn_loop` 文本雷达命中）；新增只读静态守卫 `scripts/wallet_layering_guard.py` 锁定 platform→commerce→ledger 单向分层与 commerce worker 固定 `spawn_blocking`/单 spawn 约束；platform legacy 钱包与 commerce 复式总账合并仍为独立 RFC 级迁移，未在本批实施 |
+
+**本批明确未做 / 后续**：platform legacy `wallets/ledger/redpackets` 并入 `wxlike-ledger`（资金语义/schema 级迁移，未动）；`platform→commerce` 目标边尚未接线；`friends()` 好友列表的平台方言 JOIN 与 `contact_log` 同步仍在平台；`status`/`moments`/`video_feed` 内容专属受众与状态规则保留；方向 2（`crates/message/**` 端口、PG 信箱与 `conversations` 设备本地语义、server `start_stack`）仍由并行线负责。

@@ -28,21 +28,15 @@ pub(in crate::domain) fn upsert_bundle(
 }
 
 pub(in crate::domain) fn shares_group(c: &StorageConnection<'_>, a: &str, b: &str) -> Result<bool> {
-    // 必须排除已解散群（issue #634 P1-6）：解散是软删除（group_meta.dissolved_at），
-    // group_members 行仍在，旧 SQL 会让前成员在群解散后继续认领对方 OTK。
-    // LEFT JOIN + COALESCE 兼容迁移前缺少 group_meta 行的老群（视为未解散）。
-    let shares: Option<i64> = c
-        .query_row(
-            "SELECT 1 FROM group_members a
-                JOIN group_members b ON a.group_id = b.group_id
-                LEFT JOIN group_meta g ON g.group_id = a.group_id
-             WHERE a.user_id = ?1 AND b.user_id = ?2
-               AND COALESCE(g.dissolved_at, 0) = 0 LIMIT 1",
-            params![a, b],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(shares.is_some())
+    // 群关系语义统一到 relations 规范层
+    // [`wxlike_relations::group::shares_active_group_via`]（经 `RelExec` 端口，
+    // SQLite/PG 同一份）：两边都必须是成员、排除已解散群（issue #634 P1-6，
+    // 解散是软删除、group_members 行仍在）、LEFT JOIN 兼容迁移前缺少
+    // group_meta 行的老群（视为未解散）、无共同群返回 false。这里只做
+    // `StorageSqlExec` 适配与 `RelError → PlatformError` 映射；认领闸门
+    // （self、双向 blocks、好友）仍在 `Platform::may_claim_keys_of`。
+    let exec = crate::storage::sql_port::StorageSqlExec(c);
+    wxlike_relations::group::shares_active_group_via(&exec, a, b).map_err(Into::into)
 }
 
 pub(in crate::domain) fn identity_for(

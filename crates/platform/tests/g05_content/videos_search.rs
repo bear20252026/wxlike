@@ -298,3 +298,166 @@ async fn search_authorization_trends_and_cross_device_read() {
     assert_eq!(other["unread_count"], 0);
     let _ = private_id;
 }
+
+// ---------------------------------------------------------------------------
+// 方向 3：视频流三个 feed 的双向拉黑过滤由 relations visibility 片段统一驱动。
+// 真实 HTTP + SQLite 锁定 follow/hot/recommend 在单向/反向拉黑下都为空、解除后恢复；
+// recommend 额外需要“好友赞过”的社交痕迹。
+// ---------------------------------------------------------------------------
+
+async fn video_feed_count(app: &axum::Router, token: &str, mode: &str) -> usize {
+    let body = ok(
+        app,
+        req(
+            "GET",
+            &format!("/api/videos/feed?mode={mode}"),
+            None,
+            Some(token),
+        ),
+    )
+    .await;
+    body["items"].as_array().unwrap().len()
+}
+
+#[tokio::test]
+async fn video_feeds_filter_bidirectional_blocks_in_all_modes() {
+    let (st, app) = scene_with_video_token().await;
+    let (alice, at) = signup(&app, "alice").await;
+    let (bob, bt) = signup(&app, "bob").await;
+    let (carol, ct) = signup(&app, "carol").await;
+    // bob 与 carol 互为好友：recommend 模式需要“好友赞过”的社交痕迹。
+    befriend(&app, &bt, &carol, &ct).await;
+
+    let vid = media_id(31);
+    seed_media(&st, &vid, &alice, "application/octet-stream", 1_024);
+    let mut cb = req(
+        "POST",
+        "/api/video/callback",
+        Some(json!({
+            "job_id": vid,
+            "state": "succeeded",
+            "attempts": 1,
+            "result": {
+                "video_id": vid,
+                "playlist_url": format!("/api/video/{vid}/playlist.m3u8"),
+                "play_url": format!("/api/video/{vid}/play.mp4"),
+                "thumb_url": format!("/api/video/{vid}/thumb.png"),
+                "duration_ms": 1_200,
+                "width": 640,
+                "height": 360,
+                "renditions": []
+            }
+        })),
+        None,
+    );
+    cb.headers_mut()
+        .insert("x-wxlike-video-token", "video-token".parse().unwrap());
+    assert_eq!(call(&app, cb).await.0, StatusCode::OK);
+
+    let video = ok(
+        &app,
+        req(
+            "POST",
+            "/api/videos",
+            Some(json!({"media_id": vid, "caption": "sunset feed clip"})),
+            Some(&at),
+        ),
+    )
+    .await;
+    let vid_id = video["id"].as_str().unwrap().to_string();
+
+    // carol（bob 的好友）点赞 alice 的视频，给 recommend 提供朋友赞痕迹。
+    ok(
+        &app,
+        req(
+            "POST",
+            &format!("/api/videos/{vid_id}/like"),
+            None,
+            Some(&ct),
+        ),
+    )
+    .await;
+
+    // 未关注时：hot/recommend 可见，follow 为空（follow 只含本人 + 关注创作者）。
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "recommend").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "follow").await, 0);
+
+    // bob 单向拉黑 alice：hot/recommend 立即为空（follow 本就为空，关注后再验）。
+    ok(
+        &app,
+        req("PUT", &format!("/api/blocks/{alice}"), None, Some(&bt)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 0);
+    assert_eq!(video_feed_count(&app, &bt, "recommend").await, 0);
+    ok(
+        &app,
+        req("DELETE", &format!("/api/blocks/{alice}"), None, Some(&bt)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "recommend").await, 1);
+
+    // alice 反向拉黑 bob：hot/recommend 同样为空（双向 NOT EXISTS 都要拦）。
+    ok(
+        &app,
+        req("PUT", &format!("/api/blocks/{bob}"), None, Some(&at)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 0);
+    assert_eq!(video_feed_count(&app, &bt, "recommend").await, 0);
+    ok(
+        &app,
+        req("DELETE", &format!("/api/blocks/{bob}"), None, Some(&at)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "recommend").await, 1);
+
+    // bob 关注 alice 后 follow 可见；recommend 因已关注该作者而排除。
+    ok(
+        &app,
+        req(
+            "POST",
+            &format!("/api/video-creators/{alice}/follow"),
+            None,
+            Some(&bt),
+        ),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "follow").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "recommend").await, 0);
+
+    // 关注状态下单向/反向拉黑都让 follow 与 hot 消失，解除后恢复。
+    ok(
+        &app,
+        req("PUT", &format!("/api/blocks/{alice}"), None, Some(&bt)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "follow").await, 0);
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 0);
+    ok(
+        &app,
+        req("DELETE", &format!("/api/blocks/{alice}"), None, Some(&bt)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "follow").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 1);
+
+    ok(
+        &app,
+        req("PUT", &format!("/api/blocks/{bob}"), None, Some(&at)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "follow").await, 0);
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 0);
+    ok(
+        &app,
+        req("DELETE", &format!("/api/blocks/{bob}"), None, Some(&at)),
+    )
+    .await;
+    assert_eq!(video_feed_count(&app, &bt, "follow").await, 1);
+    assert_eq!(video_feed_count(&app, &bt, "hot").await, 1);
+}

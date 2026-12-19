@@ -115,12 +115,21 @@ pub fn common_groups(conn: &Connection, a: &str, b: &str) -> Result<Vec<Group>> 
         .collect()
 }
 
-/// 共同群 id 的唯一查询文本：两个方向的成员 JOIN 取交集，软删群排除。
-const COMMON_GROUP_IDS_SQL: &str = "SELECT g.id FROM groups g \
+/// 两人共同**活跃群**的交集谓词：[`common_group_ids_via`] 与
+/// [`shares_active_group_via`] 共用同一份文本，杜绝 id 列表与存在性判定
+/// 两条路径语义漂移。
+///
+/// 两边都必须是 `group_members` 成员（两个方向的成员 JOIN 取交集）；
+/// `LEFT JOIN group_meta` 后 `m.dissolved_at IS NULL` 同时覆盖：
+/// * 未解散群（`dissolved_at` 为 NULL）；
+/// * 迁移前没有 `group_meta` 行的老群（LEFT JOIN 补 NULL，按未解散兼容）。
+///
+/// 已解散群（`dissolved_at` 非空）被排除。
+const ACTIVE_COMMON_GROUP_FROM: &str = "FROM groups g \
      JOIN group_members ma ON ma.group_id = g.id AND ma.user_id = ?1 \
      JOIN group_members mb ON mb.group_id = g.id AND mb.user_id = ?2 \
      LEFT JOIN group_meta m ON m.group_id = g.id \
-     WHERE m.dissolved_at IS NULL ORDER BY g.created_at ASC";
+     WHERE m.dissolved_at IS NULL";
 
 /// 两人共同的、未解散群 id（按建群时间升序），经 [`RelExec`] 端口执行。
 ///
@@ -131,8 +140,9 @@ pub fn common_group_ids_via<E: RelExec + ?Sized>(
     a: &str,
     b: &str,
 ) -> Result<Vec<String>> {
+    let sql = format!("SELECT g.id {ACTIVE_COMMON_GROUP_FROM} ORDER BY g.created_at ASC");
     let rows = exec.query_many(
-        COMMON_GROUP_IDS_SQL,
+        &sql,
         &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
         &[RelKind::Text],
     )?;
@@ -144,6 +154,29 @@ pub fn common_group_ids_via<E: RelExec + ?Sized>(
                 .into_text()
         })
         .collect()
+}
+
+/// 两人是否共享至少一个**未解散**群（存在性判定），经 [`RelExec`] 端口执行。
+///
+/// 与 [`common_group_ids_via`] 共用 `ACTIVE_COMMON_GROUP_FROM` 谓词：
+/// 排除已解散群、兼容无 `group_meta` 行的老群（视为未解散）、无共同群返回
+/// `false`。平台 `repo::keys::shares_group` 经 `StorageSqlExec` 复用本函数，
+/// 不再在 platform 侧手抄一份存在性 SQL；`COUNT(*) > 0` 与 id 列表非空等价。
+pub fn shares_active_group_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
+    let sql = format!("SELECT COUNT(*) {ACTIVE_COMMON_GROUP_FROM}");
+    let row = exec
+        .query(
+            &sql,
+            &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
+            &[RelKind::Int],
+        )?
+        .ok_or_else(|| RelError::Corrupt("common group count missing"))?;
+    let n = row
+        .into_iter()
+        .next()
+        .ok_or_else(|| RelError::Corrupt("common group count missing"))?
+        .into_int()?;
+    Ok(n > 0)
 }
 
 /// 设置群可见性（只有 owner 能改；`require_active` 之外的唯一入口）。

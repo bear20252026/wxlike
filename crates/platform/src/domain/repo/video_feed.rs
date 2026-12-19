@@ -36,16 +36,18 @@ pub(in crate::domain) fn feed_by_seq(
             .map_err(|_| PlatformError::BadInput("malformed cursor"))?,
         _ => i64::MAX,
     };
-    let stmt = c.prepare(
+    // 双向拉黑谓词复用 relations 规范片段；video_follows 关注关系与 published 状态是
+    // 视频域专属规则，保留在本查询。占位符编号与参数顺序不变。
+    let sql = format!(
         "SELECT v.seq, v.id FROM video_posts v
          WHERE v.state = 'published' AND v.seq < ?2
            AND (v.author = ?1
                 OR v.author IN (SELECT creator FROM video_follows WHERE user_id = ?1))
-           AND NOT EXISTS (SELECT 1 FROM blocks b
-                WHERE (b.user_id = ?1 AND b.blocked_id = v.author)
-                   OR (b.user_id = v.author AND b.blocked_id = ?1))
+           AND {blocked}
          ORDER BY v.seq DESC LIMIT ?3",
-    )?;
+        blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "v.author"),
+    );
+    let stmt = c.prepare(&sql)?;
     let ids = stmt
         .query_map(params![viewer, before, limit + 1], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
@@ -69,7 +71,9 @@ pub(in crate::domain) fn feed_hot(
 ) -> Result<(Vec<VideoView>, String, bool)> {
     let (before_score, before_seq) = parse_score_cursor(cursor)?;
     let cutoff = wxlike_core::types::now_ms() as i64 - HOT_WINDOW_MS;
-    let stmt = c.prepare(
+    // 双向拉黑谓词复用 relations 规范片段；热门窗口、点赞/评论加权评分与游标是
+    // 视频域专属规则，保留在本查询。占位符编号与参数顺序不变。
+    let sql = format!(
         "SELECT seq, id, score FROM (
            SELECT v.seq AS seq, v.id AS id,
                   (SELECT COUNT(*) FROM video_likes l WHERE l.video_id = v.id) * 3
@@ -78,15 +82,15 @@ pub(in crate::domain) fn feed_hot(
                 + CASE WHEN v.created_at >= ?2 THEN 1 ELSE 0 END AS score
            FROM video_posts v
            WHERE v.state = 'published'
-             AND NOT EXISTS (SELECT 1 FROM blocks b
-                  WHERE (b.user_id = ?1 AND b.blocked_id = v.author)
-                     OR (b.user_id = v.author AND b.blocked_id = ?1))
+             AND {blocked}
              AND (v.created_at >= ?2
                   OR EXISTS (SELECT 1 FROM video_likes l WHERE l.video_id = v.id))
          )
          WHERE score < ?3 OR (score = ?3 AND seq < ?4)
          ORDER BY score DESC, seq DESC LIMIT ?5",
-    )?;
+        blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "v.author"),
+    );
+    let stmt = c.prepare(&sql)?;
     let rows = stmt
         .query_map(
             params![viewer, cutoff, before_score, before_seq, limit + 1],
@@ -117,11 +121,14 @@ pub(in crate::domain) fn feed_recommend(
     limit: i64,
 ) -> Result<(Vec<VideoView>, String, bool)> {
     let (before_score, before_seq) = parse_score_cursor(cursor)?;
-    let stmt = c.prepare(
+    // 好友方向 JOIN 条件与双向拉黑谓词复用 relations 规范片段；朋友赞过的评分权重、
+    // 排除本人/已关注作者与游标是视频推荐域专属规则，保留在本查询。占位符编号与参数
+    // 顺序不变（?1=viewer、?2=score 游标、?3=seq 游标、?4=limit）。
+    let sql = format!(
         "SELECT seq, id, score FROM (
            SELECT v.seq AS seq, v.id AS id,
                   (SELECT COUNT(*) FROM video_likes l
-                   JOIN friends f ON f.user_id = ?1 AND f.friend_id = l.user_id
+                   JOIN friends rel_friend ON {friend_match}
                    WHERE l.video_id = v.id) * 100
                 + (SELECT COUNT(*) FROM video_likes l WHERE l.video_id = v.id) * 3
                 + (SELECT COUNT(*) FROM video_comments cm
@@ -131,16 +138,16 @@ pub(in crate::domain) fn feed_recommend(
              AND v.author <> ?1
              AND v.author NOT IN (SELECT creator FROM video_follows WHERE user_id = ?1)
              AND EXISTS (SELECT 1 FROM video_likes l
-                         JOIN friends f ON f.user_id = ?1
-                                       AND f.friend_id = l.user_id
+                         JOIN friends rel_friend ON {friend_match}
                          WHERE l.video_id = v.id)
-             AND NOT EXISTS (SELECT 1 FROM blocks b
-                  WHERE (b.user_id = ?1 AND b.blocked_id = v.author)
-                     OR (b.user_id = v.author AND b.blocked_id = ?1))
+             AND {blocked}
          )
          WHERE score < ?2 OR (score = ?2 AND seq < ?3)
          ORDER BY score DESC, seq DESC LIMIT ?4",
-    )?;
+        friend_match = wxlike_relations::visibility::friend_direction_match("?1", "l.user_id"),
+        blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "v.author"),
+    );
+    let stmt = c.prepare(&sql)?;
     let rows = stmt
         .query_map(params![viewer, before_score, before_seq, limit + 1], |r| {
             Ok((

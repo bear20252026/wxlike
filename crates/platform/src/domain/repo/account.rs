@@ -90,12 +90,18 @@ fn rows_json(
 
 /// 逐域执行 DELETE，返回每个域清掉的行数（写进作业的摘要）。
 ///
-/// 关系域规范表（friends/blocks/friend_requests/group_members）的 7 条方向
-/// DELETE 已收敛到 relations 薄端口
-/// [`wxlike_relations::account_purge::purge_account_relations_via`]（#571 方向 3）。
-/// 它在两段平台内联清理之间、按原列表位置执行：语句顺序与 `?1` 参数逐字保留，
-/// 合计行数并入 `"relations"` 桶，因此返回的域摘要（`Vec<(domain, n)>`）与
-/// 作业 artifact 形状和重构前完全一致。
+/// 关系域两类 DELETE 已收敛到 relations 薄端口（#571 方向 3）：
+/// * 规范表（friends/blocks/friend_requests/group_members）的 7 条方向删除：
+///   [`wxlike_relations::account_purge::purge_account_relations_via`]；
+/// * relations 标签表（group_mutes/group_join_requests/group_invites/
+///   community_members/channel_role/publisher_follows/article_reads/
+///   article_reactions/video_follows 两方向/video_likes/moment_likes/
+///   status_reactions/user_stickers）的 14 条删除：
+///   [`wxlike_relations::account_purge::purge_account_relations_labels_via`]。
+///
+/// 两个端口都在两段平台内联清理之间、按原列表位置执行：语句顺序与 `?1` 参数
+/// 逐字保留，合计行数并入 `"relations"` 桶，因此返回的域摘要
+/// （`Vec<(domain, n)>`）与作业 artifact 形状和重构前完全一致。
 pub(in crate::domain) fn purge_rows(
     conn: &StorageConnection<'_>,
     user_id: &str,
@@ -106,10 +112,14 @@ pub(in crate::domain) fn purge_rows(
         *by_domain.entry(domain).or_insert(0) += n;
     }
     let exec = crate::storage::sql_port::StorageSqlExec(conn);
-    let relations_n =
-        wxlike_relations::account_purge::purge_account_relations_via(&exec, user_id)
+    let relations_n = wxlike_relations::account_purge::purge_account_relations_via(&exec, user_id)
+        .map_err(PlatformError::from)?;
+    // 14 条 relations 标签表 DELETE 紧随规范 7 条、在其余 AFTER 域之前执行，
+    // 执行顺序与重构前内联列表完全一致；两段合计并入 "relations" 域桶。
+    let labels_n =
+        wxlike_relations::account_purge::purge_account_relations_labels_via(&exec, user_id)
             .map_err(PlatformError::from)?;
-    *by_domain.entry("relations").or_insert(0) += relations_n;
+    *by_domain.entry("relations").or_insert(0) += relations_n + labels_n;
     for (domain, sql) in PURGE_DELETES_AFTER_RELATIONS {
         let n = conn.execute(sql, params![user_id])?;
         *by_domain.entry(domain).or_insert(0) += n;
@@ -333,46 +343,12 @@ const PURGE_DELETES_BEFORE_RELATIONS: &[(&str, &str)] = &[
     ("media", "DELETE FROM media WHERE uploader = ?1"),
 ];
 
-/// relations 规范表（friends/blocks/friend_requests/group_members）的 7 条方向
-/// DELETE 已下沉到
-/// [`wxlike_relations::account_purge::purge_account_relations_via`]（#571 方向 3），
-/// 由 [`purge_rows`] 在 [`PURGE_DELETES_BEFORE_RELATIONS`] 与本切片之间按原顺序调用。
-/// 以下是其余 relations 标签的平台专属表（group_mutes / group_join_requests /
-/// group_invites / community_members / channel_role 及内容互动表等）；它们不在
-/// relations 规范 schema 内，仍由平台仓储逐字执行，顺序与原列表一致。
+/// relations 规范表 7 条方向 DELETE 与 relations 标签表 14 条 DELETE 均已下沉到
+/// [`wxlike_relations::account_purge`] 的两个薄端口（#571 方向 3），由
+/// [`purge_rows`] 在 [`PURGE_DELETES_BEFORE_RELATIONS`] 与本切片之间按原顺序调用，
+/// 合计并入 `"relations"` 桶。以下是其余域（commerce/content/search_index/
+/// preferences）的平台内联 DELETE，顺序与原列表一致。
 const PURGE_DELETES_AFTER_RELATIONS: &[(&str, &str)] = &[
-    ("relations", "DELETE FROM group_mutes WHERE user_id = ?1"),
-    (
-        "relations",
-        "DELETE FROM group_join_requests WHERE user_id = ?1",
-    ),
-    (
-        "relations",
-        "DELETE FROM group_invites WHERE created_by = ?1",
-    ),
-    (
-        "relations",
-        "DELETE FROM community_members WHERE user_id = ?1",
-    ),
-    ("relations", "DELETE FROM channel_role WHERE user_id = ?1"),
-    (
-        "relations",
-        "DELETE FROM publisher_follows WHERE user_id = ?1",
-    ),
-    ("relations", "DELETE FROM article_reads WHERE user_id = ?1"),
-    (
-        "relations",
-        "DELETE FROM article_reactions WHERE user_id = ?1",
-    ),
-    ("relations", "DELETE FROM video_follows WHERE user_id = ?1"),
-    ("relations", "DELETE FROM video_follows WHERE creator = ?1"),
-    ("relations", "DELETE FROM video_likes WHERE user_id = ?1"),
-    ("relations", "DELETE FROM moment_likes WHERE user_id = ?1"),
-    (
-        "relations",
-        "DELETE FROM status_reactions WHERE user_id = ?1",
-    ),
-    ("relations", "DELETE FROM user_stickers WHERE user_id = ?1"),
     ("commerce", "DELETE FROM wallet_idem WHERE user_id = ?1"),
     // 余额非零在 `run_delete_job` 里就被拒绝了，走到这里必须是 0。
     ("commerce", "DELETE FROM wallets WHERE user_id = ?1"),
@@ -524,5 +500,121 @@ mod pg_tests {
         assert!(db
             .with_tx(|conn| throttle_check(conn, bucket, limit, 1_100))
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod sqlite_purge_tests {
+    //! 平台侧接线测试：14 条 relations 标签 DELETE 经 relations 薄端口执行并并入
+    //! `"relations"` 域桶；逐表方向/隔离/幂等的等价覆盖在 relations crate 的
+    //! `account_purge` 单测里，这里只守平台 `purge_rows` 的端口接线与桶汇总。
+    use super::purge_rows;
+    use crate::storage::{params, StorageProfile};
+    use crate::Db;
+
+    fn count(conn: &crate::storage::StorageConnection<'_>, sql: &str, arg: &str) -> i64 {
+        conn.query_row(sql, params![arg], |r| r.get::<_, i64>(0))
+            .unwrap_or_else(|e| panic!("{sql} 读不出来: {e}"))
+    }
+
+    #[test]
+    fn purge_rows_runs_relations_labels_port_buckets_and_is_idempotent() {
+        let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
+        // 接线测试只验证 DELETE 端口与域桶；关闭外键以便只种标签子行（父表不参与）。
+        db.lock()
+            .expect("db lock")
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .expect("fk off");
+
+        let seeds: &[&str] = &[
+            "INSERT INTO group_mutes(group_id,user_id,until_ms) VALUES('g1','u1',1000)",
+            "INSERT INTO group_join_requests(group_id,user_id,status,requested_at) \
+             VALUES('g1','u1','pending',1000)",
+            "INSERT INTO group_invites(token,group_id,created_by,expires_at) \
+             VALUES('tok1','g1','u1',2000)",
+            "INSERT INTO community_members(community_id,user_id,role,joined_at) \
+             VALUES('c1','u1',0,1000)",
+            "INSERT INTO channel_role(channel_id,user_id,role,granted_by,created_at) \
+             VALUES('ch1','u1','member','',1000)",
+            "INSERT INTO publisher_follows(user_id,publisher_id,read_cursor,created_at) \
+             VALUES('u1','p1',0,1000)",
+            "INSERT INTO article_reads(user_id,article_id,read_at) VALUES('u1','a1',1000)",
+            "INSERT INTO article_reactions(article_id,user_id,kind,created_at) \
+             VALUES('a1','u1','like',1000)",
+            "INSERT INTO video_follows(user_id,creator,created_at) VALUES('u1','creator1',1000)",
+            "INSERT INTO video_follows(user_id,creator,created_at) VALUES('fan1','u1',1000)",
+            "INSERT INTO video_likes(video_id,user_id,created_at) VALUES('v1','u1',1000)",
+            "INSERT INTO moment_likes(moment_id,user_id,created_at) VALUES('m1','u1',1000)",
+            "INSERT INTO status_reactions(status_id,user_id,created_at) VALUES('s1','u1',1000)",
+            "INSERT INTO user_stickers(user_id,sticker_id,sort_order,installed_at) \
+             VALUES('u1','st1',0,1000)",
+        ];
+        let conn = db.acquire();
+        for sql in seeds {
+            conn.execute(sql, params![]).expect("seed label row");
+        }
+        // 第三方 u2 隔离行（含 video_follows 两个方向）。
+        conn.execute(
+            "INSERT INTO group_mutes(group_id,user_id,until_ms) VALUES('g1','u2',1000)",
+            params![],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO video_follows(user_id,creator,created_at) VALUES('u2','u3',1000)",
+            params![],
+        )
+        .unwrap();
+
+        let counts = purge_rows(&conn, "u1").expect("purge");
+        let relations = counts
+            .iter()
+            .find(|(domain, _)| *domain == "relations")
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        assert_eq!(relations, 14, "14 条标签语句合计并入 relations 桶");
+
+        // u1 标签行清空（抽 group_mutes 与 video_follows 双向代表）。
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM group_mutes WHERE user_id = ?1",
+                "u1"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM video_follows WHERE user_id = ?1 OR creator = ?1",
+                "u1"
+            ),
+            0
+        );
+        // 第三方行保留（用户隔离）。
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM group_mutes WHERE user_id = ?1",
+                "u2"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM video_follows WHERE user_id = ?1 OR creator = ?1",
+                "u2"
+            ),
+            1
+        );
+
+        // 幂等：第二次清理 relations 桶为 0，不报错。
+        let counts2 = purge_rows(&conn, "u1").expect("purge again");
+        let relations2 = counts2
+            .iter()
+            .find(|(domain, _)| *domain == "relations")
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        assert_eq!(relations2, 0);
     }
 }

@@ -23,10 +23,13 @@ use rand::RngCore as _;
 pub mod account_purge;
 pub mod exec;
 pub mod friend;
+pub mod friend_read;
 pub mod governance;
 pub mod group;
 pub mod port;
 pub mod prefs;
+pub mod stranger;
+pub mod visibility;
 
 /// 备注、群名、标签等自由文本上限。
 pub const MAX_TEXT_CHARS: usize = 64;
@@ -199,6 +202,138 @@ CREATE TABLE IF NOT EXISTS group_member_acs (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (group_id, user_id)
 );
+
+-- 方向 3（#571）群管理面规范表：平台已有同名表，这里同列 / 同类型 / 同主键 /
+-- 同索引，仅省略外键（规范 schema 不持有 users 表，与既有 groups/group_members
+-- 一致）。平台库上 `IF NOT EXISTS` 不重建、不改变 schema_snapshot.txt。
+CREATE TABLE IF NOT EXISTS group_announcement (
+    group_id   TEXT PRIMARY KEY,
+    text       TEXT NOT NULL DEFAULT '',
+    media_id   TEXT NOT NULL DEFAULT '',
+    pinned_by  TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+-- 注销级联标签表（#571 方向 3）：平台 `repo::account::PURGE_DELETES_AFTER_RELATIONS`
+-- 开头 14 条 `"relations"` DELETE 面向的 13 张表（`video_follows` 有 user_id /
+-- creator 两个方向）。列、类型、NOT NULL、DEFAULT 与主键逐列对齐平台
+-- `db/schema.rs` 与 `storage/migrate/core.rs` 的现有 DDL；这里只做测试/新库的
+-- 规范形状，故省略指向 users/groups/communities/channels/publishers/articles/
+-- stickers/video_posts/moments/statuses 的跨域外键与 channel_role 的 CHECK
+-- （这些父表不属于关系域规范 schema，平台库的外键与约束仍由平台 DDL 拥有）。
+CREATE TABLE IF NOT EXISTS group_mutes (
+    group_id  TEXT NOT NULL,
+    user_id   TEXT NOT NULL,
+    until_ms  INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS group_invites (
+    token      TEXT PRIMARY KEY,
+    group_id   TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gi_group ON group_invites(group_id);
+CREATE TABLE IF NOT EXISTS group_join_requests (
+    group_id     TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending',
+    requested_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS group_mentions (
+    group_id          TEXT NOT NULL,
+    message_id        TEXT NOT NULL,
+    sender_id         TEXT NOT NULL,
+    mentioned_user_id TEXT NOT NULL,
+    created_at        INTEGER NOT NULL,
+    PRIMARY KEY (group_id, message_id, mentioned_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_gm_mention_user ON group_mentions(mentioned_user_id, created_at);
+CREATE TABLE IF NOT EXISTS community_members (
+    community_id TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    role         INTEGER NOT NULL DEFAULT 0,
+    joined_at    INTEGER NOT NULL,
+    PRIMARY KEY (community_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS channel_role (
+    channel_id TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    role       TEXT NOT NULL,
+    granted_by TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS publisher_follows (
+    user_id      TEXT NOT NULL,
+    publisher_id TEXT NOT NULL,
+    read_cursor  INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    PRIMARY KEY (user_id, publisher_id)
+);
+CREATE TABLE IF NOT EXISTS article_reads (
+    user_id    TEXT NOT NULL,
+    article_id TEXT NOT NULL,
+    read_at    INTEGER NOT NULL,
+    PRIMARY KEY (user_id, article_id)
+);
+CREATE TABLE IF NOT EXISTS article_reactions (
+    article_id TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (article_id, user_id, kind)
+);
+CREATE TABLE IF NOT EXISTS video_follows (
+    user_id    TEXT NOT NULL,
+    creator    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, creator)
+);
+CREATE TABLE IF NOT EXISTS video_likes (
+    video_id   TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (video_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS moment_likes (
+    moment_id  TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (moment_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS status_reactions (
+    status_id  TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (status_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS user_stickers (
+    user_id      TEXT NOT NULL,
+    sticker_id   TEXT NOT NULL,
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    installed_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, sticker_id)
+);
+-- 陌生人消息请求箱（#571 方向 3）：非好友首条消息落箱，接受后获得单向直发许可。
+-- 与平台 db/schema.rs 的 message_requests 列类型/唯一约束/索引语义对齐；
+-- 规范层不建指向 users 的外键（本 crate 不拥有用户表）。
+CREATE TABLE IF NOT EXISTS message_requests (
+    id         TEXT PRIMARY KEY,
+    from_uid   TEXT NOT NULL,
+    to_uid     TEXT NOT NULL,
+    text       TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    UNIQUE (from_uid, to_uid, status)
+);
+CREATE INDEX IF NOT EXISTS idx_mr_to ON message_requests(to_uid, status);
+
+-- 用户设置：是否允许陌生人发起（默认允许；流程本身必须存在）。
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id         TEXT PRIMARY KEY,
+    allow_strangers INTEGER NOT NULL DEFAULT 1
+);
 "#;
 
 /// 建表 + 补列（幂等）。
@@ -206,7 +341,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     governance::migrate(conn)?;
     // 老库补 `starred` 列（存在才补）。
-    ensure_column(conn, "friends", "starred", "INTEGER NOT NULL DEFAULT 0")
+    ensure_column(conn, "friends", "starred", "INTEGER NOT NULL DEFAULT 0")?;
+    // 方向 3（#571）：群管理面平台专属列的规范补列，类型 / 默认值与平台迁移
+    // （migrate_groups_admin / migrate_group_members_version）逐字对齐；平台库
+    // 已由自身迁移补过，这里是幂等 no-op。
+    ensure_column(conn, "groups", "all_muted", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "groups", "approval", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(
+        conn,
+        "groups",
+        "members_version",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
 }
 
 /// 幂等补列：表名/列名/列定义只来自本 crate 的编译期常量，不接受用户输入。

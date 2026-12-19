@@ -75,15 +75,19 @@ pub(in crate::domain) fn fanout_new_moment(
         Visibility::Groups => audience_group,
         _ => "",
     };
-    let stmt = conn.prepare(
+    // 好友分组可选过滤与双向拉黑谓词复用 relations 规范片段（占位符 token 由本查询
+    // 按原参数顺序绑定，单条 SQL 不变，无额外往返）。
+    let sql = format!(
         "SELECT f.friend_id FROM friends f
          WHERE f.user_id = ?1
-           AND (?2 = '' OR f.friend_group = ?2)
-           AND NOT EXISTS (SELECT 1 FROM blocks b
-                WHERE (b.user_id = ?1 AND b.blocked_id = f.friend_id)
-                   OR (b.user_id = f.friend_id AND b.blocked_id = ?1))
+           AND {group_filter}
+           AND {blocked}
          ORDER BY f.created_at DESC LIMIT ?3",
-    )?;
+        group_filter =
+            wxlike_relations::visibility::friend_group_optional_filter("?2", "f.friend_group"),
+        blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "f.friend_id"),
+    );
+    let stmt = conn.prepare(&sql)?;
     let recipients = stmt
         .query_map(params![author, group, MAX_FANOUT_RECIPIENTS], |r| {
             r.get::<_, String>(0)
@@ -377,14 +381,11 @@ pub(in crate::domain) fn friend_group_contains(
     viewer: &str,
     group: &str,
 ) -> Result<bool> {
-    let found = conn
-        .query_row(
-            "SELECT 1 FROM friends WHERE user_id = ?1 AND friend_id = ?2 AND friend_group = ?3",
-            params![author, viewer, group],
-            |_| Ok(()),
-        )
-        .optional()?;
-    Ok(found.is_some())
+    // 方向敏感的好友分组归属判定收敛到 relations 规范层（经 RelExec 端口，
+    // SQLite/PG 同一份 SQL）；这里只做连接适配与错误映射。
+    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    wxlike_relations::visibility::friend_in_group_via(&exec, author, viewer, group)
+        .map_err(crate::error::PlatformError::from)
 }
 
 pub(in crate::domain) fn moment_access(
@@ -540,24 +541,29 @@ pub(in crate::domain) fn album_page(
     upper: i64,
     limit: i64,
 ) -> Result<Vec<MomentRecord>> {
-    let sql = "SELECT m.seq, m.id, m.author, u.name, m.text, m.media, m.visibility, m.created_at,
+    // 好友关系 / 好友分组 / 双向拉黑谓词复用 relations 规范片段；受众（private/groups）
+    // 与 seq 游标是朋友圈内容专属规则，保留在本查询。占位符编号与参数顺序不变。
+    let sql = format!(
+        "SELECT m.seq, m.id, m.author, u.name, m.text, m.media, m.visibility, m.created_at,
                     (SELECT COUNT(*) FROM moment_likes l WHERE l.moment_id = m.id),
                     (SELECT COUNT(*) FROM moment_comments cm WHERE cm.moment_id = m.id AND cm.deleted = 0)
              FROM moments m JOIN users u ON u.id = m.author
              WHERE m.deleted = 0 AND m.author = ?2
-               AND (m.author = ?1 OR EXISTS (
-                     SELECT 1 FROM friends f WHERE f.user_id = ?1 AND f.friend_id = m.author))
+               AND (m.author = ?1 OR {friend_exists})
                AND (m.visibility <> 'private' OR m.author = ?1)
-               AND (m.visibility <> 'groups' OR m.author = ?1 OR EXISTS (
-                     SELECT 1 FROM friends f WHERE f.user_id = m.author AND f.friend_id = ?1
-                       AND f.friend_group = m.audience_group))
-               AND NOT EXISTS (
-                     SELECT 1 FROM blocks b
-                     WHERE (b.user_id = ?1 AND b.blocked_id = m.author)
-                        OR (b.user_id = m.author AND b.blocked_id = ?1))
+               AND (m.visibility <> 'groups' OR m.author = ?1 OR {group_exists})
+               AND {blocked}
                AND m.seq < ?3
-             ORDER BY m.seq DESC LIMIT ?4";
-    let stmt = conn.prepare(sql)?;
+             ORDER BY m.seq DESC LIMIT ?4",
+        friend_exists = wxlike_relations::visibility::friend_exists("?1", "m.author"),
+        group_exists = wxlike_relations::visibility::friend_group_exists(
+            "m.author",
+            "?1",
+            "m.audience_group"
+        ),
+        blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "m.author"),
+    );
+    let stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![viewer, author, upper, limit], map_moment)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
@@ -569,23 +575,29 @@ pub(in crate::domain) fn feed_page(
     upper: i64,
     limit: i64,
 ) -> Result<Vec<MomentRecord>> {
-    let sql = "SELECT m.seq, m.id, m.author, u.name, m.text, m.media, m.visibility, m.created_at,
+    // 好友集合 / 好友分组 / 双向拉黑复用 relations 规范片段；private/groups 受众与
+    // seq 游标是朋友圈内容专属规则，保留在本查询。占位符编号与参数顺序不变。
+    let sql = format!(
+        "SELECT m.seq, m.id, m.author, u.name, m.text, m.media, m.visibility, m.created_at,
                     (SELECT COUNT(*) FROM moment_likes l WHERE l.moment_id = m.id),
                     (SELECT COUNT(*) FROM moment_comments cm WHERE cm.moment_id = m.id AND cm.deleted = 0)
              FROM moments m JOIN users u ON u.id = m.author
              WHERE m.deleted = 0
-               AND (m.author = ?1 OR m.author IN (SELECT friend_id FROM friends WHERE user_id = ?1))
+               AND (m.author = ?1 OR m.author IN {friends_subquery})
                AND (m.visibility <> 'private' OR m.author = ?1)
-               AND (m.visibility <> 'groups' OR m.author = ?1 OR EXISTS (
-                     SELECT 1 FROM friends f WHERE f.user_id = m.author AND f.friend_id = ?1
-                       AND f.friend_group = m.audience_group))
-               AND NOT EXISTS (
-                     SELECT 1 FROM blocks b
-                     WHERE (b.user_id = ?1 AND b.blocked_id = m.author)
-                        OR (b.user_id = m.author AND b.blocked_id = ?1))
+               AND (m.visibility <> 'groups' OR m.author = ?1 OR {group_exists})
+               AND {blocked}
                AND m.seq < ?2
-             ORDER BY m.seq DESC LIMIT ?3";
-    let stmt = conn.prepare(sql)?;
+             ORDER BY m.seq DESC LIMIT ?3",
+        friends_subquery = wxlike_relations::visibility::friends_of_subquery("?1"),
+        group_exists = wxlike_relations::visibility::friend_group_exists(
+            "m.author",
+            "?1",
+            "m.audience_group"
+        ),
+        blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "m.author"),
+    );
+    let stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![me, upper, limit], map_moment)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
