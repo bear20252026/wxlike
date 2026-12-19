@@ -179,6 +179,9 @@ impl Commerce {
         // 只有意图创建方（Order 的买家 / Topup 的本人）能发起付款；收款方与
         // 陌生人都不得代付。旧实现仅挡 Order 下 `payee == payer`，未校验
         // `actor_id`，任意第三方都能对他人订单发起付款。
+        if row.intent.payee_id == payer && row.intent.direction == IntentDirection::Order {
+            return Err(CommerceError::Forbidden);
+        }
         if payer != row.intent.actor_id {
             return Err(CommerceError::Forbidden);
         }
