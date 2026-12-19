@@ -54,17 +54,41 @@ pub fn totp_generate_secret() -> String {
 
 /// 校验 6 位验证码（±1 步时钟容差，标准做法）。
 pub fn totp_verify(secret_base32: &str, code: &str) -> bool {
+    totp_verify_step(secret_base32, code).is_some()
+}
+
+/// 校验验证码并返回**命中的时间步**（`unix_seconds / 30`），不匹配返回 `None`。
+///
+/// 与 [`totp_verify`] 同一套 ±1 步容差，但把命中步暴露给调用方做**一次性/重放
+/// 防护**：服务端记录已消费的最大步，`matched_step <= last_consumed_step` 即判重放
+/// （#654 HIGH 7：旧实现只返回 bool，同一 30s 步内的码可被反复提交）。
+pub fn totp_verify_step(secret_base32: &str, code: &str) -> Option<u64> {
+    // 构造失败一律 fail-closed 返回 None（视为验证码不匹配），不用 `.ok()` 吞错。
     let secret = match totp_rs::Secret::Encoded(secret_base32.to_string()).to_bytes() {
-        Ok(s) => s,
-        Err(_) => return false,
+        Ok(secret) => secret,
+        Err(_) => return None,
     };
     let totp = match totp_rs::TOTP::new(totp_rs::Algorithm::SHA1, 6, 1, 30, secret) {
-        Ok(t) => t,
-        Err(_) => return false,
+        Ok(totp) => totp,
+        Err(_) => return None,
     };
-    // check_current 应用构造时的 skew（±1 步 = ±30s）：验证器时钟慢/快
-    // 一步内均可通过——generate_current 不带容差，只比当前步
-    totp.check_current(code.trim()).unwrap_or(false)
+    let code = code.trim();
+    let now_secs = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(_) => return None,
+    };
+    let current_step = now_secs / 30;
+    // 与 check_current(skew=1) 等价：当前步 ±1。逐一生成比对，返回命中步。
+    for step in [
+        current_step.saturating_sub(1),
+        current_step,
+        current_step.saturating_add(1),
+    ] {
+        if totp.generate(step.saturating_mul(30)) == code {
+            return Some(step);
+        }
+    }
+    None
 }
 
 const TOTP_SECRET_MAX: usize = 128;
@@ -337,5 +361,30 @@ mod tests {
         assert!(totp_verify(&secret, &code));
         assert!(!totp_verify(&secret, "000000") || code == "000000");
         assert!(!totp_verify(&secret, "abc"));
+    }
+
+    #[test]
+    fn totp_verify_step_reports_matched_step_and_rejects_garbage() {
+        let secret = totp_generate_secret();
+        let totp = totp_rs::TOTP::new(
+            totp_rs::Algorithm::SHA1,
+            6,
+            1,
+            30,
+            totp_rs::Secret::Encoded(secret.clone()).to_bytes().unwrap(),
+        )
+        .unwrap();
+        let code = totp.generate_current().unwrap();
+        let step = totp_verify_step(&secret, &code).expect("当前码必须命中某一步");
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(
+            step == now_secs / 30 || step == now_secs / 30 - 1 || step == now_secs / 30 + 1,
+            "命中步应在当前步 ±1：{step}"
+        );
+        assert!(totp_verify_step(&secret, "000000").is_none() || code == "000000");
+        assert!(totp_verify_step(&secret, "abc").is_none());
     }
 }

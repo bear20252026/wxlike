@@ -32,7 +32,9 @@ impl Credentials {
 /// 现在的规则：
 /// - `trust_proxy == false`（默认）：只看连接的对端 IP，转发头**完全不读**；
 /// - `trust_proxy == true`：说明部署在受信反向代理后面，才采信
-///   `x-forwarded-for` 首段（`x-client-id` 已删除：它不是标准头，没有可信来源）。
+///   `x-forwarded-for` **最右段**（受信代理追加的真实客户端；最左段客户端可伪造，
+///   旧实现取首段等于让攻击者自选限流桶，#654 HIGH 7）。`x-client-id` 已删除：
+///   它不是标准头，没有可信来源。
 ///
 /// 没有 peer 信息时返回 `None`——**不伪造一个 `"local"` 键**：那会把所有直连
 /// 客户端塞进同一个桶。调用方对 `None` 的处理是退化为按账号名计数。
@@ -43,9 +45,9 @@ pub(crate) fn client_key(
 ) -> Option<String> {
     if trust_proxy {
         if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            let first = v.split(',').next().unwrap_or("").trim();
-            if !first.is_empty() {
-                return Some(first.to_string());
+            // 锚定最右非空段：受信代理在链尾追加它看到的 TCP 对端；最左可伪造。
+            if let Some(last) = v.split(',').map(str::trim).filter(|s| !s.is_empty()).last() {
+                return Some(last.to_string());
             }
         }
     }
@@ -437,11 +439,31 @@ mod client_key_tests {
             Some("10.0.0.1"),
             "默认必须只看真实 peer"
         );
+        // 受信代理部署下取 XFF **最右**段（受信代理追加的真实客户端），
+        // 而不是客户端可伪造的最左段（#654 HIGH 7）。
+        assert_eq!(
+            client_key(Some(peer), &h, true).as_deref(),
+            Some("10.0.0.1"),
+            "受信代理部署下锚定最右受信跳"
+        );
+    }
+
+    #[test]
+    fn xff_leftmost_forgery_cannot_choose_rate_limit_bucket() {
+        // 攻击者在最左塞 9.9.9.9，受信代理在最右追加真实客户端 203.0.113.7。
+        let h = headers(&[("x-forwarded-for", "9.9.9.9, 203.0.113.7")]);
+        let peer: std::net::SocketAddr = "10.0.0.1:5555".parse().unwrap();
         assert_eq!(
             client_key(Some(peer), &h, true).as_deref(),
             Some("203.0.113.7"),
-            "受信代理部署下取 XFF 首段"
+            "最左伪造段必须被忽略，限流桶不能由客户端自选"
         );
+        // 单段 XFF（代理直接写入）也取该段。
+        let h2 = headers(&[("x-forwarded-for", "203.0.113.7")]);
+        assert_eq!(client_key(Some(peer), &h2, true).as_deref(), Some("203.0.113.7"));
+        // 空白/空 XFF 回退 peer，不返回伪造串。
+        let h3 = headers(&[("x-forwarded-for", "  ,  ")]);
+        assert_eq!(client_key(Some(peer), &h3, true).as_deref(), Some("10.0.0.1"));
     }
 
     /// 没有 peer 时返回 `None`（调用方退化为按账号名计数），

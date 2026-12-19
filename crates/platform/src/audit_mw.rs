@@ -8,8 +8,12 @@
 //! `group.create`——只有调用方知道。
 //!
 //! 审计记录形状：`action = "cmd.<id>"`，`target = 请求路径`，
-//! `detail = "status=200 method=POST"`。actor 是 token 解析出的用户；
-//! 没有有效 token 时记空串（请求本来就会被 401 挡掉，但留痕仍有用）。
+//! `detail = "status=200 method=POST"`。actor 是 token 解析出的用户。
+//!
+//! #654 HIGH 9：**未鉴权请求不写命令审计**。旧实现对匿名 `X-Wxlike-Command`
+//! 也落一条空 actor 记录，任意匿名者可反复灌库、伪造 `cmd.*` 日志；现在无有效
+//! 会话时只 `next.run`（handler 会 401），不持久化。已认证请求（含被 4xx/5xx
+//! 拒绝的写命令）仍如实留痕——审计的价值在于"它试过但被拒了"。
 
 use axum::extract::{Request, State};
 use axum::middleware::Next;
@@ -35,35 +39,132 @@ pub async fn command_audit(
     else {
         return next.run(req).await;
     };
+    // 命令头长度上限：避免超大 `action` 字符串灌入审计表（请求仍照常放行）。
+    if command.len() > 64 {
+        return next.run(req).await;
+    }
 
-    let actor = req
+    // 解析规则与 `Authed` 共用一份（`wxlike_types::Bearer`）：这里曾经
+    // 自己写了一遍 `strip_prefix("Bearer ")`，大小写敏感，于是
+    // `Authorization: bearer abc` 在审计里记成空 actor，而同一个请求
+    // 在 handler 里是被认出来的。
+    let token = req
         .headers()
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        // 解析规则与 `Authed` 共用一份（`wxlike_types::Bearer`）：这里曾经
-        // 自己写了一遍 `strip_prefix("Bearer ")`，大小写敏感，于是
-        // `Authorization: bearer abc` 在审计里记成空 actor，而同一个请求
-        // 在 handler 里是被认出来的。
         .and_then(wxlike_types::Bearer::parse)
         .map(|presented| presented.token().to_string());
-    let actor = match actor {
-        Some(token) => crate::db::offload(&platform, move |p| p.lookup_token(&token))
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default(),
+    let actor = match token {
+        Some(token) => match crate::db::offload(&platform, move |p| p.lookup_token(&token)).await {
+            Ok(Some(actor)) => actor,
+            Ok(None) => String::new(),
+            Err(err) => {
+                // 会话查询失败按未鉴权处理（不写空 actor 审计），但显式告警，
+                // 不用 `.ok().flatten().unwrap_or_default()` 静默吞错（#657）。
+                tracing::warn!(%err, "命令审计解析 actor 失败，按未鉴权处理");
+                String::new()
+            }
+        },
         None => String::new(),
     };
     let path = req.uri().path().to_string();
     let method = req.method().to_string();
 
     let response = next.run(req).await;
+
+    // 未鉴权（无有效会话）不持久化命令行：请求本身会被 handler 以 401 拒绝，
+    // 空 actor 留痕只会成为灌库/伪造 `cmd.*` 日志的面（#654 HIGH 9）。
+    if actor.is_empty() {
+        return response;
+    }
     let action = format!("cmd.{command}");
     let detail = format!("status={} method={method}", response.status().as_u16());
-    let _ = crate::db::offload(&platform, move |p| {
+    if let Err(err) = crate::db::offload(&platform, move |p| {
         p.audit(&actor, &action, &path, &detail);
         Ok(())
     })
-    .await;
+    .await
+    {
+        // 审计写失败不改变响应（审计是增强，不是可用性单点），但必须显式告警。
+        tracing::warn!(%err, "命令审计落库失败");
+    }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    use crate::Platform;
+
+    fn cmd_audit_count(p: &Platform, action: &str) -> i64 {
+        let conn = p.db().lock().expect("db lock");
+        conn.query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = ?1",
+            rusqlite::params![action],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("count audit rows")
+    }
+
+    /// #654 HIGH 9：未鉴权的 `X-Wxlike-Command` 不得落审计——否则匿名者可反复
+    /// 灌库、伪造 `cmd.*` 日志。请求仍放行到 handler（由认证闸返回 401）。
+    #[tokio::test]
+    async fn anonymous_command_header_is_not_audited() {
+        let p = Platform::in_memory().expect("in-memory platform");
+        let state = p.shared();
+        let router = Platform::router(state);
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/me")
+            .header(COMMAND_HEADER, "probe.anon")
+            .body(Body::empty())
+            .expect("request");
+        let resp = router.clone().oneshot(req).await.expect("oneshot");
+        assert!(
+            resp.status().is_client_error(),
+            "匿名请求应被认证闸拒绝，实际 {}",
+            resp.status()
+        );
+        assert_eq!(
+            cmd_audit_count(&p, "cmd.probe.anon"),
+            0,
+            "未鉴权命令头不得写 audit_log（防灌库/伪造日志）"
+        );
+    }
+
+    /// 正面对照：已认证请求带命令头必须留痕，防止上面的负向测试因中间件整体
+    /// 失效而空转（断言 0 行却其实是审计层没挂上）。
+    #[tokio::test]
+    async fn authenticated_command_header_is_audited() {
+        let p = Platform::in_memory().expect("in-memory platform");
+        let uid = p.register("alice", "pw").expect("register");
+        let token = p.create_session(&uid, 60_000).expect("session");
+        let state = p.shared();
+        let router = Platform::router(state);
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/me")
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(COMMAND_HEADER, "probe.auth")
+            .body(Body::empty())
+            .expect("request");
+        let resp = router.clone().oneshot(req).await.expect("oneshot");
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "已认证请求应放行，实际 {}",
+            resp.status()
+        );
+        assert_eq!(
+            cmd_audit_count(&p, "cmd.probe.auth"),
+            1,
+            "已认证命令必须落一条审计"
+        );
+    }
 }

@@ -57,6 +57,9 @@ pub const TRANSLATION_PROVIDER_ENV: &str = "WXLIKE_TRANSLATION_PROVIDER";
 const TRANSLATION_TIMEOUT_MS: u64 = 60_000;
 /// 识物/OCR/转写请求体上限：域内单图/单音频 20 MiB，base64 膨胀 4/3 再留 JSON 余量。
 const RECOGNITION_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// 解码前的 base64 编码长度硬闸：20 MiB 原始字节经 base64 膨胀约 27.96 MiB，
+/// 取 28 MiB；超限在 `base64.decode` 之前拒绝，避免先分配大块解码缓冲（#654 HIGH 9）。
+const MAX_ENCODED_MEDIA_LEN: usize = 28 * 1024 * 1024;
 
 /// 未配置的视觉供应商占位类型。装配时传 `None`，域服务在真正调用前就报
 /// `DEPENDENCY_UNAVAILABLE`；即便将来误注入本类型，三个方法也只会诚实报
@@ -311,6 +314,33 @@ async fn vision_run(State(state): State<AiState>, headers: HeaderMap, body: Byte
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    // #654 HIGH 9：在 base64 解码（最坏 ~24MiB 解码缓冲）之前，先做**编码长度
+    // 上限**与**同意/限流只读预检**，避免未授权或超限请求先迫使服务端分配大块内存。
+    // 权威的大小/MIME/同意/限流/并发校验仍在 `VisionService::run` 内完成。
+    let encoded_len = encoded_media_len(&payload);
+    if encoded_len == 0 {
+        return coded_error(
+            wxlike_vision::VisionError::new(
+                wxlike_vision::VisionErrorCode::InvalidArgument,
+                "media base64 field",
+            )
+            .code()
+            .as_str(),
+        );
+    }
+    if encoded_len > MAX_ENCODED_MEDIA_LEN {
+        return coded_error(
+            wxlike_vision::VisionError::new(
+                wxlike_vision::VisionErrorCode::InvalidArgument,
+                "media payload too large",
+            )
+            .code()
+            .as_str(),
+        );
+    }
+    if let Err(err) = state.vision.preflight(&actor, now_ms()) {
+        return coded_error(err.code().as_str());
+    }
     let request = match vision_request(&payload) {
         Ok(request) => request,
         Err(err) => return coded_error(err.code().as_str()),
@@ -335,6 +365,22 @@ async fn vision_run(State(state): State<AiState>, headers: HeaderMap, body: Byte
         }))).into_response(),
         Err(err) => coded_error(err.code().as_str()),
     }
+}
+
+/// 不解码，只取媒体 base64 字段的编码字符长度（解码前大小预检用）。
+fn encoded_media_len(payload: &serde_json::Value) -> usize {
+    payload
+        .get("image_base64")
+        .and_then(|v| v.as_str())
+        .map(str::len)
+        .unwrap_or(0)
+        .max(
+            payload
+                .get("audio_base64")
+                .and_then(|v| v.as_str())
+                .map(str::len)
+                .unwrap_or(0),
+        )
 }
 
 fn vision_request(payload: &serde_json::Value) -> wxlike_vision::error::Result<VisionRequest> {
