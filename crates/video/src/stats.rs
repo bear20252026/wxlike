@@ -263,10 +263,20 @@ fn take_from(
     burst: f64,
     per_sec: f64,
     what: &str,
+    max_keys: usize,
 ) -> Result<(), WatchError> {
     let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
-    if guard.len() >= WATCH_LIMITER_MAX_KEYS && !guard.contains_key(key) {
-        guard.clear();
+    if guard.len() >= max_keys && !guard.contains_key(key) {
+        // 有界淘汰：只移除一个最久未活动的桶（LRU 近似），绝不清空整张表。
+        // 旧实现 `guard.clear()` 会把所有合法观看者/视频的限流计数一起抹掉，
+        // 攻击者灌爆 20k 个 key 即可让全员限流窗口失效（HIGH：限流绕过）。
+        if let Some(victim) = guard
+            .iter()
+            .min_by_key(|(_, bucket)| bucket.at)
+            .map(|(victim, _)| victim.clone())
+        {
+            guard.remove(&victim);
+        }
     }
     let bucket = guard
         .entry(key.to_string())
@@ -305,6 +315,7 @@ impl WatchLimiter {
             WATCH_BURST,
             WATCH_REFILL_PER_SEC,
             "该观看者",
+            WATCH_LIMITER_MAX_KEYS,
         )
     }
 
@@ -315,6 +326,7 @@ impl WatchLimiter {
             WATCH_VIDEO_BURST,
             WATCH_VIDEO_REFILL_PER_SEC,
             "该视频",
+            WATCH_LIMITER_MAX_KEYS,
         )
     }
 
@@ -761,5 +773,30 @@ mod tests {
         // 换个人、换个视频各有各的桶
         assert!(limiter.check_viewer("b").is_ok());
         assert!(limiter.check_video("vid").is_ok());
+    }
+
+    #[test]
+    fn capacity_evicts_one_bucket_instead_of_clearing_all() {
+        let map: Mutex<HashMap<String, Bucket>> = Mutex::new(HashMap::new());
+        // cap=2、burst=1、不补充令牌，便于确定性观察淘汰与计数保留。
+        take_from(&map, "a", 1.0, 0.0, "t", 2).unwrap();
+        take_from(&map, "b", 1.0, 0.0, "t", 2).unwrap();
+        // 第三个新 key 触发容量淘汰：只移除一个最旧桶，绝不能 clear 整张表。
+        take_from(&map, "c", 1.0, 0.0, "t", 2).unwrap();
+        let keys: Vec<String> = map.lock().unwrap().keys().cloned().collect();
+        assert_eq!(keys.len(), 2, "淘汰后容量必须仍有界");
+        assert!(keys.contains(&"c".to_string()));
+        let survivor = ["a", "b"]
+            .iter()
+            .find(|key| keys.contains(*key))
+            .expect("至少一个旧桶应被保留，而不是被 clear 清空");
+        // 幸存旧桶此前已耗尽令牌；若实现退回 clear()，它会被重建为满桶而放行。
+        assert!(
+            matches!(
+                take_from(&map, survivor, 1.0, 0.0, "t", 2),
+                Err(WatchError::RateLimited(_))
+            ),
+            "幸存桶的限流计数必须保留"
+        );
     }
 }

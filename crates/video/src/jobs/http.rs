@@ -69,10 +69,25 @@ async fn get_job(
         .store
         .owns_video(&job_id, &caller)
         .map_err(|e| internal_logged("video ownership lookup failed", e))?;
-    if job.owner != caller && !also_uploaded {
-        return Err(ApiError::not_found("no such job"));
+    // 授权 + 最小响应：属主拿全量；仅因同字节上传（owns_video）放行的协作者
+    // 只拿脱敏视图，不泄露他人 owner / callback_url / 内部错误；其余 404。
+    let view = authorized_job_view(job, &caller, also_uploaded)
+        .ok_or_else(|| ApiError::not_found("no such job"))?;
+    Ok(Json(view))
+}
+
+/// 作业读授权与响应最小化的纯决策（便于离线单测）：
+/// - 属主：返回完整 [`Job`]（含自己的 callback_url）；
+/// - 非属主但 `also_uploaded`（同字节上传者）：返回 [`Job::public_view_for`] 脱敏视图；
+/// - 其余：`None`，handler 统一映射成 404，不确认作业存在。
+fn authorized_job_view(job: Job, caller: &str, also_uploaded: bool) -> Option<Job> {
+    if job.owner == caller {
+        Some(job)
+    } else if also_uploaded {
+        Some(job.public_view_for(caller))
+    } else {
+        None
     }
-    Ok(Json(job))
 }
 
 /// `submit_job` 的拒绝映射：配额 → 429，回调地址 → 400，其余是服务端故障。
@@ -189,4 +204,42 @@ async fn read_job_fields(
     }
     let (source, size) = source.ok_or_else(|| "missing `bytes` field".to_string())?;
     Ok((source, size, callback_url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CallbackPolicy, VideoPolicy, VideoStore};
+
+    #[test]
+    fn job_view_authorization_and_minimization() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = VideoPolicy::default().with_callbacks(CallbackPolicy::allow_hosts([
+            "hooks.example.com".to_string(),
+        ]));
+        let store = VideoStore::new(dir.path().to_path_buf()).with_policy(policy);
+        let job = store
+            .submit_job(b"shared-bytes", "bob", Some("https://hooks.example.com/x"))
+            .unwrap()
+            .job;
+
+        // 外人且无同字节上传归属：None（handler 映射 404，不确认存在）。
+        assert!(authorized_job_view(job.clone(), "alice", false).is_none());
+
+        // 同字节上传者（owns_video=true）但非属主：可读，但必须脱敏，
+        // 不泄露提交者 owner、callback_url 与内部错误。
+        let view = authorized_job_view(job.clone(), "alice", true).expect("协作者可读");
+        assert_eq!(view.owner, "alice");
+        assert_eq!(view.callback_url, None);
+        assert_eq!(view.last_error, None);
+        assert_eq!(view.callback_error, None);
+
+        // 属主本人：拿全量，含自己的回调地址。
+        let owner_view = authorized_job_view(job.clone(), "bob", false).expect("属主可读");
+        assert_eq!(owner_view.owner, "bob");
+        assert_eq!(
+            owner_view.callback_url.as_deref(),
+            Some("https://hooks.example.com/x")
+        );
+    }
 }
