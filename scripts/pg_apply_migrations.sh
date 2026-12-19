@@ -94,6 +94,13 @@ for _ in 1 2; do
   psql_run "M029 group_members_version ($_/2)" -f schema/proposals/G02/0012_group_members_version_pg.sql
 done
 
+# M030 会话设备本地语义表 session_unread_flag / session_local_delete（#571 方向 2）。
+# PgMessageStore::conversations LEFT JOIN 这两表读取手动未读基线与本机删除恢复窗口；
+# CREATE TABLE/INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M030 message_device_local ($_/2)" -f schema/proposals/G03/0003_message_device_local.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql
@@ -116,6 +123,7 @@ if [[ "${APPLY_ASSERTS:-0}" == "1" ]]; then
     ci/jobs/build/pg_migration_asserts_identity_job_open.sql \
     ci/jobs/build/pg_migration_asserts_identity_qr_counter.sql \
     ci/jobs/build/pg_migration_asserts_g03.sql \
+    ci/jobs/build/pg_migration_asserts_g03_device_local.sql \
     ci/jobs/build/pg_m019_m022_behavior.sql \
     ci/jobs/build/pg_migration_asserts_import.sql \
     ci/jobs/build/pg_migration_asserts_import_compat.sql; do

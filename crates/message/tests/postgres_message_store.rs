@@ -780,3 +780,281 @@ async fn postgres_write_port_stored_ack_monotonic_and_delivery_retire() {
 
     cleanup(&store, &tag).await;
 }
+
+// ===========================================================================
+// #571 方向 2：conversations PG 设备本地语义（M030：session_unread_flag /
+// session_local_delete）。本段追加在文件末尾，独立成组，避免与并行代理追加的
+// 其他 PG 测试在文件中部冲突；合并时由编排统一处理。全部用例仅在
+// WXLIKE_TEST_PG_URL 存在时运行（connect() 缺失即 early-return）。
+// ===========================================================================
+
+/// 清理本批两张设备本地表与会话域事件（共享 `cleanup` 未覆盖这三表）。
+async fn cleanup_conv_local(store: &PgMessageStore, tag: &str) {
+    let pool = store.pool();
+    let like = format!("{tag}-%");
+    for sql in [
+        "DELETE FROM session_unread_flag WHERE conv_id LIKE $1",
+        "DELETE FROM session_local_delete WHERE conv_id LIKE $1",
+        "DELETE FROM conversation_event WHERE conv_id LIKE $1",
+    ] {
+        let _ = sqlx::query(sql).bind(like.as_str()).execute(pool).await;
+    }
+}
+
+/// 手动未读基线叠加：先把账号已读游标推到 head（派生未读为 0），标记未读后
+/// `manual_unread` 与叠加后的 `unread` 都为 1；清除标记后回到 0。
+#[tokio::test]
+async fn postgres_conversations_manual_unread_baseline_overlay_and_clear() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 手动未读测试");
+        return;
+    };
+    let conv = format!("{tag}-manual");
+    let owner = (OwnerType::Direct, conv.as_str());
+
+    for i in 1..=3u64 {
+        store
+            .append(owner, "alice", "text", &format!("{tag}-m{i}"), "{}")
+            .await
+            .unwrap()
+            .expect("new seq");
+    }
+    // 账号已读游标推进到 head=3，派生未读归零，便于观察手动基线叠加。
+    assert!(store.ack(owner, "bob", 3).await.unwrap());
+
+    let page = store
+        .conversations(
+            "bob",
+            wxlike_message::ConversationScope::All,
+            wxlike_message::ConversationFilter::default(),
+            None,
+            50,
+        )
+        .await
+        .unwrap();
+    let row = page
+        .items
+        .iter()
+        .find(|r| r.conv_id == conv)
+        .expect("conversation row");
+    assert_eq!(row.manual_unread, 0);
+    assert_eq!(row.unread, 0);
+
+    // 标记未读：基线 = head-1 = 2，manual_unread = 3-2 = 1，叠加 unread = 1。
+    let forced = store.session_mark_unread("bob", &conv).await.unwrap();
+    assert_eq!(forced, 1);
+
+    let page = store
+        .conversations(
+            "bob",
+            wxlike_message::ConversationScope::All,
+            wxlike_message::ConversationFilter::default(),
+            None,
+            50,
+        )
+        .await
+        .unwrap();
+    let row = page
+        .items
+        .iter()
+        .find(|r| r.conv_id == conv)
+        .expect("conversation row after mark");
+    assert_eq!(row.manual_unread, 1);
+    assert_eq!(row.unread, 1, "手动基线差值应叠加进总未读");
+
+    let baseline: i64 = sqlx::query_scalar(
+        "SELECT manual_unread_seq FROM session_unread_flag WHERE user_id = $1 AND conv_id = $2",
+    )
+    .bind("bob")
+    .bind(&conv)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(baseline, 2);
+
+    // 清除手动标记后回到 0。
+    store.session_clear_unread_flag("bob", &conv).await.unwrap();
+    let page = store
+        .conversations(
+            "bob",
+            wxlike_message::ConversationScope::All,
+            wxlike_message::ConversationFilter::default(),
+            None,
+            50,
+        )
+        .await
+        .unwrap();
+    let row = page
+        .items
+        .iter()
+        .find(|r| r.conv_id == conv)
+        .expect("conversation row after clear");
+    assert_eq!(row.manual_unread, 0);
+    assert_eq!(row.unread, 0);
+
+    cleanup_conv_local(&store, &tag).await;
+    cleanup(&store, &tag).await;
+}
+
+/// 本机删除：窗口内默认列表隐藏、回收站（managed）可见并带状态/恢复时间；
+/// 恢复后默认列表可见且状态为 restored；过期墓碑在默认列表放行；过期清理生效。
+#[tokio::test]
+async fn postgres_conversations_local_delete_filter_recover_and_restore() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 本机删除测试");
+        return;
+    };
+    let conv = format!("{tag}-del");
+    let owner = (OwnerType::Direct, conv.as_str());
+    store
+        .append(owner, "alice", "text", &format!("{tag}-d1"), "{}")
+        .await
+        .unwrap()
+        .expect("new seq");
+
+    let state = store.session_local_delete("bob", &conv).await.unwrap();
+    assert_eq!(state.status, "deleted");
+    assert!(state.recover_until_ms > state.deleted_at_ms);
+
+    // 窗口内重复删除幂等：返回同一墓碑，不延长恢复窗口。
+    let again = store.session_local_delete("bob", &conv).await.unwrap();
+    assert_eq!(again.recover_until_ms, state.recover_until_ms);
+
+    // 默认列表隐藏窗口内墓碑。
+    let default_page = store
+        .conversations(
+            "bob",
+            wxlike_message::ConversationScope::All,
+            wxlike_message::ConversationFilter::default(),
+            None,
+            50,
+        )
+        .await
+        .unwrap();
+    assert!(
+        default_page.items.iter().all(|r| r.conv_id != conv),
+        "窗口内本机删除会话不得出现在默认列表"
+    );
+
+    // 回收站（include_deleted=true）可见，带 status / recover_until_ms。
+    let bin = store
+        .conversations_managed(
+            "bob",
+            wxlike_message::ConversationScope::All,
+            wxlike_message::ConversationFilter::default(),
+            None,
+            50,
+            true,
+        )
+        .await
+        .unwrap();
+    let bin_row = bin
+        .items
+        .iter()
+        .find(|r| r.conv_id == conv)
+        .expect("recycle bin row");
+    assert_eq!(bin_row.local_delete_status.as_deref(), Some("deleted"));
+    assert!(bin_row.recover_until_ms.is_some());
+
+    // 单读与回收站列表。
+    let got = store
+        .session_local_delete_get("bob", &conv)
+        .await
+        .unwrap()
+        .expect("tombstone");
+    assert_eq!(got.status, "deleted");
+    let listed = store
+        .session_list_deleted("bob", wxlike_core::types::now_ms())
+        .await
+        .unwrap();
+    assert!(listed.iter().any(|s| s.conv_id == conv));
+
+    // 恢复后默认列表重新可见，状态 restored；再次恢复是幂等 no-op。
+    assert!(store.session_restore_local("bob", &conv).await.unwrap());
+    let restored_page = store
+        .conversations(
+            "bob",
+            wxlike_message::ConversationScope::All,
+            wxlike_message::ConversationFilter::default(),
+            None,
+            50,
+        )
+        .await
+        .unwrap();
+    let restored_row = restored_page
+        .items
+        .iter()
+        .find(|r| r.conv_id == conv)
+        .expect("restored row visible in default list");
+    assert_eq!(
+        restored_row.local_delete_status.as_deref(),
+        Some("restored")
+    );
+    assert!(!store.session_restore_local("bob", &conv).await.unwrap());
+
+    // 过期墓碑（recover_until_ms=1，早于当前时间）在默认列表放行。
+    let conv_exp = format!("{tag}-exp");
+    let owner_exp = (OwnerType::Direct, conv_exp.as_str());
+    store
+        .append(owner_exp, "alice", "text", &format!("{tag}-e1"), "{}")
+        .await
+        .unwrap()
+        .expect("new seq");
+    sqlx::query(
+        "INSERT INTO session_local_delete(user_id, conv_id, status, deleted_at_ms, \
+         recover_until_ms, restored_at_ms)
+         VALUES ('bob', $1, 'deleted', 1, 1, NULL)
+         ON CONFLICT (user_id, conv_id) DO NOTHING",
+    )
+    .bind(&conv_exp)
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    let expired_page = store
+        .conversations(
+            "bob",
+            wxlike_message::ConversationScope::All,
+            wxlike_message::ConversationFilter::default(),
+            None,
+            50,
+        )
+        .await
+        .unwrap();
+    let expired_row = expired_page
+        .items
+        .iter()
+        .find(|r| r.conv_id == conv_exp)
+        .expect("expired tombstone row visible");
+    assert_eq!(expired_row.local_delete_status.as_deref(), Some("deleted"));
+    assert_eq!(expired_row.recover_until_ms, Some(1));
+
+    // 物理清理过期墓碑（全局口径，与 SQLite session_purge_expired_local_deletes 一致）。
+    let purged = store
+        .session_purge_expired_local_deletes(wxlike_core::types::now_ms())
+        .await
+        .unwrap();
+    assert!(purged >= 1, "至少清掉本用例播种的过期墓碑");
+
+    cleanup_conv_local(&store, &tag).await;
+    cleanup(&store, &tag).await;
+}
+
+/// 对不存在的会话标记未读：投影缺失统一返回 BadOwner（对齐 SQLite）。
+#[tokio::test]
+async fn postgres_session_mark_unread_unknown_conversation_is_bad_owner() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 标记未读错误路径测试");
+        return;
+    };
+    let err = store
+        .session_mark_unread("bob", &format!("{tag}-missing"))
+        .await
+        .expect_err("missing projection must error");
+    assert!(
+        matches!(err, PgMessageError::BadOwner(_)),
+        "期望 BadOwner，实际: {err:?}"
+    );
+
+    cleanup(&store, &tag).await;
+}
