@@ -124,7 +124,7 @@ fn injected_sender_device_separator_oversize_control_and_empty_are_refused() {
     assert!(bob.open_envelope("b1", "alice", 0, &env).is_ok());
 
     // \u{1f} 分隔符注入：试图伪造 (user, device) 复合键绕过钉扎。
-    env.sender_device = format!("a1\u{1f}evil");
+    env.sender_device = "a1\u{1f}evil".to_string();
     assert!(
         bob.open_envelope("b1", "alice", 0, &env).is_err(),
         "分隔符注入必须拒收"

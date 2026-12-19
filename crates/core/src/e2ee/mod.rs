@@ -601,7 +601,7 @@ mod audit_round4 {
         );
 
         // 攻击者 carol 用自己的身份构造一条 pre_key 密文，投递到同一复合键。
-        let carol = Crypto::new(Device::new());
+        let mut carol = Crypto::new(Device::new());
         let forged = carol
             .encrypt_dm("alice", &alice.bundle("alice"), b"forged")
             .expect("构造伪造 pre_key");
@@ -631,7 +631,7 @@ mod audit_round4 {
         assert!(validate_device_id("").is_err(), "空设备标识必须拒绝");
         assert!(
             validate_device_id("a\u{1f}b").is_err(),
-            "\\u{1f} 分隔符注入必须拒绝"
+            "\\u{{1f}} 分隔符注入必须拒绝"
         );
         assert!(validate_device_id("a\u{00}b").is_err(), "控制字符必须拒绝");
         assert!(validate_device_id("a b").is_err(), "空白必须拒绝");
