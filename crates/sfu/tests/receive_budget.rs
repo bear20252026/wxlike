@@ -14,7 +14,6 @@ use wxlike_sfu::{SfuRoom, MAX_PACKETS_PER_TICK};
 struct Fixture {
     platform: PlatformState,
     conv: String,
-    ids: HashMap<&'static str, String>,
     tokens: HashMap<&'static str, String>,
 }
 
@@ -23,7 +22,7 @@ fn fixture() -> Fixture {
     let alice = p.register("alice", "pw").unwrap();
     let bob = p.register("bob", "pw").unwrap();
     let conv = p
-        .create_group(&alice, "flood-room", &[bob.clone()])
+        .create_group(&alice, "flood-room", std::slice::from_ref(&bob))
         .unwrap();
     let ids = HashMap::from([("alice", alice), ("bob", bob)]);
     let tokens = ids
@@ -33,7 +32,6 @@ fn fixture() -> Fixture {
     Fixture {
         platform: p.shared(),
         conv,
-        ids,
         tokens,
     }
 }
