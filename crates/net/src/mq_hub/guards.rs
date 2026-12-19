@@ -106,11 +106,13 @@ pub(super) async fn resolve_members(
     state: &Arc<HubState>,
     env: &Envelope,
 ) -> anyhow::Result<Option<Vec<String>>> {
+    // 信箱成员查询失败必须向上传播：旧实现 `.unwrap_or_default()` 把 PG/SQLite
+    // 错误吞成空名单，随后退回平台成员表或误判为无成员，群帧可能被错误放行/丢弃
+    // （issue #653 问题 2）。
     let from_mailbox = match (&state.mailbox, env.conv_id.starts_with("d-")) {
         (Some(mailbox), false) => mailbox
             .members((wxlike_message::OwnerType::Group, &env.conv_id))
-            .await
-            .unwrap_or_default(),
+            .await?,
         _ => Vec::new(),
     };
     if !from_mailbox.is_empty() {
