@@ -346,6 +346,22 @@ flowchart TD
 - 建议：以 `paths.json` + `select_targets` 输出为**正向源**，gate 不再正则反解 workflow `if`（或由 compose 在生成时把每个 job 的 select 依赖/形态写入 generated 元数据，gate 只读元数据）；`_FALLBACK_SELECT_FLAGS`/`JOB_FULL_TIER_OR` 由 compose 产物派生。可消除正则漂移与兜底漂移，但**触及门禁核心**，需完整单测与灰度，列为后续重构，不在本轮低风险 PR 范围。
 - 风险：gate 判定错误会影响 required context；必须 `ci/jobs/tests` 全绿 + 真实 PR run 验证。
 
+### §6 落地状态回填（2026-12-19 批次 PR）
+
+| 优化项 | 状态 | 落地摘要 |
+| --- | --- | --- |
+| 优化 1 mobile 路径门控 | 已合入 #633（前序） | 不变 |
+| 优化 2 Gradle 缓存 | **本批已落地** | `mobile-android` 接入 `gradle/actions/setup-gradle@v4`（SHA pin 入 `action-pins.json`），仅缓存不改断言 |
+| 优化 3 pg 迁移去重/度量 | **本批已落地** | 度量结论：quick `pg-integration` 迁移+断言仅 ~2s，瓶颈是 `pg_platform_tests.sh` 串行（48s warm / 273s 冷），约束内不可再压；改为 `pg-migration` full 档内联 DDL+断言归并调用 `scripts/pg_apply_migrations.sh`（`APPLY_ASSERTS=1`），单一事实源并补齐 M026–M028 与对应断言 |
+| 优化 4 test 分片 | **本批已落地** | `test` matrix 加 `shard: [0,1]`；quick 档按 `shard_packages.py` 轮转分片并行，full 档仅 shard 0 跑 workspace 全量、shard 1 显式 no-op；分片并集/交集由单测保证 |
+| 优化 5 audit 拆分 | **本批已落地** | 拆为 `audit-python`（`rust\|\|ci`）与 `audit-rust`（`rust`），同步 gate.needs、required-checks.json、`_FALLBACK_SELECT_FLAGS`、compose 生成物与测试 |
+| 优化 6 merge queue | **仅设计评估（未启用）** | 新增 `docs/ops/merge-queue-evaluation-2026-12-19.md`；本轮不做任何分支保护写操作、不启用队列 |
+| 优化 7 npm cache | **本批已核查并标为有意例外** | 两 mobile job 无 package.json/lockfile、不跑 npm ci，盲加 `cache: npm` 会告警/失败；注释+README+测试锁定为有意例外 |
+| 优化 8 gate parity/AST | **本批已落地** | gate↔required 包含断言、gate.needs 可达 required、required job 无 continue-on-error；`gate.py` 手写 `if:` 词法+递归下降 AST，解析失败且 observed skip 时 fail-closed |
+| 优化 9 清理 | **本批已落地** | `contract`/`release` 去 `fetch-depth: 0`（其余 job 需历史保留）；删除空 `ci/jobs/mobile/job.yml` 并摘除 fragment；`mobile-apk.yml` push 加 paths 过滤；`pull_request.types` 显式化；concurrency 未改 queue |
+| 优化 10 分类器单一事实源 | 仍为后续设计建议（非本轮） | 不变 |
+| #639 A1–A4 | **本批已落地** | `schedule` 每日 18:17 UTC 巡检；`paths.json` 清理（security/tests-security/schema-proposals/ui/src-tauri 进 full trigger，archive 移除）；反向依赖闭包（失败 fail-safe 升级 full）；`changed_files` 去掉 `--diff-filter=ACMR` |
+
 ---
 
 ## 7. 官方文档依据（2026-12-19 用 curl -L 核验 HTTP 200）

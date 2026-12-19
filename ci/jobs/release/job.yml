@@ -47,9 +47,13 @@ jobs:
       id-token: write
       attestations: write
     steps:
+    # release 作业不依赖完整 git 历史（优化 9，2026-12-19）：release_meta.py 为
+    # 纯 stdlib（版本来自 workflow_dispatch 输入 / GITHUB_REF_NAME），
+    # check_contracts --require-registry、check_gaps --release、docker build、
+    # SBOM/cosign/attest 与 gh release（走 GitHub API，--target 用 SHA）均不读
+    # 本地历史；默认 fetch-depth=1 足够（证据见
+    # test_ci_cache_cleanup.py::FetchDepthCleanupTest）。
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        fetch-depth: 0
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
       with:
         python-version: '3.12'

@@ -27,7 +27,10 @@ def _git(root: Path, *args: str) -> str:
 
 
 def changed_files(root: Path, base: str, head: str) -> list[str]:
-    out = _git(root, "diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}")
+    # 不设 --diff-filter：旧值 ACMR 会漏掉 D（删除）文件，被删路径既不进
+    # changed_files 也不参与分类/闭包。去掉 filter 后 A/C/M/R/D/T 等所有
+    # 变更状态都进入列表；未知路径在 classify 中 fail-safe 升级全矩阵。
+    out = _git(root, "diff", "--name-only", f"{base}...{head}")
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 

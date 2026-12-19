@@ -22,7 +22,8 @@ directly.
 | C7b | `web-v2` | yes | ui | `apps/desktop-web` (React + Vite, G10): `npm ci` → typecheck → lint → test → build, plus `packages/mini-sdk` contract-parity tests |
 | C8 | `mobile-android`, `mobile-ios` | yes\* | mobile, contract or rust | 原生移动端静态守卫：`mobile-android`（Kotlin + Compose 壳 `apps/mobile-android`，校验 FFI 契约与 native lib；签名 release APK 由 `.github/workflows/mobile-apk.yml` 承担）；`mobile-ios`（Swift + XcodeGen，非阻塞，见其 job 头注释）。原 Flutter `flutter`/`android`/`ios` 作业已随 `apps/mobile` 归档到 `archive/flutter-mobile`（ADR-29「−Dart」：uniffi-bindgen-dart 0.2.0 不支持 EventSink 回调）并在 P2-8 删除。 \*`mobile-ios` 非 required；`mobile-android` 为 required 静态守卫 |
 | C9 | `desktop`, `desktop-package` | yes | desktop or ui | Tauri command tests; Windows/macOS/Linux installers; updater signature negative test; per-platform manifest with hashes |
-| C10 | `audit` | yes | rust or ci | typos, `cargo deny check advisories bans sources`（许可证不在闸内）, `cargo audit` (root and Tauri), both lockfiles `--locked`, action pins, workflow policy, composed-workflow freshness |
+| C10a | `audit-python` | yes | rust or ci | 纯 Python 快守卫（不装 Rust 工具链）：quality-gate diff、domain SQL 棘轮、ADR-28 扫描范围、progress snapshot、action pins、integration-requests、compose 新鲜度、`ci/jobs/tests` 与 `scripts/tests` 单测、native shell 边界 |
+| C10b | `audit-rust` | yes | rust | Rust/cargo 重审计：typos、`cargo deny check advisories bans sources`（许可证不在闸内）、`cargo metadata --locked`（根与 `ui/src-tauri` 两个 lockfile）、dep_graph_guard、`cargo audit`（root and Tauri） |
 | C11 | `coverage`, `unwrap`, `image`, `e2e`, `performance` | yes | rust, contract or ci | Incremental security-path coverage; no new `unwrap()/expect()`; container image constraints and smoke; HTTP e2e (success/empty/param/unauthorized/timeout/cancel/restart) and measured latency/throughput budgets |
 | C12 | `pg-migration` | yes | rust | PostgreSQL 迁移冒烟与端口验收：`postgres:19.0` service container 上把 M010-M024 DDL 各连跑两次验幂等；M010 断言账本表/触发器/不可变表，M011-M018 断言身份/media 兼容视图、会话侧车回填与清理，M019-M022 断言消息/投递/关系 ACL/令牌序列号的表列索引并跑默认值与唯一约束冒烟，M023 断言导入控制表/状态 CHECK/CASCADE，M024 断言全量导入补齐的四张目标表；再跑 `pg_data_import_census.sh` 的快照形状普查（A1：快照 120 表 − 引擎账本 − 10 张既有 skip − `call_session` 运行期表 = 108 张计划表，`tables==verified==108` 且 skipped 为精确集合、理由非空）、`pg_data_import_full_shape.sh` 的空快照全量导入（108 表逐表回读 verified）、`pg_data_import_smoke.sh` 的 SQLite→COPY→摘要→续跑全链路、`import_ledger_wallets.py` 的 M013 回填链路和 `pg_restore_drill.sh` 的 pg_dump/psql 还原演练；最后在 `WXLIKE_TEST_PG_URL` 上跑 `domain::repo::` 的 `#[ignore]` PostgreSQL repo 测试。只证 DDL、导入与恢复在稳定版 PG 上成立，不代表 51 个旧 SQLite repo 已切 PG |
 | C12b | `pg-integration` | yes | rust | 聚焦的 PostgreSQL 真实跑测（issue #545 阶段 3）：`postgres:19.0` service 上经 `scripts/pg_apply_migrations.sh` 应用 M010-M024 方言迁移（幂等重跑）并以 `APPLY_ASSERTS=1` 回放 `pg_migration_asserts*.sql`，再用 `WXLIKE_TEST_PG_URL` 跑 `ci/jobs/build/pg_platform_tests.sh`（crates/platform 的 `postgres_`/`pg_` 测试，0 个测试执行即失败）。与重型 `pg-migration`（另含全量数据导入与 pg_dump/psql 恢复演练、条件 `rust && full_tier`）互补：本作业仅受 rust 域标志驱动，常规 crates 变更（含 push quick 层）也跑 |
@@ -53,8 +54,8 @@ since 2026-11-05 that is only `PAYMENT-CALLBACK-REPLAY`; the other gaps stay
   own `Cargo.toml` only selects that package.
 - CI metadata (`ci/**`, `.github/**`, `integration-requests/**`) selects the
   `ci` target only. Editing a policy script or a test must not pay for the
-  Rust/UI/desktop matrix; `test_ci.py` runs in the `audit` job when CI
-  metadata or Rust changes select it.
+  Rust/UI/desktop matrix; `test_ci.py` runs in the `audit-python` job when CI
+  metadata or Rust changes select it（Rust/cargo 重审计在 `audit-rust`，仅 rust 域）。
 - Unrecognised non-documentation files also force `full=true`. New top-level
   directories are not silently skipped.
 - Documentation-only changes select nothing; `gate` passes with an explicit
@@ -113,8 +114,9 @@ Slow jobs gated to the full tier: `native`, `doc`, `wasm`, `wasm-browser`,
 `performance`, and `coverage`. Under the default coarse PR gate these open whenever
 their domain flags (`rust`/`ci`/`ui`/`desktop`/`contract`) are true; on the PR fast
 lane (`full_tier=false`) they are skipped as explained path-selected skips. `fmt`,
-`clippy`, `test`, `contract`, `audit`, `unwrap`, `ui`, `web-v2`, `mobile-android`,
-and `gate` run on their own domain conditions (or unconditionally for `gate`).
+`clippy`, `test`, `contract`, `audit-python`, `audit-rust`, `unwrap`, `ui`,
+`web-v2`, `mobile-android`, and `gate` run on their own domain conditions (or
+unconditionally for `gate`).
 
 `concurrency.cancel-in-progress: true` is set on `ci`, `security`, and
 `audit`: a superseded push is cancelled instead of burning a full pipeline.
@@ -157,7 +159,8 @@ fail-safe full：
 `wasm`、`wasm-browser`、`pg-migration`、`coverage`、`image`、`ingest-image`、`e2e`、
 `performance`、`desktop`、`desktop-package`。
 
-**仍运行**：`fmt`、改动包 `clippy`/`test`、`contract`、`audit`、`unwrap`、
+**仍运行**：`fmt`、改动包 `clippy`/`test`、`contract`、`audit-python`（纯 Python
+守卫，rust 或 ci 域）与 `audit-rust`（cargo 重审计，rust 域）、`unwrap`、
 `pg-integration`（rust 变更时）、`ui`/`web-v2`/`mobile-android` 等按既有域标志或
 无条件运行的作业，以及恒跑的 `gate`。
 
@@ -210,7 +213,9 @@ fail-safe full：
   historical lesson — a 1.7 GB SDK cache entry crowded out Rust target entries
   under the 10 GB quota — is retained here so the cache policy is not re-litigated.
   The surviving native mobile jobs (`mobile-android`, `mobile-ios`) use Rust
-  target caches only and do not cache a Flutter SDK.
+  target caches only and do not cache a Flutter SDK; `mobile-android` additionally
+  caches the Gradle User Home via `gradle/actions/setup-gradle@v4` (see the
+  Gradle bullet below).
 - **Six jobs deliberately do not cache their target directory**: `perf`
   (588 MB), `e2e` (588 MB), `wasm` (246 MB), `clippy` (445 MB), `doc` (445 MB)
   and `security-regression` (485 MB) — 2.8 GB. The first
@@ -227,9 +232,25 @@ fail-safe full：
   every intermediate build stage, which accumulated 17 `buildkit-blob-*`
   entries / 0.78 GB; `mode=min` keeps only the final image layers.
 - Node caches use `apps/desktop-web/package-lock.json` (the retired `ui/package-lock.json` is gone)
-  for the `web-v2` job; `packages/mini-sdk` has no dependencies, so no npm
-  cache or lockfile is claimed for it). No Gradle cache is configured yet, so
-  no claim is made about Gradle reproducibility.
+  for the `web-v2`, `desktop`, `desktop-package` and `desktop-release` jobs;
+  `packages/mini-sdk` has no dependencies, so no npm cache or lockfile is claimed
+  for it. **Intentional npm-cache exception（有意不启用 npm 缓存）:** `mobile-android` and `mobile-ios`
+  only run `node scripts/mobile/verify-bindings.mjs --skip-build`, which imports
+  Node built-ins only (`fs`/`os`/`path`/`child_process`/`url`); there is no
+  `package.json`/`package-lock.json` under `apps/mobile-android` or
+  `apps/mobile-ios` and neither job runs `npm ci`. They deliberately do **not**
+  set `cache: npm` — enabling it without a lockfile would warn or fail. This is
+  pinned by `ci/jobs/tests/test_ci_cache_cleanup.py`.
+- Gradle cache: the `mobile-android` job uses `gradle/actions/setup-gradle@v4`
+  (40-hex SHA pinned in `policy/action-pins.json`) right after `setup-java`,
+  caching the Gradle User Home (`~/.gradle/caches` and wrapper state) with a key
+  derived from the Gradle build files and wrapper version; the action writes on
+  the default branch and restores read-only on PRs. It is cache-only: the
+  `testDebugUnitTest` and `assembleDebug` steps and their assertions are
+  unchanged. The 10 GB repository cache quota above applies to Gradle entries
+  too — prefer evicting stale entries over disabling the cache. The handwritten
+  `.github/workflows/mobile-apk.yml` release workflow does not use this action
+  yet (its `push: main` trigger is path-filtered; see the required-checks section).
 - Every `uses:` is pinned to a 40-hex commit in `policy/action-pins.json`;
   `check_pins.py` also verifies the SHA is one of the policy's approved SHAs for
   that repository. `docker://` images must use `@sha256:`. npm tools such as
@@ -258,7 +279,15 @@ The same file names the protected environments: `production-release` for
 environment for the deleted Flutter `android-release`/`ios-release` jobs was
 removed in P2-8; native Android signing is handled by
 `.github/workflows/mobile-apk.yml` (fixed release keystore, certificate
-assertions `CN=WxLike` / anti-assertion `CN=Android Debug`).
+assertions `CN=WxLike` / anti-assertion `CN=Android Debug`). Its `push: main`
+trigger is path-filtered to the real APK inputs (`apps/mobile-android/**`,
+`crates/**`, `Cargo.toml`/`Cargo.lock`, `rust-toolchain*`, `.cargo/**`,
+`scripts/mobile/**`, and the workflow file itself); docs-only pushes
+(`docs/**`, root `*.md`, `design/**`, …) no longer start the APK build, while
+`workflow_dispatch` stays available. `server/**`, `apps/mobile-ios/**`,
+`scripts/qa/android-arch-guard.sh` and `ci/jobs/mobile-android/**` were checked
+and deliberately excluded (the workflow is self-contained and does not consume
+them).
 
 ## Composition
 
@@ -294,7 +323,7 @@ python tests/perf/run.py --server-bin target/debug/wxlike-server \
 ```
 
 The Python scripts use only the standard library. `compose.py` uses PyYAML,
-which is installed in CI by the `audit` job. `--check-live` additionally
+which is installed in CI by the `audit-python` job. `--check-live` additionally
 requires `.github/workflows` to be byte-identical to the composed output; G00
 runs it after applying the files (the daily job only runs `--check`).
 

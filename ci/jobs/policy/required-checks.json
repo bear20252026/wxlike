@@ -22,7 +22,8 @@
     "pg-migration",
     "pg-integration",
     "performance",
-    "audit",
+    "audit-python",
+    "audit-rust",
     "coverage",
     "unwrap",
     "gate"
