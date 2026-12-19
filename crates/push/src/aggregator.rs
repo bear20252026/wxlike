@@ -721,10 +721,10 @@ mod tests {
     fn test_hook(
         cancel: std::sync::Arc<tokio::sync::Notify>,
     ) -> std::sync::Arc<AggregatingDispatchHook> {
-        let inner = std::sync::Arc::new(DispatchHook::new(
+        let inner = DispatchHook::new(
             std::sync::Arc::new(StubDeviceDirectory),
             std::sync::Arc::new(crate::NoopProvider::new()),
-        ));
+        );
         std::sync::Arc::new(AggregatingDispatchHook {
             inner,
             rules: std::sync::Arc::new(StubMuteRules),
