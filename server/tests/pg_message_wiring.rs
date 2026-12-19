@@ -17,11 +17,8 @@
 //! `server/tests/*_api.rs`（history_search_api / conversations_archive_api /
 //! mailbox_mirror / seq_concurrency_api 等）在 `test (ubuntu/windows)` 覆盖。
 
-use std::sync::Arc;
-
 use wxlike_message::{
-    ConversationFilter, ConversationScope, MessageStore, MessageStorePort, OwnerType,
-    PgMessageStore,
+    ConversationFilter, ConversationScope, MessageStorePort, OwnerType, PgMessageStore,
 };
 use wxlike_platform::storage::StorageProfile;
 use wxlike_server::message_backend::{
@@ -167,8 +164,7 @@ async fn postgres_conversations_list_via_port() {
         .expect("set archived");
 
     let backend = MessageBackend::Postgres { url: url.clone() };
-    let dummy_sqlite = Arc::new(MessageStore::open(None).expect("dummy in-memory sqlite"));
-    let port = build_message_read_port(&backend, dummy_sqlite)
+    let port = build_message_read_port(&backend, None)
         .await
         .expect("build PG read port");
 

@@ -249,11 +249,22 @@ impl MessageStorePort for MessageStore {
         after: Option<&'a ConversationCursor>,
         limit: usize,
     ) -> MessageStorePortFuture<'a, ConversationPage> {
+        let store = self.clone();
         let user = user.to_owned();
+        let scope_owned = match scope {
+            ConversationScope::All => None,
+            ConversationScope::Only(ids) => Some(ids.to_vec()),
+        };
         let after = after.cloned();
         Box::pin(async move {
-            MessageStore::conversations(self, &user, scope, filter, after.as_ref(), limit)
-                .map_err(Into::into)
+            run_sqlite_blocking(store, move |s| {
+                let scope = match scope_owned.as_deref() {
+                    None => ConversationScope::All,
+                    Some(ids) => ConversationScope::Only(ids),
+                };
+                MessageStore::conversations(s, &user, scope, filter, after.as_ref(), limit)
+            })
+            .await
         })
     }
 }
