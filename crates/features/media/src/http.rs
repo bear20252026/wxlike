@@ -671,9 +671,8 @@ async fn restore_backup_keys(
         let path = service.stage_backup_object(&user_id, &object_id)?;
         let result = service.restore_backup_keys(&user_id, &id, &path);
         // 暂存文件清理是 best-effort：删除失败不改变恢复结果，残留交给缓存回收。
-        match std::fs::remove_file(&path) {
-            Ok(_) => {}
-            Err(_) => {}
+        if let Err(err) = std::fs::remove_file(&path) {
+            tracing::debug!(error = %err, "恢复备份后清理暂存文件失败");
         }
         result
     })
