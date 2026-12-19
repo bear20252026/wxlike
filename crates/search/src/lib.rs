@@ -264,10 +264,11 @@ impl SearchIndex {
         if conv_filter.iter().any(|c| c.is_empty()) {
             return Err(anyhow::anyhow!("conv_filter contains an empty conv id"));
         }
-        // 统一走 NormalizedQuery::parse：小写折叠、限长、控制字符拒绝、
-        // 纯标点/空 token 拒绝（绝不退化成无 token 全表查询）。
-        let normalized = NormalizedQuery::parse(query).map_err(anyhow::Error::from)?;
-        let tokens = normalized.tokens();
+        // 统一走 NormalizedQuery::parse 做限长、控制字符拒绝、空 token 校验；
+        // 但 Tantivy 的 ngram 词项按原文大小写建索引（历史行为），所以查询
+        // 仍用原文切词，避免把 "AND" 小写后匹配不到既有大写词项。
+        let _normalized = NormalizedQuery::parse(query).map_err(anyhow::Error::from)?;
+        let tokens = crate::query::tokenize(query);
         if tokens.is_empty() {
             return Err(anyhow::anyhow!("empty search tokens rejected"));
         }
@@ -278,7 +279,7 @@ impl SearchIndex {
         // tantivy 0.27：TopDocs 结构体本身不再实现 Collector——
         // 构建器链上 order_by_score() 返回匿名 impl Collector（fruit 形状不变）
         let top = searcher.search(
-            &self.boolean_query(tokens, conv_filter),
+            &self.boolean_query(&tokens, conv_filter),
             &TopDocs::with_limit(limit.clamp(1, 100)).order_by_score(),
         )?;
         top.into_iter()
