@@ -21,7 +21,10 @@
    ``tokio::spawn``  detached 任务**（文件内 ``tokio::spawn`` 只允许出现在 worker
    工厂一处）。
 
-只做文本/结构扫描，不跑 cargo、不编译。退出码：0 干净 / 1 有违规 / 2 守卫自身异常。
+扫描只看真实生产代码的调用形态：注释 / 字符串 / ``#[cfg(test)]`` 测试项会先被
+遮蔽，避免注释讨论或测试文本误报/掩盖；``use tokio::spawn;`` 后的裸 ``spawn(...)``
+与 ``package = "..."`` 重命名别名同样按真实调用/真实包名识别。只做文本/结构扫描，
+不跑 cargo、不编译。退出码：0 干净 / 1 有违规 / 2 守卫自身异常。
 
 用法：
     python3 scripts/wallet_layering_guard.py            # 扫本仓库
@@ -34,11 +37,13 @@ import argparse
 import pathlib
 import re
 import sys
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # 源码层禁边：key = 被扫描的生产源码目录（相对仓库根），value = 该目录生产源码里
-# 禁止出现的 crate 引用片段。与 dep_graph_guard.FORBIDDEN_EDGES 的资金链路约束对齐。
+# 禁止出现的 crate 引用片段（Rust 标识符形式，下划线）。与 dep_graph_guard 的
+# 资金链路约束对齐。
 # 注意：platform -> commerce 是 RFC 规划的**目标方向**（未来余额域经 commerce 编排），
 # 当前尚未接线，故不在此禁止；这里只锁“跳过 commerce 直连 ledger”与反向依赖。
 SOURCE_FORBIDDEN: dict[str, tuple[str, ...]] = {
@@ -56,6 +61,8 @@ OFFLOAD_HANDLERS: tuple[str, ...] = (
     "provider_callback",
     "payment_webhook",
 )
+# run_sweep 是后台 sweep 入口，同样必须逐函数体校验 spawn_blocking（#656 补登记）。
+OFFLOAD_FNS: tuple[str, ...] = OFFLOAD_HANDLERS + ("run_sweep",)
 MIN_OFFLOAD_CALLS = 5  # 4 个 HTTP 入口 + run_sweep
 
 # 后台 worker 工厂的稳定签名：返回句柄 Vec，生命周期由组合根/Stack 托管。
@@ -65,18 +72,141 @@ WORKER_FACTORY_SIGNATURE = (
 )
 
 # 匹配真正的 Rust 路径/use 引用（词边界），避免误报注释里的架构讨论。
-_CRATE_REF_RE = re.compile(r"\bwxlike_(?:platform|ledger|commerce)\b")
 _SPAWN_BLOCKING_RE = re.compile(r"tokio::task::spawn_blocking\s*\(")
 _TOKIO_SPAWN_RE = re.compile(r"\btokio::spawn\s*\(")
 _TOP_FN_RE = re.compile(
     r"^(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\b", re.MULTILINE
 )
 
+# 字符串 / 字符字面量（先于注释遮蔽，避免字符串内的 // 被当成注释）。
+_STRING_LITERAL_RE = re.compile(
+    r'r#*"[\s\S]*?"#*'  # 原始字符串 r"..." / r#"..."#
+    r'|"(?:\\.|[^"\\\n])*"'  # 普通字符串（转义符优先，不跨物理行）
+    r"|'(?:\\[nrt0\\'\"]|\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F]+\}|[^'\\\n])'"
+)
+_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_CFG_TEST_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_USE_SPAWN_SIMPLE_RE = re.compile(
+    r"use\s+tokio\s*::\s*spawn\s*(?:as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;"
+)
+_USE_SPAWN_BRACE_RE = re.compile(r"use\s+tokio\s*::\s*\{([^}]*)\}\s*;")
 
-def _strip_line_comment(line: str) -> str:
-    """去掉行尾 ``//`` 注释（不处理字符串内的 ``//``；本守卫扫描的目录无此形状）。"""
-    idx = line.find("//")
-    return line[:idx] if idx >= 0 else line
+
+def _blank_preserve_newlines(span: str) -> str:
+    """把区间内除换行外的字符替换为空格，保持行号/列偏移稳定。"""
+    return "".join("\n" if ch == "\n" else " " for ch in span)
+
+
+def _mask_block_comments(text: str) -> str:
+    """遮蔽块注释（Rust 块注释允许嵌套），保留换行。"""
+    chars = list(text)
+    n = len(chars)
+    i = 0
+    while i < n - 1:
+        if chars[i] == "/" and chars[i + 1] == "*":
+            depth = 1
+            chars[i] = chars[i + 1] = " "
+            j = i + 2
+            while j < n and depth > 0:
+                if chars[j] == "/" and j + 1 < n and chars[j + 1] == "*":
+                    depth += 1
+                    chars[j] = chars[j + 1] = " "
+                    j += 2
+                elif chars[j] == "*" and j + 1 < n and chars[j + 1] == "/":
+                    depth -= 1
+                    chars[j] = chars[j + 1] = " "
+                    j += 2
+                else:
+                    if chars[j] != "\n":
+                        chars[j] = " "
+                    j += 1
+            i = j
+        else:
+            i += 1
+    return "".join(chars)
+
+
+def _mask_cfg_test_items(text: str) -> str:
+    """遮蔽 ``#[cfg(test)]`` 标注的下一个项（fn/mod/impl/use 等）整体。
+
+    注释/字符串已先行遮蔽，故此处花括号配对不会被字符串里的 ``{`` 干扰。
+    从后往前替换，避免索引位移。
+    """
+    spans: list[tuple[int, int]] = []
+    for match in _CFG_TEST_ATTR_RE.finditer(text):
+        start = match.start()
+        j = match.end()
+        n = len(text)
+        # 跳过属性与可能的后续属性（如 #[test]），定位项体的第一个 { 或声明 ;。
+        while j < n and text[j] not in "{};":
+            j += 1
+        if j >= n:
+            continue
+        if text[j] == ";":
+            end = j + 1
+        else:
+            depth = 0
+            k = j
+            while k < n:
+                if text[k] == "{":
+                    depth += 1
+                elif text[k] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        k += 1
+                        break
+                k += 1
+            end = k
+        spans.append((start, end))
+    for start, end in sorted(spans, reverse=True):
+        text = text[:start] + _blank_preserve_newlines(text[start:end]) + text[end:]
+    return text
+
+
+def mask_rust_source(text: str) -> str:
+    """返回遮蔽注释/字符串/``#[cfg(test)]`` 测试项后的源码（等长、保留换行）。
+
+    只遮蔽明确的注释、字面量与测试项区间，其余生产代码原样保留，避免把真实
+    跨层引用或 spawn 调用一并抹掉（“掩盖”）。
+    """
+    text = _STRING_LITERAL_RE.sub(
+        lambda m: _blank_preserve_newlines(m.group(0)), text
+    )
+    text = _mask_block_comments(text)
+    text = _LINE_COMMENT_RE.sub(lambda m: _blank_preserve_newlines(m.group(0)), text)
+    text = _mask_cfg_test_items(text)
+    return text
+
+
+def _cargo_dep_source_idents(manifest_path: pathlib.Path, forbidden_real: set[str]) -> set[str]:
+    """解析 Cargo.toml 依赖表，返回解析到禁边真实包名的源码标识符集合。
+
+    覆盖 ``key = "version"``（key 即真实包名）与 ``key = { package = "real" }``
+    重命名（源码里只能用别名 key，下划线形式）。dev/build/target 依赖表也纳入
+    别名发现：生产 ``src`` 若引用了禁边 crate，无论它登记在哪张依赖表都算越层。
+    """
+    if not manifest_path.is_file():
+        return set()
+    data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    tables: list[dict] = [
+        data.get("dependencies", {}) or {},
+        data.get("dev-dependencies", {}) or {},
+        data.get("build-dependencies", {}) or {},
+    ]
+    for target_table in (data.get("target", {}) or {}).values():
+        if isinstance(target_table, dict):
+            tables.append(target_table.get("dependencies", {}) or {})
+            tables.append(target_table.get("dev-dependencies", {}) or {})
+            tables.append(target_table.get("build-dependencies", {}) or {})
+
+    idents: set[str] = set()
+    for table in tables:
+        for key, spec in table.items():
+            real = spec.get("package") if isinstance(spec, dict) else key
+            if real in forbidden_real:
+                idents.add(key.replace("-", "_"))
+                idents.add(real.replace("-", "_"))
+    return idents
 
 
 def scan_source_edges(root: pathlib.Path) -> list[str]:
@@ -87,19 +217,31 @@ def scan_source_edges(root: pathlib.Path) -> list[str]:
         if not src_dir.is_dir():
             # 自测夹具可能只建了部分目录；真实仓库三个目录都在。
             continue
+        manifest = src_dir.parent / "Cargo.toml"
+        # 源码标识符 -> 禁边规范 crate（Rust 下划线形式）；含 Cargo.toml package=
+        # 重命名别名，命中别名时消息同时给出真实包名，避免只报别名掩盖真实越层。
+        ident_to_canonical: dict[str, str] = {}
+        for crate in forbidden:
+            ident_to_canonical[crate] = crate
+            for alias in _cargo_dep_source_idents(
+                manifest, {crate.replace("_", "-")}
+            ):
+                ident_to_canonical.setdefault(alias, crate)
         for path in sorted(src_dir.rglob("*.rs")):
             if not path.is_file():
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for lineno, raw_line in enumerate(text.splitlines(), start=1):
-                code = _strip_line_comment(raw_line)
+            masked = mask_rust_source(path.read_text(encoding="utf-8", errors="replace"))
+            for lineno, raw_line in enumerate(masked.splitlines(), start=1):
+                code = raw_line
                 if not code.strip():
                     continue
-                for crate in forbidden:
-                    if re.search(rf"\b{re.escape(crate)}\b", code):
+                for ident in sorted(ident_to_canonical):
+                    if re.search(rf"\b{re.escape(ident)}\b", code):
+                        canonical = ident_to_canonical[ident]
+                        label = ident if ident == canonical else f"{ident}（解析为 {canonical}）"
                         violations.append(
                             f"{path.relative_to(root)}:{lineno}: "
-                            f"禁止的跨层源码引用 `{crate}`（单向分层："
+                            f"禁止的跨层源码引用 `{label}`（单向分层："
                             f"commerce→ledger、platform 不得直连 ledger、"
                             f"ledger 不得反向依赖）"
                         )
@@ -122,6 +264,35 @@ def top_level_fn_span(text: str, name: str) -> str | None:
     return text[match.start():end]
 
 
+def _tokio_spawn_aliases(text: str) -> set[str]:
+    """收集 ``use tokio::spawn;`` / ``use tokio::spawn as x;`` / 花括号导入的本地别名。"""
+    aliases: set[str] = set()
+    for match in _USE_SPAWN_SIMPLE_RE.finditer(text):
+        aliases.add(match.group(1) or "spawn")
+    for match in _USE_SPAWN_BRACE_RE.finditer(text):
+        for part in match.group(1).split(","):
+            part = part.strip()
+            if part == "spawn":
+                aliases.add("spawn")
+            elif part.startswith("spawn "):
+                renamed = re.match(r"spawn\s+as\s+([A-Za-z_][A-Za-z0-9_]*)", part)
+                if renamed:
+                    aliases.add(renamed.group(1))
+    return aliases
+
+
+def _tokio_spawn_call_count(text: str) -> int:
+    """统计真实 ``tokio::spawn`` 调用点：全限定形式 + 导入别名后的裸调用。
+
+    裸 ``spawn(`` 用 ``(?<!::)`` 排除 ``tokio::spawn(`` 子串重复计数；
+    ``spawn_blocking(`` / ``spawn_sweep(`` 因词边界不会被误匹配。
+    """
+    count = len(_TOKIO_SPAWN_RE.findall(text))
+    for alias in _tokio_spawn_aliases(text):
+        count += len(re.findall(rf"(?<!::)\b{re.escape(alias)}\s*\(", text))
+    return count
+
+
 def scan_commerce_mount(root: pathlib.Path) -> list[str]:
     """校验 commerce_mount.rs 的 offload 与 worker 生命周期不变量。"""
     violations: list[str] = []
@@ -129,7 +300,8 @@ def scan_commerce_mount(root: pathlib.Path) -> list[str]:
     if not mount.is_file():
         return [f"{COMMERCE_MOUNT_REL}: 缺少 commerce 组合根挂载文件"]
 
-    text = mount.read_text(encoding="utf-8", errors="replace")
+    # 先遮蔽注释/字符串/测试项，只对真实生产代码做调用形态计数与函数体切片。
+    text = mask_rust_source(mount.read_text(encoding="utf-8", errors="replace"))
 
     offload_calls = len(_SPAWN_BLOCKING_RE.findall(text))
     if offload_calls < MIN_OFFLOAD_CALLS:
@@ -145,20 +317,20 @@ def scan_commerce_mount(root: pathlib.Path) -> list[str]:
             f"`Vec<tokio::task::JoinHandle<()>>` 由 Stack 托管生命周期"
         )
 
-    spawn_count = len(_TOKIO_SPAWN_RE.findall(text))
+    spawn_count = _tokio_spawn_call_count(text)
     if spawn_count != 1:
         violations.append(
             f"{COMMERCE_MOUNT_REL}: tokio::spawn 出现 {spawn_count} 处，"
             f"只允许 worker 工厂 1 处（禁止按请求 detached spawn）"
         )
 
-    for handler in OFFLOAD_HANDLERS:
-        body = top_level_fn_span(text, handler)
+    for fn_name in OFFLOAD_FNS:
+        body = top_level_fn_span(text, fn_name)
         if body is None:
-            violations.append(f"{COMMERCE_MOUNT_REL}: 缺少入口函数 `{handler}`")
+            violations.append(f"{COMMERCE_MOUNT_REL}: 缺少入口函数 `{fn_name}`")
         elif "spawn_blocking" not in body:
             violations.append(
-                f"{COMMERCE_MOUNT_REL}: `{handler}` 的同步域调用必须经 "
+                f"{COMMERCE_MOUNT_REL}: `{fn_name}` 的同步域调用必须经 "
                 f"spawn_blocking 进阻塞池（ADR-28）"
             )
 

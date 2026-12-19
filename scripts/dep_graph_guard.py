@@ -14,7 +14,8 @@
    事件经 `trait EventSink` 反向注入（见 platform/lib.rs）。
 3. `orphan`（基线只降）：无生产入边的成员视为孤儿候选。合法叶子（独立入口
    bin / FFI / 被排除的 ui 等）登记在 `baseline.json`；**新增**孤儿（不在基线）
-   → 违规。基线只许收紧：移除一个孤儿后不许再悄悄加回来。
+   → 违规；基线中已删除成员或已不再是孤儿的**过期条目**同样违规（反向校验，
+   基线只许收紧：移除一个孤儿后不许再悄悄加回来，也不许保留失效条目）。
 4. `unwired`（第三轮审计 2026-11-17：测而未接）：有测试的成员 crate，若不在
    任何**生产入口**（server/admin/cli/mcp/ffi/sfu + 工作区外的桌面宿主 ui）
    的生产依赖闭包内，就是「孤岛」——测试全绿但没有任何线上路径用到它。
@@ -47,7 +48,7 @@ WIRING_BASELINE = ROOT / "scripts" / "wiring-baseline.json"
 # issue #571 方向 1：FFI 生产依赖闭包零 axum/服务端 crate（静态守卫，随依赖图守卫一起跑）。
 FFI_NO_AXUM_GUARD = ROOT / "scripts" / "check-ffi-no-axum.py"
 
-# 分层方向硬约束：key 不许在生产依赖里出现 value。
+# 分层方向硬约束（黑名单）：key 不许在生产依赖里出现 value。
 FORBIDDEN_EDGES = {
     # 业务数据面不许依赖传输层，事件经 trait EventSink 反向注入（见 platform/lib.rs）。
     "wxlike-platform": {"wxlike-net", "wxlike-ledger"},
@@ -57,52 +58,19 @@ FORBIDDEN_EDGES = {
     # 跳过 commerce 直连 ledger（跨层直连会让余额域绕过订单/红包编排）。
     "wxlike-commerce": {"wxlike-platform"},
     "wxlike-ledger": {"wxlike-commerce", "wxlike-platform"},
-    # #639 客户端核心 / 共享契约 / 客户端传输的反向依赖禁边。
-    # 2026-12-19 用纯 tomllib 静态解析全部 workspace Cargo.toml 核实：下列边当前
-    # 均不存在（只锁方向、不破坏现有图）；客户端核心当前仅依赖 wxlike-types/cmd/limits，
-    # 客户端传输当前仅依赖 wxlike-core/wxlike-wire，共享契约 wxlike-types 是零内部依赖叶子。
-    # 核心层不得反向依赖服务端组合根、FFI、UI、服务端业务/持久/传输层与其它客户端外壳。
-    "wxlike-client-core": {
-        # 服务端组合根 / 入口 / FFI
-        "wxlike-server", "wxlike-admin", "wxlike-cli", "wxlike-mcp", "wxlike-sfu", "wxlike-ffi",
-        # 服务端业务编排 / 持久 / 传输 / 网关
-        "wxlike-platform", "wxlike-commerce", "wxlike-ledger", "wxlike-persistence",
-        "wxlike-mq", "wxlike-net", "wxlike-http-auth", "wxlike-api", "wxlike-service-catalog",
-        # 其它客户端外壳与客户端传输轨
-        "wxlike-client", "wxlike-client-native", "wxlike-client-web", "wxlike-transport-client",
-        # 重型特性 / 媒体实时 / 服务端共享核心
-        "wxlike-rtc", "wxlike-video", "wxlike-vision", "wxlike-translation", "wxlike-push",
-        "wxlike-message", "wxlike-search", "wxlike-report", "wxlike-risk", "wxlike-moderation",
-        "wxlike-favorites", "wxlike-dpage", "wxlike-container", "wxlike-miniapps", "wxlike-media",
-        "wxlike-identity", "wxlike-relations", "wxlike-security", "wxlike-content",
-        "wxlike-discovery", "wxlike-core", "wxlike-ui",
-    },
-    # 共享契约叶子：不得依赖任何其它 workspace crate（当前零内部生产依赖）。
-    "wxlike-types": {
-        "wxlike-admin", "wxlike-api", "wxlike-cli", "wxlike-client", "wxlike-client-core",
-        "wxlike-client-native", "wxlike-client-web", "wxlike-cmd", "wxlike-commerce",
-        "wxlike-container", "wxlike-content", "wxlike-core", "wxlike-discovery", "wxlike-dpage",
-        "wxlike-favorites", "wxlike-ffi", "wxlike-http-auth", "wxlike-identity", "wxlike-ledger",
-        "wxlike-limits", "wxlike-mcp", "wxlike-media", "wxlike-message", "wxlike-miniapps",
-        "wxlike-moderation", "wxlike-mq", "wxlike-net", "wxlike-persistence", "wxlike-platform",
-        "wxlike-push", "wxlike-relations", "wxlike-report", "wxlike-risk", "wxlike-rtc",
-        "wxlike-search", "wxlike-security", "wxlike-server", "wxlike-service-catalog", "wxlike-sfu",
-        "wxlike-translation", "wxlike-transport-client", "wxlike-video", "wxlike-vision",
-        "wxlike-wire",
-    },
-    # 纯客户端传输层：只允许向下依赖 wxlike-core/wxlike-wire；不得反向依赖服务端、
-    # FFI/UI、业务编排或客户端外壳/核心。
-    "wxlike-transport-client": {
-        "wxlike-server", "wxlike-admin", "wxlike-cli", "wxlike-mcp", "wxlike-sfu", "wxlike-ffi",
-        "wxlike-platform", "wxlike-commerce", "wxlike-ledger", "wxlike-persistence", "wxlike-mq",
-        "wxlike-http-auth", "wxlike-api", "wxlike-service-catalog", "wxlike-net",
-        "wxlike-client", "wxlike-client-native", "wxlike-client-web", "wxlike-client-core",
-        "wxlike-rtc", "wxlike-video", "wxlike-vision", "wxlike-translation", "wxlike-push",
-        "wxlike-message", "wxlike-search", "wxlike-report", "wxlike-risk", "wxlike-moderation",
-        "wxlike-favorites", "wxlike-dpage", "wxlike-container", "wxlike-miniapps", "wxlike-media",
-        "wxlike-identity", "wxlike-relations", "wxlike-security", "wxlike-content",
-        "wxlike-discovery", "wxlike-ui",
-    },
+}
+
+# 客户端共享层白名单（#656 由旧的巨型黑名单收敛为精确白名单）：key 只允许依赖
+# value 集合内的 workspace 成员；集合外的任何生产内部依赖都判违规。白名单比枚举
+# 全部“禁止对象”更可维护，且新增内部依赖时必须显式登记（fail-closed）。
+# 2026-12-20 用纯 tomllib 静态解析三个 crate 的 Cargo.toml 生产 [dependencies] 核实：
+# - wxlike-types 是零内部依赖的共享契约叶子（wxlike-client 仅在 dev-dependencies）；
+# - wxlike-client-core 仅依赖 wxlike-types / wxlike-cmd / wxlike-limits；
+# - wxlike-transport-client 仅依赖 wxlike-core / wxlike-wire。
+ALLOWED_EDGES: dict[str, frozenset[str]] = {
+    "wxlike-types": frozenset(),
+    "wxlike-client-core": frozenset({"wxlike-types", "wxlike-cmd", "wxlike-limits"}),
+    "wxlike-transport-client": frozenset({"wxlike-core", "wxlike-wire"}),
 }
 
 # 入口 crate：天然没有生产入边，但不算孤儿（它们是组合根/独立产物）。
@@ -155,8 +123,19 @@ def build_graph(meta: dict):
             # 只算生产依赖；dev/build 依赖（kind != normal）不参与分层与环判定。
             if d.get("kind") not in (None, "normal"):
                 continue
-            if d["name"] in names:
-                adj[p["name"]].add(d["name"])
+            # cargo metadata 中 name 是真实包名、rename 是 Cargo.toml 别名
+            # （foo = { package = "bar" } → name="bar", rename="foo"）。
+            # 兼容合成夹具/旧 schema 把别名放进 name 的情况：任一命中 workspace 成员
+            # 即按真实成员名建边，FORBIDDEN/ALLOWED 禁止边一律用真实 package 名匹配。
+            dep_name = d.get("name")
+            rename = d.get("rename")
+            if dep_name in names:
+                real_name = dep_name
+            elif rename in names:
+                real_name = rename
+            else:
+                continue
+            adj[p["name"]].add(real_name)
     return names, adj, manifests
 
 
@@ -212,11 +191,19 @@ def external_entry_deps(names) -> set[str]:
 
         for table in dep_tables:
             for dep_name, spec in table.items():
-                if dep_name not in names:
+                # foo = { package = "bar" } 时真实包名是 package= 的值（bar），
+                # dep_name 只是 Cargo.toml 别名 key；无 package= 时 key 即真实包名。
+                # 按真实包名匹配 workspace 成员，避免重命名别名导致入口接线漏检。
+                real_name = (
+                    spec.get("package")
+                    if isinstance(spec, dict) and spec.get("package")
+                    else dep_name
+                )
+                if real_name not in names:
                     continue
                 path = spec.get("path") if isinstance(spec, dict) else None
                 if path:
-                    deps.add(dep_name)
+                    deps.add(real_name)
     return deps
 
 
@@ -284,6 +271,28 @@ def check_wiring(unwired: dict[str, int], ledger: dict) -> list[str]:
     return findings
 
 
+def check_orphan_baseline(orphans: set[str], names: set[str], baseline: set[str]) -> list[str]:
+    """孤儿基线只许收紧：基线中已删除成员或已不再是孤儿的条目必须报错。
+
+    旧实现只查 ``orphans - baseline``（新增孤儿），基线里的过期条目（成员被删、
+    或已被生产依赖接入而不再是孤儿）会被静默保留；这里补齐反向校验，与
+    :func:`check_wiring` 的陈旧 SEAM 检查对称。
+    """
+    findings: list[str] = []
+    for n in sorted(baseline):
+        if n not in names:
+            findings.append(
+                f"orphan-baseline: {n} 已不在 workspace 成员中，"
+                "基线条目应移除（基线只许收紧）"
+            )
+        elif n not in orphans:
+            findings.append(
+                f"orphan-baseline: {n} 已不是孤儿（有生产入边或成为入口），"
+                "基线条目应移除（基线只许收紧）"
+            )
+    return findings
+
+
 def check_ffi_no_axum(root: pathlib.Path = ROOT) -> str | None:
     """运行 FFI 零服务端依赖守卫；干净返回 None，否则返回可读的失败原因。
 
@@ -312,8 +321,10 @@ def main(argv=None) -> int:
     parser.add_argument("--update-wiring", action="store_true",
                         help="把当前孤岛集登记为 SEAM 基线（只许变小；新增条目须补 owner/task/close_when/evidence）")
     parser.add_argument("--wiring-baseline", help="SEAM 台账路径覆盖（自测隔离用）")
+    parser.add_argument("--orphan-baseline", help="孤儿基线路径覆盖（自测隔离用）")
     args = parser.parse_args(argv)
     wiring_path = pathlib.Path(args.wiring_baseline) if args.wiring_baseline else WIRING_BASELINE
+    orphan_path = pathlib.Path(args.orphan_baseline) if args.orphan_baseline else BASELINE
 
     try:
         meta = load_metadata(args.metadata)
@@ -328,16 +339,23 @@ def main(argv=None) -> int:
     for cyc in find_cycles(names, adj):
         findings.append("cycle: " + " -> ".join(cyc))
 
-    # 规则 2：分层方向
+    # 规则 2：分层方向（黑名单禁边 + 客户端共享层白名单）
     for src, forbidden in FORBIDDEN_EDGES.items():
         for dst in sorted(adj.get(src, set()) & forbidden):
             findings.append(f"layering: {src} -> {dst}（生产依赖违反分层方向）")
+    for src, allowed in ALLOWED_EDGES.items():
+        for dst in sorted(adj.get(src, set()) - allowed):
+            allowed_hint = "、".join(sorted(allowed)) if allowed else "无（叶子契约）"
+            findings.append(
+                f"layering: {src} -> {dst}（白名单外内部生产依赖；"
+                f"{src} 仅允许依赖：{allowed_hint}）"
+            )
 
-    # 规则 3：孤儿基线只降
+    # 规则 3：孤儿基线只降（新增孤儿报错；过期条目同样报错，见 check_orphan_baseline）
     orphans = find_orphans(names, adj)
     baseline = set()
-    if BASELINE.exists():
-        baseline = set(json.loads(BASELINE.read_text(encoding="utf-8")).get("orphans", []))
+    if orphan_path.exists():
+        baseline = set(json.loads(orphan_path.read_text(encoding="utf-8")).get("orphans", []))
 
     if args.update:
         if baseline and not orphans <= baseline:
@@ -354,6 +372,8 @@ def main(argv=None) -> int:
     new_orphans = sorted(orphans - baseline)
     for n in new_orphans:
         findings.append(f"orphan: {n} 无生产入边且不在基线（接线或登记 baseline）")
+    # 基线反向陈旧校验：成员已删除 / 已不再是孤儿的条目必须移除（基线只许收紧）。
+    findings.extend(check_orphan_baseline(orphans, names, baseline))
 
     # 规则 4：孤岛接线（测而未接必须显式登记 SEAM）
     try:

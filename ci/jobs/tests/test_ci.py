@@ -46,7 +46,8 @@ class PathSelectionTest(unittest.TestCase):
         self.policy = json.loads((JOBS / "policy" / "paths.json").read_text(encoding="utf-8"))
 
     def test_docs_only_selects_nothing(self):
-        result = select_targets.classify(["docs/guide.md", "design/ui-v2/a.png"], self.policy)
+        # design/** 已取消忽略（#656），这里用仍在 ignore 的 docs 与 LICENSE 夹具。
+        result = select_targets.classify(["docs/guide.md", "LICENSE"], self.policy)
         self.assertFalse(result["full"])
         self.assertFalse(any(result["targets"].values()))
 
@@ -204,7 +205,8 @@ class PathSelectionTest(unittest.TestCase):
 
     def test_docs_only_small_change_uses_quick_with_no_targets(self):
         # docs-only / ignored 小改动：tier quick、无目标；gate 也无需 deep 作业。
-        for files in (["docs/guide.md"], ["README.md", "design/ui-v2/a.png"]):
+        # design/** 已取消忽略（#656），第二组改用仍被忽略的 README.md + LICENSE。
+        for files in (["docs/guide.md"], ["README.md", "LICENSE"]):
             result = select_targets.classify(files, self.policy)
             result = select_targets.apply_tier(result, "pull_request", changed_lines=20)
             self.assertEqual(result["tier"], "quick", files)
@@ -385,23 +387,29 @@ class PathSelectionTest(unittest.TestCase):
         self.assertTrue(result["full"])
         self.assertTrue(result["workspace_full"])
 
-    def test_release_ledger_paths_select_no_ci_jobs(self):
-        """Remaining ignored ledger/audit-tool paths must not cost the full matrix.
+    def test_audit_third_party_design_paths_no_longer_ignored(self):
+        """#656：source-audit / third_party / design 不再被静默忽略。
 
-        ``security/**`` and ``tests/security/**`` were removed from ignore in
-        A2: they now match explicit full-matrix triggers (see
-        test_ci_select_hardening.py) instead of being silently skipped.
-        ``tools/source-audit/**`` and ``third_party/**`` stay ignored; the
-        un-filtered security workflow (SecurityWorkflowCoverageTest) covers
-        the source-audit tooling.
+        ``security/**`` 与 ``tests/security/**`` 早在 A2 移出 ignore 并进入
+        full_matrix_triggers；本次把 ``tools/source-audit/**``、``third_party/**``、
+        ``design/**`` 也移出 ignore。它们不匹配任何显式 target，按 select_targets
+        的 fail-safe 语义成为“未分类路径”并升级 full 矩阵（保守，不静默跳过）。
+        source-audit 工具本身仍由无过滤的 security workflow
+        （SecurityWorkflowCoverageTest）覆盖。
         """
+        for glob in ("tools/source-audit/**", "third_party/**", "design/**"):
+            self.assertNotIn(glob, self.policy["ignore"], glob)
         for path in (
             "tools/source-audit/sourceaudit/release.py",
             "third_party/reviews/registry.json",
+            "design/ui-v2/a.png",
         ):
             result = select_targets.classify([path], self.policy)
-            self.assertFalse(result["full"], path)
-            self.assertFalse(any(result["targets"].values()), path)
+            self.assertTrue(result["full"], path)
+            self.assertIn("unclassified", result["reason"], path)
+        # 全局 **/*.md 仍保留：design 下的 Markdown 不随 design/** 一起被取消忽略。
+        md_result = select_targets.classify(["design/ui-v2/README.md"], self.policy)
+        self.assertFalse(md_result["full"])
 
     def test_integration_requests_select_ci_only(self):
         result = select_targets.classify(["integration-requests/G17/G17-05.yaml"], self.policy)

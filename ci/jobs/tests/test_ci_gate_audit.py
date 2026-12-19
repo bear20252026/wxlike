@@ -154,9 +154,24 @@ class IfExprAstTest(unittest.TestCase):
         )
         self.assertTrue(self.gate.full_tier_is_top_level_or(ast))
 
-    def test_full_tier_nested_inside_or_arm_is_top_level_or_group(self):
-        # 根节点是 OR，full_tier 出现在任一 OR 臂子树内 → 顶层 OR 组。
+    def test_full_tier_under_and_in_or_arm_is_not_top_level_or(self):
+        # #656：根虽是 OR，但 full_tier 被包在某个 OR 臂的 AND 子树里
+        # （a || (b && full_tier)），它受 AND 门控，不是顶层 OR 析取项 → False。
         ast = self.gate.parse_if_expr("a == 'true' || (b == 'true' && full_tier == 'true')")
+        self.assertFalse(self.gate.full_tier_is_top_level_or(ast))
+
+    def test_full_tier_under_and_in_left_or_arm_is_not_top_level_or(self):
+        ast = self.gate.parse_if_expr("(a == 'true' && full_tier == 'true') || b == 'true'")
+        self.assertFalse(self.gate.full_tier_is_top_level_or(ast))
+
+    def test_full_tier_in_nested_or_arm_flattens_to_top_level_or(self):
+        # OR 结合律：嵌套 OR 臂里的 full_tier 等价于顶层 OR 析取项 → True。
+        ast = self.gate.parse_if_expr("a == 'true' || (b == 'true' || full_tier == 'true')")
+        self.assertTrue(self.gate.full_tier_is_top_level_or(ast))
+
+    def test_full_tier_direct_left_arm_with_and_right_arm_is_top_level_or(self):
+        # full_tier 本身是左侧直接 OR 分支，右侧 AND 不影响其顶层析取地位 → True。
+        ast = self.gate.parse_if_expr("full_tier == 'true' || (a == 'true' && b == 'true')")
         self.assertTrue(self.gate.full_tier_is_top_level_or(ast))
 
     def test_and_gate_with_full_tier_right_arm(self):
