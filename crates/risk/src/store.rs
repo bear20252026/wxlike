@@ -253,7 +253,7 @@ fn active_stats(events: &VecDeque<u64>, now_ms: u64, window_ms: u64) -> (usize, 
     for &t in events {
         if now_ms.saturating_sub(t) < window_ms {
             len += 1;
-            if oldest.map_or(true, |o| t < o) {
+            if oldest.is_none_or(|o| t < o) {
                 oldest = Some(t);
             }
         }

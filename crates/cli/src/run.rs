@@ -413,15 +413,16 @@ fn is_loopback_host(host: &str) -> bool {
 /// 把 token（`--token` 入参或 `WXLIKE_TOKEN` 环境变量）从错误文本中抹掉，
 /// 防止网络/IO 错误回显 URL 或参数时把密钥带进 stderr/stdout。
 fn redact_secrets(text: &str, token: Option<&str>) -> String {
+    let env_t = std::env::var("WXLIKE_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     let mut secrets: Vec<&str> = Vec::new();
     if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
         secrets.push(t);
     }
-    if let Ok(env_t) = std::env::var("WXLIKE_TOKEN") {
-        let env_t = env_t.trim();
-        if !env_t.is_empty() {
-            secrets.push(env_t);
-        }
+    if let Some(ref env_t) = env_t {
+        secrets.push(env_t.as_str());
     }
     let mut out = text.to_string();
     for secret in secrets {
@@ -659,6 +660,7 @@ fn read_bounded<R: Read>(reader: R, max_bytes: u64) -> Result<Vec<u8>, BoundedRe
     Ok(buf)
 }
 
+#[derive(Debug)]
 enum BoundedReadError {
     Io(std::io::Error),
     TooLarge(u64),
