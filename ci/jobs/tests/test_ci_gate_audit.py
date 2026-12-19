@@ -334,6 +334,8 @@ class AuditSplitWiringTest(unittest.TestCase):
         for script in (py_fragment, py_generated):
             self.assertIn("sourceaudit provenance check --root .", script)
             self.assertIn("sourceaudit sbom check --root .", script)
+            self.assertIn("python3 scripts/adr28_async_db_guard.py", script)
+            self.assertIn("python3 scripts/wallet_layering_guard.py", script)
         self.assertEqual(
             self.fragment_jobs["audit-python"].get("env", {}).get("PYTHONPATH"),
             "tools/source-audit",
@@ -354,6 +356,8 @@ class AuditSplitWiringTest(unittest.TestCase):
         live_ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("sourceaudit provenance check --root .", live_ci)
         self.assertIn("sourceaudit sbom check --root .", live_ci)
+        self.assertIn("python3 scripts/adr28_async_db_guard.py", live_ci)
+        self.assertIn("python3 scripts/wallet_layering_guard.py", live_ci)
         self.assertIn(security_test, live_ci)
 
     def test_python_job_has_no_rust_toolchain_and_rust_job_has_it(self):

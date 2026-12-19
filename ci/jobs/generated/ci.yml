@@ -465,6 +465,10 @@ jobs:
       run: python -m sourceaudit provenance check --root .
     - name: C10 SBOM drift
       run: python -m sourceaudit sbom check --root .
+    - name: C10 ADR-28 async DB lock guard (real repo)
+      run: python3 scripts/adr28_async_db_guard.py
+    - name: C10 wallet/commerce layering guard (real repo)
+      run: python3 scripts/wallet_layering_guard.py
     - name: C10 quality metrics (incremental, base+5 tolerance)
       run: python scripts/quality-gate.py --diff --slack 5
     - name: C10 domain layer SQL ratchet
