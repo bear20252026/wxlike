@@ -16,6 +16,26 @@ use crate::domain::repo::communities::{
     upsert_thread_sub as repo_upsert_thread_sub,
 };
 
+/// 话题标题长度上限（与 `threads.title` TEXT 列对齐；自由文本，允许撇号等普通标点）。
+const MAX_THREAD_TITLE_CHARS: usize = 200;
+
+/// 话题标题校验：非空（去空白后）、有界、无控制字符。标题是自由文本，
+/// 不走 `validate::name` 的引号元字符否决（`it's me` 合法）。
+fn validate_thread_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() {
+        return Err(PlatformError::BadInput("thread title must not be empty"));
+    }
+    if title.chars().count() > MAX_THREAD_TITLE_CHARS {
+        return Err(PlatformError::BadInput("thread title too long"));
+    }
+    if title.chars().any(|c| c.is_control()) {
+        return Err(PlatformError::BadInput(
+            "thread title contains control characters",
+        ));
+    }
+    Ok(())
+}
+
 impl Platform {
     // ---- 话题（Zulip 语义：聚合在话题内，不占频道主时间线） ----
 
@@ -29,6 +49,7 @@ impl Platform {
         let channel = validate::id(channel)?;
         let actor = validate::id(actor)?;
         self.require_in_channel(channel, actor, crate::domain::perms::Perm::CreateThread)?;
+        validate_thread_title(title)?;
         if root_seq <= 0 {
             return Err(PlatformError::BadInput(
                 "root_seq must reference a channel message",
@@ -193,5 +214,37 @@ impl Platform {
         self.require_member(&community, user)?;
         let c = self.db().acquire();
         repo_thread_subscribers(&c, thread)
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::Platform;
+
+    /// #654：话题标题必须非空、有界、无控制字符（纯函数边界钉死）。
+    #[test]
+    fn thread_title_validation_rejects_empty_oversized_and_control_chars() {
+        assert!(validate_thread_title("").is_err());
+        assert!(validate_thread_title("   \n\t ").is_err());
+        assert!(validate_thread_title(&"题".repeat(201)).is_err());
+        assert!(validate_thread_title("bad\ntitle").is_err());
+        // 200 字边界与含撇号的自由文本合法。
+        assert!(validate_thread_title(&"题".repeat(200)).is_ok());
+        assert!(validate_thread_title("正常标题 it's me").is_ok());
+    }
+
+    /// 真实路径：`create_thread` 在鉴权后、查信箱 head_seq 前校验标题，
+    /// 空/纯空白标题无需先发频道消息即被拒。
+    #[tokio::test]
+    async fn create_thread_empty_title_rejected_on_real_path() {
+        let p = Platform::in_memory().unwrap();
+        let owner = p.register("owner", "pw").unwrap();
+        let community = p.create_community(&owner, "社群", 10).unwrap();
+        let channel = p
+            .create_channel(&community, &owner, "综合", "text")
+            .unwrap();
+        assert!(p.create_thread(&channel, &owner, 1, "   ").await.is_err());
+        assert!(p.create_thread(&channel, &owner, 1, "").await.is_err());
     }
 }

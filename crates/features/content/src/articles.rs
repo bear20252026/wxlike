@@ -460,14 +460,18 @@ fn map_article_meta(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn map_article_full(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    let doc: String = r.get(5)?;
+    // SELECT 列序（article_get）：0 id,1 publisher_id,2 author_id,3 title,
+    // 4 doc_json,5 body_html,6 state,7 version,8 seq,9 created_at,10 published_at。
+    // 旧实现从 doc_json 起整体错位一列（doc 误读 body_html、published_at 读到越界
+    // 的第 11 列），导致详情映射失败/字段串位（#654 HIGH content）。
+    let doc: String = r.get(4)?;
     Ok(json!({
         "article_id": r.get::<_, String>(0)?, "id": r.get::<_, String>(0)?,
         "publisher_id": r.get::<_, String>(1)?, "author_id": r.get::<_, String>(2)?,
         "title": r.get::<_, String>(3)?, "doc_json": serde_json::from_str::<Value>(&doc).unwrap_or(json!({})),
-        "body_html": r.get::<_, String>(6)?, "state": r.get::<_, String>(7)?,
-        "version": r.get::<_, i64>(8)?, "seq": r.get::<_, i64>(9)?,
-        "created_at": r.get::<_, i64>(10)?, "published_at": r.get::<_, Option<i64>>(11)?,
+        "body_html": r.get::<_, String>(5)?, "state": r.get::<_, String>(6)?,
+        "version": r.get::<_, i64>(7)?, "seq": r.get::<_, i64>(8)?,
+        "created_at": r.get::<_, i64>(9)?, "published_at": r.get::<_, Option<i64>>(10)?,
     }))
 }
 
@@ -492,4 +496,45 @@ fn escape_like(input: &str) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    /// #654 HIGH：map_article_full 列偏移修复后，详情各字段必须按 SELECT 列序正确映射，
+    /// 不能把 body_html/state/version 等错位读成 doc_json/body_html。
+    #[test]
+    fn article_get_maps_full_row_without_column_offset() {
+        let content = Content::in_memory().unwrap();
+        content.publisher_create("alice", "专栏", "bio").unwrap();
+        let created = content
+            .article_create(
+                "alice",
+                None,
+                "标题",
+                &json!({"blocks":[{"type":"paragraph","text":"正文 hi"}]}),
+                true,
+            )
+            .unwrap();
+        let aid = created["article_id"].as_str().unwrap().to_string();
+
+        let got = content.article_get("alice", &aid).unwrap();
+        assert_eq!(got["id"].as_str(), Some(aid.as_str()));
+        assert_eq!(got["author_id"], "alice");
+        assert_eq!(got["title"], "标题");
+        assert_eq!(got["state"], "published");
+        assert_eq!(got["version"], 1);
+        assert_eq!(got["seq"], 1);
+        assert!(got["published_at"].as_i64().is_some());
+
+        // doc_json 必须是含 blocks 的对象（旧偏移会把 body_html 当 doc 解析失败回退 {}）。
+        let blocks = got["doc_json"]["blocks"]
+            .as_array()
+            .expect("doc_json.blocks 应存在");
+        assert!(!blocks.is_empty());
+        // body_html 必须映射到第 6 列并包含正文（旧偏移会读到 state 字符串）。
+        let body = got["body_html"].as_str().unwrap_or("");
+        assert!(body.contains("正文 hi"), "body_html 应映射正文列: {body}");
+    }
 }

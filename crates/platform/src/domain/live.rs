@@ -191,12 +191,16 @@ impl Platform {
         let row = active_live_snapshot(&c, &channel)?;
         Ok(match row {
             Some(snapshot) => LiveState {
-                channel_id: channel,
+                channel_id: channel.clone(),
                 live: true,
                 host: Some(snapshot.host),
                 viewers: snapshot.viewers,
                 recording: snapshot.recording != 0,
-                hls_url: format!("/live/{}/index.m3u8", snapshot.stream_key),
+                // 播放地址只用非密频道 id 作路径段；绝不能把推流密钥 stream_key
+                // 拼进观众可见的 HLS URL（拿到它即可向该频道推流，#654 HIGH live）。
+                // 媒体边缘按 channel_id 解析当前活跃流；stream_key 仅开播者经
+                // start_live 返回值/ingest 凭据持有。
+                hls_url: format!("/live/{}/index.m3u8", channel),
             },
             None => LiveState {
                 channel_id: channel,
@@ -230,6 +234,12 @@ impl Platform {
 
     pub(crate) fn leave_live(&self, channel: &str, user: &str) -> Result<i64> {
         let channel = validate::id(channel)?.to_string();
+        // 与 join_live 对称：只有社群成员能退房/改观众计数，非成员不得借 leave
+        // 触发 delete_viewer/计数刷新（#654 HIGH live）。
+        let community = self
+            .channel_community(&channel)?
+            .ok_or(PlatformError::NotFound)?;
+        self.require_member(&community, user)?;
         let session = self.live_session_id(&channel)?;
         self.db().with_tx(|port| -> Result<i64> {
             delete_viewer(port, &session, user)?;
@@ -348,4 +358,54 @@ pub(crate) struct StartReply {
     pub(crate) session: LiveSession,
     pub(crate) ingest_token: String,
     pub(crate) ingest_url: String,
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    /// owner + 普通成员 + live 频道（与 tests/p5_live.rs 夹具同构，模块内真实路径）。
+    fn live_fixture() -> (Platform, String, String, String) {
+        let p = Platform::in_memory().unwrap();
+        let owner = p.register("owner", "pw").unwrap();
+        let viewer = p.register("viewer", "pw").unwrap();
+        let community = p.create_community(&owner, "直播社", 100).unwrap();
+        p.join_community(&community, &viewer).unwrap();
+        let channel = p
+            .create_channel(&community, &owner, "主舞台", "live")
+            .unwrap();
+        (p, owner, viewer, channel)
+    }
+
+    #[test]
+    fn live_state_hls_url_does_not_leak_stream_key() {
+        let (p, owner, viewer, channel) = live_fixture();
+        let session = p.start_live(&channel, &owner, false).unwrap();
+
+        let state = p.live_state(&channel, &viewer).unwrap();
+        assert!(state.live);
+        assert!(state.hls_url.contains("/index.m3u8"));
+        assert!(
+            !state.hls_url.contains(&session.stream_key),
+            "观众可见 HLS URL 不得包含推流密钥 stream_key"
+        );
+
+        // 非成员看不到直播状态（require_member 不回归）。
+        let outsider = p.register("outsider", "pw").unwrap();
+        assert!(p.live_state(&channel, &outsider).is_err());
+    }
+
+    #[test]
+    fn leave_live_rejects_non_member_and_allows_member() {
+        let (p, owner, viewer, channel) = live_fixture();
+        p.start_live(&channel, &owner, false).unwrap();
+
+        let outsider = p.register("outsider", "pw").unwrap();
+        // 非成员退房必须被拒，且不触碰观众计数。
+        assert!(p.leave_live(&channel, &outsider).is_err());
+
+        // 成员进房后可正常退房，计数回落到 0。
+        assert_eq!(p.join_live(&channel, &viewer).unwrap(), 1);
+        assert_eq!(p.leave_live(&channel, &viewer).unwrap(), 0);
+    }
 }

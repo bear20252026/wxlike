@@ -15,39 +15,36 @@ pub(in crate::domain) fn community_role(
     community: &str,
     user: &str,
 ) -> Result<Option<i64>> {
-    conn
-        .query_row(
-            "SELECT role FROM community_members WHERE community_id = ?1 AND user_id = ?2",
-            params![community, user],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT role FROM community_members WHERE community_id = ?1 AND user_id = ?2",
+        params![community, user],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn channel_community(
     conn: &StorageConnection<'_>,
     channel: &str,
 ) -> Result<Option<String>> {
-    conn
-        .query_row(
-            "SELECT community_id FROM channels WHERE id = ?1",
-            params![channel],
-            |r| r.get(0),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT community_id FROM channels WHERE id = ?1",
+        params![channel],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn channel_kind(
     conn: &StorageConnection<'_>,
     channel: &str,
 ) -> Result<Option<String>> {
-    conn
-        .query_row(
-            "SELECT kind FROM channels WHERE id = ?1",
-            params![channel],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT kind FROM channels WHERE id = ?1",
+        params![channel],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn channel_role_raw(
@@ -55,13 +52,12 @@ pub(in crate::domain) fn channel_role_raw(
     channel: &str,
     user: &str,
 ) -> Result<Option<String>> {
-    conn
-        .query_row(
-            "SELECT role FROM channel_role WHERE channel_id = ?1 AND user_id = ?2",
-            params![channel, user],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT role FROM channel_role WHERE channel_id = ?1 AND user_id = ?2",
+        params![channel, user],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn create_community(
@@ -90,15 +86,29 @@ pub(in crate::domain) fn join_limits(
     conn: &StorageConnection<'_>,
     community: &str,
 ) -> Result<Option<(i64, i64)>> {
-    conn
-        .query_row(
-            "SELECT member_limit,
+    conn.query_row(
+        "SELECT member_limit,
                     (SELECT COUNT(*) FROM community_members WHERE community_id = ?1)
              FROM communities WHERE id = ?1",
-            params![community],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
+        params![community],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// 入社区前在社区行上取一把可移植的写锁：对该行做一次 no-op `UPDATE`。
+///
+/// SQLite 下写锁天然串行化整库；PG 下 `UPDATE` 取该行级排他锁，把同一社区的
+/// 并发 join 串行化，随后的 `COUNT(*) + INSERT` 才不会在 READ COMMITTED 下
+/// 双双通过上限检查而超员（#654 HIGH：并发超员）。返回受影响行数；0 表示社区不存在。
+pub(in crate::domain) fn lock_community_for_join(
+    conn: &StorageConnection<'_>,
+    community: &str,
+) -> Result<usize> {
+    conn.execute(
+        "UPDATE communities SET member_limit = member_limit WHERE id = ?1",
+        params![community],
+    )
 }
 
 pub(in crate::domain) fn insert_community_member(
@@ -327,27 +337,25 @@ pub(in crate::domain) fn thread_community(
     conn: &StorageConnection<'_>,
     thread: &str,
 ) -> Result<Option<String>> {
-    conn
-        .query_row(
-            "SELECT c.community_id FROM channels c JOIN threads t ON t.channel_id = c.id
+    conn.query_row(
+        "SELECT c.community_id FROM channels c JOIN threads t ON t.channel_id = c.id
              WHERE t.id = ?1",
-            params![thread],
-            |r| r.get(0),
-        )
-        .optional()
+        params![thread],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn thread_channel(
     conn: &StorageConnection<'_>,
     thread: &str,
 ) -> Result<Option<String>> {
-    conn
-        .query_row(
-            "SELECT channel_id FROM threads WHERE id = ?1",
-            params![thread],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
+    conn.query_row(
+        "SELECT channel_id FROM threads WHERE id = ?1",
+        params![thread],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
 }
 
 pub(in crate::domain) fn insert_thread_message(
@@ -471,8 +479,8 @@ mod pg_tests {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
-        let db = crate::Db::open_profile(StorageProfile::Postgres { url }, None)
-            .expect("postgres db");
+        let db =
+            crate::Db::open_profile(StorageProfile::Postgres { url }, None).expect("postgres db");
         let cleanup = || {
             db.with_tx(|conn| {
                 for sql in [

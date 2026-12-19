@@ -60,3 +60,40 @@ pub(in crate::domain) fn remove_member(
     )?;
     Ok(())
 }
+
+/// 踢人时清理该用户在本社区**所有频道**的频道角色覆盖行。
+///
+/// `channel_role` 只外键到 `channels`/`users`，不随 `community_members`
+/// 删除级联；不显式清掉，被踢者残留的覆盖行就会在 `effective_channel_role`
+/// 里继续授权（#654 CRITICAL 1）。子查询限定本社区，避免误删其它社区的同名覆盖。
+pub(in crate::domain) fn delete_channel_roles_for_member(
+    c: &StorageConnection<'_>,
+    community: &str,
+    user: &str,
+) -> Result<usize> {
+    c.execute(
+        "DELETE FROM channel_role
+          WHERE user_id = ?1
+            AND channel_id IN (SELECT id FROM channels WHERE community_id = ?2)",
+        params![user, community],
+    )
+}
+
+/// 踢人时清理该用户在本社区**所有话题**的订阅行。
+/// `thread_subs` 只外键到 `threads`，不随 `community_members` 删除级联。
+pub(in crate::domain) fn delete_thread_subs_for_member(
+    c: &StorageConnection<'_>,
+    community: &str,
+    user: &str,
+) -> Result<usize> {
+    c.execute(
+        "DELETE FROM thread_subs
+          WHERE user_id = ?1
+            AND thread_id IN (
+                SELECT t.id FROM threads t
+                JOIN channels ch ON ch.id = t.channel_id
+                WHERE ch.community_id = ?2
+            )",
+        params![user, community],
+    )
+}

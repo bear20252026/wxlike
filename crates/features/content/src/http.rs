@@ -282,7 +282,15 @@ fn dispatch_status(
         "status.background.save" => svc.status_background_save(viewer, s(params, "media_id")?)?,
         "status.background.get" => svc.status_background_get(viewer)?,
         "status.react" => svc.status_react(viewer, s(params, "status_id")?)?,
-        "status.sweep" => svc.status_sweep_expired()?,
+        // status.sweep 是服务端维护动作（到期状态批量失效/撤收藏/写审计），不能由普通
+        // 会话用户经通用动作面触发（#654 HIGH content）。管理员/内部调用由 server 挂载层
+        // （content_mount）的 x-admin-token 闸门放行后直接调
+        // [`Content::status_sweep_expired`]；任何经本 dispatch 的调用一律拒绝。
+        "status.sweep" => {
+            return Err(ContentError::Forbidden(
+                "status.sweep 仅管理员/服务端内部可触发".into(),
+            ));
+        }
         _ => return Ok(None),
     };
     Ok(Some(out))
