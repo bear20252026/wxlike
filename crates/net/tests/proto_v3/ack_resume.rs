@@ -11,7 +11,7 @@ async fn stored_ack_is_what_retires_a_parked_frame_not_the_write() {
         let opts = MqHubOptions {
             auth: Some(Arc::new(StaticAuth)),
             offline: offline.clone(),
-            mailbox: Some(mailbox.clone()),
+            mailbox: Some(mailbox.clone() as Arc<dyn wxlike_message::MessageStorePort>),
             limits: Limits::default(),
             ..Default::default()
         };
@@ -166,7 +166,7 @@ async fn resume_answers_with_the_range_the_device_is_missing() {
         let opts = MqHubOptions {
             auth: Some(Arc::new(StaticAuth)),
             offline: offline.clone(),
-            mailbox: Some(mailbox.clone()),
+            mailbox: Some(mailbox.clone() as Arc<dyn wxlike_message::MessageStorePort>),
             limits: Limits::default(),
             ..Default::default()
         };

@@ -103,7 +103,10 @@ pub(super) struct HubState {
     pub(super) storage: Option<Arc<Store>>,
     /// P3 读扩散信箱：内容帧除了落 `Store`（归档/扇出），也镜像进信箱，
     /// 未读与多端同步才有统一真相。`None` = 不镜像（老部署/纯路由测试）。
-    pub(super) mailbox: Option<Arc<wxlike_message::MessageStore>>,
+    ///
+    /// W1d：后端中立端口 `Arc<dyn MessageStorePort>`，SQLite / PG 由组合根
+    /// 注入；hub 写路径只依赖端口，不再具体依赖 `wxlike_message::MessageStore`。
+    pub(super) mailbox: Option<Arc<dyn wxlike_message::MessageStorePort>>,
     pub(super) seen: Arc<tokio::sync::Mutex<MsgIdLru>>,
     pub(super) reclaim_idle_ms: Option<u64>,
     pub(super) membership: Option<Arc<dyn crate::membership::Membership>>,

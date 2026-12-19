@@ -18,7 +18,10 @@ pub(crate) async fn build_hub(
     opts: &StackOptions,
     router: wxlike_mq::MqRouter,
     store: &Arc<Store>,
-    mailbox: &Arc<wxlike_message::MessageStore>,
+    // W1d：hub 写路径只依赖后端中立端口；SQLite 默认由组合根把共享
+    // `MessageStore` 包成 `Arc<dyn MessageStorePort>` 传入（与 history 读端口同源），
+    // 未来 PG 组合根可直接传 `PgMessageStore` 的端口，hub 无需改动。
+    mailbox: Arc<dyn wxlike_message::MessageStorePort>,
     offline: Arc<dyn wxlike_net::offline::OfflineStore>,
     platform: &PlatformState,
 ) -> anyhow::Result<wxlike_net::MqHub> {
@@ -28,10 +31,10 @@ pub(crate) async fn build_hub(
         router,
         wxlike_net::MqHubOptions {
             storage: Some(store.clone()),
-            // 信箱：读扩散的唯一真相。用**独立连接**打开同一个库——
-            // MessageStore 的序列号分配是 `UPDATE … RETURNING`（原子），
-            // 加上 WAL + busy_timeout，两个连接并发写是安全的。
-            mailbox: Some(mailbox.clone()),
+            // 信箱：读扩散的唯一真相。SQLite 下端口背后是与 platform/history 同源的
+            // 共享 `MessageStore`（序列号分配 `UPDATE … RETURNING` 原子，WAL +
+            // busy_timeout 下并发写安全）；PG 下为原生 async 端口实现。
+            mailbox: Some(mailbox),
             offline,
             membership: Some(Arc::new(PlatformMembership(platform.clone()))),
             policy: Some(Arc::new(PlatformPolicy(platform.clone()))),

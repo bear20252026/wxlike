@@ -295,6 +295,61 @@ impl PgMessageStore {
         Ok(seq.map(|v| v.max(0) as u64))
     }
 
+    /// 断线重连缺口提示（对齐 SQLite [`MessageStore::sync_hint`]）。
+    ///
+    /// 属主解析顺序与 SQLite 事务内 `owner_type_of` 一致：先查
+    /// `conversation_projection.owner_type`（会话投影在消息写入时即建立），
+    /// 缺失再回退 `mailbox.owner_type`；两者都无则返回 `None`（未知会话）。
+    /// 属主头序 `head <= cursor`（设备已在头部）同样返回 `None`；否则返回
+    /// `(cursor + 1, head, head - cursor > ResumePolicy::default().batch)`，
+    /// 第三项为“缺口超过一页”的 HTTP 全量拉取提示。
+    ///
+    /// 注意：这是**范围提示而非授权判定**，与 SQLite 语义一致；设备实际可读范围
+    /// 仍由 `resume` 投递任务与 HTTP 成员校验决定。`user`/`device_id` 与 SQLite
+    /// 入口一样不参与计算（提示只由会话头序与游标决定）。
+    pub async fn sync_hint(
+        &self,
+        conv_id: &str,
+        _user: &str,
+        _device_id: &str,
+        cursor: u64,
+    ) -> PgResult<Option<(u64, u64, bool)>> {
+        let Some(owner_type) = self.owner_kind_of(conv_id).await? else {
+            return Ok(None);
+        };
+        let head = self.head_seq((owner_type, conv_id)).await?;
+        if head <= cursor {
+            return Ok(None);
+        }
+        // ResumePolicy 在 crate 根导出（见 lib.rs `pub use delivery::ResumePolicy`），
+        // 默认 batch = 100；直接引用常量，避免在 PG 侧另写魔法数字。
+        let batch = crate::ResumePolicy::default().batch as u64;
+        Ok(Some((
+            cursor + 1,
+            head,
+            head.saturating_sub(cursor) > batch,
+        )))
+    }
+
+    /// 会话 id 对应的信箱属主类型：先会话投影、后信箱行（对齐 SQLite
+    /// `owner_type_of` 的优先级）；从未见过该会话返回 `None`。
+    async fn owner_kind_of(&self, conv_id: &str) -> PgResult<Option<OwnerType>> {
+        let from_projection: Option<String> =
+            sqlx::query_scalar("SELECT owner_type FROM conversation_projection WHERE conv_id = $1")
+                .bind(conv_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if let Some(raw) = from_projection {
+            return Ok(OwnerType::parse(&raw));
+        }
+        let from_mailbox: Option<String> =
+            sqlx::query_scalar("SELECT owner_type FROM mailbox WHERE owner_id = $1 LIMIT 1")
+                .bind(conv_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(from_mailbox.as_deref().and_then(OwnerType::parse))
+    }
+
     /// 已读确认：游标只前进不后退。前进或首次写入返回 `true`，已有更高游标返回 `false`。
     ///
     /// 单条 UPSERT 原子覆盖三种情况：无行→插入（首次 ack 允许任意值）；冲突且新值更大→
