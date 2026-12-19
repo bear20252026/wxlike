@@ -13,9 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wxlike_core::{Envelope, Store};
-use wxlike_message::{
-    MessageStorePort, MessageStorePortError, MessageStorePortFuture, OwnerType,
-};
+use wxlike_message::{MessageStorePort, MessageStorePortError, MessageStorePortFuture, OwnerType};
 use wxlike_mq::memory::{MemoryMq, MemoryRoutes};
 use wxlike_mq::{MqRouter, RouteTable};
 
@@ -141,10 +139,7 @@ impl MessageStorePort for FailingMailbox {
         })
     }
 
-    fn members<'a>(
-        &'a self,
-        _owner: (OwnerType, &str),
-    ) -> MessageStorePortFuture<'a, Vec<String>> {
+    fn members<'a>(&'a self, _owner: (OwnerType, &str)) -> MessageStorePortFuture<'a, Vec<String>> {
         Box::pin(async move {
             if matches!(self.fail, FailKind::Members) {
                 return Err(MessageStorePortError::BlockingTask(
@@ -220,7 +215,7 @@ impl RouteTable for LegacyRoutes {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn cleanup_skips_when_a_newer_connection_registered() {
+async fn cleanup_skips_when_a_newer_connection_registered() -> anyhow::Result<()> {
     let routes = MemoryRoutes::new();
     let state = test_state(routes.clone(), None, None);
 
@@ -235,7 +230,7 @@ async fn cleanup_skips_when_a_newer_connection_registered() {
         .write()
         .await
         .insert("u".into(), TokenBucket::new(10, 10, 0));
-    let gen1 = routes.bind_route("u", "h").await.unwrap();
+    let gen1 = routes.bind_route("u", "h").await?;
     state
         .route_generations
         .write()
@@ -247,7 +242,7 @@ async fn cleanup_skips_when_a_newer_connection_registered() {
         "u".into(),
         HashMap::from([(1u64, test_conn()), (2u64, test_conn())]),
     );
-    let gen2 = routes.bind_route("u", "h").await.unwrap();
+    let gen2 = routes.bind_route("u", "h").await?;
     state
         .route_generations
         .write()
@@ -263,7 +258,12 @@ async fn cleanup_skips_when_a_newer_connection_registered() {
     cleanup_last_conn(&state, "u", gen1).await;
 
     assert!(
-        state.peers.read().await.get("u").is_some_and(|c| c.contains_key(&2)),
+        state
+            .peers
+            .read()
+            .await
+            .get("u")
+            .is_some_and(|c| c.contains_key(&2)),
         "新连接必须保留"
     );
     assert!(
@@ -271,7 +271,7 @@ async fn cleanup_skips_when_a_newer_connection_registered() {
         "新连接的 user_rate 桶不得被旧连接误删"
     );
     assert_eq!(
-        routes.route_of("u").await.unwrap(),
+        routes.route_of("u").await?,
         Some("h".to_string()),
         "新连接的路由不得被旧连接 CAS 踢掉"
     );
@@ -280,10 +280,11 @@ async fn cleanup_skips_when_a_newer_connection_registered() {
         Some(gen2),
         "新世代号不得被旧连接清掉"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn cleanup_last_conn_clears_when_no_new_registration() {
+async fn cleanup_last_conn_clears_when_no_new_registration() -> anyhow::Result<()> {
     let routes = MemoryRoutes::new();
     let state = test_state(routes.clone(), None, None);
 
@@ -297,7 +298,7 @@ async fn cleanup_last_conn_clears_when_no_new_registration() {
         .write()
         .await
         .insert("u".into(), TokenBucket::new(10, 10, 0));
-    let gen = routes.bind_route("u", "h").await.unwrap();
+    let gen = routes.bind_route("u", "h").await?;
     state
         .route_generations
         .write()
@@ -313,11 +314,12 @@ async fn cleanup_last_conn_clears_when_no_new_registration() {
         "最后一条连接消失后本地桶应清理"
     );
     assert!(state.route_generations.read().await.is_empty());
-    assert_eq!(routes.route_of("u").await.unwrap(), None);
+    assert_eq!(routes.route_of("u").await?, None);
+    Ok(())
 }
 
 #[tokio::test]
-async fn release_conn_last_device_clears_route_and_bucket() {
+async fn release_conn_last_device_clears_route_and_bucket() -> anyhow::Result<()> {
     let routes = MemoryRoutes::new();
     let state = test_state(routes.clone(), None, None);
 
@@ -331,7 +333,7 @@ async fn release_conn_last_device_clears_route_and_bucket() {
         .write()
         .await
         .insert("u".into(), TokenBucket::new(10, 10, 0));
-    let gen = routes.bind_route("u", "h").await.unwrap();
+    let gen = routes.bind_route("u", "h").await?;
     state
         .route_generations
         .write()
@@ -342,11 +344,12 @@ async fn release_conn_last_device_clears_route_and_bucket() {
 
     assert!(state.peers.read().await.get("u").is_none());
     assert!(!state.user_rate.read().await.contains_key("u"));
-    assert_eq!(routes.route_of("u").await.unwrap(), None);
+    assert_eq!(routes.route_of("u").await?, None);
+    Ok(())
 }
 
 #[tokio::test]
-async fn release_conn_with_other_devices_keeps_everything() {
+async fn release_conn_with_other_devices_keeps_everything() -> anyhow::Result<()> {
     let routes = MemoryRoutes::new();
     let state = test_state(routes.clone(), None, None);
 
@@ -359,7 +362,7 @@ async fn release_conn_with_other_devices_keeps_everything() {
         .write()
         .await
         .insert("u".into(), TokenBucket::new(10, 10, 0));
-    let gen = routes.bind_route("u", "h").await.unwrap();
+    let gen = routes.bind_route("u", "h").await?;
     state
         .route_generations
         .write()
@@ -371,11 +374,12 @@ async fn release_conn_with_other_devices_keeps_everything() {
     let peers = state.peers.read().await;
     assert!(peers.get("u").is_some_and(|c| c.contains_key(&2)));
     assert!(state.user_rate.read().await.contains_key("u"));
-    assert_eq!(routes.route_of("u").await.unwrap(), Some("h".to_string()));
+    assert_eq!(routes.route_of("u").await?, Some("h".to_string()));
+    Ok(())
 }
 
 #[tokio::test]
-async fn legacy_gen0_table_never_unbinds_non_cas() {
+async fn legacy_gen0_table_never_unbinds_non_cas() -> anyhow::Result<()> {
     let routes = LegacyRoutes::new();
     let state = test_state(routes.clone(), None, None);
 
@@ -389,7 +393,7 @@ async fn legacy_gen0_table_never_unbinds_non_cas() {
         .write()
         .await
         .insert("u".into(), TokenBucket::new(10, 10, 0));
-    routes.bind_user("u", "h").await.unwrap();
+    routes.bind_user("u", "h").await?;
     state.peers.write().await.remove("u");
 
     cleanup_last_conn(&state, "u", 0).await;
@@ -400,7 +404,7 @@ async fn legacy_gen0_table_never_unbinds_non_cas() {
         "generation==0 无法证明归属时绝不能回退到无条件 unbind_user"
     );
     assert_eq!(
-        routes.route_of("u").await.unwrap(),
+        routes.route_of("u").await?,
         Some("h".to_string()),
         "fail-safe 保留路由行，由下次 bind 覆盖或 TTL 回收"
     );
@@ -408,6 +412,7 @@ async fn legacy_gen0_table_never_unbinds_non_cas() {
         !state.user_rate.read().await.contains_key("u"),
         "本地 user_rate 仍由 peers 空集围栏安全清理"
     );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -451,10 +456,10 @@ async fn handle_resume_propagates_sync_hint_error() {
 }
 
 #[tokio::test]
-async fn handle_recall_propagates_mailbox_withdraw_error() {
-    let store = Arc::new(Store::open(None).unwrap());
+async fn handle_recall_propagates_mailbox_withdraw_error() -> anyhow::Result<()> {
+    let store = Arc::new(Store::open(None)?);
     let original = Envelope::direct("d-alice~bob", "alice", vec!["bob".into()], 1, "hello");
-    store.append(&original, false).unwrap();
+    store.append(&original, false)?;
     let recall = Envelope::recall("d-alice~bob", "alice", original.msg_id);
     let mailbox = FailingMailbox::new(FailKind::Withdraw);
     let state = test_state(MemoryRoutes::new(), Some(mailbox), Some(store));
@@ -466,4 +471,5 @@ async fn handle_recall_propagates_mailbox_withdraw_error() {
         err.to_string().contains("injected withdraw failure"),
         "实际错误: {err:#}"
     );
+    Ok(())
 }

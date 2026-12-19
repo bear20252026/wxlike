@@ -469,7 +469,10 @@ mod tests {
     #[test]
     fn too_short_frame_is_rejected() {
         assert!(WireFrame::from_bytes(&[]).is_err(), "空帧必须拒收");
-        assert!(WireFrame::from_bytes(&[0u8; 3]).is_err(), "缺判别式头部必须拒收");
+        assert!(
+            WireFrame::from_bytes(&[0u8; 3]).is_err(),
+            "缺判别式头部必须拒收"
+        );
     }
 
     #[test]

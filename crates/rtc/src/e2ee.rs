@@ -261,10 +261,7 @@ impl MediaKeyRing {
         // 旧实现先在锁外检查、加密成功后再重新加锁用 `insert` 覆盖写回：并发
         // 调用可同时通过 `seq <= last` 检查并复用同一 (epoch, seq) nonce，且乱序
         // 完成时后写的小 seq 会把水位覆盖回退（issue #653 问题 7）。
-        let mut sent = self
-            .sent_seq
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut sent = self.sent_seq.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(&last) = sent.get(sender) {
             if seq <= last {
                 return Err(E2eeError::SeqReused);
@@ -687,10 +684,7 @@ mod tests {
         assert_eq!(committed.len(), 1);
         assert_eq!(committed[0], (1, 1));
         // 水位已推进到 1，重复 seq 仍被拒。
-        assert_eq!(
-            ring.seal("alice", 1, b"again"),
-            Err(E2eeError::SeqReused)
-        );
+        assert_eq!(ring.seal("alice", 1, b"again"), Err(E2eeError::SeqReused));
     }
 
     /// 并发不同 seq（调用方在 SeqReused 后用新单调 seq 重试）：所有成功帧的

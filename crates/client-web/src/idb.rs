@@ -809,7 +809,10 @@ mod tx_drop_tests {
         drop(tx);
 
         let got = store.get(STORE_KV, "k:drop").await.expect("读回");
-        assert!(got.is_none(), "未 commit 的 Tx drop 必须 abort，不得自动提交");
+        assert!(
+            got.is_none(),
+            "未 commit 的 Tx drop 必须 abort，不得自动提交"
+        );
         store.purge().await.expect("收尾");
     }
 

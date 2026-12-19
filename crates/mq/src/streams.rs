@@ -382,9 +382,7 @@ impl RedisBacklog {
             Some(err) => anyhow::anyhow!(
                 "failed to acquire reconcile lock after {BACKLOG_LOCK_RETRIES} retries: {err:#}"
             ),
-            None => anyhow::anyhow!(
-                "reconcile lock busy after {BACKLOG_LOCK_RETRIES} retries"
-            ),
+            None => anyhow::anyhow!("reconcile lock busy after {BACKLOG_LOCK_RETRIES} retries"),
         })
     }
 
@@ -557,12 +555,7 @@ fn saturating_fetch_sub(counter: &AtomicU64, slots: u64) -> u64 {
     let mut current = counter.load(Ordering::Acquire);
     loop {
         let next = current.saturating_sub(slots);
-        match counter.compare_exchange_weak(
-            current,
-            next,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return next,
             Err(actual) => current = actual,
         }
@@ -1598,10 +1591,7 @@ mod tests {
         let Some(url) = test_redis_url() else { return };
         let client = redis::Client::open(url).unwrap();
         let backlog = RedisBacklog::new(client.clone(), 1_000_000);
-        let mut raw = client
-            .get_multiplexed_tokio_connection()
-            .await
-            .unwrap();
+        let mut raw = client.get_multiplexed_tokio_connection().await.unwrap();
         let _: () = redis::cmd("SET")
             .arg(BACKLOG_KEY)
             .arg(3)
@@ -1626,17 +1616,17 @@ mod tests {
         let Some(url) = test_redis_url() else { return };
         let client = redis::Client::open(url).unwrap();
         let backlog = RedisBacklog::new(client.clone(), 1_000_000);
-        let lock = backlog.acquire_reconcile_lock().await.expect("first acquire");
+        let lock = backlog
+            .acquire_reconcile_lock()
+            .await
+            .expect("first acquire");
 
         // 持有者围栏写成功。
         backlog.fenced_set_total(&lock, 123).await.unwrap();
         assert_eq!(backlog.total().await, 123);
 
         // 模拟锁 TTL 过期后被他人抢占：直接改写锁值。
-        let mut raw = client
-            .get_multiplexed_tokio_connection()
-            .await
-            .unwrap();
+        let mut raw = client.get_multiplexed_tokio_connection().await.unwrap();
         let _: () = redis::cmd("SET")
             .arg(BACKLOG_LOCK)
             .arg("other-owner-token")
@@ -1690,10 +1680,7 @@ mod tests {
         let Some(url) = test_redis_url() else { return };
         let client = redis::Client::open(url).unwrap();
         let backlog = RedisBacklog::new(client.clone(), 1_000_000);
-        let mut raw = client
-            .get_multiplexed_tokio_connection()
-            .await
-            .unwrap();
+        let mut raw = client.get_multiplexed_tokio_connection().await.unwrap();
         let _: () = redis::cmd("SET")
             .arg(BACKLOG_LOCK)
             .arg("holder")
@@ -1804,10 +1791,7 @@ mod tests {
 
         let dlq_key = format!("{}:stream:dlq", queue);
         let client = redis::Client::open(url).unwrap();
-        let mut raw = client
-            .get_multiplexed_tokio_connection()
-            .await
-            .unwrap();
+        let mut raw = client.get_multiplexed_tokio_connection().await.unwrap();
         let dlq_len: i64 = redis::cmd("XLEN")
             .arg(&dlq_key)
             .query_async(&mut raw)
@@ -1851,10 +1835,7 @@ mod tests {
         assert_eq!(mq.pending_count(&queue).await.unwrap(), 1);
 
         let client = redis::Client::open(url).unwrap();
-        let mut raw = client
-            .get_multiplexed_tokio_connection()
-            .await
-            .unwrap();
+        let mut raw = client.get_multiplexed_tokio_connection().await.unwrap();
         let dlq_key = format!("{}:stream:dlq", queue);
         // DLQ key 预先写成 string：XADD 必报 WRONGTYPE。
         let _: () = redis::cmd("SET")

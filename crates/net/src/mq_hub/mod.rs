@@ -31,9 +31,9 @@ mod state;
 mod tasks;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod fix653_tests;
+#[cfg(test)]
+mod tests;
 
 // 显式门面：外部路径 `wxlike_net::mq_hub::X` 与 `wxlike_net::X` 保持不变。
 // 子模块本身全部私有；内部项经 `pub(super)` 在 mq_hub 模块树内共享，不扩大到 crate。

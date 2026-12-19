@@ -100,9 +100,11 @@ impl Crypto {
                 .group_seen_order
                 .iter()
                 .filter_map(|(group, sender, session)| {
-                    let recent = self
-                        .group_seen_recent
-                        .get(&(group.clone(), sender.clone(), session.clone()))?;
+                    let recent = self.group_seen_recent.get(&(
+                        group.clone(),
+                        sender.clone(),
+                        session.clone(),
+                    ))?;
                     if recent.is_empty() {
                         return None;
                     }
@@ -179,8 +181,7 @@ impl Crypto {
                 break;
             }
             let key = (entry.group, entry.sender, entry.session);
-            if !crypto.group_seen.contains_key(&key)
-                || crypto.group_seen_recent.contains_key(&key)
+            if !crypto.group_seen.contains_key(&key) || crypto.group_seen_recent.contains_key(&key)
             {
                 continue;
             }

@@ -338,7 +338,12 @@ async fn pump_frames(
 /// 一条连接结束时把它从 hub 摘掉（ADR-4 多设备：只摘自己，用户最后一条连接
 /// 消失才解绑路由）。**幂等**：主动撤销（[`HubHandle::disconnect_user`]）与
 /// 对端自然断开可能各调一次，重复调用必须是 no-op。
-pub(super) async fn release_conn(state: &Arc<HubState>, user_id: &str, conn_id: ConnId, generation: u64) {
+pub(super) async fn release_conn(
+    state: &Arc<HubState>,
+    user_id: &str,
+    conn_id: ConnId,
+    generation: u64,
+) {
     let removal = drop_conn_registrations(state, user_id, conn_id).await;
     // G03-02：这条连接写了但没被确认落库的帧，全部放回离线队列。
     // 不释放就等于"已经交出去但没人收到"，正是本卡要避免的丢失窗口。
@@ -371,7 +376,11 @@ pub(super) enum ConnRemoval {
 /// 此时绝不能删新连接的 `user_rate`、也不能解绑它的路由。持锁期间新连接的
 /// `register_peer` 被阻塞，因此"复查为空 → 清本地桶/世代表 → 路由 CAS"对注册
 /// 路径是原子的。
-pub(super) async fn cleanup_last_conn(state: &Arc<HubState>, user_id: &str, fallback_generation: u64) {
+pub(super) async fn cleanup_last_conn(
+    state: &Arc<HubState>,
+    user_id: &str,
+    fallback_generation: u64,
+) {
     let mut peers = state.peers.write().await;
     if peers.get(user_id).is_some_and(|conns| !conns.is_empty()) {
         tracing::info!(
