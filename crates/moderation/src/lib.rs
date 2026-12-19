@@ -485,12 +485,12 @@ fn math_alphanumeric(ch: char) -> Option<char> {
     for &(start, end) in LETTER_BLOCKS {
         if (start..=end).contains(&cp) {
             let offset = cp - start;
-            let ascii = if offset < 26 {
-                b'A' + offset
+            let ascii: u32 = if offset < 26 {
+                u32::from(b'A') + offset
             } else {
-                b'a' + (offset - 26)
+                u32::from(b'a') + (offset - 26)
             };
-            return Some(ascii as char);
+            return Some(ascii as u8 as char);
         }
     }
     const DIGIT_BLOCKS: &[(u32, u32)] = &[
@@ -502,7 +502,7 @@ fn math_alphanumeric(ch: char) -> Option<char> {
     ];
     for &(start, end) in DIGIT_BLOCKS {
         if (start..=end).contains(&cp) {
-            return Some((b'0' + (cp - start)) as char);
+            return Some((u32::from(b'0') + (cp - start)) as u8 as char);
         }
     }
     None

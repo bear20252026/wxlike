@@ -179,11 +179,12 @@ pub fn read_local_file_under_roots(
         ));
     }
     // 流式兜底：metadata 与打开之间文件可能被替换，take(max+1) 保证不无限读。
-    let mut file = std::fs::File::open(&target)
+    let file = std::fs::File::open(&target)
         .map_err(|e| format!("MEDIA_PART_FILE_READ_FAILED: {}: {e}", target.display()))?;
     let mut buf = Vec::new();
-    file.by_ref()
-        .take(max_bytes.saturating_add(1))
+    // 显式走 Read::take（File 同时实现 Read/Write，`by_ref()` 会有歧义）。
+    let mut limited = std::io::Read::take(file, max_bytes.saturating_add(1));
+    limited
         .read_to_end(&mut buf)
         .map_err(|e| format!("MEDIA_PART_FILE_READ_FAILED: {}: {e}", target.display()))?;
     if buf.len() as u64 > max_bytes {

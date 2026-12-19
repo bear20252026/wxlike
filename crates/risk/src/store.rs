@@ -311,7 +311,7 @@ fn enforce_capacity(
         let victim = state
             .windows
             .iter()
-            .filter(|(k, _)| k != protected)
+            .filter(|(k, _)| *k != protected)
             .min_by_key(|(_, q)| q.front().copied().unwrap_or(u64::MAX))
             .map(|(k, _)| k.clone());
         let Some(victim) = victim else {
