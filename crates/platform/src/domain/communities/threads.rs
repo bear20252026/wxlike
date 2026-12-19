@@ -240,6 +240,28 @@ impl Platform {
     }
 }
 
+/// 同步事务助手：帖子主行 + 订阅行必须在**同一个**事务内原子写入
+/// （`repo_insert_thread` 的 repo 注释要求）。
+///
+/// 仅在 blocking 线程（`tokio::task::spawn_blocking` 闭包）内调用：本函数是同步
+/// fn，内部事务会阻塞当前线程；async `create_thread` 只在
+/// `spawn_blocking(move || insert_thread_with_subs(...))` 里调用它，使 async fn
+/// 原文不出现同步事务调用（#656 ADR-28 守卫规则 1 只扫 async fn 函数体）。
+///
+/// 参数为普通 owned/借用数据，配合 clone 出来的 [`crate::db::Db`] 可整体移入
+/// `'static` 阻塞闭包；事务语义、返回值与错误传播与原内联实现完全一致。
+fn insert_thread_with_subs(
+    db: &crate::db::Db,
+    id: &str,
+    channel: &str,
+    root_seq: i64,
+    title: &str,
+    actor: &str,
+    now: i64,
+) -> Result<()> {
+    db.with_tx(|c| repo_insert_thread(c, id, channel, root_seq, title, actor, now))
+}
+
 #[cfg(test)]
 mod security_tests {
     use super::*;
@@ -270,26 +292,4 @@ mod security_tests {
         assert!(p.create_thread(&channel, &owner, 1, "   ").await.is_err());
         assert!(p.create_thread(&channel, &owner, 1, "").await.is_err());
     }
-}
-
-/// 同步事务助手：帖子主行 + 订阅行必须在**同一个**事务内原子写入
-/// （`repo_insert_thread` 的 repo 注释要求）。
-///
-/// 仅在 blocking 线程（`tokio::task::spawn_blocking` 闭包）内调用：本函数是同步
-/// fn，内部事务会阻塞当前线程；async `create_thread` 只在
-/// `spawn_blocking(move || insert_thread_with_subs(...))` 里调用它，使 async fn
-/// 原文不出现同步事务调用（#656 ADR-28 守卫规则 1 只扫 async fn 函数体）。
-///
-/// 参数为普通 owned/借用数据，配合 clone 出来的 [`crate::db::Db`] 可整体移入
-/// `'static` 阻塞闭包；事务语义、返回值与错误传播与原内联实现完全一致。
-fn insert_thread_with_subs(
-    db: &crate::db::Db,
-    id: &str,
-    channel: &str,
-    root_seq: i64,
-    title: &str,
-    actor: &str,
-    now: i64,
-) -> Result<()> {
-    db.with_tx(|c| repo_insert_thread(c, id, channel, root_seq, title, actor, now))
 }

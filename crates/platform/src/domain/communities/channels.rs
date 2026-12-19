@@ -378,6 +378,73 @@ impl Platform {
     }
 }
 
+/// 端口版 `Platform::effective_channel_role`：专属行优先，否则继承社区角色；
+/// 频道不存在返回 `NotFound`（与同步版一致）。
+fn effective_channel_role_on_port(
+    port: &StorageConnection<'_>,
+    channel: &str,
+    user: &str,
+) -> Result<Option<ChannelRole>> {
+    let Some(community) = repo_channel_community(port, channel)? else {
+        return Err(PlatformError::NotFound);
+    };
+    // #654 CRITICAL 1：成员资格先于频道覆盖行；非成员（含被踢者）直接无角色。
+    let Some(community_role) = repo_community_role(port, &community, user)? else {
+        return Ok(None);
+    };
+    if let Some(role_str) = repo_channel_role(port, channel, user)? {
+        if let Some(role) = ChannelRole::parse(&role_str) {
+            return Ok(Some(role));
+        }
+    }
+    Ok(Some(ChannelRole::from_community(community_role)))
+}
+
+/// 端口版 `Platform::require_in_channel`：非成员 / 缺权限点均为 403。
+fn require_channel_perm_on_port(
+    port: &StorageConnection<'_>,
+    channel: &str,
+    user: &str,
+    perm: crate::domain::perms::Perm,
+) -> Result<ChannelRole> {
+    let role =
+        effective_channel_role_on_port(port, channel, user)?.ok_or(PlatformError::Forbidden)?;
+    if channel_role_perms(role).contains(&perm) {
+        Ok(role)
+    } else {
+        Err(PlatformError::Forbidden)
+    }
+}
+
+/// 发消息闸门的同步 DB / 纯判定部分（ADR-28：在 blocking pool 的端口上执行）。
+/// 顺序与旧 `Platform::require_send_allowed` 一致：客户端可发类型 → 类型权限点
+/// → 频道形态（announce 额外要求 `PostInAnnounce`）。
+fn send_allowed_on_port(
+    port: &StorageConnection<'_>,
+    channel: &str,
+    user: &str,
+    type_id: &str,
+) -> Result<()> {
+    if !CLIENT_SENDABLE.contains(&type_id) {
+        return Err(PlatformError::BadInput(
+            "kind must be text|image|msg.file|msg.sticker|msg.voice|msg.video",
+        ));
+    }
+    let by_type = perm_for_type(type_id).ok_or(PlatformError::BadInput(
+        "message type not allowed in a channel",
+    ))?;
+    require_channel_perm_on_port(port, channel, user, by_type)?;
+    if repo_channel_kind(port, channel)?.as_deref() == Some("announce") {
+        require_channel_perm_on_port(
+            port,
+            channel,
+            user,
+            crate::domain::perms::Perm::PostInAnnounce,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod security_tests {
     use super::*;
@@ -445,71 +512,4 @@ mod security_tests {
             .can_in_channel(&channel, &bob, Perm::DeleteAnyMessage)
             .unwrap());
     }
-}
-
-/// 端口版 `Platform::effective_channel_role`：专属行优先，否则继承社区角色；
-/// 频道不存在返回 `NotFound`（与同步版一致）。
-fn effective_channel_role_on_port(
-    port: &StorageConnection<'_>,
-    channel: &str,
-    user: &str,
-) -> Result<Option<ChannelRole>> {
-    let Some(community) = repo_channel_community(port, channel)? else {
-        return Err(PlatformError::NotFound);
-    };
-    // #654 CRITICAL 1：成员资格先于频道覆盖行；非成员（含被踢者）直接无角色。
-    let Some(community_role) = repo_community_role(port, &community, user)? else {
-        return Ok(None);
-    };
-    if let Some(role_str) = repo_channel_role(port, channel, user)? {
-        if let Some(role) = ChannelRole::parse(&role_str) {
-            return Ok(Some(role));
-        }
-    }
-    Ok(Some(ChannelRole::from_community(community_role)))
-}
-
-/// 端口版 `Platform::require_in_channel`：非成员 / 缺权限点均为 403。
-fn require_channel_perm_on_port(
-    port: &StorageConnection<'_>,
-    channel: &str,
-    user: &str,
-    perm: crate::domain::perms::Perm,
-) -> Result<ChannelRole> {
-    let role =
-        effective_channel_role_on_port(port, channel, user)?.ok_or(PlatformError::Forbidden)?;
-    if channel_role_perms(role).contains(&perm) {
-        Ok(role)
-    } else {
-        Err(PlatformError::Forbidden)
-    }
-}
-
-/// 发消息闸门的同步 DB / 纯判定部分（ADR-28：在 blocking pool 的端口上执行）。
-/// 顺序与旧 `Platform::require_send_allowed` 一致：客户端可发类型 → 类型权限点
-/// → 频道形态（announce 额外要求 `PostInAnnounce`）。
-fn send_allowed_on_port(
-    port: &StorageConnection<'_>,
-    channel: &str,
-    user: &str,
-    type_id: &str,
-) -> Result<()> {
-    if !CLIENT_SENDABLE.contains(&type_id) {
-        return Err(PlatformError::BadInput(
-            "kind must be text|image|msg.file|msg.sticker|msg.voice|msg.video",
-        ));
-    }
-    let by_type = perm_for_type(type_id).ok_or(PlatformError::BadInput(
-        "message type not allowed in a channel",
-    ))?;
-    require_channel_perm_on_port(port, channel, user, by_type)?;
-    if repo_channel_kind(port, channel)?.as_deref() == Some("announce") {
-        require_channel_perm_on_port(
-            port,
-            channel,
-            user,
-            crate::domain::perms::Perm::PostInAnnounce,
-        )?;
-    }
-    Ok(())
 }

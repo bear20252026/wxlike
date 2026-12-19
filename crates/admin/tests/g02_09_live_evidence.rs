@@ -248,7 +248,7 @@ async fn adminx_platform_token_drives_suspend_through_upstream() {
     login(&env.base, "live-victim-3").await;
     let router = app.router();
     let (session, secret) = mfa_session(&app, "ops", Role::Moderator);
-    let code = common::current_totp_code(&secret);
+    let code = common::next_totp_code(&secret);
     let (status, step) = common::call(
         &router,
         common::req(

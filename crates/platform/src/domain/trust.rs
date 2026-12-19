@@ -196,6 +196,6 @@ mod security_tests {
         assert_eq!(winners, 1, "并发放行必须恰好一个调用方拿到原文");
         assert!(outcomes
             .iter()
-            .all(|item| item.as_ref().map_or(true, |id| id == "mod-concurrent")));
+            .all(|item| item.as_ref().is_none_or(|id| id == "mod-concurrent")));
     }
 }
