@@ -239,12 +239,12 @@ impl FfiTranslationClient {
     /// 协作式取消：在阶段边界生效；进行中的阻塞 HTTP 由 60s 超时兜底。
     pub fn cancel(&self) {
         // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op（超时兜底仍在）。
-        let _ = catch_or(|| self.inner.cancel(), ());
+        catch_or(|| self.inner.cancel(), ());
     }
 
     pub fn reset_cancel(&self) {
         // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op。
-        let _ = catch_or(|| self.inner.reset_cancel(), ());
+        catch_or(|| self.inner.reset_cancel(), ());
     }
 }
 

@@ -61,7 +61,7 @@ impl WxlikeClient {
     /// 主动断开：只停"在线"，不清凭据。补发线程转入空闲节拍。
     pub fn disconnect(&self) {
         // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op（在线状态保持原值）。
-        let _ = catch_or(
+        catch_or(
             || {
                 self.set_online(false);
             },

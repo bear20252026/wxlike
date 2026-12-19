@@ -191,7 +191,7 @@ impl WxlikeClient {
     /// 停止实时长连接（幂等）。凭据与本地缓存不受影响。
     pub fn stop_realtime(&self) {
         // 无 Result 方法：panic 也不得跨 FFI，降级为 no-op（句柄 drop 时仍会兜底停止）。
-        let _ = catch_or(
+        catch_or(
             || {
                 let session = self
                     .realtime

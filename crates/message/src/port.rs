@@ -119,7 +119,7 @@ pub trait MessageStorePort: Send + Sync {
 }
 
 /// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]，并经
-/// [`run_sqlite_blocking`] 卸到 tokio 阻塞线程池（#636 P2）。
+/// `run_sqlite_blocking` 卸到 tokio 阻塞线程池（#636 P2）。
 ///
 /// 每个方法先克隆 owned [`MessageStore`]（内部 `Arc<Mutex<Connection>>`，廉价）
 /// 与 `&str` 键，再把闭包 move 进 `spawn_blocking`；返回 future 不借用 `self`，
