@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use wxlike_discovery::geo::{DistanceBand, NearbyPeer, PresenceView, Visibility};
 
-use crate::mount_common::{actor_of, authed_json, err_response};
+use crate::mount_common::{actor_or_response, authed_json, err_response};
 
 use super::common::discovery_reply;
 use super::DiscoveryState;
@@ -65,8 +65,9 @@ pub(super) async fn geo_presence(
     State(state): State<DiscoveryState>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     match state.geo.presence(&actor) {
         Some(view) => (StatusCode::OK, Json(presence_json(view))).into_response(),
@@ -79,8 +80,9 @@ pub(super) async fn geo_revoke(
     State(state): State<DiscoveryState>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     discovery_reply(
         state

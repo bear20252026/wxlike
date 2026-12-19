@@ -1,7 +1,7 @@
 //! G05 内容域挂载：`POST /api/v1/content/actions/{action}` 转发
 //! `wxlike_content::http::dispatch`（朋友圈/相册/文章/视频号/状态/通知）。
 //!
-//! 鉴权：平台会话 actor（`actor_of`），viewer 只来自令牌；域内做读时可见性过滤
+//! 鉴权：平台会话 actor（`actor_or_response`/`actor_of_checked`），viewer 只来自令牌；域内做读时可见性过滤
 //! （作者本人/好友/分组/双向拉黑/删除态），服务端不把无权内容返回给调用方。
 //!
 //! 真实装配（G05 领域侧阻塞解除后）：
@@ -33,7 +33,7 @@ use wxlike_favorites::Favorites;
 use wxlike_media::MediaService;
 use wxlike_platform::{PlatformState, SocialGraph, SocialRelations};
 
-use crate::mount_common::{actor_of, err_response, parse_json};
+use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 #[derive(Clone)]
 struct ContentState {
@@ -129,8 +129,9 @@ async fn content_action(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(actor) = actor_of(&state.platform, &headers) else {
-        return err_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED");
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
     };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");

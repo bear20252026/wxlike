@@ -88,7 +88,7 @@ flowchart TD
 
 | 关注点 | 位置 | 现状 |
 |---|---|---|
-| 鉴权 | `Authed`（`crates/platform/src/auth.rs:84-151`）、`AdminAuth/AdminAuthSession`（`auth.rs:153-190`）、server 侧 `actor_of`（`server/src/mount_common.rs:18-22`） | 会话 token 统一解析；admin 用 `x-admin-token`；**两套身份栈并存**（平台 `/api/login` 与 identity `/api/login/challenge`，见 §9） |
+| 鉴权 | `Authed`（`crates/platform/src/auth.rs:84-151`）、`AdminAuth/AdminAuthSession`（`auth.rs:153-190`）、server 侧 `actor_or_response`/`actor_of_checked`（`server/src/mount_common.rs`） | 会话 token 统一解析；admin 用 `x-admin-token`；**两套身份栈并存**（平台 `/api/login` 与 identity `/api/login/challenge`，见 §9） |
 | 资源归属 | `Platform::may_read_conv`（`crates/platform/src/domain/media.rs:300-340`）、`assert_conv_participant`（`crates/platform/src/domain/read.rs:132,159,178`）、群 `role_of/is_member/assert_manager/assert_owner`（`crates/platform/src/domain/groups.rs`） | 消息/会话/群/密聊/钱包/媒体主链路有校验；长尾见 §4 |
 | 幂等 | 消息 `idempotent_msg_id`（`server/src/history/model.rs:156`）；群 `idempotency` 表（`crates/platform/src/db/schema.rs:13-18`）；钱包 `wallet_idem`（`crates/platform/src/domain/wallet.rs:218-248`）；G05 动作面透传 | 维度/TTL/事务性不一致，见 §5 |
 | 事务边界 | 钱包转账/红包 `with_tx`（`domain/wallet.rs:267-279`）；信箱 seq 分配（`message/src/store/tx.rs`）；平台迁移（`storage/migrate.rs:113-116`）；**消息归档+信箱镜像非事务**（`net/src/mq_hub/delivery.rs:214-225`）；core 归档 conv upsert+message insert 非事务（`core/src/store.rs:164-213`） | 见 §5、§3 |
@@ -180,7 +180,7 @@ flowchart LR
 
 ## 2. 路由契约总表（宁全勿漏）
 
-> 鉴权列：**匿名**=无 `Authed`/`actor_of`；**登录**=仅校验 token 有效；**成员**=登录 + 资源归属校验；**管理员**=`x-admin-token`（`crates/platform/src/auth.rs:171-190`）。
+> 鉴权列：**匿名**=无 `Authed`/`actor_or_response`；**登录**=仅校验 token 有效；**成员**=登录 + 资源归属校验；**管理员**=`x-admin-token`（`crates/platform/src/auth.rs:171-190`）。
 > 注：静态 `x-admin-token` 契约下 `x-admin-actor` 只是审计署名，平台**不做密码学验真**（`AdminAuth` 仅清洗形状），不得用于授权；真防伪需 identity 签名 Admin 会话（`AdminAuthSession`，见 `docs/adminx.md` §2 信任边界）。
 > 幂等列：**键**=支持 `Idempotency-Key`/body `idempotency_key`；**无**=读或无幂等；**501**=占位。
 > 证据为路由注册行；handler 细节见 §3/§4/§5。方法以注册解析为准（脚本解析 399 个 `.route(` 注册点，含未在 `build_app` 装配的 crate 测试/子模块；下表只列 `feature_apps.rs:83-116` 实际合并面 + 平台 Router 合并面）。
@@ -356,7 +356,7 @@ flowchart LR
 
 | Method | Path | 鉴权 | 请求体 | 响应 | 幂等 | 证据 |
 |---|---|---|---|---|---|---|
-| POST | `/api/v1/content/actions/{action}` | 登录（`actor_of`） | `{action 对应 params}` | 域 dispatch JSON | 动作自管 | `content_mount.rs:115,126-153` |
+| POST | `/api/v1/content/actions/{action}` | 登录（`actor_or_response`） | `{action 对应 params}` | 域 dispatch JSON | 动作自管 | `content_mount.rs:115,126-153` |
 | POST | `/api/v1/favorites/actions/{action}` | 登录 | 同上 | 收藏域 JSON | 动作自管 | `favorites_mount.rs:84` |
 | POST | `/api/v1/search/actions/{action}` | 登录 | 同上 | 搜索域 JSON | 无 | `search_mount.rs:45` |
 | POST | `/api/v1/commerce/actions/{action}` | 登录 | 电商动作 | 结果 | 动作自管 | `commerce_mount.rs:102` |
