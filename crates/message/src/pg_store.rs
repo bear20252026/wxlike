@@ -37,7 +37,10 @@
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
 
-use crate::model::{channel_class_of, BodyKind, ChannelClass, MailError, MailMessage, OwnerType};
+use crate::model::{
+    channel_class_of, BodyKind, ChannelClass, MailChange, MailError, MailMessage, MemberChange,
+    OwnerType,
+};
 use crate::{
     ConvPrefs, ConversationCursor, ConversationFilter, ConversationPage, ConversationRow,
     ConversationScope, LocalDeleteState, DELETE_RECOVER_WINDOW_MS, MAX_SCOPE_CONVERSATIONS,
@@ -61,6 +64,9 @@ const FETCH_BEFORE_MAX: i64 = 200;
 
 /// 会话列表单页上限（对齐 SQLite `MAX_PAGE`）。
 const CONVERSATIONS_PAGE_MAX: usize = 200;
+
+/// 变更事件 / 成员增量单次拉取上限（对齐 SQLite `changes` / `member_changes_since` clamp 1..=1000）。
+const CHANGE_PAGE_MAX: i64 = 1000;
 
 /// mailbox 行尾两列的下标（前 10 列就地读取），与 SQLite `row_to_mail` 对齐。
 const C_MAIL_RECALLED: usize = 10;
@@ -815,57 +821,123 @@ impl PgMessageStore {
 
     /// 作者本人撤回（对齐 SQLite [`MessageStore::withdraw`]，无时间窗 legacy 入口）。
     ///
-    /// 同属主 + 同 `msg_id` + `sender = actor` 且 `withdrawn = 0` 的行才允许撤回；
-    /// 不存在 / 非作者 / 已撤回统一返回 [`PgMessageError::Channel`] 包裹的
-    /// [`MailError::WithdrawRefused`]（与 SQLite 错误归一到同一变体）。
-    ///
-    /// 同一事务内：条件 UPDATE 置 `withdrawn=1, recalled_at_ms` → 写 `mailbox_change`
-    /// （version 走 `owner_seq` 的 `#change` 独立序列，对齐 SQLite `bump_change`）→
-    /// 若被撤的是属主当前最新消息则刷新 `conversation_projection`（预览清空、
-    /// `last_withdrawn=1`）。并发重复撤回由条件 UPDATE 的 `rows_affected == 1` 兜底，
-    /// 0 行时整体回滚，不写事件、不刷投影。
+    /// 等价于 [`PgMessageStore::withdraw_within`] 传 `None`（不设服务端时间窗）；
+    /// 作者校验、条件 UPDATE、`mailbox_change` 事件与最新消息投影刷新均由
+    /// [`PgMessageStore::withdraw_inner`] 统一完成，语义与 SQLite 完全一致。
     pub async fn withdraw(
         &self,
         owner: (OwnerType, &str),
         msg_id: &str,
         actor: &str,
     ) -> PgResult<()> {
+        self.withdraw_inner(owner, msg_id, actor, None, true).await
+    }
+
+    /// 作者撤回 + 可选服务端时间窗（对齐 SQLite [`MessageStore::withdraw_within`]）。
+    ///
+    /// `window_ms = None` 保持 legacy 无限窗行为；`Some(window)` 时消息年龄
+    /// （`now - sent_at_ms`，饱和减法）超过窗口返回
+    /// [`MailError::RecallWindowElapsed`]（携带实际年龄，与 SQLite 逐字等价）。
+    /// 超窗判定在作者 / 未撤回前置校验通过之后、条件 UPDATE 之前，因此非作者或
+    /// 已撤回仍优先返回 [`MailError::WithdrawRefused`]。
+    pub async fn withdraw_within(
+        &self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+        window_ms: Option<u64>,
+    ) -> PgResult<()> {
+        self.withdraw_inner(owner, msg_id, actor, window_ms, true)
+            .await
+    }
+
+    /// 管理员代撤（对齐 SQLite [`MessageStore::withdraw_as`]）：**不要求 actor 是
+    /// 作者**，权限判断归调用方（平台层 `delete-any-message` 权限点）；变更事件
+    /// 的 actor 仍记录实际动手者，谁撤的可查。
+    ///
+    /// 与作者路径的唯一差别是 UPDATE 不带 `sender = $actor` 条件；消息不存在或
+    /// 已撤回（`withdrawn = 0` 条件不满足）统一返回 [`MailError::WithdrawRefused`]。
+    pub async fn withdraw_as(
+        &self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+    ) -> PgResult<()> {
+        self.withdraw_inner(owner, msg_id, actor, None, false).await
+    }
+
+    /// 撤回公共事务实现：`require_author=true` 走作者校验 + 可选时间窗；
+    /// `false` 为管理员代撤（无作者条件、无窗口）。两条路径都在同一事务内完成
+    /// 条件 UPDATE → `mailbox_change` 版本事件 → 最新消息投影刷新；条件 UPDATE
+    /// 0 行即提前返回错误（tx 随 drop 回滚），不写事件、不刷投影。
+    async fn withdraw_inner(
+        &self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+        actor: &str,
+        window_ms: Option<u64>,
+        require_author: bool,
+    ) -> PgResult<()> {
         let (ot, oid) = (owner.0.as_str(), owner.1);
-        let now = wxlike_core::types::now_ms() as i64;
+        let now_ms = wxlike_core::types::now_ms();
+        let now = now_ms as i64;
         let mut tx = self.pool.begin().await?;
 
-        // 作者 + 未撤回前置校验（对齐 SQLite SELECT ... sender=? AND withdrawn=0）。
-        let candidate: Option<i64> = sqlx::query_scalar(
-            "SELECT sent_at_ms FROM mailbox
-              WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
-                AND sender = $4 AND withdrawn = 0",
-        )
-        .bind(ot)
-        .bind(oid)
-        .bind(msg_id)
-        .bind(actor)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if candidate.is_none() {
-            return Err(PgMessageError::Channel(MailError::WithdrawRefused));
-        }
-
-        let touched = sqlx::query(
-            "UPDATE mailbox SET withdrawn = 1, recalled_at_ms = $5
-              WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
-                AND sender = $4 AND withdrawn = 0",
-        )
-        .bind(ot)
-        .bind(oid)
-        .bind(msg_id)
-        .bind(actor)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if touched != 1 {
-            // 并发重复撤回：条件更新 0 行，回滚整个事务（不写事件/投影）。
-            return Err(PgMessageError::Channel(MailError::WithdrawRefused));
+        if require_author {
+            // 作者 + 未撤回前置校验（对齐 SQLite SELECT ... sender=? AND withdrawn=0）。
+            let sent: Option<i64> = sqlx::query_scalar(
+                "SELECT sent_at_ms FROM mailbox
+                  WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
+                    AND sender = $4 AND withdrawn = 0",
+            )
+            .bind(ot)
+            .bind(oid)
+            .bind(msg_id)
+            .bind(actor)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(sent) = sent else {
+                return Err(PgMessageError::Channel(MailError::WithdrawRefused));
+            };
+            if let Some(window) = window_ms {
+                let age = now_ms.saturating_sub(sent.max(0) as u64);
+                if age > window {
+                    return Err(PgMessageError::Channel(MailError::RecallWindowElapsed(age)));
+                }
+            }
+            let touched = sqlx::query(
+                "UPDATE mailbox SET withdrawn = 1, recalled_at_ms = $5
+                  WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3
+                    AND sender = $4 AND withdrawn = 0",
+            )
+            .bind(ot)
+            .bind(oid)
+            .bind(msg_id)
+            .bind(actor)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if touched != 1 {
+                // 并发重复撤回：条件更新 0 行，回滚整个事务（不写事件/投影）。
+                return Err(PgMessageError::Channel(MailError::WithdrawRefused));
+            }
+        } else {
+            // 管理员代撤：不校验作者，仅以 withdrawn=0 条件兜底重复撤回。
+            let touched = sqlx::query(
+                "UPDATE mailbox SET withdrawn = 1, recalled_at_ms = $4
+                  WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3 AND withdrawn = 0",
+            )
+            .bind(ot)
+            .bind(oid)
+            .bind(msg_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if touched != 1 {
+                return Err(PgMessageError::Channel(MailError::WithdrawRefused));
+            }
         }
 
         bump_change_pg(&mut tx, ot, oid, msg_id, "recall", actor, now).await?;
@@ -959,6 +1031,192 @@ impl PgMessageStore {
 
         tx.commit().await?;
         Ok(advanced)
+    }
+
+    /// 信箱变更事件流（对齐 SQLite [`MessageStore::changes`]）：`since_version`
+    /// 之后按 version 升序最多 `limit` 条；满页返回末条 version 作下一页游标，
+    /// 未满页（含空页）返回 `None`。
+    pub async fn changes(
+        &self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> PgResult<(Vec<MailChange>, Option<u64>)> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let limit = limit.clamp(1, CHANGE_PAGE_MAX as usize) as i64;
+        let rows = sqlx::query(
+            "SELECT version, msg_id, kind, actor, at_ms FROM mailbox_change
+              WHERE owner_type = $1 AND owner_id = $2 AND version > $3
+              ORDER BY version ASC LIMIT $4",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(i64::try_from(since_version).unwrap_or(i64::MAX))
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut changes = Vec::with_capacity(rows.len());
+        for row in &rows {
+            changes.push(mail_change_from_row(row)?);
+        }
+        let next = changes.last().map(|c| c.version);
+        if changes.len() < limit as usize {
+            return Ok((changes, None));
+        }
+        Ok((changes, next))
+    }
+
+    /// 成员变更入账（对齐 SQLite [`MessageStore::append_member_change`]）。
+    ///
+    /// 版本号复用 `mailbox_change` 的独立 `#change` 序列（与 SQLite `bump_change`
+    /// 完全同一 key 规则：`owner_seq(owner_type, owner_id || '#change')`），同一事务内
+    /// 先写 `mailbox_change`（`msg_id = user_id`、`actor = "system"`）再写 `member_log`；
+    /// 返回分配到的 version。**不另造 `#member` 序列**——SQLite 侧成员日志与信箱变更
+    /// 共用同一 version 空间，保证离线端增量游标一致。
+    pub async fn append_member_change(
+        &self,
+        owner: (OwnerType, &str),
+        kind: &str,
+        user_id: &str,
+        payload: &str,
+    ) -> PgResult<u64> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let now = wxlike_core::types::now_ms() as i64;
+        let mut tx = self.pool.begin().await?;
+
+        let version = bump_change_pg(&mut tx, ot, oid, user_id, kind, "system", now).await?;
+        sqlx::query(
+            "INSERT INTO member_log(owner_type, owner_id, version, kind, user_id, payload, at_ms)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(version)
+        .bind(kind)
+        .bind(user_id)
+        .bind(payload)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(version as u64)
+    }
+
+    /// 成员日志头版本（对齐 SQLite [`MessageStore::member_head_version`]）；无记录返回 0。
+    pub async fn member_head_version(&self, owner: (OwnerType, &str)) -> PgResult<u64> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let head: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version), 0) FROM member_log
+              WHERE owner_type = $1 AND owner_id = $2",
+        )
+        .bind(ot)
+        .bind(oid)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(head.max(0) as u64)
+    }
+
+    /// 成员变更增量（对齐 SQLite [`MessageStore::member_changes_since`]）：
+    /// `since_version` 之后按 version 升序最多 `limit` 条；不返回下一页游标
+    /// （与 SQLite 一致，调用方按末条 version 续拉）。
+    pub async fn member_changes_since(
+        &self,
+        owner: (OwnerType, &str),
+        since_version: u64,
+        limit: usize,
+    ) -> PgResult<Vec<MemberChange>> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let limit = limit.clamp(1, CHANGE_PAGE_MAX as usize) as i64;
+        let rows = sqlx::query(
+            "SELECT version, kind, user_id, payload FROM member_log
+              WHERE owner_type = $1 AND owner_id = $2 AND version > $3
+              ORDER BY version ASC LIMIT $4",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(i64::try_from(since_version).unwrap_or(i64::MAX))
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut changes = Vec::with_capacity(rows.len());
+        for row in &rows {
+            changes.push(member_change_from_row(row)?);
+        }
+        Ok(changes)
+    }
+
+    /// 清空本人在某会话的本地历史水位（对齐 SQLite [`MessageStore::clear_local_history`]）。
+    ///
+    /// 仅影响该用户视图：消息仍在 `mailbox`，其他成员与搜索不受影响。事务内：
+    /// 1. 投影必须存在且未删除（`deleted = 0`），否则 [`PgMessageError::BadOwner`]；
+    /// 2. `before = min(before_seq, projection.last_seq)`（不超过当前头序）；
+    /// 3. 与既有 `cleared_before_seq` 取 `max`，保证水位单调、旧值不能回退；
+    /// 4. UPSERT `conversation_clear`；水位实际前进时写一条 `conversation.cleared`
+    ///    域事件（对齐 SQLite `emit_event`）。返回写入后的水位。
+    pub async fn clear_local_history(
+        &self,
+        user: &str,
+        conv_id: &str,
+        before_seq: u64,
+    ) -> PgResult<u64> {
+        let now = wxlike_core::types::now_ms() as i64;
+        let mut tx = self.pool.begin().await?;
+
+        let head: Option<i64> = sqlx::query_scalar(
+            "SELECT last_seq FROM conversation_projection
+              WHERE conv_id = $1 AND deleted = 0",
+        )
+        .bind(conv_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(head) = head else {
+            return Err(PgMessageError::BadOwner(conv_id.to_string()));
+        };
+        let before = before_seq.min(head.max(0) as u64) as i64;
+
+        let current: i64 = sqlx::query_scalar(
+            "SELECT cleared_before_seq FROM conversation_clear
+              WHERE user_id = $1 AND conv_id = $2",
+        )
+        .bind(user)
+        .bind(conv_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(0);
+        let next = current.max(before);
+
+        sqlx::query(
+            "INSERT INTO conversation_clear(user_id, conv_id, cleared_before_seq, updated_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (user_id, conv_id) DO UPDATE SET
+               cleared_before_seq = EXCLUDED.cleared_before_seq,
+               updated_at = EXCLUDED.updated_at",
+        )
+        .bind(user)
+        .bind(conv_id)
+        .bind(next)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        if next > current {
+            sqlx::query(
+                "INSERT INTO conversation_event(actor, conv_id, kind, payload, at_ms)
+                 VALUES ($1, $2, 'conversation.cleared', $3, $4)",
+            )
+            .bind(user)
+            .bind(conv_id)
+            .bind(format!("{{\"cleared_before_seq\":{next}}}"))
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(next.max(0) as u64)
     }
 }
 
@@ -1287,4 +1545,25 @@ async fn refresh_projection_after_recall_pg(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// 解码一行 `mailbox_change` 为 [`MailChange`]（列序与 [`PgMessageStore::changes`] SELECT 一致）。
+fn mail_change_from_row(row: &sqlx::postgres::PgRow) -> PgResult<MailChange> {
+    Ok(MailChange {
+        version: row.try_get::<i64, _>(0)?.max(0) as u64,
+        msg_id: row.try_get(1)?,
+        kind: row.try_get(2)?,
+        actor: row.try_get(3)?,
+        at_ms: row.try_get::<i64, _>(4)?.max(0) as u64,
+    })
+}
+
+/// 解码一行 `member_log` 为 [`MemberChange`]（列序与 [`PgMessageStore::member_changes_since`] SELECT 一致）。
+fn member_change_from_row(row: &sqlx::postgres::PgRow) -> PgResult<MemberChange> {
+    Ok(MemberChange {
+        version: row.try_get::<i64, _>(0)?.max(0) as u64,
+        kind: row.try_get(1)?,
+        user_id: row.try_get(2)?,
+        payload: row.try_get(3)?,
+    })
 }
