@@ -407,7 +407,7 @@ fn match_sensitive_key(chars: &[char], i: usize) -> Option<(usize, usize)> {
             continue;
         }
         let candidate: String = chars[i..i + kl].iter().collect();
-        if candidate.eq_ignore_ascii_case(key) && best.map_or(true, |(_, len)| kl > len) {
+        if candidate.eq_ignore_ascii_case(key) && best.is_none_or(|(_, len)| kl > len) {
             best = Some((i + kl, kl));
         }
     }
