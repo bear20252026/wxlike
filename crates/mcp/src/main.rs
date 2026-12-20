@@ -15,6 +15,7 @@
 use std::process::ExitCode;
 
 use wxlike_client::execute::Executor;
+use wxlike_client::transport_guard::{CliTransportConfig, TokenSource};
 use wxlike_client::Http;
 use wxlike_cmd::auth::{AuthGate, ScopeSet};
 use wxlike_cmd::policy::Policy;
@@ -43,20 +44,29 @@ fn run(flags: &Flags) -> ExitCode {
     };
 
     let policy = flags.policy();
-    // #669 MEDIUM #12：与 wxlike-cli 对齐的明文 HTTP 安全闸——非回环 `http://`
-    // 默认 fail-closed（token 明文可被窃听/篡改），只有显式 `--allow-insecure-http`
-    // 才放行；`https://` 与回环地址默认允许。必须在构造 Http/发起任何请求之前拦截。
-    if let Err(message) = ensure_plaintext_http_allowed(&flags.server, flags.allow_insecure_http) {
-        eprintln!("[wxlike-mcp] {message}");
+    // #681：明文 HTTP 安全闸与 token 来源告警统一走 wxlike-client 共享实现，
+    // 与 wxlike-cli 同一份 parse/ensure/CliTransportConfig。必须在构造 Http、
+    // 发起任何请求之前拦截；错误文案只含脱敏 authority，绝不回显 userinfo/口令。
+    let config = CliTransportConfig {
+        server: flags.server.clone(),
+        token: flags.token.clone(),
+        token_source: flags.token_source,
+        allow_insecure_http: flags.allow_insecure_http,
+        file_roots: flags
+            .file_roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect(),
+    };
+    if let Err(e) = config.validate_plaintext_http() {
+        eprintln!("[wxlike-mcp] {e}");
         return ExitCode::from(2);
     }
-    let mut http = Http::new(flags.server.clone());
-    http.token = flags.token.clone();
-    http.file_roots = flags
-        .file_roots
-        .iter()
-        .map(std::path::PathBuf::from)
-        .collect();
+    // `--token` 命令行来源走共享一次性 stderr 告警；WXLIKE_TOKEN 来源静默。
+    config.warn_token_once();
+    let mut http = Http::new(config.server);
+    http.token = config.token;
+    http.file_roots = config.file_roots;
     if http.token.is_none() {
         // 没有 token 不是致命错误：`tools/list` 仍应能回答（agent 先看能力）。
         eprintln!("[wxlike-mcp] 警告：未设置 WXLIKE_TOKEN，执行类工具会被服务端拒绝");
@@ -97,65 +107,14 @@ fn run(flags: &Flags) -> ExitCode {
     }
 }
 
-/// 非回环明文 `http://` 拒绝；`https://` 与回环地址（`127.0.0.0/8`、`::1`、
-/// `localhost`）放行。`explicit_allow`（`--allow-insecure-http`）是唯一显式旁路。
-///
-/// 语义与 `wxlike-cli::run::ensure_plaintext_http_allowed` 逐字对齐（#669 MEDIUM #12）：
-/// 不在这里做"默认放行"的静默降级；Phase 1 抽取共享 `CliTransportConfig` 时两处合并。
-fn ensure_plaintext_http_allowed(server: &str, explicit_allow: bool) -> Result<(), String> {
-    let trimmed = server.trim();
-    if !trimmed.to_ascii_lowercase().starts_with("http://") {
-        return Ok(()); // https:// 或其它 scheme：不在明文拦截范围
-    }
-    if explicit_allow {
-        return Ok(());
-    }
-    let authority = trimmed["http://".len()..]
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    // 去掉 userinfo（user:pass@）与端口；IPv6 字面量 [::1]:port 单独处理。
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or(rest)
-    } else {
-        authority
-            .rsplit('@')
-            .next()
-            .unwrap_or(authority)
-            .split(':')
-            .next()
-            .unwrap_or(authority)
-    };
-    if is_loopback_host(host) {
-        return Ok(());
-    }
-    Err(format!(
-        "拒绝明文 HTTP 到非回环地址 {trimmed}：token 会以明文传输，可被窃听/篡改。\
-         回环地址（127.0.0.1、::1、localhost）默认允许；如确需访问非回环明文 HTTP，\
-         请显式加 --allow-insecure-http（风险自担），或改用 https://。"
-    ))
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    let h = host.trim().to_ascii_lowercase();
-    if h == "localhost" {
-        return true;
-    }
-    // 必须按 IP 语义解析，绝不能用 `starts_with("127.")`：`127.0.0.1.evil.com`
-    // 是公网域名却满足字符串前缀，会把明文 HTTP 安全闸绕过（与 CLI 同一口径）。
-    match h.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
-        Err(_) => false,
-    }
-}
-
 /// 命令行开关。所有带值的 flag 都形如 `--name value`。
 #[derive(Debug, Default)]
 struct Flags {
     transport: String,
     server: String,
     token: Option<String>,
+    /// token 来源：`--token` 命令行（Cli，需一次性告警）或 WXLIKE_TOKEN 环境变量（Env，静默）。
+    token_source: TokenSource,
     allow_conv: Vec<String>,
     allow_write: bool,
     allow_destructive: bool,
@@ -176,6 +135,8 @@ impl Flags {
             server: std::env::var("WXLIKE_SERVER")
                 .unwrap_or_else(|_| "http://127.0.0.1:8099".into()),
             token: std::env::var("WXLIKE_TOKEN").ok(),
+            // 环境变量打底：来源先记 Env；`--token` 落位时在 apply_value_flag 改写为 Cli。
+            token_source: TokenSource::Env,
             actor: std::env::var("WXLIKE_ACTOR").unwrap_or_else(|_| "local-agent".into()),
             session_id: std::env::var("WXLIKE_SESSION_ID").ok(),
             scope: std::env::var("WXLIKE_SCOPE").ok(),
@@ -232,7 +193,10 @@ impl Flags {
         match flag {
             "--transport" => self.transport = value,
             "--server" => self.server = value,
-            "--token" => self.token = Some(value),
+            "--token" => {
+                self.token = Some(value);
+                self.token_source = TokenSource::Cli;
+            }
             "--actor" => self.actor = value,
             "--session-id" => self.session_id = Some(value),
             "--scope" => self.scope = Some(value),
@@ -339,9 +303,11 @@ mod tests {
         assert!(p.allow_write(), "只开破坏性不开写是配置错误");
     }
 
-    /// #669 MEDIUM #12：回环明文与 https 默认放行（与 CLI 同一组向量）。
+    /// #681：MCP 明文闸已抽到 wxlike-client 共享模块；这里验证 MCP 接线到同一份
+    /// `ensure_plaintext_http_allowed`。完整向量在共享模块单测覆盖。
     #[test]
-    fn plaintext_http_gate_allows_loopback_and_https() {
+    fn plaintext_http_gate_uses_shared_implementation() {
+        use wxlike_client::transport_guard::ensure_plaintext_http_allowed;
         for ok in [
             "http://127.0.0.1:8099",
             "http://localhost:8099",
@@ -354,12 +320,6 @@ mod tests {
                 "{ok} 应放行"
             );
         }
-    }
-
-    /// #669 MEDIUM #12 负向回归：公网/非回环明文 HTTP 默认拒绝；字符串前缀
-    /// `127.` 不能当回环绕过；显式 `--allow-insecure-http` 是唯一旁路。
-    #[test]
-    fn plaintext_http_gate_rejects_public_plaintext_by_default() {
         for bad in [
             "http://192.168.1.5:8099",
             "http://example.com",
@@ -371,7 +331,7 @@ mod tests {
         ] {
             let err = ensure_plaintext_http_allowed(bad, false).unwrap_err();
             assert!(
-                err.contains("拒绝明文 HTTP"),
+                err.to_string().contains("拒绝明文 HTTP"),
                 "{bad} 非回环明文必须默认拒绝: {err}"
             );
             assert!(
@@ -379,6 +339,28 @@ mod tests {
                 "{bad} 显式开关应放行"
             );
         }
+    }
+
+    /// #681：`--token` 命令行来源必须记为 Cli（触发共享一次性告警）；
+    /// 未显式给 `--token` 时为 Env（WXLIKE_TOKEN 来源静默）。
+    #[test]
+    fn token_source_is_distinguished_between_cli_and_env() {
+        let f = Flags::parse(vec!["--token".into(), "cli-secret".into()]).expect("parse");
+        assert_eq!(f.token.as_deref(), Some("cli-secret"));
+        assert_eq!(f.token_source, TokenSource::Cli);
+
+        let f = Flags::parse(vec![]).expect("parse");
+        assert_eq!(f.token_source, TokenSource::Env, "缺省按环境变量来源处理");
+
+        // `--token` 出现在任意位置都覆盖来源标记（即使参数顺序在后）。
+        let f = Flags::parse(vec![
+            "--server".into(),
+            "http://127.0.0.1:8099".into(),
+            "--token".into(),
+            "t".into(),
+        ])
+        .expect("parse");
+        assert_eq!(f.token_source, TokenSource::Cli);
     }
 
     #[test]

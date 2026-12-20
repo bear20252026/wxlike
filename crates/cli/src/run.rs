@@ -24,6 +24,7 @@ use std::process::ExitCode;
 use serde_json::{json, Value};
 
 use wxlike_client::execute::Executor;
+use wxlike_client::transport_guard::CliTransportConfig;
 use wxlike_client::Http;
 use wxlike_cmd::auth::{guard_channel, AuthGate, Channel, Provenance, ScopeSet};
 use wxlike_cmd::catalog::{self, CommandSpec};
@@ -310,37 +311,38 @@ fn auth_report(options: &Options, policy: &Policy) -> u8 {
 
 /// 执行类命令必须先有服务端地址与 token。
 fn with_executor(options: &Options, policy: &Policy) -> Result<Executor, u8> {
-    // 环境变量未设置是正常的缺省路径（不是被吞掉的错误）。
-    let token = options
-        .token
-        .clone()
-        .or_else(|| std::env::var("WXLIKE_TOKEN").ok());
+    // 环境变量未设置是正常的缺省路径（不是被吞掉的错误）。token 来源枚举与
+    // `--token` 一次性告警统一由 wxlike-client 的 CliTransportConfig 提供，
+    // CLI 与 MCP 走同一份实现（#681）。
+    let (token, token_source) = CliTransportConfig::resolve_token(options.token.clone());
     let Some(token) = token else {
         eprintln!("缺少 token：--token 或 WXLIKE_TOKEN");
         return Err(EXIT_USAGE);
     };
-    // 命令行明文 token 安全告警：确认拿到 token 后、进入执行器前提示一次
-    // （`run --cmd` 多条命令会反复进入本函数，由 once 守卫去重）。
-    let token_source = if options.token.is_some() {
-        TokenSource::Cli
-    } else {
-        TokenSource::Env
-    };
-    if let Some(message) = cli_token_warning(token_source) {
-        warn_cli_token_once(message);
-    }
     let server = options
         .server
         .clone()
         .or_else(|| std::env::var("WXLIKE_SERVER").ok())
         .unwrap_or_else(|| "http://127.0.0.1:8099".to_string());
+    let config = CliTransportConfig::new(server)
+        .with_token(Some(token), token_source)
+        .with_allow_insecure_http(options.allow_insecure_http)
+        .with_file_roots(collect_file_roots(options));
+    // 命令行明文 token 安全告警：确认拿到 token 后、进入执行器前提示一次
+    // （`run --cmd` 多条命令会反复进入本函数，由共享 AtomicBool 去重）；
+    // WXLIKE_TOKEN 来源静默。
+    config.warn_token_once();
     // 非回环明文 HTTP 默认 fail-closed：token 明文可被窃听/篡改；只有显式
-    // `--allow-insecure-http` 才放行，绝不在无开关时静默允许。
-    ensure_plaintext_http_allowed(&server, options.allow_insecure_http)?;
-    let mut http = Http::new(server);
-    http.token = Some(token);
+    // `--allow-insecure-http` 才放行，绝不在无开关时静默允许。错误文案由共享
+    // 闸生成，只含脱敏 authority，绝不回显 userinfo/口令。
+    config.validate_plaintext_http().map_err(|e| {
+        eprintln!("{e}");
+        EXIT_USAGE
+    })?;
+    let mut http = Http::new(config.server);
+    http.token = config.token;
     // 读根白名单随 Http 带到 handler（Http::with_command 会 clone 保留）。
-    http.file_roots = collect_file_roots(options);
+    http.file_roots = config.file_roots;
     Ok(Executor::new(http, policy.clone()))
 }
 
@@ -362,186 +364,6 @@ fn collect_file_roots(options: &Options) -> Vec<PathBuf> {
         );
     }
     roots
-}
-
-/// token 来源：命令行明文 `--token`（会进进程列表/历史）或 `WXLIKE_TOKEN` 环境变量。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TokenSource {
-    /// 来自 `--token` 命令行参数。
-    Cli,
-    /// 来自 `WXLIKE_TOKEN` 环境变量。
-    Env,
-}
-
-/// 仅当 token 来自命令行明文时返回安全告警文案；环境变量来源不告警。
-/// 纯函数便于单测；文案固定，绝不包含 token 本身。
-fn cli_token_warning(source: TokenSource) -> Option<&'static str> {
-    match source {
-        TokenSource::Cli => Some(
-            "安全提示：--token 明文会出现在进程列表（如 ps）与 shell 历史中，\
-             建议改用 WXLIKE_TOKEN 环境变量；本提示不会打印 token 本身。",
-        ),
-        TokenSource::Env => None,
-    }
-}
-
-/// 进程内只告警一次：`run --cmd` 多条命令会反复进入 [`with_executor`]，
-/// 不能每条都刷屏。`compare_exchange` 失败说明已告警过，属预期去重而非吞错。
-static CLI_TOKEN_WARNING_SHOWN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-fn warn_cli_token_once(message: &'static str) {
-    if CLI_TOKEN_WARNING_SHOWN
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-        )
-        .is_ok()
-    {
-        eprintln!("{message}");
-    }
-}
-
-/// 严格解析出的 `http://` authority（仅用于明文 HTTP 安全判定与脱敏展示）。
-struct HttpAuthority {
-    /// 不含 userinfo 的主机（IPv6 保留方括号）。
-    host: String,
-    port: Option<u16>,
-}
-
-impl HttpAuthority {
-    /// 不含 userinfo 的安全展示形式（`host:port`），避免把 `user:pass@` 打进错误。
-    fn display(&self) -> String {
-        match self.port {
-            Some(port) => format!("{}:{}", self.host, port),
-            None => self.host.clone(),
-        }
-    }
-}
-
-/// 严格解析 `http://` URL 的 authority：
-/// - 拒绝任何反斜杠（特殊 scheme 下会被部分客户端当路径分隔符，造成 authority 混淆，
-///   如 `http://evil.com\@127.0.0.1`）；
-/// - 以最后一个原始 `@` 切分 userinfo（`[::1]@evil.com` 中 `[::1]` 是 userinfo，
-///   真实主机是 `evil.com`，不得误判回环）；
-/// - 正确处理括号 IPv6 与 `:port`，畸形端口/括号/空主机 fail-closed；
-/// - 绝不靠 `starts_with`/`strip_prefix` 猜主机。
-fn parse_http_authority(server: &str) -> Result<HttpAuthority, &'static str> {
-    let rest = server.strip_prefix("http://").ok_or("不是 http:// 地址")?;
-    if rest.contains('\\') {
-        return Err("地址含反斜杠，存在 authority 混淆风险");
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() {
-        return Err("缺少主机名");
-    }
-    // userinfo 以最后一个原始 '@' 为界；userinfo 内的 '@' 必须百分号编码。
-    let hostport = match authority.rfind('@') {
-        Some(at) => &authority[at + 1..],
-        None => authority,
-    };
-    if hostport.is_empty() {
-        return Err("userinfo 之后缺少主机名");
-    }
-    // 括号 IPv6：`[::1]` 或 `[::1]:8099`。
-    if let Some(after_bracket) = hostport.strip_prefix('[') {
-        let close = after_bracket.find(']').ok_or("IPv6 字面量缺少右括号 ']'")?;
-        let ip_literal = &after_bracket[..close];
-        if ip_literal.is_empty() {
-            return Err("IPv6 字面量为空");
-        }
-        let tail = &after_bracket[close + 1..];
-        let port = if tail.is_empty() {
-            None
-        } else {
-            let port_str = tail
-                .strip_prefix(':')
-                .ok_or("IPv6 字面量后只能跟 ':端口'")?;
-            Some(parse_port(port_str)?)
-        };
-        return Ok(HttpAuthority {
-            host: format!("[{ip_literal}]"),
-            port,
-        });
-    }
-    // 非括号形式：host[:port]。裸冒号（未加括号的 IPv6）直接拒绝，避免歧义。
-    let (host, port) = match hostport.split_once(':') {
-        Some((h, p)) => {
-            if h.is_empty() {
-                return Err("主机名为空");
-            }
-            (h, Some(parse_port(p)?))
-        }
-        None => (hostport, None),
-    };
-    if host.contains(':') {
-        return Err("IPv6 地址必须用方括号包裹");
-    }
-    Ok(HttpAuthority {
-        host: host.to_string(),
-        port,
-    })
-}
-
-fn parse_port(s: &str) -> Result<u16, &'static str> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("端口必须是纯数字");
-    }
-    s.parse::<u16>().map_err(|_| "端口超出 0-65535 范围")
-}
-
-/// 回环判定：仅 `127.0.0.0/8`、`::1` 与精确 `localhost` 语义放行；
-/// 其余（含 `127.0.0.1.evil` 这类公网域名）一律非回环。
-fn authority_is_loopback(auth: &HttpAuthority) -> bool {
-    let h = auth.host.trim().to_ascii_lowercase();
-    if h == "localhost" {
-        return true;
-    }
-    let bare = h
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(h.as_str());
-    // 必须按 IP 语义解析，绝不能用 `starts_with("127.")`：`127.0.0.1.evil.com`
-    // 是公网域名却满足字符串前缀，会把明文 HTTP 安全闸绕过。
-    match bare.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip.is_loopback(),
-        Err(_) => false,
-    }
-}
-
-/// 非回环明文 `http://` 拒绝；`https://` 与回环地址（`127.0.0.0/8`、`::1`、
-/// `localhost`）放行。`explicit_allow`（`--allow-insecure-http`）是唯一显式旁路。
-fn ensure_plaintext_http_allowed(server: &str, explicit_allow: bool) -> Result<(), u8> {
-    let trimmed = server.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if !lower.starts_with("http://") {
-        return Ok(()); // https:// 或其它 scheme：不在明文拦截范围
-    }
-    if explicit_allow {
-        return Ok(());
-    }
-    let auth = match parse_http_authority(&lower) {
-        Ok(auth) => auth,
-        Err(reason) => {
-            // 不回显原始 URL（可能含 userinfo 口令），只给解析失败原因。
-            eprintln!(
-                "拒绝明文 HTTP 地址：{reason}；如确需访问请显式加 --allow-insecure-http（风险自担），或改用 https://。"
-            );
-            return Err(EXIT_USAGE);
-        }
-    };
-    if authority_is_loopback(&auth) {
-        return Ok(());
-    }
-    eprintln!(
-        "拒绝明文 HTTP 到非回环地址 {}：token 会以明文传输，可被窃听/篡改。\
-         回环地址（127.0.0.0/8、::1、localhost）默认允许；如确需访问非回环明文 HTTP，\
-         请显式加 --allow-insecure-http（风险自担），或改用 https://。",
-        auth.display()
-    );
-    Err(EXIT_USAGE)
 }
 
 /// 把 token（`--token` 入参或 `WXLIKE_TOKEN` 环境变量）从错误文本中抹掉，
@@ -1299,104 +1121,41 @@ mod tests {
         );
     }
 
+    /// #681：CLI 明文闸已抽到 wxlike-client 共享模块；这里只验证 CLI 接线：
+    /// 非回环明文默认拒绝并映射为 usage=2，显式 `--allow-insecure-http` 放行。
+    /// 完整向量（反斜杠/userinfo/IPv6/伪装域名/畸形输入）在
+    /// `wxlike_client::transport_guard` 单测中覆盖。
     #[test]
-    fn plaintext_http_guard_allows_loopback_and_https() {
-        for ok in [
-            "http://127.0.0.1:8099",
-            "http://localhost:8099",
-            "http://[::1]:8099",
-            "http://127.0.0.1",
-            "https://example.com",
-        ] {
-            assert!(
-                ensure_plaintext_http_allowed(ok, false).is_ok(),
-                "{ok} 应放行"
-            );
-        }
-        for bad in [
-            "http://192.168.1.5:8099",
-            "http://example.com",
-            "http://0.0.0.0:8099",
-            "http://10.0.0.1:80",
-            // 字符串前缀 `127.` 不能当回环：公网域名不得被默认放行明文 HTTP。
-            "http://127.0.0.1.evil.example:8099",
-            "http://127.example.com",
-        ] {
-            assert_eq!(
-                ensure_plaintext_http_allowed(bad, false),
-                Err(EXIT_USAGE),
-                "{bad} 非回环明文必须默认拒绝"
-            );
-            // 显式开关是唯一旁路，且必须显式给出。
-            assert!(
-                ensure_plaintext_http_allowed(bad, true).is_ok(),
-                "{bad} 显式放行"
-            );
-        }
+    fn plaintext_http_gate_is_wired_through_shared_config() {
+        let rejected = Options {
+            server: Some("http://192.0.2.1:8099".into()),
+            token: Some("test-token".into()),
+            ..Options::default()
+        };
+        let code = with_executor(&rejected, &Policy::none()).unwrap_err();
+        assert_eq!(code, EXIT_USAGE, "非回环明文必须在 CLI 侧映射为 usage=2");
+
+        let allowed = Options {
+            server: Some("http://example.com:8099".into()),
+            token: Some("test-token".into()),
+            allow_insecure_http: true,
+            ..Options::default()
+        };
+        assert!(
+            with_executor(&allowed, &Policy::none()).is_ok(),
+            "显式 --allow-insecure-http 是唯一旁路"
+        );
     }
 
-    /// #655 残余项 3：反斜杠混淆、`[::1]@evil` userinfo 边界、`user:pass@`、
-    /// `127.0.0.1.evil` 伪装域名都必须默认拒绝；合法回环/https 边界放行。
+    /// `--token` 明文来源告警文案来自共享模块；`WXLIKE_TOKEN` 来源不告警；文案不含 token。
     #[test]
-    fn strict_http_authority_blocks_bypass_and_allows_loopback_boundaries() {
-        for bad in [
-            // 反斜杠在特殊 scheme 下可能被客户端当路径分隔符：fail-closed 拒绝。
-            "http://evil.com\\@127.0.0.1:8099",
-            "http://evil.com\\@127.0.0.1",
-            // `[::1]` 位于 userinfo 位置时，真实主机是 '@' 之后的 evil.com。
-            "http://[::1]@evil.com:8099",
-            "http://[::1]@evil.com",
-            // userinfo 后主机非回环。
-            "http://user:pass@evil.com:8099",
-            // 字符串前缀伪装域名（旧 starts_with("127.") 误判）。
-            "http://127.0.0.1.evil:8099",
-            "http://127.0.0.1.evil.com",
-            // 畸形端口 / 括号 / 空主机 / 空 userinfo fail-closed。
-            "http://127.0.0.1:abc",
-            "http://127.0.0.1:99999",
-            "http://[::1",
-            "http://",
-            "http://user@",
-        ] {
-            assert_eq!(
-                ensure_plaintext_http_allowed(bad, false),
-                Err(EXIT_USAGE),
-                "{bad} 必须默认拒绝"
-            );
-            // 显式开关语义保持：即使混淆/畸形地址也由用户显式承担风险放行。
-            assert!(
-                ensure_plaintext_http_allowed(bad, true).is_ok(),
-                "{bad} 显式 --allow-insecure-http 应放行"
-            );
-        }
-        for ok in [
-            "http://127.0.0.1:8099",
-            "http://127.0.0.0",
-            "http://127.255.255.255:9",
-            "http://[::1]:8099",
-            "http://[::1]",
-            "http://localhost:8099",
-            "http://user:pass@127.0.0.1:8099",
-            "http://user@[::1]:8099",
-            // https 不在明文拦截范围，即使主机是公网也放行。
-            "https://127.0.0.1:8099",
-            "https://evil.com",
-        ] {
-            assert!(
-                ensure_plaintext_http_allowed(ok, false).is_ok(),
-                "{ok} 应放行"
-            );
-        }
-    }
-
-    /// `--token` 明文来源给告警文案；`WXLIKE_TOKEN` 来源不告警；文案不含 token。
-    #[test]
-    fn cli_token_warning_only_for_cli_source() {
-        let msg = cli_token_warning(TokenSource::Cli).expect("CLI 来源必须告警");
+    fn token_warning_message_uses_shared_module() {
+        use wxlike_client::transport_guard::{token_warning_message, TokenSource};
+        let msg = token_warning_message(TokenSource::Cli).expect("CLI 来源必须告警");
         assert!(msg.contains("WXLIKE_TOKEN"), "{msg}");
         assert!(msg.contains("进程列表"), "{msg}");
         assert!(msg.contains("shell 历史"), "{msg}");
-        assert!(cli_token_warning(TokenSource::Env).is_none());
+        assert!(token_warning_message(TokenSource::Env).is_none());
         // 固定提示文案不得包含任何真实 token 形态。
         assert!(!msg.contains("test-token"));
     }

@@ -951,7 +951,7 @@ fn token_is_not_echoed_in_error_output() {
 /// #655 残余项 3：`--token` 明文来源在 stderr 给安全告警（不进 stdout、不回显 token）；
 /// `WXLIKE_TOKEN` 环境变量来源不告警。
 #[test]
-fn cli_token_warning_goes_to_stderr_and_env_source_is_silent() {
+fn token_warning_for_cli_source_goes_to_stderr_and_env_is_silent() {
     let secret = "cli-secret-abc";
     let (code, stdout, stderr) = run(&[
         "--server",
@@ -992,6 +992,25 @@ fn cli_token_warning_goes_to_stderr_and_env_source_is_silent() {
     assert_eq!(code, 6, "{stderr}");
     assert!(!stderr.contains("进程列表"), "env 来源不应告警：{stderr}");
     assert!(!stderr.contains(secret), "{stderr}");
+}
+
+/// #681：userinfo 口令不得出现在 CLI 错误输出里——共享闸只展示脱敏 authority（host:port）。
+#[test]
+fn plaintext_guard_does_not_echo_userinfo_secret() {
+    let secret = "user-secret-xyz";
+    let (code, stdout, stderr) = run(&[
+        "me",
+        "info",
+        "--server",
+        &format!("http://user:{secret}@example.com"),
+        "--token",
+        "test-token",
+    ]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("明文 HTTP"), "{stderr}");
+    assert!(!stderr.contains(secret), "stderr 不得回显口令：{stderr}");
+    assert!(!stdout.contains(secret), "stdout 不得回显口令：{stdout}");
+    assert!(!stderr.contains("user:"), "错误不得含 userinfo：{stderr}");
 }
 
 /// #655 残余项 3：反斜杠混淆与 `[::1]@evil` userinfo 绕过经二进制也必须被拦（退出 2）。
