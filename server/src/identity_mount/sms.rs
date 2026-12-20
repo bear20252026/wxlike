@@ -139,6 +139,7 @@ pub(super) async fn login_challenge(
     // 来源 IP 由 TrustedClientIp 解析：默认取 TCP 对端；仅在显式开启且 peer
     // 命中受信 CIDR 时取 XFF 最右段。请求体 ip 字段已在解析层丢弃。
     let ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
+    let pepper = identity_pepper(&s.pepper);
     let result = db_value(&s.platform, move |exec| {
         let issued = sms_channel::issue_and_deliver_with(
             exec,
@@ -149,7 +150,7 @@ pub(super) async fn login_challenge(
                 purpose: params.purpose,
                 device_id: &params.device_id,
                 ip: &ip,
-                pepper: &identity_pepper(&s.pepper),
+                pepper: &pepper,
                 limits: DEFAULT_LIMITS,
                 now: now_ms(),
             },
@@ -171,11 +172,12 @@ async fn verify_login_phone(
     challenge_id: String,
     code: String,
 ) -> Result<String, Response> {
+    let pepper = identity_pepper(&s.pepper);
     let verified = db_value(&s.platform, move |exec| match login_challenge::verify_with(
         exec,
         &challenge_id,
         &code,
-        &identity_pepper(&s.pepper),
+        &pepper,
         now_ms(),
     ) {
         Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),

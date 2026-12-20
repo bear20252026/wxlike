@@ -1,7 +1,7 @@
 //! 薄输入校验 newtypes（#680 PR-B）。
 //!
 //! 供 Stage 2–3 各域直接复用的**最小通用集**：只做"真校验"，不搞过度设计。
-//! 全部纯 std，无新外部依赖；每个类型都提供 [`Validate`] 风格的 `parse(&str)`、
+//! 全部纯 std，无新外部依赖；每个类型都提供 `Validate` 风格的 `parse(&str)`、
 //! `TryFrom<&str>`、`as_str()` 与 [`std::fmt::Display`]。
 //!
 //! * [`ValidatedId`]：通用业务 id（拒空/空白/控制字符/路径分隔符/超长）；
