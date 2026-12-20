@@ -104,10 +104,10 @@ pub struct WxlikeClient {
     pub(super) realtime: Mutex<Option<realtime::RealtimeSession>>,
     /// 401 续期单飞状态机（共享内核 `wxlike_client_core::refresh_kernel`）。
     pub(crate) refresh: refresh::RefreshFlight,
-    /// 会话代数：每次登出单调 +1。
+    /// 会话代数：每次会话变更（登录/重登、set_token、clear_token、登出）单调 +1。
     ///
-    /// 在途续期 leader 入场时捕获当前代数，写回内存前复核；若期间发生登出
-    /// （代数已变），丢弃续期结果，防止旧 refresh/access 被写回造成"登出复活"。
+    /// 在途续期 leader 入场时捕获当前代数，写回内存前复核；若期间发生任何会话变更
+    /// （代数已变），丢弃续期结果，防止旧 refresh/access 被写回造成"登出复活/旧票覆盖新会话"。
     pub(super) session_epoch: AtomicU64,
 }
 

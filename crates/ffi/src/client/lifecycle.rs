@@ -3,6 +3,7 @@
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
 use super::panic_guard::{catch_or, catch_result};
+use super::refresh::SessionMutation;
 use super::*;
 
 /// 一次性清理旧版本写入未加密 SQLite 的凭证明文（issue #514 P0-2）。
@@ -169,7 +170,9 @@ impl WxlikeClient {
                     "token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
                 ));
             }
-            self.set_token_memory(Some(token));
+            // 统一状态机：epoch+1 并中止在途 refresh，防止旧 leader 用旧 epoch 回写覆盖新票。
+            // 既有语义：set_token 仅覆盖 access，不动 refresh/expires/my_id/online。
+            self.commit_session_change(SessionMutation::InjectAccess { access: token })?;
             Ok(())
         })
     }
@@ -178,7 +181,9 @@ impl WxlikeClient {
     /// 此后业务请求不再带 Authorization 头。
     pub fn clear_token(&self) -> Result<(), WxlikeError> {
         catch_result(|| {
-            self.set_token_memory(None);
+            // 与登出同口径：epoch+1、中止在途 refresh、清 access/refresh/expires 并置离线；
+            // my_id 按既有契约审慎保留（session() 仍以 token 是否存在判定 signed_in）。
+            self.commit_session_change(SessionMutation::ClearAccess)?;
             Ok(())
         })
     }
@@ -223,33 +228,11 @@ impl WxlikeClient {
         catch_result(|| {
             // 先停实时长连接：否则旧账号 WS 仍在收消息并回调写本地缓存。
             self.stop_realtime();
-            self.set_online(false);
-            // 与 leader 写回（apply_refresh_outcome）互斥：同一把 refresh.gate 把
-            // 「epoch 推进 + 续期槽中止 + 凭据内存清空」做成临界区。旧 leader 要么在
-            // 锁内看到新 epoch / 失配 id 丢弃写回，要么在锁外写完后被这里清空，杜绝登出复活。
-            {
-                let _refresh_gate = self.refresh.gate_lock();
-                // 会话代数 +1：在途续期 leader 写回内存前会复核代数，旧票不得复活。
-                self.session_epoch.fetch_add(1, Ordering::SeqCst);
-                // 终止在途续期单飞并唤醒 follower，避免登出后槽位卡在 Active。
-                self.refresh.abort_active_locked("已登出，续期中止");
-                self.set_token_memory(None);
-                self.set_refresh_token_memory(None);
-                self.set_expires_at_memory(None);
-            }
-            self.cache.wipe()?;
-            // 队列里没发出去的消息属于上一个人，不能留给下一个登录者。
-            // 持发送锁全量清空：旧实现只删 scan_pending/failed 的前 200 条，
-            // 超出 LIMIT 的 pending/failed 任务会泄漏给下一个账号；clear_all 一次删净。
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            self.outbox
-                .clear_all()
-                .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-            // 凭据内存槽已在上方 refresh.gate 临界区清空（与 leader 写回互斥）。
-            self.set_my_id("")?;
+            // 统一状态机：refresh.gate 临界区内原子完成 epoch+1、中止在途 refresh、
+            // 清 access/refresh/expires/my_id、cache.wipe、outbox.clear_all 与 user_id meta 收尾，
+            // 与 Login/set_token/clear_token 及 leader 写回 apply_refresh_outcome 互斥。
+            // 旧 leader 要么在锁内看到新 epoch / 失配 id 丢弃写回，要么在锁外写完后被这里清空，杜绝登出复活。
+            self.commit_session_change(SessionMutation::Logout)?;
             Ok(())
         })
     }
