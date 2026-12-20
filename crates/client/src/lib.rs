@@ -9,6 +9,14 @@
 //! 人能读的话"。
 
 pub mod execute;
+/// CLI/MCP 共享的明文 HTTP 安全闸、token 来源告警与 `CliTransportConfig`（#681）。
+pub mod transport_guard;
+
+pub use transport_guard::{
+    authority_is_loopback, ensure_plaintext_http_allowed, parse_http_authority,
+    token_warning_message, warn_cli_token_once, warn_token_source_once, CliTransportConfig,
+    HttpAuthority, PlaintextHttpError, TokenSource, CLI_TOKEN_WARNING_MESSAGE,
+};
 
 use std::io::{Read as _, Write as _};
 
