@@ -220,7 +220,7 @@ async fn favorites_action(
 mod tests {
     use super::*;
     use wxlike_core::Envelope;
-    use wxlike_platform::{GovernanceGate, Platform, PlatformOptions};
+    use wxlike_platform::{AccountSecurity, Platform, PlatformOptions};
 
     fn test_platform() -> PlatformState {
         Platform::in_memory_with(PlatformOptions {

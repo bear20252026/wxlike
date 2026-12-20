@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use wxlike_discovery::geo::{DistanceBand, NearbyPeer, NearbyRelation, PresenceView, Visibility};
-use wxlike_platform::{PlatformState, SocialGraph, SocialRelations};
+use wxlike_platform::{PlatformState, SocialGraph};
 
 use crate::mount_common::{actor_or_response, authed_json, err_response};
 

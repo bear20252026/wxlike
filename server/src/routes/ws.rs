@@ -139,9 +139,9 @@ mod tests {
     #[test]
     fn revoked_decision_fails_closed_on_db_error() {
         // 查到有效会话 → 不吊销。
-        assert!(!revoked_decision(Ok(Some("user-1".to_string()))));
+        assert!(!revoked_decision::<&str>(Ok(Some("user-1".to_string()))));
         // 会话不存在/已过期 → 吊销。
-        assert!(revoked_decision(Ok(None)));
+        assert!(revoked_decision::<&str>(Ok(None)));
         // 查库错误 → fail-closed 吊销（旧实现 Err 分支返回 false 放行）。
         assert!(revoked_decision::<&str>(Err("database unavailable")));
     }

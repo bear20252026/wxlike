@@ -115,6 +115,7 @@ pub struct AppState {
     pub trust_path: Option<PathBuf>,
 }
 
+#[derive(Debug)]
 struct RuntimeError {
     status: StatusCode,
     message: String,
