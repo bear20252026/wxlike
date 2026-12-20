@@ -673,7 +673,7 @@ fn reclose_same_day_at_later_clock_keeps_original_closed_at() {
     assert_eq!(read_back[0].closed_at, original_closed_at);
 }
 
-/// #654 CRITICAL 3：已关账区间拒绝新补记（PeriodClosed），但同键幂等重放
+/// #654 CRITICAL 3：已关账区间拒绝新补记（ClosingConflict），但同键幂等重放
 /// （在关账检查之前返回）不受影响。
 #[test]
 fn posting_into_closed_period_is_rejected_but_idempotent_replay_allowed() {
@@ -693,7 +693,7 @@ fn posting_into_closed_period_is_rejected_but_idempotent_replay_allowed() {
 
     let journals_before = db.count("SELECT COUNT(*) FROM ledger_journals");
 
-    // 新补记落入已关账区间 → PeriodClosed，且不落任何 journal/entry。
+    // 新补记落入已关账区间 → ClosingConflict，且不落任何 journal/entry。
     let fresh = PostingRequest::new(
         "j-late",
         "transfer",
@@ -707,7 +707,7 @@ fn posting_into_closed_period_is_rejected_but_idempotent_replay_allowed() {
         .post_at(&fresh, 500)
         .expect_err("closed period must reject");
     assert!(
-        matches!(err, wxlike_ledger::LedgerError::PeriodClosed { .. }),
+        matches!(err, wxlike_ledger::LedgerError::ClosingConflict(..)),
         "got {err:?}"
     );
     assert_eq!(

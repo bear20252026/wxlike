@@ -158,10 +158,10 @@ fn ensure_period_open(conn: &Connection, currency: &Currency, now: i64) -> Resul
         )
         .optional()?;
     if let Some(day) = closed_day {
-        return Err(LedgerError::PeriodClosed {
+        return Err(LedgerError::ClosingConflict(
             day,
-            currency: currency.as_str().to_string(),
-        });
+            currency.as_str().to_string(),
+        ));
     }
     Ok(())
 }

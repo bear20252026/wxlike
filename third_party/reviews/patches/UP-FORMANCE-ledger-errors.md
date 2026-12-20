@@ -57,8 +57,3 @@
 `lib.rs` 同时新增 `mod repo` 与其再导出（`LedgerBackend` / `SqliteLedgerRepo` /
 `PgLedgerRepo`）以及 `ensure_debit_available`。既有错误变体的载荷形状、`Display`
 文案、`From<MoneyError>` 映射均未改；`local_sha256` 已重登。
-
-## 2026-12-20 变更（#654 CRITICAL 3 关账拒绝新入账）
-
-`LedgerError` 新增 `PeriodClosed { day, currency }`：已关账期间拒绝新记账的稳定错误面。
-既有变体的载荷形状、`Display` 文案、`From<MoneyError>` 映射均未改；`local_sha256` 已重登。

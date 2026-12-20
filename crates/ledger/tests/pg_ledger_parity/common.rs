@@ -232,7 +232,7 @@ pub(crate) fn run_script<R: LedgerRepo<Error = LedgerError>>(
     assert!(
         matches!(
             repo.post_checked(&after_close, NOW),
-            Err(LedgerError::PeriodClosed { .. })
+            Err(LedgerError::ClosingConflict(..))
         ),
         "已关账期间的新记账必须拒绝"
     );

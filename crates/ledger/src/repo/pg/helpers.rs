@@ -493,10 +493,7 @@ pub(super) async fn ensure_period_open(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(day) = day {
-        return Err(LedgerError::PeriodClosed {
-            day,
-            currency: currency.to_string(),
-        });
+        return Err(LedgerError::ClosingConflict(day, currency.to_string()));
     }
     Ok(())
 }
