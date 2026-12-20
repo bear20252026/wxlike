@@ -33,6 +33,11 @@ pub const MAX_MEDIA_BYTES: usize = 100 * 1024 * 1024;
 /// Longest edge of an generated thumbnail.
 pub const THUMB_MAX_EDGE: u32 = 256;
 
+/// 触发缩略图解码的源字节上限。超过则跳过缩略图：`image` 解码是 CPU 密集且
+/// 会把整幅位图读进内存（解压炸弹可放大数十倍），在 async worker 上同步解码会
+/// 阻塞 Tokio；超大图直接不生成缩略图，而不是拖垮执行器/OOM。
+pub const THUMB_MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+
 /// One object as read back from storage.
 #[derive(Debug)]
 pub struct StoredObject {
@@ -287,6 +292,11 @@ pub(crate) fn parse_range(value: Option<&str>, total: u64) -> Option<(u64, u64)>
         let e: u64 = last_s.trim().parse().ok()?;
         e.min(last)
     };
+    // 显式 `bytes=50-40`（end < start）必须判为不可满足，不能返回倒置区间让
+    // 下游 `start..=end` 静默空切片或下溢。
+    if end < start {
+        return None;
+    }
     Some((start, end))
 }
 
@@ -368,8 +378,14 @@ impl Platform {
         let existed = store.size_of(sha_hex).await?.is_some();
         store.put(sha_hex, bytes).await?;
         let content_type = sniff(bytes).to_string();
-        let has_thumb = if is_image(&content_type) {
-            match make_thumb(bytes) {
+        let has_thumb = if is_image(&content_type) && bytes.len() <= THUMB_MAX_SOURCE_BYTES {
+            // 解码/缩放/PNG 编码是 CPU 密集且整幅进内存：丢到 blocking 池，
+            // 不阻塞 Tokio worker；输入已按阈值有界（见 THUMB_MAX_SOURCE_BYTES）。
+            let owned = bytes.to_vec();
+            let thumb = tokio::task::spawn_blocking(move || make_thumb(&owned))
+                .await
+                .map_err(|err| PlatformError::Storage(format!("thumbnail task panicked: {err}")))?;
+            match thumb {
                 Some(png) => {
                     store.put_thumb(sha_hex, &png).await?;
                     true
@@ -596,5 +612,34 @@ mod tests {
             .expect("object must exist");
         assert_eq!(read, bytes, "最终对象必须是完整字节，不能是被截断的半截");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_range_rejects_inverted_and_overflowing_spans() {
+        // 正常区间
+        assert_eq!(parse_range(Some("bytes=0-99"), 100), Some((0, 99)));
+        assert_eq!(parse_range(Some("bytes=50-"), 100), Some((50, 99)));
+        assert_eq!(parse_range(Some("bytes=-20"), 100), Some((80, 99)));
+        // 末端超过 total 时截断到 last，不溢出
+        assert_eq!(
+            parse_range(Some("bytes=0-18446744073709551615"), 100),
+            Some((0, 99))
+        );
+        // 后缀长度超过 total 时饱和到 0，不发生减法下溢
+        assert_eq!(
+            parse_range(Some("bytes=-18446744073709551615"), 100),
+            Some((0, 99))
+        );
+        // start 越界
+        assert_eq!(parse_range(Some("bytes=100-"), 100), None);
+        assert_eq!(parse_range(Some("bytes=18446744073709551615-"), 100), None);
+        // 倒置区间（start > end）必须判不可满足，不能返回 (50,40)
+        assert_eq!(parse_range(Some("bytes=50-40"), 100), None);
+        assert_eq!(parse_range(Some("bytes=10-5"), 100), None);
+        // 非法/空后缀
+        assert_eq!(parse_range(Some("bytes=-0"), 100), None);
+        assert_eq!(parse_range(Some("bytes=abc"), 100), None);
+        assert_eq!(parse_range(Some("bytes=0-"), 0), Some((0, 0)));
+        assert_eq!(parse_range(None, 100), None);
     }
 }

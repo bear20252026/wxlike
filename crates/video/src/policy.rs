@@ -356,6 +356,35 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         return is_public_v4(v4);
     }
     let seg = ip.segments();
+    let oct = ip.octets();
+    // 6to4（2002::/16）：第 2、3 段内嵌公网/私网 IPv4（2002:WWXX:YYZZ::）。
+    if seg[0] == 0x2002 {
+        let embedded = Ipv4Addr::new(oct[2], oct[3], oct[4], oct[5]);
+        return is_public_v4(embedded);
+    }
+    // NAT64 知名前缀 64:ff9b::/96 与本地前缀 64:ff9b:1::/48：低 32 位是被翻译的
+    // IPv4 目的地址；只校验外层 v6 会把 64:ff9b::7f00:1（=127.0.0.1）当成公网。
+    if seg[0] == 0x0064
+        && seg[1] == 0xff9b
+        && seg[3] == 0x0000
+        && (seg[2] == 0x0000 || seg[2] == 0x0001)
+    {
+        let embedded = Ipv4Addr::new(oct[12], oct[13], oct[14], oct[15]);
+        return is_public_v4(embedded);
+    }
+    // Teredo（2001:0000::/32）是可封装私网/回环的过渡隧道，不是直接公网单播，
+    // 整体拒绝（其 server/client 内嵌 IPv4 也不应被当作公网目的）。
+    if seg[0] == 0x2001 && seg[1] == 0x0000 {
+        return false;
+    }
+    // ISATAP：接口标识形如 0000:5efe:a.b.c.d（或 0000:0000:5efe:a.b.c.d），
+    // 末 32 位内嵌 IPv4，按内嵌地址判。
+    if (seg[4] == 0x0000 && seg[5] == 0x5efe)
+        || (seg[4] == 0x0000 && seg[5] == 0x0000 && seg[6] == 0x5efe)
+    {
+        let embedded = Ipv4Addr::new(oct[12], oct[13], oct[14], oct[15]);
+        return is_public_v4(embedded);
+    }
     !(ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
@@ -403,6 +432,36 @@ mod tests {
         for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
             let ip: IpAddr = ip.parse().unwrap();
             assert!(ensure_public(ip).is_ok(), "{ip} 应当放行");
+        }
+    }
+
+    #[test]
+    fn transition_embedded_ipv4_are_checked() {
+        // NAT64 / 6to4 / Teredo / ISATAP 都可能把私网或回环 IPv4 藏在 v6 字面量里，
+        // 必须按内嵌 IPv4（或整体隧道前缀）拒绝，不能只看外层 v6 是不是公网。
+        for ip in [
+            // NAT64 知名前缀 64:ff9b::/96 内嵌回环/链路本地/私网
+            "64:ff9b::7f00:1",
+            "64:ff9b::a9fe:1",
+            "64:ff9b::a00:1",
+            // NAT64 本地前缀 64:ff9b:1::/48
+            "64:ff9b:1::7f00:1",
+            // 6to4 2002::/16 内嵌 127.0.0.1 / 10.0.0.1
+            "2002:7f00:1::",
+            "2002:a00:1::",
+            // Teredo 2001:0000::/32 整体拒绝（可封装私网）
+            "2001:0:7f00:1::",
+            "2001:0:a00:1::",
+            // ISATAP 接口标识内嵌回环
+            "2001:db8::5efe:7f00:1",
+        ] {
+            let ip: IpAddr = ip.parse().unwrap();
+            assert!(ensure_public(ip).is_err(), "过渡地址 {ip} 必须被拒绝");
+        }
+        // 内嵌的是公网 IPv4 时，NAT64/6to4 不应被误杀。
+        for ip in ["64:ff9b::101:101", "64:ff9b:1::101:101", "2002:101:101::"] {
+            let ip: IpAddr = ip.parse().unwrap();
+            assert!(ensure_public(ip).is_ok(), "公网内嵌地址 {ip} 应当放行");
         }
     }
 

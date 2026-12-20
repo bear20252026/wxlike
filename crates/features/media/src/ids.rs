@@ -99,6 +99,37 @@ pub fn validate_mime(mime: &str) -> Result<String> {
     Ok(trimmed)
 }
 
+/// 允许在浏览器里被动内联渲染的 MIME 白名单。
+///
+/// 白名单之外的类型（典型：`text/html`、`image/svg+xml`、`application/javascript`、
+/// `application/xhtml+xml`、`text/xml` 等可携带脚本/活动内容的类型）一律按
+/// `application/octet-stream` + `Content-Disposition: attachment` 下发，避免
+/// 攻击者上传 HTML/SVG 后经签名下载 URL 在本站源下执行脚本（存储型 XSS）。
+/// 这里只做**被动内容类型**判定，不替代 `validate_mime` 的形状校验。
+pub fn is_passive_inline_mime(mime: &str) -> bool {
+    let essence = mime
+        .split(';')
+        .next()
+        .unwrap_or(mime)
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        essence.as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/bmp"
+            | "audio/mpeg"
+            | "audio/ogg"
+            | "audio/wav"
+            | "audio/mp4"
+            | "video/mp4"
+            | "video/webm"
+            | "text/plain"
+    )
+}
+
 pub fn hex_len(bytes: usize) -> usize {
     bytes * HEX_BYTES_PER_CHAR
 }
@@ -124,5 +155,37 @@ mod tests {
         assert_eq!(hex_len(32), SHA256_HEX_LEN);
         assert!(validate_object_id(&hash).is_ok());
         assert!(validate_declared_digest("").is_ok());
+    }
+
+    #[test]
+    fn passive_inline_whitelist_blocks_active_types() {
+        // 可携带脚本/活动内容的类型绝不能内联回显
+        for risky in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "image/svg+xml",
+            "application/javascript",
+            "application/xhtml+xml",
+            "text/xml",
+            "application/xml",
+            "application/pdf",
+            "application/octet-stream",
+        ] {
+            assert!(!is_passive_inline_mime(risky), "{risky} 不应允许内联");
+        }
+        // 纯被动媒体/文本可内联
+        for safe in [
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "audio/mpeg",
+            "video/mp4",
+            "video/webm",
+            "text/plain",
+            "text/plain; charset=utf-8",
+        ] {
+            assert!(is_passive_inline_mime(safe), "{safe} 应允许内联");
+        }
     }
 }

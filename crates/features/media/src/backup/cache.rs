@@ -12,14 +12,14 @@ impl MediaService {
     /// attachment is never deleted by a budget decision.
     pub fn plan_cache(
         &self,
-        _user_id: &str,
+        user_id: &str,
         budget_bytes: u64,
         candidates: Vec<CacheCandidate>,
     ) -> Result<CachePlan> {
         let mut entries = Vec::new();
         let mut protected = Vec::new();
         for candidate in candidates {
-            let entry = self.classify_cache_candidate(candidate)?;
+            let entry = self.classify_cache_candidate(user_id, candidate)?;
             if entry.recoverable {
                 entries.push(entry);
             } else {
@@ -52,13 +52,29 @@ impl MediaService {
         })
     }
 
-    fn classify_cache_candidate(&self, candidate: CacheCandidate) -> Result<CacheEntry> {
+    fn classify_cache_candidate(
+        &self,
+        user_id: &str,
+        candidate: CacheCandidate,
+    ) -> Result<CacheEntry> {
         let key_valid = validate_cache_key(&candidate.key);
         let server_ready = match candidate.object_id.as_deref() {
-            Some(id) if ids::is_sha256_hex(id) => self
-                .object(id)
-                .map(|object| object.ready() && self.store.size(id).ok().flatten().is_some())
-                .unwrap_or(false),
+            Some(id) if ids::is_sha256_hex(id) => {
+                // 除对象就绪、字节在仓外，还要求调用方对 backing object 有读权限，
+                // 不把他人私密对象的缓存纳入可回收计划。
+                let authorized = match self.authorize_read(user_id, id) {
+                    Ok(_) => true,
+                    Err(MediaError::Forbidden) | Err(MediaError::NotFound) => false,
+                    Err(other) => return Err(other),
+                };
+                if !authorized {
+                    false
+                } else {
+                    // 就绪探测的意外错误（DB/存储）直接上抛，不静默当成"不可回收"。
+                    let object = self.object(id)?;
+                    object.ready() && self.store.size(id)?.is_some()
+                }
+            }
             _ => false,
         };
         let (recoverable, reason) = if !key_valid {
@@ -82,24 +98,50 @@ impl MediaService {
 
     /// Delete only entries the plan marked recoverable, re-checking the server
     /// copy each time. Returns freed bytes.
-    pub fn execute_cache_plan(&self, plan: &CachePlan) -> Result<u64> {
+    ///
+    /// 计划体来自客户端（`POST /cache/execute`），**不可信**：执行端不能信任
+    /// `recoverable=true` 或 `key` 形状，必须逐条重新做权威归属校验——
+    /// 1. key 形状合法（拒绝 `..`/路径分隔/点前缀）；
+    /// 2. 必须带合法 sha256 `object_id`，且调用方对该对象有读权限（属主/授权），
+    ///    否则不能删（杜绝无对象背书时按客户端 key 误删他人临时缓存）；
+    /// 3. 对象仍 ready 且仓内字节仍在；
+    /// 4. 解析出的路径是缓存目录内的普通文件才删除。
+    pub fn execute_cache_plan(&self, user_id: &str, plan: &CachePlan) -> Result<u64> {
         let mut freed = 0u64;
         for entry in &plan.entries {
             if !entry.recoverable {
                 continue;
             }
-            if let Some(id) = entry.object_id.as_deref() {
-                let ready = self.object(id).map(|o| o.ready()).unwrap_or(false)
-                    && self.store.size(id).ok().flatten().is_some();
-                if !ready {
-                    continue;
-                }
+            if !validate_cache_key(&entry.key) {
+                continue;
+            }
+            let Some(id) = entry.object_id.as_deref() else {
+                // 没有服务端对象背书的缓存文件，绝不按客户端给的 key 删除。
+                continue;
+            };
+            if !ids::is_sha256_hex(id) {
+                continue;
+            }
+            match self.authorize_read(user_id, id) {
+                Ok(_) => {}
+                Err(MediaError::Forbidden) | Err(MediaError::NotFound) => continue,
+                Err(other) => return Err(other),
+            }
+            // 就绪复核的意外错误上抛（不静默跳过）；未就绪则跳过删除（fail-closed）。
+            let object = self.object(id)?;
+            let ready = object.ready() && self.store.size(id)?.is_some();
+            if !ready {
+                continue;
             }
             let path = self.store.cache_path(&entry.key);
-            if let Ok(meta) = std::fs::metadata(&path) {
-                if std::fs::remove_file(&path).is_ok() {
-                    freed += meta.len();
-                }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                freed += meta.len();
             }
         }
         Ok(freed)

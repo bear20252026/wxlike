@@ -110,7 +110,14 @@ CREATE OR REPLACE FUNCTION media_insert_fn()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
+DECLARE
+    -- 既有对象属主：内容寻址下同一 id 可能被后上传者重复 INSERT。
+    v_existing_owner TEXT;
 BEGIN
+    SELECT owner INTO v_existing_owner
+    FROM media_object
+    WHERE object_id = NEW.id;
+
     INSERT INTO media_object (
         object_id, owner, size, digest, mime, status, access_epoch, created_at
     ) VALUES (
@@ -122,24 +129,31 @@ BEGIN
         size = EXCLUDED.size,
         mime = EXCLUDED.mime;
 
-    IF COALESCE(NEW.conv_id, '') <> '' THEN
-        INSERT INTO media_ref (
-            ref_id, object_id, ref_type, ref_id_ext, owner, audience, purpose, created_at
-        ) VALUES (
-            'media:' || NEW.id || ':conv:' || NEW.conv_id,
-            NEW.id, 'conv', NEW.conv_id, NEW.uploader, 'conversation', 'attachment', NEW.created_at
-        )
-        ON CONFLICT DO NOTHING;
-    END IF;
+    -- 属主闸门（与 SQLite repo 的 owner-gated upsert 对齐）：仅首次插入
+    -- （v_existing_owner IS NULL）或同一属主重复上传时，才允许写会话 ref 或
+    -- public ref。后上传的他人不能把别人的私密对象挂到自己的会话/群，也不能
+    -- 借 public ref 把他人私密对象提升为公开；media_object 行本身仍按内容寻址
+    -- 幂等更新 size/mime，但 owner 不被改写。
+    IF v_existing_owner IS NULL OR v_existing_owner = NEW.uploader THEN
+        IF COALESCE(NEW.conv_id, '') <> '' THEN
+            INSERT INTO media_ref (
+                ref_id, object_id, ref_type, ref_id_ext, owner, audience, purpose, created_at
+            ) VALUES (
+                'media:' || NEW.id || ':conv:' || NEW.conv_id,
+                NEW.id, 'conv', NEW.conv_id, NEW.uploader, 'conversation', 'attachment', NEW.created_at
+            )
+            ON CONFLICT DO NOTHING;
+        END IF;
 
-    IF COALESCE(NEW.public, 0) <> 0 THEN
-        INSERT INTO media_ref (
-            ref_id, object_id, ref_type, ref_id_ext, owner, audience, purpose, created_at
-        ) VALUES (
-            'media:' || NEW.id || ':public',
-            NEW.id, 'public', '', NEW.uploader, 'public', 'public', NEW.created_at
-        )
-        ON CONFLICT DO NOTHING;
+        IF COALESCE(NEW.public, 0) <> 0 THEN
+            INSERT INTO media_ref (
+                ref_id, object_id, ref_type, ref_id_ext, owner, audience, purpose, created_at
+            ) VALUES (
+                'media:' || NEW.id || ':public',
+                NEW.id, 'public', '', NEW.uploader, 'public', 'public', NEW.created_at
+            )
+            ON CONFLICT DO NOTHING;
+        END IF;
     END IF;
 
     RETURN NEW;

@@ -403,3 +403,49 @@ fn concurrent_imports_of_one_package_converge() {
         assert!(target.authorize_read("u1", &item.object_id).is_ok());
     }
 }
+
+/// 跨用户状态机回退防护：外来用户即使持有同一备份包，也不能把属主已完成的
+/// 导入记录重置回 `importing`。属主闸门必须在任何 `state` 写回之前拒绝，且
+/// 拒绝后属主侧终态不变（completed 仍拒绝回滚）。同属主的幂等重导/崩溃恢复
+/// （failed/rolled_back/chat_committing 续跑）由其它用例覆盖，不在此禁止。
+#[test]
+fn foreign_user_cannot_reset_another_users_backup_import_state() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = service_at(source_dir.path());
+    upload(
+        &source,
+        "u1",
+        "a.bin",
+        "application/octet-stream",
+        Purpose::File,
+        b"alpha bytes",
+    );
+    let summary = source
+        .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .unwrap();
+    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = service_at(target_dir.path());
+    let first = target.import_backup("u1", "device-b", &package).unwrap();
+    assert_eq!(first.state, "completed");
+
+    // u2 持同一备份包重复导入：必须在写 state 前被属主闸门拒绝。
+    let err = target
+        .import_backup("u2", "device-c", &package)
+        .unwrap_err();
+    assert!(
+        matches!(err, MediaError::Forbidden),
+        "外来用户导入他人备份必须 Forbidden: {err:?}"
+    );
+
+    // 状态未被打回 importing：completed 终态仍拒绝回滚（Conflict）。若 u2 成功
+    // 把状态重置为 importing，u1 的回滚会进入执行路径而不是在终态闸门处 Conflict。
+    let rollback_err = target
+        .rollback_backup_import("u1", &summary.backup_id)
+        .unwrap_err();
+    assert!(
+        matches!(rollback_err, MediaError::Conflict(_)),
+        "completed 备份必须保持终态并拒绝回滚: {rollback_err:?}"
+    );
+}
