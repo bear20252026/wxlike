@@ -513,7 +513,7 @@ mod security_tests {
                 "alice",
                 None,
                 "标题",
-                &json!({"blocks":[{"type":"paragraph","text":"正文 hi"}]}),
+                &json!({"blocks":[{"type":"p","text":"正文 hi"}]}),
                 true,
             )
             .unwrap();
