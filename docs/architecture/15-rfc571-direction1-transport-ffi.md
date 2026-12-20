@@ -47,7 +47,7 @@ RFC 原文给出的**两条验收标志**（逐字引用）：
 | 阶段 | 主要交付 | 关键路径 | 状态（2026-12-18 收口） |
 | --- | --- | --- | --- |
 | 一（PR #576） | 新增 `wxlike-transport-client`；`net` 瘦身服务端化；framing 迁入 `wxlike-wire`；FFI 实时四方法 + 事件帧；WS 单测 4 项 + 真实服务端 FFI 推送集成测试；ffi-surface 合并时 42 records / 100 methods | `crates/transport-client/`、`crates/ffi/src/client/realtime.rs`、`server/tests/ffi_realtime_push.rs` | **已合并** main `e0c2d10a`（squash `e0c2d10ac…`）；合并前 gate 全绿 |
-| 二（PR #578） | `scripts/check-ffi-no-axum.py` 静态离线守卫（exit 0/1/2、`--root`/`--json`、fail-closed）；接入 `scripts/dep_graph_guard.py` 既有 audit 入口；13 项单测；仅 3 文件、零 workflow/ci-jobs/Cargo 改动 | `scripts/check-ffi-no-axum.py`、`scripts/dep_graph_guard.py`、`scripts/tests/test_check_ffi_no_axum.py` | **已合并** main `00506601`（squash `00506601…`）；合并前 head `6cc7f1d8` gate 全绿 |
+| 二（PR #578） | `scripts/check-ffi-no-axum.py` 静态离线守卫（exit 0/1/2、`--root`/`--json`、fail-closed）；接入 `scripts/dep_graph_guard.py` 既有 audit 入口；13 项单测；仅 3 文件、零 workflow/ci-jobs/Cargo 改动 | `scripts/check-ffi-no-axum.py`、`scripts/dep_graph_guard.py`、`scripts/tests/test_check_ffi_no_axum.py` | **已合并** main `00506601`（squash `00506601…`）；合并前 head `6cc7f1d8` gate 全绿。**2026-12-21 #681：该独立脚本与 13 项单测已删除，语义由 `dep_graph_guard.py` 的 `check_ffi_production_closure()` 直接消费 cargo metadata resolve 等价接管（见 §3.2、§6.1）** |
 | 三（PR #580） | `client-core` 新增 `outbox_kernel`（节拍/批量/payload 准备/单飞闸门，9 个 `#[test]`）与 `refresh_kernel`（分类/单飞/轮换，13 个 `#[test]`，合计 22 单测）；FFI `refresh_session` 单飞续期；桌面 `decide_refresh` 响应校验与 `FLUSH_BATCH` 接线；ffi-surface 43 records / 101 methods；真实续期集成测试 | `crates/client-core/src/outbox_kernel.rs`、`crates/client-core/src/refresh_kernel.rs`、`crates/ffi/src/client/refresh.rs`、`server/tests/ffi_refresh_session.rs` | **已合并** main `8071d094`（squash `8071d094…`，15 文件 +1434/-45）；合并前 head `68dc0e85` gate 全绿 |
 
 > 阶段一/二/三分别随 PR #576/#578/#580 合并入 main（`e0c2d10a` / `00506601` / `8071d094`）；阶段三基于含 PR #576 的 main，PR #578 为独立静态守卫，与阶段三无代码依赖。
@@ -109,7 +109,7 @@ wxlike-net（服务端 Hub，允许 axum）──► wxlike-wire (frame-io) / wx
 - `cargo metadata --locked --offline --format-version 1`：退出码 0；
 - `cargo tree -p wxlike-ffi --offline --locked --edges normal`：退出码 0，对输出 `grep -iE "axum|tower|hyper|wxlike-net"` **无匹配行**（`--edges normal` 即普通生产依赖边，不含 dev/build）；树内可见 `wxlike-transport-client v0.1.0`、`wxlike-client-core`、`wxlike-client-native`、`wxlike-translation` 等 workspace 边。
 
-**(2) PR #578 合并前 head（`rfc-571-guard2` @ `6cc7f1d8`，纯 Python 静态守卫，零编译；收口轮实跑；该 head 已 squash 合并为 main `00506601`）**：
+**(2) PR #578 合并前 head（`rfc-571-guard2` @ `6cc7f1d8`，纯 Python 静态守卫，零编译；收口轮实跑；该 head 已 squash 合并为 main `00506601`）——以下为 #681 之前的历史输出，`scripts/check-ffi-no-axum.py` 已在 #681 删除，命令不再存在**：
 
 ```text
 $ python3 scripts/check-ffi-no-axum.py
@@ -124,9 +124,9 @@ $ python3 -m unittest discover -s scripts/tests -p 'test_check_ffi_no_axum.py'
 Ran 13 tests in 0.393s — OK
 ```
 
-> 说明：`cargo tree` 是 Cargo 权威依赖视图；`check-ffi-no-axum.py` 是**零编译、纯标准库（Python 3.12 `tomllib`）的静态离线等价校验**，只沿普通生产依赖计算传递闭包（含 target-specific 普通依赖，排除 dev/build），命中禁包打印完整依赖链并 exit 1，仓库/入口解析失败 fail-closed exit 2。`dep_graph_guard.py` 复用 audit job 既有入口（默认先跑 `cargo metadata`），仅在非 `--metadata` 真实扫描时调用该守卫，**零 `ci/jobs/**`、`.github/workflows/**`、Cargo 改动**；`--metadata` 合成夹具自测不触发守卫。脚本不替代 CI 编译与 `cargo tree` 权威结果，只拦截"FFI 生产闭包回退引入 HTTP 服务端框架/服务端 crate"。
-
-> PR #578 合并后，main 上 `scripts/dep_graph_guard.py` 已含 FFI 零 axum 后缀检查（`check_ffi_no_axum()` 接线）；上述输出为合并前 head `6cc7f1d8` 实跑结果，与合并后行为一致。
+> **2026-12-21 #681 更新（当前实现）**：独立脆守卫 `scripts/check-ffi-no-axum.py` 与其 13 项单测已删除；FFI 生产闭包断言内置于 `scripts/dep_graph_guard.py` 的 `check_ffi_production_closure(meta)`，直接消费 `cargo metadata --locked --format-version 1` 的 `resolve.nodes[].deps[].dep_kinds` 真实解析图：从 `wxlike-ffi` 节点 BFS，只沿 kind 为 null/normal 的边（含 target-specific normal；dep_kinds 全部为 dev/build 的边排除），禁包集合精确为 `axum`/`axum-core`/`tower`/`tower-http`/`hyper`/`wxlike-net`，命中输出完整依赖链并 exit 1；cargo metadata 非零退出、缺 resolve、缺 `wxlike-ffi`、入口无普通生产边/图为空、resolve 边畸形均 fail-closed（exit 2 或明确 finding），绝不静默跳过。`--metadata` 合成夹具同样执行该断言（夹具必须包含完整 resolve，缺 resolve 即 exit 2），不再是静默旁路。cargo-deny `[bans] deny` 是 workspace 全局禁用、无法按 `wxlike-ffi` 子图限定（`wrappers` 为"允许直接依赖但禁传递"的反向语义，`skip`/`skip-tree`/`dev`/`build`/`target` 仅为排除/过滤项），会误伤合法使用 axum 的 `wxlike-server`，故不采用 cargo-deny 方案。
+>
+> #681 工作树 `batch/681-ffi-guard-2026-12-21`（基线 origin/main `8b4ca5d1`）实跑：`python3 scripts/dep_graph_guard.py` exit 0（44 成员，FFI 生产闭包零禁包）；`python3 -m unittest scripts.tests.test_dep_graph_guard` 41 项 OK；`python3 -m unittest discover -s scripts/tests` 249 项 OK。上方 `check-ffi-no-axum.py` 输出仅为 PR #578 合并前历史记录。
 
 ---
 
@@ -294,9 +294,9 @@ ffi-surface 快照在 PR #580 合并后为 **43 records / 101 methods**（新增
 | 2 | `crates/net` 仅保留服务端 Hub 并依赖协议帧 crate；framing 共享 | **已合并**（PR #576） | `crates/net/src/lib.rs`（仅服务端模块 + `wxlike_wire` 兼容导出）、`crates/net/src/transport.rs`（服务端端点）、`crates/wire/src/framing.rs` + `frame-io` feature |
 | 3 | **FFI 接入实时长连接**：`subscribe_events/start_realtime/stop_realtime/realtime_status`，入站消息/连接态经既有回调推给原生壳 | **已合并**（PR #576，Rust 侧）；Kotlin 壳未接（§8） | `crates/ffi/src/client/realtime.rs`、`crates/ffi/src/core_handle/{events,mod}.rs`（Sinks 复用）、`crates/ffi/src/types/core.rs`（`RealtimeInfo`）、main ffi-surface 43/101（含实时四方法） |
 | 4 | **端侧共用内核**：outbox 幂等发送、401 续期状态机下沉共享 crate，FFI/桌面接线 | **已合并**（PR #580 squash `8071d094`，合并前 head `68dc0e85` gate 全绿） | `crates/client-core/src/outbox_kernel.rs`、`refresh_kernel.rs`；`crates/ffi/src/client/{refresh,pump,internal,mod,lifecycle}.rs`；`ui/src-tauri/src/core_bridge/identity/part1.rs`、`app_state/hub.rs`；surface 43/101 |
-| 5 | **验收标志①**：`cargo tree -p wxlike-ffi` 零 axum 依赖 | **已合并**（PR #578 squash `00506601`，合并前 head `6cc7f1d8` gate 全绿）；main `8071d094` 本地静态核对通过 | main `8071d094` `cargo tree` 无 axum/tower/hyper/wxlike-net；PR #578 head `6cc7f1d8` 上 `check-ffi-no-axum.py` exit 0、`dep_graph_guard.py` 45 成员干净（§3.2）；合并后 main `dep_graph_guard.py` 含同一 FFI 零 axum 后缀。CI 以 gate 为准 |
+| 5 | **验收标志①**：`cargo tree -p wxlike-ffi` 零 axum 依赖 | **已合并**（PR #578 squash `00506601`，合并前 head `6cc7f1d8` gate 全绿）；main `8071d094` 本地静态核对通过；**#681（2026-12-21）守卫改为 metadata 等价实现** | main `8071d094` `cargo tree` 无 axum/tower/hyper/wxlike-net；PR #578 head `6cc7f1d8` 上旧 `check-ffi-no-axum.py` exit 0（历史，脚本已删）；#681 起 `dep_graph_guard.py` 内 `check_ffi_production_closure()` 消费 cargo metadata resolve 强制同一禁包集合（§3.2、§6.1）。CI 以 gate 为准 |
 | 6 | **验收标志②**：不断轮询实时收到服务端推送 | Rust 集成测试已随 PR #576 合并；**Android 真机未实测**（§8） | `crates/transport-client/tests/ws_realtime.rs` 4 项；`server/tests/ffi_realtime_push.rs` 真实 `start_stack` + `EventSink` 回调收消息、全程不调拉取接口（§4.5）。真机步骤见 §7 |
-| 7 | 守卫与测试可在 CI 运行 | PR #578 已合并（13 单测 + dep_graph 接线，squash `00506601`，合并前 head `6cc7f1d8` gate 全绿）；PR #580 已合并（22 内核单测 + 续期集成测试，合并前 gate 全绿） | `scripts/check-ffi-no-axum.py`（exit 0/1/2、`--root`/`--json`）、`scripts/tests/test_check_ffi_no_axum.py` 13 单测（`6cc7f1d8` 收口轮实跑 OK）、`dep_graph_guard.py` 接线（`--metadata` 夹具不触发，零 workflow 改动）；Rust 测试清单见 §6.1 |
+| 7 | 守卫与测试可在 CI 运行 | PR #578 已合并（历史：13 单测 + dep_graph 接线，squash `00506601`）；**#681（2026-12-21）旧脚本/旧测试删除，FFI 断言并入 `dep_graph_guard.py`，测试并入 `scripts/tests/test_dep_graph_guard.py`（41 项）**；PR #580 已合并（22 内核单测 + 续期集成测试，合并前 gate 全绿） | 当前：`python3 scripts/dep_graph_guard.py`（内置 FFI metadata 闭包断言，audit-rust job 既有入口，零 workflow 改动）、`python3 -m unittest scripts.tests.test_dep_graph_guard`；历史 PR #578 的 `check-ffi-no-axum.py`/`test_check_ffi_no_axum.py` 已在 #681 删除；Rust 测试清单见 §6.1 |
 | 8 | 可回滚边界 | 已明确（§9） | 三阶段各自独立 PR/提交，可按阶段 revert；阶段三依赖已合并的 PR #576，回滚顺序见 §9 |
 
 ### 6.1 CI 可运行的集成/守卫测试清单
@@ -310,9 +310,8 @@ ffi-surface 快照在 PR #580 合并后为 **43 records / 101 methods**（新增
 | FFI 续期集成 | `cargo test -p wxlike-server --test ffi_refresh_session` | 真实 `/api/sessions/refresh` 两次轮换与内存回灌（PR #580，已合并） |
 | 共享内核单测 | `cargo test -p wxlike-client-core` | `outbox_kernel` 9 项 + `refresh_kernel` 13 项（节拍/payload/闸门、分类/单飞/轮换/重试） |
 | 桌面续期单测 | `cargo test -p wxlike-ui`（`ui/src-tauri` 包名 `wxlike-ui`） | `identity/part1.rs::refresh_reply_tests` |
-| 零 axum 静态守卫 | `python3 scripts/check-ffi-no-axum.py` | FFI 普通生产依赖闭包禁包（axum/axum-core/tower/tower-http/hyper/wxlike-net）（PR #578） |
-| 守卫单测 | `python3 -m unittest discover -s scripts/tests -p 'test_check_ffi_no_axum.py' -v` | 13 项（正向/直接/传递/dev 依赖/服务端 crate/入口缺失/空图/target 依赖/接线） |
-| 依赖图守卫 | `python3 scripts/dep_graph_guard.py` | 环/分层/孤儿/SEAM + 复用 `check_ffi_no_axum()`（audit job 既有入口，零 workflow 改动） |
+| FFI 零 axum 闭包断言（内置） | `python3 scripts/dep_graph_guard.py` | 环/分层/孤儿/SEAM + FFI 普通生产依赖闭包禁包（axum/axum-core/tower/tower-http/hyper/wxlike-net）；直接消费 cargo metadata resolve（dep_kinds 仅 null/normal 边，排除 dev/build），缺 resolve/缺入口/空图 fail-closed（#681 起；audit-rust job 既有入口，零 workflow 改动） |
+| 依赖图守卫单测 | `python3 -m unittest scripts.tests.test_dep_graph_guard -v` | 41 项：FFI 直接/workspace 传递/外部 crate 传递/dev-only/build-only/干净/缺 resolve/缺入口/空图/target-specific/mixed + 分层/孤儿/白名单/SEAM/外部入口 |
 | 契约快照 | `python3 scripts/check-ffi-surface.py`（以 CI `contract` job 为准） | ffi-surface main 当前 43/101（PR #580 合并后）；PR #576 合并时为 42/100 |
 
 ---

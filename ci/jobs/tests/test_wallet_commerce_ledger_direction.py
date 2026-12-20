@@ -40,9 +40,63 @@ def pkg(name: str, deps: list[str]) -> dict:
 
 
 def metadata(packages: list[dict]) -> dict:
+    """合成完整 cargo metadata（含 resolve.nodes/deps/dep_kinds）。
+
+    dep_graph_guard 规则 5（FFI 生产闭包断言）对 ``--metadata`` 夹具同样执行，
+    因此每个夹具都必须：1) 带完整 resolve 解析图；2) 让 wxlike-ffi 入口至少有
+    一条普通生产边（否则 fail-closed exit 2）。为不干扰本文件被测的资金链分层图
+    （build_graph 只消费 workspace_members），缺失时自动补入的干净 ffi 闭包
+    （ffi -> serde）不加入 workspace_members；夹具显式给出的 wxlike-ffi 仍保留
+    为成员，仅在其无普通生产边时补一条 serde 边。
+    """
+    members = [p["id"] for p in packages]
+    ffi = next((p for p in packages if p.get("name") == "wxlike-ffi"), None)
+    if ffi is None:
+        packages.append({
+            "id": "path+file:///repo#wxlike-ffi",
+            "name": "wxlike-ffi",
+            "dependencies": [{"name": "serde", "kind": None}],
+        })
+    elif not any(d.get("kind") in (None, "normal") for d in ffi.get("dependencies", [])):
+        ffi.setdefault("dependencies", []).append({"name": "serde", "kind": None})
+
+    # resolve 边目标必须能在 packages 中找到：为未显式声明的依赖补 registry 包节点。
+    by_name = {p["name"]: p for p in packages}
+    extra: list[dict] = []
+    for p in packages:
+        for dep in p.get("dependencies", []):
+            if dep["name"] not in by_name and not any(e["name"] == dep["name"] for e in extra):
+                ext = {
+                    "id": f"registry+https://github.com/rust-lang/crates.io-index#{dep['name']}@1.0.0",
+                    "name": dep["name"],
+                    "dependencies": [],
+                }
+                extra.append(ext)
+                by_name[dep["name"]] = ext
+    all_packages = packages + extra
+
+    nodes: list[dict] = []
+    for p in all_packages:
+        resolve_deps = []
+        for dep in p.get("dependencies", []):
+            target = by_name[dep["name"]]
+            kind = dep.get("kind")
+            dep_kinds = (
+                [{"kind": kind, "target": None}]
+                if kind in (None, "normal", "dev", "build")
+                else [{"kind": None, "target": None}]
+            )
+            resolve_deps.append({
+                "name": dep["name"],
+                "pkg": target["id"],
+                "dep_kinds": dep_kinds,
+            })
+        nodes.append({"id": p["id"], "deps": resolve_deps})
+
     return {
-        "workspace_members": [p["id"] for p in packages],
-        "packages": packages,
+        "workspace_members": members,
+        "packages": all_packages,
+        "resolve": {"root": None, "nodes": nodes},
     }
 
 
