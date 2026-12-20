@@ -1331,6 +1331,7 @@
         "pw_salt",
         "signature",
         "totp_enabled",
+        "totp_last_step",
         "totp_secret"
       ],
       "alter_added_columns": [
@@ -1348,6 +1349,7 @@
         "pw_salt",
         "signature",
         "totp_enabled",
+        "totp_last_step",
         "totp_secret"
       ],
       "column_gaps": [],

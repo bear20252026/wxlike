@@ -119,7 +119,8 @@ pub use crate::domain::reconcile::{spawn_reconciler, Mismatch, ReconcileReport};
 pub use crate::domain::relations::{StrangerRequest, StrangerState};
 pub use crate::domain::secret::SecretState;
 pub use crate::domain::security::{
-    hash_argon2id, totp_generate_secret, totp_verify, totp_verify_step, verify_argon2id,
+    hash_argon2id, totp_generate_secret, totp_verify, totp_verify_step,
+    verify_and_consume_totp_step, verify_argon2id, TotpConsumeError,
 };
 pub use crate::domain::status::spawn_status_sweeper;
 pub use crate::domain::trust::{QueuedItem, SendVerdict};

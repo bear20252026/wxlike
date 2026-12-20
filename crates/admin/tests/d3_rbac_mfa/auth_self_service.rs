@@ -148,12 +148,14 @@ async fn login_flow_and_totp_self_service() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "缺码要明说: {body}");
     assert!(body["error"].as_str().unwrap().contains("动态码"), "{body}");
+    // confirm 已消费当前步 S；登录用 S+1（#669 #3 登录原子消费防重放）。
+    let login_code = code_at_offset(&secret, 1);
     let (status, body) = call(
         &router,
         req(
             "POST",
             "/api/login",
-            Some(json!({"username": "ops-flow", "password": PW, "totp": code})),
+            Some(json!({"username": "ops-flow", "password": PW, "totp": login_code})),
             None,
         ),
     )

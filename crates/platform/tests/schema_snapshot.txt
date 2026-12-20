@@ -716,6 +716,7 @@ users.pw_rounds INTEGER notnull=1 pk=0
 users.pw_algo TEXT notnull=1 pk=0
 users.totp_secret TEXT notnull=0 pk=0
 users.totp_enabled INTEGER notnull=1 pk=0
+users.totp_last_step INTEGER notnull=0 pk=0
 users.avatar TEXT notnull=1 pk=0
 users.signature TEXT notnull=1 pk=0
 users.gender TEXT notnull=1 pk=0

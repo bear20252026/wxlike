@@ -130,8 +130,13 @@ impl Commerce {
             }
             Err(error) => {
                 if error == crate::ProviderError::Rejected {
-                    let conn = self.lock();
-                    release_refund_hold(&conn, &refund.id, self.now())?;
+                    // 退款单状态更新与账本冻结释放必须在同一事务内提交（#669 #18）：
+                    // 旧实现先释放账本、再单独 UPDATE 退款单，后者失败/进程崩溃会留下
+                    // "冻结已释放但退款单仍 processing" 的部分成功。
+                    let mut guard = self.lock();
+                    let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    release_refund_hold(&tx, &refund.id, self.now())?;
+                    tx.commit()?;
                 }
                 Err(map_provider(error))
             }
@@ -315,15 +320,26 @@ fn capture_refund(
     Ok(())
 }
 
+/// 供应商拒绝后的回滚：在调用方事务内把退款单 `processing -> failed` 并释放
+/// 预占冻结（#669 #18）。两条写操作共享同一事务，任一失败整体回滚，杜绝
+/// "账本冻结已释放、退款单仍 processing" 的部分成功。
+///
+/// 条件 UPDATE 是权威认领：影响 0 行说明退款已被并发成功捕获（hold 已
+/// `captured`）或已终态，此时**绝不**再释放账本冻结（否则会把已 capture 的
+/// 冻结额重复释放），直接幂等返回。
 fn release_refund_hold(conn: &Connection, refund_id: &str, now: i64) -> Result<()> {
-    wxlike_ledger::release_hold_in(conn, &format!("refund:{refund_id}:hold"), now)?;
-    // 仅 processing → failed，避免覆盖并发已 succeeded 的退款单；已终态时
-    // 0 行是幂等重放的正常结果（hold 释放已由上面的账本调用保证）。
-    conn.execute(
+    let changed = conn.execute(
         "UPDATE commerce_refunds SET status = 'failed', updated_at = ?1
          WHERE id = ?2 AND status = 'processing'",
         params![now, refund_id],
     )?;
+    if changed != 1 {
+        // 已 succeeded/failed：hold 要么已 capture（成功入账），要么已释放，
+        // 不再触碰账本；0 行是幂等重放的正常结果。
+        return Ok(());
+    }
+    wxlike_ledger::release_hold_in(conn, &format!("refund:{refund_id}:hold"), now)
+        .map_err(store::map_ledger)?;
     Ok(())
 }
 
@@ -434,4 +450,180 @@ fn build_refund(raw: SettlementRow) -> Result<Refund> {
         created_at: raw.created_at,
         updated_at: raw.updated_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::infrastructure::sandbox::SandboxProvider;
+    use crate::ports::ProviderError;
+    use crate::testkit::{FixedEntropy, ManualClock, StaticMembership};
+    use crate::{Commerce, CommerceConfig, Ports};
+
+    use super::*;
+
+    fn commerce_with(
+        provider: SandboxProvider,
+    ) -> (Commerce, crate::infrastructure::sandbox::SandboxHandle) {
+        let handle = provider.handle();
+        let ports = Ports::new(Arc::new(provider), Arc::new(StaticMembership::new()))
+            .with_clock_entropy(
+                Arc::new(ManualClock::new(1_700_000_000_000)),
+                Arc::new(FixedEntropy::default()),
+            );
+        let commerce = Commerce::in_memory(CommerceConfig::sandbox(b"secret".to_vec()), ports)
+            .expect("commerce");
+        (commerce, handle)
+    }
+
+    fn pay_intent(c: &Commerce, key: &str, minor: i64) -> String {
+        let (intent, _) = c
+            .create_payment_intent(
+                IntentDirection::Order,
+                "buyer",
+                "seller",
+                Money::from_minor(minor, Currency::CNY),
+                key,
+            )
+            .expect("intent");
+        c.pay_payment_intent("buyer", &intent.id).expect("pay");
+        intent.id
+    }
+
+    fn refund_row(c: &Commerce, business_key: &str) -> (String, String) {
+        c.lock()
+            .query_row(
+                "SELECT id, status FROM commerce_refunds WHERE business_key = ?1",
+                params![business_key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .expect("refund row")
+    }
+
+    fn hold_status(c: &Commerce, refund_id: &str) -> String {
+        c.lock()
+            .query_row(
+                "SELECT status FROM ledger_holds WHERE business_key = ?1",
+                params![format!("refund:{refund_id}:hold")],
+                |r| r.get::<_, String>(0),
+            )
+            .expect("hold row")
+    }
+
+    /// #669 #18：供应商明确拒绝时，退款单 processing -> failed 与账本冻结释放
+    /// 必须在同一事务内一起提交，拒绝后卖家可用余额恢复。
+    #[test]
+    fn rejected_refund_releases_hold_and_marks_failed_atomically() {
+        let (c, handle) = commerce_with(SandboxProvider::new());
+        let intent_id = pay_intent(&c, "refund-rej", 10_000);
+        handle.fail_next_refund(ProviderError::Rejected);
+        let err = c
+            .request_refund(
+                "seller",
+                &intent_id,
+                Money::from_minor(3_000, Currency::CNY),
+                "refund-rej-1",
+            )
+            .unwrap_err();
+        assert!(matches!(err, CommerceError::ProviderRejected), "{err:?}");
+
+        let (rid, status) = refund_row(&c, "refund-rej-1");
+        assert_eq!(status, "failed");
+        assert_eq!(hold_status(&c, &rid), "released");
+        let balance = c.wallet_balance("seller", Currency::CNY).expect("balance");
+        assert_eq!(balance.available_minor, 10_000, "拒绝后冻结必须释放");
+    }
+
+    /// #669 #18 回归：账本释放失败时，同一事务里的退款单状态更新必须回滚，
+    /// 不得留下"账本未释放但退款单已 failed"的部分成功。
+    #[test]
+    fn release_refund_hold_rolls_back_status_when_ledger_release_fails() {
+        let (c, handle) = commerce_with(SandboxProvider::new());
+        let intent_id = pay_intent(&c, "refund-timeout", 10_000);
+        // 非 Rejected 错误：dispatch 不释放冻结，退款单保持 processing、hold 仍 held。
+        handle.fail_next_refund(ProviderError::Timeout);
+        assert!(c
+            .request_refund(
+                "seller",
+                &intent_id,
+                Money::from_minor(3_000, Currency::CNY),
+                "refund-timeout-1",
+            )
+            .is_err());
+        let (rid, status) = refund_row(&c, "refund-timeout-1");
+        assert_eq!(status, "processing");
+        assert_eq!(hold_status(&c, &rid), "held");
+
+        // 删掉账本冻结行，让 release_hold_in 以 UnknownHold 失败。
+        c.lock()
+            .execute(
+                "DELETE FROM ledger_holds WHERE business_key = ?1",
+                params![format!("refund:{rid}:hold")],
+            )
+            .expect("delete hold");
+
+        let mut guard = c.lock();
+        let tx = guard
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .expect("tx");
+        let result = release_refund_hold(&tx, &rid, c.now());
+        assert!(result.is_err(), "账本释放失败必须传播错误");
+        tx.rollback().expect("rollback");
+        drop(guard);
+
+        let status: String = c
+            .lock()
+            .query_row(
+                "SELECT status FROM commerce_refunds WHERE id = ?1",
+                params![rid],
+                |r| r.get(0),
+            )
+            .expect("refund status");
+        assert_eq!(status, "processing", "账本失败时退款单状态必须随事务回滚");
+    }
+
+    /// #669 #18：退款单已被并发成功捕获（succeeded + hold captured）时，
+    /// 拒绝回滚路径的条件 UPDATE 影响 0 行，绝不能再释放已捕获的冻结。
+    #[test]
+    fn release_refund_hold_does_not_release_captured_hold_for_terminal_refund() {
+        let (c, handle) = commerce_with(SandboxProvider::new());
+        let intent_id = pay_intent(&c, "refund-won", 10_000);
+        handle.fail_next_refund(ProviderError::Timeout);
+        assert!(c
+            .request_refund(
+                "seller",
+                &intent_id,
+                Money::from_minor(3_000, Currency::CNY),
+                "refund-won-1",
+            )
+            .is_err());
+        let (rid, _) = refund_row(&c, "refund-won-1");
+        // 模拟并发成功：退款单 succeeded、hold 已 captured。
+        c.lock()
+            .execute(
+                "UPDATE commerce_refunds SET status = 'succeeded' WHERE id = ?1",
+                params![rid],
+            )
+            .expect("mark succeeded");
+        c.lock()
+            .execute(
+                "UPDATE ledger_holds SET status = 'captured' WHERE business_key = ?1",
+                params![format!("refund:{rid}:hold")],
+            )
+            .expect("mark captured");
+
+        let mut guard = c.lock();
+        let tx = guard
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .expect("tx");
+        release_refund_hold(&tx, &rid, c.now()).expect("terminal refund is idempotent no-op");
+        tx.commit().expect("commit");
+        drop(guard);
+        assert_eq!(
+            hold_status(&c, &rid),
+            "captured",
+            "已捕获冻结不得被重复释放"
+        );
+    }
 }

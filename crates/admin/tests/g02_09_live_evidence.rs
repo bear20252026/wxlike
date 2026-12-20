@@ -108,14 +108,16 @@ async fn login(base: &str, name: &str) -> String {
 fn mfa_session(app: &Arc<App>, name: &str, role: Role) -> (String, String) {
     app.accounts().add(name, common::PW, role).unwrap();
     let secret = app.accounts().totp_enroll(name).unwrap();
-    let code = common::current_totp_code(&secret);
+    // confirm/login/随后 step-up 三次消费分配 -1/0/+1 步（同窗口 skew 内）。
+    let code = common::code_at_offset(&secret, -1);
     app.accounts().totp_confirm(name, &code).unwrap();
+    let login_code = common::code_at_offset(&secret, 0);
     let (session, token) = app
         .accounts()
         .login(
             name,
             common::PW,
-            Some(&code),
+            Some(&login_code),
             app.config().session_ttl_ms,
             "",
         )
@@ -248,7 +250,8 @@ async fn adminx_platform_token_drives_suspend_through_upstream() {
     login(&env.base, "live-victim-3").await;
     let router = app.router();
     let (session, secret) = mfa_session(&app, "ops", Role::Moderator);
-    let code = common::next_totp_code(&secret);
+    // confirm(S-1) + login(S) 已消费；step-up 用 S+1（#669 #3 原子消费）。
+    let code = common::code_at_offset(&secret, 1);
     let (status, step) = common::call(
         &router,
         common::req(

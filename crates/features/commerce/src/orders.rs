@@ -235,31 +235,46 @@ impl Commerce {
 
     /// 取消未支付订单；已支付订单走退款流程。
     ///
+    /// 状态迁移是原子条件更新（#669 #17）：`created -> cancelled` 带
+    /// `WHERE status='created'` 并校验影响行数。并发支付/交付/另一路取消抢先
+    /// 推进时，0 行更新按回读终态分类——已取消幂等返回，已支付/已交付报
+    /// `IllegalTransition`，绝不把 0 行更新当成功再回读返回（旧实现会把并发
+    /// 已支付的订单静默当成取消成功）。
+    ///
     /// # Errors
-    /// 无权取消或订单已支付/已交付。
+    /// 无权取消、订单已支付/已交付或状态竞争失败。
     pub fn cancel_order(&self, actor: &str, order_id: &str) -> Result<Order> {
         let now = self.now();
-        let conn = self.lock();
-        let order = load(&conn, order_id)?.ok_or(CommerceError::NotFound)?;
+        let mut guard = self.lock();
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let order = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
         if order.actor_id != actor {
             return Err(CommerceError::Forbidden);
         }
-        match order.status {
-            OrderStatus::Cancelled => return Ok(order),
-            OrderStatus::Created => {}
-            _ => {
-                return Err(CommerceError::IllegalTransition(
-                    "paid or fulfilled orders must be refunded".into(),
-                ))
-            }
-        }
-        conn.execute(
+        let changed = tx.execute(
             "UPDATE commerce_orders
              SET status = 'cancelled', updated_at = ?1, version = version + 1
              WHERE id = ?2 AND status = 'created'",
             params![now, order_id],
         )?;
-        load(&conn, order_id)?.ok_or(CommerceError::NotFound)
+        let updated = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
+        if changed == 1 {
+            tx.commit()?;
+            return Ok(updated);
+        }
+        match updated.status {
+            OrderStatus::Cancelled => {
+                // 并发取消已赢：幂等返回当前单。
+                tx.commit()?;
+                Ok(updated)
+            }
+            OrderStatus::Paid | OrderStatus::Fulfilled => Err(CommerceError::IllegalTransition(
+                "paid or fulfilled orders must be refunded".into(),
+            )),
+            OrderStatus::Created => Err(CommerceError::Conflict(
+                "order state changed before cancellation".into(),
+            )),
+        }
     }
 
     /// 查询订单（买卖双方可见）。
@@ -420,4 +435,97 @@ fn build(raw: RawOrder) -> Result<Order> {
         created_at: raw.created_at,
         updated_at: raw.updated_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::infrastructure::sandbox::SandboxProvider;
+    use crate::testkit::{FixedEntropy, ManualClock, StaticMembership};
+    use crate::{Commerce, CommerceConfig, Ports};
+
+    use super::*;
+
+    fn commerce() -> Commerce {
+        let ports = Ports::new(
+            Arc::new(SandboxProvider::new()),
+            Arc::new(StaticMembership::new()),
+        )
+        .with_clock_entropy(
+            Arc::new(ManualClock::new(1_700_000_000_000)),
+            Arc::new(FixedEntropy::default()),
+        );
+        Commerce::in_memory(CommerceConfig::sandbox(b"secret".to_vec()), ports).expect("commerce")
+    }
+
+    fn create_test_order(c: &Commerce, key: &str) -> String {
+        c.create_order(
+            "buyer",
+            "seller",
+            "quote-1",
+            Money::from_minor(1_000, Currency::CNY),
+            key,
+        )
+        .expect("create order")
+        .id
+    }
+
+    /// #669 #17：created -> cancelled 原子条件迁移成功，重复取消幂等。
+    #[test]
+    fn cancel_order_cas_transitions_created_and_is_idempotent() {
+        let c = commerce();
+        let id = create_test_order(&c, "cancel-ok");
+        let cancelled = c.cancel_order("buyer", &id).expect("cancel created order");
+        assert_eq!(cancelled.status, OrderStatus::Cancelled);
+        let again = c.cancel_order("buyer", &id).expect("idempotent cancel");
+        assert_eq!(again.status, OrderStatus::Cancelled);
+    }
+
+    /// #669 #17 回归：并发支付赢家已把订单推进到 paid 时，取消的条件 UPDATE
+    /// 影响 0 行，输者必须按终态报 IllegalTransition 且不得覆盖赢家状态。
+    /// 旧实现不校验影响行数，会在回读时把 paid 单静默当取消成功返回。
+    #[test]
+    fn cancel_order_cas_loser_paid_order_is_rejected_and_unchanged() {
+        let c = commerce();
+        let id = create_test_order(&c, "cancel-paid");
+        {
+            let conn = c.lock();
+            conn.execute(
+                "UPDATE commerce_orders SET status = 'paid' WHERE id = ?1",
+                params![id],
+            )
+            .expect("simulate concurrent pay winner");
+        }
+        let err = c.cancel_order("buyer", &id).unwrap_err();
+        assert!(
+            matches!(err, CommerceError::IllegalTransition(_)),
+            "{err:?}"
+        );
+        let stored = c.order("buyer", &id).expect("order");
+        assert_eq!(stored.status, OrderStatus::Paid, "输者不得覆盖赢家状态");
+    }
+
+    /// #669 #17：支付确认 CAS 的输者分类——已 paid 幂等返回；已 cancelled
+    /// 报 Conflict，不得把取消单静默当已支付返回。
+    #[test]
+    fn confirm_order_paid_cas_loser_classifies_terminal_states() {
+        let c = commerce();
+        let id = create_test_order(&c, "pay-idem");
+        let paid = c
+            .confirm_order_paid(&id, "intent-1", 1_700_000_000_000)
+            .expect("first confirm");
+        assert_eq!(paid.status, OrderStatus::Paid);
+        let again = c
+            .confirm_order_paid(&id, "intent-1", 1_700_000_000_000)
+            .expect("idempotent confirm");
+        assert_eq!(again.status, OrderStatus::Paid);
+
+        let id2 = create_test_order(&c, "pay-cancel");
+        c.cancel_order("buyer", &id2).expect("cancel");
+        let err = c
+            .confirm_order_paid(&id2, "intent-2", 1_700_000_000_000)
+            .unwrap_err();
+        assert!(matches!(err, CommerceError::Conflict(_)), "{err:?}");
+    }
 }

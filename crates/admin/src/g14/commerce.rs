@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
 
-use super::helpers::{actor_of, new_trace, qint, qstr, qusize, read_role, scope_of, write_caller};
+use super::helpers::{new_trace, qint, qstr, qusize, read_role, scope_of, write_caller};
 use super::model::{ApproveBody, JournalBody, RefundBody, ResolveBody};
 use super::Shared;
 
@@ -92,17 +92,24 @@ pub(super) async fn export_orders(
     let trace = new_trace();
     let t = trace.clone();
     let csv = offload(move || {
-        let (actor, role) = actor_of(&incoming);
-        let scope = scope_of(&q, role)?;
+        // #669 HIGH #2：导出含个人信息（ExportPii），必须与其他 g14 写入口走同一
+        // 鉴权守卫：静态令牌拒绝、限流、session.mfa、RBAC、以及绑定当前会话的
+        // step-up（require_session）。旧实现只用 actor_of 取身份，跳过了这整道闸。
+        let caller = write_caller(&app, &incoming, Resource::Order, Action::ExportPii, &t)?;
+        let scope = scope_of(&q, caller.session.role)?;
         let filter = OrderFilter {
             merchant_id: qstr(&q, "merchant_id"),
             state: qstr(&q, "state"),
             limit: qusize(&q, "limit"),
             offset: qint(&q, "offset"),
         };
-        app.g14()
-            .commerce
-            .export_orders(&actor, role, &t, &scope, &filter)
+        app.g14().commerce.export_orders(
+            &caller.session.actor,
+            caller.session.role,
+            &t,
+            &scope,
+            &filter,
+        )
     })
     .await?;
     Ok((

@@ -367,6 +367,83 @@ async fn csv_export_needs_pii_scope_and_blocks_formula_injection() {
     assert!(csv.contains("'=cmd"), "公式必须被前缀化: {csv}");
 }
 
+/// #669 HIGH #2 回归：`export_orders` 必须与其他 g14 写入口走同一道 HTTP 守卫
+/// （静态令牌拒绝 / session.mfa / RBAC / **绑定当前会话的 step-up**）。
+///
+/// 旧实现只用 `actor_of` 取身份，跳过整道闸，服务层只剩**按账号**的
+/// `stepup.require`：同一账号在另一个会话键下开的窗口会被账户级校验放行。
+#[tokio::test]
+async fn export_orders_rejects_missing_and_foreign_session_stepup() {
+    let mut env = Env::new("g14-04-export-session");
+    seed(&env, "m1", "o_x", 1_000);
+    let root = env.token("root");
+
+    // 1) 已登录但当前会话没有 step-up 窗口 → 403（缺失 step-up）。
+    let (st, body) = env
+        .call(
+            "GET",
+            "/api/g14/commerce/orders/export.csv",
+            Some(&root),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "缺 step-up 必须拒绝: {body}");
+
+    // 2) 核心回归：给 root 账号在**另一个会话键** `local:attacker-session` 下
+    //    开 step-up 窗口（模拟同账号异会话/他人会话复用）。旧实现账户级
+    //    `stepup.require("root")` 只看账号存在有效窗口，会放行导出（200）；
+    //    新 HTTP 闸 `require_session` 比对会话键，必须 403。
+    let foreign_code = env.next_code("root");
+    env.app
+        .g14()
+        .stepup
+        .verify(
+            env.app.accounts(),
+            "root",
+            "local:attacker-session",
+            &foreign_code,
+        )
+        .unwrap();
+    let (st, body) = env
+        .call(
+            "GET",
+            "/api/g14/commerce/orders/export.csv",
+            Some(&root),
+            None,
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "异会话 step-up 窗口不得复用到当前会话: {body}"
+    );
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("另一个会话"),
+        "拒绝理由必须指向会话归属: {body}"
+    );
+
+    // 3) 静态 operator 令牌不能导出 PII（write_caller 直接拒绝 Operator 受众）。
+    let op = env.app.config().token.clone();
+    let (st, body) = env
+        .call(
+            "GET",
+            "/api/g14/commerce/orders/export.csv",
+            Some(&op),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "静态令牌不得导出: {body}");
+
+    // 4) 完全不带凭据 → 401（认证提取器在 handler 之前拦截）。
+    let (st, _) = env
+        .call("GET", "/api/g14/commerce/orders/export.csv", None, None)
+        .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
 #[tokio::test]
 async fn refund_request_is_idempotent_and_capped_by_order_amount() {
     let mut env = Env::new("g14-04-cap");

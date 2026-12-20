@@ -80,7 +80,9 @@ impl Env {
         for (name, role) in ROLES {
             app.accounts().add(name, common::PW, *role).unwrap();
             let secret = app.accounts().totp_enroll(name).unwrap();
-            let code = common::current_totp_code(&secret);
+            // confirm 用 S-1 步：给同窗口内随后的 login(S) 与 step-up(S+1)
+            // 留出三个严格递增且都在 ±1 skew 内的步码（#669 #3 原子消费）。
+            let code = common::code_at_offset(&secret, -1);
             app.accounts().totp_confirm(name, &code).unwrap();
             secrets.insert((*name).to_string(), secret);
         }
@@ -112,11 +114,13 @@ impl Env {
     }
 
     /// 登录拿到 `mfa=true` 的会话令牌（走真登录，不是塞一条会话进库）。
+    /// Env 初始化 confirm 消费 S-1，登录用当前步 S（#669 #3 登录原子消费）。
     pub fn token(&mut self, name: &str) -> String {
         if let Some(t) = self.tokens.get(name) {
             return t.clone();
         }
-        let code = self.code(name);
+        let secret = self.secrets.get(name).expect("账号已初始化");
+        let code = common::code_at_offset(secret, 0);
         let (session, token) = self
             .app
             .accounts()
@@ -149,9 +153,11 @@ impl Env {
     }
 
     /// 完成一次步进验证（敏感动作的前置条件）。
+    /// confirm(S-1) + login(S) 已消费，step-up 用 S+1（#669 #3 原子消费防重放）。
     pub async fn step_up(&mut self, name: &str) {
         let token = self.token(name);
-        let code = self.next_code(name);
+        let secret = self.secrets.get(name).expect("账号已初始化");
+        let code = common::code_at_offset(secret, 1);
         let (status, body) = self
             .call(
                 "POST",

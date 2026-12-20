@@ -190,6 +190,11 @@ fn mask_pg_url(url: &str) -> String {
 /// 在 tokio multi-thread runtime 内被直接调用（`block_in_place` 路径）与
 /// current-thread runtime（scoped 线程兜底，见 `block_on_dedicated`）。async 任务里
 /// 直接调同步 repo 仍会占用 worker，生产路径应优先走 `Db::offload_port`。
+///
+/// `Clone` 是廉价的：`PgPool` 与 `Arc<Runtime>` 都只增引用计数，共享同一连接池
+/// 与同一专属 runtime。admin commerce 的 PG 仓储（#669 P0）据此复用平台池，
+/// 不再为每个仓储实例新建多线程 runtime。
+#[derive(Clone)]
 pub struct PostgresPool {
     pool: PgPool,
     runtime: Arc<tokio::runtime::Runtime>,

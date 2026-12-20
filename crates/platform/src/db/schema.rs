@@ -38,6 +38,8 @@ pub(crate) const SCHEMA: &str = r#"
                 pw_algo      TEXT NOT NULL DEFAULT 'pbkdf2',
                 totp_secret  TEXT,
                 totp_enabled INTEGER NOT NULL DEFAULT 0,
+                -- #669 #11：已消费的 TOTP 时间步，原子防重放（同一步码只允许成功一次）。
+                totp_last_step INTEGER,
                 avatar       TEXT NOT NULL DEFAULT '',
                 signature    TEXT NOT NULL DEFAULT '',
                 -- 移动端真实化（2026-12）：性别/地区为展示字段，默认空串；

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS identity_user (
     pw_algo            TEXT NOT NULL DEFAULT 'argon2id',
     totp_secret        TEXT,
     totp_enabled       INTEGER NOT NULL DEFAULT 0,
+    totp_last_step     BIGINT,
     avatar             TEXT NOT NULL DEFAULT '',
     signature          TEXT NOT NULL DEFAULT '',
     gender             TEXT NOT NULL DEFAULT '',
@@ -48,6 +49,8 @@ CREATE TABLE IF NOT EXISTS identity_user (
 ALTER TABLE identity_user ADD COLUMN IF NOT EXISTS gender TEXT NOT NULL DEFAULT '';
 ALTER TABLE identity_user ADD COLUMN IF NOT EXISTS region TEXT NOT NULL DEFAULT '';
 ALTER TABLE identity_user ADD COLUMN IF NOT EXISTS phone  TEXT NOT NULL DEFAULT '';
+-- #669 #11：TOTP 防重放时间步（NULL=尚未消费过），与 SQLite users.totp_last_step 对齐。
+ALTER TABLE identity_user ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
 
 -- 旧 `users.name` 是全表 UNIQUE（含已注销行）；保持一致，避免注销后重名
 -- 在 PG 上突然变成可注册。
@@ -167,7 +170,9 @@ SELECT
     suspended_until_ms,
     gender,
     region,
-    phone
+    phone,
+    -- 新列只能追加到 SELECT 末尾（CREATE OR REPLACE VIEW 不允许中间插列）。
+    totp_last_step
 FROM identity_user;
 
 -- 视图列默认值：旧表 `users` 上带 DEFAULT 的列，在视图上也要有，
@@ -191,13 +196,13 @@ AS $$
 BEGIN
     INSERT INTO identity_user (
         user_id, name, pw_salt, pw_hash, pw_rounds, pw_algo,
-        totp_secret, totp_enabled, avatar, signature, gender, region, phone,
+        totp_secret, totp_enabled, totp_last_step, avatar, signature, gender, region, phone,
         created_at, deleted_at, suspended, disabled, suspended_until_ms
     ) VALUES (
         NEW.id, NEW.name, COALESCE(NEW.pw_salt, ''),
         NEW.pw_hash, COALESCE(NEW.pw_rounds, 0),
         COALESCE(NEW.pw_algo, 'pbkdf2'),
-        NEW.totp_secret, COALESCE(NEW.totp_enabled, 0),
+        NEW.totp_secret, COALESCE(NEW.totp_enabled, 0), NEW.totp_last_step,
         COALESCE(NEW.avatar, ''), COALESCE(NEW.signature, ''),
         COALESCE(NEW.gender, ''), COALESCE(NEW.region, ''), COALESCE(NEW.phone, ''),
         NEW.created_at,
@@ -227,6 +232,7 @@ BEGIN
         pw_algo            = COALESCE(NEW.pw_algo, 'pbkdf2'),
         totp_secret        = NEW.totp_secret,
         totp_enabled       = COALESCE(NEW.totp_enabled, 0),
+        totp_last_step     = NEW.totp_last_step,
         avatar             = COALESCE(NEW.avatar, ''),
         signature          = COALESCE(NEW.signature, ''),
         gender             = COALESCE(NEW.gender, ''),

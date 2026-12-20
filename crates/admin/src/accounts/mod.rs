@@ -396,15 +396,23 @@ mod tests {
         totp_for(secret_b32).generate_current().unwrap()
     }
 
-    /// 生成**下一 30s 步**的码：confirm 已消费当前步后，disable/stepup 必须用
-    /// 新步码，否则会被重放防护拒绝（同一码不得跨 confirm→disable 复用）。
-    fn next_code(secret_b32: &str) -> String {
+    /// 生成相对当前 30s 步偏移 `offset` 的码（offset=0 当前步，1 下一步，…）。
+    /// 用于在 confirm/login/stepup/disable 之间分配严格递增的步码，避免同码
+    /// 被原子消费后误判重放（#669 #3）。
+    fn code_offset(secret_b32: &str, offset: i64) -> String {
         let totp = totp_for(secret_b32);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        totp.generate((now / 30 + 1) * 30)
+        let step = (now / 30) as i64 + offset;
+        totp.generate(step.saturating_mul(30) as u64)
+    }
+
+    /// 生成**下一 30s 步**的码：confirm 已消费当前步后，disable/stepup 必须用
+    /// 新步码，否则会被重放防护拒绝（同一码不得跨 confirm→disable 复用）。
+    fn next_code(secret_b32: &str) -> String {
+        code_offset(secret_b32, 1)
     }
 
     fn totp_for(secret_b32: &str) -> totp_rs::TOTP {
@@ -504,7 +512,9 @@ mod tests {
         assert!(!s.account("ops3").unwrap().unwrap().mfa_enabled);
         assert!(s.account("ops3").unwrap().unwrap().totp_provisioned);
         assert!(s.totp_confirm("ops3", "000000").is_err());
-        let code = current_code(&secret);
+        // 一个 30s 窗口内 skew 只覆盖 S-1/S/S+1；confirm/login/disable 三次消费
+        // 必须分配严格递增的 -1/0/+1 步码（#669 #3 原子消费）。
+        let code = code_offset(&secret, -1);
         s.totp_confirm("ops3", &code).unwrap();
         assert!(s.account("ops3").unwrap().unwrap().mfa_enabled);
 
@@ -517,18 +527,21 @@ mod tests {
         assert!(s
             .login("ops3", "a-fairly-long-pass", Some("999999"), 60_000, "")
             .is_err());
+        // confirm 消费 S-1；登录用当前步 S。
+        let login_code = code_offset(&secret, 0);
         let (sess, _) = s
-            .login("ops3", "a-fairly-long-pass", Some(&code), 60_000, "")
+            .login("ops3", "a-fairly-long-pass", Some(&login_code), 60_000, "")
             .unwrap();
         assert!(sess.mfa, "验过码的会话才能写");
         // 关 MFA 必须用当前码；未验码的降级路径要堵死
         assert!(s.totp_disable("ops3", "999999").is_err());
-        // confirm 已消费当前步，disable 必须用新步码（同码重放被拒）。
+        // confirm 已消费 S-1，同一码重放用于 disable 必须被拒。
         assert!(
             s.totp_disable("ops3", &code).is_err(),
             "同一 TOTP 步不得重放用于 disable"
         );
-        s.totp_disable("ops3", &next_code(&secret)).unwrap();
+        // 登录消费 S，disable 用 S+1。
+        s.totp_disable("ops3", &code_offset(&secret, 1)).unwrap();
         assert!(!s.account("ops3").unwrap().unwrap().mfa_enabled);
     }
 
@@ -615,6 +628,72 @@ mod tests {
         assert!(matches!(locked, AdminError::RateLimited(_)), "{locked:?}");
     }
 
+    /// #669 #3 回归：Admin 登录 `check_mfa` 必须原子消费 `totp_last_step`，
+    /// 同一时间窗动态码第二次登录被拒（修复前只做 `totp_verify`，同码可重复登录）。
+    #[test]
+    fn login_totp_replay_same_step_is_rejected() {
+        let (_dir, s) = store("login-totp-replay");
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let secret = s.totp_enroll("ops").unwrap();
+        s.totp_confirm("ops", &current_code(&secret)).unwrap();
+
+        // confirm 消费 S；首次登录用 S+1 成功。
+        let login_code = code_offset(&secret, 1);
+        let (sess, _) = s
+            .login("ops", "a-fairly-long-pass", Some(&login_code), 60_000, "")
+            .unwrap();
+        assert!(sess.mfa, "验过码的会话必须 mfa=true");
+
+        // 同一登录步码再次登录：原子消费失败 → MfaRequired（重放被拒）。
+        let err = s
+            .login("ops", "a-fairly-long-pass", Some(&login_code), 60_000, "")
+            .unwrap_err();
+        assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
+    }
+
+    /// #669 #3：覆盖已绑定 MFA 时，旧动态码凭据分支必须走统一入口——
+    /// 合法旧码可证明身份并轮换 seed（正例）。
+    #[test]
+    fn totp_enroll_verified_accepts_valid_old_code_and_rotates_seed() {
+        let (_dir, s) = store("enroll-oldcode-ok");
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let secret1 = s.totp_enroll("ops").unwrap();
+        s.totp_confirm("ops", &current_code(&secret1)).unwrap();
+
+        // confirm 已消费当前步 S，用 S+1 作为覆盖校验的旧码（±1 容差内）。
+        let old_code = next_code(&secret1);
+        let secret2 = s
+            .totp_enroll_verified("ops", None, Some(&old_code))
+            .unwrap();
+        assert_ne!(secret2, secret1, "覆盖后必须轮换 seed");
+        assert!(
+            !s.account("ops").unwrap().unwrap().mfa_enabled,
+            "轮换后 MFA 重置为未激活，需重新 confirm"
+        );
+    }
+
+    /// #669 #3 回归：`totp_enroll_verified` 旧码分支此前完全没有失败限流，
+    /// 连续错码后即使码正确也必须被 `totp:` 退避挡住（修复前会直接放行轮换）。
+    #[test]
+    fn totp_enroll_verified_old_code_throttle_locks_after_threshold() {
+        let (_dir, s) = store("enroll-oldcode-throttle");
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .unwrap();
+        let secret = s.totp_enroll("ops").unwrap();
+        s.totp_confirm("ops", &current_code(&secret)).unwrap();
+
+        for _ in 0..crate::throttle::FREE_FAILURES {
+            assert!(s.totp_enroll_verified("ops", None, Some("000000")).is_err());
+        }
+        // 第 FREE_FAILURES+1 次即使给正确新步码，也先被限流挡住。
+        let err = s
+            .totp_enroll_verified("ops", None, Some(&next_code(&secret)))
+            .unwrap_err();
+        assert!(matches!(err, AdminError::RateLimited(_)), "{err:?}");
+    }
+
     #[test]
     fn mfa_boundary_changes_revoke_sessions_and_stepups_atomically() {
         let (_dir, s) = store("mfa-revoke");
@@ -649,10 +728,12 @@ mod tests {
         assert_eq!(stepups, 0, "re-enroll 后旧 step-up 必须清空");
 
         let secret = s.totp_enroll("ops5").unwrap();
-        let code = current_code(&secret);
+        // confirm/login/disable 三次消费分配 -1/0/+1 步（同窗口 skew 内）。
+        let code = code_offset(&secret, -1);
         s.totp_confirm("ops5", &code).unwrap();
+        let login_code = code_offset(&secret, 0);
         let (_, token2) = s
-            .login("ops5", "a-fairly-long-pass", Some(&code), 60_000, "")
+            .login("ops5", "a-fairly-long-pass", Some(&login_code), 60_000, "")
             .unwrap();
         s.lock()
             .execute(
@@ -662,8 +743,8 @@ mod tests {
             .unwrap();
 
         // 关闭 MFA：降级后旧会话/旧 step-up 也立即失效。
-        // confirm 已消费当前步，disable 用下一 30s 步的新码（防重放）。
-        s.totp_disable("ops5", &next_code(&secret)).unwrap();
+        // confirm(S-1) + login(S) 已消费两步，disable 用 S+1（防重放）。
+        s.totp_disable("ops5", &code_offset(&secret, 1)).unwrap();
         assert!(
             s.session(&token2).unwrap().is_none(),
             "disable 后旧会话必须失效"
@@ -853,11 +934,19 @@ mod tests {
         drop(s1);
 
         let s2 = AccountStore::open(&path).unwrap();
-        let code = current_code(&secret);
-        s2.totp_confirm("ops-sealed", &code).unwrap();
+        let confirm_code = current_code(&secret);
+        s2.totp_confirm("ops-sealed", &confirm_code).unwrap();
         assert!(s2.account("ops-sealed").unwrap().unwrap().mfa_enabled);
+        // confirm 已消费当前步（#669 #3 防重放），login 必须用下一严格递增步码。
+        let login_code = next_code(&secret);
         let (sess, token) = s2
-            .login("ops-sealed", "a-fairly-long-pass", Some(&code), 60_000, "")
+            .login(
+                "ops-sealed",
+                "a-fairly-long-pass",
+                Some(&login_code),
+                60_000,
+                "",
+            )
             .unwrap();
         assert!(sess.mfa, "重启后仍能用同一 seed 验码");
         drop(s2);

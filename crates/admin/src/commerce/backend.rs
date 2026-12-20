@@ -8,15 +8,13 @@
 //! 仓储当前以连接池为边界（每个写方法自带事务），因此该变体返回受控错误，
 //! 不静默逃出事务；`StorageConnection::Postgres`（池句柄）正常选择。
 
-use std::sync::Arc;
-
 use wxlike_persistence::{
     CommerceCardRow, CommerceJournalEntryRow, CommerceJournalLine, CommerceMerchantRow,
     CommerceOrderRow, CommerceReconDiffRow, CommerceRefundRow, CommerceRepo,
 };
 use wxlike_platform::storage::{PostgresPool, StorageConnection};
 
-use super::pg::PgCommerceRepo;
+use super::pg::{PgCommerceDriver, PgCommerceRepo};
 use super::repo_error::CommerceRepoError;
 use super::sqlite_repo::SqliteCommerceRepo;
 
@@ -92,17 +90,17 @@ impl CommerceRepo for CommerceBackend<'_> {
     }
 }
 
-/// 从平台 [`PostgresPool`] 构造 commerce PG 仓储（复用其连接池，独立 runtime 驱动）。
+/// 从平台 [`PostgresPool`] 构造 commerce PG 仓储。
+///
+/// 复用平台连接池与其共享 runtime 的阻塞桥（`PgCommerceDriver::Shared`）；
+/// 这里只做廉价的 `PgPool`/`PostgresPool` 引用计数克隆，**不**新建多线程
+/// runtime——旧实现每次调用都 `Builder::new_multi_thread()` 并把 runtime 装进
+/// 仓储，重复构造/装配会泄漏一整个多线程池（#669 P0）。
 impl PgCommerceRepo {
     pub fn from_platform_pool(pool: &PostgresPool) -> Result<Self, CommerceRepoError> {
-        let pg = pool.pool().clone();
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| CommerceRepoError::Pg(sqlx::Error::Io(e)))?;
         Ok(Self {
-            pool: pg,
-            runtime: Arc::new(runtime),
+            pool: pool.pool().clone(),
+            driver: PgCommerceDriver::Shared(pool.clone()),
         })
     }
 }

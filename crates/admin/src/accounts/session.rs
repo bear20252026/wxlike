@@ -137,12 +137,26 @@ impl AccountStore {
                 row.name
             )));
         };
-        let secret = self.totp_secret(row)?.ok_or_else(|| {
-            AdminError::bad_input(format!("账号 {} 开了 TOTP 但没有密钥", row.name))
-        })?;
-        if !wxlike_platform::totp_verify(&secret, code) {
-            return Err(AdminError::MfaRequired("动态码不对".into()));
-        }
+        // #669 #3：登录验码走统一入口（限流 + 共享核验原语 + 原子消费
+        // `totp_last_step`），同一动态码不能在多次登录间重放；码错/重放都按
+        // MfaRequired 交登录流程计失败留痕。
+        let now = crate::read::now_ms();
+        self.consume_totp_code(
+            &row.name,
+            code,
+            now,
+            false,
+            AdminError::MfaRequired("动态码不对".into()),
+            AdminError::MfaRequired("动态码已使用过（防重放），请使用新的动态码".into()),
+            |tx, step| {
+                let n = tx.execute(
+                    "UPDATE admin_accounts SET totp_last_step = ?2 WHERE id = ?1 \
+                     AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+                    params![row.id, step],
+                )?;
+                Ok(n)
+            },
+        )?;
         Ok(true)
     }
 
