@@ -106,7 +106,6 @@
   Telegram Android/iOS/Desktop、TDLib、mediasoup、OpenVidu（P6/P5 后段再按需浅克隆）。
 - **无 LICENSE 微信高仿**（LQRWeChat/vue-WeChat/CoderMikeHe/WeChat/SwiftUI-WeChat/  
   WeChatArkTS）：合同 7.1 定为"只学思想"；需要交互对照时再单独浅克隆并只读不抄。
-  （2026-11-05 所有者决定修订："只学思想 / 只读不抄"限制解除，改编并入不再受原许可证约束，见下「引入纪律」修订。）
 - **P6+ 推荐系统**（PaddleRec/Gorse/Faiss/ScaNN/The-Algorithm/LightFM）：远期轨道。
 
 ## 引入纪律

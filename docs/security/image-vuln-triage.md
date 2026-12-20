@@ -541,3 +541,18 @@ ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账
 - `impact`：SQLite FTS5 堆溢出可致任意代码执行；容器非 root 10001:10001、根文件系统只读，运行期不暴露 FTS5 SQL 接口，实际可达性低。
 - `why_unfixable`：Debian trixie 13.8 稳定源扫描时点无 FixedVersion（Status=affected）；`sqlite3 3.46.1-7+deb13u2` 为 trixie 源当前可用最新版本，Dockerfile `--only-upgrade` 无该包可升版本。
 - 到期复核：2027-01-11（到期前 7 天）由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升基础镜像并删除该条目，否则按 `review_policy` 续期并在此追加记录。到期未续：生成器退出 1 + Trivy 不再豁免，双重失败关闭。
+
+## 18. 2026-12-20 到期前统一复核：19 条 trixie HIGH 仍无修复，续期至 2027-03-14
+
+### 18.1 复核范围与方法
+- 对象：`docs/security/image-vuln-exceptions.json` 全部 19 条 Debian trixie HIGH（66 个包行；原到期为 15 条 `2027-01-14` + 1 条 `2027-01-16` + 3 条 `2027-01-18`，避免 01-16/01-18 紧邻悬崖一并处理）。
+- 证据：2026-12-20 逐条查阅 Debian Security Tracker 页面 `https://security-tracker.debian.org/tracker/<CVE>`，并交叉核对机器可读 `https://security-tracker.debian.org/tracker/data/json`（按源码包键控）。每条 `why_unfixable` 已写入对应 tracker URL、核查日期、状态与结论。
+
+### 18.2 核查结果（19/19）
+- **全部 19 条在 Debian trixie 稳定/安全源均为 `status=open`、`fixed_version=null`**，没有可安装的 trixie 定点修复版本。
+- 当前镜像仍固定 `debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0`，4 个 Dockerfile digest 一致；本轮无代码/镜像变更，未触发 Trivy 重扫，仍沿用 2026-12-19 扫描报告 `trivy-server-image.json`（run `50499432845`，sha256 `fac0af131ee915c6d03447d180ca35804e85bd9ac1967d553368e32d9a7ceb6b`）作为包版本基线。
+
+### 18.3 处置与续期
+- **零删除、零新增、零放宽**：19 条均无 trixie 修复，不满足“升级后删除豁免”，不删除条目，不改 `--fail-on`，不设永久/空到期。
+- 19 条 `expires_at` 统一续至 **2027-03-14**；`review_policy` 复审日统一为 **2027-03-07**；`counts` 保持 19 CVE / 66 包行，`packages` 与 `fixed_version=null` 不变；`ci/jobs/policy/known-gaps.json` 的最晚到期说明同步更新。
+- 2027-03-07 复审要求：用最新 Trivy DB 复扫并再次核对 Debian tracker；一旦出现 trixie FixedVersion，升级基础镜像/`--only-upgrade` 包并删除对应豁免；仍无修复则留存新证据再登记新的明确到期日。到期未续仍由物化器失败关闭（负向验证：`--today 2027-03-15` 返回 exit 1）。
