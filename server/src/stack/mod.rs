@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use wxlike_api::AppSecrets;
 use wxlike_core::Store;
 use wxlike_net::HubHandle;
 use wxlike_platform::{Platform, PlatformState};
@@ -182,19 +183,20 @@ fn spawn_g07_workers(
 async fn open_message_wiring(
     message_backend: &crate::message_backend::MessageBackend,
     db_path: Option<&str>,
+    secrets: &AppSecrets,
 ) -> anyhow::Result<(Arc<dyn wxlike_message::MessageStorePort>, Arc<Platform>)> {
     match message_backend {
         crate::message_backend::MessageBackend::Sqlite => {
             let mailbox = Arc::new(wxlike_message::MessageStore::open(db_path)?);
             let port: Arc<dyn wxlike_message::MessageStorePort> = mailbox.clone();
-            let platform = Platform::open_with(db_path, platform_options_from_env())?
+            let platform = Platform::open_with(db_path, platform_options_from_env(secrets))?
                 .with_message_store(mailbox)
                 .shared();
             Ok((port, platform))
         }
         _ => {
             let port = crate::message_backend::open_message_port(message_backend, db_path).await?;
-            let platform = Platform::open_with(db_path, platform_options_from_env())?
+            let platform = Platform::open_with(db_path, platform_options_from_env(secrets))?
                 .with_message_port(port.clone())
                 .shared();
             Ok((port, platform))
@@ -207,6 +209,18 @@ async fn open_message_wiring(
 /// 这个函数只做**编排**：读配置 → 开存储 → 起 hub → 拼路由 → 起 HTTP。
 /// 每一步的细节都在下面几个 `build_*` 里，改一步不用在 200 行里找位置。
 pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
+    start_stack_with_secrets(opts, None).await
+}
+
+/// 与 [`start_stack`] 相同，但允许 binary 注入**已严格加载/校验**的
+/// [`AppSecrets`]（生产路径 `AppSecrets::from_env()` → 此处一次注入，下游 mount
+/// 不再各自 `std::env::var` 密钥）。`None` 仅测试/开发兼容路径，走
+/// `from_env_dev_allow_missing`。
+pub async fn start_stack_with_secrets(
+    opts: StackOptions,
+    supplied_secrets: Option<Arc<AppSecrets>>,
+) -> anyhow::Result<Stack> {
+    let secrets = crate::env::resolve_stack_secrets(supplied_secrets)?;
     // #652 CRITICAL 1：先解析消息后端并过启动守卫。PG 当前仅部分可用（阻塞台账非空），
     // 默认在开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite/节点本地 sidecar”的分裂脑；
     // 仅显式 WXLIKE_PG_PARTIAL_OPT_IN=1 才允许受控部分 PG 启动（守卫内打印警告）。
@@ -215,12 +229,12 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
 
     let router = build_mq_router(&opts.mq_mode).await?;
     let (message_port, platform) =
-        open_message_wiring(&message_backend, opts.db_path.as_deref()).await?;
+        open_message_wiring(&message_backend, opts.db_path.as_deref(), &secrets).await?;
 
     let store = Arc::new(Store::open(opts.db_path.as_deref())?);
     let offline = wxlike_net::offline::SqliteOffline::open(opts.db_path.as_deref(), 5_000)?;
     let search = build_search(opts.db_path.as_deref(), &store)?;
-    let video_state = build_video_state(opts.db_path.as_deref(), &platform);
+    let video_state = build_video_state(opts.db_path.as_deref(), &platform, &secrets);
 
     // W1d：把后端中立消息端口克隆给 hub 写路径（SQLite 下端口背后是组合根共享
     // MessageStore，PG 下为 PgMessageStore 原生端口）；`message_port` 本体随后
@@ -265,6 +279,7 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     let (feature, commerce, workers) = assemble_apps(
         &platform,
         opts.db_path.as_deref(),
+        &secrets,
         media_app,
         media_service,
         store.clone(),
@@ -304,6 +319,7 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
 async fn assemble_apps(
     platform: &PlatformState,
     db_path: Option<&str>,
+    secrets: &AppSecrets,
     media_app: Router,
     media_service: Arc<wxlike_media::MediaService>,
     message_store: Arc<Store>,
@@ -314,12 +330,13 @@ async fn assemble_apps(
 )> {
     // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
     // #571 方向 3：服务目录 + 发现域经 discover_mount 单一入口一次装配。
-    let discover_bundle = discover_mount::assemble(platform, db_path).await?;
+    let discover_bundle = discover_mount::assemble(platform, db_path, secrets).await?;
     let mini_app = mini_mount::assemble(platform, db_path)?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
-    let (commerce_app, commerce) = commerce_mount::assemble(platform, db_path)?;
+    let (commerce_app, commerce) =
+        commerce_mount::assemble_with_secrets(platform, db_path, secrets)?;
     // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
-    let identity_app = identity_mount::assemble(platform)?;
+    let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
     // G05：content 先建（共享 g05 库 + 平台关系图/媒体闸/收藏撤权端口）；favorites 与
     // search 复用同一个 Arc<Content>，不各建一份。favorites 建好后晚绑定到 content 的
     // 撤权端口（Content↔Favorites 构造期环，见 content_mount::FavoritesRevoke）。

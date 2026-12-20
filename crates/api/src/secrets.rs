@@ -51,9 +51,10 @@ impl std::error::Error for SecretsError {}
 /// 启动期一次性加载的服务端密钥集合。
 ///
 /// 六个必填项为 `String`（[`AppSecrets::from_env`] 成功后必非空）；两个可选项为
-/// `Option<String>`。本结构当前主要作为**启动闸门 + 未来 Stage 2–3 统一消费入口**，
-/// 既有 mount 级 `std::env::var` 读取（media/identity/qr/commerce 等）在本 PR 不强行
-/// 迁移，避免扩大改动面（见回报"仍保留的 mount 级 env 读取"）。
+/// `Option<String>`。生产 binary 在 `run()` 严格加载后经
+/// `start_stack_with_secrets` 一次注入，组合根把它传给 platform options、
+/// media/identity/commerce/discovery 各 mount 消费；mount 不再各自 `std::env::var`
+/// 读取这些密钥（`assemble` 兼容包装仅供测试/直接装配使用）。
 #[derive(Clone)]
 pub struct AppSecrets {
     pub live_ingest_secret: String,

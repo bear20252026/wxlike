@@ -17,9 +17,6 @@ wxlike-risk = { path = "../crates/risk" }
 wxlike-moderation = { path = "../crates/moderation" }
 wxlike-report = { path = "../crates/report" }
 wxlike-core = { path = "../crates/core" }
-# #680 PR-B：统一 HTTP 错误契约 + 安全工具箱（TrustedClientIp / 校验 newtypes /
-# 全局安全响应头 / AppSecrets 启动校验）。
-wxlike-api = { path = "../crates/api" }
 wxlike-push = { path = "../crates/push" }
 wxlike-video = { path = "../crates/video" }
 wxlike-search = { path = "../crates/search" }
@@ -27,8 +24,8 @@ wxlike-search = { path = "../crates/search" }
 wxlike-media = { path = "../crates/features/media" }
 # G07/D6：服务目录域（目录/报价/订单/退款控制面）首次进组合根
 wxlike-service-catalog = { path = "../crates/service-catalog" }
-# #680 PR-A：统一鉴权脊柱（SessionResolver / SessionInfo / AuthError / bearer_token），
-# media 与 service-catalog 经同一 resolver 注入，DB 错误不再折叠成 401。
+# #680：统一 HTTP 错误契约 + 鉴权脊柱（SessionResolver/UserSession/AdminSession）+ 安全工具箱
+# （TrustedClientIp / 校验 newtypes / 全局安全响应头 / AppSecrets 启动校验）。
 wxlike-api = { path = "../crates/api" }
 # G06/N7：支付/账本域供应商回调首次进组合根（解 PAYMENT-CALLBACK-REPLAY 阻塞）
 wxlike-commerce = { path = "../crates/features/commerce" }

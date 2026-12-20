@@ -34,6 +34,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use wxlike_api::AppSecrets;
 use wxlike_commerce::infrastructure::sandbox::SandboxProvider;
 use wxlike_commerce::{Commerce, CommerceConfig, CommerceError, GroupMembership, Ports};
 use wxlike_platform::{AdminAccess, PlatformState};
@@ -56,28 +57,38 @@ pub fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
-    assemble_with_provider(platform, db_path, Arc::new(SandboxProvider::new()))
+    let secrets = crate::env::dev_secrets()?;
+    assemble_with_secrets(platform, db_path, &secrets)
 }
 
-/// 与 [`assemble`] 相同的装配，但允许注入供应商端口。生产走沙箱默认；
-/// 集成测试用它注入可故障注入的沙箱句柄，以在**真实挂载 handler**上验证
-/// PROVIDER_TIMEOUT / PROVIDER_UNAVAILABLE 的 HTTP 分类（不是另拼一个近似 app）。
+/// 组合根生产路径：使用启动期集中加载/校验的 [`AppSecrets`]（不再直接读 env）。
+pub fn assemble_with_secrets(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    secrets: &AppSecrets,
+) -> anyhow::Result<(Router, Arc<Commerce>)> {
+    assemble_with_provider(platform, db_path, Arc::new(SandboxProvider::new()), secrets)
+}
+
+/// 与 [`assemble`] 相同的装配，但允许注入供应商端口与已加载的 [`AppSecrets`]。
+/// 生产走沙箱默认；集成测试用它注入可故障注入的沙箱句柄，以在**真实挂载 handler**
+/// 上验证 PROVIDER_TIMEOUT / PROVIDER_UNAVAILABLE 的 HTTP 分类（不是另拼近似 app）。
 pub fn assemble_with_provider(
     platform: &PlatformState,
     db_path: Option<&str>,
     provider: Arc<dyn wxlike_commerce::PaymentProvider>,
+    secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
-    let secret = match crate::non_empty_env(SECRET_ENV) {
-        Some(secret) => secret.into_bytes(),
-        None => {
-            // 到这里的只有测试与 WXLIKE_DEV_INSECURE=1 的开发进程：启动密钥闸
-            // AppSecrets::from_env 会在生产缺 env 时先拒绝启动（server/src/main.rs）。
-            tracing::warn!(
-                "{SECRET_ENV} 未设置：支付回调用本次启动的随机密钥验签，\
-                 重启即失效、多实例互不认（只允许开发/CI 走到这里）"
-            );
-            wxlike_platform::random_hex(32).into_bytes()
-        }
+    let secret = if secrets.payment_webhook_secret.is_empty() {
+        // 到这里的只有测试与 WXLIKE_DEV_INSECURE=1 的开发进程：启动密钥闸
+        // AppSecrets::from_env 会在生产缺 env 时先拒绝启动（server/src/main.rs）。
+        tracing::warn!(
+            "{SECRET_ENV} 未设置：支付回调用本次启动的随机密钥验签，\
+             重启即失效、多实例互不认（只允许开发/CI 走到这里）"
+        );
+        wxlike_platform::random_hex(32).into_bytes()
+    } else {
+        secrets.payment_webhook_secret.clone().into_bytes()
     };
 
     let path = crate::sidecar_dir(db_path, "commerce").join("commerce.db");

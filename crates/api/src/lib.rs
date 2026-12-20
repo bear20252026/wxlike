@@ -39,8 +39,8 @@ use serde::de::DeserializeOwned;
 // #680 PR-A：统一鉴权脊柱（SessionResolver / UserSession / AdminSession）。
 pub mod auth;
 pub use auth::{
-    AdminSession, Audience, AuthError, FnResolver, SessionAudience, SessionInfo, SessionResolver,
-    UserSession, bearer_token,
+    bearer_token, AdminSession, Audience, AuthError, FnResolver, SessionAudience, SessionInfo,
+    SessionResolver, UserSession,
 };
 
 /// HTTP 可见错误：状态码 + 一句给客户端看的原因 + 可选的语义码。

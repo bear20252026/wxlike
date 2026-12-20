@@ -15,6 +15,7 @@
 //! 模块路径已随本次合并移除（仓内无外部引用，调用点统一改走本入口）。
 
 use axum::Router;
+use wxlike_api::AppSecrets;
 use wxlike_platform::PlatformState;
 
 mod catalog;
@@ -34,8 +35,9 @@ pub struct DiscoverBundle {
 pub async fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
+    secrets: &AppSecrets,
 ) -> anyhow::Result<DiscoverBundle> {
     let catalog = catalog::assemble(platform, db_path).await?;
-    let discovery = discovery::assemble(platform)?;
+    let discovery = discovery::assemble(platform, secrets)?;
     Ok(DiscoverBundle { catalog, discovery })
 }

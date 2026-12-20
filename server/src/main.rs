@@ -195,11 +195,11 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     // #680 PR-B：密钥集中加载/校验收口到 wxlike-api::AppSecrets。
     // 生产严格 fail-closed（缺失/过短即 Err，错误只列变量名与原因、不回显值）；
     // 显式 WXLIKE_DEV_INSECURE=1 走开发放行分支，mount 层保留随机/内置开发兜底。
-    if dev_insecure() {
-        wxlike_api::AppSecrets::from_env_dev_allow_missing()?;
+    let secrets = if dev_insecure() {
+        wxlike_api::AppSecrets::from_env_dev_allow_missing()?
     } else {
-        wxlike_api::AppSecrets::from_env()?;
-    }
+        wxlike_api::AppSecrets::from_env()?
+    };
     std::fs::create_dir_all(&cfg.media_dir)?;
     if let Some(path) = cfg.db_path.as_deref() {
         if let Some(dir) = std::path::Path::new(path).parent() {
@@ -210,13 +210,16 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     }
 
     println!("[wxlike-server] hub '{}' mq={}", cfg.hub_id, cfg.mq_mode);
-    let stack = wxlike_server::start_stack(wxlike_server::StackOptions {
-        hub_id: cfg.hub_id.clone(),
-        db_path: cfg.db_path.clone(),
-        mq_mode: cfg.mq_mode.clone(),
-        http_bind: cfg.http.parse()?,
-        quic_bind: cfg.quic.parse()?,
-    })
+    let stack = wxlike_server::start_stack_with_secrets(
+        wxlike_server::StackOptions {
+            hub_id: cfg.hub_id.clone(),
+            db_path: cfg.db_path.clone(),
+            mq_mode: cfg.mq_mode.clone(),
+            http_bind: cfg.http.parse()?,
+            quic_bind: cfg.quic.parse()?,
+        },
+        Some(std::sync::Arc::new(secrets)),
+    )
     .await?;
 
     println!("[wxlike-server] QUIC hub on {}", stack.quic_addr);

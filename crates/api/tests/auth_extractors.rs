@@ -16,8 +16,8 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
 use wxlike_api::{
-    AdminSession, Audience, AuthError, FnResolver, SessionInfo, SessionResolver, UserSession,
-    bearer_token,
+    bearer_token, AdminSession, Audience, AuthError, FnResolver, SessionInfo, SessionResolver,
+    UserSession,
 };
 
 /// 测试组合根 state：只持有一个 `Arc<dyn SessionResolver>`，并实现提取器要求的
@@ -52,8 +52,8 @@ fn parts_with_token(token: Option<&str>) -> Parts {
 }
 
 /// fixture：`user-1` → User/u1，`admin-1` → Admin/a1，其余 `Ok(None)`。
-fn audience_resolver() -> FnResolver<impl Fn(&str) -> Result<Option<SessionInfo>, AuthError> + Send + Sync>
-{
+fn audience_resolver(
+) -> FnResolver<impl Fn(&str) -> Result<Option<SessionInfo>, AuthError> + Send + Sync> {
     FnResolver(|token: &str| match token {
         "user-1" => Ok(Some(SessionInfo {
             user_id: "u1".to_owned(),
@@ -68,8 +68,8 @@ fn audience_resolver() -> FnResolver<impl Fn(&str) -> Result<Option<SessionInfo>
 }
 
 /// 后端故障 fixture：任何令牌都返回 `Err(Backend)`。
-fn backend_resolver() -> FnResolver<impl Fn(&str) -> Result<Option<SessionInfo>, AuthError> + Send + Sync>
-{
+fn backend_resolver(
+) -> FnResolver<impl Fn(&str) -> Result<Option<SessionInfo>, AuthError> + Send + Sync> {
     FnResolver(|_token: &str| Err(AuthError::Backend("sqlite disk I/O failure".to_owned())))
 }
 
@@ -192,7 +192,10 @@ fn fn_resolver_forwards_token_and_result() {
             audience: Audience::User,
         }))
     });
-    let info = resolver.resolve("tok-xyz").expect("闭包结果应透出").expect("有会话");
+    let info = resolver
+        .resolve("tok-xyz")
+        .expect("闭包结果应透出")
+        .expect("有会话");
     assert_eq!(info.user_id, "u9");
 
     // Err 原样透出（不被适配器吞成 Ok(None)）。

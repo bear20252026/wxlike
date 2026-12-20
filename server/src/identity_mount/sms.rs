@@ -17,8 +17,8 @@ use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 use super::qr::json_ok;
 use super::support::{
-    db_value, id_error_response, identity_pepper, now_ms, platform_call, require_str,
-    sms_resend_allowed, valid_default_cc, IdentityState,
+    db_value, id_error_response, now_ms, platform_call, require_str, sms_resend_allowed,
+    valid_default_cc, IdentityState,
 };
 
 // ---------------------------------------------------------------------------
@@ -149,7 +149,7 @@ pub(super) async fn login_challenge(
                 purpose: params.purpose,
                 device_id: &params.device_id,
                 ip: &ip,
-                pepper: &identity_pepper(),
+                pepper: s.pepper.as_slice(),
                 limits: DEFAULT_LIMITS,
                 now: now_ms(),
             },
@@ -175,7 +175,7 @@ async fn verify_login_phone(
         exec,
         &challenge_id,
         &code,
-        &identity_pepper(),
+        s.pepper.as_slice(),
         now_ms(),
     ) {
         Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
