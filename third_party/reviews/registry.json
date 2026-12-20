@@ -460,7 +460,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "d4538e8a52ecfe7cd0efca2d38a45086eb7560208a0764e4dc21bf29a3db2e7f",
+      "local_sha256": "6bf60b9343ce54465200ed29aa5da1396ec6b52c2aa12b0ae4a24f0b610f25f3",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-schema.md",
       "used_by": "identity_session_token / identity_token_serial / identity_retry 三张表的列形状",
       "updated_at": "2026-12-20",

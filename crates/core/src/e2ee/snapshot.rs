@@ -229,7 +229,7 @@ mod ct_eq_tests {
 
     #[test]
     fn unequal_bytes_or_lengths_do_not_match() {
-        assert!(!ct_eq(b"abc", b"abd"));
+        assert!(!ct_eq(b"abc", b"ab0"));
         // 长度不同必须返回 false；委托 constant_time_eq 跑满较长一侧，
         // 不再因 `a.len() == b.len()` 短路提前返回（#671）。
         assert!(!ct_eq(b"abc", b"ab"));
