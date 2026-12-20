@@ -43,6 +43,13 @@ fn run(flags: &Flags) -> ExitCode {
     };
 
     let policy = flags.policy();
+    // #669 MEDIUM #12：与 wxlike-cli 对齐的明文 HTTP 安全闸——非回环 `http://`
+    // 默认 fail-closed（token 明文可被窃听/篡改），只有显式 `--allow-insecure-http`
+    // 才放行；`https://` 与回环地址默认允许。必须在构造 Http/发起任何请求之前拦截。
+    if let Err(message) = ensure_plaintext_http_allowed(&flags.server, flags.allow_insecure_http) {
+        eprintln!("[wxlike-mcp] {message}");
+        return ExitCode::from(2);
+    }
     let mut http = Http::new(flags.server.clone());
     http.token = flags.token.clone();
     http.file_roots = flags
@@ -90,6 +97,59 @@ fn run(flags: &Flags) -> ExitCode {
     }
 }
 
+/// 非回环明文 `http://` 拒绝；`https://` 与回环地址（`127.0.0.0/8`、`::1`、
+/// `localhost`）放行。`explicit_allow`（`--allow-insecure-http`）是唯一显式旁路。
+///
+/// 语义与 `wxlike-cli::run::ensure_plaintext_http_allowed` 逐字对齐（#669 MEDIUM #12）：
+/// 不在这里做"默认放行"的静默降级；Phase 1 抽取共享 `CliTransportConfig` 时两处合并。
+fn ensure_plaintext_http_allowed(server: &str, explicit_allow: bool) -> Result<(), String> {
+    let trimmed = server.trim();
+    if !trimmed.to_ascii_lowercase().starts_with("http://") {
+        return Ok(()); // https:// 或其它 scheme：不在明文拦截范围
+    }
+    if explicit_allow {
+        return Ok(());
+    }
+    let authority = trimmed["http://".len()..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    // 去掉 userinfo（user:pass@）与端口；IPv6 字面量 [::1]:port 单独处理。
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        authority
+            .rsplit('@')
+            .next()
+            .unwrap_or(authority)
+            .split(':')
+            .next()
+            .unwrap_or(authority)
+    };
+    if is_loopback_host(host) {
+        return Ok(());
+    }
+    Err(format!(
+        "拒绝明文 HTTP 到非回环地址 {trimmed}：token 会以明文传输，可被窃听/篡改。\
+         回环地址（127.0.0.1、::1、localhost）默认允许；如确需访问非回环明文 HTTP，\
+         请显式加 --allow-insecure-http（风险自担），或改用 https://。"
+    ))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h == "localhost" {
+        return true;
+    }
+    // 必须按 IP 语义解析，绝不能用 `starts_with("127.")`：`127.0.0.1.evil.com`
+    // 是公网域名却满足字符串前缀，会把明文 HTTP 安全闸绕过（与 CLI 同一口径）。
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 /// 命令行开关。所有带值的 flag 都形如 `--name value`。
 #[derive(Debug, Default)]
 struct Flags {
@@ -105,6 +165,8 @@ struct Flags {
     scope: Option<String>,
     origin_allow: Vec<String>,
     file_roots: Vec<String>,
+    /// 显式允许访问非回环明文 `http://` 服务端。默认 fail-closed，与 CLI 一致。
+    allow_insecure_http: bool,
 }
 
 impl Flags {
@@ -133,6 +195,10 @@ impl Flags {
             match args[i].as_str() {
                 "--print-tools" => {
                     f.print_tools = true;
+                    i += 1;
+                }
+                "--allow-insecure-http" => {
+                    f.allow_insecure_http = true;
                     i += 1;
                 }
                 "--allow-write" => {
@@ -271,5 +337,55 @@ mod tests {
         let p = f.policy();
         assert!(p.allow_destructive());
         assert!(p.allow_write(), "只开破坏性不开写是配置错误");
+    }
+
+    /// #669 MEDIUM #12：回环明文与 https 默认放行（与 CLI 同一组向量）。
+    #[test]
+    fn plaintext_http_gate_allows_loopback_and_https() {
+        for ok in [
+            "http://127.0.0.1:8099",
+            "http://localhost:8099",
+            "http://[::1]:8099",
+            "http://127.0.0.1",
+            "https://example.com",
+        ] {
+            assert!(
+                ensure_plaintext_http_allowed(ok, false).is_ok(),
+                "{ok} 应放行"
+            );
+        }
+    }
+
+    /// #669 MEDIUM #12 负向回归：公网/非回环明文 HTTP 默认拒绝；字符串前缀
+    /// `127.` 不能当回环绕过；显式 `--allow-insecure-http` 是唯一旁路。
+    #[test]
+    fn plaintext_http_gate_rejects_public_plaintext_by_default() {
+        for bad in [
+            "http://192.168.1.5:8099",
+            "http://example.com",
+            "http://0.0.0.0:8099",
+            "http://10.0.0.1:80",
+            // 字符串前缀 `127.` 不能当回环：公网域名不得被默认放行明文 HTTP。
+            "http://127.0.0.1.evil.example:8099",
+            "http://127.example.com",
+        ] {
+            let err = ensure_plaintext_http_allowed(bad, false).unwrap_err();
+            assert!(
+                err.contains("拒绝明文 HTTP"),
+                "{bad} 非回环明文必须默认拒绝: {err}"
+            );
+            assert!(
+                ensure_plaintext_http_allowed(bad, true).is_ok(),
+                "{bad} 显式开关应放行"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_insecure_http_flag_is_parsed_and_defaults_off() {
+        let f = Flags::parse(vec!["--allow-insecure-http".into()]).expect("parse");
+        assert!(f.allow_insecure_http);
+        let f = Flags::parse(vec![]).expect("parse");
+        assert!(!f.allow_insecure_http, "默认 fail-closed");
     }
 }

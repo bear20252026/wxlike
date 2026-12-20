@@ -5,7 +5,8 @@
 //! |---------------|-------------|------------------------------|
 //! | owner         | 普通成员    | 200 `{role:"admin"}`         |
 //! | owner         | 已是 admin  | 200 幂等                     |
-//! | owner         | admin 撤销  | 200 `{role:"member"}`        |
+//! | owner         | 末位 admin 撤销 | 422 拒绝（保留最后一名管理员） |
+//! | owner         | 非末位 admin 撤销 | 200 `{role:"member"}`      |
 //! | owner         | owner 行    | 422 拒绝改 owner 角色         |
 //! | admin         | 任意成员    | 403（任免仅 owner）          |
 //! | 普通成员      | 任意成员    | 403                          |
@@ -36,7 +37,9 @@ async fn owner_grants_and_revokes_admin() {
     let (state, app, _rec) = mk_app().await;
     let (_, at) = signup(&app, "alice").await;
     let (bob, _) = signup(&app, "bob").await;
-    let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
+    let (carol, _) = signup(&app, "carol").await;
+    let members = vec![bob.clone(), carol.clone()];
+    let id = create(&app, &at, "g", &members).await;
 
     // 设为 admin
     let (status, body) = call(
@@ -68,7 +71,34 @@ async fn owner_grants_and_revokes_admin() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["role"], json!("admin"));
 
-    // 撤销
+    // 末位管理员保护：唯一 admin 不可撤销（#669 #10 对称保护）。
+    let (status, body) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{id}/admins/{bob}"),
+            Some(json!({ "role": "member" })),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"].as_str().unwrap_or("").contains("last admin"));
+    assert_eq!(role_of(&app, &at, &id, &bob).await, "admin");
+
+    // 第二名 admin 在位后可撤销 bob。
+    let (status, body) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/groups/{id}/admins/{carol}"),
+            Some(json!({ "role": "admin" })),
+            Some(&at),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["role"], json!("admin"));
     let (status, body) = call(
         &app,
         req(

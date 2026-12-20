@@ -459,9 +459,16 @@ fn verify_launch_signature(
 }
 
 /// server 侧运行期资源预算：在宿主默认预算基线上收紧内存上限（#654 HIGH 5）。
-/// 宿主 `run` 前按包体字节预留内存，超上限即 `BudgetExceeded`；Boa 求值期堆增长
-/// 另由宿主 CPU/迭代预算与 container crate 计量兜底（更细的 guest 堆计量属
-/// container crate，本批不改）。
+///
+/// #669 MEDIUM #16 起，container 宿主把该预算真正接到执行期硬约束：
+/// * 执行前按「页面文件 + payload」字节预留内存，超上限即 `BudgetExceeded("memory")`；
+/// * Boa loop/recursion/stack 上限在引擎执行期中断死循环/深递归/爆栈；
+/// * `bridge_calls` 接入 wxhost native 入口，执行期超预算即 `BudgetExceeded("bridge calls")`；
+/// * 墙钟 `duration_millis` 由看门狗工作线程 `recv_timeout` 在执行期间释放调用方；
+/// * 引擎另有源码/输出字节上限与桥存储上限。
+///
+/// 注意：Boa 0.20 无全局堆分配器钩子，guest 瞬时堆分配不做分配器级计量，
+/// 以上输入/输出/存储/执行预算构成可执行的有界上界（详见 issue 报告）。
 fn runtime_budget(target: DeviceTarget) -> BudgetLimits {
     let mut limits = match target {
         DeviceTarget::Desktop => BudgetLimits::desktop(),
@@ -659,10 +666,15 @@ mod tests {
         assert!(runtime_budget(DeviceTarget::Desktop).memory_bytes <= 64 * 1024 * 1024);
         assert!(runtime_budget(DeviceTarget::Web).memory_bytes <= 48 * 1024 * 1024);
         assert!(runtime_budget(DeviceTarget::Ios).memory_bytes <= 32 * 1024 * 1024);
-        // 其余预算项（CPU/时长/存储）仍由宿主默认值提供，不是只设内存。
+        // 其余预算项（CPU/时长/存储/桥调用）仍由宿主默认值提供，不是只设内存；
+        // bridge_calls 会被 container 宿主接到 wxhost native 执行期预算（#669 #16）。
         let desktop = runtime_budget(DeviceTarget::Desktop);
         assert!(desktop.cpu_millis > 0);
         assert!(desktop.duration_millis > 0);
         assert!(desktop.storage_bytes > 0);
+        assert!(desktop.bridge_calls > 0);
+        assert!(desktop.network_bytes > 0);
+        // 墙钟预算必须是有限正值，看门狗才能在执行期间释放调用方。
+        assert!(desktop.duration_millis <= 60_000);
     }
 }
