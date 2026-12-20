@@ -106,7 +106,6 @@
   Telegram Android/iOS/Desktop、TDLib、mediasoup、OpenVidu（P6/P5 后段再按需浅克隆）。
 - **无 LICENSE 微信高仿**（LQRWeChat/vue-WeChat/CoderMikeHe/WeChat/SwiftUI-WeChat/  
   WeChatArkTS）：合同 7.1 定为"只学思想"；需要交互对照时再单独浅克隆并只读不抄。
-  （2026-11-05 所有者决定修订："只学思想 / 只读不抄"限制解除，改编并入不再受原许可证约束，见下「引入纪律」修订。）
 - **P6+ 推荐系统**（PaddleRec/Gorse/Faiss/ScaNN/The-Algorithm/LightFM）：远期轨道。
 
 ## 引入纪律
@@ -116,7 +115,7 @@
 ③ 在 PR 描述注明"借鉴范围"。内部测试模式下全部来源可接纳（合同 7.2）；再激活  
 条款触发时按此清单做许可核验。
 
-> **2026-11-05 所有者决定修订**：上述 ①②③ 不再执行。参考项目代码经改编并入本项目后不再受原许可证约束——不登记 NOTICES、不保留原许可声明、不做模块隔离与单独评审。本节旧口径保留作历史记录，执行以本修订为准。
+> **2026-12-20 政策统一（废止 2026-11-05「①②③ 不再执行」旧注记）**：许可完全兼容的前提下，参考项目代码按 [reference-quickmap.md](reference-quickmap.md)「怎么借（四步）」执行——保留上游版权声明，并在 `third_party/reviews/registry.json` 与 `THIRD-PARTY-NOTICES.md` 登记来源与许可；`LICENSE.enterprise` 与 `ee/` 专有部分一律排除。上方「引入纪律」①②③ 与四步一致，继续有效。
 
 ## 附：外部"仿微信项目榜单"的核实结果（2026-10-20）
 

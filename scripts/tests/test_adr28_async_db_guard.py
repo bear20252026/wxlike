@@ -359,6 +359,23 @@ class MaskLexerTests(unittest.TestCase):
         self.assertIn("let after = 3", out)
         self.assertEqual(len(out), len(text))
 
+    def test_c_raw_string_with_hash_and_embedded_content_masked(self):
+        # #670：cr#"..."#（C 原始字符串）必须按 # 数量闭环，内部 " 与 /* 都是普通内容。
+        text = 'let s = cr#"wxlike_craw "x" /* y */"#;\nlet after = 3;\n'
+        out = guard.mask(text)
+        self.assertEqual(len(out), len(text))
+        self.assertNotIn("wxlike_craw", out)
+        self.assertIn("let after = 3", out)
+
+    def test_c_raw_string_zero_hash_and_normal_c_string(self):
+        # cr"..."（零个 #）走 raw 状态；非 raw 的 c"..." 回落普通字符串状态。
+        text = 'let a = cr"wxlike_cr0";\nlet b = c"wxlike_cstr";\nlet after = 4;\n'
+        out = guard.mask(text)
+        self.assertEqual(len(out), len(text))
+        self.assertNotIn("wxlike_cr0", out)
+        self.assertNotIn("wxlike_cstr", out)
+        self.assertIn("let after = 4", out)
+
     def test_char_literal_braces_do_not_unbalance(self):
         text = "fn f() { let c = '}'; let d = '{'; }\n"
         out = guard.mask(text)
@@ -521,6 +538,86 @@ class Adr28BlindSpotRegressionTests(unittest.TestCase):
             "}\n",
         )
         self.assertEqual(findings, [])
+
+
+class NonDbImplSkipTests(unittest.TestCase):
+    """#670：登记的内存锁替身 impl 内跳过 acquire/with_tx/block_on 通用同步原语，
+    但 db().lock() / .lock()+transaction 连接锁硬形状不豁免；豁免按 (文件, 类型) 登记。"""
+
+    REL = "crates/admin/src/privacy_port.rs"
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def scan_file(self, rel: str, content: str):
+        write_file(self.root, rel, content)
+        return guard.scan(self.root)
+
+    def test_registered_fixture_skips_sync_primitives(self):
+        findings = self.scan_file(
+            self.REL,
+            "impl FixturePrivacyPort {\n"
+            "    async fn h(&self) {\n"
+            "        let c = self.db().acquire();\n"
+            "        conn.with_tx(|t| Ok(()));\n"
+            "        futures::executor::block_on(async {});\n"
+            "    }\n"
+            "}\n",
+        )
+        self.assertEqual(findings, [], findings)
+
+    def test_registered_fixture_async_block_skips_primitives(self):
+        findings = self.scan_file(
+            self.REL,
+            "impl FixturePrivacyPort {\n"
+            "    fn spawn(&self) {\n"
+            "        tokio::spawn(async move {\n"
+            "            let c = self.db().acquire();\n"
+            "            futures::executor::block_on(async {});\n"
+            "        });\n"
+            "    }\n"
+            "}\n",
+        )
+        self.assertEqual(findings, [], findings)
+
+    def test_registered_fixture_still_flags_db_lock(self):
+        findings = self.scan_file(
+            self.REL,
+            "impl FixturePrivacyPort {\n"
+            "    async fn h(&self) {\n"
+            "        let c = self.db().lock();\n"
+            "    }\n"
+            "}\n",
+        )
+        self.assertTrue(any("db().lock" in f for f in findings), findings)
+
+    def test_registered_fixture_still_flags_lock_then_transaction(self):
+        findings = self.scan_file(
+            self.REL,
+            "impl FixturePrivacyPort {\n"
+            "    async fn h(&self) {\n"
+            "        let g = self.inner.lock();\n"
+            "        g.transaction();\n"
+            "    }\n"
+            "}\n",
+        )
+        self.assertTrue(any("transaction" in f for f in findings), findings)
+
+    def test_unregistered_type_in_same_file_not_exempt(self):
+        # 豁免按 (rel, 类型名) 登记；同文件里未登记的 impl 不得享受跳过。
+        findings = self.scan_file(
+            self.REL,
+            "impl UnregisteredPort {\n"
+            "    async fn h(&self) {\n"
+            "        let c = self.db().acquire();\n"
+            "    }\n"
+            "}\n",
+        )
+        self.assertTrue(any("acquire" in f for f in findings), findings)
 
 
 class RealRepoBaselineTests(unittest.TestCase):

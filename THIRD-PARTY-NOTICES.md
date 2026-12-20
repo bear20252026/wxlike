@@ -18,16 +18,16 @@
 | quinn / rustls / rcgen / ring | 0.11 / 0.23 | MIT/Apache-2.0 | QUIC + TLS transport |
 | **vodozemac** | latest | Apache-2.0 | E2EE Olm/Megolm ratchet (WP-12; hand-rolled ratchets are banned by design) |
 | **str0m** | latest | ISC/Apache-2.0 | WebRTC media (WP-08) |
-| rusqlite (bundled) | 0.32 | MIT | SQLite storage (server + client local library) |
+| rusqlite (bundled) | 0.41.1 | MIT | SQLite storage (server + client local library) |
 | boa_engine | 0.20 | MIT/Apache-2.0 | JS engine in the research container |
 | image, zstd, sha2, chacha20poly1305, hkdf, x25519-dalek, pbkdf2, rand, hex, base64 | — | MIT/Apache-2.0 | media/crypto primitives |
-| ureq | 2.x | MIT | UI-side HTTP client |
-| rusqlite / rand / hmac / ureq | 0.32 / 0.8 / 0.12 / 2.12 | MIT/Apache-2.0 | **已在 Cargo.lock 里**：`crates/video` 新增对这四个既有 crate 的依赖边（播放统计与作业队列的库、缺省 session_id、推流凭据 HMAC、出站回调与接入节点推片）。Cargo.lock 只 +4 行，无新包 |
+| ureq | 3.5.0 | MIT | UI-side HTTP client |
+| rusqlite / rand / hmac / ureq | 0.41.1 / 0.8.8 / 0.12.1 / 3.5.0 | MIT/Apache-2.0 | **已在 Cargo.lock 里**：`crates/video` 新增对这四个既有 crate 的依赖边（播放统计与作业队列的库、缺省 session_id、推流凭据 HMAC、出站回调与接入节点推片）。Cargo.lock 只 +4 行，无新包 |
 | **tower-http** | 0.7 (`fs`, `set-header`) | MIT | A2 静态托管：`ServeDir`/`ServeFile` 发 `apps/desktop-web/dist`，并给壳/资源分别打 `no-store` / `immutable`（Zone A 请求，用户批准新增） |
-| **uniffi** | 0.32.2 + `scaffolding-ffi-buffer-fns` | MPL-2.0 | Zone B 的绑定生成器（`crates/ffi`，ADR-11）。Rust 侧只贡献 `#[derive(uniffi::*)]` 元数据；生成的 Kotlin 与 Dart 都不进 git（`crates/ffi/generated/`、`apps/mobile/lib/src/rust/`），由 `crates/ffi/regenerate.sh` 重建。 |
-| **uniffi-bindgen-dart** | 0.2.0 | MIT | [nchapman/uniffi-bindgen-dart](https://github.com/nchapman/uniffi-bindgen-dart) · 第三方 Dart 后端。UniFFI 官方只有 Kotlin/Swift/Python/Ruby，Flutter 侧必须有这一个；它依赖 `uniffi_bindgen 0.32.2`（与主 crate 同版本，不是 fork）。**只在生成期用**（`crates/ffi` 的 `dart` feature，`cargo build -p wxlike-ffi` 默认不带），不进手机上的 .so。产物 `apps/mobile/lib/src/rust/wxlike_ffi.dart` 是生成代码，重新生成走 `crates/ffi/regenerate.sh`。 |
-| **tantivy** | 0.22.1 | MIT | P3 full-text search index (ADR-22) — replaces the transitional P1 substring search; ngram tokenizer for CJK |
-| **async-nats** | 0.42.0 | Apache-2.0 | P3 realtime channel backend (JetStream durable queues + KV routes) — the official Rust NATS client; no broker hand-written |
+| **uniffi** | 0.33.0 + `scaffolding-ffi-buffer-fns` | MPL-2.0 | Zone B 的绑定生成器（`crates/ffi`，ADR-11）。Rust 侧只贡献 `#[derive(uniffi::*)]` 元数据；生成的 Kotlin 与 Dart 都不进 git（`crates/ffi/generated/`、`apps/mobile/lib/src/rust/`），由 `crates/ffi/regenerate.sh` 重建。 |
+| **uniffi-bindgen-dart** | 0.2.0 | MIT | [nchapman/uniffi-bindgen-dart](https://github.com/nchapman/uniffi-bindgen-dart) · 第三方 Dart 后端。UniFFI 官方只有 Kotlin/Swift/Python/Ruby，Flutter 侧必须有这一个；它依赖 `uniffi_bindgen 0.32.2`（dart 后端按自身兼容矩阵锁定；主 crate `uniffi` 现为 0.33.0，二者版本号不同，不是 fork）。**只在生成期用**（`crates/ffi` 的 `dart` feature，`cargo build -p wxlike-ffi` 默认不带），不进手机上的 .so。产物 `apps/mobile/lib/src/rust/wxlike_ffi.dart` 是生成代码，重新生成走 `crates/ffi/regenerate.sh`。 |
+| **tantivy** | 0.27.0 | MIT | P3 full-text search index (ADR-22) — replaces the transitional P1 substring search; ngram tokenizer for CJK |
+| **async-nats** | 0.50.0 | Apache-2.0 | P3 realtime channel backend (JetStream durable queues + KV routes) — the official Rust NATS client; no broker hand-written |
 | tracing / tracing-subscriber | 0.1/0.3 | MIT | observability |
 | serde / serde_json / bincode | 1.x | MIT | serialization |
 | getrandom | 0.2 / 0.3 | MIT / Apache-2.0 | CSPRNG backend for rand & wasm32 (js feature) — direct dep of wxlike-cmd on wasm targets |

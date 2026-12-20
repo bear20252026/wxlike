@@ -122,9 +122,10 @@ pub fn pg_partial_opt_in_from_env() -> bool {
 ///    本机删除墓碑等仍返回默认值，跨实例行为未对齐。
 pub fn pg_stack_blockers() -> &'static [&'static str] {
     &[
-        "消息操作未全量端口：recall_channel_message(sender_of/withdraw_as)、\
+        "消息操作未全量端口：recall_channel_message 的 sender_of 解析、\
          sync_mailbox_members/sync_channel_members(reset_member_snapshot)、\
          conv_sync(sync_plan)、wallet append_ephemeral 等仍只走具体 SQLite MessageStore；\
+         withdraw_as 已接入 MessageStorePort/PgMessageStore；\
          PG 模式下 with_message_port 已清空 sqlite_mailbox，这些路径返回受控不可用/跳过，\
          PG 消息语义不完整（crates/platform/src/domain/{communities/channels,groups/core,read,wallet}.rs）",
         "节点本地 sidecar 未 PG 化：wxlike_core::Store 历史归档正文（多实例跨节点读会 \

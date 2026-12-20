@@ -198,14 +198,16 @@ def _is_char_literal_at(text: str, i: int) -> bool:
 
 
 def _raw_string_prefix(text: str, i: int) -> tuple[int, int] | None:
-    """若 ``text[i:]`` 以 raw string 前缀（``r#"`` / ``br##"`` / ``r"``）开头，
+    """若 ``text[i:]`` 以 raw string 前缀（``r#"`` / ``br##"`` / ``cr#"`` / ``r"``）开头，
     返回 ``(开引号下标, # 数量)``；否则返回 None。
 
     前缀必须是独立 token（前一字符不是标识符字符），避免把 ``bar"x"`` 误判成 raw。
+    非 raw 的 C 字符串 ``c"..."`` 不在此识别（``c`` 后不是 ``r``），回落到普通字符串状态。
     """
     n = len(text)
     j = i
-    if text[j] == "b" and j + 1 < n and text[j + 1] == "r":
+    if text[j] in "bc" and j + 1 < n and text[j + 1] == "r":
+        # br#"..."#（字节原始串）与 cr#"..."#（C 原始串）都是两字符前缀。
         j += 2
     elif text[j] == "r":
         j += 1
@@ -498,18 +500,23 @@ def _unsafe_with_tx(body: str) -> bool:
     return False
 
 
-def direct_lock_violation(body: str) -> str:
+def direct_lock_violation(body: str, *, skip_primitives: bool = False) -> str:
+    # 登记过的“内存锁替身”impl（non_db_impl）只豁免 acquire/with_tx/block_on 这类
+    # 通用同步原语（替身操作的是内存 HashMap/锁，不持 SQLite 连接）；连接锁硬形状
+    # （db().lock()、.lock()+transaction）一律不豁免——替身哪天接了真库，豁免自动失效
+    # （见 non_db_impl_spans 的登记约束与 scan() 里的事后补判）。
     if DB_LOCK.search(body):
         return "体内出现 db().lock()"
-    if DB_ACQUIRE.search(body):
+    if not skip_primitives and DB_ACQUIRE.search(body):
         return "体内出现 db().acquire()（async 上下文里获取同步连接）"
     lock = ANY_LOCK.search(body)
     if lock and TRANSACTION.search(body[lock.end():]):
         return ".lock() 之后紧跟 transaction()"
-    if _unsafe_with_tx(body):
-        return "体内出现持有连接的同步事务 with_tx(...)"
-    if BLOCK_ON.search(body):
-        return "async 上下文里调用 block_on(...) 阻塞 worker"
+    if not skip_primitives:
+        if _unsafe_with_tx(body):
+            return "体内出现持有连接的同步事务 with_tx(...)"
+        if BLOCK_ON.search(body):
+            return "async 上下文里调用 block_on(...) 阻塞 worker"
     return ""
 
 
@@ -657,7 +664,7 @@ def check_async_fn(
     """返回违规描述，或 None。"""
     # 豁免只认真实注释里的标记；字符串字面量中的 TODO(ADR-28) 不得豁免整函数。
     has_waiver = WAIVER in mask_literals(raw_body)
-    problem = direct_lock_violation(code_body)
+    problem = direct_lock_violation(code_body, skip_primitives=in_non_db_impl)
     leaked = ""
     if is_enforced(rel, name) and not problem and not in_non_db_impl:
         leaked = leaked_call(code_body, sync_names)
@@ -693,7 +700,7 @@ def check_async_block(
     """检查 `async { .. }` / `async move { .. }` 块（含 tokio::spawn 内）。"""
     # 同 async fn：字符串里的标记不算豁免，只认真实注释。
     has_waiver = WAIVER in mask_literals(raw_block)
-    problem = direct_lock_violation(body)
+    problem = direct_lock_violation(body, skip_primitives=in_non_db_impl)
     leaked = ""
     if is_enforced(rel, "") and not problem and not in_non_db_impl:
         leaked = leaked_call(body, sync_names)

@@ -3,7 +3,7 @@
 //! Schema 形状借用 **TangSengDaoDaoServer**（Apache-2.0，`refs/TangSengDaoDaoServer`
 //! `modules/group/sql/`）的群/成员表设计：角色编号 0=成员 1=群主 2=管理员、
 //! `member_limit` 上限、`tenant_id` 预留列；频道四类型（文字/公告/语音/直播）
-//! 按 Mattermost 的 channel-purpose 模型（MIT，`refs` 未含该仓，仅对照其文档
+//! 按 Mattermost 的 channel-purpose 模型（仓外 `refs/mattermost` 已镜像：OSS 源码 AGPL-3.0、`webapp/` Apache-2.0，`LICENSE.enterprise` 排除；仅对照其文档
 //! 模型）；话题（Thread）按 Zulip 的 topic 语义——**回复聚合在话题内，不占
 //! 频道主时间线**（不变式 3 的直接推论）。
 //!

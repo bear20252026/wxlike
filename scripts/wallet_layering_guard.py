@@ -78,13 +78,9 @@ _TOP_FN_RE = re.compile(
     r"^(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\b", re.MULTILINE
 )
 
-# 字符串 / 字符字面量（先于注释遮蔽，避免字符串内的 // 被当成注释）。
-_STRING_LITERAL_RE = re.compile(
-    r'r#*"[\s\S]*?"#*'  # 原始字符串 r"..." / r#"..."#
-    r'|"(?:\\.|[^"\\\n])*"'  # 普通字符串（转义符优先，不跨物理行）
-    r"|'(?:\\[nrt0\\'\"]|\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F]+\}|[^'\\\n])'"
-)
-_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+# 注释与字符串/字符字面量的遮蔽由单遍状态机 _mask_comments_and_literals 完成
+# （#670：旧实现先跑字符串正则再剥注释，注释里的引号会破坏词法，且 r#"..."# 的
+# 开闭 # 数量独立、非贪婪会提前闭合）。
 _CFG_TEST_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 _USE_SPAWN_SIMPLE_RE = re.compile(
     r"use\s+tokio\s*::\s*spawn\s*(?:as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;"
@@ -97,33 +93,179 @@ def _blank_preserve_newlines(span: str) -> str:
     return "".join("\n" if ch == "\n" else " " for ch in span)
 
 
-def _mask_block_comments(text: str) -> str:
-    """遮蔽块注释（Rust 块注释允许嵌套），保留换行。"""
-    chars = list(text)
-    n = len(chars)
+def _is_char_literal_at(text: str, i: int) -> bool:
+    """``'`` 处是否为 Rust 字符字面量（``'a'`` / ``'{'`` / ``'\\n'`` / ``'\\u{..}'``）。
+
+    否则视为生命周期（``'a`` / ``'static``）：生命周期引号后紧跟标识符且没有闭合
+    引号，绝不能被当成字符字面量起点吞掉后续真实代码。
+    """
+    n = len(text)
+    if i + 1 >= n:
+        return False
+    if text[i + 1] == "\\":
+        j = i + 2
+        while j < n and text[j] != "'":
+            j += 1
+        return j < n
+    return i + 2 < n and text[i + 2] == "'"
+
+
+def _raw_string_prefix(text: str, i: int) -> tuple[int, int] | None:
+    """若 ``text[i:]`` 以 raw string 前缀（``r#"`` / ``br##"`` / ``cr#"`` / ``r"``）开头，
+    返回 ``(开引号下标, # 数量)``；否则返回 None。
+
+    前缀必须是独立 token（前一字符不是标识符字符），避免把 ``bar"x"`` 误判成 raw；
+    非 raw 的 C 字符串 ``c"..."`` 不在此识别，回落到普通字符串状态。
+    """
+    n = len(text)
+    j = i
+    if text[j] in "bc" and j + 1 < n and text[j + 1] == "r":
+        j += 2
+    elif text[j] == "r":
+        j += 1
+    else:
+        return None
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j < n and text[j] == '"':
+        if i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+            return None
+        return j, hashes
+    return None
+
+
+def _mask_comments_and_literals(text: str) -> str:
+    """单遍词法状态机：把注释与字符串/字符/原始字符串字面量整体换成空格。
+
+    与旧的“先正则遮字符串、再剥注释”不同，这里注释与字面量在同一遍里互斥识别：
+    - ``//`` 行注释、``/* */`` 嵌套块注释（注释内的引号不影响词法）；
+    - 普通字符串 ``"..."``（``\\`` 转义优先）、字符字面量 ``'...'``（生命周期除外）；
+    - 原始字符串 ``r#"..."#`` / ``br##"..."##`` / ``cr#"..."#``，按开引号后的 ``#``
+      数量闭环，内部的 ``"``、``//``、``/*`` 都只是普通内容。
+
+    等长替换、保留换行，行号/列偏移稳定；其余生产代码原样保留。
+    """
+    out = list(text)
+    n = len(text)
     i = 0
-    while i < n - 1:
-        if chars[i] == "/" and chars[i + 1] == "*":
-            depth = 1
-            chars[i] = chars[i + 1] = " "
-            j = i + 2
-            while j < n and depth > 0:
-                if chars[j] == "/" and j + 1 < n and chars[j + 1] == "*":
-                    depth += 1
-                    chars[j] = chars[j + 1] = " "
-                    j += 2
-                elif chars[j] == "*" and j + 1 < n and chars[j + 1] == "/":
-                    depth -= 1
-                    chars[j] = chars[j + 1] = " "
-                    j += 2
-                else:
-                    if chars[j] != "\n":
-                        chars[j] = " "
-                    j += 1
-            i = j
-        else:
+    state = "code"  # code | line | block | str | raw | char
+    block_depth = 0
+    raw_hashes = 0
+    while i < n:
+        ch = text[i]
+        if state == "code":
+            if ch == "/" and i + 1 < n and text[i + 1] == "/":
+                out[i] = out[i + 1] = " "
+                state = "line"
+                i += 2
+                continue
+            if ch == "/" and i + 1 < n and text[i + 1] == "*":
+                out[i] = out[i + 1] = " "
+                state = "block"
+                block_depth = 1
+                i += 2
+                continue
+            pref = _raw_string_prefix(text, i)
+            if pref is not None:
+                state = "raw"
+                raw_hashes = pref[1]
+                for k in range(i, pref[0] + 1):
+                    if text[k] != "\n":
+                        out[k] = " "
+                i = pref[0] + 1  # 跳过开引号，进入内容
+                continue
+            if ch == '"':
+                out[i] = " "
+                state = "str"
+                i += 1
+                continue
+            if ch == "'" and _is_char_literal_at(text, i):
+                out[i] = " "
+                state = "char"
+                i += 1
+                continue
             i += 1
-    return "".join(chars)
+            continue
+        if state == "line":
+            if ch == "\n":
+                state = "code"
+            else:
+                out[i] = " "
+            i += 1
+            continue
+        if state == "block":
+            # Rust 块注释允许嵌套：/* a /* b */ c */ 要数到 0 才结束。
+            if ch == "/" and i + 1 < n and text[i + 1] == "*":
+                block_depth += 1
+                out[i] = out[i + 1] = " "
+                i += 2
+                continue
+            if ch == "*" and i + 1 < n and text[i + 1] == "/":
+                block_depth -= 1
+                out[i] = out[i + 1] = " "
+                i += 2
+                if block_depth == 0:
+                    state = "code"
+                continue
+            if ch != "\n":
+                out[i] = " "
+            i += 1
+            continue
+        if state == "str":
+            if ch == "\\":
+                if ch != "\n":
+                    out[i] = " "
+                if i + 1 < n:
+                    if text[i + 1] != "\n":
+                        out[i + 1] = " "
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if ch == '"':
+                out[i] = " "
+                state = "code"
+                i += 1
+                continue
+            if ch != "\n":
+                out[i] = " "
+            i += 1
+            continue
+        if state == "raw":
+            # 闭合定界符：" 后紧跟与开引号相同数量的 #；raw 字符串无转义。
+            if ch == '"' and text[i + 1:i + 1 + raw_hashes] == "#" * raw_hashes:
+                for k in range(i, i + 1 + raw_hashes):
+                    if text[k] != "\n":
+                        out[k] = " "
+                state = "code"
+                i += 1 + raw_hashes
+                continue
+            if ch != "\n":
+                out[i] = " "
+            i += 1
+            continue
+        # state == "char"
+        if ch == "\\":
+            if ch != "\n":
+                out[i] = " "
+            if i + 1 < n:
+                if text[i + 1] != "\n":
+                    out[i + 1] = " "
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "'":
+            out[i] = " "
+            state = "code"
+            i += 1
+            continue
+        if ch != "\n":
+            out[i] = " "
+        i += 1
+    return "".join(out)
 
 
 def _mask_cfg_test_items(text: str) -> str:
@@ -169,11 +311,7 @@ def mask_rust_source(text: str) -> str:
     只遮蔽明确的注释、字面量与测试项区间，其余生产代码原样保留，避免把真实
     跨层引用或 spawn 调用一并抹掉（“掩盖”）。
     """
-    text = _STRING_LITERAL_RE.sub(
-        lambda m: _blank_preserve_newlines(m.group(0)), text
-    )
-    text = _mask_block_comments(text)
-    text = _LINE_COMMENT_RE.sub(lambda m: _blank_preserve_newlines(m.group(0)), text)
+    text = _mask_comments_and_literals(text)
     text = _mask_cfg_test_items(text)
     return text
 

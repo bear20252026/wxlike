@@ -199,8 +199,9 @@ impl Platform {
         let channel = validate::id(channel)?;
         let actor = validate::id(actor)?;
         let msg_id = validate::id(msg_id)?;
-        // W1c：sender_of / withdraw_as 尚未进入 MessageStorePort，管理员撤回
-        // 暂走具体 SQLite 句柄（见 lib.rs `sqlite_mailbox` 过渡桥与报告缺方法清单）。
+        // W1c：withdraw_as 已接入 MessageStorePort/PgMessageStore；sender_of 尚未进入
+        // 端口，管理员撤回的发送者解析暂走具体 SQLite 句柄（见 lib.rs `sqlite_mailbox`
+        // 过渡桥与报告缺方法清单）。
         let store = self
             .message_store()
             .ok_or_else(|| PlatformError::Mail("message store unavailable".into()))?;
