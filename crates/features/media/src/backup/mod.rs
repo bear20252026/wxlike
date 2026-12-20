@@ -52,9 +52,7 @@ mod export;
 mod import;
 mod landing;
 
-// 内联测试在本模块，经测试模块内的 `use super::*` 访问这两个跨子模块校验函数。
-#[cfg(test)]
-use cache::validate_cache_key;
+// 内联测试在本模块，经测试模块内的 `use super::*` 访问跨子模块校验函数。
 #[cfg(test)]
 use container::validate_manifest;
 pub const BACKUP_MAGIC: &[u8; 4] = b"WXBK";
@@ -67,7 +65,7 @@ pub const BACKUP_MANIFEST_MAX_BYTES: u64 = 64 * MIB;
 pub const BACKUP_MAX_ENTRIES: usize = 100_000;
 pub const BACKUP_PACKAGE_NAME: &str = "package.wxbk";
 pub const BACKUP_FORMAT: &str = "wxlike-backup";
-pub const CACHE_KEY_CHARS: usize = 128;
+pub const CACHE_KEY_CHARS: usize = crate::store::CACHE_KEY_MAX_CHARS;
 pub const CACHE_REASON_SERVER_COPY: &str = "server copy is ready and re-downloadable";
 pub const CACHE_REASON_UNIQUE: &str = "no server copy; deleting would lose the only bytes";
 pub const CACHE_REASON_STAGING: &str = "upload is still in flight";
@@ -341,10 +339,14 @@ mod tests {
 
     #[test]
     fn cache_keys_reject_path_shapes() {
+        use crate::store::validate_cache_key;
         assert!(validate_cache_key("download_1"));
+        assert!(validate_cache_key("a.b"));
+        assert!(!validate_cache_key("."));
         assert!(!validate_cache_key("../escape"));
         assert!(!validate_cache_key("a/b"));
         assert!(!validate_cache_key(""));
+        assert!(!validate_cache_key(".hidden"));
     }
 
     #[test]

@@ -630,7 +630,7 @@ impl MediaService {
         };
         let scratch = self
             .store
-            .cache_path(&format!("verify-{}", ids::random_hex(6)));
+            .cache_path(&format!("verify-{}", ids::random_hex(6)))?;
         let computed = {
             let mut target = std::fs::File::create(&scratch)?;
             std::io::copy(&mut source, &mut target)?;

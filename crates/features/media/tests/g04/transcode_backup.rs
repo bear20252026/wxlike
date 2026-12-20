@@ -253,9 +253,12 @@ fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
         Purpose::File,
         b"keep",
     );
-    let cache_dir = dir.path().join("cache");
-    std::fs::create_dir_all(&cache_dir).unwrap();
-    std::fs::write(cache_dir.join("download-1"), b"cached bytes").unwrap();
+    // 缓存文件必须写在 (user_id, object_id, key) 作用域路径下。
+    let cache_path = service
+        .cache_entry_path("u1", &done.object_id, "download-1")
+        .unwrap();
+    std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+    std::fs::write(&cache_path, b"cached bytes").unwrap();
     let plan = service
         .plan_cache(
             "u1",
@@ -281,7 +284,7 @@ fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
     assert!(plan.entries.iter().any(|entry| entry.recoverable));
     let freed = service.execute_cache_plan("u1", &plan).unwrap();
     assert!(freed > 0);
-    assert!(!cache_dir.join("download-1").exists());
+    assert!(!cache_path.exists());
     assert!(service.authorize_read("u1", &done.object_id).is_ok());
     assert!(service
         .verify_object_digest(&done.object_id)
@@ -301,9 +304,11 @@ fn cache_execute_rejects_foreign_and_unbacked_entries() {
         Purpose::File,
         b"secret-bytes",
     );
-    let cache_dir = dir.path().join("cache");
-    std::fs::create_dir_all(&cache_dir).unwrap();
-    let victim = cache_dir.join("download-secret");
+    // 受害者缓存位于 u1 + 该对象的作用域路径下。
+    let victim = service
+        .cache_entry_path("u1", &done.object_id, "download-secret")
+        .unwrap();
+    std::fs::create_dir_all(victim.parent().unwrap()).unwrap();
     std::fs::write(&victim, b"cached").unwrap();
 
     let forged_entry = |recoverable: bool, object_id: Option<String>| backup::CacheEntry {
@@ -351,6 +356,185 @@ fn cache_execute_rejects_foreign_and_unbacked_entries() {
     let freed = service.execute_cache_plan("u1", &ok_plan).unwrap();
     assert!(freed > 0, "属主合法回收应成功");
     assert!(!victim.exists());
+}
+
+#[test]
+fn cache_scoped_paths_isolate_users_and_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path());
+    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one");
+    let o2 = upload(&service, "u2", "b.txt", "text/plain", Purpose::File, b"two");
+    // 同 key `download-1`，但分属不同 user+object 作用域。
+    let p1 = service
+        .cache_entry_path("u1", &o1.object_id, "download-1")
+        .unwrap();
+    let p2 = service
+        .cache_entry_path("u2", &o2.object_id, "download-1")
+        .unwrap();
+    std::fs::create_dir_all(p1.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(p2.parent().unwrap()).unwrap();
+    std::fs::write(&p1, b"u1-cache").unwrap();
+    std::fs::write(&p2, b"u2-cache").unwrap();
+
+    let forged_plan = |oid: &str| backup::CachePlan {
+        budget_bytes: 0,
+        total_bytes: 8,
+        reclaim_bytes: 8,
+        can_meet_budget: true,
+        entries: vec![backup::CacheEntry {
+            key: "download-1".into(),
+            object_id: Some(oid.into()),
+            bytes: 8,
+            kind: backup::CacheKind::Downloaded,
+            recoverable: true,
+            reason: "forged".into(),
+        }],
+        protected: vec![],
+    };
+
+    // u2 拿 u1 的对象背书执行：授权失败，u1 的缓存不得被删，u2 自己的也不动。
+    let freed = service
+        .execute_cache_plan("u2", &forged_plan(&o1.object_id))
+        .unwrap();
+    assert_eq!(freed, 0);
+    assert!(p1.exists(), "u1 缓存不得被 u2 同 key 误删");
+    assert!(p2.exists());
+
+    // u1 拿 u2 的对象背书执行：同样不得删 u2 的缓存。
+    let freed = service
+        .execute_cache_plan("u1", &forged_plan(&o2.object_id))
+        .unwrap();
+    assert_eq!(freed, 0);
+    assert!(p2.exists(), "u2 缓存不得被 u1 同 key 误删");
+    assert!(p1.exists());
+
+    // 属主 u1 经正规 plan 回收自己作用域的缓存，只删 p1，不连带 p2。
+    let plan = service
+        .plan_cache(
+            "u1",
+            0,
+            vec![backup::CacheCandidate {
+                key: "download-1".into(),
+                object_id: Some(o1.object_id.clone()),
+                bytes: 8,
+                kind: backup::CacheKind::Downloaded,
+            }],
+        )
+        .unwrap();
+    let freed = service.execute_cache_plan("u1", &plan).unwrap();
+    assert!(freed > 0);
+    assert!(!p1.exists());
+    assert!(p2.exists(), "不同用户+对象作用域的缓存不得被连带删除");
+}
+
+#[test]
+fn cache_dot_key_is_rejected_and_never_touches_invalid_sink() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path());
+    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one");
+    let cache_root = dir.path().join("cache");
+
+    // plan 阶段统一拒绝 "." key（非法 key 不得进入计划/落到 cache/invalid）。
+    let plan_err = service.plan_cache(
+        "u1",
+        0,
+        vec![backup::CacheCandidate {
+            key: ".".into(),
+            object_id: Some(o1.object_id.clone()),
+            bytes: 1,
+            kind: backup::CacheKind::Downloaded,
+        }],
+    );
+    assert!(plan_err.is_err(), "`.` key 必须被 plan_cache 拒绝");
+
+    // execute 阶段对伪造 plan 里的 "." key 同样整体拒绝。
+    let forged = backup::CachePlan {
+        budget_bytes: 0,
+        total_bytes: 1,
+        reclaim_bytes: 1,
+        can_meet_budget: true,
+        entries: vec![backup::CacheEntry {
+            key: ".".into(),
+            object_id: Some(o1.object_id),
+            bytes: 1,
+            kind: backup::CacheKind::Downloaded,
+            recoverable: true,
+            reason: "forged".into(),
+        }],
+        protected: vec![],
+    };
+    assert!(service.execute_cache_plan("u1", &forged).is_err());
+    assert!(
+        !cache_root.join("invalid").exists(),
+        "非法 key 绝不能回退到共享 cache/invalid 路径"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_symlink_is_preserved_and_not_counted() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path());
+    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one");
+    let link = service
+        .cache_entry_path("u1", &o1.object_id, "download-1")
+        .unwrap();
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let target = dir.path().join("outside-target.txt");
+    std::fs::write(&target, b"target-secret").unwrap();
+    symlink(&target, &link).unwrap();
+
+    let plan = service
+        .plan_cache(
+            "u1",
+            0,
+            vec![backup::CacheCandidate {
+                key: "download-1".into(),
+                object_id: Some(o1.object_id.clone()),
+                bytes: 13,
+                kind: backup::CacheKind::Downloaded,
+            }],
+        )
+        .unwrap();
+    let freed = service.execute_cache_plan("u1", &plan).unwrap();
+    assert_eq!(freed, 0, "符号链接不得被统计为释放字节");
+    assert!(link.exists(), "符号链接本身必须保留");
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "缓存路径仍应是符号链接"
+    );
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"target-secret",
+        "不得跟随符号链接删除其目标文件"
+    );
+}
+
+#[test]
+fn cache_plan_overflowing_bytes_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path());
+    // 两个 u64::MAX 候选求和必然溢出：必须显式报错，不能 panic/wrap。
+    let candidates = vec![
+        backup::CacheCandidate {
+            key: "k1".into(),
+            object_id: None,
+            bytes: u64::MAX,
+            kind: backup::CacheKind::Unknown,
+        },
+        backup::CacheCandidate {
+            key: "k2".into(),
+            object_id: None,
+            bytes: u64::MAX,
+            kind: backup::CacheKind::Unknown,
+        },
+    ];
+    assert!(service.plan_cache("u1", 0, candidates).is_err());
 }
 
 #[test]

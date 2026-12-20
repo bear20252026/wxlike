@@ -49,6 +49,9 @@ impl FfmpegRunner {
         let cwd = input.parent().unwrap_or(Path::new("."));
         let mut cmd = self.base_command(&self.ffprobe, cwd);
         cmd.args(probe_args(input));
+        // ffprobe 与 ffmpeg 套用同一套 CPU/AS/FSIZE/NO_NEW_PRIVS 限制：探测子进程
+        // 同样会解析病态容器/元数据，不能只靠超时，必须在 spawn 前压住资源上限。
+        Self::apply_rlimits(&mut cmd, budget);
         let deadline = Instant::now() + Duration::from_millis(budget.timeout_ms);
         let output = self.wait_with_deadline(&mut cmd, deadline, &AtomicBool::new(false))?;
         serde_json::from_slice(&output.stdout).map_err(MediaError::from)
@@ -57,26 +60,24 @@ impl FfmpegRunner {
     #[cfg(unix)]
     fn apply_rlimits(cmd: &mut Command, budget: &Budget) {
         use std::os::unix::process::CommandExt as _;
-        let cpu = budget.cpu_seconds;
-        let memory = budget.memory_bytes;
-        let fsize = budget.max_output_bytes;
+        let limits = child_rlimits(budget);
         let configure = move || {
             // SAFETY: setrlimit/prctl only mutate the child after fork; no
             // allocation or locks happen in this pre-exec closure.
             unsafe {
                 let cpu_limit = libc::rlimit {
-                    rlim_cur: cpu,
-                    rlim_max: cpu,
+                    rlim_cur: limits.cpu_seconds,
+                    rlim_max: limits.cpu_seconds,
                 };
                 libc::setrlimit(libc::RLIMIT_CPU, &cpu_limit);
                 let mem_limit = libc::rlimit {
-                    rlim_cur: memory,
-                    rlim_max: memory,
+                    rlim_cur: limits.memory_bytes,
+                    rlim_max: limits.memory_bytes,
                 };
                 libc::setrlimit(libc::RLIMIT_AS, &mem_limit);
                 let file_limit = libc::rlimit {
-                    rlim_cur: fsize,
-                    rlim_max: fsize,
+                    rlim_cur: limits.fsize_bytes,
+                    rlim_max: limits.fsize_bytes,
                 };
                 libc::setrlimit(libc::RLIMIT_FSIZE, &file_limit);
                 // prctl(PR_SET_NO_NEW_PRIVS) is Linux-only; rlimits cover the
@@ -141,15 +142,43 @@ impl FfmpegRunner {
     }
 }
 
-/// ffprobe 输入参数。源是媒体仓里的本地暂存文件：强制 `file,pipe` 协议白名单，
-/// 禁止 ffprobe 跟随 `http/rtmp` 等远端协议，也不让播放列表/concat 经协议层外带
-/// 本地文件（H-19 协议白名单）。参数构造抽成纯函数以便离线断言。
+/// 子进程 rlimit 三元组（CPU 秒 / 地址空间字节 / 文件大小字节）。ffmpeg 与
+/// ffprobe 共用同一套预算字段；probe 只做元数据读取，FSIZE 仍显式取预算上限，
+/// 不另设隐式常量。抽成纯函数便于离线断言预算映射。
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChildRlimits {
+    cpu_seconds: u64,
+    memory_bytes: u64,
+    fsize_bytes: u64,
+}
+
+#[cfg(unix)]
+fn child_rlimits(budget: &Budget) -> ChildRlimits {
+    ChildRlimits {
+        cpu_seconds: budget.cpu_seconds,
+        memory_bytes: budget.memory_bytes,
+        fsize_bytes: budget.max_output_bytes,
+    }
+}
+
+/// ffprobe 允许的本地安全 demuxer/格式白名单：只覆盖常见本地容器与音频格式，
+/// 显式排除 `concat`/`image2`/`tee`/`hls` 等可被用来读本地文件或拉网络的格式；
+/// 网络协议由 `-protocol_whitelist file,pipe` 另行禁止。
+const PROBE_FORMAT_WHITELIST: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,mp3,wav,flac,aac";
+
+/// ffprobe 输入参数。源是媒体仓里的本地暂存文件：强制 `file,pipe` 协议白名单与
+/// 本地安全格式白名单，禁止 ffprobe 跟随 `http/rtmp` 等远端协议，也不让播放列表/
+/// concat/image2/tee 经协议层或 demuxer 层外带本地文件（H-19 协议白名单 + MEDIUM #13）。
+/// 参数构造抽成纯函数以便离线断言。
 fn probe_args(input: &Path) -> Vec<std::ffi::OsString> {
     vec![
         "-v".into(),
         "error".into(),
         "-protocol_whitelist".into(),
         "file,pipe".into(),
+        "-format_whitelist".into(),
+        PROBE_FORMAT_WHITELIST.into(),
         "-print_format".into(),
         "json".into(),
         "-show_format".into(),
@@ -538,6 +567,84 @@ mod tests {
             Some("/tmp/media/abc123")
         );
         assert!(strings.contains(&"-show_streams".to_string()));
+    }
+
+    #[test]
+    fn probe_args_pin_format_whitelist_and_rejects_dangerous_formats() {
+        let input = PathBuf::from("/tmp/media/abc123");
+        let args = probe_args(&input);
+        let strings: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let whitelist = strings
+            .windows(2)
+            .find(|pair| pair[0] == "-format_whitelist")
+            .map(|pair| pair[1].as_str())
+            .expect("probe 必须带 -format_whitelist");
+        let allowed: Vec<&str> = whitelist.split(',').collect();
+        // 常见本地安全容器/音频格式必须在白名单内。
+        for safe in [
+            "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm", "ogg", "mp3", "wav",
+            "flac", "aac",
+        ] {
+            assert!(
+                allowed.contains(&safe),
+                "格式白名单应包含本地安全格式 {safe}"
+            );
+        }
+        // 危险 demuxer/协议格式必须显式排除：concat/image2/tee/hls 可被用来读本地
+        // 文件或拉网络，http/rtmp 等网络协议也不得出现在格式白名单里。
+        for dangerous in [
+            "concat", "image2", "tee", "hls", "http", "https", "rtmp", "rtsp", "ftp", "data",
+            "subfile",
+        ] {
+            assert!(
+                !allowed.contains(&dangerous),
+                "格式白名单不得包含危险格式 {dangerous}"
+            );
+        }
+        // 白名单值本身不得出现危险 token（防止通配/前缀绕过）。
+        for dangerous in ["concat", "image2", "tee", "hls"] {
+            assert!(
+                !whitelist.contains(dangerous),
+                "白名单字符串不得包含 {dangerous}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_budget_limits_derive_from_budget() {
+        let budget = Budget {
+            max_input_bytes: 1,
+            max_duration_ms: 2,
+            max_pixels: 3,
+            max_frames: 4,
+            max_output_bytes: 5,
+            timeout_ms: 6,
+            cpu_seconds: 7,
+            memory_bytes: 8,
+        };
+        let limits = child_rlimits(&budget);
+        assert_eq!(limits.cpu_seconds, 7);
+        assert_eq!(limits.memory_bytes, 8);
+        assert_eq!(limits.fsize_bytes, 5, "probe FSIZE 必须显式取预算字段");
+    }
+
+    #[test]
+    fn probe_json_applies_rlimits_before_spawn() {
+        // 静态接线断言：probe_json 必须在 wait_with_deadline/spawn 前应用 rlimits，
+        // 与 ffmpeg 三个渲染路径对齐，防止探测子进程漏掉资源上限。
+        let source = include_str!("ffmpeg.rs");
+        let probe = source
+            .split("fn probe_json")
+            .nth(1)
+            .expect("probe_json 存在");
+        assert!(
+            probe.contains("Self::apply_rlimits(&mut cmd, budget)"),
+            "probe_json 必须在 spawn 前应用 rlimits"
+        );
     }
 
     #[test]

@@ -361,8 +361,17 @@ impl ObjectStore for FaultStore {
         self.inner.work_path(job_id)
     }
 
-    fn cache_path(&self, key: &str) -> std::path::PathBuf {
+    fn cache_path(&self, key: &str) -> Result<std::path::PathBuf> {
         self.inner.cache_path(key)
+    }
+
+    fn cache_entry_path(
+        &self,
+        user_id: &str,
+        object_id: &str,
+        key: &str,
+    ) -> Result<std::path::PathBuf> {
+        self.inner.cache_entry_path(user_id, object_id, key)
     }
 }
 
@@ -410,8 +419,17 @@ impl ObjectStore for GcBlockStore {
     fn work_path(&self, job_id: &str) -> std::path::PathBuf {
         self.inner.work_path(job_id)
     }
-    fn cache_path(&self, key: &str) -> std::path::PathBuf {
+    fn cache_path(&self, key: &str) -> Result<std::path::PathBuf> {
         self.inner.cache_path(key)
+    }
+
+    fn cache_entry_path(
+        &self,
+        user_id: &str,
+        object_id: &str,
+        key: &str,
+    ) -> Result<std::path::PathBuf> {
+        self.inner.cache_entry_path(user_id, object_id, key)
     }
 }
 

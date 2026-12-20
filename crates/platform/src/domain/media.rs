@@ -241,10 +241,32 @@ fn is_image(content_type: &str) -> bool {
     content_type.starts_with("image/")
 }
 
+/// 缩略图解码的显式资源上限。源字节已被 [`THUMB_MAX_SOURCE_BYTES`] 限制在
+/// 32MiB，但解压炸弹可把小文件放大成数十 GB 位图；必须在解码器侧再卡宽/高/
+/// 分配字节，超限直接返回 `None`（坏图/炸弹当 opaque object，不崩、不 OOM）。
+/// 注意 `image::Limits` 是 `#[non_exhaustive]`，只能从 `default()` 改字段。
+const THUMB_DECODE_MAX_WIDTH: u32 = 8192;
+const THUMB_DECODE_MAX_HEIGHT: u32 = 8192;
+const THUMB_DECODE_MAX_ALLOC: u64 = 256 * 1024 * 1024;
+
+fn thumb_decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(THUMB_DECODE_MAX_WIDTH);
+    limits.max_image_height = Some(THUMB_DECODE_MAX_HEIGHT);
+    limits.max_alloc = Some(THUMB_DECODE_MAX_ALLOC);
+    limits
+}
+
 /// Longest edge scaled down to [`THUMB_MAX_EDGE`]; `None` for anything the
-/// decoder cannot read (a corrupt image is an opaque object, not an error).
+/// decoder cannot read or the resource limits reject (a corrupt/oversized image
+/// is an opaque object, not an error).
 fn make_thumb(bytes: &[u8]) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(bytes).ok()?;
+    // 显式带 Limits 解码：旧实现 `image::load_from_memory` 只走默认 Limits
+    // （宽/高无严格上限），解压炸弹可在解码期放大到 OOM。
+    let format = image::guess_format(bytes).ok()?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(thumb_decode_limits());
+    let img = reader.decode().ok()?;
     let (w, h) = (img.width(), img.height());
     let scaled = if w.max(h) <= THUMB_MAX_EDGE {
         // already small: re-encode as-is so the thumb route still works
@@ -641,5 +663,87 @@ mod tests {
         assert_eq!(parse_range(Some("bytes=abc"), 100), None);
         assert_eq!(parse_range(Some("bytes=0-"), 0), Some((0, 0)));
         assert_eq!(parse_range(None, 100), None);
+    }
+
+    #[test]
+    fn make_thumb_small_png_returns_encoded_png() {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let thumb = make_thumb(&png).expect("小图必须正常生成缩略图");
+        let decoded = image::load_from_memory(&thumb).expect("缩略图必须是合法 PNG");
+        assert!(
+            decoded.width() <= THUMB_MAX_EDGE && decoded.height() <= THUMB_MAX_EDGE,
+            "缩略图长边不得超过 {THUMB_MAX_EDGE}"
+        );
+    }
+
+    #[test]
+    fn make_thumb_rejects_oversized_declared_dimensions() {
+        // 只构造 PNG 签名 + IHDR（声明 100000x100000）+ 正确 CRC，不含真实像素
+        // 数据：解码器必须在分配位图前被显式 limits 拒绝，返回 None 而不是 OOM/panic。
+        let png = crafted_png_with_dimensions(100_000, 100_000);
+        assert!(
+            make_thumb(&png).is_none(),
+            "超大声明尺寸的解压炸弹必须被拒绝"
+        );
+    }
+
+    #[test]
+    fn thumb_decode_limits_are_explicit_and_stricter_than_default() {
+        let limits = thumb_decode_limits();
+        assert_eq!(limits.max_image_width, Some(THUMB_DECODE_MAX_WIDTH));
+        assert_eq!(limits.max_image_height, Some(THUMB_DECODE_MAX_HEIGHT));
+        assert_eq!(limits.max_alloc, Some(THUMB_DECODE_MAX_ALLOC));
+        // 配置函数本身必须在分配前拒绝超大尺寸、放行合法尺寸。
+        assert!(limits.check_dimensions(100_000, 100_000).is_err());
+        assert!(limits
+            .check_dimensions(THUMB_DECODE_MAX_WIDTH, THUMB_DECODE_MAX_HEIGHT)
+            .is_ok());
+        // 旧实现 `image::load_from_memory` 走 `Limits::default()`：宽/高没有严格
+        // 上限（仅 512MiB 分配），本修复显式补上宽高与更紧的分配上限。
+        let default = image::Limits::default();
+        assert!(default.max_image_width.is_none());
+        assert!(default.max_image_height.is_none());
+        assert!(limits.max_alloc.unwrap() < default.max_alloc.unwrap());
+    }
+
+    /// 构造仅含 IHDR/IEND 的最小 PNG（CRC 正确），用于声明超大尺寸而不分配像素。
+    fn crafted_png_with_dimensions(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8u8, 6, 0, 0, 0]); // 8-bit RGBA
+        out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        out.extend_from_slice(&png_chunk(b"IEND", &[]));
+        out
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(kind);
+        chunk.extend_from_slice(data);
+        chunk.extend_from_slice(&png_crc32(kind, data).to_be_bytes());
+        chunk
+    }
+
+    fn png_crc32(kind: &[u8], data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for byte in kind.iter().chain(data) {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    0xEDB8_8320 ^ (crc >> 1)
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
     }
 }
