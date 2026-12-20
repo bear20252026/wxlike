@@ -406,8 +406,10 @@ mod tests {
             "http://[::1]@evil.com:8099",
             "http://evil.com\\@127.0.0.1:8099",
         ] {
-            ensure_plaintext_http_allowed(bad, false)
-                .unwrap_or_else(|_| panic!("{bad} 必须默认拒绝"));
+            assert!(
+                ensure_plaintext_http_allowed(bad, false).is_err(),
+                "{bad} 必须默认拒绝"
+            );
             // 显式开关是唯一旁路，且必须显式给出（畸形/混淆地址也由用户自担风险）。
             ensure_plaintext_http_allowed(bad, true)
                 .unwrap_or_else(|e| panic!("{bad} 显式 --allow-insecure-http 应放行：{e}"));
@@ -425,8 +427,10 @@ mod tests {
             "http://user@",
             "http://:8099",
         ] {
-            ensure_plaintext_http_allowed(bad, false)
-                .unwrap_or_else(|_| panic!("{bad} 畸形 authority 必须 fail-closed"));
+            assert!(
+                ensure_plaintext_http_allowed(bad, false).is_err(),
+                "{bad} 畸形 authority 必须 fail-closed"
+            );
             ensure_plaintext_http_allowed(bad, true)
                 .unwrap_or_else(|e| panic!("{bad} 显式开关应放行：{e}"));
         }
