@@ -1229,7 +1229,7 @@ def main() -> int:
         print("质量闸门通过（--strict 严格模式：指标/里程碑/守卫均通过）。")
     else:
         suffix = f"（含 {len(advisories)} 项趋势告警，见上；--trend-strict 可阻断）" if advisories else ""
-        print("质量闸门通过（不变量优先模式：依赖图 / unwrap=0 / .inc=0 / FFI / 单事件通道 / 1200 行红线全部通过）。" + suffix)
+        print("质量闸门通过（不变量优先模式：依赖图 / unwrap=0 / .inc=0 / FFI / 1200 行红线全部通过）。" + suffix)
     return 0
 
 

@@ -23,7 +23,8 @@ mod store;
 mod sweep;
 pub mod testkit;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 
 use rusqlite::Connection;
 
@@ -45,6 +46,9 @@ use crate::error::CommerceError as Error;
 /// commerce 组合根。
 pub struct Commerce {
     pub(crate) conn: Mutex<Connection>,
+    /// 每订单一条进程内支付互斥锁（弱引用缓存）：串行化同进程并发 `pay_order`，
+    /// 跨连接/跨进程的取消竞争由 `orders.rs` 的数据库条件认领兜底。
+    pub(crate) order_payment_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     pub(crate) config: CommerceConfig,
     pub(crate) ports: Ports,
 }
@@ -64,6 +68,7 @@ impl Commerce {
         let conn = store::open_conn(path)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            order_payment_locks: Mutex::new(HashMap::new()),
             config,
             ports,
         })

@@ -27,7 +27,11 @@ async fn boot() -> TestStack {
 }
 
 fn register(stack: &TestStack, name: &str) -> (String, String) {
-    let reply: serde_json::Value = ureq::post(&format!("{}/api/register", stack.http))
+    register_at(&stack.http, name)
+}
+
+fn register_at(http: &str, name: &str) -> (String, String) {
+    let reply: serde_json::Value = ureq::post(&format!("{http}/api/register"))
         .send_json(serde_json::json!({"name": name, "password": "pw"}))
         .unwrap()
         .body_mut()
@@ -219,4 +223,38 @@ async fn search_requires_existing_conv_membership() {
         Some(&alice_tok),
     );
     assert_eq!(status, 403);
+}
+
+/// #679 负向回归（handler 级，锁住 conv_search::search 的真实接线）：
+/// 平台存储层读取 `secret_state` 失败时，`GET /api/conv/{conv}/search`
+/// 必须 fail-closed 返回 500，绝不能沿用旧表达式
+/// `.map(|s| s.ttl_ms).unwrap_or(0)` 把故障伪装成 ttl=0 后返回 200。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn secret_state_storage_failure_is_fail_closed_500() {
+    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let http = format!("http://{}", stack.http_addr);
+    let (alice, alice_tok) = register_at(&http, "convsearch-fault-alice");
+    let (bob, _bob_tok) = register_at(&http, "convsearch-fault-bob");
+    let conv_id = wxlike_platform::direct_conv_id(&alice, &bob);
+
+    // 模拟平台存储故障：删掉秘密会话设置表，secret_state() 查询即返回 Err。
+    stack
+        .platform
+        .db()
+        .lock()
+        .expect("lock platform db")
+        .execute_batch("DROP TABLE secret_settings")
+        .expect("drop secret_settings to simulate storage failure");
+
+    let response = ureq::get(&format!("{http}/api/conv/{conv_id}/search?q=anything"))
+        .header("Authorization", &format!("Bearer {alice_tok}"))
+        .call();
+    match response {
+        Ok(resp) => panic!("expected 500 fail-closed, got {}", resp.status()),
+        Err(ureq::Error::StatusCode(code)) => {
+            assert_eq!(code, 500, "secret_state 存储故障必须 fail-closed 上抛 500");
+        }
+        Err(err) => panic!("transport error: {err}"),
+    }
+    stack.shutdown(Duration::from_secs(2)).await;
 }

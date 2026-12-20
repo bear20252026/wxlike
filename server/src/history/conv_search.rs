@@ -21,7 +21,7 @@ use serde::Deserialize;
 use wxlike_platform::GovernanceGate;
 
 use super::model::{message_json, secret_ttl_expired};
-use super::{authorize_conv, HistoryAuth, HistoryDeps};
+use super::{authorize_conv, secret_ttl_or_fail_closed, HistoryAuth, HistoryDeps};
 
 /// 查询串长度上限（字符数）。超长明确 400，不做静默截断——截断会让客户端
 /// 以为搜的是完整词，且不同语言下字符/字节长度不一致。
@@ -175,11 +175,9 @@ pub(crate) async fn search(
 
     let (needle, limit, before) = validate_search_query(&q)?;
     let needle_lc = needle.to_lowercase();
-    let ttl_ms = deps
-        .platform
-        .secret_state(&conv_id)
-        .map(|s| s.ttl_ms)
-        .unwrap_or(0);
+    // #679：存储故障必须 fail-closed 上抛 500，不能像旧表达式
+    // `.map(|s| s.ttl_ms).unwrap_or(0)` 那样把故障伪装成 ttl=0 而放行到期消息。
+    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id))?;
 
     let (items, cursor) = scan_conv_messages(&deps, &conv_id, &needle_lc, ttl_ms, limit, before)?;
     let has_more = cursor.is_some();
@@ -190,4 +188,26 @@ pub(crate) async fn search(
         "next_before_seq": cursor,
         "has_more": has_more,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wxlike_platform::SecretState;
+
+    /// #679 负向回归（conv_search，会话内搜索）：模拟存储层 `secret_state`
+    /// 返回 `Err`，必须 fail-closed 上抛 500，绝不能像旧实现
+    /// `secret_state(...).map(|s| s.ttl_ms).unwrap_or(0)` 那样折叠成 ttl=0
+    /// 而把已到期的阅后即焚消息放进会话内搜索结果。
+    #[test]
+    fn conv_search_secret_ttl_storage_fault_fails_closed() {
+        let fault: Result<SecretState, &str> = Err("simulated sqlite failure");
+        // 修复前的旧表达式：同一存储故障被伪装成 ttl=0（fail-open）。
+        let legacy_ttl = fault.clone().map(|s| s.ttl_ms).unwrap_or(0);
+        assert_eq!(legacy_ttl, 0, "旧实现把 conv_search 存储故障伪装成 ttl=0");
+        // 修复后：同一故障经共享 helper 上抛 500，绝不返回 0。
+        let err = secret_ttl_or_fail_closed(fault).unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(err.1, "internal error");
+    }
 }

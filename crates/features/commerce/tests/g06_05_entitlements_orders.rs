@@ -2,12 +2,23 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
 use common::{cny, harness};
 use serde_json::json;
 use wxlike_commerce::entitlements::{EntitlementKind, EntitlementStatus};
+use wxlike_commerce::infrastructure::sandbox::SandboxProvider;
 use wxlike_commerce::orders::OrderStatus;
 use wxlike_commerce::payments::IntentStatus;
-use wxlike_commerce::{Clock, CommerceError, ProviderError};
+use wxlike_commerce::testkit::{FixedEntropy, ManualClock, StaticMembership};
+use wxlike_commerce::{
+    Clock, Commerce, CommerceConfig, CommerceError, PaymentProvider, Ports, ProviderError,
+    ProviderIntent, ProviderIntentRequest, ProviderMode, ProviderPayment, ProviderPayout,
+    ProviderPayoutRequest, ProviderRefund, ProviderRefundRequest, ProviderStatementRow,
+};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -463,4 +474,221 @@ fn concurrent_pay_order_with_different_keys_credits_once() {
         .expect("seller");
     assert_eq!(seller.total(), cny(10_000), "并发支付不得重复入账");
     h.commerce.verify_books().expect("balanced");
+}
+
+/// 测试用阻塞点：在真实扣款（`pay`）或建支付单（`create_intent`）进入时暂停，
+/// 让测试线程把 `cancel_order` 精确插进支付流程的窗口。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockPoint {
+    CreateIntent,
+    Pay,
+}
+
+/// 包装真实沙箱供应商：到指定阻塞点先通知测试线程并等待放行，再委托沙箱。
+struct BlockingProvider {
+    inner: SandboxProvider,
+    block_on: BlockPoint,
+    entered: Mutex<Option<Sender<()>>>,
+    release: Mutex<Receiver<()>>,
+    pay_calls: AtomicUsize,
+}
+
+impl BlockingProvider {
+    fn new(block_on: BlockPoint) -> (Arc<Self>, Receiver<()>, Sender<()>) {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let provider = Arc::new(Self {
+            inner: SandboxProvider::new(),
+            block_on,
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+            pay_calls: AtomicUsize::new(0),
+        });
+        (provider, entered_rx, release_tx)
+    }
+
+    fn block_here(&self) {
+        if let Some(tx) = self
+            .entered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            tx.send(()).expect("notify test that provider was reached");
+        }
+        self.release
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv_timeout(Duration::from_secs(5))
+            .expect("test must release blocked provider");
+    }
+}
+
+impl PaymentProvider for BlockingProvider {
+    fn mode(&self) -> ProviderMode {
+        self.inner.mode()
+    }
+
+    fn create_intent(
+        &self,
+        req: &ProviderIntentRequest,
+    ) -> std::result::Result<ProviderIntent, ProviderError> {
+        if self.block_on == BlockPoint::CreateIntent {
+            self.block_here();
+        }
+        self.inner.create_intent(req)
+    }
+
+    fn pay(&self, provider_ref: &str) -> std::result::Result<ProviderPayment, ProviderError> {
+        self.pay_calls.fetch_add(1, Ordering::SeqCst);
+        if self.block_on == BlockPoint::Pay {
+            self.block_here();
+        }
+        self.inner.pay(provider_ref)
+    }
+
+    fn query_payment(
+        &self,
+        provider_ref: &str,
+    ) -> std::result::Result<ProviderPayment, ProviderError> {
+        self.inner.query_payment(provider_ref)
+    }
+
+    fn refund(
+        &self,
+        req: &ProviderRefundRequest,
+    ) -> std::result::Result<ProviderRefund, ProviderError> {
+        self.inner.refund(req)
+    }
+
+    fn payout(
+        &self,
+        req: &ProviderPayoutRequest,
+    ) -> std::result::Result<ProviderPayout, ProviderError> {
+        self.inner.payout(req)
+    }
+
+    fn statement(&self) -> std::result::Result<Vec<ProviderStatementRow>, ProviderError> {
+        self.inner.statement()
+    }
+}
+
+fn blocking_commerce(
+    block_on: BlockPoint,
+) -> (
+    Arc<Commerce>,
+    Arc<BlockingProvider>,
+    Receiver<()>,
+    Sender<()>,
+) {
+    let (provider, entered, release) = BlockingProvider::new(block_on);
+    let clock = Arc::new(ManualClock::new(1_700_000_000_000));
+    let membership = Arc::new(StaticMembership::new());
+    let ports = Ports::new(provider.clone(), membership)
+        .with_clock_entropy(clock, Arc::new(FixedEntropy::default()));
+    let commerce = Commerce::in_memory(CommerceConfig::sandbox(b"webhook-secret".to_vec()), ports)
+        .expect("commerce");
+    (Arc::new(commerce), provider, entered, release)
+}
+
+/// #679 交错回归（cancel 插在读状态与确认支付之间——正卡在供应商扣款中）：
+/// 支付已原子认领订单，取消必须被拒并且订单终态为 paid、卖家恰好入账一次；
+/// 旧实现会先让取消成功，再扣款入账并让 confirm 报 Conflict，留下
+/// "已取消订单被扣款且无退款"。
+#[test]
+fn cancel_interleaved_with_in_flight_payment_is_rejected_and_funds_match_paid() {
+    let (commerce, _provider, entered, release) = blocking_commerce(BlockPoint::Pay);
+    let order = commerce
+        .create_order(
+            "buyer",
+            "seller",
+            "quote-race-cancel",
+            cny(4_200),
+            "order-race-cancel",
+        )
+        .expect("order");
+    let order_id = order.id.clone();
+
+    let pay_commerce = commerce.clone();
+    let pay_order_id = order_id.clone();
+    let payer = std::thread::spawn(move || {
+        pay_commerce.pay_order("buyer", &pay_order_id, "pay-race-cancel")
+    });
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("pay_order reached provider.pay");
+    // 精确定位竞态窗口：pay_order 已读完 created 并已发起扣款，尚未 confirm。
+    let cancel = commerce.cancel_order("buyer", &order_id);
+    release.send(()).expect("release provider.pay");
+    let paid = payer
+        .join()
+        .expect("pay thread")
+        .expect("payment must finish");
+
+    assert!(
+        matches!(cancel, Err(CommerceError::IllegalTransition(_))),
+        "支付进行中的订单不得被取消: {cancel:?}"
+    );
+    assert_eq!(paid.status, OrderStatus::Paid);
+    let stored = commerce.order("buyer", &order_id).expect("order");
+    assert_eq!(stored.status, OrderStatus::Paid);
+    let seller = commerce
+        .wallet_balance("seller", cny(0).currency())
+        .expect("seller balance");
+    assert_eq!(
+        seller.total(),
+        cny(4_200),
+        "资金与订单终态必须一致：paid 且卖家恰好入账一次"
+    );
+    commerce.verify_books().expect("balanced");
+}
+
+/// #679 交错回归（cancel 插在读状态之后、扣款认领之前——卡在创建支付单）：
+/// 取消先提交则支付认领看到 cancelled 直接中止，绝不调用 provider.pay；
+/// 订单终态 cancelled 且卖家零入账。旧实现会继续扣款并入账后 confirm 才冲突。
+#[test]
+fn cancel_winning_before_payment_claim_aborts_without_charging() {
+    let (commerce, provider, entered, release) = blocking_commerce(BlockPoint::CreateIntent);
+    let order = commerce
+        .create_order(
+            "buyer",
+            "seller",
+            "quote-cancel-win",
+            cny(3_600),
+            "order-cancel-win",
+        )
+        .expect("order");
+    let order_id = order.id.clone();
+
+    let pay_commerce = commerce.clone();
+    let pay_order_id = order_id.clone();
+    let payer = std::thread::spawn(move || {
+        pay_commerce.pay_order("buyer", &pay_order_id, "pay-cancel-win")
+    });
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("pay_order reached provider.create_intent");
+    let cancelled = commerce
+        .cancel_order("buyer", &order_id)
+        .expect("cancel wins before payment claim");
+    release.send(()).expect("release provider.create_intent");
+    let pay_result = payer.join().expect("pay thread");
+
+    assert_eq!(cancelled.status, OrderStatus::Cancelled);
+    assert!(
+        matches!(pay_result, Err(CommerceError::IllegalTransition(_))),
+        "取消已赢时支付必须中止: {pay_result:?}"
+    );
+    let stored = commerce.order("buyer", &order_id).expect("order");
+    assert_eq!(stored.status, OrderStatus::Cancelled);
+    assert_eq!(
+        provider.pay_calls.load(Ordering::SeqCst),
+        0,
+        "取消已赢时绝不能发起扣款"
+    );
+    let seller = commerce
+        .wallet_balance("seller", cny(0).currency())
+        .expect("seller balance");
+    assert_eq!(seller.total(), cny(0), "已取消订单不得有资金入账");
+    commerce.verify_books().expect("balanced");
 }

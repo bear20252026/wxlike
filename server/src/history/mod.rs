@@ -22,6 +22,25 @@ use handlers::{
 };
 
 pub(crate) use model::secret_ttl_expired;
+
+/// 解析阅后即焚 TTL 的 fail-closed 边界（#669 MEDIUM #9 / #679）。
+///
+/// * `Ok(state)`：正常读取。无秘密设置时仓储返回 `ttl_ms = 0`（不启用），
+///   这是合法的"无 TTL"，与存储故障严格区分；
+/// * `Err(err)`：SQLite/PG 等存储故障——**上抛 500**，绝不折叠成 `0`。
+///   旧实现 `.map(|s| s.ttl_ms).unwrap_or(0)` 在故障时返回 0，等于告诉
+///   `secret_ttl_expired` "消息永不过期"，到期消息会被误放行（fail-open）。
+pub(crate) fn secret_ttl_or_fail_closed<E: std::fmt::Display>(
+    state: Result<wxlike_platform::SecretState, E>,
+) -> Result<u64, (StatusCode, String)> {
+    match state {
+        Ok(state) => Ok(state.ttl_ms),
+        Err(err) => {
+            tracing::error!(error = %err, "history/search handler failed");
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "internal error".into()))
+        }
+    }
+}
 pub use model::{
     allowed_convs, authorize_conv, message_json, message_json_with_seq, MAX_DIRECT_CONV_SCAN,
 };
