@@ -238,16 +238,20 @@ def split_top_level(s: str, sep: str = ",") -> list[str]:
                 cur.append(s[i:end])
                 i = end
                 continue
-        # 双字符运算符：移位/比较（<< >> <= >=），不改变泛型深度。
+        # 开侧双字符运算符：移位/比较（<< <=），不改变泛型深度。
         if ch == "<" and i + 1 < n and s[i + 1] in "<=":
             cur.append(s[i:i + 2])
             i += 2
             continue
-        if ch == ">" and i + 1 < n and s[i + 1] in "=>":
+        # 闭侧比较运算符 >=：整体跳过，不做泛型闭合。
+        # 绝不能把 `>>` 当一个 token 吞掉：`Vec<Vec<i32>>` 的两个 `>` 是两层泛型
+        # 闭合，必须逐字符走下面的深度递减（#670 词法盲区修复）。
+        if ch == ">" and i + 1 < n and s[i + 1] == "=":
             cur.append(s[i:i + 2])
             i += 2
             continue
-        # 箭头/胖箭头的收尾 '>'（-> / =>）：运算符，不做泛型闭合，避免深度变负。
+        # 箭头/胖箭头的收尾 '>'（-> / =>）：运算符，不做泛型闭合，避免深度变负；
+        # HRTB `for<'a> Fn(...) -> &'a str` 内部的 -> 同样在此跳过。
         if ch == ">" and i > 0 and s[i - 1] in "=-":
             cur.append(ch)
             i += 1
@@ -334,9 +338,32 @@ def parse_fn_header(body: str, m: re.Match) -> dict | None:
             if depth == 0 and ch in "{;":
                 ret_text = body[start:i]
                 break
+            # 深度 0 的 where 子句是返回类型边界：其后是泛型约束，不属于返回类型。
+            if (
+                depth == 0
+                and ch == "w"
+                and body[i:i + 5] == "where"
+                and (i == start or not (body[i - 1].isalnum() or body[i - 1] == "_"))
+            ):
+                after = body[i + 5] if i + 5 < n else ""
+                if after == "" or not (after.isalnum() or after == "_"):
+                    ret_text = body[start:i].rstrip()
+                    break
+            # 运算符不改变泛型深度：<< <= >=，以及 -> / => 的收尾 '>'。
+            # HRTB 返回类型 `impl for<'a> Fn(&'a u8) -> &'a str` 内部的 -> 必须跳过，
+            # 否则其 '>' 会把深度打成负数，导致函数体 '{' 停止条件失效（#670）。
+            if ch == "<" and i + 1 < n and body[i + 1] in "<=":
+                i += 2
+                continue
+            if ch == ">" and i + 1 < n and body[i + 1] == "=":
+                i += 2
+                continue
+            if ch == ">" and i > 0 and body[i - 1] in "=-":
+                i += 1
+                continue
             if ch in "([{<":
                 depth += 1
-            elif ch in ")]}>":
+            elif ch in ")]}>" and depth > 0:
                 depth -= 1
             i += 1
     params: list[dict] = []

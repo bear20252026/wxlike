@@ -270,6 +270,101 @@ class RustSourceMaskingTests(unittest.TestCase):
         self.assertIn("fn f<'a>", masked)
 
 
+class MaskCrossNestingTests(unittest.TestCase):
+    """#670：单遍状态机必须正确处理注释/字符串/字符/原始串的交叉嵌套。
+
+    旧实现“先正则遮字符串、再剥注释”，注释里的引号会破坏词法；r#"..."# 的开闭
+    # 数量独立且非贪婪，会在首个 `"` 提前闭合。以下用例钉死正确边界。
+    """
+
+    def assert_masked_keeps_code(self, source: str, *forbidden: str, keep: str):
+        masked = guard.mask_rust_source(source)
+        self.assertEqual(len(masked), len(source), "掩码必须等长以保持行号对齐")
+        self.assertEqual(masked.count("\n"), source.count("\n"))
+        for token in forbidden:
+            self.assertNotIn(token, masked, f"字面量/注释内容未被遮蔽：{token}")
+        self.assertIn(keep, masked, "字面量/注释之后的真实代码被吞掉")
+        return masked
+
+    def test_quote_inside_block_comment_does_not_pair_with_later_string(self):
+        # 块注释里的孤立 `"` 不得与后面真实字符串的开引号配对，否则字符串内的
+        # 禁边标识符会漏网（旧正则-first 实现的假阴性）。
+        self.assert_masked_keeps_code(
+            '/* he said " */\n'
+            'let s = "wxlike_platform";\n'
+            "let after_code = 1;\n",
+            "wxlike_platform",
+            keep="let after_code = 1;",
+        )
+
+    def test_double_slash_inside_normal_string_is_not_comment(self):
+        self.assert_masked_keeps_code(
+            'let u = "// wxlike_platform";\n'
+            "let after_code = 1;\n",
+            "wxlike_platform",
+            keep="let after_code = 1;",
+        )
+
+    def test_block_comment_markers_inside_raw_string_are_content(self):
+        self.assert_masked_keeps_code(
+            'let r = r#"a /* wxlike_ledger */ c"#;\n'
+            "let after_code = 1;\n",
+            "wxlike_ledger",
+            keep="let after_code = 1;",
+        )
+
+    def test_double_hash_raw_string_closes_by_matching_hash_count(self):
+        # r##"..."## 内部可含单个 " 与单个 #；必须按 2 个 # 闭环，不能在首个 " 提前闭合。
+        self.assert_masked_keeps_code(
+            'let s = r##"a "b" c# d wxlike_commerce"##;\n'
+            "let after_code = 2;\n",
+            "wxlike_commerce",
+            '"b"',
+            keep="let after_code = 2;",
+        )
+
+    def test_single_hash_raw_string_with_embedded_quote_closes_at_hash_quote(self):
+        # r#"a"b"# 中第一个 " 后不是 #，不得提前闭合；结尾 "# 才是定界符。
+        self.assert_masked_keeps_code(
+            'let s = r#"a"b"#;\n'
+            "let after_code = 3;\n",
+            '"b"#',
+            keep="let after_code = 3;",
+        )
+
+    def test_block_comment_markers_inside_line_comment_do_not_open_block(self):
+        self.assert_masked_keeps_code(
+            "// /* not a block wxlike_platform */\n"
+            "let after_code = 4;\n",
+            "wxlike_platform",
+            keep="let after_code = 4;",
+        )
+
+    def test_nested_block_comments_fully_blanked(self):
+        self.assert_masked_keeps_code(
+            "/* outer /* inner wxlike_ledger */ still */\n"
+            "let after_code = 5;\n",
+            "wxlike_ledger",
+            keep="let after_code = 5;",
+        )
+
+    def test_char_literal_containing_double_quote_is_blanked(self):
+        self.assert_masked_keeps_code(
+            'let c = \'"\';\n'
+            "let after_code = 6;\n",
+            keep="let after_code = 6;",
+        )
+
+    def test_c_raw_string_prefix_recognized(self):
+        # cr#"..."# 是 C 原始字符串，按 # 数量闭环；内部 /* 与引号均为内容。
+        self.assert_masked_keeps_code(
+            'let c = cr#"a "b" /* wxlike_platform */"#;\n'
+            "let after_code = 7;\n",
+            "wxlike_platform",
+            keep="let after_code = 7;",
+        )
+
+
 class SourceEdgeBypassTests(unittest.TestCase):
     """#656：字符串/注释/cfg(test) 不得误报；package= 重命名别名必须被抓。"""
 

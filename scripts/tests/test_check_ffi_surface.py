@@ -496,6 +496,71 @@ class SplitTopLevelLexerTests(unittest.TestCase):
     def test_string_literal_comma_ignored(self):
         self.assertEqual(guard.split_top_level('"a,b", c'), ['"a,b"', "c"])
 
+    def test_nested_generic_double_gt_closes_two_levels(self):
+        # #670：`>>` 是两层泛型闭合，不能被当成单个移位 token 吞掉，否则内层逗号
+        # 不会在深度 0 切分，Result 的 error_type 会丢失。
+        self.assertEqual(
+            guard.split_top_level("Vec<Vec<i32>>, E"),
+            ["Vec<Vec<i32>>", "E"],
+        )
+        self.assertEqual(
+            guard.split_top_level("Result<Vec<Vec<i32>>, E>, next"),
+            ["Result<Vec<Vec<i32>>, E>", "next"],
+        )
+        ok, err = guard._parse_result_return("Result<Vec<Vec<i32>>, String>")
+        self.assertEqual(ok, "Vec<Vec<i32>>")
+        self.assertEqual(err, "String")
+
+    def test_hrtb_lifetime_and_arrow_in_params(self):
+        # 参数位置的 HRTB `for<'a> Fn(...) -> &'a str` 内部尖括号/箭头不得破坏切分。
+        self.assertEqual(
+            guard.split_top_level("x: for<'a> Fn(&'a u8) -> &'a str, y: i32"),
+            ["x: for<'a> Fn(&'a u8) -> &'a str", "y: i32"],
+        )
+
+
+class FnHeaderReturnScanTests(unittest.TestCase):
+    """#670：返回类型扫描必须兼容 HRTB 箭头与 depth-0 where 子句边界。"""
+
+    def parse(self, src: str):
+        match = guard.FN_RE.search(src)
+        self.assertIsNotNone(match, src)
+        return guard.parse_fn_header(src, match)
+
+    def test_nested_generic_result_error_extracted(self):
+        parsed = self.parse("pub fn f() -> Result<Vec<Vec<i32>>, String> { Ok(()) }")
+        self.assertEqual(parsed["return_type"], "Vec<Vec<i32>>")
+        self.assertEqual(parsed["error_type"], "String")
+
+    def test_hrtb_return_type_not_empty(self):
+        parsed = self.parse(
+            "pub fn h() -> impl for<'a> Fn(&'a u8) -> &'a str { |x| x }"
+        )
+        self.assertTrue(parsed["return_type"], parsed)
+        self.assertIn("for<'a>", parsed["return_type"])
+        self.assertIn("Fn", parsed["return_type"])
+        self.assertIsNone(parsed["error_type"])
+
+    def test_where_clause_excluded_from_return_type(self):
+        # where 子句被并入返回类型会让结尾 `Result<...>$` 正则失配、error_type=None。
+        parsed = self.parse(
+            "pub fn wh<T>(x: T) -> Result<T, String> where T: Clone { Ok(x) }"
+        )
+        self.assertEqual(parsed["return_type"], "T")
+        self.assertEqual(parsed["error_type"], "String")
+        # 非 Result 返回：where 之后的约束不得拼进返回类型字符串。
+        plain = self.parse("pub fn w<T>() -> u32 where T: Clone { 1 }")
+        self.assertEqual(plain["return_type"], "u32")
+
+    def test_hrtb_param_parsed(self):
+        parsed = self.parse(
+            "pub fn a(x: for<'a> Fn(&'a u8) -> &'a str, y: i32) -> u32 { 1 }"
+        )
+        self.assertEqual(
+            [(p["name"], p["type"]) for p in parsed["params"]],
+            [("x", "for<'a> Fn(&'a u8) -> &'a str"), ("y", "i32")],
+        )
+
 
 class ImplOwnerParseTests(unittest.TestCase):
     """#656：``impl Trait for Type`` 的方法归属必须是实现类型 Type，而非 trait。"""
