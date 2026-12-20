@@ -359,7 +359,7 @@ mod tests {
         let bob = platform.register("bob", "pw").expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         platform
-            .set_secret_chat(&alice, &conv, true, 60_000)
+            .set_secret_chat(&alice, &conv, true, 30_000)
             .expect("enable secret chat");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let now = wxlike_core::types::now_ms();
