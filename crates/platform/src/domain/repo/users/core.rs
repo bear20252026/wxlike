@@ -214,7 +214,7 @@ impl UsersRepo for SqliteUsersRepo<'_> {
         let secret: Option<Option<String>> = self
             .conn
             .query_row(
-                "SELECT totp_secret FROM users WHERE id = ?1",
+                "SELECT totp_secret FROM users WHERE id = ?1 AND deleted_at IS NULL",
                 params![user_id],
                 |r| r.get(0),
             )
@@ -226,7 +226,7 @@ impl UsersRepo for SqliteUsersRepo<'_> {
         let enabled: Option<i64> = self
             .conn
             .query_row(
-                "SELECT totp_enabled FROM users WHERE id = ?1",
+                "SELECT totp_enabled FROM users WHERE id = ?1 AND deleted_at IS NULL",
                 params![user_id],
                 |r| r.get(0),
             )
@@ -236,21 +236,21 @@ impl UsersRepo for SqliteUsersRepo<'_> {
 
     fn set_totp_secret(&self, user_id: &str, secret: &str) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE users SET totp_secret = ?2, totp_enabled = 0 WHERE id = ?1",
+            "UPDATE users SET totp_secret = ?2, totp_enabled = 0 WHERE id = ?1 AND deleted_at IS NULL",
             params![user_id, secret],
         )?)
     }
 
     fn enable_totp(&self, user_id: &str) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE users SET totp_enabled = 1 WHERE id = ?1",
+            "UPDATE users SET totp_enabled = 1 WHERE id = ?1 AND deleted_at IS NULL",
             params![user_id],
         )?)
     }
 
     fn disable_totp(&self, user_id: &str) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?1",
+            "UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?1 AND deleted_at IS NULL",
             params![user_id],
         )?)
     }
@@ -501,7 +501,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
             .with_conn(|conn| {
                 self.pg.block_on(
                     sqlx::query_scalar::<_, Option<String>>(
-                        "SELECT totp_secret FROM identity_user WHERE user_id = $1",
+                        "SELECT totp_secret FROM identity_user WHERE user_id = $1 AND deleted_at IS NULL",
                     )
                     .bind(user_id)
                     .fetch_optional(conn),
@@ -517,7 +517,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
             .with_conn(|conn| {
                 self.pg.block_on(
                     sqlx::query_scalar::<_, i32>(
-                        "SELECT totp_enabled FROM identity_user WHERE user_id = $1",
+                        "SELECT totp_enabled FROM identity_user WHERE user_id = $1 AND deleted_at IS NULL",
                     )
                     .bind(user_id)
                     .fetch_optional(conn),
@@ -530,7 +530,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn set_totp_secret(&self, user_id: &str, secret: &str) -> Result<usize> {
         let result = self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "UPDATE identity_user SET totp_secret = $2, totp_enabled = 0 WHERE user_id = $1",
+                        "UPDATE identity_user SET totp_secret = $2, totp_enabled = 0 WHERE user_id = $1 AND deleted_at IS NULL",
                     )
                     .bind(user_id)
                     .bind(secret)
@@ -544,7 +544,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
             .pg
             .with_conn(|conn| {
                 self.pg.block_on(
-                    sqlx::query("UPDATE identity_user SET totp_enabled = 1 WHERE user_id = $1")
+                    sqlx::query("UPDATE identity_user SET totp_enabled = 1 WHERE user_id = $1 AND deleted_at IS NULL")
                         .bind(user_id)
                         .execute(conn),
                 )
@@ -556,7 +556,7 @@ impl UsersRepo for PostgresUsersRepo<'_> {
     fn disable_totp(&self, user_id: &str) -> Result<usize> {
         let result = self.pg
             .with_conn(|conn| self.pg.block_on(sqlx::query(
-                        "UPDATE identity_user SET totp_enabled = 0, totp_secret = NULL WHERE user_id = $1",
+                        "UPDATE identity_user SET totp_enabled = 0, totp_secret = NULL WHERE user_id = $1 AND deleted_at IS NULL",
                     )
                     .bind(user_id)
                     .execute(conn)))

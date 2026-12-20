@@ -209,16 +209,23 @@ impl Content {
 
     /// 状态反应（唯一主键，幂等切换）。
     pub fn status_react(&self, viewer: &str, status_id: &str) -> Result<Value> {
+        let now = self.now();
         let conn = self.lock();
-        let exists = conn
+        // 反应前置闸门：状态必须 active 且未过期，且对该观众可见（受众 + 双向拉黑）。
+        // 旧实现只查 state='active'，过期但尚未 sweep、或对该观众不可见的状态仍可被
+        // 写反应（#654 HIGH content）。不可见统一回 404，不泄露状态存在性。
+        let visible_row = conn
             .query_row(
-                "SELECT 1 FROM statuses WHERE id=?1 AND state='active'",
-                params![status_id],
-                |_| Ok(()),
+                "SELECT owner_id, audience FROM statuses
+                 WHERE id=?1 AND state='active' AND expires_at>?2",
+                params![status_id, now],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()?
-            .is_some();
-        if !exists {
+            .optional()?;
+        let Some((owner, audience)) = visible_row else {
+            return Err(ContentError::NotFound("状态不存在或已过期".into()));
+        };
+        if !status_visible(viewer, &owner, &audience, &*self.relations) {
             return Err(ContentError::NotFound("状态不存在".into()));
         }
         let had = conn
@@ -319,4 +326,116 @@ fn map_status(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "version": r.get::<_, i64>(7)?, "created_at": r.get::<_, i64>(8)?,
         "expires_at": r.get::<_, i64>(9)?,
     }))
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::model::RelationGraph;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    struct FakeRel {
+        friends: HashSet<(String, String)>,
+        blocked: HashSet<(String, String)>,
+    }
+
+    impl RelationGraph for FakeRel {
+        fn is_friend(&self, a: &str, b: &str) -> bool {
+            self.friends.contains(&(a.to_string(), b.to_string()))
+                || self.friends.contains(&(b.to_string(), a.to_string()))
+        }
+        fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
+            None
+        }
+        fn blocked_either(&self, a: &str, b: &str) -> bool {
+            self.blocked.contains(&(a.to_string(), b.to_string()))
+                || self.blocked.contains(&(b.to_string(), a.to_string()))
+        }
+    }
+
+    fn content_with(rel: FakeRel) -> Content {
+        Content::open_with_ports(
+            None,
+            Arc::new(rel),
+            Arc::new(crate::model::DenyMedia),
+            Arc::new(crate::NoopFavoriteRevoke),
+        )
+        .unwrap()
+    }
+
+    fn set_status(content: &Content, owner: &str, audience: &str) -> String {
+        let v = content
+            .status_set(
+                owner,
+                &json!({"kind": "text", "text": "hi", "audience": audience}),
+            )
+            .unwrap();
+        v["status_id"].as_str().unwrap().to_string()
+    }
+
+    /// 过期（尚未被 sweep）的状态不得再被反应。
+    #[test]
+    fn react_rejects_expired_status() {
+        let content = content_with(FakeRel {
+            friends: HashSet::new(),
+            blocked: HashSet::new(),
+        });
+        let sid = set_status(&content, "alice", "friends");
+        content
+            .lock()
+            .execute(
+                "UPDATE statuses SET expires_at=?1 WHERE id=?2",
+                params![0i64, sid],
+            )
+            .unwrap();
+        assert!(
+            content.status_react("bob", &sid).is_err(),
+            "过期状态不得被反应"
+        );
+    }
+
+    /// friends 受众对非好友不可见；作者本人始终可反应且幂等切换。
+    #[test]
+    fn react_rejects_invisible_friends_status_but_allows_owner() {
+        let content = content_with(FakeRel {
+            friends: HashSet::new(),
+            blocked: HashSet::new(),
+        });
+        let sid = set_status(&content, "alice", "friends");
+        assert!(content.status_react("bob", &sid).is_err());
+
+        let on = content.status_react("alice", &sid).unwrap();
+        assert_eq!(on["active"], true);
+        let off = content.status_react("alice", &sid).unwrap();
+        assert_eq!(off["active"], false);
+    }
+
+    /// public 状态对未拉黑的陌生人开放反应。
+    #[test]
+    fn react_allows_public_status_for_stranger() {
+        let content = content_with(FakeRel {
+            friends: HashSet::new(),
+            blocked: HashSet::new(),
+        });
+        let sid = set_status(&content, "alice", "public");
+        let out = content.status_react("bob", &sid).unwrap();
+        assert_eq!(out["active"], true);
+    }
+
+    /// 双向拉黑后，即使是 public 状态也不得反应。
+    #[test]
+    fn react_rejects_blocked_viewer_even_for_public() {
+        let mut blocked = HashSet::new();
+        blocked.insert(("alice".to_string(), "bob".to_string()));
+        let content = content_with(FakeRel {
+            friends: HashSet::new(),
+            blocked,
+        });
+        let sid = set_status(&content, "alice", "public");
+        assert!(
+            content.status_react("bob", &sid).is_err(),
+            "拉黑后公开状态也不得反应"
+        );
+    }
 }

@@ -383,7 +383,7 @@ async fn shake_requires_two_party_confirmation() {
     assert_eq!(status, StatusCode::OK, "start: {body}");
     let ticket_id = body["ticket_id"].as_str().unwrap().to_string();
 
-    // 读面：窗口可见。
+    // 读面：非参与者（尚未 join 的 bob）不得窥探窗口（#654 HIGH discovery）。
     let (status, body) = send(
         &app,
         request(
@@ -394,8 +394,11 @@ async fn shake_requires_two_party_confirmation() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "ticket 读面: {body}");
-    assert_eq!(body["user_id"], json!(alice_id));
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "非参与者读 ticket 必须 403: {body}"
+    );
 
     // 自己加入自己的窗口 → 域内拒绝。
     let (status, _) = send(
@@ -422,6 +425,20 @@ async fn shake_requires_two_party_confirmation() {
     .await;
     assert_eq!(status, StatusCode::OK, "join: {body}");
     let proposal_id = body["proposal_id"].as_str().unwrap().to_string();
+
+    // join 后的参与者（guest）可读窗口状态。
+    let (status, body) = send(
+        &app,
+        request(
+            "GET",
+            &format!("/api/v1/shake/{ticket_id}"),
+            Some(&bob),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "参与者 ticket 读面: {body}");
+    assert_eq!(body["user_id"], json!(alice_id));
 
     // 单方确认：停在 Pending。
     let uri = format!("/api/v1/shake/proposals/{proposal_id}/confirm");

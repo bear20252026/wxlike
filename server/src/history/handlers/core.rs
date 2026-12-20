@@ -12,7 +12,8 @@ use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
 use super::super::model::{
     allowed_convs, authorize_conv, hex, idempotent_msg_id, message_json, message_json_with_seq,
-    parse_msg_id_hex, secret_ttl_expired, ForwardBody, HistoryQuery, RecallBody, SearchQuery,
+    one_message_visibility, parse_msg_id_hex, recall_target_authorize, secret_ttl_expired,
+    ForwardBody, HistoryQuery, RecallBody, SearchQuery,
 };
 use super::super::{HistoryAuth, HistoryDeps};
 use crate::history_archive;
@@ -317,14 +318,11 @@ pub(crate) async fn recall_message(
     // 错误契约（400 + 字段名 + 长度提示）只在 parse_msg_id_hex 一处。
     let target = parse_msg_id_hex("msg_id", body.msg_id.trim())?;
 
-    let author = deps.store.author_of(&target).map_err(internal)?;
-    match author {
-        None => return Err((StatusCode::NOT_FOUND, "no such message".into())),
-        Some(author) if author != authed.user_id => {
-            return Err((StatusCode::FORBIDDEN, "只能撤回自己的消息".into()))
-        }
-        Some(_) => {}
-    }
+    // 归属裁决：消息必须存在、属于路径声明的会话、且作者为本人。旧实现只查作者，
+    // 未核对消息 conv_id 与路径 conv_id，同作者可借 A 会话路径撤回 B 会话的 msg_id
+    // （#654 HIGH history）。跨会话统一 404，不做存在性探针。
+    let stored = deps.store.message_by_id(&target).map_err(internal)?;
+    recall_target_authorize(stored.as_ref(), &conv_id, &authed.user_id)?;
 
     let env = Envelope::recall(&conv_id, authed.user_id.clone(), target);
     deps.hub
@@ -493,7 +491,16 @@ pub(crate) async fn one_message(
         Ok(Some(seq)) => seq as i64,
         _ => row.seq,
     };
-    Ok(Json(message_json_with_seq(&row, seq)))
+    let value = message_json_with_seq(&row, seq);
+    // 阅后即焚：到期消息即使知道 msg_id 也不得经单条接口复活（与 history_page/
+    // search 的 secret_ttl_expired 过滤同口径，#654 HIGH history）。
+    let ttl_ms = deps
+        .platform
+        .secret_state(&conv_id)
+        .map(|s| s.ttl_ms)
+        .unwrap_or(0);
+    one_message_visibility(ttl_ms, &value)?;
+    Ok(Json(value))
 }
 
 pub(crate) async fn search_messages(

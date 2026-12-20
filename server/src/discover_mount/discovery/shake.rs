@@ -52,20 +52,22 @@ pub(super) async fn shake_join(
     )
 }
 
-/// `GET /api/v1/shake/{ticket_id}`：读窗口状态（过期 → 404）。
+/// `GET /api/v1/shake/{ticket_id}`：读窗口状态（过期 → 404；非参与者 → 403）。
 pub(super) async fn shake_ticket(
     State(state): State<DiscoveryState>,
     headers: HeaderMap,
     Path(ticket_id): Path<String>,
 ) -> Response {
-    if let Err(resp) = actor_or_response(&state.platform, &headers) {
-        return *resp;
-    }
-    match state.shake.ticket(&ticket_id) {
-        Some(ticket) => (StatusCode::OK, Json(serde_json::json!({
+    let actor = match actor_or_response(&state.platform, &headers) {
+        Ok(actor) => actor,
+        Err(resp) => return *resp,
+    };
+    match state.shake.ticket_for(&actor, &ticket_id) {
+        Ok(Some(ticket)) => (StatusCode::OK, Json(serde_json::json!({
             "ticket_id": ticket.id, "user_id": ticket.user_id, "expires_at_ms": ticket.expires_at_ms,
         }))).into_response(),
-        None => err_response(StatusCode::NOT_FOUND, "NOT_FOUND"),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, "NOT_FOUND"),
+        Err(err) => discovery_reply(Err(err)),
     }
 }
 

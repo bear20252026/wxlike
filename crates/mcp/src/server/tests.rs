@@ -488,6 +488,66 @@ fn meta_execute_cannot_bypass_the_guards() {
     }
 }
 
+/// #654 HIGH 4：兼容入口 `im_execute` 不得绕过确认令牌。
+/// 危险命令经 im_execute 第一次调用必须回确认计划与一次性令牌，而不是直接落到
+/// 执行器（旧实现走 `execute_one` 直接 `exec.run`，确认环节被跳过）。
+#[test]
+fn meta_execute_goes_through_confirmation_not_direct_execution() {
+    let mut srv = ready_with(Policy::new(["g-1"], true, true));
+    let v = call(
+        &mut srv,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"im_execute","arguments":{"command":"group.kick","params":{"conv":"g-1","user_id":"u2"}}}}"#,
+    );
+    assert_eq!(
+        v["result"]["isError"], false,
+        "首次应回确认计划而非报错：{v}"
+    );
+    let plan = &v["result"]["structuredContent"];
+    assert_eq!(plan["confirmation_required"], true, "{v}");
+    let token = plan["token"].as_str().expect("token");
+    assert!(token.starts_with("wxc-"), "{token}");
+    assert_eq!(plan["plan"]["action_id"], "group.kick");
+    // 计划帧在 launch 之前返回，不应带执行后才写入的 _meta 追踪元数据。
+    assert!(
+        v["result"].get("_meta").is_none(),
+        "未执行不该有执行元数据：{v}"
+    );
+}
+
+/// #654 HIGH 4：`im_execute` 走 meta 提前返回路径，必须自己补回 MAX_ARGS_BYTES。
+#[test]
+fn meta_execute_rejects_oversized_arguments() {
+    let mut srv = ready();
+    let huge = "x".repeat(MAX_ARGS_BYTES);
+    let frame = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "im_execute", "arguments": {
+            "command": "msg.send",
+            "params": {"conv": "g-1", "text": huge, "idempotency_key": "k"}
+        }}
+    });
+    let v = srv.handle(&frame).expect("response");
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    let text = v["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("too large"), "{text}");
+}
+
+/// #654 HIGH 4：`im_execute` 必须经过 deadline 校验，过期信封在本地拒绝、不发请求。
+#[test]
+fn meta_execute_enforces_expired_deadline_before_execution() {
+    let mut srv = ready_with(Policy::new(["g-1"], true, false));
+    let v = call(
+        &mut srv,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"im_execute","arguments":{"command":"msg.send","params":{"conv":"g-1","text":"hi","idempotency_key":"k"}},"_meta":{"wxlike/deadlineMs":1}}}"#,
+    );
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    let text = v["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(
+        text.contains("deadline"),
+        "过期 deadline 应本地拒绝：{text}"
+    );
+}
+
 /// `im_list_commands` 报的"不能做"必须与真调用的拒绝**同源同文**。
 /// 分成两套判定的后果是模型反复撞同一堵墙，而人看不出为什么——
 /// wordcraft 就漏了这一半（headless 的 `list_commands` 干脆不输出可用性）。

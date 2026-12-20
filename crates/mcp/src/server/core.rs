@@ -207,18 +207,32 @@ impl Core {
         }
     }
 
-    /// `im_execute` 的一整条路：解析 → 判定 → 执行。
+    /// `im_execute` 的一整条路：解析 → 大小/契约信封 → 判定 → 确认/执行/台账。
     /// 单独成函数而不是嵌在 `match` 里，是为了让"判定在中间"这件事在缩进上
     /// 也看得出来（同时压住质量闸门的嵌套层数指标）。
-    fn meta_execute(&self, args: &Value, meta: &RequestMetaObject) -> Value {
+    ///
+    /// 与 `tools_call` 共用唯一执行面 [`Core::execute_checked`]：兼容入口不得绕过
+    /// 确认令牌、`MAX_ARGS_BYTES`、幂等键、deadline 与作业台账（#654 HIGH 4）。
+    fn meta_execute(&mut self, args: &Value, meta: &RequestMetaObject) -> Value {
         let (spec, params) = match self.resolve_execute_request(args) {
             Err(frame) => return frame,
             Ok(pair) => pair,
         };
+        // 与 tools_call L49 同一道参数上限：meta 工具在 tools_call 里提前 return，
+        // 跳过了那道检查，兼容入口必须自己补回，不能借 im_execute 塞超大 JSON。
+        if args.to_string().len() > MAX_ARGS_BYTES {
+            return tool_err(&format!(
+                "arguments too large (limit {MAX_ARGS_BYTES} bytes)"
+            ));
+        }
+        let env = match envelope_of(meta) {
+            Ok(env) => env,
+            Err(e) => return tool_failed(spec, &e),
+        };
         if let Some(denial) = self.deny(spec, &params, meta) {
             return refusal(spec, &denial);
         }
-        execute_one(&self.exec, spec, &params)
+        self.execute_checked(spec, &params, &env)
     }
 
     /// `im_execute` 的入参解析：把 `{"command","params"}` 变成 `(spec, params)`。

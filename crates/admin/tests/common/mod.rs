@@ -234,6 +234,26 @@ pub fn current_totp_code(secret_b32: &str) -> String {
     totp.generate_current().unwrap()
 }
 
+/// 下一 30 秒步的动态码：用于同一会话里已被 confirm/login 消费过当前步后的
+/// step-up（#654 HIGH 7 防同码重放）。
+pub fn next_totp_code(secret_b32: &str) -> String {
+    let totp = totp_rs::TOTP::new(
+        totp_rs::Algorithm::SHA1,
+        6,
+        1,
+        30,
+        totp_rs::Secret::Encoded(secret_b32.to_string())
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    totp.generate((now / 30 + 1) * 30)
+}
+
 /// 建号 → 绑 TOTP → 激活 → 带码登录，返回**有写权限**的会话令牌。
 /// 走完真实流程，不是给测试开后门。
 pub fn login_mfa(app: &App, name: &str, role: Role) -> String {

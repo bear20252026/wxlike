@@ -75,9 +75,24 @@ impl LoginReply {
     }
 }
 
+/// 可信代理模式下从 `X-Forwarded-For` 取真实客户端地址。
+///
+/// XFF 链形如 `client, proxy1, proxy2`：**最左段由客户端可控、可任意伪造**，
+/// 反向代理每经过一跳会把它看到的 TCP 对端追加到**最右**。adminx 的布尔
+/// `trust_proxy` 模式假定紧邻的 TCP 对端就是受信反向代理，因此锚定**最右**
+/// 非空段——它是受信代理追加的、代理实际看到的客户端；最左伪造段一律不采信
+/// （#654 HIGH 7：旧实现取 `split(',').next()`，攻击者可在最左塞任意 IP 绕过
+/// 按 IP 的登录退避/审计归因）。
+///
+/// 多跳代理链（代理之间还存在不可信跳）需要显式可信 CIDR 白名单做"从右向左
+/// 剥离"，当前布尔模式不建模该列表，故不按 IP 剥离，只锚定最右受信跳。
+pub(super) fn trusted_client_from_xff(header: &str) -> Option<&str> {
+    header.split(',').map(str::trim).rfind(|s| !s.is_empty())
+}
+
 /// M-06：登录来源只从可信渠道取。
 ///
-/// * `trust_proxy` 打开时取 `X-Forwarded-For` 的第一个地址（反代追加在左边）；
+/// * `trust_proxy` 打开时取 `X-Forwarded-For` 最右段（受信代理追加的真实客户端）；
 /// * 否则用 TCP 对端；取不到就留空（退避仍按账号生效，只是没有 IP 维度）。
 ///
 /// body 里的任何自称地址都不参与。
@@ -87,14 +102,10 @@ pub(super) fn client_ip(
     peer: Option<std::net::SocketAddr>,
 ) -> String {
     if cfg.trust_proxy {
-        if let Some(first) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return first.to_string();
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(client) = trusted_client_from_xff(xff) {
+                return client.to_string();
+            }
         }
     }
     peer.map(|p| p.ip().to_string()).unwrap_or_default()
@@ -200,4 +211,24 @@ fn issue_platform_login_reply(
         pair.sid,
         bridged,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trusted_client_from_xff;
+
+    #[test]
+    fn xff_leftmost_forgery_is_ignored_and_rightmost_used() {
+        // 最左是攻击者伪造的 9.9.9.9，最右才是受信代理追加的真实客户端。
+        assert_eq!(trusted_client_from_xff("9.9.9.9, 1.2.3.4"), Some("1.2.3.4"));
+        assert_eq!(
+            trusted_client_from_xff("  9.9.9.9 , 1.2.3.4  "),
+            Some("1.2.3.4")
+        );
+        // 单段（代理直接覆盖 XFF）也能取到。
+        assert_eq!(trusted_client_from_xff("1.2.3.4"), Some("1.2.3.4"));
+        // 空值/纯空白：None，调用方回退 TCP 对端，绝不返回伪造串。
+        assert_eq!(trusted_client_from_xff(""), None);
+        assert_eq!(trusted_client_from_xff("  ,  "), None);
+    }
 }

@@ -23,7 +23,8 @@ use crate::Platform;
 use serde::Serialize;
 
 use super::repo::perms::{
-    delete_channel_row, remove_member, rename_channel, set_channel_kind, set_member_role_row,
+    delete_channel_roles_for_member, delete_channel_row, delete_thread_subs_for_member,
+    remove_member, rename_channel, set_channel_kind, set_member_role_row,
 };
 
 /// 权限点。字符串名与 Rocket.Chat 的 permission 命名保持一致或可直接对照。
@@ -263,10 +264,19 @@ impl Platform {
         if target_role == ROLE_ADMIN && actor_role != ROLE_OWNER {
             return Err(PlatformError::Forbidden);
         }
-        {
-            let c = self.db().acquire();
-            remove_member(&c, &community, &target)?;
-        }
+        // 踢人必须在同一事务里清干净所有“残留授权”，否则被踢者凭残留的
+        // channel_role 覆盖行仍能保有频道版主权限（#654 CRITICAL 1）：
+        // 1) community_members 成员行；2) 该用户在本社区所有频道的频道角色覆盖；
+        // 3) 该用户在本社区所有话题的订阅行。任一步失败整体回滚，不做半删除。
+        self.db().with_tx(|c| {
+            remove_member(c, &community, &target)?;
+            delete_channel_roles_for_member(c, &community, &target)?;
+            delete_thread_subs_for_member(c, &community, &target)?;
+            Ok(())
+        })?;
+        // 频道信箱成员快照在事务外重建（sync 另开连接/锁，不能在 tx 闭包内重入
+        // 同一把 std Mutex），把被踢者从该社区每个频道的扇出名单里移除。
+        self.sync_community_channels(&community)?;
         self.audit(actor, "community.kick", &target, "");
         Ok(())
     }

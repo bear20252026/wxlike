@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::clock::Clock;
 use crate::error::{DiscoveryError, Result};
@@ -103,6 +103,18 @@ struct Presence {
     updated_at_ms: i64,
 }
 
+/// 附近可见性的关系端口：由服务端组合根注入平台 friends/blocks 只读适配。
+///
+/// 域内不直接依赖平台 crate。未注入端口时（纯内存单测/演示），[`GeoService::nearby`]
+/// 对 `Friends` 可见性采取 fail-closed：无法证实好友关系就不返回；`Everyone` 仍受
+/// 域内 blocklist 过滤。生产装配必须经 [`GeoService::new_with_relations`] 注入真实关系图。
+pub trait NearbyRelation: Send + Sync {
+    /// `a` 与 `b` 是否为双向好友。
+    fn is_friend(&self, a: &str, b: &str) -> bool;
+    /// 任一方向是否存在拉黑（查询失败也必须由适配器 fail-closed 返回 `true`）。
+    fn blocked_either(&self, a: &str, b: &str) -> bool;
+}
+
 pub struct GeoService<C: Clock> {
     clock: C,
     config: GeoConfig,
@@ -111,6 +123,7 @@ pub struct GeoService<C: Clock> {
     query_log: Mutex<HashMap<String, VecDeque<i64>>>,
     blocklist: Mutex<HashSet<(String, String)>>,
     reports: Mutex<Vec<ReportRecord>>,
+    relations: Option<Arc<dyn NearbyRelation>>,
 }
 
 impl<C: Clock> GeoService<C> {
@@ -123,7 +136,19 @@ impl<C: Clock> GeoService<C> {
             query_log: Mutex::new(HashMap::new()),
             blocklist: Mutex::new(HashSet::new()),
             reports: Mutex::new(Vec::new()),
+            relations: None,
         }
+    }
+
+    /// 注入平台好友/拉黑关系端口（生产组合根装配）。
+    pub fn new_with_relations(
+        clock: C,
+        config: GeoConfig,
+        relations: Arc<dyn NearbyRelation>,
+    ) -> Self {
+        let mut service = Self::new(clock, config);
+        service.relations = Some(relations);
+        service
     }
 
     /// 位置默认关闭；只有显式授权后才允许发布。
@@ -242,6 +267,21 @@ impl<C: Clock> GeoService<C> {
             }
             if is_blocked(&blocked, actor, user_id) {
                 continue;
+            }
+            // 平台关系端口：双向拉黑对所有可见性生效；Friends 可见性必须是好友。
+            // 未注入端口时 Friends 无法证实，fail-closed 隐藏（#654 HIGH discovery）。
+            match &self.relations {
+                Some(rel) => {
+                    if rel.blocked_either(actor, user_id) {
+                        continue;
+                    }
+                    if presence.visibility == Visibility::Friends && !rel.is_friend(actor, user_id)
+                    {
+                        continue;
+                    }
+                }
+                None if presence.visibility == Visibility::Friends => continue,
+                None => {}
             }
             let Some(band) = band_between(origin, presence.cell, radius_m) else {
                 continue;

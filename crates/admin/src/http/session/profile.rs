@@ -37,13 +37,29 @@ pub(crate) struct CodeBody {
     code: String,
 }
 
+/// 覆盖既有 MFA 时必须带凭据：`password`（登录密码）和/或 `old_code`（当前 TOTP）。
+/// 首次绑定（账号尚无 secret）可省略。
+#[derive(Deserialize)]
+pub(crate) struct EnrollBody {
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    old_code: Option<String>,
+}
+
 pub(in crate::http) async fn totp_enroll(
     State(app): State<Shared>,
     incoming: AdminAuth,
+    ApiJson(body): ApiJson<EnrollBody>,
 ) -> Result<Json<serde_json::Value>> {
     let (actor, secret) = offload(move || {
         let session = incoming.writer()?;
-        let secret = app.accounts.totp_enroll(&session.actor)?;
+        // 不可无凭据覆盖既有 MFA：服务端按"是否已绑定"决定是否校验密码/旧码。
+        let secret = app.accounts.totp_enroll_verified(
+            &session.actor,
+            body.password.as_deref(),
+            body.old_code.as_deref(),
+        )?;
         Ok((session.actor.clone(), secret))
     })
     .await?;

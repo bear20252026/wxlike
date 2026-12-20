@@ -30,8 +30,9 @@ CREATE TABLE IF NOT EXISTS favorites (
     updated_at      INTEGER NOT NULL
 );
 -- 对象收藏：同一 (user, kind, source_id) 唯一（部分索引，消息快照 source_id='' 不参与）。
+-- kind 必须进索引键：不同对象类型可能复用同一 source_id（#654 HIGH 8）。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_favorites_object
-    ON favorites(user_id, source_kind, source_id)
+    ON favorites(user_id, source_kind, kind, source_id)
     WHERE source_id <> '';
 -- 消息收藏幂等：同一用户同一会话同一消息只存一份快照。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_favorites_message
@@ -43,6 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_favorites_user_order
 CREATE TABLE IF NOT EXISTS notes (
     id          TEXT PRIMARY KEY,
     user_id     TEXT NOT NULL,
+    client_id   TEXT NOT NULL DEFAULT '',
     title       TEXT NOT NULL DEFAULT '',
     body        TEXT NOT NULL DEFAULT '',
     version     INTEGER NOT NULL DEFAULT 1,
@@ -50,6 +52,10 @@ CREATE TABLE IF NOT EXISTS notes (
     updated_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notes_user ON notes(user_id, updated_at DESC);
+-- 客户端幂等键按 (user, client_id) 作用域唯一；绝不把客户端 id 当全局主键（#654 HIGH 8）。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_client
+    ON notes(user_id, client_id)
+    WHERE client_id <> '';
 
 CREATE TABLE IF NOT EXISTS note_versions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,6 +74,7 @@ CREATE TABLE IF NOT EXISTS sticker_packs (
     creator_id  TEXT NOT NULL,
     name        TEXT NOT NULL,
     license     TEXT NOT NULL,
+    visibility  TEXT NOT NULL DEFAULT 'public',
     created_at  INTEGER NOT NULL,
     deleted     INTEGER NOT NULL DEFAULT 0
 );
@@ -102,5 +109,58 @@ pub fn open_conn(path: Option<&str>) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.execute_batch(SCHEMA)?;
+    migrate(&conn)?;
     Ok(conn)
+}
+
+/// 旧库幂等迁移：新列/新索引在 `CREATE TABLE IF NOT EXISTS` 下不会补到已存在的表，
+/// 这里按 `PRAGMA` 检测后补齐。全部语句可重复执行。
+fn migrate(conn: &Connection) -> Result<()> {
+    // idx_favorites_object 早期定义漏 kind：检测旧索引列序并重建为
+    // (user_id, source_kind, kind, source_id)。
+    let idx_cols: Vec<String> = conn
+        .prepare("PRAGMA index_info('idx_favorites_object')")?
+        .query_map([], |r| r.get::<_, String>(2))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let expected_idx = ["user_id", "source_kind", "kind", "source_id"];
+    if idx_cols.as_slice() != expected_idx {
+        conn.execute("DROP INDEX IF EXISTS idx_favorites_object", [])?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_favorites_object
+             ON favorites(user_id, source_kind, kind, source_id)
+             WHERE source_id <> ''",
+            [],
+        )?;
+    }
+
+    // notes.client_id：客户端幂等键按用户作用域，不占全局主键。
+    let note_cols = table_columns(conn, "notes")?;
+    if !note_cols.iter().any(|c| c == "client_id") {
+        conn.execute(
+            "ALTER TABLE notes ADD COLUMN client_id TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_client
+         ON notes(user_id, client_id) WHERE client_id <> ''",
+        [],
+    )?;
+
+    // sticker_packs.visibility：公开/私密安装鉴权。
+    let pack_cols = table_columns(conn, "sticker_packs")?;
+    if !pack_cols.iter().any(|c| c == "visibility") {
+        conn.execute(
+            "ALTER TABLE sticker_packs ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
+    conn.prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
 }
