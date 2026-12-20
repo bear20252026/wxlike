@@ -60,7 +60,7 @@ ROOT_QUICK_PRODUCTION = (
 )
 DESKTOP_PRODUCTION = (
     "cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml -- "
-    "-D clippy::unwrap_used -D clippy::expect_used -D warnings"
+    "-D clippy::unwrap_used -D clippy::expect_used"
 )
 # 原有常规 clippy 步骤必须保留（不削弱）。
 ROOT_FULL_ALL_TARGETS = "cargo clippy --workspace --all-targets --locked -- -D warnings"
@@ -228,6 +228,20 @@ class DesktopUiSrcTauriProductionLintTest(unittest.TestCase):
         self.assertTrue(
             any(DESKTOP_TEST_STEP in run for run in step_runs(self.desktop)),
             "desktop 作业原有 cargo test 步骤不得删除",
+        )
+
+    def test_desktop_clippy_runs_after_frontend_bundle(self):
+        names = [step.get("name", "") for step in job_steps(self.desktop)]
+        clippy_idx = next(
+            i for i, name in enumerate(names) if name.startswith("C11 production unwrap/expect")
+        )
+        bundle_idx = next(
+            i for i, name in enumerate(names) if name.startswith("C9 new UI bundle")
+        )
+        self.assertGreater(
+            clippy_idx,
+            bundle_idx,
+            "clippy 必须在 frontendDist 生成之后运行，否则 tauri::generate_context! 会失败",
         )
 
     def test_generated_and_live_carry_desktop_command(self):

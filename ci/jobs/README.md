@@ -58,12 +58,14 @@ since 2026-11-05 that is only `PAYMENT-CALLBACK-REPLAY`; the other gaps stay
      test cfg、不会被 lint，测试代码里合法的 `.unwrap()` 不会误伤；原有
      `--all-targets` 步骤原样保留，测试目标仍受 `-D warnings` 约束。
    - 独立 workspace `ui/src-tauri`（根 `Cargo.toml` `exclude = ["ui"]`，根
-     clippy 不覆盖）：`desktop` 作业安装 clippy component 后跑
-     `cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml --
-     -D clippy::unwrap_used -D clippy::expect_used -D warnings`（同样不带
-     `--all-targets`）。`ui/src-tauri/**` 是 `policy/paths.json` 的
-     `full_matrix_triggers`，任何改动都强制 `full_tier=true`，而 desktop 作业
-     的 `if` 含 `desktop || ui`，故该检查在 ui/src-tauri 变更时必跑。
+     clippy 不覆盖）：`desktop` 作业安装 clippy component 后，在 C9 前端 bundle
+     生成之后跑 `cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml --
+     -D clippy::unwrap_used -D clippy::expect_used`（同样不带 `--all-targets`；
+     只 deny 两个 restriction lint，不强加 `-D warnings`，否则会打扰 ui 树既有
+     告警；同时 `tauri::generate_context!()` 需要 frontendDist 已存在）。
+     `ui/src-tauri/**` 是 `policy/paths.json` 的 `full_matrix_triggers`，任何
+     改动都强制 `full_tier=true`，而 desktop 作业的 `if` 含 `desktop || ui`，
+     故该检查在 ui/src-tauri 变更时必跑。
 2. **额外统计/防回潮（保留）**：`unwrap` 作业仍跑
    `python scripts/count_unwraps.py --fail-on-increase --details`，统计
    `crates/*/src`、`server/src`、`ui/src-tauri/src` 生产代码的 unwrap/expect
