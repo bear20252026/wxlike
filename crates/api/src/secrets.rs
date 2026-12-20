@@ -165,7 +165,9 @@ mod tests {
     use std::collections::HashMap;
 
     /// 测试读取器：不触碰进程全局 env，避免并行测试互相污染。
-    fn reader(map: &HashMap<&'static str, &'static str>) -> impl Fn(&str) -> Option<String> + '_ {
+    fn reader<'a>(
+        map: &'a HashMap<&'static str, &'static str>,
+    ) -> impl Fn(&str) -> Option<String> + 'a {
         move |key| map.get(key).map(|value| (*value).to_string())
     }
 
