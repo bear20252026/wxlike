@@ -102,21 +102,24 @@ fn open_search_query(
     }
 }
 
-/// 旧 schema 索引目录删除后按当前 schema 重建；删除/重建失败显式上抛。
+/// 旧 schema 索引迁移：先回填旧文档到临时新索引并原子切换，绝不清空历史。
 fn rebuild_legacy_search_index(
     search_dir: &std::path::Path,
 ) -> anyhow::Result<Arc<wxlike_search::SearchIndex>> {
     tracing::warn!(
         dir = ?search_dir,
-        "legacy tantivy search-index schema detected; discarding and rebuilding projection"
+        "legacy tantivy search-index schema detected; backfilling into new index before swap"
     );
-    if search_dir.exists() {
-        std::fs::remove_dir_all(search_dir).map_err(|e| {
-            anyhow::anyhow!("remove legacy tantivy query index at {search_dir:?}: {e}")
-        })?;
-    }
+    let migrated = wxlike_search::migrate_legacy_index(search_dir).map_err(|e| {
+        anyhow::anyhow!("migrate legacy tantivy query index at {search_dir:?}: {e}")
+    })?;
     let rebuilt = wxlike_search::SearchIndex::open_query(search_dir)
         .map_err(|e| anyhow::anyhow!("open tantivy query index at {search_dir:?}: {e}"))?;
+    tracing::info!(
+        dir = ?search_dir,
+        docs = migrated,
+        "legacy tantivy search index migrated"
+    );
     Ok(Arc::new(rebuilt))
 }
 
@@ -158,8 +161,8 @@ pub(crate) fn build_search(
     // testing); the query side is a read-only replica whose reader reloads
     // before each search, so a committed batch is visible.
     let search_dir = sidecar_dir(db_path, "search-index");
-    // 旧版索引（带 stored text、无 doc_key）是可弃投影：探测到旧 schema 时删除
-    // 目录并按新 schema 重建，避免存量部署升级后启动失败（原文不再落盘）。
+    // 旧版索引（带 stored text、无 doc_key）在探测到旧 schema 时先回填历史
+    // 文档到新索引并原子切换，避免存量部署升级后丢历史或静默清空。
     let search = open_search_query(&search_dir)?;
     // the writer thread owns its own index instance on the same directory
     // (tantivy allows exactly one writer per directory)
@@ -335,5 +338,24 @@ mod mq_budget_tests {
         assert_eq!(mq_max_backlog_from(Some("5000"), 200_000), 5_000);
         assert_eq!(mq_max_backlog_from(Some(" 5000\n"), 200_000), 5_000);
         assert_eq!(mq_max_backlog_from(Some("1"), 200_000), 1);
+    }
+}
+
+#[cfg(test)]
+mod legacy_search_tests {
+    use super::open_search_query;
+
+    #[test]
+    fn unopenable_index_is_reported_and_never_deleted() {
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-env-search-broken-{}-{}",
+            std::process::id(),
+            wxlike_core::types::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), b"not-json").unwrap();
+        assert!(open_search_query(&dir).is_err());
+        assert_eq!(std::fs::read(dir.join("meta.json")).unwrap(), b"not-json");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

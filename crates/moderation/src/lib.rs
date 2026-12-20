@@ -9,9 +9,12 @@
 //! 真实绕过几乎不靠新词，靠**变形**：`敏 感 词`、`敏\u{200b}感词`、
 //! `５２０`（全角）、`p0rn`（数字替换）。所以匹配前先做归一化：
 //!
-//! 1. NFKC 等价折叠：全角 → 半角（含全角数字/字母）、数学字母数字符号、常见连字；
-//! 2. 删除零宽字符与格式控制符（U+200B–U+200F、U+2060、U+FEFF）；
-//! 3. 小写化（含西里尔/希腊大小写）；
+//! 1. NFKC 等价折叠：全角 → 半角（含全角数字/字母）、数学字母数字符号、常见连字
+//!    （含 U+FB00 ﬀ→ff）、康熙部首 U+2F00–2FD5 → 统一汉字；
+//! 2. 删除零宽字符与格式控制符（U+200B–U+200F、U+202A–202E、U+2060–206F、
+//!    U+FEFF、U+00AD）、组合附加符（U+0300–036F 等组合区）、Hangul filler
+//!    （U+115F/U+1160/U+3164/U+FFA0）与变体选择符（U+FE00–FE0F、U+E0100–E01EF）；
+//! 3. 小写化（含西里尔/希腊大小写；U+0130 İ 特判为 i，避免组合点残留）；
 //! 4. 同形字 confusable 折叠（常见西里尔/希腊/拉丁扩展 → Latin/ASCII）；
 //! 5. 常见 leet 替换（0→o、1→i、3→e、4→a、5→s、7→t、@→a、$→s）；
 //! 6. 保留字母、数字与 CJK 表意文字（含扩展 B–F）；空格与标点被抹掉，
@@ -346,11 +349,10 @@ const UNKNOWN_MARKER: char = '\u{FFFD}';
 pub fn normalize(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for raw in input.chars() {
-        // 零宽与格式控制符直接丢弃（既有防绕过）
-        if matches!(
-            raw,
-            '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
-        ) {
+        // 零宽/格式控制、组合附加符、Hangul filler、变体选择符直接剥离：
+        // 这些字符不承载词义，插入它们是常见变形绕过；剥离而非替换标记，
+        // 否则组合符会把相邻字母隔开（如 p+组合重音+orn）。
+        if is_stripped(raw) {
             continue;
         }
         // 兼容连字展开（NFKC 常见项，静态表，不引新依赖）
@@ -360,8 +362,18 @@ pub fn normalize(input: &str) -> String {
             }
             continue;
         }
+        // 康熙部首 U+2F00–2FD5 按 NFKC 等价映射到统一汉字（静态表），
+        // 避免部首被当成未知字符替换成标记而漏匹配。
+        if let Some(han) = kangxi_radical(raw) {
+            push_normalized(&mut out, han);
+            continue;
+        }
+        // 特殊大小写：U+0130 İ 的 to_lowercase 会产生 i + 组合点（U+0307），
+        // 直接折叠成 i，避免组合点残留成 U+FFFD 标记。
         // 全角 ASCII 区（！..～）→ 半角；全角空格 → 普通空格
-        let ch = if ('\u{FF01}'..='\u{FF5E}').contains(&raw) {
+        let ch = if raw == '\u{0130}' {
+            'i'
+        } else if ('\u{FF01}'..='\u{FF5E}').contains(&raw) {
             char::from_u32(raw as u32 - 0xFEE0).unwrap_or(raw)
         } else if raw == '\u{3000}' {
             ' '
@@ -458,6 +470,7 @@ fn fold_confusable(ch: char) -> char {
         '\u{03B3}' => 'y', // γ（外观近似 y）
         // Latin 扩展/兼容同形
         '\u{0131}' => 'i', // ı
+        '\u{017F}' => 's', // ſ 长 s（历史连写，避免被当成未知字符）
         '\u{00DF}' => 's', // ß（单字符近似折叠）
         other => other,
     }
@@ -511,6 +524,7 @@ fn math_alphanumeric(ch: char) -> Option<char> {
 /// 常见兼容连字展开（NFKC 兼容分解的高频子集）。
 fn compatibility_expand(ch: char) -> Option<&'static str> {
     match ch {
+        '\u{FB00}' => Some("ff"),
         '\u{FB01}' => Some("fi"),
         '\u{FB02}' => Some("fl"),
         '\u{FB03}' => Some("ffi"),
@@ -518,6 +532,66 @@ fn compatibility_expand(ch: char) -> Option<&'static str> {
         '\u{FB05}' => Some("st"),
         '\u{FB06}' => Some("st"),
         _ => None,
+    }
+}
+
+/// 不承载词义、可安全剥离的字符：零宽/格式控制、组合附加符、Hangul filler、
+/// 变体选择符。**未知字符不在此列**——它们仍由 [`push_normalized`] 替换为
+/// U+FFFD 标记，绝不静默删除。
+fn is_stripped(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        // 零宽与格式控制（含 bidi 控制、不可见运算符、BOM、软连字符）
+        0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0x00AD
+        // 变体选择符（含补充平面 VS17–VS256）
+            | 0xFE00..=0xFE0F
+            | 0xE0100..=0xE01EF
+        // Hangul 填充符（ choseong/jungseong filler、兼容 filler）
+            | 0x115F
+            | 0x1160
+            | 0x3164
+            | 0xFFA0
+        // 组合附加符主区块（拉丁/希腊/西里尔/符号/半角组合）
+            | 0x0300..=0x036F
+            | 0x0483..=0x0489
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    )
+}
+
+/// 康熙部首 U+2F00–U+2FD5 → 统一汉字（NFKC 等价分解，214 项静态表，
+/// 由 Python `unicodedata.normalize("NFKC", ...)` 生成，不引入依赖）。
+/// 部首映射结果是 CJK 表意文字，走 [`push_normalized`] 保留；表外码位返回 `None`。
+const KANGXI_RADICALS: [char; 214] = [
+    '一', '丨', '丶', '丿', '乙', '亅', '二', '亠', '人', '儿', '入', '八', '冂', '冖', '冫', '几',
+    '凵', '刀', '力', '勹', '匕', '匚', '匸', '十', '卜', '卩', '厂', '厶', '又', '口', '囗', '土',
+    '士', '夂', '夊', '夕', '大', '女', '子', '宀', '寸', '小', '尢', '尸', '屮', '山', '巛', '工',
+    '己', '巾', '干', '幺', '广', '廴', '廾', '弋', '弓', '彐', '彡', '彳', '心', '戈', '戶', '手',
+    '支', '攴', '文', '斗', '斤', '方', '无', '日', '曰', '月', '木', '欠', '止', '歹', '殳', '毋',
+    '比', '毛', '氏', '气', '水', '火', '爪', '父', '爻', '爿', '片', '牙', '牛', '犬', '玄', '玉',
+    '瓜', '瓦', '甘', '生', '用', '田', '疋', '疒', '癶', '白', '皮', '皿', '目', '矛', '矢', '石',
+    '示', '禸', '禾', '穴', '立', '竹', '米', '糸', '缶', '网', '羊', '羽', '老', '而', '耒', '耳',
+    '聿', '肉', '臣', '自', '至', '臼', '舌', '舛', '舟', '艮', '色', '艸', '虍', '虫', '血', '行',
+    '衣', '襾', '見', '角', '言', '谷', '豆', '豕', '豸', '貝', '赤', '走', '足', '身', '車', '辛',
+    '辰', '辵', '邑', '酉', '釆', '里', '金', '長', '門', '阜', '隶', '隹', '雨', '靑', '非', '面',
+    '革', '韋', '韭', '音', '頁', '風', '飛', '食', '首', '香', '馬', '骨', '高', '髟', '鬥', '鬯',
+    '鬲', '鬼', '魚', '鳥', '鹵', '鹿', '麥', '麻', '黃', '黍', '黑', '黹', '黽', '鼎', '鼓', '鼠',
+    '鼻', '齊', '齒', '龍', '龜', '龠',
+];
+
+fn kangxi_radical(ch: char) -> Option<char> {
+    let cp = ch as u32;
+    if (0x2F00..=0x2FD5).contains(&cp) {
+        Some(KANGXI_RADICALS[(cp - 0x2F00) as usize])
+    } else {
+        None
     }
 }
 
@@ -664,5 +738,115 @@ mod tests {
         // 边界内不触发
         let at_limit = "a".repeat(MAX_SCAN_CHARS);
         assert!(!m.scan(&at_limit).oversize);
+    }
+
+    #[test]
+    fn fb00_ligature_is_expanded_and_caught() {
+        // U+FB00 ﬀ 是 ff 连字（旧表漏收），必须展开成 "ff"。
+        assert_eq!(normalize("\u{FB00}"), "ff");
+        // f + ﬀ(ff) + uck → "fffuck"，仍包含词表 "fuck"。
+        let text = "f\u{FB00}uck";
+        assert_eq!(normalize(text), "fffuck");
+        let scan = Moderator::with_builtin_rules().scan(text);
+        assert_eq!(scan.severity, Some(Severity::Review));
+        assert!(scan.labels.contains(&"abuse".to_string()));
+    }
+
+    #[test]
+    fn combining_marks_are_stripped_and_caught() {
+        // 组合附加符（含主区块与扩展区块）插入字母之间不得阻断拼接。
+        for mark in [
+            '\u{0301}', '\u{0302}', '\u{0483}', '\u{1AB0}', '\u{1DC0}', '\u{20D0}', '\u{FE20}',
+        ] {
+            let text = format!("p{mark}orn");
+            assert_eq!(
+                normalize(&text),
+                "porn",
+                "组合符 U+{:04X} 应被剥离",
+                mark as u32
+            );
+        }
+        let scan = Moderator::with_builtin_rules().scan("p\u{0301}orn");
+        assert_eq!(scan.severity, Some(Severity::Block));
+        assert!(scan.labels.contains(&"porn".to_string()));
+    }
+
+    #[test]
+    fn hangul_fillers_and_variation_selectors_are_stripped() {
+        for ch in [
+            '\u{115F}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{FE00}',
+            '\u{E0100}',
+        ] {
+            let text = format!("p{ch}orn");
+            assert_eq!(
+                normalize(&text),
+                "porn",
+                "填充符/变体选择符 U+{:04X} 应被剥离",
+                ch as u32
+            );
+        }
+    }
+
+    #[test]
+    fn zero_width_and_format_controls_are_stripped() {
+        for ch in [
+            '\u{200B}', '\u{200C}', '\u{200D}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2066}',
+            '\u{FEFF}', '\u{00AD}',
+        ] {
+            let text = format!("p{ch}orn");
+            assert_eq!(
+                normalize(&text),
+                "porn",
+                "格式控制符 U+{:04X} 应被剥离",
+                ch as u32
+            );
+        }
+    }
+
+    #[test]
+    fn turkish_dotted_capital_i_folds_to_i_without_marker() {
+        // U+0130 İ 的 to_lowercase 是 i + 组合点，必须特判成单个 i。
+        assert_eq!(normalize("\u{0130}"), "i");
+        let normalized = normalize("p\u{0130}rn");
+        assert_eq!(normalized, "pirn");
+        assert!(!normalized.contains(UNKNOWN_MARKER));
+        // 词表/扫描管线命中：İ 替换 i 的 "ice"。
+        let m = Moderator::new(vec![Rule::new("ice", "ice", Severity::Block)]);
+        assert_eq!(m.scan("\u{0130}ce").severity, Some(Severity::Block));
+    }
+
+    #[test]
+    fn long_s_folds_to_s() {
+        // U+017F ſ 长 s 不得被当成未知字符替换成标记。
+        assert_eq!(normalize("\u{017F}"), "s");
+        assert!(!normalize("p\u{017F}orn").contains(UNKNOWN_MARKER));
+    }
+
+    #[test]
+    fn kangxi_radicals_map_to_unified_hanzi_and_are_caught() {
+        // U+2F00 康熙部首「一」→ U+4E00 一。
+        assert_eq!(normalize("\u{2F00}"), "一");
+        let m = Moderator::new(vec![Rule::new("一", "radical_one", Severity::Block)]);
+        assert_eq!(m.scan("\u{2F00}").severity, Some(Severity::Block));
+        // U+2F8A 康熙部首「色」→ U+8272 色；与「情」组成内置词「色情」。
+        let text = "\u{2F8A}情".to_string();
+        assert_eq!(normalize(&text), "色情");
+        let scan = Moderator::with_builtin_rules().scan(&text);
+        assert_eq!(scan.severity, Some(Severity::Block));
+        assert!(scan.labels.contains(&"porn".to_string()));
+    }
+
+    #[test]
+    fn legal_cjk_and_extension_hanzi_remain_unchanged() {
+        assert_eq!(normalize("色情"), "色情");
+        assert_eq!(normalize("一"), "一");
+        // 扩展 B 汉字 𠮷 U+20BB7 必须保留。
+        assert_eq!(normalize("\u{20BB7}"), "\u{20BB7}");
+        // 康熙部首映射结果是合法汉字，不产生 U+FFFD 标记。
+        assert!(!normalize("\u{2F00}").contains(UNKNOWN_MARKER));
     }
 }

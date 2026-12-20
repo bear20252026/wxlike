@@ -350,6 +350,150 @@ fn text_of(
         .context("stored text field missing in indexed doc")
 }
 
+fn unique_migration_sibling(dir: &Path, tag: &str) -> anyhow::Result<std::path::PathBuf> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("search index dir must have a UTF-8 file name")?;
+    for _ in 0..1024 {
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{tag}-{}-{seq}", std::process::id()));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    anyhow::bail!("unable to allocate migration temp sibling for {dir:?}")
+}
+
+fn remove_migration_dir(path: &Path, label: &str) {
+    if path.exists() {
+        if let Err(err) = std::fs::remove_dir_all(path) {
+            eprintln!("[search] failed to remove {label} at {path:?}: {err}");
+        }
+    }
+}
+
+/// 旧 schema 的字段句柄（`text` STORED、无 `doc_key`）。
+struct LegacyFields {
+    conv_id: tantivy::schema::Field,
+    seq: tantivy::schema::Field,
+    sender: tantivy::schema::Field,
+    text: tantivy::schema::Field,
+}
+
+impl LegacyFields {
+    fn from_schema(schema: &Schema) -> anyhow::Result<Self> {
+        Ok(Self {
+            conv_id: schema
+                .get_field("conv_id")
+                .context("legacy conv_id field")?,
+            seq: schema.get_field("seq").context("legacy seq field")?,
+            sender: schema.get_field("sender").context("legacy sender field")?,
+            text: schema.get_field("text").context("legacy text field")?,
+        })
+    }
+}
+
+fn legacy_doc_values(
+    doc: &tantivy::TantivyDocument,
+    fields: &LegacyFields,
+) -> anyhow::Result<(String, i64, String, String)> {
+    let conv_id = text_of(doc, fields.conv_id)?;
+    let seq = doc
+        .get_first(fields.seq)
+        .and_then(|v| v.as_i64())
+        .context("legacy seq field missing in indexed doc")?;
+    let sender = text_of(doc, fields.sender)?;
+    let text = text_of(doc, fields.text)?;
+    Ok((conv_id, seq, sender, text))
+}
+
+/// 把旧索引里的未删除文档读出，写入同父目录的新 schema 索引并提交；
+/// 返回时释放全部句柄（writer/reader/searcher/legacy），调用方才能 rename。
+fn rebuild_legacy_documents(dir: &Path, rebuild_dir: &Path) -> anyhow::Result<usize> {
+    let legacy = Index::open_in_dir(dir).context("open legacy tantivy index")?;
+    let schema = legacy.schema();
+    if schema.get_field("doc_key").is_ok() {
+        anyhow::bail!("search index at {dir:?} already uses current schema; refusing migration");
+    }
+    let fields = LegacyFields::from_schema(&schema)?;
+    let reader: IndexReader = legacy
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()
+        .context("open legacy index reader")?;
+    let searcher = reader.searcher();
+    let mut rebuilt = SearchIndex::open_writer(rebuild_dir)?;
+    let mut count = 0usize;
+    for segment in searcher.segment_readers() {
+        let store = segment
+            .get_store_reader(1)
+            .context("open legacy segment store reader")?;
+        for doc_id in 0..segment.max_doc() {
+            if segment.is_deleted(doc_id) {
+                continue;
+            }
+            let doc: tantivy::TantivyDocument =
+                store.get(doc_id).context("read legacy stored document")?;
+            let (conv_id, seq, sender, text) = legacy_doc_values(&doc, &fields)?;
+            rebuilt.stage(&conv_id, seq, &sender, &text)?;
+            count += 1;
+        }
+    }
+    rebuilt.commit()?;
+    Ok(count)
+}
+
+/// 迁移旧 schema（`text` STORED、无 `doc_key`）的索引目录到当前 schema。
+///
+/// 旧目录里保存着历史消息原文（stored text），但新 schema 不再落盘原文；
+/// 直接删除重建会把所有历史检索命中清空。这里先把旧文档读出写入同父目录的
+/// 临时新索引，提交并释放全部文件句柄后，再用同文件系统 rename 原子切换
+/// （旧目录先改名为备份，激活失败就回滚）；任何一步失败都保留旧目录并显式
+/// 返回错误，绝不静默清空历史。返回回填的文档数。
+pub fn migrate_legacy_index(dir: &Path) -> anyhow::Result<usize> {
+    if !dir.join("meta.json").is_file() {
+        anyhow::bail!("legacy search index migration requires meta.json at {dir:?}");
+    }
+    let rebuild_dir = unique_migration_sibling(dir, "legacy-rebuild")?;
+    let migrated = match rebuild_legacy_documents(dir, &rebuild_dir) {
+        Ok(count) => count,
+        Err(err) => {
+            remove_migration_dir(&rebuild_dir, "failed migration temp");
+            return Err(err);
+        }
+    };
+    let backup_dir = unique_migration_sibling(dir, "legacy-backup")?;
+    if let Err(err) = std::fs::rename(dir, &backup_dir) {
+        remove_migration_dir(&rebuild_dir, "failed migration temp");
+        return Err(anyhow::anyhow!(
+            "move legacy search index {dir:?} to backup {backup_dir:?}: {err}"
+        ));
+    }
+    if let Err(err) = std::fs::rename(&rebuild_dir, dir) {
+        if let Err(rollback_err) = std::fs::rename(&backup_dir, dir) {
+            return Err(anyhow::anyhow!(
+                "activate rebuilt search index at {dir:?}: {err}; rollback from {backup_dir:?} failed: {rollback_err}; rebuilt index remains at {rebuild_dir:?}"
+            ));
+        }
+        remove_migration_dir(&rebuild_dir, "failed migration temp");
+        return Err(anyhow::anyhow!(
+            "activate rebuilt search index at {dir:?}: {err}; restored legacy index from backup"
+        ));
+    }
+    if let Err(err) = std::fs::remove_dir_all(&backup_dir) {
+        eprintln!(
+            "[search] migrated legacy index but failed to remove backup {backup_dir:?}: {err}"
+        );
+    }
+    Ok(migrated)
+}
+
 // ---------------------------------------------------------------------------
 // 后台批量索引线程：把 commit/fsync 移出消息网关的关键路径（ADR-22：
 // 索引经事件订阅更新，绝不阻塞投递）。
@@ -776,5 +920,120 @@ mod tests {
             .search("sender:alice", &["d-a~b".to_string()], 10)
             .unwrap();
         assert!(hits.is_empty(), "no such token in any body");
+    }
+
+    fn legacy_schema() -> (
+        Schema,
+        tantivy::schema::Field,
+        tantivy::schema::Field,
+        tantivy::schema::Field,
+        tantivy::schema::Field,
+    ) {
+        let mut builder = Schema::builder();
+        let f_conv = builder.add_text_field("conv_id", STRING | STORED);
+        let f_seq = builder.add_i64_field("seq", STORED);
+        let f_sender = builder.add_text_field("sender", STRING | STORED);
+        let f_text = builder.add_text_field(
+            "text",
+            TEXT.set_indexing_options(
+                tantivy::schema::TextFieldIndexing::default().set_tokenizer(NGRAM),
+            )
+            .set_stored(),
+        );
+        (builder.build(), f_conv, f_seq, f_sender, f_text)
+    }
+
+    fn write_legacy_fixture(dir: &Path, docs: &[(&str, i64, &str, &str)]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let (schema, f_conv, f_seq, f_sender, f_text) = legacy_schema();
+        let index = Index::create_in_dir(dir, schema).unwrap();
+        index.tokenizers().register(
+            NGRAM,
+            tantivy::tokenizer::NgramTokenizer::new(1, 10, false).unwrap(),
+        );
+        let mut writer = index.writer(15_000_000).unwrap();
+        for (conv_id, seq, sender, text) in docs {
+            writer
+                .add_document(tantivy::doc!(
+                    f_conv => *conv_id,
+                    f_seq => *seq,
+                    f_sender => *sender,
+                    f_text => *text
+                ))
+                .unwrap();
+        }
+        writer.commit().unwrap();
+    }
+
+    #[test]
+    fn legacy_migration_backfills_history_and_survives_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-search-legacy-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        write_legacy_fixture(
+            &dir,
+            &[
+                ("d-a~b", 11, "alice", "pineapple legacy"),
+                ("d-a~b", 12, "bob", "慢速模式 历史原文"),
+            ],
+        );
+        assert!(SearchIndex::open_query(&dir).is_err());
+        assert_eq!(migrate_legacy_index(&dir).unwrap(), 2);
+        {
+            let idx = SearchIndex::open_query(&dir).unwrap();
+            let hits = idx.search("pineapple", &["d-a~b".to_string()], 10).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].seq, 11);
+            assert_eq!(hits[0].sender, "alice");
+            let cjk = idx.search("慢速", &["d-a~b".to_string()], 10).unwrap();
+            assert_eq!(cjk.len(), 1);
+            assert_eq!(cjk[0].seq, 12);
+        }
+        // 重启：重新打开 query 实例，历史命中仍在且不是空索引。
+        let restarted = SearchIndex::open_query(&dir).unwrap();
+        let hits = restarted
+            .search("pineapple", &["d-a~b".to_string()], 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].seq, 11);
+        drop(restarted);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn legacy_migration_refuses_current_schema_and_preserves_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-search-current-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        {
+            let mut idx = SearchIndex::open_writer(&dir).unwrap();
+            idx.index("d-a~b", 7, "alice", "keep current data").unwrap();
+        }
+        let err = migrate_legacy_index(&dir).unwrap_err();
+        assert!(err.to_string().contains("already uses current schema"));
+        let idx = SearchIndex::open_query(&dir).unwrap();
+        let hits = idx.search("keep", &["d-a~b".to_string()], 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].seq, 7);
+        drop(idx);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn legacy_migration_failure_leaves_legacy_dir_intact() {
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-search-broken-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), b"not-json").unwrap();
+        assert!(migrate_legacy_index(&dir).is_err());
+        assert_eq!(std::fs::read(dir.join("meta.json")).unwrap(), b"not-json");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
