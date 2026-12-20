@@ -3,11 +3,12 @@
 //! 公开路由路径、错误码与鉴权行为与拆分前 `identity_mount.rs` 完全一致。
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+use wxlike_api::client_ip::TrustedClientIp;
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
 use wxlike_platform::{AccountSessions, PlatformError, SessionPair};
@@ -57,7 +58,8 @@ struct ChallengeParams {
 /// 解析并校验 `/api/login/challenge` 请求体；失败统一回 400。
 ///
 /// 注意：客户端自报的 `ip` 字段**不被信任**（#636 P1：可伪造绕过 IP 限流），
-/// 来源 IP 一律取 `ConnectInfo` 的 TCP 对端地址，由 handler 注入。
+/// 来源 IP 由 `TrustedClientIp` 提取器从 TCP 对端 / 受信代理 XFF 最右段解析，
+/// 由 handler 注入。
 fn parse_challenge_params(payload: &serde_json::Value) -> Result<ChallengeParams, Response> {
     let Some(phone) = require_str(payload, "phone") else {
         return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
@@ -124,7 +126,7 @@ fn map_challenge_issue_error(e: sms_channel::SmsIssueError) -> Response {
 
 pub(super) async fn login_challenge(
     State(s): State<IdentityState>,
-    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    TrustedClientIp(client_ip): TrustedClientIp,
     body: Bytes,
 ) -> Response {
     let Some(payload) = parse_json(&body) else {
@@ -134,8 +136,10 @@ pub(super) async fn login_challenge(
         Ok(p) => p,
         Err(r) => return r,
     };
-    // 来源 IP 只取 TCP 对端（ConnectInfo），请求体 ip 字段已在解析层丢弃。
-    let ip = peer.ip().to_string();
+    // 来源 IP 由 TrustedClientIp 解析：默认取 TCP 对端；仅在显式开启且 peer
+    // 命中受信 CIDR 时取 XFF 最右段。请求体 ip 字段已在解析层丢弃。
+    let ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
+    let pepper = identity_pepper(&s.pepper);
     let result = db_value(&s.platform, move |exec| {
         let issued = sms_channel::issue_and_deliver_with(
             exec,
@@ -146,7 +150,7 @@ pub(super) async fn login_challenge(
                 purpose: params.purpose,
                 device_id: &params.device_id,
                 ip: &ip,
-                pepper: &identity_pepper(),
+                pepper: &pepper,
                 limits: DEFAULT_LIMITS,
                 now: now_ms(),
             },
@@ -168,11 +172,12 @@ async fn verify_login_phone(
     challenge_id: String,
     code: String,
 ) -> Result<String, Response> {
+    let pepper = identity_pepper(&s.pepper);
     let verified = db_value(&s.platform, move |exec| match login_challenge::verify_with(
         exec,
         &challenge_id,
         &code,
-        &identity_pepper(),
+        &pepper,
         now_ms(),
     ) {
         Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),

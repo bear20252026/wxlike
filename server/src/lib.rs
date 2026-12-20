@@ -63,7 +63,7 @@ pub use history::{
     allowed_convs, authorize_conv, history_routes, message_json, message_json_with_seq,
     HistoryAuth, HistoryDeps, MAX_DIRECT_CONV_SCAN,
 };
-pub use stack::{start_stack, Stack, StackOptions};
+pub use stack::{start_stack, start_stack_with_secrets, Stack, StackOptions};
 
 // 既有 `*_mount.rs` 经 `crate::non_empty_env` / `crate::sidecar_dir` 引用这两个根级函数；
 // `history_archive.rs`（既有文件，不改动）经 `super::message_json_with_seq` /

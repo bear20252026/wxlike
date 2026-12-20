@@ -3,14 +3,14 @@
 //! 公开路由路径、错误码与鉴权行为与拆分前 `identity_mount.rs` 完全一致。
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+use wxlike_api::client_ip::TrustedClientIp;
 use wxlike_identity::qr_login::{self, PollState};
 use wxlike_identity::qr_rate;
 use wxlike_identity::sqlport::SqlExec;
@@ -265,7 +265,7 @@ async fn issue_exchange_pair(
 /// TTL 默认 120s，可用 `WXLIKE_QR_TTL_MS` 覆盖。
 pub(super) async fn qr_create(
     State(s): State<IdentityState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    TrustedClientIp(client_ip): TrustedClientIp,
     body: Bytes,
 ) -> Response {
     // 请求体可空（桌面端也可不带 device_id）；但非空且非法 JSON 仍 400。
@@ -273,7 +273,8 @@ pub(super) async fn qr_create(
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
     let device_id = parse_optional_device_id(&payload);
-    let ip = peer.ip().to_string();
+    // 来源 IP 由 TrustedClientIp 解析（默认 socket peer；受信代理命中 CIDR 时取 XFF 最右段）。
+    let ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
     // 限流：真实连接 IP 桶永远参与；请求体 device_id 只作额外设备桶，不能替代 IP。
     let now = now_ms();
     // 多实例共享存储原子计数（UPSERT ... RETURNING count）；失败 fail-closed 回 503。

@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use wxlike_api::client_ip::TrustedProxyConfig;
+use wxlike_api::AppSecrets;
 use wxlike_core::Store;
 use wxlike_platform::{AccountSessions, PlatformState};
 
@@ -17,10 +19,29 @@ use crate::media_mount;
 pub(crate) fn build_video_state(
     db_path: Option<&str>,
     platform: &PlatformState,
+    secrets: &AppSecrets,
 ) -> wxlike_video::VideoState {
     wxlike_video::VideoState {
         store: wxlike_video::VideoStore::new(sidecar_dir(db_path, "video"))
-            .with_policy(video_policy_from_env(platform.clone())),
+            .with_policy(video_policy_from_env(platform.clone(), secrets)),
+    }
+}
+
+/// 开发/测试路径的密钥加载：`start_stack` 默认（未由 binary 注入严格 secrets）与
+/// 各 mount 兼容包装使用。生产 binary 在 `run()` 严格调用 `AppSecrets::from_env()`
+/// 后经 `start_stack_with_secrets` 显式注入，不再重复读 env。
+pub(crate) fn dev_secrets() -> anyhow::Result<Arc<AppSecrets>> {
+    Ok(Arc::new(
+        AppSecrets::from_env_dev_allow_missing().map_err(|err| anyhow::anyhow!("{err}"))?,
+    ))
+}
+
+pub(crate) fn resolve_stack_secrets(
+    supplied: Option<Arc<AppSecrets>>,
+) -> anyhow::Result<Arc<AppSecrets>> {
+    match supplied {
+        Some(secrets) => Ok(secrets),
+        None => dev_secrets(),
     }
 }
 
@@ -33,22 +54,27 @@ pub(crate) fn build_video_state(
 /// **文档承诺**（`crates/platform/src/lib.rs:150` 写着"多实例部署必须用它配成
 /// 同一个值"），全仓 grep 零命中 = 从来没人读过它。现在它同时喂两个面：
 /// platform 的 `/api/media/{id}/url` 短期链接与 #295 挂上来的 media 域。
-pub(crate) fn platform_options_from_env() -> wxlike_platform::PlatformOptions {
+pub(crate) fn platform_options_from_env(secrets: &AppSecrets) -> wxlike_platform::PlatformOptions {
     let mut options = wxlike_platform::PlatformOptions::default();
-    match std::env::var("WXLIKE_LIVE_INGEST_SECRET") {
-        Ok(secret) if !secret.is_empty() => options.live_ingest_secret = secret,
-        _ => {
-            options.live_ingest_secret = wxlike_platform::random_hex(32);
-            tracing::warn!(
-                "WXLIKE_LIVE_INGEST_SECRET 未设置：已生成本次启动的随机密钥（重启后旧推流 token 失效）"
-            );
-        }
+    if secrets.live_ingest_secret.is_empty() {
+        options.live_ingest_secret = wxlike_platform::random_hex(32);
+        tracing::warn!(
+            "WXLIKE_LIVE_INGEST_SECRET 未设置：已生成本次启动的随机密钥（重启后旧推流 token 失效）"
+        );
+    } else {
+        options.live_ingest_secret = secrets.live_ingest_secret.clone();
     }
     // 空 = 交给平台 `normalize_options` 随机化；短密钥由
     // `media_mount::assemble` 拒绝装配（见 media_mount.rs）。
-    options.media_signing_key = non_empty_env(media_mount::SECRET_ENV).unwrap_or_default();
-    options.admin_token = non_empty_env("WXLIKE_ADMIN_TOKEN");
-    options.video_callback_token = non_empty_env("WXLIKE_VIDEO_CALLBACK_TOKEN");
+    if secrets.media_secret.is_empty() {
+        tracing::warn!(
+            "{env} 未设置：media 域用本次启动的随机密钥签名，重启即失效、多实例互不认（只允许开发/CI 走到这里）",
+            env = media_mount::SECRET_ENV
+        );
+    }
+    options.media_signing_key = secrets.media_secret.clone();
+    options.admin_token = secrets.admin_token.clone();
+    options.video_callback_token = secrets.video_callback_token.clone();
     options
 }
 
@@ -58,6 +84,39 @@ pub(crate) fn non_empty_env(key: &str) -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+/// #680 PR-B：受信代理配置（`TrustedClientIp` 提取器的运行时来源）。
+///
+/// * 默认关闭：`WXLIKE_TRUST_PROXY` 未显式等于 `1` 时返回 [`TrustedProxyConfig::default`]
+///   （`trust_proxy=false`），XFF 一律忽略，只认 socket peer；
+/// * `WXLIKE_TRUST_PROXY=1` 显式开启，`WXLIKE_TRUSTED_PROXY_CIDRS` 为逗号分隔 CIDR；
+/// * 开启但 CIDR 为空 = 不信任任何代理（`trust_proxy=true` 但白名单为空，
+///   运行时永不命中），并打印 warn，而不是静默当成"信任所有代理"；
+/// * 任一 CIDR 非法 = 启动失败（错误上抛，绝不静默放宽白名单）。
+pub(crate) fn trusted_proxy_config_from_env() -> anyhow::Result<TrustedProxyConfig> {
+    let enabled = std::env::var("WXLIKE_TRUST_PROXY").as_deref() == Ok("1");
+    if !enabled {
+        return Ok(TrustedProxyConfig::default());
+    }
+    let raw = std::env::var("WXLIKE_TRUSTED_PROXY_CIDRS").unwrap_or_default();
+    let cidrs: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect();
+    if cidrs.is_empty() {
+        tracing::warn!(
+            "WXLIKE_TRUST_PROXY=1 但 WXLIKE_TRUSTED_PROXY_CIDRS 为空：不采信任何 X-Forwarded-For，仅使用 socket peer"
+        );
+        return Ok(TrustedProxyConfig {
+            trust_proxy: true,
+            trusted_cidrs: Vec::new(),
+        });
+    }
+    TrustedProxyConfig::from_cidr_strings(true, &cidrs)
+        .map_err(|err| anyhow::anyhow!("WXLIKE_TRUSTED_PROXY_CIDRS 含非法 CIDR，拒绝启动: {err}"))
 }
 
 /// 与数据库同级的子目录（`<db 所在目录>/<name>`）；内存库给一个唯一临时目录。
@@ -210,7 +269,10 @@ impl wxlike_video::VideoAuth for SessionVideoAuth {
 ///   **不配就是不允许**——回调是服务端发起的出站请求，默认放开等于把内网
 ///   探测能力借给任何能提交作业的人。
 /// - `WXLIKE_VIDEO_CALLBACK_ALLOW_PRIVATE=1`：额外允许私网/回环目标（本地联调）。
-fn video_policy_from_env(platform: PlatformState) -> wxlike_video::VideoPolicy {
+fn video_policy_from_env(
+    platform: PlatformState,
+    secrets: &AppSecrets,
+) -> wxlike_video::VideoPolicy {
     let hosts: Vec<String> = non_empty_env("WXLIKE_VIDEO_CALLBACK_ALLOW")
         .map(|raw| {
             raw.split(',')
@@ -223,7 +285,7 @@ fn video_policy_from_env(platform: PlatformState) -> wxlike_video::VideoPolicy {
         .allow_private(non_empty_env("WXLIKE_VIDEO_CALLBACK_ALLOW_PRIVATE").as_deref() == Some("1"))
         // 与平台侧的 `/api/video/callback` 用同一个共享令牌：不配对配置的话
         // 回调会一直 401（平台侧"未配置令牌 = 接口关闭"）。
-        .with_token(non_empty_env("WXLIKE_VIDEO_CALLBACK_TOKEN"));
+        .with_token(secrets.video_callback_token.clone());
     wxlike_video::VideoPolicy::default()
         .with_auth(std::sync::Arc::new(SessionVideoAuth { platform }))
         .with_callbacks(callbacks)

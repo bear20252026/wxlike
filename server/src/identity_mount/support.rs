@@ -22,6 +22,10 @@ use crate::mount_common::err_response;
 #[derive(Clone)]
 pub(super) struct IdentityState {
     pub(super) platform: PlatformState,
+    /// 启动期集中加载的验证码哈希 pepper 原值（空串 = 未配置；见
+    /// `wxlike_api::AppSecrets`）。延迟到短信 handler 才走 dev 兜底/非 dev panic，
+    /// 保持与旧实现一致：未触碰短信路径的进程/测试不会在装配期崩溃。
+    pub(super) pepper: Arc<String>,
 }
 
 /// 扫码建票默认有效期 120s；可用环境变量 `WXLIKE_QR_TTL_MS` 覆盖（正数生效）。
@@ -62,24 +66,24 @@ pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
 }
 
 /// 身份挑战码哈希 pepper：优先环境变量。缺省时仅 `WXLIKE_DEV_INSECURE=1` 的
-/// 本地开发允许内置固定兜底并打印告警；非 dev 缺省直接 panic（`check_secrets`
-/// 已在启动时拦截，这里是防御性第二道，避免源码内固定常量流入生产）。pepper 只
-/// 用于服务端哈希，绝不回传。
-pub(super) fn identity_pepper() -> Vec<u8> {
-    if let Some(pepper) = crate::non_empty_env("WXLIKE_IDENTITY_PEPPER") {
-        return pepper.into_bytes();
+/// 本地开发允许内置固定兜底并打印告警；非 dev 缺省直接 panic（启动密钥闸
+/// `AppSecrets::from_env` 已在启动时拦截，这里是防御性第二道，避免源码内固定
+/// 常量流入生产）。pepper 只用于服务端哈希，绝不回传。
+pub(super) fn identity_pepper(secret: &str) -> Vec<u8> {
+    if !secret.is_empty() {
+        return secret.as_bytes().to_vec();
     }
     // 本文件属于 wxlike_server lib（集成测试经 start_stack 启动），不能引用
     // binary main.rs 的 dev_insecure；这里直接读同一个 WXLIKE_DEV_INSECURE 开关。
     let dev_insecure = std::env::var("WXLIKE_DEV_INSECURE").as_deref() == Ok("1");
     if dev_insecure {
         tracing::warn!(
-            "WXLIKE_IDENTITY_PEPPER 未配置：WXLIKE_DEV_INSECURE=1 下使用内置开发 pepper；生产必须显式注入（check_secrets 会拒绝非 dev 缺省）"
+            "WXLIKE_IDENTITY_PEPPER 未配置：WXLIKE_DEV_INSECURE=1 下使用内置开发 pepper；生产必须显式注入（AppSecrets::from_env 会拒绝非 dev 缺省）"
         );
         return b"wxlike-dev-identity-pepper-change-me".to_vec();
     }
     panic!(
-        "WXLIKE_IDENTITY_PEPPER 未配置：生产环境拒绝使用硬编码 pepper（check_secrets 应已在启动时拦截）"
+        "WXLIKE_IDENTITY_PEPPER 未配置：生产环境拒绝使用硬编码 pepper（AppSecrets::from_env 应已在启动时拦截）"
     );
 }
 

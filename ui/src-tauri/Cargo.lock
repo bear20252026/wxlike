@@ -8487,6 +8487,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "wxlike-types",
 ]
 
 [[package]]
@@ -8656,13 +8657,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wxlike-http-auth"
-version = "0.1.0"
-dependencies = [
- "axum",
-]
-
-[[package]]
 name = "wxlike-identity"
 version = "0.1.0"
 dependencies = [
@@ -8715,9 +8709,7 @@ dependencies = [
  "tracing",
  "wxlike-api",
  "wxlike-core",
- "wxlike-http-auth",
  "wxlike-limits",
- "wxlike-types",
 ]
 
 [[package]]
@@ -8967,6 +8959,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "wxlike-api",
  "wxlike-commerce",
  "wxlike-container",
  "wxlike-content",
@@ -9008,7 +9001,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
- "wxlike-http-auth",
+ "wxlike-api",
 ]
 
 [[package]]

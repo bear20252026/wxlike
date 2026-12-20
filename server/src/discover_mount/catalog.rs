@@ -4,8 +4,9 @@
 //! 没有任何 crate 依赖它，所以线上打不到。本模块是**组合根装配**，三条硬规矩
 //! 与 media 域（#295）一致：
 //!
-//! 1. **鉴权只有一条路**。`Authorization: Bearer` → `Platform::lookup_token`，
-//!    读的就是 `Platform::router` 里 `Authed` 提取器读的同一张 `sessions` 表。
+//! 1. **鉴权只有一条路**。`Authorization: Bearer` → `PlatformSessions::resolve`
+//!    （共享 `wxlike_api::SessionResolver`），读的就是 `Platform::router` 里
+//!    `Authed` 提取器读的同一张 `sessions` 表；后端故障映射 503 而非 401。
 //!    crate 自带的 `BearerAuthenticator` fixture 在这里一次都不出现。
 //! 2. **没有供应商凭据就诚实阻塞**。生产默认不配置任何供应商沙箱凭据，报价/
 //!    下单经服务层如实报 `BLOCKED_EXTERNAL`（→ HTTP 501），不拿静态假数据冒充。
@@ -17,7 +18,8 @@ use std::sync::Arc;
 
 use crate::platform_sessions::PlatformSessions;
 use axum::Router;
-use wxlike_platform::{AccountSessions, PlatformState};
+use wxlike_api::{Audience, AuthError, SessionResolver};
+use wxlike_platform::PlatformState;
 use wxlike_service_catalog::auth::Authenticator;
 use wxlike_service_catalog::http::{AppState, CatalogApp};
 use wxlike_service_catalog::{
@@ -28,17 +30,32 @@ use wxlike_service_catalog::{
 /// 默认服务区域：目录按区域开关投影。组合根可经 `WXLIKE_SERVICE_REGION` 覆盖。
 pub const DEFAULT_REGION: &str = "CN";
 
-/// 服务层鉴权器：把 bearer token 交给平台 sessions 表换可信 actor。
-struct PlatformAuth(PlatformState);
+/// 服务层鉴权器：委托共享的 [`SessionResolver`]（与 HTTP 侧 actor 同一个
+/// [`PlatformSessions`] 实例）换可信 User actor。DB/后端故障映射
+/// DependencyUnavailable（503），绝不折叠成 Unauthorized（401）。
+struct PlatformAuth {
+    resolver: Arc<dyn SessionResolver>,
+}
 
 impl Authenticator for PlatformAuth {
     fn authenticate(&self, session_token: &str) -> wxlike_service_catalog::Result<String> {
-        match self.0.lookup_token(session_token) {
-            Ok(Some(user_id)) => Ok(user_id),
-            _ => Err(wxlike_service_catalog::ServiceError::new(
+        match self.resolver.resolve(session_token) {
+            Ok(Some(info)) if info.audience == Audience::User => Ok(info.user_id),
+            Ok(Some(_)) => Err(wxlike_service_catalog::ServiceError::new(
+                wxlike_service_catalog::ServiceErrorCode::Unauthorized,
+                "audience mismatch",
+            )),
+            Ok(None) => Err(wxlike_service_catalog::ServiceError::new(
                 wxlike_service_catalog::ServiceErrorCode::Unauthorized,
                 "session rejected",
             )),
+            Err(AuthError::Backend(err)) => {
+                tracing::error!(error = %err, "catalog order auth resolver failed");
+                Err(wxlike_service_catalog::ServiceError::new(
+                    wxlike_service_catalog::ServiceErrorCode::DependencyUnavailable,
+                    "auth backend unavailable",
+                ))
+            }
         }
     }
 }
@@ -78,7 +95,11 @@ pub async fn assemble(platform: &PlatformState, db_path: Option<&str>) -> anyhow
     let store = wxlike_service_catalog::FileStore::open(crate::sidecar_dir(db_path, "discover"))
         .await
         .map_err(|err| anyhow::anyhow!("discover store open failed: {err}"))?;
-    let auth: Arc<dyn Authenticator> = Arc::new(PlatformAuth(platform.clone()));
+    // HTTP actor 闸门与订单服务 Authenticator 共用同一个 resolver 实例。
+    let sessions: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
+    let auth: Arc<dyn Authenticator> = Arc::new(PlatformAuth {
+        resolver: Arc::clone(&sessions),
+    });
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let orders = Arc::new(OrderService::with_store(
         Arc::clone(&catalog),
@@ -92,7 +113,7 @@ pub async fn assemble(platform: &PlatformState, db_path: Option<&str>) -> anyhow
     Ok(CatalogApp::new(AppState {
         catalog,
         orders,
-        verifier: Arc::new(PlatformSessions::new(platform.clone())),
+        resolver: sessions,
         region,
     })
     .router())

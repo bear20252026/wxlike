@@ -80,67 +80,9 @@ fn resolve() -> Config {
     }
 }
 
-/// 该 env 是否"没配"（未设置，或只给了空白）。空白不等于密钥——
-/// `"   "` 会被平台归一化成随机值，靠它跑生产就是拿随机值当密钥。
-fn secret_missing(key: &str) -> bool {
-    std::env::var(key)
-        .map(|v| v.trim().is_empty())
-        .unwrap_or(true)
-}
-
 /// 开发放行的唯一开关：`WXLIKE_DEV_INSECURE=1`。
 fn dev_insecure() -> bool {
     matches!(std::env::var("WXLIKE_DEV_INSECURE").as_deref(), Ok("1"))
-}
-
-/// 需要显式密钥的各项，口径一致：**没配就拒绝启动**（`WXLIKE_DEV_INSECURE=1`
-/// 的本地开发除外，届时各密钥走开发兜底并打印告警）。
-///
-/// * `WXLIKE_LIVE_INGEST_SECRET` —— 直播 ingest token 的 HMAC 密钥；
-/// * `WXLIKE_MEDIA_SECRET`（#295 media 域挂载）—— 对象下载短期链接的 HMAC
-///   密钥。没有它，签好的链接**重启即失效、多实例互不认**（A 实例签的链接在
-///   B 实例上验不过），而单进程开发里一切"看起来正常"——正是最容易被漏掉的
-///   那种坏。media 域装配处还另有一道长度闸（`media_mount::MIN_SECRET_BYTES`）。
-/// * `WXLIKE_PAYMENT_WEBHOOK_SECRET` —— 支付回调验签密钥；
-/// * `WXLIKE_IDENTITY_PEPPER`（#545 P2-3）—— 短信/登录挑战验证码的服务端
-///   哈希 pepper。缺省时 support 层曾回退到源码内固定常量，库泄露后可离线爆破
-///   验证码；生产必须显式注入，仅开发模式允许内置兜底。
-fn check_secrets() -> anyhow::Result<()> {
-    for (key, why) in [
-        (
-            "WXLIKE_LIVE_INGEST_SECRET",
-            "否则任何人都能用已知密钥签直播 ingest token",
-        ),
-        (
-            "WXLIKE_MEDIA_SECRET",
-            "否则下载签名链接重启即失效、多实例互不认（media 域装配另有长度闸）",
-        ),
-        (
-            "WXLIKE_PAYMENT_WEBHOOK_SECRET",
-            "否则任何人都能用已知密钥伪造支付回调入账（commerce 回调验签密钥）",
-        ),
-        (
-            "WXLIKE_IDENTITY_PEPPER",
-            "否则验证码哈希使用源码内固定 pepper，库泄露后可离线爆破短信/登录挑战码",
-        ),
-        (
-            "WXLIKE_QR_SIGNING_KEY",
-            "否则扫码登录/二维码签名使用本次启动的随机密钥，重启即失效且多实例互不认（discover_mount 签名面）",
-        ),
-        (
-            "WXLIKE_PAYMENT_CONFIRM_KEY",
-            "否则支付确认签名使用本次启动的随机密钥，无法跨实例/重启验签（discover_mount 支付确认面）",
-        ),
-    ] {
-        if secret_missing(key) && !dev_insecure() {
-            anyhow::bail!(
-                "{key} 未设置：拒绝启动。
-             公网部署必须配置它（{why}）；
-             本地开发可设 WXLIKE_DEV_INSECURE=1 放行（会生成本次启动的随机密钥）。"
-            );
-        }
-    }
-    Ok(())
 }
 
 fn print_check(cfg: &Config) {
@@ -250,11 +192,14 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     // 先装信号，再启动：注册前收到的 SIGTERM 会直接杀进程
     let mut signals = Signals::install();
 
-    // 密钥类 env 的硬闸：缺了就拒绝启动，而不是"警告后继续"。
-    // 警告会被忽略，而"知道默认 key 就能签 ingest token / 就能算出下载链接签名"
-    // 是真实可利用的洞。开发/CI 用 WXLIKE_DEV_INSECURE=1 显式放行
-    // （届时退化成"本次启动的随机密钥"）。
-    check_secrets()?;
+    // #680 PR-B：密钥集中加载/校验收口到 wxlike-api::AppSecrets。
+    // 生产严格 fail-closed（缺失/过短即 Err，错误只列变量名与原因、不回显值）；
+    // 显式 WXLIKE_DEV_INSECURE=1 走开发放行分支，mount 层保留随机/内置开发兜底。
+    let secrets = if dev_insecure() {
+        wxlike_api::AppSecrets::from_env_dev_allow_missing()?
+    } else {
+        wxlike_api::AppSecrets::from_env()?
+    };
     std::fs::create_dir_all(&cfg.media_dir)?;
     if let Some(path) = cfg.db_path.as_deref() {
         if let Some(dir) = std::path::Path::new(path).parent() {
@@ -265,13 +210,16 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     }
 
     println!("[wxlike-server] hub '{}' mq={}", cfg.hub_id, cfg.mq_mode);
-    let stack = wxlike_server::start_stack(wxlike_server::StackOptions {
-        hub_id: cfg.hub_id.clone(),
-        db_path: cfg.db_path.clone(),
-        mq_mode: cfg.mq_mode.clone(),
-        http_bind: cfg.http.parse()?,
-        quic_bind: cfg.quic.parse()?,
-    })
+    let stack = wxlike_server::start_stack_with_secrets(
+        wxlike_server::StackOptions {
+            hub_id: cfg.hub_id.clone(),
+            db_path: cfg.db_path.clone(),
+            mq_mode: cfg.mq_mode.clone(),
+            http_bind: cfg.http.parse()?,
+            quic_bind: cfg.quic.parse()?,
+        },
+        Some(std::sync::Arc::new(secrets)),
+    )
     .await?;
 
     println!("[wxlike-server] QUIC hub on {}", stack.quic_addr);

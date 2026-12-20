@@ -12,8 +12,9 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
+use wxlike_api::{Audience, AuthError, SessionInfo};
 use wxlike_service_catalog::auth::{Authenticator, BearerAuthenticator};
-use wxlike_service_catalog::http::{AppState, CatalogApp, FnVerifier, SessionVerifier};
+use wxlike_service_catalog::http::{AppState, CatalogApp, FnResolver};
 use wxlike_service_catalog::{
     Availability, Catalog, Clock, OrderConfig, OrderService, PaymentIntent, PaymentIntentRequest,
     PaymentPort, ProviderCancellation, ProviderError, ProviderOrder, ProviderOrderRequest,
@@ -129,6 +130,29 @@ impl PaymentPort for LedgerPayment {
 
 /// 装配一个真实路由：目录里有一张启用卡 + 区域开关；供应商可选 ready/blocked。
 fn app(provider: Arc<ReadyProvider>, region_enabled: bool) -> axum::Router {
+    // HTTP 会话解析端口：与平台 sessions 同口径（fixture token→User 会话）。
+    let resolver: Arc<dyn wxlike_api::SessionResolver> = Arc::new(FnResolver(|token: &str| {
+        Ok(match token {
+            "s1" => Some(SessionInfo {
+                user_id: "u1".to_owned(),
+                audience: Audience::User,
+            }),
+            "s2" => Some(SessionInfo {
+                user_id: "u2".to_owned(),
+                audience: Audience::User,
+            }),
+            _ => None,
+        })
+    }));
+    app_with_resolver(provider, region_enabled, resolver)
+}
+
+/// 用自定义 HTTP 会话解析器装配路由（用于后端故障等负例）。
+fn app_with_resolver(
+    provider: Arc<ReadyProvider>,
+    region_enabled: bool,
+    resolver: Arc<dyn wxlike_api::SessionResolver>,
+) -> axum::Router {
     let catalog = Arc::new(Catalog::new());
     catalog
         .upsert(ServiceCard {
@@ -168,24 +192,10 @@ fn app(provider: Arc<ReadyProvider>, region_enabled: bool) -> axum::Router {
             max_quantity: 5,
         }),
     );
-    // 会话校验端口：与平台 sessions 同口径（这里用 fixture token→user）。
-    let verifier: Arc<dyn SessionVerifier> =
-        Arc::new(FnVerifier(|headers: &axum::http::HeaderMap| {
-            let raw = headers.get("authorization")?.to_str().ok()?;
-            let token = raw
-                .trim()
-                .strip_prefix("Bearer ")
-                .or_else(|| raw.trim().strip_prefix("bearer "))?;
-            match token.trim() {
-                "s1" => Some("u1".to_owned()),
-                "s2" => Some("u2".to_owned()),
-                _ => None,
-            }
-        }));
     CatalogApp::new(AppState {
         catalog,
         orders,
-        verifier,
+        resolver,
         region: "CN".to_owned(),
     })
     .router()
@@ -239,6 +249,26 @@ async fn unauthenticated_requests_are_rejected() {
             "{method} {uri} 没带凭据必须 401"
         );
     }
+}
+
+#[tokio::test]
+async fn resolver_backend_error_is_503_not_401_and_no_detail_leak() {
+    // 会话后端（如 sessions 表/DB）故障：必须 503，绝不能折叠成 401，
+    // 也不能把内部错误细节回显给客户端。
+    let resolver: Arc<dyn wxlike_api::SessionResolver> = Arc::new(FnResolver(|_token: &str| {
+        Err(AuthError::Backend("sqlite disk I/O failure".to_owned()))
+    }));
+    let router = app_with_resolver(ReadyProvider::ready(), true, resolver);
+    let (status, body) = send(&router, "GET", "/api/services", Some("s1"), None, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_ne!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        !body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("sqlite"),
+        "不得回显后端内部错误：{body}"
+    );
 }
 
 #[tokio::test]

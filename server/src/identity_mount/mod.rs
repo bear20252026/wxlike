@@ -27,8 +27,11 @@
 // clippy 规则，也不改运行时类型/行为。
 #![allow(clippy::result_large_err)]
 
+use std::sync::Arc;
+
 use axum::routing::{get, post};
 use axum::Router;
+use wxlike_api::AppSecrets;
 use wxlike_platform::{storage::StorageConnection, PlatformState};
 
 use support::{spawn_qr_counter_sweeper, IdentityState};
@@ -50,6 +53,15 @@ mod tests;
 /// 装配 G02 身份路由。幂等：`wxlike_identity::migrate` 在平台库上建身份表
 /// （`identity_challenge`/`identity_qr`/`identity_job`/consent 等），`IF NOT EXISTS`。
 pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
+    let secrets = crate::env::dev_secrets()?;
+    assemble_with_secrets(platform, &secrets)
+}
+
+/// 组合根生产路径：使用启动期集中加载/校验的 [`AppSecrets`]（pepper 不再各自读 env）。
+pub fn assemble_with_secrets(
+    platform: &PlatformState,
+    secrets: &AppSecrets,
+) -> anyhow::Result<Router> {
     // 启动时把身份域表打到平台同一个 SQLite 库（与 platform sessions 同库，
     // 扫码兑换/会话审计可在同一连接内完成）。失败不阻断进程启动之外的语义：
     // 这里直接返回错误，让组合根显式暴露迁移问题，而不是带着缺表跑。
@@ -99,6 +111,7 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<Router> {
 
     let state = IdentityState {
         platform: platform.clone(),
+        pepper: Arc::new(secrets.identity_pepper.clone()),
     };
     let router = Router::new()
         // 登录方式清单（公开，供登录页渲染）。

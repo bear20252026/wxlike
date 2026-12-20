@@ -99,7 +99,7 @@ python ci/jobs/audit/check_integration_requests.py                    # 107/107 
 - [ ] 带 ffmpeg 的 CI 机器：`cargo test -p wxlike-media -- --ignored ffmpeg_thumbnail_end_to_end`
       以及畸形图/压缩炸弹/超长视频按预算退出的实机复核。
 - [ ] 真实 `AudiencePort`（G02/G03 成员资格）注入后的端到端越权用例——当前为 fixture。
-- [ ] 真实 `SessionVerifier`（G02 会话）替换 `http::StaticBearer` 后的 401/403 链路。
+- [ ] 真实 `wxlike_api::SessionResolver`（#680 鉴权脊柱；server 侧 `PlatformSessions` 接 G02 sessions 表）替换开发用 `http::StaticBearer` 后的 401/403 端到端链路；本机未编译/未跑 Rust 测试，仍需 CI 绿灯。
 - [ ] 真实 `ChatSnapshotPort`/`KeyEscrowPort`（G05/G02）下的备份恢复全链路与跨端消息 seq 校验。
 - [ ] S3/OpenDAL 对象存储适配器（`ObjectStore` trait 已冻结）接入后的读写/GC。
 - [ ] 服务端组合根（G00-02）挂载 `MediaApp::router()` 后的全仓 `cargo test` 与 CI 绿灯。

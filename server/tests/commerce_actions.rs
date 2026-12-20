@@ -450,10 +450,13 @@ async fn provider_timeout_maps_to_504_and_leaves_state_unknown() {
     let platform = wxlike_platform::Platform::in_memory().unwrap().shared();
     let provider = Arc::new(SandboxProvider::new());
     let handle = provider.handle();
+    let secrets =
+        wxlike_api::AppSecrets::from_env_dev_allow_missing().expect("测试进程 env 不应含过短密钥");
     let (app, commerce) = wxlike_server::commerce_mount::assemble_with_provider(
         &platform,
         None,
         Arc::clone(&provider) as Arc<dyn wxlike_commerce::PaymentProvider>,
+        &secrets,
     )
     .unwrap();
 

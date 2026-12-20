@@ -36,6 +36,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
+// #680 PR-A：统一鉴权脊柱（SessionResolver / UserSession / AdminSession）。
+pub mod auth;
+pub use auth::{
+    bearer_token, AdminSession, Audience, AuthError, FnResolver, SessionAudience, SessionInfo,
+    SessionResolver, UserSession,
+};
+
 /// HTTP 可见错误：状态码 + 一句给客户端看的原因 + 可选的语义码。
 ///
 /// 与 axum 的 `(StatusCode, String)` 的区别只有一个，但很关键：
@@ -298,3 +305,17 @@ mod tests {
         );
     }
 }
+
+// #680 PR-B：薄安全工具箱（供 Stage 2–3 各域直接复用）。
+// 与 PR-A 的鉴权脊柱（auth 模块）并行；此处只声明本 PR 的四个模块与导出。
+pub mod client_ip;
+pub mod secrets;
+pub mod security_headers;
+pub mod validate;
+
+pub use client_ip::{resolve_client_ip, IpCidr, TrustedClientIp, TrustedProxyConfig};
+pub use secrets::{AppSecrets, SecretsError, MIN_MEDIA_SECRET_BYTES};
+pub use security_headers::security_headers;
+pub use validate::{
+    PassiveInlineMime, PathSegment, SafeHttpsUrl, Sha256Hex, ValidatedId, ValidationError,
+};

@@ -180,7 +180,7 @@ pub fn authority_is_loopback(auth: &HttpAuthority) -> bool {
     }
 }
 
-/// 明文 HTTP 闸拒绝结果。[`Display`] 文案始终脱敏：只含固定原因或 `host:port`，
+/// 明文 HTTP 闸拒绝结果。`Display` 文案始终脱敏：只含固定原因或 `host:port`，
 /// 绝不包含 userinfo / token / 原始 URL。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlaintextHttpError {

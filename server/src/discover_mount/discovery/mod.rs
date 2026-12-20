@@ -25,6 +25,8 @@
 
 use std::sync::Arc;
 
+use wxlike_api::AppSecrets;
+
 use axum::routing::{delete, get, post};
 use axum::Router;
 use wxlike_discovery::clock::SystemClock;
@@ -76,13 +78,13 @@ impl DiscoveryMount {
 }
 
 /// 装配发现域路由。返回值由 `start_stack` 拆成路由 + 句柄。
-pub fn assemble(platform: &PlatformState) -> anyhow::Result<DiscoveryMount> {
-    let qr_key = signing_key(QR_SECRET_ENV);
+pub fn assemble(platform: &PlatformState, secrets: &AppSecrets) -> anyhow::Result<DiscoveryMount> {
+    let qr_key = signing_key(&secrets.qr_signing_key, QR_SECRET_ENV);
     let nonces = Arc::new(MemoryNonceStore::default());
     let codec = Arc::new(QrCodec::new(qr_key.clone()));
     let scanner = Arc::new(QrScanner::new(
         QrCodec::new(qr_key),
-        signing_key(PAYMENT_CONFIRM_ENV),
+        signing_key(&secrets.payment_confirm_key, PAYMENT_CONFIRM_ENV),
         deeplink_policy()?,
         Arc::clone(&nonces),
     ));
@@ -146,16 +148,15 @@ struct DiscoveryState {
 }
 
 /// 签名密钥：配了就用；没配用本次启动的随机密钥并留警告（只允许开发/CI）。
-fn signing_key(env: &str) -> Vec<u8> {
-    match crate::non_empty_env(env) {
-        Some(secret) => secret.into_bytes(),
-        None => {
-            tracing::warn!(
-                "{env} 未设置：发现域用本次启动的随机密钥签名，\
-                 重启即失效、多实例互不认（只允许开发/CI 走到这里）"
-            );
-            wxlike_platform::random_hex(SIGNING_KEY_BYTES).into_bytes()
-        }
+fn signing_key(secret: &str, env: &str) -> Vec<u8> {
+    if secret.is_empty() {
+        tracing::warn!(
+            "{env} 未设置：发现域用本次启动的随机密钥签名，\
+             重启即失效、多实例互不认（只允许开发/CI 走到这里）"
+        );
+        wxlike_platform::random_hex(SIGNING_KEY_BYTES).into_bytes()
+    } else {
+        secret.as_bytes().to_vec()
     }
 }
 

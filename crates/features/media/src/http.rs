@@ -9,12 +9,11 @@ use std::io::SeekFrom;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRef, Path, Query, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE, X_CONTENT_TYPE_OPTIONS,
 };
-use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -46,50 +45,52 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const RANGE_PREFIX: &str = "bytes=";
 pub const NO_STORE: &str = "private, no-store";
 
-/// Session verification is owned by G02. The composition root injects the real
-/// implementation; this crate only requires "bearer header -> user id".
-pub use wxlike_http_auth::{FnVerifier, SessionVerifier};
+use wxlike_api::{Audience as ApiAudience, AuthError, FnResolver, SessionInfo};
+/// 会话解析端口由 G02 组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；
+/// 本 crate 只要求"bearer 令牌 -> 可信用户主体"，不自行解析请求头。
+pub use wxlike_api::{SessionResolver, UserSession};
 
-/// Development verifier: one static bearer token for one user. Production must
-/// inject a real session verifier through [`MediaApp::new`].
+/// Development resolver: one static bearer token for one user. Production must
+/// inject a real session resolver through [`MediaApp::new`].
 pub struct StaticBearer {
     pub token: String,
     pub user_id: String,
 }
 
-impl SessionVerifier for StaticBearer {
-    fn verify(&self, headers: &HeaderMap) -> Option<String> {
-        let raw = headers.get("authorization")?.to_str().ok()?;
-        // 解析与平台/管理面共用一份（`wxlike_types::Bearer`）：以前这里自己
-        // 写 `strip_prefix("Bearer ")`，大小写敏感，于是合法的
-        // `Authorization: bearer abc` 直接当"没带凭据"。
-        let token = wxlike_types::Bearer::parse(raw)?.token();
+impl SessionResolver for StaticBearer {
+    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+        // 令牌已由共享的 `wxlike_api::bearer_token`（底层 `wxlike_types::Bearer`）
+        // 解析；这里只做常量时间比对，避免计时侧信道。
         if constant_time_eq(token.as_bytes(), self.token.as_bytes()) {
-            Some(self.user_id.clone())
+            Ok(Some(SessionInfo {
+                user_id: self.user_id.clone(),
+                audience: ApiAudience::User,
+            }))
         } else {
-            None
+            Ok(None)
         }
     }
 }
 
+#[derive(Clone)]
 pub struct AppState {
     pub service: Arc<MediaService>,
-    pub verifier: Arc<dyn SessionVerifier>,
-    pub broker: PlatformBroker,
+    pub resolver: Arc<dyn SessionResolver>,
+    pub broker: Arc<PlatformBroker>,
 }
 
 pub struct MediaApp {
-    state: Arc<AppState>,
+    state: AppState,
 }
 
 impl MediaApp {
-    pub fn new(service: Arc<MediaService>, verifier: Arc<dyn SessionVerifier>) -> Self {
+    pub fn new(service: Arc<MediaService>, resolver: Arc<dyn SessionResolver>) -> Self {
         Self {
-            state: Arc::new(AppState {
+            state: AppState {
                 service,
-                verifier,
-                broker: PlatformBroker::new(),
-            }),
+                resolver,
+                broker: Arc::new(PlatformBroker::new()),
+            },
         }
     }
 
@@ -131,20 +132,14 @@ impl MediaApp {
     }
 }
 
-pub struct Principal(pub String);
+/// 过渡别名：handler 签名仍写 `Principal`，底层是共享的 [`UserSession`] 提取器
+/// （经 `Arc<dyn SessionResolver>: FromRef<AppState>` 注入，受众固定 User）。
+pub type Principal = UserSession;
 
-impl FromRequestParts<Arc<AppState>> for Principal {
-    type Rejection = wxlike_api::ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &Arc<AppState>,
-    ) -> std::result::Result<Self, Self::Rejection> {
-        state
-            .verifier
-            .verify(&parts.headers)
-            .map(Principal)
-            .ok_or_else(|| MediaError::Unauthorized.into_api())
+/// 让共享提取器能从 media 的 `AppState` 取出注入的会话解析器。
+impl FromRef<AppState> for Arc<dyn SessionResolver> {
+    fn from_ref(state: &AppState) -> Self {
+        state.resolver.clone()
     }
 }
 
@@ -157,14 +152,14 @@ fn map<T>(result: MediaResult<T>) -> std::result::Result<Json<T>, wxlike_api::Ap
 }
 
 async fn capabilities(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     _auth: Principal,
 ) -> std::result::Result<Json<MediaCapabilities>, wxlike_api::ApiError> {
     Ok(Json(state.service.capabilities()))
 }
 
 async fn start_upload(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<UploadStart>,
 ) -> std::result::Result<(StatusCode, Json<UploadSession>), wxlike_api::ApiError> {
@@ -176,7 +171,7 @@ async fn start_upload(
 }
 
 async fn upload_status(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<UploadSession>, wxlike_api::ApiError> {
@@ -189,7 +184,7 @@ struct ChunkQuery {
 }
 
 async fn upload_chunk(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
     Query(query): Query<ChunkQuery>,
@@ -216,7 +211,7 @@ struct CompleteBody {
 }
 
 async fn complete_upload(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
     body: Json<CompleteBody>,
@@ -235,7 +230,7 @@ async fn complete_upload(
 }
 
 async fn cancel_upload(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<UploadSession>, wxlike_api::ApiError> {
@@ -243,7 +238,7 @@ async fn cancel_upload(
 }
 
 async fn authorize_download(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::access::SignedAccess>, wxlike_api::ApiError> {
@@ -256,7 +251,7 @@ struct EpochView {
 }
 
 async fn revoke_access(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<EpochView>, wxlike_api::ApiError> {
@@ -276,13 +271,13 @@ struct DownloadQuery {
 }
 
 async fn download(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<DownloadQuery>,
     headers: HeaderMap,
 ) -> std::result::Result<Response, wxlike_api::ApiError> {
     ids::validate_object_id(&id).map_err(map_err)?;
-    let caller = state.verifier.verify(&headers);
+    let caller = optional_user_caller(&state, &headers)?;
     let object = resolve_download(&state, &id, &query, caller.as_deref())?;
     let range = parse_range(
         headers.get(RANGE).and_then(|v| v.to_str().ok()),
@@ -291,6 +286,26 @@ async fn download(
     stream_object(&state, &object.object_id, object.size, &object.mime, range)
         .await
         .map_err(map_err)
+}
+
+/// download 是可选鉴权端点（签名下载链接 / 分享 token 可匿名访问）：
+/// - 无头/非法 Bearer、`Ok(None)`、Admin 受众 → `None`（匿名 caller，绝不降级成某个用户）；
+/// - resolver 后端故障 → 503，**不**降级成匿名（fail-closed：存储/会话故障时不能把
+///   私有对象当公开分享放行）。
+fn optional_user_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> std::result::Result<Option<String>, wxlike_api::ApiError> {
+    let Some(token) = wxlike_api::bearer_token(headers) else {
+        return Ok(None);
+    };
+    match state.resolver.resolve(token) {
+        Ok(Some(info)) if info.audience == ApiAudience::User => Ok(Some(info.user_id)),
+        Ok(_) => Ok(None),
+        Err(AuthError::Backend(_)) => Err(wxlike_api::ApiError::unavailable(
+            "AUTH_BACKEND_UNAVAILABLE",
+        )),
+    }
 }
 
 fn resolve_download(
@@ -405,7 +420,7 @@ async fn stream_object(
 }
 
 async fn list_files(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Query(query): Query<FileListQuery>,
 ) -> std::result::Result<Json<FilePage>, wxlike_api::ApiError> {
@@ -421,7 +436,7 @@ struct FilePatch {
 }
 
 async fn patch_file(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
     body: Json<FilePatch>,
@@ -435,7 +450,7 @@ async fn patch_file(
 }
 
 async fn trash_file(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
@@ -444,7 +459,7 @@ async fn trash_file(
 }
 
 async fn restore_file(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
@@ -453,7 +468,7 @@ async fn restore_file(
 }
 
 async fn purge_file(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
@@ -470,7 +485,7 @@ struct ShareBody {
 }
 
 async fn create_share(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
     body: Json<ShareBody>,
@@ -484,7 +499,7 @@ async fn create_share(
 }
 
 async fn revoke_share(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
@@ -499,7 +514,7 @@ struct JobBody {
 }
 
 async fn submit_job(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<JobBody>,
 ) -> std::result::Result<(StatusCode, Json<crate::processing::JobView>), wxlike_api::ApiError> {
@@ -511,7 +526,7 @@ async fn submit_job(
 }
 
 async fn job_status(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::processing::JobView>, wxlike_api::ApiError> {
@@ -519,7 +534,7 @@ async fn job_status(
 }
 
 async fn cancel_job(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::processing::JobView>, wxlike_api::ApiError> {
@@ -534,7 +549,7 @@ struct ExportBody {
 }
 
 async fn export_backup(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<ExportBody>,
 ) -> std::result::Result<(StatusCode, Json<BackupSummary>), wxlike_api::ApiError> {
@@ -549,7 +564,7 @@ async fn export_backup(
 /// ADR-28 (#122): the plan walks every owned object with store stats and the
 /// snapshot port — blocking work that must never run on the async runtime.
 async fn plan_backup(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<ExportBody>,
 ) -> std::result::Result<Json<BackupPlan>, wxlike_api::ApiError> {
@@ -568,7 +583,7 @@ async fn plan_backup(
 /// ADR-28 (#122): rollback is multi-statement SQL plus physical GC; offload
 /// it to the blocking pool like every other durable media mutation here.
 async fn rollback_backup(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<RollbackOutcome>, wxlike_api::ApiError> {
@@ -582,7 +597,7 @@ async fn rollback_backup(
 }
 
 async fn download_backup(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Response, wxlike_api::ApiError> {
@@ -611,7 +626,7 @@ struct BackupObjectBody {
 }
 
 async fn verify_backup(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<BackupObjectBody>,
 ) -> std::result::Result<Json<BackupSummary>, wxlike_api::ApiError> {
@@ -634,7 +649,7 @@ struct ImportBody {
 }
 
 async fn import_backup(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<ImportBody>,
 ) -> std::result::Result<Json<ImportOutcome>, wxlike_api::ApiError> {
@@ -658,7 +673,7 @@ struct KeysBody {
 }
 
 async fn restore_backup_keys(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
     body: Json<KeysBody>,
@@ -694,7 +709,7 @@ struct CachePlanBody {
 }
 
 async fn cache_plan(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<CachePlanBody>,
 ) -> std::result::Result<Json<CachePlan>, wxlike_api::ApiError> {
@@ -719,7 +734,7 @@ struct CacheExecute {
 }
 
 async fn cache_execute(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<CachePlan>,
 ) -> std::result::Result<Json<CacheExecute>, wxlike_api::ApiError> {
@@ -744,7 +759,7 @@ struct PlatformQuery {
 }
 
 async fn platform_capabilities(
-    State(_state): State<Arc<AppState>>,
+    State(_state): State<AppState>,
     _auth: Principal,
     Query(query): Query<PlatformQuery>,
 ) -> std::result::Result<Json<PlatformCapabilities>, wxlike_api::ApiError> {
@@ -759,7 +774,7 @@ struct PlatformBody {
 }
 
 async fn platform_request(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     auth: Principal,
     body: Json<PlatformBody>,
 ) -> std::result::Result<Json<PlatformResult>, wxlike_api::ApiError> {
@@ -776,21 +791,22 @@ struct Indicator {
     active: bool,
 }
 
-async fn audio_indicator(State(state): State<Arc<AppState>>, _auth: Principal) -> Json<Indicator> {
+async fn audio_indicator(State(state): State<AppState>, _auth: Principal) -> Json<Indicator> {
     Json(Indicator {
         active: state.broker.indicator_active(),
     })
 }
 
-/// Fixture map shared by the HTTP tests: token -> user id.
-pub fn fixture_verifier(tokens: &[(&str, &str)]) -> Arc<dyn SessionVerifier> {
+/// Fixture map shared by the HTTP tests: token -> user id（固定 User 受众）。
+pub fn fixture_resolver(tokens: &[(&str, &str)]) -> Arc<dyn SessionResolver> {
     let map: HashMap<String, String> = tokens
         .iter()
         .map(|(token, user)| ((*token).to_string(), (*user).to_string()))
         .collect();
-    Arc::new(FnVerifier(move |headers: &HeaderMap| {
-        let raw = headers.get("authorization")?.to_str().ok()?;
-        let token = wxlike_types::Bearer::parse(raw)?.token();
-        map.get(token).cloned()
+    Arc::new(FnResolver(move |token: &str| {
+        Ok(map.get(token).map(|user_id| SessionInfo {
+            user_id: user_id.clone(),
+            audience: ApiAudience::User,
+        }))
     }))
 }

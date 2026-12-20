@@ -8,7 +8,8 @@ use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use tower::ServiceExt as _;
-use wxlike_media::http::{fixture_verifier, MediaApp};
+use wxlike_api::{AuthError, FnResolver};
+use wxlike_media::http::{fixture_resolver, MediaApp};
 use wxlike_media::*;
 
 struct Port;
@@ -28,7 +29,7 @@ fn service(root: &std::path::Path) -> Arc<MediaService> {
 fn app(service: Arc<MediaService>) -> Router {
     MediaApp::new(
         service,
-        fixture_verifier(&[("tok-a", "u1"), ("tok-b", "u2")]),
+        fixture_resolver(&[("tok-a", "u1"), ("tok-b", "u2")]),
     )
     .router()
 }
@@ -540,4 +541,39 @@ async fn http_backup_plan_and_rollback_contract() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // 对象仍在（回滚被拒后不得有物理副作用）。
     assert!(service.authorize_read("u1", &done.object_id).is_ok());
+}
+
+/// #680：download 的可选会话解析必须 fail-closed——resolver 后端故障时返回 503，
+/// 绝不能折叠成匿名 caller（否则存储故障下私有对象可能按公开分享放行）。
+#[tokio::test]
+async fn http_download_backend_error_is_503_not_anonymous() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let resolver: Arc<dyn wxlike_api::SessionResolver> = Arc::new(FnResolver(|_: &str| {
+        Err::<Option<wxlike_api::SessionInfo>, AuthError>(AuthError::Backend(
+            "sqlite disk I/O failure".to_owned(),
+        ))
+    }));
+    let app = MediaApp::new(service, resolver).router();
+    let object_id = ids::sha256_hex(b"private-object");
+    let (status, _, body) = send(
+        &app,
+        authed(
+            "GET",
+            &format!("/api/v1/objects/{object_id}"),
+            "tok-a",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body:?}");
+    let rendered = String::from_utf8_lossy(&body);
+    assert!(
+        !rendered.contains("sqlite"),
+        "不得回显后端内部错误: {rendered}"
+    );
+    assert!(
+        !rendered.contains("disk I/O"),
+        "不得回显后端内部错误: {rendered}"
+    );
 }
