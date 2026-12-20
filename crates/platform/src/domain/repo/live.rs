@@ -18,18 +18,33 @@ pub(in crate::domain) struct LiveSessionRef {
     pub host: String,
 }
 
+/// 推流鉴权定位到的活跃会话：公开 channel id 与会话状态。
+///
+/// `/api/live/ingest/authorize` 的 body 只有 `{stream_key, token}`，平台必须凭
+/// 私有 stream_key 从会话行反查公开 channel_id，才能按 `channel|stream_key|exp`
+/// 校验 HMAC（#669 HIGH #4 频道绑定）。
+pub(in crate::domain) struct LiveStreamAuth {
+    pub channel_id: String,
+    pub state: String,
+}
+
 pub(in crate::domain) fn live_state_for_stream(
     c: &StorageConnection<'_>,
     stream_key: &str,
-) -> Result<Option<String>> {
-    let state = c
+) -> Result<Option<LiveStreamAuth>> {
+    let row = c
         .query_row(
-            "SELECT state FROM live_sessions WHERE stream_key = ?1 ORDER BY started_at DESC LIMIT 1",
+            "SELECT channel_id, state FROM live_sessions WHERE stream_key = ?1 ORDER BY started_at DESC LIMIT 1",
             params![stream_key],
-            |r| r.get(0),
+            |r| {
+                Ok(LiveStreamAuth {
+                    channel_id: r.get(0)?,
+                    state: r.get(1)?,
+                })
+            },
         )
         .optional()?;
-    Ok(state)
+    Ok(row)
 }
 
 pub(in crate::domain) fn active_session_exists(

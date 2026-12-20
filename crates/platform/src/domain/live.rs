@@ -10,9 +10,10 @@
 //! # 推流凭据
 //!
 //! RTMP 的 `on_publish` 回调必须能独立验证"这把流密钥现在还有效"，因此凭据
-//! 是自包含的：`<exp_ms>.<hmac_sha256(secret, stream_key|exp)>`。验证不查库
-//! （避免 ingest 节点依赖数据库），过期即失效；停播后再推流由 `verify_ingest`
-//! 的会话状态检查拒绝。
+//! 是自包含的：`<exp_ms>.<hmac_sha256(secret, channel|stream_key|exp)>`。
+//! 验证不查库（避免 ingest 节点依赖数据库），过期即失效；签名同时绑定公开
+//! channel 与私有 stream_key，A 频道签发的凭据不能拿去推 B 频道（#669 HIGH #4）。
+//! 停播后再推流由 `verify_ingest` 的会话状态检查拒绝。
 //!
 //! # 观众与弹幕
 //!
@@ -78,12 +79,16 @@ impl Platform {
         self.options().live_ingest_secret.as_str()
     }
 
-    fn sign_ingest(&self, stream_key: &str, exp_ms: u64) -> String {
+    /// 签名载荷：`channel|stream_key|exp_ms`。channel 是公开频道 id，把它纳入
+    /// HMAC 才能把凭据绑定到具体频道，防止 A 频道 token 被拿去推 B 频道。
+    fn sign_ingest(&self, channel: &str, stream_key: &str, exp_ms: u64) -> String {
         let mut mac = match HmacSha256::new_from_slice(self.live_secret().as_bytes()) {
             Ok(mac) => mac,
             // HMAC 接受任意长度密钥；不可达错误按空签名 fail-closed。
             Err(_) => return String::new(),
         };
+        mac.update(channel.as_bytes());
+        mac.update(b"|");
         mac.update(stream_key.as_bytes());
         mac.update(b"|");
         mac.update(exp_ms.to_string().as_bytes());
@@ -91,28 +96,33 @@ impl Platform {
     }
 
     /// 自包含推流凭据：`<exp_ms>.<sig>`。ingest 节点只需共享 secret。
-    pub(crate) fn ingest_token(&self, stream_key: &str, ttl_ms: u64) -> String {
+    pub(crate) fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String {
         let exp = wxlike_core::types::now_ms().saturating_add(ttl_ms);
-        format!("{exp}.{}", self.sign_ingest(stream_key, exp))
+        format!("{exp}.{}", self.sign_ingest(channel, stream_key, exp))
     }
 
-    /// 校验推流凭据：签名 + 有效期 + 会话仍在直播。
+    /// 校验推流凭据：签名（绑定 channel+stream_key）+ 有效期 + 会话仍在直播。
+    ///
+    /// 对外 body 形状保持 `{stream_key, token}`（无 channel 字段）：平台凭私有
+    /// stream_key 从当前活跃会话反查公开 channel_id，再按 `channel|stream_key|exp`
+    /// 验签；会话不存在或已停播一律 Forbidden，不绕过 live 状态检查。
     pub(crate) fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()> {
         let (exp_s, sig) = token.split_once('.').ok_or(PlatformError::Forbidden)?;
         let exp: u64 = exp_s.parse().map_err(|_| PlatformError::Forbidden)?;
         if now_ms > exp {
             return Err(PlatformError::Forbidden);
         }
-        let expected = self.sign_ingest(stream_key, exp);
+        // 会话状态 + 公开 channel：停播后的凭据即使未过期也不能推流。
+        let c = self.db().acquire();
+        let session = live_state_for_stream(&c, stream_key)?.ok_or(PlatformError::Forbidden)?;
+        if session.state != "live" {
+            return Err(PlatformError::Forbidden);
+        }
+        let expected = self.sign_ingest(&session.channel_id, stream_key, exp);
         if !constant_time_eq(sig.as_bytes(), expected.as_bytes()) {
             return Err(PlatformError::Forbidden);
         }
-        // 会话状态：停播后的凭据即使未过期也不能推流
-        let c = self.db().acquire();
-        match live_state_for_stream(&c, stream_key)?.as_deref() {
-            Some("live") => Ok(()),
-            _ => Err(PlatformError::Forbidden),
-        }
+        Ok(())
     }
 
     /// 开播：频道必须是 `live` 类型，且调用者是社群管理员/群主（合同 §3.4）。
@@ -384,7 +394,13 @@ mod security_tests {
 
         let state = p.live_state(&channel, &viewer).unwrap();
         assert!(state.live);
-        assert!(state.hls_url.contains("/index.m3u8"));
+        // 与 video 边缘 `wxlike_video::live_url(channel)` 逐字一致（跨 crate 无法
+        // 直接依赖，各自单测断言同一字面量契约，见 issue #669 HIGH #4）。
+        assert_eq!(
+            state.hls_url,
+            format!("/live/{channel}/index.m3u8"),
+            "观众 HLS 播放标识必须是公开频道 id"
+        );
         assert!(
             !state.hls_url.contains(&session.stream_key),
             "观众可见 HLS URL 不得包含推流密钥 stream_key"

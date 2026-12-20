@@ -19,7 +19,7 @@ cargo test -p wxlike-video -- --ignored # 真 ffmpeg
 | `tests/media_range.rs` | 7 | — | `Range` 三种形式、垃圾/不可满足、200/206/416/404、`read_range` 短读要报错 |
 | `tests/ladder_rules.rs` | 5 | — | 阶梯只降不升、master 清单格式与升序、按码率选流、档位目录/分片名校验 |
 | `tests/playback_stats.rs` | 2 | — | 观看上报校验、聚合、完成度封顶、名单门、选流路由 |
-| `tests/live_rules.rs` | 5 | — | 窗口裁剪与序号、滚动清单、重推拒绝、`live_url` 与平台同形、凭据签名/过期/篡改 |
+| `tests/live_rules.rs` | 6 | — | 窗口裁剪与序号、滚动清单、重推拒绝、`live_url` 与平台同形、清单不泄漏 stream_key、channel/stream_key 路径校验、凭据签名/过期/篡改、跨频道绑定拒绝 |
 | `tests/live_hls.rs` | 1 | — | HTTP 面：503（没配密钥）→ 授权 → 推片 → 清单 → 停播 → 409 → 配置错误不静默 |
 | `tests/jobs_queue.rs` | 16 | — | 退避表、幂等入队、领取 CAS、卡死重领、失败/终态/人工重试、回调四类结论、HTTP 面 |
 | `tests/video_ingest.rs`（原有） | 4 | 4 | 探针解析、id 校验、真转码、多档阶梯、HTTP 播放闭环、坏字节不留半成品 |
@@ -151,25 +151,30 @@ $ POST /api/video/jobs 同一份字节          → HTTP 200（不是 202），n
 ## 6. E2 · 直播接入
 
 服务端口 `WXLIKE_LIVE_INGEST_SECRET` 与平台共用同一个 env（`server/src/lib.rs:103`）。
-目录约定：`{video_root}/live/{stream_key}/`，播放地址 `/live/{stream_key}/index.m3u8`
+目录约定：`{video_root}/live/{channel}/`，观众播放地址 `/live/{channel}/index.m3u8`
 = 平台 `live_state().hls_url` 的拼法（`live_rules.rs` 里有断言这两处一致）。
+`channel` 是公开频道 id；私有推流密钥 `stream_key` 只在推流/停播时经
+`x-wxlike-stream-key` 请求头传递。HMAC 载荷为 `channel|stream_key|exp`，
+同时绑定路径频道与请求头密钥：A 频道签发的 token 不能推到 B 频道路径（401 且
+不落盘）；`stream_key` 绝不进观众 URL/清单/回执。
 
 ```console
-# 凭据门
-$ PUT /live/<key>/segment/seg_000.ts（没带凭据）        → 401
-$ PUT /live/<key>/segment/seg_000.ts（错签名/过期）      → 401
+# 凭据门（路径段是公开 channel；stream_key 走请求头）
+$ PUT /live/<channel>/segment/seg_000.ts（没带 stream_key 头/token） → 401
+$ PUT /live/<channel>/segment/seg_000.ts（错签名/过期/头与 token 不匹配） → 401
+$ PUT /live/<channel-B>/segment/seg_000.ts（用 channel-A 的合法 token+key） → 401，B 频道目录不落盘
 $ 没配 WXLIKE_LIVE_INGEST_SECRET 时 PUT                  → 503（拒绝一切推流，无 dev 默认密钥）
-$ GET /live/<key>/index.m3u8（没有会话）                 → 404 {"error":"no live session"}
+$ GET /live/<channel>/index.m3u8（没有会话）              → 404 {"error":"no live session"}
 $ GET /live/..%2f..%2fetc/index.m3u8                    → 404（先校验再拼路径）
 
 # 接入节点（wxlike-live-ingest，12 秒真源，2 秒一片）
-$ wxlike-live-ingest --source live_src.mp4 --stream-key <key> --token <exp>.<hmac> \
+$ wxlike-live-ingest --source live_src.mp4 --channel <channel> --stream-key <key> --token <exp>.<hmac> \
       --server http://127.0.0.1:18099 --segment-seconds 2
-接入节点启动: …  切片=2s
+接入节点启动: …  切片=2s（推流/停播请求带 x-wxlike-stream-key 头）
 已通知服务端停播（清单已写 #EXT-X-ENDLIST）
 正常收尾，共推送 6 片                       退出码 0
 
-$ GET /live/<key>/index.m3u8
+$ GET /live/<channel>/index.m3u8
 #EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:3
@@ -180,7 +185,7 @@ seg_00000.ts
 #EXT-X-ENDLIST
 
 $ PUT 重推最后一片                                        → 409，清单行数不变（6）
-$ ffprobe <video_root>/live/<key>/index.m3u8             → format: hls  duration: 12.395  streams: 2
+$ ffprobe <video_root>/live/<channel>/index.m3u8         → format: hls  duration: 12.395  streams: 2
                                                            （样片 12s：清单与分片自洽，能播）
 ```
 
@@ -199,9 +204,9 @@ $ ffprobe <video_root>/live/<key>/index.m3u8             → format: hls  durati
 
 | 卡 | 条目 | 为什么这里跑不了 | 怎么验 |
 |---|---|---|---|
-| E2 | **OBS 推 RTMP → 浏览器 HLS 播放 30 秒不卡** | 需要 GUI 的 OBS 与一次真实推流；本仓库不含 RTMP 终止节点（ADR-21） | OBS 自定义服务 `rtmp://<ingest-host>:1935/live/<key>` → 外部 Xiu/ffmpeg 终止 → `wxlike-live-ingest --source rtmp://…/live/<key>` → 浏览器拉 `/live/<key>/index.m3u8`（hls.js）。30 秒内 `#EXT-X-MEDIA-SEQUENCE` 必须单调递增、无 404 分片 |
+| E2 | **OBS 推 RTMP → 浏览器 HLS 播放 30 秒不卡** | 需要 GUI 的 OBS 与一次真实推流；本仓库不含 RTMP 终止节点（ADR-21） | OBS 自定义服务 `rtmp://<ingest-host>:1935/live/<stream-key>`（私有推流凭据）→ 外部 Xiu/ffmpeg 终止 → `wxlike-live-ingest --source rtmp://…/live/<stream-key> --channel <channel> --stream-key <stream-key>` → 浏览器拉公开地址 `/live/<channel>/index.m3u8`（hls.js）。30 秒内 `#EXT-X-MEDIA-SEQUENCE` 必须单调递增、无 404 分片 |
 | E2 | 接入节点断流重连 / 中途观众加入 | 需要真实网络与持续推流 | 拔网线 10s 再接：`window.json` 序号不回退；新观众从清单第一片起播 |
-| E2 | `live_ingest_secret` 与平台签发凭据**互认** | 需要跑平台库 + `POST /api/live/{channel}/start` 拿真 token | 开播拿 `ingest_token` → 直接喂给 `wxlike-live-ingest`。签名方案与 `crates/platform/src/live.rs::sign_ingest` 逐字一致，`live_rules.rs` 只证同形，不证跨 crate 互认（要改 platform 才能测，越界） |
+| E2 | `live_ingest_secret` 与平台签发凭据**互认** | 需要跑平台库 + `POST /api/live/{channel}/start` 拿真 token | 开播拿 `ingest_token(channel, stream_key, ttl)` → 直接喂给 `wxlike-live-ingest`。两侧签名同为 `hmac(secret, channel|stream_key|exp)`：video 侧 `live_rules.rs` / `live_channel_contract.rs` 证边缘验签与跨频道拒绝，platform 侧 `tests/p5_live.rs::ingest_token_binds_channel_to_active_session` 证平台按活跃会话反查 channel 验签；真实服务端到端互认仍需联调 |
 | E3 | 生产并发下的转码排队（多路同时上传） | 单机 CPU 就是瓶颈 | `JOBS_PER_ROUND=1` 串行是有意的；要并发按 Q7 给 video-service 单独开进程 |
 | E3 | 回调端点落在平台 | `crates/platform/src/lib.rs` 是热点文件，Zone E 不许改 | §8 第 2 条给了现成的接入方式 |
 | 全部 | `cd ui && npx tsc --noEmit` | 这个 worktree 没有 `ui/node_modules`（不越界装依赖、不碰 ui） | 本卡零 UI 改动；集成方在 main 上跑即可 |
@@ -218,8 +223,10 @@ $ ffprobe <video_root>/live/<key>/index.m3u8             → format: hls  durati
      `throttled 不烧次数` → `crates/video/src/jobs.rs`（同仓库参照重写，两处偏离写在模块头）。
    - **本仓库 `crates/platform/src/media.rs`**：`Range` 解析与 206/416/Accept-Ranges 语义
      → `crates/video/src/range.rs`。日后应统一到 `crates/core`，删掉其中一份。
-   - **本仓库 `crates/platform/src/live.rs`**：自包含推流凭据 `<exp>.<hmac(stream_key|exp)>`
-     与 `constant_time_eq` → `crates/video/src/live.rs`（差别：打包器侧**不查库**）。
+   - **本仓库 `crates/platform/src/domain/live.rs`**：自包含推流凭据
+     `<exp>.<hmac(channel|stream_key|exp)>` 与 `constant_time_eq`
+     → `crates/video/src/live.rs`（差别：打包器侧**不查库**；平台侧 `verify_ingest`
+     凭 stream_key 从活跃会话反查 channel 并校验 live 状态）。
    - **本仓库 `crates/ledger`**：append-only 事件 + 重放聚合 → `crates/video/src/stats.rs`。
    ```
 

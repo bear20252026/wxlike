@@ -46,14 +46,17 @@ pub use jobs::{
     MAX_DELAY_MS, MAX_ERROR_CHARS, MAX_JOB_ATTEMPTS, STALE_RUNNING_MS, WORKER_POLL,
 };
 pub use live::{
-    check_live_segment_name, check_stream_key, ingest_secret_from_env, ingest_token, live_playlist,
-    live_url, playlist_of, sign_ingest, verify_ingest_token, LiveSegment, LiveWindow,
-    LIVE_DEFAULT_WINDOW, LIVE_MAX_WINDOW, LIVE_SECRET_ENV, LIVE_SEGMENT_MAX_BYTES,
-    LIVE_SEGMENT_MAX_BYTES_ENV, LIVE_SEGMENT_MS_HEADER, LIVE_TARGET_MS, LIVE_TOKEN_HEADER,
-    LIVE_WINDOW_ENV,
+    check_channel_id, check_live_segment_name, check_stream_key, ingest_secret_from_env,
+    ingest_token, live_playlist, live_url, playlist_of, sign_ingest, verify_ingest_token,
+    LiveSegment, LiveWindow, LIVE_DEFAULT_WINDOW, LIVE_MAX_WINDOW, LIVE_SECRET_ENV,
+    LIVE_SEGMENT_MAX_BYTES, LIVE_SEGMENT_MAX_BYTES_ENV, LIVE_SEGMENT_MS_HEADER,
+    LIVE_STREAM_KEY_HEADER, LIVE_TARGET_MS, LIVE_TOKEN_HEADER, LIVE_WINDOW_ENV,
 };
 pub use policy::{CallbackPolicy, VideoAuth, VideoPolicy};
-pub use range::{parse_range, read_range, serve_range, ByteRange, Served};
+pub use range::{
+    parse_range, read_range, serve_range, ByteRange, Served, MAX_RANGE_READ_BYTES,
+    STREAM_CHUNK_BYTES,
+};
 pub use stats::{
     ViewerWatch, WatchError, WatchEvent, WatchEventRecord, WatchStats, DEFAULT_VIEWER_PAGE,
     MAX_EVENT_ID_CHARS, MAX_VIEWER_PAGE, MAX_WATCHED_MS, MAX_WATCH_ID_CHARS, STATS_TOKEN_ENV,

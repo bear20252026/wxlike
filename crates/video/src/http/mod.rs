@@ -269,15 +269,14 @@ async fn thumb(
 /// 阻塞文件响应统一走这里（206/416/404 的判定在 `range` 模块）。
 ///
 /// 点播与直播的分片/清单共用这一条：两份 Range 实现必然漂移，而漂移的代价是
-/// 某一类客户端拖不动进度条。
+/// 某一类客户端拖不动进度条。`range::respond_with_range` 内部用分块流响应，
+/// 不再把整文件读进内存，因此这里直接 `.await`，无需 `spawn_blocking`。
 pub(crate) async fn serve_file(
     path: PathBuf,
     content_type: &'static str,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    tokio::task::spawn_blocking(move || range::respond_with_range(&path, content_type, &headers))
-        .await
-        .unwrap_or_else(|err| panic_as_internal(err).into_response())
+    range::respond_with_range(&path, content_type, &headers).await
 }
 
 /// 选流（Track B 的"按码率选流"）：规则写在 Rust 里，三端才可能选到同一档。

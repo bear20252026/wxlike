@@ -12,11 +12,13 @@ use axum::http::{Request, StatusCode};
 use support::{cut_ts_segments, make_sample_video, probe_seconds, require_tools, temp_root};
 use tower::ServiceExt as _;
 use wxlike_video::{
-    ingest_token, live_url, routes, VideoState, VideoStore, LIVE_SECRET_ENV, LIVE_TOKEN_HEADER,
-    LIVE_WINDOW_ENV,
+    ingest_token, live_url, routes, VideoState, VideoStore, LIVE_SECRET_ENV,
+    LIVE_STREAM_KEY_HEADER, LIVE_TOKEN_HEADER, LIVE_WINDOW_ENV,
 };
 
-const KEY: &str = "cafebabecafebabecafebabe";
+/// 公开频道 id（路由/目录）；私有推流密钥经请求头传递。
+const CHANNEL: &str = "cafebabecafebabecafebabe";
+const STREAM_KEY: &str = "deadbeefdeadbeefdeadbeef";
 const SECRET: &str = "e2e-live-secret";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -40,7 +42,7 @@ async fn real_ts_segments_produce_a_playable_hls_window() {
         store: store.clone(),
     });
     let exp = wxlike_core::types::now_ms() + 10 * 60_000;
-    let token = ingest_token(SECRET, KEY, exp);
+    let token = ingest_token(SECRET, CHANNEL, STREAM_KEY, exp);
 
     let mut pushed = 0usize;
     for (i, path) in segments.iter().enumerate() {
@@ -54,7 +56,8 @@ async fn real_ts_segments_produce_a_playable_hls_window() {
             .oneshot(
                 Request::builder()
                     .method("PUT")
-                    .uri(format!("/live/{KEY}/segment/{name}"))
+                    .uri(format!("/live/{CHANNEL}/segment/{name}"))
+                    .header(LIVE_STREAM_KEY_HEADER, STREAM_KEY)
                     .header(LIVE_TOKEN_HEADER, token.as_str())
                     .header("x-wxlike-segment-duration-ms", duration_ms.to_string())
                     .body(Body::from(bytes))
@@ -71,7 +74,7 @@ async fn real_ts_segments_produce_a_playable_hls_window() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(live_url(KEY))
+                .uri(live_url(CHANNEL))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -125,7 +128,7 @@ async fn real_ts_segments_produce_a_playable_hls_window() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/live/{KEY}/segment/seg_000.ts"))
+                .uri(format!("/live/{CHANNEL}/segment/seg_000.ts"))
                 .header("range", "bytes=0-3")
                 .body(Body::empty())
                 .unwrap(),
@@ -134,7 +137,7 @@ async fn real_ts_segments_produce_a_playable_hls_window() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
 
-    let bundle = store.live_dir(KEY);
+    let bundle = store.live_dir(CHANNEL);
 
     // 停播：观众手里那份能播到底
     let res = app
@@ -142,7 +145,8 @@ async fn real_ts_segments_produce_a_playable_hls_window() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/live/{KEY}/stop"))
+                .uri(format!("/live/{CHANNEL}/stop"))
+                .header(LIVE_STREAM_KEY_HEADER, STREAM_KEY)
                 .header(LIVE_TOKEN_HEADER, token.as_str())
                 .body(Body::empty())
                 .unwrap(),
@@ -153,7 +157,7 @@ async fn real_ts_segments_produce_a_playable_hls_window() {
     let res = app
         .oneshot(
             Request::builder()
-                .uri(live_url(KEY))
+                .uri(live_url(CHANNEL))
                 .body(Body::empty())
                 .unwrap(),
         )

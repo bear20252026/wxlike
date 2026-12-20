@@ -362,28 +362,29 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         let embedded = Ipv4Addr::new(oct[2], oct[3], oct[4], oct[5]);
         return is_public_v4(embedded);
     }
-    // NAT64 知名前缀 64:ff9b::/96 与本地前缀 64:ff9b:1::/48：低 32 位是被翻译的
-    // IPv4 目的地址；只校验外层 v6 会把 64:ff9b::7f00:1（=127.0.0.1）当成公网。
-    if seg[0] == 0x0064
-        && seg[1] == 0xff9b
-        && seg[3] == 0x0000
-        && (seg[2] == 0x0000 || seg[2] == 0x0001)
-    {
+    // NAT64 知名前缀 64:ff9b::/96：低 32 位是被翻译的 IPv4 目的地址；只校验外层
+    // v6 会把 64:ff9b::7f00:1（=127.0.0.1）当成公网。按内嵌 v4 判。
+    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0000 && seg[3] == 0x0000 {
         let embedded = Ipv4Addr::new(oct[12], oct[13], oct[14], oct[15]);
         return is_public_v4(embedded);
+    }
+    // NAT64 本地前缀 64:ff9b:1::/48（RFC 8215）：内嵌 IPv4 的位置不固定（可能落在
+    // 任意 16 位段，如 64:ff9b:1:1::7f00:1），无法可靠解析末 32 位；本地用途前缀
+    // 绝不能作为公网回调目的，整体拒绝（最安全，不做内嵌猜测）。
+    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001 {
+        return false;
     }
     // Teredo（2001:0000::/32）是可封装私网/回环的过渡隧道，不是直接公网单播，
     // 整体拒绝（其 server/client 内嵌 IPv4 也不应被当作公网目的）。
     if seg[0] == 0x2001 && seg[1] == 0x0000 {
         return false;
     }
-    // ISATAP：接口标识形如 0000:5efe:a.b.c.d（或 0000:0000:5efe:a.b.c.d），
-    // 末 32 位内嵌 IPv4，按内嵌地址判。
-    if (seg[4] == 0x0000 && seg[5] == 0x5efe)
-        || (seg[4] == 0x0000 && seg[5] == 0x0000 && seg[6] == 0x5efe)
-    {
-        let embedded = Ipv4Addr::new(oct[12], oct[13], oct[14], oct[15]);
-        return is_public_v4(embedded);
+    // ISATAP（RFC 5214）过渡隧道：IID 形如 0000:5efe:a.b.c.d / 0200:5efe:a.b.c.d，
+    // 也可能以 0000:0000:5efe 出现在 seg[4..6]，或占据 0200:5efe::/32 前缀位置。
+    // 它可封装私网/回环 IPv4，变体多且内嵌位置不一，整体拒绝（不按内嵌 v4 放行，
+    // 避免漏掉 0200:5efe 等前缀变体）。
+    if is_isatap(seg) {
+        return false;
     }
     !(ip.is_loopback()
         || ip.is_unspecified()
@@ -392,6 +393,24 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         || (seg[0] & 0xfe00) == 0xfc00
         // link-local fe80::/10
         || (seg[0] & 0xffc0) == 0xfe80)
+}
+
+/// 识别 ISATAP 过渡隧道地址（RFC 5214）。
+///
+/// 标记可能出现在两处：
+/// * 前缀位置 `0200:5efe::/32`（`seg[0]==0x0200 && seg[1]==0x5efe`）；
+/// * 接口标识位置 `seg[4..6]`：`0000:5efe`、`0200:5efe` 或 48 位的
+///   `0000:0000:5efe`。
+///
+/// 命中即视为非公网目的（调用方整体拒绝），不尝试解析内嵌 IPv4——ISATAP 的
+/// 内嵌地址位置随前缀长度变化，逐变体解析容易漏判。
+fn is_isatap(seg: [u16; 8]) -> bool {
+    if seg[0] == 0x0200 && seg[1] == 0x5efe {
+        return true;
+    }
+    (seg[4] == 0x0000 && seg[5] == 0x5efe)
+        || (seg[4] == 0x0200 && seg[5] == 0x5efe)
+        || (seg[4] == 0x0000 && seg[5] == 0x0000 && seg[6] == 0x5efe)
 }
 
 #[cfg(test)]
@@ -444,24 +463,38 @@ mod tests {
             "64:ff9b::7f00:1",
             "64:ff9b::a9fe:1",
             "64:ff9b::a00:1",
-            // NAT64 本地前缀 64:ff9b:1::/48
+            // NAT64 本地前缀 64:ff9b:1::/48：整体拒绝（内嵌位置不固定，不做猜测）
+            "64:ff9b:1::1",
             "64:ff9b:1::7f00:1",
+            "64:ff9b:1:1::7f00:1",
+            "64:ff9b:1:1::a00:1",
             // 6to4 2002::/16 内嵌 127.0.0.1 / 10.0.0.1
             "2002:7f00:1::",
             "2002:a00:1::",
             // Teredo 2001:0000::/32 整体拒绝（可封装私网）
             "2001:0:7f00:1::",
             "2001:0:a00:1::",
-            // ISATAP 接口标识内嵌回环
+            // ISATAP 接口标识内嵌回环（0000:5efe / 0200:5efe / 0000:0000:5efe）
             "2001:db8::5efe:7f00:1",
+            "2001:db8::200:5efe:7f00:1",
+            "2001:db8::0:5efe:7f00:1",
+            "::5efe:127.0.0.1",
+            // ISATAP 前缀位置 0200:5efe::/32（任务给定 0200:5efe:7f00:1 的合法展开）
+            "0200:5efe::7f00:1",
         ] {
             let ip: IpAddr = ip.parse().unwrap();
             assert!(ensure_public(ip).is_err(), "过渡地址 {ip} 必须被拒绝");
         }
-        // 内嵌的是公网 IPv4 时，NAT64/6to4 不应被误杀。
-        for ip in ["64:ff9b::101:101", "64:ff9b:1::101:101", "2002:101:101::"] {
+        // 内嵌的是公网 IPv4 时，NAT64 知名前缀 /96 与 6to4 不应被误杀；
+        // 注意 64:ff9b:1::/48 本地前缀已整体拒绝，不在放行列表里。
+        for ip in [
+            "64:ff9b::101:101",
+            "2002:101:101::",
+            "2606:4700:4700::1111",
+            "2400:3200::1",
+        ] {
             let ip: IpAddr = ip.parse().unwrap();
-            assert!(ensure_public(ip).is_ok(), "公网内嵌地址 {ip} 应当放行");
+            assert!(ensure_public(ip).is_ok(), "公网地址 {ip} 应当放行");
         }
     }
 

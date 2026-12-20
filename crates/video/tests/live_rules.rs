@@ -82,18 +82,43 @@ fn live_playlist_is_a_rolling_window() {
 }
 
 #[test]
-fn live_url_matches_the_platform_convention() {
-    // 平台 `live_state()` 拼的是 `/live/{stream_key}/index.m3u8`
-    // （crates/platform/src/live.rs）。这两处不一致 = 平台发给观众的地址打不开。
-    assert_eq!(live_url("abc123"), "/live/abc123/index.m3u8");
-    assert_eq!(
-        live_url(&"f".repeat(24)),
-        format!("/live/{}/index.m3u8", "f".repeat(24))
-    );
+fn live_url_uses_public_channel_id_and_matches_platform() {
+    // 平台 `live_state()` 拼的是 `/live/{channel}/index.m3u8`
+    // （crates/platform/src/domain/live.rs:203）。两处不一致 = 平台发给观众的地址 404。
+    let channel = "abc123";
+    assert_eq!(live_url(channel), format!("/live/{channel}/index.m3u8"));
+    let channel = "f".repeat(24);
+    assert_eq!(live_url(&channel), format!("/live/{channel}/index.m3u8"));
+    // 观众 URL 只用公开 channel id，绝不能把私有 stream_key 拼进去。
+    let stream_key = "a1b2c3d4e5f6a1b2c3d4e5f6";
+    let url = live_url("public-channel");
+    assert!(!url.contains(stream_key));
+    assert!(url.starts_with("/live/public-channel/index.m3u8"));
 }
 
 #[test]
-fn stream_keys_and_live_segment_names_refuse_traversal() {
+fn playlist_never_embeds_private_stream_key() {
+    // 清单只渲染分片名；窗口模型里已不保存私有 stream_key，这里钉住契约。
+    let mut window = LiveWindow::new("public-channel", 2, 1_000);
+    window.append("seg_000.ts", 4_000, 1_000).unwrap();
+    let playlist = playlist_of(&window);
+    assert!(playlist.contains("seg_000.ts"));
+    assert!(!playlist.contains("a1b2c3d4e5f6a1b2c3d4e5f6"));
+}
+
+#[test]
+fn channel_ids_and_stream_keys_refuse_traversal() {
+    // 公开频道 id（观众路由路径段）
+    assert!(wxlike_video::check_channel_id("public-channel_1").is_ok());
+    assert!(wxlike_video::check_channel_id("a1b2c3d4e5f6").is_ok());
+    assert!(wxlike_video::check_channel_id("").is_err());
+    assert!(wxlike_video::check_channel_id("../etc").is_err());
+    assert!(wxlike_video::check_channel_id("a/b").is_err());
+    assert!(wxlike_video::check_channel_id("a\\b").is_err());
+    assert!(wxlike_video::check_channel_id("has space").is_err());
+    assert!(wxlike_video::check_channel_id(&"a".repeat(65)).is_err());
+
+    // 私有 stream_key（仅请求头凭据）仍单独严格校验
     assert!(wxlike_video::check_stream_key("a1b2c3d4e5f6").is_ok());
     assert!(wxlike_video::check_stream_key("with-dash_and_underscore").is_ok());
     assert!(wxlike_video::check_stream_key("").is_err());
@@ -114,31 +139,37 @@ fn stream_keys_and_live_segment_names_refuse_traversal() {
 #[test]
 fn ingest_token_round_trips_and_refuses_tampering() {
     let secret = "unit-test-secret";
+    let channel = "public-channel";
     let key = "streamkey01";
     let now: u64 = 1_700_000_000_000;
     let exp = now + 60_000;
-    let token = wxlike_video::ingest_token(secret, key, exp);
+    let token = wxlike_video::ingest_token(secret, channel, key, exp);
 
     // 形状：自包含 `<exp>.<hmac>`，凭这一步就能校验，不查库
     assert!(token.split_once('.').is_some(), "{token}");
     assert_eq!(token.split_once('.').unwrap().0, exp.to_string());
     assert_eq!(
-        wxlike_video::sign_ingest(secret, key, exp),
+        wxlike_video::sign_ingest(secret, channel, key, exp),
         token.split_once('.').unwrap().1
     );
 
-    assert!(wxlike_video::verify_ingest_token(secret, key, &token, now).is_ok());
+    assert!(wxlike_video::verify_ingest_token(secret, channel, key, &token, now).is_ok());
     // 过期：过期即失效，不需要谁去吊销
-    assert!(wxlike_video::verify_ingest_token(secret, key, &token, exp + 1).is_err());
+    assert!(wxlike_video::verify_ingest_token(secret, channel, key, &token, exp + 1).is_err());
     // 换流密钥（拿 A 路的凭据去推 B 路）
-    assert!(wxlike_video::verify_ingest_token(secret, "other-key", &token, now).is_err());
+    assert!(wxlike_video::verify_ingest_token(secret, channel, "other-key", &token, now).is_err());
+    // 换公开频道（A 频道 token 不能推 B 频道，#669 HIGH #4 绑定）
+    assert!(
+        wxlike_video::verify_ingest_token(secret, "other-channel", key, &token, now).is_err(),
+        "token 必须绑定路径 channel"
+    );
     // 换 secret（接入节点配错密钥）
-    assert!(wxlike_video::verify_ingest_token("wrong", key, &token, now).is_err());
+    assert!(wxlike_video::verify_ingest_token("wrong", channel, key, &token, now).is_err());
     // 篡改过期时间往后延
     let (e, sig) = token.split_once('.').unwrap();
     let forged = format!("{}.{}", e.parse::<u64>().unwrap() + 10 * 60_000, sig);
-    assert!(wxlike_video::verify_ingest_token(secret, key, &forged, now).is_err());
+    assert!(wxlike_video::verify_ingest_token(secret, channel, key, &forged, now).is_err());
     // 缺签名 / 缺分隔符
-    assert!(wxlike_video::verify_ingest_token(secret, key, "justexp", now).is_err());
-    assert!(wxlike_video::verify_ingest_token(secret, key, "", now).is_err());
+    assert!(wxlike_video::verify_ingest_token(secret, channel, key, "justexp", now).is_err());
+    assert!(wxlike_video::verify_ingest_token(secret, channel, key, "", now).is_err());
 }

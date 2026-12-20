@@ -12,9 +12,19 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::Context as _;
+use axum::body::Body;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
 use wxlike_api::ApiError;
+
+/// 流式响应的读盘分块大小：内存占用与文件大小解耦，不再整文件进内存。
+pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// 同步 [`read_range`] 单次允许的最大切片字节数（fail-closed 上限）。
+/// HTTP 流式路径不受此限——它按 [`STREAM_CHUNK_BYTES`] 分块、用 `take(len)`
+/// 严格封顶，不整段缓冲；这个上限只约束仍返回 `Vec<u8>` 的同步辅助函数。
+pub const MAX_RANGE_READ_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 闭区间字节范围（保证 `start <= end`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,44 +113,53 @@ pub fn serve_range(header_value: Option<&str>, total: u64) -> Served {
     }
 }
 
-/// 只读 `[start..=end]`，不把整个文件吃进内存。
+/// 只读 `[start..=end]`，分块读取且有硬上限，不做无界 `read_to_end`。
+///
+/// 这是返回 `Vec<u8>` 的同步辅助（单测/非 HTTP 调用方用）；HTTP 响应面走
+/// `respond_with_range` 的 `ReaderStream` 真流式路径，不经过这里。超过
+/// [`MAX_RANGE_READ_BYTES`] 的切片在打开文件/分配前直接拒绝，避免一次性分配
+/// 超大缓冲。
 pub fn read_range(path: &Path, range: ByteRange) -> anyhow::Result<Vec<u8>> {
-    let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let want = usize::try_from(range.byte_count())
-        .map_err(|_| anyhow::anyhow!("range larger than addressable memory"))?;
-    let mut buf = Vec::with_capacity(want.min(16 * 1024 * 1024));
-    file.seek(SeekFrom::Start(range.start))?;
-    let got = file.take(range.byte_count()).read_to_end(&mut buf)?;
+    let want = range.byte_count();
     anyhow::ensure!(
-        got == want,
-        "short read on {}: asked {want} at {}, got {got}",
+        want <= MAX_RANGE_READ_BYTES,
+        "range {want} bytes exceeds bounded read limit {MAX_RANGE_READ_BYTES}"
+    );
+    let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    file.seek(SeekFrom::Start(range.start))?;
+    let mut buf = Vec::with_capacity(want.min(STREAM_CHUNK_BYTES as u64) as usize);
+    let mut chunk = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut remaining = want;
+    while remaining > 0 {
+        let to_read = remaining.min(STREAM_CHUNK_BYTES as u64) as usize;
+        let n = file.read(&mut chunk[..to_read])?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        remaining = remaining.saturating_sub(n as u64);
+    }
+    anyhow::ensure!(
+        remaining == 0,
+        "short read on {}: asked {want} at {}, got {}",
         path.display(),
-        range.start
+        range.start,
+        want - remaining
     );
     Ok(buf)
 }
 
 /// 带 `Range` 的文件响应：200/206/416/404 都在这一处决定。
 ///
-/// 同步阻塞读——handler 用 `spawn_blocking` 包一层；seek 一次只读一段，
-/// 比原先"整文件进内存"轻得多。
-///
-/// # 已知欠账：无 Range 的整文件响应仍要一次性进内存
-///
-/// `Served::Whole`（浏览器 `<video>` 首次加载常发 `Range: bytes=0-`，它也会
-/// 折算成 Whole）目前把整个文件读进 `Vec`。真正的分块流式响应需要一个
-/// Stream→Body 适配器（`tokio_util::io::ReaderStream` 或 `futures` channel），
-/// 而 `wxlike-video` 的依赖里两者都没有，axum 0.8 也没有把
-/// `futures_core::Stream` / `http_body::Frame` re-export 出来，自己实现
-/// `HttpBody` 都点不出 `Frame` 这个类型。加依赖是被本轮明确禁止的
-/// （Cargo.toml 冻结），所以先做两件不越界的事：超阈值告警（内存压力可见）
-/// 与单次精确分配（不反复扩容）。依赖解冻后把 Whole 分支换成 ReaderStream。
-pub fn respond_with_range(
+/// 真流式：`tokio_util::io::ReaderStream` 按 [`STREAM_CHUNK_BYTES`] 分块读盘，
+/// `file.take(len)` 把单次响应严格封顶在请求区间内，整文件/大切片都不会一次性
+/// 进内存。handler 直接 `.await`（`serve_file` 不再包 `spawn_blocking`）。
+pub async fn respond_with_range(
     path: &Path,
     content_type: &'static str,
     headers: &HeaderMap,
 ) -> Response {
-    let total = match std::fs::metadata(path) {
+    let total = match tokio::fs::metadata(path).await {
         Ok(meta) => meta.len(),
         Err(_) => return missing(),
     };
@@ -150,11 +169,61 @@ pub fn respond_with_range(
         .map(str::to_string);
     match serve_range(range_header.as_deref(), total) {
         Served::Unsatisfiable { total } => unsatisfiable_response(total),
-        Served::Whole { .. } => whole_response(path, content_type, total),
-        Served::Partial { range, total } => match read_range(path, range) {
-            Ok(body) => partial_response(content_type, range, total, body),
-            Err(_) => missing(),
-        },
+        Served::Whole { total } => {
+            stream_file(path, content_type, 0, total, total, StatusCode::OK, None).await
+        }
+        Served::Partial { range, total } => {
+            stream_file(
+                path,
+                content_type,
+                range.start,
+                range.byte_count(),
+                total,
+                StatusCode::PARTIAL_CONTENT,
+                Some(range),
+            )
+            .await
+        }
+    }
+}
+
+/// 打开文件、seek 到起点、按 `len` 封顶并以分块流返回 200/206。
+///
+/// 打开/seek 失败统一 404（与旧实现"读不到就 missing"一致）；响应头在流开始前
+/// 一次性写好，`Content-Length` 取精确区间长度，`Content-Range` 仅 206 携带。
+async fn stream_file(
+    path: &Path,
+    content_type: &'static str,
+    start: u64,
+    len: u64,
+    total: u64,
+    status: StatusCode,
+    range: Option<ByteRange>,
+) -> Response {
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(_) => return missing(),
+    };
+    if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+        return missing();
+    }
+    // take(len)：metadata 之后文件即使增长，也最多读出请求的 len 字节。
+    let reader = file.take(len);
+    let stream = ReaderStream::with_capacity(reader, STREAM_CHUNK_BYTES);
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, len);
+    if let Some(range) = range {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {}-{}/{}", range.start, range.end, total),
+        );
+    }
+    match builder.body(Body::from_stream(stream)) {
+        Ok(response) => response,
+        Err(_) => missing(),
     }
 }
 
@@ -164,74 +233,6 @@ fn unsatisfiable_response(total: u64) -> Response {
         [(header::CONTENT_RANGE, format!("bytes */{total}"))],
     )
         .into_response()
-}
-
-/// 无 Range：整读（精确分配）。超阈值告警，让内存压力可见。
-fn whole_response(path: &Path, content_type: &'static str, total: u64) -> Response {
-    let body = match read_whole_exact(path, total) {
-        Ok(body) => body,
-        Err(_) => return missing(),
-    };
-    if total > WHOLE_SERVE_WARN_BYTES {
-        tracing::warn!(
-            path = %path.display(),
-            bytes = total,
-            "serving a whole video file from memory (no Range);              see the known-debt note on respond_with_range"
-        );
-    }
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type.to_string()),
-            (header::ACCEPT_RANGES, "bytes".to_string()),
-        ],
-        body,
-    )
-        .into_response()
-}
-
-fn partial_response(
-    content_type: &'static str,
-    range: ByteRange,
-    total: u64,
-    body: Vec<u8>,
-) -> Response {
-    (
-        StatusCode::PARTIAL_CONTENT,
-        [
-            (header::CONTENT_TYPE, content_type.to_string()),
-            (header::ACCEPT_RANGES, "bytes".to_string()),
-            (
-                header::CONTENT_RANGE,
-                format!("bytes {}-{}/{total}", range.start, range.end),
-            ),
-        ],
-        body,
-    )
-        .into_response()
-}
-
-/// 无 Range 响应的告警阈值：超过它的整读值得让运维看见（4K 长片的
-/// `play.mp4` 轻松过 200 MiB）。
-const WHOLE_SERVE_WARN_BYTES: u64 = 64 * 1024 * 1024;
-
-/// 一次打开、按已知大小精确分配、一次读完——不做 `fs::read` 的
-/// metadata/容量试探第二遍，也不让 `read_to_end` 走扩容链。
-fn read_whole_exact(path: &Path, total: u64) -> anyhow::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let want = usize::try_from(total)
-        .map_err(|_| anyhow::anyhow!("file larger than addressable memory"))?;
-    let mut buf = Vec::with_capacity(want);
-    file.read_to_end(&mut buf)
-        .with_context(|| format!("read {}", path.display()))?;
-    anyhow::ensure!(
-        buf.len() == want,
-        "file changed size while reading {}: expected {want}, got {}",
-        path.display(),
-        buf.len()
-    );
-    Ok(buf)
 }
 
 /// 缺失对象一律 404（与媒体下载同一个形状）。

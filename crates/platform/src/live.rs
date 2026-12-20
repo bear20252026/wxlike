@@ -54,7 +54,9 @@ async fn start(
         p.start_live(&channel, &actor, recording)
     })
     .await?;
-    let token = platform.ingest_token(&session.stream_key, INGEST_TTL_MS);
+    // 凭据签名绑定公开 channel_id 与私有 stream_key（#669 HIGH #4）：
+    // 边缘按路径 channel + 请求头 stream_key 验签，A 频道 token 不能推 B 频道。
+    let token = platform.ingest_token(&session.channel_id, &session.stream_key, INGEST_TTL_MS);
     let base = std::env::var("WXLIKE_RTMP_BASE")
         .unwrap_or_else(|_| "rtmp://127.0.0.1:1935/live".to_string());
     let ingest_url = format!("{base}/{}", session.stream_key);

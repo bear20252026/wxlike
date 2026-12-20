@@ -114,10 +114,10 @@ DECLARE
     -- 既有对象属主：内容寻址下同一 id 可能被后上传者重复 INSERT。
     v_existing_owner TEXT;
 BEGIN
-    SELECT owner INTO v_existing_owner
-    FROM media_object
-    WHERE object_id = NEW.id;
-
+    -- 1) 原子 upsert 物理对象行：owner 列**不在 SET 列表**中，属主永不被后上传者
+    --    改写；size/mime 仅在同一属主重复上传时刷新，他人内容寻址对象不被越权改字段。
+    --    READ COMMITTED 下并发同 id 的第二个事务会在唯一索引冲突处等待，不会都按
+    --    "首次插入"处理。
     INSERT INTO media_object (
         object_id, owner, size, digest, mime, status, access_epoch, created_at
     ) VALUES (
@@ -125,15 +125,23 @@ BEGIN
         'ready', 0, NEW.created_at
     )
     ON CONFLICT (object_id) DO UPDATE SET
-        -- 与旧 SQL 的 CASE 一致：归属只保留第一次，不因后一次上传改写。
-        size = EXCLUDED.size,
-        mime = EXCLUDED.mime;
+        size = CASE WHEN media_object.owner = EXCLUDED.owner THEN EXCLUDED.size ELSE media_object.size END,
+        mime = CASE WHEN media_object.owner = EXCLUDED.owner THEN EXCLUDED.mime ELSE media_object.mime END;
+
+    -- 2) 行锁 + 权威属主判定：upsert 之后再 SELECT ... FOR UPDATE。并发同 id 的
+    --    后到事务在唯一索引/行锁上串行化，前一事务提交后这里读到已提交 owner，
+    --    消除旧实现"先 SELECT owner 再 upsert"在 READ COMMITTED 下的 TOCTOU 竞态
+    --    （两个不同 uploader 并发同 id 时不能都按首次插入挂 conv/public）。
+    SELECT owner INTO v_existing_owner
+    FROM media_object
+    WHERE object_id = NEW.id
+    FOR UPDATE;
 
     -- 属主闸门（与 SQLite repo 的 owner-gated upsert 对齐）：仅首次插入
     -- （v_existing_owner IS NULL）或同一属主重复上传时，才允许写会话 ref 或
     -- public ref。后上传的他人不能把别人的私密对象挂到自己的会话/群，也不能
     -- 借 public ref 把他人私密对象提升为公开；media_object 行本身仍按内容寻址
-    -- 幂等更新 size/mime，但 owner 不被改写。
+    -- 幂等更新，但 owner 不被改写。
     IF v_existing_owner IS NULL OR v_existing_owner = NEW.uploader THEN
         IF COALESCE(NEW.conv_id, '') <> '' THEN
             INSERT INTO media_ref (

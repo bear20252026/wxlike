@@ -451,7 +451,7 @@ impl MediaService {
         }
         let path = self
             .store
-            .cache_path(&format!("stage-{}", ids::random_hex(8)));
+            .cache_path(&format!("stage-{}", ids::random_hex(8)))?;
         let Some(mut source) = self.store.open(&grant.object.object_id)? else {
             return Err(MediaError::NotFound);
         };

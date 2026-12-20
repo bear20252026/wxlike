@@ -58,7 +58,7 @@ impl MediaService {
         for entry in entries {
             let temp = self
                 .store
-                .cache_path(&format!("verify-{}", ids::random_hex(8)));
+                .cache_path(&format!("verify-{}", ids::random_hex(8)))?;
             let mut out = keep.then(|| std::fs::File::create(&temp)).transpose()?;
             let digest = copy_hashed(file, hasher, entry.size, &mut buf, out.as_mut())?;
             if digest != entry.object_id {

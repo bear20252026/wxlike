@@ -18,7 +18,8 @@ use crate::stats;
 /// transcode keeps partial jobs invisible.
 ///
 /// Zone E adds two siblings: `{root}/video.db`（播放统计 + 转码作业，见 `db` 模块）
-/// 与 `{root}/live/{stream_key}/`（直播窗口，见 `live` 模块）。对象目录本身仍然
+/// 与 `{root}/live/{channel}/`（直播窗口，见 `live` 模块；channel 是公开频道 id，
+/// 私有 stream_key 只经 `x-wxlike-stream-key` 请求头传递）。对象目录本身仍然
 /// 只在转码完整成功后出现，所以老代码的"目录存在=可播"这条不变式没被改动。
 #[derive(Clone)]
 pub struct VideoStore {

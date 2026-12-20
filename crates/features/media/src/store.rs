@@ -20,6 +20,8 @@ const UPLOAD_DIR: &str = ".uploads";
 const WORK_DIR: &str = ".work";
 const CACHE_DIR: &str = "cache";
 const SHARD_CHARS: usize = 2;
+/// 缓存 key 最大长度（与 backup 层 `CACHE_KEY_CHARS` 同一真源）。
+pub(crate) const CACHE_KEY_MAX_CHARS: usize = 128;
 
 pub trait ObjectStore: Send + Sync {
     fn put_file(&self, object_id: &str, source: &Path) -> Result<u64>;
@@ -30,7 +32,31 @@ pub trait ObjectStore: Send + Sync {
     fn delete(&self, object_id: &str) -> Result<bool>;
     fn upload_path(&self, upload_id: &str) -> PathBuf;
     fn work_path(&self, job_id: &str) -> PathBuf;
-    fn cache_path(&self, key: &str) -> PathBuf;
+    /// 内部临时缓存文件（verify/stage）。key 只允许服务端生成的安全 token，
+    /// 非法输入必须报错，绝不回退到共享的 `cache/invalid`。
+    fn cache_path(&self, key: &str) -> Result<PathBuf>;
+    /// 用户缓存驱逐条目的严格作用域路径：`cache/<sha256(user_id)>/<object_id>/<key>`。
+    /// 三个组件全部校验为安全单段，且最终路径必须位于该用户+对象作用域内。
+    fn cache_entry_path(&self, user_id: &str, object_id: &str, key: &str) -> Result<PathBuf>;
+}
+
+/// 缓存 key 的形状白名单：非空、长度受限、仅 ASCII 字母数字与 `_`/`-`/`.`，
+/// 拒绝 `..`、路径分隔与点前缀（`.` 单独成段也拒绝）。`.` 允许出现在
+/// `a.b` 这类单段名字里，但不能作为整个 key。
+pub(crate) fn validate_cache_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= CACHE_KEY_MAX_CHARS
+        && key != "."
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !key.contains("..")
+        && !key.starts_with('.')
+}
+
+/// 词法组件检查：`candidate` 必须是 `base` 的严格后代（不跟随符号链接）。
+fn path_within(base: &Path, candidate: &Path) -> bool {
+    candidate.starts_with(base)
 }
 
 pub struct LocalObjectStore {
@@ -194,10 +220,28 @@ impl ObjectStore for LocalObjectStore {
         self.root.join(WORK_DIR).join(name)
     }
 
-    fn cache_path(&self, key: &str) -> PathBuf {
-        let safe = Self::ensure_token(key).is_ok();
-        let name = if safe { key } else { "invalid" };
-        self.root.join(CACHE_DIR).join(name)
+    fn cache_path(&self, key: &str) -> Result<PathBuf> {
+        // 内部临时文件只接受服务端生成的安全 token；非法 key 直接报错，
+        // 绝不落到共享的 `cache/invalid`（那会让不同调用方的非法输入互相覆盖）。
+        Self::ensure_token(key)?;
+        Ok(self.root.join(CACHE_DIR).join(key))
+    }
+
+    fn cache_entry_path(&self, user_id: &str, object_id: &str, key: &str) -> Result<PathBuf> {
+        if user_id.is_empty() || !is_sha256_hex(object_id) || !validate_cache_key(key) {
+            return Err(MediaError::bad("invalid cache entry scope"));
+        }
+        // user_id 先哈希成单段，避免任意用户名字符串参与路径拼接；object_id 已
+        // 校验为 64 位 hex，key 已校验为无分隔符的安全单段。
+        let user_scope = hex::encode(Sha256::digest(user_id.as_bytes()));
+        let cache_root = self.root.join(CACHE_DIR);
+        let scope = cache_root.join(user_scope).join(object_id);
+        let path = scope.join(key);
+        // 词法组件检查（不跟随符号链接）：最终路径必须在 cache/<user>/<object> 内。
+        if !path_within(&scope, &path) || !path_within(&cache_root, &scope) {
+            return Err(MediaError::bad("cache path escapes its scope"));
+        }
+        Ok(path)
     }
 }
 
@@ -254,6 +298,51 @@ mod tests {
         assert_eq!(store.size(&id).unwrap(), Some(bytes.len() as u64));
         let got = store.read_range(&id, 6, 5).unwrap().unwrap();
         assert_eq!(got, b"media");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn cache_entry_path_is_scoped_to_user_and_object() {
+        let dir = std::env::temp_dir().join(format!("wxlike-media-cache-scope-{}", random_hex(4)));
+        let store = LocalObjectStore::new(&dir).unwrap();
+        let oid = crate::ids::sha256_hex(b"cache-object");
+        let user_scope = hex::encode(Sha256::digest(b"u1"));
+        let path = store.cache_entry_path("u1", &oid, "download-1").unwrap();
+        let expected = dir
+            .join(CACHE_DIR)
+            .join(&user_scope)
+            .join(&oid)
+            .join("download-1");
+        assert_eq!(path, expected);
+        assert!(path.starts_with(dir.join(CACHE_DIR)));
+        // 同 key 不同 user 必须落到不同作用域，不得互相覆盖/删除。
+        let other_user = store.cache_entry_path("u2", &oid, "download-1").unwrap();
+        assert_ne!(path, other_user);
+        // 同 user 同 key 不同 object 也必须隔离。
+        let other_obj = store
+            .cache_entry_path("u1", &crate::ids::sha256_hex(b"other"), "download-1")
+            .unwrap();
+        assert_ne!(path, other_obj);
+        // 非法作用域输入一律报错，不产生路径。
+        assert!(store.cache_entry_path("", &oid, "k").is_err());
+        assert!(store.cache_entry_path("u1", "not-a-sha256", "k").is_err());
+        assert!(store.cache_entry_path("u1", &oid, ".").is_err());
+        assert!(store.cache_entry_path("u1", &oid, "../x").is_err());
+        assert!(store.cache_entry_path("u1", &oid, "a/b").is_err());
+        assert!(store.cache_entry_path("u1", &oid, ".hidden").is_err());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn cache_path_rejects_invalid_token_without_shared_invalid_sink() {
+        let dir = std::env::temp_dir().join(format!("wxlike-media-cache-token-{}", random_hex(4)));
+        let store = LocalObjectStore::new(&dir).unwrap();
+        assert!(store.cache_path("verify-ab12cd").is_ok());
+        assert!(store.cache_path(".").is_err());
+        assert!(store.cache_path("a/b").is_err());
+        assert!(store.cache_path("../escape").is_err());
+        // 非法 key 绝不能回退成共享的 cache/invalid。
+        assert!(!dir.join(CACHE_DIR).join("invalid").exists());
         std::fs::remove_dir_all(dir).ok();
     }
 }
