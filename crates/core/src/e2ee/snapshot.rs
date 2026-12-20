@@ -46,8 +46,11 @@ fn snapshot_check(key: &[u8; SNAPSHOT_KEY_LEN]) -> [u8; SNAPSHOT_CHECK_LEN] {
 }
 
 /// 定长比较，避免把校验标签的匹配位置泄漏给本地计时观察。
+///
+/// #671：委托 `wxlike_core::secure::constant_time_eq`（全仓唯一实现），
+/// 不再在长度不同时提前短路；保留私有签名以兼容本文件调用方。
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+    crate::secure::constant_time_eq(a, b)
 }
 
 fn derive_snapshot_key(
@@ -212,4 +215,25 @@ pub fn seal_secret_blob(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
 /// [`seal_secret_blob`] 的逆操作。口令错 → [`CryptoError::WrongPassphrase`]。
 pub fn open_secret_blob(passphrase: &str, blob: &[u8]) -> Result<Vec<u8>> {
     open_snapshot(passphrase, blob)
+}
+
+#[cfg(test)]
+mod ct_eq_tests {
+    use super::ct_eq;
+
+    #[test]
+    fn equal_bytes_match() {
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(ct_eq(b"", b""));
+    }
+
+    #[test]
+    fn unequal_bytes_or_lengths_do_not_match() {
+        assert!(!ct_eq(b"abc", b"abd"));
+        // 长度不同必须返回 false；委托 constant_time_eq 跑满较长一侧，
+        // 不再因 `a.len() == b.len()` 短路提前返回（#671）。
+        assert!(!ct_eq(b"abc", b"ab"));
+        assert!(!ct_eq(b"ab", b"abc"));
+        assert!(!ct_eq(b"", b"a"));
+    }
 }

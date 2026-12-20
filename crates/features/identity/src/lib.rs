@@ -124,8 +124,11 @@ pub fn digest(token: &str) -> String {
 }
 
 /// 定长比较，避免把匹配位置泄漏给本地计时观察。
+///
+/// #671：委托 `wxlike_core::secure::constant_time_eq`（全仓唯一实现），
+/// 不再在长度不同时提前短路；保留 `pub` 签名以兼容既有调用方。
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+    wxlike_core::secure::constant_time_eq(a, b)
 }
 
 /// 自由文本字段的长度与字符检查（设备名、备注等用户输入）。
@@ -463,5 +466,26 @@ pub(crate) mod testing {
     pub fn db() -> Connection {
         wxlike_core::test_support::memory_db(|conn| super::migrate(conn).expect("migrate"))
             .expect("in-memory db")
+    }
+}
+
+#[cfg(test)]
+mod ct_eq_tests {
+    use super::ct_eq;
+
+    #[test]
+    fn equal_bytes_match() {
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(ct_eq(b"", b""));
+    }
+
+    #[test]
+    fn unequal_bytes_or_lengths_do_not_match() {
+        assert!(!ct_eq(b"abc", b"abd"));
+        // 长度不同必须返回 false；委托 constant_time_eq 跑满较长一侧，
+        // 不再因 `a.len() == b.len()` 短路提前返回（#671）。
+        assert!(!ct_eq(b"abc", b"ab"));
+        assert!(!ct_eq(b"ab", b"abc"));
+        assert!(!ct_eq(b"", b"a"));
     }
 }
