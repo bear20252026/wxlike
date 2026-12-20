@@ -32,9 +32,10 @@ fn main() {
 fn generate_lock_policy() {
     // 不用 expect()：build script 也会被 desktop job 的生产目标 clippy
     // （clippy::expect_used）检查；unwrap_or_else + panic! 保留「缺失即失败」语义。
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|e| {
-        panic!("CARGO_MANIFEST_DIR 由 cargo 注入: {e}")
-    }));
+    let manifest_dir = PathBuf::from(
+        std::env::var("CARGO_MANIFEST_DIR")
+            .unwrap_or_else(|e| panic!("CARGO_MANIFEST_DIR 由 cargo 注入: {e}")),
+    );
     let repo_root = manifest_dir.join("../..");
     let json_path = repo_root.join("contracts/lock-policy.json");
     let validator_path = repo_root.join("scripts/lock-policy/validate.mjs");
