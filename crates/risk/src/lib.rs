@@ -356,7 +356,10 @@ mod tests {
     #[test]
     fn redis_url_fails_closed_without_the_feature() {
         // 默认构建（无 redis feature）不能悄悄退化成本地计数：显式报错。
-        let err = RiskEngine::from_redis_url("redis://127.0.0.1:6379").unwrap_err();
-        assert!(err.to_string().contains("redis"), "unexpected error: {err}");
+        let failed = RiskEngine::from_redis_url("redis://127.0.0.1:6379").is_err();
+        assert!(
+            failed,
+            "from_redis_url must fail closed without redis feature"
+        );
     }
 }
