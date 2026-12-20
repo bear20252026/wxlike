@@ -947,3 +947,68 @@ fn token_is_not_echoed_in_error_output() {
     assert!(!stdout.contains(secret), "stdout 不得回显 token：{stdout}");
     assert!(!stderr.contains(secret), "stderr 不得回显 token：{stderr}");
 }
+
+/// #655 残余项 3：`--token` 明文来源在 stderr 给安全告警（不进 stdout、不回显 token）；
+/// `WXLIKE_TOKEN` 环境变量来源不告警。
+#[test]
+fn cli_token_warning_goes_to_stderr_and_env_source_is_silent() {
+    let secret = "cli-secret-abc";
+    let (code, stdout, stderr) = run(&[
+        "--server",
+        "http://127.0.0.1:1",
+        "--token",
+        secret,
+        "me",
+        "info",
+    ]);
+    assert_eq!(code, 6, "{stderr}");
+    assert!(
+        stderr.contains("WXLIKE_TOKEN"),
+        "应提示改用环境变量：{stderr}"
+    );
+    assert!(
+        stderr.contains("进程列表"),
+        "应提示进程列表暴露风险：{stderr}"
+    );
+    assert!(
+        !stderr.contains(secret),
+        "告警/错误都不得回显 token：{stderr}"
+    );
+    assert!(
+        !stdout.contains("WXLIKE_TOKEN"),
+        "告警不得进 stdout：{stdout}"
+    );
+    assert!(!stdout.contains(secret), "stdout 不得回显 token：{stdout}");
+
+    // env 来源：不打印命令行明文告警，且 token 仍被错误脱敏。
+    let out = bin()
+        .env("WXLIKE_TOKEN", secret)
+        .env("WXLIKE_SERVER", "http://127.0.0.1:1")
+        .args(["me", "info"])
+        .output()
+        .expect("spawn");
+    let code = out.status.code().unwrap_or(-1);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code, 6, "{stderr}");
+    assert!(!stderr.contains("进程列表"), "env 来源不应告警：{stderr}");
+    assert!(!stderr.contains(secret), "{stderr}");
+}
+
+/// #655 残余项 3：反斜杠混淆与 `[::1]@evil` userinfo 绕过经二进制也必须被拦（退出 2）。
+#[test]
+fn plaintext_guard_blocks_backslash_and_userinfo_bypass() {
+    for bad in [
+        "http://evil.com\\@127.0.0.1:8099",
+        "http://[::1]@evil.com:8099",
+        "http://user:pass@evil.com:8099",
+        "http://127.0.0.1.evil:8099",
+    ] {
+        let (code, _, stderr) = run(&["me", "info", "--server", bad, "--token", "test-token"]);
+        assert_eq!(code, 2, "{bad} 必须被明文 HTTP 闸拒绝：{stderr}");
+        assert!(stderr.contains("明文 HTTP"), "{bad}: {stderr}");
+        assert!(
+            !stderr.contains("pass"),
+            "错误不得回显 userinfo 口令：{stderr}"
+        );
+    }
+}

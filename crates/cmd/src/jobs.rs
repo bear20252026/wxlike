@@ -279,7 +279,7 @@ fn oldest_job_key(jobs: &HashMap<String, Job>, terminal_only: bool) -> Option<&S
 }
 
 /// 需要脱敏的键名（小写比较，包含即命中）。
-const SENSITIVE_KEYS: [&str; 12] = [
+const SENSITIVE_KEYS: [&str; 13] = [
     "token",
     "secret",
     "password",
@@ -290,23 +290,36 @@ const SENSITIVE_KEYS: [&str; 12] = [
     "id_card",
     "api_key",
     "apikey",
+    "api-key",
     "access_key",
     "credential",
 ];
 
+/// 键名（已小写）是否敏感：命中内置表，或 `x-*-key` 形态的自定义密钥头
+/// （如 `x-api-key`、`x-auth-key`、`x-custom-key`）。子串匹配宁可多遮不可漏遮。
+fn is_sensitive_key_name(lower: &str) -> bool {
+    SENSITIVE_KEYS.iter().any(|s| lower.contains(s))
+        || (lower.starts_with("x-") && lower.ends_with("-key"))
+}
+
 /// 输出脱敏：默认脱敏，只有明确不需要的例子才逐条豁免。
+///
+/// 对象键按 [`is_sensitive_key_name`] 整值遮蔽；字符串值也过一遍
+/// [`redact_text`]，覆盖嵌在 JSON 字符串里的 `Authorization: Basic ...`、
+/// `Cookie: ...` 等错误文本；数组递归。
 pub fn redact(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| {
                     let key = k.to_lowercase();
-                    let masked = SENSITIVE_KEYS.iter().any(|s| key.contains(s));
+                    let masked = is_sensitive_key_name(&key);
                     (k.clone(), if masked { json!("***") } else { redact(v) })
                 })
                 .collect(),
         ),
         Value::Array(items) => Value::Array(items.iter().map(redact).collect()),
+        Value::String(s) => Value::String(redact_text(s)),
         other => other.clone(),
     }
 }
@@ -315,11 +328,15 @@ pub fn redact(value: &Value) -> Value {
 ///
 /// 旧实现按空格切词：`Authorization: Bearer eyJ...` 只遮住含 `authorization`
 /// 的第一段，`Bearer` 与 JWT 下一词原样泄露；`token: abc123` 同理（值在
-/// 下一个词）。这里改为字符扫描的精确规则（#655 问题 3）：
-/// 1. `Bearer <val>`（大小写不敏感）**整段**遮蔽；
-/// 2. 敏感键（[`SENSITIVE_KEYS`]，大小写不敏感）后接 `:` 或 `=`（两侧允许
-///    空白）时遮蔽其 value：引号值连引号整体遮蔽，裸值遮蔽到空白/分隔符；
-/// 3. 键名、分隔符与其余非敏感文本原样保留。
+/// 下一个词）。这里改为字符扫描的精确规则（#655 问题 3 与残余项 2）：
+/// 1. 裸 `Bearer <val>`（大小写不敏感）**整段**遮蔽；
+/// 2. `Authorization`/`Proxy-Authorization` 覆盖**任意 scheme**
+///    （Basic/Digest/Token/Bearer/Negotiate/…）整段值；`Cookie`/`Set-Cookie`
+///    遮蔽整条头值（所有分号分隔对）；二者消费到行尾/串尾，fail-closed；
+/// 3. 其余敏感键（[`SENSITIVE_KEYS`] 与 `x-*-key`，大小写不敏感）后接 `:` 或
+///    `=`（两侧允许空白）时遮蔽其 value：引号值连引号整体遮蔽，裸值遮蔽到
+///    空白/分隔符；
+/// 4. 键名、分隔符与其余非敏感文本原样保留。
 ///
 /// 键名匹配是子串匹配（`access_token` 也命中 `token`），宁可多遮不可漏遮。
 fn redact_text(text: &str) -> String {
@@ -341,35 +358,48 @@ fn redact_text(text: &str) -> String {
 
 /// 若从 `i` 开始是一段敏感内容，返回 `(消费到的下标, 替换文本)`。
 fn redact_at(chars: &[char], i: usize) -> Option<(usize, String)> {
-    // 1) 独立的 `Bearer <token>` 方案。
+    // 1) 独立的 `Bearer <token>` 方案（无键名前缀，如错误文本里裸出现的 Bearer）。
     if let Some(end) = match_bearer(chars, i) {
         return Some((end, "***".to_string()));
     }
-    // 2) 敏感键赋值：`key[:=]\s*value`。取最长键匹配，避免短键前缀误判。
-    if let Some((key_end, _key_len)) = match_sensitive_key(chars, i) {
-        let n = chars.len();
-        let mut j = key_end;
-        while j < n && chars[j].is_whitespace() {
-            j += 1;
-        }
-        if j >= n || (chars[j] != ':' && chars[j] != '=') {
-            return None;
-        }
-        let sep_pos = j;
+    // 2) 敏感键赋值：`key[:=]\s*value`。
+    let (key_end, _key_len) = match_sensitive_key(chars, i)?;
+    let n = chars.len();
+    let mut j = key_end;
+    while j < n && chars[j].is_whitespace() {
         j += 1;
-        while j < n && chars[j].is_whitespace() {
-            j += 1;
-        }
-        if j >= n {
-            return None;
-        }
-        let value_end = consume_secret_value(chars, j)?;
-        // 保留 `key` 原文、分隔符与值前空白，只把 value 换成 `***`。
+    }
+    if j >= n || (chars[j] != ':' && chars[j] != '=') {
+        return None;
+    }
+    let sep_pos = j;
+    j += 1;
+    while j < n && chars[j].is_whitespace() {
+        j += 1;
+    }
+    if j >= n {
+        return None;
+    }
+    let key_lower: String = chars[i..key_end]
+        .iter()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    // 结构化头值：Authorization/Proxy-Authorization 覆盖任意 scheme
+    // （Basic/Digest/Token/Bearer/Negotiate/…）整段值；Cookie/Set-Cookie 遮蔽
+    // 整条头值（所有分号分隔对）。二者内部空格/逗号/分号都属于值，消费到行尾，
+    // fail-closed 不残留凭据；换行符留给外层原样保留。
+    if key_lower.contains("authorization") || key_lower.contains("cookie") {
+        let value_end = consume_header_value_to_eol(chars, j);
         let prefix: String = chars[i..=sep_pos].iter().collect();
         let between: String = chars[sep_pos + 1..j].iter().collect();
         return Some((value_end, format!("{prefix}{between}***")));
     }
-    None
+    // 3) 普通敏感键值（token/secret/x-api-key/…）：引号值或裸值精确消费。
+    let value_end = consume_secret_value(chars, j)?;
+    // 保留 `key` 原文、分隔符与值前空白，只把 value 换成 `***`。
+    let prefix: String = chars[i..=sep_pos].iter().collect();
+    let between: String = chars[sep_pos + 1..j].iter().collect();
+    Some((value_end, format!("{prefix}{between}***")))
 }
 
 /// 在 `i` 处匹配大小写不敏感的 `bearer` 关键字 + 空白 + token。
@@ -397,21 +427,24 @@ fn match_bearer(chars: &[char], i: usize) -> Option<usize> {
     consume_secret_value(chars, j)
 }
 
-/// 在 `i` 处匹配最长的敏感键名，返回 `(键结束下标, 键长度)`。
+/// 在 `i` 处匹配一个敏感键名 token（字母数字/`_`/`-` 组成，如 `X-API-Key`），
+/// 返回 `(键结束下标, 键长度)`。键名整体交给 [`is_sensitive_key_name`] 判定，
+/// 因此内置表与 `x-*-key` 形态都能命中；非敏感 token 返回 `None`。
 fn match_sensitive_key(chars: &[char], i: usize) -> Option<(usize, usize)> {
     let n = chars.len();
-    let mut best: Option<(usize, usize)> = None;
-    for key in SENSITIVE_KEYS {
-        let kl = key.len();
-        if i + kl > n {
-            continue;
-        }
-        let candidate: String = chars[i..i + kl].iter().collect();
-        if candidate.eq_ignore_ascii_case(key) && best.is_none_or(|(_, len)| kl > len) {
-            best = Some((i + kl, kl));
-        }
+    let mut j = i;
+    while j < n && (chars[j].is_ascii_alphanumeric() || chars[j] == '_' || chars[j] == '-') {
+        j += 1;
     }
-    best
+    if j == i {
+        return None;
+    }
+    let token: String = chars[i..j].iter().collect();
+    if is_sensitive_key_name(&token.to_ascii_lowercase()) {
+        Some((j, j - i))
+    } else {
+        None
+    }
 }
 
 /// 消费一个密钥值：引号值（含内部空白与转义引号）、`Bearer <token>`、
@@ -467,6 +500,18 @@ fn consume_bare_token(chars: &[char], start: usize) -> Option<usize> {
     } else {
         Some(j)
     }
+}
+
+/// 结构化头值（Authorization/Cookie/Set-Cookie）消费到行尾或串尾：
+/// 头值内部的空格、逗号、分号（Digest 参数、多对 Cookie）都属于值，
+/// 一律消费，fail-closed 不残留凭据；换行符（`\n`/`\r`）留给外层原样保留。
+fn consume_header_value_to_eol(chars: &[char], start: usize) -> usize {
+    let n = chars.len();
+    let mut j = start;
+    while j < n && chars[j] != '\n' && chars[j] != '\r' {
+        j += 1;
+    }
+    j
 }
 
 #[cfg(test)]
@@ -633,6 +678,93 @@ mod tests {
         assert!(out.contains("job failed"), "{out}");
         // 裸 Bearer 关键字但无值：不 panic、不改动原文
         assert_eq!(redact_text("Bearer"), "Bearer");
+    }
+
+    /// #655 残余项 2：Authorization 任意 scheme、Cookie/Set-Cookie 整条、
+    /// x-api-key/x-*-key 都必须完整脱敏；键名、分隔符与换行周边文本保留。
+    #[test]
+    fn auth_schemes_cookies_and_api_keys_are_fully_redacted() {
+        let cases: &[(&str, &[&str])] = &[
+            ("Authorization: Basic dXNlcjpwYXNz", &["dXNlcjpwYXNz"]),
+            (
+                "authorization: Digest username=\"u\", response=\"abc123resp\", nonce=\"n\"",
+                &["abc123resp", "username=\"u\""],
+            ),
+            ("AUTHORIZATION: Token tok-999", &["tok-999"]),
+            ("Proxy-Authorization: Negotiate YIIJg...", &["YIIJg"]),
+            ("Authorization: Bearer eyJabc.def", &["eyJabc.def"]),
+            (
+                "Cookie: a=1; b=2; session=xyz",
+                &["a=1", "b=2", "session=xyz"],
+            ),
+            (
+                "Set-Cookie: session=abc; Path=/; HttpOnly; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
+                &["session=abc", "abc", "21 Oct 2026"],
+            ),
+            ("set-cookie: sid=zzz; Path=/", &["sid=zzz", "zzz"]),
+            ("x-api-key: k-12345", &["k-12345"]),
+            ("X-API-Key: \"quoted-key-9\"", &["quoted-key-9"]),
+            ("X-Custom-Key: custom-secret", &["custom-secret"]),
+            ("api-key: plain-key", &["plain-key"]),
+            ("Authorization:   Basic   dXNl", &["dXNl"]),
+            ("X-API-Key: \"k with spaces\"", &["k with spaces"]),
+            // 错误文本以逗号/分号分隔时，Cookie 内部多对仍整条遮蔽。
+            ("Cookie: a=1; b=2, next-field=keep", &["a=1", "b=2"]),
+        ];
+        for (input, leaked) in cases {
+            let out = redact_text(input);
+            assert!(out.contains("***"), "应被遮蔽：{input:?} → {out:?}");
+            for secret in *leaked {
+                assert!(
+                    !out.contains(secret),
+                    "敏感值泄露：{input:?} → {out:?}（含 {secret:?}）"
+                );
+            }
+        }
+        // 键名与分隔符保留。
+        let out = redact_text("Authorization: Basic dXNl");
+        assert!(out.contains("Authorization"), "键名保留：{out}");
+        assert!(out.contains(':'), "分隔符保留：{out}");
+        let out = redact_text("Cookie: a=1; b=2");
+        assert!(out.contains("Cookie"), "键名保留：{out}");
+        // 换行边界：Cookie 值消费到行尾，下一行非敏感文本保留。
+        let out = redact_text("Cookie: a=1; b=2\nnext-line: keep");
+        assert!(!out.contains("a=1"), "{out}");
+        assert!(
+            out.contains("next-line: keep"),
+            "换行后的非敏感文本保留：{out}"
+        );
+        // 既有裸 Bearer 回归。
+        assert_eq!(redact_text("Bearer eyJabc"), "***");
+        // 非敏感文本回归：video_id 等不得误伤。
+        let out = redact_text("job failed: video_id=v-123 not found");
+        assert!(out.contains("v-123") && out.contains("video_id"), "{out}");
+    }
+
+    /// JSON Value 脱敏同步覆盖新键名与嵌在字符串值里的头文本。
+    #[test]
+    fn json_redaction_covers_api_keys_and_embedded_header_text() {
+        let value = json!({
+            "X-API-Key": "k-1",
+            "x-custom-key": "k-2",
+            "Proxy-Authorization": "Basic dXNl",
+            "Set-Cookie": "a=1; b=2",
+            "nested": {"Authorization": "Bearer eyJ"},
+            "error": "Authorization: Basic dXNlcjpwYXNz",
+            "ok": 1,
+            "download_url": "https://x/y.mp4",
+        });
+        let out = redact(&value);
+        assert_eq!(out["X-API-Key"], "***");
+        assert_eq!(out["x-custom-key"], "***");
+        assert_eq!(out["Proxy-Authorization"], "***");
+        assert_eq!(out["Set-Cookie"], "***");
+        assert_eq!(out["nested"]["Authorization"], "***");
+        let err = out["error"].as_str().expect("error 字符串");
+        assert!(!err.contains("dXNlcjpwYXNz"), "{err}");
+        assert!(err.contains("***"), "{err}");
+        assert_eq!(out["ok"], 1, "非敏感字段保留");
+        assert_eq!(out["download_url"], "https://x/y.mp4", "非敏感字符串保留");
     }
 
     /// 账本有界：超过容量淘汰最旧记录，submit 不失败。
