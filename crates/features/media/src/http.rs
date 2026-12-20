@@ -11,7 +11,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
+    CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -359,17 +360,35 @@ async fn stream_object(
     }
     let reader = file.take(len);
     let stream = ReaderStream::new(reader);
+    // 被动 MIME 白名单：白名单外的类型（text/html、image/svg+xml、JS 等）强制
+    // octet-stream 并 attachment 下载，绝不以内联活动文档回显。
+    let inline_safe = ids::is_passive_inline_mime(mime);
+    let served_type = if inline_safe {
+        mime
+    } else {
+        "application/octet-stream"
+    };
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(
         CONTENT_TYPE,
-        HeaderValue::from_str(mime)
+        HeaderValue::from_str(served_type)
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
     headers.insert(CONTENT_LENGTH, HeaderValue::from(len));
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(NO_STORE));
+    // 始终禁止 MIME 嗅探，并以沙箱 CSP 关闭脚本/插件/同源，纵深防御存储型 XSS。
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    if !inline_safe {
+        // object_id 已在入口校验为 sha256 hex，作为文件名无注入面。
+        let disposition = format!("attachment; filename=\"{object_id}\"");
+        if let Ok(value) = HeaderValue::from_str(&disposition) {
+            headers.insert(CONTENT_DISPOSITION, value);
+        }
+    }
     if status == StatusCode::PARTIAL_CONTENT {
         let end = start + len.saturating_sub(1);
         let value = format!("bytes {start}-{end}/{total}");
@@ -574,13 +593,15 @@ async fn download_backup(
     let file = std::fs::File::open(path).map_err(|err| MediaError::Io(err).into_api())?;
     let stream = ReaderStream::new(tokio::fs::File::from_std(file));
     let mut response = Response::new(Body::from_stream(stream));
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
     );
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static(NO_STORE));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(NO_STORE));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    headers.insert(CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
     Ok(response.into_response())
 }
 
@@ -594,9 +615,16 @@ async fn verify_backup(
     auth: Principal,
     body: Json<BackupObjectBody>,
 ) -> std::result::Result<Json<BackupSummary>, wxlike_api::ApiError> {
-    map(state
-        .service
-        .verify_backup_object(&auth.0, &body.0.object_id))
+    // 整包读取 + 摘要校验是重同步 IO，放到 blocking 池，避免阻塞 Tokio worker。
+    let service = state.service.clone();
+    let user_id = auth.0;
+    let object_id = body.0.object_id;
+    let summary =
+        tokio::task::spawn_blocking(move || service.verify_backup_object(&user_id, &object_id))
+            .await
+            .map_err(|err| MediaError::internal(format!("verify task panicked: {err}")).into_api())?
+            .map_err(map_err)?;
+    Ok(Json(summary))
 }
 
 #[derive(Deserialize)]
@@ -610,9 +638,18 @@ async fn import_backup(
     auth: Principal,
     body: Json<ImportBody>,
 ) -> std::result::Result<Json<ImportOutcome>, wxlike_api::ApiError> {
-    map(state
-        .service
-        .import_backup_object(&auth.0, &body.0.device_id, &body.0.object_id))
+    // 暂存拷贝 + 两阶段导入是重同步 IO/DB，放到 blocking 池，避免阻塞 Tokio。
+    let service = state.service.clone();
+    let user_id = auth.0;
+    let device_id = body.0.device_id;
+    let object_id = body.0.object_id;
+    let outcome = tokio::task::spawn_blocking(move || {
+        service.import_backup_object(&user_id, &device_id, &object_id)
+    })
+    .await
+    .map_err(|err| MediaError::internal(format!("import task panicked: {err}")).into_api())?
+    .map_err(map_err)?;
+    Ok(Json(outcome))
 }
 
 #[derive(Deserialize)]
@@ -626,16 +663,23 @@ async fn restore_backup_keys(
     Path(id): Path<String>,
     body: Json<KeysBody>,
 ) -> std::result::Result<Json<KeyRestore>, wxlike_api::ApiError> {
-    let path = state
-        .service
-        .stage_backup_object(&auth.0, &body.0.object_id)
-        .map_err(map_err)?;
-    let result = state
-        .service
-        .restore_backup_keys(&auth.0, &id, &path)
-        .map_err(map_err);
-    std::fs::remove_file(&path).ok();
-    result.map(|key_ref| Json(KeyRestore { key_ref }))
+    // 暂存拷贝 + 密钥恢复 + 临时文件清理都是同步 IO/DB，整体放到 blocking 池。
+    let service = state.service.clone();
+    let user_id = auth.0;
+    let object_id = body.0.object_id;
+    let key_ref = tokio::task::spawn_blocking(move || {
+        let path = service.stage_backup_object(&user_id, &object_id)?;
+        let result = service.restore_backup_keys(&user_id, &id, &path);
+        // 暂存文件清理是 best-effort：删除失败不改变恢复结果，残留交给缓存回收。
+        if let Err(err) = std::fs::remove_file(&path) {
+            tracing::debug!(error = %err, "恢复备份后清理暂存文件失败");
+        }
+        result
+    })
+    .await
+    .map_err(|err| MediaError::internal(format!("restore task panicked: {err}")).into_api())?
+    .map_err(map_err)?;
+    Ok(Json(KeyRestore { key_ref }))
 }
 
 #[derive(Serialize)]
@@ -654,9 +698,19 @@ async fn cache_plan(
     auth: Principal,
     body: Json<CachePlanBody>,
 ) -> std::result::Result<Json<CachePlan>, wxlike_api::ApiError> {
-    map(state
-        .service
-        .plan_cache(&auth.0, body.0.budget_bytes, body.0.candidates))
+    // 候选分类含 DB/存储探测与文件元数据，放到 blocking 池避免阻塞 Tokio。
+    let service = state.service.clone();
+    let user_id = auth.0;
+    let budget_bytes = body.0.budget_bytes;
+    let candidates = body.0.candidates;
+    let plan =
+        tokio::task::spawn_blocking(move || service.plan_cache(&user_id, budget_bytes, candidates))
+            .await
+            .map_err(|err| {
+                MediaError::internal(format!("cache plan task panicked: {err}")).into_api()
+            })?
+            .map_err(map_err)?;
+    Ok(Json(plan))
 }
 
 #[derive(Serialize)]
@@ -666,13 +720,22 @@ struct CacheExecute {
 
 async fn cache_execute(
     State(state): State<Arc<AppState>>,
-    _auth: Principal,
+    auth: Principal,
     body: Json<CachePlan>,
 ) -> std::result::Result<Json<CacheExecute>, wxlike_api::ApiError> {
-    map(state
-        .service
-        .execute_cache_plan(&body.0)
-        .map(|freed_bytes| CacheExecute { freed_bytes }))
+    // 客户端提交的 CachePlan 不可信；执行端逐条做 key/对象归属/就绪复核，
+    // 且文件删除是同步 IO，放到 blocking 池，避免阻塞 Tokio worker。
+    let service = state.service.clone();
+    let user_id = auth.0;
+    let plan = body.0;
+    let freed_bytes =
+        tokio::task::spawn_blocking(move || service.execute_cache_plan(&user_id, &plan))
+            .await
+            .map_err(|err| {
+                MediaError::internal(format!("cache execute task panicked: {err}")).into_api()
+            })?
+            .map_err(map_err)?;
+    Ok(Json(CacheExecute { freed_bytes }))
 }
 
 #[derive(Deserialize)]

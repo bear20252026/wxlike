@@ -48,15 +48,7 @@ impl FfmpegRunner {
     fn probe_json(&self, input: &Path, budget: &Budget) -> Result<serde_json::Value> {
         let cwd = input.parent().unwrap_or(Path::new("."));
         let mut cmd = self.base_command(&self.ffprobe, cwd);
-        cmd.args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-        ])
-        .arg(input);
+        cmd.args(probe_args(input));
         let deadline = Instant::now() + Duration::from_millis(budget.timeout_ms);
         let output = self.wait_with_deadline(&mut cmd, deadline, &AtomicBool::new(false))?;
         serde_json::from_slice(&output.stdout).map_err(MediaError::from)
@@ -147,6 +139,23 @@ impl FfmpegRunner {
             Err(stop) => Err(stop),
         }
     }
+}
+
+/// ffprobe 输入参数。源是媒体仓里的本地暂存文件：强制 `file,pipe` 协议白名单，
+/// 禁止 ffprobe 跟随 `http/rtmp` 等远端协议，也不让播放列表/concat 经协议层外带
+/// 本地文件（H-19 协议白名单）。参数构造抽成纯函数以便离线断言。
+fn probe_args(input: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        "-v".into(),
+        "error".into(),
+        "-protocol_whitelist".into(),
+        "file,pipe".into(),
+        "-print_format".into(),
+        "json".into(),
+        "-show_format".into(),
+        "-show_streams".into(),
+        input.as_os_str().to_owned(),
+    ]
 }
 
 /// 单侧管道最多留在内存里的字节数。超过就不再增长，但仍然继续读空——
@@ -407,6 +416,9 @@ impl FfmpegRunner {
         .arg(WAVEFORM_RATE.to_string())
         .args(["-f", "s16le"])
         .arg(&pcm_path);
+        // 与 thumbnail/playback 一致：波形转码也必须在 spawn 前套 CPU/AS/FS 上限，
+        // 否则病态音频可让 ffmpeg 吃满内存/磁盘（item4 资源限制）。
+        Self::apply_rlimits(&mut cmd, &request.budget);
         let deadline = deadline_of(request);
         let run = self.wait_with_deadline(&mut cmd, deadline, &request.cancel);
         if let Err(err) = run {
@@ -500,4 +512,46 @@ pub(super) fn waveform_bars(bytes: &[u8]) -> Result<Vec<u8>> {
         bars.push(0);
     }
     Ok(bars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn probe_args_pin_protocol_whitelist_and_input() {
+        let input = PathBuf::from("/tmp/media/abc123");
+        let args = probe_args(&input);
+        let strings: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            strings
+                .windows(2)
+                .any(|pair| pair[0] == "-protocol_whitelist" && pair[1] == "file,pipe"),
+            "probe 必须带 file,pipe 协议白名单: {strings:?}"
+        );
+        assert_eq!(
+            strings.last().map(String::as_str),
+            Some("/tmp/media/abc123")
+        );
+        assert!(strings.contains(&"-show_streams".to_string()));
+    }
+
+    #[test]
+    fn waveform_render_applies_rlimits_before_spawn() {
+        // 静态接线断言：render_waveform 必须在 wait_with_deadline 前应用 rlimits，
+        // 与 thumbnail/playback 对齐，防止波形路径漏掉资源上限。
+        let source = include_str!("ffmpeg.rs");
+        let waveform = source
+            .split("fn render_waveform")
+            .nth(1)
+            .expect("render_waveform 存在");
+        assert!(
+            waveform.contains("Self::apply_rlimits(&mut cmd, &request.budget)"),
+            "render_waveform 必须应用 rlimits"
+        );
+    }
 }
