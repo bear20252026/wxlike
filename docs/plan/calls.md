@@ -1,7 +1,8 @@
 # G09 通话 / 直播桌面端落地计划与实现说明
 
 > 范围：G09-01 ~ G09-05（PARTIAL 卡）+ 桌面端通话 UI。
-> 所有权：仅写 `crates/rtc/**`、`crates/sfu/**`、`crates/features/calls/**`、
+> 所有权：仅写 `crates/rtc/**`、`crates/features/calls/**`、
+> （`crates/sfu/**` 已在 #671 归档至 `archive/sfu/**`，不再是活跃写区）
 > `apps/desktop-web/src/features/calls/**`、`integration-requests/G09/**`、
 > `docs/plan/calls.md`，以及**新建** `ui/src-tauri/src/core_bridge/domains/calls.inc`。
 > 未改 `dispatch.inc`、`support_state.inc`、`shell/**`、根 `Cargo.toml`、`server/src/lib.rs`、
@@ -76,7 +77,7 @@
 - 桥碎片：`call.live.watch`（别名 `live.watch`）、`call.live.leave`、`call.live.stop`，
   代理 `/api/live/{stream_id}/watch|leave|stop`。
 - 前端 `LiveWatchPage.tsx` 投影上述阶段与重连策略，媒体未接入时显示真实原因。
-- `crates/sfu` 本轮**未改代码**：`sfu::live::LiveRoom` 已有主播/连麦发布门禁与停播清理；
+- 原 `crates/sfu` 本轮**未改代码**（#671 已归档至 `archive/sfu/`）：`sfu::live::LiveRoom` 已有主播/连麦发布门禁与停播清理；
   观众侧观看/恢复状态机按任务归属落在 `rtc::live_viewer`。
 
 ### 桌面端通话 UI（`apps/desktop-web/src/features/calls/`）
@@ -174,7 +175,7 @@
 
 ## 4. 自检真实结果（仅自检，未跑 cargo test / 未跑全仓 --all-targets）
 
-- `cargo check -p wxlike-rtc -p wxlike-sfu`：**exit 0**（仅既有 warning：rtc 的
+- `cargo check -p wxlike-rtc`（当时另含 `-p wxlike-sfu`；该 crate 已在 #671 归档、不再是 workspace 成员）：**exit 0**（仅既有 warning：rtc 的
   `async-trait` 未使用、根 workspace `x25519-dalek` 未使用，均非本轮引入的错误）。
 - `wxlike-features-calls`：未登记 workspace member，仓内 `cargo check -p` 无法定位；
   在 agent 工作区 scratch 副本 `cargo check`（独立 manifest）：**exit 0**。

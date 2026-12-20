@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "wxlike:contracts/domains/calls/contract.json",
   "title": "calls and live domain contract (calls-v1)",
-  "description": "G09 通话/媒体/直播域对外契约。服务端裁决房间事实：谁在通话、谁赢下多设备接听、谁能推流、谁只能看。所有写命令幂等；媒体令牌短时且绑定 call/user/device/scope/generation。实现见 crates/rtc、crates/sfu；根路由挂载与迁移编号由 G00 执行。",
+  "description": "G09 通话/媒体/直播域对外契约。服务端裁决房间事实：谁在通话、谁赢下多设备接听、谁能推流、谁只能看。所有写命令幂等；媒体令牌短时且绑定 call/user/device/scope/generation。实现见 crates/rtc；原 crates/sfu 已在 #671 归档至 archive/sfu（冷备、不参与构建）；根路由挂载与迁移编号由 G00 执行。",
   "contract_version": "calls-v1",
   "owner": "G09",
   "transport": {

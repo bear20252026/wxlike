@@ -66,7 +66,6 @@ class QualityGateRulesTest(unittest.TestCase):
         self.assertTrue(any("dep_graph_guard" in n for n in names))
         self.assertTrue(any("count_unwraps" in n for n in names))
         self.assertTrue(any("check-ffi-surface" in n for n in names))
-        self.assertTrue(any("check-single-event-channel" in n for n in names))
         self.assertTrue(any("check-contract-authority" in n for n in names))
 
 

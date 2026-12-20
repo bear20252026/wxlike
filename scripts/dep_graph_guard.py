@@ -17,7 +17,7 @@
    → 违规；基线中已删除成员或已不再是孤儿的**过期条目**同样违规（反向校验，
    基线只许收紧：移除一个孤儿后不许再悄悄加回来，也不许保留失效条目）。
 4. `unwired`（第三轮审计 2026-11-17：测而未接）：有测试的成员 crate，若不在
-   任何**生产入口**（server/admin/cli/mcp/ffi/sfu + 工作区外的桌面宿主 ui）
+   任何**生产入口**（server/admin/cli/mcp/ffi + 工作区外的桌面宿主 ui）
    的生产依赖闭包内，就是「孤岛」——测试全绿但没有任何线上路径用到它。
    孤岛必须在 `wiring-baseline.json` 显式登记 SEAM（owner/task/close_when/
    evidence），否则违规；已接线的不许再登记（陈旧条目也违规）。基线只许
@@ -84,7 +84,6 @@ ENTRY_CRATES = {
     "wxlike-cli",
     "wxlike-mcp",
     "wxlike-ffi",
-    "wxlike-sfu",
 }
 
 # 工作区外的生产入口：桌面宿主（Tauri）。它不在 cargo workspace 里，

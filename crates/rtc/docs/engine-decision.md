@@ -107,7 +107,7 @@ ADR-25 的取舍：str0m 的媒体协议栈继续作为冷备与回滚演练保�
 | 编解码协商 | Opus + VP8，m-line 由 SDP 事件发现 | `tests/media_loopback.rs`、`tests/compat.rs` |
 | 跨 NAT | host candidate 直连；STUN/TURN 由环境变量注入 | `tests/media_loopback.rs`（回环 UDP）、`turn_auth.rs` |
 | TURN 凭据 | coturn REST 方案（HMAC-SHA1，短期用户名/密码） | `crates/rtc/src/turn_auth.rs`，单元测试覆盖过期/篡改/配额 |
-| 多人转发 | 每参与者一个 UDP socket，服务端不解码 | `crates/sfu/tests/{three_party,media_gates}.rs` |
+| 多人转发 | 每参与者一个 UDP socket，服务端不解码 | 原 `crates/sfu/tests/{three_party,media_gates}.rs` 已随 #671 归档至 `archive/sfu/tests/`（历史冷备） |
 | iOS 音频路由 | Rust 不可直接控制 AVAudioSession | 阻塞：G12 原生桥 |
 | 后台来电 | Android 需 FGS + FCM；iOS 需 CallKit/PushKit | 阻塞：G10/G12 原生桥 |
 | 真机四端 | 本机无移动设备/浏览器自动化环境 | **待验**，见下 |

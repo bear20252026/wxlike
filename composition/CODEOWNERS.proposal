@@ -59,7 +59,7 @@
 
 # G09 —— 通话、音视频与直播
 /crates/rtc/             @group-G09
-/crates/sfu/             @group-G09
+/archive/sfu/            @group-G09  # #671 归档冷备（原 crates/sfu），不参与构建
 /crates/video/           @group-G09
 
 # G10 —— React 桌面核心界面

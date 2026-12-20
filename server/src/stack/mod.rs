@@ -13,8 +13,8 @@ use crate::env::{build_mq_router, build_search, build_video_state, platform_opti
 use crate::feature_apps::{build_app, FeatureApps};
 use crate::history::HistoryDeps;
 use crate::{
-    ai_mount, calls_mount, commerce_mount, content_mount, discover_mount, favorites_mount,
-    identity_mount, media_mount, mini_mount, providers_mount, search_mount, withdrawal_mount,
+    ai_mount, commerce_mount, content_mount, discover_mount, favorites_mount, identity_mount,
+    media_mount, mini_mount, search_mount, withdrawal_mount,
 };
 
 mod hub;
@@ -331,10 +331,6 @@ async fn assemble_apps(
     let search_app = search_mount::assemble(platform, content_asm.content.clone());
     // G06：提现只读投影（只读查 commerce 库，必须在 commerce 建表之后装配）。
     let withdrawal_app = withdrawal_mount::assemble(platform, db_path);
-    // G07：生活服务供应商动作面（无凭据 → 501）。
-    let providers_app = providers_mount::assemble(platform);
-    // G09：通话/设备/录制/直播动作面（媒体平面缺失 → 501）。
-    let calls_app = calls_mount::assemble(platform);
     // G07/第四轮审计：识物/翻译域进组合根（无供应商凭据 → 诚实拒绝面）。
     // 发现域（扫码/附近/摇一摇）已随 discover_mount 单一入口在上方装配，
     // 句柄在 discover_bundle.discovery。
@@ -365,8 +361,6 @@ async fn assemble_apps(
             favorites: favorites_app,
             search: search_app,
             withdrawal: withdrawal_app,
-            providers: providers_app,
-            calls: calls_app,
         },
         commerce,
         workers,
