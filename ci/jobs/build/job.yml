@@ -72,6 +72,14 @@ jobs:
       - name: cargo clippy (full workspace)
         if: needs.select.outputs.full_tier == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # #681：生产目标 unwrap/expect 硬阻断，接管旧关键路径 diff 扫描守卫。
+      # 刻意**不带 --all-targets**：默认目标只编译 lib/bin
+      # 生产代码，#[cfg(test)] 模块与 tests 目标不会启用 test cfg、不会被 lint，
+      # 避免测试代码里合法的 .unwrap() 被 restriction lint 误伤。上方
+      # --all-targets 常规 clippy 步骤原样保留（测试目标仍受 -D warnings 约束）。
+      - name: cargo clippy production unwrap/expect (full workspace)
+        if: needs.select.outputs.full_tier == 'true'
+        run: cargo clippy --workspace --locked -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
       - name: cargo clippy (changed packages)
         if: needs.select.outputs.full_tier != 'true'
         shell: bash
@@ -89,6 +97,25 @@ jobs:
             cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
             echo "::endgroup::"
           done < "$RUNNER_TEMP/manifests.txt"
+      # #681：quick 档逐 changed package 的生产目标 unwrap/expect 检查，与上方
+      # --all-targets 常规 clippy 互补；同样不带 --all-targets，不拖入测试目标。
+      - name: cargo clippy production unwrap/expect (changed packages)
+        if: needs.select.outputs.full_tier != 'true'
+        shell: bash
+        env:
+          PACKAGES: ${{ needs.select.outputs.packages }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get("PACKAGES", "[]"))]' > "$RUNNER_TEMP/manifests-unwrap.txt"
+          if [ ! -s "$RUNNER_TEMP/manifests-unwrap.txt" ]; then
+            echo "no Rust package changes; nothing to lint"
+            exit 0
+          fi
+          while IFS= read -r manifest; do
+            echo "::group::cargo clippy production unwrap/expect --manifest-path $manifest"
+            cargo clippy --locked --manifest-path "$manifest" -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/manifests-unwrap.txt"
 
   test:
     # 显示名带 shard 维度：gate.py 按 job id（needs 键 "test"）聚合，matrix 腿名

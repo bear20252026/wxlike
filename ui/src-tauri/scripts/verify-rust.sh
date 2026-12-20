@@ -43,6 +43,14 @@ if [[ "${SKIP_CLIPPY:-0}" != "1" ]]; then
   cargo clippy --locked --manifest-path "${UI_MANIFEST_DIR}/Cargo.toml" \
     --jobs "${JOBS}" --all-targets -- -D warnings
   echo "    OK"
+  # #681：生产目标 unwrap/expect 硬阻断，与 ci/jobs/desktop/job.yml 的
+  # C11 步骤同源。刻意不带 --all-targets：#[cfg(test)] 模块与 tests 目标不编译，
+  # 避免测试代码里合法的 .unwrap() 被 restriction lint 误伤；上方 all-targets
+  # 常规 clippy 步骤保留，不削弱测试目标的 -D warnings。
+  echo "==> [2/3] cargo clippy production unwrap/expect（ui/src-tauri）"
+  cargo clippy --locked --manifest-path "${UI_MANIFEST_DIR}/Cargo.toml" \
+    --jobs "${JOBS}" -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
+  echo "    OK"
 else
   echo "==> [2/3] SKIP_CLIPPY=1，跳过 clippy"
 fi
