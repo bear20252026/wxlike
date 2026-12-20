@@ -111,7 +111,7 @@ pub fn assemble_with_secrets(
 
     let state = IdentityState {
         platform: platform.clone(),
-        pepper: Arc::new(support::identity_pepper(&secrets.identity_pepper)),
+        pepper: Arc::new(secrets.identity_pepper.clone()),
     };
     let router = Router::new()
         // 登录方式清单（公开，供登录页渲染）。

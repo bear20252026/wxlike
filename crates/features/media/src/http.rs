@@ -45,10 +45,10 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const RANGE_PREFIX: &str = "bytes=";
 pub const NO_STORE: &str = "private, no-store";
 
+use wxlike_api::{Audience as ApiAudience, AuthError, FnResolver, SessionInfo};
 /// 会话解析端口由 G02 组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；
 /// 本 crate 只要求"bearer 令牌 -> 可信用户主体"，不自行解析请求头。
 pub use wxlike_api::{SessionResolver, UserSession};
-use wxlike_api::{AuthError, Audience as ApiAudience, FnResolver, SessionInfo};
 
 /// Development resolver: one static bearer token for one user. Production must
 /// inject a real session resolver through [`MediaApp::new`].
@@ -301,9 +301,9 @@ fn optional_user_caller(
     match state.resolver.resolve(token) {
         Ok(Some(info)) if info.audience == ApiAudience::User => Ok(Some(info.user_id)),
         Ok(_) => Ok(None),
-        Err(AuthError::Backend(_)) => {
-            Err(wxlike_api::ApiError::unavailable("AUTH_BACKEND_UNAVAILABLE"))
-        }
+        Err(AuthError::Backend(_)) => Err(wxlike_api::ApiError::unavailable(
+            "AUTH_BACKEND_UNAVAILABLE",
+        )),
     }
 }
 

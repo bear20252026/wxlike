@@ -22,8 +22,10 @@ use crate::mount_common::err_response;
 #[derive(Clone)]
 pub(super) struct IdentityState {
     pub(super) platform: PlatformState,
-    /// 启动期集中加载的验证码哈希 pepper（见 `wxlike_api::AppSecrets`）。
-    pub(super) pepper: Arc<Vec<u8>>,
+    /// 启动期集中加载的验证码哈希 pepper 原值（空串 = 未配置；见
+    /// `wxlike_api::AppSecrets`）。延迟到短信 handler 才走 dev 兜底/非 dev panic，
+    /// 保持与旧实现一致：未触碰短信路径的进程/测试不会在装配期崩溃。
+    pub(super) pepper: Arc<String>,
 }
 
 /// 扫码建票默认有效期 120s；可用环境变量 `WXLIKE_QR_TTL_MS` 覆盖（正数生效）。
