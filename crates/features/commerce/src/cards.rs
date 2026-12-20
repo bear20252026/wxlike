@@ -1,4 +1,8 @@
 //! 绑卡。只保存供应商令牌与掩码，任何路径都不落 PAN/CVV。
+//!
+//! 请求摘要：新写入使用服务端密钥 HMAC-SHA256 且字段不含 CVV；历史无盐
+//! SHA-256（含 CVV）摘要仅在幂等重放时只读兼容——旧行无法在无 CVV 的情况下
+//! 重算新摘要，因此不做存储迁移，也绝不重写历史摘要。
 
 use rusqlite::{named_params, params, Connection, OptionalExtension, TransactionBehavior};
 
@@ -74,44 +78,50 @@ impl Commerce {
         store::validate_key(business_key)?;
         let now = self.now();
         validate_card_input(input, now)?;
-        let digest = store::digest_hex(&[
-            owner,
-            input.brand,
-            input.pan,
-            input.cvv,
-            &input.exp_month.to_string(),
-            &input.exp_year.to_string(),
-        ]);
+        // 新摘要：服务端密钥 HMAC-SHA256，字段不含 CVV（CVV 永不落库、不参与摘要）。
+        let digest = card_request_digest(self, owner, input);
+        // 旧版无盐 SHA-256（含 CVV）仅用于读侧重放兼容，不用于新写入。
+        let legacy_digest = legacy_card_request_digest(owner, input);
         let scoped_key = format!("card:{business_key}");
         let token = format!("tok_{}", store::random_hex(self.entropy(), TOKEN_HEX_LEN));
         let last4 = input.pan[input.pan.len() - 4..].to_string();
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(card) = store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
-            return Ok(card);
-        }
-        let id = store::new_id(self.entropy());
-        tx.execute(
-            "INSERT INTO commerce_cards
-                (id, business_key, owner_id, provider, provider_token, brand, last4,
-                 exp_month, exp_year, status, request_digest, created_at, updated_at)
-             VALUES(:id, :business_key, :owner_id, :provider, :provider_token, :brand,
-                    :last4, :exp_month, :exp_year, 'active', :digest, :now, :now)",
-            named_params! {
-                ":id": id,
-                ":business_key": scoped_key,
-                ":owner_id": owner,
-                ":provider": self.provider_name(),
-                ":provider_token": token,
-                ":brand": input.brand,
-                ":last4": last4,
-                ":exp_month": i64::from(input.exp_month),
-                ":exp_year": i64::from(input.exp_year),
-                ":digest": digest,
-                ":now": now,
-            },
-        )?;
-        let card = load_by_id(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+        let card = match load_by_key(&tx, &scoped_key)? {
+            None => {
+                let id = store::new_id(self.entropy());
+                tx.execute(
+                    "INSERT INTO commerce_cards
+                        (id, business_key, owner_id, provider, provider_token, brand, last4,
+                         exp_month, exp_year, status, request_digest, created_at, updated_at)
+                     VALUES(:id, :business_key, :owner_id, :provider, :provider_token, :brand,
+                            :last4, :exp_month, :exp_year, 'active', :digest, :now, :now)",
+                    named_params! {
+                        ":id": id,
+                        ":business_key": scoped_key,
+                        ":owner_id": owner,
+                        ":provider": self.provider_name(),
+                        ":provider_token": token,
+                        ":brand": input.brand,
+                        ":last4": last4,
+                        ":exp_month": i64::from(input.exp_month),
+                        ":exp_year": i64::from(input.exp_year),
+                        ":digest": digest,
+                        ":now": now,
+                    },
+                )?;
+                load_by_id(&tx, &id)?.ok_or(CommerceError::NotFound)?
+            }
+            Some((stored_digest, card)) => {
+                if stored_digest == digest || stored_digest == legacy_digest {
+                    // 新 HMAC 同参，或旧版无盐摘要（含 CVV）命中：幂等返回既有卡，
+                    // 不重写摘要、不新建行。
+                    card
+                } else {
+                    return Err(CommerceError::IdempotencyConflict);
+                }
+            }
+        };
         tx.commit()?;
         Ok(card)
     }
@@ -184,6 +194,36 @@ impl Commerce {
         )?;
         Ok(())
     }
+}
+
+/// 新版绑卡请求摘要：服务端密钥 HMAC-SHA256，字段不含 CVV。
+/// CVV 只在本次请求内存中参与校验，绝不落库、也不进入摘要。
+fn card_request_digest(commerce: &Commerce, owner: &str, input: &CardInput<'_>) -> String {
+    store::hmac_hex(
+        commerce.config.webhook_secret.as_slice(),
+        &[
+            "card-request-digest-v1",
+            owner,
+            input.brand,
+            input.pan,
+            &input.exp_month.to_string(),
+            &input.exp_year.to_string(),
+        ],
+    )
+}
+
+/// 旧版摘要（无盐 SHA-256，含 CVV）。仅用于读侧重放兼容：历史行的
+/// `request_digest` 由它生成，新写入不再使用；无 CVV 无法重算旧摘要，
+/// 因此不做存储迁移。
+fn legacy_card_request_digest(owner: &str, input: &CardInput<'_>) -> String {
+    store::digest_hex(&[
+        owner,
+        input.brand,
+        input.pan,
+        input.cvv,
+        &input.exp_month.to_string(),
+        &input.exp_year.to_string(),
+    ])
 }
 
 fn validate_card_input(input: &CardInput<'_>, now: i64) -> Result<()> {
@@ -331,6 +371,7 @@ fn scan_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, BoundCard)> {
 mod tests {
     use std::sync::Arc;
 
+    use crate::error::CommerceError;
     use crate::infrastructure::sandbox::SandboxProvider;
     use crate::testkit::{FixedEntropy, ManualClock, StaticMembership};
     use crate::{Commerce, CommerceConfig, Ports};
@@ -397,5 +438,56 @@ mod tests {
         assert!(token.starts_with("tok_"));
         let last4: String = row.get(6).expect("last4");
         assert_eq!(last4, "4242");
+    }
+
+    #[test]
+    fn legacy_unsalted_digest_is_accepted_only_for_read_replay() {
+        let commerce = commerce();
+        let pan = "4242424242424242";
+        let input = super::CardInput {
+            pan,
+            cvv: "737",
+            brand: "visa",
+            exp_month: 12,
+            exp_year: 2030,
+        };
+        let card = commerce
+            .bind_card("alice", &input, "card-legacy")
+            .expect("bind");
+
+        // 把新 HMAC 摘要改写成旧版无盐 SHA-256（含 CVV），模拟历史行。
+        let legacy = super::legacy_card_request_digest("alice", &input);
+        {
+            let conn = commerce.lock();
+            conn.execute(
+                "UPDATE commerce_cards SET request_digest = ?1 WHERE id = ?2",
+                rusqlite::params![legacy, card.id],
+            )
+            .expect("rewrite digest");
+        }
+
+        // 同参重放命中旧摘要：返回同一卡，不重写、不新建。
+        let replayed = commerce
+            .bind_card("alice", &input, "card-legacy")
+            .expect("legacy replay");
+        assert_eq!(replayed.id, card.id);
+        let count: i64 = {
+            let conn = commerce.lock();
+            conn.query_row(
+                "SELECT COUNT(*) FROM commerce_cards WHERE owner_id = 'alice'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count")
+        };
+        assert_eq!(count, 1, "legacy replay must not insert a duplicate row");
+
+        // 同键但 CVV 不同：旧摘要含 CVV，重算不匹配 → 幂等冲突，不静默新建。
+        let mut different_cvv = input;
+        different_cvv.cvv = "999";
+        assert!(matches!(
+            commerce.bind_card("alice", &different_cvv, "card-legacy"),
+            Err(CommerceError::IdempotencyConflict)
+        ));
     }
 }

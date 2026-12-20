@@ -53,7 +53,18 @@ pub struct PgLedgerRepo {
 
 impl PgLedgerRepo {
     /// 打开连接池并跑 `SELECT 1`。`url` 为 sqlx 风格 DSN。
+    ///
+    /// 同步构造函数只能在非 Tokio 上下文调用：若当前线程已在某个 Tokio
+    /// runtime 内，`runtime.block_on` 会 panic（Cannot block the current
+    /// thread from within a runtime）。这里 fail-closed 返回错误，调用方应
+    /// 用 `spawn_blocking` 或 [`PgLedgerRepo::from_pool`] 走异步池路径。
     pub fn open(url: &str) -> Result<Self> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(LedgerError::PgStorage(sqlx::Error::Configuration(
+                "PgLedgerRepo::open must run outside a Tokio runtime; use spawn_blocking or from_pool"
+                    .into(),
+            )));
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -78,13 +89,32 @@ impl PgLedgerRepo {
     }
 
     /// 在仓储专属 runtime 上驱动一个 sqlx future（测试建/拆 schema 用）。
+    ///
+    /// 这是底层逃逸口，**不做**运行时上下文守卫；生产 trait 方法统一走
+    /// 私有 `run` 守卫。
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        self.runtime.block_on(future)
+    }
+
+    /// 同步 `LedgerRepo` trait 方法的安全驱动：仅在非 Tokio 上下文用专属
+    /// runtime `block_on`；若在 async 运行时内被误调，返回明确的
+    /// [`LedgerError::PgStorage`] 而不是让 `block_on` panic。
+    fn run<F, T>(&self, future: F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(LedgerError::PgStorage(sqlx::Error::Configuration(
+                "PgLedgerRepo sync method called inside a Tokio runtime; use the async pool path or spawn_blocking"
+                    .into(),
+            )));
+        }
         self.runtime.block_on(future)
     }
 
     /// 在当前连接的 search_path 下执行账本 DDL（测试建表用）。
     pub fn init_schema(&self) -> Result<()> {
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             sqlx::raw_sql(PG_LEDGER_SCHEMA_SQL)
                 .execute(&mut *conn)
@@ -113,27 +143,17 @@ impl LedgerRepo for PgLedgerRepo {
         }
         AccountType::parse(kind).ok_or(LedgerError::BadAccountType)?;
         crate::model::FundClass::parse(fund_class).ok_or(LedgerError::BadInput("fund class"))?;
-        self.block_on(async {
+        // 与 SQLite `create_account_in` 对齐：币种必须先解析，非法币种不得落库。
+        wxlike_types::Currency::parse(currency)?;
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
-            if let Some(existing) = sqlx::query(
-                "SELECT kind, currency, fund_class, owner_id FROM ledger_accounts WHERE name = $1",
-            )
-            .bind(name)
-            .fetch_optional(&mut *conn)
-            .await?
-            {
-                let same = existing.get::<String, _>(0) == kind
-                    && existing.get::<String, _>(1) == currency
-                    && existing.get::<String, _>(2) == fund_class
-                    && existing.get::<String, _>(3) == owner_id;
-                if same {
-                    return Ok(());
-                }
-                return Err(LedgerError::DuplicateAccount(name.to_string()));
-            }
+            // 先插后查：`ON CONFLICT (name) DO NOTHING` 让并发同名开户败者
+            // 0 行受影响，再回查胜者参数比对——同参幂等、异参 DuplicateAccount，
+            // 消除"先 SELECT 无行、并发双插"的唯一约束竞态。
             sqlx::query(
                 "INSERT INTO ledger_accounts(name, kind, currency, fund_class, owner_id, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (name) DO NOTHING",
             )
             .bind(name)
             .bind(kind)
@@ -143,12 +163,26 @@ impl LedgerRepo for PgLedgerRepo {
             .bind(now_ms)
             .execute(&mut *conn)
             .await?;
-            Ok::<(), LedgerError>(())
+            let existing = sqlx::query(
+                "SELECT kind, currency, fund_class, owner_id FROM ledger_accounts WHERE name = $1",
+            )
+            .bind(name)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| LedgerError::PgStorage(sqlx::Error::RowNotFound))?;
+            let same = existing.get::<String, _>(0) == kind
+                && existing.get::<String, _>(1) == currency
+                && existing.get::<String, _>(2) == fund_class
+                && existing.get::<String, _>(3) == owner_id;
+            if same {
+                return Ok(());
+            }
+            Err(LedgerError::DuplicateAccount(name.to_string()))
         })
     }
 
     fn load_account(&self, name: &str) -> Result<Option<LedgerAccountRow>> {
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             let row = sqlx::query(
                 "SELECT kind, currency, fund_class, owner_id, created_at
@@ -169,7 +203,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn balance_minor(&self, account: &str) -> Result<i64> {
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             // 与 SQLite 一致：账户不存在先报 UnknownAccount。
             load_account_meta(&mut conn, account)
@@ -180,7 +214,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn locked_minor(&self, account: &str) -> Result<i64> {
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             load_account_meta(&mut conn, account)
                 .await?
@@ -190,30 +224,46 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn available_minor(&self, account: &str) -> Result<i64> {
-        let booked = self.balance_minor(account)?;
-        let held = self.locked_minor(account)?;
-        booked.checked_sub(held).ok_or(LedgerError::VolumeOverflow {
-            account: account.to_string(),
-            current: booked,
-            amount: -held,
+        self.run(async {
+            // 单事务：先锁账户行，再在同一快照内读 booked/locked，避免两次
+            // 独立 block_on 各自取快照导致的撕裂读（余额与冻结来自不同时间点）。
+            let mut tx = self.pool.begin().await?;
+            load_account_meta(&mut tx, account)
+                .await?
+                .ok_or_else(|| LedgerError::UnknownAccount(account.to_string()))?;
+            sqlx::query("SELECT 1 FROM ledger_accounts WHERE name = $1 FOR UPDATE")
+                .bind(account)
+                .execute(&mut *tx)
+                .await?;
+            let booked = balance_sum(&mut tx, account).await?;
+            let held = locked_sum(&mut tx, account).await?;
+            let available = booked
+                .checked_sub(held)
+                .ok_or(LedgerError::VolumeOverflow {
+                    account: account.to_string(),
+                    current: booked,
+                    amount: -held,
+                })?;
+            tx.commit().await?;
+            Ok(available)
         })
     }
 
     fn post_checked(&self, req: &LedgerPostingInput, now_ms: i64) -> Result<LedgerPostReport> {
         let model_req = super::build_request(req)?;
         let digest = crate::request_digest(&model_req)?;
-        self.block_on(post_checked_async(&self.pool, req, now_ms, &digest))
+        self.run(post_checked_async(&self.pool, req, now_ms, &digest))
     }
 
     fn transaction_by_key(&self, business_key: &str) -> Result<Option<LedgerTransactionRow>> {
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             load_transaction_by_key(&mut conn, business_key).await
         })
     }
 
     fn stored_request_digest(&self, business_key: &str) -> Result<Option<String>> {
-        self.block_on(async {
+        self.run(async {
             let v: Option<String> = sqlx::query_scalar(
                 "SELECT request_digest FROM ledger_journals WHERE business_key = $1",
             )
@@ -240,7 +290,7 @@ impl LedgerRepo for PgLedgerRepo {
         }
         let amount_str = amount_minor.to_string();
         let digest = crate::request_digest_hex(&["hold", account, currency, amount_str.as_str()]);
-        self.block_on(hold_async(
+        self.run(hold_async(
             &self.pool,
             key,
             account,
@@ -252,7 +302,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn release_hold(&self, key: &str, now_ms: i64) -> Result<()> {
-        self.block_on(release_hold_async(&self.pool, key, now_ms))
+        self.run(release_hold_async(&self.pool, key, now_ms))
     }
 
     fn capture_hold(
@@ -263,7 +313,7 @@ impl LedgerRepo for PgLedgerRepo {
     ) -> Result<LedgerTransactionRow> {
         let model_req = super::build_request(req)?;
         let digest = crate::request_digest(&model_req)?;
-        self.block_on(capture_hold_async(
+        self.run(capture_hold_async(
             &self.pool, hold_key, req, now_ms, &digest,
         ))
     }
@@ -276,7 +326,7 @@ impl LedgerRepo for PgLedgerRepo {
     ) -> Result<LedgerStatementPage> {
         let limit = limit.clamp(1, crate::MAX_PAGE);
         let cursor = cursor.unwrap_or(0).max(0);
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             let meta = load_account_meta(&mut conn, account)
                 .await?
@@ -319,7 +369,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn total_sum_is_zero(&self) -> Result<bool> {
-        self.block_on(async {
+        self.run(async {
             let bad: Option<String> = sqlx::query_scalar(
                 "SELECT currency FROM ledger_entries
                  GROUP BY currency HAVING SUM(amount_minor)::bigint <> 0 LIMIT 1",
@@ -331,7 +381,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn verify_journals(&self) -> Result<()> {
-        self.block_on(async {
+        self.run(async {
             let bad: Option<String> = sqlx::query_scalar(
                 "SELECT journal_id FROM ledger_entries
                  GROUP BY journal_id HAVING SUM(amount_minor)::bigint <> 0 LIMIT 1",
@@ -355,7 +405,7 @@ impl LedgerRepo for PgLedgerRepo {
         if day.is_empty() || day.len() > 10 || start_ms >= end_ms {
             return Err(LedgerError::BadInput("closing day/range"));
         }
-        self.block_on(async {
+        self.run(async {
             let mut tx = self.pool.begin().await?;
             let currencies: Vec<String> = sqlx::query_scalar(
                 "SELECT DISTINCT currency FROM ledger_entries
@@ -369,8 +419,9 @@ impl LedgerRepo for PgLedgerRepo {
             for currency in currencies {
                 let report =
                     build_closing(&mut tx, day, &currency, start_ms, end_ms, now_ms).await?;
-                save_closing(&mut tx, &report).await?;
-                reports.push(report);
+                // 幂等重放时 save_closing 返回首次落库报告（保留原始 closed_at）。
+                let saved = save_closing(&mut tx, &report).await?;
+                reports.push(saved);
             }
             tx.commit().await?;
             Ok(reports)
@@ -378,7 +429,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn closings(&self, day: &str) -> Result<Vec<LedgerClosingReport>> {
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             let currencies: Vec<String> = sqlx::query_scalar(
                 "SELECT currency FROM ledger_closings WHERE day = $1 ORDER BY currency",
@@ -397,7 +448,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn verify_closing(&self, day: &str) -> Result<()> {
-        self.block_on(async {
+        self.run(async {
             let mut conn = self.pool.acquire().await?;
             let currencies: Vec<String> = sqlx::query_scalar(
                 "SELECT currency FROM ledger_closings WHERE day = $1 ORDER BY currency",
@@ -429,7 +480,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn closing_balances(&self, day: &str, currency: &str) -> Result<Vec<LedgerClosingBalance>> {
-        self.block_on(async {
+        self.run(async {
             let rows = sqlx::query(
                 "SELECT account, balance_minor FROM ledger_closing_balances
                  WHERE day = $1 AND currency = $2 ORDER BY account",
@@ -440,5 +491,50 @@ impl LedgerRepo for PgLedgerRepo {
             .await?;
             Ok(rows.iter().map(closing_balance_from_row).collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wxlike_persistence::LedgerRepo;
+
+    #[test]
+    fn open_inside_tokio_runtime_fails_closed() {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        rt.block_on(async {
+            match PgLedgerRepo::open("postgresql://postgres:postgres@127.0.0.1:1/wxlike") {
+                Err(LedgerError::PgStorage(_)) => {}
+                Ok(_) => panic!("open inside tokio runtime must fail closed"),
+                Err(other) => panic!("unexpected open error: {other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    fn sync_run_inside_tokio_runtime_fails_closed() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("inner runtime");
+        let pool = {
+            let _guard = runtime.enter();
+            PgPoolOptions::new()
+                .connect_lazy("postgresql://postgres:postgres@127.0.0.1:1/wxlike")
+                .expect("lazy pool")
+        };
+        let repo = PgLedgerRepo {
+            pool,
+            runtime: Arc::new(runtime),
+        };
+        let rt = tokio::runtime::Runtime::new().expect("outer runtime");
+        rt.block_on(async {
+            match repo.load_account("alice") {
+                Err(LedgerError::PgStorage(_)) => {}
+                Ok(_) => panic!("sync trait call inside tokio runtime must fail closed"),
+                Err(other) => panic!("unexpected run error: {other:?}"),
+            }
+        });
+        drop(repo);
     }
 }

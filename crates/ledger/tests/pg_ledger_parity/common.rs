@@ -121,6 +121,10 @@ pub(crate) fn run_script<R: LedgerRepo<Error = LedgerError>>(
         repo.create_account(name, kind, "CNY", "virtual", "owner", NOW)?;
     }
     repo.create_account("rev", "revenue", "CNY", "virtual", "owner", NOW)?;
+    assert!(matches!(
+        repo.create_account("rev", "wallet", "CNY", "virtual", "owner", NOW),
+        Err(LedgerError::DuplicateAccount(_))
+    ));
 
     // 2) 充值：rev 借记 1,000,000，alice 贷记。
     let fund = post_req(
@@ -218,9 +222,26 @@ pub(crate) fn run_script<R: LedgerRepo<Error = LedgerError>>(
         Ok(_) => panic!("改日结区间必须冲突"),
     };
     repo.verify_closing(DAY)?;
+    // 已关账区间拒绝补记（SQLite 与 PG 同口径）；拒绝不得改变快照。
+    let after_close = post_req(
+        "pay-after-close",
+        "payment",
+        "关账后补记",
+        &[("alice", -1), ("bob", 1)],
+    );
+    assert!(
+        matches!(
+            repo.post_checked(&after_close, NOW),
+            Err(LedgerError::ClosingConflict(..))
+        ),
+        "已关账期间的新记账必须拒绝"
+    );
     let closing_balances = repo.closing_balances(DAY, "CNY")?;
 
+    assert_eq!(repo.closings(DAY)?.len(), 1);
+
     // 12) 汇总快照（余额/冻结/可用 + 每笔交易 + 锁额 + 日结）。
+    assert!(repo.load_account("alice")?.is_some());
     let mut balances = Vec::new();
     for account in ["rev", "alice", "bob"] {
         let b = repo.balance_minor(account)?;
@@ -229,6 +250,7 @@ pub(crate) fn run_script<R: LedgerRepo<Error = LedgerError>>(
         balances.push((account.to_string(), b, l, a));
     }
 
+    assert!(repo.stored_request_digest("fund-1")?.is_some());
     let mut keys = Vec::new();
     for key in ["fund-1", "pay-1", "cap-1"] {
         let tx = repo.transaction_by_key(key)?.expect("交易应存在");

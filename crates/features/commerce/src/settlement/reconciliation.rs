@@ -21,8 +21,8 @@ impl Commerce {
         let mut local = local_statement_rows(self)?;
         let mut checked = 0usize;
         let mut pending: Vec<(ProviderMatchRow, String, i64)> = Vec::new();
-        match_provider_rows(&provider_rows, &mut local, &mut pending, &mut checked);
-        push_local_only(local, &mut pending);
+        match_provider_rows(&provider_rows, &mut local, &mut pending, &mut checked)?;
+        push_local_only(local, &mut pending)?;
         let run_id = store::new_id(self.entropy());
         let now = self.now();
         let mut guard = self.lock();
@@ -124,17 +124,7 @@ impl Commerce {
         if amount == 0 {
             return Err(CommerceError::BadInput("exception has no amount".into()));
         }
-        let mut lines = if amount > 0 {
-            vec![
-                PostingLine::debit(external, amount),
-                PostingLine::credit(suspense, amount),
-            ]
-        } else {
-            vec![
-                PostingLine::debit(suspense, -amount),
-                PostingLine::credit(external, -amount),
-            ]
-        };
+        let mut lines = adjustment_posting_lines(&external, &suspense, amount)?;
         lines.retain(|line| line.amount != 0);
         let request = PostingRequest::new(
             format!("recon:{exception_id}:{business_key}"),
@@ -165,21 +155,43 @@ struct ProviderMatchRow {
     local_id: String,
 }
 
+/// 按差异符号构造补账分录：正差借外部/贷暂收，负差取反后借暂收/贷外部；
+/// `i64::MIN` 取负溢出时 fail-closed。
+fn adjustment_posting_lines(
+    external: &str,
+    suspense: &str,
+    amount: i64,
+) -> Result<Vec<PostingLine>> {
+    if amount > 0 {
+        return Ok(vec![
+            PostingLine::debit(external, amount),
+            PostingLine::credit(suspense, amount),
+        ]);
+    }
+    let magnitude = amount.checked_neg().ok_or(CommerceError::AmountTooLarge)?;
+    Ok(vec![
+        PostingLine::debit(suspense, magnitude),
+        PostingLine::credit(external, magnitude),
+    ])
+}
+
 /// 以"外部世界账户"视角给差异带上符号：收款为正、出款为负。
-fn external_side(kind: StatementKind, minor: i64, from_provider: bool) -> i64 {
+/// 取负遇到 `i64::MIN` 时返回 [`CommerceError::AmountTooLarge`]，绝不回绕。
+fn external_side(kind: StatementKind, minor: i64, from_provider: bool) -> Result<i64> {
+    let negate = |value: i64| value.checked_neg().ok_or(CommerceError::AmountTooLarge);
     match kind {
         StatementKind::Payment => {
             if from_provider {
-                minor
+                Ok(minor)
             } else {
-                -minor
+                negate(minor)
             }
         }
         StatementKind::Refund | StatementKind::Payout => {
             if from_provider {
-                -minor
+                negate(minor)
             } else {
-                minor
+                Ok(minor)
             }
         }
     }
@@ -191,7 +203,7 @@ fn match_provider_rows(
     local: &mut Vec<LocalStatementRow>,
     pending: &mut Vec<(ProviderMatchRow, String, i64)>,
     checked: &mut usize,
-) {
+) -> Result<()> {
     for row in provider_rows {
         if !row.amount.is_positive() {
             continue;
@@ -210,12 +222,16 @@ fn match_provider_rows(
                     local_id: String::new(),
                 },
                 "provider_only".to_string(),
-                external_side(row.kind, row.amount.minor(), true),
+                external_side(row.kind, row.amount.minor(), true)?,
             ));
             continue;
         };
         let candidate = local.remove(index);
-        let delta = row.amount.minor() - candidate.amount_minor;
+        let delta = row
+            .amount
+            .minor()
+            .checked_sub(candidate.amount_minor)
+            .ok_or(CommerceError::AmountTooLarge)?;
         if delta == 0 {
             continue;
         }
@@ -231,16 +247,17 @@ fn match_provider_rows(
                 row.amount.minor(),
                 candidate.amount_minor
             ),
-            external_side(row.kind, delta, true),
+            external_side(row.kind, delta, true)?,
         ));
     }
+    Ok(())
 }
 
 /// 本地有、供应商没有的差异（退款/出款侧方向相反）。
 fn push_local_only(
     local: Vec<LocalStatementRow>,
     pending: &mut Vec<(ProviderMatchRow, String, i64)>,
-) {
+) -> Result<()> {
     for row in local {
         pending.push((
             ProviderMatchRow {
@@ -250,9 +267,10 @@ fn push_local_only(
                 local_id: row.local_id,
             },
             "local_only".to_string(),
-            external_side(row.kind, row.amount_minor, false),
+            external_side(row.kind, row.amount_minor, false)?,
         ));
     }
+    Ok(())
 }
 
 fn load_exception(conn: &Connection, id: &str) -> Result<Option<ReconciliationException>> {
@@ -375,4 +393,52 @@ fn collect_statement(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_side_keeps_signs_and_rejects_i64_min_negation() {
+        // 正常符号：收款为正、出款为负，方向由 from_provider 决定。
+        assert_eq!(
+            external_side(StatementKind::Payment, 100, true).expect("ok"),
+            100
+        );
+        assert_eq!(
+            external_side(StatementKind::Payment, 100, false).expect("ok"),
+            -100
+        );
+        assert_eq!(
+            external_side(StatementKind::Refund, 100, true).expect("ok"),
+            -100
+        );
+        assert_eq!(
+            external_side(StatementKind::Refund, 100, false).expect("ok"),
+            100
+        );
+        assert_eq!(
+            external_side(StatementKind::Payout, 100, true).expect("ok"),
+            -100
+        );
+        assert_eq!(
+            external_side(StatementKind::Payout, 100, false).expect("ok"),
+            100
+        );
+
+        // i64::MIN 取负溢出必须 fail-closed，不得回绕成正数。
+        assert!(matches!(
+            external_side(StatementKind::Payment, i64::MIN, false),
+            Err(CommerceError::AmountTooLarge)
+        ));
+        assert!(matches!(
+            external_side(StatementKind::Refund, i64::MIN, true),
+            Err(CommerceError::AmountTooLarge)
+        ));
+        assert!(matches!(
+            external_side(StatementKind::Payout, i64::MIN, true),
+            Err(CommerceError::AmountTooLarge)
+        ));
+    }
 }

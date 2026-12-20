@@ -237,6 +237,11 @@ fn only_participants_can_read_a_payment_intent() {
         h.commerce.pay_payment_intent("seller", &intent.id),
         Err(CommerceError::Forbidden)
     ));
+    // #654 CRITICAL 3：付款方必须是意图创建方（买家/充值本人），陌生人不得代付。
+    assert!(matches!(
+        h.commerce.pay_payment_intent("stranger", &intent.id),
+        Err(CommerceError::Forbidden)
+    ));
 }
 
 #[test]

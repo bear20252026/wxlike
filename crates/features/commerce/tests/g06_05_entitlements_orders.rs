@@ -422,3 +422,45 @@ fn order_creation_is_idempotent_and_rejects_self_dealing() {
         Err(CommerceError::AmountTooLarge)
     ));
 }
+
+/// #654 CRITICAL 3：并发支付同一订单（不同调用方 business_key）不得创建重复
+/// 支付意图或重复入账。意图键按订单确定性派生，账本成功分录幂等，卖家只收一次。
+#[test]
+fn concurrent_pay_order_with_different_keys_credits_once() {
+    let h = harness();
+    let order = h
+        .commerce
+        .create_order("buyer", "seller", "quote-race", cny(10_000), "order-race")
+        .expect("order");
+
+    let commerce = h.commerce.clone();
+    let order_id = order.id.clone();
+    let results =
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for i in 0..2 {
+                let commerce = commerce.clone();
+                let order_id = order_id.clone();
+                handles.push(scope.spawn(move || {
+                    commerce.pay_order("buyer", &order_id, &format!("pay-race-{i}"))
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+
+    assert!(
+        results.iter().all(|r| r.is_ok()),
+        "并发支付都应幂等成功: {results:?}"
+    );
+    let paid = h.commerce.order("buyer", &order.id).expect("order");
+    assert_eq!(paid.status, OrderStatus::Paid);
+    let seller = h
+        .commerce
+        .wallet_balance("seller", cny(0).currency())
+        .expect("seller");
+    assert_eq!(seller.total(), cny(10_000), "并发支付不得重复入账");
+    h.commerce.verify_books().expect("balanced");
+}

@@ -9,10 +9,17 @@ use wxlike_persistence::{LedgerHoldRow, LedgerPostingInput, LedgerTransactionRow
 
 use crate::{LedgerError, Result};
 
-use super::helpers::{
-    balance_sum, hold_row_from, insert_entries, insert_journal, journal_id, load_account_meta,
-    load_transaction_by_key, locked_sum, validate_and_lock,
-};
+use super::helpers::balance_sum;
+use super::helpers::check_debit_availability;
+use super::helpers::ensure_period_open;
+use super::helpers::hold_row_from;
+use super::helpers::insert_entries;
+use super::helpers::insert_journal;
+use super::helpers::journal_id;
+use super::helpers::load_account_meta;
+use super::helpers::load_transaction_by_key;
+use super::helpers::locked_sum;
+use super::helpers::prepare_debits;
 use super::posting::replay_same_journal;
 
 const HOLD_SELECT: &str = "SELECT account, amount_minor, currency, status, journal_id, \
@@ -237,19 +244,37 @@ fn validate_capture_debit(hold: &CapturableHold, req: &LedgerPostingInput) -> Re
             right: wxlike_types::Currency::parse(&req.currency)?,
         });
     }
-    let debit = req.lines.iter().find(|l| l.account == hold.account);
-    match debit {
-        Some(line) if line.amount_minor == -hold.amount => Ok(()),
-        _ => Err(LedgerError::BadInput("capture must debit the held amount")),
+    // 与 SQLite `store::hold::require_capture_line` 对齐：汇总该账户全部匹配行，
+    // 拒绝同账户贷方/零行，净额必须恰为 `-hold.amount`，防 `[debit -100,
+    // credit +100]` 净额 0 被首行命中误放行。
+    let mut net = 0i64;
+    let mut matched = 0usize;
+    for line in req.lines.iter().filter(|l| l.account == hold.account) {
+        if line.amount_minor >= 0 {
+            return Err(LedgerError::BadInput("capture must debit the held amount"));
+        }
+        net = net
+            .checked_add(line.amount_minor)
+            .ok_or(LedgerError::Overflow)?;
+        matched += 1;
     }
+    if matched == 0 {
+        return Err(LedgerError::BadInput("capture must debit the held amount"));
+    }
+    let expected = hold.amount.checked_neg().ok_or(LedgerError::Overflow)?;
+    if net != expected {
+        return Err(LedgerError::BadInput("capture must debit the held amount"));
+    }
+    Ok(())
 }
 
+/// held → captured 的 CAS 翻转；返回受影响行数（1=本事务抢到，0=并发抢先）。
 async fn cas_capture_hold(
     conn: &mut sqlx::PgConnection,
     hold_key: &str,
     journal_id: &str,
     now_ms: i64,
-) -> Result<()> {
+) -> Result<u64> {
     let affected = sqlx::query(
         "UPDATE ledger_holds SET status = 'captured', journal_id = $1, updated_at = $2
          WHERE business_key = $3 AND status = 'held'",
@@ -260,10 +285,50 @@ async fn cas_capture_hold(
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    if affected != 1 {
-        return Err(LedgerError::HoldAlreadyCaptured(hold_key.to_string()));
+    Ok(affected)
+}
+
+/// CAS 落败（hold 已被并发翻转）后的终态分流：同键同 journal 已捕获则回读
+/// 既有交易幂等重放；已释放报 HoldReleased；其余报 HoldAlreadyCaptured。
+async fn replay_after_cas_lost(
+    conn: &mut sqlx::PgConnection,
+    hold_key: &str,
+    jid: &str,
+    business_key: &str,
+) -> Result<LedgerTransactionRow> {
+    let existing = load_hold_row(conn, hold_key).await?;
+    if existing.status == "captured" && existing.journal_id.as_deref() == Some(jid) {
+        return load_transaction_by_key(conn, business_key)
+            .await?
+            .ok_or(LedgerError::IdempotencyConflict);
     }
-    Ok(())
+    if existing.status == "released" {
+        return Err(LedgerError::HoldReleased(hold_key.to_string()));
+    }
+    Err(LedgerError::HoldAlreadyCaptured(hold_key.to_string()))
+}
+
+/// 正式 journal 插入撞唯一键（并发同键捕获）时，回读既有交易做幂等重放。
+async fn replay_after_journal_conflict(
+    conn: &mut sqlx::PgConnection,
+    business_key: &str,
+    digest: &str,
+) -> Result<LedgerTransactionRow> {
+    replay_same_journal(conn, business_key, digest)
+        .await?
+        .ok_or(LedgerError::IdempotencyConflict)
+}
+
+/// 写入正式分录并回读刚插入的交易；回读缺失属于内部一致性错误，显式报错。
+async fn insert_and_load_capture(
+    conn: &mut sqlx::PgConnection,
+    req: &LedgerPostingInput,
+    now_ms: i64,
+) -> Result<LedgerTransactionRow> {
+    insert_entries(conn, req, now_ms).await?;
+    load_transaction_by_key(conn, &req.business_key)
+        .await?
+        .ok_or(LedgerError::BadInput("journal just inserted"))
 }
 
 /// `capture_hold` 事务体：幂等重放 → 锁额状态/借记校验 → CAS → 写正式分录。
@@ -281,20 +346,165 @@ pub(super) async fn capture_hold_async(
     }
     let hold = load_capturable_hold(&mut tx, hold_key).await?;
     validate_capture_debit(&hold, req)?;
-    cas_capture_hold(&mut tx, hold_key, &journal_id(&req.business_key), now_ms).await?;
-    validate_and_lock(&mut tx, req).await?;
-    let inserted = insert_journal(&mut tx, req, digest, now_ms).await?;
-    if inserted == 0 {
-        let txn = replay_same_journal(&mut tx, &req.business_key, digest)
-            .await?
-            .ok_or(LedgerError::IdempotencyConflict)?;
+    // 捕获也是正式入账：落入已关账区间同样拒绝（与 SQLite capture_hold_in 对齐）。
+    ensure_period_open(&mut tx, &req.currency, now_ms).await?;
+    // 统一锁序：先按账户名确定性地 `FOR UPDATE` 锁全部借记账户（与 hold_async
+    // 的"先账户后冻结"一致，避免 capture 先锁 hold 行再等账户锁造成死锁），
+    // 再做 hold 状态 CAS。余额复查放在 CAS 之后：此时本事务已把 hold 翻成
+    // captured，locked_sum 不再计入该冻结额，可用余额口径才正确。
+    let net = prepare_debits(&mut tx, req).await?;
+    let jid = journal_id(&req.business_key);
+    let affected = cas_capture_hold(&mut tx, hold_key, &jid, now_ms).await?;
+    if affected == 0 {
+        // 并发抢先翻转：回查 hold 终态，同键已捕获则幂等重放，否则按状态冲突报错。
+        let txn = replay_after_cas_lost(&mut tx, hold_key, &jid, &req.business_key).await?;
         tx.rollback().await?;
         return Ok(txn);
     }
-    insert_entries(&mut tx, req, now_ms).await?;
-    let txn = load_transaction_by_key(&mut tx, &req.business_key)
-        .await?
-        .ok_or(LedgerError::BadInput("journal just inserted"))?;
+    check_debit_availability(&mut tx, &net).await?;
+    let inserted = insert_journal(&mut tx, req, digest, now_ms).await?;
+    if inserted == 0 {
+        let txn = replay_after_journal_conflict(&mut tx, &req.business_key, digest).await?;
+        tx.rollback().await?;
+        return Ok(txn);
+    }
+    let txn = insert_and_load_capture(&mut tx, req, now_ms).await?;
     tx.commit().await?;
     Ok(txn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::helpers::journal_id;
+    use super::super::PgLedgerRepo;
+    use super::*;
+    use wxlike_persistence::{LedgerPostingInput, LedgerPostingLine, LedgerRepo};
+
+    const NOW: i64 = 1_700_000_000_000;
+
+    fn post_req(key: &str, kind: &str, lines: &[(&str, i64)]) -> LedgerPostingInput {
+        LedgerPostingInput {
+            business_key: key.to_string(),
+            kind: kind.to_string(),
+            currency: "CNY".to_string(),
+            memo: "test".to_string(),
+            asset: None,
+            metadata: Vec::new(),
+            lines: lines
+                .iter()
+                .map(|(account, amount)| LedgerPostingLine {
+                    account: (*account).to_string(),
+                    amount_minor: *amount,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn validate_capture_debit_rejects_non_debit_or_unbalanced_lines() {
+        let hold = CapturableHold {
+            account: "alice".to_string(),
+            amount: 100,
+            currency: "CNY".to_string(),
+        };
+        assert!(
+            validate_capture_debit(&hold, &post_req("c1", "capture", &[("alice", 100)])).is_err()
+        );
+        assert!(validate_capture_debit(&hold, &post_req("c2", "capture", &[])).is_err());
+        assert!(
+            validate_capture_debit(&hold, &post_req("c3", "capture", &[("alice", -50)])).is_err()
+        );
+        assert!(
+            validate_capture_debit(&hold, &post_req("c4", "capture", &[("alice", -100)])).is_ok()
+        );
+    }
+
+    #[test]
+    fn replay_helpers_cover_cas_lost_and_journal_conflict_paths() {
+        let Some(base) = std::env::var("WXLIKE_TEST_PG_URL")
+            .ok()
+            .filter(|s| !s.is_empty())
+        else {
+            eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG hold 重放单测（本地无 PG）");
+            return;
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let schema = format!("wxlike_hold_replay_{}_{}", std::process::id(), nanos);
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let url = format!("{base}{sep}options=-csearch_path%3D{schema}");
+        let repo = PgLedgerRepo::open(&url).expect("open temp PG schema");
+        repo.block_on(async {
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(repo.pool())
+                .await
+        })
+        .expect("create temp schema");
+        repo.init_schema().expect("init ledger schema");
+
+        for (name, kind) in [("rev", "revenue"), ("alice", "wallet"), ("bob", "wallet")] {
+            repo.create_account(name, kind, "CNY", "virtual", "owner", NOW)
+                .expect("create account");
+        }
+        repo.post_checked(
+            &post_req("fund", "deposit", &[("rev", -1_000), ("alice", 1_000)]),
+            NOW,
+        )
+        .expect("fund");
+        repo.hold("h1", "alice", 100, "CNY", NOW).expect("hold h1");
+        let cap = post_req("cap-1", "capture", &[("alice", -100), ("bob", 100)]);
+        repo.capture_hold("h1", &cap, NOW).expect("capture h1");
+        let jid = journal_id("cap-1");
+        let digest = repo
+            .stored_request_digest("cap-1")
+            .expect("digest query")
+            .expect("digest present");
+
+        repo.hold("h2", "alice", 100, "CNY", NOW).expect("hold h2");
+        repo.release_hold("h2", NOW).expect("release h2");
+        repo.hold("h3", "alice", 100, "CNY", NOW).expect("hold h3");
+
+        repo.block_on(async {
+            let mut tx = repo.pool.begin().await.expect("tx");
+            let got = replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1")
+                .await
+                .expect("captured replay");
+            assert_eq!(got.id, jid);
+            tx.rollback().await.expect("rollback");
+
+            let mut tx = repo.pool.begin().await.expect("tx");
+            match replay_after_cas_lost(&mut tx, "h2", &jid, "cap-1").await {
+                Err(LedgerError::HoldReleased(key)) => assert_eq!(key, "h2"),
+                other => panic!("released hold must fail as HoldReleased: {other:?}"),
+            }
+            tx.rollback().await.expect("rollback");
+
+            let mut tx = repo.pool.begin().await.expect("tx");
+            match replay_after_cas_lost(&mut tx, "h3", &jid, "cap-1").await {
+                Err(LedgerError::HoldAlreadyCaptured(key)) => assert_eq!(key, "h3"),
+                other => panic!("held hold must fail as HoldAlreadyCaptured: {other:?}"),
+            }
+            tx.rollback().await.expect("rollback");
+
+            let mut tx = repo.pool.begin().await.expect("tx");
+            let got = replay_after_journal_conflict(&mut tx, "cap-1", &digest)
+                .await
+                .expect("journal replay");
+            assert_eq!(got.id, jid);
+            match replay_after_journal_conflict(&mut tx, "missing-key", "digest").await {
+                Err(LedgerError::IdempotencyConflict) => {}
+                other => panic!("missing journal must be idempotency conflict: {other:?}"),
+            }
+            tx.rollback().await.expect("rollback");
+        });
+
+        repo.block_on(async {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+                .execute(repo.pool())
+                .await
+        })
+        .expect("drop temp schema");
+    }
 }

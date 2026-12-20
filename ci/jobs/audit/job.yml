@@ -110,6 +110,20 @@ jobs:
     runs-on: ubuntu-latest
     # 硬上限：绿色基线 coverage 约 10.7min（640s）；25min 留足余量，同时给挂起/死锁硬上限。
     timeout-minutes: 25
+    # #654：ledger 安全路径含 PG 仓储实现；仅 workspace 默认测试会跳过 PG parity，
+    # 令这些文件覆盖率恒为 0。为 coverage 起真实 PG19，并单独跑 ledger PG parity。
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wxlike"
+          --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
         with:
@@ -129,8 +143,26 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - name: C11 measure (blocking)
-        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+      - name: 等 PostgreSQL 就绪
+        shell: bash
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres did not become ready" >&2
+          exit 1
+      - name: C11 measure workspace (blocking)
+        run: cargo llvm-cov --workspace --locked --no-report
+      - name: C11 measure ledger PG parity (blocking)
+        env:
+          WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        run: cargo llvm-cov --package wxlike-ledger --tests --locked --no-report
+      - name: C11 export lcov
+        run: cargo llvm-cov report --lcov --output-path lcov.info
       - name: C11 incremental security-path gate
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}

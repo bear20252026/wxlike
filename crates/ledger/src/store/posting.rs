@@ -70,6 +70,9 @@ pub fn post_checked_in(conn: &Connection, req: &PostingRequest, now: i64) -> Res
             outcome: ApplyOutcome::Replayed,
         });
     }
+    // 幂等重放已在上面返回；这里只拦截"新补记"：向已关账区间写分录必须拒绝，
+    // 否则日结快照会被事后补记改写、与校验和漂移。
+    ensure_period_open(conn, &req.currency, now)?;
     let accounts = validate_lines(conn, req)?;
     check_available(conn, &accounts)?;
     insert_journal(conn, req, &digest, now)?;
@@ -138,6 +141,27 @@ fn validate_asset(req: &PostingRequest) -> Result<()> {
             declared: asset.canonical(),
             journal: req.currency.to_string(),
         });
+    }
+    Ok(())
+}
+
+/// 已关账区间拒绝补记：`now` 落在某币种 `[start_ms, end_ms)` 关账窗口内即拒。
+/// 幂等重放（同 business_key 已存在）在调用前已返回，不受此限——重放不是新补记。
+fn ensure_period_open(conn: &Connection, currency: &Currency, now: i64) -> Result<()> {
+    let closed_day: Option<String> = conn
+        .query_row(
+            "SELECT day FROM ledger_closings
+             WHERE currency = ?1 AND start_ms <= ?2 AND end_ms > ?2
+             LIMIT 1",
+            params![currency.as_str(), now],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(day) = closed_day {
+        return Err(LedgerError::ClosingConflict(
+            day,
+            currency.as_str().to_string(),
+        ));
     }
     Ok(())
 }

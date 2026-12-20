@@ -11,8 +11,8 @@ use wxlike_persistence::{
 use crate::{LedgerError, Result};
 
 use super::helpers::{
-    check_debit_availability, fetch_journal_by_key, insert_entries, insert_journal,
-    load_transaction, load_transaction_by_key, prepare_debits,
+    check_debit_availability, ensure_period_open, fetch_journal_by_key, insert_entries,
+    insert_journal, load_transaction, load_transaction_by_key, prepare_debits,
 };
 
 /// 若该业务键已存在且摘要一致，返回已入账交易（调用方负责回滚事务）；
@@ -58,6 +58,8 @@ pub(super) async fn post_checked_async(
         tx.rollback().await?;
         return Ok(replayed(txn));
     }
+    // 幂等重放已返回；新补记落入已关账区间必须拒绝（与 SQLite 对齐）。
+    ensure_period_open(&mut tx, &req.currency, now_ms).await?;
     let net = prepare_debits(&mut tx, req).await?;
     // 拿到账户行锁后复查幂等键：并发同键赢家可能已提交，先分流再查余额。
     if let Some(txn) = replay_same_journal(&mut tx, &req.business_key, digest).await? {

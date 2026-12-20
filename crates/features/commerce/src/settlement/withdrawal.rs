@@ -93,15 +93,46 @@ impl Commerce {
     }
 
     /// 供应商拒绝立即解冻；超时等其他错误保持冻结、状态转处理中。
+    ///
+    /// 拒绝分支在 `IMMEDIATE` 事务内先读终态：若并发的 `apply_payout` 已把
+    /// 提现推进到 paid/failed，则绝不重复释放冻结、也不用 `failed` 覆盖终态；
+    /// 仅 pending/processing 才释放 hold 并做条件状态翻转（CAS）。
     fn payout_rejected(
         &self,
         withdrawal: &Withdrawal,
         error: crate::ports::ProviderError,
     ) -> Result<Withdrawal> {
         if error == crate::ProviderError::Rejected {
-            let conn = self.lock();
-            release_hold(&conn, &withdrawal.id, "failed", self.now())?;
+            let now = self.now();
+            let mut guard = self.lock();
+            let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current = load_withdrawal(&tx, &withdrawal.id)?.ok_or(CommerceError::NotFound)?;
+            match current.status {
+                WithdrawalStatus::Paid | WithdrawalStatus::Failed => {
+                    // 并发已终态：保持现状，不释放、不覆盖。
+                }
+                WithdrawalStatus::Pending | WithdrawalStatus::Processing => {
+                    wxlike_ledger::release_hold_in(
+                        &tx,
+                        &format!("withdrawal:{}:hold", withdrawal.id),
+                        now,
+                    )?;
+                    let changed = tx.execute(
+                        "UPDATE commerce_withdrawals
+                         SET status = 'failed', updated_at = ?1
+                         WHERE id = ?2 AND status IN ('pending', 'processing')",
+                        params![now, withdrawal.id],
+                    )?;
+                    if changed != 1 {
+                        return Err(CommerceError::Conflict(
+                            "withdrawal transitioned concurrently".into(),
+                        ));
+                    }
+                }
+            }
+            tx.commit()?;
         } else {
+            // 超时等：保持冻结，仅 pending → processing，不覆盖已终态。
             let conn = self.lock();
             conn.execute(
                 "UPDATE commerce_withdrawals SET status = 'processing', updated_at = ?1
@@ -224,20 +255,30 @@ impl Commerce {
                     &format!("withdrawal:{withdrawal_id}:hold"),
                     now,
                 )?;
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE commerce_withdrawals
                      SET status = 'failed', provider_ref = ?1, updated_at = ?2
-                     WHERE id = ?3",
+                     WHERE id = ?3 AND status IN ('pending', 'processing')",
                     params![provider_ref, now, withdrawal_id],
                 )?;
+                if changed != 1 {
+                    return Err(CommerceError::Conflict(
+                        "withdrawal is no longer pending/processing".into(),
+                    ));
+                }
             }
             crate::ports::ProviderPayoutStatus::Submitted => {
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE commerce_withdrawals
                      SET status = 'processing', provider_ref = ?1, updated_at = ?2
-                     WHERE id = ?3",
+                     WHERE id = ?3 AND status IN ('pending', 'processing')",
                     params![provider_ref, now, withdrawal_id],
                 )?;
+                if changed != 1 {
+                    return Err(CommerceError::Conflict(
+                        "withdrawal is no longer pending/processing".into(),
+                    ));
+                }
             }
         }
         let updated = load_withdrawal(&tx, withdrawal_id)?.ok_or(CommerceError::NotFound)?;
@@ -274,12 +315,17 @@ impl Commerce {
         .with_memo("withdrawal paid");
         let hold_key = format!("withdrawal:{withdrawal_id}:hold");
         wxlike_ledger::capture_hold_in(tx, &hold_key, &request, now).map_err(store::map_ledger)?;
-        tx.execute(
+        let changed = tx.execute(
             "UPDATE commerce_withdrawals
              SET status = 'paid', provider_ref = ?1, updated_at = ?2
-             WHERE id = ?3",
+             WHERE id = ?3 AND status IN ('pending', 'processing')",
             params![provider_ref, now, withdrawal_id],
         )?;
+        if changed != 1 {
+            return Err(CommerceError::Conflict(
+                "withdrawal is no longer pending/processing".into(),
+            ));
+        }
         store::emit(
             tx,
             self.entropy(),
@@ -298,15 +344,6 @@ impl Commerce {
 /// 提现单幂等摘要：写入与重放读取共用同一套字段与顺序，避免同键重放误判。
 fn withdrawal_digest(actor: &str, account_ref: &str, amount_minor: i64, currency: &str) -> String {
     store::digest_hex(&[actor, account_ref, &amount_minor.to_string(), currency])
-}
-
-fn release_hold(conn: &Connection, withdrawal_id: &str, status: &str, now: i64) -> Result<()> {
-    wxlike_ledger::release_hold_in(conn, &format!("withdrawal:{withdrawal_id}:hold"), now)?;
-    conn.execute(
-        "UPDATE commerce_withdrawals SET status = ?1, updated_at = ?2 WHERE id = ?3",
-        params![status, now, withdrawal_id],
-    )?;
-    Ok(())
 }
 
 fn load_withdrawal(conn: &Connection, id: &str) -> Result<Option<Withdrawal>> {
@@ -381,4 +418,66 @@ fn build_withdrawal(raw: RawWithdrawal) -> Result<Withdrawal> {
         created_at: raw.created_at,
         updated_at: raw.updated_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::error::CommerceError;
+    use crate::infrastructure::sandbox::SandboxProvider;
+    use crate::testkit::{FixedEntropy, ManualClock, StaticMembership};
+    use crate::{Commerce, CommerceConfig, Ports};
+
+    use super::*;
+
+    fn commerce() -> Commerce {
+        let ports = Ports::new(
+            Arc::new(SandboxProvider::new()),
+            Arc::new(StaticMembership::new()),
+        )
+        .with_clock_entropy(
+            Arc::new(ManualClock::new(1_700_000_000_000)),
+            Arc::new(FixedEntropy::default()),
+        );
+        Commerce::in_memory(CommerceConfig::sandbox(b"secret".to_vec()), ports).expect("commerce")
+    }
+
+    /// #654 CRITICAL 3：供应商 Rejected 回调与并发到账竞争时，`payout_rejected`
+    /// 必须在事务内识别已 Paid 的终态，绝不释放已捕获冻结或用 failed 覆盖 paid。
+    #[test]
+    fn rejected_payout_does_not_overwrite_concurrent_paid_withdrawal() {
+        let commerce = commerce();
+        commerce
+            .sandbox_credit(
+                "alice",
+                Money::from_minor(10_000, Currency::CNY),
+                "fund:alice:10000",
+            )
+            .expect("fund");
+        let withdrawal = commerce
+            .request_withdrawal(
+                "alice",
+                Money::from_minor(1_000, Currency::CNY),
+                "acct-1",
+                "wd-race",
+            )
+            .expect("withdrawal");
+        assert_eq!(withdrawal.status, WithdrawalStatus::Paid);
+
+        // 模拟并发的 Rejected 供应商错误到达（旧实现会无条件 release + 覆盖 failed）。
+        let result = commerce.payout_rejected(&withdrawal, crate::ports::ProviderError::Rejected);
+        assert!(
+            matches!(result, Err(CommerceError::ProviderRejected)),
+            "拒绝错误仍应向上传播"
+        );
+
+        let reloaded = commerce.withdrawal("alice", &withdrawal.id).expect("read");
+        assert_eq!(
+            reloaded.status,
+            WithdrawalStatus::Paid,
+            "已到账提现不得被迟到的拒绝回调覆盖"
+        );
+        commerce.verify_books().expect("balanced");
+    }
 }
