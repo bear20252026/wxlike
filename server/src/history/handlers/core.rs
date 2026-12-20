@@ -15,7 +15,7 @@ use super::super::model::{
     one_message_visibility, parse_msg_id_hex, recall_target_authorize, secret_ttl_expired,
     ForwardBody, HistoryQuery, RecallBody, SearchQuery,
 };
-use super::super::{HistoryAuth, HistoryDeps};
+use super::super::{secret_ttl_or_fail_closed, HistoryAuth, HistoryDeps};
 use crate::history_archive;
 
 /// 5xx 的统一出口：底层错误（SQLite/邮箱/hub）的原文可能带文件路径、
@@ -448,22 +448,6 @@ fn build_forward(
     // 幂等：同 key + 同目标会话 → 同 msg_id
     env.msg_id = idempotent_msg_id(idempotency_key, user_id, to_conv);
     Ok(env)
-}
-
-/// 解析阅后即焚 TTL 的 fail-closed 边界（#669 MEDIUM #9）。
-///
-/// * `Ok(state)`：正常读取。无秘密设置时仓储返回 `ttl_ms = 0`（不启用），
-///   这是合法的"无 TTL"，与存储故障严格区分；
-/// * `Err(err)`：SQLite/PG 等存储故障——**上抛 500**，绝不折叠成 `0`。
-///   旧实现 `.map(|s| s.ttl_ms).unwrap_or(0)` 在故障时返回 0，等于告诉
-///   `one_message_visibility` "消息永不过期"，到期消息会被误放行（fail-open）。
-fn secret_ttl_or_fail_closed<E: std::fmt::Display>(
-    state: Result<wxlike_platform::SecretState, E>,
-) -> Result<u64, (StatusCode, String)> {
-    match state {
-        Ok(state) => Ok(state.ttl_ms),
-        Err(err) => Err(internal(err)),
-    }
 }
 
 /// `GET /api/conv/{conv}/msg/{msg_id}`：取单条消息。
