@@ -1132,7 +1132,9 @@ mod tests {
             token: Some("test-token".into()),
             ..Options::default()
         };
-        let code = with_executor(&rejected, &Policy::none()).unwrap_err();
+        let Err(code) = with_executor(&rejected, &Policy::none()) else {
+            panic!("非回环明文必须在构造 executor 前被拒绝");
+        };
         assert_eq!(code, EXIT_USAGE, "非回环明文必须在 CLI 侧映射为 usage=2");
 
         let allowed = Options {
