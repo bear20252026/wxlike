@@ -513,16 +513,20 @@ mod tests {
 
     #[test]
     fn sync_run_inside_tokio_runtime_fails_closed() {
-        let pool = PgPoolOptions::new()
-            .connect_lazy("postgresql://postgres:postgres@127.0.0.1:1/wxlike")
-            .expect("lazy pool");
-        let runtime = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("runtime"),
-        );
-        let repo = PgLedgerRepo { pool, runtime };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("inner runtime");
+        let pool = {
+            let _guard = runtime.enter();
+            PgPoolOptions::new()
+                .connect_lazy("postgresql://postgres:postgres@127.0.0.1:1/wxlike")
+                .expect("lazy pool")
+        };
+        let repo = PgLedgerRepo {
+            pool,
+            runtime: Arc::new(runtime),
+        };
         let rt = tokio::runtime::Runtime::new().expect("outer runtime");
         rt.block_on(async {
             match repo.load_account("alice") {
