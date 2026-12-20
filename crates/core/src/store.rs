@@ -37,6 +37,10 @@ pub struct Store {
 /// any batching/commit cadence off-thread.
 pub trait AppendListener: Send + Sync {
     fn on_append(&self, conv_id: &str, seq: i64, env: &Envelope);
+
+    /// 撤回成功后的通知（`Store::withdraw` 恰好把一行从可见置为 withdrawn 时触发一次）。
+    /// 索引投影据此删除对应文档；默认空实现保持既有 listener 兼容。
+    fn on_withdraw(&self, _conv_id: &str, _seq: i64) {}
 }
 
 #[derive(Clone, Debug)]
@@ -508,7 +512,25 @@ impl Store {
              WHERE msg_id = ?1 AND conv_id = ?3 AND sender = ?4 AND withdrawn = 0",
             params![target.as_slice(), placeholder, conv_id, by_sender],
         )?;
-        Ok(changed == 1)
+        if changed != 1 {
+            return Ok(false);
+        }
+        // 撤回不会经过 append 路径（UPDATE 既有行）；读出 seq 后通知 listener，
+        // 搜索索引才能删除该消息的文档/词项，而不是等查询时复核兜底。
+        let seq = self
+            .c()
+            .query_row(
+                "SELECT seq FROM messages WHERE msg_id = ?1 AND conv_id = ?2",
+                params![target.as_slice(), conv_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        if let Some(seq) = seq {
+            if let Some(listener) = self.listener() {
+                listener.on_withdraw(conv_id, seq);
+            }
+        }
+        Ok(true)
     }
 
     /// Withdrawal check by `(conv, seq)` — the shape a search-index hit

@@ -87,6 +87,68 @@ pub(crate) fn sidecar_dir(db_path: Option<&str>, name: &str) -> std::path::PathB
 /// 读侧**不静默降级到内存索引**：那会让搜索"看着能用、结果全空"，与写侧
 /// 刻意返回错误而不是 panic 的策略矛盾。索引打不开就是配置/磁盘问题，必须
 /// 启动失败。
+/// 查询端索引：探测到旧 schema 时删除重建（索引是可弃投影），其它错误显式上抛。
+fn open_search_query(
+    search_dir: &std::path::Path,
+) -> anyhow::Result<Arc<wxlike_search::SearchIndex>> {
+    match wxlike_search::SearchIndex::open_query(search_dir) {
+        Ok(index) => Ok(Arc::new(index)),
+        Err(err) if err.to_string().contains("legacy index schema") => {
+            rebuild_legacy_search_index(search_dir)
+        }
+        Err(e) => Err(anyhow::anyhow!(
+            "open tantivy query index at {search_dir:?}: {e}"
+        )),
+    }
+}
+
+/// 旧 schema 索引目录删除后按当前 schema 重建；删除/重建失败显式上抛。
+fn rebuild_legacy_search_index(
+    search_dir: &std::path::Path,
+) -> anyhow::Result<Arc<wxlike_search::SearchIndex>> {
+    tracing::warn!(
+        dir = ?search_dir,
+        "legacy tantivy search-index schema detected; discarding and rebuilding projection"
+    );
+    if search_dir.exists() {
+        std::fs::remove_dir_all(search_dir).map_err(|e| {
+            anyhow::anyhow!("remove legacy tantivy query index at {search_dir:?}: {e}")
+        })?;
+    }
+    let rebuilt = wxlike_search::SearchIndex::open_query(search_dir)
+        .map_err(|e| anyhow::anyhow!("open tantivy query index at {search_dir:?}: {e}"))?;
+    Ok(Arc::new(rebuilt))
+}
+
+/// 写侧 append/withdraw 监听器：新消息按预览行提交 upsert；撤回成功由
+/// `Store::withdraw` -> `on_withdraw` 触发，提交索引删除墓碑（按原消息 seq），
+/// 使撤回后原文词项不再残留于 Tantivy（不只是查询时过滤）。
+struct SearchIndexer {
+    handle: wxlike_search::IndexerHandle,
+}
+
+impl wxlike_core::store::AppendListener for SearchIndexer {
+    fn on_append(&self, conv_id: &str, seq: i64, env: &wxlike_core::Envelope) {
+        // searchable text = the preview line (all kinds have one);
+        // recall filtering happens at query time against the store
+        let text = env.body.preview_text();
+        if text.trim().is_empty() {
+            return;
+        }
+        if let Err(err) = self.handle.submit(conv_id, seq, &env.sender, text) {
+            // 有界通道背压/线程退出不能静默吞掉：显式记录被拒的索引更新。
+            eprintln!("[search] index upsert rejected for {conv_id}:{seq}: {err}");
+        }
+    }
+
+    fn on_withdraw(&self, conv_id: &str, seq: i64) {
+        if let Err(err) = self.handle.submit_delete_message(conv_id, seq) {
+            // 撤回删除被拒（队列满/线程退出）必须显式记录；查询时仍会复核撤回。
+            eprintln!("[search] recall delete submit failed for {conv_id}:{seq}: {err}");
+        }
+    }
+}
+
 pub(crate) fn build_search(
     db_path: Option<&str>,
     store: &Store,
@@ -96,30 +158,16 @@ pub(crate) fn build_search(
     // testing); the query side is a read-only replica whose reader reloads
     // before each search, so a committed batch is visible.
     let search_dir = sidecar_dir(db_path, "search-index");
-    let search: Arc<wxlike_search::SearchIndex> = Arc::new(
-        wxlike_search::SearchIndex::open_query(&search_dir)
-            .map_err(|e| anyhow::anyhow!("open tantivy query index at {search_dir:?}: {e}"))?,
-    );
-
-    struct Indexer(wxlike_search::IndexerHandle);
-    impl wxlike_core::store::AppendListener for Indexer {
-        fn on_append(&self, conv_id: &str, seq: i64, env: &wxlike_core::Envelope) {
-            // searchable text = the preview line (all kinds have one);
-            // recall filtering happens at query time against the store
-            let text = env.body.preview_text();
-            if text.trim().is_empty() {
-                return;
-            }
-            self.0.submit(conv_id, seq, &env.sender, text);
-        }
-    }
+    // 旧版索引（带 stored text、无 doc_key）是可弃投影：探测到旧 schema 时删除
+    // 目录并按新 schema 重建，避免存量部署升级后启动失败（原文不再落盘）。
+    let search = open_search_query(&search_dir)?;
     // the writer thread owns its own index instance on the same directory
     // (tantivy allows exactly one writer per directory)
     let writer_index = wxlike_search::SearchIndex::open_writer(&search_dir)
         .map_err(|e| anyhow::anyhow!("open tantivy writer at {search_dir:?}: {e}"))?;
-    store.set_append_listener(Arc::new(Indexer(wxlike_search::IndexerHandle::spawn(
-        writer_index,
-    ))));
+    store.set_append_listener(Arc::new(SearchIndexer {
+        handle: wxlike_search::IndexerHandle::spawn(writer_index),
+    }));
     Ok(search)
 }
 

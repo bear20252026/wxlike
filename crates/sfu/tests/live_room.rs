@@ -149,6 +149,8 @@ fn only_host_and_cohost_publish() {
     let (s2, sock2, local2, off2) = offer(false);
     let viewer_reply = live.join_viewer(&f.tokens["bob"], off2, false).unwrap();
     let (s3, sock3, local3, off3) = offer(false);
+    // 连麦必须先显式审批（#655 子线 H）
+    assert!(live.approve_cohost(&f.ids["carol"]));
     let cohost_reply = live
         .join_cohost(&f.ids["carol"], &f.tokens["carol"], off3, false)
         .unwrap();

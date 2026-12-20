@@ -361,6 +361,12 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     drain_ws(&watcher).await;
 
+    // 发送期间必须持续 poll watcher：QUIC/WS 客户端不读会导致服务端写窗口打满，
+    // 2s 投递超时会把正常推送误判成故障（Windows runner 上稳定复现）。
+    let ws_collector = tokio::spawn({
+        let conv = gid.clone();
+        async move { collect_ws_text_seqs(&watcher, &conv, TOTAL).await }
+    });
     let outcomes = launch_concurrent_sends(&agent, &base, &gid, &sender_tokens, TOTAL).await;
     assert_all_accepted(&outcomes);
 
@@ -368,7 +374,7 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner() {
     let http_seqs = wait_history_seqs(&agent, &base, &gid, &watcher_token, TOTAL).await;
 
     // 收集 WS/QUIC 推送的文本帧 seq（watcher 不发送，不存在自身回显）。
-    let ws_seqs = collect_ws_text_seqs(&watcher, &gid, TOTAL).await;
+    let ws_seqs = ws_collector.await.expect("WS collector task");
     assert_eq!(ws_seqs.len(), TOTAL, "WS 应收到 {TOTAL} 条群消息帧");
 
     let http_sorted = assert_contiguous(http_seqs, TOTAL, "HTTP 历史");
@@ -426,6 +432,10 @@ async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches_in
 
     // 恢复 50 路真实并发：服务端 send_gate 用原子 check_and_record 预留计数，
     // 并发突发下放行数确定性为 19、其余 31 路 429（不再用串行降级规避竞态）。
+    let ws_collector = tokio::spawn({
+        let conv = gid.clone();
+        async move { collect_ws_text_seqs(&watcher, &conv, SINGLE_SENDER_ACCEPTED).await }
+    });
     let outcomes =
         launch_concurrent_sends(&agent, &base, &gid, &[sender_token], SINGLE_SENDER_BURST).await;
 
@@ -477,7 +487,7 @@ async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches_in
     // 以 /api/history 的 seq 集合为权威口径（不依赖 head_seq 的 owner 视角）。
     let http_seqs =
         wait_history_seqs(&agent, &base, &gid, &watcher_token, SINGLE_SENDER_ACCEPTED).await;
-    let ws_seqs = collect_ws_text_seqs(&watcher, &gid, SINGLE_SENDER_ACCEPTED).await;
+    let ws_seqs = ws_collector.await.expect("WS collector task");
 
     // 被拒的 31 条绝不能落库：HTTP 历史批次条数恰为接受数，且连续无重无洞。
     let http_sorted = assert_contiguous(http_seqs, SINGLE_SENDER_ACCEPTED, "HTTP 历史");

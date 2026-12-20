@@ -89,6 +89,13 @@ pub struct Options {
     /// 共存时 **flag 覆盖 param**；重复给 `--file` 以**最后出现的一次为准**
     /// （与 `--server` 等标量 flag 一致）。
     pub file: Option<String>,
+    /// 本地文件读根白名单（可重复）：`video.job.create` / `media.upload.part`
+    /// 读盘时，canonicalize 后的真实路径必须位于其中某个根内；默认空 = 拒绝读盘。
+    /// 也可用 `WXLIKE_FILE_ROOT`（逗号分隔）提供。
+    pub file_roots: Vec<String>,
+    /// 显式允许访问**非回环**明文 `http://` 服务端。默认 fail-closed：非回环
+    /// 明文 HTTP 直接拒绝（token 可被窃听/篡改）；只有用户显式加本开关才放行。
+    pub allow_insecure_http: bool,
 }
 
 /// 解析后的完整调用。
@@ -99,7 +106,7 @@ pub struct Invocation {
 }
 
 /// 带值的 flag：形态统一是 `--name value`。
-const VALUE_FLAGS: [&str; 14] = [
+const VALUE_FLAGS: [&str; 15] = [
     "--server",
     "--token",
     "--allow-conv",
@@ -114,6 +121,7 @@ const VALUE_FLAGS: [&str; 14] = [
     "--entry-id",
     "--deadline-ms",
     "--file",
+    "--file-root",
 ];
 
 /// 一个位置参数被吃掉了几格，或者该收尾了。
@@ -207,6 +215,10 @@ impl Parser {
                 // 标量覆盖：重复 `--file` 以最后出现的为准（见 Options.file 文档）。
                 self.options.file = Some(value.to_string());
             }
+            "--file-root" => {
+                // 可重复：多个读根；与 WXLIKE_FILE_ROOT 环境变量在 run.rs 合并。
+                self.options.file_roots.push(value.to_string());
+            }
             _ => {
                 let (k, v) = value
                     .split_once('=')
@@ -225,6 +237,7 @@ impl Parser {
             "--read-only" => self.options.read_only = true,
             "--confirm" => self.options.confirm = true,
             "--dry-run" => self.options.dry_run = true,
+            "--allow-insecure-http" => self.options.allow_insecure_http = true,
             other => return Err(UsageError(format!("未知参数 {other:?}（--help 看用法）"))),
         }
         Ok(())
@@ -699,5 +712,35 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(err.0.contains("未知参数"), "{err}");
+    }
+
+    #[test]
+    fn file_root_flag_is_repeatable_and_collected() {
+        let inv = parse(&args(&[
+            "--file-root",
+            "/tmp/a",
+            "--file-root",
+            "/tmp/b",
+            "me",
+            "info",
+        ]))
+        .expect("parse");
+        assert_eq!(inv.options.file_roots, vec!["/tmp/a", "/tmp/b"]);
+    }
+
+    #[test]
+    fn allow_insecure_http_is_a_switch() {
+        let inv = parse(&args(&["--allow-insecure-http", "me", "info"])).expect("parse");
+        assert!(inv.options.allow_insecure_http);
+        // 开关不吞位置参数：放在命令后同样生效。
+        let inv = parse(&args(&["me", "info", "--allow-insecure-http"])).expect("parse");
+        assert!(inv.options.allow_insecure_http);
+    }
+
+    #[test]
+    fn file_root_requires_a_value_at_parse_time() {
+        let err = parse(&args(&["--file-root"])).unwrap_err();
+        assert!(err.0.contains("--file-root"), "{err}");
+        assert!(err.0.contains("需要一个值"), "{err}");
     }
 }

@@ -186,6 +186,8 @@ fn long_running_task_is_tracked_and_traceable() {
             "--token",
             "t",
             "--allow-write",
+            "--file-root",
+            &dir.to_string_lossy(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

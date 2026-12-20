@@ -45,6 +45,11 @@ fn run(flags: &Flags) -> ExitCode {
     let policy = flags.policy();
     let mut http = Http::new(flags.server.clone());
     http.token = flags.token.clone();
+    http.file_roots = flags
+        .file_roots
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
     if http.token.is_none() {
         // 没有 token 不是致命错误：`tools/list` 仍应能回答（agent 先看能力）。
         eprintln!("[wxlike-mcp] 警告：未设置 WXLIKE_TOKEN，执行类工具会被服务端拒绝");
@@ -99,6 +104,7 @@ struct Flags {
     session_id: Option<String>,
     scope: Option<String>,
     origin_allow: Vec<String>,
+    file_roots: Vec<String>,
 }
 
 impl Flags {
@@ -111,6 +117,15 @@ impl Flags {
             actor: std::env::var("WXLIKE_ACTOR").unwrap_or_else(|_| "local-agent".into()),
             session_id: std::env::var("WXLIKE_SESSION_ID").ok(),
             scope: std::env::var("WXLIKE_SCOPE").ok(),
+            file_roots: std::env::var("WXLIKE_FILE_ROOT")
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             ..Flags::default()
         };
         let mut i = 0;
@@ -129,7 +144,7 @@ impl Flags {
                     i += 1;
                 }
                 flag @ ("--transport" | "--server" | "--token" | "--allow-conv" | "--actor"
-                | "--session-id" | "--scope" | "--origin-allow") => {
+                | "--session-id" | "--scope" | "--origin-allow" | "--file-root") => {
                     let value = args
                         .get(i + 1)
                         .ok_or_else(|| format!("{flag} 需要一个值"))?
@@ -156,6 +171,7 @@ impl Flags {
             "--session-id" => self.session_id = Some(value),
             "--scope" => self.scope = Some(value),
             "--origin-allow" => self.origin_allow.push(value),
+            "--file-root" => self.file_roots.push(value),
             _ => self.allow_conv.push(value),
         }
     }

@@ -13,9 +13,12 @@
 //!   分页遵守**先排名后切片**：统计基数按整窗算，翻页不改变总量。
 //!
 //! [`SearchIndex`] 是信箱的**投影索引，不是真相**：索引只存
-//! `(conv_id, seq, sender, text, sent_at)`，可见性裁决永远在权威存储
+//! `(conv_id, seq, sender)` 与**只索引不存储**的 text ngram 词项，外加
+//! `doc_key={conv_id}:{seq}` 删除键；可见性裁决永远在权威存储
 //! （命中结果回 Store 验证撤回状态与授权会话集，`authorize` 由调用方执行）。
-//! 索引可随时弃可重建（[`IndexerHandle`] 重放）——**写入与查询分离**：
+//! 撤回/删除必须经 [`SearchIndex::delete_message`]/[`SearchIndex::delete_conversation`]
+//! （或 [`IndexerHandle::submit_delete_message`] 等墓碑任务）从索引移除，
+//! 原文不留在 Tantivy 磁盘。索引可随时弃可重建（[`IndexerHandle`] 重放）——**写入与查询分离**：
 //! [`SearchIndex::open_writer`] 独占 writer（tantivy 目录锁全局唯一），
 //! [`SearchIndex::open_query`] 是无 writer 的只读副本，检索前 Manual reload。
 //!
@@ -30,6 +33,7 @@ pub mod trends;
 pub mod trends_source;
 pub mod unified;
 
+use std::fmt;
 use std::path::Path;
 
 use anyhow::Context as _;
@@ -68,10 +72,14 @@ pub struct SearchIndex {
     f_seq: tantivy::schema::Field,
     f_sender: tantivy::schema::Field,
     f_text: tantivy::schema::Field,
+    f_doc_key: tantivy::schema::Field,
 }
 
 /// ngram 分词器名（1..=10）。
 const NGRAM: &str = "ngram10";
+
+/// 单次检索允许的授权会话 id 上限：防止超大 filter 构造巨型查询放大扫描。
+const MAX_CONV_FILTER: usize = 256;
 
 /// 打开目录索引；不存在时按本 crate 的 schema 新建（索引可弃可重建）。
 fn open_dir_index(dir: &Path) -> anyhow::Result<Index> {
@@ -90,20 +98,24 @@ fn build_schema() -> (
     tantivy::schema::Field,
     tantivy::schema::Field,
     tantivy::schema::Field,
+    tantivy::schema::Field,
 ) {
     let mut builder = Schema::builder();
     let f_conv = builder.add_text_field("conv_id", STRING | STORED);
     let f_seq = builder.add_i64_field("seq", STORED);
     let f_sender = builder.add_text_field("sender", STRING | STORED);
-    // ngram 索引 + 原文存储（摘要由调用方截取）
+    // ngram 只索引、**不存储原文**：撤回/删除后正文不得留在 Tantivy 磁盘。
+    // 检索命中只回 conv_id/seq/sender，正文由调用方回权威存储取；
+    // 权威存储取不到原文时 fail-closed（不返回明文、不静默替换成别的内容）。
     let f_text = builder.add_text_field(
         "text",
         TEXT.set_indexing_options(
             tantivy::schema::TextFieldIndexing::default().set_tokenizer(NGRAM),
-        )
-        .set_stored(),
+        ),
     );
-    (builder.build(), f_conv, f_seq, f_sender, f_text)
+    // 文档级删除键 `{conv_id}:{seq}`（raw 索引、不存储），供撤回/删除墓碑精确删除。
+    let f_doc_key = builder.add_text_field("doc_key", STRING);
+    (builder.build(), f_conv, f_seq, f_sender, f_text, f_doc_key)
 }
 
 impl SearchIndex {
@@ -137,6 +149,11 @@ impl SearchIndex {
         let f_seq = schema.get_field("seq").context("seq field")?;
         let f_sender = schema.get_field("sender").context("sender field")?;
         let f_text = schema.get_field("text").context("text field")?;
+        // 旧版索引（带 stored text、无 doc_key）不可直接复用：索引是可弃可重建的
+        // 投影，调用方应删除目录重建；这里显式报错而不是静默缺字段运行。
+        let f_doc_key = schema.get_field("doc_key").context(
+            "doc_key field missing: legacy index schema; discard and rebuild the index dir",
+        )?;
         let writer = if with_writer {
             Some(index.writer(15_000_000)?)
         } else {
@@ -153,6 +170,7 @@ impl SearchIndex {
             f_seq,
             f_sender,
             f_text,
+            f_doc_key,
         })
     }
 
@@ -182,6 +200,7 @@ impl SearchIndex {
             self.f_seq => seq,
             self.f_sender => sender,
             self.f_text => text,
+            self.f_doc_key => format!("{conv_id}:{seq}"),
         ))?;
         Ok(())
     }
@@ -195,6 +214,36 @@ impl SearchIndex {
         Ok(())
     }
 
+    /// 撤回/删除单条消息：按 `{conv_id}:{seq}` 精确删除索引项并提交。
+    /// 权威存储删除/撤回时必须调用，确保原文不残留在 Tantivy 磁盘。
+    pub fn delete_message(&mut self, conv_id: &str, seq: i64) -> anyhow::Result<()> {
+        self.stage_delete_message(conv_id, seq)?;
+        self.commit()
+    }
+
+    /// 删除一个会话的全部索引项（会话删除/清空）并提交。
+    pub fn delete_conversation(&mut self, conv_id: &str) -> anyhow::Result<()> {
+        self.stage_delete_conversation(conv_id)?;
+        self.commit()
+    }
+
+    /// 只把单条删除标记写入 writer 缓冲（批量索引线程攒批用），不提交。
+    pub fn stage_delete_message(&mut self, conv_id: &str, seq: i64) -> anyhow::Result<()> {
+        let writer = self.writer.as_mut().context("read-only search index")?;
+        writer.delete_term(Term::from_field_text(
+            self.f_doc_key,
+            &format!("{conv_id}:{seq}"),
+        ));
+        Ok(())
+    }
+
+    /// 只把会话删除标记写入 writer 缓冲，不提交。
+    pub fn stage_delete_conversation(&mut self, conv_id: &str) -> anyhow::Result<()> {
+        let writer = self.writer.as_mut().context("read-only search index")?;
+        writer.delete_term(Term::from_field_text(self.f_conv, conv_id));
+        Ok(())
+    }
+
     /// AND 语义检索，限定授权会话集。空授权集 → 空结果（防越权读索引）。
     pub fn search(
         &self,
@@ -205,10 +254,23 @@ impl SearchIndex {
         if conv_filter.is_empty() {
             return Ok(Vec::new());
         }
-        // 切词走共用内核：与 G05 内容检索同一套 token 规则、同一个 token 上限
+        // 授权会话集必须有界：超大 filter 会构造巨型 BooleanQuery 并放大扫描。
+        if conv_filter.len() > MAX_CONV_FILTER {
+            return Err(anyhow::anyhow!(
+                "conv_filter too large: {} > {MAX_CONV_FILTER}",
+                conv_filter.len()
+            ));
+        }
+        if conv_filter.iter().any(|c| c.is_empty()) {
+            return Err(anyhow::anyhow!("conv_filter contains an empty conv id"));
+        }
+        // 统一走 NormalizedQuery::parse 做限长、控制字符拒绝、空 token 校验；
+        // 但 Tantivy 的 ngram 词项按原文大小写建索引（历史行为），所以查询
+        // 仍用原文切词，避免把 "AND" 小写后匹配不到既有大写词项。
+        let _normalized = NormalizedQuery::parse(query).map_err(anyhow::Error::from)?;
         let tokens = crate::query::tokenize(query);
         if tokens.is_empty() {
-            return Ok(Vec::new());
+            return Err(anyhow::anyhow!("empty search tokens rejected"));
         }
 
         // 查询前 reload：后台索引线程的最新提交此刻可见（无新提交时近零开销）
@@ -263,23 +325,29 @@ impl SearchIndex {
         score: f32,
     ) -> anyhow::Result<SearchHit> {
         let hit_doc: tantivy::TantivyDocument = searcher.doc(addr)?;
+        let conv_id = text_of(&hit_doc, self.f_conv)?;
+        let seq = hit_doc
+            .get_first(self.f_seq)
+            .and_then(|v| v.as_i64())
+            .context("seq field missing in indexed doc")?;
+        let sender = text_of(&hit_doc, self.f_sender)?;
         Ok(SearchHit {
-            conv_id: text_of(&hit_doc, self.f_conv),
-            seq: hit_doc
-                .get_first(self.f_seq)
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
-            sender: text_of(&hit_doc, self.f_sender),
+            conv_id,
+            seq,
+            sender,
             score,
         })
     }
 }
 
-fn text_of(doc: &tantivy::TantivyDocument, field: tantivy::schema::Field) -> String {
+fn text_of(
+    doc: &tantivy::TantivyDocument,
+    field: tantivy::schema::Field,
+) -> anyhow::Result<String> {
     doc.get_first(field)
         .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string()
+        .map(str::to_string)
+        .context("stored text field missing in indexed doc")
 }
 
 // ---------------------------------------------------------------------------
@@ -287,18 +355,48 @@ fn text_of(doc: &tantivy::TantivyDocument, field: tantivy::schema::Field) -> Str
 // 索引经事件订阅更新，绝不阻塞投递）。
 // ---------------------------------------------------------------------------
 
-/// 一条待索引消息。
-pub struct IndexJob {
-    pub conv_id: String,
-    pub seq: i64,
-    pub sender: String,
-    pub text: String,
+/// 一条索引操作：upsert 或撤回/删除墓碑。
+pub enum IndexJob {
+    Upsert {
+        conv_id: String,
+        seq: i64,
+        sender: String,
+        text: String,
+    },
+    /// 撤回/删除单条消息（按 conv_id+seq 精确删除）。
+    DeleteMessage { conv_id: String, seq: i64 },
+    /// 删除整个会话的索引项。
+    DeleteConversation { conv_id: String },
 }
 
-/// 后台索引线程的提交端：`submit` 永不阻塞（通道有界满时丢弃并记日志——
-/// 索引可重建，丢批不是丢消息）。
+/// 有界通道容量：满时 `submit` 显式返回错误，由调用方背压/补偿，
+/// 绝不静默丢弃索引更新（撤回事件被丢会导致原文残留可搜）。
+const INDEXER_CHANNEL_CAP: usize = 1024;
+
+/// 提交失败：通道满（背压）或索引线程已退出。
+#[derive(Debug)]
+pub enum IndexSubmitError {
+    /// 通道满：调用方必须传播错误/重试或走补偿（如撤回事件落 outbox）。
+    Full,
+    /// 索引线程已退出：索引更新未被接受。
+    Closed,
+}
+
+impl fmt::Display for IndexSubmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full => f.write_str("indexer channel full; index update rejected"),
+            Self::Closed => f.write_str("indexer thread is gone; index update rejected"),
+        }
+    }
+}
+
+impl std::error::Error for IndexSubmitError {}
+
+/// 后台索引线程的提交端：有界 `sync_channel`，满队列返回明确错误而非静默丢。
 pub struct IndexerHandle {
-    tx: std::sync::mpsc::Sender<IndexJob>,
+    tx: std::sync::mpsc::SyncSender<IndexJob>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// 攒批上限：超过即强制 commit，防止低频流量让后台索引长期不落盘。
@@ -307,9 +405,65 @@ const INDEXER_BATCH_MAX: usize = 128;
 impl IndexerHandle {
     /// 拉起后台线程：攒批（最多 128 条或通道暂空）→ 单次 commit。
     pub fn spawn(mut index: SearchIndex) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<IndexJob>();
-        std::thread::spawn(move || index_loop(&mut index, &rx));
-        Self { tx }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<IndexJob>(INDEXER_CHANNEL_CAP);
+        let thread = std::thread::spawn(move || index_loop(&mut index, &rx));
+        Self {
+            tx,
+            thread: Some(thread),
+        }
+    }
+
+    /// 关闭提交通道并等待后台线程处理完已入队任务后退出。
+    pub fn shutdown(self) {
+        let Self { tx, thread } = self;
+        drop(tx);
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+
+    /// 提交一条 upsert；通道满返回 [`IndexSubmitError::Full`]，线程退出返回 [`IndexSubmitError::Closed`]。
+    pub fn submit(
+        &self,
+        conv_id: &str,
+        seq: i64,
+        sender: &str,
+        text: String,
+    ) -> Result<(), IndexSubmitError> {
+        self.tx
+            .try_send(IndexJob::Upsert {
+                conv_id: conv_id.to_string(),
+                seq,
+                sender: sender.to_string(),
+                text,
+            })
+            .map_err(map_submit_error)
+    }
+
+    /// 提交单条消息的撤回/删除墓碑。
+    pub fn submit_delete_message(&self, conv_id: &str, seq: i64) -> Result<(), IndexSubmitError> {
+        self.tx
+            .try_send(IndexJob::DeleteMessage {
+                conv_id: conv_id.to_string(),
+                seq,
+            })
+            .map_err(map_submit_error)
+    }
+
+    /// 提交整个会话的删除墓碑。
+    pub fn submit_delete_conversation(&self, conv_id: &str) -> Result<(), IndexSubmitError> {
+        self.tx
+            .try_send(IndexJob::DeleteConversation {
+                conv_id: conv_id.to_string(),
+            })
+            .map_err(map_submit_error)
+    }
+}
+
+fn map_submit_error(e: std::sync::mpsc::TrySendError<IndexJob>) -> IndexSubmitError {
+    match e {
+        std::sync::mpsc::TrySendError::Full(_) => IndexSubmitError::Full,
+        std::sync::mpsc::TrySendError::Disconnected(_) => IndexSubmitError::Closed,
     }
 }
 
@@ -318,7 +472,7 @@ fn index_loop(index: &mut SearchIndex, rx: &std::sync::mpsc::Receiver<IndexJob>)
         let batch = collect_batch(rx, first);
         stage_batch(index, &batch);
         if let Err(err) = index.commit() {
-            eprintln!("[search] commit failed ({} docs): {err}", batch.len());
+            eprintln!("[search] commit failed ({} ops): {err}", batch.len());
         }
     }
 }
@@ -335,21 +489,19 @@ fn collect_batch(rx: &std::sync::mpsc::Receiver<IndexJob>, first: IndexJob) -> V
 
 fn stage_batch(index: &mut SearchIndex, batch: &[IndexJob]) {
     for job in batch {
-        if let Err(err) = index.stage(&job.conv_id, job.seq, &job.sender, &job.text) {
+        let result = match job {
+            IndexJob::Upsert {
+                conv_id,
+                seq,
+                sender,
+                text,
+            } => index.stage(conv_id, *seq, sender, text),
+            IndexJob::DeleteMessage { conv_id, seq } => index.stage_delete_message(conv_id, *seq),
+            IndexJob::DeleteConversation { conv_id } => index.stage_delete_conversation(conv_id),
+        };
+        if let Err(err) = result {
             eprintln!("[search] stage failed: {err}");
         }
-    }
-}
-
-impl IndexerHandle {
-    /// 提交一条；通道满（极端背压）时静默丢弃——索引可重建，消息本体在信箱。
-    pub fn submit(&self, conv_id: &str, seq: i64, sender: &str, text: String) {
-        let _ = self.tx.send(IndexJob {
-            conv_id: conv_id.to_string(),
-            seq,
-            sender: sender.to_string(),
-            text,
-        });
     }
 }
 
@@ -395,12 +547,190 @@ mod tests {
         // carol 的会话看不到 pineapple（哪怕索引里有）
         let hits = idx.search("pineapple", &["d-a~c".to_string()], 10).unwrap();
         assert!(hits.is_empty());
-        // 空授权集直接短路
+        // 空授权集直接短路（不看查询内容）
         assert!(idx.search("pineapple", &[], 10).unwrap().is_empty());
+        // 空/纯标点查询在非空授权集下必须报错拒绝，绝不返回全表
+        assert!(idx.search("", &["d-a~b".to_string()], 10).is_err());
+        assert!(idx.search("!!!", &["d-a~b".to_string()], 10).is_err());
+    }
+
+    #[test]
+    fn punctuation_only_query_never_exports_all_rows() {
+        let mut idx = SearchIndex::in_memory().unwrap();
+        fill(&mut idx);
+        for bad in ["!!!", "???", "...", "   "] {
+            let err = idx
+                .search(bad, &["d-a~b".to_string(), "d-a~c".to_string()], 10)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("empty") || err.to_string().contains("query"),
+                "{bad}: {err}"
+            );
+        }
+        // 正常 token 不受影响
+        assert_eq!(
+            idx.search("pineapple", &["d-a~b".to_string()], 10)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn conv_filter_is_bounded_and_rejects_empty_ids() {
+        let mut idx = SearchIndex::in_memory().unwrap();
+        fill(&mut idx);
+        let too_many: Vec<String> = (0..MAX_CONV_FILTER + 1).map(|i| format!("c{i}")).collect();
+        assert!(idx.search("pineapple", &too_many, 10).is_err());
         assert!(idx
-            .search("", &["d-a~b".to_string()], 10)
+            .search("pineapple", &["d-a~b".to_string(), String::new()], 10)
+            .is_err());
+        // 上限内正常
+        let ok: Vec<String> = (0..MAX_CONV_FILTER).map(|i| format!("c{i}")).collect();
+        assert!(idx.search("pineapple", &ok, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn withdrawn_message_is_deleted_from_index_and_text_not_stored() {
+        let mut idx = SearchIndex::in_memory().unwrap();
+        idx.index("d-a~b", 1, "alice", "secret withdrawal text")
+            .unwrap();
+        assert_eq!(
+            idx.search("secret", &["d-a~b".to_string()], 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        // 撤回/删除墓碑：按 conv+seq 精确删除
+        idx.delete_message("d-a~b", 1).unwrap();
+        assert!(idx
+            .search("secret", &["d-a~b".to_string()], 10)
             .unwrap()
             .is_empty());
+        // 同会话其它消息不受影响
+        idx.index("d-a~b", 2, "bob", "other message").unwrap();
+        assert_eq!(
+            idx.search("other", &["d-a~b".to_string()], 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // f_text 只索引不存储：命中文档里取不到原文 stored 字段
+        idx.commit().unwrap();
+        idx.reader.reload().unwrap();
+        let searcher = idx.reader.searcher();
+        let q = TermQuery::new(
+            Term::from_field_text(idx.f_conv, "d-a~b"),
+            IndexRecordOption::Basic,
+        );
+        let top = searcher
+            .search(&q, &TopDocs::with_limit(10).order_by_score())
+            .unwrap();
+        assert!(!top.is_empty());
+        for (_, addr) in top {
+            let doc: tantivy::TantivyDocument = searcher.doc(addr).unwrap();
+            assert!(
+                doc.get_first(idx.f_text).is_none(),
+                "f_text 不得 stored，撤回后原文不能留在索引磁盘"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_conversation_removes_every_message_in_it() {
+        let mut idx = SearchIndex::in_memory().unwrap();
+        idx.index("g-1", 1, "a", "one").unwrap();
+        idx.index("g-1", 2, "a", "two").unwrap();
+        idx.index("g-2", 3, "b", "three").unwrap();
+        idx.delete_conversation("g-1").unwrap();
+        assert!(idx
+            .search("one", &["g-1".to_string()], 10)
+            .unwrap()
+            .is_empty());
+        assert!(idx
+            .search("two", &["g-1".to_string()], 10)
+            .unwrap()
+            .is_empty());
+        // 别的会话仍可搜
+        assert_eq!(
+            idx.search("three", &["g-2".to_string()], 10).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn indexer_handle_channel_is_bounded_and_reports_full_and_closed() {
+        // 直接构造句柄验证有界通道的错误映射（不依赖后台线程调度）
+        let (tx, rx) = std::sync::mpsc::sync_channel::<IndexJob>(1);
+        let handle = IndexerHandle { tx, thread: None };
+        handle.submit("c", 1, "s", "t".to_string()).unwrap();
+        // 容量 1 已满：第二次必须显式报错，不能静默丢弃
+        let err = handle.submit("c", 2, "s", "t".to_string()).unwrap_err();
+        assert!(matches!(err, IndexSubmitError::Full), "{err:?}");
+        assert!(handle
+            .submit_delete_message("c", 1)
+            .is_err_and(|e| matches!(e, IndexSubmitError::Full)));
+        // 接收端关闭后提交报 Closed
+        drop(rx);
+        let err = handle.submit("c", 3, "s", "t".to_string()).unwrap_err();
+        assert!(matches!(err, IndexSubmitError::Closed), "{err:?}");
+    }
+
+    #[test]
+    fn indexer_handle_delivers_upsert_and_delete_jobs() {
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-search-handle-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let writer = SearchIndex::open_writer(&dir).unwrap();
+        let handle = IndexerHandle::spawn(writer);
+        handle
+            .submit("d-a~b", 1, "alice", "async indexed text".to_string())
+            .unwrap();
+        // 查询端只读副本轮询等待后台线程提交可见
+        let reader = SearchIndex::open_query(&dir).unwrap();
+        let mut indexed = false;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if !reader
+                .search("async", &["d-a~b".to_string()], 10)
+                .unwrap()
+                .is_empty()
+            {
+                indexed = true;
+                break;
+            }
+        }
+        assert!(indexed, "upsert 经后台线程落盘并可检索");
+        // 撤回墓碑经同一通道生效
+        handle.submit_delete_message("d-a~b", 1).unwrap();
+        let mut deleted = false;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if reader
+                .search("async", &["d-a~b".to_string()], 10)
+                .unwrap()
+                .is_empty()
+            {
+                deleted = true;
+                break;
+            }
+        }
+        assert!(deleted, "删除墓碑经后台线程提交后原文不可检索");
+        // 先停掉后台 writer 并释放 reader，避免 Tantivy 合并/重载线程在清理时
+        // 仍向目录写文件导致 remove_dir_all 与 commit 尾部竞态。
+        drop(reader);
+        handle.shutdown();
+        let mut attempts = 0;
+        while dir.exists() && attempts < 50 {
+            let _ = std::fs::remove_dir_all(&dir);
+            attempts += 1;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!dir.exists(), "remove temp index dir");
     }
 
     #[test]

@@ -31,7 +31,6 @@ pub mod store;
 
 pub use store::{MemoryStore, RiskStore, Rule, StoreVerdict};
 
-#[cfg(feature = "redis")]
 pub mod gcra;
 
 /// 受风控约束的动作（合同 §3.14 三层 + 举报防刷）。
@@ -250,13 +249,22 @@ pub type Result<T> = std::result::Result<T, RiskError>;
 /// 括号深度计数（把 new 之后整个 impl 尾部粘进一个函数的行数）。
 #[cfg(feature = "redis")]
 fn gcra_store_from_url(url: &str) -> Result<Arc<dyn RiskStore>> {
-    Ok(Arc::new(gcra::GcraStore::connect(url)?))
+    let mut store = gcra::GcraStore::connect(url)?;
+    // 默认 Redis 时钟（多节点 TIME 一致）；仅在显式 WXLIKE_RISK_CLOCK=caller
+    // 时改用调用方注入时钟（本地/测试确定性），不做隐式回退。
+    if matches!(
+        std::env::var("WXLIKE_RISK_CLOCK"),
+        Ok(v) if v.eq_ignore_ascii_case("caller")
+    ) {
+        store = store.with_clock(gcra::Clock::Caller);
+    }
+    Ok(Arc::new(store))
 }
 
 #[cfg(not(feature = "redis"))]
 fn gcra_store_from_url(_url: &str) -> Result<Arc<dyn RiskStore>> {
     Err(RiskError::Store(
-        "wxlike-risk built without the `redis` feature".into(),
+        "wxlike-risk built without the `redis` feature; build with --features redis".into(),
     ))
 }
 
@@ -338,5 +346,20 @@ impl RiskEngine {
 impl Default for RiskEngine {
     fn default() -> Self {
         Self::with_defaults()
+    }
+}
+
+#[cfg(all(test, not(feature = "redis")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redis_url_fails_closed_without_the_feature() {
+        // 默认构建（无 redis feature）不能悄悄退化成本地计数：显式报错。
+        let failed = RiskEngine::from_redis_url("redis://127.0.0.1:6379").is_err();
+        assert!(
+            failed,
+            "from_redis_url must fail closed without redis feature"
+        );
     }
 }
