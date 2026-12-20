@@ -140,6 +140,32 @@ fn parse_range_refuses_junk_and_unsatisfiable_forms() {
 }
 
 #[test]
+fn parse_range_handles_integer_overflow_and_huge_offsets() {
+    // 超过 u64 的十进制数：解析失败 → None，不能回绕成一个奇怪区间。
+    assert_eq!(parse_range("bytes=0-18446744073709551616", TOTAL), None);
+    assert_eq!(parse_range("bytes=18446744073709551616-", TOTAL), None);
+    assert_eq!(parse_range("bytes=-18446744073709551616", TOTAL), None);
+    // 起点在 u64 范围内但远超文件末尾：start > last → None（上层折算 416）。
+    assert_eq!(parse_range("bytes=18446744073709551615-", TOTAL), None);
+    // 末端是 u64::MAX 但文件只有 4096：夹到最后一个字节，不发生溢出。
+    assert_eq!(
+        parse_range("bytes=10-18446744073709551615", TOTAL),
+        Some(ByteRange {
+            start: 10,
+            end: TOTAL - 1
+        })
+    );
+    // 后缀长度是 u64::MAX：saturating 减法夹到 0，等价于请求整个文件，不 panic。
+    assert_eq!(
+        parse_range("bytes=-18446744073709551615", TOTAL),
+        Some(ByteRange {
+            start: 0,
+            end: TOTAL - 1
+        })
+    );
+}
+
+#[test]
 fn serve_range_chooses_the_status_code() {
     assert_eq!(
         serve_range(None, TOTAL),

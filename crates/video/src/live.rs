@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use anyhow::Context as _;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -56,6 +56,12 @@ pub const LIVE_TOKEN_HEADER: &str = "x-wxlike-live-token";
 /// 分片时长所在请求头（毫秒）。打包器不猜时长，猜错会让清单里的
 /// `#EXT-X-TARGETDURATION` 与 `#EXTINF` 打架，播放器直接拒收。
 pub const LIVE_SEGMENT_MS_HEADER: &str = "x-wxlike-segment-duration-ms";
+/// 单个直播分片请求体的硬上限（字节）。HLS 分片通常数 MB；64 MiB 足以容纳
+/// 高码率 4s 分片，又能挡住单请求把内存/磁盘吃光。鉴权通过后才按此限长读体。
+pub const LIVE_SEGMENT_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// 覆盖 [`LIVE_SEGMENT_MAX_BYTES`] 的环境变量（正整数，字节）。运维调参或
+/// 集成测试缩小阈值用；非法值显式告警并回退默认，不静默吞掉。
+pub const LIVE_SEGMENT_MAX_BYTES_ENV: &str = "WXLIKE_LIVE_SEGMENT_MAX_BYTES";
 
 /// 播放窗口里的一片。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -504,11 +510,18 @@ async fn get_segment(
 }
 
 /// 接入节点推一片上来。
+///
+/// **鉴权先于读体**（issue #654 HIGH-1，流式 DoS）：`body` 用原始 [`Body`]
+/// 提取器，而不是 `Bytes`——后者会在进入 handler 前就把整个请求体缓冲进内存，
+/// 未认证请求也能先灌到全局 500 MiB 上限。这里先完成流密钥校验、HMAC 授权、
+/// 分片名/时长/窗口状态等所有不依赖请求体的检查，**通过之后**才用
+/// [`read_live_segment_body`] 按 [`LIVE_SEGMENT_MAX_BYTES`] 限长读体；超限在
+/// 读取阶段即 413 拒绝，不会先缓冲整包、也不会落盘。
 async fn push_segment(
     State(state): State<VideoState>,
     AxumPath((stream_key, name)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> ApiResult<(StatusCode, Json<LiveAppendReply>)> {
     check_stream_key(&stream_key).map_err(bad_request)?;
     authorize(&stream_key, &headers)?;
@@ -537,10 +550,12 @@ async fn push_segment(
             )));
         }
     }
+    // 所有不依赖 body 的闸门（含鉴权）都通过后，才限长读取请求体。
+    let bytes = read_live_segment_body(body, live_segment_limit()).await?;
     let store = state.store.clone();
     let key = stream_key.clone();
     let window = tokio::task::spawn_blocking(move || {
-        store.live_append_segment(&key, &name, &body, duration_ms)
+        store.live_append_segment(&key, &name, &bytes, duration_ms)
     })
     .await
     .map_err(crate::panic_as_internal)?
@@ -605,4 +620,74 @@ fn not_found(msg: String) -> ApiError {
 
 fn bad_request(msg: String) -> ApiError {
     ApiError::bad_request(msg)
+}
+
+/// 解析当前生效的分片体上限：环境变量缺失用默认；非法或为 0 时显式告警并回退，
+/// 不把配置错误静默当成"无限制"。
+fn live_segment_limit() -> usize {
+    match std::env::var(LIVE_SEGMENT_MAX_BYTES_ENV) {
+        Ok(raw) => match raw.trim().parse::<usize>() {
+            Ok(value) => {
+                if value > 0 {
+                    value
+                } else {
+                    tracing::warn!(
+                        "{LIVE_SEGMENT_MAX_BYTES_ENV}={raw:?} 必须为正整数，回退默认 {LIVE_SEGMENT_MAX_BYTES}"
+                    );
+                    LIVE_SEGMENT_MAX_BYTES
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "{LIVE_SEGMENT_MAX_BYTES_ENV}={raw:?} 不是合法字节数（{err}），回退默认 {LIVE_SEGMENT_MAX_BYTES}"
+                );
+                LIVE_SEGMENT_MAX_BYTES
+            }
+        },
+        Err(std::env::VarError::NotPresent) => LIVE_SEGMENT_MAX_BYTES,
+        Err(err) => {
+            tracing::warn!(
+                "读取 {LIVE_SEGMENT_MAX_BYTES_ENV} 失败：{err}，回退默认 {LIVE_SEGMENT_MAX_BYTES}"
+            );
+            LIVE_SEGMENT_MAX_BYTES
+        }
+    }
+}
+
+/// 鉴权通过后限长读取分片体。超过 `limit` 返回 413；其它读体错误（连接中断、
+/// 非法分块等）返回 400，不把"读失败"误报成"文件过大"。
+///
+/// 走 [`axum::body::to_bytes`] 的 `Limited` 收集器：累计超过 `limit` 立即停止并
+/// 返回 `LengthLimitError`，不会先把整个 body 缓冲完。
+async fn read_live_segment_body(body: Body, limit: usize) -> ApiResult<Bytes> {
+    match axum::body::to_bytes(body, limit).await {
+        Ok(bytes) => Ok(bytes),
+        Err(err) => {
+            if error_chain_contains(&err, "length limit exceeded") {
+                Err(ApiError::payload_too_large(format!(
+                    "live segment body exceeds {limit} bytes"
+                )))
+            } else {
+                Err(ApiError::bad_request(format!(
+                    "failed to read live segment body: {err}"
+                )))
+            }
+        }
+    }
+}
+
+/// 沿 `std::error::Error::source` 链查找某段文案。
+///
+/// 仅用于在不直接依赖 `http_body_util::LengthLimitError` 类型（Cargo.toml 冻结，
+/// 该 crate 只是 axum 的传递依赖）的前提下识别限长错误；文案来自
+/// `http_body_util::LengthLimitError` 的 `Display`（"length limit exceeded"）。
+fn error_chain_contains(err: &dyn std::error::Error, needle: &str) -> bool {
+    let mut current = Some(err);
+    while let Some(source) = current {
+        if source.to_string().contains(needle) {
+            return true;
+        }
+        current = source.source();
+    }
+    false
 }

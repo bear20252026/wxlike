@@ -77,6 +77,20 @@ fn instant_hit_completes_without_any_chunk() {
     let first = upload_full(&service, "u1", "a.bin", &bytes);
     assert!(first.newly_stored, "首次上传应当真的落一份字节");
 
+    // 跨用户秒传的前提是调用方对既有对象已有读授权（这里由属主 u1 显式给 u2
+    // 挂一条定向 audience 引用）。未授权的跨用户命中由
+    // `cross_user_private_digest_does_not_instant_grant_read` 覆盖。
+    service
+        .add_reference(
+            "u1",
+            &first.object_id,
+            RefType::File,
+            "grant-u2",
+            Audience::User { id: "u2".into() },
+            Purpose::File,
+        )
+        .unwrap();
+
     let second = start(&service, "u2", "copy.bin", &bytes, bytes.len() as u64);
     assert_eq!(
         second.status,
@@ -110,14 +124,43 @@ fn instant_hit_stays_completed_when_cancelled() {
     let bytes = vec![9u8; 1024];
     let first = upload_full(&service, "u1", "a.bin", &bytes);
 
-    let second = start(&service, "u2", "copy.bin", &bytes, bytes.len() as u64);
-    let after_cancel = service.upload_cancel("u2", &second.upload_id).unwrap();
+    // 同属主重复秒传：授权天然成立，会话直接 completed。
+    let second = start(&service, "u1", "copy.bin", &bytes, bytes.len() as u64);
+    let after_cancel = service.upload_cancel("u1", &second.upload_id).unwrap();
     assert_eq!(
         after_cancel.status,
         UploadStatus::Completed,
         "已完结的秒传会话不该被 cancel 改写成 cancelled——文件行与引用已经存在"
     );
+    assert!(service.authorize_read("u1", &first.object_id).is_ok());
+}
+
+#[test]
+fn cross_user_private_digest_does_not_instant_grant_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path());
+    let bytes = vec![11u8; 4096];
+    let first = upload_full(&service, "u1", "secret.bin", &bytes);
+
+    // 未获任何授权的 u2 仅凭 sha256+size 发起秒传：不得直接 completed，
+    // 也不得在没有字节持有证明的情况下拿到可读引用。
+    let session = start(&service, "u2", "copy.bin", &bytes, bytes.len() as u64);
+    assert_eq!(
+        session.status,
+        UploadStatus::Open,
+        "未授权跨用户秒传必须退回正常分片上传，而不是直接 completed"
+    );
+    assert_eq!(session.object_id, None);
+    assert!(
+        service.authorize_read("u2", &first.object_id).is_err(),
+        "未授权跨用户不得仅凭摘要获得可读句柄"
+    );
+
+    // 持有证明路径：u2 实际上传整份字节、正常走完分片上传后，才获得自己的引用。
+    let done = upload_full(&service, "u2", "copy.bin", &bytes);
+    assert_eq!(done.object_id, first.object_id);
     assert!(service.authorize_read("u2", &first.object_id).is_ok());
+    assert_eq!(service.object(&first.object_id).unwrap().owner, "u1");
 }
 
 #[test]

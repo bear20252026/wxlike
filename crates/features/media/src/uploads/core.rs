@@ -281,6 +281,16 @@ impl MediaService {
         if record.status != "ready" || record.size != size || self.store.size(digest)?.is_none() {
             return Ok(());
         }
+        // 秒传不能仅凭 sha256+size 就给新上传者挂可读引用：摘要与大小是可被
+        // 猜中/泄露的元数据，不构成对他人私密对象的持有证明。必须先确认调用方对
+        // 该既有对象有读权限（属主，或既有 audience 引用授权）。未授权的跨用户
+        // 命中退回正常分片上传，由调用方实际上传字节完成持有证明；授权判定本身的
+        // 意外错误（如 DB 故障）继续上抛，绝不静默当成"无权限"。
+        match self.authorize_read(owner_id, digest) {
+            Ok(_grant) => {}
+            Err(MediaError::Forbidden) | Err(MediaError::NotFound) => return Ok(()),
+            Err(other) => return Err(other),
+        }
         let row = self.upload_row(owner_id, upload_id)?;
         self.finish_upload_locked(&row, digest, size).map(|_| ())
     }
