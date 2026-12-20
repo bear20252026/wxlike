@@ -9,11 +9,17 @@ use wxlike_persistence::{LedgerHoldRow, LedgerPostingInput, LedgerTransactionRow
 
 use crate::{LedgerError, Result};
 
-use super::helpers::{
-    balance_sum, check_debit_availability, ensure_period_open, hold_row_from, insert_entries,
-    insert_journal, journal_id, load_account_meta, load_transaction_by_key, locked_sum,
-    prepare_debits,
-};
+use super::helpers::balance_sum;
+use super::helpers::check_debit_availability;
+use super::helpers::ensure_period_open;
+use super::helpers::hold_row_from;
+use super::helpers::insert_entries;
+use super::helpers::insert_journal;
+use super::helpers::journal_id;
+use super::helpers::load_account_meta;
+use super::helpers::load_transaction_by_key;
+use super::helpers::locked_sum;
+use super::helpers::prepare_debits;
 use super::posting::replay_same_journal;
 
 const HOLD_SELECT: &str = "SELECT account, amount_minor, currency, status, journal_id, \
@@ -365,4 +371,140 @@ pub(super) async fn capture_hold_async(
     let txn = insert_and_load_capture(&mut tx, req, now_ms).await?;
     tx.commit().await?;
     Ok(txn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::helpers::journal_id;
+    use super::super::PgLedgerRepo;
+    use super::*;
+    use wxlike_persistence::{LedgerPostingInput, LedgerPostingLine, LedgerRepo};
+
+    const NOW: i64 = 1_700_000_000_000;
+
+    fn post_req(key: &str, kind: &str, lines: &[(&str, i64)]) -> LedgerPostingInput {
+        LedgerPostingInput {
+            business_key: key.to_string(),
+            kind: kind.to_string(),
+            currency: "CNY".to_string(),
+            memo: "test".to_string(),
+            asset: None,
+            metadata: Vec::new(),
+            lines: lines
+                .iter()
+                .map(|(account, amount)| LedgerPostingLine {
+                    account: (*account).to_string(),
+                    amount_minor: *amount,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn validate_capture_debit_rejects_non_debit_or_unbalanced_lines() {
+        let hold = CapturableHold {
+            account: "alice".to_string(),
+            amount: 100,
+            currency: "CNY".to_string(),
+        };
+        assert!(
+            validate_capture_debit(&hold, &post_req("c1", "capture", &[("alice", 100)])).is_err()
+        );
+        assert!(validate_capture_debit(&hold, &post_req("c2", "capture", &[])).is_err());
+        assert!(
+            validate_capture_debit(&hold, &post_req("c3", "capture", &[("alice", -50)])).is_err()
+        );
+        assert!(
+            validate_capture_debit(&hold, &post_req("c4", "capture", &[("alice", -100)])).is_ok()
+        );
+    }
+
+    #[test]
+    fn replay_helpers_cover_cas_lost_and_journal_conflict_paths() {
+        let Some(base) = std::env::var("WXLIKE_TEST_PG_URL")
+            .ok()
+            .filter(|s| !s.is_empty())
+        else {
+            eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG hold 重放单测（本地无 PG）");
+            return;
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let schema = format!("wxlike_hold_replay_{}_{}", std::process::id(), nanos);
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let url = format!("{base}{sep}options=-csearch_path%3D{schema}");
+        let repo = PgLedgerRepo::open(&url).expect("open temp PG schema");
+        repo.block_on(async {
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(repo.pool())
+                .await
+        })
+        .expect("create temp schema");
+        repo.init_schema().expect("init ledger schema");
+
+        for (name, kind) in [("rev", "revenue"), ("alice", "wallet"), ("bob", "wallet")] {
+            repo.create_account(name, kind, "CNY", "virtual", "owner", NOW)
+                .expect("create account");
+        }
+        repo.post_checked(
+            &post_req("fund", "deposit", &[("rev", -1_000), ("alice", 1_000)]),
+            NOW,
+        )
+        .expect("fund");
+        repo.hold("h1", "alice", 100, "CNY", NOW).expect("hold h1");
+        let cap = post_req("cap-1", "capture", &[("alice", -100), ("bob", 100)]);
+        repo.capture_hold("h1", &cap, NOW).expect("capture h1");
+        let jid = journal_id("cap-1");
+        let digest = repo
+            .stored_request_digest("cap-1")
+            .expect("digest query")
+            .expect("digest present");
+
+        repo.hold("h2", "alice", 100, "CNY", NOW).expect("hold h2");
+        repo.release_hold("h2", NOW).expect("release h2");
+        repo.hold("h3", "alice", 100, "CNY", NOW).expect("hold h3");
+
+        repo.block_on(async {
+            let mut tx = repo.pool.begin().await.expect("tx");
+            let got = replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1")
+                .await
+                .expect("captured replay");
+            assert_eq!(got.id, jid);
+            tx.rollback().await.expect("rollback");
+
+            let mut tx = repo.pool.begin().await.expect("tx");
+            match replay_after_cas_lost(&mut tx, "h2", &jid, "cap-1").await {
+                Err(LedgerError::HoldReleased(key)) => assert_eq!(key, "h2"),
+                other => panic!("released hold must fail as HoldReleased: {other:?}"),
+            }
+            tx.rollback().await.expect("rollback");
+
+            let mut tx = repo.pool.begin().await.expect("tx");
+            match replay_after_cas_lost(&mut tx, "h3", &jid, "cap-1").await {
+                Err(LedgerError::HoldAlreadyCaptured(key)) => assert_eq!(key, "h3"),
+                other => panic!("held hold must fail as HoldAlreadyCaptured: {other:?}"),
+            }
+            tx.rollback().await.expect("rollback");
+
+            let mut tx = repo.pool.begin().await.expect("tx");
+            let got = replay_after_journal_conflict(&mut tx, "cap-1", &digest)
+                .await
+                .expect("journal replay");
+            assert_eq!(got.id, jid);
+            match replay_after_journal_conflict(&mut tx, "missing-key", "digest").await {
+                Err(LedgerError::IdempotencyConflict) => {}
+                other => panic!("missing journal must be idempotency conflict: {other:?}"),
+            }
+            tx.rollback().await.expect("rollback");
+        });
+
+        repo.block_on(async {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+                .execute(repo.pool())
+                .await
+        })
+        .expect("drop temp schema");
+    }
 }

@@ -493,3 +493,44 @@ impl LedgerRepo for PgLedgerRepo {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wxlike_persistence::LedgerRepo;
+
+    #[test]
+    fn open_inside_tokio_runtime_fails_closed() {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        rt.block_on(async {
+            match PgLedgerRepo::open("postgresql://postgres:postgres@127.0.0.1:1/wxlike") {
+                Err(LedgerError::PgStorage(_)) => {}
+                Ok(_) => panic!("open inside tokio runtime must fail closed"),
+                Err(other) => panic!("unexpected open error: {other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    fn sync_run_inside_tokio_runtime_fails_closed() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgresql://postgres:postgres@127.0.0.1:1/wxlike")
+            .expect("lazy pool");
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("runtime"),
+        );
+        let repo = PgLedgerRepo { pool, runtime };
+        let rt = tokio::runtime::Runtime::new().expect("outer runtime");
+        rt.block_on(async {
+            match repo.load_account("alice") {
+                Err(LedgerError::PgStorage(_)) => {}
+                Ok(_) => panic!("sync trait call inside tokio runtime must fail closed"),
+                Err(other) => panic!("unexpected run error: {other:?}"),
+            }
+        });
+        drop(repo);
+    }
+}
