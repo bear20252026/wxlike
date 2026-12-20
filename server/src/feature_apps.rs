@@ -7,6 +7,7 @@ use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
+use wxlike_api::client_ip::TrustedProxyConfig;
 use wxlike_net::HubHandle;
 use wxlike_platform::{AccountSessions, AdminAccess, PlatformState};
 
@@ -51,6 +52,7 @@ pub(crate) fn build_app(
     handle: HubHandle,
     deps: Arc<HistoryDeps>,
     features: FeatureApps,
+    trusted_proxy: TrustedProxyConfig,
 ) -> Router {
     let admin_platform = platform.clone();
     let endpoints_platform = platform.clone();
@@ -106,6 +108,13 @@ pub(crate) fn build_app(
         .merge(web_static::routes())
         .merge(dev_routes(platform.clone()))
         .merge(turn_routes(platform))
+        // #680 PR-B：受信代理配置经 Extension 层注入全部路由，
+        // `TrustedClientIp` 提取器从 request extensions 读取（缺失时默认不信任）。
+        .layer(axum::Extension(trusted_proxy))
+        // #680 PR-B：全局安全响应头中间件挂在所有 merge 之后（最外层），
+        // 覆盖媒体/对象/视频/错误响应/静态页；已有更强 CSP（如 media 的 sandbox）
+        // 由中间件内 `or_insert` 保留，不覆盖。
+        .layer(axum::middleware::from_fn(wxlike_api::security_headers))
 }
 
 async fn metrics_handler(

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use wxlike_api::client_ip::TrustedProxyConfig;
 use wxlike_core::Store;
 use wxlike_platform::{AccountSessions, PlatformState};
 
@@ -58,6 +59,39 @@ pub(crate) fn non_empty_env(key: &str) -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+/// #680 PR-B：受信代理配置（`TrustedClientIp` 提取器的运行时来源）。
+///
+/// * 默认关闭：`WXLIKE_TRUST_PROXY` 未显式等于 `1` 时返回 [`TrustedProxyConfig::default`]
+///   （`trust_proxy=false`），XFF 一律忽略，只认 socket peer；
+/// * `WXLIKE_TRUST_PROXY=1` 显式开启，`WXLIKE_TRUSTED_PROXY_CIDRS` 为逗号分隔 CIDR；
+/// * 开启但 CIDR 为空 = 不信任任何代理（`trust_proxy=true` 但白名单为空，
+///   运行时永不命中），并打印 warn，而不是静默当成"信任所有代理"；
+/// * 任一 CIDR 非法 = 启动失败（错误上抛，绝不静默放宽白名单）。
+pub(crate) fn trusted_proxy_config_from_env() -> anyhow::Result<TrustedProxyConfig> {
+    let enabled = std::env::var("WXLIKE_TRUST_PROXY").as_deref() == Ok("1");
+    if !enabled {
+        return Ok(TrustedProxyConfig::default());
+    }
+    let raw = std::env::var("WXLIKE_TRUSTED_PROXY_CIDRS").unwrap_or_default();
+    let cidrs: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect();
+    if cidrs.is_empty() {
+        tracing::warn!(
+            "WXLIKE_TRUST_PROXY=1 但 WXLIKE_TRUSTED_PROXY_CIDRS 为空：不采信任何 X-Forwarded-For，仅使用 socket peer"
+        );
+        return Ok(TrustedProxyConfig {
+            trust_proxy: true,
+            trusted_cidrs: Vec::new(),
+        });
+    }
+    TrustedProxyConfig::from_cidr_strings(true, &cidrs)
+        .map_err(|err| anyhow::anyhow!("WXLIKE_TRUSTED_PROXY_CIDRS 含非法 CIDR，拒绝启动: {err}"))
 }
 
 /// 与数据库同级的子目录（`<db 所在目录>/<name>`）；内存库给一个唯一临时目录。

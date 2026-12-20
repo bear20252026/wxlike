@@ -258,6 +258,9 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
         search,
         media: Some(media_service.clone()),
     });
+    // #680 PR-B：受信代理配置在组合根解析一次（默认关闭；非法 CIDR 启动失败），
+    // 经 build_app 顶层 Extension 层注入全部路由供 TrustedClientIp 提取器读取。
+    let trusted_proxy = crate::env::trusted_proxy_config_from_env()?;
     // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
     let (feature, commerce, workers) = assemble_apps(
         &platform,
@@ -275,6 +278,7 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
         handle.clone(),
         deps,
         feature,
+        trusted_proxy,
     );
     let (http_addr, shutdown_tx, http_task) = serve_http(opts.http_bind, app.clone()).await?;
 

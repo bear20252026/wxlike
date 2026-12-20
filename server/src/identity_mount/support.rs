@@ -62,9 +62,9 @@ pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
 }
 
 /// 身份挑战码哈希 pepper：优先环境变量。缺省时仅 `WXLIKE_DEV_INSECURE=1` 的
-/// 本地开发允许内置固定兜底并打印告警；非 dev 缺省直接 panic（`check_secrets`
-/// 已在启动时拦截，这里是防御性第二道，避免源码内固定常量流入生产）。pepper 只
-/// 用于服务端哈希，绝不回传。
+/// 本地开发允许内置固定兜底并打印告警；非 dev 缺省直接 panic（启动密钥闸
+/// `AppSecrets::from_env` 已在启动时拦截，这里是防御性第二道，避免源码内固定
+/// 常量流入生产）。pepper 只用于服务端哈希，绝不回传。
 pub(super) fn identity_pepper() -> Vec<u8> {
     if let Some(pepper) = crate::non_empty_env("WXLIKE_IDENTITY_PEPPER") {
         return pepper.into_bytes();
@@ -74,12 +74,12 @@ pub(super) fn identity_pepper() -> Vec<u8> {
     let dev_insecure = std::env::var("WXLIKE_DEV_INSECURE").as_deref() == Ok("1");
     if dev_insecure {
         tracing::warn!(
-            "WXLIKE_IDENTITY_PEPPER 未配置：WXLIKE_DEV_INSECURE=1 下使用内置开发 pepper；生产必须显式注入（check_secrets 会拒绝非 dev 缺省）"
+            "WXLIKE_IDENTITY_PEPPER 未配置：WXLIKE_DEV_INSECURE=1 下使用内置开发 pepper；生产必须显式注入（AppSecrets::from_env 会拒绝非 dev 缺省）"
         );
         return b"wxlike-dev-identity-pepper-change-me".to_vec();
     }
     panic!(
-        "WXLIKE_IDENTITY_PEPPER 未配置：生产环境拒绝使用硬编码 pepper（check_secrets 应已在启动时拦截）"
+        "WXLIKE_IDENTITY_PEPPER 未配置：生产环境拒绝使用硬编码 pepper（AppSecrets::from_env 应已在启动时拦截）"
     );
 }
 

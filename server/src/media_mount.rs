@@ -115,8 +115,8 @@ pub fn assemble(
         );
     }
     if crate::non_empty_env(SECRET_ENV).is_none() {
-        // 到这里的只有测试与 WXLIKE_DEV_INSECURE=1 的开发进程：
-        // 二进制的 `check_secrets` 会在缺 env 时先拒绝启动（server/src/main.rs）。
+        // 到这里的只有测试与 WXLIKE_DEV_INSECURE=1 的开发进程：启动密钥闸
+        // AppSecrets::from_env 会在生产缺 env 时先拒绝启动（server/src/main.rs）。
         tracing::warn!(
             "{SECRET_ENV} 未设置：media 下载链接用本次启动的随机密钥签名，\
              重启即失效、多实例互不认（只允许开发/CI 走到这里）"

@@ -10,8 +10,8 @@
 //! 1. **无 actor 会话，只信签名**。回调来自供应商，不带用户令牌；鉴权是对
 //!    **原始 body 字节**的 HMAC-SHA256（十六进制），密钥 `WXLIKE_PAYMENT_WEBHOOK_SECRET`。
 //!    先按原始字节读 body 再验签，绝不 `serde_json::to_string` 重排后再签。
-//! 2. **生产必须配密钥**：二进制 `check_secrets` 在缺 env 时拒绝启动
-//!    （server/src/main.rs）；开发/CI 进程用本次启动的随机密钥（重启即失效，
+//! 2. **生产必须配密钥**：启动密钥闸 `AppSecrets::from_env` 在缺 env 时拒绝启动
+//!    （server/src/main.rs，#680）；开发/CI 进程用本次启动的随机密钥（重启即失效，
 //!    只够单进程），与 media 域同口径。
 //! 3. **幂等只有一份实现**。重放/防重放/并发单一效果全在 commerce 域内
 //!    （`store::replay_legs`），本模块只做 HTTP 形状与错误分类映射，不另写幂等表。
@@ -70,8 +70,8 @@ pub fn assemble_with_provider(
     let secret = match crate::non_empty_env(SECRET_ENV) {
         Some(secret) => secret.into_bytes(),
         None => {
-            // 到这里的只有测试与 WXLIKE_DEV_INSECURE=1 的开发进程：二进制的
-            // check_secrets 会在缺 env 时先拒绝启动（server/src/main.rs）。
+            // 到这里的只有测试与 WXLIKE_DEV_INSECURE=1 的开发进程：启动密钥闸
+            // AppSecrets::from_env 会在生产缺 env 时先拒绝启动（server/src/main.rs）。
             tracing::warn!(
                 "{SECRET_ENV} 未设置：支付回调用本次启动的随机密钥验签，\
                  重启即失效、多实例互不认（只允许开发/CI 走到这里）"
