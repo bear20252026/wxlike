@@ -4,7 +4,6 @@
     "wxlike-cli",
     "wxlike-client-web",
     "wxlike-ffi",
-    "wxlike-mcp",
-    "wxlike-sfu"
+    "wxlike-mcp"
   ]
 }

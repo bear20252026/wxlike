@@ -7708,20 +7708,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wxlike-sfu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
- "str0m",
- "thiserror 2.0.21",
- "wxlike-core",
- "wxlike-platform",
- "wxlike-rtc",
-]
-
-[[package]]
 name = "wxlike-translation"
 version = "0.1.0"
 dependencies = [

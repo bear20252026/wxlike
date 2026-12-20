@@ -141,6 +141,30 @@ services:
       retries: 12
       start_period: 10s
 
+  # 本地开发用 PostgreSQL 17（#671 Phase 0 双轨地基）。
+  # - 仅绑定回环 127.0.0.1:5432，不对局域网/公网暴露；容器间走 compose 内部网络。
+  # - 口令必填：经环境变量 POSTGRES_PASSWORD 注入（${POSTGRES_PASSWORD:?…}），
+  #   绝不写死 postgres/postgres 弱口令；用户名/库名用非弱默认 wxlike/wxlike_test。
+  # - 数据落命名卷 pgdata，`docker compose down` 保留、`down -v` 才清除。
+  # 测试隔离（CREATE DATABASE TEMPLATE template0 / 独立 schema）见
+  # docs/postgres-test-isolation.md。CI 真实 PG 服务见 ci/jobs/pg-integration/job.yml
+  # （GitHub Actions services，PG19，与本 dev compose 是两套，不强行统一）。
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-wxlike}"
+      POSTGRES_DB: "${POSTGRES_DB:-wxlike_test}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?请先在环境或 .env 设置 POSTGRES_PASSWORD（禁止写死弱口令）}"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   redis-data:
   server-data:
@@ -148,3 +172,5 @@ volumes:
   # JetStream persists through `docker compose down` (but not `down -v`).
   # This is a dev-only stack; production uses its own managed MQ/durable store.
   nats-data:
+  # PostgreSQL 17 本地开发数据（#671）；`down -v` 才清除。
+  pgdata:

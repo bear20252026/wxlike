@@ -132,5 +132,6 @@ WXLIKE_LIVE_INGEST_SECRET  直播推流密钥；**缺失时进程拒绝启动**
 ## 多节点
 
 `WXLIKE_MQ=redis` 时多个实例可通过 Redis Streams 互相路由（`WXLIKE_HUB_ID` 区分）。
-SFU 目前是**一个房间落在一个节点**，跨节点级联还没做——见
-`crates/sfu/src/lib.rs` 顶部的容量说明。
+SFU 媒体转发平面（原 `crates/sfu`）已在 #671 Phase 0 归档至
+`archive/sfu/`（冷备、不参与 workspace 构建）；当前通话媒体面由 `crates/rtc`
+承载，跨节点级联未做。归档源码的容量说明见 `archive/sfu/src/lib.rs` 顶部（仅历史参考）。

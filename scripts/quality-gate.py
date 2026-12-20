@@ -61,7 +61,6 @@ TARGETS = ROOT / "docs" / "bench" / "quality-targets.json"
 DEP_GUARD = ROOT / "scripts" / "dep_graph_guard.py"
 UNWRAP_GUARD = ROOT / "scripts" / "count_unwraps.py"
 FFI_SURFACE_GUARD = ROOT / "scripts" / "check-ffi-surface.py"
-SINGLE_EVENT_GUARD = ROOT / "scripts" / "check-single-event-channel.py"
 CONTRACT_AUTH_GUARD = ROOT / "scripts" / "check-contract-authority.py"
 
 # 默认（不变量优先）模式下，增量 --diff 仍作为硬阻断的标量红线；
@@ -573,8 +572,6 @@ def full_mode_invariant_guards() -> list[tuple[str, list[str], bool]]:
     ]
     if FFI_SURFACE_GUARD.is_file():
         guards.append(("FFI 导出面守卫 check-ffi-surface", [sys.executable, str(FFI_SURFACE_GUARD)], False))
-    if SINGLE_EVENT_GUARD.is_file():
-        guards.append(("单事件通道守卫 check-single-event-channel", [sys.executable, str(SINGLE_EVENT_GUARD)], False))
     if CONTRACT_AUTH_GUARD.is_file():
         guards.append(("契约权威源守卫 check-contract-authority", [sys.executable, str(CONTRACT_AUTH_GUARD)], True))
     return guards

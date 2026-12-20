@@ -1,8 +1,9 @@
 # G09 运行手册：通话、媒体控制、E2EE/录制与直播
 
 本文件覆盖 G09-02 ~ G09-05 的服务端契约与运维常量。所有状态机都是纯
-Rust、可脱离网络测试；真实媒体路径与 SFU 行为在
-`crates/rtc/tests/*`、`crates/sfu/tests/*` 中用真 UDP 验收。
+Rust、可脱离网络测试；真实媒体路径在 `crates/rtc/tests/*` 中用真 UDP 验收。
+原 `crates/sfu/tests/*`（多人转发 SFU）已随 #671 归档至 `archive/sfu/tests/`，
+仅作历史冷备，不再参与 workspace 测试。
 
 ## 1. 呼叫状态机（G09-02）
 

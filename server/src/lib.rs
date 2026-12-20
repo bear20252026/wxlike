@@ -18,8 +18,6 @@
 
 /// G07/第四轮审计：识物/OCR/转写与翻译域的组合根装配（无供应商凭据诚实拒绝）。
 pub mod ai_mount;
-/// G09：通话/设备/录制/直播动作面（媒体平面缺失诚实 501，不伪造接通）。
-pub mod calls_mount;
 /// G06/N7：支付/账本域供应商回调的组合根装配（原始 body 验签，幂等落 commerce 域）。
 pub mod commerce_mount;
 /// G05：内容域组合根装配（转发 `wxlike_content::http::dispatch`，域内可见性过滤）。
@@ -44,8 +42,6 @@ pub mod mini_runtime;
 /// 域挂载公共前置（会话鉴权/JSON 解析/稳定错误形状），三个挂载共用一份。
 mod mount_common;
 mod platform_sessions;
-/// G07：生活服务供应商动作面（缴费/公益/出行/酒店/电影/医疗/购物/游戏/应用，无凭据 501）。
-pub mod providers_mount;
 /// Q-27/IR-090：服务端日志脱敏唯一实现点（手机号/邮箱/token/session 掩码）。
 mod redact;
 /// G05：搜索域组合根装配（`SearchService` + `TrendsSource`，热搜无源 `available:false`）。

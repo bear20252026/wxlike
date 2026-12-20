@@ -516,7 +516,6 @@ class WorkspaceImpactTest(unittest.TestCase):
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
-                "crates/sfu/Cargo.toml",
                 "crates/transport-client/Cargo.toml",
                 "crates/wire/Cargo.toml",
                 "server/Cargo.toml",
