@@ -96,19 +96,26 @@ impl Platform {
     }
 
     /// 放行：从队列取出并返回原文（调用方负责真正投递）。
+    ///
+    /// 原子认领（#654 HIGH trust）：在单个事务内先读再按主键删除，并以删除行数
+    /// 作为 CAS 裁决——只有实际删掉 1 行的调用方拿到原文；并发/重复放行时第二个
+    /// 事务删除 0 行，返回 `None`，杜绝同一条审核项被两次放行/双投。
     pub(crate) fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<QueuedItem>> {
-        let item = {
-            let c = self.db().acquire();
-            let row = trust_repo::item(&c, id)?;
-            if row.is_some() {
-                trust_repo::delete(&c, id)?;
+        let released = self.db().with_tx(|port| -> Result<Option<QueuedItem>> {
+            let Some(item) = trust_repo::item(port, id)? else {
+                return Ok(None);
+            };
+            let deleted = trust_repo::delete(port, id)?;
+            if deleted == 0 {
+                // 并发胜者已删除该行：本次放行幂等返回 None，不重复投递。
+                return Ok(None);
             }
-            row
-        };
-        if item.is_some() {
+            Ok(Some(item))
+        })?;
+        if released.is_some() {
             self.audit(actor, "moderation.release", id, "");
         }
-        Ok(item)
+        Ok(released)
     }
 
     /// 拒绝：从队列删除，不投递。
@@ -120,5 +127,75 @@ impl Platform {
             self.audit(actor, "moderation.reject", id, "");
         }
         Ok(n > 0)
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn enqueue_item(p: &Platform, id: &str) {
+        let c = p.db().acquire();
+        trust_repo::enqueue(
+            &c,
+            &trust_repo::ModerationEnqueueInput {
+                id,
+                conv_id: "conv-1",
+                sender: "user-1",
+                text: "待审原文",
+                labels: "[]",
+                decision: "{}",
+                now: 1_700_000_000_000,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn release_moderated_is_idempotent_after_first_release() {
+        let p = Platform::in_memory().unwrap();
+        enqueue_item(&p, "mod-1");
+
+        let first = p.release_moderated("mod-1", "mod1").unwrap();
+        assert!(first.is_some());
+        assert_eq!(first.unwrap().id, "mod-1");
+
+        // 第二次放行：行已删除 → None，不重复返回原文（防双投）。
+        assert!(p.release_moderated("mod-1", "mod1").unwrap().is_none());
+        // 不存在的 id 同样返回 None。
+        assert!(p.release_moderated("missing", "mod1").unwrap().is_none());
+    }
+
+    #[test]
+    fn concurrent_release_delivers_exactly_once() {
+        let p = Arc::new(Platform::in_memory().unwrap());
+        enqueue_item(&p, "mod-concurrent");
+
+        let outcomes: Vec<Option<String>> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..8 {
+                let p = Arc::clone(&p);
+                handles.push(scope.spawn(move || {
+                    p.release_moderated("mod-concurrent", "mod1")
+                        .map(|item| item.map(|queued| queued.id))
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .expect("release thread panicked")
+                        .expect("release result")
+                })
+                .collect()
+        });
+
+        let winners = outcomes.iter().filter(|item| item.is_some()).count();
+        assert_eq!(winners, 1, "并发放行必须恰好一个调用方拿到原文");
+        assert!(outcomes
+            .iter()
+            .all(|item| item.as_ref().is_none_or(|id| id == "mod-concurrent")));
     }
 }

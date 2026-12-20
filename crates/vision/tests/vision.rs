@@ -492,3 +492,19 @@ fn audit_summary_has_no_user_content() {
     assert!(!summary.contains("你好"));
     assert!(!summary.contains("base64"));
 }
+
+#[test]
+fn preflight_rejects_without_consent_before_base64_decode() {
+    // #654 HIGH 9：解码大 base64 前的只读预检；未授权必须在进入 run/解码前拒绝。
+    let svc = VisionService::new(VisionConfig::default(), Some(Stub::ok()));
+    let err = svc.preflight("u1", 1_000).unwrap_err();
+    assert_eq!(err.code(), Code::ConsentRequired);
+
+    // 授权窗口内预检通过（只读，不写 request_log）。
+    svc.grant_consent("u1", 1_000, Some(60_000)).unwrap();
+    svc.preflight("u1", 2_000).unwrap();
+
+    // 授权过期后再次拒绝。
+    let err = svc.preflight("u1", 1_000 + 60_000 + 1).unwrap_err();
+    assert_eq!(err.code(), Code::ConsentRequired);
+}

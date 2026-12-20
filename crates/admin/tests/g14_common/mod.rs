@@ -105,6 +105,12 @@ impl Env {
         common::current_totp_code(self.secrets.get(name).expect("账号已初始化"))
     }
 
+    /// 下一 30s 步动态码：Env 初始化 confirm 已消费当前步，后续 step-up 必须
+    /// 换新步码（#654 HIGH 7 防重放）。
+    pub fn next_code(&self, name: &str) -> String {
+        common::next_totp_code(self.secrets.get(name).expect("账号已初始化"))
+    }
+
     /// 登录拿到 `mfa=true` 的会话令牌（走真登录，不是塞一条会话进库）。
     pub fn token(&mut self, name: &str) -> String {
         if let Some(t) = self.tokens.get(name) {
@@ -145,7 +151,7 @@ impl Env {
     /// 完成一次步进验证（敏感动作的前置条件）。
     pub async fn step_up(&mut self, name: &str) {
         let token = self.token(name);
-        let code = self.code(name);
+        let code = self.next_code(name);
         let (status, body) = self
             .call(
                 "POST",

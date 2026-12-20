@@ -21,6 +21,12 @@ const MIN_CONFIDENCE: f32 = 0.0;
 const DEFAULT_JOB_BYTES: usize = 16;
 const MAX_MEDIA_BYTES: usize = 20 * 1024 * 1024;
 const DEFAULT_REQUESTS_PER_MINUTE: u32 = 30;
+/// 各内存表的硬上限（#654 HIGH 9：旧实现 consents/jobs/request_log 三个
+/// Mutex<HashMap> 只增不删，认证用户可无限灌入导致内存耗尽）。超限先清过期，
+/// 仍超则淘汰最早到期/最旧活动条目，保证有界且不静默吞错。
+const MAX_CONSENTS: usize = 10_000;
+const MAX_JOBS: usize = 10_000;
+const MAX_REQUEST_LOG_ACTORS: usize = 10_000;
 
 #[derive(Clone, Debug)]
 pub struct VisionConfig {
@@ -186,10 +192,24 @@ impl<P: VisionProvider> VisionService<P> {
         validate_actor(actor)?;
         let ttl_ms = ttl_ms.unwrap_or(self.config.consent_ttl_ms).max(1);
         let expires_at_ms = now_ms + ttl_ms;
-        self.consents
-            .lock()
-            .map_err(|_| internal())?
-            .insert(actor.to_owned(), expires_at_ms);
+        let mut consents = self.consents.lock().map_err(|_| internal())?;
+        consents.insert(actor.to_owned(), expires_at_ms);
+        // 有界化：先清已过期授权，仍超上限则淘汰最早到期者，防止 map 无限增长。
+        if consents.len() > MAX_CONSENTS {
+            consents.retain(|_, exp| *exp > now_ms);
+            while consents.len() > MAX_CONSENTS {
+                let oldest = consents
+                    .iter()
+                    .min_by_key(|(_, exp)| **exp)
+                    .map(|(k, _)| k.clone());
+                match oldest {
+                    Some(k) => {
+                        consents.remove(&k);
+                    }
+                    None => break,
+                }
+            }
+        }
         Ok(expires_at_ms)
     }
 
@@ -220,6 +240,23 @@ impl<P: VisionProvider> VisionService<P> {
             .ok_or_else(|| VisionError::new(Code::DependencyUnavailable, "no vision provider"))?;
         let output = self.execute(provider, &request, cancel).await?;
         self.store_job(actor, request.kind, output, now_ms)
+    }
+
+    /// 解码/执行前的只读预检（#654 HIGH 9）：只做 actor 校验、同意与限流的
+    /// **只读**判定，不写入 request_log（计数仍由 [`Self::run`] 权威落账）。
+    /// 供 HTTP 层在 base64 解码大载荷前快速拒绝未同意/超频请求。
+    pub fn preflight(&self, actor: &str, now_ms: i64) -> Result<()> {
+        validate_actor(actor)?;
+        self.require_consent(actor, now_ms)?;
+        let log = self.request_log.lock().map_err(|_| internal())?;
+        let recent = log
+            .get(actor)
+            .map(|q| q.iter().filter(|ts| now_ms - **ts < 60_000).count())
+            .unwrap_or(0);
+        if recent >= self.config.requests_per_minute as usize {
+            return Err(VisionError::new(Code::RateLimited, "vision rate limit"));
+        }
+        Ok(())
     }
 
     pub fn job(&self, actor: &str, job_id: &str, now_ms: i64) -> Result<JobView> {
@@ -357,6 +394,17 @@ impl<P: VisionProvider> VisionService<P> {
 
     fn check_rate_limit(&self, actor: &str, now_ms: i64) -> Result<()> {
         let mut log = self.request_log.lock().map_err(|_| internal())?;
+        // 新 actor 键且 map 达上限：淘汰最近活动时间戳最旧的 actor，保证键数有界。
+        if !log.contains_key(actor) && log.len() >= MAX_REQUEST_LOG_ACTORS {
+            let victim = log
+                .iter()
+                .filter_map(|(k, q)| q.back().map(|ts| (k.clone(), *ts)))
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(k, _)| k);
+            if let Some(k) = victim {
+                log.remove(&k);
+            }
+        }
         let entries = log.entry(actor.to_owned()).or_default();
         while entries.front().is_some_and(|ts| now_ms - ts >= 60_000) {
             entries.pop_front();
@@ -382,10 +430,23 @@ impl<P: VisionProvider> VisionService<P> {
             output: output.clone(),
             expires_at_ms: now_ms + self.config.result_ttl_ms.max(1),
         };
-        self.jobs
-            .lock()
-            .map_err(|_| internal())?
-            .insert(job_id.clone(), record);
+        let mut jobs = self.jobs.lock().map_err(|_| internal())?;
+        // 有界化：先清过期结果，仍达上限则淘汰最早到期的作业（其输出可能较大），
+        // 防止 jobs map 随请求无限增长耗尽内存（#654 HIGH 9）。
+        jobs.retain(|_, r| r.expires_at_ms > now_ms);
+        while jobs.len() >= MAX_JOBS {
+            let oldest = jobs
+                .iter()
+                .min_by_key(|(_, r)| r.expires_at_ms)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    jobs.remove(&k);
+                }
+                None => break,
+            }
+        }
+        jobs.insert(job_id.clone(), record);
         Ok(JobResult {
             job_id,
             kind,

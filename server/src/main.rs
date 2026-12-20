@@ -123,6 +123,14 @@ fn check_secrets() -> anyhow::Result<()> {
             "WXLIKE_IDENTITY_PEPPER",
             "否则验证码哈希使用源码内固定 pepper，库泄露后可离线爆破短信/登录挑战码",
         ),
+        (
+            "WXLIKE_QR_SIGNING_KEY",
+            "否则扫码登录/二维码签名使用本次启动的随机密钥，重启即失效且多实例互不认（discover_mount 签名面）",
+        ),
+        (
+            "WXLIKE_PAYMENT_CONFIRM_KEY",
+            "否则支付确认签名使用本次启动的随机密钥，无法跨实例/重启验签（discover_mount 支付确认面）",
+        ),
     ] {
         if secret_missing(key) && !dev_insecure() {
             anyhow::bail!(

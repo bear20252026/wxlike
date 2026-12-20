@@ -15,10 +15,11 @@
 //! * 身份只认 `Authorization: Bearer`（与 `Authed` 同一来源）；未认证或
 //!   令牌失效的请求**不进闸门**——handler 会给 401，认证失败不该吃掉
 //!   写配额，也不该把风控键污染成空串；
-//! * 计数口径是"处理过的请求"：2xx/4xx 都算（4xx 同样消耗了校验与
-//!   写入尝试，轰炸者用 409 响应刷库也是攻击面），5xx 不算（服务端故障
-//!   不惩罚客户端）。这与认领闸门（H-4，只计成功）刻意不同——认领是
-//!   定向稀缺资源，这里是反轰炸；
+//! * 计数口径（#654 HIGH 9 修订）：在 **handler 之前**由 `check_and_record`
+//!   原子预占（裁决+落账同一后端调用），防并发突发在"只读 check 之后、延迟
+//!   record 之前"全部穿透。预占后无论 handler 返回 2xx/4xx/5xx 都计入——
+//!   风控引擎没有单条回滚 API（`risk_clear` 会清空整窗、不能补偿单条），
+//!   保守计入是为防突发绕过付出的口径；这与认领闸门（H-4，只计成功）刻意不同。
 //! * Challenge 不在本层产生：写接口没有 captcha 兑现面，Throttle/Deny
 //!   都落到 429（`RateLimited`）。
 
@@ -133,25 +134,24 @@ pub async fn gate(
     };
     let action_for_task = action;
     let token_for_task = token;
-    let user_id = match crate::db::offload(&platform, move |p| {
+    // #654 HIGH 9：handler 前原子预占（check_and_record）。旧实现先只读
+    // `risk_gate`、handler 跑完再 `risk_record`，并发突发可在落账前全部通过
+    // check；现在裁决与落账在同一阻塞任务内原子完成，超限直接 429、不进 handler。
+    match crate::db::offload(&platform, move |p| {
         let Some(user_id) = p.lookup_token(&token_for_task)? else {
             return Ok(None);
         };
-        p.risk_gate(action_for_task, &user_id, None)?;
-        Ok(Some(user_id))
+        p.risk_gate_reserve(action_for_task, &user_id)?;
+        Ok(Some(()))
     })
     .await
     {
-        Ok(Some(user_id)) => user_id,
+        Ok(Some(())) => {}
         Ok(None) => return next.run(request).await,
         Err(err) => return ApiError::from(err).into_response(),
     };
-    let response = next.run(request).await;
-    if !response.status().is_server_error() {
-        // 计数失败不影响响应：风控是增强，不是可用性单点
-        let _ = crate::db::offload(&platform, move |p| p.risk_record(action, &user_id)).await;
-    }
-    response
+    // 计数已在进入 handler 前落账，这里不再重复 record（避免双计）。
+    next.run(request).await
 }
 
 /// 供测试核对映射表：路径归属必须与 `routes()` 的注册保持一致，
@@ -378,5 +378,65 @@ mod tests {
             });
             assert_eq!(mapped.as_str(), *action, "{method} {path}");
         }
+    }
+
+    /// #654 HIGH 9：计数必须在 handler **之前**原子预占。突发 80 个写请求时，
+    /// 阈值后中间件直接回 429、不进入 handler；旧实现 check→handler→record 会让
+    /// 并发突发在落账前全部穿透。
+    #[tokio::test]
+    async fn burst_is_reserved_before_handler() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use axum::middleware;
+        use axum::routing::post;
+        use axum::Router;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        use tower::ServiceExt as _;
+
+        let p = crate::Platform::in_memory().expect("in-memory platform");
+        let uid = p.register("alice", "pw").expect("register");
+        let token = p.create_session(&uid, 60_000).expect("session");
+        let state = p.shared();
+
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_h = calls.clone();
+        let app = Router::new()
+            .route(
+                "/api/wallet/transfer",
+                post(move || {
+                    let calls = calls_h.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .layer(middleware::from_fn_with_state(state.clone(), gate));
+
+        let mut blocked = 0u64;
+        let mut reached = 0u64;
+        for _ in 0..80 {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/wallet/transfer")
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .expect("request");
+            let resp = app.clone().oneshot(req).await.expect("oneshot");
+            if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                blocked += 1;
+            } else if resp.status().is_success() {
+                reached += 1;
+            }
+        }
+        assert!(blocked > 0, "突发必须有请求在 handler 前被 429 拦截");
+        let handler_calls = calls.load(Ordering::SeqCst);
+        assert!(
+            handler_calls < 80,
+            "被拦截请求不得进入 handler，实际调用 {handler_calls}"
+        );
+        assert_eq!(handler_calls, reached, "handler 调用数应等于成功响应数");
     }
 }

@@ -1,7 +1,10 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use wxlike_discovery::clock::{Clock, ManualClock};
-use wxlike_discovery::geo::{Cell, DistanceBand, GeoConfig, GeoService, Visibility};
+use wxlike_discovery::geo::{
+    Cell, DistanceBand, GeoConfig, GeoService, NearbyRelation, Visibility,
+};
 use wxlike_discovery::matching::{MatchOutcome, MotionSample, ShakeMatcher};
 use wxlike_discovery::DiscoveryError;
 
@@ -13,6 +16,31 @@ fn geo_config(queries: u32) -> GeoConfig {
         max_ttl_ms: 60_000,
         queries_per_minute: queries,
         max_results: 50,
+    }
+}
+
+fn sample() -> MotionSample {
+    MotionSample {
+        magnitude_g: 3.0,
+        sampled_at_ms: NOW,
+    }
+}
+
+/// 测试用关系端口：显式好友/拉黑集合，语义与平台适配器一致（双向匹配）。
+struct FakeRelations {
+    friends: HashSet<(String, String)>,
+    blocked: HashSet<(String, String)>,
+}
+
+impl NearbyRelation for FakeRelations {
+    fn is_friend(&self, a: &str, b: &str) -> bool {
+        self.friends.contains(&(a.to_owned(), b.to_owned()))
+            || self.friends.contains(&(b.to_owned(), a.to_owned()))
+    }
+
+    fn blocked_either(&self, a: &str, b: &str) -> bool {
+        self.blocked.contains(&(a.to_owned(), b.to_owned()))
+            || self.blocked.contains(&(b.to_owned(), a.to_owned()))
     }
 }
 
@@ -205,4 +233,124 @@ fn shake_window_expires_and_cancel_sets_cooldown() {
             .unwrap_err(),
         DiscoveryError::RateLimited
     );
+}
+
+#[test]
+fn nearby_respects_friends_visibility_and_relation_block() {
+    let clock = Arc::new(ManualClock::new(NOW));
+    let mut friends = HashSet::new();
+    friends.insert(("carol".to_owned(), "alice".to_owned()));
+    let mut blocked = HashSet::new();
+    blocked.insert(("dave".to_owned(), "alice".to_owned()));
+    let relations = Arc::new(FakeRelations { friends, blocked });
+    let geo = GeoService::new_with_relations(clock, geo_config(20), relations);
+    geo.set_opt_in("alice", true).unwrap();
+    geo.publish("alice", 39.9, 116.4, Visibility::Friends, None)
+        .unwrap();
+
+    // 非好友 bob 看不到 Friends 在场。
+    assert!(geo.nearby("bob", 39.9, 116.4, 1_000.0).unwrap().is_empty());
+    // 好友 carol 可见。
+    let peers = geo.nearby("carol", 39.9, 116.4, 1_000.0).unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].user_id, "alice");
+    // 拉黑 dave 即使在好友集合外也被双向过滤（block 优先于可见性）。
+    assert!(geo.nearby("dave", 39.9, 116.4, 1_000.0).unwrap().is_empty());
+}
+
+#[test]
+fn nearby_without_relation_port_hides_friends_visibility_fail_closed() {
+    let clock = Arc::new(ManualClock::new(NOW));
+    let geo = GeoService::new(clock, geo_config(10));
+    geo.set_opt_in("alice", true).unwrap();
+    geo.publish("alice", 39.9, 116.4, Visibility::Friends, None)
+        .unwrap();
+    // 未注入关系端口时无法证实好友关系：Friends 一律隐藏（fail-closed）。
+    assert!(geo.nearby("bob", 39.9, 116.4, 1_000.0).unwrap().is_empty());
+    // Everyone 可见性不受影响。
+    geo.publish("alice", 39.9, 116.4, Visibility::Everyone, None)
+        .unwrap();
+    assert_eq!(geo.nearby("bob", 39.9, 116.4, 1_000.0).unwrap().len(), 1);
+}
+
+#[test]
+fn cancel_by_stranger_is_forbidden_and_keeps_proposal() {
+    let clock = Arc::new(ManualClock::new(NOW));
+    let matcher = ShakeMatcher::new(clock);
+    let ticket = matcher.start("alice", sample()).unwrap();
+    let proposal = matcher.join("bob", &ticket.id).unwrap();
+
+    // 非参与者 carol 取消：必须 403，且不得先删除 proposal/ticket。
+    assert_eq!(
+        matcher.cancel("carol", &ticket.id).unwrap_err(),
+        DiscoveryError::Forbidden
+    );
+    assert!(matcher.ticket(&ticket.id).is_some());
+
+    // 双方仍可正常确认，证明 proposal 未被未授权取消误删。
+    assert_eq!(
+        matcher.confirm("alice", &proposal).unwrap(),
+        MatchOutcome::Pending {
+            needs_host: false,
+            needs_guest: true
+        }
+    );
+    assert!(matches!(
+        matcher.confirm("bob", &proposal).unwrap(),
+        MatchOutcome::Matched(_)
+    ));
+}
+
+#[test]
+fn cancel_by_guest_removes_ticket_and_sets_cooldown_for_both() {
+    let clock = Arc::new(ManualClock::new(NOW));
+    let matcher = ShakeMatcher::new(clock);
+    let ticket = matcher.start("alice", sample()).unwrap();
+    let _proposal = matcher.join("bob", &ticket.id).unwrap();
+
+    // guest 是合法参与者，可取消。
+    matcher.cancel("bob", &ticket.id).unwrap();
+    assert!(matcher.ticket(&ticket.id).is_none());
+    // 宿主与 guest 都进入冷却。
+    assert_eq!(
+        matcher.start("alice", sample()).unwrap_err(),
+        DiscoveryError::RateLimited
+    );
+    assert_eq!(
+        matcher.start("bob", sample()).unwrap_err(),
+        DiscoveryError::RateLimited
+    );
+}
+
+#[test]
+fn ticket_for_restricts_to_host_and_guest() {
+    let clock = Arc::new(ManualClock::new(NOW));
+    let matcher = ShakeMatcher::new(clock);
+    let ticket = matcher.start("alice", sample()).unwrap();
+
+    // 宿主可读；加入前陌生人不可读。
+    assert!(matcher.ticket_for("alice", &ticket.id).unwrap().is_some());
+    assert_eq!(
+        matcher.ticket_for("carol", &ticket.id).unwrap_err(),
+        DiscoveryError::Forbidden
+    );
+
+    let _proposal = matcher.join("bob", &ticket.id).unwrap();
+    // guest 可读；其他陌生人仍拒。
+    assert!(matcher.ticket_for("bob", &ticket.id).unwrap().is_some());
+    assert_eq!(
+        matcher.ticket_for("carol", &ticket.id).unwrap_err(),
+        DiscoveryError::Forbidden
+    );
+    // 不存在的票据返回 Ok(None) 而非泄露存在性错误。
+    assert!(matcher.ticket_for("alice", "missing").unwrap().is_none());
+}
+
+#[test]
+fn ticket_for_expired_returns_none() {
+    let clock = Arc::new(ManualClock::new(NOW));
+    let matcher = ShakeMatcher::new(clock.clone());
+    let ticket = matcher.start("alice", sample()).unwrap();
+    clock.advance(30_001);
+    assert!(matcher.ticket_for("alice", &ticket.id).unwrap().is_none());
 }

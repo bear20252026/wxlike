@@ -86,7 +86,14 @@ pub fn assemble(platform: &PlatformState) -> anyhow::Result<DiscoveryMount> {
         deeplink_policy()?,
         Arc::clone(&nonces),
     ));
-    let geo = Arc::new(GeoService::new(SystemClock, geo_config_from_env()));
+    // 附近可见性接平台 friends/blocks：Friends 在场仅好友可见，拉黑双向过滤，
+    // 关系查询失败 fail-closed（#654 HIGH discovery）。
+    let nearby_relations = Arc::new(geo::PlatformNearbyRelations::new(platform.clone()));
+    let geo = Arc::new(GeoService::new_with_relations(
+        SystemClock,
+        geo_config_from_env(),
+        nearby_relations,
+    ));
     let shake = Arc::new(ShakeMatcher::new(SystemClock));
     let state = DiscoveryState {
         platform: platform.clone(),

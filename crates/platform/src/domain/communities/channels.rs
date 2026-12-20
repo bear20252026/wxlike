@@ -24,14 +24,32 @@ fn valid_kind(kind: &str) -> bool {
 impl Platform {
     // ---- 频道角色（C2）----
 
-    /// 有效频道角色：专属行优先，其次继承社区角色，都不是成员 = `None`。
+    /// 有效频道角色：**先验社区成员身份**，再看频道专属覆盖行，最后继承社区角色。
+    ///
+    /// 被踢出社区的用户可能仍残留 `channel_role` 覆盖行（踢人只删
+    /// `community_members`，不级联删频道角色）；若先查覆盖行就会让他继续保有
+    /// 频道版主权限（#654 CRITICAL 1）。因此成员资格是一切频道角色的前提：
+    /// 非成员一律 `None`（`can_in_channel` 落 false、`require_in_channel` 落 403），
+    /// 覆盖行与角色继承都不能越过这道闸。
     pub(crate) fn effective_channel_role(
         &self,
         channel: &str,
         user: &str,
     ) -> Result<Option<ChannelRole>> {
         let c = self.db().acquire();
-        effective_channel_role_on_port(&c, channel, user)
+        let Some(community) = repo_channel_community(&c, channel)? else {
+            return Err(PlatformError::NotFound);
+        };
+        // 成员资格先于角色覆盖：非成员（含被踢者）直接无角色，残留覆盖行不豁免。
+        let Some(community_role) = repo_community_role(&c, &community, user)? else {
+            return Ok(None);
+        };
+        if let Some(stored) = repo_channel_role(&c, channel, user)? {
+            if let Some(role) = ChannelRole::parse(&stored) {
+                return Ok(Some(role));
+            }
+        }
+        Ok(Some(ChannelRole::from_community(community_role)))
     }
 
     /// 频道内的权限点判定（与 `Platform::can` 同形状：没权限返回 false，
@@ -367,15 +385,19 @@ fn effective_channel_role_on_port(
     channel: &str,
     user: &str,
 ) -> Result<Option<ChannelRole>> {
+    let Some(community) = repo_channel_community(port, channel)? else {
+        return Err(PlatformError::NotFound);
+    };
+    // #654 CRITICAL 1：成员资格先于频道覆盖行；非成员（含被踢者）直接无角色。
+    let Some(community_role) = repo_community_role(port, &community, user)? else {
+        return Ok(None);
+    };
     if let Some(role_str) = repo_channel_role(port, channel, user)? {
         if let Some(role) = ChannelRole::parse(&role_str) {
             return Ok(Some(role));
         }
     }
-    let Some(community) = repo_channel_community(port, channel)? else {
-        return Err(PlatformError::NotFound);
-    };
-    Ok(repo_community_role(port, &community, user)?.map(ChannelRole::from_community))
+    Ok(Some(ChannelRole::from_community(community_role)))
 }
 
 /// 端口版 `Platform::require_in_channel`：非成员 / 缺权限点均为 403。
@@ -421,4 +443,73 @@ fn send_allowed_on_port(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::domain::perms::Perm;
+    use crate::Platform;
+
+    /// #654 CRITICAL 1：被踢者残留的 `channel_role` 覆盖行不得继续授权；
+    /// 重新加入后社区角色恒为 member，不得恢复旧频道 moderator。
+    #[tokio::test]
+    async fn kicked_member_loses_stale_channel_role_and_rejoin_does_not_restore_moderator() {
+        let p = Platform::in_memory().unwrap();
+        let owner = p.register("owner", "pw").unwrap();
+        let bob = p.register("bob", "pw").unwrap();
+        let community = p.create_community(&owner, "社群", 10).unwrap();
+        p.join_community(&community, &bob).unwrap();
+        let channel = p
+            .create_channel(&community, &owner, "综合", "text")
+            .unwrap();
+
+        // owner 把 bob 提为频道 moderator（显式覆盖行），先确认提权生效。
+        let granted = p
+            .set_channel_role(&channel, &owner, &bob, "moderator")
+            .unwrap();
+        assert_eq!(granted, ChannelRole::Moderator);
+        assert_eq!(
+            p.effective_channel_role(&channel, &bob).unwrap(),
+            Some(ChannelRole::Moderator)
+        );
+        assert!(p
+            .can_in_channel(&channel, &bob, Perm::DeleteAnyMessage)
+            .unwrap());
+
+        // owner 踢掉 bob：成员资格先于覆盖行，残留 channel_role 不再有效。
+        p.kick_member(&community, &owner, &bob).unwrap();
+        assert_eq!(
+            p.effective_channel_role(&channel, &bob).unwrap(),
+            None,
+            "被踢者即使残留 channel_role 行也不得有有效角色"
+        );
+        assert!(!p.can_in_channel(&channel, &bob, Perm::PostMessage).unwrap());
+        assert!(p
+            .require_in_channel(&channel, &bob, Perm::PostMessage)
+            .is_err());
+        // async 生产路径走 blocking port 版判定，同样不得被残留覆盖行绕过。
+        assert!(p
+            .send_channel_message(&channel, &bob, "text", "越权消息")
+            .await
+            .is_err());
+
+        // 频道角色名单（LEFT JOIN 社区成员）里不再有 bob。
+        let roster = p.channel_roles(&channel, &owner).unwrap();
+        assert!(
+            !roster.iter().any(|r| r.user_id == bob),
+            "kick 必须清掉频道角色覆盖行"
+        );
+
+        // bob 重新加入：社区角色恒为 member，不得恢复成旧频道 moderator。
+        assert_eq!(p.join_community(&community, &bob).unwrap(), "joined");
+        assert_eq!(
+            p.effective_channel_role(&channel, &bob).unwrap(),
+            Some(ChannelRole::Member),
+            "重进不得恢复旧频道 moderator"
+        );
+        assert!(!p
+            .can_in_channel(&channel, &bob, Perm::DeleteAnyMessage)
+            .unwrap());
+    }
 }

@@ -60,7 +60,7 @@ async fn login_flow_and_totp_self_service() {
         req(
             "POST",
             "/api/me/totp/enroll",
-            None,
+            Some(json!({})),
             Some(&token_before_enroll),
         ),
     )

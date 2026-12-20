@@ -2,14 +2,6 @@
 
 use super::*;
 
-/// `im_execute` 的执行段：判定已经在外层做过，这里只剩"跑 + 包结果"。
-pub(super) fn execute_one(exec: &Executor, spec: &CommandSpec, params: &Value) -> Value {
-    match exec.run(spec.id, params) {
-        Ok(data) => tool_result(&contract::ok_result(spec, data, contract::now_ms())),
-        Err(message) => tool_failed(spec, &contract::classify(&message)),
-    }
-}
-
 /// 一条拒绝的**外形**映射，与三道判定收敛前逐字一致：
 ///
 /// * 参数来源不可信、本地策略（写/破坏性没开、会话不在白名单）这两类，原来

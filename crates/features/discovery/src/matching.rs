@@ -185,25 +185,44 @@ impl<C: Clock> ShakeMatcher<C> {
 
     pub fn cancel(&self, actor: &str, ticket_id: &str) -> Result<()> {
         let now_ms = self.clock.now_ms();
-        let mut tickets = self
-            .tickets
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let ticket = tickets.get(ticket_id).ok_or(DiscoveryError::NotFound)?;
-        let mut participants = vec![ticket.user_id.clone()];
-        if let Some(proposal_id) = &ticket.proposal_id {
-            let mut proposals = self
-                .proposals
+        // 先在短临界区读出 ticket 宿主与 proposal 引用，避免持 tickets 锁再嵌套
+        // proposals 锁（confirm 走 proposals→tickets，反向嵌套会死锁）。
+        let (host, proposal_id) = {
+            let tickets = self
+                .tickets
                 .lock()
                 .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-            if let Some(proposal) = proposals.remove(proposal_id) {
-                participants.push(proposal.guest);
-            }
+            let ticket = tickets.get(ticket_id).ok_or(DiscoveryError::NotFound)?;
+            (ticket.user_id.clone(), ticket.proposal_id.clone())
+        };
+        let guest = match &proposal_id {
+            Some(pid) => self
+                .proposals
+                .lock()
+                .map_err(|_| DiscoveryError::DependencyUnavailable)?
+                .get(pid)
+                .map(|proposal| proposal.guest.clone()),
+            None => None,
+        };
+        // 鉴权必须先于任何删除副作用：非参与者直接 403，不得先把 proposal 删掉
+        // （#654 HIGH discovery：旧实现先 proposals.remove 再判参与者）。
+        let mut participants = vec![host.clone()];
+        if let Some(guest) = &guest {
+            participants.push(guest.clone());
         }
         if !participants.iter().any(|user| user == actor) {
             return Err(DiscoveryError::Forbidden);
         }
-        tickets.remove(ticket_id);
+        if let Some(pid) = &proposal_id {
+            self.proposals
+                .lock()
+                .map_err(|_| DiscoveryError::DependencyUnavailable)?
+                .remove(pid);
+        }
+        self.tickets
+            .lock()
+            .map_err(|_| DiscoveryError::DependencyUnavailable)?
+            .remove(ticket_id);
         self.set_cooldown(&participants, now_ms)?;
         Ok(())
     }
@@ -219,6 +238,53 @@ impl<C: Clock> ShakeMatcher<C> {
                 user_id: t.user_id.clone(),
                 expires_at_ms: t.expires_at_ms,
             })
+    }
+
+    /// 参与者限定的票据读取：仅 ticket 宿主或已加入的 proposal guest 可查；
+    /// 过期/不存在返回 `Ok(None)`，非参与者返回 [`DiscoveryError::Forbidden`]。
+    pub fn ticket_for(&self, actor: &str, ticket_id: &str) -> Result<Option<ShakeTicket>> {
+        let now_ms = self.clock.now_ms();
+        let snapshot = {
+            let tickets = self
+                .tickets
+                .lock()
+                .map_err(|_| DiscoveryError::DependencyUnavailable)?;
+            let Some(ticket) = tickets.get(ticket_id) else {
+                return Ok(None);
+            };
+            if ticket.expires_at_ms <= now_ms {
+                return Ok(None);
+            }
+            (
+                ticket.user_id.clone(),
+                ticket.expires_at_ms,
+                ticket.proposal_id.clone(),
+            )
+        };
+        let (host, expires_at_ms, proposal_id) = snapshot;
+        if actor == host {
+            return Ok(Some(ShakeTicket {
+                id: ticket_id.to_owned(),
+                user_id: host,
+                expires_at_ms,
+            }));
+        }
+        if let Some(pid) = &proposal_id {
+            let proposals = self
+                .proposals
+                .lock()
+                .map_err(|_| DiscoveryError::DependencyUnavailable)?;
+            if let Some(proposal) = proposals.get(pid) {
+                if proposal.guest == actor {
+                    return Ok(Some(ShakeTicket {
+                        id: ticket_id.to_owned(),
+                        user_id: host,
+                        expires_at_ms,
+                    }));
+                }
+            }
+        }
+        Err(DiscoveryError::Forbidden)
     }
 
     fn ensure_not_cooling(&self, actor: &str, now_ms: i64) -> Result<()> {

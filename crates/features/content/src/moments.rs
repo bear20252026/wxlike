@@ -82,13 +82,20 @@ impl Content {
             .unwrap_or_else(|| crate::new_id("mdr"));
         let media_json = serde_json::to_string(&media_ids).unwrap_or_else(|_| "[]".into());
         let conn = self.lock();
-        conn.execute(
+        // 覆盖已有草稿时必须限定 author_id：否则任意用户传入他人 draft_id 即可覆盖其
+        // 草稿（#654 HIGH content IDOR）。冲突但属主不符时 DO UPDATE 的 WHERE 不成立、
+        // 影响 0 行，此时显式报错，不静默返回成功。
+        let affected = conn.execute(
             "INSERT INTO moment_drafts(id,author_id,text,visibility,audience_group,media_ids,created_at,updated_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
              ON CONFLICT(id) DO UPDATE SET text=excluded.text, visibility=excluded.visibility,
-                audience_group=excluded.audience_group, media_ids=excluded.media_ids, updated_at=excluded.updated_at",
+                audience_group=excluded.audience_group, media_ids=excluded.media_ids, updated_at=excluded.updated_at
+             WHERE moment_drafts.author_id = excluded.author_id",
             params![id, viewer, text, visibility, audience_group, media_json, now],
         )?;
+        if affected == 0 {
+            return Err(ContentError::NotFound("草稿不存在或无权修改".into()));
+        }
         Ok(json!({ "draft_id": id, "id": id, "updated_at": now }))
     }
 
@@ -639,4 +646,54 @@ fn recompute_moment_comments(tx: &Connection, moment_id: &str) -> Result<i64> {
         params![count, moment_id],
     )?;
     Ok(count)
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    /// #654 HIGH content IDOR：草稿覆盖必须限定 author_id，他人 draft_id 不可被覆盖。
+    #[test]
+    fn draft_save_cannot_overwrite_other_users_draft() {
+        let content = Content::in_memory().unwrap();
+        let alice = content
+            .moment_draft_save("alice", &json!({"text": "alice 草稿"}))
+            .unwrap();
+        let draft_id = alice["draft_id"].as_str().unwrap().to_string();
+
+        // bob 传入 alice 的 draft_id 尝试覆盖：UPSERT 的 author_id 守卫使影响 0 行 → 报错。
+        let cross =
+            content.moment_draft_save("bob", &json!({"text": "bob 篡改", "draft_id": draft_id}));
+        assert!(cross.is_err(), "跨用户覆盖草稿必须拒绝");
+
+        // 原草稿属主与内容未被篡改。
+        let row: (String, String) = content
+            .lock()
+            .query_row(
+                "SELECT author_id, text FROM moment_drafts WHERE id=?1",
+                params![draft_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row.0, "alice");
+        assert_eq!(row.1, "alice 草稿");
+
+        // 属主本人用同一 draft_id 覆盖成功。
+        let updated = content
+            .moment_draft_save(
+                "alice",
+                &json!({"text": "alice 改稿", "draft_id": draft_id}),
+            )
+            .unwrap();
+        assert_eq!(updated["draft_id"].as_str(), Some(draft_id.as_str()));
+        let text: String = content
+            .lock()
+            .query_row(
+                "SELECT text FROM moment_drafts WHERE id=?1",
+                params![draft_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, "alice 改稿");
+    }
 }

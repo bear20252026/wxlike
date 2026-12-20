@@ -21,10 +21,11 @@ use axum::routing::post;
 use axum::{Json, Router};
 use wxlike_content::Content;
 use wxlike_content::ContentObjectAuthority;
+use wxlike_core::Store;
 use wxlike_favorites::http::dispatch;
-use wxlike_favorites::{Favorites, MediaAuthority};
+use wxlike_favorites::{AuthoritativeMessage, Favorites, MediaAuthority, MessageAuthority};
 use wxlike_media::MediaService;
-use wxlike_platform::PlatformState;
+use wxlike_platform::{ConversationAccess, GovernanceGate, PlatformState};
 
 use crate::mount_common::{actor_or_response, err_response, parse_json};
 
@@ -45,36 +46,134 @@ struct FavoritesMediaAuthority {
 
 impl MediaAuthority for FavoritesMediaAuthority {
     fn owns_image(&self, user: &str, media_id: &str) -> bool {
-        self.media
-            .object(media_id)
-            .map(|o| o.owner == user)
-            .unwrap_or(false)
+        // 归属 + 图片 MIME 白名单双重校验；对象查不到一律 false（fail-closed）。
+        let Ok(o) = self.media.object(media_id) else {
+            return false;
+        };
+        o.owner == user && is_allowed_sticker_mime(&o.mime)
     }
 
     fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
+        // 查不到/取大小失败返回 None；收藏域 sticker_pack_create 对 None  fail-closed。
         self.media.object(media_id).ok().map(|o| o.size)
     }
 }
 
+/// 贴纸图片 MIME 白名单：仅位图（png/jpeg/gif/webp），显式拒绝 `image/svg+xml`
+/// （SVG 可内嵌脚本，不应作为贴纸位图入库）及其它类型；剥离 `;charset=...` 等参数
+/// 后按小写精确匹配。
+fn is_allowed_sticker_mime(mime: &str) -> bool {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
+/// 收藏消息权威（#654 HIGH 8）：复用平台会话成员规则 + core 消息仓库回查权威
+/// `StoredMessage`，再映射成收藏域快照。客户端请求体里的 `kind/text/media_id/sender/
+/// sent_at_ms` 一律不采信——端口只接收 `(viewer, conv, msg_id)`，快照全部来自服务端。
+struct FavoritesMessageAuthority {
+    platform: PlatformState,
+    store: Arc<Store>,
+}
+
+impl MessageAuthority for FavoritesMessageAuthority {
+    fn authoritative_message(
+        &self,
+        viewer: &str,
+        conv: &str,
+        msg_id: &str,
+    ) -> Option<AuthoritativeMessage> {
+        // 1. 成员资格：复用平台唯一规则（直聊 id 两半 / 群成员表）；非成员 fail-closed。
+        if !self.platform.may_read_conv(viewer, conv) {
+            return None;
+        }
+        // 2. 解析 16 字节 hex msg_id（与 history 同一形状；非法即查不到，不确认存在性）。
+        let id = parse_message_id_hex(msg_id)?;
+        // 3. 按 msg_id 主键取权威消息；缺失或 DB 错误一律 None（fail-closed，不确认存在性）。
+        let row = match self.store.message_by_id(&id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return None,
+            Err(_) => return None,
+        };
+        // 4. 跨会话消息拒绝：知道 msg_id 也不能收藏别的会话的消息。
+        if row.envelope.conv_id != conv {
+            return None;
+        }
+        // 5. 已撤回消息不可收藏。
+        if row.withdrawn {
+            return None;
+        }
+        // 6. 阅后即焚过期消息不可收藏；secret_state 查询失败同样 fail-closed。
+        let ttl_ms = match self.platform.secret_state(conv) {
+            Ok(state) => state.ttl_ms,
+            Err(_) => return None,
+        };
+        let rendered = crate::history::message_json_with_seq(&row, row.seq);
+        if crate::history::secret_ttl_expired(ttl_ms, &rendered) {
+            return None;
+        }
+        // 7. 映射为收藏域权威快照：kind/text/media_id 取自服务端渲染，
+        //    sender/时间戳取自信封（均不来自客户端）。
+        Some(AuthoritativeMessage {
+            kind: rendered["kind"].as_str().unwrap_or("").to_string(),
+            text: rendered["text"].as_str().unwrap_or("").to_string(),
+            media_id: rendered["media_id"].as_str().unwrap_or("").to_string(),
+            sender: row.envelope.sender.clone(),
+            sent_at_ms: row.envelope.sent_at_ms as i64,
+        })
+    }
+}
+
+/// 把 32 位 hex（16 字节）消息 id 解析为 core 的 `MsgId`；空白/非 hex/长度不符均 `None`。
+fn parse_message_id_hex(value: &str) -> Option<wxlike_core::MsgId> {
+    let bytes = match hex::decode(value.trim()) {
+        Ok(bytes) => bytes,
+        Err(_) => return None,
+    };
+    if bytes.len() != 16 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&bytes);
+    Some(id)
+}
+
 /// 装配收藏域路由。`shared_db` 为 content/favorites 共用的持久化文件；`None` 表示
-/// content 已降级内存，favorites 同样用内存库。返回路由与 `Arc<Favorites>`（供组合根
+/// content 已降级内存，favorites 同样用内存库。`message_store` 为 core 消息仓库，
+/// 供消息收藏权威端口回查（#654 HIGH 8）。返回路由与 `Arc<Favorites>`（供组合根
 /// 晚绑定到 content 的撤权端口）。
 pub(crate) fn assemble(
     platform: &PlatformState,
     shared_db: Option<&FsPath>,
     content: Arc<Content>,
     media: Arc<MediaService>,
+    message_store: Arc<Store>,
 ) -> anyhow::Result<(Router, Arc<Favorites>)> {
     let media_auth = Arc::new(FavoritesMediaAuthority { media });
     let object_auth = Arc::new(ContentObjectAuthority::new(content));
-
-    let favorites = Arc::new(match shared_db {
-        Some(path) => {
-            let path_str = path.to_string_lossy();
-            Favorites::open(Some(path_str.as_ref()), media_auth, object_auth)?
-        }
-        None => Favorites::open(None, media_auth, object_auth)?,
+    let message_auth = Arc::new(FavoritesMessageAuthority {
+        platform: platform.clone(),
+        store: message_store,
     });
+
+    let favorites = {
+        let fav = match shared_db {
+            Some(path) => {
+                let path_str = path.to_string_lossy();
+                Favorites::open(Some(path_str.as_ref()), media_auth, object_auth)?
+            }
+            None => Favorites::open(None, media_auth, object_auth)?,
+        };
+        // 注入真实消息权威；未注入时 Favorites 默认 DenyMessage（fail-closed）。
+        Arc::new(fav.with_message_authority(message_auth))
+    };
 
     let state = FavoritesState {
         favorites: favorites.clone(),
@@ -114,5 +213,197 @@ async fn favorites_action(
             (status, Json(serde_json::json!({ "error": err.code() }))).into_response()
         }
         Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wxlike_core::Envelope;
+    use wxlike_platform::{AccountSecurity, Platform, PlatformOptions};
+
+    fn test_platform() -> PlatformState {
+        Platform::in_memory_with(PlatformOptions {
+            session_ttl_ms: 60_000,
+            pbkdf2_rounds: 1_000,
+            ..Default::default()
+        })
+        .expect("in-memory platform")
+        .shared()
+    }
+
+    fn seed_text(
+        store: &Store,
+        conv: &str,
+        sender: &str,
+        msg_id: [u8; 16],
+        text: &str,
+        sent_at_ms: u64,
+    ) {
+        let mut env = Envelope::text(conv, sender, 1, text);
+        env.msg_id = msg_id;
+        env.sent_at_ms = sent_at_ms;
+        store.append_message(&env, false).expect("seed message");
+    }
+
+    fn authority(platform: &PlatformState, store: Arc<Store>) -> FavoritesMessageAuthority {
+        FavoritesMessageAuthority {
+            platform: platform.clone(),
+            store,
+        }
+    }
+
+    #[test]
+    fn member_sees_authoritative_snapshot_from_server() {
+        let platform = test_platform();
+        let alice = platform.register("alice", "pw").expect("register alice");
+        let bob = platform.register("bob", "pw").expect("register bob");
+        let conv = format!("d-{alice}~{bob}");
+        let store = Arc::new(Store::open(None).expect("in-memory store"));
+        let msg_id = [7u8; 16];
+        let now = wxlike_core::types::now_ms();
+        seed_text(&store, &conv, &alice, msg_id, "权威正文", now);
+
+        let auth = authority(&platform, store);
+        let got = auth
+            .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .expect("成员应看到权威快照");
+        // 快照字段全部来自服务端 StoredMessage，端口根本不接收客户端字段。
+        assert_eq!(got.kind, "text");
+        assert_eq!(got.text, "权威正文");
+        assert_eq!(got.sender, alice);
+        assert_eq!(got.sent_at_ms, now as i64);
+        assert_eq!(got.media_id, "");
+    }
+
+    #[test]
+    fn non_member_gets_none() {
+        let platform = test_platform();
+        let alice = platform.register("alice", "pw").expect("register alice");
+        let bob = platform.register("bob", "pw").expect("register bob");
+        let carol = platform.register("carol", "pw").expect("register carol");
+        let conv = format!("d-{alice}~{bob}");
+        let store = Arc::new(Store::open(None).expect("in-memory store"));
+        let msg_id = [8u8; 16];
+        seed_text(
+            &store,
+            &conv,
+            &alice,
+            msg_id,
+            "secret",
+            wxlike_core::types::now_ms(),
+        );
+
+        let auth = authority(&platform, store);
+        assert!(auth
+            .authoritative_message(&carol, &conv, &hex::encode(msg_id))
+            .is_none());
+    }
+
+    #[test]
+    fn cross_conversation_message_is_none() {
+        let platform = test_platform();
+        let alice = platform.register("alice", "pw").expect("register alice");
+        let bob = platform.register("bob", "pw").expect("register bob");
+        let carol = platform.register("carol", "pw").expect("register carol");
+        let conv_ab = format!("d-{alice}~{bob}");
+        let conv_ac = format!("d-{alice}~{carol}");
+        let store = Arc::new(Store::open(None).expect("in-memory store"));
+        let msg_id = [9u8; 16];
+        seed_text(
+            &store,
+            &conv_ab,
+            &alice,
+            msg_id,
+            "in-ab",
+            wxlike_core::types::now_ms(),
+        );
+
+        let auth = authority(&platform, store);
+        // alice 是 conv_ac 成员，但消息属于 conv_ab：跨会话必须拒绝。
+        assert!(auth
+            .authoritative_message(&alice, &conv_ac, &hex::encode(msg_id))
+            .is_none());
+    }
+
+    #[test]
+    fn withdrawn_message_is_none() {
+        let platform = test_platform();
+        let alice = platform.register("alice", "pw").expect("register alice");
+        let bob = platform.register("bob", "pw").expect("register bob");
+        let conv = format!("d-{alice}~{bob}");
+        let store = Arc::new(Store::open(None).expect("in-memory store"));
+        let msg_id = [10u8; 16];
+        seed_text(
+            &store,
+            &conv,
+            &alice,
+            msg_id,
+            "recalled",
+            wxlike_core::types::now_ms(),
+        );
+        assert!(store
+            .withdraw(&msg_id, &conv, &alice)
+            .expect("withdraw marks row"));
+
+        let auth = authority(&platform, store);
+        assert!(auth
+            .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .is_none());
+    }
+
+    #[test]
+    fn expired_secret_message_is_none_but_fresh_visible() {
+        let platform = test_platform();
+        let alice = platform.register("alice", "pw").expect("register alice");
+        let bob = platform.register("bob", "pw").expect("register bob");
+        let conv = format!("d-{alice}~{bob}");
+        platform
+            .set_secret_chat(&alice, &conv, true, 30_000)
+            .expect("enable secret chat");
+        let store = Arc::new(Store::open(None).expect("in-memory store"));
+        let now = wxlike_core::types::now_ms();
+        let old_id = [11u8; 16];
+        seed_text(
+            &store,
+            &conv,
+            &alice,
+            old_id,
+            "old",
+            now.saturating_sub(120_000),
+        );
+        let fresh_id = [12u8; 16];
+        seed_text(&store, &conv, &alice, fresh_id, "fresh", now);
+
+        let auth = authority(&platform, store);
+        assert!(
+            auth.authoritative_message(&alice, &conv, &hex::encode(old_id))
+                .is_none(),
+            "过期阅后即焚消息必须 None"
+        );
+        let fresh = auth
+            .authoritative_message(&alice, &conv, &hex::encode(fresh_id))
+            .expect("未过期消息仍可见");
+        assert_eq!(fresh.text, "fresh");
+    }
+
+    #[test]
+    fn unknown_message_id_is_none() {
+        let platform = test_platform();
+        let alice = platform.register("alice", "pw").expect("register alice");
+        let bob = platform.register("bob", "pw").expect("register bob");
+        let conv = format!("d-{alice}~{bob}");
+        let store = Arc::new(Store::open(None).expect("in-memory store"));
+        let auth = authority(&platform, store);
+        assert!(auth
+            .authoritative_message(&alice, &conv, &hex::encode([99u8; 16]))
+            .is_none());
+    }
+
+    #[test]
+    fn parse_message_id_hex_rejects_bad_input() {
+        assert!(parse_message_id_hex("not-hex").is_none());
+        assert!(parse_message_id_hex("00").is_none());
+        assert!(parse_message_id_hex(&"ab".repeat(16)).is_some());
     }
 }

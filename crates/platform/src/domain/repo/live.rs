@@ -8,7 +8,6 @@ use crate::storage::{params, OptionalExt as _, StorageConnection};
 /// 在播会话的展示字段；峰值观众只在库里维护，读模型不需要。
 pub(in crate::domain) struct LiveSnapshot {
     pub host: String,
-    pub stream_key: String,
     pub recording: i64,
     pub viewers: i64,
 }
@@ -106,15 +105,14 @@ pub(in crate::domain) fn active_live_snapshot(
 ) -> Result<Option<LiveSnapshot>> {
     let row = c
         .query_row(
-            "SELECT host, stream_key, recording, viewers
+            "SELECT host, recording, viewers
              FROM live_sessions WHERE channel_id = ?1 AND state = 'live'",
             params![channel],
             |r| {
                 Ok(LiveSnapshot {
                     host: r.get(0)?,
-                    stream_key: r.get(1)?,
-                    recording: r.get(2)?,
-                    viewers: r.get(3)?,
+                    recording: r.get(1)?,
+                    viewers: r.get(2)?,
                 })
             },
         )

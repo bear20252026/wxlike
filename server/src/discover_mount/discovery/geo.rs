@@ -5,12 +5,51 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use wxlike_discovery::geo::{DistanceBand, NearbyPeer, PresenceView, Visibility};
+use wxlike_discovery::geo::{DistanceBand, NearbyPeer, NearbyRelation, PresenceView, Visibility};
+use wxlike_platform::{PlatformState, SocialGraph};
 
 use crate::mount_common::{actor_or_response, authed_json, err_response};
 
 use super::common::discovery_reply;
 use super::DiscoveryState;
+
+/// 附近可见性的平台关系适配：复用平台 friends/blocks 只读查询（不写关系表）。
+///
+/// 好友关系查询失败按"非好友"处理（Friends 在场对其隐藏）；任一方向拉黑查询失败
+/// 按"已拉黑"处理（fail-closed），与 content_mount 的 `PlatformRelationGraph` 同口径，
+/// 不能把存储故障当成"是好友/未拉黑"而放行附近结果（#654 HIGH discovery）。
+pub(super) struct PlatformNearbyRelations {
+    platform: PlatformState,
+}
+
+impl PlatformNearbyRelations {
+    pub(super) fn new(platform: PlatformState) -> Self {
+        Self { platform }
+    }
+}
+
+impl NearbyRelation for PlatformNearbyRelations {
+    fn is_friend(&self, a: &str, b: &str) -> bool {
+        match self.platform.are_friends(a, b) {
+            Ok(is_friend) => is_friend,
+            Err(err) => {
+                tracing::warn!("discovery nearby is_friend 查询失败，按非好友过滤: {err}");
+                false
+            }
+        }
+    }
+
+    fn blocked_either(&self, a: &str, b: &str) -> bool {
+        match (
+            self.platform.is_blocked(a, b),
+            self.platform.is_blocked(b, a),
+        ) {
+            (Ok(forward), Ok(reverse)) => forward || reverse,
+            // 任一方向存储失败即 fail-closed：不能在故障时放行被拉黑者。
+            _ => true,
+        }
+    }
+}
 
 /// `POST /api/v1/nearby/opt-in`：`{"enabled": bool}`。位置默认关闭，显式授权。
 pub(super) async fn geo_opt_in(

@@ -26,7 +26,7 @@
 //! 存进 axum state、绝不跨 await 持锁。state 只放 `Send` 数据（目录快照、平台句柄、
 //! 路径、宿主版本）。会话校验的 `lookup_token` 同样进阻塞池，async handler 不持锁。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::{Query, State};
@@ -36,6 +36,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use wxlike_container::host::budget::BudgetLimits;
 use wxlike_container::host::profile::DeviceTarget;
 use wxlike_container::host::{HostError, MiniHost};
 use wxlike_dpage as dpage;
@@ -114,6 +115,7 @@ pub struct AppState {
     pub trust_path: Option<PathBuf>,
 }
 
+#[derive(Debug)]
 struct RuntimeError {
     status: StatusCode,
     message: String,
@@ -338,6 +340,11 @@ fn verify_package(
 #[derive(Deserialize)]
 struct LaunchBody {
     package_hex: String,
+    /// #654 HIGH 5：启动前必须验签，签名材料随启动请求提交（与 /package/verify 同形）。
+    #[serde(default)]
+    key_id: Option<String>,
+    #[serde(default)]
+    sig: Option<String>,
     #[serde(default)]
     target: Option<String>,
     #[serde(default)]
@@ -355,9 +362,40 @@ async fn launch(
     let Json(body) =
         body.ok_or_else(|| RuntimeError::new(StatusCode::BAD_REQUEST, "request body is required"))?;
     let blob = decode_package(&body.package_hex)?;
+    let signature = launch_signature(body.key_id.as_deref(), body.sig.as_deref())?;
     let target = parse_target(body.target.as_deref())?;
     let payload = body.payload.unwrap_or_else(|| "{}".to_string());
-    run_blocking(move || launch_page(&state, &blob, target, &payload)).await
+    run_blocking(move || launch_page(&state, &blob, target, &payload, &signature)).await
+}
+
+/// 启动请求必须带签名材料（#654 HIGH 5）：缺 key_id/sig 一律 400，
+/// 不允许"无签名直接执行"。
+fn launch_signature(
+    key_id: Option<&str>,
+    sig: Option<&str>,
+) -> Result<PackageSignature, RuntimeError> {
+    let key_id = key_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            RuntimeError::new(
+                StatusCode::BAD_REQUEST,
+                "launch requires key_id (signed package)",
+            )
+        })?;
+    let sig = sig
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            RuntimeError::new(
+                StatusCode::BAD_REQUEST,
+                "launch requires sig (signed package)",
+            )
+        })?;
+    Ok(PackageSignature {
+        key_id: key_id.to_string(),
+        sig: sig.to_string(),
+    })
 }
 
 fn launch_page(
@@ -365,7 +403,15 @@ fn launch_page(
     blob: &[u8],
     target: DeviceTarget,
     payload: &str,
+    signature: &PackageSignature,
 ) -> Result<Value, RuntimeError> {
+    // #654 HIGH 5：先验签，未配置信任根/验签失败一律不得进入解包与宿主执行。
+    verify_launch_signature(
+        state.trust_path.as_deref(),
+        blob,
+        signature,
+        &state.host_version,
+    )?;
     let inspected = packages::open(blob, &state.host_version).map_err(mini_err)?;
     let app_id = inspected.manifest.app_id.clone();
     // 只运行审核目录里的应用：目录是唯一事实源，不在目录里的包不许启动。
@@ -378,7 +424,8 @@ fn launch_page(
     let version = inspected.manifest.version.clone();
     let digest = inspected.digest.clone();
     let page = page_from_inspected(blob, inspected)?;
-    let mut host = MiniHost::launch_default(target, &app_id).map_err(host_err)?;
+    // 显式运行期预算（含内存上限），不使用 launch_default 的宽松默认。
+    let mut host = MiniHost::launch(target, &app_id, runtime_budget(target)).map_err(host_err)?;
     let title = host.run(&page, payload).map_err(host_err)?;
     Ok(json!({
         "app_id": app_id,
@@ -387,8 +434,46 @@ fn launch_page(
         "title": title,
         "state": host.state().as_str(),
         "session_id": host.session_id(),
-        "verified": false,
+        "verified": true,
     }))
+}
+
+/// 启动前验签闸门：未配置根信任 → 501（诚实阻塞，不伪造执行）；
+/// 签名/信任链校验失败 → 401（经 [`mini_err`] 稳定分类）。
+fn verify_launch_signature(
+    trust_path: Option<&Path>,
+    blob: &[u8],
+    signature: &PackageSignature,
+    host_version: &str,
+) -> Result<(), RuntimeError> {
+    let Some(path) = trust_path else {
+        return Err(RuntimeError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "启动小程序需要根信任快照（WXLIKE_MINI_TRUST）：未配置信任根时拒绝执行未验签包",
+        ));
+    };
+    let trust = toolchain::load_trust(path).map_err(mini_err)?;
+    let now = packages::trust::now_seconds();
+    packages::verify(blob, signature, &trust, now, host_version).map_err(mini_err)?;
+    Ok(())
+}
+
+/// server 侧运行期资源预算：在宿主默认预算基线上收紧内存上限（#654 HIGH 5）。
+/// 宿主 `run` 前按包体字节预留内存，超上限即 `BudgetExceeded`；Boa 求值期堆增长
+/// 另由宿主 CPU/迭代预算与 container crate 计量兜底（更细的 guest 堆计量属
+/// container crate，本批不改）。
+fn runtime_budget(target: DeviceTarget) -> BudgetLimits {
+    let mut limits = match target {
+        DeviceTarget::Desktop => BudgetLimits::desktop(),
+        DeviceTarget::Web => BudgetLimits::web(),
+        DeviceTarget::Ios | DeviceTarget::Android => BudgetLimits::mobile(),
+    };
+    limits.memory_bytes = match target {
+        DeviceTarget::Desktop => 64 * 1024 * 1024,
+        DeviceTarget::Web => 48 * 1024 * 1024,
+        DeviceTarget::Ios | DeviceTarget::Android => 32 * 1024 * 1024,
+    };
+    limits
 }
 
 /// 把已检视的包体转成宿主可运行的 `dpage::Page`（内容 id 来自 stub）。
@@ -540,4 +625,44 @@ pub fn assemble(platform: &PlatformState, db_path: Option<&str>) -> anyhow::Resu
         trust_path,
     });
     Ok(router(state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_requires_non_empty_signature_material() {
+        // 缺 key_id / sig（或纯空白）一律 400，不允许无签名启动。
+        assert!(launch_signature(None, Some("s")).is_err());
+        assert!(launch_signature(Some("  "), Some("s")).is_err());
+        assert!(launch_signature(Some("k"), None).is_err());
+        assert!(launch_signature(Some("k"), Some("  ")).is_err());
+        let sig = launch_signature(Some("k1"), Some("abc")).unwrap();
+        assert_eq!(sig.key_id, "k1");
+        assert_eq!(sig.sig, "abc");
+    }
+
+    #[test]
+    fn launch_without_trust_root_is_refused_before_execution() {
+        // 未配置 WXLIKE_MINI_TRUST：在解包/宿主执行之前诚实 501，而非放行。
+        let sig = PackageSignature {
+            key_id: "k".into(),
+            sig: "s".into(),
+        };
+        let err = verify_launch_signature(None, b"blob", &sig, "0.1.0").unwrap_err();
+        assert_eq!(err.status, StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[test]
+    fn runtime_budget_caps_memory_per_target() {
+        assert!(runtime_budget(DeviceTarget::Desktop).memory_bytes <= 64 * 1024 * 1024);
+        assert!(runtime_budget(DeviceTarget::Web).memory_bytes <= 48 * 1024 * 1024);
+        assert!(runtime_budget(DeviceTarget::Ios).memory_bytes <= 32 * 1024 * 1024);
+        // 其余预算项（CPU/时长/存储）仍由宿主默认值提供，不是只设内存。
+        let desktop = runtime_budget(DeviceTarget::Desktop);
+        assert!(desktop.cpu_millis > 0);
+        assert!(desktop.duration_millis > 0);
+        assert!(desktop.storage_bytes > 0);
+    }
 }

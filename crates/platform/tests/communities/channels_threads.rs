@@ -276,7 +276,7 @@ async fn thread_replies_never_touch_the_channel_timeline() {
         req(
             "POST",
             &format!("/api/channels/{ch}/threads"),
-            Some(json!({"root_seq": 9999})),
+            Some(json!({"root_seq": 9999, "title": "越界"})),
             Some(&owner_tok),
         ),
     )
@@ -314,7 +314,7 @@ async fn thread_subscribe_unsubscribe_roundtrip() {
         req(
             "POST",
             &format!("/api/channels/{ch}/threads"),
-            Some(json!({"root_seq": 1})),
+            Some(json!({"root_seq": 1, "title": "讨论"})),
             Some(&owner_tok),
         ),
     )

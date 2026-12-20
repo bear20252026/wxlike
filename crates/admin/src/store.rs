@@ -58,6 +58,29 @@ const CONNECTION_PRAGMAS: &str = concat!(
     "PRAGMA busy_timeout = 5000;",
 );
 
+/// 旧库幂等补 `g14_stepup.session_key`（#654 HIGH 7 会话绑定）。
+/// 表尚不存在（迁移未跑/异常库）时跳过，由迁移正本负责建表。
+fn ensure_stepup_session_key(conn: &Connection) -> Result<()> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='g14_stepup'",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare("PRAGMA table_info(g14_stepup)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<_, _>>()?;
+    if !cols.iter().any(|c| c == "session_key") {
+        conn.execute_batch(
+            "ALTER TABLE g14_stepup ADD COLUMN session_key TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -97,6 +120,8 @@ impl Store {
                 conn.execute_batch(sql)?;
             }
         }
+        // #654 HIGH 7：旧库 g14_stepup 没有 session_key（会话绑定），幂等补列。
+        ensure_stepup_session_key(&conn)?;
         // M-09：失败计数从库里接着数，重启不归零。
         let persisted_failures: i64 = conn.query_row(
             "SELECT failures FROM g14_audit_failures WHERE id = 1",
