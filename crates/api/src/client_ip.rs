@@ -217,9 +217,7 @@ pub fn resolve_client_ip(
         return peer_ip;
     }
 
-    let Some(peer_addr) = peer else {
-        return None;
-    };
+    let peer_addr = peer?;
 
     // 开启了但紧邻对端不在白名单：XFF 不可信，仍取 socket peer。
     if !config.is_trusted_peer(peer_addr.ip()) {

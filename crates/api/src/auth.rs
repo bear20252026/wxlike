@@ -107,7 +107,7 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|raw| Bearer::parse(raw))
+        .and_then(Bearer::parse)
         .map(Bearer::token)
 }
 

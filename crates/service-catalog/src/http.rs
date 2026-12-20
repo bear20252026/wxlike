@@ -36,6 +36,7 @@ use wxlike_api::{Audience as ApiAudience, AuthError};
 /// 会话解析端口由组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；测试注入 fixture。
 pub use wxlike_api::{FnResolver, SessionResolver};
 
+#[derive(Clone)]
 pub struct AppState {
     pub catalog: Arc<Catalog>,
     pub orders: Arc<OrderService>,
@@ -45,21 +46,19 @@ pub struct AppState {
 }
 
 /// 让共享提取器（`UserSession`/`AdminSession`）能从 catalog 的 `AppState` 取出解析器。
-impl FromRef<Arc<AppState>> for Arc<dyn SessionResolver> {
-    fn from_ref(state: &Arc<AppState>) -> Self {
+impl FromRef<AppState> for Arc<dyn SessionResolver> {
+    fn from_ref(state: &AppState) -> Self {
         state.resolver.clone()
     }
 }
 
 pub struct CatalogApp {
-    state: Arc<AppState>,
+    state: AppState,
 }
 
 impl CatalogApp {
     pub fn new(state: AppState) -> Self {
-        Self {
-            state: Arc::new(state),
-        }
+        Self { state }
     }
 
     pub fn router(self) -> Router {
@@ -196,7 +195,7 @@ fn order_view(order: &Order) -> Value {
 
 /// 服务目录：遍历全部服务类型，按默认区域投影启用且区域可用的卡片。
 /// 空目录就是空数组（管理后台未配置），不拿静态假数据填充。
-async fn list_services(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
+async fn list_services(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
     actor(&state, &headers)?;
     let mut entries = Vec::new();
     for kind in ServiceType::ALL {
@@ -221,7 +220,7 @@ struct QuoteQuery {
 /// 报价：对某服务取一份当前报价（数量 1、空参数）。供应商无凭据/区域未开通时
 /// 服务层如实报 BLOCKED_EXTERNAL → 501，不伪造价格。
 async fn get_quote(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<QuoteQuery>,
 ) -> ApiResult<Value> {
@@ -243,7 +242,7 @@ struct CreateBody {
 /// 下单：先取报价补 confirmed_amount_minor（服务端校验金额一致），再创建。
 /// 幂等键从 Idempotency-Key 头取；缺省由服务层拒绝（不替调用方编键）。
 async fn create_order(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<CreateBody>,
 ) -> ApiResult<Value> {
@@ -279,7 +278,7 @@ async fn create_order(
 }
 
 async fn get_order(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<Value> {
@@ -292,7 +291,7 @@ async fn get_order(
     Ok(Json(order_view(&order)))
 }
 
-async fn list_orders(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Value> {
+async fn list_orders(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
     let session = bearer(&headers)?;
     let orders = state
         .orders
@@ -304,7 +303,7 @@ async fn list_orders(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
 }
 
 async fn refund_order(
-    State(state): State<Arc<AppState>>,
+    State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<Value> {
