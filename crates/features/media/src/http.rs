@@ -9,12 +9,11 @@ use std::io::SeekFrom;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRef, Path, Query, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE, X_CONTENT_TYPE_OPTIONS,
 };
-use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -46,35 +45,36 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const RANGE_PREFIX: &str = "bytes=";
 pub const NO_STORE: &str = "private, no-store";
 
-/// Session verification is owned by G02. The composition root injects the real
-/// implementation; this crate only requires "bearer header -> user id".
-pub use wxlike_http_auth::{FnVerifier, SessionVerifier};
+/// 会话解析端口由 G02 组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；
+/// 本 crate 只要求"bearer 令牌 -> 可信用户主体"，不自行解析请求头。
+pub use wxlike_api::{SessionResolver, UserSession};
+use wxlike_api::{AuthError, Audience as ApiAudience, FnResolver, SessionInfo};
 
-/// Development verifier: one static bearer token for one user. Production must
-/// inject a real session verifier through [`MediaApp::new`].
+/// Development resolver: one static bearer token for one user. Production must
+/// inject a real session resolver through [`MediaApp::new`].
 pub struct StaticBearer {
     pub token: String,
     pub user_id: String,
 }
 
-impl SessionVerifier for StaticBearer {
-    fn verify(&self, headers: &HeaderMap) -> Option<String> {
-        let raw = headers.get("authorization")?.to_str().ok()?;
-        // 解析与平台/管理面共用一份（`wxlike_types::Bearer`）：以前这里自己
-        // 写 `strip_prefix("Bearer ")`，大小写敏感，于是合法的
-        // `Authorization: bearer abc` 直接当"没带凭据"。
-        let token = wxlike_types::Bearer::parse(raw)?.token();
+impl SessionResolver for StaticBearer {
+    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+        // 令牌已由共享的 `wxlike_api::bearer_token`（底层 `wxlike_types::Bearer`）
+        // 解析；这里只做常量时间比对，避免计时侧信道。
         if constant_time_eq(token.as_bytes(), self.token.as_bytes()) {
-            Some(self.user_id.clone())
+            Ok(Some(SessionInfo {
+                user_id: self.user_id.clone(),
+                audience: ApiAudience::User,
+            }))
         } else {
-            None
+            Ok(None)
         }
     }
 }
 
 pub struct AppState {
     pub service: Arc<MediaService>,
-    pub verifier: Arc<dyn SessionVerifier>,
+    pub resolver: Arc<dyn SessionResolver>,
     pub broker: PlatformBroker,
 }
 
@@ -83,11 +83,11 @@ pub struct MediaApp {
 }
 
 impl MediaApp {
-    pub fn new(service: Arc<MediaService>, verifier: Arc<dyn SessionVerifier>) -> Self {
+    pub fn new(service: Arc<MediaService>, resolver: Arc<dyn SessionResolver>) -> Self {
         Self {
             state: Arc::new(AppState {
                 service,
-                verifier,
+                resolver,
                 broker: PlatformBroker::new(),
             }),
         }
@@ -131,20 +131,14 @@ impl MediaApp {
     }
 }
 
-pub struct Principal(pub String);
+/// 过渡别名：handler 签名仍写 `Principal`，底层是共享的 [`UserSession`] 提取器
+/// （经 `Arc<dyn SessionResolver>: FromRef<Arc<AppState>>` 注入，受众固定 User）。
+pub type Principal = UserSession;
 
-impl FromRequestParts<Arc<AppState>> for Principal {
-    type Rejection = wxlike_api::ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &Arc<AppState>,
-    ) -> std::result::Result<Self, Self::Rejection> {
-        state
-            .verifier
-            .verify(&parts.headers)
-            .map(Principal)
-            .ok_or_else(|| MediaError::Unauthorized.into_api())
+/// 让共享提取器能从 media 的 `AppState` 取出注入的会话解析器。
+impl FromRef<Arc<AppState>> for Arc<dyn SessionResolver> {
+    fn from_ref(state: &Arc<AppState>) -> Self {
+        state.resolver.clone()
     }
 }
 
@@ -282,7 +276,7 @@ async fn download(
     headers: HeaderMap,
 ) -> std::result::Result<Response, wxlike_api::ApiError> {
     ids::validate_object_id(&id).map_err(map_err)?;
-    let caller = state.verifier.verify(&headers);
+    let caller = optional_user_caller(&state, &headers)?;
     let object = resolve_download(&state, &id, &query, caller.as_deref())?;
     let range = parse_range(
         headers.get(RANGE).and_then(|v| v.to_str().ok()),
@@ -291,6 +285,26 @@ async fn download(
     stream_object(&state, &object.object_id, object.size, &object.mime, range)
         .await
         .map_err(map_err)
+}
+
+/// download 是可选鉴权端点（签名下载链接 / 分享 token 可匿名访问）：
+/// - 无头/非法 Bearer、`Ok(None)`、Admin 受众 → `None`（匿名 caller，绝不降级成某个用户）；
+/// - resolver 后端故障 → 503，**不**降级成匿名（fail-closed：存储/会话故障时不能把
+///   私有对象当公开分享放行）。
+fn optional_user_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> std::result::Result<Option<String>, wxlike_api::ApiError> {
+    let Some(token) = wxlike_api::bearer_token(headers) else {
+        return Ok(None);
+    };
+    match state.resolver.resolve(token) {
+        Ok(Some(info)) if info.audience == ApiAudience::User => Ok(Some(info.user_id)),
+        Ok(_) => Ok(None),
+        Err(AuthError::Backend(_)) => {
+            Err(wxlike_api::ApiError::unavailable("AUTH_BACKEND_UNAVAILABLE"))
+        }
+    }
 }
 
 fn resolve_download(
@@ -782,15 +796,16 @@ async fn audio_indicator(State(state): State<Arc<AppState>>, _auth: Principal) -
     })
 }
 
-/// Fixture map shared by the HTTP tests: token -> user id.
-pub fn fixture_verifier(tokens: &[(&str, &str)]) -> Arc<dyn SessionVerifier> {
+/// Fixture map shared by the HTTP tests: token -> user id（固定 User 受众）。
+pub fn fixture_resolver(tokens: &[(&str, &str)]) -> Arc<dyn SessionResolver> {
     let map: HashMap<String, String> = tokens
         .iter()
         .map(|(token, user)| ((*token).to_string(), (*user).to_string()))
         .collect();
-    Arc::new(FnVerifier(move |headers: &HeaderMap| {
-        let raw = headers.get("authorization")?.to_str().ok()?;
-        let token = wxlike_types::Bearer::parse(raw)?.token();
-        map.get(token).cloned()
+    Arc::new(FnResolver(move |token: &str| {
+        Ok(map.get(token).map(|user_id| SessionInfo {
+            user_id: user_id.clone(),
+            audience: ApiAudience::User,
+        }))
     }))
 }

@@ -7,7 +7,7 @@
 //! 1. **鉴权只有一条路**。`Authorization: Bearer` → `Platform::lookup_token`，
 //!    读的就是 `Platform::router` 里 `Authed` 提取器读的同一张 `sessions` 表
 //!    （token 存的是 `token_digest` 摘要，过期即删）。
-//!    media crate 自带的 `StaticBearer` / `fixture_verifier` 在这里一次都不出现。
+//!    media crate 自带的 `StaticBearer` / `fixture_resolver` 在这里一次都不出现。
 //! 2. **成员事实只问平台**。`AudiencePort` 落到 `may_read_conv` / `is_member` /
 //!    `groups_of_user`，media 域不自己从 id 猜归属。
 //! 3. **签名密钥不另起一套**。下载短期链接的 HMAC 密钥就是
@@ -513,10 +513,10 @@ mod tests {
     use super::gate::{pattern_matches, MountAuth, MEDIA_MOUNT_ROUTES};
     use super::*;
     use axum::body::Body;
-    use axum::http::{header, HeaderMap, Request, StatusCode};
+    use axum::http::{header, Request, StatusCode};
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
-    use wxlike_media::http::SessionVerifier as _;
+    use wxlike_api::SessionResolver as _;
     use wxlike_platform::{AccountSessions as _, Platform, PlatformOptions};
 
     /// PBKDF2 轮数与平台测试一致：单测不该为此跑 10 万轮。
@@ -534,35 +534,28 @@ mod tests {
         .shared()
     }
 
-    fn bearer(token: &str) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        h.insert(
-            header::AUTHORIZATION,
-            format!("Bearer {token}").parse().unwrap(),
-        );
-        h
-    }
-
-    /// 校验器认的就是平台 `sessions` 表： issued → 通过、吊销 → 立刻不通过。
-    /// 这条是"没有第二套鉴权、也没有放行分支"的直接证据。
+    /// 解析器认的就是平台 `sessions` 表：issued → 通过、吊销 → 立刻不通过。
+    /// 这条是“没有第二套鉴权、也没有放行分支”的直接证据。
     #[test]
-    fn verifier_follows_the_platform_session_table() {
+    fn resolver_follows_the_platform_session_table() {
         let platform = platform();
-        let user_id = platform.register("verifier", "pw").unwrap();
-        let verifier = PlatformSessions::new(platform.clone());
+        let user_id = platform.register("resolver", "pw").unwrap();
+        let resolver = PlatformSessions::new(platform.clone());
 
-        assert_eq!(verifier.verify(&HeaderMap::new()), None, "匿名绝不该有主体");
-        assert_eq!(verifier.verify(&bearer("not-a-token")), None);
+        // 查无此 token → Ok(None)（匿名），不是 Err。
+        assert_eq!(resolver.resolve("not-a-token").unwrap(), None);
 
         let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
-        assert_eq!(
-            verifier.verify(&bearer(&token)).as_deref(),
-            Some(user_id.as_str())
-        );
+        let info = resolver
+            .resolve(&token)
+            .unwrap()
+            .expect("有效会话应解析出主体");
+        assert_eq!(info.user_id, user_id);
+        assert_eq!(info.audience, wxlike_api::Audience::User);
 
         platform.revoke_session(&token).unwrap();
         assert_eq!(
-            verifier.verify(&bearer(&token)),
+            resolver.resolve(&token).unwrap(),
             None,
             "退出登录后同一 token 必须立刻失效"
         );

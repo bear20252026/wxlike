@@ -5,8 +5,8 @@
 //! idempotency, quote TTL and the order state machine all live in the service,
 //! so a second transport cannot bypass them.
 //!
-//! Session verification is owned by the composition root (G02): it injects a
-//! [`SessionVerifier`] backed by the platform `sessions` table — the same one
+//! Session resolution is owned by the composition root (G02): it injects a
+//! [`SessionResolver`] backed by the platform `sessions` table — the same one
 //! `Authed` reads. This crate never trusts a user id from the request body.
 //!
 //! Shape projection: the wire contract of the desktop discover UI (the old Web
@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRef, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -32,16 +32,23 @@ use crate::error::{ServiceError, ServiceErrorCode as Code};
 use crate::order::{CreateOrderRequest, Order, OrderService, OrderState};
 use crate::quote::Quote;
 
-/// Session verification port: bearer token -> trusted actor id. The composition
-/// root injects the real platform-backed implementation; tests inject a fixture.
-pub use wxlike_http_auth::{FnVerifier, SessionVerifier};
+/// 会话解析端口由组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；测试注入 fixture。
+pub use wxlike_api::{FnResolver, SessionResolver};
+use wxlike_api::{AuthError, Audience as ApiAudience};
 
 pub struct AppState {
     pub catalog: Arc<Catalog>,
     pub orders: Arc<OrderService>,
-    pub verifier: Arc<dyn SessionVerifier>,
+    pub resolver: Arc<dyn SessionResolver>,
     /// 默认区域：目录按区域开关投影，组合根配置一个服务区域。
     pub region: String,
+}
+
+/// 让共享提取器（`UserSession`/`AdminSession`）能从 catalog 的 `AppState` 取出解析器。
+impl FromRef<Arc<AppState>> for Arc<dyn SessionResolver> {
+    fn from_ref(state: &Arc<AppState>) -> Self {
+        state.resolver.clone()
+    }
 }
 
 pub struct CatalogApp {
@@ -66,12 +73,31 @@ impl CatalogApp {
     }
 }
 
-/// 从请求头换取可信 actor；没带/无效凭据一律 401，绝不相信 body 里的用户 id。
+/// 从请求头换取可信 User actor；没带/无效凭据、`Ok(None)`、Admin 受众一律 401，
+/// 绝不相信 body 里的用户 id。resolver 后端故障映射 503（DependencyUnavailable），
+/// **不**折叠成 401，也不回显内部错误。
 fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
-    state
-        .verifier
-        .verify(headers)
-        .ok_or_else(|| ApiError::from(ServiceError::new(Code::Unauthorized, "missing session")))
+    let Some(token) = wxlike_api::bearer_token(headers) else {
+        return Err(ApiError::from(ServiceError::new(
+            Code::Unauthorized,
+            "missing or malformed session",
+        )));
+    };
+    match state.resolver.resolve(token) {
+        Ok(Some(info)) if info.audience == ApiAudience::User => Ok(info.user_id),
+        Ok(Some(_)) => Err(ApiError::from(ServiceError::new(
+            Code::Unauthorized,
+            "audience mismatch",
+        ))),
+        Ok(None) => Err(ApiError::from(ServiceError::new(
+            Code::Unauthorized,
+            "missing session",
+        ))),
+        Err(AuthError::Backend(_)) => Err(ApiError::from(ServiceError::new(
+            Code::DependencyUnavailable,
+            "auth backend unavailable",
+        ))),
+    }
 }
 
 /// 服务错误 → HTTP 状态 + 共享 `{"error": …}` 体。BLOCKED_EXTERNAL 归 501：
@@ -291,29 +317,16 @@ async fn refund_order(
     Ok(Json(order_view(&order)))
 }
 
-/// 取原始 bearer token（服务层自己再鉴权一次换 actor）。解析复用平台口径：
+/// 取原始 bearer token（服务层 `OrderService` 的 `Authenticator` 端口再鉴权一次换 actor）。
+/// 解析复用全服务端唯一实现 `wxlike_api::bearer_token`（底层 `wxlike_types::Bearer`）：
 /// scheme 大小写不敏感、空白容忍；这里只负责把 token 字符串交给服务层。
 fn bearer(headers: &HeaderMap) -> Result<String, ApiError> {
-    let raw = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| ApiError::from(ServiceError::new(Code::Unauthorized, "missing session")))?;
-    let token = wxlike_bearer_parse(raw)
-        .ok_or_else(|| ApiError::from(ServiceError::new(Code::Unauthorized, "malformed bearer")))?;
-    Ok(token)
-}
-
-/// 极简 bearer 解析（与平台 `Bearer::parse` 同口径：scheme 不区分大小写）。
-/// 不引平台依赖，避免特性域反向耦合组合根；语义一致即可。
-fn wxlike_bearer_parse(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let (scheme, token) = trimmed.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let token = token.trim();
-    if token.is_empty() {
-        return None;
-    }
-    Some(token.to_string())
+    wxlike_api::bearer_token(headers)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            ApiError::from(ServiceError::new(
+                Code::Unauthorized,
+                "missing or malformed session",
+            ))
+        })
 }

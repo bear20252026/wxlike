@@ -8,7 +8,7 @@ use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use tower::ServiceExt as _;
-use wxlike_media::http::{fixture_verifier, MediaApp};
+use wxlike_media::http::{fixture_resolver, MediaApp};
 use wxlike_media::*;
 
 struct Port;
@@ -28,7 +28,7 @@ fn service(root: &std::path::Path) -> Arc<MediaService> {
 fn app(service: Arc<MediaService>) -> Router {
     MediaApp::new(
         service,
-        fixture_verifier(&[("tok-a", "u1"), ("tok-b", "u2")]),
+        fixture_resolver(&[("tok-a", "u1"), ("tok-b", "u2")]),
     )
     .router()
 }

@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-wxlike-http-auth = { path = "../http-auth" }
+# #680 PR-A：鉴权脊柱统一到 wxlike-api（SessionResolver / bearer_token / AuthError）。
+wxlike-api = { path = "../api" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

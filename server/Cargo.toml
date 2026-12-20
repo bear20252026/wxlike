@@ -24,6 +24,9 @@ wxlike-search = { path = "../crates/search" }
 wxlike-media = { path = "../crates/features/media" }
 # G07/D6：服务目录域（目录/报价/订单/退款控制面）首次进组合根
 wxlike-service-catalog = { path = "../crates/service-catalog" }
+# #680 PR-A：统一鉴权脊柱（SessionResolver / SessionInfo / AuthError / bearer_token），
+# media 与 service-catalog 经同一 resolver 注入，DB 错误不再折叠成 401。
+wxlike-api = { path = "../crates/api" }
 # G06/N7：支付/账本域供应商回调首次进组合根（解 PAYMENT-CALLBACK-REPLAY 阻塞）
 wxlike-commerce = { path = "../crates/features/commerce" }
 # G08：小程序真实域首次进组合根（目录/包供应链/容器沙箱），收口第四轮审计「测而未接」。
