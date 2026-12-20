@@ -23,12 +23,20 @@
    evidence），否则违规；已接线的不许再登记（陈旧条目也违规）。基线只许
    收紧：接线一个就移除一个，不许悄悄加回。孤儿规则管「有没有人依赖」，
    本规则管「依赖它的是不是真实产品入口」——只被另一个孤岛依赖不算接线。
+5. `ffi-no-axum`（issue #571 方向 1，#681 起官方 metadata 等价接管）：
+   `wxlike-ffi` 的**普通生产依赖闭包**内不得出现 axum / axum-core / tower /
+   tower-http / hyper / wxlike-net。直接消费 `cargo metadata --format-version 1`
+   的 `resolve.nodes[].deps[].dep_kinds` 真实解析图：从 wxlike-ffi 节点 BFS，
+   只沿 kind 为 null/normal 的边（含 target-specific normal；dev/build 边排除），
+   命中打印完整依赖链并 exit 1；metadata 失败、缺 resolve、缺 wxlike-ffi、
+   入口无普通生产边/图为空等一律 fail-closed exit 2。该断言对 `--metadata`
+   合成夹具同样执行（夹具必须含完整 resolve），不得把自测入口当静默旁路。
 
 用法：
     python scripts/dep_graph_guard.py            # 扫本仓库，干净则 0
     python scripts/dep_graph_guard.py --update   # 把当前孤儿集写入基线（只许变小）
     python scripts/dep_graph_guard.py --update-wiring  # 登记当前孤岛 SEAM（只许变小）
-    python scripts/dep_graph_guard.py --metadata FILE  # 用已有 cargo metadata JSON（自测用）
+    python scripts/dep_graph_guard.py --metadata FILE  # 用已有 cargo metadata JSON（自测用；FFI 断言仍执行）
 退出码：0 干净 / 1 有违规 / 2 守卫自己跑不起来。
 """
 
@@ -45,8 +53,6 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "scripts" / "dep_graph_baseline.json"
 WIRING_BASELINE = ROOT / "scripts" / "wiring-baseline.json"
-# issue #571 方向 1：FFI 生产依赖闭包零 axum/服务端 crate（静态守卫，随依赖图守卫一起跑）。
-FFI_NO_AXUM_GUARD = ROOT / "scripts" / "check-ffi-no-axum.py"
 
 # 分层方向硬约束（黑名单）：key 不许在生产依赖里出现 value。
 FORBIDDEN_EDGES = {
@@ -96,8 +102,10 @@ _TEST_ATTR = re.compile(r"#\s*\[(?:tokio::)?test\]")
 def load_metadata(metadata_file: str | None) -> dict:
     if metadata_file:
         return json.loads(pathlib.Path(metadata_file).read_text(encoding="utf-8-sig"))
+    # 不带 --no-deps：FFI 闭包断言需要 resolve.nodes/deps/dep_kinds 完整解析图
+    # （--no-deps 时 resolve 为 null）。cargo metadata 只静态读清单/锁文件，不编译。
     proc = subprocess.run(
-        ["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"],
+        ["cargo", "metadata", "--locked", "--format-version", "1"],
         cwd=ROOT, capture_output=True, text=True,
     )
     if proc.returncode != 0:
@@ -292,25 +300,145 @@ def check_orphan_baseline(orphans: set[str], names: set[str], baseline: set[str]
     return findings
 
 
-def check_ffi_no_axum(root: pathlib.Path = ROOT) -> str | None:
-    """运行 FFI 零服务端依赖守卫；干净返回 None，否则返回可读的失败原因。
+# issue #571 方向 1 / #681：FFI 生产依赖闭包零 axum/服务端 crate。
+# 直接消费 cargo metadata 的 resolve 解析图（替代旧的手写 TOML 脆守卫
+# scripts/check-ffi-no-axum.py，该脚本已删除）。禁包集合必须与旧守卫精确一致。
+FFI_ENTRY_PACKAGE = "wxlike-ffi"
+FFI_FORBIDDEN_CRATES = (
+    "axum",
+    "axum-core",
+    "tower",
+    "tower-http",
+    "hyper",
+    "wxlike-net",
+)
+FFI_FORBIDDEN_SET = frozenset(FFI_FORBIDDEN_CRATES)
 
-    #639 fail-closed：子守卫脚本缺失或无法执行时**不得静默跳过**，必须返回一条
-    违规 finding（主守卫据此 exit 1），避免「子守卫没跑 = 检查通过」的假绿。
+
+class FfiClosureError(Exception):
+    """fail-closed：metadata 缺 resolve / 缺入口 / 闭包为空 / 边畸形（主守卫 exit 2）。"""
+
+
+def _ffi_dep_target_name(target_pkg: dict | None, dep: dict) -> str | None:
+    """resolve 边目标的真实包名：优先 packages[].name（重命名场景也权威），
+    回退 resolve deps[].name。"""
+    if isinstance(target_pkg, dict) and isinstance(target_pkg.get("name"), str):
+        return target_pkg["name"]
+    name = dep.get("name")
+    return name if isinstance(name, str) else None
+
+
+def check_ffi_production_closure(meta: dict) -> list[str]:
+    """校验 wxlike-ffi 普通生产依赖闭包不含禁包；干净返回空 finding 列表。
+
+    直接读 ``cargo metadata --format-version 1`` 的
+    ``resolve.nodes[].deps[].dep_kinds`` 真实解析图：从 wxlike-ffi 节点 BFS，
+    只沿 kind 为 null/normal 的边（target-specific normal 同样是 kind=null +
+    target=cfg(...)，包含；仅 dev/build 的边跳过），命中禁包返回带完整依赖链的
+    finding（main 据此 exit 1）。
+
+    任何无法建立可信闭包的情况——缺 resolve、resolve.nodes 为空、缺 packages、
+    缺 wxlike-ffi 入口、入口无任何普通生产边、resolve 边结构畸形——都抛
+    :class:`FfiClosureError`，由 main 以 exit 2 fail-closed，绝不静默跳过。
     """
-    if not FFI_NO_AXUM_GUARD.is_file():
-        return f"ffi-no-axum: 子守卫缺失（fail-closed）：{FFI_NO_AXUM_GUARD}"
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(FFI_NO_AXUM_GUARD), "--root", str(root)],
-            capture_output=True, text=True,
+    resolve = meta.get("resolve")
+    if not isinstance(resolve, dict) or not isinstance(resolve.get("nodes"), list):
+        raise FfiClosureError(
+            "cargo metadata 缺少 resolve.nodes（无法取得真实依赖解析图，fail-closed）"
         )
-    except OSError as exc:
-        return f"ffi-no-axum: 子守卫无法执行（fail-closed）：{exc}"
-    if proc.returncode == 0:
-        return None
-    detail = (proc.stdout + proc.stderr).strip()
-    return "ffi-no-axum: " + (detail or f"exit {proc.returncode}")
+    nodes = resolve["nodes"]
+    if not nodes:
+        raise FfiClosureError("cargo metadata resolve.nodes 为空（依赖图为空，fail-closed）")
+    packages = meta.get("packages")
+    if not isinstance(packages, list):
+        raise FfiClosureError("cargo metadata 缺少 packages（fail-closed）")
+
+    pkg_by_id: dict[str, dict] = {}
+    for pkg in packages:
+        if isinstance(pkg, dict) and isinstance(pkg.get("id"), str):
+            pkg_by_id[pkg["id"]] = pkg
+
+    node_by_id: dict[str, dict] = {}
+    name_to_node_ids: dict[str, list[str]] = {}
+    for node in nodes:
+        if not isinstance(node, dict) or not isinstance(node.get("id"), str):
+            raise FfiClosureError(f"resolve.nodes 含畸形节点（fail-closed）：{node!r}")
+        node_id = node["id"]
+        if node_id in node_by_id:
+            raise FfiClosureError(f"resolve.nodes 节点 id 重复：{node_id}（fail-closed）")
+        node_by_id[node_id] = node
+        pkg = pkg_by_id.get(node_id)
+        if pkg is None:
+            raise FfiClosureError(f"resolve 节点 {node_id} 在 packages 中缺失（fail-closed）")
+        pkg_name = pkg.get("name")
+        if isinstance(pkg_name, str):
+            name_to_node_ids.setdefault(pkg_name, []).append(node_id)
+
+    entry_ids = name_to_node_ids.get(FFI_ENTRY_PACKAGE)
+    if not entry_ids:
+        raise FfiClosureError(
+            f"入口包 {FFI_ENTRY_PACKAGE} 不在 cargo metadata 解析图中（fail-closed）"
+        )
+    # 同名多版本时优先 workspace 成员节点（path 包），否则取第一个。
+    member_ids = set(meta.get("workspace_members") or [])
+    entry_id = next((nid for nid in entry_ids if nid in member_ids), entry_ids[0])
+
+    findings: list[str] = []
+    visited: set[str] = set()
+    queue: list[tuple[str, list[str]]] = [(entry_id, [FFI_ENTRY_PACKAGE])]
+    entry_has_normal_edge = False
+
+    while queue:
+        node_id, chain = queue.pop(0)
+        if node_id in visited:
+            continue
+        visited.add(node_id)
+        node = node_by_id.get(node_id)
+        if node is None:
+            raise FfiClosureError(f"resolve 节点 {node_id} 缺失（fail-closed）")
+        for dep in node.get("deps") or []:
+            if not isinstance(dep, dict) or not isinstance(dep.get("pkg"), str):
+                raise FfiClosureError(f"resolve 边结构畸形（fail-closed）：{dep!r}")
+            dep_kinds = dep.get("dep_kinds")
+            if not isinstance(dep_kinds, list) or not dep_kinds:
+                raise FfiClosureError(
+                    f"resolve 边 {dep.get('name')} 缺少 dep_kinds"
+                    "（无法判定生产/开发依赖，fail-closed）"
+                )
+            # 普通生产边：任一 dep_kind 为 null（普通依赖）或 "normal"；
+            # target-specific 普通依赖同样命中（kind=null, target=cfg(...)）。
+            # dep_kinds 全部为 dev/build 的边（仅开发/构建依赖）跳过。
+            is_normal = any(
+                isinstance(kind, dict) and kind.get("kind") in (None, "normal")
+                for kind in dep_kinds
+            )
+            if not is_normal:
+                continue
+            if node_id == entry_id:
+                entry_has_normal_edge = True
+
+            target_id = dep["pkg"]
+            target_name = _ffi_dep_target_name(pkg_by_id.get(target_id), dep)
+            if target_name is None:
+                raise FfiClosureError(
+                    f"resolve 边目标 {target_id} 无法解析包名（fail-closed）"
+                )
+
+            if target_name in FFI_FORBIDDEN_SET:
+                findings.append(
+                    "ffi-no-axum: " + " -> ".join(chain + [target_name])
+                    + f"（{target_name} 位于 {FFI_ENTRY_PACKAGE} 普通生产依赖闭包；"
+                    f"禁止集合：{', '.join(FFI_FORBIDDEN_CRATES)}）"
+                )
+            if target_id not in visited:
+                queue.append((target_id, chain + [target_name]))
+
+    # 与旧守卫一致：入口没有任何普通生产依赖边 = 空扫描，不能判通过（fail-closed）。
+    if not entry_has_normal_edge:
+        raise FfiClosureError(
+            f"入口包 {FFI_ENTRY_PACKAGE} 没有任何普通生产依赖边（依赖图为空，fail-closed）"
+        )
+    return findings
 
 
 def main(argv=None) -> int:
@@ -398,12 +526,14 @@ def main(argv=None) -> int:
 
     findings.extend(check_wiring(unwired, ledger))
 
-    # 规则 5：FFI 生产依赖闭包零 axum / 服务端 crate（issue #571 方向 1）。
-    # 仅在真实仓库扫描时运行；`--metadata` 合成夹具自测保持离线隔离。
-    if args.metadata is None:
-        ffi_finding = check_ffi_no_axum()
-        if ffi_finding:
-            findings.append(ffi_finding)
+    # 规则 5：FFI 生产依赖闭包零 axum / 服务端 crate（issue #571 方向 1，#681 起
+    # 直接消费 cargo metadata resolve 图）。真实扫描与 --metadata 合成夹具都执行：
+    # 夹具必须包含完整 resolve，缺 resolve/入口/空图一律 fail-closed，不得旁路。
+    try:
+        findings.extend(check_ffi_production_closure(meta))
+    except FfiClosureError as exc:
+        print(f"守卫跑不起来：{exc}", file=sys.stderr)
+        return 2
 
     if findings:
         print("依赖图守卫未通过：")

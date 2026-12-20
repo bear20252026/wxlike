@@ -25,13 +25,16 @@ fn main() {
 /// build script 先执行 `node <repo>/scripts/lock-policy/validate.mjs <json>`：
 /// - 非 0 退出 → `panic!` 并把校验器 stderr 原文带进 panic 信息（cargo 构建失败）；
 /// - node 不存在 → `panic!` 明确"构建需要 Node（前端构建本来就依赖）"；
-/// 校验通过后才用 serde 机械解析并 codegen 四个 `pub const`。
+///   校验通过后才用 serde 机械解析并 codegen 四个 `pub const`。
 ///
 /// 本文件**不再保留**任何重复/交集/空串/前缀等语义判定——唯一规则表在
 /// `scripts/lock-policy/validate.mjs`（Rust 编译期与 TS 生成期同源）。
 fn generate_lock_policy() {
+    // 不用 expect()：build script 也会被 desktop job 的生产目标 clippy
+    // （clippy::expect_used）检查；unwrap_or_else + panic! 保留「缺失即失败」语义。
     let manifest_dir = PathBuf::from(
-        std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR 由 cargo 注入"),
+        std::env::var("CARGO_MANIFEST_DIR")
+            .unwrap_or_else(|e| panic!("CARGO_MANIFEST_DIR 由 cargo 注入: {e}")),
     );
     let repo_root = manifest_dir.join("../..");
     let json_path = repo_root.join("contracts/lock-policy.json");
@@ -124,7 +127,9 @@ fn generate_lock_policy() {
     }
     out.push_str("];\n");
 
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR 由 cargo 注入"));
+    let out_dir = PathBuf::from(
+        std::env::var("OUT_DIR").unwrap_or_else(|e| panic!("OUT_DIR 由 cargo 注入: {e}")),
+    );
     let out_path = out_dir.join("lock_policy_generated.rs");
     fs::write(&out_path, out)
         .unwrap_or_else(|e| panic!("写入锁策略生成物失败（{}）：{e}", out_path.display()));

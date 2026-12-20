@@ -14,7 +14,7 @@ jobs:
       - name: toolchain
         shell: bash
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
           rustup default "$RUSTUP_TOOLCHAIN"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7
         with:
@@ -44,6 +44,18 @@ jobs:
           npm run build
           npm run check:host
         working-directory: apps/desktop-web
+      # #681：ui/src-tauri 是独立 workspace（根 Cargo.toml exclude = ["ui"]），
+      # 根 clippy 作业不覆盖它；旧关键路径 diff 扫描曾覆盖它的
+      # app_state/core_bridge/store/commands 路径。这里在 desktop 作业
+      # （已有 webkit 依赖与 rust-cache）用生产目标 clippy 原生 lint 接管：
+      # 不带 --all-targets，#[cfg(test)] 模块与 tests 目标不编译、不被 lint。
+      # 只 deny unwrap_used/expect_used，不强加 -D warnings：ui 树既有告警
+      # 不属本次守卫范围，但真 unwrap/expect 仍硬失败。必须放在 C9 bundle
+      # 之后，因为 tauri::generate_context!() 要求 frontendDist 已存在。
+      # 触发时机：ui/src-tauri/** 是 paths.json 的 full_matrix_trigger，任何
+      # 改动都强制 full_tier=true，且 desktop 作业 if 含 desktop||ui，故必跑。
+      - name: C11 production unwrap/expect clippy (ui/src-tauri)
+        run: cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml -- -D clippy::unwrap_used -D clippy::expect_used
       - name: C9 Tauri command tests
         run: cargo test --locked --manifest-path ui/src-tauri/Cargo.toml
       - name: C9 updater signature negative test

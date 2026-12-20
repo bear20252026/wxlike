@@ -193,19 +193,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7
         with:
           python-version: "3.12"
+      # #681：旧的关键路径 diff 新增行扫描守卫已删除，新增
+      # unwrap/expect 的硬阻断改由 clippy 原生 restriction lint 承担：
+      # 根 workspace 在 build/job.yml 的 clippy 作业（full + quick 两条路径，
+      # 生产目标、不带 --all-targets），独立 ui/src-tauri workspace 在
+      # desktop/job.yml 的 desktop 作业。本作业保留全仓生产基线单向下降统计
+      # （count_unwraps.py 覆盖 crates/server/ui/src-tauri 生产代码）作为额外防回潮。
       - name: C11 repository baseline may only go down
         run: python scripts/count_unwraps.py --fail-on-increase --details
-      - name: C11 no new unwrap/expect in critical paths
-        env:
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          if [ -z "${CI_BASE_SHA:-}" ] || [ "${CI_BASE_SHA:-}" = "0000000000000000000000000000000000000000" ]; then
-            echo "no base sha: added-line scan cannot be measured" >&2
-            exit 1
-          fi
-          python ci/jobs/build/check_added_unwraps.py
 
   gate:
     name: gate

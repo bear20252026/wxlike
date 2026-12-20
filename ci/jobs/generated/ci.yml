@@ -92,12 +92,21 @@ jobs:
     - name: cargo clippy (full workspace)
       if: needs.select.outputs.full_tier == 'true'
       run: cargo clippy --workspace --all-targets --locked -- -D warnings
+    - name: cargo clippy production unwrap/expect (full workspace)
+      if: needs.select.outputs.full_tier == 'true'
+      run: cargo clippy --workspace --locked -- -D clippy::unwrap_used -D clippy::expect_used -D warnings
     - name: cargo clippy (changed packages)
       if: needs.select.outputs.full_tier != 'true'
       shell: bash
       env:
         PACKAGES: ${{ needs.select.outputs.packages }}
       run: "set -euo pipefail\npython3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get(\"PACKAGES\", \"[]\"))]' > \"$RUNNER_TEMP/manifests.txt\"\nif [ ! -s \"$RUNNER_TEMP/manifests.txt\" ]; then\n  echo \"no Rust package changes; nothing to lint\"\n  exit 0\nfi\nwhile IFS= read -r manifest; do\n  echo \"::group::cargo clippy --manifest-path $manifest\"\n  cargo clippy --locked --manifest-path \"$manifest\" --all-targets -- -D warnings\n  echo \"::endgroup::\"\ndone < \"$RUNNER_TEMP/manifests.txt\"\n"
+    - name: cargo clippy production unwrap/expect (changed packages)
+      if: needs.select.outputs.full_tier != 'true'
+      shell: bash
+      env:
+        PACKAGES: ${{ needs.select.outputs.packages }}
+      run: "set -euo pipefail\npython3 -c 'import json, os; [print(x) for x in json.loads(os.environ.get(\"PACKAGES\", \"[]\"))]' > \"$RUNNER_TEMP/manifests-unwrap.txt\"\nif [ ! -s \"$RUNNER_TEMP/manifests-unwrap.txt\" ]; then\n  echo \"no Rust package changes; nothing to lint\"\n  exit 0\nfi\nwhile IFS= read -r manifest; do\n  echo \"::group::cargo clippy production unwrap/expect --manifest-path $manifest\"\n  cargo clippy --locked --manifest-path \"$manifest\" -- -D clippy::unwrap_used -D clippy::expect_used -D warnings\n  echo \"::endgroup::\"\ndone < \"$RUNNER_TEMP/manifests-unwrap.txt\"\n"
   test:
     name: test (${{ matrix.os }}, shard ${{ matrix.shard }})
     needs:
@@ -606,11 +615,6 @@ jobs:
         python-version: '3.12'
     - name: C11 repository baseline may only go down
       run: python scripts/count_unwraps.py --fail-on-increase --details
-    - name: C11 no new unwrap/expect in critical paths
-      env:
-        CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
-        CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      run: "set -euo pipefail\nif [ -z \"${CI_BASE_SHA:-}\" ] || [ \"${CI_BASE_SHA:-}\" = \"0000000000000000000000000000000000000000\" ]; then\n  echo \"no base sha: added-line scan cannot be measured\" >&2\n  exit 1\nfi\npython ci/jobs/build/check_added_unwraps.py\n"
   gate:
     name: gate
     needs:
@@ -909,7 +913,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - name: toolchain
       shell: bash
-      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
 
         rustup default "$RUSTUP_TOOLCHAIN"
 
@@ -946,6 +950,8 @@ jobs:
 
         '
       working-directory: apps/desktop-web
+    - name: C11 production unwrap/expect clippy (ui/src-tauri)
+      run: cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml -- -D clippy::unwrap_used -D clippy::expect_used
     - name: C9 Tauri command tests
       run: cargo test --locked --manifest-path ui/src-tauri/Cargo.toml
     - name: C9 updater signature negative test

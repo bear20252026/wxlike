@@ -12,7 +12,7 @@ directly.
 |---|---|---|---|---|
 | C0 | `select` | yes | always | Changed paths are classified; contract/CI changes force the full matrix；PR 小改动（<5000 行且未命中全量触发）走 quick 快车道 |
 | C1 | `fmt` | yes | rust | `cargo fmt --check` |
-| C2 | `clippy` | yes | rust | Full tier：`cargo clippy --workspace --all-targets -- -D warnings`；quick 快车道仅对 changed packages 跑 `--manifest-path` |
+| C2 | `clippy` | yes | rust | Full tier：`cargo clippy --workspace --all-targets --locked -- -D warnings`，并额外跑**生产目标** `cargo clippy --workspace --locked -- -D clippy::unwrap_used -D clippy::expect_used -D warnings`（不带 `--all-targets`，`#[cfg(test)]` 模块与 tests 目标不编译）；quick 快车道对 changed packages 先跑 `--all-targets` 常规 clippy，再逐包跑同样的生产目标 unwrap/expect 检查 |
 | C3 | `test` | yes | rust | Full tier：workspace tests on Linux/Windows/macOS；quick 快车道仅 changed packages、ubuntu 单平台 |
 | C4 | `contract` | yes | contract or rust | JSON contracts parse, entry/action IDs are unique, seed ↔ registry mapping is complete, API fixtures are stable |
 | C5 | `native` | yes | rust | `cargo build --workspace --all-targets --locked` on all three OSes |
@@ -24,7 +24,7 @@ directly.
 | C9 | `desktop`, `desktop-package` | yes | desktop or ui | Tauri command tests; Windows/macOS/Linux installers; updater signature negative test; per-platform manifest with hashes |
 | C10a | `audit-python` | yes | rust or ci | 纯 Python 快守卫（不装 Rust 工具链）：quality-gate diff、domain SQL 棘轮、ADR-28 扫描范围、progress snapshot、action pins、integration-requests、compose 新鲜度、`ci/jobs/tests` 与 `scripts/tests` 单测、native shell 边界 |
 | C10b | `audit-rust` | yes | rust | Rust/cargo 重审计：typos、`cargo deny check advisories bans sources`（许可证不在闸内）、`cargo metadata --locked`（根与 `ui/src-tauri` 两个 lockfile）、dep_graph_guard、`cargo audit`（root and Tauri） |
-| C11 | `coverage`, `unwrap`, `image`, `e2e`, `performance` | yes | rust, contract or ci | Incremental security-path coverage; no new `unwrap()/expect()`; container image constraints and smoke; HTTP e2e (success/empty/param/unauthorized/timeout/cancel/restart) and measured latency/throughput budgets |
+| C11 | `coverage`, `unwrap`, `image`, `e2e`, `performance` | yes | rust, contract or ci | Incremental security-path coverage; `unwrap` 作业保留 `scripts/count_unwraps.py --fail-on-increase --details` 全仓生产基线单向下降统计，新增 `unwrap()/expect()` 的硬阻断由 C2 clippy 生产目标 `clippy::unwrap_used`/`clippy::expect_used` 承担（根 workspace 在 `clippy` 作业，独立 `ui/src-tauri` workspace 在 C9 `desktop` 作业）；container image constraints and smoke; HTTP e2e (success/empty/param/unauthorized/timeout/cancel/restart) and measured latency/throughput budgets |
 | C12 | `pg-migration` | yes | rust | PostgreSQL 迁移冒烟与端口验收：`postgres:19.0` service container 上把 M010-M024 DDL 各连跑两次验幂等；M010 断言账本表/触发器/不可变表，M011-M018 断言身份/media 兼容视图、会话侧车回填与清理，M019-M022 断言消息/投递/关系 ACL/令牌序列号的表列索引并跑默认值与唯一约束冒烟，M023 断言导入控制表/状态 CHECK/CASCADE，M024 断言全量导入补齐的四张目标表；再跑 `pg_data_import_census.sh` 的快照形状普查（A1：快照 120 表 − 引擎账本 − 10 张既有 skip − `call_session` 运行期表 = 108 张计划表，`tables==verified==108` 且 skipped 为精确集合、理由非空）、`pg_data_import_full_shape.sh` 的空快照全量导入（108 表逐表回读 verified）、`pg_data_import_smoke.sh` 的 SQLite→COPY→摘要→续跑全链路、`import_ledger_wallets.py` 的 M013 回填链路和 `pg_restore_drill.sh` 的 pg_dump/psql 还原演练；最后在 `WXLIKE_TEST_PG_URL` 上跑 `domain::repo::` 的 `#[ignore]` PostgreSQL repo 测试。只证 DDL、导入与恢复在稳定版 PG 上成立，不代表 51 个旧 SQLite repo 已切 PG |
 | C12b | `pg-integration` | yes | rust | 聚焦的 PostgreSQL 真实跑测（issue #545 阶段 3）：`postgres:19.0` service 上经 `scripts/pg_apply_migrations.sh` 应用 M010-M024 方言迁移（幂等重跑）并以 `APPLY_ASSERTS=1` 回放 `pg_migration_asserts*.sql`，再用 `WXLIKE_TEST_PG_URL` 跑 `ci/jobs/build/pg_platform_tests.sh`（crates/platform 的 `postgres_`/`pg_` 测试，0 个测试执行即失败）。与重型 `pg-migration`（另含全量数据导入与 pg_dump/psql 恢复演练、条件 `rust && full_tier`）互补：本作业仅受 rust 域标志驱动，常规 crates 变更（含 push quick 层）也跑 |
 | — | `gate` | yes | always | Aggregates all of the above. Failed/cancelled dependencies fail; skipped dependencies pass only when C0 selected them out |
@@ -41,6 +41,39 @@ workflow calls `check_contracts.py --require-registry` and
 `check_gaps.py --release`, which fails while any `blocks_release` gap is open —
 since 2026-11-05 that is only `PAYMENT-CALLBACK-REPLAY`; the other gaps stay
 `status: open` as work items without blocking publication.
+
+## Unwrap/expect 守卫（#681）
+
+旧守卫 `ci/jobs/build/check_added_unwraps.py` 配合
+`ci/jobs/policy/unwrap-critical.json` 只在 diff 新增行上扫描关键生产路径的
+`.unwrap()`/`.expect(`，已整体删除（避免孤儿策略/死配置）。接管方式分两层：
+
+1. **硬阻断（clippy 原生 restriction lint，生产目标）**：
+   - 根 workspace：`clippy` 作业在原有 `--all-targets` 常规 clippy 之外，
+     full 档跑 `cargo clippy --workspace --locked -- -D clippy::unwrap_used
+     -D clippy::expect_used -D warnings`，quick 档对每个 changed package 跑
+     `cargo clippy --locked --manifest-path "$manifest" -- -D clippy::unwrap_used
+     -D clippy::expect_used -D warnings`。两条命令都**不带 `--all-targets`**：
+     默认目标只编译 lib/bin 生产代码，`#[cfg(test)]` 模块与 tests 目标不会启用
+     test cfg、不会被 lint，测试代码里合法的 `.unwrap()` 不会误伤；原有
+     `--all-targets` 步骤原样保留，测试目标仍受 `-D warnings` 约束。
+   - 独立 workspace `ui/src-tauri`（根 `Cargo.toml` `exclude = ["ui"]`，根
+     clippy 不覆盖）：`desktop` 作业安装 clippy component 后，在 C9 前端 bundle
+     生成之后跑 `cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml --
+     -D clippy::unwrap_used -D clippy::expect_used`（同样不带 `--all-targets`；
+     只 deny 两个 restriction lint，不强加 `-D warnings`，否则会打扰 ui 树既有
+     告警；同时 `tauri::generate_context!()` 需要 frontendDist 已存在）。
+     `ui/src-tauri/**` 是 `policy/paths.json` 的 `full_matrix_triggers`，任何
+     改动都强制 `full_tier=true`，而 desktop 作业的 `if` 含 `desktop || ui`，
+     故该检查在 ui/src-tauri 变更时必跑。
+2. **额外统计/防回潮（保留）**：`unwrap` 作业仍跑
+   `python scripts/count_unwraps.py --fail-on-increase --details`，统计
+   `crates/*/src`、`server/src`、`ui/src-tauri/src` 生产代码的 unwrap/expect
+   总数并与 `scripts/unwrap-baseline.json` 单向基线对账；它不替代 clippy 硬阻断。
+
+`ci/jobs/tests/test_unwrap_critical_policy.py` 钉住旧文件已删除、上述生产
+clippy 命令在片段/生成物/真实 workflow 中存在且 flags 正确（生产命令不含
+`--all-targets`），并钉住 `ui/src-tauri/**` 选择分类必开 desktop 作业。
 
 ## Path selection
 
