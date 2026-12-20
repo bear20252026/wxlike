@@ -4,6 +4,6 @@ mod core;
 
 // 显式再导出 repo 层 domain 可见项（裸 glob 在 `-D warnings` 下会被判 unused）。
 pub(in crate::domain) use core::{
-    BackendUsersRepo, ProfileExtRow, find_id_by_phone, load_profile_ext, update_profile_ext,
-    user_exists,
+    BackendUsersRepo, ProfileExtRow, confirm_totp_step, consume_totp_step, disable_totp_step,
+    find_id_by_phone, load_profile_ext, update_profile_ext, user_exists,
 };

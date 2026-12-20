@@ -543,3 +543,32 @@ fn card_redeem_cannot_cross_merchants() {
         .redeem_card("ops", Role::Finance, "t4", &card.id, "o1")
         .is_err());
 }
+
+#[test]
+fn from_platform_pool_reuses_shared_runtime_without_building_one() {
+    // #669 P0 回归：`PgCommerceRepo::from_platform_pool` 旧实现每次调用都
+    // `tokio::runtime::Builder::new_multi_thread()` 新建多线程 runtime 并装进
+    // 仓储，重复构造/装配会泄漏一整个线程池。修复后生产路径只克隆平台
+    // `PostgresPool`（其内部 `Arc<Runtime>` 共享），backend.rs 内不得再出现
+    // runtime 构造。该断言在修复前的源码上必然失败（旧 backend.rs 含 Builder）。
+    let src = include_str!("backend.rs");
+    // 忽略注释行（文档里会解释旧实现用 Builder::new_multi_thread 的历史），
+    // 只对实际代码断言禁止 runtime 构造。
+    let code: String = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code.contains("Builder"),
+        "from_platform_pool 必须复用平台共享 runtime，禁止在 backend.rs 内构造 Runtime"
+    );
+    assert!(
+        !code.contains("new_multi_thread"),
+        "禁止在 from_platform_pool 路径新建多线程 runtime"
+    );
+    assert!(
+        code.contains("PgCommerceDriver::Shared") && code.contains("pool.clone()"),
+        "from_platform_pool 必须以 Shared 驱动复用平台 PostgresPool"
+    );
+}

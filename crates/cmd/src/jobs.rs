@@ -304,8 +304,8 @@ fn is_sensitive_key_name(lower: &str) -> bool {
 
 /// 输出脱敏：默认脱敏，只有明确不需要的例子才逐条豁免。
 ///
-/// 对象键按 [`is_sensitive_key_name`] 整值遮蔽；字符串值也过一遍
-/// [`redact_text`]，覆盖嵌在 JSON 字符串里的 `Authorization: Basic ...`、
+/// 对象键按 `is_sensitive_key_name` 整值遮蔽；字符串值也过一遍
+/// `redact_text`，覆盖嵌在 JSON 字符串里的 `Authorization: Basic ...`、
 /// `Cookie: ...` 等错误文本；数组递归。
 pub fn redact(value: &Value) -> Value {
     match value {

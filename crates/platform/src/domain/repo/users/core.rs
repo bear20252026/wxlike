@@ -672,6 +672,80 @@ pub(in crate::domain) fn update_profile_ext(
     Ok(())
 }
 
+/// 原子消费 TOTP 时间步（登录校验路径，#669 #11）。
+///
+/// 条件写 `totp_last_step IS NULL OR totp_last_step < ?step` 是防重放/并发双花的
+/// 唯一权威：影响 1 行 = 赢得消费权；0 行 = 同一步已被消费（重放或并发同码）。
+/// SQLite 与 PostgreSQL 语义一致（PG 直接写物理表 `identity_user`，不经过视图触发器）。
+pub(in crate::domain) fn consume_totp_step(
+    c: &StorageConnection<'_>,
+    user_id: &str,
+    step: u64,
+) -> Result<bool> {
+    let affected = match c.dialect() {
+        StorageDialect::Sqlite => c.execute(
+            "UPDATE users SET totp_last_step = ?2
+             WHERE id = ?1 AND deleted_at IS NULL
+               AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+            crate::storage::params![user_id, step as i64],
+        )?,
+        StorageDialect::Postgres => c.execute(
+            "UPDATE identity_user SET totp_last_step = ?2
+             WHERE user_id = ?1 AND deleted_at IS NULL
+               AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+            crate::storage::params![user_id, step as i64],
+        )?,
+    };
+    Ok(affected == 1)
+}
+
+/// 首码确认激活：同一条条件 UPDATE 里把 `totp_enabled=1` 并消费时间步（原子）。
+pub(in crate::domain) fn confirm_totp_step(
+    c: &StorageConnection<'_>,
+    user_id: &str,
+    step: u64,
+) -> Result<bool> {
+    let affected = match c.dialect() {
+        StorageDialect::Sqlite => c.execute(
+            "UPDATE users SET totp_enabled = 1, totp_last_step = ?2
+             WHERE id = ?1 AND deleted_at IS NULL
+               AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+            crate::storage::params![user_id, step as i64],
+        )?,
+        StorageDialect::Postgres => c.execute(
+            "UPDATE identity_user SET totp_enabled = 1, totp_last_step = ?2
+             WHERE user_id = ?1 AND deleted_at IS NULL
+               AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+            crate::storage::params![user_id, step as i64],
+        )?,
+    };
+    Ok(affected == 1)
+}
+
+/// 关闭 2FA：条件消费当前步后清空密钥与 `totp_last_step`（原子），与 Admin
+/// `totp_disable` 的"消费旧步 + 复位"语义对齐。
+pub(in crate::domain) fn disable_totp_step(
+    c: &StorageConnection<'_>,
+    user_id: &str,
+    step: u64,
+) -> Result<bool> {
+    let affected = match c.dialect() {
+        StorageDialect::Sqlite => c.execute(
+            "UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_last_step = NULL
+             WHERE id = ?1 AND deleted_at IS NULL
+               AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+            crate::storage::params![user_id, step as i64],
+        )?,
+        StorageDialect::Postgres => c.execute(
+            "UPDATE identity_user SET totp_enabled = 0, totp_secret = NULL, totp_last_step = NULL
+             WHERE user_id = ?1 AND deleted_at IS NULL
+               AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+            crate::storage::params![user_id, step as i64],
+        )?,
+    };
+    Ok(affected == 1)
+}
+
 /// 按归一化手机号查活跃用户 id（手机号加好友解析入口）。
 ///
 /// 只查 `deleted_at IS NULL` 的账号；注销账号不参与好友查找。
@@ -699,7 +773,10 @@ pub(in crate::domain) fn find_id_by_phone(
 
 #[cfg(test)]
 mod tests {
-    use super::{NewUser, PostgresUsersRepo, SqliteUsersRepo, UsersRepo};
+    use super::{
+        confirm_totp_step, consume_totp_step, disable_totp_step, NewUser, PostgresUsersRepo,
+        SqliteUsersRepo, UsersRepo,
+    };
     use crate::error::{PlatformError, Result};
     use crate::{storage::PostgresPool, Platform};
 
@@ -822,6 +899,54 @@ mod tests {
             repo.find_id_by_name("pgtest-alice2", false, None).unwrap(),
             None
         );
+
+        cleanup();
+    }
+
+    /// #669 #11：PG 条件写 `WHERE totp_last_step IS NULL OR totp_last_step < $step`
+    /// 必须原子消费：同一步第二次影响 0 行（并发同码只成功一次），下一步可继续；
+    /// confirm/disable 与状态翻转在同一条 UPDATE 内完成。
+    #[test]
+    fn postgres_totp_step_consume_is_atomic_and_rejects_replay() {
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
+        let pg = PostgresPool::open(&url).expect("postgres pool");
+        let cleanup = || {
+            pg.block_on(
+                sqlx::query("DELETE FROM identity_user WHERE user_id = 'pg-totp-u1'")
+                    .execute(pg.pool()),
+            )
+            .expect("cleanup");
+        };
+        cleanup();
+
+        let repo = PostgresUsersRepo::new(crate::storage::PgRef::Pool(&pg));
+        repo.insert(&NewUser {
+            id: "pg-totp-u1",
+            name: "pg-totp-alice",
+            pw_salt: "",
+            pw_hash: "phc",
+            pw_rounds: 0,
+            pw_algo: "argon2id",
+            avatar: "",
+            signature: "",
+            created_at: 1,
+        })
+        .expect("insert");
+
+        let conn = crate::storage::StorageConnection::Postgres(&pg);
+        assert!(consume_totp_step(&conn, "pg-totp-u1", 100).expect("first consume wins"));
+        assert!(
+            !consume_totp_step(&conn, "pg-totp-u1", 100).expect("same step replay loses"),
+            "同一步重放必须影响 0 行"
+        );
+        assert!(consume_totp_step(&conn, "pg-totp-u1", 101).expect("next step wins"));
+
+        assert!(confirm_totp_step(&conn, "pg-totp-u1", 102).expect("confirm consumes"));
+        assert!(repo.totp_enabled("pg-totp-u1").unwrap(), "confirm 后必须启用");
+        assert!(disable_totp_step(&conn, "pg-totp-u1", 103).expect("disable consumes"));
+        assert!(!repo.totp_enabled("pg-totp-u1").unwrap(), "disable 后必须关闭");
 
         cleanup();
     }

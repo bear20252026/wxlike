@@ -18,7 +18,9 @@
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 
-use crate::domain::repo::users::BackendUsersRepo;
+use crate::domain::repo::users::{
+    confirm_totp_step, consume_totp_step, disable_totp_step, BackendUsersRepo,
+};
 use crate::error::{PlatformError, Result};
 use crate::Platform;
 use wxlike_persistence::UsersRepo;
@@ -88,6 +90,48 @@ pub fn totp_verify_step(secret_base32: &str, code: &str) -> Option<u64> {
     .find(|&step| totp.generate(step.saturating_mul(30)) == code)
 }
 
+/// 统一 TOTP 核验 + 原子防重放消费的错误分流（#669 #3/#11）。
+///
+/// Admin 与平台普通用户共用同一套语义：验证码本身错误、命中步已被消费
+/// （同时间窗重放/并发双花）、消费写库失败三者明确区分，调用方据此计失败
+/// 限流、审计与回滚。
+#[derive(Debug)]
+pub enum TotpConsumeError<E> {
+    /// 验证码不匹配（调用方应计失败限流/审计）。
+    InvalidCode,
+    /// 命中时间步已被消费（条件 UPDATE 影响 0 行）：重放或并发同码双花。
+    Replayed,
+    /// 消费写库失败（调用方事务应回滚）。
+    Consume(E),
+}
+
+/// 统一 TOTP 核验 + 原子消费入口（Admin `accounts` 与平台 `security` 共用）。
+///
+/// 调用方在自己的写事务/连接里提供 `consume(step)`：执行条件 UPDATE
+/// `... SET totp_last_step = ?step WHERE id = ? AND (totp_last_step IS NULL OR
+/// totp_last_step < ?step)` 并返回是否赢得消费权（影响行数 == 1）。本函数负责：
+/// 1. 用平台统一的 ±1 步容差核验验证码并取出命中步（[`totp_verify_step`]）；
+/// 2. 调 `consume(step)` 做原子条件写（SQLite/PG 同构，见
+///    `crate::domain::repo::users::consume_totp_step`）；
+/// 3. 把"码错"与"重放/并发双花"分流，避免两套语义各自复制。
+pub fn verify_and_consume_totp_step<F, E>(
+    secret_base32: &str,
+    code: &str,
+    consume: F,
+) -> std::result::Result<u64, TotpConsumeError<E>>
+where
+    F: FnOnce(u64) -> std::result::Result<bool, E>,
+{
+    let Some(step) = totp_verify_step(secret_base32, code) else {
+        return Err(TotpConsumeError::InvalidCode);
+    };
+    match consume(step) {
+        Ok(true) => Ok(step),
+        Ok(false) => Err(TotpConsumeError::Replayed),
+        Err(e) => Err(TotpConsumeError::Consume(e)),
+    }
+}
+
 const TOTP_SECRET_MAX: usize = 128;
 
 impl Platform {
@@ -121,29 +165,42 @@ impl Platform {
         Ok(secret)
     }
 
-    /// 首码确认激活。
+    /// 首码确认激活：核验 + 原子消费时间步 + 置 `totp_enabled=1` 在同一条
+    /// 条件 UPDATE 内完成（#669 #11），同一步码不能重复确认。
     pub(crate) fn totp_confirm(&self, user_id: &str, code: &str) -> Result<()> {
         let secret = self
             .totp_secret_of(user_id)?
             .ok_or(PlatformError::NotFound)?;
-        if !totp_verify(&secret, code) {
-            return Err(PlatformError::BadInput("invalid code"));
-        }
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c)?.enable_totp(user_id)?;
-        Ok(())
+        match verify_and_consume_totp_step(&secret, code, |step| {
+            confirm_totp_step(&c, user_id, step)
+        }) {
+            Ok(_) => Ok(()),
+            Err(TotpConsumeError::InvalidCode) => Err(PlatformError::BadInput("invalid code")),
+            Err(TotpConsumeError::Replayed) => {
+                Err(PlatformError::Conflict("totp code already used".into()))
+            }
+            Err(TotpConsumeError::Consume(e)) => Err(e),
+        }
     }
 
+    /// 关闭 2FA：核验 + 原子消费时间步 + 清空密钥/复位在同一条条件 UPDATE 内
+    /// 完成（#669 #11）；同一步码重放被拒。
     pub(crate) fn totp_disable(&self, user_id: &str, code: &str) -> Result<()> {
         let secret = self
             .totp_secret_of(user_id)?
             .ok_or(PlatformError::NotFound)?;
-        if !totp_verify(&secret, code) {
-            return Err(PlatformError::Forbidden);
-        }
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c)?.disable_totp(user_id)?;
-        Ok(())
+        match verify_and_consume_totp_step(&secret, code, |step| {
+            disable_totp_step(&c, user_id, step)
+        }) {
+            Ok(_) => Ok(()),
+            Err(TotpConsumeError::InvalidCode) => Err(PlatformError::Forbidden),
+            Err(TotpConsumeError::Replayed) => {
+                Err(PlatformError::Conflict("totp code already used".into()))
+            }
+            Err(TotpConsumeError::Consume(e)) => Err(e),
+        }
     }
 
     /// 敏感操作的**身份确认**：当前第二因子或密码，任一通过即可（issue #5）。
@@ -163,7 +220,14 @@ impl Platform {
     ) -> Result<bool> {
         if !code.is_empty() {
             if let Some(secret) = self.totp_secret_of(user_id)? {
-                if totp_verify(&secret, code) {
+                // 身份确认同样原子消费时间步（#669 #11）：同一动态码不得跨
+                // 确认/重 enroll 复用；码错或重放都落到密码因子继续判定。
+                let c = self.db().acquire();
+                if verify_and_consume_totp_step(&secret, code, |step| {
+                    consume_totp_step(&c, user_id, step)
+                })
+                .is_ok()
+                {
                     return Ok(true);
                 }
             }
@@ -177,7 +241,9 @@ impl Platform {
         Ok(false)
     }
 
-    /// 2FA 校验（登录路径调用）：未启用 → Ok(())；启用 → 验证码必须正确。
+    /// 2FA 校验（登录路径调用）：未启用 → Ok(())；启用 → 验证码必须正确且
+    /// 时间步未被消费过（#669 #11 防重放）。核验与原子消费走共享原语
+    /// [`verify_and_consume_totp_step`]，与 Admin 登录同一套语义。
     pub(crate) fn totp_check_login(&self, user_id: &str, code: Option<&str>) -> Result<()> {
         if !self.totp_enabled(user_id)? {
             return Ok(());
@@ -188,11 +254,22 @@ impl Platform {
         let secret = self
             .totp_secret_of(user_id)?
             .ok_or(PlatformError::NotFound)?;
-        if !totp_verify(&secret, code) {
-            self.audit(user_id, "user.login", user_id, "2fa failed");
-            return Err(PlatformError::BadInput("invalid totp code"));
+        let outcome = {
+            let c = self.db().acquire();
+            verify_and_consume_totp_step(&secret, code, |step| consume_totp_step(&c, user_id, step))
+        };
+        match outcome {
+            Ok(_) => Ok(()),
+            Err(TotpConsumeError::InvalidCode) => {
+                self.audit(user_id, "user.login", user_id, "2fa failed");
+                Err(PlatformError::BadInput("invalid totp code"))
+            }
+            Err(TotpConsumeError::Replayed) => {
+                self.audit(user_id, "user.login", user_id, "2fa replay rejected");
+                Err(PlatformError::BadInput("totp code already used"))
+            }
+            Err(TotpConsumeError::Consume(e)) => Err(e),
         }
-        Ok(())
     }
 }
 
@@ -277,24 +354,83 @@ mod tests {
             totp_rs::Secret::Encoded(secret.clone()).to_bytes().unwrap(),
         )
         .unwrap();
-        let code = totp.generate_current().unwrap();
-        p.totp_confirm(&uid, &code).unwrap();
+        // 防重放要求各路径消费严格递增的时间步；同一 30s 窗口内用 -1/0/+1 步
+        // 三个合法码依次走 confirm -> login -> disable（±1 容差内）。
+        let code_at_offset = |offset: i64| {
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let step = (now_secs / 30) as i64 + offset;
+            totp.generate(step.saturating_mul(30) as u64)
+        };
+        let code_prev = code_at_offset(-1);
+        let code_cur = code_at_offset(0);
+        let code_next = code_at_offset(1);
+
+        // confirm 消费 -1 步
+        p.totp_confirm(&uid, &code_prev).unwrap();
         assert!(p.totp_enabled(&uid).unwrap());
 
-        // 登录门：无码拒绝，正码放行
+        // 登录门：无码拒绝，确定错码拒绝
         assert!(p.totp_check_login(&uid, None).is_err());
-        assert!(
-            p.totp_check_login(&uid, Some("000000")).is_err() || {
-                // 000000 可能恰在 ±1 步窗口内；容差语义下用确定错的方式再测
-                p.totp_check_login(&uid, Some("999999")).is_err()
-            }
-        );
-        p.totp_check_login(&uid, Some(&code)).unwrap();
+        assert!(p.totp_check_login(&uid, Some("abcdef")).is_err());
+        // confirm 已消费 -1 步：同一码登录必须被防重放拒绝
+        assert!(p.totp_check_login(&uid, Some(&code_prev)).is_err());
+        // 当前步码登录成功（消费 0 步）
+        p.totp_check_login(&uid, Some(&code_cur)).unwrap();
+        // 同一步码再次登录 = 重放，必须拒绝
+        assert!(p.totp_check_login(&uid, Some(&code_cur)).is_err());
 
-        // disable 需正码；之后无码放行
-        p.totp_disable(&uid, &code).unwrap();
+        // disable 需更新的 +1 步码；之后无码放行
+        p.totp_disable(&uid, &code_next).unwrap();
         assert!(!p.totp_enabled(&uid).unwrap());
         p.totp_check_login(&uid, None).unwrap();
+    }
+
+    /// #669 #11 回归：普通用户登录 2FA 必须原子消费 `totp_last_step`，
+    /// 同一时间窗码第二次登录被拒；仓储条件写顺序证明并发同码只成功一次。
+    #[test]
+    fn totp_login_replay_same_step_rejected_and_consume_is_atomic() {
+        use crate::domain::repo::users::consume_totp_step;
+
+        let p = Platform::in_memory().unwrap();
+        let uid = p.register("replay", "pw").unwrap();
+        let secret = p.totp_enable(&uid).unwrap();
+        let totp = totp_rs::TOTP::new(
+            totp_rs::Algorithm::SHA1,
+            6,
+            1,
+            30,
+            totp_rs::Secret::Encoded(secret.clone()).to_bytes().unwrap(),
+        )
+        .unwrap();
+        // confirm 与 login 必须消费严格递增的时间步：同一 30s 窗口内用 -1/0。
+        let code_at_offset = |offset: i64| {
+            let now_step = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                / 30;
+            let step = now_step as i64 + offset;
+            (step as u64, totp.generate(step.saturating_mul(30) as u64))
+        };
+        let (_, code_confirm) = code_at_offset(-1);
+        p.totp_confirm(&uid, &code_confirm).unwrap();
+
+        // 第一次登录消费 0 步成功，第二次同码重放被拒。
+        let (login_step, code_login) = code_at_offset(0);
+        p.totp_check_login(&uid, Some(&code_login)).unwrap();
+        let err = p.totp_check_login(&uid, Some(&code_login)).unwrap_err();
+        assert!(matches!(err, PlatformError::BadInput(_)), "{err:?}");
+
+        // 仓储层条件写：已消费步第二次影响 0 行（SQLite 顺序证明；PG 由
+        // postgres_totp_step_consume_is_atomic_and_rejects_replay 覆盖）。
+        let c = p.db().acquire();
+        assert!(
+            !consume_totp_step(&c, &uid, login_step).unwrap(),
+            "已消费步不得再次赢得消费权"
+        );
     }
 
     #[test]

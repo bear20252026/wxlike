@@ -27,6 +27,7 @@ use wxlike_persistence::{
     CommerceCardRow, CommerceJournalEntryRow, CommerceJournalLine, CommerceMerchantRow,
     CommerceOrderRow, CommerceReconDiffRow, CommerceRefundRow, CommerceRepo,
 };
+use wxlike_platform::storage::PostgresPool;
 
 use super::repo_error::CommerceRepoError;
 use super::rules::validate_journal_lines;
@@ -43,11 +44,36 @@ use mapping::*;
 use refunds::{insert_refund_plain, request_refund_async};
 pub use schema::PG_G14_SCHEMA_SQL;
 
+/// 同步阻塞桥的驱动来源（#669 P0）。
+///
+/// * [`PgCommerceDriver::Owned`]：测试/独立进程经 [`PgCommerceRepo::open`]
+///   自建的专属 runtime，仓储持有它的 `Arc`；
+/// * [`PgCommerceDriver::Shared`]：生产路径复用平台 [`PostgresPool`] 的共享
+///   runtime 与上下文感知 `block_on` 桥，不为每个仓储实例新建 runtime。
+#[derive(Clone)]
+pub(crate) enum PgCommerceDriver {
+    Owned(Arc<tokio::runtime::Runtime>),
+    Shared(PostgresPool),
+}
+
+impl PgCommerceDriver {
+    fn block_on<F>(&self, future: F) -> F::Output
+    where
+        F: Future + Send,
+        F::Output: Send,
+    {
+        match self {
+            Self::Owned(runtime) => runtime.block_on(future),
+            Self::Shared(pool) => pool.block_on(future),
+        }
+    }
+}
+
 /// PostgreSQL commerce 仓储。
 #[derive(Clone)]
 pub struct PgCommerceRepo {
     pub(crate) pool: PgPool,
-    pub(crate) runtime: Arc<tokio::runtime::Runtime>,
+    pub(crate) driver: PgCommerceDriver,
 }
 
 impl PgCommerceRepo {
@@ -62,21 +88,28 @@ impl PgCommerceRepo {
         runtime.block_on(sqlx::query("SELECT 1").execute(&pool))?;
         Ok(Self {
             pool,
-            runtime: Arc::new(runtime),
+            driver: PgCommerceDriver::Owned(Arc::new(runtime)),
         })
     }
 
     pub fn from_pool(pool: PgPool, runtime: Arc<tokio::runtime::Runtime>) -> Self {
-        Self { pool, runtime }
+        Self {
+            pool,
+            driver: PgCommerceDriver::Owned(runtime),
+        }
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }
 
-    /// 在专属 runtime 上阻塞执行异步操作（供同步测试/后端桥接使用）。
-    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        self.runtime.block_on(future)
+    /// 在驱动 runtime 上阻塞执行异步操作（供同步测试/后端桥接使用）。
+    pub fn block_on<F>(&self, future: F) -> F::Output
+    where
+        F: Future + Send,
+        F::Output: Send,
+    {
+        self.driver.block_on(future)
     }
 
     pub fn init_schema(&self) -> Result<(), CommerceRepoError> {

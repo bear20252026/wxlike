@@ -290,15 +290,20 @@ async fn cas_capture_hold(
 
 /// CAS 落败（hold 已被并发翻转）后的终态分流：同键同 journal 已捕获则回读
 /// 既有交易幂等重放；已释放报 HoldReleased；其余报 HoldAlreadyCaptured。
+///
+/// 命中已捕获 journal 时必须再校验请求摘要（#669 #8）：同一 `hold_key` +
+/// 同一 `business_key` 但金额/分录不同（digest 不一致）属于同键异参，
+/// 不得被误判为幂等重放而返回别人的交易。
 async fn replay_after_cas_lost(
     conn: &mut sqlx::PgConnection,
     hold_key: &str,
     jid: &str,
     business_key: &str,
+    digest: &str,
 ) -> Result<LedgerTransactionRow> {
     let existing = load_hold_row(conn, hold_key).await?;
     if existing.status == "captured" && existing.journal_id.as_deref() == Some(jid) {
-        return load_transaction_by_key(conn, business_key)
+        return replay_same_journal(conn, business_key, digest)
             .await?
             .ok_or(LedgerError::IdempotencyConflict);
     }
@@ -356,8 +361,9 @@ pub(super) async fn capture_hold_async(
     let jid = journal_id(&req.business_key);
     let affected = cas_capture_hold(&mut tx, hold_key, &jid, now_ms).await?;
     if affected == 0 {
-        // 并发抢先翻转：回查 hold 终态，同键已捕获则幂等重放，否则按状态冲突报错。
-        let txn = replay_after_cas_lost(&mut tx, hold_key, &jid, &req.business_key).await?;
+        // 并发抢先翻转：回查 hold 终态，同键已捕获则幂等重放（含摘要校验），
+        // 否则按状态冲突报错。
+        let txn = replay_after_cas_lost(&mut tx, hold_key, &jid, &req.business_key, digest).await?;
         tx.rollback().await?;
         return Ok(txn);
     }
@@ -468,21 +474,33 @@ mod tests {
 
         repo.block_on(async {
             let mut tx = repo.pool.begin().await.expect("tx");
-            let got = replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1")
+            let got = replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1", &digest)
                 .await
                 .expect("captured replay");
             assert_eq!(got.id, jid);
             tx.rollback().await.expect("rollback");
 
+            // #669 #8 回归：同 hold_key + 同 business_key 但请求摘要不同（同键异参），
+            // 不得误判为幂等重放，必须报 IdempotencyConflict（旧实现跳过 digest 校验，
+            // 会直接回读并返回赢家交易）。
             let mut tx = repo.pool.begin().await.expect("tx");
-            match replay_after_cas_lost(&mut tx, "h2", &jid, "cap-1").await {
+            let conflict =
+                replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1", "tampered-digest").await;
+            assert!(
+                matches!(conflict, Err(LedgerError::IdempotencyConflict)),
+                "same key with different params must conflict: {conflict:?}"
+            );
+            tx.rollback().await.expect("rollback");
+
+            let mut tx = repo.pool.begin().await.expect("tx");
+            match replay_after_cas_lost(&mut tx, "h2", &jid, "cap-1", &digest).await {
                 Err(LedgerError::HoldReleased(key)) => assert_eq!(key, "h2"),
                 other => panic!("released hold must fail as HoldReleased: {other:?}"),
             }
             tx.rollback().await.expect("rollback");
 
             let mut tx = repo.pool.begin().await.expect("tx");
-            match replay_after_cas_lost(&mut tx, "h3", &jid, "cap-1").await {
+            match replay_after_cas_lost(&mut tx, "h3", &jid, "cap-1", &digest).await {
                 Err(LedgerError::HoldAlreadyCaptured(key)) => assert_eq!(key, "h3"),
                 other => panic!("held hold must fail as HoldAlreadyCaptured: {other:?}"),
             }

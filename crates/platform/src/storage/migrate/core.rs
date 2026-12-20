@@ -462,6 +462,8 @@ fn migrate_security_columns(c: &Connection) -> Result<()> {
             ("users", "pw_algo", "TEXT NOT NULL DEFAULT 'pbkdf2'"),
             ("users", "totp_secret", "TEXT"),
             ("users", "totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            // #669 #11：TOTP 防重放时间步（可空，NULL=尚未消费过）。
+            ("users", "totp_last_step", "INTEGER"),
         ],
     )
 }

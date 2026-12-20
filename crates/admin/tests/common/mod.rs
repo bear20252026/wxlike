@@ -234,9 +234,10 @@ pub fn current_totp_code(secret_b32: &str) -> String {
     totp.generate_current().unwrap()
 }
 
-/// 下一 30 秒步的动态码：用于同一会话里已被 confirm/login 消费过当前步后的
-/// step-up（#654 HIGH 7 防同码重放）。
-pub fn next_totp_code(secret_b32: &str) -> String {
+/// 相对当前 30 秒步偏移 `offset` 的动态码（0=当前步，1=下一步，…）。
+/// 用于在 confirm → login → step-up 之间分配严格递增的步码（#669 #3 登录
+/// 也开始原子消费 `totp_last_step`，同码跨阶段复用会被重放防护拒绝）。
+pub fn code_at_offset(secret_b32: &str, offset: i64) -> String {
     let totp = totp_rs::TOTP::new(
         totp_rs::Algorithm::SHA1,
         6,
@@ -251,7 +252,14 @@ pub fn next_totp_code(secret_b32: &str) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    totp.generate((now / 30 + 1) * 30)
+    let step = (now / 30) as i64 + offset;
+    totp.generate(step.saturating_mul(30) as u64)
+}
+
+/// 下一 30 秒步的动态码：用于同一会话里已被 confirm/login 消费过当前步后的
+/// step-up（#654 HIGH 7 防同码重放）。
+pub fn next_totp_code(secret_b32: &str) -> String {
+    code_at_offset(secret_b32, 1)
 }
 
 /// 建号 → 绑 TOTP → 激活 → 带码登录，返回**有写权限**的会话令牌。
@@ -261,9 +269,11 @@ pub fn login_mfa(app: &App, name: &str, role: Role) -> String {
     let secret = app.accounts().totp_enroll(name).unwrap();
     let code = current_totp_code(&secret);
     app.accounts().totp_confirm(name, &code).unwrap();
+    // confirm 已消费当前步 S；登录必须用下一歩码 S+1（#669 #3 登录防重放）。
+    let login_code = code_at_offset(&secret, 1);
     let (session, token) = app
         .accounts()
-        .login(name, PW, Some(&code), app.config().session_ttl_ms, "")
+        .login(name, PW, Some(&login_code), app.config().session_ttl_ms, "")
         .unwrap();
     assert!(session.mfa, "带对了码，会话必须是 mfa=true");
     assert_eq!(session.role, role);
