@@ -1,5 +1,5 @@
 {
-  "$comment": "WxLike 版本单一真源映射表。VERSION 文件是桌面主轨权威；android 为有意分轨的独立版本线；ios 为未构建脚手架。version-lint.sh 是唯一 release 版本校验入口：读本表校验各源值，并执行合并进来的结构/策略检查（desktop enforce/versionRef/五必需 id、android 分轨字段与 gradle 一致、flutter-legacy 盘点登记、version-tracks.md 存在且含 Android）。set-version.sh 按固定目标回写（不依赖 source.type）。source.type 支持：regex（正则取首个捕获组）、contains（标记存在）、file_exists、cargo_metadata（调 `cargo metadata --format-version 1 --locked --offline --manifest-path <file>` 读 package 版本，--locked 同时校验 Cargo.lock 闭合，失败 fail-closed）。expected 取值：\"VERSION\"（根 VERSION）或 \"platform:<platformId>.<field>\"（本表内字段）。enforce=false 的平台只盘点/告警，不令 lint 失败；但结构/策略检查本身始终强制。",
+  "$comment": "WxLike 版本单一真源映射表。VERSION 文件是桌面主轨权威；android 为有意分轨的独立版本线；ios 为未构建脚手架。version-lint.sh 是唯一 release 版本校验入口：读本表校验各源值，并执行合并进来的结构/策略检查（desktop enforce/versionRef/五必需 id、android 分轨字段与 gradle 一致、flutter-legacy 盘点登记、version-tracks.md 存在且含 Android）。set-version.sh 按固定目标回写（不依赖 source.type）。source.type 支持：regex（正则取首个捕获组）、contains（标记存在）、file_exists、cargo_metadata（调 `cargo metadata --format-version 1 --locked --manifest-path <file>` 读 package 版本，--locked 同时校验 Cargo.lock 闭合，失败 fail-closed）。expected 取值：\"VERSION\"（根 VERSION）或 \"platform:<platformId>.<field>\"（本表内字段）。enforce=false 的平台只盘点/告警，不令 lint 失败；但结构/策略检查本身始终强制。",
   "primary": "desktop",
   "versionFile": "VERSION",
   "platforms": {
@@ -39,7 +39,7 @@
           "file": "ui/src-tauri/Cargo.toml",
           "package": "wxlike-ui",
           "expected": "VERSION",
-          "note": "桌面 Rust 壳包 wxlike-ui 版本：version-lint 执行 `cargo metadata --format-version 1 --locked --offline --manifest-path ui/src-tauri/Cargo.toml` 读取官方 JSON（不再正则解析 Cargo.toml）；--locked 同时校验 ui/src-tauri/Cargo.lock 闭合（cargo 缺失/命令失败/JSON 解析失败/包缺失/锁不闭合均显式 FAIL，不静默跳过）。运行时 app.info / CARGO_PKG_VERSION 亦为权威。set-version.sh 不直接改 Cargo.lock；桌面升版后需在 ui/src-tauri 下执行 cargo update -p wxlike-ui 使锁闭合再提交。"
+          "note": "桌面 Rust 壳包 wxlike-ui 版本：version-lint 执行 `cargo metadata --format-version 1 --locked --manifest-path ui/src-tauri/Cargo.toml` 读取官方 JSON（不再正则解析 Cargo.toml）；--locked 同时校验 ui/src-tauri/Cargo.lock 闭合（cargo 缺失/命令失败/JSON 解析失败/包缺失/锁不闭合均显式 FAIL，不静默跳过）。运行时 app.info / CARGO_PKG_VERSION 亦为权威。set-version.sh 不直接改 Cargo.lock；桌面升版后需在 ui/src-tauri 下执行 cargo update -p wxlike-ui 使锁闭合再提交。"
         },
         {
           "id": "desktop-about-mechanism",
