@@ -218,6 +218,20 @@ pub(crate) fn run_script<R: LedgerRepo<Error = LedgerError>>(
         Ok(_) => panic!("改日结区间必须冲突"),
     };
     repo.verify_closing(DAY)?;
+    // 已关账区间拒绝补记（SQLite 与 PG 同口径）；拒绝不得改变快照。
+    let after_close = post_req(
+        "pay-after-close",
+        "payment",
+        "关账后补记",
+        &[("alice", -1), ("bob", 1)],
+    );
+    assert!(
+        matches!(
+            repo.post_checked(&after_close, NOW),
+            Err(LedgerError::PeriodClosed { .. })
+        ),
+        "已关账期间的新记账必须拒绝"
+    );
     let closing_balances = repo.closing_balances(DAY, "CNY")?;
 
     // 12) 汇总快照（余额/冻结/可用 + 每笔交易 + 锁额 + 日结）。

@@ -541,6 +541,16 @@ jobs:
     if: (needs.select.outputs.rust == 'true' || needs.select.outputs.contract == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d wxlike" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -559,8 +569,17 @@ jobs:
     - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
       with:
         tool: cargo-llvm-cov
-    - name: C11 measure (blocking)
-      run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+    - name: 等 PostgreSQL 就绪
+      shell: bash
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then\n    exit 0\n  fi\n  sleep 2\ndone\necho \"postgres did not become ready\" >&2\nexit 1\n"
+    - name: C11 measure workspace (blocking)
+      run: cargo llvm-cov --workspace --locked --no-report
+    - name: C11 measure ledger PG parity (blocking)
+      env:
+        WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      run: cargo llvm-cov --package wxlike-ledger --test pg_ledger_parity --locked --no-report
+    - name: C11 export lcov
+      run: cargo llvm-cov report --lcov --output-path lcov.info
     - name: C11 incremental security-path gate
       env:
         CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
