@@ -396,6 +396,7 @@ impl std::error::Error for IndexSubmitError {}
 /// 后台索引线程的提交端：有界 `sync_channel`，满队列返回明确错误而非静默丢。
 pub struct IndexerHandle {
     tx: std::sync::mpsc::SyncSender<IndexJob>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// 攒批上限：超过即强制 commit，防止低频流量让后台索引长期不落盘。
@@ -405,8 +406,20 @@ impl IndexerHandle {
     /// 拉起后台线程：攒批（最多 128 条或通道暂空）→ 单次 commit。
     pub fn spawn(mut index: SearchIndex) -> Self {
         let (tx, rx) = std::sync::mpsc::sync_channel::<IndexJob>(INDEXER_CHANNEL_CAP);
-        std::thread::spawn(move || index_loop(&mut index, &rx));
-        Self { tx }
+        let thread = std::thread::spawn(move || index_loop(&mut index, &rx));
+        Self {
+            tx,
+            thread: Some(thread),
+        }
+    }
+
+    /// 关闭提交通道并等待后台线程处理完已入队任务后退出。
+    pub fn shutdown(self) {
+        let Self { tx, thread } = self;
+        drop(tx);
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
     }
 
     /// 提交一条 upsert；通道满返回 [`IndexSubmitError::Full`]，线程退出返回 [`IndexSubmitError::Closed`]。
@@ -650,7 +663,7 @@ mod tests {
     fn indexer_handle_channel_is_bounded_and_reports_full_and_closed() {
         // 直接构造句柄验证有界通道的错误映射（不依赖后台线程调度）
         let (tx, rx) = std::sync::mpsc::sync_channel::<IndexJob>(1);
-        let handle = IndexerHandle { tx };
+        let handle = IndexerHandle { tx, thread: None };
         handle.submit("c", 1, "s", "t".to_string()).unwrap();
         // 容量 1 已满：第二次必须显式报错，不能静默丢弃
         let err = handle.submit("c", 2, "s", "t".to_string()).unwrap_err();
@@ -707,7 +720,17 @@ mod tests {
             }
         }
         assert!(deleted, "删除墓碑经后台线程提交后原文不可检索");
-        std::fs::remove_dir_all(&dir).expect("remove temp index dir");
+        // 先停掉后台 writer 并释放 reader，避免 Tantivy 合并/重载线程在清理时
+        // 仍向目录写文件导致 remove_dir_all 与 commit 尾部竞态。
+        drop(reader);
+        handle.shutdown();
+        let mut attempts = 0;
+        while dir.exists() && attempts < 50 {
+            let _ = std::fs::remove_dir_all(&dir);
+            attempts += 1;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!dir.exists(), "remove temp index dir");
     }
 
     #[test]
