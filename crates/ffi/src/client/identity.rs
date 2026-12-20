@@ -3,6 +3,7 @@
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
 use super::panic_guard::{catch_or, catch_result};
+use super::refresh::SessionMutation;
 use super::*;
 
 /// 仅当字符串 trim 后非空时，把它作为 JSON 字符串字段写入 body；空串/纯空白跳过。
@@ -34,6 +35,11 @@ impl WxlikeClient {
                     "还没有登录：先 register 或 login",
                 ));
             }
+            // me.info 在锁外发 HTTP；先捕获会话代数。回执回来后若期间发生
+            // login/logout/set_token/clear_token（都会 bump epoch），旧回执必须丢弃，
+            // 避免在 logout 的 cache.wipe 之后把旧 user_id 写回 DB/内存而复活已登出会话。
+            // refresh 写回不 bump epoch，正常续期轮换 access 不会误杀本围栏。
+            let epoch_before = self.session_epoch.load(Ordering::SeqCst);
             match self.executor().run("me.info", &json!({})) {
                 Ok(me) => {
                     let user_id = me["user_id"].as_str().unwrap_or_default().to_string();
@@ -41,8 +47,20 @@ impl WxlikeClient {
                         self.set_online(false);
                         return Err(WxlikeError::unexpected("/api/me 里没有 user_id"));
                     }
+                    // 与所有会话变更入口（commit_session_change）互斥：在 gate 内复核
+                    // epoch/凭证仍属于本次 connect，再原子提交 my_id 内存 + user_id meta + 在线。
+                    let _gate = self.refresh.gate_lock();
+                    if self.session_epoch.load(Ordering::SeqCst) != epoch_before
+                        || self.token().is_none()
+                    {
+                        return Err(WxlikeError::unauthorized(
+                            "connect 期间会话已变更（登录/登出/换 token），丢弃过期 me.info 回执",
+                        ));
+                    }
                     self.set_my_id(&user_id)?;
                     self.set_online(true);
+                    // 补发走 HTTP + send_lock，必须在释放 gate 后进行，避免持 gate 跨网络。
+                    drop(_gate);
                     // 离线期间攒下的先补一轮，不等 30 秒的空闲节拍
                     self.flush_outbox()?;
                     self.live_info()
@@ -218,25 +236,29 @@ impl WxlikeClient {
                 .or_else(|| data["uid"].as_str())
                 .unwrap_or_default()
                 .to_string();
-            self.set_token_memory(Some(token.to_string()));
-            if !user_id.is_empty() {
-                self.set_my_id(&user_id)?;
-            }
-            // issue #514 P0-2：token / refresh_token / expires_at 只留进程内存字段，
-            // 绝不写未加密 SQLite meta；壳侧经 session_* 访问器取走并加密落 AndroidKeyStore。
-            self.set_refresh_token_memory(if refresh_token.is_empty() {
-                None
-            } else {
-                Some(refresh_token)
-            });
             // 短信 verify 回包带 expires_at（毫秒）；捕获进内存供壳侧过期判定（与 QR 同范式）。
             let expires_at = data["expires_at"].as_i64().unwrap_or(0);
-            self.set_expires_at_memory(if expires_at > 0 {
-                Some(expires_at)
-            } else {
-                None
-            });
-            self.set_online(true);
+            // 统一状态机：gate 内 epoch+1、中止在途 refresh、原子完成 user_id 持久化与
+            // access/refresh/expires/my_id 内存写。短信可能不回 user_id（None 表示不动 my_id 槽）。
+            // issue #514 P0-2：token / refresh_token / expires_at 只留进程内存字段，不写 SQLite meta。
+            self.commit_session_change(SessionMutation::Login {
+                access: token.to_string(),
+                refresh: if refresh_token.is_empty() {
+                    None
+                } else {
+                    Some(refresh_token)
+                },
+                expires_at_ms: if expires_at > 0 {
+                    Some(expires_at)
+                } else {
+                    None
+                },
+                user_id: if user_id.is_empty() {
+                    None
+                } else {
+                    Some(user_id.clone())
+                },
+            })?;
             Ok(SessionInfo {
                 user_id,
                 server: self.base.clone(),
@@ -534,24 +556,29 @@ impl WxlikeClient {
                 server: self.base.clone(),
                 signed_in: true,
             };
-            // 与 identity_login_verify 完全同一条凭据处理：只留进程内存，不写 SQLite meta（P0-2）。
-            self.set_token_memory(Some(access_token.clone()));
-            if !user_id.is_empty() {
-                self.set_my_id(&user_id)?;
-            }
-            // 注意：下面 FfiQrExchangeResult 还要原样返回 refresh_token，这里必须 clone 进内存槽。
-            self.set_refresh_token_memory(if refresh_token.is_empty() {
-                None
-            } else {
-                Some(refresh_token.clone())
-            });
             let expires_at = reply["expires_at"].as_i64().unwrap_or(0);
-            self.set_expires_at_memory(if expires_at > 0 {
-                Some(expires_at)
-            } else {
-                None
-            });
-            self.set_online(true);
+            // 与 identity_login_verify 完全同一条凭据处理：统一状态机在 refresh.gate
+            // 临界区内原子提交（epoch+1、中止在途 refresh、写 access/refresh/expires/my_id、置在线），
+            // 只留进程内存，不写 SQLite meta（P0-2）。refresh_token 同时要原样返回给
+            // FfiQrExchangeResult，这里 clone 进内存槽。
+            self.commit_session_change(SessionMutation::Login {
+                access: access_token.clone(),
+                refresh: if refresh_token.is_empty() {
+                    None
+                } else {
+                    Some(refresh_token.clone())
+                },
+                expires_at_ms: if expires_at > 0 {
+                    Some(expires_at)
+                } else {
+                    None
+                },
+                user_id: if user_id.is_empty() {
+                    None
+                } else {
+                    Some(user_id.clone())
+                },
+            })?;
 
             Ok(FfiQrExchangeResult {
                 session,

@@ -14,16 +14,37 @@ fn parse_secret_state_fields(
     let enabled = state
         .get("enabled")
         .and_then(serde_json::Value::as_bool)
-        .ok_or_else(|| {
-            format!("秘密会话状态响应缺少合法 enabled(bool) 字段：{conv_id}")
-        })?;
+        .ok_or_else(|| format!("秘密会话状态响应缺少合法 enabled(bool) 字段：{conv_id}"))?;
     let ttl_ms = state
         .get("ttl_ms")
         .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| {
-            format!("秘密会话状态响应缺少合法 ttl_ms(u64) 字段：{conv_id}")
-        })?;
+        .ok_or_else(|| format!("秘密会话状态响应缺少合法 ttl_ms(u64) 字段：{conv_id}"))?;
     Ok((enabled, ttl_ms))
+}
+
+/// `secret_configure` 响应的纯应用决策：严格解析服务端确认的开关/TTL，
+/// 并算出是否需要触发本地过期清理。解析失败返回 `Err`——调用方在 `Err` 时
+/// 绝不能写缓存或 purge（issue #653 项4）。
+///
+/// `enabled=false, ttl_ms=0` 是服务端明确的「关闭/未配置」状态，属于合法响应，
+/// 与读取/解析失败严格区分：前者正常缓存，后者必须 fail-closed。
+#[derive(Debug)]
+struct SecretConfigureApply {
+    enabled: bool,
+    ttl_ms: u64,
+    purge: bool,
+}
+
+fn secret_configure_apply_decision(
+    state: &serde_json::Value,
+    conv_id: &str,
+) -> Result<SecretConfigureApply, String> {
+    let (enabled, ttl_ms) = parse_secret_state_fields(state, conv_id)?;
+    Ok(SecretConfigureApply {
+        enabled,
+        ttl_ms,
+        purge: enabled && ttl_ms > 0,
+    })
 }
 
 impl AppState {
@@ -85,13 +106,27 @@ impl AppState {
             &format!("/api/secret/{conv_id}"),
             Some(&serde_json::json!({ "enabled": enabled, "ttl_ms": ttl_ms })),
         )?;
-        let enabled = state["enabled"].as_bool().unwrap_or(enabled);
-        let ttl_ms = state["ttl_ms"].as_u64().unwrap_or(ttl_ms);
-        self.cache_secret_conv(conv_id, enabled, ttl_ms);
-        if enabled && ttl_ms > 0 {
+        // 严格解析服务端响应：畸形/缺字段/类型错误直接 Err，绝不回退用请求值
+        // 写缓存（旧实现 unwrap_or 会把坏响应静默缓存成请求默认值，issue #653 项4）。
+        // 解析成功（含服务端明确的 false/0「关闭/未配置」）才写缓存并按需 purge。
+        self.apply_secret_configure_response(conv_id, &state)?;
+        Ok(state)
+    }
+
+    /// 应用 `secret_configure` 的服务端响应：严格解析成功后才写本地缓存，
+    /// 并在开启且 TTL>0 时清理过期本地消息；解析失败直接返回 `Err`，
+    /// 不触碰 `secret_convs`/`secret_ttls` 缓存，也不触发 purge（issue #653 项4）。
+    fn apply_secret_configure_response(
+        &self,
+        conv_id: &str,
+        state: &serde_json::Value,
+    ) -> Result<(), String> {
+        let decision = secret_configure_apply_decision(state, conv_id)?;
+        self.cache_secret_conv(conv_id, decision.enabled, decision.ttl_ms);
+        if decision.purge {
             self.purge_expired_local();
         }
-        Ok(state)
+        Ok(())
     }
 
     /// 服务端记着的秘密会话状态（开关 + TTL）。
@@ -143,9 +178,9 @@ impl AppState {
             return Ok(*v);
         }
         match self.secret_state(conv_id) {
-            Ok(state) => state["enabled"].as_bool().ok_or_else(|| {
-                format!("秘密会话状态响应缺少 enabled 字段：{conv_id}")
-            }),
+            Ok(state) => state["enabled"]
+                .as_bool()
+                .ok_or_else(|| format!("秘密会话状态响应缺少 enabled 字段：{conv_id}")),
             Err(e) => Err(format!(
                 "无法确认会话 {conv_id} 的秘密聊天状态，已拒绝明文发送：{e}"
             )),
@@ -165,9 +200,9 @@ impl AppState {
             return Ok(*ttl);
         }
         match self.secret_state(conv_id) {
-            Ok(state) => state["ttl_ms"].as_u64().ok_or_else(|| {
-                format!("秘密会话 TTL 响应缺少 ttl_ms 字段：{conv_id}")
-            }),
+            Ok(state) => state["ttl_ms"]
+                .as_u64()
+                .ok_or_else(|| format!("秘密会话 TTL 响应缺少 ttl_ms 字段：{conv_id}")),
             Err(e) => Err(format!("无法确认会话 {conv_id} 的消失消息 TTL：{e}")),
         }
     }
@@ -175,8 +210,9 @@ impl AppState {
 
 #[cfg(test)]
 mod issue653_secret_state_validation {
-    use super::parse_secret_state_fields;
+    use super::{parse_secret_state_fields, secret_configure_apply_decision, AppState};
     use serde_json::json;
+    use std::sync::PoisonError;
 
     #[test]
     fn valid_response_parses_both_fields() {
@@ -196,36 +232,148 @@ mod issue653_secret_state_validation {
         // 缺 enabled
         assert!(parse_secret_state_fields(&json!({"ttl_ms": 1000}), "c").is_err());
         // enabled 类型错误（字符串）
-        assert!(parse_secret_state_fields(
-            &json!({"enabled": "true", "ttl_ms": 1000}),
-            "c"
-        )
-        .is_err());
+        assert!(
+            parse_secret_state_fields(&json!({"enabled": "true", "ttl_ms": 1000}), "c").is_err()
+        );
         // 缺 ttl_ms
         assert!(parse_secret_state_fields(&json!({"enabled": true}), "c").is_err());
         // ttl_ms 负数 / 浮点 / 字符串 / 布尔都不是合法 u64
-        assert!(parse_secret_state_fields(
-            &json!({"enabled": true, "ttl_ms": -1}),
-            "c"
-        )
-        .is_err());
-        assert!(parse_secret_state_fields(
-            &json!({"enabled": true, "ttl_ms": 1.5}),
-            "c"
-        )
-        .is_err());
-        assert!(parse_secret_state_fields(
-            &json!({"enabled": true, "ttl_ms": "1000"}),
-            "c"
-        )
-        .is_err());
-        assert!(parse_secret_state_fields(
-            &json!({"enabled": true, "ttl_ms": true}),
-            "c"
-        )
-        .is_err());
+        assert!(parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": -1}), "c").is_err());
+        assert!(parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": 1.5}), "c").is_err());
+        assert!(
+            parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": "1000"}), "c").is_err()
+        );
+        assert!(parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": true}), "c").is_err());
         // 空对象 / null 同样拒绝，绝不落缓存。
         assert!(parse_secret_state_fields(&json!({}), "c").is_err());
         assert!(parse_secret_state_fields(&json!(null), "c").is_err());
+    }
+
+    /// 项4：secret_configure 响应的纯决策——合法开启/关闭（含 false/0 明确未配置）
+    /// 给出正确的缓存与 purge 决策；畸形/缺字段/类型错误一律 Err。
+    #[test]
+    fn configure_decision_accepts_valid_states_and_rejects_malformed() {
+        let on = secret_configure_apply_decision(&json!({"enabled": true, "ttl_ms": 30000}), "c1")
+            .unwrap();
+        assert!(on.enabled);
+        assert_eq!(on.ttl_ms, 30000);
+        assert!(on.purge, "enabled + ttl>0 应触发过期清理");
+
+        // 服务端明确关闭/未配置：false + 0 是合法状态，不是读取/解析失败。
+        let off =
+            secret_configure_apply_decision(&json!({"enabled": false, "ttl_ms": 0}), "c2").unwrap();
+        assert!(!off.enabled);
+        assert_eq!(off.ttl_ms, 0);
+        assert!(!off.purge);
+
+        for bad in [
+            json!({"enabled": "true", "ttl_ms": 1000}),
+            json!({"enabled": true}),
+            json!({"enabled": true, "ttl_ms": -1}),
+            json!({"enabled": true, "ttl_ms": 1.5}),
+            json!({"enabled": true, "ttl_ms": "1000"}),
+            json!({"enabled": true, "ttl_ms": true}),
+            json!({"ttl_ms": 1000}),
+            json!({}),
+            json!(null),
+        ] {
+            assert!(
+                secret_configure_apply_decision(&bad, "c-bad").is_err(),
+                "malformed configure response must be rejected: {bad}"
+            );
+        }
+    }
+
+    /// 项4：实际 AppState 应用路径——坏响应返回 Err 且绝不写缓存/purge；
+    /// 合法响应（含明确关闭 false/0）才写 secret_convs/secret_ttls。
+    #[test]
+    fn configure_apply_failure_never_writes_cache() {
+        let state = AppState::new("http://127.0.0.1:1");
+        let conv = "c-configure-bad";
+
+        // 先放一个旧缓存值：坏响应不得覆盖它。
+        state.cache_secret_conv(conv, true, 60_000);
+        let bad = json!({"enabled": "yes", "ttl_ms": 1000});
+        let err = state
+            .apply_secret_configure_response(conv, &bad)
+            .unwrap_err();
+        assert!(err.contains("enabled"), "got: {err}");
+        assert_eq!(
+            state
+                .secret_convs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(conv),
+            Some(&true),
+            "failed configure must not overwrite enabled cache"
+        );
+        assert_eq!(
+            state
+                .secret_ttls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(conv),
+            Some(&60_000),
+            "failed configure must not overwrite ttl cache"
+        );
+
+        // 全新会话 + 坏响应：缓存里根本不得出现该会话（失败不写缓存）。
+        let fresh = AppState::new("http://127.0.0.1:1");
+        let fresh_conv = "c-configure-fresh-bad";
+        assert!(fresh
+            .apply_secret_configure_response(fresh_conv, &json!({"enabled": true, "ttl_ms": "x"}))
+            .is_err());
+        assert!(!fresh
+            .secret_convs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(fresh_conv));
+        assert!(!fresh
+            .secret_ttls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(fresh_conv));
+
+        // 合法开启 + TTL：写缓存并走 purge 接线（无本地库时 purge 安全返回 0）。
+        state
+            .apply_secret_configure_response("c-purge", &json!({"enabled": true, "ttl_ms": 30000}))
+            .unwrap();
+        assert_eq!(
+            state
+                .secret_convs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get("c-purge"),
+            Some(&true)
+        );
+        assert_eq!(
+            state
+                .secret_ttls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get("c-purge"),
+            Some(&30000)
+        );
+
+        // 合法明确关闭 false/0：正常缓存为 false/0（与解析失败区分）。
+        state
+            .apply_secret_configure_response(conv, &json!({"enabled": false, "ttl_ms": 0}))
+            .unwrap();
+        assert_eq!(
+            state
+                .secret_convs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(conv),
+            Some(&false)
+        );
+        assert_eq!(
+            state
+                .secret_ttls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(conv),
+            Some(&0)
+        );
     }
 }

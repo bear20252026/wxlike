@@ -1,6 +1,7 @@
 //! 单连接会话：入站泵、控制帧分派、断线收尾与客户端帧编排。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use wxlike_core::types::NO_MSG_ID;
@@ -369,38 +370,51 @@ pub(super) enum ConnRemoval {
     /// 本连接移除后 peers 已空：调用方应做带围栏的最后清理。
     LastConn,
 }
-/// 最后一条连接消失后的用户级清理（issue #653 问题 2）。
+/// 最后一条连接消失后的用户级清理（issue #653 问题 2 / 残余项 1）。
 ///
-/// 围栏：全程持有 `peers` 写锁。进入临界区后先复查 `peers[user]` 仍为空——
-/// `drop_conn_registrations` 释放锁之后新连接可能已经抢注（新 conn id、新世代），
-/// 此时绝不能删新连接的 `user_rate`、也不能解绑它的路由。持锁期间新连接的
-/// `register_peer` 被阻塞，因此"复查为空 → 清本地桶/世代表 → 路由 CAS"对注册
-/// 路径是原子的。
+/// 两阶段，**绝不在持有 `peers` 写锁时跨 RouteTable/Redis I/O**（旧实现持锁
+/// 跨无超时 `clear_route`，Redis 抖动会卡死整个 hub 的连接注册）：
+///
+/// 1. **peers 临界区内只做本地、无 I/O 的原子裁决与摘除**：先复查
+///    `peers[user]` 仍为空——`drop_conn_registrations` 释放锁之后新连接可能已经
+///    抢注（新 conn id、新世代），此时整体放弃，绝不动新连接的 `user_rate` /
+///    世代。复查通过后按固定锁顺序 `peers -> route_generations -> user_rate`
+///    捕获并移除当前路由世代、清掉本地令牌桶。持 peers 写锁期间新连接的
+///    `register_peer` 被阻塞，因此"复查为空 → 捕世代 → 清桶"对注册路径原子。
+/// 2. **释放 peers 写锁后**再异步执行 [`unbind_route`]：`clear_route` 带显式
+///    超时与捕获世代 CAS；若新连接在锁外抢注了新世代，CAS 被拒，不会误删新路由。
 pub(super) async fn cleanup_last_conn(
     state: &Arc<HubState>,
     user_id: &str,
     fallback_generation: u64,
 ) {
-    let peers = state.peers.write().await;
-    if peers.get(user_id).is_some_and(|conns| !conns.is_empty()) {
-        tracing::info!(
-            hub = %state.hub_id,
-            user = %user_id,
-            "release cleanup skipped: a newer connection registered before cleanup"
-        );
-        return;
-    }
-    // 持 peers 锁期间原子捕获当前路由世代（可能是后连设备写入的最新值）并清掉
-    // 本地世代表；新连接的 bind_route 必须等本临界区结束才能写入新世代。
+    // 阶段 1：peers 写锁临界区。锁顺序固定 peers -> route_generations ->
+    // user_rate；全仓没有反向嵌套（route_generations/user_rate 的持锁路径都不
+    // 再取 peers），因此不会 ABBA。临界区内只做内存 HashMap 操作，无网络 I/O。
     let generation = {
-        let mut gens = state.route_generations.write().await;
-        let captured = gens.get(user_id).copied().unwrap_or(fallback_generation);
-        gens.remove(user_id);
-        captured
+        let peers = state.peers.write().await;
+        if peers.get(user_id).is_some_and(|conns| !conns.is_empty()) {
+            tracing::info!(
+                hub = %state.hub_id,
+                user = %user_id,
+                "release cleanup skipped: a newer connection registered before cleanup"
+            );
+            return;
+        }
+        // 持 peers 锁期间原子捕获当前路由世代（可能是后连设备写入的最新值）并清掉
+        // 本地世代表；新连接的 bind_route 必须等本临界区结束才能写入新世代。
+        let generation = {
+            let mut gens = state.route_generations.write().await;
+            let captured = gens.get(user_id).copied().unwrap_or(fallback_generation);
+            gens.remove(user_id);
+            captured
+        };
+        state.user_rate.write().await.remove(user_id);
+        generation
+        // peers / route_generations / user_rate 守卫在此块结束时按逆序释放。
     };
-    state.user_rate.write().await.remove(user_id);
-    // 路由解绑也在 peers 锁内完成：支持世代的表走 CAS；不支持世代的旧表
-    // fail-safe（见 [`unbind_route`]），绝不做无条件非 CAS `unbind_user`。
+    // 阶段 2：peers 写锁已释放，路由解绑走网络 I/O（Redis/RouteTable），绝不跨
+    // peers 锁；世代 CAS 负责拦截锁外抢注的新连接（见 [`unbind_route`]）。
     unbind_route(state, user_id, generation).await;
 }
 /// 摘掉这条连接的各种登记，返回"该用户是否还有别的连接"。
@@ -449,6 +463,12 @@ async fn release_inflight(state: &Arc<HubState>, user_id: &str, conn_id: ConnId)
     }
     tracing::info!(hub = %state.hub_id, user = %user_id, conn = %conn_id, count = owed.len(), "unacked writes requeued");
 }
+/// `clear_route` 跨 Redis/RouteTable 网络 I/O 的显式超时（issue #653 残余项 1）。
+/// 无超时的 Redis 抖动会让断连收尾任务永久挂起（旧实现还占着全局 peers 写锁，
+/// 会卡死整个 hub 的连接注册）。2s 覆盖正常 CAS 往返；超时后显式告警并放弃本次
+/// 解绑，路由行由下次 bind 覆盖或租约 TTL 回收，绝不 panic / 静默。
+pub(super) const CLEAR_ROUTE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// 用户最后一条连接消失后解绑路由。
 async fn unbind_route(state: &Arc<HubState>, user_id: &str, generation: u64) {
     if generation == 0 {
@@ -465,20 +485,35 @@ async fn unbind_route(state: &Arc<HubState>, user_id: &str, generation: u64) {
         return;
     }
     // compare-and-clear：别的连接已经接手时，clear_route 返回 false，这里什么都不做。
-    match state
-        .router
-        .routes
-        .clear_route(user_id, &state.hub_id, generation)
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => {
+    // 必须带超时：Redis/RouteTable 卡死时不能把断连收尾无限拖住（旧实现还持着
+    // peers 写锁，会卡死整个 hub）。超时显式告警，不 panic、不静默吞掉。
+    let cleared = tokio::time::timeout(
+        CLEAR_ROUTE_TIMEOUT,
+        state
+            .router
+            .routes
+            .clear_route(user_id, &state.hub_id, generation),
+    )
+    .await;
+    match cleared {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
             tracing::info!(hub = %state.hub_id, user = %user_id, "stale route unlink refused: a newer generation holds it");
         }
-        Err(err) => {
+        Ok(Err(err)) => {
             // 断连收尾没有可失败的调用方（连接已在关闭），但错误必须显式记录，
             // 不能用 unwrap_or(false) 把 I/O 错误伪装成"CAS 拒绝"。
             eprintln!("[mq-hub] clear route {user_id} failed: {err:#}");
+        }
+        Err(elapsed) => {
+            tracing::warn!(
+                hub = %state.hub_id,
+                user = %user_id,
+                generation,
+                timeout_ms = CLEAR_ROUTE_TIMEOUT.as_millis() as u64,
+                elapsed = ?elapsed,
+                "clear_route timed out; abandoning this stale unlink (route row left for next bind/lease TTL)"
+            );
         }
     }
 }

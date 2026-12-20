@@ -1,5 +1,6 @@
 //! 不进 uniffi 绑定的内部动作：HTTP、凭据、队列状态、发送与缓存读取。
 
+use super::refresh::SessionMutation;
 use super::*;
 
 /// 不进绑定的内部动作：拼 HTTP、读凭据、写队列状态。
@@ -58,9 +59,19 @@ impl WxlikeClient {
             .clone()
     }
 
-    pub(super) fn set_my_id(&self, user_id: &str) -> Result<(), WxlikeError> {
+    /// 仅更新进程内 my_id 内存槽（**不写盘**）。登录/登出提交在 `refresh.gate` 临界区内
+    /// 统一写内存；SQLite meta 由 [`WxlikeClient::commit_session_change`] 在同一临界区内
+    /// 持久化，避免跨入口交错导致 DB 与内存不一致。
+    pub(super) fn set_my_id_memory(&self, user_id: &str) {
         *self.my_id.lock().unwrap_or_else(PoisonError::into_inner) = user_id.to_string();
+    }
+
+    /// 持久化并提交 my_id：**先写 SQLite meta，成功后再写内存槽**，避免落盘失败时
+    /// 内存已半写（部分失败）。调用方须已在 `refresh.gate` 临界区内（connect 身份复核），
+    /// 或本身就是会话变更状态机的一部分；本方法不重复加 gate。
+    pub(super) fn set_my_id(&self, user_id: &str) -> Result<(), WxlikeError> {
         self.cache.set_meta("user_id", user_id)?;
+        self.set_my_id_memory(user_id);
         Ok(())
     }
 
@@ -119,23 +130,25 @@ impl WxlikeClient {
                 "{path} 回来的凭据不完整或不可用（user_id / token 缺一个）"
             )));
         }
-        self.set_token_memory(Some(token.to_string()));
-        self.set_my_id(user_id)?;
-        // issue #514 P0-2：token / refresh_token / expires_at 只留内存字段，
-        // 绝不写进未加密 SQLite；壳侧登录成功后经 session_* 访问器取走并加密落盘。
-        self.set_refresh_token_memory(if refresh_token.is_empty() {
-            None
-        } else {
-            Some(refresh_token)
-        });
         // 密码/注册 auth_reply 当前不回 expires_at；best-effort 捕获进内存，缺失时壳侧按未知过期处理。
         let expires_at = reply["expires_at"].as_i64().unwrap_or(0);
-        self.set_expires_at_memory(if expires_at > 0 {
-            Some(expires_at)
-        } else {
-            None
-        });
-        self.set_online(true);
+        // 统一状态机：refresh.gate 临界区内 epoch+1、中止在途 refresh、原子完成
+        // user_id SQLite 持久化 + access/refresh/expires/my_id 内存写并置在线；
+        // 整个提交与登出/清除互斥，杜绝交错半提交。issue #514 P0-2：凭证只留内存，不写 SQLite。
+        self.commit_session_change(SessionMutation::Login {
+            access: token.to_string(),
+            refresh: if refresh_token.is_empty() {
+                None
+            } else {
+                Some(refresh_token)
+            },
+            expires_at_ms: if expires_at > 0 {
+                Some(expires_at)
+            } else {
+                None
+            },
+            user_id: Some(user_id.to_string()),
+        })?;
         Ok(SessionInfo {
             user_id: user_id.to_string(),
             server: self.base.clone(),

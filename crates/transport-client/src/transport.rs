@@ -109,72 +109,73 @@ fn poison<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// 跨进程锁文件的重试间隔与最长等待（仅用 std `create_new` 原子建文件，无新依赖）。
+/// 跨进程文件锁的重试间隔与最长等待（仅用 std 稳定文件锁 API，无新依赖）。
 const PIN_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const PIN_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 锁文件守卫：文件存在即持锁（`create_new` 原子创建），drop 时删除。
+/// 锁文件守卫：持有打开的 [`std::fs::File`] 作为 OS 文件锁句柄，锁在 guard
+/// 存活期间保持；drop 时关闭句柄，OS 自动释放（进程崩溃也由内核回收）。
 ///
-/// 锁语义基于文件存在而非 `flock`：崩溃残留的锁文件会让后来者在超时后
-/// fail-closed（不静默绕过），符合钉扎存储「宁可拒绝写入也不覆盖」的要求。
+/// 锁语义基于 OS 文件锁（`File::try_lock`，Unix `flock` / Windows `LockFileEx`），
+/// 而非文件存在性：崩溃残留的锁文件不会阻止新进程获取。锁文件长期保留、drop 时
+/// **不删除**——删除后、新进程 open 前存在 inode 竞争窗口，且残留文件本身无害
+/// （issue #653 项2）。
 #[derive(Debug)]
 struct PinFileLock {
+    file: std::fs::File,
     path: PathBuf,
+}
+
+impl PinFileLock {
+    fn new(file: std::fs::File, path: PathBuf) -> Self {
+        Self { file, path }
+    }
 }
 
 impl Drop for PinFileLock {
     fn drop(&mut self) {
-        // 锁文件仅由本守卫 create_new 成功后持有；删除是释放动作，失败只记录不 panic。
-        if let Err(e) = std::fs::remove_file(&self.path) {
+        // 显式解锁是 best-effort：File 关闭时 OS 同样会释放锁；解锁失败只记录，
+        // 不 panic、不掩盖。锁文件不删除（见结构体文档的 inode 竞争说明）。
+        if let Err(e) = self.file.unlock() {
             eprintln!(
-                "[tofu] failed to remove pin lock {}: {e}",
+                "[tofu] failed to release pin lock {}: {e}",
                 self.path.display()
             );
         }
     }
 }
 
-/// 以 `create_new` 原子创建锁文件；锁语义基于文件存在，句柄立即关闭
-/// （Windows 上保持打开会阻止删除）。
-fn try_create_pin_lock(lock_path: &Path) -> std::io::Result<()> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(lock_path)?;
-    drop(file);
-    Ok(())
-}
-
-/// 锁已被占用时的等待：超过 `timeout` 返回 `TimedOut`，否则休眠一个重试间隔。
-fn wait_for_pin_lock(lock_path: &Path, start: Instant, timeout: Duration) -> std::io::Result<()> {
-    if start.elapsed() >= timeout {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "timed out after {}s waiting for pin store lock {}",
-                timeout.as_secs(),
-                lock_path.display()
-            ),
-        ));
-    }
-    std::thread::sleep(PIN_LOCK_RETRY_INTERVAL);
-    Ok(())
-}
-
-/// 以 `create_new` 原子创建锁文件；已存在则按固定间隔重试，超时返回错误。
+/// 打开（不存在则创建，不截断）锁文件并以 `try_lock` 非阻塞尝试获取 OS 排他锁。
+/// 已被占用（`WouldBlock`）时按固定间隔重试，超过 `timeout` 返回 `TimedOut`；
+/// 打开/加锁的其他 IO 错误显式传播，绝不吞错。
 fn acquire_pin_lock(lock_path: &Path, timeout: Duration) -> std::io::Result<PinFileLock> {
     let start = Instant::now();
+    // 锁文件长期存在：create(true) 但不 truncate，保留可能写入的诊断内容。
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
     loop {
-        match try_create_pin_lock(lock_path) {
-            Ok(()) => {
-                return Ok(PinFileLock {
-                    path: lock_path.to_path_buf(),
-                })
+        // `File::try_lock` 返回 `Result<(), std::fs::TryLockError>`（非 io::Result）：
+        // 占用是独立的 `WouldBlock` 变体，其余 IO 错误在 `Error(io::Error)` 中显式传播。
+        match file.try_lock() {
+            Ok(()) => return Ok(PinFileLock::new(file, lock_path.to_path_buf())),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if start.elapsed() >= timeout {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "timed out after {}s waiting for pin store lock {}",
+                            timeout.as_secs(),
+                            lock_path.display()
+                        ),
+                    ));
+                }
+                std::thread::sleep(PIN_LOCK_RETRY_INTERVAL);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                wait_for_pin_lock(lock_path, start, timeout)?;
-            }
-            Err(e) => return Err(e),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
     }
 }
@@ -761,7 +762,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// 锁文件被占用且超时后必须 fail-closed，而不是无锁写入。
+    /// 锁被另一真实 OS 句柄持有时，超时后必须 fail-closed，而不是无锁写入。
     #[test]
     fn write_atomic_lock_timeout_fails_closed() {
         let path = temp_pin_path("locktimeout");
@@ -769,13 +770,21 @@ mod tests {
             "{}.lock",
             path.file_name().unwrap().to_string_lossy()
         ));
-        std::fs::File::create(&lock_path).unwrap();
+        // 真实持有 OS 排他锁（仅创建空文件在新语义下不构成占用），模拟另一进程持锁写入。
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        holder.lock().unwrap();
 
         let pins = HashMap::from([("k".to_string(), "fp".to_string())]);
         let err = TofuPins::write_atomic_with_lock_timeout(
             &path,
             &pins,
-            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(100),
         )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
@@ -784,21 +793,70 @@ mod tests {
             "timed-out write must not create the pin store"
         );
 
+        holder.unlock().unwrap();
+        drop(holder);
         let _ = std::fs::remove_file(&lock_path);
         let _ = std::fs::remove_file(&path);
     }
 
-    /// 跨进程锁原语：持锁期间第二个获取者超时失败；释放后可重新获取。
+    /// 项2(a)：崩溃恢复——锁文件残留旧 PID/陈旧内容但无 OS 锁时，
+    /// 新进程必须能正常获取/释放，不能被文件存在性永久卡住。
     #[test]
-    fn pin_lock_is_mutually_exclusive_and_released_on_drop() {
-        let lock_path = temp_pin_path("lockmutex");
-        let first = acquire_pin_lock(&lock_path, std::time::Duration::from_secs(1)).unwrap();
-        let err = acquire_pin_lock(&lock_path, std::time::Duration::from_millis(50)).unwrap_err();
+    fn stale_lock_file_without_os_lock_is_acquired_after_crash() {
+        let lock_path = temp_pin_path("stale");
+        std::fs::write(
+            &lock_path,
+            b"pid=999999 stale lock left by a crashed process\n",
+        )
+        .unwrap();
+        let lock = acquire_pin_lock(&lock_path, std::time::Duration::from_secs(1)).unwrap();
+        drop(lock);
+        // 释放后再次获取也成功（guard drop 已释放 OS 锁）。
+        let again = acquire_pin_lock(&lock_path, std::time::Duration::from_secs(1)).unwrap();
+        drop(again);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    /// 项2(b)：另一 File 句柄真实持锁时，当前获取必须在注入的短超时内
+    /// TimedOut/失败，而不是被陈旧文件内容骗过或无限阻塞。
+    #[test]
+    fn held_os_lock_blocks_second_acquirer_with_short_timeout() {
+        let lock_path = temp_pin_path("held");
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        holder.lock().unwrap();
+
+        let start = std::time::Instant::now();
+        let err = acquire_pin_lock(&lock_path, std::time::Duration::from_millis(100)).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            start.elapsed() >= std::time::Duration::from_millis(100),
+            "must wait for the injected timeout before failing"
+        );
+
+        holder.unlock().unwrap();
+        drop(holder);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    /// 项2(c)：PinFileLock drop 后 OS 锁释放，可立即再次获取；
+    /// 锁文件保留在磁盘上（不删除，避免 inode 竞争）。
+    #[test]
+    fn pin_lock_reacquirable_after_guard_drop() {
+        let lock_path = temp_pin_path("reacquire");
+        let first = acquire_pin_lock(&lock_path, std::time::Duration::from_secs(1)).unwrap();
         drop(first);
         let second = acquire_pin_lock(&lock_path, std::time::Duration::from_secs(1)).unwrap();
         drop(second);
-        assert!(!lock_path.exists(), "guard drop must remove the lock file");
+        assert!(
+            lock_path.exists(),
+            "lock file is kept on disk; the OS lock is what matters"
+        );
         let _ = std::fs::remove_file(&lock_path);
     }
 }
