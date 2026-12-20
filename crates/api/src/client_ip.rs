@@ -19,7 +19,6 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::FromRequestParts;
-use axum::http::header::X_FORWARDED_FOR;
 use axum::http::request::Parts;
 use axum::http::HeaderMap;
 
@@ -229,7 +228,7 @@ pub fn resolve_client_ip(
 
     // 命中受信代理：只锚定最右非空段（受信代理追加的真实客户端）。
     if let Some(xff) = headers
-        .get(X_FORWARDED_FOR)
+        .get("x-forwarded-for")
         .and_then(|value| value.to_str().ok())
     {
         if let Some(last) = xff

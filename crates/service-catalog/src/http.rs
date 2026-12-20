@@ -32,9 +32,9 @@ use crate::error::{ServiceError, ServiceErrorCode as Code};
 use crate::order::{CreateOrderRequest, Order, OrderService, OrderState};
 use crate::quote::Quote;
 
+use wxlike_api::{Audience as ApiAudience, AuthError};
 /// 会话解析端口由组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；测试注入 fixture。
 pub use wxlike_api::{FnResolver, SessionResolver};
-use wxlike_api::{AuthError, Audience as ApiAudience};
 
 pub struct AppState {
     pub catalog: Arc<Catalog>,

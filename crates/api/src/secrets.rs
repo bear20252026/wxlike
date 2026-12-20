@@ -114,7 +114,8 @@ impl AppSecrets {
 
         let mut values = Vec::with_capacity(REQUIRED.len());
         for (key, min_bytes) in REQUIRED {
-            let trimmed = get(key)
+            let raw = get(key);
+            let trimmed = raw
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty());

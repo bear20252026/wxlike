@@ -263,7 +263,10 @@ async fn resolver_backend_error_is_503_not_401_and_no_detail_leak() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_ne!(status, StatusCode::UNAUTHORIZED);
     assert!(
-        !body["error"].as_str().unwrap_or_default().contains("sqlite"),
+        !body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("sqlite"),
         "不得回显后端内部错误：{body}"
     );
 }
