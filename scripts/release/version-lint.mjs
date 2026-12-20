@@ -19,7 +19,7 @@
 //      本进程内直接完成源值校验，覆盖等价且不再有重复进程。
 //
 // Rust 版本源（cargo_metadata 类型）：
-//   通过 `cargo metadata --format-version 1 --locked --offline
+//   通过 `cargo metadata --format-version 1 --locked
 //   --manifest-path <manifest>` 读取官方 JSON 中的 package 版本，不再用正则解析
 //   Cargo.toml。注意：不能加 --no-deps —— 实测 --no-deps 会让 --locked 跳过
 //   Cargo.lock 闭合校验（Cargo.toml 版本漂移时仍 exit 0）；去掉 --no-deps 后
@@ -156,7 +156,8 @@ function resolveCargoBinary() {
 }
 
 // 用官方 cargo metadata JSON 读取指定 package 版本；任何失败都返回 ok:false。
-// 静态只读：--locked 校验锁闭合、--offline 不触网；不运行 cargo build/check/test。
+// 静态只读：--locked 校验锁闭合且不改 Cargo.lock；不运行 cargo build/check/test。
+// 不加 --offline：CI 冷缓存没有 crates.io index 时会误报依赖缺失；联网仅为 metadata 解析。
 function readCargoPackageVersion(root, source) {
   const manifestRel = source.file; // 约定为 manifest 相对路径，如 ui/src-tauri/Cargo.toml
   const manifestAbs = path.join(root, manifestRel);
@@ -174,7 +175,6 @@ function readCargoPackageVersion(root, source) {
     "--format-version",
     "1",
     "--locked",
-    "--offline",
     "--manifest-path",
     manifestAbs,
   ];

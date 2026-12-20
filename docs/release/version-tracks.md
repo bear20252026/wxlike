@@ -5,7 +5,7 @@
 > `bash scripts/release/version-lint.sh`（实现：`scripts/release/version-lint.mjs`）：
 > 它在同一进程内合并了原 `check-version-convergence.py` 的结构/策略守卫与源值校验
 > （desktop 五源、android 分轨、flutter-legacy 盘点、分轨文档），并通过
-> `cargo metadata --format-version 1 --locked --offline` 读取 Rust 壳版本、校验 Cargo.lock 闭合。
+> `cargo metadata --format-version 1 --locked` 读取 Rust 壳版本、校验 Cargo.lock 闭合（不加 `--offline`，以兼容 CI 冷缓存）。
 > 旧 `python3 scripts/release/check-version-convergence.py` 已删除（#681 第 2 项之 3）。
 
 ## 1. 三条版本轨
@@ -70,7 +70,7 @@ bash scripts/release/version-lint.sh --json   # 机器可读报告（ok / source
 
 - **源值校验**：`regex` / `contains` / `file_exists` / `cargo_metadata` 四类 source；
   Rust 壳 `ui/src-tauri` 不再用正则解析 `Cargo.toml`，改为
-  `cargo metadata --format-version 1 --locked --offline --manifest-path ui/src-tauri/Cargo.toml`
+  `cargo metadata --format-version 1 --locked --manifest-path ui/src-tauri/Cargo.toml`
   读取官方 JSON 的 `wxlike-ui` 版本；`--locked` 校验 `Cargo.lock` 闭合
   （注意不能加 `--no-deps`，否则 `--locked` 不拦截根包版本与 lock 的漂移）。
   cargo 缺失、命令失败、JSON 解析失败、包缺失、锁不闭合均显式 FAIL，不静默跳过。

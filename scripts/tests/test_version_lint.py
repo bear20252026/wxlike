@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""#681 第 2 项之 3：合并入口 ``scripts/release/version-lint.mjs`` 的离线单测。
+"""#681 第 2 项之 3：合并入口 ``scripts/release/version-lint.mjs`` 的单测。
 
 ``version-lint.mjs`` 是 release 版本校验的唯一入口（源值校验 + 原
 check-version-convergence.py 的结构/策略检查）。本测试覆盖：
 
-1. 真实仓库干净运行 exit 0（node + cargo 可用时；cargo metadata 走 --offline）；
+1. 真实仓库干净运行 exit 0（node + cargo 可用时；cargo metadata 走 --locked）；
 2. 临时 fixture 干净运行 exit 0（假 cargo 脚本，零网络、零真实 Rust 工具链）；
 3. 结构缺项失败：删除 desktop 必需 source id、android enforce=false、缺分轨文档；
 4. 版本漂移失败（VERSION 与源值不一致）；
@@ -12,9 +12,10 @@ check-version-convergence.py 的结构/策略检查）。本测试覆盖：
 6. ``--json`` 报告在通过/失败时均可解析且字段完整；
 7. disabled 平台（flutter-legacy）源文件缺失只 WARN，不令 exit 非零。
 
-CI 注意：``audit-python`` job 只装 Python、不装 node/cargo，因此整个 TestCase
-在找不到 node 时 ``skipTest``；fixture 用例通过假 cargo 脚本运行，不依赖真实 cargo。
-本地（有 node）运行：
+环境注意：若找不到 node 则整个 TestCase ``skipTest``；fixture 用例通过假 cargo
+脚本运行，不依赖真实 cargo/网络。真实仓库用例需要 cargo，且不加 ``--offline``，
+以便在 CI 冷缓存时允许 cargo 解析 crates.io index（``--locked`` 仍保证不改锁文件）。
+本地/CI 有 node 时运行：
 
     python3 -m unittest scripts.tests.test_version_lint -v
 """
@@ -33,7 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MJS = REPO_ROOT / "scripts" / "release" / "version-lint.mjs"
 NODE = shutil.which("node")
 
-# 假 cargo：模拟 `cargo metadata --format-version 1 --locked --offline` 的关键行为。
+# 假 cargo：模拟 `cargo metadata --format-version 1 --locked ...` 的关键行为。
 FAKE_CARGO = """#!/usr/bin/env python3
 import json, os, sys
 if os.environ.get("FAKE_CARGO_LOCK_FAIL") == "1":
