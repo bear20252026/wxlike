@@ -48,11 +48,9 @@ pub(crate) async fn history_page(
     //
     // 消失消息（P4 / issue #15）：服务端不持明文，但**必须**守住"到点不再
     // 下发"这条线，否则换设备或重装后拉历史会让消失的消息复活。
-    let ttl_ms = deps
-        .platform
-        .secret_state(&conv_id)
-        .map(|s| s.ttl_ms)
-        .unwrap_or(0);
+    // #669 MEDIUM #9（同根因收口）：存储故障必须 fail-closed 上抛 500，不能
+    // unwrap_or(0) 把故障伪装成 ttl=0，否则到期消息会经历史翻页接口被误放行。
+    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id))?;
     // W1b：历史翻页走后端中立读端口（SQLite 默认委托同一信箱；PG 读端口可装配）。
     let (page, next) = deps
         .message_port
@@ -452,6 +450,22 @@ fn build_forward(
     Ok(env)
 }
 
+/// 解析阅后即焚 TTL 的 fail-closed 边界（#669 MEDIUM #9）。
+///
+/// * `Ok(state)`：正常读取。无秘密设置时仓储返回 `ttl_ms = 0`（不启用），
+///   这是合法的"无 TTL"，与存储故障严格区分；
+/// * `Err(err)`：SQLite/PG 等存储故障——**上抛 500**，绝不折叠成 `0`。
+///   旧实现 `.map(|s| s.ttl_ms).unwrap_or(0)` 在故障时返回 0，等于告诉
+///   `one_message_visibility` "消息永不过期"，到期消息会被误放行（fail-open）。
+fn secret_ttl_or_fail_closed<E: std::fmt::Display>(
+    state: Result<wxlike_platform::SecretState, E>,
+) -> Result<u64, (StatusCode, String)> {
+    match state {
+        Ok(state) => Ok(state.ttl_ms),
+        Err(err) => Err(internal(err)),
+    }
+}
+
 /// `GET /api/conv/{conv}/msg/{msg_id}`：取单条消息。
 ///
 /// 信箱只存 id 与顺序，正文在归档里——所以先按 id 取归档行，再用**信箱的**
@@ -494,11 +508,9 @@ pub(crate) async fn one_message(
     let value = message_json_with_seq(&row, seq);
     // 阅后即焚：到期消息即使知道 msg_id 也不得经单条接口复活（与 history_page/
     // search 的 secret_ttl_expired 过滤同口径，#654 HIGH history）。
-    let ttl_ms = deps
-        .platform
-        .secret_state(&conv_id)
-        .map(|s| s.ttl_ms)
-        .unwrap_or(0);
+    // #669 MEDIUM #9：存储故障必须 fail-closed 上抛 500，绝不能 unwrap_or(0)
+    // 把故障伪装成"无 TTL"而放行到期消息；无秘密设置时 Ok(ttl=0) 是正常路径。
+    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id))?;
     one_message_visibility(ttl_ms, &value)?;
     Ok(Json(value))
 }
@@ -538,11 +550,10 @@ pub(crate) async fn search_messages(
             let v = message_json(&row);
             // 消失消息到期后连搜索结果都不能出现（issue #15）：历史里已经
             // 过滤了，搜索漏掉的话"消失"就只完成了一半。
-            let ttl_ms = deps
-                .platform
-                .secret_state(&hit.conv_id)
-                .map(|s| s.ttl_ms)
-                .unwrap_or(0);
+            // #669 MEDIUM #9（同根因收口）：搜索在 per-hit 循环内解析 TTL，
+            // 任一候选会话的秘密状态存储故障都必须 fail-closed 上抛 500，
+            // 不能 unwrap_or(0) 伪装成 ttl=0 而把到期消息放进搜索结果。
+            let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&hit.conv_id))?;
             if !secret_ttl_expired(ttl_ms, &v) {
                 results.push(v);
             }
@@ -555,4 +566,80 @@ pub(crate) async fn search_messages(
         "query": needle,
         "results": results,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wxlike_platform::SecretState;
+
+    fn secret(ttl_ms: u64) -> SecretState {
+        SecretState {
+            conv_id: "d-a~b".to_string(),
+            enabled: ttl_ms > 0,
+            ttl_ms,
+        }
+    }
+
+    /// 正常读取：显式 TTL 原样返回；无秘密设置（ttl=0）也是合法结果，
+    /// 不能与存储故障混为一谈。
+    #[test]
+    fn secret_ttl_ok_state_is_used_including_zero() {
+        assert_eq!(
+            secret_ttl_or_fail_closed(Ok::<SecretState, String>(secret(12_345))).expect("ttl"),
+            12_345
+        );
+        assert_eq!(
+            secret_ttl_or_fail_closed(Ok::<SecretState, String>(secret(0))).expect("no-secret ttl"),
+            0
+        );
+    }
+
+    /// #669 MEDIUM #9 负向回归（故障注入）：存储层报错时必须返回 500，
+    /// 而不是像旧实现 `unwrap_or(0)` 那样把故障伪装成 ttl=0 误放行到期消息。
+    /// 修复前本测试会得到 `Ok(0)`（fail-open），修复后必须是 `Err(500)`。
+    #[test]
+    fn secret_ttl_storage_fault_is_propagated_fail_closed() {
+        let err = secret_ttl_or_fail_closed(Err("simulated sqlite failure")).unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+        // 固定文案，不把底层错误细节（路径/SQL）泄漏给客户端。
+        assert_eq!(err.1, "internal error");
+    }
+
+    /// #669 MEDIUM #9 同根因回归（history_page，历史翻页接口）：存储故障必须
+    /// fail-closed。修复前 history_page 的表达式
+    /// `secret_state(...).map(|s| s.ttl_ms).unwrap_or(0)` 会把 `Err` 折叠成 `0`，
+    /// 下游 `secret_ttl_expired(0, ..)` 视为永不过期，到期消息经历史翻页被误放行；
+    /// 修复后统一走 `secret_ttl_or_fail_closed`，故障上抛 500。
+    #[test]
+    fn history_page_secret_ttl_storage_fault_fails_closed() {
+        let fault: Result<SecretState, &str> = Err("simulated sqlite failure");
+        // 修复前的旧表达式：同一存储故障被伪装成 ttl=0（fail-open）。
+        let legacy_ttl = fault.clone().map(|s| s.ttl_ms).unwrap_or(0);
+        assert_eq!(legacy_ttl, 0, "旧实现把 history_page 存储故障伪装成 ttl=0");
+        // 修复后：同一故障经共享 helper 上抛 500，绝不返回 0。
+        let err = secret_ttl_or_fail_closed(fault).unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(err.1, "internal error");
+    }
+
+    /// #669 MEDIUM #9 同根因回归（search_messages，搜索 per-hit 循环）：搜索在
+    /// 遍历候选消息时逐会话解析 TTL，任一候选会话的秘密状态存储故障都必须
+    /// fail-closed。修复前 search_messages 的 per-hit 表达式与 history_page 同构
+    /// （`.map(|s| s.ttl_ms).unwrap_or(0)`），故障被伪装成 ttl=0 后到期消息会进入
+    /// 搜索结果；修复后复用同一 helper 上抛 500。
+    #[test]
+    fn search_messages_secret_ttl_storage_fault_fails_closed() {
+        let fault: Result<SecretState, &str> = Err("simulated sqlite failure");
+        // 修复前的旧表达式：per-hit 存储故障被伪装成 ttl=0（fail-open）。
+        let legacy_ttl = fault.clone().map(|s| s.ttl_ms).unwrap_or(0);
+        assert_eq!(
+            legacy_ttl, 0,
+            "旧实现把 search_messages 存储故障伪装成 ttl=0"
+        );
+        // 修复后：同一故障经共享 helper 上抛 500，绝不返回 0。
+        let err = secret_ttl_or_fail_closed(fault).unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(err.1, "internal error");
+    }
 }

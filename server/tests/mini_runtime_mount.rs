@@ -380,6 +380,38 @@ async fn launch_runs_the_real_container_host_and_is_idempotent() {
     assert_ne!(second["session_id"], first["session_id"]);
 }
 
+/// #669 MEDIUM #16 端到端回归：死循环 guest 脚本必须在执行期被 Boa 迭代上限
+/// 中断并经宿主预算映射为 403，而不是挂起请求/拖垮 server（修复前仅事后计时，
+/// 且旧引擎无执行期硬预算接线）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn launch_rejects_infinite_loop_guest_script_with_403() {
+    let fx = build_signed_fixture(APP_ID, "死循环页", "while (true) { let x = 1; }");
+    let (_plat, app) = merged_app(Some(fx.trust_path.clone()));
+    let token = register(&app, "mini-rt-loop").await;
+
+    let (status, body) = send(
+        &app,
+        request(
+            "POST",
+            "/api/mini/launch",
+            Some(&token),
+            Some(json!({
+                "package_hex": fx.blob_hex,
+                "key_id": fx.key_id,
+                "sig": fx.sig_hex,
+                "target": "desktop",
+                "payload": "{}",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("budget"),
+        "死循环必须被预算闸拒绝：{body}"
+    );
+}
+
 /// #654 HIGH 5：未带签名材料的 launch 必须在验签/执行前被 400 拒绝
 /// （即使配了根信任，也不允许无 key_id/sig 直接执行）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

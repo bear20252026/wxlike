@@ -101,6 +101,57 @@ fn wasm_policy_is_target_and_allowlist_driven() {
 }
 
 #[test]
+fn deep_recursion_is_rejected_and_host_stays_usable() {
+    let mut host = MiniHost::launch_default(DeviceTarget::Desktop, "com.wxlike.rec").unwrap();
+    let err = host
+        .run(&page("function f(){ return f(); } f();"), "{}")
+        .unwrap_err();
+    assert!(
+        matches!(err, HostError::Guest(_)),
+        "deep recursion: {err:?}"
+    );
+    assert_eq!(host.state(), HostState::Running, "guest 错误不应终止宿主");
+    // 宿主未被拖垮：后续正常页面仍可运行。
+    let ok = host
+        .run(
+            &page(
+                "globalThis.onLoad = function(){ wxhost.setTitle('ok'); }; \
+                 globalThis.onShow = function(){};",
+            ),
+            "{}",
+        )
+        .unwrap();
+    assert_eq!(ok, "ok");
+}
+
+#[test]
+fn bridge_call_budget_terminates_host_during_execution() {
+    let mut limits = BudgetLimits::desktop();
+    limits.bridge_calls = 2;
+    let mut host = MiniHost::launch(DeviceTarget::Desktop, "com.wxlike.bridge", limits).unwrap();
+    let err = host
+        .run(
+            &page("for (let i = 0; i < 100; i++) { wxhost.log(i); }"),
+            "{}",
+        )
+        .unwrap_err();
+    assert_eq!(err, HostError::BudgetExceeded("bridge calls"));
+    assert_eq!(host.state(), HostState::Terminated);
+}
+
+#[test]
+fn payload_bytes_count_toward_memory_reserve() {
+    let mut limits = BudgetLimits::desktop();
+    limits.memory_bytes = 16;
+    let mut host = MiniHost::launch(DeviceTarget::Desktop, "com.wxlike.payload", limits).unwrap();
+    // 页面脚本很小，但 payload 远超 16 字节：执行前 memory 拒绝，不进入 JS 引擎。
+    let payload = "y".repeat(1024);
+    let err = host.run(&page("wxhost.log('x');"), &payload).unwrap_err();
+    assert_eq!(err, HostError::BudgetExceeded("memory"));
+    assert_eq!(host.state(), HostState::Terminated);
+}
+
+#[test]
 fn profiles_keep_each_target_isolated() {
     let desktop = MiniHost::launch_default(DeviceTarget::Desktop, "app.one").unwrap();
     let web = MiniHost::launch_default(DeviceTarget::Web, "app.one").unwrap();

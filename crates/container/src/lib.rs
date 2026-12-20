@@ -12,7 +12,7 @@ pub mod package;
 use anyhow::Context as _;
 use wxlike_dpage::Page;
 
-pub use engine::BoaEngine;
+pub use engine::{BoaEngine, EngineLimits};
 
 pub struct Container {
     engine: BoaEngine,
@@ -32,6 +32,17 @@ impl Container {
         storage: std::collections::BTreeMap<String, String>,
     ) -> anyhow::Result<Self> {
         let engine = BoaEngine::with_seed_storage(storage);
+        Ok(Self { engine, page })
+    }
+
+    /// Load a page with restored storage and explicit engine budgets
+    /// (loop/recursion/stack/source/output/bridge-call caps, #669 MEDIUM #16).
+    pub fn load_with_limits(
+        page: Page,
+        storage: std::collections::BTreeMap<String, String>,
+        limits: EngineLimits,
+    ) -> anyhow::Result<Self> {
+        let engine = BoaEngine::with_seed_storage_and_limits(storage, limits);
         Ok(Self { engine, page })
     }
 

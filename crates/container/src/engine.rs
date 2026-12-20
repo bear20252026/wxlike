@@ -53,6 +53,8 @@ pub struct BoaEngine {
     /// 桥安装失败时保留原因，后续 `eval`/`call_global` fail-closed；
     /// 构造器不 panic，让调用方能按普通页面错误处理。
     bridge_error: Option<String>,
+    /// 本次执行的引擎级预算（源码/输出/桥调用等）。
+    limits: EngineLimits,
 }
 
 impl Drop for BoaEngine {
@@ -86,6 +88,49 @@ pub const MAX_TITLE_BYTES: usize = 1024;
 pub const RECURSION_LIMIT: usize = 512;
 /// 显式 VM 栈大小上限（Boa 默认 10k，显式设置以防默认值漂移）。
 pub const STACK_SIZE_LIMIT: usize = 10_000;
+/// eval 源码字节上限：解析前 fail-closed，防止超大源码直接喂给解析器。
+pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+/// eval/call_global 返回字符串字节上限：结果落宿主前 fail-closed。
+pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// 桥调用预算超限时 native 抛出的稳定错误标记；宿主据此映射为
+/// `HostError::BudgetExceeded("bridge calls")`（#669 MEDIUM #16）。
+pub const BRIDGE_BUDGET_ERROR_MARKER: &str = "bridge call budget exceeded";
+
+/// 单次 guest 执行的引擎级硬边界（#669 MEDIUM #16）。
+///
+/// Boa 0.20 的 `RuntimeLimits` 只覆盖 loop/recursion/stack，**没有堆分配器钩子**；
+/// 因此这里在 Boa 执行期预算之外，再叠加源码/输出字节上限与 wxhost 桥调用预算，
+/// 形成可验证的"有界执行"上界。真正的全局分配器级 guest 堆限额在依赖冻结下无法
+/// 实现（不新增依赖、Boa 不暴露 allocator 钩子），残余风险与替代上界见 issue 报告。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineLimits {
+    /// Boa 循环迭代上限（执行期中断，非事后检查）。
+    pub loop_iterations: u64,
+    /// Boa 递归调用深度上限。
+    pub recursion: usize,
+    /// Boa 调用栈长度上限。
+    pub stack: usize,
+    /// eval 源码字节上限（解析前拒绝）。
+    pub max_source_bytes: usize,
+    /// eval/call_global 返回字符串字节上限（落宿主前拒绝）。
+    pub max_output_bytes: usize,
+    /// wxhost 桥调用次数硬上限；`None` 表示不限制。
+    pub bridge_calls: Option<u64>,
+}
+
+impl Default for EngineLimits {
+    fn default() -> Self {
+        Self {
+            loop_iterations: LOOP_ITERATION_LIMIT,
+            recursion: RECURSION_LIMIT,
+            stack: STACK_SIZE_LIMIT,
+            max_source_bytes: MAX_SOURCE_BYTES,
+            max_output_bytes: MAX_OUTPUT_BYTES,
+            bridge_calls: None,
+        }
+    }
+}
 
 /// Host/native globals that must never be reachable from guest JS. The
 /// engine only installs the `wxhost` bridge (log/title/storage/now); there is
@@ -119,28 +164,48 @@ impl BoaEngine {
     /// this to restore the app's saved data; the engine still owns the only
     /// writable copy while guest code runs.
     pub fn with_seed_storage(storage: BTreeMap<String, String>) -> Self {
-        let engine = Self::new();
+        Self::with_seed_storage_and_limits(storage, EngineLimits::default())
+    }
+
+    /// 同 [`Self::with_seed_storage`]，但显式指定引擎预算（#669 MEDIUM #16）。
+    pub fn with_seed_storage_and_limits(
+        storage: BTreeMap<String, String>,
+        limits: EngineLimits,
+    ) -> Self {
+        let engine = Self::new_with_limits(limits);
         engine.set_storage(storage);
         engine
     }
 
     pub fn new() -> Self {
+        Self::new_with_limits(EngineLimits::default())
+    }
+
+    /// 用显式引擎预算构造（#669 MEDIUM #16）：loop/recursion/stack 写入 Boa
+    /// `RuntimeLimits`，桥调用上限写入线程局部桥状态，供 native 函数执行期计量。
+    pub fn new_with_limits(limits: EngineLimits) -> Self {
         let id = NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed);
         REGISTRY.with(|r| {
-            r.borrow_mut().states.insert(id, BridgeState::default());
+            r.borrow_mut().states.insert(
+                id,
+                BridgeState {
+                    bridge_call_limit: limits.bridge_calls,
+                    ..BridgeState::default()
+                },
+            );
         });
         let mut ctx = Context::default();
         ctx.runtime_limits_mut()
-            .set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
+            .set_loop_iteration_limit(limits.loop_iterations);
         ctx.runtime_limits_mut()
-            .set_recursion_limit(RECURSION_LIMIT);
-        ctx.runtime_limits_mut()
-            .set_stack_size_limit(STACK_SIZE_LIMIT);
+            .set_recursion_limit(limits.recursion);
+        ctx.runtime_limits_mut().set_stack_size_limit(limits.stack);
         let bridge_error = install_bridge(&mut ctx).err().map(|e| e.to_string());
         let mut engine = Self {
             ctx,
             id,
             bridge_error,
+            limits,
         };
         // Fail closed: a forbidden host global present at construction makes
         // the engine unusable rather than exposing a filesystem/native handle.
@@ -198,12 +263,30 @@ impl BoaEngine {
 
     pub fn eval(&mut self, code: &str) -> anyhow::Result<String> {
         self.ensure_bridge()?;
+        // 源码字节上限：解析前拒绝，避免超大输入进入解析器/编译器。
+        if code.len() > self.limits.max_source_bytes {
+            anyhow::bail!(
+                "guest source exceeds engine limit ({} bytes > {})",
+                code.len(),
+                self.limits.max_source_bytes
+            );
+        }
         let _guard = self.push_active();
         let value = self
             .ctx
             .eval(Source::from_bytes(code.as_bytes()))
             .map_err(|e| anyhow::Error::msg(e.to_string()))?;
-        Ok(dump(&value, &mut self.ctx))
+        let out = dump(&value, &mut self.ctx);
+        // 输出字节上限：结果转成宿主 String 前 fail-closed，防止 guest 借返回值
+        // 把超大字符串灌进宿主内存（Boa 无堆分配器钩子，这是可执行的输出上界）。
+        if out.len() > self.limits.max_output_bytes {
+            anyhow::bail!(
+                "guest eval output exceeds engine limit ({} bytes > {})",
+                out.len(),
+                self.limits.max_output_bytes
+            );
+        }
+        Ok(out)
     }
 
     fn ensure_bridge(&self) -> anyhow::Result<()> {
@@ -245,7 +328,15 @@ impl BoaEngine {
         let value = callable
             .call(&JsValue::undefined(), &js_args, &mut self.ctx)
             .map_err(|e| anyhow::Error::msg(e.to_string()))?;
-        Ok(dump(&value, &mut self.ctx))
+        let out = dump(&value, &mut self.ctx);
+        if out.len() > self.limits.max_output_bytes {
+            anyhow::bail!(
+                "guest call output exceeds engine limit ({} bytes > {})",
+                out.len(),
+                self.limits.max_output_bytes
+            );
+        }
+        Ok(out)
     }
 
     pub fn title(&self) -> String {
@@ -297,6 +388,27 @@ fn active_state<R>(f: impl FnOnce(&mut BridgeState) -> R) -> Option<R> {
         let id = *reg.active.last()?;
         reg.states.get_mut(&id).map(f)
     })
+}
+
+/// 执行期桥调用预算：每个 wxhost native 函数入口计量一次；超限时立即抛
+/// `JsError`，由 Boa 在 guest 调用栈内中断（#669 MEDIUM #16 调用预算内生效，
+/// 不是整段脚本结束后的事后检查）。无活动引擎（理论上不会发生）时放行，避免
+/// 误杀引擎内部调用。
+fn charge_bridge_call() -> JsResult<()> {
+    let exceeded = active_state(|state| {
+        state.bridge_calls_used = state.bridge_calls_used.saturating_add(1);
+        match state.bridge_call_limit {
+            Some(limit) => state.bridge_calls_used > limit,
+            None => false,
+        }
+    })
+    .unwrap_or(false);
+    if exceeded {
+        return Err(boa_engine::JsNativeError::runtime_limit()
+            .with_message(BRIDGE_BUDGET_ERROR_MARKER)
+            .into());
+    }
+    Ok(())
 }
 
 fn log_line(args: &[JsValue], ctx: &mut Context) -> String {
@@ -352,6 +464,7 @@ fn install_bridge(ctx: &mut Context) -> JsResult<()> {
 }
 
 fn wx_log(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    charge_bridge_call()?;
     let line = log_line(args, ctx);
     active_state(|state| {
         if state.logs.len() >= MAX_LOG_LINES {
@@ -363,6 +476,7 @@ fn wx_log(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 }
 
 fn wx_set_title(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    charge_bridge_call()?;
     if let Some(v) = args.first() {
         let t = v.to_string(ctx)?.to_std_string_escaped();
         // 超长标题 fail-closed：不写入（保留旧标题），避免无界字符串进入宿主状态。
@@ -396,6 +510,7 @@ fn projected_storage_total(
 }
 
 fn wx_store_set(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    charge_bridge_call()?;
     let key = match args.first() {
         Some(v) => v.to_string(ctx)?.to_std_string_escaped(),
         None => return Ok(JsValue::undefined()),
@@ -427,6 +542,7 @@ fn wx_store_set(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
 }
 
 fn wx_store_get(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    charge_bridge_call()?;
     let key = match args.first() {
         Some(v) => v.to_string(ctx)?.to_std_string_escaped(),
         None => return Ok(JsValue::undefined()),
@@ -439,6 +555,7 @@ fn wx_store_get(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
 }
 
 fn wx_now_ms(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    charge_bridge_call()?;
     Ok(JsValue::from(now_ms() as f64))
 }
 
@@ -617,5 +734,73 @@ mod tests {
             "getter 内的 wxhost 桥调用必须路由到本引擎: {:?}",
             eng.logs()
         );
+    }
+
+    /// #669 MEDIUM #16：深度递归必须在执行期被 Boa recursion 上限中断，
+    /// 而不是栈溢出拖垮宿主线程。
+    #[test]
+    fn deep_recursion_is_rejected_during_execution() {
+        let mut eng = BoaEngine::new();
+        let err = eng
+            .eval("function f(){ return f(); } f();")
+            .expect_err("deep recursion must throw");
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("recursive") || msg.contains("call stack"),
+            "应命中递归/栈上限，实际: {err}"
+        );
+    }
+
+    /// #669 MEDIUM #16：超大源码在解析前被拒（输入上界）。
+    #[test]
+    fn source_over_engine_limit_is_rejected_before_eval() {
+        let limits = EngineLimits {
+            max_source_bytes: 16,
+            ..EngineLimits::default()
+        };
+        let mut eng = BoaEngine::new_with_limits(limits);
+        let err = eng
+            .eval(&"x".repeat(100))
+            .expect_err("oversized source must be rejected");
+        assert!(err.to_string().contains("source exceeds"), "got: {err}");
+    }
+
+    /// #669 MEDIUM #16：超大 eval 返回值在落宿主 String 前被拒（输出上界）。
+    #[test]
+    fn eval_output_over_engine_limit_is_rejected() {
+        let limits = EngineLimits {
+            max_output_bytes: 16,
+            ..EngineLimits::default()
+        };
+        let mut eng = BoaEngine::new_with_limits(limits);
+        let err = eng
+            .eval("'x'.repeat(1000)")
+            .expect_err("oversized output must be rejected");
+        assert!(err.to_string().contains("output exceeds"), "got: {err}");
+    }
+
+    /// #669 MEDIUM #16：wxhost 桥调用预算在执行期生效——第 4 次调用即抛错，
+    /// 不是等循环结束；预算内的正常调用不受影响。
+    #[test]
+    fn bridge_call_budget_is_enforced_during_execution() {
+        let limits = EngineLimits {
+            bridge_calls: Some(3),
+            ..EngineLimits::default()
+        };
+        let mut eng = BoaEngine::new_with_limits(limits);
+        let err = eng
+            .eval("for (let i = 0; i < 100; i++) { wxhost.log(i); }")
+            .expect_err("bridge call budget must trip during execution");
+        assert!(
+            err.to_string().contains(BRIDGE_BUDGET_ERROR_MARKER),
+            "应命中桥调用预算标记，实际: {err}"
+        );
+
+        let mut ok = BoaEngine::new_with_limits(EngineLimits {
+            bridge_calls: Some(10),
+            ..EngineLimits::default()
+        });
+        ok.eval("wxhost.log('a'); wxhost.log('b');").unwrap();
+        assert_eq!(ok.logs(), vec!["a", "b"]);
     }
 }

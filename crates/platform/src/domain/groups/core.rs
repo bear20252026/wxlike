@@ -253,6 +253,13 @@ impl Platform {
     /// `grant=true` 设为 admin，`false` 撤为普通成员；目标已是目标角色时
     /// 幂等返回。不能改 owner 行；非成员目标 404；非 owner 操作者 403。
     /// 返回任免后的角色。
+    ///
+    /// #669 MEDIUM #10：旧实现事务外先查角色、再裸 UPDATE，既无群行锁也无
+    /// 事务内复查，并发 `set_group_admin`/`remove_member` 可交错产生零管理员或
+    /// 越权；且撤销最后一名 admin 没有对称保护（`remove_member` 删最后 admin 会
+    /// 被拒，这里却能直接撤光）。现对齐 [`Platform::remove_member`]：事务外快速
+    /// 失败保持 404 语义，权威权限/计数/更新在事务内锁群行后重读，CAS 影响行数
+    /// 为 0 显式 NotFound，撤销最后 admin 与删除最后 admin 同口径拒绝。
     pub fn set_group_admin(
         &self,
         actor: &str,
@@ -262,29 +269,18 @@ impl Platform {
     ) -> Result<String> {
         let group_id = validate::id(group_id)?.to_string();
         let target = validate::id(target)?.to_string();
+        // 事务外快速失败，保持既有 404 语义；权威权限/计数/更新在事务内加锁重读。
         if !self.group_exists(&group_id)? {
             return Err(PlatformError::NotFound);
         }
-        let actor_role = self
-            .role_of_row(&group_id, actor)?
+        self.role_of_row(&group_id, actor)?
             .ok_or(PlatformError::NotFound)?;
-        if actor_role != ROLE_OWNER {
-            return Err(PlatformError::Forbidden);
-        }
-        let target_role = self
-            .role_of_row(&group_id, &target)?
+        self.role_of_row(&group_id, &target)?
             .ok_or(PlatformError::NotFound)?;
-        if target_role == ROLE_OWNER {
-            return Err(PlatformError::BadInput("cannot change the owner role"));
-        }
-        let new_role = if grant { ROLE_ADMIN } else { ROLE_MEMBER };
-        if target_role == new_role {
-            return Ok(new_role.to_string());
-        }
-        let c = self.db().acquire();
-        let changed = repo_set_member_role(&c, &group_id, &target, new_role)?;
-        drop(c);
-        crate::db::ensure_updated(changed)?;
+
+        let new_role = self
+            .db()
+            .with_tx(|c| Self::set_group_admin_in_tx(c, &group_id, actor, &target, grant))?;
         self.invalidate_group(&group_id);
         self.audit(
             actor,
@@ -296,6 +292,44 @@ impl Platform {
             &target,
             &group_id,
         );
+        Ok(new_role)
+    }
+
+    /// `set_group_admin` 事务主体：群行锁 → 锁内重读 actor/目标角色 → owner 矩阵
+    /// → owner 行不可改 → 幂等 → 末位 admin 对称保护 → CAS 更新影响行数检查。
+    /// 群行优先加锁统一 group→member 锁序，与 `remove_member_in_tx` 一致，避免
+    /// 并发 revoke/remove 形成锁反转或零管理员（#669 MEDIUM #10）。
+    fn set_group_admin_in_tx(
+        c: &crate::storage::StorageConnection<'_>,
+        group_id: &str,
+        actor: &str,
+        target: &str,
+        grant: bool,
+    ) -> Result<String> {
+        lock_group_row(c, group_id)?;
+        let actor_role = repo_role_of(c, group_id, actor)?.ok_or(PlatformError::NotFound)?;
+        if actor_role != ROLE_OWNER {
+            return Err(PlatformError::Forbidden);
+        }
+        let target_role = repo_role_of(c, group_id, target)?.ok_or(PlatformError::NotFound)?;
+        if target_role == ROLE_OWNER {
+            return Err(PlatformError::BadInput("cannot change the owner role"));
+        }
+        let new_role = if grant { ROLE_ADMIN } else { ROLE_MEMBER };
+        if target_role == new_role {
+            return Ok(new_role.to_string());
+        }
+        // 对称末位管理员保护：撤销最后一名 admin 与 remove_member 删除最后一名
+        // admin 同口径拒绝（owner 是独立角色，不计入 admin 数）；群行锁串行化并发
+        // revoke/remove，后到者在锁内读到计数 1 即被拒，不会产生零管理员。
+        if !grant && target_role == ROLE_ADMIN && repo_count_admins(c, group_id)? <= 1 {
+            return Err(PlatformError::BadInput("cannot revoke the last admin"));
+        }
+        let changed = repo_set_member_role(c, group_id, target, new_role)?;
+        if changed == 0 {
+            // 角色读取与更新之间目标行消失（理论上被群行锁排除），显式失败不吞错。
+            return Err(PlatformError::NotFound);
+        }
         Ok(new_role.to_string())
     }
 
@@ -795,6 +829,134 @@ mod tests {
             })
             .expect("tx");
     }
+
+    /// #669 MEDIUM #10 负向回归：撤销最后一名 admin 必须与 remove_member 删除
+    /// 最后 admin 对称拒绝；非 owner 操作者 403；幂等与多 admin 正常路径不变。
+    #[test]
+    fn set_group_admin_revokes_last_admin_symmetrically() {
+        let p = sqlite_platform();
+        let owner = p.register("owner", "pw").expect("register owner");
+        let admin = p.register("admin", "pw").expect("register admin");
+        let other = p.register("other", "pw").expect("register other");
+        let gid = p.create_group(&owner, "g", &[]).expect("create group");
+        p.add_members(&gid, &owner, &[admin.clone(), other.clone()])
+            .expect("add members");
+
+        assert_eq!(
+            p.set_group_admin(&owner, &gid, &admin, true)
+                .expect("grant"),
+            ROLE_ADMIN
+        );
+        // 非 owner（admin 自己）不能任免管理员。
+        let err = p.set_group_admin(&admin, &gid, &other, true).unwrap_err();
+        assert!(format!("{err:?}").contains("Forbidden"), "got {err:?}");
+
+        // 撤销唯一 admin：对称末位保护拒绝，角色保持 admin。
+        let err = p.set_group_admin(&owner, &gid, &admin, false).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("last admin"),
+            "revoking the last admin must be rejected: {err:?}"
+        );
+        assert_eq!(p.role_of(&gid, &admin).expect("role"), ROLE_ADMIN);
+
+        // 第二名 admin 在位时，撤销其中一名成功。
+        p.set_group_admin(&owner, &gid, &other, true)
+            .expect("grant other");
+        assert_eq!(
+            p.set_group_admin(&owner, &gid, &admin, false)
+                .expect("revoke"),
+            ROLE_MEMBER
+        );
+        assert_eq!(p.role_of(&gid, &admin).expect("role"), ROLE_MEMBER);
+        assert_eq!(p.role_of(&gid, &other).expect("role"), ROLE_ADMIN);
+
+        // 幂等：目标已是 member 时重复撤销不报错、不写库。
+        assert_eq!(
+            p.set_group_admin(&owner, &gid, &admin, false)
+                .expect("idempotent revoke"),
+            ROLE_MEMBER
+        );
+        // owner 行不可被任免。
+        let err = p.set_group_admin(&owner, &gid, &owner, false).unwrap_err();
+        assert!(format!("{err:?}").contains("owner role"), "got {err:?}");
+    }
+
+    /// #669 MEDIUM #10 SQLite 双线程 Barrier 并发：一个线程 revoke admin、另一个
+    /// 线程 remove 另一名 admin，群行锁/写事务串行化后恰好一个成功，最终至少保留
+    /// 一名 admin（不产生零管理员），且失败者必须是末位保护拒绝而非越权/吞错。
+    #[test]
+    fn sqlite_concurrent_revoke_and_remove_never_zero_admins() {
+        use std::sync::{Arc, Barrier};
+
+        let p = Arc::new(sqlite_platform());
+        let owner = p.register("owner", "pw").expect("owner");
+        let a1 = p.register("a1", "pw").expect("a1");
+        let a2 = p.register("a2", "pw").expect("a2");
+        let gid = p.create_group(&owner, "g", &[]).expect("group");
+        p.add_members(&gid, &owner, &[a1.clone(), a2.clone()])
+            .expect("add members");
+        p.set_group_admin(&owner, &gid, &a1, true)
+            .expect("grant a1");
+        p.set_group_admin(&owner, &gid, &a2, true)
+            .expect("grant a2");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for (target, op) in [(a1.clone(), "revoke"), (a2.clone(), "remove")] {
+            let p = Arc::clone(&p);
+            let barrier = Arc::clone(&barrier);
+            let gid = gid.clone();
+            let owner = owner.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                match op {
+                    "revoke" => p.set_group_admin(&owner, &gid, &target, false).map(|_| ()),
+                    "remove" => p.remove_member(&gid, &owner, &target),
+                    _ => unreachable!(),
+                }
+            }));
+        }
+
+        let mut ok = 0usize;
+        let mut rejected = 0usize;
+        for h in handles {
+            match h.join().expect("worker thread") {
+                Ok(()) => ok += 1,
+                Err(e) => {
+                    assert!(
+                        format!("{e:?}").contains("last admin"),
+                        "loser must be the last-admin guard, got {e:?}"
+                    );
+                    rejected += 1;
+                }
+            }
+        }
+        assert_eq!(ok, 1, "并发 revoke/remove 恰好一个成功");
+        assert_eq!(rejected, 1, "另一个被末位管理员保护拒绝");
+
+        let c = p.db().acquire();
+        let admins: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND role = 'admin'",
+                params![gid],
+                |r| r.get(0),
+            )
+            .expect("count admins");
+        let members: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM group_members WHERE group_id = ?1",
+                params![gid],
+                |r| r.get(0),
+            )
+            .expect("count members");
+        assert_eq!(admins, 1, "不得产生零管理员");
+        // 调度不同：revoke 先赢 → a1 降为 member、a2 留任 admin（3 人）；
+        // remove 先赢 → a2 被删、a1 留任 admin（2 人）。两种结局都不得零管理员。
+        assert!(
+            (2..=3).contains(&members),
+            "owner 与剩余管理员必须仍在群内: {members}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1009,6 +1171,86 @@ mod pg_concurrency_tests {
         assert_eq!(admin_count(&p.db().acquire(), &gid), 1);
         // 初始 owner+a1+a2=3；并发移除恰有一名 admin 成功，最终为 owner + 剩余 1 名 admin = 2。
         assert_eq!(member_count(&p.db().acquire(), &gid), 2);
+
+        let c = p.db().acquire();
+        c.execute(
+            "DELETE FROM group_members WHERE group_id = ?1",
+            params![gid],
+        )
+        .expect("cleanup members");
+        c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
+            .expect("cleanup group");
+        c.execute(
+            "DELETE FROM users WHERE id LIKE ?1",
+            params![format!("%{suffix}%")],
+        )
+        .expect("cleanup users");
+    }
+
+    /// #669 MEDIUM #10：真实 PG 行锁下并发 revoke 一名 admin 与 remove 另一名 admin，
+    /// 恰好一个成功；后到者在锁内读到 admin 计数 1 被末位保护拒绝，最终不产生零管理员。
+    #[test]
+    fn postgres_669_set_admin_revoke_vs_remove_serialized() {
+        let Some(p) = open_pg() else { return };
+        let suffix = crate::auth::random_hex(8);
+        let owner = format!("pg669admo{suffix}");
+        let a1 = format!("pg669adma1{suffix}");
+        let a2 = format!("pg669adma2{suffix}");
+        seed_user(&p.db().acquire(), &owner);
+        seed_user(&p.db().acquire(), &a1);
+        seed_user(&p.db().acquire(), &a2);
+        let gid = p
+            .create_group(&owner, "pg669-adm", &[])
+            .expect("create group");
+        {
+            let c = p.db().acquire();
+            seed_member(&c, &gid, &a1, "admin");
+            seed_member(&c, &gid, &a2, "admin");
+        }
+        assert_eq!(admin_count(&p.db().acquire(), &gid), 2);
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        // T1：owner 撤销 a1；T2：owner 移除 a2。
+        for (target, op) in [(a1.clone(), "revoke"), (a2.clone(), "remove")] {
+            let barrier = barrier.clone();
+            let gid = gid.clone();
+            let owner = owner.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                    .expect("open worker PG platform");
+                match op {
+                    "revoke" => worker
+                        .set_group_admin(&owner, &gid, &target, false)
+                        .map(|_| ()),
+                    "remove" => worker.remove_member(&gid, &owner, &target),
+                    _ => unreachable!(),
+                }
+            }));
+        }
+        let mut ok = 0usize;
+        let mut last_admin_err = 0usize;
+        for h in handles {
+            match h.join().expect("worker thread") {
+                Ok(()) => ok += 1,
+                Err(e) => {
+                    assert!(
+                        format!("{e:?}").contains("last admin"),
+                        "loser must be last-admin guard: {e:?}"
+                    );
+                    last_admin_err += 1;
+                }
+            }
+        }
+        assert_eq!(ok, 1, "恰好一个并发操作成功");
+        assert_eq!(last_admin_err, 1, "另一个被末位管理员保护拒绝");
+        assert_eq!(admin_count(&p.db().acquire(), &gid), 1, "不得零管理员");
+        let members = member_count(&p.db().acquire(), &gid);
+        assert!(
+            (2..=3).contains(&members),
+            "owner 与剩余管理员必须在群内: {members}"
+        );
 
         let c = p.db().acquire();
         c.execute(
