@@ -47,7 +47,7 @@ pub trait RealtimeCalls {
         signal: wxlike_rtc::signal::Signal,
     ) -> Result<usize>;
     fn take_call_signals(&self, conv: &str, user: &str) -> Result<Vec<wxlike_rtc::signal::Signal>>;
-    fn ingest_token(&self, stream_key: &str, ttl_ms: u64) -> String;
+    fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String;
     fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()>;
     fn start_live(&self, channel: &str, actor: &str, recording: bool)
         -> Result<crate::LiveSession>;
@@ -141,8 +141,8 @@ impl RealtimeCalls for Platform {
         Platform::take_call_signals(self, conv, user)
     }
 
-    fn ingest_token(&self, stream_key: &str, ttl_ms: u64) -> String {
-        Platform::ingest_token(self, stream_key, ttl_ms)
+    fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String {
+        Platform::ingest_token(self, channel, stream_key, ttl_ms)
     }
 
     fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()> {

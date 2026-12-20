@@ -65,7 +65,9 @@ fn start_issues_verifiable_ingest_token_and_blocks_double_start() {
     assert!(s.recording);
     assert_eq!(s.state, "live");
 
-    let token = f.platform.ingest_token(&s.stream_key, 60_000);
+    let token = f
+        .platform
+        .ingest_token(&s.channel_id, &s.stream_key, 60_000);
     let now = wxlike_core::types::now_ms();
     f.platform
         .verify_ingest(&s.stream_key, &token, now)
@@ -81,7 +83,9 @@ fn ingest_token_rejects_tamper_expiry_and_wrong_key() {
     let s = f.platform.start_live(&f.channel, &f.owner, false).unwrap();
     let now = wxlike_core::types::now_ms();
 
-    let token = f.platform.ingest_token(&s.stream_key, 60_000);
+    let token = f
+        .platform
+        .ingest_token(&s.channel_id, &s.stream_key, 60_000);
     // 篡改签名
     let mut bad = token.clone();
     bad.push('0');
@@ -111,10 +115,37 @@ fn ingest_token_rejects_tamper_expiry_and_wrong_key() {
 }
 
 #[test]
+fn ingest_token_binds_channel_to_active_session() {
+    let f = fixture();
+    let s = f.platform.start_live(&f.channel, &f.owner, false).unwrap();
+    let now = wxlike_core::types::now_ms();
+
+    // 正常：用会话所属公开 channel 签发，verify 从会话反查 channel 后通过。
+    let token = f
+        .platform
+        .ingest_token(&s.channel_id, &s.stream_key, 60_000);
+    f.platform
+        .verify_ingest(&s.stream_key, &token, now)
+        .unwrap();
+
+    // 同一把 stream_key 但用别的公开 channel 签：verify 以会话行的 channel 为准，
+    // 签名载荷不一致 → Forbidden（A 频道凭据不能用于 B 频道，#669 HIGH #4）。
+    let wrong_channel = f
+        .platform
+        .ingest_token("other-public-channel", &s.stream_key, 60_000);
+    assert!(f
+        .platform
+        .verify_ingest(&s.stream_key, &wrong_channel, now)
+        .is_err());
+}
+
+#[test]
 fn stop_ends_session_and_revokes_ingest() {
     let f = fixture();
     let s = f.platform.start_live(&f.channel, &f.owner, false).unwrap();
-    let token = f.platform.ingest_token(&s.stream_key, 60_000);
+    let token = f
+        .platform
+        .ingest_token(&s.channel_id, &s.stream_key, 60_000);
 
     f.platform.stop_live(&f.channel, &f.owner).unwrap();
     assert!(!f.platform.live_state(&f.channel, &f.viewer).unwrap().live);
@@ -237,10 +268,16 @@ fn empty_ingest_secret_is_never_used() {
     let q = Platform::in_memory().expect("platform");
     assert_ne!(secret, &q.options().live_ingest_secret);
 
-    // 跨实例的凭据不可互认（同密钥才会通过）
+    // 跨实例的凭据不可互认（同密钥才会通过）。q 无此会话，且 secret 不同，必拒。
     let f = fixture();
-    let token = f.platform.ingest_token(&f.channel, 60_000);
+    let token = f
+        .platform
+        .ingest_token(&f.channel, "cross-instance-stream-key", 60_000);
     assert!(q
-        .verify_ingest(&f.channel, &token, wxlike_core::types::now_ms())
+        .verify_ingest(
+            "cross-instance-stream-key",
+            &token,
+            wxlike_core::types::now_ms()
+        )
         .is_err());
 }

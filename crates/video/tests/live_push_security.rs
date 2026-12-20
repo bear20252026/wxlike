@@ -16,10 +16,12 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt as _;
 use wxlike_video::{
     ingest_token, routes, VideoState, VideoStore, LIVE_SECRET_ENV, LIVE_SEGMENT_MAX_BYTES_ENV,
-    LIVE_SEGMENT_MS_HEADER, LIVE_TOKEN_HEADER,
+    LIVE_SEGMENT_MS_HEADER, LIVE_STREAM_KEY_HEADER, LIVE_TOKEN_HEADER,
 };
 
-const KEY: &str = "a1b2c3d4e5f6a1b2c3d4e5f6";
+/// 公开频道 id（路由路径段/目录）；私有推流密钥另走请求头。
+const CHANNEL: &str = "a1b2c3d4e5f6a1b2c3d4e5f6";
+const STREAM_KEY: &str = "b2c3d4e5f6a1b2c3d4e5f6a1";
 const SECRET: &str = "unit-test-live-push-secret";
 /// 把单分片上限压到很小，测试里用 KB 级 body 就能触发 413，不必真的分配 64 MiB。
 const SEGMENT_LIMIT: usize = 4096;
@@ -28,10 +30,14 @@ async fn push(
     app: &axum::Router,
     path: &str,
     body: Vec<u8>,
+    stream_key: Option<&str>,
     token: Option<&str>,
     duration_ms: Option<&str>,
 ) -> (StatusCode, String) {
     let mut builder = Request::builder().method("PUT").uri(path);
+    if let Some(key) = stream_key {
+        builder = builder.header(LIVE_STREAM_KEY_HEADER, key);
+    }
     if let Some(value) = token {
         builder = builder.header(LIVE_TOKEN_HEADER, value);
     }
@@ -52,9 +58,9 @@ async fn push(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn fresh_token(key: &str) -> String {
+fn fresh_token(channel: &str, key: &str) -> String {
     let exp = wxlike_core::types::now_ms() + 60_000;
-    ingest_token(SECRET, key, exp)
+    ingest_token(SECRET, channel, key, exp)
 }
 
 #[tokio::test]
@@ -71,23 +77,35 @@ async fn push_segment_authorizes_before_reading_body_and_enforces_limit() {
     let app = routes(VideoState {
         store: store.clone(),
     });
-    let uri = format!("/live/{KEY}/segment/seg_000.ts");
-    let segment_path = store.live_dir(KEY).join("seg_000.ts");
+    let uri = format!("/live/{CHANNEL}/segment/seg_000.ts");
+    let segment_path = store.live_dir(CHANNEL).join("seg_000.ts");
 
     // 1) 未认证 + 超大 body（> 单分片上限）：必须先在鉴权阶段 401，
     //    而不是先把 body 读到上限再回 413。这是"鉴权前移"的行为代理断言。
     let big = vec![0u8; SEGMENT_LIMIT + 4096];
-    let (status, body) = push(&app, &uri, big, None, Some("4000")).await;
+    let (status, body) = push(&app, &uri, big, None, None, Some("4000")).await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
         "未认证请求必须在鉴权阶段被拒（不能先读体到 413），got: {body}"
     );
     assert!(
-        !store.live_dir(KEY).exists(),
+        !store.live_dir(CHANNEL).exists(),
         "未认证请求不得创建直播目录/窗口"
     );
     assert!(!segment_path.exists(), "未认证请求不得落盘分片");
+
+    // 1b) 带了合法 token 但缺私有 stream_key 头：同样 401（无法确定 HMAC 针对哪把 key）。
+    let (status, _) = push(
+        &app,
+        &uri,
+        b"x".to_vec(),
+        None,
+        Some(&fresh_token(CHANNEL, STREAM_KEY)),
+        Some("4000"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "缺 stream_key 头必须 401");
 
     // 2) 合法签名 + 小 body：201 且内容落盘（鉴权前移 + 限长读取没有打断正常推流）。
     let payload = b"ts-payload".to_vec();
@@ -95,7 +113,8 @@ async fn push_segment_authorizes_before_reading_body_and_enforces_limit() {
         &app,
         &uri,
         payload.clone(),
-        Some(&fresh_token(KEY)),
+        Some(STREAM_KEY),
+        Some(&fresh_token(CHANNEL, STREAM_KEY)),
         Some("4000"),
     )
     .await;
@@ -104,10 +123,18 @@ async fn push_segment_authorizes_before_reading_body_and_enforces_limit() {
     assert_eq!(std::fs::read(&segment_path).unwrap(), payload);
 
     // 3) 已认证但 body 超过上限：413，且拒绝落盘、不进窗口（限长在鉴权之后生效）。
-    let uri2 = format!("/live/{KEY}/segment/seg_001.ts");
-    let segment_path2 = store.live_dir(KEY).join("seg_001.ts");
+    let uri2 = format!("/live/{CHANNEL}/segment/seg_001.ts");
+    let segment_path2 = store.live_dir(CHANNEL).join("seg_001.ts");
     let too_big = vec![0u8; SEGMENT_LIMIT + 1];
-    let (status, body) = push(&app, &uri2, too_big, Some(&fresh_token(KEY)), Some("4000")).await;
+    let (status, body) = push(
+        &app,
+        &uri2,
+        too_big,
+        Some(STREAM_KEY),
+        Some(&fresh_token(CHANNEL, STREAM_KEY)),
+        Some("4000"),
+    )
+    .await;
     assert_eq!(
         status,
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -116,7 +143,7 @@ async fn push_segment_authorizes_before_reading_body_and_enforces_limit() {
     assert!(body.contains("exceeds"), "413 错误应说明超限，got: {body}");
     assert!(!segment_path2.exists(), "超限分片不得落盘");
     let window = store
-        .live_window(KEY)
+        .live_window(CHANNEL)
         .unwrap()
         .expect("seg_000 成功后应已建窗");
     assert!(

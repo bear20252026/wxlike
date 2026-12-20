@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! OBS ──RTMP──▶ 终止节点(Xiu/ffmpeg) ──rtmp://…──▶ 本节点 ──HTTP PUT 分片──▶ wxlike-server
-//!                                                                     └──▶ /live/{key}/index.m3u8
+//!                                                                     └──▶ /live/{channel}/index.m3u8
 //! ```
 //!
 //! # 为什么协议不在本仓库里
@@ -19,14 +19,18 @@
 //! # 用法
 //!
 //! ```bash
-//! # 开播（拿到 ingest_token 与 stream_key）
-//! TOK=$(curl -s -X POST http://127.0.0.1:8099/api/live/{channel}/start \
-//!        -H "authorization: Bearer $TOKEN" -d '{"recording":false}' | jq -r .ingest_token)
-//! KEY=$(… | jq -r .session.stream_key)
+//! # 开播（拿到 channel_id、私有 stream_key 与 ingest_token）
+//! RESP=$(curl -s -X POST http://127.0.0.1:8099/api/live/{channel}/start \
+//!        -H "authorization: Bearer $TOKEN" -d '{"recording":false}')
+//! CH=$(echo "$RESP" | jq -r .session.channel_id)
+//! KEY=$(echo "$RESP" | jq -r .session.stream_key)
+//! TOK=$(echo "$RESP" | jq -r .ingest_token)
 //!
+//! # RTMP 源仍用私有 stream_key 终止到外部媒体节点；推给 video 边缘时
+//! # 路径只用公开 channel id，stream_key 经 x-wxlike-stream-key 头传递。
 //! cargo run -p wxlike-video --bin wxlike-live-ingest -- \
 //!     --source rtmp://127.0.0.1:1935/live/$KEY \
-//!     --stream-key $KEY --token $TOK \
+//!     --channel $CH --stream-key $KEY --token $TOK \
 //!     --server http://127.0.0.1:8099 --segment-seconds 4
 //! ```
 //!
@@ -39,7 +43,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use wxlike_video::{LIVE_SEGMENT_MS_HEADER, LIVE_TOKEN_HEADER};
+use wxlike_video::{LIVE_SEGMENT_MS_HEADER, LIVE_STREAM_KEY_HEADER, LIVE_TOKEN_HEADER};
 
 /// 默认切片时长（秒）。与服务端 `LIVE_TARGET_MS` 一致。
 const DEFAULT_SEGMENT_SECONDS: u32 = 4;
@@ -59,14 +63,16 @@ const STALL_EXIT_MS: u64 = 60_000;
 struct Config {
     /// ffmpeg 读得动的输入：`rtmp://…`、`rtsp://…`、本地文件（自测用）
     source: String,
-    /// 平台开播时下发的流密钥
+    /// 公开频道 id（开播响应里的 `session.channel_id`）；用于边缘路由路径
+    channel: String,
+    /// 平台开播时下发的私有流密钥；只经 `x-wxlike-stream-key` 头传递，不进 URL
     stream_key: String,
     /// 平台开播时下发的自包含推流凭据 `<exp_ms>.<hmac>`
     token: String,
     /// video-service 地址
     server: String,
     segment_seconds: u32,
-    /// 分片暂存目录（默认临时目录下的 `wxlike-ingest-{key}`）
+    /// 分片暂存目录（默认临时目录下的 `wxlike-ingest-{channel}`）
     work_dir: PathBuf,
 }
 
@@ -98,9 +104,9 @@ fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(&cfg.work_dir)
         .with_context(|| format!("create work dir {}", cfg.work_dir.display()))?;
     println!(
-        "接入节点启动: source={} key={} server={} 切片={}s 暂存={}",
+        "接入节点启动: source={} channel={} server={} 切片={}s 暂存={}",
         cfg.source,
-        cfg.stream_key,
+        cfg.channel,
         cfg.server,
         cfg.segment_seconds,
         cfg.work_dir.display()
@@ -195,6 +201,7 @@ fn check_outcome(next_index: usize, lost: &[String], status: ExitStatus) -> anyh
 impl Config {
     fn from_args() -> anyhow::Result<Self> {
         let mut source: Option<String> = None;
+        let mut channel: Option<String> = None;
         let mut stream_key: Option<String> = None;
         let mut token: Option<String> = None;
         let mut server = Some("http://127.0.0.1:8099".to_string());
@@ -208,6 +215,7 @@ impl Config {
             };
             match flag.as_str() {
                 "--source" => source = Some(value()?),
+                "--channel" => channel = Some(value()?),
                 "--stream-key" => stream_key = Some(value()?),
                 "--token" => token = Some(value()?),
                 "--server" => server = Some(value()?),
@@ -220,15 +228,17 @@ impl Config {
                 other => anyhow::bail!("未知参数 {other}"),
             }
         }
-        let stream_key = stream_key.context("缺 --stream-key（平台开播时下发）")?;
+        let channel = channel.context("缺 --channel（平台开播响应里的 session.channel_id）")?;
+        let stream_key = stream_key.context("缺 --stream-key（平台开播时下发的私有推流密钥）")?;
         let source = source.context("缺 --source（RTMP 拉流地址或任何 ffmpeg 读得动的输入）")?;
         let token = token.context("缺 --token（平台开播时下发的自包含推流凭据）")?;
         anyhow::ensure!(segment_seconds >= 1, "--segment-seconds 至少 1 秒");
         let base = server.unwrap_or_default().trim_end_matches('/').to_string();
         let work_dir = work_dir
-            .unwrap_or_else(|| std::env::temp_dir().join(format!("wxlike-ingest-{stream_key}")));
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("wxlike-ingest-{channel}")));
         Ok(Self {
             source,
+            channel,
             stream_key,
             token,
             server: base,
@@ -275,6 +285,9 @@ fn spawn_ffmpeg(cfg: &Config, pattern: &Path) -> anyhow::Result<std::process::Ch
 /// 服务端直播打包面的客户端。
 struct Packager {
     base: String,
+    /// 公开频道 id：拼进观众可见的路由路径
+    channel: String,
+    /// 私有流密钥：只放进 `x-wxlike-stream-key` 请求头，不进 URL
     stream_key: String,
     token: String,
 }
@@ -283,6 +296,7 @@ impl Packager {
     fn new(cfg: &Config) -> Self {
         Self {
             base: cfg.server.clone(),
+            channel: cfg.channel.clone(),
             stream_key: cfg.stream_key.clone(),
             token: cfg.token.clone(),
         }
@@ -298,18 +312,13 @@ impl Packager {
         let duration_ms = measured_duration_ms(segment)?;
         let bytes =
             std::fs::read(segment).with_context(|| format!("read {}", segment.display()))?;
-        let url = format!("/live/{}/segment/{name}", self.stream_key);
+        let url = format!("/live/{}/segment/{name}", self.channel);
         self.send("PUT", &url, &bytes, Some(duration_ms))
     }
 
     /// 停播。
     fn stop(&self) -> anyhow::Result<()> {
-        self.send(
-            "POST",
-            &format!("/live/{}/stop", self.stream_key),
-            b"",
-            None,
-        )
+        self.send("POST", &format!("/live/{}/stop", self.channel), b"", None)
     }
 
     fn send(
@@ -355,6 +364,8 @@ impl Packager {
             .build();
         let mut request = request
             .header(LIVE_TOKEN_HEADER, &self.token)
+            // 私有 stream_key 只走请求头；路由路径里只有公开 channel id。
+            .header(LIVE_STREAM_KEY_HEADER, &self.stream_key)
             .header("content-type", "video/mp2t");
         if let Some(ms) = duration_ms {
             request = request.header(LIVE_SEGMENT_MS_HEADER, ms.to_string());

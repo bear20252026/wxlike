@@ -7,7 +7,10 @@
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use tower::ServiceExt as _;
-use wxlike_video::{parse_range, routes, serve_range, ByteRange, Served, VideoState, VideoStore};
+use wxlike_video::{
+    parse_range, read_range, routes, serve_range, ByteRange, Served, VideoState, VideoStore,
+    MAX_RANGE_READ_BYTES, STREAM_CHUNK_BYTES,
+};
 
 /// 4096 字节的已知内容：`b[i] == (i % 251) as u8`，断言切片对不对不用猜。
 const TOTAL: u64 = 4096;
@@ -333,4 +336,126 @@ fn read_range_is_exact_and_reports_short_reads() {
         wxlike_video::read_range(&dir.join("nope.bin"), ByteRange { start: 0, end: 3 }).is_err()
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn read_range_rejects_oversized_slice_before_allocation() {
+    // 超过同步辅助硬上限的切片必须在打开文件/分配缓冲前 fail-closed，
+    // 不能先按请求大小 `Vec::with_capacity` 再读（那等于无界分配）。
+    let dir = std::env::temp_dir().join(format!(
+        "wxlike-video-readrange-cap-{}-{}",
+        std::process::id(),
+        wxlike_core::types::now_ms()
+    ));
+    let path = dir.join("never-created.bin");
+    let err = read_range(
+        &path,
+        ByteRange {
+            start: 0,
+            end: MAX_RANGE_READ_BYTES,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("exceeds"),
+        "超上限要明确拒绝: {err}"
+    );
+    assert!(!path.exists(), "上限校验先于文件打开，不应创建/读取文件");
+}
+
+#[test]
+fn stream_chunk_config_is_bounded() {
+    // 流式分块大小必须是正的、且远小于整文件（内存与文件大小解耦）。
+    const {
+        assert!(STREAM_CHUNK_BYTES > 0, "分块大小不能为 0");
+        assert!(
+            STREAM_CHUNK_BYTES <= 1024 * 1024,
+            "分块大小应保持在 1 MiB 以内"
+        );
+        assert!(
+            MAX_RANGE_READ_BYTES >= STREAM_CHUNK_BYTES as u64,
+            "同步读上限不应小于单个分块"
+        );
+    }
+}
+
+#[tokio::test]
+async fn streaming_large_file_serves_whole_and_ranges_in_chunks() {
+    // 大于单个分块（64 KiB）的文件：整文件 200 与中段 206 都必须经 ReaderStream
+    // 分块流式返回且字节正确；416 语义不变。旧实现会把整文件/整切片一次性读进 Vec。
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let total: u64 = 300_000;
+    let dir = std::env::temp_dir().join(format!(
+        "wxlike-video-stream-{}-{}-{}",
+        std::process::id(),
+        wxlike_core::types::now_ms(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let store = VideoStore::new(dir);
+    let id = "b".repeat(64);
+    let obj = store.dir_public(&id);
+    std::fs::create_dir_all(obj.join("hls")).unwrap();
+    let known: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+    std::fs::write(obj.join("play.mp4"), &known).unwrap();
+    let meta = wxlike_video::VideoMeta {
+        video_id: id.clone(),
+        source_size: total,
+        duration_ms: 3_000,
+        width: 640,
+        height: 360,
+        video_codec: "h264".into(),
+        audio_codec: "aac".into(),
+        transcode: wxlike_video::TranscodeInfo {
+            resolution: "-2x360".into(),
+            video_codec: "h264".into(),
+            audio_codec: "aac".into(),
+            created_at_ms: 1,
+        },
+        renditions: vec![],
+    };
+    std::fs::write(
+        obj.join("meta.json"),
+        serde_json::to_vec_pretty(&meta).unwrap(),
+    )
+    .unwrap();
+    let app = routes(VideoState { store });
+    let uri = format!("/api/video/{id}/play.mp4");
+
+    // 无 Range：200 + 全长 + Content-Length，body 逐字节等于文件（多分块拼接）。
+    let (status, headers, body) = get(&app, &uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers[header::CONTENT_LENGTH].to_str().unwrap(),
+        total.to_string()
+    );
+    assert_eq!(body.len() as u64, total);
+    assert_eq!(body, known);
+
+    // 中段 Range：206 + 正确 Content-Range 与切片。
+    let (status, headers, body) = get(&app, &uri, Some("bytes=100000-199999")).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        headers[header::CONTENT_RANGE].to_str().unwrap(),
+        format!("bytes 100000-199999/{total}")
+    );
+    assert_eq!(body.len(), 100_000);
+    assert_eq!(body, &known[100_000..200_000]);
+
+    // 后缀 Range 到末尾。
+    let (status, headers, body) = get(&app, &uri, Some("bytes=299990-")).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        headers[header::CONTENT_RANGE].to_str().unwrap(),
+        format!("bytes 299990-{}/{total}", total - 1)
+    );
+    assert_eq!(body, &known[299_990..]);
+
+    // 不可满足：416 + bytes */total，不带 body。
+    let (status, headers, body) = get(&app, &uri, Some("bytes=999999-")).await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        headers[header::CONTENT_RANGE].to_str().unwrap(),
+        format!("bytes */{total}")
+    );
+    assert!(body.is_empty());
 }

@@ -9,6 +9,9 @@ wxlike-core = { path = "../core" }
 # 错误契约与平台共用一份：以前这里是 `(StatusCode, String)`（纯文本）
 wxlike-api = { path = "../api" }
 tokio = { workspace = true }
+# Range/整文件响应真流式分块（ReaderStream）。Cargo.lock 已有 0.7.20（axum 传递依赖），
+# 仅启用 io feature、不启用 default/codec，不新增锁版本、不改 workspace 版本。
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 axum = { version = "0.8", features = ["macros", "multipart"] }
 anyhow = { workspace = true }
 serde = { workspace = true }

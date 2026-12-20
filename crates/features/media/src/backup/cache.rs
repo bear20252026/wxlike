@@ -167,7 +167,7 @@ impl MediaService {
 }
 
 /// 溢出安全求和：任一累加溢出都显式报错，绝不 panic/wrap。
-fn checked_byte_sum<I>(bytes: I) -> Result<u64>
+fn checked_byte_sum<I>(mut bytes: I) -> Result<u64>
 where
     I: Iterator<Item = u64>,
 {
@@ -181,6 +181,7 @@ where
 /// 2. Unix 下再以 `O_NOFOLLOW` 打开并 fstat 复核是普通文件，堵住检查与删除之间
 ///    被替换成符号链接的 TOCTOU 窗口；
 /// 3. `remove_file` 删的是目录项本身，不会跟随符号链接；NotFound 视为已被清理。
+///
 /// 返回释放字节数；跳过（非普通文件/不存在）返回 `Ok(None)`。
 fn remove_cache_file(path: &Path) -> Result<Option<u64>> {
     let meta = match std::fs::symlink_metadata(path) {

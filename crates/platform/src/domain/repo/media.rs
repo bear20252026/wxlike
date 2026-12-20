@@ -281,8 +281,16 @@ mod tests {
             "mime 刷新必须带属主条件"
         );
         assert_eq!(
-            set_clause.matches("owner = EXCLUDED.owner").count(),
-            1,
+            set_clause
+                .matches("media_object.owner = EXCLUDED.owner")
+                .count(),
+            2,
+            "size/mime 两个 CASE 都必须带属主判定条件"
+        );
+        assert!(
+            !set_clause
+                .lines()
+                .any(|line| line.trim_start().starts_with("owner =")),
             "owner 只能出现在属主判定 WHEN 条件里，不能作为 SET 赋值改写属主"
         );
 

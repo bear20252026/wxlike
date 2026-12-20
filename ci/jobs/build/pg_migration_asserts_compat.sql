@@ -206,7 +206,8 @@ BEGIN
     END IF;
 END $$;
 
--- 重复插入：只更新 size/mime，owner 保留第一次值。
+-- 重复插入（不同 uploader）：#669 #6 属主闸门——owner 与 size/mime 均保留第一次值，
+-- 外来上传者不能借内容寻址 id 改写他人对象的任何可变字段。
 INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at)
 VALUES ('ci-compat-m1', 13, 'image/jpeg', 'ci-compat-u3', 'ci-compat-c2', 1, 0, 10);
 
@@ -215,9 +216,24 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM media_object
         WHERE object_id = 'ci-compat-m1' AND owner = 'ci-compat-u2'
+          AND size = 12 AND mime = 'image/png'
+    ) THEN
+        RAISE EXCEPTION 'M012: 外来重复写入改写了既有 owner 或 size/mime';
+    END IF;
+END $$;
+
+-- 同一属主重复上传：允许刷新 size/mime，owner 保持不变。
+INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at)
+VALUES ('ci-compat-m1', 13, 'image/jpeg', 'ci-compat-u2', 'ci-compat-c2', 1, 0, 10);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM media_object
+        WHERE object_id = 'ci-compat-m1' AND owner = 'ci-compat-u2'
           AND size = 13 AND mime = 'image/jpeg'
     ) THEN
-        RAISE EXCEPTION 'M012: 重复写入未保留第一次 owner 或未更新 size/mime';
+        RAISE EXCEPTION 'M012: 同属主重复写入未更新 size/mime 或改写了 owner';
     END IF;
 END $$;
 
