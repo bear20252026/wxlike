@@ -258,7 +258,7 @@ pub(crate) fn act_favorite_add<R: tauri::Runtime>(
         .get("body")
         .filter(|v| v.is_object())
         .ok_or_else(|| missing_param("body"))?;
-    let (action, mapped) = favorite_add_action(body);
+    let (action, mapped) = favorite_add_action(body)?;
     g05_action_call_body(
         state,
         "favorites",
@@ -269,21 +269,35 @@ pub(crate) fn act_favorite_add<R: tauri::Runtime>(
 }
 
 /// 按旧 `favorite.add` 快照形状选择服务端 favorites 动作并映射入参（薄适配）。
-fn favorite_add_action(body: &Value) -> (&'static str, Value) {
+///
+/// fail-closed：未知/残缺/歧义形态一律返回 [`BridgeError::Validation`]（400），
+/// 绝不静默落到 `note.create` 持久化空笔记：
+/// * 消息快照：`source_conv`/`source_msg_id` 必须成对（服务端权威回查）；
+/// * 对象引用：`kind`/`id` 必须成对；仅 `kind` 无 `id` 且无笔记正文视为残缺；
+/// * 独立笔记：title/body 至少一个非空（兼容 `kind:"note"` 的笔记形态）。
+fn favorite_add_action(body: &Value) -> Result<(&'static str, Value), BridgeError> {
     let non_empty_str = |key: &str| {
         body.get(key)
             .and_then(Value::as_str)
             .map_or(false, |s| !s.trim().is_empty())
     };
-    if non_empty_str("source_conv") || non_empty_str("source_msg_id") {
-        // 消息快照：字段原样透传（MessageFavoriteInput 其余字段 #[serde(default)]）。
-        return ("favorite.message.add", body.clone());
+    let has_conv = non_empty_str("source_conv");
+    let has_msg = non_empty_str("source_msg_id");
+    let has_kind = non_empty_str("kind");
+    let has_id = non_empty_str("id");
+
+    // 1) 消息快照：两个来源字段必须成对，缺一即半残（服务端 MessageFavoriteInput 均必填）。
+    if has_conv || has_msg {
+        if !(has_conv && has_msg) {
+            return Err(BridgeError::Validation(
+                "消息收藏必须同时提供 source_conv 与 source_msg_id".to_string(),
+            ));
+        }
+        // 字段原样透传（MessageFavoriteInput 其余字段 #[serde(default)]）。
+        return Ok(("favorite.message.add", body.clone()));
     }
-    if non_empty_str("kind") && non_empty_str("id") {
-        // 对象引用：{kind, id, snapshot_label?}。
-        return ("favorite.object.add", body.clone());
-    }
-    // 独立笔记：旧快照 title/snapshot_label/content/text 映射到 note.create 的 title/body。
+
+    // 2) 独立笔记字段映射：title/snapshot_label → title；content/text → body。
     let title = body
         .get("title")
         .and_then(Value::as_str)
@@ -296,10 +310,99 @@ fn favorite_add_action(body: &Value) -> (&'static str, Value) {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| body.get("text").and_then(Value::as_str))
         .unwrap_or("");
-    (
-        "note.create",
-        json!({ "title": title, "body": note_body }),
-    )
+    let has_note_content = !title.is_empty() || !note_body.is_empty();
+
+    // 3) 对象引用：kind/id 必须成对；残缺且没有笔记正文时 fail-closed，不猜成笔记。
+    if has_id || has_kind {
+        if has_id && has_kind {
+            return Ok(("favorite.object.add", body.clone()));
+        }
+        if !has_note_content {
+            return Err(BridgeError::Validation(
+                "对象收藏必须同时提供 kind 与 id；或提供 title/content 作为笔记".to_string(),
+            ));
+        }
+        // 带正文的 `kind:"note"` 形态落到下面的 note.create（兼容 favorites-api）。
+    }
+
+    // 4) 独立笔记：title/body 全空则拒绝，避免持久化空笔记。
+    if !has_note_content {
+        return Err(BridgeError::Validation(
+            "收藏笔记缺少 title/content，拒绝创建空笔记".to_string(),
+        ));
+    }
+    Ok(("note.create", json!({ "title": title, "body": note_body })))
+}
+
+#[cfg(test)]
+mod favorite_add_action_tests {
+    use super::*;
+
+    fn action_of(body: Value) -> Result<&'static str, BridgeError> {
+        favorite_add_action(&body).map(|(action, _)| action)
+    }
+
+    #[test]
+    fn valid_message_object_and_note_shapes_route_to_real_actions() {
+        // 消息快照（bridge_content_auth / win_shell_e2e / ui_commands E2E 形态）。
+        assert_eq!(
+            action_of(json!({
+                "source_conv": "c1",
+                "source_msg_id": "m1",
+                "kind": "text",
+                "text": "hi"
+            }))
+            .unwrap(),
+            "favorite.message.add"
+        );
+        // 对象引用。
+        assert_eq!(
+            action_of(json!({ "kind": "article", "id": "a1" })).unwrap(),
+            "favorite.object.add"
+        );
+        // favorites-api.ts addFavoriteNote 的真实形态（kind:"note" + title/content）。
+        assert_eq!(
+            action_of(json!({
+                "title": "标题",
+                "snapshot_label": "标题",
+                "content": "正文",
+                "kind": "note"
+            }))
+            .unwrap(),
+            "note.create"
+        );
+        // 仅 content 也可成笔记。
+        assert_eq!(action_of(json!({ "content": "正文" })).unwrap(), "note.create");
+    }
+
+    #[test]
+    fn malformed_or_unknown_shapes_fail_closed_with_validation() {
+        // 含 kind 但 id 为空、且无笔记正文 → 400，不静默落 note.create。
+        assert!(matches!(
+            action_of(json!({ "kind": "article" })),
+            Err(BridgeError::Validation(_))
+        ));
+        // 有 id 无 kind → 400。
+        assert!(matches!(
+            action_of(json!({ "id": "a1" })),
+            Err(BridgeError::Validation(_))
+        ));
+        // 消息分支半残（只有 source_conv）→ 400。
+        assert!(matches!(
+            action_of(json!({ "source_conv": "c1" })),
+            Err(BridgeError::Validation(_))
+        ));
+        // 未知形态 / 空对象 / 空笔记 → 400，不伪造空笔记。
+        assert!(matches!(
+            action_of(json!({ "foo": "bar" })),
+            Err(BridgeError::Validation(_))
+        ));
+        assert!(matches!(action_of(json!({})), Err(BridgeError::Validation(_))));
+        assert!(matches!(
+            action_of(json!({ "title": "", "content": "" })),
+            Err(BridgeError::Validation(_))
+        ));
+    }
 }
 
 /// 收藏备注编辑：favorite.update 动作（POST body 带 id/snapshot_label）→ Favorite。
