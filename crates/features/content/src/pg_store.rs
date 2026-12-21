@@ -184,7 +184,7 @@ pub struct PgStatus {
 /// 原生 PostgreSQL 内容仓储。内部持有连接池，可廉价 `clone` 共享。
 #[derive(Clone)]
 pub struct PgContentStore {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
 }
 
 impl PgContentStore {

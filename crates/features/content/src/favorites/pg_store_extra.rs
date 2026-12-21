@@ -2,8 +2,6 @@
 //!
 //! 落在既有 `favorites.favorites` / `favorites.user_stickers` 表，不新增迁移。
 
-use sqlx::Row;
-
 use crate::favorites::model::FavoriteRecord;
 use crate::favorites::pg_store::{decode_favorite, PgFavoritesError, PgFavoritesStore, PgResult};
 

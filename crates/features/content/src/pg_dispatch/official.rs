@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 
 use crate::error::ContentError;
 use crate::model::ARTICLE_REACTIONS;
-use crate::pg_store::{PgArticle, PgPublisher};
+use crate::pg_store::PgArticle;
+use crate::pg_store_publishers::PgPublisher;
 use crate::visibility::public_content_visible;
 
 use super::{map_pg_err, p_i64, p_str, page_limit, req_str, PgContentDispatcher};

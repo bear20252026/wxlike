@@ -78,7 +78,7 @@ pub type PgResult<T> = std::result::Result<T, PgFavoritesError>;
 /// 原生 PostgreSQL 收藏仓储。内部持有连接池，可廉价 `clone` 给并发任务共享。
 #[derive(Clone)]
 pub struct PgFavoritesStore {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
 }
 
 impl PgFavoritesStore {

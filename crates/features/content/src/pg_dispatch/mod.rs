@@ -148,7 +148,7 @@ pub(crate) fn p_str_arr(p: &Value, key: &str) -> Vec<String> {
 }
 
 pub(crate) fn p_obj<'a>(p: &'a Value, key: &str) -> Option<&'a Value> {
-    p.get(key).filter(Value::is_object)
+    p.get(key).filter(|v| v.is_object())
 }
 
 /// 从 `params` 取分页 limit（默认 20，钳制 1..=100）。
