@@ -426,3 +426,22 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 ### 10.8.6 零 GitHub 声明
 
 本轮仅本地 `git commit`（`51330da3` 及文档提交），未 push、未建/评论 PR、未调用任何 GitHub 写接口；旧 `wt/682-pr4`（HEAD `86c6bac5`）未进入、未修改。
+
+### 10.8.7 第三轮自查 PG 语义/安全修复（2026-12-22，代码 commit `14e44611`，不 amend / 不 push / 禁编译 / 零 GitHub）
+
+verifier 第二轮 APPROVE 后自查追加 4 项；代码 + 真 PG 测试在 `14e44611`（7 文件 +477/-12），矩阵文档单独提交。
+
+1. **BLOCKING `official.article.create` 写 IDOR**：`pg_dispatch/official.rs:217-227` 显式 `publisher_id` 先 `get_publisher`（不存在→404、`owner_id!=viewer`→403，文案对齐 SQLite `articles.rs:126-134`）；未传仍走 `create_publisher` 幂等。store 双保险 `pg_store.rs:678-691`（真实 publisher 行 owner 不符→403；无行的仓储合成 id 不阻断，存在性由动作层强制）。测试 `postgres_article_create_publisher_owner_idor`（`tests/postgres_content_round3_security.rs:145`）：B 持 A 的 publisher_id 以 `publish=false/true` 各调一次均 403 且 `content.articles` 零行，A 本人 `publish=true` 成功。
+2. **BLOCKING `moment.publish` 默认 public 泄露**：`pg_dispatch/moments.rs:124-135` 缺省 visibility 改 `friends`（对齐 SQLite `parse_visibility`），`groups` 必须带非空 `audience_group`（:132），正文 `chars≤5000`、拒除 `\n` 外控制字符（:108-113），媒体数 ≤ `MOMENT_MAX_MEDIA=9`（:114）；响应补 `moment_id`(=id)（:144），`created_at/like_count/comment_count` 由 `moment_json` 既有输出。测试 `postgres_moment_publish_default_friends_and_groups_validation`（:200）：不传 visibility 落库 `friends`，陌生人 detail 404/feed 不含；groups 缺 audience_group→400、带组成功。
+3. **BLOCKING `channel` play_url 泄漏 + feed 未过滤拉黑**：`pg_dispatch/channel.rs:51-64` `video_json` 彻底移除 `play_url`（detail/feed/publish 共用，对齐 SQLite map_video；播放仍走诚实 501）；`feed` :144 先校验 mode ∈ `VIDEO_FEED_MODES`（非法→400），:153 对每行 `public_content_visible(viewer,author,&relations)` 过滤（follow 模式在关注过滤前同样过滤）；`detail` :173-180 补 `my_liked/my_following_creator`（新 store 方法 `pg_store_video_extra.rs:90 video_viewer_flags`，查 video_likes/video_follows 存在性）。测试 `postgres_channel_feed_block_filter_and_no_play_url`（:268）：被拉黑作者视频不进 feed、owner detail 无 `play_url` 且带两标志位、非法 mode 400。
+4. **NON-BLOCKING parity**：① `moment.comment.delete` store `pg_store_drafts.rs:152-165` 改 `JOIN content.moments` 并允许 `c.author_id=$viewer OR m.author_id=$viewer`（对齐 SQLite `moments.rs:313-330`），测试 `postgres_moment_comment_delete_by_moment_author`（:332）；② `channel.follow/unfollow` 响应键改回 SQLite 一致 `{"following":true/false,"creator_id":...}`（`channel.rs:310/322`；原 `followed/unfollowed` 仅存于 publisher 关注动作，SQLite 同键，未动）；③ detail 两标志位已随 #3 完成。
+
+**测试文件体量**：`postgres_content_dispatch.rs` 1060 行（距 1200 硬线 140），本轮 4 例置于新文件 `tests/postgres_content_round3_security.rs`（377 行，自带精简 connect/cleanup/桩，CI 按 `postgres_content_*.rs` glob 自动发现，fn 均 `postgres_` 前缀）；旧文件零改动。
+
+**门禁**（最终代码树 `14e44611`，禁编译）：`cargo fmt --check`、`cargo metadata --locked --offline`（root / `ui/src-tauri` / `tests/security` 三处）、guard_scope / adr28 / dep_graph、`quality-gate --diff --slack 5`（硬红线全过，仅 advisory 趋势提示）、check-core-transport、check-contract-authority、sourceaudit sbom/authz/provenance、`git diff --check` 均 exit 0。
+
+**churn 与切分（H1=`14e44611` 代码树，文档提交另计）**：相对基线 `5a9037b2` 31 文件 +5928/-162（6090）；本轮代码 commit `14e44611` 7 文件 +477/-12（489）。2.5a 端点（`5a9037b2..9fb4894c`）18 文件 +1172/-71（1243）；2.5b 端点（`9fb4894c..14e44611`）22 文件 +4772/-107（4879，<5000）。追加本矩阵文档后 2.5b 端点略增；若逼近/超过 5000，按 §10.8.5 把文档 commit（`710e9a82`/`33f79912`/`adf9d6d4`/`ca564bbc`/本轮文档）挪入 2.5a 或独立 docs PR；物理切分仍需新建分支 cherry-pick，本轮不 rebase / 不 amend。
+
+**残余（诚实）**：`moment.publish` 的 `draft_id` 幂等发布未实现（本轮仅忽略该入参、不破坏既有调用；SQLite 幂等分支成本较高，留后续）；未编译、未跑真 PG（云主机禁 cargo build/test），PG 测试与既有 harness 同构经静态核对，需 CI pg-integration 实跑确认。
+
+**零 GitHub**：仅本地 commit（`14e44611` 及文档提交），未 push、未建/评论 PR、零 GitHub 写；旧 `wt/682-pr4` 未进入未修改。
