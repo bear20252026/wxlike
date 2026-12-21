@@ -66,8 +66,8 @@ pub use report_port::{ContentReportPort, NotImplementedReport};
 pub use visibility::{moment_visible, public_content_visible, status_visible};
 
 use crate::model::{
-    AuthorNamePort as AuthorNamePortTrait, Clock as ClockTrait, DenyAuthorNames,
-    EventSink as EventSinkTrait, MediaGate as MediaGateTrait, RelationGraph as RelationGraphTrait,
+    AuthorNamePort as AuthorNamePortTrait, Clock as ClockTrait, EventSink as EventSinkTrait,
+    MediaGate as MediaGateTrait, RelationGraph as RelationGraphTrait,
 };
 
 /// 内容域组合根。
