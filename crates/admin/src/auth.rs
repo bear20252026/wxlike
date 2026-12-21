@@ -251,6 +251,19 @@ impl FromRequestParts<Arc<App>> for AdminAuth {
     }
 }
 
+/// #683：`/api/me` 使用携带共享 `SessionResolver` 的本地 state 包装；鉴权逻辑
+/// 仍委托同一套 `from_parts`，不复制判定。
+impl FromRequestParts<crate::http::AdminSessionState> for AdminAuth {
+    type Rejection = AdminError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &crate::http::AdminSessionState,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        from_parts(parts, state.app()).await
+    }
+}
+
 /// [`authenticate`] 的 blocking 池版本。
 ///
 /// `JoinError`（池里的任务 panic 或被取消）一律**拒绝**并留日志：

@@ -83,6 +83,7 @@ fn boot_opts(name: &str) -> StackOptions {
         mq_mode: "memory".into(),
         http_bind: "127.0.0.1:0".parse().expect("http bind"),
         quic_bind: "127.0.0.1:0".parse().expect("quic bind"),
+        admin: None,
     }
 }
 

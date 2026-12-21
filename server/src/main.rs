@@ -19,6 +19,8 @@
 //!                        多实例部署必须是同一个值，否则 A 实例签的链接在 B 实例验不过。
 //!   WXLIKE_HTTP          HTTP 绑定，默认 0.0.0.0:8099
 //!   WXLIKE_QUIC          QUIC 绑定，默认 0.0.0.0:9443
+//!   WXLIKE_ADMIN_HTTP    #683 嵌入式 admin 独立**回环**监听，默认 127.0.0.1:8090；
+//!                        非回环地址拒绝启动；本地开发可显式设 `off` 关闭管理面
 //!   WXLIKE_SHUTDOWN_GRACE 排空在飞请求的上限秒数，默认 10
 //!
 //! 数据目录按平台惯例（`dirs` crate）：
@@ -41,6 +43,8 @@ struct Config {
     media_dir: PathBuf,
     http: String,
     quic: String,
+    /// #683：嵌入式 admin 独立回环监听地址（`"off"` = 本进程不启用管理面）。
+    admin_http: String,
     grace: Duration,
 }
 
@@ -76,6 +80,11 @@ fn resolve() -> Config {
         media_dir,
         http: std::env::var("WXLIKE_HTTP").unwrap_or_else(|_| "0.0.0.0:8099".into()),
         quic: std::env::var("WXLIKE_QUIC").unwrap_or_else(|_| "0.0.0.0:9443".into()),
+        admin_http: std::env::var("WXLIKE_ADMIN_HTTP")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| wxlike_admin::config::DEFAULT_BIND.into()),
         grace,
     }
 }
@@ -114,6 +123,7 @@ fn print_check(cfg: &Config) {
     println!("  媒体目录       {}", cfg.media_dir.display());
     println!("  HTTP 绑定      {}", cfg.http);
     println!("  QUIC 绑定      {}", cfg.quic);
+    println!("  Admin 内部监听 {}", cfg.admin_http);
     println!("  关闭排空上限   {}s", cfg.grace.as_secs());
     println!(
         "  TURN           {}",
@@ -239,6 +249,27 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     let allow_nonpersistent_content =
         check_content_backend_policy(cfg.db_path.is_none(), allow_nonpersistent_content)?;
 
+    // #683：嵌入式 admin —— 独立回环内部监听（不进公网 router）。`off` 仅用于本地开发；
+    // 默认 127.0.0.1:8090，非回环地址在解析阶段就拒绝启动。
+    let admin = if matches!(cfg.admin_http.as_str(), "off" | "disabled" | "0") {
+        eprintln!(
+            "[wxlike-server][WARN] WXLIKE_ADMIN_HTTP={}：嵌入式管理面未启用（仅限本地开发/测试）",
+            cfg.admin_http
+        );
+        None
+    } else {
+        let addr: std::net::SocketAddr = cfg
+            .admin_http
+            .parse()
+            .map_err(|err| anyhow::anyhow!("WXLIKE_ADMIN_HTTP={:?} 非法: {err}", cfg.admin_http))?;
+        wxlike_server::admin_mount::validate_loopback(addr)?;
+        let mut admin_cfg = wxlike_admin::Config::from_env()
+            .map_err(|err| anyhow::anyhow!("嵌入式 admin 配置无效: {err}"))?;
+        admin_cfg.bind = addr.to_string();
+        // 平台库与日志归属由下面的组合根统一对齐到实际运行的 db_path。
+        Some(admin_cfg)
+    };
+
     println!("[wxlike-server] hub '{}' mq={}", cfg.hub_id, cfg.mq_mode);
     let stack = wxlike_server::start_stack_with_secrets(
         wxlike_server::StackOptions {
@@ -247,6 +278,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             mq_mode: cfg.mq_mode.clone(),
             http_bind: cfg.http.parse()?,
             quic_bind: cfg.quic.parse()?,
+            admin,
             allow_nonpersistent_content,
         },
         Some(std::sync::Arc::new(secrets)),
@@ -259,6 +291,9 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         "[wxlike-server] HTTP  on {}  (GET /health /endpoints /metrics, /api/*)",
         stack.http_addr
     );
+    if let Some(admin_addr) = stack.admin_addr {
+        println!("[wxlike-server] Admin on {admin_addr}  (独立回环内部监听；不在公网 router)");
+    }
     println!("[wxlike-server] 前台运行中，等待 SIGTERM/SIGINT");
 
     signals.wait().await;

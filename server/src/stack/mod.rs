@@ -34,6 +34,9 @@ pub struct Stack {
     /// 多节点下别的 hub 不再向死地址投递。
     hub_lease: wxlike_net::HubLease,
     pub http_addr: std::net::SocketAddr,
+    /// #683：/admin 的独立回环内部监听地址（未启用 admin 时为 `None`）。
+    /// 它**不在** `app` 这个公网 Router 里，测试可据此确认端口分离。
+    pub admin_addr: Option<std::net::SocketAddr>,
     pub quic_addr: std::net::SocketAddr,
     /// 监听端口上跑的**同一个** Router（`Router: Clone`，克隆的是同一套餐）。
     /// 集成测试可以直接 `tower::oneshot` 它，这样"打进真实组合根"不需要
@@ -42,6 +45,9 @@ pub struct Stack {
     /// 通知 HTTP 服务停止接新连接并排空在飞请求。
     shutdown: tokio::sync::watch::Sender<bool>,
     http_task: tokio::task::JoinHandle<()>,
+    /// #683：嵌入式 admin 内部监听器的停机信号与任务句柄。
+    admin_shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    admin_task: Option<tokio::task::JoinHandle<()>>,
     /// G02-09/ M-36：治理断连命令的后台消费者。保留句柄是为了停机时
     /// 明确 abort，而不是把任务留成不可追踪的 detached 状态。
     governance_task: tokio::task::JoinHandle<()>,
@@ -58,7 +64,11 @@ impl Stack {
     /// QUIC hub 与 MQ 不单独拆——进程退出时一并回收；这里保证的是
     /// **HTTP 请求不被腰斩**与**SQLite 干净落盘**这两件会留下可见损坏的事。
     pub async fn shutdown(self, grace: std::time::Duration) {
+        let started = std::time::Instant::now();
         let _ = self.shutdown.send(true);
+        if let Some(admin_shutdown) = &self.admin_shutdown {
+            let _ = admin_shutdown.send(true);
+        }
         match tokio::time::timeout(grace, self.http_task).await {
             Ok(Ok(())) => tracing::info!("http 已排空并停止"),
             Ok(Err(err)) => tracing::warn!(%err, "http 任务异常结束"),
@@ -66,6 +76,20 @@ impl Stack {
                 "在 {:?} 内没排空完，强制退出（未完成的请求会被切断）",
                 grace
             ),
+        }
+        // #683：admin 内部监听器同一停机路径排空；剩余预算内等它停止，不 detached 留孤儿。
+        if let Some(admin_task) = self.admin_task {
+            let remaining = grace.saturating_sub(started.elapsed());
+            let wait = if remaining.is_zero() {
+                std::time::Duration::from_millis(1)
+            } else {
+                remaining
+            };
+            match tokio::time::timeout(wait, admin_task).await {
+                Ok(Ok(())) => tracing::info!("embedded admin 已停止"),
+                Ok(Err(err)) => tracing::warn!(%err, "embedded admin 任务异常结束"),
+                Err(_) => tracing::warn!("embedded admin 未在剩余停机预算内停止"),
+            }
         }
         // M-11：HTTP 排空后注销 hub 路由（MQ 侧其他节点立刻停止向本 hub
         // 投递），再做 WAL 落盘——顺序保证停机窗口内不再产生新的投递需求。
@@ -100,6 +124,10 @@ pub struct StackOptions {
     pub mq_mode: String,
     pub http_bind: std::net::SocketAddr,
     pub quic_bind: std::net::SocketAddr,
+    /// #683：嵌入式 admin 配置（`WXLIKE_ADMIN_HTTP` 回环内部监听）。
+    /// `None`（测试/纯平台画像）= 不启用管理面；生产 bin 默认 `Some(127.0.0.1:8090)`。
+    /// 无论谁来装配，`start_with_config` 都会拒绝非回环 bind。
+    pub admin: Option<wxlike_admin::Config>,
     /// #682 PR2.4 B1：显式放行 content/favorites 的**非持久化内存装配**。
     ///
     /// 原生 PG action 分发（46+25 动作的业务编排/JSON 形状）尚未接线（见
@@ -119,6 +147,7 @@ impl Default for StackOptions {
             mq_mode: "memory".into(),
             http_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
             quic_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            admin: None,
             // 生产安全默认：不放行非持久化 content；测试经 [`StackOptions::test_in_memory`]
             // 或显式字段 opt-in。
             allow_nonpersistent_content: false,
@@ -400,6 +429,28 @@ pub async fn start_stack_with_secrets(
     );
     let (http_addr, shutdown_tx, http_task) = serve_http(opts.http_bind, app.clone()).await?;
 
+    // #683：嵌入式 admin 走**独立回环监听器**，绝不 merge 进上面的公网 `app`。
+    // 需要 server 当前使用的持久平台库文件（admin 只读连接同一文件）。
+    let (admin_addr, admin_shutdown, admin_task) = match opts.admin.clone() {
+        Some(mut admin_cfg) => {
+            let db = opts.db_path.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "嵌入式 admin 需要持久化平台库文件（WXLIKE_DB 不能是内存库）；\
+                     请配置 WXLIKE_DB 或显式设置 WXLIKE_ADMIN_HTTP=off（仅本地开发）"
+                )
+            })?;
+            admin_cfg.platform_db = std::path::PathBuf::from(db);
+            let embedded =
+                crate::admin_mount::start_with_config(admin_cfg, platform.clone()).await?;
+            (
+                Some(embedded.addr),
+                Some(embedded.shutdown),
+                Some(embedded.task),
+            )
+        }
+        None => (None, None, None),
+    };
+
     let hub_lease = hub.leak();
     Ok(Stack {
         platform,
@@ -409,9 +460,12 @@ pub async fn start_stack_with_secrets(
         hub_lease,
         app,
         http_addr,
+        admin_addr,
         quic_addr,
         shutdown: shutdown_tx,
         http_task,
+        admin_shutdown,
+        admin_task,
         governance_task,
         workers,
     })
