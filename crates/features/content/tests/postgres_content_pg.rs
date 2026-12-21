@@ -14,7 +14,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wxlike_content::{PgContentStore, PgFavoritesStore};
+use wxlike_content::{PgContentStore, PgFavoritesStore, PgNotificationInput};
 
 fn pg_url() -> Option<String> {
     std::env::var("WXLIKE_TEST_PG_URL")
@@ -309,16 +309,32 @@ async fn postgres_notification_dedupe_partial_unique() {
     };
     let user = format!("{tag}-user");
     let first = content
-        .insert_notification(
-            &user, 1, "like", "actor", "moment", "m1", "赞了", "dedupe-1",
-        )
+        .insert_notification(PgNotificationInput {
+            user_id: &user,
+            seq: 1,
+            kind: "like",
+            actor_id: "actor",
+            target_kind: "moment",
+            target_id: "m1",
+            text: "赞了",
+            created_at: 1_700_000_000_000,
+            dedupe_key: "dedupe-1",
+        })
         .await
         .expect("first insert");
     assert!(first.is_some());
     let second = content
-        .insert_notification(
-            &user, 2, "like", "actor", "moment", "m1", "赞了", "dedupe-1",
-        )
+        .insert_notification(PgNotificationInput {
+            user_id: &user,
+            seq: 2,
+            kind: "like",
+            actor_id: "actor",
+            target_kind: "moment",
+            target_id: "m1",
+            text: "赞了",
+            created_at: 1_700_000_000_000,
+            dedupe_key: "dedupe-1",
+        })
         .await
         .expect("duplicate insert");
     assert!(second.is_none(), "相同 dedupe_key 必须被部分唯一索引去重");

@@ -16,6 +16,7 @@
 use std::hash::{Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sqlx::Acquire;
 use wxlike_favorites::{
     AuthoritativeMessage, MessageFavoriteInput, PgFavoritesStore, StickerPackInput,
 };

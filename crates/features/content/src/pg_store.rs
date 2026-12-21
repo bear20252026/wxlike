@@ -102,6 +102,21 @@ pub struct PgNotification {
     pub created_at: i64,
 }
 
+/// 插入通知的输入参数（聚合为单一结构体，避免 `insert_notification` 参数过多触发
+/// clippy `too_many_arguments`；字段与 `content.notifications` 写入列一一对应）。
+#[derive(Clone, Debug)]
+pub struct PgNotificationInput<'a> {
+    pub user_id: &'a str,
+    pub seq: i64,
+    pub kind: &'a str,
+    pub actor_id: &'a str,
+    pub target_kind: &'a str,
+    pub target_id: &'a str,
+    pub text: &'a str,
+    pub created_at: i64,
+    pub dedupe_key: &'a str,
+}
+
 #[derive(Clone, Debug)]
 pub struct PgContentIndexRow {
     pub id: String,
@@ -370,7 +385,7 @@ impl PgContentStore {
     ) -> PgResult<u64> {
         let mut tx = self.pool.begin().await?;
         let revoked =
-            Self::delete_moment_and_revoke_favorites_in_tx(&mut *tx, author_id, moment_id).await?;
+            Self::delete_moment_and_revoke_favorites_in_tx(&mut tx, author_id, moment_id).await?;
         tx.commit().await?;
         Ok(revoked)
     }
@@ -426,16 +441,8 @@ impl PgContentStore {
     /// 插入通知（dedupe_key 部分唯一冲突时返回 None，不重复插入）。
     pub async fn insert_notification(
         &self,
-        user_id: &str,
-        seq: i64,
-        kind: &str,
-        actor_id: &str,
-        target_kind: &str,
-        target_id: &str,
-        text: &str,
-        dedupe_key: &str,
+        input: PgNotificationInput<'_>,
     ) -> PgResult<Option<PgNotification>> {
-        let now = crate::now_ms_global();
         let id = crate::new_id("ntf");
         let inserted = sqlx::query(
             "INSERT INTO content.notifications \
@@ -443,15 +450,15 @@ impl PgContentStore {
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10) ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(&id)
-        .bind(user_id)
-        .bind(seq)
-        .bind(kind)
-        .bind(actor_id)
-        .bind(target_kind)
-        .bind(target_id)
-        .bind(text)
-        .bind(dedupe_key)
-        .bind(now)
+        .bind(input.user_id)
+        .bind(input.seq)
+        .bind(input.kind)
+        .bind(input.actor_id)
+        .bind(input.target_kind)
+        .bind(input.target_id)
+        .bind(input.text)
+        .bind(input.dedupe_key)
+        .bind(input.created_at)
         .fetch_optional(&self.pool)
         .await?;
         if inserted.is_none() {
@@ -581,7 +588,7 @@ impl PgContentStore {
     /// 删除公开内容索引（自动提交单语句）。
     pub async fn delete_content_index(&self, kind: &str, doc_id: &str) -> PgResult<()> {
         let mut tx = self.pool.begin().await?;
-        Self::delete_content_index_in_tx(&mut *tx, kind, doc_id).await?;
+        Self::delete_content_index_in_tx(&mut tx, kind, doc_id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -630,7 +637,7 @@ impl PgContentStore {
     /// 按引用删除媒体引用（自动提交）。返回删除行数。
     pub async fn delete_media_refs_by_ref(&self, kind: &str, ref_id: &str) -> PgResult<u64> {
         let mut tx = self.pool.begin().await?;
-        let affected = Self::delete_media_refs_by_ref_in_tx(&mut *tx, kind, ref_id).await?;
+        let affected = Self::delete_media_refs_by_ref_in_tx(&mut tx, kind, ref_id).await?;
         tx.commit().await?;
         Ok(affected)
     }
@@ -749,7 +756,7 @@ impl PgContentStore {
     /// 对齐 SQLite `articles.rs` article_delete；不存在/越权返回 NotFound（fail-closed）。
     pub async fn delete_article(&self, author_id: &str, article_id: &str) -> PgResult<bool> {
         let mut tx = self.pool.begin().await?;
-        Self::delete_article_and_revoke_favorites_in_tx(&mut *tx, author_id, article_id).await?;
+        Self::delete_article_and_revoke_favorites_in_tx(&mut tx, author_id, article_id).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -925,7 +932,7 @@ impl PgContentStore {
     /// 对齐 SQLite `videos.rs` video_delete；不存在/越权返回 NotFound（fail-closed）。
     pub async fn delete_video(&self, author_id: &str, video_id: &str) -> PgResult<bool> {
         let mut tx = self.pool.begin().await?;
-        Self::delete_video_and_revoke_favorites_in_tx(&mut *tx, author_id, video_id).await?;
+        Self::delete_video_and_revoke_favorites_in_tx(&mut tx, author_id, video_id).await?;
         tx.commit().await?;
         Ok(true)
     }

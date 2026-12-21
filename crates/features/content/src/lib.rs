@@ -39,7 +39,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rusqlite::Connection;
 
 pub use error::{ContentError, Result};
-pub use pg_store::{PgContentError, PgContentStore, PgResult as PgContentResult};
+pub use pg_store::{
+    PgContentError, PgContentStore, PgNotificationInput, PgResult as PgContentResult,
+};
 // 删帖同事务撤收藏需要与 favorites 仓储共享同一 PgConnection；再导出供 PR 2.2 mount
 // 与本 crate 集成测试直接使用，避免测试目标额外声明 dev-dependency。
 pub use favorites_adapter::{ContentMediaAuthority, ContentObjectAuthority};
