@@ -13,19 +13,19 @@ use wxlike_transport_client::{
     spawn_realtime, RealtimeConfig, RealtimeEvent, RealtimeHandle, RealtimeStatus,
 };
 
-/// 一次实时长连接会话：句柄 + 专用单worker tokio 运行时。
+/// 一次实时长连接会话：传输层句柄。
+///
+/// 后台任务跑在进程级共享 Tokio runtime（[`crate::runtime`]）上；会话停止只
+/// abort 自己的连接任务（[`RealtimeHandle::stop`]），**不关闭共享 runtime**。
 pub(crate) struct RealtimeSession {
     handle: RealtimeHandle,
-    runtime: Option<tokio::runtime::Runtime>,
 }
 
 impl RealtimeSession {
     pub(super) fn stop(&mut self) {
+        // RealtimeHandle::stop 已置停止标志并 abort 后台任务；共享 runtime
+        // 进程级常驻，绝不在此 shutdown（否则会连带关掉 CoreHandle/outbox 等任务）。
         self.handle.stop();
-        if let Some(runtime) = self.runtime.take() {
-            // 实时任务已经 abort；后台关闭运行时，不在 FFI 调用线程上阻塞等待。
-            runtime.shutdown_background();
-        }
     }
 }
 
@@ -160,29 +160,27 @@ impl WxlikeClient {
                 // slot 必为 Some；用 if let 而非 expect，避免任何 panic 路径（unwrap 基线只降不升）。
                 if let Some(mut stale) = slot.take() {
                     stale.handle.stop();
-                    // runtime 随 session drop 关闭；这里显式 drop 以尽快释放线程。
+                    // 显式 drop 以尽快释放 abort 后的 JoinHandle；共享 runtime 不受影响。
                     drop(stale);
                 }
             }
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .thread_name("wxlike-realtime")
-                .enable_all()
-                .build()
-                .map_err(|err| WxlikeError::unexpected(format!("实时连接运行时创建失败：{err}")))?;
+            // 实时任务 spawn 到进程级共享 runtime：`handle.enter()` 让传输层内部
+            // 的 `tokio::spawn` 落在共享 executor 上；停止时只 abort 任务，不关 runtime。
+            let rt_handle = crate::runtime::handle().map_err(|err| {
+                WxlikeError::unexpected(format!("共享 tokio 运行时不可用：{err}"))
+            })?;
             let config = RealtimeConfig::new(self.base.clone(), token);
             let callback = realtime_callback(
                 Arc::clone(&self.cache),
                 Arc::clone(&self.sinks),
                 self.my_id(),
             );
-            let handle = {
-                let _enter = runtime.enter();
+            let session_handle = {
+                let _enter = rt_handle.enter();
                 spawn_realtime(config, callback)
             };
             *slot = Some(RealtimeSession {
-                handle,
-                runtime: Some(runtime),
+                handle: session_handle,
             });
             Ok(())
         })

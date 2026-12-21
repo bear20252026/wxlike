@@ -95,7 +95,7 @@ Kotlin：`uniffi.wxlike_ffi.CoreHandle`（`open class CoreHandle : Disposable, A
 | `outbox_drop(task_id) -> bool` | `outboxDrop(taskId: String): Boolean` | `outboxDrop(taskId: String) throws -> Bool` | 删除一条 outbox 记录（不发送）；找不到返回 `false` |
 | `dispose()` | `dispose()` | `dispose()` | 停 worker、唤醒 sink 线程、释放锁；幂等；最多等 2s |
 
-> `set_token`/`clear_token`/`outbox_*` 是**同步 FFI 方法**（内部在专用 tokio runtime 上
+> `set_token`/`clear_token`/`outbox_*` 是**同步 FFI 方法**（内部在进程级共享 tokio runtime 上
 > `block_on`），不经过 `dispatch` 队列；`outbox_status` 返回 JSON 字符串而非类型化 record
 > （与事件帧一致，避免为队列结构再扩 uniffi 类型面）。
 
@@ -497,7 +497,7 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
    Round2 评估过附加类型化 `CoreEvent` tagged enum，但为不破坏已接完的 iOS/Android
    壳（旧 `kind` 帧）本轮**不引入**；后续若加，以"新增类型、旧帧保留"方式追加。
 4. **`CoreHandle` 方法全部同步阻塞**：uniffi 0.32 支持 `async fn`，但本导出面未使用；
-   `outbox_*` 内部在专用 runtime `block_on`，壳仍应在后台线程/协程调用，勿在主线程 `poll`。
+   `outbox_*` 内部在进程级共享 runtime `block_on`，壳仍应在后台线程/协程调用，勿在主线程 `poll`。
 5. **`classify` 未导出**：`crates/ffi/src/error.rs::classify` 是 Rust 内部分类器
    （`WxlikeClient` 已在内部使用），未加 `#[uniffi::export]`；壳捕获类型化异常即可。
 6. **原生工程与真机验证不在本环境**：本机为 Linux 云主机，无 Android SDK/NDK、无 Xcode，
