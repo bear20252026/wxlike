@@ -104,6 +104,7 @@ impl WxlikeClient {
                 // 本地这层只关掉破坏性命令（撤回/踢人留给桌面端与后台）。
                 policy: Policy::new(["*"], true, false),
                 outbox,
+                avalanche: Avalanche::new(AvalancheConfig::messages()),
                 cache,
                 sinks: Arc::new(crate::core_handle::Sinks::default()),
                 realtime: Mutex::new(None),

@@ -7,7 +7,7 @@ use super::*;
 
 #[uniffi::export]
 impl WxlikeClient {
-    /// 跑一轮补发（到点的任务逐条发；碰到可重试的失败就停，见 `Outbox::flush_with`）。
+    /// 跑一轮补发（到点的任务逐条发；限流 Deny 或可重试失败即停，见 `Outbox::flush_with_limiter`）。
     pub fn flush_outbox(&self) -> Result<FlushReport, WxlikeError> {
         catch_result(|| {
             let _sending = self
@@ -16,7 +16,7 @@ impl WxlikeClient {
                 .unwrap_or_else(PoisonError::into_inner);
             let report = self
                 .outbox
-                .flush_with(Self::now_ms(), FLUSH_BATCH, |task| {
+                .flush_with_limiter(Self::now_ms(), FLUSH_BATCH, &self.avalanche, |task| {
                     match self.try_send(task) {
                         Ok(msg_id) => {
                             // flush_with 在 Ok 后会自行 mark_sent；这里必须补本地渲染
