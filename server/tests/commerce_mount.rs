@@ -27,7 +27,7 @@ use wxlike_server::{start_stack, StackOptions};
 const SIG_HEADER: &str = "x-payment-signature";
 
 async fn boot() -> wxlike_server::Stack {
-    start_stack(StackOptions::default()).await.unwrap()
+    start_stack(StackOptions::test_in_memory()).await.unwrap()
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -219,7 +219,7 @@ async fn file_backed_restart_replay_stays_single_effect() {
     let db = dir.join("stack.db");
     let opts = StackOptions {
         db_path: Some(db.to_str().unwrap().to_string()),
-        ..StackOptions::default()
+        ..StackOptions::test_in_memory()
     };
     let stack = start_stack(opts).await.unwrap();
     let commerce_db_path = dir.join("commerce").join("commerce.db");

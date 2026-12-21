@@ -115,7 +115,7 @@ fn befriend(stack: &Stack, a_tok: &str, b: &str, b_tok: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ffi_realtime_pushes_message_event_without_polling() {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let base = format!("http://{}", stack.http_addr);
 
     let alice_db = temp_db("alice");

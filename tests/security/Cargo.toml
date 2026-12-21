@@ -22,6 +22,10 @@ wxlike-dpage = { path = "../../crates/dpage" }
 wxlike-container = { path = "../../crates/container" }
 wxlike-risk = { path = "../../crates/risk" }
 wxlike-core = { path = "../../crates/core" }
+# #682 PR2.4 B4：收藏域已从 platform 迁到 wxlike-content（`/api/v1/favorites/actions/*`）。
+# 独立 security workspace 只挂 platform 路由，owner-scoped 回归直接驱动真实收藏 action 栈，
+# 故显式 path 依赖；离线 `--locked` 解析需 CI 联网更新本目录 Cargo.lock（见最终报告）。
+wxlike-content = { path = "../../crates/features/content" }
 axum = { version = "0.8", features = ["macros", "multipart"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

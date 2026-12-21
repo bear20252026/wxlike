@@ -15,23 +15,11 @@ use rusqlite::params;
 
 use serde_json::json;
 
-use wxlike_platform::{AccountSessions, Platform, PlatformOptions, PlatformState, StatusOps};
+use wxlike_platform::{PlatformState, StatusOps};
 
 async fn scene() -> (PlatformState, axum::Router) {
     let state = common::platform();
     let router = app(state.clone());
-    (state, router)
-}
-
-async fn scene_with_video_token() -> (PlatformState, axum::Router) {
-    let opts = PlatformOptions {
-        session_ttl_ms: 60_000,
-        pbkdf2_rounds: 1_000,
-        video_callback_token: Some("video-token".into()),
-        ..Default::default()
-    };
-    let state = Platform::in_memory_with(opts).unwrap().shared();
-    let router = Platform::router(state.clone());
     (state, router)
 }
 
@@ -84,7 +72,9 @@ async fn ok(app: &axum::Router, r: axum::http::Request<axum::body::Body>) -> ser
     body
 }
 
-mod moments_articles;
-mod notes_stickers;
+// #682 PR2.4：moments_articles / notes_stickers / videos_search 三个子模块随旧
+// /api/moments、/api/articles、/api/notes、/api/stickers、/api/videos、/api/search/*
+// 路由一并删除；有效断言已等价迁入 crates/features/content/tests/legacy_platform_parity.rs
+// （SQLite action 真实接线）与既有 postgres_* 真 PG 测试。status_scopes 保留
+// （旧 /api/statuses 路由仍在 platform status 模块，仅解耦已删 repo）。
 mod status_scopes;
-mod videos_search;

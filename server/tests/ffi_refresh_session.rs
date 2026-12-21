@@ -27,7 +27,7 @@ fn cleanup_db(path: &PathBuf) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ffi_refresh_session_rotates_tokens_and_reports_flags() {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let base = format!("http://{}", stack.http_addr);
     let db = temp_db("rotation");
     let client = WxlikeClient::new(base, db.to_string_lossy().into_owned()).unwrap();

@@ -16,7 +16,7 @@ use wxlike_ui_lib::AppState;
 /// into another's event stream. The hub + HTTP tasks live on this test's
 /// runtime, which outlives the assertions.
 async fn stack() -> (String, std::net::SocketAddr, Arc<Platform>) {
-    let stack = wxlike_server::start_stack(wxlike_server::StackOptions::default())
+    let stack = wxlike_server::start_stack(wxlike_server::StackOptions::test_in_memory())
         .await
         .unwrap();
     (

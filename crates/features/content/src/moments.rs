@@ -38,6 +38,12 @@ impl Content {
                 "最多 {MOMENT_MAX_MEDIA} 张图"
             )));
         }
+        // 与旧 moments 发布校验对齐：正文（trim 后）与媒体不能同时为空；纯媒体动态仍允许。
+        if text.trim().is_empty() && media_ids.is_empty() {
+            return Err(ContentError::BadInput(
+                "朋友圈正文与媒体不能同时为空".into(),
+            ));
+        }
         self.assert_media_owned(viewer, &media_ids, "媒体必须是本人上传且已通过上传闸")?;
 
         let now = self.now();
@@ -131,22 +137,25 @@ impl Content {
     }
 
     /// 朋友圈时间线：仅自己 + 好友（陌生人 Public 不进 feed），读时过滤。
+    ///
+    /// 排序与翻页游标对齐旧 moments 契约：最新在前（按插入序 `rowid DESC`，同毫秒
+    /// 不并列、不丢行），`since` 传上一页 `next_cursor`（即上一页末行 `seq`/rowid），
+    /// 取更早的行。游标是单调整数，不是时间戳，避免同毫秒多条动态翻页漏行。
     pub fn moment_feed(&self, viewer: &str, since: Option<i64>, limit: i64) -> Result<Value> {
         let limit = limit.clamp(1, 50);
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at
-             FROM moments WHERE state='active' AND (?1 IS NULL OR created_at < ?1)
-             ORDER BY created_at DESC LIMIT ?2",
+            "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
+             FROM moments WHERE state='active' AND (?1 IS NULL OR rowid < ?1)
+             ORDER BY rowid DESC LIMIT ?2",
         )?;
         let batch = (limit * 4).min(200);
         let rows = stmt.query_map(params![since, batch], map_moment)?;
         let mut items = Vec::new();
-        let mut last_at: Option<i64> = None;
+        let mut last_seq: Option<i64> = None;
         for row in rows {
             let m = row?;
-            let created = m["created_at"].as_i64().unwrap_or(0);
-            last_at = Some(created);
+            last_seq = m["seq"].as_i64();
             if moment_visible(
                 viewer,
                 m["author_id"].as_str().unwrap_or_default(),
@@ -160,10 +169,7 @@ impl Content {
                 }
             }
         }
-        let next_cursor = items
-            .last()
-            .and_then(|m| m["created_at"].as_i64())
-            .or(last_at);
+        let next_cursor = items.last().and_then(|m| m["seq"].as_i64()).or(last_seq);
         Ok(json!({
             "items": items,
             "moments": items,
@@ -177,7 +183,7 @@ impl Content {
         let conn = self.lock();
         let m = conn
             .query_row(
-                "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at
+                "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
                  FROM moments WHERE id=?1 AND state='active'",
                 params![moment_id],
                 map_moment,
@@ -336,9 +342,9 @@ impl Content {
     pub fn moment_album(&self, viewer: &str, owner_id: &str, limit: i64) -> Result<Value> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at
+            "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
              FROM moments WHERE state='active' AND author_id=?1 AND media_ids <> '[]'
-             ORDER BY created_at DESC LIMIT ?2",
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![owner_id, limit.clamp(1, 100)], map_moment)?;
         let mut items = Vec::new();
@@ -410,10 +416,11 @@ fn parse_media_ids(p: &Value) -> Result<Vec<String>> {
 
 /// 解析并校验朋友圈/草稿共用的可见性字段，返回 `(visibility, audience_group)`。
 fn parse_visibility(p: &Value) -> Result<(String, String)> {
+    // 与旧 moments 契约一致：缺省可见性是 friends（非公开），不得默认泄为 public。
     let visibility = p
         .get("visibility")
         .and_then(Value::as_str)
-        .unwrap_or("public");
+        .unwrap_or("friends");
     if !MOMENT_VISIBILITIES.contains(&visibility) {
         return Err(ContentError::BadInput(format!(
             "非法 visibility: {visibility}"
@@ -435,6 +442,9 @@ fn parse_visibility(p: &Value) -> Result<(String, String)> {
 fn validate_moment_text(text: &str) -> Result<()> {
     if text.chars().count() > 5000 {
         return Err(ContentError::BadInput("text 最长 5000 字".into()));
+    }
+    if text.contains(|c: char| c.is_control() && c != '\n') {
+        return Err(ContentError::BadInput("text 含非法控制字符".into()));
     }
     Ok(())
 }
@@ -619,6 +629,7 @@ fn map_moment(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "like_count": r.get::<_, i64>(6)?,
         "comment_count": r.get::<_, i64>(7)?,
         "created_at": r.get::<_, i64>(8)?,
+        "seq": r.get::<_, i64>(9)?,
     }))
 }
 

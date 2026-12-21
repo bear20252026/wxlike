@@ -35,7 +35,6 @@ pub use messaging::{MailboxRead, MessagingPrefs};
 pub use realtime::{CallInspector, LiveOps, RealtimeCalls};
 pub use security::{AccountSecurity, ConversationAccess, GovernanceGate};
 pub use social::{
-    CommunityOps, Favorites, FriendRequests, GroupMembership, GroupModeration, SocialGraph,
-    SocialRelations,
+    CommunityOps, FriendRequests, GroupMembership, GroupModeration, SocialGraph, SocialRelations,
 };
 pub use status::StatusOps;

@@ -65,7 +65,7 @@ fn expected_password(secret: &str, username: &str) -> String {
 async fn turn_credentials_are_short_lived_and_absent_without_secret() {
     std::env::set_var("WXLIKE_TURN_SECRET", SECRET);
     std::env::set_var("WXLIKE_TURN_URL", "turn:127.0.0.1:3478");
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http = format!("http://{}", stack.http_addr);
     let (user_id, token) = register(&http, "turn_user");
 
@@ -105,7 +105,7 @@ async fn turn_credentials_are_short_lived_and_absent_without_secret() {
     // （`server/src/routes/dev.rs` 的 G09 契约；桌面端据此走直连，而不是把桥
     // 拦在 404 上猜不出原因）。
     std::env::remove_var("WXLIKE_TURN_SECRET");
-    let stack2 = start_stack(StackOptions::default()).await.unwrap();
+    let stack2 = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http2 = format!("http://{}", stack2.http_addr);
     let (_, token2) = register(&http2, "turn_user2");
     let (status, body2) = get_credentials(&http2, Some(&token2));
@@ -118,7 +118,7 @@ async fn turn_credentials_are_short_lived_and_absent_without_secret() {
     // 配了 secret 但没配 URL：能签发，uris 为空，客户端同样降级。
     std::env::set_var("WXLIKE_TURN_SECRET", SECRET);
     std::env::remove_var("WXLIKE_TURN_URL");
-    let stack3 = start_stack(StackOptions::default()).await.unwrap();
+    let stack3 = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http3 = format!("http://{}", stack3.http_addr);
     let (_, token3) = register(&http3, "turn_user3");
     let (status, body3) = get_credentials(&http3, Some(&token3));

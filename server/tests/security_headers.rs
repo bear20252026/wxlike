@@ -18,7 +18,7 @@ fn agent() -> ureq::Agent {
 }
 
 async fn boot() -> (String, Stack) {
-    let stack = start_stack(StackOptions::default())
+    let stack = start_stack(StackOptions::test_in_memory())
         .await
         .expect("start_stack 应成功");
     let base = format!("http://{}", stack.http_addr);

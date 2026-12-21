@@ -282,27 +282,8 @@ pub(in crate::domain) fn insert_status_indexed(
             s.expires_at
         ],
     )?;
-    crate::domain::repo::content_index::upsert(
-        tx,
-        &crate::domain::content_index::IndexDoc {
-            doc_id: s.id,
-            kind: "status",
-            owner: s.owner,
-            audience: s.audience,
-            group_name: "",
-            title: "",
-            body: s.text,
-        },
-        s.now,
-    )?;
-    let mut refs = Vec::new();
-    if !s.media_id.is_empty() {
-        refs.push(s.media_id.to_string());
-    }
-    if !s.background.is_empty() {
-        refs.push(s.background.to_string());
-    }
-    crate::domain::repo::content_index::add_media_refs(tx, &refs, "status", s.id, s.owner, s.now)?;
+    // #682 PR2.4：旧 content_index 全文索引/媒体引用仓储已删除；旧 platform status
+    // 只写 statuses 表。检索索引由新 wxlike_content 内容面负责。
     Ok(())
 }
 
@@ -322,9 +303,7 @@ pub(in crate::domain) fn clear_owner(
             "UPDATE statuses SET cleared_at = ?1, updated_at = ?1 WHERE id = ?2",
             params![now, id],
         )?;
-        crate::domain::repo::content_index::remove(conn, id)?;
-        crate::domain::repo::content_index::remove_media_refs(conn, "status", id)?;
-        crate::domain::repo::favorites::revoke_source(conn, "status", id)?;
+        // #682 PR2.4：旧 content_index/favorites 仓储已删除（见 insert_status 注释）。
     }
     Ok(ids.len())
 }

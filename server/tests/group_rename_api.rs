@@ -27,6 +27,7 @@ fn boot_opts(name: &str) -> (StackOptions, String) {
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("wxlike.db");
     let opts = StackOptions {
+        allow_nonpersistent_content: true,
         hub_id: format!("gr-{name}"),
         db_path: Some(db_path.to_string_lossy().to_string()),
         mq_mode: "memory".into(),

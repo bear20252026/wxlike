@@ -13,8 +13,9 @@ pub const ALL_ACTION_IDS: &[&str] = &[
     "call.state", "call.track.list", "call.track.mute", "call.track.switch",
     "card.create", "card.render", "card.request_friend", "card.resolve",
     "card.revoke_all", "card.rotate", "card.save", "card.share",
-    "channel.comment", "channel.delete", "channel.detail", "channel.feed",
-    "channel.follow", "channel.like", "channel.play", "channel.publish",
+    "channel.comment", "channel.comment.delete", "channel.comments", "channel.delete",
+    "channel.detail", "channel.feed", "channel.follow", "channel.like",
+    "channel.play", "channel.publish", "channel.report", "channel.review",
     "channel.unfollow", "channel.unlike", "commerce.balance.get", "commerce.card.bind",
     "commerce.card.list", "commerce.card.unbind", "commerce.entitlement.barcode", "commerce.entitlement.claim",
     "commerce.entitlement.get", "commerce.entitlement.issue", "commerce.entitlement.redeem", "commerce.entitlement.rule.publish",
@@ -160,6 +161,8 @@ pub const ACTION_CARD_ROTATE: &str = "card.rotate";
 pub const ACTION_CARD_SAVE: &str = "card.save";
 pub const ACTION_CARD_SHARE: &str = "card.share";
 pub const ACTION_CHANNEL_COMMENT: &str = "channel.comment";
+pub const ACTION_CHANNEL_COMMENT_DELETE: &str = "channel.comment.delete";
+pub const ACTION_CHANNEL_COMMENTS: &str = "channel.comments";
 pub const ACTION_CHANNEL_DELETE: &str = "channel.delete";
 pub const ACTION_CHANNEL_DETAIL: &str = "channel.detail";
 pub const ACTION_CHANNEL_FEED: &str = "channel.feed";
@@ -167,6 +170,8 @@ pub const ACTION_CHANNEL_FOLLOW: &str = "channel.follow";
 pub const ACTION_CHANNEL_LIKE: &str = "channel.like";
 pub const ACTION_CHANNEL_PLAY: &str = "channel.play";
 pub const ACTION_CHANNEL_PUBLISH: &str = "channel.publish";
+pub const ACTION_CHANNEL_REPORT: &str = "channel.report";
+pub const ACTION_CHANNEL_REVIEW: &str = "channel.review";
 pub const ACTION_CHANNEL_UNFOLLOW: &str = "channel.unfollow";
 pub const ACTION_CHANNEL_UNLIKE: &str = "channel.unlike";
 pub const ACTION_COMMERCE_BALANCE_GET: &str = "commerce.balance.get";

@@ -32,7 +32,7 @@ use wxlike_commerce::{CommerceConfig, Ports};
 use wxlike_server::{start_stack, Stack, StackOptions};
 
 async fn boot() -> Stack {
-    start_stack(StackOptions::default()).await.unwrap()
+    start_stack(StackOptions::test_in_memory()).await.unwrap()
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -783,7 +783,7 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
     let db = dir.join("stack.db");
     let opts = StackOptions {
         db_path: Some(db.to_str().unwrap().to_string()),
-        ..StackOptions::default()
+        ..StackOptions::test_in_memory()
     };
     let stack = start_stack(opts).await.unwrap();
     let commerce_db = dir.join("commerce").join("commerce.db");
@@ -1264,7 +1264,7 @@ async fn file_backed_payment_posts_exactly_one_journal() {
     let db = dir.join("stack.db");
     let opts = StackOptions {
         db_path: Some(db.to_str().unwrap().to_string()),
-        ..StackOptions::default()
+        ..StackOptions::test_in_memory()
     };
     let stack = start_stack(opts).await.unwrap();
     let commerce_db = dir.join("commerce").join("commerce.db");

@@ -10,24 +10,28 @@ async fn export_payload_actually_contains_the_users_data() {
     let (_bob, bt, _) = login(&app, "frank", "dev-f").await;
 
     put_prefs(&app, &at, json!({"patch": {"general.language": "zh-CN"}})).await;
-    let (status, body) = call(
-        &app,
-        req(
-            "POST",
-            "/api/favorites",
-            Some(json!({
-                "source_conv": "d-erin~frank",
-                "source_msg_id": "0123456789abcdef0123456789abcdef",
-                "kind": "text",
-                "text": "登机口 B12 改了",
-                "sender": "frank",
-                "sent_at_ms": 1,
-            })),
-            Some(&at),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "favorite: {body}");
+    // #682 PR2.4 B3：旧 `POST /api/favorites` platform 路由已删除（收藏迁到
+    // `/api/v1/favorites/actions/*`）。导出 worker 的 messages 域直接读平台旧表
+    // `favorites`（account.rs `SQL_MESSAGES`：user_id + revoked=0），故这里用测试
+    // harness 直接 SQL 播种一条本人收藏快照，列覆盖迁移补出的
+    // source_kind/source_id/snapshot_label/revoked，等价旧路由写入的行；断言不弱化：
+    // 下方仍要求导出 messages 恰好 1 条且 text 为该快照正文。
+    st.db()
+        .lock()
+        .expect("db lock")
+        .execute(
+            "INSERT INTO favorites \
+             (id, user_id, source_conv, source_msg_id, kind, text, media_id, sender, \
+              sent_at_ms, created_at, source_kind, source_id, snapshot_label, revoked) \
+             VALUES (?1, ?2, 'd-erin~frank', ?3, 'text', '登机口 B12 改了', '', 'frank', \
+                      1, 1700000000000, 'message', ?3, '登机口 B12 改了', 0)",
+            params![
+                "fav-export-erin-1",
+                alice,
+                "0123456789abcdef0123456789abcdef",
+            ],
+        )
+        .expect("seed favorite row for export");
     st.fund(&alice, 500, "seed funding").unwrap();
 
     // 申请：只回执作业 handle，状态是真的"排队中"

@@ -67,6 +67,7 @@ docker run -d --name "$SERVER_NAME" --network "$NET" \
   -e WXLIKE_DEV_INSECURE=1 \
   -e WXLIKE_MQ=memory \
   -e WXLIKE_DB=/data/wxlike.db \
+  -e WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1 \
   -e WXLIKE_MEDIA_DIR=/data/media \
   -e WXLIKE_HTTP=0.0.0.0:8099 \
   -e WXLIKE_QUIC=0.0.0.0:9443 \

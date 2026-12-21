@@ -67,7 +67,7 @@ fn post(
 async fn metrics_endpoints_and_presence_are_gated() {
     // ---- 场景 1：没配 admin token → /metrics 恒 404（"没配就是关"） ----
     std::env::remove_var("WXLIKE_ADMIN_TOKEN");
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http = format!("http://{}", stack.http_addr);
     let (_ops_user, token) = register(&http, "ops_user");
 
@@ -102,7 +102,7 @@ async fn metrics_endpoints_and_presence_are_gated() {
 
     // ---- 场景 2：配了 admin token → 对 token 开，错 token 404 ----
     std::env::set_var("WXLIKE_ADMIN_TOKEN", "ops-secret");
-    let stack2 = start_stack(StackOptions::default()).await.unwrap();
+    let stack2 = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http2 = format!("http://{}", stack2.http_addr);
     let (status, _) = get(&http2, "/metrics", &[]);
     assert_eq!(status, 404, "no header");
@@ -120,7 +120,7 @@ async fn metrics_endpoints_and_presence_are_gated() {
     // ---- 场景 3：开发水龙头（opt-in）也必须带 admin token ----
     // 它会凭空造虚拟货币，所以"开了 faucet 但没配 token"是关而不是裸奔。
     std::env::set_var("WXLIKE_DEV_FAUCET", "1");
-    let stack3 = start_stack(StackOptions::default()).await.unwrap();
+    let stack3 = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http3 = format!("http://{}", stack3.http_addr);
     let (faucet_id, _token) = register(&http3, "faucetuser");
     let fund = serde_json::json!({"user_id": faucet_id, "amount": 5});
@@ -167,7 +167,7 @@ async fn metrics_endpoints_and_presence_are_gated() {
 
     // ---- 场景 4：开了 DEV_FAUCET 但没配 admin token → 水龙头仍然关着 ----
     std::env::remove_var("WXLIKE_ADMIN_TOKEN");
-    let stack4 = start_stack(StackOptions::default()).await.unwrap();
+    let stack4 = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http4 = format!("http://{}", stack4.http_addr);
     let (status, body) = post(
         &http4,

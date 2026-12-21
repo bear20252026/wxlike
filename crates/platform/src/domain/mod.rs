@@ -18,15 +18,12 @@
 //! 会话签发与审计日志已分别落在本层的 `sessions` / `audit`。
 
 pub mod account;
-pub mod articles;
 pub mod audit;
 pub mod call;
 pub mod call_signaling;
 pub mod communities;
-pub mod content_index;
 pub mod conversations;
 pub mod devices;
-pub mod favorites;
 pub mod friends;
 pub(crate) mod governance;
 pub mod groups;
@@ -38,8 +35,6 @@ pub mod inbox;
 pub mod keys;
 pub mod live;
 pub mod media;
-pub mod moments;
-pub mod notes;
 pub mod notification;
 pub mod perms;
 pub mod profile_visibility;
@@ -54,10 +49,8 @@ pub mod security;
 pub mod sessions;
 pub(crate) mod sessions_tx;
 pub mod status;
-pub mod stickers;
 pub mod trust;
 pub mod users;
-pub mod video_feed;
 pub mod video_refs;
 pub mod wallet;
 pub mod wallet_idem;

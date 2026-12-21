@@ -283,6 +283,7 @@ def suite_migration(args) -> Suite:
             env.update(
                 {
                     "WXLIKE_DB": str(db),
+                    "WXLIKE_ALLOW_NONPERSISTENT_CONTENT": "1",
                     "WXLIKE_MEDIA_DIR": str(Path(tmp, "media")),
                     "WXLIKE_HTTP": f"127.0.0.1:{free_port()}",
                     "WXLIKE_QUIC": f"127.0.0.1:{free_port('udp')}",

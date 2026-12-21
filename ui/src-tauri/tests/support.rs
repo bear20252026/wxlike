@@ -13,7 +13,7 @@ use wxlike_ui_lib::AppState;
 /// storage + video-service. Broadcasts on a shared hub would leak one test's
 /// traffic into another's event stream, so isolation beats amortized boot.
 pub async fn stack() -> (String, std::net::SocketAddr, Arc<Platform>) {
-    let stack = wxlike_server::start_stack(wxlike_server::StackOptions::default())
+    let stack = wxlike_server::start_stack(wxlike_server::StackOptions::test_in_memory())
         .await
         .unwrap();
     (

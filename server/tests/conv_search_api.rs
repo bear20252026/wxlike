@@ -16,7 +16,7 @@ struct TestStack {
 }
 
 async fn boot() -> TestStack {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let t = TestStack {
         http: format!("http://{}", stack.http_addr),
         quic: stack.quic_addr,
@@ -231,7 +231,7 @@ async fn search_requires_existing_conv_membership() {
 /// `.map(|s| s.ttl_ms).unwrap_or(0)` 把故障伪装成 ttl=0 后返回 200。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secret_state_storage_failure_is_fail_closed_500() {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let http = format!("http://{}", stack.http_addr);
     let (alice, alice_tok) = register_at(&http, "convsearch-fault-alice");
     let (bob, _bob_tok) = register_at(&http, "convsearch-fault-bob");

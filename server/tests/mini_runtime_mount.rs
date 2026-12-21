@@ -583,7 +583,7 @@ async fn install_is_honest_501() {
 /// 真实组合根（start_stack）上这些路由确实挂上了：匿名 401 而非 404。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_routes_are_mounted_in_the_real_stack() {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     for (method, uri) in [
         ("GET", "/api/mini/catalog/search"),
         ("POST", "/api/mini/package/inspect"),

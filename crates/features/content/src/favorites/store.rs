@@ -101,13 +101,28 @@ CREATE INDEX IF NOT EXISTS idx_user_stickers_user ON user_stickers(user_id, sort
 "#;
 
 /// 打开（或创建）收藏库连接并建表。`path=None` 为内存库（测试/演示）。
+///
+/// #682 PR2.4 B2：支持 `file:<name>?mode=memory&cache=shared` 命名共享内存 URI，
+/// 与 Content 打开同一个内存库，使删帖事务经 `revoke_object_on_conn` 在同一连接/事务内
+/// 撤收藏（原子），不重新引入 g05.db 文件。
 pub fn open_conn(path: Option<&str>) -> Result<Connection> {
     let conn = match path {
+        Some(p) if p.starts_with("file:") => Connection::open_with_flags(
+            p,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?,
         Some(p) => Connection::open(p)?,
         None => Connection::open_in_memory()?,
     };
     conn.pragma_update(None, "foreign_keys", true)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    let is_memory = path
+        .map(|p| p.contains("mode=memory") || p == ":memory:")
+        .unwrap_or(true);
+    if !is_memory {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
     conn.execute_batch(SCHEMA)?;
     migrate(&conn)?;
     Ok(conn)

@@ -16,6 +16,7 @@ fn opts(name: &str) -> StackOptions {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("wxlike.db");
     StackOptions {
+        allow_nonpersistent_content: true,
         hub_id: "diag".into(),
         db_path: Some(path.to_string_lossy().to_string()),
         mq_mode: "memory".into(),
