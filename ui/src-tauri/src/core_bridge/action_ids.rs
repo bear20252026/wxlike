@@ -1,6 +1,6 @@
 // 由 scripts/gen-contract.py 从单一源生成，勿手改；改单一源后重跑本脚本。
 
-/// 全部已登记 action id（单一源 contracts/actions/registry.yaml）。
+/// bridge 面（桌面 core_bridge dispatch）全部 action id；cmd 面（CLI/MCP）见 wxlike_cmd::CATALOG（tools/codegen 生成的 generated.rs）。
 pub const ALL_ACTION_IDS: &[&str] = &[
     "app.connection.reconnect", "app.connection.status", "app.connection.watermark.clear", "app.info",
     "app.server.config.get", "app.server.config.set", "app.update.check", "backup.create",

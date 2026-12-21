@@ -8,6 +8,10 @@
 //! 本测试在**编译后的活符号**与**磁盘生成段**两个层面比对 registry ↔ 三处产物，
 //! 任何人手改生成物或让 registry 与生成结果漂移都会红。`--check` 模式负责提交前的
 //! 快速幂等校验，本测试负责运行时/编译期兜底（二者互补，不互相替代）。
+//!
+//! #685 起 registry.yaml 是全量动作唯一权威源，按 `surfaces` 分面：本测试只对账
+//! bridge 面（桌面 dispatch 产物）；cmd 面（CLI/MCP 的 wxlike_cmd::CATALOG）由
+//! `tools/codegen/generate.py` 生成并由 `crates/cmd/tests/contract_v1_baseline.rs` 对账。
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -70,10 +74,20 @@ struct RegistryEntry {
     id: String,
     status: String,
     message_key: Option<String>,
+    /// `surfaces:` 列表（bridge / cmd）；缺省视为 bridge（向后兼容 444 条）。
+    surfaces: Vec<String>,
+}
+
+impl RegistryEntry {
+    /// 桌面 core_bridge dispatch 面：无 surfaces 字段的旧条目默认属于 bridge。
+    fn is_bridge(&self) -> bool {
+        self.surfaces.is_empty() || self.surfaces.iter().any(|s| s == "bridge")
+    }
 }
 
 /// 极简 YAML 解析：registry 由生成器按固定缩进写出（`- id:` 顶格、`status:`/
-/// `message_key:` 两空格/四空格），测试只需要这三个字段，不引入 yaml 依赖。
+/// `message_key:`/`surfaces:` 两空格、`message_key:` 四空格），测试只需要这几个
+/// 字段，不引入 yaml 依赖。
 fn parse_registry(yaml: &str) -> Vec<RegistryEntry> {
     let mut entries = Vec::new();
     let mut cur: Option<RegistryEntry> = None;
@@ -88,12 +102,21 @@ fn parse_registry(yaml: &str) -> Vec<RegistryEntry> {
                 id,
                 status: String::new(),
                 message_key: None,
+                surfaces: Vec::new(),
             });
         } else if let Some(e) = cur.as_mut() {
             if let Some(v) = trimmed.strip_prefix("status:") {
                 e.status = v.trim().trim_matches('"').to_string();
             } else if let Some(v) = trimmed.strip_prefix("message_key:") {
                 e.message_key = Some(v.trim().trim_matches('"').to_string());
+            } else if let Some(v) = trimmed.strip_prefix("surfaces:") {
+                // 形如 `[bridge, cmd]` 或 `[cmd]`；去掉方括号后按逗号切分。
+                let inner = v.trim().trim_start_matches('[').trim_end_matches(']');
+                e.surfaces = inner
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
             }
         }
     }
@@ -137,13 +160,16 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
         }
     }
 
-    let all: BTreeSet<String> = entries.iter().map(|e| e.id.clone()).collect();
-    let implemented: BTreeSet<String> = entries
+    // 桌面 core_bridge 三处产物只覆盖 bridge 面；cmd 面（CLI/MCP）由
+    // tools/codegen 生成 wxlike_cmd::CATALOG，不进 dispatch 常量表。
+    let bridge: Vec<&RegistryEntry> = entries.iter().filter(|e| e.is_bridge()).collect();
+    let all: BTreeSet<String> = bridge.iter().map(|e| e.id.clone()).collect();
+    let implemented: BTreeSet<String> = bridge
         .iter()
         .filter(|e| e.status == "implemented")
         .map(|e| e.id.clone())
         .collect();
-    let stubbed: BTreeSet<String> = entries
+    let stubbed: BTreeSet<String> = bridge
         .iter()
         .filter(|e| e.status != "implemented")
         .map(|e| e.id.clone())

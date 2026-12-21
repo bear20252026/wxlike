@@ -125,6 +125,11 @@ SEED_STUB_REASONS: dict[str, tuple[str, str]] = {
 VALID_STATUSES = {"implemented", "stubbed", "unavailable", "not_implemented"}
 # Rust 只有 IMPLEMENTED / STUBBED 两张表：非 implemented 一律进 STUBBED。
 STUB_STATUSES = {"stubbed", "unavailable", "not_implemented"}
+# #685：registry.yaml 是全量动作的唯一权威源，按消费面区分：
+#   bridge = 桌面 core_bridge dispatch（本生成器产出 action_ids.rs / state.rs / TS ActionId）
+#   cmd    = wxlike_cmd::CATALOG（CLI/MCP，由 tools/codegen/generate.py 产出 generated.rs）
+# 缺省 surfaces 的旧条目视为 bridge（向后兼容 444 条）。
+VALID_SURFACES = {"bridge", "cmd"}
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +163,13 @@ def load_registry() -> dict:
                 raise SystemExit(
                     f"{aid}: status={status} 时 unavailable_reason.message_key 必填（用户可见文案键）"
                 )
+        surfaces = entry.get("surfaces")
+        if surfaces is not None:
+            if not isinstance(surfaces, list) or not surfaces:
+                raise SystemExit(f"{aid}: surfaces 必须是非空列表（bridge/cmd）")
+            bad = [s for s in surfaces if s not in VALID_SURFACES]
+            if bad:
+                raise SystemExit(f"{aid}: surfaces 含非法值 {bad}，允许 {sorted(VALID_SURFACES)}")
     return data
 
 
@@ -182,6 +194,22 @@ def load_error_codes() -> dict:
 
 def registry_entries(data: dict) -> list[dict]:
     return list(data["actions"])
+
+
+def bridge_entries(entries: list[dict]) -> list[dict]:
+    """只保留 bridge 面动作（桌面 core_bridge dispatch 产物）。
+
+    cmd 面动作（CLI/MCP 的 wxlike_cmd::CATALOG）由 tools/codegen/generate.py
+    消费同一 registry.yaml 的 `cmd:` 块生成，不进桌面 dispatch 常量表，
+    否则会出现「登记了但没有路由臂」的能力说谎（见 catalog_drift.rs）。
+    没有 surfaces 字段的旧条目默认属于 bridge。
+    """
+    out: list[dict] = []
+    for entry in entries:
+        surfaces = entry.get("surfaces") or ["bridge"]
+        if "bridge" in surfaces:
+            out.append(entry)
+    return out
 
 
 def partition(entries: list[dict]) -> tuple[list[str], list[str]]:
@@ -220,7 +248,10 @@ def ts_error_codes(codes: list[dict]) -> str:
 def rust_action_ids(entries: list[dict]) -> str:
     ids = [e["id"] for e in entries]
     out = [f"// {GEN_BANNER}", ""]
-    out.append("/// 全部已登记 action id（单一源 contracts/actions/registry.yaml）。")
+    out.append(
+        "/// bridge 面（桌面 core_bridge dispatch）全部 action id；"
+        "cmd 面（CLI/MCP）见 wxlike_cmd::CATALOG（tools/codegen 生成的 generated.rs）。"
+    )
     out.append("pub const ALL_ACTION_IDS: &[&str] = &[")
     for i in range(0, len(ids), 4):
         chunk = ids[i : i + 4]
@@ -429,7 +460,9 @@ def cmd_seed() -> None:
 def cmd_generate(check: bool) -> int:
     registry = load_registry()
     error_codes = load_error_codes()
-    entries = registry_entries(registry)
+    all_entries = registry_entries(registry)
+    # 桌面 core_bridge 产物只覆盖 bridge 面；cmd 面由 codegen 生成 Rust CATALOG。
+    entries = bridge_entries(all_entries)
     implemented, stubbed = partition(entries)
     all_ids = [e["id"] for e in entries]
     drift: list[str] = []

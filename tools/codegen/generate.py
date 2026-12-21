@@ -21,7 +21,10 @@
 3. **未知 action / 未知枚举必须能安全失败**：TS 返回 `null`、Dart 返回
    `null`，调用方据此跳过——而不是抛异常把整条流打断。
 
-依赖：只用标准库（CI 里 setup-python 之后直接能跑，不需要 pip install）。
+依赖：PyYAML（与 scripts/gen-contract.py 同一依赖；CI 契约作业已安装）。
+
+权威源：contracts/actions/registry.yaml（cmd 面 `cmd:` 块 + bridge 面）。
+除 out/ 四端绑定外，还生成 crates/cmd/src/catalog/generated.rs（wxlike_cmd::CATALOG）。
 """
 
 from __future__ import annotations
@@ -30,19 +33,18 @@ import argparse
 import hashlib
 import json
 import pathlib
-import re
 import sys
+
+import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCHEMA_DIR = ROOT / "crates" / "types" / "contract"
 OUT_DIR = ROOT / "tools" / "codegen" / "out"
 LOCK_FILE = ROOT / "tools" / "codegen" / "contract.lock.json"
-CATALOG_DIR = ROOT / "crates" / "cmd" / "src" / "catalog"
-# `mod.rs` 是装配（`CATALOG` 常量），`spec.rs` 是类型定义；只有域文件里是命令
-# 数据。这是 catalog 模块自己写死的划分（见 mod.rs 的模块说明），不是猜测。
-CATALOG_NON_DATA = {"mod.rs", "spec.rs"}
-
-_COMMAND_ID = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_.]*$")
+# #685：唯一权威源是 contracts/actions/registry.yaml（bridge + cmd 两个面）。
+REGISTRY_PATH = ROOT / "contracts" / "actions" / "registry.yaml"
+# cmd 面由本生成器反向生成 Rust 目录文件，再被 crates/cmd/src/catalog/mod.rs include。
+CATALOG_RS = ROOT / "crates" / "cmd" / "src" / "catalog" / "generated.rs"
 
 SCHEMA_VERSION = "contract-v1"
 CONTRACT_VERSION = "1.0"
@@ -69,108 +71,219 @@ def digest_of(schemas: dict[str, dict]) -> str:
     return hasher.hexdigest()[:DIGEST_LEN]
 
 
-def _mask_rust(text: str) -> str:
-    """把注释与字符串字面量的**内容**替换成空格（保留长度与换行）。
+def load_registry() -> dict:
+    """加载唯一权威源 contracts/actions/registry.yaml。
 
-    生成器要在源码里找 `spec(` / `read_no_args(` 的调用点，而每个域文件的
-    模块文档里就写着这两个名字（"每条命令一个 `spec(...)` 调用"）。不遮掉
-    注释，就会把文档里的括号当成调用。
-
-    保留长度是为了让遮罩后的偏移能直接拿去原串上取参数。
+    该文件同时承载两个面：
+      * bridge 面（桌面 core_bridge dispatch）：gen-contract.py 消费；
+      * cmd 面（wxlike_cmd::CATALOG，CLI/MCP）：本生成器消费 `cmd:` 块。
+    没有 `surfaces` 字段的旧条目默认属于 bridge 面（向后兼容 444 条）。
     """
-    out = list(text)
-    i, n = 0, len(text)
-
-    def blank(index: int) -> None:
-        if 0 <= index < n and out[index] != "\n":
-            out[index] = " "
-
-    while i < n:
-        ch = text[i]
-        if ch == '"':
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    blank(i)
-                    blank(i + 1)
-                    i += 2
-                    continue
-                if text[i] == '"':
-                    break
-                blank(i)
-                i += 1
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                blank(i)
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            blank(i)
-            blank(i + 1)
-            i += 2
-            while i < n:
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    blank(i)
-                    blank(i + 1)
-                    i += 2
-                    break
-                blank(i)
-                i += 1
-            continue
-        i += 1
-    return "".join(out)
+    if not REGISTRY_PATH.is_file():
+        raise SystemExit(f"缺少唯一权威源：{REGISTRY_PATH}")
+    data = yaml.safe_load(REGISTRY_PATH.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("actions"), list):
+        raise SystemExit("registry.yaml 必须是含 actions: 列表的映射")
+    seen: set[str] = set()
+    for entry in data["actions"]:
+        aid = entry.get("id")
+        if not aid or not isinstance(aid, str):
+            raise SystemExit(f"registry 条目缺少 id：{entry!r}")
+        if aid in seen:
+            raise SystemExit(f"registry 出现重复 action id：{aid}")
+        seen.add(aid)
+    return data
 
 
-def _string_literals(text: str) -> list[str]:
-    """按出现顺序返回 `text` 里字符串字面量的内容（处理 `\\"` 转义）。"""
-    out: list[str] = []
-    i, n = 0, len(text)
-    while i < n:
-        if text[i] != '"':
-            i += 1
-            continue
-        i += 1
-        buf: list[str] = []
-        while i < n:
-            ch = text[i]
-            if ch == "\\" and i + 1 < n:
-                buf.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                break
-            buf.append(ch)
-            i += 1
-        out.append("".join(buf))
-        i += 1
-    return out
+# 与 crates/cmd/src/catalog/spec.rs 的 ParamType 变体一一对应；cmd.args[].type
+# 必须是这五个合法枚举之一，否则在 emit 前干净失败（不裸 KeyError/不生成非法 Rust）。
+VALID_PARAM_TYPES = {"Str", "Int", "NonNegativeInt", "Bool", "StrList"}
 
 
-def _balanced(text: str, open_index: int) -> str:
-    """返回 `text[open_index]` 处 `(` 到匹配 `)` 之间的内容（跳过字符串）。"""
-    depth = 0
-    i, n = open_index, len(text)
-    while i < n:
-        ch = text[i]
-        if ch == '"':
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                    continue
-                if text[i] == '"':
-                    break
-                i += 1
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return text[open_index + 1 : i]
-        i += 1
-    raise SystemExit("命令目录解析失败：括号不匹配")
+def load_cmd_actions() -> list[dict]:
+    """返回 cmd 面动作（带 `cmd:` 元数据），按 cmd.order 升序。
+
+    顺序就是 `wxlike_cmd::CATALOG` 的输出顺序（CLI 帮助 / MCP tools/list），
+    由 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_IDS 钉住。
+    """
+    data = load_registry()
+    cmds = [e for e in data["actions"] if isinstance(e.get("cmd"), dict)]
+    orders: list[int] = []
+    for entry in cmds:
+        cmd = entry["cmd"]
+        for key in ("order", "summary", "params_human", "capability", "needs_conv",
+                    "scope", "confirmation", "idempotency", "host", "const", "args"):
+            if key not in cmd:
+                raise SystemExit(f"{entry['id']}: cmd 块缺少字段 {key}")
+        if not isinstance(cmd["order"], int):
+            raise SystemExit(f"{entry['id']}: cmd.order 必须是整数")
+        if not isinstance(cmd["needs_conv"], bool):
+            raise SystemExit(f"{entry['id']}: cmd.needs_conv 必须是布尔值")
+        if not isinstance(cmd["args"], list):
+            raise SystemExit(f"{entry['id']}: cmd.args 必须是列表")
+        for arg in cmd["args"]:
+            if not isinstance(arg, dict):
+                raise SystemExit(f"{entry['id']}: cmd.args 条目必须是对象：{arg!r}")
+            for field in ("name", "type", "required", "note"):
+                if field not in arg:
+                    raise SystemExit(f"{entry['id']}: cmd.args 缺少字段 {field}：{arg!r}")
+            if arg["type"] not in VALID_PARAM_TYPES:
+                raise SystemExit(
+                    f"{entry['id']}: 参数 {arg.get('name')!r} 的 type={arg['type']!r} 非法，"
+                    f"允许 {sorted(VALID_PARAM_TYPES)}"
+                )
+            if not isinstance(arg["required"], bool):
+                raise SystemExit(
+                    f"{entry['id']}: 参数 {arg.get('name')!r} 的 required 必须是布尔值"
+                )
+        orders.append(cmd["order"])
+    if len(set(orders)) != len(orders):
+        raise SystemExit("registry.yaml 的 cmd.order 出现重复")
+    cmds.sort(key=lambda e: e["cmd"]["order"])
+    return cmds
+
+
+def parse_catalog() -> list[dict]:
+    """cmd 面动作的四键投影（id/summary/capability/params），供四端发射器使用。
+
+    历史上这里解析 crates/cmd/src/catalog/*.rs；#685 起唯一源是
+    registry.yaml 的 `cmd:` 块，Rust 目录文件由 emit_rust_catalog() 反向生成。
+    """
+    return [
+        {
+            "id": entry["id"],
+            "summary": entry["cmd"]["summary"],
+            "capability": entry["cmd"]["capability"],
+            "params": [
+                {
+                    "name": p["name"],
+                    "type": p["type"],
+                    "required": bool(p["required"]),
+                    "note": p["note"],
+                }
+                for p in entry["cmd"].get("args", [])
+            ],
+        }
+        for entry in load_cmd_actions()
+    ]
+
+
+# 键统一为「小写、去下划线」的归一化 token，兼容 YAML 里 snake_case 与
+# 从 Rust 变体名小写化得到的连写形式（file_picker / filepicker 都接受）。
+_RUST_CAPABILITY = {
+    "read": "Read",
+    "write": "Write",
+    "destructive": "Destructive",
+}
+_RUST_SCOPE = {
+    "account": "Account",
+    "conversation": "Conversation",
+    "content": "Content",
+    "media": "Media",
+    "payment": "Payment",
+    "admin": "Admin",
+}
+_RUST_CONFIRMATION = {
+    "none": "None",
+    "required": "Required",
+    "humanonly": "HumanOnly",
+}
+_RUST_IDEMPOTENCY = {
+    "none": "None",
+    "required": "Required",
+}
+_RUST_HOST = {
+    "none": "None",
+    "camera": "Camera",
+    "scanner": "Scanner",
+    "filepicker": "FilePicker",
+}
+
+
+def _enum(table: dict[str, str], value: str) -> str:
+    key = str(value).lower().replace("_", "")
+    if key not in table:
+        raise SystemExit(f"未知 Rust 枚举值 {value!r}，可选：{sorted(table)}")
+    return table[key]
+
+
+def rust_str(text: str) -> str:
+    """把文本转成可嵌入 Rust 双引号字符串的字面量（转义反斜杠/引号/控制符）。"""
+    return (
+        '"'
+        + text.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+        + '"'
+    )
+
+
+def emit_rust_catalog(cmds: list[dict]) -> str:
+    """从 registry.yaml cmd 面生成 `crates/cmd/src/catalog/generated.rs`。
+
+    生成的常量与 `mod.rs` 里的 `spec` / `SpecInput` / `with_host` 模板配合，
+    运行时取值与历史手写域文件逐字段一致（顺序由 cmd.order 决定）。
+    本文件被 `mod.rs` 以 `include!` 引入，故不写 `use super::`。
+    """
+    out: list[str] = [
+        "// 由 tools/codegen/generate.py 从 contracts/actions/registry.yaml 的 cmd 面生成，**不要手改**。",
+        "// 改命令元数据：编辑 registry.yaml 对应条目的 `cmd:` 块，然后重跑 "
+        "`python3 tools/codegen/generate.py`。",
+        "",
+        "/// 命令目录（`wxlike_cmd::CATALOG`）。唯一权威源："
+        "`contracts/actions/registry.yaml`（cmd 面）。",
+        "pub const CATALOG: &[CommandSpec] = &[",
+    ]
+    for entry in cmds:
+        out.append(f"    {entry['cmd']['const']},")
+    out.append("];")
+    out.append("")
+    for entry in cmds:
+        cmd = entry["cmd"]
+        out.append(f"/// {cmd['summary']}")
+        host_variant = _enum(_RUST_HOST, cmd["host"])
+        if host_variant == "None":
+            out.append(f"const {cmd['const']}: CommandSpec = spec(&SpecInput {{")
+        else:
+            out.append(
+                f"const {cmd['const']}: CommandSpec = with_host(spec(&SpecInput {{"
+            )
+        out.append(f"    id: {rust_str(entry['id'])},")
+        out.append(f"    summary: {rust_str(cmd['summary'])},")
+        out.append(f"    params: {rust_str(cmd['params_human'])},")
+        out.append(
+            f"    capability: Capability::{_enum(_RUST_CAPABILITY, cmd['capability'])},"
+        )
+        out.append(f"    needs_conv: {'true' if cmd['needs_conv'] else 'false'},")
+        out.append(f"    scope: ScopeClass::{_enum(_RUST_SCOPE, cmd['scope'])},")
+        out.append(
+            f"    confirmation: Confirmation::{_enum(_RUST_CONFIRMATION, cmd['confirmation'])},"
+        )
+        out.append(
+            f"    idempotency: Idempotency::{_enum(_RUST_IDEMPOTENCY, cmd['idempotency'])},"
+        )
+        if cmd["args"]:
+            out.append("    args: &[")
+            for param in cmd["args"]:
+                req = "req" if param["required"] else "opt"
+                out.append(
+                    f"        Param::{req}({rust_str(param['name'])}, "
+                    f"ParamType::{param['type']}, {rust_str(param['note'])}),"
+                )
+            out.append("    ],")
+        else:
+            out.append("    args: &[],")
+        if host_variant == "None":
+            out.append("});")
+        else:
+            # with_host(spec(&SpecInput { ... }), HostCapability::X)：
+            # 先闭合 SpecInput 结构体 `}` 与 spec( 的 `)`，再以逗号接 host 实参，
+            # 最后闭合 with_host( 的 `)`。少写 spec 的 `)` 会导致 generated.rs 括号不闭合。
+            out.append(f"}}), HostCapability::{host_variant});")
+        out.append("")
+    return "\n".join(out) + "\n"
 
 
 # ParamType → 各端类型。NonNegativeInt 与 Int 在 JSON 上都是整数（minimum:0
@@ -212,177 +325,6 @@ def _params_ts(action: dict) -> str:
         opt = "" if p["required"] else "?"
         fields.append(f'{p["name"]}{opt}: {_PARAM_TS[p["type"]]}')
     return "{ " + "; ".join(fields) + " }"
-
-
-def _parse_params(body: str, masked_body: str, where: str) -> list[dict]:
-    """从 spec(…) 实参里抽出 `Param::req/opt("name", ParamType::X, "note")`。
-
-    `req` = 必填、`opt` = 可选。在遮罩串上定位调用点（避开注释/字符串里的
-    同名文字），再回到原串取字面量。read_no_args 没有 Param 调用 → 空列表。
-    """
-    params: list[dict] = []
-    for m in re.finditer(r"Param::(req|opt)\s*\(", masked_body):
-        # 定位原串里对应的 '('：遮罩保留长度，偏移可直接复用。
-        open_idx = m.end() - 1
-        inner = _balanced(body, open_idx)
-        names = _string_literals(inner)
-        if len(names) < 2:
-            raise SystemExit(f"命令目录解析失败：{where} 的 Param 调用抽不到 name/note")
-        ty = re.search(r"ParamType::(\w+)", inner)
-        if not ty:
-            raise SystemExit(f"命令目录解析失败：{where} 的 Param 调用找不到 ParamType::")
-        params.append(
-            {
-                "name": names[0],
-                "type": ty.group(1),
-                "required": m.group(1) == "req",
-                "note": names[1],
-            }
-        )
-    return params
-
-
-def parse_catalog() -> list[dict]:
-    """从 `crates/cmd/src/catalog/` 的域文件里抽出命令目录。
-
-    为什么解析 Rust 源码而不是维护一份 JSON：目录**只能有一处定义**。
-    多一份副本就一定会漂移，而漂移的表现是"CLI 说支持、执行器没实现"。
-
-    定义形式（#329 起 catalog 按域拆成 `catalog/<域>.rs`，每条命令一个
-    `pub(super) const NAME: CommandSpec = spec(...)` 常量）：`spec(id, summary,
-    params, capability, …)`，以及它的简写 `read_no_args(id, summary, scope)`
-    （能力恒为 Read）。生成器只取前两个字符串字面量当 id / summary，能力取
-    `spec` 实参里的 `Capability::X`。`with_host(spec(…), HostCapability::X)`
-    这种包一层的照取不误——里面的 `spec(` 也是调用点。
-
-    三道闸，都是为了"格式变了要吵"：
-
-    1. **一条都解析不出来就报错**。旧的 `len(ids) == len(summaries) ==
-       len(capabilities)` 在 0==0==0 时也成立，于是解析器与源码脱节时会
-       静默生成空列表——跑一次就把三端命令表清空。这是本函数最不能出的
-       错，所以单独拦。
-    2. **每条命令必须是具名常量**。常量名是 `mod.rs` 装配的唯一引用；
-       匿名 `spec(...)` 无法证明它进了 `CATALOG`。
-    3. **与 `CATALOG` 装配逐项对账，而不只是数条数**。数量相同但换了一条
-       命令，旧实现会放过；同时输出顺序跟 `CATALOG` 走——catalog 顺序就是
-       CLI 帮助与 `tools/list` 的输出顺序（见 `contract_v1_baseline.rs`）。
-    """
-    if not CATALOG_DIR.is_dir():
-        raise SystemExit(f"找不到命令目录：{CATALOG_DIR}")
-    declared: dict[str, dict] = {}
-    seen_ids: dict[str, str] = {}
-    for path in sorted(CATALOG_DIR.glob("*.rs")):
-        if path.name in CATALOG_NON_DATA:
-            continue
-        text = path.read_text(encoding="utf-8")
-        masked = _mask_rust(text)
-        declarations = list(
-            re.finditer(r"\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*CommandSpec\s*=\s*", masked)
-        )
-        if not declarations:
-            if re.search(r"\b(spec|read_no_args)\s*\(", masked):
-                raise SystemExit(
-                    f"命令目录解析失败：{path.name} 有 spec 调用但没有 "
-                    "`const NAME: CommandSpec = ...` 常量；匿名命令无法与 CATALOG 对账"
-                )
-            continue
-        for index, decl in enumerate(declarations):
-            name = decl.group(1)
-            segment_end = (
-                declarations[index + 1].start()
-                if index + 1 < len(declarations)
-                else len(masked)
-            )
-            call = re.search(r"\b(spec|read_no_args)\s*\(", masked[decl.end():segment_end])
-            if not call:
-                raise SystemExit(
-                    f"命令目录解析失败：{path.name} 的常量 {name} 不是 spec/read_no_args 构造"
-                )
-            call_start = decl.end() + call.start()
-            body = _balanced(text, call_start + len(call.group(0)) - 1)
-            literals = _string_literals(body)
-            if len(literals) < 2:
-                raise SystemExit(
-                    f"命令目录解析失败：{path.name} 的 {name} 里抽不到 id / summary 字符串字面量"
-                )
-            command_id, summary = literals[0], literals[1]
-            if not _COMMAND_ID.match(command_id):
-                raise SystemExit(
-                    f"命令目录解析失败：{path.name} 的 {name} 抽出非法命令 id {command_id!r}"
-                    "（命令 id 的形状是 `域.动作`）"
-                )
-            if command_id in seen_ids:
-                raise SystemExit(
-                    f"命令目录解析失败：命令 id {command_id!r} 重复定义于 "
-                    f"{seen_ids[command_id]} 与 {path.name}::{name}"
-                )
-            if call.group(1) == "read_no_args":
-                capability = "read"
-            else:
-                found = re.search(r"Capability::(\w+)", body)
-                if not found:
-                    raise SystemExit(
-                        f"命令目录解析失败：{path.name} 的 {name} 里找不到 Capability::"
-                    )
-                capability = found.group(1).lower()
-            params = _parse_params(body, _mask_rust(body), f"{path.name} {command_id}")
-            ref = f"{path.stem}::{name}"
-            if ref in declared:
-                raise SystemExit(f"命令目录解析失败：常量引用重复 {ref}")
-            declared[ref] = {
-                "id": command_id,
-                "summary": summary,
-                "capability": capability,
-                "params": params,
-            }
-            seen_ids[command_id] = ref
-
-    if not declared:
-        raise SystemExit(
-            "命令目录解析出 0 条命令。这比生成一个空列表更危险——空列表会让"
-            "三端命令表全部清空。解析器与 catalog 的定义形式不一致了，请修"
-            " tools/codegen/generate.py 的 parse_catalog()。"
-        )
-    return _reconcile_with_assembly(declared)
-
-
-def _reconcile_with_assembly(declared: dict[str, dict]) -> list[dict]:
-    """把域文件常量与 `mod.rs` 的 `CATALOG` 逐项对账，并按装配顺序输出。
-
-    只比条数会漏掉"少一条 + 多一条"的同数替换；只比 id 集合会漏掉顺序漂移，
-    而 catalog 顺序就是 CLI 帮助 / `tools/list` 的输出顺序。
-    """
-    mod_rs = CATALOG_DIR / "mod.rs"
-    if not mod_rs.is_file():
-        raise SystemExit(f"找不到命令目录装配：{mod_rs}")
-    text = mod_rs.read_text(encoding="utf-8")
-    block = re.search(r"pub const CATALOG[^=]*=\s*&\[(.*?)\];", text, re.S)
-    if not block:
-        raise SystemExit("命令目录解析失败：mod.rs 里找不到 CATALOG 装配")
-    assembled = [
-        f"{m.group(1)}::{m.group(2)}"
-        for m in re.finditer(
-            r"\b([a-z][a-z0-9_]*)::([A-Z][A-Z0-9_]*)",
-            re.sub(r"//[^\n]*", "", block.group(1)),
-        )
-    ]
-
-    problems: list[str] = []
-    seen: set[str] = set()
-    for ref in assembled:
-        if ref in seen:
-            problems.append(f"CATALOG 重复装配：{ref}")
-        seen.add(ref)
-    missing = [ref for ref in declared if ref not in seen]
-    extra = [ref for ref in assembled if ref not in declared]
-    if missing:
-        detail = "、".join(f"{ref}({declared[ref]['id']})" for ref in missing)
-        problems.append(f"域文件里有、CATALOG 未装配：{detail}")
-    if extra:
-        problems.append("CATALOG 里有、域文件找不到对应常量：" + "、".join(extra))
-    if problems:
-        raise SystemExit("命令目录解析失败：\n  - " + "\n  - ".join(problems))
-    return [declared[ref] for ref in assembled]
 
 
 def header(comment: str, digest: str) -> str:
@@ -946,6 +888,7 @@ def emit_manifest(digest: str, files: list[str]) -> str:
 def build_outputs() -> dict[pathlib.Path, str]:
     schemas = load_schemas()
     digest = digest_of(schemas)
+    cmds = load_cmd_actions()
     actions = parse_catalog()
     outputs = {
         OUT_DIR / "ts" / "contract.ts": emit_ts(schemas, digest, actions),
@@ -963,6 +906,8 @@ def build_outputs() -> dict[pathlib.Path, str]:
                 "actions.json",
             ],
         ),
+        # Rust cmd 目录也是生成物：--check 会比对它，防止手改漂移。
+        CATALOG_RS: emit_rust_catalog(cmds),
     }
     return outputs
 

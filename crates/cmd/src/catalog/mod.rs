@@ -21,100 +21,95 @@ pub use spec::{
 /// 资源 URI 前缀。MCP `resources/read` 与审计日志引用同一个 URI。
 pub const ACTION_URI_PREFIX: &str = "wxlike://actions/";
 
-/// 现有 50 条：首批 18 条，加 Zone C 的社区/频道 2 条、Zone E 的视频/点播 6 条，
-/// 再加 #316 relations 第一批 6 条、#317 第二批 7 条、#318 群管理 3 条
-/// 与 #319 媒体对象 7 条，再加后续补录。逐条清单与顺序以
-/// `crates/cmd/tests/contract_v1_baseline.rs` 的 `BASELINE_IDS` 为准；上面这段
-/// 分批数字是历史沿革，不随每次纳入重算。
-/// **加功能先加这里**，再去实现执行器——`crates/client` 的防漂移测试会盯着。
-///
-/// 顺序按"人怎么用"排，不按字母：先看（会话/消息/成员/自己/好友），再写，最后危险操作。
-///
-/// ## contract-v1 已冻结（#314；#316 第一次扩基线，#317 第二次，#318 第三次，#319 第四次）
-/// 这 50 个 id 与 `crates/cmd/data/domains.json`（+ `data/entries/<域>.json`）
-/// 的 81 条入口（automated 50 / blocked 26 / host_only 5）是当前基线，
-/// 机器可读的形式在 `crates/cmd/tests/contract_v1_baseline.rs`：
-/// id 全集与顺序、派生名（工具名 / action_id / 资源 URI）、逐域数字、
-/// 以及**生成面的 SHA-256**（MCP 工具定义 + JSON Schema + CLI 帮助 + 覆盖表报告）。
-/// 规则：id 不改名不删除；字段只增；新增 id 走 v1.x 且必须同步登记覆盖表。
-/// 参数名与执行器取用字段的自动比对在 `crates/cmd/tests/param_dto_parity.rs`。
-///
-/// ## 写命令的标注规则（#315 定；#316-#319 加新写命令时直接套这一段）
-///
-/// **`Idempotency::Required` 要两条同时成立**，缺一条就不许标，也**不许声明
-/// `idempotency_key` 参数**：
-/// 1. 重试会产生**新的业务对象**或**累加**副作用——发消息多一条、建群多一个群、
-///    观看心跳多一段时长、转账多一笔；
-/// 2. 服务端有**真的消费这个键**的地方，两种形态之一：
-///    * handler 读 `Idempotency-Key` 头做重放——`crates/platform/src/groups.rs:519-528`
-///      （建群，配 `replay_idempotent`/`remember_idempotent`，`:110-139`）、
-///      `crates/platform/src/wallet.rs:635-681`（转账，除重放外还比对**参数指纹**，
-///      同键异参回 409，比建群那套更严）；
-///    * 键被**派生成业务 id**——`server/src/lib.rs:972-988` 的 send：
-///      `SHA-256(key ‖ actor ‖ conv)` 当前 16 字节就是 `msg_id`，
-///      重复提交撞的是既有的去重与唯一索引，重试落在同一条消息上。
-///
-/// 执行器侧必须把键**发出去**（`Http::post_idempotent` 的 `Idempotency-Key` 头 +
-/// body 字段），否则声明就是装饰——`param_dto_parity` 的方向 2 专抓这个。
-///
-/// 只成立 1、不成立 2 ⇒ **别加键**。加了就是"schema 里说支持、代码读不到"，
-/// 正是 #314 的比对器当场抓出的那 4 条（`group.add_member` / `msg.send` /
-/// `group.members`）。此时的正确做法：把"重试会重复什么"写进这条命令的注释、
-/// 在服务端补出去重点（platform 诉求），补上之后再标 Required。
-///
-/// **天然幂等**标 `None` 且**不声明** `idempotency_key`，但必须写明靠哪一处代码
-/// 保证。只有这三种来源算数：
-/// * 唯一键 + `ON CONFLICT DO NOTHING`：群成员是 `PRIMARY KEY (group_id, user_id)`
-///   （`crates/platform/src/db/schema.rs:212-219`），写入见 `groups.rs:368-373`；
-/// * 游标只推不退：`conv.ack` 推 `read_seq`，同一个值推两次没有可观察差别
-///   （ISM 的"重放按水位丢弃"同一形状）；
-/// * 状态机门：`video.job.retry` 只接受 `Failed`（`crates/video/src/jobs.rs:1147-1152`），
-///   第二次重试拿到 409，而不是再排一次队。
-///
-/// **`Confirmation::Required` 满足任一即标**：副作用不可撤销（`msg.recall`）、
-/// 把别人从系统里拿走或让别人的东西消失（`group.kick`）、动钱或动凭证。
-/// 只增不减、服务端又天然去重的关系写入（拉人进群、标已读）**不要**加确认——
-/// 把日常操作也套上确认，人就会开始无脑点确认，那是另一类事故。
-/// 确认链路的令牌一次性与"改参重确认"在 `crate::confirmation`，
-/// 用例在 `crates/cmd/tests/confirmation_token.rs`。
-///
-/// **`Confirmation::HumanOnly` 是第三级，别跟 `Required` 混用**。`Required`
-/// 在无人值守通道上只是"把参数摘要再核一遍"——计划与令牌都回给同一个 agent，
-/// 它自己就能走完（见 `crates/mcp/src/server.rs` 的 `confirm_step`）。
-/// 标 `HumanOnly` 的意思是**这个通道的令牌根本发不出来**：动钱（`Payment`）、
-/// 后台动作（`Admin`）、以及任何"出了事得人自己收场"的凭证类操作。
-/// 判据只有一条：**能否把后果完整地交回给人**。能——`Required`；
-/// 不能——`HumanOnly`。`ScopeClass::Payment` 与 `Admin` 必须标这一级，
-/// 由 `contract_v1_baseline.rs` 的 `payment_and_admin_commands_are_human_only` 守着。
-///
-/// ## 为什么按域拆成数据文件（#329）
-/// #314 时试过把这张表**机械**拆成 per-domain 模块：生成面逐字节
-/// 不变、全测试绿，但 `scripts/quality-gate.py` 的"跨文件重复窗口"
-/// 从 58 涨到 80——每条 `CommandSpec { .. }` 字面量的尾巴七行逐字
-/// 相同，一分文件就成了跨文件重复。所以当时的结论是先不拆，等四张
-/// 命令面卡（#316–#319）串行合完再做**数据驱动**的拆法，也就是现在
-/// 这副样子：
-/// * 模板只存在一份：本文件里的 `spec()` 构造器（`platforms` 恒为
-///   `Platforms::ALL`、`host` 恒为 `None`，唯一的例外走 `with_host`）；
-/// * 每个域一个文件（`catalog/<域>.rs`），里面只有数据——每条命令
-///   一个具名常量、一次 `spec(...)` 调用，逐条的标注理由注释随
-///   命令一起搬过去，原文不变；
-/// * 本文件的 `CATALOG` 只做装配：按冻结顺序列出各域的常量。
-///   顺序仍按"人怎么用"（读 → 写 → 破坏性），跨域交错是刻意的。
-///
-/// 选 `.rs` 数据文件而不是 `data/commands/<域>.json`：参数类型、
-/// 标注枚举在编译期就被检查，`spec()` 的位置参数漏填会直接编译
-/// 失败；JSON 则要到运行时解析才知道对不对，还得再养一套
-/// JSON → CommandSpec 的映射与它自己的漂移测试。
-mod channel;
-mod community;
-mod conv;
-mod friend;
-mod group;
-mod me;
-mod media;
-mod msg;
-mod video;
+// 现有 50 条：首批 18 条，加 Zone C 的社区/频道 2 条、Zone E 的视频/点播 6 条，
+// 再加 #316 relations 第一批 6 条、#317 第二批 7 条、#318 群管理 3 条
+// 与 #319 媒体对象 7 条，再加后续补录。逐条清单与顺序以
+// `crates/cmd/tests/contract_v1_baseline.rs` 的 `BASELINE_IDS` 为准；上面这段
+// 分批数字是历史沿革，不随每次纳入重算。
+// **加功能先加这里**，再去实现执行器——`crates/client` 的防漂移测试会盯着。
+//
+// 顺序按"人怎么用"排，不按字母：先看（会话/消息/成员/自己/好友），再写，最后危险操作。
+//
+// ## contract-v1 已冻结（#314；#316 第一次扩基线，#317 第二次，#318 第三次，#319 第四次）
+// 这 50 个 id 与 `crates/cmd/data/domains.json`（+ `data/entries/<域>.json`）
+// 的 81 条入口（automated 50 / blocked 26 / host_only 5）是当前基线，
+// 机器可读的形式在 `crates/cmd/tests/contract_v1_baseline.rs`：
+// id 全集与顺序、派生名（工具名 / action_id / 资源 URI）、逐域数字、
+// 以及**生成面的 SHA-256**（MCP 工具定义 + JSON Schema + CLI 帮助 + 覆盖表报告）。
+// 规则：id 不改名不删除；字段只增；新增 id 走 v1.x 且必须同步登记覆盖表。
+// 参数名与执行器取用字段的自动比对在 `crates/cmd/tests/param_dto_parity.rs`。
+//
+// ## 写命令的标注规则（#315 定；#316-#319 加新写命令时直接套这一段）
+//
+// **`Idempotency::Required` 要两条同时成立**，缺一条就不许标，也**不许声明
+// `idempotency_key` 参数**：
+// 1. 重试会产生**新的业务对象**或**累加**副作用——发消息多一条、建群多一个群、
+//    观看心跳多一段时长、转账多一笔；
+// 2. 服务端有**真的消费这个键**的地方，两种形态之一：
+//    * handler 读 `Idempotency-Key` 头做重放——`crates/platform/src/groups.rs:519-528`
+//      （建群，配 `replay_idempotent`/`remember_idempotent`，`:110-139`）、
+//      `crates/platform/src/wallet.rs:635-681`（转账，除重放外还比对**参数指纹**，
+//      同键异参回 409，比建群那套更严）；
+//    * 键被**派生成业务 id**——`server/src/lib.rs:972-988` 的 send：
+//      `SHA-256(key ‖ actor ‖ conv)` 当前 16 字节就是 `msg_id`，
+//      重复提交撞的是既有的去重与唯一索引，重试落在同一条消息上。
+//
+// 执行器侧必须把键**发出去**（`Http::post_idempotent` 的 `Idempotency-Key` 头 +
+// body 字段），否则声明就是装饰——`param_dto_parity` 的方向 2 专抓这个。
+//
+// 只成立 1、不成立 2 ⇒ **别加键**。加了就是"schema 里说支持、代码读不到"，
+// 正是 #314 的比对器当场抓出的那 4 条（`group.add_member` / `msg.send` /
+// `group.members`）。此时的正确做法：把"重试会重复什么"写进这条命令的注释、
+// 在服务端补出去重点（platform 诉求），补上之后再标 Required。
+//
+// **天然幂等**标 `None` 且**不声明** `idempotency_key`，但必须写明靠哪一处代码
+// 保证。只有这三种来源算数：
+// * 唯一键 + `ON CONFLICT DO NOTHING`：群成员是 `PRIMARY KEY (group_id, user_id)`
+//   （`crates/platform/src/db/schema.rs:212-219`），写入见 `groups.rs:368-373`；
+// * 游标只推不退：`conv.ack` 推 `read_seq`，同一个值推两次没有可观察差别
+//   （ISM 的"重放按水位丢弃"同一形状）；
+// * 状态机门：`video.job.retry` 只接受 `Failed`（`crates/video/src/jobs.rs:1147-1152`），
+//   第二次重试拿到 409，而不是再排一次队。
+//
+// **`Confirmation::Required` 满足任一即标**：副作用不可撤销（`msg.recall`）、
+// 把别人从系统里拿走或让别人的东西消失（`group.kick`）、动钱或动凭证。
+// 只增不减、服务端又天然去重的关系写入（拉人进群、标已读）**不要**加确认——
+// 把日常操作也套上确认，人就会开始无脑点确认，那是另一类事故。
+// 确认链路的令牌一次性与"改参重确认"在 `crate::confirmation`，
+// 用例在 `crates/cmd/tests/confirmation_token.rs`。
+//
+// **`Confirmation::HumanOnly` 是第三级，别跟 `Required` 混用**。`Required`
+// 在无人值守通道上只是"把参数摘要再核一遍"——计划与令牌都回给同一个 agent，
+// 它自己就能走完（见 `crates/mcp/src/server.rs` 的 `confirm_step`）。
+// 标 `HumanOnly` 的意思是**这个通道的令牌根本发不出来**：动钱（`Payment`）、
+// 后台动作（`Admin`）、以及任何"出了事得人自己收场"的凭证类操作。
+// 判据只有一条：**能否把后果完整地交回给人**。能——`Required`；
+// 不能——`HumanOnly`。`ScopeClass::Payment` 与 `Admin` 必须标这一级，
+// 由 `contract_v1_baseline.rs` 的 `payment_and_admin_commands_are_human_only` 守着。
+//
+// ## 为什么按域拆成数据文件（#329）
+// #314 时试过把这张表**机械**拆成 per-domain 模块：生成面逐字节
+// 不变、全测试绿，但 `scripts/quality-gate.py` 的"跨文件重复窗口"
+// 从 58 涨到 80——每条 `CommandSpec { .. }` 字面量的尾巴七行逐字
+// 相同，一分文件就成了跨文件重复。所以当时的结论是先不拆，等四张
+// 命令面卡（#316–#319）串行合完再做**数据驱动**的拆法，也就是现在
+// 这副样子：
+// * 模板只存在一份：本文件里的 `spec()` 构造器（`platforms` 恒为
+//   `Platforms::ALL`、`host` 恒为 `None`，唯一的例外走 `with_host`）；
+// * 每个域一个文件（`catalog/<域>.rs`），里面只有数据——每条命令
+//   一个具名常量、一次 `spec(...)` 调用，逐条的标注理由注释随
+//   命令一起搬过去，原文不变；
+// * 本文件的 `CATALOG` 只做装配：按冻结顺序列出各域的常量。
+//   顺序仍按"人怎么用"（读 → 写 → 破坏性），跨域交错是刻意的。
+//
+// 选 `.rs` 数据文件而不是 `data/commands/<域>.json`：参数类型、
+// 标注枚举在编译期就被检查，`spec()` 的位置参数漏填会直接编译
+// 失败；JSON 则要到运行时解析才知道对不对，还得再养一套
+// JSON → CommandSpec 的映射与它自己的漂移测试。
+// #685：命令数据的唯一权威源是 contracts/actions/registry.yaml（cmd 面），
+// 由 tools/codegen/generate.py 生成 generated.rs，并在本模块下方 include! 进来；
+// 原按域拆分的手写数据文件（channel/community/conv/friend/group/me/media/msg/video）
+// 已删除，不再保留第二份会漂移的手写副本。
 
 /// [`spec`] 的全部入参：命令 id、摘要、参数说明、能力、会话/作用域/确认/幂等与参数表。
 #[derive(Clone, Copy)]
@@ -130,12 +125,11 @@ struct SpecInput {
     args: &'static [Param],
 }
 
-/// 命令声明的唯一模板（#329）：各域文件只给数据，字段的默认值
-/// 在这里收敛——`platforms` 恒为全平台，`host` 恒为无宿主能力，
-/// 唯一需要宿主的命令（`video.job.create` 的文件选择）走
-/// [`with_host`]。参数顺序刻意把 `args` 放最后：标注五元组夹在
-/// 唯一的参数说明与唯一的参数表之间，任何 8 行窗口都跨着唯一
-/// 内容，跨文件重复窗口不会因为拆文件而涨（#329 的验收口径）。
+/// 命令声明的唯一模板：`platforms` 恒为全平台，`host` 恒为无宿主能力，
+/// 唯一需要宿主的命令（`video.job.create` 的文件选择）走 [`with_host`]。
+/// `args` 放最后；命令数据由 `contracts/actions/registry.yaml` 的 cmd 面经
+/// `tools/codegen/generate.py` 生成到 `generated.rs`（本文件 `include!`），
+/// 这里只负责把 `SpecInput` 收敛成带默认值的 [`CommandSpec`]。
 const fn spec(input: &SpecInput) -> CommandSpec {
     let SpecInput {
         id,
@@ -163,98 +157,12 @@ const fn spec(input: &SpecInput) -> CommandSpec {
     }
 }
 
-/// 无参只读命令的简写：`params` 恒为 "无"、`args` 恒空、能力恒为
-/// Read、不需要会话、确认与幂等恒为 None——目录里有 8 条这样的
-/// 命令（`conv.list`、`me.*`、`friend.list` 等）。用一行调用表达，
-/// 除了让数据文件更短，还有一个实际作用：多行 `spec(...)` 调用在
-/// 这批命令上会排出逐字相同的 8 行尾巴，正是 #329 要压住的跨文件
-/// 重复窗口形状。
-const fn read_no_args(id: &'static str, summary: &'static str, scope: ScopeClass) -> CommandSpec {
-    spec(&SpecInput {
-        id,
-        summary,
-        params: "无",
-        capability: Capability::Read,
-        needs_conv: false,
-        scope,
-        confirmation: Confirmation::None,
-        idempotency: Idempotency::None,
-        args: &[],
-    })
-}
-
 /// 给一条已构造好的声明补上宿主能力（见 [`spec`] 的说明）。
 const fn with_host(spec: CommandSpec, host: HostCapability) -> CommandSpec {
     CommandSpec { host, ..spec }
 }
 
-pub const CATALOG: &[CommandSpec] = &[
-    // ---- 读：会话 ----
-    conv::CONV_LIST,
-    conv::CONV_UNREAD,
-    conv::CONV_HISTORY,
-    conv::CONV_SYNC,
-    // ---- 读：消息 ----
-    msg::MSG_LIST,
-    msg::MSG_SEARCH,
-    msg::MSG_GET,
-    // ---- 读：成员与自查 ----
-    group::GROUP_MEMBERS,
-    group::GROUP_INFO,
-    group::GROUP_ANNOUNCEMENT_GET,
-    group::GROUP_MUTE_ALL_GET,
-    community::COMMUNITY_THREADS,
-    channel::CHANNEL_ROLES,
-    me::ME_INFO,
-    me::ME_SESSIONS,
-    // ---- 读：好友与申请（#316 第一批，服务端路由早已存在）----
-    friend::FRIEND_LIST,
-    friend::FRIEND_REQUESTS_INCOMING,
-    friend::FRIEND_REQUESTS_OUTGOING,
-    // ---- 写 ----
-    msg::MSG_SEND,
-    conv::CONV_ACK,
-    msg::MSG_FORWARD,
-    group::GROUP_CREATE,
-    group::GROUP_ADD_MEMBER,
-    // ---- 写：群管理（#318）----
-    group::GROUP_ANNOUNCEMENT_SET,
-    group::GROUP_MUTE_ALL_SET,
-    // ---- 写：好友申请（#316 第一批）----
-    friend::FRIEND_REQUEST_CREATE,
-    friend::FRIEND_REQUEST_ACCEPT,
-    friend::FRIEND_REQUEST_DECLINE,
-    // ---- 写：好友备注与删除（#317，relations 第二批）----
-    friend::FRIEND_REMARK_SET,
-    friend::FRIEND_REMOVE,
-    // ---- 黑名单与隐私（#317）----
-    friend::FRIEND_BLOCK_LIST,
-    friend::FRIEND_BLOCK_ADD,
-    friend::FRIEND_BLOCK_REMOVE,
-    friend::FRIEND_PRIVACY_GET,
-    friend::FRIEND_PRIVACY_SET,
-    // ---- 读：视频 / 点播 ----
-    video::VIDEO_SELECT,
-    video::VIDEO_STATS,
-    video::VIDEO_JOB_GET,
-    // ---- 读：媒体对象（#319）----
-    media::MEDIA_FILES_LIST,
-    media::MEDIA_UPLOAD_GET,
-    // ---- 写：视频 / 点播 ----
-    video::VIDEO_JOB_CREATE,
-    video::VIDEO_JOB_RETRY,
-    video::VIDEO_VIEW_REPORT,
-    // ---- 写：媒体对象（#319）----
-    media::MEDIA_UPLOAD_START,
-    media::MEDIA_UPLOAD_PART,
-    media::MEDIA_UPLOAD_COMPLETE,
-    media::MEDIA_UPLOAD_CANCEL,
-    media::MEDIA_OBJECT_ACCESS,
-    media::MEDIA_OBJECT_REVOKE,
-    // ---- 破坏性 ----
-    group::GROUP_KICK,
-    msg::MSG_RECALL,
-];
+include!("generated.rs");
 
 /// 按 id 查命令。
 pub fn get(id: &str) -> Option<&'static CommandSpec> {

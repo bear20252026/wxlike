@@ -3,7 +3,8 @@ import Foundation
 // MARK: - CoreHandle.dispatch 的 action id 唯一事实源
 //
 // 每个 id 都必须能在 crates/cmd/data/entries/*.json 的 `command` 与
-// crates/cmd/src/catalog/*.rs 的 spec/read_no_args 首参中找到。
+// contracts/actions/registry.yaml 的 cmd 面中找到（#685 起 cmd 面由
+// tools/codegen/generate.py 生成 crates/cmd/src/catalog/generated.rs）。
 // 静态核对：apps/mobile-ios/scripts/verify-actions.sh（verify_actions.py）。
 //
 // 重要：CoreHandle 的实际路由还受 crates/client-core/src/runtime/router.rs 约束。
