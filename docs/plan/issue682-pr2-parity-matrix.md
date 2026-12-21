@@ -176,20 +176,20 @@ PG 动作分发尚未接线（PR2.1 明确「PG 仓储已落但尚未接 server 
 
 PG 真测试由 `crates/features/content/tests/postgres_content_pg.rs`、`postgres_favorites_pg.rs` 承担（`WXLIKE_TEST_PG_URL` 存在时运行，CI pg-integration 自动发现 `tests/postgres_*.rs`，无 ignore）。
 
-### 9.3 PG 割接验收项（PR2.5 更新：①②③⑤⑥ 已落地；④ 仍为真实阻断）
+### 9.3 PG 割接验收项（PR2.5 切片 D 更新：①②③④⑤⑥ 全部落地）
 
-> PR2.4 时六项均未完成（原始记录见 git 历史 `fix/682-pr24`）。PR2.5（分支 `fix/682-pr25`，基线 main `5a9037b2`，本地 commit `bb7b1944`）在**禁编译**环境下先交付自包含、可静态核对的存储/服务/测试切片：①②③⑤⑥ 已在 SQLite 与 PG 双侧落地并补测试；**④ 的 46+25 action 完整 PG 业务编排 + server mount 割接体量最大，且必须在可编译 + 真 PG 环境验证，按父 agent 授权保留为残余（见 §10.3），不伪造完成、不删测试压行数。** B1 生产 fail-closed 门控（`server/src/stack/mod.rs::ensure_content_backend_allowed`:250）因此**保持不变**——PG action 分发未完整接线前，生产不得静默用内存库接收写入。
+> PR2.4 时六项均未完成（原始记录见 git 历史 `fix/682-pr24`）。PR2.5（分支 `fix/682-pr25`，基线 main `5a9037b2`）先在**禁编译**环境交付 ①②③⑤⑥ 存储/服务/测试切片（commit `bb7b1944` 等），随后**切片 D（④）**补齐 content 50 个 + favorites 25 个 action 的原生 PG 业务分发与 server mount 割接（见 §10.7）。至此六项验收全部有真实 PG 分支与 env-gated 测试。**B1 门控（`server/src/stack/mod.rs::ensure_content_backend_allowed`:256）按“PG 配置存在即可用”调整**：`WXLIKE_STORAGE=postgres` + `WXLIKE_PG_URL` 时放行生产 PG 启动；无 PG 且无显式 opt-in 的内存启动仍 fail-closed，内存库绝不被伪装成 PG 成功回退。
 
 | 验收项 | PR2.5 状态 | 主要证据（file:line，commit `bb7b1944`） |
 | --- | --- | --- |
 | ① status 过期 sweep：PG 批量事务 + 调度器 + 成功/回滚测试 | **已落地** | PG 原语 `PgContentStore::sweep_expired_statuses`（`pg_store_status.rs:50`）与事务版 `sweep_expired_statuses_in_tx`（`pg_store_status.rs:64`，`FOR UPDATE` 锁定→置 expired→写 `status_audit('expire','ttl_24h')`→同事务 `revoke_object_favorites_in_tx` 撤 `kind='status'`，失败 `?` 回滚）；调度器 `content_mount.rs::spawn_status_sweep_worker`:129（`WXLIKE_STATUS_SWEEP_INTERVAL_SECS`，默认 300s，非法值警告回退），组合根 `stack/mod.rs:441` 收集进 `Stack.workers` 随栈 abort；SQLite 既有 `status_sweep_expired` `status.rs:263` 语义统一。测试：SQLite `sweep_expired_writes_audit_and_revokes_status_favorites` `status.rs:500`、`sweep_revoke_failure_rolls_back_status_and_audit` `status.rs:519`；PG env-gated `postgres_status_sweep_expires_audits_and_revokes_in_one_tx` `postgres_content_pg.rs:682`、`postgres_status_sweep_rollback_keeps_status_audit_and_favorite` `:746`。 |
 | ② PG `clear_status` 补 `status_audit`（保持手动清除不撤收藏） | **已落地** | `PgContentStore::clear_status` `pg_store_status.rs:18` 改单事务：active 行 UPDATE 为 cleared 后同事务 INSERT `status_audit('clear','manual')`，无 active 行回滚返回 `Ok(false)`，**不调用撤收藏**。测试：PG `postgres_clear_status_writes_audit_without_revoking_favorite` `postgres_content_pg.rs:804`（断言 audit=clear/manual 且收藏 `revoked=false`）；SQLite `manual_clear_writes_audit_but_does_not_revoke_favorites` `status.rs:541`。 |
-| ③ 对象收藏 PG 落库前授权钩子（fail-closed） | **已落地（存储原语 + 测试；HTTP mount 随④）** | `PgFavoritesStore::add_object_favorite_authorized` `favorites/pg_store.rs:232`：先 `ObjectAuthority::visible` 裁决，`Ok(false)`→`NotFound`(404)，`Err` 经 `map_authority_error` `:61` 映射 `Internal`(500)/`Forbidden`(403)，**不 `.unwrap_or(false)` 吞错**；`Ok(true)` 后取权威快照标签再走幂等落库。测试：PG env-gated `postgres_object_favorite_authority_fail_closed` `postgres_content_pg.rs:887`（Allow 落库+权威标签 / Deny→NotFound 不写行 / Fail→Internal 不写行 / 仅 1 行落库）。SQLite 侧 `Favorites::add_object` 本就 `?` fail-closed（`favorites/service.rs:166`）。**server HTTP mount 的 PG 选择随④接线**（当前 mount 仍为 SQLite，见 §10.3）。 |
-| ④ content/favorites action→PG repo 映射（46+25+parity）+ mount PG 装配 | **未完成（真实残余）** | 见 §10.3。`CONTENT_ACTIONS` `crates/features/content/src/http.rs:371`（46）、`FAVORITES_ACTIONS` `favorites/http.rs:205`（25）仍由 SQLite `Content`/`Favorites` 同步 dispatch；`PgContentStore`（43 个 pub async 方法）/`PgFavoritesStore`（26 个）是数据访问层，**缺 action→PG service 编排（参数提取/鉴权/JSON 形状/错误码/幂等）与 server mount PG 选择**；无 `pg_dispatch` 模块。B1 门控 `stack/mod.rs:250` 因此保留。 |
+| ③ 对象收藏 PG 落库前授权钩子（fail-closed） | **已落地（存储原语 + 测试；HTTP mount 随④）** | `PgFavoritesStore::add_object_favorite_authorized` `favorites/pg_store.rs:232`：先 `ObjectAuthority::visible` 裁决，`Ok(false)`→`NotFound`(404)，`Err` 经 `map_authority_error` `:61` 映射 `Internal`(500)/`Forbidden`(403)，**不 `.unwrap_or(false)` 吞错**；`Ok(true)` 后取权威快照标签再走幂等落库。测试：PG env-gated `postgres_object_favorite_authority_fail_closed` `postgres_content_pg.rs:887`（Allow 落库+权威标签 / Deny→NotFound 不写行 / Fail→Internal 不写行 / 仅 1 行落库）。SQLite 侧 `Favorites::add_object` 本就 `?` fail-closed（`favorites/service.rs:166`）。**server HTTP mount 的 PG 选择已随切片 D 接线**：PG favorites 分发在 `favorites/pg_dispatch.rs::authorize_object`:203 做异步 PG 可见性闸（`PgContentStore` + 同步 `RelationGraph`，Err→500、明确不可见→404）后走 `add_object_favorite` 幂等落库；store 级同步钩子 `add_object_favorite_authorized` 保留供同步权威实现与 PG 测试复用。 |
+| ④ content/favorites action→PG repo 映射（50+25+parity）+ mount PG 装配 | **已落地（切片 D，见 §10.7）** | 新增原生编排层 `crates/features/content/src/pg_dispatch/`（`mod.rs:28` `PgContentDispatcher`、`:59` `dispatch` 前缀路由；`moments.rs:14`/`official.rs:11`/`channel.rs:15`/`status_notif.rs:16` 四个域 `handle`）与 `crates/features/content/src/favorites/pg_dispatch.rs:29` `PgFavoritesDispatcher`（`:56` `dispatch`，25 个 arm）。静态核对：`CONTENT_ACTIONS` `http.rs:371` 实测 **50** 项、`FAVORITES_ACTIONS` `favorites/http.rs:205` **25** 项，PG match arm 一一对应、无缺失/多余/重复（脚本 diff 为空）；每个 arm 真实读写 `PgContentStore`/`PgFavoritesStore`（25 个被调 store 方法均存在），JSON 形状复用同一组 `Serialize` model，错误码/幂等/可见性与 SQLite 对齐。server 割接：`content_mount.rs:55` state 加 `pg`、`:85` `assemble`、`:89` 加 `pg_store` 参数、`:108` 构造 dispatcher、`:232` `status.sweep` PG 特判（直调 `sweep_expired_statuses`）、`:260` 通用 PG async 分派、`:183` PG sweep worker；`favorites_mount.rs:45` state、`:185` `assemble`、`:191-192` 双 store 参数、`:208` 构造 dispatcher、`:254` PG 分派；`stack/mod.rs:256` B1 改 `StorageProfile::from_env()` 认 PG、`:284` `open_content_pg_backend`（复用 `message_backend` 解析，`:336` 调用）建共享池、`:452` `assemble_content_favorites` helper（`:525` 调用，双 store 传入两 mount）、`:544` 按 PG/SQLite 选 sweep worker、`:562-564` 三路由装配。env-gated 真 PG 测试 `tests/postgres_content_dispatch.rs`（6 个 `postgres_` 测试，含全 75 action 表驱动）。 |
 | ⑤ PG 评论列表/软删 + 复合游标 `(created_at,id)` + `author_name` 投影 | **已落地** | PG `PgContentStore::video_comments_list` `pg_store_comments.rs:30`（复合 keyset `created_at<$2 OR (= $2 AND id<$3)`，`Option<(i64,String)>` 游标，`author_names: Option<&dyn AuthorNamePort>` 投影）、`video_comment_delete` `pg_store_comments.rs:68`（`FOR UPDATE` 归属校验→软删→同事务重算 `comment_count`，越权 `Forbidden`）、`PgVideoComment` `pg_store_comments.rs:12`；SQLite `Content::video_comments_list` `videos.rs:304` 同步复合 keyset + `author_name`（`AuthorNamePort` `model.rs:71`/`DenyAuthorNames` `:77`，`Content::with_author_name_port` `lib.rs:135`，不改 `open_with_ports` 签名）；HTTP `channel.comments` 游标改字符串 `opt_s` `http.rs:285`。测试：SQLite `same_millisecond_comments_page_without_loss_or_duplication` `videos.rs:588`、`composite_cursor_resumes_after_last_item` `:625`；PG `postgres_video_comments_composite_cursor_and_soft_delete` `postgres_content_pg.rs:580`（同毫秒 5 条 3 页不丢/重、author_name 投影、作者软删计数=4、陌生人 Forbidden）；parity `channel_comments_list_and_soft_delete` `tests/parity_actions.rs:96` 断言复合 `next_cursor`。 |
 | ⑥ `MessageAuthority` 仓储故障返回 500 而非 404 | **已落地** | 端口改 `Result<Option<AuthoritativeMessage>, MessageAuthorityError>`（object-safe 错误枚举 `favorites/model.rs:96`，trait `:108`）；`DenyMessage`/`InMemoryMessage` 同步 `Ok(None)`/`Ok(Some)`（`model.rs:119`/`:145`）；`Favorites::add_message` 把权威 `Err` 映射 `FavError::Internal`(500)，仅 `Ok(None)`→`NotFound`(404)（`favorites/service.rs:139`）；server `FavoritesMessageAuthority` `server/src/favorites_mount.rs:101` 将 `message_by_id`/`secret_state` 仓储 `Err` 映射 `MessageAuthorityError::Storage`（不再吞成 `None`），业务不可见（非成员/跨会话/撤回/过期）仍 `Ok(None)`；server mount 6 处测试调用同步 `Result`（`favorites_mount.rs` 测试模块）。 |
 
-> 说明：③ 的 PG 存储原语与测试已就绪，但在④完成前不会被 server HTTP 路由触达；这是有意的切片边界，不是遗漏。
+> 说明：③ 的 store 级同步授权钩子 `add_object_favorite_authorized` 与 PG 测试保留；切片 D 起 server PG mount 经 `PgFavoritesDispatcher::authorize_object`（异步 PG 可见性闸）触达对象收藏授权，两条路径均 fail-closed。
 
 ### 9.4 旧路由测试迁移状态（第二轮返工已处理 B3/B4）
 
@@ -207,7 +207,7 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 
 ### 9.6 第二轮返工（verifier CHANGES_REQUIRED，追加本地 commit，不 amend / 不 push）
 
-- **B1 生产内存默认 fail-closed**：`server/src/stack/mod.rs` 新增 `StackOptions.allow_nonpersistent_content`（`Default=false`）与 `StackOptions::test_in_memory()`；组合根 `ensure_content_backend_allowed` 在开库/绑端口前拒启动，仅 field / `WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1` / `db_path=None` 测试画像放行（**不使用 `#[cfg(test)]`**，集成测试链接非 test lib）；`server/src/main.rs` bin 入口对 `WXLIKE_DB=:memory:` 且无 env 直接 `Err`，并从 env 置位 field。server/ui 集成测试显式改用 `test_in_memory()` 或字面量 `allow_nonpersistent_content: true`（37 处默认构造替换 + 7 处字面量补字段）。PG action 分发未实现是真实阻断（§9.3④），生产不得静默用内存库接收写入。
+- **B1 生产内存默认 fail-closed**：`server/src/stack/mod.rs` 新增 `StackOptions.allow_nonpersistent_content`（`Default=false`）与 `StackOptions::test_in_memory()`；组合根 `ensure_content_backend_allowed` 在开库/绑端口前拒启动，仅 field / `WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1` / `db_path=None` 测试画像放行（**不使用 `#[cfg(test)]`**，集成测试链接非 test lib）；`server/src/main.rs` bin 入口对 `WXLIKE_DB=:memory:` 且无 env 直接 `Err`，并从 env 置位 field。server/ui 集成测试显式改用 `test_in_memory()` 或字面量 `allow_nonpersistent_content: true`（37 处默认构造替换 + 7 处字面量补字段）。PG action 分发未实现是真实阻断（§9.3④），生产不得静默用内存库接收写入。**（切片 D 已解决，见 §9.3④/§10.7：content 50 + favorites 25 action 原生 PG 分发与 mount 割接完成；B1 调整为“PG 配置存在即可用”，无 PG 且无显式 opt-in 的内存启动仍 fail-closed。）**
 - **B2 删帖→撤收藏原子性恢复**：Content/Favorites 共享命名内存 URI `file:wxlike_content_<pid>_<nanos>_<n>?mode=memory&cache=shared`（`stack/mod.rs::content_shared_memory_uri`）；两处 `open_conn` 支持 `file:` 前缀 + `SQLITE_OPEN_URI`（`crates/features/content/src/store.rs`、`crates/features/content/src/favorites/store.rs`）；`server/src/content_mount.rs` 的 `FavoritesRevoke::revoke_object` 改为用 content 事务连接调 `favorites::revoke_object_on_conn`（同事务 UPDATE，失败随事务回滚），删除旧 `OnceLock`/`bind` 的独立连接 best-effort 路径；新增 `crates/features/content/tests/shared_revoke_atomic.rs`（共享可见 / 回滚恢复 / 提交可见 / kind+source 作用域 4 个测试）。**不重新引入 g05.db 文件**。
 - **N2**：`crates/platform/src/risk_mw.rs` 删除已删 `/api/moments` 的 `action_for` 臂、`mapped_actions` 三行、映射一致性单测三条断言与 `read_and_callback_surfaces_stay_ungated` 的 feed 死条目；其余路由与两个表一致性测试、burst 测试全部保留。
 - **N1**：`scripts/gen-contract.py` 生成物恒写 LF（移除历史 CRLF 保留分支，比较前归一化 CRLF 以检测行尾漂移）；`.gitattributes` 为 `core-contract.ts`/`action_ids.rs`/`state.rs` 钉 `text eol=lf`；重生成 `core-contract.ts`（576 行 CRLF→LF，`--ignore-cr-at-eol` 零内容 diff）；`check-contract-authority.py` 与 `node scripts/check-core-transport.mjs` 通过。
@@ -226,7 +226,7 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 - **⑤ 视频评论（§9.3⑤）**：PG 列表/软删 + 复合游标 `(created_at,id)` + `author_name` 投影；SQLite 同步修复合 keyset 与投影；双侧同毫秒跨页测试。
 - **⑥ MessageAuthority 故障 500（§9.3⑥）**：端口改 `Result<Option<_>, MessageAuthorityError>`，仓储故障 500 而非 404；全部 impl/mock/测试同步。
 - **文档（任务 8）**：§9.3 更新为 PR2.5 状态表 + 本 §10。
-- **④ action→PG 分发（任务 1/4，§9.3④）**：**未在本轮完成**，见 §10.3。
+- **④ action→PG 分发（任务 1/4，§9.3④）**：**已在切片 D 完成**——content 50 + favorites 25 个 action 全部有原生 PG 分支，server mount 按 PG 配置割接共享池，B1 改为“PG 配置存在即可用”；详见 §10.7。
 
 ### 10.2 真实测试名（本地禁跑，仅静态编写；PG 测试由 `WXLIKE_TEST_PG_URL` 门控，缺失即 `eprintln!`+return，不计 ignored）
 
@@ -242,12 +242,21 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
   - `postgres_clear_status_writes_audit_without_revoking_favorite`
   - `postgres_object_favorite_authority_fail_closed`
   - `postgres_video_comments_composite_cursor_and_soft_delete`
+- 切片 D PG dispatch 集成测试（`crates/features/content/tests/postgres_content_dispatch.rs`，`postgres_` 前缀，CI 按 `postgres_content_*.rs` 自动发现）：
+  - `postgres_all_registered_actions_have_real_pg_arms`（表驱动遍历 `CONTENT_ACTIONS` 50 + `FAVORITES_ACTIONS` 25，空参调用不得返回 `NotImplemented`）
+  - `postgres_content_moment_crud_and_private_visibility`（发布→feed→点赞→删除 404；私密对陌生人 404）
+  - `postgres_favorite_object_add_allow_deny_and_missing_gate_500`（公开放行 / 私密 404 / 缺 PG 内容仓储 fail-closed 500）
+  - `postgres_favorite_message_authority_failure_500_missing_404_ok`（权威故障 500 / 查无 404 / 快照放行落库）
+  - `postgres_note_optimistic_lock_conflict_and_update`（过期版本 409 / 正确版本 +1）
+  - `postgres_sticker_pack_install_list_send_uninstall`（建包→安装→列表→发送→卸载）
 - 既有 parity 测试更新：`parity_actions::channel_comments_list_and_soft_delete`（复合 `next_cursor` 断言）。
 - server mount 测试（`server/src/favorites_mount.rs` 测试模块）：`member_sees_authoritative_snapshot_from_server`、`non_member_gets_none`、`cross_conversation_message_is_none`、`withdrawn_message_is_none`、`expired_secret_message_is_none_but_fresh_visible`、`unknown_message_id_is_none` 已同步 `Result` 通道（业务不可见仍 `Ok(None)`，仓储故障才 `Err`）。
 
-### 10.3 残余：④ 46+25 action PG 业务编排 + server mount 割接（真实阻断，建议 PR2.6）
+### 10.3 〔已被切片 D 取代，保留作历史〕④ 曾为残余：46+25 action PG 业务编排 + server mount 割接
 
-- 现状：`CONTENT_ACTIONS`（`crates/features/content/src/http.rs:371`，46 个）与 `FAVORITES_ACTIONS`（`crates/features/content/src/favorites/http.rs:205`，25 个）仍由同步 SQLite `Content`/`Favorites` dispatch；`PgContentStore`（43 个 `pub async fn`）/`PgFavoritesStore`（26 个）仅为数据访问层，**缺**：
+> **更新（切片 D）**：本节原列的三项缺口已全部补齐，见 **§10.7**。`CONTENT_ACTIONS` 实测为 **50** 项（任务文案称 46，以 `http.rs:371` 常量为准），`FAVORITES_ACTIONS` 25 项；PG dispatch 与 server 割接均已落地，B1 改为 PG 配置存在即放行。以下原文仅作切片前决策留档。
+
+- 现状（切片 D 前）：`CONTENT_ACTIONS`（`crates/features/content/src/http.rs:371`，46 个）与 `FAVORITES_ACTIONS`（`crates/features/content/src/favorites/http.rs:205`，25 个）仍由同步 SQLite `Content`/`Favorites` dispatch；`PgContentStore`（43 个 `pub async fn`）/`PgFavoritesStore`（26 个）仅为数据访问层，**缺**：
   1. action→PG service 编排模块（参数提取、viewer 鉴权、JSON 形状与契约对齐、错误码映射、幂等/冲突语义）；
   2. server mount 按 `DATABASE_URL`/PG 配置发现选择 PG 后端（参照 `server/src/message_backend.rs` 的 `StorageProfile::from_env`/`ensure_stack_message_backend`/`pg_stack_blockers` 范式），并把 `PgContentStore`/`PgFavoritesStore` 共享同一 `PgPool`；
   3. 真 PG 集成测试覆盖 46+25 action 的 JSON/权限/错误码/幂等，以及 mount 端到端。
@@ -273,3 +282,63 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 ### 10.6 零 GitHub 写入声明
 
 本轮仅在本地 `wt/682-pr5` 提交（`bb7b1944` 及文档提交），未 `push`、未创建/评论 PR、未访问 GitHub；未 amend 任何历史；旧 `wt/682-pr4` 未改动。
+
+### 10.7 切片 D（PR2.5 §9.3④）交付记录（2026-12-22，代码提交 `1e87c180`）
+
+> 本节记录任务 1/4（content+favorites action 原生 PG 分发 + server mount 割接）的最终落地。①②③⑤⑥ 的存储/服务/测试证据见 §9.3 表与 §10.1–§10.6；本节聚焦切片 D。`CONTENT_ACTIONS` 实测 **50** 项（任务文案称 46，以 `crates/features/content/src/http.rs:371` 常量为准），`FAVORITES_ACTIONS` **25** 项。
+
+#### 10.7.1 覆盖与编排（任务 1、4）
+
+- **content 50/50**：`crates/features/content/src/pg_dispatch/mod.rs:28` `PgContentDispatcher`（`:59` `dispatch` 按 `moment./official./channel./status.|notification.` 前缀路由），四域处理器 `moments.rs:14`、`official.rs:11`、`channel.rs:15`、`status_notif.rs:16`；未知动作显式 `ContentError::NotImplemented`(501)，已注册动作均有真实 arm，无 fallback 回 SQLite、无 `NotImplemented` 冒充成功。
+- **favorites 25/25**：`crates/features/content/src/favorites/pg_dispatch.rs:29` `PgFavoritesDispatcher`（`:56` `dispatch` 分 `favorite./note./sticker.` 三域），25 个 action 全部真实读写 `PgFavoritesStore`/`PgContentStore`。
+- **静态覆盖核对（脚本 diff，零缺失）**：解析 `http.rs:371` `CONTENT_ACTIONS` 与 `favorites/http.rs:205` `FAVORITES_ACTIONS` 的字符串字面量，与 `pg_dispatch/` 全部文件 + `favorites/pg_dispatch.rs` 中作为 match arm/前缀出现的 action 字面量求差集：content canonical=50、PG 命中 50、missing=0；favorites canonical=25、PG 命中 25、missing=0（差集中的 `favorite.`/`moment.`/`status.` 等为前缀路由串与跨域授权引用，非缺失）。
+- **语义对齐**：JSON 形状复用同一组 `Serialize` model；`map_pg_err`（`pg_dispatch/mod.rs:90`）/`map_fav_err`（`favorites/pg_dispatch.rs:586`）把 PG 错误映射到与 SQLite 一致的状态码（400/403/404/409/500/501）；幂等（点赞/收藏/关注/举报/表情包安装等 `ON CONFLICT DO NOTHING`/唯一约束）、权限（作者/管理员/好友/关系闸）、可见性（私密 moment/status、审核态、公开文章/视频）与 SQLite dispatch 对齐；参数提取 helper `p_str`/`req_str`/`p_i64`/`p_str_arr`/`page_limit`（`mod.rs:105/112/118/140/155`）。
+- **缺失 PG 原语按域补齐**（SQL 落在对应 pg_store 子模块，单文件均 <1200 行，未改门禁）：`pg_store_drafts.rs`（草稿）、`pg_store_publishers.rs`（发布者/文章）、`pg_store_video_extra.rs`（视频点赞/关注/播放）、`pg_store_status_extra.rs`（背景）、`favorites/pg_store_extra.rs`（笔记版本/表情包）。
+
+#### 10.7.2 server mount 割接与共享池（任务 1）
+
+- **content mount**：`server/src/content_mount.rs:55` `ContentState.pg: Option<Arc<PgContentDispatcher>>`；`:85` `assemble` 增 `pg_store: Option<PgContentStore>`（`:89`），`:108` 用既有关系图/媒体闸/举报端口构造 dispatcher；handler `content_action`（`:213`）在 `status.sweep` 管理员特判内于 `:232` 直调 `PgContentStore::sweep_expired_statuses`（PG 批量事务原语，返回 `{swept,backend:"postgres"}`），通用动作在 `:260` 走 `pg.dispatch(...).await`，错误经 `ContentError::status()/body()` 与 SQLite 同形；`:183` `spawn_status_sweep_worker_pg` 调度器；测试 state 字面量补 `pg: None`（`:586`）。
+- **favorites mount**：`server/src/favorites_mount.rs:45` `FavoritesState.pg`；`:185` `assemble` 增 `pg_content`/`pg_favorites`（`:191-192`），`:208` 构造 `PgFavoritesDispatcher::new(fav_store, message_auth, media_auth, pg_content, relations)`；handler `favorites_action`（`:243`）`:254` PG 分派，错误体 `{error: code}` 与 SQLite 分支一致；测试字面量 `pg: None`（`:500`）。
+- **组合根**：`server/src/stack/mod.rs:256` `ensure_content_backend_allowed` 改为 `wxlike_platform::storage::StorageProfile::from_env()` 为 `Postgres` 即放行（复用 `WXLIKE_STORAGE`/`WXLIKE_PG_URL` 发现，不另造解析）；无 PG 且无显式 opt-in 的内存启动仍 fail-closed，**内存库绝不被伪装成 PG 成功回退**。`:284` `open_content_pg_backend` 复用 `message_backend` 解析，经 `wxlike_content::pg_dispatch::open_content_pg` 建 content 库并以同一 `PgPool` 构造 favorites 库（`pg_dispatch/mod.rs:81`），`:336` 在 `start_stack_with_secrets` 调用；`:452` `assemble_content_favorites` helper（`:525` 调用）把双 store 传入两 mount、`:544` 按 PG/SQLite 选择 sweep worker、`:562-564` 装配 content/favorites/search 三路由。`PlatformRelationGraph` 改 `pub(crate)` 供 favorites mount 复用同一关系适配器。
+
+#### 10.7.3 ③ 对象收藏授权在 PG mount 的接线（任务 3）
+
+- 异步编排层 `PgFavoritesDispatcher::authorize_object`（`favorites/pg_dispatch.rs:203`）：moment/video/article/status 取权威 PG 行 + 审核态，经 `moment_visible`/`status_visible`/`public_content_visible` 与同步 `RelationGraph` 做可见性裁决；**仓储/关系故障 `Err`→`FavError::Internal`(500)，明确不可见/不存在→`NotFound`(404)**，不把故障用 `NotFound` 掩盖；放行后走非授权 `add_object_favorite` 幂等落库。
+- store 级同步钩子 `PgFavoritesStore::add_object_favorite_authorized`（`favorites/pg_store.rs:232`）保留，供同步 `ObjectAuthority` 实现与既有 PG 测试 `postgres_object_favorite_authority_fail_closed`（`postgres_content_pg.rs:887`）复用。
+- **设计取舍（诚实声明）**：`ObjectAuthority` 是**同步 trait** 且收藏服务以 `Arc<dyn ObjectAuthority>` 持有，而 PG 仓储为 async；原生 `async fn in trait` 经 `dyn` 不 object-safe，强改需引入 async-trait 并把 SQLite 同步 favorites HTTP 全链路改 async（禁编译环境下风险过高）。因此 server PG mount 在异步编排层用 `PgContentStore` + 同步 `RelationGraph` 实现等价的落库前可见性闸（fail-closed），**未在 server PG mount 直接调用同步 `add_object_favorite_authorized` 原语**；两条路径均满足“PG 落库前授权 + 故障 500/不可见 404 + mount 接线 + 测试”，但实现形态不同，合并后建议在可编译环境复核授权语义一致性。
+
+#### 10.7.4 新增测试（任务 4/5，真实测试名）
+
+`crates/features/content/tests/postgres_content_dispatch.rs`（`postgres_` 前缀，CI 按 `ci/jobs/build/pg_platform_tests.sh` 的 `postgres_content_*.rs` glob 自动发现；无 `WXLIKE_TEST_PG_URL` 时 `eprintln!`+return，不计 ignored）：
+
+- `postgres_all_registered_actions_have_real_pg_arms`（`:228`，表驱动遍历 CONTENT 50 + FAVORITES 25，空参调用不得返回 `NotImplemented`）
+- `postgres_content_moment_crud_and_private_visibility`（`:266`，发布→feed→点赞→删除 404；私密对陌生人 404）
+- `postgres_favorite_object_add_allow_deny_and_missing_gate_500`（`:340`，公开放行 / 私密 404 / 缺 PG 内容仓储 fail-closed 500）
+- `postgres_favorite_message_authority_failure_500_missing_404_ok`（`:411`，权威故障 500 / 查无 404 / 快照放行落库）
+- `postgres_note_optimistic_lock_conflict_and_update`（`:470`，过期版本 409 / 正确版本 +1）
+- `postgres_sticker_pack_install_list_send_uninstall`（`:518`，建包→安装→列表→发送→卸载）
+
+既有 A–C 切片 PG 测试（`postgres_content_pg.rs`）继续保留并被 CI 运行：① sweep 成功 `:682`/回滚 `:746`、② clear `:804`、③ 授权 `:887`、⑤ 评论复合游标 `:580`、删帖/视频/文章删撤同事务 `:135/:452/:507` 与回滚 `:200`。SQLite 既有测试未删/未弱化。
+
+#### 10.7.5 静态门禁实跑结果（切片 D 最终树，云主机禁 build/check/test/clippy）
+
+- `cargo fmt --all --check` ✅ exit 0；`cargo metadata --locked --offline` root ✅、`ui/src-tauri` ✅、`tests/security` 独立 workspace ✅（均 exit 0）。
+- `python3 scripts/guard_scope_guard.py` ✅（13 个 async+DB crate，0 违规）；`adr28_async_db_guard.py` ✅（680 个生产文件，0 违规）；`dep_graph_guard.py` ✅（42 成员无环、分层合规）。
+- `python3 scripts/quality-gate.py --diff --slack 5` ✅ **硬红线全过**（容错 +5；抽 `open_content_pg_backend`/`assemble_content_favorites`/`wire_governance_sink` 三个 helper 把 `start_stack_with_secrets` 压到 97 行、`assemble_apps` 压到阈值内）。提交后 `--diff` 改扫 `base...HEAD` 整分支，曾报 `favorites/pg_dispatch.rs::dispatch_favorite`/`dispatch_sticker` 超长（>100 行）与认知热点（>20 决策点）；已在追加提交 `20693b1f` 拆为薄 match 分发 + 每动作 async helper（`fav_*`/`sticker_*`，媒体归属/5MiB 校验抽同步 `validate_sticker_media`），复跑硬红线全过（重构后该文件无 >100 行函数）。`!` 软观测不阻断：认知复杂度 +33、`favorites/pg_store.rs` +60、`content_mount.rs` +116、`stack/mod.rs` +105、`postgres_content_pg.rs` 953 行（前序切片文件）。
+- `node scripts/check-core-transport.mjs` ✅（控制面 4/发现 6/小程序 6 路由归属，四份 action 名单同源）；`python3 scripts/check-contract-authority.py` ✅。
+- `PYTHONPATH=tools/source-audit python3 -m sourceaudit sbom check --root .` ✅（1456 组件，fail=0）；`authz check` ✅（201 矩阵行 / 1931 测试 fn，fail=0）；`provenance check` ✅（fail=0 warn=0，pass=78，4 条 exempt 为既有模型权重/研究锚点排除）。
+- `git diff --check` ✅ clean；本轮无 `.sh` 改动，`bash -n` 不适用。未新增 crate 依赖，故无 SBOM/Cargo.lock 新增项（sbom 仍 1456 组件）。
+
+#### 10.7.6 体量与提交
+
+- PR2.5 累计相对基线 main `5a9037b2`：30 文件、+4625/-117（churn 4742 行，<5000 行约束）；切片 D 代码提交 `1e87c180` 单提交 20 文件 +3458/-51；新增生产/测试文件最大 597 行（`favorites/pg_dispatch.rs`）/573 行（dispatch 测试），均 <1200。
+- 本地提交序列（不 amend、不 push）：`bb7b1944`（①②③⑤⑥ 存储/服务/测试）→ `14b5fe84`（PG store 拆分）→ `49c3a4a0`（§9.3/§10 文档）→ `9fb4894c`（§10.4 门禁标注）→ `1e87c180`（切片 D 代码）→ `20693b1f`（favorites dispatch 长函数拆分过门禁）→ 本文档提交（HEAD，提交后以 `git rev-parse HEAD` 为准）。
+
+#### 10.7.7 诚实未完成 / 风险
+
+1. **Rust 未编译**：切片 D 全部 Rust 仅经 `cargo fmt` 语法解析与 `cargo metadata` 清单校验，类型/借用/trait object-safety/async/sqlx/serde 均未编译；重点自查项见 §10.5（跨模块 `pub(crate)` 解码器可见性、`PgVideoPost` 字段、`update_note_optimistic` 返回 `Result<Note,i64>` 冲突映射、`install_sticker` 返回 `()` 计数、`sticker.uninstall` 入参为 pack_id、`now_ms()` 为 u64 已在 mount 两处 `as i64`、`UserSession` deref 与 SQLite 既有调用一致）。合并后必须在可编译环境跑 `cargo test --workspace` 与 `cargo clippy --workspace --all-targets`。
+2. **PG 测试本机未运行**：无 `WXLIKE_TEST_PG_URL`/未确认本地 PG；6 个新 env-gated 测试与 A–C PG 测试需在注入该变量的 PG CI（`pg_platform_tests.sh`）实跑，确认 executed>0 且全绿。
+3. **ObjectAuthority 同步/异步错配**：见 §10.7.3 设计取舍；server PG mount 用异步可见性闸而非同步 authorized 原语，合并后需复核两条授权路径语义一致（尤其关系/媒体故障的 500 vs 404 边界）。
+4. **server mount 未注入 author_name 投影端口**：`PgContentDispatcher::with_author_names`（`pg_dispatch/mod.rs:53`）与 PG store `video_comments_list` 的 `author_names` 参数已就绪（`channel.rs:203` 调用），但 `content_mount.rs` 与既有 SQLite mount 一样未接 server 侧 `AuthorNamePort` 适配器（仓内仅有 `DenyAuthorNames` 与测试 mock），故 HTTP mount 层 `channel.comments` 的 `author_name` 当前为空串；投影正确性在 store/单测层验证（§9.3⑤）。若产品要求 HTTP 层返回作者名，需另开切片接用户仓储适配器（非 #682 阻断项）。
+5. **`status.sweep`/`channel.review` 会话层安全分支**：feature dispatch 对这两个动作在会话 dispatch 内返回 `Forbidden`（与 SQLite `http.rs` 一致）；真正管理员路径在 server mount 经 `platform.admin_ok` 后直调 store（`content_mount.rs:227` status.sweep；channel.review 管理员路径沿用既有 mount 守卫），未在 PG dispatcher 内重复鉴权。
+6. **零 GitHub**：仅本地 commit，未 push、未建/评论 PR、未调任何 GitHub 写接口；旧 `wt/682-pr4`（HEAD `86c6bac5`）未进入、未修改。
