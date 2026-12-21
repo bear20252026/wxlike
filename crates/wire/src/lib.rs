@@ -523,7 +523,23 @@ impl WireFrame {
     /// # Errors
     /// 超限、截断、尾部多余字节或字段类型不符时返回错误。
     pub fn from_bytes(b: &[u8]) -> anyhow::Result<Self> {
-        // 带上限的 bincode 配置：长度前缀声明超过上限时在分配前即失败。
+        // 外层硬预检：bincode 的 `with_limit` 主要约束内部长度前缀（Vec/String）
+        // 的分配，对切片入口的整体长度不会 fail-closed，且 `allow_trailing_bytes`
+        // 允许尾随字节——仅靠它，8MB 常量在切片路径上会被名义化（#653 问题 8）。
+        // 因此进入 bincode 前先显式拒绝超长与缺判别式的短帧，不预分配输出结构。
+        if (b.len() as u64) > MAX_WIRE_BYTES {
+            return Err(anyhow::anyhow!(
+                "wire frame {} bytes over cap {MAX_WIRE_BYTES}",
+                b.len()
+            ));
+        }
+        if b.len() < 4 {
+            return Err(anyhow::anyhow!(
+                "wire frame too short: missing bincode discriminant ({} bytes)",
+                b.len()
+            ));
+        }
+        // 解码期再挂同一字节上限：内部长度前缀声明超大时在读取/分配阶段失败（纵深防御）。
         // 必须与 `bincode::serialize` 的线格式一致：固定宽度整数 + 允许尾随字节
         // （`bincode::options()` 的默认是 varint + 拒尾随，会解不开既有帧）；
         // `with_limit` 定义在 `bincode::Options` trait 上，必须显式引入。

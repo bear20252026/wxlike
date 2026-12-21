@@ -138,7 +138,7 @@ python3 ci/jobs/contract/check_contracts.py
 守卫退出码：`0` 全部通过；`1` 存在 ERROR（重复 id、非法状态、未登记旧文件、
 生成物漂移、README 与守卫登记不一致等）。
 
-### CI 接入说明（本 PR 边界内不擅自改 CI 判定）
+### CI 接入说明（contract job 调用链）
 
 `contract` job 现有调用链为（`ci/jobs/contract/job.yml`，由 `ci/jobs/compose.py`
 合成进 `.github/workflows/ci.yml`）：
@@ -147,8 +147,11 @@ python3 ci/jobs/contract/check_contracts.py
 2. `python3 ci/jobs/build/check_gaps.py`
 3. `python3 tools/codegen/generate.py --check`
 
-本批次按 issue 允许边界**不修改 `.github/workflows/**` 与 `ci/jobs/**`**。维护者可在
-`ci/jobs/contract/job.yml` 的上述链路中追加一步（建议位于第 1 步之后）：
+`ci/jobs/contract/job.yml` 与 `.github/workflows/ci.yml` 由 `ci/jobs/compose.py`
+统一合成，改动 job 片段后须运行 `python3 ci/jobs/compose.py --check` 与
+`--check-live` 保持一致。#685 已移除过时的 `check_wire_variants.py` 步骤
+（浏览器与 hub 现共用 `wxlike-wire` 单一 codec）。`scripts/check-contract-authority.py`
+目前仍是可选的独立守卫，维护者可在上述链路中追加一步（建议位于第 1 步之后）：
 
 ```yaml
       - name: C4 contract authority guard (registry/error-codes/lock-policy/domain mapping/drift)

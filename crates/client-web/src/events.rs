@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use wxlike_client_core::ports::{event_kind_for, EnvelopeShape};
 use wxlike_types::contract::CONTRACT_VERSION;
 use wxlike_types::{ConvId, EventEnvelope, EventId, EventKind, Seq};
-use wxlike_wire::{Envelope, MsgBody, MsgKind, Receipt};
+use wxlike_wire::{Envelope, MsgBody, Receipt};
 
 /// 把线上信封映射成核心/UI 共用的规范事件。
 ///
@@ -210,6 +210,7 @@ pub fn ui_event_type(kind: &EventKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wxlike_wire::MsgKind;
     use wxlike_wire::PROTOCOL_VERSION;
 
     fn text_env() -> Envelope {
