@@ -74,11 +74,17 @@ fi
 
 for f in "${files[@]}"; do
   base="$(basename "${f}" .sql)"
-  # 文件名约定 NNNN_name.sql：前 4 位为版本号，其余为人读名称。
+  # 文件名约定 NNNN_name.sql：前 4 位为版本号，第 5 个字符必须是 '_'，其余为人读名称。
   version="${base:0:4}"
+  separator="${base:4:1}"
   name="${base:5}"
-  if [[ ! "${version}" =~ ^[0-9]{4}$ ]]; then
-    echo "pg_apply_root_migrations: 迁移文件名必须以 4 位数字版本号开头: ${base}" >&2
+  # 严格字符集：version 仅数字、name 仅 [A-Za-z0-9_]（拒绝单引号/空格/分号等），
+  # 因此下方拼进 psql 的 version/name 不存在 SQL 注入面，无需再做引号转义。
+  if [[ ! "${version}" =~ ^[0-9]{4}$ \
+     || "${separator}" != "_" \
+     || -z "${name}" \
+     || ! "${name}" =~ ^[A-Za-z0-9_]+$ ]]; then
+    echo "pg_apply_root_migrations: 迁移文件名必须为 NNNN_snake_name.sql（4 位数字 + 第 5 字符 '_' + name 仅 [A-Za-z0-9_]）: ${base}" >&2
     exit 1
   fi
   apply_one "${f}" "${version}" "${name}"

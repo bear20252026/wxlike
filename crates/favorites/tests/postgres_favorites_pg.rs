@@ -454,3 +454,219 @@ async fn postgres_sticker_pack_and_install_idempotent() {
 
     cleanup(&store, &tag).await;
 }
+
+// ----------------------------------------------------------------- revoke SQL 函数
+
+/// 直接种一条对象收藏（可指定快照三列），用于 SQL 撤权函数真实行测试。
+async fn seed_revoke_row(
+    pool: &sqlx::PgPool,
+    id: &str,
+    user_id: &str,
+    kind: &str,
+    source_id: &str,
+    text: &str,
+    media_id: &str,
+    label: &str,
+) {
+    sqlx::query(
+        "INSERT INTO favorites.favorites \
+         (id,user_id,source_kind,source_conv,source_msg_id,source_id,kind,text,media_id,sender,\
+          sent_at_ms,snapshot_label,sort_order,revoked,created_at,updated_at) \
+         VALUES ($1,$2,'object','','',$3,$4,$5,$6,'sender',0,$7,0,FALSE,0,0)",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(source_id)
+    .bind(kind)
+    .bind(text)
+    .bind(media_id)
+    .bind(label)
+    .execute(pool)
+    .await
+    .expect("seed revoke row");
+}
+
+async fn fetch_revoke_cols(pool: &sqlx::PgPool, id: &str) -> (bool, String, String, String) {
+    sqlx::query_as::<_, (bool, String, String, String)>(
+        "SELECT revoked, text, media_id, snapshot_label FROM favorites.favorites WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .expect("fetch revoke cols")
+}
+
+async fn call_revoke_fn(pool: &sqlx::PgPool, user_id: &str, kind: &str, source_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT favorites.revoke_object_favorites($1,'object',$2,$3)")
+        .bind(user_id)
+        .bind(kind)
+        .bind(source_id)
+        .fetch_one(pool)
+        .await
+        .expect("call revoke function")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_revoke_sql_function_kind_and_user_semantics() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过撤权函数语义测试");
+        return;
+    };
+    let pool = store.pool();
+
+    // kind 维度：同一 source_id 不同 kind 互不误撤（#654 HIGH 8）。
+    let u = format!("{tag}-u1");
+    seed_revoke_row(
+        pool,
+        &format!("{tag}-k-moment"),
+        &u,
+        "moment",
+        "shared-src",
+        "m-text",
+        "m-media",
+        "m-label",
+    )
+    .await;
+    seed_revoke_row(
+        pool,
+        &format!("{tag}-k-video"),
+        &u,
+        "video",
+        "shared-src",
+        "v-text",
+        "v-media",
+        "v-label",
+    )
+    .await;
+    let n = call_revoke_fn(pool, "", "moment", "shared-src").await;
+    assert_eq!(n, 1, "只撤 moment 一条，video 同 source_id 不受影响");
+    let m = fetch_revoke_cols(pool, &format!("{tag}-k-moment")).await;
+    assert!(
+        m.0 && m.1.is_empty() && m.2.is_empty() && m.3.is_empty(),
+        "moment 撤权后三列清空"
+    );
+    let v = fetch_revoke_cols(pool, &format!("{tag}-k-video")).await;
+    assert!(
+        !v.0 && v.1 == "v-text" && v.2 == "v-media" && v.3 == "v-label",
+        "video 行不得被误撤"
+    );
+
+    // p_user_id='' 撤销所有收藏者（作者删帖场景）。
+    let a = format!("{tag}-all-a");
+    let b = format!("{tag}-all-b");
+    seed_revoke_row(
+        pool,
+        &format!("{tag}-all-a"),
+        &a,
+        "moment",
+        "src-all",
+        "t",
+        "m",
+        "l",
+    )
+    .await;
+    seed_revoke_row(
+        pool,
+        &format!("{tag}-all-b"),
+        &b,
+        "moment",
+        "src-all",
+        "t",
+        "m",
+        "l",
+    )
+    .await;
+    let n = call_revoke_fn(pool, "", "moment", "src-all").await;
+    assert_eq!(n, 2, "p_user_id='' 应撤销所有收藏者");
+    assert!(fetch_revoke_cols(pool, &format!("{tag}-all-a")).await.0);
+    assert!(fetch_revoke_cols(pool, &format!("{tag}-all-b")).await.0);
+
+    // 非空 p_user_id 只撤该用户，其他收藏者保留。
+    let c = format!("{tag}-one-c");
+    let d = format!("{tag}-one-d");
+    seed_revoke_row(
+        pool,
+        &format!("{tag}-one-c"),
+        &c,
+        "moment",
+        "src-one",
+        "t",
+        "m",
+        "l",
+    )
+    .await;
+    seed_revoke_row(
+        pool,
+        &format!("{tag}-one-d"),
+        &d,
+        "moment",
+        "src-one",
+        "t",
+        "m",
+        "l",
+    )
+    .await;
+    let n = call_revoke_fn(pool, &c, "moment", "src-one").await;
+    assert_eq!(n, 1, "指定 p_user_id 只撤该用户一条");
+    assert!(fetch_revoke_cols(pool, &format!("{tag}-one-c")).await.0);
+    assert!(
+        !fetch_revoke_cols(pool, &format!("{tag}-one-d")).await.0,
+        "其他用户收藏不受影响"
+    );
+
+    cleanup(&store, &tag).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_revoke_sql_function_rollback_restores_snapshot() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过撤权函数回滚测试");
+        return;
+    };
+    let pool = store.pool();
+    let u = format!("{tag}-u");
+    let id = format!("{tag}-rb");
+    seed_revoke_row(
+        pool,
+        &id,
+        &u,
+        "moment",
+        "src-rb",
+        "原始正文",
+        "原始媒体",
+        "原始标签",
+    )
+    .await;
+
+    // 事务内调用函数：命中并清空三列；随后回滚，行与快照全部恢复。
+    let mut tx = pool.begin().await.expect("begin");
+    let n =
+        sqlx::query_scalar::<_, i64>("SELECT favorites.revoke_object_favorites($1,'object',$2,$3)")
+            .bind(&u)
+            .bind("moment")
+            .bind("src-rb")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("in-tx revoke");
+    assert_eq!(n, 1);
+    let inside = sqlx::query_as::<_, (bool, String, String, String)>(
+        "SELECT revoked, text, media_id, snapshot_label FROM favorites.favorites WHERE id=$1",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("inside tx");
+    assert!(
+        inside.0 && inside.1.is_empty() && inside.2.is_empty() && inside.3.is_empty(),
+        "事务内三列已清空"
+    );
+    tx.rollback().await.expect("rollback");
+
+    let after = fetch_revoke_cols(pool, &id).await;
+    assert!(!after.0, "回滚后 revoked 恢复 FALSE");
+    assert_eq!(after.1, "原始正文", "回滚后 text 恢复");
+    assert_eq!(after.2, "原始媒体", "回滚后 media_id 恢复");
+    assert_eq!(after.3, "原始标签", "回滚后 snapshot_label 恢复");
+
+    cleanup(&store, &tag).await;
+}

@@ -62,6 +62,6 @@
       "content.video_follows", "content.statuses", "content.status_reactions",
       "content.status_background_drafts", "content.status_audit", "content.notifications", "content.content_index"
     ],
-    "atomic_revoke": "favorites.revoke_object_favorites(p_user_id, p_source_kind, p_source_id) 为条件 UPDATE 原语；删帖/删内容由 PG 仓储在同一 PgTransaction 内先软删内容再调用本函数，失败整体回滚（#682 验收：回滚后对象收藏仍在）"
+    "atomic_revoke": "favorites.revoke_object_favorites(p_user_id, p_source_kind, p_kind, p_source_id) 为条件 UPDATE 原语（4 参；p_kind 显式区分 moment/video/article/status，与对象收藏部分唯一索引键一致；p_user_id='' 表示撤销所有收藏者）。函数仅命中 revoked=FALSE 的行，SET revoked=TRUE 并清空引用快照三列 text/media_id/snapshot_label（对齐 SQLite favorites/service.rs revoke_object_on_conn）。删帖/删内容由 PG 仓储在同一 PgTransaction 内先软删内容、清 content_index/content_media_refs，再调用本函数，失败整体回滚（#682 验收：回滚后对象收藏仍在且快照列恢复）。Rust 仓储 revoke_object_favorites(_in_tx) 均直接 SELECT 本函数，单一事实源，不内联双轨 UPDATE。"
   }
 }

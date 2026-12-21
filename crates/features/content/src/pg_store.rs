@@ -7,11 +7,12 @@
 //!
 //! # 关键不变式（#682 / #657）
 //!
-//! * **删帖→撤收藏同一事务**：[`PgContentStore::delete_moment_and_revoke_favorites_in_tx`]
+//! * **删内容→撤收藏同一事务**：moment/video/article 的 `delete_*_and_revoke_favorites_in_tx`
 //!   先 `SELECT ... FOR UPDATE` 校验作者与 active 状态（不存在/越权返回 NotFound，不做
-//!   TOCTOU 先查后写），再软删 moments，随后在**同一 `PgConnection` 事务**内调用
-//!   [`wxlike_favorites::PgFavoritesStore::revoke_object_favorites_in_tx`] 撤销所有
-//!   收藏者的对象收藏；任一步失败整体回滚（回滚后收藏仍在）。
+//!   TOCTOU 先查后写），再软删内容、同事务清 `content_index`/`content_media_refs`，随后在
+//!   **同一 `PgConnection` 事务**内调用
+//!   [`wxlike_favorites::PgFavoritesStore::revoke_object_favorites_in_tx`] 撤销所有收藏者的
+//!   对象收藏；任一步失败整体回滚（回滚后收藏、索引、媒体引用均恢复）。
 //! * 点赞/评论计数在事务内随唯一约束增删（`moment_likes`/`moment_comments` 主键去重），
 //!   不依赖前端本地 +1；并发重复点赞由主键冲突兜底。
 //! * 通知 dedupe 部分唯一索引 `(user_id, dedupe_key) WHERE dedupe_key<>''`，冲突静默
@@ -395,9 +396,13 @@ impl PgContentStore {
         .execute(&mut *conn)
         .await?;
 
+        // 同事务清公开内容索引与媒体引用（对齐 SQLite moments.rs:238-243）。
+        Self::delete_content_index_in_tx(&mut *conn, "moment", moment_id).await?;
+        Self::delete_media_refs_by_ref_in_tx(&mut *conn, "moment", moment_id).await?;
+
         // 同一事务撤销对象收藏（跨 schema：favorites.favorites）。
         let revoked = PgFavoritesStore::revoke_object_favorites_in_tx(
-            conn, "", "object", "moment", moment_id,
+            &mut *conn, "", "object", "moment", moment_id,
         )
         .await?;
         Ok(revoked)
@@ -560,12 +565,24 @@ impl PgContentStore {
         rows.iter().map(decode_content_index).collect()
     }
 
-    /// 删除公开内容索引（删帖同事务/同步调用）。
+    /// 删除公开内容索引（自动提交单语句）。
     pub async fn delete_content_index(&self, kind: &str, doc_id: &str) -> PgResult<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::delete_content_index_in_tx(&mut *tx, kind, doc_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 删除公开内容索引（在调用方事务内）：删帖同事务清索引，失败整体回滚。
+    pub async fn delete_content_index_in_tx(
+        conn: &mut PgConnection,
+        kind: &str,
+        doc_id: &str,
+    ) -> PgResult<()> {
         sqlx::query("DELETE FROM content.content_index WHERE kind=$1 AND doc_id=$2")
             .bind(kind)
             .bind(doc_id)
-            .execute(&self.pool)
+            .execute(&mut *conn)
             .await?;
         Ok(())
     }
@@ -597,13 +614,25 @@ impl PgContentStore {
         Ok(())
     }
 
-    /// 按引用删除媒体引用（删帖联动）。返回删除行数。
+    /// 按引用删除媒体引用（自动提交）。返回删除行数。
     pub async fn delete_media_refs_by_ref(&self, kind: &str, ref_id: &str) -> PgResult<u64> {
+        let mut tx = self.pool.begin().await?;
+        let affected = Self::delete_media_refs_by_ref_in_tx(&mut *tx, kind, ref_id).await?;
+        tx.commit().await?;
+        Ok(affected)
+    }
+
+    /// 按引用删除媒体引用（在调用方事务内）：删帖同事务清媒体引用，失败整体回滚。
+    pub async fn delete_media_refs_by_ref_in_tx(
+        conn: &mut PgConnection,
+        kind: &str,
+        ref_id: &str,
+    ) -> PgResult<u64> {
         let affected =
             sqlx::query("DELETE FROM content.content_media_refs WHERE kind=$1 AND ref_id=$2")
                 .bind(kind)
                 .bind(ref_id)
-                .execute(&self.pool)
+                .execute(&mut *conn)
                 .await?
                 .rows_affected();
         Ok(affected)
@@ -701,6 +730,59 @@ impl PgContentStore {
         .await?
         .rows_affected();
         Ok(affected > 0)
+    }
+
+    /// 删除文章（仅作者，自动提交原子事务）：软删 + 清索引/媒体引用 + 撤对象收藏。
+    /// 对齐 SQLite `articles.rs` article_delete；不存在/越权返回 NotFound（fail-closed）。
+    pub async fn delete_article(&self, author_id: &str, article_id: &str) -> PgResult<bool> {
+        let mut tx = self.pool.begin().await?;
+        Self::delete_article_and_revoke_favorites_in_tx(&mut *tx, author_id, article_id).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// 删文章 + 撤收藏事务原语（调用方持有事务，便于测试回滚）。
+    ///
+    /// `SELECT ... FOR UPDATE` 校验作者与未删除状态 → 软删 `articles` →
+    /// 同事务清 `content_index`/`content_media_refs` → 撤 `kind='article'` 对象收藏；
+    /// 任一步失败整体回滚。
+    pub async fn delete_article_and_revoke_favorites_in_tx(
+        conn: &mut PgConnection,
+        author_id: &str,
+        article_id: &str,
+    ) -> PgResult<u64> {
+        let locked = sqlx::query(
+            "SELECT id FROM content.articles \
+             WHERE id=$1 AND author_id=$2 AND state <> 'deleted' FOR UPDATE",
+        )
+        .bind(article_id)
+        .bind(author_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if locked.is_none() {
+            return Err(PgContentError::NotFound(format!(
+                "active article {article_id} for author {author_id}"
+            )));
+        }
+
+        let now = crate::now_ms_global();
+        sqlx::query(
+            "UPDATE content.articles SET state='deleted', updated_at=$1 \
+             WHERE id=$2 AND author_id=$3",
+        )
+        .bind(now)
+        .bind(article_id)
+        .bind(author_id)
+        .execute(&mut *conn)
+        .await?;
+
+        Self::delete_content_index_in_tx(&mut *conn, "article", article_id).await?;
+        Self::delete_media_refs_by_ref_in_tx(&mut *conn, "article", article_id).await?;
+        let revoked = PgFavoritesStore::revoke_object_favorites_in_tx(
+            &mut *conn, "", "object", "article", article_id,
+        )
+        .await?;
+        Ok(revoked)
     }
 
     // ------------------------------------------------------------------- videos
@@ -826,17 +908,52 @@ impl PgContentStore {
         Ok(affected > 0)
     }
 
-    /// 删除视频（仅作者，软删 state=deleted）。
+    /// 删除视频（仅作者，自动提交原子事务）：软删 + 清索引/媒体引用 + 撤对象收藏。
+    /// 对齐 SQLite `videos.rs` video_delete；不存在/越权返回 NotFound（fail-closed）。
     pub async fn delete_video(&self, author_id: &str, video_id: &str) -> PgResult<bool> {
-        let affected = sqlx::query(
-            "UPDATE content.video_posts SET state='deleted' WHERE id=$1 AND author_id=$2 AND state='published'",
+        let mut tx = self.pool.begin().await?;
+        Self::delete_video_and_revoke_favorites_in_tx(&mut *tx, author_id, video_id).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// 删视频 + 撤收藏事务原语（调用方持有事务，便于测试回滚）。
+    ///
+    /// `SELECT ... FOR UPDATE` 校验作者与 published 状态 → 软删 `video_posts`
+    /// （该表无 updated_at 列）→ 同事务清 `content_index`/`content_media_refs` →
+    /// 撤 `kind='video'` 对象收藏；任一步失败整体回滚。
+    pub async fn delete_video_and_revoke_favorites_in_tx(
+        conn: &mut PgConnection,
+        author_id: &str,
+        video_id: &str,
+    ) -> PgResult<u64> {
+        let locked = sqlx::query(
+            "SELECT id FROM content.video_posts \
+             WHERE id=$1 AND author_id=$2 AND state='published' FOR UPDATE",
         )
         .bind(video_id)
         .bind(author_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        Ok(affected > 0)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if locked.is_none() {
+            return Err(PgContentError::NotFound(format!(
+                "active published video {video_id} for author {author_id}"
+            )));
+        }
+
+        sqlx::query("UPDATE content.video_posts SET state='deleted' WHERE id=$1 AND author_id=$2")
+            .bind(video_id)
+            .bind(author_id)
+            .execute(&mut *conn)
+            .await?;
+
+        Self::delete_content_index_in_tx(&mut *conn, "video", video_id).await?;
+        Self::delete_media_refs_by_ref_in_tx(&mut *conn, "video", video_id).await?;
+        let revoked = PgFavoritesStore::revoke_object_favorites_in_tx(
+            &mut *conn, "", "object", "video", video_id,
+        )
+        .await?;
+        Ok(revoked)
     }
 
     // ------------------------------------------------------------------- status

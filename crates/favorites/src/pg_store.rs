@@ -17,7 +17,9 @@
 //! * 表情包安装 `(user_id, sticker_id)` 主键幂等，卸载只删本人安装行；包创建在同一
 //!   事务内写包与贴纸，license 白名单在服务端校验（fail-closed）。
 //! * 删帖/删内容撤销对象收藏：[`PgFavoritesStore::revoke_object_favorites_in_tx`]
-//!   是条件 UPDATE 原语，由 content 仓储在同一 `PgTransaction` 内调用；失败整体回滚。
+//!   直接 `SELECT favorites.revoke_object_favorites(...)`（数据库函数内条件 UPDATE，
+//!   清空 text/media_id/snapshot_label 三列），由 content 仓储在同一 `PgConnection` 事务内
+//!   调用；失败整体回滚。自动提交版本走同一 SQL 函数，无双轨漂移。
 //!
 //! 本模块**不接 server mount**（PR 2.2 边界）；PR 2.2 可直接 `PgFavoritesStore::from_pool`
 //! 注入 `server/src/favorites_mount.rs`。
@@ -304,6 +306,10 @@ impl PgFavoritesStore {
     /// 撤销对象收藏（自动提交单语句）。`user_id=""` 表示撤销所有收藏者（作者删帖）；
     /// `kind` 必须显式传入对象类型（如 `"moment"`），与部分唯一索引键一致，避免不同
     /// 对象类型复用同一 `source_id` 时误撤（#654 HIGH 8）。
+    ///
+    /// 直接调用数据库函数 [`favorites.revoke_object_favorites`]（同一事实源）：函数内
+    /// 条件 UPDATE 仅命中 `revoked=FALSE` 的行，并清空引用快照三列
+    /// `text/media_id/snapshot_label`（对齐 SQLite `service.rs` 撤权语义）。
     pub async fn revoke_object_favorites(
         &self,
         user_id: &str,
@@ -311,24 +317,24 @@ impl PgFavoritesStore {
         kind: &str,
         source_id: &str,
     ) -> PgResult<u64> {
-        let affected = sqlx::query(
-            "UPDATE favorites.favorites SET revoked=TRUE, text='', updated_at=$1 \
-             WHERE source_kind=$2 AND kind=$3 AND source_id=$4 AND revoked=FALSE \
-             AND ($5 = '' OR user_id=$5)",
+        let affected = sqlx::query_scalar::<_, i64>(
+            "SELECT favorites.revoke_object_favorites($1, $2, $3, $4)",
         )
-        .bind(now_ms())
+        .bind(user_id)
         .bind(source_kind)
         .bind(kind)
         .bind(source_id)
-        .bind(user_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        Ok(affected)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(affected.max(0) as u64)
     }
 
     /// 撤销对象收藏（在调用方事务内）：content 删帖与撤收藏必须同一事务，失败整体回滚。
     /// `kind` 为对象类型（如 `"moment"`）；`user_id=""` 撤销所有收藏者。
+    ///
+    /// 与自动提交版本共用同一 SQL 函数 [`favorites.revoke_object_favorites`]，避免
+    /// Rust 内联 UPDATE 与数据库函数双轨漂移；函数在调用方 `PgConnection` 事务内执行，
+    /// 任一失败由调用方回滚，已撤销行随事务恢复。
     pub async fn revoke_object_favorites_in_tx(
         conn: &mut PgConnection,
         user_id: &str,
@@ -336,20 +342,16 @@ impl PgFavoritesStore {
         kind: &str,
         source_id: &str,
     ) -> PgResult<u64> {
-        let affected = sqlx::query(
-            "UPDATE favorites.favorites SET revoked=TRUE, text='', updated_at=$1 \
-             WHERE source_kind=$2 AND kind=$3 AND source_id=$4 AND revoked=FALSE \
-             AND ($5 = '' OR user_id=$5)",
+        let affected = sqlx::query_scalar::<_, i64>(
+            "SELECT favorites.revoke_object_favorites($1, $2, $3, $4)",
         )
-        .bind(now_ms())
+        .bind(user_id)
         .bind(source_kind)
         .bind(kind)
         .bind(source_id)
-        .bind(user_id)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-        Ok(affected)
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(affected.max(0) as u64)
     }
 
     // ---------------------------------------------------------------------- notes

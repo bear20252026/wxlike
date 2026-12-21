@@ -141,6 +141,9 @@ CREATE TABLE IF NOT EXISTS favorites.user_stickers (
 CREATE INDEX IF NOT EXISTS idx_user_stickers_user ON favorites.user_stickers (user_id, sort_order);
 
 -- 撤销对象收藏的数据库原语：条件 UPDATE（仅 revoked=FALSE 的行），返回受影响行数。
+-- 撤销即清空引用快照三列 text/media_id/snapshot_label（对齐 SQLite
+-- favorites/service.rs revoke_object_on_conn 的 SET text='',media_id='',snapshot_label=''），
+-- 行本身保留（revoked=TRUE），便于审计与回滚恢复。
 -- p_user_id='' 表示撤销所有收藏者（作者删帖/删内容场景）；非空时只撤该用户。
 -- p_kind 必须显式传入对象类型（如 'moment'），与对象收藏部分唯一索引键一致，避免不同
 -- 对象类型复用同一 source_id 时误撤（#654 HIGH 8）。
@@ -160,6 +163,8 @@ BEGIN
     UPDATE favorites.favorites
        SET revoked = TRUE,
            text = '',
+           media_id = '',
+           snapshot_label = '',
            updated_at = (EXTRACT(EPOCH FROM now()) * 1000)::BIGINT
      WHERE source_kind = p_source_kind
        AND kind = p_kind
