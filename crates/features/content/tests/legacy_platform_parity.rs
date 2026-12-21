@@ -265,7 +265,7 @@ fn legacy_moments_feed_order_paging_and_unknown_404() {
     // since 游标翻页：next_cursor 是上一页末行的单调 seq（不是时间戳），取比 m2 更早的一条。
     let cursor = feed["next_cursor"].as_i64().unwrap();
     assert_eq!(
-        cursor,
+        Some(cursor),
         items[1]["seq"].as_i64(),
         "next_cursor 应等于末行 seq"
     );
