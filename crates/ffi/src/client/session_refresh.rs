@@ -34,7 +34,7 @@ const REFRESH_WAIT_MS: i64 = 25_000;
 /// 会话变更动作 [`SessionMutation`] 与中止原因文案统一定义在共享内核
 /// `wxlike_client_core::refresh_kernel`（纯状态机）；FFI 只在
 /// [`WxlikeClient::commit_session_change`] 中落地内存/DB 副作用。
-
+///
 /// 续期单飞的 FFI 薄适配：内核状态机 + 本端 Condvar 等待与串行锁。
 pub(crate) struct RefreshFlight {
     /// 纯状态机内核（单飞协调 + 会话代数 + leader 所有权）。
@@ -74,6 +74,7 @@ impl RefreshFlight {
 
     /// 调用方必须已持有 `gate`（logout 临界区 / guard drop 已加锁）。
     /// 委托内核释放当前 Active 轮次并唤醒所有 follower；无 id 围栏，属权威收敛。
+    #[cfg(test)]
     pub(crate) fn abort_active_locked(&self, reason: &str) {
         let outcome = RefreshOutcome::Unavailable {
             reason: reason.to_string(),
