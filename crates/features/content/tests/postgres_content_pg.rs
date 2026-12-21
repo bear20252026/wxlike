@@ -872,7 +872,7 @@ impl ObjectAuthority for StubObjectAuthority {
         match self.verdict {
             StubAuthVerdict::Allow => Ok(true),
             StubAuthVerdict::Deny => Ok(false),
-            StubAuthVerdict::Fail => Err(ContentError::Storage("authority db down".into())),
+            StubAuthVerdict::Fail => Err(ContentError::Internal("authority db down".into())),
         }
     }
     fn snapshot_label(&self, _kind: &str, _source_id: &str) -> Result<String, ContentError> {
