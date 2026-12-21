@@ -259,9 +259,19 @@ async fn postgres_all_registered_actions_have_real_pg_arms() {
     );
 
     // content 50 个动作：空参调用要么成功、要么参数/业务错误，但绝不能是“未注册/501”。
+    // 唯一登记例外：`channel.review` 与 SQLite `http.rs` 一致为诚实 501（审核状态机/admin gate
+    // 未接线，契约 registry 标记 stubbed），此处锁定它仍是明确的 NotImplemented 而非静默成功。
     for action in wxlike_content::CONTENT_ACTIONS {
         match cdisp.dispatch(action, &json!({}), &viewer).await {
-            Ok(_) => {}
+            Ok(_) => {
+                assert_ne!(action, "channel.review", "channel.review 不得伪造成功");
+            }
+            Err(ContentError::NotImplemented(msg)) if action == "channel.review" => {
+                assert!(
+                    msg.contains("channel.review"),
+                    "channel.review 应为诚实 501 说明: {msg}"
+                );
+            }
             Err(ContentError::NotImplemented(msg)) => {
                 panic!("content action {action} 在 PG dispatch 中无真实分支: {msg}");
             }
@@ -584,8 +594,11 @@ async fn postgres_sticker_pack_install_list_send_uninstall() {
         .await
         .expect("sticker.list");
     let stickers = list["stickers"].as_array().expect("stickers array");
-    assert!(stickers.iter().any(|s| s["id"].as_str().is_some()));
-    let sid = stickers[0]["id"].as_str().expect("sticker id").to_string();
+    assert!(stickers.iter().any(|s| s["sticker_id"].as_str().is_some()));
+    let sid = stickers[0]["sticker_id"]
+        .as_str()
+        .expect("sticker id")
+        .to_string();
 
     let sent = disp
         .dispatch("sticker.send", &json!({ "sticker_id": sid }), &viewer)
