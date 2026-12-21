@@ -111,6 +111,7 @@ def main() -> int:
     env.update(
         {
             "WXLIKE_DB": str(Path(tmp.name, "wxlike.db")),
+            "WXLIKE_ALLOW_NONPERSISTENT_CONTENT": "1",
             "WXLIKE_MEDIA_DIR": str(Path(tmp.name, "media")),
             "WXLIKE_HTTP": f"127.0.0.1:{http_port}",
             "WXLIKE_QUIC": f"127.0.0.1:{quic_port}",

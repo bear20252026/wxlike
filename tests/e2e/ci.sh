@@ -43,6 +43,7 @@ trap cleanup EXIT
 
 start_server() {
   WXLIKE_DB="$TMP/wxlike.db" \
+  WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1 \
   WXLIKE_MEDIA_DIR="$TMP/media" \
   WXLIKE_HTTP="127.0.0.1:${PORT}" \
   WXLIKE_QUIC="127.0.0.1:19443" \

@@ -56,9 +56,12 @@ QUIC_USER_SET=0; [ -n "${WXLIKE_QUIC+x}" ] && QUIC_USER_SET=1
 : "${WXLIKE_DB:=$REPO_ROOT/.local-dev/wxlike.db}"
 : "${WXLIKE_MEDIA_DIR:=$REPO_ROOT/.local-dev/media}"
 : "${WXLIKE_LOG:=info}"
+# 本机开发脚本显式 opt-in 非持久化 content 后端（PG action 割接完成前，仅开发/测试用）。
+: "${WXLIKE_ALLOW_NONPERSISTENT_CONTENT:=1}"
 
 export WXLIKE_HTTP WXLIKE_QUIC WXLIKE_MQ WXLIKE_HUB_ID WXLIKE_DEV_INSECURE \
-       WXLIKE_ADMIN_TOKEN WXLIKE_DB WXLIKE_MEDIA_DIR WXLIKE_LOG
+       WXLIKE_ADMIN_TOKEN WXLIKE_DB WXLIKE_MEDIA_DIR WXLIKE_LOG \
+       WXLIKE_ALLOW_NONPERSISTENT_CONTENT
 
 # ---- 2. 回环硬约束 + 端口占用处理 ------------------------------------------
 # 本开发脚本只允许回环地址；二进制本身仍支持 0.0.0.0（正式部署走 deploy/）。

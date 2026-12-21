@@ -76,10 +76,6 @@ impl MockRelations {
         self.blocks.insert((a.to_string(), b.to_string()));
         self.blocks.insert((b.to_string(), a.to_string()));
     }
-    fn unblock(&mut self, a: &str, b: &str) {
-        self.blocks.remove(&(a.to_string(), b.to_string()));
-        self.blocks.remove(&(b.to_string(), a.to_string()));
-    }
 }
 
 impl RelationGraph for MockRelations {

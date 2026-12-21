@@ -91,6 +91,7 @@ def start_server(bin_path: Path, evidence_dir: Path):
     env.update(
         {
             "WXLIKE_DB": str(db_path),
+            "WXLIKE_ALLOW_NONPERSISTENT_CONTENT": "1",
             "WXLIKE_MEDIA_DIR": str(media_dir),
             "WXLIKE_HTTP": f"127.0.0.1:{http_port}",
             "WXLIKE_QUIC": f"127.0.0.1:{quic_port}",
