@@ -436,8 +436,8 @@ mod tests {
             index: 1,
         }];
         assert_eq!(
-            GroupReplayGuard::restore(bad, vec![]),
-            Err(ReplayRestoreError::EmptyKeyComponent)
+            GroupReplayGuard::restore(bad, vec![]).unwrap_err(),
+            ReplayRestoreError::EmptyKeyComponent
         );
         let bad_recent = vec![GroupRecentWindow {
             group: "g".into(),
@@ -446,8 +446,8 @@ mod tests {
             indices: vec![1],
         }];
         assert_eq!(
-            GroupReplayGuard::restore(vec![], bad_recent),
-            Err(ReplayRestoreError::EmptyKeyComponent)
+            GroupReplayGuard::restore(vec![], bad_recent).unwrap_err(),
+            ReplayRestoreError::EmptyKeyComponent
         );
     }
 }
