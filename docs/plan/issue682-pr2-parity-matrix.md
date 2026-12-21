@@ -126,3 +126,9 @@ PG 动作分发尚未接线（PR2.1 明确「PG 仓储已落但尚未接 server 
 `third_party/reviews/sbom/wxlike.cdx.json` 仍含 `pkg:cargo/wxlike-favorites@0.1.0` 组件（锁已删包）。
 本环境 `python3 -m sourceaudit` 不可用（`No module named sourceaudit`），无法重新生成；
 留 PR2.4 在可运行 sourceaudit 的环境执行 `sbom generate/check` 同步移除该组件。无门禁脚本引用该 SBOM 做一致性校验。
+
+## 8. 独立评审跟踪（PR2.4 割接前处理）
+
+- `video_comments_list` 同毫秒 keyset：当前 `WHERE created_at < ?` + `ORDER BY created_at DESC, id DESC`，同毫秒跨页可能丢行；PR2.4 PG 评论仓储落地前改为 `(created_at, id)` 复合游标或单调 `seq`，并补同毫秒跨页测试（同时补旧 `author_name` 投影）。
+- `FavoritesMessageAuthority` 将消息仓储/secret_state 后端故障折叠为 `None`（收藏被 fail-closed 拒绝，但响应 404 而非 500）；PR2.4 改端口返回 `Result<Option<_>, _>` 区分“不可见/不存在”与后端故障。
+- 其余 parity 留项（`channel.review` 501、PG 动作仓储/分发、contract registry+TS 生成物、SBOM 清 `wxlike-favorites`）见 §5–§7。
