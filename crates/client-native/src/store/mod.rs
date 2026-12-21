@@ -29,7 +29,7 @@ mod schema;
 
 /// SQLite 本地库（统一版本化 schema 的唯一原生所有者）。
 ///
-/// 表结构与 `PRAGMA user_version` 迁移见 [`migrate`] 与 [`schema`]；
+/// 表结构与 `PRAGMA user_version` 迁移见 `migrate` 与 `schema` 模块；
 /// UI/FFI 适配层可通过 [`SqliteStore::lock_connection`] 取得同步连接执行 DML，
 /// 但不得另建第二套 schema 或迁移。
 pub struct SqliteStore {
@@ -65,7 +65,7 @@ impl SqliteStore {
     /// 取得同步连接锁，供 UI/FFI 薄适配层在**同一连接、同一 schema** 上执行 DML。
     ///
     /// 调用方不得借此执行建表/迁移 DDL——schema 所有者是本 crate 的
-    /// [`migrate`] 模块；锁中毒时按既有约定取回内部连接，不 panic。
+    /// `migrate` 模块；锁中毒时按既有约定取回内部连接，不 panic。
     pub fn lock_connection(&self) -> MutexGuard<'_, Connection> {
         self.conn
             .lock()
