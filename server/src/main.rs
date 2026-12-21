@@ -81,6 +81,27 @@ fn resolve() -> Config {
 }
 
 /// 开发放行的唯一开关：`WXLIKE_DEV_INSECURE=1`。
+/// B1 启动门控：显式 `WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1` 放行（仅 dev/测试）并告警；
+/// 否则 `WXLIKE_DB=:memory:`（非持久 content 后端）在生产入口 fail-closed。
+fn check_content_backend_policy(
+    db_path_is_memory: bool,
+    allow_nonpersistent: bool,
+) -> anyhow::Result<bool> {
+    if allow_nonpersistent {
+        eprintln!(
+            "[wxlike-server][WARN] WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1：content/favorites \
+             使用非持久化内存 SQLite，仅限本地开发/测试，禁止用于生产部署。"
+        );
+    }
+    if db_path_is_memory && !allow_nonpersistent {
+        return Err(anyhow::anyhow!(
+            "WXLIKE_DB=:memory: 为非持久化内存 content 库；生产启动拒绝。请配置持久化文件库，\
+             或仅在本地开发/测试显式设置 WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1"
+        ));
+    }
+    Ok(allow_nonpersistent)
+}
+
 fn dev_insecure() -> bool {
     matches!(std::env::var("WXLIKE_DEV_INSECURE").as_deref(), Ok("1"))
 }
@@ -215,18 +236,8 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     // StackOptions 字段 / db_path=None 测试画像两道放行（集成测试链接非 test lib）。
     let allow_nonpersistent_content =
         std::env::var("WXLIKE_ALLOW_NONPERSISTENT_CONTENT").as_deref() == Ok("1");
-    if allow_nonpersistent_content {
-        eprintln!(
-            "[wxlike-server][WARN] WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1：content/favorites \
-             使用非持久化内存 SQLite，仅限本地开发/测试，禁止用于生产部署。"
-        );
-    }
-    if cfg.db_path.is_none() && !allow_nonpersistent_content {
-        return Err(anyhow::anyhow!(
-            "WXLIKE_DB=:memory: 为非持久化内存 content 库；生产启动拒绝。请配置持久化文件库，\
-             或仅在本地开发/测试显式设置 WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1"
-        ));
-    }
+    let allow_nonpersistent_content =
+        check_content_backend_policy(cfg.db_path.is_none(), allow_nonpersistent_content)?;
 
     println!("[wxlike-server] hub '{}' mq={}", cfg.hub_id, cfg.mq_mode);
     let stack = wxlike_server::start_stack_with_secrets(
@@ -288,5 +299,26 @@ async fn main() -> ExitCode {
             // Restart=always 都靠退出码区分"正常停止"与"崩了"。
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_content_backend_policy;
+
+    #[test]
+    fn memory_db_without_explicit_opt_in_is_rejected() {
+        let err = check_content_backend_policy(true, false)
+            .expect_err("生产入口不得无显式 opt-in 接受 :memory: 非持久 content 库");
+        assert!(err
+            .to_string()
+            .contains("WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1"));
+    }
+
+    #[test]
+    fn explicit_opt_in_or_persistent_db_is_allowed() {
+        assert!(check_content_backend_policy(true, true).expect("显式 opt-in 放行"));
+        assert!(!check_content_backend_policy(false, false).expect("持久化文件库放行"));
+        assert!(check_content_backend_policy(false, true).expect("持久化+opt-in 放行"));
     }
 }
