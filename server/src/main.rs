@@ -219,19 +219,52 @@ impl Signals {
     }
 }
 
+/// 嵌入式 admin 监听地址解析：`off` 关闭；其余必须是合法回环地址。
+/// 非回环在启动任何监听之前就拒绝，避免管理面意外暴露到公网。
+fn embedded_admin_addr(raw: &str) -> anyhow::Result<Option<std::net::SocketAddr>> {
+    if matches!(raw, "off" | "disabled" | "0") {
+        return Ok(None);
+    }
+    let addr: std::net::SocketAddr = raw
+        .parse()
+        .map_err(|err| anyhow::anyhow!("WXLIKE_ADMIN_HTTP={raw:?} 非法: {err}"))?;
+    wxlike_server::admin_mount::validate_loopback(addr)?;
+    Ok(Some(addr))
+}
+
 /// 嵌入式默认把 adminx.db 放在平台库同目录（容器里是 /data，而不是只读 HOME）；
 /// 显式 WXLIKE_ADMIN_DB 优先，不被覆盖。
+fn align_admin_db_to_parent(db: &str, admin: &mut wxlike_admin::Config) {
+    if let Some(parent) = std::path::Path::new(db).parent() {
+        if !parent.as_os_str().is_empty() {
+            admin.accounts_db = parent.join("adminx.db");
+        }
+    }
+}
+
 fn align_embedded_admin_accounts_db(cfg: &Config, admin: &mut wxlike_admin::Config) {
     if std::env::var_os("WXLIKE_ADMIN_DB").is_some() {
         return;
     }
     if let Some(db) = cfg.db_path.as_deref() {
-        if let Some(parent) = std::path::Path::new(db).parent() {
-            if !parent.as_os_str().is_empty() {
-                admin.accounts_db = parent.join("adminx.db");
-            }
-        }
+        align_admin_db_to_parent(db, admin);
     }
+}
+
+/// 构造嵌入式 admin 配置（`None` = 显式关闭）。抽成纯函数便于单测覆盖启动闸门。
+fn embedded_admin_config(cfg: &Config) -> anyhow::Result<Option<wxlike_admin::Config>> {
+    let Some(addr) = embedded_admin_addr(&cfg.admin_http)? else {
+        eprintln!(
+            "[wxlike-server][WARN] WXLIKE_ADMIN_HTTP={}：嵌入式管理面未启用（仅限本地开发/测试）",
+            cfg.admin_http
+        );
+        return Ok(None);
+    };
+    let mut admin_cfg = wxlike_admin::Config::from_env()
+        .map_err(|err| anyhow::anyhow!("嵌入式 admin 配置无效: {err}"))?;
+    admin_cfg.bind = addr.to_string();
+    align_embedded_admin_accounts_db(cfg, &mut admin_cfg);
+    Ok(Some(admin_cfg))
 }
 
 async fn run(cfg: Config) -> anyhow::Result<()> {
@@ -266,25 +299,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
 
     // #683：嵌入式 admin —— 独立回环内部监听（不进公网 router）。`off` 仅用于本地开发；
     // 默认 127.0.0.1:8090，非回环地址在解析阶段就拒绝启动。
-    let admin = if matches!(cfg.admin_http.as_str(), "off" | "disabled" | "0") {
-        eprintln!(
-            "[wxlike-server][WARN] WXLIKE_ADMIN_HTTP={}：嵌入式管理面未启用（仅限本地开发/测试）",
-            cfg.admin_http
-        );
-        None
-    } else {
-        let addr: std::net::SocketAddr = cfg
-            .admin_http
-            .parse()
-            .map_err(|err| anyhow::anyhow!("WXLIKE_ADMIN_HTTP={:?} 非法: {err}", cfg.admin_http))?;
-        wxlike_server::admin_mount::validate_loopback(addr)?;
-        let mut admin_cfg = wxlike_admin::Config::from_env()
-            .map_err(|err| anyhow::anyhow!("嵌入式 admin 配置无效: {err}"))?;
-        admin_cfg.bind = addr.to_string();
-        align_embedded_admin_accounts_db(&cfg, &mut admin_cfg);
-        // 平台库与日志归属由下面的组合根统一对齐到实际运行的 db_path。
-        Some(admin_cfg)
-    };
+    let admin = embedded_admin_config(&cfg)?;
 
     println!("[wxlike-server] hub '{}' mq={}", cfg.hub_id, cfg.mq_mode);
     let stack = wxlike_server::start_stack_with_secrets(
@@ -307,9 +322,6 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         "[wxlike-server] HTTP  on {}  (GET /health /endpoints /metrics, /api/*)",
         stack.http_addr
     );
-    if let Some(admin_addr) = stack.admin_addr {
-        println!("[wxlike-server] Admin on {admin_addr}  (独立回环内部监听；不在公网 router)");
-    }
     println!("[wxlike-server] 前台运行中，等待 SIGTERM/SIGINT");
 
     signals.wait().await;
@@ -355,7 +367,13 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::check_content_backend_policy;
+    use super::{
+        align_admin_db_to_parent, check_content_backend_policy, embedded_admin_addr,
+        embedded_admin_config, print_check, resolve, Config,
+    };
+
+    /// 本模块测试会读写进程环境变量；同一测试二进制内串行化，避免相互污染。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn memory_db_without_explicit_opt_in_is_rejected() {
@@ -371,5 +389,143 @@ mod tests {
         assert!(check_content_backend_policy(true, true).expect("显式 opt-in 放行"));
         assert!(!check_content_backend_policy(false, false).expect("持久化文件库放行"));
         assert!(check_content_backend_policy(false, true).expect("持久化+opt-in 放行"));
+    }
+
+    fn admin_cfg() -> wxlike_admin::Config {
+        wxlike_admin::Config::from_env().expect("测试需已设置 admin env")
+    }
+
+    fn sample_config(admin_http: &str) -> Config {
+        Config {
+            hub_id: "hub-test".into(),
+            mq_mode: "memory".into(),
+            db_env: "/data/wxlike.db".into(),
+            db_path: Some("/data/wxlike.db".into()),
+            media_dir: std::path::PathBuf::from("/data/media"),
+            http: "127.0.0.1:0".into(),
+            quic: "127.0.0.1:0".into(),
+            admin_http: admin_http.into(),
+            grace: std::time::Duration::from_secs(1),
+        }
+    }
+
+    #[test]
+    fn admin_addr_off_disables_embedded_admin() {
+        for raw in ["off", "disabled", "0"] {
+            assert!(embedded_admin_addr(raw).expect("关闭不是错误").is_none());
+        }
+    }
+
+    #[test]
+    fn admin_addr_accepts_loopback_and_rejects_bad_or_public() {
+        assert_eq!(
+            embedded_admin_addr("127.0.0.1:8090")
+                .expect("回环地址合法")
+                .expect("应启用")
+                .to_string(),
+            "127.0.0.1:8090"
+        );
+        assert_eq!(
+            embedded_admin_addr("[::1]:8090")
+                .expect("IPv6 回环合法")
+                .expect("应启用")
+                .to_string(),
+            "[::1]:8090"
+        );
+        assert!(embedded_admin_addr("not-an-addr").is_err());
+        assert!(embedded_admin_addr("0.0.0.0:8090").is_err());
+        assert!(embedded_admin_addr("[::]:8090").is_err());
+    }
+
+    #[test]
+    fn align_admin_db_moves_to_platform_db_parent_unless_explicit() {
+        let mut cfg = sample_config("127.0.0.1:8090");
+        cfg.db_path = Some("/data/sub/wxlike.db".into());
+        let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("WXLIKE_ADMIN_TOKEN", "test-admin-token");
+        std::env::set_var("WXLIKE_DB", "/data/wxlike.db");
+        std::env::remove_var("WXLIKE_ADMIN_DB");
+        let mut admin = admin_cfg();
+        super::align_embedded_admin_accounts_db(&cfg, &mut admin);
+        assert_eq!(
+            admin.accounts_db,
+            std::path::PathBuf::from("/data/sub/adminx.db")
+        );
+
+        // 显式 WXLIKE_ADMIN_DB 优先，不被默认搬迁覆盖。
+        std::env::set_var("WXLIKE_ADMIN_DB", "/srv/adminx.db");
+        let mut explicit = admin_cfg();
+        super::align_embedded_admin_accounts_db(&cfg, &mut explicit);
+        assert_eq!(
+            explicit.accounts_db,
+            std::path::PathBuf::from("/srv/adminx.db")
+        );
+        std::env::remove_var("WXLIKE_ADMIN_DB");
+
+        // 无父目录 / 内存库：保持原值。
+        let mut bare = admin_cfg();
+        let before = bare.accounts_db.clone();
+        align_admin_db_to_parent("wxlike.db", &mut bare);
+        assert_eq!(bare.accounts_db, before);
+        std::env::remove_var("WXLIKE_ADMIN_TOKEN");
+        std::env::remove_var("WXLIKE_DB");
+        drop(gate);
+    }
+
+    #[test]
+    fn embedded_admin_config_none_on_off_and_error_on_bad_config() {
+        let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = sample_config("off");
+        assert!(embedded_admin_config(&cfg).expect("off 合法").is_none());
+
+        std::env::remove_var("WXLIKE_ADMIN_TOKEN");
+        let cfg = sample_config("127.0.0.1:8090");
+        let err = embedded_admin_config(&cfg).expect_err("无 token 必须启动失败");
+        assert!(err.to_string().contains("嵌入式 admin 配置无效"));
+        drop(gate);
+    }
+
+    #[test]
+    fn embedded_admin_config_builds_loopback_config_from_env() {
+        let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("WXLIKE_ADMIN_TOKEN", "test-admin-token");
+        std::env::set_var("WXLIKE_DB", "/data/wxlike.db");
+        std::env::remove_var("WXLIKE_ADMIN_DB");
+        std::env::remove_var("WXLIKE_ADMIN_HTTP");
+        std::env::remove_var("WXLIKE_ADMIN_BIND");
+        let cfg = sample_config("127.0.0.1:8090");
+        let admin = embedded_admin_config(&cfg)
+            .expect("合法回环配置应可装配")
+            .expect("应启用 admin");
+        assert_eq!(admin.bind, "127.0.0.1:8090");
+        assert_eq!(
+            admin.accounts_db,
+            std::path::PathBuf::from("/data/adminx.db")
+        );
+        assert_eq!(
+            admin.platform_db,
+            std::path::PathBuf::from("/data/wxlike.db")
+        );
+        for var in ["WXLIKE_ADMIN_TOKEN", "WXLIKE_DB"] {
+            std::env::remove_var(var);
+        }
+        drop(gate);
+    }
+
+    #[test]
+    fn resolve_admin_http_env_trim_and_default() {
+        let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("WXLIKE_ADMIN_HTTP");
+        let cfg = resolve();
+        assert_eq!(cfg.admin_http, wxlike_admin::config::DEFAULT_BIND);
+        std::env::set_var("WXLIKE_ADMIN_HTTP", "  127.0.0.1:18090  ");
+        let cfg = resolve();
+        assert_eq!(cfg.admin_http, "127.0.0.1:18090");
+        std::env::set_var("WXLIKE_ADMIN_HTTP", "   ");
+        let cfg = resolve();
+        assert_eq!(cfg.admin_http, wxlike_admin::config::DEFAULT_BIND);
+        print_check(&cfg);
+        std::env::remove_var("WXLIKE_ADMIN_HTTP");
+        drop(gate);
     }
 }
