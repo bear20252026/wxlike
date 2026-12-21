@@ -4,10 +4,7 @@ use std::collections::HashMap;
 
 use vodozemac::megolm::{GroupSession, InboundGroupSession, MegolmMessage, SessionKey};
 
-use super::{
-    Crypto, CryptoError, Result, Sealed, GROUP_INBOUND_GENERATIONS, GROUP_REPLAY_SPAN,
-    GROUP_REPLAY_WINDOW, GROUP_SEEN_CAP,
-};
+use super::{Crypto, CryptoError, Result, Sealed, GROUP_INBOUND_GENERATIONS};
 
 /// Per-group crypto state. A member who speaks holds an outbound sender key
 /// *and* inbound sessions per remote sender — speaking and listening are
@@ -151,60 +148,25 @@ impl Crypto {
         Ok((sender, plain.plaintext))
     }
 
-    /// 乱序/重放准入（issue #634 P2-7）：
+    /// 乱序/重放准入（issue #634 P2-7）：委托共享内核
+    /// [`wxlike_client_core::e2ee::GroupReplayGuard::admit`]，语义与旧实现一致：
     /// * 最近已投递窗口内的精确重复 → 拒绝；
-    /// * 低于水位但在 [`GROUP_REPLAY_SPAN`] 回溯跨度内的索引 → 允许（合法延迟乱序）；
+    /// * 低于水位但在回溯跨度内的索引 → 允许（合法延迟乱序）；
     /// * 远低于水位的旧索引 → 拒绝（重放/过期）。
     pub(super) fn admit_group_index(&self, key: &(String, String, String), idx: u32) -> bool {
-        if self
-            .group_seen_recent
-            .get(key)
-            .is_some_and(|seen| seen.contains(&idx))
-        {
-            return false;
-        }
-        if let Some(wm) = self.group_seen.get(key).copied() {
-            if idx <= wm && wm.saturating_sub(idx) > GROUP_REPLAY_SPAN {
-                return false;
-            }
-        }
-        true
+        self.group_guard.admit(key, idx)
     }
 
-    /// 记录一次成功投递的索引，供精确去重窗口使用（有界 LRU）。
+    /// 记录一次成功投递的索引到精确去重窗口（委托共享内核，有界 LRU）。
     pub(super) fn record_group_index(&mut self, key: &(String, String, String), idx: u32) {
-        let seen = self.group_seen_recent.entry(key.clone()).or_default();
-        if !seen.contains(&idx) {
-            seen.push_back(idx);
-        }
-        while seen.len() > GROUP_REPLAY_WINDOW {
-            seen.pop_front();
-        }
+        self.group_guard.record_recent(key.clone(), idx);
     }
 
-    /// M-6：水位写入带容量上限，长驻进程内存不再随会话数单调增长。
-    /// H-30：更新已存在键只推进水位、不追加重复 order 项。
-    /// P2-7：更新同时把键移到队尾（LRU），活跃会话在容量淘汰时存活；水位只增不减，
-    /// 乱序到达的旧索引不会把水位往下拉。
+    /// 推进群水位并维护 LRU（委托共享内核）：已存在键只单调推进水位并移到队尾；
+    /// 新键在容量上限时淘汰队首，连带删除其精确窗口。水位只增不减，乱序到达的
+    /// 旧索引不会把水位往下拉（M-6 / H-30 / P2-7）。
     pub(super) fn mark_group_seen(&mut self, key: (String, String, String), idx: u32) {
-        if let Some(current) = self.group_seen.get_mut(&key) {
-            if idx > *current {
-                *current = idx;
-            }
-            if let Some(pos) = self.group_seen_order.iter().position(|k| k == &key) {
-                self.group_seen_order.remove(pos);
-            }
-            self.group_seen_order.push_back(key);
-            return;
-        }
-        if self.group_seen.len() >= GROUP_SEEN_CAP {
-            if let Some(oldest) = self.group_seen_order.pop_front() {
-                self.group_seen.remove(&oldest);
-                self.group_seen_recent.remove(&oldest);
-            }
-        }
-        self.group_seen_order.push_back(key.clone());
-        self.group_seen.insert(key, idx);
+        self.group_guard.mark_watermark(key, idx);
     }
 
     pub fn group_session_id(&self, group_id: &str) -> Option<String> {

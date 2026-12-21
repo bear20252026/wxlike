@@ -104,14 +104,15 @@ impl AppState {
 
     /// 按缓存里的 TTL 清掉本地库中已到期的行。返回删除条数。
     pub(crate) fn purge_expired_local(&self) -> usize {
-        let ttls: Vec<(String, u64)> = self
+        let cached: Vec<(String, u64)> = self
             .secret_ttls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|(_, ttl)| **ttl > 0)
             .map(|(conv, ttl)| (conv.clone(), *ttl))
             .collect();
+        // #685：TTL>0 过滤统一走共享内核纯策略（0=明确不消失，不进 purge）。
+        let ttls = wxlike_client_core::e2ee::select_purge_ttls(&cached);
         if ttls.is_empty() {
             return 0;
         }
@@ -137,14 +138,15 @@ impl AppState {
             .name("wxlike-ttl-purge".into())
             .spawn(move || loop {
                 std::thread::sleep(PURGE_INTERVAL);
-                let map: Vec<(String, u64)> = {
+                let cached: Vec<(String, u64)> = {
                     let guard = ttls.lock().unwrap_or_else(PoisonError::into_inner);
                     guard
                         .iter()
-                        .filter(|(_, ttl)| **ttl > 0)
                         .map(|(conv, ttl)| (conv.clone(), *ttl))
                         .collect()
                 };
+                // #685：TTL>0 过滤与 purge_expired_local 共用内核策略。
+                let map = wxlike_client_core::e2ee::select_purge_ttls(&cached);
                 if map.is_empty() {
                     continue;
                 }

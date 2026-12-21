@@ -1,9 +1,10 @@
 //! `Crypto` 状态持久化：WXSC2 快照序列化/恢复、版本兼容与口令密封入口。
 
-use std::collections::VecDeque;
-
 use vodozemac::megolm::{GroupSession, InboundGroupSession};
 use vodozemac::olm::{Account, Session};
+use wxlike_client_core::e2ee::{
+    GroupRecentWindow, GroupReplayGuard, GroupWatermark, PeerIdentityPin,
+};
 
 use super::device::Device;
 use super::dm::DmState;
@@ -11,7 +12,7 @@ use super::group::GroupState;
 use super::snapshot::{open_snapshot, seal_snapshot};
 use super::{
     Crypto, CryptoError, DmSnapshot, GroupSeenRecentSnapshot, GroupSeenSnapshot, GroupSnapshot,
-    Result, Snapshot, GROUP_REPLAY_WINDOW, GROUP_SEEN_CAP, MIN_SNAPSHOT_VERSION, SNAPSHOT_VERSION,
+    Result, Snapshot, MIN_SNAPSHOT_VERSION, SNAPSHOT_VERSION,
 };
 
 impl Crypto {
@@ -44,7 +45,8 @@ impl Crypto {
                         DmSnapshot {
                             session: state.session.pickle(),
                             chain_pos: state.chain_pos.clone(),
-                            peer_identity: state.peer_identity.clone(),
+                            // #685：内核钉扎状态序列化为旧线格式 Option<String>。
+                            peer_identity: state.peer_identity.pinned().map(str::to_string),
                         },
                     )
                 })
@@ -80,40 +82,27 @@ impl Crypto {
                     )
                 })
                 .collect(),
+            // #685：水位与精确窗口由共享内核按 LRU 顺序导出，恢复时再做有界截断。
             group_seen: self
-                .group_seen_order
-                .iter()
-                .filter_map(|(group, sender, session)| {
-                    self.group_seen
-                        .get(&(group.clone(), sender.clone(), session.clone()))
-                        .map(|index| GroupSeenSnapshot {
-                            group: group.clone(),
-                            sender: sender.clone(),
-                            session: session.clone(),
-                            index: *index,
-                        })
+                .group_guard
+                .watermark_entries()
+                .into_iter()
+                .map(|entry| GroupSeenSnapshot {
+                    group: entry.group,
+                    sender: entry.sender,
+                    session: entry.session,
+                    index: entry.index,
                 })
                 .collect(),
-            // 精确去重窗口按 group_seen_order（LRU 顺序、与水位同键）序列化，
-            // 空窗口跳过；恢复时再做有界截断，手改快照无法注入超大 Vec。
             group_seen_recent: self
-                .group_seen_order
-                .iter()
-                .filter_map(|(group, sender, session)| {
-                    let recent = self.group_seen_recent.get(&(
-                        group.clone(),
-                        sender.clone(),
-                        session.clone(),
-                    ))?;
-                    if recent.is_empty() {
-                        return None;
-                    }
-                    Some(GroupSeenRecentSnapshot {
-                        group: group.clone(),
-                        sender: sender.clone(),
-                        session: session.clone(),
-                        indices: recent.iter().copied().collect(),
-                    })
+                .group_guard
+                .recent_entries()
+                .into_iter()
+                .map(|entry| GroupSeenRecentSnapshot {
+                    group: entry.group,
+                    sender: entry.sender,
+                    session: entry.session,
+                    indices: entry.indices,
                 })
                 .collect(),
         };
@@ -135,7 +124,10 @@ impl Crypto {
         for (peer, state) in snap.dm {
             let mut dm = DmState::new(Session::from_pickle(state.session));
             dm.chain_pos = state.chain_pos;
-            dm.peer_identity = state.peer_identity;
+            // #685：旧快照缺字段时为 None（未钉扎，首次入站后补钉）；Some 值经
+            // 共享内核严格校验，畸形快照 fail-closed。
+            dm.peer_identity = PeerIdentityPin::restore(state.peer_identity)
+                .map_err(|e| CryptoError::Snapshot(e.to_string()))?;
             crypto.dm.insert(peer, dm);
         }
         for (id, mut state) in snap.groups {
@@ -162,37 +154,31 @@ impl Crypto {
                 },
             );
         }
-        // The snapshot is ordered; keep only cap-sized tail, then rebuild the
-        // map and the FIFO in the same order. Duplicate keys are ignored so a
-        // hand-edited snapshot cannot inflate the order queue.
-        let start = snap.group_seen.len().saturating_sub(GROUP_SEEN_CAP);
-        for entry in snap.group_seen.into_iter().skip(start) {
-            let key = (entry.group, entry.sender, entry.session);
-            if crypto.group_seen.insert(key.clone(), entry.index).is_none() {
-                crypto.group_seen_order.push_back(key);
-            }
-        }
-        // 恢复精确去重窗口（#653 问题 5）：只恢复仍有水位的键（与
-        // mark_group_seen 的联合淘汰保持一致），每个窗口截断到
-        // GROUP_REPLAY_WINDOW、总键数截断到 GROUP_SEEN_CAP，防手改快照膨胀；
-        // 重复键忽略。旧快照缺字段时为空，水位仍提供 fail-closed 兜底。
-        for entry in snap.group_seen_recent {
-            if crypto.group_seen_recent.len() >= GROUP_SEEN_CAP {
-                break;
-            }
-            let key = (entry.group, entry.sender, entry.session);
-            if !crypto.group_seen.contains_key(&key) || crypto.group_seen_recent.contains_key(&key)
-            {
-                continue;
-            }
-            let mut deque: VecDeque<u32> = entry.indices.into_iter().collect();
-            while deque.len() > GROUP_REPLAY_WINDOW {
-                deque.pop_front();
-            }
-            if !deque.is_empty() {
-                crypto.group_seen_recent.insert(key, deque);
-            }
-        }
+        // 重放水位与精确窗口委托共享内核恢复（#685）：容量尾部截断、重复键忽略、
+        // 窗口有界截断、只恢复仍有水位的键；旧快照缺 group_seen_recent 时内核
+        // 会把水位自身补钉进窗口，恢复后水位重放仍被 fail-closed 拒绝。
+        let guard = GroupReplayGuard::restore(
+            snap.group_seen
+                .into_iter()
+                .map(|entry| GroupWatermark {
+                    group: entry.group,
+                    sender: entry.sender,
+                    session: entry.session,
+                    index: entry.index,
+                })
+                .collect(),
+            snap.group_seen_recent
+                .into_iter()
+                .map(|entry| GroupRecentWindow {
+                    group: entry.group,
+                    sender: entry.sender,
+                    session: entry.session,
+                    indices: entry.indices,
+                })
+                .collect(),
+        )
+        .map_err(|e| CryptoError::Snapshot(e.to_string()))?;
+        crypto.group_guard = guard;
         Ok(crypto)
     }
 

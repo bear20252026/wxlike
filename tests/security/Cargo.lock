@@ -1091,8 +1091,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3635,6 +3637,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "wxlike-client-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chacha20poly1305 0.10.1",
+ "hex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wxlike-cmd",
+ "wxlike-limits",
+ "wxlike-types",
+]
+
+[[package]]
+name = "wxlike-cmd"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "wxlike-types",
+]
+
+[[package]]
 name = "wxlike-container"
 version = "0.1.0"
 dependencies = [
@@ -3679,6 +3709,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "vodozemac",
+ "wxlike-client-core",
  "wxlike-limits",
  "wxlike-types",
  "wxlike-wire",

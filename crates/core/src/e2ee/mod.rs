@@ -40,12 +40,14 @@
 //! 这里只写纯文本名，避免公开文档链接到私有项）；公开面仍由
 //! `e2ee` 根模块暴露，`crate::lib` 的 `pub mod e2ee` 与外部调用点不需要改。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vodozemac::megolm::{GroupSessionPickle, InboundGroupSessionPickle};
 use vodozemac::olm::{AccountPickle, SessionPickle};
+// #685：群重放水位/精确窗口的纯策略内核（client-core feature-gated e2ee）。
+use wxlike_client_core::e2ee::GroupReplayGuard;
 
 mod at_rest;
 mod bundle;
@@ -62,6 +64,9 @@ pub use device::Device;
 pub use dm::{device_session_key, validate_device_id, DEVICE_ID_MAX_LEN};
 pub use envelope::{EncryptedEnvelope, ENVELOPE_MAX_BODY, ENVELOPE_VERSION};
 pub use snapshot::{open_secret_blob, seal_secret_blob, SNAPSHOT_MAGIC_V2};
+// #685：群重放窗口常量的唯一出处是 client-core 共享内核；core 重新导出以保持
+// `wxlike_core::e2ee::GROUP_REPLAY_*` / `GROUP_SEEN_CAP` 旧路径可用。
+pub use wxlike_client_core::e2ee::{GROUP_REPLAY_SPAN, GROUP_REPLAY_WINDOW, GROUP_SEEN_CAP};
 
 use dm::DmState;
 use group::GroupState;
@@ -74,15 +79,8 @@ pub const PREKEY_FLOOR: usize = 5;
 pub const PENDING_WINDOW: usize = 128;
 /// How many decrypted bodies we remember per peer for replay detection.
 pub const SEEN_WINDOW: usize = 4096;
-/// M-6（第四轮审计）：群水位表 (group, sender, session) 键数上限。超过即
-/// FIFO 遗忘最久未更新的键——该会话的重放窗口随之重开，这是把内存从
-/// 单调增长收敛回来的代价；被驱逐的是最不活跃的会话，最近对话不受影响。
-pub const GROUP_SEEN_CAP: usize = 4096;
-/// P2-7（issue #634）：群消息乱序回溯跨度（索引差）。低于水位但在该跨度内的
-/// 消息视为合法延迟到达并允许投递；超出则按重放/过期拒绝。
-pub const GROUP_REPLAY_SPAN: u32 = 128;
-/// 每个 `(group, sender, session)` 保留的最近已投递索引数（精确去重窗口）。
-pub const GROUP_REPLAY_WINDOW: usize = 256;
+// GROUP_SEEN_CAP / GROUP_REPLAY_SPAN / GROUP_REPLAY_WINDOW 由
+// `wxlike_client_core::e2ee` 共享内核定义并在本模块顶部 re-export（#685）。
 /// 每个发送者身份保留的入站 Megolm 会话代数：轮换 sender key 后旧 session_id
 /// 的在途消息仍可解密，超出后淘汰最旧一代。
 pub const GROUP_INBOUND_GENERATIONS: usize = 4;
@@ -191,18 +189,10 @@ pub struct Crypto {
     device: Device,
     dm: HashMap<String, DmState>,
     groups: HashMap<String, GroupState>,
-    /// Megolm replay guard: (group, sender identity, session id) -> last index.
-    /// The session id is part of the key so a key rotation (new session, index
-    /// restarts at 0) is not mistaken for a replay.
-    group_seen: HashMap<(String, String, String), u32>,
-    /// Insertion order for [`GROUP_SEEN_CAP`] eviction. Snapshotted together
-    /// with the watermarks so a restart does not silently reopen old indices.
-    group_seen_order: VecDeque<(String, String, String)>,
-    /// P2-7：每个群会话最近成功投递的索引窗口（精确去重 + 乱序准入）。
-    /// #653 问题 5：随快照持久化（见 [`Snapshot::group_seen_recent`]），
-    /// 重启后窗口内（含水位自身 wm）的重放仍被精确拒绝；旧快照缺字段时
-    /// 为空，退化为水位 fail-closed，不影响旧数据加载。
-    group_seen_recent: HashMap<(String, String, String), VecDeque<u32>>,
+    /// #685：Megolm 重放水位 + 精确去重窗口的共享纯策略内核
+    /// （`(group, sender, session)` 键、LRU 容量淘汰、快照恢复 fail-closed）。
+    /// 会话 id 参与键，sender key 轮换（新 session、索引从 0 重启）不会被误判为重放。
+    group_guard: GroupReplayGuard,
 }
 
 impl Crypto {
@@ -211,9 +201,7 @@ impl Crypto {
             device,
             dm: HashMap::new(),
             groups: HashMap::new(),
-            group_seen: HashMap::new(),
-            group_seen_order: VecDeque::new(),
-            group_seen_recent: HashMap::new(),
+            group_guard: GroupReplayGuard::new(),
         }
     }
 
@@ -290,11 +278,10 @@ mod audit_round4 {
             );
         }
         assert!(
-            crypto.group_seen.len() <= GROUP_SEEN_CAP,
+            crypto.group_guard.watermark_count() <= GROUP_SEEN_CAP,
             "watermark table must be capped at {GROUP_SEEN_CAP}, got {}",
-            crypto.group_seen.len()
+            crypto.group_guard.watermark_count()
         );
-        assert_eq!(crypto.group_seen.len(), crypto.group_seen_order.len());
     }
 
     /// H-30：重放水位必须随 snapshot 持久化，重启后旧 index 仍被拒。
@@ -307,17 +294,17 @@ mod audit_round4 {
         let restored = Crypto::restore(&snapshot).unwrap();
         assert_eq!(
             restored
-                .group_seen
-                .get(&("g1".into(), "s1".into(), "sess1".into())),
-            Some(&7)
+                .group_guard
+                .watermark(&("g1".into(), "s1".into(), "sess1".into())),
+            Some(7)
         );
         assert_eq!(
             restored
-                .group_seen
-                .get(&("g2".into(), "s2".into(), "sess2".into())),
-            Some(&3)
+                .group_guard
+                .watermark(&("g2".into(), "s2".into(), "sess2".into())),
+            Some(3)
         );
-        assert_eq!(restored.group_seen_order.len(), 2);
+        assert_eq!(restored.group_guard.watermark_count(), 2);
     }
 
     /// #653 问题 5【HIGH】：`group_seen_recent` 精确去重窗口必须进快照。
@@ -350,10 +337,7 @@ mod audit_round4 {
         assert!(restored.admit_group_index(&key, 129));
         // 窗口内容确实随快照恢复。
         assert_eq!(
-            restored
-                .group_seen_recent
-                .get(&key)
-                .map(|d| d.iter().copied().collect::<Vec<_>>()),
+            restored.group_guard.recent_indices(&key),
             Some(vec![128, 127])
         );
     }
@@ -369,13 +353,11 @@ mod audit_round4 {
         value.as_object_mut().unwrap().remove("group_seen_recent");
         let old = serde_json::to_vec(&value).unwrap();
         let restored = Crypto::restore(&old).unwrap();
-        assert!(restored.group_seen_recent.is_empty());
-        assert_eq!(
-            restored
-                .group_seen
-                .get(&("g1".into(), "s1".into(), "sess1".into())),
-            Some(&7)
-        );
+        let key = ("g1".to_string(), "s1".to_string(), "sess1".to_string());
+        assert_eq!(restored.group_guard.watermark(&key), Some(7));
+        // #685：旧快照缺 group_seen_recent 时，恢复必须 fail-closed 补钉水位自身，
+        // 而不是让 wm=7 的精确重放放行（共享内核 restore 语义）。
+        assert!(!restored.admit_group_index(&key, 7));
     }
 
     /// H-30：同一 (group,sender,session) 的新 index 只推进水位，不能把
@@ -388,15 +370,13 @@ mod audit_round4 {
         }
         let first = ("g0".to_string(), "s0".to_string(), "sess0".to_string());
         crypto.mark_group_seen(first.clone(), 9);
-        assert_eq!(crypto.group_seen.len(), GROUP_SEEN_CAP);
-        assert_eq!(crypto.group_seen_order.len(), GROUP_SEEN_CAP);
-        assert_eq!(crypto.group_seen.get(&first), Some(&9));
+        assert_eq!(crypto.group_guard.watermark_count(), GROUP_SEEN_CAP);
+        assert_eq!(crypto.group_guard.watermark(&first), Some(9));
         assert!(
-            crypto.group_seen.contains_key(&(
-                "g1".to_string(),
-                "s1".to_string(),
-                "sess1".to_string()
-            )),
+            crypto
+                .group_guard
+                .watermark(&("g1".to_string(), "s1".to_string(), "sess1".to_string()))
+                .is_some(),
             "an unrelated live watermark must stay"
         );
     }
@@ -412,7 +392,7 @@ mod audit_round4 {
         value.as_object_mut().unwrap().remove("group_seen");
         let v1 = serde_json::to_vec(&value).unwrap();
         let restored = Crypto::restore(&v1).unwrap();
-        assert!(restored.group_seen.is_empty());
+        assert_eq!(restored.group_guard.watermark_count(), 0);
     }
 
     /// 在途消息只有两种结局：到点解密成功，或"解不了就丢掉"——坏 base64
@@ -463,26 +443,24 @@ mod audit_round4 {
         let k1 = ("g1".to_string(), "s1".to_string(), "e1".to_string());
         crypto.mark_group_seen(k0.clone(), 1);
         crypto.mark_group_seen(k1.clone(), 1);
-        // 再次更新 k0：移到队尾（LRU），水位只增不减。
+        // 再次更新 k0：水位只增不减（LRU 移动由共享内核保证，内核单测覆盖）。
         crypto.mark_group_seen(k0.clone(), 2);
-        assert_eq!(crypto.group_seen_order.back(), Some(&k0));
-        assert_eq!(crypto.group_seen.get(&k0), Some(&2));
+        assert_eq!(crypto.group_guard.watermark(&k0), Some(2));
 
-        // 填到容量上限再插一条：队首 k1（最久未更新）被淘汰，k0 存活。
+        // 填到容量上限再插一条：最久未更新的 k1 被淘汰，k0 存活。
         // i 从 2 起避免与 k0/k1 撞键；上界含 GROUP_SEEN_CAP 以触发一次容量淘汰。
         for i in 2..=GROUP_SEEN_CAP {
             crypto.mark_group_seen((format!("g{i}"), format!("s{i}"), format!("e{i}")), 1);
         }
         assert!(
-            crypto.group_seen.contains_key(&k0),
+            crypto.group_guard.watermark(&k0).is_some(),
             "recently touched session survives"
         );
         assert!(
-            !crypto.group_seen.contains_key(&k1),
+            crypto.group_guard.watermark(&k1).is_none(),
             "LRU victim is evicted first"
         );
-        assert_eq!(crypto.group_seen.len(), GROUP_SEEN_CAP);
-        assert_eq!(crypto.group_seen_order.len(), GROUP_SEEN_CAP);
+        assert_eq!(crypto.group_guard.watermark_count(), GROUP_SEEN_CAP);
     }
 
     /// P2-7：乱序窗口——精确重复拒绝；水位下有界跨度内的延迟索引接受；
@@ -556,7 +534,7 @@ mod audit_round4 {
         let pinned = restored
             .dm
             .get("alice")
-            .and_then(|s| s.peer_identity.clone());
+            .and_then(|s| s.peer_identity.pinned().map(str::to_string));
         assert!(
             pinned.is_some() && !pinned.unwrap().is_empty(),
             "peer identity pinned"
@@ -593,7 +571,10 @@ mod audit_round4 {
 
         bob.encrypt_dm_keyed(&key, "alice", &alice_bundle, b"hi")
             .expect("建链");
-        let pinned = bob.dm.get(&key).and_then(|s| s.peer_identity.clone());
+        let pinned = bob
+            .dm
+            .get(&key)
+            .and_then(|s| s.peer_identity.pinned().map(str::to_string));
         assert_eq!(
             pinned.as_deref(),
             Some(alice_bundle.identity.as_str()),
@@ -614,7 +595,9 @@ mod audit_round4 {
         );
         // 钉扎不得被伪造身份覆盖。
         assert_eq!(
-            bob.dm.get(&key).and_then(|s| s.peer_identity.clone()),
+            bob.dm
+                .get(&key)
+                .and_then(|s| s.peer_identity.pinned().map(str::to_string)),
             pinned,
             "拒绝后原有钉扎必须保持不变"
         );

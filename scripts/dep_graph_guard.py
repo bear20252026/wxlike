@@ -69,18 +69,22 @@ FORBIDDEN_EDGES = {
 # 客户端共享层白名单（#656 由旧的巨型黑名单收敛为精确白名单）：key 只允许依赖
 # value 集合内的 workspace 成员；集合外的任何生产内部依赖都判违规。白名单比枚举
 # 全部“禁止对象”更可维护，且新增内部依赖时必须显式登记（fail-closed）。
-# 2026-12-20 用纯 tomllib 静态解析三个 crate 的 Cargo.toml 生产 [dependencies] 核实：
+# 2026-12-20 用纯 tomllib 静态解析四个 crate 的 Cargo.toml 生产 [dependencies] 核实：
 # - wxlike-types 是零内部依赖的共享契约叶子（wxlike-client 仅在 dev-dependencies）；
 # - wxlike-client-core 仅依赖 wxlike-types / wxlike-cmd / wxlike-limits；
 # - wxlike-transport-client 依赖 wxlike-core / wxlike-wire；#685 起为实现统一
 #   EventSource 端口再依赖 wxlike-client-core / wxlike-types（适配器所需 tokio
 #   留在 transport-client，client-core 不引 tokio）。
+# - wxlike-core 仅依赖 wxlike-limits / wxlike-types，#685 起新增 wxlike-client-core
+#   （feature-gated e2ee 纯策略内核）。方向 core -> client-core：内核是叶子策略层，
+#   不反向依赖 core，无环；该边是唯一新增内部边，其余规则不弱化。
 ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "wxlike-types": frozenset(),
     "wxlike-client-core": frozenset({"wxlike-types", "wxlike-cmd", "wxlike-limits"}),
     "wxlike-transport-client": frozenset(
         {"wxlike-core", "wxlike-wire", "wxlike-client-core", "wxlike-types"}
     ),
+    "wxlike-core": frozenset({"wxlike-limits", "wxlike-types", "wxlike-client-core"}),
 }
 
 # 入口 crate：天然没有生产入边，但不算孤儿（它们是组合根/独立产物）。
