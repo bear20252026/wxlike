@@ -15,7 +15,7 @@
 //! 都搬到阻塞线程池，核心只等 future。
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use wxlike_client_core::ports::{
@@ -24,76 +24,52 @@ use wxlike_client_core::ports::{
 };
 use wxlike_types::{ActionId, ConvId, Cursor, CursorKind, EventEnvelope, IdempotencyKey};
 
-/// 建表语句。**只增不改**：真要改结构，走 `user_version` 迁移。
-const SCHEMA: &str = r"
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = FULL;
-PRAGMA foreign_keys = ON;
+mod migrate;
+mod schema;
 
-CREATE TABLE IF NOT EXISTS outbox (
-    key             TEXT PRIMARY KEY,
-    action          TEXT NOT NULL,
-    params          TEXT NOT NULL,
-    attempts        INTEGER NOT NULL,
-    next_attempt_at INTEGER NOT NULL,
-    created_at      INTEGER NOT NULL,
-    last_error      TEXT
-);
-CREATE INDEX IF NOT EXISTS outbox_due ON outbox(next_attempt_at, created_at);
-
-CREATE TABLE IF NOT EXISTS events (
-    event_id   TEXT PRIMARY KEY,
-    seq        INTEGER NOT NULL,
-    conv       TEXT,
-    body       TEXT NOT NULL,
-    emitted_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS events_seq ON events(seq);
-
-CREATE TABLE IF NOT EXISTS meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS cache (
-    key       TEXT PRIMARY KEY,
-    value     BLOB NOT NULL,
-    sensitive INTEGER NOT NULL
-);
-";
-
-/// SQLite 本地库。
+/// SQLite 本地库（统一版本化 schema 的唯一原生所有者）。
+///
+/// 表结构与 `PRAGMA user_version` 迁移见 [`migrate`] 与 [`schema`]；
+/// UI/FFI 适配层可通过 [`SqliteStore::lock_connection`] 取得同步连接执行 DML，
+/// 但不得另建第二套 schema 或迁移。
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
 }
 
 impl SqliteStore {
-    /// 打开（或创建）一个库文件。
+    /// 打开（或创建）一个库文件，并执行统一 schema 引导与版本迁移。
     ///
     /// # Errors
-    /// 打不开、建表失败、目录不存在。
+    /// 打不开、迁移失败、目录不存在或库版本高于本程序支持版本。
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        let conn = Connection::open(path).map_err(map_sqlite)?;
-        Self::init(conn)
+        let path = path.as_ref();
+        let mut conn = Connection::open(path).map_err(map_sqlite)?;
+        migrate::initialize(&mut conn, Some(path))?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     /// 内存库（测试用；进程退出即消失）。
     ///
     /// # Errors
-    /// 建表失败。
+    /// 建表或迁移失败。
     pub fn open_in_memory() -> Result<Self, StoreError> {
-        let conn = Connection::open_in_memory().map_err(map_sqlite)?;
-        Self::init(conn)
-    }
-
-    fn init(conn: Connection) -> Result<Self, StoreError> {
-        conn.execute_batch(SCHEMA).map_err(map_sqlite)?;
-        migrate_events_conv(&conn)?;
-        conn.execute_batch("CREATE INDEX IF NOT EXISTS events_conv_seq ON events(conv, seq);")
-            .map_err(map_sqlite)?;
+        let mut conn = Connection::open_in_memory().map_err(map_sqlite)?;
+        migrate::initialize(&mut conn, None)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// 取得同步连接锁，供 UI/FFI 薄适配层在**同一连接、同一 schema** 上执行 DML。
+    ///
+    /// 调用方不得借此执行建表/迁移 DDL——schema 所有者是本 crate 的
+    /// [`migrate`] 模块；锁中毒时按既有约定取回内部连接，不 panic。
+    pub fn lock_connection(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// 把一次数据库操作搬到阻塞线程池。
@@ -110,33 +86,6 @@ impl SqliteStore {
         .await;
         joined.map_err(|err| StoreError::Unavailable(format!("存储线程异常：{err}")))?
     }
-}
-
-/// 旧库的 `events` 表没有 `conv` 列：补列并从已存 JSON 回填。
-///
-/// 回填失败就报错而不是把整库事件当全局事件——那会让多会话重放再次
-/// 混成一个序列。
-fn migrate_events_conv(conn: &Connection) -> Result<(), StoreError> {
-    let has_conv = conn
-        .query_row(
-            "SELECT 1 FROM pragma_table_info('events') WHERE name = 'conv'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(map_sqlite)?
-        .is_some();
-    if has_conv {
-        return Ok(());
-    }
-    conn.execute("ALTER TABLE events ADD COLUMN conv TEXT", [])
-        .map_err(map_sqlite)?;
-    conn.execute(
-        "UPDATE events SET conv = json_extract(body, '$.conv') WHERE conv IS NULL",
-        [],
-    )
-    .map_err(map_sqlite)?;
-    Ok(())
 }
 
 /// 事件游标只按会话分键；全局事件用独立键，不和旧版单一 `cursor` 混用。

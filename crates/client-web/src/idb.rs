@@ -27,6 +27,9 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransaction, IdbTransactionMode};
 
+use wxlike_client_core::ports::store_schema::{
+    IDB_INDEX_BY_SEQ, IDB_STORE_EVENTS, IDB_STORE_KV, UNIFIED_SCHEMA_VERSION,
+};
 use wxlike_client_core::ports::{
     check_cursor_advance, cursor_should_advance, decode_event_cursor, event_cursor_floor,
     event_cursor_for, page_events, LocalStore, OutboxRecord, StoreError,
@@ -37,14 +40,15 @@ use crate::policy::classify;
 
 /// 库名。
 const DB_NAME: &str = "wxlike-client";
-/// 结构版本。v2：事件改按 `event_id` 键、值带 `_seq` 排序字段并建索引。
-const DB_VERSION: u32 = 2;
-/// 键值 store。
-const STORE_KV: &str = "kv";
+/// 结构版本：与原生 `SqliteStore` 的 `PRAGMA user_version` 共用 client-core 常量。
+/// v2：事件改按 `event_id` 键、值带 `_seq` 排序字段并建索引；v3：与原生统一 schema 同构。
+const DB_VERSION: u32 = UNIFIED_SCHEMA_VERSION;
+/// 键值 store（命名与原生 `meta`/`cache`/`outbox` 语义对应，见共享 schema 描述）。
+const STORE_KV: &str = IDB_STORE_KV;
 /// 事件 store。
-const STORE_EVENTS: &str = "events";
+const STORE_EVENTS: &str = IDB_STORE_EVENTS;
 /// 事件按 seq 修剪用的索引名（keyPath = 值里的 `_seq` 排序字段）。
-const INDEX_BY_SEQ: &str = "by_seq";
+const INDEX_BY_SEQ: &str = IDB_INDEX_BY_SEQ;
 /// 事件保留上限（超出丢最旧）。
 const MAX_EVENTS: usize = 500;
 /// seq 补零宽度：20 位足够覆盖 u64，补零后字符串序 = 数值序。
@@ -347,9 +351,12 @@ fn transaction_promise(tx: &IdbTransaction) -> js_sys::Promise {
 
 /// 建库 / 升级时整理 store 与索引（幂等）。
 ///
-/// v1 → v2：事件 store 从"补零 seq 当键"改成"event_id 当键 + `_seq` 索引"。
-/// 事件是**可重建的缓存**（真相在服务端），升级时直接清掉旧 store 重建，
-/// 不做逐条迁移——下次订阅 / 重放会重新落盘。
+/// * 全新库（oldVersion=0）：创建 `kv`、`events` 与 `by_seq` 索引；
+/// * v1 → v2：事件 store 从"补零 seq 当键"改成"event_id 当键 + `_seq` 索引"。
+///   事件是**可重建的缓存**（真相在服务端），升级时直接清掉旧 store 重建，
+///   不做逐条迁移——下次订阅 / 重放会重新落盘；
+/// * v2 → v3（统一 schema 同构）：`kv`/`events` 与索引均已存在，**保留既有数据**，
+///   仅幂等补齐缺失的 store/索引，不删库、不重建。
 fn attach_upgrade(request: &IdbOpenDbRequest) {
     let upgrade = Closure::<dyn FnMut(web_sys::Event)>::new(|event: web_sys::Event| {
         let Some(target) = event.target() else {
@@ -364,16 +371,38 @@ fn attach_upgrade(request: &IdbOpenDbRequest) {
         let Ok(db) = result.dyn_into::<IdbDatabase>() else {
             return;
         };
+        // old_version 来自 versionchange 事件；取不到时按全新库（0）处理。
+        let old_version = match event.dyn_into::<web_sys::IdbVersionChangeEvent>() {
+            Ok(version_event) => version_event.old_version(),
+            Err(_) => 0.0,
+        };
+
+        // kv 库自 v1 起存在，任何升级都幂等补齐且保留数据。
         if !db.object_store_names().contains(STORE_KV) {
             let _ = db.create_object_store(STORE_KV);
         }
-        if db.object_store_names().contains(STORE_EVENTS) {
+
+        if old_version < 2.0 {
             // v1 的事件按补零 seq 键、值是字符串——索引不了也键不对，
-            // 丢掉重建（缓存语义，见函数注释）
-            let _ = db.delete_object_store(STORE_EVENTS);
-        }
-        if let Ok(store) = db.create_object_store(STORE_EVENTS) {
-            let _ = store.create_index_with_str(INDEX_BY_SEQ, "_seq");
+            // 丢掉重建（缓存语义，见函数注释）。
+            if db.object_store_names().contains(STORE_EVENTS) {
+                let _ = db.delete_object_store(STORE_EVENTS);
+            }
+            if let Ok(store) = db.create_object_store(STORE_EVENTS) {
+                let _ = store.create_index_with_str(INDEX_BY_SEQ, "_seq");
+            }
+        } else {
+            // v2+（含 v2→v3 同构升级）：events 库与 by_seq 索引幂等补齐，
+            // 已存在则原样保留，绝不在升级时清空事件/kv 数据。
+            if !db.object_store_names().contains(STORE_EVENTS) {
+                if let Ok(store) = db.create_object_store(STORE_EVENTS) {
+                    let _ = store.create_index_with_str(INDEX_BY_SEQ, "_seq");
+                }
+            } else if let Ok(store) = db.object_store(STORE_EVENTS) {
+                if !store.index_names().contains(INDEX_BY_SEQ) {
+                    let _ = store.create_index_with_str(INDEX_BY_SEQ, "_seq");
+                }
+            }
         }
     });
     request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));

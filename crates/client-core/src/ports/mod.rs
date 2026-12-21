@@ -21,6 +21,7 @@ pub mod paging;
 pub mod platform;
 pub mod secrets;
 pub mod store;
+pub mod store_schema;
 pub mod transport;
 
 use std::sync::Arc;

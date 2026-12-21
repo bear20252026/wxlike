@@ -1,19 +1,25 @@
 //! 本地持久化：P2 消息镜像库（LocalStore）与秘密聊天快照（SecretStore）。
 //!
+//! # 统一 schema 所有者
+//!
+//! #685 起，桌面 `messages.db` 与原生 `client.db`、移动 `wxlike.db` 合并为
+//! **唯一版本化 schema**，所有者是 `wxlike_client_native::SqliteStore`
+//! （见 `crates/client-native/src/store/`）。本模块不再自建 DDL、不再保留第二份
+//! 迁移：`LocalStore::open(path)` 仍打开 `messages.db` 路径，但底层是
+//! `Arc<SqliteStore>`，UI 只通过 [`LocalStore::lock`] 在同一连接上执行 DML。
+//!
 //! 按职责拆为子模块（均为 `impl LocalStore` / 同 crate 项，行为与可见性不变）：
 //! * [`core_events`]：core 桥事件 journal、游标水位、scope 清理与匿名迁移；
 //! * [`messages`]：本地消息 append/分页、消失消息 TTL、会话清单；
-//! * [`secret`]：秘密聊天 `SecretStore` 与 `write_private`。
+//! * [`secret`]：秘密聊天 `SecretStore` 与 `write_private`（密钥加密另一切片负责）。
 //!
-//! 备份版本语义见 [`store_migrate`] 与 `core_bridge/storage.inc`。
+//! 备份版本语义见 `wxlike_client_core::ports::store_schema` 与 `core_bridge/storage.inc`。
+
+use std::sync::{Arc, MutexGuard};
+
+use wxlike_client_native::SqliteStore;
 
 use super::*;
-
-/// 版本化迁移（user_version 1→2：历史重复行去重 + 部分唯一索引 + 迁移前备份）。
-mod store_migrate;
-// 备份校验/导入（core_bridge/storage.inc）经 `crate::store::check_backup_schema_version`
-// 使用迁移版本区间判定；SCHEMA_VERSION/MIN_IMPORT_SCHEMA_VERSION 由 store_migrate 内部使用。
-pub(crate) use store_migrate::check_backup_schema_version;
 
 mod core_events;
 mod messages;
@@ -21,6 +27,10 @@ mod secret;
 // SecretStore / write_private 原定义在本文件，拆分后经此再导出，
 // 使 `pub(crate) use store::*`（lib.rs）与 `crate::store::write_private` 路径不变。
 pub(crate) use secret::{write_private, SecretStore};
+
+// 备份校验/导入（core_bridge/storage.inc）经 `crate::store::check_backup_schema_version`
+// 使用 client-core 共享的统一版本区间判定；v1/v2 旧备份导入后由 SqliteStore 迁移到当前版本。
+pub(crate) use wxlike_client_core::ports::store_schema::check_backup_schema_version;
 
 /// P2 local message library: the client's own SQLite mirror of the
 /// conversations it has seen. "打开即渲染" — the chat list paints from here
@@ -33,13 +43,13 @@ pub(crate) use secret::{write_private, SecretStore};
 /// 备份版本语义（见 `core_bridge/storage.inc`）：
 /// - 加密信封格式由 `BACKUP_FORMAT`/`BACKUP_VERSION` 标识（外层 JSON + ChaCha20-Poly1305）；
 /// - 信封里的 `schema_version` 记录**导出时源库的 `PRAGMA user_version`**（DB 结构版本，
-///   当前为 [`store_migrate::SCHEMA_VERSION`]），不是独立的备份文件格式号；
-/// - 导入/校验接受 `[store_migrate::MIN_IMPORT_SCHEMA_VERSION, store_migrate::SCHEMA_VERSION]`：
-///   v1 旧备份导入后由 `LocalStore::open` 自动迁移到 v2；高于 `store_migrate::SCHEMA_VERSION`
-///   的未来备份明确拒绝。
-
+///   当前为 `wxlike_client_core::ports::store_schema::UNIFIED_SCHEMA_VERSION`），
+///   不是独立的备份文件格式号；
+/// - 导入/校验接受共享常量定义的版本区间：v1/v2 旧备份导入后由 `LocalStore::open`
+///   自动迁移到当前统一版本；高于当前版本的未来备份明确拒绝。
 pub struct LocalStore {
-    conn: Mutex<rusqlite::Connection>,
+    /// 统一 schema 存储（唯一连接与迁移所有者）。
+    store: Arc<SqliteStore>,
     /// 库文件路径（备份/导入要整文件换）。
     path: std::path::PathBuf,
 }
@@ -86,79 +96,22 @@ impl LocalRow {
 }
 
 impl LocalStore {
+    /// 打开（或创建）`messages.db`，统一 schema 由 [`SqliteStore::open`] 引导/迁移。
+    ///
+    /// # Errors
+    /// 目录创建、统一存储打开/迁移失败时返回错误（不吞 DB 错误）。
     pub fn open(path: &std::path::Path) -> anyhow::Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut conn = rusqlite::Connection::open(path)?;
-        conn.execute_batch(
-            r#"
-            PRAGMA journal_mode = WAL;
-            -- 本地消息库与发送队列各持一条连接指向同一文件：
-            -- 没有 busy_timeout，并发写会直接吃 SQLITE_BUSY。
-            PRAGMA busy_timeout = 5000;
-            -- 消失消息删除后不要把正文留在空闲页里
-            PRAGMA secure_delete = ON;
-            CREATE TABLE IF NOT EXISTS local_messages (
-                conv_id    TEXT NOT NULL,
-                seq        INTEGER NOT NULL,
-                msg_id     TEXT NOT NULL,
-                sender     TEXT NOT NULL DEFAULT '',
-                kind       TEXT NOT NULL DEFAULT 'text',
-                text       TEXT,
-                media_id   TEXT,
-                payload    TEXT,
-                quote_of   TEXT,
-                sent_at_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (conv_id, seq, msg_id)
-            );
-            -- (conv_id, msg_id) 的去重索引由版本化迁移在 user_version 1→2 时建立：
-            -- 先确定性去重历史重复行，再建部分唯一索引（WHERE msg_id <> ''）。
-            -- 新建库与老库升级走同一条迁移路径，见 store_migrate.rs。
-            -- 会话 TTL 与开关：重启后离线也能继续按期限清理
-            CREATE TABLE IF NOT EXISTS secret_ttls (
-                conv_id TEXT PRIMARY KEY,
-                enabled INTEGER NOT NULL DEFAULT 0,
-                ttl_ms  INTEGER NOT NULL DEFAULT 0
-            );
-            -- 新 UI（core 桥）的本地键值：会话凭据、偏好、草稿、
-            -- 会话置顶/免打扰、联系人标签星标、群/好友名缓存。
-            -- 都是"丢了可重建、坏了不该挡登录"的轻量状态。
-            CREATE TABLE IF NOT EXISTS core_kv (
-                key   TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            -- 第四轮：core 桥事件流跨重启持久化。
-            -- 事件信封按 (scope, stream_id, seq) 主键存储；scope = 当前服务器基址，
-            -- 换服务器/退出/换号时按 scope 或全量清除，不同服务器的事件流不混。
-            -- 老库打开时 CREATE TABLE IF NOT EXISTS 自动建表，无需手动迁移、不升 user_version。
-            CREATE TABLE IF NOT EXISTS core_event_journal (
-                scope         TEXT NOT NULL,
-                stream_id     TEXT NOT NULL,
-                seq           INTEGER NOT NULL,
-                event_id      TEXT NOT NULL DEFAULT '',
-                envelope      TEXT NOT NULL,
-                created_at_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (scope, stream_id, seq)
-            );
-            CREATE INDEX IF NOT EXISTS idx_core_event_journal_time
-                ON core_event_journal(scope, stream_id, created_at_ms);
-            -- 每个 (scope, stream_id) 的游标水位（最新 seq）。清理旧事件行时绝不动这张表，
-            -- 否则重启后水位回退、游标倒退。
-            CREATE TABLE IF NOT EXISTS core_cursor_watermark (
-                scope         TEXT NOT NULL,
-                stream_id     TEXT NOT NULL,
-                epoch         TEXT NOT NULL DEFAULT '',
-                seq           INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (scope, stream_id)
-            );
-            "#,
-        )?;
-        // 版本化迁移：老库升级与新建库同一路径（去重 → 部分唯一索引 → user_version）。
-        store_migrate::run_local_migrations(&mut conn, path)?;
+        // 桌面 messages.db 同时被 `wxlike_core::outbox::Outbox` 以**另一套 outbox 列
+        // 结构**打开（发送队列，本切片不改其逻辑）。先借 core Outbox 的构造器建好它
+        // 自己的 `outbox` 表并立即关闭，统一 schema 的 `CREATE TABLE IF NOT EXISTS outbox`
+        // 才不会在全新库上先建错形状；长连接由 `AppState::local_open` 另行持有。
+        let _core_outbox = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy()))?;
+        let store = Arc::new(SqliteStore::open(path)?);
         Ok(Self {
-            conn: Mutex::new(conn),
+            store,
             path: path.to_path_buf(),
         })
     }
@@ -168,8 +121,9 @@ impl LocalStore {
         &self.path
     }
 
-    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    /// 取得统一存储的同步连接锁（UI 子模块只在同一连接上执行 DML）。
+    pub(crate) fn lock(&self) -> MutexGuard<'_, rusqlite::Connection> {
+        self.store.lock_connection()
     }
 
     // ---- core 桥（G01-02）的本地键值（core_kv） ---------------------------------
@@ -205,7 +159,6 @@ impl LocalStore {
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
-
 }
 
 #[cfg(test)]

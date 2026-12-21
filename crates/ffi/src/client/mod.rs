@@ -20,7 +20,6 @@ use wxlike_client::Http;
 use wxlike_cmd::policy::Policy;
 use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 
-use crate::cache::Cache;
 use crate::error::{classify, WxlikeError};
 use crate::types::{
     ChatMessage, ConversationList, ConversationRow, FavoriteMessageArgs, FfiFavoriteResult,
@@ -30,6 +29,7 @@ use crate::types::{
     FfiUploadPartAck, FfiUploadProgress, FlushReport, LiveInfo, LiveState, MessagePage,
     OutboxEntry, OutboxState, OutboxSummary, SendOutcome, SessionInfo, UnreadState,
 };
+use crate::Cache;
 
 mod commerce;
 mod internal;

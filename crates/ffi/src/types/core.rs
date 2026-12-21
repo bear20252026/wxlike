@@ -8,7 +8,8 @@
 //! `BigInt`，把 JS 风格的数值问题带进 UI；`i64` 对应 Dart 的 `int`。
 
 /// 一次会话凭据。token 本身不出现在这里——移动端不需要看它，
-/// 存它的是 Rust（`crates/ffi/src/cache.rs`），发请求时由 Rust 带上。
+/// 存它的是 Rust（`crates/ffi/src/cache_adapter.rs` 经统一 `SqliteStore` 落盘），
+/// 发请求时由 Rust 带上。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct SessionInfo {
     pub user_id: String,
