@@ -7,6 +7,12 @@ import { asRecord, needArray, needNumber, needString, optionalNumberOrNull } fro
 /**
  * 内容域 action 别名（名单只留一处）。moments/favorites/report/stickers 控制面；
  * G05 未对齐面（articles/publishers）显式阻塞，不在这张表里。
+ *
+ * 注意：`action` 字段是**桥 IPC action id**（与 core-contract ACTIONS、Rust
+ * content_router 臂四源同源）；`pattern` 是该 action 在新动作面上的真实 HTTP 入口
+ * （`POST /api/v1/content/actions/<server-action>` /
+ * `POST /api/v1/favorites/actions/<server-action>`）。桥适配层负责把旧桥 id
+ * （如 moment.remove→moment.delete、favorite.one→favorite.get）映射到服务端动作。
  */
 const CONTENT_ACTIONS = {
   momentPublish: ACTIONS.momentPublish,
@@ -30,10 +36,17 @@ const CONTENT_ACTIONS = {
 // ---------------------------------------------------------------------------
 // 内容路由表：moments/favorites/report/stickers 控制面。
 //
-// 服务端形状与 api.ts 期望形状有几处出入，投影在这里对齐（同钱包口径）：
-// feed 信封 {moments}→{items}；favorites 信封 {favorites}→裸数组；packs 信封
-// {packs}→裸数组；detail 的评论 reply_to→reply_to_comment_id。publish/comment
-// 服务端只回 id，由 api.ts 回读补全（见 features/content/api.ts）。
+// PR2.3（#682 Stage 2 Walking Skeleton）：旧 REST 路径（/api/moments、
+// /api/favorites、/api/stickers 等）统一迁到服务端动作面：
+//   content   → POST /api/v1/content/actions/<action>
+//   favorites → POST /api/v1/favorites/actions/<action>
+// 动作面只读动作也统一 POST，id 放 body（matchRoute 按段精确匹配，:param 仅用于
+// 留存的 /api/media/:id/url）。投影在这里对齐服务端形状与消费侧期望：
+// feed 信封 {moments}→{items}；favorite.list/sticker.pack.list 回 {items}→裸数组；
+// detail 的评论 reply_to→reply_to_comment_id。
+// 留存面（无 content/favorites action，不伪造平行协议）：
+//   - report.create 仍走 G14 工单域 POST /api/reports（content moment.report 显式 NotImplemented）；
+//   - moment.media_url 仍走认证媒体读面 GET /api/media/:id/url。
 // G05 未对齐面（articles/publishers）不在这张表里，归 BLOCKED 显式阻塞。
 // ---------------------------------------------------------------------------
 
@@ -57,21 +70,19 @@ function momentCommentRow(row: unknown): Json {
 export const CONTENT_ROUTES: readonly WalletRoute[] = [
   {
     method: "POST",
-    pattern: "/api/moments",
+    pattern: "/api/v1/content/actions/moment.publish",
     action: CONTENT_ACTIONS.momentPublish,
     toParams: (_m, body) => ({ text: body.text, media_ids: body.media_ids, visibility: body.visibility }),
     // 服务端只回 {moment_id}；api.ts 回读 detail 补全 head。
   },
   {
-    method: "GET",
-    pattern: "/api/moments/feed",
+    method: "POST",
+    pattern: "/api/v1/content/actions/moment.feed",
     action: CONTENT_ACTIONS.momentFeed,
-    toParams: ({ query }) => {
+    toParams: (_m, body) => {
       const params: Json = {};
-      const since = query.get("since");
-      const limit = query.get("limit");
-      if (since !== null) params.since = Number(since);
-      if (limit !== null) params.limit = Number(limit);
+      if (body.since !== undefined && body.since !== null) params.since = Number(body.since);
+      if (body.limit !== undefined && body.limit !== null) params.limit = Number(body.limit);
       return params;
     },
     project: (data) => {
@@ -80,92 +91,100 @@ export const CONTENT_ROUTES: readonly WalletRoute[] = [
     },
   },
   {
-    method: "GET",
-    pattern: "/api/moments/:id",
+    method: "POST",
+    pattern: "/api/v1/content/actions/moment.detail",
     action: CONTENT_ACTIONS.momentDetail,
-    toParams: (m) => ({ moment_id: m.params.id }),
+    toParams: (_m, body) => ({ moment_id: body.moment_id }),
     project: (data) => {
       const row = asRecord(data, "detail");
       return { ...row, comments: needArray(row, "comments").map(momentCommentRow) };
     },
   },
   {
-    method: "DELETE",
-    pattern: "/api/moments/:id",
+    method: "POST",
+    pattern: "/api/v1/content/actions/moment.delete",
     action: CONTENT_ACTIONS.momentRemove,
-    toParams: (m) => ({ moment_id: m.params.id }),
+    toParams: (_m, body) => ({ moment_id: body.moment_id }),
+    // 桥 action 仍为 moment.remove；服务端规范动作是 moment.delete（Rust 适配层映射）。
   },
   {
     method: "POST",
-    pattern: "/api/moments/:id/likes",
+    pattern: "/api/v1/content/actions/moment.like",
     action: CONTENT_ACTIONS.momentLike,
-    toParams: (m) => ({ moment_id: m.params.id }),
-    // 服务端回 {liked,added}，无 like_count；api.ts 保留乐观计数。
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/moments/:id/likes",
-    action: CONTENT_ACTIONS.momentUnlike,
-    toParams: (m) => ({ moment_id: m.params.id }),
+    toParams: (_m, body) => ({ moment_id: body.moment_id }),
+    // 服务端回 {liked,like_count}；api.ts 保留乐观计数。
   },
   {
     method: "POST",
-    pattern: "/api/moments/:id/comments",
+    pattern: "/api/v1/content/actions/moment.unlike",
+    action: CONTENT_ACTIONS.momentUnlike,
+    toParams: (_m, body) => ({ moment_id: body.moment_id }),
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/content/actions/moment.comment",
     action: CONTENT_ACTIONS.momentComment,
-    toParams: (m, body) => ({ moment_id: m.params.id, text: body.text, reply_to_comment_id: body.reply_to_comment_id }),
+    toParams: (_m, body) => ({ moment_id: body.moment_id, text: body.text, reply_to_comment_id: body.reply_to_comment_id }),
     // 服务端只回 {comment_id}；api.ts 回读 detail 补全评论。
   },
   {
-    method: "DELETE",
-    pattern: "/api/moments/:id/comments/:cid",
+    method: "POST",
+    pattern: "/api/v1/content/actions/moment.comment.delete",
     action: CONTENT_ACTIONS.momentCommentRemove,
-    toParams: (m) => ({ moment_id: m.params.id, comment_id: m.params.cid }),
+    toParams: (_m, body) => ({ moment_id: body.moment_id, comment_id: body.comment_id }),
+    // 桥 action 仍为 moment.comment.remove；服务端规范动作是 moment.comment.delete。
   },
   {
+    // 留存 G14 工单域：content 动作面 moment.report 显式 NotImplemented，仍走 /api/reports。
     method: "POST",
     pattern: "/api/reports",
     action: CONTENT_ACTIONS.reportCreate,
     toParams: (_m, body) => ({ target_kind: body.target_kind, target_id: body.target_id, reason: body.reason, detail: body.detail }),
   },
   {
-    method: "GET",
-    pattern: "/api/favorites",
+    method: "POST",
+    pattern: "/api/v1/favorites/actions/favorite.list",
     action: CONTENT_ACTIONS.favoriteList,
     toParams: () => ({}),
-    project: (data) => needArray(asRecord(data, "favorites"), "favorites"),
+    project: (data) => needArray(asRecord(data, "items"), "items"),
   },
   {
+    // 桥 action favorite.add 由 Rust 适配层按快照形态分流到 favorite.message.add /
+    // favorite.object.add / note.create；这里登记主快照动作（消息收藏）的线上入口作契约锚点。
     method: "POST",
-    pattern: "/api/favorites",
+    pattern: "/api/v1/favorites/actions/favorite.message.add",
     action: CONTENT_ACTIONS.favoriteAdd,
     toParams: (_m, body) => ({ body }),
   },
   {
-    method: "GET",
-    pattern: "/api/favorites/:id",
+    method: "POST",
+    pattern: "/api/v1/favorites/actions/favorite.get",
     action: CONTENT_ACTIONS.favoriteOne,
-    toParams: (m) => ({ id: m.params.id }),
+    toParams: (_m, body) => ({ id: body.id }),
+    // 桥 action 仍为 favorite.one；服务端规范动作是 favorite.get。
   },
   {
-    method: "DELETE",
-    pattern: "/api/favorites/:id",
+    method: "POST",
+    pattern: "/api/v1/favorites/actions/favorite.delete",
     action: CONTENT_ACTIONS.favoriteRemove,
-    toParams: (m) => ({ id: m.params.id }),
+    toParams: (_m, body) => ({ id: body.id }),
+    // 桥 action 仍为 favorite.remove；服务端规范动作是 favorite.delete。
   },
   {
-    method: "PUT",
-    pattern: "/api/favorites/:id",
+    method: "POST",
+    pattern: "/api/v1/favorites/actions/favorite.update",
     action: CONTENT_ACTIONS.favoriteUpdate,
-    toParams: (m, body) => ({ id: m.params.id, snapshot_label: body.snapshot_label }),
+    toParams: (_m, body) => ({ id: body.id, snapshot_label: body.snapshot_label }),
   },
   {
-    method: "GET",
-    pattern: "/api/stickers/packs",
+    method: "POST",
+    pattern: "/api/v1/favorites/actions/sticker.pack.list",
     action: CONTENT_ACTIONS.stickerPacks,
     toParams: () => ({}),
-    project: (data) => needArray(asRecord(data, "packs"), "packs"),
+    project: (data) => needArray(asRecord(data, "items"), "items"),
   },
   {
+    // 留存媒体签名读面（无 content/favorites action）：朋友圈图片 <img src> 依赖。
     method: "GET",
     pattern: "/api/media/:id/url",
     action: CONTENT_ACTIONS.momentMediaUrl,

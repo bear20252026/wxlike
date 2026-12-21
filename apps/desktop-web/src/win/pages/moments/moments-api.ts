@@ -2,8 +2,8 @@
  * 朋友圈（动态）域页面级数据访问（Wave 1 二级页 D 路 / R42-A4 补完）。
  *
  * 仅经 win/service barrel 的 CoreClient；参数以桥实际实现为准（开工前 Read 核实）：
- * - moment.feed    { since?, limit? } → { moments, next_cursor, has_more }
- *   （桥 content.inc::act_moment_feed 把 since 作为 i64 游标透传 GET /api/moments/feed）
+ * - moment.feed    { since?, limit? } → { moments, items, next_cursor, has_more }
+ *   （桥 content.rs::act_moment_feed 经 POST /api/v1/content/actions/moment.feed）
  * - moment.publish { text, media_ids, visibility } → { moment_id }
  * - moment.like / moment.unlike / moment.comment / moment.comment.remove
  * - media.upload.begin/part/complete 三步分片上传（media.inc），complete 回 media_id 别名

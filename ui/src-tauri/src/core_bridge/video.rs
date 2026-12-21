@@ -68,7 +68,9 @@ pub(crate) fn act_video_view<R: tauri::Runtime>(
     )
 }
 
-/// feed：mode=hot|follow，cursor/limit 可选；信封 {items,next_cursor,has_more} 透传。
+/// feed：mode=follow|hot|recommend，cursor/limit 可选（POST body）；
+/// 旧 platform 视频信息流出口（PR2.4 删除）迁到 content 动作面 `channel.feed`，
+/// 信封 `{items,next_cursor,has_more}` 原样透传。
 pub(crate) fn act_video_feed<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -76,18 +78,16 @@ pub(crate) fn act_video_feed<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let params = &req.params;
-    let mode = match params.get("mode").and_then(Value::as_str).unwrap_or("hot") {
-        "follow" => "follow",
-        _ => "hot",
-    };
-    let mut path = format!("/api/videos/feed?mode={mode}");
+    // mode 原样透传：服务端 channel.feed 白名单 follow/hot/recommend，非法值由服务端 400。
+    let mode = params.get("mode").and_then(Value::as_str).unwrap_or("hot");
+    let mut body = json!({ "mode": mode });
     if let Some(cursor) = params.get("cursor").filter(|v| !v.is_null()) {
-        path.push_str(&format!("&cursor={cursor}"));
+        body["cursor"] = cursor.clone();
     }
     if let Some(limit) = params.get("limit").and_then(Value::as_i64) {
-        path.push_str(&format!("&limit={limit}"));
+        body["limit"] = json!(limit);
     }
-    authed_json(state, "GET", &path, None, None)
+    g05_action_call_body(state, "content", "channel.feed", body, None)
 }
 
 /// live.state：LiveState 原样透传。

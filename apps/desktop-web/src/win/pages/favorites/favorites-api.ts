@@ -6,12 +6,14 @@
  * 只允许从 win/service barrel 取 getWinBridgeApi / stableIdempotencyKey，
  * 不直接 invoke、不 import shell/core-contract。
  *
- * 桥参数（ui/src-tauri/src/core_bridge/content.inc，以桥为准）：
- * - favorite.list  无参数 → { favorites, next_cursor, has_more }（服务端原样透传）
- * - favorite.remove { id } → DELETE /api/favorites/{id}
- * - favorite.add   { body: <Favorite 快照对象> } → POST /api/favorites
- * - favorite.update { id, snapshot_label }
- * - favorite.one   { id }
+ * 桥参数（ui/src-tauri/src/core_bridge/content.rs，以桥为准；#682 PR2.3 起桥适配层
+ * 统一打到 favorites 动作面 POST /api/v1/favorites/actions/<action>）：
+ * - favorite.list    无参数 → 服务端 { items }，桥补 favorites 旧键别名（本文件两者都读）
+ * - favorite.remove  { id } → favorite.delete（POST body {id}）
+ * - favorite.add     { body: <Favorite 快照对象> } → 桥按形态分流：
+ *                    favorite.message.add / favorite.object.add / note.create
+ * - favorite.update  { id, snapshot_label } → favorite.update（POST body）
+ * - favorite.one     { id } → favorite.get
  */
 import { getWinBridgeApi, stableIdempotencyKey } from "../../service";
 
@@ -105,7 +107,7 @@ export function normalizeFavorite(raw: unknown): FavoriteRecord {
   };
 }
 
-/** favorite.one：打开真实详情（GET /api/favorites/{id}），不使用列表快照拼假数据。 */
+/** favorite.one（服务端 favorite.get 动作）：打开真实详情，不使用列表快照拼假数据。 */
 export async function getFavorite(id: string): Promise<FavoriteRecord> {
   const data = await getWinBridgeApi().callAction<unknown>("favorite.one", { id });
   const record = normalizeFavorite(data);
@@ -114,8 +116,8 @@ export async function getFavorite(id: string): Promise<FavoriteRecord> {
 }
 
 /**
- * favorite.update：桥只支持 inline PUT 的 snapshot_label（收藏夹展示名/笔记标题）。
- * 服务端 update_favorite 仅接受 snapshot_label/sort_order，正文 text 不可经此通道修改。
+ * favorite.update（服务端 favorite.update 动作）：更新 snapshot_label（收藏夹展示名/笔记标题）。
+ * 服务端 favorite.update 仅接受 snapshot_label/sort_order，正文 text 不可经此通道修改。
  */
 export async function updateFavoriteLabel(id: string, label: string): Promise<FavoriteRecord> {
   const trimmed = label.trim();
@@ -143,7 +145,7 @@ export async function removeFavorite(id: string): Promise<void> {
   );
 }
 
-/** favorite.add：桥要求 body 为收藏快照对象（原样透传 POST /api/favorites）。 */
+/** favorite.add：桥要求 body 为收藏快照对象；Rust 适配层按形态选 favorite.message.add / favorite.object.add / note.create。 */
 export async function addFavoriteNote(input: { title: string; content: string }): Promise<void> {
   const title = input.title.trim();
   const content = input.content.trim();
