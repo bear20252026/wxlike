@@ -307,7 +307,7 @@ impl PgFavoritesStore {
     /// `kind` 必须显式传入对象类型（如 `"moment"`），与部分唯一索引键一致，避免不同
     /// 对象类型复用同一 `source_id` 时误撤（#654 HIGH 8）。
     ///
-    /// 直接调用数据库函数 [`favorites.revoke_object_favorites`]（同一事实源）：函数内
+    /// 直接调用数据库函数 `favorites.revoke_object_favorites`（同一事实源）：函数内
     /// 条件 UPDATE 仅命中 `revoked=FALSE` 的行，并清空引用快照三列
     /// `text/media_id/snapshot_label`（对齐 SQLite `service.rs` 撤权语义）。
     pub async fn revoke_object_favorites(
@@ -332,7 +332,7 @@ impl PgFavoritesStore {
     /// 撤销对象收藏（在调用方事务内）：content 删帖与撤收藏必须同一事务，失败整体回滚。
     /// `kind` 为对象类型（如 `"moment"`）；`user_id=""` 撤销所有收藏者。
     ///
-    /// 与自动提交版本共用同一 SQL 函数 [`favorites.revoke_object_favorites`]，避免
+    /// 与自动提交版本共用同一 SQL 函数 `favorites.revoke_object_favorites`，避免
     /// Rust 内联 UPDATE 与数据库函数双轨漂移；函数在调用方 `PgConnection` 事务内执行，
     /// 任一失败由调用方回滚，已撤销行随事务恢复。
     pub async fn revoke_object_favorites_in_tx(

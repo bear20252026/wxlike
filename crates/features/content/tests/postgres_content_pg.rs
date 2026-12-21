@@ -216,7 +216,7 @@ async fn postgres_delete_moment_revoke_rollback_keeps_favorite() {
     // 显式事务：执行删帖+清索引/媒体+撤收藏后【回滚】，模拟中途失败整体撤销。
     let mut tx = content.pool().begin().await.expect("begin");
     let revoked =
-        PgContentStore::delete_moment_and_revoke_favorites_in_tx(&mut *tx, &author, &moment.id)
+        PgContentStore::delete_moment_and_revoke_favorites_in_tx(&mut tx, &author, &moment.id)
             .await
             .expect("in-tx delete+revoke");
     assert_eq!(revoked, 1, "事务内撤销 1 条");
@@ -467,7 +467,7 @@ async fn postgres_delete_video_revoke_rollback_keeps_favorite() {
 
     let mut tx = content.pool().begin().await.expect("begin");
     let revoked =
-        PgContentStore::delete_video_and_revoke_favorites_in_tx(&mut *tx, &author, &video.id)
+        PgContentStore::delete_video_and_revoke_favorites_in_tx(&mut tx, &author, &video.id)
             .await
             .expect("in-tx delete video + revoke");
     assert_eq!(revoked, 1, "事务内撤销 1 条视频收藏");
@@ -529,7 +529,7 @@ async fn postgres_delete_article_revoke_rollback_keeps_favorite() {
 
     let mut tx = content.pool().begin().await.expect("begin");
     let revoked =
-        PgContentStore::delete_article_and_revoke_favorites_in_tx(&mut *tx, &author, &article.id)
+        PgContentStore::delete_article_and_revoke_favorites_in_tx(&mut tx, &author, &article.id)
             .await
             .expect("in-tx delete article + revoke");
     assert_eq!(revoked, 1, "事务内撤销 1 条文章收藏");

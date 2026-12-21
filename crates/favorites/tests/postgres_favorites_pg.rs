@@ -100,7 +100,7 @@ async fn postgres_root_migration_replay_is_idempotent() {
         "content.content_index",
         "public.schema_migrations",
     ] {
-        let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)")
+        let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
             .bind(table)
             .fetch_one(pool)
             .await
