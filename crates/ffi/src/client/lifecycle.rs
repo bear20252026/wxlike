@@ -160,13 +160,13 @@ impl WxlikeClient {
     ///
     /// 仅写进程内内存槽（`WxlikeClient` 的 `token: Mutex<Option<String>>`），
     /// **绝不写 SQLite**（issue #514 P0-1/P0-2）；此后 `http()` 构造的每个请求都带
-    /// `Authorization: Bearer <token>`。传空串等价于 [`WxlikeClient::clear_token`]。
-    /// token 含 CR/LF 时拒绝，避免请求头注入。
+    /// `Authorization: Bearer <token>`。空串/纯空白/含 CR/LF 一律拒绝；清空 token 请用
+    /// [`WxlikeClient::clear_token`]。
     pub fn set_token(&self, token: String) -> Result<(), WxlikeError> {
         catch_result(|| {
             if !usable_token(&token) {
                 return Err(WxlikeError::invalid(
-                    "token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
+                    "token 为空/纯空白或含 CR/LF，拒绝注入（仅内存、不落盘）",
                 ));
             }
             // 统一状态机：epoch+1 并中止在途 refresh，防止旧 leader 用旧 epoch 回写覆盖新票。
@@ -191,7 +191,7 @@ impl WxlikeClient {
     /// - `refresh_token` / `expires_at_ms` 可为 `None`（旧密文 v1 无 refresh、
     ///   服务端未回传过期时间），此时只恢复 access，运行期 401 仍可由壳侧重试兜底。
     ///
-    /// token 含 CR/LF 时拒绝，避免请求头注入。
+    /// access/refresh 为空/纯空白或含 CR/LF 时拒绝，避免请求头注入。
     pub fn set_session_credentials(
         &self,
         access_token: String,
@@ -201,13 +201,13 @@ impl WxlikeClient {
         catch_result(|| {
             if !usable_token(&access_token) {
                 return Err(WxlikeError::invalid(
-                    "access token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
+                    "access token 为空/纯空白或含 CR/LF，拒绝注入（仅内存、不落盘）",
                 ));
             }
             if let Some(refresh) = &refresh_token {
                 if !usable_token(refresh) {
                     return Err(WxlikeError::invalid(
-                        "refresh token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
+                        "refresh token 为空/纯空白或含 CR/LF，拒绝注入（仅内存、不落盘）",
                     ));
                 }
             }

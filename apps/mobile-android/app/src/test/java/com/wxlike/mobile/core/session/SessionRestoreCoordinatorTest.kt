@@ -278,4 +278,97 @@ class SessionRestoreCoordinatorTest {
         assertEquals(listOf(fresh), injector.injectedCredentials)
         assertEquals("refresh 端口恰好调用一次", 1, refreshCalls.get())
     }
+
+    // ------------------------------------------------------------------
+    // 补回被删 SessionColdStartRefreshTest 场景 3a/3b（lambda 刷新端口版）：
+    // 5xx/Unavailable 保留密文与 holder 旧凭证；Failed 幂等清 store/holder/核心 token 并 Rejected。
+    // ------------------------------------------------------------------
+
+    @Test
+    fun coldStart_refreshUnavailable_keepsCiphertextAndReturnsTemporarilyUnavailable() = runBlocking {
+        val expired = SessionCredential(
+            token = "old-access-token",
+            userId = "user-16",
+            serverUrl = "https://wxlike.example",
+            displayName = "测试用户",
+            savedAtMs = 1_000L,
+            refreshToken = "old-refresh-token",
+            expiresAtMs = 1_000L, // 已过期，冷启动会先刷新
+        )
+        val store = FakeStore().apply {
+            loadResult = SessionRestoreResult.Restored(expired)
+            saved = expired // 模拟密文已加密落盘
+        }
+        val holder = SessionTokenHolder().apply { set(expired) }
+        val injector = FakeInjector()
+        val refreshCalls = AtomicInteger(0)
+        val coordinator = SessionRestoreCoordinator(
+            store = store,
+            holder = holder,
+            injector = injector,
+            refresh = {
+                refreshCalls.incrementAndGet()
+                SessionRefreshOutcome.Unavailable("网络不可达：connect timed out")
+            },
+            clock = { 2_000L },
+        )
+
+        val outcome = coordinator.restore()
+
+        assertTrue(
+            "网络/5xx 瞬时失败必须返回 TemporarilyUnavailable（保留凭证、可重试），不得 Rejected/LoggedOut",
+            outcome is SessionRestoreOutcome.TemporarilyUnavailable,
+        )
+        val unavailable = outcome as SessionRestoreOutcome.TemporarilyUnavailable
+        assertEquals("TemporarilyUnavailable 必须携带旧凭证供网络恢复后重试", expired, unavailable.credential)
+        assertEquals("5xx/瞬时失败不得清加密密文（store.clearCalls=0）", 0, store.clearCalls)
+        assertEquals("密文副本必须保留", expired, store.saved)
+        assertEquals("holder 必须保留旧凭证副本", expired, holder.get())
+        assertTrue("过期 access 不得注入核心（注入即 401）", injector.injected.isEmpty())
+        assertEquals("瞬时失败不得清核心 token", 0, injector.clearCalls)
+        assertEquals("refresh 端口恰好调用一次", 1, refreshCalls.get())
+    }
+
+    @Test
+    fun coldStart_refreshRejected_clearsStoreHolderAndReturnsRejected() = runBlocking {
+        val expired = SessionCredential(
+            token = "old-access-token",
+            userId = "user-16",
+            serverUrl = "https://wxlike.example",
+            displayName = "测试用户",
+            savedAtMs = 1_000L,
+            refreshToken = "old-refresh-token",
+            expiresAtMs = 1_000L,
+        )
+        val store = FakeStore().apply {
+            loadResult = SessionRestoreResult.Restored(expired)
+            saved = expired
+        }
+        val holder = SessionTokenHolder().apply { set(expired) }
+        val injector = FakeInjector()
+        val refreshCalls = AtomicInteger(0)
+        val coordinator = SessionRestoreCoordinator(
+            store = store,
+            holder = holder,
+            injector = injector,
+            refresh = {
+                refreshCalls.incrementAndGet()
+                SessionRefreshOutcome.Failed("REFRESH_INVALID: refresh 已被消费/过期")
+            },
+            clock = { 2_000L },
+        )
+
+        val outcome = coordinator.restore()
+
+        assertTrue("服务端明确拒绝必须 Rejected 进登录页", outcome is SessionRestoreOutcome.Rejected)
+        assertEquals(
+            "拒绝必须清加密密文（协调器幂等兜底，生产适配通常已先清一次）",
+            1,
+            store.clearCalls,
+        )
+        assertNull("降级后 holder 内存凭证必须清空", holder.get())
+        assertEquals("拒绝必须清核心 token", 1, injector.clearCalls)
+        assertTrue("拒绝路径不得注入任何 token", injector.injected.isEmpty())
+        assertEquals("refresh 端口恰好调用一次", 1, refreshCalls.get())
+    }
 }

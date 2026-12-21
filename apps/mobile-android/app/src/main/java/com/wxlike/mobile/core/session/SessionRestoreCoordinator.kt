@@ -16,8 +16,9 @@ package com.wxlike.mobile.core.session
  *    绝不注入），轮换后的 refresh 由 AppContainer 整体覆盖落盘；
  *    - 刷新因网络/5xx 失败（[SessionRefreshOutcome.Unavailable]）：**不清密文、不踢登录**，
  *      返回 [SessionRestoreOutcome.TemporarilyUnavailable]，保留凭证，网络恢复后可再次续期；
- *    - 服务端明确拒绝（[SessionRefreshOutcome.Failed]，refresh 重放吊销/过期）：刷新适配已清
- *      密文，这里落 [SessionRestoreOutcome.Rejected] 进登录页。
+ *    - 服务端明确拒绝（[SessionRefreshOutcome.Failed]，refresh 重放吊销/过期/缺 refresh）：
+ *      刷新适配通常已清密文，协调器再幂等兜底清 store/holder/核心 token，落
+ *      [SessionRestoreOutcome.Rejected] 进登录页。
  *  - access 仍在有效期（或过期时间未知 expiresAtMs=0）：**不触发刷新**，直接注入。
  *  - 登录成功 [saveAfterLogin]：加密落盘 → 成功才写内存并注入；失败返回 [SessionSaveResult.Failed]。
  *  - 退出 [logout]：清密文 + 清内存副本 + 清核心 token，三者缺一不可。
@@ -118,9 +119,12 @@ class SessionRestoreCoordinator(
                 }
 
                 is SessionRefreshOutcome.Failed -> {
-                    // 服务端明确拒绝/缺 refresh：刷新适配已清密文、内存与核心 token，
-                    // 这里仅兜底清内存副本（幂等），落 Rejected 进登录页；不重复 clearToken。
+                    // 服务端明确拒绝/缺 refresh/核心未就绪：刷新适配通常已清密文与核心 token；
+                    // 这里再做一次幂等兜底（store.clear / holder.clear / injector.clearToken），
+                    // 保证任何 Failed 端口返回都不残留过期密文或内存副本，落 Rejected 进登录页。
+                    runCatching { store.clear() }
                     holder.clear()
+                    runCatching { injector.clearToken() }
                     SessionRestoreOutcome.Rejected(outcome.reason)
                 }
             }

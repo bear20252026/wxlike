@@ -40,7 +40,8 @@ impl Hit {
     }
 }
 
-/// 按入队顺序逐次返回响应；队列耗尽后回退到最后一个响应（便于断言重试次数）。
+/// 按入队顺序循环复用响应：每次弹出后重新压回队尾（r1,r2,r1,r2…），便于断言多次/重试请求；
+/// 仅当初始队列为空时才回 500（"no queued response"）。
 struct QueueServer {
     addr: SocketAddr,
     hits: Arc<Mutex<Vec<Hit>>>,
@@ -70,7 +71,7 @@ impl QueueServer {
                                     let mut q = queue_thread.lock().expect("queue lock");
                                     match q.pop_front() {
                                         Some(resp) => {
-                                            // 保留最后一个作为耗尽后的回退。
+                                            // 弹出后重新压回队尾，循环复用同一批响应（而非耗尽）。
                                             q.push_back(resp.clone());
                                             resp
                                         }
@@ -322,6 +323,35 @@ fn set_session_credentials_validates_access_and_allows_optional_refresh() {
     c.set_session_credentials("access-only".to_string(), None, None)
         .expect("access-only 注入");
     assert_eq!(c.session_token().as_deref(), Some("access-only"));
+    assert_eq!(c.session_refresh_token(), None);
+    assert_eq!(c.session_expires_at(), None);
+}
+
+#[test]
+fn missing_refresh_short_circuits_without_http_and_clears_slots() {
+    // 空响应队列：若误发 HTTP，server 会回 500 且 hits 非空；本用例断言零请求。
+    let server = QueueServer::start(vec![]);
+    let c = client(&server, "restore-no-refresh");
+
+    // 冷启动只恢复了 access（旧密文 v1 无 refresh / 缺 expires）。
+    c.set_session_credentials("access-only".to_string(), None, None)
+        .expect("access-only 注入");
+
+    let result = c
+        .refresh_session()
+        .expect("refresh_session 结构化返回而非 Err");
+    assert!(
+        result.logout_required,
+        "缺失 refresh 必须降级为 logout_required"
+    );
+    assert!(!result.refreshed);
+    assert!(!result.retryable);
+
+    // 无票可换：不得发出任何刷新请求（不依赖真实网络/睡眠时序）。
+    assert_eq!(server.hits().len(), 0, "缺失 refresh 时不得发 HTTP");
+
+    // 降级后 access/refresh/expires 三槽全部清除，避免过期 access 残留反复触发 401 重试。
+    assert_eq!(c.session_token(), None);
     assert_eq!(c.session_refresh_token(), None);
     assert_eq!(c.session_expires_at(), None);
 }

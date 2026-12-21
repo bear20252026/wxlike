@@ -57,11 +57,12 @@ const DUE_ALL: i64 = i64::MAX / 2;
 /// 扫队列的上限：一屏渲染用不了更多，超出的只计入 `pending` 数字。
 const QUEUE_SCAN: u32 = 200;
 
-/// token 要原样进 `Authorization` 头，所以带 CR/LF 的一律当坏数据拒掉——
+/// token 要原样进 `Authorization` 头，所以空串/纯空白/带 CR/LF 的一律当坏数据拒掉——
 /// 否则服务端（或本地库被人动过）返回一行 `x\r\nX-Foo: 1` 就是在给请求头
-/// 注入内容。CRLF 之外的字符由服务端自己负责。
+/// 注入内容；纯空白（`"   "`）也不是可用 Bearer，trim 后为空即拒。
+/// CRLF 之外的字符由服务端自己负责。
 fn usable_token(token: &str) -> bool {
-    !token.is_empty() && !token.contains('\r') && !token.contains('\n')
+    !token.trim().is_empty() && !token.contains('\r') && !token.contains('\n')
 }
 
 /// 直聊会话 id 的算法在 `crates/client`（它是协议的一部分）。
