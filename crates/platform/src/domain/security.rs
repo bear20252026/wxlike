@@ -15,8 +15,9 @@
 //! `impl Platform` 里的 `self.db().lock()?` 就写在 handler 层的文件里。
 //! 搬进 `domain` 后，handler 只能调方法，看不到 SQL。
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use argon2::PasswordHash;
 
 use crate::domain::repo::users::{
     confirm_totp_step, consume_totp_step, disable_totp_step, BackendUsersRepo,
