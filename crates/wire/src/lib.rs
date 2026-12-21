@@ -590,7 +590,8 @@ mod tests {
 
     #[test]
     fn oversize_frame_is_rejected_before_deserialization() {
-        // 超过协议上限：bincode 解码期 limit 必须 fail-closed，不诱导超大分配。
+        // 超过协议上限：外层长度预检先 fail-closed，解码期 limit 再兜底（双保险），
+        // 不诱导超大分配。
         let huge = vec![0u8; (MAX_WIRE_BYTES + 1) as usize];
         assert!(WireFrame::from_bytes(&huge).is_err());
     }
