@@ -32,9 +32,11 @@ pub const MIN_IMPORT_SCHEMA_VERSION: u32 = 1;
 
 // ---- 原生 SQLite 统一表名（三源合并后的 11 张表） ---------------------------
 
-/// 发送队列（client-core `LocalStore` 端口的 outbox；注意 FFI/UI 同文件还可能
-/// 存在 `wxlike_core::outbox::Outbox` 的同名列结构，二者按"已存在则不重建"共存）。
-pub const TABLE_OUTBOX: &str = "outbox";
+/// 发送队列（client-core `LocalStore` 端口的 outbox 记录，key 形状）。
+///
+/// #698 起与 `outbox_kernel` 的任务队列表 `outbox`（`task_id/conv_id/...` 形状）
+/// 分表：端口实现使用独立的 `outbox_records`，避免同文件两套同名表结构冲突。
+pub const TABLE_OUTBOX: &str = "outbox_records";
 /// 核心事件流（`events` 表，按 `event_id` 幂等）。
 pub const TABLE_EVENTS: &str = "events";
 /// 通用键值（事件游标、FFI user_id 等）。
@@ -127,7 +129,7 @@ mod tests {
     #[test]
     fn unified_table_list_covers_three_historical_sources() {
         for name in [
-            "outbox",
+            "outbox_records",
             "events",
             "meta",
             "cache",

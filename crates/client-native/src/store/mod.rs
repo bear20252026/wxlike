@@ -142,7 +142,7 @@ impl LocalStore for SqliteStore {
         let last_error = record.last_error.clone();
         self.run(move |conn| {
             conn.execute(
-                "INSERT INTO outbox (key, action, params, attempts, next_attempt_at, created_at, last_error)
+                "INSERT INTO outbox_records (key, action, params, attempts, next_attempt_at, created_at, last_error)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(key) DO UPDATE SET
                      action = excluded.action,
@@ -164,7 +164,7 @@ impl LocalStore for SqliteStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT key, action, params, attempts, next_attempt_at, created_at, last_error
-                     FROM outbox WHERE next_attempt_at <= ?1
+                     FROM outbox_records WHERE next_attempt_at <= ?1
                      ORDER BY created_at ASC LIMIT ?2",
                 )
                 .map_err(map_sqlite)?;
@@ -194,7 +194,7 @@ impl LocalStore for SqliteStore {
     async fn mark_outbox_done(&self, key: &IdempotencyKey) -> Result<(), StoreError> {
         let key = key.as_str().to_string();
         self.run(move |conn| {
-            conn.execute("DELETE FROM outbox WHERE key = ?1", params![key])
+            conn.execute("DELETE FROM outbox_records WHERE key = ?1", params![key])
                 .map_err(map_sqlite)?;
             Ok(())
         })
@@ -211,7 +211,7 @@ impl LocalStore for SqliteStore {
         let message = error.to_string();
         self.run(move |conn| {
             conn.execute(
-                "UPDATE outbox SET attempts = attempts + 1, next_attempt_at = ?2, last_error = ?3
+                "UPDATE outbox_records SET attempts = attempts + 1, next_attempt_at = ?2, last_error = ?3
                  WHERE key = ?1",
                 params![key, next_attempt_at_ms, message],
             )
@@ -418,7 +418,8 @@ impl LocalStore for SqliteStore {
             // 类型塞进端口层。所以这里保留 `map_sqlite` 的显式映射，并把这条例外
             // 写在这里，免得下一个人以为漏改了。
             let tx = conn.transaction().map_err(map_sqlite)?;
-            tx.execute("DELETE FROM outbox", []).map_err(map_sqlite)?;
+            tx.execute("DELETE FROM outbox_records", [])
+                .map_err(map_sqlite)?;
             tx.execute("DELETE FROM events", []).map_err(map_sqlite)?;
             tx.execute("DELETE FROM cache", []).map_err(map_sqlite)?;
             tx.execute("DELETE FROM meta", []).map_err(map_sqlite)?;

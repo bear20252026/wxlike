@@ -104,11 +104,9 @@ impl LocalStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // 桌面 messages.db 同时被 `wxlike_core::outbox::Outbox` 以**另一套 outbox 列
-        // 结构**打开（发送队列，本切片不改其逻辑）。先借 core Outbox 的构造器建好它
-        // 自己的 `outbox` 表并立即关闭，统一 schema 的 `CREATE TABLE IF NOT EXISTS outbox`
-        // 才不会在全新库上先建错形状；长连接由 `AppState::local_open` 另行持有。
-        let _core_outbox = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy()))?;
+        // 统一 schema 只建端口队列表 `outbox_records`（key 形状）；桌面发送队列的
+        // task 形状 `outbox` 由 outbox_kernel（`app_state/local_store.rs`）自行
+        // CREATE/持有，两表已在 #698 拆分，这里不再预建 core outbox。
         let store = Arc::new(SqliteStore::open(path)?);
         Ok(Self {
             store,

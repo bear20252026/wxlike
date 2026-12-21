@@ -41,12 +41,16 @@ pub(crate) fn initialize(conn: &mut Connection, path: Option<&Path>) -> Result<(
         }
     }
 
+    // 旧 client.db 的 key 形状 `outbox` 先改名为 `outbox_records`（必须在
+    // BOOTSTRAP 建表之前）；outbox_kernel 的 task 形状 `outbox` 原样保留。
+    migrate_outbox_table(conn)?;
+
     conn.execute_batch(BOOTSTRAP_SQL).map_err(map_sqlite)?;
     migrate_events_conv(conn)?;
     // `events_conv_seq` 依赖 `conv` 列，必须在补列回填之后创建。
     conn.execute_batch("CREATE INDEX IF NOT EXISTS events_conv_seq ON events(conv, seq)")
         .map_err(map_sqlite)?;
-    ensure_native_outbox_index(conn)?;
+    ensure_outbox_records_index(conn)?;
 
     if current < UI_V2_VERSION {
         migrate_ui_v1_to_v2(conn)?;
@@ -173,32 +177,83 @@ pub(crate) fn migrate_events_conv(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// 仅当 `outbox` 是 client-native 端口形状（含 `key` 列）时创建 `outbox_due`
-/// 索引。FFI/UI 同文件可能由 `wxlike_core::outbox::Outbox` 建了另一套
-/// `outbox`（`task_id/state/next_retry_at` 列），此时跳过，避免引用不存在的列。
-pub(crate) fn ensure_native_outbox_index(conn: &Connection) -> Result<(), StoreError> {
-    let mut stmt = conn
-        .prepare("PRAGMA table_info(outbox)")
-        .map_err(map_sqlite)?;
-    let mut rows = stmt.query([]).map_err(map_sqlite)?;
-    let mut has_key = false;
-    while let Some(row) = rows.next().map_err(map_sqlite)? {
-        let name: String = row.get(1).map_err(map_sqlite)?;
-        if name == "key" {
-            has_key = true;
-            break;
-        }
-    }
-    drop(rows);
-    drop(stmt);
-
-    if has_key {
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS outbox_due ON outbox(next_attempt_at, created_at)",
-            [],
+/// 判断库中是否存在指定表。
+fn has_table(conn: &Connection, name: &str) -> Result<bool, StoreError> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get(0),
         )
         .map_err(map_sqlite)?;
+    Ok(count > 0)
+}
+
+/// 读取一张表的列名集合（`PRAGMA table_info`）。表名来自内部常量，无注入面。
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, StoreError> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
+    let mut rows = stmt.query([]).map_err(map_sqlite)?;
+    let mut columns = Vec::new();
+    while let Some(row) = rows.next().map_err(map_sqlite)? {
+        columns.push(row.get::<_, String>(1).map_err(map_sqlite)?);
     }
+    Ok(columns)
+}
+
+/// 把旧版端口 outbox（key 形状）迁移到独立的 `outbox_records`；
+/// outbox_kernel 的任务队列表 `outbox`（task_id 形状）原样保留、绝不触碰。
+///
+/// 必须在 [`BOOTSTRAP_SQL`] 之前执行：旧 client.db 的 key 形状 `outbox` 需先改名，
+/// 否则旧表会以 `outbox` 名残留并与 outbox_kernel 冲突。幂等：
+/// * `outbox_records` 已存在（迁移过 / 两表并存）→ 直接返回；
+/// * 不存在 `outbox`（全新库，或 task outbox 尚未由 kernel 创建）→ 交给 bootstrap 建表；
+/// * `outbox` 含 `key` 列（旧 client-native 端口形状）→ 事务内 `ALTER TABLE RENAME`
+///   保留全部数据，并下线旧 `outbox_due` 索引（新索引由 [`ensure_outbox_records_index`] 建）；
+/// * `outbox` 含 `task_id` 列（outbox_kernel 任务形状）→ 保留不动，bootstrap 另建 `outbox_records`；
+/// * 两者都不含（无法判定形状）→ fail-closed 报错，不删除/覆盖，避免误删用户待发队列。
+pub(crate) fn migrate_outbox_table(conn: &Connection) -> Result<(), StoreError> {
+    if has_table(conn, "outbox_records")? {
+        return Ok(());
+    }
+    if !has_table(conn, "outbox")? {
+        return Ok(());
+    }
+
+    let columns = table_columns(conn, "outbox")?;
+    let has_key = columns.iter().any(|name| name == "key");
+    let has_task_id = columns.iter().any(|name| name == "task_id");
+
+    if has_key {
+        // 事务内改名 + 下线旧索引：任一步失败整体回滚，旧 `outbox` 保留。
+        let tx = conn.transaction().map_err(map_sqlite)?;
+        tx.execute_batch(
+            "ALTER TABLE outbox RENAME TO outbox_records;
+             DROP INDEX IF EXISTS outbox_due;",
+        )
+        .map_err(map_sqlite)?;
+        tx.commit().map_err(map_sqlite)?;
+        return Ok(());
+    }
+    if has_task_id {
+        // outbox_kernel 的任务队列：属于另一套 schema，原样保留；
+        // 后续 BOOTSTRAP 会在同文件独立创建 outbox_records。
+        return Ok(());
+    }
+
+    Err(StoreError::Unavailable(format!(
+        "检测到无法识别结构的 outbox 表（列：{}），为避免误删待发队列已中止迁移",
+        columns.join(", ")
+    )))
+}
+
+/// `outbox_records` 是本 crate 端口表（列固定），bootstrap 建表后幂等创建到期索引。
+pub(crate) fn ensure_outbox_records_index(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS outbox_records_due ON outbox_records(next_attempt_at, created_at)",
+        [],
+    )
+    .map_err(map_sqlite)?;
     Ok(())
 }
 
@@ -326,6 +381,7 @@ mod tests {
                     attempts INTEGER NOT NULL, next_attempt_at INTEGER NOT NULL,
                     created_at INTEGER NOT NULL, last_error TEXT
                 );
+                CREATE INDEX outbox_due ON outbox(next_attempt_at, created_at);
                 CREATE TABLE events (
                     event_id TEXT PRIMARY KEY, seq INTEGER NOT NULL,
                     body TEXT NOT NULL, emitted_at INTEGER NOT NULL
@@ -344,9 +400,15 @@ mod tests {
         assert_eq!(user_version(&db), SCHEMA_VERSION);
         let raw = Connection::open(&db).expect("校验");
         assert_eq!(
-            raw.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0))
+            raw.query_row("SELECT COUNT(*) FROM outbox_records", [], |r| r
+                .get::<_, i64>(0))
                 .unwrap(),
-            1
+            1,
+            "旧 key 形状 outbox 数据应改名保留到 outbox_records"
+        );
+        assert!(
+            !table_exists(&raw, "outbox"),
+            "旧 key 形状 outbox 应已改名，不再残留同名表"
         );
         assert_eq!(
             raw.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
@@ -360,10 +422,46 @@ mod tests {
             .unwrap(),
             "7"
         );
-        assert!(index_exists(&raw, "outbox_due"), "原生 outbox 应建索引");
+        assert!(
+            index_exists(&raw, "outbox_records_due"),
+            "outbox_records 应建到期索引"
+        );
+        assert!(
+            !index_exists(&raw, "outbox_due"),
+            "旧 outbox_due 索引应随改名下线"
+        );
         for table in ["messages", "conversations", "local_messages", "secret_ttls"] {
             assert!(table_exists(&raw, table), "补表 {table}");
         }
+    }
+
+    #[test]
+    fn legacy_client_db_key_schema_rename_is_idempotent_on_reopen() {
+        let dir = tempdir().expect("临时目录");
+        let db = dir.path().join("client.db");
+        {
+            let conn = Connection::open(&db).expect("旧库");
+            conn.execute_batch(
+                "CREATE TABLE outbox (
+                    key TEXT PRIMARY KEY, action TEXT NOT NULL, params TEXT NOT NULL,
+                    attempts INTEGER NOT NULL, next_attempt_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL, last_error TEXT
+                );
+                INSERT INTO outbox VALUES ('k1','msg.send','{}',0,1,1,NULL);",
+            )
+            .expect("播种");
+        }
+        SqliteStore::open(&db).expect("首次迁移");
+        SqliteStore::open(&db).expect("重复打开必须幂等");
+        let raw = Connection::open(&db).expect("校验");
+        assert_eq!(
+            raw.query_row("SELECT COUNT(*) FROM outbox_records", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1,
+            "重复打开不得重复改名/丢数据"
+        );
+        assert!(!table_exists(&raw, "outbox"));
     }
 
     #[test]
@@ -417,6 +515,11 @@ mod tests {
             "u1"
         );
         assert!(index_exists(&raw, "messages_page"));
+        assert!(table_exists(&raw, "outbox_records"), "端口队列表应独立创建");
+        assert!(
+            !table_exists(&raw, "outbox"),
+            "本测试未播种 task outbox，统一 schema 不得自建 outbox"
+        );
         for table in [
             "local_messages",
             "secret_ttls",
@@ -428,12 +531,12 @@ mod tests {
     }
 
     #[test]
-    fn core_shaped_outbox_coexists_without_native_index() {
-        // FFI/UI 同文件由 wxlike_core::outbox::Outbox 建了另一套 outbox 列结构。
+    fn task_shaped_outbox_preserved_and_outbox_records_independent() {
+        // FFI/UI 同文件由 outbox_kernel 建了 task 形状 `outbox`（task_id 列）。
         let dir = tempdir().expect("临时目录");
         let db = dir.path().join("wxlike.db");
         {
-            let conn = Connection::open(&db).expect("core outbox");
+            let conn = Connection::open(&db).expect("task outbox");
             conn.execute_batch(
                 "CREATE TABLE outbox (
                     task_id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -444,7 +547,7 @@ mod tests {
                 CREATE INDEX outbox_ready ON outbox(state, next_retry_at);
                 INSERT INTO outbox VALUES ('t1','c1','msg.send','{}',0,1,1,NULL,'pending');",
             )
-            .expect("播种 core outbox");
+            .expect("播种 task outbox");
         }
 
         SqliteStore::open(&db).expect("统一开库");
@@ -453,13 +556,78 @@ mod tests {
             raw.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             1,
-            "core outbox 行必须保留"
+            "outbox_kernel 任务形状 outbox 行必须原样保留"
+        );
+        assert!(table_exists(&raw, "outbox_records"), "端口队列表应独立创建");
+        assert_eq!(
+            raw.query_row("SELECT COUNT(*) FROM outbox_records", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "outbox_records 与 task outbox 互不干扰，初始为空"
+        );
+        assert!(index_exists(&raw, "outbox_ready"), "outbox_kernel 索引保留");
+        assert!(
+            index_exists(&raw, "outbox_records_due"),
+            "端口表索引独立创建"
         );
         assert!(
             !index_exists(&raw, "outbox_due"),
-            "不得在 core 形状上建原生索引"
+            "不得在 task 形状 outbox 上建旧端口索引"
         );
-        assert!(index_exists(&raw, "outbox_ready"), "core 索引保留");
+    }
+
+    #[test]
+    fn task_shaped_outbox_reopen_is_idempotent() {
+        let dir = tempdir().expect("临时目录");
+        let db = dir.path().join("messages.db");
+        {
+            let conn = Connection::open(&db).expect("task outbox");
+            conn.execute_batch(
+                "CREATE TABLE outbox (
+                    task_id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, kind TEXT NOT NULL,
+                    payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                    next_retry_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                    last_error TEXT, state TEXT NOT NULL DEFAULT 'pending'
+                );
+                INSERT INTO outbox VALUES ('t1','c1','msg.send','{}',0,1,1,NULL,'pending');",
+            )
+            .expect("播种");
+        }
+        SqliteStore::open(&db).expect("首次开库");
+        SqliteStore::open(&db).expect("重复打开必须幂等");
+        let raw = Connection::open(&db).expect("校验");
+        assert_eq!(
+            raw.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1,
+            "task outbox 数据不得因重开丢失"
+        );
+        assert!(table_exists(&raw, "outbox_records"));
+    }
+
+    #[test]
+    fn unknown_outbox_shape_fails_closed_without_dropping() {
+        let dir = tempdir().expect("临时目录");
+        let db = dir.path().join("unknown.db");
+        {
+            let conn = Connection::open(&db).expect("未知 outbox");
+            conn.execute_batch(
+                "CREATE TABLE outbox (foo TEXT PRIMARY KEY, bar INTEGER NOT NULL);
+                INSERT INTO outbox VALUES ('x', 1);",
+            )
+            .expect("播种未知形状");
+        }
+        let err = SqliteStore::open(&db).expect_err("无法判定形状必须 fail-closed");
+        assert!(matches!(err, StoreError::Unavailable(_)), "{err:?}");
+        // 失败后不得删除/覆盖原表。
+        let raw = Connection::open(&db).expect("校验连接");
+        assert!(table_exists(&raw, "outbox"), "未知 outbox 必须保守保留");
+        assert_eq!(
+            raw.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -474,6 +642,10 @@ mod tests {
         for table in UNIFIED_TABLES {
             assert!(table_exists(&conn, table), "内存库应建表 {table}");
         }
+        assert!(
+            !table_exists(&conn, "outbox"),
+            "新库不得创建 outbox_kernel 的 task 形状 outbox"
+        );
     }
 
     #[test]

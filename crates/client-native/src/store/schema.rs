@@ -8,10 +8,12 @@
 //!   `core_event_journal` / `core_cursor_watermark`。
 //!
 //! 所有建表/建索引语句均为 `IF NOT EXISTS`，对旧库无损：已有同名列结构的表
-//! 原样保留，缺失表被补齐。**注意**：`outbox` 在 FFI/UI 同文件里可能由
-//! `wxlike_core::outbox::Outbox` 以另一套列结构创建（同表名、不同列），因此
-//! 原生 `outbox_due` 索引不在此无条件创建，而由 [`super::migrate::ensure_native_outbox_index`]
-//! 按列探测后创建，避免在 core 形状的 `outbox` 上引用不存在的列。
+//! 原样保留，缺失表被补齐。**注意**：端口发送队列表是 `outbox_records`（key 形状）；
+//! FFI/UI 同文件里 outbox_kernel 的任务队列表 `outbox`（task_id 形状）由其自行
+//! 建表与管理，本 schema 不创建、不占用 `outbox`。
+//! 旧 client.db 的 key 形状 `outbox` 由 [`super::migrate::migrate_outbox_table`]
+//! 改名为 `outbox_records`；`outbox_records_due` 索引由
+//! [`super::migrate::ensure_outbox_records_index`] 幂等创建。
 
 use wxlike_client_core::ports::store_schema::UNIFIED_SCHEMA_VERSION;
 
@@ -36,7 +38,8 @@ PRAGMA secure_delete = ON;
 /// `events` 表可能缺 `conv` 列，需先经 [`super::migrate::migrate_events_conv`]
 /// 补列回填后再建索引。
 pub(crate) const BOOTSTRAP_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS outbox (
+-- 端口发送队列独立表（key 形状）。outbox_kernel 的任务队列表 `outbox` 不在此创建。
+CREATE TABLE IF NOT EXISTS outbox_records (
     key TEXT PRIMARY KEY,
     action TEXT NOT NULL,
     params TEXT NOT NULL,

@@ -361,7 +361,7 @@ async fn corrupt_params_are_reported_not_panicked() {
     // 模拟"库被人动过"：直接把 params 写成非法 JSON
     {
         let conn = rusqlite::Connection::open(&path).expect("直连");
-        conn.execute("UPDATE outbox SET params = 'not json'", [])
+        conn.execute("UPDATE outbox_records SET params = 'not json'", [])
             .expect("破坏数据");
     }
     let store = SqliteStore::open(&path).expect("重开");
