@@ -435,8 +435,10 @@ mod handler_session_tests {
     use wxlike_content::favorites::{DenyObject, Favorites, InMemoryMedia};
 
     fn test_favorites() -> Arc<Favorites> {
-        Favorites::in_memory(Arc::new(InMemoryMedia::default()), Arc::new(DenyObject))
-            .expect("in-memory favorites")
+        Arc::new(
+            Favorites::in_memory(Arc::new(InMemoryMedia::default()), Arc::new(DenyObject))
+                .expect("in-memory favorites"),
+        )
     }
 
     fn router_with(resolver: Arc<dyn SessionResolver>) -> Router {
