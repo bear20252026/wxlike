@@ -23,6 +23,8 @@ pub mod error;
 pub mod favorites;
 pub mod model;
 pub mod pg_store;
+pub mod pg_store_comments;
+pub mod pg_store_status;
 pub mod sanitize;
 pub mod store;
 pub mod visibility;
