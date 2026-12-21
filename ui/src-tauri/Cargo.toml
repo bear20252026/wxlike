@@ -50,7 +50,8 @@ tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
-keyring = "3"
+# OS 钥匙串（keyring）由 wxlike-client-native::secrets 在桌面目标统一引入，
+# ui 侧只做薄委托，不再直接依赖 keyring（#685）。
 
 [features]
 # 真实声卡（cpal + libopus，需要 cmake 构建 vendored opus）。

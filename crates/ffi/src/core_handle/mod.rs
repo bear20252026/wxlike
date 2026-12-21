@@ -61,6 +61,10 @@ use secrets::*;
 use state::*;
 use worker::*;
 
+// SecretsCallback 是 UniFFI 回调接口，需经 crate 根 `pub use` 暴露给原生壳；
+// 私有 glob `use secrets::*` 只在 core_handle 内可见，故在此显式再导出。
+pub use secrets::SecretsCallback;
+
 /// 事件回调接口（D3 / ADR-29）：原生壳实现它来**接收推送**，而不是轮询。
 ///
 /// iOS 侧把 `on_event` hop 到主线程转 `AsyncStream`，Android 侧转 `Flow`。
@@ -233,6 +237,27 @@ impl CoreHandle {
                 mem.insert(&key, bytes);
             }
             Self::build_core_handle(&config_json, Some(Arc::new(mem)))
+        })
+    }
+
+    /// 打开核心并注入**原生密钥回调**（Android Keystore / iOS Keychain）。
+    ///
+    /// 壳实现 [`SecretsCallback`]（get/put/delete），Rust 侧用薄适配器实现
+    /// client-core 的 async [`Secrets`] 端口；回调不存在返回 `None`，权限拒绝映射
+    /// 为 [`SecretError::Denied`]，其余错误为 [`SecretError::Unavailable`]。
+    /// 与 [`CoreHandle::open_with_secrets`] 的内存注入不同，密钥持久化在系统安全
+    /// 存储里，Rust 侧不落地明文 `secrets.tsv`。
+    ///
+    /// # Errors
+    /// 配置非法、回调装配失败、已有实例在跑或本地库不可用。
+    #[uniffi::constructor]
+    pub fn open_with_secrets_callback(
+        config_json: String,
+        secrets: Box<dyn SecretsCallback>,
+    ) -> Result<Arc<Self>, WxlikeError> {
+        guard(|| {
+            let adapter = Arc::new(CallbackSecrets::new(secrets));
+            Self::build_core_handle(&config_json, Some(adapter))
         })
     }
 

@@ -10,8 +10,13 @@
 //! "随机数从哪来"（`rand`）和"密钥存哪"（文件）。
 //!
 //! 文件形态刻意保持"人能看懂"（`key<TAB>hex`）：真出问题时能手工确认
-//! "密钥在不在"，比一个不透明二进制块有用。权限在 Unix 下收紧到 0600，
-//! Windows 上依赖用户目录的默认 ACL。
+//! "密钥在不在"，比一个不透明二进制块有用。权限在 Unix 下收紧到 0600；
+//! Windows 上 AEAD 主密钥文件另由 [`acl`] 子模块用 icacls 收紧 DACL。
+//!
+//! #685 起，桌面统一密钥后端（OS keyring 优先 + AEAD `secrets-file.json`
+//! 兜底 + Windows icacls + 启动探针）也迁入本模块：[`OsSecrets`] /
+//! [`SecretVault`] / [`SecretsBackend`]，桌面 ui 只保留 Tauri 命令与状态记账。
+//! 移动端经 FFI `SecretsCallback` 端口接入 Android Keystore / iOS Keychain。
 
 use std::path::{Path, PathBuf};
 
@@ -20,7 +25,68 @@ use wxlike_client_core::cache_cipher::hex;
 use wxlike_client_core::cache_cipher::{
     CacheCipher as CoreCipher, CACHE_KEY_NAME, KEY_LEN, NONCE_LEN,
 };
-use wxlike_client_core::ports::{Secret, SecretError, Secrets};
+// `SecretError` 由下方 `pub use` 统一引入（模块内签名与宿主再导出共用同一条绑定）。
+use wxlike_client_core::ports::{Secret, Secrets};
+
+mod acl;
+mod vault;
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod os;
+
+// 端口错误类型随统一后端一起重导出，宿主（ui/FFI）无需直接依赖 client-core 路径。
+pub use wxlike_client_core::ports::SecretError;
+
+pub use acl::{harden_key_file_acl, windows_icacls_args, KeyAclResult};
+pub use vault::{
+    decrypt_map, encrypt_map, save_map_encrypted, write_private, MasterKeyOutcome, SecretVault,
+    SECRETS_AAD, SECRETS_AEAD_ALG, SECRETS_DATA_FILE, SECRETS_KEY_BYTES, SECRETS_KEY_FILE,
+    SECRETS_NONCE_BYTES,
+};
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub use os::{probe_keyring_os_backed, resolve_data_dir, EraseOutcome, OsSecrets, SecretRead};
+
+/// 密钥后端四态（与桌面 `platform.secrets.status` 口径一致）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretsBackend {
+    /// OS 钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service）。
+    OsKeychain,
+    /// 应用数据目录下的 AEAD 加密文件 `secrets-file.json`。
+    EncryptedFile,
+    /// 启动探针未完成或运行时状态未知。
+    Unknown,
+    /// 无可用后端（数据目录不可用且 keyring 不可达）。
+    None,
+}
+
+impl SecretsBackend {
+    /// 对外 JSON 字符串口径：`os_keychain` / `file` / `unknown` / `none`。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OsKeychain => "os_keychain",
+            Self::EncryptedFile => "file",
+            Self::Unknown => "unknown",
+            Self::None => "none",
+        }
+    }
+}
+
+/// 日志脱敏：按空白切 token 后逐个走 `wxlike_core::redact`（手机号/邮箱/长 token），
+/// 再以单空格拼回。keyring 错误 `Display` 可能内嵌 key 原值，落日志前必须过这里；
+/// 绝不直接 `eprintln!("{err}")` 原始错误。
+pub(crate) fn redact_log_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for token in text.split_whitespace() {
+        let redacted = wxlike_core::redact::redact_value(token);
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&redacted);
+    }
+    out
+}
 
 /// 缓存密钥在 [`Secrets`] 里的键名（供宿主判断"密钥在不在"）。
 pub const CACHE_KEY: &str = CACHE_KEY_NAME;

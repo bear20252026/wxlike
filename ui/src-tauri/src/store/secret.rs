@@ -80,15 +80,10 @@ impl SecretStore {
     }
 }
 
-/// 写文件并收紧权限（Unix 0600）。Windows 上靠用户目录 ACL，这里只管 Unix。
+/// 写文件并收紧权限（Unix 0600 原子写）。
+///
+/// 实现已统一迁入 `wxlike_client_native::secrets::write_private`（#685），这里只保留
+/// ui 侧 `Result<(), String>` 薄包装供 [`SecretStore`] 与备份复用，不保留第二份实现。
 pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("写 {} 失败：{e}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("替换 {} 失败：{e}", path.display()))?;
-    Ok(())
+    wxlike_client_native::secrets::write_private(path, bytes).map_err(|e| e.to_string())
 }
