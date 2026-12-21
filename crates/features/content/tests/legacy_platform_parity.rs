@@ -485,11 +485,15 @@ fn legacy_g05_moments_and_article_lifecycle() {
     let detail = c.moment_detail("alice", &mid).expect("moment detail");
     assert_eq!(detail["text"], "article companion");
 
-    // 文章：publisher_id=None 时自动解析/创建发布者；发布后可读取。
+    // 文章：须先创建发布者；显式 publisher_id 与 None（解析本人发布者）均可发布。
+    let publisher = c
+        .publisher_create("alice", "Alice Daily", "notes")
+        .expect("create publisher");
+    let pid = publisher["id"].as_str().unwrap().to_string();
     let art = c
         .article_create(
             "alice",
-            None,
+            Some(&pid),
             "标题",
             &json!({"blocks": [{"type": "p", "text": "正文内容"}]}),
             true,
