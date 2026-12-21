@@ -365,6 +365,54 @@ fn decode_json_body(status: u16, text: &str) -> Result<serde_json::Value, String
     }
 }
 
+/// 连接层故障的稳定前缀：与 [`transport_text`] 产出的 `Connection Failed:` 一致。
+///
+/// `Http::json`/`expect_json` 的错误文案经 `request_error` 加了
+/// `{method} {path}: ` 前缀，所以分类时用 [`str::contains`] 而不是前缀匹配。
+pub const CONNECTION_FAILURE_MARKER: &str = "Connection Failed:";
+
+/// `Http` 请求错误的分层类别。
+///
+/// 供不依赖 `wxlike-client-core` 的调用方（如 `wxlike-client-native`）映射到
+/// 各自的传输错误枚举，避免在第二份协议胶水里维护特征串。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpErrorKind {
+    /// 连接/网络层：断网、DNS、连接被拒、超时、TLS 握手等。
+    Network,
+    /// 协议/解析/请求构造：响应体不是合法 JSON、方法与 body 误用等。
+    Protocol,
+}
+
+/// 按错误文案把 `Http::json`/`expect_json` 的失败分成网络层与协议层。
+///
+/// 纯字符串映射：[`transport_text`] 是连接层错误文案的唯一生产者，这里复用
+/// 它的稳定标记。`Http::json` 在 4xx/5xx 时仍返回 `Ok((status, value))`
+/// （`http_status_as_error(false)`），所以状态码错误不会走到这里；走到这里的
+/// 非网络错误基本是响应解析或请求构造问题。
+#[must_use]
+pub fn classify_http_error(message: &str) -> HttpErrorKind {
+    if message.contains(CONNECTION_FAILURE_MARKER) {
+        HttpErrorKind::Network
+    } else {
+        HttpErrorKind::Protocol
+    }
+}
+
+/// 从 [`upload_status_error`] 产出的错误文案末尾解析 `(NNN)` HTTP 状态码。
+///
+/// 生产者在 4xx 且 body 带 `error` 字段时写 `{message} ({status})`，5xx 写
+/// `server error ({status})`；分片上传的调用方（client-native）靠这个后缀把
+/// 错误还原成带状态码的响应，交给 `TransportResponse::json` 按状态/`code` 映射。
+#[must_use]
+pub fn parse_trailing_status(message: &str) -> Option<u16> {
+    let open = message.rfind('(')?;
+    let close = message.rfind(')')?;
+    if close <= open + 1 {
+        return None;
+    }
+    message[open + 1..close].parse::<u16>().ok()
+}
+
 impl Http {
     pub fn new(base: impl Into<String>) -> Self {
         let config = ureq::Agent::config_builder()
@@ -1028,5 +1076,56 @@ mod security_tests {
             "must close multipart body with final boundary delimiter"
         );
         assert!(!text.contains("X-Inject"), "CRLF 注入值不得进入 body");
+    }
+}
+
+// ── #685：HTTP 错误分层分类与状态后缀解析（纯映射，无网络） ──
+#[cfg(test)]
+mod transport_classification_tests {
+    use super::*;
+
+    #[test]
+    fn connection_markers_classified_as_network() {
+        for message in [
+            "GET /api/x: Connection Failed: Connect error: connection refused (os error 111)",
+            "GET /api/x: Connection Failed: DNS failed",
+            "GET /api/x: Connection Failed: connection failed",
+            "GET /api/x: Connection Failed: Connect error: timed out",
+            "PATCH /api/x: Connection Failed: Connect error: connection reset",
+        ] {
+            assert_eq!(
+                classify_http_error(message),
+                HttpErrorKind::Network,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_and_usage_errors_classified_as_protocol() {
+        assert_eq!(
+            classify_http_error("GET /api/x: 响应体不是合法 JSON（HTTP 200）：expected value"),
+            HttpErrorKind::Protocol
+        );
+        assert_eq!(
+            classify_http_error("GET /api/x: 读方法不该有 body"),
+            HttpErrorKind::Protocol
+        );
+        // 非 2xx 非 JSON 已在 Http::json 内合成 Ok 响应，不会以 Err 到达这里；
+        // 但任何不带连接标记的错误文案都按协议层处理，不压成离线。
+        assert_eq!(
+            classify_http_error("some unexpected error"),
+            HttpErrorKind::Protocol
+        );
+    }
+
+    #[test]
+    fn trailing_status_parsed_from_upload_errors() {
+        assert_eq!(parse_trailing_status("already exists (409)"), Some(409));
+        assert_eq!(parse_trailing_status("server error (500)"), Some(500));
+        assert_eq!(parse_trailing_status("HTTP 404: not found"), None);
+        assert_eq!(parse_trailing_status("no status suffix"), None);
+        assert_eq!(parse_trailing_status("(abc)"), None);
+        assert_eq!(parse_trailing_status("()"), None);
     }
 }

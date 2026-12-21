@@ -7129,6 +7129,7 @@ dependencies = [
  "wxlike-client",
  "wxlike-client-core",
  "wxlike-core",
+ "wxlike-transport-client",
  "wxlike-types",
 ]
 
@@ -7709,6 +7710,7 @@ name = "wxlike-transport-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "futures-util",
  "hex",
  "quinn",
@@ -7720,7 +7722,9 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.24.0",
  "tracing",
+ "wxlike-client-core",
  "wxlike-core",
+ "wxlike-types",
  "wxlike-wire",
 ]
 

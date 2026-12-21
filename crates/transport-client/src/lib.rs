@@ -7,6 +7,8 @@
 pub mod avalanche;
 pub mod client;
 pub mod diag;
+pub mod event;
+pub mod eventsource;
 pub mod heartbeat;
 pub mod realtime;
 pub mod transport;
@@ -17,6 +19,8 @@ pub use wxlike_wire as wire;
 pub use wxlike_wire::framing;
 
 pub use client::Client;
+pub use event::envelope_to_event;
+pub use eventsource::{QuicEventSource, RealtimeEventSource};
 pub use heartbeat::{HeartSample, Heartbeat, HeartbeatPolicy, HeartbeatStore, NetKind, NetProfile};
 pub use realtime::{spawn_realtime, RealtimeConfig, RealtimeEvent, RealtimeHandle, RealtimeStatus};
 pub use transport::{cert_fingerprint, connect_tofu, PinStoreError, TofuPins};

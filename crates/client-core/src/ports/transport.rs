@@ -24,6 +24,8 @@ pub enum HttpMethod {
     Post,
     /// 全量替换。
     Put,
+    /// 部分更新。
+    Patch,
     /// 删除。
     Delete,
 }
@@ -36,6 +38,7 @@ impl HttpMethod {
             HttpMethod::Get => "GET",
             HttpMethod::Post => "POST",
             HttpMethod::Put => "PUT",
+            HttpMethod::Patch => "PATCH",
             HttpMethod::Delete => "DELETE",
         }
     }
@@ -80,6 +83,20 @@ impl TransportRequest {
     pub fn post_json(path: impl Into<String>, body: Vec<u8>) -> Self {
         Self {
             method: HttpMethod::Post,
+            path: path.into(),
+            body: Some(body),
+            content_type: Some("application/json".to_string()),
+            headers: Vec::new(),
+            command: None,
+            deadline: None,
+        }
+    }
+
+    /// 构造一个 JSON PATCH（部分更新）。
+    #[must_use]
+    pub fn patch_json(path: impl Into<String>, body: Vec<u8>) -> Self {
+        Self {
+            method: HttpMethod::Patch,
             path: path.into(),
             body: Some(body),
             content_type: Some("application/json".to_string()),
@@ -387,5 +404,16 @@ mod tests {
 
         let bad = response(200, "not json").json().unwrap_err();
         assert_eq!(bad.code(), "unavailable");
+    }
+
+    /// PATCH 在方法字符串与请求构造上完整支持（#685）。
+    #[test]
+    fn patch_method_is_supported() {
+        assert_eq!(HttpMethod::Patch.as_str(), "PATCH");
+        let request = TransportRequest::patch_json("/api/v1/things/1", br#"{"name":"x"}"#.to_vec());
+        assert_eq!(request.method, HttpMethod::Patch);
+        assert_eq!(request.method.as_str(), "PATCH");
+        assert_eq!(request.content_type.as_deref(), Some("application/json"));
+        assert!(request.body.is_some());
     }
 }
