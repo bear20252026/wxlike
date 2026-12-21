@@ -79,103 +79,119 @@ impl PgFavoritesDispatcher {
         viewer: &str,
     ) -> Result<Value, FavError> {
         match action {
-            "favorite.message.add" => {
-                let input: MessageFavoriteInput = serde_json::from_value(p.clone())
-                    .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
-                // §9.3⑥：权威仓储故障 → 500；仅 Ok(None) → 404。
-                let auth = self
-                    .messages
-                    .authoritative_message(viewer, &input.source_conv, &input.source_msg_id)
-                    .map_err(|e| FavError::Internal(format!("消息权威校验失败: {e}")))?
-                    .ok_or_else(|| FavError::NotFound("消息不存在或无权收藏".into()))?;
-                let record = self
-                    .store
-                    .add_message_favorite(viewer, &input, &auth)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!(record))
-            }
-            "favorite.object.add" => {
-                let input: ObjectFavoriteInput = serde_json::from_value(p.clone())
-                    .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
-                // §9.3③：PG 落库前异步可见性裁决（Err→500，明确不可见/不存在→404，
-                // 绝不把存储故障吞成 NotFound），随后幂等落库（部分唯一索引 + 撤销恢复）。
-                let label = self
-                    .authorize_object(viewer, &input.kind, &input.id, &input.snapshot_label)
-                    .await?;
-                let record = self
-                    .store
-                    .add_object_favorite(viewer, &input.kind, &input.id, &label)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!(record))
-            }
-            "favorite.list" => {
-                let limit = fav_limit(p, 50, 200);
-                let offset = fav_i64(p, "offset").unwrap_or(0).max(0);
-                let items = self
-                    .store
-                    .list_favorites(viewer, limit, offset, None)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!({ "items": items }))
-            }
-            "favorite.get" => {
-                let id = fav_req_str(p, "id")?;
-                let record = self
-                    .store
-                    .get_favorite(viewer, &id)
-                    .await
-                    .map_err(map_fav_err)?
-                    .ok_or_else(|| FavError::NotFound(format!("favorite {id}")))?;
-                Ok(json!(record))
-            }
-            "favorite.update" => {
-                let id = fav_req_str(p, "id")?;
-                let label = fav_opt_str(p, "snapshot_label").unwrap_or_default();
-                let record = self
-                    .store
-                    .update_favorite_label(viewer, &id, &label)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!(record))
-            }
-            "favorite.delete" => {
-                let id = fav_req_str(p, "id")?;
-                let deleted = self
-                    .store
-                    .delete_favorite(viewer, &id)
-                    .await
-                    .map_err(map_fav_err)?;
-                if !deleted {
-                    return Err(FavError::NotFound(format!("favorite {id}")));
-                }
-                Ok(json!({ "deleted": true }))
-            }
-            "favorite.search" => {
-                let q = fav_req_str(p, "q")?;
-                let limit = fav_limit(p, 20, 50);
-                let items = self
-                    .store
-                    .search_favorites(viewer, &q, limit)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!({ "items": items }))
-            }
-            "favorite.reorder" => {
-                let ids = fav_str_array(p, "ids")?;
-                for (idx, id) in ids.iter().enumerate() {
-                    self.store
-                        .reorder_favorite(viewer, id, idx as i64)
-                        .await
-                        .map_err(map_fav_err)?;
-                }
-                Ok(json!({ "reordered": ids.len() }))
-            }
+            "favorite.message.add" => self.fav_message_add(p, viewer).await,
+            "favorite.object.add" => self.fav_object_add(p, viewer).await,
+            "favorite.list" => self.fav_list(p, viewer).await,
+            "favorite.get" => self.fav_get(p, viewer).await,
+            "favorite.update" => self.fav_update(p, viewer).await,
+            "favorite.delete" => self.fav_delete(p, viewer).await,
+            "favorite.search" => self.fav_search(p, viewer).await,
+            "favorite.reorder" => self.fav_reorder(p, viewer).await,
             other => Err(FavError::NotImplemented(format!(
                 "未注册的收藏域动作: {other}"
             ))),
         }
+    }
+
+    async fn fav_message_add(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let input: MessageFavoriteInput = serde_json::from_value(p.clone())
+            .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
+        // §9.3⑥：权威仓储故障 → 500；仅 Ok(None) → 404。
+        let auth = self
+            .messages
+            .authoritative_message(viewer, &input.source_conv, &input.source_msg_id)
+            .map_err(|e| FavError::Internal(format!("消息权威校验失败: {e}")))?
+            .ok_or_else(|| FavError::NotFound("消息不存在或无权收藏".into()))?;
+        let record = self
+            .store
+            .add_message_favorite(viewer, &input, &auth)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!(record))
+    }
+
+    async fn fav_object_add(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let input: ObjectFavoriteInput = serde_json::from_value(p.clone())
+            .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
+        // §9.3③：PG 落库前异步可见性裁决（Err→500，明确不可见/不存在→404，
+        // 绝不把存储故障吞成 NotFound），随后幂等落库（部分唯一索引 + 撤销恢复）。
+        let label = self
+            .authorize_object(viewer, &input.kind, &input.id, &input.snapshot_label)
+            .await?;
+        let record = self
+            .store
+            .add_object_favorite(viewer, &input.kind, &input.id, &label)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!(record))
+    }
+
+    async fn fav_list(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let limit = fav_limit(p, 50, 200);
+        let offset = fav_i64(p, "offset").unwrap_or(0).max(0);
+        let items = self
+            .store
+            .list_favorites(viewer, limit, offset, None)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!({ "items": items }))
+    }
+
+    async fn fav_get(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let id = fav_req_str(p, "id")?;
+        let record = self
+            .store
+            .get_favorite(viewer, &id)
+            .await
+            .map_err(map_fav_err)?
+            .ok_or_else(|| FavError::NotFound(format!("favorite {id}")))?;
+        Ok(json!(record))
+    }
+
+    async fn fav_update(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let id = fav_req_str(p, "id")?;
+        let label = fav_opt_str(p, "snapshot_label").unwrap_or_default();
+        let record = self
+            .store
+            .update_favorite_label(viewer, &id, &label)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!(record))
+    }
+
+    async fn fav_delete(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let id = fav_req_str(p, "id")?;
+        let deleted = self
+            .store
+            .delete_favorite(viewer, &id)
+            .await
+            .map_err(map_fav_err)?;
+        if !deleted {
+            return Err(FavError::NotFound(format!("favorite {id}")));
+        }
+        Ok(json!({ "deleted": true }))
+    }
+
+    async fn fav_search(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let q = fav_req_str(p, "q")?;
+        let limit = fav_limit(p, 20, 50);
+        let items = self
+            .store
+            .search_favorites(viewer, &q, limit)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!({ "items": items }))
+    }
+
+    async fn fav_reorder(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let ids = fav_str_array(p, "ids")?;
+        for (idx, id) in ids.iter().enumerate() {
+            self.store
+                .reorder_favorite(viewer, id, idx as i64)
+                .await
+                .map_err(map_fav_err)?;
+        }
+        Ok(json!({ "reordered": ids.len() }))
     }
 
     /// 对象收藏 PG 落库前授权（#682 PR2.5 §9.3③，fail-closed）。
@@ -388,152 +404,181 @@ impl PgFavoritesDispatcher {
         viewer: &str,
     ) -> Result<Value, FavError> {
         match action {
-            "sticker.pack.create" => {
-                let input: StickerPackInput = serde_json::from_value(p.clone())
-                    .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
-                // 媒体归属 + 5MiB 上限（与 SQLite 服务语义一致）。
-                for s in &input.stickers {
-                    if !self.media.owns_image(viewer, &s.media_id) {
-                        return Err(FavError::Forbidden(format!(
-                            "表情包媒体 {} 非本人上传",
-                            s.media_id
-                        )));
-                    }
-                    if let Some(size) = self.media.image_size_bytes(&s.media_id) {
-                        if size > 5 * 1024 * 1024 {
-                            return Err(FavError::BadInput("表情包图片超过 5MiB".into()));
-                        }
-                    }
-                }
-                let pack = self
-                    .store
-                    .create_sticker_pack(viewer, &input)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!(pack))
-            }
-            "sticker.pack.list" => {
-                let items = self
-                    .store
-                    .list_sticker_packs(viewer)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!({ "items": items }))
-            }
-            "sticker.pack.get" => {
-                let id = fav_req_str(p, "id")?;
-                let pack = self
-                    .store
-                    .get_sticker_pack(viewer, &id)
-                    .await
-                    .map_err(map_fav_err)?
-                    .ok_or_else(|| FavError::NotFound(format!("sticker pack {id}")))?;
-                Ok(json!(pack))
-            }
-            "sticker.pack.delete" => {
-                let id = fav_req_str(p, "id")?;
-                let deleted = self
-                    .store
-                    .delete_sticker_pack(viewer, &id)
-                    .await
-                    .map_err(map_fav_err)?;
-                if !deleted {
-                    return Err(FavError::NotFound(format!("sticker pack {id}")));
-                }
-                Ok(json!({ "deleted": true }))
-            }
-            "sticker.install" => {
-                let pack_id = fav_req_str(p, "pack_id")?;
-                let pack = self
-                    .store
-                    .get_sticker_pack(viewer, &pack_id)
-                    .await
-                    .map_err(map_fav_err)?
-                    .ok_or_else(|| FavError::NotFound(format!("sticker pack {pack_id}")))?;
-                let mut added = 0i64;
-                for s in &pack.stickers {
-                    self.store
-                        .install_sticker(viewer, &s.id)
-                        .await
-                        .map_err(map_fav_err)?;
-                    added += 1;
-                }
-                Ok(json!({ "added": added }))
-            }
-            "sticker.uninstall" => {
-                let pack_id = fav_req_str(p, "pack_id")?;
-                let pack = self
-                    .store
-                    .get_sticker_pack(viewer, &pack_id)
-                    .await
-                    .map_err(map_fav_err)?
-                    .ok_or_else(|| FavError::NotFound(format!("sticker pack {pack_id}")))?;
-                for s in &pack.stickers {
-                    self.store
-                        .uninstall_sticker(viewer, &s.id)
-                        .await
-                        .map_err(map_fav_err)?;
-                }
-                Ok(json!({ "uninstalled": true }))
-            }
-            "sticker.list" => {
-                let stickers = self
-                    .store
-                    .list_installed_stickers(viewer)
-                    .await
-                    .map_err(map_fav_err)?;
-                Ok(json!({ "stickers": stickers }))
-            }
-            "sticker.order" => {
-                let sticker_id = fav_req_str(p, "sticker_id")?;
-                let sort_order = fav_req_i64(p, "sort_order")?;
-                let ok = self
-                    .store
-                    .reorder_installed(viewer, &sticker_id, sort_order)
-                    .await
-                    .map_err(map_fav_err)?;
-                if !ok {
-                    return Err(FavError::NotFound(format!(
-                        "installed sticker {sticker_id}"
-                    )));
-                }
-                Ok(json!({ "ordered": true }))
-            }
-            "sticker.delete" => {
-                let sticker_id = fav_req_str(p, "sticker_id")?;
-                let removed = self
-                    .store
-                    .uninstall_sticker(viewer, &sticker_id)
-                    .await
-                    .map_err(map_fav_err)?;
-                if !removed {
-                    return Err(FavError::NotFound(format!(
-                        "installed sticker {sticker_id}"
-                    )));
-                }
-                Ok(json!({ "deleted": true }))
-            }
-            "sticker.send" => {
-                let sticker_id = fav_req_str(p, "sticker_id")?;
-                let installed = self
-                    .store
-                    .is_sticker_installed(viewer, &sticker_id)
-                    .await
-                    .map_err(map_fav_err)?;
-                if !installed {
-                    return Err(FavError::NotFound(format!("未安装表情包 {sticker_id}")));
-                }
-                // 真实消息投递走 G03 messaging.send（kind=sticker）；这里只做安装校验。
-                Ok(json!({
-                    "sent": true,
-                    "sticker_id": sticker_id,
-                    "delivery": "via_messaging_send",
-                }))
-            }
+            "sticker.pack.create" => self.sticker_pack_create(p, viewer).await,
+            "sticker.pack.list" => self.sticker_pack_list(viewer).await,
+            "sticker.pack.get" => self.sticker_pack_get(p, viewer).await,
+            "sticker.pack.delete" => self.sticker_pack_delete(p, viewer).await,
+            "sticker.install" => self.sticker_install(p, viewer).await,
+            "sticker.uninstall" => self.sticker_uninstall(p, viewer).await,
+            "sticker.list" => self.sticker_list(viewer).await,
+            "sticker.order" => self.sticker_order(p, viewer).await,
+            "sticker.delete" => self.sticker_delete(p, viewer).await,
+            "sticker.send" => self.sticker_send(p, viewer).await,
             other => Err(FavError::NotImplemented(format!(
                 "未注册的表情包动作: {other}"
             ))),
         }
+    }
+
+    async fn sticker_pack_create(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let input: StickerPackInput = serde_json::from_value(p.clone())
+            .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
+        // 媒体归属 + 5MiB 上限（与 SQLite 服务语义一致）。
+        self.validate_sticker_media(viewer, &input)?;
+        let pack = self
+            .store
+            .create_sticker_pack(viewer, &input)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!(pack))
+    }
+
+    fn validate_sticker_media(
+        &self,
+        viewer: &str,
+        input: &StickerPackInput,
+    ) -> Result<(), FavError> {
+        for s in &input.stickers {
+            if !self.media.owns_image(viewer, &s.media_id) {
+                return Err(FavError::Forbidden(format!(
+                    "表情包媒体 {} 非本人上传",
+                    s.media_id
+                )));
+            }
+            if let Some(size) = self.media.image_size_bytes(&s.media_id) {
+                if size > 5 * 1024 * 1024 {
+                    return Err(FavError::BadInput("表情包图片超过 5MiB".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn sticker_pack_list(&self, viewer: &str) -> Result<Value, FavError> {
+        let items = self
+            .store
+            .list_sticker_packs(viewer)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!({ "items": items }))
+    }
+
+    async fn sticker_pack_get(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let id = fav_req_str(p, "id")?;
+        let pack = self
+            .store
+            .get_sticker_pack(viewer, &id)
+            .await
+            .map_err(map_fav_err)?
+            .ok_or_else(|| FavError::NotFound(format!("sticker pack {id}")))?;
+        Ok(json!(pack))
+    }
+
+    async fn sticker_pack_delete(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let id = fav_req_str(p, "id")?;
+        let deleted = self
+            .store
+            .delete_sticker_pack(viewer, &id)
+            .await
+            .map_err(map_fav_err)?;
+        if !deleted {
+            return Err(FavError::NotFound(format!("sticker pack {id}")));
+        }
+        Ok(json!({ "deleted": true }))
+    }
+
+    async fn sticker_install(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let pack_id = fav_req_str(p, "pack_id")?;
+        let pack = self
+            .store
+            .get_sticker_pack(viewer, &pack_id)
+            .await
+            .map_err(map_fav_err)?
+            .ok_or_else(|| FavError::NotFound(format!("sticker pack {pack_id}")))?;
+        let mut added = 0i64;
+        for s in &pack.stickers {
+            self.store
+                .install_sticker(viewer, &s.id)
+                .await
+                .map_err(map_fav_err)?;
+            added += 1;
+        }
+        Ok(json!({ "added": added }))
+    }
+
+    async fn sticker_uninstall(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let pack_id = fav_req_str(p, "pack_id")?;
+        let pack = self
+            .store
+            .get_sticker_pack(viewer, &pack_id)
+            .await
+            .map_err(map_fav_err)?
+            .ok_or_else(|| FavError::NotFound(format!("sticker pack {pack_id}")))?;
+        for s in &pack.stickers {
+            self.store
+                .uninstall_sticker(viewer, &s.id)
+                .await
+                .map_err(map_fav_err)?;
+        }
+        Ok(json!({ "uninstalled": true }))
+    }
+
+    async fn sticker_list(&self, viewer: &str) -> Result<Value, FavError> {
+        let stickers = self
+            .store
+            .list_installed_stickers(viewer)
+            .await
+            .map_err(map_fav_err)?;
+        Ok(json!({ "stickers": stickers }))
+    }
+
+    async fn sticker_order(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let sticker_id = fav_req_str(p, "sticker_id")?;
+        let sort_order = fav_req_i64(p, "sort_order")?;
+        let ok = self
+            .store
+            .reorder_installed(viewer, &sticker_id, sort_order)
+            .await
+            .map_err(map_fav_err)?;
+        if !ok {
+            return Err(FavError::NotFound(format!(
+                "installed sticker {sticker_id}"
+            )));
+        }
+        Ok(json!({ "ordered": true }))
+    }
+
+    async fn sticker_delete(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let sticker_id = fav_req_str(p, "sticker_id")?;
+        let removed = self
+            .store
+            .uninstall_sticker(viewer, &sticker_id)
+            .await
+            .map_err(map_fav_err)?;
+        if !removed {
+            return Err(FavError::NotFound(format!(
+                "installed sticker {sticker_id}"
+            )));
+        }
+        Ok(json!({ "deleted": true }))
+    }
+
+    async fn sticker_send(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
+        let sticker_id = fav_req_str(p, "sticker_id")?;
+        let installed = self
+            .store
+            .is_sticker_installed(viewer, &sticker_id)
+            .await
+            .map_err(map_fav_err)?;
+        if !installed {
+            return Err(FavError::NotFound(format!("未安装表情包 {sticker_id}")));
+        }
+        // 真实消息投递走 G03 messaging.send（kind=sticker）；这里只做安装校验。
+        Ok(json!({
+            "sent": true,
+            "sticker_id": sticker_id,
+            "delivery": "via_messaging_send",
+        }))
     }
 }
 
