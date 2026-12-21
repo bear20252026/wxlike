@@ -255,7 +255,7 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 - 本轮不盲写 71 个 arm 的并行编排：本地禁止 `cargo build/check/test/clippy`，无法做类型/借用与 JSON 形状校验，大规模盲写极可能让 CI 全量测试/clippy 红；按父 agent 授权优先交付可独立合并、可静态核对的 ①②③⑤⑥ 切片，残余如实留档，**未用删测试/降门槛压行数**。
 - ③ 的 PG 授权原语（`add_object_favorite_authorized`）与 ⑤ 的 PG 评论原语已就绪，PR2.6 编排层可直接复用。
 
-### 10.4 静态门禁复跑结果（commit `bb7b1944` 代码树；文档提交后复跑快速项）
+### 10.4 静态门禁复跑结果（最终提交树 `49c3a4a0` 上全量复跑；代码切片 `bb7b1944`、拆分 `14b5fe84`）
 
 - `cargo fmt --all --check` ✅；`cargo metadata --locked --offline` root ✅、`ui/src-tauri` ✅、`tests/security` 独立 workspace ✅（本轮离线缓存可解析，exit 0；与 PR2.4 记录的 exit 101 不同，以本轮实跑为准）。
 - `python3 scripts/guard_scope_guard.py` ✅（13 个 async+DB crate，0 违规）；`adr28_async_db_guard.py` ✅（667 生产文件，0 违规）；`dep_graph_guard.py` ✅（42 成员，无环，分层合规）。
