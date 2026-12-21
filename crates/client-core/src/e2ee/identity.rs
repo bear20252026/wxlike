@@ -163,10 +163,12 @@ mod tests {
     #[test]
     fn mismatched_identity_is_rejected_and_never_overwrites() {
         let mut pin = PeerIdentityPin::new();
-        pin.pin("same-identity").expect("首次钉扎");
+        let first = "c2FtZS1pZGVudGl0eQ==";
+        let other = "b3RoZXItaWRlbnRpdHk=";
+        pin.pin(first).expect("首次钉扎");
         let original = pin.pinned().map(str::to_string);
 
-        let err = pin.pin("other-identity").expect_err("换钥必须拒绝");
+        let err = pin.pin(other).expect_err("换钥必须拒绝");
         assert_eq!(err, IdentityPinError::Mismatch);
         assert_eq!(
             pin.pinned().map(str::to_string),
@@ -175,12 +177,9 @@ mod tests {
         );
 
         // verify 同样 fail-closed，且不修改状态。
-        assert_eq!(
-            pin.verify("other-identity"),
-            Err(IdentityPinError::Mismatch)
-        );
+        assert_eq!(pin.verify(other), Err(IdentityPinError::Mismatch));
         assert_eq!(pin.pinned().map(str::to_string), original);
-        assert!(pin.verify("same-identity").is_ok());
+        assert!(pin.verify(first).is_ok());
     }
 
     #[test]

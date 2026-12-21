@@ -207,7 +207,8 @@ impl GroupReplayGuard {
         let start = watermarks.len().saturating_sub(GROUP_SEEN_CAP);
         for entry in watermarks.into_iter().skip(start) {
             let key = Self::validate_key(entry.group, entry.sender, entry.session)?;
-            if guard.watermarks.insert(key.clone(), entry.index).is_none() {
+            if !guard.watermarks.contains_key(&key) {
+                guard.watermarks.insert(key.clone(), entry.index);
                 guard.order.push_back(key);
             }
         }
