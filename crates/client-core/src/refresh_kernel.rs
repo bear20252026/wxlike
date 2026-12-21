@@ -15,6 +15,7 @@
 //!    先按 `RefreshPolicy.rotated_retry` 在宽限窗口内重试，耗尽后收敛为 Unavailable。
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
@@ -26,7 +27,7 @@ pub const ROTATED_GRACE_WINDOW_MS: i64 = 120_000;
 /// 轮换响应丢失后的重试间隔（毫秒，对齐 Kotlin `ROTATED_RETRY_DELAY_MS = 300`）。
 pub const ROTATED_RETRY_DELAY_MS: u64 = 300;
 
-/// refresh 端点响应的纯分类结果（`/api/auth/refresh` 与桌面 `/api/sessions/refresh` 同形）。
+/// refresh 端点响应的纯分类结果（权威端点 `POST /api/sessions/refresh`，桌面/FFI 同形）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshReply {
     /// 2xx 且令牌对完整：新 access/refresh 与过期时间。
@@ -565,6 +566,283 @@ pub fn rotate_tokens(
     }
 }
 
+/// 所有会改变"当前登录会话"的入口（密码/注册、短信 verify、QR exchange、
+/// 壳侧 token 注入/清除、登出）统一收敛到会话变更状态机。
+///
+/// 各变体严格保留既有字段语义（access/refresh/expires/my_id/online）：
+/// - [`SessionMutation::Login`]：登录/重登成功，写 access/refresh/expires/my_id 并置在线；
+/// - [`SessionMutation::InjectAccess`]：`set_token` 仅覆盖 access，不动 refresh/expires/my_id/online；
+/// - [`SessionMutation::ClearAccess`]：`clear_token` 清 access/refresh/expires 并置离线，审慎保留 my_id；
+/// - [`SessionMutation::Logout`]：登出，清 access/refresh/expires/my_id 并置离线。
+///
+/// 本枚举只描述"要发生什么变更"；内存槽写入、SQLite 持久化与发件箱清理由壳侧
+/// （FFI/桌面）在同一把串行锁内落地，内核不碰磁盘与网络。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionMutation {
+    /// 登录/重登（密码/注册、短信 verify、QR exchange 成功提交后）。
+    Login {
+        /// 新 access token（已校验非空/无 CR/LF）。
+        access: String,
+        /// 新 refresh token；服务端未签发时为 `None`。
+        refresh: Option<String>,
+        /// access 过期时间（毫秒）；未知为 `None`。
+        expires_at_ms: Option<i64>,
+        /// 用户 id；短信/QR 可能不回传，`None` 表示不动 my_id 内存槽。
+        user_id: Option<String>,
+    },
+    /// 壳侧注入 access token（`set_token`）：只写 access 槽。
+    InjectAccess {
+        /// 注入的 access token。
+        access: String,
+    },
+    /// 清除 access（`clear_token`）：同时中止在途 refresh、清 refresh/expires/online。
+    ClearAccess,
+    /// 登出（`logout`）：清 access/refresh/expires/my_id 并置离线。
+    Logout,
+}
+
+impl SessionMutation {
+    /// 中止在途 refresh 时使用的原因文案（供 follower 诊断，不含任何令牌）。
+    #[must_use]
+    pub fn abort_reason(&self) -> &'static str {
+        match self {
+            SessionMutation::Login { .. } => "新会话登录成功，旧续期中止",
+            SessionMutation::InjectAccess { .. } => "access token 被注入/替换，旧续期中止",
+            SessionMutation::ClearAccess => "access token 被清除，旧续期中止",
+            SessionMutation::Logout => "已登出，续期中止",
+        }
+    }
+}
+
+/// 会话代数：每次会话变更（登录/重登、`set_token`、`clear_token`、登出）单调 +1。
+///
+/// 在途续期 leader 入场时捕获当前代数，写回内存前复核；若期间发生任何会话变更
+/// （代数已变），丢弃续期结果，防止旧 refresh/access 被写回造成"登出复活/旧票覆盖新会话"。
+/// 纯原子计数，不依赖平台时钟或阻塞原语，wasm32 可编译。
+#[derive(Debug, Default)]
+pub struct SessionEpoch {
+    value: AtomicU64,
+}
+
+impl SessionEpoch {
+    /// 从 0 开始创建会话代数。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前代数。
+    #[must_use]
+    pub fn current(&self) -> u64 {
+        self.value.load(Ordering::SeqCst)
+    }
+
+    /// 代数 +1 并返回新值（会话变更入口在串行锁内调用）。
+    pub fn advance(&self) -> u64 {
+        self.value.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// 给定入场时捕获的代数是否仍为当前代数。
+    #[must_use]
+    pub fn is_current(&self, epoch: u64) -> bool {
+        self.current() == epoch
+    }
+}
+
+/// 一次会话变更的纯状态转换结果：推进后的新代数与被中止的在途续期（若有）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionChangeReceipt {
+    /// 变更后的新会话代数。
+    pub new_epoch: u64,
+    /// 被本次变更中止的在途续期结果；无 Active 轮次时为 `None`。
+    pub aborted_refresh: Option<RefreshOutcome>,
+}
+
+/// leader 写回被拒的原因（epoch 防陈旧 / leader 所有权围栏）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshWritebackReject {
+    /// 入场后代数已推进：发生了登录/登出/注入/清除，旧结果不得写回。
+    EpochChanged,
+    /// leader 所有权已丢失：轮次过期或被新 leader 接管，旧结果不得覆写/清空新会话。
+    LeaderStale,
+}
+
+impl RefreshWritebackReject {
+    /// 可展示的拒绝原因（不含令牌），供壳侧映射成 FFI 返回值。
+    #[must_use]
+    pub fn reason(&self) -> &'static str {
+        match self {
+            RefreshWritebackReject::EpochChanged => "会话已变更，丢弃过期续期结果",
+            RefreshWritebackReject::LeaderStale => "续期轮次已过期或被新的 leader 接管，丢弃旧结果",
+        }
+    }
+}
+
+/// 会话变更 + 401 单飞续期的纯状态机内核。
+///
+/// 组合三件无传输依赖的状态：
+///
+/// 1. [`SessionEpoch`]：会话代数，登录/登出/注入/清除单调递增；
+/// 2. [`RefreshCoordinator`]：并发 401 单飞、leader 结果共享、历史保留与租约回收；
+/// 3. leader 所有权：写回与 RAII 守卫按 id 围栏，过期 leader 不得覆写或清空新会话。
+///
+/// 内核不发 HTTP、不睡眠、不碰磁盘：等待/超时由壳侧 Condvar 或注入 `now_ms` 完成，
+/// 因此可在 wasm32 与原生端共用，且无 tokio/rusqlite/`std::time` 阻塞依赖。
+#[derive(Debug, Default)]
+pub struct SessionKernel {
+    epoch: SessionEpoch,
+    coordinator: RefreshCoordinator,
+    /// 当前持有 leader 所有权的轮次 id；0 表示无主。
+    leader_id: AtomicU64,
+}
+
+impl SessionKernel {
+    /// 用指定续期策略创建会话内核。
+    #[must_use]
+    pub fn new(policy: RefreshPolicy) -> Self {
+        Self {
+            epoch: SessionEpoch::new(),
+            coordinator: RefreshCoordinator::new(policy),
+            leader_id: AtomicU64::new(0),
+        }
+    }
+
+    /// 当前会话代数。
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch.current()
+    }
+
+    /// 会话代数 +1，返回新值。
+    pub fn advance_epoch(&self) -> u64 {
+        self.epoch.advance()
+    }
+
+    /// 入场时捕获的代数是否仍有效。
+    #[must_use]
+    pub fn epoch_is_current(&self, epoch: u64) -> bool {
+        self.epoch.is_current(epoch)
+    }
+
+    /// 会话变更入口的纯状态转换：代数 +1，并按变更类型中止在途续期。
+    ///
+    /// 壳侧必须在同一把串行锁内随后落地内存/DB 副作用（登录写凭证、登出清库等），
+    /// 保证"代数推进 + 续期中止 + 凭证提交"对并发写回线性化。返回的
+    /// [`SessionChangeReceipt`] 携带被中止的续期结果，壳侧可据此唤醒等待中的 follower。
+    pub fn begin_session_change(&self, mutation: &SessionMutation) -> SessionChangeReceipt {
+        let new_epoch = self.epoch.advance();
+        let aborted = self.abort_active(RefreshOutcome::Unavailable {
+            reason: mutation.abort_reason().to_owned(),
+        });
+        SessionChangeReceipt {
+            new_epoch,
+            aborted_refresh: aborted,
+        }
+    }
+
+    /// 进入一轮续期：无进行中轮次时成为 [`RefreshTicket::Leader`] 并登记所有权，
+    /// 否则成为 [`RefreshTicket::Follower`] 复用同一轮。
+    pub fn begin_refresh(&self, now_ms: i64) -> RefreshTicket {
+        let ticket = self.coordinator.begin(now_ms);
+        if let RefreshTicket::Leader(id) = ticket {
+            self.leader_id.store(id, Ordering::SeqCst);
+        }
+        ticket
+    }
+
+    /// follower 取本轮结果；未完成、票过期或轮次已切换时返回 `None`。
+    #[must_use]
+    pub fn join(&self, ticket: &RefreshTicket) -> Option<RefreshOutcome> {
+        self.coordinator.join(ticket)
+    }
+
+    /// 是否有正在进行（尚未 complete）的刷新轮次。
+    #[must_use]
+    pub fn in_flight(&self) -> bool {
+        self.coordinator.in_flight()
+    }
+
+    /// 轮换响应丢失时的重试决策（委托给 [`RefreshCoordinator::should_retry_rotated`]）。
+    #[must_use]
+    pub fn should_retry_rotated(&self, attempt: u32) -> RotatedRetry {
+        self.coordinator.should_retry_rotated(attempt)
+    }
+
+    /// 当前 leader 所有权轮次 id；无主时为 `None`。
+    #[must_use]
+    pub fn leader_id(&self) -> Option<u64> {
+        match self.leader_id.load(Ordering::SeqCst) {
+            0 => None,
+            id => Some(id),
+        }
+    }
+
+    /// 指定轮次是否仍持有 leader 所有权（写回围栏与 guard drop 共用）。
+    #[must_use]
+    pub fn is_leader_owner(&self, id: u64) -> bool {
+        id != 0 && self.leader_id.load(Ordering::SeqCst) == id
+    }
+
+    /// leader 完成刷新：先校验所有权，再登记结果并释放所有权。
+    ///
+    /// 非当前 owner、过期或重复完成返回 `None`，不覆盖已有结果。
+    pub fn complete_leader(&self, id: u64, outcome: RefreshOutcome) -> Option<RefreshOutcome> {
+        if !self.is_leader_owner(id) {
+            return None;
+        }
+        let completed = self
+            .coordinator
+            .complete(RefreshTicket::Leader(id), outcome);
+        if completed.is_some() {
+            self.leader_id.store(0, Ordering::SeqCst);
+        }
+        completed
+    }
+
+    /// 强制结束当前 Active 轮次（leader panic / 登出中止 / 租约超时）并释放所有权。
+    ///
+    /// 无 Active 轮次时返回 `None`（幂等收敛）。
+    pub fn abort_active(&self, outcome: RefreshOutcome) -> Option<RefreshOutcome> {
+        let aborted = self.coordinator.abort_active(outcome);
+        if aborted.is_some() {
+            self.leader_id.store(0, Ordering::SeqCst);
+        }
+        aborted
+    }
+
+    /// 旧 leader guard 迟到 drop：仅当本 guard 仍持有该 id 所有权时才释放，
+    /// 绝不能误中止已接管的 Leader(2)。
+    pub fn abort_leader(&self, id: u64, outcome: RefreshOutcome) -> Option<RefreshOutcome> {
+        if !self.is_leader_owner(id) {
+            return None;
+        }
+        self.abort_active(outcome)
+    }
+
+    /// follower 等待超时后的租约回收：当前 Active 轮次入场超过 `lease_ms` 时收敛为
+    /// `Unavailable`、释放所有权与单飞槽；未超时或无 Active 轮次时返回 `None`。
+    pub fn expire_active(&self, now_ms: i64, lease_ms: i64) -> Option<RefreshOutcome> {
+        let expired = self.coordinator.expire_active(now_ms, lease_ms);
+        if expired.is_some() {
+            self.leader_id.store(0, Ordering::SeqCst);
+        }
+        expired
+    }
+
+    /// leader 写回内存前的双围栏：会话代数未变且仍持有 leader 所有权才放行。
+    ///
+    /// 任一围栏失败返回 [`RefreshWritebackReject`]，壳侧不得写回凭证或触发清会话。
+    pub fn check_writeback(&self, id: u64, epoch: u64) -> Result<(), RefreshWritebackReject> {
+        if !self.epoch.is_current(epoch) {
+            return Err(RefreshWritebackReject::EpochChanged);
+        }
+        if !self.is_leader_owner(id) {
+            return Err(RefreshWritebackReject::LeaderStale);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,5 +1171,214 @@ mod tests {
         assert!(!coordinator.in_flight());
         // 无 Active 轮次时返回 None。
         assert!(coordinator.expire_active(27_000, 25_000).is_none());
+    }
+
+    #[test]
+    fn session_mutation_abort_reasons_are_stable_and_token_free() {
+        let login = SessionMutation::Login {
+            access: "a".to_owned(),
+            refresh: None,
+            expires_at_ms: None,
+            user_id: None,
+        };
+        assert_eq!(login.abort_reason(), "新会话登录成功，旧续期中止");
+        assert_eq!(
+            SessionMutation::InjectAccess {
+                access: "a".to_owned()
+            }
+            .abort_reason(),
+            "access token 被注入/替换，旧续期中止"
+        );
+        assert_eq!(
+            SessionMutation::ClearAccess.abort_reason(),
+            "access token 被清除，旧续期中止"
+        );
+        assert_eq!(SessionMutation::Logout.abort_reason(), "已登出，续期中止");
+    }
+
+    #[test]
+    fn session_epoch_advances_monotonically_and_fences() {
+        let epoch = SessionEpoch::new();
+        assert_eq!(epoch.current(), 0);
+        assert!(epoch.is_current(0));
+        assert_eq!(epoch.advance(), 1);
+        assert_eq!(epoch.advance(), 2);
+        assert!(epoch.is_current(2));
+        assert!(!epoch.is_current(1));
+    }
+
+    #[test]
+    fn session_kernel_begin_change_advances_epoch_and_aborts_active() {
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        let leader = kernel.begin_refresh(1_000);
+        assert!(matches!(leader, RefreshTicket::Leader(1)));
+        assert!(kernel.in_flight());
+
+        let receipt = kernel.begin_session_change(&SessionMutation::Logout);
+        assert_eq!(receipt.new_epoch, 1);
+        assert!(matches!(
+            receipt.aborted_refresh,
+            Some(RefreshOutcome::Unavailable { .. })
+        ));
+        assert!(!kernel.in_flight(), "会话变更必须中止在途续期并释放单飞槽");
+        assert_eq!(kernel.leader_id(), None);
+        assert!(!kernel.epoch_is_current(0), "旧 epoch 必须失效");
+    }
+
+    #[test]
+    fn session_kernel_single_flight_owner_shares_result() {
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        let leader = kernel.begin_refresh(1_000);
+        assert!(matches!(leader, RefreshTicket::Leader(1)));
+        assert_eq!(kernel.leader_id(), Some(1));
+        let follower = kernel.begin_refresh(1_001);
+        assert!(matches!(follower, RefreshTicket::Follower(1)));
+
+        let outcome = RefreshOutcome::Refreshed {
+            access_token: "a-new".to_owned(),
+            refresh_token: "r-new".to_owned(),
+            expires_at_ms: 2_000,
+        };
+        assert_eq!(
+            kernel.complete_leader(1, outcome.clone()),
+            Some(outcome.clone())
+        );
+        assert_eq!(kernel.leader_id(), None);
+        assert_eq!(kernel.join(&follower), Some(outcome));
+    }
+
+    #[test]
+    fn session_kernel_complete_leader_rejects_stale_owner() {
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        let leader = kernel.begin_refresh(0);
+        assert!(matches!(leader, RefreshTicket::Leader(1)));
+
+        let outcome = RefreshOutcome::Unavailable {
+            reason: "x".to_owned(),
+        };
+        // 非当前 owner（过期 id）不得 complete。
+        assert_eq!(kernel.complete_leader(999, outcome.clone()), None);
+        assert_eq!(kernel.leader_id(), Some(1), "被拒 complete 不得清所有权");
+        assert!(kernel.in_flight());
+
+        assert_eq!(
+            kernel.complete_leader(1, outcome),
+            Some(RefreshOutcome::Unavailable {
+                reason: "x".to_owned(),
+            })
+        );
+        assert_eq!(kernel.leader_id(), None);
+    }
+
+    #[test]
+    fn session_kernel_abort_leader_id_fence_keeps_new_leader() {
+        // 迁移自 FFI issue #653 问题6：旧 leader guard 迟到 drop 不得误中止新 Leader(2)。
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        let id1 = kernel.begin_refresh(1_000);
+        assert!(matches!(id1, RefreshTicket::Leader(1)));
+
+        // Leader(1) 被 follower 租约超时回收。
+        assert!(kernel.expire_active(26_000, 25_000).is_some());
+        assert_eq!(kernel.leader_id(), None);
+
+        // Leader(2) 接管。
+        let id2 = kernel.begin_refresh(27_000);
+        assert!(matches!(id2, RefreshTicket::Leader(2)));
+        assert_eq!(kernel.leader_id(), Some(2));
+
+        // 旧 Leader(1) 的迟到 abort 必须被 id 围栏拒绝。
+        let stale = kernel.abort_leader(
+            1,
+            RefreshOutcome::Unavailable {
+                reason: "late".to_owned(),
+            },
+        );
+        assert_eq!(stale, None);
+        assert!(kernel.in_flight(), "旧 leader 不得中止已接管的 Leader(2)");
+        assert_eq!(kernel.leader_id(), Some(2));
+
+        // 当前 leader 自己 abort 正常释放。
+        let current = kernel.abort_leader(
+            2,
+            RefreshOutcome::Unavailable {
+                reason: "self".to_owned(),
+            },
+        );
+        assert!(current.is_some());
+        assert!(!kernel.in_flight());
+        assert_eq!(kernel.leader_id(), None);
+    }
+
+    #[test]
+    fn session_kernel_expire_active_clears_owner_only_after_lease() {
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        kernel.begin_refresh(1_000);
+        assert_eq!(kernel.leader_id(), Some(1));
+
+        assert_eq!(kernel.expire_active(1_500, 25_000), None);
+        assert_eq!(kernel.leader_id(), Some(1));
+        assert!(kernel.in_flight());
+
+        let expired = kernel.expire_active(26_000, 25_000);
+        assert!(matches!(expired, Some(RefreshOutcome::Unavailable { .. })));
+        assert_eq!(kernel.leader_id(), None);
+        assert!(!kernel.in_flight());
+    }
+
+    #[test]
+    fn session_kernel_check_writeback_fences_epoch_and_owner() {
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        let leader = kernel.begin_refresh(0);
+        let id = match leader {
+            RefreshTicket::Leader(id) => id,
+            other => panic!("期望 Leader，实际 {other:?}"),
+        };
+        let epoch = kernel.epoch();
+
+        // 正常：epoch 未变且 owner 匹配。
+        assert_eq!(kernel.check_writeback(id, epoch), Ok(()));
+
+        // epoch 推进（登录/登出/注入/清除）后旧写回被拒。
+        kernel.advance_epoch();
+        assert_eq!(
+            kernel.check_writeback(id, epoch),
+            Err(RefreshWritebackReject::EpochChanged)
+        );
+
+        // 新内核：owner 失配（过期/被接管）被拒。
+        let other = SessionKernel::new(RefreshPolicy::default());
+        other.begin_refresh(0);
+        assert_eq!(
+            other.check_writeback(999, other.epoch()),
+            Err(RefreshWritebackReject::LeaderStale)
+        );
+
+        // abort 释放所有权后，旧 leader 写回同样被拒（不得清空新会话）。
+        other.abort_active(RefreshOutcome::Unavailable {
+            reason: "abort".to_owned(),
+        });
+        assert_eq!(
+            other.check_writeback(1, other.epoch()),
+            Err(RefreshWritebackReject::LeaderStale)
+        );
+    }
+
+    #[test]
+    fn session_kernel_writeback_happy_path_then_complete() {
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        let id = match kernel.begin_refresh(0) {
+            RefreshTicket::Leader(id) => id,
+            other => panic!("期望 Leader，实际 {other:?}"),
+        };
+        let epoch = kernel.epoch();
+        assert_eq!(kernel.check_writeback(id, epoch), Ok(()));
+
+        let outcome = RefreshOutcome::Refreshed {
+            access_token: "a".to_owned(),
+            refresh_token: "r".to_owned(),
+            expires_at_ms: 1,
+        };
+        assert!(kernel.complete_leader(id, outcome).is_some());
+        assert_eq!(kernel.leader_id(), None);
     }
 }

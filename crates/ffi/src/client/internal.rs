@@ -1,7 +1,7 @@
 //! 不进 uniffi 绑定的内部动作：HTTP、凭据、队列状态、发送与缓存读取。
 
-use super::refresh::SessionMutation;
 use super::*;
+use wxlike_client_core::refresh_kernel::SessionMutation;
 
 /// 不进绑定的内部动作：拼 HTTP、读凭据、写队列状态。
 impl WxlikeClient {

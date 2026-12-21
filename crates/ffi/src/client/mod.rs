@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -36,7 +36,7 @@ mod internal;
 mod mappers;
 mod panic_guard;
 mod pump;
-mod refresh;
+mod session_refresh;
 // 客户端直连混元翻译（第二轮）：薄封装 wxlike-translation，不碰 client/commerce.rs。
 // pub(crate) 以便 crate 根 lib.rs 经 `pub use client::translation::*` 再导出给集成测试/Kotlin。
 pub(crate) mod translation;
@@ -102,13 +102,10 @@ pub struct WxlikeClient {
     pub(super) sinks: Arc<crate::core_handle::Sinks>,
     /// 实时长连接会话（`start_realtime` 之后存在；Drop/`stop_realtime` 停止）。
     pub(super) realtime: Mutex<Option<realtime::RealtimeSession>>,
-    /// 401 续期单飞状态机（共享内核 `wxlike_client_core::refresh_kernel`）。
-    pub(crate) refresh: refresh::RefreshFlight,
-    /// 会话代数：每次会话变更（登录/重登、set_token、clear_token、登出）单调 +1。
-    ///
-    /// 在途续期 leader 入场时捕获当前代数，写回内存前复核；若期间发生任何会话变更
-    /// （代数已变），丢弃续期结果，防止旧 refresh/access 被写回造成"登出复活/旧票覆盖新会话"。
-    pub(super) session_epoch: AtomicU64,
+    /// 401 续期薄适配：内核状态机 `wxlike_client_core::refresh_kernel::SessionKernel`
+    /// （单飞/leader 所有权/会话代数）+ FFI 侧 gate/Condvar；会话代数经
+    /// [`WxlikeClient::session_epoch`] 读取，不再在客户端结构上单独持有 AtomicU64。
+    pub(crate) refresh: session_refresh::RefreshFlight,
 }
 
 impl Drop for WxlikeClient {

@@ -1,4 +1,12 @@
-//! 401 续期：单飞状态机与令牌轮换统一在共享内核，FFI 只做 HTTP 与内存回灌。
+//! FFI 薄适配层：401 续期的 HTTP 发送、内存/DB 落盘与 Condvar 等待。
+//!
+//! 单飞协调、leader 所有权、会话代数（epoch）、会话变更状态转换与失败清理全部下沉到
+//! 共享内核 [`wxlike_client_core::refresh_kernel`]（纯状态机，与 HTTP/磁盘/时钟解耦）。
+//! 本文件只保留：
+//! - 发 `POST /api/sessions/refresh`（[`WxlikeClient::perform_refresh`]）；
+//! - 把内核结果回灌内存槽 / 清会话（[`WxlikeClient::apply_refresh_outcome`]）；
+//! - 用 Condvar 把内核同步 `join` 包成 follower 等待（[`WxlikeClient::wait_refresh`]）；
+//! - 会话变更的内存/DB 副作用（[`WxlikeClient::commit_session_change`]）。
 //!
 //! 语义与 Android `SessionRefreshCoordinator` 对齐：
 //! - 并发调用只有一个 leader 真正打 `POST /api/sessions/refresh`，其余跟随者等同一结果；
@@ -10,8 +18,8 @@ use std::sync::Condvar;
 use std::time::{Duration, Instant};
 
 use wxlike_client_core::refresh_kernel::{
-    decide_refresh, rotate_tokens, RefreshCoordinator, RefreshOutcome, RefreshPolicy, RefreshReply,
-    RefreshTicket, RotatedCredential, RotatedRetry,
+    decide_refresh, rotate_tokens, RefreshOutcome, RefreshPolicy, RefreshReply, RefreshTicket,
+    RotatedCredential, RotatedRetry, SessionChangeReceipt, SessionKernel, SessionMutation,
 };
 
 use super::panic_guard::catch_result;
@@ -23,138 +31,93 @@ const REFRESH_WAIT: Duration = Duration::from_secs(25);
 /// leader 租约上限（毫秒）：follower 等待超时后据此回收卡死的 Active 槽。
 const REFRESH_WAIT_MS: i64 = 25_000;
 
-/// 会话变更动作：所有会改变"当前登录会话"的入口（密码/注册、短信 verify、QR exchange、
-/// 壳侧 token 注入/清除、登出）统一收敛到 [`WxlikeClient::commit_session_change`]，
-/// 在同一把 `refresh.gate` 临界区内原子完成 epoch 递增、在途 refresh 中止与凭证写入/清理。
-///
-/// 各变体严格保留既有字段语义（access/refresh/expires/my_id/online）：
-/// - [`SessionMutation::Login`]：登录/重登成功，写 access/refresh/expires/my_id 并置在线；
-/// - [`SessionMutation::InjectAccess`]：`set_token` 仅覆盖 access，不动 refresh/expires/my_id/online；
-/// - [`SessionMutation::ClearAccess`]：`clear_token` 清 access/refresh/expires 并置离线，审慎保留 my_id；
-/// - [`SessionMutation::Logout`]：登出，清 access/refresh/expires/my_id 并置离线。
-pub(super) enum SessionMutation {
-    /// 登录/重登（密码/注册、短信 verify、QR exchange 成功提交后）。
-    Login {
-        /// 新 access token（已校验非空/无 CR/LF）。
-        access: String,
-        /// 新 refresh token；服务端未签发时为 `None`。
-        refresh: Option<String>,
-        /// access 过期时间（毫秒）；未知为 `None`。
-        expires_at_ms: Option<i64>,
-        /// 用户 id；短信/QR 可能不回传，`None` 表示不动 my_id 内存槽。
-        user_id: Option<String>,
-    },
-    /// 壳侧注入 access token（`set_token`）：只写 access 槽。
-    InjectAccess {
-        /// 注入的 access token。
-        access: String,
-    },
-    /// 清除 access（`clear_token`）：同时中止在途 refresh、清 refresh/expires/online。
-    ClearAccess,
-    /// 登出（`logout`）：清 access/refresh/expires/my_id 并置离线。
-    Logout,
-}
+/// 会话变更动作 [`SessionMutation`] 与中止原因文案统一定义在共享内核
+/// `wxlike_client_core::refresh_kernel`（纯状态机）；FFI 只在
+/// [`WxlikeClient::commit_session_change`] 中落地内存/DB 副作用。
 
-impl SessionMutation {
-    /// 中止在途 refresh 时使用的原因文案（供 follower 诊断，不含任何令牌）。
-    fn abort_reason(&self) -> &'static str {
-        match self {
-            SessionMutation::Login { .. } => "新会话登录成功，旧续期中止",
-            SessionMutation::InjectAccess { .. } => "access token 被注入/替换，旧续期中止",
-            SessionMutation::ClearAccess => "access token 被清除，旧续期中止",
-            SessionMutation::Logout => "已登出，续期中止",
-        }
-    }
-}
-
-/// 续期单飞协调器：共享内核状态机 + 本端 Condvar 等待。
+/// 续期单飞的 FFI 薄适配：内核状态机 + 本端 Condvar 等待与串行锁。
 pub(crate) struct RefreshFlight {
-    coordinator: RefreshCoordinator,
+    /// 纯状态机内核（单飞协调 + 会话代数 + leader 所有权）。
+    kernel: SessionKernel,
+    /// FFI 侧串行锁：保护内存凭证槽、SQLite/发件箱提交与 Condvar 等待。
     gate: Mutex<()>,
+    /// leader 完成/中止时唤醒等待中的 follower。
     done: Condvar,
-    /// FFI 层当前持有所有权的 leader 轮次 id。
-    ///
-    /// 内核 `RefreshCoordinator` 自身按 Active id 围栏 `complete`，但 FFI 层
-    /// 写回内存（`apply_refresh_outcome`）发生在 `complete` 之前；这里在同一把
-    /// `gate` 下额外登记所有权，使过期/被接管的旧 leader 无法覆写或清空新会话，
-    /// 也让 `LeaderFlightGuard::drop` 能按 id 精确释放自己的轮次（issue #653 问题6）。
-    active_leader_id: std::sync::atomic::AtomicU64,
 }
 
 impl RefreshFlight {
+    /// 创建薄适配：默认续期策略 + 一把串行锁 + 一个条件变量。
     pub(crate) fn new() -> Self {
         Self {
-            coordinator: RefreshCoordinator::new(RefreshPolicy::default()),
+            kernel: SessionKernel::new(RefreshPolicy::default()),
             gate: Mutex::new(()),
             done: Condvar::new(),
-            active_leader_id: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
-    /// 当前 leader 轮次 id；0 为无主。所有调用方都已在 `gate` 临界区内，
-    /// 用原子存储仅为在 `&self` 方法（Condvar/guard）中保持可变性。
-    fn active_id(&self) -> Option<u64> {
-        let id = self
-            .active_leader_id
-            .load(std::sync::atomic::Ordering::SeqCst);
-        (id != 0).then_some(id)
+    /// 暴露内核状态机（follower 等待、租约回收、重试决策等）。
+    pub(crate) fn kernel(&self) -> &SessionKernel {
+        &self.kernel
     }
 
-    fn set_active(&self, id: Option<u64>) {
-        self.active_leader_id
-            .store(id.unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// 入场：内核 `begin` 与 FFI 所有权登记在同一把 `gate` 下原子完成。
+    /// 入场：内核 `begin_refresh` 原子完成单飞判定与 leader 所有权登记。
     fn begin(&self, now_ms: i64) -> RefreshTicket {
         let _guard = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        let ticket = self.coordinator.begin(now_ms);
-        if let RefreshTicket::Leader(id) = ticket {
-            self.set_active(Some(id));
-        }
-        ticket
+        self.kernel.begin_refresh(now_ms)
     }
 
-    /// 供 logout 临界区持有同一把 `gate`：epoch 推进 + 续期中止 + 凭据内存清空
+    /// 供 logout / 会话变更临界区持有同一把 `gate`：epoch 推进 + 续期中止 + 凭证写入/清理
     /// 必须与 leader 写回（[`WxlikeClient::apply_refresh_outcome`]）互斥。
     pub(crate) fn gate_lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.gate.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 调用方必须已持有 `gate`（logout 临界区 / guard drop 已加锁）。
-    /// 释放当前 Active 轮次并唤醒所有 follower；无 id 围栏，属权威收敛。
+    /// 委托内核释放当前 Active 轮次并唤醒所有 follower；无 id 围栏，属权威收敛。
     pub(crate) fn abort_active_locked(&self, reason: &str) {
-        self.set_active(None);
         let outcome = RefreshOutcome::Unavailable {
             reason: reason.to_string(),
         };
         // abort_active 返回 None 表示当前无 Active 轮次（已 complete/expire），
         // 属幂等收敛而非 IO/DB/加解密错误；Drop/登出路径无法 `?` 传播，故显式 match。
-        match self.coordinator.abort_active(outcome) {
+        match self.kernel.abort_active(outcome) {
             Some(_) => { /* 已释放卡死轮次，下方统一 notify_all */ }
             None => { /* 无 Active 轮次，幂等无操作 */ }
         }
         self.done.notify_all();
     }
 
-    /// 旧 leader guard 迟到 drop：仅当本 guard 仍持有该 id 所有权时才释放，
+    /// 旧 leader guard 迟到 drop：内核按 id 围栏判定，仅当本 guard 仍持有所有权时释放，
     /// 绝不能误中止已接管的 Leader(2)（issue #653 问题6）。
     fn abort_leader(&self, id: u64, reason: &str) {
         let _guard = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.active_id() != Some(id) {
-            return;
+        let outcome = RefreshOutcome::Unavailable {
+            reason: reason.to_string(),
+        };
+        if self.kernel.abort_leader(id, outcome).is_some() {
+            self.done.notify_all();
         }
-        self.abort_active_locked(reason);
     }
 
     /// follower 等待超时后的租约回收；调用方必须已持有 `gate`
-    /// （`wait_refresh` 的 condvar guard）。回收成功时清掉 FFI 所有权登记。
+    /// （`wait_refresh` 的 condvar guard）。回收成功时内核同步清掉 leader 所有权。
     fn expire_active_locked(&self, now_ms: i64, lease_ms: i64) -> Option<RefreshOutcome> {
-        let expired = self.coordinator.expire_active(now_ms, lease_ms);
+        let expired = self.kernel.expire_active(now_ms, lease_ms);
         if expired.is_some() {
-            self.set_active(None);
+            self.done.notify_all();
         }
         expired
+    }
+
+    /// 会话变更临界区入口：内核完成 epoch+1 与在途续期中止，FFI 随后落地内存/DB 副作用。
+    /// 调用方必须已持有 `gate`（见 [`RefreshFlight::gate_lock`]）。
+    pub(crate) fn begin_session_change_locked(
+        &self,
+        change: &SessionMutation,
+    ) -> SessionChangeReceipt {
+        let receipt = self.kernel.begin_session_change(change);
+        self.done.notify_all();
+        receipt
     }
 }
 
@@ -204,7 +167,7 @@ impl WxlikeClient {
                         return Ok(self.map_outcome(outcome));
                     };
                     // 入场时捕获会话代数；写回内存前在 gate 内复核，登出并发时丢弃结果。
-                    let epoch = self.session_epoch.load(Ordering::SeqCst);
+                    let epoch = self.session_epoch();
                     // catch_unwind：perform_refresh 内任何 panic 都转成 Unavailable，
                     // 不允许穿过 FFI 或让单飞槽卡死。
                     let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -263,13 +226,9 @@ impl Drop for LeaderFlightGuard<'_> {
 impl WxlikeClient {
     fn wait_refresh(&self, ticket: &RefreshTicket) -> RefreshOutcome {
         let deadline = Instant::now() + REFRESH_WAIT;
-        let mut guard = self
-            .refresh
-            .gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.refresh.gate_lock();
         loop {
-            if let Some(outcome) = self.refresh.coordinator.join(ticket) {
+            if let Some(outcome) = self.refresh.kernel().join(ticket) {
                 return outcome;
             }
             let now = Instant::now();
@@ -302,27 +261,19 @@ impl WxlikeClient {
             .filter(|token| usable_token(token))
     }
 
-    /// leader 完成本轮：登记结果并唤醒全部 follower（调用方须已写回内存）。
+    /// leader 完成本轮：内核按所有权围栏登记结果，FFI 唤醒全部 follower（调用方须已写回内存）。
     fn publish_leader_outcome(&self, id: u64, outcome: RefreshOutcome) {
-        let _guard = self
-            .refresh
-            .gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // id 围栏：只有当前仍持有该 leader 所有权的轮次才能 complete；
+        let _guard = self.refresh.gate_lock();
+        // 内核 id 围栏：只有当前仍持有该 leader 所有权的轮次才能 complete；
         // 过期 / 被新 leader 接管 / 已被 logout 中止的旧 leader 不得覆盖新轮次状态。
-        if self.refresh.active_id() != Some(id) {
-            return;
+        if self.refresh.kernel().complete_leader(id, outcome).is_some() {
+            self.refresh.done.notify_all();
         }
-        if self
-            .refresh
-            .coordinator
-            .complete(RefreshTicket::Leader(id), outcome)
-            .is_some()
-        {
-            self.refresh.set_active(None);
-        }
-        self.refresh.done.notify_all();
+    }
+
+    /// 当前会话代数（内核 [`SessionKernel`] 持有）；供 connect 回执围栏与测试读取。
+    pub(super) fn session_epoch(&self) -> u64 {
+        self.refresh.kernel().epoch()
     }
 
     /// 把续期结果纯映射成对外返回值（不写内存）；follower 与 leader 共用。
@@ -351,7 +302,7 @@ impl WxlikeClient {
             };
             match reply {
                 RefreshReply::Rotated { reason } => {
-                    match self.refresh.coordinator.should_retry_rotated(attempt) {
+                    match self.refresh.kernel().should_retry_rotated(attempt) {
                         RotatedRetry::Retry { delay_ms } => {
                             attempt = attempt.saturating_add(1);
                             std::thread::sleep(Duration::from_millis(delay_ms));
@@ -387,24 +338,16 @@ impl WxlikeClient {
         outcome: RefreshOutcome,
         epoch: u64,
     ) -> SessionRefreshResult {
-        // 围栏 1（会话代数）：入场后代数已推进说明发生了登录/登出/set_token/clear_token，
-        // 旧续期结果不得写回内存（否则旧 access/refresh 复活，下一个账号可能拿到上一个账号的票）。
-        if self.session_epoch.load(Ordering::SeqCst) != epoch {
+        // 双围栏统一在内核判定：
+        // 1) 会话代数：入场后代数已推进说明发生了登录/登出/set_token/clear_token，
+        //    旧续期结果不得写回内存（否则旧 access/refresh 复活，下一个账号可能拿到上一个账号的票）；
+        // 2) leader 所有权：过期 / 被新 leader 接管的旧轮次不得覆写或清空 Leader(2) 的新会话。
+        if let Err(reject) = self.refresh.kernel().check_writeback(id, epoch) {
             return SessionRefreshResult {
                 refreshed: false,
                 retryable: false,
                 logout_required: false,
-                error: "会话已变更，丢弃过期续期结果".to_string(),
-            };
-        }
-        // 围栏 2（leader 所有权）：过期 / 被新 leader 接管的旧轮次不得覆写或清空
-        // Leader(2) 的新会话；只有当前 active id 匹配的 leader 才允许写回。
-        if self.refresh.active_id() != Some(id) {
-            return SessionRefreshResult {
-                refreshed: false,
-                retryable: false,
-                logout_required: false,
-                error: "续期轮次已过期或被新的 leader 接管，丢弃旧结果".to_string(),
+                error: reject.reason().to_string(),
             };
         }
         if let RefreshOutcome::Refreshed {
@@ -466,11 +409,10 @@ impl WxlikeClient {
     /// gate → send_lock（outbox 清理）、gate → cache/outbox 内部连接锁。发送路径持有
     /// send_lock 时不获取 gate，故 gate→send_lock 不会与发送路径形成死锁环。
     fn commit_session_change_locked(&self, change: &SessionMutation) -> Result<(), WxlikeError> {
-        // 1) 会话代数 +1：在途 refresh leader 写回前会复核 epoch，旧票不得复活/覆盖。
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
-        // 2) 中止在途续期单飞并唤醒 follower（abort_active_locked 内部 notify_all）。
-        self.refresh.abort_active_locked(change.abort_reason());
-        // 3) 凭证写入/清理 + 关联 DB/队列清理：全部在同一临界区内完成，锁外不先写部分 session 字段。
+        // 1) 内核状态转换：会话代数 +1，并按变更类型中止在途续期、唤醒 follower
+        //    （begin_session_change_locked 内部 notify_all）。旧 leader 写回前会复核 epoch/所有权。
+        let _receipt = self.refresh.begin_session_change_locked(change);
+        // 2) 凭证写入/清理 + 关联 DB/队列清理：全部在同一临界区内完成，锁外不先写部分 session 字段。
         match change {
             SessionMutation::Login {
                 access,
@@ -552,7 +494,12 @@ impl WxlikeClient {
 
 #[cfg(test)]
 mod issue653_refresh_fence {
-    //! issue #653 问题6：续期 leader 所有权 / guard / epoch 必须按 id 围栏并持同一把锁。
+    //! issue #653 问题6：FFI 薄适配集成测试。
+    //!
+    //! 纯状态机（单飞/leader 所有权/epoch 围栏/guard id 围栏）已迁移到
+    //! `wxlike_client_core::refresh_kernel` 的单测；本模块只保留需要真实
+    //! `WxlikeClient` 内存槽、SQLite、回环 HTTP 与线程/Condvar 等待的薄集成测试，
+    //! 不重复内核状态机断言。
     use super::*;
 
     fn new_client(tag: &str) -> (tempfile::TempDir, Arc<WxlikeClient>) {
@@ -572,69 +519,24 @@ mod issue653_refresh_fence {
     }
 
     #[test]
-    fn stale_leader_guard_drop_does_not_abort_new_leader() {
-        let flight = RefreshFlight::new();
-        let id1 = leader_id(&flight, 1_000);
-        assert_eq!(id1, 1);
-
-        // Leader(1) 被 follower 租约超时回收（持 gate 调 locked 版本）。
-        {
-            let _g = flight.gate_lock();
-            let expired = flight.expire_active_locked(26_000, REFRESH_WAIT_MS);
-            assert!(expired.is_some(), "超过租约应回收 Active 轮次");
-        }
-        // Leader(2) 接管。
-        let id2 = leader_id(&flight, 27_000);
-        assert_eq!(id2, 2);
-        assert!(flight.coordinator.in_flight());
-
-        // 旧 Leader(1) 的 guard 迟到 drop：不得误中止 Leader(2)。
-        let stale_guard = LeaderFlightGuard {
-            flight: &flight,
-            id: id1,
-            completed: false,
-        };
-        drop(stale_guard);
-
-        assert!(
-            flight.coordinator.in_flight(),
-            "旧 leader guard 不得中止已接管的 Leader(2)"
-        );
-        assert_eq!(flight.active_id(), Some(id2));
-    }
-
-    #[test]
-    fn current_leader_guard_drop_releases_its_own_round() {
-        let flight = RefreshFlight::new();
-        let id = leader_id(&flight, 1_000);
-        assert!(flight.coordinator.in_flight());
-
-        let guard = LeaderFlightGuard {
-            flight: &flight,
-            id,
-            completed: false,
-        };
-        drop(guard);
-
-        assert!(
-            !flight.coordinator.in_flight(),
-            "当前 leader guard drop 应释放自己的轮次"
-        );
-        assert_eq!(flight.active_id(), None);
-    }
-
-    #[test]
     fn stale_leader_outcome_cannot_overwrite_or_clear_new_session() {
         let (_dir, client) = new_client("stale");
-        // 当前所有权属于 Leader(2)。
-        {
-            let _g = client.refresh.gate_lock();
-            client.refresh.set_active(Some(2));
-        }
+        // 模拟当前所有权属于 Leader(2)：先入场 id1，回收后第二轮成为 owner=2。
+        let first = client.refresh.begin(1_000);
+        assert!(matches!(first, RefreshTicket::Leader(1)));
+        client
+            .refresh
+            .kernel()
+            .abort_active(RefreshOutcome::Unavailable {
+                reason: "takeover".to_string(),
+            });
+        let second = client.refresh.begin(2_000);
+        assert!(matches!(second, RefreshTicket::Leader(2)));
+
         client.set_token_memory(Some("new-access-2".to_string()));
         client.set_refresh_token_memory(Some("new-refresh-2".to_string()));
         client.set_expires_at_memory(Some(9_999));
-        let epoch = client.session_epoch.load(Ordering::SeqCst);
+        let epoch = client.session_epoch();
 
         // 旧 Leader(1) 带回 Refreshed（试图覆写）。
         let refreshed = RefreshOutcome::Refreshed {
@@ -673,16 +575,12 @@ mod issue653_refresh_fence {
     #[test]
     fn epoch_advance_rejects_late_leader_writeback() {
         let (_dir, client) = new_client("epoch");
-        let epoch = client.session_epoch.load(Ordering::SeqCst);
-        {
-            let _g = client.refresh.gate_lock();
-            client.refresh.set_active(Some(1));
-        }
+        let epoch = client.session_epoch();
 
         // logout 持同一 gate 推进 epoch、中止续期并清空内存。
         {
             let _g = client.refresh.gate_lock();
-            client.session_epoch.fetch_add(1, Ordering::SeqCst);
+            client.refresh.kernel().advance_epoch();
             client.refresh.abort_active_locked("已登出，续期中止");
             client.set_token_memory(None);
             client.set_refresh_token_memory(None);
@@ -704,17 +602,17 @@ mod issue653_refresh_fence {
     #[test]
     fn current_leader_writeback_updates_memory() {
         let (_dir, client) = new_client("happy");
-        let epoch = client.session_epoch.load(Ordering::SeqCst);
-        {
-            let _g = client.refresh.gate_lock();
-            client.refresh.set_active(Some(7));
-        }
+        let id = match client.refresh.begin(1_000) {
+            RefreshTicket::Leader(id) => id,
+            other => panic!("期望 Leader 票，实际 {other:?}"),
+        };
+        let epoch = client.session_epoch();
         let outcome = RefreshOutcome::Refreshed {
             access_token: "a7".to_string(),
             refresh_token: "r7".to_string(),
             expires_at_ms: 12_345,
         };
-        let result = client.apply_refresh_outcome(7, outcome, epoch);
+        let result = client.apply_refresh_outcome(id, outcome, epoch);
         assert!(
             result.refreshed,
             "当前 leader + 匹配 epoch 的正常写回应放行"
@@ -824,7 +722,7 @@ mod issue653_refresh_fence {
     /// 模拟 leader 已入场、正在发 HTTP：内核 + FFI 所有权置为 Active，返回 (leader id, 入场时 epoch)。
     fn inflight_leader(client: &WxlikeClient, now_ms: i64) -> (u64, u64) {
         let id = leader_id(&client.refresh, now_ms);
-        let epoch = client.session_epoch.load(Ordering::SeqCst);
+        let epoch = client.session_epoch();
         (id, epoch)
     }
 
@@ -875,7 +773,7 @@ mod issue653_refresh_fence {
         client
             .set_token("new-injected-access".to_string())
             .expect("set_token");
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch + 1);
+        assert_eq!(client.session_epoch(), epoch + 1);
 
         // 旧 leader 写回被拒；set_token 既有语义：只覆盖 access，不动 refresh/expires/my_id。
         assert_stale_refresh_rejected(&client, id, epoch, "new-injected-access", "cur-refresh");
@@ -891,7 +789,7 @@ mod issue653_refresh_fence {
         let (id, epoch) = inflight_leader(&client, 1_000);
 
         client.clear_token().expect("clear_token");
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch + 1);
+        assert_eq!(client.session_epoch(), epoch + 1);
         assert_eq!(client.token(), None);
         assert_eq!(
             client.session_refresh_token(),
@@ -949,7 +847,7 @@ mod issue653_refresh_fence {
                 user_id: Some("new-user".to_string()),
             })
             .expect("login commit");
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch + 1);
+        assert_eq!(client.session_epoch(), epoch + 1);
 
         assert_stale_refresh_rejected(&client, id, epoch, "new-access", "new-refresh");
         assert_eq!(client.session_expires_at(), Some(9_999));
@@ -1026,7 +924,7 @@ mod issue653_refresh_fence {
 
         // 登出：epoch+1、中止在途 refresh、清空全部凭证与 my_id。
         client.logout().expect("logout");
-        let after_logout = client.session_epoch.load(Ordering::SeqCst);
+        let after_logout = client.session_epoch();
         assert_eq!(after_logout, old_epoch + 1);
         assert_eq!(client.token(), None);
         assert_eq!(client.session_refresh_token(), None);
@@ -1036,7 +934,7 @@ mod issue653_refresh_fence {
 
         // 重登：再 +1，建立全新会话。
         seed_session(&client, "a2", "r2", 2_000, "u2");
-        let after_relogin = client.session_epoch.load(Ordering::SeqCst);
+        let after_relogin = client.session_epoch();
         assert_eq!(after_relogin, after_logout + 1);
 
         // 旧 leader（登出前捕获的 epoch）迟到写回必须被拒，不得复活旧会话。
@@ -1063,11 +961,11 @@ mod issue653_refresh_fence {
     #[test]
     fn all_session_entries_advance_epoch_monotonically() {
         let (_dir, client) = new_client("epoch-mono");
-        let mut epoch = client.session_epoch.load(Ordering::SeqCst);
+        let mut epoch = client.session_epoch();
 
         client.set_token("t1".to_string()).expect("set_token");
         epoch += 1;
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch);
+        assert_eq!(client.session_epoch(), epoch);
 
         client
             .commit_session_change(SessionMutation::Login {
@@ -1078,15 +976,15 @@ mod issue653_refresh_fence {
             })
             .expect("login");
         epoch += 1;
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch);
+        assert_eq!(client.session_epoch(), epoch);
 
         client.clear_token().expect("clear_token");
         epoch += 1;
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch);
+        assert_eq!(client.session_epoch(), epoch);
 
         client.logout().expect("logout");
         epoch += 1;
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch);
+        assert_eq!(client.session_epoch(), epoch);
 
         // 登出后再登录，代数继续单调递增。
         client
@@ -1098,7 +996,7 @@ mod issue653_refresh_fence {
             })
             .expect("login2");
         epoch += 1;
-        assert_eq!(client.session_epoch.load(Ordering::SeqCst), epoch);
+        assert_eq!(client.session_epoch(), epoch);
     }
 
     #[test]
@@ -1131,10 +1029,7 @@ mod issue653_refresh_fence {
             "follower 应收到 abort 的 Unavailable，实际 {outcome:?}"
         );
         handle.join().expect("follower 线程正常结束");
-        assert!(
-            !client.refresh.coordinator.in_flight(),
-            "abort 后单飞槽应释放"
-        );
+        assert!(!client.refresh.kernel().in_flight(), "abort 后单飞槽应释放");
     }
 
     #[test]

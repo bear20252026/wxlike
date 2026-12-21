@@ -3,8 +3,8 @@
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
 use super::panic_guard::{catch_or, catch_result};
-use super::refresh::SessionMutation;
 use super::*;
+use wxlike_client_core::refresh_kernel::SessionMutation;
 
 /// 仅当字符串 trim 后非空时，把它作为 JSON 字符串字段写入 body；空串/纯空白跳过。
 /// 集中各登录/扫码方法里重复的 `if !x.trim().is_empty() { body["k"] = ... }`，
@@ -39,7 +39,7 @@ impl WxlikeClient {
             // login/logout/set_token/clear_token（都会 bump epoch），旧回执必须丢弃，
             // 避免在 logout 的 cache.wipe 之后把旧 user_id 写回 DB/内存而复活已登出会话。
             // refresh 写回不 bump epoch，正常续期轮换 access 不会误杀本围栏。
-            let epoch_before = self.session_epoch.load(Ordering::SeqCst);
+            let epoch_before = self.session_epoch();
             match self.executor().run("me.info", &json!({})) {
                 Ok(me) => {
                     let user_id = me["user_id"].as_str().unwrap_or_default().to_string();
@@ -50,9 +50,7 @@ impl WxlikeClient {
                     // 与所有会话变更入口（commit_session_change）互斥：在 gate 内复核
                     // epoch/凭证仍属于本次 connect，再原子提交 my_id 内存 + user_id meta + 在线。
                     let _gate = self.refresh.gate_lock();
-                    if self.session_epoch.load(Ordering::SeqCst) != epoch_before
-                        || self.token().is_none()
-                    {
+                    if self.session_epoch() != epoch_before || self.token().is_none() {
                         return Err(WxlikeError::unauthorized(
                             "connect 期间会话已变更（登录/登出/换 token），丢弃过期 me.info 回执",
                         ));
