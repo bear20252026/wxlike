@@ -337,13 +337,13 @@ async fn assemble_apps(
         commerce_mount::assemble_with_secrets(platform, db_path, secrets)?;
     // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
     let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
-    // G05：content 先建（共享 g05 库 + 平台关系图/媒体闸/收藏撤权端口）；favorites 与
-    // search 复用同一个 Arc<Content>，不各建一份。favorites 建好后晚绑定到 content 的
-    // 撤权端口（Content↔Favorites 构造期环，见 content_mount::FavoritesRevoke）。
-    let content_asm = content_mount::assemble(platform, db_path, media_service.clone())?;
+    // G05：content 先建（显式内存装配，无 g05.db 侧车 + 平台关系图/媒体闸/收藏撤权端口）；
+    // favorites 与 search 复用同一个 Arc<Content>，不各建一份。favorites 建好后晚绑定到
+    // content 的撤权端口（Content↔Favorites 构造期环，见 content_mount::FavoritesRevoke）。
+    // 生产原生 PG action 分发割接未完成前，默认栈不写 g05.db（见 parity-matrix §9）。
+    let content_asm = content_mount::assemble(platform, media_service.clone())?;
     let (favorites_app, favorites) = favorites_mount::assemble(
         platform,
-        content_asm.shared_db.as_deref(),
         content_asm.content.clone(),
         media_service.clone(),
         message_store.clone(),

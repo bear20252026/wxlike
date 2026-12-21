@@ -8,12 +8,12 @@
 //! `FavoritesMediaAuthority`，复用组合根同一个 `Arc<MediaService>`，提供本人图片归属与
 //! **真实字节大小**（表情包 5MiB 上限）。
 //!
-//! 持久化：与 content 共用同一个 G05 SQLite 文件（`shared_db`），使内容删帖事务能经
-//! `revoke_object_on_conn` 在同一连接上撤对象收藏。content 装配失败时组合根 `?` 中止启动，
-//! 不会走到本 mount（不再有"content 降级内存、favorites 跟着内存"的静默路径）。
-//! 读接口（收藏列表/笔记）由域内按 actor 过滤，不返回他人收藏。
+//! 持久化（#682 PR2.4）：**不再使用 g05.db 侧车文件**。默认 SQLite/测试栈下收藏域走
+//! 显式内存实现（`Favorites::in_memory`，媒体/对象/消息权威端口仍真实注入），启动时由
+//! content mount 打印非持久化告警；生产原生 PG（`PgFavoritesStore` + action 分发）割接
+//! 尚未完成，缺口见 parity-matrix §9，不伪造全量 PG。读接口（收藏列表/笔记）由域内按
+//! actor 过滤，不返回他人收藏。
 
-use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -160,14 +160,13 @@ fn parse_message_id_hex(value: &str) -> Option<wxlike_core::MsgId> {
     Some(id)
 }
 
-/// 装配收藏域路由。`shared_db` 为 content/favorites 共用的持久化文件；生产组合根在
-/// content 成功落盘后总传 `Some`（content 装配失败会先 `?` 中止，不会走到这里）。
-/// `None` 仅用于独立/测试装配（favorites 自身内存库）。`message_store` 为 core 消息仓库，
-/// 供消息收藏权威端口回查（#654 HIGH 8）。返回路由与 `Arc<Favorites>`（供组合根
-/// 晚绑定到 content 的撤权端口）。
+/// 装配收藏域路由。默认 SQLite/测试栈使用显式内存收藏库（**不写 g05.db**）；
+/// `message_store` 为 core 消息仓库，供消息收藏权威端口回查（#654 HIGH 8）。
+/// 返回路由与 `Arc<Favorites>`（供组合根晚绑定到 content 的撤权端口）。
+///
+/// 生产 PG 装配（`PgFavoritesStore` + favorites action 分发）尚未接线，见 parity-matrix §9。
 pub(crate) fn assemble(
     platform: &PlatformState,
-    shared_db: Option<&FsPath>,
     content: Arc<Content>,
     media: Arc<MediaService>,
     message_store: Arc<Store>,
@@ -179,17 +178,10 @@ pub(crate) fn assemble(
         store: message_store,
     });
 
-    let favorites = {
-        let fav = match shared_db {
-            Some(path) => {
-                let path_str = path.to_string_lossy();
-                Favorites::open(Some(path_str.as_ref()), media_auth, object_auth)?
-            }
-            None => Favorites::open(None, media_auth, object_auth)?,
-        };
-        // 注入真实消息权威；未注入时 Favorites 默认 DenyMessage（fail-closed）。
-        Arc::new(fav.with_message_authority(message_auth))
-    };
+    // 显式内存实现（不打开任何 SQLite 文件）；媒体/对象/消息权威端口均真实注入。
+    let favorites = Arc::new(
+        Favorites::in_memory(media_auth, object_auth)?.with_message_authority(message_auth),
+    );
 
     let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     let state = FavoritesState {
