@@ -3681,6 +3681,7 @@ dependencies = [
  "vodozemac",
  "wxlike-limits",
  "wxlike-types",
+ "wxlike-wire",
 ]
 
 [[package]]
@@ -3901,6 +3902,18 @@ dependencies = [
  "ureq",
  "wxlike-api",
  "wxlike-core",
+]
+
+[[package]]
+name = "wxlike-wire"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "wxlike-types",
 ]
 
 [[package]]
