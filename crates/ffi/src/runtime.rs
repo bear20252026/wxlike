@@ -94,9 +94,8 @@ mod tests {
         runtime_handle.spawn(async move {
             let _ = tx.send(42u32);
         });
-        let value = runtime_handle
-            .block_on(async { rx.await.expect("spawned task 必须回传结果") })
-            .expect("block_on 不应失败");
+        let value =
+            runtime_handle.block_on(async { rx.await.expect("spawned task 必须回传结果") });
         assert_eq!(value, 42);
     }
 
