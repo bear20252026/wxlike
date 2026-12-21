@@ -24,9 +24,12 @@ const VIDEO_ACTIONS = {
 // 视频/直播路由表：只覆盖控制面。
 //
 // `features/video/api.ts` 的控制面调用经此映射到 video.*/live.* action；桥透传
-// 服务端形状，feed 的行映射（mapFeedRow）仍留在 api.ts。播放面（play.mp4/
-// playlist.m3u8/thumb.png/分片）服务端按设计匿名，不在 CORE_ONLY 拒绝面里；
-// 上传（POST /api/video）无流式提供者，归入 BLOCKED_WALLET_PREFIXES 显式阻塞。
+// 服务端形状，feed 的行映射（mapFeedRow）仍留在 api.ts。其中视频信息流已迁到
+// content 动作面 channel.feed（pattern 为 /api/v1/content/actions/channel.feed，
+// action 字段仍是桥 id video.feed）；meta/stats/view 与 live.* 仍走留存的
+// /api/video/*、/api/live/* 控制面（crates/video、crates/platform live，无 action 面）。
+// 播放面（play.mp4/playlist.m3u8/thumb.png/分片）服务端按设计匿名，不在 CORE_ONLY
+// 拒绝面里；上传（POST /api/video）无流式提供者，归入 BLOCKED_WALLET_PREFIXES 显式阻塞。
 // ---------------------------------------------------------------------------
 
 
@@ -50,15 +53,16 @@ export const VIDEO_ROUTES: readonly WalletRoute[] = [
     toParams: (match, body) => ({ video_id: match.params.id, viewer: body.viewer, watched_ms: body.watched_ms }),
   },
   {
-    method: "GET",
-    pattern: "/api/videos/feed",
+    // 旧 platform 视频信息流出口（/api/videos/feed，PR2.4 删除）迁到 content 动作面
+    // channel.feed（POST，参数在 body）。桥 IPC action 仍为 video.feed（video_router 臂），
+    // Rust 适配层 act_video_feed 把它映射到 POST /api/v1/content/actions/channel.feed。
+    method: "POST",
+    pattern: "/api/v1/content/actions/channel.feed",
     action: VIDEO_ACTIONS.feed,
-    toParams: ({ query }) => {
-      const params: Json = { mode: query.get("mode") ?? "hot" };
-      const cursor = query.get("cursor");
-      const limit = query.get("limit");
-      if (cursor !== null) params.cursor = cursor;
-      if (limit !== null) params.limit = Number(limit);
+    toParams: (_m, body) => {
+      const params: Json = { mode: body.mode ?? "hot" };
+      if (body.cursor !== undefined && body.cursor !== null) params.cursor = body.cursor;
+      if (body.limit !== undefined && body.limit !== null) params.limit = Number(body.limit);
       return params;
     },
   },

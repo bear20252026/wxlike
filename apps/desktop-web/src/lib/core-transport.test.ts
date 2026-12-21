@@ -500,10 +500,10 @@ describe("视频域 — 控制面经核心、播放面匿名、上传阻塞（D6
     expect(fetchCalls).toEqual([]);
   });
 
-  it("feed：查询参数进 params，信封透传", async () => {
+  it("feed：POST /api/v1/content/actions/channel.feed → video.feed，body 进 params", async () => {
     const h = makeCore(() => ok({ items: [], next_cursor: null, has_more: false }));
     installCoreSession(h.core);
-    await request("GET", "/api/videos/feed?mode=follow&limit=5");
+    await request("POST", "/api/v1/content/actions/channel.feed", { body: { mode: "follow", limit: 5 } });
     expect(h.requests[0]?.action_id).toBe("video.feed");
     expect(h.requests[0]?.params).toEqual({ mode: "follow", limit: 5 });
   });
@@ -522,7 +522,7 @@ describe("视频域 — 控制面经核心、播放面匿名、上传阻塞（D6
   });
 
   it("控制面 CORE_ONLY 且有归属；直接打遗留出口被拒", async () => {
-    for (const p of ["/api/video/v1", "/api/video/v1/stats", "/api/videos/feed", "/api/live/ch1"]) {
+    for (const p of ["/api/v1/content/actions/channel.feed", "/api/video/v1", "/api/video/v1/stats", "/api/live/ch1"]) {
       expect(isCoreOnlyPath(p), p).toBe(true);
       expect(isRoutedOrBlocked(p), p).toBe(true);
     }
@@ -560,20 +560,20 @@ describe("视频域 — 控制面经核心、播放面匿名、上传阻塞（D6
 });
 
 describe("内容域 — 控制面经核心、G05 未对齐面阻塞（D6）", () => {
-  it("feed：dispatch moment.feed，信封 {moments} 投影成 {items}", async () => {
+  it("feed：POST /api/v1/content/actions/moment.feed → moment.feed，信封 {moments} 投影成 {items}", async () => {
     const h = makeCore(() => ok({ moments: [{ moment_id: "m1" }], next_cursor: null, has_more: false }));
     installCoreSession(h.core);
-    const body = await request<{ items: unknown[]; next_cursor: number | null }>("GET", "/api/moments/feed?limit=20");
+    const body = await request<{ items: unknown[]; next_cursor: number | null }>("POST", "/api/v1/content/actions/moment.feed", { body: { limit: 20 } });
     expect(body).toEqual({ items: [{ moment_id: "m1" }], next_cursor: null });
     expect(h.requests[0]?.action_id).toBe("moment.feed");
     expect(h.requests[0]?.params).toEqual({ limit: 20 });
     expect(fetchCalls).toEqual([]);
   });
 
-  it("favorites：信封 {favorites} 投影成裸数组", async () => {
-    const h = makeCore(() => ok({ favorites: [{ id: "f1" }], next_cursor: null, has_more: false }));
+  it("favorites：favorite.list 动作回 {items}，投影成裸数组", async () => {
+    const h = makeCore(() => ok({ items: [{ id: "f1" }], next_cursor: null, has_more: false }));
     installCoreSession(h.core);
-    const body = await request<unknown[]>("GET", "/api/favorites");
+    const body = await request<unknown[]>("POST", "/api/v1/favorites/actions/favorite.list", { body: {} });
     expect(body).toEqual([{ id: "f1" }]);
     expect(h.requests[0]?.action_id).toBe("favorite.list");
   });
@@ -581,9 +581,10 @@ describe("内容域 — 控制面经核心、G05 未对齐面阻塞（D6）", ()
   it("detail：评论 reply_to 投影成 reply_to_comment_id", async () => {
     const h = makeCore(() => ok({ moment_id: "m1", comments: [{ comment_id: "c1", author: "a", text: "t", reply_to: "", created_at: 1 }] }));
     installCoreSession(h.core);
-    const body = await request<{ comments: { reply_to_comment_id: string | null }[] }>("GET", "/api/moments/m1");
+    const body = await request<{ comments: { reply_to_comment_id: string | null }[] }>("POST", "/api/v1/content/actions/moment.detail", { body: { moment_id: "m1" } });
     expect(body.comments[0]?.reply_to_comment_id).toBeNull();
     expect(h.requests[0]?.action_id).toBe("moment.detail");
+    expect(h.requests[0]?.params).toEqual({ moment_id: "m1" });
   });
 
   it("媒体签名 URL：dispatch moment.media_url（朋友圈图片依赖）", async () => {
@@ -595,13 +596,23 @@ describe("内容域 — 控制面经核心、G05 未对齐面阻塞（D6）", ()
     expect(h.requests[0]?.params).toEqual({ media_id: "m9" });
   });
 
-  it("控制面 CORE_ONLY 且有归属；直接打遗留出口被拒", async () => {
-    for (const p of ["/api/moments/feed", "/api/favorites", "/api/stickers/packs", "/api/media/m9/url"]) {
+  it("动作面 CORE_ONLY 且有归属；旧 REST 前缀退役防御仍阻塞；无会话直打被拒", async () => {
+    for (const p of [
+      "/api/v1/content/actions/moment.feed",
+      "/api/v1/favorites/actions/favorite.list",
+      "/api/v1/favorites/actions/sticker.pack.list",
+      "/api/media/m9/url",
+    ]) {
+      expect(isCoreOnlyPath(p), p).toBe(true);
+      expect(isRoutedOrBlocked(p), p).toBe(true);
+    }
+    // 旧 REST 前缀已无路由，但仍在拒绝/阻塞名单（退役防御，防残留代码回落 legacy fetch）。
+    for (const p of ["/api/moments/feed", "/api/favorites", "/api/stickers/packs", "/api/videos/feed"]) {
       expect(isCoreOnlyPath(p), p).toBe(true);
       expect(isRoutedOrBlocked(p), p).toBe(true);
     }
     expect(contentRouteCensus()).toHaveLength(CONTENT_ROUTES.length);
-    const error = (await fetchTransport("GET", "/api/moments/feed").catch((err) => err)) as ApiError;
+    const error = (await fetchTransport("POST", "/api/v1/content/actions/moment.feed").catch((err) => err)) as ApiError;
     expect(error.code).toBe("blocked");
     expect(fetchCalls).toEqual([]);
   });

@@ -64,6 +64,10 @@ const CORE_ONLY_PREFIXES: readonly string[] = [
   "/api/live",
   // 内容域（D6）：整域归核心。moments/favorites/report/stickers 走 action；
   // G05 契约面里服务端未对齐的部分（articles/publishers）显式阻塞，不回落旧会话。
+  // #682 PR2.3 Stage 2: real egress is the action surface (POST); the legacy REST
+  // prefixes below remain only as a retired-defense denylist (zero client call sites).
+  "/api/v1/content/actions",
+  "/api/v1/favorites/actions",
   "/api/moments",
   "/api/favorites",
   "/api/reports",

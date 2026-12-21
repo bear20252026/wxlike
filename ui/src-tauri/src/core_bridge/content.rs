@@ -6,11 +6,15 @@ const HTTP_STATUS_NOT_IMPLEMENTED: u16 = 501;
 // ---------------------------------------------------------------------------
 // 内容域（D6 逐域退役）：moments/favorites/report/stickers 控制面经认证桥。
 //
-// 服务端形状原样透传（信封/扁平 detail/只回 id 的写操作），投影回 api.ts 形状
-// 由消费侧路由层负责（同钱包口径）。G05 契约面里服务端尚未对齐的部分
-// （articles 列表/publisher 订阅/article watching）在消费侧显式阻塞，不伪造。
+// 迁移到服务端动作面 POST /api/v1/{content,favorites}/actions/<action>（见各 act_*）。
+// 服务端形状基本原样透传；仅对列表动作补旧键别名（favorite.list 的 items→favorites、
+// sticker.pack.list 的 items→packs），以保持桥对外响应形状与既有 UI/桥 E2E 一致。
+// G05 契约面里服务端尚未对齐的部分（articles 列表/publisher 订阅/article watching）
+// 在消费侧显式阻塞，不伪造。report 走留存的 G14 /api/reports（content moment.report
+// 服务端显式 NotImplemented），媒体签名读面走留存的 /api/media/{id}/url。
 //
-// 凭据口径与钱包/通话/视频域相同：authed_json 是唯一认证出口，Bearer 不出 Rust。
+// 凭据口径与钱包/通话/视频域相同：动作面经 g05_action_call_body（require_session +
+// call_platform），Bearer 不出 Rust。
 // ---------------------------------------------------------------------------
 
 pub(crate) fn content_id(req: &CoreRequest, field: &str) -> Result<String, BridgeError> {
@@ -30,16 +34,17 @@ pub(crate) fn act_moment_publish<R: tauri::Runtime>(
         "media_ids": params.get("media_ids").cloned().unwrap_or(json!([])),
         "visibility": params.get("visibility").and_then(Value::as_str).unwrap_or("public"),
     });
-    authed_json(
+    // 新动作面：POST /api/v1/content/actions/moment.publish（content_mount 会话鉴权）。
+    g05_action_call_body(
         state,
-        "POST",
-        "/api/moments",
-        Some(&body),
+        "content",
+        "moment.publish",
+        body,
         req.idempotency_key.as_deref(),
     )
 }
 
-/// 朋友圈 feed：since/limit 可选 → {moments, next_cursor, has_more}。
+/// 朋友圈 feed：since/limit 可选（POST body）→ {moments, items, next_cursor, has_more}。
 pub(crate) fn act_moment_feed<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -47,16 +52,15 @@ pub(crate) fn act_moment_feed<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let params = &req.params;
-    let mut path = String::from("/api/moments/feed");
-    let mut sep = '?';
+    let mut body = json!({});
     if let Some(since) = params.get("since").and_then(Value::as_i64) {
-        path.push_str(&format!("{sep}since={since}"));
-        sep = '&';
+        body["since"] = json!(since);
     }
     if let Some(limit) = params.get("limit").and_then(Value::as_i64) {
-        path.push_str(&format!("{sep}limit={limit}"));
+        body["limit"] = json!(limit);
     }
-    authed_json(state, "GET", &path, None, None)
+    // 新动作面：POST /api/v1/content/actions/moment.feed（读动作也统一 POST）。
+    g05_action_call_body(state, "content", "moment.feed", body, None)
 }
 
 pub(crate) fn act_moment_detail<R: tauri::Runtime>(
@@ -66,7 +70,13 @@ pub(crate) fn act_moment_detail<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
-    authed_json(state, "GET", &format!("/api/moments/{id}"), None, None)
+    g05_action_call_body(
+        state,
+        "content",
+        "moment.detail",
+        json!({ "moment_id": id }),
+        None,
+    )
 }
 
 pub(crate) fn act_moment_remove<R: tauri::Runtime>(
@@ -76,11 +86,12 @@ pub(crate) fn act_moment_remove<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
-    authed_json(
+    // 桥 action 仍叫 moment.remove；服务端规范动作是 moment.delete。
+    g05_action_call_body(
         state,
-        "DELETE",
-        &format!("/api/moments/{id}"),
-        None,
+        "content",
+        "moment.delete",
+        json!({ "moment_id": id }),
         req.idempotency_key.as_deref(),
     )
 }
@@ -92,11 +103,11 @@ pub(crate) fn act_moment_like<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
-    authed_json(
+    g05_action_call_body(
         state,
-        "POST",
-        &format!("/api/moments/{id}/likes"),
-        None,
+        "content",
+        "moment.like",
+        json!({ "moment_id": id }),
         req.idempotency_key.as_deref(),
     )
 }
@@ -108,11 +119,11 @@ pub(crate) fn act_moment_unlike<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
-    authed_json(
+    g05_action_call_body(
         state,
-        "DELETE",
-        &format!("/api/moments/{id}/likes"),
-        None,
+        "content",
+        "moment.unlike",
+        json!({ "moment_id": id }),
         req.idempotency_key.as_deref(),
     )
 }
@@ -127,14 +138,15 @@ pub(crate) fn act_moment_comment<R: tauri::Runtime>(
     let params = &req.params;
     let text = param_str(params, "text")?;
     let body = json!({
+        "moment_id": id,
         "text": text,
         "reply_to_comment_id": params.get("reply_to_comment_id").cloned().unwrap_or(Value::Null),
     });
-    authed_json(
+    g05_action_call_body(
         state,
-        "POST",
-        &format!("/api/moments/{id}/comments"),
-        Some(&body),
+        "content",
+        "moment.comment",
+        body,
         req.idempotency_key.as_deref(),
     )
 }
@@ -147,16 +159,21 @@ pub(crate) fn act_moment_comment_remove<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "moment_id")?;
     let cid = content_id(req, "comment_id")?;
-    authed_json(
+    // 桥 action 仍叫 moment.comment.remove；服务端规范动作是 moment.comment.delete。
+    g05_action_call_body(
         state,
-        "DELETE",
-        &format!("/api/moments/{id}/comments/{cid}"),
-        None,
+        "content",
+        "moment.comment.delete",
+        json!({ "moment_id": id, "comment_id": cid }),
         req.idempotency_key.as_deref(),
     )
 }
 
 /// 举报：{target_kind, target_id, reason, detail} → {ticket_id, state}。
+///
+/// 留存旧 REST 出口 `/api/reports`（G14 工单域）：content 动作面的
+/// `moment.report` 服务端显式 NotImplemented（文案指向 `/api/reports`），
+/// 故这里不伪造 content action，继续走认证旧出口，待 G14 注册 target_kind=moment。
 pub(crate) fn act_report<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -179,14 +196,15 @@ pub(crate) fn act_report<R: tauri::Runtime>(
     )
 }
 
-/// 收藏列表：→ {favorites, next_cursor, has_more}。
+/// 收藏列表：动作面回 `{items}`；桥补 `favorites` 旧键别名（UI 与桥 E2E 按 favorites 读）。
 pub(crate) fn act_favorite_list<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    authed_json(state, "GET", "/api/favorites", None, None)
+    let value = g05_action_call_body(state, "favorites", "favorite.list", json!({}), None)?;
+    Ok(alias_list_key(value, "favorites"))
 }
 
 pub(crate) fn act_favorite_one<R: tauri::Runtime>(
@@ -196,7 +214,14 @@ pub(crate) fn act_favorite_one<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "id")?;
-    authed_json(state, "GET", &format!("/api/favorites/{id}"), None, None)
+    // 桥 action 仍叫 favorite.one；服务端规范动作是 favorite.get。
+    g05_action_call_body(
+        state,
+        "favorites",
+        "favorite.get",
+        json!({ "id": id }),
+        None,
+    )
 }
 
 pub(crate) fn act_favorite_remove<R: tauri::Runtime>(
@@ -206,16 +231,22 @@ pub(crate) fn act_favorite_remove<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "id")?;
-    authed_json(
+    // 桥 action 仍叫 favorite.remove；服务端规范动作是 favorite.delete。
+    g05_action_call_body(
         state,
-        "DELETE",
-        &format!("/api/favorites/{id}"),
-        None,
+        "favorites",
+        "favorite.delete",
+        json!({ "id": id }),
         req.idempotency_key.as_deref(),
     )
 }
 
-/// 收藏（服务端快照）：body 原样透传 → Favorite。
+/// 收藏新增（旧桥 action `favorite.add`，`body` 为收藏快照对象）。
+///
+/// 新收藏动作面按来源分三类；这里只做**入口选择/参数适配**，不复制服务端权威校验：
+/// * 带 source_conv/source_msg_id 的消息快照 → `favorite.message.add`（服务端权威回查）；
+/// * 带 kind/id 的对象引用 → `favorite.object.add`（引用已存在对象，权威端口 fail-closed）；
+/// * 其余独立笔记（title/content）→ `note.create`（favorites 面下的真实笔记动作）。
 pub(crate) fn act_favorite_add<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -227,16 +258,51 @@ pub(crate) fn act_favorite_add<R: tauri::Runtime>(
         .get("body")
         .filter(|v| v.is_object())
         .ok_or_else(|| missing_param("body"))?;
-    authed_json(
+    let (action, mapped) = favorite_add_action(body);
+    g05_action_call_body(
         state,
-        "POST",
-        "/api/favorites",
-        Some(body),
+        "favorites",
+        action,
+        mapped,
         req.idempotency_key.as_deref(),
     )
 }
 
-/// 收藏备注编辑：服务端 inline PUT（snapshot_label）→ Favorite。
+/// 按旧 `favorite.add` 快照形状选择服务端 favorites 动作并映射入参（薄适配）。
+fn favorite_add_action(body: &Value) -> (&'static str, Value) {
+    let non_empty_str = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .map_or(false, |s| !s.trim().is_empty())
+    };
+    if non_empty_str("source_conv") || non_empty_str("source_msg_id") {
+        // 消息快照：字段原样透传（MessageFavoriteInput 其余字段 #[serde(default)]）。
+        return ("favorite.message.add", body.clone());
+    }
+    if non_empty_str("kind") && non_empty_str("id") {
+        // 对象引用：{kind, id, snapshot_label?}。
+        return ("favorite.object.add", body.clone());
+    }
+    // 独立笔记：旧快照 title/snapshot_label/content/text 映射到 note.create 的 title/body。
+    let title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| body.get("snapshot_label").and_then(Value::as_str))
+        .unwrap_or("");
+    let note_body = body
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| body.get("text").and_then(Value::as_str))
+        .unwrap_or("");
+    (
+        "note.create",
+        json!({ "title": title, "body": note_body }),
+    )
+}
+
+/// 收藏备注编辑：favorite.update 动作（POST body 带 id/snapshot_label）→ Favorite。
 pub(crate) fn act_favorite_update<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -245,24 +311,25 @@ pub(crate) fn act_favorite_update<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "id")?;
     let label = param_str(&req.params, "snapshot_label")?;
-    let body = json!({ "snapshot_label": label });
-    authed_json(
+    // 服务端 favorite.update 要求 body 同时带 id 与 snapshot_label。
+    g05_action_call_body(
         state,
-        "PUT",
-        &format!("/api/favorites/{id}"),
-        Some(&body),
+        "favorites",
+        "favorite.update",
+        json!({ "id": id, "snapshot_label": label }),
         req.idempotency_key.as_deref(),
     )
 }
 
-/// 表情包列表：→ {packs}。
+/// 表情包列表：动作面回 `{items}`；桥补 `packs` 旧键别名。
 pub(crate) fn act_sticker_packs<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
     _core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    authed_json(state, "GET", "/api/stickers/packs", None, None)
+    let value = g05_action_call_body(state, "favorites", "sticker.pack.list", json!({}), None)?;
+    Ok(alias_list_key(value, "packs"))
 }
 
 /// 媒体签名 URL（朋友圈图片 `<img src>` 依赖）：→ {url, expires_at}。
@@ -337,23 +404,35 @@ pub(crate) fn g05_params(req: &CoreRequest) -> Value {
     action_surface_params(req)
 }
 
-/// 通用动作面调用 + G05 专属 NOT_IMPLEMENTED 翻译。
+/// 通用动作面调用 + G05 专属 NOT_IMPLEMENTED 翻译（body 由 `req.params` 原样组装）。
 pub(crate) fn g05_action_call(
     state: &AppState,
     surface: &str,
     full_action: &str,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
+    g05_action_call_body(
+        state,
+        surface,
+        full_action,
+        g05_params(req),
+        req.idempotency_key.as_deref(),
+    )
+}
+
+/// 动作面 POST（自定义 body）：与 [`g05_action_call`] 同一条出口与错误翻译，
+/// 供旧桥 action 适配层把历史参数形状映射成服务端 action 入参（仅传输适配，
+/// 不复制服务端业务规则）。
+pub(crate) fn g05_action_call_body(
+    state: &AppState,
+    surface: &str,
+    full_action: &str,
+    body: Value,
+    idem: Option<&str>,
+) -> Result<Value, BridgeError> {
     require_session(state)?;
     let path = format!("/api/v1/{surface}/actions/{full_action}");
-    let body = g05_params(req);
-    let (status, value) = call_platform(
-        state,
-        "POST",
-        &path,
-        Some(&body),
-        req.idempotency_key.as_deref(),
-    )?;
+    let (status, value) = call_platform(state, "POST", &path, Some(&body), idem)?;
     if status.is_success() {
         return Ok(value);
     }
@@ -369,6 +448,21 @@ pub(crate) fn g05_action_call(
         return Err(BridgeError::NotImpl(message.to_string()));
     }
     Err(status_error(status, value, &path))
+}
+
+/// 新动作面列表统一回 `{items}`；桥对外保留旧键别名（如 favorites/packs），
+/// 既有 UI 与桥 E2E 测试按旧键读取。这里只做响应键映射，不改服务端形状。
+fn alias_list_key(value: Value, legacy_key: &str) -> Value {
+    let Some(items) = value.get("items").and_then(Value::as_array).cloned() else {
+        return value;
+    };
+    let mut out = value;
+    if let Some(obj) = out.as_object_mut() {
+        if !obj.contains_key(legacy_key) {
+            obj.insert(legacy_key.to_string(), Value::Array(items));
+        }
+    }
+    out
 }
 
 /// 校验 action 前缀属于允许集合，返回完整 action id。

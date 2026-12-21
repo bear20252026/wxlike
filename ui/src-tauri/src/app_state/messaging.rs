@@ -423,18 +423,44 @@ impl AppState {
         )
     }
 
+    /// 收藏新增：消息快照走 favorites 动作面 `favorite.message.add`
+    /// （服务端经 MessageAuthority 权威回查源消息，客户端快照字段不可信）。
     pub fn favorite_add(&self, item: &serde_json::Value) -> Result<serde_json::Value, String> {
-        self.http()
-            .expect_json("POST", "/api/favorites", Some(item))
+        self.http().expect_json(
+            "POST",
+            "/api/v1/favorites/actions/favorite.message.add",
+            Some(item),
+        )
     }
 
+    /// 收藏列表：动作面统一回 `{items}`；本 AppState 助手保留旧调用方读取的
+    /// `favorites` 键别名（仅响应映射，不改变服务端契约）。
     pub fn favorites_list(&self, limit: usize) -> Result<serde_json::Value, String> {
-        self.http()
-            .expect_json("GET", &format!("/api/favorites?limit={limit}"), None)
+        let reply = self.http().expect_json(
+            "POST",
+            "/api/v1/favorites/actions/favorite.list",
+            Some(&serde_json::json!({ "limit": limit })),
+        )?;
+        let items = reply
+            .get("items")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let mut out = reply;
+        if let Some(obj) = out.as_object_mut() {
+            if !obj.contains_key("favorites") {
+                obj.insert("favorites".to_string(), items);
+            }
+        }
+        Ok(out)
     }
 
+    /// 收藏删除：`favorite.delete` 回 `{deleted:true}`（非空 JSON），用 expect_json 接收后丢弃。
     pub fn favorite_remove(&self, id: &str) -> Result<(), String> {
-        self.http()
-            .expect_empty("DELETE", &format!("/api/favorites/{id}"), None)
+        self.http().expect_json(
+            "POST",
+            "/api/v1/favorites/actions/favorite.delete",
+            Some(&serde_json::json!({ "id": id })),
+        )?;
+        Ok(())
     }
 }

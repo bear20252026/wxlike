@@ -24,8 +24,16 @@ export const BLOCKED_WALLET_PREFIXES: readonly string[] = [
   "/api/entitlements",
   // 视频上传（multipart 二进制）：无流式提供者，显式阻塞，不回落旧会话。
   "/api/video",
-  // 内容域 G05 契约面：服务端尚未对齐（articles 列表/publisher 订阅/article
-  // watching），显式阻塞，不回落旧会话、不伪造成功。
+  // 内容/收藏域 #682 PR2.3（Stage 2）：客户端已迁到动作面
+  // /api/v1/content/actions/* 与 /api/v1/favorites/actions/*（见 CONTENT_ROUTES、
+  // VIDEO_ROUTES）。下列旧 REST 前缀在客户端已无 provider，登记为显式阻塞，防止
+  // 残留旧代码回落 legacy fetch；服务端旧路由在 PR2.4 删除。
+  "/api/moments",
+  "/api/favorites",
+  "/api/stickers",
+  "/api/videos/feed",
+  // 内容域 G05 契约面：articles/publishers 旧 REST 尚未在本 PR 扩到动作路由表
+  // （服务端 official.* 动作已存在，后续 PR 接线），显式阻塞，不回落旧会话、不伪造成功。
   "/api/articles",
   "/api/publishers",
   // 文件域二进制面（multipart 上传 / Range 下载）：无 JSON 流式核心提供者，
