@@ -125,12 +125,11 @@ struct SpecInput {
     args: &'static [Param],
 }
 
-/// 命令声明的唯一模板（#329）：各域文件只给数据，字段的默认值
-/// 在这里收敛——`platforms` 恒为全平台，`host` 恒为无宿主能力，
-/// 唯一需要宿主的命令（`video.job.create` 的文件选择）走
-/// [`with_host`]。参数顺序刻意把 `args` 放最后：标注五元组夹在
-/// 唯一的参数说明与唯一的参数表之间，任何 8 行窗口都跨着唯一
-/// 内容，跨文件重复窗口不会因为拆文件而涨（#329 的验收口径）。
+/// 命令声明的唯一模板：`platforms` 恒为全平台，`host` 恒为无宿主能力，
+/// 唯一需要宿主的命令（`video.job.create` 的文件选择）走 [`with_host`]。
+/// `args` 放最后；命令数据由 `contracts/actions/registry.yaml` 的 cmd 面经
+/// `tools/codegen/generate.py` 生成到 `generated.rs`（本文件 `include!`），
+/// 这里只负责把 `SpecInput` 收敛成带默认值的 [`CommandSpec`]。
 const fn spec(input: &SpecInput) -> CommandSpec {
     let SpecInput {
         id,
@@ -156,26 +155,6 @@ const fn spec(input: &SpecInput) -> CommandSpec {
         platforms: Platforms::ALL,
         host: HostCapability::None,
     }
-}
-
-/// 无参只读命令的简写：`params` 恒为 "无"、`args` 恒空、能力恒为
-/// Read、不需要会话、确认与幂等恒为 None——目录里有 8 条这样的
-/// 命令（`conv.list`、`me.*`、`friend.list` 等）。用一行调用表达，
-/// 除了让数据文件更短，还有一个实际作用：多行 `spec(...)` 调用在
-/// 这批命令上会排出逐字相同的 8 行尾巴，正是 #329 要压住的跨文件
-/// 重复窗口形状。
-const fn read_no_args(id: &'static str, summary: &'static str, scope: ScopeClass) -> CommandSpec {
-    spec(&SpecInput {
-        id,
-        summary,
-        params: "无",
-        capability: Capability::Read,
-        needs_conv: false,
-        scope,
-        confirmation: Confirmation::None,
-        idempotency: Idempotency::None,
-        args: &[],
-    })
 }
 
 /// 给一条已构造好的声明补上宿主能力（见 [`spec`] 的说明）。

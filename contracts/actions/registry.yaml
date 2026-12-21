@@ -2566,6 +2566,16 @@ actions:
       type: Str
       required: false
       note: 本地分片文件路径（CLI 可用 --file <path> 传入，--file - 表示从 stdin 读；执行器读取原始字节；与 data_base64 二选一）
+    notes: |
+      执行契约（目录只定义不执行；执行器在 crates/client/src/execute/handlers.rs，CLI 经 Executor::run 分发）：
+      1. data_base64 解码或从 file 读原始字节；2. Http::upload_chunk(upload_id, offset, bytes, sha256)
+      → PUT /api/v1/uploads/{upload_id}/chunks?offset={offset}，原始字节 body，sha256 非空时带 x-chunk-sha256 头；
+      3. 服务端按 offset 顺序落盘，重复 offset 且摘要一致时幂等重放，返回 UploadProgress{upload_id,offset,declared_size,complete}。
+      错误分类（upload_status_error 保留状态码后缀，ffi classify 与 CLI 据此区分）：401 未登录/token 过期、
+      403 无权限、404 会话不存在或已过期、409 offset 错位/同 offset 字节冲突、413 分片超 chunk_size、
+      400 分片摘要不符；执行器不得在失败时返回假分片回执。
+      字节来源：JSON/CLI 用 data_base64（桌面 Tauri 桥同形）或 file 本地路径，二者二选一；CLI 专属 --file <path>
+      （--file - 读 stdin）解析后并入 file，优先级高于 --param file= / --param data_base64=。offset 是字节偏移（非 part_no）。
 - id: media.upload.start
   domain: media
   status: implemented

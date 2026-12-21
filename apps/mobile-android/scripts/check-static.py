@@ -110,27 +110,47 @@ def check_action_ids() -> tuple[list[tuple[str, str, str]], list[str]]:
     return rows, errors
 
 
-def check_client_methods() -> tuple[list[tuple[str, str]], list[str], str]:
-    """返回 (方法行, 硬错误, 跳过说明)。绑定未生成时按模块文档约定跳过并提示，不算硬错误；
-    绑定存在时仍逐一核对 WxlikeCore 调用的 client.<method>。"""
+def check_client_methods() -> tuple[list[tuple[str, str]], list[str], str, list[str]]:
+    """返回 (方法行, 硬错误, 跳过说明, 检测到的 client 方法)。
+
+    无论绑定是否存在都先扫描 WxlikeCore.kt 的 ``client.<method>`` 调用并计数，
+    避免缺绑定时报告谎称“未检测到调用”。绑定未生成时按模块文档约定跳过方法级
+    parity（不算硬错误），但必须如实写出检测到的调用数；绑定存在时逐一核对，
+    缺失方法仍是硬错误。
+    """
     errors: list[str] = []
     rows: list[tuple[str, str]] = []
-    if not BINDING_KT.exists():
-        note = "跳过 WxlikeClient 方法核对：Kotlin 绑定未生成（先跑 crates/ffi/regenerate.sh）"
-        print(f"NOTE {note}")
-        return rows, errors, note
-    binding = BINDING_KT.read_text(encoding="utf-8", errors="replace")
-    available = set(FUN_RE.findall(binding))
     wxlike_core = KT_ROOT / "com" / "wxlike" / "mobile" / "core" / "WxlikeCore.kt"
+    detected: list[str] = []
     if wxlike_core.exists():
         text = wxlike_core.read_text(encoding="utf-8", errors="replace")
-        for method in sorted(set(CLIENT_CALL_RE.findall(text))):
-            if method in available:
-                rows.append((method, "OK"))
-            else:
-                rows.append((method, "MISSING"))
-                errors.append(f"WxlikeCore 调用了绑定中不存在的方法：client.{method}")
-    return rows, errors, ""
+        detected = sorted(set(CLIENT_CALL_RE.findall(text)))
+
+    if not BINDING_KT.exists():
+        if detected:
+            note = (
+                f"跳过 WxlikeClient 方法核对：检测到 {len(detected)} 个 client.<method> 调用"
+                f"（{', '.join(detected)}），但 Kotlin 绑定文件缺失"
+                f"（{BINDING_KT.relative_to(REPO_ROOT)}）；需先跑 crates/ffi/regenerate.sh "
+                "生成绑定后再做方法级 parity 核对。"
+            )
+        else:
+            note = (
+                "跳过 WxlikeClient 方法核对：Kotlin 绑定文件缺失，且 WxlikeCore.kt "
+                "未检测到 client.<method> 调用（先跑 crates/ffi/regenerate.sh）。"
+            )
+        print(f"NOTE {note}")
+        return rows, errors, note, detected
+
+    binding = BINDING_KT.read_text(encoding="utf-8", errors="replace")
+    available = set(FUN_RE.findall(binding))
+    for method in detected:
+        if method in available:
+            rows.append((method, "OK"))
+        else:
+            rows.append((method, "MISSING"))
+            errors.append(f"WxlikeCore 调用了绑定中不存在的方法：client.{method}")
+    return rows, errors, "", detected
 
 
 def check_brackets_and_imports() -> list[str]:
@@ -159,7 +179,7 @@ def check_brackets_and_imports() -> list[str]:
 
 def main() -> int:
     action_rows, action_errors = check_action_ids()
-    client_rows, client_errors, client_note = check_client_methods()
+    client_rows, client_errors, client_note, client_detected = check_client_methods()
     bracket_errors = check_brackets_and_imports()
 
     lines: list[str] = ["# 静态自检结果（scripts/check-static.py 生成）", ""]
@@ -181,8 +201,14 @@ def main() -> int:
     lines.append("|---|---|")
     for m, status in client_rows:
         lines.append(f"| `{m}` | {status} |")
-    if not client_rows:
-        lines.append("| （未检测到 client.<method> 调用或绑定缺失） | - |")
+    if client_note:
+        # 绑定缺失：如实给出检测到的调用数与跳过原因，不得谎称“未检测到调用”。
+        lines.append(
+            f"| （绑定缺失，跳过方法级 parity；检测到 {len(client_detected)} 个 "
+            "client.<method> 调用） | SKIP |"
+        )
+    elif not client_rows:
+        lines.append("| （WxlikeCore.kt 未检测到 client.<method> 调用） | - |")
     if client_note:
         lines.append("")
         lines.append(f"> {client_note}")

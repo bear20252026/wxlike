@@ -95,6 +95,11 @@ def load_registry() -> dict:
     return data
 
 
+# 与 crates/cmd/src/catalog/spec.rs 的 ParamType 变体一一对应；cmd.args[].type
+# 必须是这五个合法枚举之一，否则在 emit 前干净失败（不裸 KeyError/不生成非法 Rust）。
+VALID_PARAM_TYPES = {"Str", "Int", "NonNegativeInt", "Bool", "StrList"}
+
+
 def load_cmd_actions() -> list[dict]:
     """返回 cmd 面动作（带 `cmd:` 元数据），按 cmd.order 升序。
 
@@ -106,12 +111,31 @@ def load_cmd_actions() -> list[dict]:
     orders: list[int] = []
     for entry in cmds:
         cmd = entry["cmd"]
-        for key in ("order", "summary", "params_human", "capability", "scope",
-                    "confirmation", "idempotency", "host", "const", "args"):
+        for key in ("order", "summary", "params_human", "capability", "needs_conv",
+                    "scope", "confirmation", "idempotency", "host", "const", "args"):
             if key not in cmd:
                 raise SystemExit(f"{entry['id']}: cmd 块缺少字段 {key}")
         if not isinstance(cmd["order"], int):
             raise SystemExit(f"{entry['id']}: cmd.order 必须是整数")
+        if not isinstance(cmd["needs_conv"], bool):
+            raise SystemExit(f"{entry['id']}: cmd.needs_conv 必须是布尔值")
+        if not isinstance(cmd["args"], list):
+            raise SystemExit(f"{entry['id']}: cmd.args 必须是列表")
+        for arg in cmd["args"]:
+            if not isinstance(arg, dict):
+                raise SystemExit(f"{entry['id']}: cmd.args 条目必须是对象：{arg!r}")
+            for field in ("name", "type", "required", "note"):
+                if field not in arg:
+                    raise SystemExit(f"{entry['id']}: cmd.args 缺少字段 {field}：{arg!r}")
+            if arg["type"] not in VALID_PARAM_TYPES:
+                raise SystemExit(
+                    f"{entry['id']}: 参数 {arg.get('name')!r} 的 type={arg['type']!r} 非法，"
+                    f"允许 {sorted(VALID_PARAM_TYPES)}"
+                )
+            if not isinstance(arg["required"], bool):
+                raise SystemExit(
+                    f"{entry['id']}: 参数 {arg.get('name')!r} 的 required 必须是布尔值"
+                )
         orders.append(cmd["order"])
     if len(set(orders)) != len(orders):
         raise SystemExit("registry.yaml 的 cmd.order 出现重复")

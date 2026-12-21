@@ -13,9 +13,9 @@
 
 | client 方法 | 结果 |
 |---|---|
-| （未检测到 client.<method> 调用或绑定缺失） | - |
+| （绑定缺失，跳过方法级 parity；检测到 68 个 client.<method> 调用） | SKIP |
 
-> 跳过 WxlikeClient 方法核对：Kotlin 绑定未生成（先跑 crates/ffi/regenerate.sh）
+> 跳过 WxlikeClient 方法核对：检测到 68 个 client.<method> 调用（clearToken, close, connect, conversations, directConvId, disconnect, dropOutbox, favoriteMessage, flushOutbox, forwardMessage, friendRequestAccept, friendRequestCreate, friendRequestDecline, friendRequestsIncoming, friendRequestsOutgoing, friends, history, identityLoginChallenge, identityLoginResend, identityLoginVerify, liveInfo, login, logout, markRead, me, mediaBlobGet, mediaUploadBegin, mediaUploadBeginVoice, mediaUploadComplete, mediaUploadCompleteVoice, mediaUploadPart, mediaUploadProgress, mediaUploadStatus, outboxStatus, profile, qrLoginApprove, qrLoginBind, qrLoginCreate, qrLoginExchange, qrLoginPoll, qrLoginReject, qrLoginScan, recallMessage, redPacketClaim, redPacketCreate, redPacketGet, register, registerPushToken, retryOutbox, searchMessages, sendImage, sendText, sendTextReply, sendVoice, session, sessionExpiresAt, sessionRefreshToken, sessionToken, setToken, transferAccept, transferCreate, transferGet, transferPrepare, transferReject, unread, updateProfile, walletBalance, walletStatement），但 Kotlin 绑定文件缺失（crates/ffi/generated/kotlin/uniffi/wxlike_ffi/wxlike_ffi.kt）；需先跑 crates/ffi/regenerate.sh 生成绑定后再做方法级 parity 核对。
 
 ## 3. 括号 / import 平衡
 
