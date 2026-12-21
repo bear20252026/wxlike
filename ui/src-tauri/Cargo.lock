@@ -8480,6 +8480,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "wxlike-admin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "chacha20poly1305 0.10.1",
+ "dirs 6.0.0",
+ "hex",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
+ "http",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "wxlike-api",
+ "wxlike-cmd",
+ "wxlike-core",
+ "wxlike-persistence",
+ "wxlike-platform",
+ "wxlike-report",
+ "wxlike-types",
+]
+
+[[package]]
 name = "wxlike-api"
 version = "0.1.0"
 dependencies = [
@@ -8950,6 +8983,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "wxlike-admin",
  "wxlike-api",
  "wxlike-commerce",
  "wxlike-container",
