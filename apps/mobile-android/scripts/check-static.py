@@ -2,7 +2,8 @@
 """apps/mobile-android 静态一致性自检（本机无 Android SDK/NDK，不做编译）。
 
 检查项：
-1. Kotlin 中出现的点分 action id（"domain.verb"）逐一与 crates/cmd/src/catalog 真实登记核对；
+1. Kotlin 中出现的点分 action id（"domain.verb"）逐一与统一权威源
+   contracts/actions/registry.yaml（#685 起合并 cmd + bridge 两面）核对；
    并标注是否在 client-core router 中可路由（CoreHandle.dispatch 通道）。
 2. WxlikeCore 调用的 client.<method> 是否都存在于生成的 Kotlin 绑定（绑定缺失时跳过并提示）。
 3. 每个 .kt 文件的 ()/[]{}/ 括号平衡（剥离字符串与注释后）。
@@ -21,13 +22,14 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ANDROID_ROOT = SCRIPT_DIR.parent
 REPO_ROOT = ANDROID_ROOT.parent.parent
 KT_ROOT = ANDROID_ROOT / "app" / "src" / "main" / "java"
-CMD_CATALOG = REPO_ROOT / "crates" / "cmd" / "src" / "catalog"
+# #685：action id 的唯一权威源是 contracts/actions/registry.yaml（cmd + bridge 合并集）。
+REGISTRY_YAML = REPO_ROOT / "contracts" / "actions" / "registry.yaml"
 ROUTER_RS = REPO_ROOT / "crates" / "client-core" / "src" / "runtime" / "router.rs"
 BINDING_KT = REPO_ROOT / "crates" / "ffi" / "generated" / "kotlin" / "uniffi" / "wxlike_ffi" / "wxlike_ffi.kt"
 REPORT = ANDROID_ROOT / "docs" / "action-id-check.md"
 
 ACTION_RE = re.compile(r'"([a-z_][a-z0-9_]*(?:\.[a-z0-9_]+)+)"')
-SPEC_RE = re.compile(r'(?:spec|read_no_args)\(\s*"([a-z0-9_.]+)"')
+REGISTRY_ID_RE = re.compile(r"^- id:\s*([A-Za-z0-9_.]+)\s*$", re.M)
 CLIENT_CALL_RE = re.compile(r"\bclient\.([a-zA-Z_][A-Za-z0-9_]*)\s*\(")
 FUN_RE = re.compile(r"fun\s+`?([A-Za-z_][A-Za-z0-9_]*)`?\s*\(")
 IMPORT_RE = re.compile(r"^import\s+([\w.]+)(?:\s+as\s+\w+)?$")
@@ -76,17 +78,20 @@ def strip_comments_and_strings(code: str) -> str:
     return "".join(out)
 
 
+def load_registry_ids() -> set[str]:
+    """从统一权威源 registry.yaml 抽取全部 action id（cmd + bridge 两面）。"""
+    if not REGISTRY_YAML.exists():
+        return set()
+    return set(REGISTRY_ID_RE.findall(REGISTRY_YAML.read_text(encoding="utf-8")))
+
+
 def check_action_ids() -> tuple[list[tuple[str, str, str]], list[str]]:
-    catalog: set[str] = set()
-    if CMD_CATALOG.is_dir():
-        for f in sorted(CMD_CATALOG.rglob("*.rs")):
-            catalog.update(SPEC_RE.findall(f.read_text(encoding="utf-8", errors="replace")))
+    catalog = load_registry_ids()
     router_text = ROUTER_RS.read_text(encoding="utf-8", errors="replace") if ROUTER_RS.exists() else ""
 
     used: dict[str, str] = {}
     for kt in sorted(KT_ROOT.rglob("*.kt")):
         raw = kt.read_text(encoding="utf-8", errors="replace")
-        code = strip_comments_and_strings(raw)
         # 字符串字面量已被剥离，需在原文上抽取，但要先去注释避免注释里的引号样例。
         no_comments = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
         no_comments = re.sub(r"//[^\n]*", "", no_comments)
@@ -97,19 +102,23 @@ def check_action_ids() -> tuple[list[tuple[str, str, str]], list[str]]:
     errors: list[str] = []
     for aid in sorted(used):
         if aid in catalog:
-            routable = "router" if f'"{aid}"' in router_text else "catalog-only（CoreHandle 通道未路由）"
+            routable = "router" if f'"{aid}"' in router_text else "registry 已登记（CoreHandle 通道未显式路由）"
             rows.append((aid, "OK", routable))
         else:
-            rows.append((aid, "MISSING", "不在 crates/cmd CATALOG"))
-            errors.append(f"action id 未在 cmd catalog 登记：{aid}（{used[aid]}）")
+            rows.append((aid, "MISSING", "不在 contracts/actions/registry.yaml"))
+            errors.append(f"action id 未在统一注册表登记：{aid}（{used[aid]}）")
     return rows, errors
 
 
-def check_client_methods() -> tuple[list[tuple[str, str]], list[str]]:
+def check_client_methods() -> tuple[list[tuple[str, str]], list[str], str]:
+    """返回 (方法行, 硬错误, 跳过说明)。绑定未生成时按模块文档约定跳过并提示，不算硬错误；
+    绑定存在时仍逐一核对 WxlikeCore 调用的 client.<method>。"""
     errors: list[str] = []
     rows: list[tuple[str, str]] = []
     if not BINDING_KT.exists():
-        return rows, ["跳过 WxlikeClient 方法核对：绑定不存在（先跑 crates/ffi/regenerate.sh）"]
+        note = "跳过 WxlikeClient 方法核对：Kotlin 绑定未生成（先跑 crates/ffi/regenerate.sh）"
+        print(f"NOTE {note}")
+        return rows, errors, note
     binding = BINDING_KT.read_text(encoding="utf-8", errors="replace")
     available = set(FUN_RE.findall(binding))
     wxlike_core = KT_ROOT / "com" / "wxlike" / "mobile" / "core" / "WxlikeCore.kt"
@@ -121,7 +130,7 @@ def check_client_methods() -> tuple[list[tuple[str, str]], list[str]]:
             else:
                 rows.append((method, "MISSING"))
                 errors.append(f"WxlikeCore 调用了绑定中不存在的方法：client.{method}")
-    return rows, errors
+    return rows, errors, ""
 
 
 def check_brackets_and_imports() -> list[str]:
@@ -150,11 +159,11 @@ def check_brackets_and_imports() -> list[str]:
 
 def main() -> int:
     action_rows, action_errors = check_action_ids()
-    client_rows, client_errors = check_client_methods()
+    client_rows, client_errors, client_note = check_client_methods()
     bracket_errors = check_brackets_and_imports()
 
     lines: list[str] = ["# 静态自检结果（scripts/check-static.py 生成）", ""]
-    lines.append("## 1. CoreHandle.dispatch 通道 action id 核对（事实源 crates/cmd/src/catalog）")
+    lines.append("## 1. CoreHandle.dispatch 通道 action id 核对（事实源 contracts/actions/registry.yaml）")
     lines.append("")
     lines.append("| action id | 结果 | CoreHandle/client-core 路由 |")
     lines.append("|---|---|---|")
@@ -174,6 +183,9 @@ def main() -> int:
         lines.append(f"| `{m}` | {status} |")
     if not client_rows:
         lines.append("| （未检测到 client.<method> 调用或绑定缺失） | - |")
+    if client_note:
+        lines.append("")
+        lines.append(f"> {client_note}")
     lines.append("")
 
     all_errors = action_errors + client_errors + bracket_errors

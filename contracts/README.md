@@ -17,13 +17,20 @@
 
 | 权威源 | 内容 | 消费方 / 生成物 |
 | --- | --- | --- |
-| [`actions/registry.yaml`](./actions/registry.yaml) | 全部 action 的 `id` / `domain` / `status` / `params_schema` / `unavailable_reason` | `scripts/gen-contract.py` → `apps/desktop-web/src/shell/core-contract.ts`（`@@gen:action-id`）、`ui/src-tauri/src/core_bridge/action_ids.inc`、`ui/src-tauri/src/core_bridge/support_state.inc`（能力表 + 错误码 match） |
+| [`actions/registry.yaml`](./actions/registry.yaml) | **全量动作唯一权威源**（#685 起合并原 `wxlike_cmd::CATALOG` 与桌面 bridge 两套清单，共 491 条）：`id` / `domain` / `status` / `params_schema` / `unavailable_reason`，以及按消费面区分的 `surfaces`（`bridge` / `cmd`）与 cmd 面的 `cmd:` 元数据块 | **bridge 面**：`scripts/gen-contract.py` → `apps/desktop-web/src/shell/core-contract.ts`（`@@gen:action-id`）、`ui/src-tauri/src/core_bridge/action_ids.rs`、`ui/src-tauri/src/core_bridge/support/state.rs`（能力表 + 错误码 match）；**cmd 面**：`tools/codegen/generate.py` → `tools/codegen/out/{ts,dart,swift,kotlin,actions.json}` 与 `crates/cmd/src/catalog/generated.rs`（`wxlike_cmd::CATALOG`） |
 | [`error-codes.json`](./error-codes.json) | 桥错误码码表（`code` / `retriable` / `http_status` / `message_key` / `rust_variants`） | `scripts/gen-contract.py` → `core-contract.ts`（`@@gen:error-code`）、`support_state.inc`（`BridgeError::code()` match 与元数据） |
 | [`lock-policy.json`](./lock-policy.json) | 桌面锁定态策略：`allow` / `deny` / `deny_prefixes` | `scripts/gen-lock-policy-ts.mjs` → `apps/desktop-web/src/generated/lock-policy.ts`；`ui/src-tauri/build.rs` 编译期同源 codegen（共享校验器 `scripts/lock-policy/validate.mjs`，可 `node scripts/check-lock-policy.mjs` 本地深校） |
 
 **规则**：同一 action 的 `id` / `status` / `domain` / 参数权威定义只允许出现在
 `actions/registry.yaml`；错误码只允许出现在 `error-codes.json`；锁策略只允许出现在
 `lock-policy.json`。其它文件只能**引用**，不得另立第二套清单。
+
+**#685 统一注册表与分面**：`registry.yaml` 是 51 条 CLI/MCP 命令（`cmd` 面，带 `cmd:`
+元数据块）与 444 条桌面 bridge 动作（`bridge` 面，缺省 `surfaces` 即 bridge）的唯一合并源。
+新增 CLI/MCP 命令：在 `registry.yaml` 加 `surfaces: [cmd]`（或 `[bridge, cmd]`）与 `cmd:` 块，
+运行 `python3 tools/codegen/generate.py` 重新生成 `crates/cmd/src/catalog/generated.rs` 与四端绑定；
+新增桌面 dispatch 动作：加 bridge 条目后运行 `python3 scripts/gen-contract.py`。
+两个 `--check` 与 `scripts/check-contract-authority.py` 共同守零漂移，禁止再手写第二份动作清单。
 
 ### L1 — 版本与 Schema 机器清单
 

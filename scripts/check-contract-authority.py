@@ -22,8 +22,13 @@
    - 旧 ``actions.yaml`` 只允许承载 params/result 语义，禁止在 action 块内
      重声明 registry 权威状态枚举（同一 action 不得有第二套 id/status 源）。
 5. ``contracts/README.md`` 权威层级表必须覆盖关键机器源与消费方（文档-守卫同步）。
-6. 桌面生成物与 ``registry.yaml`` 零漂移：委托 ``scripts/gen-contract.py --check``
-   （core-contract.ts / action_ids.inc / support_state.inc）。
+6. 生成物与 ``registry.yaml`` 零漂移：
+   - 桌面 bridge 面委托 ``scripts/gen-contract.py --check``
+     （core-contract.ts / action_ids.rs / support/state.rs）；
+   - cmd 面与四端 typed 绑定委托 ``tools/codegen/generate.py --check``
+     （tools/codegen/out/* 与 crates/cmd/src/catalog/generated.rs）。
+7. #685 起 registry.yaml 按 ``surfaces`` 分面（bridge/cmd）：cmd 面必须带 ``cmd:``
+   元数据块且数量等于冻结基线 51；bridge 面产物只覆盖 bridge 条目。
 
 CI 接入（本 PR 按边界不改 ``.github/workflows/**`` 与 ``ci/jobs/**``）：
 维护者可在 ``ci/jobs/contract/job.yml`` 的 contract job 现有调用链中追加一步
@@ -47,6 +52,16 @@ ROOT = Path(__file__).resolve().parent.parent
 # 与 scripts/gen-contract.py VALID_STATUSES 保持一致（守卫侧独立校验，不 import 生成器，
 # 避免生成器依赖 PyYAML 时把本守卫拖垮）。
 VALID_STATUSES = {"implemented", "stubbed", "unavailable", "not_implemented"}
+
+# #685：registry.yaml 是全量动作唯一权威源，按 surfaces 分面消费。
+#   bridge = 桌面 core_bridge dispatch（gen-contract.py 产物）
+#   cmd    = wxlike_cmd::CATALOG（tools/codegen/generate.py 产物 generated.rs）
+VALID_SURFACES = {"bridge", "cmd"}
+
+# cmd 面冻结基线：与 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_COMMANDS
+# （51 条）一致。本切片只把既有 51 条 CLI/MCP 命令迁入 registry 的 cmd 面，
+# 不把 440 条桌面 bridge 动作塞进 wxlike_cmd::CATALOG。
+FROZEN_CMD_ACTION_COUNT = 51
 
 # 桌面壳内置元动作：不经 registry.yaml 的 bridge dispatch 分发（无 action 处理器），
 # 但锁策略需要显式允许。保留在此处显式登记，禁止在 lock-policy.json 里静默引用未登记动作。
@@ -94,6 +109,7 @@ REQUIRED_README_TOKENS = [
     "fixtures",
     "scripts/check-contract-authority.py",
     "scripts/gen-contract.py",
+    "tools/codegen/generate.py",
     "packages/mini-sdk/scripts/generate.mjs",
     "tools/contract-versions/check_versions.py",
 ]
@@ -142,6 +158,8 @@ def parse_registry(root: Path) -> tuple[list[dict], list[str]]:
                 "status": "",
                 "has_params_schema": False,
                 "reason_key": None,
+                "surfaces": [],
+                "has_cmd": False,
                 "lineno": lineno,
             }
             continue
@@ -157,6 +175,16 @@ def parse_registry(root: Path) -> tuple[list[dict], list[str]]:
             continue
         if re.match(r"^  params_schema:\s*", line):
             cur["has_params_schema"] = True
+            continue
+        m = re.match(r"^  surfaces:\s*(.+?)\s*$", line)
+        if m:
+            inner = m.group(1).strip().strip("[]")
+            cur["surfaces"] = [
+                s.strip().strip("'\"") for s in inner.split(",") if s.strip()
+            ]
+            continue
+        if re.match(r"^  cmd:\s*$", line):
+            cur["has_cmd"] = True
             continue
         m = re.match(r"^    message_key:\s*(.+?)\s*$", line)
         if m:
@@ -185,7 +213,28 @@ def parse_registry(root: Path) -> tuple[list[dict], list[str]]:
             errors.append(
                 f"{aid}: status={e['status']} 时 unavailable_reason.message_key 必填"
             )
+        bad_surfaces = [s for s in e["surfaces"] if s not in VALID_SURFACES]
+        if bad_surfaces:
+            errors.append(
+                f"{aid}: surfaces 含非法值 {bad_surfaces}，允许 {sorted(VALID_SURFACES)}"
+            )
+        if e["has_cmd"] and "cmd" not in e["surfaces"]:
+            errors.append(f"{aid}: 带 cmd: 块但 surfaces 未声明 cmd 面")
+        if "cmd" in e["surfaces"] and not e["has_cmd"]:
+            errors.append(f"{aid}: surfaces 声明 cmd 面但缺少 cmd: 元数据块")
     return entries, errors
+
+
+def check_cmd_baseline(entries: list[dict]) -> list[str]:
+    """cmd 面规模冻结基线（仅对真实仓库根目录生效；临时最小 fixture 不适用）。"""
+    cmd_count = sum(1 for e in entries if "cmd" in e["surfaces"])
+    if cmd_count != FROZEN_CMD_ACTION_COUNT:
+        return [
+            f"cmd 面动作数 {cmd_count} 与冻结基线 {FROZEN_CMD_ACTION_COUNT} 不一致"
+            "（wxlike_cmd::CATALOG 由 tools/codegen/generate.py 从 cmd 块生成；"
+            "新增 CLI/MCP 命令时同步更新本常量与 contract_v1_baseline.rs）"
+        ]
+    return []
 
 
 def check_registry(root: Path) -> list[str]:
@@ -405,6 +454,30 @@ def check_generated_drift(root: Path) -> list[str]:
     return []
 
 
+def check_codegen_drift(root: Path) -> list[str]:
+    """cmd 面 + 四端 typed 绑定零漂移：委托 tools/codegen/generate.py --check。
+
+    该生成器同样以 registry.yaml 为唯一源（cmd 面），产出
+    tools/codegen/out/* 与 crates/cmd/src/catalog/generated.rs。
+    """
+    generator = root / "tools" / "codegen" / "generate.py"
+    if not generator.exists():
+        return [f"缺少生成器：{generator.relative_to(root)}"]
+    proc = subprocess.run(
+        [sys.executable, str(generator), "--check"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stdout + proc.stderr).strip()
+        return [
+            "cmd 面/四端绑定生成物与 registry.yaml 零漂移校验失败"
+            f"（tools/codegen/generate.py --check exit={proc.returncode}）：\n{detail}"
+        ]
+    return []
+
+
 # ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
@@ -425,6 +498,9 @@ def main(argv: list[str] | None = None) -> int:
 
     entries, registry_errors = parse_registry(root)
     errors += registry_errors
+    # 冻结规模基线只对真实仓库根目录生效；--root 临时最小 fixture 由单测直接调 check_registry。
+    if root == ROOT:
+        errors += check_cmd_baseline(entries)
     registry_ids = {e["id"] for e in entries} if not registry_errors else None
 
     errors += check_error_codes(root)
@@ -434,9 +510,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.skip_generated_drift or root != ROOT:
         if root != ROOT:
-            notes.append("--root 非仓库根目录，跳过 gen-contract 子进程漂移校验")
+            notes.append("--root 非仓库根目录，跳过 gen-contract/codegen 子进程漂移校验")
     else:
         errors += check_generated_drift(root)
+        errors += check_codegen_drift(root)
 
     for note in notes:
         print(f"NOTE {note}")

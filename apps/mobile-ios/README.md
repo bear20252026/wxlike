@@ -128,9 +128,9 @@ Xcode 中：选择 `WxlikeMobile` target → Signing & Capabilities 选择 Team�
 
 ## 5. dispatch action 核对（静态自检）
 
-`scripts/verify-actions.sh`（`verify_actions.py`）解析 `Core/ActionCatalog.swift` 中经 `CoreGateway.dispatch` 的 id，与 `crates/cmd/data/entries/*.json` 的 `command` 及 `crates/cmd/src/catalog/*.rs` 的 `spec/read_no_args` 首参比对：
+`scripts/verify-actions.sh`（`verify_actions.py`）解析 `Core/ActionCatalog.swift` 中经 `CoreGateway.dispatch` 的 id，与 `crates/cmd/data/entries/*.json` 的 `command` 及统一权威源 `contracts/actions/registry.yaml` 的 cmd 面（#685 起由 `tools/codegen/generate.py` 生成 `crates/cmd/src/catalog/generated.rs`）比对：
 
-| action id | entries.json | catalog.rs |
+| action id | entries.json | registry.yaml cmd 面 |
 |---|---|---|
 | `me.info` | yes | yes |
 | `conv.list` | yes | yes |

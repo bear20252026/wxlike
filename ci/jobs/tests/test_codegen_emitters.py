@@ -71,16 +71,30 @@ class CodegenEmittersTest(unittest.TestCase):
         self.assertEqual([a["id"] for a in self.actions], expected)
 
     def test_catalog_assembly_has_no_duplicate_refs(self):
-        """CATALOG 里的常量引用不能重复；重复会让“少一条 + 多一条”混过去。"""
-        mod_rs = ROOT / "crates/cmd/src/catalog/mod.rs"
+        """generated.rs 的 CATALOG 常量引用不能重复，且与 parse_catalog() 同源全覆盖。
+
+        #685 起 CATALOG 由 tools/codegen/generate.py 从 registry.yaml 的 cmd 面生成到
+        ``crates/cmd/src/catalog/generated.rs``（不再有手写 ``domain::CONST`` 装配）。
+        """
+        generated = ROOT / "crates/cmd/src/catalog/generated.rs"
+        text = generated.read_text(encoding="utf-8")
         block = re.search(
-            r"pub const CATALOG[^=]*=\s*&\[(.*?)\];",
-            mod_rs.read_text(encoding="utf-8"),
+            r"pub const CATALOG:\s*&\[CommandSpec\]\s*=\s*&\[(.*?)\];",
+            text,
             re.S,
         )
-        self.assertIsNotNone(block)
-        refs = re.findall(r"\b([a-z][a-z0-9_]*)::([A-Z][A-Z0-9_]*)", block.group(1))
+        self.assertIsNotNone(block, "generated.rs 缺少 CATALOG 装配")
+        refs = re.findall(r"\b([A-Z][A-Z0-9_]*)\b", block.group(1))
         self.assertEqual(len(refs), len(set(refs)), "CATALOG 重复装配了同一个常量")
+        self.assertEqual(
+            len(refs), len(self.catalog_ids), "CATALOG 引用数与 cmd 面动作数不一致"
+        )
+        emitted_ids = set(re.findall(r'^\s*id:\s*"([a-z0-9_.]+)"', text, re.M))
+        self.assertEqual(
+            emitted_ids,
+            self.catalog_ids,
+            "generated.rs 与 parse_catalog() 动作集合不同源",
+        )
 
     def test_four_emitters_share_action_ids(self):
         blocks = (
@@ -118,7 +132,7 @@ class CodegenEmittersTest(unittest.TestCase):
         member_ids = [p for p in create if p["name"] == "member_ids"][0]
         self.assertEqual(member_ids["type"], "StrList")
         self.assertFalse(member_ids["required"])
-        # 参数总数与目录同源：self.actions 由 parse_catalog() 从 crates/cmd/src/catalog
+        # 参数总数与目录同源：self.actions 由 parse_catalog() 从 registry.yaml 的 cmd 面
         # 实时解析，这里与显式基线做精确相等比对（保持 assertEqual，不许改成 >= / >0）。
         # 基线 94→105（+11）：本轮 catalog 为四条命令补齐参数——
         #   msg.send +5（kind/media_id/duration_ms/waveform/quote_of；命令面 reply_to
