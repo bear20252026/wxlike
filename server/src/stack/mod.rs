@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use std::net::SocketAddr;
 use wxlike_api::AppSecrets;
 use wxlike_core::Store;
 use wxlike_net::HubHandle;
@@ -352,21 +353,9 @@ pub async fn start_stack_with_secrets(
     opts: StackOptions,
     supplied_secrets: Option<Arc<AppSecrets>>,
 ) -> anyhow::Result<Stack> {
-    let secrets = crate::env::resolve_stack_secrets(supplied_secrets)?;
-    // #682 PR2.4 B1：content/favorites 无原生 PG action 分发，生产默认 fail-closed（见 helper）。
-    ensure_content_backend_allowed(&opts)?;
-    // #652 CRITICAL 1：先解析消息后端并过启动守卫。PG 当前仅部分可用（阻塞台账非空），
-    // 默认在开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite/节点本地 sidecar”的分裂脑；
-    // 仅显式 WXLIKE_PG_PARTIAL_OPT_IN=1 才允许受控部分 PG 启动（守卫内打印警告）。
-    let message_backend = crate::message_backend::message_backend_from_env()?;
-    crate::message_backend::ensure_stack_message_backend(&message_backend)?;
-
-    // #682 PR2.5 §9.3④：content/favorites 原生 PG 共享池（复用 message_backend 解析）。
-    let content_pg = open_content_pg_backend(&message_backend).await?;
-
+    let (secrets, message_port, platform, content_pg) =
+        prepare_stack_runtime(&opts, supplied_secrets).await?;
     let router = build_mq_router(&opts.mq_mode).await?;
-    let (message_port, platform) =
-        open_message_wiring(&message_backend, opts.db_path.as_deref(), &secrets).await?;
 
     let store = Arc::new(Store::open(opts.db_path.as_deref())?);
     let offline = wxlike_net::offline::SqliteOffline::open(opts.db_path.as_deref(), 5_000)?;
@@ -427,29 +416,8 @@ pub async fn start_stack_with_secrets(
         feature,
         trusted_proxy,
     );
-    let (http_addr, shutdown_tx, http_task) = serve_http(opts.http_bind, app.clone()).await?;
-
-    // #683：嵌入式 admin 走**独立回环监听器**，绝不 merge 进上面的公网 `app`。
-    // 需要 server 当前使用的持久平台库文件（admin 只读连接同一文件）。
-    let (admin_addr, admin_shutdown, admin_task) = match opts.admin.clone() {
-        Some(mut admin_cfg) => {
-            let db = opts.db_path.as_deref().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "嵌入式 admin 需要持久化平台库文件（WXLIKE_DB 不能是内存库）；\
-                     请配置 WXLIKE_DB 或显式设置 WXLIKE_ADMIN_HTTP=off（仅本地开发）"
-                )
-            })?;
-            admin_cfg.platform_db = std::path::PathBuf::from(db);
-            let embedded =
-                crate::admin_mount::start_with_config(admin_cfg, platform.clone()).await?;
-            (
-                Some(embedded.addr),
-                Some(embedded.shutdown),
-                Some(embedded.task),
-            )
-        }
-        None => (None, None, None),
-    };
+    let (http_addr, shutdown_tx, http_task, admin_addr, admin_shutdown, admin_task) =
+        start_stack_listeners(&opts, app.clone(), &platform).await?;
 
     let hub_lease = hub.leak();
     Ok(Stack {
@@ -469,6 +437,80 @@ pub async fn start_stack_with_secrets(
         governance_task,
         workers,
     })
+}
+
+/// 解析 stack 启动前置状态：secrets、消息后端守卫与消息存储/平台句柄。
+/// #682 PR2.4 B1 / #652 CRITICAL 1 的 fail-fast 守卫都保留在这里。
+async fn prepare_stack_runtime(
+    opts: &StackOptions,
+    supplied_secrets: Option<Arc<AppSecrets>>,
+) -> anyhow::Result<(
+    Arc<AppSecrets>,
+    Arc<dyn wxlike_message::MessageStorePort>,
+    Arc<wxlike_platform::Platform>,
+    Option<(
+        wxlike_content::PgContentStore,
+        wxlike_content::PgFavoritesStore,
+    )>,
+)> {
+    let secrets = crate::env::resolve_stack_secrets(supplied_secrets)?;
+    // #682 PR2.4 B1：content/favorites 无原生 PG action 分发，生产默认 fail-closed（见 helper）。
+    ensure_content_backend_allowed(opts)?;
+    // #652 CRITICAL 1：先解析消息后端并过启动守卫。PG 当前仅部分可用（阻塞台账非空），
+    // 默认在开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite/节点本地 sidecar”的分裂脑；
+    // 仅显式 WXLIKE_PG_PARTIAL_OPT_IN=1 才允许受控部分 PG 启动（守卫内打印警告）。
+    let message_backend = crate::message_backend::message_backend_from_env()?;
+    crate::message_backend::ensure_stack_message_backend(&message_backend)?;
+    // #682 PR2.5 §9.3④：content/favorites 原生 PG 共享池（复用 message_backend 解析）。
+    let content_pg = open_content_pg_backend(&message_backend).await?;
+    let (message_port, platform) =
+        open_message_wiring(&message_backend, opts.db_path.as_deref(), &secrets).await?;
+    Ok((secrets, message_port, platform, content_pg))
+}
+
+/// #683：启动公网 HTTP 与（可选的）嵌入式回环 admin 两个独立监听器。
+/// admin 绝不 merge 进公网 `app`；需要 server 当前持久平台库文件（admin 只读
+/// 连接同一文件），内存库配置直接 fail-fast。
+async fn start_stack_listeners(
+    opts: &StackOptions,
+    app: Router,
+    platform: &PlatformState,
+) -> anyhow::Result<(
+    SocketAddr,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+    Option<SocketAddr>,
+    Option<tokio::sync::watch::Sender<bool>>,
+    Option<tokio::task::JoinHandle<()>>,
+)> {
+    let (http_addr, shutdown_tx, http_task) = serve_http(opts.http_bind, app).await?;
+    let (admin_addr, admin_shutdown, admin_task) = match opts.admin.clone() {
+        Some(mut admin_cfg) => {
+            let db = opts.db_path.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "嵌入式 admin 需要持久化平台库文件（WXLIKE_DB 不能是内存库）；\
+                     请配置 WXLIKE_DB 或显式设置 WXLIKE_ADMIN_HTTP=off（仅本地开发）"
+                )
+            })?;
+            admin_cfg.platform_db = std::path::PathBuf::from(db);
+            let embedded =
+                crate::admin_mount::start_with_config(admin_cfg, platform.clone()).await?;
+            (
+                Some(embedded.addr),
+                Some(embedded.shutdown),
+                Some(embedded.task),
+            )
+        }
+        None => (None, None, None),
+    };
+    Ok((
+        http_addr,
+        shutdown_tx,
+        http_task,
+        admin_addr,
+        admin_shutdown,
+        admin_task,
+    ))
 }
 
 /// 生成 Content/Favorites 共享的**命名内存 SQLite URI**（#682 PR2.4 B2）。

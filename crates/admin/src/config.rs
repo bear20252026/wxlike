@@ -202,7 +202,7 @@ impl Config {
         })
     }
 
-    /// #683：解析并强制回环监听。任何非回环地址（0.0.0.0、[::]、局域网/公网 IP）
+    /// #683：解析并强制回环监听。任何非回环地址（`0.0.0.0`、`[::]`、局域网/公网 IP）
     /// 都拒绝启动——管理面是内部端口，不是公网路由。
     pub fn loopback_socket_addr(&self) -> Result<std::net::SocketAddr, ConfigError> {
         let addr: std::net::SocketAddr = self.bind.parse().map_err(|err| {
