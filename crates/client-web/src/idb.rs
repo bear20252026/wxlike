@@ -371,11 +371,16 @@ fn attach_upgrade(request: &IdbOpenDbRequest) {
         let Ok(db) = result.dyn_into::<IdbDatabase>() else {
             return;
         };
-        // old_version 来自 versionchange 事件；取不到时按全新库（0）处理。
-        let old_version = match event.dyn_into::<web_sys::IdbVersionChangeEvent>() {
-            Ok(version_event) => version_event.old_version(),
-            Err(_) => 0.0,
+        // old_version 来自 versionchange 事件。取不到时绝不能默认 0：那会落入
+        // v1→v2 分支删重建 events，误删旧库数据。保守中止本次升级，让 open 请求
+        // 失败并保留旧库；事务不可用时直接返回（不做任何删除/重建）。
+        let Ok(version_event) = event.dyn_into::<web_sys::IdbVersionChangeEvent>() else {
+            if let Some(tx) = request.transaction() {
+                let _ = tx.abort();
+            }
+            return;
         };
+        let old_version = version_event.old_version();
 
         // kv 库自 v1 起存在，任何升级都幂等补齐且保留数据。
         if !db.object_store_names().contains(STORE_KV) {

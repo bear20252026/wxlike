@@ -147,9 +147,12 @@ fn backup_before_upgrade(
     Ok(())
 }
 
-/// 旧版 `events` 表缺少 `conv` 列时补列并从 `body.conv_id` 回填（幂等）。
+/// 旧版 `events` 表缺少 `conv` 列时补列并从事件 JSON 回填（幂等）。
 ///
 /// 旧客户端把会话维度存在事件 JSON 里；新 schema 用独立列支持按会话索引/过滤。
+/// 事件 JSON 的会话键在当前序列化下是 `"conv"`（`EventEnvelope.conv` 无
+/// `rename`，`alias = "conv_id"` 仅反序列化生效），更旧端可能写 `"conv_id"`，
+/// 因此用 `COALESCE` 依次兼容两种形状。
 pub(crate) fn migrate_events_conv(conn: &Connection) -> Result<(), StoreError> {
     let mut stmt = conn
         .prepare("PRAGMA table_info(events)")
@@ -169,11 +172,19 @@ pub(crate) fn migrate_events_conv(conn: &Connection) -> Result<(), StoreError> {
     if has_conv {
         return Ok(());
     }
-    conn.execute_batch(
+    // 补列 + 回填包在同一事务：失败整体回滚，避免"列已加但回填半完成"的半迁移。
+    let tx = conn.transaction().map_err(map_sqlite)?;
+    tx.execute_batch(
         "ALTER TABLE events ADD COLUMN conv TEXT;
-         UPDATE events SET conv = json_extract(body, '$.conv_id') WHERE conv IS NULL;",
+         UPDATE events
+            SET conv = COALESCE(
+                    json_extract(body, '$.conv'),
+                    json_extract(body, '$.conv_id')
+                )
+          WHERE conv IS NULL;",
     )
     .map_err(map_sqlite)?;
+    tx.commit().map_err(map_sqlite)?;
     Ok(())
 }
 
@@ -528,6 +539,61 @@ mod tests {
         ] {
             assert!(table_exists(&raw, table), "补表 {table}");
         }
+    }
+
+    #[test]
+    fn legacy_events_conv_backfill_reads_both_conv_keys_and_is_idempotent() {
+        // 旧 events 表无 conv 列；当前 EventEnvelope 序列化键为 "conv"，
+        // 更旧端可能写 "conv_id"，回填必须两者兼容，且重复打开幂等。
+        let dir = tempdir().expect("临时目录");
+        let db = dir.path().join("client.db");
+        {
+            let conn = Connection::open(&db).expect("旧库");
+            conn.execute_batch(
+                r#"CREATE TABLE events (
+                    event_id TEXT PRIMARY KEY, seq INTEGER NOT NULL,
+                    body TEXT NOT NULL, emitted_at INTEGER NOT NULL
+                );
+                INSERT INTO events VALUES
+                    ('e1', 1, '{"conv":"c-main","kind":"message.new"}', 100),
+                    ('e2', 2, '{"conv_id":"c-legacy","kind":"message.new"}', 101),
+                    ('e3', 3, '{"kind":"presence"}', 102);"#,
+            )
+            .expect("播种旧 events");
+        }
+
+        SqliteStore::open(&db).expect("首次迁移");
+        SqliteStore::open(&db).expect("重复打开必须幂等");
+        let raw = Connection::open(&db).expect("校验");
+
+        let conv_of = |id: &str| -> Option<String> {
+            raw.query_row("SELECT conv FROM events WHERE event_id = ?1", [id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .expect("查回填 conv")
+        };
+        assert_eq!(
+            conv_of("e1").as_deref(),
+            Some("c-main"),
+            "当前 conv 键应回填"
+        );
+        assert_eq!(
+            conv_of("e2").as_deref(),
+            Some("c-legacy"),
+            "旧 conv_id 键应兼容回填"
+        );
+        assert_eq!(conv_of("e3"), None, "无会话全局事件保持 NULL");
+
+        // 回填后可按会话过滤；events_conv_seq 索引由迁移管线补齐。
+        let main_count: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE conv = 'c-main'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("会话查询");
+        assert_eq!(main_count, 1);
+        assert!(index_exists(&raw, "events_conv_seq"), "会话索引应补齐");
     }
 
     #[test]
