@@ -78,7 +78,7 @@ sha2 = { workspace = true }
 # 依赖树（wxlike-rtc 同款组合），此处只是 server 自己的声明，不新增编译单元
 hmac = "0.12"
 sha1 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 # WP-13: request/tracing observability
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

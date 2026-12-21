@@ -29,6 +29,8 @@ const SNAPSHOT_KEY_LEN: usize = 32;
 const SNAPSHOT_CHECK_LEN: usize = 16;
 const SNAPSHOT_NONCE_LEN: usize = 24;
 const SNAPSHOT_SALT_MAX: usize = 64;
+/// 新密封快照写入的随机盐长度（字节）；与旧 `SaltString` 编码前的推荐盐长一致。
+const SNAPSHOT_SALT_LEN: usize = 16;
 /// magic(5) + version(1) + m/t/p(12) + salt_len(1)
 const SNAPSHOT_FIXED_HEADER: usize = 19;
 
@@ -70,18 +72,20 @@ fn derive_snapshot_key(
 }
 
 pub(super) fn seal_snapshot(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
-    use argon2::password_hash::SaltString;
     use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
     use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
-    let salt = SaltString::generate(&mut rand::rngs::OsRng);
-    let salt = salt.as_str().as_bytes();
+    // argon2 0.6 / password-hash 0.6 移除了 `SaltString`。WXSC2 头部的 salt 字段
+    // 本就是不透明字节（salt_len + salt），这里直接生成 16 字节 CSPRNG 随机盐；
+    // 磁盘布局不变，旧快照里 22 字节 base64 文本盐仍由 open_snapshot 原样读入派生。
+    let mut salt = [0u8; SNAPSHOT_SALT_LEN];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut salt);
     let key = derive_snapshot_key(
         passphrase,
         SNAPSHOT_ARGON2_M_COST,
         SNAPSHOT_ARGON2_T_COST,
         SNAPSHOT_ARGON2_P_COST,
-        salt,
+        &salt,
     )?;
 
     let mut header = Vec::with_capacity(SNAPSHOT_FIXED_HEADER + salt.len() + SNAPSHOT_CHECK_LEN);
@@ -91,7 +95,7 @@ pub(super) fn seal_snapshot(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8
     header.extend_from_slice(&SNAPSHOT_ARGON2_T_COST.to_be_bytes());
     header.extend_from_slice(&SNAPSHOT_ARGON2_P_COST.to_be_bytes());
     header.push(salt.len() as u8);
-    header.extend_from_slice(salt);
+    header.extend_from_slice(&salt);
     header.extend_from_slice(&snapshot_check(&key));
 
     let mut nonce = [0u8; SNAPSHOT_NONCE_LEN];
