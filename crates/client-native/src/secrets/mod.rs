@@ -11,7 +11,7 @@
 //!
 //! 文件形态刻意保持"人能看懂"（`key<TAB>hex`）：真出问题时能手工确认
 //! "密钥在不在"，比一个不透明二进制块有用。权限在 Unix 下收紧到 0600；
-//! Windows 上 AEAD 主密钥文件另由 [`acl`] 子模块用 icacls 收紧 DACL。
+//! Windows 上 AEAD 主密钥文件另由 `acl` 子模块用 icacls 收紧 DACL。
 //!
 //! #685 起，桌面统一密钥后端（OS keyring 优先 + AEAD `secrets-file.json`
 //! 兜底 + Windows icacls + 启动探针）也迁入本模块：[`OsSecrets`] /

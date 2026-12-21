@@ -48,7 +48,7 @@ impl Secrets for MemSecrets {
 /// 原生壳（Android Keystore / iOS Keychain）实现的密钥回调端口（#685）。
 ///
 /// 壳在 Kotlin/Swift 侧把密钥放进系统安全存储，Rust 核心经
-/// [`CallbackSecrets`] 适配成 client-core 的 async [`Secrets`] 端口。
+/// `CallbackSecrets` 适配成 client-core 的 async [`Secrets`] 端口。
 ///
 /// 约束：
 /// * `get` 不存在必须返回 `Ok(None)`，**不是错误**；
