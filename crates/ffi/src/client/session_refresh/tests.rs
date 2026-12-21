@@ -153,6 +153,9 @@ impl LoopbackServer {
                 while !stop_thread.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Windows 上 accept 可能继承 listener 的非阻塞模式；显式
+                            // 关掉并阻塞读到完整请求，避免 WouldBlock 提前关连接触发 RST。
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut buf = [0u8; 4096];
                             let mut request = Vec::new();
