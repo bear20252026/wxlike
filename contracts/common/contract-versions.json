@@ -1,7 +1,7 @@
 {
   "manifest_version": "contract-versions-v1",
   "task": "G00-03（#101）契约版本与组合根冻结",
-  "description": "契约版本清单：把 contracts/ 下的版本声明与代码常量/生成物锁/数据底册配对，tools/contract-versions/check_versions.py 逐条比对，漂移即 exit≠0。注意区分三条版本线：(1) 跨面契约 contract-v1 / 1.0（crates/types CONTRACT_VERSION + codegen lock）；(2) 组合根抽象信封 v1（composition/action-registry.rs COMPOSITION_ENVELOPE_VERSION ↔ envelope.schema.json）；(3) 服务端/浏览器 hub 线协议 v2（crates/core PROTOCOL_VERSION ↔ crates/client-web ENVELOPE_VERSION）。三者语义不同，禁止合并成一个常量。",
+  "description": "契约版本清单：把 contracts/ 下的版本声明与代码常量/生成物锁/数据底册配对，tools/contract-versions/check_versions.py 逐条比对，漂移即 exit≠0。注意区分三条版本线：(1) 跨面契约 contract-v1 / 1.0（crates/types CONTRACT_VERSION + codegen lock）；(2) 组合根抽象信封 v1（composition/action-registry.rs COMPOSITION_ENVELOPE_VERSION ↔ envelope.schema.json）；(3) hub 线协议版本（#685 起单一真值 crates/wire/src/lib.rs PROTOCOL_VERSION，crates/core 与 crates/client-web 均复用 wxlike-wire，不再有浏览器镜像常量）。三者语义不同，禁止合并成一个常量。",
   "entries": [
     {
       "id": "cross-surface-contract-version-1.0",
@@ -60,22 +60,6 @@
       "contract": {
         "path": "contracts/common/envelope.schema.json",
         "json_pointer": "/properties/version/const"
-      },
-      "compare": "exact"
-    },
-    {
-      "id": "server-wire-protocol-v2-mirror",
-      "kind": "code-code",
-      "description": "hub 线协议版本：服务端 crates/core PROTOCOL_VERSION 与浏览器镜像 crates/client-web ENVELOPE_VERSION 必须同值（wire.rs 注释声明镜像）。",
-      "code": {
-        "path": "crates/core/src/types.rs",
-        "symbol": "PROTOCOL_VERSION",
-        "extract": "rust_int_const"
-      },
-      "code2": {
-        "path": "crates/client-web/src/wire.rs",
-        "symbol": "ENVELOPE_VERSION",
-        "extract": "rust_int_const"
       },
       "compare": "exact"
     },

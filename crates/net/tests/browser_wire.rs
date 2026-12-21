@@ -1,23 +1,25 @@
-//! 浏览器 bincode 镜像 ↔ 真实 hub wire 的字节兼容测试。
+//! 共享 wire 帧的往返/互操作测试（#685 起浏览器与 hub 共用 `wxlike-wire`）。
 //!
-//! C-04 的协议漂移不能只靠“两边字段看起来一样”：bincode 是位置编码，
-//! 枚举序号/字段顺序/长度前缀任一变化都会静默读错。这里把客户端编码的
-//! 控制帧交给服务端类型解码，再把服务端编码的帧交给客户端解码。
+//! 历史上这里把浏览器侧 wire 镜像与 hub 帧双向解码，防止 bincode 位置编码
+//! 漂移；#685 后两侧是同一份 `wxlike_wire::WireFrame`（`wxlike_net::wire` 即其
+//! re-export），测试改为钉住共享 codec 的变体序号、protocol 常量，以及
+//! `wxlike_core::Envelope` 与帧的互操作（core 的 `Envelope` 同样 re-export 自
+//! `wxlike_wire`）。
 
-use wxlike_client_web::wire as browser;
-use wxlike_net::wire::WireFrame as ServerFrame;
+use wxlike_core::Envelope;
+use wxlike_net::wire::{MsgBody, WireFrame, CAP_RESUME, PROTOCOL_V3};
 
 #[test]
 fn browser_client_hello_is_the_server_frame() {
-    let frame = browser::WireFrame::ClientHello {
+    let frame = WireFrame::ClientHello {
         device_id: "web-abc".into(),
-        protocol: browser::PROTOCOL_V3,
-        caps: browser::CAP_RESUME,
+        protocol: PROTOCOL_V3,
+        caps: CAP_RESUME,
     };
-    let bytes = frame.to_bytes().expect("browser encode");
-    let server = ServerFrame::from_bytes(&bytes).expect("server decode");
+    let bytes = frame.to_bytes().expect("encode");
+    let server = WireFrame::from_bytes(&bytes).expect("decode");
     match server {
-        ServerFrame::ClientHello {
+        WireFrame::ClientHello {
             device_id,
             protocol,
             caps,
@@ -32,21 +34,21 @@ fn browser_client_hello_is_the_server_frame() {
 
 #[test]
 fn browser_hello_and_subscribe_match_the_server() {
-    let hello = browser::WireFrame::Hello {
+    let hello = WireFrame::Hello {
         token: "tok".into(),
     };
     let bytes = hello.to_bytes().expect("encode");
     assert!(matches!(
-        ServerFrame::from_bytes(&bytes).expect("decode"),
-        ServerFrame::Hello { token } if token == "tok"
+        WireFrame::from_bytes(&bytes).expect("decode"),
+        WireFrame::Hello { token } if token == "tok"
     ));
 
-    let subscribe = browser::WireFrame::Subscribe {
+    let subscribe = WireFrame::Subscribe {
         scopes: vec!["conv:*".into(), "conv:g-1".into()],
     };
     let bytes = subscribe.to_bytes().expect("encode");
-    match ServerFrame::from_bytes(&bytes).expect("decode") {
-        ServerFrame::Subscribe { scopes } => {
+    match WireFrame::from_bytes(&bytes).expect("decode") {
+        WireFrame::Subscribe { scopes } => {
             assert_eq!(scopes, vec!["conv:*".to_string(), "conv:g-1".to_string()]);
         }
         other => panic!("decoded wrong variant: {other:?}"),
@@ -55,15 +57,15 @@ fn browser_hello_and_subscribe_match_the_server() {
 
 #[test]
 fn server_auth_and_resume_decode_in_the_browser() {
-    let auth = ServerFrame::Auth {
+    let auth = WireFrame::Auth {
         user_id: "u-alice".into(),
         device_id: "web-abc".into(),
         session_id: "s-1".into(),
         version: 3,
     };
     let bytes = auth.to_bytes().expect("server encode");
-    match browser::WireFrame::from_bytes(&bytes).expect("browser decode") {
-        browser::WireFrame::Auth {
+    match WireFrame::from_bytes(&bytes).expect("browser decode") {
+        WireFrame::Auth {
             user_id,
             device_id,
             version,
@@ -76,13 +78,13 @@ fn server_auth_and_resume_decode_in_the_browser() {
         other => panic!("decoded wrong variant: {other:?}"),
     }
 
-    let resume = ServerFrame::Resume {
+    let resume = WireFrame::Resume {
         conv_id: "g-1".into(),
         cursor: 41,
     };
     let bytes = resume.to_bytes().expect("server encode");
-    match browser::WireFrame::from_bytes(&bytes).expect("browser decode") {
-        browser::WireFrame::Resume { conv_id, cursor } => {
+    match WireFrame::from_bytes(&bytes).expect("browser decode") {
+        WireFrame::Resume { conv_id, cursor } => {
             assert_eq!(conv_id, "g-1");
             assert_eq!(cursor, 41);
         }
@@ -92,15 +94,15 @@ fn server_auth_and_resume_decode_in_the_browser() {
 
 #[test]
 fn server_message_decodes_into_the_browser_envelope() {
-    let env = wxlike_core::Envelope::text("d-alice~bob", "u-alice", 42, "hello");
-    let bytes = ServerFrame::Msg(env).to_bytes().expect("server encode");
-    match browser::WireFrame::from_bytes(&bytes).expect("browser decode") {
-        browser::WireFrame::Msg(env) => {
+    let env = Envelope::text("d-alice~bob", "u-alice", 42, "hello");
+    let bytes = WireFrame::Msg(env).to_bytes().expect("server encode");
+    match WireFrame::from_bytes(&bytes).expect("browser decode") {
+        WireFrame::Msg(env) => {
             assert_eq!(env.version, 2);
             assert_eq!(env.conv_id, "d-alice~bob");
             assert_eq!(env.sender, "u-alice");
             assert_eq!(env.seq, 42);
-            assert_eq!(env.body, browser::MsgBody::Text("hello".into()));
+            assert_eq!(env.body, MsgBody::Text("hello".into()));
         }
         other => panic!("decoded wrong variant: {other:?}"),
     }

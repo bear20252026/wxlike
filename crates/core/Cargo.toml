@@ -8,6 +8,8 @@ license.workspace = true
 wxlike-limits = { path = "../limits" }
 # JSON-text serde 适配器的唯一实现（`types::json_text`），与 wasm 客户端镜像共用
 wxlike-types = { path = "../types" }
+# 线协议信封/帧的唯一实现（#685 起与 client-web 共享；core 保留 re-export 路径）
+wxlike-wire = { path = "../wire" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 bincode = { workspace = true }

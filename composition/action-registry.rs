@@ -23,9 +23,10 @@ use std::collections::HashMap;
 /// 会校验二者一致，漂移即 exit≠0）。
 ///
 /// 注意区分：这是**组合根装配层**的 EventEnvelope 形状版本（当前 1）；
-/// 服务端 hub 线协议 `crates/core/src/types.rs::PROTOCOL_VERSION`（当前 2）
-/// 与浏览器镜像 `crates/client-web/src/wire.rs::ENVELOPE_VERSION`（当前 2）
-/// 是另一条演进线，由同一校验器的 code-code 条目交叉核对，不得混为一个常量。
+/// 服务端 hub 与浏览器共用的线协议版本 `crates/wire/src/lib.rs::PROTOCOL_VERSION`
+/// （当前 2；#685 起由 `wxlike-wire` 单一实现，`wxlike-core` re-export、
+/// `wxlike-client-web` 以 `default-features = false` 依赖）是另一条演进线，
+/// 不得混为一个常量。
 pub const COMPOSITION_ENVELOPE_VERSION: u8 = 1;
 
 /// 命令的调用者上下文：身份只来自已验证的会话，绝不来自参数。

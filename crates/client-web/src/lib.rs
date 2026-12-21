@@ -20,9 +20,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+/// 浏览器侧线上信封 → 核心/桌面 UI 事件投影；bincode codec 共享 `wxlike_wire`。
+pub mod events;
 pub mod policy;
-/// 浏览器端 bincode `/ws` 协议镜像；原生测试也编它。
-pub mod wire;
 
 #[cfg(target_arch = "wasm32")]
 pub mod clock;
@@ -181,7 +181,7 @@ mod bindgen_entry {
         loop {
             match subscription.next().await {
                 Ok(Some(event)) => {
-                    let text = crate::wire::ui_event_json(&event);
+                    let text = crate::events::ui_event_json(&event);
                     deliver_text(&on_event, &text);
                 }
                 // 服务端要求换连接：宿主应重新订阅

@@ -1,8 +1,8 @@
 //! 浏览器 `/ws` 事件源：bincode + protocol v3 握手。
 //!
 //! 服务端只有一种线上格式：一帧一条 binary `WireFrame`（`crates/net/src/conn.rs::ws`）。
-//! 浏览器不能复用 `wxlike-net`（含 axum/quinn），所以协议镜像在
-//! [`crate::wire`]，本模块只负责：
+//! 帧类型与 bincode codec 共享 `wxlike_wire`（wasm32 可用，`default-features = false`），
+//! 信封到规范事件的投影在 [`crate::events`]；本模块只负责：
 //!
 //! * 建连后发 `ClientHello{device_id, protocol:3, caps:Resume}` + `Hello{token}`；
 //! * 收到 `Auth` 后发 `Subscribe{scopes}`，再按本地游标逐会话发 `Resume`；
@@ -26,7 +26,8 @@ use wxlike_client_core::ports::{Clock, EventSource, TransportError};
 use wxlike_types::{Cursor, CursorKind, EventEnvelope, SubscribeRequest};
 
 use crate::clock::WebClock;
-use crate::wire::{envelope_to_event, WireFrame, CAP_RESUME, PROTOCOL_V3};
+use crate::events::envelope_to_event;
+use wxlike_wire::{WireFrame, CAP_RESUME, PROTOCOL_V3};
 
 /// 轮询间隔（毫秒）。
 const POLL_MS: u64 = 20;
@@ -433,7 +434,9 @@ fn send_frame(socket: &WebSocket, frame: &WireFrame) -> Result<(), TransportErro
     if socket.ready_state() != WebSocket::OPEN {
         return Err(TransportError::Offline("WebSocket 未连接".into()));
     }
-    let bytes = frame.to_bytes().map_err(TransportError::Protocol)?;
+    let bytes = frame
+        .to_bytes()
+        .map_err(|err| TransportError::Protocol(err.to_string()))?;
     socket
         .send_with_u8_array(&bytes)
         .map_err(|err| TransportError::Protocol(format!("ws send: {err:?}")))

@@ -1,8 +1,9 @@
 //! 线上信封 → 规范事件类型的唯一映射。
 //!
-//! 原生侧用 `wxlike_core::Envelope`，浏览器侧用 `client-web::wire::Envelope`
-//! 镜像；两边字段形状相同，但类型不同。把映射规则放在这里，避免一边加了
-//! `typing`、另一边漏掉（浏览器曾经就是这样丢掉输入中状态）。
+//! #685 起原生与浏览器共用 `wxlike_wire::Envelope`（`wxlike_core::Envelope`
+//! 只是它的 re-export）。`EnvelopeShape` 是映射所需的最小视图；宿主 crate 因孤儿
+//! 规则用本地只读适配器实现它（见 `client-native` 的 `NativeEnvelope` 与
+//! `client-web` 的 `WebEnvelope`），映射规则仍只有 `event_kind_for` 一份。
 
 use wxlike_types::EventKind;
 
@@ -34,10 +35,10 @@ pub fn event_kind_for<E: EnvelopeShape + ?Sized>(env: &E) -> EventKind {
     }
 }
 
-/// 为原生/浏览器的 Envelope 镜像生成同一份 `EnvelopeShape` 实现。
+/// 为字段形状相同的本地信封类型生成 `EnvelopeShape` 实现。
 ///
-/// 两侧类型不同（一个来自 `wxlike-core`，一个来自浏览器 wire 镜像），但字段
-/// 形状相同；用宏生成实现，避免两份手写 match 再次漂移。
+/// 宿主 crate 不能直接为外部 `wxlike_wire::Envelope` 实现本 trait（孤儿规则），
+/// 通常先包一层本地 newtype 再用本宏转发字段；避免多份手写 match 漂移。
 #[macro_export]
 macro_rules! impl_envelope_shape {
     ($ty:ty, $receipt:ident, $body:ident) => {

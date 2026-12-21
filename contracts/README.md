@@ -144,9 +144,8 @@ python3 ci/jobs/contract/check_contracts.py
 合成进 `.github/workflows/ci.yml`）：
 
 1. `python3 ci/jobs/contract/check_contracts.py`
-2. `python3 ci/jobs/contract/check_wire_variants.py`
-3. `python3 ci/jobs/build/check_gaps.py`
-4. `python3 tools/codegen/generate.py --check`
+2. `python3 ci/jobs/build/check_gaps.py`
+3. `python3 tools/codegen/generate.py --check`
 
 本批次按 issue 允许边界**不修改 `.github/workflows/**` 与 `ci/jobs/**`**。维护者可在
 `ci/jobs/contract/job.yml` 的上述链路中追加一步（建议位于第 1 步之后）：

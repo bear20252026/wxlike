@@ -139,8 +139,8 @@
   ↔ `tools/codegen/contract.lock.json` `/contract=1.0`、`/schema_version=contract-v1` ↔ `envelope.schema.json` title。
 - 组合根抽象信封 `v1`：`composition/action-registry.rs::COMPOSITION_ENVELOPE_VERSION=1` ↔
   `envelope.schema.json` `/properties/version/const=1`。
-- 服务端/浏览器 wire `v2`：`crates/core/src/types.rs::PROTOCOL_VERSION=2` ↔
-  `crates/client-web/src/wire.rs::ENVELOPE_VERSION=2`。
+- 服务端/浏览器 wire `v2`：`crates/wire/src/lib.rs::PROTOCOL_VERSION=2` 为唯一真值
+  （#685 起 `wxlike-core` 与 `wxlike-client-web` 共用 `wxlike-wire`，不再有浏览器镜像常量）。
 - 入口总账 schema `entries-v1`：`composition/entries.json` 与 `contracts/common/entries.schema.json` 的
   `contract_version=entries-v1`。
 - 域契约（calls/identity/media 等）各自版本号由扫描器核对；无 `/transport/request/version` 的非版本化域契约
