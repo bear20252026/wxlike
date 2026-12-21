@@ -7,8 +7,6 @@ description = "wxlike 纯客户端传输层：QUIC/WebSocket 长连接、心跳�
 
 [dependencies]
 wxlike-core = { path = "../core" }
-# 防雪崩限流纯实现（avalanche 模块）下沉到 client-core，本 crate 仅 re-export
-wxlike-client-core = { path = "../client-core" }
 wxlike-wire = { path = "../wire", features = ["frame-io"] }
 # #685：把 WS/QUIC 实时连接接到 client-core 的单一 EventSource 端口。
 # client-core 不引 tokio；适配器所需的 tokio 运行时依赖留在本 crate。
