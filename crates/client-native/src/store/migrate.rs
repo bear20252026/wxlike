@@ -270,8 +270,8 @@ pub(crate) fn ensure_outbox_records_index(conn: &Connection) -> Result<(), Store
 
 #[cfg(test)]
 mod tests {
-    use super::schema::LEGACY_LOCAL_MESSAGES_INDEX;
     use super::*;
+    use crate::store::schema::LEGACY_LOCAL_MESSAGES_INDEX;
     use crate::store::SqliteStore;
     use rusqlite::Connection;
     use tempfile::tempdir;
@@ -685,7 +685,10 @@ mod tests {
             )
             .expect("播种未知形状");
         }
-        let err = SqliteStore::open(&db).expect_err("无法判定形状必须 fail-closed");
+        let err = match SqliteStore::open(&db) {
+            Ok(_) => panic!("无法判定形状必须 fail-closed"),
+            Err(err) => err,
+        };
         assert!(matches!(err, StoreError::Unavailable(_)), "{err:?}");
         // 失败后不得删除/覆盖原表。
         let raw = Connection::open(&db).expect("校验连接");
@@ -725,14 +728,20 @@ mod tests {
             raw.execute_batch("PRAGMA user_version = 99;")
                 .expect("抬高版本");
         }
-        let err = SqliteStore::open(&db).expect_err("未来版本必须拒绝");
+        let err = match SqliteStore::open(&db) {
+            Ok(_) => panic!("未来版本必须拒绝"),
+            Err(err) => err,
+        };
         assert!(matches!(err, StoreError::Unavailable(_)), "{err:?}");
     }
 
     #[test]
     fn open_directory_path_fails_closed() {
         let dir = tempdir().expect("临时目录");
-        let err = SqliteStore::open(dir.path()).expect_err("目录不能当数据库文件");
+        let err = match SqliteStore::open(dir.path()) {
+            Ok(_) => panic!("目录不能当数据库文件"),
+            Err(err) => err,
+        };
         assert!(matches!(err, StoreError::Unavailable(_)), "{err:?}");
     }
 
