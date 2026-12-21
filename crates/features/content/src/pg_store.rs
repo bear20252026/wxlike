@@ -1105,7 +1105,7 @@ fn decode_content_index(row: &sqlx::postgres::PgRow) -> PgResult<PgContentIndexR
     })
 }
 
-fn decode_article(row: &sqlx::postgres::PgRow) -> PgResult<PgArticle> {
+pub(crate) fn decode_article(row: &sqlx::postgres::PgRow) -> PgResult<PgArticle> {
     Ok(PgArticle {
         id: row.try_get("id")?,
         publisher_id: row.try_get("publisher_id")?,
@@ -1122,7 +1122,7 @@ fn decode_article(row: &sqlx::postgres::PgRow) -> PgResult<PgArticle> {
     })
 }
 
-fn decode_video(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoPost> {
+pub(crate) fn decode_video(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoPost> {
     Ok(PgVideoPost {
         id: row.try_get("id")?,
         author_id: row.try_get("author_id")?,
@@ -1138,7 +1138,7 @@ fn decode_video(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoPost> {
     })
 }
 
-fn decode_status(row: &sqlx::postgres::PgRow) -> PgResult<PgStatus> {
+pub(crate) fn decode_status(row: &sqlx::postgres::PgRow) -> PgResult<PgStatus> {
     Ok(PgStatus {
         id: row.try_get("id")?,
         owner_id: row.try_get("owner_id")?,

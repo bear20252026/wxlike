@@ -24,11 +24,13 @@ use axum::routing::post;
 use axum::{Json, Router};
 use wxlike_api::{SessionResolver, UserSession};
 use wxlike_content::favorites::http::dispatch;
+use wxlike_content::favorites::pg_dispatch::PgFavoritesDispatcher;
 use wxlike_content::favorites::{
     AuthoritativeMessage, Favorites, MediaAuthority, MessageAuthority, MessageAuthorityError,
+    PgFavoritesStore,
 };
-use wxlike_content::Content;
 use wxlike_content::ContentObjectAuthority;
+use wxlike_content::{Content, PgContentStore};
 use wxlike_core::Store;
 use wxlike_media::MediaService;
 use wxlike_platform::{ConversationAccess, GovernanceGate, PlatformState};
@@ -39,6 +41,8 @@ use crate::platform_sessions::PlatformSessions;
 #[derive(Clone)]
 struct FavoritesState {
     favorites: Arc<Favorites>,
+    /// 原生 PG favorites 分发器（#682 PR2.5 §9.3④）；`None` 时走 SQLite 内存路径。
+    pg: Option<Arc<PgFavoritesDispatcher>>,
     /// 统一会话解析端口（`UserSession` 提取器经 `FromRef` 取用）。
     resolver: Arc<dyn SessionResolver>,
 }
@@ -184,6 +188,8 @@ pub(crate) fn assemble(
     media: Arc<MediaService>,
     message_store: Arc<Store>,
     content_db_uri: &str,
+    pg_content: Option<PgContentStore>,
+    pg_favorites: Option<PgFavoritesStore>,
 ) -> anyhow::Result<(Router, Arc<Favorites>)> {
     let media_auth = Arc::new(FavoritesMediaAuthority { media });
     let object_auth = Arc::new(ContentObjectAuthority::new(content));
@@ -192,16 +198,36 @@ pub(crate) fn assemble(
         store: message_store,
     });
 
+    // 原生 PG favorites 分发（#682 PR2.5 §9.3④）：共享同一 PgPool（由组合根 open_content_pg
+    // 建立并 clone 传入），消息/媒体权威端口复用本装配；对象收藏可见性闸用 PG 内容仓储 +
+    // 平台关系适配器。PG 模式下 action 真实读写 PG；下方 SQLite Favorites 仅保留给旧端口/测试。
+    let pg = pg_favorites.map(|fav_store| {
+        let relations = Arc::new(crate::content_mount::PlatformRelationGraph {
+            platform: platform.clone(),
+        });
+        Arc::new(PgFavoritesDispatcher::new(
+            fav_store,
+            message_auth.clone(),
+            media_auth.clone(),
+            pg_content,
+            relations,
+        ))
+    });
+    if pg.is_some() {
+        tracing::info!("favorites action 分发已切换到原生 PostgreSQL（共享 PgPool）");
+    }
+
     // 打开与 Content 相同的命名共享内存库（URI 标志在 favorites store open_conn 内处理）；
     // 媒体/对象/消息权威端口均真实注入。不打开任何落盘 SQLite 文件。
     let favorites = Arc::new(
-        Favorites::open(Some(content_db_uri), media_auth, object_auth)?
+        Favorites::open(Some(content_db_uri), media_auth.clone(), object_auth)?
             .with_message_authority(message_auth),
     );
 
     let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     let state = FavoritesState {
         favorites: favorites.clone(),
+        pg,
         resolver,
     };
     let router = Router::new()
@@ -223,6 +249,18 @@ async fn favorites_action(
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
+
+    // PG 原生分发（#682 PR2.5 §9.3④）：真实读写 PgFavoritesStore，错误码与 SQLite 对齐。
+    if let Some(pg) = state.pg.clone() {
+        return match pg.dispatch(&action, &payload, &actor).await {
+            Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+            Err(err) => {
+                let status =
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                (status, Json(serde_json::json!({ "error": err.code() }))).into_response()
+            }
+        };
+    }
 
     let favorites = Arc::clone(&state.favorites);
     let action = action.clone();
@@ -459,6 +497,7 @@ mod handler_session_tests {
     fn router_with(resolver: Arc<dyn SessionResolver>) -> Router {
         let state = FavoritesState {
             favorites: test_favorites(),
+            pg: None,
             resolver,
         };
         Router::new()

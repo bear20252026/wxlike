@@ -36,8 +36,10 @@ use axum::routing::post;
 use axum::{Json, Router};
 use wxlike_api::{SessionResolver, UserSession};
 use wxlike_content::http::dispatch;
+use wxlike_content::pg_dispatch::PgContentDispatcher;
 use wxlike_content::{
-    Content, ContentError, ContentReportPort, FavoriteRevokePort, MediaGate, RelationGraph,
+    Content, ContentError, ContentReportPort, FavoriteRevokePort, MediaGate, PgContentStore,
+    RelationGraph,
 };
 use wxlike_media::MediaService;
 use wxlike_platform::{AdminAccess, PlatformState, ReportDesk, SocialGraph, SocialRelations};
@@ -49,6 +51,8 @@ use crate::platform_sessions::PlatformSessions;
 struct ContentState {
     content: Arc<Content>,
     platform: PlatformState,
+    /// 原生 PG action 分发器（#682 PR2.5 §9.3④）；`None` 时走 SQLite 内存路径。
+    pg: Option<Arc<PgContentDispatcher>>,
     /// 统一会话解析端口（`UserSession` 提取器经 `FromRef` 取用）。
     resolver: Arc<dyn SessionResolver>,
 }
@@ -82,6 +86,7 @@ pub(crate) fn assemble(
     platform: &PlatformState,
     media: Arc<MediaService>,
     content_db_uri: &str,
+    pg_store: Option<PgContentStore>,
 ) -> anyhow::Result<ContentAssembly> {
     // 撤权端口无状态（同连接原语），先于 Content 构造并注入。
     let revoke = FavoritesRevoke::new();
@@ -90,16 +95,35 @@ pub(crate) fn assemble(
     });
     let media_gate = Arc::new(ContentMediaGate { media });
 
-    // 显式共享内存实现（URI 为 mode=memory，不打开任何落盘文件）。端口全部真实注入；
-    // 这不是文件打开失败后的静默降级——本装配从设计上就不依赖 g05.db 侧车。
-    tracing::warn!(
-        "content/favorites 以共享内存 SQLite 装配（URI={content_db_uri}，无 g05.db 侧车、\
-         重启不保留）；生产原生 PG action 分发割接尚未完成，详见 issue682-pr2-parity-matrix.md §9"
-    );
     // 举报工单端口：content 动作面只做可见性授权，工单落库走平台 ReportDesk（G14）。
     let report_port = Arc::new(PlatformReportAdapter {
         platform: platform.clone(),
     });
+
+    // 原生 PG 分发（#682 PR2.5 §9.3④）：组合根在 WXLIKE_STORAGE=postgres 时注入共享池
+    // 构造的 PgContentStore；此处用同一组关系/媒体/举报端口装配 dispatcher。PG 模式下
+    // action 真实读写 PG；下方 SQLite Content 仅保留给 search/favorites 旧端口与测试，
+    // 不参与 content action 分发（不把内存库伪装成 PG）。
+    let pg = pg_store.map(|store| {
+        Arc::new(PgContentDispatcher::new(
+            store,
+            relations.clone(),
+            media_gate.clone(),
+            report_port.clone(),
+        ))
+    });
+
+    if pg.is_none() {
+        // 显式共享内存实现（URI 为 mode=memory，不打开任何落盘文件）。端口全部真实注入；
+        // 这不是文件打开失败后的静默降级——本装配从设计上就不依赖 g05.db 侧车。
+        tracing::warn!(
+            "content/favorites 以共享内存 SQLite 装配（URI={content_db_uri}，无 g05.db 侧车、\
+             重启不保留）；生产 PG 配置缺失时由 B1 fail-closed 门控拦截，详见 parity-matrix §9"
+        );
+    } else {
+        tracing::info!("content/favorites action 分发已切换到原生 PostgreSQL（共享 PgPool）");
+    }
+
     let content = Arc::new(
         Content::open_with_ports(Some(content_db_uri), relations, media_gate, revoke)
             .map_err(|e| anyhow::anyhow!("content 共享内存装配失败: {e}"))?
@@ -110,6 +134,7 @@ pub(crate) fn assemble(
     let state = ContentState {
         content: content.clone(),
         platform: platform.clone(),
+        pg,
         resolver,
     };
     let router = Router::new()
@@ -151,6 +176,35 @@ pub(crate) fn spawn_status_sweep_worker(content: Arc<Content>) -> tokio::task::J
     })
 }
 
+/// PG 模式周期状态到期 sweep worker（#682 PR2.5 §9.3①/④）。
+///
+/// 调 [`PgContentStore::sweep_expired_statuses`]（自动提交批量原语；事务版
+/// `sweep_expired_statuses_in_tx` 供测试/显式事务复用）。间隔与非法值回退同 SQLite worker。
+pub(crate) fn spawn_status_sweep_worker_pg(store: PgContentStore) -> tokio::task::JoinHandle<()> {
+    let interval_secs = match std::env::var("WXLIKE_STATUS_SWEEP_INTERVAL_SECS") {
+        Ok(raw) => match raw.parse::<u64>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                tracing::warn!("WXLIKE_STATUS_SWEEP_INTERVAL_SECS={raw:?} 非法，回退默认 300s");
+                300
+            }
+        },
+        Err(_) => 300,
+    };
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
+        loop {
+            ticker.tick().await;
+            let store = store.clone();
+            let now = wxlike_core::types::now_ms() as i64;
+            match store.sweep_expired_statuses(now).await {
+                Ok(n) => tracing::debug!(swept = n, "PG status sweep 完成"),
+                Err(err) => tracing::warn!("PG status sweep 失败: {err}"),
+            }
+        }
+    })
+}
+
 /// `POST /api/v1/content/actions/{action}`：`UserSession` 提取器鉴权 + 域 dispatch。
 ///
 /// 提取器在进入 handler 前完成：缺失/无效令牌 → 401；会话后端 DB 故障 → 503
@@ -174,6 +228,21 @@ async fn content_action(
         if let Some(resp) = status_sweep_admin_gate(&state.platform, &headers) {
             return resp;
         }
+        // PG 模式：同事务批量 sweep（置 expired + status_audit + 撤 kind='status' 收藏）。
+        if let Some(pg) = &state.pg {
+            let now = wxlike_core::types::now_ms() as i64;
+            return match pg.store.sweep_expired_statuses(now).await {
+                Ok(swept) => (
+                    StatusCode::OK,
+                    Json(serde_json::json!({ "swept": swept, "backend": "postgres" })),
+                )
+                    .into_response(),
+                Err(err) => {
+                    tracing::warn!("PG status sweep 失败: {err}");
+                    err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")
+                }
+            };
+        }
         let content = Arc::clone(&state.content);
         let ran = tokio::task::spawn_blocking(move || content.status_sweep_expired()).await;
         return match ran {
@@ -184,6 +253,18 @@ async fn content_action(
                 (status, Json(err.body())).into_response()
             }
             Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        };
+    }
+
+    // PG 原生分发（#682 PR2.5 §9.3④）：真实读写 PgContentStore，错误码与 SQLite 对齐。
+    if let Some(pg) = state.pg.clone() {
+        return match pg.dispatch(&action, &payload, &actor).await {
+            Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+            Err(err) => {
+                let status =
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                (status, Json(err.body())).into_response()
+            }
         };
     }
 
@@ -304,8 +385,10 @@ impl ContentReportPort for PlatformReportAdapter {
 
 /// 复用平台同一个 SQLite 库（关系域 `wxlike_relations` 已把 `friends`/`blocks`/
 /// `friends.friend_group` 迁移到平台库）。只读查询，不写关系表。
-struct PlatformRelationGraph {
-    platform: PlatformState,
+///
+/// `pub(crate)`：favorites PG mount 的对象收藏可见性闸复用同一适配器（#682 PR2.5 §9.3④）。
+pub(crate) struct PlatformRelationGraph {
+    pub(crate) platform: PlatformState,
 }
 
 impl RelationGraph for PlatformRelationGraph {
@@ -500,6 +583,7 @@ mod handler_session_tests {
         let state = ContentState {
             content: test_content(),
             platform: test_platform(),
+            pg: None,
             resolver,
         };
         Router::new()

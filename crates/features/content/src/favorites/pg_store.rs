@@ -863,7 +863,7 @@ impl PgFavoritesStore {
 
 // --------------------------------------------------------------------------- helpers
 
-fn decode_favorite(row: &sqlx::postgres::PgRow) -> PgResult<FavoriteRecord> {
+pub(crate) fn decode_favorite(row: &sqlx::postgres::PgRow) -> PgResult<FavoriteRecord> {
     Ok(FavoriteRecord {
         id: row.try_get("id")?,
         user_id: row.try_get("user_id")?,

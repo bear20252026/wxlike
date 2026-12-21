@@ -122,7 +122,7 @@ impl PgContentStore {
     }
 }
 
-fn decode_video_comment(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoComment> {
+pub(crate) fn decode_video_comment(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoComment> {
     Ok(PgVideoComment {
         id: row.try_get("id")?,
         video_id: row.try_get("video_id")?,

@@ -22,9 +22,14 @@ pub mod error;
 /// 保留 model/service/http/store/pg_store 结构与职责；稳定导出见下方 `pub use`。
 pub mod favorites;
 pub mod model;
+pub mod pg_dispatch;
 pub mod pg_store;
 pub mod pg_store_comments;
+pub mod pg_store_drafts;
+pub mod pg_store_publishers;
 pub mod pg_store_status;
+pub mod pg_store_status_extra;
+pub mod pg_store_video_extra;
 pub mod sanitize;
 pub mod store;
 pub mod visibility;
