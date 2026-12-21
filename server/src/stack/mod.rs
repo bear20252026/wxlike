@@ -100,6 +100,15 @@ pub struct StackOptions {
     pub mq_mode: String,
     pub http_bind: std::net::SocketAddr,
     pub quic_bind: std::net::SocketAddr,
+    /// #682 PR2.4 B1：显式放行 content/favorites 的**非持久化内存装配**。
+    ///
+    /// 原生 PG action 分发（46+25 动作的业务编排/JSON 形状）尚未接线（见
+    /// `docs/plan/issue682-pr2-parity-matrix.md` §9.3），当前 content/favorites
+    /// 默认走显式内存 SQLite（重启不保留）。生产二进制必须 fail-closed：
+    /// 只有显式 `WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1` 或本字段为 `true`
+    /// （测试/本地 dev 画像）才允许启动；`db_path=None` 的纯内存测试画像同样放行。
+    /// 生产默认 `db_path=Some(<data_dir>/wxlike.db)` 且本字段为 `false`，故默认拒启动。
+    pub allow_nonpersistent_content: bool,
 }
 
 impl Default for StackOptions {
@@ -110,7 +119,24 @@ impl Default for StackOptions {
             mq_mode: "memory".into(),
             http_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
             quic_bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            // 生产安全默认：不放行非持久化 content；测试经 [`StackOptions::test_in_memory`]
+            // 或显式字段 opt-in。
+            allow_nonpersistent_content: false,
         }
+    }
+}
+
+impl StackOptions {
+    /// 测试 / 本地开发画像：显式允许 content/favorites 内存装配（非持久化）。
+    ///
+    /// 集成测试链接的是**非 test** 的 `wxlike_server` lib，不能用 `#[cfg(test)]`
+    /// 自动放行；测试 harness 必须显式调用本构造器（或把
+    /// `allow_nonpersistent_content` 置 `true`），而不是放宽组合根门控。
+    pub fn test_in_memory() -> Self {
+        let mut opts = Self::default();
+        opts.allow_nonpersistent_content = true;
+        opts.db_path = None;
+        opts
     }
 }
 
@@ -212,6 +238,29 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     start_stack_with_secrets(opts, None).await
 }
 
+/// #682 PR2.4 B1（verifier CHANGES_REQUIRED）：content/favorites 原生 PG action
+/// 分发尚未实现（见 `docs/plan/issue682-pr2-parity-matrix.md` §9.3），当前装配为
+/// 显式内存 SQLite（重启不保留）。生产默认 `db_path=Some(<data_dir>/wxlike.db)`、
+/// `allow_nonpersistent_content=false` 且无 env，必须 fail-closed 拒启动，杜绝
+/// “生产静默用内存库接收写入”。放行仅限显式 dev/test 画像：
+/// 1. `StackOptions.allow_nonpersistent_content=true`（测试/本地 dev 显式 opt-in）；
+/// 2. `WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1`（bin/运维显式放行）；
+/// 3. `db_path=None` 的纯内存测试/演示路径（集成测试链接非 test lib，不能用 `#[cfg(test)]`）。
+fn ensure_content_backend_allowed(opts: &StackOptions) -> anyhow::Result<()> {
+    let allow_nonpersistent_content = opts.allow_nonpersistent_content
+        || std::env::var("WXLIKE_ALLOW_NONPERSISTENT_CONTENT").as_deref() == Ok("1")
+        || opts.db_path.is_none();
+    if !allow_nonpersistent_content {
+        return Err(anyhow::anyhow!(
+            "content/favorites 尚无原生 PG action 分发（issue682-pr2-parity-matrix.md §9.3），\
+             默认内存 SQLite 不持久化；生产启动被 fail-closed 拒绝。请先完成 PG 割接，\
+             或仅在本地开发/测试显式设置 WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1 / \
+             StackOptions::test_in_memory()"
+        ));
+    }
+    Ok(())
+}
+
 /// 与 [`start_stack`] 相同，但允许 binary 注入**已严格加载/校验**的
 /// [`AppSecrets`]（生产路径 `AppSecrets::from_env()` → 此处一次注入，下游 mount
 /// 不再各自 `std::env::var` 密钥）。`None` 仅测试/开发兼容路径，走
@@ -221,6 +270,8 @@ pub async fn start_stack_with_secrets(
     supplied_secrets: Option<Arc<AppSecrets>>,
 ) -> anyhow::Result<Stack> {
     let secrets = crate::env::resolve_stack_secrets(supplied_secrets)?;
+    // #682 PR2.4 B1：content/favorites 无原生 PG action 分发，生产默认 fail-closed（见 helper）。
+    ensure_content_backend_allowed(&opts)?;
     // #652 CRITICAL 1：先解析消息后端并过启动守卫。PG 当前仅部分可用（阻塞台账非空），
     // 默认在开库/绑端口之前 fail-fast，避免“读 PG、写 SQLite/节点本地 sidecar”的分裂脑；
     // 仅显式 WXLIKE_PG_PARTIAL_OPT_IN=1 才允许受控部分 PG 启动（守卫内打印警告）。
@@ -314,6 +365,27 @@ pub async fn start_stack_with_secrets(
     })
 }
 
+/// 生成 Content/Favorites 共享的**命名内存 SQLite URI**（#682 PR2.4 B2）。
+///
+/// `mode=memory&cache=shared` 让同一进程内多个连接按名字共享同一份内存库；
+/// 名字含 pid + 纳秒 + 进程内单调序号，避免并行测试/多栈串库。该 URI 不落盘，
+/// 不重新引入 g05.db 文件；最后一个连接关闭后库自动销毁。
+fn content_shared_memory_uri() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "file:wxlike_content_{}_{}_{}?mode=memory&cache=shared",
+        std::process::id(),
+        nanos,
+        n
+    )
+}
+
 /// 各功能域的装配：装表（幂等）、拼路由、起清理作业。返回 [`FeatureApps`]
 /// 与 commerce 句柄（作业循环与 `/health` 还要用它）。
 async fn assemble_apps(
@@ -337,18 +409,21 @@ async fn assemble_apps(
         commerce_mount::assemble_with_secrets(platform, db_path, secrets)?;
     // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
     let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
-    // G05：content 先建（显式内存装配，无 g05.db 侧车 + 平台关系图/媒体闸/收藏撤权端口）；
-    // favorites 与 search 复用同一个 Arc<Content>，不各建一份。favorites 建好后晚绑定到
-    // content 的撤权端口（Content↔Favorites 构造期环，见 content_mount::FavoritesRevoke）。
+    // G05：content 先建（共享内存装配，无 g05.db 侧车 + 平台关系图/媒体闸/收藏撤权端口）；
+    // favorites 与 search 复用同一个 Arc<Content>，不各建一份。
+    // #682 PR2.4 B2：Content 与 Favorites 共享同一个命名内存 SQLite URI（cache=shared），
+    // 删帖事务经 content 事务连接在同一库内撤收藏（同事务原子）；Content 持有的长连接
+    // 即该共享内存库的锚点（组合根装配图持有 Arc<Content> 至栈生命周期结束）。
     // 生产原生 PG action 分发割接未完成前，默认栈不写 g05.db（见 parity-matrix §9）。
-    let content_asm = content_mount::assemble(platform, media_service.clone())?;
-    let (favorites_app, favorites) = favorites_mount::assemble(
+    let content_db_uri = content_shared_memory_uri();
+    let content_asm = content_mount::assemble(platform, media_service.clone(), &content_db_uri)?;
+    let (favorites_app, _favorites) = favorites_mount::assemble(
         platform,
         content_asm.content.clone(),
         media_service.clone(),
         message_store.clone(),
+        &content_db_uri,
     )?;
-    content_asm.revoke.bind(favorites);
     let search_app = search_mount::assemble(platform, content_asm.content.clone());
     // G06：提现只读投影（只读查 commerce 库，必须在 commerce 建表之后装配）。
     let withdrawal_app = withdrawal_mount::assemble(platform, db_path);

@@ -436,7 +436,7 @@ mod support {
     use super::*;
 
     pub async fn stack() -> (String, std::net::SocketAddr, Arc<wxlike_platform::Platform>) {
-        let stack = wxlike_server::start_stack(wxlike_server::StackOptions::default())
+        let stack = wxlike_server::start_stack(wxlike_server::StackOptions::test_in_memory())
             .await
             .unwrap();
         (

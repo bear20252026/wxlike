@@ -23,6 +23,7 @@ fn opts() -> (StackOptions, std::path::PathBuf) {
     let db = dir.join("wxlike.db");
     (
         StackOptions {
+            allow_nonpersistent_content: true,
             hub_id: "m36".into(),
             db_path: Some(db.to_string_lossy().to_string()),
             mq_mode: "memory".into(),

@@ -160,9 +160,10 @@ fn parse_message_id_hex(value: &str) -> Option<wxlike_core::MsgId> {
     Some(id)
 }
 
-/// 装配收藏域路由。默认 SQLite/测试栈使用显式内存收藏库（**不写 g05.db**）；
+/// 装配收藏域路由。默认 SQLite/测试栈使用组合根给定的**命名共享内存 URI**
+/// （`file:...?mode=memory&cache=shared`，与 Content 同库，**不写 g05.db**）；
 /// `message_store` 为 core 消息仓库，供消息收藏权威端口回查（#654 HIGH 8）。
-/// 返回路由与 `Arc<Favorites>`（供组合根晚绑定到 content 的撤权端口）。
+/// 返回路由与 `Arc<Favorites>`（持有共享库第二连接，供路由 state 与组合根保活）。
 ///
 /// 生产 PG 装配（`PgFavoritesStore` + favorites action 分发）尚未接线，见 parity-matrix §9。
 pub(crate) fn assemble(
@@ -170,6 +171,7 @@ pub(crate) fn assemble(
     content: Arc<Content>,
     media: Arc<MediaService>,
     message_store: Arc<Store>,
+    content_db_uri: &str,
 ) -> anyhow::Result<(Router, Arc<Favorites>)> {
     let media_auth = Arc::new(FavoritesMediaAuthority { media });
     let object_auth = Arc::new(ContentObjectAuthority::new(content));
@@ -178,9 +180,11 @@ pub(crate) fn assemble(
         store: message_store,
     });
 
-    // 显式内存实现（不打开任何 SQLite 文件）；媒体/对象/消息权威端口均真实注入。
+    // 打开与 Content 相同的命名共享内存库（URI 标志在 favorites store open_conn 内处理）；
+    // 媒体/对象/消息权威端口均真实注入。不打开任何落盘 SQLite 文件。
     let favorites = Arc::new(
-        Favorites::in_memory(media_auth, object_auth)?.with_message_authority(message_auth),
+        Favorites::open(Some(content_db_uri), media_auth, object_auth)?
+            .with_message_authority(message_auth),
     );
 
     let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));

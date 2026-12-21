@@ -24,7 +24,7 @@ use wxlike_media::ids;
 use wxlike_server::{start_stack, StackOptions};
 
 async fn boot() -> wxlike_server::Stack {
-    start_stack(StackOptions::default())
+    start_stack(StackOptions::test_in_memory())
         .await
         .expect("stack 起不来")
 }

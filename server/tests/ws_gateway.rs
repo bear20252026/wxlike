@@ -138,7 +138,7 @@ fn befriend(stack: &wxlike_server::Stack, _a: &str, a_tok: &str, b: &str, b_tok:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ws_client_and_quic_client_interoperate() {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let _http = format!("http://{}", stack.http_addr);
 
     // alice over QUIC, carol over WS — the hub must not care
@@ -201,7 +201,7 @@ async fn ws_client_and_quic_client_interoperate() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ws_connection_participates_in_parking_like_quic() {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let ws_url = format!("ws://{}/ws", stack.http_addr);
 
     // carol (WS) never connects; alice (QUIC) writes; a WS device connecting

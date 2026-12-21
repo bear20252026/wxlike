@@ -76,6 +76,8 @@ fn boot_opts(name: &str) -> StackOptions {
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let path = dir.join("wxlike.db");
     StackOptions {
+        // #682 PR2.4 B1：集成测试显式放行非持久化 content 内存装配（temp 文件库仅用于消息/平台库）。
+        allow_nonpersistent_content: true,
         hub_id: format!("seq-{name}"),
         db_path: Some(path.to_string_lossy().to_string()),
         mq_mode: "memory".into(),

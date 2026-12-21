@@ -22,7 +22,7 @@ use wxlike_platform::AccountSessions;
 use wxlike_server::{start_stack, StackOptions};
 
 async fn boot() -> wxlike_server::Stack {
-    start_stack(StackOptions::default()).await.unwrap()
+    start_stack(StackOptions::test_in_memory()).await.unwrap()
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {

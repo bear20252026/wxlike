@@ -34,7 +34,7 @@ const GUARDED: &[(&str, &str)] = &[
 const ONE_GIB: u64 = wxlike_media::GIB;
 
 async fn boot() -> wxlike_server::Stack {
-    start_stack(StackOptions::default()).await.unwrap()
+    start_stack(StackOptions::test_in_memory()).await.unwrap()
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -251,7 +251,7 @@ async fn fresh_server_db_gets_the_media_migration() {
 
     let stack = start_stack(StackOptions {
         db_path: Some(db_str.clone()),
-        ..Default::default()
+        ..StackOptions::test_in_memory()
     })
     .await
     .unwrap();

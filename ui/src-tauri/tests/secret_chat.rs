@@ -10,7 +10,7 @@ use wxlike_ui_lib::AppState;
 
 /// 每个测试一套全新的真实服务端。
 async fn stack() -> (String, std::net::SocketAddr) {
-    let stack = wxlike_server::start_stack(wxlike_server::StackOptions::default())
+    let stack = wxlike_server::start_stack(wxlike_server::StackOptions::test_in_memory())
         .await
         .unwrap();
     (format!("http://{}", stack.http_addr), stack.quic_addr)
@@ -206,7 +206,7 @@ async fn secret_conversation_refuses_plaintext_and_forwarding() {
 /// #15：消失消息到点后服务端不再下发（重装/换设备拉历史不会复活）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secret_ttl_hides_expired_history() {
-    let st = wxlike_server::start_stack(wxlike_server::StackOptions::default())
+    let st = wxlike_server::start_stack(wxlike_server::StackOptions::test_in_memory())
         .await
         .unwrap();
     let http = format!("http://{}", st.http_addr);

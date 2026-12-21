@@ -15,6 +15,7 @@ use wxlike_server::{start_stack, StackOptions};
 
 fn opts() -> StackOptions {
     StackOptions {
+        allow_nonpersistent_content: true,
         hub_id: "test".into(),
         db_path: None,
         mq_mode: "memory".into(),

@@ -238,12 +238,27 @@ CREATE INDEX IF NOT EXISTS idx_content_index_search ON content_index(kind, audie
 "#;
 
 pub fn open_conn(path: Option<&str>) -> Result<Connection> {
+    // #682 PR2.4 B2：支持 `file:<name>?mode=memory&cache=shared` 命名共享内存 URI，
+    // 让 Content 与 Favorites 打开同一个内存库（删帖事务可在同一连接上撤收藏），
+    // 且不重新引入 g05.db 落盘文件。普通文件路径与 `:memory:` 走原路径。
     let conn = match path {
+        Some(p) if p.starts_with("file:") => Connection::open_with_flags(
+            p,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?,
         Some(p) => Connection::open(p)?,
         None => Connection::open_in_memory()?,
     };
     conn.pragma_update(None, "foreign_keys", true)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // 内存共享库（mode=memory / :memory:）不支持 WAL，仅文件库启用 WAL。
+    let is_memory = path
+        .map(|p| p.contains("mode=memory") || p == ":memory:")
+        .unwrap_or(true);
+    if !is_memory {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
 }

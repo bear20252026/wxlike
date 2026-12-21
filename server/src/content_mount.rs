@@ -17,13 +17,16 @@
 //!   favorites 已全量 PG。缺口与证据见 `docs/plan/issue682-pr2-parity-matrix.md` §9。
 //! * 关系图 `RelationGraph` 由平台库 `friends`/`blocks` 只读适配（G02 好友/分组/拉黑）；
 //! * 媒体闸 `MediaGate` 复用组合根已装配的同一个 `Arc<MediaService>`（G04 对象归属/状态）；
-//! * 收藏撤权端口 `FavoritesRevoke`：无侧车栈下 Content/Favorites 各持独立内存连接，
-//!   经 Favorites 自身连接执行撤权（best-effort，非跨库原子）；生产 PG 的同事务撤权由
+//! * 收藏撤权端口 `FavoritesRevoke`：#682 PR2.4 B2 起 Content 与 Favorites 共享同一个
+//!   命名内存 SQLite 库（`file:...?mode=memory&cache=shared`，组合根生成 URI，Content
+//!   长连接锚定）；删帖事务把 content 事务连接透传给
+//!   `favorites::revoke_object_on_conn`，撤权 UPDATE 与删帖落在同一 SQLite 事务（原子，
+//!   失败整体回滚），不再走 Favorites 独立连接 best-effort。生产 PG 的同事务撤权由
 //!   `PgContentStore::delete_*_and_revoke_favorites_in_tx` 保证。
 //!
 //! 启动失败语义：端口/装配构造失败时 `assemble` 直接返回 `Err` 中止启动，不静默吞错。
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{FromRef, Path, State};
@@ -32,7 +35,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use wxlike_api::{SessionResolver, UserSession};
-use wxlike_content::favorites::Favorites;
 use wxlike_content::http::dispatch;
 use wxlike_content::{
     Content, ContentError, ContentReportPort, FavoriteRevokePort, MediaGate, RelationGraph,
@@ -58,48 +60,49 @@ impl FromRef<ContentState> for Arc<dyn SessionResolver> {
     }
 }
 
-/// content 装配产物：路由 + 共享的 `Arc<Content>`（favorites/search 复用同一实例）
-/// + 晚绑定的收藏撤权端口。
+/// content 装配产物：路由 + 共享的 `Arc<Content>`（favorites/search 复用同一实例）。
 ///
 /// #682 PR2.4 起不再携带任何 SQLite 侧车路径（`shared_db` 已删除）：默认栈为显式
-/// 内存实现，生产 PG 分发割接前不写 `g05.db`。
+/// 共享内存实现，生产 PG 分发割接前不写 `g05.db`。撤权端口在装配内部注入 Content，
+/// 组合根无需持有（B2 起为无状态同事务适配器）。
 pub(crate) struct ContentAssembly {
     pub(crate) router: Router,
     pub(crate) content: Arc<Content>,
-    pub(crate) revoke: Arc<FavoritesRevoke>,
 }
 
 /// 装配内容域路由，并返回供 favorites/search 复用的共享句柄。
 ///
-/// 本函数是默认 SQLite/测试栈的**显式无 PG 依赖装配**：Content 走内存 SQLite
-/// （`open_with_ports(None, ..)`），关系图/媒体闸/撤权/举报端口均真实注入。它**不**
-/// 创建或打开任何 `g05.db` 文件。生产原生 PG 装配（`PgPool` + `PgContentStore`/
-/// `PgFavoritesStore` + action 分发）尚未接线，缺口见 parity-matrix §9；在该缺口补齐前，
-/// 生产 PG 部署应在组合根 fail-fast，而不是经此内存路径伪装持久化。
+/// 本函数是默认 SQLite/测试栈的**显式无 PG 依赖装配**：Content 打开组合根给定的
+/// 命名共享内存 URI（`open_with_ports(Some(content_db_uri), ..)`，`mode=memory`，
+/// 不创建 `g05.db` 文件），关系图/媒体闸/撤权/举报端口均真实注入。生产原生 PG 装配
+/// （`PgPool` + `PgContentStore`/`PgFavoritesStore` + action 分发）尚未接线，缺口见
+/// parity-matrix §9；在该缺口补齐前，生产 PG 部署应在组合根 fail-fast（B1），而不是经此
+/// 内存路径伪装持久化。
 pub(crate) fn assemble(
     platform: &PlatformState,
     media: Arc<MediaService>,
+    content_db_uri: &str,
 ) -> anyhow::Result<ContentAssembly> {
-    // 撤权端口先于 Content 构造（内部晚绑定 Favorites，打破构造期环，见类型文档）。
+    // 撤权端口无状态（同连接原语），先于 Content 构造并注入。
     let revoke = FavoritesRevoke::new();
     let relations = Arc::new(PlatformRelationGraph {
         platform: platform.clone(),
     });
     let media_gate = Arc::new(ContentMediaGate { media });
 
-    // 显式内存实现（None = 不打开任何文件）。端口全部真实注入；这不是文件打开失败后的
-    // 静默降级——本装配从设计上就不依赖 g05.db 侧车。
+    // 显式共享内存实现（URI 为 mode=memory，不打开任何落盘文件）。端口全部真实注入；
+    // 这不是文件打开失败后的静默降级——本装配从设计上就不依赖 g05.db 侧车。
     tracing::warn!(
-        "content/favorites 以显式内存 SQLite 装配（无 g05.db 侧车、重启不保留）；\
-         生产原生 PG action 分发割接尚未完成，详见 issue682-pr2-parity-matrix.md §9"
+        "content/favorites 以共享内存 SQLite 装配（URI={content_db_uri}，无 g05.db 侧车、\
+         重启不保留）；生产原生 PG action 分发割接尚未完成，详见 issue682-pr2-parity-matrix.md §9"
     );
     // 举报工单端口：content 动作面只做可见性授权，工单落库走平台 ReportDesk（G14）。
     let report_port = Arc::new(PlatformReportAdapter {
         platform: platform.clone(),
     });
     let content = Arc::new(
-        Content::open_with_ports(None, relations, media_gate, revoke.clone())
-            .map_err(|e| anyhow::anyhow!("content 内存装配失败: {e}"))?
+        Content::open_with_ports(Some(content_db_uri), relations, media_gate, revoke)
+            .map_err(|e| anyhow::anyhow!("content 共享内存装配失败: {e}"))?
             .with_report_port(report_port),
     );
 
@@ -112,11 +115,7 @@ pub(crate) fn assemble(
     let router = Router::new()
         .route("/api/v1/content/actions/{action}", post(content_action))
         .with_state(state);
-    Ok(ContentAssembly {
-        router,
-        content,
-        revoke,
-    })
+    Ok(ContentAssembly { router, content })
 }
 
 /// `POST /api/v1/content/actions/{action}`：`UserSession` 提取器鉴权 + 域 dispatch。
@@ -192,46 +191,37 @@ fn status_sweep_admin_gate(platform: &PlatformState, headers: &HeaderMap) -> Opt
 // 收藏撤权端口：Content 删帖事务 → favorites 同连接 UPDATE
 // ---------------------------------------------------------------------------
 
-/// Content 与 Favorites 构造期互相需要对方的 `Arc`（Content 的撤权端口 vs
-/// Favorites 的内容权威端口），构成环。这里用 `OnceLock` 晚绑定打破：Content 先以
-/// 本适配器构造，Favorites 建好后由组合根 [`FavoritesRevoke::bind`] 注入。
+/// Content 删帖事务的收藏撤权适配器（#682 PR2.4 B2）。
 ///
-/// 运行期撤权仍调用 favorites 域提供的同连接原语
-/// [`wxlike_content::favorites::revoke_object_on_conn`]：content 删帖把自己的事务连接透传进来，
-/// 使「删内容 → 撤对象收藏」落在同一 SQLite 事务，无异步窗口。
-pub(crate) struct FavoritesRevoke {
-    favorites: Arc<OnceLock<Arc<Favorites>>>,
-}
+/// Content 与 Favorites 在组合根被指向**同一个命名共享内存 SQLite URI**
+/// （`file:...?mode=memory&cache=shared`）。删帖时 content 域在自己的事务里调用
+/// [`FavoriteRevokePort::revoke_object`]，把事务连接 `conn` 透传进来；这里直接调用
+/// 收藏域同连接原语 [`wxlike_content::favorites::revoke_object_on_conn`]，使撤权
+/// UPDATE 与删帖在**同一 SQLite 事务**内提交/回滚，无异步窗口，也不依赖 Favorites
+/// 独立连接（旧 best-effort 路径已移除）。
+///
+/// 该适配器无状态：撤权原语是作用于传入连接的自由函数，不需要 Favorites 实例，
+/// 因此不再需要构造期晚绑定（旧 `OnceLock`/`bind` 已删除）。
+pub(crate) struct FavoritesRevoke;
 
 impl FavoritesRevoke {
     pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            favorites: Arc::new(OnceLock::new()),
-        })
-    }
-
-    /// Favorites 装配完成后由组合根调用（仅一次）。
-    pub(crate) fn bind(&self, favorites: Arc<Favorites>) {
-        let _ = self.favorites.set(favorites);
+        Arc::new(Self)
     }
 }
 
 impl FavoriteRevokePort for FavoritesRevoke {
     fn revoke_object(
         &self,
-        _conn: &rusqlite::Connection,
+        conn: &rusqlite::Connection,
         kind: &str,
         source_id: &str,
     ) -> wxlike_content::Result<u64> {
-        // 无侧车栈下 Content 与 Favorites 各持独立内存连接，无法复用 Content 事务连接；
-        // 经 Favorites 自身连接执行撤权（best-effort，非跨库原子）。生产 PG 路径的同事务
-        // 撤权由 PgContentStore::delete_*_and_revoke_favorites_in_tx 保证。
-        let favorites = self
-            .favorites
-            .get()
-            .ok_or_else(|| ContentError::Internal("Favorites 尚未绑定到撤权端口".into()))?;
-        // FavError 经 `?` 转 ContentError（Storage/NotFound 等）。
-        Ok(favorites.revoke_object(kind, source_id)? as u64)
+        // 复用 content 删帖事务连接：共享内存库下 favorites 表与 content 表同库，
+        // 撤权 UPDATE 参与当前事务；任一步失败 `?` 传播 → 事务回滚，收藏恢复未撤状态。
+        let n = wxlike_content::favorites::revoke_object_on_conn(conn, kind, source_id)
+            .map_err(|e| ContentError::Storage(format!("同事务撤收藏失败: {e}")))?;
+        Ok(n)
     }
 }
 

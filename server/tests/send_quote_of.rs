@@ -21,9 +21,9 @@ use tower::ServiceExt as _;
 use wxlike_server::{start_stack, StackOptions};
 
 async fn boot() -> wxlike_server::Stack {
-    // StackOptions::default() 用内存库；sidecar 目录名带 pid+序号自增，
+    // StackOptions::test_in_memory() 用内存库；sidecar 目录名带 pid+序号自增，
     // 并行测试不会撞 Tantivy 的索引锁。
-    start_stack(StackOptions::default())
+    start_stack(StackOptions::test_in_memory())
         .await
         .expect("stack 起不来")
 }

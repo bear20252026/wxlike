@@ -209,6 +209,25 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         }
     }
 
+    // #682 PR2.4 B1：content/favorites 原生 PG action 分发尚未接线（parity-matrix §9.3），
+    // 内存 SQLite 非持久化。bin 入口对“无原生 PG content backend”的生产启动 fail-closed：
+    // 仅显式 WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1（本地 dev/测试）放行；组合根另有
+    // StackOptions 字段 / db_path=None 测试画像两道放行（集成测试链接非 test lib）。
+    let allow_nonpersistent_content =
+        std::env::var("WXLIKE_ALLOW_NONPERSISTENT_CONTENT").as_deref() == Ok("1");
+    if allow_nonpersistent_content {
+        eprintln!(
+            "[wxlike-server][WARN] WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1：content/favorites \
+             使用非持久化内存 SQLite，仅限本地开发/测试，禁止用于生产部署。"
+        );
+    }
+    if cfg.db_path.is_none() && !allow_nonpersistent_content {
+        return Err(anyhow::anyhow!(
+            "WXLIKE_DB=:memory: 为非持久化内存 content 库；生产启动拒绝。请配置持久化文件库，\
+             或仅在本地开发/测试显式设置 WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1"
+        ));
+    }
+
     println!("[wxlike-server] hub '{}' mq={}", cfg.hub_id, cfg.mq_mode);
     let stack = wxlike_server::start_stack_with_secrets(
         wxlike_server::StackOptions {
@@ -217,6 +236,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             mq_mode: cfg.mq_mode.clone(),
             http_bind: cfg.http.parse()?,
             quic_bind: cfg.quic.parse()?,
+            allow_nonpersistent_content,
         },
         Some(std::sync::Arc::new(secrets)),
     )

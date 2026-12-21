@@ -21,7 +21,7 @@ struct TestStack {
 }
 
 async fn boot() -> TestStack {
-    let stack = start_stack(StackOptions::default()).await.unwrap();
+    let stack = start_stack(StackOptions::test_in_memory()).await.unwrap();
     let t = TestStack {
         http: format!("http://{}", stack.http_addr),
         quic: stack.quic_addr,
